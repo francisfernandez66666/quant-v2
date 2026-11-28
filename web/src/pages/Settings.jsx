@@ -825,7 +825,7 @@ export default function Settings() {
       </Card>
 
       {/* 2026-11-10 owner 需求：板块过滤三开关（科创/创业/北交所）。关闭的板块在
-          「交易推荐卡」（/api/signals 及其信号卡）与「交易提醒」（消息中心）两个 surfaces
+          「交易推荐卡」（信号页清单 + 系统通知）与「交易提醒」（消息中心）两个 surfaces
           被过滤；后端出 signals/recommendations 时已过滤，这里只是把开关落库 + 回显。 */}
       <Card title="板块过滤" style={{ marginBottom: 16 }}>
         {[

@@ -30464,3 +30464,49 @@ PY
 [ "${B267_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §267 §INDUSTRY-BACKFILL 锁通过（锚行/不覆盖/单源降级/行为腿，累计判定点 ${CNT267}）"
 echo ""
+
+# ── §268 §UI-CLEAN（2026-11-28 UI 重设计：简洁驾驶舱 / 双端自适应 / 无右下角浮层 + 通知不丢）──
+echo "==> 268 §UI-CLEAN（简洁驾驶舱：焦点层级 + 双端自适应 + 无右下角浮层 + 通知不丢）..."
+fail268() {
+	echo "--- FAIL: §268 $*"
+	FAIL=1
+	B268_FAILED=1
+}
+CNT268=0
+
+# ① 涨跌语义红线圈：画布/圆角可以改，涨跌令牌真值与处数不许动（P1b/派生锁同源）
+CNT268=$((CNT268 + 1))
+grep -qF -- '--app-up: #e34d59;' web/src/styles.css || fail268 "涨色令牌真值被改（A股红涨，等值锁）"
+grep -qF -- '--app-down: #00a870;' web/src/styles.css || fail268 "跌色令牌真值被改（A股绿跌，等值锁）"
+[ "$(grep -c -- '--app-up:' web/src/styles.css)" -ge 2 ] || fail268 "涨跌令牌定义处数缩水（亮+暗各一份）"
+
+# ② 双端自适应四断点保留（§N6-RISK 同源，防视觉重构顺手删）
+CNT268=$((CNT268 + 1))
+grep -qF 'max-width: 1200px' web/src/styles.css || fail268 "1200px 单列断点丢失"
+grep -qF 'max-width: 768px' web/src/styles.css || fail268 "768px 移动断点丢失"
+grep -qF 'max-width: 520px' web/src/styles.css || fail268 "520px 顶栏紧凑断点丢失"
+grep -qF 'min-width: 1600px' web/src/styles.css || fail268 "1600px 内容限宽丢失"
+
+# ③ 移动端抽屉三件套保留（§2026 同源）
+CNT268=$((CNT268 + 1))
+grep -qF 'sidebar-close' web/src/App.jsx || fail268 "移动抽屉关闭按钮丢失"
+grep -qF 'dash-two-col' web/src/pages/Dashboard.jsx || fail268 "仪表盘双栏结构丢失"
+
+# ④ 派发器仍挂载：摘挂载会连桌面/手机通知一起停（v1 误判，v2 锁死）
+CNT268=$((CNT268 + 1))
+grep -qF '<SignalCardModal />' web/src/App.jsx || fail268 "信号派发器挂载被摘掉（桌面/手机通知会一起停）"
+
+# ⑤ 右下角固定浮层不得回归：组件去 fixed，停靠点隐藏；不是「删组件」
+CNT268=$((CNT268 + 1))
+if grep -qF "position: 'fixed'" web/src/components/SignalCardModal.jsx; then
+	fail268 "右侧固定定位回到信号卡组件"
+fi
+if grep -qF 'bottom: 16' web/src/components/SignalCardModal.jsx; then
+	fail268 "浮层 bottom 定位回归"
+fi
+grep -qF 'signal-card-dock' web/src/components/SignalCardModal.jsx || fail268 "无 UI 停靠点类名丢失"
+grep -qF '.signal-card-dock' web/src/styles.css || fail268 "停靠点隐藏样式丢失"
+
+[ "${B268_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §268 §UI-CLEAN 锁通过（焦点层级/双端断点/无浮层/通知在，累计判定点 ${CNT268}）"
+echo ""

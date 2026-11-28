@@ -52,6 +52,7 @@ export default function MarketStatusBar({ env }) {
   // 三段横向排布：风险档徽标 → 市场状态 → 情绪相位（缺项各自条件渲染，风险档存在时整条底色转警示）
   return (
     <div
+      className="market-status-strip"
       style={{
         display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12,
         padding: '6px 16px', fontSize: 13, lineHeight: '20px',

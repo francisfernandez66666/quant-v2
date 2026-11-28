@@ -548,6 +548,15 @@ export default function App() {
     canUserAdmin ? { to: '/admin', icon: <UsergroupIcon size="18px" />, label: '用户管理' } : null,
   ].filter(Boolean)
 
+  // §UI-CLEAN 侧栏四组导航：只按已有 navItems 的 to 分组，不新增/改名/改角标。
+  // e2e 与静态门禁都依赖 to/label/badge 原样，分组只是包裹层；顺序即业务优先级。
+  const navGroups = [
+    { title: '决策', paths: ['/dashboard', '/signals', '/watchlist', '/hotspot', '/emotion', '/msgcenter'] },
+    { title: '交易', paths: ['/positions', '/quant', '/paper'] },
+    { title: '研究', paths: ['/consult', '/research'] },
+    { title: '系统', paths: ['/settings', '/llm-debug', '/admin'] },
+  ]
+
   // §安全 F1（2026-08-29）：全局 ErrorBoundary 包裹整个应用（登录页/顶部栏/侧边栏/路由出口），
   // 任意位置渲染抛错均显示中文兜底 UI，避免整页白屏。此前仅包裹主内容区路由出口，
   // 顶栏/侧栏/登录页仍在边界外。
@@ -679,18 +688,26 @@ export default function App() {
                 {/*
                  * Menu 配置：value 取当前路由路径，选中项即导航并收起抽屉 */}
                 <Menu theme={theme === 'dark' ? 'dark' : 'light'} value={location.pathname} onChange={(v) => { navigate(v); setMenuOpen(false) }} style={{ width: '100%', background: 'transparent', borderRight: 'none' }}>
-                  {/* 导航项循环渲染：icon + 文案 + 可选未读角标 */}
+                  {/* §UI-CLEAN 四组导航：每组内仍是一条 MenuItem，label/badge 与分组前逐字一致 */}
                   {/* §F-17：点「当前页」时 Menu onChange 不触发（值未变化），MenuItem 的 onClick 无条件收起抽屉 */}
-                  {navItems.map((it) => (
-                    <Menu.MenuItem key={it.to} value={it.to} onClick={() => setMenuOpen(false)}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                        {it.icon}
-                        <span>{it.label}</span>
-                        {/* 存在未读数量时展示角标（信号/消息数） */}
-                        {it.badge > 0 && <Badge count={it.badge} />}
-                      </span>
-                    </Menu.MenuItem>
-                  ))}
+                  {navGroups.map((group) => {
+                    const items = navItems.filter((it) => group.paths.indexOf(it.to) >= 0)
+                    if (!items.length) return null
+                    return (
+                      <Menu.MenuGroup key={group.title} title={group.title}>
+                        {items.map((it) => (
+                          <Menu.MenuItem key={it.to} value={it.to} onClick={() => setMenuOpen(false)}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                              {it.icon}
+                              <span>{it.label}</span>
+                              {/* 存在未读数量时展示角标（信号/消息数） */}
+                              {it.badge > 0 && <Badge count={it.badge} />}
+                            </span>
+                          </Menu.MenuItem>
+                        ))}
+                      </Menu.MenuGroup>
+                    )
+                  })}
                   {/*
                    * 上述循环渲染完毕：Menu 至此闭合，转入底部账号区 */}
                 </Menu>
@@ -731,7 +748,7 @@ export default function App() {
                     <Route path="/" element={<Navigate to="/dashboard" replace />} />
                     {/*
                      * 首屏直接引入的落地页 Dashboard（不参与懒加载） */}
-                    <Route path="/dashboard" element={<Dashboard />} />
+                    <Route path="/dashboard" element={<Dashboard marketEnv={marketEnv} />} />
                     {/*
                      * 信号页：策略评级信号列表，徽标角标展示未读数 */}
                     <Route path="/signals" element={<Signals />} />
@@ -788,6 +805,23 @@ export default function App() {
           </div>
           {/* app-body 结语：左侧导航 + 右栏已有路由，外层 div 自此闭合 */}
         </div>
+        {/* §UI-CLEAN 移动端底部标签栏：四个高频入口常驻，信号带未读角标。
+            新增 DOM，不替换汉堡抽屉、路由表与任何 testid；桌面端由 CSS 隐藏。 */}
+        <nav className="mobile-tabbar" aria-label="快捷导航">
+          <NavLink to="/dashboard" end className={({ isActive }) => 'mobile-tab' + (isActive ? ' active' : '')}>
+            <DashboardIcon size="20px" /><span>仪表盘</span>
+          </NavLink>
+          <NavLink to="/signals" className={({ isActive }) => 'mobile-tab' + (isActive ? ' active' : '')}>
+            <ThunderIcon size="20px" /><span>信号</span>
+            {signalCount > 0 && <i className="tab-dot">{signalCount}</i>}
+          </NavLink>
+          <NavLink to="/positions" className={({ isActive }) => 'mobile-tab' + (isActive ? ' active' : '')}>
+            <WalletIcon size="20px" /><span>持仓</span>
+          </NavLink>
+          <NavLink to="/watchlist" className={({ isActive }) => 'mobile-tab' + (isActive ? ' active' : '')}>
+            <StarIcon size="20px" /><span>自选</span>
+          </NavLink>
+        </nav>
         {/* §F6 命令面板（Ctrl/Cmd+K）：页面跳转 + 六位代码查看个股详情（复用 F3 全局抽屉） */}
         {paletteOpen && (
           <CommandPalette

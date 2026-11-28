@@ -13,8 +13,8 @@ body {
 /* ====== 应用外壳：100vh 纵向 flex，头部固定、主体横向 flex 占满剩余高度 ====== */
 .app-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; overflow: hidden; }
 .app-header {
-  flex-shrink: 0; height: 56px; display: flex; align-items: center; justify-content: space-between;
-  padding: 0 16px; background: var(--app-surface); border-bottom: 1px solid var(--app-border); gap: 12px;
+  flex-shrink: 0; height: 52px; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 20px; background: var(--app-surface); border-bottom: 1px solid var(--app-border); gap: 8px;
 }
 .app-body { flex: 1; display: flex; min-height: 0; width: 100%; }
 .app-aside {
@@ -24,7 +24,7 @@ body {
 .app-main { flex: 1; min-width: 0; overflow: auto; }
 
 /* 卡片统一柔和描边 + 轻投影（令牌化，随主题切换） */
-.t-card { box-shadow: 0 1px 6px var(--app-shadow); border-color: var(--app-border); }
+.t-card { border-radius: var(--app-radius-card); box-shadow: 0 2px 12px var(--app-shadow); border-color: var(--app-border); }
 
 /* 侧边栏品牌与底部信息 */
 .brand-logo { padding: 18px 16px; font-size: 18px; font-weight: 700; color: var(--app-brand); border-bottom: 1px solid var(--app-border-2); }
@@ -42,7 +42,7 @@ body {
 .sidebar-overlay { display: none; }
 
 /* 页面内容统一内边距容器（各页根节点使用 className="page"） */
-.page { padding: 16px; box-sizing: border-box; }
+.page { padding: var(--app-space-page); box-sizing: border-box; }
 
 /* §F-20 仪表盘双栏：1fr 的 min-content 会把两栏网格顶出窄屏视口（实测溢出 130px）。
    minmax(0,1fr) 才是结构修法；窄屏切单列，表格自身仍可横向滑动。 */
@@ -131,14 +131,14 @@ body {
    ============================================================ */
 :root {
   color-scheme: light;
-  --app-bg: #e8eefb;                 /* 页面画布底 */
+  --app-bg: #f4f6fa;                 /* 页面画布底：中性浅灰，不与蓝交互色打架 */
   --app-surface: #fff;               /* 卡片/头部/弹层表面 */
-  --app-surface-2: #f7f8fa;          /* 次级表面（列表行、内嵌块） */
+  --app-surface-2: #f7f9fc;          /* 次级表面（列表行、内嵌块） */
   --app-surface-3: #eef0f3;          /* 三级表面/分隔条 */
-  --app-aside-bg: #eef3fd;           /* 侧栏底 */
-  --app-border: #d4e0f4;             /* 通用描边 */
-  --app-border-2: #eee;              /* 弱描边 */
-  --app-divider: #eef0f3;            /* 分隔线 */
+  --app-aside-bg: #fff;              /* 侧栏底：与卡片同白，靠描边分界 */
+  --app-border: #e8ecf2;             /* 通用描边 */
+  --app-border-2: #edf0f5;           /* 弱描边 */
+  --app-divider: #edf0f5;            /* 分隔线 */
   --app-text: #1a1a1a;               /* 主文字 */
   --app-text-2: #555;                /* 次文字 */
   --app-muted: #888;                 /* 弱文字/占位 */
@@ -152,6 +152,15 @@ body {
   --app-warn-border: #f5c6c2;
   --app-warn-text: #b71c1c;
   --app-shadow: rgba(29, 78, 216, 0.10);
+  /* §UI-CLEAN 版式令牌：8px 网格 + 两级圆角 + 四级字号（布局量，亮暗共用） */
+  --app-radius-card: 10px;
+  --app-radius-control: 6px;
+  --app-space-page: 24px;
+  --app-space-card: 16px;
+  --app-fs-hero: 32px;
+  --app-fs-title: 18px;
+  --app-fs-body: 14px;
+  --app-fs-aux: 12px;
   /* Canvas 图表令牌（KLineChart/DepthPanel 运行时读取） */
   --app-chart-bg: #ffffff;
   --app-chart-grid: #ececec;
@@ -237,16 +246,28 @@ body {
   --td-error-color: #e34d59;
 }
 
-/* 侧边栏选中项：实色品牌底 + 白字，高对比、不刺眼 */
+/* §UI-CLEAN 侧边栏四组标题：弱文字 + 宽字距，只做分区不抢焦点 */
+.app-aside .t-menu-group__title {
+  padding: 12px 16px 4px; font-size: 11px; font-weight: 600;
+  color: var(--app-muted); letter-spacing: 0.06em;
+}
+/* §UI-CLEAN 侧边栏：克制选中态（左侧 3px 蓝指示条 + 淡蓝底 + 蓝字），品牌红仅留给涨/强信号/危险 */
+.app-aside .t-menu__item {
+  position: relative; margin: 2px 8px; border-radius: var(--app-radius-control);
+}
 .app-aside .t-menu__item.t-is-active,
 .app-aside .t-menu__item.t-is-active.t-is-opened,
 .app-aside .t-menu__item.t-is-active:not(.t-is-opened) {
-  background-color: var(--td-brand-color) !important;
-  color: #ffffff !important;
+  background-color: var(--td-brand-color-1) !important;
+  color: var(--td-brand-color) !important;
 }
-.app-aside .t-menu__item.t-is-active .t-icon { color: #ffffff !important; }
+.app-aside .t-menu__item.t-is-active::before {
+  content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
+  border-radius: 0 3px 3px 0; background: var(--td-brand-color);
+}
+.app-aside .t-menu__item.t-is-active .t-icon { color: var(--td-brand-color) !important; }
 .app-aside .t-menu__item:hover:not(.t-is-active) {
-  background-color: var(--td-brand-color-light) !important;
+  background-color: var(--td-brand-color-1) !important;
 }
 
 /* 表格选中行高对比 */
@@ -262,7 +283,7 @@ body {
 body { background: var(--app-bg); }
 .app-aside { background: var(--app-aside-bg); border-right: 1px solid var(--app-border); }
 .app-header { border-bottom: 1px solid var(--app-border); }
-.t-card { border-color: var(--app-border) !important; box-shadow: 0 1px 6px var(--app-shadow) !important; }
+.t-card { border-color: var(--app-border) !important; border-radius: var(--app-radius-card) !important; box-shadow: 0 2px 12px var(--app-shadow) !important; }
 
 /* ============================================================
    §F5 移动端布局微调（≤768px）：触控友好 + 表格横向滑动 + 顶栏紧凑。
@@ -290,4 +311,102 @@ body { background: var(--app-bg); }
   /* TDesign 的 .t-input 自带 height:32px，只有 min-height 会被它压回 32——登录首触点必须给足 44px。
      §A13：线上 UAT 实测真实可点层 tap=32，低于 40px 下限；这里同时钉 height/min-height。 */
   .login-box .t-input, .login-box input { height: 44px; min-height: 44px; }
+}
+
+/* ============================================================
+   §UI-CLEAN（2026-11-28）简洁驾驶舱：焦点层级 / 双端自适应 / 无右下角浮层。
+   只加类，不改 data-testid、中文文案锚点与涨跌令牌（红涨绿跌等值锁在上方）。
+   ============================================================ */
+
+/* 顶栏收敛：状态文字压成小字弱色（功能与按钮一个不动） */
+.app-header > div:first-child { font-size: 12px !important; color: var(--app-muted) !important; }
+.app-header > div:last-child { gap: 8px !important; }
+
+/* 长驻条收敛：文案与 testid 原样，只压高度、字号与留白 */
+.market-status-strip { padding: 5px 24px !important; font-size: 12px !important; gap: 10px !important; }
+[data-testid='role-bar'] { padding: 4px 24px !important; font-size: 11px !important; gap: 6px !important; }
+
+/* §UI-CLEAN B1′：信号卡停靠点——DOM 与派发链保留，页面不再显示右下角浮层。
+   桌面/手机系统通知仍由本组件订阅 SSE 后调用 dispatchCard 发出。 */
+.signal-card-dock { display: none; }
+
+/* 系统状态：qmtLine 摘要常驻（e2e 可见性契约），其余运维读数默认收起但节点始终挂载 */
+.system-toggle {
+  border: 0; background: transparent; cursor: pointer; padding: 2px 0;
+  font-size: var(--app-fs-body); font-weight: 600; color: var(--app-text);
+}
+.system-toggle .system-hint { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--app-muted); }
+.system-summary { padding: 10px 0 2px; font-size: 12px; color: var(--app-text-2); }
+.system-body { display: none; }
+.system-body.open { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+
+/* 今日焦点 Hero：一屏唯一视觉焦点 */
+.focus-hero {
+  background: var(--app-surface); border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-card); box-shadow: 0 2px 12px var(--app-shadow);
+  padding: 18px 20px 14px; margin-bottom: var(--app-space-card);
+}
+.focus-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.focus-title { font-size: var(--app-fs-title); font-weight: 700; color: var(--app-text); }
+.focus-phase {
+  margin-left: 10px; padding: 3px 9px; border-radius: 10px; font-size: 12px; font-weight: 600;
+  color: var(--app-warn-text); background: var(--app-warn-bg);
+}
+.focus-date { font-size: var(--app-fs-aux); color: var(--app-muted); }
+.focus-actions { display: flex; align-items: center; gap: 10px; }
+.focus-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+.focus-kpi {
+  min-width: 0; padding: 14px 16px; background: var(--app-surface-2);
+  border: 1px solid var(--app-border); border-radius: 8px;
+}
+.focus-kpi-label { display: flex; align-items: center; gap: 6px; font-size: var(--app-fs-aux); color: var(--app-text-2); }
+.focus-kpi-label i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.focus-kpi-value {
+  font-size: var(--app-fs-hero); font-weight: 700; line-height: 1.25; margin: 6px 0 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.focus-kpi-sub { font-size: var(--app-fs-aux); color: var(--app-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.focus-foot {
+  margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--app-divider);
+  font-size: var(--app-fs-aux); color: var(--app-muted); display: flex; gap: 16px; flex-wrap: wrap;
+}
+
+/* 移动端底部标签栏：新增 DOM，不触碰汉堡抽屉三件套与路由表 */
+.mobile-tabbar { display: none; }
+@media (max-width: 1200px) {
+  .focus-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 768px) {
+  .page { padding: 12px; }
+  .market-status-strip { padding: 4px 12px !important; }
+  [data-testid='role-bar'] { padding: 3px 12px !important; }
+  .focus-hero { padding: 12px; margin-bottom: 12px; }
+  .focus-grid { gap: 8px; margin-top: 12px; }
+  .focus-kpi { padding: 10px; }
+  .focus-kpi-value { font-size: 24px; }
+  .focus-foot { gap: 8px; }
+  /* 给固定标签栏留位，避免最后一屏内容被遮住 */
+  .app-main { padding-bottom: 64px; }
+  .mobile-tabbar {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 180;
+    height: calc(56px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+    background: var(--app-surface); border-top: 1px solid var(--app-border);
+    box-shadow: 0 -2px 12px var(--app-shadow);
+  }
+  .mobile-tabbar .mobile-tab {
+    position: relative; flex: 1; min-width: 0; min-height: 44px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    color: var(--app-text-2); text-decoration: none; font-size: 11px;
+  }
+  .mobile-tabbar .mobile-tab.active { color: var(--td-brand-color); font-weight: 600; }
+  .mobile-tabbar .tab-dot {
+    position: absolute; top: 4px; left: calc(50% + 8px); min-width: 16px; height: 16px;
+    padding: 0 4px; border-radius: 8px; background: var(--app-up); color: #fff;
+    font-size: 10px; line-height: 16px; text-align: center;
+  }
+}
+@media (max-width: 520px) {
+  [data-testid='role-bar'] > span:last-child { display: none; }
+  .focus-actions .focus-date { display: none; }
+  .focus-kpi-value { font-size: 22px; }
 }

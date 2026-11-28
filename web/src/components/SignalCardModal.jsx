@@ -103,7 +103,9 @@ export default function SignalCardModal() {
   }, [pull])
 
   return (
-    <div data-testid="signal-card-modal" style={{ position: 'fixed', right: 16, bottom: 16, width: 320, zIndex: 2000 }}>
+    // §UI-CLEAN B1′：去掉右下角 fixed 浮层，组件继续挂载派发桌面/手机通知。
+    // 停靠点保留 DOM（测试锚点与派发链都不动），由 styles.css 的 .signal-card-dock 隐藏。
+    <div data-testid="signal-card-modal" className="signal-card-dock">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, fontSize: 12, color: '#666' }}>
         <span>信号卡</span>
         {Object.keys(CHANNELS).map((k) => (

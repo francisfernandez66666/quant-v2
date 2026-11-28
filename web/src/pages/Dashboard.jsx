@@ -88,7 +88,9 @@ const healthMark = (v) => {
   return v ? '●' : '○'
 }
 
-export default function Dashboard() {
+// §UI-CLEAN：marketEnv 由 App 顶层的 score 事件源下发（与 MarketStatusBar 同源），
+// 首页 Hero 的「建议仓位/相位/风险档」直接读它，不新开接口；直接 render 的用例走空对象兜底。
+export default function Dashboard({ marketEnv = {} }) {
   // 策略信号列表（来自后端扫描结果）
   const [signals, setSignals] = useState([])
   // 引擎/扫描整体状态（含 uptime、scan_stats 等）
@@ -109,6 +111,8 @@ export default function Dashboard() {
   const [ipoCalendar, setIpoCalendar] = useState([])
   // 日志弹窗显隐
   const [showLog, setShowLog] = useState(false)
+  // §UI-CLEAN 系统状态折叠：摘要行（实盘链路）常驻，其余运维读数默认收起
+  const [sysOpen, setSysOpen] = useState(false)
   // 各行情数据源健康状态（东财/新浪/腾讯/同花顺）
   const [dataSourceHealth, setDataSourceHealth] = useState({})
   // §SHORT-4 做空统计卡（决策⑤）：short_enabled 关闭时不渲染任何做空内容
@@ -142,6 +146,22 @@ export default function Dashboard() {
 
   // 从引擎状态中提取扫描统计（监控个股数/板块数等），供指标卡与系统卡展示
   const scanStats = useMemo(() => status.scan_stats || {}, [status])
+
+  // §UI-CLEAN Hero 读数：资金帧与 App 下发的市场相位，缺数一律画「—」不猜 0
+  const liveFunds = fundFrame && fundFrame.live && fundFrame.live.funds ? fundFrame.live.funds : null
+  // numOrNull：缺数/非法数一律回落 null，绝不折成 0——这是本仓资金卡一贯的缺数纪律
+  const numOrNull = (v) => {
+    if (v === null || v === undefined || v === '') return null
+    const n = Number(v)
+    return Number.isFinite(n) ? n : null
+  }
+  // moneyText：Hero 资金读数统一人民币整数展示；null 画「—」而不是 ¥0
+  const moneyText = (v) => v === null ? '—' : '¥' + v.toLocaleString('zh-CN', { maximumFractionDigits: 0 })
+  const mvNum = numOrNull(liveFunds && liveFunds.market_value)
+  const cashNum = numOrNull(liveFunds && liveFunds.cash)
+  const totalNum = numOrNull(liveFunds && liveFunds.total_asset)
+  const usedPct = mvNum !== null && totalNum !== null && totalNum > 0 ? (mvNum / totalNum) * 100 : null
+  const capPct = numOrNull(marketEnv.maxPosPct)
 
   // 统计强信号（strong）信号数量
   const strongCount = useMemo(() => signals.filter((s) => s.remind_level === 'strong').length, [signals])
@@ -410,12 +430,7 @@ export default function Dashboard() {
   /* 仪表盘页面主渲染：指标卡 → 热门个股与资讯双栏 → 战法胜率表 → 系统状态 */
   return (
     <div className="page">
-      {/* 右上角日志按钮：点击弹出 LogModal 查看后端运行日志 */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
-        <Button theme="default" variant="outline" onClick={() => setShowLog(true)}>📋 日志</Button>
-      </div>
-
-      {/* §F-14：读取失败红条（点名哪条腿；下方区块仍是上一轮读数） */}
+      {/* §F-14：读取失败红条（点名哪条腿；下方区块仍是上一轮读数）。日志按钮已收进 Hero 头部 */}
       <LoadFailBanner fails={loadFails} page="Dashboard" />
 
       {/* §F-23/D5：管理员可见的实盘通道状态——进程活着但通道断时，此屏与盘后屏必须字节可辨 */}
@@ -425,6 +440,50 @@ export default function Dashboard() {
         </div>
       )}
 
+      {/* §UI-CLEAN 今日焦点 Hero：一屏唯一视觉焦点；数据全部复用已有 state，不新增接口 */}
+      <div className="focus-hero">
+        <div className="focus-head">
+          <div>
+            <span className="focus-title">今日焦点</span>
+            <span className="focus-phase">{marketEnv.emotion || '等待相位'}</span>
+          </div>
+          <div className="focus-actions">
+            <span className="focus-date">{new Date().toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit', weekday: 'short' })}</span>
+            <Button theme="default" variant="outline" size="small" onClick={() => setShowLog(true)}>📋 日志</Button>
+          </div>
+        </div>
+        <div className="focus-grid">
+          <div className="focus-kpi">
+            <div className="focus-kpi-label"><i style={{ background: 'var(--app-up)' }} />强信号</div>
+            <div className="focus-kpi-value" style={{ color: 'var(--app-up)' }}>{strongCount}</div>
+            <div className="focus-kpi-sub">观察中 {observeCount} · 静默 {muteCount}</div>
+          </div>
+          <div className="focus-kpi">
+            <div className="focus-kpi-label"><i style={{ background: 'var(--td-warning-color)' }} />持仓市值</div>
+            <div className="focus-kpi-value" style={{ color: 'var(--app-text)' }}>{moneyText(mvNum)}</div>
+            <div className="focus-kpi-sub">仓位 {usedPct === null ? '—' : usedPct.toFixed(1) + '%'}</div>
+          </div>
+          <div className="focus-kpi">
+            <div className="focus-kpi-label"><i style={{ background: 'var(--app-muted)' }} />可用资金</div>
+            <div className="focus-kpi-value" style={{ color: 'var(--app-text)' }}>{moneyText(cashNum)}</div>
+            <div className="focus-kpi-sub">总资产 {moneyText(totalNum)}</div>
+          </div>
+          <div className="focus-kpi">
+            <div className="focus-kpi-label"><i style={{ background: 'var(--td-brand-color)' }} />建议仓位</div>
+            <div className="focus-kpi-value" style={{ color: 'var(--td-brand-color)' }}>
+              {capPct === null || capPct <= 0 ? '—' : '≤ ' + Math.round(capPct * 100) + '%'}
+            </div>
+            <div className="focus-kpi-sub">{marketEnv.emotion || '相位待更新'} · {marketEnv.riskTier ? '风险档 ' + marketEnv.riskTier : '风险档待更新'}</div>
+          </div>
+        </div>
+        <div className="focus-foot">
+          <span>监控 {scanStats.total_stocks || snapshotStocks.length || 0}</span>
+          {shortEnabled && <span>做空信号 {bearCount} · 自动卖出 {bearSellCount}</span>}
+          <span>行情源 {status.quote_source || '未就绪'}</span>
+          <span>{snapshotTime ? '快照 ' + snapshotTime : '快照等待中'}</span>
+        </div>
+      </div>
+
       {/* §Dashboard 情绪面板 A：当前相位徽章 + 30 日色带 + 涨停/连板/建议仓位三指标 */}
       <SentimentCard />
 
@@ -433,26 +492,6 @@ export default function Dashboard() {
           缺数由组件自己显示「弃权」——这里不兜底、不补 0，避免把未读数画成中性。 */}
       <div style={{ marginBottom: 16 }}>
         <FlowFactorCard flow={status.flow} funds={fundFrame && fundFrame.live && fundFrame.live.funds} />
-      </div>
-
-      {/* 核心指标卡：强信号/观察中/静默/监控个股数量一目了然 */}
-      <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
-        {[
-          { n: strongCount, l: '强信号', c: 'var(--app-up)' },
-          { n: observeCount, l: '观察中', c: 'var(--td-warning-color)' },
-          { n: muteCount, l: '静默', c: 'var(--app-muted)' },
-          // §SHORT-4 做空统计卡（仅做空开关开启时出现）
-          ...(shortEnabled ? [
-            { n: bearCount, l: '做空信号', c: 'var(--app-up)' },
-            { n: bearSellCount, l: '做空自动卖出', c: '#c9353f' },
-          ] : []),
-          { n: (scanStats.total_stocks || snapshotStocks.length || 0), l: '监控个股', c: 'var(--td-brand-color)' },
-        ].map((s) => (
-          <Card key={s.l} style={{ flex: '1 1 150px' }}>
-            <div style={{ fontSize: 28, fontWeight: 700, color: s.c }}>{s.n}</div>
-            <div className="muted">{s.l}</div>
-          </Card>
-        ))}
       </div>
 
       {/* 左栏热门个股 + 右栏资讯动态，双栏并列展示（窄屏单列，§F-20） */}
@@ -525,8 +564,14 @@ export default function Dashboard() {
         </Card>
       )}
 
-      {/* 系统状态面板：运行时间、数据源健康、新闻源、快照统计、流程引擎、实盘链路 */}
-      <Card title="系统">
+      {/* 系统状态面板：qmtLine 摘要常驻（e2e 可见性契约），其余运维读数默认折叠 */}
+      <Card title={
+        <button type="button" className="system-toggle" aria-expanded={sysOpen} onClick={() => setSysOpen((v) => !v)}>
+          系统状态<span className="system-hint">{sysOpen ? '点击收起' : '点击展开'}</span>
+        </button>
+      }>
+        {qmtLine && <div className="system-summary"><span>实盘链路：{qmtLine}</span></div>}
+        <div className={'system-body' + (sysOpen ? ' open' : '')}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
           <span>运行 {status.uptime || '—'}</span>
           {/* §M-9（2026-09-22 修复批）健康点走 healthMark 三态：●=确证健康 / ○=确证故障 / –=未取到（unknown），
@@ -601,8 +646,8 @@ export default function Dashboard() {
           <span>快照 {scanStats.total_stocks || 0}股 / {scanStats.hot_sector_count || 0}板块</span>
           <span>原始 {scanStats.raw_signals || 0} → 最终 {scanStats.final_signals || 0}</span>
           <span>流程引擎：新闻抓取{healthMark(engineHealth.news_agent)} 策略引擎{healthMark(engineHealth.strategy_engine)} 板块验证{healthMark(engineHealth.sector_agent)} 战法扫描{healthMark(engineHealth.combat_agent)} LLM{healthMark(engineHealth.llm)} 同花顺{healthMark(engineHealth.ths)} 聚合器{healthMark(engineHealth.aggregator)}</span>
-          {qmtLine && <span>实盘链路：{qmtLine}</span>}
-          {/* §EXT-BRAIN-1104：外脑档位贴在实盘链路这一行（同 friend_leg_state 三态的宿主行）。
+          {/* §UI-CLEAN：实盘链路已提到 Card 内常驻摘要，此处不再重复渲染同一文本。
+              §EXT-BRAIN-1104：外脑档位仍贴在实盘链路这一行（同 friend_leg_state 三态的宿主行）。
               两个刻意的形状：
               ① 不挂进 qmtLine 那个 useMemo——那段文本的第一句是 `if (!s || !s.enabled) return ''`，
                  而档 4（显式影子态）恰恰是 enabled=false，挂进去等于影子态永远不显示；
@@ -620,6 +665,7 @@ export default function Dashboard() {
               不新开路由）。这块屏是「武装」按钮前面唯一的证据，纯读数、无任何动作；
               known=false 时组件自己显示「读数未知」，绝不显示 0 天。 */}
           {qmtState && <CarrierShadowPanel shadow={qmtState.carrier_shadow} />}
+        </div>
         </div>
       </Card>
 
