@@ -8,6 +8,7 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { settle } from './settle.js'
 
+// apiMockBase：App 壳层测试的最小 API 桩，只覆盖登录恢复/轮询/权限所需端点，不触碰真实后端
 function apiMockBase() {
   return {
     isLoggedIn: () => true,
