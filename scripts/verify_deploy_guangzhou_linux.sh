@@ -280,7 +280,9 @@ emit DAILYBASIC_TIMER "$DAILYBASIC_TIMER"
 DAILYBASIC_NEXT="$(systemctl list-timers quant-dataload-dailybasic.timer --no-pager --no-legend 2>/dev/null | head -1 | awk '{print $6}')"
 emit DAILYBASIC_NEXT "${DAILYBASIC_NEXT:-none}"
 if [ -x /opt/quant/dataload ]; then emit DAILYBASIC_BIN yes; else emit DAILYBASIC_BIN no; fi
-if [ -r /var/lib/quant-trading-v2/auth.json ]; then emit DAILYBASIC_AUTH yes; else emit DAILYBASIC_AUTH no; fi
+# auth.json 是 quant 属主 0600：ssh 会话（ubuntu）判 -r 恒假红，必须经 sudo 判可读性
+# （与下方 TOKEN 探针"只读布尔位、绝不放宽文件权限"同一纪律）。
+if sudo -n test -r /var/lib/quant-trading-v2/auth.json; then emit DAILYBASIC_AUTH yes; else emit DAILYBASIC_AUTH no; fi
 emit DAILYBASIC_ROWS "$(sudo -n python3 -c "import sqlite3;print(sqlite3.connect('file:/var/lib/quant-trading-v2/trading.db?mode=ro',uri=True).execute('SELECT COUNT(*) FROM daily_basic WHERE float_share IS NOT NULL').fetchone()[0])" 2>/dev/null || echo 0)"
 READYZ_CODE="$(curl -ksS -o /tmp/readyz_deploy_probe.json -w '%{http_code}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null)"
 emit READYZ_CODE "$READYZ_CODE"
