@@ -46,7 +46,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|coverage")
 	}
 	cmd := args[0]
 
@@ -88,6 +88,9 @@ func main() {
 	case "backtest-strategy":
 		// 战法/规则历史回放（二期并入，原独立二进制 bt_strategy）。
 		cmdBacktestStrategy(db, *dbPath, args[1:])
+	case "coverage":
+		// 因子覆盖诊断（只读）：把“无 IC 行”三档成因当场分家（2026-11-29 Amihud20 现场）。
+		cmdFactorCoverage(db, *start, *end, args[1:])
 	case "strategy-survey":
 		// 复权口径修复后的全战法基线排摸：内置四形态 + 战法库全部条目（含停用）统一回放 +
 		// 成分因子健康度 + verdict 结论，产出 strategy_survey.json（见 survey.go 文件头）。
