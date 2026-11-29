@@ -168,6 +168,32 @@ func main() {
 		if err := runDailyBasicBackfill(db, *token, *authPath, cntime.CompactDay(*start), cntime.CompactDay(*end), single, *noResume); err != nil {
 			log.Fatalf("dailybasic 失败: %v", err)
 		}
+	case "dailybasic-derive":
+		// §C.10：tushare 实配额 1 次/小时，全历史工单不可行；从库内 vol+turnover_rate 反推
+		// float_share 空列。只读两表、只填空、来源标记 derived_from_turnover，不覆盖真值。
+		log.Printf("DAILY_BASIC_DERIVE_START src=%s start=%s end=%s",
+			store.DailyBasicSourceDerived, *start, *end)
+		rows, err := db.DerivedFloatShareRows(cntime.CompactDay(*start), cntime.CompactDay(*end))
+		if err != nil {
+			log.Fatalf("dailybasic-derive 挑行失败: %v", err)
+		}
+		n, err := db.FillDerivedFloatShare(rows)
+		if err != nil {
+			log.Fatalf("dailybasic-derive 写库失败: %v", err)
+		}
+		last, err := db.MaxDailyBasicFilledDay()
+		if err != nil {
+			log.Fatalf("dailybasic-derive 复读失败: %v", err)
+		}
+		log.Printf("DAILY_BASIC_DERIVE_DONE src=%s rows=%d to=%s", store.DailyBasicSourceDerived, n, last)
+		// 目标日取交易日历最后一天，而非裸 --end（周末/节假日跑工单不该误判红）。
+		days, err := db.TradeDates(cntime.CompactDay(*start), cntime.CompactDay(*end))
+		if err != nil || len(days) == 0 {
+			log.Fatalf("dailybasic-derive 读交易日历失败: days=%d err=%v", len(days), err)
+		}
+		if last < days[len(days)-1] {
+			log.Fatalf("dailybasic-derive 末行 %s < 目标 %s（判红）", last, days[len(days)-1])
+		}
 	case "index":
 		// §REPLAY-INPUTS 档 2 前置（2026-11-28）：只补 index_daily 的尾段缺口。
 		// 为什么要单开子命令而不是让人跑 `full`：现网实测四只指数分别止于 20261118 / 20261106，

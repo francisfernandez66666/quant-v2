@@ -30857,3 +30857,51 @@ go test ./cmd/dataload -run 'TestDailyBasicRateLimitDetection' -count=1 >/dev/nu
 [ "${B272_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §272 §DAILY-BASIC-BACKFILL 锁通过（逐列守卫/auth token/unit+timer/复读断言/行为腿/no-resume/40203，累计判定点 ${CNT272}）"
 echo ""
+
+# ── §273 §DAILY-BASIC-DERIVE（2026-11-30：tushare 1次/小时配额下从库内反推股本）──
+echo "==> 273 §DAILY-BASIC-DERIVE（vol/换手率反推 / 只填空 / 来源标记 / 不复权）..."
+fail273() {
+	echo "--- FAIL: §273 $*"
+	FAIL=1
+	B273_FAILED=1
+}
+CNT273=0
+
+# ① 反推公式量纲锁：vol(手)/turnover_rate(%) 直出万股，不得再乘 10000
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "反推公式量纲漂移（§273 ①）"
+import pathlib
+s = pathlib.Path("internal/store/daily_basic_derive.go").read_text(encoding="utf-8")
+assert "d.vol / b.turnover_rate" in s, "反推公式必须是 vol / turnover_rate（同量纲出万股）"
+assert "DailyBasicSourceDerived" in s and '"derived_from_turnover"' in s, "缺来源标记常量"
+assert "derived_from_turnover" not in pathlib.Path("internal/store/daily_basic_backfill.go").read_text(encoding="utf-8"), "真值写口不得混入反推标记"
+PY
+
+# ② 只填空列：WHERE 守卫必须是 (IS NULL OR = 0)，不得整行覆写
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "只填空守卫漂移（§273 ②）"
+import pathlib
+s = pathlib.Path("internal/store/daily_basic_derive.go").read_text(encoding="utf-8")
+assert "(float_share IS NULL OR float_share = 0)" in s, "反推必须只填空列，绝不覆盖 tushare 真值"
+assert "b.turnover_rate > 0 AND d.vol > 0" in s, "停牌/异常日不得反推"
+PY
+
+# ③ CLI 子命令接线 + 复读断言 + 来源打印
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "CLI 子命令未接线（§273 ③）"
+import pathlib
+m = pathlib.Path("cmd/dataload/main.go").read_text(encoding="utf-8")
+assert 'case "dailybasic-derive"' in m, "缺 dailybasic-derive 子命令"
+assert "DerivedFloatShareRows" in m and "FillDerivedFloatShare" in m, "子命令未接 store 反推写口"
+assert "DAILY_BASIC_DERIVE_DONE" in m and "store.DailyBasicSourceDerived" in m, "缺反推来源打印锚"
+assert "days[len(days)-1]" in m, "复读目标日必须取交易日历末日，不用裸 --end"
+PY
+
+# ④ 行为腿：量纲自证 / 只填空幂等 / 来源标记分家
+CNT273=$((CNT273 + 1))
+go test ./internal/store -run 'TestDailyBasicDerive' -count=1 >/dev/null 2>&1 \
+	|| fail273 "反推写口行为腿未过（§273 ④）"
+
+[ "${B273_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §273 §DAILY-BASIC-DERIVE 锁通过（量纲/只填空/CLI 接线/行为腿，累计判定点 ${CNT273}）"
+echo ""
