@@ -6,6 +6,18 @@ const SH_PREFIXES = ['600', '601', '603', '605', '688', '689']
 const SZ_PREFIXES = ['000', '001', '002', '003', '300', '301']
 const BJ_PREFIXES = ['43', '83', '87', '92']
 
+// 黄金相关ETF精确 20 只（裸码 -> 市场），与服务端 assetclass.GoldETFMarket 同源。
+// 仅黄金相关ETF放行；510300 等其他基金、指数、转债仍拒。
+// 前端无名称缓存，按方案 §3.4 只认精确 20 只；名称兜底由服务端补。
+const GOLD_ETF_MARKET = {
+  518600: 'SH', 518660: 'SH', 518680: 'SH', 518800: 'SH',
+  518850: 'SH', 518860: 'SH', 518880: 'SH', 518890: 'SH',
+  159812: 'SZ', 159830: 'SZ', 159831: 'SZ', 159834: 'SZ',
+  159934: 'SZ', 159937: 'SZ',
+  517400: 'SH', 517520: 'SH',
+  159321: 'SZ', 159315: 'SZ', 159322: 'SZ', 159562: 'SZ',
+}
+
 function stockMarket(code) {
   if (SH_PREFIXES.some((p) => code.startsWith(p))) return 'SH'
   if (SZ_PREFIXES.some((p) => code.startsWith(p))) return 'SZ'
@@ -43,10 +55,18 @@ export function normalizeStockCode(raw) {
     code = s.slice(2)
   }
 
-  if (code.length !== 6 || !allDigits(code)) {
-    return { code: '', market: '', error: '股票代码须为 6 位数字（可带 .SH/.SZ/.BJ 后缀）' }
-  }
-  const expected = stockMarket(code)
+    if (code.length !== 6 || !allDigits(code)) {
+      return { code: '', market: '', error: '股票代码须为 6 位数字（可带 .SH/.SZ/.BJ 后缀）' }
+    }
+    // 黄金相关ETF优先精确放行；其余基金/指数/转债仍由下方 stockMarket 拒绝。
+    const goldMarket = GOLD_ETF_MARKET[code]
+    if (goldMarket) {
+      if (market && market !== goldMarket) {
+        return { code: '', market: '', error: `市场与代码不匹配：${code} 应为 ${goldMarket}` }
+      }
+      return { code, market: goldMarket, error: '' }
+    }
+    const expected = stockMarket(code)
   if (!expected) {
     return { code: '', market: '', error: '暂只支持 A 股股票代码（指数/基金/可转债后续开放）' }
   }

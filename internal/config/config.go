@@ -123,6 +123,24 @@ type Rules struct {
 	// Concept §C1-V2 概念库每日同步与敞口开关（独立于 SizingConfig，避免 0 被 WithDefaults 补默认）。
 	// English: §C1-V2 concept-library sync/exposure switches, independent of SizingConfig.
 	Concept ConceptConfig `json:"concept"`
+	// 黄金ETF品种识别扩展码（新增不改代码）与信号阈值配置（§3.1 / §A5）。
+	// English: gold ETF code extension and signal thresholds; additive only.
+	GoldETF    GoldETFConfig    `json:"gold_etf"`
+	GoldSignal GoldSignalConfig `json:"gold_signal"`
+}
+
+// GoldETFConfig 黄金ETF配置扩展：只增不减，内置 20 只不受配置影响。
+// English: additive-only gold ETF code extension; built-in 20 codes are immutable.
+type GoldETFConfig struct {
+	// ExtraCodes 追加的黄金ETF裸码 -> 市场（SH/SZ）；非法项由 assetclass 忽略。
+	ExtraCodes map[string]string `json:"extra_codes"`
+}
+
+// GoldSignalConfig 黄金信号阈值（§A5 盈利卖出默认 +8%）。
+// English: gold signal thresholds; profit-taking defaults to +8%.
+type GoldSignalConfig struct {
+	// TakeProfitPct 盈利卖出阈值（百分比），默认 8.0。
+	TakeProfitPct float64 `json:"take_profit_pct"`
 }
 
 // ConceptConfig §C1-V2 概念库同步与自动接线。
@@ -5654,10 +5672,11 @@ var DefaultRules = &Rules{
 		ATRStopMult:       2.5,
 		DailyDropAlertPct: 5,
 	},
-	Scheduler: DefaultSchedulerConfig(),
-	Paper:     PaperConfig{Enabled: false, FixedAmount: 10000, MaxPositions: 10, InitialCapital: 100000, Discipline: DefaultDisciplineConfig()},
-	QMT:       DefaultQMTConfig(),
-	Runtime:   RuntimeConfig{TrimAfterHours: true, TrimIntervalMin: 15, ReviewMaxStocks: 24},
+	Scheduler:  DefaultSchedulerConfig(),
+	Paper:      PaperConfig{Enabled: false, FixedAmount: 10000, MaxPositions: 10, InitialCapital: 100000, Discipline: DefaultDisciplineConfig()},
+	QMT:        DefaultQMTConfig(),
+	Runtime:    RuntimeConfig{TrimAfterHours: true, TrimIntervalMin: 15, ReviewMaxStocks: 24},
+	GoldSignal: GoldSignalConfig{TakeProfitPct: 8.0},
 }
 
 // DefaultDisciplineConfig 统一止盈止损纪律的出厂默认（可后台配置覆盖）：

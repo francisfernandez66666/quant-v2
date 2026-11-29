@@ -22,6 +22,7 @@ import (
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/goldsignal"
 	"quant-trading-v2/internal/llm"
 )
 
@@ -568,6 +569,15 @@ func (e *Engine) buildConsultContext(userMsg string) string {
 				sb.WriteString(line)
 			}
 		}
+	}
+	// §GOLD-CONSULT：黄金相关提问附上最新宏观三维结论（只读 goldsignal，engine → goldsignal 单向）。
+	// 不新增 import 之外的写操作，也不影响非黄金咨询的输出。
+	if strings.Contains(userMsg, "黄金") || strings.Contains(userMsg, "金价") {
+		m := goldsignal.LatestMacro()
+		sb.WriteString("\n⟦GOLD-MACRO⟧")
+		sb.WriteString(fmt.Sprintf("实际利率:%s 美元:%s 主导权:%s 战争:%v 影响:%s 方向:%s 摘要:%s",
+			m.RealRateDirection, m.USD, m.Regime, m.War, m.WarImpact, m.Bias, m.Summary))
+		sb.WriteString("⟦/GOLD-MACRO⟧")
 	}
 	return sb.String()
 }

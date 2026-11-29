@@ -30044,7 +30044,8 @@ GO_TEST_RC=0
 go test ./internal/btreplay/... ./internal/factor/... ./internal/research/... \
 	./internal/strategies/factor/... ./internal/signalctl/ ./internal/store/ ./internal/cntime/ \
 	./internal/scheduler/ ./internal/data/ ./internal/config/ ./cmd/backfill_stock_moneyflow/... \
-	./cmd/dataload/... ./cmd/research/... -count=1 >/dev/null 2>&1 || GO_TEST_RC=$?
+	./cmd/dataload/... ./cmd/research/... ./internal/assetclass/... ./internal/goldsignal/... \
+	-count=1 >/dev/null 2>&1 || GO_TEST_RC=$?
 [ "$GO_TEST_RC" = "0" ] || fail262 "改动面包未全绿（§262 ②）"
 
 # ②b §5.5 那两条假红（休市日必红）必须在改动后的树上单独复跑，不靠"整包绿"。
@@ -30828,4 +30829,135 @@ grep -qF 'DailyBasicSourceTushare' internal/store/daily_basic_backfill.go \
 
 [ "${B272_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §272 §DAILY-BASIC-BACKFILL 锁通过（逐列守卫/auth token/unit+timer/复读断言/行为腿，累计判定点 ${CNT272}）"
+echo ""
+echo "==> 273 §GOLD-NO-LIVE（黄金ETF只信号+模拟盘，实盘零参与）..."
+fail273() {
+	echo "--- FAIL: §273 $*"
+	FAIL=1
+	B273_FAILED=1
+}
+CNT273=0
+B273_FAILED=0
+
+# ① 20 只内置黄金ETF清单完整（14 实物 + 6 黄金股）
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "assetclass 内置清单不完整（§273 ①）"
+import pathlib, re
+p = pathlib.Path("internal/assetclass/assetclass.go")
+assert p.exists(), "缺 assetclass.go"
+s = p.read_text(encoding="utf-8")
+m = re.search(r'var builtinGoldETF = map\[string\]string\{(.*?)\n\}', s, re.S)
+assert m, "builtinGoldETF 定义缺失"
+codes = re.findall(r'"(\d{6})"\s*:', m.group(1))
+assert len(codes) == 20, f"内置应为20只，实到{len(codes)}"
+want = {"518600","518660","518680","518800","518850","518860","518880","518890","159812","159830","159831","159834","159934","159937","517400","517520","159321","159315","159322","159562"}
+assert set(codes) == want, f"清单不符：缺{want-set(codes)} 多{set(codes)-want}"
+PY
+
+# ② 实盘自动分发入口过滤黄金ETF，且在 len==0 早退之前
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "dispatch_live 过滤锚点漂移（§273 ②）"
+import pathlib
+s = pathlib.Path("internal/engine/dispatch_live.go").read_text(encoding="utf-8")
+f = s.find("buys = filterLiveEligibleBuys(buys)")
+z = s.find("if len(buys) == 0", f)
+assert f > 0 and z > f, "过滤须在 len==0 早退之前"
+assert "func filterLiveEligibleBuys" in s and "assetclass.IsGoldETF(s.Code, s.Name)" in s, "过滤函数体缺失"
+PY
+
+# ③ 手动下单拒单文案在位
+CNT273=$((CNT273 + 1))
+grep -qF '黄金相关ETF只支持信号与模拟盘交易，不开放实盘委托' internal/server/qmt.go \
+	|| fail273 "手动下单拒单文案缺失（§273 ③）"
+
+# ④ goldsignal 单文件存在、import 无交易/推送包、双源符号在位
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "goldsignal 依赖边界或双源符号不符（§273 ④）"
+import pathlib, re
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
+imports = "\n".join(re.findall(r'quant-trading-v2/internal/([a-z_]+)"', s))
+for b in ["combat_agent","signalctl","engine","trading","paper","strategies","server","notify"]:
+    assert b not in imports.split(), f"goldsignal 禁止 import {b}"
+assert "nf_AU0" in s and "hf_XAU" in s, "双源符号缺失"
+assert "SymbolAU0" in s and "SymbolXAU" in s, "双源 symbol 常量缺失"
+PY
+
+# ⑤ 盈利卖出阈值默认 8.0（限定 config 与 goldsignal 文件）
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "盈利卖出阈值非 8.0（§273 ⑤）"
+import pathlib
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+g = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
+assert "TakeProfitPct: 8.0" in c, "DefaultRules 阈值非 8.0"
+assert "profitTakeDefault = 8.0" in g, "goldsignal 默认阈值非 8.0"
+PY
+
+# ⑥ 出租契约冻结：order_fields.json fields=24、gate.go checks=15（现算，不写死哈希）
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "出租契约字段/checks 计数漂移（§273 ⑥）"
+import pathlib, json, re
+o = json.loads(pathlib.Path("qmt_gateway/contract/order_fields.json").read_text(encoding="utf-8"))
+fields = o.get("fields") if isinstance(o, dict) else o
+assert isinstance(fields, list) and len(fields) == 24, f"order_fields fields 应为24，实到{len(fields) if isinstance(fields,list) else 'N/A'}"
+g = pathlib.Path("internal/risk/gate.go").read_text(encoding="utf-8")
+# 用字符串定位 checks 表区间，避开正则里 []struct 被当字符类的坑。
+a = g.index("checks := []struct")
+b = g.index("for _, c := range checks", a)
+tbl = g[a:b]
+checks = sum(1 for line in tbl.splitlines() if line.strip().startswith('{"'))
+assert checks == 15, f"risk/gate.go checks 应为15，实到{checks}"
+PY
+
+# ⑦ 两处 overseas 黄金例外文本在位
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "overseas 黄金例外缺失（§273 ⑦）"
+import pathlib
+c = pathlib.Path("internal/newsagent/classifier.go").read_text(encoding="utf-8")
+l = pathlib.Path("internal/llm/llm.go").read_text(encoding="utf-8")
+kw = "不得判为海外盘面噪音"
+assert kw in c, "classifier.go 缺黄金例外"
+assert "不得按" in l and "海外行情播报" in l, "llm.go 缺黄金例外"
+PY
+
+# ⑧ 宏观字段与支撑/压力/长期看空符号在位（粗粒度负锁交给行为腿）
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "宏观/支撑压力/长期看空符号缺失（§273 ⑧）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
+for sym in ["RealRateDirection","WarImpact","CalcSupportResistance","NearSupport","HasRoomToResistance","LongBearish","WarBuyBlocked"]:
+    assert sym in s, f"缺符号 {sym}"
+PY
+
+# ⑨ 桥接层存在、直调 OnSignals、不调用 SetStrategyPools
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "桥接层锚点不符（§273 ⑨）"
+import pathlib
+s = pathlib.Path("internal/engine/gold_paper_bridge.go").read_text(encoding="utf-8")
+assert "func (r *Registry) DispatchGoldPaper" in s, "缺 DispatchGoldPaper"
+assert "OnSignals(" in s, "未直调 paper.OnSignals"
+assert "SetStrategyPools(" not in s, "不得调用 SetStrategyPools 改动个股池"
+assert 'StrategyType: ""' in s, "黄金信号须走空主池"
+PY
+
+# ⑩ 既有个股链路锚点未变（dispatchPaperSignals / signalctl 白名单）
+CNT273=$((CNT273 + 1))
+python3 - <<'PY' || fail273 "既有个股链路锚点漂移（§273 ⑩）"
+import pathlib
+r = pathlib.Path("internal/engine/registry.go").read_text(encoding="utf-8")
+c = pathlib.Path("internal/signalctl/signalctl.go").read_text(encoding="utf-8")
+assert "func (r *Registry) dispatchPaperSignals" in r, "dispatchPaperSignals 缺失"
+assert "dragon" in c and "double_bump" in c, "signalctl 白名单锚点漂移"
+PY
+
+# ⑪ 行为腿：黄金相关断言全绿
+CNT273=$((CNT273 + 1))
+GO273_RC=0
+go test ./internal/assetclass ./internal/goldsignal ./internal/engine -count=1 \
+	-run 'TestIsGoldETF|TestBuiltinGoldETFSet|TestFilterLiveEligibleBuysIdentity|TestDualSource|TestSupportResistance|TestBuySignalRequiresDualConfirm|TestBearishAndProfitExitTexts|TestMacro|TestWarNeverImpliesBullish|TestNoStockTradingImports|TestGoldBridge|TestGoldEventLevel|TestTakeProfitDefault' \
+	>/dev/null 2>&1 || GO273_RC=$?
+[ "$GO273_RC" = "0" ] || fail273 "黄金行为腿未过（退出码 ${GO273_RC}）"
+
+[ "${B273_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §273 §GOLD-NO-LIVE 锁通过（20只清单/实盘双闸/桥接隔离/宏观三锥/契约冻结，累计判定点 ${CNT273}）"
+echo "==> 全部通过"
 echo ""

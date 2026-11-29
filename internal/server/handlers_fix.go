@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 
+	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/auth"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
@@ -2870,6 +2871,15 @@ func normalizeWatchStockCode(raw string) (string, error) {
 	}
 	if len(code) != 6 || !allAsciiDigits(code) {
 		return "", fmt.Errorf("股票代码须为 6 位数字（可带 .SH/.SZ/.BJ 后缀）")
+	}
+	// §GOLD-WATCHLIST：黄金相关ETF精确 20 只 + 名称兜底放行，其余基金/指数/转债仍拒。
+	// 必须放在 aStockMarket 之前：ETF 的 51/15/517 段在个股判定里返回空串。
+	// 只认黄金代码段，个股段永不命中；自选本身不产生实盘单（实盘由分发闸拦截）。
+	if goldMarket := assetclass.GoldETFMarket(code); goldMarket != "" {
+		if market != "" && market != goldMarket {
+			return "", fmt.Errorf("市场与代码不匹配：%s 应为 %s", code, goldMarket)
+		}
+		return code, nil
 	}
 	expected := aStockMarket(code)
 	if expected == "" {

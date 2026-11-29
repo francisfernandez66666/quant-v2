@@ -8,6 +8,7 @@ package engine
 import (
 	"time"
 
+	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/signalctl"
@@ -28,11 +29,33 @@ func (e *Engine) dispatchLive(buys []combat_agent.Signal, live map[string]*data.
 	e.dispatchLiveSource(buys, live, prune, now, false)
 }
 
+// filterLiveEligibleBuys 剔除黄金ETF买入信号；其余信号按原顺序原样返回。
+// 放在本文件（而非 assetclass 包）避免给叶子包引入 combat_agent 依赖；
+// 个股恒等证明：IsGoldETF("600000","贵州茅台")==false，out 与 in 逐元素相同。
+func filterLiveEligibleBuys(in []combat_agent.Signal) []combat_agent.Signal {
+	// 无输入时直接返回原切片，避免无谓分配（与调用方 len==0 早退叠加）。
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]combat_agent.Signal, 0, len(in))
+	for _, s := range in {
+		// 仅按代码与名称识别黄金ETF，命中即跳过；黄金股ETF同样拦截。
+		if assetclass.IsGoldETF(s.Code, s.Name) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // dispatchLiveSource 与 dispatchLive 同语义，额外声明调用方是否允许消费当日影子读数。
 // allowShadowReadout=true 只允许主循环传入；5 秒轮传 false，避免它抢先烧掉每日唯一一行。
 // English: same admission path with an explicit "may consume the daily shadow readout" flag;
 // only the main cycle passes true, so the 5s loop cannot burn the once-per-day line.
 func (e *Engine) dispatchLiveSource(buys []combat_agent.Signal, live map[string]*data.StockInfo, prune bool, now time.Time, allowShadowReadout bool) {
+	// §GOLD-LIVE-EXCLUSION：黄金相关ETF只做信号+模拟盘，不进实盘自动下单。
+	// 过滤放在所有 annotate/Evaluate/autoPlace 之前；个股信号原样保留，恒等由断言 5 锁定。
+	buys = filterLiveEligibleBuys(buys)
 	if len(buys) == 0 {
 		return
 	}

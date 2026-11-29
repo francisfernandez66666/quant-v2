@@ -44,11 +44,13 @@ import (
 	"time"
 	_ "time/tzdata" // §TZ1 内嵌 IANA 时区库：Windows/精简容器保证 Asia/Shanghai 可加载
 
+	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/auth"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/display"
 	"quant-trading-v2/internal/engine"
+	"quant-trading-v2/internal/goldsignal"
 	"quant-trading-v2/internal/llm"
 	"quant-trading-v2/internal/llmcfg"
 	"quant-trading-v2/internal/metrics"
@@ -911,6 +913,41 @@ func run() int {
 		}
 	}()
 
+	// §GOLD-SIGNAL 黄金信号独立 goroutine（15s 节奏，不改引擎主循环）。
+	// 只产出 Event，经 registry 桥接层推送提醒并投递模拟盘；实盘零参与。
+	// 交易窗口：沪金日盘 09:00–15:00 / 夜盘 21:00–次日 02:30，或伦敦金 08:00–次日 04:00（北京时间）。
+	// 用独立 ctx（随 scoreLoopCtx 取消），停机时自动退出。
+	rules0 := cfgMgr.Get()
+	assetclass.RegisterExtraGoldETF(rules0.GoldETF.ExtraCodes)
+	goldRunner := goldsignal.NewRunner(&goldsignal.SinaFuturesProvider{}, llmClient, marketAPI, dataDir)
+	goldRunner.SetQuoteFn(registry.GoldQuoteFn())
+	if rules0.GoldSignal.TakeProfitPct > 0 {
+		goldRunner.SetTakeProfitPct(rules0.GoldSignal.TakeProfitPct)
+	}
+	goldCtx, goldCancel := context.WithCancel(scoreLoopCtx)
+	defer goldCancel()
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-goldCtx.Done():
+				return
+			case <-ticker.C:
+				// 非交易窗口跳过，避免夜间无意义外呼。
+				if !inGoldTradingWindow(time.Now()) {
+					continue
+				}
+				events := goldRunner.RunOnce(goldCtx)
+				if len(events) == 0 {
+					continue
+				}
+				registry.PublishGoldAlerts(events)
+				registry.DispatchGoldPaper(events, registry.GoldQuotes())
+			}
+		}
+	}()
+
 	// 主循环：按市场时段驱动所有账号引擎。
 	// 盘前（8:30-9:15）"跑完即排下一轮"：等待异步引擎完成后立即触发下一轮，最大化新闻归因轮次，
 	// 让昨夜晚间新闻在开盘前尽可能完成 LLM 归因（配合未归因队列失败重试）；
@@ -1386,4 +1423,26 @@ func checkDataCoverageOnce(db *store.DB, n *notify.Notifier) {
 		// 不再额外直调 PushGateway（双发去重设计见 internal/notify/notify.go Push 注释）。
 		n.Push(msg)
 	}
+}
+
+// inGoldTradingWindow 判断黄金信号轮询的交易窗口（北京时间，§4.4）。
+// 沪金日盘 09:00–15:00、夜盘 21:00–次日 02:30；伦敦金 08:00–次日 04:00。
+// 任一源在窗口内即轮询；真正的双源有效性由 goldsignal 内部判定。
+func inGoldTradingWindow(t time.Time) bool {
+	h := t.Hour()
+	m := t.Minute()
+	minute := h*60 + m
+	// 日盘 09:00–15:00（540–900）。
+	if minute >= 9*60 && minute <= 15*60 {
+		return true
+	}
+	// 沪金夜盘 21:00–24:00（1260–1440）。
+	if minute >= 21*60 {
+		return true
+	}
+	// 次日 00:00–02:30（0–150）与伦敦金早盘 08:00–09:00（480–540）。
+	if minute <= 2*60+30 || (minute >= 8*60 && minute < 9*60) {
+		return true
+	}
+	return false
 }
