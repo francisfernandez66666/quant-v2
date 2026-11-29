@@ -30595,6 +30595,17 @@ GO_RC=0
 go test ./internal/scheduler -run 'TestNightlyBacktestPayloadConcurrency|TestLastAvgExcess|TestNoTimeLimitBacktestScope|TestNoTimeLimitBacktestYieldsAtTradingWindow' -count=1 >/dev/null 2>&1 || GO_RC=$?
 [ "$GO_RC" = "0" ] || fail269 "调度透传/结果聚合/§264 回归腿未过（§269 ⑥）"
 
+# ⑦ 常驻硬配额数字（owner 2026-11-29：单核 80% / 双核 160%，内存 3000M）
+CNT269=$((CNT269 + 1))
+python3 - <<'PY' || fail269 "现役 researchd 常驻配额数字不对（§269 ⑦）"
+import pathlib
+s = pathlib.Path("deploy/gz-ubuntu/quant-research.service").read_text(encoding="utf-8")
+assert "CPUQuota=160%" in s, "双核 160% 未落模板"
+assert "MemoryHigh=3000M" in s and "MemoryMax=3000M" in s, "内存 3000M 未落模板"
+assert "CPUQuota=60%" not in s and "MemoryHigh=500M" not in s, "旧 60%/500M 口径残留"
+assert "scheduler.NightlyEligible" in s, "放开配额不等于取消时段退避：注释锚点丢失"
+PY
+
 [ "${B269_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §269 §BATCH-BT-PARALLEL 锁通过（配置硬钳/透传/安全边界/单槽/权威键/行为腿，累计判定点 ${CNT269}）"
+echo "ok - §269 §BATCH-BT-PARALLEL 锁通过（配置硬钳/透传/安全边界/单槽/权威键/配额数字/行为腿，累计判定点 ${CNT269}）"
 echo ""
