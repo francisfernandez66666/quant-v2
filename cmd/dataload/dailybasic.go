@@ -13,6 +13,10 @@
 // 复读断言（§260 A3 同款）：backfill 收尾 SELECT MAX(trade_date) WHERE float_share>0，
 // 末行 < 目标日 ⇒ exit 1。缺数不许当成功——那会让"上游悄悄停更"伪装成回填完成。
 //
+// §C.8（2026-11-29 23:0x）：断点尺是**全局最大已补日**，单日验腿把末日顶到最新日后，
+// 常规 `day<=done` 会把更早的全部历史跳过且复读仍报 OK。一次性工单必须显式 `--no-resume`
+// 才能从 start 全量补空列；日更腿保持原断点口径不动。
+//
 // English: tushare daily_basic backfill that fills only NULL columns, with auth.json token
 // resolution and a hard end-date readback assertion.
 package main
@@ -98,10 +102,30 @@ func dailyBasicColsToRows(src []data.TushareRow) []map[string]any {
 	return out
 }
 
+// dailyBasicPendingDays 按断点挑出待补交易日，返回 (待补清单, 跳过数)。
+// noResume=true 时完全忽略断点：单日验腿把 float_share 末日顶到最新日后，
+// 常规 "day<=done" 会把整段历史跳过、复读却仍报成功，必须给一次性工单显式出口。
+func dailyBasicPendingDays(dates []string, done string, noResume bool) ([]string, int) {
+	if noResume || done == "" {
+		return dates, 0
+	}
+	pending := make([]string, 0, len(dates))
+	skipped := 0
+	for _, day := range dates {
+		if day <= done {
+			skipped++
+			continue
+		}
+		pending = append(pending, day)
+	}
+	return pending, skipped
+}
+
 // runDailyBasicBackfill 逐交易日补列：--backfill 从 start 到 end，--date 单日。
 // 断点续传按目标列（float_share）的库内最大日期推进：已有值的日期直接跳过，
 // 避免每次重跑都把 1673 个交易日重新请求一遍（限流下那是 14 分钟白跑）。
-func runDailyBasicBackfill(db *store.DB, token, authPath, start, end, singleDay string) error {
+// noResume 是 §C.8 一次性工单出口（中段空洞 / 末日被单日验腿顶高）。
+func runDailyBasicBackfill(db *store.DB, token, authPath, start, end, singleDay string, noResume bool) error {
 	if token == "" {
 		var err error
 		token, err = tushareTokenFromAuth(authPath)
@@ -134,14 +158,10 @@ func runDailyBasicBackfill(db *store.DB, token, authPath, start, end, singleDay 
 	if err != nil {
 		return fmt.Errorf("读 daily_basic 补列断点失败: %w", err)
 	}
+	pending, skipped := dailyBasicPendingDays(dates, done, noResume)
 	total := 0
-	skipped := 0
 	target := dates[len(dates)-1]
-	for _, day := range dates {
-		if done != "" && day <= done {
-			skipped++
-			continue
-		}
+	for _, day := range pending {
 		rows, err := c.DailyBasicByDate(day)
 		if err != nil {
 			return fmt.Errorf("%s 拉取失败: %w", day, err)
@@ -158,7 +178,12 @@ func runDailyBasicBackfill(db *store.DB, token, authPath, start, end, singleDay 
 	if err != nil {
 		return fmt.Errorf("复读 daily_basic 末行失败: %w", err)
 	}
-	log.Printf("DAILY_BASIC_BACKFILL to=%s rows=%d skipped_days=%d", last, total, skipped)
+	resume := "on"
+	if noResume {
+		resume = "off"
+	}
+	log.Printf("DAILY_BASIC_BACKFILL to=%s rows=%d skipped_days=%d resume=%s target=%s",
+		last, total, skipped, resume, target)
 	if last == "" || last < target {
 		return fmt.Errorf("DAILY_BASIC_BACKFILL 末行 %s < 目标日 %s（上游无数据或写入失败，判红）", last, target)
 	}

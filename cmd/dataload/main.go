@@ -154,6 +154,7 @@ func main() {
 	case "dailybasic":
 		// §C（2026-11-29）：tushare daily_basic 逐列补空（只 UPDATE 空列，不覆盖 baostock
 		// 已有估值列）。--date 单日；否则 --start/--end 区间，按 float_share 末日断点续传。
+		// §C.8：--no-resume 供一次性工单忽略断点（末日被单日验腿顶高时，常规断点会全跳过）。
 		// token 缺省从 auth.json configs 读，显式 --token 优先。
 		single := ""
 		if *dailyDate != "" && *backfill {
@@ -164,7 +165,7 @@ func main() {
 		} else if !*backfill {
 			log.Fatalf("dailybasic: 区间模式必须显式带 --backfill（防误跑全历史 1673 次调用）；单日请用 --date")
 		}
-		if err := runDailyBasicBackfill(db, *token, *authPath, cntime.CompactDay(*start), cntime.CompactDay(*end), single); err != nil {
+		if err := runDailyBasicBackfill(db, *token, *authPath, cntime.CompactDay(*start), cntime.CompactDay(*end), single, *noResume); err != nil {
 			log.Fatalf("dailybasic 失败: %v", err)
 		}
 	case "index":

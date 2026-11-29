@@ -30826,6 +30826,19 @@ grep -qF 'daily_basic_src=tushare_daily_basic' internal/btreplay/series_input.go
 grep -qF 'DailyBasicSourceTushare' internal/store/daily_basic_backfill.go \
 	|| fail272 "来源常量真源缺失（§272 ⑥）"
 
+# ⑦ §C.8：断点被单日验腿顶高时，必须允许 --no-resume 从 start 全量补（静默跳过=假成功）
+CNT272=$((CNT272 + 1))
+python3 - <<'PY' || fail272 "一次性工单 no-resume 接线缺失（§272 ⑦）"
+import pathlib
+d = pathlib.Path("cmd/dataload/dailybasic.go").read_text(encoding="utf-8")
+m = pathlib.Path("cmd/dataload/main.go").read_text(encoding="utf-8")
+assert 'func dailyBasicPendingDays' in d, "缺待补日挑选项"
+assert 'noResume bool' in d and 'noResume' in d.split('func runDailyBasicBackfill')[1].split('for _, day := range pending')[0], "断点未按 noResume 分流"
+assert 'single, *noResume)' in m, "CLI 未把 --no-resume 透传给 dailybasic"
+PY
+go test ./cmd/dataload -run 'TestDailyBasicNoResumeIgnoresFilledTail' -count=1 >/dev/null 2>&1 \
+	|| fail272 "no-resume 行为腿未过（末日顶高仍跳历史，§272 ⑦）"
+
 [ "${B272_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §272 §DAILY-BASIC-BACKFILL 锁通过（逐列守卫/auth token/unit+timer/复读断言/行为腿，累计判定点 ${CNT272}）"
+echo "ok - §272 §DAILY-BASIC-BACKFILL 锁通过（逐列守卫/auth token/unit+timer/复读断言/行为腿/no-resume，累计判定点 ${CNT272}）"
 echo ""

@@ -43,6 +43,27 @@ func TestDailyBasicTokenFromAuth(t *testing.T) {
 	}
 }
 
+// TestDailyBasicNoResumeIgnoresFilledTail §C.8 回归锁：单日验腿把断点末日顶到最新日后，
+// 常规断点会把更早的全部历史跳过（复读仍报 OK 的静默失效），--no-resume 必须无视断点。
+func TestDailyBasicNoResumeIgnoresFilledTail(t *testing.T) {
+	dates := []string{"20200102", "20200103", "20261126", "20261127"}
+	if pending, skipped := dailyBasicPendingDays(dates, "20261127", false); len(pending) != 0 || skipped != 4 {
+		t.Fatalf("断点顶到末日时常规口径应全跳过，got pending=%v skipped=%d", pending, skipped)
+	}
+	pending, skipped := dailyBasicPendingDays(dates, "20261127", true)
+	if len(pending) != 4 || skipped != 0 {
+		t.Fatalf("--no-resume 必须从 start 全量补历史，got pending=%v skipped=%d", pending, skipped)
+	}
+	for i, day := range pending {
+		if day != dates[i] {
+			t.Fatalf("待补清单顺序被改：第 %d 天 got %s want %s", i, day, dates[i])
+		}
+	}
+	if pending, skipped := dailyBasicPendingDays(dates, "", false); len(pending) != 4 || skipped != 0 {
+		t.Fatalf("空断点应全量补，got pending=%v skipped=%d", pending, skipped)
+	}
+}
+
 func TestDailyBasicRowMappingCompactDay(t *testing.T) {
 	src := []data.TushareRow{
 		{"ts_code": "000001.SZ", "trade_date": "2026-11-26", "float_share": 1234.0, "pe_ttm": 12.0, "unknown_col": "ignore"},
