@@ -2,7 +2,8 @@
 #
 # 为什么是 oneshot 而不是普通 timer：本账号 tushare daily_basic 实配额 1 次/分钟
 # （code=40203），1672 个交易日约 28 小时；同步前台跑不现实。CLI 对 40203 做 65s
-# 同日退避重试，逐日顺序写入，常规末日断点天然正确（首日 20200102 已由 --no-resume 修正）。
+# 同日退避重试，逐日顺序写入。必须带 --no-resume：库内 float_share 末日已被白天单日验腿
+# 顶到 20261127，常规末日断点会把整段历史全跳过（§C.8 静默失效）。
 #
 # 与日更腿共用 quant-dataload.lock：长工单期间 15:45 日更腿等待 180s 后跳过属预期，
 # 长工单本身逐日覆盖到 20261127；收尾后 timer 恢复常态。
@@ -13,7 +14,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/flock -w 600 /var/lib/quant-trading-v2/quant-dataload.lock /opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db --auth-path /var/lib/quant-trading-v2/auth.json --backfill --start 20200102 --end 20261127 dailybasic
+ExecStart=/usr/bin/flock -w 600 /var/lib/quant-trading-v2/quant-dataload.lock /opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db --auth-path /var/lib/quant-trading-v2/auth.json --backfill --no-resume --start 20200102 --end 20261127 dailybasic
 Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
 User=quant
 Group=quant
