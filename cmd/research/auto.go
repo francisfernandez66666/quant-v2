@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"quant-trading-v2/internal/backtest"
@@ -1087,6 +1088,17 @@ func cmdDiscoverPatterns(db *store.DB, args []string) {
 // English: runs a B4 full-chain backtest on the most recent factor candidate and backfills its
 // avg_excess. --id defaults to the newest proposed factor candidate. Used by the nightly job's
 // backtest step (when enabled) to fill the "全链路回测" field with a real excess.
+// candidateBacktestParams 单候选 B4 回测参数（并发 worker 只读，避免闭包捕获 flag 指针）。
+type candidateBacktestParams struct {
+	start, end  string
+	h           int
+	minStocks   int
+	minLimitUps int
+	topK        int
+	maxPerDay   int
+	minBtEvents int
+}
+
 func cmdBacktestCandidate(db *store.DB, args []string) {
 	fs := flag.NewFlagSet("backtest", flag.ExitOnError)
 	start := fs.String("start", "20200101", "起始日期 YYYYMMDD")
@@ -1099,9 +1111,10 @@ func cmdBacktestCandidate(db *store.DB, args []string) {
 	topK := fs.Int("top-k", 5, "B4 回测每事件选股数")
 	maxPerDay := fs.Int("max-per-day", 1, "B4 回测每日最多事件数")
 	minBtEvents := fs.Int("min-bt-events", 0, "C3b 事件数护栏：回测事件 < 此值时 Reason 追加统计意义弱标注")
+	concurrency := fs.Int("backtest-concurrency", 1, "夜间批量候选回测并发（硬钳 1..2，仅 --since 多候选生效）")
 	fs.Parse(args)
 
-	// A2 夜间配对回测：--since 指定后回填该日以来全部 proposed factor 候选（逐一回测），
+	// A2 夜间配对回测：--since 指定后回填该日以来全部 proposed factor 候选，
 	// 不再只认最近一条——多轮 top-N 产出的冠军/亚军都会被回填 avg_excess。
 	cands, err := factorCandidatesForBackfill(db, *id, *since)
 	if err != nil {
@@ -1111,75 +1124,145 @@ func cmdBacktestCandidate(db *store.DB, args []string) {
 		log.Printf("无可回测的因子候选")
 		return
 	}
-	for _, c := range cands {
-		// 解析候选：factors 为 JSON 数组，weights 为复合结构 {"weights":{...},"directions":{...}}
-		factors, err := parseFactorsJSON(c.Factors)
-		if err != nil {
-			log.Fatalf("解析候选因子失败: %v", err)
-		}
-		weights, directions, err := parseFactorWeightsJSON(c.Weights)
-		if err != nil {
-			log.Fatalf("解析候选权重失败: %v", err)
-		}
-
-		log.Printf("回测候选 #%d 因子=%v…", c.ID, factors)
-		bopts := backtest.DefaultOptions()
-		bopts.Start, bopts.End = *start, *end
-		bopts.Horizons = []int{*h}
-		bopts.MinLimitUps = *minLimitUps
-		bopts.MaxPerDay = *maxPerDay
-		bopts.Rule = backtest.DefaultRule()
-		bopts.Rule.Factors = factors
-		bopts.Rule.Directions = directions
-		bopts.Rule.Weights = weights
-		bopts.Rule.TopK = *topK
-		bopts.Rule.MinStocks = *minStocks
-		// 断点续跑：候选 ID 传给 backtest.Run——每事件先读 backtest_event_results 缓存，
-		// 命中即复用（同一候选重跑/中断后续跑只重算未缓存事件）；多候选逐一回测也受益。
-		// English: checkpoint-resume — the candidate ID is passed to backtest.Run so each event first
-		// reads the backtest_event_results cache and reuses hits (reruns / resumes after interruption only
-		// recompute uncached events).
-		bopts.CandidateID = c.ID
-		// 进度上报：每推进 10% 打印一次"回测进度 xx%"（供 HTTP 层逐行解析 → 前端进度条）。
-		// English: report progress — print "回测进度 xx%" every 10% so the HTTP layer can parse it
-		// line-by-line and drive the frontend progress bar.
-		lastPct := 0
-		bopts.OnProgress = func(done, total int) {
-			if total <= 0 {
-				return
-			}
-			pct := done * 100 / total
-			if pct >= lastPct+10 {
-				lastPct = pct
-				log.Printf("回测进度 %d%% (%d/%d)", pct, done, total)
-			}
-		}
-		rep, err := backtest.Run(db, bopts)
-		if err != nil {
-			log.Fatalf("B4 回测失败: %v", err)
-		}
-		avgExcess := 0.0
-		if v, ok := rep.AvgExcess[*h]; ok {
-			avgExcess = v
-		}
-		if err := db.UpdateCandidateAvgExcess(c.ID, avgExcess); err != nil {
-			log.Fatalf("回填 avg_excess 失败: %v", err)
-		}
-		// §B4-FRESH-EXCESS（2026-11-28 owner）：候选详情里的「多赚 X%」此前恒取 reason 里的
-		// `反推超额=`（发现阶段反推值，永不更新），B4 真回测回填后仍显示老数字，用户无从判断
-		// 结果是否已刷新。这里把本次 B4 超额另起一个权威键，前端优先取它、旧键只作缺测兜底。
-		reason := fmt.Sprintf(" B4事件=%d 入选=%d 平均超额=%.4f（已回填） 最新回测超额=%.4f",
-			rep.TotalEvents, rep.TotalPicks, avgExcess, avgExcess)
-		// C3b 事件数护栏：事件不足 → Reason 标注统计意义弱，前端提示。
-		if *minBtEvents > 0 && rep.TotalEvents < *minBtEvents {
-			reason += fmt.Sprintf(" 事件不足(%d<%d) 统计意义弱", rep.TotalEvents, *minBtEvents)
-		}
-		if err := db.AppendCandidateReason(c.ID, reason); err != nil {
-			log.Fatalf("追加候选 Reason 失败: %v", err)
-		}
-		log.Printf("B4 回测完成: 候选 #%d 事件=%d 入选=%d 平均超额=%.4f（已回填）",
-			c.ID, rep.TotalEvents, rep.TotalPicks, avgExcess)
+	unique := uniqueCandidates(cands)
+	workers := effectiveBacktestConcurrency(*since, len(unique), *concurrency)
+	params := candidateBacktestParams{
+		start: *start, end: *end, h: *h, minStocks: *minStocks,
+		minLimitUps: *minLimitUps, topK: *topK, maxPerDay: *maxPerDay, minBtEvents: *minBtEvents,
 	}
+
+	// §BATCH-BT-PARALLEL（2026-11-29 owner）：安全边界内并发——
+	// 只并发夜间 --since 批量、硬钳 1..2、候选 ID 去重；worker/busy/CAS/抢占仍是单槽，
+	// 发现类与战法库回放不并发。每个候选独立 *backtest.Options 与缓存键，共享 *store.DB
+	// 由 WAL + busy_timeout(30s) 串行写，AppendCandidateReason 只在不同 ID 上并行。
+	sem := make(chan struct{}, workers)
+	errCh := make(chan error, len(unique))
+	excesses := make([]float64, len(unique))
+	var wg sync.WaitGroup
+	for i, c := range unique {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int, c store.Candidate) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ex, err := backtestOneCandidate(db, c, params)
+			excesses[i] = ex
+			if err != nil {
+				errCh <- fmt.Errorf("候选 #%d: %w", c.ID, err)
+			}
+		}(i, c)
+	}
+	wg.Wait()
+	close(errCh)
+
+	// 汇总行必须是最后一条「平均超额=」：worker 的 avgExcessRe 取最后匹配，
+	// 与 §265「最后一次回填为准」同口径；并发下取各候选均值，确定性不依赖完成顺序。
+	sum := 0.0
+	for _, v := range excesses {
+		sum += v
+	}
+	avg := 0.0
+	if len(excesses) > 0 {
+		avg = sum / float64(len(excesses))
+	}
+	log.Printf("批量 B4 回测完成: 候选=%d 并发=%d 平均超额=%.4f", len(unique), workers, avg)
+	var errs []string
+	for e := range errCh {
+		errs = append(errs, e.Error())
+	}
+	if len(errs) > 0 {
+		log.Fatalf("批量 B4 回测失败 %d/%d: %s", len(errs), len(unique), strings.Join(errs, "; "))
+	}
+}
+
+// backtestOneCandidate 跑单条候选并回写 avg_excess/reason；并发 worker 各自持有一份入参。
+func backtestOneCandidate(db *store.DB, c store.Candidate, p candidateBacktestParams) (float64, error) {
+	// factors 为 JSON 数组，weights 为 {"weights":{...},"directions":{...}}。
+	factors, err := parseFactorsJSON(c.Factors)
+	if err != nil {
+		return 0, fmt.Errorf("解析候选因子失败: %w", err)
+	}
+	weights, directions, err := parseFactorWeightsJSON(c.Weights)
+	if err != nil {
+		return 0, fmt.Errorf("解析候选权重失败: %w", err)
+	}
+	log.Printf("回测候选 #%d 因子=%v…", c.ID, factors)
+	bopts := backtest.DefaultOptions()
+	bopts.Start, bopts.End = p.start, p.end
+	bopts.Horizons = []int{p.h}
+	bopts.MinLimitUps = p.minLimitUps
+	bopts.MaxPerDay = p.maxPerDay
+	bopts.Rule = backtest.DefaultRule()
+	bopts.Rule.Factors = factors
+	bopts.Rule.Directions = directions
+	bopts.Rule.Weights = weights
+	bopts.Rule.TopK = p.topK
+	bopts.Rule.MinStocks = p.minStocks
+	// 断点续跑：候选 ID 即事件缓存键，重跑/中断续跑只重算未缓存事件。
+	bopts.CandidateID = c.ID
+	// 进度行末尾带候选 ID：worker 的 taskProgressRe 只认「回测进度 N%」，
+	// 因此 ID 必须放在数字之后，不能插在「进度」与数字之间。
+	lastPct := 0
+	bopts.OnProgress = func(done, total int) {
+		if total <= 0 {
+			return
+		}
+		pct := done * 100 / total
+		if pct >= lastPct+10 {
+			lastPct = pct
+			log.Printf("回测进度 %d%% (%d/%d) #候选%d", pct, done, total, c.ID)
+		}
+	}
+	rep, err := backtest.Run(db, bopts)
+	if err != nil {
+		return 0, fmt.Errorf("B4 回测失败: %w", err)
+	}
+	avgExcess := 0.0
+	if v, ok := rep.AvgExcess[p.h]; ok {
+		avgExcess = v
+	}
+	if err := db.UpdateCandidateAvgExcess(c.ID, avgExcess); err != nil {
+		return 0, fmt.Errorf("回填 avg_excess 失败: %w", err)
+	}
+	// §B4-FRESH-EXCESS（2026-11-28 owner）：本次 B4 超额另起权威键，前端优先取它，
+	// 旧 `反推超额=` 只作缺测兜底。
+	reason := fmt.Sprintf(" B4事件=%d 入选=%d 平均超额=%.4f（已回填） 最新回测超额=%.4f",
+		rep.TotalEvents, rep.TotalPicks, avgExcess, avgExcess)
+	if p.minBtEvents > 0 && rep.TotalEvents < p.minBtEvents {
+		reason += fmt.Sprintf(" 事件不足(%d<%d) 统计意义弱", rep.TotalEvents, p.minBtEvents)
+	}
+	if err := db.AppendCandidateReason(c.ID, reason); err != nil {
+		return 0, fmt.Errorf("追加候选 Reason 失败: %w", err)
+	}
+	log.Printf("B4 回测完成: 候选 #%d 事件=%d 入选=%d 平均超额=%.4f（已回填）",
+		c.ID, rep.TotalEvents, rep.TotalPicks, avgExcess)
+	return avgExcess, nil
+}
+
+// effectiveBacktestConcurrency 安全边界：只有夜间 --since 批量且候选≥2 才允许并发，
+// 请求值硬钳 1..2；单条/手动 --id/非批量一律 1。
+func effectiveBacktestConcurrency(since string, count, requested int) int {
+	if since == "" || count < 2 || requested < 2 {
+		return 1
+	}
+	if requested > 2 {
+		return 2
+	}
+	return requested
+}
+
+// uniqueCandidates 保留首次出现顺序去重：同一候选 ID 并行会撕裂 AppendCandidateReason 的读-改-写。
+func uniqueCandidates(cands []store.Candidate) []store.Candidate {
+	seen := make(map[int64]bool, len(cands))
+	out := make([]store.Candidate, 0, len(cands))
+	for _, c := range cands {
+		if seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		out = append(out, c)
+	}
+	return out
 }
 
 // factorCandidatesForBackfill 选择本次回测要回填的 proposed factor 候选：

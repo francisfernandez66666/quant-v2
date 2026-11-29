@@ -285,3 +285,26 @@ func TestNotifyNtfyChannelRoundTrip(t *testing.T) {
 		t.Fatalf("默认配置不应启用 ntfy 通道, got %q", zero.Notify.NtfyTopic)
 	}
 }
+
+// TestSchedulerBacktestConcurrencyParsing §BATCH-BT-PARALLEL（2026-11-29）：新键必须逐键
+// 解析并硬钳 1..2；漏解析就是「配置页能改、researchd 不读」的死键。
+func TestSchedulerBacktestConcurrencyParsing(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":2}}}`, 2},
+		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":0}}}`, 1},
+		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":-9}}}`, 1},
+		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":99}}}`, 2},
+		{`{"rules":{"scheduler":{}}}`, 1},
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(tc.raw), 0600); err != nil {
+			t.Fatalf("写配置失败: %v", err)
+		}
+		if got := LoadSchedulerConfig(p).BacktestCandidateConcurrency; got != tc.want {
+			t.Errorf("%s: got %d want %d", tc.raw, got, tc.want)
+		}
+	}
+}

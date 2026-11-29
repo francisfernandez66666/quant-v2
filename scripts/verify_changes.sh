@@ -30044,7 +30044,7 @@ GO_TEST_RC=0
 go test ./internal/btreplay/... ./internal/factor/... ./internal/research/... \
 	./internal/strategies/factor/... ./internal/signalctl/ ./internal/store/ ./internal/cntime/ \
 	./internal/scheduler/ ./internal/data/ ./internal/config/ ./cmd/backfill_stock_moneyflow/... \
-	./cmd/dataload/... -count=1 >/dev/null 2>&1 || GO_TEST_RC=$?
+	./cmd/dataload/... ./cmd/research/... -count=1 >/dev/null 2>&1 || GO_TEST_RC=$?
 [ "$GO_TEST_RC" = "0" ] || fail262 "改动面包未全绿（§262 ②）"
 
 # ②b §5.5 那两条假红（休市日必红）必须在改动后的树上单独复跑，不靠"整包绿"。
@@ -30509,4 +30509,92 @@ grep -qF '.signal-card-dock' web/src/styles.css || fail268 "停靠点隐藏样�
 
 [ "${B268_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §268 §UI-CLEAN 锁通过（焦点层级/双端断点/无浮层/通知在，累计判定点 ${CNT268}）"
+echo ""
+
+# ── §269 §BATCH-BT-PARALLEL（2026-11-29 owner：日常 research 在安全边境内并发）──
+echo "==> 269 §BATCH-BT-PARALLEL（候选级有界并发，worker 单槽不动）..."
+fail269() {
+	echo "--- FAIL: §269 $*"
+	FAIL=1
+	B269_FAILED=1
+}
+CNT269=0
+
+# ① 配置键逐键解析 + 硬钳 1..2（漏解析＝死键，不钳＝小机被无限 goroutine 挤爆）
+CNT269=$((CNT269 + 1))
+python3 - <<'PY' || fail269 "并发配置键/硬钳缺失（§269 ①）"
+import pathlib
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+assert 'BacktestCandidateConcurrency int `json:"backtest_candidate_concurrency"`' in c, "SchedulerConfig 缺并发键"
+assert 'cfgInt(m, "backtest_candidate_concurrency")' in c, "LoadSchedulerConfig 漏解析并发键（死键）"
+assert 'if v > 2 {' in c and 'v = 2' in c, "并发上限未硬钳 2"
+assert 'BacktestCandidateConcurrency: 1' in c, "默认并发必须 1（旧行为）"
+PY
+
+# ② 并发度只能从配置经 nightly payload → run-task → CLI 单线透传
+CNT269=$((CNT269 + 1))
+python3 - <<'PY' || fail269 "payload 透传链断裂（§269 ②）"
+import pathlib
+w = pathlib.Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
+r = pathlib.Path("cmd/research/runtask.go").read_text(encoding="utf-8")
+a = pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8")
+assert '"backtest-concurrency": cfg.BacktestCandidateConcurrency' in w, "nightly payload 未带并发度"
+assert '"min-stocks", "backtest-concurrency"' in r, "run-task 未把并发度透传给 CLI"
+assert 'fs.Int("backtest-concurrency", 1' in a, "CLI 缺并发 flag 或默认值不是 1"
+PY
+
+# ③ 安全边界：只有 --since 多候选才并发、去重、有界信号量、末尾汇总行取最后一条
+CNT269=$((CNT269 + 1))
+python3 - <<'PY' || fail269 "并发边界被放宽（§269 ③）"
+import pathlib
+a = pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8")
+w = pathlib.Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
+assert 'if since == "" || count < 2 || requested < 2 {' in a, "非批量/单候选必须保持串行"
+assert 'if requested > 2 {' in a, "CLI 侧缺第二道硬钳"
+assert 'seen[c.ID]' in a and 'uniqueCandidates' in a, "候选 ID 未去重（同 ID 会撕裂 reason）"
+assert 'make(chan struct{}, workers)' in a, "并发未用有界信号量"
+assert '批量 B4 回测完成: 候选=%d 并发=%d 平均超额=%.4f' in a, "缺末尾汇总行"
+assert 'lastAvgExcess(fullOut)' in w, "worker 未取最后一条平均超额"
+PY
+
+# ④ worker 仍单槽：busy/CAS/抢占/看门狗一个都不许被并发化
+CNT269=$((CNT269 + 1))
+python3 - <<'PY' || fail269 "worker 单槽语义被动过（§269 ④）"
+import pathlib
+s = pathlib.Path("internal/scheduler/scheduler.go").read_text(encoding="utf-8")
+w = pathlib.Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
+assert 'if s.busy {' in w and 's.busy = true' in w, "单槽忙碌标记丢失"
+assert 'ClaimResearchTask(next.ID)' in w, "任务认领 CAS 丢失"
+assert 's.preemptCurrent("交易时段开始")' in s, "交易时段让位链丢失"
+assert 'stallSecs = 6 * 60 * 60' in w, "6h 停滞看门狗丢失"
+PY
+
+# ⑤ 既有权威键/白名单不得被并发改造顺手改掉（§264/§265 同源）
+CNT269=$((CNT269 + 1))
+python3 - <<'PY' || fail269 "§264/§265 既有锚点被破坏（§269 ⑤）"
+import pathlib
+a = pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8")
+w = pathlib.Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
+assert '最新回测超额=%.4f' in a, "§265 权威回测超额键丢失"
+assert 'store.TaskBacktestCandidate, store.TaskBacktestNightly, store.TaskBacktestStrategy' in w, "§264 无时限白名单丢失"
+assert 'context.WithCancel(base)' in w, "§264 WithCancel 丢失"
+assert 'log.Fatalf' not in a[a.index("func backtestOneCandidate"):a.index("// effectiveBacktestConcurrency")], "单候选函数内不许 Fatalf（并发会杀整批）"
+PY
+
+# ⑥ 行为腿：配置解析 / CLI 边界 / payload 与结果聚合 / §264 既有回归
+CNT269=$((CNT269 + 1))
+GO_RC=0
+go test ./internal/config -run 'TestSchedulerBacktestConcurrencyParsing' -count=1 >/dev/null 2>&1 || GO_RC=$?
+[ "$GO_RC" = "0" ] || fail269 "配置解析行为腿未过（§269 ⑥）"
+CNT269=$((CNT269 + 1))
+GO_RC=0
+go test ./cmd/research -run 'TestBatchBacktestParallelBoundaries|TestFactorCandidatesForBackfill' -count=1 >/dev/null 2>&1 || GO_RC=$?
+[ "$GO_RC" = "0" ] || fail269 "CLI 并发边界行为腿未过（§269 ⑥）"
+CNT269=$((CNT269 + 1))
+GO_RC=0
+go test ./internal/scheduler -run 'TestNightlyBacktestPayloadConcurrency|TestLastAvgExcess|TestNoTimeLimitBacktestScope|TestNoTimeLimitBacktestYieldsAtTradingWindow' -count=1 >/dev/null 2>&1 || GO_RC=$?
+[ "$GO_RC" = "0" ] || fail269 "调度透传/结果聚合/§264 回归腿未过（§269 ⑥）"
+
+[ "${B269_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §269 §BATCH-BT-PARALLEL 锁通过（配置硬钳/透传/安全边界/单槽/权威键/行为腿，累计判定点 ${CNT269}）"
 echo ""

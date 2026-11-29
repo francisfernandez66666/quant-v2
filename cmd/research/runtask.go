@@ -93,9 +93,10 @@ func cmdRunTask(db *store.DB, dbPath string, args []string) {
 		cmdBacktestCandidate(db, btArgs)
 	case store.TaskBacktestNightly:
 		// A2 配对回测：since（回填当日多候选）+ C3b min-bt-events + A3 max-per-day 等事件/选股参数。
+		// §BATCH-BT-PARALLEL：并发度只从 payload 透传，CLI 侧还会按 since/条数再判一次安全边界。
 		cmdBacktestCandidate(db, payloadArgs(p,
 			"start", "end", "h", "max-per-day", "since", "min-bt-events",
-			"min-limit-ups", "top-k", "min-stocks"))
+			"min-limit-ups", "top-k", "min-stocks", "backtest-concurrency"))
 	case store.TaskBacktestStrategy:
 		// 二期：进程内调用 btreplay（bt_strategy 已并入 research 二进制）。
 		// English: phase-2 — in-process replay via internal/btreplay.

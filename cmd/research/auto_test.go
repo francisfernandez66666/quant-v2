@@ -163,6 +163,33 @@ func TestFactorCandidatesForBackfill(t *testing.T) {
 	}
 }
 
+// TestBatchBacktestParallelBoundaries §BATCH-BT-PARALLEL（2026-11-29）：并发只在夜间
+// --since 批量候选上生效，请求值硬钳 1..2；候选 ID 去重保序，防同 ID 撕裂 reason 回填。
+func TestBatchBacktestParallelBoundaries(t *testing.T) {
+	cases := []struct {
+		name             string
+		since            string
+		count, requested int
+		want             int
+	}{
+		{"手动单条不并发", "", 1, 2, 1},
+		{"批量但只有一条", "20261129", 1, 2, 1},
+		{"批量两条并发2", "20261129", 2, 2, 2},
+		{"请求超大钳到2", "20261129", 5, 99, 2},
+		{"请求零回落1", "20261129", 5, 0, 1},
+		{"请求负数回落1", "20261129", 5, -3, 1},
+	}
+	for _, tc := range cases {
+		if got := effectiveBacktestConcurrency(tc.since, tc.count, tc.requested); got != tc.want {
+			t.Errorf("%s: got %d want %d", tc.name, got, tc.want)
+		}
+	}
+	u := uniqueCandidates([]store.Candidate{{ID: 3}, {ID: 1}, {ID: 3}, {ID: 2}})
+	if len(u) != 3 || u[0].ID != 3 || u[1].ID != 1 || u[2].ID != 2 {
+		t.Errorf("uniqueCandidates 应保序去重为 3/1/2, got %+v", ids(u))
+	}
+}
+
 // ids 提取候选 ID 列表（集合比对用）。
 func ids(cs []store.Candidate) []int64 {
 	out := make([]int64, len(cs))

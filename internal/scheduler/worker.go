@@ -39,6 +39,17 @@ var taskProgressRe = regexp.MustCompile(`(?:任务|回测|发现|参数优化)�
 // avgExcessRe 匹配 B4 回测 CLI 的平均超额（done 后写 result_num）。
 var avgExcessRe = regexp.MustCompile(`平均超额=(-?\d+(?:\.\d+)?)`)
 
+// lastAvgExcess 取输出中最后一条「平均超额=」：单候选时等同旧行为；
+// §BATCH-BT-PARALLEL 并发批量时取 CLI 末尾汇总行，避免被候选完成顺序左右。
+func lastAvgExcess(out string) float64 {
+	ms := avgExcessRe.FindAllStringSubmatch(out, -1)
+	if len(ms) == 0 || len(ms[len(ms)-1]) != 2 {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(ms[len(ms)-1][1], 64)
+	return v
+}
+
 // btNameZh 内置战法适配器英文名 → 中文显示名（与前端 builtinPatterns/序号映射一致）。
 var btNameZh = map[string]string{
 	"DoubleBump": "双响炮", "Dragon": "龙头", "DragonReturn": "龙回头", "NShape": "N形",
@@ -1164,7 +1175,9 @@ func discoverVariantPayload(cfg config.SchedulerConfig, today string, v int) (st
 // event/selection params come from the discover config block.
 func nightlyBacktestPayload(cfg config.SchedulerConfig, today string) string {
 	d := cfg.Nightly.Discover
-	p := map[string]any{"start": researchStart, "end": today, "h": 5, "since": today}
+	p := map[string]any{"start": researchStart, "end": today, "h": 5, "since": today,
+		// §BATCH-BT-PARALLEL：把安全钳制后的并发度透传给 run-task → CLI；缺省 1 保持旧行为。
+		"backtest-concurrency": cfg.BacktestCandidateConcurrency}
 	if ev := cfg.Nightly.BacktestEvents; ev > 0 {
 		p["max-per-day"] = ev
 	} else if d.MaxPerDay > 0 {
@@ -1761,9 +1774,10 @@ func (s *Scheduler) runTask(db *store.DB, cfg config.SchedulerConfig, tk store.R
 	if status == store.TaskDone {
 		switch tk.Type {
 		case store.TaskBacktestCandidate, store.TaskBacktestNightly:
-			if m := avgExcessRe.FindStringSubmatch(fullOut); len(m) == 2 {
-				resultNum, _ = strconv.ParseFloat(m[1], 64)
-			}
+			// §BATCH-BT-PARALLEL（2026-11-29）：并发批量会打印多条「平均超额=」，
+			// 取最后一条（CLI 在所有候选完成后单独打印的汇总行），与 §265「最后一次回填为准」
+			// 同口径；旧行为单候选只有一条，取值不变。
+			resultNum = lastAvgExcess(fullOut)
 			// §RFIX-4 空转步显性化：夜间配对回测无待验候选时秒完（started==finished），
 			// 旧行为 result_text 空白、观感同任务丢失——补明确文案（仅文案，无逻辑变化）。
 			if tk.Type == store.TaskBacktestNightly && strings.Contains(fullOut, "无可回测的因子候选") {
