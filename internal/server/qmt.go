@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/auth"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
@@ -750,6 +751,13 @@ func (s *Server) handleExecuteAction(w http.ResponseWriter, r *http.Request) {
 	signalID := "manual@" + req.Code + "@" + time.Now().Format("20060102150405")
 	if clientID != "" {
 		signalID = "manual@" + req.Code + "@" + clientID
+	}
+	// §GOLD-LIVE-EXCLUSION：黄金相关ETF只支持信号与模拟盘，不开放实盘委托。
+	// 买卖双向都经过本 handler，此处一处拦截；个股仍原样走到 PlaceOrder。
+	// 放在 oreq 构造之前，确保不产生任何订单对象与幂等键副作用。
+	if assetclass.IsGoldETF(normalizeTsCode(req.Code), s.stockName(req.Code)) {
+		writeError(w, 403, "黄金相关ETF只支持信号与模拟盘交易，不开放实盘委托")
+		return
 	}
 	oreq := trading.OrderRequest{
 		SignalID:  signalID,

@@ -1,0 +1,1078 @@
+// Package goldsignal 黄金业务的独立信号生产层（单文件生产代码）。
+//
+// 硬约束（§4.1）：只 import 标准库 + golang.org/x/text + internal/{data,llm,cntime,fileutil,assetclass}；
+// 严禁 import combat_agent/signalctl/engine/trading/paper/strategies/server/notify。
+// 本包只产出结构化 Event，不推送、不下单；推送与撮合由 engine 侧桥接层单向消费。
+// English: gold signal producer only — emits DTO events, never pushes or places orders.
+package goldsignal
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
+
+	"quant-trading-v2/internal/assetclass"
+	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/fileutil"
+	"quant-trading-v2/internal/llm"
+)
+
+// 交易品种符号：沪金期货主连 nf_AU0，伦敦现货金 hf_XAU。
+const (
+	SymbolAU0 = "AU0"
+	SymbolXAU = "XAU"
+)
+
+// 新浪行情地址：两个 symbol 共用一次请求，减少外呼与限流风险。
+const sinaQuoteURL = "https://hq.sinajs.cn/list=nf_AU0,hf_XAU"
+
+// 支撑/压力与信号判定的默认参数（§4.3）。
+const (
+	swingLookback     = 20    // 摆动点回溯日数
+	swingEdge         = 2     // 边缘不参与摆动点判定
+	nearSupportPct    = 0.005 // 支撑位附近 ±0.5%
+	maxBreakPct       = 0.01  // 深破 1% 视为破位
+	minRoomToResist   = 0.015 // 距压力位至少 1.5% 空间
+	volumeSpikeRatio  = 1.2   // 放量下跌量比阈值
+	volumeAvgDays     = 5     // 均量窗口
+	technicalStopPct  = 0.02  // 较基准 -2% 技术止损
+	confirmWindow     = 5 * time.Minute
+	cooldownWindow    = 30 * time.Minute
+	exitPctHigh       = 0.05 // 回撤参与盈利卖出的高点回溯窗口（5 日，天数见下）
+	drawbackDays      = 5
+	profitTakeDefault = 8.0
+)
+
+// Event 黄金信号的结构化产物，只由 engine 桥接层消费。
+// ChangePct 保持 *float64：nil 表示无行情，禁止用触发价倒推涨跌。
+type Event struct {
+	ID        string    `json:"id"`        // 幂等键 gold@<direction>@<YYYYMMDD>
+	Direction string    `json:"direction"` // buy / bear / profit / watch
+	Code      string    `json:"code"`      // 裸码（如 518880）
+	Market    string    `json:"market"`    // SH / SZ
+	Name      string    `json:"name"`
+	Kind      string    `json:"kind"`       // physical / equity
+	Price     float64   `json:"price"`      // ETF 快照价；拿不到则不出 buy 事件
+	ChangePct *float64  `json:"change_pct"` // nil=无行情，禁止倒推
+	Level     string    `json:"level"`      // high / medium / low
+	Text      string    `json:"text"`       // 提醒文案
+	Time      time.Time `json:"time"`
+}
+
+// Quote 双源统一行情；ChangePct 基准按品种不同（沪金昨结 / 伦敦金昨收）。
+type Quote struct {
+	Symbol  string
+	Name    string
+	Price   float64
+	Open    float64
+	High    float64
+	Low     float64
+	PrevRef float64 // 沪金=昨结(index10)，伦敦金=昨收(index1)
+	Volume  float64
+	OI      float64
+	Time    time.Time // 北京时间视图
+	Date    string
+	Valid   bool
+}
+
+// Bar 日K线（支撑/压力位计算的唯一输入）。
+type Bar struct {
+	Date   string
+	Open   float64
+	High   float64
+	Low    float64
+	Close  float64
+	Volume float64
+}
+
+// Provider 黄金行情源：symbol 为 AU0(沪金) 或 XAU(伦敦金)。
+// Daily 返回的 Bars 须按日期升序；不足 20 日时调用方按降级纪律处理。
+type Provider interface {
+	Quote(ctx context.Context, symbol string) (Quote, error)
+	Daily(ctx context.Context, symbol string, n int) ([]Bar, error)
+}
+
+// MacroSnapshot 黄金资讯三维结论；未知一律 "未知"/false，不臆造。
+// Summary 在流动性冲击/保证金追缴/快慢钱错位场景以 [流动性冲击] 开头。
+type MacroSnapshot struct {
+	RateStance        string    `json:"rate_stance"`         // 加息 / 降息 / 维持 / 未知
+	RealRateDirection string    `json:"real_rate_direction"` // 上行 / 下行 / 未知（真正的锚）
+	USD               string    `json:"usd"`                 // 升值 / 贬值 / 未知
+	War               bool      `json:"war"`
+	WarImpact         string    `json:"war_impact"` // risk_on / inflation_drag / unknown
+	Regime            string    `json:"regime"`     // real_rate / credit / mixed / unknown
+	Bias              string    `json:"bias"`       // bullish / bearish / neutral
+	Summary           string    `json:"summary"`
+	AsOf              time.Time `json:"as_of"`
+}
+
+// latestMacro 保存最近一次 MacroJudge 结果，供 consult 层只读引用（engine → goldsignal 单向）。
+var latestMacro = MacroSnapshot{
+	RateStance: "未知", RealRateDirection: "未知", USD: "未知",
+	WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
+	Summary: "资讯判断暂不可用", AsOf: time.Now(),
+}
+
+// LatestMacro 返回最近一次宏观结论的只读快照（值拷贝）。
+func LatestMacro() MacroSnapshot { return latestMacro }
+
+// SinaFuturesProvider 默认 provider：新浪财经的期货/外盘行情，两个 symbol 一次 HTTP 取回。
+// 用注入的 HTTPClient 便于测试替换（不承诺上游稳定）。
+type SinaFuturesProvider struct {
+	HTTPClient *http.Client
+}
+
+// Quote 实现 Provider：一次请求取 nf_AU0 + hf_XAU 两行，按 symbol 返回对应 Quote。
+func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (Quote, error) {
+	client := p.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sinaQuoteURL, nil)
+	if err != nil {
+		return Quote{}, err
+	}
+	req.Header.Set("Referer", "https://finance.sina.com.cn")
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return Quote{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return Quote{}, err
+	}
+	// GB18030 解码：新浪财经页面用 GBK/GB18030，UTF-8 直读会乱码名称与日期。
+	utf, _, err := transform.String(simplifiedchinese.GB18030.NewDecoder(), string(body))
+	if err != nil {
+		return Quote{}, err
+	}
+	quotes, err := parseSinaQuotes(utf)
+	if err != nil {
+		return Quote{}, err
+	}
+	q, ok := quotes[symbol]
+	if !ok {
+		return Quote{}, fmt.Errorf("行情源未返回 %s", symbol)
+	}
+	return q, nil
+}
+
+// Daily 实现 Provider：按 symbol 取近 n 日日K。新浪期货/外盘日K接口与股票接口不同，
+// 上游不稳定时返回错误，由调用方按 §4.3 降级为"观察"，不伪造日K。
+func (p *SinaFuturesProvider) Daily(ctx context.Context, symbol string, n int) ([]Bar, error) {
+	client := p.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	url := sinaDailyURL(symbol, n)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Referer", "https://finance.sina.com.cn")
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return parseSinaDaily(string(body))
+}
+
+// sinaDailyURL 拼沪金期货/伦敦金外盘的日K接口地址。
+// 接口返回的 JSONP 里是二维数组 [日期,开,高,低,收,量,...]，解析见 parseSinaDaily。
+func sinaDailyURL(symbol string, n int) string {
+	if n <= 0 {
+		n = swingLookback
+	}
+	if symbol == SymbolAU0 {
+		return fmt.Sprintf("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%%20_AU0=/InnerFuturesNewService.getDailyKLine?symbol=AU0&n=%d", n)
+	}
+	return fmt.Sprintf("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%%20_XAU=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=XAU&n=%d", n)
+}
+
+// parseSinaQuotes 解析一次新浪响应里的两行行情。
+// 沪金字段：0名称 1时间 2今开 3高 4低 8最新 10昨结 13持仓 14成交 15交易所 17日期。
+// 伦敦金字段：0最新 1昨收 2今开 3高 4低 5买价 6时间(UTC+0) 7买一 8卖一 9成交 12日期 13名称。
+func parseSinaQuotes(body string) (map[string]Quote, error) {
+	out := map[string]Quote{}
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.Contains(line, "hq_str_") {
+			continue
+		}
+		// 形如 var hq_str_nf_AU0="字段,..."; 取等号与引号之间。
+		eq := strings.IndexByte(line, '=')
+		q1 := strings.IndexByte(line, '"')
+		q2 := strings.LastIndexByte(line, '"')
+		if eq < 0 || q1 < 0 || q2 <= q1 {
+			continue
+		}
+		key := line[len("var hq_str_"):eq]
+		key = strings.TrimSpace(key)
+		fields := strings.Split(line[q1+1:q2], ",")
+		switch key {
+		case "nf_AU0":
+			if len(fields) < 18 {
+				continue
+			}
+			price := parseF(fields[8])
+			prev := parseF(fields[10])
+			if price <= 0 || prev <= 0 {
+				continue
+			}
+			out[SymbolAU0] = Quote{
+				Symbol: SymbolAU0, Name: fields[0], Price: price,
+				Open: parseF(fields[2]), High: parseF(fields[3]), Low: parseF(fields[4]),
+				PrevRef: prev, Volume: parseF(fields[14]), OI: parseF(fields[13]),
+				Time: cntime.Now(), Date: fields[17], Valid: true,
+			}
+		case "hf_XAU":
+			if len(fields) < 14 {
+				continue
+			}
+			price := parseF(fields[0])
+			prev := parseF(fields[1])
+			if price <= 0 || prev <= 0 {
+				continue
+			}
+			// 伦敦金时间字段是 UTC+0，转北京时间后再判交易窗口，绝不当本地时间用。
+			utc, err := time.Parse("2006-01-02 15:04:05", strings.TrimSpace(fields[12])+" "+strings.TrimSpace(fields[6]))
+			if err != nil {
+				utc = time.Now().UTC()
+			}
+			out[SymbolXAU] = Quote{
+				Symbol: SymbolXAU, Name: fields[13], Price: price,
+				Open: parseF(fields[2]), High: parseF(fields[3]), Low: parseF(fields[4]),
+				PrevRef: prev, Volume: parseF(fields[9]),
+				Time: cntime.In(utc), Date: fields[12], Valid: true,
+			}
+		}
+	}
+	return out, nil
+}
+
+// parseF 容错解析 float：空串/坏值返回 0，不臆造行情。
+func parseF(s string) float64 {
+	v, _ := strParseFloat(strings.TrimSpace(s))
+	return v
+}
+
+// strParseFloat 空串直接报错，避免 strconv 的 "0,error" 被当成有效行情。
+func strParseFloat(s string) (float64, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty")
+	}
+	return strconv.ParseFloat(s, 64)
+}
+
+// parseSinaDaily 解析 JSONP 日K：形如 var _AU0=[["2026-11-20","478","480","476","479","12345"],...];
+// 字段顺序为 日期/开/高/低/收/量，末尾可能带额外列，只取前六列。
+func parseSinaDaily(body string) ([]Bar, error) {
+	// 去掉 JSONP 包装：取第一个 '[' 到最后一个 ']'。
+	start := strings.IndexByte(body, '[')
+	end := strings.LastIndexByte(body, ']')
+	if start < 0 || end <= start {
+		return nil, fmt.Errorf("日K响应无数组")
+	}
+	raw := []byte(body[start : end+1])
+	var rows [][]json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	bars := make([]Bar, 0, len(rows))
+	for _, row := range rows {
+		if len(row) < 6 {
+			continue
+		}
+		var date string
+		var vals [5]float64
+		if err := json.Unmarshal(row[0], &date); err != nil {
+			continue
+		}
+		ok := true
+		for i := 1; i <= 5; i++ {
+			// 新浪日K的数字字段有时是 JSON 字符串（"478"），有时是数字，两种都兼容。
+			var f float64
+			if err := json.Unmarshal(row[i], &f); err != nil {
+				var s string
+				if err2 := json.Unmarshal(row[i], &s); err2 != nil {
+					ok = false
+					break
+				}
+				f = parseF(s)
+			}
+			vals[i-1] = f
+		}
+		if !ok {
+			continue
+		}
+		bars = append(bars, Bar{
+			Date: date, Open: vals[0], High: vals[1], Low: vals[2],
+			Close: vals[3], Volume: vals[4],
+		})
+	}
+	return bars, nil
+}
+
+// SupportResistance 支撑位/压力位计算结果。
+type SupportResistance struct {
+	Support    float64 // 最接近现价且低于现价的摆动低点
+	Resistance float64 // 最接近现价且高于现价的摆动高点
+	OK         bool    // 是否算出两档（日K不足或单边无候选时 false）
+}
+
+// CalcSupportResistance 用近 20 日日K算摆动支撑/压力位（§4.3）。
+// 摆动低点：第 i 日 low 低于前后各 2 日的 low；摆动高点对称取 high。
+// 无候选时退化取窗口内最低 low / 最高 high；两源各自调用，不混用跨市场数据。
+func CalcSupportResistance(bars []Bar, price float64) SupportResistance {
+	if price <= 0 || len(bars) < swingEdge*2+1 {
+		return SupportResistance{}
+	}
+	// 只取最近 swingLookback 日，避免陈旧摆动点干扰。
+	if len(bars) > swingLookback {
+		bars = bars[len(bars)-swingLookback:]
+	}
+	var lows, highs []float64
+	for i := swingEdge; i < len(bars)-swingEdge; i++ {
+		isLow, isHigh := true, true
+		for j := i - swingEdge; j <= i+swingEdge; j++ {
+			if j == i {
+				continue
+			}
+			if bars[i].Low >= bars[j].Low {
+				isLow = false
+			}
+			if bars[i].High <= bars[j].High {
+				isHigh = false
+			}
+		}
+		if isLow {
+			lows = append(lows, bars[i].Low)
+		}
+		if isHigh {
+			highs = append(highs, bars[i].High)
+		}
+	}
+	// 退化路径：某侧无摆动点则取窗口极值。
+	if len(lows) == 0 {
+		min := math.Inf(1)
+		for _, b := range bars {
+			if b.Low < min {
+				min = b.Low
+			}
+		}
+		if !math.IsInf(min, 1) {
+			lows = append(lows, min)
+		}
+	}
+	if len(highs) == 0 {
+		max := math.Inf(-1)
+		for _, b := range bars {
+			if b.High > max {
+				max = b.High
+			}
+		}
+		if !math.IsInf(max, -1) {
+			highs = append(highs, max)
+		}
+	}
+	// 选取：支撑=低于现价中最大的，压力=高于现价中最小的。
+	support, resistance := 0.0, 0.0
+	for _, v := range lows {
+		if v < price && v > support {
+			support = v
+		}
+	}
+	for _, v := range highs {
+		if v > price && (resistance == 0 || v < resistance) {
+			resistance = v
+		}
+	}
+	return SupportResistance{Support: support, Resistance: resistance, OK: support > 0 && resistance > 0}
+}
+
+// NearSupport 判定现价是否落在支撑位附近且未深破（±0.5%、深破 1% 不发）。
+func NearSupport(price, support float64) bool {
+	if support <= 0 || price <= 0 {
+		return false
+	}
+	if math.Abs(price-support)/support > nearSupportPct {
+		return false
+	}
+	return price >= support*(1-maxBreakPct)
+}
+
+// HasRoomToResistance 判定距压力位是否有足够空间（≥1.5%）。
+func HasRoomToResistance(price, resistance float64) bool {
+	if resistance <= 0 || price <= 0 {
+		return false
+	}
+	return resistance/price-1 >= minRoomToResist
+}
+
+// VolumeSelloff 沪金放量下跌判定：量≥5日均量×1.2 且 现价<昨结。
+// 报告指出保证金追缴下黄金被优先抛售，支撑位附近的放量下跌是危险信号而非买点。
+// 伦敦金成交量常为 0，调用方只对沪金生效。
+func VolumeSelloff(q Quote, bars []Bar) bool {
+	if q.Symbol != SymbolAU0 || q.Price >= q.PrevRef || len(bars) < volumeAvgDays {
+		return false
+	}
+	start := len(bars) - volumeAvgDays
+	sum := 0.0
+	for _, b := range bars[start:] {
+		sum += b.Volume
+	}
+	avg := sum / volumeAvgDays
+	return avg > 0 && q.Volume >= avg*volumeSpikeRatio
+}
+
+// dataDir 取黄金数据目录：QUANT_DATA_DIR 优先，未设则用用户主目录（与主程序口径一致）。
+func dataDir() string {
+	if v := os.Getenv("QUANT_DATA_DIR"); v != "" {
+		return v
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".quant-trading-v2")
+}
+
+// goldMacroSystemPrompt 宏观三维抽取 prompt：LLM 只做字段抽取，不做自由发挥。
+// 规则来自 §5.3 + 2020–2026 联网复盘（§5.2/§5.5）：实际利率是锚、美元看短期弹性、
+// 战争不直接看多、Regime 按当期主导权赋值（不可按年份硬编码）。
+const goldMacroSystemPrompt = `你是黄金宏观分析的结构化抽取器，只输出 JSON，不要解释。
+字段：rate_stance(加息/降息/维持/未知)、real_rate_direction(上行/下行/未知，指10年期TIPS实际利率方向)、
+usd(升值/贬值/未知)、war(true/false，是否有国家战争或重大军事冲突)、
+war_impact(risk_on/inflation_drag/unknown)、regime(real_rate/credit/mixed/unknown)、
+summary(简短结论)、bias(bullish/bearish/neutral)。
+
+硬规则：
+1. rate_stance 只是政策标签，不能单独决定方向；真正的锚是 real_rate_direction。
+2. war=true 绝不能直接推出 bullish：若实际利率上行，war_impact=inflation_drag
+   （油价→通胀→加息→实际利率上行压制黄金），bias 不得调高；若实际利率下行才是 risk_on；
+   若实际利率未知，war_impact=unknown 且 bias=neutral。
+3. regime 按当期主导权赋值：央行购金/美元信用主导=credit，实际利率主导=real_rate，
+   无法判断=mixed 或 unknown；不得按年份硬编码。
+4. credit 下即使实际利率上行也可以不跌；usd=升值 时 bias=neutral。
+5. 出现流动性冲击、保证金追缴、央行慢钱与ETF快钱节奏错位时，summary 必须以 [流动性冲击] 开头。
+6. 任何字段无法从新闻确认，一律填"未知"/false/unknown，不得臆造方向。`
+
+// JudgeMacro 从新闻文本经 LLM 抽取 MacroSnapshot；LLM 不可用时全未知降级（§5.4）。
+// llmClient 为 nil 时不 panic，直接返回降级快照；原批次留队重试由调用方负责。
+func JudgeMacro(ctx context.Context, llmClient *llm.Client, news []data.NewsItem) MacroSnapshot {
+	now := cntime.Now()
+	degraded := MacroSnapshot{
+		RateStance: "未知", RealRateDirection: "未知", USD: "未知",
+		WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
+		Summary: "资讯判断暂不可用", AsOf: now,
+	}
+	if llmClient == nil || len(news) == 0 {
+		return degraded
+	}
+	// 组装新闻摘要：只取标题与正文前 120 字，控制 token。
+	var sb strings.Builder
+	for i, n := range news {
+		if i >= 20 {
+			break
+		}
+		sb.WriteString(fmt.Sprintf("%d. %s %s\n", i+1, n.Title, truncate(n.Content, 120)))
+	}
+	msgs := []llm.Message{
+		{Role: "system", Content: goldMacroSystemPrompt},
+		{Role: "user", Content: "新闻列表：\n" + sb.String()},
+	}
+	raw, err := llmClient.ChatMessagesCtx(ctx, msgs)
+	if err != nil {
+		return degraded
+	}
+	var got MacroSnapshot
+	if err := json.Unmarshal([]byte(extractJSON(raw)), &got); err != nil {
+		return degraded
+	}
+	return NormalizeMacro(got, now)
+}
+
+// extractJSON 从 LLM 可能带的代码块/前后缀里截出第一个完整 JSON 对象。
+func extractJSON(raw string) string {
+	start := strings.IndexByte(raw, '{')
+	end := strings.LastIndexByte(raw, '}')
+	if start < 0 || end <= start {
+		return ""
+	}
+	return raw[start : end+1]
+}
+
+// truncate 按 rune 截断，避免中文被切半个字符。
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+// NormalizeMacro 把越界枚举统一归未知，并重算 Bias / WarImpact（§5.4）。
+// 这是所有宏观结论的唯一收口：LLM 输出、缓存回放都必须过这一层。
+func NormalizeMacro(in MacroSnapshot, now time.Time) MacroSnapshot {
+	out := in
+	out.AsOf = now
+	// 枚举归一：越界一律未知。
+	if !oneOf(out.RateStance, "加息", "降息", "维持", "未知") {
+		out.RateStance = "未知"
+	}
+	if !oneOf(out.RealRateDirection, "上行", "下行", "未知") {
+		out.RealRateDirection = "未知"
+	}
+	if !oneOf(out.USD, "升值", "贬值", "未知") {
+		out.USD = "未知"
+	}
+	if !oneOf(out.WarImpact, "risk_on", "inflation_drag", "unknown") {
+		out.WarImpact = "unknown"
+	}
+	if !oneOf(out.Regime, "real_rate", "credit", "mixed", "unknown") {
+		out.Regime = "unknown"
+	}
+	if !oneOf(out.Bias, "bullish", "bearish", "neutral") {
+		out.Bias = "neutral"
+	}
+	// WarImpact 硬规则：方向未知时必须 unknown，不得默认按避险看多。
+	if out.War {
+		switch {
+		case out.RealRateDirection == "上行":
+			out.WarImpact = "inflation_drag"
+		case out.RealRateDirection == "下行":
+			out.WarImpact = "risk_on"
+		default:
+			out.WarImpact = "unknown"
+			out.Bias = "neutral"
+		}
+	} else {
+		out.WarImpact = "unknown"
+	}
+	// Bias 由 Regime + 实际利率方向 + 美元重新判定（§5.3 规则表），不让 LLM 自由发挥。
+	out.Bias = decideBias(out)
+	return out
+}
+
+// oneOf 判断字符串是否在允许集合内。
+func oneOf(v string, allowed ...string) bool {
+	for _, a := range allowed {
+		if v == a {
+			return true
+		}
+	}
+	return false
+}
+
+// decideBias 按 §5.3 Bias 规则表逐行判定，返回唯一方向。
+// 关键：real_rate 下"上行"或"升值"即 bearish；credit 下"贬值"即使利率上行也 bullish。
+func decideBias(m MacroSnapshot) string {
+	// 战争反向链优先：油价→通胀→加息压制黄金，bias 不上调。
+	if m.War && m.WarImpact == "inflation_drag" {
+		return "bearish"
+	}
+	switch m.Regime {
+	case "real_rate":
+		if m.RealRateDirection == "下行" && m.USD == "贬值" {
+			return "bullish"
+		}
+		if m.RealRateDirection == "上行" || m.USD == "升值" {
+			return "bearish"
+		}
+	case "credit":
+		if m.USD == "贬值" {
+			return "bullish"
+		}
+		if m.USD == "升值" {
+			return "neutral"
+		}
+	}
+	// mixed / unknown 或关键字段未知：不给方向，交给双源价量。
+	return "neutral"
+}
+
+// LongBearish 长期看空信号判定（§4.3）：方向以 Bias 为准，加息叙事只做文案与等级。
+// 不得仅凭 rate_stance=加息 触发看跌——2024 加息预期下金价仍涨 27.4%。
+func LongBearish(m MacroSnapshot, fomcHikes int) (bool, string) {
+	if m.Bias != "bearish" {
+		return false, ""
+	}
+	// "一直加息"叙事：实际利率上行 + 加息标签，或最近 3 次 FOMC 连续加息，或三维同向压制。
+	if m.RateStance == "加息" && m.RealRateDirection == "上行" {
+		return true, "加息且实际利率上行"
+	}
+	if fomcHikes >= 3 {
+		return true, "最近3次FOMC连续加息"
+	}
+	if m.Regime == "real_rate" && m.USD == "升值" {
+		return true, "实际利率主导且美元升值"
+	}
+	// Bias=bearish 但叙事不足：仍成立，文案用综合判断兜底。
+	return true, "宏观综合偏空"
+}
+
+// WarBuyBlocked 判定战争分档是否禁止买入（§4.3，优先于宏观闸门）。
+// 参数 warDays 为首次 War=true 后的交易日数，-1 表示无战争信号。
+// 返回 (是否禁止, 是否仅观察)。
+func WarBuyBlocked(m MacroSnapshot, warDays int) (bool, bool) {
+	if !m.War {
+		return false, false
+	}
+	// 全程：inflation_drag 一律不发买入。
+	if m.WarImpact == "inflation_drag" {
+		return true, false
+	}
+	// 冲突首 5 个交易日：只观察不追涨（统计上一周偏空）。
+	if warDays >= 0 && warDays <= 5 {
+		return false, true
+	}
+	// 第 6–25 个交易日：仅 bullish 可发，neutral 降级观察。
+	if warDays > 5 && warDays <= 25 && m.Bias != "bullish" {
+		return false, true
+	}
+	// >25 日回归常规：由宏观闸门 Bias != bearish 决定。
+	return false, false
+}
+
+// LiquiditySummary 按 §5.3 文案规则标注流动性冲击；返回是否命中前缀。
+func LiquiditySummary(summary string) bool {
+	return strings.HasPrefix(strings.TrimSpace(summary), "[流动性冲击]")
+}
+
+// Runner 黄金信号的生产调度器：只读双源行情 + 宏观 + 账户快照，产出 Event。
+// 不持有 engine/paper 引用，不推送、不下单；由 engine 侧桥接层单向消费。
+type Runner struct {
+	provider  Provider
+	llmClient *llm.Client
+	market    *data.MarketAPI
+	// QuoteFn 可选：由 engine 桥接层注入 snapshotQuotes()，只读取 ETF 快照价。
+	// 这是唯一从外部拿价的通道，不引入 engine 包依赖（函数签名只用 data.StockInfo）。
+	QuoteFn       func() map[string]*data.StockInfo
+	dataDir       string
+	cooldown      map[string]time.Time // key = code+direction，保存最近发出时间
+	firstWar      time.Time            // 首次观测到 War=true 的时间，供战争分档
+	firstBuy      time.Time            // 首次满足买入判据的时间，供 5 分钟确认窗
+	firstBear     time.Time            // 首次满足宏观看空的时间，供 5 分钟确认窗
+	fomcHikes     int                  // 最近连续加息次数（由资讯抽取，取不到为 0）
+	takeProfitPct float64              // 盈利卖出阈值，默认 8.0
+}
+
+// SetQuoteFn 注入 ETF 快照价读取函数（engine 桥接层调用，签名不含 engine 类型）。
+func (r *Runner) SetQuoteFn(fn func() map[string]*data.StockInfo) { r.QuoteFn = fn }
+
+// SetTakeProfitPct 覆盖盈利卖出阈值；非正值忽略（防老配置缺字段时归零）。
+func (r *Runner) SetTakeProfitPct(pct float64) {
+	if pct > 0 {
+		r.takeProfitPct = pct
+	}
+}
+
+// NewRunner 构造 Runner；llmClient / market 可为 nil（对应能力降级）。
+func NewRunner(provider Provider, llmClient *llm.Client, market *data.MarketAPI, dir string) *Runner {
+	if provider == nil {
+		provider = &SinaFuturesProvider{}
+	}
+	if dir == "" {
+		dir = dataDir()
+	}
+	return &Runner{
+		provider: provider, llmClient: llmClient, market: market,
+		dataDir: dir, cooldown: map[string]time.Time{},
+		takeProfitPct: profitTakeDefault,
+	}
+}
+
+// RunOnce 执行一轮：取双源行情与日K → 宏观判定 → 按 §4.3 生成观察/买入/看跌/盈利卖出事件。
+// 本函数不访问 engine/paper 写句柄；持仓判断只读 paper.json 快照。
+func (r *Runner) RunOnce(ctx context.Context) []Event {
+	now := cntime.Now()
+	// 双源行情：任一源失效只出"观察"级提醒，两源都失效无信号。
+	au, errAU := r.provider.Quote(ctx, SymbolAU0)
+	xau, errXAU := r.provider.Quote(ctx, SymbolXAU)
+	if errAU != nil {
+		au = Quote{}
+	}
+	if errXAU != nil {
+		xau = Quote{}
+	}
+	validAU, validXAU := au.Valid && au.Price > 0, xau.Valid && xau.Price > 0
+	if !validAU && !validXAU {
+		return nil
+	}
+
+	// 日K是买入与支撑位止损的硬前置；任一源缺失则该源无支撑/压力。
+	var barsAU, barsXAU []Bar
+	if validAU {
+		barsAU, _ = r.provider.Daily(ctx, SymbolAU0, swingLookback)
+	}
+	if validXAU {
+		barsXAU, _ = r.provider.Daily(ctx, SymbolXAU, swingLookback)
+	}
+	srAU := CalcSupportResistance(barsAU, au.Price)
+	srXAU := CalcSupportResistance(barsXAU, xau.Price)
+
+	// 宏观资讯：LLM 不可用则全未知降级，不伪造方向。
+	macro := r.fetchMacro(ctx, now)
+	latestMacro = macro
+
+	// 战争首次观测时间：用于 §4.3 的 0–5 / 6–25 交易日分档。
+	warDays := -1
+	if macro.War {
+		if r.firstWar.IsZero() {
+			r.firstWar = now
+		}
+		warDays = int(now.Sub(r.firstWar).Hours() / 24)
+	} else {
+		r.firstWar = time.Time{}
+	}
+
+	// 持仓只读：按各账号 paper.json 找黄金ETF持仓，拿不到则退化为纯价量提醒。
+	holdings := r.readGoldHoldings()
+
+	events := make([]Event, 0, 2)
+	// 1) 盈利卖出优先：持仓盈利率 ≥ 8% 或双源回撤 ≥2% 且盈利 >0。
+	if ev := r.profitExit(now, holdings, barsAU, barsXAU, au, xau); ev != nil {
+		events = append(events, *ev)
+		return events // 盈利卖出与看跌同时满足只发盈利卖出
+	}
+
+	// 2) 看跌/离场：长期看空持续 5 分钟，或跌破支撑位 / -2% 即时技术止损。
+	if ev := r.bearExit(now, holdings, macro, srAU, srXAU, au, xau, barsAU); ev != nil {
+		events = append(events, *ev)
+	}
+
+	// 3) 看涨买入：两源各自在支撑位附近共振 + 宏观闸门 + 确认窗。
+	if ev := r.buySignal(now, validAU, validXAU, srAU, srXAU, au, xau, barsAU, macro, warDays); ev != nil {
+		events = append(events, *ev)
+	}
+
+	// 4) 单源有效但不足以发买入时，降级为"观察"提醒。
+	if len(events) == 0 && (!validAU || !validXAU || !srAU.OK || !srXAU.OK) {
+		events = append(events, *r.watchEvent(now, validAU, validXAU, srAU, srXAU, au, xau))
+	}
+
+	// 独立落库与冷却过滤：同日同方向 30 分钟内只发一次。
+	kept := make([]Event, 0, len(events))
+	for _, ev := range events {
+		if r.inCooldown(ev, now) {
+			continue
+		}
+		r.cooldown[ev.Code+ev.Direction] = now
+		kept = append(kept, ev)
+	}
+	r.persist(kept, now)
+	return kept
+}
+
+// fetchMacro 从财联社新闻经 LLM 抽取宏观；news 不可用则降级。
+func (r *Runner) fetchMacro(ctx context.Context, now time.Time) MacroSnapshot {
+	if r.market == nil || r.llmClient == nil {
+		return LatestMacro()
+	}
+	news, err := r.market.GetCLSNews(20)
+	if err != nil || len(news) == 0 {
+		return LatestMacro()
+	}
+	return JudgeMacro(ctx, r.llmClient, news)
+}
+
+// holding 只读账本里的一只黄金ETF持仓。
+type holding struct {
+	code      string
+	market    string
+	name      string
+	qty       int
+	costPrice float64
+	price     float64 // 快照价，拿不到为 0
+}
+
+// readGoldHoldings 扫 QUANT_DATA_DIR/accounts/*/paper.json，取黄金ETF持仓。
+// 只读不写：goldsignal 不持有 paper 包引用，也不打开写句柄。
+func (r *Runner) readGoldHoldings() []holding {
+	root := filepath.Join(r.dataDir, "accounts")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var out []holding
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(root, d.Name(), "paper.json"))
+		if err != nil {
+			continue
+		}
+		var st struct {
+			Positions map[string]struct {
+				Code      string  `json:"code"`
+				Name      string  `json:"name"`
+				Qty       int     `json:"qty"`
+				CostPrice float64 `json:"cost_price"`
+			} `json:"positions"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			continue
+		}
+		for code, p := range st.Positions {
+			if p.Qty <= 0 || !assetclass.IsGoldETF(code, p.Name) {
+				continue
+			}
+			// 快照价从注入的 QuoteFn 取（与 5s 轮同源）；拿不到则 price=0，
+			// 盈利卖出会因无价跳过，不臆造收益。
+			price := 0.0
+			if r.QuoteFn != nil {
+				bare := assetclass.NormalizeBareCode(code)
+				if q := r.QuoteFn()[bare]; q != nil {
+					price = q.Price
+				}
+			}
+			out = append(out, holding{
+				code: code, market: assetclass.GoldETFMarket(code), name: p.Name,
+				qty: p.Qty, costPrice: p.CostPrice, price: price,
+			})
+		}
+	}
+	return out
+}
+
+// inCooldown 判定同日同方向是否处于 30 分钟冷却窗内。
+func (r *Runner) inCooldown(ev Event, now time.Time) bool {
+	last, ok := r.cooldown[ev.Code+ev.Direction]
+	if !ok {
+		return false
+	}
+	return now.Sub(last) < cooldownWindow
+}
+
+// persist 把本轮事件原子写到 gold_signals_YYYYMMDD.json，不碰任何既有账本。
+func (r *Runner) persist(events []Event, now time.Time) {
+	if len(events) == 0 {
+		return
+	}
+	path := filepath.Join(r.dataDir, fmt.Sprintf("gold_signals_%s.json", cntime.DayCompactOf(now)))
+	var existing []Event
+	if raw, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(raw, &existing)
+	}
+	existing = append(existing, events...)
+	raw, err := json.MarshalIndent(existing, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = fileutil.AtomicWrite(path, raw, 0644)
+}
+
+// pickGoldETF 从内置清单取一只代表 ETF（实物 518880 / 黄金股 159562）。
+// 信号层不直接下单，Event 只标记所属品种供桥接层决定推送对象。
+func pickGoldETF(physical bool) (string, string, string) {
+	if physical {
+		return "518880", "SH", "华安易富黄金ETF"
+	}
+	return "159562", "SZ", "华夏黄金股ETF"
+}
+
+// eventID 构造幂等键：gold@<direction>@<YYYYMMDD>。
+func eventID(direction string, now time.Time) string {
+	return "gold@" + direction + "@" + cntime.DayCompactOf(now)
+}
+
+// buySignal 生成看涨买入事件（§4.3）。
+// 条件：两源各自支撑位共振 + 宏观闸门 + 非战争禁止 + 确认窗（本轮 RunOnce 每 15s 调用，
+// 首次观测由 firstBuy 标记、满 5 分钟才发）。任一源无日K/不在支撑附近 → 不发买入。
+func (r *Runner) buySignal(now time.Time, validAU, validXAU bool, srAU, srXAU SupportResistance,
+	au, xau Quote, barsAU []Bar, macro MacroSnapshot, warDays int) *Event {
+	// 两源必须都有效、都有支撑/压力位，缺一即不满足共振。
+	if !validAU || !validXAU || !srAU.OK || !srXAU.OK {
+		return nil
+	}
+	// 各源独立判据：支撑附近、未深破、距压力有空间、现价 > 昨结/昨收。
+	if !NearSupport(au.Price, srAU.Support) || !HasRoomToResistance(au.Price, srAU.Resistance) || au.Price <= au.PrevRef {
+		return nil
+	}
+	if !NearSupport(xau.Price, srXAU.Support) || !HasRoomToResistance(xau.Price, srXAU.Resistance) || xau.Price <= xau.PrevRef {
+		return nil
+	}
+	// 沪金放量下跌（流动性抛售）直接排除；伦敦金量常为 0，不做量能过滤。
+	if VolumeSelloff(au, barsAU) {
+		return nil
+	}
+	// 宏观闸门：只看 Bias，不看 RateStance；战争分档优先。
+	blocked, watchOnly := WarBuyBlocked(macro, warDays)
+	if blocked || macro.Bias == "bearish" {
+		return nil
+	}
+	if watchOnly {
+		return nil // 降级观察由 RunOnce 统一生成
+	}
+	// 确认窗：本包无状态持久化首次观测，用 15s 轮询累计（首次调用记时间，满 5 分钟才发）。
+	if r.firstBuy.IsZero() {
+		r.firstBuy = now
+	}
+	if now.Sub(r.firstBuy) < confirmWindow {
+		return nil
+	}
+	code, market, name := pickGoldETF(true)
+	pctAU := (au.Price/au.PrevRef - 1) * 100
+	pctXAU := (xau.Price/xau.PrevRef - 1) * 100
+	text := fmt.Sprintf("沪金看涨买入：沪金 %.2f（%+.2f%%）｜伦敦金 %.2f 美元/盎司（%+.2f%%）；"+
+		"沪金支撑/压力 %.2f/%.2f，伦敦金支撑/压力 %.2f/%.2f；%s",
+		au.Price, pctAU, xau.Price, pctXAU, srAU.Support, srAU.Resistance,
+		srXAU.Support, srXAU.Resistance, macro.Summary)
+	if LiquiditySummary(macro.Summary) {
+		text += "流动性抛售期价量信号可能失真，谨慎追涨"
+	}
+	return &Event{
+		ID: eventID("buy", now), Direction: "buy", Code: code, Market: market,
+		Name: name, Kind: assetclass.GoldETFKindPhysical, Level: "medium", Text: text, Time: now,
+	}
+}
+
+// bearExit 生成看跌/离场事件（§4.3）：长期看空持续 5 分钟，或技术止损即时触发。
+func (r *Runner) bearExit(now time.Time, holdings []holding, macro MacroSnapshot,
+	srAU, srXAU SupportResistance, au, xau Quote, barsAU []Bar) *Event {
+	if len(holdings) == 0 {
+		return nil // 无持仓不发离场
+	}
+	// 技术止损：跌破支撑位（≤支撑×0.99）或较基准 -2%，即时发、不设确认窗。
+	technical := false
+	if srAU.OK && au.Valid && au.Price <= srAU.Support*(1-maxBreakPct) {
+		technical = true
+	}
+	if srXAU.OK && xau.Valid && xau.Price <= srXAU.Support*(1-maxBreakPct) {
+		technical = true
+	}
+	if au.Valid && au.PrevRef > 0 && au.Price/au.PrevRef-1 <= -technicalStopPct {
+		technical = true
+	}
+	if xau.Valid && xau.PrevRef > 0 && xau.Price/xau.PrevRef-1 <= -technicalStopPct {
+		technical = true
+	}
+	longBear, narrative := LongBearish(macro, r.fomcHikes)
+	if !technical && !longBear {
+		return nil
+	}
+	if longBear && !technical {
+		// 宏观看空需持续 5 分钟（每 15s 轮询）。
+		if r.firstBear.IsZero() {
+			r.firstBear = now
+		}
+		if now.Sub(r.firstBear) < confirmWindow {
+			return nil
+		}
+	} else {
+		r.firstBear = time.Time{}
+	}
+	// 压力位反弹视为逢高离场点，等级 high；其余技术止损也用 high。
+	level := "high"
+	reason := narrative
+	if technical {
+		reason = "跌破支撑位或达-2%止损线"
+	}
+	h := holdings[0]
+	text := fmt.Sprintf("沪金看跌：沪金 %.2f｜伦敦金 %.2f；长期看空：%s；支撑/压力 %.2f/%.2f；建议关注离场",
+		au.Price, xau.Price, reason, srAU.Support, srAU.Resistance)
+	return &Event{
+		ID: eventID("bear", now), Direction: "bear", Code: h.code, Market: h.market,
+		Name: h.name, Kind: assetclass.GoldETFKind(h.code), Level: level, Text: text, Time: now,
+	}
+}
+
+// profitExit 生成盈利卖出事件（§4.3）：收益率 ≥8% 或双源 5 日回撤 ≥2% 且盈利 >0。
+func (r *Runner) profitExit(now time.Time, holdings []holding, barsAU, barsXAU []Bar,
+	au, xau Quote) *Event {
+	if len(holdings) == 0 {
+		return nil
+	}
+	auDraw, xauDraw := drawdown(barsAU, au.Price), drawdown(barsXAU, xau.Price)
+	for _, h := range holdings {
+		if h.costPrice <= 0 || h.price <= 0 {
+			continue // 无快照价不倒推盈利
+		}
+		gain := (h.price/h.costPrice - 1) * 100
+		if gain < r.takeProfitPct && !(gain > 0 && auDraw >= technicalStopPct && xauDraw >= technicalStopPct) {
+			continue
+		}
+		kind := assetclass.GoldETFKind(h.code)
+		label := "黄金ETF"
+		if kind == assetclass.GoldETFKindPhysical {
+			label = "实物黄金ETF"
+		} else if kind == assetclass.GoldETFKindEquity {
+			label = "黄金股ETF"
+		}
+		text := fmt.Sprintf("盈利卖出：[%s]%s 盈利 %.2f%%，沪金回撤 %.2f%%，伦敦金回撤 %.2f%%，建议卖出",
+			label, h.name, gain, auDraw*100, xauDraw*100)
+		return &Event{
+			ID: eventID("profit", now), Direction: "profit", Code: h.code, Market: h.market,
+			Name: h.name, Kind: kind, Level: "high", Text: text, Time: now,
+		}
+	}
+	return nil
+}
+
+// drawdown 计算现价相对近 5 日高点的回撤比例（正数）。
+func drawdown(bars []Bar, price float64) float64 {
+	if price <= 0 || len(bars) == 0 {
+		return 0
+	}
+	start := len(bars) - drawbackDays
+	if start < 0 {
+		start = 0
+	}
+	high := 0.0
+	for _, b := range bars[start:] {
+		if b.High > high {
+			high = b.High
+		}
+	}
+	if high <= 0 || price >= high {
+		return 0
+	}
+	return (high - price) / high
+}
+
+// watchEvent 生成"观察"级提醒：单源有效或支撑/压力不可用，只提示不发买入。
+func (r *Runner) watchEvent(now time.Time, validAU, validXAU bool,
+	srAU, srXAU SupportResistance, au, xau Quote) *Event {
+	code, market, name := pickGoldETF(true)
+	var sb strings.Builder
+	sb.WriteString("黄金双源观察：")
+	if !validAU {
+		sb.WriteString("沪金行情不可用；")
+	} else {
+		sb.WriteString(fmt.Sprintf("沪金 %.2f；", au.Price))
+	}
+	if !validXAU {
+		sb.WriteString("伦敦金行情不可用；")
+	} else {
+		sb.WriteString(fmt.Sprintf("伦敦金 %.2f 美元/盎司；", xau.Price))
+	}
+	if !srAU.OK {
+		sb.WriteString("沪金支撑/压力位不可用；")
+	}
+	if !srXAU.OK {
+		sb.WriteString("伦敦金支撑/压力位不可用；")
+	}
+	sb.WriteString("仅提示，不构成买入信号")
+	return &Event{
+		ID: eventID("watch", now), Direction: "watch", Code: code, Market: market,
+		Name: name, Kind: assetclass.GoldETFKindPhysical, Level: "low", Text: sb.String(), Time: now,
+	}
+}
