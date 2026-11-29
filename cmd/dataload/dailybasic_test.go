@@ -6,6 +6,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,6 +41,20 @@ func TestDailyBasicTokenFromAuth(t *testing.T) {
 	}
 	if _, err := tushareTokenFromAuth(dup); err == nil {
 		t.Fatal("多个不同 token 必须报错，不许猜")
+	}
+}
+
+// TestDailyBasicRateLimitDetection §C.9 回归锁：本账号 daily_basic 是 1 次/分钟，
+// 40203 必须识别为限流并退避重试，不能当"上游无数据"跳过。
+func TestDailyBasicRateLimitDetection(t *testing.T) {
+	if !isTushareRateLimited(fmt.Errorf("tushare daily_basic 业务失败 code=40203 msg=频率超限(1次/分钟)")) {
+		t.Fatal("40203 必须判为限流")
+	}
+	if isTushareRateLimited(fmt.Errorf("tushare daily_basic 业务失败 code=40203")) == false {
+		t.Fatal("仅带 code=40203 也要判为限流")
+	}
+	if isTushareRateLimited(fmt.Errorf("network timeout")) || isTushareRateLimited(nil) {
+		t.Fatal("非限流错误不得混入退避分支")
 	}
 }
 

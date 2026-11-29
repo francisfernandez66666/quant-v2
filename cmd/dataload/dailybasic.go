@@ -27,6 +27,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
@@ -102,6 +103,17 @@ func dailyBasicColsToRows(src []data.TushareRow) []map[string]any {
 	return out
 }
 
+// isTushareRateLimited 识别 tushare 40203（接口频率超限）。
+// 本账号 daily_basic 实测配额是 1 次/分钟（2026-11-29 code=40203），
+// 而通用 TushareLimiter 是 2/s+6 突发——不能拿通用限流器代替业务侧限流。
+func isTushareRateLimited(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "code=40203") || strings.Contains(msg, "频率超限")
+}
+
 // dailyBasicPendingDays 按断点挑出待补交易日，返回 (待补清单, 跳过数)。
 // noResume=true 时完全忽略断点：单日验腿把 float_share 末日顶到最新日后，
 // 常规 "day<=done" 会把整段历史跳过、复读却仍报成功，必须给一次性工单显式出口。
@@ -162,9 +174,18 @@ func runDailyBasicBackfill(db *store.DB, token, authPath, start, end, singleDay 
 	total := 0
 	target := dates[len(dates)-1]
 	for _, day := range pending {
-		rows, err := c.DailyBasicByDate(day)
-		if err != nil {
-			return fmt.Errorf("%s 拉取失败: %w", day, err)
+		var rows []data.TushareRow
+		for attempt := 0; ; attempt++ {
+			rows, err = c.DailyBasicByDate(day)
+			if err == nil {
+				break
+			}
+			// §C.9：1 次/分钟配额。同日退避重试，绝不把超限日当"没数据"跳过。
+			if !isTushareRateLimited(err) || attempt >= 3 {
+				return fmt.Errorf("%s 拉取失败: %w", day, err)
+			}
+			log.Printf("DAILY_BASIC_RATE_WAIT day=%s attempt=%d wait=65s", day, attempt+1)
+			time.Sleep(65 * time.Second)
 		}
 		n, err := db.UpsertDailyBasicCols(dailyBasicColsToRows(rows))
 		if err != nil {
