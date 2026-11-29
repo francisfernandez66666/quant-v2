@@ -9,7 +9,8 @@
 # flock -w 180 而非 -n：日更腿只有 1 天的数据（1673 次里的 1 次），等得住；
 # 首采/回填工单持锁 14 分钟时被拒会白丢一天。回填期间禁止跑夜间链（方案 §C.3）。
 #
-# token 不经命令行、不经日志：程序从 /etc/quant/auth.json configs[tushare_token] 读取，
+# token 不经命令行、不经日志：程序从数据目录 auth.json（/var/lib/quant-trading-v2/auth.json，
+# quant 属主 0600；/etc/quant 下没有 auth.json——2026-11-29 云端实读更正）configs[tushare_token] 读取，
 # 0640 root:quant 属主（与 moneyflow 的 relay token 同口径）。
 [Unit]
 Description=Quant tushare daily_basic column backfill (daily leg, fills only NULL columns)
@@ -21,7 +22,7 @@ Type=oneshot
 # --date 用 systemd 的 %Y%m%d specifier 展开为当天（单日补列）；全历史回填用工单前台跑
 # `dataload dailybasic --start 20200102`（不在 timer 里）。断点由 float_share 末日自动推进，
 # 同一天重复触发会跳过，不会重打上游。
-ExecStart=/usr/bin/flock -w 180 /var/lib/quant-trading-v2/quant-dataload.lock /opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db --auth-path /etc/quant/auth.json --date %Y%m%d dailybasic
+ExecStart=/usr/bin/flock -w 180 /var/lib/quant-trading-v2/quant-dataload.lock /opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db --auth-path /var/lib/quant-trading-v2/auth.json --date %Y%m%d dailybasic
 Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
 # ★ 必须 quant 身份：trading.db 是 WAL，root 写会留下 root 属主的 -wal/-shm，
 # 之后 quant/quant-research 再写同一库即 EACCES（11-28 moneyflow 部署血泪）。

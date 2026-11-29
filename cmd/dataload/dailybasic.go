@@ -30,9 +30,11 @@ import (
 	"quant-trading-v2/internal/store"
 )
 
-// defaultAuthPath auth.json 缺省位置（与 quant 服务端 /etc/quant/auth.json 同路径；
-// --auth-path 可覆盖，便于本机与 UAT）。
-const defaultAuthPath = "/etc/quant/auth.json"
+// defaultAuthPath auth.json 缺省位置——生产事实（2026-11-29 云端实读）：auth.json 在
+// 数据目录 /var/lib/quant-trading-v2/auth.json（quant 属主 0600），**不在** /etc/quant
+// （那里只有 gateway_config 与 relay token）。初稿写 /etc/quant 是凭惯例猜的路径，
+// timer 首跑就会"读 auth.json 失败"退出——已按生产实读改；--auth-path 可覆盖（本机/UAT）。
+const defaultAuthPath = "/var/lib/quant-trading-v2/auth.json"
 
 // authConfigFile auth.json 的最小结构：只读 configs 数组，不碰 users/tenants。
 type authConfigFile struct {

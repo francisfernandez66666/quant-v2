@@ -30787,6 +30787,7 @@ s = pathlib.Path("cmd/dataload/dailybasic.go").read_text(encoding="utf-8")
 assert 'func tushareTokenFromAuth' in s, "缺 auth.json token 读取函数"
 assert '"configs"' in s and '"tushare_token"' in s, "未读 configs[tushare_token]"
 assert 'defaultAuthPath' in s, "缺缺省 auth 路径"
+assert '/var/lib/quant-trading-v2/auth.json' in s, "默认 auth 路径必须与生产一致（/etc/quant 下无 auth.json，2026-11-29 实读）"
 assert 'func runDailyBasicBackfill' in s, "缺补列主流程"
 assert 'DAILY_BASIC_BACKFILL' in s, "缺复读打印锚"
 PY
@@ -30806,7 +30807,7 @@ u = pathlib.Path("deploy/gz-ubuntu/quant-dataload-dailybasic.service").read_text
 t = pathlib.Path("deploy/gz-ubuntu/quant-dataload-dailybasic.timer").read_text(encoding="utf-8")
 assert "User=quant" in u and "Group=quant" in u, "非 quant 身份会留 root WAL 文件"
 assert "flock -w" in u and "quant-dataload.lock" in u, "未与 delta 腿共用锁"
-assert "--auth-path" in u, "ExecStart 未传 auth.json 路径"
+assert "--auth-path /var/lib/quant-trading-v2/auth.json" in u, "ExecStart 未指向数据目录 auth.json（/etc/quant 下没有 auth.json，写错路径 timer 首跑必败）"
 assert "dailybasic" in u, "ExecStart 未指向 dailybasic 子命令"
 assert "Mon..Fri *-*-* 15:45:00" in t and "Persistent=true" in t, "timer 时刻/持久化漂移"
 PY

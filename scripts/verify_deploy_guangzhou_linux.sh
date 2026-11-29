@@ -170,6 +170,23 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
   else
     probe "moneyflow_timer" 1 "state=${v:-missing} binary=${bin}（个股资金流采集器未挂载：长期数据从今天起就在缺天）"
   fi
+
+  # 第 18 条探针（2026-11-29 §C）：daily_basic 补空列腿部署面。四条判据缺一不可：
+  # timer 在位（没装=15:45 什么都不发生）、二进制在位（有 unit 无产物=203/EXEC 假绿，
+  # 与第 17 探针同教训）、auth.json 可读（路径写错首跑必败，quant 属主 0600 不放宽）、
+  # 行数读数出门（只报数不判死——回填执行前 float_share=0 是预期态，不该挡发版）。
+  v="$(get DAILYBASIC_TIMER)"
+  bin="$(get DAILYBASIC_BIN)"
+  auth="$(get DAILYBASIC_AUTH)"
+  rows="$(get DAILYBASIC_ROWS)"
+  if [ "$bin" != "yes" ] || [ "$auth" != "yes" ]; then
+    probe "dailybasic_leg" 1 "timer=${v:-missing} binary=${bin:-missing} auth=${auth:-missing}（补空列腿部署面残缺：auth.json 路径错/二进制缺=首跑必败）"
+  elif [ "$v" = "active" ] || [ "$v" = "activating" ]; then
+    nm="$(get DAILYBASIC_NEXT)"
+    probe "dailybasic_leg" 0 "state=$v binary=yes auth=yes float_share_rows=${rows:-0} next=${nm:-unknown}"
+  else
+    probe "dailybasic_leg" 1 "timer=${v:-missing} binary=$bin auth=$auth（daily_basic 日更腿未挂载：股本/市值历史面从今天起就在缺天）"
+  fi
 }
 
 summary() {
@@ -199,7 +216,12 @@ READYZ_OK=false
 WATCHDOG_TIMER=active
 MONEYFLOW_TIMER=active
 MONEYFLOW_NEXT=n/a
-MONEYFLOW_BIN=yes"
+MONEYFLOW_BIN=yes
+DAILYBASIC_TIMER=active
+DAILYBASIC_NEXT=n/a
+DAILYBASIC_BIN=yes
+DAILYBASIC_AUTH=yes
+DAILYBASIC_ROWS=0"
   run_probes "$GREEN"
   GREEN_OK="$FAIL"
   PASS=0; FAIL=0; FAILED_IDS=""
@@ -248,6 +270,18 @@ MONEYFLOW_NEXT="$(systemctl list-timers quant-moneyflow.timer --no-pager --no-le
 emit MONEYFLOW_NEXT "${MONEYFLOW_NEXT:-none}"
 # 产物在位性（第 17 探针的第二条判据）：只判 -x，不执行它（执行会真打上游）。
 if [ -x /opt/quant/stockmoneyflow ]; then emit MONEYFLOW_BIN yes; else emit MONEYFLOW_BIN no; fi
+# 第 18 探针（2026-11-29 §C）：daily_basic 补空列腿的部署面——timer 在位、二进制在位、
+# auth.json 可读、目标列已有非空行。auth.json 路径是 2026-11-29 云端实读更正过的
+# （/etc/quant 下没有 auth.json，写错路径 timer 首跑必败），所以"可读"必须进判据；
+# 覆盖行数按 float_share（断点尺与复读尺同一列）统计，回填执行前该数为 0 属**预期态**：
+# 本探针只验"腿装上了、钥匙读得到"，不验"历史已回填"（那属盘后回填工单）。
+DAILYBASIC_TIMER="$(systemctl is-active quant-dataload-dailybasic.timer 2>/dev/null || echo missing)"
+emit DAILYBASIC_TIMER "$DAILYBASIC_TIMER"
+DAILYBASIC_NEXT="$(systemctl list-timers quant-dataload-dailybasic.timer --no-pager --no-legend 2>/dev/null | head -1 | awk '{print $6}')"
+emit DAILYBASIC_NEXT "${DAILYBASIC_NEXT:-none}"
+if [ -x /opt/quant/dataload ]; then emit DAILYBASIC_BIN yes; else emit DAILYBASIC_BIN no; fi
+if [ -r /var/lib/quant-trading-v2/auth.json ]; then emit DAILYBASIC_AUTH yes; else emit DAILYBASIC_AUTH no; fi
+emit DAILYBASIC_ROWS "$(sudo -n python3 -c "import sqlite3;print(sqlite3.connect('file:/var/lib/quant-trading-v2/trading.db?mode=ro',uri=True).execute('SELECT COUNT(*) FROM daily_basic WHERE float_share IS NOT NULL').fetchone()[0])" 2>/dev/null || echo 0)"
 READYZ_CODE="$(curl -ksS -o /tmp/readyz_deploy_probe.json -w '%{http_code}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null)"
 emit READYZ_CODE "$READYZ_CODE"
 if head -c 1 /tmp/readyz_deploy_probe.json 2>/dev/null | grep -q '{' && curl -ksS -o /dev/null -w '%{content_type}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null | grep -q 'application/json'; then
