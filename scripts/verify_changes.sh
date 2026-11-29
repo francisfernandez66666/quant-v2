@@ -30611,6 +30611,11 @@ CNT269=$((CNT269 + 1))
 GO_RC=0
 go test ./internal/scheduler -run 'TestNightlyBacktestPayloadConcurrency|TestLastAvgExcess|TestNoTimeLimitBacktestScope|TestNoTimeLimitBacktestYieldsAtTradingWindow' -count=1 >/dev/null 2>&1 || GO_RC=$?
 [ "$GO_RC" = "0" ] || fail269 "调度透传/结果聚合/§264 回归腿未过（§269 ⑥）"
+# ⑧ Amihud20 装配回归（§AM-IHUD-NAN）：NaN 喂 SMA 的污染形态必须被用例钉住
+CNT269=$((CNT269 + 1))
+GO_RC=0
+go test ./internal/research -run 'TestAmihud20AssemblyNotBlank' -count=1 >/dev/null 2>&1 || GO_RC=$?
+[ "$GO_RC" = "0" ] || fail269 "Amihud20 装配回归腿未过（§269 ⑧）"
 
 # ⑦ 常驻硬配额数字（owner 2026-11-29：单核 80% / 双核 160%，内存 3000M）
 CNT269=$((CNT269 + 1))
