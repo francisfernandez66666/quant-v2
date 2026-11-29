@@ -30847,6 +30847,9 @@ s = pathlib.Path("cmd/dataload/dailybasic.go").read_text(encoding="utf-8")
 assert 'func isTushareRateLimited' in s, "缺限流识别函数"
 assert 'code=40203' in s and '频率超限' in s, "未识别本账号 1 次/分钟配额的业务错误码"
 assert 'DAILY_BASIC_RATE_WAIT' in s and 'time.Sleep(65 * time.Second)' in s, "缺同日退避重试"
+u = pathlib.Path("deploy/gz-ubuntu/quant-dataload-dailybasic-backfill.service").read_text(encoding="utf-8")
+assert "User=quant" in u and "TimeoutStartSec=infinity" in u, "长工单 unit 必须 quant 身份且不被默认超时掐死"
+assert "--backfill --start 20200102 --end 20261127 dailybasic" in u, "长工单未锁定回填区间"
 PY
 go test ./cmd/dataload -run 'TestDailyBasicRateLimitDetection' -count=1 >/dev/null 2>&1 \
 	|| fail272 "限流识别行为腿未过（§272 ⑧）"
