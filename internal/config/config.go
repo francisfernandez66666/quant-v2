@@ -1531,11 +1531,11 @@ type SchedulerConfig struct {
 	// pressure on the box (a 2-core/4G server). 0 = no throttling.
 	ReplayThrottleMs int `json:"replay_throttle_ms"`
 	// BacktestCandidateConcurrency §BATCH-BT-PARALLEL（2026-11-29 owner）：夜间批量候选回测
-	// （backtest_nightly --since）的候选级并发数。默认 1＝旧行为；硬钳 1..2，永不越界。
-	// 只影响单个 run-task 子进程内的候选循环——worker 的 busy/CAS/抢占仍是单槽，
-	// 发现类与战法库全量回放不并发。配置页/JSON 改错值（0/负数/超大）一律回落安全值。
+	// 与战法库全量回放共用（owner 2026-11-29 裁决：research 都并发）。默认 1＝旧行为；
+	// 硬钳 1..3，永不越界。只影响单个 run-task 子进程内的循环并发——worker 的
+	// busy/CAS/抢占仍是单槽，发现类不并发。配置页/JSON 改错值（0/负数/超大）一律回落安全值。
 	// English: bounded candidate-level concurrency inside one nightly backtest child;
-	// the scheduler worker slot stays single and discovery/replay stay serial.
+	// the scheduler worker slot stays single; discovery tasks stay serial.
 	BacktestCandidateConcurrency int `json:"backtest_candidate_concurrency"`
 	// §数据源路由（§HITHINK_DATA_SOURCE_PLAN）：研究/回测取数主源与复权门禁。
 	// hithink | baostock（默认 baostock=旧表，安全）
@@ -5423,14 +5423,14 @@ func LoadSchedulerConfig(path string) SchedulerConfig {
 	if v, ok := cfgInt(m, "replay_throttle_ms"); ok {
 		out.ReplayThrottleMs = v
 	}
-	// §BATCH-BT-PARALLEL（2026-11-29）：并发键必须逐键解析并硬钳 1..2——
+	// §BATCH-BT-PARALLEL（2026-11-29）：并发键必须逐键解析并硬钳 1..3——
 	// 漏解析＝配置页能改、运行时不读的死键；不钳制＝小机上无限 goroutine 挤爆研究配额。
 	if v, ok := cfgInt(m, "backtest_candidate_concurrency"); ok {
 		if v < 1 {
 			v = 1
 		}
-		if v > 2 {
-			v = 2
+		if v > 3 {
+			v = 3
 		}
 		out.BacktestCandidateConcurrency = v
 	}

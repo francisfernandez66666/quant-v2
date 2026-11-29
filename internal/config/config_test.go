@@ -296,7 +296,8 @@ func TestSchedulerBacktestConcurrencyParsing(t *testing.T) {
 		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":2}}}`, 2},
 		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":0}}}`, 1},
 		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":-9}}}`, 1},
-		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":99}}}`, 2},
+		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":99}}}`, 3},
+		{`{"rules":{"scheduler":{"backtest_candidate_concurrency":4}}}`, 3},
 		{`{"rules":{"scheduler":{}}}`, 1},
 	} {
 		p := filepath.Join(t.TempDir(), "config.json")

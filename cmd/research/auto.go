@@ -1240,13 +1240,13 @@ func backtestOneCandidate(db *store.DB, c store.Candidate, p candidateBacktestPa
 }
 
 // effectiveBacktestConcurrency 安全边界：只有夜间 --since 批量且候选≥2 才允许并发，
-// 请求值硬钳 1..2；单条/手动 --id/非批量一律 1。
+// 请求值硬钳 1..3；单条/手动 --id/非批量一律 1。
 func effectiveBacktestConcurrency(since string, count, requested int) int {
 	if since == "" || count < 2 || requested < 2 {
 		return 1
 	}
-	if requested > 2 {
-		return 2
+	if requested > 3 {
+		return 3
 	}
 	return requested
 }

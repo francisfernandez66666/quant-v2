@@ -30527,7 +30527,7 @@ import pathlib
 c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
 assert 'BacktestCandidateConcurrency int `json:"backtest_candidate_concurrency"`' in c, "SchedulerConfig 缺并发键"
 assert 'cfgInt(m, "backtest_candidate_concurrency")' in c, "LoadSchedulerConfig 漏解析并发键（死键）"
-assert 'if v > 2 {' in c and 'v = 2' in c, "并发上限未硬钳 2"
+assert 'if v > 3 {' in c and 'v = 3' in c, "并发上限未硬钳 3"
 assert 'BacktestCandidateConcurrency: 1' in c, "默认并发必须 1（旧行为）"
 PY
 
@@ -30550,7 +30550,7 @@ import pathlib
 a = pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8")
 w = pathlib.Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
 assert 'if since == "" || count < 2 || requested < 2 {' in a, "非批量/单候选必须保持串行"
-assert 'if requested > 2 {' in a, "CLI 侧缺第二道硬钳"
+assert 'if requested > 3 {' in a, "CLI 侧缺第二道硬钳"
 assert 'seen[c.ID]' in a and 'uniqueCandidates' in a, "候选 ID 未去重（同 ID 会撕裂 reason）"
 assert 'make(chan struct{}, workers)' in a, "并发未用有界信号量"
 assert '批量 B4 回测完成: 候选=%d 并发=%d 平均超额=%.4f' in a, "缺末尾汇总行"
@@ -30581,6 +30581,22 @@ assert 'context.WithCancel(base)' in w, "§264 WithCancel 丢失"
 assert 'log.Fatalf' not in a[a.index("func backtestOneCandidate"):a.index("// effectiveBacktestConcurrency")], "单候选函数内不许 Fatalf（并发会杀整批）"
 PY
 
+# ⑤b 回放适配器级并发（owner 2026-11-29「research 都并发」）：上限同 3、单槽负锁同在
+CNT269=$((CNT269 + 1))
+python3 - <<'PY269B' || fail269 "回放适配器并发接线缺失（§269 ⑤b）"
+import pathlib
+w = pathlib.Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
+r = pathlib.Path("cmd/research/runtask.go").read_text(encoding="utf-8")
+b = pathlib.Path("internal/btreplay/replay.go").read_text(encoding="utf-8")
+assert '"backtest-concurrency": cfg.BacktestCandidateConcurrency,' in w, "library_replay payload 未带并发度"
+assert 'Concurrency: int(payloadInt(p, "backtest-concurrency", 1)),' in r, "run-task 未把并发度传给 btreplay"
+assert 'func replayWorkers(requested, adapters int) int {' in b, "回放侧缺钳制函数"
+assert 'if requested > 3 {' in b and 'return 3' in b, "回放侧上限未钳 3"
+assert 'cloneStoreMinuteMACD' in b and 'newSeriesSourceWithPanels' in b and 'w.finaSrc = newFinaProvider(db)' in b, "per-worker 三源隔离缺失"
+assert 'o.minuteSrc.mergeFrom(w.minuteSrc)' in b and 'o.seriesSrc.mergeFrom(w.seriesSrc)' in b, "收尾读数聚合缺失"
+assert '回测进度 %d%% [%s]' in b, "进度行未带适配器 ID"
+PY269B
+
 # ⑥ 行为腿：配置解析 / CLI 边界 / payload 与结果聚合 / §264 既有回归
 CNT269=$((CNT269 + 1))
 GO_RC=0
@@ -30607,5 +30623,5 @@ assert "scheduler.NightlyEligible" in s, "放开配额不等于取消时段退�
 PY
 
 [ "${B269_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §269 §BATCH-BT-PARALLEL 锁通过（配置硬钳/透传/安全边界/单槽/权威键/配额数字/行为腿，累计判定点 ${CNT269}）"
+echo "ok - §269 §BATCH-BT-PARALLEL 锁通过（配置硬钳/透传/安全边界/单槽/权威键/配额数字/回放并发/行为腿，累计判定点 ${CNT269}）"
 echo ""

@@ -82,15 +82,24 @@ func newSeriesSource(db *store.DB, start, end, dbPath string) *seriesSource {
 	if db == nil {
 		return nil
 	}
+	// 市场级面板一次读（D1 整表 / 板块净流入分位 / 基准指数涨跌幅）。
+	// 面板读不到不是错误：对应列整列 NaN，相关因子腿按弃权计入，Missing 进报告头点名。
+	return newSeriesSourceWithPanels(db, start, end, dbPath, research.LoadPanels(db, cntime.CompactDay(start), cntime.CompactDay(end)))
+}
+
+// newSeriesSourceWithPanels §BATCH-BT-PARALLEL：并发 worker 共用父级已装配的面板
+// （panels 装配后只读），避免每 worker 重复把 D1/板块分位读一遍把内存翻倍。
+func newSeriesSourceWithPanels(db *store.DB, start, end, dbPath string, panels *research.Panels) *seriesSource {
+	if db == nil {
+		return nil
+	}
 	s := &seriesSource{
 		db:     db,
 		start:  cntime.CompactDay(start),
 		end:    cntime.CompactDay(end),
 		dbPath: dbPath,
+		panels: panels,
 	}
-	// 市场级面板一次读（D1 整表 / 板块净流入分位 / 基准指数涨跌幅）。
-	// 面板读不到不是错误：对应列整列 NaN，相关因子腿按弃权计入，Missing 进报告头点名。
-	s.panels = research.LoadPanels(db, s.start, s.end)
 	s.loadStockFlowReadout()
 	return s
 }

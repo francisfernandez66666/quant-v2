@@ -117,6 +117,9 @@ func cmdRunTask(db *store.DB, dbPath string, args []string) {
 			// （夜间 library_replay 由 scheduler 配置 rules.scheduler.replay_throttle_ms 下发）。
 			// English: per-stock throttle (ms) to flatten instantaneous load during full replays.
 			ThrottleMs: payloadIntDef(p, "throttle_ms", 0),
+			// §BATCH-BT-PARALLEL：适配器级并发上限（owner 2026-11-29 裁决「research 都并发」）；
+			// replayWorkers 再按适配器数/上限硬钳 1..3。
+			Concurrency: int(payloadInt(p, "backtest-concurrency", 1)),
 			// §LIB-GATE：缺省 false＝声明要跑库规则却一条都没加载到时**当场判红**（夜间 library_replay
 			// 与 optimize 都在此路径）。payload allow_empty_library=true 是唯一的正规出口，
 			// 由入队方（调度配置或人工单子）显式写；没有显式表态就静默跑完一整轮，

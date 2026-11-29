@@ -1044,6 +1044,8 @@ func stepTask(step string, cfg config.SchedulerConfig, today string) (string, st
 		// instantaneous load over the long post-close window.
 		p := map[string]any{
 			"kind": "all", "start": researchStart, "end": today, "maxstocks": 0, "quality": true,
+			// §BATCH-BT-PARALLEL：全库回放与候选回测共用同一个并发键（owner 2026-11-29）。
+			"backtest-concurrency": cfg.BacktestCandidateConcurrency,
 		}
 		if cfg.ReplayThrottleMs > 0 {
 			p["throttle_ms"] = cfg.ReplayThrottleMs

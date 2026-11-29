@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
@@ -887,6 +888,11 @@ type Options struct {
 	// English: per-stock throttle in ms — sleeps between stocks to flatten instantaneous CPU/mem
 	// pressure during full-universe replay on small boxes. 0 = no throttling.
 	ThrottleMs int
+	// Concurrency §BATCH-BT-PARALLEL（2026-11-29 owner 裁决「research 都并发」）：
+	// 适配器级并发上限（>1 且适配器≥2 时生效；硬钳 1..3）。每 worker 独立装配
+	// 分钟/财务/序列三源，收尾读数聚合回父级——聚合语义与串行逐字节同口径。
+	// English: bounded adapter-level concurrency; per-worker input sources, readouts merged.
+	Concurrency int
 	// RiskFreeRate §WS-D D3 无风险利率（年化，小数）：Sharpe 日频口径 (mean(R_daily)−rf/252)/std×√252。
 	// 默认 0（A 股保守口径）；参考可配国债利率如 0.02。English: §WS-D D3 annual risk-free rate used in
 	// the daily-frequency Sharpe formula; default 0, a reasonable A-share reference is ~0.02.
@@ -1669,6 +1675,136 @@ func UnsurveyedLiveForms() []string {
 // adapterID 返回 adapter 的稳定英文 ID：库规则取 ruleID（fac_*/pat_*），
 // 内置战法按类型映射（double_bump/dragon/dragon_return/n_shape）。
 // English: stable ASCII ID per adapter (rule ID for library entries, registry name for builtins).
+
+// replayWorkers §BATCH-BT-PARALLEL：回放适配器并发的生效值——
+// 请求 <2 或适配器 <2 一律 1（旧行为）；>3 硬钳 3。
+func replayWorkers(requested, adapters int) int {
+	if requested < 2 || adapters < 2 {
+		return 1
+	}
+	if requested > 3 {
+		return 3
+	}
+	return requested
+}
+
+// mergeFrom §BATCH-BT-PARALLEL 收尾聚合：把 per-worker 分钟源并回父级
+// （缓存取并集、计数器求和），聚合口径 = 串行逐字节一致。
+func (s *storeMinuteMACD) mergeFrom(q *storeMinuteMACD) {
+	if s == nil || q == nil {
+		return
+	}
+	s.looks += q.looks
+	s.hits += q.hits
+	s.queries += q.queries
+	for k, v := range q.cache {
+		if _, ok := s.cache[k]; !ok {
+			s.cache[k] = v
+		}
+	}
+}
+
+// mergeFrom §BATCH-BT-PARALLEL 收尾聚合：财务源按票归集（visible 粘滞规则同 mark）。
+func (p *finaProvider) mergeFrom(q *finaProvider) {
+	if p == nil || q == nil {
+		return
+	}
+	for ts, rows := range q.rows {
+		if _, ok := p.rows[ts]; !ok {
+			p.rows[ts] = rows
+		}
+	}
+	for ts := range q.failed {
+		p.failed[ts] = true
+	}
+	for ts, st := range q.status {
+		p.mark(ts, st)
+	}
+	for ts := range q.futureHit {
+		p.futureHit[ts] = true
+	}
+}
+
+// mergeFrom §BATCH-BT-PARALLEL 收尾聚合：序列源只聚合计数器（面板/闸读数是父级一次装配的常量）。
+func (s *seriesSource) mergeFrom(q *seriesSource) {
+	if s == nil || q == nil {
+		return
+	}
+	s.assemblies += q.assemblies
+	s.assembleFallback += q.assembleFallback
+	s.hits += q.hits
+	s.skips += q.skips
+}
+
+// cloneStoreMinuteMACD §BATCH-BT-PARALLEL：给并发 worker 一份独立缓存/计数器的分钟源
+// （db 与裸代码反查表共享——反查表装配后只读）。
+func cloneStoreMinuteMACD(src *storeMinuteMACD) *storeMinuteMACD {
+	if src == nil {
+		return nil
+	}
+	w := &storeMinuteMACD{db: src.db, scale: src.scale, window: src.window,
+		cache: map[string]minuteMACDEntry{}, byBare: make(map[string]string, len(src.byBare))}
+	for k, v := range src.byBare {
+		w.byBare[k] = v
+	}
+	return w
+}
+
+// runOneAdapter 单个适配器的全池回放循环（串行/并发 worker 共用同一份实现）。
+// 返回 (汇总, 适配器ID, Risk-1 千元口径归一计数)。
+func (o *Options) runOneAdapter(db *store.DB, ad adapter, codes []string, industryChg map[string]map[string]float64) (*summary, string, int) {
+	// §回测自动增强：每战法装配一次动态滑点上下文（含 paper_trades 校准合并；
+	// 增强关闭 = nil = 全部旧行为）。
+	kind := ""
+	if kp, ok := ad.(kindProvider); ok {
+		kind = kp.Kind()
+	}
+	o.slip, _ = o.buildSlipCtx(db, ad.Name(), kind)
+	adID := adapterID(ad)
+	var trades []trade
+	lastPct := -10
+	fixed := 0
+	for ci2, tsCode := range codes {
+		if pct := ci2 * 100 / len(codes); pct >= lastPct+10 && len(codes) > 0 {
+			lastPct = pct
+			fmt.Printf("回测进度 %d%% [%s]\n", pct, adID)
+		}
+		code := strings.Split(tsCode, ".")[0] // 000001.SZ -> 000001
+		// §GAP4 复权价回放：HfqBars 后复权序列——除权缺口不再被误判为真实暴跌
+		// （RawBars 口径下移动止损/破位在除权日假触发、盈亏被扭曲）。
+		bars, err := db.HfqBars(tsCode, o.Start, o.End)
+		if err != nil {
+			continue
+		}
+		if len(bars) < 15 {
+			continue
+		}
+		klines := toDataKLine(bars)
+		// §MINUTE-K 逐股注入分钟口径来源（动量适配器认它，其它适配器跳过）。
+		o.applyMinuteScope(ad, tsCode)
+		// §B2 财务输入逐股注入（含兜底兄弟，见 applyFinaScope 的 B6 教训注释）。
+		o.applyFinaScope(ad, tsCode)
+		// §REPLAY-INPUTS 档 1：与财务同一个注入点（含兜底兄弟），换票时取该票整段序列。
+		o.applySeriesScope(ad, tsCode)
+		// §Risk-1 单位自校：tushare 口径库 amount=千元，均价带判定后归一（仅增强模式）
+		if o.slip != nil && fixAmountScale(klines) {
+			fixed++
+		}
+		trades = append(trades, o.backtestStock(code, klines, ad, industryChg[code])...)
+		// §节流：每处理完一只股票 sleep 指定毫秒（并发 worker 各自节流，语义不变）。
+		if o.ThrottleMs > 0 {
+			time.Sleep(time.Duration(o.ThrottleMs) * time.Millisecond)
+		}
+	}
+	sm := summarize(trades, o.RiskFreeRate)
+	if sm.Name == "" {
+		// 零触发时 summarize 拿不到交易行，名字会空——报告头变成"战法历史回测: （N 只股票）"。
+		sm.Name = ad.Name()
+	}
+	sm.Approx = o.approxNote(adID)
+	return sm, adID, fixed
+}
+
 func adapterID(ad adapter) string {
 	if kp, ok := ad.(kindProvider); ok {
 		if k := kp.Kind(); k != "" {
@@ -2010,69 +2146,59 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 	}
 
 	// 逐 adapter 回放（多规则时按规则分组统计；单战法仅一条）。
-	// 进度输出：每 10% 打一行"回测进度 x%"（§8.6-A 同协议），队列 worker 解析回写，
-	// 否则整轮回放只有结尾汇总、进度条全程空窗。
-	// English: emit "回测进度 x%" every 10% of the stock loop so the queue worker can feed the bar.
-	summaries := make([]*summary, 0, len(ads))
-	ids := make([]string, 0, len(ads)) // 与 summaries 平行：strategy-survey 定位每条结果归属
-	amountFixed := 0                   // Risk-1 千元口径归一的股票计数（收尾日志）
-	for _, ad := range ads {
-		// §回测自动增强：每战法装配一次动态滑点上下文（含 paper_trades 校准合并；
-		// 增强关闭 = nil = 全部旧行为）。
-		kind := ""
-		if kp, ok := ad.(kindProvider); ok {
-			kind = kp.Kind()
+	// 进度输出：每 10% 打一行"回测进度 x% [适配器ID]"（§8.6-A 同协议，ID 放数字之后
+	// 不破 worker 正则）；并发时多路交错也能看出是哪条规则在推进。
+	// English: emit "回测进度 x% [adapterID]" every 10% of the stock loop.
+	summaries := make([]*summary, len(ads))
+	ids := make([]string, len(ads)) // 与 summaries 平行：strategy-survey 定位每条结果归属
+	amountFixed := 0                // Risk-1 千元口径归一的股票计数（收尾日志）
+	workers := replayWorkers(o.Concurrency, len(ads))
+	if workers > 1 && o.seriesSrc == nil {
+		// 面板装配失败（db 异常）等极端态：宁可退回串行也不带 nil 面板并发。
+		workers = 1
+	}
+	if workers <= 1 {
+		for i, ad := range ads {
+			sm, adID, fixed := o.runOneAdapter(db, ad, codes, industryChg)
+			amountFixed += fixed
+			summaries[i] = sm
+			ids[i] = adID
 		}
-		o.slip, _ = o.buildSlipCtx(db, ad.Name(), kind)
-		var trades []trade
-		lastPct := -10
-		for ci2, tsCode := range codes {
-			if pct := ci2 * 100 / len(codes); pct >= lastPct+10 && len(codes) > 0 {
-				lastPct = pct
-				fmt.Printf("回测进度 %d%%\n", pct)
-			}
-			code := strings.Split(tsCode, ".")[0] // 000001.SZ -> 000001
-			// §GAP4 复权价回放：HfqBars 后复权序列——除权缺口不再被误判为真实暴跌
-			// （RawBars 口径下移动止损/破位在除权日假触发、盈亏被扭曲）。
-			bars, err := db.HfqBars(tsCode, o.Start, o.End)
-			if err != nil {
-				continue
-			}
-			if len(bars) < 15 {
-				continue
-			}
-			klines := toDataKLine(bars)
-			// §MINUTE-K 逐股注入分钟口径来源（动量适配器认它，其它适配器跳过）。
-			o.applyMinuteScope(ad, tsCode)
-			// §B2 财务输入逐股注入（含兜底兄弟，见 applyFinaScope 的 B6 教训注释）。
-			o.applyFinaScope(ad, tsCode)
-			// §REPLAY-INPUTS 档 1：与财务同一个注入点（含兜底兄弟），换票时取该票整段序列。
-			o.applySeriesScope(ad, tsCode)
-			// §Risk-1 单位自校：tushare 口径库 amount=千元，均价带判定后归一（仅增强模式）
-			if o.slip != nil && fixAmountScale(klines) {
-				amountFixed++
-			}
-			trades = append(trades, o.backtestStock(code, klines, ad, industryChg[code])...)
-			// §节流：每处理完一只股票 sleep 指定毫秒，把全量回放对服务器的瞬时 CPU/内存
-			// 挤压摊平到盘后十几个小时——2 核 4G 机器上全池回放曾把可用内存打到熔断线。
-			// English: throttle per stock to flatten instantaneous CPU/mem pressure of a
-			// full-universe replay over the long post-close window on small boxes.
-			if o.ThrottleMs > 0 {
-				time.Sleep(time.Duration(o.ThrottleMs) * time.Millisecond)
-			}
+	} else {
+		// §BATCH-BT-PARALLEL：适配器级有界并发（上限 3）。每 worker 独立装配
+		// 分钟/财务/序列三源（panels 共用父级只读副本），收尾读数聚合回父级——
+		// 聚合口径 = 串行逐字节一致；worker 单槽语义不变。
+		wo := make([]*Options, workers)
+		for i := 0; i < workers; i++ {
+			w := *o
+			w.minuteSrc = cloneStoreMinuteMACD(o.minuteSrc)
+			w.finaSrc = newFinaProvider(db)
+			w.seriesSrc = newSeriesSourceWithPanels(db, o.Start, o.End, o.DBPath, o.seriesSrc.panels)
+			wo[i] = &w
 		}
-		sm := summarize(trades, o.RiskFreeRate)
-		if sm.Name == "" {
-			// 零触发时 summarize 拿不到交易行，名字会空——报告头变成"战法历史回测: （N 只股票）"。
-			// English: zero-trigger adapters have no trade row to carry the name; backfill it.
-			sm.Name = ad.Name()
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, workers)
+		for i, ad := range ads {
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(i int, ad adapter, w *Options) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				sm, adID, fixed := w.runOneAdapter(db, ad, codes, industryChg)
+				mu.Lock()
+				amountFixed += fixed
+				summaries[i] = sm
+				ids[i] = adID
+				mu.Unlock()
+			}(i, ad, wo[i%workers])
 		}
-		// 近似口径随结果一起带出：报告正文（printReport）与 survey 侧（ReplayStat.Approx）
-		// 都能看到"这一行不是精确回放"，不会只剩代码注释里才知道。
-		adID := adapterID(ad)
-		sm.Approx = o.approxNote(adID)
-		summaries = append(summaries, sm)
-		ids = append(ids, adID)
+		wg.Wait()
+		for _, w := range wo {
+			o.minuteSrc.mergeFrom(w.minuteSrc)
+			o.finaSrc.mergeFrom(w.finaSrc)
+			o.seriesSrc.mergeFrom(w.seriesSrc)
+		}
 	}
 	if amountFixed > 0 {
 		log.Printf("Risk-1 单位自校：%d 只股票 amount 按千元口径归一（×1000）", amountFixed)
