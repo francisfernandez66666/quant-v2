@@ -161,11 +161,11 @@ func DefaultAlertRouting() AlertRoutingConfig {
 			// 与 order_fail_rate 的区别写死在规则注释里：那条会被"外脑通道不可用"折进静默域，
 			// 而"止损没送到"恰恰和通道断同一天发生。路由显式列出它（同 friend_leg 的理由），
 			// 且 QuietAlertRules 的白名单里**不许**出现这个名字（§SELL-UNDELIVERED 有负锁）。
-			"sell_undelivered":      RoutePush,
+			"sell_undelivered": RoutePush,
 			// §ALERT-26（2026-11-29 owner 裁决 2）：资金流停更是"整条采集链断了、打分腿在拿陈旧数"
 			// 的形态，与卖出未送达同级——无人值守时没人知道，必须必推。
-			"stock_flow_stale": RoutePush,
-			"uplink_stale":     RoutePush, // 网关→引擎上行回报停摆（§UPDLINK）
+			"stock_flow_stale":      RoutePush,
+			"uplink_stale":          RoutePush, // 网关→引擎上行回报停摆（§UPDLINK）
 			"sse_broadcast_skipped": RoutePush, // SSE 广播锁超预算丢推送（§UPDLINK 同族）
 			// §0929HB-1/-2（2026-09-29 全量审计批 ⑪-4）：两条"缺失型"心跳都属"今天就要处理"——
 			// 零固化信号意味着当天决策面空转（收盘再知道已经晚了），已实现盈亏恒 0 意味着
