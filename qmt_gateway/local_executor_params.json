@@ -1053,14 +1053,14 @@
         "windows": [],
         "input": "flow_cap_today_pct",
         "direct": true,
-        "missing_input": "main net inflow / float market cap (cloud bake; scalar_band pending owner calibration)"
+        "missing_input": "main net inflow / float market cap (cloud bake; band calibrated 2026-11-29 owner)"
       },
       "FlowCap5d": {
         "kind": "scalar_proxy",
         "windows": [],
         "input": "flow_cap_5d_pct",
         "direct": true,
-        "missing_input": "5-session cumulative main net inflow / float market cap (band pending)"
+        "missing_input": "5-session cumulative main net inflow / float market cap (band calibrated 2026-11-29 owner)"
       },
       "stom_21": {
         "kind": "scalar_proxy",
@@ -1931,6 +1931,16 @@
       "IndexChange": {
         "min": -2.0,
         "max": 1.5,
+        "mode": "linear"
+      },
+      "FlowCapToday": {
+        "min": -0.0005,
+        "max": 0.0005,
+        "mode": "linear"
+      },
+      "FlowCap5d": {
+        "min": -0.0006,
+        "max": 0.0008,
         "mode": "linear"
       },
       "IsLeader": {

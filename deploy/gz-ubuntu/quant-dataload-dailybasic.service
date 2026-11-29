@@ -1,0 +1,35 @@
+# quant-dataload-dailybasic.service — §C（2026-11-29）tushare daily_basic 逐列补空日更腿。
+#
+# 为什么独立 unit 而不是混进夜间链：daily_basic 的股本/市值/股息率是 LnMktCap/DP/STO20
+# 与 FlowCap 分母的历史面，缺一天就少一天的历史；而夜间链在 11-28 后长期 enabled=false，
+# 挂在链里等于这几天根本没补。与 quant-moneyflow.timer 同一取向：数据腿比研究活得久。
+#
+# 15:45 的取法：资金流 append 腿 15:35 起跑（约 20 分钟），本腿排其后；
+# 两者读同一份 trading.db（WAL 模式），用**同一把** flock 串行，避免同库两写者抢锁。
+# flock -w 180 而非 -n：日更腿只有 1 天的数据（1673 次里的 1 次），等得住；
+# 首采/回填工单持锁 14 分钟时被拒会白丢一天。回填期间禁止跑夜间链（方案 §C.3）。
+#
+# token 不经命令行、不经日志：程序从 /etc/quant/auth.json configs[tushare_token] 读取，
+# 0640 root:quant 属主（与 moneyflow 的 relay token 同口径）。
+[Unit]
+Description=Quant tushare daily_basic column backfill (daily leg, fills only NULL columns)
+After=network-online.target quant-moneyflow.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# --date 用 systemd 的 %Y%m%d specifier 展开为当天（单日补列）；全历史回填用工单前台跑
+# `dataload dailybasic --start 20200102`（不在 timer 里）。断点由 float_share 末日自动推进，
+# 同一天重复触发会跳过，不会重打上游。
+ExecStart=/usr/bin/flock -w 180 /var/lib/quant-trading-v2/quant-dataload.lock /opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db --auth-path /etc/quant/auth.json --date %Y%m%d dailybasic
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+# ★ 必须 quant 身份：trading.db 是 WAL，root 写会留下 root 属主的 -wal/-shm，
+# 之后 quant/quant-research 再写同一库即 EACCES（11-28 moneyflow 部署血泪）。
+User=quant
+Group=quant
+CPUQuota=20%
+MemoryHigh=300M
+MemoryMax=400M
+# 单日 tushare 一次调用：限流 2/s + 6 突发，正常秒级完成；10 分钟上限足够。
+TimeoutStartSec=600
+Restart=no

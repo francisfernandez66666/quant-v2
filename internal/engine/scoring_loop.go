@@ -1645,6 +1645,9 @@ func (e *Engine) refreshStalenessGauges() {
 	// "引擎活着、监控绿着、当日一条信号都没有 / 有卖出却零已实现盈亏"这类静默失效没人管。
 	// 计时/取数细节与口径见 internal/engine/heartbeat.go、internal/trading/heartbeat.go。
 	e.feedSignalHeartbeatGauge(time.Now())
+	// §ALERT-26（2026-11-29 owner 裁决 2）：个股资金流停更交易日龄，会话门禁之外每 30s 喂一次。
+	// 与本函数内其他心跳同节拍、同位置（休市日照喂，非交易日写 0 收案，见 heartbeat.go）。
+	e.feedStockFlowHeartbeat(time.Now())
 	if c := e.QMTController(); c != nil {
 		if snap := c.Snapshot(); snap.Enabled {
 			c.RefreshRealizedPnlHeartbeat(time.Now())

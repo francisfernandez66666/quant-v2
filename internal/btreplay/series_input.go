@@ -247,6 +247,7 @@ func (s *seriesSource) marketNote() string {
 		"市场输入=整段装配 d1_days=%d index_src=%s flow_quantile_src=sector_flow_proxy(days=%d) "+
 			"leader_src=sector_gain_rank flow_mode=seed120+daily(缺则弃权) "+
 			"band_calibrated=provisional(%s) "+
+			"daily_basic_src=tushare_daily_basic(§C 逐列补空；baostock 已写估值列原样保留) "+
 			"assemble_fallback=%d panel_missing=%s "+
 			"sector_map_backfill=%d(归属按 as-of 固化快照；>0 表示借用了未来快照的格数) "+
 			"stock_flow day=%s codes=%d coverage=%.1f%% gate=%s",

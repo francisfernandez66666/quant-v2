@@ -170,6 +170,76 @@ func (e *Engine) feedSignalHeartbeatGauge(now time.Time) {
 	metrics.SetGauge("signal_zero_session_sec", signalHeartbeatAge(now, anchor, true, tradingDay, true, pinned))
 }
 
+// stockFlowStaleTradingDays 纯函数判据：个股资金流最后数据日距今的**交易日**龄。
+// 返回 0 的三种情形各自独立、都是"不触发"但含义不同：非交易日（周末/节假日不适格）、
+// 当日已采（resolved）、库空或读失败（首采前不能叫停更，宁可不报也不造假红）。
+// 交易日龄用 data.IsTradingDay 逐日倒数：自然日龄会把周末算成 2 天，
+// 导致周一 15:35 首采尚未跑时 gauge=3 直接触发 p1——而真正该比的只有交易日。
+// 上界 64 天防病态输入（库里日期写错到未来/极旧）把循环拖成百万次。
+// English: trading-day age of the last stock-moneyflow day; 0 outside trading days,
+// when today's rows are present, or when the DB is empty/unreadable.
+func stockFlowStaleTradingDays(now time.Time, lastDay string, tradingDay bool) int64 {
+	if !tradingDay || lastDay == "" {
+		return 0
+	}
+	today := now.Format("20060102")
+	if lastDay >= today {
+		return 0 // 当日已采（或未来日期）：resolved
+	}
+	age := int64(0)
+	t := data.TradingDayDate(now)
+	for i := 0; i < 64; i++ {
+		if t <= lastDay {
+			return age // 走到了 lastDay（或其后）：当前累计的落后交易日数即为读数
+		}
+		prev := shiftTradingDayBack(t)
+		if prev == "" || prev >= t {
+			return age // 解析失败 / 不再前移：宁可少报也不死循环
+		}
+		t = prev
+		age++
+	}
+	return age
+}
+
+// shiftTradingDayBack 返回 trade_date 的前一个交易日（紧凑 YYYYMMDD）；
+// 递归深度上限由调用方的 64 次循环兜住，日历未加载时 IsTradingDay 走缺省口径（fail-open 只认周末）。
+// English: previous trading day of a compact YYYYMMDD date.
+func shiftTradingDayBack(day string) string {
+	t, err := time.ParseInLocation("20060102", day, time.Local)
+	if err != nil {
+		return ""
+	}
+	t = t.AddDate(0, 0, -1)
+	for i := 0; i < 10 && !data.IsTradingDay(t); i++ {
+		t = t.AddDate(0, 0, -1)
+	}
+	return t.Format("20060102")
+}
+
+// feedStockFlowHeartbeat 把资金流停更读数搬到量规 stock_flow_stale_trading_days。
+// 资金流表在研究库 trading.db＝e.d1Store（server 侧 /api/status.flow 读的同一个库），
+// 与实盘账本 live.db 分离；读不到时写 0（不是"停更"证据，不造假红），与 flow_status.go 同口径。
+// 键名写死字面量（§DEADGAUGE 纪律，与同文件其他 gauge 一致）。
+// English: feeds the stock-flow stale gauge from the research DB; 0 when unreadable.
+func (e *Engine) feedStockFlowHeartbeat(now time.Time) {
+	tradingDay := data.IsTradingDay(now)
+	if !tradingDay {
+		metrics.SetGauge("stock_flow_stale_trading_days", 0)
+		return
+	}
+	e.mu.RLock()
+	db := e.d1Store
+	e.mu.RUnlock()
+	age := int64(0)
+	if db != nil {
+		if last, err := db.MaxStockFlowDay(); err == nil && last != "" {
+			age = stockFlowStaleTradingDays(now, last, tradingDay)
+		}
+	}
+	metrics.SetGauge("stock_flow_stale_trading_days", age)
+}
+
 // feedSellUndeliveredGauge 喂 §SELL-UNDELIVERED 量规 sell_undelivered_today。
 //
 // 为什么这条读数必须独立于 order_fail_rate：后者在外脑通道断时会被折进静默域

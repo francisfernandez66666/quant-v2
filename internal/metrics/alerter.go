@@ -171,6 +171,16 @@ func DefaultAlertRules() []AlertRule {
 		// （store.CountSellUndelivered：当日 + 本账号 + side='卖出' + status='发送失败'）。
 		// 本条同样**只是读数**：不在这里、也不在心跳里动下单判定或熔断语义。
 		{Name: "sell_undelivered", Metric: "sell_undelivered_today", Op: "gt", Threshold: 0, For: "0s", Level: "p1", Message: "今日有卖出意图未送达券商（止损/止盈可能没执行，裸敞口还开着）：先看盒子网关 /health.live_ready 与内置策略的 sell_blind 读数，确认柜台是否收到委托；必要时人工处置。本条不随通道静默——通道断的那天正是它最该响的那天"},
+		// ALERT-26（2026-11-29 owner 裁决 2）：个股资金流停更必推。
+		// 量规 stock_flow_stale_trading_days 是**交易日龄**（非自然日）；timer Mon..Fri 15:35 +
+		// 17:00 兜底，正常最多落后 1 个交易日，落在阈值 2 以下。gt 2 即落后 ≥3 个交易日，
+		// 说明整条采集链断了（timer / 盒子中继 / 东财上游），FlowToday/Flow5d/flow_resid
+		// 已经在拿陈旧读数打分，必须叫人。For=0s：交易日龄不是取数抖动，连续三交易日没采
+		// 已是事实，再等只会让陈旧读数多打分一天。
+		// /api/status.flow 六键是唯一真相源（stock_flow_day/codes/total/coverage/known），
+		// 本条只把库里的日期事实搬到量规，不在这里判采集链哪一段坏了。
+		// English: p1 push when stock moneyflow lags >=3 trading days (timer runs weekdays 15:35).
+		{Name: "stock_flow_stale", Metric: "stock_flow_stale_trading_days", Op: "gt", Threshold: 2, For: "0s", Level: "p1", Message: "个股资金流停更（落后 ≥3 个交易日）：FlowToday/Flow5d/flow_resid 三条腿开始拿陈旧读数打分，查 quant-moneyflow.timer / 盒子中继 / 东财侧（/api/status.flow 六键是唯一真相源）"},
 	}
 }
 

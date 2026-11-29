@@ -57,9 +57,13 @@ var scalarBands = map[string]ScalarBand{
 	// 连续分位 0..1。载体的 IsLeader 是 `{0,1}` 且走 bool 特例（门槛态），
 	// 这里**必须 linear**：否则 0<=1<1 为假，分位 1.0 会被判成 0 分且不报错。
 	"SectorGainRank": {Min: 0, Max: 1, Linear: true},
-	// FlowCapToday / FlowCap5d（占流通市值口径，原公式）刻意**不给带**：
-	// 没有实测分布就没有尺度，无带 ⇒ ScalarScore 返回 NaN ⇒ 该因子腿弃权、引用它的规则 decline。
-	// 这是 fail-closed，不是漏配（§10 裁决 1 签字后两侧同批补）。
+	// §FLOWCAP-BAND（owner 2026-11-29 签字，§10 裁决 1 落地）：载体 scalar_bands 同值两侧同批改。
+	// 出处＝20261127 现网截面（962 只，净流入/(流通股本×收盘)×100 的 P1/P99 实测）：
+	//   today P1=-0.0003 / P99=+0.0003；5d P1=-0.0004 / P99=+0.0005；
+	// 推荐档留少量 headroom（方案 §B.1）。样本=观察池 float share 种子，攒宽后按
+	// PLAN_RULING_CLOSEOUT_20261129 §E 重标；parity 由 TestFlowCapBandsParityWithParams 锁。
+	"FlowCapToday": {Min: -0.0005, Max: 0.0005, Linear: true},
+	"FlowCap5d":    {Min: -0.0006, Max: 0.0008, Linear: true},
 }
 
 // ProvisionalBandKeys 返回尚未标定（数值可疑但已照抄在册）的带键，供报告头如实标注。

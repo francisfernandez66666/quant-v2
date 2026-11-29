@@ -1,0 +1,15 @@
+# quant-dataload-dailybasic.timer — 交易日 15:45 补一次 daily_basic 空列（§C）。
+#
+# Mon..Fri 只是第一层；日更腿自身很短（tushare 单日一次调用），且在写入前先判
+# 该日 trade_cal 是否存在——非交易日没有日历行，程序按"无交易日"退出，不伪造 row。
+# 排在 moneyflow 15:35 之后：两腿共用 quant-dataload.lock 串行，避免同库两写者。
+[Unit]
+Description=Daily tushare daily_basic NULL-column backfill (Mon..Fri after close)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:45:00
+Persistent=true
+AccuracySec=60
+
+[Install]
+WantedBy=timers.target

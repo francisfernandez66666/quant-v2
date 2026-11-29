@@ -53,8 +53,15 @@ func main() {
 	dbPath := flag.String("db", defaultDB, "研究 SQLite 库路径")
 	provider := flag.String("provider", "baostock", "数据源: baostock|tushare")
 	pyurl := flag.String("pyurl", "http://127.0.0.1:8787", "baostock sidecar 地址")
-	token := flag.String("token", "", "Tushare Pro token（仅 tushare 需要）")
+	token := flag.String("token", "", "Tushare Pro token（仅 tushare 需要；dailybasic 缺省从 --auth-path 读）")
+	// §C（2026-11-29）dailybasic 子命令的 token 来源：auth.json configs[tushare_token]。
+	authPath := flag.String("auth-path", defaultAuthPath, "auth.json 路径（dailybasic 子命令读 tushare_token）")
 	start := flag.String("start", "20200101", "起始日期 YYYYMMDD")
+	// §C dailybasic 单日模式：日更腿只补当天，与 --backfill 全区间分开。
+	dailyDate := flag.String("date", "", "dailybasic 单日补列 YYYYMMDD（空＝按 --start/--end 区间）")
+	// §C 全区间回填必须显式带 --backfill：1673 次 tushare 调用不是"顺手跑一下"的事，
+	// 不显式给这个标志就拒绝区间模式，防有人忘了 --date 而把全历史重跑一遍。
+	backfill := flag.Bool("backfill", false, "dailybasic 全区间补列开关（与 --date 单日互斥）")
 	end := flag.String("end", cntime.DayCompactOf(time.Now()), "结束日期 YYYYMMDD")
 	codesFile := flag.String("codes", "", "研究池清单文件（每行一个 ts_code）：daily / finance / adjfactor / minute-sync 共用")
 	// §BOARD-COVER 判定腿配套：断更中段回补专用（配 -codes 圈定范围，勿对全市场开）。
@@ -79,7 +86,7 @@ func main() {
 	if len(args) < 1 {
 		// 子命令清单必须与下面的 switch 同面：旧文案只列到 amount-check，
 		// 让人以为 hithink-sync/ths-backfill 不存在只能去读源码——文案过时比缺失更难查。
-		log.Fatalf("用法: dataload [flags] <full|daily|meta-dates|finance|bars ts_code|verify|amount-check|hithink-sync|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank>")
+		log.Fatalf("用法: dataload [flags] <full|daily|dailybasic|meta-dates|finance|bars ts_code|verify|amount-check|hithink-sync|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank>")
 	}
 	cmd := args[0]
 
@@ -143,6 +150,22 @@ func main() {
 		}
 		if err != nil {
 			log.Fatalf("daily 失败: %v", err)
+		}
+	case "dailybasic":
+		// §C（2026-11-29）：tushare daily_basic 逐列补空（只 UPDATE 空列，不覆盖 baostock
+		// 已有估值列）。--date 单日；否则 --start/--end 区间，按 float_share 末日断点续传。
+		// token 缺省从 auth.json configs 读，显式 --token 优先。
+		single := ""
+		if *dailyDate != "" && *backfill {
+			log.Fatalf("dailybasic: --date 与 --backfill 互斥（单日 vs 全区间）")
+		}
+		if *dailyDate != "" {
+			single = cntime.CompactDay(*dailyDate)
+		} else if !*backfill {
+			log.Fatalf("dailybasic: 区间模式必须显式带 --backfill（防误跑全历史 1673 次调用）；单日请用 --date")
+		}
+		if err := runDailyBasicBackfill(db, *token, *authPath, cntime.CompactDay(*start), cntime.CompactDay(*end), single); err != nil {
+			log.Fatalf("dailybasic 失败: %v", err)
 		}
 	case "index":
 		// §REPLAY-INPUTS 档 2 前置（2026-11-28）：只补 index_daily 的尾段缺口。

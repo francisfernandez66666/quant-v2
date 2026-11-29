@@ -72,13 +72,16 @@ func TestScalarScoreThresholdShapeIsRightOpen(t *testing.T) {
 }
 
 func TestScalarScoreAbstainsOnMissingOrInvertedBand(t *testing.T) {
-	// 未标定的 ID（FlowCapToday/FlowCap5d 故意无带）必须 NaN ⇒ 规则 decline，
-	// 而不是拿一个没依据的尺度把整条腿打分。
-	if _, ok := ScalarBandOf("FlowCapToday"); ok {
-		t.Fatal("FlowCapToday 在 owner 签字前不得有带值（有带＝用错尺度打分）")
+	// §FLOWCAP-BAND（owner 2026-11-29 签字）：两键已带值，必须与 params 两侧同值（parity
+	// 由 TestFlowCapBandsParityWithParams 锁）；带内得分不得再 NaN 弃权。
+	if _, ok := ScalarBandOf("FlowCapToday"); !ok {
+		t.Fatal("FlowCapToday 已获 owner 签字，带值不得缺席（缺席＝回退未标定态）")
 	}
-	if !math.IsNaN(ScalarScore("FlowCapToday", 1.23)) {
-		t.Fatal("无带必须 NaN 弃权")
+	if _, ok := ScalarBandOf("FlowCap5d"); !ok {
+		t.Fatal("FlowCap5d 已获 owner 签字，带值不得缺席")
+	}
+	if math.IsNaN(ScalarScore("FlowCapToday", 0.0002)) || math.IsNaN(ScalarScore("FlowCap5d", 0.0004)) {
+		t.Fatal("带内读数必须打分（NaN＝带值或实现被改坏）")
 	}
 	// 倒置带要显形（NaN），不能悄悄把全条腿压成常数 0/1
 	scalarBands["_test_inverted"] = ScalarBand{Min: 5, Max: 1, Linear: true}
@@ -198,5 +201,40 @@ func TestMarketFactorColumnsRoundTrip(t *testing.T) {
 	got := d.Compute(s)
 	if len(got) != 3 || got[0] != 1 || !math.IsNaN(got[1]) || got[2] != 3 {
 		t.Fatalf("列必须原样交出（等长、NaN 保留），得 %v", got)
+	}
+}
+
+// TestFlowCapBandsParityWithParams §FLOWCAP-BAND（2026-11-29）：Go 侧带值必须与载体
+// params.scalar_bands 逐字同参（§2.2 A2-2 两侧同批改的机械化锁）。
+// English: parity lock between market_scalar.go and the carrier params JSON.
+func TestFlowCapBandsParityWithParams(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "qmt_gateway", "local_executor_params.json"))
+	if err != nil {
+		t.Fatalf("读 params 失败: %v", err)
+	}
+	var doc struct {
+		Params struct {
+			ScalarBands map[string]struct {
+				Min  float64 `json:"min"`
+				Max  float64 `json:"max"`
+				Mode string  `json:"mode"`
+			} `json:"scalar_bands"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("解析 params 失败: %v", err)
+	}
+	for _, id := range []string{"FlowCapToday", "FlowCap5d"} {
+		jb, ok := doc.Params.ScalarBands[id]
+		if !ok {
+			t.Fatalf("params.scalar_bands 缺 %s", id)
+		}
+		gb, ok := ScalarBandOf(id)
+		if !ok {
+			t.Fatalf("Go 侧缺 %s 带值", id)
+		}
+		if gb.Min != jb.Min || gb.Max != jb.Max || gb.Linear != (jb.Mode == "linear") {
+			t.Fatalf("%s 带值两侧漂移: go=%+v params=%+v", id, gb, jb)
+		}
 	}
 }

@@ -6545,7 +6545,7 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 #   len(DefaultAlertRules()) 派生，加一条规则不需要改测试），所以这里只做**说明同步**；
 #   真正的锁面是 §114 里那枚「说明里的条数必须等于源码派生条数」的等值锁——下次再加规则却忘了
 #   同步文案时，红的是这枚锁而不是读者的眼睛。
-leg106 'metrics 路由覆盖全规则（25 条：必推 16 / 日汇总 9）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
+leg106 'metrics 路由覆盖全规则（26 条：必推 17 / 日汇总 9）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
 leg106 'engine 零信号心跳（判据/成对反证/非实盘不落笔/接线）' ./internal/engine/ \
 	'TestSignalHeartbeatAgePredicate|TestFeedSignalHeartbeatZeroAndPinnedPair|TestFeedSignalHeartbeatNonLiveDoesNotWrite|TestSignalHeartbeatRuleRegisteredAndKeyAligned|TestRefreshStalenessFeedsSignalHeartbeat'
 leg106 'trading 已实现盈亏心跳（配对/孤儿卖出/非实盘不落笔/键名对齐）' ./internal/trading/ \
@@ -20273,11 +20273,11 @@ grep -qF '"friend_leg_unavailable": RoutePush' "$AR170" || fail170 "该规则没
 N170RULES=$(grep -cE '^\s+\{Name: "' "$AL170" || true)
 N170PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR170" || true)
 N170DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR170" || true)
-[ "${N170RULES:-0}" -eq 25 ] || fail170 "规则实数 ${N170RULES}≠25（§SELL-UNDELIVERED 起第 25 条；少一条说明规则被删或计数没同步）"
+[ "${N170RULES:-0}" -eq 26 ] || fail170 "规则实数 ${N170RULES}≠26（§ALERT-26 起第 26 条；少一条说明规则被删或计数没同步）"
 [ $((N170PUSH + N170DAILY)) -eq "$N170RULES" ] || fail170 "分桶不闭合：必推 ${N170PUSH} + 日汇总 ${N170DAILY} ≠ 规则 ${N170RULES}"
 CNT170=$((CNT170 + 1))
 for f in "$AR170" "$MJ170"; do
-	grep -qE "现 25 条|25 条：必推 16|必推 16 条|25 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 25/16（这段文案被等值锁盯着，漂开就红在自家计数上）"
+	grep -qE "现 26 条|26 条：必推 17|必推 17 条|26 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 26/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
 done
 
 # ⑦ 用例在册（四份新测试 + 关键用例名）
@@ -24648,13 +24648,13 @@ grep -qF 'metrics.SetGauge("sell_undelivered_today", int64(n))' internal/engine/
 if grep -nE 'PlaceOrder|CancelOrder|setTripped|Degrade' internal/engine/heartbeat.go | grep -qi 'sell_undelivered'; then
 	fail215 "读数腿越界（只报不断：不许碰下单/撤单/熔断/降级账）"
 fi
-# ⑦ 三处文案与实数派生等值（规则条数 25 / 必推 16 / 日汇总 9）。
+# ⑦ 三处文案与实数派生等值（规则条数 26 / 必推 17 / 日汇总 9；§ALERT-26 同步）。
 CNT215=$((CNT215 + 1))
 N215RULES=$(grep -cE '^\s+\{Name: "' "$AL215" || true)
-[ "${N215RULES:-0}" -eq 25 ] || fail215 "规则实数 ${N215RULES}≠25（加规则忘改计数＝红在自家账上）"
+[ "${N215RULES:-0}" -eq 26 ] || fail215 "规则实数 ${N215RULES}≠26（加规则忘改计数＝红在自家账上）"
 N215PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR215" || true)
 N215DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR215" || true)
-[ "${N215PUSH:-0}" -eq 16 ] || fail215 "必推实数 ${N215PUSH}≠16"
+[ "${N215PUSH:-0}" -eq 17 ] || fail215 "必推实数 ${N215PUSH}≠17"
 [ $((N215PUSH + N215DAILY)) -eq "${N215RULES:-0}" ] || fail215 "分桶不闭合：${N215PUSH}+${N215DAILY}≠${N215RULES}"
 # ⑧ 用例在册（账本层四个维度 + 规则层五元组/路由/行为腿）。
 CNT215=$((CNT215 + 1))
@@ -30630,4 +30630,201 @@ PY
 
 [ "${B269_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §269 §BATCH-BT-PARALLEL 锁通过（配置硬钳/透传/安全边界/单槽/权威键/配额数字/回放并发/行为腿，累计判定点 ${CNT269}）"
+echo ""
+
+# ── §270 §ALERT-26（2026-11-29 owner：个股资金流停更必推，第 26 条告警）──
+echo "==> 270 §ALERT-26（资金流交易日龄量规 / 第 26 条 p1 必推 / 两文件计数锁）..."
+fail270() {
+	echo "--- FAIL: §270 $*"
+	FAIL=1
+	B270_FAILED=1
+}
+CNT270=0
+
+# ① 规则五元组 + 键名同源（写死字面量，禁别名——§DEADGAUGE）
+CNT270=$((CNT270 + 1))
+python3 - <<'PY' || fail270 "第 26 条规则五元组/键名漂移（§270 ①）"
+import pathlib, re
+a = pathlib.Path("internal/metrics/alerter.go").read_text(encoding="utf-8")
+r = pathlib.Path("internal/metrics/alert_routing.go").read_text(encoding="utf-8")
+h = pathlib.Path("internal/engine/heartbeat.go").read_text(encoding="utf-8")
+assert 'Name: "stock_flow_stale"' in a, "缺第 26 条规则"
+assert 'Metric: "stock_flow_stale_trading_days"' in a, "规则 Metric 漂移"
+assert 'Threshold: 2' in a and 'Op: "gt"' in a and 'For: "0s"' in a and 'Level: "p1"' in a, "五元组漂移（gt 2 / 0s / p1）"
+assert '"stock_flow_stale": RoutePush' in r, "未进必推路由"
+assert 'SetGauge("stock_flow_stale_trading_days"' in h, "写端键名不同源（§DEADGAUGE 死规则）"
+assert 'data.IsTradingDay' in h, "交易日龄判据缺失"
+assert 'MaxStockFlowDay' in h, "未从研究库读资金流末日"
+PY
+
+# ② 调用点挂进 30s 节拍（会话门禁之外）
+CNT270=$((CNT270 + 1))
+grep -qF 'e.feedStockFlowHeartbeat(time.Now())' internal/engine/scoring_loop.go \
+	|| fail270 "心跳未挂进 refreshStalenessGauges 调用链（§270 ②）"
+grep -qF 'e.refreshStalenessGauges()' internal/engine/scoring_loop.go \
+	|| fail270 "30s 节流调用点丢失（§270 ②）"
+
+# ③ 计数文案两文件等值（§170 循环盯 $AR170 + $MJ170，初稿漏列 main.go）
+CNT270=$((CNT270 + 1))
+for f in internal/metrics/alert_routing.go cmd/quant/main.go; do
+	grep -qE '现 26 条|26 条：必推 17|必推 17 条|26 条规则全覆盖' "$f" \
+		|| fail270 "$f 告警条数文案未同步到 26/17（§270 ③）"
+done
+grep -qF '[ "${N170RULES:-0}" -eq 26 ]' scripts/verify_changes.sh \
+	|| fail270 "§170 规则实数断言未同步 26（§270 ③）"
+grep -qF '[ "${N215PUSH:-0}" -eq 17 ]' scripts/verify_changes.sh \
+	|| fail270 "§215 必推实数断言未同步 17（§270 ③）"
+
+# ④ 用例在册 + 行为腿（三向：交易日龄 / 非交易日 0 / 空表 0）
+CNT270=$((CNT270 + 1))
+for f in internal/metrics/stock_flow_stale_alert_test.go internal/engine/stock_flow_stale_heartbeat_test.go; do
+	[ -f "$f" ] || fail270 "缺回归用例 $f（§270 ④）"
+done
+GO270_RC=0
+go test ./internal/metrics ./internal/engine -run 'StockFlowStale|RefreshStockFlowHeartbeat' -count=1 >/dev/null 2>&1 || GO270_RC=$?
+[ "$GO270_RC" = "0" ] || fail270 "资金流停更三向行为腿未过（§270 ④）"
+
+[ "${B270_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §270 §ALERT-26 锁通过（规则/路由/键名/两文件计数/三向行为腿，累计判定点 ${CNT270}）"
+echo ""
+
+# ── §271 §FLOWCAP-BAND（2026-11-29 owner：FlowCapToday/FlowCap5d 带值落库，三层同值）──
+echo "==> 271 §FLOWCAP-BAND（Go↔params↔烘焙副本三层同值 / 翻转点 / 12 闸）..."
+fail271() {
+	echo "--- FAIL: §271 $*"
+	FAIL=1
+	B271_FAILED=1
+}
+CNT271=0
+
+# ① params 带值 == owner 签字值（两侧同批的源头）
+CNT271=$((CNT271 + 1))
+python3 - <<'PY' || fail271 "params.scalar_bands FlowCap 带值不符（§271 ①）"
+import json, pathlib
+d = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+b = d["params"]["scalar_bands"]
+want = {"FlowCapToday": (-0.0005, 0.0005), "FlowCap5d": (-0.0006, 0.0008)}
+for k, (lo, hi) in want.items():
+    assert k in b, "params 缺 " + k
+    assert b[k]["min"] == lo and b[k]["max"] == hi, "%s 带值漂移: %r" % (k, b[k])
+    assert b[k]["mode"] == "linear", "%s 必须 linear（IsLeader 门槛态会静默 0 分）" % k
+PY
+
+# ② Go 侧同值 + ProvisionalBandKeys 不含 FlowCap（签字档不是 provisional）
+CNT271=$((CNT271 + 1))
+python3 - <<'PY' || fail271 "Go 侧 FlowCap 带值/临时档标记漂移（§271 ②）"
+import pathlib
+s = pathlib.Path("internal/factor/market_scalar.go").read_text(encoding="utf-8")
+assert '"FlowCapToday": {Min: -0.0005, Max: 0.0005, Linear: true}' in s, "Go 侧 today 带值不符"
+assert '"FlowCap5d":    {Min: -0.0006, Max: 0.0008, Linear: true}' in s, "Go 侧 5d 带值不符"
+i = s.index("func ProvisionalBandKeys")
+seg = s[i:i+400]
+assert "FlowCap" not in seg, "FlowCap 已 owner 签字，不得仍在 provisional 名单"
+PY
+
+# ③ 烘焙副本 parity（本批真实半态：Go↔params 同值但 local_executor.py 未回写）
+CNT271=$((CNT271 + 1))
+python3 - <<'PY' || fail271 "烘焙副本 local_executor.py 与 params 不同源（§271 ③）"
+import pathlib
+s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "'FlowCapToday': {'min': -0.0005, 'max': 0.0005, 'mode': 'linear'}" in s, "烘焙副本 today 未回写"
+assert "'FlowCap5d': {'min': -0.0006, 'max': 0.0008, 'mode': 'linear'}" in s, "烘焙副本 5d 未回写"
+assert s.count("band calibrated 2026-11-29 owner") >= 2, "factor_defs 两键文案未同步"
+assert "pending owner calibration" not in s and "(band pending)" not in s, "烘焙副本残留 pending 文案"
+PY
+
+# ④ 翻转点锚：旧断言"无带必须 NaN"不得复活（改断言不改带值＝偷偷回退）
+CNT271=$((CNT271 + 1))
+grep -qF 'FlowCapToday 已获 owner 签字，带值不得缺席' internal/factor/market_scalar_test.go \
+	|| fail271 "翻转点断言被恢复成'无带必须 NaN'（§271 ④）"
+
+# ⑤ 行为腿：parity + 带内打分 + 弃权形态未变
+CNT271=$((CNT271 + 1))
+GO271_RC=0
+go test ./internal/factor -run 'TestFlowCapBandsParityWithParams|TestScalarBandsAlignWithCarrier|TestScalarScoreAbstainsOnMissingOrInvertedBand' -count=1 >/dev/null 2>&1 || GO271_RC=$?
+[ "$GO271_RC" = "0" ] || fail271 "FlowCap parity/带内打分行为腿未过（§271 ⑤）"
+
+# ⑥ 载体构建 12 闸（executor target 才过 §DRIFT-GATE）
+CNT271=$((CNT271 + 1))
+OUT271=$(mktemp -d /tmp/qmt-gate271-XXXXXX)
+python3 scripts/build_local_executor.py --target executor --out-dir "$OUT271" >"$OUT271/build.log" 2>&1
+RC271=$?
+grep -q 'all_passed=1' "$OUT271/build.log" || RC271=1
+[ "$RC271" = "0" ] || fail271 "载体 12 闸未全过（§271 ⑥；--target executor 才过漂移闸）"
+
+[ "${B271_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §271 §FLOWCAP-BAND 锁通过（params/Go/烘焙副本三层同值/翻转点/12 闸，累计判定点 ${CNT271}）"
+echo ""
+
+# ── §272 §DAILY-BASIC-BACKFILL（2026-11-29 owner 裁决 5：tushare 补空列 + 日更腿）──
+echo "==> 272 §DAILY-BASIC-BACKFILL（逐列 COALESCE / auth token / unit+timer / 复读断言）..."
+fail272() {
+	echo "--- FAIL: §272 $*"
+	FAIL=1
+	B272_FAILED=1
+}
+CNT272=0
+
+# ① 逐列空值守卫锚（COALESCE，不是整行 WHERE col IS NULL）
+CNT272=$((CNT272 + 1))
+python3 - <<'PY' || fail272 "补空列写口守卫漂移（§272 ①）"
+import pathlib
+s = pathlib.Path("internal/store/daily_basic_backfill.go").read_text(encoding="utf-8")
+assert "func (d *DB) UpsertDailyBasicCols" in s, "缺 store 写口"
+assert "COALESCE(daily_basic.%s,excluded.%s)" in s, "整行 WHERE 守卫做不到逐列，必须 COALESCE"
+assert '"turnover_rate"' in s and '"float_share"' in s and '"total_share"' in s, "白名单缺关键列"
+import re
+m = re.search(r'var dailyBasicBackfillCols = \[\]string\{(.*?)\}', s, re.S)
+assert m, "白名单数组定义缺失"
+assert '"pcf_ttm"' not in m.group(1), "pcf_ttm 无 API 字段却进了白名单"
+PY
+
+# ② token 从 auth.json 读取（本批裁决：不是挂账前提）
+CNT272=$((CNT272 + 1))
+python3 - <<'PY' || fail272 "auth.json token 读取路径缺失（§272 ②）"
+import pathlib
+s = pathlib.Path("cmd/dataload/dailybasic.go").read_text(encoding="utf-8")
+assert 'func tushareTokenFromAuth' in s, "缺 auth.json token 读取函数"
+assert '"configs"' in s and '"tushare_token"' in s, "未读 configs[tushare_token]"
+assert 'defaultAuthPath' in s, "缺缺省 auth 路径"
+assert 'func runDailyBasicBackfill' in s, "缺补列主流程"
+assert 'DAILY_BASIC_BACKFILL' in s, "缺复读打印锚"
+PY
+
+# ③ 复读断言：末行 < 目标日必须 exit 1
+CNT272=$((CNT272 + 1))
+grep -qF 'last < target' cmd/dataload/dailybasic.go \
+	|| fail272 "缺末行日断言（半截回填会伪装成功，§272 ③）"
+grep -qF 'func (d *DB) MaxDailyBasicFilledDay' internal/store/daily_basic_backfill.go \
+	|| fail272 "缺断点/复读共用尺（§272 ③）"
+
+# ④ unit/timer：User=quant、flock 同锁、周中 15:45
+CNT272=$((CNT272 + 1))
+python3 - <<'PY' || fail272 "unit/timer 接线漂移（§272 ④）"
+import pathlib
+u = pathlib.Path("deploy/gz-ubuntu/quant-dataload-dailybasic.service").read_text(encoding="utf-8")
+t = pathlib.Path("deploy/gz-ubuntu/quant-dataload-dailybasic.timer").read_text(encoding="utf-8")
+assert "User=quant" in u and "Group=quant" in u, "非 quant 身份会留 root WAL 文件"
+assert "flock -w" in u and "quant-dataload.lock" in u, "未与 delta 腿共用锁"
+assert "--auth-path" in u, "ExecStart 未传 auth.json 路径"
+assert "dailybasic" in u, "ExecStart 未指向 dailybasic 子命令"
+assert "Mon..Fri *-*-* 15:45:00" in t and "Persistent=true" in t, "timer 时刻/持久化漂移"
+PY
+
+# ⑤ 行为腿：只补空列 / token 读取 / 行映射
+CNT272=$((CNT272 + 1))
+GO272_RC=0
+go test ./internal/store -run 'TestDailyBasicBackfill' -count=1 >/dev/null 2>&1 || GO272_RC=$?
+go test ./cmd/dataload -run 'TestDailyBasicTokenFromAuth|TestDailyBasicRowMappingCompactDay' -count=1 >/dev/null 2>&1 || GO272_RC=$?
+[ "$GO272_RC" = "0" ] || fail272 "daily_basic 补列行为腿未过（§272 ⑤）"
+
+# ⑥ 报告头来源标记
+CNT272=$((CNT272 + 1))
+grep -qF 'daily_basic_src=tushare_daily_basic' internal/btreplay/series_input.go \
+	|| fail272 "回放报告头缺 daily_basic_src 标记（§272 ⑥）"
+grep -qF 'DailyBasicSourceTushare' internal/store/daily_basic_backfill.go \
+	|| fail272 "来源常量真源缺失（§272 ⑥）"
+
+[ "${B272_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §272 §DAILY-BASIC-BACKFILL 锁通过（逐列守卫/auth token/unit+timer/复读断言/行为腿，累计判定点 ${CNT272}）"
 echo ""
