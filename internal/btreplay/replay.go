@@ -1808,6 +1808,10 @@ func (o *Options) runOneAdapter(db *store.DB, ad adapter, codes []string, indust
 	return sm, adID, fixed
 }
 
+// adapterID 报告/诊断用的适配器稳定标识：库规则用 Kind()（fac_*/pat_*），
+// 内置形态按类型枚举回退，动量恒 "momentum"。§BATCH-BT-PARALLEL 的 worker 内
+// 适配器重建表（workerAds）也以它为键——新增适配器类型必须在此登记，否则并发
+// worker 找不到自己的实例。
 func adapterID(ad adapter) string {
 	if kp, ok := ad.(kindProvider); ok {
 		if k := kp.Kind(); k != "" {
