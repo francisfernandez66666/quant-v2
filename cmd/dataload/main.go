@@ -180,6 +180,13 @@ func main() {
 		if err != nil {
 			log.Fatalf("dailybasic-derive 写库失败: %v", err)
 		}
+		// §C.10 接线：FlowCap 装配读 stock_float_share_daily（股），不是 daily_basic（万股）。
+		// 灌进这张表才真正让 FactorCoverage/回测拿到历史分母；×10000 换算在 store 层完成。
+		synced, err := db.SyncDerivedFloatShareDaily(dStart, dEnd)
+		if err != nil {
+			log.Fatalf("dailybasic-derive 同步装配链失败: %v", err)
+		}
+		log.Printf("DAILY_BASIC_DERIVE_SYNC src=%s rows=%d", store.DailyBasicSourceDerived, synced)
 		last, err := db.MaxDailyBasicFilledDay()
 		if err != nil {
 			log.Fatalf("dailybasic-derive 复读失败: %v", err)

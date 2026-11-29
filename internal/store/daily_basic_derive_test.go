@@ -83,3 +83,46 @@ func TestDailyBasicDerivedSourceMark(t *testing.T) {
 		t.Fatal("反推来源必须与 tushare 真值分家，不许冒充上游")
 	}
 }
+
+// TestDailyBasicDeriveSyncsAssemblyChain §C.10 接线锁：FlowCap 装配读
+// stock_float_share_daily（股），反推必须先 ×10000 灌进去才真正接上。
+func TestDailyBasicDeriveSyncsAssemblyChain(t *testing.T) {
+	db := openDeriveTestDB(t)
+	if _, err := db.InsertRows("daily", TableColumns("daily"), []map[string]any{
+		{"ts_code": "000001.SZ", "trade_date": "20200102", "vol": 100000.0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.InsertRows("daily_basic", TableColumns("daily_basic"), []map[string]any{
+		{"ts_code": "000001.SZ", "trade_date": "20200102", "turnover_rate": 1.0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.FillDerivedFloatShare("20200101", "20200103"); err != nil {
+		t.Fatal(err)
+	}
+	// 预先塞一行别的票的 seed 真值，同步不得覆盖。
+	if _, err := db.UpsertFloatShareDaily([]FloatShareRow{
+		{TsCode: "000002.SZ", TradeDate: "20200102", Share: 7770000.0, Source: "precalc_seed_v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := db.SyncDerivedFloatShareDaily("20200101", "20200103")
+	if err != nil || n != 1 {
+		t.Fatalf("同步应新增 1 行，got n=%d err=%v", n, err)
+	}
+	var got float64
+	var src string
+	if err := db.db.QueryRow(`SELECT float_share,source FROM stock_float_share_daily WHERE ts_code='000001.SZ' AND trade_date='20200102'`).Scan(&got, &src); err != nil {
+		t.Fatal(err)
+	}
+	if got != 100000.0*10000 || src != DailyBasicSourceDerived {
+		t.Fatalf("换算/来源错：share=%v source=%q（应 1e9 / derived_from_turnover）", got, src)
+	}
+	if err := db.db.QueryRow(`SELECT float_share FROM stock_float_share_daily WHERE ts_code='000002.SZ' AND trade_date='20200102'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != 7770000.0 {
+		t.Fatalf("seed 真值被覆盖：%v（应 7770000）", got)
+	}
+}

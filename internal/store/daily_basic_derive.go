@@ -106,3 +106,30 @@ func (d *DB) FillDerivedFloatShare(start, end string) (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+// syncFloatShareDailySQL 把反推好的 daily_basic.float_share（万股）×10000 灌进
+// stock_float_share_daily（股）——后者是 FlowCap 装配链（market_legs.go:103
+// FloatSharesForCodeRange）的唯一分母真源。量纲换算系数 10000 已用 11-27 真值自证
+// （sfsd/basic 比值精确 10000.0）。只补缺失行，precalc 种子/tushare 真值原样保留。
+const syncFloatShareDailySQL = `INSERT INTO stock_float_share_daily (ts_code, trade_date, float_share, source)
+	SELECT b.ts_code, b.trade_date, b.float_share * 10000.0, ?
+	FROM daily_basic AS b
+	WHERE b.float_share > 0 AND b.trade_date >= ? AND b.trade_date <= ?
+	  AND NOT EXISTS (SELECT 1 FROM stock_float_share_daily s
+	                  WHERE s.ts_code = b.ts_code AND s.trade_date = b.trade_date)`
+
+// SyncDerivedFloatShareDaily 把反推股本同步到 FlowCap 装配链，返回新增行数。
+// source 用独立标记，便于区分 precalc_seed_v1/tushare 真值与反推近似值。
+func (d *DB) SyncDerivedFloatShareDaily(start, end string) (int64, error) {
+	if start == "" {
+		start = "00000000"
+	}
+	if end == "" {
+		end = "99999999"
+	}
+	res, err := d.db.Exec(syncFloatShareDailySQL, DailyBasicSourceDerived, start, end)
+	if err != nil {
+		return 0, fmt.Errorf("同步反推股本到装配链失败: %w", err)
+	}
+	return res.RowsAffected()
+}

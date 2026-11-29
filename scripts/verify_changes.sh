@@ -30893,7 +30893,12 @@ python3 - <<'PY' || fail273 "CLI 子命令未接线（§273 ③）"
 import pathlib
 m = pathlib.Path("cmd/dataload/main.go").read_text(encoding="utf-8")
 assert 'case "dailybasic-derive"' in m, "缺 dailybasic-derive 子命令"
-assert "FillDerivedFloatShare" in m and "DAILY_BASIC_DERIVE_PRECHECK" not in m.split("case \"dailybasic-derive\"")[1].split("case \"index\"")[0], "子命令未接 store 反推写口/预检 COUNT 未摘除"
+blk = m.split('case "dailybasic-derive"')[1].split('case "index"')[0]
+assert "FillDerivedFloatShare" in blk and "DAILY_BASIC_DERIVE_PRECHECK" not in blk, "子命令未接 store 反推写口/预检 COUNT 未摘除"
+assert "db.SyncDerivedFloatShareDaily(dStart, dEnd)" in blk and "DAILY_BASIC_DERIVE_SYNC" in blk, "反推未同步到 FlowCap 装配链（stock_float_share_daily）"
+store = pathlib.Path("internal/store/daily_basic_derive.go").read_text(encoding="utf-8")
+assert "b.float_share * 10000.0" in store, "万股→股换算系数缺失"
+assert "NOT EXISTS (SELECT 1 FROM stock_float_share_daily" in store, "同步不得覆盖 seed/tushare 真值"
 assert "DAILY_BASIC_DERIVE_DONE" in m and "store.DailyBasicSourceDerived" in m, "缺反推来源打印锚"
 assert "days[len(days)-1]" in m, "复读目标日必须取交易日历末日，不用裸 --end"
 PY
