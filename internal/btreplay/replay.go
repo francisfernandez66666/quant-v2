@@ -955,6 +955,9 @@ type Options struct {
 	// 因子规则回放逐股喂"判定日可见"的财报（与实盘 finaCache 同一份裁决函数）。
 	// nil＝不喂（财务腿按缺失计入），§B2-FINA 读数行会如实说"未装配"。装配点见 applyFinaScope。
 	finaSrc *finaProvider
+	// workerAds §BATCH-BT-PARALLEL 运行期（非配置项）：并发 worker 自己重建的整套适配器
+	//（含兜底兄弟），键=adapterID。串行路径不使用。
+	workerAds map[string]adapter
 }
 
 // PITEnabled §B4-PIT（owner 裁决 2026-09-26）：时点股票池是否生效——nil（未配置）→ 默认开；
@@ -2169,17 +2172,52 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 		// 分钟/财务/序列三源（panels 共用父级只读副本），收尾读数聚合回父级——
 		// 聚合口径 = 串行逐字节一致；worker 单槽语义不变。
 		wo := make([]*Options, workers)
+		werr := make([]error, workers)
+		var buildWg sync.WaitGroup
 		for i := 0; i < workers; i++ {
-			w := *o
-			w.minuteSrc = cloneStoreMinuteMACD(o.minuteSrc)
-			w.finaSrc = newFinaProvider(db)
-			w.seriesSrc = newSeriesSourceWithPanels(db, o.Start, o.End, o.DBPath, o.seriesSrc.panels)
-			wo[i] = &w
+			buildWg.Add(1)
+			go func(i int) {
+				defer buildWg.Done()
+				w := *o
+				// §BATCH-BT-PARALLEL 修正（2026-11-29）：兜底互斥会让动量 worker 回查
+				// **兄弟适配器**——兄弟若属于别的 worker，同一个 finaProvider/序列源会被
+				// 两个 goroutine 同时读写（实测 fatal error: concurrent map read and map
+				// write @ finaProvider.mark）。因此每个 worker 必须独立重建**整套适配器**
+				//（含自己的兄弟清单），彻底消除跨 worker 指针；panels 仍共享父级只读副本。
+				adsW, _, berr := o.buildAdapters(db)
+				if berr != nil {
+					werr[i] = berr
+					return
+				}
+				if hasFallbackTier(adsW) {
+					w.setFallbackPeers(adsW)
+				}
+				byID := make(map[string]adapter, len(adsW))
+				for _, a := range adsW {
+					byID[adapterID(a)] = a
+				}
+				w.minuteSrc = cloneStoreMinuteMACD(o.minuteSrc)
+				w.finaSrc = newFinaProvider(db)
+				w.seriesSrc = newSeriesSourceWithPanels(db, o.Start, o.End, o.DBPath, o.seriesSrc.panels)
+				w.workerAds = byID
+				wo[i] = &w
+			}(i)
+		}
+		buildWg.Wait()
+		for _, e := range werr {
+			if e != nil {
+				return nil, nil, len(codes), e
+			}
 		}
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, workers)
 		for i, ad := range ads {
+			w := wo[i%workers]
+			adW := w.workerAds[adapterID(ad)]
+			if adW == nil {
+				return nil, nil, len(codes), fmt.Errorf("并发回放：worker 缺少适配器 %s", adapterID(ad))
+			}
 			sem <- struct{}{}
 			wg.Add(1)
 			go func(i int, ad adapter, w *Options) {
@@ -2191,7 +2229,7 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 				summaries[i] = sm
 				ids[i] = adID
 				mu.Unlock()
-			}(i, ad, wo[i%workers])
+			}(i, adW, w)
 		}
 		wg.Wait()
 		for _, w := range wo {

@@ -30595,6 +30595,7 @@ assert 'if requested > 3 {' in b and 'return 3' in b, "回放侧上限未钳 3"
 assert 'cloneStoreMinuteMACD' in b and 'newSeriesSourceWithPanels' in b and 'w.finaSrc = newFinaProvider(db)' in b, "per-worker 三源隔离缺失"
 assert 'o.minuteSrc.mergeFrom(w.minuteSrc)' in b and 'o.seriesSrc.mergeFrom(w.seriesSrc)' in b, "收尾读数聚合缺失"
 assert '回测进度 %d%% [%s]' in b, "进度行未带适配器 ID"
+assert 'workerAds map[string]adapter' in b and 'w.setFallbackPeers(adsW)' in b, "worker 未独立重建整套适配器（兜底回查会跨 worker 共享 finaProvider）"
 PY269B
 
 # ⑥ 行为腿：配置解析 / CLI 边界 / payload 与结果聚合 / §264 既有回归
