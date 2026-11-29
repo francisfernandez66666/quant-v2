@@ -171,13 +171,15 @@ func main() {
 	case "dailybasic-derive":
 		// §C.10：tushare 实配额 1 次/小时，全历史工单不可行；从库内 vol+turnover_rate 反推
 		// float_share 空列。只读两表、只填空、来源标记 derived_from_turnover，不覆盖真值。
+		dStart, dEnd := cntime.CompactDay(*start), cntime.CompactDay(*end)
 		log.Printf("DAILY_BASIC_DERIVE_START src=%s start=%s end=%s",
-			store.DailyBasicSourceDerived, *start, *end)
-		rows, err := db.DerivedFloatShareRows(cntime.CompactDay(*start), cntime.CompactDay(*end))
+			store.DailyBasicSourceDerived, dStart, dEnd)
+		pre, err := db.SelectDerivableFloatShareCount(dStart, dEnd)
 		if err != nil {
-			log.Fatalf("dailybasic-derive 挑行失败: %v", err)
+			log.Fatalf("dailybasic-derive 预检失败: %v", err)
 		}
-		n, err := db.FillDerivedFloatShare(rows)
+		log.Printf("DAILY_BASIC_DERIVE_PRECHECK rows=%d", pre)
+		n, err := db.FillDerivedFloatShare(dStart, dEnd)
 		if err != nil {
 			log.Fatalf("dailybasic-derive 写库失败: %v", err)
 		}

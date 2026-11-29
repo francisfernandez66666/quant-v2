@@ -50,14 +50,11 @@ func TestDailyBasicDeriveFillsOnlyEmptyAndSkipsZero(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := db.DerivedFloatShareRows("20200101", "20200103")
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("只应挑出 A 一行，got rows=%v err=%v", rows, err)
+	pre, err := db.SelectDerivableFloatShareCount("20200101", "20200103")
+	if err != nil || pre != 1 {
+		t.Fatalf("只应挑出 A 一行，got pre=%d err=%v", pre, err)
 	}
-	if rows[0].Cap != 100000.0 {
-		t.Fatalf("反推值应=vol/rate=100000 万股，got %v", rows[0].Cap)
-	}
-	n, err := db.FillDerivedFloatShare(rows)
+	n, err := db.FillDerivedFloatShare("20200101", "20200103")
 	if err != nil || n != 1 {
 		t.Fatalf("写入应影响 1 行，got n=%d err=%v", n, err)
 	}
@@ -72,7 +69,7 @@ func TestDailyBasicDeriveFillsOnlyEmptyAndSkipsZero(t *testing.T) {
 		t.Fatalf("空列应补、真值应留：A=%v B=%v（应 100000 / 999）", a, b)
 	}
 	// 幂等：再跑一次应 0 行受影响（A 已非空、B 仍真值）。
-	n, err = db.FillDerivedFloatShare(rows)
+	n, err = db.FillDerivedFloatShare("20200101", "20200103")
 	if err != nil || n != 0 {
 		t.Fatalf("重复写入必须幂等 0 行，got n=%d err=%v", n, err)
 	}

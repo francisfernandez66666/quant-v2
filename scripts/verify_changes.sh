@@ -30883,6 +30883,7 @@ python3 - <<'PY' || fail273 "只填空守卫漂移（§273 ②）"
 import pathlib
 s = pathlib.Path("internal/store/daily_basic_derive.go").read_text(encoding="utf-8")
 assert "(float_share IS NULL OR float_share = 0)" in s, "反推必须只填空列，绝不覆盖 tushare 真值"
+assert "UPDATE daily_basic AS b" in s and "FROM daily AS d" in s, "必须用单条集合 UPDATE（逐行 785 万次实测 7 分钟未提交）"
 assert "b.turnover_rate > 0 AND d.vol > 0" in s, "停牌/异常日不得反推"
 PY
 
@@ -30892,7 +30893,7 @@ python3 - <<'PY' || fail273 "CLI 子命令未接线（§273 ③）"
 import pathlib
 m = pathlib.Path("cmd/dataload/main.go").read_text(encoding="utf-8")
 assert 'case "dailybasic-derive"' in m, "缺 dailybasic-derive 子命令"
-assert "DerivedFloatShareRows" in m and "FillDerivedFloatShare" in m, "子命令未接 store 反推写口"
+assert "SelectDerivableFloatShareCount" in m and "FillDerivedFloatShare" in m, "子命令未接 store 反推写口"
 assert "DAILY_BASIC_DERIVE_DONE" in m and "store.DailyBasicSourceDerived" in m, "缺反推来源打印锚"
 assert "days[len(days)-1]" in m, "复读目标日必须取交易日历末日，不用裸 --end"
 PY
