@@ -2209,29 +2209,45 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 				return nil, nil, len(codes), e
 			}
 		}
+		// §BATCH-BT-PARALLEL 修正二（2026-11-29）：**每 worker 恰好一个 goroutine**，
+		// 按全局下标取模分片、片内串行。此前"每条适配器一个 goroutine + 总数信号量"
+		// 会让三条并发全落进同一个 worker（i=0,3,6 都是 worker0），同一个
+		// finaProvider/序列源被多 goroutine 同时读写——map race 的真正来源。
+		tasks := make([][]int, workers) // worker → 全局下标
+		for i := range ads {
+			k := i % workers
+			tasks[k] = append(tasks[k], i)
+		}
 		var mu sync.Mutex
 		var wg sync.WaitGroup
-		sem := make(chan struct{}, workers)
-		for i, ad := range ads {
-			w := wo[i%workers]
-			adW := w.workerAds[adapterID(ad)]
-			if adW == nil {
-				return nil, nil, len(codes), fmt.Errorf("并发回放：worker 缺少适配器 %s", adapterID(ad))
-			}
-			sem <- struct{}{}
+		for k := 0; k < workers; k++ {
 			wg.Add(1)
-			go func(i int, ad adapter, w *Options) {
+			go func(k int, w *Options) {
 				defer wg.Done()
-				defer func() { <-sem }()
-				sm, adID, fixed := w.runOneAdapter(db, ad, codes, industryChg)
-				mu.Lock()
-				amountFixed += fixed
-				summaries[i] = sm
-				ids[i] = adID
-				mu.Unlock()
-			}(i, adW, w)
+				for _, i := range tasks[k] {
+					adW := w.workerAds[adapterID(ads[i])]
+					if adW == nil {
+						mu.Lock()
+						werr2 := fmt.Errorf("并发回放：worker 缺少适配器 %s", adapterID(ads[i]))
+						werr[k] = werr2
+						mu.Unlock()
+						return
+					}
+					sm, adID, fixed := w.runOneAdapter(db, adW, codes, industryChg)
+					mu.Lock()
+					amountFixed += fixed
+					summaries[i] = sm
+					ids[i] = adID
+					mu.Unlock()
+				}
+			}(k, wo[k])
 		}
 		wg.Wait()
+		for _, e := range werr {
+			if e != nil {
+				return nil, nil, len(codes), e
+			}
+		}
 		for _, w := range wo {
 			o.minuteSrc.mergeFrom(w.minuteSrc)
 			o.finaSrc.mergeFrom(w.finaSrc)
