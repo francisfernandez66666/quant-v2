@@ -174,11 +174,8 @@ func main() {
 		dStart, dEnd := cntime.CompactDay(*start), cntime.CompactDay(*end)
 		log.Printf("DAILY_BASIC_DERIVE_START src=%s start=%s end=%s",
 			store.DailyBasicSourceDerived, dStart, dEnd)
-		pre, err := db.SelectDerivableFloatShareCount(dStart, dEnd)
-		if err != nil {
-			log.Fatalf("dailybasic-derive 预检失败: %v", err)
-		}
-		log.Printf("DAILY_BASIC_DERIVE_PRECHECK rows=%d", pre)
+		// 预检 COUNT 在 785 万行 JOIN 上实测 >3 分钟，且不影响正确性（UPDATE 自身只填空），
+		// 故不阻塞主流程；受影响行数由 UPDATE 的 RowsAffected 如实回报。
 		n, err := db.FillDerivedFloatShare(dStart, dEnd)
 		if err != nil {
 			log.Fatalf("dailybasic-derive 写库失败: %v", err)

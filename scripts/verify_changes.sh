@@ -30893,7 +30893,7 @@ python3 - <<'PY' || fail273 "CLI 子命令未接线（§273 ③）"
 import pathlib
 m = pathlib.Path("cmd/dataload/main.go").read_text(encoding="utf-8")
 assert 'case "dailybasic-derive"' in m, "缺 dailybasic-derive 子命令"
-assert "SelectDerivableFloatShareCount" in m and "FillDerivedFloatShare" in m, "子命令未接 store 反推写口"
+assert "FillDerivedFloatShare" in m and "DAILY_BASIC_DERIVE_PRECHECK" not in m.split("case \"dailybasic-derive\"")[1].split("case \"index\"")[0], "子命令未接 store 反推写口/预检 COUNT 未摘除"
 assert "DAILY_BASIC_DERIVE_DONE" in m and "store.DailyBasicSourceDerived" in m, "缺反推来源打印锚"
 assert "days[len(days)-1]" in m, "复读目标日必须取交易日历末日，不用裸 --end"
 PY
