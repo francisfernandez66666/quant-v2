@@ -201,7 +201,7 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     nm="$(get DISK_GC_NEXT)"
     probe "disk_gc_timer" 0 "state=$v script=yes next=${nm:-unknown}"
   else
-    probe "disk_gc_timer" 1 "state=${v:-missing} script=$bin（磁盘回收腿未挂载：carrier 产物与日志将无限增长，日备迟早 ENOSPC）"
+    probe "disk_gc_timer" 1 "state=${v:-missing} script=${bin}（磁盘回收腿未挂载：carrier 产物与日志将无限增长，日备迟早 ENOSPC）"
   fi
 }
 

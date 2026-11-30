@@ -19,7 +19,9 @@ s = Path("scripts/verify_changes.sh").read_text()
 spans = [
     ("274", "# ── §274 §GOLD-NO-LIVE", "# ── §275 §GOLD-LINKAGE"),
     ("275", "# ── §275 §GOLD-LINKAGE", "# ── §276 §GOLD-DAILY-K-SHAPE"),
-    ("276", "# ── §276 §GOLD-DAILY-K-SHAPE", None),
+    # §276 之后又追加了 §277/§278/§279；必须截到 §277 段头，否则“黄金单段”会把
+    # 侧策略/磁盘回收段一起跑进来，绿了也说不清是哪段绿（2026-11-30 复核发现）。
+    ("276", "# ── §276 §GOLD-DAILY-K-SHAPE", "# ── §277"),
 ]
 for tag, marker, nxt in spans:
     i = s.find(marker)
