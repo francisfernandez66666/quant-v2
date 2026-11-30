@@ -693,6 +693,8 @@ func (s *Server) registerRoutes() {
 	// §Dashboard 情绪面板 B：情绪×战法回测矩阵（候选逐事件断点缓存分相聚合）
 	// English: emotion × strategy matrix (B4 event cache bucketed by daily sentiment phase).
 	s.mux.HandleFunc("GET /api/research/emotion-strategy-matrix", s.authMiddleware(s.handleEmotionStrategyMatrix))
+	// §Dashboard 黄金判断条：最近一轮 goldsignal 双源读数 + 宏观方向（纯只读快照）。
+	s.mux.HandleFunc("GET /api/gold/readout", s.authMiddleware(s.handleGoldReadout))
 	// ── 做多/做空开关：属运营配置，仅管理员可切换；状态对所有登录用户可读（看板展示用）。──
 	// （Long/short toggles are operator config: only admin may toggle; status is readable by all.）
 	s.mux.HandleFunc("POST /api/long/toggle", s.strictPermMiddleware(auth.PermConfigAdmin, s.handleLongToggle))

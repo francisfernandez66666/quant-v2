@@ -654,3 +654,34 @@ func TestSinaProviderDefaultTimeout(t *testing.T) {
 		t.Fatal("注入 client 必须被原样使用")
 	}
 }
+
+// TestInstrumentBias 锁首页判断条的单品种方向口径：宏观看空最强、技术破位次之，
+// 看多需宏观看多+站上基准+有压力位空间；缺行情或中性一律 neutral（前端「观望」/「—」）。
+func TestInstrumentBias(t *testing.T) {
+	// 无有效行情：不得冒充方向。
+	if got := InstrumentBias(Quote{}, SupportResistance{}, MacroSnapshot{Bias: "bullish"}); got != "neutral" {
+		t.Fatalf("无行情须 neutral，实到 %s", got)
+	}
+	// 宏观看空优先于任何价格形态。
+	q := Quote{Symbol: SymbolAU0, Valid: true, Price: 500, PrevRef: 490}
+	if got := InstrumentBias(q, SupportResistance{}, MacroSnapshot{Bias: "bearish"}); got != "bearish" {
+		t.Fatalf("宏观看空须 bearish，实到 %s", got)
+	}
+	// 跌破支撑位（≤支撑×0.99）即看空。
+	qDown := Quote{Symbol: SymbolAU0, Valid: true, Price: 490, PrevRef: 500}
+	sr := SupportResistance{Support: 500, Resistance: 520, OK: true}
+	if got := InstrumentBias(qDown, sr, MacroSnapshot{Bias: "neutral"}); got != "bearish" {
+		t.Fatalf("跌破支撑须 bearish，实到 %s", got)
+	}
+	// 看多：宏观看多 + 站上基准 + 距压力位 ≥1.5%。
+	qUp := Quote{Symbol: SymbolXAU, Valid: true, Price: 101, PrevRef: 100}
+	srUp := SupportResistance{Support: 99, Resistance: 110, OK: true}
+	if got := InstrumentBias(qUp, srUp, MacroSnapshot{Bias: "bullish"}); got != "bullish" {
+		t.Fatalf("满足条件须 bullish，实到 %s", got)
+	}
+	// 贴近压力位（空间不足）不追多，回落 neutral。
+	srNear := SupportResistance{Support: 99, Resistance: 101, OK: true}
+	if got := InstrumentBias(qUp, srNear, MacroSnapshot{Bias: "bullish"}); got != "neutral" {
+		t.Fatalf("贴近压力位须 neutral，实到 %s", got)
+	}
+}

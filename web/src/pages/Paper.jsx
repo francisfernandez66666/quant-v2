@@ -177,6 +177,8 @@ export default function Paper() {
   const [pools, setPools] = useState([])
   // 当前选中资金池的规范化 key（null=全部；'__other__'=其他/手动）
   const [activePool, setActivePool] = useState(null)
+  // owner 需求：分仓资金池条折叠展示，默认隐藏，点标题展开（不落盘，刷新后回到收起）。
+  const [showPools, setShowPools] = useState(false)
 
   // §P2-I 轮询/事件后到丢弃：本页有 SSE（message/scan）+ useSseRefresh 兜底轮询 + 十几处写操作后
   // 立即 load()，多条腿并行时旧响应后到的覆盖风险最高，故与其余页面统一走同一 hook。
@@ -1045,36 +1047,51 @@ export default function Paper() {
         {cfgWarn && <div style={{ color: 'var(--td-warning-color)', marginTop: 8 }}>{cfgWarn}</div>}
       </Dialog>
 
-      {/* 分仓资金池条 */}
+      {/* 分仓资金池条：owner 需求折叠展示，默认隐藏，点标题展开 */}
       {enabled && pools.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-          <span style={{ color: 'var(--app-muted)', fontSize: 13 }}>分仓资金池</span>
-          {/* 「全部」标签：清空池筛选，展示全账户持仓总数 */}
-          <Tag
-            style={{ cursor: 'pointer', background: activePool === null ? 'var(--td-brand-color)' : undefined, color: activePool === null ? '#ffffff' : undefined, borderColor: activePool === null ? 'var(--td-brand-color)' : undefined }}
-            onClick={() => setActivePool(null)}
+        <>
+          <div
+            data-testid="pool-bar-toggle"
+            role="button"
+            tabIndex={0}
+            onClick={() => setShowPools((v) => !v)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setShowPools((v) => !v) } }}
+            style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--td-brand-color, #0052d9)', userSelect: 'none', marginBottom: showPools ? 8 : 12 }}
           >
-            全部（{positions.length} 仓）
-          </Tag>
-          {/* 逐池标签：累计涨跌幅（红涨绿跌）/剩余现金/资金占比/仓位数；点击选中，再点取消 */}
-          {pools.map((p) => {
-            const key = normPoolKey(p.key)
-            const active = activePool === key
-            return (
+            <span style={{ display: 'inline-block', transition: 'transform 0.15s', transform: showPools ? 'rotate(90deg)' : 'rotate(0deg)' }}>▶</span>
+            <span>{showPools ? '收起分仓资金池' : '展开分仓资金池'}</span>
+          </div>
+          {showPools && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <span style={{ color: 'var(--app-muted)', fontSize: 13 }}>分仓资金池</span>
+              {/* 「全部」标签：清空池筛选，展示全账户持仓总数 */}
               <Tag
-                key={p.key}
-                style={{ cursor: 'pointer', background: active ? 'var(--td-brand-color)' : undefined, color: active ? '#ffffff' : undefined, borderColor: active ? 'var(--td-brand-color)' : undefined }}
-                onClick={() => setActivePool(active ? null : key)}
+                style={{ cursor: 'pointer', background: activePool === null ? 'var(--td-brand-color)' : undefined, color: activePool === null ? '#ffffff' : undefined, borderColor: activePool === null ? 'var(--td-brand-color)' : undefined }}
+                onClick={() => setActivePool(null)}
               >
-                {p.label} <span style={{ color: p.return_pct >= 0 ? UP : DOWN }}>{(p.return_pct >= 0 ? '+' : '') + p.return_pct.toFixed(2)}%</span> · ¥{fmt(p.cash)} · {p.ratio_pct.toFixed(1)}%·{p.positions}仓
+                全部（{positions.length} 仓）
               </Tag>
-            )
-          })}
-          {/* 选中池时显示「清盘本池」：仅平仓该池持仓并回补池现金，不影响其他池 */}
-          {activePool !== null && (
-            <Button size="small" theme="warning" disabled={!enabled} onClick={confirmPoolReset}>清盘本池</Button>
+              {/* 逐池标签：累计涨跌幅（红涨绿跌）/剩余现金/资金占比/仓位数；点击选中，再点取消 */}
+              {pools.map((p) => {
+                const key = normPoolKey(p.key)
+                const active = activePool === key
+                return (
+                  <Tag
+                    key={p.key}
+                    style={{ cursor: 'pointer', background: active ? 'var(--td-brand-color)' : undefined, color: active ? '#ffffff' : undefined, borderColor: active ? 'var(--td-brand-color)' : undefined }}
+                    onClick={() => setActivePool(active ? null : key)}
+                  >
+                    {p.label} <span style={{ color: p.return_pct >= 0 ? UP : DOWN }}>{(p.return_pct >= 0 ? '+' : '') + p.return_pct.toFixed(2)}%</span> · ¥{fmt(p.cash)} · {p.ratio_pct.toFixed(1)}%·{p.positions}仓
+                  </Tag>
+                )
+              })}
+              {/* 选中池时显示「清盘本池」：仅平仓该池持仓并回补池现金，不影响其他池 */}
+              {activePool !== null && (
+                <Button size="small" theme="warning" disabled={!enabled} onClick={confirmPoolReset}>清盘本池</Button>
+              )}
+            </div>
           )}
-        </div>
+        </>
       )}
 
       {/* 统计范围标签 */}

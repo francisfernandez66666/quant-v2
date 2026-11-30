@@ -129,13 +129,43 @@ type MacroSnapshot struct {
 // §GOLD-LINKAGE：15s 生产 goroutine 写、咨询读，改用 atomic.Value 存值快照消除数据竞争。
 var latestMacro atomic.Value
 
-// init 给原子宏观快照写入全未知降级值，保证咨询侧首读不会拿到 nil。
+// GoldInstrumentReadout 单一品种（沪金 AU0 / 伦敦金 XAU）的实时读数与方向判断。
+// Direction 取 bullish/bearish/neutral；neutral 前端显示「观望」。
+// Valid=false 表示本轮无有效行情，前端显示「—」，绝不把缺数画成任何一个方向。
+type GoldInstrumentReadout struct {
+	Symbol     string  `json:"symbol"`     // AU0(沪金) / XAU(伦敦金)
+	Name       string  `json:"name"`       // 品种名（交易所缺省时回落「沪金」「伦敦金」）
+	Price      float64 `json:"price"`      // 现价
+	PrevRef    float64 `json:"prev_ref"`   // 沪金=昨结 / 伦敦金=昨收
+	ChangePct  float64 `json:"change_pct"` // 较基准涨跌幅（%）
+	Support    float64 `json:"support"`    // 支撑位（不可用为 0）
+	Resistance float64 `json:"resistance"` // 压力位（不可用为 0）
+	SRReady    bool    `json:"sr_ready"`   // 支撑/压力位是否可用
+	Valid      bool    `json:"valid"`      // 本轮是否有有效行情
+	Direction  string  `json:"direction"`  // bullish / bearish / neutral
+}
+
+// GoldReadout 首页黄金判断条的整体快照：宏观结论 + 双源读数 + 各品种方向。
+type GoldReadout struct {
+	AsOf        string                `json:"as_of"`        // 判断时刻（北京时间 RFC3339）
+	BeijingTime string                `json:"beijing_time"` // 判断时刻（北京时间 YYYY-MM-DD HH:mm:ss）
+	Macro       MacroSnapshot         `json:"macro"`
+	AU0         GoldInstrumentReadout `json:"au0"`
+	XAU         GoldInstrumentReadout `json:"xau"`
+}
+
+// latestReadout 保存最近一轮 RunOnce 的判断，供首页只读接口取值。
+// 与 latestMacro 分开存放：咨询侧只读宏观，判断条多带双源行情与方向，互不污染。
+var latestReadout atomic.Value
+
+// init 给原子快照写入全未知降级值，保证首读不会拿到 nil。
 func init() {
 	latestMacro.Store(MacroSnapshot{
 		RateStance: "未知", RealRateDirection: "未知", USD: "未知",
 		WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
 		Summary: "资讯判断暂不可用", AsOf: time.Now(),
 	})
+	latestReadout.Store(GoldReadout{})
 }
 
 // LatestMacro 返回最近一次宏观结论的只读快照（值拷贝）。
@@ -149,6 +179,82 @@ func LatestMacro() MacroSnapshot {
 
 // setLatestMacro 原子换装宏观快照（唯一写入口）。
 func setLatestMacro(m MacroSnapshot) { latestMacro.Store(m) }
+
+// LatestReadout 返回最近一轮黄金判断的只读快照（值拷贝）。
+func LatestReadout() GoldReadout {
+	v := latestReadout.Load()
+	if v == nil {
+		return GoldReadout{}
+	}
+	return v.(GoldReadout)
+}
+
+// setLatestReadout 原子换装最近判断（唯一写入口）。
+func setLatestReadout(g GoldReadout) { latestReadout.Store(g) }
+
+// InstrumentBias 给单一品种一个方向判断，复用 goldsignal 既有口径：
+//   - bearish：宏观长期看空 / 跌破支撑位(≤支撑×0.99) / 较昨结(昨收) ≤ -2%；
+//   - bullish：宏观看多 且 现价高于昨结(昨收) 且 支撑/压力位可用 且 距压力位 ≥1.5% 空间；
+//   - 其余 neutral（观望），不臆造方向。
+//
+// English: per-instrument directional readout reusing the macro bias and the same
+// support/resistance thresholds as the trade signal; no data or no SR degrades to neutral.
+func InstrumentBias(q Quote, sr SupportResistance, macro MacroSnapshot) string {
+	// 无有效行情：中性（前端画「—」，不冒充任一方向）。
+	if !q.Valid || q.Price <= 0 {
+		return "neutral"
+	}
+	// 看空优先：宏观长期看空是最强方向，技术破位次之。
+	if macro.Bias == "bearish" {
+		return "bearish"
+	}
+	if sr.OK && q.Price <= sr.Support*(1-maxBreakPct) {
+		return "bearish"
+	}
+	if q.PrevRef > 0 && q.Price/q.PrevRef-1 <= -technicalStopPct {
+		return "bearish"
+	}
+	// 看多：宏观看多 + 站上基准价 + 支撑/压力位可用 + 距压力位仍有空间（不追高）。
+	if macro.Bias == "bullish" && q.PrevRef > 0 && q.Price > q.PrevRef &&
+		sr.OK && HasRoomToResistance(q.Price, sr.Resistance) {
+		return "bullish"
+	}
+	return "neutral"
+}
+
+// buildInstrument 把单品种行情与支撑/压力位折成首页读数（名称缺省回落中文品种名）。
+func buildInstrument(q Quote, sr SupportResistance, macro MacroSnapshot) GoldInstrumentReadout {
+	name := q.Name
+	if name == "" {
+		if q.Symbol == SymbolAU0 {
+			name = "沪金"
+		} else if q.Symbol == SymbolXAU {
+			name = "伦敦金"
+		}
+	}
+	out := GoldInstrumentReadout{
+		Symbol: q.Symbol, Name: name, Price: q.Price, PrevRef: q.PrevRef,
+		Support: sr.Support, Resistance: sr.Resistance, SRReady: sr.OK,
+		Valid: q.Valid && q.Price > 0,
+	}
+	if out.Valid && q.PrevRef > 0 {
+		out.ChangePct = (q.Price/q.PrevRef - 1) * 100
+	}
+	out.Direction = InstrumentBias(q, sr, macro)
+	return out
+}
+
+// storeReadout 组装并原子换装本轮判断快照；now 必须是北京时间（RunOnce 内 cntime.Now()）。
+func (r *Runner) storeReadout(now time.Time, macro MacroSnapshot, au, xau Quote,
+	srAU, srXAU SupportResistance) {
+	setLatestReadout(GoldReadout{
+		AsOf:        now.Format(time.RFC3339),
+		BeijingTime: now.Format("2006-01-02 15:04:05"),
+		Macro:       macro,
+		AU0:         buildInstrument(au, srAU, macro),
+		XAU:         buildInstrument(xau, srXAU, macro),
+	})
+}
 
 // SinaFuturesProvider 默认 provider：新浪财经的期货/外盘行情，两个 symbol 一次 HTTP 取回。
 // 用注入的 HTTPClient 便于测试替换（不承诺上游稳定）。
@@ -905,6 +1011,8 @@ func (r *Runner) RunOnce(ctx context.Context) []Event {
 	}
 	validAU, validXAU := au.Valid && au.Price > 0, xau.Valid && xau.Price > 0
 	if !validAU && !validXAU {
+		// 双源都无行情：换装一份双「无数据」判断条（前端画「—」），沿用上次宏观结论。
+		r.storeReadout(now, LatestMacro(), au, xau, SupportResistance{}, SupportResistance{})
 		return nil
 	}
 
@@ -927,6 +1035,9 @@ func (r *Runner) RunOnce(ctx context.Context) []Event {
 	// 宏观资讯：LLM 不可用则全未知降级，不伪造方向。
 	macro := r.fetchMacro(ctx, now)
 	setLatestMacro(macro)
+	// 首页判断条：本轮双源行情 + 支撑/压力 + 宏观方向，无论是否出信号都换装，
+	// 让 Dashboard 永远看到「最近一次判断」而不是只在有事件时才更新。
+	r.storeReadout(now, macro, au, xau, srAU, srXAU)
 
 	// 战争分档按交易日：周五首次观测到周一才算第 1 个交易日，不能用自然日。
 	warDays := -1

@@ -424,6 +424,15 @@ export async function fetchEmotionStrategyMatrix() {
   return request('/api/research/emotion-strategy-matrix')
 }
 
+/** §Dashboard 黄金判断条：最近一轮 goldsignal 双源读数 + 宏观方向（纯只读）。
+ *  返回 { as_of, beijing_time, macro:{bias,summary,...},
+ *    au0:{symbol,name,price,prev_ref,change_pct,support,resistance,sr_ready,valid,direction},
+ *    xau:{...} }；direction ∈ bullish/bearish/neutral。
+ *  English: read-only gold readout (macro bias + AU0/XAU quotes and per-instrument direction). */
+export async function fetchGoldReadout() {
+  return request('/api/gold/readout')
+}
+
 /**
  * 检查当前是否存在有效的登录令牌
  * Checks whether a login token currently exists

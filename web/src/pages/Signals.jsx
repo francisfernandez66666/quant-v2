@@ -451,10 +451,10 @@ export default function Signals() {
   // 排序：代码/名称/策略/generated_at 字符串比较，现价/涨跌/总分数值比较（§修复 P2#23 补齐）
   const columns = [
     // 代码列：支持按代码字符串排序
-    { colKey: 'code', title: '代码', width: 90, sorter: sorterStr('code') },
+    { colKey: 'code', title: '代码', width: 85, sorter: sorterStr('code') },
 
     // 名称列：个股简称，无名称时显示 '-'
-    { colKey: 'name', title: '名称', width: 100, sorter: sorterStr('name'), cell: ({ row }) => row.name || '-' },
+    { colKey: 'name', title: '名称', width: 95, sorter: sorterStr('name'), cell: ({ row }) => row.name || '-' },
 
     {
       colKey: 'price', title: '现价/涨跌', width: 130, sorter: sorterNum('price'),
@@ -495,7 +495,7 @@ export default function Signals() {
       },
     },
     {
-      colKey: 'strategy', title: '策略', width: 130, sorter: sorterStr('strategy'),
+      colKey: 'strategy', title: '策略', width: 120, sorter: sorterStr('strategy'),
       // §SHORT-4 做空战法信号：红「空」徽标 + 动作中文（卖出=持有个股走弱平仓 / 规避=非持仓）
       cell: ({ row }) => (row.direction === '做空' ? (
         <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>

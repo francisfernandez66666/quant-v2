@@ -105,7 +105,7 @@ export default function SentimentCard() {
       {error && <div style={{ color: 'var(--app-warn-text)', fontSize: 13 }}>{error}</div>}
       {loading && !error && <div className="muted" style={{ fontSize: 13 }}>加载情绪历史…</div>}
       {!loading && !error && (
-        <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr 260px', gap: 16, alignItems: 'center' }}>
+        <div className="sentiment-grid">
           {/* 左：当前相位徽章 + 判定时间 */}
           <div>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '4px 10px', borderRadius: 4, background: 'var(--app-surface-2)' }}>
@@ -137,7 +137,7 @@ export default function SentimentCard() {
           </div>
 
           {/* 右：核心指标 */}
-          <div style={{ display: 'flex', gap: 16, justifyContent: 'flex-end' }}>
+          <div className="sentiment-metrics">
             <div style={{ textAlign: 'right' }}>
               <div className="muted" style={{ fontSize: 11 }}>涨停家数</div>
               <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--app-up)' }}>{last ? last.limit_up_count : '—'}</div>

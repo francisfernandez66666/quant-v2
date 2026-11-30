@@ -125,6 +125,9 @@ export default function Dashboard({ marketEnv = {} }) {
   const [strategyStats, setStrategyStats] = useState({})
   // 实盘/QMT 链路状态
   const [qmtState, setQmtState] = useState(null)
+  // §GOLD-READOUT：首页黄金判断条（沪金/伦敦金看多还是看空），30s 轮询只读快照。
+  const [goldReadout, setGoldReadout] = useState(null)
+  const [goldReadoutErr, setGoldReadoutErr] = useState('')
   // §F-14：读取失败按腿记账——失败不再被 allSettled 静默吞成“空态”
   const { fails: loadFails, mark: markLoadFail, clear: clearLoadFail } = useLoadLedger()
 
@@ -324,6 +327,24 @@ export default function Dashboard({ marketEnv = {} }) {
     return () => { alive = false; clearInterval(fundsTimer) }
   }, [])
 
+  // §GOLD-READOUT：黄金判断条独立 30s 轮询；判断由后端 goldsignal 在 RunOnce 内装配。
+  // 测试里的 api mock 可能没有这个方法，缺方法就直接不画，纯展示条不变成报错源。
+  useEffect(() => {
+    if (typeof api.fetchGoldReadout !== 'function') return undefined
+    let alive = true
+    const loadGold = async () => {
+      try {
+        const res = await api.fetchGoldReadout()
+        if (alive) { setGoldReadout(res || null); setGoldReadoutErr('') }
+      } catch (e) {
+        if (alive) setGoldReadoutErr((e && e.message) || '黄金判断读取失败')
+      }
+    }
+    loadGold()
+    const goldTimer = setInterval(loadGold, 30000)
+    return () => { alive = false; clearInterval(goldTimer) }
+  }, [])
+
   // 页面挂载：加载数据、启动定时刷新、订阅 SSE、监听可见性变化；卸载时清理
   useEffect(() => {
     load()
@@ -514,7 +535,11 @@ export default function Dashboard({ marketEnv = {} }) {
 
         {/* 最新动态面板：宏观日历、IPO日历、热门板块、资讯四块分区展示 */}
         <Card title="最新动态">
-          <SectionLabel>📅 宏观日历</SectionLabel>
+          {/* 宏观日历标题与黄金判断同一行：右侧给沪金/伦敦金当前看多/看空，窄屏自动换行。 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', margin: '8px 0 4px' }}>
+            <span style={{ fontWeight: 600, fontSize: 13 }}>📅 宏观日历</span>
+            <GoldBiasInline readout={goldReadout} error={goldReadoutErr} />
+          </div>
           {calendarEvents.length ? calendarEvents.map((c, i) => (
             <div key={'c' + i} style={{ display: 'flex', gap: 10, padding: '4px 0', fontSize: 13 }}>
               <span className="muted">{c.datetime ? c.datetime.slice(5, 10) : ''}</span>
@@ -675,6 +700,73 @@ export default function Dashboard({ marketEnv = {} }) {
       <IcpFooter variant="footer" />
       <LogModal visible={showLog} onClose={() => setShowLog(false)} />
     </div>
+  )
+}
+
+// §GOLD-READOUT：方向 → 文案/配色（A股惯例红涨绿跌：看多红、看空绿、观望灰）。
+function goldBiasLabel(d) {
+  if (d === 'bullish') return '看多'
+  if (d === 'bearish') return '看空'
+  if (d === 'neutral') return '观望'
+  return '—'
+}
+function goldBiasColor(d) {
+  if (d === 'bullish') return 'var(--app-up)'
+  if (d === 'bearish') return 'var(--app-down)'
+  return 'var(--app-muted)'
+}
+// 判断时刻取后端 beijing_time（北京时间）；缺省回落 as_of，均只展示 HH:mm。
+function goldBeijingHM(readout) {
+  const s = readout && (readout.beijing_time || readout.as_of)
+  if (!s) return ''
+  const m = String(s).match(/(\d{2}):(\d{2})/)
+  return m ? m[1] + ':' + m[2] : ''
+}
+// 单品种悬停详情：现价/涨跌幅/支撑压力；无行情如实说"暂无行情"，不补 0。
+function goldInstrumentTip(it) {
+  if (!it || !it.valid) return (it && it.name ? it.name : '') + '：暂无行情'
+  const parts = [`${it.name || it.symbol} 现价 ${it.price}`]
+  if (it.prev_ref > 0) parts.push(`涨跌 ${(it.change_pct >= 0 ? '+' : '') + Number(it.change_pct).toFixed(2)}%`)
+  if (it.sr_ready) parts.push(`支撑 ${it.support} / 压力 ${it.resistance}`)
+  else parts.push('支撑/压力位不可用')
+  return parts.join(' · ')
+}
+// 黄金判断条：北京时间 + 沪金/伦敦金方向 + 宏观方向；缺数画「—」，失败明说不可用。
+function GoldBiasInline({ readout, error }) {
+  if (error && !readout) {
+    return <span data-testid="gold-bias-inline" style={{ fontSize: 12, color: 'var(--app-warn-text)' }}>黄金判断不可用</span>
+  }
+  if (!readout) {
+    return <span data-testid="gold-bias-inline" style={{ fontSize: 12, color: 'var(--app-muted)' }}>黄金判断读取中…</span>
+  }
+  // 后端还没跑过黄金轮询（或刚重启且不在交易窗口）时快照为空：明说"暂无数据"，不画假方向。
+  if (!readout.beijing_time) {
+    return <span data-testid="gold-bias-inline" style={{ fontSize: 12, color: 'var(--app-muted)' }}>黄金判断暂无数据</span>
+  }
+  const items = [
+    { key: 'au0', label: '沪金', it: readout.au0 },
+    { key: 'xau', label: '伦敦金', it: readout.xau },
+  ]
+  const hm = goldBeijingHM(readout)
+  return (
+    <span data-testid="gold-bias-inline" style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12, color: 'var(--app-muted)' }}>
+      {hm && <span>北京时间 {hm}</span>}
+      {items.map(({ key, label, it }) => {
+        const valid = !!(it && it.valid)
+        const d = valid ? it.direction : 'none'
+        return (
+          <span key={key} title={goldInstrumentTip(it)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span>{label}</span>
+            <span style={{ fontWeight: 600, color: valid ? goldBiasColor(d) : 'var(--app-muted)' }}>
+              {valid ? goldBiasLabel(d) : '—'}
+            </span>
+          </span>
+        )
+      })}
+      {readout.macro && readout.macro.bias && (
+        <span title={readout.macro.summary || ''}>宏观 {goldBiasLabel(readout.macro.bias)}</span>
+      )}
+    </span>
   )
 }
 

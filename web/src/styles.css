@@ -54,6 +54,17 @@ body {
   .dash-two-col { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* §情绪面板 SentimentCard：桌面三栏（相位 160 / 色带自适应 / 指标 260）。
+   ≤768 手机改单列纵向堆叠，避免 160+260 固定列把卡片顶出窄屏；
+   minmax(0,1fr) 防色带把网格撑宽。 */
+.sentiment-grid { display: grid; grid-template-columns: 160px minmax(0, 1fr) 260px; gap: 16px; align-items: center; }
+.sentiment-metrics { display: flex; gap: 16px; justify-content: flex-end; }
+@media (max-width: 768px) {
+  .sentiment-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  /* 单列后指标行铺满整行、三项均分，而不是挤在右侧 */
+  .sentiment-metrics { justify-content: space-between; }
+}
+
 /* 涨跌配色（A股惯例：红涨绿跌） */
 .up { color: var(--app-up); }
 .down { color: var(--app-down); }

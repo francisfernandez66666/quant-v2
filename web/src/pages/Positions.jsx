@@ -217,6 +217,8 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     setBookModeState(v)
     try { localStorage.setItem(BOOK_MODE_KEY, v) } catch { /* no-op */ }
   }
+  // owner 需求：实仓数据来源状态行折叠展示，默认隐藏，点标题展开（不落盘，刷新后回到收起）。
+  const [showBookSource, setShowBookSource] = useState(false)
   // 实盘整体盈亏（/api/qmt/trades summary：realized/unrealized/total_pnl）——页头优先展示
   const [realTrades, setRealTrades] = useState(null)
   // 实盘持仓建议映射（ts_code -> 建议）
@@ -1380,7 +1382,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     // §MANUAL-BOOK-UNIFY 行级来源角标：持仓维确认为手动来源时，每一行都自带"人敲的"身份。
     // 只挂在代码列（首屏必视列）；柜台来源与读数未知一律不挂——角标乱挂等于没有角标。
     // English: rows sourced from the manual book carry an explicit badge; counter/unknown rows do not.
-    { colKey: 'ts_code', title: '代码', width: 120, cell: ({ row }) => (
+    { colKey: 'ts_code', title: '代码', width: 110, cell: ({ row }) => (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
         <span style={{ color: 'var(--app-accent)', fontFamily: 'monospace' }}>{row.ts_code}</span>
         {posSrc === 'manual' && (
@@ -1390,7 +1392,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
         )}
       </span>
     ) },
-    { colKey: 'name', title: '名称', width: 90, cell: ({ row }) => <span style={{ color: 'var(--app-faint)' }}>{row.name}</span> },
+    { colKey: 'name', title: '名称', width: 85, cell: ({ row }) => <span style={{ color: 'var(--app-faint)' }}>{row.name}</span> },
     { colKey: 'qty', title: '数量', width: 70, sorter: (a, b) => (a.qty || 0) - (b.qty || 0), cell: ({ row }) => row.qty },
     { colKey: 'cost_price', title: '成本价', width: 90, sorter: (a, b) => (a.cost_price || 0) - (b.cost_price || 0), cell: ({ row }) => (row.cost_price != null ? '¥' + Number(row.cost_price).toFixed(3) : '-') },
     // §ANCHOR-FIRST（2026-10-24 裁决二）首买锚点=风险线基准（建仓即冻结，加仓摊薄不改写它），
@@ -1674,7 +1676,19 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
               也不许自动切改账（沿用 CarrierShadowPanel 那条纪律）。
               English: one status strip for the whole tab; adjust-only entries appear solely in
               adjust mode; an unknown source is labelled unknown, never rendered as zero. */}
-          <div data-testid="real-book-source" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12, padding: '8px 12px', borderRadius: 6, background: manualMode ? '#fff7e6' : 'transparent', border: manualMode ? '1px solid #ffd591' : '1px solid transparent' }}>
+          {/* owner 需求：状态行折叠——默认只露一行标题，点开才铺开来源/可达性/改账入口。 */}
+          <div
+            data-testid="real-book-source-toggle"
+            role="button"
+            tabIndex={0}
+            onClick={() => setShowBookSource((v) => !v)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setShowBookSource((v) => !v) } }}
+            style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--td-brand-color, #0052d9)', userSelect: 'none', marginBottom: showBookSource ? 8 : 12 }}
+          >
+            <span style={{ display: 'inline-block', transition: 'transform 0.15s', transform: showBookSource ? 'rotate(90deg)' : 'rotate(0deg)' }}>▶</span>
+            <span>{showBookSource ? '收起实仓数据来源' : '展开实仓数据来源'}</span>
+          </div>
+          <div data-testid="real-book-source" style={{ display: showBookSource ? 'flex' : 'none', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12, padding: '8px 12px', borderRadius: 6, background: manualMode ? '#fff7e6' : 'transparent', border: manualMode ? '1px solid #ffd591' : '1px solid transparent' }}>
             {bookMode === 'manual' && (
               <>
                 <Tag data-testid="book-mode-forced" theme="warning" size="small">维护模式：手动（强制改账）</Tag>
