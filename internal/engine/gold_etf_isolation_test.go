@@ -52,6 +52,7 @@ func TestFilterLiveEligibleBuysIdentity(t *testing.T) {
 // mockPaper 只实现 buildGoldSignals 需要的 Holds 判定，避免依赖真实 paper 引擎。
 type mockPaper struct{ held map[string]bool }
 
+// Holds 只回报测试预设的裸码持仓，避免依赖真实 paper 引擎状态。
 func (m *mockPaper) Holds(code string) bool { return m.held[code] }
 
 // TestGoldBridgeBypassesStrategyGate 验证 Event→Signal 映射：走主池、绕过 signalctl。

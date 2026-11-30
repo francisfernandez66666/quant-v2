@@ -50,6 +50,7 @@ var builtinEquity = map[string]bool{
 // 内置 20 只始终在 builtinGoldETF 静态表里，整表替换不会影响它们。
 var extraGoldETF atomic.Value
 
+// init 把扩展表初始化为空快照，保证 atomic.Value 首次 Load 拿到具体 map 类型。
 func init() { extraGoldETF.Store(map[string]string{}) }
 
 // extraSnapshot 返回当前扩展表快照（只读；调用方不得修改）。

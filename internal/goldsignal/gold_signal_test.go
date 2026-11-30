@@ -24,6 +24,7 @@ type mockProvider struct {
 	errXAU bool
 }
 
+// Quote 返回注入的双源行情；errAU/errXAU 用于模拟上游故障下的观察降级。
 func (m *mockProvider) Quote(_ context.Context, symbol string) (Quote, error) {
 	if symbol == SymbolAU0 && m.errAU {
 		return Quote{}, os.ErrDeadlineExceeded
@@ -37,6 +38,7 @@ func (m *mockProvider) Quote(_ context.Context, symbol string) (Quote, error) {
 	return q, nil
 }
 
+// Daily 返回注入日K；未配置的 symbol 返回空切片，走支撑/压力不可用降级。
 func (m *mockProvider) Daily(_ context.Context, symbol string, n int) ([]Bar, error) {
 	return m.bars[symbol], nil
 }
@@ -136,6 +138,7 @@ func TestSupportResistance(t *testing.T) {
 	}
 }
 
+// mathAbs 返回绝对值，供测试构造涨跌幅断言，避免引入额外数学包依赖。
 func mathAbs(v float64) float64 {
 	if v < 0 {
 		return -v

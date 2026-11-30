@@ -126,6 +126,7 @@ type MacroSnapshot struct {
 // §GOLD-LINKAGE：15s 生产 goroutine 写、咨询读，改用 atomic.Value 存值快照消除数据竞争。
 var latestMacro atomic.Value
 
+// init 给原子宏观快照写入全未知降级值，保证咨询侧首读不会拿到 nil。
 func init() {
 	latestMacro.Store(MacroSnapshot{
 		RateStance: "未知", RealRateDirection: "未知", USD: "未知",
