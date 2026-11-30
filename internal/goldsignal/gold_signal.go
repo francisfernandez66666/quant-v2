@@ -194,13 +194,20 @@ func (p *SinaFuturesProvider) storeDaily(symbol string, bars []Bar) {
 	p.cache[symbol] = dailyCacheEntry{bars: bars, at: time.Now()}
 }
 
+// defaultHTTPClient 返回行情请求的默认 client：独立实例 + 10s 超时
+// （同 data.NewMarketAPI / data.NewTHSClient 口径）。抽成函数是为了让"默认超时"
+// 有唯一真源，并让 §275 ④ 的行为腿能直接断言它，而不是靠正则搜字面量。
+func defaultHTTPClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
 // Quote 实现 Provider：一次请求取 nf_AU0 + hf_XAU 两行，按 symbol 返回对应 Quote。
 func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (Quote, error) {
 	client := p.HTTPClient
 	if client == nil {
 		// §GOLD-LINKAGE 数据源口径：独立 client + 10s 超时（同 data.NewMarketAPI/NewTHSClient），
 		// 不用无超时的 http.DefaultClient，避免上游挂起卡死 15s 轮询 goroutine。
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = defaultHTTPClient()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sinaQuoteURL, nil)
 	if err != nil {
@@ -243,7 +250,7 @@ func (p *SinaFuturesProvider) Daily(ctx context.Context, symbol string, n int) (
 	if client == nil {
 		// §GOLD-LINKAGE 数据源口径：独立 client + 10s 超时（同 data.NewMarketAPI/NewTHSClient），
 		// 不用无超时的 http.DefaultClient，避免上游挂起卡死 15s 轮询 goroutine。
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = defaultHTTPClient()
 	}
 	url := sinaDailyURL(symbol, n)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -855,6 +862,10 @@ func (r *Runner) SetTakeProfitPct(pct float64) {
 		r.takeProfitPct = pct
 	}
 }
+
+// TakeProfitPct 返回当前生效的盈利卖出阈值（只读）。
+// 供配置热更的行为腿与运维读数使用；判定逻辑仍只读 r.takeProfitPct。
+func (r *Runner) TakeProfitPct() float64 { return r.takeProfitPct }
 
 // NewRunner 构造 Runner；llmClient / market 可为 nil（对应能力降级）。
 func NewRunner(provider Provider, llmClient *llm.Client, market *data.MarketAPI, dir string) *Runner {

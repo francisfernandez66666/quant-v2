@@ -31089,6 +31089,8 @@ s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
 assert "http.Client{Timeout: 10 * time.Second}" in s, "行情 client 须独立且 10s 超时"
 assert "client = http.DefaultClient" not in s, "禁止无超时的 DefaultClient"
 PY
+go test ./internal/goldsignal -count=1 -run 'TestSinaProviderDefaultTimeout' >/dev/null 2>&1 \
+	|| fail275 "行情超时行为腿未过（§275 ④）"
 
 # ⑤ 黄金侧独立新闻缓存（不动 data 层）
 CNT275=$((CNT275 + 1))
@@ -31124,11 +31126,16 @@ import pathlib
 m = pathlib.Path("cmd/quant/main.go").read_text()
 i = m.find("case <-ticker.C:")
 seg = m[i:i+900]
-assert "cfgMgr.Get()" in seg, "tick 内必须现读配置"
-assert "SetExtraGoldETF" in seg and "SetTakeProfitPct" in seg, "tick 内必须刷新扩展码与止盈阈值"
+assert "applyGoldRuntimeConfig(cfgMgr.Get()" in seg, "tick 内必须现读配置并刷新黄金运行态"
+h = m.find("func applyGoldRuntimeConfig(")
+assert h > 0, "缺 tick 热更函数 applyGoldRuntimeConfig"
+hseg = m[h:h+700]
+assert "SetExtraGoldETF" in hseg and "SetTakeProfitPct" in hseg, "tick 内必须刷新扩展码与止盈阈值"
 v = pathlib.Path("internal/config/validate_gold.go")
 assert v.exists() and "func ValidateGoldConfig" in v.read_text(), "缺新增的独立黄金配置校验"
 PY
+go test ./cmd/quant -count=1 -run 'TestGoldConfigReloadInTick' >/dev/null 2>&1 \
+	|| fail275 "配置热更行为腿未过（§275 ⑦）"
 
 # ⑧ 识别表 atomic 整表替换 + ETF 段守卫（-race）
 CNT275=$((CNT275 + 1))

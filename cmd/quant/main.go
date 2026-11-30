@@ -940,11 +940,7 @@ func run() int {
 				return
 			case <-ticker.C:
 				// §GOLD-LINKAGE 每 tick 现读配置（仿 TrimAfterHoursIfDue），保存即生效。
-				rules := cfgMgr.Get()
-				if pct := rules.GoldSignal.TakeProfitPct; pct > 0 {
-					goldRunner.SetTakeProfitPct(pct)
-				}
-				assetclass.SetExtraGoldETF(rules.GoldETF.ExtraCodes)
+				applyGoldRuntimeConfig(cfgMgr.Get(), goldRunner)
 				// 非交易窗口跳过，避免夜间无意义外呼；窗口判断统一走 cntime 北京时间。
 				if !inGoldTradingWindow(cntime.Now()) {
 					continue
@@ -1456,4 +1452,18 @@ func inGoldTradingWindow(t time.Time) bool {
 		return true
 	}
 	return false
+}
+
+// applyGoldRuntimeConfig 把当前配置里的黄金项刷进运行态（每个 15s tick 调用一次）。
+// 抽成独立函数只为一件事：让"改配置后下一 tick 生效"能被单测直接驱动，
+// 而不必起整个 main goroutine。语义与原先内联写法逐字一致：
+// 止盈阈值非正值忽略（防老配置缺字段归零），扩展码整表替换（删码生效）。
+func applyGoldRuntimeConfig(rules *config.Rules, runner *goldsignal.Runner) {
+	if rules == nil || runner == nil {
+		return
+	}
+	if pct := rules.GoldSignal.TakeProfitPct; pct > 0 {
+		runner.SetTakeProfitPct(pct)
+	}
+	assetclass.SetExtraGoldETF(rules.GoldETF.ExtraCodes)
 }

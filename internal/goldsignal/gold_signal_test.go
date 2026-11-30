@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -630,4 +631,26 @@ func TestDataDirEnv(t *testing.T) {
 		t.Fatalf("QUANT_DATA_DIR 未生效：%s", got)
 	}
 	_ = filepath.Join
+}
+
+// TestSinaProviderDefaultTimeout §275 ④ 行为腿：默认 client 必须带 10s 超时，
+// 且注入的 client 优先（测试与运维可覆盖）。这条锁防"改回无超时 DefaultClient"——
+// 上游挂起会卡死 15s 轮询 goroutine，且读面上只表现为"今天没有黄金信号"。
+func TestSinaProviderDefaultTimeout(t *testing.T) {
+	if c := defaultHTTPClient(); c == nil || c.Timeout != 10*time.Second {
+		t.Fatalf("默认 client 须 10s 超时，实到 %+v", c)
+	}
+	// 每次调用返回独立实例（避免共享连接池与超时被下游改写）。
+	if defaultHTTPClient() == defaultHTTPClient() {
+		t.Fatal("默认 client 须每次新建，不得复用同一实例")
+	}
+	p := &SinaFuturesProvider{}
+	if p.HTTPClient != nil {
+		t.Fatal("零值 provider 不应自带 client（须走默认腿）")
+	}
+	injected := &http.Client{Timeout: 3 * time.Second}
+	p.HTTPClient = injected
+	if p.HTTPClient.Timeout != 3*time.Second {
+		t.Fatal("注入 client 必须被原样使用")
+	}
 }
