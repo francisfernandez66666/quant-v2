@@ -1,0 +1,32 @@
+# logrotate-rsyslog — 云端 syslog 轮转口径（2026-11-30 owner 裁决）。
+#
+# 落位：/etc/logrotate.d/rsyslog（替换发行版默认的那份；先备份 .pre-diskgc-<日期>）。
+# 为什么改：Ubuntu 默认 `weekly / rotate 4 / 无 maxsize`，2026-11-30 实测单份
+# `/var/log/syslog.1` 就 934MB（quant 与 researchd 的 journald 之外的 rsyslog 面同样在写）。
+# 改成 daily + rotate 7 + maxsize 200M：单周最多 7×200M（压缩后远小于此），
+# 且单文件触顶即轮转，不会出现"一天写满 900M"。
+# delaycompress 保留：能让 rsyslog postrotate 重新打开文件后再压缩，避免丢行；
+# 代价是刚轮转的那份会裸放一天（quant-disk-gc.sh 里对 >50MB 的裸轮转件补压）。
+/var/log/syslog
+/var/log/mail.log
+/var/log/kern.log
+/var/log/auth.log
+/var/log/user.log
+/var/log/cron.log
+{
+	# /var/log 是 root:syslog 775（group-writable），没有 su 指令时 logrotate 会
+	# 「error: skipping ... insecure permissions」直接跳过全部日志（实测原配置就是这样，
+	# syslog.1 才长到 934MB）。属主 syslog:adm，按原属主轮转。
+	su syslog adm
+	daily
+	rotate 7
+	maxsize 200M
+	missingok
+	notifempty
+	compress
+	delaycompress
+	sharedscripts
+	postrotate
+		/usr/lib/rsyslog/rsyslog-rotate
+	endscript
+}

@@ -187,6 +187,22 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
   else
     probe "dailybasic_leg" 1 "timer=${v:-missing} binary=$bin auth=${auth}（daily_basic 日更腿未挂载：股本/市值历史面从今天起就在缺天）"
   fi
+
+  # 第 19 条探针（2026-11-30 §DISK-GC）：磁盘日常回收腿必须在位。
+  # 为什么进发版判据：这条腿**不在**的时候，一切看起来都正常——直到日备在 97% 的盘上
+  # 写压缩包炸掉（2026-11-30 现场：只能手工 stop service + 删 11G 孤儿快照）。
+  # 失效形态是"每天少回收一点"，一个月后才现形，所以必须由发版来盯。
+  # 判据同样是两条：timer active **且** 脚本在位（有 unit 无脚本＝203/EXEC 假绿，第 17 探针同教训）。
+  v="$(get DISK_GC_TIMER)"
+  bin="$(get DISK_GC_SCRIPT)"
+  if [ "$bin" != "yes" ]; then
+    probe "disk_gc_timer" 1 "state=${v:-missing} script=no（/opt/quant/bin/quant-disk-gc.sh 不在位：timer 每天 203/EXEC，产物目录将无限增长）"
+  elif [ "$v" = "active" ] || [ "$v" = "activating" ]; then
+    nm="$(get DISK_GC_NEXT)"
+    probe "disk_gc_timer" 0 "state=$v script=yes next=${nm:-unknown}"
+  else
+    probe "disk_gc_timer" 1 "state=${v:-missing} script=$bin（磁盘回收腿未挂载：carrier 产物与日志将无限增长，日备迟早 ENOSPC）"
+  fi
 }
 
 summary() {
@@ -221,7 +237,10 @@ DAILYBASIC_TIMER=active
 DAILYBASIC_NEXT=n/a
 DAILYBASIC_BIN=yes
 DAILYBASIC_AUTH=yes
-DAILYBASIC_ROWS=0"
+DAILYBASIC_ROWS=0
+DISK_GC_TIMER=active
+DISK_GC_NEXT=n/a
+DISK_GC_SCRIPT=yes"
   run_probes "$GREEN"
   GREEN_OK="$FAIL"
   PASS=0; FAIL=0; FAILED_IDS=""
@@ -284,6 +303,14 @@ if [ -x /opt/quant/dataload ]; then emit DAILYBASIC_BIN yes; else emit DAILYBASI
 # （与下方 TOKEN 探针"只读布尔位、绝不放宽文件权限"同一纪律）。
 if sudo -n test -r /var/lib/quant-trading-v2/auth.json; then emit DAILYBASIC_AUTH yes; else emit DAILYBASIC_AUTH no; fi
 emit DAILYBASIC_ROWS "$(sudo -n python3 -c "import sqlite3;print(sqlite3.connect('file:/var/lib/quant-trading-v2/trading.db?mode=ro',uri=True).execute('SELECT COUNT(*) FROM daily_basic WHERE float_share IS NOT NULL').fetchone()[0])" 2>/dev/null || echo 0)"
+# 第 19 探针（2026-11-30 §DISK-GC）：磁盘日常回收腿在位性。
+# 只判 timer 状态 + 脚本 -x，**不执行它**（执行会真删文件，发版验收不该改磁盘状态）。
+DISK_GC_TIMER="$(systemctl is-active quant-disk-gc.timer 2>/dev/null || echo missing)"
+emit DISK_GC_TIMER "$DISK_GC_TIMER"
+# NEXT 列是「周几 日期 时间 时区 剩余」，$6 其实是 LAST 的周几；取 $2/$3 才是下次触发时刻。
+DISK_GC_NEXT="$(systemctl list-timers quant-disk-gc.timer --no-pager --no-legend 2>/dev/null | head -1 | awk '{print $2" "$3}')"
+emit DISK_GC_NEXT "${DISK_GC_NEXT:-none}"
+if [ -x /opt/quant/bin/quant-disk-gc.sh ]; then emit DISK_GC_SCRIPT yes; else emit DISK_GC_SCRIPT no; fi
 READYZ_CODE="$(curl -ksS -o /tmp/readyz_deploy_probe.json -w '%{http_code}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null)"
 emit READYZ_CODE "$READYZ_CODE"
 if head -c 1 /tmp/readyz_deploy_probe.json 2>/dev/null | grep -q '{' && curl -ksS -o /dev/null -w '%{content_type}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null | grep -q 'application/json'; then

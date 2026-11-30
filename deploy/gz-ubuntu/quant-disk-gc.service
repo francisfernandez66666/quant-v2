@@ -1,0 +1,25 @@
+# quant-disk-gc.service — 云端磁盘日常回收（2026-11-30 owner 裁决，见脚本头注释）。
+#
+# 为什么是独立 unit 而不是挂进日备：日备（15:30）自己就会因为盘满而失败，
+# 把回收挂在它前面等于"用会失败的那条腿去救自己"。独立 timer 让"回收"有名字、
+# 有日志、有失败记录，且能在日备之前把空间腾出来。
+#
+# 以 root 跑是必须的：要删 /opt/quant/friend-pkg/carrier（root 属主）、
+# /var/backups/quant/deploy-*（root 属主）、清 journald、跑 apt-get clean。
+# 但脚本里每条删除都带路径白名单 + 显式排除两库与 restore_* 取证件（见脚本头）。
+[Unit]
+Description=Quant cloud disk GC (rebuildable carrier artifacts, rotated logs, apt cache)
+After=network-online.target
+# 与日备互斥：两个都要扫 /tmp/quant-backup.*，同跑会让"孤儿快照"判定误删在线快照。
+# 回收本身 20–60 秒（大日志补压除外），Conflicts 比排队更清楚。
+Conflicts=quant-backup.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/quant/bin/quant-disk-gc.sh
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=BACKUP_OUT_DIR=/var/backups/quant
+# 日志补压（934MB 的 syslog.1）实测约 40 秒；给 10 分钟足够，超时说明盘已经异常。
+TimeoutStartSec=600
+# 回收失败不重试：下一次 timer（次日 14:50）自然重来。重试只会把同一份目录反复扫。
+Restart=no

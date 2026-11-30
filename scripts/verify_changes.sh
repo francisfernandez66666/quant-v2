@@ -31594,5 +31594,248 @@ grep_q '^ok' G278S || { echo "--- FAIL: §278 读面斜率区分'平'与'无'未
 
 [ "${B278_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §278 §SIDE-FLOW-PERSIST 锁通过（换源只作废在途桶+桶自带源+同源配对+否决占位不留洞 / 账号目录落盘+当日恢复+60s心跳 / 诊断键不进sha / 三处同批 / 行为腿，累计判定点 ${CNT278} ）"
+
+# ── §279 §DISK-GC（2026-11-30：可重建产物/日志日常回收 + 日备预检 + 发版第19探针）──
+echo "==> 279 §DISK-GC（可重建产物/日志日常回收 + 日备预检 + 发版第19探针）..."
+CNT279=0
+B279_FAILED=0
+fail279() {
+	B279_FAILED=1
+	echo "--- FAIL: §279 $*"
+}
+
+# ① 静态：回收脚本 / systemd unit / journald drop-in / logrotate 副本齐全，保留常量未漂移
+CNT279=$((CNT279 + 1))
+python3 - <<'PY' || fail279 "回收腿文件或保留常量漂移（§279 ①）"
+import pathlib
+r = pathlib.Path("deploy/gz-ubuntu")
+gc = (r / "quant-disk-gc.sh").read_text(encoding="utf-8")
+for tag in ('CARRIER_KEEP="${DISK_GC_CARRIER_KEEP:-60}"',
+            'DEPLOY_KEEP="${DISK_GC_DEPLOY_KEEP:-3}"',
+            'LOG_DAYS="${DISK_GC_LOG_DAYS:-14}"',
+            'EVIDENCE_DAYS="${DISK_GC_EVIDENCE_DAYS:-30}"',
+            'JOURNAL_MAX="${DISK_GC_JOURNAL_MAX:-300M}"',
+            'ORPHAN_MIN="${DISK_GC_ORPHAN_MIN:-720}"'):
+    assert tag in gc, "保留常量漂移：" + tag
+assert 'qmt_internal_strategy_v' in gc, "产物白名单前缀丢了"
+svc = (r / "quant-disk-gc.service").read_text(encoding="utf-8")
+tmr = (r / "quant-disk-gc.timer").read_text(encoding="utf-8")
+assert "Conflicts=quant-backup.service" in svc, "回收与日备未互斥"
+assert "ExecStart=/bin/bash /opt/quant/bin/quant-disk-gc.sh" in svc, "ExecStart 指错"
+assert "OnCalendar=*-*-* 14:50:00" in tmr and "Persistent=true" in tmr, "timer 时间/补跑漂移"
+assert "SystemMaxUse=300M" in (r / "journald-quant.conf").read_text(encoding="utf-8")
+lr = (r / "logrotate-rsyslog").read_text(encoding="utf-8")
+assert "daily" in lr and "maxsize 200M" in lr, "rsyslog 轮转口径漂移"
+# /var/log 是 group-writable；没有 su 时 logrotate 实跑会跳过全部日志（934MB syslog.1 的真因）
+assert "su syslog adm" in lr, "logrotate 缺 su 指令，轮转会静默跳过"
+PY
+
+# ② 静态：日备容量预检 + carrier_build_out 从 manifest/tar 双处排除
+CNT279=$((CNT279 + 1))
+python3 - <<'PY' || fail279 "日备预检或排除未双处生效（§279 ②）"
+import pathlib
+s = pathlib.Path("deploy/gz-ubuntu/backup_daily.sh").read_text(encoding="utf-8")
+assert "insufficient_headroom" in s, "缺容量预检失败读数"
+assert "WORK_FREE_KB" in s and "OUT_FREE_KB" in s, "预检没取两个挂载点的余量"
+assert '"carrier_build_out": "rebuildable_carrier_artifacts"' in s, "manifest 未排除"
+assert "--exclude='./carrier_build_out'" in s, "tar 未排除"
+PY
+
+# ③ 行为腿：dry-run 只打印不删（临时沙箱，全部路径走 DISK_GC_* 覆盖口）
+CNT279=$((CNT279 + 1))
+python3 - <<'PY' || fail279 "dry-run 行为腿未过（§279 ③）"
+import os, subprocess, tempfile, time, pathlib, shutil
+root = pathlib.Path(tempfile.mkdtemp(prefix="qmgc279-dry-"))
+try:
+    d = {k: str(root / k) for k in ("data", "pub", "backups", "logs", "stage", "tmproot", "ev")}
+    for p in d.values():
+        pathlib.Path(p).mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    kept = []
+    for i in range(1, 6):
+        for key, prefix in (("data", "data/carrier_build_out"), ("pub", "pub")):
+            p = root / prefix / ("qmt_internal_strategy_v%d-20261130.py" % i)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x", encoding="ascii")
+            os.utime(p, (now - 100 + i, now - 100 + i))
+            kept.append(p)
+    (root / "data/carrier_build_out/README.txt").write_text("keep", encoding="ascii")
+    for i in range(1, 5):
+        p = root / "backups" / ("deploy-%d" % i)
+        p.mkdir()
+        os.utime(p, (now - 40 + i, now - 40 + i))
+    for name, age in (("old.log.gz", now - 30 * 86400), ("new.log.gz", now)):
+        p = root / "logs" / name
+        p.write_text("x", encoding="ascii")
+        os.utime(p, (age, age))
+    for name, age in (("old.tgz", now - 30 * 86400), ("new.tgz", now)):
+        p = root / "stage" / name
+        p.write_text("x", encoding="ascii")
+        os.utime(p, (age, age))
+    op = root / "tmproot" / "quant-backup.OLD"
+    op.mkdir()
+    os.utime(op, (now - 30 * 86400, now - 30 * 86400))
+    for name in ("foo.pre-test", "live.db.pre-keep"):
+        p = root / "ev" / name
+        p.write_text("x", encoding="ascii")
+        os.utime(p, (now - 60 * 86400, now - 60 * 86400))
+    env = os.environ.copy()
+    env.update({"QUANT_DATA_DIR": d["data"], "DISK_GC_PUB_DIR": d["pub"],
+                "BACKUP_OUT_DIR": d["backups"], "DISK_GC_STAGE_DIR": d["stage"],
+                "DISK_GC_LOG_ROOT": d["logs"], "DISK_GC_TMP_ROOT": d["tmproot"],
+                "DISK_GC_EVIDENCE_DIRS": d["ev"], "DISK_GC_SKIP_SYSTEM": "1",
+                "DISK_GC_DRY_RUN": "1", "DISK_GC_CARRIER_KEEP": "2",
+                "DISK_GC_DEPLOY_KEEP": "2"})
+    out = subprocess.run(["bash", "deploy/gz-ubuntu/quant-disk-gc.sh"], env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stdout + out.stderr
+    for kv in ("DISK_GC_RESULT=DRY", "carrier_build_pruned=3", "carrier_pub_pruned=3",
+               "deploy_pruned=2", "logs_pruned=1", "stage_pruned=1",
+               "orphan_pruned=1", "evidence_pruned=1"):
+        assert kv in out.stdout, kv + " 不在读数里：" + out.stdout
+    assert all(p.exists() for p in kept), "dry-run 竟然删了文件"
+    assert op.exists(), "dry-run 竟然删了孤儿目录"
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PY
+
+# ④ 行为腿：真删 + 二次幂等（保留数、排除两库衍生件、日志/暂存/孤儿年龄闸）
+CNT279=$((CNT279 + 1))
+python3 - <<'PY' || fail279 "真删或幂等行为腿未过（§279 ④）"
+import os, subprocess, tempfile, time, pathlib, shutil
+root = pathlib.Path(tempfile.mkdtemp(prefix="qmgc279-real-"))
+try:
+    d = {k: str(root / k) for k in ("data", "pub", "backups", "logs", "stage", "tmproot", "ev")}
+    for p in d.values():
+        pathlib.Path(p).mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for key, prefix in (("data", "data/carrier_build_out"), ("pub", "pub")):
+        for i in range(1, 6):
+            p = root / prefix / ("qmt_internal_strategy_v%d-20261130.py" % i)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x", encoding="ascii")
+            os.utime(p, (now - 100 + i, now - 100 + i))
+    (root / "data/carrier_build_out/README.txt").write_text("keep", encoding="ascii")
+    for i in range(1, 5):
+        p = root / "backups" / ("deploy-%d" % i)
+        p.mkdir()
+        os.utime(p, (now - 40 + i, now - 40 + i))
+    for name, age in (("old.log.gz", now - 30 * 86400), ("new.log.gz", now)):
+        p = root / "logs" / name
+        p.write_text("x", encoding="ascii")
+        os.utime(p, (age, age))
+    for name, age in (("old.tgz", now - 30 * 86400), ("new.tgz", now)):
+        p = root / "stage" / name
+        p.write_text("x", encoding="ascii")
+        os.utime(p, (age, age))
+    op = root / "tmproot" / "quant-backup.OLD"
+    op.mkdir()
+    os.utime(op, (now - 30 * 86400, now - 30 * 86400))
+    for name in ("foo.pre-test", "live.db.pre-keep"):
+        p = root / "ev" / name
+        p.write_text("x", encoding="ascii")
+        os.utime(p, (now - 60 * 86400, now - 60 * 86400))
+    env = os.environ.copy()
+    env.update({"QUANT_DATA_DIR": d["data"], "DISK_GC_PUB_DIR": d["pub"],
+                "BACKUP_OUT_DIR": d["backups"], "DISK_GC_STAGE_DIR": d["stage"],
+                "DISK_GC_LOG_ROOT": d["logs"], "DISK_GC_TMP_ROOT": d["tmproot"],
+                "DISK_GC_EVIDENCE_DIRS": d["ev"], "DISK_GC_SKIP_SYSTEM": "1",
+                "DISK_GC_CARRIER_KEEP": "2", "DISK_GC_DEPLOY_KEEP": "2"})
+    def run():
+        o = subprocess.run(["bash", "deploy/gz-ubuntu/quant-disk-gc.sh"], env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert o.returncode == 0, o.stdout + o.stderr
+        return o.stdout
+    first = run()
+    for kv in ("DISK_GC_RESULT=OK", "carrier_build_pruned=3", "carrier_pub_pruned=3",
+               "deploy_pruned=2", "logs_pruned=1", "stage_pruned=1",
+               "orphan_pruned=1", "evidence_pruned=1"):
+        assert kv in first, kv + " 不在读数里：" + first
+    names = lambda p: sorted(x.name for x in p.iterdir())
+    assert names(root / "data/carrier_build_out") == ["README.txt", "qmt_internal_strategy_v4-20261130.py", "qmt_internal_strategy_v5-20261130.py"]
+    assert names(root / "pub") == ["qmt_internal_strategy_v4-20261130.py", "qmt_internal_strategy_v5-20261130.py"]
+    assert names(root / "backups") == ["deploy-3", "deploy-4"]
+    assert names(root / "logs") == ["new.log.gz"]
+    assert names(root / "stage") == ["new.tgz"]
+    assert names(root / "tmproot") == []
+    assert names(root / "ev") == ["live.db.pre-keep"], "两库衍生件必须豁免"
+    second = run()
+    for kv in ("carrier_build_pruned=0", "carrier_pub_pruned=0", "deploy_pruned=0",
+               "logs_pruned=0", "stage_pruned=0", "orphan_pruned=0", "evidence_pruned=0"):
+        assert kv in second, "二次运行不幂等：" + kv
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PY
+
+# ⑤ 行为腿：显式 BK_STATE 覆盖口 + 日备在跑不许清孤儿（16:22 修掉的那枚测试失效）
+CNT279=$((CNT279 + 1))
+python3 - <<'PY' || fail279 "孤儿守卫负锁未过（§279 ⑤）"
+import os, subprocess, tempfile, time, pathlib, shutil
+root = pathlib.Path(tempfile.mkdtemp(prefix="qmgc279-orphan-"))
+try:
+    for k in ("data", "pub", "backups", "logs", "stage", "tmproot", "ev"):
+        (root / k).mkdir(parents=True, exist_ok=True)
+    op = root / "tmproot" / "quant-backup.ACT"
+    op.mkdir()
+    old = time.time() - 30 * 86400
+    os.utime(op, (old, old))
+    env = os.environ.copy()
+    env.update({"QUANT_DATA_DIR": str(root / "data"), "DISK_GC_PUB_DIR": str(root / "pub"),
+                "BACKUP_OUT_DIR": str(root / "backups"), "DISK_GC_STAGE_DIR": str(root / "stage"),
+                "DISK_GC_LOG_ROOT": str(root / "logs"), "DISK_GC_TMP_ROOT": str(root / "tmproot"),
+                "DISK_GC_EVIDENCE_DIRS": str(root / "ev"), "DISK_GC_SKIP_SYSTEM": "1",
+                "DISK_GC_BK_STATE": "active"})
+    def run():
+        o = subprocess.run(["bash", "deploy/gz-ubuntu/quant-disk-gc.sh"], env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert o.returncode == 0, o.stdout + o.stderr
+        return o.stdout
+    active = run()
+    assert "backup_state=active" in active, "显式覆盖口没生效（SKIP_SYSTEM 抢先覆盖）"
+    assert "orphan_pruned=0" in active, "日备在跑却清了孤儿快照"
+    assert op.exists(), "日备在跑，孤儿目录被删了"
+    env["DISK_GC_BK_STATE"] = "skipped"
+    skipped = run()
+    assert "backup_state=skipped" in skipped and "orphan_pruned=1" in skipped, skipped
+    assert not op.exists(), "日备没跑，过期孤儿目录没清"
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PY
+
+# ⑥ 静态负锁：删除只能走白名单，不许出现针对数据/备份/临时根的泛化删除
+CNT279=$((CNT279 + 1))
+python3 - <<'PY' || fail279 "删除白名单负锁回潮（§279 ⑥）"
+import pathlib
+s = pathlib.Path("deploy/gz-ubuntu/quant-disk-gc.sh").read_text(encoding="utf-8")
+for bad in ('shutil.rmtree(env["DATA_DIR"]', 'shutil.rmtree(env["BACKUP_DIR"]',
+            'shutil.rmtree(env["TMP_ROOT"]', 'rm -rf "$DATA_DIR"',
+            'rm -rf "$BACKUP_DIR"', 'rm -rf "$TMP_ROOT"'):
+    assert bad not in s, "出现泛化删除：" + bad
+assert 'if bk_state in ("active", "activating")' in s, "孤儿守卫丢了"
+assert 'name.startswith(("live.db", "trading.db"))' in s, "两库衍生件豁免丢了"
+assert '"restore" in name' in s, "restore_* 取证件豁免丢了"
+assert '(".gz", ".1", ".2", ".3", ".old")' in s, "日志后缀白名单漂移"
+PY
+
+# ⑦ 静态 + 行为：发版第 19 探针在册（判据双条件 + selftest 三键），且只判不执行回收
+CNT279=$((CNT279 + 1))
+python3 - <<'PY' || fail279 "第19探针缺段（§279 ⑦）"
+import pathlib
+v = pathlib.Path("scripts/verify_deploy_guangzhou_linux.sh").read_text(encoding="utf-8")
+for tag in ('probe "disk_gc_timer"', 'if [ "$bin" != "yes" ]',
+            'elif [ "$v" = "active" ] || [ "$v" = "activating" ]',
+            'emit DISK_GC_TIMER', 'emit DISK_GC_NEXT', 'emit DISK_GC_SCRIPT',
+            'DISK_GC_TIMER=active', 'DISK_GC_NEXT=n/a', 'DISK_GC_SCRIPT=yes'):
+    assert tag in v, "探针缺段：" + tag
+# list-timers 的 $6 是 LAST 的周几，不是 NEXT；读数取列错了要在门禁里锁死
+assert "awk '{print $2\" \"$3}'" in v, "DISK_GC_NEXT 取列回潮（$6 是 LAST 的周几）"
+assert "quant-disk-gc.sh --dry-run" not in v, "发版验收不许执行回收脚本"
+PY
+CNT279=$((CNT279 + 1))
+V279=$( bash scripts/verify_deploy_guangzhou_linux.sh --selftest 2>&1 || true )
+grep_q 'SELFTEST_RESULT=OK green_fail=0 mutated_fail=1' V279 || { echo "--- FAIL: §279 部署验收自测未过：$(printf '%s\n' "$V279" | tail -6)"; B279_FAILED=1; }
+
+[ "${B279_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §279 §DISK-GC 锁通过（回收腿单元/保留常量 / 日备预检双处排除 / dry-run+真删+幂等 / BK_STATE孤儿守卫 / 删除白名单负锁 / 第19探针+selftest，累计判定点 ${CNT279} ）"
 echo "==> 全部通过"
 echo ""

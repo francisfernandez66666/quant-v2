@@ -1,0 +1,19 @@
+# quant-disk-gc.timer — 每天 14:50 回收一次（2026-11-30 owner 裁决）。
+#
+# 时间选在 **14:50**：必须早于 15:30 的日备（回收的意义就是给它腾空间），
+# 也晚于收盘（15:00）之前的热更高峰——热更在 14:45 那一轮之后当天不再烘焙新产物，
+# 此时删旧产物不会与"正在写新版本"撞车。
+#
+# 每天跑（不只交易日）：盘满与交易日无关，周末/节假日同样会写日志、攒上传包。
+# Persistent=true：机器 14:50 关着就开机补跑一次（回收幂等，多跑一次只是多扫一遍）。
+[Unit]
+Description=Quant cloud disk GC schedule (daily 14:50, before the 15:30 daily backup)
+
+[Timer]
+OnCalendar=*-*-* 14:50:00
+Persistent=true
+AccuracySec=1min
+Unit=quant-disk-gc.service
+
+[Install]
+WantedBy=timers.target

@@ -12,6 +12,26 @@ WORK="$(mktemp -d /tmp/quant-backup.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT" "$WORK/snapshot" || exit 1
 
+# ── 预检：盘不够就明确报 insufficient_headroom，绝不写到一半 ENOSPC（2026-11-30 owner 裁决）──
+# 现场：根盘 97% 时这条腿照样开跑，11G 快照写进 /tmp 之后才在压缩阶段炸，留下 11G 孤儿目录
+# 与一个"看起来在跑"的 activating 状态。判据取**峰值**：
+#   在线快照 ≈ 两库之和（落 WORK，在 /tmp）
+#   压缩归档 ≈ 库的 0.4 倍（实测 11G 库压出 4.4G）
+# 这里用 1.5 倍库大小 + 1GB 余量：比实测峰值宽，又不至于把正常余量判死。
+# WORK 与 OUT 可能不同挂载点，取两者余量的较小值（谁先满谁就是瓶颈）。
+DB_KB=$(( ( $(stat -c %s "$SRC/trading.db" 2>/dev/null || echo 0) \
+         + $(stat -c %s "$SRC/live.db" 2>/dev/null || echo 0) ) / 1024 ))
+NEED_KB=$(( DB_KB * 15 / 10 + 1048576 ))
+WORK_FREE_KB="$(df -kP "$WORK" 2>/dev/null | awk 'NR==2{print $4}')"
+OUT_FREE_KB="$(df -kP "$OUT" 2>/dev/null | awk 'NR==2{print $4}')"
+FREE_KB="${WORK_FREE_KB:-0}"
+[ "${OUT_FREE_KB:-0}" -lt "$FREE_KB" ] && FREE_KB="$OUT_FREE_KB"
+if [ "$FREE_KB" -lt "$NEED_KB" ]; then
+  printf 'BACKUP_RESULT=FAIL reason=insufficient_headroom free_mb=%s need_mb=%s db_mb=%s\n' \
+    "$((FREE_KB / 1024))" "$((NEED_KB / 1024))" "$((DB_KB / 1024))"
+  exit 1
+fi
+
 # 两库绝不裸拷 WAL 主库：走 sqlite3 在线 .backup 得到事务一致的 standalone 单文件，
 # 再逐库做 integrity_check，任一不 ok 直接判红，不留下一个「能打开但账本错位」的快照。
 python3 - "$SRC" "$WORK/snapshot" <<'PY'
@@ -59,7 +79,8 @@ def entry(path, rel):
             "sha256": digest(path), "mode": oct(stat.S_IMODE(st.st_mode))}
 
 files, excluded = [], []
-SKIP_DIRS = {"qmt_gateway": "bridge_gateway", "__pycache__": "test_junk"}
+SKIP_DIRS = {"qmt_gateway": "bridge_gateway", "__pycache__": "test_junk",
+             "carrier_build_out": "rebuildable_carrier_artifacts"}
 for root, dirs, names in os.walk(src):
     for d in list(dirs):
         if d in SKIP_DIRS:
@@ -104,6 +125,7 @@ tar --warning=no-file-changed -czf "$ARCHIVE" \
     --exclude='./trading.db' --exclude='./live.db' \
     --exclude='*.db-wal' --exclude='*.db-shm' \
     --exclude='qmt_gateway' --exclude='*bridge_report*.jsonl' \
+    --exclude='./carrier_build_out' \
     --exclude='bridge_cmd.json' --exclude='*.exe' --exclude='*.ps1' \
     --exclude='__pycache__' --exclude='*.pyc' \
     . \
