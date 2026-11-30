@@ -3393,21 +3393,45 @@ func (e *Engine) ensureBuyQuotes(buys []combat_agent.Signal, quotes map[string]*
 	if f == nil {
 		return
 	}
-	for _, sig := range buys {
+	ensureQuotesFor(f, buys, quotes)
+}
+
+// quoteSource 是补价所需的最小取价面（入池 / 快照 / 单查）。
+// 抽成接口只为让同一套取价顺序既能被生产 *data.Fetcher 使用，也能被单测用假面直接驱动；
+// 生产装配永远只有 *data.Fetcher 一种实现。
+type quoteSource interface {
+	Monitoring(code string) bool
+	EnsureStock(code string)
+	SnapshotQuote(code string) *data.StockInfo
+	Quote(code string) (*data.StockInfo, error)
+}
+
+// ensureQuotesFor 给缺价信号补 5s 快照价（入池 → 快照 → 单查），返回仍拿不到价的代码。
+// §GOLD-PAPER-QUOTE（2026-11-30）：个股 dispatch 与黄金桥接共用这一处取价顺序——
+// 黄金 ETF 不在 fetcher 常驻池里，若不补价 paper 会按契约拒单且日志无声。
+// quotes 必须是非 nil map（调用方兜底）；拿不到价时绝不写入、绝不伪造。
+func ensureQuotesFor(src quoteSource, sigs []combat_agent.Signal, quotes map[string]*data.StockInfo) []string {
+	var missing []string
+	for _, sig := range sigs {
 		if q := quotes[sig.Code]; q != nil && q.Price > 0 {
 			continue
 		}
-		if !f.Monitoring(sig.Code) {
-			f.EnsureStock(sig.Code)
+		if src != nil {
+			if !src.Monitoring(sig.Code) {
+				src.EnsureStock(sig.Code)
+			}
+			if si := src.SnapshotQuote(sig.Code); si != nil && si.Price > 0 {
+				quotes[sig.Code] = si
+				continue
+			}
+			if si, err := src.Quote(sig.Code); err == nil && si != nil && si.Price > 0 {
+				quotes[sig.Code] = si
+				continue
+			}
 		}
-		if si := f.SnapshotQuote(sig.Code); si != nil && si.Price > 0 {
-			quotes[sig.Code] = si
-			continue
-		}
-		if si, err := f.Quote(sig.Code); err == nil && si != nil && si.Price > 0 {
-			quotes[sig.Code] = si
-		}
+		missing = append(missing, sig.Code)
 	}
+	return missing
 }
 
 // SetFetcher 设置 5s 实时行情采集器（近实时打分循环的快照来源）。

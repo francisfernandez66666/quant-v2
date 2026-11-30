@@ -31225,8 +31225,27 @@ PY
 go test -race ./internal/goldsignal -count=1 -run 'TestLatestMacroConcurrentSafe|TestBearishAndProfitExitTexts' >/dev/null 2>&1 \
 	|| fail275 "宏观并发行为腿未过（§275 ⑭）"
 
+# ⑮ 模拟盘行情供给：黄金 ETF 不在 fetcher 常驻池（自选+实盘持仓），桥接必须补价，
+# 否则 paper.OnSignals 会按"行情缺失"契约拒单且日志无声（§GOLD-PAPER-QUOTE）。
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "黄金模拟盘补价接线漂移（§275 ⑮）"
+import pathlib
+b = pathlib.Path("internal/engine/gold_paper_bridge.go").read_text()
+assert "ensureGoldQuotes(sigs, quotes, src)" in b, "DispatchGoldPaper 必须在 OnSignals 前补价"
+assert "ensureQuotesFor(" in b, "补价须复用 ensureQuotesFor 同一取价顺序"
+i = b.find("pe.OnSignals(sigs, quotes)")
+j = b.find("ensureGoldQuotes(sigs, quotes, src)")
+assert 0 < j < i, "补价必须排在 OnSignals 之前"
+assert "quotes = map[string]*data.StockInfo{}" in b, "quotes 为 nil 时须兜底新建（赋值 nil map 会 panic）"
+e = pathlib.Path("internal/engine/engine.go").read_text()
+assert "func ensureQuotesFor(" in e and "ensureQuotesFor(f, buys, quotes)" in e, \
+    "个股 dispatch 须与黄金共用 ensureQuotesFor（取价顺序单点）"
+PY
+go test ./internal/engine -count=1 -run 'TestEnsureGoldQuotes|TestGoldPaperFillAfterQuoteEnsure|TestGoldQuoteSourceNilWhenUnwired' >/dev/null 2>&1 \
+	|| fail275 "黄金模拟盘补价行为腿未过（§275 ⑮）"
+
 [ "${B275_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §275 §GOLD-LINKAGE 锁通过（裸码/执行动作/缓存/配置/交易日/反摆设锁，累计判定点 ${CNT275}）"
+echo "ok - §275 §GOLD-LINKAGE 锁通过（裸码/执行动作/缓存/配置/交易日/补价/反摆设锁，累计判定点 ${CNT275}）"
 echo "==> 全部通过"
 echo ""
 

@@ -9,6 +9,8 @@ package engine
 
 import (
 	"fmt"
+	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -61,15 +63,25 @@ func buildGoldSignals(events []goldsignal.Event, pe interface{ Holds(string) boo
 }
 
 // DispatchGoldPaper 把黄金事件直调各账号 paper 引擎（绕过 signalctl 与 dispatchPaperSignals）。
-// 只有自动模拟盘账号（isAutoPaper）且 paper 启用时撮合；卖出自带持仓过滤；
-// quotes 用 5s 快照，无该 code 时 paper.go 会拒单，当日只提醒不成交。
+// 只有自动模拟盘账号（isAutoPaper）且 paper 启用时撮合；卖出自带持仓过滤。
+//
+// §GOLD-PAPER-QUOTE（2026-11-30 收口）：paper.OnSignals 以 quotes[code] 查价、缺失一律拒单
+// （不伪造成交）。而 fetcher 的常驻池是"自选并集 + 实盘持仓码"，黄金 ETF 两边都不在 ⇒
+// 5s 快照结构性没有它 ⇒ 模拟盘腿会 100% 拒单且日志无声。这里在撮合前按事件码补价，
+// 补价顺序与 ensureBuyQuotes 相同（入池 → 快照 → 单查），只在有事件时触发（1~2 只票）。
 func (r *Registry) DispatchGoldPaper(events []goldsignal.Event, quotes map[string]*data.StockInfo) {
 	if len(events) == 0 || !data.IsFullTradingHours(nowBeijing()) {
 		return
 	}
+	// 快照为空（引擎刚起/行情未就绪）时也要能补价：赋值到 nil map 会 panic。
+	if quotes == nil {
+		quotes = map[string]*data.StockInfo{}
+	}
 	// 遍历 (账号 → 引擎) 对：同一 core 引擎服务多个账号，paper 与消息都按账号隔离。
 	seen := map[string]bool{}
+	missing := map[string]bool{}
 	for _, e := range r.All() {
+		src := e.goldQuoteSource()
 		for _, uid := range r.usersOf(e) {
 			if seen[uid] {
 				continue
@@ -84,10 +96,48 @@ func (r *Registry) DispatchGoldPaper(events []goldsignal.Event, quotes map[strin
 			}
 			sigs := buildGoldSignals(events, pe)
 			if len(sigs) > 0 {
+				for _, code := range ensureGoldQuotes(sigs, quotes, src) {
+					missing[code] = true
+				}
 				pe.OnSignals(sigs, quotes)
 			}
 		}
 	}
+	// 补价仍失败时如实留读数：paper 会按契约拒单，运维要能一眼看到"是没行情"而不是"没信号"。
+	if len(missing) > 0 {
+		codes := make([]string, 0, len(missing))
+		for c := range missing {
+			codes = append(codes, c)
+		}
+		sort.Strings(codes)
+		log.Printf("[gold] 模拟盘补价失败 code=%v（paper 按契约拒单，不伪造成交）", codes)
+	}
+}
+
+// goldQuoteSource 返回该引擎的取价面（只读指针，锁只保护字段读取）。
+// 生产装配始终是 *data.Fetcher；未装配 fetcher 时返回 nil（补价腿整体跳过）。
+func (e *Engine) goldQuoteSource() quoteSource {
+	e.mu.RLock()
+	f := e.fetcher
+	e.mu.RUnlock()
+	if f == nil {
+		return nil
+	}
+	return f
+}
+
+// ensureGoldQuotes 给黄金信号补 5s 快照价，返回仍拿不到价的代码（供调用方留读数）。
+// 取价顺序与个股 dispatch 完全同源（ensureQuotesFor：入池 → 快照 → 单查）；
+// 补到价后回填 Signal.Price，paper 的拒单/成交留痕里 SignalPrice 不再写 0。
+// 注意 quotes 必须是非 nil map（调用方负责兜底），本函数不做静默重建。
+func ensureGoldQuotes(sigs []combat_agent.Signal, quotes map[string]*data.StockInfo, src quoteSource) []string {
+	missing := ensureQuotesFor(src, sigs, quotes)
+	for i := range sigs {
+		if q := quotes[sigs[i].Code]; q != nil && q.Price > 0 {
+			sigs[i].Price = q.Price
+		}
+	}
+	return missing
 }
 
 // PublishGoldAlerts 把黄金事件写入账号消息中心并推送通知（复用账号引擎既有字段）。

@@ -71,7 +71,7 @@ type Event struct {
 	Market    string    `json:"market"`    // SH / SZ
 	Name      string    `json:"name"`
 	Kind      string    `json:"kind"`       // physical / equity
-	Price     float64   `json:"price"`      // ETF 快照价；拿不到则不出 buy 事件
+	Price     float64   `json:"price"`      // ETF 参考价（信号判定不依赖它；buy 事件常为 0，现价由消费侧桥接补）
 	ChangePct *float64  `json:"change_pct"` // nil=无行情，禁止倒推
 	Level     string    `json:"level"`      // high / medium / low
 	Text      string    `json:"text"`       // 提醒文案
