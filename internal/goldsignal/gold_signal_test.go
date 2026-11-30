@@ -110,6 +110,102 @@ func TestParseSinaDaily(t *testing.T) {
 	}
 }
 
+// TestParseSinaDailyRealShapes 现网真实形状（对象数组、两套键名）。
+// 由来：2026-11-30 发版验收发现解析器只认二维数组，而现网两个接口都返回对象数组
+// ⇒ bars 恒空 ⇒ 支撑/压力恒不可用 ⇒ 买入信号结构性永不触发；当时单测夹具是自编的
+// 二维数组，所以测试一直绿。这条锁必须用上游原文形状，不许再自编。
+func TestParseSinaDailyRealShapes(t *testing.T) {
+	au := `/*<script>location.href='//sina.com';</script>*/
+var _AU0=([{"d":"2026-11-26","o":"758.320","h":"776.280","l":"737.920","c":"767.620","v":"584368","p":"157729","s":"756.320"},{"d":"2026-11-27","o":"766.940","h":"788.500","l":"764.100","c":"785.840","v":"341976","p":"167758","s":"775.180"}]);`
+	bars, err := parseSinaDaily(au)
+	if err != nil || len(bars) != 2 {
+		t.Fatalf("沪金对象数组解析失败：%v %+v", err, bars)
+	}
+	if b := bars[1]; b.Date != "2026-11-27" || b.Open != 766.94 || b.High != 788.5 ||
+		b.Low != 764.1 || b.Close != 785.84 || b.Volume != 341976 {
+		t.Fatalf("沪金日K字段错误：%+v", b)
+	}
+
+	xau := `var _XAU=([{"date":"2026-11-27","open":"3566.840","high":"3685.110","low":"3557.800","close":"3654.150","volume":"0","position":"0","s":"0.000"},{"date":"2026-11-30","open":"3654.390","high":"3704.270","low":"3649.360","close":"3673.230","volume":"0","position":"0","s":"0.000"}]);`
+	barsX, err := parseSinaDaily(xau)
+	if err != nil || len(barsX) != 2 {
+		t.Fatalf("伦敦金对象数组解析失败：%v %+v", err, barsX)
+	}
+	if b := barsX[1]; b.Date != "2026-11-30" || b.Open != 3654.39 || b.High != 3704.27 ||
+		b.Low != 3649.36 || b.Close != 3673.23 || b.Volume != 0 {
+		t.Fatalf("伦敦金日K字段错误：%+v", b)
+	}
+
+	// 20 根对象数组必须能算出支撑/压力 —— 这是"买入腿可达"的最低条件。
+	if sr := CalcSupportResistance(genObjectBars(t, "d", 700), 719.5); !sr.OK {
+		t.Fatalf("沪金对象数组日K应能算出支撑/压力：%+v", sr)
+	}
+	if sr := CalcSupportResistance(genObjectBars(t, "date", 3600), 3619.5); !sr.OK {
+		t.Fatalf("伦敦金对象数组日K应能算出支撑/压力：%+v", sr)
+	}
+
+	// 坏行（缺 close）跳过、好行保留，绝不整条失败也绝不补 0。
+	mixed := `var _AU0=([{"d":"2026-11-27","o":"1","h":"2","l":"0.5"},{"d":"2026-11-28","o":"2","h":"3","l":"1.5","c":"2.5","v":"10"}]);`
+	got, err := parseSinaDaily(mixed)
+	if err != nil || len(got) != 1 || got[0].Date != "2026-11-28" || got[0].Close != 2.5 {
+		t.Fatalf("坏行应跳过、好行保留：%v %+v", err, got)
+	}
+}
+
+// genObjectBars 造 20 根对象数组日K（dateKey 为 "d" 或 "date"），供真实形状用例复用。
+func genObjectBars(t *testing.T, dateKey string, base float64) []Bar {
+	t.Helper()
+	var sb strings.Builder
+	sb.WriteString(`var _X=([`)
+	for i := 0; i < 20; i++ {
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		px := base + float64(i)
+		if dateKey == "d" {
+			sb.WriteString(fmt.Sprintf(`{"d":"2026-11-%02d","o":"%.2f","h":"%.2f","l":"%.2f","c":"%.2f","v":"1000"}`,
+				i+1, px, px+5, px-5, px+1))
+			continue
+		}
+		sb.WriteString(fmt.Sprintf(`{"date":"2026-11-%02d","open":"%.2f","high":"%.2f","low":"%.2f","close":"%.2f","volume":"1000"}`,
+			i+1, px, px+5, px-5, px+1))
+	}
+	sb.WriteString(`]);`)
+	bars, err := parseSinaDaily(sb.String())
+	if err != nil || len(bars) != 20 {
+		t.Fatalf("genObjectBars 解析失败：%v len=%d", err, len(bars))
+	}
+	return bars
+}
+
+// TestDailyCacheReuse 日K缓存：按 symbol 分键、过期失效、空结果不缓存。
+// 上游忽略 n 且每次回全历史（约 500KB），15s 轮询必须靠缓存把外呼收敛到 10 分钟一次。
+func TestDailyCacheReuse(t *testing.T) {
+	p := &SinaFuturesProvider{}
+	if _, ok := p.cachedDaily(SymbolAU0); ok {
+		t.Fatal("空缓存不得命中")
+	}
+	p.storeDaily(SymbolAU0, makeBars(100, 110))
+	if got, ok := p.cachedDaily(SymbolAU0); !ok || len(got) != 20 {
+		t.Fatalf("写入后应命中：ok=%v len=%d", ok, len(got))
+	}
+	if _, ok := p.cachedDaily(SymbolXAU); ok {
+		t.Fatal("缓存必须按 symbol 分键")
+	}
+	p.storeDaily(SymbolXAU, nil)
+	if _, ok := p.cachedDaily(SymbolXAU); ok {
+		t.Fatal("空结果不得缓存（上游抖动不该固化 10 分钟）")
+	}
+	p.mu.Lock()
+	e := p.cache[SymbolAU0]
+	e.at = time.Now().Add(-dailyCacheTTL - time.Second)
+	p.cache[SymbolAU0] = e
+	p.mu.Unlock()
+	if _, ok := p.cachedDaily(SymbolAU0); ok {
+		t.Fatal("过期后不得命中")
+	}
+}
+
 // TestSupportResistance 支撑/压力位算法：摆动点、退化路径、日K不足。
 func TestSupportResistance(t *testing.T) {
 	bars := makeBars(100, 110)

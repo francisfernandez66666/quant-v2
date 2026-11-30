@@ -1,6 +1,6 @@
 #!/bin/bash
 # verify_gold.sh — 黄金 ETF 合入的一键自动化验证（§GOLD-LINKAGE，2026-11-30）。
-# 覆盖：Go 包测试 / 并发安全 / 门禁 §274+§275 / 前端代码校验。
+# 覆盖：Go 包测试 / 并发安全 / 门禁 §274–§276 / 前端代码校验。
 # 只新增脚本，不改任何既有自动化程序；在仓库根目录或任意目录均可执行。
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -12,13 +12,14 @@ go test ./cmd/quant ./internal/assetclass ./internal/goldsignal ./internal/engin
 echo "==> [2/4] 并发安全（-race）"
 go test -race ./internal/assetclass ./internal/goldsignal -count=1 || FAIL=1
 
-echo "==> [3/4] 门禁 §274 / §275 单段执行"
+echo "==> [3/4] 门禁 §274 / §275 / §276 单段执行"
 python3 - <<'PY'
 from pathlib import Path
 s = Path("scripts/verify_changes.sh").read_text()
 spans = [
     ("274", "# ── §274 §GOLD-NO-LIVE", "# ── §275 §GOLD-LINKAGE"),
-    ("275", "# ── §275 §GOLD-LINKAGE", None),
+    ("275", "# ── §275 §GOLD-LINKAGE", "# ── §276 §GOLD-DAILY-K-SHAPE"),
+    ("276", "# ── §276 §GOLD-DAILY-K-SHAPE", None),
 ]
 for tag, marker, nxt in spans:
     i = s.find(marker)
@@ -29,7 +30,7 @@ PY
 if [ "$?" != "0" ]; then
   FAIL=1
 else
-  for t in 274 275; do
+  for t in 274 275 276; do
     bash "/tmp/verify_gold_${t}.sh" || FAIL=1
   done
 fi

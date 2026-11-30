@@ -7,18 +7,21 @@
 package goldsignal
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -151,6 +154,44 @@ func setLatestMacro(m MacroSnapshot) { latestMacro.Store(m) }
 // 用注入的 HTTPClient 便于测试替换（不承诺上游稳定）。
 type SinaFuturesProvider struct {
 	HTTPClient *http.Client
+
+	// 日K缓存（按 symbol 分键）。上游忽略 n 参数、每次回全历史（沪金约 500KB），
+	// 而日K一天只变一次；15s 轮询若每次都拉全量，单源约 3GB/天。见 dailyCacheTTL。
+	mu    sync.Mutex
+	cache map[string]dailyCacheEntry
+}
+
+// dailyCacheTTL 日K缓存有效期：日线一天只变一次，10 分钟足够新鲜且把外呼降两个数量级。
+const dailyCacheTTL = 10 * time.Minute
+
+// dailyCacheEntry 单个 symbol 的日K缓存条目。
+type dailyCacheEntry struct {
+	bars []Bar
+	at   time.Time
+}
+
+// cachedDaily 读缓存；未命中或已过期返回 false。
+func (p *SinaFuturesProvider) cachedDaily(symbol string) ([]Bar, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.cache[symbol]
+	if !ok || time.Since(e.at) >= dailyCacheTTL {
+		return nil, false
+	}
+	return e.bars, true
+}
+
+// storeDaily 写缓存；空结果不缓存（上游抖动不该把"没有日K"固化 10 分钟）。
+func (p *SinaFuturesProvider) storeDaily(symbol string, bars []Bar) {
+	if len(bars) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cache == nil {
+		p.cache = make(map[string]dailyCacheEntry)
+	}
+	p.cache[symbol] = dailyCacheEntry{bars: bars, at: time.Now()}
 }
 
 // Quote 实现 Provider：一次请求取 nf_AU0 + hf_XAU 两行，按 symbol 返回对应 Quote。
@@ -195,6 +236,9 @@ func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (Quote, 
 // Daily 实现 Provider：按 symbol 取近 n 日日K。新浪期货/外盘日K接口与股票接口不同，
 // 上游不稳定时返回错误，由调用方按 §4.3 降级为"观察"，不伪造日K。
 func (p *SinaFuturesProvider) Daily(ctx context.Context, symbol string, n int) ([]Bar, error) {
+	if bars, ok := p.cachedDaily(symbol); ok {
+		return bars, nil
+	}
 	client := p.HTTPClient
 	if client == nil {
 		// §GOLD-LINKAGE 数据源口径：独立 client + 10s 超时（同 data.NewMarketAPI/NewTHSClient），
@@ -217,11 +261,17 @@ func (p *SinaFuturesProvider) Daily(ctx context.Context, symbol string, n int) (
 	if err != nil {
 		return nil, err
 	}
-	return parseSinaDaily(string(body))
+	bars, err := parseSinaDaily(string(body))
+	if err != nil {
+		return nil, err
+	}
+	p.storeDaily(symbol, bars)
+	return bars, nil
 }
 
 // sinaDailyURL 拼沪金期货/伦敦金外盘的日K接口地址。
-// 接口返回的 JSONP 里是二维数组 [日期,开,高,低,收,量,...]，解析见 parseSinaDaily。
+// 上游存在两种形状（对象数组为主，二维数组为旧形状），解析见 parseSinaDaily。
+// 注意：现网实测 n 参数被忽略，响应始终是完整历史（沪金约 500KB），缓存见 dailyCacheTTL。
 func sinaDailyURL(symbol string, n int) string {
 	if n <= 0 {
 		n = swingLookback
@@ -307,8 +357,17 @@ func strParseFloat(s string) (float64, error) {
 	return strconv.ParseFloat(s, 64)
 }
 
-// parseSinaDaily 解析 JSONP 日K：形如 var _AU0=[["2026-11-20","478","480","476","479","12345"],...];
-// 字段顺序为 日期/开/高/低/收/量，末尾可能带额外列，只取前六列。
+// parseSinaDaily 解析 JSONP 日K。上游存在两种形状，都必须兼容：
+//
+//  1. 对象数组（现网主形状）：
+//     沪金   [{"d":"2026-11-27","o":"766.94","h":"788.50","l":"764.10","c":"785.84","v":"341976"},...]
+//     伦敦金 [{"date":"2026-11-30","open":"3654.39","high":"3704.27","low":"3649.36","close":"3673.23","volume":"0"},...]
+//  2. 二维数组（旧形状，保留兼容）：
+//     [["2026-11-20","478","480","476","479","12345"],...]（日期/开/高/低/收/量）
+//
+// 2026-11-30 发版验收教训：本解析器曾只认二维数组，而现网两个接口都返回对象数组
+// ⇒ bars 恒空 ⇒ 支撑/压力恒不可用 ⇒ 买入信号结构性永不触发，且整条链一声不响。
+// 单测夹具当时是自编的二维数组，所以测试一直绿。坏行跳过，绝不伪造 0。
 func parseSinaDaily(body string) ([]Bar, error) {
 	// 去掉 JSONP 包装：取第一个 '[' 到最后一个 ']'。
 	start := strings.IndexByte(body, '[')
@@ -316,44 +375,128 @@ func parseSinaDaily(body string) ([]Bar, error) {
 	if start < 0 || end <= start {
 		return nil, fmt.Errorf("日K响应无数组")
 	}
-	raw := []byte(body[start : end+1])
-	var rows [][]json.RawMessage
-	if err := json.Unmarshal(raw, &rows); err != nil {
+	var rows []json.RawMessage
+	if err := json.Unmarshal([]byte(body[start:end+1]), &rows); err != nil {
 		return nil, err
 	}
 	bars := make([]Bar, 0, len(rows))
 	for _, row := range rows {
-		if len(row) < 6 {
+		row = bytes.TrimSpace(row)
+		if len(row) == 0 {
 			continue
 		}
-		var date string
-		var vals [5]float64
-		if err := json.Unmarshal(row[0], &date); err != nil {
-			continue
+		var (
+			bar Bar
+			ok  bool
+		)
+		switch row[0] {
+		case '{':
+			bar, ok = parseDailyObject(row)
+		case '[':
+			bar, ok = parseDailyArray(row)
 		}
-		ok := true
-		for i := 1; i <= 5; i++ {
-			// 新浪日K的数字字段有时是 JSON 字符串（"478"），有时是数字，两种都兼容。
-			var f float64
-			if err := json.Unmarshal(row[i], &f); err != nil {
-				var s string
-				if err2 := json.Unmarshal(row[i], &s); err2 != nil {
-					ok = false
-					break
-				}
-				f = parseF(s)
-			}
-			vals[i-1] = f
+		if ok {
+			bars = append(bars, bar)
 		}
-		if !ok {
-			continue
-		}
-		bars = append(bars, Bar{
-			Date: date, Open: vals[0], High: vals[1], Low: vals[2],
-			Close: vals[3], Volume: vals[4],
-		})
 	}
 	return bars, nil
+}
+
+// parseDailyObject 解析对象形态的日K行。两套键名并存：
+// 沪金 d/o/h/l/c/v，伦敦金 date/open/high/low/close/volume。
+func parseDailyObject(row []byte) (Bar, bool) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(row, &obj); err != nil {
+		return Bar{}, false
+	}
+	pick := func(keys ...string) (json.RawMessage, bool) {
+		for _, k := range keys {
+			if v, ok := obj[k]; ok {
+				return v, true
+			}
+		}
+		return nil, false
+	}
+	dateRaw, ok := pick("d", "date")
+	if !ok {
+		return Bar{}, false
+	}
+	date, ok := rawJSONString(dateRaw)
+	if !ok {
+		return Bar{}, false
+	}
+	val := func(keys ...string) (float64, bool) {
+		raw, ok := pick(keys...)
+		if !ok {
+			return 0, false
+		}
+		return rawJSONFloat(raw)
+	}
+	open, ok1 := val("o", "open")
+	high, ok2 := val("h", "high")
+	low, ok3 := val("l", "low")
+	closePx, ok4 := val("c", "close")
+	volume, ok5 := val("v", "volume")
+	if !(ok1 && ok2 && ok3 && ok4 && ok5) {
+		return Bar{}, false
+	}
+	return Bar{Date: date, Open: open, High: high, Low: low, Close: closePx, Volume: volume}, true
+}
+
+// parseDailyArray 解析二维数组形态的日K行：[日期,开,高,低,收,量,...]，只取前六列。
+func parseDailyArray(row []byte) (Bar, bool) {
+	var cols []json.RawMessage
+	if err := json.Unmarshal(row, &cols); err != nil || len(cols) < 6 {
+		return Bar{}, false
+	}
+	date, ok := rawJSONString(cols[0])
+	if !ok {
+		return Bar{}, false
+	}
+	var vals [5]float64
+	for i := 0; i < 5; i++ {
+		f, ok := rawJSONFloat(cols[i+1])
+		if !ok {
+			return Bar{}, false
+		}
+		vals[i] = f
+	}
+	return Bar{
+		Date: date, Open: vals[0], High: vals[1], Low: vals[2],
+		Close: vals[3], Volume: vals[4],
+	}, true
+}
+
+// rawJSONString 取 JSON 字符串值（空串视为无值）。
+func rawJSONString(raw json.RawMessage) (string, bool) {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", false
+	}
+	s = strings.TrimSpace(s)
+	return s, s != ""
+}
+
+// rawJSONFloat 兼容上游数字有时是 JSON 字符串（"478"）、有时是数字两种形态。
+// 空串/非法串一律判无效，不把"没读数"折成 0。
+func rawJSONFloat(raw json.RawMessage) (float64, bool) {
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil {
+		return f, true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return 0, false
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	f, err := strParseFloat(s)
+	if err != nil {
+		return 0, false
+	}
+	return f, true
 }
 
 // SupportResistance 支撑位/压力位计算结果。
@@ -699,6 +842,8 @@ type Runner struct {
 	firstBear     time.Time            // 首次满足宏观看空的时间，供 5 分钟确认窗
 	fomcHikes     int                  // 最近连续加息次数（由资讯抽取，取不到为 0）
 	takeProfitPct float64              // 盈利卖出阈值，默认 8.0
+	// barsLogAt 日K读数节流（按 symbol）。只服务"日K不可用/就绪"日志，不参与任何判定。
+	barsLogAt map[string]time.Time
 }
 
 // SetQuoteFn 注入 ETF 快照价读取函数（engine 桥接层调用，签名不含 engine 类型）。
@@ -749,12 +894,17 @@ func (r *Runner) RunOnce(ctx context.Context) []Event {
 	}
 
 	// 日K是买入与支撑位止损的硬前置；任一源缺失则该源无支撑/压力。
+	// 取数错误不再丢弃：noteDailyBars 按 symbol 节流打读数，避免"日K恒空"静默整条链。
 	var barsAU, barsXAU []Bar
 	if validAU {
-		barsAU, _ = r.provider.Daily(ctx, SymbolAU0, swingLookback)
+		var err error
+		barsAU, err = r.provider.Daily(ctx, SymbolAU0, swingLookback)
+		r.noteDailyBars(SymbolAU0, barsAU, err, now)
 	}
 	if validXAU {
-		barsXAU, _ = r.provider.Daily(ctx, SymbolXAU, swingLookback)
+		var err error
+		barsXAU, err = r.provider.Daily(ctx, SymbolXAU, swingLookback)
+		r.noteDailyBars(SymbolXAU, barsXAU, err, now)
 	}
 	srAU := CalcSupportResistance(barsAU, au.Price)
 	srXAU := CalcSupportResistance(barsXAU, xau.Price)
@@ -812,6 +962,30 @@ func (r *Runner) RunOnce(ctx context.Context) []Event {
 	}
 	r.persist(kept, now)
 	return kept
+}
+
+// noteDailyBars 日K取数的节流读数（按 symbol）：不可用 10 分钟一条、就绪 1 小时一条。
+// 存在理由（2026-11-30 发版验收）：解析器与上游形状不一致时 bars 恒空，买入腿与
+// 支撑位止损腿结构性失效，而整条链一声不响，读数上只看到"支撑/压力位不可用"。
+// 这里只写日志，不参与任何判定，也不改返回的事件集合。
+func (r *Runner) noteDailyBars(symbol string, bars []Bar, err error, now time.Time) {
+	if r.barsLogAt == nil {
+		r.barsLogAt = map[string]time.Time{}
+	}
+	ok := err == nil && len(bars) >= swingEdge*2+1
+	ttl := time.Hour
+	if !ok {
+		ttl = 10 * time.Minute
+	}
+	if last := r.barsLogAt[symbol]; !last.IsZero() && now.Sub(last) < ttl {
+		return
+	}
+	r.barsLogAt[symbol] = now
+	if !ok {
+		log.Printf("[gold] 日K不可用 symbol=%s err=%v bars=%d（买入与支撑位止损腿将弃权）", symbol, err, len(bars))
+		return
+	}
+	log.Printf("[gold] 日K就绪 symbol=%s bars=%d last=%s", symbol, len(bars), bars[len(bars)-1].Date)
 }
 
 // fetchMacro 从黄金侧缓存取财联社新闻，经 LLM 抽取宏观；标题未变且未满 5 分钟则复用上次结论。

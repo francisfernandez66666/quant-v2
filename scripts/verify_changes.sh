@@ -31222,3 +31222,98 @@ go test -race ./internal/goldsignal -count=1 -run 'TestLatestMacroConcurrentSafe
 echo "ok - §275 §GOLD-LINKAGE 锁通过（裸码/执行动作/缓存/配置/交易日/反摆设锁，累计判定点 ${CNT275}）"
 echo "==> 全部通过"
 echo ""
+
+# ── §276 §GOLD-DAILY-K-SHAPE（2026-11-30：黄金日K双形状解析 + 静默失效负锁，只新增不改既有段）──
+echo "==> 276 §GOLD-DAILY-K-SHAPE（黄金日K双形状解析/真实夹具/缓存/静默失效负锁）..."
+CNT276=0
+B276_FAILED=0
+fail276() {
+	B276_FAILED=1
+	echo "--- FAIL: §276 $*"
+}
+
+# ① 双形状解析结构：按首字节分流到对象/数组两条腿，对象键两套别名
+CNT276=$((CNT276 + 1))
+python3 - <<'PY' || fail276 "日K双形状分流结构漂移（§276 ①）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "case '{':" in s and "case '[':" in s, "parseSinaDaily 必须按首字节分流对象/数组"
+assert "func parseDailyObject(" in s and "func parseDailyArray(" in s, "两条解析腿必须各自成函数"
+assert 'pick("d", "date")' in s, "日期键须兼容 d/date"
+assert 'val("o", "open")' in s and 'val("h", "high")' in s, "开/高键须兼容 o/open、h/high"
+assert 'val("l", "low")' in s and 'val("c", "close")' in s, "低/收键须兼容 l/low、c/close"
+assert 'val("v", "volume")' in s, "量键须兼容 v/volume"
+PY
+
+# ② 夹具必须用上游原文形状（对象数组），且旧二维夹具保留（不许删兼容腿的锁）
+CNT276=$((CNT276 + 1))
+python3 - <<'PY' || fail276 "日K夹具未对齐上游真实形状（§276 ②）"
+import pathlib
+t = pathlib.Path("internal/goldsignal/gold_signal_test.go").read_text()
+assert '"d":"2026-11-27"' in t and '"c":"785.840"' in t, "缺沪金对象数组原文夹具"
+assert '"date":"2026-11-30"' in t and '"close":"3673.230"' in t, "缺伦敦金对象数组原文夹具"
+assert 'TestParseSinaDailyRealShapes' in t, "缺真实形状用例"
+assert '[["2026-11-27","478","482","476","480","12000"]' in t, "旧二维夹具不许删（兼容腿需要锁）"
+PY
+
+# ③ 行为腿：真实形状解析 + 旧形状解析 + 缓存
+CNT276=$((CNT276 + 1))
+go test ./internal/goldsignal -count=1 -run 'TestParseSinaDaily|TestDailyCacheReuse' >/dev/null 2>&1 \
+	|| fail276 "日K解析/缓存行为腿未过（§276 ③）"
+
+# ④ 缓存：10 分钟 TTL、按 symbol 分键、空结果不缓存、Daily 先读缓存
+CNT276=$((CNT276 + 1))
+python3 - <<'PY' || fail276 "日K缓存锚点漂移（§276 ④）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "const dailyCacheTTL = 10 * time.Minute" in s, "缓存 TTL 须为 10 分钟"
+assert "func (p *SinaFuturesProvider) cachedDaily(" in s, "缺 cachedDaily"
+assert "func (p *SinaFuturesProvider) storeDaily(" in s, "缺 storeDaily"
+assert "if len(bars) == 0 {\n\t\treturn\n\t}" in s, "空结果不得缓存（上游抖动不该固化 10 分钟）"
+assert "p.cache[symbol] = dailyCacheEntry{" in s, "缓存必须按 symbol 分键"
+i = s.find("func (p *SinaFuturesProvider) Daily(")
+j = s.find("p.cachedDaily(symbol)", i)
+k = s.find("client := p.HTTPClient", i)
+assert 0 < i < j < k, "Daily 必须在发请求之前先读缓存"
+PY
+
+# ⑤ 静默失效负锁：日K取数错误不许被丢弃（这正是本次 P0 的成因）
+CNT276=$((CNT276 + 1))
+python3 - <<'PY' || fail276 "日K取数错误被静默丢弃（§276 ⑤）"
+import pathlib, re
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "barsAU, _ = r.provider.Daily(" not in s, "日K取数错误不许用 _ 丢弃"
+assert "barsXAU, _ = r.provider.Daily(" not in s, "日K取数错误不许用 _ 丢弃"
+assert "r.noteDailyBars(SymbolAU0" in s and "r.noteDailyBars(SymbolXAU" in s, "两源都须打日K读数"
+assert "func (r *Runner) noteDailyBars(" in s, "缺日K读数函数"
+assert 'log.Printf("[gold] 日K不可用' in s, "缺日K不可用读数（缺它整条链静默）"
+PY
+
+# ⑥ 不伪造 0：空串/非法串判无效，缺字段整行跳过
+CNT276=$((CNT276 + 1))
+python3 - <<'PY' || fail276 "日K数值兜底会伪造 0（§276 ⑥）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+i = s.find("func rawJSONFloat(")
+j = s.find("\n}\n", i)
+body = s[i:j]
+assert 'if s == "" {' in body, "空串必须判无效，不得折成 0"
+assert "return 0, false" in body, "非法串必须判无效"
+i = s.find("func parseDailyObject(")
+j = s.find("\n}\n", i)
+body = s[i:j]
+assert "if !(ok1 && ok2 && ok3 && ok4 && ok5) {" in body, "缺字段必须整行跳过"
+PY
+
+# ⑦ 反摆设锁：verify_gold.sh 必须真的跑 §276（新增段不许只在文件里躺着）
+CNT276=$((CNT276 + 1))
+python3 - <<'PY' || fail276 "verify_gold.sh 未纳入 §276（§276 ⑦）"
+import pathlib
+s = pathlib.Path("scripts/verify_gold.sh").read_text()
+assert '"276"' in s and '§GOLD-DAILY-K-SHAPE' in s, "verify_gold.sh 必须执行 §276"
+PY
+
+[ "${B276_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §276 §GOLD-DAILY-K-SHAPE 锁通过（双形状/真实夹具/缓存/静默失效负锁/不伪造0，累计判定点 ${CNT276}）"
+echo "==> 全部通过"
+echo ""
