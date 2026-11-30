@@ -185,7 +185,7 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     nm="$(get DAILYBASIC_NEXT)"
     probe "dailybasic_leg" 0 "state=$v binary=yes auth=yes float_share_rows=${rows:-0} next=${nm:-unknown}"
   else
-    probe "dailybasic_leg" 1 "timer=${v:-missing} binary=$bin auth=$auth（daily_basic 日更腿未挂载：股本/市值历史面从今天起就在缺天）"
+    probe "dailybasic_leg" 1 "timer=${v:-missing} binary=$bin auth=${auth}（daily_basic 日更腿未挂载：股本/市值历史面从今天起就在缺天）"
   fi
 }
 

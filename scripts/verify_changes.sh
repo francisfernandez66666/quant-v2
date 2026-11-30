@@ -24204,8 +24204,14 @@ CNT209=$((CNT209 + 1))
 grep -qF '_go_admitted(kind, rule_id=hit.get("rule_id"))' qmt_gateway/qmt_internal_strategy.py || fail209 "run_round 未调用 _go_admitted（0-call-site 缺陷回潮）"
 
 # ② 只对 live BUY 生效：卖出豁免锚 + 降档写法。
+# 2026-11-27 af8911c（§SELL-LEG-RETIRE）把 side 抽成 `_side` 单点变量（原为内联
+# str(hit.get("side") or "")），语义未变（仍只在 live 且 buy 时过白名单，sell 走观察窗），
+# 旧锚随之恒假。改锁两段：先锁 side 的单点取值，再锁守卫只认 live+buy——
+# 把 sell 并进这枚守卫、或摘掉 live 限定，两向都会红。
 CNT209=$((CNT209 + 1))
-grep -qF 'if _mode == "live" and str(hit.get("side") or "") == "buy":' qmt_gateway/qmt_internal_strategy.py || fail209 "白名单检查未限定 live BUY（卖出腿会被误拦/买入未拦）"
+grep -qF '_side = str(hit.get("side") or "")' qmt_gateway/qmt_internal_strategy.py || fail209 "side 不再是单点取值（应为 _side = str(hit.get(\"side\") or \"\")），白名单守卫的输入来源不明"
+CNT209=$((CNT209 + 1))
+grep -qF 'if _mode == "live" and _side == "buy":' qmt_gateway/qmt_internal_strategy.py || fail209 "白名单检查未限定 live BUY（卖出腿会被误拦/买入未拦）"
 CNT209=$((CNT209 + 1))
 grep -qF '_mode = "switch_off"' qmt_gateway/qmt_internal_strategy.py || fail209 "缺 switch_off 降档（拒绝必须可观测，不许静默丢弃）"
 
@@ -24244,11 +24250,14 @@ fail210() {
 CNT210=0
 
 # ① 正锁：探针调用必须把真源 PARAMS 传进去。
+# 2026-11-26 2d320bc（§BUY-PENDING-ENTRY）给探针加了第 7 个实参 pending_rows，
+# 原锚是定长 6 实参的 grep -qF，行尾多一个实参即恒假。现在锁「前 6 个位置实参」这一段
+# 允许尾随实参（[,)] 收口），负锁同步按同样的形态判裸 params。
 CNT210=$((CNT210 + 1))
-grep -qF '_probe_cash_line(short, sized_amount, why, note, ctx, PARAMS)' qmt_gateway/qmt_internal_strategy.py || fail210 "CASH-PROBE 未传 PARAMS（事故形状回潮）"
+grep -qE '_probe_cash_line\(short, sized_amount, why, note, ctx, PARAMS[,)]' qmt_gateway/qmt_internal_strategy.py || fail210 "CASH-PROBE 未传 PARAMS（事故形状回潮）"
 # ② 负锁：裸 `params` 这一句不许重新出现（它不报错、只让整轮静默中止）。
 CNT210=$((CNT210 + 1))
-if grep -qF '_probe_cash_line(short, sized_amount, why, note, ctx, params)' qmt_gateway/qmt_internal_strategy.py; then
+if grep -qE '_probe_cash_line\(short, sized_amount, why, note, ctx, params[,)]' qmt_gateway/qmt_internal_strategy.py; then
 	fail210 "裸 params 回潮（每轮 NameError ⇒ 当天零委托）"
 fi
 
@@ -25929,9 +25938,12 @@ grep_q 'not trimmed' LEX232 F || fail232 "载体减仓缺「不足一手即弃�
 
 # ⑥ 扫描顺序：bull 先算、清仓链（止盈/止损/破位）先判、减仓后判；
 #    做多信号压过减仓的实现是**当轮持有**（既不减也不加），所以 bull 必须被置空。
+#    2026-11-27 af8911c 把四条卖出腿重构成「有序元组 + 统一 hit = rule(PARAMS, ctx)」，
+#    减仓不再是独立一条 `hit = rule_reduce_position(...)`；判据改为锁元组里的登记位，
+#    顺序语义（bull 先算 → 阶梯腿 → 买入腿）不变。
 CNT232=$((CNT232 + 1))
 BULL_LINE232=$( { grep -n 'bull = rule_pullback_buy(PARAMS, ctx)' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
-RED_LINE232=$( { grep -n 'hit = rule_reduce_position(PARAMS, ctx)' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
+RED_LINE232=$( { grep -n '("reduce", rule_reduce_position),' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
 BUY_LINE232=$( { grep -n 'if not signals and bull:' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
 [ -n "$BULL_LINE232" ] || fail232 "找不到 bull 信号计算点（压过减仓那条腿没有输入）"
 [ -n "$RED_LINE232" ] || fail232 "找不到减仓调用点（载体阶梯只有清仓）"
@@ -25954,7 +25966,7 @@ grep_q '"flow": flowReadout,' HND232 F || fail232 "/api/status 没有下发 flow
 NONFORMULA232=$(printf '%s\n' "$FLOW232" | grep -vE '^[[:space:]]*//' | grep -cE '1[[:space:]]*\+[[:space:]]*0?\.2' || true)
 [ "${NONFORMULA232:-1}" = "0" ] || fail232 "读数装配层出现 1+0.2*b（合成乘子只能有一处公式）"
 grep_q '今日无读数' CARD232 F || fail232 "前端卡片缺「今日无读数」这一态（缺数会被画成 0）"
-grep_q '<FlowFactorCard flow={status.flow} />' DASH232 F || fail232 "首页没挂读数卡（读数在接口里但没人看得见）"
+grep_q '<FlowFactorCard flow={status.flow}' DASH232 F || fail232 "首页没挂读数卡（读数在接口里但没人看得见）"
 
 # ⑧ 行为腿：判**退出码**，不判输出文本（多例时 "1 failed, 27 passed" 里也有 passed）。
 CNT232=$((CNT232 + 1))
@@ -30683,7 +30695,7 @@ grep -qF '[ "${N215PUSH:-0}" -eq 17 ]' scripts/verify_changes.sh \
 # ④ 用例在册 + 行为腿（三向：交易日龄 / 非交易日 0 / 空表 0）
 CNT270=$((CNT270 + 1))
 for f in internal/metrics/stock_flow_stale_alert_test.go internal/engine/stock_flow_stale_heartbeat_test.go; do
-	[ -f "$f" ] || fail270 "缺回归用例 $f（§270 ④）"
+	[ -f "$f" ] || fail270 "缺回归用例 ${f}（§270 ④）"
 done
 GO270_RC=0
 go test ./internal/metrics ./internal/engine -run 'StockFlowStale|RefreshStockFlowHeartbeat' -count=1 >/dev/null 2>&1 || GO270_RC=$?
