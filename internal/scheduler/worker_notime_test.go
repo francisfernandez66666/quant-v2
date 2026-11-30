@@ -51,6 +51,11 @@ func TestNoTimeLimitBacktestSkipsNightcap(t *testing.T) {
 	fake := fakeScript(t, logPath)
 	dbPath := filepath.Join(dir, "trading.db")
 	cfg := cfgSamples(fake, dbPath)
+	// §MONEYFLOW-GATE 与本案无关：本用例验的是 nightcap 豁免，注入时钟是「真实今日 16:00」
+	// （交易日 17:00 兜底之前），闸不关会让 discover_factors 先被资金流闸拦下，预算闸就测不到。
+	// 闸门四态由 moneyflow_gate_test.go 覆盖；这里显式声明本夹具不参与。
+	gateOff := false
+	cfg.MoneyflowGateEnabled = &gateOff
 	cfg.PerTaskNightMaxMin = store.NightCapDefaultMin
 	cfg.StepTimeoutMin = 90
 	cfgPath := mustConfig(t, cfg)

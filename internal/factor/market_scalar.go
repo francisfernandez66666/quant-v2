@@ -192,7 +192,7 @@ func init() {
 		ID:   "FlowCapToday",
 		Name: "主力净流入占流通市值(当日)",
 		Cat:  CatMarket,
-		Desc: "原公式留存：净额/(流通股本×收盘)×100；带值待标定，未标定前该腿一律弃权",
+		Desc: "原公式留存：净额/(流通股本×收盘)×100；带值已按 owner 2026-11-29 签字标定（-0.0005~+0.0005），样本攒宽后按 §E 重标",
 		Compute: func(s *StockSeries) []float64 {
 			return columnOf(s, func(x *StockSeries) []float64 { return x.FlowCapToday })
 		},
@@ -201,7 +201,7 @@ func init() {
 		ID:   "FlowCap5d",
 		Name: "主力净流入占流通市值(5日)",
 		Cat:  CatMarket,
-		Desc: "近 5 日累计净额/(流通股本×收盘)×100；带值待标定，未标定前该腿一律弃权",
+		Desc: "近 5 日累计净额/(流通股本×收盘)×100；带值已按 owner 2026-11-29 签字标定（-0.0006~+0.0008），样本攒宽后按 §E 重标",
 		Compute: func(s *StockSeries) []float64 {
 			return columnOf(s, func(x *StockSeries) []float64 { return x.FlowCap5d })
 		},

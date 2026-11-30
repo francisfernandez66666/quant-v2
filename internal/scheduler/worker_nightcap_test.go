@@ -66,6 +66,11 @@ func TestNightcapHeadBudgetDefersAndReleasesQueue(t *testing.T) {
 	fake := fakeScript(t, logPath) // run-task 立即成功（FAKE_SLEEP 未设，不睡）
 	dbPath := filepath.Join(dir, "trading.db")
 	cfg := cfgSamples(fake, dbPath) // 默认链 ["dataload"]：让位后链任务照常可排
+	// §MONEYFLOW-GATE 与本案无关：注入时钟是「真实今日 16:00」（交易日 17:00 兜底之前），
+	// 不关闸会让 discover_factors 先被资金流闸拦下，队首预算闸根本轮不到执行。
+	// 闸门四态由 moneyflow_gate_test.go 覆盖；这里显式声明本夹具不参与。
+	gateOff := false
+	cfg.MoneyflowGateEnabled = &gateOff
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
 	// 时钟纪律（§DET-TIME，本文件首拨实测踩中）：DequeueHighestTask 的顺延过滤用

@@ -2517,8 +2517,12 @@ for site in internal/research/windowed.go internal/research/pattern.go; do
 		|| { echo "--- FAIL: $site 的断点键不再携带复权口径位（复权修复后夜间链会照旧复用改前面板）"; exit 1; }
 done
 # 三处键生成点逐点核对（discoveryResumeKey / pfac-dedup / 形态 dp），漏一处就等于那一路永不重算。
-grep -qE 'return fmt\.Sprintf\("df\|.*%s%s"' internal/research/windowed.go \
+# df| 模板自 §PANEL-ASSEMBLY（2026-11-28）起同时携带装配口径位与复权口径位，末两段以 "|" 分隔
+# （panelAssemblyTag 在前、adjBasisTag 在后）——旧锁要求相邻 %s%s，代码修好后会恒假。
+grep -qE 'return fmt\.Sprintf\("df\|.*\|%s\|%s"' internal/research/windowed.go \
 	|| { echo "--- FAIL: 因子发现主键 df| 模板丢失口径位"; exit 1; }
+grep -qF 'panelAssemblyTag, adjBasisTag)' internal/research/windowed.go \
+	|| { echo "--- FAIL: df| 末尾两个口径位顺序变了（TestCkptRotationOnBasisBump 依赖 adjBasisTag 在最后）"; exit 1; }
 grep -qE '"pfac-dedup:" \+ start \+ ":" \+ end \+ adjBasisTag' internal/research/windowed.go \
 	|| { echo "--- FAIL: 逐因子去重缓存键 pfac-dedup 丢失口径位"; exit 1; }
 grep -qE 'fmt\.Sprintf\("dp\|.*%s%s"' internal/research/pattern.go \
@@ -2528,7 +2532,7 @@ grep -qE 'AdjBaselineVersion = "hfq-forward-fill-1"' internal/research/windowed.
 	|| { echo "--- FAIL: AdjBaselineVersion 常量形态变更（请同步本锁与 docs/HFQ_BASELINE_RECOMPUTE_20260923.md）"; exit 1; }
 if ! go test ./internal/research -run 'TestDiscoveryResumeKeyCarriesAdjBasis|TestCkptRotationOnBasisBump' -count=1 >/dev/null 2>&1; then
 	echo "--- FAIL: §ADJ-BASIS 断点键回归测试未通过（旧键复用/新键不稳定）"; exit 1; fi
-echo "ok - §ADJ-BASIS 守卫通过（键位正锁 3 + 常量锁 1 + 回归测试 2）"
+echo "ok - §ADJ-BASIS 守卫通过（键位正锁 4 + 常量锁 1 + 回归测试 2）"
 
 # ── 72. §P0-B-HEADROOM 磁盘余量探针 + 护栏阈值等值锁（2026-09-23 现网首跑实录）──
 # 现象：LIVEBACKUP_FIRST_RUN=1 首跑被 backup_snapshot.ps1 step 0 护栏挡下——`C: free space
@@ -30652,7 +30656,7 @@ h = pathlib.Path("internal/engine/heartbeat.go").read_text(encoding="utf-8")
 assert 'Name: "stock_flow_stale"' in a, "缺第 26 条规则"
 assert 'Metric: "stock_flow_stale_trading_days"' in a, "规则 Metric 漂移"
 assert 'Threshold: 2' in a and 'Op: "gt"' in a and 'For: "0s"' in a and 'Level: "p1"' in a, "五元组漂移（gt 2 / 0s / p1）"
-assert '"stock_flow_stale": RoutePush' in r, "未进必推路由"
+assert re.search(r'"stock_flow_stale":\s+RoutePush', r), "未进必推路由"
 assert 'SetGauge("stock_flow_stale_trading_days"' in h, "写端键名不同源（§DEADGAUGE 死规则）"
 assert 'data.IsTradingDay' in h, "交易日龄判据缺失"
 assert 'MaxStockFlowDay' in h, "未从研究库读资金流末日"

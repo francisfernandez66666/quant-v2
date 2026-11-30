@@ -143,28 +143,32 @@ func TestScalarLegDirectionMatchesCarrierRule(t *testing.T) {
 	}
 }
 
-func TestScalarLegAbstainsNotZeroScore(t *testing.T) {
+func TestScalarLegUnregisteredFactorAbstainsNotZeroScore(t *testing.T) {
+	// 2026-11-29 §FLOWCAP-BAND（owner 签字）之后，CatMarket 七枚标量腿全部有带，
+	// "已注册但无带"在现网已不存在。带值缺席本身（ScalarScore 返回 NaN）由
+	// internal/factor 的 TestScalarScoreAbstainsOnMissingOrInvertedBand 锁住；
+	// 这里锁另一条真实可达路径：规则引用了打分表里没有的因子时，Get 守卫必须让整条
+	// 规则弃权（nodata），不得落进 percentile 拿 0 分继续判。
 	fs := New()
 	fs.SetRules([]*ActiveRule{{
-		ID: "fac_cap", Name: "未标定腿", CandID: 175,
+		ID: "fac_unknown", Name: "未注册因子", CandID: 175,
 		Rule: Rule{
-			// FlowCapToday 刻意没有带值（待 owner 标定）⇒ 有读数也必须弃权
-			Factors:      []string{"FlowCapToday"},
-			Weights:      map[string]float64{"FlowCapToday": 1.0},
-			Directions:   map[string]int{"FlowCapToday": 1},
+			Factors:      []string{"NoSuchFactor"},
+			Weights:      map[string]float64{"NoSuchFactor": 1.0},
+			Directions:   map[string]int{"NoSuchFactor": 1},
 			BuyThreshold: 50,
 		},
 	}})
-	s := mkMarketSeries(40, func(x *factorlib.StockSeries, i int) { x.FlowCapToday[i] = 1.5 })
+	s := mkMarketSeries(40, nil)
 	eval, err := fs.EvaluateSeries("600000", s, 39)
 	if err != nil || eval == nil {
 		t.Fatalf("调用失败: %v", err)
 	}
 	if eval.Level != "nodata" || eval.Pass {
-		t.Fatalf("未标定的标量腿必须整条弃权（nodata），不得给 0 分继续判，得 level=%s pass=%v",
+		t.Fatalf("未注册因子必须整条弃权（nodata），不得给 0 分继续判，得 level=%s pass=%v",
 			eval.Level, eval.Pass)
 	}
-	if _, ok := eval.Details["FlowCapToday"]; ok {
+	if _, ok := eval.Details["NoSuchFactor"]; ok {
 		t.Fatal("弃权不得写出 details 条目——写了就说明它参与了 used 的分母")
 	}
 }
@@ -230,16 +234,23 @@ func TestScalarNaNAbstainsVsZeroPctAreDifferent(t *testing.T) {
 
 func TestScalarLegIsBandDrivenNotPercentileDriven(t *testing.T) {
 	// 位置锁的结果面（AST 顺序锁在门禁 §259 ③）。
-	// 做法：拿**同一个数值**分别喂"有带的 IndexChange"与"无带的 FlowCapToday"——
-	// 如果打分真的由带值决定，前者会得分、后者必须整条弃权；
-	// 若某处让它落进了 percentile/财务分支，无带那条也会照样得分（正是本批要防的形态）。
+	// 做法：给同一列数据喂一个"时序分位与绝对带答案相差很远"的值——
+	//   前 39 根 0、末根 0.0001（FlowCapToday 带 -0.0005..0.0005）：
+	//     时序分位 ⇒ 末根严格高于全历史 ⇒ pct = 1.0（满分）
+	//     绝对带   ⇒ (0.0001+0.0005)/0.001 = 0.6
+	// 若某处让它落进了 percentile/财务分支，末根会读成 1.0；读成 0.6 才说明带值真的接管。
+	// 这条同时是 §FLOWCAP-BAND（owner 2026-11-29 签字）在打分侧的接线锁。
 	//
 	// 刻意**不给测试开"改带值"的后门**：那等于在生产包里留一条没人审的侧信道
 	// （载体侧 g7e 拒绝 globals() 自省是同一条理由）。
-	const v = 0.0
+	const v = 0.0001
 	s := mkMarketSeries(40, func(x *factorlib.StockSeries, i int) {
-		x.IndexChange[i] = v
-		x.FlowCapToday[i] = v
+		x.IndexChange[i] = 0
+		if i == 39 {
+			x.FlowCapToday[i] = v
+		} else {
+			x.FlowCapToday[i] = 0
+		}
 	})
 	ruleFor := func(id string) []*ActiveRule {
 		return []*ActiveRule{{
@@ -261,17 +272,25 @@ func TestScalarLegIsBandDrivenNotPercentileDriven(t *testing.T) {
 	if _, ok := withBand.Details["IndexChange"]; !ok {
 		t.Fatalf("有带的标量腿必须参与打分，得 %+v", withBand)
 	}
-
-	fsUnbanded := New()
-	fsUnbanded.SetRules(ruleFor("FlowCapToday"))
-	off, err := fsUnbanded.EvaluateSeries("B", s, 39)
-	if err != nil || off == nil {
-		t.Fatalf("无带腿调用失败: %v", err)
-	}
-	if off.Level != "nodata" {
-		t.Fatalf("无带时必须整条弃权（仍能打分＝它落进了 percentile 或财务分支），得 %+v", off)
-	}
 	if withBand.Details["IndexChange"] == 0 {
 		t.Fatalf("带内 0%% 涨幅不应恰为 0 分（带下界是 -2%%，0%% 处在中偏上）")
+	}
+
+	fsCap := New()
+	fsCap.SetRules(ruleFor("FlowCapToday"))
+	capEval, err := fsCap.EvaluateSeries("B", s, 39)
+	if err != nil || capEval == nil {
+		t.Fatalf("FlowCapToday 调用失败: %v", err)
+	}
+	got, ok := capEval.Details["FlowCapToday"]
+	if !ok {
+		t.Fatalf("FlowCapToday 已获 owner 签字，带内读数必须参与打分，得 %+v", capEval)
+	}
+	want := (v - (-0.0005)) / (0.0005 - (-0.0005)) // 线性带归一 = 0.6
+	if math.Abs(got-want) > 1e-9 {
+		t.Fatalf("FlowCapToday 必须按绝对带打分：得 %.6f 期望 %.6f（读到 1.0 就是走了时序分位）", got, want)
+	}
+	if math.Abs(got-1.0) < 1e-6 {
+		t.Fatal("得分等于时序分位的满分＝这条腿落进了 percentile")
 	}
 }
