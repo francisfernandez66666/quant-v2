@@ -257,6 +257,8 @@ func (p *SinaFuturesProvider) Daily(ctx context.Context, symbol string, n int) (
 	if err != nil {
 		return nil, err
 	}
+	// 两个请求头按浏览器口径写全：新浪该接口缺 Referer 时回 200 + 空体（不是 403），
+	// 只会在下游表现为"日K不可用"，所以在请求边界一次补齐，避免再靠读数反推。
 	req.Header.Set("Referer", "https://finance.sina.com.cn")
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	resp, err := client.Do(req)
@@ -268,6 +270,8 @@ func (p *SinaFuturesProvider) Daily(ctx context.Context, symbol string, n int) (
 	if err != nil {
 		return nil, err
 	}
+	// 解析双形状（对象数组为主、二维数组为旧形状）：失败即返回错误由调用方降级为"观察"；
+	// 只有解析成功才写缓存，空结果不落缓存（上游抖动不该把"没有日K"固化 10 分钟）。
 	bars, err := parseSinaDaily(string(body))
 	if err != nil {
 		return nil, err
