@@ -8242,29 +8242,61 @@ func (e *Engine) calibrateMacroCalendarOnceToday() {
 	log.Printf("[engine] §P6 宏观日历校准完成: 来源=%s 校准事件=%d", src, n)
 }
 
-// macroDailyGuardMu/macroDailyGuardDay 进程级"每日一次风险档留痕"闸门（多账号引擎共用研究库，只写一次）。
+// macroDailyGuardMu/macroDailyGuard* 进程级"当日风险档留痕"闸门（多账号引擎共用研究库）。
+//
+// 2026-11-30 owner 裁决：原来是"当日只写一次"，于是 10:51 那条 range/0.35 被写死——
+// 11:29 状态机已经翻 bull、仓位档 60%，库里却永远是上午那行。两个下游都读它：
+// 前端情绪卡（GET /api/market/emotion/history）与烘参 flow_snapshot（posRel 分母）。
+// 现在改成"档位/状态变了就覆盖"＋同类快照最多 riskDailyRefreshEvery 回写一次
+// （up_ratio/break_rate 每轮都在动，不设下限就是每 5s 一行）。
 var (
 	macroDailyGuardMu  sync.Mutex
 	macroDailyGuardDay string
+	macroDailyGuardFP  string
+	macroDailyGuardAt  time.Time
 )
 
-// persistRiskDailyToday §MARKET_RISK_GATE P8：把当日风险档快照落研究库 market_risk_daily（每日一次，进程级去重）。
-// 研究库未注入（d1Store=nil，纯内存/无研究库）时静默跳过。写入取最新一轮快照（同日重复运行覆盖）。
-// English: P8 — persist today's risk-tier snapshot into the research DB's market_risk_daily (once per day,
-// process-level dedup); silently skipped when the research DB isn't wired (nil d1Store); a same-day rerun
-// overwrites with the latest round.
+// riskDailyRefreshEvery 同一份风险档快照的最小回写间隔：只为刷新 up_ratio/break_rate
+// 这类逐轮读数，不是状态变化（状态变化立刻写）。
+const riskDailyRefreshEvery = 5 * time.Minute
+
+// riskDailyFingerprint 只取"语义状态"列：情绪/市场状态/风险档/原因/仓位档/涨停与连板。
+// 刻意不含 up_ratio/break_rate/limit_up_count 之类的逐轮抖动，否则指纹每轮都变＝闸门失效。
+func riskDailyFingerprint(row store.MarketRiskDailyRow) string {
+	maxPos := ""
+	if row.MaxPosPct != nil {
+		maxPos = fmt.Sprintf("%.4f", *row.MaxPosPct)
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%d", row.Emotion, row.MarketState, row.RiskTier,
+		row.Reasons, maxPos, row.LadderHeight)
+}
+
+// persistRiskDailyToday §MARKET_RISK_GATE P8：把当日风险档快照落研究库 market_risk_daily。
+// 研究库未注入（d1Store=nil，纯内存/无研究库）时静默跳过。同日重复运行按上面的闸门覆盖：
+// 状态/档位变化立刻写，同类快照最多 riskDailyRefreshEvery 回写一次。
+// English: P8 — persist today's risk-tier snapshot into the research DB's market_risk_daily.
+// Same-day reruns overwrite: any change to the semantic state (emotion / market state / tier /
+// reasons / max-position tier / ladder height) writes immediately; an identical snapshot is
+// re-flushed at most every riskDailyRefreshEvery so the round-to-round inputs stay fresh.
 func (e *Engine) persistRiskDailyToday(row store.MarketRiskDailyRow) {
 	if e.d1Store == nil || row.TradeDate == "" {
 		return
 	}
+	fp := riskDailyFingerprint(row)
+	now := time.Now()
 	macroDailyGuardMu.Lock()
-	if macroDailyGuardDay == row.TradeDate {
+	if macroDailyGuardDay == row.TradeDate && macroDailyGuardFP == fp &&
+		now.Sub(macroDailyGuardAt) < riskDailyRefreshEvery {
 		macroDailyGuardMu.Unlock()
 		return
 	}
-	macroDailyGuardDay = row.TradeDate
+	macroDailyGuardDay, macroDailyGuardFP, macroDailyGuardAt = row.TradeDate, fp, now
 	macroDailyGuardMu.Unlock()
 	if err := e.d1Store.UpsertMarketRiskDaily(row); err != nil {
+		// 写失败不能把闸门留成"已写"：下一轮必须重试，否则库里会停在更旧的一行。
+		macroDailyGuardMu.Lock()
+		macroDailyGuardAt = time.Time{}
+		macroDailyGuardMu.Unlock()
 		log.Printf("[engine] §P8 风险档日级留痕失败: %v", err)
 	}
 }

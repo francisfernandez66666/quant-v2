@@ -15275,7 +15275,9 @@ echo "==> 126 §T-MODE 做 T（两腿串行 / 留一手 / 不烧槽 / 尾盘收�
 fail126() {
 	echo "--- FAIL: §126 $*"
 	FAIL=1
+	B126_FAILED=1
 }
+B126_FAILED=0
 CNT126=0
 C126=internal/config/config.go
 T126=internal/paper/t_rounds.go
@@ -15403,6 +15405,10 @@ grep -q 'trimDone' "$W126M/fake_trim.go" ||
 rm -rf "$W126M"
 CNT126=$((CNT126 + 3))
 
+# 收口闸（2026-11-30 补）：本段此前判红只打印 `--- FAIL: §126` 就继续往下跑，段尾照样打印 ok ⇒
+# 收集模式把它记成 PASS（「会喊但不会拦」）。与 §127 同一批补齐。
+[ "$B126_FAILED" = "0" ] || exit 1
+
 echo "ok - §126 §T-MODE + 锚点回填锁通过（配置面 4 道 + 编排面 7 道 + 驱动面 3 道 + 回填面 6 道 + 行为腿 4 组共 ${LEG126_TOTAL} 条用例 + 反证 3 枚，累计判定点 ${CNT126}）"
 
 
@@ -15419,7 +15425,9 @@ echo "==> 127 §DYN-SIZE v4 目标仓位 + §DYN-T 配置契约/签字面/做 T 
 fail127() {
 	echo "--- FAIL: §127 $*"
 	FAIL=1
+	B127_FAILED=1
 }
+B127_FAILED=0
 CNT127=0
 C127=internal/config/config.go
 V127=internal/config/sizing_v4_migration.go
@@ -15468,9 +15476,17 @@ grep -q 'const shadowTargetRatio = 0.50' "$E127" ||
 # §W-06（2026-10-29）：上面这行原来是 `stratVal - tBuyVal + tSellVal`，算式合一后被删——
 # 现在执法侧与资金卡共用 fundsTargetCurRoom，T 腿净额由 book 的两个分量（BuyLegValue/SellLegValue）
 # 直接喂进去。锁的**语义**没变（战略当前必须扣 T 腿净额），只是落点换了。
-grep -q 'fundsTargetCurRoomWithMultiplier(' "$E127" ||
-	fail127 "执法侧不再调用战略目标专用出口：与资金卡两套算式会各自漂移且没有任何报警（§W-06 修的就是这个）"
-CNT127=$((CNT127 + 5))
+# 2026-11-25 44611ea（§TP-REBUY/§SIDE-POLICY D7 分时释放）把两处调用统一成三乘子出口
+# fundsTargetCurRoomWithScales（MS × TM × ramp），WithMultiplier 只剩包装壳、engine 内不再直呼，
+# 旧锚从此恒假。语义不变，判据改成**两处都必须落在同一个出口**：
+#   ① 资金帧（engine.go）——目标/当前/剩余的唯一公式；
+#   ② 下单闸（buy_reserve.go）——执法侧一旦自己再算一遍，就会与资金卡各自漂移（§W-06 的原始缺陷）。
+grep -q 'fundsTargetCurRoomWithScales(' "$E127" ||
+	fail127 "引擎资金帧不再调用战略目标专用出口：与资金卡两套算式会各自漂移且没有任何报警（§W-06 修的就是这个）"
+CNT127=$((CNT127 + 4))
+grep -q 'fundsTargetCurRoomWithScales(' internal/engine/buy_reserve.go ||
+	fail127 "下单闸不再共用目标空间出口（第二份算式）：room 与资金帧会各自漂移（§W-06 的形状回潮）"
+CNT127=$((CNT127 + 2))
 
 # —— ③ §8.8 配置契约 6 道：全部键走区间校验、回落可观测、六个"0 合法"的键必须三态 ——
 # 9 是把 §8.8 表里"有数值区间"的键逐个点完得到的条数（区间非对称、越界回落并上报）。
@@ -15582,7 +15598,12 @@ grep -q 'legacyMaterializedMode' "$W127M/fake_materialize.go" &&
 rm -rf "$W127M"
 CNT127=$((CNT127 + 4))
 
-echo "ok - §127 §DYN-SIZE v4 + §DYN-T 契约/签字面/收益口径锁通过（目标模型 6 + 引擎接线 5 + 配置契约 6 + 迁移签字 13 + 收益口径 5 + 行为腿 4 组共 ${LEG127_TOTAL} 条用例 + 反证 4 枚，累计判定点 ${CNT127}）"
+# 收口闸（2026-11-30 补）：本段此前**没有**这道闸，判红只打印 `--- FAIL: §127` 就继续往下跑，
+# 最后照样打 `ok - §127` ⇒ 收集模式把它记成 PASS。上一轮全量 collect 就是这么把一条真红
+# （锚点漂移，11-25 44611ea）读成「268 PASS」的。红了必须拦住，不能只喊。
+[ "$B127_FAILED" = "0" ] || exit 1
+
+echo "ok - §127 §DYN-SIZE v4 + §DYN-T 契约/签字面/收益口径锁通过（目标模型 6 + 引擎接线 6 + 配置契约 6 + 迁移签字 13 + 收益口径 5 + 行为腿 4 组共 ${LEG127_TOTAL} 条用例 + 反证 4 枚，累计判定点 ${CNT127}）"
 
 # ============================================================================
 # §128 §DYN-T 实盘日内回转（W8-A~D）：闸门净额 / 状态机 / 对手方不变量 / 观测
@@ -15598,7 +15619,9 @@ echo "==> 128 §DYN-T 实盘回转（净额闸 / 两腿串行 / 跨账号互斥 
 fail128() {
 	echo "--- FAIL: §128 $*"
 	FAIL=1
+	B128_FAILED=1
 }
+B128_FAILED=0
 CNT128=0
 LV128=internal/engine/intraday_t_live.go
 ST128=internal/engine/tlive_state.go
@@ -15722,6 +15745,10 @@ printf '%s\n' 'if err != nil { return false, "" }' > "$W128M/fake_cross.go"
 grep -q '按互斥命中' "$W128M/fake_cross.go" && fail128 "反证失效：fail-open 的坏形态不该匹配到 fail-closed 判据"
 rm -rf "$W128M"
 CNT128=$((CNT128 + 4))
+
+# 收口闸（2026-11-30 补）：本段此前判红只打印 `--- FAIL: §128` 就继续往下跑，段尾照样打印 ok ⇒
+# 收集模式把它记成 PASS（「会喊但不会拦」）。与 §127 同一批补齐。
+[ "$B128_FAILED" = "0" ] || exit 1
 
 echo "ok - §128 §DYN-T 实盘回转锁通过（标志贯通 5 + 负向 4 + 次序幂等 4 + 对手方不变量 3 + 锚点与保护 4 + 观测 3 + 行为腿 3 组共 ${LEG128_TOTAL} 条用例 + 反证 4 枚，累计判定点 ${CNT128}）"
 
@@ -31357,5 +31384,86 @@ PY
 
 [ "${B276_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §276 §GOLD-DAILY-K-SHAPE 锁通过（双形状/真实夹具/缓存/静默失效负锁/不伪造0，累计判定点 ${CNT276}）"
+echo ""
+
+# ── §277 §SIDE-BULL-OVER-EARLY / §RISK-DAILY-LIVE（2026-11-30：牛市让位 + 风险档随状态更新）──
+# 现场（2026-11-30 13:2x 实读）：状态机 11:29 已翻 bull（4/6 票、指数 +1.36%），
+# 而 side_policy 全天停在 range / target_multiplier=1.00 / reason=inflow_reversal_early，
+# 同时 market_risk_daily 停在 10:51 的 range/0.35（进程级"每日一次"写死）。
+# 两条都是"读数看着正常、行为结构性不对"：① 早释分支排在 bull 之前且条件恒真 ⇒
+# bull 的 L2/L3 乘子永远拿不到；② 日级留痕只写第一行 ⇒ 前端情绪卡与烘参
+# flow_snapshot（posRel 分母）整天读上午的档位。本段只钉这两处，不碰其它口径。
+echo "==> 277 §SIDE-BULL-OVER-EARLY / §RISK-DAILY-LIVE（牛市让位早释 / 风险档随状态更新）..."
+CNT277=0
+B277_FAILED=0
+fail277() {
+	B277_FAILED=1
+	echo "--- FAIL: §277 $*"
+}
+
+# ① 静态：bull 成立时早释必须让位（且 bullMode 必须在早释之前算出来）
+CNT277=$((CNT277 + 1))
+python3 - <<'PY' || fail277 "早释未让位已确认的 bull（§277 ①）"
+import pathlib
+s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8")
+i_bull = s.index("bullMode := strings.TrimSpace(in.MarketState) == \"bull\"")
+i_early = s.index('return earlyRangeState(in, "inflow_reversal_early", st.LatchUntilUnix)')
+assert i_bull < i_early, "bullMode 必须在早释之前算出来（否则让位判据读的是零值）"
+cond = s[s.index("if config.CarrierSideInflowReversalEnabled()"):i_early]
+assert "!bullMode" in cond, "早释出口必须带 !bullMode（bull 已确认时不许先 return range）"
+PY
+
+# ② 负锁：早释不许回潮成"无条件先返回"
+CNT277=$((CNT277 + 1))
+python3 - <<'PY' || fail277 "早释又变回无条件先返回（§277 ②）"
+import pathlib
+s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8")
+old = "if config.CarrierSideInflowReversalEnabled() &&\n\t\t(earlyHold || (!in.InflowFaded && strongIn && volSurge && indexOK)) {"
+assert old not in s, "早释回潮：`&& !bullMode` 被摘掉（bull 的 L2/L3 乘子会再次结构性拿不到）"
+PY
+
+# ③ 行为腿：bull 让位 + 斜率缺失时早释仍成立（让位不许把退路一起吃掉）
+CNT277=$((CNT277 + 1))
+G277=$( go test ./internal/signalctl -count=1 -run 'TestSideInflowEarlyYieldsToConfirmedBull|TestSideInflowEarlyHoldsWhenBullUnconfirmed' 2>&1 || true )
+grep_q '^ok' G277 || { echo "--- FAIL: §277 早释/bull 行为腿未过：$(printf '%s\n' G277 | tail -8)"; B277_FAILED=1; }
+
+# ④ 静态：风险档留痕闸门是"状态指纹 + 回写间隔"，不再是纯日去重
+CNT277=$((CNT277 + 1))
+python3 - <<'PY' || fail277 "风险档留痕闸门结构漂移（§277 ④）"
+import pathlib
+s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+for needle in ("const riskDailyRefreshEvery = 5 * time.Minute",
+               "func riskDailyFingerprint(row store.MarketRiskDailyRow) string {",
+               "macroDailyGuardFP  string",
+               "macroDailyGuardDay == row.TradeDate && macroDailyGuardFP == fp &&",
+               "now.Sub(macroDailyGuardAt) < riskDailyRefreshEvery"):
+    assert needle in s, needle
+i = s.index("func riskDailyFingerprint(")
+body = s[i:s.index("\n}\n", i)]
+for col in ("row.Emotion", "row.MarketState", "row.RiskTier", "row.MaxPosPct", "row.LadderHeight"):
+    assert col in body, "指纹缺语义列 " + col
+# 逐轮抖动的列不许进指纹（进了就每轮都变＝闸门等于没有）。
+for noisy in ("row.UpRatio", "row.BreakRate", "row.LimitUpCount"):
+    assert noisy not in body, "指纹含逐轮抖动列 " + noisy
+PY
+
+# ⑤ 负锁：不许回到"同日第一次写成功后再也不覆盖"
+CNT277=$((CNT277 + 1))
+python3 - <<'PY' || fail277 "风险档留痕又变回每日一次（§277 ⑤）"
+import pathlib
+s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+old = "if macroDailyGuardDay == row.TradeDate {\n\t\tmacroDailyGuardMu.Unlock()\n\t\treturn\n\t}"
+assert old not in s, "纯日去重回潮：状态翻面后 market_risk_daily 会再次停在上午那行"
+# 写失败必须留重试口（闸门不许把失败当成已写）。
+assert "macroDailyGuardAt = time.Time{}" in s, "写失败后没重置闸门（库里会停在更旧的一行）"
+PY
+
+# ⑥ 行为腿：状态翻面覆盖 / 同指纹节流 / 跨日各写一行
+CNT277=$((CNT277 + 1))
+G277=$( go test ./internal/engine -count=1 -run 'TestRiskDailyStateChangeOverwrites|TestRiskDailyIdenticalSnapshotThrottled|TestRiskDailyNewDayWrites' 2>&1 || true )
+grep_q '^ok' G277 || { echo "--- FAIL: §277 风险档留痕行为腿未过：$(printf '%s\n' G277 | tail -8)"; B277_FAILED=1; }
+
+[ "${B277_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §277 §SIDE-BULL-OVER-EARLY / §RISK-DAILY-LIVE 锁通过（bull 让位+负锁+两行为腿 / 指纹+间隔+失败重试+负锁+三行为腿，累计判定点 ${CNT277}）"
 echo "==> 全部通过"
 echo ""

@@ -205,7 +205,14 @@ func DecideSidePolicy(in SidePolicyInput) SidePolicyState {
 	// 2026-11-27 §SIDE-FLOW-FALLBACK：早释是有读数时的优先出口，必须在冷启动之前。
 	// earlyHold / strongIn 自身都带 marketOK，所以这段放在 !marketOK 之前也不会
 	// 成为"曾经释放过就盲持"的粘性出口——真缺数时两个条件都假，照旧落冷启动。
-	if config.CarrierSideInflowReversalEnabled() &&
+	//
+	// 2026-11-30 §SIDE-BULL-OVER-EARLY（owner 裁决）：早释原本无条件先 return，
+	// 而它的成立条件（净流入 + 放量 + 指数）在下午往往比 bull 更早、更容易满足 ⇒
+	// 状态机已经翻 bull、斜率也确认改善时，剧本仍被钉在 range/1.00，bull 的
+	// L2/L3 目标乘子（1.10/1.15）结构性拿不到。改成"bull 成立就让位"：
+	// 只让位给**已经确认**的 bull（market_state=bull 且 strongIn 且 slope 改善），
+	// 斜率缺失时 bullMode 仍为假，早释语义不变（这正是它当初存在的理由）。
+	if config.CarrierSideInflowReversalEnabled() && !bullMode &&
 		(earlyHold || (!in.InflowFaded && strongIn && volSurge && indexOK)) {
 		return earlyRangeState(in, "inflow_reversal_early", st.LatchUntilUnix)
 	}

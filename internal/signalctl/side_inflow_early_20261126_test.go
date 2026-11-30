@@ -15,7 +15,46 @@ package signalctl
 import (
 	"math"
 	"testing"
+
+	"quant-trading-v2/internal/config"
 )
+
+// TestSideInflowEarlyYieldsToConfirmedBull 2026-11-30 §SIDE-BULL-OVER-EARLY：
+// 早释原本无条件先返回，而它的条件（净流入 + 放量 + 指数）下午比 bull 更早成立 ⇒
+// 状态机已翻 bull、斜率也确认改善时剧本仍被钉在 range/1.00，bull 的 L3 乘子
+// 结构性拿不到（现网 2026-11-30 13:2x：market_delta=0.5488、状态 bull 却仍是 range）。
+func TestSideInflowEarlyYieldsToConfirmedBull(t *testing.T) {
+	in := sideInput()
+	in.MarketState = "bull"
+	in.MarketDelta = 0.55
+	in.SlopeDelta = config.CarrierSideFlowSlopeStep() // 改善确认（>= +0.15）
+	in.VolSurgeDelta = 1.0
+	in.VolValid = true
+	in.InflowReleased = true
+	in.IndexChangePct = config.CarrierSidePMIndexRisePct()
+	in.GapPct = config.CarrierSideGapHighPct()
+	st := DecideSidePolicy(in)
+	if st.Mode != SidePolicyBull || st.Reason != "bull_mirror" {
+		t.Fatalf("confirmed bull must win over early release, got mode=%s reason=%s tm=%v",
+			st.Mode, st.Reason, st.TargetMultiplier)
+	}
+	if st.TargetMultiplier != config.CarrierSideBullTargetL3() {
+		t.Fatalf("index rise + high gap must be bull L3 (%v), got %v",
+			config.CarrierSideBullTargetL3(), st.TargetMultiplier)
+	}
+}
+
+// TestSideInflowEarlyHoldsWhenBullUnconfirmed 斜率缺失时 bull 本就不成立（那正是早释
+// 存在的理由）⇒ 让位规则不许把这条退路一起吃掉。
+func TestSideInflowEarlyHoldsWhenBullUnconfirmed(t *testing.T) {
+	in := earlyInput(0.55, 1.0) // SlopeDelta=NaN
+	in.MarketState = "bull"
+	st := DecideSidePolicy(in)
+	if st.Mode != SidePolicyRange || st.Reason != "inflow_reversal_early" || st.TargetMultiplier != 1 {
+		t.Fatalf("no slope = no confirmed bull = early release must still hold range/1.0, got mode=%s reason=%s tm=%v",
+			st.Mode, st.Reason, st.TargetMultiplier)
+	}
+}
 
 // earlyInput 造一份"资金流有数、斜率缺、指数有效"的冷启动输入（今天 09:30–11:00 的现场形状）。
 func earlyInput(delta, vol float64) SidePolicyInput {
