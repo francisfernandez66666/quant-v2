@@ -5,7 +5,10 @@
 // 设计目标是"只增不减"：配置写错也删不掉内置清单，且个股（6/0/3/4/8 段）永不误伤。
 package assetclass
 
-import "strings"
+import (
+	"strings"
+	"sync/atomic"
+)
 
 // GoldETFKindPhysical 实物黄金ETF（跟踪 Au99.99 / 上海金现货）。
 const GoldETFKindPhysical = "physical"
@@ -41,28 +44,74 @@ var builtinEquity = map[string]bool{
 	"159321": true, "159315": true, "159322": true, "159562": true,
 }
 
-// extraGoldETF 由 config.json 的 gold_etf_codes 注入，支持新发ETF不改代码。
-// 只增不减：RegisterExtraGoldETF 不会删除 builtinGoldETF 中的任何条目。
-var extraGoldETF = map[string]string{}
+// extraGoldETF 由 config.json 的 gold_etf.extra_codes 注入，支持新发ETF不改代码。
+// §E-XTRA：用 atomic.Value 持有不可变整表快照（仿 llm.SetSectorCatalog），
+// 每 tick 由 SetExtraGoldETF 整表换装——删码也生效，且读侧零锁、无 map 并发读写 race。
+// 内置 20 只始终在 builtinGoldETF 静态表里，整表替换不会影响它们。
+var extraGoldETF atomic.Value
+
+func init() { extraGoldETF.Store(map[string]string{}) }
+
+// extraSnapshot 返回当前扩展表快照（只读；调用方不得修改）。
+func extraSnapshot() map[string]string {
+	v := extraGoldETF.Load()
+	if v == nil {
+		return map[string]string{}
+	}
+	return v.(map[string]string)
+}
 
 // nameKeywords 名称兜底关键词：只在 ETF 代码段内生效，个股永不命中。
 // "黄金股"放在"黄金"之前并非必须（Contains 逻辑），列出便于审阅。
 var nameKeywords = []string{"黄金", "上海金", "金ETF", "黄金股"}
 
-// RegisterExtraGoldETF 追加扩展代码；裸码须 6 位数字且市场为 SH/SZ，非法项忽略。
-// 并发安全由调用方保证（配置热重载时串行调用）；本函数不做锁，保持叶子包零依赖。
-func RegisterExtraGoldETF(codes map[string]string) {
+// SetExtraGoldETF 整表替换扩展代码（配置热更新入口，每 tick 调用）。
+// 只接受 6 位数字、SH/SZ、且落在 51/15 ETF 段的裸码；非法项静默忽略。
+// 整表语义：上一轮存在而本轮缺失的码会被删除（删码生效），内置 20 只不受影响。
+func SetExtraGoldETF(codes map[string]string) {
+	next := make(map[string]string, len(codes))
 	for raw, mkt := range codes {
-		bare := NormalizeBareCode(raw)
-		if len(bare) != 6 || !allDigits(bare) {
+		bare, m, ok := normalizeExtra(raw, mkt, true)
+		if !ok {
 			continue
 		}
-		m := strings.ToUpper(strings.TrimSpace(mkt))
-		if m != "SH" && m != "SZ" {
-			continue
-		}
-		extraGoldETF[bare] = m
+		next[bare] = m
 	}
+	extraGoldETF.Store(next)
+}
+
+// RegisterExtraGoldETF 兼容旧调用：在现有扩展表上合并（只增不删）。
+// 新路径请改用 SetExtraGoldETF；历史配置里显式写的个股段仍按原语义保留，
+// 但下一 tick 的 SetExtraGoldETF 会按 ETF 段口径重建，避免个股被实盘闸误伤。
+func RegisterExtraGoldETF(codes map[string]string) {
+	next := make(map[string]string)
+	for bare, m := range extraSnapshot() {
+		next[bare] = m
+	}
+	for raw, mkt := range codes {
+		bare, m, ok := normalizeExtra(raw, mkt, false)
+		if !ok {
+			continue
+		}
+		next[bare] = m
+	}
+	extraGoldETF.Store(next)
+}
+
+// normalizeExtra 归一并校验单条扩展码；requireETF=true 时强制 51/15 ETF 段。
+func normalizeExtra(raw, mkt string, requireETF bool) (string, string, bool) {
+	bare := NormalizeBareCode(raw)
+	if len(bare) != 6 || !allDigits(bare) {
+		return "", "", false
+	}
+	if requireETF && !IsETFCodeSegment(bare) {
+		return "", "", false
+	}
+	m := strings.ToUpper(strings.TrimSpace(mkt))
+	if m != "SH" && m != "SZ" {
+		return "", "", false
+	}
+	return bare, m, true
 }
 
 // allDigits 判断字符串是否全为 ASCII 数字，避免 unicode.IsDigit 放行全角数字。
@@ -120,7 +169,7 @@ func IsGoldETFByName(code, name string) bool {
 // 先查配置扩展表再查内置表，保证新发ETF能被覆盖到，同时内置清单不可删。
 func GoldETFMarket(code string) string {
 	bare := NormalizeBareCode(code)
-	if m, ok := extraGoldETF[bare]; ok {
+	if m, ok := extraSnapshot()[bare]; ok {
 		return m
 	}
 	if m, ok := builtinGoldETF[bare]; ok {

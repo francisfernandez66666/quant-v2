@@ -3,10 +3,13 @@ package engine
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"quant-trading-v2/internal/combat_agent"
+	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/goldsignal"
 	"quant-trading-v2/internal/notify"
+	"quant-trading-v2/internal/paper"
 )
 
 // TestFilterLiveEligibleBuysIdentity 验证个股分发恒等与黄金ETF剔除。
@@ -69,8 +72,8 @@ func TestGoldBridgeBypassesStrategyGate(t *testing.T) {
 	if s.Confidence != 1.0 {
 		t.Errorf("Confidence 应为 1.0，实到 %.2f", s.Confidence)
 	}
-	if s.Code != "518880.SH" || s.Action != "买入" {
-		t.Errorf("代码/动作错误：%s %s", s.Code, s.Action)
+	if s.Code != "518880" || s.Action != "buy" {
+		t.Errorf("代码须为裸码、动作须为英文 buy（paper 执行器口径），实到 %s %s", s.Code, s.Action)
 	}
 	if !strings.Contains(s.Reason, "黄金信号不参与个股评分") {
 		t.Error("文案须标注黄金信号不参与个股评分")
@@ -85,8 +88,8 @@ func TestGoldBridgeBypassesStrategyGate(t *testing.T) {
 		t.Fatal("无持仓时卖出信号不得下发")
 	}
 	got := buildGoldSignals([]goldsignal.Event{sell}, &mockPaper{held: map[string]bool{"518880": true}})
-	if len(got) != 1 || got[0].Action != "卖出" || got[0].AlertType != "清仓" {
-		t.Fatalf("有持仓时应下发清仓卖出：%+v", got)
+	if len(got) != 1 || got[0].Action != "sell" || got[0].AlertType != "清仓" || got[0].Direction == "做空" {
+		t.Fatalf("有持仓时应下发清仓卖出（英文 sell + 非做空方向）：%+v", got)
 	}
 }
 
@@ -94,5 +97,51 @@ func TestGoldBridgeBypassesStrategyGate(t *testing.T) {
 func TestGoldEventLevelMapping(t *testing.T) {
 	if goldEventLevel("high") != notify.LevelHigh || goldEventLevel("medium") != notify.LevelMedium || goldEventLevel("low") != notify.LevelLow {
 		t.Fatal("Level 映射错误")
+	}
+}
+
+// TestGoldBridgeUsesBareCodeAgainstRealPaper 用真实 paper.Engine 验证裸码口径能撮合。
+// 不用裸码 mock——mock 正是掩盖「518880.SH 查不到裸码行情」这个缺陷的原因。
+func TestGoldBridgeUsesBareCodeAgainstRealPaper(t *testing.T) {
+	pe := paper.NewGoldTestEngine("")
+	quotes := map[string]*data.StockInfo{
+		"518880": {Code: "518880", Name: "华安黄金ETF", Price: 8.5},
+	}
+	buy := goldsignal.Event{
+		ID: "gold@buy@20261130", Direction: "buy", Code: "518880", Market: "SH",
+		Name: "华安黄金ETF", Price: 8.5, Time: time.Now(),
+	}
+	sigs := buildGoldSignals([]goldsignal.Event{buy}, pe)
+	if len(sigs) != 1 || sigs[0].Code != "518880" {
+		t.Fatalf("桥接必须输出裸码：%+v", sigs)
+	}
+	pe.OnSignals(sigs, quotes)
+	if got := len(pe.Trades()); got != 1 {
+		t.Fatalf("真实撮合应成交 1 笔，实到 %d（裸码口径断裂会在这里暴露）", got)
+	}
+}
+
+// TestGoldBridgeSellsAllHoldingsRealPaper 用真实 paper.Engine 验证两只不同 ETF 都能被卖出。
+func TestGoldBridgeSellsAllHoldingsRealPaper(t *testing.T) {
+	pe := paper.NewGoldTestEngine("")
+	quotes := map[string]*data.StockInfo{
+		"518880": {Code: "518880", Name: "实物黄金ETF", Price: 8.5},
+		"159562": {Code: "159562", Name: "黄金股ETF", Price: 1.5},
+	}
+	now := time.Now()
+	// 注入昨日持仓（T+1：当日买入不可卖，卖出链路测试须用隔夜仓）。
+	pe.SeedGoldTestHolding("518880", "实物黄金ETF", 1100, 8.5)
+	pe.SeedGoldTestHolding("159562", "黄金股ETF", 6600, 1.5)
+	sells := []goldsignal.Event{
+		{ID: "gold@bear@20261130", Direction: "bear", Code: "518880", Market: "SH", Name: "实物黄金ETF", Price: 8.5, Time: now},
+		{ID: "gold@bear@20261130", Direction: "bear", Code: "159562", Market: "SZ", Name: "黄金股ETF", Price: 1.5, Time: now},
+	}
+	sigs := buildGoldSignals(sells, pe)
+	if len(sigs) != 2 {
+		t.Fatalf("两只持仓应各出一条卖单，实到 %d", len(sigs))
+	}
+	pe.OnSignals(sigs, quotes)
+	if pe.Holds("518880") || pe.Holds("159562") {
+		t.Fatal("两只持仓都应被清仓（Direction=做空 会导致 SellAction 返回空）")
 	}
 }

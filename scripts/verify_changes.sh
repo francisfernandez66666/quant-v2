@@ -30912,18 +30912,19 @@ go test ./internal/store -run 'TestDailyBasicDerive' -count=1 >/dev/null 2>&1 \
 [ "${B273_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §273 §DAILY-BASIC-DERIVE 锁通过（量纲/只填空/CLI 接线/行为腿，累计判定点 ${CNT273}）"
 echo ""
-echo "==> 273 §GOLD-NO-LIVE（黄金ETF只信号+模拟盘，实盘零参与）..."
-fail273() {
-	echo "--- FAIL: §273 $*"
+# ── §274 §GOLD-NO-LIVE（2026-11-30：黄金ETF只信号+模拟盘，实盘零参与，由 gold 分支合入）──
+echo "==> 274 §GOLD-NO-LIVE（黄金ETF只信号+模拟盘，实盘零参与）..."
+fail274() {
+	echo "--- FAIL: §274 $*"
 	FAIL=1
-	B273_FAILED=1
+	B274_FAILED=1
 }
-CNT273=0
-B273_FAILED=0
+CNT274=0
+B274_FAILED=0
 
 # ① 20 只内置黄金ETF清单完整（14 实物 + 6 黄金股）
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "assetclass 内置清单不完整（§273 ①）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "assetclass 内置清单不完整（§274 ①）"
 import pathlib, re
 p = pathlib.Path("internal/assetclass/assetclass.go")
 assert p.exists(), "缺 assetclass.go"
@@ -30937,8 +30938,8 @@ assert set(codes) == want, f"清单不符：缺{want-set(codes)} 多{set(codes)-
 PY
 
 # ② 实盘自动分发入口过滤黄金ETF，且在 len==0 早退之前
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "dispatch_live 过滤锚点漂移（§273 ②）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "dispatch_live 过滤锚点漂移（§274 ②）"
 import pathlib
 s = pathlib.Path("internal/engine/dispatch_live.go").read_text(encoding="utf-8")
 f = s.find("buys = filterLiveEligibleBuys(buys)")
@@ -30948,13 +30949,13 @@ assert "func filterLiveEligibleBuys" in s and "assetclass.IsGoldETF(s.Code, s.Na
 PY
 
 # ③ 手动下单拒单文案在位
-CNT273=$((CNT273 + 1))
+CNT274=$((CNT274 + 1))
 grep -qF '黄金相关ETF只支持信号与模拟盘交易，不开放实盘委托' internal/server/qmt.go \
-	|| fail273 "手动下单拒单文案缺失（§273 ③）"
+	|| fail274 "手动下单拒单文案缺失（§274 ③）"
 
 # ④ goldsignal 单文件存在、import 无交易/推送包、双源符号在位
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "goldsignal 依赖边界或双源符号不符（§273 ④）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "goldsignal 依赖边界或双源符号不符（§274 ④）"
 import pathlib, re
 s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
 imports = "\n".join(re.findall(r'quant-trading-v2/internal/([a-z_]+)"', s))
@@ -30965,8 +30966,8 @@ assert "SymbolAU0" in s and "SymbolXAU" in s, "双源 symbol 常量缺失"
 PY
 
 # ⑤ 盈利卖出阈值默认 8.0（限定 config 与 goldsignal 文件）
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "盈利卖出阈值非 8.0（§273 ⑤）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "盈利卖出阈值非 8.0（§274 ⑤）"
 import pathlib
 c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
 g = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
@@ -30975,8 +30976,8 @@ assert "profitTakeDefault = 8.0" in g, "goldsignal 默认阈值非 8.0"
 PY
 
 # ⑥ 出租契约冻结：order_fields.json fields=24、gate.go checks=15（现算，不写死哈希）
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "出租契约字段/checks 计数漂移（§273 ⑥）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "出租契约字段/checks 计数漂移（§274 ⑥）"
 import pathlib, json, re
 o = json.loads(pathlib.Path("qmt_gateway/contract/order_fields.json").read_text(encoding="utf-8"))
 fields = o.get("fields") if isinstance(o, dict) else o
@@ -30991,8 +30992,8 @@ assert checks == 15, f"risk/gate.go checks 应为15，实到{checks}"
 PY
 
 # ⑦ 两处 overseas 黄金例外文本在位
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "overseas 黄金例外缺失（§273 ⑦）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "overseas 黄金例外缺失（§274 ⑦）"
 import pathlib
 c = pathlib.Path("internal/newsagent/classifier.go").read_text(encoding="utf-8")
 l = pathlib.Path("internal/llm/llm.go").read_text(encoding="utf-8")
@@ -31002,8 +31003,8 @@ assert "不得按" in l and "海外行情播报" in l, "llm.go 缺黄金例外"
 PY
 
 # ⑧ 宏观字段与支撑/压力/长期看空符号在位（粗粒度负锁交给行为腿）
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "宏观/支撑压力/长期看空符号缺失（§273 ⑧）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "宏观/支撑压力/长期看空符号缺失（§274 ⑧）"
 import pathlib
 s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
 for sym in ["RealRateDirection","WarImpact","CalcSupportResistance","NearSupport","HasRoomToResistance","LongBearish","WarBuyBlocked"]:
@@ -31011,8 +31012,8 @@ for sym in ["RealRateDirection","WarImpact","CalcSupportResistance","NearSupport
 PY
 
 # ⑨ 桥接层存在、直调 OnSignals、不调用 SetStrategyPools
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "桥接层锚点不符（§273 ⑨）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "桥接层锚点不符（§274 ⑨）"
 import pathlib
 s = pathlib.Path("internal/engine/gold_paper_bridge.go").read_text(encoding="utf-8")
 assert "func (r *Registry) DispatchGoldPaper" in s, "缺 DispatchGoldPaper"
@@ -31022,8 +31023,8 @@ assert 'StrategyType: ""' in s, "黄金信号须走空主池"
 PY
 
 # ⑩ 既有个股链路锚点未变（dispatchPaperSignals / signalctl 白名单）
-CNT273=$((CNT273 + 1))
-python3 - <<'PY' || fail273 "既有个股链路锚点漂移（§273 ⑩）"
+CNT274=$((CNT274 + 1))
+python3 - <<'PY' || fail274 "既有个股链路锚点漂移（§274 ⑩）"
 import pathlib
 r = pathlib.Path("internal/engine/registry.go").read_text(encoding="utf-8")
 c = pathlib.Path("internal/signalctl/signalctl.go").read_text(encoding="utf-8")
@@ -31032,14 +31033,192 @@ assert "dragon" in c and "double_bump" in c, "signalctl 白名单锚点漂移"
 PY
 
 # ⑪ 行为腿：黄金相关断言全绿
-CNT273=$((CNT273 + 1))
-GO273_RC=0
+CNT274=$((CNT274 + 1))
+GO274_RC=0
 go test ./internal/assetclass ./internal/goldsignal ./internal/engine -count=1 \
 	-run 'TestIsGoldETF|TestBuiltinGoldETFSet|TestFilterLiveEligibleBuysIdentity|TestDualSource|TestSupportResistance|TestBuySignalRequiresDualConfirm|TestBearishAndProfitExitTexts|TestMacro|TestWarNeverImpliesBullish|TestNoStockTradingImports|TestGoldBridge|TestGoldEventLevel|TestTakeProfitDefault' \
-	>/dev/null 2>&1 || GO273_RC=$?
-[ "$GO273_RC" = "0" ] || fail273 "黄金行为腿未过（退出码 ${GO273_RC}）"
+	>/dev/null 2>&1 || GO274_RC=$?
+[ "$GO274_RC" = "0" ] || fail274 "黄金行为腿未过（退出码 ${GO274_RC}）"
 
-[ "${B273_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §273 §GOLD-NO-LIVE 锁通过（20只清单/实盘双闸/桥接隔离/宏观三锥/契约冻结，累计判定点 ${CNT273}）"
+[ "${B274_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §274 §GOLD-NO-LIVE 锁通过（20只清单/实盘双闸/桥接隔离/宏观三锥/契约冻结，累计判定点 ${CNT274}）"
+echo "==> 全部通过"
+echo ""
+
+# ── §275 §GOLD-LINKAGE（2026-11-30：黄金合入修复接线锁，只新增不改既有段）──
+echo "==> 275 §GOLD-LINKAGE（裸码口径/执行动作/独立缓存/配置热更/交易日/反摆设锁）..."
+fail275() {
+	echo "--- FAIL: §275 $*"
+	FAIL=1
+	B275_FAILED=1
+}
+CNT275=0
+B275_FAILED=0
+
+# ① 桥接 code 口径：裸码，禁止拼 .SH/.SZ
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "桥接 code 口径漂移（§275 ①）"
+import pathlib, re
+s = pathlib.Path("internal/engine/gold_paper_bridge.go").read_text()
+assert re.search(r"Code:\s+ev\.Code,", s), "Signal.Code 必须为裸码"
+assert 'ev.Code + "." + ev.Market' not in s, "不得拼 .SH/.SZ 后缀"
+PY
+
+# ② 真实 paper 撮合行为腿（裸码口径能成交）
+CNT275=$((CNT275 + 1))
+go test ./internal/engine -count=1 -run 'TestGoldBridgeUsesBareCodeAgainstRealPaper' >/dev/null 2>&1 \
+	|| fail275 "裸码真实撮合行为腿未过（§275 ②）"
+
+# ③ 逐仓全量卖出：Event.ID 旧形状 + 两仓真实成交
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "Event.ID 形状漂移（§275 ③）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert '"gold@" + direction + "@" + cntime.DayCompactOf(now)' in s, "Event.ID 须保持旧形状"
+PY
+G275_RC=0
+go test ./internal/engine -count=1 -run 'TestGoldBridgeSellsAllHoldingsRealPaper' >/dev/null 2>&1 || G275_RC=$?
+go test ./internal/goldsignal -count=1 -run 'TestBearExitCoversAllHoldings|TestProfitExitCoversAllHoldings' >/dev/null 2>&1 || G275_RC=$?
+[ "$G275_RC" = "0" ] || fail275 "逐仓卖出行为腿未过（§275 ③）"
+
+# ④ 外部行情 HTTP 超时（不使用无超时 DefaultClient）
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "行情 HTTP 超时锚点漂移（§275 ④）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "http.Client{Timeout: 10 * time.Second}" in s, "行情 client 须独立且 10s 超时"
+assert "client = http.DefaultClient" not in s, "禁止无超时的 DefaultClient"
+PY
+
+# ⑤ 黄金侧独立新闻缓存（不动 data 层）
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "黄金新闻缓存锚点漂移（§275 ⑤）"
+import pathlib
+p = pathlib.Path("internal/goldsignal/gold_news_cache.go")
+assert p.exists(), "缺新增的黄金专属缓存文件"
+s = p.read_text()
+for sym in ["clsNewsTTL", "clsNewsNegTTL", "refreshing atomic.Bool", "last-known-good"]:
+    assert sym in s, f"缓存缺锚点 {sym}"
+g = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "r.newsCache.Get(ctx)" in g, "fetchMacro 必须改走黄金侧缓存"
+assert "r.market.GetCLSNews" not in g, "黄金侧不得直调 data.GetCLSNews"
+c = pathlib.Path("internal/data/cls.go").read_text()
+assert "func (m *MarketAPI) GetCLSNews" in c, "data 层 GetCLSNews 不得被删除"
+PY
+
+# ⑥ LLM 签名去重
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "宏观签名去重锚点漂移（§275 ⑥）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "crypto/sha256" in s and "func newsSignature" in s, "缺标准库 sha256 签名去重"
+assert "macroSigTTL" in s, "缺签名复用 TTL"
+PY
+go test ./internal/goldsignal -count=1 -run 'TestMacroJudgementDedup|TestGoldNewsCacheTTL' >/dev/null 2>&1 \
+	|| fail275 "缓存/签名行为腿未过（§275 ⑥）"
+
+# ⑦ 配置每 tick 现读 + 独立校验（不改 config.Validate）
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "配置热更新接线漂移（§275 ⑦）"
+import pathlib
+m = pathlib.Path("cmd/quant/main.go").read_text()
+i = m.find("case <-ticker.C:")
+seg = m[i:i+900]
+assert "cfgMgr.Get()" in seg, "tick 内必须现读配置"
+assert "SetExtraGoldETF" in seg and "SetTakeProfitPct" in seg, "tick 内必须刷新扩展码与止盈阈值"
+v = pathlib.Path("internal/config/validate_gold.go")
+assert v.exists() and "func ValidateGoldConfig" in v.read_text(), "缺新增的独立黄金配置校验"
+PY
+
+# ⑧ 识别表 atomic 整表替换 + ETF 段守卫（-race）
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "识别表并发安全锚点漂移（§275 ⑧）"
+import pathlib
+s = pathlib.Path("internal/assetclass/assetclass.go").read_text()
+assert "extraGoldETF atomic.Value" in s and "func SetExtraGoldETF" in s, "扩展表须 atomic 整表替换"
+assert "requireETF" in s and "IsETFCodeSegment(bare)" in s, "须校验 51/15 ETF 段"
+PY
+go test -race ./internal/assetclass -count=1 -run 'TestExtraGoldETFReplaceAndConcurrentRead' >/dev/null 2>&1 \
+	|| fail275 "扩展表并发行为腿未过（§275 ⑧）"
+
+# ⑨ 战争分档按交易日
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "交易日分档锚点漂移（§275 ⑨）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "data.TradingDaysUntil" in s and "data.TradingDayDate" in s, "warDays 须走交易日口径"
+assert "Hours() / 24" not in s, "不得再用自然日高频差"
+PY
+go test ./internal/goldsignal -count=1 -run 'TestWarDaysCountTradingDays' >/dev/null 2>&1 \
+	|| fail275 "交易日分档行为腿未过（§275 ⑨）"
+
+# ⑩ 跨重启状态独立落盘
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "黄金状态持久化锚点漂移（§275 ⑩）"
+import pathlib
+s = pathlib.Path("internal/goldsignal/gold_state.go").read_text()
+assert "gold_state.json" in s and "fileutil.AtomicWrite" in s, "缺独立状态文件原子写"
+assert "cntime.DayCompactOf" in s, "state 日切须用北京自然日"
+PY
+go test ./internal/goldsignal -count=1 -run 'TestGoldStateSurvivesRestart' >/dev/null 2>&1 \
+	|| fail275 "状态重启行为腿未过（§275 ⑩）"
+
+# ⑪ 交易窗口走 cntime 北京时间
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "交易窗口时区锚点漂移（§275 ⑪）"
+import pathlib
+s = pathlib.Path("cmd/quant/main.go").read_text()
+assert "inGoldTradingWindow(cntime.Now())" in s, "窗口判断须用 cntime.Now()"
+assert "inGoldTradingWindow(time.Now())" not in s, "禁止宿主时区"
+PY
+go test ./cmd/quant -count=1 -run 'TestGoldTradingWindowBeijing' >/dev/null 2>&1 \
+	|| fail275 "交易窗口行为腿未过（§275 ⑪）"
+
+# ⑫ 反摆设锁：黄金两段 -run 的测试名必须真实存在（Go -run 是前缀正则）
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "门禁行为腿存在空匹配测试名（§275 ⑫）"
+import pathlib, re
+gate = pathlib.Path("scripts/verify_changes.sh").read_text(errors="ignore")
+parts = re.split(r'(?m)^echo "==> ', gate)
+seg = "\n".join(p for p in parts if p.startswith(("274 ", "275 ")))
+src = "\n".join(p.read_text(errors="ignore") for p in pathlib.Path(".").rglob("*_test.go"))
+patterns = []
+for m in re.finditer(r"-run\s+'([^']+)'", seg):
+    patterns += [n for n in m.group(1).split("|") if n.startswith("Test")]
+missing = sorted({n for n in patterns
+                  if not re.search(r"^func " + re.escape(n) + r"\w*\(", src, re.M)})
+assert not missing, f"黄金门禁引用了不存在的测试: {missing}"
+PY
+
+# ⑬ 前后端 20 只黄金 ETF 同值
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "前后端黄金 ETF 清单不同值（§275 ⑬）"
+import pathlib, re
+js = pathlib.Path("web/src/utils/stockCode.js").read_text()
+m = re.search(r"const GOLD_ETF_MARKET = \{(.*?)\}", js, re.S)
+assert m, "前端 GOLD_ETF_MARKET 缺失"
+front = set(re.findall(r"\b(\d{6})\s*:", m.group(1)))
+go = pathlib.Path("internal/assetclass/assetclass.go").read_text()
+m = re.search(r"var builtinGoldETF = map\[string\]string\{(.*?)\n\}", go, re.S)
+assert m, "后端 builtinGoldETF 缺失"
+back = set(re.findall(r'"(\d{6})"\s*:', m.group(1)))
+assert len(back) == 20 and front == back, f"清单不同值：缺{back-front} 多{front-back}"
+PY
+
+# ⑭ 宏观快照并发安全 + 执行动作口径（英文 buy/sell，卖出非"做空"方向）
+CNT275=$((CNT275 + 1))
+python3 - <<'PY' || fail275 "宏观/执行动作锚点漂移（§275 ⑭）"
+import pathlib, re
+s = pathlib.Path("internal/goldsignal/gold_signal.go").read_text()
+assert "var latestMacro atomic.Value" in s and "func setLatestMacro" in s, "宏观快照须原子换装"
+b = pathlib.Path("internal/engine/gold_paper_bridge.go").read_text()
+assert re.search(r'Action:\s+"buy"', b) and 'Action = "sell"' in b, "执行动作须英文 buy/sell"
+assert 's.Direction = "卖出"' in b, "卖出方向不得为做空（SellAction 会返回空）"
+PY
+go test -race ./internal/goldsignal -count=1 -run 'TestLatestMacroConcurrentSafe|TestBearishAndProfitExitTexts' >/dev/null 2>&1 \
+	|| fail275 "宏观并发行为腿未过（§275 ⑭）"
+
+[ "${B275_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §275 §GOLD-LINKAGE 锁通过（裸码/执行动作/缓存/配置/交易日/反摆设锁，累计判定点 ${CNT275}）"
 echo "==> 全部通过"
 echo ""

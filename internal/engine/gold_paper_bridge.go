@@ -20,8 +20,8 @@ import (
 )
 
 // buildGoldSignals 把 gold Event 映射为 paper 可消费的 Signal（只在本文件内）。
-// 买入：Action="买入"、StrategyType=""（走主池）、Confidence=1.0（越过池纪律 MinScore）。
-// 卖出：Action="卖出"、AlertType="清仓"，只在账号持有该 code 时由调用方下发。
+// 买入：Action="buy"（paper 执行器只认英文）、StrategyType=""（走主池）、Confidence=1.0。
+// 卖出：Action="sell"、Direction="卖出"（非做空）、AlertType="清仓"，只在账号持有该 code 时下发。
 // Confidence=1.0 不表示个股评分；文案已标注"黄金信号不参与个股评分"。
 func buildGoldSignals(events []goldsignal.Event, pe interface{ Holds(string) bool }) []combat_agent.Signal {
 	out := make([]combat_agent.Signal, 0, len(events))
@@ -33,12 +33,15 @@ func buildGoldSignals(events []goldsignal.Event, pe interface{ Holds(string) boo
 			}
 		}
 		s := combat_agent.Signal{
-			ID:           ev.ID,
-			Code:         ev.Code + "." + ev.Market,
-			Name:         ev.Name,
-			Strategy:     "黄金ETF双源",
-			Direction:    "做多",
-			Action:       "买入",
+			ID: ev.ID,
+			// §GOLD-BARE-CODE 裸码口径：自选/fetcher 快照/paper 持仓 key 全用裸码；
+			// 带 .SH/.SZ 后缀会让 paper.OnSignals 的 quotes[s.Code] 查不到行情而 100% 拒单。
+			Code:      ev.Code,
+			Name:      ev.Name,
+			Strategy:  "黄金ETF双源",
+			Direction: "做多",
+			// §GOLD-EXEC-ACTION：paper.OnSignals 只认英文 "buy"；中文"买入"会被静默跳过。
+			Action:       "buy",
 			StrategyType: "", // 走 "" 主池，不加 gold 池、不改 SetStrategyPools
 			Price:        ev.Price,
 			Confidence:   1.0,
@@ -46,9 +49,11 @@ func buildGoldSignals(events []goldsignal.Event, pe interface{ Holds(string) boo
 			GeneratedAt:  ev.Time,
 		}
 		if ev.Direction == "bear" || ev.Direction == "profit" {
-			s.Action = "卖出"
+			s.Action = "sell"
 			s.AlertType = "清仓"
-			s.Direction = "做空"
+			// SellAction 对 Direction="做空" 且非做空战法的信号返回空（当作开仓语义），
+			// 卖出会被 paper 整体跳过；此处必须用非"做空"方向词。
+			s.Direction = "卖出"
 		}
 		out = append(out, s)
 	}

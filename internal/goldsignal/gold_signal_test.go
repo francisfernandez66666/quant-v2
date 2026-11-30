@@ -2,15 +2,18 @@ package goldsignal
 
 import (
 	"context"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/data"
 )
 
 // mockProvider 可注入的行情源，用于测试双源共振与降级，不依赖外部 HTTP。
@@ -356,14 +359,151 @@ func TestTakeProfitDefault(t *testing.T) {
 	xau := Quote{Symbol: SymbolXAU, Price: 100, PrevRef: 99}
 	// 7.99% 收益 → 不发。
 	h7 := []holding{{code: "518880", costPrice: 100, price: 107.99, qty: 100}}
-	if ev := r.profitExit(cntime.Now(), h7, nil, nil, au, xau); ev != nil {
+	if evs := r.profitExit(cntime.Now(), h7, nil, nil, au, xau); len(evs) != 0 {
 		t.Fatal("7.99% 不应发盈利卖出")
 	}
 	// 8.00% → 发。
 	h8 := []holding{{code: "518880", costPrice: 100, price: 108.00, qty: 100}}
-	if ev := r.profitExit(cntime.Now(), h8, nil, nil, au, xau); ev == nil || !strings.Contains(ev.Text, "盈利卖出") {
-		t.Fatalf("8.00%% 应发盈利卖出：%+v", ev)
+	if evs := r.profitExit(cntime.Now(), h8, nil, nil, au, xau); len(evs) != 1 || !strings.Contains(evs[0].Text, "盈利卖出") {
+		t.Fatalf("8.00%% 应发盈利卖出：%+v", evs)
 	}
+}
+
+// TestBearishAndProfitExitTexts 验证看跌/盈利卖出文案与 Level（门禁行为腿真实测试，替掉空匹配摆设锁）。
+func TestBearishAndProfitExitTexts(t *testing.T) {
+	au := Quote{Symbol: SymbolAU0, Price: 95, PrevRef: 100, Valid: true}
+	xau := Quote{Symbol: SymbolXAU, Price: 3500, PrevRef: 3600, Valid: true}
+	holdings := []holding{{code: "518880", market: "SH", name: "华安黄金ETF", qty: 100, costPrice: 100, price: 108}}
+	r := NewRunner(&mockProvider{}, nil, nil, t.TempDir())
+	evs := r.profitExit(cntime.Now(), holdings, nil, nil, au, xau)
+	if len(evs) != 1 || evs[0].Level != "high" || !strings.Contains(evs[0].Text, "盈利卖出") {
+		t.Fatalf("盈利卖出文案/等级不符：%+v", evs)
+	}
+	bear := r.bearExit(cntime.Now(), holdings, MacroSnapshot{RealRateDirection: "上行", USD: "升值"},
+		SupportResistance{}, SupportResistance{}, au, xau, nil)
+	// 技术止损（-2%）应即时触发且文案含「看跌」。
+	if len(bear) != 1 || bear[0].Level != "high" || !strings.Contains(bear[0].Text, "看跌") {
+		t.Fatalf("看跌文案/等级不符：%+v", bear)
+	}
+}
+
+// TestBearExitCoversAllHoldings 验证逐仓全量卖出：两只不同 ETF 应各出一条，Code 不同、ID 保持旧形状。
+func TestBearExitCoversAllHoldings(t *testing.T) {
+	au := Quote{Symbol: SymbolAU0, Price: 95, PrevRef: 100, Valid: true}
+	xau := Quote{Symbol: SymbolXAU, Price: 3600, PrevRef: 3600, Valid: true}
+	holdings := []holding{
+		{code: "518880", market: "SH", name: "实物黄金", qty: 100},
+		{code: "159562", market: "SZ", name: "黄金股", qty: 100},
+	}
+	r := NewRunner(&mockProvider{}, nil, nil, t.TempDir())
+	evs := r.bearExit(cntime.Now(), holdings, MacroSnapshot{}, SupportResistance{}, SupportResistance{}, au, xau, nil)
+	if len(evs) != 2 || evs[0].Code == evs[1].Code {
+		t.Fatalf("两只持仓应各出一条卖单：%+v", evs)
+	}
+	for _, ev := range evs {
+		if !strings.HasPrefix(ev.ID, "gold@bear@") {
+			t.Fatalf("Event.ID 必须保持旧形状，实到 %q", ev.ID)
+		}
+	}
+}
+
+// TestProfitExitCoversAllHoldings 验证两只盈利 ETF 各出一条卖出事件（不漏卖第二仓）。
+func TestProfitExitCoversAllHoldings(t *testing.T) {
+	au := Quote{Symbol: SymbolAU0, Price: 100, PrevRef: 99}
+	xau := Quote{Symbol: SymbolXAU, Price: 3600, PrevRef: 3590}
+	holdings := []holding{
+		{code: "518880", market: "SH", name: "实物黄金", qty: 100, costPrice: 100, price: 108},
+		{code: "159562", market: "SZ", name: "黄金股", qty: 100, costPrice: 100, price: 109},
+	}
+	r := NewRunner(&mockProvider{}, nil, nil, t.TempDir())
+	evs := r.profitExit(cntime.Now(), holdings, nil, nil, au, xau)
+	if len(evs) != 2 || evs[0].Code == evs[1].Code {
+		t.Fatalf("两只盈利持仓应各出一条：%+v", evs)
+	}
+}
+
+// TestMacroJudgementDedup 验证标题签名稳定且变化可识别（LLM 跳过判据的核心）。
+func TestMacroJudgementDedup(t *testing.T) {
+	news := []data.NewsItem{{Title: "美债实际利率上行"}, {Title: "地缘冲突升级"}}
+	sig := newsSignature(news)
+	if sig == "" || sig != newsSignature(news) {
+		t.Fatal("相同标题列表签名须稳定")
+	}
+	if sig == newsSignature([]data.NewsItem{{Title: "地缘冲突升级"}, {Title: "美债实际利率上行"}}) {
+		t.Fatal("标题序列变化应产生不同签名")
+	}
+	// 无 LLM 客户端时降级，不触发任何调用（签名去重路径的最小行为腿）。
+	r := NewRunner(&mockProvider{}, nil, nil, t.TempDir())
+	r.macroSig, r.macroAt = sig, cntime.Now()
+	if got := r.fetchMacro(context.Background(), cntime.Now()); got.Bias == "" {
+		t.Fatal("降级宏观快照不应为空")
+	}
+}
+
+// TestWarDaysCountTradingDays 验证战争分档按交易日：周五→周一为 1，而非自然日 3。
+func TestWarDaysCountTradingDays(t *testing.T) {
+	fri := time.Date(2026, 11, 27, 15, 0, 0, 0, cntime.Loc)
+	mon := time.Date(2026, 11, 30, 15, 0, 0, 0, cntime.Loc)
+	got := data.TradingDaysUntil(data.TradingDayDate(fri), data.TradingDayDate(mon))
+	if got != 1 {
+		t.Fatalf("周五→周一应为 1 个交易日，实到 %d", got)
+	}
+}
+
+// TestGoldStateSurvivesRestart 验证状态跨重启回填与跨日清零。
+func TestGoldStateSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	r1 := NewRunner(&mockProvider{}, nil, nil, dir)
+	r1.firstBuy = cntime.Now()
+	r1.firstWarDay = "20261127"
+	r1.saveState()
+	r2 := NewRunner(&mockProvider{}, nil, nil, dir)
+	if r2.firstBuy.IsZero() || r2.firstWarDay != "20261127" {
+		t.Fatalf("重启后状态未回填：%+v", r2)
+	}
+}
+
+// TestGoldNewsCacheTTL 验证黄金侧缓存：TTL 内单次取数、失败保留旧值。
+func TestGoldNewsCacheTTL(t *testing.T) {
+	calls := 0
+	c := &newsCache{fetch: func(ctx context.Context) ([]data.NewsItem, error) {
+		calls++
+		return []data.NewsItem{{Title: "黄金宏观快讯"}}, nil
+	}}
+	ctx := context.Background()
+	if _, err := c.Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("TTL 内应只取数 1 次，实到 %d", calls)
+	}
+	c.fetch = func(ctx context.Context) ([]data.NewsItem, error) {
+		return nil, fmt.Errorf("upstream down")
+	}
+	c.at = time.Time{} // 强制过期
+	got, err := c.Get(ctx)
+	if err == nil || len(got) != 1 {
+		t.Fatalf("失败应保留 last-known-good：got=%+v err=%v", got, err)
+	}
+}
+
+// TestLatestMacroConcurrentSafe 验证宏观快照并发读写（-race 下验证）。
+func TestLatestMacroConcurrentSafe(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				setLatestMacro(MacroSnapshot{Summary: "读写测试", AsOf: cntime.Now()})
+				_ = LatestMacro()
+			}
+		}(i)
+	}
+	wg.Wait()
 }
 
 // TestDailyKProbe 两源近 20 日日K可算支撑/压力；缺日K时降级。

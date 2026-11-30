@@ -8,6 +8,8 @@ package goldsignal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -50,7 +53,8 @@ const (
 	technicalStopPct  = 0.02  // 较基准 -2% 技术止损
 	confirmWindow     = 5 * time.Minute
 	cooldownWindow    = 30 * time.Minute
-	exitPctHigh       = 0.05 // 回撤参与盈利卖出的高点回溯窗口（5 日，天数见下）
+	macroSigTTL       = 5 * time.Minute // 新闻标题未变时的宏观结论复用上限
+	exitPctHigh       = 0.05            // 回撤参与盈利卖出的高点回溯窗口（5 日，天数见下）
 	drawbackDays      = 5
 	profitTakeDefault = 8.0
 )
@@ -119,14 +123,28 @@ type MacroSnapshot struct {
 }
 
 // latestMacro 保存最近一次 MacroJudge 结果，供 consult 层只读引用（engine → goldsignal 单向）。
-var latestMacro = MacroSnapshot{
-	RateStance: "未知", RealRateDirection: "未知", USD: "未知",
-	WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
-	Summary: "资讯判断暂不可用", AsOf: time.Now(),
+// §GOLD-LINKAGE：15s 生产 goroutine 写、咨询读，改用 atomic.Value 存值快照消除数据竞争。
+var latestMacro atomic.Value
+
+func init() {
+	latestMacro.Store(MacroSnapshot{
+		RateStance: "未知", RealRateDirection: "未知", USD: "未知",
+		WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
+		Summary: "资讯判断暂不可用", AsOf: time.Now(),
+	})
 }
 
 // LatestMacro 返回最近一次宏观结论的只读快照（值拷贝）。
-func LatestMacro() MacroSnapshot { return latestMacro }
+func LatestMacro() MacroSnapshot {
+	v := latestMacro.Load()
+	if v == nil {
+		return MacroSnapshot{}
+	}
+	return v.(MacroSnapshot)
+}
+
+// setLatestMacro 原子换装宏观快照（唯一写入口）。
+func setLatestMacro(m MacroSnapshot) { latestMacro.Store(m) }
 
 // SinaFuturesProvider 默认 provider：新浪财经的期货/外盘行情，两个 symbol 一次 HTTP 取回。
 // 用注入的 HTTPClient 便于测试替换（不承诺上游稳定）。
@@ -138,7 +156,9 @@ type SinaFuturesProvider struct {
 func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (Quote, error) {
 	client := p.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		// §GOLD-LINKAGE 数据源口径：独立 client + 10s 超时（同 data.NewMarketAPI/NewTHSClient），
+		// 不用无超时的 http.DefaultClient，避免上游挂起卡死 15s 轮询 goroutine。
+		client = &http.Client{Timeout: 10 * time.Second}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sinaQuoteURL, nil)
 	if err != nil {
@@ -176,7 +196,9 @@ func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (Quote, 
 func (p *SinaFuturesProvider) Daily(ctx context.Context, symbol string, n int) ([]Bar, error) {
 	client := p.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		// §GOLD-LINKAGE 数据源口径：独立 client + 10s 超时（同 data.NewMarketAPI/NewTHSClient），
+		// 不用无超时的 http.DefaultClient，避免上游挂起卡死 15s 轮询 goroutine。
+		client = &http.Client{Timeout: 10 * time.Second}
 	}
 	url := sinaDailyURL(symbol, n)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -666,8 +688,12 @@ type Runner struct {
 	// 这是唯一从外部拿价的通道，不引入 engine 包依赖（函数签名只用 data.StockInfo）。
 	QuoteFn       func() map[string]*data.StockInfo
 	dataDir       string
+	newsCache     *newsCache           // 黄金专属财联社缓存，不动 data 层
+	macroSig      string               // 新闻标题签名，未变则跳过 LLM
+	macroAt       time.Time            // 上次宏观判定时刻
 	cooldown      map[string]time.Time // key = code+direction，保存最近发出时间
-	firstWar      time.Time            // 首次观测到 War=true 的时间，供战争分档
+	firstWarDay   string               // 首次 War=true 的交易日 YYYYMMDD（按交易日分档）
+	stateDay      string               // 上次状态日切（北京自然日，与事件日志同尺度）
 	firstBuy      time.Time            // 首次满足买入判据的时间，供 5 分钟确认窗
 	firstBear     time.Time            // 首次满足宏观看空的时间，供 5 分钟确认窗
 	fomcHikes     int                  // 最近连续加息次数（由资讯抽取，取不到为 0）
@@ -692,17 +718,21 @@ func NewRunner(provider Provider, llmClient *llm.Client, market *data.MarketAPI,
 	if dir == "" {
 		dir = dataDir()
 	}
-	return &Runner{
+	r := &Runner{
 		provider: provider, llmClient: llmClient, market: market,
 		dataDir: dir, cooldown: map[string]time.Time{},
+		newsCache:     newNewsCache(market),
 		takeProfitPct: profitTakeDefault,
 	}
+	r.loadState()
+	return r
 }
 
 // RunOnce 执行一轮：取双源行情与日K → 宏观判定 → 按 §4.3 生成观察/买入/看跌/盈利卖出事件。
 // 本函数不访问 engine/paper 写句柄；持仓判断只读 paper.json 快照。
 func (r *Runner) RunOnce(ctx context.Context) []Event {
 	now := cntime.Now()
+	r.rollDay(now) // 北京自然日日切：清分钟级确认窗，战争锚点保留
 	// 双源行情：任一源失效只出"观察"级提醒，两源都失效无信号。
 	au, errAU := r.provider.Quote(ctx, SymbolAU0)
 	xau, errXAU := r.provider.Quote(ctx, SymbolXAU)
@@ -730,32 +760,34 @@ func (r *Runner) RunOnce(ctx context.Context) []Event {
 
 	// 宏观资讯：LLM 不可用则全未知降级，不伪造方向。
 	macro := r.fetchMacro(ctx, now)
-	latestMacro = macro
+	setLatestMacro(macro)
 
-	// 战争首次观测时间：用于 §4.3 的 0–5 / 6–25 交易日分档。
+	// 战争分档按交易日：周五首次观测到周一才算第 1 个交易日，不能用自然日。
 	warDays := -1
 	if macro.War {
-		if r.firstWar.IsZero() {
-			r.firstWar = now
+		if r.firstWarDay == "" {
+			r.firstWarDay = data.TradingDayDate(now)
+			r.saveState()
 		}
-		warDays = int(now.Sub(r.firstWar).Hours() / 24)
-	} else {
-		r.firstWar = time.Time{}
+		warDays = data.TradingDaysUntil(r.firstWarDay, data.TradingDayDate(now))
+	} else if r.firstWarDay != "" {
+		r.firstWarDay = ""
+		r.saveState()
 	}
 
 	// 持仓只读：按各账号 paper.json 找黄金ETF持仓，拿不到则退化为纯价量提醒。
 	holdings := r.readGoldHoldings()
 
 	events := make([]Event, 0, 2)
-	// 1) 盈利卖出优先：持仓盈利率 ≥ 8% 或双源回撤 ≥2% 且盈利 >0。
-	if ev := r.profitExit(now, holdings, barsAU, barsXAU, au, xau); ev != nil {
-		events = append(events, *ev)
+	// 1) 盈利卖出优先：持仓盈利率 ≥ 8% 或双源回撤 ≥2% 且盈利 >0。逐仓全量发出。
+	if evs := r.profitExit(now, holdings, barsAU, barsXAU, au, xau); len(evs) > 0 {
+		events = append(events, evs...)
 		return events // 盈利卖出与看跌同时满足只发盈利卖出
 	}
 
-	// 2) 看跌/离场：长期看空持续 5 分钟，或跌破支撑位 / -2% 即时技术止损。
-	if ev := r.bearExit(now, holdings, macro, srAU, srXAU, au, xau, barsAU); ev != nil {
-		events = append(events, *ev)
+	// 2) 看跌/离场：长期看空持续 5 分钟，或跌破支撑位 / -2% 即时技术止损。逐仓全量发出。
+	if evs := r.bearExit(now, holdings, macro, srAU, srXAU, au, xau, barsAU); len(evs) > 0 {
+		events = append(events, evs...)
 	}
 
 	// 3) 看涨买入：两源各自在支撑位附近共振 + 宏观闸门 + 确认窗。
@@ -781,16 +813,33 @@ func (r *Runner) RunOnce(ctx context.Context) []Event {
 	return kept
 }
 
-// fetchMacro 从财联社新闻经 LLM 抽取宏观；news 不可用则降级。
+// fetchMacro 从黄金侧缓存取财联社新闻，经 LLM 抽取宏观；标题未变且未满 5 分钟则复用上次结论。
 func (r *Runner) fetchMacro(ctx context.Context, now time.Time) MacroSnapshot {
-	if r.market == nil || r.llmClient == nil {
+	if r.llmClient == nil || r.newsCache == nil {
 		return LatestMacro()
 	}
-	news, err := r.market.GetCLSNews(20)
+	news, err := r.newsCache.Get(ctx)
 	if err != nil || len(news) == 0 {
 		return LatestMacro()
 	}
-	return JudgeMacro(ctx, r.llmClient, news)
+	sig := newsSignature(news)
+	if sig == r.macroSig && !r.macroAt.IsZero() && now.Sub(r.macroAt) < macroSigTTL {
+		return LatestMacro() // 标题签名未变，跳过 LLM
+	}
+	got := JudgeMacro(ctx, r.llmClient, news)
+	r.macroSig, r.macroAt = sig, now
+	return got
+}
+
+// newsSignature 用标题列表拼串的 sha256 做去重签名（口径同 newsagent.tracker.titleHash；
+// goldsignal 包硬约束禁止 import newsagent，故用标准库自算，不引入新依赖）。
+func newsSignature(news []data.NewsItem) string {
+	h := sha256.New()
+	for _, n := range news {
+		_, _ = io.WriteString(h, n.Title)
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // holding 只读账本里的一只黄金ETF持仓。
@@ -925,6 +974,7 @@ func (r *Runner) buySignal(now time.Time, validAU, validXAU bool, srAU, srXAU Su
 	// 确认窗：本包无状态持久化首次观测，用 15s 轮询累计（首次调用记时间，满 5 分钟才发）。
 	if r.firstBuy.IsZero() {
 		r.firstBuy = now
+		r.saveState() // 同日重启不重新计时
 	}
 	if now.Sub(r.firstBuy) < confirmWindow {
 		return nil
@@ -946,8 +996,9 @@ func (r *Runner) buySignal(now time.Time, validAU, validXAU bool, srAU, srXAU Su
 }
 
 // bearExit 生成看跌/离场事件（§4.3）：长期看空持续 5 分钟，或技术止损即时触发。
+// §GOLD-LINKAGE：逐仓全量发出；Event.ID 保持旧形状（前端/SSE 去重依赖），靠 Code 区分成交。
 func (r *Runner) bearExit(now time.Time, holdings []holding, macro MacroSnapshot,
-	srAU, srXAU SupportResistance, au, xau Quote, barsAU []Bar) *Event {
+	srAU, srXAU SupportResistance, au, xau Quote, barsAU []Bar) []Event {
 	if len(holdings) == 0 {
 		return nil // 无持仓不发离场
 	}
@@ -973,12 +1024,14 @@ func (r *Runner) bearExit(now time.Time, holdings []holding, macro MacroSnapshot
 		// 宏观看空需持续 5 分钟（每 15s 轮询）。
 		if r.firstBear.IsZero() {
 			r.firstBear = now
+			r.saveState()
 		}
 		if now.Sub(r.firstBear) < confirmWindow {
 			return nil
 		}
-	} else {
+	} else if !r.firstBear.IsZero() {
 		r.firstBear = time.Time{}
+		r.saveState()
 	}
 	// 压力位反弹视为逢高离场点，等级 high；其余技术止损也用 high。
 	level := "high"
@@ -986,22 +1039,27 @@ func (r *Runner) bearExit(now time.Time, holdings []holding, macro MacroSnapshot
 	if technical {
 		reason = "跌破支撑位或达-2%止损线"
 	}
-	h := holdings[0]
-	text := fmt.Sprintf("沪金看跌：沪金 %.2f｜伦敦金 %.2f；长期看空：%s；支撑/压力 %.2f/%.2f；建议关注离场",
-		au.Price, xau.Price, reason, srAU.Support, srAU.Resistance)
-	return &Event{
-		ID: eventID("bear", now), Direction: "bear", Code: h.code, Market: h.market,
-		Name: h.name, Kind: assetclass.GoldETFKind(h.code), Level: level, Text: text, Time: now,
+	out := make([]Event, 0, len(holdings))
+	for _, h := range holdings {
+		text := fmt.Sprintf("沪金看跌：沪金 %.2f｜伦敦金 %.2f；长期看空：%s；支撑/压力 %.2f/%.2f；建议关注离场",
+			au.Price, xau.Price, reason, srAU.Support, srAU.Resistance)
+		out = append(out, Event{
+			ID: eventID("bear", now), Direction: "bear", Code: h.code, Market: h.market,
+			Name: h.name, Kind: assetclass.GoldETFKind(h.code), Level: level, Text: text, Time: now,
+		})
 	}
+	return out
 }
 
 // profitExit 生成盈利卖出事件（§4.3）：收益率 ≥8% 或双源 5 日回撤 ≥2% 且盈利 >0。
+// §GOLD-LINKAGE：逐仓全量发出，避免多账号持不同 ETF 时漏卖。
 func (r *Runner) profitExit(now time.Time, holdings []holding, barsAU, barsXAU []Bar,
-	au, xau Quote) *Event {
+	au, xau Quote) []Event {
 	if len(holdings) == 0 {
 		return nil
 	}
 	auDraw, xauDraw := drawdown(barsAU, au.Price), drawdown(barsXAU, xau.Price)
+	out := make([]Event, 0, len(holdings))
 	for _, h := range holdings {
 		if h.costPrice <= 0 || h.price <= 0 {
 			continue // 无快照价不倒推盈利
@@ -1019,12 +1077,12 @@ func (r *Runner) profitExit(now time.Time, holdings []holding, barsAU, barsXAU [
 		}
 		text := fmt.Sprintf("盈利卖出：[%s]%s 盈利 %.2f%%，沪金回撤 %.2f%%，伦敦金回撤 %.2f%%，建议卖出",
 			label, h.name, gain, auDraw*100, xauDraw*100)
-		return &Event{
+		out = append(out, Event{
 			ID: eventID("profit", now), Direction: "profit", Code: h.code, Market: h.market,
 			Name: h.name, Kind: kind, Level: "high", Text: text, Time: now,
-		}
+		})
 	}
-	return nil
+	return out
 }
 
 // drawdown 计算现价相对近 5 日高点的回撤比例（正数）。

@@ -46,6 +46,7 @@ import (
 
 	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/auth"
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/display"
@@ -918,6 +919,10 @@ func run() int {
 	// 交易窗口：沪金日盘 09:00–15:00 / 夜盘 21:00–次日 02:30，或伦敦金 08:00–次日 04:00（北京时间）。
 	// 用独立 ctx（随 scoreLoopCtx 取消），停机时自动退出。
 	rules0 := cfgMgr.Get()
+	// §GOLD-LINKAGE 启动自检：非法配置只记日志并降级（非法扩展码由 SetExtraGoldETF 过滤）。
+	if err := config.ValidateGoldConfig(rules0); err != nil {
+		log.Printf("[gold] 配置校验失败，非法项将被忽略: %v", err)
+	}
 	assetclass.RegisterExtraGoldETF(rules0.GoldETF.ExtraCodes)
 	goldRunner := goldsignal.NewRunner(&goldsignal.SinaFuturesProvider{}, llmClient, marketAPI, dataDir)
 	goldRunner.SetQuoteFn(registry.GoldQuoteFn())
@@ -934,8 +939,14 @@ func run() int {
 			case <-goldCtx.Done():
 				return
 			case <-ticker.C:
-				// 非交易窗口跳过，避免夜间无意义外呼。
-				if !inGoldTradingWindow(time.Now()) {
+				// §GOLD-LINKAGE 每 tick 现读配置（仿 TrimAfterHoursIfDue），保存即生效。
+				rules := cfgMgr.Get()
+				if pct := rules.GoldSignal.TakeProfitPct; pct > 0 {
+					goldRunner.SetTakeProfitPct(pct)
+				}
+				assetclass.SetExtraGoldETF(rules.GoldETF.ExtraCodes)
+				// 非交易窗口跳过，避免夜间无意义外呼；窗口判断统一走 cntime 北京时间。
+				if !inGoldTradingWindow(cntime.Now()) {
 					continue
 				}
 				events := goldRunner.RunOnce(goldCtx)

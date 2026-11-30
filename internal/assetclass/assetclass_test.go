@@ -1,6 +1,9 @@
 package assetclass
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 // TestIsGoldETFShapes 验证 20 只裸码与两种后缀写法，以及负面集不误伤个股。
 func TestIsGoldETFShapes(t *testing.T) {
@@ -94,10 +97,42 @@ func TestRegisterExtraOnlyAdds(t *testing.T) {
 	if !IsGoldETF("518880") {
 		t.Fatal("配置扩展不得删除内置条目")
 	}
-	// 清理扩展，避免影响后续用例。
-	delete(extraGoldETF, "518999")
-	delete(extraGoldETF, "159998")
-	delete(extraGoldETF, "600000")
+	// 清理扩展，避免影响后续用例（atomic 快照只能整表替换，不直接 delete）。
+	SetExtraGoldETF(nil)
+}
+
+// TestExtraGoldETFReplaceAndConcurrentRead 验证整表替换（删码生效）、ETF 段守卫与并发读写安全。
+func TestExtraGoldETFReplaceAndConcurrentRead(t *testing.T) {
+	SetExtraGoldETF(map[string]string{"518991": "SH", "159991": "SZ"})
+	if GoldETFMarket("518991") != "SH" || GoldETFMarket("159991") != "SZ" {
+		t.Fatal("合法 ETF 扩展码未生效")
+	}
+	// 个股段与非法市场必须被拒；上一轮未再出现的码应被整表替换删除。
+	SetExtraGoldETF(map[string]string{"600000": "SH", "518992": "BJ", "518993": "SH"})
+	if GoldETFMarket("518991") != "" {
+		t.Fatal("整表替换后旧码仍存在，删码未生效")
+	}
+	if GoldETFMarket("600000") != "" || GoldETFMarket("518992") != "" {
+		t.Fatal("个股段或非法市场不应进入扩展表")
+	}
+	if GoldETFMarket("518993") != "SH" {
+		t.Fatal("新扩展码未生效")
+	}
+	// 并发 Set/读（-race 下验证无 map 竞态）。
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				SetExtraGoldETF(map[string]string{"518993": "SH"})
+				_ = IsGoldETF("518993")
+				_ = GoldETFMarket("600000")
+			}
+		}(i)
+	}
+	wg.Wait()
+	SetExtraGoldETF(nil)
 }
 
 // TestNormalizeBareCode 验证多种输入形态归一到裸码。
