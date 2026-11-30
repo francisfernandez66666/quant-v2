@@ -161,6 +161,11 @@ type Engine struct {
 	sideUrgentReqPath string
 	sideLastWrite     time.Time
 	sideLastBody      string
+	// §SIDE-FLOW-PERSIST 2026-11-30：当日采样状态落盘（重启不再清零桶/锚/latch）。
+	// 空路径＝纯内存（单测与 dataDir 为空时），落盘腿整体短路。
+	sideFlowPath    string
+	sideFlowSaved   string    // 上次落盘的 durable 指纹（不含 Last）；相同且未到心跳就不写
+	sideFlowSavedAt time.Time // 上次落盘时刻（心跳判据）
 	// sideLeftObs 强左侧连续观察按日、通道、代码与规则分键；只在侧策略启用时记录。
 	sideLeftObs map[string][]signalctl.SideObservation
 	// 可注入的资金流取数缝（nil→marketAPI 同名方法）；单测注入桩数据离线跑通。
@@ -892,6 +897,14 @@ func New(
 	if dataDir != "" {
 		e.sideLatestPath = filepath.Join(dataDir, "side_policy_latest.json")
 		e.sideUrgentReqPath = filepath.Join(dataDir, "side_policy_urgent.req")
+		// §SIDE-FLOW-PERSIST 2026-11-30：当日采样状态（桶/上午锚/13:00 latch/替补粘滞位）
+		// 落盘并在启动时恢复。跨日或损坏的文件整份忽略（回到今天的从零攒桶行为），
+		// 所以删掉这个文件永远是安全操作，旧二进制也不认识它（向后兼容）。
+		e.sideFlowPath = filepath.Join(dataDir, "side_flow_state.json")
+		if st, note := restoreSideFlowState(e.sideFlowPath, cntime.Now()); note != "" {
+			e.sideFlow = st
+			log.Printf("[engine] §SIDE-FLOW-PERSIST 恢复当日采样状态 %s", note)
+		}
 	}
 	// §D-2（GAP_VERIFY_20260917_PM）裁定留痕落盘：JSONL 按日轮转 + 启动回灌当日环，
 	// quant 重启不再丢"为何没成交"的拦截原因。dataDir 空（纯内存测试路径）自动跳过；

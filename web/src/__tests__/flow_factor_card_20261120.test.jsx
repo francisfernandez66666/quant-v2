@@ -158,6 +158,34 @@ describe('§FLOW-QUADRANT FlowFactorCard', () => {
     expect(el.textContent).not.toContain('0.00')
   })
 
+  // §SIDE-FLOW-PERSIST 2026-11-30：斜率与侧样本同一个陷阱——0 是合法值（平），
+  // 所以"平"与"没有读数"必须靠 slope_known 分开，缺数时点名原因且不得出现 0.00。
+  it('侧斜率不可用时点名原因，不画 0.000 冒充"平"', () => {
+    render(<FlowFactorCard flow={{ ...FULL, side_policy: {
+      known: true, enabled: true, stale: false, status: 'known',
+      mode: 'bear', level: 1, allow_new: false, allow_add: true, target_multiplier: 0.85,
+      market_delta: -0.2, delta_source: 'em:000001.SH',
+      slope_known: false, slope_unavail: 'source_mismatch',
+      bucket_count: 2, bucket_src: 'em:000300.SH', src_switches: 3,
+    } }} />)
+    const el = screen.getByTestId('flow-side-slope')
+    expect(el.textContent).toContain('不可用（source_mismatch）')
+    expect(el.textContent).toContain('换源 3')
+    expect(el.textContent).not.toContain('0.00')
+  })
+
+  it('侧斜率有值且恰为 0（走平）时照常显示，不被当成缺数', () => {
+    render(<FlowFactorCard flow={{ ...FULL, side_policy: {
+      known: true, enabled: true, stale: false, status: 'known',
+      mode: 'bear', level: 1, allow_new: false, allow_add: true, target_multiplier: 0.85,
+      market_delta: -0.2, delta_source: 'em:000001.SH',
+      slope_known: true, slope_delta: 0, bucket_count: 3, bucket_src: 'em:000001.SH',
+    } }} />)
+    const el = screen.getByTestId('flow-side-slope')
+    expect(el.textContent).toContain('斜率 0.000')
+    expect(el.textContent).not.toContain('不可用')
+  })
+
   it('侧策略缺快照时明说未启用，不画默认乘子', () => {
     render(<FlowFactorCard flow={FULL} />)
     const el = screen.getByTestId('flow-side-policy')

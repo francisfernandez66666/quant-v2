@@ -82,6 +82,15 @@ type SidePolicyState struct {
 	DeltaSource string `json:"delta_source,omitempty"`
 	// §SIDE-PM-GATE 2026-11-26：13:00 那一档今天是否已被"数据齐全"确认过。
 	PMRelease bool `json:"pm_release,omitempty"`
+	// §SIDE-FLOW-PERSIST 2026-11-30：斜率读数补洞（六个纯读数字段，**都不参与判定**）。
+	// slope_delta 的 0 是**合法值**（平），所以"有没有斜率"不能靠 0 判断；
+	// slope_unavail 说明为什么不可得（buckets_lt2 / partial / source_mismatch / time_gap）。
+	SlopeKnown   bool   `json:"slope_known,omitempty"`
+	SlopeUnavail string `json:"slope_unavail,omitempty"`
+	BucketSrc    string `json:"bucket_src,omitempty"` // 最近一枚已收口桶的样本源
+	BucketCount  int    `json:"bucket_count,omitempty"`
+	SrcSwitches  int    `json:"src_switches,omitempty"` // 当日样本源切换次数
+	BucketClose  string `json:"bucket_close,omitempty"` // 最近一次收口结果（""=正常收口）
 }
 
 // SideSignal 是准入层需要的最小信号字段；不依赖订单 remark 或账户意图推断。

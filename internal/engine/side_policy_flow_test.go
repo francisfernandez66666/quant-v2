@@ -125,19 +125,37 @@ func TestSideFlowLunchBoundaryWithoutExactSamples(t *testing.T) {
 	}
 }
 
-// TestSideFlowSourceChangeRebuildsBaseline 换源不得把两个指数的累计值做差；
-// 上午锚与 latch 是独立证据，不随桶历史一起清掉。
-func TestSideFlowSourceChangeRebuildsBaseline(t *testing.T) {
+// TestSideFlowSourceSwitchKeepsClosedBucketsAndReseeds §SIDE-FLOW-PERSIST 2026-11-30：
+// 换源只作废**正在进行的**那个桶——已收口的桶各自带源保留，新源重新起桶。
+// 跨源做差仍然被结构性禁止（斜率只认最新两枚同源且相邻），所以一次抖动不再清空一天的历史；
+// 上午锚与 latch 是独立证据，继续保留。
+func TestSideFlowSourceSwitchKeepsClosedBucketsAndReseeds(t *testing.T) {
 	s := newSideFlowState()
 	s.Day = data.TradingDayDate(sideTestTime(10, 0))
 	s.observe(sideTestTime(9, 31), sideFlowSample{Net: 10, Amount: 100, Source: "em:000001.SH", At: sideTestTime(9, 31)}, 0)
 	s.observe(sideTestTime(10, 0), sideFlowSample{Net: 30, Amount: 300, Source: "em:000001.SH", At: sideTestTime(10, 0)}, 0)
+	s.observe(sideTestTime(10, 30), sideFlowSample{Net: 60, Amount: 600, Source: "em:000001.SH", At: sideTestTime(10, 30)}, 0)
+	if len(s.Buckets) != 2 {
+		t.Fatalf("two same-source buckets must close before the switch, got %+v", s.Buckets)
+	}
 	s.MorningAnchor, s.MorningAnchorAt = -0.2, sideTestTime(11, 0)
 	s.Latch = signalctl.SidePolicyLatch{Kind: "no_new", Until: "14:00", Reason: "test"}
-	s.observe(sideTestTime(10, 1), sideFlowSample{Net: 900, Amount: 9000, Source: "em:000300.SH", At: sideTestTime(10, 1)}, 0)
-	if len(s.Buckets) != 0 || !math.IsNaN(s.slopeDelta()) || s.Baseline.Source != "em:000300.SH" ||
-		s.BucketStart.Source != "em:000300.SH" || s.BucketStart.Net != 900 {
-		t.Fatalf("source change must discard old buckets and seed the new source, got %+v", s)
+	s.observe(sideTestTime(10, 31), sideFlowSample{Net: 900, Amount: 9000, Source: "em:000300.SH", At: sideTestTime(10, 31)}, 0)
+	if len(s.Buckets) != 2 || s.Buckets[0].Source != "em:000001.SH" || s.Buckets[1].Source != "em:000001.SH" {
+		t.Fatalf("source switch must keep closed buckets, got %+v", s.Buckets)
+	}
+	if s.SrcSwitches != 1 || s.BucketClose != "source_switch" {
+		t.Fatalf("source switch must be counted and attributed, got switches=%d close=%q", s.SrcSwitches, s.BucketClose)
+	}
+	if !math.IsNaN(s.slopeDelta()) {
+		t.Fatalf("slope must abstain with only one bucket on the new source, got %.4f", s.slopeDelta())
+	}
+	if _, why := s.slopeDetail(); why != "partial" {
+		t.Fatalf("slope readout must name the reason, got %q", why)
+	}
+	if s.Baseline == nil || s.Baseline.Source != "em:000300.SH" ||
+		s.BucketStart == nil || s.BucketStart.Source != "em:000300.SH" || s.BucketStart.Net != 900 {
+		t.Fatalf("source change must reseed the new source, got %+v", s)
 	}
 	if s.MorningAnchor != -0.2 || s.Latch.Reason != "test" {
 		t.Fatalf("source change must preserve independent morning anchor and latch, got %+v", s)
@@ -306,8 +324,9 @@ func TestSidePolicyInvalidIndexOnlyAbstainsFromBullTier(t *testing.T) {
 	e.sideFlow.Day = data.TradingDayDate(now)
 	e.sideFlow.Last = &sideFlowSample{Net: 100, Amount: 1000, Source: "em:000001.SH", At: now}
 	e.sideFlow.Buckets = []sideFlowBucket{
-		{Index: 1, Start: sideTestTime(10, 0), End: sideTestTime(10, 30), Delta: 0},
-		{Index: 2, Start: sideTestTime(10, 30), End: sideTestTime(11, 0), Delta: 0.2},
+		// §SIDE-FLOW-PERSIST 2026-11-30：桶必须自带样本源，斜率才敢于配对（跨源一律弃权）。
+		{Index: 1, Start: sideTestTime(10, 0), End: sideTestTime(10, 30), Delta: 0, Source: "em:000001.SH"},
+		{Index: 2, Start: sideTestTime(10, 30), End: sideTestTime(11, 0), Delta: 0.2, Source: "em:000001.SH"},
 	}
 	e.updateSidePolicy(now, &signalctl.Regime{MarketState: "bull", FlowMarketDelta: 0.8})
 	st := e.SidePolicySnapshot()
@@ -323,8 +342,9 @@ func TestSidePolicyInvalidFlowDoesNotConfirmBull(t *testing.T) {
 	setSideIndexCache(e, now, 2.0, false)
 	e.sideFlow.Day = data.TradingDayDate(now)
 	e.sideFlow.Buckets = []sideFlowBucket{
-		{Index: 1, Start: sideTestTime(10, 0), End: sideTestTime(10, 30), Delta: 0},
-		{Index: 2, Start: sideTestTime(10, 30), End: sideTestTime(11, 0), Delta: 0.2},
+		// §SIDE-FLOW-PERSIST 2026-11-30：桶必须自带样本源，斜率才敢于配对（跨源一律弃权）。
+		{Index: 1, Start: sideTestTime(10, 0), End: sideTestTime(10, 30), Delta: 0, Source: "em:000001.SH"},
+		{Index: 2, Start: sideTestTime(10, 30), End: sideTestTime(11, 0), Delta: 0.2, Source: "em:000001.SH"},
 	}
 	e.updateSidePolicy(now, &signalctl.Regime{MarketState: "bull", FlowMarketDelta: 0.8})
 	st := e.SidePolicySnapshot()

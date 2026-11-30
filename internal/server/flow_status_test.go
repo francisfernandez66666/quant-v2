@@ -66,6 +66,42 @@ func writeSidePolicySnapshot(t *testing.T, dir string, st signalctl.SidePolicySt
 	}
 }
 
+// TestFlowStatusSlopeReadoutDistinguishesZeroFromAbsent §SIDE-FLOW-PERSIST 2026-11-30：
+// 斜率 0 是**合法值**（平），所以"平"与"没有读数"必须由 slope_known 分开报。
+// 反证：把 slope_known 恒 true（或删掉这六个键）本用例红。
+func TestFlowStatusSlopeReadoutDistinguishesZeroFromAbsent(t *testing.T) {
+	s, _ := newFlowStatusServer(t)
+	s.researchDir = t.TempDir()
+	now := time.Date(2026, 11, 30, 10, 30, 0, 0, cntime.Loc)
+	base := signalctl.SidePolicyState{
+		Enabled: true, Day: "20261130", Mode: signalctl.SidePolicyRange, AsOf: now,
+		AllowNew: true, AllowAdd: true, TargetMultiplier: 1, LeftWeight: 1, RightWeight: 1,
+		Reason: "range_room",
+	}
+	// ① 有斜率且值恰为 0：known=true、slope_delta=0。
+	flat := base
+	flat.SlopeKnown, flat.SlopeUnavail, flat.BucketSrc = true, "", "em:000001.SH"
+	flat.BucketCount, flat.SrcSwitches, flat.BucketClose = 3, 1, ""
+	writeSidePolicySnapshot(t, s.researchDir, flat)
+	side := s.flowStatusReadout(now)["side_policy"].(map[string]interface{})
+	if side["slope_known"] != true || side["slope_delta"] != float64(0) {
+		t.Fatalf("a genuine flat slope must read as known=0: %+v", side)
+	}
+	if side["bucket_src"] != "em:000001.SH" || side["bucket_count"] != 3 || side["src_switches"] != 1 {
+		t.Fatalf("bucket diagnostics must reach the readout: %+v", side)
+	}
+	// ② 没有斜率：known=false 且原因如实下发（0 不能冒充"平"）。
+	absent := base
+	absent.SlopeDelta = 0
+	absent.SlopeKnown, absent.SlopeUnavail = false, "source_mismatch"
+	absent.BucketClose = "source_switch"
+	writeSidePolicySnapshot(t, s.researchDir, absent)
+	side = s.flowStatusReadout(now)["side_policy"].(map[string]interface{})
+	if side["slope_known"] != false || side["slope_unavail"] != "source_mismatch" || side["bucket_close"] != "source_switch" {
+		t.Fatalf("an absent slope must name its reason: %+v", side)
+	}
+}
+
 // TestFlowStatusSidePolicyDisabledIsNotNeutralMultiplier 验证停用态不冒充中性仓位乘子。
 func TestFlowStatusSidePolicyDisabledIsNotNeutralMultiplier(t *testing.T) {
 	s, _ := newFlowStatusServer(t)

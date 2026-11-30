@@ -253,6 +253,17 @@ export default function FlowFactorCard({ flow, funds }) {
                 ? ` · 侧样本 ${Number.isFinite(Number(side.market_delta)) ? Number(side.market_delta).toFixed(2) : '—'}${side.delta_source ? `（${side.delta_source}）` : ''}`
                 : ' · 侧样本读数未知'}
             </span>
+            {/* §SIDE-FLOW-PERSIST 2026-11-30：斜率 0 是**合法值**（资金流走平），所以"平"与
+                "没有读数"必须由后端的 slope_known 分开报；缺斜率时明说原因
+                （buckets_lt2 / partial / source_mismatch / time_gap），绝不画 0.00 ——
+                那会被读成"资金流不改善"，正好把弃权画成反向情绪。桶数/源只读展示，
+                用于判断"斜率是跨源被结构性挡住的"还是"数据还没攒够"。 */}
+            <span data-testid="flow-side-slope">
+              {side.slope_known === true
+                ? ` · 斜率 ${Number.isFinite(Number(side.slope_delta)) ? Number(side.slope_delta).toFixed(3) : '—'}`
+                : ` · 斜率不可用（${side.slope_unavail || '读数未知'}）`}
+              {side.bucket_count > 0 ? `（桶 ${side.bucket_count}${side.bucket_src ? `/ ${side.bucket_src}` : ''}${side.src_switches > 0 ? ` · 换源 ${side.src_switches}` : ''}）` : ''}
+            </span>
           </>
         )}
       </div>

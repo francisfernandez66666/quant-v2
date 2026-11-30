@@ -27172,7 +27172,7 @@ checks = [
     ('qmt_gateway/rules_sizing.py', 'return _side_fail_closed("side_policy_missing", params)', 'enabled 缺快照 fail-closed'),
     ('qmt_gateway/rules_sizing.py', 'return _side_fail_closed("side_policy_stale_day", params)', '跨日缺快照 fail-closed'),
     ('qmt_gateway/rules_sizing.py', '"reason": "side_policy_stale"', '进攻态过期 fail-closed'),
-    ('internal/engine/side_policy_flow.go', 'Partial: s.CurrentBucket == 0', '首残桶标记'),
+    ('internal/engine/side_policy_flow.go', 'Partial: s.CurrentBucket == 0, Source: closeSample.Source', '整桶收口（首桶仍标残，桶自带源）'),
     ('internal/engine/side_policy_flow.go', 'a.Partial || b.Partial || b.Index != a.Index+1', '残桶/断点不进斜率'),
     ('internal/engine/side_policy_flow.go', 'sidePMCheckGraceEnd        = "13:05"', '13:05 截止窗'),
     ('internal/engine/side_policy_flow.go', 'data.IndexAmountIsCNY(sample.Source)', '资金流桶只收 CNY'),
@@ -28038,7 +28038,8 @@ assert re.search(r"type sideFlowSample struct \{[^}]*\bDelta\s+float64", s, re.S
 m = re.search(r"func \(s \*sideFlowState\) observe\(.*?\n\}", s, re.S)
 body = m.group(0) if m else ""
 assert body, "observe not found"
-# 赋值必须在**第一个分支**之前：换源分支会 return，晚一行就丢。
+# 赋值必须在**第一个分支**之前：换源分支与起桶分支都会把 sample 复制进 s.Last/BucketStart，
+# 晚一行赋值只会改到局部变量（§SIDE-FLOW-PERSIST 之后分支不再 return，但复制仍在分支内）。
 i_assign = body.find("sample.Delta = marketDelta")
 i_first_if = body.find("if s.Last != nil && s.Last.Source != sample.Source")
 assert i_assign > 0 and i_first_if > i_assign, "delta assignment must precede the source-change branch"
@@ -31465,5 +31466,133 @@ grep_q '^ok' G277 || { echo "--- FAIL: §277 风险档留痕行为腿未过：$(
 
 [ "${B277_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §277 §SIDE-BULL-OVER-EARLY / §RISK-DAILY-LIVE 锁通过（bull 让位+负锁+两行为腿 / 指纹+间隔+失败重试+负锁+三行为腿，累计判定点 ${CNT277}）"
+
+# ── §278 §SIDE-FLOW-PERSIST（2026-11-30：换源只作废在途桶 / 桶自带源 / 重启恢复 / 读数补洞）──
+echo "==> 278 §SIDE-FLOW-PERSIST（换源只作废在途桶 / 桶自带源 / 重启恢复 / 读数补洞）..."
+CNT278=0
+B278_FAILED=0
+fail278() {
+	B278_FAILED=1
+	echo "--- FAIL: §278 $*"
+}
+
+# ① 静态：换源不清历史（负锁 + 正锁）
+CNT278=$((CNT278 + 1))
+python3 - <<'PY' || fail278 "换源又清空全部桶（§278 ①）"
+import re, pathlib
+s = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+m = re.search(r"func \(s \*sideFlowState\) observe\(.*?\n\}", s, re.S)
+body = m.group(0) if m else ""
+assert body, "observe not found"
+# 负锁：换源分支不许再把 Buckets 置空
+i = body.find("if s.Last != nil && s.Last.Source != sample.Source")
+assert i > 0, "换源判据丢了（§244 ① 的行序锁也锚在这行）"
+# 用**大括号配对**抽取换源分支体：按 "}\n" 切会被内层 if 提前截断（2026-11-30 实测）。
+j = body.find("{", i)
+depth, k = 0, j
+while k < len(body):
+    if body[k] == "{":
+        depth += 1
+    elif body[k] == "}":
+        depth -= 1
+        if depth == 0:
+            break
+    k += 1
+branch = body[j:k + 1]
+assert branch, "换源分支抽取失败"
+assert "s.Buckets = nil" not in branch and "s.Buckets," not in branch, "换源又清空桶历史"
+assert "s.SrcSwitches++" in branch, "换源没记账（读数拿不到源切换次数）"
+assert "return" not in branch, "换源分支仍提前 return（起桶逻辑会出现第二份）"
+PY
+
+# ② 静态：桶自带源，斜率只认同源配对
+CNT278=$((CNT278 + 1))
+python3 - <<'PY' || fail278 "桶没带源 / 斜率不判同源（§278 ②）"
+import re, pathlib
+s = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+assert re.search(r"type sideFlowBucket struct \{[^}]*Source\s+string", s, re.S), "bucket 缺 Source"
+m = re.search(r"func \(s \*sideFlowState\) slopeDetail\(.*?\n\}", s, re.S)
+body = m.group(0) if m else ""
+assert body, "slopeDetail not found"
+assert "a.Source == \"\" || a.Source != b.Source" in body, "斜率没判同源（跨源相减会变成趋势）"
+for reason in ('"buckets_lt2"', '"partial"', '"source_mismatch"', '"time_gap"'):
+    assert reason in body, "缺不可得原因 " + reason
+# 旧的 slopeDelta 必须是薄包装（否则两条实现会漂）
+old = re.search(r"func \(s \*sideFlowState\) slopeDelta\(\) float64 \{(.*?)\n\}", s, re.S).group(1)
+assert "slopeDetail()" in old, "slopeDelta 没转调 slopeDetail（两份判定会漂）"
+PY
+
+# ③ 静态：否决桶占位（负锁：不许出现"否决即 return 不留位"）
+CNT278=$((CNT278 + 1))
+python3 - <<'PY' || fail278 "被否决的桶不留位（桶号出现洞，斜率一天配不上，§278 ③）"
+import re, pathlib
+s = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+m = re.search(r"func \(s \*sideFlowState\) closeBucket\(.*?\n\}", s, re.S)
+body = m.group(0) if m else ""
+assert body, "closeBucket not found"
+for reason in ('"duration"', '"amount_flat"', '"delta_nan"'):
+    assert reason in body, "缺否决原因 " + reason
+assert body.count("Partial: true") >= 2, "否决分支没有占位桶"
+assert "s.BucketClose = \"\"" in body, "正常收口没清原因（读数会停在上一轮）"
+PY
+
+# ④ 行为腿：换源保留历史 / 同源配对 / 占位不留洞
+CNT278=$((CNT278 + 1))
+G278=$( go test ./internal/engine -count=1 -run 'TestSideFlowSourceSwitchKeepsClosedBuckets|TestSideFlowSlopeRequiresSameSourcePair|TestSideFlowRejectedBucketOccupiesIndexSlot' 2>&1 || true )
+grep_q '^ok' G278 || { echo "--- FAIL: §278 换源/配对/占位行为腿未过：$(printf '%s\n' "$G278" | tail -8)"; B278_FAILED=1; }
+
+# ⑤ 静态：持久化落账号目录 + 恢复只认当日 + 诊断键不进 sha
+CNT278=$((CNT278 + 1))
+python3 - <<'PY' || fail278 "持久化口径漂移（§278 ⑤）"
+import pathlib
+eng = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert 'filepath.Join(dataDir, "side_flow_state.json")' in eng, "落盘路径不是账号目录"
+flw = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+m = flw[flw.index("func restoreSideFlowState("):]
+m = m[:m.index("\n}\n")]
+assert "p.Day != day" in m, "恢复没判当日（跨日状态会复活）"
+assert "sideFlowPersistVersion" in m, "恢复没判版本"
+# 诊断键必须留在读面，**不许**进烘参 sha（进了就每轮重启盒子）
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+i = h.index("def side_policy_digest(")
+body = h[i:]
+nxt = body.find("\ndef ", 1)   # 截到下一个顶层 def，别用硬编码窗口（会漏掉函数尾部）
+if nxt > 0:
+    body = body[:nxt]
+for key in ('"slope_unavail"', '"bucket_src"', '"src_switches"',
+            '"bucket_close"', '"slope_known"', '"bucket_count"'):
+    assert key not in body, "诊断键进了 side_policy_digest：" + key
+PY
+
+# ⑥ 静态：读数三处同批（state 字段 / 赋值点 / 读面下发）
+CNT278=$((CNT278 + 1))
+python3 - <<'PY' || fail278 "读数链路缺段（§278 ⑥）"
+import pathlib
+sc = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8")
+for tag in ('`json:"slope_known,omitempty"`', '`json:"slope_unavail,omitempty"`',
+            '`json:"bucket_src,omitempty"`', '`json:"src_switches,omitempty"`',
+            '`json:"bucket_close,omitempty"`', '`json:"bucket_count,omitempty"`'):
+    assert tag in sc, "State 缺 " + tag
+flw = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+i = flw.index("func (e *Engine) updateSidePolicy(")
+body = flw[i:i + 9000]
+assert "st.SlopeKnown = flowValid && finiteSideFloat(" in body, "SlopeKnown 没与 flowValid 绑定"
+assert "st.SlopeUnavail = " in body
+assert body.index("st.DeltaSource = deltaSource") < body.index("st.SlopeKnown ="), \
+    "诊断必须在 FailClosed 之后赋（顺序锁：早赋会被整体替换吞掉）"
+fs = pathlib.Path("internal/server/flow_status.go").read_text(encoding="utf-8")
+for k in ('"slope_known"', '"slope_unavail"', '"bucket_src"', '"src_switches"'):
+    assert 'out[%s] = st.' % k in fs, "读面没下发 " + k
+PY
+
+# ⑦ 行为腿：落盘/恢复/心跳/粘滞位（含负锁：跨日不复活）
+CNT278=$((CNT278 + 1))
+G278=$( go test ./internal/engine -count=1 -run 'TestSideFlowPersist|TestSideFlowRestore' 2>&1 || true )
+grep_q '^ok' G278 || { echo "--- FAIL: §278 持久化行为腿未过：$(printf '%s\n' "$G278" | tail -8)"; B278_FAILED=1; }
+G278S=$( go test ./internal/server -count=1 -run 'TestFlowStatusSlopeReadout' 2>&1 || true )
+grep_q '^ok' G278S || { echo "--- FAIL: §278 读面斜率区分'平'与'无'未过：$(printf '%s\n' "$G278S" | tail -8)"; B278_FAILED=1; }
+
+[ "${B278_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §278 §SIDE-FLOW-PERSIST 锁通过（换源只作废在途桶+桶自带源+同源配对+否决占位不留洞 / 账号目录落盘+当日恢复+60s心跳 / 诊断键不进sha / 三处同批 / 行为腿，累计判定点 ${CNT278} ）"
 echo "==> 全部通过"
 echo ""

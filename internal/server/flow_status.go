@@ -96,6 +96,14 @@ func readSidePolicyStatus(dir, fallbackDir, day string, now time.Time) map[strin
 	out["right_weight"] = st.RightWeight
 	out["slope_delta"] = st.SlopeDelta
 	out["gap_pct"] = st.GapPct
+	// §SIDE-FLOW-PERSIST 2026-11-30：0 是合法斜率（平），只有 slope_known 能区分"平"与"没有读数"。
+	// 其余五键是诊断用（为什么没斜率 / 桶来自哪个源 / 换源几次），全是 bool/string/int，绝不会把 NaN 带进 JSON。
+	out["slope_known"] = st.SlopeKnown
+	out["slope_unavail"] = st.SlopeUnavail
+	out["bucket_src"] = st.BucketSrc
+	out["bucket_count"] = st.BucketCount
+	out["src_switches"] = st.SrcSwitches
+	out["bucket_close"] = st.BucketClose
 	// §SIDE-FLOW-PROXY 2026-11-26：这条腿到底用了哪份数，必须在读面上说清。
 	// market_delta 的零值是**合法中性值**，所以"有没有读数"只能靠 delta_source 判——
 	// 直接下发 0 会让运维把"没读到"看成"资金流中性"，那是本仓反复踩过的画 0 坑。

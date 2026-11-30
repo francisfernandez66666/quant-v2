@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -34,6 +35,10 @@ type sideFlowBucket struct {
 	End     time.Time
 	Delta   float64
 	Partial bool
+	// §SIDE-FLOW-PERSIST 2026-11-30：该桶的样本源。
+	// 净流入是**累计量**，不同源的成交额分母不同，跨源相减不是趋势（2026-11-24 口径）。
+	// 以前靠"换源清空全部桶"保证这一点，代价是一次抖动丢掉一天；现在由配对判据保证。
+	Source string
 }
 
 type sideFlowState struct {
@@ -77,6 +82,9 @@ type sideFlowState struct {
 	// §SIDE-PM-GATE 2026-11-26：13:00 那一档一旦被"数据齐全"确认过，当日粘滞。
 	PMReleaseLatched bool
 	PMReleaseWritten bool
+	// §SIDE-FLOW-PERSIST 2026-11-30：两个纯读数位（不参与任何判定）。
+	SrcSwitches int    // 当日样本源切换次数
+	BucketClose string // 最近一次 closeBucket 的否决原因（""=正常收口）
 }
 
 func newSideFlowState() sideFlowState {
@@ -163,6 +171,9 @@ func validSideSample(s sideFlowSample) bool {
 
 // closeBucket 用前一桶最后一个有效样本收口；恰好落在边界上的样本也可作为桶末。
 // 不拿后一桶首样 fabrication 成前桶终点，因此 09:59/10:01、11:29/13:00 都无需精确边界样本。
+//
+// §SIDE-FLOW-PERSIST 2026-11-30：收不了口的桶**照样 append**（Partial=true、Delta=NaN）并记下原因。
+// 以前否决即 return ⇒ 桶号在序列里出现洞、且"为什么没斜率"在看板上完全不可见。
 func (s *sideFlowState) closeBucket(closeSample, boundarySample sideFlowSample, minutes int) {
 	if s.CurrentBucket < 0 || s.BucketStart == nil || !validSideSample(closeSample) {
 		return
@@ -178,16 +189,37 @@ func (s *sideFlowState) closeBucket(closeSample, boundarySample sideFlowSample, 
 		return
 	}
 	dur := closeSample.At.Sub(s.BucketStart.At)
-	if !sideBucketDurationOK(dur, minutes) || closeSample.Amount <= s.BucketStart.Amount {
+	if !sideBucketDurationOK(dur, minutes) {
+		s.BucketClose = "duration"
+		s.Buckets = append(s.Buckets, sideFlowBucket{
+			Index: s.CurrentBucket, Start: start, End: end, Delta: math.NaN(),
+			Partial: true, Source: closeSample.Source,
+		})
+		return
+	}
+	// 缓存样本的 Net/Amount 恒定（替补锁定后就是这种形态）⇒ 分母差为 0，做不出 delta。
+	if closeSample.Amount <= s.BucketStart.Amount {
+		s.BucketClose = "amount_flat"
+		s.Buckets = append(s.Buckets, sideFlowBucket{
+			Index: s.CurrentBucket, Start: start, End: end, Delta: math.NaN(),
+			Partial: true, Source: closeSample.Source,
+		})
 		return
 	}
 	delta := signalctl.FlowPctToDelta(closeSample.Net-s.BucketStart.Net, closeSample.Amount-s.BucketStart.Amount)
-	if !math.IsNaN(delta) {
+	if math.IsNaN(delta) {
+		s.BucketClose = "delta_nan"
 		s.Buckets = append(s.Buckets, sideFlowBucket{
-			Index: s.CurrentBucket, Start: start, End: end, Delta: delta,
-			Partial: s.CurrentBucket == 0,
+			Index: s.CurrentBucket, Start: start, End: end, Delta: math.NaN(),
+			Partial: true, Source: closeSample.Source,
 		})
+		return
 	}
+	s.BucketClose = ""
+	s.Buckets = append(s.Buckets, sideFlowBucket{
+		Index: s.CurrentBucket, Start: start, End: end, Delta: delta,
+		Partial: s.CurrentBucket == 0, Source: closeSample.Source,
+	})
 }
 
 // observe 只接收 CNY 成交额分母的样本；首桶残桶保留展示但不进斜率，午休断相邻桶。
@@ -205,17 +237,18 @@ func (s *sideFlowState) observe(now time.Time, sample sideFlowSample, marketDelt
 	}
 	minutes := config.CarrierSideBucketMinutes()
 	// 指数源切换后累计净额/成交额属于不同分母，旧桶不能与新样本做差。
-	// 清空采样历史并以新源首样本重建基线；上午锚、缺口与 13:00 latch 是独立证据，继续保留。
+	// §SIDE-FLOW-PERSIST 2026-11-30：只作废**正在进行的**那个桶（它跨了两个分母），
+	// 已收口的桶各自带 Source 保留下来；斜率只取"最新两枚同源且相邻"的一对，
+	// 所以跨源做差仍然被结构性禁止，但一次抖动不再清空一天的采样历史。
+	// 上午锚、缺口与 13:00 latch 是独立证据，继续保留。
+	// 注意：这里**不能 return** —— 落到下面的公共起桶逻辑，"起桶"才只有一处写法。
 	if s.Last != nil && s.Last.Source != sample.Source {
-		cp := sample
-		s.Baseline, s.BucketStart, s.Last = &cp, nil, &cp
-		s.CurrentBucket, s.Buckets = -1, nil
-		if idx, _, _, ok := sideBucketWindow(now); ok {
-			s.CurrentBucket = idx
-			cp2 := sample
-			s.BucketStart = &cp2
+		if s.BucketStart != nil && s.CurrentBucket >= 0 {
+			s.BucketClose = "source_switch"
 		}
-		return
+		s.BucketStart, s.CurrentBucket = nil, -1
+		s.Baseline = nil
+		s.SrcSwitches++
 	}
 	if s.Baseline == nil {
 		cp := sample
@@ -256,22 +289,47 @@ func (s *sideFlowState) observe(now time.Time, sample sideFlowSample, marketDelt
 	}
 }
 
+// slopeDelta 返回最近两枚可用桶的斜率（NaN=不可得）；读数原因见 slopeDetail。
 func (s *sideFlowState) slopeDelta() float64 {
+	v, _ := s.slopeDetail()
+	return v
+}
+
+// slopeDetail 返回斜率与"为什么不可得"（""=可得）。
+// 只取**最新一枚可算桶**与其前一枚；两者都必须非残桶、同源、桶号相邻且首尾相接：
+//  1. 跨源一律弃权（净流入是累计量，分母不同）；
+//  2. 索引/时间不相接一律弃权（午休与数据洞不能被硬凑成趋势）。
+//
+// 2026-11-30 施工修正：尾部**被否决的占位桶**（Partial=true，Delta=NaN）跳过不配对——
+// 它只是"这个窗口没算出来"的诊断标记，跳过它不等于"拿更早的一对充数"，
+// 配对仍必须落在最新那个完整对上。这条同时保住 PM 粘滞用例：一次全量断数
+// 不许把已确认的 13:00 放行位掀回上午档。
+func (s *sideFlowState) slopeDetail() (float64, string) {
 	n := len(s.Buckets)
 	if n < 2 {
-		return math.NaN()
+		return math.NaN(), "buckets_lt2"
 	}
-	a, b := s.Buckets[n-2], s.Buckets[n-1]
+	j := n - 1
+	for j >= 0 && s.Buckets[j].Partial {
+		j--
+	}
+	if j < 1 {
+		return math.NaN(), "partial"
+	}
+	a, b := s.Buckets[j-1], s.Buckets[j]
 	if a.Partial || b.Partial || b.Index != a.Index+1 {
-		return math.NaN()
+		return math.NaN(), "partial"
+	}
+	if a.Source == "" || a.Source != b.Source {
+		return math.NaN(), "source_mismatch"
 	}
 	// 相邻桶必须首尾相接；午休跨越会产生明显空隙，不能硬编码某个固定桶号来识别。
 	gap := b.Start.Sub(a.End)
 	tol := sideBucketTolerance(config.CarrierSideBucketMinutes())
 	if gap < -tol || gap > tol {
-		return math.NaN()
+		return math.NaN(), "time_gap"
 	}
-	return b.Delta - a.Delta
+	return b.Delta - a.Delta, ""
 }
 
 func (s *sideFlowState) bucketDeltas() []float64 {
@@ -405,14 +463,270 @@ func (e *Engine) writeSideUrgentReq(now time.Time, reason, kind, until string) b
 // finiteSideFloat §SIDE-FLOW-PROXY 2026-11-26：engine 侧的有限值判据（signalctl 的同名工具未导出）。
 func finiteSideFloat(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
+// ---------------------------------------------------------------------------
+// §SIDE-FLOW-PERSIST 2026-11-30：当日采样状态落盘 / 恢复。
+//
+// 目的：一次上游抖动或一次 `systemctl restart quant` 不再把当天的桶、上午锚、
+// 13:00 latch 与替补粘滞位全部清零（原来要从零再攒 2 个完整桶才可能拿到斜率）。
+//
+// 三条硬口径：
+//  1. 只落**当日**状态；`Day` 不等于今天的文件整份忽略（不是清空——旧文件留着无害）。
+//  2. 所有可能为 NaN 的浮点一律用 `*float64`：`json.Marshal` 遇 NaN/Inf 直接报错，
+//     那样落盘会在最常见的首轮（MorningAnchor=NaN）静默失效。
+//  3. `Last` 整份不参与 durable 指纹（它每轮都变），否则每 5 秒写一次盘；
+//     语义变化（桶/锚/latch/粘滞位）立即写，其余靠 60s 心跳刷新在途样本。
+// ---------------------------------------------------------------------------
+
+const (
+	sideFlowPersistVersion = 1
+	sideFlowPersistEvery   = 60 * time.Second // 心跳刷在途样本的间隔；语义变化不等它
+	sideFlowMaxBuckets     = 16               // 一天 8 个桶，留一倍余量
+)
+
+// sideFlowPersistSample 是落盘的样本（Net/Amount/Delta 均可 NaN ⇒ 指针）。
+type sideFlowPersistSample struct {
+	Net    *float64  `json:"net,omitempty"`
+	Amount *float64  `json:"amount,omitempty"`
+	Delta  *float64  `json:"delta,omitempty"`
+	Source string    `json:"source"`
+	At     time.Time `json:"at"`
+}
+
+// sideFlowPersistBucket 是落盘的已收口桶（含被否决的占位桶）。
+type sideFlowPersistBucket struct {
+	Index   int       `json:"index"`
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Delta   *float64  `json:"delta,omitempty"`
+	Partial bool      `json:"partial,omitempty"`
+	Source  string    `json:"source,omitempty"`
+}
+
+// sideFlowPersist 是 `accounts/<uid>/side_flow_state.json` 的整体形态。
+// 缺口（GapPct/GapAt）刻意不落盘：它由指数日 K 现算、30 秒 TTL，恢复后会自动重取。
+type sideFlowPersist struct {
+	V                    int                       `json:"v"`
+	Day                  string                    `json:"day"`
+	Buckets              []sideFlowPersistBucket   `json:"buckets,omitempty"`
+	BucketStart          *sideFlowPersistSample    `json:"bucket_start,omitempty"`
+	Last                 *sideFlowPersistSample    `json:"last,omitempty"`
+	MorningAnchor        *float64                  `json:"morning_anchor,omitempty"`
+	MorningAnchorAt      time.Time                 `json:"morning_anchor_at,omitempty"`
+	MorningAnchorSource  string                    `json:"morning_anchor_source,omitempty"`
+	Latch                signalctl.SidePolicyLatch `json:"latch,omitempty"`
+	InflowReleased       bool                      `json:"inflow_released,omitempty"`
+	InflowFaded          bool                      `json:"inflow_faded,omitempty"`
+	PMReleaseLatched     bool                      `json:"pm_release_latched,omitempty"`
+	PMReleaseWritten     bool                      `json:"pm_release_written,omitempty"`
+	ColdStartBakeWritten bool                      `json:"cold_start_bake_written,omitempty"`
+	DataCompleteBaked    bool                      `json:"data_complete_baked,omitempty"`
+	PMChecked            bool                      `json:"pm_checked,omitempty"`
+	UrgentWritten        bool                      `json:"urgent_written,omitempty"`
+	ProxyMiss            int                       `json:"proxy_miss,omitempty"`
+	ProxyMissFirst       time.Time                 `json:"proxy_miss_first,omitempty"`
+	ProxyLocked          bool                      `json:"proxy_locked,omitempty"`
+	AggDelta             *float64                  `json:"agg_delta,omitempty"`
+	AggNet               *float64                  `json:"agg_net,omitempty"`
+	AggAmount            *float64                  `json:"agg_amount,omitempty"`
+	AggAt                time.Time                 `json:"agg_at,omitempty"`
+	SrcSwitches          int                       `json:"src_switches,omitempty"`
+	BucketClose          string                    `json:"bucket_close,omitempty"`
+	LastMode             string                    `json:"last_mode,omitempty"`
+}
+
+// sideFlowPtr 只在有限值时给出指针：NaN/Inf 落 nil（JSON 里缺席 ⇒ 恢复时按 NaN 处理）。
+func sideFlowPtr(v float64) *float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	cp := v
+	return &cp
+}
+
+// sideFlowDeref 与 sideFlowPtr 对称：缺席即用调用方给的默认值（通常是 NaN）。
+func sideFlowDeref(p *float64, def float64) float64 {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// fmtSampleAt 把样本时刻压成读数串；nil（没有样本）与 00:00:00 必须能分开。
+func fmtSampleAt(s *sideFlowSample) string {
+	if s == nil || s.At.IsZero() {
+		return "none"
+	}
+	return s.At.In(cntime.Loc).Format("15:04:05")
+}
+
+// sideFlowPersistView 组装落盘视图；调用方必须持 sideMu（读 e.sideFlow）。
+func (e *Engine) sideFlowPersistView() sideFlowPersist {
+	st := &e.sideFlow
+	p := sideFlowPersist{
+		V: sideFlowPersistVersion, Day: st.Day,
+		MorningAnchor: sideFlowPtr(st.MorningAnchor), MorningAnchorAt: st.MorningAnchorAt,
+		MorningAnchorSource: st.MorningAnchorSource, Latch: st.Latch,
+		InflowReleased: st.InflowReleased, InflowFaded: st.InflowFaded,
+		PMReleaseLatched: st.PMReleaseLatched, PMReleaseWritten: st.PMReleaseWritten,
+		ColdStartBakeWritten: st.ColdStartBakeWritten, DataCompleteBaked: st.DataCompleteBaked,
+		PMChecked: st.PMChecked, UrgentWritten: st.UrgentWritten,
+		ProxyMiss: st.ProxyMiss, ProxyMissFirst: st.ProxyMissFirst, ProxyLocked: st.ProxyLocked,
+		AggDelta: sideFlowPtr(st.AggDelta), AggNet: sideFlowPtr(st.AggNet),
+		AggAmount: sideFlowPtr(st.AggAmount), AggAt: st.AggAt,
+		SrcSwitches: st.SrcSwitches, BucketClose: st.BucketClose, LastMode: string(st.LastMode),
+	}
+	if st.Last != nil {
+		p.Last = &sideFlowPersistSample{Net: sideFlowPtr(st.Last.Net), Amount: sideFlowPtr(st.Last.Amount),
+			Delta: sideFlowPtr(st.Last.Delta), Source: st.Last.Source, At: st.Last.At}
+	}
+	if st.BucketStart != nil {
+		p.BucketStart = &sideFlowPersistSample{Net: sideFlowPtr(st.BucketStart.Net),
+			Amount: sideFlowPtr(st.BucketStart.Amount), Delta: sideFlowPtr(st.BucketStart.Delta),
+			Source: st.BucketStart.Source, At: st.BucketStart.At}
+	}
+	for _, b := range st.Buckets {
+		p.Buckets = append(p.Buckets, sideFlowPersistBucket{
+			Index: b.Index, Start: b.Start, End: b.End, Delta: sideFlowPtr(b.Delta),
+			Partial: b.Partial, Source: b.Source,
+		})
+	}
+	return p
+}
+
+// persistSideFlowLocked 落盘当日采样状态；调用方必须持 sideMu **写锁**。
+// 写入策略：durable 指纹（不含 Last）变了就写；否则每 sideFlowPersistEvery 刷一次心跳。
+func (e *Engine) persistSideFlowLocked(now time.Time) {
+	if e.sideFlowPath == "" || e.sideFlow.Day == "" {
+		return
+	}
+	p := e.sideFlowPersistView()
+	durable := p
+	durable.Last = nil
+	durableBody, err := json.Marshal(durable)
+	if err != nil {
+		return
+	}
+	if string(durableBody) == e.sideFlowSaved && now.Sub(e.sideFlowSavedAt) < sideFlowPersistEvery {
+		return
+	}
+	body, err := json.Marshal(p)
+	if err != nil {
+		fmt.Printf("[engine] §SIDE-FLOW-PERSIST 序列化失败: %v\n", err)
+		return
+	}
+	if err := data.AtomicWrite(e.sideFlowPath, body, 0o644); err != nil {
+		fmt.Printf("[engine] §SIDE-FLOW-PERSIST 落盘失败 %s: %v\n", e.sideFlowPath, err)
+		return
+	}
+	e.sideFlowSaved, e.sideFlowSavedAt = string(durableBody), now
+}
+
+// restoreSideFlowState 读当日采样状态。任何不合规都**整份忽略**（回到今天的行为），
+// 绝不做"半张表生效"：桶一旦带错源或错窗口，斜率就是假的。
+// 返回 state 与一行读数（""=没有可恢复文件，调用方保持默认状态）。
+func restoreSideFlowState(path string, now time.Time) (sideFlowState, string) {
+	st := newSideFlowState()
+	if path == "" {
+		return st, ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return st, ""
+	}
+	var p sideFlowPersist
+	if json.Unmarshal(raw, &p) != nil || p.V != sideFlowPersistVersion {
+		return st, "corrupt"
+	}
+	day := data.TradingDayDate(now)
+	if p.Day != day {
+		return st, "day_mismatch"
+	}
+	minutes := config.CarrierSideBucketMinutes()
+	// 桶：按序接收，遇到第一个不合规就停（桶是追加写的，坏的只会在尾部）。
+	for _, b := range p.Buckets {
+		if len(st.Buckets) >= sideFlowMaxBuckets {
+			break
+		}
+		// Source 必须非空且是 CNY 分母：空源桶会被 slopeDetail 的同源判据**永久排除**，
+		// 表现为"文件里明明有桶、斜率永远不可得"——最典型的静默失效形状，必须当坏件丢掉。
+		if b.Source == "" || !data.IndexAmountIsCNY(b.Source) {
+			break
+		}
+		start, end, ok := sideBucketWindowByIndex(now, b.Index, minutes)
+		if !ok || b.Start.Before(start.Add(-sideBucketTolerance(minutes))) ||
+			b.Start.After(start.Add(sideBucketTolerance(minutes))) || !b.End.Equal(end) {
+			break
+		}
+		st.Buckets = append(st.Buckets, sideFlowBucket{
+			Index: b.Index, Start: b.Start, End: b.End,
+			Delta: sideFlowDeref(b.Delta, math.NaN()), Partial: b.Partial, Source: b.Source,
+		})
+	}
+	// 样本：At 必须是今天、不在未来、不超过 8 小时；否则丢（宁可丢，不可拿隔夜样本做差）。
+	valid := func(s *sideFlowPersistSample) *sideFlowSample {
+		if s == nil || s.Source == "" || !data.IndexAmountIsCNY(s.Source) || s.At.IsZero() ||
+			data.TradingDayDate(s.At) != day || s.At.After(now.Add(time.Minute)) ||
+			now.Sub(s.At) > 8*time.Hour || s.Amount == nil || *s.Amount <= 0 || s.Net == nil {
+			return nil
+		}
+		cp := sideFlowSample{Net: *s.Net, Amount: *s.Amount, Source: s.Source, At: s.At,
+			Delta: sideFlowDeref(s.Delta, math.NaN())}
+		return &cp
+	}
+	st.Last = valid(p.Last)
+	st.BucketStart = valid(p.BucketStart)
+	if st.BucketStart != nil {
+		if idx, _, _, ok := sideBucketWindowAt(st.BucketStart.At, minutes); ok {
+			st.CurrentBucket = idx
+		} else {
+			st.BucketStart, st.CurrentBucket = nil, -1
+		}
+	}
+	st.Baseline = st.Last
+	// 上午锚：与 updateSidePolicy 里的 anchorValid 同条件（今天 + 11:00–11:29 + 有源）。
+	if p.MorningAnchor != nil && !p.MorningAnchorAt.IsZero() &&
+		data.TradingDayDate(p.MorningAnchorAt) == day &&
+		p.MorningAnchorAt.Hour() == 11 && p.MorningAnchorAt.Minute() < 30 {
+		st.MorningAnchor, st.MorningAnchorAt = *p.MorningAnchor, p.MorningAnchorAt
+		st.MorningAnchorSource = p.MorningAnchorSource
+	}
+	if p.Latch.Kind == "no_new" {
+		st.Latch = p.Latch
+	}
+	st.InflowReleased, st.InflowFaded = p.InflowReleased, p.InflowFaded
+	st.PMReleaseLatched, st.PMReleaseWritten = p.PMReleaseLatched, p.PMReleaseWritten
+	st.ColdStartBakeWritten, st.DataCompleteBaked = p.ColdStartBakeWritten, p.DataCompleteBaked
+	st.PMChecked, st.UrgentWritten = p.PMChecked, p.UrgentWritten
+	st.ProxyMiss, st.ProxyLocked = p.ProxyMiss, p.ProxyLocked
+	if !p.ProxyMissFirst.After(now) {
+		st.ProxyMissFirst = p.ProxyMissFirst
+	}
+	if p.AggAmount != nil && *p.AggAmount > 0 && p.AggNet != nil && !p.AggAt.IsZero() {
+		st.AggNet, st.AggAmount, st.AggAt = *p.AggNet, *p.AggAmount, p.AggAt
+		st.AggDelta = sideFlowDeref(p.AggDelta, signalctl.FlowPctToDelta(*p.AggNet, *p.AggAmount))
+	}
+	st.SrcSwitches, st.BucketClose = p.SrcSwitches, p.BucketClose
+	switch p.LastMode {
+	case "bear":
+		st.LastMode = signalctl.SidePolicyBear
+	case "range":
+		st.LastMode = signalctl.SidePolicyRange
+	case "bull":
+		st.LastMode = signalctl.SidePolicyBull
+	}
+	st.Day = day
+	return st, fmt.Sprintf("day=%s buckets=%d last=%s src_switches=%d proxy_locked=%v",
+		day, len(st.Buckets), fmtSampleAt(st.Last), st.SrcSwitches, st.ProxyLocked)
+}
+
 // sampleSideFlow 是 sideFlow.observe 的**唯一**调用点（2026-11-26 §SIDE-FLOW-PROXY）。
 //
 // 三条纪律：
 //  1. 大盘腿成功且未锁定 ⇒ 用大盘样本；
 //  2. 大盘腿在 side_proxy_miss_window_sec 时间窗内失败 side_flow_proxy_after_rounds 次
 //     ⇒ 切板块合计并**当日锁定**；成功不清零，锁定后即使大盘腿恢复也不切回——
-//     observe 在换源时会清空桶历史（两个分母不能相减），源抖动 = 桶永远合不上 =
-//     slope 永远 NaN，那正是 2026-11-27 11:00 之后仍回 35% 的第二个成因。
+//     observe 在换源时只作废**正在进行的**那个桶（两个分母不能相减），已收口的桶
+//     随 `Source` 保留、斜率只认同源相邻的一对（§SIDE-FLOW-PERSIST 2026-11-30）。
 //  3. 本轮 clist 熔断但最后一次有效板块合计仍在 side_agg_max_age_sec 内 ⇒
 //     用那份缓存造同源自样本（`em:sector_agg`），不弃权；超龄或从未有效 ⇒ 不采样。
 //     样本自然过期 ⇒ flowValid=false ⇒ 冷启动 bear（fail-closed）。
@@ -431,7 +745,11 @@ func (e *Engine) sampleSideFlow(now time.Time, mkt sideFlowSample, mktOK bool,
 	window := time.Duration(config.CarrierSideProxyMissWindowSec()) * time.Second
 	aggMaxAge := time.Duration(config.CarrierSideAggMaxAgeSec()) * time.Second
 	e.sideMu.Lock()
+	// §SIDE-FLOW-PERSIST 2026-11-30：LIFO ⇒ 后注册的先执行，所以**先注册解锁、再注册落盘**，
+	// 实际执行顺序是"落盘 → 解锁"（persistSideFlowLocked 假定调用方持写锁）。
+	// 挂在**函数级**而不是 observe 之后：ProxyMiss/ProxyLocked 的推进点在 observe 之外。
 	defer e.sideMu.Unlock()
+	defer e.persistSideFlowLocked(now)
 	if mktOK && !e.sideFlow.ProxyLocked {
 		// 成功不清零 ProxyMiss：时通时断时"连续失败"永远达不到阈值。
 		e.sideFlow.observe(now, mkt, mkt.Delta)
@@ -479,6 +797,13 @@ func (e *Engine) sampleSideFlow(now time.Time, mkt sideFlowSample, mktOK bool,
 func (e *Engine) updateSidePolicy(now time.Time, regime *signalctl.Regime) {
 	now = now.In(cntime.Loc)
 	day := data.TradingDayDate(now)
+	// §SIDE-FLOW-PERSIST 2026-11-30：函数级落盘（自取一次写锁，返回前执行）。
+	// 本函数有 9 处粘滞位/锁存写入与两处早退，逐点挂必漏；durable 指纹相同即不写。
+	defer func() {
+		e.sideMu.Lock()
+		e.persistSideFlowLocked(now)
+		e.sideMu.Unlock()
+	}()
 	enabled := e.sidePolicyEnabled()
 	e.sideMu.Lock()
 	if e.sideFlow.Day != day {
@@ -489,8 +814,15 @@ func (e *Engine) updateSidePolicy(now time.Time, regime *signalctl.Regime) {
 		latch = signalctl.SidePolicyLatch{}
 		e.sideFlow.Latch = latch
 	}
-	slope := e.sideFlow.slopeDelta()
+	slope, slopeWhy := e.sideFlow.slopeDetail()
 	buckets := e.sideFlow.bucketDeltas()
+	bucketSrc := ""
+	if n := len(e.sideFlow.Buckets); n > 0 {
+		bucketSrc = e.sideFlow.Buckets[n-1].Source
+	} else if e.sideFlow.Last != nil {
+		bucketSrc = e.sideFlow.Last.Source
+	}
+	srcSwitches, bucketClose := e.sideFlow.SrcSwitches, e.sideFlow.BucketClose
 	morningAnchor, morningAt := e.sideFlow.MorningAnchor, e.sideFlow.MorningAnchorAt
 	morningSrc := e.sideFlow.MorningAnchorSource
 	pmChecked, urgentWritten := e.sideFlow.PMChecked, e.sideFlow.UrgentWritten
@@ -552,6 +884,14 @@ func (e *Engine) updateSidePolicy(now time.Time, regime *signalctl.Regime) {
 	if enabled && !flowValid && !indexValid && math.IsNaN(slope) && !gapValid {
 		st = signalctl.FailClosedSidePolicy(day, now, "side_policy_input_missing")
 	}
+	// §SIDE-FLOW-PERSIST 2026-11-30：六个读数字段（零逻辑），放在 FailClosed 之后——
+	// 那个分支整体替换 st（与它今天吞掉 DeltaSource 同形，属既有行为，本批不顺手改）。
+	st.SlopeKnown = flowValid && finiteSideFloat(slope)
+	st.SlopeUnavail = slopeWhy
+	st.BucketSrc = bucketSrc
+	st.BucketCount = len(buckets)
+	st.SrcSwitches = srcSwitches
+	st.BucketClose = bucketClose
 	if st.TargetMultiplier > 1 || st.LeftWeight > 1 || st.RightWeight > 1 {
 		step := int64(config.CarrierSideFreshnessHeartbeatSec())
 		epoch := now.Unix() / step
