@@ -65,6 +65,8 @@ func main() {
 	}
 	fmt.Printf("before: open=%d closed=%d\n", beforeOpen, beforeClosed)
 
+	// 修复后计数：默认 dry-run 时直接复用修复前读数；只有 -apply 才重建台账并重读，
+	// 这样终端输出永远能同时给出 before/after 两行，操作人不用再猜"到底改没改"。
 	afterOpen, afterClosed := beforeOpen, beforeClosed
 	if *apply {
 		n, err := d.RebuildTradeResultsForCode(*userID, *code)

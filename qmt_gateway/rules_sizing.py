@@ -360,6 +360,8 @@ SIZING_CTX_KEYS = [
     # account view (not in the per-symbol carrier context)
     "total_asset", "equity", "positions_live", "pending_buys",
     "t_buy_leg_value", "t_sell_leg_value", "available_cash", "daily_buy_total",
+    # Golden-pit release reads this round's HH:MM; absent means no release.
+    "hhmm",
     "equity_drawdown", "window_stop_losses", "stop_loss_offset_pct",
     "base_stop_loss_pct",
     # concentration buckets, baked by whoever can resolve sectors (this box has
@@ -1240,6 +1242,8 @@ def side_policy_state(params, ctx):
 def side_target_multiplier(params, ctx, intent):
     if intent in ("t_leg", "reduce"):
         return SZ_NEUTRAL
+    if side_buy_full_release(params, (ctx or {}).get("hhmm")):
+        return SZ_NEUTRAL
     st = side_policy_state(params, ctx)
     if not st.get("enabled"):
         return SZ_NEUTRAL
@@ -1313,6 +1317,19 @@ def side_time_ramp_src(params, st, hhmm, now_ts, intent="new"):
     return src
 
 
+def side_buy_full_release(params, hhmm):
+    """Owner 2026-12-01 golden-pit buyback rule: after full_at all side-policy
+    buy controls are off, regardless of bear/range/bull mode.
+
+    Only the full_at cell is validated; an unrelated bad ramp cell must never
+    block the hard release. Read-only, no state mutation.
+    """
+    full_at = _sz_p(params, "side_ramp_full_at")
+    if not _ramp_clock_ok(full_at) or not _ramp_clock_ok(hhmm):
+        return False
+    return hhmm >= full_at
+
+
 # Resolve the intraday release ramp: (multiplier, source). T/reduce are always 1.0.
 def _side_ramp_of(params, st, hhmm, intent):
     if intent in ("t_leg", "reduce"):
@@ -1351,6 +1368,8 @@ def _side_ramp_of(params, st, hhmm, intent):
 
 
 def side_style_weight(params, ctx, entry_style):
+    if side_buy_full_release(params, (ctx or {}).get("hhmm")):
+        return SZ_NEUTRAL
     st = side_policy_state(params, ctx)
     if not st.get("enabled"):
         return SZ_NEUTRAL
@@ -1391,8 +1410,13 @@ def _strong_right_rebuy(params, signal):
     return score >= threshold + float(_sz_p(params, "side_right_rebuy_margin"))
 
 
-def side_buy_allowed(params, ctx, signal, intent, held_qty, tp_fired, same_symbol_day, stable):
-    """Two-level admission plus the strong stable left-side add exception."""
+def side_buy_allowed(params, ctx, signal, intent, held_qty, tp_fired, same_symbol_day, stable, hhmm=None):
+    """Two-level admission plus the strong stable left-side add exception.
+
+    Golden-pit buyback window (owner 2026-12-01): after full_at every side
+    policy mode releases new/add. The release sits AFTER same_symbol_day and
+    tp_rebuy_block so those non-side hard gates are never pierced.
+    """
     if intent in ("t_leg", "reduce"):
         return True, ""
     if same_symbol_day:
@@ -1405,6 +1429,9 @@ def side_buy_allowed(params, ctx, signal, intent, held_qty, tp_fired, same_symbo
         # already has its own left-side exception).
         if intent != "new" or not _strong_right_rebuy(params, signal):
             return False, "tp_rebuy_block"
+    clock = hhmm if hhmm is not None else (ctx or {}).get("hhmm")
+    if side_buy_full_release(params, clock):
+        return True, ""
     st = side_policy_state(params, ctx)
     if not st.get("enabled"):
         return True, ""

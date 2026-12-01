@@ -1119,7 +1119,8 @@ func (r *tLiveRound) strategicAllowedQty(rnd *TRoundLive, price float64, qty int
 		dynBudgetCtx{MarketScale: r.p.MarketScale, StockScale: 1.0,
 			// D7：T 腿既不消费 TargetMultiplier 也不消费分时 ramp，两者都显式钉 1.0。
 			TargetMultiplier: 1.0, TimeRamp: 1.0,
-			MissingKeyInput: r.p.MissingKeyInput, MissingKeyDims: r.p.MissingKeyDims})
+			MissingKeyInput: r.p.MissingKeyInput, MissingKeyDims: r.p.MissingKeyDims,
+			At: time.Now().In(cntime.Loc)})
 	if allowed > qty {
 		allowed = qty
 	}

@@ -884,6 +884,12 @@ func (e *Engine) updateSidePolicy(now time.Time, regime *signalctl.Regime) {
 	if enabled && !flowValid && !indexValid && math.IsNaN(slope) && !gapValid {
 		st = signalctl.FailClosedSidePolicy(day, now, "side_policy_input_missing")
 	}
+	// 只读诊断：把钳制前的净流入百分比带出来，现场才能分清
+	// 「-1 满档」到底是 -3.1% 还是 -30%。不参与任何判定，也不进烘参 digest。
+	// 放在 FailClosed 之后，避免被整体替换的分支吞掉。
+	if last != nil && last.Amount > 0 {
+		st.FlowPctRaw = last.Net / last.Amount * 100
+	}
 	// §SIDE-FLOW-PERSIST 2026-11-30：六个读数字段（零逻辑），放在 FailClosed 之后——
 	// 那个分支整体替换 st（与它今天吞掉 DeltaSource 同形，属既有行为，本批不顺手改）。
 	st.SlopeKnown = flowValid && finiteSideFloat(slope)

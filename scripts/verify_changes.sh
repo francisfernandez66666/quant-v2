@@ -32130,5 +32130,184 @@ go test ./internal/store -run 'LedgerSelfBasis|OrphanSell' -count=1 >/dev/null 2
 
 [ "${B280_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §280 §SELL-LEG-GUARD 锁通过（单一拦截点 / 扫描域 / 台账自足 / T 腿可达 / 信号挪线 / 延持退役 / 17 项判定点，累计判定点 ${CNT280}）"
+
+echo "==> 281 golden-pit buyback window (2026-12-01 owner ruling)..."
+CNT281=0
+B281_FAILED=0
+fail281() {
+	echo "--- FAIL: $*"
+	B281_FAILED=1
+}
+G281GO=internal/signalctl/side_policy.go
+G281ENG=internal/engine/engine.go
+G281SIZ=internal/signalctl/sizing.go
+G281CT=internal/trading/controller.go
+P281PY=qmt_gateway/rules_sizing.py
+P281STR=qmt_gateway/qmt_internal_strategy.py
+
+# ① Go 判据与准入早退（mode 无关）。
+grep -q 'func SideBuyFullRelease(now time.Time) bool' "$G281GO" || fail281 "Go 侧 full_at 判据缺失"
+CNT281=$((CNT281 + 1))
+grep -q 'if SideBuyFullRelease(now) {' "$G281GO" || fail281 "Go 侧准入早退缺失"
+CNT281=$((CNT281 + 1))
+if grep -n 'SideBuyFullRelease' "$G281GO" | grep -qE 'Mode|Level'; then
+	fail281 "准入早退不得读 mode/level（owner：mode 无关）"
+fi
+CNT281=$((CNT281 + 1))
+
+# ② 乘子中性化（TM 与风格权重，mode 无关）。
+grep -q 'SideBuyFullRelease(c.At)' "$G281ENG" || fail281 "dynBudgetCtx 目标乘子未中性化"
+CNT281=$((CNT281 + 1))
+grep -q 'SideBuyFullRelease(c.At)' internal/engine/funds_today.go || fail281 "sizingCtx 目标乘子未中性化"
+CNT281=$((CNT281 + 1))
+grep -q 'SideBuyFullRelease(now)' "$G281ENG" || fail281 "风格权重未在 full_at 后归中性"
+CNT281=$((CNT281 + 1))
+grep -q 'def side_buy_full_release' "$P281PY" || fail281 "载体侧 full_at 判据缺失"
+CNT281=$((CNT281 + 1))
+grep -q 'if side_buy_full_release(params, clock):' "$P281PY" || fail281 "载体侧准入早退缺失"
+CNT281=$((CNT281 + 1))
+grep -q 'if side_buy_full_release(params, (ctx or {}).get("hhmm")):' "$P281PY" || fail281 "载体侧乘子未中性化"
+CNT281=$((CNT281 + 1))
+
+# ③ 四象限闸两侧对称放行。
+grep -q 'if !SideBuyFullRelease(r.AsOf) {' "$G281SIZ" || fail281 "Go 四象限硬闸未在 full_at 后放行"
+CNT281=$((CNT281 + 1))
+grep -q 'flow_quadrant_block' "$P281STR" && grep -q 'not _fullrel_now' "$P281STR" || fail281 "载体禁抄底闸未在 full_at 后放行"
+CNT281=$((CNT281 + 1))
+grep -q 'SideBuyFullRelease(time.Now().In(cntime.Loc))' "$G281CT" || fail281 "风控最后一道 block_buy 未随单清除"
+CNT281=$((CNT281 + 1))
+
+# ④ 行为腿：Go 准入/乘子，载体三态 mode 无关。
+G281_RC=0
+go test ./internal/signalctl ./internal/engine ./internal/paper -run 'FullRelease|TargetMultiplier|SideStyle' -count=1 >/dev/null 2>&1 || G281_RC=$?
+[ "${G281_RC:-1}" = "0" ] || fail281 "Go 黄金坑回购期行为腿未过（rc=${G281_RC}）"
+CNT281=$((CNT281 + 1))
+P281_RC=0
+python3 -m pytest qmt_gateway/tests/test_side_full_release_20261201.py -q >/dev/null 2>&1 || P281_RC=$?
+[ "${P281_RC:-1}" = "0" ] || fail281 "载体三态 mode 无关行为腿未过（rc=${P281_RC}）"
+CNT281=$((CNT281 + 1))
+
+[ "${B281_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §281 §2PM-BUY-RELEASE 锁通过（full_at 判据 / mode 无关早退 / TM+权重中性化 / 四象限双侧放行 / 风控随单清除 / 行为腿 2 包，累计判定点 ${CNT281}）"
+
+echo "==> 282 zero-fill terminal budget release (2026-12-01 owner ruling)..."
+CNT282=0
+B282_FAILED=0
+fail282() {
+	echo "--- FAIL: $*"
+	B282_FAILED=1
+}
+P282STR=qmt_gateway/qmt_internal_strategy.py
+P282GW=qmt_gateway/gateway.py
+G282RCPT=internal/server/handlers_qmt_receipt.go
+
+# ① 在途组装不再为终态占额。
+grep -q 'or bool((row or {}).get("cancel_like"))' "$P282STR" || fail282 "pending_buys 未跳过零成交终态"
+CNT282=$((CNT282 + 1))
+# ② 同符号一笔终态即可证明意图已死，但必须没有在途买单。
+grep -q 'if not rows or not any(bool(r.get("cancel_like")) for r in rows):' "$P282STR" || fail282 "journal 释放判据未改为 any(cancel_like)"
+CNT282=$((CNT282 + 1))
+grep -q '(r.get("traded") or 0) > 0) for r in rows):' "$P282STR" || fail282 "存在成交过或仍在途的行时不得释放 journal"
+CNT282=$((CNT282 + 1))
+# ③ 预算释放读面（载体 + Go 回执）。
+grep -q 'BUDGET-RELEASE reason=zero_fill_terminal' "$P282STR" || fail282 "载体缺预算释放读面"
+CNT282=$((CNT282 + 1))
+grep -q 'BUDGET-RELEASE sym=' "$G282RCPT" || fail282 "Go 回执缺预算释放读面"
+CNT282=$((CNT282 + 1))
+grep -q 'target == "废单" || target == "已撤" || target == "部撤"' "$G282RCPT" || fail282 "零成交终态集合不完整"
+CNT282=$((CNT282 + 1))
+
+# ④ 行为腿：撤单释放 / 在途保留 / 幂等。
+P282_RC=0
+python3 -m pytest qmt_gateway/tests/test_budget_release_zero_fill_20261201.py -q >/dev/null 2>&1 || P282_RC=$?
+[ "${P282_RC:-1}" = "0" ] || fail282 "零成交终态释放行为腿未过（rc=${P282_RC}）"
+CNT282=$((CNT282 + 1))
+
+[ "${B282_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §282 §ZERO-FILL-RELEASE 锁通过（pending 跳过 / any(cancel_like)+无在途 / 双侧读面 / 行为腿 1 包，累计判定点 ${CNT282}）"
+
+echo "==> 283 limit price clamp (2026-12-01 owner ruling)..."
+CNT283=0
+B283_FAILED=0
+fail283() {
+	echo "--- FAIL: $*"
+	B283_FAILED=1
+}
+P283STR=qmt_gateway/qmt_internal_strategy.py
+G283CL=internal/trading/limit_clamp_20261201.go
+G283CT=internal/trading/controller.go
+
+# ① 盒端板价读取与钳制。
+grep -q 'def _instrument_limit_prices' "$P283STR" || fail283 "盒端板价读取缺失"
+CNT283=$((CNT283 + 1))
+grep -q 'for key in ("UpStopPrice", "DownStopPrice"):' "$P283STR" || fail283 "板价字段不是字面双键"
+CNT283=$((CNT283 + 1))
+grep -q 'def _pullback_limit_price(vwap, last_price, up=None, down=None):' "$P283STR" || fail283 "软回踩价未带板价钳制"
+CNT283=$((CNT283 + 1))
+grep -q 'limit_price_unavailable' "$P283STR" || fail283 "板价不可得未按 fail-closed 跳过"
+CNT283=$((CNT283 + 1))
+
+# ② Go 唯一收口：只钳限价单，不回退历史 stk_limit 行。
+grep -q 'func (c \*Controller) clampToLimitPrice' "$G283CL" || fail283 "Go 板价钳制缺失"
+CNT283=$((CNT283 + 1))
+grep -q 'req.PriceType != "limit" || req.Price <= 0' "$G283CL" || fail283 "钳制未限定限价单"
+CNT283=$((CNT283 + 1))
+grep -q 'rows\[0\].Date == day' "$G283CL" || fail283 "未校验 stk_limit 当日行"
+CNT283=$((CNT283 + 1))
+grep -q 'adj, note, ok := c.clampToLimitPrice(&req)' "$G283CT" || fail283 "PlaceOrder 未调用板价钳制"
+CNT283=$((CNT283 + 1))
+grep -q 'LIMIT-CLAMP' "$G283CT" || fail283 "钳制留痕缺失"
+CNT283=$((CNT283 + 1))
+
+# ③ 行为腿：002771 夹具 + 缺板价拒单 + 涨停钳回。
+P283_RC=0
+python3 -m pytest qmt_gateway/tests/test_budget_release_zero_fill_20261201.py -q >/dev/null 2>&1 || P283_RC=$?
+[ "${P283_RC:-1}" = "0" ] || fail283 "板价钳制行为腿未过（rc=${P283_RC}）"
+CNT283=$((CNT283 + 1))
+
+[ "${B283_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §283 §LIMIT-CLAMP 锁通过（盒端板价读取 / 软回踩钳制 / fail-closed / Go 唯一收口 / 限价单限定 / 当日行校验 / 留痕 / 行为腿 1 包，累计判定点 ${CNT283}）"
+
+echo "==> 284 bear L2 readings fix (2026-12-01 owner ruling)..."
+CNT284=0
+B284_FAILED=0
+fail284() {
+	echo "--- FAIL: $*"
+	B284_FAILED=1
+}
+G284GO=internal/signalctl/side_policy.go
+G284FRESH=internal/signalctl/flow_freshness.go
+G284FLOW=internal/engine/side_policy_flow.go
+
+# ① 午后 highGap 换实时指数口径。
+grep -q 'if hhmmSide(in.Now) >= config.CarrierSideRampPMCheckAt() {' "$G284GO" || fail284 "午后 highGap 未换时段判据"
+CNT284=$((CNT284 + 1))
+grep -q 'highGap = indexRise' "$G284GO" || fail284 "午后 highGap 未复用 indexRise"
+CNT284=$((CNT284 + 1))
+# ② L2 必须有斜率确认。
+grep -q 'if worsening || (highGap && !strongIn && slopeOK) {' "$G284GO" || fail284 "L2 升档未要求 slopeOK"
+CNT284=$((CNT284 + 1))
+# ③ 只读诊断字段与既有钳制语义。
+grep -q 'FlowPctRaw float64 `json:"flow_pct_raw,omitempty"`' "$G284GO" || fail284 "缺只读 flow_pct_raw"
+CNT284=$((CNT284 + 1))
+grep -q 'd := pct / flowFullScalePct' "$G284FRESH" || fail284 "market_delta 钳制语义被改动"
+CNT284=$((CNT284 + 1))
+grep -q 'st.FlowPctRaw = last.Net / last.Amount \* 100' "$G284FLOW" || fail284 "现场读数未带钳制前百分比"
+CNT284=$((CNT284 + 1))
+# ④ digest 白名单不得纳入新字段（防无谓重启）。
+if grep -n 'side_policy_digest' scripts/carrier_hot_reload_gz.py | grep -q 'flow_pct_raw'; then
+	fail284 "flow_pct_raw 不得进烘参 digest"
+fi
+CNT284=$((CNT284 + 1))
+
+# ⑤ 行为腿：午后缺口 / 上午缺口 / 斜率缺失 / 只读字段。
+G284_RC=0
+go test ./internal/signalctl -run 'SideBuyFullRelease|DecideSidePolicy|FlowPctRaw' -count=1 >/dev/null 2>&1 || G284_RC=$?
+[ "${G284_RC:-1}" = "0" ] || fail284 "bear L2 读数纠偏行为腿未过（rc=${G284_RC}）"
+CNT284=$((CNT284 + 1))
+
+[ "${B284_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §284 §BEAR-L2-FIX 锁通过（午后指数口径 / L2 需斜率 / 只读 flow_pct_raw / 钳制语义负锁 / digest 负锁 / 行为腿 1 包，累计判定点 ${CNT284}）"
+
 echo "==> 全部通过"
 echo ""

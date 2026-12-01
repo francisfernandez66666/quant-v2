@@ -310,8 +310,8 @@ func TestAutoPlacePriceFromLive(t *testing.T) {
 func TestAutoPlaceIdempotent(t *testing.T) {
 	e, _, _, orders := newQMTEngine(t, nil)
 	sig := combat_agent.Signal{ID: "S1", Code: "600000", Name: "浦发", Strategy: "龙头", Direction: "做多", Price: 10}
-	e.autoPlace(sig, nil)
-	e.autoPlace(sig, nil)
+	e.autoPlace(sig, map[string]*data.StockInfo{"600000": {Price: 10, PrevClose: 10, Close: 10}})
+	e.autoPlace(sig, map[string]*data.StockInfo{"600000": {Price: 10, PrevClose: 10, Close: 10}})
 	if len(*orders) != 1 {
 		t.Fatalf("idempotent: expected 1 gateway call, got %d", len(*orders))
 	}

@@ -1667,8 +1667,15 @@ func (e *Engine) currentSidePolicy(now time.Time) signalctl.SidePolicyState {
 	return signalctl.ApplySidePolicyFreshness(st, now)
 }
 
+// sideAdmissionClock 供测试固定黄金坑回购期窗口；生产路径一律真实时钟。
+var sideAdmissionClock = func() time.Time { return time.Now().In(cntime.Loc) }
+
 // sideStyleWeight 只把逐票风格权重挂到信号瞬态字段；账户级 FlowBlend 不被改写。
 func (e *Engine) sideStyleWeight(sig combat_agent.Signal, now time.Time) float64 {
+	// 黄金坑回购期：侧策略风格权重归中性 1.0，与 TM 中性化同一时点、同一判据。
+	if signalctl.SideBuyFullRelease(now) {
+		return 1.0
+	}
 	st := e.currentSidePolicy(now)
 	if !st.Enabled {
 		return 0
@@ -1777,18 +1784,22 @@ func (e *Engine) admitSideBuy(uid string, sig combat_agent.Signal, intent string
 	if !st.Enabled {
 		return true, ""
 	}
-	if !heldKnown {
+	// 黄金坑回购期：14:00 后侧策略不再控制买入权限，连证据缺失的 fail-closed 也一并让路。
+	// sameDay 仍照常计算并交给 BuyAdmission 的非侧闸；同进程预占 reservedSymbolToday
+	// 依然生效，避免放开后同日同票被重复买入。
+	fullRelease := signalctl.SideBuyFullRelease(now)
+	if !heldKnown && !fullRelease {
 		return false, "side_policy_position_unknown"
 	}
 	day := data.TradingDayDate(now)
 	tpFired, sameDay, evidenceOK := e.sideHardEvidence(uid, sig.Code, day)
-	if !evidenceOK {
+	if !evidenceOK && !fullRelease {
 		return false, "side_policy_evidence_unavailable"
 	}
 	stable := e.observeSideLeft(channel, sig, now)
 	ok, reason := signalctl.BuyAdmission(st, intent, heldQty,
 		signalctl.SideSignal{EntryStyle: sig.EntryStyle, Score: sig.Score, Threshold: sig.Threshold},
-		tpFired, sameDay || paperSameDay || e.reservedSymbolToday(uid, sig.Code, day), stable)
+		tpFired, sameDay || paperSameDay || e.reservedSymbolToday(uid, sig.Code, day), stable, now)
 	if !ok {
 		e.mu.Lock()
 		if e.liveDecisions == nil {
@@ -1958,12 +1969,19 @@ type dynBudgetCtx struct {
 	// MissingKeyDims §INDEX-BLIND：与上面那枚 bool 同组的"缺了哪几维"。
 	// 构造点必须一起带（漏带＝卡片只能显示"缺失"两个字，处置方向又得靠猜）。
 	MissingKeyDims []string
+	// At 本轮快照时刻（北京时间）。黄金坑回购期据此把侧策略乘子归 1.0，
+	// 不读 mode/level——bear / range / bull 三态在 14:00 后一视同仁。
+	At time.Time
 }
 
 // hasSplit 是否带了有效拆分读数。
 func (c dynBudgetCtx) hasSplit() bool { return c.MarketScale > 0 && c.StockScale > 0 }
 
 func (c dynBudgetCtx) targetMultiplier() float64 {
+	// 14:00 后侧策略不再缩放目标；上限就是动态仓位上限（MS × ceiling）。
+	if signalctl.SideBuyFullRelease(c.At) {
+		return 1.0
+	}
 	if c.TargetMultiplier <= 0 || math.IsNaN(c.TargetMultiplier) {
 		return 1.0
 	}
@@ -2532,14 +2550,14 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 		if heldQty > 0 {
 			intent = "add"
 		}
-		if ok, reason := e.admitSideBuy(uid, sig, intent, heldQty, heldKnown, time.Now(), "live", false); !ok {
+		if ok, reason := e.admitSideBuy(uid, sig, intent, heldQty, heldKnown, sideAdmissionClock(), "live", false); !ok {
 			log.Printf("[qmt-gate] %s(%s) 自动买入跳过: %s", sig.Code, sig.Name, reason)
 			opslog.DayOnce("side-policy:"+reason+":"+sig.Code, func() {
 				opslog.Logf("quant", "侧策略自动买入跳过 %s(%s) 原因=%s", sig.Code, sig.Name, reason)
 			})
 			return
 		}
-		sig.SideWeight = e.sideStyleWeight(sig, time.Now())
+		sig.SideWeight = e.sideStyleWeight(sig, sideAdmissionClock())
 	} else {
 		sig.SideWeight = 0 // disabled 不允许外部瞬态旧值继续影响金额
 	}
@@ -2691,6 +2709,35 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 			opslog.Logf("quant", "§B6 软回踩 %s(%s) 目标=%.2f 下限=%.2f 委托=%.2f 现价=%.2f VWAP=%.3f pct=%.2f timeout=%ds 策略=%s/%s",
 				sig.Code, sig.Name, pbTarget, pbFloor, orderPrice, price, vwap, cfg.EntryPullbackPct, entryTimeout, sig.StrategyID, sig.Strategy)
 		})
+	}
+	// 板价钳制（owner 2026-12-01）：在 §C2 偏离判定之前先把委托价钳进当日涨跌停
+	// 区间，保证日志、§C2 与真实下单看到同一把尺；板价拿不到时按 fail-closed 跳过。
+	if ctrl != nil && priceType == "limit" && orderPrice > 0 {
+		clampReq := trading.OrderRequest{Code: withSuffix(sig.Code), Name: sig.Name,
+			PriceType: priceType, Price: orderPrice}
+		if si != nil {
+			clampReq.CurrentPrice = si.Price
+			clampReq.PrevClose = si.PrevClose
+			if clampReq.PrevClose <= 0 {
+				clampReq.PrevClose = si.Close
+			}
+		}
+		adj, note, ok := ctrl.ClampToLimitPrice(&clampReq)
+		if !ok {
+			opslog.DayOnce("limit-price:"+sig.Code, func() {
+				opslog.Logf("quant", "板价不可得拒买 %s(%s) 委托=%.2f 策略=%s/%s",
+					sig.Code, sig.Name, orderPrice, sig.StrategyID, sig.Strategy)
+			})
+			return
+		}
+		if note != "" {
+			log.Printf("[qmt] %s(%s) 板价钳制 %s", sig.Code, sig.Name, note)
+			opslog.DayOnce("limit-clamp:"+sig.Code, func() {
+				opslog.Logf("quant", "板价钳制 %s(%s) %s 委托=%.2f 策略=%s/%s",
+					sig.Code, sig.Name, note, adj, sig.StrategyID, sig.Strategy)
+			})
+			orderPrice = adj
+		}
 	}
 	if vwapOK {
 		// 硬闸判定价：委托价（不是信号价、不是现价）——"我实际挂出去多少钱"才是会被成交的价格。

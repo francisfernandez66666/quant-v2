@@ -87,6 +87,10 @@ type sizingCtx struct {
 }
 
 func (c sizingCtx) targetMultiplier() float64 {
+	// 黄金坑回购期：资金卡与下单闸共用同一口径，14:00 后侧策略乘子归 1.0。
+	if signalctl.SideBuyFullRelease(c.At) {
+		return 1.0
+	}
 	if c.TargetMultiplier <= 0 || math.IsNaN(c.TargetMultiplier) {
 		return 1.0
 	}

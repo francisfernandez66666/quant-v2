@@ -22,6 +22,7 @@ import (
 	"quant-trading-v2/internal/metrics"
 	"quant-trading-v2/internal/opslog"
 	"quant-trading-v2/internal/risk"
+	"quant-trading-v2/internal/signalctl"
 	"quant-trading-v2/internal/store"
 )
 
@@ -833,6 +834,18 @@ func (c *Controller) fireOnAlert(level, title, content string) {
 // PlaceOrder 下单入口（§R4-9 指标接线）：统计成功/被拒后委托 placeOrder 执行真实守卫链。
 // English: PlaceOrder wraps placeOrder, counting accepted vs rejected orders for metrics.
 func (c *Controller) PlaceOrder(req OrderRequest) (*OrderResult, error) {
+	// 板价钳制（owner 2026-12-01）：限价单必须落在当日涨跌停价之间；
+	// 取不到当日板价时拒绝，绝不拿历史 stk_limit 行充当今日。
+	adj, note, ok := c.clampToLimitPrice(&req)
+	if !ok {
+		metrics.OrdersRejected()
+		return nil, fmt.Errorf("%s", note)
+	}
+	if note != "" {
+		log.Printf("[trading] %s %s %s", req.Code, req.Side, note)
+		opslog.Logf("quant", "LIMIT-CLAMP %s(%s) %s price=%.2f 策略=%s/%s", req.Code, req.Name, note, adj, req.StrategyID, req.Strategy)
+	}
+	req.Price = adj
 	res, err := c.placeOrder(req)
 	if err != nil {
 		metrics.OrdersRejected()
@@ -914,9 +927,16 @@ func (c *Controller) placeOrder(req OrderRequest) (*OrderResult, error) {
 		PrevClose:     req.PrevClose,
 		DynamicBudget: req.DynamicBudget,
 		// §DYN-T 批 7：做 T 标记必须透传给风控（漏装＝集中度按全额拦 T 买腿，灰度账号稍集中就永远开不了 T）。
-		IntradayT:        req.IntradayT,
-		QuadrantDecision: req.QuadrantDecision,
-		QuadrantReason:   req.QuadrantReason,
+		IntradayT: req.IntradayT,
+		// 黄金坑回购期：定权层已跳过四象限硬闸，这里必须同步清掉随单携带的
+		// block_buy 决策，否则 risk.CheckLiveOrder 的最后一道闸仍会拒单。
+		QuadrantDecision: func() string {
+			if signalctl.SideBuyFullRelease(time.Now().In(cntime.Loc)) {
+				return ""
+			}
+			return req.QuadrantDecision
+		}(),
+		QuadrantReason: req.QuadrantReason,
 	}
 	if v := c.gate.CheckLiveOrder(cfg, lo); !v.Pass {
 		return nil, fmt.Errorf("%s", v.Reason)

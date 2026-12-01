@@ -174,16 +174,25 @@ class SessionAndPricingTest(unittest.TestCase):
 
     # ---- T4: VWAP minus 0.7% ---------------------------------------------
     def test_pullback_limit_price(self):
-        self.assertEqual(self.mod._pullback_limit_price(10.0, 10.0), 9.93)
-        self.assertEqual(self.mod._pullback_limit_price(10.0, 9.90), 9.90,
+        # 2026-12-01 owner ruling: the pullback price is clamped into today's
+        # board prices; missing board data stays fail-closed.
+        up, down = 11.0, 9.0
+        self.assertEqual(self.mod._pullback_limit_price(10.0, 10.0, up, down), 9.93)
+        self.assertEqual(self.mod._pullback_limit_price(10.0, 9.90, up, down), 9.90,
                          "never rest above the last price")
-        self.assertIsNone(self.mod._pullback_limit_price(None, 10.0))
-        self.assertIsNone(self.mod._pullback_limit_price(10.0, 0))
+        self.assertEqual(self.mod._pullback_limit_price(10.0, 10.0, 9.90, 9.0), 9.90,
+                         "clamped below limit-up")
+        self.assertEqual(self.mod._pullback_limit_price(10.0, 10.0, 11.0, 9.95), 9.95,
+                         "clamped above limit-down (002771 19.52 vs 19.66)")
+        self.assertIsNone(self.mod._pullback_limit_price(None, 10.0, up, down))
+        self.assertIsNone(self.mod._pullback_limit_price(10.0, 0, up, down))
+        self.assertIsNone(self.mod._pullback_limit_price(10.0, 10.0, None, None),
+                          "missing board price must not place an order")
 
     def test_pullback_pct_is_a_percentage_not_a_fraction(self):
         """0.007 would be 0.7 basis point -- a 100x unit error."""
         self.mod.PARAMS["vwap_pullback_pct"] = 0.007
-        self.assertNotEqual(self.mod._pullback_limit_price(10.0, 10.0), 9.93)
+        self.assertNotEqual(self.mod._pullback_limit_price(10.0, 10.0, 11.0, 9.0), 9.93)
 
 
 if __name__ == "__main__":

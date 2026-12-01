@@ -302,16 +302,21 @@ func TestStrongLeftSignalRejectsNoScoreOrTP(t *testing.T) {
 	}
 }
 
+// testMorning 固定上午时刻，保证既有准入用例不受 14:00 黄金坑回购期影响。
+func testMorning() time.Time {
+	return time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+}
+
 func TestBuyAdmissionCannotBypassHardGates(t *testing.T) {
 	st := DecideSidePolicy(sideInput())
 	sig := SideSignal{EntryStyle: "left", Score: 90, Threshold: 70}
-	if ok, why := BuyAdmission(st, "add", 100, sig, true, false, true); ok || why != "tp_rebuy_block" {
+	if ok, why := BuyAdmission(st, "add", 100, sig, true, false, true, testMorning()); ok || why != "tp_rebuy_block" {
 		t.Fatalf("TP hard gate must win, got ok=%v why=%s", ok, why)
 	}
-	if ok, why := BuyAdmission(st, "add", 100, sig, false, true, true); ok || why != "same_symbol_day" {
+	if ok, why := BuyAdmission(st, "add", 100, sig, false, true, true, testMorning()); ok || why != "same_symbol_day" {
 		t.Fatalf("same-symbol hard gate must win, got ok=%v why=%s", ok, why)
 	}
-	if ok, _ := BuyAdmission(st, "t_leg", 100, sig, true, true, false); !ok {
+	if ok, _ := BuyAdmission(st, "t_leg", 100, sig, true, true, false, testMorning()); !ok {
 		t.Fatal("T leg must remain exempt")
 	}
 }
@@ -362,7 +367,7 @@ func TestStrongRightRebuyReleasesTPBlockForNew(t *testing.T) {
 	st := sideBullL1State()
 	sig := SideSignal{EntryStyle: "right", Score: 85, Threshold: 70}
 	// 门槛 + margin：判据是"高出多少"，不是"绝对值多少"——阈值 90 时 85 分不算极强。
-	ok, why := BuyAdmission(st, "new", 0, sig, true, false, false)
+	ok, why := BuyAdmission(st, "new", 0, sig, true, false, false, testMorning())
 	if !ok {
 		t.Fatalf("strong right rebuy must be admitted, got why=%s", why)
 	}
@@ -377,7 +382,7 @@ func TestStrongRightRebuyNeedsTheMargin(t *testing.T) {
 	if strongRightRebuy(sig) {
 		t.Fatalf("score %.1f must stay below threshold+margin", sig.Score)
 	}
-	if ok, why := BuyAdmission(sideBullL1State(), "new", 0, sig, true, false, false); ok || why != "tp_rebuy_block" {
+	if ok, why := BuyAdmission(sideBullL1State(), "new", 0, sig, true, false, false, testMorning()); ok || why != "tp_rebuy_block" {
 		t.Fatalf("sub-margin score must keep the TP block, got ok=%v why=%s", ok, why)
 	}
 }
@@ -389,7 +394,7 @@ func TestStrongRightRebuyRejectsLeftStyle(t *testing.T) {
 	if strongRightRebuy(sig) {
 		t.Fatal("left style must never take the right-side escape hatch")
 	}
-	if ok, why := BuyAdmission(sideBullL1State(), "new", 0, sig, true, false, true); ok || why != "tp_rebuy_block" {
+	if ok, why := BuyAdmission(sideBullL1State(), "new", 0, sig, true, false, true, testMorning()); ok || why != "tp_rebuy_block" {
 		t.Fatalf("left style must keep the TP block, got ok=%v why=%s", ok, why)
 	}
 }
@@ -398,7 +403,7 @@ func TestStrongRightRebuyRejectsLeftStyle(t *testing.T) {
 // （否则 L2 会退化成"任一侧、分数够"）。
 func TestStrongRightRebuyOnlyForNewIntent(t *testing.T) {
 	sig := SideSignal{EntryStyle: "right", Score: 99, Threshold: 70}
-	if ok, why := BuyAdmission(sideBullL1State(), "add", 100, sig, true, false, false); ok || why != "tp_rebuy_block" {
+	if ok, why := BuyAdmission(sideBullL1State(), "add", 100, sig, true, false, false, testMorning()); ok || why != "tp_rebuy_block" {
 		t.Fatalf("add intent must keep the TP block, got ok=%v why=%s", ok, why)
 	}
 }
@@ -407,7 +412,7 @@ func TestStrongRightRebuyOnlyForNewIntent(t *testing.T) {
 // 这是"当天不许重复下单"这条硬闸，与止盈无关。
 func TestStrongRightRebuyCannotBypassSameSymbolDay(t *testing.T) {
 	sig := SideSignal{EntryStyle: "right", Score: 99, Threshold: 70}
-	if ok, why := BuyAdmission(sideBullL1State(), "new", 0, sig, true, true, false); ok || why != "same_symbol_day" {
+	if ok, why := BuyAdmission(sideBullL1State(), "new", 0, sig, true, true, false, testMorning()); ok || why != "same_symbol_day" {
 		t.Fatalf("same_symbol_day must win over the rebuy hatch, got ok=%v why=%s", ok, why)
 	}
 }
@@ -425,13 +430,13 @@ func TestBearL1NeverReleasesNew(t *testing.T) {
 	}
 	strongest := SideSignal{EntryStyle: "right", Score: 100, Threshold: 60}
 	// 没止盈过也一样被拦：这条闸与 tpFired 无关。
-	if ok, why := BuyAdmission(bear, "new", 0, strongest, false, false, false); ok || why != "side_policy_no_new" {
+	if ok, why := BuyAdmission(bear, "new", 0, strongest, false, false, false, testMorning()); ok || why != "side_policy_no_new" {
 		t.Fatalf("bear L1 must block new, got ok=%v why=%s", ok, why)
 	}
 	// 止盈过时也绝不允许一路放行。注意这里的 why 会是 `side_policy_no_new` 而不是
 	// `tp_rebuy_block`：D6-a 的例外只是**穿过**了止盈那条闸，紧接着就撞上 bear L1 自己
 	// 的准入闸 ⇒ 说明两层是串联的、不是互相顶替的（谁先说"不"都算拦下）。
-	if ok, why := BuyAdmission(bear, "new", 0, strongest, true, false, false); ok ||
+	if ok, why := BuyAdmission(bear, "new", 0, strongest, true, false, false, testMorning()); ok ||
 		(why != "tp_rebuy_block" && why != "side_policy_no_new") {
 		t.Fatalf("bear L1 + tpFired must block, got ok=%v why=%s", ok, why)
 	}

@@ -1469,7 +1469,9 @@ def _pending_buy_rows(orders):
     known = set(str(v) for v in (PARAMS.get("signal_codes") or {}).values() if v)
     out = []
     for row in orders or []:
-        if (row or {}).get("terminal") is not False:
+        # Zero-fill terminal (manual cancel / counter rejected / cancelled)
+        # releases the budget at once; room recovers in the same round.
+        if (row or {}).get("terminal") is not False or bool((row or {}).get("cancel_like")):
             continue
         side = str((row or {}).get("side") or "")
         if side == "sell":
@@ -1557,7 +1559,14 @@ def _reconcile_session_intents(orders, day):
     released = []
     for sym in sorted(keys):
         rows = seen.get(_bare(sym))
-        if not rows or not all(bool(r.get("cancel_like")) for r in rows):
+        # One zero-fill terminal row proves the intent is dead, but a working
+        # buy on the same symbol means a NEW intent; never release for it.
+        if not rows or not any(bool(r.get("cancel_like")) for r in rows):
+            continue
+        # Any row that actually traded (or still works) keeps the whole
+        # symbol blocked: one dead row must not free a live intent.
+        if any(((r.get("terminal") is False and not bool(r.get("cancel_like"))) or
+                (r.get("traded") or 0) > 0) for r in rows):
             continue
         # A SELL row that was cancelled proves nothing about the buy intent.
         # An unproven side is treated the same way: releasing is the direction
@@ -1579,6 +1588,11 @@ def _reconcile_session_intents(orders, day):
         released.append(labels[0] if labels else _bare(sym))
     if released:
         _log("journal_release cancelled_unfilled=%s" % ",".join(sorted(set(released))[:8]))
+        # Budget release readout: name the dead tickets so a manual cancel is
+        # visible in the same log as sizing room recovery.
+        dead = sorted({str(r.get("order_id") or "") for sym in keys
+                       for r in (seen.get(_bare(sym)) or []) if bool(r.get("cancel_like"))})
+        _log("BUDGET-RELEASE reason=zero_fill_terminal orders=%s" % ",".join(dead[:8]))
     return released
 
 
@@ -1671,21 +1685,56 @@ def _float_mcap_yi_of(tick, pre):
     return cap / 1e8
 
 
-def _pullback_limit_price(vwap, last_price):
+def _instrument_limit_prices(ContextInfo, symbol):
+    """Exact (limit_up, limit_down) prices from the instrument detail.
+
+    Owner 2026-12-01: every limit order must sit inside today's board prices;
+    a VWAP-0.7% pullback below the limit-down price is an instant invalid order
+    (live 002771 at 19.52 vs down 19.66). Literal keys only (g2); None when the
+    API is absent or either price is unusable -> caller stays fail-closed.
+    """
+    getter = getattr(ContextInfo, "get_instrument_detail", None)
+    if not callable(getter):
+        return None
+    try:
+        detail = getter(_qmt_code(symbol))
+    except Exception:
+        return None
+    if not isinstance(detail, dict):
+        return None
+    out = []
+    for key in ("UpStopPrice", "DownStopPrice"):
+        try:
+            value = float(detail.get(key))
+        except (TypeError, ValueError):
+            return None
+        if value <= 0.0:
+            return None
+        out.append(value)
+    return tuple(out)
+
+
+def _pullback_limit_price(vwap, last_price, up=None, down=None):
     """VWAP minus the baked pullback pct, never above the last price.
 
     2026-11-13 owner ruling: "VWAP price minus 0.7%". The min() cap matters:
     VWAP is a session average and can sit ABOVE the last price; without the
     cap a "pullback" limit would rest above the market and lift the ask.
+    2026-12-01 owner ruling: the result is clamped into today's board prices;
+    a pullback below limit-down is an invalid order, never a bargain.
     Returns None when either reading is unusable (caller keeps the old price).
     """
     pct = float(PARAMS.get("vwap_pullback_pct", 0.0))
     if not vwap or vwap <= 0.0 or not last_price or last_price <= 0.0:
         return None
+    if not up or up <= 0.0 or not down or down <= 0.0:
+        return None
     target = vwap * (1.0 - pct / 100.0)
     if target <= 0.0:
         return None
-    return round(min(target, last_price), 2)
+    price = min(target, last_price, up)
+    price = max(price, down)
+    return round(price, 2)
 
 
 def _floor_topup_qty(floor, price, lot, ceiling):
@@ -5881,13 +5930,17 @@ def run_round(ContextInfo, moment):
                 # blocks, and the T leg is intentionally exempt (it has its own
                 # t_allowed_by_sizing chain and must keep running in a range tape).
                 _quadrant = (_STATE.get("round_flow") or {}).get("quadrant") or {}
-                if intent in ("new", "add") and _quadrant.get("block"):
+                # Golden-pit buyback window: side policy (including the quadrant
+                # hard veto) stops controlling buys after full_at.
+                _fullrel_now = side_buy_full_release(PARAMS, ctx.get("hhmm") or _hhmm_now())
+                if intent in ("new", "add") and _quadrant.get("block") and not _fullrel_now:
                     summary["skipped"].append({"short": short, "reason": "flow_quadrant_block"})
                     continue
                 _side_stable = _side_left_stable(signal, ctx, now_ts)
                 _side_ok, _side_why = side_buy_allowed(
                     PARAMS, ctx, signal, intent, ctx.get("position_qty"), _tp_fired_today,
-                    (day, symbol) in _STATE["buy_intents"], _side_stable)
+                    (day, symbol) in _STATE["buy_intents"], _side_stable,
+                    ctx.get("hhmm") or _hhmm_now())
                 if not _side_ok:
                     summary["skipped"].append({"short": short, "reason": _side_why})
                     continue
@@ -6007,7 +6060,12 @@ def run_round(ContextInfo, moment):
                     summary["skipped"].append({"short": short,
                                                "reason": "vwap_pullback_passed"})
                     continue
-                new_price = _pullback_limit_price(vwap, price)
+                _board = _instrument_limit_prices(ContextInfo, symbol)
+                if _board is None:
+                    summary["skipped"].append({"short": short,
+                                               "reason": "limit_price_unavailable"})
+                    continue
+                new_price = _pullback_limit_price(vwap, price, _board[0], _board[1])
             if new_price and new_price < price:
                 lot = float(PARAMS.get("lot_size") or 0.0)
                 amount = float(signal.get("amount", 0.0))

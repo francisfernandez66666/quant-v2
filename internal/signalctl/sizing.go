@@ -520,12 +520,16 @@ func sizingHardBlock(r Regime, sig combat_agent.Signal, cfg config.SizingConfig)
 	// §FLOW-QUADRANT 四象限硬闸（owner 裁决6）：禁抄底(熊+放量+posRel高)/禁加仓(牛+缩量+posRel高)。
 	// 量比字段 r.RYest/r.RMa5 为 NaN（探针未回/当日无数据）时 DecideQuadrant 归平量→Neutral，
 	// 硬闸 fail-open 不误伤；Reduce(减仓)是卖出动作，不在这里拦，走卖出侧独立通道。
-	qd := DecideQuadrant(QuadrantInput{
-		MarketState: r.MarketState, TotalPosPct: r.Account.TotalPosPct,
-		TargetPosPct: r.MaxPosPct, RYest: r.RYest, RMa5: r.RMa5,
-	})
-	if qd.Decision == QuadrantBlockBuy {
-		return true, "四象限硬闸(" + qd.Reason + ")"
+	// 2026-12-01 黄金坑回购期：14:00 后侧策略不再控制买入，这道闸与载体
+	// flow_quadrant_block 同义，必须同步放行；其余硬闸保持原样。
+	if !SideBuyFullRelease(r.AsOf) {
+		qd := DecideQuadrant(QuadrantInput{
+			MarketState: r.MarketState, TotalPosPct: r.Account.TotalPosPct,
+			TargetPosPct: r.MaxPosPct, RYest: r.RYest, RMa5: r.RMa5,
+		})
+		if qd.Decision == QuadrantBlockBuy {
+			return true, "四象限硬闸(" + qd.Reason + ")"
+		}
 	}
 	return false, ""
 }

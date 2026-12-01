@@ -2059,13 +2059,14 @@ class Gateway:
             fp = (str(row["code"] or ""), str(row["side"] or ""), int(row["qty"] or 0))
             if fp in unattributed:
                 continue  # 证伪不了：柜台有同形无备注行，留人工核对
-            reason = ("§MANUAL-SYNC 柜台委托表 %d 秒内始终没有这笔委托且下单未获确认，"
-                      "视为未到券商（可重试）" % int(grace))
-            log.warning("[gateway] §MANUAL-SYNC 未确认单收敛为发送失败 signal=%s order=%s code=%s",
+            reason = ("§M-3 柜台委托表 %d 秒内始终没有这笔委托且下单未获确认，"
+                      "owner 2026-12-01 口径：零成交终态立即释放预算（不再等下一次烘参）"
+                      % int(grace))
+            log.warning("[gateway] §M-3 未确认单收敛为废单 signal=%s order=%s code=%s",
                         sid, row["order_id"], row["code"])
             self.handler.on_order({
                 "order_id": row["order_id"], "signal_id": sid,
-                "code": row["code"], "side": row["side"], "status": "发送失败",
+                "code": row["code"], "side": row["side"], "status": "废单",
                 "price": float(row["price"] or 0), "qty": int(row["qty"] or 0),
                 "created_at": row["created_at"] or _now_cn(),
                 "reason": reason, "at": _now_cn(),

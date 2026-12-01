@@ -91,6 +91,9 @@ type SidePolicyState struct {
 	BucketCount  int    `json:"bucket_count,omitempty"`
 	SrcSwitches  int    `json:"src_switches,omitempty"` // 当日样本源切换次数
 	BucketClose  string `json:"bucket_close,omitempty"` // 最近一次收口结果（""=正常收口）
+	// FlowPctRaw 未钳制的净流入/成交额百分比（如 -3.10），仅供现场读数。
+	// market_delta 仍按 3% 满档钳到 [-1,1]，本字段**不参与任何判定**。
+	FlowPctRaw float64 `json:"flow_pct_raw,omitempty"`
 }
 
 // SideSignal 是准入层需要的最小信号字段；不依赖订单 remark 或账户意图推断。
@@ -187,9 +190,16 @@ func DecideSidePolicy(in SidePolicyInput) SidePolicyState {
 	strongIn := marketOK && in.MarketDelta >= config.CarrierSideFlowStrongDelta()
 	worsening := slopeOK && in.SlopeDelta <= -config.CarrierSideFlowSlopeStep()
 	improving := slopeOK && in.SlopeDelta >= config.CarrierSideFlowSlopeStep()
-	highGap := gapOK && in.GapPct >= config.CarrierSideGapHighPct()
 	lowGap := gapOK && in.GapPct <= config.CarrierSideGapLowPct()
 	indexRise := indexOK && in.IndexChangePct >= config.CarrierSidePMIndexRisePct()
+	// 高开缺口只在 13:00 前用开盘价口径；午后开盘缺口是早盘的陈旧读数，
+	// 继续拿它判 highGap 会把「早盘高开 + 下午指数在跌」误判成强势，进而把
+	// bear 从 L1 顶到 L2（2026-12-01 现场：gap=+1.44、index=-0.56）。
+	// 午后改用同帧实时指数涨幅，阈值复用既有 indexRise（不新增旋钮）。
+	highGap := gapOK && in.GapPct >= config.CarrierSideGapHighPct()
+	if hhmmSide(in.Now) >= config.CarrierSideRampPMCheckAt() {
+		highGap = indexRise
+	}
 
 	morningDeteriorating := false
 	if marketOK && slopeOK && in.MarketDelta < 0 && in.SlopeDelta < 0 && len(in.BucketDeltas) >= 2 {
@@ -260,7 +270,10 @@ func DecideSidePolicy(in SidePolicyInput) SidePolicyState {
 		if strongOut || morningDeteriorating {
 			st.Level = 1
 		}
-		if worsening || (highGap && !strongIn) {
+		// highGap 单独升 L2 必须有斜率确认；斜率读不到时最多 L1。
+		// 2026-12-01 现场 slope_unavail=partial 却因早盘高开被顶到 L2，
+		// 导致 TM=0.85 / 禁 add，属于「缺数反而更严」的误判。
+		if worsening || (highGap && !strongIn && slopeOK) {
 			st.Level = 2
 		}
 		switch st.Level {
@@ -549,6 +562,23 @@ func SideTimeRampWithSource(st SidePolicyState, now time.Time) (float64, string)
 	return pm, "ramp_bear_pm"
 }
 
+// SideBuyFullRelease 判断当前时刻是否已进入 14:00 后的黄金坑回购期。
+//
+// 这是 owner 2026-12-01 终版口径的唯一机器判据：bear / range / bull 三态一视同仁，
+// 过了 side_ramp_full_at 之后侧策略不再控制买入权限，也不再缩放目标与单笔金额。
+// 只校验 full_at 这一格，避免某个无关档位坏掉反而挡住硬放开（fail-closed 仅针对
+// 时刻本身不可解析的情形）。与 SideTimeRamp 的整表回落纪律互不干扰。
+func SideBuyFullRelease(now time.Time) bool {
+	if now.IsZero() {
+		return false
+	}
+	full := config.CarrierSideRampFullAt()
+	if _, err := time.Parse("15:04", full); err != nil {
+		return false
+	}
+	return hhmmSide(now) >= full
+}
+
 // CombineSideWeight 把现有 flow blend 与风格权重合成后夹在同一个 ±20% 边界内。
 func CombineSideWeight(flowBlend, styleWeight float64) float64 {
 	if !finiteSide(flowBlend) || flowBlend <= 0 {
@@ -627,7 +657,11 @@ func strongRightRebuy(sig SideSignal) bool {
 }
 
 // BuyAdmission 执行两级准入；sameSymbolDay 与 tpFired 是外部硬闸，例外不能穿透。
-func BuyAdmission(st SidePolicyState, intent string, heldQty float64, sig SideSignal, tpFired, sameSymbolDay, stable bool) (bool, string) {
+//
+// 2026-12-01 黄金坑回购期（owner 终版）：过了 full_at 之后侧策略准入整体让路，
+// 但让路点刻意放在 same_symbol_day / tp_rebuy_block 之后——这两条不是侧策略，
+// 仍按原口径拦，防止放开侧策略顺带穿透止盈回买与同日重复买入的硬闸。
+func BuyAdmission(st SidePolicyState, intent string, heldQty float64, sig SideSignal, tpFired, sameSymbolDay, stable bool, now time.Time) (bool, string) {
 	if intent == "t_leg" || intent == "reduce" {
 		return true, ""
 	}
@@ -642,6 +676,10 @@ func BuyAdmission(st SidePolicyState, intent string, heldQty float64, sig SideSi
 		if intent != "new" || !strongRightRebuy(sig) {
 			return false, "tp_rebuy_block"
 		}
+	}
+	// 14:00 后侧策略（bear / range / bull 三态）一律不再拦买入。
+	if SideBuyFullRelease(now) {
+		return true, ""
 	}
 	if !st.Enabled {
 		return true, ""

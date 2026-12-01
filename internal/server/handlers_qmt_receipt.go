@@ -186,6 +186,12 @@ func (s *Server) handleQMTOrderReceipt(w http.ResponseWriter, r *http.Request) {
 			own.Status, req.Status, target))
 		return
 	}
+	// 零成交终态回款读面（2026-12-01 owner 口径）：撤单/废单一旦落库，
+	// 预算侧立即放行；留一行可检索的流水，方便把「仓位不动」归因到钱。
+	if advanced && (target == "废单" || target == "已撤" || target == "部撤") {
+		opslog.Logf("quant", "BUDGET-RELEASE sym=%s order=%s reason=zero_fill_terminal status=%s",
+			own.Code, own.OrderID, target)
+	}
 
 	fillWritten := false
 	if req.Status == "filled" || req.Status == "partial" {

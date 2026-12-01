@@ -33,7 +33,7 @@ func buyFloorSig(code, name string, price float64) combat_agent.Signal {
 // TestBuyFloorMinPriceDefaultRejectsJunk 低价闸默认开：现价 3.5 元（<5）直接拒买，不下任何单。
 func TestBuyFloorMinPriceDefaultRejectsJunk(t *testing.T) {
 	e, _, _, orders := newQMTEngine(t, nil)
-	e.autoPlace(buyFloorSig("300001", "低价股", 3.5), map[string]*data.StockInfo{})
+	e.autoPlace(buyFloorSig("300001", "低价股", 3.5), map[string]*data.StockInfo{"300001": {Price: 3.5, PrevClose: 3.5, Close: 3.5}})
 	if len(*orders) != 0 {
 		t.Fatalf("低价杂毛股应被默认闸拦下，实得 %d 单: %+v", len(*orders), *orders)
 	}
@@ -42,7 +42,7 @@ func TestBuyFloorMinPriceDefaultRejectsJunk(t *testing.T) {
 // TestBuyFloorMinPriceNegativeDisables 低价闸显式关闭（min_buy_price=-1）：同价恢复下单（对照腿）。
 func TestBuyFloorMinPriceNegativeDisables(t *testing.T) {
 	e, _, _, orders := newQMTEngine(t, func(cfg *config.QMTConfig) { cfg.MinBuyPrice = -1 })
-	e.autoPlace(buyFloorSig("300002", "低价股", 3.5), map[string]*data.StockInfo{})
+	e.autoPlace(buyFloorSig("300002", "低价股", 3.5), map[string]*data.StockInfo{"300002": {Price: 3.5, PrevClose: 3.5, Close: 3.5}})
 	if len(*orders) != 1 {
 		t.Fatalf("显式关闭低价闸后应放行 1 单，实得 %d", len(*orders))
 	}
@@ -52,12 +52,12 @@ func TestBuyFloorMinPriceNegativeDisables(t *testing.T) {
 // 7.9 元被拦——判据是"低于阈值"而非"小于等于"。
 func TestBuyFloorMinPriceConfiguredThreshold(t *testing.T) {
 	e, _, _, orders := newQMTEngine(t, func(cfg *config.QMTConfig) { cfg.MinBuyPrice = 8 })
-	e.autoPlace(buyFloorSig("600010", "压线股", 7.9), map[string]*data.StockInfo{})
+	e.autoPlace(buyFloorSig("600010", "压线股", 7.9), map[string]*data.StockInfo{"600010": {Price: 7.9, PrevClose: 7.9, Close: 7.9}})
 	if len(*orders) != 0 {
 		t.Fatalf("7.9 元低于阈值 8 应被拦，实得 %d 单", len(*orders))
 	}
 	e2, _, _, orders2 := newQMTEngine(t, func(cfg *config.QMTConfig) { cfg.MinBuyPrice = 8 })
-	e2.autoPlace(buyFloorSig("600011", "压线股", 8.0), map[string]*data.StockInfo{})
+	e2.autoPlace(buyFloorSig("600011", "压线股", 8.0), map[string]*data.StockInfo{"600011": {Price: 8.0, PrevClose: 8.0, Close: 8.0}})
 	if len(*orders2) != 1 {
 		t.Fatalf("8.0 元等于阈值应放行，实得 %d 单", len(*orders2))
 	}
@@ -68,7 +68,7 @@ func TestBuyFloorMinPriceConfiguredThreshold(t *testing.T) {
 // 注意：harness 统一把闸关掉了（`MinOrderAmount=-1`），本例显式写 0＝回到出厂默认。
 func TestBuyFloorMinOrderAmountDefaultRejectsCrumb(t *testing.T) {
 	e, _, _, orders := newQMTEngine(t, func(cfg *config.QMTConfig) { cfg.FixedAmount = 6000; cfg.MinOrderAmount = 0 })
-	e.autoPlace(buyFloorSig("600012", "碎单股", 40), map[string]*data.StockInfo{})
+	e.autoPlace(buyFloorSig("600012", "碎单股", 40), map[string]*data.StockInfo{"600012": {Price: 40, PrevClose: 40, Close: 40}})
 	if len(*orders) != 0 {
 		t.Fatalf("成交额 4000<5000 应被默认闸拦下，实得 %d 单: %+v", len(*orders), *orders)
 	}
@@ -86,7 +86,7 @@ func TestBuyFloorMinOrderAmountAfterCashDowngrade(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed cash: %v", err)
 	}
-	e.autoPlace(buyFloorSig("600013", "降档股", 40), map[string]*data.StockInfo{})
+	e.autoPlace(buyFloorSig("600013", "降档股", 40), map[string]*data.StockInfo{"600013": {Price: 40, PrevClose: 40, Close: 40}})
 	if len(*orders) != 0 {
 		t.Fatalf("降档后 100股×40=4000 元应被成交额闸拦下，实得 %d 单: %+v", len(*orders), *orders)
 	}
@@ -96,7 +96,7 @@ func TestBuyFloorMinOrderAmountAfterCashDowngrade(t *testing.T) {
 // 两闸全过 → 正常下单 1 笔（保证新闸没有误伤正常买单）。
 func TestBuyFloorNormalOrderStillPasses(t *testing.T) {
 	e, _, _, orders := newQMTEngine(t, nil)
-	e.autoPlace(buyFloorSig("600014", "正常股", 10), map[string]*data.StockInfo{})
+	e.autoPlace(buyFloorSig("600014", "正常股", 10), map[string]*data.StockInfo{"600014": {Price: 10, PrevClose: 10, Close: 10}})
 	if len(*orders) != 1 {
 		t.Fatalf("正常买单不应被新闸误伤，实得 %d 单", len(*orders))
 	}

@@ -67,7 +67,7 @@ func TestPaperSideAdmissionAllowsLegalAddAndFailClosesWithoutEvidence(t *testing
 			t.Fatalf("confidence/style must pass through: %+v", got)
 		}
 		return signalctl.BuyAdmission(st, intent, held, signalctl.SideSignal{EntryStyle: got.EntryStyle,
-			Score: got.Score, Threshold: got.Threshold}, false, sameDay, true)
+			Score: got.Score, Threshold: got.Threshold}, false, sameDay, true, time.Now())
 	})
 	e.OnSignals([]combat_agent.Signal{sig}, map[string]*data.StockInfo{"600000": {Price: 10}})
 	if !called || e.positions["600000"].Qty <= 1000 {

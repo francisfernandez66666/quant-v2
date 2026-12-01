@@ -16,12 +16,14 @@ import (
 // enableSidePolicyForTest 装配带当日新鲜快照的测试引擎，避免真实时钟造成假红。
 func enableSidePolicyForTest(e *Engine, st signalctl.SidePolicyState) {
 	e.SetMembers([]string{"u_1"})
+	// AsOf 与准入时钟同一把尺：测试若钉住上午，快照也要落在上午，否则
+	// 攻击态 TTL 判定会把快照回落成中性，权重用例就会假红。
 	on := true
 	e.SetCfgMgr(config.NewManagerWithRules(&config.Rules{
 		Runtime: config.RuntimeConfig{SidePolicyEnabled: &on},
 		Sizing:  config.SizingConfig{Enabled: dynBoolPtr(false), BudgetMode: "legacy"},
 	}))
-	now := time.Now()
+	now := sideAdmissionClock()
 	st.Enabled = true
 	st.Day = data.TradingDayDate(now)
 	st.AsOf, st.AsOfUnix = now, now.Unix()
@@ -37,10 +39,22 @@ func sideAdmissionState(level int) signalctl.SidePolicyState {
 	}
 }
 
+// pinMorningClockForTest 把黄金坑回购期窗口固定在上午，避免真实时钟让
+// 14:00 后的准入放开把既有 L1/L2 用例判成假红。
+func pinMorningClockForTest(t *testing.T) {
+	prev := sideAdmissionClock
+	base := time.Now()
+	sideAdmissionClock = func() time.Time {
+		return time.Date(base.Year(), base.Month(), base.Day(), 10, 0, 0, 0, base.Location())
+	}
+	t.Cleanup(func() { sideAdmissionClock = prev })
+}
+
 func TestLiveSideAdmissionLevelsAndPendingNotHeld(t *testing.T) {
 	e, db, _, orders := newQMTEngine(t, nil)
+	pinMorningClockForTest(t)
 	enableSidePolicyForTest(e, sideAdmissionState(2))
-	now := time.Now()
+	now := sideAdmissionClock()
 	day := data.TradingDayDate(now)
 	// 在途买单不是 held；L2 必须把它当 new 禁掉，而不是给强左侧例外。
 	if _, err := db.UpsertRealOrder(store.RealOrder{OrderID: "PEND-SIDE", SignalID: "SIG-PEND-SIDE",
@@ -57,7 +71,7 @@ func TestLiveSideAdmissionLevelsAndPendingNotHeld(t *testing.T) {
 	if ok || reason != "side_policy_no_new" {
 		t.Fatalf("L2 pending-only new must fail: ok=%v reason=%s", ok, reason)
 	}
-	e.autoPlace(sig, map[string]*data.StockInfo{"600000": {Price: 10}})
+	e.autoPlace(sig, map[string]*data.StockInfo{"600000": {Price: 10, PrevClose: 10, Close: 10}})
 	if len(*orders) != 0 {
 		t.Fatalf("L2 new must not send, got %d orders", len(*orders))
 	}
@@ -91,7 +105,8 @@ func TestLiveSideAdmissionLevelsAndPendingNotHeld(t *testing.T) {
 func TestLiveSideHardGatesPriorityAndEvidenceUnavailable(t *testing.T) {
 	e, db, _, _ := newQMTEngine(t, nil)
 	enableSidePolicyForTest(e, sideAdmissionState(2))
-	now := time.Now()
+	pinMorningClockForTest(t)
+	now := sideAdmissionClock()
 	day := data.TradingDayDate(now)
 	rows := []store.RealOrder{
 		{OrderID: "TP-SIDE", SignalID: fmt.Sprintf("sell:600000:tp:%s", day), Code: "600000.SH", Side: "卖出", Status: "已撤", UserID: "u_1"},
@@ -131,8 +146,9 @@ func TestLiveSideHardGatesPriorityAndEvidenceUnavailable(t *testing.T) {
 
 func TestLiveSideStrongLeftHeldExceptionAndStability(t *testing.T) {
 	e, db, _, orders := newQMTEngine(t, nil)
+	pinMorningClockForTest(t)
 	enableSidePolicyForTest(e, sideAdmissionState(2))
-	now := time.Now()
+	now := sideAdmissionClock()
 	if _, err := db.UpsertRealPositions([]store.RealPosition{{TsCode: "600000.SH", Name: "浦发", Qty: 100,
 		CostPrice: 10, CurPrice: 10, UserID: "u_1", UpdatedAt: now.Format("2006-01-02 15:04:05")}}); err != nil {
 		t.Fatal(err)
@@ -154,7 +170,7 @@ func TestLiveSideStrongLeftHeldExceptionAndStability(t *testing.T) {
 	e.sideMu.Lock()
 	e.sideLeftObs[key] = []signalctl.SideObservation{{At: now.Add(-61 * time.Second), Score: 91}, {At: now, Score: 90}}
 	e.sideMu.Unlock()
-	e.autoPlace(sig, map[string]*data.StockInfo{"600000": {Price: 10}})
+	e.autoPlace(sig, map[string]*data.StockInfo{"600000": {Price: 10, PrevClose: 10, Close: 10}})
 	if len(*orders) != 1 {
 		t.Fatalf("stable strong-left held add must send, got %d", len(*orders))
 	}
@@ -162,8 +178,9 @@ func TestLiveSideStrongLeftHeldExceptionAndStability(t *testing.T) {
 
 func TestLiveLegacyStyleAmountsAndFlowBlend(t *testing.T) {
 	e, _, _, orders := newQMTEngine(t, nil)
+	pinMorningClockForTest(t)
 	enableSidePolicyForTest(e, sideAdmissionState(0))
-	now := time.Now()
+	now := sideAdmissionClock()
 	if !e.sidePolicyEnabled() || !e.currentSidePolicy(now).Enabled {
 		t.Fatalf("test side policy must be enabled: snapshot=%+v", e.SidePolicySnapshot())
 	}
@@ -176,7 +193,7 @@ func TestLiveLegacyStyleAmountsAndFlowBlend(t *testing.T) {
 		t.Fatalf("left/right transient weights must differ: %.2f/%.2f", left.SideWeight, right.SideWeight)
 	}
 	for _, sig := range []combat_agent.Signal{left, right} {
-		e.autoPlaceScaled(sig, map[string]*data.StockInfo{sig.Code: {Price: 10}}, 0, false, dynBudgetCtx{FlowBlend: 1})
+		e.autoPlaceScaled(sig, map[string]*data.StockInfo{sig.Code: {Price: 10, PrevClose: 10, Close: 10}}, 0, false, dynBudgetCtx{FlowBlend: 1})
 	}
 	if len(*orders) != 2 {
 		t.Fatalf("two different symbols must send, got %d", len(*orders))
@@ -189,7 +206,7 @@ func TestLiveLegacyStyleAmountsAndFlowBlend(t *testing.T) {
 	// 账户级 FlowBlend 也进入 legacy 金额路径；SideWeight=0 时不改变它。
 	e2, _, _, orders2 := newQMTEngine(t, nil)
 	sig := combat_agent.Signal{Code: "600002", Name: "流量", Strategy: "龙头", Direction: "做多", Price: 10}
-	e2.autoPlaceScaled(sig, map[string]*data.StockInfo{"600002": {Price: 10}}, 0, false, dynBudgetCtx{FlowBlend: 0.8})
+	e2.autoPlaceScaled(sig, map[string]*data.StockInfo{"600002": {Price: 10, PrevClose: 10, Close: 10}}, 0, false, dynBudgetCtx{FlowBlend: 0.8})
 	if len(*orders2) != 1 || (*orders2)[0]["qty"].(float64) != 800 {
 		t.Fatalf("legacy FlowBlend must scale amount, got %+v", *orders2)
 	}

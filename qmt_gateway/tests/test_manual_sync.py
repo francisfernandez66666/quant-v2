@@ -183,9 +183,11 @@ class TestUnconfirmedConvergence(_GatewayCase):
         self.gw._order_unconfirmed["S5"] = gw_mod.time.time() - 120
 
     def test_unconfirmed_becomes_send_failed(self):
+        # owner 2026-12-01: the unconfirmed timeout settles as a zero-fill
+        # terminal so the budget frees at once instead of waiting for a bake.
         self._seed_unconfirmed()
         self._snap([self._order_row(order_id="M9", code="000001.SZ")])
-        self.assertEqual(self.store.order_by_signal("S5")["status"], "发送失败")
+        self.assertEqual(self.store.order_by_signal("S5")["status"], "废单")
 
     def test_unconfirmed_kept_when_unattributed_lookalike(self):
         self._seed_unconfirmed()
