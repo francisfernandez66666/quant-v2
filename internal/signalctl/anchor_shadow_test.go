@@ -22,12 +22,12 @@ import (
 )
 
 // TestCompareAnchorShiftedBasis 高位加仓的标准形态：成本 15.05 / 锚点 10.05 / 高点 14 / 现价 14。
-// 默认纪律 sl=6 tp=15 pb=6 dm=2 ⇒
-//   - 止损价 14.147（成本）vs 9.447（锚点）：切硬会把止损线整体下移 4.70 元；
-//   - 判线 成本口径 −6.98% 触止损 vs 锚点口径 +39.3% 止盈 ⇒ LineChanged（行为真的会变）；
+// 默认纪律 sl=7 tp=15 pb=7 dm=2（2026-12-01 改档）⇒
+//   - 止损价 13.997（成本）vs 9.347（锚点）：切硬会把止损线整体下移 4.65 元；
+//   - 判线 成本口径 −7.64% 触止损 vs 锚点口径 +38.3% 止盈 ⇒ LineChanged（行为真的会变）；
 //   - 移动止盈资格：high>cost 为假（今天资格被抹掉）、high>anchor 为真（裁决二买回资格）。
 func TestCompareAnchorShiftedBasis(t *testing.T) {
-	in := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 14}
+	in := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 13.9}
 	row := CompareAnchor(in, Policy{}, "live")
 	if !row.AnchorKnown {
 		t.Fatal("锚点已回填应记为已知")
@@ -35,7 +35,7 @@ func TestCompareAnchorShiftedBasis(t *testing.T) {
 	if want := -33.222591362126245; absDiff(row.ShiftPct, want) > 1e-9 {
 		t.Fatalf("偏移须为 (锚-成本)/成本 = %.6f, got %.6f", want, row.ShiftPct)
 	}
-	if absDiff(row.StopPriceByCost, 15.05*0.94) > 1e-9 || absDiff(row.StopPriceByAnchor, 10.05*0.94) > 1e-9 {
+	if absDiff(row.StopPriceByCost, 15.05*0.93) > 1e-9 || absDiff(row.StopPriceByAnchor, 10.05*0.93) > 1e-9 {
 		t.Fatalf("两侧止损价: cost=%.4f anchor=%.4f", row.StopPriceByCost, row.StopPriceByAnchor)
 	}
 	if row.LineByCost != SellLineStopLoss.String() {
@@ -54,7 +54,7 @@ func TestCompareAnchorShiftedBasis(t *testing.T) {
 		t.Fatal("裁决二买回的正是这一格资格（high > 首买锚点）")
 	}
 	// 阈值随行带出：读表的人不必再去猜这轮用的是哪套纪律
-	if row.StopLossPct != 6 || row.TakeProfitPct != 15 || row.PullbackPct != 6 || row.DeepMult != 2 {
+	if row.StopLossPct != 7 || row.TakeProfitPct != 15 || row.PullbackPct != 7 || row.DeepMult != 2 {
 		t.Fatalf("阈值应取默认纪律, got sl=%v tp=%v pb=%v dm=%v", row.StopLossPct, row.TakeProfitPct, row.PullbackPct, row.DeepMult)
 	}
 }
@@ -185,18 +185,18 @@ func mustJSON(t *testing.T, v any) string {
 func TestCompareAnchorReduceLadder(t *testing.T) {
 	in := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 14}
 	row := CompareAnchor(in, Policy{}, "live")
-	if row.ReducePct != 3 {
-		t.Fatalf("减仓线阈值应随行带出 3，实际 %v（读表的人不该再去猜用的是哪套纪律）", row.ReducePct)
+	if row.ReducePct != 4 {
+		t.Fatalf("减仓线阈值应随行带出 4，实际 %v（读表的人不该再去猜用的是哪套纪律）", row.ReducePct)
 	}
-	if absDiff(row.ReducePriceByCost, 15.05*0.97) > 1e-9 {
-		t.Fatalf("成本侧减仓价应为 15.05×0.97，实际 %.4f", row.ReducePriceByCost)
+	if absDiff(row.ReducePriceByCost, 15.05*0.96) > 1e-9 {
+		t.Fatalf("成本侧减仓价应为 15.05×0.96，实际 %.4f", row.ReducePriceByCost)
 	}
-	if absDiff(row.ReducePriceByAnchor, 10.05*0.97) > 1e-9 {
-		t.Fatalf("锚点侧减仓价应为 10.05×0.97，实际 %.4f", row.ReducePriceByAnchor)
+	if absDiff(row.ReducePriceByAnchor, 10.05*0.96) > 1e-9 {
+		t.Fatalf("锚点侧减仓价应为 10.05×0.96，实际 %.4f", row.ReducePriceByAnchor)
 	}
-	// 判线口径：−3.5% 落在减仓线（不是止损线，也不是"未触线"）。
-	if line := anchorLineAt(15.05, 15.05*0.965, 15.05, sellParamsOf(config.DisciplineConfig{})); line != SellLineReduce {
-		t.Fatalf("−3.5%% 应判减仓线，实际 %v", line)
+	// 判线口径：−4.5% 落在减仓带（4~7），不是止损线，也不是"未触线"。
+	if line := anchorLineAt(15.05, 15.05*0.955, 15.05, sellParamsOf(config.DisciplineConfig{})); line != SellLineReduce {
+		t.Fatalf("−4.5%% 应判减仓线，实际 %v", line)
 	}
 	// 两线冲突（ReducePct ≥ StopLossPct）⇒ 该档不成立：价位留 0（"算不出来"），阈值回 0。
 	row2 := CompareAnchor(in, Policy{Discipline: config.DisciplineConfig{ReducePct: 6, StopLossPct: 6}}, "live")

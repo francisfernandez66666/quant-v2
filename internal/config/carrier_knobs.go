@@ -79,33 +79,32 @@ func CarrierBuyRetryMaxPerDay() int { return carrierBuyRetryMaxPerDay }
 // 「30% 掉到 25% 清」在相对峰值价口径下只有 3.85% 的回撤，永远够不到 5% 的清仓线——
 // 两句话本来就是两种量纲，各用各的才对。
 const (
-	// 阶梯总闸。false 只停 TP/TT 两条腿（-6% 清仓、-3% 减仓、破位照旧），
+	// 阶梯总闸。false 只停 TP/TT 两条腿（-7% 清仓、-4% 减仓、破位照旧），
 	// 这是**异常止血**用的开关，不是灰度：本方案按 owner 令实盘直上，没有影子期。
 	carrierTPLadderEnabled = true
 	// Stage 1 的常量（规则层不许写字面量；0＝Stage 0 用 falsy 判，不需要第二个常量）。
 	carrierTPStageHalf = 1
 	// Stage 0 卖出的仓位比例（owner 裁决 2："卖一半"）。规则层不许写字面量，所以 0.5
-	// 也必须有个家；与 -3% 减仓的 reduce_position_fraction 刻意分开——两个 0.5 是两条腿，
+	// 也必须有个家；与 -4% 减仓的 reduce_position_fraction 刻意分开——两个 0.5 是两条腿，
 	// 调其中一条不该顺手改掉另一条。
 	carrierTPHalfFraction = 0.5
 	// 无战法止盈点的票启动阶梯所需的最低**峰值浮盈**（百分点）。
 	// 0＝只要峰值站上成本即可；D1 生效前的 0 会让峰值只涨 1.5% 的票武装（11-25 现场：
 	// 000415/000680/000735 峰值 +1.49/+1.47/+2.88 个点，在浮亏 2.6~3.8 个点时被卖半）。
-	// 3.0 与最低档 half_retr（10cm 的 3%）对齐：D1 生效后它在三种板宽上都不 binding，
-	// 但写 3 能让"回撤 3% 卖一半"这条口径在参数文件里看得见，且将来若 D1 判据被放宽，
-	// 它还会是一条独立的锁（写 0 就不会）。
+	// 2026-12-01 改档后它（3.0）与最低档 half_retr（10cm 的 4%）不再相等，但仍小于三档里的
+	// 任何一档、且不 binding（peak_arm 只管"峰值要先站上成本"，不管回撤多少卖半）。
+	// 保留 3.0 是为了让"峰值站上成本 3 个点才武装"这条口径在参数文件里看得见，且将来若 D1
+	// 判据被放宽，它还会是一条独立的锁（写 0 就不会）。
 	carrierTPPeakArmPct = 3.0
-	// 10cm 主板：峰值回落 3% 卖一半、5% 清剩余（owner 裁决 2）。
-	carrierTPTrailHalfRetrPct  = 3.0
-	carrierTPTrailClearRetrPct = 5.0
-	// 20cm 创业板/科创板：owner 裁决 6 给了清仓 −8%，卖半按 10cm 的 3:5 等比推成 5%
-	// （owner 2026-11-24 复核："这个对"）。
-	carrierTPTrailHalfRetrPct20  = 5.0
-	carrierTPTrailClearRetrPct20 = 8.0
-	// 30cm 北交所（4/8/92 段，复用载体既有的 t_bse_board_prefixes）：类推 6%/10%
-	// （owner 2026-11-24 复核："这个也对"）。
-	carrierTPTrailHalfRetrPct30  = 6.0
-	carrierTPTrailClearRetrPct30 = 10.0
+	// 10cm 主板：峰值回落 4% 卖一半、7% 清剩余（owner 2026-12-01 裁决：4/7）。
+	carrierTPTrailHalfRetrPct  = 4.0
+	carrierTPTrailClearRetrPct = 7.0
+	// 20cm 创业板/科创板：owner 2026-12-01 裁决 6/10（等比拉开，清仓仍远于卖半）。
+	carrierTPTrailHalfRetrPct20  = 6.0
+	carrierTPTrailClearRetrPct20 = 10.0
+	// 30cm 北交所（4/8/92 段，复用载体既有的 t_bse_board_prefixes）：owner 2026-12-01 裁决 7/12。
+	carrierTPTrailHalfRetrPct30  = 7.0
+	carrierTPTrailClearRetrPct30 = 12.0
 	// 有战法止盈点的票：Stage 1 允许从峰值浮盈回吐这么多**百分点**才清（30→25）。
 	carrierTPGivebackPP = 5.0
 	// 裁决 7：当日已触发过止盈（TP/TT）的票，当天禁止再加仓/回买。
@@ -180,6 +179,94 @@ func CarrierTPDragonOpenNoResealSec() float64 { return carrierTPDragonOpenNoRese
 func CarrierTPDragonReturnTakeProfitPct() float64 {
 	return DefaultStrategyConfig().DragonReturn.TakeProfitPct * 100
 }
+
+// §SELL-LEG-GUARD-20261201 信号位移旋钮（owner 2026-12-01 裁决，D-7）。
+//
+// 口径：做多信号**调高止盈点、调低止损/减仓点**（让利润跑）；做空信号**调低止盈点、
+// 调高止损/减仓点**（早落袋、早离场）。这是"把线搬到别处"，不是"越了线还不出"——
+// 后者是延持（`MaxExtends`），已随本批退役（D-8）。
+//
+// 六枚一律是**正数量级**，方向由 `dir`（+1 做多 / −1 做空 / 0 无信号）承载，
+// 统一成 `XEff = X + dir*ΔX`。拆成 bull/bear 两份符号是方向写反的唯一根源，刻意不拆。
+//
+// 与云端 `DisciplineConfig` 的同名键是同一组数（云端由 `sellParamsOf` 读，载体由烘参读），
+// 本处只放**载体侧形态**的那一份，值由 `derive_carrier_params` 从
+// `internal/config/carrier_knobs.go` 打出来，Python 侧一个数都不许再写。
+const (
+	// 止盈点位移（百分点）：做多 15→18，做空 15→12。
+	carrierSigShiftTPPts = 3.0
+	// 清仓线位移（百分点）：做多 −7→−8，做空 −7→−6。单独封顶见 carrierSigShiftSLCapPts。
+	carrierSigShiftSLPts = 1.0
+	// 减仓线位移（百分点）：做多 −4→−5，做空 −4→−3。
+	carrierSigShiftReducePts = 1.0
+	// 峰值回撤容忍位移（百分点）：做多 7→8，做空 7→6。
+	carrierSigShiftPBPts = 1.0
+	// D-6：清仓线位移单独封顶 1 个百分点（四板统一，不按板宽分档）。
+	// 敢让清仓线参与位移的唯一理由是幅度被封死：单笔最大亏损 7%→8%，而不是
+	// "清仓线变成第二个止盈"。这条必须写进 PROGRESS，否则三个月后有人会拿
+	// 2026-11-20 的旧裁决「做多信号压不过清仓线」把它当 bug 改回去。
+	carrierSigShiftSLCapPts = 1.0
+	// 位移总量硬上限（任何一条线都不得超出）。
+	carrierSigShiftMaxPts = 3.0
+	// 做多信号新鲜度窗口（秒）。**0＝复用 `sell_signal_max_age_sec`（默认 300）**——两者说的是
+	// 同一件事（"这条信号还算不算新鲜"），分两把尺只会造出"位移认、观察窗不认"的错位。
+	// 之所以仍把它当第 7 枚键导出来：D-7 的口径是"7 枚全走 derive 链"，少一枚就会让
+	// `UNHOUSED=0` 变成一句空话（那条闸只看得见被导出的键）。
+	carrierSigShiftSignalMaxAgeSec = 0
+)
+
+// CarrierSigShiftTPPts 返回止盈点位移量（百分点，正数）。
+// English: take-profit line shift in percentage points (positive magnitude).
+func CarrierSigShiftTPPts() float64 { return carrierSigShiftTPPts }
+
+// CarrierSigShiftSLPts 返回清仓线位移量（百分点，正数）。
+// English: clear-line shift in percentage points (positive magnitude).
+func CarrierSigShiftSLPts() float64 { return carrierSigShiftSLPts }
+
+// CarrierSigShiftReducePts 返回减仓线位移量（百分点，正数）。
+// English: trim-line shift in percentage points (positive magnitude).
+func CarrierSigShiftReducePts() float64 { return carrierSigShiftReducePts }
+
+// CarrierSigShiftPBPts 返回峰值回撤容忍的位移量（百分点，正数）。
+// English: peak-retrace tolerance shift in percentage points (positive magnitude).
+func CarrierSigShiftPBPts() float64 { return carrierSigShiftPBPts }
+
+// CarrierSigShiftSLCapPts 返回清仓线位移的单独封顶（百分点，D-6）。
+// English: D-6 cap on the clear-line shift alone (percentage points).
+func CarrierSigShiftSLCapPts() float64 { return carrierSigShiftSLCapPts }
+
+// CarrierSigShiftMaxPts 返回位移总量的硬上限（百分点）。
+// English: hard ceiling on any single line's shift (percentage points).
+func CarrierSigShiftMaxPts() float64 { return carrierSigShiftMaxPts }
+
+// CarrierSigShiftSignalMaxAgeSec 返回做多信号新鲜度窗口（秒）；**0＝复用
+// `sell_signal_max_age_sec`**（载体侧读到 0 时按后者兜底，再缺则用 300）。
+// English: freshness window for the bull signal in seconds; 0 means "reuse
+// sell_signal_max_age_sec".
+func CarrierSigShiftSignalMaxAgeSec() int { return carrierSigShiftSignalMaxAgeSec }
+
+// §SELL-LEG-GUARD-20261201 载体的结构常量（与六枚位移量同走 derive 链）。
+// 规则层有一条"不许出现裸数字"的硬闸：方向值与出厂新鲜度窗口也必须从烘参读，
+// 否则 Python 侧就成了第二份阈值真源。这三个方向值与 Go `signalLineShift` 的
+// `dir` 完全同义；300 是 `sellParamsOf` 的 `bullMaxAge` 出厂值。
+const (
+	carrierSigShiftDirLong        = 1
+	carrierSigShiftDirShort       = -1
+	carrierSigShiftDirNone        = 0
+	carrierSellSignalMaxAgeSecDef = 300
+)
+
+// CarrierSigShiftDirLong 返回做多方向值（+1）。
+func CarrierSigShiftDirLong() int { return carrierSigShiftDirLong }
+
+// CarrierSigShiftDirShort 返回做空方向值（−1）。
+func CarrierSigShiftDirShort() int { return carrierSigShiftDirShort }
+
+// CarrierSigShiftDirNone 返回无信号方向值（0）。
+func CarrierSigShiftDirNone() int { return carrierSigShiftDirNone }
+
+// CarrierSellSignalMaxAgeSecDefault 返回信号新鲜度出厂窗口（秒）。
+func CarrierSellSignalMaxAgeSecDefault() int { return carrierSellSignalMaxAgeSecDef }
 
 // §SIDE-POLICY-20261124 熊市左右侧比例与牛市镜像剧本的载体出厂旋钮。
 // 数值只在此处定义，载体规则层必须从 PARAMS 读；缺键时按方案弃权，不写兜底常量。
@@ -436,3 +523,53 @@ func CarrierTListedDaysAuto() bool { return carrierTListedDaysAuto }
 // CarrierTListedDaysCoverageMinPct 返回切到 B 档所需的最小 list_date 覆盖率（%）。
 // English: minimum list_date coverage (percent) required to enable the gate.
 func CarrierTListedDaysCoverageMinPct() float64 { return carrierTListedDaysCoverageMinPct }
+
+// §PORT-SELL-GUARD-20261201 移植卖出腿的两道减速闸（owner 2026-12-01 裁决）。
+//
+// 为什么需要它：移植腿（`rules_form` / `rules_factor` / `rules_ladder` 里除豁免外的
+// 全部 kind）的卖出数量是 `_f_sell_qty` 给的**整仓**，它们只判"该不该走"，不看
+// "这笔卖出有没有赚"、也不看"现价是不是正贴着当日最低"。2026-12-01 现场
+// 000088 就是被 `high_churn` 在当日最低价附近整仓清掉的（成本 4.51 / 卖价 4.44）。
+//
+// 两条闸都**只降速、不否掉**：浮盈不足降级半仓（还有一半继续跟），贴着最低点
+// 先延后几轮（跌势里别把筹码一次交在最低点），超轮数改半仓。真正否掉一笔卖出的
+// 权力仍只在战法本身和云端裁决内核手里。
+const (
+	// 整仓腿的浮盈闸：pnl_now <= 该值（%）⇒ 降级半仓。0.0 ＝"一分钱没赚就只卖一半"。
+	carrierPortSellPnlFloorPct = 0.0
+	// 降级后的卖出比例（>0 且 <=1；越界 ⇒ 整条闸弃权，不静默改成整仓）。
+	carrierPortSellHalfFraction = 0.5
+	// 位置闸：现价距当日最低 <= 该（%）即视为"砸在低点"，本轮延后不发。
+	carrierPortSellNearLowPct = 1.0
+	// 位置闸连续延后的轮数上限，超过即改半仓（≈6 分钟，一轮≈60s）。
+	carrierPortSellNearLowMaxRounds = 6
+)
+
+// carrierPortSellExempt 是**豁免 kind**（D-1 owner 裁决）：龙头战法与龙头的两条衍生腿
+// 天生就是"开板就走/退潮就走"，位置闸会把它们拖在最该走的时刻之后。
+// `double_bump` **刻意不豁免**（它是形态战法，不是龙头腿）。
+var carrierPortSellExempt = []string{"dragon", "dragon_return", "leader_decay", "leader_decay_v2"}
+
+// CarrierPortSellPnlFloorPct 返回整仓腿浮盈闸的降级阈值（%，0＝没赚就只卖一半）。
+// English: profit floor (percent) below which a whole-position ported sell is halved.
+func CarrierPortSellPnlFloorPct() float64 { return carrierPortSellPnlFloorPct }
+
+// CarrierPortSellHalfFraction 返回降级后的卖出比例。
+// English: fraction sold when a whole-position ported sell is degraded.
+func CarrierPortSellHalfFraction() float64 { return carrierPortSellHalfFraction }
+
+// CarrierPortSellNearLowPct 返回位置闸"贴着当日最低"的判定宽度（%）。
+// English: how close (percent) to the day's low counts as "selling at the bottom".
+func CarrierPortSellNearLowPct() float64 { return carrierPortSellNearLowPct }
+
+// CarrierPortSellNearLowMaxRounds 返回位置闸连续延后的轮数上限（超过改半仓）。
+// English: consecutive deferral rounds before the near-low gate degrades to a half sale.
+func CarrierPortSellNearLowMaxRounds() int { return carrierPortSellNearLowMaxRounds }
+
+// CarrierPortSellExempt 返回豁免 kind 列表（D-1）。
+// English: ported-sell kinds exempt from both gates (dragon family, D-1).
+func CarrierPortSellExempt() []string {
+	out := make([]string, len(carrierPortSellExempt))
+	copy(out, carrierPortSellExempt)
+	return out
+}

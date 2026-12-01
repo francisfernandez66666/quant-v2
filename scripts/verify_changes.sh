@@ -6502,7 +6502,10 @@ leg106 'dataload 降级源中段空洞可达（跳过态拦得住、强拉态补
 # 碎单堆仓。owner 裁决：延持最多 N 次（默认 2）超限按无信号处置；买入侧加最低价（默认 5 元）
 # 与单笔成交额下限（默认 5000 元，按**降档后最终股数**核算）两闸，数值可配置并热生效。
 # 三态口径锁死在实现里（0=出厂默认——存量快照缺键必须兜默认而非旁路；负数=显式关闭/无上限），
-# 这里锁接线与口径锚；行为腿真跑 + 摘锁反证见 sell_extend_cap_test.go / qmt_buy_floor_test.go 头注。
+# 这里锁接线与口径锚；行为腿真跑 + 摘锁反证见 sell_line_shift_20261201_test.go / qmt_buy_floor_test.go 头注。
+# §SELL-LEG-GUARD D-8（owner 2026-12-01）：**延持已退役**，信号改为"挪线"。`MaxExtends` 键与
+# `maxExt` 解析保留（存量参数文件兼容、`Extends` 读数恒 0），但"达上限按无信号处置"的理由文案
+# 必须**绝迹**——它一旦回来就意味着旧语义被偷偷接回，读数会说谎（让人以为还有"额度"这回事）。
 eq106 internal/config/config.go 'MinBuyPrice float64' 1 '⑪-7 最低买入价配置键在位（0 必须兜默认，不能当"未配置"旁路）'
 eq106 internal/config/config.go 'MinOrderAmount float64' 1 '⑪-7 单笔最低成交额配置键在位'
 eq106 internal/config/config.go 'func (c QMTConfig) EffectiveMinBuyPrice() float64' 1 '⑪-7 最低价生效读数单点收敛（下单路径只吃这里）'
@@ -6515,19 +6518,20 @@ eq106 internal/config/config.go 'MaxExtends: 2,' 1 '⑪-7 延持上限出厂默�
 eq106 internal/signalctl/sell.go 'maxExt: 2}' 1 '⑪-7 sellParams 缺省兜 2（存量纪律快照缺键=兜默认，不是无限延持）'
 eq106 internal/signalctl/sell.go 'case cfg.MaxExtends > 0:' 1 '⑪-7 显式配置分支在位'
 eq106 internal/signalctl/sell.go 'case cfg.MaxExtends < 0:' 1 '⑪-7 负数=无上限逃生阀分支在位'
-eq106 internal/signalctl/sell.go 'capped := false' 1 '⑪-7 超限按无信号处置的判据在位（摘掉=回到 000063 事故口径）'
-eq106 internal/signalctl/sell.go '延持已达%d次上限，按无信号处置：' 1 '⑪-7 达上限处置理由必须可归因'
+eq106 internal/signalctl/sell.go 'capped := false' 0 '⑪-7 旧延持上限判据必须绝迹（D-8 退役，回来即旧语义复活）'
+eq106 internal/signalctl/sell.go '延持已达%d次上限，按无信号处置：' 0 '⑪-7 达上限处置理由必须绝迹（D-8 退役）'
+eq106 internal/signalctl/sell.go 'func signalLineShift(dir int, p sellParams) lineShift' 1 '⑪-7 D-8 位移纯函数在位（延持的替代机制）'
 eq106 internal/engine/engine.go 'cfg\.EffectiveMinBuyPrice()' 1 '⑪-7 低价闸接线在位（涨停封板闸之后、金额折算之前）'
 eq106 internal/engine/engine.go 'cfg\.EffectiveMinOrderAmount()' 1 '⑪-7 成交额闸接线在位（现金降档之后、组单之前＝按最终股数核算）'
 eq106 internal/engine/engine.go '"minprice:"+sig.Code' 1 '⑪-7 低价拒买留痕键在位'
 eq106 internal/engine/engine.go '"minamount:"+sig.Code' 1 '⑪-7 碎单拒买留痕键在位'
-word106 internal/signalctl/sell_extend_cap_test.go 'func TestSellExtendCapDefaultsToTwo' '⑪-7 默认上限 2 次用例在位（-run 正则匹配不到也算 ok，用例名必须逐名钉住）'
-word106 internal/signalctl/sell_extend_cap_test.go 'func TestSellCapDeepBreachStillOverrides' '⑪-7 深破优先于上限用例在位'
+word106 internal/signalctl/sell_line_shift_20261201_test.go 'func TestSellLineShiftDeferralRetired' '⑪-7 延持退役用例在位（-run 正则匹配不到也算 ok，用例名必须逐名钉住）'
+word106 internal/signalctl/sell_line_shift_20261201_test.go 'func TestSellLineShiftDeepBreachOverridesWindow' '⑪-7 深破压过位移用例在位（单向棘轮）'
 word106 internal/engine/qmt_buy_floor_test.go 'func TestBuyFloorMinPriceDefaultRejectsJunk' '⑪-7 低价闸默认开用例在位'
 word106 internal/engine/qmt_buy_floor_test.go 'func TestBuyFloorMinOrderAmountAfterCashDowngrade' '⑪-7 降档后核算口径用例在位'
 # ⑪-7 行为腿（先整词锁钉用例名，再真跑）
-leg106 'signalctl 延持上限（默认2次/显式1次/负数逃生阀/深破优先于上限）' ./internal/signalctl/ \
-	'TestSellExtendCapDefaultsToTwo|TestSellExtendCapExplicitConfig|TestSellExtendUnlimitedEscapeHatch|TestSellCapDeepBreachStillOverrides'
+leg106 'signalctl 信号位移（无信号零行为/方向表/清仓封顶/减仓兜底/深破不位移/延持退役）' ./internal/signalctl/ \
+	'TestSellLineShiftNoSignalIsByteIdentical|TestSellLineShiftDirectionTable|TestSellLineShiftClearLineCap|TestSellLineShiftReduceFallback|TestSellLineShiftDeepBreachFollowsClearLine|TestSellLineShiftDeferralRetired'
 leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单拦/降档后核算/正常单不误伤）' ./internal/engine/ \
 	'TestBuyFloor'
 
@@ -25881,7 +25885,7 @@ fi
 [ "$B231_FAILED" = "0" ] || exit 1
 echo "ok - §231 §FLOW-QUADRANT 锁通过（四腿在册+阈值单点无兜底+四类弃权锚+唯一硬闸只拦new/add+板块连接键专用+blend落点per_trade+烘入腿在sha之前+行为用例判退出码，累计判定点 ${CNT231}）"
 echo ""
-echo "==> 232 §STOP-LADDER/§FLOW-DASH（−3% 减仓 / −6% 清仓 双侧阶梯 + 做多信号只压减仓 + 首页净流入/量能读数并进 /api/status）..."
+echo "==> 232 §STOP-LADDER/§FLOW-DASH（−4% 减仓 / −7% 清仓 双侧阶梯 + 清仓参与位移但触线无条件全平 + 首页净流入/量能读数并进 /api/status）..."
 B232_FAILED=0
 fail232() {
 	echo "--- FAIL: §232 $*"
@@ -25907,32 +25911,34 @@ DASH232=$(cat web/src/pages/Dashboard.jsx || true)
 #    纪律腿缺档＝旧观测腿读数与内核分叉；锚点缺价＝签认页看不到"哪一档先命中"。
 CNT232=$((CNT232 + 1))
 grep_q 'ReducePct float64 `json:"reduce_pct"`' CFG232 F || fail232 "纪律配置缺 ReducePct（云端改不了减仓线）"
-grep_q 'ReducePct:         3,' CFG232 F || fail232 "出厂默认不是 3（owner 裁决「3 个点减仓」）"
+grep_q 'ReducePct:         4,' CFG232 F || fail232 "出厂默认不是 4（owner 2026-12-01 裁决「4 个点减仓」）"
 grep_q 'SellLineReduce' SELL232 F || fail232 "卖出内核缺减仓线枚举"
 grep_q 'return "减仓线"' SELL232 F || fail232 "减仓线没有中文名（留痕/理由会露出数字枚举）"
-grep_q 'case p.reduce > 0 && pnl <= -p.reduce:' SELL232 F || fail232 "卖出内核缺减仓档判定"
+grep_q 'case sh.Reduce > 0 && pnl <= -sh.Reduce:' SELL232 F || fail232 "卖出内核缺减仓档判定（位移后）"
 grep_q 'case SellLineReduce:' SELL232 F || fail232 "减仓线未接窗结算（半平那一步不存在）"
 grep_q 'LineReduce' DISC232 F || fail232 "纪律腿缺减仓线枚举"
 grep_q '} else if rd > 0 && pnl <= -rd {' DISC232 F || fail232 "纪律腿缺减仓档判定"
 grep_q 'row.ReducePriceByCost = in.EntryPrice * (1 - p.reduce/100)' ANCH232 F || fail232 "锚点表缺成本侧减仓价"
 grep_q 'row.ReducePriceByAnchor = in.AnchorPrice * (1 - p.reduce/100)' ANCH232 F || fail232 "锚点表缺锚点侧减仓价"
 
-# ② 顺序锁：减仓档必须排在清仓档**之后**。顺序反了（先判 −3 再判 −6）会让 −7% 的票
+# ② 顺序锁：减仓档必须排在清仓档**之后**。顺序反了（先判 −4 再判 −7）会让 −8% 的票
 #    只减半仓——这是最贵的一种"看起来在工作"（每天都有卖单，仓位却越跌越重）。
 CNT232=$((CNT232 + 1))
-SL_LINE232=$( { grep -n 'case pnl <= -p.sl:' internal/signalctl/sell.go || true; } | head -1 | cut -d: -f1)
-RD_LINE232=$( { grep -n 'case p.reduce > 0 && pnl <= -p.reduce:' internal/signalctl/sell.go || true; } | head -1 | cut -d: -f1)
+SL_LINE232=$( { grep -n 'case pnl <= -sh.SL:' internal/signalctl/sell.go || true; } | head -1 | cut -d: -f1)
+RD_LINE232=$( { grep -n 'case sh.Reduce > 0 && pnl <= -sh.Reduce:' internal/signalctl/sell.go || true; } | head -1 | cut -d: -f1)
 [ -n "$SL_LINE232" ] || fail232 "找不到清仓档锚点（这把顺序锁没有牙）"
 [ -n "$RD_LINE232" ] || fail232 "找不到减仓档锚点（这把顺序锁没有牙）"
-[ "${RD_LINE232:-0}" -gt "${SL_LINE232:-0}" ] || fail232 "减仓档排在清仓档之前（−7% 会只减半仓）"
-# 清仓线的窗结算必须**无条件**全平：做多信号可压过减仓，压不过清仓（owner 2026-11-20）。
-grep_q 'if st.Line == SellLineStopLoss {' SELL232 F || fail232 "清仓线缺无条件全平分支（做多信号会延持清仓）"
-grep_q '无条件全平（做多信号不延持）' SELL232 F || fail232 "清仓线处置理由不可归因（看不出是被哪条裁决拦下的）"
+[ "${RD_LINE232:-0}" -gt "${SL_LINE232:-0}" ] || fail232 "减仓档排在清仓档之前（−8% 会只减半仓）"
+# 清仓线的窗结算必须**无条件**全平。§SELL-LEG-GUARD D-6（owner 2026-12-01 改口）：清仓线
+# **参与位移**（做多 −8%、做空 −6%，幅度恒 ≤1 个点），但"线在哪"与"触线后能不能再等"是两件事
+# ——位移改前者，后者仍是无条件全平（旧口径「信号压不过清仓线」指的就是这一步）。
+grep_q 'if st.Line == SellLineStopLoss {' SELL232 F || fail232 "清仓线缺无条件全平分支（触线后会被信号豁免）"
+grep_q '止损清仓线窗结算，无条件全平' SELL232 F || fail232 "清仓线处置理由不可归因（看不出是被哪条裁决拦下的）"
 # 负锁：清仓线**不许**再回到"半平"分支。判据取"清仓线出现处后 2 行内有没有 trim"——
 # 回到半平分支的形态就是 `case SellLineStopLoss:` 下挂一个 `d.Action = SellActionTrim`，
 # 那时 −7% 只会卖一半（且盘面看起来每天都有卖单）。
 STOPTRIM232=$(printf '%s\n' "$SELL232" | grep -A2 'SellLineStopLoss' | grep -c 'SellActionTrim' || true)
-[ "${STOPTRIM232:-1}" = "0" ] || fail232 "清仓线又长出了半平分支（−6% 会只减半仓）"
+[ "${STOPTRIM232:-1}" = "0" ] || fail232 "清仓线又长出了半平分支（−7% 会只减半仓）"
 # 第二颗牙：旧的"首触止损未深破减半仓"文案是半平口径的指纹，回来即意味着口径回退。
 if grep_q '首触止损未深破减半仓' SELL232 F; then
 	fail232 "清仓线回到了旧的半平口径（「首触止损未深破减半仓」文案复活）"
@@ -25947,8 +25953,8 @@ grep_q 'if rd >= sl {' DISC232 F || fail232 "纪律腿缺两线冲突退化（�
 # ④ 载体参数与短码：阈值、比例、短码、内置链四处同源。
 #    短码撞车＝幂等键撞车（第一笔的委托备注会让第二笔永久静默），所以还要判"RD 只出现一次"。
 CNT232=$((CNT232 + 1))
-grep_q '"stop_loss_ratio": 0.94' PJ232 F || fail232 "载体清仓线不是 −6%（stop_loss_ratio 必须 0.94）"
-grep_q '"reduce_position_ratio": 0.97' PJ232 F || fail232 "载体缺减仓线阈值（reduce_position_ratio）"
+grep_q '"stop_loss_ratio": 0.93' PJ232 F || fail232 "载体清仓线不是 −7%（stop_loss_ratio 必须 0.93）"
+grep_q '"reduce_position_ratio": 0.96' PJ232 F || fail232 "载体缺减仓线阈值（reduce_position_ratio）"
 grep_q '"reduce_position_fraction": 0.5' PJ232 F || fail232 "载体缺减仓比例（reduce_position_fraction）"
 grep_q '"reduce_position": "RD"' PJ232 F || fail232 "载体缺减仓短码 RD（没有短码就没有当日幂等）"
 RD_N232=$(printf '%s\n' "$PJ232" | grep -c '"RD"' || true)
@@ -25963,22 +25969,23 @@ grep_q 'params["reduce_position_ratio"]' LEX232 F || fail232 "载体减仓阈值
 grep_q '// lot' LEX232 F || fail232 "载体减仓缺整手截断（会报出非整手数量）"
 grep_q 'not trimmed' LEX232 F || fail232 "载体减仓缺「不足一手即弃权」判据"
 
-# ⑥ 扫描顺序：bull 先算、清仓链（止盈/止损/破位）先判、减仓后判；
-#    做多信号压过减仓的实现是**当轮持有**（既不减也不加），所以 bull 必须被置空。
-#    2026-11-27 af8911c 把四条卖出腿重构成「有序元组 + 统一 hit = rule(PARAMS, ctx)」，
-#    减仓不再是独立一条 `hit = rule_reduce_position(...)`；判据改为锁元组里的登记位，
-#    顺序语义（bull 先算 → 阶梯腿 → 买入腿）不变。
+# ⑥ 扫描顺序：bull 先算（喂位移），卖出腿（含移植腿）先判，买入腿最后发。
+#    §SELL-LEG-GUARD D-5/D-6（2026-12-01）：rule_bull_override 退役——信号改挪线，
+#    不再"当轮持有"；命中/待确认卖出时当轮不发买单。
 CNT232=$((CNT232 + 1))
 BULL_LINE232=$( { grep -n 'bull = rule_pullback_buy(PARAMS, ctx)' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
 RED_LINE232=$( { grep -n '("reduce", rule_reduce_position),' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
-BUY_LINE232=$( { grep -n 'if not signals and bull:' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
-[ -n "$BULL_LINE232" ] || fail232 "找不到 bull 信号计算点（压过减仓那条腿没有输入）"
+BUY_LINE232=$( { grep -n 'if not signals and bull and not sell_hit and not _sell_pending:' qmt_gateway/qmt_internal_strategy.py || true; } | head -1 | cut -d: -f1)
+[ -n "$BULL_LINE232" ] || fail232 "找不到 bull 信号计算点（位移腿拿不到做多方向）"
 [ -n "$RED_LINE232" ] || fail232 "找不到减仓调用点（载体阶梯只有清仓）"
-[ -n "$BUY_LINE232" ] || fail232 "找不到买入腿判据（bull 被吃掉后买入也一起没了）"
-[ "${BULL_LINE232:-0}" -lt "${RED_LINE232:-0}" ] || fail232 "bull 在减仓之后才算（压过减仓的判据拿不到信号）"
+[ -n "$BUY_LINE232" ] || fail232 "找不到买入腿判据（卖出命中后仍会买）"
+[ "${BULL_LINE232:-0}" -lt "${RED_LINE232:-0}" ] || fail232 "bull 在减仓之后才算（位移腿拿不到信号）"
 [ "${RED_LINE232:-0}" -lt "${BUY_LINE232:-0}" ] || fail232 "买入腿排在减仓之前（减仓与买入会同轮双发）"
-grep_q 'rule_bull_override' STR232 F || fail232 "bull 压过减仓没有落 round_skips（盘后无法归因）"
-grep_q 'bull = None' STR232 F || fail232 "bull 没被置空（当轮既减仓又加仓，与「持有」口径相反）"
+grep_q '_line_shift_tally(_shifted_lines(PARAMS, ctx), symbol)' STR232 F || fail232 "位移归因没进小时读数"
+# 负锁：退役的老判据不许回潮（注释行先剔掉，别被说明文字骗过）。
+OVERRIDE232=$(printf '%s\n' "$STR232" | grep -vE '^[[:space:]]*#' | grep -c 'rule_bull_override' || true)
+[ "${OVERRIDE232:-1}" = "0" ] || fail232 "rule_bull_override 回潮（信号又变成拖着不出，不是挪线）"
+grep_q 'bull = None' STR232 F || fail232 "待确认卖出没有封住买单（waiting to sell 被当成可以加仓）"
 
 # ⑦ Dashboard 读数：并进既有 /api/status（不新开路由 ⇒ 契约台账与 §115 计数一个字不动），
 #    量态与合成乘子都转调 signalctl 真源，展示层不许有第二份公式、不许把缺数画成 0。
@@ -26015,7 +26022,7 @@ else
 fi
 
 [ "$B232_FAILED" = "0" ] || exit 1
-echo "ok - §232 §STOP-LADDER/§FLOW-DASH 锁通过（四条腿在册+减仓在清仓之后+清仓不可延持+两线冲突退化+载体阈值/短码/整手+扫描顺序 bull 压减仓+读数并进 /api/status 无第二份公式+行为腿判退出码，累计判定点 ${CNT232}）"
+echo "ok - §232 §STOP-LADDER/§FLOW-DASH 锁通过（四条腿在册+减仓在清仓之后+清仓参与位移但触线无条件全平+两线冲突退化+载体阈值/短码/整手+扫描顺序 bull 压减仓+读数并进 /api/status 无第二份公式+行为腿判退出码，累计判定点 ${CNT232}）"
 echo ""
 
 echo "==> 233 §FLOW-DAILY-FIX/§ZERO-FRAME/§SIDE-VOCAB（2026-11-20 盘中三问：量能取数 / 资金 0 帧 / 信号无方向）..."
@@ -29050,7 +29057,9 @@ CNT255=$((CNT255 + 1))
 python3 - <<'PY' || fail255 "sell_pending_blocks_buy 守卫失效（§255 ⑩）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-needle = 'if _sell_pending and str(_hit.get("side") or "") == "buy":'
+# 2026-12-01 D-5: sells are evaluated before buys, so the guard now also
+# covers a CONFIRMED sell (sell_hit) and the built-in bull verdict.
+needle = 'if _side == "buy" and (sell_hit or _sell_pending or bull):'
 assert needle in s
 assert s.index(needle) > s.index("_sell_pending = True")
 assert '"reason": "sell_pending_blocks_buy"' in s
@@ -31837,5 +31846,210 @@ grep_q 'SELFTEST_RESULT=OK green_fail=0 mutated_fail=1' V279 || { echo "--- FAIL
 
 [ "${B279_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §279 §DISK-GC 锁通过（回收腿单元/保留常量 / 日备预检双处排除 / dry-run+真删+幂等 / BK_STATE孤儿守卫 / 删除白名单负锁 / 第19探针+selftest，累计判定点 ${CNT279} ）"
+echo "==> 280 §SELL-LEG-GUARD（2026-12-01 移植腿减速 / 持仓卖出域 / 台账自足 / T 腿可达 / 信号挪线）..."
+CNT280=0
+B280_FAILED=0
+fail280() {
+	echo "--- FAIL: $*"
+	B280_FAILED=1
+}
+F280=qmt_gateway/qmt_internal_strategy.py
+L280=qmt_gateway/local_executor.py
+
+# ① 闸存在且是唯一拦截点（相对顺序，不判绝对行号）。
+CNT280=$((CNT280 + 1))
+G280=$( { grep -cF '_port_sell_guard(' "$F280" || true; } )
+[ "${G280:-0}" = "2" ] || fail280 "移植卖出腿闸不是恰好 1 处 def + 1 处调用（got ${G280:-0}）"
+SELL280=$( { grep -nF 'if signal["side"] == "sell":'  "$F280" || true; } | head -1 | cut -d: -f1 )
+
+CAN280=$( { grep -nF 'can_use = ctx.get("can_use_qty")'  "$F280" || true; } | head -1 | cut -d: -f1 )
+
+GUA280=$( { grep -nF '_port_sell_guard(PARAMS, ctx, signal, day)'  "$F280" || true; } | head -1 | cut -d: -f1 )
+
+LOT280=$( { grep -nF 'lot = float(PARAMS.get("lot_size") or 0.0)' "$F280" || true; } | awk -F: -v s="${SELL280:-0}" '$1+0 > s+0 {print $1; exit}')
+[ -n "$GUA280" ] && [ "${CAN280:-0}" -lt "${GUA280:-0}" ] && [ "${GUA280:-0}" -lt "${LOT280:-0}" ] \
+  || fail280 "闸没落在 can_use 早退之后、lot 钳制之前"
+PLACE280=$( { grep -nF 'ok, why = _place(ContextInfo, signal)' "$F280" || true; } | awk -F: -v s="${SELL280:-0}" '$1+0 > s+0 {print $1; exit}')
+[ "${LOT280:-0}" -lt "${PLACE280:-0}" ] || fail280 "取到错误作用域（_place 不在卖出块内）"
+
+# ② 闸是顶格函数，不落在移植腿循环内。
+CNT280=$((CNT280 + 1))
+TOP280=$( { grep -c '^def _port_sell_guard(' "$F280" || true; } )
+[ "${TOP280:-0}" = "1" ] || fail280 "闸函数不顶格（缩进进循环会静默漏判）"
+STR280=$(cat "$F280" || true)
+grep_q '_confirm_sell(day, symbol, kind, now_ts, last)' STR280 F || fail280 "卖出观察窗六参签名漂移"
+
+# ③ 半仓算术与整手弃权。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "半仓算术锚点缺失（§280 ③）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+for tag in ('half = (int(base * frac) // lot) * lot',
+            'params.get("port_sell_half_fraction")',
+            'if lot <= 0 or frac is None or frac <= 0.0 or frac > 1.0:',
+            'port_sell_half_under_lot'):
+    assert tag in s, "缺锚：" + tag
+PY
+
+# ④ 豁免面只作用于新闸（两处读取 + 观察窗仍六参）。
+CNT280=$((CNT280 + 1))
+EX280=$( { grep -cE 'params[.]get\("port_sell_exempt"\)|PARAMS[.]get\("port_sell_exempt"\)' "$F280" || true; } )
+[ "${EX280:-0}" = "2" ] || fail280 "port_sell_exempt 读取点不是 2 处（got ${EX280:-0}）"
+
+# ⑤⑥ 扫描域：持仓拼接在 _batch_ticks 之前、hot_pool 之后；bars_cov 分母仍是 symbols。
+CNT280=$((CNT280 + 1))
+HOT280=$( { grep -nF 'hot = (PARAMS.get("hot_pool") or {}).get("bullish")'  "$F280" || true; } | head -1 | cut -d: -f1 )
+
+HELD280=$( { grep -nF 'held_outside = [sym for sym, row in (positions or {}).items()'  "$F280" || true; } | head -1 | cut -d: -f1 )
+
+            BATCH280=$( { grep -nF '    _batch_ticks(ContextInfo, symbols, positions)' "$F280" || true; } | head -1 | cut -d: -f1 )
+
+[ "${HOT280:-0}" -lt "${HELD280:-0}" ] && [ "${HELD280:-0}" -lt "${BATCH280:-0}" ] \
+  || fail280 "持仓码没有并进扫描域（必须在 hot_pool 之后、_batch_ticks 之前）"
+grep -qF 'covered, len(symbols), len(PARAMS.get("precalc")' "$F280" || fail280 "bars_coverage 分母被换掉"
+BAD280=$( { grep -cF 'len(scan_symbols)' "$F280" || true; } )
+[ "${BAD280:-0}" = "0" ] || fail280 "coverage 混进了 scan_symbols 分母"
+
+# ⑦ build_context 三价位缺数保持 None（不许 or last 造数）。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "三价位取数回潮（§280 ⑦）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+for tag in ('"day_open": tick.get("open")', '"day_high": tick.get("high")',
+            '"day_low": tick.get("low")'):
+    assert tag in s, "缺锚：" + tag
+assert '"day_low": tick.get("low") or' not in s, "缺数被 last_price 顶班"
+PY
+
+# ⑧ sell-only 丢弃买单在 round_signals / already_sent 之前。
+CNT280=$((CNT280 + 1))
+SO280=$( { grep -nF '"reason": "sell_only_universe"'  "$F280" || true; } | head -1 | cut -d: -f1 )
+
+RS280=$( { grep -nF '_rs = _STATE.get("round_signals")' "$F280" || true; } | head -1 | cut -d: -f1 )
+
+AS280=$( { grep -nF 'if short in counter_codes or' "$F280" || true; } | head -1 | cut -d: -f1 )
+
+[ -n "$SO280" ] || fail280 "sell_only_universe 丢弃判据不存在"
+[ "${SO280:-0}" -lt "${RS280:-0}" ] && [ "${SO280:-0}" -lt "${AS280:-0}" ] \
+  || fail280 "sell_only_universe 丢弃晚于记账（买单会污染 round_signals）"
+
+# ⑨ 台账自足匹配（含真孤儿负锁）。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "台账自足匹配接线缺失（§280 ⑨）"
+import pathlib
+s = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+assert 'if f.Side != "买入" {' in s
+assert 'tradeLedgerBasisTx(tx, f.UserID, f.Code)' in s
+t = pathlib.Path("internal/store/trade_results.go").read_text(encoding="utf-8")
+assert 'func tradeLedgerBasisTx' in t
+assert 'return 0, 0, false' in t
+u = pathlib.Path("internal/store/trade_results_test.go").read_text(encoding="utf-8")
+assert 'TestOrphanSellWithoutLedgerStillCountsProceedsOnly' in u
+PY
+
+# ⑩ derive 四件同源 + 新键落盘。
+CNT280=$((CNT280 + 1))
+D280=$(python3 scripts/derive_carrier_params.py --check 2>&1 || true)
+grep_q 'DERIVE_RESULT=OK' D280 || fail280 "derive --check 未过"
+grep_q 'DERIVE_NOT_IN_FILE=0' D280 || fail280 "烘参缺键"
+grep_q 'DERIVE_CHANGED_TOTAL=0' D280 || fail280 "烘参漂移"
+grep_q 'DERIVE_UNHOUSED=0 none' D280 || fail280 "烘参孤儿"
+for key in sig_shift_tp_pts sig_shift_sl_cap_pts sig_shift_dir_long sig_shift_dir_short sell_signal_max_age_sec port_sell_exempt t_vwap_dev_tiers t_min_amplitude_tiers; do
+  grep -qF "\"$key\"" qmt_gateway/local_executor_params.json || fail280 "烘参缺键 $key"
+done
+
+# ⑪ 维护命令缺省只读。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "维护命令可无签字写库（§280 ⑪）"
+import pathlib
+s = pathlib.Path("cmd/trade-results-repair/main.go").read_text(encoding="utf-8")
+assert 'flag.Bool("apply", false' in s
+assert 'if *apply {' in s
+assert 'RebuildTradeResultsForCode' in s
+assert 'if *dbPath == "" || *userID == "" || *code == ""' in s
+PY
+
+# ⑫ T 腿拆因与分档：仍 fail-closed，市值读不到退回平铺最严档。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "T 腿拆因/分档失效（§280 ⑫）"
+import pathlib
+r = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert 'turnover_no_precalc' in r and 'treated as not passed' in r
+assert 'def _tiered_gate_of(' in r
+assert '"t_vwap_dev_tiers"' in r and '"t_min_amplitude_tiers"' in r
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert '"_turnover_no_precalc"' in s
+assert 't_precalc_miss=%d' in s
+PY
+
+# ⑬ 位移函数与四腿同源（Go 真源 + Python 镜像 + 四腿）。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "位移腿未同源（§280 ⑬）"
+import pathlib
+g = pathlib.Path("internal/signalctl/sell.go").read_text(encoding="utf-8")
+assert g.count('func signalLineShift(') == 1
+p = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert p.count("def _shifted_lines(params, ctx):") == 1
+for fn in ("rule_stop_loss", "rule_reduce_position", "rule_take_profit", "rule_take_profit_clear"):
+    i = p.index("def %s(" % fn)
+    j = p.find("\ndef ", i + 1)
+    body = p[i:j if j > 0 else len(p)]
+    assert "_shifted_lines(params, ctx)" in body, fn + " 没读位移后的线"
+PY
+
+# ⑭ 清仓线单独封顶 1 点 + 全量上限。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "清仓位移封顶回潮（§280 ⑭）"
+import pathlib
+g = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+assert "carrierSigShiftSLCapPts = 1.0" in g
+p = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert 'key == "sig_shift_sl_pts" and sl_cap > zero and d > sl_cap' in p
+PY
+
+# ⑮ 延持退役：判定点删除，键保留解析，line_shift 读数在。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "延持退役不完整（§280 ⑮）"
+import pathlib
+g = pathlib.Path("internal/signalctl/sell.go").read_text(encoding="utf-8")
+assert 'st.Extends++' not in g
+assert 'case cfg.MaxExtends > 0:' in g and 'case cfg.MaxExtends < 0:' in g
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert 'line_shift long=' in s
+PY
+
+# ⑯ pregen 持仓并集（只读库 + 截断顺序 + 降级告警 + 状态两键）。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "pregen 持仓并集缺失（§280 ⑯）"
+import pathlib
+s = pathlib.Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+assert "mode=ro" in s and "SELECT ts_code FROM real_positions WHERE qty>0" in s
+assert s.index("symbols = symbols[:MAX_CODES]") < s.index("symbols = symbols + not_in_symbols")
+assert "PREGEN_LIVE_DB_UNAVAILABLE" in s
+assert '"holdings": holdings' in s and '"not_in_symbols": not_in_symbols' in s
+PY
+
+# ⑰ 前端文案只用现有三键，不新增接口/标志位。
+CNT280=$((CNT280 + 1))
+python3 - <<'PY' || fail280 "台账文案判据漂移（§280 ⑰）"
+import pathlib
+s = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
+assert "待修复（基准缺失）" in s
+assert "row.status === 'open'" in s and "Number(row.matched_qty || 0) === 0" in s
+assert "Number(p.qty || 0) > 0" in s
+PY
+
+CNT280=$((CNT280 + 1))
+P280_RC=0
+python3 -m pytest qmt_gateway/tests/test_sell_line_shift_20261201.py \
+  qmt_gateway/tests/test_t_leg_reachability_20261201.py -q >/dev/null 2>&1 || P280_RC=$?
+[ "${P280_RC:-1}" = "0" ] || fail280 "载体位移/T 腿行为腿未过（rc=${P280_RC}）"
+CNT280=$((CNT280 + 1))
+G280_RC=0
+go test ./internal/store -run 'LedgerSelfBasis|OrphanSell' -count=1 >/dev/null 2>&1 || G280_RC=$?
+[ "${G280_RC:-1}" = "0" ] || fail280 "台账自足匹配行为腿未过（rc=${G280_RC}）"
+
+[ "${B280_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §280 §SELL-LEG-GUARD 锁通过（单一拦截点 / 扫描域 / 台账自足 / T 腿可达 / 信号挪线 / 延持退役 / 17 项判定点，累计判定点 ${CNT280}）"
 echo "==> 全部通过"
 echo ""

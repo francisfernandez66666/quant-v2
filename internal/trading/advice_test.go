@@ -230,13 +230,13 @@ func TestExecLogsFromRealDiscipline(t *testing.T) {
 	if len(logs) != 1 {
 		t.Fatalf("应映射 1 条 ExecLog（Qty≤0 跳过）, got %d", len(logs))
 	}
-	if logs[0].TakeProfitPct != 15 || logs[0].StopLossPct != 6 {
-		t.Fatalf("统一纪律应写 止盈15/止损6, got %.0f/%.0f", logs[0].TakeProfitPct, logs[0].StopLossPct)
+	if logs[0].TakeProfitPct != 15 || logs[0].StopLossPct != 7 {
+		t.Fatalf("统一纪律应写 止盈15/止损7, got %.0f/%.0f", logs[0].TakeProfitPct, logs[0].StopLossPct)
 	}
 	// 空配置兜底出厂默认
 	zero := execLogsFromReal(positions, config.DisciplineConfig{})
-	if zero[0].TakeProfitPct != 15 || zero[0].StopLossPct != 6 {
-		t.Fatalf("空纪律应兜底 止盈15/止损6, got %.0f/%.0f", zero[0].TakeProfitPct, zero[0].StopLossPct)
+	if zero[0].TakeProfitPct != 15 || zero[0].StopLossPct != 7 {
+		t.Fatalf("空纪律应兜底 止盈15/止损7, got %.0f/%.0f", zero[0].TakeProfitPct, zero[0].StopLossPct)
 	}
 	// 自定义纪律（后台可配）取值生效
 	custom := config.DefaultDisciplineConfig()

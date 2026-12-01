@@ -521,7 +521,7 @@ def t_direction(params, ctx):
     dev = _pct(price - vwap, vwap)
     if dev is None:
         return False, False, "deviation_uncomputable"
-    gate = _param(params, "t_vwap_dev_pct")
+    gate, _gate_src = _tiered_gate_of(params, ctx, "t_vwap_dev_pct", "t_vwap_dev_tiers")
     mode = str(_param(params, "t_mode") or _EMPTY)
     buy_allowed = mode in ("both", "buy_first")
     sell_allowed = mode in ("both", "sell_first")
@@ -868,6 +868,33 @@ def _turnover_floor_of(params, ctx):
     return flat, "flat_below_ladder"
 
 
+def _tiered_gate_of(params, ctx, flat_key, tiers_key):
+    """SELL-LEG-GUARD D-3 (2026-12-01): same float-cap ruler as the turnover
+    tier, used by the T leg's VWAP-deviation and amplitude gates.
+
+    Unreadable market cap falls back to the FLAT (strictest) value -- never a
+    looser tier. A missing/empty tier table keeps the account's flat behaviour
+    byte for byte, exactly like `_turnover_floor_of`.
+    """
+    flat = _param(params, flat_key)
+    tiers = params.get(tiers_key) or []
+    if not tiers:
+        return flat, "flat"
+    mcap = _t__num(ctx.get("float_mcap_yi"))
+    if mcap is None or mcap <= _ZERO_F:
+        return flat, "flat_no_mcap"
+    for tier in tiers:
+        if not isinstance(tier, dict):
+            continue
+        floor = _t__num(tier.get("min_cap_yi"))
+        pct = _t__num(tier.get("pct"))
+        if floor is None or pct is None:
+            continue
+        if mcap >= floor:
+            return pct, "tier"
+    return flat, "flat_below_ladder"
+
+
 def t_listed_days_floor(params, ctx):
     """F3 2026-11-25 (owner ruling: A first, B once the data covers) -> (floor, tag).
 
@@ -910,7 +937,10 @@ def t_liquidity_gate(params, ctx):
     if floor_turnover > _ZERO_F:
         turnover = _t__num(ctx.get("turnover_pct"))
         if turnover is None or turnover <= _ZERO_F:
-            return True, "turnover_unavailable: treated as not passed"
+            # D-3 2a: "not baked" and "baked but no upstream value" are NOT the
+            # same defect. Keep fail-closed, but name which one it is.
+            no_precalc = bool(ctx.get("_turnover_no_precalc"))
+            return True, ("turnover_no_precalc" if no_precalc else "turnover_unavailable") + ": treated as not passed"
         if turnover < floor_turnover:
             return True, "turnover %.2f%% < %.2f%% (%s)" % (
                 turnover, floor_turnover, floor_src)
@@ -954,7 +984,8 @@ def t_intraday_gate(params, ctx, vwap):
     if base is None or base <= _ZERO_F or high is None or low is None or high < low or price is None:
         return True, "intraday_high_low_prevclose_incomplete"
     amplitude = (high - low) / base * _PERCENT
-    floor_amplitude = _param(params, "t_min_amplitude_pct")
+    floor_amplitude, _amp_src = _tiered_gate_of(
+        params, ctx, "t_min_amplitude_pct", "t_min_amplitude_tiers")
     if amplitude < floor_amplitude:
         return True, "amplitude %.2f%% < %.2f%%: the round could not clear its own spread" % (
             amplitude, floor_amplitude)
@@ -1991,6 +2022,8 @@ T_PARAM_KEYS = [
     "side_policy_enabled", "side_policy",
     # intraday basis gates
     "t_vwap_dev_pct", "t_min_amplitude_pct", "t_near_extreme_pct", "t_limit_distance_pct",
+    # SELL-LEG-GUARD D-3: float-cap ladders for the two basis gates above.
+    "t_vwap_dev_tiers", "t_min_amplitude_tiers",
     "t_vwap_check_tol_pct", "t_limit_pct_main", "t_limit_pct_wide", "t_limit_pct_st",
     "t_limit_pct_bse", "t_wide_board_prefixes", "t_bse_board_prefixes",
     # veto / risk references

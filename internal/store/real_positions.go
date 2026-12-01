@@ -996,6 +996,22 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	switch {
 	case err == sql.ErrNoRows:
 		// 首次成交：建仓（卖出空仓视为 no-op，仅记录 fills，不建行）。
+		// §LEDGER-SELF-BASIS（2026-12-01）：但"空仓"可能只是快照先于成交到达——
+		// report_uplink 固定 positions→…→fills，清仓快照先落、real_positions 行已删，
+		// 随后这笔卖出回报就没有成本基准，台账永久停在 open/matched_qty=0。
+		// 台账的 open/partial 买入行本身就是可证基准：回推含费加权成本后复用既有
+		// sellCost/sellClamped/sellApplicable 三个席位，FIFO 摊分路径一个字不改。
+		// 没有台账行仍是真孤儿卖单，保持 sellApplicable=false（只记钱不摊盈亏）。
+		if f.Side != "买入" {
+			if basis, openRemaining, ok := tradeLedgerBasisTx(tx, f.UserID, f.Code); ok && openRemaining > 0 {
+				sellApplicable = true
+				sellCost = basis
+				sellClamped = f.Qty
+				if sellClamped > openRemaining {
+					sellClamped = openRemaining // 与 min(f.Qty, p.Qty) 同一语义
+				}
+			}
+		}
 		// §实盘账户隔离：INSERT 必须写入 user_id，将该持仓归属到来源成交的账号，
 		// 否则该持仓会落入 user_id='' 的遗留全局行，对所有账号可见，造成跨账号持仓泄漏。
 		err = nil

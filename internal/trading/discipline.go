@@ -44,7 +44,7 @@ const (
 	LineDeepBreach
 	// LineReduce 命中减仓线（浮亏 ≥ ReducePct，默认 −3）——§STOP-LADDER 阶梯第一级，只半平。
 	// 追加在末尾保持既有枚举值不变（同上通道 SellLineReduce 的理由）。
-	// English: the trim step of the §STOP-LADDER (default −3%); appended last so no numeric
+	// English: the trim step of the §STOP-LADDER (default −4%); appended last so no numeric
 	// value of the existing lines moves.
 	LineReduce
 )
@@ -105,13 +105,14 @@ type Decision struct {
 func probeDiscipline(st *PositionState, code string, entryPrice, highPrice, curPrice float64, hasBull, hasBear bool, now time.Time, cfg config.DisciplineConfig) (PositionState, *Decision) {
 	sl := cfg.StopLossPct
 	if sl <= 0 {
-		sl = 6
+		sl = 7
 	}
-	// §STOP-LADDER 减仓线（owner 2026-11-20）：默认 −3% 只半平；必须严格轻于清仓线，
-	// 冲突（≥ sl）即该档不成立（rd=0），把"半平"和"全平"落在同一价位上会让动作取决于分支顺序。
+	// §STOP-LADDER 减仓线（owner 2026-11-20，2026-12-01 改档为 −4%）：默认 −4% 只半平；
+	// 必须严格轻于清仓线，冲突（≥ sl）即该档不成立（rd=0），把"半平"和"全平"落在同一价位上
+	// 会让动作取决于分支顺序。
 	rd := cfg.ReducePct
 	if rd <= 0 {
-		rd = 3
+		rd = 4
 	}
 	if rd >= sl {
 		rd = 0
@@ -122,7 +123,7 @@ func probeDiscipline(st *PositionState, code string, entryPrice, highPrice, curP
 	}
 	pb := cfg.MaxPullbackPct
 	if pb <= 0 {
-		pb = 6
+		pb = 7
 	}
 	dm := cfg.DeepStopMult
 	if dm <= 0 {
@@ -195,7 +196,7 @@ func probeDiscipline(st *PositionState, code string, entryPrice, highPrice, curP
 		}
 		line = LineStopLoss
 	} else if rd > 0 && pnl <= -rd {
-		// §STOP-LADDER 第一级：−3% 减仓（窗结算才会半平；做多信号可压过本档，见结算段）。
+		// §STOP-LADDER 第一级：−4% 减仓（窗结算才会半平；做多信号可压过本档，见结算段）。
 		line = LineReduce
 	} else if pnl >= tp {
 		// 止盈线：有做多信号 → 延持；无 → 进入观察窗。

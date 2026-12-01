@@ -489,15 +489,15 @@ func filterEntryAdviceByTactics(list []PositionAdvice, pol signalctl.Policy) ([]
 }
 
 // execLogsFromReal 把实盘持仓映射为 ExecLog 视图（SignalID 用 ts_code 保持稳定，供 RaiseHighest）。
-// 方向固定做多；止盈/止损阈值取统一纪律 DisciplineConfig（默认止盈+15/止损-6），使实盘走
+// 方向固定做多；止盈/止损阈值取统一纪律 DisciplineConfig（默认止盈+15/止损-7），使实盘走
 // CheckPositionAlerts 与模拟盘同口径严格执行（此前留 0 → 0 阈值跳过止盈止损，仅跌幅提醒生效）。
 // English: maps real positions onto an ExecLog view (SignalID stable via ts_code for RaiseHighest).
-// Direction is fixed to 做多; TP/SL thresholds come from the unified DisciplineConfig (default +15 / −6)
+// Direction is fixed to 做多; TP/SL thresholds come from the unified DisciplineConfig (default +15 / −7)
 // so the live CheckPositionAlerts enforces the same lines as paper (previously left 0 → TP/SL skipped).
 func execLogsFromReal(positions []store.RealPosition, disc config.DisciplineConfig) []report.ExecLog {
 	sl := disc.StopLossPct
 	if sl <= 0 {
-		sl = 6 // 与 DefaultDisciplineConfig 同口径兜底（旧配置未设）
+		sl = 7 // 与 DefaultDisciplineConfig 同口径兜底（旧配置未设；2026-12-01 由 6 改档）
 	}
 	tp := disc.TakeProfitPct
 	if tp <= 0 {

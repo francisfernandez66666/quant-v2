@@ -233,7 +233,8 @@ class BehaviourHarness(unittest.TestCase):
         self.assertFalse(ctx["strategic_busy"])
         self.assertFalse(ctx["opposite_leg_blocked"])
         self.assertIsNotNone(ctx["strategic_room"])
-        self.assertAlmostEqual(ctx["discipline_stop_loss_pct"], 6.0, places=6)
+        # 2026-12-01 改档：stop_loss_ratio 0.94→0.93 ⇒ 清仓线 6 → 7 个百分点。
+        self.assertAlmostEqual(ctx["discipline_stop_loss_pct"], 7.0, places=6)
         self.assertEqual(ctx["discipline_take_profit_pct"], 30.0)
         # F3：上市天数与覆盖率一起送到（覆盖率 100% ⇒ B 档）。
         self.assertEqual(ctx["listed_days"], 900)

@@ -219,6 +219,11 @@ func collectTConfig(c *collector) {
 	// §T-TURNOVER-TIER（owner 2026-11-20）：分档表与平铺值**同出 Go 一处真源**。
 	// 显式配了 min_turnover_pct 的账号这里得到 nil ⇒ 载体与云端同向地"只认平铺值"。
 	c.put("t_min_turnover_tiers", src, tc.TMinTurnoverTiersOf())
+	// §SELL-LEG-GUARD D-3 (2026-12-01): the same float-cap ruler for the T leg's
+	// VWAP-deviation and amplitude gates; the flat keys above stay as the
+	// strictest fallback when the market cap cannot be read.
+	c.put("t_vwap_dev_tiers", src, tc.TVWAPDevTiersOf())
+	c.put("t_min_amplitude_tiers", src, tc.TMinAmplitudeTiersOf())
 	c.put("t_min_listed_days", src, tc.TMinListedDaysOf())
 	// §T-LEG-F3-20261125（owner 2026-11-25「先 A 后 B」）：上市天数闸按数据覆盖自动切换。
 	// 两个值都住在 internal/config/carrier_knobs.go（与 side_ramp_* 同一先例），
@@ -491,6 +496,30 @@ func collectCarrierShape(c *collector) {
 	c.put("market_scale_ceiling_margin", src, config.CarrierMarketScaleCeilingMargin())
 	c.put("buy_retry_improve_pct", src, config.CarrierBuyRetryImprovePct())
 	c.put("buy_retry_max_per_day", src, config.CarrierBuyRetryMaxPerDay())
+	// §SELL-LEG-GUARD-20261201（owner D-7）：信号位移六枚正数量级旋钮。
+	// 载体四腿（止损/减仓/止盈/止盈清剩余）一律从这六个数推"位移后的线"，
+	// 与云端 `sellParamsOf` 读的 `DisciplineConfig` 同名键是同一组数（云端由 Go 常量给出）。
+	const shiftSrc = "internal/config/carrier_knobs.go:CarrierSigShift*"
+	c.put("sig_shift_tp_pts", shiftSrc, config.CarrierSigShiftTPPts())
+	c.put("sig_shift_sl_pts", shiftSrc, config.CarrierSigShiftSLPts())
+	c.put("sig_shift_reduce_pts", shiftSrc, config.CarrierSigShiftReducePts())
+	c.put("sig_shift_pb_pts", shiftSrc, config.CarrierSigShiftPBPts())
+	c.put("sig_shift_sl_cap_pts", shiftSrc, config.CarrierSigShiftSLCapPts())
+	c.put("sig_shift_max_pts", shiftSrc, config.CarrierSigShiftMaxPts())
+	c.put("sig_shift_signal_max_age_sec", shiftSrc, config.CarrierSigShiftSignalMaxAgeSec())
+	// 规则层禁止裸数字：方向值与出厂窗口也从同一处导出，Python 侧只读。
+	c.put("sig_shift_dir_long", shiftSrc, config.CarrierSigShiftDirLong())
+	c.put("sig_shift_dir_short", shiftSrc, config.CarrierSigShiftDirShort())
+	c.put("sig_shift_dir_none", shiftSrc, config.CarrierSigShiftDirNone())
+	c.put("sell_signal_max_age_sec", shiftSrc, config.CarrierSellSignalMaxAgeSecDefault())
+	// §PORT-SELL-GUARD-20261201（owner D-1/D-2）：移植卖出腿的两道减速闸 + 豁免清单。
+	// 与上面的位移旋钮同源同链：Python 侧只读 PARAMS，一个数都不许再写。
+	const guardSrc = "internal/config/carrier_knobs.go:CarrierPortSell*"
+	c.put("port_sell_pnl_floor_pct", guardSrc, config.CarrierPortSellPnlFloorPct())
+	c.put("port_sell_half_fraction", guardSrc, config.CarrierPortSellHalfFraction())
+	c.put("port_sell_near_low_pct", guardSrc, config.CarrierPortSellNearLowPct())
+	c.put("port_sell_near_low_max_rounds", guardSrc, config.CarrierPortSellNearLowMaxRounds())
+	c.put("port_sell_exempt", guardSrc, config.CarrierPortSellExempt())
 	// §SIDE-POLICY-20261124：熊市左右侧比例与牛市镜像。逐键转调唯一真源，工具不产生新数。
 	const sideSrc = "internal/config/carrier_knobs.go:CarrierSide*"
 	c.put("side_policy_enabled", sideSrc, config.CarrierSidePolicyEnabledDefault())

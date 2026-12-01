@@ -11,13 +11,13 @@ import (
 )
 
 // TestPaperOpenTpSl 统一纪律止盈/止损映射：镜像开仓统一走 rules.paper.discipline 总纪律
-// （默认止盈+15/止损−6），不再按战法各自默认；未配置（全 0）时兜底出厂默认。
+// （默认止盈+15/止损−7），不再按战法各自默认；未配置（全 0）时兜底出厂默认。
 // English: TestPaperOpenTpSl unified-discipline TP/SL mapping — the paper mirror uses the unified
-// rules.paper.discipline (default +15/−6) for every strategy; zero config falls back to factory defaults.
+// rules.paper.discipline (default +15/−7) for every strategy; zero config falls back to factory defaults.
 func TestPaperOpenTpSl(t *testing.T) {
 	disc := config.DefaultDisciplineConfig()
-	if tp, sl := paperOpenTpSl(disc); tp != 15 || sl != 6 {
-		t.Errorf("统一纪律应 15/6, got %.0f/%.0f", tp, sl)
+	if tp, sl := paperOpenTpSl(disc); tp != 15 || sl != 7 {
+		t.Errorf("统一纪律应 15/7, got %.0f/%.0f", tp, sl)
 	}
 	// 自定义纪律（后台可配）：取值生效
 	custom := config.DefaultDisciplineConfig()
@@ -26,7 +26,7 @@ func TestPaperOpenTpSl(t *testing.T) {
 		t.Errorf("自定义纪律应 20/8, got %.0f/%.0f", tp, sl)
 	}
 	// 空配置兜底出厂默认
-	if tp, sl := paperOpenTpSl(config.DisciplineConfig{}); tp != 15 || sl != 6 {
-		t.Errorf("空纪律应兜底 15/6, got %.0f/%.0f", tp, sl)
+	if tp, sl := paperOpenTpSl(config.DisciplineConfig{}); tp != 15 || sl != 7 {
+		t.Errorf("空纪律应兜底 15/7, got %.0f/%.0f", tp, sl)
 	}
 }

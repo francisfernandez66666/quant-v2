@@ -50,7 +50,7 @@ func sellTestPaper(t *testing.T) *paper.Engine {
 func hardClearFeed() sellJudgeFeed {
 	return sellJudgeFeed{
 		BearReasons: map[string]string{"300001": "贵金属板块利空"},
-		SnapQuotes:  map[string]*data.StockInfo{"300001": {Price: 9.3}}, // −7% 触 6% 止损线
+		SnapQuotes:  map[string]*data.StockInfo{"300001": {Price: 9.25}}, // −7.5% 触 7% 止损线
 	}
 }
 

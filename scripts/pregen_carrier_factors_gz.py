@@ -31,6 +31,7 @@ carrier_hot_reload_gz.py 会把它并进 params["precalc"]（当日新鲜才并�
 import json
 import math
 import os
+import sqlite3
 import sys
 import time
 import urllib.request
@@ -49,6 +50,11 @@ VOL_UNIT_MULT = float(os.environ.get("PREGEN_VOL_UNIT_MULT", "1"))  # hithink �
 #   （2026-11-11 实测停在 20261106——迁移后 dataload 服务/定时器缺失），兜底行会带
 #   data_day 让消费方可见 staleness，绝不冒充最新。
 LOCAL_DB = os.environ.get("PREGEN_LOCAL_DB", "/var/lib/quant-trading-v2/trading.db")
+# §SELL-LEG-GUARD D-3 (2026-12-01): held codes outside `params.symbols` need a
+# precalc row too (float_shares for the T liquidity gate, D1 for the sell side).
+# Read-only URI: a missing/unreadable live.db degrades to the old universe with
+# an explicit warning, never a write to the trading book.
+LIVE_DB = os.environ.get("PREGEN_LIVE_DB", os.path.join(os.path.dirname(LOCAL_DB), "live.db"))
 LOCAL_VOL_MULT = float(os.environ.get("PREGEN_LOCAL_VOL_MULT", "100"))
 FLOW_DIR = os.environ.get("PREGEN_FLOW_DIR", "/var/lib/quant-trading-v2/moneyflow_history")
 BAKE_SERIES_N = int(os.environ.get("PREGEN_SERIES_N", "20"))
@@ -1166,13 +1172,30 @@ def _notify(title, body):
         print("PREGEN_NOTIFY_FAIL %s" % type(exc).__name__)
 
 
-def _write_status(day, symbols_n, ok, fail_n, consec_fail, recovered):
+def _held_codes_from_live_db():
+    """Read-only held-code set; empty (with a warning) on any problem."""
+    try:
+        uri = "file:%s?mode=ro" % LIVE_DB.replace("?", "%3f")
+        conn = sqlite3.connect(uri, uri=True, timeout=3)
+        try:
+            rows = conn.execute("SELECT ts_code FROM real_positions WHERE qty>0").fetchall()
+        finally:
+            conn.close()
+        return sorted({str(r[0]) for r in rows if r and r[0]})
+    except Exception as exc:  # noqa: BLE001 - the bake must not die for a read-only miss
+        print("PREGEN_LIVE_DB_UNAVAILABLE %s" % type(exc).__name__)
+        return []
+
+
+def _write_status(day, symbols_n, ok, fail_n, consec_fail, recovered,
+                  holdings=0, not_in_symbols=0):
     """状态文件（BUILD_DIR 内）：consec_fail/coverage 给 hot reload 的自动补推限频与判定。"""
     status_path = os.path.join(BUILD_DIR, "qmt_gateway", "precalc_status.json")
     coverage = ok * 100 // max(1, symbols_n)
     status = {"day": day, "codes": symbols_n, "ok": ok, "fail": fail_n,
               "coverage": coverage, "consec_fail": consec_fail,
-              "recovered": recovered,
+              "recovered": recovered, "holdings": holdings,
+              "not_in_symbols": not_in_symbols,
               "last_attempt": datetime.now().astimezone().isoformat(timespec="seconds")}
     tmp = status_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -1205,6 +1228,18 @@ def main():
     symbols = list(params.get("symbols") or [])
     if MAX_CODES > 0:
         symbols = symbols[:MAX_CODES]
+    # §SELL-LEG-GUARD D-3 (2026-12-01): the held codes join the bake universe
+    # AFTER the MAX_CODES cut on `symbols`, so "more holdings" can never push a
+    # holding out of its own precalc. No new baked key, no sha change: only the
+    # old precalc refresh cadence (1/hour) touches this file.
+    held_codes = _held_codes_from_live_db()
+    not_in_symbols = [c for c in held_codes if c not in symbols]
+    held_pre = set((params.get("precalc") or {}).keys())
+    missing_held = [c for c in held_codes if c not in held_pre]
+    if missing_held:
+        print("PRECALC_MISS codes=%d held=%s" % (len(missing_held), ",".join(missing_held[:12])))
+    if not_in_symbols:
+        symbols = symbols + not_in_symbols
     if not symbols:
         print("PREGEN_RESULT day= codes=0 ok=0 fail=0 elapsed_s=0 (no symbols)")
         return 2
@@ -1371,7 +1406,9 @@ def main():
     failed_run = (ok == 0) or (ok * 100 < 50 * max(1, len(symbols)))
     consec_fail = prev_consec + 1 if failed_run else 0
     recovered = (not failed_run) and prev_consec >= 2
-    status, coverage = _write_status(day, len(symbols), ok, len(failed), consec_fail, recovered)
+    status, coverage = _write_status(day, len(symbols), ok, len(failed), consec_fail, recovered,
+                                     holdings=len(held_codes),
+                                     not_in_symbols=len(not_in_symbols))
     if consec_fail >= 2:
         _notify("Quant预计算连续失败x%d" % consec_fail,
                 "day=%s ok=%d fail=%d coverage=%d%% 上游恢复前盒内相关战法维持保守弃权"

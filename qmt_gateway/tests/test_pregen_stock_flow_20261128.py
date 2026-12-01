@@ -241,13 +241,24 @@ class PregenStockFlow20261128(unittest.TestCase):
         self.assertIn("flow_cap_today_pct", rf.CTX_KEYS)
         self.assertIn("flow_cap_5d_pct", rf.CTX_KEYS)
 
-    def test_no_band_registered_for_uncalibrated_keys(self):
-        """未标定的两键**故意没有 band**：无带即弃权，不许猜一个尺度打分。"""
+    def test_band_registered_for_signed_keys(self):
+        """两键的带值只在 owner 签字后才许进代码，且必须与 §271 的三层同值。
+
+        2026-11-28 本用例写的是"未标定 ⇒ 故意没有 band"；2026-11-29 owner 签了
+        FlowCapToday/FlowCap5d 的线性带（§271 §FLOWCAP-BAND），所以判据反过来：
+        **有 band**，且数值与 Go 真源 / 烘参副本逐位一致——无带即弃权的语义本身
+        仍由下面两条合成用例（`test_unbanded_factor_declines_not_zero` /
+        `test_band_added_later_scores_linear`）继续守着。
+        """
         sys.path.insert(0, GATEWAY)
         with open(os.path.join(GATEWAY, "local_executor_params.json"), encoding="utf-8") as fh:
             bands = (json.load(fh).get("params") or {}).get("scalar_bands") or {}
-        for fid in ("FlowCapToday", "FlowCap5d"):
-            self.assertNotIn(fid, bands, "%s 已写进 band 表——owner 未签字的尺度不该进代码" % fid)
+        want = {"FlowCapToday": (-0.0005, 0.0005), "FlowCap5d": (-0.0006, 0.0008)}
+        for fid, (lo, hi) in want.items():
+            self.assertIn(fid, bands, "%s 已获 owner 签字，带值不得缺席" % fid)
+            self.assertAlmostEqual(bands[fid]["min"], lo, places=12, msg=fid)
+            self.assertAlmostEqual(bands[fid]["max"], hi, places=12, msg=fid)
+            self.assertEqual(bands[fid]["mode"], "linear", "%s 必须是线性带（强度参与打分）" % fid)
 
     def test_unbanded_factor_declines_not_zero(self):
         """无带 ⇒ 规则 declined（不是给 0 分参与复合）。"""

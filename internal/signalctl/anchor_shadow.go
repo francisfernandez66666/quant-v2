@@ -10,9 +10,10 @@
 // 它不参与任何处置（sellProbe 一行都没读 AnchorPrice），也不写任何账。
 //
 // 判线口径与 sellProbe ② 分支同阈值、同顺序（深破 → 清仓 → 减仓 → 止盈 → 移动止盈），但刻意**不含**
-// 状态机那三条腿：观察窗/结算栅格、做多新鲜度延持、利空双源即时硬清。原因是这三条由跨轮状态
-// 决定，无状态复现它们只会造出一份"看起来更完整、实际对不上内核"的表。表上标注的是
-// 「本轮价格落在线的哪一侧」，正是切硬后每天第一个会变的量。
+// 状态机那三条腿：观察窗/结算栅格、利空双源即时硬清、以及 §SELL-LEG-GUARD 的**信号位移**。
+// 这张表回答的是"成本口径与首买价口径相差几条线"，位移对两个基准是**共同因子**（同方向同幅度），
+// 放进对照表只会让两个基准同时平移、信息量为零；内核那一侧的位移另有 `line_shift` 读数可查。
+// 表上标注的是「本轮价格落在**未位移**线的哪一侧」，与内核裁决的差额由位移解释，不是两本账。
 //
 // English: the W2 shadow-comparison layer for ruling 2. It recomputes every risk line twice —
 // once against the diluted cost (today's behaviour) and once against the frozen first-buy anchor —
@@ -55,7 +56,7 @@ type AnchorShadowRow struct {
 	TakePriceByCost     float64 `json:"take_price_by_cost"`
 	TakePriceByAnchor   float64 `json:"take_price_by_anchor"`
 
-	// ── 触线判定与资格（无状态口径，不含观察窗/延持/利空硬清） ──
+	// ── 触线判定与资格（无状态口径，不含观察窗/利空硬清/信号位移） ──
 	// 判线用中文名而非枚举数字：这张表是给人签认的（Q10），`"line_by_cost": 1` 要对着源码才知道
 	// 是止损线，等于没写。内核侧的枚举不变，这里只是对照表的展示层。
 	// English: lines are rendered as their Chinese labels — this table exists for a human sign-off,
@@ -70,7 +71,7 @@ type AnchorShadowRow struct {
 }
 
 // anchorLineAt 以给定基准价判"本轮价格落在哪条线上"：与 sellProbe ② 同阈值、同顺序，
-// 但不带状态机（观察窗、做多延持、利空硬清都留给内核）。
+// 但不带状态机（观察窗、利空硬清、信号位移都留给内核——位移对两个基准是共同因子）。
 // English: which line this round's price sits on for one basis — same thresholds and order as
 // sellProbe's ② block, without the state machine legs.
 func anchorLineAt(basis, cur, high float64, p sellParams) SellLine {
@@ -84,9 +85,9 @@ func anchorLineAt(basis, cur, high float64, p sellParams) SellLine {
 	case pnl <= -p.sl:
 		return SellLineStopLoss
 	case p.reduce > 0 && pnl <= -p.reduce:
-		return SellLineReduce // §STOP-LADDER 减仓线（−3%）：与内核 ② 同阈值、同顺序
+		return SellLineReduce // §STOP-LADDER 减仓线（−4%）：与内核 ② 同阈值、同顺序
 	case pnl >= p.tp:
-		// 内核在这一支里还会先看 bullLive（有活跃做多信号则延持不下单），表只记线位。
+		// 内核在这一支用的是**位移后**的止盈点（做多 +3 个点），表只记未位移线位。
 		if high > 0 && (high-cur)/high*100 >= p.pb {
 			return SellLineTrail
 		}

@@ -57,15 +57,15 @@ func TestTPKnobsUnitsAndOrdering(t *testing.T) {
 	}
 }
 
-// TestTPKnobsOwnersRulings 钉死 owner 2026-11-24 复核过的三个实数。
+// TestTPKnobsOwnersRulings 钉死 owner 2026-12-01 改档后的三个实数（原 11-24 档：3/5、5/8、6/10）。
 func TestTPKnobsOwnersRulings(t *testing.T) {
-	// 20cm 卖半 5% / 清 8%（owner："这个对"）
-	if got := cfg.CarrierTPTrailClearRetrPct20(); got != 8.0 {
-		t.Fatalf("ChiNext/STAR clear retrace must be 8%%, got %v", got)
+	// 20cm 卖半 6% / 清 10%（owner 2026-12-01 改档）
+	if got := cfg.CarrierTPTrailClearRetrPct20(); got != 10.0 {
+		t.Fatalf("ChiNext/STAR clear retrace must be 10%%, got %v", got)
 	}
-	// 30cm 卖半 6% / 清 10%（owner："这个也对"）
-	if got := cfg.CarrierTPTrailClearRetrPct30(); got != 10.0 {
-		t.Fatalf("BSE clear retrace must be 10%%, got %v", got)
+	// 30cm 卖半 7% / 清 12%（owner 2026-12-01 改档）
+	if got := cfg.CarrierTPTrailClearRetrPct30(); got != 12.0 {
+		t.Fatalf("BSE clear retrace must be 12%%, got %v", got)
 	}
 	// 卖半比例就是一半，且阶梯只有一个 Stage-1 常量。
 	if got := cfg.CarrierTPHalfFraction(); math.Abs(got-0.5) > 1e-9 {

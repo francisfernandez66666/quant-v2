@@ -63,7 +63,7 @@ func countSellVerdicts(e *Engine, code string, v signalctl.Verdict) int {
 func TestSellShadowRecordsHoldOnFirstTouch(t *testing.T) {
 	e := shadowTestEnv(t, "") // 缺省 = shadow
 	positions := []store.RealPosition{{TsCode: "600580.SH", Name: "影子测试", Qty: 100, CostPrice: 10}}
-	quotes := map[string]*data.StockInfo{"600580": {Price: 9.3}}
+	quotes := map[string]*data.StockInfo{"600580": {Price: 9.25}}
 
 	e.runSellUnifiedJudge("u_1", positions, nil, quotes, nil, nil, nil, e.sellUnifiedModeEngine())
 	if n := countSellVerdicts(e, "600580.SH", signalctl.VerdictHold); n != 1 {
@@ -89,7 +89,7 @@ func TestSellShadowRecordsHoldOnFirstTouch(t *testing.T) {
 func TestSellShadowOffIsSilent(t *testing.T) {
 	e := shadowTestEnv(t, "off")
 	positions := []store.RealPosition{{TsCode: "600580.SH", Name: "影子测试", Qty: 100, CostPrice: 10}}
-	quotes := map[string]*data.StockInfo{"600580": {Price: 9.3}}
+	quotes := map[string]*data.StockInfo{"600580": {Price: 9.25}}
 	e.runSellUnifiedJudge("u_1", positions, nil, quotes, nil, nil, nil, e.sellUnifiedModeEngine())
 	if n := countSellVerdicts(e, "600580.SH", signalctl.VerdictHold) + countSellVerdicts(e, "600580.SH", signalctl.VerdictPass); n != 0 {
 		t.Fatalf("off 模式必须完全静默，得 %d 条留痕", n)
@@ -112,7 +112,7 @@ func TestSellShadowDualBearHardClearsOnTouch(t *testing.T) {
 	e := shadowTestEnv(t, "shadow")
 	e.bearTier = map[string]bearTierEntry{"600580": {verified: signalctl.BearVerifiedDual, at: time.Now()}}
 	positions := []store.RealPosition{{TsCode: "600580.SH", Name: "影子测试", Qty: 100, CostPrice: 10}}
-	quotes := map[string]*data.StockInfo{"600580": {Price: 9.3}} // −7% 触 6% 止损线（未深破）
+	quotes := map[string]*data.StockInfo{"600580": {Price: 9.25}} // −7.5% 触 7% 止损线（未深破，深破 −14）
 	e.runSellUnifiedJudge("u_1", positions, nil, quotes, nil, nil, map[string]string{"600580": "贵金属板块利空"}, e.sellUnifiedModeEngine())
 	if n := countSellVerdicts(e, "600580.SH", signalctl.VerdictPass); n != 1 {
 		t.Fatalf("触线+双源验证利空应当轮留 1 条处置（即时硬清），得 %d", n)
@@ -126,7 +126,7 @@ func TestSellShadowDualBearHardClearsOnTouch(t *testing.T) {
 // 或双源结论已超龄（TTL 外）→ 只留观察窗 hold 预警，绝不给硬清处置。
 func TestSellShadowSingleBearNeverHardClears(t *testing.T) {
 	positions := []store.RealPosition{{TsCode: "600580.SH", Name: "影子测试", Qty: 100, CostPrice: 10}}
-	quotes := map[string]*data.StockInfo{"600580": {Price: 9.3}}
+	quotes := map[string]*data.StockInfo{"600580": {Price: 9.25}}
 	bear := map[string]string{"600580": "贵金属板块利空"}
 
 	cases := map[string]*Engine{

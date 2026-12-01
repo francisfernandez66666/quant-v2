@@ -318,7 +318,7 @@ func flowRegime() Regime {
 func TestJudgeSellFlowWeightShortensWindow(t *testing.T) {
 	pol := Policy{Regime: flowRegime()}
 	c := New()
-	in := sellIn("600201", 9.3) // -7% 触 −6 止损线
+	in := sellIn("600201", 9.25) // -7% 触 −6 止损线
 	in.FlowRatio5D = -5
 	v := c.JudgeSellView(ChannelLive, "u1", in, pol, st(10, 0))
 	if v.FlowWeight != 0.85 {
@@ -336,7 +336,7 @@ func TestJudgeSellFlowWeightShortensWindow(t *testing.T) {
 	}
 	// 基准态反证：同一输入无流出读数 → 窗长/结算点保持 15 分钟口径。
 	c2 := New()
-	c2.JudgeSellView(ChannelLive, "u1", sellIn("600201", 9.3), Policy{Regime: flowRegime()}, st(10, 0))
+	c2.JudgeSellView(ChannelLive, "u1", sellIn("600201", 9.25), Policy{Regime: flowRegime()}, st(10, 0))
 	s2 := stateOf(t, c2, "600201")
 	if s2.WindowMin != 15 || !s2.SettleStart.Equal(st(10, 15)) {
 		t.Fatalf("无读数应保持 15 分钟窗/10:15，得 %d/%s", s2.WindowMin, s2.SettleStart.Format("15:04:05"))
@@ -348,7 +348,7 @@ func TestJudgeSellFlowWeightShortensWindow(t *testing.T) {
 func TestJudgeSellFlowWeightDisposalReason(t *testing.T) {
 	pol := Policy{Regime: flowRegime()}
 	c := New()
-	in := sellIn("600202", 9.65) // −3.5%：减仓线（半平的那一档）
+	in := sellIn("600202", 9.55) // −3.5%：减仓线（半平的那一档）
 	in.FlowRatio5D = -5          // 强出 → 12 分钟窗
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应即卖，得 %+v", d)
@@ -371,7 +371,7 @@ func TestJudgeSellFlowWeightShadow(t *testing.T) {
 	r.SizeCfg.Shadow = &shadow
 	pol := Policy{Regime: r}
 	c := New()
-	in := sellIn("600203", 9.3)
+	in := sellIn("600203", 9.25)
 	in.FlowRatio5D = -5
 	v := c.JudgeSellView(ChannelLive, "u1", in, pol, st(10, 0))
 	if v.FlowWeight != 0.85 {
@@ -389,7 +389,7 @@ func TestJudgeSellFlowWeightWithBoost(t *testing.T) {
 	r.EmotionPhase = "退潮"
 	pol := boostPol(r)
 	c := New()
-	in := sellIn("600204", 9.3)
+	in := sellIn("600204", 9.25)
 	in.FlowRatio5D = -5
 	c.JudgeSellView(ChannelLive, "u1", in, pol, st(10, 0))
 	s := stateOf(t, c, "600204")

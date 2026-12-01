@@ -8,7 +8,7 @@
 #
 # 本文件锁四件事（全部跑**构建出来的产物**，不读模板源码——模板对了产物仍可能错）：
 #   1. 全平腿真的没了：命中只卖一半，`take_profit_ratio` 不在 PARAMS 里；
-#   2. 阶梯的两种尺：有止盈点的按**百分点**（30→25），没有的按**相对峰值价回撤**（3%/5%）；
+#   2. 阶梯的两种尺：有止盈点的按**百分点**（30→25），没有的按**相对峰值价回撤**（10cm 4%/7%）；
 #      板宽（10cm/20cm/30cm）取各档阈值，顺序 BSE → wide → main；
 #   3. 弃权方向：没有烘入计划（tp_known=false）、手动仓、Stage 0 判 TT —— 一律不动手，
 #      绝不把"看不见"读成"没有止盈点"（那会立刻按回撤档卖）；
@@ -148,11 +148,11 @@ class TakeProfitLadderTest(unittest.TestCase):
     def test_no_point_uses_peak_retrace(self):
         params = self.mod.PARAMS
         base = dict(tp_pct=None, position_cost=10.0, tp_peak=10.5)
-        # (10.5-10.21)/10.5 = 2.76% < 3% -> hold
+        # (10.5-10.21)/10.5 = 2.76% < 4% -> hold
         self.assertIsNone(self.mod.rule_take_profit(
             params, ctx(last_price=10.21, **base)))
-        # (10.5-10.15)/10.5 = 3.33% >= 3% -> sell half
-        hit = self.mod.rule_take_profit(params, ctx(last_price=10.15, **base))
+        # (10.5-10.05)/10.5 = 4.29% >= 4% -> sell half
+        hit = self.mod.rule_take_profit(params, ctx(last_price=10.05, **base))
         self.assertEqual(hit["kind"], "take_profit")
         self.assertEqual(hit["qty"], 500)
 
@@ -163,33 +163,33 @@ class TakeProfitLadderTest(unittest.TestCase):
             params, ctx(last_price=9.5, position_cost=10.0, tp_pct=None, tp_peak=9.6)))
 
     def test_board_width_tables(self):
-        """10cm 3/5, 20cm 5/8, 30cm 6/10 — and BSE wins over the wide table."""
+        """10cm 4/7, 20cm 6/10, 30cm 7/12 (owner 2026-12-01) — BSE wins over the wide table."""
         params = self.mod.PARAMS
         self.assertEqual(
-            (params["tp_trail_half_retr_pct"], params["tp_trail_clear_retr_pct"]), (3, 5))
+            (params["tp_trail_half_retr_pct"], params["tp_trail_clear_retr_pct"]), (4, 7))
         self.assertEqual(
-            (params["tp_trail_half_retr_pct_20cm"], params["tp_trail_clear_retr_pct_20cm"]), (5, 8))
+            (params["tp_trail_half_retr_pct_20cm"], params["tp_trail_clear_retr_pct_20cm"]), (6, 10))
         self.assertEqual(
-            (params["tp_trail_half_retr_pct_30cm"], params["tp_trail_clear_retr_pct_30cm"]), (6, 10))
+            (params["tp_trail_half_retr_pct_30cm"], params["tp_trail_clear_retr_pct_30cm"]), (7, 12))
         for symbol in (SYM_20CM,):
             self.assertEqual(self.mod._tp_thresholds(params, symbol),
-                             {"half": 5, "clear": 8}, symbol)
+                             {"half": 6, "clear": 10}, symbol)
         for symbol in (SYM_30CM, SYM_BJ92):
             self.assertEqual(self.mod._tp_thresholds(params, symbol),
-                             {"half": 6, "clear": 10}, symbol)
-        self.assertEqual(self.mod._tp_thresholds(params, SYM), {"half": 3, "clear": 5})
+                             {"half": 7, "clear": 12}, symbol)
+        self.assertEqual(self.mod._tp_thresholds(params, SYM), {"half": 4, "clear": 7})
 
     def test_twenty_centimeter_clear_line(self):
         params = self.mod.PARAMS
-        # D1 2026-11-25：清仓腿只在**浮盈**时接管。20cm 的 8% 回撤必须落在一个
-        # 仍浮盈的价位上（成本 10、峰值 12 = +20%），否则测到的是 -3%/-6% 阶梯。
+        # D1 2026-11-25：清仓腿只在**浮盈**时接管。20cm 的 10% 回撤必须落在一个
+        # 仍浮盈的价位上（成本 10、峰值 12 = +20%），否则测到的是 -4%/-7% 阶梯。
         base = dict(symbol=SYM_20CM, tp_pct=None, position_cost=10.0, tp_peak=12.0,
                     tp_stage=params["tp_stage_half"])
-        # (12.0-11.1)/12.0 = 7.50% < 8% -> hold
+        # (12.0-10.9)/12.0 = 9.17% < 10% -> hold
         self.assertIsNone(self.mod.rule_take_profit_clear(
-            params, ctx(last_price=11.1, **base)))
-        # (12.0-11.0)/12.0 = 8.33% >= 8% -> clear (still +10.0% in the money)
-        hit = self.mod.rule_take_profit_clear(params, ctx(last_price=11.0, **base))
+            params, ctx(last_price=10.9, **base)))
+        # (12.0-10.7)/12.0 = 10.83% >= 10% -> clear (still +7.0% in the money)
+        hit = self.mod.rule_take_profit_clear(params, ctx(last_price=10.7, **base))
         self.assertEqual(hit["kind"], "take_profit_clear")
         self.assertEqual(hit["qty"], 1000)
 
@@ -444,9 +444,9 @@ class TakeProfitProfitOnlyGateTest(TakeProfitLadderTest):
         真实浮盈 +11.3%，峰值 11.0 回撤 8.9% ⇒ 该卖。反例（用柜台成本）会弃权。
         """
         params = self.mod.PARAMS
-        # 建仓价 9.00、峰值 9.30（+3.3 点，刚过 arm 档）、现价 9.01（+0.11 点，
-        # 距峰值回撤 3.1% ≥ 3%）。两个分母给出**相反**的结论，正是这条锁的意义。
-        base = dict(position_cost=10.0, tp_pct=None, tp_peak=9.30)
+        # 建仓价 9.00、峰值 9.40（+4.4 点，刚过 arm 档）、现价 9.01（+0.11 点，
+        # 距峰值回撤 4.15% ≥ 4%）。两个分母给出**相反**的结论，正是这条锁的意义。
+        base = dict(position_cost=10.0, tp_pct=None, tp_peak=9.40)
         self.assertIsNone(self.mod.rule_take_profit(params, ctx(last_price=9.01, **base)),
                           "on the counter basis 9.01 is a loss -> the leg must abstain")
         hit = self.mod.rule_take_profit(params, ctx(last_price=9.01, tp_open_price=9.0, **base))
@@ -457,15 +457,15 @@ class TakeProfitProfitOnlyGateTest(TakeProfitLadderTest):
         """刻意不做的一件事：止损/减仓**不**跟着换分母。
 
         `position_cost` 是 `_basis_of` 冻结的当日基座（加仓才采纳新成本），
-        换掉它等于把 -3%/-6% 两条线整条挪走——那是另一个决定，不在 D1/D2 里。
+        换掉它等于把 -4%/-7% 两条线整条挪走——那是另一个决定，不在 D1/D2 里。
         """
         params = self.mod.PARAMS
-        # 建仓价 9.0（+11%），柜台基座 10.0（+2%）：-3%/-6% 必须按柜台算。
+        # 建仓价 9.0（+11%），柜台基座 10.0（+2%）：-4%/-7% 必须按柜台算。
         hit = self.mod.rule_reduce_position(
             params, ctx(last_price=9.75, position_cost=10.0, tp_open_price=9.0))
         self.assertIsNone(hit, "at 9.75 the counter basis is only -2.5% -> above the trim line")
         hit = self.mod.rule_reduce_position(
-            params, ctx(last_price=9.69, position_cost=10.0, tp_open_price=9.0))
+            params, ctx(last_price=9.59, position_cost=10.0, tp_open_price=9.0))
         self.assertIsNotNone(hit)
         self.assertEqual(hit["kind"], "reduce_position")
 

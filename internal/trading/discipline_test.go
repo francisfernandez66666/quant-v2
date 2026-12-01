@@ -22,38 +22,39 @@ func at(day, hh, mm int) time.Time {
 	return time.Date(2026, 9, 7, hh, mm, 0, 0, cntime.Loc)
 }
 
-// TestProbeStopLossWindow §STOP-LADDER 阶梯：减仓线（−3%）首触 → 观察窗；窗结算无信号 → 减半仓 trim。
-// 清仓线（−6%）那条见 TestProbeStopLossClearLineClose（做多信号不延持，整仓离场）。
+// TestProbeStopLossWindow §STOP-LADDER 阶梯：减仓线（−4%）首触 → 观察窗；窗结算无信号 → 减半仓 trim。
+// 清仓线（−7%）那条见 TestProbeStopLossClearLineClose（做多信号不延持，整仓离场）。
+// 2026-12-01 改档（§SELL-LEG-GUARD）：减半点 3→4、清仓点 6→7，夹具价格随之等比下移。
 func TestProbeStopLossWindow(t *testing.T) {
 	cfg := testCfg()
 	entry := 100.0
-	// 首次探针：价格 96.5（-3.5%），触及减仓线 → 锁定观察窗。
-	st, d := probeDiscipline(nil, "600000", entry, 100, 96.5, false, false, at(2026, 10, 30), cfg)
+	// 首次探针：价格 95.5（-4.5%），触及减仓线 → 锁定观察窗。
+	st, d := probeDiscipline(nil, "600000", entry, 100, 95.5, false, false, at(2026, 10, 30), cfg)
 	if st.Line != LineReduce || d == nil || d.Action != ActionConfirm {
 		t.Fatalf("首触减仓线应进入观察窗, got line=%v action=%v", st.Line, d)
 	}
 	// 窗口期内探针：仍在窗口，无信号 → 持续等待（未到结算点）。
-	_, d = probeDiscipline(&st, "600000", entry, 96.5, 96.6, false, false, at(2026, 10, 35), cfg)
+	_, d = probeDiscipline(&st, "600000", entry, 95.5, 95.6, false, false, at(2026, 10, 35), cfg)
 	if d != nil && d.Action == ActionClose {
 		t.Fatalf("窗口期未到结算点不应离场")
 	}
 	// 到结算点仍无信号 → 减半仓（减仓线是阶梯第一级，只有这一档是半平）。
-	_, d = probeDiscipline(&st, "600000", entry, 96.6, 96.2, false, false, at(2026, 10, 45), cfg)
+	_, d = probeDiscipline(&st, "600000", entry, 95.6, 95.2, false, false, at(2026, 10, 45), cfg)
 	if d == nil || d.Action != ActionTrim {
 		t.Fatalf("窗结算无信号应减半仓止损离场, got %+v", d)
 	}
 }
 
-// TestProbeStopLossClearLineClose §STOP-LADDER 第二级：清仓线（−6%）窗结算整仓离场，
+// TestProbeStopLossClearLineClose §STOP-LADDER 第二级：清仓线（−7%）窗结算整仓离场，
 // 且做多信号不得延持（owner 2026-11-20：信号强度可压过减仓，不压过清仓）。
 func TestProbeStopLossClearLineClose(t *testing.T) {
 	cfg := testCfg()
-	st, d := probeDiscipline(nil, "600001", 100, 100, 94, false, false, at(2026, 10, 30), cfg)
+	st, d := probeDiscipline(nil, "600001", 100, 100, 92.5, false, false, at(2026, 10, 30), cfg)
 	if st.Line != LineStopLoss || d == nil || d.Action != ActionConfirm {
 		t.Fatalf("首触清仓线应进入观察窗, got line=%v action=%v", st.Line, d)
 	}
 	// 结算轮即使有新鲜做多信号也全平（这一档没有延持）。
-	_, d = probeDiscipline(&st, "600001", 100, 94, 93, true, false, at(2026, 10, 45), cfg)
+	_, d = probeDiscipline(&st, "600001", 100, 92.5, 92, true, false, at(2026, 10, 45), cfg)
 	if d == nil || d.Action != ActionClose || d.Line != LineStopLoss {
 		t.Fatalf("清仓线窗结算必须无条件全平, got %+v", d)
 	}
@@ -62,7 +63,7 @@ func TestProbeStopLossClearLineClose(t *testing.T) {
 // TestProbeStopLossBearHard 触及止损线且有利空/做空信号 → 硬清（不等待窗）。
 func TestProbeStopLossBearHard(t *testing.T) {
 	cfg := testCfg()
-	_, d := probeDiscipline(nil, "600000", 100, 100, 94, false, true, at(2026, 10, 30), cfg)
+	_, d := probeDiscipline(nil, "600000", 100, 100, 92.5, false, true, at(2026, 10, 30), cfg)
 	if d == nil || d.Action != ActionClose || d.Line != LineStopLoss {
 		t.Fatalf("触止损线+利空信号应硬清, got %+v", d)
 	}
@@ -91,29 +92,29 @@ func TestProbeTakeProfitHasBull(t *testing.T) {
 	}
 }
 
-// TestProbeTrailingStop 突破止盈线后从最高价回撤 ≥6% → 移动止盈，更长观察窗。
+// TestProbeTrailingStop 突破止盈线后从最高价回撤 ≥7% → 移动止盈，更长观察窗。
 func TestProbeTrailingStop(t *testing.T) {
 	cfg := testCfg()
-	// 已涨到 130（+30%），最高价 130，现价 121（(130-121)/130≈6.9% 回撤）→ 移动止盈。
-	st, d := probeDiscipline(nil, "600000", 100, 130, 121, false, false, at(2026, 10, 30), cfg)
+	// 已涨到 130（+30%），最高价 130，现价 120（(130-120)/130≈7.7% 回撤）→ 移动止盈。
+	st, d := probeDiscipline(nil, "600000", 100, 130, 120, false, false, at(2026, 10, 30), cfg)
 	if st.Line != LineTrail || d == nil || d.Action != ActionConfirm {
-		t.Fatalf("最高价回撤≥6%%应触发移动止盈, got line=%v action=%v", st.Line, d)
+		t.Fatalf("最高价回撤≥7%%应触发移动止盈, got line=%v action=%v", st.Line, d)
 	}
 	if st.WindowMin != cfg.TrailConfirmMin {
 		t.Fatalf("移动止盈窗应为 %d 分钟, got %d", cfg.TrailConfirmMin, st.WindowMin)
 	}
 }
 
-// TestProbeDeepBreach 深破（-2×止损线）→ 深破判定，同样走观察窗。
+// TestProbeDeepBreach 深破（-2×止损线 = −14%）→ 深破判定，同样走观察窗。
 func TestProbeDeepBreach(t *testing.T) {
 	cfg := testCfg()
-	// 价格 88（-12% = 2×止损6）→ 深破。
-	st, d := probeDiscipline(nil, "600000", 100, 100, 88, false, false, at(2026, 10, 30), cfg)
+	// 价格 85（−15% ≤ 深破 −14 = 2×止损7）→ 深破。
+	st, d := probeDiscipline(nil, "600000", 100, 100, 85, false, false, at(2026, 10, 30), cfg)
 	if st.Line != LineDeepBreach || d == nil || d.Action != ActionConfirm {
 		t.Fatalf("深破应触发深破判定, got line=%v action=%v", st.Line, d)
 	}
 	// 深破窗结算无信号 → 硬清。
-	_, d = probeDiscipline(&st, "600000", 100, 88, 87, false, false, at(2026, 10, 45), cfg)
+	_, d = probeDiscipline(&st, "600000", 100, 85, 84, false, false, at(2026, 10, 45), cfg)
 	if d == nil || d.Action != ActionClose {
 		t.Fatalf("深破窗结算无信号应硬清, got %+v", d)
 	}
@@ -122,10 +123,10 @@ func TestProbeDeepBreach(t *testing.T) {
 // TestProbeFirstTouchLocked 首触锁定：后续价格反弹回到窗口内不重置结算时间（不滚动）。
 func TestProbeFirstTouchLocked(t *testing.T) {
 	cfg := testCfg()
-	st, _ := probeDiscipline(nil, "600000", 100, 100, 94, false, false, at(2026, 10, 30), cfg)
+	st, _ := probeDiscipline(nil, "600000", 100, 100, 92.5, false, false, at(2026, 10, 30), cfg)
 	first := st.SettleStart
 	// 窗口内价格反弹回 96（-4%，回到止损线上方），但判定线已锁定、结算点不变。
-	_, d := probeDiscipline(&st, "600000", 100, 94, 96, false, false, at(2026, 10, 40), cfg)
+	_, d := probeDiscipline(&st, "600000", 100, 92.5, 94.5, false, false, at(2026, 10, 40), cfg)
 	if st.SettleStart != first {
 		t.Fatalf("首触后不应滚动重置结算点, %v != %v", st.SettleStart, first)
 	}

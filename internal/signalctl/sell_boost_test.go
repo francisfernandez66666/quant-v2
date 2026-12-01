@@ -225,7 +225,7 @@ func TestSellBoostHalvesWindow(t *testing.T) {
 	pol := boostPol(r)
 
 	c := New()
-	in := sellIn("600101", 9.65) // -3.5% 触 −3 减仓线
+	in := sellIn("600101", 9.55) // -3.5% 触 −3 减仓线
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应即卖，得 %+v", d)
 	}
@@ -246,42 +246,58 @@ func TestSellBoostHalvesWindow(t *testing.T) {
 	}
 }
 
-// TestSellBoostCancelsExtension L2 下窗结算即使有新鲜做多信号也不延持，直接按无信号处置，
-// 且理由可归因（"卖出加权取消延持" ≠ "延持额度用尽"）。
-func TestSellBoostCancelsExtension(t *testing.T) {
+// TestSellBoostNoDeferralResurrected 加权态下**延持不许复活**（§SELL-LEG-GUARD D-8）。
+//
+// 旧口径里 L2 的第三条兑现是"取消延持"，现在延持整个退役了：信号的作用是**挪线**，不是
+// "越线后待在线外等"。这条用例锁两件事：
+//
+//	① 线被挪开之后现价**仍在位移后的线外**（−5.5% 对减仓线 −5%）⇒ 结算点照常处置，不因信号在而缓期；
+//	② 理由里只允许出现位移归因，**不许**出现"取消延持"/"延持已达"这类已退役词——出现就是旧语义
+//	   被偷偷接回来（读数会说谎，让人以为还有"额度"这回事）。
+//
+// English: the L2 boost used to "cancel deferral"; deferral is retired, so the negative lock is that
+// the settle path still disposes when the price is beyond the *shifted* line, and no retired
+// deferral wording comes back into the reason.
+func TestSellBoostNoDeferralResurrected(t *testing.T) {
 	r := boostRegime()
 	r.RiskTier = combat_agent.RiskTierRed
 	pol := boostPol(r)
 
 	c := New()
-	in := sellIn("600102", 9.65) // -3.5% 触减仓线
+	in := sellIn("600102", 9.45) // −5.5%：无信号在减仓线(−4%)外侧，做多位移后(−5%)仍在外侧
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应处置，得 %+v", d)
 	}
-	// 窗结算（7 分钟窗 → 10:05 栅格点）有新鲜做多信号：基准态会延持，加权态必须直接处置。
+	// 窗结算（7 分钟窗 → 10:05 栅格点）仍有新鲜做多信号 ⇒ 位移后仍越线，必须直接处置。
 	in.Bull = freshBull(st(10, 5))
 	d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 5))
 	if d == nil || d.Action != SellActionTrim {
-		t.Fatalf("加权态应取消延持直接处置（减仓线=半平），得 %+v", d)
+		t.Fatalf("位移后仍越线应直接半平（延持已退役），得 %+v", d)
 	}
-	if !strings.Contains(d.Reason, "卖出加权") || !strings.Contains(d.Reason, "取消延持") {
-		t.Fatalf("理由须可归因（含加权取消延持），得 %q", d.Reason)
+	if !strings.Contains(d.Reason, "做多信号位移") {
+		t.Fatalf("理由须带位移归因，得 %q", d.Reason)
 	}
-	if strings.Contains(d.Reason, "延持已达") {
-		t.Fatalf("加权取消延持不得与'额度用尽'混淆，得 %q", d.Reason)
+	for _, retired := range []string{"取消延持", "延持已达"} {
+		if strings.Contains(d.Reason, retired) {
+			t.Fatalf("理由不得出现已退役的延持措辞 %q，得 %q", retired, d.Reason)
+		}
 	}
-	if s := stateOf(t, c, "600102"); s.Extends != 0 {
-		t.Fatalf("加权态不应虚增延持计数，得 %d", s.Extends)
+	if s := stateOf(t, c, "600102"); s.Extends != 0 || s.ShiftDir != 1 {
+		t.Fatalf("延持计数应恒 0 且位移方向留痕 +1，得 %+v", s)
 	}
-	// 基准态反证：同一输入未加权时应延持。
+
+	// 反证：同一输入若价格回到位移后的线内（−4.5%），窗应被**解除**而不是延持。
 	c2 := New()
-	if d := c2.JudgeSell(ChannelLive, "u1", in, Policy{}, st(10, 0)); d != nil {
-		t.Fatalf("首触不应处置，得 %+v", d)
+	in2 := sellIn("600102", 9.55)
+	if d := c2.JudgeSell(ChannelLive, "u1", in2, pol, st(10, 0)); d != nil {
+		t.Fatalf("反证轮首触不应处置，得 %+v", d)
 	}
-	in2 := sellIn("600102", 9.65)
-	in2.Bull = freshBull(st(10, 15))
-	if d := c2.JudgeSell(ChannelLive, "u1", in2, Policy{}, st(10, 15)); d != nil {
-		t.Fatalf("未加权应延持，得 %+v", d)
+	in2.Bull = freshBull(st(10, 5))
+	if d := c2.JudgeSell(ChannelLive, "u1", in2, pol, st(10, 5)); d != nil {
+		t.Fatalf("回到位移后线内应解窗而非处置，得 %+v", d)
+	}
+	if s := stateOf(t, c2, "600102"); s.Line != SellLineNone || s.Extends != 0 {
+		t.Fatalf("应解窗且零延持，得 %+v", s)
 	}
 }
 
@@ -294,7 +310,7 @@ func TestSellBoostSingleSourceBearHardClears(t *testing.T) {
 
 	// 单源 + 触线 → 加权态即时全平。
 	c := New()
-	in := sellIn("600103", 9.3)
+	in := sellIn("600103", 9.25)
 	in.Bear = BearConfirm{Hit: true, Verified: BearVerifiedSingle}
 	d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0))
 	if d == nil || d.Action != SellActionClose {
@@ -315,7 +331,7 @@ func TestSellBoostSingleSourceBearHardClears(t *testing.T) {
 
 	// 未验证利空：加权态也不给硬清资格（只进观察窗）。
 	c3 := New()
-	in3 := sellIn("600103", 9.3)
+	in3 := sellIn("600103", 9.25)
 	in3.Bear = BearConfirm{Hit: true, Verified: BearUnverified}
 	if d := c3.JudgeSell(ChannelLive, "u1", in3, pol, st(10, 0)); d != nil {
 		t.Fatalf("未验证利空不应硬清（加权态同样），得 %+v", d)
@@ -331,7 +347,7 @@ func TestSellBoostL1KeepsKernelIntact(t *testing.T) {
 	pol := boostPol(r)
 
 	c := New()
-	in := sellIn("600104", 9.65)
+	in := sellIn("600104", 9.55)
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应处置，得 %+v", d)
 	}
@@ -366,7 +382,7 @@ func TestSellBoostShadowAnnotatesOnly(t *testing.T) {
 	pol := boostPol(r)
 
 	c := New()
-	in := sellIn("600105", 9.3)
+	in := sellIn("600105", 9.25)
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应处置，得 %+v", d)
 	}
@@ -395,7 +411,7 @@ func TestSellBoostChannelParity(t *testing.T) {
 	pol := boostPol(r)
 
 	c := New()
-	in := sellIn("600106", 9.3)
+	in := sellIn("600106", 9.25)
 	c.JudgeSellView(ChannelLive, "u1", in, pol, st(10, 0))
 	c.JudgeSellView(ChannelPaper, "u1", in, pol, st(10, 0))
 	live := c.sellStates[sellKey{ChannelLive, "u1", "600106"}]
@@ -416,16 +432,17 @@ func TestSellBoostChannelParity(t *testing.T) {
 // ── 6. 深破优先序不受加权影响 ────────────────────────────────────────────────────
 
 // TestSellBoostDeepBreachStillWins 加权态下砸穿深破线仍无条件全平（边界④不被加权口径架空）。
+// 深破线跟着**位移后**的清仓线走（做多 2×8=16），所以夹具用 −17%——−15% 在位移后只是清仓线。
 func TestSellBoostDeepBreachStillWins(t *testing.T) {
 	r := boostRegime()
 	r.EmotionPhase = "冰点"
 	pol := boostPol(r)
 	c := New()
-	in := sellIn("600107", 9.3)
+	in := sellIn("600107", 9.25)
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应处置，得 %+v", d)
 	}
-	in.CurPrice = 8.7 // -13% 深破
+	in.CurPrice = 8.3 // −17% 深破（做多位移后 2×8=16）
 	in.Bull = freshBull(st(10, 7))
 	d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 7))
 	if d == nil || d.Action != SellActionClose || !strings.Contains(d.Reason, "深破") {
@@ -447,7 +464,7 @@ func TestSellBoostL3EscalatesTrimToClose(t *testing.T) {
 	pol := boostPol(r)
 
 	c := New()
-	in := sellIn("600201", 9.65) // -3.5% 触 −3 减仓线（L3 升级那一档）
+	in := sellIn("600201", 9.55) // -3.5% 触 −3 减仓线（L3 升级那一档）
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应处置，得 %+v", d)
 	}
@@ -476,36 +493,37 @@ func TestSellBoostL3EscalatesTrimToClose(t *testing.T) {
 	}
 }
 
-// TestSellBoostL3EscalatesUnderNoExtend L3 下"取消延持"路径同样升级：窗结算有新鲜做多信号时，
-// L2 取消延持但仍是半平，L3 必须全平——两条授权叠加时取更严的那个，不互相打折。
-func TestSellBoostL3EscalatesUnderNoExtend(t *testing.T) {
+// TestSellBoostL3EscalatesUnderShift L3 的 trim→close 升级在**位移轮**同样生效：
+// 窗结算时仍有新鲜做多信号、现价仍在位移后的减仓线外（−5.5% 对 −5%）⇒ L2 半平、L3 全平。
+// 两条授权（位移 / L3 升级）叠加时取更严的那个，不互相打折。
+func TestSellBoostL3EscalatesUnderShift(t *testing.T) {
 	r := boostL3Regime()
 	r.RiskTier = combat_agent.RiskTierRed
 	pol := boostPol(r)
 
 	c := New()
-	in := sellIn("600202", 9.65)
+	in := sellIn("600202", 9.45) // −5.5%：位移后(−5%)仍在减仓线外侧
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
 		t.Fatalf("首触不应处置，得 %+v", d)
 	}
 	in.Bull = freshBull(st(10, 5)) // 窗结算仍有新鲜做多信号
 	d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 5))
 	if d == nil || d.Action != SellActionClose {
-		t.Fatalf("L3 取消延持路径也应升级全平，得 %+v", d)
+		t.Fatalf("L3 位移轮也应升级全平，得 %+v", d)
 	}
-	if !strings.Contains(d.Reason, "取消延持") || !strings.Contains(d.Reason, "trim→close") {
-		t.Fatalf("理由须同时可归因（取消延持 + trim→close），得 %q", d.Reason)
+	if !strings.Contains(d.Reason, "trim→close") || !strings.Contains(d.Reason, "做多信号位移") {
+		t.Fatalf("理由须同时可归因（trim→close + 位移），得 %q", d.Reason)
 	}
 	if s := stateOf(t, c, "600202"); s.Extends != 0 {
 		t.Fatalf("加权态不应虚增延持计数，得 %d", s.Extends)
 	}
 
-	// 基准态反证：L2 同路径取消延持但保持半平。
+	// 基准态反证：L2 同输入保持半平（升级是 L3 独有的轴）。
 	r2 := boostRegime() // L2
 	r2.RiskTier = combat_agent.RiskTierRed
 	c2 := New()
-	c2.JudgeSell(ChannelLive, "u1", sellIn("600202", 9.65), boostPol(r2), st(10, 0))
-	in2 := sellIn("600202", 9.65)
+	c2.JudgeSell(ChannelLive, "u1", sellIn("600202", 9.45), boostPol(r2), st(10, 0))
+	in2 := sellIn("600202", 9.45)
 	in2.Bull = freshBull(st(10, 5))
 	d2 := c2.JudgeSell(ChannelLive, "u1", in2, boostPol(r2), st(10, 5))
 	if d2 == nil || d2.Action != SellActionTrim {
@@ -522,7 +540,7 @@ func TestSellBoostL3ReplayKeepsFrozenAction(t *testing.T) {
 	l2.RiskTier = combat_agent.RiskTierYellow
 
 	c := New()
-	in := sellIn("600203", 9.65)
+	in := sellIn("600203", 9.55)
 	c.JudgeSell(ChannelLive, "u1", in, boostPol(l2), st(10, 0))
 	d1 := c.JudgeSell(ChannelLive, "u1", in, boostPol(l2), st(10, 5))
 	if d1 == nil || d1.Action != SellActionTrim {
@@ -540,11 +558,11 @@ func TestSellBoostL3ReplayKeepsFrozenAction(t *testing.T) {
 	l3 := boostL3Regime()
 	l3.RiskTier = combat_agent.RiskTierYellow
 	c2 := New()
-	c2.JudgeSell(ChannelLive, "u1", sellIn("600204", 9.65), boostPol(l3), st(10, 0))
-	if d := c2.JudgeSell(ChannelLive, "u1", sellIn("600204", 9.65), boostPol(l3), st(10, 5)); d == nil || d.Action != SellActionClose {
+	c2.JudgeSell(ChannelLive, "u1", sellIn("600204", 9.55), boostPol(l3), st(10, 0))
+	if d := c2.JudgeSell(ChannelLive, "u1", sellIn("600204", 9.55), boostPol(l3), st(10, 5)); d == nil || d.Action != SellActionClose {
 		t.Fatalf("L3 下应确认全平，得 %+v", d)
 	}
-	d3 := c2.JudgeSell(ChannelLive, "u1", sellIn("600204", 9.65), boostPol(boostRegime()), st(10, 10))
+	d3 := c2.JudgeSell(ChannelLive, "u1", sellIn("600204", 9.55), boostPol(boostRegime()), st(10, 10))
 	if d3 == nil || d3.Action != SellActionClose {
 		t.Fatalf("L3 确认的全平不因热切回 L2 而降级，得 %+v", d3)
 	}

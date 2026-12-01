@@ -525,12 +525,13 @@ class TestSignals(unittest.TestCase):
         self.assertEqual(signal["kind"], "stop_loss")
         self.assertEqual(signal["side"], "sell")
 
-    # ---- STOP-LADDER 2026-11-20 (owner): -3% trims half, -6% clears all ----
+    # ---- STOP-LADDER 2026-11-20 (owner; retuned 2026-12-01): -4% trims half,
+    #      -7% clears all ----
 
-    def test_reduce_position_trims_half_at_minus_three(self):
+    def test_reduce_position_trims_half_at_minus_four(self):
         """The first ladder step sells HALF (whole lots), not the position."""
         p = params()
-        signal = lex.rule_reduce_position(p, ctx(last_price=9.65, position_qty=1000.0,
+        signal = lex.rule_reduce_position(p, ctx(last_price=9.55, position_qty=1000.0,
                                                  position_cost=10.0))
         self.assertIsNotNone(signal)
         self.assertEqual(signal["kind"], "reduce_position")
@@ -539,7 +540,7 @@ class TestSignals(unittest.TestCase):
                          "trim must be half the position, floor to whole lots")
 
     def test_reduce_position_is_silent_above_its_line(self):
-        """-2.5% is above the -3% trim line: no signal (no proactive selling)."""
+        """-2.5% is above the -4% trim line: no signal (no proactive selling)."""
         p = params()
         self.assertIsNone(lex.rule_reduce_position(p, ctx(last_price=9.75,
                                                           position_qty=1000.0,
@@ -548,18 +549,18 @@ class TestSignals(unittest.TestCase):
     def test_reduce_position_needs_a_whole_lot_to_trim(self):
         """One lot cannot be halved: the trim stays silent, the clear line owns it."""
         p = params()
-        self.assertIsNone(lex.rule_reduce_position(p, ctx(last_price=9.65,
+        self.assertIsNone(lex.rule_reduce_position(p, ctx(last_price=9.55,
                                                           position_qty=100.0,
                                                           position_cost=10.0)))
 
     def test_stop_loss_is_the_clear_line_not_the_trim_line(self):
-        """-3.5% must NOT clear the position any more; -6.5% must."""
+        """-3.5% must NOT clear the position any more; -7.5% must."""
         p = params()
-        self.assertIsNone(lex.rule_stop_loss(p, ctx(last_price=9.65,
+        self.assertIsNone(lex.rule_stop_loss(p, ctx(last_price=9.55,
                                                     position_qty=1000.0,
                                                     position_cost=10.0)),
                           "the clear line must not fire at the trim step any more")
-        signal = lex.rule_stop_loss(p, ctx(last_price=9.35, position_qty=1000.0,
+        signal = lex.rule_stop_loss(p, ctx(last_price=9.25, position_qty=1000.0,
                                            position_cost=10.0))
         self.assertIsNotNone(signal)
         self.assertEqual(signal["qty"], 1000,

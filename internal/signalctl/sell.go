@@ -1,36 +1,39 @@
 // sell.go — 卖出统一裁决通道（§SELLPOINT-UNIFY 2026-09-21，docs/REFACTOR_UNIFIED_SELL_20260921.md）。
 //
 // 架构定位：与买入确认窗完全对称的卖出侧唯一裁决器。五路探测器（战法退出/卖点评估/情绪退潮/
-// 利空归因/价格探针）只产证据，全部处置结论（止盈/止损/减仓/延持/观察）只能从本通道出——
-// 三态裁定 pass=处置（全平 close/半平 trim）、hold=观察窗内延持或等待、无结论=不动作，
+// 利空归因/价格探针）只产证据，全部处置结论（止盈/止损/减仓/观察）只能从本通道出——
+// 三态裁定 pass=处置（全平 close/半平 trim）、hold=观察窗内等待、无结论=不动作，
 // 与买入共用同一留痕环（record/JSONL），"为什么没卖/为什么卖了"同端点可查。
 //
-// 裁决语义（owner 已拍板，§六/§七实施基准；§STOP-LADDER 2026-11-20 增补）：
-//   - 硬线判定：**减仓线 −ReducePct（默认 −3）** / **清仓线 −StopLossPct（默认 −6）** /
-//     止盈 +TakeProfitPct / 移动止盈=最高价−MaxPullbackPct /
-//     深破兜底=止损线×DeepStopMult（默认 −12）；
-//     阶梯语义（owner 2026-11-20「3 个点减仓、6 个点清仓」）：−3% 只半平，−6% 才整仓离场；
-//   - 信号强度（owner 同日裁决「信号强度高于止盈止损减仓强度」）：新鲜做多信号**可压过减仓线**
-//     （窗结算延持，最多 MaxExtends 次），**压不过清仓线与深破**——风险越深，豁免越少；
-//   - 触线≠即卖：首触锁定判定线与固定结算点（对齐 09:30 栅格，边界⑤不随价格波动滚动），
-//     窗结算时窗内有新鲜做多信号 → 延持一个窗长（信号在就拿着），无信号 → 处置；
-//   - 延持有次数上限（MaxExtends，出厂默认 2；owner 2026-10-12 裁决）：超限后即使信号仍在
-//     也按无信号处置——000063 事故形态：止损触线后战法持续喊买，旧口径无限延持把 -6.4% 一路
-//     拿到收盘（10:00→15:15 延持 22 次），只靠 -12% 深破线兜底，回撤成本过高；
-//   - 延持只认做多信号 hasBull（语义②，修正旧实现止损窗 hasBear→延持的方向性错误）；
-//     做多信号必须新鲜（边界⑥：产出时刻超 SellSignalMaxAgeSec 按无信号）；
+// 裁决语义（owner 已拍板，§六/§七实施基准；§STOP-LADDER 2026-11-20 增补；
+// §SELL-LEG-GUARD 2026-12-01 改档 + 信号位移）：
+//   - 硬线判定：**减仓线 −ReducePct（默认 −4）** / **清仓线 −StopLossPct（默认 −7）** /
+//     止盈 +TakeProfitPct（默认 15）/ 移动止盈=最高价−MaxPullbackPct（默认 7）/
+//     深破兜底=清仓线×DeepStopMult（默认 −14）；
+//     阶梯语义（owner 2026-12-01 改档）：−4% 只半平，−7% 才整仓离场；
+//   - **信号不"延持"，而是"挪线"**（owner 2026-12-01 最终口径，D-8）：新鲜做多信号把止盈点调高、
+//     止损/减仓点调低（更宽，让利润跑）；已确认做空信号反向收紧（更早落袋、更早离场）；
+//     无信号＝出厂线，到线就执行。统一式 XEff = X + dir*ΔX，方向只在 dir 里出现一次。
+//     清仓线也参与位移但**单独封顶**（D-6，最多 1 个点），且触线后结算仍无条件全平；
+//     深破（单向棘轮，边界④）**不参与位移**，任何信号都解不开。
+//   - 旧的"延持"（窗结算时信号在就顺延一格，最多 MaxExtends 次）**已退役**：它只能靠次数上限
+//     兜底（000063 事故：−6.4% 一路延持 22 次拿到收盘），语义上仍是"价格越过线之后待在线外等"。
+//     `MaxExtends` 键与 `Extends` 字段保留解析/读数兼容，恒为 0、不参与任何判定。
+//   - 信号必须新鲜（边界⑥：产出时刻超 SellSignalMaxAgeSec 按无信号——既不能延持也不能挪线）；
+//   - 触线≠即卖：首触锁定判定线与固定结算点（对齐 09:30 栅格，边界⑤不随价格波动滚动）。
+//     窗的唯一作用是过滤盘中插针，不是"再等等看"的缓冲。
+//   - 线位移后的窗解锁（§SELL-LEG-GUARD）：信号把线挪开后现价已回到**位移后**线的正确一侧 ⇒
+//     解除观察窗（清线/首触/结算点/窗长，保留利润锚 HighPrice）；dir=0 时窗口语义逐字节不变。
 //   - 利空即时硬清（语义①）：触止损线 + 利空且验证等级=双源（§八护栏4）→ 当轮直接全平、不等窗；
-//     未触线或验证不足双源 → 无处置资格（预警由展示层投影，不在此出）；
-//   - 深破无条件全清（边界④）：深破窗结算无视任何信号直接全平，不给延持——这是"延持止损"
-//     这个无界下行的定价上限（FIX#12 时代 −13% 扛单数日的事故路径）；
+//     未触线或验证不足双源 → 无处置资格（预警由展示层投影，不在此出）。
 //   - 结算处置后处置单每轮重放（幂等由执行层日级键兜底），已平仓代码由 PruneSellStates 清理。
 //
 // 修复的旧实现缺陷（internal/trading/discipline.go，本通道为唯一口径后旧路退役）：
 //
 //	a) 窗结算"有利空→延持"方向写反（discipline.go:200-206 vs 自身 :90/:156/:199 注释）；
 //	b) 结算时命中"有信号延持"后 Settled=true/Confirmed=false 被顶部早退永久吞掉——
-//	   一次延持即永久失明，之后信号消失、跌到深破都不再裁决。本实现延持只顺延结算点，
-//	   状态机持续运转。
+//	   一次延持即永久失明，之后信号消失、跌到深破都不再裁决。延持退役后这一形态整体消失，
+//	   状态机每轮重评估。
 package signalctl
 
 import (
@@ -165,7 +168,7 @@ const StageSell = "sell_discipline"
 type sellState struct {
 	Line        SellLine
 	FirstTouch  time.Time
-	SettleStart time.Time // 当前结算点（固定栅格；延持只顺延一格，不滚动重置——边界⑤）
+	SettleStart time.Time // 当前结算点（固定栅格，不随价格滚动重置——边界⑤；延持退役后只会被解锁清零）
 	WindowMin   int
 	Settled     bool
 	Confirmed   bool
@@ -175,10 +178,18 @@ type sellState struct {
 	// ConfirmedAt 结论确认发生的时刻——§0926E2E-11A 重放新鲜度闸的判据（只重放确认当日）。
 	ConfirmedAt time.Time
 	HighPrice   float64
-	// Extends 已延持次数。旧口径"不设上限：信号持续=按设计拿着，深破线兜底"已在
-	// 000063 事故（止损触线后战法持续喊买，-6.4% 一路延持 22 次拿到收盘）后被 owner 裁决推翻：
-	// 延持最多 MaxExtends 次（默认 2），超限按无信号处置（见 sellProbe ⑤）。
+	// Extends 已延持次数。**§SELL-LEG-GUARD D-8 起恒为 0**：延持已退役（信号改为"挪线"），
+	// 字段保留只为兼容存量读数与旧断言（`MaxExtends` 键同理保留解析、不再参与判定）。
+	// English: always 0 since D-8 (deferral retired); kept for readout/assert compatibility.
 	Extends int
+	// ShiftDir 最近一轮生效的信号位移方向（+1 做多 / -1 做空 / 0 无信号）。
+	// 与 ShiftCapped 一起构成 `line_shift` 读数的分子：延持退役之后，"信号在但没挪线"与
+	// "根本没信号"只看盈亏是分不出来的。
+	// English: direction of the signal shift in force this round (+1 bull / -1 bear / 0 none).
+	ShiftDir int
+	// ShiftCapped 最近一轮位移是否撞到封顶（D-6 清仓 1 个点 / 总量 3 个点）。
+	// English: whether the shift hit its cap this round.
+	ShiftCapped bool
 }
 
 // sellKey 卖出状态键：(通道, 账号, 代码)——与买入探针同构，live/paper 天然隔离。
@@ -188,29 +199,37 @@ type sellKey struct {
 	code    string
 }
 
-// sellParams 裁决参数（默认值兜底后的一次性快照）。maxExt=延持次数上限（0=无上限，负配置已在
-// sellParamsOf 折算；默认 2——owner 2026-10-12 裁决，000063 事故后不再"反复延持=按设计拿着"）。
+// sellParams 裁决参数（默认值兜底后的一次性快照）。maxExt=延持次数上限——**§SELL-LEG-GUARD D-8
+// 起已退役**（信号改为"挪线"，不再有"越线后待在线外等"），字段与配置键保留解析只为兼容存量
+// 参数文件与旧读数；`Extends` 恒 0，任何分支都不再读它。
 //
-// §DYN-SIZE P2 三个卖出加权字段（由 JudgeSellView 从 Regime 解析后注入，见 applySellBoost）：
-// boost=档位（""=未加权）；noExtend=取消延持（L2+）；dualOnSingle=单源利空即算 dual（L2+）。
+// §DYN-SIZE P2 两个卖出加权字段（由 JudgeSellView 从 Regime 解析后注入，见 applySellBoost）：
+// boost=档位（""=未加权）；dualOnSingle=单源利空即算 dual（L2+）。旧的 `noExtend`（取消延持）
+// 随 D-8 一并退役——没有延持可取消，档位剩下的判定面是"缩短观察窗 + 放宽利空证据门槛"。
 // L3 独有升级（owner 2026-10-16 授权）：boost==L3 时"首触止损未深破的半平"在**窗结算确认时**
 // 升级为全平——判定点见 sellProbe 处置开关；已确认处置的重放不受影响（重放逐字节锁，见
 // ConfirmedAction）——档位是配置轴，和价格深度一样不能在重放侧翻案。
 // 三者恒为零值时 sellProbe 行为与改造前**逐字一致**——这是基准态反证锁。
 type sellParams struct {
 	sl, tp, pb, dm float64
-	// reduce §STOP-LADDER 减仓线（%）：浮亏达此值先半平（默认 3）。0=该档不成立（与清仓线冲突
-	// 或配置显式退化时），此时阶梯只剩止损清仓线与深破兜底。清仓线仍是 sl（默认 6）。
-	// English: the trim step (default 3%); zero disables the step entirely, leaving only the
+	// reduce §STOP-LADDER 减仓线（%）：浮亏达此值先半平（默认 4）。0=该档不成立（与清仓线冲突
+	// 或配置显式退化时），此时阶梯只剩止损清仓线与深破兜底。清仓线仍是 sl（默认 7）。
+	// English: the trim step (default 4%); zero disables the step entirely, leaving only the
 	// clear line (sl) and the deep-breach backstop.
 	reduce     float64
 	exitMin    int
 	trailMin   int
 	bullMaxAge time.Duration
 	maxExt     int
+	// ── §SELL-LEG-GUARD 信号位移（owner 2026-12-01，D-7） ──
+	// 六枚一律是**正数量级**（百分点），方向由 dir 承载：XEff = X + dir*ΔX。
+	// sigTP/sigSL/sigReduce/sigPB 是四个位移量；sigSLCap 是清仓线单独封顶（D-6）；
+	// sigMax 是任何一条线的位移总量硬上限。
+	// English: positive-magnitude shift deltas; direction lives in `dir` (XEff = X + dir*ΔX).
+	sigTP, sigSL, sigReduce, sigPB float64
+	sigSLCap, sigMax               float64
 	// ── §DYN-SIZE P2 卖出加权 ──
 	boost        string // L1/L2/L3（""=未命中）
-	noExtend     bool   // 取消延持（L2+）：窗结算时即使有新鲜做多信号也直接处置
 	dualOnSingle bool   // 单源利空即算 dual（L2+）：放宽"触线即时硬清"的证据门槛
 	// ── §FLOW-FACTOR 卖出加权 ──
 	// flowWeight 净流出确认窗时长权重（0=未注入/不加权；<1=窗长×权重，与 boost 两维并存：
@@ -221,7 +240,7 @@ type sellParams struct {
 
 // sellParamsOf 从纪律配置解析卖出裁决参数（缺省与 DefaultDisciplineConfig 同口径）。
 func sellParamsOf(cfg config.DisciplineConfig) sellParams {
-	p := sellParams{sl: 6, reduce: 3, tp: 15, pb: 6, dm: 2, exitMin: 15, trailMin: 45, bullMaxAge: 5 * time.Minute, maxExt: 2}
+	p := sellParams{sl: 7, reduce: 4, tp: 15, pb: 7, dm: 2, exitMin: 15, trailMin: 45, bullMaxAge: 5 * time.Minute, maxExt: 2}
 	if cfg.StopLossPct > 0 {
 		p.sl = cfg.StopLossPct
 	}
@@ -256,13 +275,109 @@ func sellParamsOf(cfg config.DisciplineConfig) sellParams {
 	}
 	// 延持上限三态：>0=显式配置；0=出厂默认 2（存量纪律快照没有该键，必须兜默认而非旁路——
 	// 否则发版即静默恢复无限延持）；<0=显式恢复旧"无上限"行为（逃生阀）。
+	//
+	// §SELL-LEG-GUARD D-8（owner 2026-12-01）：**延持已退役**，此处仍解析只为兼容老参数文件
+	// （删键会让 `derive --check` 报 orphan）。判定不再看它，读数改 `line_shift`。
+	// English: D-8 — still parsed for backward compatibility, no longer used in adjudication.
 	switch {
 	case cfg.MaxExtends > 0:
 		p.maxExt = cfg.MaxExtends
 	case cfg.MaxExtends < 0:
 		p.maxExt = 0
 	}
+	// §SELL-LEG-GUARD D-7：信号位移六枚正数量级旋钮（0/缺键＝出厂默认，稀疏语义）。
+	p.sigTP, p.sigSL, p.sigReduce, p.sigPB = 3, 1, 1, 1
+	p.sigSLCap, p.sigMax = 1, 3
+	if cfg.SigShiftTPPts > 0 {
+		p.sigTP = cfg.SigShiftTPPts
+	}
+	if cfg.SigShiftSLPts > 0 {
+		p.sigSL = cfg.SigShiftSLPts
+	}
+	if cfg.SigShiftReducePts > 0 {
+		p.sigReduce = cfg.SigShiftReducePts
+	}
+	if cfg.SigShiftPBPts > 0 {
+		p.sigPB = cfg.SigShiftPBPts
+	}
+	if cfg.SigShiftSLCapPts > 0 {
+		p.sigSLCap = cfg.SigShiftSLCapPts
+	}
+	if cfg.SigShiftMaxPts > 0 {
+		p.sigMax = cfg.SigShiftMaxPts
+	}
+	// 做多信号新鲜度窗口：0＝复用 SellSignalMaxAgeSec（同一个窗口，不引入未标定的数）。
+	if cfg.SigShiftSignalMaxAgeSec > 0 {
+		p.bullMaxAge = time.Duration(cfg.SigShiftSignalMaxAgeSec) * time.Second
+	}
 	return p
+}
+
+// lineShift 一条持仓本轮生效的"位移后阈值"与归因读数（§SELL-LEG-GUARD D-7）。
+//
+// 四个阈值都是**位移后**的值（与 sellParams 同单位：正数量级百分点），Dir 是位移方向。
+// Capped 记本轮是否撞到封顶（读数用：撞顶说明信号更强也挪不动了，是 D-6 在起作用）。
+// English: post-shift thresholds for one position plus the attribution needed by the readout.
+type lineShift struct {
+	Dir    int     // +1 做多 / -1 做空 / 0 无信号
+	TP     float64 // 位移后的止盈点（百分点）
+	SL     float64 // 位移后的清仓线（百分点，正数=浮亏幅度）
+	Reduce float64 // 位移后的减仓线（0=该档不成立）
+	PB     float64 // 位移后的峰值回撤容忍（相对峰值价 %）
+	Capped bool    // 本轮是否撞到封顶
+	// Reduced 减仓线是否走了"仍须严格轻于清仓线"的兜底（`redEff = slEff*0.5`）。
+	// 读数用：它一旦为真，说明有人把 Δ 调到了会让阶梯自相矛盾的量级，必须能在日志里看见。
+	// English: true when the trim line had to be pulled back to `slEff*0.5` to keep the ladder.
+	Reduced bool
+}
+
+// signalLineShift 把方向信号翻译成四条"位移后的线"（纯函数：不读全局、不取锁、不写状态）。
+//
+// 口径（owner 2026-12-01）：做多**调高止盈、调低止损/减仓**（让利润跑）；做空**调低止盈、
+// 调高止损/减仓**（早落袋、早离场）。统一式 `XEff = X + dir*ΔX`——方向只在 Dir 里出现一次，
+// 六个 Δ 一律正数，这样"方向写反"在结构上就只有一个地方可能出错。
+//
+// 五条硬边界（位移不许穿透，逐条对应方案 §6.0）：
+//  1. 减仓线挪完仍须严格轻于清仓线（`redEff < slEff`）；万一将来有人把 Δ 调大，兜底
+//     `redEff = slEff * 0.5` 把阶梯救回来，绝不出现"半仓与全平落在同一个价位"。
+//  2. 深破线跟着清仓线走（`dm * slEff`），深破**本身不看信号、不位移**——它永远是最后一道。
+//  3. 两道硬上限取更严者：总量 `sigMax`，清仓线另有 `sigSLCap`（D-6：最多挪 1 个点，四板统一）。
+//  4. 清仓线**参与**位移（覆盖 2026-11-20「做多信号压不过清仓线」），幅度恒 ≤ 1 个百分点：
+//     单笔最大亏损 7% → 8%，而不是"清仓线变成第二个止盈"。
+//  5. 位移量为 0 的线原样返回（不产生 `x + 0` 的浮点噪声）。
+//
+// English: pure function mapping the signal direction to four shifted thresholds; the direction
+// appears exactly once (Dir), all deltas are positive magnitudes.
+func signalLineShift(dir int, p sellParams) lineShift {
+	s := lineShift{Dir: dir, TP: p.tp, SL: p.sl, Reduce: p.reduce, PB: p.pb}
+	if dir == 0 {
+		return s
+	}
+	// shiftOne 位移一条线：先把 Δ 夹到"总量上限"与"该线单独封顶"里更严的那个，再按方向加减。
+	shiftOne := func(base, delta, ownCap float64) float64 {
+		if delta <= 0 || base <= 0 {
+			return base
+		}
+		if p.sigMax > 0 && delta > p.sigMax {
+			delta = p.sigMax
+			s.Capped = true
+		}
+		if ownCap > 0 && delta > ownCap {
+			delta = ownCap
+			s.Capped = true
+		}
+		return base + float64(dir)*delta
+	}
+	s.TP = shiftOne(p.tp, p.sigTP, 0) // 止盈点只有总量上限（它本来就是"让利润跑"的那条）
+	s.SL = shiftOne(p.sl, p.sigSL, p.sigSLCap)
+	s.Reduce = shiftOne(p.reduce, p.sigReduce, 0)
+	s.PB = shiftOne(p.pb, p.sigPB, 0)
+	// 边界①：阶梯必须仍然"先减半、后清仓"。
+	if s.Reduce > 0 && s.Reduce >= s.SL {
+		s.Reduce = s.SL * 0.5
+		s.Reduced = true
+	}
+	return s
 }
 
 // bullLive 做多信号是否"新鲜且活跃"（边界⑥）。At 零值=调用方未注入时间戳（测试/旧装配），
@@ -295,15 +410,20 @@ func (in SellInput) bearHard(p sellParams) bool {
 }
 
 // SellVerdict 单持仓一轮裁决的完整产出（§SELLPOINT-UNIFY P2 展示投影用）：
-// Disposal=pass 处置单（nil=本轮无处置）、HoldReason=观察/延持说明、Line/Settled/Extends=状态快照。
+// Disposal=pass 处置单（nil=本轮无处置）、HoldReason=观察/解窗说明、Line/Settled/Extends=状态快照。
 // Boost=§DYN-SIZE P2 本轮生效的卖出加权档位（""=未加权）。
 type SellVerdict struct {
 	Disposal   *SellDisposal
 	HoldReason string
 	Line       SellLine
 	Settled    bool
-	Extends    int
-	Boost      string // §DYN-SIZE P2：生效的卖出加权档位（""=未加权）
+	// Extends §SELL-LEG-GUARD D-8 起恒为 0（延持退役），保留字段只为读数兼容。
+	Extends int
+	// ShiftDir / ShiftCapped 本轮生效的信号位移方向与封顶标记（`line_shift` 读数的来源）。
+	// English: the signal shift in force this round (direction + capped flag).
+	ShiftDir    int
+	ShiftCapped bool
+	Boost       string // §DYN-SIZE P2：生效的卖出加权档位（""=未加权）
 	// FlowWeight §FLOW-FACTOR：本轮生效的净流出卖出窗长权重（0=未命中/未注入）。
 	// English: the net-outflow sell window weight in force this round (0 = not fired).
 	FlowWeight float64
@@ -317,14 +437,13 @@ func (c *Controller) JudgeSellView(ch Channel, account string, in SellInput, pol
 
 	// §DYN-SIZE P2 卖出加权：从市场环境快照解析档位并注入裁决参数。
 	// 影子模式（灰度期）只留痕不下发——与买入侧 applySizing 同纪律：观察期先积累"会加权几次"，
-	// 不提前改变资金行为（卖出加权会缩短确认窗/取消延持，直接改变成交时点）。
+	// 不提前改变资金行为（卖出加权会缩短确认窗/放宽利空证据门槛，直接改变成交时点）。
 	// English: §DYN-SIZE P2 — resolve the sell-boost tier from the regime and inject it into the
 	// adjudication params; shadow mode records only (same discipline as the buy-side applySizing).
 	boost, boostReasons := ComputeSellBoost(pol.Regime)
 	boostShadow := boost != "" && pol.Regime.SizeCfg.ShadowOn()
 	if boost != "" && !boostShadow {
 		p.boost = boost
-		p.noExtend = SellBoostApplies(boost)
 		p.dualOnSingle = SellBoostApplies(boost)
 	}
 
@@ -346,7 +465,7 @@ func (c *Controller) JudgeSellView(ch Channel, account string, in SellInput, pol
 	prev, existed := c.sellStates[key]
 	// §H2（2026-09-22 修复批）：sellProbe 对传入状态**原地修改**并返回同一指针，
 	// 旧实现直接拿 prev 做跃迁比较 → `st.Line != prev.Line`/Settled/SettleStart 三判据
-	// 恒假，除首见外的所有跃迁（进窗锁定、延持顺延、深破升级）都不入裁定环，
+	// 恒假，除首见外的所有跃迁（进窗锁定、位移解窗、深破升级）都不入裁定环，
 	// 留痕面只剩处置、观察面全盲。比较前先值拷贝一份旧快照。
 	// English: §H2 — sellProbe mutates the given state in place and returns the same pointer;
 	// snapshot prev by value before the call, otherwise the transition-detection compares a
@@ -406,7 +525,8 @@ func (c *Controller) JudgeSellView(ch Channel, account string, in SellInput, pol
 	if record.Verdict != "" {
 		c.record(record)
 	}
-	return SellVerdict{Disposal: disposal, HoldReason: holdReason, Line: st.Line, Settled: st.Settled, Extends: st.Extends, Boost: boost, FlowWeight: flowW, Valid: true}
+	return SellVerdict{Disposal: disposal, HoldReason: holdReason, Line: st.Line, Settled: st.Settled, Extends: st.Extends,
+		ShiftDir: st.ShiftDir, ShiftCapped: st.ShiftCapped, Boost: boost, FlowWeight: flowW, Valid: true}
 }
 
 // JudgeSell 卖出裁决唯一入口（单持仓一轮探针）。返回处置单或 nil；三态裁定自动留痕。
@@ -454,7 +574,7 @@ func (c *Controller) ResetSell() {
 	c.sellStates = nil
 }
 
-// sellProbe 纯函数裁决内核：返回更新后的状态 + 处置单（pass）或延持/观察理由（hold）。
+// sellProbe 纯函数裁决内核：返回更新后的状态 + 处置单（pass）或观察/解窗理由（hold）。
 // st 为 nil 时按输入价格新建状态。绝不在本函数内取锁/读全局——100% 可单测。
 func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellState, *SellDisposal, string) {
 	if in.EntryPrice <= 0 || in.CurPrice <= 0 {
@@ -501,15 +621,35 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 		}
 	}
 
-	// ② 本轮命中判定线（含延持期间的利空即时硬清与深破升级——状态机在延持期持续运转，
+	// ② 本轮命中判定线（含观察窗内的利空即时硬清与深破升级——状态机在窗内持续运转，
 	//    修复旧实现"一次延持永久失明"缺陷 b）。
+	//
+	// §SELL-LEG-GUARD（owner 2026-12-01）：判定线一律取**位移后**的线（sh），而不是 p 里的出厂线。
+	// 做多信号把止盈点抬高、把止损/减仓点压低（更宽）；做空信号反之（更紧）。方向只在这里算一次。
+	// 做空信号（已确认的利空）优先于做多信号：风险读数永远压过机会读数——两条同时成立时按做空挪线。
+	//
+	// 位移只影响**本轮是否越线**（③ 的首触判定）与**已开窗是否该解**（见下方"线位移后的窗解锁"），
+	// 不改变窗的时序（边界⑤"窗内价格反复不滚动"；D-6"清仓线一旦触线，结算仍无条件全平"）。
+	// 这不是"延持"：延持是"价格越过线之后还待在线外等"，位移是"线本身在别处"——两者在
+	// 读数上必须能分开（`line_shift` vs 已退役的 `Extends`）。
+	// English: the shift decides whether the line is crossed this round and whether an open window
+	// must be released because the price is back inside the shifted line. That is not deferral.
+	dir := 0
+	if bullLive {
+		dir = 1
+	}
+	if in.Bear.Hit && in.Bear.Verified != BearUnverified {
+		dir = -1
+	}
+	sh := signalLineShift(dir, p)
+	st.ShiftDir, st.ShiftCapped = sh.Dir, sh.Capped
 	line := SellLineNone
 	switch {
-	case pnl <= -p.sl*p.dm:
+	case pnl <= -sh.SL*p.dm:
 		line = SellLineDeepBreach
-	case pnl <= -p.sl:
+	case pnl <= -sh.SL:
 		if in.bearHard(p) {
-			// 语义①：触止损线 + 双源验证利空 → 当轮直接硬清，不等窗（首触/窗内/延持期均即时）。
+			// 语义①：触止损线 + 双源验证利空 → 当轮直接硬清，不等窗（首触/窗内/位移轮均即时）。
 			// §DYN-SIZE P2：卖出加权 L2+ 时门槛放宽到单源（p.dualOnSingle），理由文案随之区分。
 			st.Line = firstOf(st.Line, SellLineStopLoss)
 			st.Settled, st.Confirmed = true, true
@@ -523,24 +663,25 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 				Reason: bearWhy + evi}, ""
 		}
 		line = SellLineStopLoss
-	case p.reduce > 0 && pnl <= -p.reduce:
-		// §STOP-LADDER 第一级：−3% 减仓（不是清仓）。做多信号可压过这一级（窗结算延持），
-		// 但压不过上面那一级——owner 2026-11-20 裁决「信号强度高于止盈止损减仓强度」。
-		// English: §STOP-LADDER step 1 — trim at −3%; a bull signal may override this step only.
+	case sh.Reduce > 0 && pnl <= -sh.Reduce:
+		// §STOP-LADDER 第一级：−4% 减仓（不是清仓）。信号不再"延持"这一级，而是把这条线本身
+		// 挪开（做多 −5%、做空 −3%）——线一挪，价格就仍在线的正确一侧，可解释、可复算。
+		// English: §STOP-LADDER step 1 — trim at the shifted −4% line; signals move the line
+		// itself instead of deferring past it.
 		line = SellLineReduce
-	case pnl >= p.tp:
-		if bullLive {
-			return st, nil, "止盈线有活跃做多信号，延持" // 止盈延持不开窗（与旧口径一致）
-		}
+	case pnl >= sh.TP:
+		// 止盈点也是位移后的（做多 18%、做空 12%）。旧实现"止盈线有活跃做多信号⇒延持不开窗"
+		// 已随 D-8 退役：做多信号此刻已经把这条线抬到 18%，能到 18% 就按 18% 执行。
+		// English: the take-profit line is the shifted one; the old "bull ⇒ defer" is retired.
 		line = SellLineTakeProfit
-		if st.HighPrice > 0 && (st.HighPrice-in.CurPrice)/st.HighPrice*100 >= p.pb {
+		if st.HighPrice > 0 && (st.HighPrice-in.CurPrice)/st.HighPrice*100 >= sh.PB {
 			line = SellLineTrail
 		}
 	}
 	// §ANCHOR-FIRST-W3：移动止盈的"已有利润"判据同样换 basis——这里是第四条消费点。
 	// 漏掉它就会出现"止损线按锚点、移动止盈资格按成本"的混口径（方案 §4.2-4 明令整批换）。
 	if line == SellLineNone && st.Line == SellLineNone && st.HighPrice > basis &&
-		(st.HighPrice-in.CurPrice)/st.HighPrice*100 >= p.pb {
+		(st.HighPrice-in.CurPrice)/st.HighPrice*100 >= sh.PB {
 		line = SellLineTrail // 已有利润、回撤超阈值 → 移动止盈（洗盘过滤窗更长）
 	}
 
@@ -575,7 +716,7 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 	}
 
 	// 线升级（任意线型→深破）：§C2（2026-09-22 修复批）旧的升级判定只认 StopLoss→DeepBreach，
-	// 线已锁定为 TakeProfit/Trail 时砸穿 −12% 不进深破分支、落到下方 bullLive 延持——
+	// 线已锁定为 TakeProfit/Trail 时砸穿深破线不进深破分支、落到下方 bullLive 分支——
 	// 边界④（深破无条件全清）在两类盈利线下被架空（FIX#12 事故形态）。现为本轮判定命中
 	// 深破即无条件覆写线型；Settled/Confirmed 一并清零是对存量持久化状态的防御（正常路径
 	// 到不了已确认态，① 已提前重放返回）。窗时序不动，结算口径按新线（⑤ 无条件全清）。
@@ -586,6 +727,23 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 		st.Line = SellLineDeepBreach
 		st.Settled, st.Confirmed = false, false
 		st.ConfirmedAt, st.ConfirmedAction = time.Time{}, "" // 旧结论作废连时间戳一起清（防"未确认态带确认时刻"畸形）
+	}
+
+	// 线位移后的窗解锁（§SELL-LEG-GUARD §6.0 / owner 2026-12-01）：信号把线挪开之后，若现价已经
+	// 回到**位移后**的线的正确一侧，说明"越线"这件事在位移后不再成立 ⇒ 解除观察窗，等价格重新
+	// 越线再开新窗。没有这一步，"信号在就把线挪走"对**已开窗**的仓位等于零效果（线挪了，窗照旧
+	// 按老线结算），又退回 owner 明确否掉的"越了线就得走"。
+	// 三条边界：
+	//   ① 只对 `sh.Dir != 0` 的轮次生效——无信号时"窗内价格反复不滚动、线不解锁"的插针过滤
+	//      口径（边界⑤）一个字节都不动；价格自己飘回线内不算解锁。
+	//   ② 深破不参与（lineBeyond 对深破恒 true）：它是单向棘轮（边界④），价格回血或信号都解不开。
+	//   ③ 解锁只清线/首触/结算点与窗长，`HighPrice` 利润锚保留——重新越线时移动止盈仍按真实峰值算。
+	// English: release an open window once a signal has moved the line and the price is back on the
+	// correct side of the *shifted* line. dir=0 keeps the spike-filter semantics byte-identical, and
+	// deep breach (a one-way ratchet) is never released.
+	if st.Line != SellLineNone && sh.Dir != 0 && !lineBeyond(st.Line, pnl, st, basis, in.CurPrice, sh) {
+		st.Line, st.FirstTouch, st.SettleStart, st.WindowMin = SellLineNone, time.Time{}, time.Time{}, 0
+		return st, nil, "信号位移后现价回到线内，解除观察窗" + evi
 	}
 
 	// ④ 未到结算点：窗内等待。
@@ -600,40 +758,28 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 		return st, &SellDisposal{Code: in.Code, Action: SellActionClose, Line: st.Line, PnlPct: pnl, At: now,
 			Reason: "深破窗结算，无条件全平离场" + evi}, ""
 	}
-	// §STOP-LADDER 清仓线同样无条件全平：做多信号不压过清仓（owner 2026-11-20 裁决）。
-	// 为什么它仍走观察窗而不是触线即清——窗的作用是过滤盘中插针（首触锁定结算点），与"能不能
-	// 被信号延持"是两件事：插针过滤保留、信号豁免取消。
-	// English: §STOP-LADDER — the clear line settles unconditionally (a bull signal never overrides
-	// a clear); the window stays purely as the intrabar-spike filter it was introduced for.
+	// §STOP-LADDER 清仓线同样无条件全平。§SELL-LEG-GUARD D-6（owner 2026-12-01）改口：
+	// 清仓线**参与位移**（做多 −8%、做空 −6%，幅度恒 ≤ 1 个点），但一旦触线，结算仍无条件全平
+	// ——位移改的是"线在哪"，不是"触线后能不能再等"。为什么它走观察窗而不是触线即清：窗的作用
+	// 是过滤盘中插针（首触锁定结算点），与"触线后是否可以被信号豁免"是两件事，插针过滤保留。
+	// English: D-6 — the clear line itself shifts (≤1 point), but touching it still settles
+	// unconditionally; the window stays purely as the intrabar-spike filter.
 	if st.Line == SellLineStopLoss {
 		st.Settled, st.Confirmed = true, true
 		st.ConfirmedAt, st.ConfirmedAction = now, SellActionClose
 		return st, &SellDisposal{Code: in.Code, Action: SellActionClose, Line: st.Line, PnlPct: pnl, At: now,
-			Reason: "止损清仓线窗结算，无条件全平（做多信号不延持）" + evi}, ""
+			Reason: shiftReason("止损清仓线窗结算，无条件全平", sh) + evi}, ""
 	}
-	// 有新鲜做多信号 → 延持一个窗长（结算点沿固定栅格顺延一格）。
-	// 延持上限（owner 2026-10-12 裁决，MaxExtends 默认 2）：延持次数用尽后即使信号仍在，
-	// 也按无信号处置走下方处置开关（止损线→半平、止盈/移动止盈→全平）。000063 事故形态：
-	// 止损触线后战法 fac_138 持续喊买，旧口径一路延持 22 次（10:00→15:15）拿到收盘，
-	// 只靠 -12% 深破线兜底——上限正是给"延持止损"这个无界下行定价的第二重闸。
-	// maxExt<=0 = 无上限（逃生阀口径，正常配置到不了这里）。
-	// §DYN-SIZE P2：卖出加权 L2+（p.noExtend）直接取消延持——风险环境下不给"信号还在就再拿着"
-	// 的额度，与"严买入宽卖出"同向；理由文案与"延持额度用尽"严格区分，审计侧可归因。
-	capped := false
-	noExtend := false
-	if bullLive {
-		switch {
-		case p.noExtend:
-			noExtend = true
-		case p.maxExt > 0 && st.Extends >= p.maxExt:
-			capped = true // 信号仍在但不再延持，落到下方按无信号处置
-		default:
-			st.Extends++
-			st.SettleStart = st.SettleStart.Add(time.Duration(st.WindowMin) * time.Minute)
-			return st, nil, fmt.Sprintf("窗结算仍有做多信号，延持第%d次（新结算点 %s）", st.Extends, st.SettleStart.Format("15:04:05")) + evi
-		}
-	}
-	// 无信号（或延持达上限视同无信号）→ 处置：止盈/移动止盈全平；止损首触未深破半平（与旧口径一致）。
+	// §SELL-LEG-GUARD D-8（owner 2026-12-01）：**延持已退役**。旧实现"窗结算仍有做多信号 ⇒
+	// 结算点顺延一格（最多 MaxExtends 次）"的语义缺陷是"价格越过线之后一直待在线的错误一侧"，
+	// 只能靠次数上限兜底（000063 事故：−6.4% 一路延持 22 次拿到收盘）。现在信号的作用已经
+	// 体现在②的**线位移**上（做多把清仓线挪到 −8%、止盈点挪到 18%），线一挪，价格就仍在线的
+	// 正确一侧——什么时候出由线说了算，可解释、可复算、可回滚。
+	// 因此这里直接落到处置，不再有"再等一格"的分支。
+	// English: D-8 — deferral is retired; the signal's effect is the line shift in ②, so the
+	// settle path goes straight to disposal.
+	//
+	// 处置：止盈/移动止盈全平；止损首触未深破半平（与旧口径一致）。
 	// §DYN-SIZE L3（owner 2026-10-16 授权）：加权到 L3 时半平**升级为全平**（trim→close）——
 	// "严买入宽卖出"在风险环境下的最高档：首触止损即整仓离场，不再留半仓暴露。升级只发生在
 	// 确认这一刻；已确认处置按 ConfirmedAction 重放（逐字节一致，见 ①），档位变更不翻案。
@@ -641,29 +787,66 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 	d := &SellDisposal{Code: in.Code, Line: st.Line, PnlPct: pnl, At: now, Action: SellActionClose}
 	switch st.Line {
 	case SellLineTakeProfit, SellLineTrail:
-		d.Reason = "止盈窗结算无信号，止盈离场" + evi
+		d.Reason = shiftReason("止盈窗结算无信号，止盈离场", sh) + evi
 	case SellLineReduce:
 		if SellBoostEscalatesTrim(p.boost) {
-			d.Reason = "减仓线窗结算无信号，首触减仓升级全平（trim→close）" + evi
+			d.Reason = shiftReason("减仓线窗结算无信号，首触减仓升级全平（trim→close）", sh) + evi
 		} else {
 			d.Action = SellActionTrim
-			d.Reason = "减仓线窗结算无信号，减半仓" + evi
+			d.Reason = shiftReason("减仓线窗结算无信号，减半仓", sh) + evi
 		}
 	default:
-		d.Reason = "止损窗结算无信号，止损离场" + evi
+		d.Reason = shiftReason("止损窗结算无信号，止损离场", sh) + evi
 	}
-	if capped {
-		// 处置理由必须可归因：审计侧要能分清"真没信号"与"信号在但延持额度用完"。
-		d.Reason = fmt.Sprintf("延持已达%d次上限，按无信号处置：", p.maxExt) + d.Reason
-	}
-	if noExtend {
-		// §DYN-SIZE P2：卖出加权取消延持（与"额度用完"是两条不同的授权路径，理由必须可区分）。
-		// 档位前缀由 JudgeSellView 统一挂（此处不重复挂，否则留痕出现双前缀）。
-		d.Reason = "取消延持，按无信号处置：" + d.Reason
-	}
+	// §SELL-LEG-GUARD D-8：延持已退役，`capped` / `noExtend` 两条"按无信号处置"的理由前缀随之
+	// 消失——现在不存在"信号在但额度用完"这种形态，理由里出现它反而是假读数。
+	// 位移的归因由 `line_shift` 读数（ShiftDir/ShiftCapped）与上面的 shiftReason 承担。
 	st.ConfirmedAction = d.Action // 固化动作，后续重放逐字一致
 	st.ConfirmedAt = now          // §0926E2E-11A：确认时刻落戳，重放新鲜度闸的判据
 	return st, d, ""
+}
+
+// lineBeyond 判断"已锁定的判定线"在**位移后**的阈值下是否仍被现价越过分
+// （§SELL-LEG-GUARD §6.0：线被挪开后，现价是否回到了线内）。
+//
+// 只服务于窗解锁这一处，刻意不抽成通用"是否命中"函数：首触命中顺序（深破 → 清仓 → 减仓 →
+// 止盈 → 移动止盈）是有优先级的，复用它会把那个顺序藏进第二个地方。
+// 深破恒返回 true：单向棘轮（边界④），任何信号都解不开。
+// English: whether the locked line is still crossed under the shifted thresholds; deep breach is a
+// one-way ratchet and always reports true.
+func lineBeyond(line SellLine, pnl float64, st *sellState, basis, cur float64, sh lineShift) bool {
+	switch line {
+	case SellLineDeepBreach:
+		return true
+	case SellLineStopLoss:
+		return pnl <= -sh.SL
+	case SellLineReduce:
+		return sh.Reduce > 0 && pnl <= -sh.Reduce
+	case SellLineTakeProfit:
+		return pnl >= sh.TP
+	case SellLineTrail:
+		return st.HighPrice > basis && st.HighPrice > 0 &&
+			(st.HighPrice-cur)/st.HighPrice*100 >= sh.PB
+	}
+	return true
+}
+
+// shiftReason 把位移归因挂到处置理由后面（dir=0 时原样返回，保持无信号轮次的文案逐字不变）。
+// 审计侧要能回答"这条 −8% 才砍的线是谁挪的"——没有这半句，事后只能靠日志时间反推。
+// English: append the shift attribution to a disposal reason; dir=0 leaves the text untouched.
+func shiftReason(base string, sh lineShift) string {
+	if sh.Dir == 0 {
+		return base
+	}
+	tag := "做多信号位移"
+	if sh.Dir < 0 {
+		tag = "做空信号位移"
+	}
+	if sh.Capped {
+		tag += "（已封顶）"
+	}
+	return fmt.Sprintf("%s（%s：止盈%.1f%%/清仓%.1f%%/减仓%.1f%%/回撤%.1f%%）",
+		base, tag, sh.TP, sh.SL, sh.Reduce, sh.PB)
 }
 
 // sellConfirmedStale §0926E2E-11A 重放新鲜度判定：确认时刻与本轮时刻是否已跨**北京日历日**。

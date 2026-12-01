@@ -1846,7 +1846,13 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
                     const v = Number(row.realized_pnl || 0)
                     return <span style={{ color: v > 0 ? '#d54941' : v < 0 ? '#2a8674' : undefined }}>{v === 0 ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}`}</span>
                   } },
-                { colKey: 'status', title: '状态', width: 80, cell: ({ row }) => row.status === 'closed' ? '已平' : row.status === 'partial' ? '部分平' : '在持' },
+                { colKey: 'status', title: '状态', width: 120, cell: ({ row }) => {
+                    // §LEDGER-SELF-BASIS（2026-12-01）：open + 未匹配 + 该票当前无持仓
+                    // 是「快照先于成交」留下的错账，再说「在持」就是自相矛盾。
+                    const heldNow = (realPositions || []).some(p => p.ts_code === row.code && Number(p.qty || 0) > 0)
+                    if (!heldNow && row.status === 'open' && Number(row.matched_qty || 0) === 0) return '待修复（基准缺失）'
+                    return row.status === 'closed' ? '已平' : row.status === 'partial' ? '部分平' : '在持'
+                  } },
               ]}
               pagination={{ defaultPageSize: 20, pageSizeOptions: [20, 50], total: realLedger.total || realLedger.rows.length }}
               empty="暂无台账记录（发版时刻起记）"

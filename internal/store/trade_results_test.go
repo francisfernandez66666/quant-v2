@@ -13,6 +13,7 @@
 package store
 
 import (
+	"math"
 	"testing"
 )
 
@@ -42,6 +43,38 @@ func ledgerRows(t *testing.T, db *DB) []TradeResult {
 		t.Fatalf("读台账: %v", err)
 	}
 	return rows
+}
+
+// §LEDGER-SELF-BASIS 2026-12-01：清仓快照先于成交到达（real_positions 行已删，
+// 台账 open 行还在）时，卖出仍要用台账回推的含费基准完成 FIFO 闭环；真孤儿卖单
+// （台账也没有）保持只记钱不摊盈亏。
+func TestLedgerSelfBasisWhenPositionRowAlreadyCleared(t *testing.T) {
+	db := testDB(t)
+	applyBuy(t, db, "O-LB1", "buy:600519.SH:龙抬头:2026-12-01", 10.00, 100, 10, "2026-12-01 09:31:00")
+	if _, err := db.db.Exec(`DELETE FROM real_positions WHERE ts_code='600519.SH' AND user_id='u1'`); err != nil {
+		t.Fatalf("simulate earlier clear snapshot: %v", err)
+	}
+	applySell(t, db, "O-LB2", 11.00, 100, 5, 1, "2026-12-01 09:40:00")
+	rows := ledgerRows(t, db)
+	if len(rows) != 1 {
+		t.Fatalf("台账行数应=1, got %d", len(rows))
+	}
+	r := rows[0]
+	if r.Status != "closed" || r.MatchedQty != 100 {
+		t.Fatalf("自足基准未闭环: status=%s matched=%d", r.Status, r.MatchedQty)
+	}
+	// 含费成本 10.10；卖出净额 1100-5-1=1094 ⇒ +84 元。
+	if math.Abs(r.RealizedPnl-84) > 1e-6 {
+		t.Fatalf("含费回推盈亏应=84, got %v", r.RealizedPnl)
+	}
+}
+
+func TestOrphanSellWithoutLedgerStillCountsProceedsOnly(t *testing.T) {
+	db := testDB(t)
+	applySell(t, db, "O-ORPHAN", 11.00, 100, 5, 1, "2026-12-01 09:40:00")
+	if rows := ledgerRows(t, db); len(rows) != 0 {
+		t.Fatalf("真孤儿卖单不应造出台账行, got %d", len(rows))
+	}
 }
 
 // T1+T2+T4：3 笔部成买入 → 3 行各带自己的价/量/挂单价；战法从 signal_id 归因。

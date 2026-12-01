@@ -536,7 +536,8 @@ func sizingHardBlock(r Regime, sig combat_agent.Signal, cfg config.SizingConfig)
 const (
 	// SellBoostL1 只标注：理由/级别升级 + 消息中心高亮，不改判定。
 	SellBoostL1 = "L1"
-	// SellBoostL2 缩短确认窗 + 取消延持 + 单源利空即算 dual（owner 裁决的默认档）。
+	// SellBoostL2 缩短确认窗 + 单源利空即算 dual（owner 裁决的默认档）。
+	// 旧的"取消延持"随 §SELL-LEG-GUARD D-8 退役（延持整个没了，信号改为挪线）。
 	SellBoostL2 = "L2"
 	// SellBoostL3 L2 全部 + 把"首触止损未深破半平"升级为全平（trim→close，扩大自动卖出面）。
 	// owner 2026-10-16 明示授权（此前按裁决范围只到 L2，该档曾与 L2 同真属刻意的灰度预留）。
@@ -611,9 +612,8 @@ func sellBoostTriggers(r Regime, cfg config.SizingConfig) []string {
 	return out
 }
 
-// SellBoostApplies 该档位是否达到 L2（缩短确认窗 / 取消延持 / 单源利空即算 dual）。
-// English: whether the tier reaches L2 (shorter confirm window, no extension, single-source bear
-// counts as dual).
+// SellBoostApplies 该档位是否达到 L2（缩短确认窗 / 单源利空即算 dual）。
+// English: whether the tier reaches L2 (shorter confirm window, single-source bear counts as dual).
 func SellBoostApplies(lvl string) bool { return lvl == SellBoostL2 || lvl == SellBoostL3 }
 
 // SellBoostEscalatesTrim 该档位是否把"首触止损未深破的半平"升级为全平（trim→close，L3 独有）。

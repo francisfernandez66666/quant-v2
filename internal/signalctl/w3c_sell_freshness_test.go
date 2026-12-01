@@ -25,7 +25,7 @@ func dtime(day, h, m int) time.Time {
 
 func TestW3cSameDayReplayStillWorks(t *testing.T) {
 	c := New()
-	in := sellIn("600031", 9.65) // -3.5% 触减仓线（半平那一档）
+	in := sellIn("600031", 9.55) // -3.5% 触减仓线（半平那一档）
 	if d := judge(c, "600031", in, dtime(21, 10, 0)); d != nil {
 		t.Fatalf("首触不应即卖：%+v", d)
 	}
@@ -42,7 +42,7 @@ func TestW3cSameDayReplayStillWorks(t *testing.T) {
 
 func TestW3cCrossDayConfirmationIsNotReplayed(t *testing.T) {
 	c := New()
-	in := sellIn("600032", 9.65)
+	in := sellIn("600032", 9.55)
 	judge(c, "600032", in, dtime(21, 10, 0))
 	if d := judge(c, "600032", in, dtime(21, 10, 15)); d == nil {
 		t.Fatal("前置：首日窗结算必须已确认")
@@ -73,7 +73,7 @@ func TestW3cCrossDayConfirmationIsNotReplayed(t *testing.T) {
 
 func TestW3cUndatedConfirmationNeverReplays(t *testing.T) {
 	c := New()
-	in := sellIn("600033", 9.3)
+	in := sellIn("600033", 9.25)
 	judge(c, "600033", in, dtime(21, 10, 0))
 	if d := judge(c, "600033", in, dtime(21, 10, 15)); d == nil {
 		t.Fatal("前置：应已确认")

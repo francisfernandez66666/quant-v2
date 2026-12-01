@@ -414,6 +414,11 @@ PARAMS = {
     'per_trade_position_pct': 0.1,
     'percentile_min_samples': 5,
     'poll_interval_sec': 5,
+    'port_sell_exempt': ['dragon', 'dragon_return', 'leader_decay', 'leader_decay_v2'],
+    'port_sell_half_fraction': 0.5,
+    'port_sell_near_low_max_rounds': 6,
+    'port_sell_near_low_pct': 1,
+    'port_sell_pnl_floor_pct': 0,
     'ported_modules': ['rules_form', 'rules_ladder', 'rules_factor', 'rules_t', 'rules_sizing'],
     'power_p': 0.5,
     'projection_overrides': {'single_stock_cap_pct': {'account_value': 25, 'value': 35, 'source': 'owner 2026-11-10 10:45 Q4 (PLAN 3.0)'}, 'sizing_enabled': {'account_value': False, 'value': True, 'source': "owner 2026-11-10 10:45 Q2' (PLAN 3.0)"}},
@@ -421,7 +426,7 @@ PARAMS = {
     'quality_weight_clamp': [0.9, 1.1],
     'red_block_new_buy': False,
     'reduce_position_fraction': 0.5,
-    'reduce_position_ratio': 0.97,
+    'reduce_position_ratio': 0.96,
     'reprice_max_per_day': 2,
     'require_trading_day': True,
     'risk_list_dynamic': [],
@@ -436,6 +441,7 @@ PARAMS = {
     'sell_confirm_rebound_pct': 0.7,
     'sell_confirm_rounds': 2,
     'sell_confirm_sec': 60,
+    'sell_signal_max_age_sec': 300,
     'session_gate_enabled': True,
     'session_windows': [['09:30', '11:30'], ['13:00', '14:52']],
     'side_agg_max_age_sec': 900,
@@ -480,6 +486,16 @@ PARAMS = {
     'side_right_rebuy_margin': 15,
     'side_weight_hi': 1.2,
     'side_weight_lo': 0.8,
+    'sig_shift_dir_long': 1,
+    'sig_shift_dir_none': 0,
+    'sig_shift_dir_short': -1,
+    'sig_shift_max_pts': 3,
+    'sig_shift_pb_pts': 1,
+    'sig_shift_reduce_pts': 1,
+    'sig_shift_signal_max_age_sec': 0,
+    'sig_shift_sl_cap_pts': 1,
+    'sig_shift_sl_pts': 1,
+    'sig_shift_tp_pts': 3,
     'signal_codes': {'break_down': 'BD', 'double_bump': 'DB', 'dragon': 'D', 'dragon_return': 'DR', 'factor_composite': 'FC', 'good_news_fade': 'GN', 'high_churn': 'HC', 'leader_decay': 'LD', 'leader_decay_v2': 'LD1', 'pattern_template': 'PT', 'pullback_buy': 'PB', 'stop_loss': 'SL', 'take_profit': 'TP', 'reduce_position': 'RD', 'take_profit_clear': 'TT'},
     'signal_gone_cancel_sec': 0,
     'single_stock_cap_pct': 35.0,
@@ -489,7 +505,7 @@ PARAMS = {
     'sl_offset_risk_budget_keep': True,
     'stale_order_sec': 600,
     'state_scales': {'bear': 0.4, 'bull': 1, 'range': 0.7},
-    'stop_loss_ratio': 0.94,
+    'stop_loss_ratio': 0.93,
     'stoploss_guard_count': 4,
     'strategy_kind_to_go': {'dragon': 'dragon', 'double_bump': 'double_bump', 'dragon_return': 'dragon_return'},
     'symbol_head_len': 6,
@@ -520,6 +536,7 @@ PARAMS = {
     't_max_rounds': 1,
     't_min_amount_wan': 3000,
     't_min_amplitude_pct': 2.5,
+    't_min_amplitude_tiers': [{'min_cap_yi': 500, 'pct': 2}, {'min_cap_yi': 100, 'pct': 2.2}, {'min_cap_yi': 0, 'pct': 2.5}],
     't_min_base_keep': 100,
     't_min_base_keep_qty': 100,
     't_min_commission': 5,
@@ -557,6 +574,7 @@ PARAMS = {
     't_vol_ratio_max': 1.8,
     't_vwap_check_tol_pct': 0.1,
     't_vwap_dev_pct': 0.8,
+    't_vwap_dev_tiers': [{'min_cap_yi': 500, 'pct': 0.5}, {'min_cap_yi': 100, 'pct': 0.6}, {'min_cap_yi': 0, 'pct': 0.8}],
     't_wide_board_prefixes': ['30', '68'],
     'tier_red_default': 0.3,
     'tier_scales': {'Red': 0.3, 'Yellow': 0.6},
@@ -571,12 +589,12 @@ PARAMS = {
     'tp_peak_arm_pct': 3,
     'tp_rebuy_block': True,
     'tp_stage_half': 1,
-    'tp_trail_clear_retr_pct': 5,
-    'tp_trail_clear_retr_pct_20cm': 8,
-    'tp_trail_clear_retr_pct_30cm': 10,
-    'tp_trail_half_retr_pct': 3,
-    'tp_trail_half_retr_pct_20cm': 5,
-    'tp_trail_half_retr_pct_30cm': 6,
+    'tp_trail_clear_retr_pct': 7,
+    'tp_trail_clear_retr_pct_20cm': 10,
+    'tp_trail_clear_retr_pct_30cm': 12,
+    'tp_trail_half_retr_pct': 4,
+    'tp_trail_half_retr_pct_20cm': 6,
+    'tp_trail_half_retr_pct_30cm': 7,
     'unmapped_strategies': ['n_shape'],
     'vol20_window': 20,
     'vol5_window': 5,
@@ -1119,12 +1137,147 @@ def _tp_thresholds(params, symbol):
             "clear": params["tp_trail_clear_retr_pct"]}
 
 
+def _shifted_lines(params, ctx):
+    """Post-shift sell lines for one holding -- the Python mirror of Go's
+    `internal/signalctl/sell.go::signalLineShift` (owner ruling 2026-12-01).
+
+    A long signal WIDENS the exits (higher take-profit, deeper trim/clear,
+    larger peak give-back); a bearish signal TIGHTENS them. `dir` carries the
+    direction exactly once and every delta stays a positive magnitude:
+    `XEff = X + dir * delta`. The bearish reading wins when both are present:
+    risk evidence outranks opportunity evidence.
+
+    Five hard boundaries (do not "simplify" them):
+      1. the trim line must stay strictly lighter than the clear line;
+      2. deep breach follows the clear line and is NEVER shifted itself;
+      3. every delta is capped by `sig_shift_max_pts`, and the clear line has
+         its own `sig_shift_sl_cap_pts` (owner D-6: at most 1 point, all boards);
+      4. the clear line DOES participate (this overrides the 2026-11-20
+         "bull cannot move the clear line" ruling, but only by that 1 point);
+      5. with no signal the ORIGINAL parameter values are returned untouched --
+         no arithmetic, so `dir=0` is byte-for-byte the old behaviour.
+
+    Point-style rulers (a strategy's `tp_pct`, the stage-1 `tp_giveback_pp`)
+    follow `sig_shift_tp_pts`; percentage-of-peak rulers (the board's
+    half/clear retrace bands) follow `sig_shift_pb_pts`, the peak give-back
+    tolerance. The stop ladder's ratio keys are kept when `dir=0`.
+
+    English: pure function; no state, no clock, no counter read.
+    """
+    # Every structural number comes from baked params: the rule layer has a
+    # hard "no bare numeric literal" gate, and the Python side must never be
+    # a second source of truth for a threshold.
+    scale = params["pct_scale"]
+    one = scale / scale
+    zero = params["zero_amount"]
+    half_frac = params["tp_half_fraction"]
+    dir_long = params["sig_shift_dir_long"]
+    dir_short = params["sig_shift_dir_short"]
+    dir_none = params["sig_shift_dir_none"]
+
+    def _num(value, default=None):
+        if value is None:
+            return default
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
+    # Risk over opportunity: the box has risk-list static/dynamic and the
+    # signed D1 score, but no Go-style "Verified" tri-state. A negative D1 or
+    # a baked risk-list hit is the carrier's equivalent of a confirmed bear.
+    bear = bool(ctx.get("_sell_bear_hit"))
+    if not bear:
+        score = _num(ctx.get("news_event_score"))
+        bear = score is not None and score < zero
+    if bear:
+        direction = dir_short
+    elif ctx.get("_sell_bull_active"):
+        window = _num(params.get("sig_shift_signal_max_age_sec"), zero)
+        if not window or window <= zero:
+            window = _num(params.get("sell_signal_max_age_sec"), zero)
+        at = _num(ctx.get("_sell_bull_at"))
+        now = _num(ctx.get("now_ts"))
+        if at is None or now is None or (now - at) <= window:
+            direction = dir_long
+        else:
+            direction = dir_none
+    else:
+        direction = dir_none
+
+    base_sl = scale * (one - float(params["stop_loss_ratio"]))
+    base_reduce = scale * (one - float(params["reduce_position_ratio"]))
+    board = _tp_thresholds(params, ctx.get("symbol") or "")
+    out = {
+        "dir": direction,
+        "capped": False,
+        "reduced": False,
+        # Filled unconditionally so the four legs never need a second lookup.
+        "sl_ratio": params["stop_loss_ratio"],
+        "reduce_ratio": params["reduce_position_ratio"],
+        "tp_pct": ctx.get("tp_pct"),
+        "tp_giveback_pp": params["tp_giveback_pp"],
+        "half_retr": board["half"],
+        "clear_retr": board["clear"],
+    }
+    if direction == dir_none:
+        return out
+
+    max_pts = _num(params.get("sig_shift_max_pts"), zero) or zero
+    sl_cap = _num(params.get("sig_shift_sl_cap_pts"), zero) or zero
+
+    def _delta(key):
+        """Clamp one positive magnitude; returns (magnitude, hit_cap)."""
+        d = _num(params.get(key), zero) or zero
+        if d <= zero:
+            return zero, False
+        hit = False
+        if max_pts > zero and d > max_pts:
+            d = max_pts
+            hit = True
+        if key == "sig_shift_sl_pts" and sl_cap > zero and d > sl_cap:
+            d = sl_cap
+            hit = True
+        return d, hit
+
+    d_tp, c1 = _delta("sig_shift_tp_pts")
+    d_sl, c2 = _delta("sig_shift_sl_pts")
+    d_red, c3 = _delta("sig_shift_reduce_pts")
+    d_pb, c4 = _delta("sig_shift_pb_pts")
+    out["capped"] = bool(c1 or c2 or c3 or c4)
+    s_tp = direction * d_tp
+    s_sl = direction * d_sl
+    s_red = direction * d_red
+    s_pb = direction * d_pb
+
+    sl_eff = base_sl + s_sl
+    red_eff = base_reduce + s_red
+    if red_eff > zero and red_eff >= sl_eff:
+        red_eff = sl_eff * half_frac
+        out["reduced"] = True
+    out["sl_ratio"] = one - sl_eff / scale
+    out["reduce_ratio"] = one - red_eff / scale
+
+    if out["tp_pct"] is not None:
+        out["tp_pct"] = _num(out["tp_pct"]) + s_tp
+    giveback = _num(out["tp_giveback_pp"], zero) or zero
+    out["tp_giveback_pp"] = max(zero, giveback + s_tp)
+    half = max(zero, float(board["half"]) + s_pb)
+    clear = max(zero, float(board["clear"]) + s_pb)
+    if half >= clear:
+        half = clear * half_frac
+        out["reduced"] = True
+    out["half_retr"] = half
+    out["clear_retr"] = clear
+    return out
+
+
 def _tp_half_qty(params, qty):
     """Half of qty in whole lots; the FULL qty when half would not fill a lot.
 
     Owner ruling 5: "if selling half is not a whole lot, sell everything".
     None means the position cannot even make one lot -- the caller then leaves
-    it to the -6% clear line instead of paying a fee to sell nothing (same
+    it to the -7% clear line instead of paying a fee to sell nothing (same
     stance as rule_reduce_position).
     """
     lot = params["lot_size"]
@@ -1170,7 +1323,7 @@ def rule_take_profit(params, ctx):
         return None
     # Owner 2026-11-25 (D1): this leg exists to PROTECT PROFIT ALREADY MADE.
     # While the position is underwater a peak retrace is not a take-profit
-    # problem at all -- that is the -3% trim / -6% clear ladder
+    # problem at all -- that is the -4% trim / -7% clear ladder
     # (rule_reduce_position / rule_stop_loss). Live 2026-11-25: peaks of
     # +1.49% / +1.47% / +2.88% fired half-sales at -2.56% / -3.81% / -1.65%.
     # A missing cost makes the leg abstain, the same direction as stop_loss.
@@ -1178,14 +1331,18 @@ def rule_take_profit(params, ctx):
     pnl_now = _tp_pnl_pct(params, cost, last)
     if pnl_now is None or pnl_now <= params["zero_amount"]:
         return None
-    tp_pct = ctx.get("tp_pct")
+    # SELL-LEG-GUARD 2026-12-01 (D-5): the ladder reads the SHIFTED lines. A
+    # long signal raises the target and widens the peak-retrace band; a bearish
+    # one does the opposite. With dir=0 these are the untouched baked values.
+    lines = _shifted_lines(params, ctx)
+    tp_pct = lines["tp_pct"]
     if tp_pct is not None:
         if pnl_now < float(tp_pct):
             return None
     else:
         peak_pnl = _tp_pnl_pct(params, cost, peak)
         retr = _tp_retr_pct(params, peak, last)
-        half_retr = _tp_thresholds(params, ctx.get("symbol"))["half"]
+        half_retr = lines["half_retr"]
         if peak_pnl is None or retr is None:
             return None
         if peak_pnl < params["tp_peak_arm_pct"]:
@@ -1239,16 +1396,17 @@ def rule_take_profit_clear(params, ctx):
         return None
     if ctx.get("tp_stage") != params["tp_stage_half"]:
         return None
-    tp_pct = ctx.get("tp_pct")
+    lines = _shifted_lines(params, ctx)
+    tp_pct = lines["tp_pct"]
     if tp_pct is not None:
         peak_pnl = _tp_pnl_pct(params, cost, peak)
         if peak_pnl is None:
             return None
-        if peak_pnl - pnl_now < params["tp_giveback_pp"]:
+        if peak_pnl - pnl_now < lines["tp_giveback_pp"]:
             return None
     else:
         retr = _tp_retr_pct(params, peak, last)
-        clear_retr = _tp_thresholds(params, ctx.get("symbol"))["clear"]
+        clear_retr = lines["clear_retr"]
         if retr is None or retr < clear_retr:
             return None
     return make_signal(params, ctx, "take_profit_clear", "sell", None, last, qty=int(qty))
@@ -1257,9 +1415,11 @@ def rule_take_profit_clear(params, ctx):
 def rule_stop_loss(params, ctx):
     """P0 stop-loss signal for a held position (the CLEAR step of the ladder).
 
-    STOP-LADDER 2026-11-20 (owner): this leg is the -6% clear-out line and it
-    closes the WHOLE position, unconditionally -- no bull signal may defer it
-    (signal strength outranks the trim step only, see rule_reduce_position).
+    STOP-LADDER 2026-11-20 (owner; retuned 2026-12-01 to -7%): the clear-out
+    line closes the WHOLE position and its window settlement is unconditional.
+    SELL-LEG-GUARD D-6 (2026-12-01, overrides 11-20): the line itself NOW
+    participates in signal shifting, but by at most 1 percentage point -- a
+    long signal can only move -7% to -8%, never turn this into a take-profit.
     """
     if not ctx.get("trading_day"):
         return None
@@ -1268,20 +1428,20 @@ def rule_stop_loss(params, ctx):
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
-    if last > cost * params["stop_loss_ratio"]:
+    if last > cost * _shifted_lines(params, ctx)["sl_ratio"]:
         return None
     return make_signal(params, ctx, "stop_loss", "sell", None, last, qty=qty)
 
 
 def rule_reduce_position(params, ctx):
-    """P0 trim signal: the FIRST step of the stop ladder (default -3%).
+    """P0 trim signal: the FIRST step of the stop ladder (default -4%).
 
-    Owner ruling 2026-11-20: "3 points trim, 6 points clear". This leg sells
-    `reduce_position_fraction` of the position (whole lots only, floor); the
-    clear-out leg is rule_stop_loss. The caller skips this step when a fresh
-    bull signal is present (signal strength outranks the trim, never the
-    clear) -- that decision belongs to the round loop because "hold instead
-    of trim" is a round-level outcome, not a per-rule one.
+    Owner ruling 2026-11-20 (retuned 2026-12-01): "4 points trim, 7 points
+    clear". This leg sells `reduce_position_fraction` of the position (whole
+    lots only, floor); the clear-out leg is rule_stop_loss.
+    SELL-LEG-GUARD (2026-12-01): the old `rule_bull_override` ("hold instead
+    of trim") is RETIRED. A long signal now widens the trim line itself; the
+    two lines can never collapse onto the same price.
 
     Returns None when the remaining qty would not make a whole lot: a
     position too small to halve stays with the clear-out leg rather than
@@ -1294,7 +1454,7 @@ def rule_reduce_position(params, ctx):
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
-    if last > cost * params["reduce_position_ratio"]:
+    if last > cost * _shifted_lines(params, ctx)["reduce_ratio"]:
         return None
     lot = params["lot_size"]
     trimmed = (int(int(qty) * params["reduce_position_fraction"]) // lot) * lot

@@ -120,7 +120,7 @@ func flowTodayFactor(sig combat_agent.Signal, cfg config.SizingConfig) float64 {
 // 与 ComputeSellBoost 的 any-trigger 哲学一致），不连乘——两个读数描述的是同一件事
 // （这只票在失血），连乘等于把一次失血罚两次。
 //
-// 与 L1/L2/L3 分层叠加是刻意的两维：tier 改**行为集**（取消延持/单源即 dual），
+// 与 L1/L2/L3 分层叠加是刻意的两维：tier 改**行为集**（缩短窗/单源即 dual），
 // 权重改**时长**（窗长×权重），互不覆盖。
 // English: net-outflow → sell confirm-window weight. The strictest of the 5-day and same-day
 // bands wins (never multiplied — one hemorrhage, one penalty). Coexists with the L1/L2/L3 tiers:

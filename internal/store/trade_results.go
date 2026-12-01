@@ -137,6 +137,80 @@ func writeTradeResultBuyTx(tx *sql.Tx, f RealFill, fillID int64, now string) err
 	return nil
 }
 
+// tradeLedgerBasisTx §LEDGER-SELF-BASIS（2026-12-01）：清仓快照先于成交回报到达时，
+// real_positions 的那一行已经没了，但台账里的 open/partial 买入行还在。用它回推
+// 含费加权成本，卖出仍可在同一事务里完成 FIFO 摊分，不会永久停在 open/matched_qty=0。
+//
+// 坏行不许冒充基准：qty<=0 或 rem<=0 一律跳过；全部跳过时 ok=false 且不返回 basis=0
+// （否则 sellApplicable=true + cost=0 会把整笔卖出算成 +100% 盈利）。
+// English: recover a fee-inclusive weighted cost from the ledger when the position
+// row has already been cleared by an earlier snapshot.
+func tradeLedgerBasisTx(tx *sql.Tx, userID, code string) (float64, int, bool) {
+	rows, err := tx.Query(`SELECT price, qty, fee, matched_qty FROM trade_results
+		WHERE user_id=? AND code=? AND status IN ('open','partial')
+		ORDER BY traded_at, fill_id`, userID, code)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer rows.Close()
+	var remaining int
+	var weighted float64
+	for rows.Next() {
+		var price, fee float64
+		var qty, matched int
+		if err := rows.Scan(&price, &qty, &fee, &matched); err != nil {
+			return 0, 0, false
+		}
+		if qty <= 0 || price <= 0 {
+			continue
+		}
+		rem := qty - matched
+		if rem < 0 {
+			rem = 0
+		}
+		if rem > qty {
+			rem = qty
+		}
+		if rem == 0 {
+			continue
+		}
+		unit := price + fee/float64(qty)
+		weighted += unit * float64(rem)
+		remaining += rem
+	}
+	if err := rows.Err(); err != nil || remaining <= 0 {
+		return 0, 0, false
+	}
+	return weighted / float64(remaining), remaining, true
+}
+
+// TradeResultCounts 只读统计某账号某代码的台账状态数（维护命令 before/after 读数）。
+func (d *DB) TradeResultCounts(userID, code string) (open, closed int, err error) {
+	if userID == "" || code == "" {
+		return 0, 0, fmt.Errorf("scopedRead: empty user_id/code refused")
+	}
+	rows, err := d.db.Query(`SELECT status, COUNT(*) FROM trade_results
+		WHERE user_id=? AND code=? GROUP BY status`, userID, code)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return 0, 0, err
+		}
+		switch status {
+		case "open", "partial":
+			open += n
+		case "closed":
+			closed += n
+		}
+	}
+	return open, closed, rows.Err()
+}
+
 // matchSellTradeResultsTx 卖出成交 → FIFO 匹配同代码的 open/partial 买入行。
 // sellPnl 由调用方按持仓加权成本现算（与 handleQMTTrades 重放同式），按匹配量摊分；
 // 摊分基数 = 实际可定价量（clamped），超卖无基准的余量不摊（不计盈亏，与重放同口径）。

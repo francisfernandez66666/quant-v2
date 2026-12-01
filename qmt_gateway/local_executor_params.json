@@ -47,7 +47,7 @@
     "poll_interval_sec": 5,
     "pullback_ratio": 0.98,
     "reduce_position_fraction": 0.5,
-    "reduce_position_ratio": 0.97,
+    "reduce_position_ratio": 0.96,
     "session_windows": [
       [
         "09:30",
@@ -80,7 +80,7 @@
       "take_profit_clear": "TT"
     },
     "stale_order_sec": 600,
-    "stop_loss_ratio": 0.94,
+    "stop_loss_ratio": 0.93,
     "symbol_head_len": 6,
     "symbols": [
       "000417.SZ",
@@ -2534,12 +2534,12 @@
     "tp_peak_arm_pct": 3,
     "tp_rebuy_block": true,
     "tp_stage_half": 1,
-    "tp_trail_clear_retr_pct": 5,
-    "tp_trail_clear_retr_pct_20cm": 8,
-    "tp_trail_clear_retr_pct_30cm": 10,
-    "tp_trail_half_retr_pct": 3,
-    "tp_trail_half_retr_pct_20cm": 5,
-    "tp_trail_half_retr_pct_30cm": 6,
+    "tp_trail_clear_retr_pct": 7,
+    "tp_trail_clear_retr_pct_20cm": 10,
+    "tp_trail_clear_retr_pct_30cm": 12,
+    "tp_trail_half_retr_pct": 4,
+    "tp_trail_half_retr_pct_20cm": 6,
+    "tp_trail_half_retr_pct_30cm": 7,
     "tp_half_fraction": 0.5,
     "side_bear_target_l1": 0.85,
     "side_bear_target_l2": 0.7,
@@ -2589,7 +2589,56 @@
     "side_inflow_vol_min": 1,
     "sell_confirm_rebound_pct": 0.7,
     "side_agg_max_age_sec": 900,
-    "side_proxy_miss_window_sec": 600
+    "side_proxy_miss_window_sec": 600,
+    "sig_shift_max_pts": 3,
+    "sig_shift_pb_pts": 1,
+    "sig_shift_reduce_pts": 1,
+    "sig_shift_signal_max_age_sec": 0,
+    "sig_shift_sl_cap_pts": 1,
+    "sig_shift_sl_pts": 1,
+    "sig_shift_tp_pts": 3,
+    "port_sell_exempt": [
+      "dragon",
+      "dragon_return",
+      "leader_decay",
+      "leader_decay_v2"
+    ],
+    "port_sell_half_fraction": 0.5,
+    "port_sell_near_low_max_rounds": 6,
+    "port_sell_near_low_pct": 1,
+    "port_sell_pnl_floor_pct": 0,
+    "sell_signal_max_age_sec": 300,
+    "sig_shift_dir_long": 1,
+    "sig_shift_dir_none": 0,
+    "sig_shift_dir_short": -1,
+    "t_min_amplitude_tiers": [
+      {
+        "min_cap_yi": 500,
+        "pct": 2
+      },
+      {
+        "min_cap_yi": 100,
+        "pct": 2.2
+      },
+      {
+        "min_cap_yi": 0,
+        "pct": 2.5
+      }
+    ],
+    "t_vwap_dev_tiers": [
+      {
+        "min_cap_yi": 500,
+        "pct": 0.5
+      },
+      {
+        "min_cap_yi": 100,
+        "pct": 0.6
+      },
+      {
+        "min_cap_yi": 0,
+        "pct": 0.8
+      }
+    ]
   },
   "strategy_version": "v16-20261111",
   "_comment_arm": "rule_arm maps a ported rule kind to 'shadow' | 'live' | 'off'. Default for anything not listed is 'off' (it computes nothing, spends nothing), and the builtin_rules above are always 'live' because that is today's behaviour. Why a knob at all instead of 'port it and it trades': the migration plan requires each re-calibrated rule to run in shadow against the Go engine for >=5 trading days first -- a threshold re-calibrated wrong changes the strategy's MEANING without changing any number a human would notice.",

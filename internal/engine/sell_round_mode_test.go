@@ -89,7 +89,7 @@ func TestSellRoundModeShadowToOnFlip(t *testing.T) {
 		dispatched = append(dispatched, exit...)
 	}, nil)
 	e.paperSignals([]combat_agent.Signal{detectorSellSig("300001")}, nil,
-		map[string]*data.StockInfo{"300001": {Price: 9.3}}, roundSellMode)
+		map[string]*data.StockInfo{"300001": {Price: 9.25}}, roundSellMode)
 	if len(dispatched) != 1 || dispatched[0].Code != "300001" {
 		t.Fatalf("shadow 快照轮内探测器直卖必须照常送达撮合（保护空窗反例：被轮中 on 闸关死），得 %d 条 %+v", len(dispatched), dispatched)
 	}
@@ -126,7 +126,7 @@ func TestSellRoundModeOnToShadowFlip(t *testing.T) {
 		dispatched = append(dispatched, exit...)
 	}, nil)
 	e.paperSignals([]combat_agent.Signal{detectorSellSig("300001")}, nil,
-		map[string]*data.StockInfo{"300001": {Price: 9.3}}, roundSellMode)
+		map[string]*data.StockInfo{"300001": {Price: 9.25}}, roundSellMode)
 	for _, s := range dispatched {
 		if s.Code == "300001" && combat_agent.SellAction(s) != "" {
 			t.Fatalf("on 快照轮内探测器直卖必须被证据闸关闭（双写反例），得 %+v", dispatched)
@@ -142,7 +142,7 @@ func TestSellRoundModeOnToShadowFlip(t *testing.T) {
 // （反证函数内部不再现读配置，轮中翻转影响不到已定快照的本轮。）
 func TestSellRoundModeParamAuthoritative(t *testing.T) {
 	positions := []store.RealPosition{{TsCode: "600580.SH", Name: "快照测试", Qty: 100, CostPrice: 10}}
-	quotes := map[string]*data.StockInfo{"600580": {Price: 9.3}}
+	quotes := map[string]*data.StockInfo{"600580": {Price: 9.25}}
 
 	// 配置 on、快照 off → 不裁决不留痕
 	e := shadowTestEnv(t, "on")

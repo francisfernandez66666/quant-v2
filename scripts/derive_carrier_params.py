@@ -256,6 +256,9 @@ MAPPING = [
     ("t_min_amount_wan", ("t_min_amount_wan",), None),
     ("t_min_turnover_pct", ("t_min_turnover_pct",), None),
     ("t_min_turnover_tiers", ("t_min_turnover_tiers",), None),
+    # §SELL-LEG-GUARD-20261201 D-3：同一把流通市值尺子也管 VWAP 偏离/振幅门。
+    ("t_vwap_dev_tiers", ("t_vwap_dev_tiers",), None),
+    ("t_min_amplitude_tiers", ("t_min_amplitude_tiers",), None),
     ("t_min_listed_days", ("t_min_listed_days",), None),
     # §T-LEG-F3-20261125：上市天数闸按数据覆盖自动切换（A 关 / B 开）。
     ("t_listed_days_auto", ("t_listed_days_auto",), None),
@@ -364,6 +367,29 @@ MAPPING = [
     ("tp_double_bump_take_profit_pct", ("tp_double_bump_take_profit_pct",), None),
     ("tp_dragon_return_take_profit_pct", ("tp_dragon_return_take_profit_pct",), None),
     ("tp_dragon_open_no_reseal_sec", ("tp_dragon_open_no_reseal_sec",), None),
+    # §SELL-LEG-GUARD-20261201 信号位移七枚（owner 2026-12-01 最终口径，D-7）。
+    # 与云端 `DisciplineConfig.SigShift*` 是同一组数：云端 `sellParamsOf` 读配置，
+    # 载体读烘参。六枚是正数量级位移量（方向由 dir 承载），第七枚 0＝复用
+    # `sell_signal_max_age_sec`（两者说的是"信号还算不算新鲜"这同一件事）。
+    ("sig_shift_tp_pts", ("sig_shift_tp_pts",), None),
+    ("sig_shift_sl_pts", ("sig_shift_sl_pts",), None),
+    ("sig_shift_reduce_pts", ("sig_shift_reduce_pts",), None),
+    ("sig_shift_pb_pts", ("sig_shift_pb_pts",), None),
+    ("sig_shift_sl_cap_pts", ("sig_shift_sl_cap_pts",), None),
+    ("sig_shift_max_pts", ("sig_shift_max_pts",), None),
+    ("sig_shift_signal_max_age_sec", ("sig_shift_signal_max_age_sec",), None),
+    # 结构常量（方向值 + 出厂窗口）：规则层禁裸数字，必须从烘参读。
+    ("sig_shift_dir_long", ("sig_shift_dir_long",), None),
+    ("sig_shift_dir_short", ("sig_shift_dir_short",), None),
+    ("sig_shift_dir_none", ("sig_shift_dir_none",), None),
+    ("sell_signal_max_age_sec", ("sell_signal_max_age_sec",), None),
+    # §PORT-SELL-GUARD-20261201 移植卖出腿两道减速闸 + 豁免清单（owner D-1/D-2）。
+    # 与 `CarrierPortSell*` 同源；豁免清单是**列表**，工具原样直搬不排序不改写。
+    ("port_sell_pnl_floor_pct", ("port_sell_pnl_floor_pct",), None),
+    ("port_sell_half_fraction", ("port_sell_half_fraction",), None),
+    ("port_sell_near_low_pct", ("port_sell_near_low_pct",), None),
+    ("port_sell_near_low_max_rounds", ("port_sell_near_low_max_rounds",), None),
+    ("port_sell_exempt", ("port_sell_exempt",), None),
 ]
 
 # ---------------------------------------------------------------------------

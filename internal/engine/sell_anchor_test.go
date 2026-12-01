@@ -56,7 +56,7 @@ func TestPaperSellAnchorSurvivesRestart(t *testing.T) {
 	if got := e2.paperSellAnchor("u_1", "300001"); got != 11 {
 		t.Fatalf("重启后锚点不得清零（应恢复 11，缺陷原型即回落成本价致移动止盈永不触发），得 %.2f", got)
 	}
-	// 回撤轮：现价 10.2，自高点 11 回撤 7.27% ≥ 默认 MaxPullbackPct 6% → 锁定移动止盈线。
+	// 回撤轮：现价 10.2，自高点 11 回撤 7.27% ≥ 默认 MaxPullbackPct 7%（2026-12-01 改档）→ 锁定移动止盈线。
 	feedBack := sellJudgeFeed{SnapQuotes: map[string]*data.StockInfo{"300001": {Price: 10.2}}}
 	vs2 := e2.runPaperUnifiedJudge("u_1", pe, feedBack, e2.paperSignalPolicy("u_1"), "shadow")
 	if len(vs2) != 1 {

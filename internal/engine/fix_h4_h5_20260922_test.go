@@ -176,35 +176,35 @@ func h5JudgeCase(t *testing.T, scoresAt time.Time, sc combat_agent.StockScores) 
 	return verdicts[0]
 }
 
-// TestH5BullFreshnessFromOwnTimestamp §H5 核心用例：5min 批量轮信号——打分自身 At 新鲜、
-// 全局 scoresAt 陈旧（5s 轮池空冻结）→ 延持判定正确（止盈延持、不开观察窗、无处置）。
-// 旧实现取全局时钟，该信号会被误判过期落入观察窗。
+// TestH5BullFreshnessFromOwnTimestamp §H5 新鲜度口径（D-8 2026-12-01 改写）：
+// 5min 批量轮信号自身 At 新鲜、全局 scoresAt 陈旧时，旧语义是"延持"；延持已退役，
+// 现在同样的新鲜信号应让止盈线位移（dir=+1）。+25% 仍越过挪高后的止盈线，所以观察窗照开。
 func TestH5BullFreshnessFromOwnTimestamp(t *testing.T) {
 	v := h5JudgeCase(t, time.Now().Add(-30*time.Minute), combat_agent.StockScores{
 		Code: "600580", SignalActive: true, UpdatedAt: time.Now(), // 批量轮刚产分，At 新鲜
 	})
-	if v.Verdict.Disposal != nil {
-		t.Fatalf("延持轮不得出处置, got %+v", v.Verdict.Disposal)
+	if v.Verdict.ShiftDir != 1 {
+		t.Fatalf("§H5 信号自身 At 新鲜应触发位移(dir=+1), got %d", v.Verdict.ShiftDir)
 	}
-	if !strings.Contains(v.Verdict.HoldReason, "延持") {
-		t.Fatalf("§H5 信号自身 At 新鲜应拿到延持资格, HoldReason=%q", v.Verdict.HoldReason)
+	if strings.Contains(v.Verdict.HoldReason, "延持") {
+		t.Fatalf("延持已退役，不许借旧词复活, HoldReason=%q", v.Verdict.HoldReason)
 	}
-	if v.Verdict.Line != signalctl.SellLineNone {
-		t.Fatalf("止盈延持不开观察窗（线型保持 None）, got %v", v.Verdict.Line)
+	if v.Verdict.Line != signalctl.SellLineTakeProfit {
+		t.Fatalf("位移后仍越线应进止盈观察窗, got %v", v.Verdict.Line)
 	}
 }
 
-// TestH5BullFreshnessFallbackToGlobalClock 兜底锁：打分无自带时刻（零值，测试/存量装配）→
-// 回退全局 scoresAt；全局时钟陈旧时按旧语义不给延持资格（落入观察窗）。
+// TestH5BullFreshnessFallbackToGlobalClock 兜底锁：打分无自带时刻（零值）→ 回退
+// 全局 scoresAt；全局时钟陈旧时信号不新鲜，不参与位移（dir=0），但越线仍进观察窗。
 func TestH5BullFreshnessFallbackToGlobalClock(t *testing.T) {
 	v := h5JudgeCase(t, time.Now().Add(-30*time.Minute), combat_agent.StockScores{
 		Code: "600580", SignalActive: true, // UpdatedAt 零值
 	})
-	if strings.Contains(v.Verdict.HoldReason, "延持") {
-		t.Fatalf("兜底路径：全局时钟陈旧不应给延持资格, HoldReason=%q", v.Verdict.HoldReason)
+	if v.Verdict.ShiftDir != 0 {
+		t.Fatalf("兜底路径：全局时钟陈旧不应位移, got dir=%d", v.Verdict.ShiftDir)
 	}
 	if v.Verdict.Line != signalctl.SellLineTakeProfit {
-		t.Fatalf("过期做多信号应锁定止盈线进观察窗, got %v", v.Verdict.Line)
+		t.Fatalf("无位移时止盈线仍应锁定进观察窗, got %v", v.Verdict.Line)
 	}
 }
 

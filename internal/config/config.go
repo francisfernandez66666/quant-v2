@@ -1330,27 +1330,28 @@ func (c QMTConfig) AnchorHardEnabled() bool {
 }
 
 // DisciplineConfig 统一止盈止损纪律参数（探针5s扫描 + 扳机确认窗）。
-// 判定线全部相对买入价：止损-6 / 止盈+15 / 移动止盈=最高价-6（突破+15后动态上移）/ 深破=-12(2×止损线)。
+// 判定线全部相对买入价：止损-7 / 止盈+15 / 移动止盈=最高价-7（突破+15后动态上移）/ 深破=-14(2×止损线)。
 // 触发后进入固定观察窗（不滚动）：窗内持续有同向信号→跟随；窗结算仍无信号→离场。
 // 实盘与模拟盘统一严格执行；战法自带止盈止损降级为触发通知。
 type DisciplineConfig struct {
-	// 止损线（%）：浮亏达此值触发止损判定（默认 6）。
+	// 止损线（%）：浮亏达此值触发止损判定（默认 7，2026-12-01 由 6 改档）。
 	// §STOP-LADDER（owner 2026-11-20 裁决）：本档是**清仓线**——窗结算无条件全平，
-	// 做多信号不得延持；减仓档见 ReducePct（默认 3）。
+	// 做多信号不得延持；减仓档见 ReducePct（默认 4）。
 	StopLossPct float64 `json:"stop_loss_pct"`
-	// ReducePct 减仓线（%）：浮亏达此值先减半仓（默认 3）。
-	// §STOP-LADDER（owner 2026-11-20 裁决：「3 个点减仓、6 个点清仓」，做多信号可压过**减仓**、
+	// ReducePct 减仓线（%）：浮亏达此值先减半仓（默认 4，2026-12-01 由 3 改档）。
+	// §STOP-LADDER（owner 2026-11-20 裁决；2026-12-01 改档为「4 个点减仓、7 个点清仓」）：
+	// 做多信号可压过**减仓**、
 	// 不压过清仓）：本档是阶梯的第一级，窗结算时若仍有新鲜做多信号则延持（信号强度压过减仓），
 	// 无信号才半平。必须严格轻于 StopLossPct——两线冲突（ReducePct ≥ StopLossPct）时本档不成立，
-	// 只走清仓线，宁可不清也不乱清。0 或缺键＝出厂默认 3（存量纪律快照没有该键，必须兜默认）。
-	// English: the trim step of the stop ladder (owner ruling 2026-11-20: trim at 3%, clear at 6%;
-	// a bull signal may override the trim but never the clear). Must be strictly lighter than
-	// StopLossPct — a conflicting pair disables this step entirely. Zero falls back to 3 because
-	// legacy per-account discipline snapshots lack the key.
+	// 只走清仓线，宁可不清也不乱清。0 或缺键＝出厂默认 4（存量纪律快照没有该键，必须兜默认）。
+	// English: the trim step of the stop ladder (owner ruling 2026-11-20, retuned 2026-12-01:
+	// trim at 4%, clear at 7%; a bull signal may override the trim but never the clear). Must be
+	// strictly lighter than StopLossPct — a conflicting pair disables this step entirely. Zero
+	// falls back to 4 because legacy per-account discipline snapshots lack the key.
 	ReducePct float64 `json:"reduce_pct"`
 	// 止盈线（%）：盈利达此值触发止盈判定（默认 15）
 	TakeProfitPct float64 `json:"take_profit_pct"`
-	// 移动止盈最大回撤（%）：突破止盈线后，按最高价-此值动态上移止盈点（默认 6）
+	// 移动止盈最大回撤（%）：突破止盈线后，按最高价-此值动态上移止盈点（默认 7，2026-12-01 由 6 改档）
 	MaxPullbackPct float64 `json:"max_pullback_pct"`
 	// 深破倍数：浮亏达 止损线×此倍数 触发深破判定（默认 2 → -12%），同样走观察窗确认
 	DeepStopMult float64 `json:"deep_stop_mult"`
@@ -1384,7 +1385,51 @@ type DisciplineConfig struct {
 	// (stop-loss → trim half; TP/trail → close). 0 = factory default 2 (legacy discipline snapshots
 	// lack the key); negative = restore the old unlimited behavior (escape hatch, discouraged).
 	// 延持次数上限
+	//
+	// §SELL-LEG-GUARD D-8（owner 2026-12-01 裁决）：**延持已退役**。本键保留解析
+	// （老参数文件里还有它，删键会让 `derive --check` 报 orphan），但不再参与判定——
+	// "信号在就再等一格"与"把线挪到别处"是同一件事的两种写法，后者可解释、可复算、
+	// 可回滚，且价格不会停在线的错误一侧。判定改由下面的六枚位移键承担。
+	// English: the extension cap is RETIRED as of 2026-12-01 (D-8). The key is still parsed
+	// for backward compatibility but no longer influences adjudication; the six shift knobs
+	// below took over ("move the line" instead of "keep waiting past it").
 	MaxExtends int `json:"max_extends"`
+
+	// ── §SELL-LEG-GUARD 信号位移（owner 2026-12-01 裁决，D-7） ──
+	//
+	// 口径：做多信号**调高止盈点、调低止损/减仓点**（让利润跑、给正常回撤留空间）；
+	// 做空信号**调低止盈点、调高止损/减仓点**（早落袋、早离场）。这是"把线搬到别处"，
+	// **不是**"越了线还不出、等没信号再出"——旧延持的语义缺陷正是后者。
+	//
+	// 六枚一律是**正数量级**（`SigShiftSLPts=1` 表示"清仓线向深处挪 1 个百分点"），
+	// 方向由信号本身决定，统一成 `XEff = X + dir*ΔX`（dir=+1 做多 / −1 做空 / 0 无信号）。
+	// 拆成 bull/bear 两份符号是方向写反的唯一根源，刻意不拆。
+	// English: six positive-magnitude shift knobs; direction lives in `dir` (not in the sign),
+	// so the single formula is XEff = X + dir*ΔX.
+	//
+	// 止盈点位移（百分点，默认 3）：做多 15→18，做空 15→12。
+	SigShiftTPPts float64 `json:"sig_shift_tp_pts"`
+	// 清仓线位移（百分点，默认 1）：做多 −7→−8，做空 −7→−6。
+	// **单独封顶**见 SigShiftSLCapPts（D-6：清仓最多挪 1 个点，四板统一）。
+	SigShiftSLPts float64 `json:"sig_shift_sl_pts"`
+	// 减仓线位移（百分点，默认 1）：做多 −4→−5，做空 −4→−3。
+	SigShiftReducePts float64 `json:"sig_shift_reduce_pts"`
+	// 峰值回撤容忍位移（百分点，默认 1）：做多 7→8，做空 7→6。
+	SigShiftPBPts float64 `json:"sig_shift_pb_pts"`
+	// 清仓线位移**单独封顶**（百分点，默认 1.0，D-6）。
+	// 为什么敢让清仓线参与位移（覆盖 2026-11-20「做多信号压不过清仓线」）：因为幅度被封在
+	// 1 个点——单笔最大亏损从 7% 变成 8%，而不是"清仓线变成第二个止盈"。
+	// English: D-6 — the clear line DOES shift now, but never by more than one point
+	// (max loss 7% → 8%), so it can never become a second take-profit.
+	SigShiftSLCapPts float64 `json:"sig_shift_sl_cap_pts"`
+	// 位移总量硬上限（百分点，默认 3）：任何一条线的位移量都不得超过它（取与单项封顶更严者）。
+	SigShiftMaxPts float64 `json:"sig_shift_max_pts"`
+	// 做多信号新鲜度窗口（秒）。0＝复用 SellSignalMaxAgeSec（默认 300）。
+	// 单独留键是为了将来"止盈止损看更长/更短的信号窗"能一次显式改动，
+	// 现在填 0 即与延持时代同一个窗口，避免上线时多出一个没人标定过的数。
+	// English: freshness window (seconds) for the bull signal that drives the shift;
+	// 0 reuses SellSignalMaxAgeSec so the rollout introduces no un-calibrated number.
+	SigShiftSignalMaxAgeSec int `json:"sig_shift_signal_max_age_sec"`
 }
 
 // DefaultQMTConfig 返回 QMT 实盘配置出厂默认：enabled=false（默认关闭）、manual 半自动、对手价。
@@ -2497,6 +2542,29 @@ var defaultTMinTurnoverTiers = []TTurnoverTier{
 	{MinCapYi: 100, Pct: 0.60},
 	{MinCapYi: 0, Pct: 1.50},
 }
+
+// §SELL-LEG-GUARD D-3（owner 2026-12-01）：T 腿的 VWAP 偏离与日内振幅也按
+// 流通市值分档，形状与 T-TURNOVER-TIER 完全相同（高→低，首个命中档胜出）。
+// 市值读不到时载体退回最严档（平铺值），绝不因为"看不见"而放宽。
+// English: float-cap tiers for the T leg's VWAP-deviation and amplitude gates.
+var defaultTVWAPDevTiers = []TTurnoverTier{
+	{MinCapYi: 500, Pct: 0.5},
+	{MinCapYi: 100, Pct: 0.6},
+	{MinCapYi: 0, Pct: 0.8},
+}
+
+var defaultTAmplitudeTiers = []TTurnoverTier{
+	{MinCapYi: 500, Pct: 2.0},
+	{MinCapYi: 100, Pct: 2.2},
+	{MinCapYi: 0, Pct: 2.5},
+}
+
+// TVWAPDevTiersOf 返回 T 腿 VWAP 偏离的出厂市值分档表。与换手率分档不同，
+// 本批不接受账号级覆盖：三道闸必须读同一条市值尺子，单独放宽会破坏同向性。
+func (c *TConfig) TVWAPDevTiersOf() []TTurnoverTier { return defaultTVWAPDevTiers }
+
+// TMinAmplitudeTiersOf 返回 T 腿日内振幅的出厂市值分档表，口径与 VWAP 偏离分档一致。
+func (c *TConfig) TMinAmplitudeTiersOf() []TTurnoverTier { return defaultTAmplitudeTiers }
 
 // tRange 一个键的合法区间（lo/hi 为**含端点**的可生效范围）。
 type tRange struct {
@@ -5680,14 +5748,18 @@ var DefaultRules = &Rules{
 }
 
 // DefaultDisciplineConfig 统一止盈止损纪律的出厂默认（可后台配置覆盖）：
-// 止损-6 / 止盈+15 / 移动回撤-6 / 深破2×(-12) / 低置信买入确认5min / 高置信观察30s /
+// 止损-7 / 止盈+15 / 移动回撤-7 / 深破2×(-14) / 低置信买入确认5min / 高置信观察30s /
 // 止损止盈结算窗15min / 移动止盈洗盘过滤45min / 探针5s / 高置信阈值85 / 延持上限2次。
+//
+// 2026-12-01 owner 裁决（§SELL-LEG-GUARD）：止损清仓点 6→7、止损减半点 3→4、
+// 止盈回撤清仓点 6→7（MaxPullbackPct）。单调性必须保持 4 < 7：减半点永远早于清仓点，
+// 否则 sellParamsOf 会把该档置 0（半平/全平不许落在同一价位）。
 func DefaultDisciplineConfig() DisciplineConfig {
 	return DisciplineConfig{
-		StopLossPct:       6,
-		ReducePct:         3,
+		StopLossPct:       7,
+		ReducePct:         4,
 		TakeProfitPct:     15,
-		MaxPullbackPct:    6,
+		MaxPullbackPct:    7,
 		DeepStopMult:      2,
 		BuyConfirmMin:     5,
 		BuyConfirmHighSec: 30,
@@ -5698,7 +5770,18 @@ func DefaultDisciplineConfig() DisciplineConfig {
 		// §SELLPOINT-UNIFY 边界⑥：延持信号默认一个打分周期（5min）内有效
 		SellSignalMaxAgeSec: 300,
 		// 延持次数上限（owner 2026-10-12 裁决，000063 事故）：默认最多延持 2 次
+		// §SELL-LEG-GUARD D-8：本键已退役（保留解析、不再参与判定），判定改由下面六枚位移键承担。
 		MaxExtends: 2,
+		// §SELL-LEG-GUARD D-7（owner 2026-12-01 裁决）：信号位移出厂值
+		// tp=3 / sl=1 / reduce=1 / pb=1、清仓单独封顶 1 个点、总量上限 3 个点。
+		// 做多 ⇒ 18/8/5/8；无信号 ⇒ 15/7/4/7；做空 ⇒ 12/6/3/6。
+		SigShiftTPPts:           3,
+		SigShiftSLPts:           1,
+		SigShiftReducePts:       1,
+		SigShiftPBPts:           1,
+		SigShiftSLCapPts:        1.0,
+		SigShiftMaxPts:          3,
+		SigShiftSignalMaxAgeSec: 0, // 0＝复用 SellSignalMaxAgeSec
 	}
 }
 

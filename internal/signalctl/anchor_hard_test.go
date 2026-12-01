@@ -15,12 +15,14 @@ import (
 	"quant-trading-v2/internal/config"
 )
 
-// TestSellProbeAnchorSwitchChangesLine 成本 15.05 / 锚点 10.05 / 现价 14：
-// 按成本 −6.98%（触止损线），按锚点 +39.3%（触止盈线）。两态必须落在不同线上。
+// TestSellProbeAnchorSwitchChangesLine 成本 15.05 / 锚点 10.05 / 现价 13.9：
+// 按成本 −7.64%（触止损清仓线），按锚点 +38.3%（触止盈线）。两态必须落在不同线上。
+// 2026-12-01 改档后清仓线是 −7%：现价 14 只到 −6.98%，会落进 −4% 减仓档，两态就不再是
+// "止损 vs 止盈"——这枚锁要的是跨线，不是某个具体百分比。
 func TestSellProbeAnchorSwitchChangesLine(t *testing.T) {
 	p := sellParamsOf(config.DefaultDisciplineConfig())
 	now := st(10, 0)
-	base := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 14}
+	base := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 13.9}
 
 	costSt, _, _ := sellProbe(nil, base, now, p)
 	anchorIn := base
@@ -46,7 +48,7 @@ func TestSellProbeAnchorSwitchChangesLine(t *testing.T) {
 func TestSellProbeAnchorUnknownFallsBackToCost(t *testing.T) {
 	p := sellParamsOf(config.DefaultDisciplineConfig())
 	now := st(10, 0)
-	base := SellInput{Code: "600519.SH", EntryPrice: 15.05, HighPrice: 14, CurPrice: 14}
+	base := SellInput{Code: "600519.SH", EntryPrice: 15.05, HighPrice: 14, CurPrice: 13.9}
 
 	costSt, _, _ := sellProbe(nil, base, now, p)
 	unknownIn := base
@@ -66,8 +68,8 @@ func TestSellProbeAnchorUnknownFallsBackToCost(t *testing.T) {
 func TestSellProbeAnchorSwitchOffKeepsCostBasis(t *testing.T) {
 	p := sellParamsOf(config.DefaultDisciplineConfig())
 	now := st(10, 0)
-	withAnchor := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 14}
-	noAnchor := SellInput{Code: "600519.SH", EntryPrice: 15.05, HighPrice: 14, CurPrice: 14}
+	withAnchor := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 13.9}
+	noAnchor := SellInput{Code: "600519.SH", EntryPrice: 15.05, HighPrice: 14, CurPrice: 13.9}
 
 	a, _, _ := sellProbe(nil, withAnchor, now, p)
 	b, _, _ := sellProbe(nil, noAnchor, now, p)
