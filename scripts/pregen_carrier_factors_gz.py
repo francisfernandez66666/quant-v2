@@ -55,6 +55,10 @@ LOCAL_DB = os.environ.get("PREGEN_LOCAL_DB", "/var/lib/quant-trading-v2/trading.
 # Read-only URI: a missing/unreadable live.db degrades to the old universe with
 # an explicit warning, never a write to the trading book.
 LIVE_DB = os.environ.get("PREGEN_LIVE_DB", os.path.join(os.path.dirname(LOCAL_DB), "live.db"))
+# §SELL-LEG-GUARD owner 2026-12-01 19:1x 裁决：持仓并集**只烘 owner（admin）的持仓**。
+# live.db 是多用户库（孤儿/只读账号也有持仓行），全量并集会把别人的持仓烘进 owner 的
+# 载体投递里。默认取 owner 物理机账号，PREGEN_OWNER_UID 可覆盖（换宿主时别忘改）。
+OWNER_UID = os.environ.get("PREGEN_OWNER_UID", "u_1785377969825355000")
 LOCAL_VOL_MULT = float(os.environ.get("PREGEN_LOCAL_VOL_MULT", "100"))
 FLOW_DIR = os.environ.get("PREGEN_FLOW_DIR", "/var/lib/quant-trading-v2/moneyflow_history")
 BAKE_SERIES_N = int(os.environ.get("PREGEN_SERIES_N", "20"))
@@ -1182,7 +1186,9 @@ def _held_codes_from_live_db():
         uri = "file:%s?mode=ro" % LIVE_DB.replace("?", "%3f")
         conn = sqlite3.connect(uri, uri=True, timeout=3)
         try:
-            rows = conn.execute("SELECT ts_code FROM real_positions WHERE qty>0").fetchall()
+            rows = conn.execute(
+                "SELECT ts_code FROM real_positions WHERE qty>0 AND user_id=?",
+                (OWNER_UID,)).fetchall()
         finally:
             conn.close()
         return sorted({str(r[0]) for r in rows if r and r[0]})
