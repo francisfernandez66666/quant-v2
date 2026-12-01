@@ -152,23 +152,24 @@ func assertBothExit(t *testing.T, name string, oldOps, newOps []symOutcome) {
 	}
 }
 
-// TestDisciplineSymmetryTakeProfitExtendThenDeepBreach §P0-C 对称行为用例（盈利线延持支）：
-// 触止盈线 → 进观察窗 → 窗内有做多信号导致延持 → 信号消失 → 跌到深破。
-// 两侧在同一份输入上必须同轮出卡（本支时序天然对齐）。
+// TestDisciplineSymmetryTakeProfitExtendThenDeepBreach §P0-C 对称行为用例
+// （D-8 2026-12-01 改写为挪线口径）：触止盈线 → 进观察窗 → 结算轮有做多信号时不再"延持"，
+// 而是把止盈线挪高（15→18），+8% 回到线内 ⇒ 观察窗解锁；随后砸到深破（−16%）→
+// 两侧在同一份输入上必须同轮出全平卡（深破永远不位移，结算无条件全平）。
 func TestDisciplineSymmetryTakeProfitExtendThenDeepBreach(t *testing.T) {
 	steps := []symStep{
-		{at: symAt(10, 0), price: 116},                           // +16% 触止盈线 → 锁定判定线+结算点 10:15
-		{at: symAt(10, 15), price: 108, bull: true},              // 结算轮有做多信号 → 延持（旧: Settled&&!Confirmed）
-		{at: symAt(10, 35), price: 87, bull: false, bear: false}, // 信号消失 + 砸到 −13% 深破
-		{at: symAt(10, 40), price: 86},                           // 已确认处置重放
+		{at: symAt(10, 0), price: 116},              // +16% 触出厂止盈线 → 锁定判定线+结算点 10:15
+		{at: symAt(10, 15), price: 108, bull: true}, // 做多信号把止盈挪到 +18，+8% 回到线内 → 解除观察窗
+		{at: symAt(10, 35), price: 84, bull: false}, // 砸到 −16% 深破：不看信号，结算无条件全平
+		{at: symAt(10, 50), price: 83},              // 深破窗结算点（10:45）后的重放轮
 	}
 	oldOps := runOldChannel(t, steps)
 	newOps := runNewChannel(t, steps)
-	// 延持轮（第 2 轮）两侧都不得出卡：修复不得把延持语义改成"当轮即卖"。
+	// 位移轮（第 2 轮）两侧都不得出卡：信号是挪线，不是"当轮即卖"。
 	if oldOps[1].disposal || newOps[1].disposal {
-		t.Fatalf("延持轮两侧都不应出离场处置\n旧通道:%s\n新通道:%s", dump(oldOps), dump(newOps))
+		t.Fatalf("做多信号挪线轮两侧都不应出离场处置\n旧通道:%s\n新通道:%s", dump(oldOps), dump(newOps))
 	}
-	assertBothExit(t, "止盈延持→深破", oldOps, newOps)
+	assertBothExit(t, "止盈挪线→深破", oldOps, newOps)
 }
 
 // TestDisciplineSymmetryDeepBreachExtendThenBlindness §P0-C 对称行为用例（损失线延持支，
