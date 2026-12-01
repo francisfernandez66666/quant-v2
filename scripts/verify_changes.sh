@@ -282,12 +282,14 @@ GATE_SECTIONS_PY="$GATE_ROOT_ABS/scripts/gate_sections.py"
 GATE_COLLECT_MAX_PASSES="${GATE_COLLECT_MAX_PASSES:-60}"
 
 GATE_ARG_COLLECT=0
+GATE_ARG_COLLECT_PAR=0
 GATE_ARG_QUICK=0
 GATE_ARG_INNER=""
 for _gate_arg in "$@"; do
 	# 必须用 `if` 而不是 `[ x = y ] && VAR=1`：条件为假时整个赋值语句返回 1，`set -e` 下前言当场
 	# 裸死（§89 自指锁抓的就是这一族的第三种写法：末句条件语句＝静默退出、零读数）。
 	if [ "$_gate_arg" = "-collect" ]; then GATE_ARG_COLLECT=1; fi
+	if [ "$_gate_arg" = "-collect-parallel" ]; then GATE_ARG_COLLECT_PAR=1; fi
 	if [ "$_gate_arg" = "-full" ]; then GATE_ARG_INNER="-full"; fi
 	if [ "$_gate_arg" = "-quick" ]; then GATE_ARG_QUICK=1; fi
 done
@@ -502,6 +504,83 @@ gate_collect_main() {
 	echo "WORK=${work}"
 	return "$final"
 }
+
+# §P2-LP（2026-12-01）`-collect-parallel` 并行收集模式：段与段在读数上本就独立
+# （gate_sections.py 的 parallel_units 按跨段 helper 依赖排程），串行收集只是把
+# 「每段冷启动 + 全部段串行」当成了唯一路径。为什么是**并行段**而不是并行遍：
+# 串行 collect 的多遍推进是为了"红段之后重跑尾体"，并行模式下每段只装配一次、
+# 只跑一次，四桶闭合由 summary 的等值锁保证（MISSING/DUPLICATE 照旧点名）。
+# 安全边界（逐条对应本仓踩过的坑）：
+#   ① 跑前 selftest：每段装配成独立单元必须 bash -n 过、跨段 helper 必须捆绑
+#      （§108 消费 §100 的 gw_code_hits、§111 消费 §110 的 legnote110）——
+#      装配器坏＝读数归属不可信，整轮秒红，绝不开跑。
+#   ② 跑前/跑后工作树指纹比对：并行段与串行段一样会做塞雷反证（临时改文件再复原），
+#      收尾时树变了＝某段复原失败，整轮红（串行同款守卫）。
+#   ③ 依赖排队：parallel_units 按 deps 图调度（§111 只在 §110 完成后跑），helper
+#      变量按"生产者→消费者"流动，与串行读数同形。
+#   ④ 每段独立 log_<sid>.txt / cls_<sid>.txt，summary 读法与串行完全一致。
+#   ⑤ GATE_COLLECT_JOBS 并行度（默认 4；2 核机器别超过 4，否则 load 反噬变慢）。
+gate_collect_parallel_main() {
+	local work jobs rc
+	jobs="${GATE_COLLECT_JOBS:-4}"
+	work=$(mktemp -d /tmp/gate-collect-par-XXXXXX 2>/dev/null || true)
+	if [ -z "$work" ] || [ ! -d "$work" ]; then
+		echo "--- FAIL: §P2-LP 建不出临时工作目录（每段日志/分类都要落盘）"
+		return 1
+	fi
+	if [ ! -f "$GATE_SECTIONS_PY" ]; then
+		echo "--- FAIL: §P2-LP 找不到装配器 ${GATE_SECTIONS_PY}"
+		return 1
+	fi
+	echo "==> [collect-parallel] 工作目录 ${work}，并行度 ${jobs}（每段：unit_<sid>.sh / log_<sid>.txt / cls_<sid>.txt）"
+	git -C "$GATE_ROOT_ABS" status --porcelain 2>/dev/null | sort > "$work/tree.before" || true
+	rc=0
+	python3 "$GATE_SECTIONS_PY" selftest "$GATE_SELF_ABS" > "$work/selftest.txt" 2>&1 || rc=$?
+	if [ "$rc" != "0" ]; then
+		echo "--- FAIL: §P2-LP 装配器自检未过（并行读数不可信，不开跑）：$(tail -3 "$work/selftest.txt")"
+		return 1
+	fi
+	grep -q 'SELFTEST' "$work/selftest.txt" || true
+	echo "==> [collect-parallel] selftest：$(grep 'SELFTEST' "$work/selftest.txt" | head -1)"
+	rc=0
+	GATE_COLLECT_INNER=1 python3 "$GATE_SECTIONS_PY" parallel_units "$GATE_SELF_ABS" "$GATE_ROOT_ABS" "$jobs" "$work" $GATE_ARG_INNER > "$work/parallel.log" 2>&1 || rc=$?
+	if [ "$rc" != "0" ]; then
+		echo "--- FAIL: §P2-LP parallel_units 调度失败（rc=${rc}）：$(tail -5 "$work/parallel.log")"
+		return 1
+	fi
+	grep -q 'PARALLEL_EMIT_FAIL' "$work/parallel.log" && {
+		echo "--- FAIL: §P2-LP 有段装配失败（见 $work/parallel.log），读数不完整判红"
+		return 1
+	}
+	echo "==> [collect-parallel] $(grep 'PARALLEL_DONE' "$work/parallel.log" | head -1)"
+	# 汇总与串行同一把尺子（四桶闭合 + MISSING/DUPLICATE 点名），读法零分叉。
+	python3 "$GATE_SECTIONS_PY" summary "$GATE_SELF_ABS" "$work" > "$work/summary.txt" 2>&1 || true
+	cat "$work/summary.txt"
+	local fails silencs bal final
+	fails=$(awk -F'\t' '$1=="FAIL_SECTIONS"{print $2}' "$work"/summary.txt 2>/dev/null | head -1)
+	silencs=$(awk -F'\t' '$1=="SILENT_SECTIONS"{print $2}' "$work"/summary.txt 2>/dev/null | head -1)
+	bal=$(awk -F'\t' '$1=="BALANCE"{print $2}' "$work"/summary.txt 2>/dev/null | head -1)
+	final=0
+	if [ "${fails:-1}" != "0" ] || [ "${silencs:-1}" != "0" ]; then final=1; fi
+	if [ "$bal" != "OK" ]; then
+		echo "--- FAIL: §P2-LP 四桶不闭合（${bal}）：并行读数缺段＝不可归属，不当绿"
+		final=1
+	fi
+	git -C "$GATE_ROOT_ABS" status --porcelain 2>/dev/null | sort > "$work/tree.after" || true
+	if ! diff -q "$work/tree.before" "$work/tree.after" >/dev/null 2>&1; then
+		echo "--- FAIL: §P2-LP 收尾工作树指纹变了（某段塞雷复原失败）："
+		diff "$work/tree.before" "$work/tree.after" | head -10
+		final=1
+	fi
+	echo "GATE_COLLECT_RC=${final}"
+	echo "WORK=${work}"
+	return "$final"
+}
+
+if [ "$GATE_ARG_COLLECT_PAR" = "1" ]; then
+	gate_collect_parallel_main
+	exit $?
+fi
 
 if [ "$GATE_ARG_COLLECT" = "1" ]; then
 	gate_collect_main

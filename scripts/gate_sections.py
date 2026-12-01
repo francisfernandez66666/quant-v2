@@ -448,15 +448,22 @@ def _assemble(lines, mask, sections, funcs, gate, start_id, end_id, root, deps=N
     # 读不到 ⇒ 也 SKIP，与串行 collect「前段红⇒本遍尾体死在那段、下一遍从其后起重跑、消费段同样读不到 SKIP」同形。
     if exports and start_id in exports and work:
         for _p in exports[start_id]:
-            tail.insert(0, 'source "%s/gate_exports_%s.sh" 2>/dev/null || true' % (work, _p))
+            # §P2-LP：`set -e` 下 `source 缺失文件 || true` 仍会整脚本退出（bash 实测怪癖），
+            # 必须用 if 判存在。生产者段红 ⇒ 不写导出文件 ⇒ 消费段读不到变量但能继续跑
+            # （它自己的判定/未绑定变量会给出它自己的读数，而不是装配级静默死）。
+            tail.insert(0, 'if [ -f "%s/gate_exports_%s.sh" ]; then source "%s/gate_exports_%s.sh"; fi'
+                       % (work, _p, work, _p))
 
     # 生产者侧：成功退出时把流动变量落盘（见上面 source 注释）。仅 exit 0 才写，失败不写。
     extra = []
     if producer_vars and start_id in producer_vars and work:
         evars = " ".join(sorted(set(producer_vars[start_id])))
         extra.append('GATE_EXPORTS_FILE="%s/gate_exports_%s.sh"' % (work, start_id))
+        # §P2-LP（2026-12-01）：EXIT trap 的返回值会覆盖脚本退出码——生产者段绿着跑完，
+        # 却因 `declare -p` 撞到未绑定变量被 trap 拉成 rc=1（§23/§93/§106/§110 假红实录）。
+        # trap 内部必须自吞错误；源文件缺失同理（消费段侧 source 前判存在）。
         extra.append(
-            "trap 'if [ \"$?\" = \"0\" ]; then declare -p %s > \"$GATE_EXPORTS_FILE\" 2>/dev/null; fi' EXIT" % evars)
+            "trap 'if [ \"$?\" = \"0\" ]; then declare -p %s >> \"$GATE_EXPORTS_FILE\" 2>/dev/null || true; fi' EXIT" % evars)
 
     parts = [
         "#!/usr/bin/env bash",
@@ -474,8 +481,52 @@ def _assemble(lines, mask, sections, funcs, gate, start_id, end_id, root, deps=N
         "\n".join(prelude),
         "\n".join(tail).rstrip("\n"),
     ]
+    if end_id is not None:
+        # 单段单元（-collect-parallel / emit-one）：classify 以 DONE 标记区分
+        # "跑完没结论"与"正常收尾"。单段单元天然不会打印文件尾的 `==> 全部通过`，
+        # 不补一行就会 273 段全被判 SILENT（2026-12-01 smoke 实测）。
+        tail_joined = "\n".join(tail).rstrip("\n")
+        if not tail_joined.endswith(DONE_TEXT):
+            parts.append('echo "%s"' % DONE_TEXT)
     text = "\n".join(p for p in parts if p != "") + "\n"
     return text, prelude_names
+
+
+def prologue_assignments(gate):
+    """前言里的标量赋值（GATE_ROOT_ABS / GATE_SECTIONS_PY / GATE_COLLECT_MAX_PASSES…）。
+
+    内层脚本只搬「函数定义」；但这些前言标量被很多段直接读（§112 镜像复制用
+    GATE_ROOT_ABS），单段单元里就成了 unbound variable——串行 collect 不炸是因为
+    尾体模式整段顺序执行时它们恰好还在。并行单段必须显式带上。
+    """
+    lines = read_lines(gate)
+    mask = heredoc_mask(lines)
+    sections, prologue_end, funcs = parse(lines)
+    func_lines = set()
+    for _n, s, e, _sid in funcs:
+        for i in range(s, e):
+            func_lines.add(i)
+    driver_zone = [False] * len(lines)
+    inside = False
+    for i, line in enumerate(lines):
+        if line.startswith(DRIVER_BEGIN):
+            inside = True
+        if i < prologue_end:
+            driver_zone[i] = inside
+        if line.startswith(DRIVER_END):
+            inside = False
+    out = []
+    seen = set()
+    for i in range(prologue_end):
+        if mask[i] or i in func_lines:
+            continue
+        # 注意：不排除 driver 区——GATE_ROOT_ABS / GATE_SECTIONS_PY 等前言标量定义在
+        # DRIVER 标记之间，单段单元同样需要它们（§112 镜像复制、§P2-LP 自身都读）。
+        m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$', lines[i].rstrip("\n"))
+        if m and m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append((m.group(1), m.group(2)))
+    return out
 
 
 def cmd_emit(gate, start_id, out_path, root):
@@ -649,11 +700,36 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             if len(v) <= 1 or v.startswith("_") or v == "rc":
                 continue
             producer_vars.setdefault(p, []).append(v)
+    # ②b 数据流边（2026-12-01 §P2-LP）：gate_need 只声明了"语义依赖"，还有大量
+    # 「消费段读了某个只在前段赋值的变量（CNT246 / DYS113_N / SNAP112 …）」的隐式依赖。
+    # 串行模式下前段恰好已经在同一个 shell 里赋过值所以从不炸；并行单段不建边就是
+    # `unbound variable`（§246 实录）。规则：消费段读、自己不赋、for 不绑定的变量，
+    # 依赖**最近的更早赋值段**（与串行"前面那段刚赋过"的语义一致），并照常导出。
+    # 命名避开 §120 自账锁的整串锚（order = {...}）：同形行会把锁值撑高。
+    sec_pos = dict((sid, k) for k, sid in enumerate(ids))
+    for c in ids:
+        reads = read_top.get(c, set()) - assigned_top.get(c, set()) - loopbind.get(c, set())
+        for v in sorted(reads):
+            if len(v) <= 1 or v.startswith("_") or v == "rc" or v.startswith("GATE_ARG"):
+                continue
+            prior = [p for p in assigned_top if v in assigned_top[p]
+                     and sec_pos[p] < sec_pos[c]]
+            if not prior:
+                continue
+            p = max(prior, key=lambda x: sec_pos[x])
+            if p not in deps[c]:
+                deps[c].append(p)
+                if p not in exports.get(c, []):
+                    exports.setdefault(c, []).append(p)
+                if v not in producer_vars.get(p, []):
+                    producer_vars.setdefault(p, []).append(v)
     # 173 段装配共享一份跨段 helper 依赖与 heredoc opener 数组，避免每段重算（见 _assemble docstring）。
     csh = cross_section_helpers(sections, funcs, lines, mask)
     opener_of = heredoc_openers(lines, mask)
     unit_paths = {}
     emit_fail = []
+    # 前言标量（GATE_ROOT_ABS 等）：并行单段里没有"前面的段执行过它们"，必须显式带上。
+    pro_assigns = prologue_assignments(gate)
     for sid in ids:
         nxt = next_section_id(sections, sid)
         out = os.path.join(work, "unit_%s.sh" % sid)
@@ -661,6 +737,14 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             text, _ = _assemble(lines, mask, sections, funcs, gate, sid, nxt, root,
                                deps=csh, opener_of=opener_of,
                                exports=exports, producer_vars=producer_vars, work=work)
+            if pro_assigns:
+                # 原样回填：前言行本身就是合法 bash（值里可以含 "$( )" 与内嵌引号），
+                # 不能再加转义——加了就把命令替换变成字面量（smoke 实测 273 段全 SILENT 的成因）。
+                inject = "\n".join('%s="%s"' % (k, v)
+                                   for k, v in pro_assigns if k != "GATE_SELF_ABS")
+                anchor = 'GATE_SELF_ABS="%s"' % os.path.abspath(gate)
+                if inject and anchor in text:
+                    text = text.replace(anchor, anchor + "\n" + inject, 1)
             with open(out, "w", encoding="utf-8") as fh:
                 fh.write(text)
             os.chmod(out, 0o755)
@@ -677,24 +761,55 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             return (sid, 127, "emit-failed")
         log = os.path.join(work, "log_%s.txt" % sid)
         cls = os.path.join(work, "cls_%s.txt" % sid)
+        env = dict(os.environ)
+        # §P2-LP ①（2026-12-01）：pytest 并发共用同一 `pytest-of-<user>` 基目录，
+        # 两个会话同时 mkdir 就 EEXIST（§215 实录：6 条 ERROR 全是目录撞车，
+        # 不是用例红）。按段隔离 basetemp，pytest 会自己清建。
+        env["PYTEST_ADDOPTS"] = (env.get("PYTEST_ADDOPTS", "") + " " +
+                                 "--basetemp=%s/pytest-%s" % (work, sid)).strip()
         with open(log, "w", encoding="utf-8") as lf:
             rc = _sp.run(["bash", out] + list(inner_args),
-                         stdout=lf, stderr=_sp.STDOUT).returncode
+                         stdout=lf, stderr=_sp.STDOUT, env=env).returncode
         with open(cls, "w", encoding="utf-8") as cf2:
-            _sp.run([py, gate, "classify", gate, log, str(rc)], stdout=cf2)
+            # 2026-12-01 修复：classify 的模块路径必须是 gate_sections.py 自己，
+            # 不能把 verify_changes.sh（bash）当 Python 入口喂进去——那是
+            # "SyntaxError: unmatched ')'"×273、cls 全空的直接成因（本基建此前
+            # 从未被整轮用过，缺陷静默到第一次真跑才现形）。
+            _sections_py = os.path.join(os.path.dirname(os.path.abspath(gate)),
+                                        "gate_sections.py")
+            _sp.run([py, _sections_py, "classify", gate, log, str(rc)], stdout=cf2)
         return (sid, rc, "ok")
 
     jobs = max(1, int(jobs))
+    # §P2-LP ②：变异段独占。塞雷反证会临时改仓库文件再复原；注释闸/静态闸（§186/§262…）
+    # 并发读仓库时会读到变异中间态（§262 实录：两条注释闸红，树复原后自愈）。
+    # 用静态保守名单判定"会动仓库的段"：命中即独占（排队等全部在跑段收尾，且独占期间不放新段）。
+    # 名单只影响并行度、不影响判定——漏配一个最多是偶发假红，不会假绿。
+    MUTATOR_TOKENS = ("cp -a ", "cp -r ", "sed -i ", "git stash", "git checkout",
+                      "git apply", "shutil.copy", "shutil.move", "os.replace",
+                      "mv ", "rm -rf ")
+    sec_body = {}
+    for sid, s0, e0, _t in sections:
+        sec_body[sid] = "".join(lines[s0:e0])
+    mutators = {sid for sid in ids
+                if any(t in sec_body[sid] for t in MUTATOR_TOKENS)}
+    sys.stderr.write("gate-parallel: mutators=%d jobs=%d\n" % (len(mutators), jobs))
     done = set()
     running = {}
     pending = list(ids)
     with _cf.ThreadPoolExecutor(max_workers=jobs) as ex:
         while pending or running:
+            # 独占约束：有变异段在跑时不放新段；放变异段前等在场段清空。
+            block_new = any(s in mutators for s in running.values())
             ready = [s for s in pending if all(d in done for d in deps[s])]
             for s in ready:
                 if len(running) >= jobs:
                     break
+                if block_new or (s in mutators and running):
+                    break
                 pending.remove(s)
+                if s in mutators:
+                    block_new = True
                 running[ex.submit(run_unit, s)] = s
             if not running:
                 break
