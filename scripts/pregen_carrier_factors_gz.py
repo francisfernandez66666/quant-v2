@@ -512,6 +512,12 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
     except TypeError:
         flow_rows, session_days = [], []
     have = {str(r[0]): r for r in flow_rows}
+    # §SELL-LEG-GUARD 修复（2026-12-01 生产验证抓到）：circ 在下面的 flow_cap 分支被读，
+    # 原赋值点在 `if have:` 之后——池内票走的是上游 json 路径没事，**池外持仓码**（pregen
+    # 并集 D-3 的目标人群）走到这里时 circ 还没赋值 ⇒ UnboundLocalError ⇒ 持仓票的
+    # precalc 全部 PREGEN_FAIL，§5 修法 1 对它们形同虚设。把查询上提到 have 之前。
+    circ = _q("SELECT circ_mv FROM daily_basic WHERE ts_code=? AND circ_mv IS NOT NULL "
+              "ORDER BY trade_date DESC LIMIT 1", (ts,))
     if have:
         newest = max(have.keys())
         fresh = False
@@ -551,8 +557,6 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
             stock_flow_done = True
 
     flow_path = os.path.join(FLOW_DIR, code6 + ".json")
-    circ = _q("SELECT circ_mv FROM daily_basic WHERE ts_code=? AND circ_mv IS NOT NULL "
-              "ORDER BY trade_date DESC LIMIT 1", (ts,))
     try:
         flow_doc = json.load(open(flow_path, encoding="utf-8")) if os.path.exists(flow_path) else None
     except (OSError, ValueError):
