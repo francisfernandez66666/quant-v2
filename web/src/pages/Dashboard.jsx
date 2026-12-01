@@ -125,7 +125,7 @@ export default function Dashboard({ marketEnv = {} }) {
   const [strategyStats, setStrategyStats] = useState({})
   // 实盘/QMT 链路状态
   const [qmtState, setQmtState] = useState(null)
-  // §GOLD-READOUT：首页黄金判断条（沪金/伦敦金看多还是看空），30s 轮询只读快照。
+  // §GOLD-READOUT：首页黄金判断条（沪金/伦敦金看多还是看空），60s 轮询只读快照。
   const [goldReadout, setGoldReadout] = useState(null)
   const [goldReadoutErr, setGoldReadoutErr] = useState('')
   // §F-14：读取失败按腿记账——失败不再被 allSettled 静默吞成“空态”
@@ -327,7 +327,8 @@ export default function Dashboard({ marketEnv = {} }) {
     return () => { alive = false; clearInterval(fundsTimer) }
   }, [])
 
-  // §GOLD-READOUT：黄金判断条独立 30s 轮询；判断由后端 goldsignal 在 RunOnce 内装配。
+  // §GOLD-READOUT：黄金判断条独立 60s 轮询；判断由后端 goldsignal 在 RunOnce 内装配。
+  // 与全站轮询卫生同档（§0926E2E-17A：本页禁止亚 60s 轮询字面量，2C 机器上 30s 会叠加无谓外呼）。
   // 测试里的 api mock 可能没有这个方法，缺方法就直接不画，纯展示条不变成报错源。
   useEffect(() => {
     if (typeof api.fetchGoldReadout !== 'function') return undefined
@@ -341,7 +342,7 @@ export default function Dashboard({ marketEnv = {} }) {
       }
     }
     loadGold()
-    const goldTimer = setInterval(loadGold, 30000)
+    const goldTimer = setInterval(loadGold, 60000)
     return () => { alive = false; clearInterval(goldTimer) }
   }, [])
 
