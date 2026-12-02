@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
@@ -589,11 +590,20 @@ func (g *Gate) checkT1Sellable(cfg config.QMTConfig, o LiveOrder) (string, int) 
 	if o.Side != SideSell || !cfg.EnforceT1Enabled() || g.st == nil {
 		return "", 0
 	}
+	// §POSITION-LAYER B10（2026-12-02）：T+N 由**资产规格**决定，不再默认全是 A 股的 T+1。
+	// 实物金 ETF（`assetclass.SpecOf(...).TPlusN == 0`）当日买入当日可卖——这是它的核心玩法；
+	// 黄金股 ETF 仍是 T+1（两者同在 gold_etf 类里，按 `kind` 分，不许一起放成 T+0）。
+	// 未登记的资产类别沿用 `TPlusN=1`（与改前逐字一致）。
+	tPlusN := assetclass.SpecOf(o.Code, o.Name).TPlusN
 	// 未知仓位 fail-open：本地查不到该持仓行时跳过校验，交由券商柜台终裁（不拦合法退出）。
 	if p, perr := g.st.RealPositionByCodeForUser(g.userID, o.Code); perr == nil && p.Qty > 0 {
 		// 可卖量 = 持仓 − 当日已买入（未结算不可卖） − 当日改账买入 − 当日在途卖单的未成交余量（§N-3 净额口径：
 		// 已报/部成/待撤等非终态行按 qty−已成交 占额度，成交腿已由 p.Qty 扣过，不在此重复）。
 		bought := g.st.TodayBoughtQty(g.userID, o.Code, g.today())
+		if tPlusN <= 0 {
+			// T+0 资产：当日买入不占用可卖量（"当天买当天卖"是它存在的理由）。
+			bought = 0
+		}
 		openSell := g.st.SumOpenSellQty(g.userID, o.Code, g.today())
 		// §MANUAL-BOOK-UNIFY（2026-11-06，owner 裁决 1）两条补腿，都只在柜台读数不可信时才改变结果：
 		//   ① 持仓基线：柜台快照不属于今日（桥断冻结）且手动账今日有这一码 ⇒ 基线换手动量；

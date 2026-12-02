@@ -33021,8 +33021,23 @@ for g288rc in "${G288_BOOK_RC:-1}" "${G288_SPEC_RC:-1}" "${G288_STORE_RC:-1}"; d
 	[ "$g288rc" = "0" ] || fail288 "行为腿未过（rc=${g288rc}，§288 ⑧）"
 done
 
+# ⑨ B10（2026-12-02）：T+N 由资产规格决定——实物金 ETF T+0、黄金股 ETF 仍 T+1。
+#    正锁：风控闸读 `assetclass.SpecOf(...).TPlusN`；负锁：不许再写"所有卖出都扣当日买入"。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "T+1 没有按资产分叉（§288 ⑨）"
+import pathlib
+g = pathlib.Path("internal/risk/gate.go").read_text(encoding="utf-8")
+assert "tPlusN := assetclass.SpecOf(o.Code, o.Name).TPlusN" in g
+assert "if tPlusN <= 0 {" in g, "缺 T+0 分支（实物金当日买当日卖会被误拦）"
+assert '"quant-trading-v2/internal/assetclass"' in g
+PY
+CNT288=$((CNT288 + 1))
+G288_T1_RC=0
+go test ./internal/risk -run 'TestT1SellableFollowsAssetSpec|TestT0AssetPassesSameDaySell' -count=1 >/dev/null 2>&1 || G288_T1_RC=$?
+[ "$G288_T1_RC" = "0" ] || fail288 "T+0/T+1 行为腿未过（rc=${G288_T1_RC}，§288 ⑨）"
+
 [ "${B288_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用，累计判定点 ${CNT288}）"
+echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用 / T+N 按资产，累计判定点 ${CNT288}）"
 
 # ── §289 §MULTI-TENANT-OPS（2026-12-02：运维面——回执带 uid / 逐账号验收 / 第20探针 / 花名册）──
 # 对应方案 §5.8 §289 的**已落地部分**（A4-1..A4-5；A4-6「新告警规则」按裁决**不新增**——
