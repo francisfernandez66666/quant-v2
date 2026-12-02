@@ -25,6 +25,22 @@ MIN_KEEP_PCT="${DAILY_BARS_MIN_PCT:-98}"
 
 log() { echo "DAILY_BARS $*"; }
 
+# tushare 的 daily 子命令**不吃 --auth-path**，必须显式 --token（--auth-path 只服务 dailybasic）。
+# auth.json 的 configs 是 [{key,value,user_id}] 列表，不是字典——按 key 取第一个非空值。
+tushare_token() {
+    python3 - "$AUTH" <<'PY' 2>/dev/null
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+for row in doc.get("configs") or []:
+    if isinstance(row, dict) and row.get("key") == "tushare_token" and row.get("value"):
+        print(row["value"])
+        break
+PY
+}
+
 [ -x "$BIN" ] || { log "FATAL bin_not_executable path=$BIN"; exit 1; }
 [ -f "$DB" ] || { log "FATAL db_missing path=$DB"; exit 1; }
 
@@ -39,8 +55,13 @@ PREV_CNT=0
 
 # ── 1) 主源：tushare 按日拉一次 ────────────────────────────────────────────────
 TUSHARE_RC=0
-"$BIN" --db "$DB" --auth-path "$AUTH" --provider tushare --start "$DAY" --end "$DAY" daily \
-    >>/dev/null 2>&1 || TUSHARE_RC=$?
+TOKEN="$(tushare_token)"
+if [ -n "$TOKEN" ]; then
+    "$BIN" --db "$DB" --auth-path "$AUTH" --token "$TOKEN" --provider tushare \
+        --start "$DAY" --end "$DAY" daily >>/dev/null 2>&1 || TUSHARE_RC=$?
+else
+    TUSHARE_RC=2
+fi
 TODAY_CNT=$(count_day "$DAY")
 log "tushare rc=$TUSHARE_RC rows=$TODAY_CNT prev_day=$PREV_DAY prev=$PREV_CNT"
 

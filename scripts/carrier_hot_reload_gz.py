@@ -2336,10 +2336,65 @@ def _main_impl():
         # §SIDE-POLICY-DEFER：跳过 ≠ 送达。记下这一版，重试轮不再重烘。
         if "intraday_skip" in (tail or ""):
             mark_side_policy_deferred(req_id, ver, side_request, tail)
+    # §CLUSTER-BARSTORE R12：发布成功后顺手刷一次 live.db 的持仓票日线（变化才写）。
+    sync_live_daily()
     print("HOTRELOAD_GZ_PUBLISHED version=%s sha=%s wl=%d bearish=%d bullish=%d pool=%d new_buys=%d" % (
         ver, sha_art, len(wl), len(bearish), len(top), len(doc2["params"].get("symbols") or []),
         len(new_buys)))
     return 0
+
+
+def sync_live_daily():
+    """把**当前持仓票**最近 60 日的 daily 行从 trading.db 灌进 live.db（§CLUSTER-BARSTORE R12）。
+
+    为什么需要：live.db 从建库起 daily 表就是空的（只迁 real_*），簇帽的 60 日收益序列
+    真源在 trading.db。读面已改成 trading.db 优先，这份副本是**兜底**（trading.db 不可读时
+    簇帽不至于整条帽失效）。只灌持仓票：灌全池等于把 live.db 撑成第二个 800 万行库。
+
+    触发（owner 裁决）：日切后全量刷一次；持仓集合变化（新开仓/清仓）立即刷这批——
+    本函数按 (day, sorted codes) 存状态，调用方每轮调一次，只有变化才真写。
+    失败只打印一行，绝不阻塞烘焙。
+    """
+    import sqlite3
+    live = "/var/lib/quant-trading-v2/live.db"
+    trading = "/var/lib/quant-trading-v2/trading.db"
+    state_path = os.path.join(DATA_DIR, "live_daily_sync.json")
+    if not (os.path.exists(live) and os.path.exists(trading)):
+        return
+    try:
+        ro = sqlite3.connect("file:%s?mode=ro" % live, uri=True, timeout=5)
+        codes = [r[0] for r in ro.execute(
+            "SELECT ts_code FROM real_positions WHERE qty > 0 ORDER BY ts_code")]
+        ro.close()
+    except Exception as exc:  # noqa: BLE001 - 兜底腿不许把烘焙带走
+        print("LIVE_DAILY_SYNC_SKIP reason=read_positions:%s" % type(exc).__name__)
+        return
+    if not codes:
+        return
+    today = datetime.datetime.now().strftime("%Y%m%d")
+    state = _read_json(state_path, {}) or {}
+    if state.get("day") == today and state.get("codes") == codes:
+        return
+    try:
+        src = sqlite3.connect("file:%s?mode=ro" % trading, uri=True, timeout=10)
+        dst = sqlite3.connect(live, timeout=10)
+        total = 0
+        for code in codes:
+            rows = src.execute(
+                "SELECT trade_date, COALESCE(open,0), COALESCE(high,0), COALESCE(low,0),"
+                " COALESCE(close,0), COALESCE(vol,0), COALESCE(amount,0)"
+                " FROM daily WHERE ts_code=? ORDER BY trade_date DESC LIMIT 60", (code,)).fetchall()
+            for r in rows:
+                dst.execute(
+                    "INSERT OR REPLACE INTO daily(ts_code,trade_date,open,high,low,close,vol,amount)"
+                    " VALUES(?,?,?,?,?,?,?,?)", (code,) + tuple(r))
+                total += 1
+        dst.commit()
+        dst.close(); src.close()
+        _atomic_json(state_path, {"day": today, "codes": codes})
+        print("LIVE_DAILY_SYNC_OK codes=%d rows=%d" % (len(codes), total))
+    except Exception as exc:  # noqa: BLE001 - 写失败只告警（读面本来就有 trading.db 兜底）
+        print("LIVE_DAILY_SYNC_FAIL codes=%d err=%s" % (len(codes), type(exc).__name__))
 
 
 def main():

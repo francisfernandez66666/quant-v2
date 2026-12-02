@@ -204,6 +204,21 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     probe "disk_gc_timer" 1 "state=${v:-missing} script=${bin}（磁盘回收腿未挂载：carrier 产物与日志将无限增长，日备迟早 ENOSPC）"
   fi
 
+  # 第 21 条探针（2026-12-03 §LOCAL-DAILY-VOL）：日更腿在位 + 日线不落后。
+  # "脚本不在位"单独判红：有 unit 无脚本是 203/EXEC 假绿，15:50 每天静默失败。
+  v="$(get DAILY_BARS_TIMER)"
+  sc="$(get DAILY_BARS_SCRIPT)"
+  latest="$(get DAILY_BARS_LATEST)"
+  if [ "$sc" != "yes" ]; then
+    probe "daily_bars_leg" 1 "state=${v:-missing} script=no（/opt/quant/scripts/daily_bars_backfill.sh 不在位：timer 每天 203/EXEC，20 日均量次日即少一根）"
+  elif [ "$v" = "active" ] || [ "$v" = "activating" ]; then
+    nm="$(get DAILY_BARS_NEXT)"
+    # 新鲜度只做读数：休市日/长假最新日停在上一交易日是正常，不据此判死。
+    probe "daily_bars_leg" 0 "state=$v script=yes latest=${latest:-unknown} next=${nm:-unknown}"
+  else
+    probe "daily_bars_leg" 1 "state=${v:-missing} script=$sc（日线日更腿未挂载：本地均量每天缺一根）"
+  fi
+
   # 第 20 条探针（2026-12-02 §POSITION-LAYER A4-4）：多账号载体面齐全性。
   # 1:N 之后"发版成功"不等于"每个账号的载体都在"：某个账号的 manifest 在、产物没落
   # （或 sha 对不上）时，那台盒子会一直拉 404 而**云端一切读数正常**——这正是要发版盯的形态。
@@ -253,6 +268,9 @@ DAILYBASIC_NEXT=n/a
 DAILYBASIC_BIN=yes
 DAILYBASIC_AUTH=yes
 DAILYBASIC_ROWS=0
+DAILY_BARS_TIMER=active
+DAILY_BARS_NEXT=n/a
+DAILY_BARS_SCRIPT=yes
 DISK_GC_TIMER=active
 DISK_GC_NEXT=n/a
 DISK_GC_SCRIPT=yes
@@ -322,6 +340,16 @@ if sudo -n test -r /var/lib/quant-trading-v2/auth.json; then emit DAILYBASIC_AUT
 emit DAILYBASIC_ROWS "$(sudo -n python3 -c "import sqlite3;print(sqlite3.connect('file:/var/lib/quant-trading-v2/trading.db?mode=ro',uri=True).execute('SELECT COUNT(*) FROM daily_basic WHERE float_share IS NOT NULL').fetchone()[0])" 2>/dev/null || echo 0)"
 # 第 19 探针（2026-11-30 §DISK-GC）：磁盘日常回收腿在位性。
 # 只判 timer 状态 + 脚本 -x，**不执行它**（执行会真删文件，发版验收不该改磁盘状态）。
+# 第 21 探针（2026-12-03 §LOCAL-DAILY-VOL）：日线日更腿在位 + 库里最新交易日不落后。
+# 两条判据缺一不可：timer active 而脚本不在位＝203/EXEC 假绿（第 17/19 同教训）；
+# 脚本在而库里最新日仍落后 ⇒ 20 日均量每天少一根，量比会系统性偏大（静默劣化）。
+DAILY_BARS_TIMER="$(systemctl is-active quant-daily-bars.timer 2>/dev/null || echo missing)"
+emit DAILY_BARS_TIMER "$DAILY_BARS_TIMER"
+DAILY_BARS_NEXT="$(systemctl list-timers quant-daily-bars.timer --no-pager --no-legend 2>/dev/null | head -1 | awk '{print $2" "$3}')"
+emit DAILY_BARS_NEXT "${DAILY_BARS_NEXT:-none}"
+if [ -x /opt/quant/scripts/daily_bars_backfill.sh ]; then emit DAILY_BARS_SCRIPT yes; else emit DAILY_BARS_SCRIPT no; fi
+emit DAILY_BARS_LATEST "$(sudo -n python3 -c "import sqlite3;print(sqlite3.connect('file:/var/lib/quant-trading-v2/trading.db?mode=ro',uri=True).execute('SELECT MAX(trade_date) FROM daily').fetchone()[0] or '')" 2>/dev/null || echo '')"
+
 DISK_GC_TIMER="$(systemctl is-active quant-disk-gc.timer 2>/dev/null || echo missing)"
 emit DISK_GC_TIMER "$DISK_GC_TIMER"
 # NEXT 列是「周几 日期 时间 时区 剩余」，$6 其实是 LAST 的周几；取 $2/$3 才是下次触发时刻。
