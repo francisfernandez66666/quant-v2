@@ -2013,31 +2013,27 @@ type dynBudgetCtx struct {
 func (c dynBudgetCtx) hasSplit() bool { return c.MarketScale > 0 && c.StockScale > 0 }
 
 func (c dynBudgetCtx) targetMultiplier() float64 {
-	// 14:00 后侧策略不再缩放目标；上限就是动态仓位上限（MS × ceiling）。
+	// 14:00 后侧策略不再缩放目标——**只抬不压**（owner 2026-12-02 二次裁决）：
+	// bear 的 TM<1 放回 1.0（原意），bull 的 TM>1 **保留**（"牛市就是可以顶穿 14:00 的
+	// TM 中性化"）。写成恒 1.0 会让牛市在 14:00 反而少 15%，方向与裁决相反。
 	if signalctl.SideBuyFullRelease(c.At) {
+		if c.TargetMultiplier > 1 {
+			return c.TargetMultiplier
+		}
 		return 1.0
 	}
 	if c.TargetMultiplier <= 0 || math.IsNaN(c.TargetMultiplier) {
 		return 1.0
 	}
-	// §SIDE-RAMP-BULL-20261202：盲区里放大乘子不许穿透 50% 封顶。
-	// MS 被 applyMissingKeyCap 压到 0.5 之后，TM=1.15/ramp=1.15 会把目标抬到 66%，
-	// 而 §INDEX-BLIND 的原话是"关键读数缺失 ⇒ 目标封顶 50%"。所以盲区里两枚放大乘子
-	// 都按 min(x,1) 走：只许缩，不许放。
-	if c.MissingKeyInput {
-		return math.Min(1.0, c.TargetMultiplier)
-	}
 	return c.TargetMultiplier
 }
 
 // timeRamp D7 释放因子；0/NaN/Inf 一律 1.0（未注入 = 今天的行为）。
-// 牛市档 1.15 **大于 1**（2026-12-02），但盲区里同样按 min(x,1) 走（见 targetMultiplier）。
+// 牛市档 1.15 大于 1，**盲区里也照原样放行**（owner 2026-12-02：牛市就是可以顶穿
+// 盲区 50% 的封顶）；bear 的 ≤1 档结构上不会穿透。
 func (c dynBudgetCtx) timeRamp() float64 {
 	if c.TimeRamp <= 0 || math.IsNaN(c.TimeRamp) || math.IsInf(c.TimeRamp, 0) {
 		return 1.0
-	}
-	if c.MissingKeyInput {
-		return math.Min(1.0, c.TimeRamp)
 	}
 	return c.TimeRamp
 }

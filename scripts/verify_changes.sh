@@ -27700,30 +27700,33 @@ python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q -k 'side_time_ramp_i
 	>/dev/null 2>&1 || PY240_RC=$?
 [ "$GO240_RC" = "0" ] && [ "$PY240_RC" = "0" ] || fail240 "非法表没有整表回落（§240 ⑩）"
 
-# ⑪ §SIDE-RAMP-BULL-20261202：牛市单格 1.15（>1 有意）+ 盲区里放大乘子不许穿透 50% 封顶。
-#    正锁：bull 在钟点/latch 两端同值；负锁：两枚放大乘子在 Missing 时都必须被折回 1.0。
+# ⑪ §SIDE-RAMP-BULL-20261202（owner 二次裁决）：牛市单格 1.15 **可以**顶穿盲区 50% 封顶
+#    与 14:00 的 TM 中性化。正锁：bull 两支都保留 1.15；负锁：盲区折回代码不许回潮。
 CNT240=$((CNT240 + 1))
 GO240_RC=0
 go test ./internal/signalctl -run 'TestSideTimeRampBullIgnoresClock' -count=1 >/dev/null 2>&1 || GO240_RC=$?
 [ "$GO240_RC" = "0" ] || fail240 "牛市仍按钟点分档（§240 ⑪）"
 GO240_RC=0
-go test ./internal/engine -run 'TestBlindZoneAmplifiersCannotPierceTheCap' -count=1 >/dev/null 2>&1 || GO240_RC=$?
+go test ./internal/engine -run 'TestBullAmplifiersPierceTheBlindCap|TestFullReleaseOnlyLiftsBullMultiplier' \
+	-count=1 >/dev/null 2>&1 || GO240_RC=$?
 PY240_RC=0
-python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q -k 'blind_zone_ignores_bull_amplifiers or bull_ignores_clock' \
-	>/dev/null 2>&1 || PY240_RC=$?
-[ "$GO240_RC" = "0" ] && [ "$PY240_RC" = "0" ] || fail240 "盲区封顶被 1.15 穿透（§240 ⑪）"
-python3 - <<'PY' || fail240 "盲区折回锚点缺失（§240 ⑪）"
+python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q \
+	-k 'bull_ignores_clock or bull_pierces_the_blind_cap' >/dev/null 2>&1 || PY240_RC=$?
+[ "$GO240_RC" = "0" ] && [ "$PY240_RC" = "0" ] || fail240 "牛市穿透/只抬不压行为腿未过（§240 ⑪）"
+python3 - <<'PY' || fail240 "盲区折回或恒 1.0 中性化回潮（§240 ⑪）"
 import pathlib
-g = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
-assert "if c.MissingKeyInput {" in g and "math.Min(1.0, c.TimeRamp)" in g
-f = pathlib.Path("internal/engine/funds_today.go").read_text(encoding="utf-8")
-assert "if c.Missing {" in f and "math.Min(1.0, c.TargetMultiplier)" in f
+for path in ("internal/engine/engine.go", "internal/engine/funds_today.go"):
+    body = pathlib.Path(path).read_text(encoding="utf-8")
+    assert "math.Min(1.0, c.TimeRamp)" not in body, path + " 盲区折回回潮"
+    assert "math.Min(1.0, c.TargetMultiplier)" not in body, path + " 盲区折回回潮"
+    assert "if c.TargetMultiplier > 1 {" in body, path + " 只抬不压锚点缺失"
 c = pathlib.Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
-assert "if dims:" in c and "ramp = min(ramp, SZ_NEUTRAL)" in c
+assert "ramp = min(ramp, SZ_NEUTRAL)" not in c, "载体盲区折回回潮"
+assert "return tm if tm > SZ_NEUTRAL else SZ_NEUTRAL" in c, "载体只抬不压锚点缺失"
 PY
 
 [ "$B240_FAILED" = "0" ] || exit 1
-echo "ok - §240 §SIDE-RAMP 锁通过（十一判定点：真源单一/五段行为/目标乘在天花板外/T中性/三处默认开/非法表整表回落/牛市单格+盲区不穿透，累计判定点 ${CNT240}）"
+echo "ok - §240 §SIDE-RAMP 锁通过（十一判定点：真源单一/五段行为/目标乘在天花板外/T中性/三处默认开/非法表整表回落/牛市单格+可穿透盲区·只抬不压，累计判定点 ${CNT240}）"
 echo ""
 
 echo "==> 241 §T-LEG-WIRING（2026-11-25 F1–F7：ctx 接线/成本线/分母归因/端到端开腿）..."

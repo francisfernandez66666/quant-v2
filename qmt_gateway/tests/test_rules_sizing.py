@@ -1206,9 +1206,13 @@ def test_target_position_ramp_outside_ceiling():
     assert third == pytest.approx(full * 0.35)
 
 
-def test_target_position_blind_zone_ignores_bull_amplifiers():
-    """2026-12-02: 盲区（MS 被压到 missing_key_target_cap）里，牛市 ramp 1.15 与
-    TM 1.15 都不许把目标抬过那个封顶。与 Go TestBlindZoneAmplifiersCannotPierceTheCap 同义。"""
+def test_target_position_bull_pierces_the_blind_cap():
+    """2026-12-02 owner 二次裁决：**牛市就是可以顶穿盲区 50% 的封顶**。
+
+    盲区里 MS 被压到 missing_key_target_cap(0.50)，bull 的 TM 1.15 × ramp 1.15 会把
+    目标抬到 ~66% —— 这是要的结果（"硬抬高动态仓位的战略仓位"），不是缺陷。
+    与 Go TestBullAmplifiersPierceTheBlindCap 同义。
+    """
     knobs = params(side_policy_enabled=True, side_policy=side_snapshot(mode="bull"))
     ctx = side_ctx(total_asset=100000, market_state=None, emotion_phase=None,
                    index_change_pct=None,
@@ -1216,9 +1220,6 @@ def test_target_position_blind_zone_ignores_bull_amplifiers():
     out = rs.target_position(knobs, ctx)
     assert out is not None
     cap = rs.SIZING_DEFAULTS["missing_key_target_cap"]
-    assert out["target"] <= 100000 * cap + 1e-6, out
-    # 非盲区：1.15 × 1.15 必须原样生效（哪怕被 max_total_position_pct 夹住也算生效）。
-    clear = side_ctx(total_asset=100000, side_target_multiplier=1.15, side_time_ramp=1.15)
-    out2 = rs.target_position(knobs, clear)
-    assert out2 is not None
-    assert out2["target"] > 100000 * cap, out2
+    assert out["target"] > 100000 * cap, out
+    assert out["target"] == pytest.approx(100000 * 0.5 * 1.15 * 1.15, rel=1e-6), out
+    assert out["missing_key_input"] is True

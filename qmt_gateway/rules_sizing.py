@@ -1243,14 +1243,19 @@ def side_policy_state(params, ctx):
 
 
 def side_target_multiplier(params, ctx, intent):
+    """Strategic target multiplier. After full_at the release only LIFTS, never
+    cuts (owner 2026-12-02): a bear TM below 1 goes back to 1.0 (the original
+    meaning of "14:00 no buy controls"), while a bull TM above 1 is KEPT --
+    "bull may pierce the 14:00 TM neutralisation". Mirror of the Go accessors."""
     if intent in ("t_leg", "reduce"):
         return SZ_NEUTRAL
-    if side_buy_full_release(params, (ctx or {}).get("hhmm")):
-        return SZ_NEUTRAL
     st = side_policy_state(params, ctx)
+    tm = float((st or {}).get("target_multiplier") or SZ_NEUTRAL)
+    if side_buy_full_release(params, (ctx or {}).get("hhmm")):
+        return tm if tm > SZ_NEUTRAL else SZ_NEUTRAL
     if not st.get("enabled"):
         return SZ_NEUTRAL
-    return float(st.get("target_multiplier") or SZ_NEUTRAL)
+    return tm
 
 
 # D7 2026-11-25: the time-of-day release table read through literal keys (the
@@ -1510,12 +1515,10 @@ def target_position(params, ctx):
     ramp = _sz_num(ctx.get("side_time_ramp"))
     if ramp is None or ramp <= SZ_ABSTAIN:
         ramp = SZ_NEUTRAL
-    # 2026-12-02: in the blind-spot zone (market capped at missing_key_target_cap)
-    # neither amplifier may pierce that cap -- bull ramp 1.15 and bull TM 1.15
-    # would otherwise turn a 50% cap into ~66%. Mirror of the Go accessors.
-    if dims:
-        ramp = min(ramp, SZ_NEUTRAL)
-        target_multiplier = min(target_multiplier, SZ_NEUTRAL)
+    # 2026-12-02 (owner): bull MAY pierce the blind-spot cap -- "bull is allowed
+    # to push through the 50% blind-zone cap". So no fold-back here: bear's ramp
+    # cells are <=1 by construction and cannot pierce; bull's 1.15 can, on
+    # purpose. `dims` stays in scope for the readout only.
     target = base * min(market * target_multiplier, ceiling) * ramp
     current = held + pending - buy_legs + sell_legs
     if current < SZ_ABSTAIN:

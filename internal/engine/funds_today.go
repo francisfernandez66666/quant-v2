@@ -88,28 +88,25 @@ type sizingCtx struct {
 }
 
 func (c sizingCtx) targetMultiplier() float64 {
-	// 黄金坑回购期：资金卡与下单闸共用同一口径，14:00 后侧策略乘子归 1.0。
+	// 黄金坑回购期：资金卡与下单闸共用同一口径。**只抬不压**（owner 2026-12-02）：
+	// bear 的 TM<1 归 1.0，bull 的 TM>1 保留（牛市可以顶穿 14:00 的中性化）。
 	if signalctl.SideBuyFullRelease(c.At) {
+		if c.TargetMultiplier > 1 {
+			return c.TargetMultiplier
+		}
 		return 1.0
 	}
 	if c.TargetMultiplier <= 0 || math.IsNaN(c.TargetMultiplier) {
 		return 1.0
 	}
-	// §SIDE-RAMP-BULL-20261202：盲区里放大乘子不许穿透 50% 封顶（与 dynBudgetCtx 同源）。
-	if c.Missing {
-		return math.Min(1.0, c.TargetMultiplier)
-	}
 	return c.TargetMultiplier
 }
 
 // timeRamp D7 释放因子；0/NaN/Inf 一律 1.0（未注入 = 今天的行为）。
-// 牛市档 1.15 大于 1，但盲区里按 min(x,1) 走（只许缩，不许放）。
+// 牛市 1.15 在盲区里也照原样放行（owner 2026-12-02：牛市可以顶穿盲区 50% 封顶）。
 func (c sizingCtx) timeRamp() float64 {
 	if c.TimeRamp <= 0 || math.IsNaN(c.TimeRamp) || math.IsInf(c.TimeRamp, 0) {
 		return 1.0
-	}
-	if c.Missing {
-		return math.Min(1.0, c.TimeRamp)
 	}
 	return c.TimeRamp
 }

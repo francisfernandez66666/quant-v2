@@ -19,6 +19,7 @@ package engine
 import (
 	"math"
 	"testing"
+	"time"
 
 	"quant-trading-v2/internal/store"
 )
@@ -120,39 +121,51 @@ func TestTRampNeutral(t *testing.T) {
 	}
 }
 
-// §SIDE-RAMP-BULL-20261202（owner：牛市 ramp 恒 1.15；总的目标仍要跟 ramp 有关）：
-// **盲区里放大乘子不许穿透 50% 封顶**。
+// §SIDE-RAMP-BULL-20261202（owner 2026-12-02 二次裁决）：
+// **牛市就是可以顶穿盲区 50% 的封顶**，也可以顶穿 14:00 的 TM 中性化。
 //
-// 形态：MS 被 applyMissingKeyCap 压到 0.5 之后，bull 的 TM=1.15 与 ramp=1.15 会把
-// 目标抬到 0.5×1.15×1.15≈66%，而 §INDEX-BLIND 的原话是"关键读数缺失 ⇒ 目标封顶 50%"。
-// 所以盲区里两枚放大乘子都按 min(x,1) 走（只许缩）。
-func TestBlindZoneAmplifiersCannotPierceTheCap(t *testing.T) {
-	blind := dynBudgetCtx{MarketScale: 0.5, StockScale: 1.0, TargetMultiplier: 1.15,
+// 形态：MS 被 applyMissingKeyCap 压到 0.5 之后，bull 的 TM=1.15 与 ramp=1.15 把目标
+// 抬到 0.5×1.15×1.15≈66%。owner 明确要这个结果（"硬抬高动态仓位的战略仓位"），
+// 所以两枚放大乘子在盲区里**不再折回**；bear 的档位结构上 ≤1，穿透不了。
+func TestBullAmplifiersPierceTheBlindCap(t *testing.T) {
+	bull := dynBudgetCtx{MarketScale: 0.5, StockScale: 1.0, TargetMultiplier: 1.15,
 		TimeRamp: 1.15, MissingKeyInput: true}
-	if got := blind.targetMultiplier(); got != 1.0 {
-		t.Fatalf("blind zone TM folded to %v want 1.0", got)
+	if got := bull.targetMultiplier(); got != 1.15 {
+		t.Fatalf("bull TM in blind zone folded to %v want 1.15 (owner: may pierce)", got)
 	}
-	if got := blind.timeRamp(); got != 1.0 {
-		t.Fatalf("blind zone ramp folded to %v want 1.0", got)
+	if got := bull.timeRamp(); got != 1.15 {
+		t.Fatalf("bull ramp in blind zone folded to %v want 1.15", got)
 	}
-	// 非盲区：1.15 必须原样通过（否则牛市那档等于没生效）。
-	clear := blind
-	clear.MissingKeyInput = false
-	if got := clear.timeRamp(); got != 1.15 {
-		t.Fatalf("clear-sky ramp=%v want 1.15", got)
-	}
-	if got := clear.targetMultiplier(); got != 1.15 {
-		t.Fatalf("clear-sky TM=%v want 1.15", got)
-	}
-	// sizingCtx 同一个口径（资金卡与开腿共用）。
 	sb := sizingCtx{TargetMultiplier: 1.15, TimeRamp: 1.15, Missing: true}
-	if sb.targetMultiplier() != 1.0 || sb.timeRamp() != 1.0 {
-		t.Fatalf("sizingCtx blind fold broke: tm=%v ramp=%v", sb.targetMultiplier(), sb.timeRamp())
+	if sb.targetMultiplier() != 1.15 || sb.timeRamp() != 1.15 {
+		t.Fatalf("sizingCtx folded: tm=%v ramp=%v", sb.targetMultiplier(), sb.timeRamp())
 	}
-	// 端到端：盲区 50% 封顶 + 两枚 1.15 ⇒ 目标仍恰好是 50%。
+	// 端到端：盲区 50% 封顶 × 1.15 × 1.15 ⇒ 66.125%（这就是 owner 要的数）。
 	target, _, _, _ := fundsTargetCurRoomWithScales(100000, 0.5, 1.0,
 		sb.targetMultiplier(), sb.timeRamp(), nil, nil, nil, rampTargetBook())
-	if math.Abs(target-50000) > 1e-6 {
-		t.Fatalf("blind-zone target=%v want 50000 (cap must hold)", target)
+	if math.Abs(target-66125) > 1 {
+		t.Fatalf("blind-zone bull target=%v want ~66125", target)
+	}
+	// bear 不会穿透：ramp ≤1 且 TM<1。
+	bear := dynBudgetCtx{MarketScale: 0.5, StockScale: 1.0, TargetMultiplier: 0.85,
+		TimeRamp: 0.35, MissingKeyInput: true}
+	bTarget, _, _, _ := fundsTargetCurRoomWithScales(100000, 0.5, 1.0,
+		bear.targetMultiplier(), bear.timeRamp(), nil, nil, nil, rampTargetBook())
+	if bTarget > 50000+1e-6 {
+		t.Fatalf("bear blind-zone target=%v must stay <= 50000", bTarget)
+	}
+}
+
+// 14:00 之后的中性化**只抬不压**：bear 0.85 → 1.0，bull 1.15 → 1.15。
+func TestFullReleaseOnlyLiftsBullMultiplier(t *testing.T) {
+	at := time.Date(2026, 12, 2, 14, 30, 0, 0, time.Local)
+	if got := (dynBudgetCtx{TargetMultiplier: 1.15, At: at}).targetMultiplier(); got != 1.15 {
+		t.Fatalf("bull TM after full release=%v want 1.15", got)
+	}
+	if got := (sizingCtx{TargetMultiplier: 1.15, At: at}).targetMultiplier(); got != 1.15 {
+		t.Fatalf("sizing bull TM after full release=%v want 1.15", got)
+	}
+	if got := (dynBudgetCtx{TargetMultiplier: 0.85, At: at}).targetMultiplier(); got != 1.0 {
+		t.Fatalf("bear TM after full release=%v want 1.0", got)
 	}
 }

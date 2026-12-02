@@ -73,10 +73,17 @@ class TestSideFullRelease(unittest.TestCase):
             (False, "tp_rebuy_block"))
         self.assertTrue(rs.side_buy_allowed(p, _ctx("14:30"), _SIG, "t_leg", 100, True, True, False)[0])
 
-    def test_multipliers_neutral_after_full_at(self):
-        for mode, level, tm in (("bear", 2, 0.85), ("range", 0, 1.0), ("bull", 3, 1.15)):
+    def test_multipliers_after_full_at_only_lift(self):
+        """2026-12-02 owner: after full_at the release only LIFTS, never cuts.
+
+        bear/range TM <= 1 goes back to 1.0 (the 12-01 meaning of "no buy
+        controls"), while bull's 1.15 is KEPT -- bull may pierce the 14:00 TM
+        neutralisation. Style weight stays neutral for every mode.
+        """
+        for mode, level, tm, want in (("bear", 2, 0.85, 1.0), ("range", 0, 1.0, 1.0),
+                                      ("bull", 3, 1.15, 1.15)):
             p = _params(mode=mode, level=level, tm=tm)
-            self.assertEqual(rs.side_target_multiplier(p, _ctx("14:30"), "new"), 1.0)
+            self.assertEqual(rs.side_target_multiplier(p, _ctx("14:30"), "new"), want, mode)
             self.assertEqual(rs.side_style_weight(p, _ctx("14:30"), "right"), 1.0)
             self.assertEqual(rs.side_target_multiplier(p, _ctx("13:59"), "new"), tm)
 
