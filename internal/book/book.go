@@ -17,6 +17,7 @@ package book
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"quant-trading-v2/internal/assetclass"
@@ -88,6 +89,7 @@ type OrderPlan struct {
 	Price    float64 // 参考价
 	SignalID string  // 幂等键（KeyFor 产物）
 	Source   string  // 信号源标识
+	Strategy string  // 战法（归因/预算分池用；空=不分区）
 	Reason   string  // 被削减/拒绝的原因（空=全额）
 }
 
@@ -214,18 +216,179 @@ func (b *RealBook) AllowedAssets() map[string]bool {
 //
 // 未知命名空间返回空串：调用点必须显式判空并拒绝下单（空键会让幂等退化成"每次都新单"）。
 func KeyFor(ns Namespace, code, label string, day time.Time, seq int) string {
+	// 时间版服务引擎买入键：历史上就是裸码 + 紧凑日，归一只发生在这里。
+	bare := code
+	if ns == NsBuy || ns == NsSell {
+		bare = assetclass.NormalizeBareCode(code)
+	}
+	return KeyForDay(ns, bare, label, cntime.DayCompactOf(day), seq)
+}
+
+// KeyForDay 与 KeyFor 同义，但**代码形态与日尺都按调用方给的原文用**（不归一）。
+//
+// 为什么必须有这一版（2026-12-02 施工时抓到）：仓里同时存在两种形态的键——
+//
+//	· 引擎买入键用裸码 + 紧凑日（`buy:600000:dragon:20261202`）；
+//	· 回报回填的买入/卖出键用**完整 TS 码** + 横线日（`buy:600519.SH:...:2026-11-13`）；
+//	· 纸面 t0 键用完整 TS 码 + 紧凑日（`t0:600000.SH:...:20261202:3`）。
+//
+// 归一代码或重排日尺都会**改变已发出委托的键**，当日幂等立刻断（同一天同一腿被当成两笔）。
+// 所以单点化的边界只是"拼接只此一处"：KeyFor（时间版）负责裸码归一，
+// KeyForDay（原文版）负责逐字保留调用方已经算好的形态，两者都不替对方做转换。
+func KeyForDay(ns Namespace, code, label, day string, seq int) string {
+	if day == "" || code == "" {
+		return ""
+	}
 	switch ns {
 	case NsBuy, NsSell:
-		bare := assetclass.NormalizeBareCode(code)
-		if bare == "" {
-			return ""
-		}
-		return fmt.Sprintf("%s:%s:%s:%s", ns, bare, label, cntime.DayCompactOf(day))
+		return fmt.Sprintf("%s:%s:%s:%s", ns, code, label, day)
 	case NsT0:
-		if code == "" || seq <= 0 {
+		if seq <= 0 {
 			return ""
 		}
-		return fmt.Sprintf("%s:%s:%s:%s:%d", ns, code, label, cntime.DayCompactOf(day), seq)
+		return fmt.Sprintf("%s:%s:%s:%s:%d", ns, code, label, day, seq)
 	}
 	return ""
+}
+
+// AllowedAssetsOf 账户级资产准入集合（B9 的纯函数形态）。
+//
+// 口径：A 股恒真（今天的行为不变）；黄金只有"账号开关 ∧ 平台白名单"都成立才进集合。
+// 未来 ETF / 港股各自加一条键即可，**不改执行/风控/持仓任一文件**（B9 的验收口径）。
+//
+// 为什么放在 book 而不是 config：这里是"谁有资格分配目标空间"的判断，属持仓层职责；
+// config 只提供原始开关值。两处调用点（引擎自动派发 / 服务手动单）都问这一处。
+func AllowedAssetsOf(goldLive bool) map[string]bool {
+	out := map[string]bool{assetclass.ClassAShare: true}
+	if goldLive {
+		out[assetclass.ClassGoldETF] = true
+	}
+	return out
+}
+
+// ArbitrateIntents 多路信号源的**统一限额**（B7 的纯函数形态）。
+//
+// 语义（顺序即优先级，先到先得）：
+//   - 卖出一律放行（退出不该被额度挡；可卖量由 Sellable 单独管）；
+//   - 买入按 `room` 顺序扣减：某一笔要得比剩余多 ⇒ 削减到剩余并在 Reason 里写明；
+//   - 削减到 0 ⇒ 该笔**不出现**在计划里（零股委托必被柜台打回，与 T1 闸同一条纪律）；
+//   - `room` 为负按 0 处理（超出目标时不许靠"负数"把后面的单加成更大的正数）。
+//
+// 价格来源由调用方给（`priceOf`），本函数不查行情：它必须能被回测与纸面复用。
+// 返回的计划里 Qty 已按一手取整；`lotOf` 为 nil 时按 assetclass 的默认手数。
+func ArbitrateIntents(intents []Intent, room float64, priceOf func(code string) float64,
+	lotOf func(code string) int) []OrderPlan {
+	if room < 0 {
+		room = 0
+	}
+	if priceOf == nil {
+		priceOf = func(string) float64 { return 0 }
+	}
+	if lotOf == nil {
+		lotOf = assetclass.LotSizeOf
+	}
+	plans := make([]OrderPlan, 0, len(intents))
+	left := room
+	for _, in := range intents {
+		lot := lotOf(in.Code)
+		if lot <= 0 {
+			lot = assetclass.AShareLot
+		}
+		px := priceOf(in.Code)
+		if in.Side != "买入" {
+			// 卖出：原量原样出去（数量由调用方按可卖量先裁过）。
+			if in.Qty > 0 {
+				plans = append(plans, OrderPlan{Code: in.Code, Side: in.Side, Qty: in.Qty,
+					Price: px, Source: in.Source, Strategy: in.Strategy})
+			}
+			continue
+		}
+		want := in.Amount
+		if in.Qty > 0 && px > 0 {
+			want = float64(in.Qty) * px
+		}
+		if want <= 0 || px <= 0 {
+			// 缺价/缺额：不猜（缺价按 0 算会把买入变成"永远 0 股"的假计划）。
+			plans = append(plans, OrderPlan{Code: in.Code, Side: in.Side, Qty: 0,
+				Price: px, Source: in.Source, Strategy: in.Strategy, Reason: "no_price_or_amount"})
+			continue
+		}
+		use := want
+		reason := ""
+		if use > left {
+			use = left
+			reason = "room_clipped"
+		}
+		qty := int(use/px) / lot * lot
+		if qty <= 0 {
+			continue // 不足一手：不生成零股委托
+		}
+		plans = append(plans, OrderPlan{Code: in.Code, Side: in.Side, Qty: qty,
+			Price: px, Source: in.Source, Strategy: in.Strategy, Reason: reason})
+		left -= float64(qty) * px
+		if left <= 0 {
+			left = 0
+		}
+	}
+	return plans
+}
+
+// TPoolInput T 池恒等式的全部输入（owner 2026-12-02 18:1x/18:58 最终口径）。
+// 全部数字必须来自同一轮读数：Total/Ceiling/MS/TM/Ramp 取 `fundsTargetCurRoomWithScales`
+// 的入参，BuyLeg/SellLeg 取同一轮 tLiveBook 的 T 腿净额，不许各自再取一次行情。
+type TPoolInput struct {
+	Total   float64 // A：总资产（现金 + 持仓市值），不再乘天花板
+	Ceiling float64 // C：rules.sizing.max_total_position_pct，≤0 或 >1 归一 1.00
+	MS      float64 // 市场缩放
+	TM      float64 // 侧策略目标乘子（缺省/异常按 1.0）
+	Ramp    float64 // D7 分时释放（缺省/异常按 1.0；bull 1.15 可顶穿天花板）
+	BuyLeg  float64 // 已成交的正 T 买腿市值（战略仓要减去）
+	SellLeg float64 // 已成交的反 T 卖腿市值（战略仓要加回）
+}
+
+// TPoolRoomOf 账户级 T 仓金额的**唯一产出点**（B11 / A6-11）。
+//
+//	D = A × min(MS×TM, C)          动态仓，不含 ramp
+//	S = D × ramp − 正T + 反T       战略仓，T 腿净额与 fundsTargetCurRoom 的 cur 同口径
+//	S ≤ D ⇒ T仓 = A − D
+//	S ≥ D ⇒ T仓 = A − S           顶穿部分从池里扣，负数按 0
+//
+// 这是 owner 三次口述后的最终版：天花板必须参与 min（带天花板的版本），
+// ramp 只在 S 里出现（bear 不走第二支，bull 顶穿才收池）；T 仓是**批准总量**，
+// 单票 T 额度（持仓市值×ratio，ratio∈[25%,50%]）只是申请量，
+// 全局 Σ单票额度 + 黄金战略额度 ≤ T仓，超额 T 腿优先（黄金只能用剩余）。
+func TPoolRoomOf(in TPoolInput) float64 {
+	a := in.Total
+	if a <= 0 || math.IsNaN(a) || math.IsInf(a, 0) {
+		return 0
+	}
+	ceiling := in.Ceiling
+	if ceiling <= 0 || ceiling > 1 || math.IsNaN(ceiling) {
+		ceiling = 1.0
+	}
+	tm := in.TM
+	if tm <= 0 || math.IsNaN(tm) || math.IsInf(tm, 0) {
+		tm = 1.0
+	}
+	ramp := in.Ramp
+	if ramp <= 0 || math.IsNaN(ramp) || math.IsInf(ramp, 0) {
+		ramp = 1.0
+	}
+	ms := in.MS
+	if ms < 0 || math.IsNaN(ms) || math.IsInf(ms, 0) {
+		ms = 0
+	}
+	d := a * math.Min(ms*tm, ceiling)
+	s := d*ramp - in.BuyLeg + in.SellLeg
+	if s < 0 {
+		s = 0
+	}
+	pool := a - d
+	if s > d {
+		pool = a - s
+	}
+	if pool < 0 {
+		return 0
+	}
+	return pool
 }

@@ -189,15 +189,22 @@ type tLiveFunds struct {
 	PendingBuyNote string `json:"pending_buy_note,omitempty"`
 
 	// ── T 仓 ────────────────────────────────────────────────────────────
-	TQuota       float64 `json:"t_quota"`        // T 额度（总资产 × max(0, 1−min(MS,1))）
-	CashT        float64 `json:"cash_t"`         // 可用 T 现金（实盘口径：现金−战略剩余−T冻结）
-	TFrozenCash  float64 `json:"t_frozen_cash"`  // 反 T 冻结专款
-	OpenBuyLegs  float64 `json:"open_buy_legs"`  // 在途正 T 买腿市值
-	OpenSellLegs float64 `json:"open_sell_legs"` // 在途反 T 卖腿市值
-	OpenLegs     int     `json:"open_legs"`      // 在途腿数
-	DoneRounds   int     `json:"done_rounds"`    // 当日已完成轮数
-	PnlNet       float64 `json:"pnl_net"`        // 当日 T 已实现净额（仅 done 轮）
-	PnlGross     float64 `json:"pnl_gross"`      // 当日 T 已实现毛额
+	TQuota float64 `json:"t_quota"` // T 额度（总资产 × max(0, 1−min(MS,1))）
+	// §B11/A6-11（owner 18:1x）：账户级 T 池读数。开关关时 TPoolRoom 仍按恒等式算出供盘中核对，
+	// TPoolSrc 标 "off"；开时标 "total_minus_max_dynamic_strategic" 并接进下单口。
+	TPoolRoom       float64 `json:"t_pool_room,omitempty"`
+	TPoolSrc        string  `json:"t_pool_src,omitempty"`
+	TPoolGold       float64 `json:"t_pool_gold_strategic,omitempty"`
+	TPoolRemain     float64 `json:"t_pool_remain,omitempty"`
+	TPoolQuotaScale float64 `json:"t_pool_quota_scale,omitempty"`
+	CashT           float64 `json:"cash_t"`         // 可用 T 现金（实盘口径：现金−战略剩余−T冻结）
+	TFrozenCash     float64 `json:"t_frozen_cash"`  // 反 T 冻结专款
+	OpenBuyLegs     float64 `json:"open_buy_legs"`  // 在途正 T 买腿市值
+	OpenSellLegs    float64 `json:"open_sell_legs"` // 在途反 T 卖腿市值
+	OpenLegs        int     `json:"open_legs"`      // 在途腿数
+	DoneRounds      int     `json:"done_rounds"`    // 当日已完成轮数
+	PnlNet          float64 `json:"pnl_net"`        // 当日 T 已实现净额（仅 done 轮）
+	PnlGross        float64 `json:"pnl_gross"`      // 当日 T 已实现毛额
 
 	// §LIVE-T-20261116 IndexPct 大盘指数涨跌（%）：T 方向门的"大盘急跌停正 T"判据。
 	// 与 MarketScale 同帧写入，由外脑烘进物理机载体——沙箱零外部输入拿不到指数。

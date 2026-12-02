@@ -33054,16 +33054,21 @@ for p in sorted(pathlib.Path("internal").rglob("*.go")):
 assert len(sites) <= 5, f"板前缀裸字面量位置变多（{len(sites)}>5）：" + ", ".join(sites)
 PY
 
-# ③ 幂等键单点：三种 ns 的形态 golden（buy/sell 裸码 + 紧凑日；t0 带市场后缀 + seq）。
+# ③ 幂等键单点：时间版归一裸码 / 原文版逐字保留，两种口径的 golden（owner 逐字复现令）。
 CNT288=$((CNT288 + 1))
 python3 - <<'PY' || fail288 "幂等键形态漂移（§288 ⑥）"
 import pathlib
 s = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8")
-assert 'return fmt.Sprintf("%s:%s:%s:%s", ns, bare, label, cntime.DayCompactOf(day))' in s
-assert 'return fmt.Sprintf("%s:%s:%s:%s:%d", ns, code, label, cntime.DayCompactOf(day), seq)' in s
+assert 'bare = assetclass.NormalizeBareCode(code)' in s
+assert 'return fmt.Sprintf("%s:%s:%s:%s", ns, code, label, day)' in s
+assert 'return fmt.Sprintf("%s:%s:%s:%s:%d", ns, code, label, day, seq)' in s
+assert "func KeyForDay(ns Namespace, code, label, day string, seq int) string {" in s
+# 负锁：原文版不许归一，否则回报买入键的全码会被改成裸码（两支 server 用例当场红）。
+body = s.split("func KeyForDay(")[1].split("// AllowedAssetsOf")[0]
+assert "NormalizeBareCode" not in body, "KeyForDay 归一了代码，全码键被改"
 t = pathlib.Path("internal/book/book_test.go").read_text(encoding="utf-8")
-for want in ('"buy:600000:dragon:20261202"', '"sell:300750:tp:20261202"',
-             '"t0:600000.SH:buy:20261202:3"'):
+for want in ('"buy:600000:dragon:20261202"', '"buy:600519.SH:factor_composite:2026-11-13"',
+             '"sell:600000.SH:tp:2026-12-02"', '"t0:600000.SH:buy_first:20261202:3"'):
     assert want in t, "键 golden 缺失：" + want
 PY
 [ "${G288_BOOK_RC:-1}" = "0" ] || fail288 "book 行为腿未过（rc=${G288_BOOK_RC}，§288 ⑥）"
@@ -33148,8 +33153,94 @@ G288_T1_RC=0
 go test ./internal/risk -run 'TestT1SellableFollowsAssetSpec|TestT0AssetPassesSameDaySell' -count=1 >/dev/null 2>&1 || G288_T1_RC=$?
 [ "$G288_T1_RC" = "0" ] || fail288 "T+0/T+1 行为腿未过（rc=${G288_T1_RC}，§288 ⑨）"
 
+# ⑩ B6：幂等键单点（三个命名空间都走 book.KeyFor*，且两种日尺逐字复现既有键）。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "幂等键没有单点或形态漂了（§288 ⑩）"
+import pathlib, re
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "book.KeyFor(book.NsBuy, sig.Code, stratKey, time.Now(), 0)" in e
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "book.KeyForDay(book.NsSell, code, leg, day, 0)" in q
+assert "book.KeyForDay(book.NsBuy, ev.Code, strat," in q
+t = pathlib.Path("internal/paper/t_rounds.go").read_text(encoding="utf-8")
+assert 'book.KeyForDay(book.NsT0, pos.Code, mode, day, seq)' in t
+# 负锁：调用点不许再自己拼这三种键。
+for path, pat in (("internal/engine/engine.go", r'fmt.Sprintf\("buy:'),
+                  ("internal/server/qmt.go", r'fmt.Sprintf\("sell:'),
+                  ("internal/paper/t_rounds.go", r'fmt.Sprintf\("t0:')):
+    body = pathlib.Path(path).read_text(encoding="utf-8")
+    assert not re.search(pat, body), "回潮：" + path
+PY
+CNT288=$((CNT288 + 1))
+G288_KEY_RC=0
+go test ./internal/book -run 'KeyFor' -count=1 >/dev/null 2>&1 || G288_KEY_RC=$?
+[ "$G288_KEY_RC" = "0" ] || fail288 "幂等键 golden 未过（rc=${G288_KEY_RC}，§288 ⑩）"
+
+# ⑪ B9：账户级资产准入集合单点；引擎与服务两处同问一个集合；黄金默认不进（fail-closed）。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "资产准入没有单点（§288 ⑪）"
+import pathlib
+b = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8")
+assert "func AllowedAssetsOf(goldLive bool) map[string]bool {" in b
+assert "out := map[string]bool{assetclass.ClassAShare: true}" in b
+e = pathlib.Path("internal/engine/dispatch_live.go").read_text(encoding="utf-8")
+assert "book.AllowedAssetsOf(goldLive)[spec.Class]" in e
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "book.AllowedAssetsOf(goldLive)[assetclass.SpecOf(code, name).Class]" in q
+PY
+CNT288=$((CNT288 + 1))
+G288_ALW_RC=0
+go test ./internal/book -run 'TestAllowedAssetsOf|TestArbitrateIntents' -count=1 >/dev/null 2>&1 || G288_ALW_RC=$?
+[ "$G288_ALW_RC" = "0" ] || fail288 "资产准入/仲裁行为腿未过（rc=${G288_ALW_RC}，§288 ⑪）"
+
+# ⑫ B3：目标/空间三份收敛——公式只有一个实现，三个战略调用点都走它。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "目标算式出现第二份实现（§288 ⑫）"
+import pathlib, re
+f = pathlib.Path("internal/engine/funds_today.go").read_text(encoding="utf-8")
+assert len(re.findall(r"math\.Min\(ms\*targetMultiplier", f)) == 1
+assert f.count("func fundsTargetCurRoomWithScales(") == 1
+sites = 0
+for path in ("internal/engine/funds_today.go", "internal/engine/engine.go",
+             "internal/engine/buy_reserve.go"):
+    body = pathlib.Path(path).read_text(encoding="utf-8")
+    sites += len(re.findall(r"fundsTargetCurRoomWithScales\(", body)) - (
+        1 if path.endswith("funds_today.go") else 0)
+assert sites == 5, "调用点数量变了：%d" % sites
+PY
+
+# ⑯ B11/A6-11（owner 18:1x + 18:58 最终口径）：T 池恒等式 + default-false 双态 + 单票额度三层结构。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "T 池公式/开关形状不对（§288 ⑯）"
+import pathlib
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+assert 'TPoolIdentityEnabled *bool `json:"t_pool_identity_enabled,omitempty"`' in c
+assert "func (s SizingConfig) TPoolIdentityEnabledOf() bool {" in c
+assert "return s.TPoolIdentityEnabled != nil && *s.TPoolIdentityEnabled" in c
+assert "if c.IntradayCapPct > 50 {" in c and "if c.IntradayCapPct < 25 {" in c
+b = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8")
+assert "func TPoolRoomOf(in TPoolInput) float64 {" in b
+body = b.split("func TPoolRoomOf(")[1].split("// AllowedAssetsOf")[0] if "// AllowedAssetsOf" in b.split("func TPoolRoomOf(")[1] else b.split("func TPoolRoomOf(")[1]
+assert "math.Min(ms*tm, ceiling)" in body, "天花板必须参与 min（owner 要带天花板的版本）"
+assert "d*ramp" in body and "s > d" in body, "ramp 必须参与分支判定与顶穿扣减"
+e = pathlib.Path("internal/engine/intraday_t_live.go").read_text(encoding="utf-8")
+assert "book.TPoolRoomOf(book.TPoolInput{" in e
+assert "tPoolGold" in e and "tQuotaScale" in e, "黄金战略额度与单票额度缩放必须接线"
+assert "r.tPoolActive && cashT > r.tPoolRemain" in e, "下单口必须保留现金闸与 T 池取小"
+for k in ("t_pool_cap_pct", "max_positions_by_class", "daily_budget_by_class", "gold_budget_amount"):
+    assert k not in c, "禁止的比例/预算键回潮：" + k
+PY
+CNT288=$((CNT288 + 1))
+G288_TPOOL_RC=0
+go test ./internal/book -run 'TestTPoolRoomOfFinalFormula' -count=1 >/dev/null 2>&1 || G288_TPOOL_RC=$?
+[ "$G288_TPOOL_RC" = "0" ] || fail288 "T 池恒等式 golden 未过（rc=${G288_TPOOL_RC}，§288 ⑯）"
+CNT288=$((CNT288 + 1))
+G288_TPOOL_SW_RC=0
+go test ./internal/engine -run 'TestTLiveTPoolIdentitySwitch' -count=1 >/dev/null 2>&1 || G288_TPOOL_SW_RC=$?
+[ "$G288_TPOOL_SW_RC" = "0" ] || fail288 "T 池双态行为腿未过（rc=${G288_TPOOL_SW_RC}，§288 ⑯）"
+
 [ "${B288_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用 / T+N 按资产，累计判定点 ${CNT288}）"
+echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态与单点 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用 / T+N 按资产 / 资产准入集合 / 目标单实现 / T 池恒等式双态，累计判定点 ${CNT288}）"
 
 # ── §289 §MULTI-TENANT-OPS（2026-12-02：运维面——回执带 uid / 逐账号验收 / 第20探针 / 花名册）──
 # 对应方案 §5.8 §289 的**已落地部分**（A4-1..A4-5；A4-6「新告警规则」按裁决**不新增**——
@@ -33538,11 +33629,13 @@ python3 - <<'PY' || fail290b "资产门判据不完整（§290b ③）"
 import pathlib
 e = pathlib.Path("internal/engine/dispatch_live.go").read_text(encoding="utf-8")
 body = e.split("func (e *Engine) tradableLiveFor(")[1].split("\n}")[0]
-assert "assetclass.SpecOf(code, name)" in body and "spec.TradableLive" in body
+# B9（2026-12-02）：准入集合收进 book.AllowedAssetsOf，引擎/服务两处同问一个集合。
+assert "assetclass.SpecOf(code, name)" in body
+assert "book.AllowedAssetsOf(goldLive)[spec.Class]" in body
 assert "GoldLiveEnabledFor(userID)" in body and "GoldLiveApprovedFor(userID)" in body
 s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
 sb = s.split("func (s *Server) tradableLiveFor(")[1].split("\n}")[0]
-assert "assetclass.SpecOf(code, name).TradableLive" in sb
+assert "book.AllowedAssetsOf(goldLive)[assetclass.SpecOf(code, name).Class]" in sb
 assert "GoldLiveEnabledFor(uid)" in sb and "GoldLiveApprovedFor(uid)" in sb
 PY
 

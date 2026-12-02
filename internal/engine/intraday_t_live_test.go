@@ -1170,3 +1170,30 @@ func TestTLiveAnchorProvenanceGatesTicket(t *testing.T) {
 		})
 	}
 }
+
+// TestTLiveTPoolIdentitySwitch T 池双态：缺省关＝今天行为（不激活、无池读数）；
+// 显式开＝账户级池算出且单票申请额度被池约束（owner 2026-12-02 18:1x/18:58）。
+func TestTLiveTPoolIdentitySwitch(t *testing.T) {
+	f := newTLiveFix(t, 10, 30, nil)
+	f.seedPosition("600000", "浦发银行", 1000, 10, 10)
+	q := f.quotes(f.quote("600000", "浦发银行", 10, 10, 10.5, 9.5, 10))
+	p := f.params(nil)
+
+	// 关：prepareTPool 是空操作，quota 仍用旧 TQ 公式。
+	rOff := f.round(p, q)
+	if rOff.tPoolActive || rOff.tPool != 0 || rOff.tQuotaScale != 1 {
+		t.Fatalf("开关缺省必须关：active=%v pool=%v scale=%v", rOff.tPoolActive, rOff.tPool, rOff.tQuotaScale)
+	}
+
+	// 开：同一份夹具重装配，T 池必须激活并给出非负硬帽。
+	sc := dynSizingCfg()
+	sc.TPoolIdentityEnabled = dynBoolPtr(true)
+	f.e.SetCfgMgr(config.NewManagerWithRules(&config.Rules{Sizing: sc}))
+	rOn := f.round(p, q)
+	if !rOn.tPoolActive || rOn.tPool < 0 {
+		t.Fatalf("开关打开必须激活 T 池：active=%v pool=%v blocked=%q", rOn.tPoolActive, rOn.tPool, rOn.tPoolBlocked)
+	}
+	if rOn.tQuotaScale <= 0 || rOn.tQuotaScale > 1 {
+		t.Fatalf("单票额度缩放必须落在 (0,1]：%v", rOn.tQuotaScale)
+	}
+}

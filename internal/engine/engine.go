@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/cluster"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
@@ -3077,7 +3078,15 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 	// source the admission probe uses), closing the fork where same-Type-but-different-ID rules passed
 	// one merged admission yet carried two distinct buy keys (theoretical double-order per day).
 	stratKey := signalctl.StrategyKeyOf(sig)
-	id := fmt.Sprintf("buy:%s:%s:%s", pureTsCode(sig.Code), stratKey, data.TradingDayDate(time.Now()))
+	// §POSITION-LAYER B6（2026-12-02）：幂等键改由 `book.KeyFor` **单点**生成。
+	// 形态逐字不变（`buy:<裸码>:<战法>:<YYYYMMDD>`），golden 由 book 包与 §288 双锁；
+	// 单点化的意义是"以后新增一路信号源只加一个 Namespace，不再各处拼字符串"。
+	id := book.KeyFor(book.NsBuy, sig.Code, stratKey, time.Now(), 0)
+	if id == "" {
+		// 空键会让幂等退化成"每次都新单"——宁可不下这一单，也不下发一张不可对账的委托。
+		log.Printf("[engine] §B6 幂等键为空，跳过本次买入 code=%q strat=%q", sig.Code, stratKey)
+		return
+	}
 	// §P0-5（2026-10-30）：入队前占住本单金额。占位动作必须与"定量"同 goroutine——
 	// 下一笔信号在同一轮里定量时才能看见它（async 落库前的那段空窗就是当天穿透的根因）。
 	// worker 完成/失败即释放；进程异常退出的残留在 TTL 后自动过期。

@@ -38,10 +38,13 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/assetclass"
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/paper"
+	"quant-trading-v2/internal/signalctl"
 	"quant-trading-v2/internal/store"
 	"quant-trading-v2/internal/trading"
 )
@@ -222,6 +225,14 @@ type tLiveRound struct {
 	cashOK    bool
 	capBase   float64 // 反 T 总量帽分母 = min(总资产, 持仓总市值)
 
+	// §B11 / A6-11（owner 18:1x + 18:58）：账户级 T 池与单票额度仲裁。
+	tPoolActive  bool    // 开关打开且本轮输入齐 ⇒ 走恒等式；否则逐字走今天的口径
+	tPool        float64 // 账户硬池 T仓 = A − max(D,S)
+	tPoolGold    float64 // 黄金战略额度 = 黄金持仓市值 + 黄金在途买单（剔黄金 T 腿）
+	tPoolRemain  float64 // T 腿优先后剩余 = max(0, T仓 − 黄金战略额度 − 在途 T 占额)
+	tQuotaScale  float64 // 单票额度缩放 = min(1, 剩余池 / Σ单票申请额度)
+	tPoolBlocked string  // 在途/读数不可得的原因（非空 ⇒ 本轮不开腿，fail-closed）
+
 	legFactsCache map[string]map[string]*tLiveLegFact // 交易日 → 键 → 成交事实
 	ordersCache   map[string]map[string][]store.RealOrder
 	dayBlocked    bool
@@ -324,6 +335,8 @@ func (e *Engine) newTLiveRoundWith(uid string, ctrl *trading.Controller, quotes 
 	r.capBase = math.Min(r.totalAssetsOf(), holdValue)
 	r.book = st.bookValue(r.prices)
 	r.cash, r.cashOK = ctrl.AvailableCash()
+	// §B11：T 池必须在任何开腿判定之前算好（开关关时是空操作，不改变今天的行为）。
+	r.prepareTPool()
 	// §CANCEL-STATE（2026-10-28）禁挂单窗口闸：T 的两腿是**串行**的（先买后卖或先卖后买），
 	// 第二腿若撞上窗口被拒，第一腿已经成交 → 裸腿（只买没卖/只卖没买），这是最坏的形态。
 	// 所以窗口闸必须落在"开第一腿之前"，而不是指望 PlaceOrder 逐腿兜住。
@@ -358,6 +371,8 @@ func (e *Engine) newTLiveRoundWith(uid string, ctrl *trading.Controller, quotes 
 		r.canOpen, r.openWhy = false, "熔断日两向都不开新腿（在途腿按收摊处理）："+blockWhy
 	case !r.cashOK:
 		r.canOpen, r.openWhy = false, "可用资金口径不可得（§M12-A 同源 fail-close）"
+	case r.tPoolActive && r.tPoolBlocked != "":
+		r.canOpen, r.openWhy = false, r.tPoolBlocked
 	case r.total <= 0 || r.capBase <= 0:
 		r.canOpen, r.openWhy = false, "总资产/持仓市值读数不可得：额度分母缺失不开腿"
 	default:
@@ -404,9 +419,34 @@ func (r *tLiveRound) publishTFunds() {
 	cashT, _ := r.cashForT() // 口径不可得时回 0（cash_ok 字段已经说明"不可得"，不拿 0 冒充）
 	_, done, _, _, openNow, pnlNet, pnlGross := r.st.dayLedger()
 	at := r.now.Format(time.RFC3339)
+	// §B11：读数两态都算（关时也能在盘中核对金额），但只在开关开时才接进下单口。
+	poolReading := 0.0
+	poolSrc := "off"
+	if r != nil && r.e != nil && r.total > 0 {
+		sc := r.e.sizingConfigFor(r.uid)
+		// 读数走现成的侧策略快照（纯读锁），不触发 sizingContextFor 的行情装配——
+		// 关时也要能看金额，但不能因为"只是看一眼"就在无行情夹具里炸掉。
+		side := r.e.SidePolicySnapshot()
+		poolReading = book.TPoolRoomOf(book.TPoolInput{
+			Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketScale,
+			TM:     signalctl.TargetMultiplierForIntent(side, "new"),
+			Ramp:   signalctl.SideTimeRamp(side, r.now),
+			BuyLeg: r.book.BuyLegValue, SellLeg: r.book.SellLegValue,
+		})
+		if sc.TPoolIdentityEnabledOf() {
+			poolSrc = "total_minus_max_dynamic_strategic"
+		}
+	}
 	r.st.updateFunds(func(f *tLiveFunds) {
 		f.TAt = at
 		f.TQuota = tQuota
+		f.TPoolRoom = poolReading
+		f.TPoolSrc = poolSrc
+		if r.tPoolActive {
+			f.TPoolGold = r.tPoolGold
+			f.TPoolRemain = r.tPoolRemain
+			f.TPoolQuotaScale = r.tQuotaScale
+		}
 		f.CashT = cashT
 		f.TFrozenCash = r.book.FrozenCash
 		f.OpenBuyLegs = r.book.BuyLegValue
@@ -1493,13 +1533,19 @@ func (r *tLiveRound) quota(code string, pos store.RealPosition, q *data.StockInf
 	if price <= 0 {
 		return "", 0, "无有效现价"
 	}
-	capQty := tLLotFloor(paper.T0Cap(pos.Qty, r.p.CapPct/100.0))
-	if capQty < tLMinBaseKeep {
-		return "", 0, fmt.Sprintf("单票 T 帽（%.0f%%）不足 1 手", r.p.CapPct)
+	capPct := r.p.CapPct
+	if r.tPoolActive {
+		capPct *= r.tQuotaScale // Σ单票申请额度超出池时等比缩，T 腿优先
 	}
-	// T 仓额度 TQ = 总资产 × max(0, 1 − min(MS,1))：额度是"最多能开多少"，与门槛相互独立。
+	capQty := tLLotFloor(paper.T0Cap(pos.Qty, capPct/100.0))
+	if capQty < tLMinBaseKeep {
+		return "", 0, fmt.Sprintf("单票 T 帽（%.0f%%）不足 1 手", capPct)
+	}
+	// 账户级硬帽：开关开时取 T 池剩余（已扣黄金与在途腿）；关时逐字走旧的 TQ 公式。
 	tqQty := 0
-	if ms := math.Min(r.p.MarketScale, 1.0); ms < 1 {
+	if r.tPoolActive {
+		tqQty = tLLotFloor(int(r.tPoolRemain / price))
+	} else if ms := math.Min(r.p.MarketScale, 1.0); ms < 1 {
 		tqQty = tLLotFloor(int((r.total * (1 - ms)) / price))
 	}
 	if buyDir {
@@ -1554,6 +1600,72 @@ func (r *tLiveRound) quota(code string, pos store.RealPosition, q *data.StockInf
 	return tLDirSell, qty, ""
 }
 
+// prepareTPool 开关打开时把账户级 T 池与单票额度仲裁一次算好（owner 18:1x/18:58）。
+//
+// 三层结构：T仓 = A − max(D,S)（book.TPoolRoomOf 单点）；黄金战略额度先从池里扣
+// （T 腿优先）；剩下按 Σ单票申请额度缩放，保证 Σ批准的 T 额度 + 黄金战略额度 ≤ T仓。
+// 任何读数不可得都 fail-closed：tPoolBlocked 非空 ⇒ 本轮不开腿，绝不按 0 额度放行。
+func (r *tLiveRound) prepareTPool() {
+	r.tQuotaScale = 1
+	if r == nil || r.e == nil {
+		return
+	}
+	sc := r.e.sizingConfigFor(r.uid)
+	if !sc.TPoolIdentityEnabledOf() {
+		return // 缺省关：今天的行为逐字不变
+	}
+	// TM/ramp 从现成的侧策略快照取（与资金帧读数同源），MS 用本轮 T 参数的同一份读数；
+	// 不在这里再触发一次 regime 装配（那会让"只算额度"依赖行情链路，夹具里也无法验）。
+	side := r.e.SidePolicySnapshot()
+	r.tPoolActive = true
+	r.tPool = book.TPoolRoomOf(book.TPoolInput{
+		Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketScale,
+		TM:     signalctl.TargetMultiplierForIntent(side, "new"),
+		Ramp:   signalctl.SideTimeRamp(side, r.now),
+		BuyLeg: r.book.BuyLegValue, SellLeg: r.book.SellLegValue,
+	})
+	// 黄金战略额度：持仓市值 + 黄金在途买单（剔黄金 T 腿），与 fundsTargetCurRoom 的 cur 同口径。
+	for code, pos := range r.positions {
+		if pos.Qty <= 0 || assetclass.SpecOf(code, pos.Name).Class != assetclass.ClassGoldETF {
+			continue
+		}
+		r.tPoolGold += r.prices[code] * float64(pos.Qty)
+	}
+	pend, err := r.db.PendingBuys(r.uid, r.dash)
+	if err != nil {
+		r.tPoolBlocked = "T 池仲裁：黄金在途买单读不到（fail-closed）"
+		return
+	}
+	for _, pb := range pend {
+		if pb.IntradayT || assetclass.SpecOf(pb.Code, "").Class != assetclass.ClassGoldETF {
+			continue
+		}
+		r.tPoolGold += pb.Price * float64(pb.Remain)
+	}
+	remain := r.tPool - r.tPoolGold - r.book.BuyLegValue
+	if remain < 0 {
+		remain = 0
+	}
+	r.tPoolRemain = remain
+	capPct := r.p.CapPct
+	if capPct <= 0 {
+		capPct = 50
+	}
+	sum := 0.0
+	for code, pos := range r.positions {
+		if pos.Qty > 0 {
+			sum += r.prices[code] * float64(pos.Qty) * capPct / 100
+		}
+	}
+	if sum > remain {
+		if sum <= 0 {
+			r.tPoolBlocked = "T 池仲裁：单票申请额度不可得（fail-closed）"
+		} else {
+			r.tQuotaScale = remain / sum
+		}
+	}
+}
+
 // cashForT T 可用现金（§8.3）：可用现金 − 战略剩余空间 − 反 T 冻结专款。
 func (r *tLiveRound) cashForT() (float64, string) {
 	if !r.cashOK {
@@ -1563,6 +1675,10 @@ func (r *tLiveRound) cashForT() (float64, string) {
 	cashT := r.cash - room - r.book.FrozenCash
 	if cashT < 0 {
 		cashT = 0
+	}
+	// §B11：账户级 T 池是第二道硬帽（T 腿优先，黄金已先扣），与现金闸取小。
+	if r.tPoolActive && cashT > r.tPoolRemain {
+		cashT = r.tPoolRemain
 	}
 	if cashT < r.p.FeeBufferPct {
 		return 0, fmt.Sprintf("T 可用现金 %.0f 不足 1 手（战略剩余空间 %.0f 与反 T 冻结专款 %.0f 优先）",

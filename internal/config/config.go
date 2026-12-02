@@ -2273,6 +2273,10 @@ type SizingConfig struct {
 	// 本值只做**极端行情下的额外上限**（owner：大牛市满仓也不是不行，故默认放到 1.00）。
 	// English: now the ceiling of the account target position, not a per-trade multiplier.
 	MaxTotalPositionPct float64 `json:"max_total_position_pct"`
+	// TPoolIdentityEnabled **T 池恒等式开关**（owner 2026-12-02 18:1x 裁决，缺省 false）。
+	// true 才把"T 仓 = 总资产 − max(动态仓, 战略仓)"接进下单口；false 时恒等式只出读数，
+	// 下单逐字走今天的每票比例口径。必须是指针：缺键读 false，稀疏 merge 不会悄悄翻出厂档。
+	TPoolIdentityEnabled *bool `json:"t_pool_identity_enabled,omitempty"`
 	// PerTradePositionPct 单笔基准仓位（占**总资产**比例，默认 0.10）。
 	// §DYN-SIZE v4 新增：旧模型没有这个数——单笔金额＝总资产×Base×Scale，Scale 中性 1.0 时
 	// 单笔可用满权益（owner 报的"新委托将近半仓、成交即满仓"）。现在单笔上限先由本键钉死，
@@ -2509,16 +2513,20 @@ func (c TConfig) TSellFirst() bool {
 	return false
 }
 
-// TIntradayCapPct 单票做 T 上限（占该股当前持仓 %）：≤0 回落 50；**上界封顶 70**。
-// 封 70 是 owner「反 T 必须留 50~70% 底仓」的反面约束——不允许把该键配成 100 卖光底仓，
-// 也不允许越界值静默生效（方案 §8.8 的非对称区间：放宽方向有封顶）。
+// TIntradayCapPct 单票做 T 上限（占该股当前持仓 %）：合法区间 **[25, 50]**（owner 2026-12-02 18:58）。
+// ≤0 回落出厂 50；>50 钳 50（不许放宽到卖光底仓）；0<v<25 钳 25（不许把每票额度压到形同虚设）。
+// 这是**单票申请额度**，不是账户总额度——total 由 `Book.TPoolRoomOf` 的 T 池批准。
 func (c *TConfig) TIntradayCapPct() float64 {
-	if c.IntradayCapPct > 70 {
-		c.noteFallback("intraday_cap_pct", 70)
-		return 70
+	if c.IntradayCapPct > 50 {
+		c.noteFallback("intraday_cap_pct", 50)
+		return 50
 	}
 	if c.IntradayCapPct <= 0 {
 		return defaultTIntradayCapPct
+	}
+	if c.IntradayCapPct < 25 {
+		c.noteFallback("intraday_cap_pct", 25)
+		return 25
 	}
 	return c.IntradayCapPct
 }
@@ -3120,6 +3128,12 @@ func (s SizingConfig) BudgetModeDrift() string {
 // DynamicBudgetOn 动态预算是否开启。
 // English: whether the dynamic budget pipeline is active.
 func (s SizingConfig) DynamicBudgetOn() bool { return s.BudgetModeOf() == "dynamic" }
+
+// TPoolIdentityEnabledOf T 池恒等式开关的生效值：缺键/显式 false 都是关。
+// 这是钱路径开关，缺省必须保守（关）；owner 要看过盘中读数再显式打开。
+func (s SizingConfig) TPoolIdentityEnabledOf() bool {
+	return s.TPoolIdentityEnabled != nil && *s.TPoolIdentityEnabled
+}
 
 // ModeOf 归一化合成口径：仅 "power_mean" 走新合成，其余按 product。
 // English: normalizes the synthesis mode; anything other than "power_mean" is product.

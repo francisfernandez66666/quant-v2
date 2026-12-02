@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/assetclass"
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/signalctl"
@@ -65,13 +66,10 @@ func filterLiveEligibleBuys(in []combat_agent.Signal,
 // 判据单点：dispatch 过滤、手动下单 403、载体准入都问这一处（server 侧包一层同名函数）。
 func (e *Engine) tradableLiveFor(userID, code, name string) bool {
 	spec := assetclass.SpecOf(code, name)
-	if spec.TradableLive {
-		return true
-	}
-	if e.cfgMgr == nil {
-		return false
-	}
-	return e.cfgMgr.GoldLiveEnabledFor(userID) && e.cfgMgr.GoldLiveApprovedFor(userID)
+	goldLive := e.cfgMgr != nil && e.cfgMgr.GoldLiveEnabledFor(userID) &&
+		e.cfgMgr.GoldLiveApprovedFor(userID)
+	// B9：准入集合是持仓层的单点（A 股恒真、黄金按两项开关、未来资产各加一键）。
+	return book.AllowedAssetsOf(goldLive)[spec.Class]
 }
 
 // dispatchLiveSource 与 dispatchLive 同语义，额外声明调用方是否允许消费当日影子读数。

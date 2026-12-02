@@ -26,6 +26,7 @@ import (
 
 	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/auth"
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
@@ -1311,8 +1312,8 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		tradedAt := reportStampFromParts(ev.TradedAt, ev.At)
 		if fillSignalID == "" && strings.TrimSpace(ev.Remark) != "" {
 			if strat := carrierRemarkStrategy(ev.Remark); strat != "" && tradeSide == "买入" {
-				fillSignalID = fmt.Sprintf("buy:%s:%s:%s", ev.Code, strat,
-					tradeDayOfTradedAt(tradedAt))
+				fillSignalID = book.KeyForDay(book.NsBuy, ev.Code, strat,
+					tradeDayOfTradedAt(tradedAt), 0)
 			}
 		}
 		// §TP-LADDER-20261124 卖出成交补归因：载体卖出原来**恒为空 signal_id**
@@ -2715,7 +2716,8 @@ func carrierSellFillSignalID(code, leg, tradedAt string) string {
 	if len(day) != 10 || day[4] != '-' || day[7] != '-' {
 		return ""
 	}
-	return fmt.Sprintf("sell:%s:%s:%s", code, leg, day)
+	// §POSITION-LAYER B6：卖出幂等键同走 `book.KeyFor`（形态逐字不变）。
+	return book.KeyForDay(book.NsSell, code, leg, day, 0)
 }
 
 // carrierRemarkRuleTag 备注中段的因子规则号（`fac_160`），没有则空串。
@@ -3130,11 +3132,8 @@ func (s *Server) handleQMTTrades(w http.ResponseWriter, r *http.Request) {
 // 参数顺序/语义必须逐字相同；门禁 §290 有一条等值锁盯着这件事。
 // 非黄金资产不看 ②③：今天的行为一字不变（§274 的个股路径不受影响）。
 func (s *Server) tradableLiveFor(uid, code, name string) bool {
-	if assetclass.SpecOf(code, name).TradableLive {
-		return true
-	}
-	if s.cfg == nil || uid == "" {
-		return false
-	}
-	return s.cfg.GoldLiveEnabledFor(uid) && s.cfg.GoldLiveApprovedFor(uid)
+	goldLive := s.cfg != nil && uid != "" &&
+		s.cfg.GoldLiveEnabledFor(uid) && s.cfg.GoldLiveApprovedFor(uid)
+	// B9：与引擎问同一个集合（持仓层单点），不许在这里再写一份"黄金类就放/就拦"。
+	return book.AllowedAssetsOf(goldLive)[assetclass.SpecOf(code, name).Class]
 }

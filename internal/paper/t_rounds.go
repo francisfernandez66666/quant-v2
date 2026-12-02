@@ -44,6 +44,7 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
@@ -1291,7 +1292,9 @@ func (e *Engine) newTRoundLocked(pos *Position, mode, leg string, qty int, price
 	day string, now time.Time, rd tReadings, sigID, reason string) *TRound {
 	seq := e.tRoundsUsedLocked(pos.Code, day) + 1
 	r := TRound{
-		ID:       fmt.Sprintf("t0:%s:%s:%s:%d", pos.Code, mode, day, seq),
+		// §POSITION-LAYER B6：t0 键改由 `book.KeyForDay` 单点生成（形态逐字不变：
+		// 带市场后缀 + 日尺按调用方字符串原样，见 book.KeyForDay 的注释）。
+		ID:       book.KeyForDay(book.NsT0, pos.Code, mode, day, seq),
 		Code:     pos.Code,
 		Name:     pos.Name,
 		Mode:     mode,
