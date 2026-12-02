@@ -24279,10 +24279,18 @@ CNT205=0
 
 # ① Go 真源与纸面判据。
 CNT205=$((CNT205 + 1))
-grep -qF 'var anchorTicketSources = []string{AnchorSourceFirstBuyOrder, AnchorSourceFirstLot, AnchorSourceCostFallback}' internal/store/real_positions.go \
-	|| fail205 "store 锚点白名单未收 cost_fallback（AnchorTicket 仍会把物理机持仓挡在门外）"
+python3 - <<'PY' || fail205 "store 锚点白名单与四档清单不一致（§205 ①）"
+import pathlib
+b = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+i = b.index("var anchorTicketSources = []string{")
+j = b.index("}", i)
+seg = b[i:j]
+for k in ("AnchorSourceFirstBuyOrder", "AnchorSourceFirstLot", "AnchorSourceCostFallback", "AnchorSourceCounterSnapshot"):
+    assert k in seg, "缺档 " + k
+assert 'AnchorSourceCounterSnapshot = "counter_snapshot"' in b, "常量未定义"
+PY
 CNT205=$((CNT205 + 1))
-grep -qF 'p.AnchorSource == anchorSourceCostFallback ||' internal/paper/anchor_backfill.go \
+grep -qF 'p.AnchorSource == anchorSourceCostFallback || p.AnchorSource == anchorSourceCounterSnapshot ||' internal/paper/anchor_backfill.go \
 	|| fail205 "paper AnchorTicket 未同步 cost_fallback（两本账判据分家）"
 CNT205=$((CNT205 + 1))
 if grep -qF 'AnchorSourceCostFallback, false}' internal/store/t_live_readmodel_test.go; then
@@ -24295,16 +24303,16 @@ PARAM205=$(/usr/local/bin/python3 - <<'PY'
 import json
 p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8")).get("params") or {}
 vals = [str(v) for v in (p.get("t_anchor_ok_sources") or [])]
-want = ["first_buy_order", "first_lot", "cost_fallback"]
+want = ["first_buy_order", "first_lot", "cost_fallback", "counter_snapshot"]
 print("OK" if vals == want else "BAD:" + ",".join(vals))
 PY
 )
 [ "${PARAM205:-}" = "OK" ] || fail205 "载体烘参 t_anchor_ok_sources 与 Go 清单不一致：${PARAM205:-<空>}"
 CNT205=$((CNT205 + 1))
-grep -qF "'t_anchor_ok_sources': ['first_buy_order', 'first_lot', 'cost_fallback']," qmt_gateway/local_executor.py \
+grep -qF "'t_anchor_ok_sources': ['first_buy_order', 'first_lot', 'cost_fallback', 'counter_snapshot']," qmt_gateway/local_executor.py \
 	|| fail205 "local_executor 兜底表未收 cost_fallback（参数文件缺失时 T 会静默不开）"
 CNT205=$((CNT205 + 1))
-grep -qF 'T_ANCHOR_OK_SOURCES = ("first_buy_order", "first_lot", "cost_fallback")' scripts/carrier_hot_reload_gz.py \
+grep -qF 'T_ANCHOR_OK_SOURCES = ("first_buy_order", "first_lot", "cost_fallback", "counter_snapshot")' scripts/carrier_hot_reload_gz.py \
 	|| fail205 "热更新兜底白名单未收 cost_fallback（锚点簿会漏掉那台机器上唯一的持仓）"
 CNT205=$((CNT205 + 1))
 grep -qF 'def _t_anchor_ok_sources():' scripts/carrier_hot_reload_gz.py \
@@ -24344,6 +24352,11 @@ grep_q '^ok' G205C || { echo "--- FAIL: §205 实盘 T 锚点行为腿：$(print
 CNT205=$((CNT205 + 1))
 P205=$( cd qmt_gateway && /usr/local/bin/python3 -m pytest tests/test_rules_t.py -q -k anchor 2>&1 || true )
 grep_q '2 passed' P205 || { echo "--- FAIL: §205 rules_t 锚点两例未跑满：$(printf '%s\n' "$P205" | tail -6)"; B205_FAILED=1; }
+
+# (5) 2026-12-03 expand: counter_snapshot provenance must be covered as "can open T".
+CNT205=$((CNT205 + 1))
+grep -qF 'AnchorSourceCounterSnapshot, true' internal/engine/intraday_t_live_test.go \
+	|| fail205 "counter_snapshot can-open-T behaviour assertion missing (§205 5)"
 
 [ "$B205_FAILED" = "0" ] || exit 1
 echo "ok - §205 §20261118-T-ANCHOR-COSTFALLBACK 锁通过（Go/纸面/烘参/热更新四处同源 + none/空来源负锁 + Go3/Py2 行为腿，累计判定点 ${CNT205}）"
@@ -33044,7 +33057,8 @@ CNT285=$((CNT285 + 1))
 python3 - <<'PY' || fail285 "SSH 兜底腿/用例缺件（§285 ⑬）"
 import pathlib
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
-assert 'if ACCOUNT_UID != DEFAULT_ACCOUNT_UID:' in s
+assert 'if ACCOUNT_UID != DEFAULT_ACCOUNT_UID and not os.environ.get("BOX_SSH_HOST_%s" % ACCOUNT_UID):' in s, "non-owner account must be admitted by its own host map"
+assert 'os.environ.get("BOX_SSH_HOST_%s" % ACCOUNT_UID)' in s, "per-uid host map lookup missing"
 assert 'print("HOTRELOAD_SSH_SKIP reason=non_owner_account uid=%s" % ACCOUNT_UID)' in s
 assert pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").exists()
 PY
@@ -33968,6 +33982,19 @@ assert "FANOUT_PUBLISH_DONE" in f and "stagger=" in f
 h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 assert "def publish_pending()" in h and "_publish_pending_path" in h
 assert "HOTRELOAD_GZ_BAKED_ONLY" in h
+PY
+
+# (11) 2026-12-03 expand: market-level moneyflow writes only under the lease holder.
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "moneyflow write not gated by lease holder (§291 11)"
+import pathlib
+b = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+i = b.index("func (e *Engine) fillFlowMoney(")
+j = b.index(chr(10) + "}" + chr(10), i)
+seg = b[i:j]
+assert "flowWriter := e.sideHolder(now)" in seg, "lease check missing"
+assert "e.d1Store != nil && flowWriter" in seg, "sector write not gated"
+assert "flowWriter && (mktDelta != nil || secDelta != nil)" in seg, "market/sector write not gated"
 PY
 
 [ "${B291_FAILED:-0}" = "0" ] || exit 1
