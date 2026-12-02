@@ -257,6 +257,15 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         self.assertEqual(self.mod._read_json(self.mod.SIDE_POLICY_DEFERRED), {})
         self.assertFalse(os.path.exists(self.mod.SIDE_POLICY_REQ))
 
+    def _t_bake_digest(self):
+        """与生产同源：t_bake 摘要含锚点/宏观/信号码/**资产规格与准入集合**（A6-8 起）。
+        漏掉 s/t 两维会让夹具的 sha 与真实载荷不一致，测试就进不了早退分支。"""
+        import hashlib
+        specs, live = self.mod.bake_asset_specs()
+        return hashlib.sha256(json.dumps(
+            {"a": {}, "m": {}, "c": self.mod.T_SIGNAL_CODES, "s": specs, "t": live},
+            ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16]
+
     # _early_fixture 构造 SHA 相同的早退夹具，区分待发 latch 与已发布载荷。
     def _early_fixture(self, latch=True, pending_version="v179-20261124"):
         build = tempfile.mkdtemp()
@@ -296,8 +305,7 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         payload = {"wl": ["dragon"], "rules": [], "bearish": [], "bullish": {},
                    "force_sell": [], "reversal": hashlib.sha256(b"[]").hexdigest()[:16],
                    "signal_pool": [], "precalc": {}, "sector_map": {}, "buy_codes": [],
-                   "t_bake": hashlib.sha256(json.dumps({"a": {}, "m": {}, "c": self.mod.T_SIGNAL_CODES},
-                       ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16],
+                   "t_bake": self._t_bake_digest(),
                    "tp_plan": self.mod.tp_plan_digest({}),
                    "flow_snapshot": self.mod.flow_snapshot_digest({}),
                    "side_policy": self.mod.side_policy_digest(merged), "side_policy_enabled": True,

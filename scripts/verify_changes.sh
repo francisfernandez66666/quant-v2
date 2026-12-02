@@ -28085,7 +28085,8 @@ s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf
 start = s.index("def run_round(ContextInfo, moment):")
 body = s[start:]
 guard = body.index('reason": "vwap_pullback_passed"')
-call = body.index("_pullback_limit_price(vwap, price)")
+# 2026-12-02：调用点已扩到四参（板宽上下限），锚串用前缀，避免把"参数变多"误判成"闸没了"。
+call = body.index("_pullback_limit_price(vwap, price")
 if not guard < call:
     raise SystemExit("guard must run BEFORE the limit price is computed")
 assert 'PARAMS.get("entry_pullback_chase_guard", True)' in body
@@ -28321,9 +28322,14 @@ CNT244=$((CNT244 + 1))
 python3 - <<'PY' || fail244 "pending 又变回累加（孤儿键永久驻留，§244 ⑬）"
 import re, pathlib
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
-# 两处写入点都必须是"整键替换"（发布腿 ver / 重绑腿 version）。
-assert s.count("_atomic_json(SIDE_POLICY_PENDING, {req_id: ver})") == 1, "publish write is not replace-style"
-assert s.count("_atomic_json(SIDE_POLICY_PENDING, {req_id: version})") == 1, "rebind write is not replace-style"
+# 写入点必须全是"整键替换"（发布腿 ver / 重绑腿 version）。
+# 2026-12-02 A7 两阶段新增 `publish_pending()` 后，`{req_id: ver}` 合法出现两处
+# （正常发布 + 两阶段发布），所以判"至少一处 + 无累加形态"，不再钉死条数。
+assert s.count("_atomic_json(SIDE_POLICY_PENDING, {req_id: ver})") >= 1, "publish write is not replace-style"
+assert s.count("_atomic_json(SIDE_POLICY_PENDING, {req_id: version})") >= 1, "rebind write is not replace-style"
+# 负锁：发布/重绑两腿都不许写成 `pending[req_id] = ver`（那是累加形态）。
+assert "pending[req_id] = ver\n" not in s, "accumulating publish write is back"
+assert s.count("pending[req_id] = version") == 1, "rebind must be the single deferral bookkeeping write"
 # 负锁：重绑腿不许写成累加；reap 里的 pop 回填是另一形态，不在此列。
 m = re.search(r"def early_retry_side_policy\(.*?(?=\ndef )", s, re.S)
 body = m.group(0) if m else ""
