@@ -434,22 +434,34 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                      "quant-carrier-side-policy-retry.timer"):
             self.assertTrue(os.path.isfile(os.path.join(base, name)), name)
         service = open(os.path.join(base, "quant-carrier-side-policy.service"), encoding="utf-8").read()
-        self.assertIn("--urgent-side-policy", service)
         self.assertIn("Restart=on-failure", service)
-        # 2026-11-27：由 glob 收窄成 OWNER_UID 一条（别的账号的 req 本链永不消费，
-        # glob 会让 .path 每 0.06 秒重触发直到 unit-start-limit-hit）。uid 与 .service
-        # 的 Environment=OWNER_UID= 必须逐字相同，见下面的等值锁。
-        self.assertIn("ConditionPathExists=/var/lib/quant-trading-v2/accounts/u_1785377969825355000/side_policy_urgent.req", service)
-        path_unit = open(os.path.join(base, "quant-carrier-side-policy.path"), encoding="utf-8").read()
-        self.assertIn("PathExists=/var/lib/quant-trading-v2/accounts/u_1785377969825355000/side_policy_urgent.req", path_unit)
-        self.assertNotIn("PathExistsGlob=", path_unit)
-        self.assertNotIn("ConditionPathExistsGlob=", service)
         # 系统日历的秒级 /30 只重复当前分钟；小时通配才是真正的每 30 秒重试窗。
         timer = open(os.path.join(base, "quant-carrier-side-policy-retry.timer"), encoding="utf-8").read()
         for hour in ("13", "14", "15"):
             self.assertIn("OnCalendar=Mon..Fri *-*-* %s:*:00/30" % hour, timer)
         self.assertNotIn("13:00:00/30", timer)
 
+    def test_urgent_unit_watches_the_root_dirty_table(self):
+        """A7-11/A7-12（2026-12-02）：两处都盯**根级脏表**，服务跑 fan-out 的 --urgent。
+
+        历史：11-27 因为 glob 被 unit-start-limit-hit 打回，收窄成"只盯 OWNER 一条"；
+        1:N 之后那条收窄本身成了缺陷（朋友账号的 13:00 加急永不消费）。一张根级脏表
+        同时解决"漏消费"与"glob 打满限流"两件事。
+        负锁：glob 回潮、账号级 req 路径回潮（剥掉注释再判，注释里提到旧文件名不算）。
+        """
+        deploy = os.path.join(REPO, "deploy", "gz-ubuntu")
+        with open(os.path.join(deploy, "quant-carrier-side-policy.path"), encoding="utf-8") as fh:
+            path_unit = fh.read()
+        with open(os.path.join(deploy, "quant-carrier-side-policy.service"), encoding="utf-8") as fh:
+            svc_unit = fh.read()
+        active = "\n".join(l for l in svc_unit.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn("PathExists=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
+        self.assertIn("ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json", active)
+        self.assertIn("carrier_bake_fanout_gz.py --urgent", active)
+        self.assertNotIn("PathExistsGlob=", path_unit)
+        self.assertNotIn("ConditionPathExistsGlob=", active)
+        self.assertNotIn("side_policy_urgent.req", path_unit)
+        self.assertNotIn("side_policy_urgent.req", active)
 
     # ------------------------------------------------------------------
     # D6-c 2026-11-25 第二半：发版后写点搬到 accounts/<uid>/，读面必须跟着走
@@ -480,32 +492,28 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         self.assertEqual(self.mod._side_state_path("side_policy_latest.json"),
                          os.path.join(acct, "side_policy_latest.json"))
 
-    def test_urgent_unit_watches_only_the_owner_account(self):
-        """systemd 的路径条件必须与 .service 的 OWNER_UID 同源，且**不许**用 glob。
+    def test_urgent_unit_watches_the_root_dirty_table(self):
+        """A7-11/A7-12：两处都盯根级脏表；负锁：glob / 账号级 req 回潮。
 
-        为什么从 glob 收窄（2026-11-27 现场）：`carrier_manifest` 是按账号读写的
-        （`internal/server/carrier.go`），本链只发布 OWNER 那一个账号；别的账号
-        （现场是 facai2026）写出自己的 req 后永远没人消费 ⇒ `PathExistsGlob` 一直成立
-        ⇒ 每 0.06 秒重触发一次 service，10 分钟内就把 `.path` 打成 unit-start-limit-hit。
-        负锁两枚：glob 回潮、路径退回根目录，任一命中即红。
+        历史：11-27 因为 glob 被 unit-start-limit-hit 打回，收窄成"只盯 OWNER 一条"；
+        1:N 之后那条收窄本身成了缺陷（朋友账号的 13:00 加急永不消费）。一张根级脏表
+        同时解决"漏消费"与"glob 打满限流"两件事。
         """
         deploy = os.path.join(REPO, "deploy", "gz-ubuntu")
         with open(os.path.join(deploy, "quant-carrier-side-policy.path"), encoding="utf-8") as fh:
             path_unit = fh.read()
         with open(os.path.join(deploy, "quant-carrier-side-policy.service"), encoding="utf-8") as fh:
             svc_unit = fh.read()
-        import re
-        owner = re.search(r"^Environment=OWNER_UID=(\S+)$", svc_unit, re.M)
-        self.assertIsNotNone(owner, "service 缺 Environment=OWNER_UID=")
-        uid = owner.group(1)
-        want = "/var/lib/quant-trading-v2/accounts/%s/side_policy_urgent.req" % uid
-        self.assertIn("PathExists=%s" % want, path_unit)
-        self.assertIn("ConditionPathExists=%s" % want, svc_unit)
-        # 负锁：glob 与根目录路径都不许回潮。
-        for unit in (path_unit, svc_unit):
-            self.assertNotIn("side_policy_urgent.req\nPathExistsGlob", unit)
-            self.assertNotIn("PathExistsGlob=", unit)
-            self.assertNotIn("/var/lib/quant-trading-v2/side_policy_urgent.req", unit)
+        self.assertIn("PathExists=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
+        self.assertIn("ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json", svc_unit)
+        self.assertNotIn("PathExistsGlob=", path_unit)
+        self.assertIn("carrier_bake_fanout_gz.py --urgent", svc_unit)
+        self.assertNotIn("PathExistsGlob=", svc_unit)
+        def _active(unit):
+            return "\n".join(l for l in unit.splitlines() if not l.lstrip().startswith("#"))
+
+        self.assertNotIn("side_policy_urgent.req", _active(svc_unit))
+        self.assertNotIn("side_policy_urgent.req", _active(path_unit))
 
 
 class SideReversalReqTest(unittest.TestCase):

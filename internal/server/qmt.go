@@ -755,8 +755,10 @@ func (s *Server) handleExecuteAction(w http.ResponseWriter, r *http.Request) {
 	// §GOLD-LIVE-EXCLUSION：黄金相关ETF只支持信号与模拟盘，不开放实盘委托。
 	// 买卖双向都经过本 handler，此处一处拦截；个股仍原样走到 PlaceOrder。
 	// 放在 oreq 构造之前，确保不产生任何订单对象与幂等键副作用。
-	if assetclass.IsGoldETF(normalizeTsCode(req.Code), s.stockName(req.Code)) {
-		writeError(w, 403, "黄金相关ETF只支持信号与模拟盘交易，不开放实盘委托")
+	// §POSITION-LAYER A6-6：判据从"黄金一律拒"改成"该账号的资产门"（与引擎同源）。
+	// 文案也必须换——它现在回答的是"这只资产没在本账号开启实盘通道"，不是"黄金不支持实盘"。
+	if !s.tradableLiveFor(uid, normalizeTsCode(req.Code), s.stockName(req.Code)) {
+		writeError(w, 403, "该资产未在本账号开启实盘通道（黄金类需账号开关 + 平台白名单同时成立）")
 		return
 	}
 	oreq := trading.OrderRequest{
@@ -1596,7 +1598,10 @@ func qmtConfigView(cfg *config.QMTConfig, known []knownStrategyInfo) map[string]
 
 // setQMTConfigReq 局部更新请求：指针字段=「本次要改的」，nil=保持不变。
 type setQMTConfigReq struct {
-	Enabled           *bool               `json:"enabled"`             // 是否启用量化实盘
+	Enabled *bool `json:"enabled"` // 是否启用量化实盘
+	// §POSITION-LAYER A6-2（2026-12-02 owner D3）：账号级黄金实盘开关。
+	// **必须是指针**：nil＝本次不改；非指针会让一次无关保存把用户打开的开关悄悄关掉。
+	GoldLiveEnabled   *bool               `json:"gold_live_enabled"`
 	Mode              *string             `json:"mode"`                // 运行模式（实盘/模拟等）
 	GatewayURL        *string             `json:"gateway_url"`         // 券商网关地址
 	Token             *string             `json:"token"`               // 网关鉴权令牌
@@ -1748,6 +1753,11 @@ func (s *Server) applySetQMTConfig(w http.ResponseWriter, actor, target string, 
 	}
 	if req.Enabled != nil {
 		cfg.Enabled = *req.Enabled // 实盘总开关（热同步走 §QMT-PENDING 队列，halted 例外见后）
+	}
+	// §POSITION-LAYER A6-2：账号级黄金实盘开关（指针＝nil 不改，稀疏 merge 同规）。
+	// 它只表达"这个账号想开"；是否真的放行还要过平台白名单（见 tradableLiveFor）。
+	if req.GoldLiveEnabled != nil {
+		cfg.GoldLiveEnabled = *req.GoldLiveEnabled
 	}
 	if req.AutoSell != nil {
 		cfg.AutoSell = *req.AutoSell // 自动卖出开关（尾盘清仓等）
@@ -3108,4 +3118,23 @@ func (s *Server) handleQMTTrades(w http.ResponseWriter, r *http.Request) {
 			"has_more":    hasMore,
 		},
 	})
+}
+
+// tradableLiveFor §POSITION-LAYER A6-6（2026-12-02 owner D3）：该账号能否实盘这只资产。
+//
+//	① 资产默认可实盘（`assetclass.SpecOf(...).TradableLive`：A 股 true、黄金类 false）；
+//	② 该账号自己开了黄金实盘（`qmt.gold_live_enabled`，缺省 false）；
+//	③ 该 uid 在平台白名单（`rules.runtime.gold_live_approved_uids`，缺省空表）。
+//
+// 与引擎侧 `Engine.tradableLiveFor` 是**同一套判据的两处入口**（一个判手动单、一个判自动单），
+// 参数顺序/语义必须逐字相同；门禁 §290 有一条等值锁盯着这件事。
+// 非黄金资产不看 ②③：今天的行为一字不变（§274 的个股路径不受影响）。
+func (s *Server) tradableLiveFor(uid, code, name string) bool {
+	if assetclass.SpecOf(code, name).TradableLive {
+		return true
+	}
+	if s.cfg == nil || uid == "" {
+		return false
+	}
+	return s.cfg.GoldLiveEnabledFor(uid) && s.cfg.GoldLiveApprovedFor(uid)
 }

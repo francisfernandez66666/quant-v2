@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/assetclass"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/goldsignal"
@@ -20,9 +21,10 @@ func TestFilterLiveEligibleBuysIdentity(t *testing.T) {
 	equity := combat_agent.Signal{ID: "SIG3", Code: "159562", Name: "华夏黄金股ETF"}
 	other := combat_agent.Signal{ID: "SIG4", Code: "510300", Name: "沪深300ETF"}
 
-	// 纯个股：逐元素相同（含顺序）。
+	// 纯个股：逐元素相同（含顺序）。§A6-5 起判据是"资产门"（按账号传谓词）；
+	// 这里用 nil（＝全放行）保持"个股恒等"这条断言的原意不变。
 	in := []combat_agent.Signal{stock, other}
-	out := filterLiveEligibleBuys(in)
+	out := filterLiveEligibleBuys(in, nil)
 	if len(out) != len(in) {
 		t.Fatalf("个股恒等失败：len=%d want=%d", len(out), len(in))
 	}
@@ -35,7 +37,9 @@ func TestFilterLiveEligibleBuysIdentity(t *testing.T) {
 
 	// 混合输入：只剔除两只黄金ETF，个股与非黄金基金顺序不变。
 	in = []combat_agent.Signal{stock, physical, equity, other}
-	out = filterLiveEligibleBuys(in)
+	out = filterLiveEligibleBuys(in, func(code, name string) bool {
+		return !assetclass.IsGoldETF(code, name)
+	})
 	if len(out) != 2 {
 		t.Fatalf("混合输入应剩2条，实到%d：%+v", len(out), out)
 	}
@@ -44,7 +48,7 @@ func TestFilterLiveEligibleBuysIdentity(t *testing.T) {
 	}
 
 	// 空切片：原样返回。
-	if got := filterLiveEligibleBuys(nil); len(got) != 0 {
+	if got := filterLiveEligibleBuys(nil, nil); len(got) != 0 {
 		t.Fatalf("空输入应为空，实到 %+v", got)
 	}
 }

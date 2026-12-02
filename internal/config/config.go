@@ -756,6 +756,12 @@ type QMTConfig struct {
 	// Enabled 总开关：是否传递信号/建议给交易服务器（热加载）。false 时实盘链路整体停用，纸面不受影响。
 	// 是否启用
 	Enabled bool `json:"enabled"`
+	// GoldLiveEnabled §POSITION-LAYER A6（2026-12-02 owner D3）：**账号级**黄金实盘开关。
+	// 缺省 false ⇒ §274 的三道闸仍拦住所有人（今天的行为逐字节不变）。
+	// 与平台白名单 `rules.runtime.gold_live_approved_uids` 是**与**关系：两者都成立才放行。
+	// 放这里而不是新开 rules.gold_live：SetQMTConfigFor 已经把"每账号一份配置文档"的
+	// 落库/快照/审计做完了（A6-1 的理由）。
+	GoldLiveEnabled bool `json:"gold_live_enabled"`
 	// Mode auto=全自动（信号 emit 直接下单）/ manual=半自动（前端确认后下单）。默认 manual。
 	// 模式
 	Mode string `json:"mode"`
@@ -4294,6 +4300,19 @@ func (m *Manager) StoredLLMConfig(userID string) (*LLMConfig, bool) {
 // English: returns an account's QMT live-trading config — account override first, then the operator's
 // (legacy single-account behavior), then global. Every engine's controller is wired from this so each
 // account can trade against its own gateway/capital.
+// GoldLiveEnabledFor 账号是否自己打开了黄金实盘（缺省 false＝关）。
+// 只回答"这个账号想不想"，**是否真的放行**还要看平台白名单（见 engine/server 的
+// tradableLiveFor）：把两件事分开，读面上才能回答"是他没开还是平台没批"。
+func (m *Manager) GoldLiveEnabledFor(userID string) bool {
+	q := m.GetQMTConfigFor(userID)
+	return q != nil && q.GoldLiveEnabled
+}
+
+// GoldLiveApprovedFor 该账号是否在平台黄金白名单里（缺省空表＝谁都不批）。
+func (m *Manager) GoldLiveApprovedFor(userID string) bool {
+	return m.Get().Runtime.GoldLiveApproved(userID)
+}
+
 func (m *Manager) GetQMTConfigFor(userID string) *QMTConfig {
 	if m.store == nil || userID == "" {
 		return &m.Get().QMT // §0925EVE-D1：指针经加锁访问器取得，字段地址跟随该快照不变

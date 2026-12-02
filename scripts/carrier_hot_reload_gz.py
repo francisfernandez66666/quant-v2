@@ -115,7 +115,23 @@ def _side_state_path(name):
     return acct
 
 
-SIDE_POLICY_LATEST = _side_state_path("side_policy_latest.json")
+def _market_side_path(name):
+    """§POSITION-LAYER A7-13（2026-12-02）：市场级侧策略的**三态读**，优先级写死。
+
+    1. 根级 `market_side_policy.json`（持租约的引擎写的唯一真源，A7-3）；
+    2. 本账号目录 `accounts/<uid>/side_policy_latest.json`（迁移期兜底）；
+    3. 老根级 `side_policy_latest.json`（**只给运营账号**，同 `_side_state_path` 的纪律）。
+
+    三态必须写死并加负锁（§291 ⑤）：两份都在时"读哪份"不许随实现漂——根级是市场级真源，
+    账号目录那份是"这个账号上一轮的副本"，读反了会让 13:00 的翻转在某台盒子上晚一拍。
+    """
+    root = os.path.join(DATA_DIR, name)
+    if os.path.exists(root):
+        return root
+    return _side_state_path(name)
+
+
+SIDE_POLICY_LATEST = _market_side_path("market_side_policy.json")
 SIDE_POLICY_REQ = _side_state_path("side_policy_urgent.req")
 SIDE_POLICY_PENDING = _side_state_path("side_policy_urgent.pending.json")
 SIDE_POLICY_ACK = _side_state_path("side_policy_urgent.ack")

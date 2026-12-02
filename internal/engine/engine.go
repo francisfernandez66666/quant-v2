@@ -178,8 +178,19 @@ type Engine struct {
 	sideState         signalctl.SidePolicyState
 	sideLatestPath    string
 	sideUrgentReqPath string
-	sideLastWrite     time.Time
-	sideLastBody      string
+	// §POSITION-LAYER A7（2026-12-02）：市场级侧策略的根级真源/租约/加急脏表。
+	// 账号目录那两份仍写（迁移期兼容），但**采样权**只有持租约的引擎有。
+	marketSidePath   string
+	marketLeasePath  string
+	marketUrgentPath string
+	sideLeaseMu      sync.Mutex // 保护下面的租约缓存（与 sideMu 分开：租约每轮都碰）
+	sideLeaseAt      time.Time
+	sideLeaseMine    bool
+	sideFollowMu     sync.Mutex // 跟随者读根级文件的 5s 缓存
+	marketSideAt     time.Time
+	marketSideOK     bool
+	sideLastWrite    time.Time
+	sideLastBody     string
 	// §SIDE-FLOW-PERSIST 2026-11-30：当日采样状态落盘（重启不再清零桶/锚/latch）。
 	// 空路径＝纯内存（单测与 dataDir 为空时），落盘腿整体短路。
 	sideFlowPath    string
@@ -920,6 +931,8 @@ func New(
 	if dataDir != "" {
 		e.sideLatestPath = filepath.Join(dataDir, "side_policy_latest.json")
 		e.sideUrgentReqPath = filepath.Join(dataDir, "side_policy_urgent.req")
+		// §A7：根级真源/租约/加急脏表的路径（dataDir 是 accounts/<uid> 时自动上溯两级）。
+		e.marketSidePaths(dataDir)
 		// §SIDE-FLOW-PERSIST 2026-11-30：当日采样状态（桶/上午锚/13:00 latch/替补粘滞位）
 		// 落盘并在启动时恢复。跨日或损坏的文件整份忽略（回到今天的从零攒桶行为），
 		// 所以删掉这个文件永远是安全操作，旧二进制也不认识它（向后兼容）。

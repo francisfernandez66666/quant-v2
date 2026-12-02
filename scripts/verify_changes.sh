@@ -777,16 +777,16 @@ echo "==> 13/14 单日买入笔数「已成交」口径 + 动态冻结账专项�
 #            − 卖出回款（SumSellFilledAmountByDay，钳 0）——撤单释放、成交扣除、卖出回血；
 #            闸3 = 本金 − 持仓成本 − 冻结 + 今日已实现盈亏（成交成本已入持仓，不另扣成交额）
 # A store 层计数边界：部分成交去重 / 卖出不计 / 非当日不计 / 他账号不计 / 无委托号不合并
-go test -count=1 ./internal/store/ -run 'TestCountBuyFilled' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 2 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/store/ -run 'TestCountBuyFilled|TestSum.*FilledAmountByDay' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # A2 store 层冻结账金额聚合：买入占用半边 + 卖出回款半边（旧数据 amount=0 回落 price×qty）
-go test -count=1 ./internal/store/ -run 'TestSum.*FilledAmountByDay' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # B 闸口层：成交笔数达上限才拦（旧口径是报单即占额度，被废单会锁死当天买入权）
 go test -count=1 ./internal/risk/ -run 'TestGateBuyDiscipline' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # C 交易层：达上限后拒绝新买入、卖出不受限
-go test -count=1 ./internal/trading/ -run 'TestGuardDailyBuysCap' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 2 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/trading/ -run 'TestGuardDailyBuysCap|TestGuardBudgetFreezeLedger|TestGuardLocalFrozen|TestGuardCashDynamicSell' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # C2 交易层动态冻结账：报单冻结 → 撤单解冻 → 成交扣除 → 卖出回款释放预算；
 #    闸3 不双扣成交成本、随卖出回血
-go test -count=1 ./internal/trading/ -run 'TestGuardBudgetFreezeLedger|TestGuardLocalFrozen|TestGuardCashDynamicSell' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # D 引擎层：auto 下单路径同口径（0 成交时不拦，成交满额才拦）
 go test -count=1 ./internal/engine/ -run 'TestAutoPlaceDailyCap' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 
@@ -811,22 +811,22 @@ go test -count=1 ./internal/server/ -run 'TestHotUpdate|TestSetLLMConfig|TestAdm
 echo "==> 15/17 全栈审计批 + 生产实录修复（2026-09-18 §AUDIT20260918 A1-A9 / §PROD-T1 / §PROD-LLM2）..."
 # A1/A2 下单契约：Go↔qmt-mock↔gateway 字段集 golden 文件锁死；网关侧消费
 #   strategy_type/max_order_amount（缺字段显式策略），拒绝不消耗幂等槽
-go test -count=1 ./internal/trading/ -run 'TestOrderContractGolden' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 2 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/trading/ -run 'TestOrderContractGolden|TestExecLogsFromRealEntryDate|TestAdviseT1LockedSkipsSellSide' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 py_tests qmt_gateway/tests/test_order_gates.py 2>&1 | grep -E "passed|failed|error|Ran [0-9]+ test|OK"
 # A3 SSE 慢客户端：越阈断连淘汰 + 丢弃计数排空归零
-go test -count=1 ./internal/server/ -run 'TestSSEEvictsStalledClient|TestSSEDropCounterResetsOnDrain' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 2 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/server/ -run 'TestSSEEvictsStalledClient|TestSSEDropCounterResetsOnDrain|TestStatusBuildCommitField' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # A4 下单主链事务化：回报落库 UPDATE+INSERT 同事务、乱序回报、用户隔离
-go test -count=1 ./internal/store/ -run 'TestApplyOrderReportTx' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 2 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/store/ -run 'TestApplyOrderReportTx|TestRealPositionsBuyDateRoundTrip' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # A5 前端强对账门：/api/auth/me 回读前不放行 admin 壳；错误状态码透出
 ( cd web && npm test -- a5_auth_reconcile ) 2>&1 | grep -E 'Test Files|passed|failed'
 # A7 版本可见性：/api/status 透传 build_commit（未注入=空串）+ 前端漂移告警纯函数（哨兵静默）
-go test -count=1 ./internal/server/ -run 'TestStatusBuildCommitField' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 ( cd web && npm test -- utils.test ) 2>&1 | grep -E 'Test Files|passed|failed'
 # PROD-T1 当日买入误报超期 + 建议层 T+1 闸：EntryAt 零值守卫、buy_date 透传、
 #   卖出五路只喂可卖持仓（缺数据 fail-open）；真实远古建仓仍判超期（防过度抑制）
 go test -count=1 ./internal/combat_agent/ -run 'TestBuildExitContextZeroEntryAtIsEmpty|TestGenericTrailingExitStillTimeoutsForOldEntry' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-go test -count=1 ./internal/trading/ -run 'TestExecLogsFromRealEntryDate|TestAdviseT1LockedSkipsSellSide' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-go test -count=1 ./internal/store/ -run 'TestRealPositionsBuyDateRoundTrip' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # PROD-LLM2 空响应诊断：reasoning_content 兜底（流式/非流式）、错误携带
 #   finish_reason/usage/响应摘录且保留 "no response from LLM" 前缀（§FIX-0921 回落判定）
 go test -count=1 ./internal/llm/ -run 'TestStreamChatReasoningOnlyFallback|TestStreamChatEmptyCarriesEvidence|TestNonStreamEmptyChoicesEvidence|TestNonStreamReasoningFallback|TestNonStreamEmptyContentEvidence' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
@@ -851,11 +851,11 @@ fi
 
 echo "==> 16/17 §ENH-0~4 增强批 A~D 专项（日历缓存 / 咨询检索增强 / 资金流第二源 / 事件因子）..."
 # A 交易日历落盘缓存（§ENH-0）：写读回环、空集合与"无文件"分离、坏文件分流、QUANT_DATA_DIR 路径口径
-go test -count=1 ./internal/data/ -run 'TestTradingCalendarCacheRoundTrip|TestLoadTradingCalendarCacheAbsentAndCorrupt|TestCalendarCacheFilePathUsesDataDirEnv' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 2 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/data/ -run 'TestTradingCalendarCacheRoundTrip|TestLoadTradingCalendarCacheAbsentAndCorrupt|TestCalendarCacheFilePathUsesDataDirEnv|TestHithinkStockMoneyFlow|TestGetStockMoneyFlowFallbackToHithink|TestEnrichFlowFromHithinkOnSina' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # B 历史事件归档 + 咨询检索增强（§ENH-3）：历史同类事件注入 ⟦DATA⟧、无归档文件静默降级（e2e 全链路）
 go test -count=1 ./internal/e2e/ -run 'TestConsultHistoryEventsInjected|TestConsultNoHistoryFileSilent' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # C 同花顺资金流第二源（§ENH-2）：capital-flow 装配（单位=元）、null 缺数拒拼凑、东财失败回退合并错误、sina/腾讯富集
-go test -count=1 ./internal/data/ -run 'TestHithinkStockMoneyFlow|TestGetStockMoneyFlowFallbackToHithink|TestEnrichFlowFromHithinkOnSina' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # D 事件因子（§ENH-4）：news_score 聚合口径（同日取 max|score|、板块互含匹配、宏观排除）+ 面板对齐 NaN 语义
 go test -count=1 ./internal/research/ -run 'TestEventFactor' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 
@@ -873,9 +873,9 @@ echo "==> 18/18 §RFIX-1~5 + §ENH-A/B 战法层修复增强批专项（2026-09-
 # RFIX-1 btreplay n_shape MACD 逐股重算：跨股污染修复 + curIdx 越界钳位退化（生产 #264 panic 实录）
 go test -count=1 ./internal/btreplay/ -run 'TestBacktestStockRefreshesMacdPerStock|TestNShapeTriggerClampsOutOfRange|TestNShapeRunTwoStocksNoPanic' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # RFIX-2 样本内方向拟合：负制度翻转收割（两内核）、防未来函数（IS正OOS负仍拒）、裁决纯函数
-go test -count=1 ./internal/research/ -run 'TestDirFitFlipsNegativeRegime|TestDirFitNoLookahead|TestFitDirsByInSampleSign|TestWindowedDirFitFlipsNegativeRegime' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 4 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/research/ -run 'TestDirFitFlipsNegativeRegime|TestDirFitNoLookahead|TestFitDirsByInSampleSign|TestWindowedDirFitFlipsNegativeRegime|TestTriggerRate|TestFactorTrigEst|TestDemoteAppliedRulesZeroObsAlert|TestAssembleLimitMicroColumns|TestLimitMicroFactorsOnPanel|TestDeflatedIR|TestPBOSignConsistency|TestDiscoveryRobustnessFields' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # RFIX-3 阈值闭环：预期触发率估算（runner 分位口径/无未来函数）+ lifecycle 零观测反静默 + apply 守卫 warning + reason 特征 token
-go test -count=1 ./internal/research/ -run 'TestTriggerRate|TestFactorTrigEst|TestDemoteAppliedRulesZeroObsAlert' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./cmd/research/ -run 'TestFactorTrigNote' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/server/ -run 'TestThresholdOverrideWarning' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # RFIX-4 口径治理：寻优 pending 30 天过期状态机 + backtest_jobs 僵尸行启动恢复（MarkRunningInterrupted 复活）
@@ -883,10 +883,8 @@ go test -count=1 ./internal/store/ -run 'TestExpireStalePendingOptimizations|Tes
 # RFIX-5 确定性崩溃 fail-fast：panic/fatal 特征提取（含生产 #264 形态回归）
 go test -count=1 ./internal/scheduler/ -run 'TestCrashMarkerLine' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # ENH-A 涨停微结构：三池→StockSeries 四列装配 + CatLimit 因子族事件日掩码 + 注册表 9 大类
-go test -count=1 ./internal/research/ -run 'TestAssembleLimitMicroColumns|TestLimitMicroFactorsOnPanel' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/factor/ -run 'TestRegistry' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # ENH-B 多重检验：DeflatedIR 公式数值/白噪声海选分层判据/真信号不误杀 + PBO-lite 分块 + 内核字段产出
-go test -count=1 ./internal/research/ -run 'TestDeflatedIR|TestPBOSignConsistency|TestDiscoveryRobustnessFields' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # 前端：寻优列表 expired 默认过滤契约用例登记于 web/e2e/uat_full.spec.mjs（RW-1/RW-2，随 E2E 全量跑）
 
 echo "==> 19/19 §ENH-A 生产回填承载脚本静态守卫（2026-09-20 回填实录：PS5.1 无控制台吞 stderr 首跑失败教训）..."
@@ -1310,19 +1308,16 @@ echo "==> 24/24 §FIX-20260920 数据管道修复批专项（THS 单域熔断 + 
 # A THS 单域熔断（per-operation isolation）：分钟 K 不支持档位不得误伤其他域；空 op 是 no-op；
 #   分钟源失败只熔断「分钟」域，不得污染 quote/kline/boards/boardstocks 域（2026-09-20 实测：
 #   旧整源熔断会让一次 unsupported-period 把整个同花顺出口打死，咨询页行情链全盘失效）。
-go test -count=1 ./internal/data/ -run 'TestTHSBreaker|TestTHSMinuteUnsupportedPeriodError|TestTripThsEmptyOp|TestMinuteKLineUnsupportedPeriod|TestMinuteKLineProviderFailureTrips|TestQuoteChainUnaffectedByMinuteBreaker' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 5 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/data/ -run 'TestTHSBreaker|TestTHSMinuteUnsupportedPeriodError|TestTripThsEmptyOp|TestMinuteKLineUnsupportedPeriod|TestMinuteKLineProviderFailureTrips|TestQuoteChainUnaffectedByMinuteBreaker|TestEastMoneyQuoteF62|TestSectorList|TestParseMoneyFlowRealRowShape|TestEmFFlowURLHasRequiredParams|TestGetTHSMinuteKLine|TestTHSKLine' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # B 东财 f62 主站信任 / 镜像弃用：主站 stock/get 的 f62 是真实主力净流入；push2 镜像的 f62
 #   是已知占位值 2，绝不可采信（否则净流入恒为 2 元）。按「服务主机」判定，而非供应商。
-go test -count=1 ./internal/data/ -run 'TestEastMoneyQuoteF62' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # C 板块列表镜像分页：主站 pz=500 行为字节不变；镜像按 pn 显式分页取全 496（100/100/100/100/96）；
 #   跨页按 f12 去重；任一页失败整体拒绝（不返回半成品）；页数控卫防失控请求。
-go test -count=1 ./internal/data/ -run 'TestSectorList' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # D EM-FFLOW 真值口径：东财 fflow 实测 6 列（日期 + 主力/小/中/大/超大 净额），不返回 in/out 对；
 #   四档净额之和≈0（资金守恒）、主力净=大净+超大净。主源 hithink 落库时一并算好 Net 统一口径。
-go test -count=1 ./internal/data/ -run 'TestParseMoneyFlowRealRowShape|TestEmFFlowURLHasRequiredParams' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # E THS-KLINE 5 分钟档：咨询页要的是 5 分钟 MACD，GetTHSMinuteKLine 必须把 5 传下去；
 #   不支持档位（非 1/5/30/60）在发请求前返回哨兵 ErrTHSUnsupportedPeriod（不熔断、不 panic）。
-go test -count=1 ./internal/data/ -run 'TestGetTHSMinuteKLine|TestTHSKLine' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # F QUOTE-CHAIN 回归：同花顺注入行情客户端后成为咨询页行情链**首选源**（东财不行用同花顺兜底，
 #   换手率只有同花顺能给）。引擎 buildStockBlock + e2e 全链路双锚。
 go test -count=1 ./internal/engine/ -run 'TestConsultBlock' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
@@ -1383,16 +1378,15 @@ echo "==> 27 §SELLPOINT-UNIFY 卖出并轨统一裁决层专项（2026-09-21：
 #   板块成分股"名称(代码)"标签），CleanBatch 输出幂等可再清洗。
 # A 裁决状态机 + 影子行为 + 护栏4 端到端（engine 侧留痕/延持/清零/双源硬清单源不硬清）
 go test -count=1 ./internal/signalctl/ 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-go test -count=1 ./internal/engine/ -run 'TestSellShadow' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 3 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/engine/ -run 'TestSellShadow|TestUnifiedSellGateSigs|TestRunPaperUnifiedJudge|TestJudgePaperLedgers|TestApplyReportVerdicts|TestJudgeReportLedger|TestSyncLiveAdviceAlerts' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # B P2/P3 切闸与双账：paper 影子不执行/on 走唯一出口 ApplyUnifiedSell、report @report 账本
 #   处置与镜像去重、13e 旧路在 on 下关闭
-go test -count=1 ./internal/engine/ -run 'TestUnifiedSellGateSigs|TestRunPaperUnifiedJudge|TestJudgePaperLedgers|TestApplyReportVerdicts|TestJudgeReportLedger' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/paper/ -run 'TestApplyUnifiedSell|TestSellProbes' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # C P4 探测器回归锁四把：缩量任何时段不命中派发 / 跌幅>-1.5 不命中 / 做空减仓级不产止盈帽 /
 #   利空子串升级已废除（含否定句式）+ 两轮确认 + 正值回撤不渲染
 go test -count=1 ./internal/combat_agent/ -run 'TestSellFactor|TestAssessSellSide' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/trading/ -run 'TestFromSignal' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-go test -count=1 ./internal/engine/ -run 'TestSyncLiveAdviceAlerts' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # D §D1 护栏1 确定性归因：cleaner 幂等（名称(代码)/名称|代码 混合格式全清洗）+ 咨询/归因链
 go test -count=1 ./internal/data/ -run 'TestClean' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/newsagent/ 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
@@ -1697,8 +1691,8 @@ echo "==> 39 §M2/§M3 降级报成功族：last-known-good 保底 + 新闻源�
 # 现保留上一份 last-known-good、不推进 lastOK、60s 节流告警；从未拿到过才回空。
 # M3：/api/news/source-health 旧实现写死三源全 ok（探测函数根本没调上游）——收编为
 # NewsSourceHealth 真实探测结构（unknown≠ok），键名 cainanshe 笔误更正 cailanshe，前端仪表盘对齐。
-go test -count=1 ./internal/data/ -run 'TestGetIndexDataLastKnownGoodFallback|TestGetSectorsStaleCacheFallback|TestGetSectorStocksStaleCacheFallback' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-go test -count=1 ./internal/data/ -run 'TestNewsSourceHealthUnknownBeforeAnyProbe|TestNewsSourceHealthDrivenByRealFetches' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 2 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/data/ -run 'TestGetIndexDataLastKnownGoodFallback|TestGetSectorsStaleCacheFallback|TestGetSectorStocksStaleCacheFallback|TestNewsSourceHealthUnknownBeforeAnyProbe|TestNewsSourceHealthDrivenByRealFetches' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 grep -q 'last-known-good' internal/data/fetcher.go || { echo "--- FAIL: M2 全源失败保留上一份语义丢失"; exit 1; }
 grep -q 'NewsSourceHealth' internal/data/source.go || { echo "--- FAIL: M3 真实探测结构丢失"; exit 1; }
 grep -q '"cailanshe"' internal/data/market.go || { echo "--- FAIL: 财联社正名键常量丢失（M3 契约键）"; exit 1; }
@@ -1747,9 +1741,8 @@ echo "==> 42 §M9/§M10/§M11 轮首快照 + 卖出锚点落盘 + 买入队列�
 #   <acctDir>/paper_sell_anchors.json，重启回读合并取较高者（锚单调不降，防重启倒退）。
 # M11：内存买队列停机即丢在途单——StopBuyDispatcher 排空落盘、StartBuyDispatcher 回读
 #   并按 SignalID 去重；InsertRows 表面对象（列名裸标识符+白名单/PRAGMA 兜底）收口注入面。
-go test -count=1 ./internal/engine/ -run 'TestSellRoundModeShadowToOnFlip|TestSellRoundModeOnToShadowFlip|TestSellRoundModeParamAuthoritative' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-go test -count=1 ./internal/engine/ -run 'TestPaperSellAnchorSurvivesRestart|TestPaperSellAnchorAccountIsolation' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-go test -count=1 ./internal/engine/ -run 'TestBuyQueueShutdownDrainAndRestore|TestBuyQueueRestoreDedupUnit' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
+# §GO-BATCH 合批（2026-12-02 §290 锁定）：同段同包 3 次调用并成 1 次（少一次工具链启动），-run 取并集，失败仍按 --- FAIL: TestX 逐点名
+go test -count=1 ./internal/engine/ -run 'TestSellRoundModeShadowToOnFlip|TestSellRoundModeOnToShadowFlip|TestSellRoundModeParamAuthoritative|TestPaperSellAnchorSurvivesRestart|TestPaperSellAnchorAccountIsolation|TestBuyQueueShutdownDrainAndRestore|TestBuyQueueRestoreDedupUnit' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/store/ -run 'TestInsertRowsWhitelist' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 grep -q 'paper_sell_anchors.json' internal/engine/sell_anchor.go || { echo "--- FAIL: M10 锚点文件持久化移除（重启清零复活）"; exit 1; }
 grep -q '轮首快照' internal/engine/engine.go || { echo "--- FAIL: M9 轮首快照语义移除（轮中翻转复活）"; exit 1; }
@@ -27327,19 +27320,22 @@ service=Path('deploy/gz-ubuntu/quant-carrier-side-policy.service').read_text()
 pathu=Path('deploy/gz-ubuntu/quant-carrier-side-policy.path').read_text()
 # 2026-11-27：由 glob 收窄成 OWNER_UID 一条（别的账号的 req 本链永不消费，
 # glob 会把 .path 每 0.06 秒重触发直到 unit-start-limit-hit）。uid 两处必须同源。
-import re as _re239
-_owner239=_re239.search(r'^Environment=OWNER_UID=(\S+)$', service, _re239.M)
-if not _owner239:
-    missing.append('urgent_service_owner_uid')
-else:
-    _want239='/var/lib/quant-trading-v2/accounts/%s/side_policy_urgent.req' % _owner239.group(1)
-    if ('--urgent-side-policy' not in service or 'Restart=on-failure' not in service
-            or ('ConditionPathExists=' + _want239) not in service):
-        missing.append('urgent_service')
-    if ('PathExists=' + _want239) not in pathu:
-        missing.append('urgent_path_owner_scoped')
+# 2026-12-02 §POSITION-LAYER A7-11/A7-12：加急触发改成**根级一张脏表**。
+# 旧判据（.path/.service 盯 accounts/<OWNER>/side_policy_urgent.req）已作废：
+# 那条收窄本身让朋友账号的 13:00 加急永不消费。现在两处都盯 /var/lib/quant-trading-v2/carrier_urgent.json，
+# 并且 service 跑的是 fan-out 的 --urgent 分支（消费脏表、按 seq 幂等）。
+_want239='/var/lib/quant-trading-v2/carrier_urgent.json'
+if ('--urgent' not in service or 'carrier_bake_fanout_gz.py' not in service
+        or 'Restart=on-failure' not in service
+        or ('ConditionPathExists=' + _want239) not in service):
+    missing.append('urgent_service')
+if ('PathExists=' + _want239) not in pathu:
+    missing.append('urgent_path_root_table')
 if 'PathExistsGlob=' in pathu or 'ConditionPathExistsGlob=' in service:
     missing.append('urgent_unit_glob_back')
+_act239=lambda txt: "\n".join(l for l in txt.splitlines() if not l.lstrip().startswith("#"))
+if 'side_policy_urgent.req' in _act239(pathu) or 'side_policy_urgent.req' in _act239(service):
+    missing.append('urgent_unit_back_to_account_req')
 timer=Path('deploy/gz-ubuntu/quant-carrier-side-policy-retry.timer').read_text()
 if '13:*:00/30' not in timer or '14:*:00/30' not in timer or '15:*:00/30' not in timer:
     missing.append('retry_timer')
@@ -27475,7 +27471,11 @@ s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 # 必须钉在 _SIDE_ACCT_DIR 的赋值行上：同一串在 manifest_dir 还有一处，
 # 只判全文命中会让模块级路径被改回根目录而门禁仍然绿（塞雷实测）。
 assert '_SIDE_ACCT_DIR = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID)' in s
-for name in ("LATEST", "REQ", "PENDING", "ACK"):
+# §A7-13：LATEST 走三态读（根级 market_side_policy.json 优先），其余仍走账号目录优先。
+assert 'SIDE_POLICY_LATEST = _market_side_path("market_side_policy.json")' in s
+for name in ("REQ", "PENDING", "ACK", "DEFERRED"):
+    if name == "DEFERRED":
+        continue
     assert re.search(r"SIDE_POLICY_%s = _side_state_path\(" % name, s), name
 PY
 
@@ -27502,20 +27502,22 @@ GO239C_RC=0
 go test ./internal/server -run 'TestFlowStatusSidePolicy' -count=1 >/dev/null 2>&1 || GO239C_RC=$?
 [ "$GO239C_RC" = "0" ] || fail239 "D6-c 读面行为腿未过（§239 ㉟）"
 
-# ㊱ D6-c：.path/.service 都只盯 OWNER 那一条（2026-11-27 由 glob 收窄：别的账号的
-# req 本链永不消费，glob 会让 .path 每 0.06 秒重触发直到 unit-start-limit-hit）。
+# ㊱ A7-11/A7-12（2026-12-02 覆盖 11-27 的 OWNER 收窄）：两处都盯**根级脏表**，
+# 且 service 跑 fan-out 的 --urgent 分支。负锁：glob 回潮、账号级 req 路径回潮。
 CNT239=$((CNT239 + 1))
 UNITP239=$(cat deploy/gz-ubuntu/quant-carrier-side-policy.path || true)
 UNITS239=$(cat deploy/gz-ubuntu/quant-carrier-side-policy.service || true)
-OWN239=$(printf '%s\n' "$UNITS239" | sed -n 's/^Environment=OWNER_UID=//p' | head -1)
-[ -n "$OWN239" ] || fail239 "D6-c .service 缺 Environment=OWNER_UID=（§239 ㊱）"
-grep_q "PathExists=/var/lib/quant-trading-v2/accounts/${OWN239}/side_policy_urgent.req" UNITP239 F || \
-	fail239 "D6-c .path 没盯 OWNER 账号目录（§239 ㊱）"
-grep_q "ConditionPathExists=/var/lib/quant-trading-v2/accounts/${OWN239}/side_policy_urgent.req" UNITS239 F || \
-	fail239 "D6-c .service 条件与 .path 的 uid 不同源（§239 ㊱）"
-UNITS239_ALL="$UNITP239$UNITS239"
-if grep_q 'PathExistsGlob=' UNITS239_ALL F; then
-	fail239 "D6-c 账号 glob 回潮（§239 ㊱：会把 .path 打成 unit-start-limit-hit）"
+grep_q "PathExists=/var/lib/quant-trading-v2/carrier_urgent.json" UNITP239 F || \
+	fail239 "A7 .path 没盯根级脏表（§239 ㊱）"
+grep_q "ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json" UNITS239 F || \
+	fail239 "A7 .service 条件不是根级脏表（§239 ㊱）"
+grep_q "carrier_bake_fanout_gz.py --urgent" UNITS239 F || \
+	fail239 "A7 .service 没跑 fan-out --urgent（§239 ㊱）"
+if grep_q 'PathExistsGlob=' "$UNITP239$UNITS239" F; then
+	fail239 "负锁：glob 回潮（§239 ㊱）"
+fi
+if grep_q 'side_policy_urgent.req' "$UNITP239$UNITS239" F; then
+	fail239 "负锁：账号级 req 路径回潮（§239 ㊱）"
 fi
 
 # ㊲ D6-a Go 判据在场：极强右侧只认 right/分数/阈值/开关，数值真源在 carrier_knobs.go。
@@ -33254,6 +33256,335 @@ grep -q 'scripts/carrier_bake_fanout_gz.py' deploy/gz-ubuntu/rsync_carrier_build
 
 [ "${B289_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §289 §MULTI-TENANT-OPS 锁通过（fan-out unit / 回执 uid / 逐账号验收 / 第20探针 / 花名册含越权负锁，累计判定点 ${CNT289}）"
+echo ""
+
+# ── §290 §GO-BATCH（2026-12-02：Go 测试合批锚点锁——合批只许少启动工具链，不许丢成员）──
+# 防的两个静默失效：①合批时把成员测试名拼丢 ⇒ 该测试从此没人跑＝假绿；
+# ②并集正则拼坏 ⇒ -run 零命中 go test 照样打 ok（零命中不报错）⇒ 同样假绿。
+# 所以三个判定面：锚注释计数（防拆散漂移）+ 成员名必须仍在某条 -run 里（防丢名）+ 实跑 RUN 计数（防零命中）。
+echo "==> 290 §GO-BATCH（合批锚计数 / 成员名零丢失 / 并集实跑 RUN 计数）..."
+CNT290=0
+B290_FAILED=0
+fail290() {
+	echo "--- FAIL: §290 $*"
+	B290_FAILED=1
+}
+
+# ① 锚注释计数＝合批组数（新增/拆散合批要同步本数）。
+CNT290=$((CNT290 + 1))
+NB290=$(grep -c '^# §GO-BATCH 合批' scripts/verify_changes.sh || true)
+[ "$NB290" = "11" ] || fail290 "合批锚计数漂移（现 ${NB290}，锚 11）"
+
+# ② 每个合批成员的测试名必须仍在**某条 go test -run 正则**里（只查注释不算数）。
+CNT290=$((CNT290 + 1))
+RUNS290=$(grep -E '^go test .*-run ' scripts/verify_changes.sh | sed -nE "s/.*-run '([^']*)'.*/\1/p" || true)
+while IFS= read -r t290; do
+	[ -n "$t290" ] || continue
+	echo "$RUNS290" | grep -qF "$t290" || fail290 "合批成员测试名不在任何 -run 正则里（拼丢了＝从此没人跑）：${t290}"
+done <<'EOF290'
+TestCountBuyFilled
+TestSum.*FilledAmountByDay
+TestGuardDailyBuysCap
+TestGuardBudgetFreezeLedger
+TestGuardLocalFrozen
+TestGuardCashDynamicSell
+TestOrderContractGolden
+TestExecLogsFromRealEntryDate
+TestAdviseT1LockedSkipsSellSide
+TestSSEEvictsStalledClient
+TestSSEDropCounterResetsOnDrain
+TestStatusBuildCommitField
+TestApplyOrderReportTx
+TestRealPositionsBuyDateRoundTrip
+TestTradingCalendarCacheRoundTrip
+TestLoadTradingCalendarCacheAbsentAndCorrupt
+TestCalendarCacheFilePathUsesDataDirEnv
+TestHithinkStockMoneyFlow
+TestGetStockMoneyFlowFallbackToHithink
+TestEnrichFlowFromHithinkOnSina
+TestDirFitFlipsNegativeRegime
+TestDirFitNoLookahead
+TestFitDirsByInSampleSign
+TestWindowedDirFitFlipsNegativeRegime
+TestTriggerRate
+TestFactorTrigEst
+TestDemoteAppliedRulesZeroObsAlert
+TestAssembleLimitMicroColumns
+TestLimitMicroFactorsOnPanel
+TestDeflatedIR
+TestPBOSignConsistency
+TestDiscoveryRobustnessFields
+TestTHSBreaker
+TestTHSMinuteUnsupportedPeriodError
+TestTripThsEmptyOp
+TestMinuteKLineUnsupportedPeriod
+TestMinuteKLineProviderFailureTrips
+TestQuoteChainUnaffectedByMinuteBreaker
+TestEastMoneyQuoteF62
+TestSectorList
+TestParseMoneyFlowRealRowShape
+TestEmFFlowURLHasRequiredParams
+TestGetTHSMinuteKLine
+TestTHSKLine
+TestSellShadow
+TestUnifiedSellGateSigs
+TestRunPaperUnifiedJudge
+TestJudgePaperLedgers
+TestApplyReportVerdicts
+TestJudgeReportLedger
+TestSyncLiveAdviceAlerts
+TestGetIndexDataLastKnownGoodFallback
+TestGetSectorsStaleCacheFallback
+TestGetSectorStocksStaleCacheFallback
+TestNewsSourceHealthUnknownBeforeAnyProbe
+TestNewsSourceHealthDrivenByRealFetches
+TestSellRoundModeShadowToOnFlip
+TestSellRoundModeOnToShadowFlip
+TestSellRoundModeParamAuthoritative
+TestPaperSellAnchorSurvivesRestart
+TestPaperSellAnchorAccountIsolation
+TestBuyQueueShutdownDrainAndRestore
+TestBuyQueueRestoreDedupUnit
+EOF290
+
+# ③ 行为腿：store 组合批并集实跑，RUN 计数≥3 且无 FAIL（-run 零命中时 go test 照样 ok，
+#    只有 -v 的 === RUN 计数能揭穿「正则还在、名字已丢」的假绿）。
+CNT290=$((CNT290 + 1))
+GB290=$(go test -count=1 -v ./internal/store/ -run 'TestCountBuyFilled|TestSum.*FilledAmountByDay' 2>&1 || true)
+NRUN290=$(echo "$GB290" | grep -c '^=== RUN' || true)
+[ "${NRUN290:-0}" -ge 3 ] || fail290 "store 组合批并集实跑 RUN 计数 ${NRUN290}<3（成员名丢失/正则拼坏＝静默漏跑）"
+echo "$GB290" | grep -qE "^(FAIL|--- FAIL)" && fail290 "store 组合批并集实跑判红（成员用例本身坏了，与合批无关但要现形）"
+
+[ "${B290_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §290 §GO-BATCH 锁通过（11 组合批 / 63 成员名零丢失 / store 并集实跑 RUN=${NRUN290}，累计判定点 ${CNT290}）"
+echo ""
+# ── §291 §MARKET-SIDE-BROADCAST（2026-12-02：A7 市场级侧策略单源 + 根级加急脏表）──
+# 对应方案 §5.8 §291 的**已落地部分**（A7-1..A7-5 的采样/广播边界、A7-7、A7-10..A7-13）。
+# A7-6（`flow_factor_daily` 写库收敛到持租约者）按方案"一期不动"保留每引擎 upsert。
+echo "==> 291 §MARKET-SIDE-BROADCAST（租约单采样 / 跟随根级真源 / 根级脏表 / 三态读 / 错峰前先全烘）..."
+CNT291=0
+B291_FAILED=0
+fail291() {
+	echo "--- FAIL: §291 $*"
+	B291_FAILED=1
+}
+
+# ① 租约：根级 `market_side_policy.lease`（pid|epoch，30s 心跳 / 90s 可接管），判据单点 sideHolder。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "市场级采样租约缺件（§291 ①）"
+import pathlib
+s = pathlib.Path("internal/engine/market_side_broadcast.go").read_text(encoding="utf-8")
+for tag in ("marketSideLeaseHeartbeat = 30 * time.Second",
+            "marketSideLeaseStale = 90 * time.Second",
+            "marketSideFollowTTL = 5 * time.Second",
+            'e.marketLeasePath = filepath.Join(root, "market_side_policy.lease")',
+            'e.marketSidePath = filepath.Join(root, "market_side_policy.json")',
+            'e.marketUrgentPath = filepath.Join(root, "carrier_urgent.json")',
+            "func (e *Engine) sideHolder(now time.Time) bool {",
+            'body := fmt.Sprintf("%d|%d", os.Getpid(), now.Unix())'):
+    assert tag in s, "缺 " + tag
+assert "filepath.Dir(parent)" in s, "根级路径必须先上溯到 <DATA_DIR>（accounts/<uid> 的上一层不是根）"
+PY
+
+# ② 采样与决策只在持租约者：两处早退（updateSidePolicy 在 defer 之前；sampleSideFlow 在落盘之前）。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "跟随者仍在采样/决策（§291 ②）"
+import pathlib
+s = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+upd = s.split("func (e *Engine) updateSidePolicy(")[1].split("\n}")[0]
+assert "if !e.sideHolder(now) {" in upd, "updateSidePolicy 缺租约闸"
+assert "e.followMarketSide(now)" in upd
+assert upd.index("sideHolder") < upd.index("defer func()"), "租约闸必须在 defer（落盘）之前"
+smp = s.split("func (e *Engine) sampleSideFlow(")[1].split("\n}")[0]
+assert "if !e.sideHolder(now) {" in smp, "sampleSideFlow 缺租约闸"
+PY
+
+# ③ 根级真源由持租约者写；跟随者读 ≤5s 缓存且**不自算**（读不到不清空本地态）。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "根级真源读写失守（§291 ③）"
+import pathlib
+s = pathlib.Path("internal/engine/market_side_broadcast.go").read_text(encoding="utf-8")
+assert "func (e *Engine) writeMarketSidePolicy(st signalctl.SidePolicyState) {" in s
+assert "func (e *Engine) followMarketSide(now time.Time) bool {" in s
+assert "now.Sub(e.marketSideAt) < marketSideFollowTTL" in s
+# 读不到：返回 false 且**不动** sideState（"绝不自算/绝不折成放满"）。
+body = s.split("func (e *Engine) followMarketSide(")[1].split("\n}")[0]
+assert "if err != nil {\n\t\te.marketSideOK = false\n\t\treturn false\n\t}" in body, \
+    "读失败分支必须是 ok=false + return false"
+assert body.index("e.sideState = st") > body.index("if err != nil {"), \
+    "读失败路径不许改写 sideState"
+f = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+assert "e.writeMarketSidePolicy(st)" in f, "持租约者没把结果广播到根级"
+PY
+
+# ④ 根级脏表语义：seq 单调、market 广播位不被账号级写入抹掉、accounts 追加去重。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "脏表写语义不对（§291 ④）"
+import pathlib
+s = pathlib.Path("internal/engine/market_side_broadcast.go").read_text(encoding="utf-8")
+assert "func (e *Engine) markCarrierUrgent(now time.Time, kind string, market bool) {" in s
+assert '"seq":      seq + 1,' in s
+assert "if cur, ok := doc[\"market\"].(bool); ok && cur {" in s, "账号级写入会把 market 抹掉"
+assert 'uid := filepath.Base(filepath.Clean(e.dataDir))' in s
+assert 'e.markCarrierUrgent(now, "side_policy", true)' in pathlib.Path(
+    "internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+PY
+
+# ⑤ 热更链三态读优先级写死：根级 market_side_policy.json → 账号目录 → 老根级（负锁：不许反序）。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "侧策略三态读优先级漂了（§291 ⑤）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'def _market_side_path(name):' in s
+assert 'SIDE_POLICY_LATEST = _market_side_path("market_side_policy.json")' in s
+body = s.split("def _market_side_path(name):")[1].split("\n\n\n")[0]
+i_root = body.index('root = os.path.join(DATA_DIR, name)')
+i_acct = body.index("return _side_state_path(name)")
+assert 0 < i_root < i_acct, "必须先读根级真源再退回账号目录"
+PY
+
+# ⑥ systemd：.path/.service 盯根级脏表；service 跑 fan-out --urgent（负锁：不许回账号级 req）。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "加急 unit 没盯根级脏表（§291 ⑥）"
+import pathlib
+p = pathlib.Path("deploy/gz-ubuntu/quant-carrier-side-policy.path").read_text(encoding="utf-8")
+v = pathlib.Path("deploy/gz-ubuntu/quant-carrier-side-policy.service").read_text(encoding="utf-8")
+act = "\n".join(l for l in v.splitlines() if not l.lstrip().startswith("#"))
+assert "PathExists=/var/lib/quant-trading-v2/carrier_urgent.json" in p
+assert "ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json" in act
+assert "carrier_bake_fanout_gz.py --urgent" in act
+pact = "\n".join(l for l in p.splitlines() if not l.lstrip().startswith("#"))
+assert "PathExistsGlob=" not in pact and "PathExistsGlob=" not in act
+assert "side_policy_urgent.req" not in pact and "side_policy_urgent.req" not in act
+PY
+
+# ⑦ 消费方：先记 taken 后动手 / seq 幂等 / 失败保留 / 新 seq 保留（行为腿）。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "脏表消费语义缺件（§291 ⑦）"
+import pathlib
+s = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert 'URGENT_PATH = os.path.join(DATA_DIR, "carrier_urgent.json")' in s
+assert 'URGENT_TAKEN = os.path.join(DATA_DIR, "carrier_urgent.taken.json")' in s
+assert "def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):" in s
+assert "if int(taken.get(\"seq\") or 0) >= seq:" in s, "缺 seq 幂等短路"
+assert 'keep["accounts"] = failed' in s, "失败时没把失败账号留在脏表里"
+assert "if int(now_doc.get(\"seq\") or 0) > seq:" in s, "烘焙期间的新请求会被覆盖"
+assert "atomic_json(URGENT_TAKEN" in s
+PY
+CNT291=$((CNT291 + 1))
+G291_PY_RC=0
+python3 -m pytest qmt_gateway/tests/test_carrier_multitenant_20261202.py -q >/dev/null 2>&1 || G291_PY_RC=$?
+[ "$G291_PY_RC" = "0" ] || fail291 "脏表/多租户行为腿未过（rc=${G291_PY_RC}，§291 ⑦）"
+
+# ⑧ 持仓级负面信息**留在本账号**：force_sell 取本账号持仓；risk_list 落 staging（不共用共享路径）。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "持仓负面信息没有按账号（§291 ⑧）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'WHERE user_id=? AND COALESCE(qty,0) > 0", (ACCOUNT_UID,)' in s
+assert 'with open("qmt_gateway/risk_list_llm.json", "w", encoding="utf-8") as fh:' in s
+assert 'accounts", ACCOUNT_UID, "risk_list_llm.json"' not in s
+r = pathlib.Path("scripts/gen_carrier_risk_list.py").read_text(encoding="utf-8")
+assert 'ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))' in r, \
+    "派生器必须按自己位置推 ROOT（staging 复制 scripts/ 后即按账号隔离）"
+PY
+
+# ⑨ Go 行为腿：租约让出/接管、跟随读与读失败保持、根级写、脏表合并。
+CNT291=$((CNT291 + 1))
+G291_GO_RC=0
+go test ./internal/engine -run 'TestMarketSide|TestCarrierUrgent' -count=1 >/dev/null 2>&1 || G291_GO_RC=$?
+[ "$G291_GO_RC" = "0" ] || fail291 "A7 Go 行为腿未过（rc=${G291_GO_RC}，§291 ⑨）"
+
+[ "${B291_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §291 §MARKET-SIDE-BROADCAST 锁通过（租约单采样 / 跟随真源 / 根级脏表 / 三态读 / 逐账号负面信息，累计判定点 ${CNT291}）"
+echo ""
+
+# ── §290b §GOLD-ACCOUNT-SWITCH（2026-12-02：A6 黄金实盘账号级开关，已落地部分）──
+# 对应方案 §5.8 §290b 的 ①③④⑤⑥⑨⑩；A6-8（盒侧 asset_specs 烘参）与 A6-11（T 仓恒等式）
+# 尚未施工，方案表里已逐条标注——本段不写"未做"的锁。
+echo "==> 290b §GOLD-ACCOUNT-SWITCH（账号开关 + 平台白名单 + 资产门三重与 / 手动单 403 文案）..."
+CNT290B=0
+B290B_FAILED=0
+fail290b() {
+	echo "--- FAIL: §290b $*"
+	B290B_FAILED=1
+}
+
+# ① 账号级键缺省关（缺键＝关的方向必须是"拒"，不是"放"）。
+CNT290B=$((CNT290B + 1))
+python3 - <<'PY' || fail290b "账号级黄金开关缺件/默认值方向错（§290b ①）"
+import pathlib
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+assert 'GoldLiveEnabled bool `json:"gold_live_enabled"`' in c
+# 裸 bool 的零值就是 false ⇒ 缺键即关（与平台白名单空表同向）。
+assert "func (m *Manager) GoldLiveEnabledFor(userID string) bool {" in c
+assert "return q != nil && q.GoldLiveEnabled" in c
+assert "func (m *Manager) GoldLiveApprovedFor(userID string) bool {" in c
+PY
+
+# ② 写面：指针（nil＝不改）；一次无关保存不许把已开的开关悄悄关掉。
+CNT290B=$((CNT290B + 1))
+python3 - <<'PY' || fail290b "写面不是指针/没合并（§290b ②）"
+import pathlib
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert 'GoldLiveEnabled' in q and 'json:"gold_live_enabled"' in q
+assert "if req.GoldLiveEnabled != nil {" in q
+assert "cfg.GoldLiveEnabled = *req.GoldLiveEnabled" in q
+PY
+
+# ③ 资产门：三条同时为真才放行（资产默认 **且** 账号开关 **且** 平台白名单）。
+CNT290B=$((CNT290B + 1))
+python3 - <<'PY' || fail290b "资产门判据不完整（§290b ③）"
+import pathlib
+e = pathlib.Path("internal/engine/dispatch_live.go").read_text(encoding="utf-8")
+body = e.split("func (e *Engine) tradableLiveFor(")[1].split("\n}")[0]
+assert "assetclass.SpecOf(code, name)" in body and "spec.TradableLive" in body
+assert "GoldLiveEnabledFor(userID)" in body and "GoldLiveApprovedFor(userID)" in body
+s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+sb = s.split("func (s *Server) tradableLiveFor(")[1].split("\n}")[0]
+assert "assetclass.SpecOf(code, name).TradableLive" in sb
+assert "GoldLiveEnabledFor(uid)" in sb and "GoldLiveApprovedFor(uid)" in sb
+PY
+
+# ④ 自动派发：过滤改成资产门（个股恒等，黄金按账号），负锁：IsGoldETF 一刀切不许回潮。
+CNT290B=$((CNT290B + 1))
+python3 - <<'PY' || fail290b "自动派发过滤回潮成一刀切（§290b ④）"
+import pathlib
+d = pathlib.Path("internal/engine/dispatch_live.go").read_text(encoding="utf-8")
+assert "func filterLiveEligibleBuys(in []combat_agent.Signal,\n\ttradable func(code, name string) bool) []combat_agent.Signal {" in d
+assert "e.tradableLiveFor(e.userID, code, name)" in d
+body = d.split("func filterLiveEligibleBuys(")[1].split("\n}")[0]
+assert "IsGoldETF(" not in body, "负锁：过滤函数里又按类别一刀切"
+PY
+
+# ⑤ 手动单 403：判据同源、文案换掉（负锁：旧的"黄金只支持信号与模拟盘"不许回潮）。
+CNT290B=$((CNT290B + 1))
+python3 - <<'PY' || fail290b "手动单判据/文案回潮（§290b ⑤）"
+import pathlib
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "if !s.tradableLiveFor(uid, normalizeTsCode(req.Code), s.stockName(req.Code)) {" in q
+assert "该资产未在本账号开启实盘通道" in q
+assert "黄金相关ETF只支持信号与模拟盘交易，不开放实盘委托" not in q
+PY
+
+# ⑥ 行为腿：个股恒等 + 黄金按账号放行/拦截（引擎过滤层）。
+CNT290B=$((CNT290B + 1))
+G290_RC=0
+go test ./internal/engine -run 'TestFilterLiveEligibleBuysIdentity|TestTradableLiveForAccountSwitch' -count=1 >/dev/null 2>&1 || G290_RC=$?
+[ "$G290_RC" = "0" ] || fail290b "资产门行为腿未过（rc=${G290_RC}，§290b ⑥）"
+
+# ⑦ T+1 按资产（B10）是黄金实盘的前置：实物金 T+0 / 黄金股 T+1。
+CNT290B=$((CNT290B + 1))
+python3 - <<'PY' || fail290b "黄金 T+0 前置缺失（§290b ⑦）"
+import pathlib
+g = pathlib.Path("internal/risk/gate.go").read_text(encoding="utf-8")
+assert "tPlusN := assetclass.SpecOf(o.Code, o.Name).TPlusN" in g
+a = pathlib.Path("internal/assetclass/asset_spec.go").read_text(encoding="utf-8")
+assert "spec.TPlusN = 0" in a, "实物金 ETF 必须是 T+0（否则当日买当日卖被拦）"
+PY
+
+[ "${B290B_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §290b §GOLD-ACCOUNT-SWITCH 锁通过（账号开关/平台白名单/资产门三重与/手动单文案/T+0 前置，累计判定点 ${CNT290B}）"
 echo ""
 
 echo "==> 全部通过"

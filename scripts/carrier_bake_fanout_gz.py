@@ -201,6 +201,83 @@ def persist_account_state(uid, work):
         atomic_json(os.path.join(acct, "buy_signals_state.json"), buy)
 
 
+# ── §POSITION-LAYER A7-12（2026-12-02）：根级加急脏表的消费方 ────────────────────
+#
+# 引擎侧把"需要重烘"的意图合并成一张根级表（`carrier_urgent.json`，见
+# `internal/engine/market_side_broadcast.go`）。这里只做三件事：
+#   ① 读脏表 → 落一份 `carrier_urgent.taken.json`（快照 seq）；
+#   ② 只烘 `market?全部:accounts`；
+#   ③ 收尾按 seq 比对后**重写剩余条目**（原子 rename）。
+#
+# 幂等：`taken.seq >= current.seq` 直接退（同一 intent 重复触发不重烘）。
+# **绝不"先删后处理"**：烘焙失败时删掉条目＝那次请求被静默丢掉，而读面上只剩"没有待处理"。
+URGENT_PATH = os.path.join(DATA_DIR, "carrier_urgent.json")
+URGENT_TAKEN = os.path.join(DATA_DIR, "carrier_urgent.taken.json")
+
+
+def read_urgent():
+    return read_json(URGENT_PATH, default={}) or {}
+
+
+def urgent_pending(doc, taken):
+    """剩余条目（消费后重写用）：market 置 False、accounts 减掉已烘过的。"""
+    remaining = dict(doc or {})
+    remaining["market"] = False
+    remaining["accounts"] = []
+    remaining["kinds"] = list(doc.get("kinds") or [])
+    return remaining
+
+
+def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
+    """A7-12 的唯一入口：返回 (rc, done_uids)。"""
+    doc = read_urgent()
+    seq = int(doc.get("seq") or 0)
+    taken = read_json(URGENT_TAKEN, default={}) or {}
+    if seq <= 0:
+        print("FANOUT_URGENT idle reason=no_seq")
+        return 0, []
+    if int(taken.get("seq") or 0) >= seq:
+        print("FANOUT_URGENT skip reason=already_taken taken_seq=%s seq=%s"
+              % (taken.get("seq"), seq))
+        return 0, []
+    market = bool(doc.get("market"))
+    wanted = [u for u in (doc.get("accounts") or []) if isinstance(u, str)]
+    target = accounts if market else [u for u in accounts if u in wanted]
+    print("FANOUT_URGENT seq=%d market=%s kinds=%s targets=%d"
+          % (seq, market, ",".join(doc.get("kinds") or []), len(target)))
+    # ① 先落 taken（快照 seq）：**先记后做**，宁可重复做一次也不静默丢请求。
+    atomic_json(URGENT_TAKEN, {"seq": seq, "at": doc.get("at"), "market": market,
+                               "accounts": target})
+    failed = []
+    for i, uid in enumerate(target):
+        if i:
+            time.sleep(max(0.0, sleep_sec))
+        rc = bake_one(uid, timeout_sec, extra_args)
+        if rc != 0:
+            failed.append(uid)
+    if failed:
+        # 失败⇒**保留**这些账号在脏表里（连同 market 旗标），下一轮继续；taken 不推进。
+        keep = urgent_pending(doc, taken)
+        keep["accounts"] = failed
+        keep["market"] = market
+        keep["seq"] = seq
+        atomic_json(URGENT_PATH, keep)
+        try:
+            os.remove(URGENT_TAKEN)
+        except OSError:
+            pass
+        print("FANOUT_URGENT fail kept=%s" % ",".join(failed))
+        return 1, target
+    # ③ 成功：按 seq 比对后重写剩余条目（期间别人又写了新 seq ⇒ 保留新的那份）。
+    now_doc = read_urgent()
+    if int(now_doc.get("seq") or 0) > seq:
+        print("FANOUT_URGENT advance current=%s seq=%s（新请求已到，保留）"
+              % (now_doc.get("seq"), seq))
+    else:
+        atomic_json(URGENT_PATH, urgent_pending(doc, taken))
+    return 0, target
+
+
 def bake_one(uid, timeout_sec, extra_args):
     work = rebuild_stage(uid)
     env = dict(os.environ)
@@ -237,6 +314,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=300, help="单账号烘焙超时（秒，默认 300）")
     ap.add_argument("--force", action="store_true", help="透传给烘焙器：跳过 sha 比对")
     ap.add_argument("--urgent-side-policy", action="store_true", help="透传给烘焙器：立刻处理 13:00 加急")
+    ap.add_argument("--urgent", action="store_true",
+                    help="A7-12：消费根级脏表 carrier_urgent.json（只烘它点名的账号）")
     args = ap.parse_args()
 
     accounts = accounts_with_carrier()
@@ -257,6 +336,11 @@ def main():
         extra.append("--force")
     if args.urgent_side_policy:
         extra.append("--urgent-side-policy")
+
+    if args.urgent:
+        rc, _done = consume_urgent(accounts, extra, args.sleep, args.timeout)
+        print("FANOUT_RESULT %s urgent=1" % ("OK" if rc == 0 else "FAIL"))
+        return rc
 
     failed = []
     for i, uid in enumerate(accounts):

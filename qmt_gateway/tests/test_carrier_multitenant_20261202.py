@@ -335,5 +335,97 @@ class CarrierManifestOwnershipTest(unittest.TestCase):
         self.assertIsNotNone(got)
 
 
+class CarrierUrgentDirtyTableTest(unittest.TestCase):
+    """§POSITION-LAYER A7-12：根级脏表的消费方（fan-out --urgent）。
+
+    四条语义都是"错了会静默"的形状：
+      ① 先落 `taken` 快照 seq，再动手（宁重复一次，不丢请求）；
+      ② 同一 seq 重复触发 ⇒ 直接退（.path 一次触发 + retry timer 每 30s 共存不重烘）；
+      ③ 成功后按 seq 比对重写剩余条目（期间有新 seq 进来则保留新的那份）；
+      ④ 失败 ⇒ 把失败账号与 market 旗标留在脏表里，taken 删除（下一轮继续）。
+    """
+
+    def setUp(self):
+        self.mod = _load(FANOUT, "fanout_urgent_under_test")
+        self.dir = tempfile.mkdtemp(prefix="mt_urgent_")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.mod.DATA_DIR = self.dir
+        self.mod.URGENT_PATH = os.path.join(self.dir, "carrier_urgent.json")
+        self.mod.URGENT_TAKEN = os.path.join(self.dir, "carrier_urgent.taken.json")
+        self.calls = []
+        self.rc = 0
+        self.mod.bake_one = self._fake_bake
+
+    def _fake_bake(self, uid, timeout_sec, extra_args):
+        self.calls.append(uid)
+        return self.rc if callable(self.rc) is False else self.rc(uid)
+
+    def _write_urgent(self, doc):
+        with open(self.mod.URGENT_PATH, "w") as fh:
+            json.dump(doc, fh)
+
+    def _read(self, path):
+        with open(path) as fh:
+            return json.load(fh)
+
+    def test_market_broadcast_bakes_every_account_then_clears(self):
+        self._write_urgent({"seq": 7, "at": "2026-12-02T13:00:03+08:00",
+                            "market": True, "accounts": [], "kinds": ["side_policy"]})
+        rc, done = self.mod.consume_urgent(["u_a", "u_b"], [], 0, 60)
+        self.assertEqual(rc, 0)
+        self.assertEqual(done, ["u_a", "u_b"])
+        self.assertEqual(self.calls, ["u_a", "u_b"])
+        taken = self._read(self.mod.URGENT_TAKEN)
+        self.assertEqual(taken["seq"], 7)
+        left = self._read(self.mod.URGENT_PATH)
+        self.assertFalse(left["market"], "消费完必须把广播位落下（否则每次触发都全烘）")
+        self.assertEqual(left["accounts"], [])
+        self.assertEqual(left["seq"], 7, "seq 保留：它是幂等键，不允许回落")
+
+    def test_same_seq_is_not_baked_twice(self):
+        self._write_urgent({"seq": 9, "market": True, "accounts": [], "kinds": ["side_policy"]})
+        with open(self.mod.URGENT_TAKEN, "w") as fh:
+            json.dump({"seq": 9}, fh)
+        rc, done = self.mod.consume_urgent(["u_a"], [], 0, 60)
+        self.assertEqual((rc, done), (0, []))
+        self.assertEqual(self.calls, [], "同一 seq 不许重复烘焙")
+
+    def test_account_scoped_only_bakes_named_accounts(self):
+        self._write_urgent({"seq": 11, "market": False, "accounts": ["u_b"],
+                            "kinds": ["risk_list"]})
+        rc, done = self.mod.consume_urgent(["u_a", "u_b", "u_c"], [], 0, 60)
+        self.assertEqual(rc, 0)
+        self.assertEqual(done, ["u_b"])
+        self.assertEqual(self.calls, ["u_b"])
+
+    def test_failure_keeps_the_request_for_the_next_round(self):
+        self._write_urgent({"seq": 13, "market": True, "accounts": [], "kinds": ["side_policy"]})
+        self.rc = lambda uid: 0 if uid == "u_a" else 2
+        rc, _done = self.mod.consume_urgent(["u_a", "u_b"], [], 0, 60)
+        self.assertEqual(rc, 1)
+        left = self._read(self.mod.URGENT_PATH)
+        self.assertTrue(left["market"], "失败必须保留广播位")
+        self.assertEqual(left["accounts"], ["u_b"])
+        self.assertEqual(left["seq"], 13)
+        self.assertFalse(os.path.exists(self.mod.URGENT_TAKEN),
+                         "失败时要撤掉 taken，否则下一轮会被幂等键挡住")
+
+    def test_newer_seq_arriving_during_bake_is_preserved(self):
+        self._write_urgent({"seq": 15, "market": True, "accounts": [], "kinds": ["side_policy"]})
+
+        def _bake_and_bump(uid, timeout_sec=None, extra_args=None):
+            self.calls.append(uid)
+            self._write_urgent({"seq": 16, "market": True, "accounts": [],
+                                "kinds": ["side_policy"]})
+            return 0
+
+        self.mod.bake_one = _bake_and_bump
+        rc, _done = self.mod.consume_urgent(["u_a"], [], 0, 60)
+        self.assertEqual(rc, 0)
+        left = self._read(self.mod.URGENT_PATH)
+        self.assertEqual(left["seq"], 16, "烘焙期间的新请求必须保留（否则那次翻转被静默吞掉）")
+        self.assertTrue(left["market"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,19 +1,22 @@
-# quant-carrier-side-policy.service — 13:00 侧策略加急发布（oneshot，失败重试）。
-# D6-c 2026-11-25：引擎按账号落盘（accounts/<uid>/），条件必须落在账号目录里。
-# 2026-11-27：由 glob 收窄成 OWNER_UID 一条——本链只发布 owner 的 carrier
-# （manifest 按账号读写），别的账号的 req 永远不会被消费，glob 会让 service
-# 被无限重触发。条件里的 uid 与 `Environment=OWNER_UID=` 必须逐字相同（§239 等值锁）。
+# quant-carrier-side-policy.service — §POSITION-LAYER A7-11/A7-12（2026-12-02）：
+# 根级脏表的**消费方**（oneshot，失败重试）。
+#
+# 与 11-27 那版的区别：不再"只发布 owner 的载体"，而是跑多账号 fan-out 的 `--urgent` 分支：
+# 读 `carrier_urgent.json` → 快照 seq 到 `carrier_urgent.taken.json` → 只烘
+# `market?全部:accounts` → 收尾按 seq 比对后重写剩余条目（失败时把失败账号留在脏表里）。
+#
+# 幂等：同一 seq 重复触发直接退（taken.seq >= current.seq）。所以 .path 的一次触发
+# 与 retry timer 的每 30 秒重试可以共存而不会重复烘焙。
 [Unit]
-Description=Quant carrier urgent side-policy bake and publish
+Description=Consume the root carrier urgent dirty table (multi-account bake)
 After=network-online.target
-ConditionPathExists=/var/lib/quant-trading-v2/accounts/u_1785377969825355000/side_policy_urgent.req
+ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/carrier_hot_reload_gz.py --urgent-side-policy
+ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/carrier_bake_fanout_gz.py --urgent
 Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
 Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
-Environment=OWNER_UID=u_1785377969825355000
 Restart=on-failure
 RestartSec=30s
 StartLimitIntervalSec=300

@@ -433,6 +433,9 @@ func (e *Engine) writeSidePolicyLatest(st signalctl.SidePolicyState, now time.Ti
 		fmt.Printf("SIDE_POLICY_LATEST_WRITE_FAIL %v\n", err)
 		return
 	}
+	// §A7-3：持租约者**同时**写根级真源（所有账号读这一份）。账号目录那份保留是为了
+	// 迁移期盒子/热更链的旧读法（一个交易日后可以删）。
+	e.writeMarketSidePolicy(st)
 	e.sideLastBody = string(body)
 	e.sideLastWrite = now
 }
@@ -457,6 +460,8 @@ func (e *Engine) writeSideUrgentReq(now time.Time, reason, kind, until string) b
 		fmt.Printf("SIDE_POLICY_URGENT_WRITE_FAIL %v\n", err)
 		return false
 	}
+	// §A7-10：侧策略是**市场级**事件 ⇒ 脏表写 market:true（所有账号都要重烘）。
+	e.markCarrierUrgent(now, "side_policy", true)
 	return true
 }
 
@@ -732,6 +737,10 @@ func restoreSideFlowState(path string, now time.Time) (sideFlowState, string) {
 //     样本自然过期 ⇒ flowValid=false ⇒ 冷启动 bear（fail-closed）。
 func (e *Engine) sampleSideFlow(now time.Time, mkt sideFlowSample, mktOK bool,
 	netSum, amtSum float64, nBoards int) {
+	// §A7：跟随者不采样（桶只在持租约者那里攒，否则 N 个引擎各攒一份、各算一条斜率）。
+	if !e.sideHolder(now) {
+		return
+	}
 	// 总闸读数：生产恒走 config 的编译期常量；引擎字段只在测试里注入 false，
 	// 用来钉住"关掉替补腿就回到旧行为（大盘腿失败即不采样）"这条退路。
 	proxyOn := config.CarrierSideFlowProxyEnabled()
@@ -796,6 +805,13 @@ func (e *Engine) sampleSideFlow(now time.Time, mkt sideFlowSample, mktOK bool,
 // updateSidePolicy 在资金流/指数读数装配后调用；13:00 两路独立就绪，任一命中立即写 req。
 func (e *Engine) updateSidePolicy(now time.Time, regime *signalctl.Regime) {
 	now = now.In(cntime.Loc)
+	// §A7（2026-12-02）：市场级侧策略只有持租约的引擎能**采样与决策**；其余引擎只跟随根级真源。
+	// 放在函数最前面（defer 之前）：跟随者连"采样状态落盘"都不该跑，否则 N 份
+	// side_flow_state.json 会各自成斜率。
+	if !e.sideHolder(now) {
+		e.followMarketSide(now)
+		return
+	}
 	day := data.TradingDayDate(now)
 	// §SIDE-FLOW-PERSIST 2026-11-30：函数级落盘（自取一次写锁，返回前执行）。
 	// 本函数有 9 处粘滞位/锁存写入与两处早退，逐点挂必漏；durable 指纹相同即不写。

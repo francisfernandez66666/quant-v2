@@ -29,23 +29,49 @@ func (e *Engine) dispatchLive(buys []combat_agent.Signal, live map[string]*data.
 	e.dispatchLiveSource(buys, live, prune, now, false)
 }
 
-// filterLiveEligibleBuys 剔除黄金ETF买入信号；其余信号按原顺序原样返回。
-// 放在本文件（而非 assetclass 包）避免给叶子包引入 combat_agent 依赖；
-// 个股恒等证明：IsGoldETF("600000","贵州茅台")==false，out 与 in 逐元素相同。
-func filterLiveEligibleBuys(in []combat_agent.Signal) []combat_agent.Signal {
+// filterLiveEligibleBuys 剔除**该账号不可实盘**的买入信号；其余按原顺序原样返回。
+//
+// §POSITION-LAYER A6-5（2026-12-02）：判据从"黄金一律剔除"改成"资产门"
+// （`tradable` 由调用方按账号传进来）。个股恒等：`tradable` 对非黄金恒 true ⇒ 逐元素相同。
+//
+// 为什么传函数而不是在读码里再判一次账号：资产准入是**一处**（`assetclass.SpecOf`
+// + 账号开关 + 平台白名单），散成两处就会重演"六处硬编码板前缀"那族缺陷。
+func filterLiveEligibleBuys(in []combat_agent.Signal,
+	tradable func(code, name string) bool) []combat_agent.Signal {
 	// 无输入时直接返回原切片，避免无谓分配（与调用方 len==0 早退叠加）。
 	if len(in) == 0 {
 		return in
 	}
+	if tradable == nil {
+		tradable = func(string, string) bool { return true }
+	}
 	out := make([]combat_agent.Signal, 0, len(in))
 	for _, s := range in {
-		// 仅按代码与名称识别黄金ETF，命中即跳过；黄金股ETF同样拦截。
-		if assetclass.IsGoldETF(s.Code, s.Name) {
+		if !tradable(s.Code, s.Name) {
 			continue
 		}
 		out = append(out, s)
 	}
 	return out
+}
+
+// tradableLiveFor 该账号能否**实盘买入**这只资产（§POSITION-LAYER A6-5，三条同时为真）。
+//
+//	① 资产默认可实盘（`AssetSpec.TradableLive`：A 股 true，黄金类 false）；
+//	② 该账号自己打开了黄金实盘（`qmt.gold_live_enabled`，缺省 false）；
+//	③ 该 uid 在**平台白名单**里（`rules.runtime.gold_live_approved_uids`，缺省空表）。
+//
+// 非黄金资产不看 ②③（它们的 ① 恒真 ⇒ 今天的行为一字不变）。
+// 判据单点：dispatch 过滤、手动下单 403、载体准入都问这一处（server 侧包一层同名函数）。
+func (e *Engine) tradableLiveFor(userID, code, name string) bool {
+	spec := assetclass.SpecOf(code, name)
+	if spec.TradableLive {
+		return true
+	}
+	if e.cfgMgr == nil {
+		return false
+	}
+	return e.cfgMgr.GoldLiveEnabledFor(userID) && e.cfgMgr.GoldLiveApprovedFor(userID)
 }
 
 // dispatchLiveSource 与 dispatchLive 同语义，额外声明调用方是否允许消费当日影子读数。
@@ -55,7 +81,9 @@ func filterLiveEligibleBuys(in []combat_agent.Signal) []combat_agent.Signal {
 func (e *Engine) dispatchLiveSource(buys []combat_agent.Signal, live map[string]*data.StockInfo, prune bool, now time.Time, allowShadowReadout bool) {
 	// §GOLD-LIVE-EXCLUSION：黄金相关ETF只做信号+模拟盘，不进实盘自动下单。
 	// 过滤放在所有 annotate/Evaluate/autoPlace 之前；个股信号原样保留，恒等由断言 5 锁定。
-	buys = filterLiveEligibleBuys(buys)
+	buys = filterLiveEligibleBuys(buys, func(code, name string) bool {
+		return e.tradableLiveFor(e.userID, code, name)
+	})
 	if len(buys) == 0 {
 		return
 	}
