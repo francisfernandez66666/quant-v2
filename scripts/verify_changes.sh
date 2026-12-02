@@ -32868,6 +32868,116 @@ grep -q 'scripts/carrier_hot_reload_gz.py' deploy/gz-ubuntu/rsync_carrier_build.
 [ "${B286_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §286 §BAKE-WORKSPACE-ISOLATION 锁通过（白名单/pregen 参数化/共享输入/按账号保留，累计判定点 ${CNT286}）"
 echo ""
+# ── §287 §ACCOUNT-LIVE-BINDING（2026-12-02：引擎共享开关 + 指纹账号身份，已落地部分）──
+# 对应方案 §5.8 §287 的 ① ② ③④⑤（判据层）⑨ ⑩ ⑯ ⑰；A3-3（35 处 liveOwner 清扫）、
+# A3-6（fills 幂等键加 uid）、A3-7（腿状态量规按账号）**尚未施工**——本段不写"未做"的锁，
+# 只在方案文档里如实登记（"不许在没实现时先写一条恒真判据"）。
+echo "==> 287 §ACCOUNT-LIVE-BINDING（共享开关三键 / 平台闸 / 指纹账号身份 / 专属数量封顶）..."
+CNT287=0
+B287_FAILED=0
+fail287() {
+	echo "--- FAIL: §287 $*"
+	B287_FAILED=1
+}
+
+# ① 三键在 RuntimeConfig 里、指针位缺省开、套数缺省 4 + 硬钳 1..8（越界可判）。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "共享开关三键缺件或默认值漂了（§287 ①）"
+import pathlib
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+for tag in ('ShareEngineLive *bool `json:"share_engine_live,omitempty"`',
+            'ShareEngineLiveMax int `json:"share_engine_live_max,omitempty"`',
+            'ShareEnginePaper *bool `json:"share_engine_paper,omitempty"`',
+            'GoldLiveApprovedUIDs []string `json:"gold_live_approved_uids,omitempty"`',
+            'func (r RuntimeConfig) ShareEngineLiveOn() bool { return feedOn(r.ShareEngineLive) }',
+            'shareEngineLiveMaxDefault = 4', 'shareEngineLiveMaxFloor   = 1',
+            'shareEngineLiveMaxCeil    = 8'):
+    assert tag in c, "缺 " + tag
+assert "func (r RuntimeConfig) GoldLiveApproved(uid string) bool {" in c
+PY
+
+# ② 写面：白名单 + 平台运营者闸（命中即 403，且落审计）+ 越界 400 + uid 在册校验。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "写面平台闸缺失（§287 ②：朋友拿到 config_admin 也能改共享开关）"
+import pathlib
+h = pathlib.Path("internal/server/handlers_runtime_config.go").read_text(encoding="utf-8")
+assert 'ShareEngineLive    *bool `json:"share_engine_live"`' in h
+assert "if platformOnly && !s.isPlatformAdmin(r) {" in h
+assert 'writeError(w, 403, "无权限：引擎共享开关与黄金实盘白名单只有平台运营者可以修改")' in h
+assert "validateRuntimePatch(req, s.userExists)" in h
+assert "share_engine_live_max 只接受 0（＝出厂 4）" in h
+assert "gold_live_approved_uids 里的 %s 不在册" in h
+PY
+
+# ③ 读面：三键下发**生效值** + 硬钳边界 + restart_required（改开关必须重启 quant）。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "读面/生效时机缺件（§287 ③）"
+import pathlib
+h = pathlib.Path("internal/server/handlers_runtime_config.go").read_text(encoding="utf-8")
+for tag in ('"share_engine_live":     rt.ShareEngineLiveOn()',
+            '"share_engine_live_max": rt.ShareEngineLiveMaxEffective()',
+            '"share_engine_paper":    rt.ShareEnginePaperOn()',
+            '"share_engine_live_max_bounds"',
+            '"gold_live_approved_uids": rt.GoldLiveApprovedUIDs',
+            '"share_engine_live", "share_engine_live_max", "share_engine_paper"'):
+    assert tag in h, "缺 " + tag
+PY
+
+# ④ 指纹只在"实盘且不共享"时带账号身份；负锁：token 原文不进指纹。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "指纹账号身份判据失守（§287 ④）"
+import pathlib
+r = pathlib.Path("internal/engine/registry.go").read_text(encoding="utf-8")
+assert "func (r *Registry) fingerprintFor(userID string, dedicated bool) string {" in r
+assert "accountTag := \"\"" in r and "if dedicated {\n\t\taccountTag = userID\n\t}" in r
+assert "Account      string" in r, "QMT 段缺 Account 字段"
+assert "Token" not in r.split("type f struct")[1].split("}")[0], "负锁：token 不得进指纹"
+assert "r.fingerprintFor(userID, r.wantAccountScoped(userID))" in r
+PY
+
+# ⑤ 判据单点：wantDedicatedLive / liveSlotAvailable；封顶回落要**点名**（不静默、不拒服务）。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "共享判据没有单点或封顶静默（§287 ⑤）"
+import pathlib
+r = pathlib.Path("internal/engine/registry.go").read_text(encoding="utf-8")
+assert "func (r *Registry) wantDedicatedLive(userID string) bool {" in r
+assert "if r.shareLive || userID == \"\" {" in r
+assert "func (r *Registry) liveSlotAvailable() bool {" in r
+assert "r.liveDedicated < r.liveMax" in r
+assert "§A5 实盘专属引擎已达上限 %d，%s 回落共享" in r
+assert "if dedicated && r.accountIsLive(userID) {\n\t\tr.liveDedicated++\n\t}" in r
+assert "func (r *Registry) wantAccountScoped(userID string) bool {" in r
+assert "return !r.sharePaper" in r, "share_engine_paper 不许是死键"
+PY
+
+# ⑥ 构造时快照 + 配置层未注入时 fail-safe 到"共享"（零配置进程不许凭空起 N 套引擎）。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "共享策略快照/缺省路径不对（§287 ⑥）"
+import pathlib
+r = pathlib.Path("internal/engine/registry.go").read_text(encoding="utf-8")
+assert "func (r *Registry) snapshotSharePolicy() {" in r
+assert "if r.opts.CfgMgr == nil {\n\t\tr.shareLive, r.sharePaper, r.liveMax = true, true, 4" in r
+newreg = r.split("func NewRegistry")[1].split("\n}")[0]
+assert "r.snapshotSharePolicy()" in newreg, "构造时未快照共享策略"
+assert "§A5 share_engine_live_max=%d 越界，按硬钳 %d 生效" in r
+PY
+
+# ⑦ 行为腿：默认共享 / 关掉分家 / 封顶回落 / 模拟盘不受影响 / 越界钳位。
+CNT287=$((CNT287 + 1))
+G287_RC=0
+go test ./internal/engine -run 'TestShareEngine' -count=1 >/dev/null 2>&1 || G287_RC=$?
+[ "$G287_RC" = "0" ] || fail287 "共享开关行为腿未过（rc=${G287_RC}，§287 ⑦）"
+
+# ⑧ 平台闸行为腿：非平台运营者改共享键 ⇒ 403 且一个字节都不落盘。
+CNT287=$((CNT287 + 1))
+G287S_RC=0
+go test ./internal/server -run 'TestRuntimeShareSwitchPlatformOnly|TestRuntimeConfig' -count=1 >/dev/null 2>&1 || G287S_RC=$?
+[ "$G287S_RC" = "0" ] || fail287 "写面行为腿未过（rc=${G287S_RC}，§287 ⑧）"
+
+[ "${B287_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §287 §ACCOUNT-LIVE-BINDING 锁通过（三键+硬钳 / 平台闸 / 指纹账号身份 / 判据单点 / 封顶回落，累计判定点 ${CNT287}）"
+echo ""
+
 # ── §288 §POSITION-LAYER（2026-12-02：B1 AssetSpec 单点 + B2 internal/book 接口，只新增不改既有段）──
 # 本段对应方案 docs/PLAN_MULTITENANT_POSITION_LAYER_20261202.md §5.8 §288 的**已落地部分**：
 # ① ② ⑥ ⑨ ⑩(前锁) ⑮ 先焊死，其余（③ 单点 room / ④ sellStates 字段级 / ⑤⑦ 键 golden 全量接管 /

@@ -121,6 +121,13 @@ type Registry struct {
 	initDone map[string]bool       // userID → 是否已完成初始化
 	initProg map[string]*InitStage // userID → 当前初始化进度
 
+	// §POSITION-LAYER A5：引擎共享策略（构造时快照，改开关需重启 quant）。
+	// shareLive=false ⇒ 实盘账号各自一套（指纹含账号身份）；liveDedicated 是已建套数（A5-8 封顶）。
+	shareLive     bool
+	sharePaper    bool
+	liveMax       int
+	liveDedicated int
+
 	// 账户级模拟盘：每账号独立 paper 引擎（独立现金/持仓/成交，独立 paper.json）。
 	// English: per-account paper engines — each account owns an isolated paper book (cash/positions/
 	// trades, own paper.json) under accounts/<userID>/.
@@ -153,7 +160,7 @@ type Registry struct {
 // NewRegistry 创建引擎注册表。
 // English: creates the engine registry.
 func NewRegistry(opts EngineOptions) *Registry {
-	return &Registry{
+	r := &Registry{
 		opts:           opts,
 		cores:          make(map[string]*Engine),
 		byUser:         make(map[string]*Engine),
@@ -163,6 +170,76 @@ func NewRegistry(opts EngineOptions) *Registry {
 		coreUsers:      make(map[*Engine][]string),
 		paperExportDay: make(map[string]string),
 	}
+	r.snapshotSharePolicy()
+	return r
+}
+
+// snapshotSharePolicy §POSITION-LAYER A5-7（2026-12-02 owner D1）：引擎共享策略**只读一次**。
+//
+// 为什么在构造时快照而不是每次现读：引擎指纹决定"谁能共用一套引擎"，一旦运行中途改判据，
+// 已存在的引擎与新账号的映射关系会对不上（半个账号换成新引擎、旧引擎还在跑）。
+// 所以三枚开关的生效时机统一是"重启 quant"，设置页的 restart_required 也照这个口径说。
+//
+// 越界（1..8 之外）按钳位值生效并**点名**：静默夹位会让人以为填的值在跑（与 §A5-2 同一条纪律）。
+func (r *Registry) snapshotSharePolicy() {
+	// 配置层未注入（最小装配/单测）⇒ 走**今天的行为**：两个共享开关都当开、上限取出厂。
+	// 这里必须 fail-safe 而不是 fail-closed：共享是当前生产形态，误判成"每账号一套"
+	// 会让一个零配置的进程凭空起 N 个引擎。
+	if r.opts.CfgMgr == nil {
+		r.shareLive, r.sharePaper, r.liveMax = true, true, 4
+		return
+	}
+	rt := r.opts.CfgMgr.Get().Runtime
+	r.shareLive = rt.ShareEngineLiveOn()
+	r.sharePaper = rt.ShareEnginePaperOn()
+	r.liveMax = rt.ShareEngineLiveMaxEffective()
+	if rt.ShareEngineLiveMaxOutOfRange() {
+		log.Printf("[engine] §A5 share_engine_live_max=%d 越界，按硬钳 %d 生效（合法 1..8）",
+			rt.ShareEngineLiveMax, r.liveMax)
+	}
+	log.Printf("[engine] §A5 引擎共享策略：实盘共享=%v（专属上限 %d）模拟盘共享=%v",
+		r.shareLive, r.liveMax, r.sharePaper)
+}
+
+// accountIsLive 该账号是否开了实盘（共享开关的分叉点，判据单点）。
+func (r *Registry) accountIsLive(userID string) bool {
+	if userID == "" || r.opts.CfgMgr == nil {
+		return false
+	}
+	q := r.opts.CfgMgr.GetQMTConfigFor(userID)
+	return q != nil && q.Enabled
+}
+
+// wantDedicatedLive 该账号当前是否应该拿一套**实盘专属**引擎。
+// 判据单点（A5-7）：共享开关关掉 **且** 该账号真的开了实盘。
+func (r *Registry) wantDedicatedLive(userID string) bool {
+	if r.shareLive || userID == "" {
+		return false
+	}
+	return r.accountIsLive(userID)
+}
+
+// wantAccountScoped 指纹是否要带账号身份（A5-1/A5-3 的共同出口）。
+//
+//	实盘账号：`!share_engine_live` 时带（并受 liveMax 封顶，见 GetOrCreate）；
+//	其余账号：`!share_engine_paper` 时带（关掉模拟盘共享＝每账号一套计算引擎，仅排障用）。
+//
+// 两个开关都缺省开 ⇒ 这里恒 false ⇒ 指纹与 2026-11-30 之前逐字节一致。
+func (r *Registry) wantAccountScoped(userID string) bool {
+	if userID == "" {
+		return false
+	}
+	if r.accountIsLive(userID) {
+		return !r.shareLive
+	}
+	return !r.sharePaper
+}
+
+// liveSlotAvailable 实盘专属引擎还有名额吗（A5-8）。
+// 达到上限时调用方**回落共享**并点名——既不许"超限就悄悄每账号一套"（无界增长），
+// 也不许"超限就拒服务"（停摆）。
+func (r *Registry) liveSlotAvailable() bool {
+	return r.liveDedicated < r.liveMax
 }
 
 // paperPath 返回某账号模拟盘持久化路径（accounts/<userID>/paper.json）。
@@ -984,8 +1061,15 @@ func (r *Registry) GetOrCreate(userID string) *Engine {
 	}
 	r.initProg[userID] = &InitStage{Stage: "loading_config", Percent: 5, EtaSec: 30}
 
-	// 计算该账号的战法配置指纹，优先复用指纹一致的共享引擎（战法只算一遍）
-	fp := r.fingerprint(userID)
+	// 计算该账号的战法配置指纹，优先复用指纹一致的共享引擎（战法只算一遍）。
+	// §A5-8：要求专属引擎但名额已满 ⇒ **回落共享**并点名（不许无界增长，也不许拒服务）。
+	dedicated := r.wantAccountScoped(userID)
+	if dedicated && r.accountIsLive(userID) && !r.liveSlotAvailable() {
+		dedicated = false
+		log.Printf("[registry] §A5 实盘专属引擎已达上限 %d，%s 回落共享（share_engine_live_max 可调，重启生效）",
+			r.liveMax, userID)
+	}
+	fp := r.fingerprintFor(userID, dedicated)
 	if e, ok := r.cores[fp]; ok {
 		r.byUser[userID] = e
 		r.initDone[userID] = true
@@ -1014,6 +1098,9 @@ func (r *Registry) GetOrCreate(userID string) *Engine {
 	r.byUser[userID] = e
 	r.initDone[userID] = true
 	r.initProg[userID] = &InitStage{Stage: "ready", Percent: 100, EtaSec: 0}
+	if dedicated && r.accountIsLive(userID) {
+		r.liveDedicated++
+	}
 	r.registerUser(e, userID)
 	r.mu.Unlock()
 	return e
@@ -1600,6 +1687,17 @@ func (r *Registry) refreshAll() {
 // live-trading keys, so accounts with materially different live configs never share one controller
 // (QMT overlap / book mismatch / shared circuit-breaker are capital-loss-grade).
 func (r *Registry) fingerprint(userID string) string {
+	return r.fingerprintFor(userID, r.wantAccountScoped(userID))
+}
+
+// fingerprintFor 指纹的唯一实现；`dedicated` 控制 QMT 段是否带账号身份（A3-1/A5-7）。
+// 共享模式（dedicated=false）下 accountTag 恒空 ⇒ 指纹与 2026-11-30 之前逐字节一致
+// （这是"默认行为不变"的可验证形态，门禁 §287 ③ 用两账号共享同一引擎指针来钉）。
+func (r *Registry) fingerprintFor(userID string, dedicated bool) string {
+	accountTag := ""
+	if dedicated {
+		accountTag = userID
+	}
 	opts := r.opts
 	// §P1-C 指纹补全：原指纹漏掉 D1 事件规则与 ATR 止损（均为账号级可覆盖项），
 	// 导致两账号 D1/ATR 不同却共享同一引擎 → 战法结果互相串味。此处纳入账号级 D1 与
@@ -1629,6 +1727,11 @@ func (r *Registry) fingerprint(userID string) string {
 			AutoSell     bool     // 自动卖出
 			Strategies   []string // 策略白名单
 			Blacklist    []string // 黑名单
+			// Owner §POSITION-LAYER A3-1/A5-7（2026-12-02 D1）：**只在"实盘账号不共享引擎"
+			// 时**才填账号身份。默认共享（＝今天的行为）时它恒空，指纹与改前逐字节一致；
+			// 运营者关掉共享后每个实盘账号指纹必不相同 ⇒ 各自一套引擎。
+			// 刻意不放 token 原文（§安全 T1 延伸）：账号 ID 已经是唯一身份。
+			Account string
 		}
 	}
 	// 组装控制器指纹字段并序列化：策略/长空/盘前跌停/ATR 等配置逐项透传。
@@ -1656,7 +1759,9 @@ func (r *Registry) fingerprint(userID string) string {
 			AutoSell     bool
 			Strategies   []string
 			Blacklist    []string
-		}{q.Enabled, q.Mode, q.GatewayURL, q.PriceType, q.FixedAmount, q.MaxPositions, q.AutoSell, q.Strategies, q.Blacklist}
+			Account      string
+		}{q.Enabled, q.Mode, q.GatewayURL, q.PriceType, q.FixedAmount, q.MaxPositions,
+			q.AutoSell, q.Strategies, q.Blacklist, accountTag}
 	}
 	b, err := json.Marshal(fp)
 	if err != nil {

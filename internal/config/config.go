@@ -358,6 +358,21 @@ type RuntimeConfig struct {
 	// SidePolicyEnabled §SIDE-POLICY-20261124：熊市左右侧比例总闸。nil=false；
 	// 显式 true 才启用新增准入、目标乘子、T bear 条件放行与加急发布。
 	SidePolicyEnabled *bool `json:"side_policy_enabled,omitempty"`
+	// ── §POSITION-LAYER A5（2026-12-02 owner D1）：引擎共享与否从代码判定改成运营开关 ──
+	// ShareEngineLive 实盘账号是否仍可**共享**同一套引擎（缺省 true ＝今天的行为）。
+	// false ⇒ `qmt.Enabled==true` 的账号各自一套引擎（指纹含账号身份）。
+	// 指针位：裸 bool 的 false 会被稀疏 merge 当成"用户显式关了"，一进设置页保存就把出厂档改掉。
+	ShareEngineLive *bool `json:"share_engine_live,omitempty"`
+	// ShareEngineLiveMax 实盘**专属**引擎的最大套数（缺省 4，硬钳 1..8）。
+	// 达到上限的账号回落共享并打点名日志——禁止"超限就悄悄每账号一套"（无界增长），
+	// 也禁止"超限就拒服务"（停摆）。
+	ShareEngineLiveMax int `json:"share_engine_live_max,omitempty"`
+	// ShareEnginePaper 模拟盘账号是否共享引擎（缺省 true）。关掉＝每账号一套（内存 ×N，
+	// 仅排障用）；正确性由侧策略的单采样者租约兜住，但上游请求数会涨。
+	ShareEnginePaper *bool `json:"share_engine_paper,omitempty"`
+	// GoldLiveApprovedUIDs 黄金实盘的**平台白名单**（缺省空表＝谁都不批，fail-closed）。
+	// 与账号级 `qmt.gold_live_enabled` 是"与"关系：两者都成立才放行（D5）。
+	GoldLiveApprovedUIDs []string `json:"gold_live_approved_uids,omitempty"`
 	// IndexFallbackSources §INDEX-BLIND（2026-11-02 owner 裁决「出厂即开」）：大盘指数实时不再只吃东财一族，
 	// 主链失败后依次试新浪、腾讯的**指数专用**腿（指数字段位次与个股逐位相同，但市场前缀必须独立判定）。
 	// 成因是现网读数，不是设想：11-02 东财 push2/push2delay 对这台机器间歇 TLS 重置（EOF），
@@ -457,6 +472,60 @@ func (r RuntimeConfig) ConsultDataRoundOn() bool { return feedOn(r.ConsultDataRo
 func (r RuntimeConfig) SidePolicyEnabledOn() bool {
 	return r.SidePolicyEnabled != nil && *r.SidePolicyEnabled
 }
+
+// ShareEngineLiveOn 实盘账号是否仍可共享引擎（缺省开＝今天的行为）。
+// English: whether live-enabled accounts may still share one engine (factory on).
+func (r RuntimeConfig) ShareEngineLiveOn() bool { return feedOn(r.ShareEngineLive) }
+
+// ShareEnginePaperOn 模拟盘账号是否共享引擎（缺省开）。
+func (r RuntimeConfig) ShareEnginePaperOn() bool { return feedOn(r.ShareEnginePaper) }
+
+// ShareEngineLiveMaxEffective 实盘专属引擎套数的**生效值**：缺省 4，硬钳 1..8。
+// 硬钳写在代码里而不是只写配置：越界按钳位值生效（并打点名日志），既不静默也不停摆。
+const (
+	shareEngineLiveMaxDefault = 4
+	shareEngineLiveMaxFloor   = 1
+	shareEngineLiveMaxCeil    = 8
+)
+
+func (r RuntimeConfig) ShareEngineLiveMaxEffective() int {
+	v := r.ShareEngineLiveMax
+	if v <= 0 {
+		return shareEngineLiveMaxDefault
+	}
+	if v < shareEngineLiveMaxFloor {
+		return shareEngineLiveMaxFloor
+	}
+	if v > shareEngineLiveMaxCeil {
+		return shareEngineLiveMaxCeil
+	}
+	return v
+}
+
+// ShareEngineLiveMaxOutOfRange 报告配置值是否越界（调用方据此打一条点名日志）。
+func (r RuntimeConfig) ShareEngineLiveMaxOutOfRange() bool {
+	if r.ShareEngineLiveMax <= 0 {
+		return false // 0/缺键＝用出厂值，不算越界
+	}
+	return r.ShareEngineLiveMax < shareEngineLiveMaxFloor || r.ShareEngineLiveMax > shareEngineLiveMaxCeil
+}
+
+// GoldLiveApproved 报告该 uid 是否在黄金实盘平台白名单里（空表＝谁都不批）。
+// 逐字比较，不做前缀/大小写归一：uid 写错必须"就是不批"，不是"差不多匹配"。
+func (r RuntimeConfig) GoldLiveApproved(uid string) bool {
+	if uid == "" {
+		return false
+	}
+	for _, v := range r.GoldLiveApprovedUIDs {
+		if v == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// ShareEngineLiveMaxBounds 返回硬钳边界（前端提示与门禁读同一组数）。
+func ShareEngineLiveMaxBounds() (int, int) { return shareEngineLiveMaxFloor, shareEngineLiveMaxCeil }
 
 // MoneyflowGateGraceHHMM 夜间链等个股资金流采集标记的**兜底时限**（北京时 HH:MM）。
 //

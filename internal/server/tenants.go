@@ -249,3 +249,18 @@ func (s *Server) denyOutOfScope(w http.ResponseWriter, r *http.Request, targetID
 	writeError(w, 403, "无权限：该账号属于其他租户")
 	return false
 }
+
+// userExists 报告该 uid 是否在册（用于"白名单/代配"类写面的入参校验）。
+// 为什么必须判：uid 写错的那条白名单**不会报错**，只会静默地谁都不批——与"空表＝谁都不批"
+// 在读面上完全同形（2026-12-02 A6-10 的成形理由）。
+func (s *Server) userExists(uid string) bool {
+	if s.auth == nil || strings.TrimSpace(uid) == "" {
+		return false
+	}
+	for _, u := range s.auth.ListUsers() {
+		if u.ID == uid {
+			return true
+		}
+	}
+	return false
+}

@@ -52,6 +52,13 @@ type runtimeConfigPatch struct {
 	ConsultDataRound *bool `json:"consult_data_round"`
 	// SidePolicyEnabled 熊市左右侧策略总闸；稀疏 merge，显式 true 才启用。
 	SidePolicyEnabled *bool `json:"side_policy_enabled"`
+	// §POSITION-LAYER A5（owner D1）：三枚引擎共享开关。**只有平台运营者能写**
+	// （朋友可以持有 config_admin，但"谁能拿真钱开独立引擎"是全平台决定）。
+	ShareEngineLive    *bool `json:"share_engine_live"`
+	ShareEngineLiveMax *int  `json:"share_engine_live_max"`
+	ShareEnginePaper   *bool `json:"share_engine_paper"`
+	// §POSITION-LAYER A6-10（D5）：黄金实盘平台白名单（空表＝谁都不批）。同样只给平台运营者写。
+	GoldLiveApprovedUIDs *[]string `json:"gold_live_approved_uids"`
 }
 
 // runtimeConfigView 下发"原始值 + 生效值"两栏。
@@ -60,7 +67,11 @@ type runtimeConfigPatch struct {
 func (s *Server) runtimeConfigView() map[string]interface{} {
 	rt := s.cfg.Get().Runtime
 	// 轮询 goroutine 在启动时按 enabled/interval 决定是否创建、以什么节拍创建 ⇒ 这两键保存≠生效
-	restart := []string{"qmt_feed_enabled", "qmt_feed_interval_sec"}
+	restart := []string{"qmt_feed_enabled", "qmt_feed_interval_sec",
+		// §POSITION-LAYER A5-6：引擎指纹只在 GetOrCreate 时读一次 ⇒ 改共享开关必须重启 quant。
+		"share_engine_live", "share_engine_live_max", "share_engine_paper",
+		// A6-10：黄金白名单进实盘准入判据（每次下单现读，但已建引擎的可用资产表也随之变）
+		"gold_live_approved_uids"}
 	view := map[string]interface{}{
 		"qmt_feed_enabled":               rt.QMTFeedOn(),
 		"qmt_feed_primary":               rt.QMTFeedPrimaryOn(),
@@ -84,6 +95,16 @@ func (s *Server) runtimeConfigView() map[string]interface{} {
 		// 这一枚管的是 LLM 调用次数与咨询延迟，不参与行情装配，故与上面三枚分开注释。
 		"consult_data_round":  rt.ConsultDataRoundOn(),
 		"side_policy_enabled": rt.SidePolicyEnabledOn(),
+		// §POSITION-LAYER A5：三枚共享开关下发**生效值** + 硬钳边界（前端据此提示）。
+		"share_engine_live":     rt.ShareEngineLiveOn(),
+		"share_engine_live_max": rt.ShareEngineLiveMaxEffective(),
+		"share_engine_paper":    rt.ShareEnginePaperOn(),
+		"share_engine_live_max_bounds": func() []int {
+			lo, hi := config.ShareEngineLiveMaxBounds()
+			return []int{lo, hi}
+		}(),
+		// §POSITION-LAYER A6-10：黄金实盘白名单（空表＝谁都不批）。
+		"gold_live_approved_uids": rt.GoldLiveApprovedUIDs,
 		// 实际会依次试谁（真源 data.IndexLegOrderFor，卡面不许自己列一份）：
 		// 现场要能一眼回答"东财断了现在谁给点位"，而不是让人推算开关系没开。
 		"index_legs":        data.IndexLegNames(),
@@ -148,7 +169,7 @@ func (s *Server) handleGetRuntimeConfig(w http.ResponseWriter, r *http.Request) 
 // validateRuntimePatch 逐键校验，返回错误列表（空＝通过）。
 // 非法值一律"不落盘 + 400 + 说明哪个键为什么不行"：夹到边界再保存会让设置页显示的
 // 数字和用户原本填的不是一个数，那属于另一种静默。
-func validateRuntimePatch(req runtimeConfigPatch) []string {
+func validateRuntimePatch(req runtimeConfigPatch, exists func(string) bool) []string {
 	errs := []string{}
 	if req.QMTFeedCoverageMinPct != nil {
 		v := *req.QMTFeedCoverageMinPct
@@ -176,6 +197,27 @@ func validateRuntimePatch(req runtimeConfigPatch) []string {
 			errs = append(errs, fmt.Sprintf("qmt_feed_interval_sec 只接受 0..60（0＝出厂 3s），收到 %d", v))
 		}
 	}
+	// §POSITION-LAYER A5-2：套数越界不夹静默——直接 400 说明边界（夹到边界会让设置页
+	// 显示的数字和用户填的不是一个数，那是另一种静默）。
+	if req.ShareEngineLiveMax != nil {
+		lo, hi := config.ShareEngineLiveMaxBounds()
+		v := *req.ShareEngineLiveMax
+		if v != 0 && (v < lo || v > hi) {
+			errs = append(errs, fmt.Sprintf("share_engine_live_max 只接受 0（＝出厂 4）或 %d..%d（实盘专属引擎套数硬钳），收到 %d", lo, hi, v))
+		}
+	}
+	// §POSITION-LAYER A6-10：白名单里的每个 uid 必须**在册**，否则写进去等于谁都不批却看不出来。
+	if req.GoldLiveApprovedUIDs != nil {
+		for _, uid := range *req.GoldLiveApprovedUIDs {
+			if strings.TrimSpace(uid) == "" {
+				errs = append(errs, "gold_live_approved_uids 里不许有空串（空表就是谁都不批，不需要占位）")
+				continue
+			}
+			if exists != nil && !exists(uid) {
+				errs = append(errs, fmt.Sprintf("gold_live_approved_uids 里的 %s 不在册（uid 写错＝那道白名单静默失效）", uid))
+			}
+		}
+	}
 	return errs
 }
 
@@ -185,12 +227,23 @@ func (s *Server) handleSetRuntimeConfig(w http.ResponseWriter, r *http.Request) 
 	if _, ok := decodeStrictB(w, r, &req); !ok {
 		return
 	}
-	if errs := validateRuntimePatch(req); len(errs) > 0 {
+	if errs := validateRuntimePatch(req, s.userExists); len(errs) > 0 {
 		// 一条都不落盘：部分成功比全部失败更难排查（现场会以为是"改了没生效"）
 		writeError(w, 400, "§RUNTIME 配置校验失败，本次未落盘："+strings.Join(errs, "; "))
 		return
 	}
 	uid := requestUserID(r)
+	// §POSITION-LAYER A5-4 / A6-10：三枚引擎共享开关 + 黄金白名单**只有平台运营者能写**。
+	// 朋友可以持有 config_admin（改自己的战法/参数），但"谁能拿真钱开独立引擎/买黄金"是全平台
+	// 决定。命中这几个键且非平台运营者 ⇒ 403 + 审计，一个字节都不落盘。
+	platformOnly := req.ShareEngineLive != nil || req.ShareEngineLiveMax != nil ||
+		req.ShareEnginePaper != nil || req.GoldLiveApprovedUIDs != nil
+	if platformOnly && !s.isPlatformAdmin(r) {
+		opslog.Audit("config_runtime_denied", uid, "runtime",
+			"keys=share_engine|gold_live_approved reason=platform_admin_only")
+		writeError(w, 403, "无权限：引擎共享开关与黄金实盘白名单只有平台运营者可以修改")
+		return
+	}
 	trace := s.snapshotConfigWrite(uid, uid, "runtime")
 
 	// 取值拷贝再整体替换：s.cfg.Get() 交出的是活体 rules 指针，就地改字段是绕过锁写
@@ -238,6 +291,24 @@ func (s *Server) handleSetRuntimeConfig(w http.ResponseWriter, r *http.Request) 
 	if req.SidePolicyEnabled != nil {
 		rt.SidePolicyEnabled = req.SidePolicyEnabled
 	}
+	if req.ShareEngineLive != nil {
+		rt.ShareEngineLive = req.ShareEngineLive
+	}
+	if req.ShareEngineLiveMax != nil {
+		rt.ShareEngineLiveMax = *req.ShareEngineLiveMax
+	}
+	if req.ShareEnginePaper != nil {
+		rt.ShareEnginePaper = req.ShareEnginePaper
+	}
+	if req.GoldLiveApprovedUIDs != nil {
+		clean := make([]string, 0, len(*req.GoldLiveApprovedUIDs))
+		for _, u := range *req.GoldLiveApprovedUIDs {
+			if v := strings.TrimSpace(u); v != "" {
+				clean = append(clean, v)
+			}
+		}
+		rt.GoldLiveApprovedUIDs = clean
+	}
 	if err := s.cfg.SetRuntimeConfig(&rt); err != nil {
 		// 未落盘就不审计"已变更"（否则审计变成假账），并如实回 500
 		writeError(w, 500, "runtime 配置保存失败（未落盘）: "+err.Error())
@@ -265,6 +336,10 @@ func (s *Server) handleSetRuntimeConfig(w http.ResponseWriter, r *http.Request) 
 		{"quote_feed_index_enabled", req.QuoteFeedIndexEnabled != nil},
 		{"consult_data_round", req.ConsultDataRound != nil},
 		{"side_policy_enabled", req.SidePolicyEnabled != nil},
+		{"share_engine_live", req.ShareEngineLive != nil},
+		{"share_engine_live_max", req.ShareEngineLiveMax != nil},
+		{"share_engine_paper", req.ShareEnginePaper != nil},
+		{"gold_live_approved_uids", req.GoldLiveApprovedUIDs != nil},
 	} {
 		if kv.set {
 			changed = append(changed, kv.name)
