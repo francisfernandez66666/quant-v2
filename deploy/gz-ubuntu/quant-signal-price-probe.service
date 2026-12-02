@@ -1,0 +1,19 @@
+# quant-signal-price-probe.service — exact 信号价日检探针（§SIGNAL-ATTRIBUTION R16）。
+#
+# 为什么独立 unit：它查的是"最近 7 天 source=exact 的成交有没有劣化"（备注被截断、
+# 价格段解析漂移、载体回退）——这类故障屏上不报错，只会安静地显示一个看似合理的旧价。
+# 探针失败只写日志，不阻断任何交易腿，所以 Restart=no。
+[Unit]
+Description=Quant exact signal-price daily probe (read-only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/quant/scripts/signal_price_probe.py --db /var/lib/quant-trading-v2/live.db
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+User=quant
+Group=quant
+CPUQuota=10%
+MemoryMax=128M
+TimeoutStartSec=120
+Restart=no

@@ -1,0 +1,11 @@
+# quant-signal-price-probe.timer — 交易日 15:55 跑一次（排在日线 15:50 之后）。
+[Unit]
+Description=Daily exact signal-price probe (Mon..Fri after close)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:55:00
+Persistent=true
+AccuracySec=60
+
+[Install]
+WantedBy=timers.target

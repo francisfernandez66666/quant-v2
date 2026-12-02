@@ -83,7 +83,9 @@ def main(argv=None):
     else:
         kv = " ".join("%s=%s" % (k, v) for k, v in res.items())
         print("SIGNAL_PRICE_PROBE " + kv)
-    return 0 if res.get("ok") == 1 else 1
+    # 退出码恒 0：结论在 ok= 字段里，unit 不该因为"今天没有 exact 成交"变 failed
+    # （那会让 timer 每天红一次，真正的劣化反而淹没在噪声里）。告警由日志/读数消费。
+    return 0
 
 
 if __name__ == "__main__":
