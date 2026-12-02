@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+# carrier_bake_fanout_gz.py — §POSITION-LAYER A2（2026-12-02）载体烘焙的多账号 fan-out。
+#
+# 职责（只做这一件事）：为 auth.json 里"有盒子在拉载体"的每个账号，重建该账号的
+# staging 树，然后起一个 `carrier_hot_reload_gz.py --account-uid=<uid>` 子进程烘焙+发布。
+#
+# 为什么是"外层循环 + 子进程"而不是把脚本内部改成 ctx 透传：`carrier_hot_reload_gz.py`
+# 在 `os.chdir(BUILD_DIR)` 之后全部是**相对路径**，只要把 `CARRIER_BUILD_DIR` 指向该账号
+# 的 staging 树，快照/派生/烘焙/产物就自动隔离——60 多个函数一行不用改签名，崩溃也互相
+# 隔离（一个账号的坏参数不会带走别人的烘焙）。
+#
+# 三条硬约束（改之前先读，违反任何一条都会变成"串账"或"把账本带进构建树"）：
+#   ① **白名单复制**：只复制 `qmt_gateway/*.py` 与 `*.json`；`.db` / `accounts/` /
+#      `__pycache__` 一个字节都不许进构建树（历史 BAN_IO 同族风险）。
+#   ② **运行态 params 按账号**：`local_executor_params.json` 只从该账号自己的快照
+#      （`accounts/<uid>/carrier_params_runtime.json`）恢复；运营账号首次迁移时从主仓
+#      运行态那份起家（那就是今天唯一的运行态真源）。主仓 `*.base.json` 永远只当静态底。
+#   ③ **账号之间让出 CPU**：子进程之间 sleep 1–2 秒。N=8 时一轮 16–32 秒 CPU，跑在 2 核
+#      机器上要和 `quant` 的打分轮抢核，连轴转会把它挤成秒级延迟。
+#
+# 用法（root，systemd timer 每 5 分钟一轮 / 收盘后一次）：
+#     python3 /opt/quant/carrier_build/scripts/carrier_bake_fanout_gz.py [--dry-run] [--only u_x,u_y]
+# 判读锚点：FANOUT_PLAN / FANOUT_ACCOUNT / FANOUT_DONE / FANOUT_RESULT
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+MAIN_BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
+DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
+AUTH = os.path.join(DATA_DIR, "auth.json")
+# staging 根：每账号一棵，每轮重建（不增量——增量的半旧树比全新树更难查）。
+WORK_ROOT = os.path.join(DATA_DIR, "carrier_work")
+# 版本号分配器所在目录：**共享**（全局唯一版本号），绝不按 uid 分（见方案 §2.2）。
+OUT_DIR = os.environ.get("CARRIER_OUT_DIR", os.path.join(DATA_DIR, "carrier_build_out"))
+BAKE_SCRIPT = os.path.join(MAIN_BUILD_DIR, "scripts", "carrier_hot_reload_gz.py")
+DEFAULT_ACCOUNT_UID = "u_1785377969825355000"  # admin，物理机账号（单账号时代唯一被服务的账号）
+
+# staging 里**不许**从主仓带过来的文件：属账号私有状态，必须由该账号自己的快照恢复。
+#   local_executor_params.json —— 运行态旋钮（监视池/行业桶/锚点簿），按账号
+#   buy_signals_state.json    —— 盘中新买信号的**差分基准**，跨账号共用会让朋友的
+#                                第一轮把"别人的上次集合"当自己的基线，新买信号永远吃不到
+#   local_executor_precalc.json —— 预计算里含**持仓票的 D1/流通股本**，是账号级数据
+STAGE_DENY_JSON = frozenset(("local_executor_params.json", "buy_signals_state.json",
+                             "local_executor_precalc.json"))
+
+
+def die(reason):
+    print("FANOUT_ABORT reason=%s" % reason)
+    sys.exit(2)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def atomic_json(path, value):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(value, fh, ensure_ascii=True, sort_keys=True, indent=2)
+    os.replace(tmp, path)
+
+
+def accounts_with_carrier(auth_path=None):
+    """需要烘焙的账号列表（升序、去重）。
+
+    判据只有一条：该账号在册的 `quant_config_json_v1` 里 `qmt.enabled == true`
+    ——有盒子在跑才会拉载体，没开实盘的账号烘了也没人取（纯模拟盘走云端引擎）。
+    运营账号**恒在列表里**：今天现网就它一个，让它的烘焙路径与历史逐字节一致
+    （否则"上线首日什么都没变"这句话就不成立）。读不到 auth.json 直接 ABORT——
+    悄悄返回空列表会让整条链静默停摆，而 timer 照样每 5 分钟打一行 OK。
+    """
+    doc = read_json(auth_path or AUTH)
+    if not isinstance(doc, dict):
+        die("auth_unreadable")
+    out = [DEFAULT_ACCOUNT_UID]
+    for entry in doc.get("configs") or []:
+        if not isinstance(entry, dict) or entry.get("key") != "quant_config_json_v1":
+            continue
+        uid = str(entry.get("user_id") or "").strip()
+        if not uid:
+            continue
+        value = entry.get("value")
+        try:
+            cfg = json.loads(value) if isinstance(value, str) else (value or {})
+        except ValueError:
+            continue
+        if bool(((cfg.get("qmt") or {}).get("enabled"))):
+            out.append(uid)
+    seen = []
+    for uid in out:
+        if uid not in seen:
+            seen.append(uid)
+    return sorted(seen)
+
+
+def stage_dir(uid):
+    return os.path.join(WORK_ROOT, uid)
+
+
+def _copy_file(src, dst):
+    tmp = dst + ".tmp"
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+
+
+def rebuild_stage(uid):
+    """重建该账号的 staging 树（白名单复制），返回工作目录。
+
+    白名单＝`qmt_gateway/` 下的 `*.py` 与 `*.json`（除 `STAGE_DENY_JSON` 三枚账号私有件）
+    ＋ `scripts/*.py`。
+    `.db` / `accounts/` / `__pycache__` 既不在白名单里，也永远不该出现——拷进去就等于
+    把账本带进了构建树。
+
+    ★ 为什么连 `scripts/` 一起复制（方案原文只写了 qmt_gateway，这是**必须的偏离**）：
+    `build_local_executor.py` / `sync_*.py` / `gen_carrier_risk_list.py` 全部按
+    **自己文件所在目录**推 `ROOT`（`os.path.dirname(os.path.dirname(__file__))`）。
+    只复制 qmt_gateway 的话，staging 里 `scripts/` 不存在 ⇒ 那几条子流程要么跑不起来，
+    要么（若用软链）回头读写**主仓**——隔离当场失效，而且朋友的烘焙会覆盖运营账号的
+    参数与快照。
+    """
+    src_qg = os.path.join(MAIN_BUILD_DIR, "qmt_gateway")
+    if not os.path.isdir(src_qg):
+        die("main_build_missing:" + src_qg)
+    work = stage_dir(uid)
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    dst_qg = os.path.join(work, "qmt_gateway")
+    os.makedirs(dst_qg, exist_ok=True)
+    copied = 0
+    for name in sorted(os.listdir(src_qg)):
+        src = os.path.join(src_qg, name)
+        if not os.path.isfile(src):
+            continue
+        if name.startswith("__pycache__") or name.endswith((".pyc", ".db", ".db-wal", ".db-shm")):
+            continue
+        if name.endswith(".py"):
+            _copy_file(src, os.path.join(dst_qg, name))
+            copied += 1
+        elif name.endswith(".json") and name not in STAGE_DENY_JSON:
+            _copy_file(src, os.path.join(dst_qg, name))
+            copied += 1
+    src_scripts = os.path.join(MAIN_BUILD_DIR, "scripts")
+    if not os.path.isdir(src_scripts):
+        die("main_scripts_missing:" + src_scripts)
+    dst_scripts = os.path.join(work, "scripts")
+    os.makedirs(dst_scripts, exist_ok=True)
+    for name in sorted(os.listdir(src_scripts)):
+        src = os.path.join(src_scripts, name)
+        if os.path.isfile(src) and name.endswith(".py") and not name.endswith(".pyc"):
+            _copy_file(src, os.path.join(dst_scripts, name))
+            copied += 1
+    # 运行态 params / 预计算的来源。
+    #
+    # ★ 运营账号**恒读主仓**（`MAIN/qmt_gateway/…`），不读自己的快照：pregen 与
+    # gen_industry_buckets 今天写的就是主仓那份（监视池/行业桶/预计算都在里面），
+    # 读快照会让"上一轮 staging 的副本"盖掉今天刚算出来的池——上线第一天看不出来，
+    # 第二天池就冻住了。朋友账号没有主仓份（也不该有），读自己的快照，缺失时用静态底
+    # + 空预计算（预计算是账号级数据，绝不能借运营账号那份）。
+    if uid == DEFAULT_ACCOUNT_UID:
+        runtime_src = os.path.join(src_qg, "local_executor_params.json")
+        precalc_src = os.path.join(src_qg, "local_executor_precalc.json")
+    else:
+        runtime_src = os.path.join(DATA_DIR, "accounts", uid, "carrier_params_runtime.json")
+        if not os.path.exists(runtime_src):
+            runtime_src = os.path.join(dst_qg, "local_executor_params.base.json")
+        precalc_src = os.path.join(DATA_DIR, "accounts", uid, "carrier_precalc.json")
+    if not os.path.exists(runtime_src):
+        die("runtime_params_missing:" + runtime_src)
+    _copy_file(runtime_src, os.path.join(dst_qg, "local_executor_params.json"))
+    if os.path.exists(precalc_src):
+        _copy_file(precalc_src, os.path.join(dst_qg, "local_executor_precalc.json"))
+    # 差分基准按账号（缺失就是"今天还没发过"，绝不能借用别人的集合）。
+    buy_state = os.path.join(DATA_DIR, "accounts", uid, "buy_signals_state.json")
+    if os.path.exists(buy_state):
+        _copy_file(buy_state, os.path.join(dst_qg, "buy_signals_state.json"))
+    print("FANOUT_STAGE uid=%s files=%d runtime=%s" % (uid, copied, os.path.basename(runtime_src)))
+    return work
+
+
+def persist_account_state(uid, work):
+    """把本轮 staging 里的账号私有状态回存到 accounts/<uid>/（下一轮的恢复源）。"""
+    qg = os.path.join(work, "qmt_gateway")
+    acct = os.path.join(DATA_DIR, "accounts", uid)
+    os.makedirs(acct, exist_ok=True)
+    for name, dest in (("local_executor_params.json", "carrier_params_runtime.json"),
+                       ("local_executor_precalc.json", "carrier_precalc.json")):
+        doc = read_json(os.path.join(qg, name))
+        if isinstance(doc, dict):
+            atomic_json(os.path.join(acct, dest), doc)
+    buy = read_json(os.path.join(qg, "buy_signals_state.json"), default=None)
+    if isinstance(buy, list):
+        atomic_json(os.path.join(acct, "buy_signals_state.json"), buy)
+
+
+def bake_one(uid, timeout_sec, extra_args):
+    work = rebuild_stage(uid)
+    env = dict(os.environ)
+    env.update({
+        "CARRIER_BUILD_DIR": work,
+        "QUANT_DATA_DIR": DATA_DIR,
+        "CARRIER_OUT_DIR": OUT_DIR,
+        # 老变量继续传：单账号兼容口（脚本认 --account-uid 优先，这里只是显式化）。
+        "OWNER_UID": uid,
+        "ACCOUNT_UID": uid,
+    })
+    cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid] + list(extra_args)
+    print("FANOUT_ACCOUNT uid=%s build=%s" % (uid, work))
+    try:
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        print("FANOUT_ACCOUNT_TIMEOUT uid=%s timeout=%ds" % (uid, timeout_sec))
+        return 1
+    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-8:]:
+        print("  [%s] %s" % (uid, line))
+    # 即使 bake 返回 NOTHING_TO_DO（0）也要回存：这一轮的 staging 是权威的一手状态。
+    persist_account_state(uid, work)
+    if r.returncode != 0:
+        print("FANOUT_ACCOUNT_FAIL uid=%s rc=%d" % (uid, r.returncode))
+        return r.returncode
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true", help="只打印计划，不重建 staging、不烘焙")
+    ap.add_argument("--only", default="", help="只跑这些账号（逗号分隔，排障用）")
+    ap.add_argument("--sleep", type=float, default=1.5, help="账号之间的让核间隔（秒，默认 1.5）")
+    ap.add_argument("--timeout", type=int, default=300, help="单账号烘焙超时（秒，默认 300）")
+    ap.add_argument("--force", action="store_true", help="透传给烘焙器：跳过 sha 比对")
+    ap.add_argument("--urgent-side-policy", action="store_true", help="透传给烘焙器：立刻处理 13:00 加急")
+    args = ap.parse_args()
+
+    accounts = accounts_with_carrier()
+    if args.only.strip():
+        want = [x.strip() for x in args.only.split(",") if x.strip()]
+        accounts = [uid for uid in accounts if uid in want]
+    if not accounts:
+        die("no_accounts")
+    print("FANOUT_PLAN accounts=%d %s" % (len(accounts), ",".join(accounts)))
+    if args.dry_run:
+        for uid in accounts:
+            print("FANOUT_PLAN_ITEM uid=%s stage=%s" % (uid, stage_dir(uid)))
+        print("FANOUT_RESULT dry_run=1 accounts=%d" % len(accounts))
+        return 0
+
+    extra = []
+    if args.force:
+        extra.append("--force")
+    if args.urgent_side_policy:
+        extra.append("--urgent-side-policy")
+
+    failed = []
+    for i, uid in enumerate(accounts):
+        if i:
+            time.sleep(max(0.0, args.sleep))
+        if bake_one(uid, args.timeout, extra) != 0:
+            failed.append(uid)
+    print("FANOUT_DONE accounts=%d failed=%d %s" % (
+        len(accounts), len(failed), ",".join(failed)))
+    if failed:
+        print("FANOUT_RESULT FAIL failed=%s" % ",".join(failed))
+        return 1
+    print("FANOUT_RESULT OK accounts=%d" % len(accounts))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

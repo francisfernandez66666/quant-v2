@@ -10,6 +10,8 @@ FILES=(
   scripts/sync_live_rules.py
   scripts/gen_carrier_risk_list.py
   scripts/carrier_hot_reload_gz.py
+  # §POSITION-LAYER A2（2026-12-02）：多账号 fan-out 包装器（systemd ExecStart 指向它）。
+  scripts/carrier_bake_fanout_gz.py
   scripts/gen_industry_buckets_gz.py
   scripts/pregen_carrier_factors_gz.py
   scripts/pregen_sector_map_gz.py

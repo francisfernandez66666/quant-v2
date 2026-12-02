@@ -1125,22 +1125,37 @@ def test_side_time_ramp_neutral_modes_and_t_leg():
 
 
 def test_side_time_ramp_am_band():
+    # 2026-12-02: bull is clock-free (one cell, 1.15); bear keeps the AM band.
     knobs = params()
-    assert rs.side_time_ramp(knobs, _ramp_state("bull"), "09:45", 0) == 0.70
+    assert rs.side_time_ramp(knobs, _ramp_state("bull"), "09:45", 0) == 1.15
     assert rs.side_time_ramp(knobs, _ramp_state("bear"), "09:45", 0) == 0.35
+
+
+def test_side_time_ramp_bull_ignores_clock():
+    # Mirror of the Go TestSideTimeRampBullIgnoresClock: every cell is 1.15 and
+    # the source name never carries a time band.
+    knobs = params()
+    for hhmm in ("09:31", "11:30", "13:00", "13:59", "14:00", "14:59"):
+        for confirmed in (False, True):
+            st = _ramp_state("bull", confirmed=confirmed)
+            assert rs.side_time_ramp(knobs, st, hhmm, 0) == 1.15
+            assert rs.side_time_ramp_src(knobs, st, hhmm, 0) == "ramp_bull"
+    assert rs.side_time_ramp(knobs, _ramp_state("bull", latch=True, confirmed=True),
+                             "13:30", 0) == 1.15
 
 
 def test_side_time_ramp_pm_without_latch():
     knobs = params()
-    assert rs.side_time_ramp(knobs, _ramp_state("bull", confirmed=True), "13:30", 0) == 1.00
+    assert rs.side_time_ramp(knobs, _ramp_state("bull", confirmed=True), "13:30", 0) == 1.15
     assert rs.side_time_ramp(knobs, _ramp_state("bear", confirmed=True), "13:30", 0) == 0.50
 
 
 def test_side_time_ramp_pm_pending_holds_am_band():
     # 2026-11-26 P5: 13:00 is a data event. No `pm_release` => AM band, and the
     # source name must distinguish "waiting for data" from "bad signal" (latch).
+    # 2026-12-02: only the bear side has bands at all now.
     knobs = params()
-    assert rs.side_time_ramp(knobs, _ramp_state("bull"), "13:30", 0) == 0.70
+    assert rs.side_time_ramp(knobs, _ramp_state("bull"), "13:30", 0) == 1.15
     assert rs.side_time_ramp(knobs, _ramp_state("bear"), "13:30", 0) == 0.35
     assert rs.side_time_ramp_src(knobs, _ramp_state("bear"), "13:30", 0) == "ramp_bear_am_pm_pending"
     assert rs.side_time_ramp_src(knobs, _ramp_state("bear", latch=True), "13:30", 0) == "ramp_bear_am"
@@ -1148,29 +1163,32 @@ def test_side_time_ramp_pm_pending_holds_am_band():
 
 def test_side_time_ramp_pm_latch_holds_am_band():
     knobs = params()
-    assert rs.side_time_ramp(knobs, _ramp_state("bull", latch=True, confirmed=True), "13:30", 0) == 0.70
+    # Bull is latch-immune since 2026-12-02; the bear mirror still holds AM.
+    assert rs.side_time_ramp(knobs, _ramp_state("bull", latch=True, confirmed=True), "13:30", 0) == 1.15
     assert rs.side_time_ramp(knobs, _ramp_state("bear", latch=True, confirmed=True), "13:30", 0) == 0.35
 
 
 def test_side_time_ramp_full_at_boundary_ignores_latch():
     knobs = params()
-    assert rs.side_time_ramp(knobs, _ramp_state("bull", latch=True), "14:00", 0) == 1.0
+    assert rs.side_time_ramp(knobs, _ramp_state("bull", latch=True), "14:00", 0) == 1.15
     assert rs.side_time_ramp(knobs, _ramp_state("bear", latch=True), "14:01", 0) == 1.0
 
 
 def test_side_time_ramp_invalid_table_falls_back_wholesale():
-    # 一格非法 ⇒ 整表弃权，回落出厂 ramp（1.0），不许留半张表。
-    knobs = params(side_ramp_bull_am=1.7)
+    # One illegal cell drops the whole table (carrier abstains to 1.0).
+    knobs = params(side_ramp_bull=9.9)
     assert rs.side_time_ramp(knobs, _ramp_state("bull"), "09:45", 0) == 1.0
     assert rs.side_time_ramp(knobs, _ramp_state("bear"), "13:30", 0) == 1.0
+    knobs = params(side_ramp_bear_am=1.7)
+    assert rs.side_time_ramp(knobs, _ramp_state("bear"), "09:45", 0) == 1.0
     knobs = params(side_ramp_full_at=None)
     assert rs.side_time_ramp(knobs, _ramp_state("bear"), "13:30", 0) == 1.0
     assert rs.side_time_ramp_src(knobs, _ramp_state("bear"), "13:30", 0) == "ramp_off"
 
 
 def test_side_ramp_defaults_are_on_in_carrier_table():
-    for key, expected in (("side_ramp_enabled", True), ("side_ramp_bull_am", 0.70),
-                          ("side_ramp_bull_pm", 1.00), ("side_ramp_bear_am", 0.35),
+    for key, expected in (("side_ramp_enabled", True), ("side_ramp_bull", 1.15),
+                          ("side_ramp_bull_max", 1.50), ("side_ramp_bear_am", 0.35),
                           ("side_ramp_bear_pm", 0.50), ("side_ramp_pm_check_at", "13:00"),
                           ("side_ramp_full_at", "14:00")):
         assert rs.SIZING_DEFAULTS[key] == expected
@@ -1186,3 +1204,21 @@ def test_target_position_ramp_outside_ceiling():
                                                side_time_ramp=0.35))["target"]
     assert full > 0
     assert third == pytest.approx(full * 0.35)
+
+
+def test_target_position_blind_zone_ignores_bull_amplifiers():
+    """2026-12-02: 盲区（MS 被压到 missing_key_target_cap）里，牛市 ramp 1.15 与
+    TM 1.15 都不许把目标抬过那个封顶。与 Go TestBlindZoneAmplifiersCannotPierceTheCap 同义。"""
+    knobs = params(side_policy_enabled=True, side_policy=side_snapshot(mode="bull"))
+    ctx = side_ctx(total_asset=100000, market_state=None, emotion_phase=None,
+                   index_change_pct=None,
+                   side_target_multiplier=1.15, side_time_ramp=1.15)
+    out = rs.target_position(knobs, ctx)
+    assert out is not None
+    cap = rs.SIZING_DEFAULTS["missing_key_target_cap"]
+    assert out["target"] <= 100000 * cap + 1e-6, out
+    # 非盲区：1.15 × 1.15 必须原样生效（哪怕被 max_total_position_pct 夹住也算生效）。
+    clear = side_ctx(total_asset=100000, side_target_multiplier=1.15, side_time_ramp=1.15)
+    out2 = rs.target_position(knobs, clear)
+    assert out2 is not None
+    assert out2["target"] > 100000 * cap, out2

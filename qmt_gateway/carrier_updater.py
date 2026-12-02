@@ -194,6 +194,10 @@ class CarrierUpdater:
         self.cfg = report_uplink.load_xt_config(self.config_path)
         self.base_url = str(self.cfg.get("carrier_base_url") or self.cfg.get("report_url") or "").strip()
         self.token = report_uplink.resolve_token(self.cfg)
+        # §POSITION-LAYER A1-10：本机服务的资金账号（清单归属自证的比对基准）。
+        # 缺省空串＝"本机没声明归属"，此时跳过比对（不是放宽：老单账号形态没有这个键）。
+        self.owner_uid = str(self.cfg.get("owner_user_id")
+                             or self.cfg.get("user_id") or "").strip()
         self.now_fn = now_fn
         # transport(method, url, token, body) -> (status:int, body:bytes)；测试注入假腿。
         self._transport = transport or _urllib_transport
@@ -305,6 +309,16 @@ class CarrierUpdater:
             return self._manifest_fail("not_json")
         if not isinstance(doc, dict):
             return self._manifest_fail("not_object")
+        # §POSITION-LAYER A1-10（§285 ⑫ D2 负锁）：清单必须属于本机这个账号。
+        # 一台盒子只服务一个资金账号（N1），清单里的 owner_user_id/user_id 是"这批参数是谁的"
+        # 唯一凭证；拿错了账号的字节等于把别人的持仓/止盈计划烘进自己的实盘。
+        # 口径：**清单声明了归属就必须逐字相等**；本机配置没写 owner_user_id 时（老单账号
+        # 形态，gateway 里 user_id 兜底）跳过这一判——那是"没声明"，不是"声明了别人的"。
+        if self.owner_uid:
+            for key in ("owner_user_id", "user_id"):
+                claimed = str(doc.get(key) or "").strip()
+                if claimed and claimed != self.owner_uid:
+                    return self._manifest_fail("manifest_account_mismatch")
         return doc
 
     def _manifest_fail(self, reason):

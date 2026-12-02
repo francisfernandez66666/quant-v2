@@ -41,7 +41,8 @@ const num2 = (v) => v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximu
  *
  *	当前时段动态目标(target) ÷ 未分时段的战略额度(total × min(MS×TM, 天花板)) = 时段开放比例
  *
- * 熊市上午 35%、13:00 后 50%、14:00 满额 100% —— 这行直接回答"此刻能放到几成"，
+ * 熊市上午 35%、13:00 后 50%、14:00 满额 100%；**2026-12-02 起牛市恒 115%**
+ * （ramp 乘在天花板之外，受可用现金约束）—— 这行直接回答"此刻能放到几成"，
  * 与"当前持仓占了多少额度"是两件事，不能混成一条读数。
  */
 export function formatSlotRatioProcess(funds) {

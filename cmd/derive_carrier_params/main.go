@@ -553,10 +553,11 @@ func collectCarrierShape(c *collector) {
 	// D6-a 2026-11-25：极强右侧回买（只解 tp_rebuy_block）。margin 是分数点不是百分比。
 	c.put("side_right_rebuy_enabled", sideSrc, config.CarrierSideRightRebuyEnabled())
 	c.put("side_right_rebuy_margin", sideSrc, config.CarrierSideRightRebuyMargin())
-	// D7 2026-11-25：动态目标的分时释放阶梯（乘在 MS 派生目标上）。
+	// D7 2026-11-25 / 2026-12-02：动态目标的分时释放阶梯（乘在 MS 派生目标上）。
+	// 牛市 2026-12-02 起只有**一格** 1.15（与钟点无关），熊市仍是 am/pm/full 三档。
 	c.put("side_ramp_enabled", sideSrc, config.CarrierSideRampEnabled())
-	c.put("side_ramp_bull_am", sideSrc, config.CarrierSideRampBullAM())
-	c.put("side_ramp_bull_pm", sideSrc, config.CarrierSideRampBullPM())
+	c.put("side_ramp_bull", sideSrc, config.CarrierSideRampBull())
+	c.put("side_ramp_bull_max", sideSrc, config.CarrierSideRampBullMax())
 	c.put("side_ramp_bear_am", sideSrc, config.CarrierSideRampBearAM())
 	c.put("side_ramp_bear_pm", sideSrc, config.CarrierSideRampBearPM())
 	c.put("side_ramp_pm_check_at", sideSrc, config.CarrierSideRampPMCheckAt())

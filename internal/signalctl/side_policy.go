@@ -463,14 +463,17 @@ func TargetMultiplierForIntent(st SidePolicyState, intent string) float64 {
 // 越界/时刻解析失败）⇒ **整表**回落这里，绝不半张表生效（与 §T-TURNOVER-TIER
 // 的"整表回落出厂档"同一条纪律）。
 type rampTable struct {
-	BullAM, BullPM, BearAM, BearPM float64
-	PMCheckAt, FullAt              string
+	// Bull（2026-12-02）：牛市**单格**释放倍率（1.15），与钟点无关——牛熊由净流入+量能定，
+	// 不由时段定。BullMax 是它的合法上限（bear 两格仍必须 ≤1）。
+	Bull, BullMax     float64
+	BearAM, BearPM    float64
+	PMCheckAt, FullAt string
 }
 
 func rampTableOf() rampTable {
 	return rampTable{
-		BullAM:    config.CarrierSideRampBullAM(),
-		BullPM:    config.CarrierSideRampBullPM(),
+		Bull:      config.CarrierSideRampBull(),
+		BullMax:   config.CarrierSideRampBullMax(),
 		BearAM:    config.CarrierSideRampBearAM(),
 		BearPM:    config.CarrierSideRampBearPM(),
 		PMCheckAt: config.CarrierSideRampPMCheckAt(),
@@ -478,9 +481,16 @@ func rampTableOf() rampTable {
 	}
 }
 
-// rampTableValid 一档都不许漏：任何一个值非正或 >1 就整表作废。
+// rampTableValid 一档都不许漏：任何一个值非正就整表作废。
+// 2026-12-02 起两段判据不同：bear 的 AM/PM 必须 ≤1（释放不超过满额），
+// bull 的 1.15 是**有意**大于 1 的（穿透 ceiling 到 115%），但必须有上限
+// （BullMax）——否则一个坏读数能把目标放大到任意倍数。
 func (t rampTable) valid() bool {
-	for _, v := range []float64{t.BullAM, t.BullPM, t.BearAM, t.BearPM} {
+	if !finiteSide(t.Bull) || t.Bull <= 0 ||
+		!finiteSide(t.BullMax) || t.BullMax <= 0 || t.Bull > t.BullMax {
+		return false
+	}
+	for _, v := range []float64{t.BearAM, t.BearPM} {
 		if !finiteSide(v) || v <= 0 || v > 1 {
 			return false
 		}
@@ -497,10 +507,11 @@ func (t rampTable) valid() bool {
 //
 // 表全部来自 PARAMS（carrier_knobs.go → derive），本函数不写任何数字。
 //
+//	mode == bull ⇒ 1.15（owner 2026-12-02：牛熊由净流入+量能定，**不看时段**）；
 //	mode ∉ {bull,bear}（range / legacy / 关闭）⇒ 1.0，即今天的行为；
-//	now >= full_at                          ⇒ 1.0（无条件，不查 latch）；
-//	now <  pm_check_at                      ⇒ AM 档；
-//	pm_check_at <= now < full_at            ⇒ latch 活跃则保持 AM 档，否则 PM 档。
+//	mode == bear 且 now >= full_at            ⇒ 1.0（无条件，不查 latch）；
+//	mode == bear 且 now <  pm_check_at        ⇒ 0.35（AM 档）；
+//	mode == bear 且 pm_check_at <= now < full_at ⇒ latch/未确认则守 AM，否则 0.50。
 //
 // ⚠️ 刻意保留的一个巧合：latch.Until = 14:00 与 full_at = 14:00 是同一个时刻，
 // 于是"坏信号"对最终目标的影响只在 13:00–14:00 这一个小时内有效。这是 owner 的
@@ -526,40 +537,28 @@ func SideTimeRampWithSource(st SidePolicyState, now time.Time) (float64, string)
 		// 载体侧不同：rules_sizing.SIZING_DEFAULTS 是独立的出厂表，那边做**整表**回落。
 		return 1.0, "ramp_off"
 	}
+	// ★ 2026-12-02：牛市只有一格，与钟点/latch/PM 确认**全都无关**（owner 裁决）。
+	// 放在最前面是刻意的：任何时段判据的改动都碰不到它，读面也只有 ramp_bull 一个来源名。
+	if st.Mode == SidePolicyBull {
+		return t.Bull, "ramp_bull"
+	}
 	hhmm := hhmmSide(now)
 	if hhmm >= t.FullAt {
 		return 1.0, "ramp_full"
 	}
-	bull := st.Mode == SidePolicyBull
-	am, pm := t.BearAM, t.BearPM
-	if bull {
-		am, pm = t.BullAM, t.BullPM
-	}
 	if hhmm < t.PMCheckAt {
-		if bull {
-			return am, "ramp_bull_am"
-		}
-		return am, "ramp_bear_am"
+		return t.BearAM, "ramp_bear_am"
 	}
 	// 13:00–14:00：latch 活跃 ⇒ 保持上午档（"暂不释放剩余"）。
 	// §SIDE-PM-GATE 2026-11-26：latch 之外还要求"下午读数已被确认"——
 	// 没确认就留在上午档，来源名必须与 latch 可分（等数据 vs 有坏信号）。
 	if latchActiveSide(st.Latch, now) {
-		if bull {
-			return am, "ramp_bull_am"
-		}
-		return am, "ramp_bear_am"
+		return t.BearAM, "ramp_bear_am"
 	}
 	if !st.PMRelease {
-		if bull {
-			return am, "ramp_bull_am_pm_pending"
-		}
-		return am, "ramp_bear_am_pm_pending"
+		return t.BearAM, "ramp_bear_am_pm_pending"
 	}
-	if bull {
-		return pm, "ramp_bull_pm"
-	}
-	return pm, "ramp_bear_pm"
+	return t.BearPM, "ramp_bear_pm"
 }
 
 // SideBuyFullRelease 判断当前时刻是否已进入 14:00 后的黄金坑回购期。

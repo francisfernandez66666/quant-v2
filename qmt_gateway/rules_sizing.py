@@ -314,12 +314,15 @@ SIZING_DEFAULTS = {
     # returning None here, bool(None)=False, and the two sides would disagree.
     "side_right_rebuy_enabled": True,
     "side_right_rebuy_margin": 15.0,
-    # D7 2026-11-25: time-of-day release ramp on the MS-derived target. Every
-    # number is a FRACTION of that target (0.70 = 70%), not a percentage;
-    # after full_at the factor is 1.0 unconditionally.
+    # D7 2026-11-25 / 2026-12-02: time-of-day release ramp on the MS-derived
+    # target. Every number is a FRACTION of that target (0.70 = 70%), not a
+    # percentage. Bull has ONE cell since 2026-12-02 (owner: bull/bear is decided
+    # by net inflow + volume, NOT by the clock), and it is >1 on purpose: the
+    # ramp multiplies OUTSIDE min(MS*TM, ceiling), so 1.15 may reach 115% of
+    # total assets (still bounded by available cash). Bear keeps am/pm/full.
     "side_ramp_enabled": True,
-    "side_ramp_bull_am": 0.70,
-    "side_ramp_bull_pm": 1.00,
+    "side_ramp_bull": 1.15,
+    "side_ramp_bull_max": 1.50,
     "side_ramp_bear_am": 0.35,
     "side_ramp_bear_pm": 0.50,
     "side_ramp_pm_check_at": "13:00",
@@ -1276,32 +1279,43 @@ def _ramp_table(params):
     table back to 1.0, because a half-applied table would release more than the
     owner signed off while still looking plausible on the readout.
     """
-    bull_am = _sz_num(_sz_p(params, "side_ramp_bull_am"))
-    bull_pm = _sz_num(_sz_p(params, "side_ramp_bull_pm"))
+    bull = _sz_num(_sz_p(params, "side_ramp_bull"))
+    bull_max = _sz_num(_sz_p(params, "side_ramp_bull_max"))
     bear_am = _sz_num(_sz_p(params, "side_ramp_bear_am"))
     bear_pm = _sz_num(_sz_p(params, "side_ramp_bear_pm"))
     pm_check_at = _sz_p(params, "side_ramp_pm_check_at")
     full_at = _sz_p(params, "side_ramp_full_at")
+    # Two ranges since 2026-12-02: bull must be >0 and <= its cap (1.15 is
+    # deliberately above 1), while the two bear cells must still be <=1 (a
+    # release may not exceed the full target). One bad cell drops the table.
+    if bull is None or bull <= SZ_ABSTAIN:
+        return None
+    if bull_max is None or bull_max <= SZ_ABSTAIN or bull > bull_max:
+        return None
     vals = []
-    for v in (bull_am, bull_pm, bear_am, bear_pm):
+    for v in (bear_am, bear_pm):
         if v is None or v <= SZ_ABSTAIN or v > SZ_NEUTRAL:
             return None
         vals.append(v)
     if not (_ramp_clock_ok(pm_check_at) and _ramp_clock_ok(full_at)):
         return None
-    return tuple(vals) + (pm_check_at, full_at)
+    return tuple([bull] + vals) + (pm_check_at, full_at)
 
 
 def side_time_ramp(params, st, hhmm, now_ts, intent="new"):
     """D7 time-of-day release factor (Go: internal/signalctl/side_policy.go SideTimeRamp).
 
-    Returns 0<ramp<=1. mode not in {bull,bear} -> 1.0 (range is where the T leg
-    lives; D7 must never shrink it). T and reduce are neutral for the same reason
-    side_target_multiplier is: they do not consume the strategic target.
+    Returns ramp>0. Bull is ONE cell (1.15) independent of the clock, and it is
+    deliberately above 1 (owner 2026-12-02: bull/bear comes from net inflow +
+    volume, not from the clock), because the ramp multiplies OUTSIDE
+    min(ms*tm, ceiling). Bear keeps the time bands and stays <=1. Any mode not in
+    {bull,bear} -> 1.0 (range is where the T leg lives; D7 must never shrink it).
+    T and reduce are neutral for the same reason side_target_multiplier is: they
+    do not consume the strategic target.
 
-    now >= full_at is unconditional 1.0 and does NOT consult the latch: the latch
-    until and full_at are both 14:00 by design, so a bad 13:00 signal can only
-    hold the target down for that one hour.
+    For bear, now >= full_at is unconditional 1.0 and does NOT consult the latch:
+    the latch until and full_at are both 14:00 by design, so a bad 13:00 signal
+    can only hold the target down for that one hour.
     """
     ramp, _src = _side_ramp_of(params, st, hhmm, intent)
     return ramp
@@ -1345,26 +1359,26 @@ def _side_ramp_of(params, st, hhmm, intent):
     table = _ramp_table(params)
     if table is None:
         return SZ_NEUTRAL, "ramp_off"
-    bull_am, bull_pm, bear_am, bear_pm, pm_check_at, full_at = table
+    bull, bear_am, bear_pm, pm_check_at, full_at = table
+    # 2026-12-02: bull is ONE cell, independent of clock / latch / pm_release.
+    # Nothing below may touch it -- that is the whole point of the ruling.
+    if mode == "bull":
+        return bull, "ramp_bull"
     clock = hhmm if _ramp_clock_ok(hhmm) else ""
     if not clock:
         return SZ_NEUTRAL, "ramp_off"
     if clock >= full_at:
         return SZ_NEUTRAL, "ramp_full"
-    bull = mode == "bull"
-    am = bull_am if bull else bear_am
-    pm = bull_pm if bull else bear_pm
-    tag = "ramp_bull_" if bull else "ramp_bear_"
     if clock < pm_check_at:
-        return am, tag + "am"
+        return bear_am, "ramp_bear_am"
     if st.get("latch_active"):
-        return am, tag + "am"
+        return bear_am, "ramp_bear_am"
     # SIDE-PM-GATE 2026-11-26: 13:00-14:00 is a DATA event, not a clock event.
     # Mirror of the Go side: without a `pm_release` confirmation the carrier keeps
     # the AM ramp (bear 0.35) and the source name says why it is not 0.50.
     if not st.get("pm_release"):
-        return am, tag + "am_pm_pending"
-    return pm, tag + "pm"
+        return bear_am, "ramp_bear_am_pm_pending"
+    return bear_pm, "ramp_bear_pm"
 
 
 def side_style_weight(params, ctx, entry_style):
@@ -1496,6 +1510,12 @@ def target_position(params, ctx):
     ramp = _sz_num(ctx.get("side_time_ramp"))
     if ramp is None or ramp <= SZ_ABSTAIN:
         ramp = SZ_NEUTRAL
+    # 2026-12-02: in the blind-spot zone (market capped at missing_key_target_cap)
+    # neither amplifier may pierce that cap -- bull ramp 1.15 and bull TM 1.15
+    # would otherwise turn a 50% cap into ~66%. Mirror of the Go accessors.
+    if dims:
+        ramp = min(ramp, SZ_NEUTRAL)
+        target_multiplier = min(target_multiplier, SZ_NEUTRAL)
     target = base * min(market * target_multiplier, ceiling) * ramp
     current = held + pending - buy_legs + sell_legs
     if current < SZ_ABSTAIN:

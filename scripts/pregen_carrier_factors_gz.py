@@ -28,6 +28,7 @@ carrier_hot_reload_gz.py 会把它并进 params["precalc"]（当日新鲜才并�
   * 单票失败不拖全局（fail 计数可见，不静默凑数）；
   * 载体侧消费本文件时**绝不回退成"发明一个数"**——缺 precalc 的票维持弃权。
 """
+import argparse
 import json
 import math
 import os
@@ -1214,11 +1215,34 @@ def _write_status(day, symbols_n, ok, fail_n, consec_fail, recovered,
     return status, coverage
 
 
+def _apply_cli(argv):
+    """§POSITION-LAYER A2-3（§286 ②）：每账号的 staging 树。
+
+    `carrier_bake_fanout_gz.py` 为每个账号建一棵 staging 树，precalc 必须落在**该账号
+    自己那棵树**里（`--build-dir`），持仓并集也必须按该账号（`--owner-uid`）——
+    否则朋友的预计算里会混进运营账号的持仓，而运营账号的持仓不该出现在别人家里。
+    不改环境变量语义：`CARRIER_BUILD_DIR` / `PREGEN_OWNER_UID` 仍是被覆盖的兜底。
+    """
+    global BUILD_DIR, PARAMS_PATH, OUT_PATH, OWNER_UID
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build-dir", default=BUILD_DIR)
+    ap.add_argument("--owner-uid", default=OWNER_UID)
+    args = ap.parse_args(argv)
+    if args.build_dir and os.path.abspath(args.build_dir) != os.path.abspath(BUILD_DIR):
+        BUILD_DIR = os.path.abspath(args.build_dir)
+        PARAMS_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json")
+        OUT_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_precalc.json")
+    if args.owner_uid:
+        OWNER_UID = str(args.owner_uid).strip() or OWNER_UID
+    print("PREGEN_TARGET build_dir=%s owner_uid=%s" % (BUILD_DIR, OWNER_UID))
+
+
 def main():
     """盘前预计算主流程：桶回填 → 全量拉日线（基线 6 字段 + bars_seq 序列）→
     原子写产物 → 状态落盘/通知。单票失败计数可见绝不拖全局；退出码
     0=成功（ok≥1）/2=无码可跑/3=全部失败（§B 机制按 coverage 判连续失败推手机）。"""
     started = time.time()
+    _apply_cli(sys.argv[1:])
     # §BUCKETS-20261112：集中度桶回填（行业/概念映射自装机以来恒空，载体桶闸
     # fail-closed 拒全部买入）。独立 venv 脚本多源补齐（baostock/东财/雪球）；
     # 失败绝不阻断 precalc 主链——桶缺时买入照样被闸拒，这里只负责把桶填上。

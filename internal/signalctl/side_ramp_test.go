@@ -77,14 +77,37 @@ func TestSideTimeRampOffForNonDirectionalModes(t *testing.T) {
 	}
 }
 
-// ② AM 档：09:45 在 pm_check_at(13:00) 之前，取 AM 值。
+// ② AM 档（2026-12-02 改口径）：**bull 不分时段，恒 1.15**；bear 仍走 0.35 的上午档。
+// owner 原话「牛熊由净流入+量能定，不是按时段定」⇒ 09:45 的牛市不再是 70%。
 func TestSideTimeRampAMBand(t *testing.T) {
 	am := rampAt("09:45")
-	if v, src := SideTimeRampWithSource(rampState(SidePolicyBull), am); v != config.CarrierSideRampBullAM() || src != "ramp_bull_am" {
-		t.Fatalf("bull AM got %v/%s want %v/ramp_bull_am", v, src, config.CarrierSideRampBullAM())
+	if v, src := SideTimeRampWithSource(rampState(SidePolicyBull), am); v != config.CarrierSideRampBull() || src != "ramp_bull" {
+		t.Fatalf("bull AM got %v/%s want %v/ramp_bull", v, src, config.CarrierSideRampBull())
 	}
 	if v, src := SideTimeRampWithSource(rampState(SidePolicyBear), am); v != config.CarrierSideRampBearAM() || src != "ramp_bear_am" {
 		t.Fatalf("bear AM got %v/%s want %v/ramp_bear_am", v, src, config.CarrierSideRampBearAM())
+	}
+}
+
+// ②b 牛市四档同值：09:45 / 13:30(确认) / 13:30(有 latch) / 14:30 全部 1.15，
+// 且来源名恒为 ramp_bull——牛市这一层已经与钟点解耦（回归锁，防有人把分时表加回来）。
+func TestSideTimeRampBullIgnoresClock(t *testing.T) {
+	for _, at := range []string{"09:31", "11:30", "13:00", "13:59", "14:00", "14:59"} {
+		for _, confirmed := range []bool{false, true} {
+			st := rampState(SidePolicyBull)
+			if confirmed {
+				st = rampStateConfirmed(SidePolicyBull)
+			}
+			if v, src := SideTimeRampWithSource(st, rampAt(at)); v != config.CarrierSideRampBull() || src != "ramp_bull" {
+				t.Fatalf("bull at %s confirmed=%v got %v/%s want %v/ramp_bull", at, confirmed, v, src, config.CarrierSideRampBull())
+			}
+		}
+	}
+	// 有坏信号也一样：latch 只约束熊市的释放节奏，不压牛市。
+	st := rampStateConfirmed(SidePolicyBull)
+	st.Latch = SidePolicyLatch{Kind: "no_new", Until: "14:00"}
+	if v, src := SideTimeRampWithSource(st, rampAt("13:30")); v != config.CarrierSideRampBull() || src != "ramp_bull" {
+		t.Fatalf("bull with latch got %v/%s", v, src)
 	}
 }
 
@@ -94,8 +117,10 @@ func TestSideTimeRampPMChecksLatchAndHoldsAM(t *testing.T) {
 	st := rampStateConfirmed(SidePolicyBull)
 	st.Latch = SidePolicyLatch{Kind: "no_new", Until: "14:00", Reason: "pm_weak"}
 	v, src := SideTimeRampWithSource(st, rampAt("13:30"))
-	if v != config.CarrierSideRampBullAM() || src != "ramp_bull_am" {
-		t.Fatalf("latch active got %v/%s want %v/ramp_bull_am", v, src, config.CarrierSideRampBullAM())
+	// 2026-12-02：牛市不再受 latch 影响（上面的 TestSideTimeRampBullIgnoresClock 已锁），
+	// 这里只留"熊市被 latch 压回上午档"那半条。
+	if v != config.CarrierSideRampBull() || src != "ramp_bull" {
+		t.Fatalf("bull latch active got %v/%s want %v/ramp_bull", v, src, config.CarrierSideRampBull())
 	}
 	// 熊市镜像：上午 0.35，下午坏信号 ⇒ 仍然 0.35。
 	bear := rampStateConfirmed(SidePolicyBear)
@@ -107,8 +132,8 @@ func TestSideTimeRampPMChecksLatchAndHoldsAM(t *testing.T) {
 
 // ④ 同区间 latch 不活跃 ⇒ PM 档。
 func TestSideTimeRampPMWithoutLatch(t *testing.T) {
-	if v, src := SideTimeRampWithSource(rampStateConfirmed(SidePolicyBull), rampAt("13:30")); v != config.CarrierSideRampBullPM() || src != "ramp_bull_pm" {
-		t.Fatalf("bull PM got %v/%s want %v/ramp_bull_pm", v, src, config.CarrierSideRampBullPM())
+	if v, src := SideTimeRampWithSource(rampStateConfirmed(SidePolicyBull), rampAt("13:30")); v != config.CarrierSideRampBull() || src != "ramp_bull" {
+		t.Fatalf("bull PM got %v/%s want %v/ramp_bull", v, src, config.CarrierSideRampBull())
 	}
 	if v, src := SideTimeRampWithSource(rampStateConfirmed(SidePolicyBear), rampAt("13:30")); v != config.CarrierSideRampBearPM() || src != "ramp_bear_pm" {
 		t.Fatalf("bear PM got %v/%s want %v/ramp_bear_pm", v, src, config.CarrierSideRampBearPM())
@@ -116,14 +141,14 @@ func TestSideTimeRampPMWithoutLatch(t *testing.T) {
 	// 过期 latch（Until 已过）不算活跃：13:30 时 Until=13:15 必须落到 PM 档。
 	st := rampStateConfirmed(SidePolicyBull)
 	st.Latch = SidePolicyLatch{Kind: "no_new", Until: "13:15"}
-	if v, src := SideTimeRampWithSource(st, rampAt("13:30")); v != config.CarrierSideRampBullPM() || src != "ramp_bull_pm" {
-		t.Fatalf("expired latch got %v/%s want PM", v, src)
+	if v, src := SideTimeRampWithSource(st, rampAt("13:30")); v != config.CarrierSideRampBull() || src != "ramp_bull" {
+		t.Fatalf("expired latch got %v/%s want ramp_bull", v, src)
 	}
 	// 非 no_new 的 latch（例如加急发布的其它 kind）不参与这一层。
 	other := rampStateConfirmed(SidePolicyBull)
 	other.Latch = SidePolicyLatch{Kind: "tighten", Until: "14:00"}
-	if v, _ := SideTimeRampWithSource(other, rampAt("13:30")); v != config.CarrierSideRampBullPM() {
-		t.Fatalf("kind!=no_new latch got %v want PM", v)
+	if v, _ := SideTimeRampWithSource(other, rampAt("13:30")); v != config.CarrierSideRampBull() {
+		t.Fatalf("kind!=no_new latch got %v want ramp_bull", v)
 	}
 }
 
@@ -133,8 +158,9 @@ func TestSideTimeRampPMPendingHoldsAM(t *testing.T) {
 	if v, src := SideTimeRampWithSource(rampState(SidePolicyBear), rampAt("13:30")); v != config.CarrierSideRampBearAM() || src != "ramp_bear_am_pm_pending" {
 		t.Fatalf("bear pending got %v/%s want %v/ramp_bear_am_pm_pending", v, src, config.CarrierSideRampBearAM())
 	}
-	if v, src := SideTimeRampWithSource(rampState(SidePolicyBull), rampAt("13:30")); v != config.CarrierSideRampBullAM() || src != "ramp_bull_am_pm_pending" {
-		t.Fatalf("bull pending got %v/%s want %v/ramp_bull_am_pm_pending", v, src, config.CarrierSideRampBullAM())
+	// 牛市不吃"未确认"这一档：13:00 的数据确认只约束熊市的释放节奏。
+	if v, src := SideTimeRampWithSource(rampState(SidePolicyBull), rampAt("13:30")); v != config.CarrierSideRampBull() || src != "ramp_bull" {
+		t.Fatalf("bull pending got %v/%s want %v/ramp_bull", v, src, config.CarrierSideRampBull())
 	}
 	// 确认位不能提前放：10:00 仍是 AM 档。
 	if v, src := SideTimeRampWithSource(rampStateConfirmed(SidePolicyBear), rampAt("10:00")); v != config.CarrierSideRampBearAM() || src != "ramp_bear_am" {
@@ -186,8 +212,10 @@ func TestSideTimeRampSourcesAreDistinct(t *testing.T) {
 		}
 		seen[src] = true
 	}
-	if len(seen) != 7 {
-		t.Fatalf("expected 7 distinct source names, got %d: %v", len(seen), seen)
+	// 2026-12-02：牛市只剩 ramp_bull 一个名字 ⇒ 7 档变 5 档
+	// （ramp_bull / ramp_bear_am / ramp_bear_pm / ramp_bear_am_pm_pending / ramp_off）。
+	if len(seen) != 5 {
+		t.Fatalf("expected 5 distinct source names, got %d: %v", len(seen), seen)
 	}
 }
 
@@ -201,10 +229,12 @@ func TestSideTimeRampTableValidity(t *testing.T) {
 		t.Fatalf("shipped ramp table is invalid: %+v", rampTableOf())
 	}
 	for _, bad := range []rampTable{
-		{BullAM: 0, BullPM: 1, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "14:00"},
-		{BullAM: 1.5, BullPM: 1, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "14:00"},
-		{BullAM: 0.7, BullPM: 1, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "25:00", FullAt: "14:00"},
-		{BullAM: 0.7, BullPM: 1, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "nope"},
+		{Bull: 0, BullMax: 1.5, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "14:00"},
+		{Bull: 1.6, BullMax: 1.5, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "14:00"},
+		{Bull: 1.15, BullMax: 0, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "14:00"},
+		{Bull: 1.15, BullMax: 1.5, BearAM: 1.5, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "14:00"},
+		{Bull: 1.15, BullMax: 1.5, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "25:00", FullAt: "14:00"},
+		{Bull: 1.15, BullMax: 1.5, BearAM: 0.35, BearPM: 0.5, PMCheckAt: "13:00", FullAt: "nope"},
 	} {
 		if bad.valid() {
 			t.Fatalf("invalid table %+v was accepted by valid()", bad)

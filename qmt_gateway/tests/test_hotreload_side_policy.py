@@ -263,6 +263,10 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         os.makedirs(os.path.join(build, "qmt_gateway"))
         self.mod.BUILD_DIR = build
         self.mod.CARRIER_DIR = tempfile.mkdtemp()
+        # §POSITION-LAYER A1-7：产物按账号命名空间 CARRIER_DIR/<uid>/ 落盘，
+        # 夹具必须写进同一个目录（清单里的 artifact_url 也指向那里）。
+        self.mod.PUB_DIR = os.path.join(self.mod.CARRIER_DIR, self.mod.ACCOUNT_UID)
+        os.makedirs(self.mod.PUB_DIR, exist_ok=True)
         self.mod.STATE = os.path.join(self.dir, "hotreload.sha")
         self.mod.BUY_STATE_PATH = os.path.join(build, "qmt_gateway", "buy_signals_state.json")
         today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
@@ -278,11 +282,11 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         self.mod._atomic_json(os.path.join(build, "qmt_gateway", "local_executor_params.json"), params)
         self.mod._atomic_json(self.mod.SIDE_POLICY_LATEST, snap)
         version = "v180-20261124"
-        account = os.path.join(self.dir, "accounts", self.mod.OWNER_UID)
+        account = os.path.join(self.dir, "accounts", self.mod.ACCOUNT_UID)
         os.makedirs(account)
         self.mod._atomic_json(os.path.join(account, "carrier_manifest.json"),
                               {"strategy_version": version})
-        with open(os.path.join(self.mod.CARRIER_DIR, "qmt_internal_strategy_%s.py" % version), "w") as fh:
+        with open(os.path.join(self.mod.PUB_DIR, "qmt_internal_strategy_%s.py" % version), "w") as fh:
             fh.write("PARAMS = %r\n" % params["params"])
         # 对齐真实烘焙前 SHA 载荷，确保测试进入早退分支；候选含请求，发布件可能不含。
         # 中文说明：候选状态含 latch，旧发布载荷未必含同一 latch。
@@ -338,7 +342,7 @@ class HotReloadSidePolicyTest(unittest.TestCase):
 
     def test_manifest_without_version_is_nonzero_and_keeps_req(self):
         self._early_fixture()
-        account = os.path.join(self.dir, "accounts", self.mod.OWNER_UID)
+        account = os.path.join(self.dir, "accounts", self.mod.ACCOUNT_UID)
         self.mod._atomic_json(os.path.join(account, "carrier_manifest.json"), {})
         with mock.patch.object(sys, "argv", ["hotreload", "--urgent-side-policy"]):
             self.assertEqual(self.mod._main_impl(), 3)

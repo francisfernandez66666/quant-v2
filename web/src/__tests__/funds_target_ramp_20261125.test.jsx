@@ -73,10 +73,13 @@ beforeEach(() => {
 })
 
 describe('sideRampHint 单一文案源', () => {
-  it('四档压制各有自己的文案，并带自己的百分比', () => {
+  it('牛市单档 1.15 + 熊市两档各有自己的文案', () => {
+    // 2026-12-02 owner 裁决：牛市不看时段，只有一格 1.15（可到 115%）。
+    expect(sideRampHint({ target_ramp: 1.15, target_ramp_src: 'ramp_bull' }))
+      .toContain('牛市按目标 115% 释放')
+    expect(sideRampHint({ target_ramp: 1.15, target_ramp_src: 'ramp_bull' }))
+      .toContain('不看时段')
     const cases = [
-      [{ target_ramp: 0.7, target_ramp_src: 'ramp_bull_am' }, '今日按 70% 释放（牛市上午档）'],
-      [{ target_ramp: 1.0, target_ramp_src: 'ramp_bull_pm' }, '今日按 100% 释放（牛市下午档）'],
       [{ target_ramp: 0.35, target_ramp_src: 'ramp_bear_am' }, '今日按 35% 释放（熊市上午档）'],
       [{ target_ramp: 0.5, target_ramp_src: 'ramp_bear_pm' }, '今日按 50% 释放（熊市下午档）'],
     ]
@@ -84,13 +87,13 @@ describe('sideRampHint 单一文案源', () => {
       const hint = sideRampHint(funds)
       expect(hint.startsWith(expectHead)).toBe(true)
     }
-    // 上午档要能读出"13:00 无坏信号就升档、14:00 满额"这条时间线；
+    // 熊市上午档要能读出"13:00 无坏信号就升档、14:00 满额"这条时间线；
     // 下午档只说 14:00 满额（这时候再说 13:00 已经不成立了）。
-    expect(sideRampHint({ target_ramp: 0.7, target_ramp_src: 'ramp_bull_am' })).toContain('14:00')
+    expect(sideRampHint({ target_ramp: 0.35, target_ramp_src: 'ramp_bear_am' })).toContain('14:00')
     expect(sideRampHint({ target_ramp: 0.5, target_ramp_src: 'ramp_bear_pm' })).not.toContain('13:00')
   })
 
-  it('关闭/满额/读数缺失一律不渲染，绝不画 0%', () => {
+  it('关闭/熊市满额/读数缺失一律不渲染，绝不画 0%', () => {
     for (const funds of [
       null,
       undefined,
@@ -98,8 +101,8 @@ describe('sideRampHint 单一文案源', () => {
       { target_ramp: 1.0, target_ramp_src: 'ramp_off' },
       { target_ramp: 1.0, target_ramp_src: 'ramp_full' },
       { target_ramp: 0, target_ramp_src: 'ramp_bear_am' },
-      { target_ramp: 1.5, target_ramp_src: 'ramp_bull_am' },
-      { target_ramp: 'x', target_ramp_src: 'ramp_bull_am' },
+      { target_ramp: 1.5, target_ramp_src: 'ramp_bear_am' },
+      { target_ramp: 'x', target_ramp_src: 'ramp_bear_am' },
     ]) {
       expect(sideRampHint(funds)).toBe('')
     }

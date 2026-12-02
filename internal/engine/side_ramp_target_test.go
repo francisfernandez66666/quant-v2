@@ -119,3 +119,40 @@ func TestTRampNeutral(t *testing.T) {
 		t.Fatalf("T wrapper target=%v want 80000 (no ramp / no TM)", target)
 	}
 }
+
+// §SIDE-RAMP-BULL-20261202（owner：牛市 ramp 恒 1.15；总的目标仍要跟 ramp 有关）：
+// **盲区里放大乘子不许穿透 50% 封顶**。
+//
+// 形态：MS 被 applyMissingKeyCap 压到 0.5 之后，bull 的 TM=1.15 与 ramp=1.15 会把
+// 目标抬到 0.5×1.15×1.15≈66%，而 §INDEX-BLIND 的原话是"关键读数缺失 ⇒ 目标封顶 50%"。
+// 所以盲区里两枚放大乘子都按 min(x,1) 走（只许缩）。
+func TestBlindZoneAmplifiersCannotPierceTheCap(t *testing.T) {
+	blind := dynBudgetCtx{MarketScale: 0.5, StockScale: 1.0, TargetMultiplier: 1.15,
+		TimeRamp: 1.15, MissingKeyInput: true}
+	if got := blind.targetMultiplier(); got != 1.0 {
+		t.Fatalf("blind zone TM folded to %v want 1.0", got)
+	}
+	if got := blind.timeRamp(); got != 1.0 {
+		t.Fatalf("blind zone ramp folded to %v want 1.0", got)
+	}
+	// 非盲区：1.15 必须原样通过（否则牛市那档等于没生效）。
+	clear := blind
+	clear.MissingKeyInput = false
+	if got := clear.timeRamp(); got != 1.15 {
+		t.Fatalf("clear-sky ramp=%v want 1.15", got)
+	}
+	if got := clear.targetMultiplier(); got != 1.15 {
+		t.Fatalf("clear-sky TM=%v want 1.15", got)
+	}
+	// sizingCtx 同一个口径（资金卡与开腿共用）。
+	sb := sizingCtx{TargetMultiplier: 1.15, TimeRamp: 1.15, Missing: true}
+	if sb.targetMultiplier() != 1.0 || sb.timeRamp() != 1.0 {
+		t.Fatalf("sizingCtx blind fold broke: tm=%v ramp=%v", sb.targetMultiplier(), sb.timeRamp())
+	}
+	// 端到端：盲区 50% 封顶 + 两枚 1.15 ⇒ 目标仍恰好是 50%。
+	target, _, _, _ := fundsTargetCurRoomWithScales(100000, 0.5, 1.0,
+		sb.targetMultiplier(), sb.timeRamp(), nil, nil, nil, rampTargetBook())
+	if math.Abs(target-50000) > 1e-6 {
+		t.Fatalf("blind-zone target=%v want 50000 (cap must hold)", target)
+	}
+}

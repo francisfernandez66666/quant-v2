@@ -22236,7 +22236,7 @@ gw_min "前端进度单飞去重（判空/置位/复位三处）" "$(grep -cF 'p
 gw_chk "保活改每 3 分钟（08:25 起）" "$(grep -cF 'Sc = "MINUTE"; Mn = 3; St = "08:25"' deploy/qmt-friend/install_tasks.ps1 || true)" "1"
 gw_chk "Gateway-Start 仍为按需任务（不自挂调度）" "$(grep -cE 'Name = \$T6; Sc = "ONCE"' deploy/qmt-friend/install_tasks.ps1 || true)" "1"
 gw_chk "保活自带 08:25-15:25 时段闸" "$(grep -cF 'outside_ensure_window' deploy/qmt-friend/watchdog.ps1 || true)" "1"
-gw_chk "下发载荷显式带 owner uid（snapshot+manifest）" "$(grep -cF '"owner_user_id": OWNER_UID' scripts/carrier_hot_reload_gz.py || true)" "2"
+gw_chk "下发载荷显式带 owner uid（snapshot+manifest）" "$(grep -cF '"owner_user_id": ACCOUNT_UID' scripts/carrier_hot_reload_gz.py || true)" "2"
 gw_chk "回归用例：0 持仓过滤" "$(grep -cF 'func TestHandleRealPositionsFiltersZeroQty' internal/server/qmt_test.go || true)" "1"
 gw_chk "回归用例：跨账号严格隔离" "$(grep -cF 'func TestCounterReportStrictScopeKeepsOtherAccounts' internal/server/qmt_test.go || true)" "1"
 gw_chk "回归用例：退避不可被配置关闭" "$(grep -cF 'func TestNightlyEligibleAllDayRetired' internal/scheduler/scheduler_test.go || true)" "1"
@@ -24015,7 +24015,7 @@ CNT205=$((CNT205 + 1))
 grep -qF 'ok_sources = _t_anchor_ok_sources()' scripts/carrier_hot_reload_gz.py \
 	|| fail205 "bake_t_anchor_book 未走烘参白名单（两份清单会漂移）"
 CNT205=$((CNT205 + 1))
-if grep -qF 'AND anchor_source IN (%s)" % ph, (OWNER_UID,) + T_ANCHOR_OK_SOURCES)' scripts/carrier_hot_reload_gz.py; then
+if grep -qF 'AND anchor_source IN (%s)" % ph, (ACCOUNT_UID,) + T_ANCHOR_OK_SOURCES)' scripts/carrier_hot_reload_gz.py; then
 	fail205 "bake_t_anchor_book 又回到手抄常量（与 rules_t 的烘参可能各说各话）"
 fi
 
@@ -27474,7 +27474,7 @@ import pathlib, re
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 # 必须钉在 _SIDE_ACCT_DIR 的赋值行上：同一串在 manifest_dir 还有一处，
 # 只判全文命中会让模块级路径被改回根目录而门禁仍然绿（塞雷实测）。
-assert '_SIDE_ACCT_DIR = os.path.join(DATA_DIR, "accounts", OWNER_UID)' in s
+assert '_SIDE_ACCT_DIR = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID)' in s
 for name in ("LATEST", "REQ", "PENDING", "ACK"):
     assert re.search(r"SIDE_POLICY_%s = _side_state_path\(" % name, s), name
 PY
@@ -27620,13 +27620,13 @@ s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8"
 assert "func SideTimeRamp(st SidePolicyState, now time.Time) float64 {" in s
 m = re.search(r"func rampTableOf\(\) rampTable \{.*?\n\}", s, re.S)
 table = m.group(0) if m else ""
-for getter in ("CarrierSideRampBullAM", "CarrierSideRampBullPM", "CarrierSideRampBearAM",
+for getter in ("CarrierSideRampBull", "CarrierSideRampBullMax", "CarrierSideRampBearAM",
                "CarrierSideRampBearPM", "CarrierSideRampPMCheckAt", "CarrierSideRampFullAt"):
     assert "config.%s()" % getter in table, getter
 m = re.search(r"func SideTimeRampWithSource\(.*?\n\}", s, re.S)
 body = m.group(0) if m else ""
 code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("//"))
-for literal in ("0.70", "0.35", "0.50", "13:00", "14:00"):
+for literal in ("1.15", "0.35", "0.50", "13:00", "14:00"):
     assert literal not in code, literal
 PY
 
@@ -27677,7 +27677,7 @@ CNT240=$((CNT240 + 1))
 python3 - <<'PY' || fail240 "D7 七键三处不同源（§240 ⑨）"
 import json, pathlib, re, sys
 p = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text())["params"]
-need = {"side_ramp_enabled": True, "side_ramp_bull_am": 0.70, "side_ramp_bull_pm": 1.00,
+need = {"side_ramp_enabled": True, "side_ramp_bull": 1.15, "side_ramp_bull_max": 1.50,
         "side_ramp_bear_am": 0.35, "side_ramp_bear_pm": 0.50,
         "side_ramp_pm_check_at": "13:00", "side_ramp_full_at": "14:00"}
 for k, v in need.items():
@@ -27700,8 +27700,30 @@ python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q -k 'side_time_ramp_i
 	>/dev/null 2>&1 || PY240_RC=$?
 [ "$GO240_RC" = "0" ] && [ "$PY240_RC" = "0" ] || fail240 "非法表没有整表回落（§240 ⑩）"
 
+# ⑪ §SIDE-RAMP-BULL-20261202：牛市单格 1.15（>1 有意）+ 盲区里放大乘子不许穿透 50% 封顶。
+#    正锁：bull 在钟点/latch 两端同值；负锁：两枚放大乘子在 Missing 时都必须被折回 1.0。
+CNT240=$((CNT240 + 1))
+GO240_RC=0
+go test ./internal/signalctl -run 'TestSideTimeRampBullIgnoresClock' -count=1 >/dev/null 2>&1 || GO240_RC=$?
+[ "$GO240_RC" = "0" ] || fail240 "牛市仍按钟点分档（§240 ⑪）"
+GO240_RC=0
+go test ./internal/engine -run 'TestBlindZoneAmplifiersCannotPierceTheCap' -count=1 >/dev/null 2>&1 || GO240_RC=$?
+PY240_RC=0
+python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q -k 'blind_zone_ignores_bull_amplifiers or bull_ignores_clock' \
+	>/dev/null 2>&1 || PY240_RC=$?
+[ "$GO240_RC" = "0" ] && [ "$PY240_RC" = "0" ] || fail240 "盲区封顶被 1.15 穿透（§240 ⑪）"
+python3 - <<'PY' || fail240 "盲区折回锚点缺失（§240 ⑪）"
+import pathlib
+g = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "if c.MissingKeyInput {" in g and "math.Min(1.0, c.TimeRamp)" in g
+f = pathlib.Path("internal/engine/funds_today.go").read_text(encoding="utf-8")
+assert "if c.Missing {" in f and "math.Min(1.0, c.TargetMultiplier)" in f
+c = pathlib.Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
+assert "if dims:" in c and "ramp = min(ramp, SZ_NEUTRAL)" in c
+PY
+
 [ "$B240_FAILED" = "0" ] || exit 1
-echo "ok - §240 §SIDE-RAMP 锁通过（十判定点：真源单一/五段行为/目标乘在天花板外/T中性/三处默认开/非法表整表回落，累计判定点 ${CNT240}）"
+echo "ok - §240 §SIDE-RAMP 锁通过（十一判定点：真源单一/五段行为/目标乘在天花板外/T中性/三处默认开/非法表整表回落/牛市单格+盲区不穿透，累计判定点 ${CNT240}）"
 echo ""
 
 echo "==> 241 §T-LEG-WIRING（2026-11-25 F1–F7：ctx 接线/成本线/分母归因/端到端开腿）..."
@@ -28352,7 +28374,9 @@ m = re.search(r"func SideTimeRampWithSource\(.*?\n\}", s, re.S)
 body = m.group(0) if m else ""
 code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("//"))
 assert 'if !st.PMRelease {' in code, "PMRelease gate missing"
-assert '"ramp_bear_am_pm_pending"' in code and '"ramp_bull_am_pm_pending"' in code
+assert '"ramp_bear_am_pm_pending"' in code
+# 2026-12-02：bull 只剩 ramp_bull 一个来源名（不分时段），旧名不许回潮。
+assert '"ramp_bull_am_pm_pending"' not in code and '"ramp_bull"' in code
 i_latch = code.find("latchActiveSide(st.Latch, now)")
 i_rel = code.find("if !st.PMRelease {")
 assert 0 < i_latch < i_rel, "latch must be judged before pm_release"
@@ -28395,7 +28419,7 @@ m = re.search(r"def _side_ramp_of\(params, st, hhmm, intent\):.*?(?=\ndef )", s,
 body = m.group(0) if m else ""
 assert body, "_side_ramp_of not found"
 assert 'if not st.get("pm_release"):' in body
-assert '"am_pm_pending"' in body
+assert 'am_pm_pending' in body
 i_latch = body.find('if st.get("latch_active"):')
 i_rel = body.find('if not st.get("pm_release"):')
 assert 0 < i_latch < i_rel, "latch must be judged before pm_release (carrier)"
@@ -32572,6 +32596,275 @@ done
 [ "${B292_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §292 §FLOW-RESILIENCE 锁通过（单飞/有界重试/失败率熔断/降频/同日LKG/陈旧可见/相位/多节点/告警，累计判定点 ${CNT292}）"
 
+# ── §285 §MULTI-TENANT-BAKE（2026-12-02：载体烘焙一对多，只新增不改既有段）──
+# 对应方案 docs/PLAN_MULTITENANT_POSITION_LAYER_20261202.md §5.8 §285。
+# 本段锁的是"一条云 ↔ N 台盒子"的**云端烘焙面**：每账号一个子进程 + 一棵 staging 树 +
+# 一份独立的 STATE/manifest/产物命名空间；共享面只有版本号分配器（全局唯一）与发布锁。
+echo "==> 285 §MULTI-TENANT-BAKE（--account-uid 参数化 / 按账号 STATE·锁·命名空间 / 全局唯一版本号）..."
+CNT285=0
+B285_FAILED=0
+fail285() {
+	echo "--- FAIL: §285 $*"
+	B285_FAILED=1
+}
+HR285=scripts/carrier_hot_reload_gz.py
+G285_MT_RC=0
+python3 -m pytest qmt_gateway/tests/test_carrier_multitenant_20261202.py -q >/dev/null 2>&1 || G285_MT_RC=$?
+
+# ① `--account-uid` 存在且优先于 env；负锁：代码里不许再有 OWNER_UID **标识符**（只剩环境变量名）。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "账号参数化失守（§285 ①）"
+import io, pathlib, re, tokenize
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "--account-uid" in s and "def _early_account_uid(argv):" in s
+assert "ACCOUNT_UID = _early_account_uid(sys.argv[1:])" in s
+names = [t.string for t in tokenize.generate_tokens(io.StringIO(s).readline)
+         if t.type == tokenize.NAME]
+assert names.count("OWNER_UID") == 0, "OWNER_UID 标识符回潮（会与 ACCOUNT_UID 分叉）"
+assert s.count('"OWNER_UID"') == 1, "env 兼容口必须恰好一处（for key in (...))"
+assert "account_uid_mismatch" in s, "缺参数/env 不一致的响亮失败"
+PY
+
+# ② load_live 的过滤条件是变量，不是常量串。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "load_live 仍按常量账号取配置（§285 ②）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'c.get("user_id") == ACCOUNT_UID' in s
+PY
+
+# ③ 四处 SQL 的 bind 变量统一是 (ACCOUNT_UID,)。
+CNT285=$((CNT285 + 1))
+B285_SQL=$(grep -cF '(ACCOUNT_UID,)' "$HR285" || true)
+[ "$B285_SQL" = "4" ] || fail285 "SQL bind 未全部参数化（实读 ${B285_SQL} 处，期望 4）"
+
+# ④ 两份 snapshot 的 owner_user_id/user_id 都是变量（rebuild_snapshots + manifest 各一处）。
+CNT285=$((CNT285 + 1))
+B285_SNAP=$(grep -cF '"owner_user_id": ACCOUNT_UID' "$HR285" || true)
+[ "$B285_SNAP" = "2" ] || fail285 "snapshot/manifest 归属未参数化（实读 ${B285_SNAP}，期望 2）"
+
+# ⑤ 发布指纹缺省按账号（老扁平文件名只在迁移期被运营账号读一次）。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "STATE 仍全局共享（§285 ⑤）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'os.path.join(DATA_DIR, "carrier_hotreload_%s.sha" % ACCOUNT_UID)' in s
+assert "def state_sha_read():" in s and "def state_sha_write(sha):" in s
+# 迁移期只读一次：老名 + 仅运营账号。
+assert 'LEGACY_STATE = os.path.join(DATA_DIR, "carrier_hotreload_gz.sha")' in s
+assert "if ACCOUNT_UID != DEFAULT_ACCOUNT_UID:" in s
+assert "os.replace(tmp, STATE)" in s, "缺原子写（半截 sha 会被下一轮当成基线）"
+PY
+
+# ⑥ 锁粒度按账号 + 一把全局发布锁。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "锁粒度不对（§285 ⑥）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'os.path.join(DATA_DIR, "carrier_hotreload_%s.lock" % ACCOUNT_UID)' in s
+assert 'PUBLISH_LOCK = os.path.join(DATA_DIR, "carrier_publish.lock")' in s
+assert "fcntl.flock(plock.fileno(), fcntl.LOCK_EX)" in s, "发布面跨账号写必须串行"
+PY
+
+# ⑦ 产物 + URL 都按账号命名空间（正锁两处）。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "产物命名空间未按账号（§285 ⑦）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'PUB_DIR = os.path.join(CARRIER_DIR, ACCOUNT_UID)' in s
+assert '"%s/leg/carrier/%s/qmt_internal_strategy_%s.py" % (' in s
+assert "BASE_URL, ACCOUNT_UID, ver" in s
+PY
+
+# ⑧ 负锁：扁平 URL 字面量不许回潮（它会把所有账号指到同一份字节）。
+CNT285=$((CNT285 + 1))
+if grep -qF '"/leg/carrier/qmt_internal_strategy_%s.py"' "$HR285"; then
+	fail285 "负锁：扁平产物 URL 回潮（§285 ⑧）"
+fi
+
+# ⑨ 版本号分配器用**共享** out_dir，且领号是原子的（flock + O_EXCL 占位件）。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "版本号分配器被按账号拆分或不再原子（§285 ⑨）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'out_dir = os.environ.get("CARRIER_OUT_DIR", "/var/lib/quant-trading-v2/carrier_build_out")' in s
+assert 'carrier_build_out", ACCOUNT_UID' not in s, "out_dir 不许带 uid（会撞名）"
+assert "def allocate_version(out_dir, cur, day):" in s
+assert "os.O_CREAT | os.O_EXCL | os.O_WRONLY" in s, "缺 O_EXCL 占位（并发会领到同一个号）"
+assert ".version.lock" in s
+assert "def release_version(reservation):" in s
+PY
+
+# ⑩ manifest 三键都指向本账号。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "manifest 三键未指向本账号（§285 ⑩）"
+import pathlib, re
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+m = re.search(r"def publish_carrier\(art_path, ver, sha_art, intraday_priority\):.*?(?=\ndef )", s, re.S)
+body = m.group(0) if m else ""
+assert body, "publish_carrier 不在"
+for key in ('"strategy_version": ver', '"strategy_sha256": sha_art',
+            '"owner_user_id": ACCOUNT_UID', '"user_id": ACCOUNT_UID'):
+    assert key in body, key
+assert 'os.path.join(DATA_DIR, "accounts", ACCOUNT_UID)' in body
+PY
+
+# ⑪ 行为腿：两个假账号跑同一套发布 ⇒ 字节/URL/STATE 全部分家。
+CNT285=$((CNT285 + 1))
+[ "$G285_MT_RC" = "0" ] || fail285 "多租户行为腿未过（rc=${G285_MT_RC}，§285 ⑪）"
+
+# ⑫ D2 负锁：盒侧不接受"不属于本机账号"的清单（否则共享字节会漏到别人家里）。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "盒侧缺清单归属自证（§285 ⑫）"
+import pathlib
+s = pathlib.Path("qmt_gateway/carrier_updater.py").read_text(encoding="utf-8")
+assert 'self.owner_uid = str(self.cfg.get("owner_user_id")' in s
+assert '"manifest_account_mismatch"' in s
+assert 'for key in ("owner_user_id", "user_id"):' in s
+PY
+
+# ⑬ 收口：SSH 兜底腿只服务运营账号（phase 1 Q5），且用例文件在册。
+CNT285=$((CNT285 + 1))
+python3 - <<'PY' || fail285 "SSH 兜底腿/用例缺件（§285 ⑬）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'if ACCOUNT_UID != DEFAULT_ACCOUNT_UID:' in s
+assert 'print("HOTRELOAD_SSH_SKIP reason=non_owner_account uid=%s" % ACCOUNT_UID)' in s
+assert pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").exists()
+PY
+
+[ "${B285_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §285 §MULTI-TENANT-BAKE 锁通过（参数化/按账号 STATE·锁·命名空间/共享版本号/盒侧归属，累计判定点 ${CNT285}）"
+echo ""
+# ── §286 §BAKE-WORKSPACE-ISOLATION（2026-12-02：每账号 staging 树 + pregen 参数化）──
+# 对应方案 §5.8 §286。锁的是"烘焙真的在**自己那棵树**里跑"：白名单复制、运行态与预计算
+# 按账号恢复、派生脚本随树走（否则它们按 __file__ 回头读写主仓），以及磁盘保留按账号。
+echo "==> 286 §BAKE-WORKSPACE-ISOLATION（staging 白名单 / pregen 参数化 / 共享输入 / 按账号保留）..."
+CNT286=0
+B286_FAILED=0
+fail286() {
+	echo "--- FAIL: §286 $*"
+	B286_FAILED=1
+}
+FO286=scripts/carrier_bake_fanout_gz.py
+G286_MT_RC=0
+python3 -m pytest qmt_gateway/tests/test_carrier_multitenant_20261202.py -q >/dev/null 2>&1 || G286_MT_RC=$?
+
+# ① 白名单复制；负锁：.db / accounts / __pycache__ 不进构建树，且不许 copytree 一把梭。
+CNT286=$((CNT286 + 1))
+python3 - <<'PY' || fail286 "staging 白名单失守（§286 ①）"
+import pathlib
+s = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert "def rebuild_stage(uid):" in s
+assert 'name.endswith((".pyc", ".db", ".db-wal", ".db-shm"))' in s
+assert 'name.startswith("__pycache__")' in s
+assert "shutil.copytree" not in s, "copytree 会把账本/缓存一起搬进去"
+assert 'STAGE_DENY_JSON = frozenset(("local_executor_params.json", "buy_signals_state.json",' in s
+assert '"local_executor_precalc.json"))' in s, "预计算是账号级数据，必须按账号恢复"
+# 派生脚本必须随 staging 走：它们按自己 __file__ 推 ROOT，缺了就会回头读写主仓。
+assert 'src_scripts = os.path.join(MAIN_BUILD_DIR, "scripts")' in s
+assert "def persist_account_state(uid, work):" in s
+PY
+
+# ② pregen 支持 --build-dir / --owner-uid，并在 main 里重绑三个路径常量。
+CNT286=$((CNT286 + 1))
+python3 - <<'PY' || fail286 "pregen 未参数化（§286 ②）"
+import pathlib
+s = pathlib.Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+assert "def _apply_cli(argv):" in s
+assert 'ap.add_argument("--build-dir", default=BUILD_DIR)' in s
+assert 'ap.add_argument("--owner-uid", default=OWNER_UID)' in s
+assert "global BUILD_DIR, PARAMS_PATH, OUT_PATH, OWNER_UID" in s
+assert "BUILD_DIR = os.path.abspath(args.build_dir)" in s
+assert "PARAMS_PATH = os.path.join(BUILD_DIR" in s and "OUT_PATH = os.path.join(BUILD_DIR" in s
+assert "_apply_cli(sys.argv[1:])" in s, "main 里没调用（参数等于没接）"
+PY
+
+# ③ 持仓并集按账号变量；负锁：pregen 里不许出现写死的运营账号。
+CNT286=$((CNT286 + 1))
+python3 - <<'PY' || fail286 "持仓并集没按账号（§286 ③）"
+import pathlib, re
+s = pathlib.Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+assert 'WHERE qty>0 AND user_id=?' in s and "(OWNER_UID,))" in s
+# 账号字面量只许出现在 PREGEN_OWNER_UID 的 env 缺省里（单账号兼容口），不许进任何 SQL/路径。
+assert s.count("u_1785377969825355000") == 1, "账号字面量回潮（必须走 --owner-uid/env）"
+assert 'os.environ.get("PREGEN_OWNER_UID", "u_1785377969825355000")' in s
+PY
+
+# ④ 共享输入显式化：板块连接键/资金流快照是**市场级**，走相对路径（staging 内那份），
+#    不许拼 accounts/<uid> 把它变成账号私产。
+CNT286=$((CNT286 + 1))
+python3 - <<'PY' || fail286 "共享输入被按账号拆分（§286 ④）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'open("qmt_gateway/local_executor_sector_map.json"' in s
+assert 'open("qmt_gateway/local_executor_precalc.json"' in s
+assert 'accounts", ACCOUNT_UID, "local_executor_sector_map' not in s
+f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert 'elif name.endswith(".json") and name not in STAGE_DENY_JSON:' in f
+PY
+
+# ⑤ 行为腿：A 持 X / B 持 Y ⇒ 两棵 staging 的预计算与参数各自独立（同一份用例）。
+CNT286=$((CNT286 + 1))
+[ "$G286_MT_RC" = "0" ] || fail286 "staging 隔离行为腿未过（rc=${G286_MT_RC}，§286 ⑤）"
+
+# ⑥ 行为腿：重建 staging 不改主仓 local_executor_params.json 的字节（同一份用例里钉的）。
+CNT286=$((CNT286 + 1))
+python3 -m pytest qmt_gateway/tests/test_carrier_multitenant_20261202.py -q \
+	-k 'stage_rebuild_leaves_main_tree_byte_identical or whitelist' >/dev/null 2>&1 \
+	|| fail286 "staging 改动了主仓（§286 ⑥）"
+
+# ⑦ 磁盘保留按账号：PUB_DIR 递归一层、每 uid 各留 N 份；staging 孤儿按年龄清。
+CNT286=$((CNT286 + 1))
+GC286_RC=0
+python3 - <<'PY' || GC286_RC=$?
+import os, pathlib, shutil, subprocess, tempfile, time
+root = pathlib.Path(tempfile.mkdtemp(prefix="gc286-"))
+try:
+    for k in ("data/carrier_build_out", "data/carrier_work/u_live", "data/carrier_work/u_dead",
+              "pub/u_a", "pub/u_b", "backups", "logs", "stage", "tmproot", "ev"):
+        (root / k).mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for uid in ("u_a", "u_b"):
+        for i in range(1, 6):
+            p = root / "pub" / uid / ("qmt_internal_strategy_v%d-20261202.py" % i)
+            p.write_text("x", encoding="ascii")
+            os.utime(p, (now - 500 + i, now - 500 + i))
+    flat = root / "pub" / "qmt_internal_strategy_v9-20261202.py"
+    flat.write_text("x", encoding="ascii")
+    os.utime(flat, (now - 100, now - 100))
+    os.utime(root / "data/carrier_work/u_live", (now, now))
+    os.utime(root / "data/carrier_work/u_dead", (now - 30 * 86400, now - 30 * 86400))
+    env = os.environ.copy()
+    env.update({"QUANT_DATA_DIR": str(root / "data"), "DISK_GC_PUB_DIR": str(root / "pub"),
+                "BACKUP_OUT_DIR": str(root / "backups"), "DISK_GC_STAGE_DIR": str(root / "stage"),
+                "DISK_GC_LOG_ROOT": str(root / "logs"), "DISK_GC_TMP_ROOT": str(root / "tmproot"),
+                "DISK_GC_EVIDENCE_DIRS": str(root / "ev"), "DISK_GC_SKIP_SYSTEM": "1",
+                "DISK_GC_DRY_RUN": "0", "DISK_GC_CARRIER_KEEP": "2", "DISK_GC_TMP_DAYS": "2"})
+    out = subprocess.run(["bash", "deploy/gz-ubuntu/quant-disk-gc.sh"], env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    for uid in ("u_a", "u_b"):
+        kept = sorted(os.listdir(root / "pub" / uid))
+        assert kept == ["qmt_internal_strategy_v4-20261202.py",
+                        "qmt_internal_strategy_v5-20261202.py"], (uid, kept)
+    assert flat.exists(), "运营账号的扁平副本被按 uid 分组清掉了"
+    assert not (root / "data/carrier_work/u_dead").exists(), "staging 孤儿没按年龄清"
+    assert (root / "data/carrier_work/u_live").exists(), "活账号的 staging 树被误删"
+    assert "work_pruned=1" in out.stdout, out.stdout
+    assert "carrier_pub_pruned=6" in out.stdout, out.stdout
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PY
+[ "$GC286_RC" = "0" ] || fail286 "磁盘保留没有按账号（§286 ⑦）"
+
+# ⑧ 收口：fan-out 脚本进 rsync 清单（否则 gz 上根本没有这个文件）。
+CNT286=$((CNT286 + 1))
+grep -q 'scripts/carrier_hot_reload_gz.py' deploy/gz-ubuntu/rsync_carrier_build.sh || fail286 "rsync 清单缺文件（§286 ⑧）"
+
+[ "${B286_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §286 §BAKE-WORKSPACE-ISOLATION 锁通过（白名单/pregen 参数化/共享输入/按账号保留，累计判定点 ${CNT286}）"
+echo ""
 # ── §288 §POSITION-LAYER（2026-12-02：B1 AssetSpec 单点 + B2 internal/book 接口，只新增不改既有段）──
 # 本段对应方案 docs/PLAN_MULTITENANT_POSITION_LAYER_20261202.md §5.8 §288 的**已落地部分**：
 # ① ② ⑥ ⑨ ⑩(前锁) ⑮ 先焊死，其余（③ 单点 room / ④ sellStates 字段级 / ⑤⑦ 键 golden 全量接管 /

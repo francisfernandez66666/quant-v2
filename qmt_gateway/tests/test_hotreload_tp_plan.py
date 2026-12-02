@@ -98,14 +98,14 @@ class TestBakeTPPlan(unittest.TestCase):
                                   "tp_dragon_return_take_profit_pct": 25}}, fh)
         self.db = os.path.join(self.dir, "live.db")
         _live_db(self.db)
-        self.keep = (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.OWNER_UID)
+        self.keep = (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.ACCOUNT_UID)
         hr.BUILD_DIR = self.dir
         hr.LIVE_DB = self.db
         hr.HOTRELOAD_DB = self.db
-        hr.OWNER_UID = "u_owner"
+        hr.ACCOUNT_UID = "u_owner"
 
     def tearDown(self):
-        (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.OWNER_UID) = self.keep
+        (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.ACCOUNT_UID) = self.keep
 
     def _plan(self, qc=None):
         plan = hr.bake_tp_plan(qc if qc is not None else {})

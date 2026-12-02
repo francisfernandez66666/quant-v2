@@ -68,9 +68,10 @@ const sizingCtxTTL = 10 * time.Second
 type sizingCtx struct {
 	MS               float64 // 市场缩放（目标仓位的乘数；<=0 视为尚未定权，回落 1.0）
 	TargetMultiplier float64 // 侧策略战略目标乘子；T 额度不消费
-	// TimeRamp D7 分时释放因子（0.35/0.50/0.70/1.00）；T 额度与单笔基础比例不消费。
+	// TimeRamp D7 释放因子（熊市 0.35/0.50/1.00；牛市恒 1.15，2026-12-02）；
+	// T 额度与单笔基础比例不消费。
 	TimeRamp float64
-	// RampSource 这一档的名字（ramp_bull_am 等），供资金帧 target_ramp_src 读面。
+	// RampSource 这一档的名字（ramp_bull / ramp_bear_am 等），供资金帧 target_ramp_src 读面。
 	RampSource string
 	Missing    bool // 关键市场读数缺失（数据盲区）：目标封顶半仓且当天不做 T
 	// MissingDims 缺的是哪几维（signalctl.MissingDim* 机读码）。§INDEX-BLIND：
@@ -94,13 +95,21 @@ func (c sizingCtx) targetMultiplier() float64 {
 	if c.TargetMultiplier <= 0 || math.IsNaN(c.TargetMultiplier) {
 		return 1.0
 	}
+	// §SIDE-RAMP-BULL-20261202：盲区里放大乘子不许穿透 50% 封顶（与 dynBudgetCtx 同源）。
+	if c.Missing {
+		return math.Min(1.0, c.TargetMultiplier)
+	}
 	return c.TargetMultiplier
 }
 
-// timeRamp D7 分时释放因子；0/NaN/Inf 一律 1.0（未注入 = 今天的行为）。
+// timeRamp D7 释放因子；0/NaN/Inf 一律 1.0（未注入 = 今天的行为）。
+// 牛市档 1.15 大于 1，但盲区里按 min(x,1) 走（只许缩，不许放）。
 func (c sizingCtx) timeRamp() float64 {
 	if c.TimeRamp <= 0 || math.IsNaN(c.TimeRamp) || math.IsInf(c.TimeRamp, 0) {
 		return 1.0
+	}
+	if c.Missing {
+		return math.Min(1.0, c.TimeRamp)
 	}
 	return c.TimeRamp
 }

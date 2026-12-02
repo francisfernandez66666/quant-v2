@@ -35,13 +35,53 @@ import time
 
 BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
-OWNER_UID = os.environ.get("OWNER_UID", "u_1785377969825355000")  # admin，物理机账号
+DEFAULT_ACCOUNT_UID = "u_1785377969825355000"
+
+
+def _early_account_uid(argv):
+    """§POSITION-LAYER A1-1（2026-12-02）：本进程服务的账号。
+
+    优先级：`--account-uid` > 环境变量 `ACCOUNT_UID` > 老变量 `OWNER_UID` > 出厂（admin）。
+    为什么要在 import 期解析而不是等 argparse：`SIGNALS_TODAY` / `_SIDE_ACCT_DIR` /
+    `T_ROUNDS_LIVE` 等十几个常量都是用这个值拼路径的模块常量，等 `main()` 里解析完，
+    它们早就定死成 admin 了（那正是"改了三处漏一处"的形状）。
+    老环境变量名 `OWNER_UID` 仍被认（systemd 的 `Environment=OWNER_UID=` 是单账号兼容口），
+    但**模块里只有 `ACCOUNT_UID` 一个变量**：两套名字同时存在时"改了三处漏一处"不会报错，
+    只会静默读到另一个账号的数（§285 ① 的负锁就是盯这一点）。
+    """
+    for i, a in enumerate(argv):
+        if a == "--account-uid" and i + 1 < len(argv):
+            v = argv[i + 1].strip()
+            if v:
+                return v
+        elif a.startswith("--account-uid="):
+            v = a.split("=", 1)[1].strip()
+            if v:
+                return v
+    for key in ("ACCOUNT_UID", "OWNER_UID"):
+        v = (os.environ.get(key) or "").strip()
+        if v:
+            return v
+    return DEFAULT_ACCOUNT_UID
+
+
+ACCOUNT_UID = _early_account_uid(sys.argv[1:])
 CARRIER_DIR = os.environ.get("CARRIER_DIR", "/opt/quant/friend-pkg/carrier")
-STATE = os.environ.get("HOTRELOAD_STATE", "/var/lib/quant-trading-v2/carrier_hotreload_gz.sha")
+# 产物按账号命名空间（A1-7）：`CARRIER_DIR/<uid>/`，URL `/leg/carrier/<uid>/`。
+# Caddy 的 `handle_path /leg/*` 会剥掉前缀，磁盘路径不带 leg，所以这里不需要改 Caddy。
+PUB_DIR = os.path.join(CARRIER_DIR, ACCOUNT_UID)
+# §POSITION-LAYER A1-2：状态文件按账号。老扁平文件名只在**迁移期**读一次
+# （上线首轮 N 个账号同时读不到自己的状态会集体重烘 = 集体重启一次客户端）。
+LEGACY_STATE = os.path.join(DATA_DIR, "carrier_hotreload_gz.sha")
+STATE = os.environ.get("HOTRELOAD_STATE",
+                       os.path.join(DATA_DIR, "carrier_hotreload_%s.sha" % ACCOUNT_UID))
 BASE_URL = os.environ.get("BASE_URL", "https://quant-trading.top")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 CARRIER_ACK_HISTORY = os.path.join(DATA_DIR, "carrier_ack_history.jsonl")
-HOTRELOAD_LOCK = os.path.join(DATA_DIR, "carrier_hotreload.lock")
+# A1-3：锁粒度按账号（允许并行，但同一账号不许两轮同时烘）。
+HOTRELOAD_LOCK = os.path.join(DATA_DIR, "carrier_hotreload_%s.lock" % ACCOUNT_UID)
+# 全局发布锁：CARRIER_DIR 是共享面，跨账号并发写必须串行（一次 copy + manifest 是原子的）。
+PUBLISH_LOCK = os.path.join(DATA_DIR, "carrier_publish.lock")
 
 # §SIDE-POLICY-PATH 2026-11-25（D6-c）：引擎自 §W-03 起按账号落盘
 # （registry.go:1028 acctDir = DataDir/accounts/<uid>），而这条链一直读根目录
@@ -53,7 +93,7 @@ HOTRELOAD_LOCK = os.path.join(DATA_DIR, "carrier_hotreload.lock")
 # qmt_gateway/tests/test_hotreload_side_policy.py 会在运行期改写它们；
 # 而 carrier_hot_reload_gz.py 每次运行都是新进程（systemd oneshot / timer），
 # 所以 import 期求值就是"每次运行重新判一次"，不会冻结。
-_SIDE_ACCT_DIR = os.path.join(DATA_DIR, "accounts", OWNER_UID)
+_SIDE_ACCT_DIR = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID)
 
 
 def _side_state_path(name):
@@ -66,8 +106,13 @@ def _side_state_path(name):
     acct = os.path.join(_SIDE_ACCT_DIR, name)
     if os.path.exists(acct):
         return acct
+    # §POSITION-LAYER A1-9：根目录兜底**只给运营账号**。1:N 下根目录那份是 admin 自己的
+    # 状态，朋友账号借它＝读到别人的请求/别人的 latch（M4 的串账形态）。朋友账号读不到自己
+    # 的状态时按"没有状态"处理（fail-closed 走默认档），不是按"沿用别人的"处理。
     root = os.path.join(DATA_DIR, name)
-    return root if os.path.exists(root) else acct
+    if ACCOUNT_UID == DEFAULT_ACCOUNT_UID and os.path.exists(root):
+        return root
+    return acct
 
 
 SIDE_POLICY_LATEST = _side_state_path("side_policy_latest.json")
@@ -85,20 +130,20 @@ APPLIED = os.path.join(DATA_DIR, "applied_factors.json")
 # 热更新链一直读旧全局文件，监视池因此永远只有 ~123 只（11-12 盒子实锤 universe=123）。
 # 修复：读 OWNER（admin，物理机账号）账号目录的当日文件；缺失时回退根目录旧文件
 # （总比空池好，且 extract_* 对旧日代码同样只做「扩池不买入」）。
-SIGNALS_TODAY = os.path.join(DATA_DIR, "accounts", OWNER_UID, "signals_today.json")
+SIGNALS_TODAY = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "signals_today.json")
 # §INTRADAY-BUYSIG：上次**发布**时的 buy 信号集合（差分基准；发布腿写回）。
 BUY_STATE_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "buy_signals_state.json")
 if not os.path.exists(SIGNALS_TODAY):
     SIGNALS_TODAY = os.path.join(DATA_DIR, "signals_today.json")
 # §NEWS-GATE 2026-11-12（R10/R11/R12）：脑侧资讯闸快照——烘焙唯一真源（取代旧
 # extract_bearish/bullish 的 signals 筛选）。文件由引擎每轮主循环刷新（day-keyed 原子写）。
-NEWS_GATE_TODAY = os.path.join(DATA_DIR, "accounts", OWNER_UID, "news_gate_today.json")
+NEWS_GATE_TODAY = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "news_gate_today.json")
 HOTRELOAD_DB = os.environ.get("HOTRELOAD_DB", "/var/lib/quant-trading-v2/trading.db")
 # §LIVE-T-20261116：做 T 的锚点与宏观读数只存在于实盘库和引擎账本。
 # LIVE_DB 是首买锚点（real_positions.anchor_price/anchor_source，签字回填工具写入）的唯一真源；
 # 与 HOTRELOAD_DB（trading.db 研究库）刻意分开——锚点在 trading.db 里恒为空（实测）。
 LIVE_DB = os.environ.get("LIVE_DB", "/var/lib/quant-trading-v2/live.db")
-T_ROUNDS_LIVE = os.path.join(DATA_DIR, "accounts", OWNER_UID, "t_rounds_live.json")
+T_ROUNDS_LIVE = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "t_rounds_live.json")
 # T 腿短码锚点可开 T 的来源档位（兜底表；真源是烘参 t_anchor_ok_sources）。
 # §T-ANCHOR-COSTFALLBACK（owner 2026-11-18 裁决）：cost_fallback 也放行——物理机上没有
 # 首买成交可证的持仓，坚持只认 first_buy_order/first_lot 会让 T 腿永远停在锚点门。
@@ -171,6 +216,10 @@ RETIRED_PARAM_KEYS = frozenset((
     "take_profit_ratio",
     # §SELL-LEG-RETIRE-20261127：破位腿退役，两枚旋钮不许在盒子上留宿。
     "breakdown_ratio", "tp_breakdown_trim_on_profit",
+    # §SIDE-RAMP-BULL-20261202：牛市分时两格退役（现在是单格 side_ramp_bull=1.15）。
+    # gz 的运行态参数文件里还留着旧值，不 pop 就会让盒子上同时存在两套 bull 档，
+    # 下一个人读 PARAMS 时按哪个算全凭运气。
+    "side_ramp_bull_am", "side_ramp_bull_pm",
 ))
 
 
@@ -306,7 +355,7 @@ def load_live():
     with open(AUTH, "r", encoding="utf-8") as fh:
         d = json.load(fh)
     cfg = [c for c in d.get("configs", [])
-           if c.get("key") == "quant_config_json_v1" and c.get("user_id") == OWNER_UID]
+           if c.get("key") == "quant_config_json_v1" and c.get("user_id") == ACCOUNT_UID]
     if not cfg:
         die("owner_config_missing")
     qc = json.loads(cfg[0]["value"]) if isinstance(cfg[0]["value"], str) else cfg[0]["value"]
@@ -443,7 +492,7 @@ def extract_score_rank():
     tier-2 entries by score, which a bare code list cannot express.
     """
     try:
-        path = os.path.join(DATA_DIR, "accounts", OWNER_UID, "scores_fast.json")
+        path = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "scores_fast.json")
         with open(path, "r", encoding="utf-8") as fh:
             doc = json.load(fh)
     except (OSError, ValueError):
@@ -540,7 +589,7 @@ def extract_held_codes():
         try:
             cur = conn.execute(
                 "SELECT DISTINCT code FROM real_positions "
-                "WHERE user_id=? AND COALESCE(qty,0) > 0", (OWNER_UID,))
+                "WHERE user_id=? AND COALESCE(qty,0) > 0", (ACCOUNT_UID,))
             out = set()
             for row in cur:
                 c = norm(row[0])
@@ -593,7 +642,7 @@ def bake_t_anchor_book():
             cur = conn.execute(
                 "SELECT ts_code, anchor_price, anchor_source FROM real_positions "
                 "WHERE user_id=? AND COALESCE(qty,0)>0 AND anchor_price>0 "
-                "AND anchor_source IN (%s)" % ph, (OWNER_UID,) + ok_sources)
+                "AND anchor_source IN (%s)" % ph, (ACCOUNT_UID,) + ok_sources)
             for code, price, source in cur:
                 code = norm(code)
                 if len(code) != 6 or not code.isdigit():
@@ -707,7 +756,7 @@ def bake_tp_plan(qc=None):
         try:
             cur = conn.execute(
                 "SELECT code, side, qty, traded_at, signal_id, price FROM fills "
-                "WHERE user_id=? ORDER BY traded_at, id", (OWNER_UID,))
+                "WHERE user_id=? ORDER BY traded_at, id", (ACCOUNT_UID,))
             for code, side, qty, traded_at, signal_id, price in cur:
                 c = norm(code)
                 if len(c) != 6 or not c.isdigit():
@@ -763,7 +812,7 @@ def bake_tp_plan(qc=None):
         try:
             cur = conn.execute(
                 "SELECT ts_code, COALESCE(qty,0), COALESCE(highest_price,0) FROM real_positions "
-                "WHERE user_id=? AND COALESCE(qty,0)>0", (OWNER_UID,))
+                "WHERE user_id=? AND COALESCE(qty,0)>0", (ACCOUNT_UID,))
             for code, qty, highest in cur:
                 held[norm(code)] = float(highest or 0)
         finally:
@@ -1163,6 +1212,12 @@ def ssh_intraday_trigger(ver):
     host = os.environ.get("BOX_SSH_HOST", "10.77.0.2")
     ps1 = os.environ.get("BOX_CARRIER_RUN",
                          "C:\\qmt\\quant-trading-v2\\qmt_gateway\\carrier_run.ps1")
+    # §POSITION-LAYER A1-8（Q5，phase 1）：SSH 兜底腿只服务运营账号——环境变量里只有
+    # 一把盒子地址/一把钥匙，用它去拉别人的盒子＝把请求发到错误的机器上（最坏的形态是
+    # 让运营盒子去拉一份不属于它的版本）。朋友盒子 phase 1 只走自己的定时器拉取。
+    if ACCOUNT_UID != DEFAULT_ACCOUNT_UID:
+        print("HOTRELOAD_SSH_SKIP reason=non_owner_account uid=%s" % ACCOUNT_UID)
+        return False, "non_owner_account"
     if not os.path.exists(key):
         print("HOTRELOAD_SSH_SKIP reason=no_key path=%s" % key)
         return False, "no_key"
@@ -1284,17 +1339,17 @@ def rebuild_snapshots(qc, rules, wl):
     d2["source"] = "gz auth.json+applied_factors.json (carrier_hot_reload_gz)"
     # §OWNER-SCOPE-20261112：下发载荷显式带归属账号，盒子回传时按同一 uid 对齐，
     # 杜绝「一批白名单/参数被别的账号的物理机领走并回报到别人账上」。
-    d2["owner_user_id"] = OWNER_UID
-    d2["user_id"] = OWNER_UID
+    d2["owner_user_id"] = ACCOUNT_UID
+    d2["user_id"] = ACCOUNT_UID
     json.dump(d2, open(os.path.join(qg, "strategy_switches_snapshot.json"), "w", encoding="utf-8"),
               ensure_ascii=True, indent=2)
 
     snap = {
         "captured_at": now,
         "source": "gz:/var/lib/quant-trading-v2/auth.json (carrier_hot_reload_gz)",
-        "owner_user_id": OWNER_UID,   # §OWNER-SCOPE-20261112 交易权限分发的归属账号
-        "user_id": OWNER_UID,
-        "configs": [{"user_id": OWNER_UID, "key": "quant_config_json_v1",
+        "owner_user_id": ACCOUNT_UID,   # §OWNER-SCOPE-20261112 交易权限分发的归属账号
+        "user_id": ACCOUNT_UID,
+        "configs": [{"user_id": ACCOUNT_UID, "key": "quant_config_json_v1",
                      "has_qmt_strategies": True, "rules": scrub(qc)}],
         "applied_factor_ids": [r.get("id") for r in rules],
     }
@@ -1381,6 +1436,84 @@ def _atomic_json(path, value):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(value, fh, ensure_ascii=True, sort_keys=True, indent=2)
     os.replace(tmp, path)
+
+
+def state_sha_read():
+    """§POSITION-LAYER A1-2：读本轮账号的发布指纹。
+
+    迁移期规则（只读一次，不迁移写）：显式 `HOTRELOAD_STATE` 环境变量优先；否则本账号
+    自己的 `carrier_hotreload_<uid>.sha`；再否则——**只有当本账号就是老单账号链的
+    admin（DEFAULT_ACCOUNT_UID）**且上一版脚本留下的扁平 `carrier_hotreload_gz.sha`
+    存在时，读它当基线。朋友账号读不到自己的状态是正常的（它们从未被这个脚本服务过），
+    绝不能因此借 admin 的指纹——那会让朋友账号在一轮空转里"以为刚发过"。
+    """
+    for path in (STATE, LEGACY_STATE):
+        if not os.path.exists(path):
+            continue
+        if path == LEGACY_STATE:
+            if os.environ.get("HOTRELOAD_STATE"):
+                break
+            if ACCOUNT_UID != DEFAULT_ACCOUNT_UID:
+                break
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return fh.read().strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def state_sha_write(sha):
+    """原子写本轮账号的指纹（崩在中途时下一轮重读旧值，不会读到半截 sha）。"""
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(sha)
+    os.replace(tmp, STATE)
+
+
+def allocate_version(out_dir, cur, day):
+    """§POSITION-LAYER A1-5：在**共享** out_dir 里领一个全局唯一版本号。
+
+    为什么不能只靠 `while os.path.exists(...)`：那个判据是"检查-然后-写"，
+    两个账号的烘焙进程（日常 timer + 13:00 加急，或 fan-out 的第 N 个）同时走到
+    这一步会领到同一个号，构建器随后把同一个文件名写两遍——先写完的那个账号
+    发布出去的就是别人的字节。这里在**同一把 flock** 里把号领走并落一个 `.reserved`
+    占位件（O_EXCL），并发进程只能拿到下一个号。
+
+    返回 (ver, reservation_path)；失败/成功都要调 `release_version` 清占位。
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    n = int(str(cur).split("-")[0][1:])
+    lock_path = os.path.join(out_dir, ".version.lock")
+    with open(lock_path, "a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            while True:
+                n += 1
+                ver = "v%02d-%s" % (n, day)
+                art = os.path.join(out_dir, "qmt_internal_strategy_%s.py" % ver)
+                res = art + ".reserved"
+                if os.path.exists(art) or os.path.exists(res):
+                    continue
+                fd = os.open(res, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                os.close(fd)
+                return ver, res
+        finally:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+
+
+def release_version(reservation):
+    """清掉版本占位件（任何出口都要清，否则这个号当天再也领不到）。"""
+    if not reservation:
+        return
+    try:
+        os.remove(reservation)
+    except OSError:
+        pass
+
 
 
 def runtime_side_policy_enabled():
@@ -1546,7 +1679,7 @@ def published_side_policy(version):
     """Read PARAMS from the exact published artifact without executing carrier code."""
     if not isinstance(version, str) or not version or os.path.basename(version) != version:
         return None
-    path = os.path.join(CARRIER_DIR, "qmt_internal_strategy_%s.py" % version)
+    path = os.path.join(PUB_DIR, "qmt_internal_strategy_%s.py" % version)
     tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
     for node in tree.body:
         if not isinstance(node, ast.Assign) or not any(
@@ -1564,7 +1697,7 @@ def early_retry_side_policy(request, now):
     if not latch or not req_id:
         print("HOTRELOAD_SIDE_POLICY_REQUEST_INVALID")
         return False
-    manifest_path = os.path.join(DATA_DIR, "accounts", OWNER_UID, "carrier_manifest.json")
+    manifest_path = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "carrier_manifest.json")
     manifest = _read_json(manifest_path, {}) or {}
     version = manifest.get("strategy_version")
     if not isinstance(version, str) or not version:
@@ -1601,6 +1734,60 @@ def early_retry_side_policy(request, now):
     return retry_pending_side_policy()
 
 
+def publish_carrier(art_path, ver, sha_art, intraday_priority):
+    """§POSITION-LAYER A1-6/A1-7：产物 + manifest 落到**本账号**的命名空间。
+
+    - 产物：`CARRIER_DIR/<uid>/qmt_internal_strategy_<ver>.py`
+      URL：`<BASE_URL>/leg/carrier/<uid>/qmt_internal_strategy_<ver>.py`
+      （Caddy `handle_path /leg/*` 剥前缀，磁盘不带 leg，所以不需要改 Caddy）
+    - manifest：`accounts/<uid>/carrier_manifest.json`，三键（version/sha/url）都指向本账号
+    - 运营账号额外留一份旧扁平副本（迁移期：盒子上已发出去的 manifest 仍指旧 URL，
+      删早了会 404 一次）；朋友账号**绝不**写扁平面——那是运营账号的命名空间。
+
+    共享 CARRIER_DIR 的跨账号写必须串行：copy 与 manifest 落盘在同一个全局锁里，
+    否则两个账号并发发布时，盒子可能在"文件已换、manifest 未换"的窗口拉到半配套。
+    """
+    os.makedirs(PUB_DIR, exist_ok=True)
+    manifest_dir = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID)
+    os.makedirs(manifest_dir, exist_ok=True)
+    manifest = {
+        "strategy_version": ver,
+        "strategy_sha256": sha_art,
+        # §OWNER-SCOPE-20261112：manifest 直接落到 accounts/<ACCOUNT_UID>/ 且带 uid，
+        # 盒子拉取后校验「这批载体参数属于哪个账号」，只允许该账号的柜台回报回写。
+        "owner_user_id": ACCOUNT_UID,
+        "user_id": ACCOUNT_UID,
+        "artifact_url": "%s/leg/carrier/%s/qmt_internal_strategy_%s.py" % (
+            BASE_URL, ACCOUNT_UID, ver),
+        "updated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "request_state": "pending",
+        "mode": "live",
+        # §NEWS-GATE（R11）：盘中反转事件存在 ⇒ 盒子盘中拉取班次（QMTF-Carrier-Update-Intraday）
+        # 允许在盘中投递+重启（否则盘中班次只记账不动客户端，重启窗口留给反转/收盘后班次）。
+        "intraday_priority": bool(intraday_priority),
+    }
+    plock = open(PUBLISH_LOCK, "a+")
+    try:
+        fcntl.flock(plock.fileno(), fcntl.LOCK_EX)
+        dest = os.path.join(PUB_DIR, "qmt_internal_strategy_%s.py" % ver)
+        shutil.copyfile(art_path, dest)
+        if ACCOUNT_UID == DEFAULT_ACCOUNT_UID:
+            legacy = os.path.join(CARRIER_DIR, "qmt_internal_strategy_%s.py" % ver)
+            if os.path.abspath(legacy) != os.path.abspath(dest):
+                shutil.copyfile(art_path, legacy)
+        tmp_manifest = os.path.join(manifest_dir, "carrier_manifest.json.tmp")
+        with open(tmp_manifest, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, ensure_ascii=True, indent=2)
+        os.replace(tmp_manifest, os.path.join(manifest_dir, "carrier_manifest.json"))
+    finally:
+        try:
+            fcntl.flock(plock.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        plock.close()
+    return manifest
+
+
 def _main_impl():
     """烘焙发布主流程：快照重建 → 双派生（漂移 ABORT）→ 利空归因/利好池/D1 资讯闸
     烘参 → 版本 bump → 10 闸构建 → 发布产物+manifest → SSH 兜底触发。sha 无变化
@@ -1608,7 +1795,14 @@ def _main_impl():
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="skip sha compare")
     ap.add_argument("--urgent-side-policy", action="store_true", help="process 13:00 side-policy request immediately")
+    # §POSITION-LAYER A1-1：本进程服务的账号。值在 import 期已由 `_early_account_uid`
+    # 解析过（路径常量都按它拼好了），这里只是为了 argparse 认识这个开关、并在
+    # 两处取值不一致时出声——静默取"没传的那一半"会让产物发到别人的命名空间。
+    ap.add_argument("--account-uid", dest="account_uid", default=None,
+                    help="account this run bakes for (default: env ACCOUNT_UID/ACCOUNT_UID)")
     args = ap.parse_args()
+    if args.account_uid and args.account_uid.strip() != ACCOUNT_UID:
+        die("account_uid_mismatch:%s!=%s" % (args.account_uid.strip(), ACCOUNT_UID))
 
     if not os.path.isdir(BUILD_DIR):
         die("build_dir_missing:" + BUILD_DIR)
@@ -1813,7 +2007,8 @@ def _main_impl():
             os.remove(SIDE_POLICY_REQ)
             print("HOTRELOAD_SIDE_POLICY_EXPIRED request_id=%s" % side_request.get("request_id"))
             side_request = {}
-    if not args.force and os.path.exists(STATE) and open(STATE).read().strip() == sha:
+    _saved = state_sha_read()
+    if not args.force and _saved and _saved == sha:
         if side_request:
             retry = early_retry_side_policy(side_request, datetime.datetime.now().astimezone())
             if retry is not None:
@@ -1821,10 +2016,10 @@ def _main_impl():
             # Manifest advanced but its artifact does not carry this exact latch.
             # Fall through to the normal bake; never supersede pending on version alone.
         else:
-            print("HOTRELOAD_GZ_NOTHING_TO_DO sha=%s" % sha)
+            print("HOTRELOAD_GZ_NOTHING_TO_DO uid=%s sha=%s" % (ACCOUNT_UID, sha))
             return 0
-    print("HOTRELOAD_GZ payload sha=%s wl=%d bearish=%d bullish=%d" % (
-        sha, len(wl), len(bearish), len(bullish)))
+    print("HOTRELOAD_GZ payload uid=%s sha=%s wl=%d bearish=%d bullish=%d" % (
+        ACCOUNT_UID, sha, len(wl), len(bearish), len(bullish)))
 
     # 0) §PARAMS-STATIC-BASE：先把仓库那份静态真源合进运行态参数文件。
     # 必须在快照/派生/烘焙之前——后面每一步读的都是这份 params。
@@ -1925,33 +2120,32 @@ def _main_impl():
     # 被丢、发布的还是旧 v18 文件——AGENTS「11-11 v14/v15/v17 混名事故」的代码位置）。
     # 修复：烘焙前把版本 bump 到「out_dir 里还不存在」的唯一值；发布只取本次版本名。
     params_path = "qmt_gateway/local_executor_params.json"
-    out_dir = "/var/lib/quant-trading-v2/carrier_build_out"
+    # §POSITION-LAYER A1-5（§285 ⑨）：out_dir **共享**（全局唯一版本号），绝不按 uid 分目录。
+    # 分目录会让两个账号同一天都产出 v101-20261202.py，发布到共享 CARRIER_DIR 时后写的
+    # 覆盖前一个，而前一个账号的 manifest 会指向别人的字节（最隐蔽的串账）。
+    out_dir = os.environ.get("CARRIER_OUT_DIR", "/var/lib/quant-trading-v2/carrier_build_out")
     doc = json.load(open(params_path, encoding="utf-8"))
     cur = doc.get("strategy_version") or "v00-19700101"
     # §BAKE-CHAIN 2026-11-27：只存版本串用于失败回滚；不能把整份 doc 留着回写——
     # :1820 的 doc2 已经把静态旋钮烘进这份文件，整份回滚会把烘参一起撤掉。
     orig_ver = cur
-    nn = int(str(cur).split("-")[0][1:])
-    day = datetime.date.today().strftime("%Y%m%d")
-    ver = "v%02d-%s" % (nn + 1, day)
-    while os.path.exists(os.path.join(out_dir, "qmt_internal_strategy_%s.py" % ver)):
-        nn += 1
-        ver = "v%02d-%s" % (nn + 1, day)
+    ver, reservation = allocate_version(out_dir, cur,
+                                       datetime.date.today().strftime("%Y%m%d"))
     doc["strategy_version"] = ver
     json.dump(doc, open(params_path, "w", encoding="utf-8"), ensure_ascii=True, indent=2)
 
     # 4) 烘（9 闸）。--out-dir 必须在仓库外（构建器有 out_dir_inside_repository 守卫）。
-    out_dir = "/var/lib/quant-trading-v2/carrier_build_out"
-    os.makedirs(out_dir, exist_ok=True)
     r = run(["python3", "scripts/build_local_executor.py", "--target", "sandbox",
              "--out-dir", out_dir])
     if r.returncode != 0:
         # 构建失败：把本轮 bump 的版本号撤回，下一轮重试仍用同一个版本号。
+        release_version(reservation)
         restore_params_version(orig_ver, params_path)
         die("bake_failed2 version=%s" % ver)
     arts = [f for f in os.listdir(out_dir) if f.startswith("qmt_internal_strategy_")]
     if not arts:
         # §BAKE-CHAIN 2026-11-27：这条出口也在版本 bump 之后，必须同样撤版本号。
+        release_version(reservation)
         restore_params_version(orig_ver, params_path)
         die("artifact_missing")
     # §PUBLISH-EXACT-20261119：必须按**本次版本名**取产物，绝不按字典序兜底。
@@ -1963,36 +2157,17 @@ def _main_impl():
     art_path = os.path.join(out_dir, "qmt_internal_strategy_%s.py" % ver)
     if not os.path.exists(art_path):
         # 产物名与本次版本对不上：同样要撤版本号，否则下一轮又推进一格。
+        release_version(reservation)
         restore_params_version(orig_ver, params_path)
         die("artifact_version_not_baked version=%s" % ver)
     sha_art = hashlib.sha256(open(art_path, "rb").read()).hexdigest()
+    # 产物已在盘上 ⇒ 这个号从此由"文件存在"守住，占位件可以撤（不撤也无害，但会留垃圾）。
+    release_version(reservation)
 
     # 5) 本地发布：产物 + manifest（与 publish_carrier.sh 的三值同源语义一致）
-    os.makedirs(CARRIER_DIR, exist_ok=True)
-    dest = os.path.join(CARRIER_DIR, "qmt_internal_strategy_%s.py" % ver)
-    shutil.copyfile(art_path, dest)
-    manifest_dir = os.path.join(DATA_DIR, "accounts", OWNER_UID)
-    os.makedirs(manifest_dir, exist_ok=True)
-    manifest = {
-        "strategy_version": ver,
-        "strategy_sha256": sha_art,
-        # §OWNER-SCOPE-20261112：manifest 直接落到 accounts/<OWNER_UID>/ 且带 uid，
-        # 盒子拉取后校验「这批载体参数属于哪个账号」，只允许该账号的柜台回报回写。
-        "owner_user_id": OWNER_UID,
-        "user_id": OWNER_UID,
-        "artifact_url": "%s/leg/carrier/qmt_internal_strategy_%s.py" % (BASE_URL, ver),
-        "updated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "request_state": "pending",
-        "mode": "live",
-        # §NEWS-GATE（R11）：盘中反转事件存在 ⇒ 盒子盘中拉取班次（QMTF-Carrier-Update-Intraday）
-        # 允许在盘中投递+重启（否则盘中班次只记账不动客户端，重启窗口留给反转/收盘后班次）。
-        # §INTRADAY-BUYSIG（2026-11-16 owner 拍板）：盘中新 buy 信号同样走 intraday——
-        # 差分基准是**上次发布**（buy_signals_state.json 只在发布腿写回，NOTHING_TO_DO
-        # 轮不写，否则一次空轮就会把新信号吃掉）；每次投递重启 1~2 分钟，同集合天然防抖。
-        "intraday_priority": bool(reversal_events) or bool(new_buys) or bool(flow_changed) or bool(side_changed),
-    }
-    json.dump(manifest, open(os.path.join(manifest_dir, "carrier_manifest.json"), "w",
-                             encoding="utf-8"), ensure_ascii=True, indent=2)
+    publish_carrier(art_path, ver, sha_art,
+                    bool(reversal_events) or bool(new_buys)
+                    or bool(flow_changed) or bool(side_changed))
     # §INTRADAY-BUYSIG：发布腿才推进 buy 信号基准（NOTHING_TO_DO 轮绝不写，
     # 否则新信号被一次空轮消费、永远到不了盘中班次）。
     try:
@@ -2000,8 +2175,9 @@ def _main_impl():
     except OSError as exc:
         print("HOTRELOAD_BUY_STATE_FAIL %s" % type(exc).__name__)
 
-    with open(STATE, "w") as fh:
-        fh.write(sha)
+    # §POSITION-LAYER A1-2：按账号原子写发布指纹（崩在中途只会留下 .tmp，
+    # 下一轮重读旧值，不会读到半截 sha 而误判 NOTHING_TO_DO）。
+    state_sha_write(sha)
     # §NEWS-GATE（R11）：盘中反转发布 → SSH 兜底立即触发盒子盘中拉取。
     if reversal_events:
         ssh_intraday_trigger(ver)

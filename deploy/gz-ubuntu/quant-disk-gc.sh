@@ -134,6 +134,58 @@ def keep_newest(directory, keep, prefix, suffix):
     return len(pruned)
 
 
+def keep_newest_by_uid(directory, keep, prefix, suffix):
+    """§POSITION-LAYER A4-4（§286 ⑦）：发布面按**账号**保留，不是全局 60 ÷ N。
+
+    1:N 之后 `PUB_DIR` 是 `carrier/<uid>/qmt_internal_strategy_vNNN-*.py` 的树。
+    全局只留 60 份会让 8 个账号各剩 7 份（≈3 个交易日的发布历史一下就没了，
+    而盒子按**精确版本名**拉取，回滚要的就是那几份）。这里按第一层目录分组，
+    **每组**各留 `keep` 份；根目录的扁平件（运营账号迁移期的旧副本）自成一组，
+    行为与旧 `keep_newest` 完全一致。
+    """
+    if not os.path.isdir(directory):
+        return 0
+    groups = {}
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        if os.path.isdir(path):
+            for inner in os.listdir(path):
+                ipath = os.path.join(path, inner)
+                if not (inner.startswith(prefix) and inner.endswith(suffix)):
+                    continue
+                if not os.path.isfile(ipath):
+                    continue
+                groups.setdefault(name, []).append((os.lstat(ipath).st_mtime, ipath))
+        elif name.startswith(prefix) and name.endswith(suffix):
+            groups.setdefault("", []).append((os.lstat(path).st_mtime, path))
+    pruned = 0
+    for _uid, items in groups.items():
+        items.sort(reverse=True)
+        for _mt, path in items[keep:]:
+            remove(path)
+            pruned += 1
+    return pruned
+
+
+def prune_old_dirs(directory, days):
+    """删掉超过 days 天的**第一层目录**（账号 staging 树；被删账号留下的孤儿）。"""
+    if not os.path.isdir(directory):
+        return 0
+    limit = now - days * 86400
+    count = 0
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if not os.path.isdir(path) or st.st_mtime >= limit:
+            continue
+        remove(path, is_dir=True)
+        count += 1
+    return count
+
+
 def prune_old_files(root, suffixes, days, max_depth=3, extra=None):
     """递归删「已轮转的旧日志」：后缀白名单 + 年龄闸（不做任何通配泛化）。"""
     if not os.path.isdir(root):
@@ -228,8 +280,12 @@ def prune_orphan_tmp(parent, days_minutes, bk_state):
 counts = {}
 counts["PRUNED_BUILD"] = keep_newest(os.path.join(env["DATA_DIR"], "carrier_build_out"),
                                      int(env["CARRIER_KEEP"]), "qmt_internal_strategy_v", ".py")
-counts["PRUNED_PUB"] = keep_newest(env["PUB_DIR"], int(env["CARRIER_KEEP"]),
-                                   "qmt_internal_strategy_v", ".py")
+counts["PRUNED_PUB"] = keep_newest_by_uid(env["PUB_DIR"], int(env["CARRIER_KEEP"]),
+                                          "qmt_internal_strategy_v", ".py")
+# §POSITION-LAYER：每账号 staging 树（carrier_work/<uid>）——被删账号留下的孤儿按年龄清，
+# 活账号的树每轮 rmtree 重建，mtime 永远是新的，所以这里碰不到它们。
+counts["PRUNED_WORK"] = prune_old_dirs(os.path.join(env["DATA_DIR"], "carrier_work"),
+                                       int(env["TMP_DAYS"]))
 counts["PRUNED_DEPLOY"] = prune_dirs(env["BACKUP_DIR"], int(env["DEPLOY_KEEP"]), "deploy-")
 counts["PRUNED_LOG"] = prune_old_files(env["LOG_ROOT"],
                                        (".gz", ".1", ".2", ".3", ".old"), int(env["LOG_DAYS"]))
@@ -251,7 +307,7 @@ PY
 # 逐行只接受白名单键（不 eval 任意文本）
 for kv in $GC_OUT; do
   case "$kv" in
-    PRUNED_BUILD=*|PRUNED_PUB=*|PRUNED_DEPLOY=*|PRUNED_LOG=*|PRUNED_STAGE=*|PRUNED_ORPHAN=*|PRUNED_EVIDENCE=*|DELETED_KB=*)
+    PRUNED_BUILD=*|PRUNED_PUB=*|PRUNED_WORK=*|PRUNED_DEPLOY=*|PRUNED_LOG=*|PRUNED_STAGE=*|PRUNED_ORPHAN=*|PRUNED_EVIDENCE=*|DELETED_KB=*)
       eval "export $kv" ;;
   esac
 done
@@ -267,9 +323,9 @@ FREE_DELTA_KB=$(( ${FREE_AFTER_KB:-0} - ${FREE_BEFORE_KB:-0} ))
 
 # 读面口径：reclaimed_kb 是**本脚本删掉的字节数**（确定性），free_delta_kb 是 df 前后差
 # （日备/引擎随时在写盘，差值会被别人的写入抵消甚至变负——那是环境读数，不是回收读数）。
-printf 'DISK_GC_RESULT=%s reclaimed_kb=%s free_delta_kb=%s free_after_kb=%s carrier_build_pruned=%s carrier_pub_pruned=%s deploy_pruned=%s logs_pruned=%s stage_pruned=%s orphan_pruned=%s evidence_pruned=%s journal_before=%s journal_max=%s backup_state=%s dry_run=%s\n' \
+printf 'DISK_GC_RESULT=%s reclaimed_kb=%s free_delta_kb=%s free_after_kb=%s carrier_build_pruned=%s carrier_pub_pruned=%s work_pruned=%s deploy_pruned=%s logs_pruned=%s stage_pruned=%s orphan_pruned=%s evidence_pruned=%s journal_before=%s journal_max=%s backup_state=%s dry_run=%s\n' \
   "$([ "$DRY_RUN" = "1" ] && echo DRY || echo OK)" \
   "${DELETED_KB:-0}" "$FREE_DELTA_KB" "${FREE_AFTER_KB:-0}" \
-  "${PRUNED_BUILD:-0}" "${PRUNED_PUB:-0}" "${PRUNED_DEPLOY:-0}" "${PRUNED_LOG:-0}" \
+  "${PRUNED_BUILD:-0}" "${PRUNED_PUB:-0}" "${PRUNED_WORK:-0}" "${PRUNED_DEPLOY:-0}" "${PRUNED_LOG:-0}" \
   "${PRUNED_STAGE:-0}" "${PRUNED_ORPHAN:-0}" "${PRUNED_EVIDENCE:-0}" \
   "${JOURNAL_MB:-unknown}" "$JOURNAL_MAX" "$BK_STATE" "$DRY_RUN"

@@ -310,10 +310,16 @@ const (
 	carrierSideRightRebuyMargin = 15.0
 	// D7 2026-11-25：动态目标的分时释放阶梯。owner 2026-11-25 裁决「默认开」⇒ On = true。
 	// 数值全是「MS 派生目标的百分比」，单位是倍率（0.70 = 70%），不是百分数。
-	// full_at 之后一律 1.0；pm_check_at 之前走 AM 档；两者之间 latch 活跃则保持 AM 档。
-	carrierSideRampOn     = true
-	carrierSideRampBullAM = 0.70
-	carrierSideRampBullPM = 1.00
+	//
+	// ★ 2026-12-02 owner 裁决（覆盖 11-25 的牛熊对称分时）：**牛市不看钟点，恒 1.15**。
+	// 原话「牛熊由净流入+量能定，不是按时段定」，且「总的动态仓位还是要跟 ramp 有关系」。
+	// 所以 bull 只有**一格**（1.15，可以穿透 ceiling 到总资产的 115%，实际仍受可用现金约束），
+	// 不再有 AM/PM 两档；bear 保持分时（0.35 → 0.50 → full_at 后 1.0）——低开那半天
+	// 本来就是"先别把仓位打满"的场景，而牛市上午 70% 曾让 09:30–13:00 的强信号白白踏空。
+	carrierSideRampOn   = true
+	carrierSideRampBull = 1.15
+	// bull 档的合法上限（表校验用；1.15 大于 1 是**有意**的，bear 那两格仍必须 ≤1）。
+	carrierSideRampBullMax = 1.50
 	// 2026-11-25 owner 修正：开盘默认熊市放 35% 动态仓位（0.30 是中间稿，已放宽）。
 	carrierSideRampBearAM    = 0.35
 	carrierSideRampBearPM    = 0.50
@@ -414,13 +420,12 @@ func CarrierSideRightRebuyMargin() float64 { return carrierSideRightRebuyMargin 
 // English: master switch for the time-of-day release ramp (D7).
 func CarrierSideRampEnabled() bool { return carrierSideRampOn }
 
-// CarrierSideRampBullAM 返回牛市上午档（MS 派生目标的百分比，倍率）。
-// English: bull morning ramp factor (fraction of the MS-derived target).
-func CarrierSideRampBullAM() float64 { return carrierSideRampBullAM }
+// CarrierSideRampBull 返回牛市释放倍率（owner 2026-12-02：不看钟点，恒 1.15）。
+// English: bull release factor; time-of-day independent since 2026-12-02.
+func CarrierSideRampBull() float64 { return carrierSideRampBull }
 
-// CarrierSideRampBullPM 返回牛市 13:00 无坏信号后的档位。
-// English: bull post-13:00 factor when no bad signal is latched.
-func CarrierSideRampBullPM() float64 { return carrierSideRampBullPM }
+// CarrierSideRampBullMax 返回 bull 档的合法上限（表校验用；1.15 > 1 是有意的）。
+func CarrierSideRampBullMax() float64 { return carrierSideRampBullMax }
 
 // CarrierSideRampBearAM 返回熊市上午档。
 // English: bear morning ramp factor.

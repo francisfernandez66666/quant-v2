@@ -50,7 +50,7 @@ def _load_hotreload(build_dir, live_db, quant_db):
     spec.loader.exec_module(module)
     # HOTRELOAD_DB 是日 K 的库（trading.db），与 live.db 不是同一个文件。
     module.HOTRELOAD_DB = quant_db
-    module.OWNER_UID = OWNER
+    module.ACCOUNT_UID = OWNER
     return module
 
 
