@@ -78,6 +78,7 @@ sudo -n python3 - <<'PY' 2>/dev/null
 import glob, hashlib, json, os
 DATA = "/var/lib/quant-trading-v2"
 OUT = "/opt/quant/friend-pkg/carrier"
+OPERATOR_UID = "u_1785377969825355000"
 SYMS = ("size_unknown", "mdelta", "pmrel")
 
 def sha_size(path):
@@ -130,7 +131,9 @@ for mf in sorted(glob.glob(os.path.join(DATA, "accounts", "*", "carrier_manifest
             break
     else:
         print("ACCT_MAN_ART|%s|NA|0|missing" % uid)
-    row = acks.get(uid) or legacy
+    # 老格式（无 uid）只属于运营账号；朋友账号没回执就是"还没有盒子答话"，
+    # 拿 admin 的回执顶替会把"没人装过"渲染成"已装好"。
+    row = acks.get(uid) or (legacy if uid == OPERATOR_UID else {})
     aver = str((row or {}).get("version") or "")
     print("ACCT_ACK|%s|%s|%s" % (uid, aver, str((row or {}).get("at") or "")))
     if aver:
@@ -183,7 +186,9 @@ for uid in $ACCTS; do
   asha="$(printf '%s\n' "$art_line" | cut -d'|' -f3)"
   asize="$(printf '%s\n' "$art_line" | cut -d'|' -f4)"
   adir="$(printf '%s\n' "$art_line" | cut -d'|' -f5)"
-  if [ -n "$msha" ] && [ "$asha" = "$msha" ] && [ "${asize:-0}" -gt 1000000 ]; then
+  # 100KB 地板：只装了 base 参数的朋友账号产物本来就更小（约 0.8MB），
+  # 1MB 阈值会把"合法的小产物"判成空壳；空壳由 100KB + 符号计数两条一起抓。
+  if [ -n "$msha" ] && [ "$asha" = "$msha" ] && [ "${asize:-0}" -gt 100000 ]; then
     ok "carrier_artifact_$uid" "ver=$mver sha=$(printf '%.12s' "$asha") size=$asize dir=$adir"
   else
     bad "carrier_artifact_$uid" "ver=$mver want=$(printf '%.12s' "$msha") got=$(printf '%.12s' "${asha:-NA}") size=${asize:-NA}"
@@ -192,8 +197,13 @@ for uid in $ACCTS; do
   ack_line="$(printf '%s\n' "$REMOTE" | grep -m1 "^ACCT_ACK|$uid|" || true)"
   aver="$(printf '%s\n' "$ack_line" | cut -d'|' -f3)"
   aat="$(printf '%s\n' "$ack_line" | cut -d'|' -f4)"
-  [ -n "$aver" ] && ok "carrier_applied_ack_$uid" "ack=$aver at=$aat" \
-    || bad "carrier_applied_ack_$uid" "ack=NA (盒子还没回执过这一账号的载体)"
+  if [ -n "$aver" ]; then
+    ok "carrier_applied_ack_$uid" "ack=$aver at=$aat"
+  else
+    # 没有回执 ≠ 部署失败：可能是这台盒子还没接进来（1:N 正在扩员）。
+    # 但必须如实报 INFO，绝不静默当成"已装好"。
+    info "carrier_applied_ack_$uid" "no_ack (这一账号还没有盒子回执过载体)"
+  fi
   if [ -n "$aver" ] && [ "$aver" != "$mver" ]; then
     info "carrier_manifest_churn_$uid" "manifest=$mver ack=$aver (领先属 retry/盘中班次正常 churn)"
   fi
@@ -203,16 +213,28 @@ for uid in $ACCTS; do
   app_size="$(printf '%s\n' "$app_line" | cut -d'|' -f4)"
   app_syms="$(printf '%s\n' "$app_line" | cut -d'|' -f5)"
   ok_app=1
-  [ -n "$app_ver" ] && [ "$app_ver" = "$aver" ] && [ "${app_size:-0}" -gt 1000000 ] || ok_app=0
-  IFS=',' read -r s1 s2 s3 <<EOF
-$app_syms
-EOF
-  for n in "${s1:-0}" "${s2:-0}" "${s3:-0}"; do
-    case "$n" in ''|0) ok_app=0 ;; esac
-  done
-  [ "$ok_app" -eq 1 ] \
-    && ok "carrier_applied_has_new_code_$uid" "ver=$app_ver syms=$app_syms" \
-    || bad "carrier_applied_has_new_code_$uid" "ver=${app_ver:-NA} ack=$aver syms=${app_syms:-NA} size=${app_size:-NA}"
+  if [ -z "$aver" ]; then
+    ok_app=2   # 没有回执：跳过 applied 产物判据（INFO 已在上面报过）
+  elif [ -n "$app_ver" ] && [ "$app_ver" = "$aver" ] && [ "${app_size:-0}" -gt 100000 ]; then
+    ok_app=1
+  else
+    ok_app=0
+  fi
+  if [ "$ok_app" -eq 1 ]; then
+    n1="$(printf '%s' "$app_syms" | cut -d, -f1)"
+    n2="$(printf '%s' "$app_syms" | cut -d, -f2)"
+    n3="$(printf '%s' "$app_syms" | cut -d, -f3)"
+    for n in "${n1:-0}" "${n2:-0}" "${n3:-0}"; do
+      case "$n" in ''|0) ok_app=0 ;; esac
+    done
+  fi
+  if [ "$ok_app" -eq 2 ]; then
+    info "carrier_applied_has_new_code_$uid" "skipped (no ack yet)"
+  elif [ "$ok_app" -eq 1 ]; then
+    ok "carrier_applied_has_new_code_$uid" "ver=$app_ver syms=$app_syms"
+  else
+    bad "carrier_applied_has_new_code_$uid" "ver=${app_ver:-NA} ack=$aver syms=${app_syms:-NA} size=${app_size:-NA}"
+  fi
 done
 
 printf 'INFO|summary|pass=%d fail=%d failed=%s accounts=%d\n' \
