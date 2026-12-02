@@ -124,3 +124,42 @@ export function tradeLevelSummaryText(advices) {
   const reasonText = Object.keys(bySource).sort().map((k) => `${k} ${bySource[k]}`).join('、')
   return `今日撤单 ${rows.length} 笔（${parts.join('，')}）：${reasonText}`
 }
+
+// ── §SIGNAL-ATTRIBUTION（2026-12-03）────────────────────────────────────────────
+// 腿类型与价格来源的展示映射。为什么放在这里而不是页面里：同一套词还会被成交流水/
+// 台账/消息中心复用，各页各写一份必然出现"持仓页说减仓、流水说 manual"的两本账。
+
+const SIGNAL_KIND_TEXT = {
+  buy_strategy: '买入',
+  sell_stop: '止损',
+  sell_tp: '止盈',
+  sell_tp_clear: '止盈清仓',
+  sell_reduce: '减仓',
+  sell_factor: '战法卖出',
+  sell_other: '卖出',
+  t_buy: '做T买入腿',
+  t_sell: '做T卖出腿',
+  manual: '手工',
+}
+
+// signalKindLabel 腿类型 → 中文；空值返回空串（调用方据此不渲染分隔符）。
+export function signalKindLabel(kind) {
+  const key = String(kind || '')
+  if (!key) return ''
+  return SIGNAL_KIND_TEXT[key] || key
+}
+
+const PRICE_SOURCE_TEXT = {
+  signal: '信号原值',
+  exact: '载体回传',
+  line: '按触发线推导',
+  decision: 'T 开腿价',
+  missing: '缺数',
+}
+
+// priceSourceLabel 价格来源 → 中文；空值返回「缺数」，不返回空串
+// （空串会让 UI 显示"信号价 10.00（）"，比标缺数更让人误解）。
+export function priceSourceLabel(src) {
+  const key = String(src || '')
+  return PRICE_SOURCE_TEXT[key] || (key ? key : '缺数')
+}

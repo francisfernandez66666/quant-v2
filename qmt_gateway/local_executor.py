@@ -510,7 +510,9 @@ PARAMS = {
     'strategy_kind_to_go': {'dragon': 'dragon', 'double_bump': 'double_bump', 'dragon_return': 'dragon_return'},
     'symbol_head_len': 6,
     'symbols': ['000417.SZ', '000520.SZ', '000530.SZ', '000533.SZ', '000625.SZ', '000652.SZ', '000753.SZ', '000823.SZ', '000831.SZ', '000905.SZ', '000927.SZ', '000980.SZ', '001316.SZ', '001331.SZ', '001379.SZ', '002093.SZ', '002115.SZ', '002124.SZ', '002141.SZ', '002149.SZ', '002214.SZ', '002310.SZ', '002316.SZ', '002347.SZ', '002367.SZ', '002385.SZ', '002415.SZ', '002420.SZ', '002477.SZ', '002488.SZ', '002548.SZ', '002578.SZ', '002594.SZ', '002708.SZ', '002811.SZ', '002889.SZ', '002913.SZ', '003004.SZ', '003006.SZ', '300023.SZ', '300033.SZ', '300104.SZ', '300118.SZ', '300169.SZ', '300292.SZ', '300308.SZ', '300310.SZ', '300367.SZ', '300407.SZ', '300479.SZ', '300489.SZ', '300498.SZ', '301226.SZ', '301361.SZ', '301366.SZ', '301592.SZ', '301630.SZ', '600018.SH', '600089.SH', '600408.SH', '600458.SH', '600609.SH', '600620.SH', '600715.SH', '600717.SH', '600770.SH', '600776.SH', '600805.SH', '600839.SH', '600844.SH', '600881.SH', '600928.SH', '601000.SH', '601009.SH', '601011.SH', '601018.SH', '601022.SH', '601188.SH', '601288.SH', '601328.SH', '601398.SH', '601866.SH', '601939.SH', '601988.SH', '603019.SH', '603121.SH', '603220.SH', '603286.SH', '603323.SH', '603366.SH', '603660.SH', '603706.SH', '603881.SH', '603920.SH', '688130.SH', '920062.SH'],
-    't_anchor_ok_sources': ['first_buy_order', 'first_lot', 'cost_fallback'],
+    # PENDING-FIX-1202 (2026-12-03): counter-snapshot anchors may open T too; keep in sync
+    # with Go anchorTicketSources (four provenances, same literals).
+    't_anchor_ok_sources': ['first_buy_order', 'first_lot', 'cost_fallback', 'counter_snapshot'],
     't_bse_board_prefixes': ['4', '8', '92'],
     't_cancelled_status_tokens': ['\u64a4'],
     't_commission_rate': 0.00025,
@@ -718,7 +720,7 @@ def execution_mode_from(path):
     return mode
 
 
-def build_remark(short_code, rule_tag=""):
+def build_remark(short_code, rule_tag="", sig_price=None):
     """Compose the broker remark: <version>[-<rule tag>]-<signal short code>.
 
     The version prefix makes the deployed artifact traceable; the short code
@@ -737,10 +739,31 @@ def build_remark(short_code, rule_tag=""):
     # while the gate stayed green -- a false green on the one field that makes an order
     # traceable, which is worse than the duplication it saves.
     parts = [STRATEGY_VERSION]
+    # SIGNAL-ATTRIBUTION (2026-12-03): optional price segment "p<price*100>" inserted
+    # BEFORE the short code. The short code must stay the LAST segment (it is the
+    # idempotency key read by rsplit("-", 1)[-1]) and the version must stay the FIRST
+    # (deployment self-proof), so the middle is the only legal slot. With sig_price
+    # absent the output is byte-identical to the old implementation, which is exactly
+    # what makes the probe-failure rollback a config flip rather than a code change.
+    if sig_price is not None:
+        try:
+            price_int = int(round(float(sig_price) * 100))
+        except (TypeError, ValueError):
+            price_int = 0
+        if price_int > 0:
+            parts.append("p%d" % price_int)
     if rule_tag:
         parts.append(rule_tag)
     parts.append(short_code)
     return "-".join(parts)
+
+
+def sig_price_from_remark(remark):
+    """Recover the price segment "p<int>" (price*100) from a remark; 0.0 when absent."""
+    for seg in str(remark or "").split("-"):
+        if len(seg) >= 3 and seg[0] == "p" and seg[1:].isdigit():
+            return int(seg[1:]) / 100.0
+    return 0.0
 
 
 def short_code_from_remark(remark):

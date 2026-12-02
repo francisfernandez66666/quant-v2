@@ -1,0 +1,35 @@
+# quant-daily-bars.service — §LOCAL-DAILY-VOL（2026-12-03）日线静默补齐腿。
+#
+# 为什么需要它：20 日均量已改成读本地 trading.db.daily（盘中零外呼，见
+# internal/engine/t_vol_ratio.go 与 store.RecentDailyVolumes），本地表缺一天，
+# 第二天所有票的均量就少一根、量比系统性偏大。这条腿只干一件事：收盘后把当天日线补齐。
+#
+# 取数：tushare 主 + baostock 备（owner 2026-12-03 裁决）。脚本自己判缺口并把缺口清单
+# 交给备源，两源都补不上只告警、不删既有行。
+#
+# 15:50 的取法：moneyflow 15:35（约 20 分钟）、dailybasic 15:45 之后；三条腿共用
+# 同一把 flock（quant-dataload.lock）串行，避免同库两写者抢 WAL。
+# flock -w 600：这条腿可能要走 baostock 逐票补缺口（比 tushare 慢一个量级），
+# 等得住比"被拒丢一天"划算。
+[Unit]
+Description=Quant daily bars backfill (tushare primary, baostock fallback)
+After=network-online.target quant-dataload-dailybasic.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -w 600 /var/lib/quant-trading-v2/quant-dataload.lock /opt/quant/scripts/daily_bars_backfill.sh
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=DAILY_BARS_DB=/var/lib/quant-trading-v2/trading.db
+Environment=DAILY_BARS_AUTH=/var/lib/quant-trading-v2/auth.json
+Environment=DAILY_BARS_BIN=/opt/quant/dataload
+# ★ 必须 quant 身份：trading.db 是 WAL，root 写会留下 root 属主的 -wal/-shm，
+# 之后 quant/quant-research 再写同一库即 EACCES（11-28 moneyflow 部署血泪）。
+User=quant
+Group=quant
+CPUQuota=30%
+MemoryHigh=400M
+MemoryMax=600M
+# 正常 tushare 秒级完成；缺口走 baostock 时按 20 只/秒量级估算，30 分钟上限足够。
+TimeoutStartSec=1800
+Restart=no

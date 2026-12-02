@@ -29,6 +29,7 @@ import (
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/opslog"
 	"quant-trading-v2/internal/server"
+	"quant-trading-v2/internal/store"
 	"quant-trading-v2/internal/trading"
 )
 
@@ -106,6 +107,12 @@ func (e *Engine) tRoundAdvices(userID string, now time.Time) []trading.PositionA
 		if r.Unfilled && r.Status != "open" {
 			fmt.Fprintf(&b, " 有未成交腿 原因=%s", orNoneT(r.UnfilledReason))
 		}
+		// §SIGNAL-ATTRIBUTION（R3/R15）：把"为什么做这轮 T"的触发读数拼成一段。
+		// 每个读数都来自开腿时落库的值（不在展示层重算）；缺的整段省略，**绝不写 0**
+		// ——"量比 0"会被读成"地量"，而真实情况是"没读到"。
+		if trig := tTriggerText(r); trig != "" {
+			fmt.Fprintf(&b, " 触发：%s", trig)
+		}
 		name := r.Name
 		if name == "" {
 			name = r.Code
@@ -120,10 +127,48 @@ func (e *Engine) tRoundAdvices(userID string, now time.Time) []trading.PositionA
 			Source:      "t_round",
 			OrderID:     r.ID,
 			TradeKind:   trading.AdviceTradeKindIntradayT,
-			GeneratedAt: tRoundStamp(r, now),
+			// §SIGNAL-ATTRIBUTION：做 T 的信号价＝开腿决策价（DecisionPrice），腿类型按方向落；
+			// 触发条件由 Reason 里已有的 VWAP/偏离/振幅等读数回答（不在这里重复拼）。
+			SignalPrice:       r.DecisionPrice,
+			SignalKind:        tAdviceKind(r.Dir),
+			SignalPriceSource: store.SignalPriceTDecision,
+			GeneratedAt:       tRoundStamp(r, now),
 		})
 	}
 	return out
+}
+
+// tTriggerText 做 T 的触发条件文案：偏离 VWAP / 量比 / 振幅 / 成交额 / 换手 / 市场档。
+// 只拼有读数的项（0 或空即省略），顺序固定便于肉眼对比不同轮次。
+func tTriggerText(r *TRoundLive) string {
+	parts := make([]string, 0, 6)
+	if r.VWAP > 0 {
+		parts = append(parts, fmt.Sprintf("偏离VWAP %+.2f%%", r.DevPct))
+	}
+	if r.VolRatio > 0 {
+		parts = append(parts, fmt.Sprintf("量比 %.2f", r.VolRatio))
+	}
+	if r.AmplitudePct > 0 {
+		parts = append(parts, fmt.Sprintf("振幅 %.2f%%", r.AmplitudePct))
+	}
+	if r.AmountWan > 0 {
+		parts = append(parts, fmt.Sprintf("成交额 %.2f亿", r.AmountWan/10000))
+	}
+	if r.TurnoverPct > 0 {
+		parts = append(parts, fmt.Sprintf("换手 %.2f%%", r.TurnoverPct))
+	}
+	if r.MarketScaleAt > 0 {
+		parts = append(parts, fmt.Sprintf("市场档 %.2f", r.MarketScaleAt))
+	}
+	return strings.Join(parts, "｜")
+}
+
+// tAdviceKind 做 T 一腿的腿类型（正T先买/反T先卖；配对腿方向相反，但卡上只需要"买卖腿"）。
+func tAdviceKind(dir string) string {
+	if dir == tLDirSell {
+		return store.SignalKindTSell
+	}
+	return store.SignalKindTBuy
 }
 
 // orNoneT 空原因写成「无」而不是留空：卡上"原因="后面一片空白会被读成"系统没给原因"，

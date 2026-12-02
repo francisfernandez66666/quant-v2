@@ -766,6 +766,13 @@ function GoldBiasInline({ readout, error }) {
             <span style={{ fontWeight: 600, color: valid ? goldBiasColor(d) : 'var(--app-muted)' }}>
               {valid ? goldBiasLabel(d) : '—'}
             </span>
+            {/* §GOLD-BIAS-SPLIT（2026-12-03）：技术面单独一栏。判断条要求宏观点头，
+                宏观降级时永远显示"观望"；技术栏回答"盘面现在长什么样"，两者可同时出现。 */}
+            {valid && it.tech_direction ? (
+              <span data-testid="gold-tech-bias" style={{ color: 'var(--app-text-2)' }}>
+                技术{goldBiasLabel(it.tech_direction)}
+              </span>
+            ) : null}
           </span>
         )
       })}

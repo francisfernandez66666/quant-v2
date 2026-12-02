@@ -33,6 +33,7 @@ import (
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/opslog"
+	"quant-trading-v2/internal/store"
 )
 
 // clusterWindowDays 标定窗口的交易日数（方案 §5.1：近 60 个交易日）。
@@ -42,8 +43,26 @@ const clusterWindowDays = 60
 // 给 120 天是为了覆盖春节/国庆连续休市，窗口末尾再按 clusterWindowDays 截断。
 const clusterCalendarSpan = 120
 
-// clusterReturnCache 日收益序列的**日级**缓存（日线盘中不变，跨日整体失效）。
-// 用独立的锁而不是 e.mu：这里要发 SQL，不能把引擎主锁按在磁盘 IO 上（§SIGBATCH 的教训）。
+// barStore 选日线读面用的库：研究库（trading.db，e.d1Store）优先，账本库（live.db）兜底。
+//
+// 为什么不能直接读 realStore（2026-12-02 实录 1,801 条「日线读数整体不可用」）：
+// live.db 由 store.Open 建了全套 schema，但 main 里只把 real_* 从 trading.db 迁过去，
+// daily 表从建库起就是 0 行；而簇帽的 60 日收益序列是**研究数据**，真源一直在 trading.db。
+// 两个库都拿不到才返回 nil（调用方按"查询失败"跳过本帽，绝不冻结交易）。
+//
+// English: pick the bar store — research DB (trading.db via d1Store) first, ledger DB fallback.
+// live.db never has daily rows (only real_* tables are migrated), which made the cluster
+// cap read "no series" permanently.
+func (e *Engine) barStore() *store.DB {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.d1Store != nil {
+		return e.d1Store
+	}
+	return e.realStore
+}
+
+// clusterReturnCache 日收益序列的**日级**缓存（日线盘中不变，跨日整体失效）。// 用独立的锁而不是 e.mu：这里要发 SQL，不能把引擎主锁按在磁盘 IO 上（§SIGBATCH 的教训）。
 type clusterReturnCache struct {
 	mu   sync.Mutex
 	day  string
@@ -85,13 +104,14 @@ func (e *Engine) clusterSeriesFor(day, code string) (cluster.Series, bool, bool)
 // loadClusterSeries 读某代码近 clusterWindowDays 个交易日的后复权日收益。
 // 返回 (序列, 是否有行, 是否查询失败)；"有行但不足窗口"由调用方按样本不足处理。
 func (e *Engine) loadClusterSeries(code string) (cluster.Series, bool, bool) {
-	e.mu.RLock()
-	st := e.realStore
-	e.mu.RUnlock()
+	st := e.barStore()
 	if st == nil {
-		return nil, false, true // 账本未就绪：按查询失败处理（跳过帽并告警，不冻结交易）
+		return nil, false, true // 两个库都未就绪：按查询失败处理（跳过帽并告警，不冻结交易）
 	}
-	code = pureTsCode(code)
+	// 代码归一：簇帽的入参是 6 位裸码，而 daily 表的主键是带后缀的 ts_code
+	// （tushare/baostock 写入口都用 `600519.SH` 这种形状）。旧实现只做 pureTsCode 就查，
+	// 即使库里有行也恒查不到 —— 这是「日线读数整体不可用」的第二个真因，与库选错并列。
+	code = withSuffix(pureTsCode(code))
 	end := time.Now()
 	start := end.AddDate(0, 0, -clusterCalendarSpan)
 	bars, err := st.HfqBars(code, cntime.DayCompactOf(start), cntime.DayCompactOf(end))

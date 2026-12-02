@@ -199,7 +199,8 @@ func indexEastMoneyURL(sid string) string {
 // 只多了"指数可用独立熔断域"这一层可选隔离）。涨跌幅仍按 (现价−昨收)/昨收 自算，不吃上游百分比字段。
 func (m *MarketAPI) indexLiveFromEastMoney(code string) (*IndexLiveQuote, error) {
 	url := indexEastMoneyURL(indexSecID(code))
-	EastMoneyLimiter.Wait()
+	// §EM-PRIORITY P0：指数实时行情是交易决策的硬前置，排在 P2 之后会被个股 K 线饿死。
+	EastMoneyLimiter.WaitPrio(PrioHigh)
 	var q IndexLiveQuote
 	err := func() error {
 		resp, err := m.getWithHeadersScoped(url, emReferer, m.indexScopeSuffix())
@@ -582,7 +583,8 @@ func (m *MarketAPI) emIndexAmount(code string, count int, host string) ([]IndexA
 	sid := indexSecID(code)
 	url := fmt.Sprintf("https://%s/api/qt/stock/kline/get?secid=%s&klt=101&lmt=%d&fqt=%s&end=%s&fields1=%s&fields2=%s",
 		host, sid, count, klineFQT, emKLineEnd, emKLineFields1, emKLineFields2)
-	EastMoneyLimiter.Wait()
+	// §EM-PRIORITY P0：大盘量能同属硬前置（30s TTL 但对延迟敏感），必须优先拿到令牌。
+	EastMoneyLimiter.WaitPrio(PrioHigh)
 	var resp *http.Response
 	var err error
 	if strings.Contains(host, "push2his") {

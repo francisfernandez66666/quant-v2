@@ -4,7 +4,6 @@ import (
 	"sync"
 	"time"
 
-	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 )
@@ -93,45 +92,53 @@ func (e *Engine) tVolRatioOf(code string) (float64, bool) {
 	return v, ok
 }
 
-// tVolRatioCompute 真正取数（K 线是网络调用，绝不在持 e.mu 时做）。
+// tVolRatioCompute 真正取数：20 日均量**只读本地库**（2026-12-03 §LOCAL-DAILY-VOL）。
+//
+// 为什么不再打东财：20 日均量盘中不变，旧实现每票每 30 分钟一次 dc.GetKLine（东财首选），
+// 是 12-02 单日 52,451 次限流等待的主力之一；本地 trading.db.daily 已有全量历史，
+// 库内读把这条外呼降到零。读不到（库未接/行数不足/均量为 0）一律 false ⇒ 调用方按"不过"处理，
+// 绝不回源东财补（那会把限流重新引回来）。
+//
+// 当日累计量仍取本轮快照（与 T 的其他读数同源，不另取一次网络快照）。
+// English: the 20-day average volume now comes from the local daily table only; no EastMoney
+// fallback by design (that is exactly the rate-limit path this batch removes).
 func (e *Engine) tVolRatioCompute(code string, now time.Time, day string) (float64, bool) {
 	e.mu.RLock()
-	dc := e.coordinator
 	f := e.fetcher
-	klineFn := e.tKLineFn
+	dailyFn := e.tDailyVolFn
+	st := e.d1Store
 	cumVolFn := e.tCumVolFn
 	e.mu.RUnlock()
-	if dc == nil && klineFn == nil {
-		return 0, false
-	}
-	var (
-		kl  []data.KLine
-		err error
-	)
-	if klineFn != nil {
-		// 测试注入点：与 dc.GetKLine 同一签名、同一"101=日线"口径，生产路径不走这里。
-		kl, err = klineFn(code, "101", tVolRatioNeed+4)
+
+	var vols []float64
+	if dailyFn != nil {
+		// 测试注入点：返回 beforeDay 之前最近 n 个交易日的成交量（手），升序。
+		v, err := dailyFn(code, day, tVolRatioAvgDays)
+		if err != nil {
+			return 0, false
+		}
+		vols = v
 	} else {
-		kl, err = dc.GetKLine(code, "101", tVolRatioNeed+4) // 101=日线；多取几根留余量
+		if st == nil {
+			return 0, false // 研究库未接：判据缺失 ⇒ 不放行（不回源东财）
+		}
+		// 裸码 → 带后缀 ts_code：daily 表的主键形状是 600519.SH。
+		v, err := st.RecentDailyVolumes(withSuffix(pureTsCode(code)), day, tVolRatioAvgDays)
+		if err != nil {
+			return 0, false
+		}
+		vols = v
 	}
-	if err != nil || len(kl) < tVolRatioNeed {
-		// 新股/停牌复牌/源失败 ⇒ 不拿 10 根冒充"20 日均量"。
+	if len(vols) < tVolRatioAvgDays {
+		// 新股/停牌复牌/库内缺行 ⇒ 不拿 10 根冒充"20 日均量"。
 		return 0, false
 	}
-	// 剔除今日未完成 K 线（与 nshape_input.go 同口径）：不剔除会让"今天已经放了大量"
-	// 把分母抬高，反而测不出放量——门就反过来成了"放量之后才允许做 T"。
-	if len(kl) > 0 && cntime.DayOf(kl[len(kl)-1].Date) == cntime.DayOf(now) {
-		kl = kl[:len(kl)-1]
-	}
-	if len(kl) < tVolRatioAvgDays {
-		return 0, false
-	}
-	bars := kl[len(kl)-tVolRatioAvgDays:]
+	vols = vols[len(vols)-tVolRatioAvgDays:]
 	var sum float64
-	for _, b := range bars {
-		sum += b.Volume
+	for _, v := range vols {
+		sum += v
 	}
-	avg := sum / float64(len(bars))
+	avg := sum / float64(len(vols))
 	if avg <= 0 {
 		return 0, false
 	}

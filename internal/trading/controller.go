@@ -982,6 +982,11 @@ func (c *Controller) placeOrder(req OrderRequest) (*OrderResult, error) {
 		VWAPAsOf:             req.VWAPAsOf,
 		SignalVWAPPremiumPct: req.SignalVWAPPremiumPct,
 		TimeoutSec:           req.TimeoutSec,
+		// §SIGNAL-ATTRIBUTION：信号价/腿身份随占位行落库（成交回报到达时由 store 继承）。
+		SignalPrice:       req.SignalPrice,
+		SignalLabel:       req.SignalLabel,
+		SignalKind:        req.SignalKind,
+		SignalPriceSource: req.SignalPriceSource,
 		// §DYN-T 批 8 补齐：日内回转腿的标志必须**随占位行落库**，不只是给风控看。
 		// 漏在这里的后果不是审计缺一列那么轻：引擎的目标仓位模型读 `PendingBuy.intraday_t`
 		// 来把"排队未成交的 T 买腿"从战略在途里剔出去（CurStrat），落库缺这一位

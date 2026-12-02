@@ -1760,6 +1760,13 @@ func (r *tLiveRound) openLeg(code, dir string, qty int) {
 		// 不是全天量——盘中的"全天量"是未来数据，用它当分母会系统性低估参与率。
 		DecisionPrice: tLRound4(price),
 	}
+	// §SIGNAL-ATTRIBUTION（R15）：量比只服务展示，不参与本层判定（准入判据在 rules_t 的
+	// t_vol_ratio_max）。读不到就留 0，序列化时 omitempty 自然消失。
+	if r.p.VolRatio != nil {
+		if ratio, ok := r.p.VolRatio(code); ok && ratio > 0 {
+			rnd.VolRatio = tLRound2(ratio)
+		}
+	}
 	if q.Amount > 0 {
 		rnd.ParticipationPct = tLRound4(price * float64(qty) / q.Amount * 100)
 	}
@@ -1858,6 +1865,12 @@ func (r *tLiveRound) buyLeg(rnd *TRoundLive, key string, qty int, price float64,
 		// §DYN-T 批 8（不变量 12）：这一腿是日内回转，不是战略建仓——集中度按净额计（净额化的
 		// 复核在 risk 层已完成，本层不重复实现也不许改它）。
 		IntradayT: true,
+		// §SIGNAL-ATTRIBUTION（2026-12-03）：T 腿的信号价＝本次开腿决策价（rnd.DecisionPrice 同源，
+		// 都是"开腿那一刻的盘口价"）；腿类型按方向落 t_buy/t_sell，标签由持仓战法叠加。
+		SignalPrice:       rnd.DecisionPrice,
+		SignalKind:        store.SignalKindOf(key),
+		SignalLabel:       tLLegName(rnd.Dir),
+		SignalPriceSource: store.SignalPriceTDecision,
 	}
 	req.PriceType = tLFirstNonEmpty(cfg.PriceType, "limit")
 	sig := combat_agent.Signal{ID: key, Code: rnd.Code, Name: rnd.Name, Direction: "做多", Action: "buy", Price: price}
@@ -2224,6 +2237,15 @@ func tLRound3(v float64) float64 { return math.Round(v*1000) / 1000 }
 
 // tLRound4 四位小数：参与率常在 0.01% 量级（B1/B4 的观察量），两位会把整列抹成 0。
 func tLRound4(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+// tLLegName 做 T 一腿的显示名。战法名前缀由持仓页拼（那里有持仓账本），
+// 委托行只落"哪条腿"——本层拿不到底仓战法，就不在这里凭空补一个。
+func tLLegName(dir string) string {
+	if strings.EqualFold(dir, tLDirSell) {
+		return "做T卖出腿"
+	}
+	return "做T买入腿"
+}
 
 func tLPrevCloseOf(q *data.StockInfo) float64 {
 	if q == nil {

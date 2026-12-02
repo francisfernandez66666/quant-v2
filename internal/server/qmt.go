@@ -1336,6 +1336,19 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// 形如 `10:01:51`）。它不只是显示问题：日报盈亏、当日成交读面、`tradeDayOfTradedAt`
 		// 反解战法归因的日期全部吃这个前缀 ⇒ 当日成交整天读不到。先归一，再落库与归因。
 		tradedAt := reportStampFromParts(ev.TradedAt, ev.At)
+		// §SIGNAL-ATTRIBUTION：做 T 的五枚短码单独走一条归因——它们既不是 buy 也不是
+		// 战略 sell，硬塞进 buy: 会把"做 T 买入"记成"战法加仓"（目标仓位模型会把 T 腿
+		// 当战略建仓剔不出去）。这里落 t0:<码>:<方向>:<日>:0，方向按"首腿"口径。
+		fillKind := ""
+		if fillSignalID == "" && strings.TrimSpace(ev.Remark) != "" {
+			if short := carrierRemarkShortCode(ev.Remark); short != "" {
+				if dir, ok := carrierTShortDir(short); ok {
+					fillSignalID = book.KeyForDay(book.NsT0, ev.Code, dir,
+						tradeDayOfTradedAt(tradedAt), 0)
+					fillKind = store.SignalKindOf(fillSignalID)
+				}
+			}
+		}
 		if fillSignalID == "" && strings.TrimSpace(ev.Remark) != "" {
 			if strat := carrierRemarkStrategy(ev.Remark); strat != "" && tradeSide == "买入" {
 				fillSignalID = book.KeyForDay(book.NsBuy, ev.Code, strat,
@@ -1362,6 +1375,8 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			// English: §M4 — carry the two legs the old envelope dropped: name feeds the position
 			// backfill path, trade_id gives fills an exact replay anchor.
 			Name: ev.Name, TradeID: ev.TradeID,
+			// §SIGNAL-ATTRIBUTION：T 腿显式 kind（其余腿由 ApplyRealFill 从 signal_id 反解）。
+			SignalKind: fillKind, SignalRemark: ev.Remark,
 			UserID: uid, // §W2-10 成交流水打归属账号（幂等键冲突时整体回滚，持仓不重复累加）
 			// §P2-FEE 20260918：成交费用腿透传入本地 fills（网关回报缺省时为 0，与旧口径一致）。
 			Fee: ev.Fee, StampTax: ev.StampTax,
@@ -2616,6 +2631,10 @@ var carrierSignalCodes = map[string]string{
 	"TT": "take_profit_clear",
 	// factor_composite 家族（fac_*）共用 FC；n_shape 无短码（unapped，载体侧登记）。
 	"FC": "factor_composite",
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：做 T 的五枚短码（载体 local_executor.py 的
+	// t_signal_codes 同源）。不登记的话，载体自闭环的 T 成交反解不出腿类，台账全落 manual。
+	// 值刻意用**中文腿名**而不是战法名：做 T 不是战法，战法归属看底仓（见持仓页拼装）。
+	"TB": "做T买入腿", "TS": "做T卖出腿", "XB": "做T卖出腿", "XS": "做T买入腿", "TC": "做T收盘清",
 }
 
 // carrierRemarkStrategy 从委托备注反解战法名：`v24-FC600519` → factor_composite。
@@ -2654,6 +2673,23 @@ func carrierRemarkStrategy(remark string) string {
 		}
 	}
 	return ""
+}
+
+// carrierTShortDir 做 T 短码 → t0 的"首腿方向"（buy_first/sell_first）。
+// TB（正T首买）/TS（正T配对卖）属 buy_first 轮次；XB（反T首卖）/XS（反T买回）属 sell_first；
+// TC（收盘清）归 buy_first 轮次的收摊动作。返回 ok=false 表示"这不是 T 短码"。
+func carrierTShortDir(short string) (string, bool) {
+	code := strings.ToUpper(strings.TrimSpace(short))
+	if len(code) < 2 {
+		return "", false
+	}
+	switch code[:2] {
+	case "TB", "TS", "TC":
+		return "buy_first", true
+	case "XB", "XS":
+		return "sell_first", true
+	}
+	return "", false
 }
 
 // carrierRemarkShortCode 从委托备注里取出**信号短码**（`v168-20261124-TP600519` → `TP600519`）。

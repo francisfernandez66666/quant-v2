@@ -1,26 +1,29 @@
-// t_vol_ratio_test.go — §W-09 个股量能门读数的口径与缓存锁。
+// t_vol_ratio_test.go — §W-09 / §LOCAL-DAILY-VOL 个股量能门读数的口径与缓存锁。
 //
-// H7/H9 钉"分母怎么算"：今日未完成 K 线必须剔除（否则当天放量越大，分母越大，反而测不出放量），
-// 历史不足 20 根不许拿 10 根冒充。
-// H8/H15 钉"上游打几次"：成功缓存 30 分钟（盘中 20 日均量不变），失败缓存 60 秒
-// （一次抖动不能让该票半天做不了 T，也不能让源挂了以后每秒打上游）。
+// 2026-12-03 变更：20 日均量不再打东财 K 线，改读本地 daily 表（外呼降为零）。
+// 因此这里锁的形状也变了：
+//   - "今日未完成 K 线必须剔除"这条从"取数后截断"变成"查询上界不含当日"——
+//     本文件用 beforeDay 参数钉住它（注入点收到的日期必须是今日）；
+//   - "历史不足 20 根不许冒充"与"成功/失败两个 TTL"两条语义不变；
+//   - 新增一条：引擎没接研究库时 ok=false（判据缺失不放行，且不回源东财）。
 package engine
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/store"
 )
 
-// volBars 造 n 根日 K，最后一根落在 end（含），每根 volume 均为 vol。
-func volBars(n int, end time.Time, vol float64) []data.KLine {
-	out := make([]data.KLine, 0, n)
-	for i := n - 1; i >= 0; i-- {
-		d := time.Date(end.Year(), end.Month(), end.Day()-i, 0, 0, 0, 0, cntime.Loc)
-		out = append(out, data.KLine{Date: d, Close: 10, Volume: vol})
+// volSeries 造 n 个交易日的成交量（手），全部同值 vol。
+func volSeries(n int, vol float64) []float64 {
+	out := make([]float64, n)
+	for i := range out {
+		out[i] = vol
 	}
 	return out
 }
@@ -32,39 +35,39 @@ func volEngine(t *testing.T, now time.Time) *Engine {
 	return e
 }
 
-// H7：今日未完成 K 线必须剔除——今日量取极大/极小两种，算出的量比必须逐分相等。
+// H7（新口径）：取数必须带「今日」作为不含上界——这是"今日未完成 K 线不进分母"的唯一实现点。
 func TestVolRatioExcludesTodayBar(t *testing.T) {
 	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc) // 周五 10:30，已流逝 60 分钟
-	ratio := func(todayVol float64) float64 {
-		bars := volBars(24, now.AddDate(0, 0, -1), 1000) // 24 根历史，末根 = 昨天
-		bars = append(bars, data.KLine{Date: now, Close: 10, Volume: todayVol})
-		e := volEngine(t, now)
-		e.tKLineFn = func(code, period string, n int) ([]data.KLine, error) { return bars, nil }
-		e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
-		v, ok := e.tVolRatioOf("600000.SH")
-		if !ok {
-			t.Fatalf("量比应可算（今日量 %.0f）", todayVol)
+	day := data.TradingDayDate(now)
+	e := volEngine(t, now)
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
+		if beforeDay != day {
+			t.Fatalf("查询上界必须是今日 %s（否则今日未完成 K 线会进分母），实得 %s", day, beforeDay)
 		}
-		return v
+		if n < tVolRatioAvgDays {
+			t.Fatalf("请求根数 %d 小于均量窗口 %d", n, tVolRatioAvgDays)
+		}
+		return volSeries(24, 1000), nil
 	}
-	hi, lo := ratio(1e12), ratio(1)
-	if hi != lo {
-		t.Fatalf("今日 K 线必须被剔除：今日量极大/极小时量比应相等，实得 %.6f vs %.6f", hi, lo)
+	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
+	v, ok := e.tVolRatioOf("600000.SH")
+	if !ok {
+		t.Fatal("量比应可算")
 	}
 	// 10:30 已流逝 60 分钟 ⇒ 折算系数 4；累计量 1000 / 均量 1000 ⇒ 4.0。
-	if hi < 3.999 || hi > 4.001 {
-		t.Fatalf("10:30 的折算量比应约 4.0（1000×240/60÷1000），实得 %.6f（分母被今日 K 线污染时不会是这个数）", hi)
+	if v < 3.999 || v > 4.001 {
+		t.Fatalf("10:30 的折算量比应约 4.0（1000×240/60÷1000），实得 %.6f", v)
 	}
 }
 
-// H8：同 code 连调 5 次只打一次上游；跨交易日（日键变化）必须重新取。
+// H8：同 code 连调 5 次只读一次库；跨交易日（日键变化）必须重新读。
 func TestVolRatioCachesPerDay(t *testing.T) {
 	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
 	e := volEngine(t, now)
 	calls := 0
-	e.tKLineFn = func(code, period string, n int) ([]data.KLine, error) {
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
 		calls++
-		return volBars(24, now.AddDate(0, 0, -1), 1000), nil
+		return volSeries(24, 1000), nil
 	}
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	for i := 0; i < 5; i++ {
@@ -73,7 +76,7 @@ func TestVolRatioCachesPerDay(t *testing.T) {
 		}
 	}
 	if calls != 1 {
-		t.Fatalf("同一交易日内 5 次调用只许取 1 次日 K（否则 5s 循环逐票打上游），实得 %d", calls)
+		t.Fatalf("同一交易日内 5 次调用只许读 1 次库，实得 %d", calls)
 	}
 	// 2026-10-31 是周六，TradingDayDate 会归到周五（同日键）⇒ 用下一个交易日 11-02。
 	next := time.Date(2026, 11, 2, 10, 30, 0, 0, cntime.Loc)
@@ -82,7 +85,7 @@ func TestVolRatioCachesPerDay(t *testing.T) {
 		t.Fatal("跨交易日后量比应可算")
 	}
 	if calls != 2 {
-		t.Fatalf("跨交易日必须重新取日 K，实得调用 %d 次", calls)
+		t.Fatalf("跨交易日必须重新读库，实得调用 %d 次", calls)
 	}
 }
 
@@ -90,41 +93,79 @@ func TestVolRatioCachesPerDay(t *testing.T) {
 func TestVolRatioShortHistory(t *testing.T) {
 	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
 	e := volEngine(t, now)
-	e.tKLineFn = func(code, period string, n int) ([]data.KLine, error) {
-		return volBars(10, now.AddDate(0, 0, -1), 1000), nil
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
+		return volSeries(10, 1000), nil
 	}
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	if v, ok := e.tVolRatioOf("600000.SH"); ok {
-		t.Fatalf("10 根日 K 不足以算 20 日均量，应返回 ok=false，实得 %.2f/true", v)
+		t.Fatalf("10 根日线不足以算 20 日均量，应返回 ok=false，实得 %.2f/true", v)
 	}
 }
 
-// H15：失败负缓存 60 秒——源失败一次后 60 秒内连调 5 次只打 1 次上游；第 61 秒重试。
+// H15：失败负缓存 60 秒——读库失败一次后 60 秒内连调 5 次只读 1 次；第 61 秒重试。
 func TestVolRatioNegativeCacheShort(t *testing.T) {
 	base := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
 	now := base
 	e := &Engine{tVolCache: newTVolCache()}
 	e.SetClock(func() time.Time { return now })
 	calls := 0
-	e.tKLineFn = func(code, period string, n int) ([]data.KLine, error) {
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
 		calls++
-		return nil, errors.New("upstream down")
+		return nil, errors.New("db down")
 	}
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	for i := 0; i < 5; i++ {
 		if _, ok := e.tVolRatioOf("600000.SH"); ok {
-			t.Fatal("源失败时量比不许可算")
+			t.Fatal("读数失败时量比不许可算")
 		}
 		now = now.Add(10 * time.Second)
 	}
 	if calls != 1 {
-		t.Fatalf("失败负缓存 60 秒内只许打 1 次上游（否则源挂了就是每秒 4 次），实得 %d", calls)
+		t.Fatalf("失败负缓存 60 秒内只许读 1 次库，实得 %d", calls)
 	}
 	now = base.Add(61 * time.Second)
 	if _, ok := e.tVolRatioOf("600000.SH"); ok {
-		t.Fatal("源仍失败时量比不许可算")
+		t.Fatal("仍然失败时量比不许可算")
 	}
 	if calls != 2 {
 		t.Fatalf("第 61 秒应重试（失败只缓存 60 秒，不是 30 分钟），实得 %d", calls)
+	}
+}
+
+// §LOCAL-DAILY-VOL：没有注入点、但接了研究库时，必须真从 daily 表读出来——
+// 这条同时证明"生产路径不再经过 K 线网络调用"。
+func TestVolRatioReadsLocalDaily(t *testing.T) {
+	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
+	db, err := store.Open(filepath.Join(t.TempDir(), "trading.db"))
+	if err != nil {
+		t.Fatalf("open trading.db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	rows := make([]map[string]any, 0, 25)
+	for i := 0; i < 25; i++ {
+		d := now.AddDate(0, 0, -i-1).Format("20060102")
+		rows = append(rows, map[string]any{
+			"ts_code": "600000.SH", "trade_date": d,
+			"open": 10.0, "high": 10.0, "low": 10.0, "close": 10.0, "vol": 1000.0, "amount": 10000.0,
+		})
+	}
+	if _, err := db.InsertRows("daily", store.TableColumns("daily"), rows); err != nil {
+		t.Fatalf("insert daily: %v", err)
+	}
+	e := volEngine(t, now)
+	e.d1Store = db
+	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
+	if _, ok := e.tVolRatioOf("600000"); !ok {
+		t.Fatal("研究库有 25 行日线，量比应可算")
+	}
+}
+
+// §LOCAL-DAILY-VOL 负锁：两个库都没接时 ok=false，绝不回源东财/新浪。
+func TestVolRatioNoStoreFailsClosed(t *testing.T) {
+	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
+	e := volEngine(t, now)
+	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
+	if _, ok := e.tVolRatioOf("600000.SH"); ok {
+		t.Fatal("研究库未接时必须 fail-closed（ok=false），不得回源外部行情")
 	}
 }

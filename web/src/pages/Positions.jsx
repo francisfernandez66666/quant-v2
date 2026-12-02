@@ -102,7 +102,7 @@ import LoadFailBanner from '../components/LoadFailBanner.jsx'
 import { showToast } from '../ui.jsx'
 import { PriceCell, PctCell } from '../components/priceFormat.jsx' // §C7 行情来源契约（cost 不再冒充现价）
 // §ADVICE-TACTICS（2026-11-05）：建议行的股数文案与"被战法开关滤了几条"文案的唯一来源
-import { adviceSuggestText, adviceFilteredText, adviceRowLabel, tradeLevelSummaryText } from '../utils/adviceFormat.js'
+import { adviceSuggestText, adviceFilteredText, adviceRowLabel, tradeLevelSummaryText, signalKindLabel, priceSourceLabel } from '../utils/adviceFormat.js'
 import { canStrict } from '../utils/perm.js'
 
 // 持仓与资金数据的 localStorage 缓存键
@@ -229,6 +229,10 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   // §TRADE-CARD（2026-11-05）本轮建议的**原始列表**（映射会按 ts_code 折叠，撤单行需要它）：
   // 撤行定位的是委托而不是持仓，被撤的建仓单往往根本没有持仓行 ⇒ 表格里没有落脚处。
   const [adviceRows, setAdviceRows] = useState([])
+  // §SIGNAL-ATTRIBUTION（2026-12-03）：建议行的「信号详情」两层——行内展开（紧凑）+ 弹层（全文）。
+  // 展开键用 ts_code：同一只票一天只有一条建议，不会出现两条同时展开的歧义。
+  const [advExpanded, setAdvExpanded] = useState('')
+  const [advDetail, setAdvDetail] = useState(null)
   // §F-6（20260917 缺陷修复批）建议映射统一入口：SSE 实时推送与挂载 REST 回填共用。
   // 把建议数组按 ts_code（缺省回退 code）归一成映射，保证两个来源写入同一份 state，
   // 覆盖顺序为「REST 先回填、SSE 后覆盖」。
@@ -955,6 +959,16 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   }
   // 按 ts_code 取出该实盘持仓对应的操作建议（无则 null）
   function adviceFor(tsCode) { return realAdvices[tsCode] || null }
+
+  // §SIGNAL-ATTRIBUTION 行内摘要：战法(主/副) · 腿 · 什么价。缺数一律「—」，
+  // 绝不拿现价/成交价顶替信号价（那是两件事，混了就没法复盘信号质量）。
+  function adviceInlineText(a) {
+    const strat = a.strategy_name || a.strategy || '—'
+    const leg = signalKindLabel(a.signal_kind)
+    const trig = a.trigger_strategy ? `（触发：${a.trigger_strategy}）` : ''
+    const px = a.signal_price > 0 ? `信号价 ${Number(a.signal_price).toFixed(2)}（${priceSourceLabel(a.signal_price_source)}）` : '信号价 —'
+    return `${strat}${leg ? '·' + leg : ''}${trig}｜${px}`
+  }
   // 将实盘操作方向（add/reduce/tp/close）翻译为中文动作标签
   function realActionLabel(dir) { return ({ add: '加仓', reduce: '减仓', tp: '止盈', close: '清仓' })[dir] || dir }
   // 打开实盘下单确认弹窗：预填参考价与默认数量，若网关已熔断则禁止下单
@@ -1414,7 +1428,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     // 口径只能在后端每个生产者各写一遍——漏一个生产者就漏一类卡。
     // theme 表按**中文动作字面量**判：旧键是 add/reduce/tp 这套英文，而后端 Action 一直是中文，
     // 所以那五行配色从来没有生效过（所有标签一律 default 色）。这是顺手补真，不改任何判定。
-    { colKey: 'advice', title: '建议', width: 170, cell: ({ row }) => { const a = adviceFor(row.ts_code); if (!a) return <span style={{ color: 'var(--app-border)' }}>—</span>; const theme = { 加仓: 'danger', 减仓: 'warning', 止盈: 'success', 止损: 'success', 撤单: 'warning', 格局: 'default', 持有: 'default' }[a.action] || 'default'; const suggest = adviceSuggestText(a); return (<div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}><Tag data-testid="advice-tag" theme={theme} size="small">{adviceRowLabel(a)}</Tag>{suggest ? <span data-testid="advice-suggest" className="muted" style={{ fontSize: 12 }}>{suggest}</span> : null}</div>) } },
+    { colKey: 'advice', title: '建议', width: 210, cell: ({ row }) => { const a = adviceFor(row.ts_code); if (!a) return <span style={{ color: 'var(--app-border)' }}>—</span>; const theme = { 加仓: 'danger', 减仓: 'warning', 止盈: 'success', 止损: 'success', 撤单: 'warning', 格局: 'default', 持有: 'default' }[a.action] || 'default'; const suggest = adviceSuggestText(a); const key = row.ts_code; const open = advExpanded === key; const hasDetail = !!(a.signal_kind || a.strategy_name || a.signal_price > 0 || a.reason); return (<div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}><Tag data-testid="advice-tag" theme={theme} size="small">{adviceRowLabel(a)}</Tag>{suggest ? <span data-testid="advice-suggest" className="muted" style={{ fontSize: 12 }}>{suggest}</span> : null}{hasDetail ? (<span data-testid="advice-expand" style={{ fontSize: 12, color: 'var(--app-primary)', cursor: 'pointer' }} onClick={() => setAdvExpanded(open ? '' : key)}>{open ? '收起' : '展开'}</span>) : null}{open ? (<div data-testid="advice-detail-inline" style={{ fontSize: 12, color: 'var(--app-text-2)', textAlign: 'center', lineHeight: 1.5 }}>{adviceInlineText(a)}<div style={{ marginTop: 2 }}><span style={{ color: 'var(--app-primary)', cursor: 'pointer' }} onClick={() => setAdvDetail(a)}>详情</span></div></div>) : null}</div>) } },
     // 实盘操作列：加仓/减仓/止盈/清仓。§MANUAL-BOOK-UNIFY（2026-11-06 裁决 2）**一个按钮两种含义**，
     // 判据只认后端单点装配的 book_source：改账态走 adjust（不下单），其余两态走 execute（今天行为）。
     // disabled={realTripped} 只在真单态保留：桥断那天熔断必然已开，若改账态还照旧禁用，
@@ -1866,6 +1880,25 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
       <AnchorShadowCard />
 
       {/* 移动端操作菜单 */}
+      <Dialog
+        visible={!!advDetail}
+        header={advDetail ? `信号详情 ${advDetail.code} ${advDetail.name || ''}` : '信号详情'}
+        onClose={() => setAdvDetail(null)}
+        footer={false}
+        width={520}
+      >
+        {advDetail ? (
+          <div data-testid="advice-detail-dialog" style={{ lineHeight: 1.9, fontSize: 13 }}>
+            <div><b>为什么：</b>{advDetail.reason || '—'}</div>
+            <div><b>什么战法：</b>{(advDetail.strategy_name || advDetail.strategy || '—')}{advDetail.trigger_strategy ? `（触发：${advDetail.trigger_strategy}）` : ''}</div>
+            <div><b>哪条腿：</b>{signalKindLabel(advDetail.signal_kind) || '—'}</div>
+            <div><b>做多少：</b>{advDetail.suggest_qty ? `${advDetail.suggest_qty} 股` : '未计算'}{advDetail.capped_by ? `（受限：${advDetail.capped_by}）` : ''}</div>
+            <div><b>什么价做：</b>{advDetail.signal_price > 0 ? `${Number(advDetail.signal_price).toFixed(2)}（${priceSourceLabel(advDetail.signal_price_source)}）` : '—'}</div>
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>成交结果请到券商 App 核对；这里的价格是决策价，不是成交价。</div>
+          </div>
+        ) : null}
+      </Dialog>
+
       <Dialog visible={!!sheetHolding} header={(sheetHolding ? sheetHolding.code : '') + ' ' + (sheetHolding ? sheetHolding.name : '')} onClose={() => setSheetHolding(null)} footer={false}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <Button variant="outline" theme="primary" onClick={() => { if (sheetHolding) toggleKline(sheetHolding.code); setSheetHolding(null) }}>{sheetHolding && klineOpen.has(sheetHolding.code) ? '收起分时' : '展开分时'}</Button>

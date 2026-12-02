@@ -114,15 +114,19 @@ type Provider interface {
 // MacroSnapshot 黄金资讯三维结论；未知一律 "未知"/false，不臆造。
 // Summary 在流动性冲击/保证金追缴/快慢钱错位场景以 [流动性冲击] 开头。
 type MacroSnapshot struct {
-	RateStance        string    `json:"rate_stance"`         // 加息 / 降息 / 维持 / 未知
-	RealRateDirection string    `json:"real_rate_direction"` // 上行 / 下行 / 未知（真正的锚）
-	USD               string    `json:"usd"`                 // 升值 / 贬值 / 未知
-	War               bool      `json:"war"`
-	WarImpact         string    `json:"war_impact"` // risk_on / inflation_drag / unknown
-	Regime            string    `json:"regime"`     // real_rate / credit / mixed / unknown
-	Bias              string    `json:"bias"`       // bullish / bearish / neutral
-	Summary           string    `json:"summary"`
-	AsOf              time.Time `json:"as_of"`
+	RateStance        string `json:"rate_stance"`         // 加息 / 降息 / 维持 / 未知
+	RealRateDirection string `json:"real_rate_direction"` // 上行 / 下行 / 未知（真正的锚）
+	USD               string `json:"usd"`                 // 升值 / 贬值 / 未知
+	War               bool   `json:"war"`
+	WarImpact         string `json:"war_impact"` // risk_on / inflation_drag / unknown
+	Regime            string `json:"regime"`     // real_rate / credit / mixed / unknown
+	Bias              string `json:"bias"`       // bullish / bearish / neutral
+	Summary           string `json:"summary"`
+	// DegradedReason §GOLD-BIAS-SPLIT（2026-12-03）：宏观降级的**子因**枚举。
+	// 旧实现只给一句"资讯判断暂不可用"，四种完全不同的故障（没配 LLM / 没新闻 /
+	// 调用失败 / 解析失败）在屏上是同一张脸，排查只能靠猜。空串=未降级。
+	DegradedReason string    `json:"degraded_reason,omitempty"`
+	AsOf           time.Time `json:"as_of"`
 }
 
 // latestMacro 保存最近一次 MacroJudge 结果，供 consult 层只读引用（engine → goldsignal 单向）。
@@ -142,7 +146,13 @@ type GoldInstrumentReadout struct {
 	Resistance float64 `json:"resistance"` // 压力位（不可用为 0）
 	SRReady    bool    `json:"sr_ready"`   // 支撑/压力位是否可用
 	Valid      bool    `json:"valid"`      // 本轮是否有有效行情
-	Direction  string  `json:"direction"`  // bullish / bearish / neutral
+	Direction  string  `json:"direction"`  // bullish / bearish / neutral（宏观+技术合成，旧口径）
+	// §GOLD-BIAS-SPLIT（2026-12-03）：技术面方向单独一栏，**只做展示、不接任何下单**。
+	// 为什么必须拆：Direction 要求宏观 bullish 才可能偏多，宏观一降级多头结构性永不点亮，
+	// 用户看到的是"一直观望"，而盘面其实在涨。拆开之后"技术偏多 / 宏观观望"能同时被看见。
+	TechDirection  string `json:"tech_direction,omitempty"`  // bullish/bearish/neutral（纯技术）
+	TechReason     string `json:"tech_reason,omitempty"`     // above_ref_room/broke_support/drop_2pct/none
+	MacroDirection string `json:"macro_direction,omitempty"` // 宏观那一栏的显式副本
 }
 
 // GoldReadout 首页黄金判断条的整体快照：宏观结论 + 双源读数 + 各品种方向。
@@ -222,6 +232,26 @@ func InstrumentBias(q Quote, sr SupportResistance, macro MacroSnapshot) string {
 	return "neutral"
 }
 
+// TechnicalDirection 纯技术面方向（**不看宏观**）：破位/-2% 偏空；站上基准且距压力够 偏多。
+// 与 InstrumentBias 刻意分开：后者是"能不能买"的判断条（要求宏观点头），这里是"盘面长什么样"。
+// 两个结论都展示，但只有 InstrumentBias/buySignal 参与任何交易判定。
+// English: technical-only direction for display; never feeds any trading decision.
+func TechnicalDirection(q Quote, sr SupportResistance) (string, string) {
+	if !q.Valid || q.Price <= 0 {
+		return "neutral", "none"
+	}
+	if sr.OK && q.Price <= sr.Support*(1-maxBreakPct) {
+		return "bearish", "broke_support"
+	}
+	if q.PrevRef > 0 && q.Price/q.PrevRef-1 <= -technicalStopPct {
+		return "bearish", "drop_2pct"
+	}
+	if q.PrevRef > 0 && q.Price > q.PrevRef && sr.OK && HasRoomToResistance(q.Price, sr.Resistance) {
+		return "bullish", "above_ref_room"
+	}
+	return "neutral", "none"
+}
+
 // buildInstrument 把单品种行情与支撑/压力位折成首页读数（名称缺省回落中文品种名）。
 func buildInstrument(q Quote, sr SupportResistance, macro MacroSnapshot) GoldInstrumentReadout {
 	name := q.Name
@@ -241,6 +271,8 @@ func buildInstrument(q Quote, sr SupportResistance, macro MacroSnapshot) GoldIns
 		out.ChangePct = (q.Price/q.PrevRef - 1) * 100
 	}
 	out.Direction = InstrumentBias(q, sr, macro)
+	out.TechDirection, out.TechReason = TechnicalDirection(q, sr)
+	out.MacroDirection = macro.Bias
 	return out
 }
 
@@ -764,9 +796,13 @@ func JudgeMacro(ctx context.Context, llmClient *llm.Client, news []data.NewsItem
 	degraded := MacroSnapshot{
 		RateStance: "未知", RealRateDirection: "未知", USD: "未知",
 		WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
-		Summary: "资讯判断暂不可用", AsOf: now,
+		Summary: "资讯判断暂不可用", AsOf: now, DegradedReason: "llm_nil",
 	}
-	if llmClient == nil || len(news) == 0 {
+	if llmClient == nil {
+		return degraded
+	}
+	if len(news) == 0 {
+		degraded.DegradedReason = "news_empty"
 		return degraded
 	}
 	// 组装新闻摘要：只取标题与正文前 120 字，控制 token。
@@ -783,10 +819,12 @@ func JudgeMacro(ctx context.Context, llmClient *llm.Client, news []data.NewsItem
 	}
 	raw, err := llmClient.ChatMessagesCtx(ctx, msgs)
 	if err != nil {
+		degraded.DegradedReason = "chat_error"
 		return degraded
 	}
 	var got MacroSnapshot
 	if err := json.Unmarshal([]byte(extractJSON(raw)), &got); err != nil {
+		degraded.DegradedReason = "json_error"
 		return degraded
 	}
 	return NormalizeMacro(got, now)

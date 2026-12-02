@@ -1,0 +1,116 @@
+// signal_attr.go —— 信号腿身份的单点归因（§SIGNAL-ATTRIBUTION，2026-12-03）。
+//
+// 为什么必须单点：同一条成交在四处被展示（持仓页建议、台账、成交流水、盒侧契约），
+// 每处各写一套前缀解析，必然出现"持仓页说减仓、台账说 manual"的两本账。
+// 这里只回答两件事：**这条 signal_id 属于哪条腿（kind）**、**腿的中文名是什么**。
+// 战法名不在这里拼——那要走 combat_agent.StrategyDisplayName（唯一口径），由展示层拼。
+//
+// 三类 id 形状（book.KeyForDay 的定义，改之前先看 book/book.go:40）：
+//   buy:<裸码>:<战法>:<日>
+//   sell:<裸码>:<腿>:<日>          （腿 = 止损/止盈/减仓/m8/tp/tt…）
+//   t0:<裸码>:<方向>:<日>:<seq>     （方向 = buy_first / sell_first）
+//
+// English: single source of truth for signal-leg identity; display names are composed by callers
+// (strategy Chinese name comes from combat_agent.StrategyDisplayName).
+package store
+
+import "strings"
+
+// 腿类型（signal_kind）常量：前端按这些值分组/配色，不要用中文名做程序判断。
+const (
+	SignalKindBuyStrategy = "buy_strategy"  // 战略买入/加仓
+	SignalKindSellStop    = "sell_stop"     // 止损
+	SignalKindSellTP      = "sell_tp"       // 止盈（含卖半）
+	SignalKindSellTPClear = "sell_tp_clear" // 止盈清剩余
+	SignalKindSellReduce  = "sell_reduce"   // 减仓
+	SignalKindSellFactor  = "sell_factor"   // 形态/因子战法卖出
+	SignalKindSellLegacy  = "sell_other"    // 认不出腿类的卖出（m8/其它），不冒充
+	SignalKindTBuy        = "t_buy"         // 做 T 买入腿（正 T 首腿 / 反 T 买回）
+	SignalKindTSell       = "t_sell"        // 做 T 卖出腿（反 T 首腿 / 正 T 配对）
+	SignalKindManual      = "manual"        // 人工/无法归因
+)
+
+// 价格来源（signal_price_source）：前端据此标注"这个价是精确的还是按线推的"。
+const (
+	SignalPriceSignal  = "signal"   // 云端下单时点的信号原值（orders 写入，最可信的一档）
+	SignalPriceExact   = "exact"    // 载体备注回传（probe 通过后才有）
+	SignalPriceLine    = "line"     // 按当日烘焙触发线推导
+	SignalPriceTDecision = "decision" // T 开腿决策价
+	SignalPriceMissing = "missing"  // 取不到
+)
+
+// SignalKindOf 从 signal_id 解析腿类型；认不出返回 manual（不猜）。
+func SignalKindOf(signalID string) string {
+	ns, _, leg, _ := splitSignalID(signalID)
+	switch ns {
+	case "buy":
+		return SignalKindBuyStrategy
+	case "sell":
+		switch strings.ToLower(strings.TrimSpace(leg)) {
+		case "sl", "stop_loss", "止损":
+			return SignalKindSellStop
+		case "tp", "take_profit", "止盈":
+			return SignalKindSellTP
+		case "tt", "take_profit_clear", "清仓止盈":
+			return SignalKindSellTPClear
+		case "rd", "reduce", "减仓":
+			return SignalKindSellReduce
+		case "m8":
+			return SignalKindSellLegacy
+		default:
+			// 形态/因子战法的卖出腿：短码已由载体备注反解成 buy:... 之外的前缀时，
+			// 这里只做保守归类，具体战法名由调用方从短码映射。
+			if leg != "" {
+				return SignalKindSellFactor
+			}
+			return SignalKindSellLegacy
+		}
+	case "t0":
+		// t0:<码>:buy_first|sell_first:<日>:<seq>：首腿方向决定买卖，但配对腿方向相反，
+		// 仅凭 id 分不出"这是首腿还是配对腿"——因此统一按方向归类为买/卖腿，
+		// 前端展示时再叠加"正T/反T"（来自 TRoundLive.Dir）。
+		if strings.EqualFold(strings.TrimSpace(leg), "buy_first") {
+			return SignalKindTBuy
+		}
+		if strings.EqualFold(strings.TrimSpace(leg), "sell_first") {
+			return SignalKindTSell
+		}
+		return SignalKindManual
+	}
+	return SignalKindManual
+}
+
+// SignalLegName 腿的中文名（展示层直接用；与 SignalKindOf 一一对应）。
+func SignalLegName(kind string) string {
+	switch kind {
+	case SignalKindBuyStrategy:
+		return "买入"
+	case SignalKindSellStop:
+		return "止损"
+	case SignalKindSellTP:
+		return "止盈"
+	case SignalKindSellTPClear:
+		return "止盈清仓"
+	case SignalKindSellReduce:
+		return "减仓"
+	case SignalKindSellFactor:
+		return "战法卖出"
+	case SignalKindSellLegacy:
+		return "卖出"
+	case SignalKindTBuy:
+		return "做T买入腿"
+	case SignalKindTSell:
+		return "做T卖出腿"
+	}
+	return "手工"
+}
+
+// splitSignalID 拆 `<ns>:<code>:<leg>:<day>[:<seq>]`；t0 的 leg 是方向、sell 的 leg 是腿类。
+// 认不出形状时返回空，由调用方落 manual。
+func splitSignalID(signalID string) (ns, code, leg, day string) {
+	parts := strings.Split(strings.TrimSpace(signalID), ":")
+	if len(parts) < 4 {
+		return "", "", "", ""
+	}
+	return strings.ToLower(parts[0]), parts[1], parts[2], parts[3]
+}

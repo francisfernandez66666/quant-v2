@@ -488,6 +488,7 @@ const (
 	shareEngineLiveMaxCeil    = 8
 )
 
+// ShareEngineLiveMaxEffective 返回实盘专属引擎套数的生效值（缺省 4，硬钳 1..8）。
 func (r RuntimeConfig) ShareEngineLiveMaxEffective() int {
 	v := r.ShareEngineLiveMax
 	if v <= 0 {
@@ -4327,6 +4328,7 @@ func (m *Manager) GoldLiveApprovedFor(userID string) bool {
 	return m.Get().Runtime.GoldLiveApproved(userID)
 }
 
+// GetQMTConfigFor 返回指定账号的 QMT 实盘配置（账号未覆盖时回退全局）。
 func (m *Manager) GetQMTConfigFor(userID string) *QMTConfig {
 	if m.store == nil || userID == "" {
 		return &m.Get().QMT // §0925EVE-D1：指针经加锁访问器取得，字段地址跟随该快照不变

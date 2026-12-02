@@ -165,7 +165,7 @@ T_ROUNDS_LIVE = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "t_rounds_live.j
 # 首买成交可证的持仓，坚持只认 first_buy_order/first_lot 会让 T 腿永远停在锚点门。
 # 优先读 local_executor_params.json（Go anchorTicketSources 经 derive 写入），两份清单
 # 因此不会各说各话；读不到时才用这张兜底表。
-T_ANCHOR_OK_SOURCES = ("first_buy_order", "first_lot", "cost_fallback")
+T_ANCHOR_OK_SOURCES = ("first_buy_order", "first_lot", "cost_fallback", "counter_snapshot")
 # §LIVE-T-20261116：T 腿幂等短码表（owner 装填动作，离线确认过：
 # 五个码互不为前缀、且不与现有 signal_codes 的 BD/D/DB/DR/FC/GN/HC/LD/LD1/PB/PT/SL/TP 冲突；
 # 'X' 前缀战略腿未使用）。空表即 T 腿 fail-closed 不出单——这里装填即解锁。

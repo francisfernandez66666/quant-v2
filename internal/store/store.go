@@ -645,6 +645,13 @@ func (d *DB) migrate() error {
 			retry_blocked INTEGER DEFAULT 0,
 			-- §P1-5（2026-10-30）：券商真实委托号审计列（order_id 主键跨日复用，撞键时真实号落这里）。
 			broker_order_id TEXT DEFAULT '',
+			-- §SIGNAL-ATTRIBUTION（2026-12-03）：下单时点的信号价与腿身份。
+			-- 信号价 ≠ 委托价 ≠ 成交价：它只回答"这笔单是按什么价做的决策"，
+			-- 缺数一律 0/空并由 source 标 missing，绝不拿委托价或成交价冒充。
+			signal_price REAL DEFAULT 0,
+			signal_label TEXT DEFAULT '',
+			signal_kind TEXT DEFAULT '',
+			signal_price_source TEXT DEFAULT '',
 			UNIQUE (user_id, signal_id)
 		)`,
 
@@ -707,6 +714,13 @@ func (d *DB) migrate() error {
 			-- English: broker trade number — the gateway always sent it, the old Go envelope had no
 			-- tag, so it was silently dropped and fills had no exact identity anchor.
 			trade_id TEXT DEFAULT '',
+			-- §SIGNAL-ATTRIBUTION（2026-12-03）：信号价/腿身份/来源，口径同 orders 同名四列；
+			-- signal_remark 存载体原始委托备注（只做审计与日检对账，**不进任何幂等锚**）。
+			signal_price REAL DEFAULT 0,
+			signal_label TEXT DEFAULT '',
+			signal_kind TEXT DEFAULT '',
+			signal_price_source TEXT DEFAULT '',
+			signal_remark TEXT DEFAULT '',
 			-- §C2 成交时点市场 VWAP 与偏差（0/空=未采集）
 			market_vwap REAL DEFAULT 0,
 			fill_vwap_premium_pct REAL DEFAULT 0,
@@ -1007,6 +1021,16 @@ func (d *DB) migrate() error {
 		{"orders", "vwap_as_of", "ALTER TABLE orders ADD COLUMN vwap_as_of TEXT DEFAULT ''"},
 		{"orders", "signal_vwap_premium_pct", "ALTER TABLE orders ADD COLUMN signal_vwap_premium_pct REAL DEFAULT 0"},
 		{"orders", "timeout_sec", "ALTER TABLE orders ADD COLUMN timeout_sec INTEGER DEFAULT 0"},
+		// §SIGNAL-ATTRIBUTION（2026-12-03）：信号价与腿身份四列（老库幂等加列，默认 0/空=未知）。
+		{"orders", "signal_price", "ALTER TABLE orders ADD COLUMN signal_price REAL DEFAULT 0"},
+		{"orders", "signal_label", "ALTER TABLE orders ADD COLUMN signal_label TEXT DEFAULT ''"},
+		{"orders", "signal_kind", "ALTER TABLE orders ADD COLUMN signal_kind TEXT DEFAULT ''"},
+		{"orders", "signal_price_source", "ALTER TABLE orders ADD COLUMN signal_price_source TEXT DEFAULT ''"},
+		{"fills", "signal_price", "ALTER TABLE fills ADD COLUMN signal_price REAL DEFAULT 0"},
+		{"fills", "signal_label", "ALTER TABLE fills ADD COLUMN signal_label TEXT DEFAULT ''"},
+		{"fills", "signal_kind", "ALTER TABLE fills ADD COLUMN signal_kind TEXT DEFAULT ''"},
+		{"fills", "signal_price_source", "ALTER TABLE fills ADD COLUMN signal_price_source TEXT DEFAULT ''"},
+		{"fills", "signal_remark", "ALTER TABLE fills ADD COLUMN signal_remark TEXT DEFAULT ''"},
 		{"fills", "market_vwap", "ALTER TABLE fills ADD COLUMN market_vwap REAL DEFAULT 0"},
 		{"fills", "fill_vwap_premium_pct", "ALTER TABLE fills ADD COLUMN fill_vwap_premium_pct REAL DEFAULT 0"},
 		{"fills", "vwap_source", "ALTER TABLE fills ADD COLUMN vwap_source TEXT DEFAULT ''"},
@@ -1564,14 +1588,22 @@ func (d *DB) migrateOrdersSignalUnique() error {
 			-- §DYN-T：重建必须带上 intraday_t，否则 P0-2 迁移会把刚补的 T 腿标记清掉
 			-- （同一件事 VWAP 四列已经踩过一次，注释就在上面几行）。
 			intraday_t INTEGER DEFAULT 0,
+			-- §SIGNAL-ATTRIBUTION（2026-12-03）：重建同样必须带这四列，否则老库跑完唯一键
+			-- 迁移就把信号价/腿身份丢了（VWAP 与 intraday_t 各踩过一次，这里是第三次提醒）。
+			signal_price REAL DEFAULT 0,
+			signal_label TEXT DEFAULT '',
+			signal_kind TEXT DEFAULT '',
+			signal_price_source TEXT DEFAULT '',
 			UNIQUE (user_id, signal_id)
 		);
 		INSERT OR REPLACE INTO orders_new
 			(order_id, signal_id, code, side, status, price, qty, created_at, user_id,
-			 market_vwap, vwap_source, vwap_as_of, signal_vwap_premium_pct, timeout_sec, intraday_t)
+			 market_vwap, vwap_source, vwap_as_of, signal_vwap_premium_pct, timeout_sec, intraday_t,
+			 signal_price, signal_label, signal_kind, signal_price_source)
 		SELECT order_id, signal_id, code, side, status, price, qty, created_at, COALESCE(user_id, ''),
 			COALESCE(market_vwap,0), COALESCE(vwap_source,''), COALESCE(vwap_as_of,''), COALESCE(signal_vwap_premium_pct,0),
-			COALESCE(timeout_sec,0), COALESCE(intraday_t,0)
+			COALESCE(timeout_sec,0), COALESCE(intraday_t,0),
+			COALESCE(signal_price,0), COALESCE(signal_label,''), COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
 		FROM orders;
 		DROP TABLE orders;
 		ALTER TABLE orders_new RENAME TO orders;

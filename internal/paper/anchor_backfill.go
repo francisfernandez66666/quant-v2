@@ -40,6 +40,8 @@ const (
 	anchorSourceFirstLot     = "first_lot"       // 层账最早批次的含费买入价（＝首买价，可开 T）
 	anchorSourceFirstBuy     = "first_buy_order" // 买入历史里最早一笔成交价（可开 T）
 	anchorSourceCostFallback = "cost_fallback"   // 摊薄成本回落档（2026-11-18 起同样可开 T）
+	// anchorSourceCounterSnapshot 柜台快照回填档（2026-12-02 裁决起可开 T；与实盘同字节）。
+	anchorSourceCounterSnapshot = "counter_snapshot"
 	anchorSourceNone         = "none"            // 无从回填（不判线、不开 T）
 )
 
@@ -103,7 +105,7 @@ func (p *Position) AnchorTicket() bool {
 		return false
 	}
 	return p.AnchorSource == anchorSourceFirstLot || p.AnchorSource == anchorSourceFirstBuy ||
-		p.AnchorSource == anchorSourceCostFallback ||
+		p.AnchorSource == anchorSourceCostFallback || p.AnchorSource == anchorSourceCounterSnapshot ||
 		// 新建仓路径在建仓时就写好了锚点（fillLocked），当时还没有来源字段——按 first_lot 同性质处理，
 		// 层账与锚点同源，可信度等同 first_lot。
 		(len(p.AnchorSource) == 0 && len(p.Lots) > 0)

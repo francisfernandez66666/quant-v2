@@ -103,10 +103,45 @@ type PositionAdvice struct {
 	//   - CancelKind / CancelSource：撤单动作的形态（requested/window/refused）与理由
 	//     （sweep/signal_gone/close_sweep）。两者都直接来自 trading.SweepAction，
 	//     本层不判"该不该撤"——那是 SweepOrders 唯一有权做的事。
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：持仓页「信号详情」四问的数据面——
+	// 为什么（Reason）/ 什么战法（StrategyName+StrategyType，主副）/ 做多少（SuggestQty+CappedBy）/
+	// 什么价做（SignalPrice+SignalPriceSource）。全部 omitempty：缺席即"没有这个键"。
+	StrategyType      string  `json:"strategy_type,omitempty"`       // 主战法英文 ID（稳定键）
+	StrategyName      string  `json:"strategy_name,omitempty"`       // 主战法展示名（因子= fac_160）
+	TriggerStrategy   string  `json:"trigger_strategy,omitempty"`    // 副战法：谁触发了这笔卖出
+	SignalKind        string  `json:"signal_kind,omitempty"`         // 腿类型（buy_strategy/t_sell/…）
+	SignalPrice       float64 `json:"signal_price,omitempty"`        // 信号价（缺失=无此键）
+	SignalPriceSource string  `json:"signal_price_source,omitempty"` // signal/line/decision/exact/missing
 	OrderID      string `json:"order_id,omitempty"`
 	TradeKind    string `json:"trade_kind,omitempty"`
 	CancelKind   string `json:"cancel_kind,omitempty"`
 	CancelSource string `json:"cancel_source,omitempty"`
+}
+
+// adviceStrategyName 战法展示名：形态战法走统一中文名，因子直接显示规则号（owner 裁决
+// 2026-12-03：fac_160 比"因子综合"更适合回溯），其它原样。
+func adviceStrategyName(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if strings.HasPrefix(id, "fac_") {
+		return id
+	}
+	return combat_agent.StrategyDisplayName(id)
+}
+
+// adviceSellKind 卖出动作 → 腿类型（前端据此配色/分组；"持有"不是腿，返回空）。
+func adviceSellKind(action string) string {
+	switch action {
+	case "止损":
+		return store.SignalKindSellStop
+	case "止盈":
+		return store.SignalKindSellTP
+	case "减仓":
+		return store.SignalKindSellReduce
+	}
+	return ""
 }
 
 // UnifiedSellView 统一卖出裁决层（signalctl.JudgeSell）对单持仓的展示投影输入。
@@ -121,6 +156,9 @@ type UnifiedSellView struct {
 	Reason   string  // 卡片理由（含裁决留痕文本）
 	RefPrice float64 // 参考价（裁决轮现价；≤0 时自动卖出守卫自然跳过）
 	Source   string  // UnifiedSellSourceAction=可执行处置 / UnifiedSellSourceWatch=观察·预警（永不执行）
+	// TriggerStrategy §SIGNAL-ATTRIBUTION：触发这笔卖出的战法显示名（如"龙头断板"）。
+	// 线裁决（止损/止盈/减仓）没有战法触发 ⇒ 空串；空就是空，绝不拿持仓战法冒充。
+	TriggerStrategy string
 }
 
 // 统一卖出投影的来源常量（PositionAdvice.Source 复用同一字段值域）。
@@ -294,6 +332,13 @@ func Advise(in AdviceInput) ([]PositionAdvice, AdviceFilter) {
 			pa.Level = v.Level
 			pa.Reason = v.Reason
 			pa.Source = v.Source
+			// §SIGNAL-ATTRIBUTION：主战法=持仓入场战法；副战法只来自裁决层（线裁决为空）。
+			pa.StrategyType = p.Strategy
+			pa.StrategyName = adviceStrategyName(p.Strategy)
+			pa.TriggerStrategy = v.TriggerStrategy
+			pa.SignalKind = adviceSellKind(v.Action)
+			pa.SignalPrice = v.RefPrice
+			pa.SignalPriceSource = store.SignalPriceLine
 			advByCode[pa.Code] = pa
 		}
 	}

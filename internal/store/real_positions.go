@@ -37,6 +37,10 @@ const (
 	// AnchorSourceCostFallback 摊薄成本回落档：判风险线用；2026-11-18 owner 裁决后也允许开 T
 	// （见 anchorTicketSources 的说明：物理机上没有首买成交可证的持仓，否则 T 永远开不了）。
 	AnchorSourceCostFallback = "cost_fallback"
+	// AnchorSourceCounterSnapshot 柜台快照回填的锚点（只在本地锚点缺失时写一次，带溯源）。
+	// §PENDING-FIX-1202（owner 2026-12-02 裁决）：证据强度介于 first_buy_order 与 cost_fallback
+	// 之间，必须允许开 T——否则朋友账号一旦走柜台对账，该票会结构性进不了 T 腿。
+	AnchorSourceCounterSnapshot = "counter_snapshot"
 	// AnchorSourceNone 任何一档都取不到价（不判线、不开 T）。
 	AnchorSourceNone = "none"
 )
@@ -148,6 +152,11 @@ type RealOrder struct {
 	// English: marks a live order as one leg of an intraday round-trip, consumed by the target-position
 	// model and the concentration gate.
 	IntradayT bool `json:"intraday_t,omitempty"`
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：下单时点的信号价与腿身份（口径同 RealFill 同名四列）。
+	SignalPrice       float64 `json:"signal_price,omitempty"`
+	SignalLabel       string  `json:"signal_label,omitempty"`
+	SignalKind        string  `json:"signal_kind,omitempty"`
+	SignalPriceSource string  `json:"signal_price_source,omitempty"`
 	// CancelRequestedAt/CancelSource/CancelReason §CANCEL-STATE（2026-10-28）：撤单请求的留痕。
 	// 「撤单中」不是终态：请求发出只证明客户端受理，交易所可能拒绝（收盘集合竞价/已成交），
 	// 所以把请求时刻与来源单独记下来，终态仍由回报/快照裁决。
@@ -182,6 +191,16 @@ type RealFill struct {
 	Fee      float64 `json:"fee,omitempty"`       // §WS-B 手续费（交割单回灌）
 	StampTax float64 `json:"stamp_tax,omitempty"` // §WS-B 印花税（交割单回灌）
 	Serial   string  `json:"serial,omitempty"`    // §WS-B 券商交割流水号（三方对账关联键）
+	// §SIGNAL-ATTRIBUTION（2026-12-03）信号价与腿身份：只回答"这笔单按什么价、哪条腿做的决策"。
+	// 与 Price（成交价）、orders.price（委托价）三者刻意分开；取不到时 0/空 + source=missing，
+	// 绝不用成交价倒推（那会让"复盘信号质量"变成看成交价，等于自己骗自己）。
+	// English: signal price / leg identity, kept distinct from fill price and order price.
+	SignalPrice       float64 `json:"signal_price,omitempty"`
+	SignalLabel       string  `json:"signal_label,omitempty"`
+	SignalKind        string  `json:"signal_kind,omitempty"`
+	SignalPriceSource string  `json:"signal_price_source,omitempty"`
+	// SignalRemark 载体原始委托备注（只做审计与日检对账，绝不进幂等锚）。
+	SignalRemark string `json:"signal_remark,omitempty"`
 	// §FILL-AMEND（2026-09-23）勘误收敛点回填的元信息：本结构由 fills_effective 视图读出时，
 	// Side = **生效方向**（人工勘误优先），OrigSide = 柜台原始方向，AmendID>0 表示这笔已被勘误。
 	// 为什么必须同时带两者：前端逐笔改判入口要展示"原方向 → 现方向"，审计要能对上原行；
@@ -284,7 +303,9 @@ func (d *DB) ensureAnchorPriceColumn() error {
 // English: the single list of provenances that grant the intraday round-trip ticket; the
 // carrier reads the same list instead of re-typing the comparisons. A cost-derived anchor is
 // admitted by explicit owner ruling (2026-11-18); unknown provenance stays closed.
-var anchorTicketSources = []string{AnchorSourceFirstBuyOrder, AnchorSourceFirstLot, AnchorSourceCostFallback}
+var anchorTicketSources = []string{
+	AnchorSourceFirstBuyOrder, AnchorSourceFirstLot, AnchorSourceCostFallback, AnchorSourceCounterSnapshot,
+}
 
 // AnchorTicket 判定该持仓是否带有效首买锚点（AnchorPrice>0）：锚点缺失时 T 腿/纪律
 // 判定按弃权处理——拿不到真锚点绝不造数。
@@ -1271,11 +1292,50 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	if f.MarketVWAP > 0 {
 		f.FillVWAPPremiumPct = (f.Price - f.MarketVWAP) / f.MarketVWAP * 100
 	}
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：信号价/腿身份优先从**本笔委托行**继承——
+	// 载体自闭环成交没有 orders 行，调用方会在进入本函数前用 signal_records / TRoundLive
+	// 推导好再传进来；两边都没有就保持 0/空，source 落 missing（绝不拿成交价冒充）。
+	if f.SignalPrice <= 0 || f.SignalKind == "" {
+		var sp float64
+		var label, kind, source string
+		q := `SELECT COALESCE(signal_price,0), COALESCE(signal_label,''),
+		             COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
+		        FROM orders WHERE order_id=?`
+		args := []any{f.OrderID}
+		if f.UserID != "" {
+			q += ` AND (user_id='' OR user_id=?)`
+			args = append(args, f.UserID)
+		}
+		q += ` LIMIT 1`
+		if err := tx.QueryRow(q, args...).Scan(&sp, &label, &kind, &source); err == nil {
+			if f.SignalPrice <= 0 && sp > 0 {
+				f.SignalPrice = sp
+			}
+			if f.SignalLabel == "" {
+				f.SignalLabel = label
+			}
+			if f.SignalKind == "" {
+				f.SignalKind = kind
+			}
+			if f.SignalPriceSource == "" {
+				f.SignalPriceSource = source
+			}
+		}
+	}
+	if f.SignalKind == "" {
+		// 兜底归因：只从 signal_id 判腿类型（不猜战法名）。仍认不出就 manual。
+		f.SignalKind = SignalKindOf(f.SignalID)
+	}
+	if f.SignalPriceSource == "" {
+		f.SignalPriceSource = SignalPriceMissing
+	}
 	res, err := tx.Exec(`INSERT INTO fills (order_id, code, side, price, qty, amount, traded_at, signal_id, user_id, fee, stamp_tax, serial, trade_id,
-		 market_vwap, fill_vwap_premium_pct, vwap_source, vwap_as_of)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 market_vwap, fill_vwap_premium_pct, vwap_source, vwap_as_of,
+		 signal_price, signal_label, signal_kind, signal_price_source, signal_remark)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.OrderID, f.Code, f.Side, f.Price, f.Qty, f.Amount, f.TradedAt, f.SignalID, f.UserID, f.Fee, f.StampTax, f.Serial, f.TradeID,
-		f.MarketVWAP, f.FillVWAPPremiumPct, f.VWAPSource, f.VWAPAsOf)
+		f.MarketVWAP, f.FillVWAPPremiumPct, f.VWAPSource, f.VWAPAsOf,
+		f.SignalPrice, f.SignalLabel, f.SignalKind, f.SignalPriceSource, f.SignalRemark)
 	if err != nil {
 		return err
 	}
@@ -1406,6 +1466,11 @@ type PendingBuy struct {
 	// English: pending buy that belongs to an intraday round-trip; excluded from strategic CurStrat
 	// but still counted by the concentration rooms so a T leg can never act as cheaper capital.
 	IntradayT bool `json:"intraday_t,omitempty"`
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：下单时点的信号价与腿身份（口径同 RealFill 同名四列）。
+	SignalPrice       float64 `json:"signal_price,omitempty"`
+	SignalLabel       string  `json:"signal_label,omitempty"`
+	SignalKind        string  `json:"signal_kind,omitempty"`
+	SignalPriceSource string  `json:"signal_price_source,omitempty"`
 }
 
 // PendingBuys 返回某账号当日在途买单（已报/部成）的剩余量：已报按全额、部成按未成交余量。
@@ -1548,10 +1613,12 @@ func (d *DB) UpsertRealOrder(o RealOrder) (bool, error) {
 	// §W2-10 租户列：委托行打归属账号（存量行为空串=遗留全局）
 	res, err := d.db.Exec(`INSERT OR IGNORE INTO orders
 		(order_id, signal_id, code, side, status, price, qty, created_at, user_id,
-		 market_vwap, vwap_source, vwap_as_of, signal_vwap_premium_pct, timeout_sec, intraday_t)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 market_vwap, vwap_source, vwap_as_of, signal_vwap_premium_pct, timeout_sec, intraday_t,
+		 signal_price, signal_label, signal_kind, signal_price_source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.OrderID, o.SignalID, o.Code, o.Side, o.Status, o.Price, o.Qty, o.CreatedAt, o.UserID,
-		o.MarketVWAP, o.VWAPSource, o.VWAPAsOf, o.SignalVWAPPremiumPct, o.TimeoutSec, b2i(o.IntradayT))
+		o.MarketVWAP, o.VWAPSource, o.VWAPAsOf, o.SignalVWAPPremiumPct, o.TimeoutSec, b2i(o.IntradayT),
+		o.SignalPrice, o.SignalLabel, o.SignalKind, o.SignalPriceSource)
 	if err != nil {
 		return false, err
 	}
@@ -2530,7 +2597,9 @@ func (d *DB) UpdateRealOrderStatusMonotonic(userID, orderID, status string) (boo
 func (d *DB) RealFills() ([]RealFill, error) {
 	rows, err := d.db.Query(`SELECT id, order_id, code, side, price, qty, amount, traded_at, signal_id,
 		COALESCE(user_id,''), COALESCE(fee,0), COALESCE(stamp_tax,0), COALESCE(trade_id,''),
-		COALESCE(orig_side,''), COALESCE(amend_id,0), COALESCE(amend_reason,''), COALESCE(amend_operator,'')
+		COALESCE(orig_side,''), COALESCE(amend_id,0), COALESCE(amend_reason,''), COALESCE(amend_operator,''),
+		COALESCE(signal_price,0), COALESCE(signal_label,''), COALESCE(signal_kind,''),
+		COALESCE(signal_price_source,''), COALESCE(signal_remark,'')
 		FROM fills_effective ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
@@ -2541,7 +2610,8 @@ func (d *DB) RealFills() ([]RealFill, error) {
 		var f RealFill
 		if err := rows.Scan(&f.ID, &f.OrderID, &f.Code, &f.Side, &f.Price, &f.Qty, &f.Amount, &f.TradedAt, &f.SignalID,
 			&f.UserID, &f.Fee, &f.StampTax, &f.TradeID,
-			&f.OrigSide, &f.AmendID, &f.AmendReason, &f.AmendOperator); err != nil {
+			&f.OrigSide, &f.AmendID, &f.AmendReason, &f.AmendOperator,
+			&f.SignalPrice, &f.SignalLabel, &f.SignalKind, &f.SignalPriceSource, &f.SignalRemark); err != nil {
 			return nil, err
 		}
 		f.AmendKey = FillAmendKey(f.TradeID, f.OrderID, f.Code, f.TradedAt, f.Price, f.Qty)

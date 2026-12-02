@@ -48,6 +48,13 @@ type OrderRequest struct {
 	// (concentration gate).
 	PrevClose    float64 `json:"prev_close,omitempty"`
 	CurrentPrice float64 `json:"current_price,omitempty"`
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：信号价与腿身份随委托落库，供持仓页/台账回答
+	// "为什么做、哪条腿、按什么价做"。缺失时 0/空（不伪造）。
+	// English: signal price + leg identity captured at dispatch time.
+	SignalPrice       float64 `json:"signal_price,omitempty"`
+	SignalLabel       string  `json:"signal_label,omitempty"`
+	SignalKind        string  `json:"signal_kind,omitempty"`
+	SignalPriceSource string  `json:"signal_price_source,omitempty"`
 	// §C2 下单时点的市场 VWAP 与来源/时间；缺失时 0/空（不伪造）。
 	// SignalVWAPPremiumPct = (参考价 − VWAP)/VWAP×100。
 	// English: §C2 market VWAP at order time plus source/as-of; missing means zero/empty, never faked.

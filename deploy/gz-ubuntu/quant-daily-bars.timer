@@ -1,0 +1,14 @@
+# quant-daily-bars.timer — 交易日 15:50 补齐当天日线（§LOCAL-DAILY-VOL）。
+#
+# Mon..Fri 只是第一层：脚本按 trade_cal/库内已有行自行判断，非交易日不会凭空造行。
+# 排在 moneyflow(15:35) 与 dailybasic(15:45) 之后，三条腿共用 quant-dataload.lock 串行。
+[Unit]
+Description=Daily bars backfill after close (Mon..Fri)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:50:00
+Persistent=true
+AccuracySec=60
+
+[Install]
+WantedBy=timers.target

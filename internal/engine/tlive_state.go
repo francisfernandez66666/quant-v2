@@ -87,6 +87,9 @@ type TRoundLive struct {
 	// DecisionPrice 开腿判定时用的报价（openLeg 里的 q.Price）；只锚第一腿（配对腿由价差触发，
 	// 没有"判定报价"这回事）。
 	DecisionPrice float64 `json:"decision_price,omitempty"`
+	// VolRatio 开腿时刻的折算量比（展示用：回答"为什么这轮做 T"里的量能一条）。
+	// 0/缺省=读数不可得，序列化时省略——不拿 0 冒充"没放量"。
+	VolRatio float64 `json:"vol_ratio,omitempty"`
 	// SlipBps 首腿滑点（bp，正数＝对我不利）：买腿 (fill−decision)/decision，卖腿取反。
 	SlipBps float64 `json:"slip_bps,omitempty"`
 	// FeeBuy/FeeSell/StampTax 分腿费用（佣金/佣金/印花税）；有券商回报时取实测，否则估算。

@@ -284,10 +284,12 @@ type Engine struct {
 	tMinuteCache *tMinuteCache
 	// tVolCache 个股折算量比缓存（§W-09 行情门；成功 30 分钟 / 失败 60 秒，按代码且跨日丢弃）。
 	tVolCache *tVolCache
-	// tKLineFn / tCumVolFn 量比取数注入点（仅测试用；nil = 走 coordinator 的日 K 与 fetcher 快照）。
-	// 生产不设置，行为与直调一致；有了它们，H7/H8/H9/H15 才能钉住"剔除今日 K 线 / 只打一次上游"。
-	tKLineFn  func(code, period string, n int) ([]data.KLine, error)
-	tCumVolFn func(code string) (float64, bool)
+	// tDailyVolFn / tCumVolFn 量比取数注入点（仅测试用；nil = 走本地 daily 表与 fetcher 快照）。
+	// §LOCAL-DAILY-VOL（2026-12-03）：20 日均量改读本地库后，测试注入点同步换成"按日期读量"，
+	// 不再模拟 K 线网络调用——生产路径里已经没有那条外呼了。
+	// English: test seams for the local daily-volume read and the intraday cumulative volume.
+	tDailyVolFn func(code, beforeDay string, n int) ([]float64, error)
+	tCumVolFn   func(code string) (float64, bool)
 	// tSellVerdicts 该码最近一次活跃卖出/退出裁决的时刻（反 T 否决门用，5 分钟内有效）。
 	tSellVerdicts map[string]time.Time
 	// sizingCtxCache §FUNDS-TODAY 定权上下文（MS/盲区/指数涨跌）的短窗缓存（见 sizingContextFor）。
@@ -3146,6 +3148,21 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 		// §FLOW-QUADRANT：四象限决策透传给风控最后一道闸（block_buy→拒单；空/缺数据→不拦）。
 		QuadrantDecision: ctx.QuadrantDecision,
 		QuadrantReason:   ctx.QuadrantReason,
+	}
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：战法名 + 腿类型拼成一行可读标签；信号价取信号原值
+	// （sig.Price），缺失就 0 + missing —— 绝不用下面算出来的 entryPrice 顶替。
+	sigKind := store.SignalKindOf(id)
+	sigName := combat_agent.StrategyDisplayName(sig.StrategyType)
+	if strings.TrimSpace(sigName) == "" {
+		sigName = sig.Strategy
+	}
+	req.SignalKind = sigKind
+	req.SignalLabel = strings.TrimSpace(sigName + "·" + store.SignalLegName(sigKind))
+	if sig.Price > 0 {
+		req.SignalPrice = sig.Price
+		req.SignalPriceSource = store.SignalPriceSignal
+	} else {
+		req.SignalPriceSource = store.SignalPriceMissing
 	}
 	if si != nil {
 		req.CurrentPrice = si.Price
@@ -8804,12 +8821,33 @@ func (e *Engine) shortTacticCloseAdvices(positions []store.RealPosition, advices
 			Reason:      fmt.Sprintf("做空战法「%s」判定走弱，自动清仓持仓", mark.Tactic),
 			RefPrice:    q.Price,
 			ProfitPct:   profitPct,
-			Strategy:    mark.Tactic,
-			GeneratedAt: e.nowTime(),
-			Source:      "short_tactic",
+			// §SIGNAL-ATTRIBUTION：主战法必须是**持仓入场战法**（这笔仓是谁开的），
+			// 触发卖出的做空战法移进副位——旧实现把 mark.Tactic 顶在主位上，
+			// 结果"什么战法"答的是卖点而不是买点，持仓页会读成"放量破位的仓位"。
+			Strategy:          p.Strategy,
+			StrategyType:      p.Strategy,
+			StrategyName:      adviceStrategyNameFor(p.Strategy),
+			TriggerStrategy:   mark.Tactic,
+			SignalKind:        store.SignalKindSellStop,
+			SignalPrice:       q.Price,
+			SignalPriceSource: store.SignalPriceLine,
+			GeneratedAt:       e.nowTime(),
+			Source:            "short_tactic",
 		})
 	}
 	return out
+}
+
+// adviceStrategyNameFor 战法展示名：形态走中文名，因子直接 fac_160，其它原样。
+func adviceStrategyNameFor(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if strings.HasPrefix(id, "fac_") {
+		return id
+	}
+	return combat_agent.StrategyDisplayName(id)
 }
 
 // autoExitReportSells FIX#15 report 账本自动执行卖出（对用户手动录入报表持仓/未进纸面引擎的持仓生效）：

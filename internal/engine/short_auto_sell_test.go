@@ -64,8 +64,16 @@ func TestShortTacticCloseAdvices(t *testing.T) {
 		t.Fatalf("只应生成 1 条清仓建议（其余命中已有止损/无行情/零仓）, got %d: %+v", len(out), out)
 	}
 	a := out[0]
-	if a.Code != "600000" || a.Action != "止损" || a.Source != "short_tactic" || a.Strategy != "放量破位" {
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：主战法=持仓入场战法，触发卖出的做空战法进副位。
+	// 旧断言把"放量破位"钉在主位，正是 owner 指出的"卖点冒充买点"。
+	if a.Code != "600000" || a.Action != "止损" || a.Source != "short_tactic" || a.TriggerStrategy != "放量破位" {
 		t.Fatalf("建议字段不符: %+v", a)
+	}
+	if a.Strategy != "" {
+		t.Fatalf("持仓无入场战法时主位必须为空（不拿触发战法顶替），实得 %q", a.Strategy)
+	}
+	if a.SignalKind != "sell_stop" || a.SignalPrice != 9.5 || a.SignalPriceSource != "line" {
+		t.Fatalf("信号价/腿类型未落：kind=%q price=%.2f source=%q", a.SignalKind, a.SignalPrice, a.SignalPriceSource)
 	}
 	// 成本 10 → 现价 9.5：盈亏比应为 -5（断言落在 -5 邻域，证明按实时行情计算）
 	if a.RefPrice != 9.5 || a.ProfitPct < -5.1 || a.ProfitPct > -4.9 {
