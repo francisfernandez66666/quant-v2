@@ -41,6 +41,8 @@ func (c *Controller) clampToLimitPrice(req *OrderRequest) (float64, string, bool
 		}
 	}
 	if up <= 0 || down <= 0 {
+		// 当日板价行缺失（或不是今天那行）⇒ 用 prev_close × 板感知幅度兜底；
+		// 连参考价都取不到就弃权，调用方必须拒绝委托（fail-closed，绝不按现价硬报）。
 		prev := req.PrevClose
 		if prev <= 0 {
 			prev = req.CurrentPrice
@@ -54,6 +56,7 @@ func (c *Controller) clampToLimitPrice(req *OrderRequest) (float64, string, bool
 	}
 	price := req.Price
 	note := ""
+	// 钳制方向与原始价一并落 note：§C2 偏离判定、柜台废单复盘都要看到"报出去的是哪个价"。
 	if price > up {
 		price = up
 		note = "limit_price_clamped_up"

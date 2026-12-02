@@ -126,7 +126,7 @@ const (
 	defaultResolvedCooldown = 10 * time.Minute
 )
 
-// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 26 条：
+// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 27 条：
 // §0925EVE-A2 加入 halt_cancel_failed、§0925EVE-C1 加入实盘战法库闸两条、§0929HB-1/-2/-3
 // 加入三条"应有值缺失"型业务心跳、§0929HB-4 加入休市日增量型心跳＝第 19 条、
 // §P2-E（波 5）加入 settlement_not_verified＝第 20 条；§SUBSCRIPTION-A 改判 16 加入
@@ -137,6 +137,8 @@ const (
 // §SELL-UNDELIVERED（2026-11-19）加入 sell_undelivered＝第 25 条（卖出意图未送达券商，必推、不进静默域）；
 // §ALERT-26（2026-11-29 owner 裁决 2）加入 stock_flow_stale＝第 26 条（个股资金流停更 ≥3 交易日，必推）
 // ＝必推 17 条 / 日汇总 9 条，
+// §292 A8-3（2026-12-02）加入 flow_downgraded＝第 27 条（资金流腿长期降频到兜底档，日汇总）
+// ＝必推 17 条 / 日汇总 10 条，
 // 门禁 §106/§114 的文案与 RUNBOOK 的「业务心跳」条与 §3.7 运维卡同批同步——这段文案本身就被等值锁盯着），
 // alert_routing_test 有等值锁（路由条数 == 规则条数），漏一条即判红）。
 // English: factory routing table covering all DefaultAlertRules() entries.
@@ -215,6 +217,9 @@ func DefaultAlertRouting() AlertRoutingConfig {
 			// 否则主链一退就是每 30 分钟一条，把真告警训练成噪音）。
 			"market_data_blind": RoutePush,
 			"market_data_stale": RouteDaily,
+			// —— §292 A8-3（2026-12-02）资金流腿长期降频：与 market_data_stale 同族（持续状态），
+			// 走日汇总不占必推位——这条腿缺数据的方向是"少一个金额乘子"，不是"停摆"。——
+			"flow_downgraded": RouteDaily,
 			// —— 必推：§ADJ-BASIS-2 战法参数基线失效（不推就是"owner 永远不知道这批权重的历史依据没了"）——
 			"applied_factor_stale_basis":  RoutePush,
 			"applied_pattern_stale_basis": RoutePush, // §ADJ-BASIS-2P 形态侧同规

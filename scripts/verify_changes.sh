@@ -6617,7 +6617,12 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 # 三件套等值闸：路由表条目数 == DefaultAlertRules 条数（本批 15→18，§107 再 +1＝19，两侧同批动）
 # §W7-COUNT-SYNC（2026-10-09 波 7）：当时**实数 20**（必推 12 / 日汇总 8，两个集合名字逐一对齐）。
 # §SUBSCRIPTION-A（2026-11-01 改判 16）：+1 条 `broker_feed_unavailable` ⇒ 21（必推 13 / 日汇总 8）。
-# §INDEX-BLIND（2026-11-02 owner 裁决 3）：+2 条 ⇒ **现数 23**（必推 14 / 日汇总 9）。
+# §INDEX-BLIND（2026-11-02 owner 裁决 3）：+2 条 ⇒ 23（必推 14 / 日汇总 9）。
+# §FRIEND-LEG（2026-11-02）：+1 条 ⇒ 24（必推 15 / 日汇总 9）。
+# §SELL-UNDELIVERED（2026-11-19）：+1 条 ⇒ 25（必推 16 / 日汇总 9）。
+# §ALERT-26（2026-11-29）：+1 条 ⇒ 26（必推 17 / 日汇总 9）。
+# §292 A8-3（2026-12-02）：+1 条 ⇒ **现数 27**（必推 17 / 日汇总 10）——
+#   flow_downgraded 是"资金流腿长期降频到 600s 兜底档"，与 market_data_stale 同族（持续状态）走日汇总。
 #   market_data_blind（值=3 真盲区：目标封顶半仓、当日 T 整体关闭——钱正被挡住，必推）与
 #   market_data_stale（值=2 点位来自后备腿或 last-known-good，仍真实：主链在退，日汇总）。
 #   分两条而不是把阈值降到 2：这两档处置方向不同，混成一条就是「每天响的那条把人训练成忽略真告警」
@@ -6632,7 +6637,7 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 #   len(DefaultAlertRules()) 派生，加一条规则不需要改测试），所以这里只做**说明同步**；
 #   真正的锁面是 §114 里那枚「说明里的条数必须等于源码派生条数」的等值锁——下次再加规则却忘了
 #   同步文案时，红的是这枚锁而不是读者的眼睛。
-leg106 'metrics 路由覆盖全规则（26 条：必推 17 / 日汇总 9）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
+leg106 'metrics 路由覆盖全规则（27 条：必推 17 / 日汇总 10）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
 leg106 'engine 零信号心跳（判据/成对反证/非实盘不落笔/接线）' ./internal/engine/ \
 	'TestSignalHeartbeatAgePredicate|TestFeedSignalHeartbeatZeroAndPinnedPair|TestFeedSignalHeartbeatNonLiveDoesNotWrite|TestSignalHeartbeatRuleRegisteredAndKeyAligned|TestRefreshStalenessFeedsSignalHeartbeat'
 leg106 'trading 已实现盈亏心跳（配对/孤儿卖出/非实盘不落笔/键名对齐）' ./internal/trading/ \
@@ -20387,11 +20392,11 @@ grep -qF '"friend_leg_unavailable": RoutePush' "$AR170" || fail170 "该规则没
 N170RULES=$(grep -cE '^\s+\{Name: "' "$AL170" || true)
 N170PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR170" || true)
 N170DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR170" || true)
-[ "${N170RULES:-0}" -eq 26 ] || fail170 "规则实数 ${N170RULES}≠26（§ALERT-26 起第 26 条；少一条说明规则被删或计数没同步）"
+[ "${N170RULES:-0}" -eq 27 ] || fail170 "规则实数 ${N170RULES}≠27（§292 A8-3 起第 27 条；少一条说明规则被删或计数没同步）"
 [ $((N170PUSH + N170DAILY)) -eq "$N170RULES" ] || fail170 "分桶不闭合：必推 ${N170PUSH} + 日汇总 ${N170DAILY} ≠ 规则 ${N170RULES}"
 CNT170=$((CNT170 + 1))
 for f in "$AR170" "$MJ170"; do
-	grep -qE "现 26 条|26 条：必推 17|必推 17 条|26 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 26/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
+	grep -qE "现 27 条|27 条：必推 17|必推 17 条|27 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 27/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
 done
 
 # ⑦ 用例在册（四份新测试 + 关键用例名）
@@ -24771,10 +24776,10 @@ grep -qF 'metrics.SetGauge("sell_undelivered_today", int64(n))' internal/engine/
 if grep -nE 'PlaceOrder|CancelOrder|setTripped|Degrade' internal/engine/heartbeat.go | grep -qi 'sell_undelivered'; then
 	fail215 "读数腿越界（只报不断：不许碰下单/撤单/熔断/降级账）"
 fi
-# ⑦ 三处文案与实数派生等值（规则条数 26 / 必推 17 / 日汇总 9；§ALERT-26 同步）。
+# ⑦ 三处文案与实数派生等值（规则条数 27 / 必推 17 / 日汇总 10；§292 A8-3 同步）。
 CNT215=$((CNT215 + 1))
 N215RULES=$(grep -cE '^\s+\{Name: "' "$AL215" || true)
-[ "${N215RULES:-0}" -eq 26 ] || fail215 "规则实数 ${N215RULES}≠26（加规则忘改计数＝红在自家账上）"
+[ "${N215RULES:-0}" -eq 27 ] || fail215 "规则实数 ${N215RULES}≠27（加规则忘改计数＝红在自家账上）"
 N215PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR215" || true)
 N215DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR215" || true)
 [ "${N215PUSH:-0}" -eq 17 ] || fail215 "必推实数 ${N215PUSH}≠17"
@@ -30800,11 +30805,11 @@ grep -qF 'e.refreshStalenessGauges()' internal/engine/scoring_loop.go \
 # ③ 计数文案两文件等值（§170 循环盯 $AR170 + $MJ170，初稿漏列 main.go）
 CNT270=$((CNT270 + 1))
 for f in internal/metrics/alert_routing.go cmd/quant/main.go; do
-	grep -qE '现 26 条|26 条：必推 17|必推 17 条|26 条规则全覆盖' "$f" \
-		|| fail270 "$f 告警条数文案未同步到 26/17（§270 ③）"
+	grep -qE '现 27 条|27 条：必推 17|必推 17 条|27 条规则全覆盖' "$f" \
+		|| fail270 "$f 告警条数文案未同步到 27/17（§270 ③）"
 done
-grep -qF '[ "${N170RULES:-0}" -eq 26 ]' scripts/verify_changes.sh \
-	|| fail270 "§170 规则实数断言未同步 26（§270 ③）"
+grep -qF '[ "${N170RULES:-0}" -eq 27 ]' scripts/verify_changes.sh \
+	|| fail270 "§170 规则实数断言未同步 27（§270 ③）"
 grep -qF '[ "${N215PUSH:-0}" -eq 17 ]' scripts/verify_changes.sh \
 	|| fail270 "§215 必推实数断言未同步 17（§270 ③）"
 
@@ -31174,8 +31179,6 @@ go test ./internal/assetclass ./internal/goldsignal ./internal/engine -count=1 \
 
 [ "${B274_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §274 §GOLD-NO-LIVE 锁通过（20只清单/实盘双闸/桥接隔离/宏观三锥/契约冻结，累计判定点 ${CNT274}）"
-echo "==> 全部通过"
-echo ""
 
 # ── §275 §GOLD-LINKAGE（2026-11-30：黄金合入修复接线锁，只新增不改既有段）──
 echo "==> 275 §GOLD-LINKAGE（裸码口径/执行动作/独立缓存/配置热更/交易日/反摆设锁）..."
@@ -31378,8 +31381,6 @@ go test ./internal/engine -count=1 -run 'TestEnsureGoldQuotes|TestGoldPaperFillA
 
 [ "${B275_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §275 §GOLD-LINKAGE 锁通过（裸码/执行动作/缓存/配置/交易日/补价/反摆设锁，累计判定点 ${CNT275}）"
-echo "==> 全部通过"
-echo ""
 
 # ── §276 §GOLD-DAILY-K-SHAPE（2026-11-30：黄金日K双形状解析 + 静默失效负锁，只新增不改既有段）──
 echo "==> 276 §GOLD-DAILY-K-SHAPE（黄金日K双形状解析/真实夹具/缓存/静默失效负锁）..."
@@ -32308,6 +32309,268 @@ CNT284=$((CNT284 + 1))
 
 [ "${B284_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §284 §BEAR-L2-FIX 锁通过（午后指数口径 / L2 需斜率 / 只读 flow_pct_raw / 钳制语义负锁 / digest 负锁 / 行为腿 1 包，累计判定点 ${CNT284}）"
+
+# ── §292 §FLOW-RESILIENCE（2026-12-02：资金流取数韧性 A8-1..A8-8 + 第 27 条告警，只新增不改既有段）──
+echo "==> 292 §FLOW-RESILIENCE（单飞/有界重试/失败率熔断/降频/同日LKG/陈旧可见/相位/多节点/告警）..."
+CNT292=0
+B292_FAILED=0
+fail292() {
+	echo "--- FAIL: §292 $*"
+	B292_FAILED=1
+}
+
+# 行为腿先各跑一次（同一包只编译一遍），下面按判定点引用各自的退出码。
+G292_DATA_RC=0
+go test ./internal/data -count=1 -run 'TestFlowDoSingleFlight|TestFlowRetryableWhitelist|TestFlowWithRetryBoundedAndCounted|TestFlowBreakerFailureRateVsConsecutive|TestFlowBreakerHalfOpenSingleProbe|TestFlowNodeProbeFiltersUnreachable|TestFlowNodeStickyAndFailover|TestFlowNodeAllDownReturnsError' >/dev/null 2>&1 || G292_DATA_RC=$?
+G292_ENG_RC=0
+go test ./internal/engine -count=1 -run 'TestFlowTTLForLevel|TestNoteFlowRoundDowngradeAndRecover|TestFlowLKGWindowAndCrossDay|TestFlowLKGNotOverwrittenByFailure|TestFlowPhaseOffset|TestFlowResilienceReadout|TestSectorMapWithinAge' >/dev/null 2>&1 || G292_ENG_RC=$?
+G292_MET_RC=0
+go test ./internal/metrics -count=1 -run 'TestFlowDowngrade' >/dev/null 2>&1 || G292_MET_RC=$?
+
+# ① 单飞：同 scope 同刻最多一个在途上游请求；两条腿（大盘/板块）都走它。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "单飞表缺失或两条腿未接（§292 ①）"
+import pathlib
+s = pathlib.Path("internal/data/flow_resilience.go").read_text(encoding="utf-8")
+assert "func flowDo[T any](scope string, fn func() (T, error)) (T, error) {" in s
+assert "flowFlight.calls[scope]" in s, "缺单飞表"
+assert "<-p.done" in s, "后到者必须等同一个在途请求"
+assert "delete(flowFlight.calls, scope)" in s, "收口必须摘表（否则 scope 永久卡死）"
+m = pathlib.Path("internal/data/flow_money.go").read_text(encoding="utf-8")
+assert 'return flowDo(scope, func() ([]FlowDay, error) {' in m, "大盘腿未走单飞"
+assert 'return flowDo("sector_list", func() ([]SectorInfo, error)' in m, "板块腿未走单飞"
+PY
+[ "${G292_DATA_RC:-1}" = "0" ] || fail292 "单飞行为腿未过（rc=${G292_DATA_RC}，§292 ①）"
+
+# ② 有界重试（1+2 次、200–600ms 抖动）；负锁：重试不许包住逻辑应答。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "有界重试或重试白名单失守（§292 ②）"
+import pathlib, re
+s = pathlib.Path("internal/data/flow_resilience.go").read_text(encoding="utf-8")
+assert re.search(r"flowAttempts\s*=\s*3\b", s), "尝试次数必须是 3（1 次 + 2 次重试）"
+assert re.search(r"flowRetryMin\s*=\s*200 \* time\.Millisecond", s), "抖动下界漂移"
+assert re.search(r"flowRetryMax\s*=\s*600 \* time\.Millisecond", s), "抖动上界漂移"
+body = re.search(r"func flowWithRetry\[T any\]\(fn func\(\) \(T, error\)\) \(T, error\) \{(.*?)\n\}", s, re.S).group(1)
+assert "flowRetryable(err)" in body, "负锁：重试必须逐次过白名单（无条件重试即红）"
+assert body.count("fn()") == 1, "取数只能有一处调用点"
+assert "flowRetryTotal.Add(1)" in body, "重试必须计入读数"
+retry = re.search(r"func flowRetryable\(err error\) bool \{(.*?)\n\}", s, re.S).group(1)
+assert "ErrFlowNoData" in retry, "上游'没有数据'必须不重试"
+assert "no moneyflow-history data" not in retry, "负锁：逻辑应答不许进白名单"
+assert retry.strip().endswith("return false"), "白名单必须是白名单（默认不重试）"
+PY
+
+# ③ 失败率熔断（10/8/7）只作用于 fflow 格子；其它东财接口仍是连续 5 次；熔断仍按 host+path 分格。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "失败率熔断参数/作用域漂移（§292 ③）"
+import pathlib, re
+f = pathlib.Path("internal/data/flow_resilience.go").read_text(encoding="utf-8")
+assert re.search(r"flowFailWindow\s*=\s*10\b", f)
+assert re.search(r"flowFailMinSample\s*=\s*8\b", f)
+assert re.search(r"flowFailThreshold\s*=\s*7\b", f)
+assert 'flowBreakerPathMarker = "/fflow/"' in f, "fflow 作用域判据漂移"
+m = pathlib.Path("internal/data/market.go").read_text(encoding="utf-8")
+rec = re.search(r"func \(m \*MarketAPI\) emRecord\(scope string, err error\) \{(.*?)\n\}", m, re.S).group(1)
+assert "if isFlowBreakerScope(scope) {" in rec, "失败率判据必须按 fflow 族分流"
+assert "b.n >= flowFailMinSample && b.fails >= flowFailThreshold" in rec, "失败率判据缺失"
+assert "b.failStreak >= emBreakerThreshold" in rec, "负锁：非 fflow 格子必须仍是连续 5 次"
+allow = re.search(r"func \(m \*MarketAPI\) emAllow\(scope string\) bool \{(.*?)\n\}", m, re.S).group(1)
+assert "m.emBreakers[scope]" in allow, "熔断必须按 host+path 分格（合并成全局一格即红）"
+assert "b.needProbe" in allow and "b.probing = true" in allow, "半开必须只放一个探针"
+assert "≥4 次失败" not in m and "至少 6 个样本" not in m, "注释里旧阈值 4/6 不许回潮"
+PY
+
+# ④ 降频阶梯 3 轮→180s、5 轮→600s、2 轮成功回满速；600s 是兜底探测不是停摆。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "降频阶梯或兜底探测丢失（§292 ④）"
+import pathlib, re
+e = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
+assert re.search(r"flowTTLSlow\s*=\s*180 \* time\.Second", e)
+assert re.search(r"flowTTLFloor\s*=\s*600 \* time\.Second", e), "600s 兜底探测不许删（删了就是停摆）"
+assert "func flowTTLForLevel(level int) time.Duration {" in e
+assert "case level >= 2:" in e and "return flowTTLFloor" in e
+n = re.search(r"func \(e \*Engine\) noteFlowRound\(roundOK bool\) \{(.*?)\n\}", e, re.S).group(1)
+assert "e.flowFailStreak >= 5" in n and "e.flowFailStreak >= 3" in n, "失败阶梯漂移"
+assert "e.flowOKStreak >= 2" in n and "e.flowDowngrade = 0" in n, "成功两轮必须回满速"
+PY
+
+# ⑤ 同日 LKG：只认当天 + 年龄 ≤10 分钟 + 窗口内必须有值；负锁：跨日直接可用即红。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "同日 LKG 的当天判据被摘（§292 ⑤）"
+import pathlib, re
+e = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
+assert re.search(r"flowLKGMaxAge\s*=\s*10 \* time\.Minute", e), "LKG 窗口漂移"
+body = re.search(r"func \(e \*Engine\) flowLKGWithinAge\(now time\.Time, today string\) bool \{(.*?)\n\}", e, re.S).group(1)
+assert "e.flowLKFDay != today" in body, "负锁：跨日 LKG 必须整份作废"
+assert "!e.flowLKFMktOK && !e.flowLKFSecOK" in body, "窗口内必须有值（跨日清空后 flowLKFAt 仍会被写）"
+assert "age <= flowLKGMaxAge" in body
+PY
+
+# ⑥ 陈旧必须可见：写库 source 带 _lkg 后缀 + 读数 market_stale/market_age_sec 由实际年龄推出。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "陈旧值未标源或读数不可见（§292 ⑥）"
+import pathlib, re
+e = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
+tag = re.search(r"func flowMktSourceTag\(stale bool\) string \{(.*?)\n\}", e, re.S).group(1)
+assert '"eastmoney_fflow_lkg"' in tag, "陈旧 source 必须带 _lkg 后缀"
+assert '"eastmoney_fflow"' in tag, "新鲜 source 取值域不许改"
+lkg = re.search(r"func \(e \*Engine\) markFlowMktLKG\(now time\.Time\) \{(.*?)\n\}", e, re.S).group(1)
+assert "e.flowMktStale, e.flowMktAge, e.flowMktSrc = true, age" in lkg, "负锁：陈旧标记必须由实际年龄推出（恒 false 即红）"
+assert '"market_stale"' in e and '"market_age_sec"' in e, "读数缺陈旧两栏"
+eng = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "Source: flowMktSourceTag(mktStale || secStale)" in eng, "写库 source 未接 LKG 标记"
+PY
+
+# ⑦ 超窗弃权：年龄超 10 分钟 ⇒ 与今天逐字节一致（NaN），两条腿同一把尺。
+CNT292=$((CNT292 + 1))
+[ "${G292_ENG_RC:-1}" = "0" ] || fail292 "LKG 同日/超窗/失败不覆盖行为腿未过（rc=${G292_ENG_RC}，§292 ⑦）"
+python3 - <<'PY' || fail292 "超窗弃权路径缺失（§292 ⑦）"
+import pathlib
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "if !freshMktOK && e.flowLKGWithinAge(now, today) {" in e, "大盘 LKG 未按窗口取用"
+assert "if !freshSecOK && e.sectorMapWithinAge(now, today) {" in e, "板块旧表未按同一把尺"
+PY
+
+# ⑧ 相位错开：只影响首次取数起点；负锁：TTL 闸不许绕过降频档。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "相位错开或 TTL 用法回潮（§292 ⑧）"
+import pathlib, re
+e = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
+assert re.search(r"flowPhaseMaxSec\s*=\s*20\b", e)
+ph = re.search(r"func flowPhaseOffset\(uid string\) time\.Duration \{(.*?)\n\}", e, re.S).group(1)
+assert "fnv.New32a()" in ph and "%flowPhaseMaxSec" in ph, "相位必须按 uid 哈希摊开"
+assert 'if uid == "" {' in ph, "空 uid 必须不错开（单账号行为一个字节都不变）"
+eng = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "now.Sub(at) < flowTTLForLevel(level)" in eng, "TTL 闸未接降频档"
+assert "now.Sub(at) < flowMoneyTTL" not in eng, "负锁：裸 flowMoneyTTL 当闸回潮即红"
+assert "if ph := flowPhaseOffset(e.primaryMember()); ph > 0 && at.IsZero()" in eng, "相位只能影响首次取数"
+PY
+
+# ⑨ 读数三态分家（失败连击/降频档/重试次数/陈旧/来源）并进既有 /api/status.flow；不加路由。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "读数三态分家缺失或偷偷新增路由（§292 ⑨）"
+import pathlib
+e = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
+for k in ('"market_fail_streak"', '"market_ok_streak"', '"market_retry_count"',
+          '"market_downgrade_level"', '"market_ttl_sec"', '"market_stale"',
+          '"market_age_sec"', '"market_src"'):
+    assert k in e, "读数缺键 " + k
+srv = pathlib.Path("internal/server/handlers_fix.go").read_text(encoding="utf-8")
+assert "interface{ FlowResilience() map[string]any }" in srv, "未并进 /api/status.flow"
+assert "flowReadout[k] = v" in srv
+for p in pathlib.Path("internal/server").glob("*.go"):
+    assert "/resilience" not in p.read_text(encoding="utf-8"), "负锁：不许为读数新增路由 " + p.name
+PY
+
+# ⑩ 第 27 条告警：ge 2 / 900s / p2 走日汇总；负锁：不许进必推。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "第 27 条告警形状/路由漂移（§292 ⑩）"
+import pathlib
+a = pathlib.Path("internal/metrics/alerter.go").read_text(encoding="utf-8")
+assert '{Name: "flow_downgraded", Metric: "flow_downgrade_state", Op: "ge", Threshold: 2, For: "900s", Level: "p2"' in a, "告警五元组漂移"
+r = pathlib.Path("internal/metrics/alert_routing.go").read_text(encoding="utf-8")
+assert '"flow_downgraded": RouteDaily' in r, "降频告警必须走日汇总"
+assert '"flow_downgraded": RoutePush' not in r, "负锁：降频告警不许进必推"
+loop = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
+assert 'metrics.SetGauge("flow_downgrade_state", flowDown)' in loop, "量规写点缺失"
+assert "if data.IsTradingDay(time.Now()) && data.IsContinuousTrade(time.Now()) {" in loop, "量规必须盘中才写（盘后恒 0）"
+PY
+[ "${G292_MET_RC:-1}" = "0" ] || fail292 "第 27 条告警行为腿未过（rc=${G292_MET_RC}，§292 ⑩）"
+
+# ⑪ 多节点链只收"自有钥匙"的账号；负锁：不许用别人的/全局的钥匙打别人的网关。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "节点表借用他人钥匙（§292 ⑪）"
+import pathlib
+s = pathlib.Path("cmd/quant/flow_nodes_assembly.go").read_text(encoding="utf-8")
+assert "cfgMgr.StoredQMTConfigFor(u.ID)" in s, "必须取该账号自己落过盘的配置"
+assert "own.Token" in s, "必须用该账号自己的钥匙"
+assert "global.Token" not in s, "负锁：不许拿全局/别人的钥匙当节点钥匙"
+n = pathlib.Path("internal/data/flow_nodes.go").read_text(encoding="utf-8")
+assert "type FlowNode struct" in n and "N2" in n, "节点结构或 N2 纪律注释丢了"
+PY
+
+# ⑫ 可达性筛选：只有广州主动连得到的账号才进活跃集；负锁：不许写死节点名单。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "可达性筛选缺失或写死节点名单（§292 ⑫）"
+import pathlib, re
+s = pathlib.Path("cmd/quant/flow_nodes_assembly.go").read_text(encoding="utf-8")
+assert "chain.ProbeAll()" in s, "装配期必须探测可达性"
+for bad in ("10.77.0.2", "127.0.0.1"):
+    assert bad not in s, "负锁：不许把节点地址写死 " + bad
+n = pathlib.Path("internal/data/flow_nodes.go").read_text(encoding="utf-8")
+assert "func (c *FlowNodeChain) ProbeAll() int {" in n
+assert "func flowNodeReachable(" in n
+# 判"写死地址"前先剥注释：文件头与字段注释点名了现场地址（10.77.0.2）属说明，不是节点来源。
+# 只剥行尾/整行 `//` 注释（`(?<!:)` 让 URL 里的 `http://` 不被误剥）。
+code = re.sub(r"(?<!:)//[^\n]*", "", n)
+for bad in ("10.77.0.2", "127.0.0.1"):
+    assert bad not in code, "负锁：节点地址只从账号配置来 " + bad
+assert re.search(r'BaseURL:\s*"', code) is None, "负锁：节点地址不许写成字面量"
+assert "BaseURL: base" in s, "节点地址必须来自账号配置"
+PY
+[ "${G292_DATA_RC:-1}" = "0" ] || fail292 "节点链行为腿未过（rc=${G292_DATA_RC}，§292 ⑫）"
+
+# ⑬ 粘滞 + 有界降级：连续 3 次失败降 5 分钟、成功即粘滞、失败计数按节点分开。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "粘滞/降级语义漂移（§292 ⑬）"
+import pathlib, re
+n = pathlib.Path("internal/data/flow_nodes.go").read_text(encoding="utf-8")
+assert re.search(r"flowNodeFailLimit\s*=\s*3\b", n)
+assert re.search(r"flowNodeDownFor\s*=\s*5 \* time\.Minute", n)
+body = re.search(r"func \(c \*FlowNodeChain\) noteLocked\(idx int, ok bool\) \{(.*?)\n\}", n, re.S).group(1)
+assert "c.cur = idx" in body, "成功必须粘滞（否则每轮都先撞坏节点）"
+assert "c.down[idx] = time.Now().Add(flowNodeDownFor)" in body, "降级窗口缺失"
+assert "c.cur = (idx + 1) % len(c.nodes)" in body, "降级后必须换下一台"
+assert "c.fails[idx]++" in body, "失败计数必须按节点分开（A 的失败不该判下 B）"
+PY
+[ "${G292_DATA_RC:-1}" = "0" ] || fail292 "粘滞/降级/全失败落直连行为腿未过（rc=${G292_DATA_RC}，§292 ⑬）"
+
+# ⑭ 单节点 3s、并发 ≤2；负锁：不许直接遍历节点串等（无并发/无超时）。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "节点超时/并发硬顶缺失（§292 ⑭）"
+import pathlib, re
+n = pathlib.Path("internal/data/flow_nodes.go").read_text(encoding="utf-8")
+assert re.search(r"flowNodeTimeout\s*=\s*3 \* time\.Second", n)
+assert re.search(r"flowNodeMaxConcurrent\s*=\s*2\b", n)
+assert "make(chan struct{}, flowNodeMaxConcurrent)" in n
+assert "NewFlowProxyWithTimeout(n.BaseURL, n.Token, flowNodeTimeout)" in n, "节点代理未带 3s 超时"
+do = re.search(r"func flowNodeDo\[T any\]\(c \*FlowNodeChain, fn func\(\*FlowProxy\) \(T, error\)\) \(T, error\) \{(.*?)\n\}", n, re.S).group(1)
+assert "c.sem <- struct{}{}" in do, "并发硬顶必须在取数入口"
+assert "candidatesLocked(time.Now())" in do, "候选序必须走降级感知的候选集"
+assert "for _, n := range c.nodes" not in do, "负锁：不许直接遍历节点串等"
+p = pathlib.Path("internal/data/flow_proxy.go").read_text(encoding="utf-8")
+assert "func NewFlowProxyWithTimeout(" in p, "代理超时构造器缺失"
+PY
+
+# ⑮ 不新增上行事件：consumed_by_event 事件集不变，资金流只走 /flow/money 拉取。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "上行事件面被扩（§292 ⑮）"
+import json, pathlib
+raw = pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8")
+d = json.loads(raw)
+got = set(d["consumed_by_event"].keys())
+want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "order", "positions", "trade"}
+assert got == want, "consumed_by_event 事件集变了：" + str(sorted(got ^ want))
+for bad in ("market_flow", "flow_money", "flow_resilience"):
+    assert bad not in raw, "负锁：资金流不许新增上行事件 " + bad
+PY
+
+# ⑯ 收口：用例文件在册 + 三处行为腿全绿。
+CNT292=$((CNT292 + 1))
+python3 - <<'PY' || fail292 "行为腿用例被删（§292 ⑯）"
+import pathlib
+for f in ("internal/data/flow_resilience_20261202_test.go",
+          "internal/data/flow_nodes_20261202_test.go",
+          "internal/engine/flow_lkg_20261202_test.go",
+          "internal/metrics/flow_downgrade_alert_test.go"):
+    assert pathlib.Path(f).exists(), "缺用例文件 " + f
+PY
+for g292rc in "${G292_DATA_RC:-1}" "${G292_ENG_RC:-1}" "${G292_MET_RC:-1}"; do
+	[ "$g292rc" = "0" ] || fail292 "行为腿未过（rc=${g292rc}，§292 ⑯）"
+done
+
+[ "${B292_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §292 §FLOW-RESILIENCE 锁通过（单飞/有界重试/失败率熔断/降频/同日LKG/陈旧可见/相位/多节点/告警，累计判定点 ${CNT292}）"
 
 echo "==> 全部通过"
 echo ""

@@ -559,6 +559,9 @@ func run() int {
 	} else {
 		log.Printf("[main] §FLOW-MONEY 无可用网关地址/钥匙，资金流走东财直连腿（现网该腿被 RST，预计全天弃权）")
 	}
+	// §292 A8-7：多节点取数链优先（盒子先取、广州直连兜底）。
+	// 装配顺序在 flowProxy 之后：节点链为空时仍用上面那份单台中继，行为与今天一致。
+	flowNodes := flowNodesFor(cfgMgr, authMgr)
 	// §3.5 追加裁决 15：开关关着也要留痕——启动时打一份逐键状态清单，
 	// 让"这里有个功能、它没开"在日志里当场可见，而不是靠人记住这批上了哪些键。
 	logRuntimeSwitches(cfgMgr)
@@ -567,8 +570,8 @@ func run() int {
 	srv.SetNotifier(notifier) // §C9-清扫：/api/notify-test 升级为逐通道真实探测，需注入全局通知器
 	// §高-3（2026-09-23 修复批）指标型告警出口接线。此前 internal/metrics 的评估器只
 	// `log.Printf` 一条就返回，9 条指标规则**从不出站**（R7 验收单 D1/维5 却打了 ✅，属
-	// 「声称已做」）。路由表与冷却窗在 metrics 包内自持（现 26 条规则全覆盖：必推 17 条 /
-	// 日汇总 9 条，2026-10-09 波 7 按脚本实数同步；2026-11-01 §SUBSCRIPTION-A 改判 16 加第 21 条
+	// 「声称已做」）。路由表与冷却窗在 metrics 包内自持（现 27 条规则全覆盖：必推 17 条 /
+	// 日汇总 10 条，2026-10-09 波 7 按脚本实数同步；2026-11-01 §SUBSCRIPTION-A 改判 16 加第 21 条
 	// （broker_feed_unavailable，必推 +1）时两侧同批同步；2026-11-02 §INDEX-BLIND owner 裁决 3
 	// 加第 22/23 条（market_data_blind 必推 +1、market_data_stale 日汇总 +1——关键读数盲区与
 	// "主链在退但点位仍真实"是两种处置，绝不能折成一句）；2026-11-02 §FRIEND-LEG 加第 24 条
@@ -579,6 +582,8 @@ func run() int {
 	// order_fail_rate 上）；2026-11-29 §ALERT-26 owner 裁决 2 加第 26 条
 	// （stock_flow_stale，必推 +1——个股资金流落后 ≥3 个交易日，FlowToday/Flow5d/flow_resid
 	// 已在拿陈旧读数打分，是整条采集链断的形态，必须与卖出未送达同级必推）。
+	// 2026-12-02 §292 A8-3 加第 27 条（flow_downgraded，日汇总 +1——资金流腿长期降频到 600s
+	// 兜底档：方向是"少一个金额乘子"不是停摆，与 market_data_stale 同族走日汇总不占必推位）。
 	// 旧文案写的「6 条 / 4 条」是 §0929HB 之前
 	// 的世代），这里只提供出口闭包：p1→LevelHigh 走既有高优通道、其余→LevelMedium。
 	// 一律经 Push —— M8 已把 WS/Webhook/推送网关三路内聚在 Push 里，绝不再直调
@@ -669,6 +674,7 @@ func run() int {
 		D1Store:            researchDB,  // D1 评分历史（d1_scores）：研究侧数据，留 trading.db
 		ShadowExec:         isStaging(), // §WS-G staging 影子执行器：决策落 shadow_orders、永不真下
 		FlowProxy:          flowProxy,   // §FLOW-MONEY 资金路选 A：经盒子中继取资金流（失败落回直连）
+		FlowNodes:          flowNodes,   // §292 A8-7：多节点链优先（nil 时退回上面的单台中继/直连）
 	})
 	srv.SetEngineRegistry(registry)
 	// §OBSERVABILITY：/api/usage 读取注册表当前 LLM 客户端的当日调用/token 用量（热更新后自动跟随）。

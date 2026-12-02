@@ -1568,6 +1568,17 @@ func (e *Engine) refreshStalenessGauges() {
 	}
 	metrics.SetGauge("sizing_blind_state", blindCode)
 
+	// §292 A8-3（2026-12-02）资金流降频档位量规：0 满速 / 1 降频一档 / 2 兜底档。
+	// 同一条盘中纪律（与 feed_broker_state / sizing_blind_state 同源）：非交易日与非盘中写 0——
+	// 收盘后资金流腿本来就不采，那时档位停在上一次的值会被读成"现在还在降频"。
+	// 规则 flow_downgraded 用 ge 2 判（一档降频是主动让路，不打扰人）。
+	// 本腿只报不断：不许在这里动 TTL、重试或下单判定。
+	flowDown := int64(0)
+	if data.IsTradingDay(time.Now()) && data.IsContinuousTrade(time.Now()) {
+		flowDown = int64(e.FlowDowngradeLevel())
+	}
+	metrics.SetGauge("flow_downgrade_state", flowDown)
+
 	// §FRIEND-LEG（2026-11-02）远端执行腿可达性量规：0 不是远端腿 / 1 可达 / 2 不可达 / 3 撤销未触达。
 	// 同一条盘中纪律（与 feed_broker_state / sizing_blind_state 同源）——非交易日与非盘中一律写 0：
 	// 那台机器晚上关机、周末不开 QMT、长假整段空闲都是**正常态**，全天候写值就是每天一条假故障。

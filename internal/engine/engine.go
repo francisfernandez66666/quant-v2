@@ -151,7 +151,26 @@ type Engine struct {
 	flowMoneyDay   string             // flowMoneyDelta 所属北京日（跨日重取）
 	flowMoneyMu    sync.RWMutex       // 资金流缓存锁
 	sectorDeltaDay string             // sectorDeltaMap 所属北京日（跨日作废）
+	sectorDeltaAt  time.Time          // sectorDeltaMap 写入时刻（A8-4：超 flowLKGMaxAge 即作废）
 	sectorDeltaMap map[string]float64 // 板块名 → 当日资金流 delta∈[-1,1]（缺=该板块弃权）
+	// §292 §FLOW-RESILIENCE A8-3/A8-4/A8-5（2026-12-02）：降频等级、整轮成败计数、同日 LKG、
+	// 相位错开。全部挂在 flowMoneyMu 下，与上面的 TTL 缓存同一把锁（同一次刷新的状态必须一致）。
+	flowFailStreak  int           // 连续整轮失败轮数（成功清零）
+	flowOKStreak    int           // 连续整轮成功轮数（失败清零）
+	flowDowngrade   int           // 降频等级 0/1/2（0=60s、1=180s、2=600s）
+	flowPhaseArmed  bool          // 相位错开是否已开始计时
+	flowPhaseBase   time.Time     // 相位计时起点（首轮 fillFlowMoney 时刻）
+	flowLKFMktPct   float64       // 大盘净流入率 LKG（最后一次成功值）
+	flowLKFMktDelta float64       // 大盘 delta LKG
+	flowLKFSecPct   float64       // 板块聚合净流入率 LKG
+	flowLKFSecDelta float64       // 板块聚合 delta LKG
+	flowLKFAt       time.Time     // LKG 写入时刻（大盘与板块各一份，取各自时刻）
+	flowLKFDay      string        // LKG 所属北京日（跨日作废，绝不跨日沿用）
+	flowLKFMktOK    bool          // 大盘 LKG 是否有值
+	flowLKFSecOK    bool          // 板块 LKG 是否有值
+	flowMktStale    bool          // 本轮大盘读数是否来自 LKG（陈旧）
+	flowMktAge      time.Duration // 本轮大盘读数的年龄（LKG 时=now-at，新鲜时=0）
+	flowMktSrc      string        // 本轮大盘读数来源：fflow / lkg
 	// §SIDE-POLICY-20261124：固定 30 分钟资金流桶、09:30 缺口、13:00 加急 latch 与载体快照。
 	dataDir           string
 	sideMu            sync.RWMutex
@@ -175,7 +194,11 @@ type Engine struct {
 	// 盒子可达 ⇒ 优先经盒子 /flow/money 中继取数；未装配或中继失败才落回直连腿。
 	// 中继优先的理由不只是"能连上"：它带 TTL 缓存，能把"每轮给几百只票各取一次"的风暴
 	// 挡在盒子那一层，而不是原样搬到广州自己打东财（那样照样被 RST）。
-	flowProxy    *data.FlowProxy
+	flowProxy *data.FlowProxy
+	// §292 A8-7 多节点取数链（owner 2026-12-02 追加裁决）：盒子先取、广州直连兜底。
+	// 与 flowProxy 并存不冲突：节点链管"多台盒子轮转"，flowProxy 是单台（owner 那台）的老形态，
+	// 装配侧只会二选一（有节点链就不用单台代理），运行期两者互斥。
+	flowNodes    *data.FlowNodeChain
 	holidayDay   string // 节前窗口读数缓存交易日
 	holidayProbe data.HolidayWindowProbe
 	// regimeReadoutDay §DYN-SIZE 每日 shadow 读数去重（YYYYMMDD，每日一行）。
@@ -1381,6 +1404,18 @@ func (e *Engine) SetD1Store(d1Store *store.DB) {
 func (e *Engine) SetFlowProxy(p *data.FlowProxy) {
 	e.mu.Lock()
 	e.flowProxy = p
+	e.mu.Unlock()
+}
+
+// SetFlowNodes 注入多节点资金流取数链（§292 A8-7；nil＝不装配，行为与今天逐字节一致）。
+//
+// 与 SetFlowProxy 的关系：节点链是单台中继的**推广**（N 台盒子轮转 + 粘滞降级）。
+// 装配侧只会给其中之一，运行期先看节点链、再退回单台代理、最后才是广州直连——
+// 三级顺序写死在 fillFlowMoney 里，任何一级缺失都自动落到下一级（不许因为装配不全而弃权）。
+// English: injects the multi-node flow fetch chain; nil keeps today's single-proxy/direct behaviour.
+func (e *Engine) SetFlowNodes(c *data.FlowNodeChain) {
+	e.mu.Lock()
+	e.flowNodes = c
 	e.mu.Unlock()
 }
 
@@ -7701,16 +7736,33 @@ func aggregateSectorFlow(netSum, amtSum, deltaSum float64, n int) (pct, delta *f
 func (e *Engine) fillFlowMoney(now time.Time) {
 	e.mu.RLock()
 	proxy := e.flowProxy
+	nodes := e.flowNodes
 	e.mu.RUnlock()
 	// marketAPI、两条取数缝与中继全空才跳过（测试注入桩时 marketAPI 为 nil 也必须能跑）。
-	if e.marketAPI == nil && e.indexMoneyFlowFn == nil && e.sectorListFn == nil && proxy == nil {
+	if e.marketAPI == nil && e.indexMoneyFlowFn == nil && e.sectorListFn == nil && proxy == nil && nodes == nil {
 		return
 	}
 	today := cntime.DayOf(now)
 	e.flowMoneyMu.RLock()
 	at, day := e.flowMoneyAt, e.flowMoneyDay
+	level := e.flowDowngrade
+	phaseArmed, phaseBase := e.flowPhaseArmed, e.flowPhaseBase
 	e.flowMoneyMu.RUnlock()
-	if day == today && now.Sub(at) < flowMoneyTTL {
+	// §A8-5 相位错开：**只影响首次取数起点**（1:N 时 N 个引擎不许在同一秒打同一接口）。
+	// 稳态仍是 base TTL，单账号部署的刷新节奏一个字节都不变。
+	if !phaseArmed {
+		e.flowMoneyMu.Lock()
+		if !e.flowPhaseArmed {
+			e.flowPhaseArmed, e.flowPhaseBase = true, now
+		}
+		phaseBase = e.flowPhaseBase
+		e.flowMoneyMu.Unlock()
+	}
+	if ph := flowPhaseOffset(e.primaryMember()); ph > 0 && at.IsZero() && now.Sub(phaseBase) < ph {
+		return
+	}
+	// §A8-3 降频：连续整轮失败把 TTL 抬到 180s / 600s（兜底探测，绝不归零＝不停摆）。
+	if day == today && now.Sub(at) < flowTTLForLevel(level) {
 		return
 	}
 
@@ -7727,6 +7779,19 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 			return e.marketAPI.IndexMoneyFlowToday()
 		}
 		switch {
+		case nodes != nil && e.marketAPI != nil:
+			moneyFlowFn = func() (*data.FlowDay, error) {
+				fd, err := nodes.IndexMoneyFlowToday()
+				if err == nil && fd != nil {
+					return fd, nil
+				}
+				e.flowAlertOnce("flownodes|index", func() {
+					log.Printf("[engine] §FLOW-MONEY 节点链大盘取数失败（落回直连腿）: %v", err)
+				})
+				return direct()
+			}
+		case nodes != nil:
+			moneyFlowFn = nodes.IndexMoneyFlowToday
 		case proxy != nil && e.marketAPI != nil:
 			moneyFlowFn = func() (*data.FlowDay, error) {
 				fd, err := proxy.IndexMoneyFlowToday()
@@ -7766,6 +7831,27 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 		}
 	}
 
+	// §A8-4 同日 LKG：大盘腿本轮没拿到值时，允许用**年龄 ≤10 分钟**的最后成功值顶上。
+	// 三条边界：① 超窗一律弃权（NaN，与今天逐字节一致）；② 必须打 source=lkg + market_stale；
+	// ③ **不喂侧策略采样器**——侧策略要的是活读数，陈旧值混进 30 分钟桶会误导 13:00 的 latch
+	//    （所以 mktOK 保持 false，只有写库/展示用的 mktPct/mktDelta 被填上）。
+	freshMktOK := mktOK
+	mktStale := false
+	if !freshMktOK && e.flowLKGWithinAge(now, today) {
+		e.flowMoneyMu.RLock()
+		okLKG, pctL, dL := e.flowLKFMktOK, e.flowLKFMktPct, e.flowLKFMktDelta
+		e.flowMoneyMu.RUnlock()
+		if okLKG {
+			p, d := pctL, dL
+			mktPct, mktDelta = &p, &d
+			mktStale = true
+			e.markFlowMktLKG(now)
+		}
+	}
+	if freshMktOK {
+		e.markFlowMktFresh()
+	}
+
 	// ② 板块腿：全市场行业板块净流入/成交额 → delta；单次遍历同时进内存缓存与留痕。
 	// 无成交/无净流入读数的板块 → 弃权（不进缓存不写库）；写库失败只打日志不影响消费面（内存为准）。
 	// 取数优先级同上：注入缝 → 盒子中继 → 直连东财（中继失败必须落回直连，理由同 ①）。
@@ -7775,9 +7861,23 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 			if e.marketAPI == nil {
 				return nil, fmt.Errorf("no market api")
 			}
-			return e.marketAPI.GetSectorList()
+			// §A8-1：单飞 + 有界重试。N 个引擎同刻要同一份板块表时只打一次上游。
+			return e.marketAPI.SectorListFlow()
 		}
 		switch {
+		case nodes != nil && e.marketAPI != nil:
+			sectorFn = func() ([]data.SectorInfo, error) {
+				list, err := nodes.SectorList("")
+				if err == nil && len(list) > 0 {
+					return list, nil
+				}
+				e.flowAlertOnce("flownodes|sector", func() {
+					log.Printf("[engine] §FLOW-MONEY 节点链板块列表失败（落回直连腿）: %v", err)
+				})
+				return directSectors()
+			}
+		case nodes != nil:
+			sectorFn = func() ([]data.SectorInfo, error) { return nodes.SectorList("") }
 		case proxy != nil && e.marketAPI != nil:
 			sectorFn = func() ([]data.SectorInfo, error) {
 				list, err := proxy.SectorList("")
@@ -7844,23 +7944,51 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 	}
 
 	// ③ 侧策略采样：**两条腿之后、单一调用点**（§SIDE-FLOW-PROXY 2026-11-26）。
+	// 注意传的是 mktOK（新鲜态），LKG 值不喂采样器——侧策略要活读数。
 	e.sampleSideFlow(now, mktSample, mktOK, netSum, amtSum, nDelta)
+
+	// §A8-4：把本轮**新鲜**的成功值记进同日 LKG（失败轮不覆盖，否则 LKG 会被自己的失败洗掉）。
+	e.storeFlowLKG(now, today, mktPct, mktDelta, secPct, secDelta)
+
+	// 板块逐票 map 的保留策略：本轮没拿到时，≤flowLKGMaxAge 的旧表继续用（并标 lkg），
+	// 超窗或跨日一律清空——"取不到就弃权"的既有语义只被"短窗内沿用"这一条放宽，且放宽有界。
+	freshSecOK := nDelta > 0
+	secStale := false
+	if !freshSecOK && e.sectorMapWithinAge(now, today) {
+		e.flowMoneyMu.RLock()
+		okLKG, pctL, dL := e.flowLKFSecOK, e.flowLKFSecPct, e.flowLKFSecDelta
+		e.flowMoneyMu.RUnlock()
+		if okLKG {
+			p, d := pctL, dL
+			secPct, secDelta = &p, &d
+			secStale = true
+		}
+	}
 
 	// ④ 大盘 + 板块聚合写库（资金流四列专用写口；量比三列不受影响）。
 	// 两条腿任一有值就写：板块拿到而大盘没拿到时，也要让板块腿留在账上（缺哪个就 NULL 哪个）。
+	// §A8-4：用了 LKG 就必须在 source 上留痕（列面是现成的"读数来自哪"），不许静默旧值。
 	if e.d1Store != nil && (mktDelta != nil || secDelta != nil) {
 		if uerr := e.d1Store.UpsertFlowMoneyOnly(store.FlowFactorDailyRow{
 			TradeDate: today, MarketFlowPct: mktPct, FlowMarketDelta: mktDelta,
 			SectorFlowPct: secPct, FlowSectorDelta: secDelta,
-			Source: "eastmoney_fflow",
+			Source: flowMktSourceTag(mktStale || secStale),
 		}); uerr != nil {
 			log.Printf("[engine] §FLOW-MONEY 大盘/板块写库失败: %v", uerr)
 		}
 	}
 
+	// §A8-3：整轮成败驱动降频。判据是**两条腿都没拿到新鲜值**——只缺一条仍是可用态。
+	e.noteFlowRound(freshMktOK || freshSecOK)
+
 	e.flowMoneyMu.Lock()
 	e.flowMoneyAt, e.flowMoneyDay = now, today
-	e.sectorDeltaDay, e.sectorDeltaMap = today, secMap
+	if freshSecOK {
+		e.sectorDeltaDay, e.sectorDeltaMap, e.sectorDeltaAt = today, secMap, now
+	} else if !secStale {
+		// 旧表已超窗：清空，让 sectorDeltaFor 明确弃权（不留"看着有值"的残表）。
+		e.sectorDeltaDay, e.sectorDeltaMap, e.sectorDeltaAt = today, nil, time.Time{}
+	}
 	e.flowMoneyMu.Unlock()
 }
 

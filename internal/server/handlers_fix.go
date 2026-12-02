@@ -795,6 +795,16 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 	// 放在 /api/status 而不是新开路由：契约台账与 §115 派生计数一个字都不动。
 	// English: read-only flow/volume readout for the dashboard; no new route, no fake zeros.
 	flowReadout := s.flowStatusReadout(now)
+	// §292 A8-6：资金流腿的三态分家读数（失败连击 / 重试次数 / 降频档位 / 是否陈旧）并进同一子对象。
+	// 不加路由（契约台账与 §115 派生计数一个字不动）；引擎不在位时这些键整个缺席——
+	// 缺席＝"没有这条腿"，与"有腿但读数为 0"必须分得开。
+	if c := s.ctrlFor(userID); c != nil {
+		if p, ok := c.(interface{ FlowResilience() map[string]any }); ok {
+			for k, v := range p.FlowResilience() {
+				flowReadout[k] = v
+			}
+		}
+	}
 	// 交易时段判定统一走 data 包（含周末/休市）：9:15 集合竞价开盘，15:30 收盘后进入静默释放期。
 	// session 枚举：0=盘前 1=上午盘 2=午间 3=下午盘 4=盘后 5=休市。
 	// in_trade_time = 上午/下午交易时段；active = 完整活跃覆盖窗 9:15~15:30（首尔服务器此间活跃、其余静默释放性能）。

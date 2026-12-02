@@ -29,19 +29,24 @@ func (m *MarketAPI) MarketMoneyFlow(secid string, klt int, n int) ([]FlowDay, er
 	if secid == "" {
 		return nil, fmt.Errorf("market money flow: empty secid")
 	}
-	url := fmt.Sprintf("https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?secid=%s&fields1=f1,f2,f3,f4,f5,f6&fields2=%s&klt=%d&lmt=%d",
-		secid, emFFlowFields2, klt, n)
-	EastMoneyLimiter.Wait()
-	resp, err := m.getWithHeaders(url, emReferer)
-	if err != nil {
-		return nil, fmt.Errorf("market money flow http (%s): %v", secid, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("market money flow read (%s): %v", secid, err)
-	}
-	return parseMoneyFlowHistory(body, secid)
+	// §292 A8-1：单飞 + 有界重试。键按 secid/klt/n 分——大盘与板块是不同请求，
+	// 但**同一轮里 N 个引擎问同一只票/同一个大盘**必须收敛成一次（WAF 最恨"同一秒 N 次"）。
+	scope := fmt.Sprintf("fflow|%s|%d|%d", secid, klt, n)
+	return flowDo(scope, func() ([]FlowDay, error) {
+		url := fmt.Sprintf("https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?secid=%s&fields1=f1,f2,f3,f4,f5,f6&fields2=%s&klt=%d&lmt=%d",
+			secid, emFFlowFields2, klt, n)
+		EastMoneyLimiter.Wait()
+		resp, err := m.getWithHeaders(url, emReferer)
+		if err != nil {
+			return nil, fmt.Errorf("market money flow http (%s): %v", secid, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("market money flow read (%s): %v", secid, err)
+		}
+		return parseMoneyFlowHistory(body, secid)
+	})
 }
 
 // IndexMoneyFlowToday 大盘（上证）当日累计主力净额（元）。取 klt=1 分时序列末尾一根。
@@ -69,4 +74,12 @@ func (m *MarketAPI) SectorMoneyFlowHistory(bkCode string, n int) ([]FlowDay, err
 		return nil, fmt.Errorf("sector money flow: empty bk code")
 	}
 	return m.MarketMoneyFlow("90."+bkCode, emFFlowDayKLType, n)
+}
+
+// SectorListFlow §292 A8-1：板块列表腿的**单飞 + 有界重试**包装。
+// 为什么要有它：1:N 之后每个引擎每轮都要一份全市场板块净流入，同进程内 N 次并发请求
+// 会被东财 WAF 看成"同一秒 N 次"（正是间歇切断最容易被触发的形态）。
+// 单飞只收敛**进程内**重复请求，不改变任何判据；失败仍由调用方弃权。
+func (m *MarketAPI) SectorListFlow() ([]SectorInfo, error) {
+	return flowDo("sector_list", func() ([]SectorInfo, error) { return m.GetSectorList() })
 }

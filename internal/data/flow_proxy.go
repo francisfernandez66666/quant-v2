@@ -55,16 +55,26 @@ type FlowProxy struct {
 
 // NewFlowProxy 构造中继客户端；baseURL 为空或 token 为空时返回 nil（调用方据此保持直连腿）。
 func NewFlowProxy(baseURL, token string) *FlowProxy {
+	return NewFlowProxyWithTimeout(baseURL, token, 12*time.Second)
+}
+
+// NewFlowProxyWithTimeout 同 NewFlowProxy，但可指定超时（§292 A8-7 多节点链用 3s：
+// 节点不通时必须尽快落到广州直连，而不是让一轮白等 12 秒）。
+// timeout <= 0 时退回 12s 默认值，避免构造出"立刻超时"的哑客户端。
+func NewFlowProxyWithTimeout(baseURL, token string, timeout time.Duration) *FlowProxy {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	token = strings.TrimSpace(token)
 	if baseURL == "" || token == "" {
 		return nil
 	}
+	if timeout <= 0 {
+		// 超时略短于引擎 60s 资金流 TTL：宁可这一轮弃权，也不能让一次取数卡住整个装配。
+		timeout = 12 * time.Second
+	}
 	return &FlowProxy{
 		baseURL: baseURL,
 		token:   token,
-		// 超时略短于引擎 60s 资金流 TTL：宁可这一轮弃权，也不能让一次取数卡住整个装配。
-		client: &http.Client{Timeout: 12 * time.Second},
+		client:  &http.Client{Timeout: timeout},
 	}
 }
 

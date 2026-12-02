@@ -307,6 +307,20 @@ type indexLKGEntry struct {
 type emBreaker struct {
 	failStreak int       // 该接口连续失败次数（成功则清零）
 	openUntil  time.Time // 熔断窗口到期时间，未到期直接快速失败
+	// §292 A8-2（2026-12-02）：fflow 专用**失败率窗口**（环形）。只有 path 含 "/fflow/" 的格子填它，
+	// 其它东财接口这四栏恒零、判据仍是上面的连续失败——那半边是本条的负锁，不许一起放宽。
+	// 为什么要另起一把尺：fflow 是被 WAF **间歇**切断（约一半请求失败），"连续 5 次"在 p≈0.5 时
+	// 迟早必然命中，熔断会比上游更早把腿关掉；失败率窗口让"一半成功"仍能取到一半数据。
+	samples [flowFailWindow]bool // 环形样本（true=失败）
+	total   int                  // 累计入窗样本数（判环形槽位是否已写过）
+	n       int                  // 当前有效样本数（饱和到 flowFailWindow）
+	fails   int                  // 当前窗内失败数
+	trips   int                  // 累计开闸次数（读数用：0＝从没熔断过）
+	probing bool                 // 半开态：冷却已过、探针已放出且尚未落账
+	// needProbe 冷却到期后是否必须先探一次才恢复全速（只在 fflow 族置位）。
+	// 为什么要这个字段而不是"trips>0 就半开"：那样第一次熔断之后**永远**每轮只放一个请求，
+	// 恢复后也再攒不起新的失败率窗口——熔断会变成一次性永久降速。
+	needProbe bool
 }
 
 // peCacheEntry PE 缓存条目（§信号速度 S2：存抓取时的现价基准与日期，支持盘中按现价推算）。
@@ -407,7 +421,21 @@ func (m *MarketAPI) emAllow(scope string) bool {
 	if b == nil {
 		return true
 	}
-	return time.Now().After(b.openUntil)
+	now := time.Now()
+	if now.After(b.openUntil) {
+		// §292 A8-2 半开：冷却到期后**只放一个探针**，探针落账才恢复全速。
+		// 为什么必须限流到 1：fflow 的失败是"整条腿被掐"，冷却一过就同时放 N 个请求回去，
+		// 只会把刚恢复的通道再次打挂（也是 WAF 最讨厌的形态）。
+		if !b.needProbe {
+			return true
+		}
+		if b.probing {
+			return false // 探针还在途：别的调用者继续快速失败，等它落账
+		}
+		b.probing = true
+		return true
+	}
+	return false
 }
 
 // emRecord 记录某个东财接口(scope)的调用结果，驱动该接口自身的熔断：
@@ -427,6 +455,13 @@ func (m *MarketAPI) BreakerDetail() map[string]map[string]any {
 			continue
 		}
 		item := map[string]any{"fail_streak": b.failStreak, "open": now.Before(b.openUntil)}
+		if isFlowBreakerScope(scope) {
+			// §292 A8-2：fflow 族多给三栏——失败率窗口才是它的真实判据，
+			// 只看 fail_streak 会把"一半成功"读成"快熔断了"。
+			item["flow_samples"] = b.n
+			item["flow_fails"] = b.fails
+			item["trips"] = b.trips
+		}
 		if now.Before(b.openUntil) {
 			item["open_until"] = b.openUntil.Format(time.RFC3339)
 		}
@@ -452,9 +487,43 @@ func (m *MarketAPI) emRecord(scope string, err error) {
 	}
 	if err == nil {
 		b.failStreak = 0
+		if isFlowBreakerScope(scope) {
+			wasProbe := b.probing
+			b.probing = false
+			if wasProbe && b.needProbe {
+				// 探针成功＝真的恢复：清空失败率窗口重新攒（不清的话旧失败会立刻把它再判开）。
+				b.needProbe = false
+				b.samples = [flowFailWindow]bool{}
+				b.total, b.n, b.fails = 0, 0, 0
+			}
+			b.pushFlowSample(false)
+		}
 		return
 	}
 	b.failStreak++
+	// §292 A8-2：fflow 走失败率窗口（最近 10 次里失败 ≥7 次，且至少 8 个样本），其它接口仍走连续 5 次。
+	// 阈值 7/8 而不是"一半"的理由见 flow_resilience.go 的 flowFailThreshold 注释：进窗口的已经是
+	// 重试链跑完仍失败的结果，40% 阈值会在本批要修的那种抖动日天天熔断。
+	if isFlowBreakerScope(scope) {
+		b.pushFlowSample(true)
+		if b.probing {
+			// 半开探针失败 ⇒ 立刻重新开闸：这一枚就是"上游还在掐"的直接证据，不必再攒样本。
+			b.probing = false
+			b.needProbe = true
+			b.openUntil = time.Now().Add(emBreakerCooldown)
+			b.trips++
+			log.Printf("[market] 东财熔断触发(%s)：半开探针失败，接下来 %v 内快速失败并降级", scope, emBreakerCooldown)
+			return
+		}
+		if b.n >= flowFailMinSample && b.fails >= flowFailThreshold {
+			b.openUntil = time.Now().Add(emBreakerCooldown)
+			b.needProbe = true
+			b.trips++
+			log.Printf("[market] 东财熔断触发(%s)：最近 %d 次失败 %d 次（失败率判据），接下来 %v 内快速失败并降级",
+				scope, b.n, b.fails, emBreakerCooldown)
+		}
+		return
+	}
 	if b.failStreak >= emBreakerThreshold {
 		b.openUntil = time.Now().Add(emBreakerCooldown)
 		log.Printf("[market] 东财熔断触发(%s)：连续 %d 次失败，接下来 %v 内快速失败并降级", scope, b.failStreak, emBreakerCooldown)
