@@ -2157,21 +2157,30 @@ func (s *Server) handleQMTState(w http.ResponseWriter, r *http.Request) {
 	shadow := s.carrierShadowReadout(uid, parseCarrierShadowDays(r), cntime.Now())
 	// §BOX-HEARTBEAT：第四枚纯增量观测（进程三态/策略日志新鲜度），读不到即 known=false。
 	heartbeat := s.boxHeartbeatReadout(uid, cntime.Now())
+	// §POSITION-LAYER A4-5：第五枚纯增量（**只给平台运营者**）——账号花名册。
+	// 非运营者拿到 nil：空表会被前端读成"一个账号都没有"，nil 才会走"没有这块读数"。
+	// 无新路由（复用本端点）⇒ §115 五组派生计数与 §144 严格路由计数一个都不动。
+	var roster []carrierAccountRow
+	if s.isPlatformAdmin(r) {
+		roster = s.carrierAccountsReadout(cntime.Now())
+	}
 	ctrl := s.qmtCtrlFor(uid)
 	if ctrl == nil {
 		// 未接入实盘：保留旧字段形状，前端据此隐藏实盘区块。
 		writeJSON(w, 200, map[string]interface{}{
 			"enabled": false, "mode": "manual", "tripped": false, "gateway_url": "",
-			"leg_status":     leg,
-			"carrier":        carrier,
-			"carrier_shadow": shadow,
-			"box_heartbeat":  heartbeat,
+			"leg_status":       leg,
+			"carrier":          carrier,
+			"carrier_shadow":   shadow,
+			"box_heartbeat":    heartbeat,
+			"carrier_accounts": roster,
 		})
 		return
 	}
 	// 已接入：直接透出控制器健康快照（下行探测/上行回报新鲜度/熔断详情/资金等），附腿状态。
 	writeJSON(w, 200, qmtStateWithLeg{StateSnapshot: ctrl.Snapshot(), LegStatus: leg,
-		Carrier: carrier, CarrierShadow: shadow, BoxHeartbeat: heartbeat})
+		Carrier: carrier, CarrierShadow: shadow, BoxHeartbeat: heartbeat,
+		CarrierAccounts: roster})
 }
 
 // handleQMTOrders 处理 GET /api/qmt/orders（admin）：当日实盘委托列表。

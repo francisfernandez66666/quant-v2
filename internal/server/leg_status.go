@@ -195,4 +195,7 @@ type qmtStateWithLeg struct {
 	// §BOX-HEARTBEAT（2026-11-23）：第四枚纯增量观测——最近一次心跳带来的 XtItClient
 	// 三态与策略日志新鲜度。读不到时 known=false，前端只能显示「读数未知」。
 	BoxHeartbeat *boxHeartbeatReadout `json:"box_heartbeat"`
+	// §POSITION-LAYER A4-5（2026-12-02）：第五枚纯增量——**账号花名册**（每账号的载体期望版/
+	// 最近回执/心跳年龄）。只给平台运营者；非运营者恒 nil（不是空表：空表会被读成"没有账号"）。
+	CarrierAccounts []carrierAccountRow `json:"carrier_accounts,omitempty"`
 }

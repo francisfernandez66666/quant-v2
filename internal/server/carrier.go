@@ -487,7 +487,11 @@ func (s *Server) handleCarrierAckPost(w http.ResponseWriter, r *http.Request) {
 	}
 	// §SIDE-POLICY：按 version 追加回执历史，加急 reaper 不依赖会被迟到回执覆盖的 LastAck。
 	if s.researchDir != "" {
-		row := map[string]interface{}{"version": ver, "ok": *req.OK, "at": carrierStamp(now)}
+		// §POSITION-LAYER A4-3：回执行必须带 uid——1:N 之后 `carrier_ack_history.jsonl`
+		// 是**所有账号共用**的一份，没有 uid 就分不清"哪台盒子答了话"（验收脚本按账号验
+		// applied 版本时只能退回"取最后一行"，那在第二个账号上线当天就会答错）。
+		row := map[string]interface{}{"version": ver, "ok": *req.OK,
+			"at": carrierStamp(now), "uid": uid}
 		if raw, err := json.Marshal(row); err == nil {
 			if fh, err := os.OpenFile(filepath.Join(s.researchDir, "carrier_ack_history.jsonl"),
 				os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
@@ -789,6 +793,52 @@ func (s *Server) carrierStateReadout(uid string) *carrierReadout {
 	// 迟到回执只点名、不改状态（状态推进的判定在回执那一路已经做过，这里不再判第二次）。
 	if out.LastAck != nil && strings.TrimSpace(out.StrategyVersion) != "" {
 		out.AckIsStale = strings.TrimSpace(out.LastAck.StrategyVersion) != strings.TrimSpace(out.StrategyVersion)
+	}
+	return out
+}
+
+// §POSITION-LAYER A4-5（2026-12-02）：运营者的**账号花名册**（GET /api/qmt/state 的
+// `carrier_accounts` 键，纯增量、无新路由）。
+//
+// 为什么必须由运营者看得见：1:N 之后"某台盒子一直在拉 404"在云端没有任何症状——
+// 引擎照常出力、纸面照常记、`/api/qmt/state` 只报**请求者自己**的载体。花名册把每个
+// 账号的期望版/最近回执/心跳年龄并排放出来，谁掉队一眼可见（判据仍然是"回执版本"，
+// 不是"云端发过什么"）。
+//
+// 纪律：① 只读，不触发任何烘焙/投递；② 非平台运营者拿到 nil（不是空表——空表会被读成
+// "一个账号都没有"）；③ 每行都带 Known 语义（读不到就说读不到，绝不画绿灯）。
+type carrierAccountRow struct {
+	UserID     string               `json:"user_id"`
+	Name       string               `json:"name,omitempty"`
+	QMTEnabled bool                 `json:"qmt_enabled"`
+	Carrier    *carrierReadout      `json:"carrier"`
+	Heartbeat  *boxHeartbeatReadout `json:"box_heartbeat"`
+}
+
+// carrierAccountsReadout 装配全部账号的载体读数（平台运营者视图）。
+func (s *Server) carrierAccountsReadout(now time.Time) []carrierAccountRow {
+	if s.auth == nil || s.cfg == nil {
+		return nil
+	}
+	users := s.auth.ListUsers()
+	if len(users) == 0 {
+		return nil
+	}
+	out := make([]carrierAccountRow, 0, len(users))
+	for _, u := range users {
+		uid := strings.TrimSpace(u.ID)
+		if uid == "" {
+			continue
+		}
+		// qmt.enabled 取**生效值**（账号覆盖优先），与烘焙名单的判据同源。
+		enabled := s.cfg.GetRulesFor(uid).QMT.Enabled
+		out = append(out, carrierAccountRow{
+			UserID:     uid,
+			Name:       u.Username,
+			QMTEnabled: enabled,
+			Carrier:    s.carrierStateReadout(uid),
+			Heartbeat:  s.boxHeartbeatReadout(uid, now),
+		})
 	}
 	return out
 }

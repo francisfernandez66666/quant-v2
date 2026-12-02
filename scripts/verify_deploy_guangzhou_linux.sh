@@ -203,6 +203,21 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
   else
     probe "disk_gc_timer" 1 "state=${v:-missing} script=${bin}（磁盘回收腿未挂载：carrier 产物与日志将无限增长，日备迟早 ENOSPC）"
   fi
+
+  # 第 20 条探针（2026-12-02 §POSITION-LAYER A4-4）：多账号载体面齐全性。
+  # 1:N 之后"发版成功"不等于"每个账号的载体都在"：某个账号的 manifest 在、产物没落
+  # （或 sha 对不上）时，那台盒子会一直拉 404 而**云端一切读数正常**——这正是要发版盯的形态。
+  # 判据三条：至少一个账号在册、每账号 manifest 三键齐全、每账号**本账号命名空间**里的产物
+  # sha256 与 manifest 逐字相同（运营账号允许旧扁平副本兜底）。
+  accts="$(get CARRIER_ACCTS)"
+  bad="$(get CARRIER_BAD)"
+  if [ -z "$accts" ] || [ "$accts" -lt 1 ] 2>/dev/null; then
+    probe "carrier_multitenant" 1 "accounts=${accts:-missing}（accounts/*/carrier_manifest.json 一个都没有：多账号烘焙面没跑过或路径写错）"
+  elif [ "${bad:-none}" != "none" ]; then
+    probe "carrier_multitenant" 1 "accounts=$accts bad=${bad}（manifest/产物/sha 不齐：那台盒子会一直拉 404 而云端读数正常）"
+  else
+    probe "carrier_multitenant" 0 "accounts=$accts all_sha_ok=1"
+  fi
 }
 
 summary() {
@@ -240,7 +255,9 @@ DAILYBASIC_AUTH=yes
 DAILYBASIC_ROWS=0
 DISK_GC_TIMER=active
 DISK_GC_NEXT=n/a
-DISK_GC_SCRIPT=yes"
+DISK_GC_SCRIPT=yes
+CARRIER_ACCTS=2
+CARRIER_BAD=none"
   run_probes "$GREEN"
   GREEN_OK="$FAIL"
   PASS=0; FAIL=0; FAILED_IDS=""
@@ -311,6 +328,36 @@ emit DISK_GC_TIMER "$DISK_GC_TIMER"
 DISK_GC_NEXT="$(systemctl list-timers quant-disk-gc.timer --no-pager --no-legend 2>/dev/null | head -1 | awk '{print $2" "$3}')"
 emit DISK_GC_NEXT "${DISK_GC_NEXT:-none}"
 if [ -x /opt/quant/bin/quant-disk-gc.sh ]; then emit DISK_GC_SCRIPT yes; else emit DISK_GC_SCRIPT no; fi
+# 第 20 探针（§POSITION-LAYER A4-4）：逐账号 manifest + 本账号命名空间产物 sha。
+sudo -n python3 - <<'PY' 2>/dev/null
+import glob, hashlib, json, os
+DATA = "/var/lib/quant-trading-v2"
+OUT = "/opt/quant/friend-pkg/carrier"
+accts, bad = 0, []
+for mf in sorted(glob.glob(os.path.join(DATA, "accounts", "*", "carrier_manifest.json"))):
+    uid = os.path.basename(os.path.dirname(mf))
+    try:
+        doc = json.load(open(mf))
+    except (OSError, ValueError):
+        bad.append(uid + ":manifest")
+        continue
+    accts += 1
+    ver = str(doc.get("strategy_version") or "")
+    want = str(doc.get("strategy_sha256") or "")
+    if not ver or not want:
+        bad.append(uid + ":fields")
+        continue
+    for cand in (os.path.join(OUT, uid, "qmt_internal_strategy_%s.py" % ver),
+                 os.path.join(OUT, "qmt_internal_strategy_%s.py" % ver)):
+        if os.path.isfile(cand):
+            if hashlib.sha256(open(cand, "rb").read()).hexdigest() != want:
+                bad.append(uid + ":sha")
+            break
+    else:
+        bad.append(uid + ":artifact")
+print("CARRIER_ACCTS=%d" % accts)
+print("CARRIER_BAD=%s" % (",".join(bad) if bad else "none"))
+PY
 READYZ_CODE="$(curl -ksS -o /tmp/readyz_deploy_probe.json -w '%{http_code}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null)"
 emit READYZ_CODE "$READYZ_CODE"
 if head -c 1 /tmp/readyz_deploy_probe.json 2>/dev/null | grep -q '{' && curl -ksS -o /dev/null -w '%{content_type}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null | grep -q 'application/json'; then

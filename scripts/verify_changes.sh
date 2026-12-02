@@ -33024,5 +33024,112 @@ done
 [ "${B288_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用，累计判定点 ${CNT288}）"
 
+# ── §289 §MULTI-TENANT-OPS（2026-12-02：运维面——回执带 uid / 逐账号验收 / 第20探针 / 花名册）──
+# 对应方案 §5.8 §289 的**已落地部分**（A4-1..A4-5；A4-6「新告警规则」按裁决**不新增**——
+# 告警总数仍 27，账号级信息由花名册 + 第 20 探针 + 回执 uid 三条读数承担，理由见方案同节注）。
+echo "==> 289 §MULTI-TENANT-OPS（fan-out unit / 回执 uid / 逐账号验收 / 第20探针 / 花名册）..."
+CNT289=0
+B289_FAILED=0
+fail289() {
+	echo "--- FAIL: §289 $*"
+	B289_FAILED=1
+}
+
+# ① systemd：ExecStart 换成 fan-out，且不再钉单一 OWNER_UID（容器是"循环账号"）。
+CNT289=$((CNT289 + 1))
+python3 - <<'PY' || fail289 "hotreload unit 仍是单账号形态（§289 ①）"
+import pathlib
+u = pathlib.Path("deploy/gz-ubuntu/quant-carrier-hotreload.service").read_text(encoding="utf-8")
+assert "carrier_bake_fanout_gz.py" in u
+assert "--account-uid" not in u, "unit 不该再钉单一账号"
+active = [l for l in u.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+assert not any(l.startswith("Environment=OWNER_UID=") for l in active), \
+    "单账号环境变量必须移除（账号由 auth.json 决定）"
+assert "Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build" in u
+PY
+
+# ② ACK 历史按 uid（1:N 之后它是一份共享账本，没有 uid 就分不清谁答的话）。
+CNT289=$((CNT289 + 1))
+python3 - <<'PY' || fail289 "回执历史缺 uid（§289 ②）"
+import pathlib
+s = pathlib.Path("internal/server/carrier.go").read_text(encoding="utf-8")
+assert '"at": carrierStamp(now), "uid": uid}' in s
+PY
+
+# ③ 逐账号验收脚本：按 uid 取回执、产物在 <uid>/（运营账号允许扁平兜底）、每账号四条 PASS。
+CNT289=$((CNT289 + 1))
+python3 - <<'PY' || fail289 "载体验收未按账号（§289 ③）"
+import pathlib
+s = pathlib.Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+for tag in ('ACCT|', 'ACCT_MAN_ART|', 'ACCT_ACK|', 'ACCT_APP|',
+            'carrier_manifest_$uid', 'carrier_artifact_$uid',
+            'carrier_applied_ack_$uid', 'carrier_applied_has_new_code_$uid'):
+    assert tag in s, "缺 " + tag
+assert 'acks[uid] = row' in s and 'legacy' in s, "回执必须按 uid 取（老格式只给运营账号兜底）"
+assert 'os.path.join(OUT, uid, "qmt_internal_strategy_%s.py" % ver)' in s
+PY
+CNT289=$((CNT289 + 1))
+V289=$( bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true )
+grep_q 'carrier_applied_has_new_code_u_a' V289 F || fail289 "逐账号验收自测没跑到（§289 ③）"
+
+# ④ 发版第 20 探针：每账号 manifest/产物齐全且 sha 匹配；只判不执行。
+CNT289=$((CNT289 + 1))
+python3 - <<'PY' || fail289 "第20探针缺段（§289 ④）"
+import pathlib
+v = pathlib.Path("scripts/verify_deploy_guangzhou_linux.sh").read_text(encoding="utf-8")
+for tag in ('probe "carrier_multitenant"', 'print("CARRIER_ACCTS=%d" % accts)',
+            'print("CARRIER_BAD=%s"', 'CARRIER_ACCTS=2', 'CARRIER_BAD=none',
+            'carrier_manifest.json', 'strategy_sha256'):
+    assert tag in v, "探针缺段：" + tag
+PY
+CNT289=$((CNT289 + 1))
+V289B=$( bash scripts/verify_deploy_guangzhou_linux.sh --selftest 2>&1 || true )
+grep_q 'PASS|carrier_multitenant|' V289B F || fail289 "第20探针自测未跑到（§289 ④）"
+
+# ⑤ 花名册：只给平台运营者（非运营者 nil），每行只读自己那本 manifest。
+CNT289=$((CNT289 + 1))
+python3 - <<'PY' || fail289 "花名册缺件或越权（§289 ⑤）"
+import pathlib
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "if s.isPlatformAdmin(r) {" in q and "carrierAccountsReadout(cntime.Now())" in q
+assert 'var roster []carrierAccountRow' in q, "非运营者必须是 nil（空表会被读成没有账号）"
+assert '"carrier_accounts": roster' in q and "CarrierAccounts: roster" in q
+c = pathlib.Path("internal/server/carrier.go").read_text(encoding="utf-8")
+assert "func (s *Server) carrierAccountsReadout(now time.Time) []carrierAccountRow" in c
+assert "s.carrierStateReadout(uid)" in c
+t = pathlib.Path("internal/server/tenants.go").read_text(encoding="utf-8")
+assert "u == nil || s.auth == nil" in t, "isPlatformAdmin 必须 fail-closed（否则最小装配下 panic）"
+PY
+CNT289=$((CNT289 + 1))
+G289_RC=0
+go test ./internal/server -run 'TestCarrierAccountsRoster' -count=1 >/dev/null 2>&1 || G289_RC=$?
+[ "$G289_RC" = "0" ] || fail289 "花名册行为腿未过（rc=${G289_RC}，§289 ⑤）"
+
+# ⑥ 前端花名册：整块只在有读数时渲染；未知不折成"已一致"；**不新增轮询**（沿用 loadQMT 的 60s）。
+CNT289=$((CNT289 + 1))
+python3 - <<'PY' || fail289 "花名册前端缺件（§289 ⑥）"
+import pathlib, re
+d = pathlib.Path("web/src/pages/Dashboard.jsx").read_text(encoding="utf-8")
+assert "CarrierFleetPanel" in d and "carrier_accounts" in d
+assert "setInterval" not in d.split("CarrierFleetPanel")[1][:600], "花名册不许自带定时器"
+p = pathlib.Path("web/src/components/CarrierFleetPanel.jsx").read_text(encoding="utf-8")
+assert "if (!Array.isArray(accounts) || accounts.length === 0) return null" in p
+code = "\n".join(l for l in p.splitlines() if not l.lstrip().startswith("//"))
+assert "已是最新" not in code, "组件文案里不许出现「已是最新」（剥掉注释后仍命中）"
+PY
+CNT289=$((CNT289 + 1))
+WEB289_RC=0
+(cd web && npx vitest run src/__tests__/carrier_fleet_20261202.test.jsx >/dev/null 2>&1) || WEB289_RC=$?
+[ "$WEB289_RC" = "0" ] || fail289 "花名册前端用例未过（rc=${WEB289_RC}，§289 ⑥）"
+
+# ⑦ 部署面：fan-out 脚本进 rsync 清单（否则 gz 上根本没有这个文件，unit 直接 203/EXEC）。
+CNT289=$((CNT289 + 1))
+grep -q 'scripts/carrier_bake_fanout_gz.py' deploy/gz-ubuntu/rsync_carrier_build.sh \
+	|| fail289 "rsync 清单缺 fan-out（§289 ⑦）"
+
+[ "${B289_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §289 §MULTI-TENANT-OPS 锁通过（fan-out unit / 回执 uid / 逐账号验收 / 第20探针 / 花名册含越权负锁，累计判定点 ${CNT289}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

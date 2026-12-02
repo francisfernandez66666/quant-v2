@@ -19,7 +19,9 @@ import (
 // isPlatformAdmin 报告当前请求用户是否平台运营者（admin 且归属 t_default）。
 func (s *Server) isPlatformAdmin(r *http.Request) bool {
 	u := userFromContext(r)
-	if u == nil {
+	if u == nil || s.auth == nil {
+		// s.auth 为 nil 只出现在"账户层未装配"的进程（单测/最小装配）：这里必须
+		// fail-closed 判 false，而不是让调用点各自去 nil 检查（漏一处就是 panic）。
 		return false
 	}
 	return s.auth.IsPlatformAdmin(u.ID)

@@ -16,7 +16,8 @@ import SentimentCard from '../components/SentimentCard.jsx'
 import { PriceCell, PctCell } from '../components/priceFormat.jsx' // §C7 行情来源契约（live/trigger/cost/none）
 import ExternalBrainTag from '../components/ExternalBrainTag.jsx' // §EXT-BRAIN-1104 外脑档位（还有没有手）
 import CarrierUpdatePanel from '../components/CarrierUpdatePanel.jsx' // §CARRIER-UPDATE 载体期望版/回执/人工触发
-import CarrierShadowPanel from '../components/CarrierShadowPanel.jsx' // §CARRIER-SHADOW 移植规则与引擎的按日对照（纯读数）
+import CarrierShadowPanel from '../components/CarrierShadowPanel.jsx'
+import CarrierFleetPanel from '../components/CarrierFleetPanel.jsx' // §CARRIER-SHADOW 移植规则与引擎的按日对照（纯读数）
 import FlowFactorCard from '../components/FlowFactorCard.jsx' // §FLOW-QUADRANT 云端净流入 + 量能读数（纯读数）
 import { canLiveTrading, canStrictAny, FUNDS_READ_PERMS } from '../utils/perm.js'
 
@@ -691,6 +692,10 @@ export default function Dashboard({ marketEnv = {} }) {
               不新开路由）。这块屏是「武装」按钮前面唯一的证据，纯读数、无任何动作；
               known=false 时组件自己显示「读数未知」，绝不显示 0 天。 */}
           {qmtState && <CarrierShadowPanel shadow={qmtState.carrier_shadow} />}
+          {/* §POSITION-LAYER A4-5：账号花名册（只读，同一份 /state 读数，不新开路由）。
+              非平台运营者后端给 null ⇒ 组件整块不渲染；轮询跟着 loadQMT 的 60s，不另起定时器
+              （§0926E2E-17A：首页新增轮询一律 ≥60s）。 */}
+          {qmtState && <CarrierFleetPanel accounts={qmtState.carrier_accounts} />}
         </div>
         </div>
       </Card>
