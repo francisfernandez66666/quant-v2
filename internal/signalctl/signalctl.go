@@ -29,19 +29,22 @@ import (
 	"sync"
 	"time"
 
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
 )
 
 // Channel 消费通道：实盘 / 模拟盘。一个信号在两通道各有独立裁定与探针状态。
+// §POSITION-LAYER B4：通道维度随卖出状态所有权一起落到 book，这里保留别名，
+// 外部调用点的 `signalctl.Channel` / `signalctl.ChannelLive` 逐字不改。
 // （Channel: the consumer side — live or paper; each has its own verdict & probe state.）
-type Channel string
+type Channel = book.Channel
 
 const (
 	// ChannelLive 实盘通道：裁定结果驱动真实下单执行器。
-	ChannelLive Channel = "live"
+	ChannelLive = book.ChannelLive
 	// ChannelPaper 模拟盘通道：裁定结果仅驱动纸面撮合，不影响实盘。
-	ChannelPaper Channel = "paper"
+	ChannelPaper = book.ChannelPaper
 )
 
 // Verdict 裁定结果三态：pass=放行交易、hold=持续性监测观察中（探针未满确认窗）、block=准入拒绝。
@@ -176,11 +179,11 @@ type probeKey struct {
 type Controller struct {
 	mu     sync.Mutex
 	probes map[probeKey]time.Time // 买入信号首次出现时刻（连续存在累计，消失即重置）
-	// §SELLPOINT-UNIFY 卖出裁决跨轮状态（键=通道+账号+代码；与买入探针同构，live/paper 隔离）。
-	// 由 JudgeSell 惰性建表，平仓/换仓由 PruneSellStates/ResetSell 清理（internal/signalctl/sell.go）。
-	sellStates map[sellKey]*sellState
-	ring       []Decision // 裁定留痕环形缓冲（最新在尾）
-	cap        int
+	// §POSITION-LAYER B4 卖出裁决状态的所有权已移到 book：这里只持读写口，
+	// 不再持 map 本体。平仓/换仓的清理仍由 PruneSellStates/ResetSell 转发给账本。
+	sellBook book.SellStateStore
+	ring     []Decision // 裁定留痕环形缓冲（最新在尾）
+	cap      int
 	// §D-2（GAP_VERIFY_20260917_PM）留痕落盘目录：非空时 record() 逐条追写
 	// verdicts-YYYYMMDD.jsonl（按日自然轮转），重启经 AttachAudit 回灌当日环——
 	// 此前纯内存 512 环，quant 任何一次重启即丢"为何没成交"的拦截原因。
@@ -193,8 +196,21 @@ type Controller struct {
 }
 
 // New 创建控制器（留痕环默认 512 条）。
+// 卖出状态账由 book 层建好注入：Controller 只拿接口，账本内存归 Book 所有。
 func New() *Controller {
-	return &Controller{probes: make(map[probeKey]time.Time), sellStates: make(map[sellKey]*sellState), cap: 512}
+	return &Controller{probes: make(map[probeKey]time.Time), sellBook: book.NewSellStateLedger(), cap: 512}
+}
+
+// sellStatesFor 取卖出状态账的读写口。
+// 零值 Controller（非 New 构造）惰性补一本账，保持改造前 map 的 nil 安全语义；
+// 初始化本身用 Controller 的锁保护，之后读改写都走账本自己的锁。
+func (c *Controller) sellStatesFor() book.SellStateStore {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sellBook == nil {
+		c.sellBook = book.NewSellStateLedger()
+	}
+	return c.sellBook
 }
 
 // auditFileFor 当日留痕 JSONL 路径（按 d.At 的本地日期分文件，跨日自动切换）。

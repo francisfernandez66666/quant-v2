@@ -199,6 +199,8 @@ SIGNAL_POOL_MAX = int(os.environ.get("SIGNAL_POOL_MAX", "1000"))  # owner 2026-1
 PARAMS_BASE_NAME = "local_executor_params.base.json"
 RUNTIME_PARAM_KEYS = frozenset((
     "hot_pool", "precalc", "symbols", "t_anchor_book", "t_macro",
+    # §A6-8/A6-11d（2026-12-02）：资产规格与账户准入集合、单票额度命名都按账号烘。
+    "asset_specs", "live_tradable_codes", "t_carrier_cap_pct",
     # §TP-LADDER-20261124：每只持仓的止盈梯子起点（战法/开仓日/Stage/峰值/止盈点），
     # 每轮由 bake_tp_plan 从 live.db 的成交重建——运行态，永远以本轮算出来的为准。
     "tp_plan",
@@ -379,6 +381,47 @@ def load_live():
         af = json.load(fh)
     rules = af if isinstance(af, list) else af.get("rules", [])
     return qc, rules
+
+
+# §A6-8（2026-12-02）：黄金资产规格与 internal/assetclass 同源的两张清单。
+# 实物金 ETF 14 只 T+0；黄金股 ETF 6 只 T+1（券商按股票型处理，不能一刀切）。
+PHYSICAL_GOLD_CODES = frozenset((
+    "518600", "518660", "518680", "518800", "518850", "518860", "518880", "518890",
+    "159812", "159830", "159831", "159834", "159934", "159937",
+))
+EQUITY_GOLD_CODES = frozenset((
+    "517400", "517520", "159321", "159315", "159322", "159562",
+))
+
+
+def gold_live_for_account():
+    """D5 双控：账号开关 + 平台白名单都成立才返回 True（缺省 False，fail-closed）。"""
+    try:
+        qc, _ = load_live()
+        rules = (qc or {}).get("rules") or {}
+        qmt = rules.get("qmt") or {}
+        runtime = rules.get("runtime") or {}
+        approved = runtime.get("gold_live_approved_uids") or []
+        return bool(qmt.get("gold_live_enabled")) and ACCOUNT_UID in approved
+    except Exception:
+        return False
+
+
+def bake_asset_specs():
+    """按账号烘资产规格与准入集合；黄金关时 live_tradable_codes 只含 A 股标记。"""
+    specs = {
+        "a_share": {"lot_size": 100, "t_plus_n": 1},
+        "gold_etf": {
+            "physical": sorted(PHYSICAL_GOLD_CODES),
+            "equity": sorted(EQUITY_GOLD_CODES),
+            "t_plus_n": {"physical": 0, "equity": 1},
+            "lot_size": 100, "price_tick": 0.001, "limit_pct": 10,
+        },
+    }
+    tradable = ["a_share"]
+    if gold_live_for_account():
+        tradable.append("gold_etf")
+    return specs, tradable
 
 
 def extract_bullish():
@@ -978,6 +1021,16 @@ def bake_t_macro():
         # 0 是合法的平盘读数，不是缺失——缺失用 index_source 空来判断。
         if funds.get("index_change_pct") is not None:
             out["index_change_pct"] = float(funds["index_change_pct"])
+        # §A6-11c（2026-12-02）：账户级 T 池读数随本账号产物下发。src=off 时只出数不切口径；
+        # 盒侧只有 identity_enabled 为真且 remain 有效才按池限流，缺键即 fail-closed。
+        src = funds.get("t_pool_src")
+        if src is not None:
+            out["t_pool_src"] = str(src)
+            out["t_pool_identity_enabled"] = bool(str(src) != "off")
+            out["t_pool_formula"] = "total_minus_max_dynamic_strategic"
+        for _pk in ("t_pool_room", "t_pool_gold_strategic", "t_pool_remain", "t_pool_quota_scale"):
+            if funds.get(_pk) is not None:
+                out[_pk] = float(funds[_pk])
         # market_state 账本暂无；缺失时沙箱 market_state gate 走 abstain（放行），
         # 这是设计语义：不把"没读到位"伪装成"读到牛市/熊市"。
         if funds.get("market_state") is not None:
@@ -1804,12 +1857,58 @@ def publish_carrier(art_path, ver, sha_art, intraday_priority):
     return manifest
 
 
+def _publish_pending_path():
+    """A7 两阶段：烘焙阶段的发布意图落在本账号目录，发布阶段才消费。"""
+    return os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "carrier_publish_pending.json")
+
+
+def publish_pending():
+    """只做发布：把 bake-only 留下的意图写到 manifest / 盒子触发链，幂等消费。"""
+    path = _publish_pending_path()
+    pending = _read_json(path, {}) or {}
+    art = pending.get("art_path") or ""
+    if not art or not os.path.exists(art):
+        die("publish_pending_missing_artifact")
+    ver = str(pending.get("version") or "")
+    sha_art = str(pending.get("sha") or "")
+    if not ver or not sha_art:
+        die("publish_pending_bad_shape")
+    publish_carrier(art, ver, sha_art, bool(pending.get("intraday")))
+    if pending.get("buys") is not None:
+        try:
+            json.dump(pending["buys"], open(BUY_STATE_PATH, "w", encoding="utf-8"))
+        except OSError as exc:
+            print("HOTRELOAD_BUY_STATE_FAIL %s" % type(exc).__name__)
+    state_sha_write(str(pending.get("state_sha") or ""))
+    req = pending.get("side_request") or {}
+    if pending.get("reversal") and bool(req) is False:
+        ssh_intraday_trigger(ver)
+    if req:
+        req_id = str(req.get("request_id") or "")
+        if req_id:
+            _atomic_json(SIDE_POLICY_PENDING, {req_id: ver})
+        ok, tail = ssh_intraday_trigger(ver)
+        if not ok:
+            print("HOTRELOAD_SIDE_POLICY_SSH_FAIL request_id=%s version=%s" % (req_id, ver))
+            return 3
+        if "intraday_skip" in (tail or ""):
+            mark_side_policy_deferred(req_id, ver, req, tail)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    print("HOTRELOAD_GZ_PUBLISHED_PENDING version=%s sha=%s" % (ver, sha_art))
+    return 0
+
+
 def _main_impl():
     """烘焙发布主流程：快照重建 → 双派生（漂移 ABORT）→ 利空归因/利好池/D1 资讯闸
     烘参 → 版本 bump → 10 闸构建 → 发布产物+manifest → SSH 兜底触发。sha 无变化
     时 NOTHING_TO_DO 幂等空轮；--force 跳过 sha 比对（事故恢复/试点实测用）。"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="skip sha compare")
+    ap.add_argument("--bake-only", action="store_true", help="bake artifact and stage publish intent, do not publish manifest")
+    ap.add_argument("--publish-only", action="store_true", help="publish the staged intent from the previous bake-only run")
     ap.add_argument("--urgent-side-policy", action="store_true", help="process 13:00 side-policy request immediately")
     # §POSITION-LAYER A1-1：本进程服务的账号。值在 import 期已由 `_early_account_uid`
     # 解析过（路径常量都按它拼好了），这里只是为了 argparse 认识这个开关、并在
@@ -1823,6 +1922,8 @@ def _main_impl():
     if not os.path.isdir(BUILD_DIR):
         die("build_dir_missing:" + BUILD_DIR)
     os.chdir(BUILD_DIR)
+    if args.publish_only:
+        return publish_pending()
 
     # §SIDE-POLICY-DEFER 2026-11-27（现场：加急请求整天重烘）：盒子在
     # `intraday_priority=false` 时对盘中投递一律 `intraday_skip_no_priority`（rc=0 但
@@ -1937,8 +2038,10 @@ def _main_impl():
     # 在 sha 之前算，确保任一变化都会触发重烘投递——否则盒子上永远拿不到新锚点/新宏观。
     t_anchor_book = bake_t_anchor_book()
     t_macro = bake_t_macro()
+    asset_specs, live_tradable_codes = bake_asset_specs()
     t_bake_digest = hashlib.sha256(json.dumps(
-        {"a": t_anchor_book, "m": t_macro, "c": T_SIGNAL_CODES}, ensure_ascii=True,
+        {"a": t_anchor_book, "m": t_macro, "c": T_SIGNAL_CODES,
+         "s": asset_specs, "t": live_tradable_codes}, ensure_ascii=True,
         sort_keys=True).encode()).hexdigest()[:16]
     # §FLOW-SNAPSHOT：资金流快照（30 分钟节流重算；只有实质变化才换 digest）。
     # 必须在 sha 之前算：否则"资金流变了但白名单没变"会被 sha 闸拦成 NOTHING_TO_DO，
@@ -2109,6 +2212,12 @@ def _main_impl():
     # 空表/空宏观是安全的：沙箱 t_gate_open 会 fail-closed 停开 T（不会瞎下）。
     doc2["params"]["t_anchor_book"] = t_anchor_book
     doc2["params"]["t_macro"] = t_macro
+    # §A6-8/A6-11d：资产规格（含黄金两个子类 T+N）与账号准入集合按账号烘；
+    # t_carrier_cap_pct 与云端 t_intraday_cap_pct 各有名字，发布当天值仍是 30 / 50。
+    doc2["params"]["asset_specs"] = asset_specs
+    doc2["params"]["live_tradable_codes"] = live_tradable_codes
+    doc2["params"]["t_carrier_cap_pct"] = float(
+        (doc2["params"].get("t_intraday_cap_pct") or 30))
     doc2["params"]["tp_plan"] = tp_plan
     doc2["params"]["t_signal_codes"] = dict(T_SIGNAL_CODES)
     # §FLOW-SNAPSHOT：写资金流快照（含 baked_at，供载体判 TTL）。没有可用快照时
@@ -2181,6 +2290,17 @@ def _main_impl():
     release_version(reservation)
 
     # 5) 本地发布：产物 + manifest（与 publish_carrier.sh 的三值同源语义一致）
+    if args.bake_only:
+        _atomic_json(_publish_pending_path(), {
+            "version": ver, "sha": sha_art, "art_path": art_path,
+            "state_sha": sha, "buys": sorted(buys_now),
+            "intraday": bool(reversal_events) or bool(new_buys)
+            or bool(flow_changed) or bool(side_changed),
+            "reversal": bool(reversal_events), "side_request": side_request,
+        })
+        print("HOTRELOAD_GZ_BAKED_ONLY version=%s sha=%s pending=%s" % (
+            ver, sha_art, _publish_pending_path()))
+        return 0
     publish_carrier(art_path, ver, sha_art,
                     bool(reversal_events) or bool(new_buys)
                     or bool(flow_changed) or bool(side_changed))

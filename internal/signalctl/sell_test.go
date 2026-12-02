@@ -39,10 +39,21 @@ func judge(c *Controller, code string, in SellInput, now time.Time) *SellDisposa
 	return c.JudgeSell(ChannelLive, "u1", in, Policy{}, now)
 }
 
+// sellStateOf 夹具直读 book 账本：只换访问方式（map 下标 → 账本读口），断言不变。
+func sellStateOf(c *Controller, key sellKey) (*sellState, bool) {
+	st := c.sellStatesFor().State(key)
+	return st, st != nil
+}
+
+// sellStatesLen 夹具读账本条数（改的只是访问方式）。
+func sellStatesLen(c *Controller) int {
+	return c.sellStatesFor().Len()
+}
+
 // stateOf 取内部状态（同包测试特权）。
 func stateOf(t *testing.T, c *Controller, code string) *sellState {
 	t.Helper()
-	s, ok := c.sellStates[sellKey{ChannelLive, "u1", code}]
+	s, ok := sellStateOf(c, sellKey{Ch: ChannelLive, Account: "u1", Code: code})
 	if !ok {
 		t.Fatalf("代码 %s 无裁决状态", code)
 	}
@@ -448,7 +459,7 @@ func TestSellInvalidPriceNoConclusion(t *testing.T) {
 	if d := judge(c, "600015", sellIn("600015", 0), st(10, 0)); d != nil {
 		t.Fatal("无效价格不应建态")
 	}
-	if _, ok := c.sellStates[sellKey{ChannelLive, "u1", "600015"}]; ok {
+	if _, ok := sellStateOf(c, sellKey{Ch: ChannelLive, Account: "u1", Code: "600015"}); ok {
 		t.Fatal("无效价格首见不得落状态")
 	}
 }
@@ -460,17 +471,17 @@ func TestSellPruneAndReset(t *testing.T) {
 	c.JudgeSell(ChannelPaper, "u1", sellIn("600021", 9.25), Policy{}, st(10, 0))
 	c.JudgeSell(ChannelLive, "u2", sellIn("600022", 9.25), Policy{}, st(10, 0))
 	c.PruneSellStates(ChannelLive, "u1", map[string]bool{"600099": true})
-	if _, ok := c.sellStates[sellKey{ChannelLive, "u1", "600021"}]; ok {
+	if _, ok := sellStateOf(c, sellKey{Ch: ChannelLive, Account: "u1", Code: "600021"}); ok {
 		t.Fatal("live/u1 已不在持仓应被清理")
 	}
-	if _, ok := c.sellStates[sellKey{ChannelPaper, "u1", "600021"}]; !ok {
+	if _, ok := sellStateOf(c, sellKey{Ch: ChannelPaper, Account: "u1", Code: "600021"}); !ok {
 		t.Fatal("paper 通道状态不得被 live 清理误删")
 	}
-	if _, ok := c.sellStates[sellKey{ChannelLive, "u2", "600022"}]; !ok {
+	if _, ok := sellStateOf(c, sellKey{Ch: ChannelLive, Account: "u2", Code: "600022"}); !ok {
 		t.Fatal("其他账号状态不得被误删")
 	}
 	c.ResetSell()
-	if len(c.sellStates) != 0 {
+	if sellStatesLen(c) != 0 {
 		t.Fatal("ResetSell 应清空全部状态")
 	}
 }

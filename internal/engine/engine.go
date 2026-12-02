@@ -249,6 +249,10 @@ type Engine struct {
 	scanner        *data.SectorScanner     // 板块扫描器（板块名单索引，板块验真与归因校验依赖）
 
 	userID string // 账号 ID（多账号独立引擎：该引擎只计算本账号的信号/评分）（Account ID; in multi-account mode this engine computes only this account's signals/分 scores）
+	// A3-3：该引擎是否为"实盘专属"（share_engine_live 关闭且名额已批）。
+	// 只有专属引擎的实盘归属才是 userID；共享引擎仍走 primaryMember（管理员成员），
+	// 这样开关缺省开时今天的行为逐字不变。
+	liveOwnerID string
 	// §WMQ-1（20260917）：共享引擎的 QMT 配置热同步源账号（首建/管理员成员，registry 注入）。
 	// 旧行为：共享引擎 userID=="" 时 syncAccountConfig 直接 return——QMT 配置从不进入
 	// 待生效队列 QueueConfigUpdate，交易时段 ApplyPendingConfig 无可消费、executor
@@ -1027,6 +1031,25 @@ func (e *Engine) memberIDs() []string {
 	return []string{""}
 }
 
+// SetLiveOwnerID 由 registry 在构建实盘专属引擎时钉死归属账号；共享引擎保持空串。
+func (e *Engine) SetLiveOwnerID(uid string) {
+	e.mu.Lock()
+	e.liveOwnerID = uid
+	e.mu.Unlock()
+}
+
+// liveOwner 所有实盘归属点（账本 / QMT 控制器 / T 账本 / 资金帧）的唯一取主入口。
+// 共享引擎（缺省）仍返回 primaryMember ⇒ 今天的行为不变；专属引擎返回自己的 userID。
+func (e *Engine) liveOwner() string {
+	e.mu.RLock()
+	dedicated := e.liveOwnerID
+	e.mu.RUnlock()
+	if dedicated != "" {
+		return dedicated
+	}
+	return e.primaryMember()
+}
+
 // primaryMember 返回主账号（首个成员）：实盘账本/QMT 控制器等"单一归属"资源的默认主体。
 // §P1-4 多成员时优先返回管理员成员（friends 共享引擎里主账号应是创建者/管理员），
 // 无管理员时回退首个成员，单成员/独占引擎回退 userID。
@@ -1540,7 +1563,7 @@ func (e *Engine) paperSignals(emit []combat_agent.Signal, exit []combat_agent.Si
 	if pe != nil && pe.Enabled() && data.IsFullTradingHours(time.Now()) {
 		// §SIGNAL_CONTROLLER：全局回退账本同样先过控制器 paper 通道（多账号 registry 路径已裁定，
 		// 此回退供无 registry 单引擎场景，准入语义一致、不留旁路）。
-		pe.OnSignals(e.filterPaperAdmitted(e.primaryMember(), combined, time.Now()), quotes)
+		pe.OnSignals(e.filterPaperAdmitted(e.liveOwner(), combined, time.Now()), quotes)
 	}
 }
 
@@ -1958,7 +1981,7 @@ func (e *Engine) atrRiskBudgetQty(sig combat_agent.Signal, price, riskPct float6
 	uid := e.userID
 	e.mu.RUnlock()
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	if st == nil || uid == "" {
 		return 0, 0, false
@@ -2061,7 +2084,7 @@ const shadowTargetRatio = 0.50
 // 调用方按"无 T 腿"处理——这只在纯内存/单测环境出现，生产恒有目录。
 func (e *Engine) tLiveFor(uid string) *tLiveStore {
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	e.mu.RLock()
 	rg, root := e.tLiveReg, e.accountsRoot
@@ -2124,7 +2147,7 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 	mkt := e.marketAPI
 	e.mu.RUnlock()
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	if st == nil || uid == "" || mkt == nil {
 		log.Printf("[qmt] %s §DYN-SIZE-v3 动态预算跳过：账本/账号/行情未就绪", sig.Code)
@@ -3350,7 +3373,7 @@ func (e *Engine) paperMark(quotes map[string]*data.StockInfo) {
 	if pe != nil && pe.Enabled() && data.IsFullTradingHours(time.Now()) {
 		// §F-3（方案甲）：单机回退账本同样每轮注入定权上下文（与共享引擎路径同口径，
 		// 避免两套部署形态在"目标仓位是否执法"上分叉）。
-		e.injectPaperSizing(e.primaryMember(), pe)
+		e.injectPaperSizing(e.liveOwner(), pe)
 		// §纸面估值修复：持仓不在 5s 快照池时用最近收盘价回填估值价，避免 Mark 恒 0 → 现价0/浮亏-100%。
 		// English: backfill marks from the last daily close for held codes missing from the live snapshot,
 		// so a held position never displays 0.00 / -100%.
@@ -3364,7 +3387,7 @@ func (e *Engine) paperMark(quotes map[string]*data.StockInfo) {
 		// 配置也只会从那个身份读（与 sell_shadow 的 report 分组回退同口径）。
 		// English: same per-round T-round hook for the single-engine fallback deployment; the account is
 		// the primary member, since that book only ever serves one identity.
-		e.runIntradayT(e.primaryMember(), pe, quotes)
+		e.runIntradayT(e.liveOwner(), pe, quotes)
 	}
 }
 
@@ -5651,7 +5674,7 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 	// 两处都走 regimeForAccount 的同一份快照，不会出现"主循环放宽、近实时收紧"的双口径。
 	// §DYN-SIZE P6：主循环同样先落当日权益点（日级去重），保证账户级 MaxDrawdown 读数当天就绪。
 	e.recordDailyEquitySnapshot()
-	alertRegime := e.regimeForAccount(e.primaryMember())
+	alertRegime := e.regimeForAccount(e.liveOwner())
 	e.combatAgent.SetMarketStopContext(alertRegime.SizeCfg, alertRegime.IndexChangePct, alertRegime.IndexTrendBroken)
 	// §多账号隔离（2026-11-11 owner「个人数据强相关的都要带 userid」）：提醒生产者只喂
 	// **归属自己**的账本视图——成员账号（如 facai）手动账/report 行的减仓/止盈止损提醒
@@ -7035,7 +7058,7 @@ func (e *Engine) sectorLinkageObserve(pool []data.LimitUpStock) {
 // 因为行情门是"这一台引擎跑的市场状态"，不是某个账号的偏好。
 // English: account-level TConfig for engine-scoped reads (e.g. the regime gate master switch).
 func (e *Engine) tConfig() config.TConfig {
-	return e.sizingConfigFor(e.primaryMember()).T
+	return e.sizingConfigFor(e.liveOwner()).T
 }
 
 // tRegimeGateEnabled T 行情门总开关（§W-09，默认 true）。
@@ -7314,7 +7337,7 @@ func (e *Engine) todayRegimeSeed(now time.Time) (string, string) {
 // account-independent market regime.
 func (e *Engine) regimeForAccount(uid string) signalctl.Regime {
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	r := e.currentRegime()
 	// §A1（2026-10-22）：3 秒缓存只保留静态/昂贵读数；动态字段每次按最新 last* 覆盖，
@@ -7411,7 +7434,7 @@ func (e *Engine) accountSizingProbe(uid string) (int, float64, float64, bool) {
 		return 0, 0, 0, false
 	}
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	cfg := config.DefaultSizingConfig()
 	if cm != nil {
@@ -7461,7 +7484,7 @@ func (e *Engine) recordDailyEquitySnapshot() {
 	if st == nil {
 		return
 	}
-	uid := e.primaryMember()
+	uid := e.liveOwner()
 	if uid == "" {
 		return
 	}

@@ -40,49 +40,23 @@ import (
 	"fmt"
 	"time"
 
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 )
 
-// SellLine 单持仓当前锁定的判定线类型。
-// （SellLine: the discipline line a position has locked onto.）
-type SellLine int
+// SellLine 判定线类型：§POSITION-LAYER B4 随状态所有权一起落到 book，
+// 这里保留类型别名与常量别名，外部调用点（`signalctl.SellLineTakeProfit` 等）逐字不改。
+type SellLine = book.SellLine
 
 const (
-	// SellLineNone 未命中任何判定线。
-	SellLineNone SellLine = iota
-	// SellLineStopLoss 止损线（浮亏 ≥ StopLossPct）。
-	SellLineStopLoss
-	// SellLineTakeProfit 止盈线（盈利 ≥ TakeProfitPct）。
-	SellLineTakeProfit
-	// SellLineTrail 移动止盈线（有利润后自最高价回撤 ≥ MaxPullbackPct）。
-	SellLineTrail
-	// SellLineDeepBreach 深破兜底（浮亏 ≥ StopLossPct×DeepStopMult）。
-	SellLineDeepBreach
-	// SellLineReduce 减仓线（浮亏 ≥ ReducePct，默认 −3）——§STOP-LADDER 阶梯的第一级。
-	// 刻意**追加在末尾**而不是插在 StopLoss 后面：枚举值只在本进程内存状态里流转，但把既有值
-	// 整体挪一位会让任何一处按数字落盘/对照的旧读数静默改义；追加则零迁移。
-	// English: the trim step of the §STOP-LADDER; appended last so no existing numeric value moves.
-	SellLineReduce
+	SellLineNone       = book.SellLineNone
+	SellLineStopLoss   = book.SellLineStopLoss
+	SellLineTakeProfit = book.SellLineTakeProfit
+	SellLineTrail      = book.SellLineTrail
+	SellLineDeepBreach = book.SellLineDeepBreach
+	SellLineReduce     = book.SellLineReduce
 )
-
-// String 判定线中文名（留痕/理由文案用）。
-func (l SellLine) String() string {
-	switch l {
-	case SellLineStopLoss:
-		return "止损线"
-	case SellLineTakeProfit:
-		return "止盈线"
-	case SellLineTrail:
-		return "移动止盈"
-	case SellLineDeepBreach:
-		return "深破兜底"
-	case SellLineReduce:
-		return "减仓线"
-	default:
-		return "未触线"
-	}
-}
 
 // 利空验证等级（§八护栏4：Blocked 验证等级绑定处置权限）。
 // 未触线的利空一律无处置资格；触线即时硬清仅认 BearVerifiedDual。
@@ -164,40 +138,11 @@ const (
 // StageSell 卖出裁决留痕层名（Decision.Stage）。
 const StageSell = "sell_discipline"
 
-// sellState 单持仓跨轮状态（原 trading.PositionState 的继承者，新增延长持有计数）。
-type sellState struct {
-	Line        SellLine
-	FirstTouch  time.Time
-	SettleStart time.Time // 当前结算点（固定栅格，不随价格滚动重置——边界⑤；延持退役后只会被解锁清零）
-	WindowMin   int
-	Settled     bool
-	Confirmed   bool
-	// ConfirmedAction 确认时固化的处置动作（close/trim）。重放必须与首结论逐字节一致——
-	// 旧实现按当前价重算 trim/close，价格更深会把半平翻成全平，执行层幂等语义被破坏。
-	ConfirmedAction string
-	// ConfirmedAt 结论确认发生的时刻——§0926E2E-11A 重放新鲜度闸的判据（只重放确认当日）。
-	ConfirmedAt time.Time
-	HighPrice   float64
-	// Extends 已延持次数。**§SELL-LEG-GUARD D-8 起恒为 0**：延持已退役（信号改为"挪线"），
-	// 字段保留只为兼容存量读数与旧断言（`MaxExtends` 键同理保留解析、不再参与判定）。
-	// English: always 0 since D-8 (deferral retired); kept for readout/assert compatibility.
-	Extends int
-	// ShiftDir 最近一轮生效的信号位移方向（+1 做多 / -1 做空 / 0 无信号）。
-	// 与 ShiftCapped 一起构成 `line_shift` 读数的分子：延持退役之后，"信号在但没挪线"与
-	// "根本没信号"只看盈亏是分不出来的。
-	// English: direction of the signal shift in force this round (+1 bull / -1 bear / 0 none).
-	ShiftDir int
-	// ShiftCapped 最近一轮位移是否撞到封顶（D-6 清仓 1 个点 / 总量 3 个点）。
-	// English: whether the shift hit its cap this round.
-	ShiftCapped bool
-}
-
-// sellKey 卖出状态键：(通道, 账号, 代码)——与买入探针同构，live/paper 天然隔离。
-type sellKey struct {
-	ch      Channel
-	account string
-	code    string
-}
+// sellState / sellKey：状态本体与键的所有权已移到 book（§POSITION-LAYER B4）。
+// 这里用别名保留包内原名：判定内核继续按原字段名原地改指针，
+// 既有夹具的 `sellState{...}` 写法逐字可用；键构造按 vet 的跨包要求改为带字段名。
+type sellState = book.SellState
+type sellKey = book.SellKey
 
 // sellParams 裁决参数（默认值兜底后的一次性快照）。maxExt=延持次数上限——**§SELL-LEG-GUARD D-8
 // 起已退役**（信号改为"挪线"，不再有"越线后待在线外等"），字段与配置键保留解析只为兼容存量
@@ -456,72 +401,79 @@ func (c *Controller) JudgeSellView(ch Channel, account string, in SellInput, pol
 		p.flowWeight = flowW
 	}
 
-	key := sellKey{ch, account, in.Code}
+	key := sellKey{Ch: ch, Account: account, Code: in.Code}
 
-	c.mu.Lock()
-	if c.sellStates == nil {
-		c.sellStates = map[sellKey]*sellState{}
-	}
-	prev, existed := c.sellStates[key]
-	// §H2（2026-09-22 修复批）：sellProbe 对传入状态**原地修改**并返回同一指针，
-	// 旧实现直接拿 prev 做跃迁比较 → `st.Line != prev.Line`/Settled/SettleStart 三判据
-	// 恒假，除首见外的所有跃迁（进窗锁定、位移解窗、深破升级）都不入裁定环，
-	// 留痕面只剩处置、观察面全盲。比较前先值拷贝一份旧快照。
-	// English: §H2 — sellProbe mutates the given state in place and returns the same pointer;
-	// snapshot prev by value before the call, otherwise the transition-detection compares a
-	// struct with itself and every hold-stage record silently vanishes.
-	var prevSnap sellState
-	if prev != nil {
-		prevSnap = *prev
-	}
-	st, disposal, holdReason := sellProbe(prev, in, now, p)
-	if st == nil {
-		// 价格无效等不可裁决轮次：状态原样保留（含首见时的占位不落）。
-		c.mu.Unlock()
-		return SellVerdict{}
-	}
-	c.sellStates[key] = st
-	// 留痕只在状态跃迁时打点（5s 探针节奏下"窗内等待"重复态不入环防刷屏）；处置必留痕。
-	record := Decision{Channel: ch, Account: account, Code: in.Code, Strategy: "卖出纪律", SKey: "sell_discipline", At: now, Stage: StageSell}
-	switch {
-	case disposal != nil:
-		record.Verdict = VerdictPass
-		record.Reason = disposal.Reason
-	case !existed || st.Line != prevSnap.Line || !st.SettleStart.Equal(prevSnap.SettleStart) || st.Settled != prevSnap.Settled:
-		if holdReason != "" {
-			record.Verdict = VerdictHold
-			record.Reason = holdReason
+	// §POSITION-LAYER B4：账本归 book 持有，Controller 只通过接口读写。
+	// Update 把"取旧指针 → 内核原地改 → 写回"圈在同一把账本锁里；
+	// 下面这段判定与留痕代码逐字沿用旧实现，仅把锁的宿主从 Controller 换成账本。
+	var st *sellState
+	var disposal *SellDisposal
+	var holdReason string
+	var record Decision
+	c.sellStatesFor().Update(key, func(prev *sellState) (*sellState, bool) {
+		existed := prev != nil
+		// §H2（2026-09-22 修复批）：sellProbe 对传入状态**原地修改**并返回同一指针，
+		// 旧实现直接拿 prev 做跃迁比较 → `st.Line != prev.Line`/Settled/SettleStart 三判据
+		// 恒假，除首见外的所有跃迁（进窗锁定、位移解窗、深破升级）都不入裁定环，
+		// 留痕面只剩处置、观察面全盲。比较前先值拷贝一份旧快照。
+		// English: §H2 — sellProbe mutates the given state in place and returns the same pointer;
+		// snapshot prev by value before the call, otherwise the transition-detection compares a
+		// struct with itself and every hold-stage record silently vanishes.
+		var prevSnap sellState
+		if prev != nil {
+			prevSnap = *prev
 		}
-	}
-	// §DYN-SIZE P2 卖出加权留痕：命中即挂档位 + 触发条件（影子期标 [shadow]，只观察不下发）；
-	// 处置理由前置档位前缀——审计侧要能一眼分清"基准口径卖的"与"加权口径卖的"。
-	if boost != "" {
-		record.SellBoost = boost
-		record.SizingReasons = boostReasons
-		if boostShadow {
-			record.Shadow = true
-			record.SizingReasons = append([]string{"[shadow]拟加权"}, boostReasons...)
-		} else if disposal != nil {
-			disposal.Reason = "[" + boost + "卖出加权] " + disposal.Reason
+		st, disposal, holdReason = sellProbe(prev, in, now, p)
+		if st == nil {
+			// 价格无效等不可裁决轮次：状态原样保留（含首见时的占位不落）。
+			return nil, false
+		}
+		// 留痕只在状态跃迁时打点（5s 探针节奏下"窗内等待"重复态不入环防刷屏）；处置必留痕。
+		record = Decision{Channel: ch, Account: account, Code: in.Code, Strategy: "卖出纪律", SKey: "sell_discipline", At: now, Stage: StageSell}
+		switch {
+		case disposal != nil:
+			record.Verdict = VerdictPass
 			record.Reason = disposal.Reason
+		case !existed || st.Line != prevSnap.Line || !st.SettleStart.Equal(prevSnap.SettleStart) || st.Settled != prevSnap.Settled:
+			if holdReason != "" {
+				record.Verdict = VerdictHold
+				record.Reason = holdReason
+			}
 		}
-	}
-	// §FLOW-FACTOR 卖出加权留痕：命中即挂权重（影子期标 [shadow]，只观察不下发）；处置理由
-	// 前置前缀——审计侧要能分清"基准口径卖的"与"净流出加权卖的"。
-	if flowW > 0 && flowW < 1 {
-		note := fmt.Sprintf("净流出卖出加权窗长×%.2f", flowW)
-		if flowShadow {
-			record.Shadow = true
-			record.SizingReasons = append(record.SizingReasons, "[shadow]"+note)
-		} else {
-			record.SizingReasons = append(record.SizingReasons, note)
-			if disposal != nil {
-				disposal.Reason = "[净流出加权] " + disposal.Reason
+		// §DYN-SIZE P2 卖出加权留痕：命中即挂档位 + 触发条件（影子期标 [shadow]，只观察不下发）；
+		// 处置理由前置档位前缀——审计侧要能一眼分清"基准口径卖的"与"加权口径卖的"。
+		if boost != "" {
+			record.SellBoost = boost
+			record.SizingReasons = boostReasons
+			if boostShadow {
+				record.Shadow = true
+				record.SizingReasons = append([]string{"[shadow]拟加权"}, boostReasons...)
+			} else if disposal != nil {
+				disposal.Reason = "[" + boost + "卖出加权] " + disposal.Reason
 				record.Reason = disposal.Reason
 			}
 		}
+		// §FLOW-FACTOR 卖出加权留痕：命中即挂权重（影子期标 [shadow]，只观察不下发）；处置理由
+		// 前置前缀——审计侧要能分清"基准口径卖的"与"净流出加权卖的"。
+		if flowW > 0 && flowW < 1 {
+			note := fmt.Sprintf("净流出卖出加权窗长×%.2f", flowW)
+			if flowShadow {
+				record.Shadow = true
+				record.SizingReasons = append(record.SizingReasons, "[shadow]"+note)
+			} else {
+				record.SizingReasons = append(record.SizingReasons, note)
+				if disposal != nil {
+					disposal.Reason = "[净流出加权] " + disposal.Reason
+					record.Reason = disposal.Reason
+				}
+			}
+		}
+		return st, true
+	})
+	if st == nil {
+		// 不可裁决轮次：账本未写、不留痕、不出卡（与改造前早退逐字等价）。
+		return SellVerdict{}
 	}
-	c.mu.Unlock()
 	if record.Verdict != "" {
 		c.record(record)
 	}
@@ -547,9 +499,7 @@ func (c *Controller) JudgeSell(ch Channel, account string, in SellInput, pol Pol
 // English: §N-7 — read-only accessor for the kernel's live trailing-stop anchor (the high it has
 // raised during this process), so the engine can persist it back to the ledger.
 func (c *Controller) SellHighAnchor(ch Channel, account, code string) float64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if st := c.sellStates[sellKey{ch, account, code}]; st != nil {
+	if st := c.sellStatesFor().State(sellKey{Ch: ch, Account: account, Code: code}); st != nil {
 		return st.HighPrice
 	}
 	return 0
@@ -558,20 +508,15 @@ func (c *Controller) SellHighAnchor(ch Channel, account, code string) float64 {
 // PruneSellStates 清理该通道/账号下本轮已不在持仓的裁决状态（重新入场从零开始）。
 // English: drop sell-judge states for codes no longer held (re-entry starts fresh).
 func (c *Controller) PruneSellStates(ch Channel, account string, held map[string]bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k := range c.sellStates {
-		if k.ch == ch && k.account == account && !held[k.code] {
-			delete(c.sellStates, k)
-		}
-	}
+	c.sellStatesFor().Prune(func(k sellKey) bool {
+		// 键字段随所有权迁到 book 后改为导出字段，隔离口径逐字不变。
+		return k.Ch == ch && k.Account == account && !held[k.Code]
+	})
 }
 
 // ResetSell 清空全部卖出裁决状态（引擎重启/账号切换用；nil 安全）。
 func (c *Controller) ResetSell() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sellStates = nil
+	c.sellStatesFor().Reset()
 }
 
 // sellProbe 纯函数裁决内核：返回更新后的状态 + 处置单（pass）或观察/解窗理由（hold）。

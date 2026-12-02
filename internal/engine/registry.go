@@ -1082,6 +1082,10 @@ func (r *Registry) GetOrCreate(userID string) *Engine {
 
 	// 无匹配共享引擎 → 构建新引擎（构建在锁外，避免持锁做耗时工作）
 	e := r.build(userID)
+	// A3-3：实盘专属引擎把归属钉在userID，后续35处实盘点统一问 liveOwner()。
+	if dedicated && r.accountIsLive(userID) {
+		e.SetLiveOwnerID(userID)
+	}
 	r.mu.Lock()
 	// §E5 修复：构建期间同指纹用户 B 可能已先注册——二次检查，丢弃重复引擎，
 	// 否则相同配置算两遍且两引擎流水线各自为政。

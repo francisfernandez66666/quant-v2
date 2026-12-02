@@ -255,7 +255,7 @@ func (e *Engine) runIntradayTLive(uid string, ctrl *trading.Controller, quotes m
 		return
 	}
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	if !data.IsActiveSession(now) {
 		return
@@ -472,7 +472,7 @@ func (e *Engine) publishTFundsHeartbeat(uid string) {
 		return
 	}
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	st := e.tLiveFor(uid)
 	ctrl := e.QMTController()

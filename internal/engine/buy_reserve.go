@@ -50,7 +50,7 @@ func (e *Engine) budgetUID() string {
 	if u != "" {
 		return u
 	}
-	return e.primaryMember()
+	return e.liveOwner()
 }
 
 // reserveBuyBudget 记一笔预占。signalID 与账号一起作键：共享引擎可能同时服务多个成员，
@@ -73,7 +73,7 @@ func (e *Engine) reserveBuyBudgetForCode(uid, signalID string, amount float64, c
 		return
 	}
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -111,7 +111,7 @@ func (e *Engine) releaseBuyBudget(uid, signalID string) {
 		return
 	}
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -130,7 +130,7 @@ func (e *Engine) reservedAmountExcept(uid, exceptSignalID string) float64 {
 		return 0
 	}
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	now := time.Now()
 	prefix := uid + "|"

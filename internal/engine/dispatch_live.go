@@ -97,7 +97,7 @@ func (e *Engine) dispatchLiveSource(buys []combat_agent.Signal, live map[string]
 	// 判定发生在纸面 T 驱动里，而那份账只能由引擎（唯一见过信号的地方）维护。
 	e.tRecordBuySignals(buys)
 	ctl := e.SignalCtl()
-	acct := e.primaryMember()
+	acct := e.liveOwner()
 	pol := e.liveSignalPolicy()
 	// §A1 影子读数来源闸：只有主循环允许写当日唯一一行（含 enabled=false 的基线读数）。
 	if allowShadowReadout {

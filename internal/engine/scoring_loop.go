@@ -338,7 +338,7 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 	// §DYN-SIZE P6：先落当日权益点（日级去重，券商未回报则跳过），再装配 regime——否则本轮
 	// 装配出的权益回撤读的是昨天之前的序列，账户级 MaxDrawdown 上限永远慢一天。
 	e.recordDailyEquitySnapshot()
-	alertRegime := e.regimeForAccount(e.primaryMember())
+	alertRegime := e.regimeForAccount(e.liveOwner())
 	e.combatAgent.SetMarketStopContext(alertRegime.SizeCfg, alertRegime.IndexChangePct, alertRegime.IndexTrendBroken)
 	alertSigs := e.combatAgent.CheckPositionAlerts(e.rpt, e.marketAPI, quotes, scores, nil)
 	// 逐股卖点评估（利空D1/破MA5·MA20/放量派发/动量衰竭）：对打分池全量个股独立评估，仅提醒。
@@ -485,7 +485,7 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 	// dispatch (signal execution outranks T), and unconditionally each round (pairing waits for a
 	// spread, not a signal).
 	if ctrl := e.QMTController(); ctrl != nil {
-		e.runIntradayTLive(e.primaryMember(), ctrl, quotes)
+		e.runIntradayTLive(e.liveOwner(), ctrl, quotes)
 	}
 
 	// §SELLPOINT-UNIFY P3 模拟盘并轨：5s 轮同样推进纸面双账统一卖出裁决（与主循环 13e-pre
@@ -807,7 +807,7 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 
 	// §GAP2-W2 实盘建议定向化（I-4）：只读主账号（=QMT 归属账号，实盘仅 admin 开启）的持仓，
 	// SSE 只推给该账号——admin 真实持仓代码/数量/买卖建议不再每 5s 广播给所有在线用户。
-	sendTo := e.primaryMember()
+	sendTo := e.liveOwner()
 	// §MANUAL-BOOK-FALLBACK（11-06）：买卖建议/推送必须和动态仓位读同一本账。
 	// 桥断时若只把动态仓位切到手动实盘、推送仍读空掉的 real_positions，
 	// 屏上的「留/加/减/走」就会和真实计算输入相反——这正是方案 §2.12 的落点。
@@ -1599,7 +1599,19 @@ func (e *Engine) refreshStalenessGauges() {
 	// §MULTI-ACCT-B 批5（B-N10）：量规只到"运营看得到"，本人还得知道自己那条腿掉了。
 	// 每个账号的推送在自己的引擎里做（这里 e 就是本账号），运营那份走默认别名。
 	if own := e.QMTController(); own != nil {
-		e.pushFriendLegAlert(own.FriendLegState())
+		state := own.FriendLegState()
+		e.pushFriendLegAlert(state)
+		// A3-7：进程级 worst 只报最差那条，会掩盖好盒子；补一条按账号的量规，
+		// uid 只保留字母数字，避免把特殊字符带进指标名（不新增告警规则，只给花名册/探针读）。
+		if uid := e.liveOwner(); uid != "" {
+			safe := strings.Map(func(r rune) rune {
+				if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+					return r
+				}
+				return '_'
+			}, uid)
+			metrics.SetGauge("friend_leg_state_"+safe, int64(state))
+		}
 	}
 
 	uplinkAge := int64(0)

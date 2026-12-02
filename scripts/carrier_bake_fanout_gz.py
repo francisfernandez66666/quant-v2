@@ -306,6 +306,23 @@ def bake_one(uid, timeout_sec, extra_args):
     return 0
 
 
+def publish_one(uid, timeout_sec):
+    """A7 两阶段的发布腿：不重建 staging，只消费上一腿留下的发布意图。"""
+    env = dict(os.environ)
+    env.update({"CARRIER_BUILD_DIR": stage_dir(uid), "QUANT_DATA_DIR": DATA_DIR,
+                "CARRIER_OUT_DIR": OUT_DIR, "OWNER_UID": uid, "ACCOUNT_UID": uid})
+    cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid, "--publish-only"]
+    print("FANOUT_PUBLISH uid=%s" % uid)
+    try:
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        print("FANOUT_PUBLISH_TIMEOUT uid=%s" % uid)
+        return 1
+    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-6:]:
+        print("  [%s] %s" % (uid, line))
+    return r.returncode
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只打印计划，不重建 staging、不烘焙")
@@ -316,6 +333,10 @@ def main():
     ap.add_argument("--urgent-side-policy", action="store_true", help="透传给烘焙器：立刻处理 13:00 加急")
     ap.add_argument("--urgent", action="store_true",
                     help="A7-12：消费根级脏表 carrier_urgent.json（只烘它点名的账号）")
+    ap.add_argument("--bake-only", action="store_true",
+                    help="A7 两阶段：只烘全部账号，落发布意图，不写 manifest")
+    ap.add_argument("--publish-only", action="store_true",
+                    help="A7 两阶段：只发布已烘好的意图，账号间错峰 5-10s")
     args = ap.parse_args()
 
     accounts = accounts_with_carrier()
@@ -331,11 +352,29 @@ def main():
         print("FANOUT_RESULT dry_run=1 accounts=%d" % len(accounts))
         return 0
 
+    if args.publish_only:
+        gap = max(5.0, min(10.0, args.sleep * 5)) if args.sleep > 0 else 7.0
+        failed = []
+        for i, uid in enumerate(accounts):
+            if i:
+                time.sleep(gap)
+            if publish_one(uid, args.timeout) != 0:
+                failed.append(uid)
+        print("FANOUT_PUBLISH_DONE accounts=%d failed=%d %s" % (
+            len(accounts), len(failed), ",".join(failed)))
+        if failed:
+            print("FANOUT_RESULT FAIL publish=%s" % ",".join(failed))
+            return 1
+        print("FANOUT_RESULT OK publish_only=1 accounts=%d stagger=%.1fs" % (len(accounts), gap))
+        return 0
+
     extra = []
     if args.force:
         extra.append("--force")
     if args.urgent_side_policy:
         extra.append("--urgent-side-policy")
+    if args.bake_only:
+        extra.append("--bake-only")
 
     if args.urgent:
         rc, _done = consume_urgent(accounts, extra, args.sleep, args.timeout)

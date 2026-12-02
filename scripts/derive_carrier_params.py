@@ -593,6 +593,10 @@ CARRIER_OWNED = {
     "t_terminal_status_codes": "gateway-python: 同上一条，T 腿那份按状态字回退比较时读它；"
                                "值由 GATEWAY_VOCAB_READOUTS 从 store.py 现读现搬，脚本里没有抄过",
     "lot_size": "needs-go-naming: A 股一手=100 在 Go 是内联字面量，无导出读数",
+    "asset_specs": "baked-per-account: 资产规格（黄金两子类 T+N）由 carrier_hot_reload_gz 按账号烘",
+    "live_tradable_codes": "baked-per-account: 账户级资产准入集合（D5 双控后的结果）",
+    "t_carrier_cap_pct": "carrier-shape: 载体单票 T 帽原名，与云端 t_intraday_cap_pct 各有名字、值保持 30",
+    "t_macro": "baked-per-account: T 宏观读数 + 账户级 T 池快照（A6-11c）",
     # t_stale_order_sec 现在是**别名**（指向载体已有的那枚 stale_order_sec，只做改名、不给新数）。
     "t_stale_order_sec": "carrier-shape: 与 stale_order_sec 同源，T 侧别名（见 ALIAS）",
     "t_no_new_order_windows": "carrier-shape: 与 no_new_order_windows 同源，T 侧别名",

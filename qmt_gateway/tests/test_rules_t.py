@@ -1145,3 +1145,28 @@ def test_t_vwap_prefers_the_explicit_field():
     assert rt._t_vwap_of(_vwap_ctx(amount=218500.0)) is None
     assert rt._t_vwap_of(_vwap_ctx()) is None
 
+
+
+class TPoolIdentityTest(unittest.TestCase):
+    """2026-12-02 A6-11c: the account pool is the approval total, per-name cap is only a request."""
+
+    def test_pool_caps_buy_leg_and_missing_readout_fails_closed(self):
+        base_ctx = ctx()
+        cap_base = rt.t_cap_base(params(), base_ctx)
+        qty, _why = rt.t_open_qty(params(), base_ctx, rt.T_DIR_BUY_FIRST, cap_base)
+        self.assertGreater(qty, 1000)
+
+        p = params(t_macro={"t_pool_identity_enabled": True,
+                            "t_pool_remain": 10000.0,
+                            "t_pool_quota_scale": 0.5})
+        qty2, why2 = rt.t_open_qty(p, base_ctx, rt.T_DIR_BUY_FIRST,
+                                   rt.t_cap_base(p, base_ctx))
+        self.assertEqual(qty2, 1000)
+        self.assertEqual(why2, "")
+
+        p_missing = params(t_macro={"t_pool_identity_enabled": True,
+                                    "t_pool_quota_scale": 1.0})
+        qty3, why3 = rt.t_open_qty(p_missing, base_ctx, rt.T_DIR_BUY_FIRST,
+                                   rt.t_cap_base(p_missing, base_ctx))
+        self.assertEqual(qty3, 0)
+        self.assertIn("fail_closed", why3)

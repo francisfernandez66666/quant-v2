@@ -414,8 +414,8 @@ func TestSellBoostChannelParity(t *testing.T) {
 	in := sellIn("600106", 9.25)
 	c.JudgeSellView(ChannelLive, "u1", in, pol, st(10, 0))
 	c.JudgeSellView(ChannelPaper, "u1", in, pol, st(10, 0))
-	live := c.sellStates[sellKey{ChannelLive, "u1", "600106"}]
-	paper := c.sellStates[sellKey{ChannelPaper, "u1", "600106"}]
+	live, _ := sellStateOf(c, sellKey{Ch: ChannelLive, Account: "u1", Code: "600106"})
+	paper, _ := sellStateOf(c, sellKey{Ch: ChannelPaper, Account: "u1", Code: "600106"})
 	if live == nil || paper == nil {
 		t.Fatal("两通道状态应各自建立")
 	}

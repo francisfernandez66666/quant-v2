@@ -1150,6 +1150,20 @@ func (d *DB) migrate() error {
 			}
 		}
 	}
+	// A3-6（2026-12-02）：复合判重键加 user_id——两个券商账号的委托号相同时，
+	// 成交不能被对面的账号吞掉。先按"同账号同键只留最早一笔"去重，再建带 uid 的新索引，
+	// 成功后才删旧索引；任一步失败都保留旧幂等保护。此迁移不可逆，由收盘窗口单独执行。
+	for _, s := range []string{
+		`DELETE FROM fills WHERE (trade_id = '' OR trade_id IS NULL) AND id NOT IN (
+			SELECT MIN(id) FROM fills WHERE trade_id = '' OR trade_id IS NULL
+			GROUP BY user_id, order_id, traded_at, price, qty)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_idem_notid_v2 ON fills(user_id, order_id, traded_at, price, qty) WHERE trade_id = '' OR trade_id IS NULL`,
+		`DROP INDEX IF EXISTS idx_fills_idem_notid`,
+	} {
+		if _, err := d.db.Exec(s); err != nil {
+			return fmt.Errorf("store migrate fills user_id index: %w\n%s", err, s)
+		}
+	}
 	return nil
 }
 

@@ -32976,8 +32976,27 @@ G287S_RC=0
 go test ./internal/server -run 'TestRuntimeShareSwitchPlatformOnly|TestRuntimeConfig' -count=1 >/dev/null 2>&1 || G287S_RC=$?
 [ "$G287S_RC" = "0" ] || fail287 "写面行为腿未过（rc=${G287S_RC}，§287 ⑧）"
 
+# ⑨ A3-3/6/7：实盘归属单点 + fills 判重键含 uid + 按账号腿状态量规。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "A3 归属/判重按账号口径不完整（§287 ⑨）"
+import pathlib
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "func (e *Engine) liveOwner() string {" in e
+assert "e.SetLiveOwnerID(userID)" in pathlib.Path("internal/engine/registry.go").read_text(encoding="utf-8")
+for f in ("intraday_t_live.go", "funds_today.go", "buy_reserve.go", "dispatch_live.go", "sell_shadow.go", "scoring_loop.go"):
+    assert "liveOwner()" in pathlib.Path("internal/engine", f).read_text(encoding="utf-8"), f
+s = pathlib.Path("internal/store/store.go").read_text(encoding="utf-8")
+assert "idx_fills_idem_notid_v2 ON fills(user_id, order_id, traded_at, price, qty)" in s
+gauge = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
+assert '"friend_leg_state_"+safe' in gauge
+PY
+CNT287=$((CNT287 + 1))
+G287A_RC=0
+go test ./internal/store -run 'TestFillsIdemKeyIncludesUser' -count=1 >/dev/null 2>&1 || G287A_RC=$?
+[ "$G287A_RC" = "0" ] || fail287 "跨账号 fills 判重行为腿未过（rc=${G287A_RC}，§287 ⑨）"
+
 [ "${B287_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §287 §ACCOUNT-LIVE-BINDING 锁通过（三键+硬钳 / 平台闸 / 指纹账号身份 / 判据单点 / 封顶回落，累计判定点 ${CNT287}）"
+echo "ok - §287 §ACCOUNT-LIVE-BINDING 锁通过（三键+硬钳 / 平台闸 / 指纹账号身份 / 判据单点 / 封顶回落 / 实盘归属与判重按账号，累计判定点 ${CNT287}）"
 echo ""
 
 # ── §288 §POSITION-LAYER（2026-12-02：B1 AssetSpec 单点 + B2 internal/book 接口，只新增不改既有段）──
@@ -33239,8 +33258,33 @@ G288_TPOOL_SW_RC=0
 go test ./internal/engine -run 'TestTLiveTPoolIdentitySwitch' -count=1 >/dev/null 2>&1 || G288_TPOOL_SW_RC=$?
 [ "$G288_TPOOL_SW_RC" = "0" ] || fail288 "T 池双态行为腿未过（rc=${G288_TPOOL_SW_RC}，§288 ⑯）"
 
+# ⑰ A6-8/A6-11c/A6-11d：盒侧资产规格 + T 池读数烘参 + 消费 fail-closed + 两个单票比例各有名字。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "盒侧 T 池烘参/消费缺失（§288 ⑰）"
+import pathlib
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+for token in ("PHYSICAL_GOLD_CODES", "EQUITY_GOLD_CODES", "bake_asset_specs",
+              '"asset_specs"', '"live_tradable_codes"', '"t_carrier_cap_pct"',
+              '"t_pool_identity_enabled"', '"t_pool_remain"'):
+    assert token in h, token
+r = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert 'macro.get("t_pool_identity_enabled")' in r
+assert "t_pool_room_missing_or_zero_fail_closed" in r
+assert "t_carrier_cap_pct" in r and "t_intraday_cap_pct" in r
+d = pathlib.Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+assert '"t_carrier_cap_pct"' in d and '"t_macro"' in d
+PY
+CNT288=$((CNT288 + 1))
+G288_CARRIER_RC=0
+TMPDIR="$HOME/qmtpytest/tpool288" python3 -m pytest qmt_gateway/tests/test_rules_t.py -q >/dev/null 2>&1 || G288_CARRIER_RC=$?
+[ "$G288_CARRIER_RC" = "0" ] || fail288 "盒侧 T 池消费行为腿未过（rc=${G288_CARRIER_RC}，§288 ⑰）"
+CNT288=$((CNT288 + 1))
+G288_DERIVE_RC=0
+python3 scripts/derive_carrier_params.py --check >/dev/null 2>&1 || G288_DERIVE_RC=$?
+[ "$G288_DERIVE_RC" = "0" ] || fail288 "derive --check 不绿（rc=${G288_DERIVE_RC}，§288 ⑰）"
+
 [ "${B288_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态与单点 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用 / T+N 按资产 / 资产准入集合 / 目标单实现 / T 池恒等式双态，累计判定点 ${CNT288}）"
+echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态与单点 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用 / T+N 按资产 / 资产准入集合 / 目标单实现 / T 池恒等式双态/盒侧烘参，累计判定点 ${CNT288}）"
 
 # ── §289 §MULTI-TENANT-OPS（2026-12-02：运维面——回执带 uid / 逐账号验收 / 第20探针 / 花名册）──
 # 对应方案 §5.8 §289 的**已落地部分**（A4-1..A4-5；A4-6「新告警规则」按裁决**不新增**——
@@ -33586,8 +33630,20 @@ G291_GO_RC=0
 go test ./internal/engine -run 'TestMarketSide|TestCarrierUrgent' -count=1 >/dev/null 2>&1 || G291_GO_RC=$?
 [ "$G291_GO_RC" = "0" ] || fail291 "A7 Go 行为腿未过（rc=${G291_GO_RC}，§291 ⑨）"
 
+# ⑩ A7 一半 D：两阶段发布（先全烘、后错峰发），失败留在 pending 下一轮补。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "两阶段发布未落地（§291 ⑩）"
+import pathlib
+f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert '"--bake-only"' in f and '"--publish-only"' in f
+assert "FANOUT_PUBLISH_DONE" in f and "stagger=" in f
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "def publish_pending()" in h and "_publish_pending_path" in h
+assert "HOTRELOAD_GZ_BAKED_ONLY" in h
+PY
+
 [ "${B291_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §291 §MARKET-SIDE-BROADCAST 锁通过（租约单采样 / 跟随真源 / 根级脏表 / 三态读 / 逐账号负面信息，累计判定点 ${CNT291}）"
+echo "ok - §291 §MARKET-SIDE-BROADCAST 锁通过（租约单采样 / 跟随真源 / 根级脏表 / 三态读 / 两阶段发布，累计判定点 ${CNT291}）"
 echo ""
 
 # ── §290b §GOLD-ACCOUNT-SWITCH（2026-12-02：A6 黄金实盘账号级开关，已落地部分）──

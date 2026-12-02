@@ -74,6 +74,8 @@ _ZERO = 0
 _ONE = 1
 _ONE_F = 1.0
 _ZERO_F = 0.0
+_T_POOL_CAP_MIN_PCT = 25.0
+_T_POOL_CAP_MAX_PCT = 50.0
 _EMPTY = ""
 
 # Direction / state vocabulary (mirrors intraday_t_live.go:51-95, paper/t_rounds.go:52-63).
@@ -1101,10 +1103,17 @@ def t_open_qty(params, ctx, direction, cap_base):
         return _ZERO, "no_position"
     keep = _param(params, "t_min_base_keep_qty")
     lot = _param(params, "lot_size")
-    cap_qty = _lot_floor(position_qty * _param(params, "t_intraday_cap_pct") / _PERCENT, lot)
+    cap_pct = _t__num(params.get("t_carrier_cap_pct"))
+    if cap_pct is None or cap_pct <= _ZERO_F:
+        cap_pct = _param(params, "t_intraday_cap_pct")
+    if cap_pct < _T_POOL_CAP_MIN_PCT:
+        cap_pct = _T_POOL_CAP_MIN_PCT
+    if cap_pct > _T_POOL_CAP_MAX_PCT:
+        cap_pct = _T_POOL_CAP_MAX_PCT
+    cap_qty = _lot_floor(position_qty * cap_pct / _PERCENT, lot)
     if cap_qty < keep:
         return _ZERO, "per_name_cap_below_one_lot (%.0f%% of %d)" % (
-            _param(params, "t_intraday_cap_pct"), int(position_qty))
+            cap_pct, int(position_qty))
     scale = _t__num(ctx.get("market_scale"))
     if scale is None:
         return _ZERO, "market_scale_unavailable_for_the_T_quota"
@@ -1114,6 +1123,19 @@ def t_open_qty(params, ctx, direction, cap_base):
     # T quota = total * max(0, 1 - min(MS, 1)): the room the strategic target left behind.
     ratio = scale if scale <= _ONE_F else _ONE_F
     tq_qty = _ZERO if ratio >= _ONE_F else _lot_floor(total * (_ONE_F - ratio) / price, lot)
+    macro = params.get("t_macro") or {}
+    if bool(macro.get("t_pool_identity_enabled")):
+        # Account-level T pool is the approval total; per-name cap is only a request.
+        remain = _t__num(macro.get("t_pool_remain"))
+        if remain is None or remain <= _ZERO_F:
+            return _ZERO, "t_pool_room_missing_or_zero_fail_closed"
+        quota_scale = _t__num(macro.get("t_pool_quota_scale"))
+        if quota_scale is None or quota_scale <= _ZERO_F:
+            return _ZERO, "t_pool_quota_scale_missing_fail_closed"
+        cap_qty = _lot_floor(cap_qty * quota_scale, lot)
+        if cap_qty < keep:
+            return _ZERO, "pool_scaled_cap_below_one_lot"
+        tq_qty = min(tq_qty, _lot_floor(remain / price, lot))
     # Direction decides which side may act, and force/accel bypass the spread gate
     # only for the leg that is closing an existing exposure -- never to open a new one.
     if direction == T_DIR_BUY_FIRST:
@@ -2008,7 +2030,9 @@ def t_day_totals(params, ctx, rounds):
 T_PARAM_KEYS = [
     # switches, directions, blind zone
     "t_enabled", "t_mode", "t_shadow", "t_missing_key_input",
-    "t_max_rounds", "t_intraday_cap_pct", "t_min_spread_pct",
+    "t_max_rounds", "t_intraday_cap_pct", "t_carrier_cap_pct", "t_min_spread_pct",
+    # account-level T pool readout baked with t_macro (A6-11c)
+    "t_macro",
     "t_force_unwind_at", "t_last_open_at", "t_session_open_hhmm", "t_open_cooling_min",
     # clock windows (same 'HH:MM' spelling as the carrier's own windows)
     "t_session_windows", "t_no_new_order_windows", "t_no_cancel_windows",

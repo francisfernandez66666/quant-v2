@@ -316,7 +316,7 @@ func (e *Engine) judgePaperLedgers(feed sellJudgeFeed, sellMode string) {
 		// registry 回调内部已含交易时段/账号过滤（与 dispatchPaperSignals 同口径）。
 		judge(feed, mode)
 	} else if pe != nil && pe.Enabled() && data.IsFullTradingHours(time.Now()) {
-		owner := e.primaryMember()
+		owner := e.liveOwner()
 		e.runPaperUnifiedJudge(owner, pe, feed, e.paperSignalPolicy(owner), mode)
 	}
 	e.judgeReportLedger(feed, mode)
@@ -360,7 +360,7 @@ func (e *Engine) judgeReportLedger(feed sellJudgeFeed, mode string) {
 		}
 		uid := pos.UserID
 		if uid == "" {
-			uid = e.primaryMember()
+			uid = e.liveOwner()
 		}
 		g := groups[uid]
 		if g == nil {

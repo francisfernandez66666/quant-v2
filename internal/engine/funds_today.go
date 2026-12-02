@@ -121,7 +121,7 @@ func (c sizingCtx) timeRamp() float64 {
 // （窗口到期后重算），而 MS 本身是慢变量，10s 内的复用不会掩盖真实变化。
 func (e *Engine) sizingContextFor(uid string) sizingCtx {
 	if uid == "" {
-		uid = e.primaryMember()
+		uid = e.liveOwner()
 	}
 	e.mu.RLock()
 	c, ok := e.sizingCtxCache[uid]
@@ -363,9 +363,9 @@ func (e *Engine) runFundsTickGuarded() {
 			log.Printf("[funds] 资金心跳 panic（本跳跳过，不影响下单链）: %v\n%s", r, debug.Stack())
 		}
 	}()
-	e.publishSignalFunds(e.primaryMember(), e.snapshotQuotes())
+	e.publishSignalFunds(e.liveOwner(), e.snapshotQuotes())
 	// §FUNDS-TODAY：T 侧也走同一心跳——它原本挂在打分轮上，慢轮时 t_at 会长时间不动。
-	e.publishTFundsHeartbeat(e.primaryMember())
+	e.publishTFundsHeartbeat(e.liveOwner())
 }
 
 // publishSignalFunds 发布当日资金帧的**信号仓侧**。
