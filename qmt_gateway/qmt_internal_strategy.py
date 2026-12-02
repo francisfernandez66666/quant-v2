@@ -4757,7 +4757,18 @@ def _place(ContextInfo, signal):
     allowed, why = _trade_session_ok()
     if not allowed:
         return False, why
-    remark = build_remark(signal["short_code"], _rule_tag(signal))
+    # SIGNAL-ATTRIBUTION (2026-12-03): when the exact-price switch is baked on, put the
+    # decision price into the remark as a middle segment ("p<price*100>"). The short code
+    # stays last (idempotency) and the version stays first (self-proof). When the switch is
+    # off the remark is byte-identical to the old one, so a failed probe rolls back by config.
+    sig_price = float(signal["price"]) if PARAMS.get("signal_price_exact_enabled") else None
+    remark = build_remark(signal["short_code"], _rule_tag(signal), sig_price)
+    # PROBE (one day only): print the exact remark once so the box can compare it with what
+    # the counter echoes back in the order/fill export. One line per process, never per order.
+    if PARAMS.get("remark_probe_enabled") and not _STATE.get("remark_probe_done"):
+        _log("REMARK_PROBE|code=%s|side=%s|len=%d|remark=%s"
+             % (code, signal.get("side", ""), len(remark), remark))
+        _STATE["remark_probe_done"] = True
     args = (op, int(PARAMS.get("order_type", 1101)), acct, code, pr_limit,
             float(signal["price"]), int(signal["qty"]))
     attempts = [

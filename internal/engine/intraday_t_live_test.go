@@ -1146,7 +1146,14 @@ func TestTLiveAnchorProvenanceGatesTicket(t *testing.T) {
 	}{
 		{"首买价来源照常开腿", store.AnchorSourceFirstBuyOrder, true},
 		{"成本来源自 2026-11-18 起可开腿", store.AnchorSourceCostFallback, true},
-		{"来源未知的存量行不得开腿", "", false},
+		// 2026-12-03：counter_snapshot 已按 owner 裁决纳入白名单（证据强度介于首买与成本之间），
+		// 负例改用真正"不可证"的两档：空来源与一个从未登记过的历史字符串。
+		{"柜台快照来源自 2026-12-03 起可开腿", store.AnchorSourceCounterSnapshot, true},
+		// 注意：这里**不能**再用空来源做负例——UpsertRealPositions 会对
+		// "AnchorPrice>0 且 source 为空" 的行走柜台快照回填并打 counter_snapshot 溯源
+		// （real_positions.go:417），空来源在落库那一刻就已经变成可证档。空来源的判据
+		// 本身仍由上面 ① 的纯函数表覆盖。
+		{"来源不认识的行不得开腿", "legacy_unknown", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newTLiveFix(t, 10, 30, nil)

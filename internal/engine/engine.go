@@ -7803,6 +7803,10 @@ func aggregateSectorFlow(netSum, amtSum, deltaSum float64, n int) (pct, delta *f
 // English: refresh the money-flow legs on a 60s TTL — index flow into flow_factor_daily (global),
 // sector flows into sector_flow_daily + an in-memory map for per-stock injection; abstain on any failure.
 func (e *Engine) fillFlowMoney(now time.Time) {
+	// §A7-6（owner 2026-12-02 裁决，2026-12-03 施工）：市场级资金流是**一份**，不是每引擎一份。
+	// 只有持 market_side_policy 租约的引擎写库（N 账号各写一遍同值既浪费上游，也让"谁写的"
+	// 无法回答）；跟随者只读根级快照。空窗由上层维持 NaN 弃权，绝不编数。
+	flowWriter := e.sideHolder(now)
 	e.mu.RLock()
 	proxy := e.flowProxy
 	nodes := e.flowNodes
@@ -7985,7 +7989,7 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 			amtSum += s.Turnover
 			deltaSum += d
 			nDelta++
-			if e.d1Store != nil {
+			if e.d1Store != nil && flowWriter {
 				if uerr := e.d1Store.UpsertSectorFlowDaily(store.SectorFlowDailyRow{
 					TradeDate: today, Sector: s.Name, NetInflow: s.NetInflow, Amount: s.Turnover, Delta: d,
 				}); uerr != nil {
@@ -8037,7 +8041,7 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 	// ④ 大盘 + 板块聚合写库（资金流四列专用写口；量比三列不受影响）。
 	// 两条腿任一有值就写：板块拿到而大盘没拿到时，也要让板块腿留在账上（缺哪个就 NULL 哪个）。
 	// §A8-4：用了 LKG 就必须在 source 上留痕（列面是现成的"读数来自哪"），不许静默旧值。
-	if e.d1Store != nil && (mktDelta != nil || secDelta != nil) {
+	if e.d1Store != nil && flowWriter && (mktDelta != nil || secDelta != nil) {
 		if uerr := e.d1Store.UpsertFlowMoneyOnly(store.FlowFactorDailyRow{
 			TradeDate: today, MarketFlowPct: mktPct, FlowMarketDelta: mktDelta,
 			SectorFlowPct: secPct, FlowSectorDelta: secDelta,

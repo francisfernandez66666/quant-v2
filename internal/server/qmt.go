@@ -909,6 +909,9 @@ type qmtReportEvent struct {
 	// so created_at was dropped and order rows stored the report time as creation time.
 	CreatedAt string  `json:"created_at"`
 	SignalID  string  `json:"signal_id"`
+	// SignalPrice §SIGNAL-ATTRIBUTION（2026-12-03）：载体在委托备注里回传的决策价（p<价> 段）。
+	// 0/缺键=未回传（probe 未通过或旧载体），落库时由云端推导价兜底并标 line/decision。
+	SignalPrice float64 `json:"signal_price,omitempty"`
 	Reason    string  `json:"reason"`    // §FIX-0921 柜台废单/拒单原因（网关尽力透传 status_msg）
 	Fee       float64 `json:"fee"`       // §P2-FEE 20260918 经手费/佣金（尽力透传，缺=0）
 	StampTax  float64 `json:"stamp_tax"` // 印花税（卖方单边，缺=0）
@@ -1366,6 +1369,10 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 				fillSignalID = carrierSellFillSignalID(ev.Code, carrierTPLegOfShort(short), tradedAt)
 			}
 		}
+		fillSource := ""
+		if ev.SignalPrice > 0 {
+			fillSource = store.SignalPriceExact
+		}
 		if err := db.ApplyRealFill(store.RealFill{
 			OrderID: ev.OrderID, Code: ev.Code, Side: tradeSide, Price: ev.Price,
 			Qty: ev.Qty, Amount: ev.Amount, TradedAt: tradedAt, SignalID: fillSignalID,
@@ -1377,6 +1384,8 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			Name: ev.Name, TradeID: ev.TradeID,
 			// §SIGNAL-ATTRIBUTION：T 腿显式 kind（其余腿由 ApplyRealFill 从 signal_id 反解）。
 			SignalKind: fillKind, SignalRemark: ev.Remark,
+			// 载体回传的精确价优先（probe 通过后才有）；没有就留给 ApplyRealFill 走推导/缺数。
+			SignalPrice: ev.SignalPrice, SignalPriceSource: fillSource,
 			UserID: uid, // §W2-10 成交流水打归属账号（幂等键冲突时整体回滚，持仓不重复累加）
 			// §P2-FEE 20260918：成交费用腿透传入本地 fills（网关回报缺省时为 0，与旧口径一致）。
 			Fee: ev.Fee, StampTax: ev.StampTax,

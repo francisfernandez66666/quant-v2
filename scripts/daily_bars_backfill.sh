@@ -80,7 +80,7 @@ log "baostock rc=$BAOSTOCK_RC final_rows=$FINAL_CNT"
 if [ "$PREV_CNT" -gt 0 ]; then
     NEED=$(( PREV_CNT * MIN_KEEP_PCT / 100 ))
     if [ "$FINAL_CNT" -lt "$NEED" ]; then
-        log "DIVERGE day=$DAY final=$FINAL_CNT prev=$PREV_CNT need=$NEED gap=$GAP"
+        log "DAILY_BARS_DIVERGE day=$DAY final=$FINAL_CNT prev=$PREV_CNT need=$NEED gap=$GAP"
     fi
 fi
 

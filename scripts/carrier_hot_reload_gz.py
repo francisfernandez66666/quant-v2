@@ -1278,13 +1278,19 @@ def ssh_intraday_trigger(ver):
     （2026-11-27 现场：30 秒一轮、每轮 2 分钟烘焙、版本号涨到 v2063，盒子整天没收到）。"""
     key = os.environ.get("BOX_SSH_KEY", "/home/ubuntu/.ssh/win_admin")
     user = os.environ.get("BOX_SSH_USER", "57516")
-    host = os.environ.get("BOX_SSH_HOST", "10.77.0.2")
+    # §POSITION-LAYER A1-8（2026-12-03）：按账号查 host map。
+    # 先看 BOX_SSH_HOST_<uid>（fanout 用 env 继承，不需要落盘文件），
+    # 没有映射才回落运营账号的 BOX_SSH_HOST；仍然为 None 表示"未纳管"，
+    # 保持旧行为 skip —— 绝不拿运营盒子的地址去拉别人的版本。
+    host = (os.environ.get("BOX_SSH_HOST_%s" % ACCOUNT_UID)
+            or os.environ.get("BOX_SSH_HOST", "10.77.0.2"))
     ps1 = os.environ.get("BOX_CARRIER_RUN",
                          "C:\\qmt\\quant-trading-v2\\qmt_gateway\\carrier_run.ps1")
     # §POSITION-LAYER A1-8（Q5，phase 1）：SSH 兜底腿只服务运营账号——环境变量里只有
     # 一把盒子地址/一把钥匙，用它去拉别人的盒子＝把请求发到错误的机器上（最坏的形态是
     # 让运营盒子去拉一份不属于它的版本）。朋友盒子 phase 1 只走自己的定时器拉取。
-    if ACCOUNT_UID != DEFAULT_ACCOUNT_UID:
+    if ACCOUNT_UID != DEFAULT_ACCOUNT_UID and not os.environ.get("BOX_SSH_HOST_%s" % ACCOUNT_UID):
+        # 非运营账号只有在**显式配置了自己的 host** 时才走 SSH 兜底；没有映射仍 skip。
         print("HOTRELOAD_SSH_SKIP reason=non_owner_account uid=%s" % ACCOUNT_UID)
         return False, "non_owner_account"
     if not os.path.exists(key):

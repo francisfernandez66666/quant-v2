@@ -807,6 +807,12 @@ class ReportUplink:
             out["traded_at"] = str(row.get("time") or "").strip() or stamp
             out["trade_id"] = str(row.get("fill_id") or "").strip()
             out["remark"] = str(row.get("remark") or "").strip()
+            # SIGNAL-ATTRIBUTION (2026-12-03): echo the decision price the carrier wrote into
+            # the remark as "p<price*100>". Absent segment => key omitted (never 0), so the
+            # cloud can tell "not captured" from "captured as zero".
+            # Always emit the key (0.0 when the segment is absent): the golden contract pins
+            # the emitted key set, and Go treats 0 as "not captured" via omitempty.
+            out["signal_price"] = _remark_sig_price(out["remark"])
             out["signal_id"] = ""  # 导出无信号归因；Go 按 remark 反解（§TRADE-LEDGER）
             out["at"] = stamp
             if out["qty"] <= 0 or out["price"] <= 0:
@@ -1043,6 +1049,14 @@ def _urllib_opener(url, token, body):
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
+
+
+def _remark_sig_price(remark):
+    """Recover "p<price*100>" from a carrier remark; 0.0 when absent or malformed."""
+    for seg in str(remark or "").split("-"):
+        if len(seg) >= 3 and seg[0] == "p" and seg[1:].isdigit():
+            return int(seg[1:]) / 100.0
+    return 0.0
 
 
 def _to_float(v):

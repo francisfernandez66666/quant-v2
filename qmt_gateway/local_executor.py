@@ -560,6 +560,10 @@ PARAMS = {
     't_regime_gate_enabled': True,
     't_regime_min_votes': 4,
     't_regime_stale_sec': 900,
+    # SIGNAL-ATTRIBUTION (2026-12-03): exact price in the remark is OFF until the one-day
+    # probe proves the counter keeps the longer remark; probe printing is OFF by default.
+    'signal_price_exact_enabled': False,
+    'remark_probe_enabled': False,
     't_remark_code_max_len': 16,
     't_round_stop_pct': 2,
     't_sell_env_min_market_scale': 0.2,
