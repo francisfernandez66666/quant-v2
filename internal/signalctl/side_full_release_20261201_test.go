@@ -11,10 +11,12 @@ import (
 	"time"
 )
 
+// releaseTime 固定夹具时刻（2026-12-01），让 13:00/14:00/14:30 这几档放行点可复现。
 func releaseTime(hour, min int) time.Time {
 	return time.Date(2026, 12, 1, hour, min, 0, 0, time.Local)
 }
 
+// TestSideBuyFullReleaseClock 时钟放行腿：13:59 未放行、14:00 起无条件放行（§240 D7 的分时释放）。
 func TestSideBuyFullReleaseClock(t *testing.T) {
 	cases := []struct {
 		at   time.Time

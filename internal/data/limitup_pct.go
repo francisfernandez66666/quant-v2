@@ -1,6 +1,6 @@
 package data
 
-import "strings"
+import "quant-trading-v2/internal/assetclass"
 
 // LimitUpPct §R6 P1-4 分板块涨停近似阈值（百分比）——全系统唯一权威实现。
 // 此前口径散落且不一致：paper.LimitUpPct 已分板块，但龙头战法 F1 封板判定硬编码 `>9.5%`
@@ -21,37 +21,19 @@ import "strings"
 // 现在判据与导出读的是同一组常量，改一次两边一起动。
 // English: the board-spelling tables (ST marker, wide-board and BSE prefixes) are named here
 // so the carrier reads the very same table this switch decides on.
-const (
-	limitUpMarkerST = "ST" // ST/*ST 的认法：名称里含这两个字母（Go 与载体同源）
-)
+// §POSITION-LAYER B1（2026-12-02）：三张写法表与四档幅度**已上收到 `internal/assetclass`**，
+// 这里只保留同名包级变量转调，保证 derive 链（derive_carrier.go）与门禁锚点不动。
+// 单点真源在 assetclass.STMarker / WideBoardPrefixes / BSEBoardPrefixes / LimitPct ——
+// 决策链改一次，载体与门禁一起动；回潮在 data 里再写一份字面量会被 §288 ② 计数锁咬住。
+const limitUpMarkerST = assetclass.STMarker
 
-// limitUpWidePrefixes 双创（创业板 30 / 科创板 68）前缀＝20% 档。
-var limitUpWidePrefixes = []string{"30", "68"}
+var limitUpWidePrefixes = assetclass.WideBoardPrefixes()
 
-// limitUpBsePrefixes 北交所前缀（4 / 8 / 92 开头）＝30% 档。
-var limitUpBsePrefixes = []string{"4", "8", "92"}
-
-func hasAnyPrefix(head string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(head, p) {
-			return true
-		}
-	}
-	return false
-}
+var limitUpBsePrefixes = assetclass.BSEBoardPrefixes()
 
 // LimitUpPct 返回该代码对应的涨停幅度（%）：主板 10%、创业板/科创板 20%、北交所 30%，
 // ST 按 5%——全系统涨跌停判定的唯一口径，判定依据是代码前缀与名称里的 ST 字样。
+// 实现已上收到 assetclass.LimitPct（B1 单点化），本函数保留名字与全部调用点。
 func LimitUpPct(code, name string) float64 {
-	if strings.Contains(strings.ToUpper(name), limitUpMarkerST) {
-		return 4.9
-	}
-	head := strings.Split(code, ".")[0]
-	switch {
-	case hasAnyPrefix(head, limitUpWidePrefixes):
-		return 19.9
-	case hasAnyPrefix(head, limitUpBsePrefixes):
-		return 29.9
-	}
-	return 9.9
+	return assetclass.LimitPct(code, name)
 }

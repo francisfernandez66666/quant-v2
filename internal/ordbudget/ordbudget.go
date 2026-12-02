@@ -25,10 +25,14 @@ package ordbudget
 import (
 	"fmt"
 	"math"
+
+	"quant-trading-v2/internal/assetclass"
 )
 
 // DefaultLot A 股一手股数。
-const DefaultLot = 100
+// §POSITION-LAYER B1（2026-12-02）：真源已上收到 `assetclass.AShareLot`，这里只做常量别名，
+// 保证既有调用点（paper/engine/测试）一字不改、且全系统只有一份手数定义。
+const DefaultLot = assetclass.AShareLot
 
 // moneyEpsilon 金额比较容差（0.000001 元）。百分比×权益会产生 999.9999999999977 这类
 // 浮点尾差；若按严格小于比较，会把“恰好剩 1 手”误判为不足 1 手而跳过。

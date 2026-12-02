@@ -16,6 +16,7 @@ DAY = "20261201"
 
 def _params(mode="bear", level=2, allow_new=False, allow_add=False,
             tm=0.85, right=0.8, hhmm="14:30"):
+    """夹具：在 SIZING_DEFAULTS 上覆盖侧策略开关与目标乘子（缺省=熊市 L2、14:30 已放行）。"""
     p = dict(rs.SIZING_DEFAULTS)
     p.update({
         "side_policy_enabled": True,

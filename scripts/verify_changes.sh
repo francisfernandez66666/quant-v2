@@ -32572,5 +32572,161 @@ done
 [ "${B292_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §292 §FLOW-RESILIENCE 锁通过（单飞/有界重试/失败率熔断/降频/同日LKG/陈旧可见/相位/多节点/告警，累计判定点 ${CNT292}）"
 
+# ── §288 §POSITION-LAYER（2026-12-02：B1 AssetSpec 单点 + B2 internal/book 接口，只新增不改既有段）──
+# 本段对应方案 docs/PLAN_MULTITENANT_POSITION_LAYER_20261202.md §5.8 §288 的**已落地部分**：
+# ① ② ⑥ ⑨ ⑩(前锁) ⑮ 先焊死，其余（③ 单点 room / ④ sellStates 字段级 / ⑤⑦ 键 golden 全量接管 /
+# ⑧ tradableLive 行为腿 / ⑪⑫ 多 source 仲裁 / ⑬ T+1 转调 / ⑭ 黄金 paper 隔离 / ⑯ 恒等式腿）
+# 随 B3–B11 落地时**同批加入本段**并把判定点计数改到 18——不许在它们还没实现时先写一条恒真判据。
+echo "==> 288 §POSITION-LAYER（AssetSpec 单点 / Book 接口 / 幂等键形态 / asset_class / fail-closed / 分桶键负锁）..."
+CNT288=0
+B288_FAILED=0
+fail288() {
+	echo "--- FAIL: §288 $*"
+	B288_FAILED=1
+}
+
+# 行为腿各跑一次（三包只编译一遍），下面按判定点引用各自的退出码。
+G288_BOOK_RC=0
+go test ./internal/book -count=1 >/dev/null 2>&1 || G288_BOOK_RC=$?
+G288_SPEC_RC=0
+go test ./internal/assetclass -count=1 >/dev/null 2>&1 || G288_SPEC_RC=$?
+G288_STORE_RC=0
+go test ./internal/store -count=1 -run 'TestAssetClass|TestArchiveLegacyGlobalPositions|TestArchiveStale' >/dev/null 2>&1 || G288_STORE_RC=$?
+
+# ① 新包文件头 + Book 接口方法齐（少一条就编不过；测试里另有 var _ Book = (*RealBook)(nil) 锚）。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "Book 接口/包注释缺失（§288 ①）"
+import pathlib
+s = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8")
+assert s.startswith("// Package book"), "缺中文包注释（方案 §288 ① 的文件头要求）"
+for m in ("Snapshot() ([]Position, error)", "Apply(f Fill) error",
+          "PlanOrders(intents []Intent) ([]OrderPlan, error)",
+          "Sellable(code string, want int) (int, string)",
+          "TargetRoom() (float64, error)", "TPoolRoom() (float64, error)",
+          "KeyFor(ns Namespace, code, label string, day time.Time, seq int) string",
+          "AllowedAssets() map[string]bool"):
+    assert m in s, "接口方法缺失：" + m
+t = pathlib.Path("internal/book/book_test.go").read_text(encoding="utf-8")
+assert "var _ Book = (*RealBook)(nil)" in t, "缺实现完整性锚（改接口忘实现时这枚锁会红）"
+PY
+
+# ② AssetSpec 单点；负锁一：百分比裸字面量（9.9/19.9/29.9/4.9）不许出现在 assetclass 之外的非注释代码；
+#    负锁二：板前缀裸字面量位置 ≤5（只减不增，新增板逻辑必须走 assetclass）。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "AssetSpec 未单点或百分比/前缀字面量回潮（§288 ②）"
+import pathlib, re
+o = pathlib.Path("internal/ordbudget/ordbudget.go").read_text(encoding="utf-8")
+assert re.search(r"const DefaultLot = assetclass\.AShareLot", o), "手数未上收到 assetclass"
+d = pathlib.Path("internal/data/limitup_pct.go").read_text(encoding="utf-8")
+assert "return assetclass.LimitPct(code, name)" in d, "data.LimitUpPct 未转调 assetclass"
+assert "limitUpWidePrefixes = assetclass.WideBoardPrefixes()" in d
+assert "limitUpBsePrefixes = assetclass.BSEBoardPrefixes()" in d
+assert "limitUpMarkerST = assetclass.STMarker" in d
+bad_pct = re.compile(r"(?<![\d.])(9\.9|19\.9|29\.9|4\.9)(?![\d])")
+off = []
+for p in sorted(pathlib.Path("internal").rglob("*.go")):
+    if p.parts[1] == "assetclass" or p.name.endswith("_test.go"):
+        continue
+    for i, l in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        if bad_pct.search(l.split("//")[0]):
+            off.append(f"{p}:{i}")
+assert not off, "涨跌停百分比裸字面量回潮：" + ", ".join(off)
+lit = re.compile(r'"(30|68|92|4|8)"')
+ctx = re.compile(r"HasPrefix|\[\]string\{|\[0\] ==")
+sites = []
+for p in sorted(pathlib.Path("internal").rglob("*.go")):
+    if p.parts[1] == "assetclass" or p.name.endswith("_test.go"):
+        continue
+    for i, l in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        code = l.split("//")[0]
+        if lit.search(code) and ctx.search(code):
+            sites.append(f"{p}:{i}")
+# 已知五处（config.go BSE 判定 / data 的 depth-exchange-market 市场推断 / handlers_fix BJ 前缀）：
+# 它们是"市场归属"不是"涨跌停分档"，随 B9 资产准入时再上收；在那之前只准减不准增。
+assert len(sites) <= 5, f"板前缀裸字面量位置变多（{len(sites)}>5）：" + ", ".join(sites)
+PY
+
+# ③ 幂等键单点：三种 ns 的形态 golden（buy/sell 裸码 + 紧凑日；t0 带市场后缀 + seq）。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "幂等键形态漂移（§288 ⑥）"
+import pathlib
+s = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8")
+assert 'return fmt.Sprintf("%s:%s:%s:%s", ns, bare, label, cntime.DayCompactOf(day))' in s
+assert 'return fmt.Sprintf("%s:%s:%s:%s:%d", ns, code, label, cntime.DayCompactOf(day), seq)' in s
+t = pathlib.Path("internal/book/book_test.go").read_text(encoding="utf-8")
+for want in ('"buy:600000:dragon:20261202"', '"sell:300750:tp:20261202"',
+             '"t0:600000.SH:buy:20261202:3"'):
+    assert want in t, "键 golden 缺失：" + want
+PY
+[ "${G288_BOOK_RC:-1}" = "0" ] || fail288 "book 行为腿未过（rc=${G288_BOOK_RC}，§288 ⑥）"
+
+# ④ fail-closed：未接线的腿返回 ErrNotWired、Sellable 返回 (0,原因)、AllowedAssets 出厂只有 A 股。
+#    绝不许用 0 额度冒充"没有限制"（那会把一次重构变成一次悄悄放开所有帽子）。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "未接线腿的 fail-closed 语义被改写（§288 ⑩前锁）"
+import pathlib
+s = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8")
+assert "var ErrNotWired = errors.New(" in s
+assert "return map[string]bool{assetclass.ClassAShare: true}" in s, "出厂资产准入必须只有 a_share"
+assert "return 0, ErrNotWired.Error()" in s, "Sellable 未接线时不许返回 0 额度冒充无限制"
+t = pathlib.Path("internal/book/book_test.go").read_text(encoding="utf-8")
+assert "func TestRealBookNotWired" in t and "errors.Is(err, ErrNotWired)" in t
+PY
+
+# ⑤ real_positions.asset_class：建表默认 a_share、迁移条目在册、主键不变、归档表列面对齐。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "asset_class 列/迁移/主键契约失守（§288 ⑨）"
+import json, pathlib, re
+s = pathlib.Path("internal/store/store.go").read_text(encoding="utf-8")
+m = re.search(r"CREATE TABLE IF NOT EXISTS real_positions \((.*?)\n\t\t\)", s, re.S).group(1)
+assert "asset_class TEXT NOT NULL DEFAULT 'a_share'" in m, "建表缺 asset_class 默认值"
+assert "PRIMARY KEY (ts_code, user_id)" in m, "主键被改动（B2 要求不变）"
+assert '{"real_positions", "asset_class", "ALTER TABLE real_positions ADD COLUMN asset_class TEXT NOT NULL DEFAULT \'a_share\'"}' in s, "集中迁移清单缺条目"
+r = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+assert "func (d *DB) ensureAssetClassColumn() error" in r, "缺幂等补列"
+assert 'd.alignTableColumns("real_positions", "real_positions_global_archive")' in r, "归档表未对齐列面（老库会在 Open 阶段装不起来）"
+c = json.loads(pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+assert "asset_class" in c["positions_row_fields"], "回报 golden 未登记 asset_class（B2 新增列必须在契约里）"
+assert "asset_class" not in c["positions_row_emitted_fields"], "负锁：asset_class 不是柜台发出的键（发出集 ⊆ 信封集）"
+PY
+[ "${G288_STORE_RC:-1}" = "0" ] || fail288 "asset_class 行为腿未过（rc=${G288_STORE_RC}，§288 ⑨）"
+
+# ⑥ 分桶比例键零命中（D6/Q11 裁决：黄金不设独立预算，T 仓额度是恒等式不是比例）。
+#    B11 落地恒等式腿时**只许加恒等式与单点锁**，任何一枚比例键出现即红。
+CNT288=$((CNT288 + 1))
+for k288 in t_pool_cap_pct t0_cap_ max_positions_by_class daily_budget_by_class gold_budget_amount; do
+	if grep -rqF "$k288" --include=*.go --include=*.py --include=*.json --include=*.js --include=*.jsx internal cmd qmt_gateway web/src 2>/dev/null; then
+		fail288 "负锁：分桶/比例键回潮 ${k288}（D6 裁的是恒等式 T 仓 = 总仓 − 动态仓位）"
+	fi
+done
+
+# ⑦ §274 三处黄金禁令未被顺手删（本批只改 assetclass 的实现归属，不改它的判据）。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "§274 黄金禁令锚点被删（§288 ⑮ 交叉引用）"
+import pathlib
+g = pathlib.Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for anchor in ("# ── §274 §GOLD-NO-LIVE", "fail274()", "黄金相关ETF只支持信号与模拟盘交易，不开放实盘委托",
+               "buys = filterLiveEligibleBuys(buys)"):
+    assert anchor in g, "§274 锚点丢失：" + anchor
+a = pathlib.Path("internal/assetclass/assetclass.go").read_text(encoding="utf-8")
+assert "var builtinGoldETF = map[string]string{" in a, "黄金清单被搬走"
+PY
+
+# ⑧ 收口：用例文件在册 + 三包行为腿全绿。
+CNT288=$((CNT288 + 1))
+python3 - <<'PY' || fail288 "行为腿用例被删（§288 ⑧）"
+import pathlib
+for f in ("internal/book/book.go", "internal/book/book_test.go",
+          "internal/assetclass/asset_spec.go", "internal/assetclass/asset_spec_test.go",
+          "internal/store/asset_class_20261202_test.go"):
+    assert pathlib.Path(f).exists(), "缺文件 " + f
+PY
+for g288rc in "${G288_BOOK_RC:-1}" "${G288_SPEC_RC:-1}" "${G288_STORE_RC:-1}"; do
+	[ "$g288rc" = "0" ] || fail288 "行为腿未过（rc=${g288rc}，§288 ⑧）"
+done
+
+[ "${B288_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §288 §POSITION-LAYER 锁通过（AssetSpec 单点 / Book 接口 / 幂等键形态 / asset_class / fail-closed / 分桶键负锁 / §274 交叉引用，累计判定点 ${CNT288}）"
+
 echo "==> 全部通过"
 echo ""

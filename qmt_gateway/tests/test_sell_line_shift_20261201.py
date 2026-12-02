@@ -26,6 +26,7 @@ def P(**overrides):
 
 
 def C(**overrides):
+    """夹具：构造一份完整的规则层 ctx（代码/日期/价/成本/持仓，缺省是主板 600000）。"""
     base = {
         "symbol": "600000.SH",
         "day": "20261201",

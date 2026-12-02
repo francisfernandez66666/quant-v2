@@ -109,6 +109,15 @@ type RealPosition struct {
 	// UserID §GAP1.10 多租户归属：网关回报 user_id 写入；空串=遗留全局行（对所有人可见，
 	// 兼容单老板存量部署）。English: §GAP1.10 owner account; empty = legacy global row.
 	UserID string `json:"user_id,omitempty"` // 归属用户
+	// AssetClass §POSITION-LAYER B2（2026-12-02）资产类别：assetclass.ClassAShare / ClassGoldETF
+	// （表默认 'a_share'，存量行与所有走 A 股口径的写入路径都不需要感知它）。
+	// 为什么是**行属性**而不是分表维度：1:N 下每账号已按 user_id 一本，资产差异只影响
+	// 手数/T+N/涨跌停判定（B1 的 AssetSpec），不影响归属与主键——分表会让"一个账号持
+	// A 股 + 黄金"变成两本账，目标空间与 T 池额度立刻算不出来。
+	// 空串读取时按 a_share 解释（老库补列的 DEFAULT 已保证非空，指针对空只为兼容手工 SQL）。
+	// English: B2 — per-row asset class; a position-level attribute, never a table dimension,
+	// because 1:N tenancy already partitions by account and the P&L/T-pool math must see one book.
+	AssetClass string `json:"asset_class,omitempty"`
 }
 
 // RealOrder 实盘委托单行（signal_id 为幂等键）。
@@ -289,6 +298,27 @@ func (p RealPosition) AnchorTicket() bool {
 		}
 	}
 	return false
+}
+
+// ensureAssetClassColumn §POSITION-LAYER B2：real_positions.asset_class 的幂等补列
+// （TEXT NOT NULL DEFAULT 'a_share'）。与 ensureAnchorSourceColumn 同族（惰性 DDL），
+// 之所以在集中迁移清单里也登记一份：迁移跑在 Open 时，而读路径可能先于它被调用（测试夹具、
+// 手工 SQL 造的老库），这里补一层保证"读 asset_class 时列一定在"。
+// 默认值 a_share 是**业务口径**不是占位符：本列上线前的每一行都是 A 股持仓。
+// English: idempotent lazy column for the per-row asset class, defaulting to a_share because
+// every row that predates this column is an A-share position.
+func (d *DB) ensureAssetClassColumn() error {
+	has, err := d.hasColumn("real_positions", "asset_class")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	if _, err := d.db.Exec(`ALTER TABLE real_positions ADD COLUMN asset_class TEXT NOT NULL DEFAULT 'a_share'`); err != nil {
+		return fmt.Errorf("store migrate real_positions add asset_class: %w", err)
+	}
+	return nil
 }
 
 // ensureAnchorSourceColumn §DYN-T：real_positions.anchor_source 的幂等补列（TEXT NOT NULL DEFAULT <空串>）。
@@ -611,6 +641,22 @@ func (d *DB) ArchiveLegacyGlobalPositions() (int, error) {
 	if err := d.ensureAnchorSourceColumn(); err != nil {
 		return 0, err
 	}
+	// §POSITION-LAYER B2（2026-12-02）：归档表是 `CREATE TABLE ... AS SELECT *, '' AS archived_at`
+	// 建出来的**列面快照**——主表后来长出的列它不会自动跟上（本批的 asset_class，以及历史上
+	// buy_date/anchor_price/anchor_source/can_use_qty 都栽过同一坑），而搬运一旦用
+	// `SELECT *` 就是列数不齐、INSERT 直接报错（老库在这里会装不上新版本，而不是悄悄少一列）。
+	// 处置改成两段都对齐：① 归档表缺列先按主表定义补；② 搬运写**显式列名**（不赌顺序）。
+	if ok, err := d.tableExists("real_positions_global_archive"); err != nil {
+		return 0, err
+	} else if ok {
+		if err := d.alignTableColumns("real_positions", "real_positions_global_archive"); err != nil {
+			return 0, err
+		}
+	}
+	cols, err := d.tableColumnNames("real_positions")
+	if err != nil {
+		return 0, err
+	}
 	var n int
 	if err := d.db.QueryRow(`SELECT count(*) FROM real_positions WHERE user_id=''`).Scan(&n); err != nil {
 		return 0, err
@@ -622,14 +668,19 @@ func (d *DB) ArchiveLegacyGlobalPositions() (int, error) {
 		SELECT *, '' AS archived_at FROM real_positions WHERE 0`); err != nil {
 		return 0, fmt.Errorf("create global archive table: %w", err)
 	}
+	// CREATE 是 no-op 时（表已存在）仍可能缺列：建完再对齐一次，让下面那条显式列 INSERT 恒成立。
+	if err := d.alignTableColumns("real_positions", "real_positions_global_archive"); err != nil {
+		return 0, err
+	}
+	colList := strings.Join(cols, ", ")
 	tx, err := d.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	stamp := time.Now().Format("2006-01-02 15:04:05")
-	if _, err := tx.Exec(`INSERT INTO real_positions_global_archive
-		SELECT *, ? FROM real_positions WHERE user_id=''`, stamp); err != nil {
+	if _, err := tx.Exec(`INSERT INTO real_positions_global_archive (`+colList+`, archived_at)
+		SELECT `+colList+`, ? FROM real_positions WHERE user_id=''`, stamp); err != nil {
 		return 0, fmt.Errorf("archive legacy global rows: %w", err)
 	}
 	res, err := tx.Exec(`DELETE FROM real_positions WHERE user_id=''`)
@@ -886,8 +937,12 @@ func (d *DB) RealPositionsForUser(userID string) ([]RealPosition, error) {
 	if err := d.ensureAnchorPriceColumn(); err != nil {
 		return nil, err
 	}
+	if err := d.ensureAssetClassColumn(); err != nil {
+		return nil, err
+	}
 	rows, err := d.db.Query(`SELECT ts_code, name, qty, cost_price, amount, highest_price,
-		strategy, signal_id, updated_at, COALESCE(user_id,''), COALESCE(buy_date,''), can_use_qty, COALESCE(anchor_price,0), COALESCE(anchor_source,'') FROM real_positions
+		strategy, signal_id, updated_at, COALESCE(user_id,''), COALESCE(buy_date,''), can_use_qty, COALESCE(anchor_price,0), COALESCE(anchor_source,''),
+		COALESCE(NULLIF(asset_class,''), 'a_share') FROM real_positions
 		WHERE user_id = '' OR user_id = ? ORDER BY ts_code`, userID)
 	if err != nil {
 		return nil, err
@@ -897,7 +952,8 @@ func (d *DB) RealPositionsForUser(userID string) ([]RealPosition, error) {
 	for rows.Next() {
 		var p RealPosition
 		if err := rows.Scan(&p.TsCode, &p.Name, &p.Qty, &p.CostPrice, &p.Amount,
-			&p.HighestPrice, &p.Strategy, &p.SignalID, &p.UpdatedAt, &p.UserID, &p.BuyDate, &p.CanUseQty, &p.AnchorPrice, &p.AnchorSource); err != nil {
+			&p.HighestPrice, &p.Strategy, &p.SignalID, &p.UpdatedAt, &p.UserID, &p.BuyDate,
+			&p.CanUseQty, &p.AnchorPrice, &p.AnchorSource, &p.AssetClass); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -936,11 +992,15 @@ func (d *DB) RealPositionByCodeForUser(userID, code string) (RealPosition, error
 	if err := d.ensureAnchorPriceColumn(); err != nil {
 		return p, err
 	}
+	if err := d.ensureAssetClassColumn(); err != nil {
+		return p, err
+	}
 	err := d.db.QueryRow(`SELECT ts_code, name, qty, cost_price, amount, highest_price,
-		strategy, signal_id, updated_at, COALESCE(user_id,''), can_use_qty, COALESCE(anchor_price,0), COALESCE(anchor_source,'') FROM real_positions
+		strategy, signal_id, updated_at, COALESCE(user_id,''), can_use_qty, COALESCE(anchor_price,0), COALESCE(anchor_source,''),
+		COALESCE(NULLIF(asset_class,''), 'a_share') FROM real_positions
 		WHERE ts_code=? AND (user_id = '' OR user_id = ?)`, code, userID).
 		Scan(&p.TsCode, &p.Name, &p.Qty, &p.CostPrice, &p.Amount,
-			&p.HighestPrice, &p.Strategy, &p.SignalID, &p.UpdatedAt, &p.UserID, &p.CanUseQty, &p.AnchorPrice, &p.AnchorSource)
+			&p.HighestPrice, &p.Strategy, &p.SignalID, &p.UpdatedAt, &p.UserID, &p.CanUseQty, &p.AnchorPrice, &p.AnchorSource, &p.AssetClass)
 	return p, err
 }
 

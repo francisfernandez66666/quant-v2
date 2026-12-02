@@ -607,6 +607,10 @@ func (d *DB) migrate() error {
 			signal_id TEXT DEFAULT '',
 			updated_at TEXT NOT NULL,
 			user_id TEXT DEFAULT '',
+			-- §POSITION-LAYER B2（2026-12-02）：资产类别（assetclass.ClassAShare / ClassGoldETF / 未来港股…）。
+			-- 默认 a_share：存量行与"走 A 股口径"的全部写入路径都不需要感知这一列；
+			-- 主键仍是 (ts_code, user_id)——1:N 下每账号一本持仓，资产类别是**行属性**不是分表维度。
+			asset_class TEXT NOT NULL DEFAULT 'a_share',
 			PRIMARY KEY (ts_code, user_id)
 		)`,
 		// 实盘委托单：order_id 为网关返回的单号，signal_id 唯一（幂等，防重复下单）。
@@ -992,6 +996,9 @@ func (d *DB) migrate() error {
 		{"fills", "serial", "ALTER TABLE fills ADD COLUMN serial TEXT DEFAULT ''"},
 		//  real_positions.buy_date：买入交易日（T+1 可卖量判定 + 日终对账关联）
 		{"real_positions", "buy_date", "ALTER TABLE real_positions ADD COLUMN buy_date TEXT DEFAULT ''"},
+		// §POSITION-LAYER B2（2026-12-02）资产类别列：默认 a_share，存量行零迁移（DEFAULT 生效）。
+		// 幂等：`hasColumn` 先探列；不写 UPDATE 回填——DEFAULT 就是回填，写一遍只会锁全表。
+		{"real_positions", "asset_class", "ALTER TABLE real_positions ADD COLUMN asset_class TEXT NOT NULL DEFAULT 'a_share'"},
 		// §M4 券商成交编号列（成交回报最精确的身份锚；旧库回填为空串=未知）
 		{"fills", "trade_id", "ALTER TABLE fills ADD COLUMN trade_id TEXT DEFAULT ''"},
 		// §C2 VWAP 落库：先只加列，缺失保持 0/空，不伪造。
@@ -1144,6 +1151,110 @@ func (d *DB) migrate() error {
 		}
 	}
 	return nil
+}
+
+// tableColumnNames 返回表的列名（PRAGMA table_info 顺序，即建表/补列顺序）。
+//
+// 为什么需要显式列名：`INSERT ... SELECT *` 只在两张表列面**逐位相同**时成立，
+// 而 real_positions 的列是历史上一条条 ALTER 补出来的、归档表是某一天的列面快照——
+// 两者迟早不同步。显式列名让搬运与顺序无关，缺列由 alignTableColumns 提前补上。
+func (d *DB) tableColumnNames(table string) ([]string, error) {
+	rows, err := d.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+// alignTableColumns 把 src 表有、dst 表没有的列按 src 的定义补到 dst（幂等）。
+//
+// 用途只有一个：real_positions_global_archive 这类"某天列面快照"的表，在主表后续补列后
+// 必须跟上，否则归档搬运会以列数不齐失败（老库装不上新版本）。补列只加不改：
+// 已存在的列一律不碰（归档是审计留痕，绝不重写历史值）。
+// 类型与默认值取自 src 的 PRAGMA 定义；NOT NULL 只在 src 该列带默认值时随附——
+// 无默认值的 NOT NULL 列在有数据的表上 ALTER 会直接失败，归档表允许它可空。
+func (d *DB) alignTableColumns(src, dst string) error {
+	srcDefs, err := d.tableColumnDefs(src)
+	if err != nil {
+		return err
+	}
+	has, err := d.tableColumnNames(dst)
+	if err != nil {
+		return err
+	}
+	present := make(map[string]bool, len(has))
+	for _, c := range has {
+		present[c] = true
+	}
+	for _, c := range srcDefs {
+		if present[c.name] {
+			continue
+		}
+		def := "ALTER TABLE " + dst + " ADD COLUMN " + c.name
+		if c.ctype != "" {
+			def += " " + c.ctype
+		}
+		if c.notnull && c.dflt != "" {
+			def += " NOT NULL DEFAULT " + c.dflt
+		}
+		if _, err := d.db.Exec(def); err != nil {
+			return fmt.Errorf("store migrate %s add %s: %w", dst, c.name, err)
+		}
+	}
+	return nil
+}
+
+// tableColumnDef columnDef 见 tableColumnDefs。
+type columnDef struct {
+	name    string
+	ctype   string
+	notnull bool
+	dflt    string // PRAGMA 原样默认值表达式（含引号）；空 = 无默认
+}
+
+// tableColumnDefs 读表列定义（PRAGMA table_info）。
+func (d *DB) tableColumnDefs(table string) ([]columnDef, error) {
+	rows, err := d.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []columnDef
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		def := ""
+		if dflt != nil {
+			def = fmt.Sprint(dflt)
+		}
+		out = append(out, columnDef{name: name, ctype: ctype, notnull: notnull != 0, dflt: def})
+	}
+	return out, rows.Err()
+}
+
+// tableExists 判断表是否存在（sqlite_master 读；用于"表可能还没建"的补列分支——
+// PRAGMA table_info 对不存在的表返回 0 行而不报错，直接 ALTER 会以 no such table 失败）。
+func (d *DB) tableExists(table string) (bool, error) {
+	var n int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // hasColumn 判断表是否已含某列（用于旧库增量迁移幂等）。
