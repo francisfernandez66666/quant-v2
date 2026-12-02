@@ -32995,8 +32995,25 @@ G287A_RC=0
 go test ./internal/store -run 'TestFillsIdemKeyIncludesUser' -count=1 >/dev/null 2>&1 || G287A_RC=$?
 [ "$G287A_RC" = "0" ] || fail287 "跨账号 fills 判重行为腿未过（rc=${G287A_RC}，§287 ⑨）"
 
+# ⑩ A3-5：多实盘账号下"继承腿只允许运营者"（单实盘/纯模拟盘保持旧形态）。
+CNT287=$((CNT287 + 1))
+python3 - <<'PY' || fail287 "A3-5 继承腿未按多实盘账号收窄（§287 ⑩）"
+import pathlib
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "func (s *Server) liveQMTAccountCount() int {" in q
+assert "multiLive := s.liveQMTAccountCount() > 1" in q
+assert "if multiLive && u.ID != s.operatorID() {" in q
+# 负锁：第二趟继承不许在收窄之前就 return（那等于多实盘账号仍可被成员认领）。
+seg = q.split("// 第二趟", 1)[1].split("return \"\"", 1)[0]
+assert seg.index("multiLive && u.ID != s.operatorID()") < seg.index("ConstantTimeCompare"), "收窄判据必须在比对之前"
+PY
+CNT287=$((CNT287 + 1))
+G287B_RC=0
+go test ./internal/server -run 'TestInheritedTokenOnlyResolvesToOperatorWhenMultiLive|TestOwnedTokenWinsOverInheritedMatch' -count=1 >/dev/null 2>&1 || G287B_RC=$?
+[ "$G287B_RC" = "0" ] || fail287 "继承腿行为腿未过（rc=${G287B_RC}，§287 ⑩）"
+
 [ "${B287_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §287 §ACCOUNT-LIVE-BINDING 锁通过（三键+硬钳 / 平台闸 / 指纹账号身份 / 判据单点 / 封顶回落 / 实盘归属与判重按账号，累计判定点 ${CNT287}）"
+echo "ok - §287 §ACCOUNT-LIVE-BINDING 锁通过（三键+硬钳 / 平台闸 / 指纹账号身份 / 判据单点 / 封顶回落 / 实盘归属与判重按账号 / 继承腿多实盘收窄，累计判定点 ${CNT287}）"
 echo ""
 
 # ── §288 §POSITION-LAYER（2026-12-02：B1 AssetSpec 单点 + B2 internal/book 接口，只新增不改既有段）──

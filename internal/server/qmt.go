@@ -176,9 +176,18 @@ func (s *Server) userForQMTToken(token string) string {
 		}
 	}
 	// 第二趟：兼容"只有全局兜底、没有任何账号覆盖"的旧形态（单账号部署）。
+	//
+	// §A3-5（2026-12-02）：**多实盘账号**部署下，继承只允许落到平台运营者。
+	// 理由：全局兜底位一旦有值，任何"没落过自己钥匙"的账号都能凭它认领网关回报，
+	// 那是 N1（全局兜底不该持有实盘凭证）被破坏时的串账入口。单实盘账号/纯模拟盘
+	// 部署不受影响（保持旧形态，避免升级即 401）。
+	multiLive := s.liveQMTAccountCount() > 1
 	for _, u := range s.auth.ListUsers() {
 		if own, stored := s.cfg.StoredQMTConfigFor(u.ID); stored && strings.TrimSpace(own.Token) != "" {
 			continue // 已有自有钥匙的账号不参与继承匹配，免得抢走别人的归属
+		}
+		if multiLive && u.ID != s.operatorID() {
+			continue // 多实盘账号：继承腿只留给平台运营者（非运营者必须自带钥匙）
 		}
 		eff := strings.TrimSpace(s.cfg.GetRulesFor(u.ID).QMT.Token)
 		if eff == "" {
@@ -195,6 +204,23 @@ func (s *Server) userForQMTToken(token string) string {
 		}
 	}
 	return ""
+}
+
+// liveQMTAccountCount 统计"实盘通道已启用"的账号数（§A3-5 的判据输入）。
+//
+// 只在归属解析的兼容腿里调用：每台盒子每分钟一次回报，账号数是个位数，
+// 代价可接受；换来的是"多实盘账号时继承腿不再落到非运营者"这条结构性收窄。
+func (s *Server) liveQMTAccountCount() int {
+	if s == nil || s.cfg == nil || s.auth == nil {
+		return 0
+	}
+	n := 0
+	for _, u := range s.auth.ListUsers() {
+		if s.cfg.GetRulesFor(u.ID).QMT.Enabled {
+			n++
+		}
+	}
+	return n
 }
 
 // userIDFor 返回当前请求账号 ID（鉴权中间件未置用户时返回空串，网关回报等直连场景安全）。
