@@ -23,12 +23,14 @@
 # 判读锚点：FANOUT_PLAN / FANOUT_ACCOUNT / FANOUT_DONE / FANOUT_RESULT
 
 import argparse
+import datetime
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+from urllib.parse import urlparse
 
 MAIN_BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
@@ -69,19 +71,68 @@ def atomic_json(path, value):
     os.replace(tmp, path)
 
 
+# §HIGH-CHURN-FIX §13.4（owner 2026-12-03）：无物理机用户不烘入盒子配置数据。
+# 心跳新鲜窗：14 天内有上报才认为盒子还在（放长假/停机仍能烘；超过＝事实上不在了）。
+BOX_HEARTBEAT_FRESH_DAYS = 14
+
+
+def _gateway_host(cfg):
+    """账号快照里 qmt.gateway_url 的 host（小写，无端口）；读不到返回空串。
+
+    环回地址（127.0.0.1 / localhost / ::1）意味着"决策机自己"——11-06 之后广州没有
+    QMT 终端，环回地址结构上不可能是一台真盒子。无 scheme 时按 `//` 补再解析。
+    """
+    url = str(((cfg or {}).get("qmt") or {}).get("gateway_url") or "").strip()
+    if not url:
+        return ""
+    if "://" not in url:
+        url = "//" + url
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+    return host.strip().lower()
+
+
+def _box_evidence(uid):
+    """该账号是否有盒子心跳证据：accounts/<uid>/box_heartbeat.json 的 `at` 在 14 天内。
+
+    判 `at`（云端收到心跳的时刻，RFC3339）**不判文件 mtime**——mtime 会被备份/复制/
+    同步刷新，用它会把一个早就不在的盒子误留在白名单里。`at` 缺失/解析失败＝没证据。
+    每次调用现读模块级 DATA_DIR（用例用 self.mod.DATA_DIR 打桩，禁止 import 期绑定）。
+    """
+    path = os.path.join(DATA_DIR, "accounts", uid, "box_heartbeat.json")
+    doc = read_json(path)
+    if not isinstance(doc, dict):
+        return False
+    raw = str(doc.get("at") or "").strip()
+    if not raw:
+        return False
+    try:
+        # RFC3339 带时区；Python 3.7+ fromisoformat 认 "Z" 之外的偏移，先归一 Z。
+        at = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=datetime.timezone.utc)
+    age = datetime.datetime.now(datetime.timezone.utc) - at
+    return age <= datetime.timedelta(days=BOX_HEARTBEAT_FRESH_DAYS)
+
+
 def accounts_with_carrier(auth_path=None):
     """需要烘焙的账号列表（升序、去重）。
 
-    判据只有一条：该账号在册的 `quant_config_json_v1` 里 `qmt.enabled == true`
-    ——有盒子在跑才会拉载体，没开实盘的账号烘了也没人取（纯模拟盘走云端引擎）。
-    运营账号**恒在列表里**：今天现网就它一个，让它的烘焙路径与历史逐字节一致
-    （否则"上线首日什么都没变"这句话就不成立）。读不到 auth.json 直接 ABORT——
-    悄悄返回空列表会让整条链静默停摆，而 timer 照样每 5 分钟打一行 OK。
+    §HIGH-CHURN-FIX §13.4（owner 2026-12-03）两条**都要满足**：
+      ① 该账号在册的 `quant_config_json_v1` 里 `qmt.enabled == true`；
+      ② 有盒子证据：非环回 gateway_url，**或** 心跳文件 at 在 14 天内。
+    旧判据只有 ①，且运营账号**恒在列表里**——于是没盒子的账号也会每 5 分钟烘一份
+    永远没人取的包（占磁盘、涨版本号），甚至把别人的账留在云端磁盘上。
+    读不到 auth.json 仍 ABORT（故障必须红）；零合格账号是合法状态，由 main 打 SKIP 退 0。
     """
     doc = read_json(auth_path or AUTH)
     if not isinstance(doc, dict):
         die("auth_unreadable")
-    out = [DEFAULT_ACCOUNT_UID]
+    out = []
     for entry in doc.get("configs") or []:
         if not isinstance(entry, dict) or entry.get("key") != "quant_config_json_v1":
             continue
@@ -93,7 +144,11 @@ def accounts_with_carrier(auth_path=None):
             cfg = json.loads(value) if isinstance(value, str) else (value or {})
         except ValueError:
             continue
-        if bool(((cfg.get("qmt") or {}).get("enabled"))):
+        if not bool(((cfg.get("qmt") or {}).get("enabled"))):
+            continue
+        host = _gateway_host(cfg)
+        loopback = host in ("", "127.0.0.1", "localhost", "::1")
+        if not loopback or _box_evidence(uid):
             out.append(uid)
     seen = []
     for uid in out:
@@ -344,7 +399,16 @@ def main():
         want = [x.strip() for x in args.only.split(",") if x.strip()]
         accounts = [uid for uid in accounts if uid in want]
     if not accounts:
-        die("no_accounts")
+        # §HIGH-CHURN-FIX §13.4：零合格账号是**合法状态**（例如所有人都在用模拟盘）。
+        # auth.json 读不到仍是 die（上面已判）。这里只打 SKIP 并退 0——但 FANOUT_SKIP
+        # 是唯一的合法空集合输出（门禁 §298 锁住 die("no_accounts") 不许回潮）。
+        # --only 点名了不合格的账号同样 SKIP，不提供绕过开关（能强烘无盒账号＝判据失效）。
+        if args.only.strip():
+            print("FANOUT_SKIP reason=only_not_eligible names=%s" % ",".join(
+                x.strip() for x in args.only.split(",") if x.strip()))
+        else:
+            print("FANOUT_SKIP reason=no_physical_box")
+        return 0
     print("FANOUT_PLAN accounts=%d %s" % (len(accounts), ",".join(accounts)))
     if args.dry_run:
         for uid in accounts:

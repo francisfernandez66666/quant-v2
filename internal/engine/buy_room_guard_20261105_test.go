@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/store"
 )
@@ -75,7 +76,7 @@ func guardFixFixture(t *testing.T, dyn bool, guard *bool) (*Engine, *store.DB) {
 func TestSendRoomGuardUsesCashWhenNoSizingCtx(t *testing.T) {
 	e, _ := guardFixFixture(t, true, nil)
 	e.reserveBuyBudget("u_1", "sig-other", 8_000_000)
-	ok, limit := e.sendRoomGuard("u_1", 3_000_000, "sig-self")
+	ok, limit := e.sendRoomGuard("u_1", 3_000_000, "sig-self", combat_agent.Signal{})
 	if ok {
 		t.Fatalf("现金只剩 200 万却放行 300 万，就是今天那笔穿透, limit=%.0f", limit)
 	}
@@ -83,7 +84,7 @@ func TestSendRoomGuardUsesCashWhenNoSizingCtx(t *testing.T) {
 		t.Fatalf("限应为可用资金−他人预占=200万, got %.0f", limit)
 	}
 	// 本笔恰好卡在线上：等于剩余额度时放行（限是"可花"而不是"必须留"）
-	if allowed, _ := e.sendRoomGuard("u_1", 2_000_000, "sig-self"); !allowed {
+	if allowed, _ := e.sendRoomGuard("u_1", 2_000_000, "sig-self", combat_agent.Signal{}); !allowed {
 		t.Fatal("等于剩余额度的一笔不该被拒")
 	}
 }
@@ -98,15 +99,15 @@ func TestSendRoomGuardSubtractsOthersFromTargetRoom(t *testing.T) {
 	e.mu.Unlock()
 	e.reserveBuyBudget("u_1", "sig-other", 4_000_000)
 
-	if allowed, limit := e.sendRoomGuard("u_1", 3_000_000, "sig-self"); allowed {
+	if allowed, limit := e.sendRoomGuard("u_1", 3_000_000, "sig-self", combat_agent.Signal{}); allowed {
 		t.Fatalf("目标剩余 500 万、他人已占 400 万时不该放行第三笔 300 万, limit=%.0f", limit)
 	}
-	if _, limit := e.sendRoomGuard("u_1", 1, "sig-self"); limit != 1_000_000 {
+	if _, limit := e.sendRoomGuard("u_1", 1, "sig-self", combat_agent.Signal{}); limit != 1_000_000 {
 		t.Fatalf("限应为 500万−400万=100万, got %.0f", limit)
 	}
 	// 自己的预占不能被扣两次（这就是 reservedAmountExcept 排除自己的意义）
 	e.reserveBuyBudget("u_1", "sig-self", 900_000)
-	if allowed, limit := e.sendRoomGuard("u_1", 1_000_000, "sig-self"); !allowed {
+	if allowed, limit := e.sendRoomGuard("u_1", 1_000_000, "sig-self", combat_agent.Signal{}); !allowed {
 		t.Fatalf("排除自己预占后限仍是 100 万，本笔 100 万应放行, limit=%.0f", limit)
 	}
 }
@@ -117,13 +118,13 @@ func TestSendRoomGuardKillSwitchIsToday(t *testing.T) {
 	off := false
 	e, _ := guardFixFixture(t, true, &off)
 	e.reserveBuyBudget("u_1", "sig-other", 9_500_000)
-	if allowed, limit := e.sendRoomGuard("u_1", 9_000_000, "sig-self"); !allowed || limit != 0 {
+	if allowed, limit := e.sendRoomGuard("u_1", 9_000_000, "sig-self", combat_agent.Signal{}); !allowed || limit != 0 {
 		t.Fatalf("关掉后应一路放行且不给限, got (%v,%.0f)", allowed, limit)
 	}
 	on := true
 	e2, _ := guardFixFixture(t, true, &on)
 	e2.reserveBuyBudget("u_1", "sig-other", 9_500_000)
-	if allowed, _ := e2.sendRoomGuard("u_1", 9_000_000, "sig-self"); allowed {
+	if allowed, _ := e2.sendRoomGuard("u_1", 9_000_000, "sig-self", combat_agent.Signal{}); allowed {
 		t.Fatal("显式打开时必须照常复核")
 	}
 }

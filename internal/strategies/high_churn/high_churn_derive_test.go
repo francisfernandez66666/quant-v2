@@ -33,7 +33,7 @@ func TestDeriveThresholdTable(t *testing.T) {
 	table := DeriveCarrierThresholds()
 	want := map[string]float64{
 		"hc_min_bars":           60,
-		"hc_score_threshold":    60,
+		"hc_score_threshold":    70,
 		"hc_pos_start":          0.92,
 		"hc_pos_span":           0.08,
 		"hc_pos_base_score":     15,
@@ -46,7 +46,6 @@ func TestDeriveThresholdTable(t *testing.T) {
 		"hc_div_heavy_ratio":    1.5,
 		"hc_div_stall_pct":      2.0,
 		"hc_div_full_score":     40,
-		"hc_div_half_score":     20,
 		"hc_shadow_ratio":       0.4,
 		"hc_shadow_score":       12,
 		"hc_below_ma5_score":    10,
@@ -71,11 +70,10 @@ func TestDeriveThresholdTable(t *testing.T) {
 	if math.Abs(hcFloat(t, table, "hc_pos_start")+hcFloat(t, table, "hc_pos_span")-1) > 1e-9 {
 		t.Error("位置族：起评点 + 线性跨度应正好到 1.00（现价等于 60 日高）")
 	}
-	// 单边减半必须真是满分的一半，否则"减半"这个词在两个载体里意思不同。
-	full := hcFloat(t, table, "hc_div_full_score")
-	half := hcFloat(t, table, "hc_div_half_score")
-	if math.Abs(full/2-half) > 1e-9 {
-		t.Errorf("量价背离单边 %v 不是满分 %v 的一半", half, full)
+	// §HIGH-CHURN-FIX 2026-12-03：单边不再给分，hc_div_half_score 已退役——
+	// 导出表里不许再有它（有就是退役没清干净）。
+	if _, ok := table["hc_div_half_score"]; ok {
+		t.Error("hc_div_half_score 已退役，导出表不应再有")
 	}
 	// 走弱三项之和必须**不低于**帽：等于帽时帽是"收口"（三项齐备正好满分），
 	// 低于帽则那枚帽永远不会起作用、也就不该再当成一个导出的阈值存在。
@@ -137,16 +135,19 @@ func TestDivergenceAndWeaknessUseExportedThresholds(t *testing.T) {
 	heavy := hcFloat(t, table, "hc_div_heavy_ratio")
 	stall := hcFloat(t, table, "hc_div_stall_pct")
 	full := hcFloat(t, table, "hc_div_full_score")
-	half := hcFloat(t, table, "hc_div_half_score")
 
 	if got := s.divergenceScore(&shortbase.Data{VolRatio5_20: heavy, Last3RangePct: stall - 0.1}); got != full {
 		t.Errorf("放量且滞涨应为满分 %v，实算 %v", full, got)
 	}
-	if got := s.divergenceScore(&shortbase.Data{VolRatio5_20: heavy, Last3RangePct: stall}); got != half {
-		t.Errorf("滞涨判据是严格小于 %v：等于该档只算单边，应 %v，实算 %v", stall, half, got)
+	// §HIGH-CHURN-FIX 2026-12-03：单边归零（滞涨判据严格小于；等于该档＝滞涨不成立）。
+	if got := s.divergenceScore(&shortbase.Data{VolRatio5_20: heavy, Last3RangePct: stall}); got != 0 {
+		t.Errorf("滞涨不成立（等于该档）应 0，实算 %v", got)
 	}
-	if got := s.divergenceScore(&shortbase.Data{VolRatio5_20: heavy - 0.1, Last3RangePct: stall - 0.1}); got != half {
-		t.Errorf("只满足滞涨应为单边 %v，实算 %v", half, got)
+	if got := s.divergenceScore(&shortbase.Data{VolRatio5_20: heavy - 0.1, Last3RangePct: stall - 0.1}); got != 0 {
+		t.Errorf("只满足滞涨（未放量）应 0，实算 %v", got)
+	}
+	if got := s.divergenceScore(&shortbase.Data{VolRatio5_20: heavy, Last3RangePct: 9}); got != 0 {
+		t.Errorf("只满足放量（未滞涨）应 0，实算 %v", got)
 	}
 	if got := s.divergenceScore(&shortbase.Data{VolRatio5_20: 1, Last3RangePct: 9}); got != 0 {
 		t.Errorf("两边都不满足应为 0，实算 %v", got)

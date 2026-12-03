@@ -34312,6 +34312,250 @@ PY
 echo "ok - §290b §GOLD-ACCOUNT-SWITCH 锁通过（账号开关/平台白名单/资产门三重与/手动单文案/T+0 前置，累计判定点 ${CNT290B}）"
 echo ""
 
+# ── §298 §HIGH-CHURN-FIX（A 未完成bar / B 单边归零 / D 门槛70 / §13 四项）──
+# owner 2026-12-03：002270 误卖三项修正 + 半仓=可卖量 / ramp豁免 / 建仓≥两手 / fanout 白名单。
+echo "==> 298 §HIGH-CHURN-FIX（A/B/D + 追加四项）..."
+CNT298=0
+B298_FAILED=0
+fail298() {
+	echo "--- FAIL: §298 $*"
+	B298_FAILED=1
+}
+
+# ① A：types 有 LiveBarIncomplete，且注释点名"未完成"。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "LiveBarIncomplete 字段缺失（§298 ①）"
+import pathlib
+s = pathlib.Path("internal/strategy_engine/types.go").read_text(encoding="utf-8")
+assert "LiveBarIncomplete bool" in s, "缺字段"
+assert "未完成" in s, "注释没点名未完成"
+PY
+
+# ② A：attachLiveBar 的置位在两处早退之后（按函数体切段，锚在 today := time.Now() 之后）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "置位位置错/缺置位（§298 ②）"
+import pathlib
+s = pathlib.Path("internal/strategy_engine/engine.go").read_text(encoding="utf-8")
+body = s.split("func (e *Engine) attachLiveBar(", 1)[1].split("\n}", 1)[0]
+assert "md.LiveBarIncomplete = data.IsActiveSession(today)" in body, "缺置位"
+pos_flag = body.find("md.LiveBarIncomplete =")
+pos_today = body.find("today := time.Now()")
+pos_quote_early = body.find("md.Quote == nil && md.ChangePct == 0")
+assert pos_today >= 0 and pos_flag > pos_today, "置位必须在 today 之后"
+assert pos_quote_early >= 0 and pos_flag > pos_quote_early, "置位必须在早退之后"
+PY
+
+# ③ A：shortbase.Data 有 LastBarIncomplete。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "shortbase 缺 LastBarIncomplete（§298 ③）"
+import pathlib
+s = pathlib.Path("internal/strategies/shortbase/shortbase.go").read_text(encoding="utf-8")
+assert "LastBarIncomplete bool" in s
+PY
+
+# ④ A：adapter 用 shapeBar / consecFrom，且 BelowMA5 仍用 last.Close（负锁）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "adapter 形态派生未改或负锁破（§298 ④）"
+import pathlib
+s = pathlib.Path("internal/combat_agent/adapter.go").read_text(encoding="utf-8")
+assert "shapeBar = kl[n-2]" in s and "consecFrom = n - 2" in s, "缺 shapeBar/consecFrom"
+assert "sd.BelowMA5 = sd.MA5 > 0 && last.Close < sd.MA5" in s, "BelowMA5 必须仍用 last.Close"
+assert "shapeBar.High - shapeBar.Low" in s, "上影未改用 shapeBar"
+PY
+
+# ⑤ A：载体两个助手存在，且装配点两条腿都赋值。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "载体 A 助手/装配缺件（§298 ⑤）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert "def _compact_day_of(" in s and "def _last_bar_is_today_of(" in s
+assert "last_bar_is_today = _last_bar_is_today_of(" in s
+assert 'last_bar_is_today = bool(bars) and bool(tick and tick.get("last_price"))' in s
+PY
+
+# ⑥ A：ctx 有 last_bar_is_today；bar dict 无 time（负锁，防复活 _f_event_bar_index）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "ctx 键缺失或 bar dict 加了 time（§298 ⑥）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert '"last_bar_is_today": last_bar_is_today' in s
+# _bar_dicts_of / _precalc_bars 的输出不许带 time 键
+for fn in ("_bar_dicts_of", "_precalc_bars"):
+    body = s.split("def %s(" % fn, 1)[1].split("\ndef ", 1)[0]
+    assert '"time":' not in body, "%s 不得输出 time 键" % fn
+PY
+
+# ⑦ A：_f_derived 三态 + shape 三读。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "_f_derived 三态缺失（§298 ⑦）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_form.py").read_text(encoding="utf-8")
+assert "use_completed = incomplete is not False and len(bars) >= 2" in s
+assert "shape_bar = bars[_F_LAST - _F_ONE] if use_completed else last_bar" in s
+assert "_f_upper_shadow(shape_high, shape_low, shape_close)" in s
+assert "_f_consec_down_days(shape_closes)" in s
+PY
+
+# ⑧ B：Go 单边归零 + 常量退役。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "B 未归零或常量未退役（§298 ⑧）"
+import pathlib
+s = pathlib.Path("internal/strategies/high_churn/high_churn.go").read_text(encoding="utf-8")
+assert "hcDivHalfScore" not in s, "hcDivHalfScore 常量应已删"
+assert "if heavy && stall {" in s and "return hcDivFullScore" in s
+assert "case heavy || stall" not in s, "单边分支应已删"
+PY
+
+# ⑨ B/D：载体背离单边归零 + 门槛读坏弃权守卫（负锁旧写法）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "载体背离/门槛守卫错（§298 ⑨）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_form.py").read_text(encoding="utf-8")
+assert "hc_div_half_score" not in s, "旧键仍在 rules_form"
+assert 'total < _f_num(params["hc_score_threshold"])' not in s, "旧门槛写法回潮"
+assert 'params.get("hc_score_threshold")' in s, "缺 get 守卫"
+assert "threshold != threshold" in s, "缺 NaN 判定"
+PY
+
+# ⑩ 键退役全仓 0 命中（10 处口径）+ RETIRED_PARAM_KEYS 有它。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "退役键没清干净（§298 ⑩）"
+import pathlib, subprocess
+files = [
+    "internal/strategies/high_churn/high_churn.go",
+    "internal/strategies/high_churn/derive_carrier.go",
+    "scripts/derive_carrier_params.py",
+    "qmt_gateway/rules_form.py",
+    "qmt_gateway/tests/test_rules_form.py",
+    "qmt_gateway/local_executor_params.json",
+    "qmt_gateway/local_executor.py",
+]
+for f in files:
+    if "hc_div_half_score" in pathlib.Path(f).read_text(encoding="utf-8"):
+        raise SystemExit("残留: %s" % f)
+retired = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert '"hc_div_half_score"' in retired, "RETIRED_PARAM_KEYS 缺该键"
+PY
+
+# ⑪ D：门槛 70（Go 常量 + config 注释 + 载体 params）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "门槛不是 70（§298 ⑪）"
+import json, pathlib
+s = pathlib.Path("internal/strategies/high_churn/high_churn.go").read_text(encoding="utf-8")
+assert "hcDefaultMinScore  = 70.0" in s, "Go 出厂门槛非 70"
+p = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+assert p["params"]["hc_score_threshold"] == 70, "载体 params 门槛非 70"
+PY
+
+# ⑫ §13.1：载体 ① 可卖量基数 + 补一手 + 负锁。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "载体半仓基数/补一手错（§298 ⑫）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+body = s.split("def _port_sell_half_qty(", 1)[1].split("\ndef ", 1)[0]
+assert "if can_use is None:" in body, "缺 can_use None 弃权"
+assert "base = min(base, int(can_use))" in body
+assert "return lot" in body, "缺补一手"
+assert "can_use is not None and can_use > 0" not in body, "旧守卫回潮"
+PY
+
+# ⑬ §13.1：local_executor ②③ + can_use 透传。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "执行器半仓/可卖量错（§298 ⑬）"
+import pathlib
+s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "def _tp_half_qty(params, qty, can_use=None)" in s
+assert "if not half:\n        return lot" in s or "return lot" in s, "TP 缺补一手"
+assert 'can_use = getattr(item, "can_use_volume", None)' in s, "positions 缺 can_use"
+assert '"can_use_qty": position.get("can_use")' in s, "context_for 缺 can_use_qty"
+assert "sell everything" not in s, "旧裁决 5 的 sell-everything 口径应已改"
+PY
+
+# ⑭ §13.1：Go 实盘 trim 用 sellableQtyByCode + 纸面 trim 用 sellableQtyLocked。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "Go 半仓基数错（§298 ⑭）"
+import pathlib
+s = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
+assert "sellable := sellableQtyByCode(realStore, userID, positions)" in s
+assert "remaining / 2 / 100 * 100" not in s, "旧实盘半仓写法回潮"
+p = pathlib.Path("internal/paper/paper.go").read_text(encoding="utf-8")
+assert "base := e.sellableQtyLocked(p, time.Now())" in p
+assert "baseHalf := p.Qty / 2 / 100 * 100" not in p, "旧纸面半仓写法回潮"
+PY
+
+# ⑮ §13.2：Go 两个纯函数 + dynamicBuyQty/sendRoomGuard 同源。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "ramp 豁免缺件（§298 ⑮）"
+import pathlib
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "func isRampExemptSignal(" in e and "func effectiveRamp(" in e
+assert "ramp := effectiveRamp(ctx.timeRamp(), ctx.Intent == \"add\" || isRampExemptSignal(sig))" in e
+b = pathlib.Path("internal/engine/buy_reserve.go").read_text(encoding="utf-8")
+assert "func (e *Engine) sendRoomGuard(uid string, amount float64, signalID string, sig combat_agent.Signal)" in b
+assert "effectiveRamp(ctx.timeRamp(), exempt)" in b
+PY
+
+# ⑯ §13.2：载体 _RAMP_EXEMPT_KINDS 含 n_shape，sizing_cap 有 kind 形参。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "载体 ramp 豁免缺件（§298 ⑯）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert '_RAMP_EXEMPT_KINDS = ("dragon", "dragon_breakout", "n_shape")' in s
+assert 'def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None)' in s
+assert "sized[\"side_time_ramp\"] = SZ_NEUTRAL" in s
+assert "dragon_return" not in s.split("_RAMP_EXEMPT_KINDS", 1)[1].split(")", 1)[0]
+PY
+
+# ⑰ §13.3：真源 + 四处同源 + 载体闸 + Go 闸。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "建仓两手缺件（§298 ⑰）"
+import json, pathlib
+k = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+assert "carrierMinOpenLots = 2" in k and "func CarrierMinOpenLots() int" in k
+m = pathlib.Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+assert 'c.put("min_open_lots"' in m
+d = pathlib.Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+assert '"min_open_lots"' in d
+p = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+assert p["params"]["min_open_lots"] == 2
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert 'reason": "min_open_lots"' in s
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "config.CarrierMinOpenLots()" in e
+PY
+
+# ⑱ §13.4：fanout 判据（无恒在、无 die no_accounts、有 at 心跳、空集合 SKIP）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "fanout 判据错（§298 ⑱）"
+import pathlib
+s = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert "out = [DEFAULT_ACCOUNT_UID]" not in s, "运营账号恒在应已删"
+import re
+assert not re.search(r'^\s*die\("no_accounts"\)', s, re.M), "空集合不应真的 die"
+assert "def _gateway_host(" in s and "def _box_evidence(" in s
+assert 'doc.get("at")' in s, "心跳必须判 at"
+assert "FANOUT_SKIP reason=" in s
+assert "getmtime" not in s, "不许用文件 mtime"
+PY
+
+# ⑲–㉓ 行为腿：逐条单 pattern（禁止 A|B 合并，RE2 下假绿）。
+for _t298 in TestDeriveThresholdTable TestDivergenceOneSideScoresZero; do
+	CNT298=$((CNT298 + 1))
+	go test ./internal/strategies/high_churn -run "^${_t298}$" -count=1 >/dev/null || fail298 "high_churn 行为腿红: ${_t298}（§298 行为）"
+done
+CNT298=$((CNT298 + 1))
+go test ./internal/engine -run '^TestIsRampExemptSignal$' -count=1 >/dev/null || fail298 "ramp 豁免行为腿红（§298 行为）"
+CNT298=$((CNT298 + 1))
+go test ./internal/engine -run '^TestEffectiveRamp$' -count=1 >/dev/null || fail298 "effectiveRamp 行为腿红（§298 行为）"
+CNT298=$((CNT298 + 1))
+go test ./internal/paper -run '^TestHalfTrim' -count=1 >/dev/null || fail298 "纸面半仓行为腿红（§298 行为）"
+CNT298=$((CNT298 + 1))
+go test ./internal/strategies/high_churn -run '^TestDivergenceAndWeaknessUseExportedThresholds$' -count=1 >/dev/null || fail298 "导出阈值行为腿红（§298 行为）"
+
+[ "${B298_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §298 §HIGH-CHURN-FIX 锁通过（A/B/D + 半仓/ramp/两手/fanout，累计判定点 ${CNT298}）"
+echo ""
+
 # ── §299 §EARLY-NEWS-ATTRIB（早归因窗口 06:30-08:30 / 跨轮累积 D1 快照）──
 # owner 2026-12-03 裁决：隔夜新闻必须在 08:45 首次自动烘入前完成归因 + D1 打分；
 # 每轮烘入都带上历史轮次算出的 D1 分/推荐股（本轮覆盖同码，反转才变）。

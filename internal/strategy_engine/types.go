@@ -89,13 +89,19 @@ type StockMarketData struct {
 	// 此标记供运维/前端识别降级态；除权日 MA/动量/止损价按不复权算会系统性失真。
 	// English: §H3 — true when daily bars are only available from unadjusted sources; such
 	// bars are withheld from KLines so factor strategies refuse them.
-	KLineUnadj  bool              `json:"kline_unadjusted,omitempty"`
-	MoneyFlow   *data.CapitalFlow `json:"money_flow,omitempty"`   // 资金流向（主力净流入）（Capital flow, main-force net inflow）
-	Quote       *data.StockInfo   `json:"quote,omitempty"`        // 实时量价快照（新浪批量/同花顺兜底）（Live quote snapshot, Sina batch / THS fallback）
-	MinuteKLine []data.KLine      `json:"minute_kline,omitempty"` // 分钟K线（5分钟，用于 MACD/动量）（Minute bars, 5-min, for MACD/momentum）
-	MinuteMACD  data.MACD         `json:"minute_macd,omitempty"`  // 分钟级 MACD（DIF/DEA/Bar）（Minute MACD: DIF/DEA/Bar）
-	BenchChg    float64           `json:"bench_chg,omitempty"`    // 基准指数（上证）当前涨跌幅（%，供 N 形 D2 相对强度对比）（Benchmark (SSE) change %, for N-shape D2 relative strength）
-	Error       string            `json:"error,omitempty"`        // 行情获取错误信息（非空表示该股行情缺失）（Quote error; non-empty means missing quotes）
+	KLineUnadj bool `json:"kline_unadjusted,omitempty"`
+	// LiveBarIncomplete §HIGH-CHURN-FIX 2026-12-03：KLines 末根是**盘中未完成**的当日 bar
+	// （attachLiveBar 合成/覆盖，且置位时处于活跃时段）。为真时，"K 线形态"类派生
+	// （上影占比 / 连阴天数）改用最后一根**已完成** bar：半天的高开低走不是收盘形态。
+	// 价格类判据（BelowMA5 / 位置 / 涨幅 / 量比）不受影响——它们本来就该看实时价。
+	// English: the newest bar is today's in-progress bar; candle-shape derivations skip it.
+	LiveBarIncomplete bool              `json:"live_bar_incomplete,omitempty"`
+	MoneyFlow         *data.CapitalFlow `json:"money_flow,omitempty"`   // 资金流向（主力净流入）（Capital flow, main-force net inflow）
+	Quote             *data.StockInfo   `json:"quote,omitempty"`        // 实时量价快照（新浪批量/同花顺兜底）（Live quote snapshot, Sina batch / THS fallback）
+	MinuteKLine       []data.KLine      `json:"minute_kline,omitempty"` // 分钟K线（5分钟，用于 MACD/动量）（Minute bars, 5-min, for MACD/momentum）
+	MinuteMACD        data.MACD         `json:"minute_macd,omitempty"`  // 分钟级 MACD（DIF/DEA/Bar）（Minute MACD: DIF/DEA/Bar）
+	BenchChg          float64           `json:"bench_chg,omitempty"`    // 基准指数（上证）当前涨跌幅（%，供 N 形 D2 相对强度对比）（Benchmark (SSE) change %, for N-shape D2 relative strength）
+	Error             string            `json:"error,omitempty"`        // 行情获取错误信息（非空表示该股行情缺失）（Quote error; non-empty means missing quotes）
 	// D1 §NEWS-GATE 2026-11-12（R7）：该股最近一轮带符号 D1 事件分（−40~+40；0=无事件/未评）。
 	// 由 combat_agent/adapter.go evalFor 统一注入（每轮覆盖写），因子战法经 seriesFromKLines
 	// 装配为 D1Event 因子输入；信号层 news gate 直接消费负分做一票否决。

@@ -349,9 +349,19 @@ func buildShortData(code string, md *strategy_engine.StockMarketData, sector *se
 		return sd
 	}
 	sd.KLines = kl
+	sd.LastBarIncomplete = md.LiveBarIncomplete
 	last := kl[n-1]
 	if n >= 2 {
 		sd.PrevClose = kl[n-2].Close
+	}
+	// §HIGH-CHURN-FIX 2026-12-03：盘中末根是未完成的当日 bar，它的 high/low 只覆盖
+	// 半天，拿它算上影占比等于把半日噪音当成收盘形态。形态类派生改取最后一根已完成
+	// bar；价格类判据（BelowMA5 / 位置 / 涨幅）仍用 last —— 它们本来就该看实时价。
+	shapeBar := last
+	consecFrom := n - 1
+	if md.LiveBarIncomplete && n >= 2 {
+		shapeBar = kl[n-2]
+		consecFrom = n - 2
 	}
 	sd.MA5 = ma(kl, shortMA5Period)
 	sd.MA10 = ma(kl, shortMA10Period)
@@ -402,11 +412,11 @@ func buildShortData(code string, md *strategy_engine.StockMarketData, sector *se
 	if stallStart := n - (shortStallBars + 1); n >= shortStallBars+1 && kl[stallStart].Close > 0 {
 		sd.Last3RangePct = (last.Close - kl[stallStart].Close) / kl[stallStart].Close * 100
 	}
-	if rng := last.High - last.Low; rng > 0 {
-		sd.UpperShadowPct = (last.High - last.Close) / rng
+	if rng := shapeBar.High - shapeBar.Low; rng > 0 {
+		sd.UpperShadowPct = (shapeBar.High - shapeBar.Close) / rng
 	}
-	sd.BelowMA5 = sd.MA5 > 0 && last.Close < sd.MA5
-	for i := n - 1; i >= 1; i-- {
+	sd.BelowMA5 = sd.MA5 > 0 && last.Close < sd.MA5 // 价格类判据不变
+	for i := consecFrom; i >= 1; i-- {
 		if kl[i].Close < kl[i-1].Close {
 			sd.ConsecDownDays++
 		} else {

@@ -546,11 +546,24 @@ class TestSignals(unittest.TestCase):
                                                           position_qty=1000.0,
                                                           position_cost=10.0)))
 
-    def test_reduce_position_needs_a_whole_lot_to_trim(self):
-        """One lot cannot be halved: the trim stays silent, the clear line owns it."""
+    def test_reduce_position_tops_up_one_lot(self):
+        """section HIGH-CHURN-FIX 13.1: one lot cannot be halved => top up to one lot.
+
+        Old ruling ("too small to halve stays with the clear-out leg") is RETIRED:
+        a sub-lot half now sells exactly one lot instead of staying silent.
+        """
+        p = params()
+        signal = lex.rule_reduce_position(p, ctx(last_price=9.55,
+                                                 position_qty=100.0,
+                                                 position_cost=10.0))
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal["qty"], 100)
+
+    def test_reduce_position_abstains_below_one_lot(self):
+        """Sellable below one lot => abstain (a sub-lot sale is a rejected order)."""
         p = params()
         self.assertIsNone(lex.rule_reduce_position(p, ctx(last_price=9.55,
-                                                          position_qty=100.0,
+                                                          position_qty=50.0,
                                                           position_cost=10.0)))
 
     def test_stop_loss_is_the_clear_line_not_the_trim_line(self):

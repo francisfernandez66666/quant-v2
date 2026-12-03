@@ -2611,6 +2611,45 @@ def _bar_times(entry, n):
     return times
 
 
+def _compact_day_of(stamp):
+    """A bar stamp's day as YYYYMMDD, or None when it cannot be read.
+
+    Accepts "20261203", "2026-12-03", "2026-12-03 10:31:00" and
+    "20261203103100": only digits and the usual datetime separators are
+    allowed, and the first eight digits must exist. Pure string work, same
+    posture as _is_after_1430 -- no date parser, no clock, no locale, and
+    junk can never manufacture a day.
+    """
+    text = str(stamp)
+    for ch in text:
+        if not (ch.isdigit() or ch in "-: ."):
+            return None
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if len(digits) < 8:
+        return None
+    return digits[:8]
+
+
+def _last_bar_is_today_of(entry, count, day):
+    """True/False when the newest bar's day is readable, None when it is not.
+
+    The QMT daily payload ends on TODAY'S IN-PROGRESS bar while the market is
+    open (get_market_data_ex keeps updating it). Its high/low are therefore a
+    PARTIAL session, not a close. None means "the time axis is unreadable" and
+    the rule layer treats it as incomplete (skip the tail) -- the conservative
+    direction: fewer sells, never more.
+    """
+    if count <= 0:
+        return False
+    times = _bar_times(entry, count)
+    if not times:
+        return None
+    last_day = _compact_day_of(times[-1])
+    if last_day is None:
+        return None
+    return last_day == day
+
+
 def _is_after_1430(stamp):
     """True iff a bar timestamp is 14:30 or later (Beijing wall clock).
 
@@ -3062,11 +3101,18 @@ def _port_sell_half_qty(params, ctx, qty):
         return None
     base = int(qty)
     can_use = _to_float(ctx.get("can_use_qty"), None)
-    if can_use is not None and can_use > 0:
-        base = min(base, int(can_use))
+    # section HIGH-CHURN-FIX 13.1 (owner 2026-12-03): base = sellable, not held qty.
+    # Unknown sellable => abstain (outer can_use_unknown early-exit already covers this;
+    # this is belt-and-braces). can_use==0 is the counter truth "all locked today" --
+    # never fall back to held qty and sell T+1-locked shares.
+    if can_use is None:
+        return None
+    base = min(base, int(can_use))
+    if base < lot:
+        return None
     half = (int(base * frac) // lot) * lot
     if half <= 0:
-        return None
+        return lot  # top up to one lot (neither sell-all nor abstain)
     return half
 
 
@@ -4109,9 +4155,22 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
     # spliced -- different adjustment bases must not meet at a seam) and one
     # synthetic today-bar from the live tick is appended. A symbol with NEITHER
     # source keeps the honest abstain.
-    bars = _bar_dicts_of(_hist_bars(ContextInfo, symbol), symbol)
+    # section HIGH-CHURN-FIX 2026-12-03: the newest daily bar is TODAY'S IN-PROGRESS bar
+    # while the market is open, so its high/low cover a partial session and its
+    # "upper shadow" is not a close shape. Record whether the tail is today (True
+    # / False / None=unreadable) so rules_form._f_derived can skip it.
+    hist_payload = _hist_bars(ContextInfo, symbol)
+    bars = _bar_dicts_of(hist_payload, symbol)
     if len(bars) < 20:
         bars = _precalc_bars(symbol, tick)
+        # _precalc_bars appends a synthetic today-bar only when the tick carries
+        # last_price (see its docstring); that is the only case it is incomplete.
+        last_bar_is_today = bool(bars) and bool(tick and tick.get("last_price"))
+    else:
+        hist_entry = None
+        if isinstance(hist_payload, dict):
+            hist_entry = hist_payload.get(symbol, hist_payload)
+        last_bar_is_today = _last_bar_is_today_of(hist_entry, len(bars), day)
     closes = [b["close"] for b in bars if b.get("close")]
     vols = [b["volume"] for b in bars if b.get("volume")]
     ma5 = _mean_tail(closes, 5)
@@ -4229,6 +4288,10 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "daily_buy_total": spent,
         "ops_last_minute": _ops_budget_used(),
         "bars": bars,
+        # section HIGH-CHURN-FIX 2026-12-03: True = tail bar is today in-progress bar;
+        # False = finished daily K; None = time axis unreadable (rules treat as incomplete).
+        # Deliberately no time key in bar dicts -- that would revive _f_event_bar_index.
+        "last_bar_is_today": last_bar_is_today,
         "ma5": ma5,
         "ma20": ma20,
         "today_vol_vs_5d": today_vol_vs_5d,
@@ -4563,7 +4626,8 @@ def _probe_cash_due():
     return (seq - 1) % _PROBE_ROUND_EVERY == 0 and not _STATE.get("cash_probe_done")
 
 
-def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None):
+def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
+                     kind=None, intent="new"):
     """CASH-PROBE readout (read-only): name the exact sizing verdict and the
     money caps it was built from, so 'sizing_amount_unavailable' stops being an
     opaque reason. Marks done for this round via the caller's flag."""
@@ -4577,6 +4641,12 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None):
         # 2026-11-26 overshoot.
         sized_view = _sizing_view(ctx, _STATE.get("cash_probe_positions") or {},
                                   pending_rows)
+        # section HIGH-CHURN-FIX 13.2: probe must use the SAME ramp as sizing_cap,
+        # otherwise the logged ramp= disagrees with the real decision. Shares _ramp_exempt.
+        if _ramp_exempt(intent, kind):
+            ramp = _to_float(sized_view.get("side_time_ramp"), None)
+            if ramp is not None and ramp < SZ_NEUTRAL:
+                sized_view["side_time_ramp"] = SZ_NEUTRAL
         names = buy_size_caps(params, sized_view)
         cap = ",".join("%s=%s" % (k, "na" if v is None else "%.0f" % float(v))
                        for k, v in sorted(names.items()))
@@ -4608,7 +4678,20 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None):
         cap, basis))
 
 
-def sizing_cap(ctx, positions, intent="new", pending_buys=None):
+# section HIGH-CHURN-FIX 13.2 (owner 2026-12-03): dragon / N-shape bypass the time ramp.
+# Carrier dragon kind is dragon_breakout (rules_ladder.py:276); N-shape uses canonical n_shape.
+# Deliberately excludes dragon_return (a separate leg; owner named only dragon / N-shape).
+_RAMP_EXEMPT_KINDS = ("dragon", "dragon_breakout", "n_shape")
+
+
+def _ramp_exempt(intent, kind):
+    """Add / dragon / N-shape bypass ramp; only raise, never lower (bull 1.15 stays 1.15)."""
+    if intent == "add":
+        return True
+    return str(kind or "") in _RAMP_EXEMPT_KINDS
+
+
+def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
     """Cap one buy order with the dynamic-sizing chain. Returns (amount, reason, note).
 
     amount None means "send nothing", never "no limit" -- that is buy_size_amount's
@@ -4639,6 +4722,13 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None):
     # rules_sizing.side_target_multiplier returning neutral for those intents).
     if intent in ("t_leg", "reduce"):
         sized["side_time_ramp"] = SZ_NEUTRAL
+    elif _ramp_exempt(intent, kind):
+        # section HIGH-CHURN-FIX 13.2: only raise, never lower -- bear 0.35/0.50 -> 1.0,
+        # bull 1.15 stays as-is (forcing 1.0 would cut bull buys by 13%).
+        # Total budget still binds: admitSideBuy / TargetMultiplier / min(MS*TM, ceiling) unchanged.
+        ramp = _to_float(sized.get("side_time_ramp"), None)
+        if ramp is not None and ramp < SZ_NEUTRAL:
+            sized["side_time_ramp"] = SZ_NEUTRAL
     caps = buy_size_caps(PARAMS, sized)
     # FLOW-BLEND 2026-11-20: the four-quadrant reading lands on the AMOUNT, not
     # on a gate (owner ruling). Multiplying per_trade here is the carrier-side
@@ -6128,7 +6218,8 @@ def run_round(ContextInfo, moment):
             # DYN-SIZE-IN-SANDBOX: the sizing chain is ANDed with the caps above,
             # never a replacement for them: it can only make this order smaller.
             ctx["entry_style"] = signal.get("entry_style")
-            sized_amount, why, note = sizing_cap(ctx, positions, intent, pending_rows)
+            sized_amount, why, note = sizing_cap(ctx, positions, intent, pending_rows,
+                                                 signal.get("kind"))
             # CASH-PROBE 2026-11-18 (read-only, bounded): why every NEW buy is
             # sizing_amount_unavailable while cash/equity readouts look healthy.
             # Prints ONE new candidate per _PROBE_ROUND_EVERY rounds with the
@@ -6144,7 +6235,8 @@ def run_round(ContextInfo, moment):
                 # round at the first new-buy candidate: 73 aborts on 2026-11-19, zero
                 # orders all day, and the sell legs of the remaining symbols were cut
                 # off too. The baked strategy has exactly one parameter source: PARAMS.
-                _probe_cash_line(short, sized_amount, why, note, ctx, PARAMS, pending_rows)
+                _probe_cash_line(short, sized_amount, why, note, ctx, PARAMS, pending_rows,
+                                 signal.get("kind"), intent)
             if sized_amount is None:
                 summary["skipped"].append({"short": short, "reason": why})
                 continue
@@ -6205,6 +6297,16 @@ def run_round(ContextInfo, moment):
                     summary.setdefault("sized", []).append(
                         {"short": short, "qty": qty, "amount": signal["amount"],
                          "cap": "floor_topup:%.2f" % ceiling})
+            # section HIGH-CHURN-FIX 13.3 (owner 2026-12-03): min 2 lots for NEW positions.
+            # Judged on FINAL share count (after cash downgrade / lot rounding / floor_topup);
+            # insufficient => reject, never top up. Add/reduce/t_leg exempt. min_open_lots
+            # comes from PARAMS (g5 forbids literals: no bare 2 here).
+            if intent == "new":
+                _lots = int(_to_float(PARAMS.get("min_open_lots"), 0.0))
+                _lot_size = int(_to_float(PARAMS.get("lot_size"), 0.0))
+                if _lots > 0 and _lot_size > 0 and int(signal.get("qty") or 0) < _lots * _lot_size:
+                    summary["skipped"].append({"short": short, "reason": "min_open_lots"})
+                    continue
             # BUY-RETRY-GATE 2026-11-23 (owner ruling "no repeat order without a
             # price reversal"): a cancelled-unfilled buy may be re-sent, but only
             # at a meaningfully lower limit and only a bounded number of times a

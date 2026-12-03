@@ -12,6 +12,7 @@
 #
 # 夹具纪律：全部临时树 + addCleanup(shutil.rmtree)。
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -272,16 +273,57 @@ class CarrierFanoutWorkspaceTest(unittest.TestCase):
         self.assertEqual(before, after, "staging must never mutate the shared tree")
 
     def test_accounts_with_carrier_needs_enabled_qmt(self):
+        # section HIGH-CHURN-FIX 13.4: enabled alone is no longer enough.
+        # A non-loopback gateway_url is the physical-box evidence; loopback needs a
+        # fresh heartbeat file (see the next two cases).
         cfg = {"configs": [
             {"key": "quant_config_json_v1", "user_id": "u_on",
-             "value": json.dumps({"qmt": {"enabled": True}})},
+             "value": json.dumps({"qmt": {"enabled": True,
+                                          "gateway_url": "http://10.77.0.2:8789"}})},
             {"key": "quant_config_json_v1", "user_id": "u_off",
-             "value": json.dumps({"qmt": {"enabled": False}})},
+             "value": json.dumps({"qmt": {"enabled": False,
+                                          "gateway_url": "http://10.77.0.2:8789"}})},
+            {"key": "quant_config_json_v1", "user_id": "u_loop",
+             "value": json.dumps({"qmt": {"enabled": True,
+                                          "gateway_url": "http://127.0.0.1:8789"}})},
             {"key": "other_key", "user_id": "u_other", "value": "{}"},
         ]}
         with open(self.mod.AUTH, "w") as fh:
             json.dump(cfg, fh)
-        self.assertEqual(self.mod.accounts_with_carrier(), sorted([ADMIN, "u_on"]))
+        self.assertEqual(self.mod.accounts_with_carrier(), ["u_on"])
+
+    def test_accounts_with_carrier_accepts_box_heartbeat_evidence(self):
+        """Loopback gateway + fresh heartbeat at => eligible (the ops account shape)."""
+        cfg = {"configs": [
+            {"key": "quant_config_json_v1", "user_id": "u_ops",
+             "value": json.dumps({"qmt": {"enabled": True,
+                                          "gateway_url": "http://127.0.0.1:8789"}})},
+        ]}
+        with open(self.mod.AUTH, "w") as fh:
+            json.dump(cfg, fh)
+        acct = os.path.join(self.dir, "accounts", "u_ops")
+        os.makedirs(acct, exist_ok=True)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with open(os.path.join(acct, "box_heartbeat.json"), "w") as fh:
+            json.dump({"at": now}, fh)
+        self.assertEqual(self.mod.accounts_with_carrier(), ["u_ops"])
+
+    def test_accounts_with_carrier_rejects_stale_heartbeat(self):
+        """Stale `at` but FRESH file mtime => NOT eligible (never fall back to mtime)."""
+        cfg = {"configs": [
+            {"key": "quant_config_json_v1", "user_id": "u_stale",
+             "value": json.dumps({"qmt": {"enabled": True,
+                                          "gateway_url": "http://127.0.0.1:8789"}})},
+        ]}
+        with open(self.mod.AUTH, "w") as fh:
+            json.dump(cfg, fh)
+        acct = os.path.join(self.dir, "accounts", "u_stale")
+        os.makedirs(acct, exist_ok=True)
+        stale = (datetime.datetime.now(datetime.timezone.utc) -
+                 datetime.timedelta(days=15)).isoformat()
+        with open(os.path.join(acct, "box_heartbeat.json"), "w") as fh:
+            json.dump({"at": stale}, fh)
+        self.assertEqual(self.mod.accounts_with_carrier(), [])
 
     def test_accounts_with_carrier_fails_closed_without_auth(self):
         with self.assertRaises(SystemExit) as ctx:

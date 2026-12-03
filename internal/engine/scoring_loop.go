@@ -23,6 +23,7 @@ import (
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/metrics"
 	"quant-trading-v2/internal/opslog"
+	"quant-trading-v2/internal/ordbudget"
 	"quant-trading-v2/internal/risk"
 	"quant-trading-v2/internal/store"
 	"quant-trading-v2/internal/strategy"
@@ -1207,6 +1208,9 @@ func (e *Engine) autoExecuteRealSellsRound(userID string, ctrl *trading.Controll
 	for _, p := range positions {
 		byCode[pureTsCode(p.TsCode)] = p
 	}
+	// §HIGH-CHURN-FIX §13.1（owner 2026-12-03）：减仓半平的基数=可卖量，不是持仓量。
+	// 循环外一次性装配（键是完整 TsCode），避免逐票重复查账。
+	sellable := sellableQtyByCode(realStore, userID, positions)
 	for _, a := range advices {
 		p, ok := byCode[a.Code]
 		if !ok || a.RefPrice <= 0 {
@@ -1285,14 +1289,27 @@ func (e *Engine) autoExecuteRealSellsRound(userID string, ctrl *trading.Controll
 			}
 			e.mu.Unlock()
 			trimDay = day
-			// §P0-3（2026-09-15）：减仓量必须整手（主板 100 股/手）——旧实现 remaining/2 会把
-			// 1500 股减成卖 750（非整手非全平）→ 柜台废单，既没减成还烧一次委托；paper 侧同逻辑
-			// 早有 /2/100*100 取整（paper.go），实盘路径补齐同款。取整后为 0（持仓<200 股）降级为
-			// 通知（syncTradeLevelAlerts 已统一推送），不强凑全平。
-			qty = remaining / 2 / 100 * 100
-			if qty <= 0 {
-				log.Printf("[qmt] %s(%s) 减仓半平取整后为 0（持仓 %d 股<2 手），降级为提醒", p.TsCode, p.Name, remaining)
+			// §HIGH-CHURN-FIX §13.1（owner 2026-12-03）：基数=可卖量（T+1 锁仓后），
+			// 不是持仓量。三个来源取最小：remaining / 柜台可卖 / 持仓行 CanUseQty。
+			// 取整手后为 0 但基数够一手 => 补一手；仍为 0（可卖连一手都不到）才弃权并留痕。
+			lot := ordbudget.DefaultLot
+			base := remaining
+			if s, ok := sellable[p.TsCode]; ok && s < base {
+				base = s
+			}
+			if p.CanUseQty != nil && *p.CanUseQty < base {
+				base = *p.CanUseQty
+			}
+			if base < lot {
+				log.Printf("[qmt] %s(%s) 减仓半平可卖量不足一手（remaining=%d 可卖=%d），弃权", p.TsCode, p.Name, remaining, base)
+				opslog.DayOnce("real-trim-under-lot:"+pureTsCode(p.TsCode), func() {
+					opslog.Logf("quant", "实盘减仓弃权 %s(%s) remaining=%d 可卖=%d（可卖量不足一手）", p.TsCode, p.Name, remaining, base)
+				})
 				continue
+			}
+			qty = base / 2 / lot * lot
+			if qty <= 0 {
+				qty = lot // 补一手
 			}
 		} else {
 			qty = remaining

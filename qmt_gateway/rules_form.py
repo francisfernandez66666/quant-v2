@@ -320,6 +320,9 @@ def _f_derived(params, ctx):
     today (the engine attaches the live bar to the daily tail), so "close"
     readings come from it while ChangePct/price come from the tick when the
     carrier supplied one.
+
+    Candle-shape readings (upper shadow / consecutive down days) are the ONE
+    exception: while the tail bar is unfinished they skip it (see below).
     """
     bars = _f_bars(ctx)
     closes = _f_column(bars, "close")
@@ -333,8 +336,25 @@ def _f_derived(params, ctx):
     price = _f_positive(ctx.get("last_price"))
     if price is None:
         price = last_close
+    # section HIGH-CHURN-FIX 2026-12-03: the newest daily bar is TODAY'S IN-PROGRESS bar
+    # while the market is open, so its high/low cover a partial session and its
+    # "upper shadow" is not a close shape. Candle-shape readings therefore skip it
+    # (mirrors Go shortbase.LastBarIncomplete). Three states:
+    #   False -> the tail bar is finished, use it;
+    #   True  -> use the bar before it;
+    #   None  -> the time axis was unreadable, ALSO skip the tail (conservative:
+    #            a missing clock may only ever produce fewer sells).
+    incomplete = ctx.get("last_bar_is_today")
+    use_completed = incomplete is not False and len(bars) >= 2
+    shape_bar = bars[_F_LAST - _F_ONE] if use_completed else last_bar
+    shape_closes = closes[:-_F_ONE] if use_completed else closes
     last_high = _f_field_of(last_bar, "high")
     last_low = _f_field_of(last_bar, "low")
+    # Shape reads (shadow / consecutive-down) use completed bars only;
+    # price and volume reads still use the tail bar.
+    shape_high = _f_field_of(shape_bar, "high")
+    shape_low = _f_field_of(shape_bar, "low")
+    shape_close = _f_field_of(shape_bar, "close")
     return {
         "bar_count": len(closes),
         "last_close": last_close,
@@ -353,8 +373,8 @@ def _f_derived(params, ctx):
         "low20_excl_today": _f_min_of(_f_tail_excl_last(closes, params["bd_low_window"])),
         "gain20": _f_gain_over(closes, params["hc_gain_window"]),
         "last3_change": _f_gain_over(closes, params["hc_last3_window"]),
-        "upper_shadow": _f_upper_shadow(last_high, last_low, last_close),
-        "consec_down_days": _f_consec_down_days(closes),
+        "upper_shadow": _f_upper_shadow(shape_high, shape_low, shape_close),
+        "consec_down_days": _f_consec_down_days(shape_closes),
         "closes": closes,
     }
 
@@ -525,10 +545,11 @@ def rule_high_churn(params, ctx, side_hint=""):
         return None
     heavy = (vol5 / vol20) >= _f_num(params["hc_div_heavy_ratio"])
     stalled = last3 < _f_num(params["hc_div_stall_pct"])
+    # section HIGH-CHURN-FIX 2026-12-03: both sides or nothing. One side alone is not
+    # distribution -- "shrinking volume while flat" is ordinary consolidation,
+    # and paying half the score for it let 002270 clear the gate on 0.68 points.
     if heavy and stalled:
         divergence_score = _f_num(params["hc_div_full_score"])
-    elif heavy or stalled:
-        divergence_score = _f_num(params["hc_div_half_score"])
     else:
         divergence_score = _F_ZERO
 
@@ -546,7 +567,14 @@ def rule_high_churn(params, ctx, side_hint=""):
         weakness_score = weakness_cap
 
     total = position_score + divergence_score + weakness_score
-    if total < _f_num(params["hc_score_threshold"]):
+    # section HIGH-CHURN-FIX / owner 2026-12-03: unreadable threshold -> abstain this
+    # round and retry next. Never fall back to 0 (total<0 is always False => constant
+    # signals) nor 60 (old gate would silently undo this fix on a partial params file).
+    # x != x detects NaN without new imports (rule layer stays pure ASCII).
+    threshold = _f_num(params.get("hc_score_threshold"))
+    if threshold is None or threshold <= _F_ZERO or threshold != threshold:
+        return None
+    if total < threshold:
         return None
     return _f_emit_signal(params, ctx, params["high_churn_kind"], side, None, price, qty=qty)
 
@@ -924,7 +952,6 @@ FORM_PARAM_KEYS = [
     "hc_div_heavy_ratio",                      # high_churn.go:156 VolRatio5_20 >= 1.5
     "hc_div_stall_pct",                        # high_churn.go:157 Last3RangePct < 2.0
     "hc_div_full_score",                       # high_churn.go:160 both sides -> 40
-    "hc_div_half_score",                       # high_churn.go:162 one side -> 20
     "hc_shadow_ratio",                         # high_churn.go:171 UpperShadowPct >= 0.4
     "hc_shadow_score",                         # high_churn.go:172 +12
     "hc_below_ma5_score",                      # high_churn.go:175 BelowMA5 -> +10

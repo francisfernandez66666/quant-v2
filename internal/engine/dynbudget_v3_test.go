@@ -85,7 +85,8 @@ func TestLiveDynamicBudgetIgnoresLegacyKnobs(t *testing.T) {
 	}
 }
 
-// TestLiveDynamicBudgetIndustryRoom 行业已持 34% → 只减到剩余 1% 额度，不拒买。
+// TestLiveDynamicBudgetIndustryRoom 行业已持 33% → 只减到剩余 2% 额度，不拒买。
+// §HIGH-CHURN-FIX §13.3：建仓不低于两手，所以剩余额度必须够 200 股（旧场景剩 1%＝100 股会被两手闸拒）。
 func TestLiveDynamicBudgetIndustryRoom(t *testing.T) {
 	e, db, _, orders := newQMTEngine(t, func(c *config.QMTConfig) {
 		c.RiskGate.SectorValuePct = 35
@@ -93,7 +94,7 @@ func TestLiveDynamicBudgetIndustryRoom(t *testing.T) {
 	})
 	seedDynAccount(t, db)
 	if _, err := db.UpsertRealPositions([]store.RealPosition{{
-		TsCode: "600001.SH", Name: "同业", Qty: 1000, CostPrice: 34, CurPrice: 34, UserID: "u_1",
+		TsCode: "600001.SH", Name: "同业", Qty: 970, CostPrice: 34, CurPrice: 34, UserID: "u_1",
 	}}); err != nil {
 		t.Fatalf("seed positions: %v", err)
 	}
@@ -104,10 +105,10 @@ func TestLiveDynamicBudgetIndustryRoom(t *testing.T) {
 	e.autoPlaceScaled(sig, live, 0.82, true, dynBudgetCtx{}, dynSizingCfg())
 
 	if len(*orders) != 1 {
-		t.Fatalf("额度不足 1 手才跳过；本案还剩 1%% 应下单，got %d", len(*orders))
+		t.Fatalf("额度不足两手才跳过；本案还剩 2%% 应下单，got %d", len(*orders))
 	}
-	if qty := (*orders)[0]["qty"].(float64); qty != 100 {
-		t.Fatalf("行业剩余额度 1000 元 → 100 股，got %v", qty)
+	if qty := (*orders)[0]["qty"].(float64); qty != 200 {
+		t.Fatalf("行业剩余额度 2000 元 → 200 股，got %v", qty)
 	}
 }
 

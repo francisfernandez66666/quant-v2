@@ -59,6 +59,9 @@ type Data struct {
 	UpperShadowPct float64 // 末根上影占比0~1（last bar upper-shadow ratio）
 	BelowMA5       bool    // 收盘跌破5日线（close below MA5）
 	ConsecDownDays int     // 连续阴线天数（consecutive down bars）
+	// §HIGH-CHURN-FIX 2026-12-03：末根是盘中未完成的当日 bar；上影占比与连阴天数
+	// 在本标记为真时取最后一根已完成 bar（形态类读数的三态见载体 _f_derived）。
+	LastBarIncomplete bool
 
 	BreakMA20     bool    // 收盘跌破20日线（close below MA20）
 	BreakLow20    bool    // 收盘跌破近20日最低（close below 20-day low）

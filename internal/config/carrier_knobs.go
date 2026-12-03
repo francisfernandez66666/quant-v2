@@ -88,6 +88,9 @@ const (
 	// 也必须有个家；与 -4% 减仓的 reduce_position_fraction 刻意分开——两个 0.5 是两条腿，
 	// 调其中一条不该顺手改掉另一条。
 	carrierTPHalfFraction = 0.5
+	// §HIGH-CHURN-FIX §13.3（owner 2026-12-03）：建仓不低于两手（单位：手）。
+	// 载体 `intent=="new"` 终闸与 Go 最低金额闸同段，不足即拒（不抬量）。
+	carrierMinOpenLots = 2
 	// 无战法止盈点的票启动阶梯所需的最低**峰值浮盈**（百分点）。
 	// 0＝只要峰值站上成本即可；D1 生效前的 0 会让峰值只涨 1.5% 的票武装（11-25 现场：
 	// 000415/000680/000735 峰值 +1.49/+1.47/+2.88 个点，在浮亏 2.6~3.8 个点时被卖半）。
@@ -128,6 +131,10 @@ func CarrierTPStageHalf() int { return carrierTPStageHalf }
 // CarrierTPHalfFraction 返回 Stage 0 卖出的仓位比例（0.5＝卖一半）。
 // English: fraction of the position sold at the strategy take-profit point.
 func CarrierTPHalfFraction() float64 { return carrierTPHalfFraction }
+
+// CarrierMinOpenLots §HIGH-CHURN-FIX §13.3：建仓最低手数（owner 2026-12-03：不低于两手）。
+// 只约束 intent=="new"；add/reduce/t_leg 不受此闸（加仓金额语义由 13.2 与 min_order_amount 管）。
+func CarrierMinOpenLots() int { return carrierMinOpenLots }
 
 // CarrierTPPeakArmPct 返回无战法止盈点的票启动阶梯所需的最低峰值浮盈（百分点）。
 // English: minimum peak P&L (points) before the retrace ladder may arm.

@@ -5,9 +5,10 @@
 //
 //   - 位置高度（满分 30）：现价 ≥60日最高×0.92 或 近20日累计涨幅 ≥30%，越高越危险；
 //   - 量价背离（满分 40）：近5日均量/前20日均量 ≥1.5 且 近3日价格涨幅 <2%（放量不涨=派发）；
+//     单边不记分——缩量横盘是常态整理，不是派发证据（§HIGH-CHURN-FIX 2026-12-03）。
 //   - K线走弱（满分 30）：上影线占比 ≥40% 或 收盘跌破5日线 或 连续2日阴线。
 //
-// 信号级别：总分 ≥60（可配）→ full_chain（持仓 sell / 非持仓 watch）；50~60 → watch；其余 none。
+// 信号级别：总分 ≥70（可配）→ full_chain（持仓 sell / 非持仓 watch）；50~门槛 → watch；其余 none。
 // 硬闸：日K ≥60 根（不足按数据缺口 0 分安全降级）。
 //
 // （Package high_churn implements the "high-level churn" bear tactic: heavy volume with
@@ -65,19 +66,18 @@ const (
 	hcGainStepScore    = 15.0 // 涨幅口径线性段换来的分
 	hcDivHeavyRatio    = 1.5  // 5日均量/20日均量 ≥1.5 记"放量"
 	hcDivStallPct      = 2.0  // 近 3 日区间涨幅 <2% 记"滞涨"
-	hcDivFullScore     = 40.0 // 放量且滞涨＝派发，满分
-	hcDivHalfScore     = 20.0 // 只满足单边，减半
+	hcDivFullScore     = 40.0 // 放量且滞涨＝派发，满分（单边不再给分）
 	hcShadowRatio      = 0.4  // 上影占比 ≥40% 记走弱
 	hcShadowScore      = 12.0 // 长上影加分
 	hcBelowMA5Score    = 10.0 // 收盘跌破 5 日线加分
 	hcConsecDownDays   = 2    // 连续阴线达到这个天数
 	hcConsecDownScore  = 8.0  // 连续阴线加分
 	hcWeaknessMaxScore = 30.0 // K 线走弱满分（帽：三项相加可能超）
-	hcDefaultMinScore  = 60.0 // 通过门槛的出厂值（rules.strategy.short.high_churn_min 可覆盖）
+	hcDefaultMinScore  = 70.0 // 通过门槛的出厂值（rules.strategy.short.high_churn_min 可覆盖）
 )
 
-// scoreThreshold 返回买入门槛（默认 60，账号级 rules.strategy.short.high_churn_min 可覆盖）。
-// （scoreThreshold resolves the pass gate with a 60 default.）
+// scoreThreshold 返回买入门槛（默认 70，账号级 rules.strategy.short.high_churn_min 可覆盖）。
+// （scoreThreshold resolves the pass gate with a 70 default.）
 func (s *Strategy) scoreThreshold() float64 {
 	if s.cfg != nil {
 		sc := s.cfg.GetStrategyConfig()
@@ -112,7 +112,7 @@ func (s *Strategy) Evaluate(code string, data interface{}) (*strategy.Evaluation
 	weak := s.weaknessScore(sd)
 	total := pos + div + weak
 
-	// 门槛从配置取（rules.strategy.short.high_churn_min，缺省 60）：达标给 full_chain，
+	// 门槛从配置取（rules.strategy.short.high_churn_min，缺省 70）：达标给 full_chain，
 	// 50~门槛只记 watch，高位换手派发要分数说话，避免仅凭单日高换手就提示做空。
 	thr := s.scoreThreshold()
 	level := "none"
@@ -182,16 +182,15 @@ func (s *Strategy) positionScore(sd *shortbase.Data) float64 {
 }
 
 // divergenceScore 量价背离（满分 40）：放量（5日/20日均量比≥1.5）且滞涨（近3日<2%）。
-// 只满足单边减半。
-// （divergenceScore scores heavy-volume-stalled-price, max 40.）
+// divergenceScore 量价背离（满分 40）：必须**同时**放量（5日/20日均量比≥1.5）与
+// 滞涨（近3日<2%）。只满足单边不给分（2026-12-03 owner 裁决：单边不是派发证据，
+// 给一半分会让"缩量横盘"这类常态形态凑够门槛——002270 当日 vol5/vol20=0.856 就拿了 20 分）。
+// （divergenceScore scores heavy-volume AND stalled-price; one side alone scores nothing.）
 func (s *Strategy) divergenceScore(sd *shortbase.Data) float64 {
 	heavy := sd.VolRatio5_20 >= hcDivHeavyRatio
 	stall := sd.Last3RangePct < hcDivStallPct
-	switch {
-	case heavy && stall:
+	if heavy && stall {
 		return hcDivFullScore
-	case heavy || stall:
-		return hcDivHalfScore
 	}
 	return 0
 }

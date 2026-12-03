@@ -3415,13 +3415,14 @@ type StrategyConfig struct {
 
 // ShortStrategiesConfig §SHORT-1 做空战法配置（docs/SHORT_STRATEGIES_PLAN_20260912.md）。
 // 做空信号定位=卖出侧决策：受全局 short_enabled 门控，本配置为战法层参数。
-// 阈值字段 ≤0 时走代码默认（60/60/65/60），保证旧配置零迁移兼容。
+// 阈值字段 ≤0 时走代码默认（70/60/65/60），保证旧配置零迁移兼容。
+// §HIGH-CHURN-FIX 2026-12-03：高位滞涨门槛 60→70（单边背离不再给分）。
 // （ShortStrategiesConfig configures the four bear-side tactics; zero thresholds fall back to code
 // defaults so existing configs need no migration.）
 type ShortStrategiesConfig struct {
 	// Enabled 做空战法层开关（缺省 nil=启用；实际还受全局 short_enabled 总闸门控）
 	Enabled *bool `json:"enabled"`
-	// HighChurnMin 高位滞涨通过门槛（默认 60）
+	// HighChurnMin 高位滞涨通过门槛（默认 70）
 	HighChurnMin float64 `json:"high_churn_min"`
 	// BreakDownMin 放量破位通过门槛（默认 60）
 	BreakDownMin float64 `json:"break_down_min"`

@@ -900,6 +900,10 @@ func (e *Engine) attachLiveBar(md *StockMarketData) {
 	}
 	last := &md.KLines[len(md.KLines)-1]
 	today := time.Now()
+	// §HIGH-CHURN-FIX 2026-12-03：只在活跃时段把末根标记成"未完成"。收盘后同一根 bar
+	// 已经是完成的日K，形态判定必须照常用它——否则收盘后反而按昨天打分，方向就反了。
+	// 置位在两处早退之后、覆盖/追加两个分支之前，一次生效且幂等。
+	md.LiveBarIncomplete = data.IsActiveSession(today)
 	todayDay := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, today.Location())
 
 	var open, high, low float64

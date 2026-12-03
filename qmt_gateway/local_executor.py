@@ -296,7 +296,6 @@ PARAMS = {
     'hc_consec_down_days': 2,
     'hc_consec_down_score': 8,
     'hc_div_full_score': 40,
-    'hc_div_half_score': 20,
     'hc_div_heavy_ratio': 1.5,
     'hc_div_stall_pct': 2,
     'hc_gain_base_score': 15,
@@ -312,7 +311,7 @@ PARAMS = {
     'hc_pos_start': 0.92,
     'hc_pos_step_score': 15,
     'hc_position_max_score': 30,
-    'hc_score_threshold': 60,
+    'hc_score_threshold': 70,
     'hc_shadow_ratio': 0.4,
     'hc_shadow_score': 12,
     'hc_weakness_max_score': 30,
@@ -395,6 +394,7 @@ PARAMS = {
     'min_bars': 30,
     'min_cash_after_reserve_pct': 0.2,
     'min_cash_reserve': 1000.0,
+    'min_open_lots': 2,
     'min_order_amount': 10000,
     'min_price': 0.01,
     'min_volume': 1.0,
@@ -1302,21 +1302,25 @@ def _shifted_lines(params, ctx):
     return out
 
 
-def _tp_half_qty(params, qty):
-    """Half of qty in whole lots; the FULL qty when half would not fill a lot.
+def _tp_half_qty(params, qty, can_use=None):
+    """Half of qty in whole lots; ONE lot when half would not fill a lot.
 
-    Owner ruling 5: "if selling half is not a whole lot, sell everything".
-    None means the position cannot even make one lot -- the caller then leaves
-    it to the -7% clear line instead of paying a fee to sell nothing (same
-    stance as rule_reduce_position).
+    section HIGH-CHURN-FIX 13.1 (owner 2026-12-03): base = sellable (can_use), NOT held qty.
+    Rounds to one lot when half would not fill one. This supersedes 2026-11-24
+    ruling 5 ("sell all when half is sub-lot"). Unknown can_use (None) falls back
+    to held qty: the executor has no outer early-exit, and a missing field that
+    silently stalls the whole TP leg is far worse than selling slightly more.
+    None means even one lot is unavailable -- leave it to the -7% clear leg.
     """
     lot = params["lot_size"]
     total = int(qty)
+    if can_use is not None:
+        total = min(total, int(can_use))
     if total < lot:
         return None
     half = (int(total * params["tp_half_fraction"]) // lot) * lot
     if not half:
-        return total
+        return lot
     return half
 
 
@@ -1379,7 +1383,8 @@ def rule_take_profit(params, ctx):
             return None
         if retr < half_retr:
             return None
-    half = _tp_half_qty(params, qty)
+    # section HIGH-CHURN-FIX 13.1: pass sellable qty (context_for injects can_use_qty; None=unknown).
+    half = _tp_half_qty(params, qty, ctx.get("can_use_qty"))
     if half is None:
         return None
     return make_signal(params, ctx, "take_profit", "sell", None, last, qty=half)
@@ -1487,9 +1492,21 @@ def rule_reduce_position(params, ctx):
     if last > cost * _shifted_lines(params, ctx)["reduce_ratio"]:
         return None
     lot = params["lot_size"]
-    trimmed = (int(int(qty) * params["reduce_position_fraction"]) // lot) * lot
-    if not trimmed:
+    # section HIGH-CHURN-FIX 13.1 (owner 2026-12-03): base = sellable, not held qty.
+    # Unknown can_use => fall back to held qty (no outer early-exit here).
+    # Sellable < one lot => abstain; the -7% clear leg owns that case.
+    base = int(qty)
+    can_use = ctx.get("can_use_qty")
+    if can_use is not None:
+        try:
+            base = min(base, int(can_use))
+        except (TypeError, ValueError):
+            pass
+    if base < lot:
         return None
+    trimmed = (int(base * params["reduce_position_fraction"]) // lot) * lot
+    if not trimmed:
+        trimmed = lot  # top up to one lot when half is sub-lot (supersedes old "leave to clear leg")
     return make_signal(params, ctx, "reduce_position", "sell", None, last, qty=trimmed)
 
 
@@ -2655,7 +2672,11 @@ class XtBroker(object):
                 cost = float(getattr(item, "open_price", 0) or 0)
             except (TypeError, ValueError):
                 continue
-            out[symbol] = {"qty": qty, "cost": cost}
+            # section HIGH-CHURN-FIX 13.1.3 (owner 2026-12-03): sellable qty after T+1 lock.
+            # Missing key stays None, NEVER 0 -- 0 is the counter truth "all locked today";
+            # writing 0 for "unread" would stall the stop-loss leg forever. Same as _positions.
+            can_use = getattr(item, "can_use_volume", None)
+            out[symbol] = {"qty": qty, "cost": cost, "can_use": can_use}
         return out
 
 
@@ -2732,6 +2753,9 @@ class Executor(object):
             "volume_ratio": volume_ratio,
             "position_qty": position.get("qty"),
             "position_cost": position.get("cost"),
+            # section HIGH-CHURN-FIX 13.1.3: sellable passthrough (None=unread, never 0).
+            # Half/trim sizing uses it so T+1-locked shares are never sold.
+            "can_use_qty": position.get("can_use"),
             "available_cash": cash,
             "daily_buy_total": self._daily_buy_total(day, broker_rows),
             "ops_last_minute": self.state.ops_since(

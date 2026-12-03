@@ -278,7 +278,9 @@ func TestDynV4FrozenCashUntouchable(t *testing.T) {
 	})
 	seedDynAccount(t, db)
 	wireDynEngine(t, e)
-	// 现金只有 1 万，但有一条在途反 T 卖腿冻结了 8000 元 ⇒ 战略可用现金只剩 2000 元 → 200 股。
+	// 现金只有 1 万，但有一条在途反 T 卖腿冻结了 7000 元 ⇒ 战略可用现金只剩 3000 元 → 200 股。
+	// §HIGH-CHURN-FIX §13.3：建仓不低于两手，冻结额取 7000 让剩余现金够 200 股（旧 8000 只剩 2000
+	// 元、费用缓冲后仅 100 股，会被两手闸拒——那不是本用例要验的东西）。
 	e.mu.Lock()
 	e.accountsRoot = t.TempDir()
 	e.tLiveReg = newTLiveRegistry(e.accountsRoot)
@@ -286,8 +288,8 @@ func TestDynV4FrozenCashUntouchable(t *testing.T) {
 	st := e.tLiveFor("u_1")
 	if err := st.put(&TRoundLive{
 		ID: "t0:600002:sell_first:" + tdNow() + ":1", Day: tdNow(),
-		Code: "600002", Dir: "sell_first", Status: "open", Qty: 800, SellFilled: 800, SellPrice: 10,
-		FrozenCash: 8000,
+		Code: "600002", Dir: "sell_first", Status: "open", Qty: 700, SellFilled: 700, SellPrice: 10,
+		FrozenCash: 7000,
 	}); err != nil {
 		t.Fatalf("seed T state: %v", err)
 	}
@@ -299,7 +301,7 @@ func TestDynV4FrozenCashUntouchable(t *testing.T) {
 	sig := combat_agent.Signal{ID: "SIG-V4J", Code: "600000", Name: "浦发", Strategy: "龙头", Direction: "做多", Price: 10}
 	e.autoPlaceScaled(sig, map[string]*data.StockInfo{"600000": {Code: "600000", Price: 10}}, 0, true,
 		dynBudgetCtx{MarketScale: 1.0, StockScale: 1.0}, sc)
-	// 现金 1 万扣掉冻结 8000 → 2000 元，费用缓冲后仍可买 200 股；卖腿 8000 元市值同时加回战略仓位。
+	// 现金 1 万扣掉冻结 7000 → 3000 元，费用缓冲后仍可买 200 股；卖腿 7000 元市值同时加回战略仓位。
 	q := (*orders)[0]["qty"].(float64)
 	if q > 200 {
 		t.Fatalf("战略买入不得动用反 T 冻结款，期望 ≤200 股，got %v", q)

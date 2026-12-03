@@ -28,7 +28,6 @@ func DeriveCarrierThresholds() map[string]interface{} {
 		"hc_div_heavy_ratio": hcDivHeavyRatio,
 		"hc_div_stall_pct":   hcDivStallPct,
 		"hc_div_full_score":  hcDivFullScore,
-		"hc_div_half_score":  hcDivHalfScore,
 		// 因子三：K 线走弱（逐项累计后封顶）
 		"hc_shadow_ratio":       hcShadowRatio,
 		"hc_shadow_score":       hcShadowScore,

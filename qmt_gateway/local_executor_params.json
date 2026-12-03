@@ -1511,7 +1511,6 @@
     "hc_consec_down_days": 2,
     "hc_consec_down_score": 8,
     "hc_div_full_score": 40,
-    "hc_div_half_score": 20,
     "hc_div_heavy_ratio": 1.5,
     "hc_div_stall_pct": 2,
     "hc_gain_base_score": 15,
@@ -1527,7 +1526,7 @@
     "hc_pos_start": 0.92,
     "hc_pos_step_score": 15,
     "hc_position_max_score": 30,
-    "hc_score_threshold": 60,
+    "hc_score_threshold": 70,
     "hc_shadow_ratio": 0.4,
     "hc_shadow_score": 12,
     "hc_weakness_max_score": 30,
@@ -2652,7 +2651,8 @@
     ],
     "zero_amount": 0.0,
     "remark_probe_enabled": false,
-    "signal_price_exact_enabled": false
+    "signal_price_exact_enabled": false,
+    "min_open_lots": 2
   },
   "strategy_version": "v16-20261111"
 }

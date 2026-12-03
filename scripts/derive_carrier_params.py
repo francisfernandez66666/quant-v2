@@ -362,6 +362,8 @@ MAPPING = [
     ("tp_trail_half_retr_pct_30cm", ("tp_trail_half_retr_pct_30cm",), None),
     ("tp_trail_clear_retr_pct_30cm", ("tp_trail_clear_retr_pct_30cm",), None),
     ("tp_giveback_pp", ("tp_giveback_pp",), None),
+    # §HIGH-CHURN-FIX §13.3（owner 2026-12-03）：建仓不低于两手。
+    ("min_open_lots", ("min_open_lots",), None),
     ("tp_rebuy_block", ("tp_rebuy_block",), None),
     ("tp_dragon_take_profit_pct", ("tp_dragon_take_profit_pct",), None),
     ("tp_double_bump_take_profit_pct", ("tp_double_bump_take_profit_pct",), None),
@@ -442,7 +444,7 @@ BEAR_TACTIC_KEYS = (
     "hc_min_bars", "hc_pos_start", "hc_pos_span", "hc_pos_base_score", "hc_pos_step_score",
     "hc_position_max_score", "hc_gain_start", "hc_gain_span", "hc_gain_base_score",
     "hc_gain_step_score", "hc_div_heavy_ratio", "hc_div_stall_pct", "hc_div_full_score",
-    "hc_div_half_score", "hc_shadow_ratio", "hc_shadow_score", "hc_below_ma5_score",
+    "hc_shadow_ratio", "hc_shadow_score", "hc_below_ma5_score",
     "hc_consec_down_days", "hc_consec_down_score", "hc_weakness_max_score",
     "hc_score_threshold",
     # --- leader_decay ---

@@ -2040,6 +2040,9 @@ type dynBudgetCtx struct {
 	TargetMultiplier float64
 	// TimeRamp D7 分时释放因子；0=未注入=1.0，T 调用恒传 1.0（结构上不缩 T 额度）。
 	TimeRamp float64
+	// Intent §HIGH-CHURN-FIX §13.2（owner 2026-12-03）：new / add。加仓与龙头/N 形
+	// 豁免分时 ramp 钳制（但仍吃总动态仓位预算）；空串等同 new。
+	Intent string
 	// QuadrantDecision/Reason §FLOW-QUADRANT 四象限决策（由 Decision 带出，传给风控最后一道闸）。
 	// "block_buy"=禁抄底/禁加仓→拒单；空=不拦。
 	QuadrantDecision string
@@ -2081,6 +2084,30 @@ func (c dynBudgetCtx) timeRamp() float64 {
 		return 1.0
 	}
 	return c.TimeRamp
+}
+
+// isRampExemptSignal §HIGH-CHURN-FIX §13.2（owner 2026-12-03）：龙头与 N 形战法豁免
+// 分时 ramp 钳制。规范键取自 signalctl.StrategyKeyOf（dragon / n_shape），再用归一表兜底
+// 中英文别名。**不含 dragon_return**（龙回头是另一条腿，owner 只点名龙头与 N 形）。
+// 用归一表而非写中文：与准入探针/幂等键同一键空间，避免两套口径。
+func isRampExemptSignal(sig combat_agent.Signal) bool {
+	key := signalctl.StrategyKeyOf(sig)
+	if key == "dragon" || key == "n_shape" {
+		return true
+	}
+	name := combat_agent.NormalizeStrategyName(sig.Strategy)
+	return name == combat_agent.NormalizeStrategyName("dragon") ||
+		name == combat_agent.NormalizeStrategyName("n_shape")
+}
+
+// effectiveRamp 把"是否豁免"套到分时 ramp 上：只抬不压。
+// 豁免时取 max(ramp, 1.0)——ramp 的 bull 档是 1.15，恒 1.0 会把牛市压回 1.0（反而少买 13%），
+// 与"豁免钳制"的意图相反；只有 bear 的 0.35/0.50 需要被抬到 1.0。
+func effectiveRamp(base float64, exempt bool) float64 {
+	if exempt && base < 1.0 {
+		return 1.0
+	}
+	return base
 }
 
 // shadowTargetRatio 影子期的目标仓位读数基准（固定 50%）。
@@ -2404,8 +2431,10 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 	// （执法 fail-closed 不买、卡片必须有读数），见 §W-06「另外两处差异」。
 	// 注意：marketScale 未做 min(ceiling) —— 这一步在函数里做（math.Min 只允许一处）。
 	out.PendingNote = pendingBuysNote(pend)
+	// §HIGH-CHURN-FIX §13.2：龙头 / N 形 / 加仓豁免 ramp 钳制（只抬不压，仍吃总预算）。
+	ramp := effectiveRamp(ctx.timeRamp(), ctx.Intent == "add" || isRampExemptSignal(sig))
 	targetVal, curStrat, room, _ := fundsTargetCurRoomWithScales(
-		total, marketScale, ceiling, ctx.targetMultiplier(), ctx.timeRamp(), posByCode, posPrices, pend, book)
+		total, marketScale, ceiling, ctx.targetMultiplier(), ramp, posByCode, posPrices, pend, book)
 	// §P0-5（2026-10-30）：扣掉"已定量、还没落库"的同轮预占。
 	// 不加这一句，同一轮的多笔信号会各自按同一份余额定量，合计穿透目标仓位
 	// （当天实测：三笔 52,497 对剩余 40,915，最终超目标 11,616）。
@@ -2631,12 +2660,16 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 	// §SIDE-POLICY：资金发送前的最后一道买入准入。持仓只认本票 Qty>0，在途买单不算 held；
 	// 硬闸证据不可得时明确拒绝，不用虚假的“当日无止盈”兜底放行。
 	uid := e.budgetUID()
+	// §HIGH-CHURN-FIX §13.2：intent 提升到 sidePolicy 块之外——ramp 豁免（dynamicBuyQty /
+	// sendRoomGuard）也要用它，且 sidePolicy 关闭时加仓同样应豁免 ramp。
+	heldQty, heldKnown := e.liveSideHeldQty(uid, sig.Code)
+	intent := "new"
+	if heldQty > 0 {
+		intent = "add"
+	}
+	// ctx 是值参数：这里赋值只影响本函数（dispatch_live.go 的构造点不用改）。
+	ctx.Intent = intent
 	if e.sidePolicyEnabled() {
-		heldQty, heldKnown := e.liveSideHeldQty(uid, sig.Code)
-		intent := "new"
-		if heldQty > 0 {
-			intent = "add"
-		}
 		if ok, reason := e.admitSideBuy(uid, sig, intent, heldQty, heldKnown, sideAdmissionClock(), "live", false); !ok {
 			log.Printf("[qmt-gate] %s(%s) 自动买入跳过: %s", sig.Code, sig.Name, reason)
 			opslog.DayOnce("side-policy:"+reason+":"+sig.Code, func() {
@@ -3084,6 +3117,21 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 		})
 		return
 	}
+	// §HIGH-CHURN-FIX §13.3（owner 2026-12-03）：建仓不低于两手。判据是最终股数
+	// （现金降档/整手截断全部算完之后），不足即拒、不抬量。只约束 intent=="new"；
+	// 加仓/减仓/T 腿不受此闸（加仓金额语义由 §13.2 与 min_order_amount 管）。
+	if intent == "new" {
+		if lots := config.CarrierMinOpenLots(); lots > 0 {
+			if minQty := lots * ordbudget.DefaultLot; qty < minQty {
+				log.Printf("[qmt] %s(%s) 建仓 %d 股低于最低 %d 手（%d 股），拒买跳过", sig.Code, sig.Name, qty, lots, minQty)
+				opslog.DayOnce("minopenlots:"+sig.Code, func() {
+					opslog.Logf("quant", "建仓不足两手拒买 %s(%s) qty=%d 最低=%d股 策略=%s/%s",
+						sig.Code, sig.Name, qty, minQty, sig.StrategyID, sig.Strategy)
+				})
+				return
+			}
+		}
+	}
 	// §GAP2-W1 确定性幂等键（资损级修复）：实盘买入 signal_id 改为 buy:<纯代码>:<稳定战法键>:<交易日>。
 	// 旧实现直接用 sig.ID（seqID="SIG"+UnixNano，每轮扫描重新生成）——主循环每 ~5 分钟重扫一次，
 	// 同一股票只要持续满足条件就会拿到全新 signal_id 反复真实下单，直到烧满 daily_max_buys/预算；
@@ -3253,7 +3301,7 @@ func (e *Engine) placeOrderNow(req trading.OrderRequest, sig combat_agent.Signal
 	}
 	// §P0-5 兜底：发送前用最新读数复核剩余空间（含他人预占）。超了就跳过并留痕，
 	// 不再让"定量时的余额"一路带到柜台。读数不可得时放行（见 sendRoomGuard 说明）。
-	if ok, limit := e.sendRoomGuard(uid, req.Amount, req.SignalID); !ok {
+	if ok, limit := e.sendRoomGuard(uid, req.Amount, req.SignalID, sig); !ok {
 		log.Printf("[qmt] %s(%s) §P0-5 发送前复核不通过：本单 %.0f 超剩余 %.0f，跳过",
 			sig.Code, sig.Name, req.Amount, limit)
 		opslog.DayOnce("p05-sendguard:"+sig.Code, func() {

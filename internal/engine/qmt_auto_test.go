@@ -285,9 +285,9 @@ func TestAutoPlaceSkipsTripped(t *testing.T) {
 
 // TestAutoPlacePriceFromLive 现价优先于信号触发价。
 // §R0.7 后高价股不强凑一手：105 元×100 股=10500 > 旧默认预算 10000 会被正确跳过——
-// 测试预算提高到 20000 以继续验证"现价优先"语义（qty = 20000/105 → 190 → 整手 100）。
+// §HIGH-CHURN-FIX §13.3 起建仓不低于两手，预算提到 30000（105×200=21000）验证"现价优先"。
 func TestAutoPlacePriceFromLive(t *testing.T) {
-	e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) { c.FixedAmount = 20000 })
+	e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) { c.FixedAmount = 30000 })
 	sig := combat_agent.Signal{ID: "S1", Code: "300750", Name: "宁德", Strategy: "龙头", Direction: "做多", Price: 100}
 	e.autoPlace(sig, map[string]*data.StockInfo{"300750": {Code: "300750", Price: 105}})
 	if len(*orders) != 1 {
@@ -301,8 +301,9 @@ func TestAutoPlacePriceFromLive(t *testing.T) {
 	if pr, _ := o["price"].(float64); pr != 105.01 {
 		t.Fatalf("应按现价 105 加一个最小变动价位挂单，got %v", pr)
 	}
-	if o["qty"].(float64) != 100 { // 20000/105.01=190 股 → 整手取整 100
-		t.Fatalf("qty floor to one lot: %v", o["qty"])
+	// §HIGH-CHURN-FIX §13.3：预算 30000/105.01≈285 股 → 整手 200（建仓不低于两手）。
+	if o["qty"].(float64) != 200 {
+		t.Fatalf("qty floor to two lots: %v", o["qty"])
 	}
 }
 
@@ -336,8 +337,8 @@ func TestAutoPlaceSkipsSealedLimitUp(t *testing.T) {
 		}
 	})
 	t.Run("创业20cm未封板不误拒", func(t *testing.T) {
-		// 预算提到 20000：105 元×一手=10500，避免被 §R0.7 高价股预算守卫先拦（与 TestAutoPlacePriceFromLive 同理）
-		e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) { c.FixedAmount = 20000 })
+		// 预算提到 30000：105 元×两手=21000，既过 §R0.7 高价股预算守卫、也过 §13.3 两手闸
+		e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) { c.FixedAmount = 30000 })
 		sig := combat_agent.Signal{ID: "S-CYB", Code: "300750", Name: "宁德", Strategy: "龙头", Direction: "做多", Price: 100}
 		// 创业板 19.5% 涨幅 < 19.9 阈值 → 不误拒
 		e.autoPlace(sig, map[string]*data.StockInfo{"300750": {Code: "300750", Price: 105, ChangePct: 19.5}})
@@ -673,7 +674,7 @@ func TestVWAPPlanCOrderPrice(t *testing.T) {
 		isContinuousTrade = func(time.Time) bool { return true } // 钉死连续竞价
 		defer func() { isContinuousTrade = old }()
 		e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) {
-			c.FixedAmount = 20000
+			c.FixedAmount = 30000
 			c.EntryPullbackPct = 3         // 目标 = VWAP 下 3% = 97
 			c.EntryPullbackMaxGapPct = 1.0 // 但最多只比现价低 1% = 99.99
 			c.MaxSignalVWAPPremiumPct = 0
@@ -697,7 +698,7 @@ func TestVWAPPlanCOrderPrice(t *testing.T) {
 		isContinuousTrade = func(time.Time) bool { return false } // 集合竞价/收盘竞价
 		defer func() { isContinuousTrade = old }()
 		e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) {
-			c.FixedAmount = 20000
+			c.FixedAmount = 30000
 			c.EntryPullbackPct = 1
 			c.EntryPullbackMaxGapPct = 1.0
 		})
@@ -719,7 +720,7 @@ func TestVWAPPlanCOrderPrice(t *testing.T) {
 		isContinuousTrade = func(time.Time) bool { return true }
 		defer func() { isContinuousTrade = old }()
 		e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) {
-			c.FixedAmount = 20000
+			c.FixedAmount = 30000
 			c.EntryPullbackPct = 1
 			c.EntryPullbackMaxGapPct = 1.0
 		})
@@ -736,7 +737,7 @@ func TestVWAPPlanCOrderPrice(t *testing.T) {
 
 	t.Run("硬闸按委托价判定不追高", func(t *testing.T) {
 		e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) {
-			c.FixedAmount = 20000
+			c.FixedAmount = 30000
 			c.MaxSignalVWAPPremiumPct = 5 // 委托价高于 VWAP 5% 就不买
 			// 硬过滤出厂默认仍在影子期（nil=只记录），本例要验执法行为，显式拨成真拦。
 			c.MaxSignalVWAPPremiumShadow = dynBoolPtr(false)
@@ -751,7 +752,7 @@ func TestVWAPPlanCOrderPrice(t *testing.T) {
 
 	t.Run("阈值内正常挂单且金额按0.01取整", func(t *testing.T) {
 		e, _, _, orders := newQMTEngine(t, func(c *config.QMTConfig) {
-			c.FixedAmount = 20000
+			c.FixedAmount = 30000
 			c.MaxSignalVWAPPremiumPct = 5
 		})
 		// VWAP=100、现价=104 → 委托 104.01，偏离 4.01% < 5% ⇒ 放行。

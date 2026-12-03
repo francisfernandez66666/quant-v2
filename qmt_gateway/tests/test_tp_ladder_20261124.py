@@ -199,9 +199,21 @@ class TakeProfitLadderTest(unittest.TestCase):
         self.assertEqual(self.mod._tp_half_qty(params, 1000), 500)
         self.assertEqual(self.mod._tp_half_qty(params, 1100), 500, "floor to whole lots")
         self.assertEqual(self.mod._tp_half_qty(params, 100), 100,
-                         "one lot has no half: sell it whole (owner ruling 5)")
+                         "one lot has no half: top up to one lot (section 13.1)")
         self.assertIsNone(self.mod._tp_half_qty(params, 50),
                           "less than a lot: leave it to the clear line")
+
+    def test_half_qty_uses_sellable(self):
+        """section HIGH-CHURN-FIX 13.1: base is sellable, not held qty."""
+        params = self.mod.PARAMS
+        # held 700 but only 200 sellable => half of 200 = 100 (not 300)
+        self.assertEqual(self.mod._tp_half_qty(params, 700, can_use=200), 100)
+        # sellable 150 => half 75 floors to 0 => top up one lot
+        self.assertEqual(self.mod._tp_half_qty(params, 700, can_use=150), 100)
+        # sellable 0 => nothing to sell this round
+        self.assertIsNone(self.mod._tp_half_qty(params, 700, can_use=0))
+        # unknown sellable falls back to held qty (executor has no outer early-exit)
+        self.assertEqual(self.mod._tp_half_qty(params, 1000, can_use=None), 500)
 
     # ---- ⑤ Stage 1：跟峰值 ------------------------------------------------
     def test_stage_one_giveback_in_points(self):

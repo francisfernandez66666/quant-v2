@@ -74,14 +74,14 @@ func TestBelowGate(t *testing.T) {
 	}
 }
 
-// 量价背离时置信度减半。
-func TestDivergenceHalf(t *testing.T) {
+// §HIGH-CHURN-FIX 2026-12-03：单边背离归零（原名 TestDivergenceHalf，旧期望 20 分）。
+func TestDivergenceOneSideScoresZero(t *testing.T) {
 	s := New(nil)
 	d := fullData()
-	d.VolRatio5_20 = 1.0 // 仅滞涨无放量 → 背离减半为 20
+	d.VolRatio5_20 = 1.0 // 仅滞涨无放量 → 单边不再给分
 	ev, _ := s.Evaluate("600519.SH", d)
-	if got := ev.Details["divergence"]; got != 20 {
-		t.Fatalf("单边背离应 20 分, got %.1f", got)
+	if got := ev.Details["divergence"]; got != 0 {
+		t.Fatalf("单边背离应 0 分, got %.1f", got)
 	}
 }
 

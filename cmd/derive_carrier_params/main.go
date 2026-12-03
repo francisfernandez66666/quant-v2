@@ -496,6 +496,8 @@ func collectCarrierShape(c *collector) {
 	c.put("market_scale_ceiling_margin", src, config.CarrierMarketScaleCeilingMargin())
 	c.put("buy_retry_improve_pct", src, config.CarrierBuyRetryImprovePct())
 	c.put("buy_retry_max_per_day", src, config.CarrierBuyRetryMaxPerDay())
+	// §HIGH-CHURN-FIX §13.3（owner 2026-12-03）：建仓不低于两手（真源 carrier_knobs.go）。
+	c.put("min_open_lots", src, config.CarrierMinOpenLots())
 	// §SELL-LEG-GUARD-20261201（owner D-7）：信号位移六枚正数量级旋钮。
 	// 载体四腿（止损/减仓/止盈/止盈清剩余）一律从这六个数推"位移后的线"，
 	// 与云端 `sellParamsOf` 读的 `DisciplineConfig` 同名键是同一组数（云端由 Go 常量给出）。

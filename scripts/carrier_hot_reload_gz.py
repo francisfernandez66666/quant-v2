@@ -238,6 +238,9 @@ RETIRED_PARAM_KEYS = frozenset((
     # gz 的运行态参数文件里还留着旧值，不 pop 就会让盒子上同时存在两套 bull 档，
     # 下一个人读 PARAMS 时按哪个算全凭运气。
     "side_ramp_bull_am", "side_ramp_bull_pm",
+    # §HIGH-CHURN-FIX-20261203：单边背离不再给分，这枚"减半分"旋钮随之退役。
+    # gz 的运行态参数文件里还留着 20，不 pop 就会让盒子上躺着一个没人读的阈值。
+    "hc_div_half_score",
 ))
 
 

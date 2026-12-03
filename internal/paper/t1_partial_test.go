@@ -207,9 +207,10 @@ func TestT1PartialTrimBurnsSlotWithoutIntent(t *testing.T) {
 		t.Fatal("trim 处置应受理")
 	}
 	p := e.positions["300001"]
-	// 半仓目标 750→整手 700，且 ≤ 可卖 1000 ⇒ 实卖 700，余 800。
-	if p == nil || p.Qty != 800 {
-		t.Fatalf("trim 应卖 700 股整手、余 800, got %+v", p)
+	// §HIGH-CHURN-FIX §13.1（owner 2026-12-03）：半仓基数=可卖量（1000），不是持仓量（1500）。
+	// 旧口径按持仓 1500/2→750→整手 700，卖 700 余 800；新口径按可卖 1000/2=500，卖 500 余 1000。
+	if p == nil || p.Qty != 1000 {
+		t.Fatalf("trim 应按可卖量半仓卖 500 股、余 1000, got %+v", p)
 	}
 	if e.trimDone["300001"] == "" {
 		t.Fatal("trim 成功应烧掉当日槽（防同日重复减仓）")

@@ -112,14 +112,13 @@ def base_params(**overrides):
         "hc_div_heavy_ratio": 1.5,
         "hc_div_stall_pct": 2.0,
         "hc_div_full_score": 40.0,
-        "hc_div_half_score": 20.0,
         "hc_shadow_ratio": 0.4,
         "hc_shadow_score": 12.0,
         "hc_below_ma5_score": 10.0,
         "hc_consec_down_days": 2,
         "hc_consec_down_score": 8.0,
         "hc_weakness_max_score": 30.0,
-        "hc_score_threshold": 60.0,
+        "hc_score_threshold": 70.0,
         # --- leader_decay ---
         "ld_min_bars": 10,
         "ld_min_boards": 2,
@@ -370,7 +369,7 @@ def test_high_churn_threshold_moves_the_verdict():
 
 
 def test_high_churn_divergence_knob_moves_the_verdict():
-    """放量口径从 1.5 提到 3.0：背离从满分变单边减半，总分跌破门槛。"""
+    """section HIGH-CHURN-FIX: divide-by-both-or-nothing; a one-sided band scores 0."""
     ctx = high_churn_hit_context()
     assert rules_form.rule_high_churn(base_params(hc_score_threshold=70.0), ctx) is not None
     strict = base_params(hc_div_heavy_ratio=3.0, hc_score_threshold=70.0)
@@ -584,7 +583,10 @@ def test_rules_module_does_no_io_and_imports_nothing_outside_stdlib():
 def test_form_param_keys_close_the_loop():
     """FORM_PARAM_KEYS 与实际读取的键两向闭合：多一个键或漏一个键都算红。"""
     source, _tree = _source_and_tree()
-    used = set(re.findall(r'params\["([a-z0-9_]+)"\]', source))
+    # §HIGH-CHURN-FIX：门槛读坏守卫用 params.get(key)（缺键时不抛），
+    # 两种读取形态都算"被读取"——漏掉 .get 形态会让契约锁误报"声明未读"。
+    used = set(re.findall(r'params\["([a-z0-9_]+)"\]', source)) | set(
+        re.findall(r'params\.get\("([a-z0-9_]+)"', source))
     declared = set(rules_form.FORM_PARAM_KEYS)
     assert used - declared == set(), "read but not declared=%s" % sorted(used - declared)
     assert declared - used == set(), "declared but never read=%s" % sorted(declared - used)
@@ -597,10 +599,10 @@ def test_base_params_cover_form_param_keys():
 
 
 def test_go_defaults_are_the_baked_values():
-    """四个门槛的缺省值取自 Go（60/60/65/60），断板那条最严是 Go 源码写明的一档。"""
+    """Four gates from Go (60/70/65/60); high_churn raised 60->70 on 2026-12-03."""
     params = base_params()
     assert params["bd_score_threshold"] == 60.0
-    assert params["hc_score_threshold"] == 60.0
+    assert params["hc_score_threshold"] == 70.0
     assert params["ld_score_threshold"] == 65.0
     assert params["gf_score_threshold"] == 60.0
 
@@ -647,3 +649,54 @@ def test_signal_builder_matches_local_executor_shape():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# --- section HIGH-CHURN-FIX 2026-12-03: A = unfinished tail skipped in shape reads ---
+
+def test_last_bar_incomplete_skips_tail_for_shadow():
+    """A unfinished tail (huge upper shadow) is skipped; a finished tail is used."""
+    ctx = high_churn_hit_context()
+    # Finished tail: the fixture's 14.5 high vs 13.0 close/low gives a full shadow.
+    d_finished = rules_form._f_derived(base_params(), dict(ctx, last_bar_is_today=False))
+    # Unfinished tail: shape comes from bar[-2], whose high is only 1% over close.
+    d_unfinished = rules_form._f_derived(base_params(), dict(ctx, last_bar_is_today=True))
+    assert d_finished["upper_shadow"] > d_unfinished["upper_shadow"], (
+        "unfinished tail must NOT count as a close shape")
+    # Price reads stay on the tail bar in both states.
+    assert d_finished["last_close"] == d_unfinished["last_close"]
+
+
+def test_last_bar_unreadable_treated_as_incomplete():
+    """None (no time axis) is conservative: skip the tail, same as True."""
+    ctx = high_churn_hit_context()
+    d_none = rules_form._f_derived(base_params(), dict(ctx, last_bar_is_today=None))
+    d_true = rules_form._f_derived(base_params(), dict(ctx, last_bar_is_today=True))
+    assert d_none["upper_shadow"] == d_true["upper_shadow"]
+    assert d_none["consec_down_days"] == d_true["consec_down_days"]
+
+
+def test_last_bar_false_short_bars_keeps_tail():
+    """Fewer than 2 bars cannot skip the tail -- even when incomplete."""
+    ctx = base_context(bars=make_bars([10.0]), last_price=10.0,
+                       last_bar_is_today=True)
+    d = rules_form._f_derived(base_params(), ctx)
+    assert d["bar_count"] == 1
+    assert d["upper_shadow"] is not None  # fell back to the only bar
+
+
+# --- section HIGH-CHURN-FIX 2026-12-03: D = unreadable gate abstains this round ---
+
+def test_high_churn_bad_threshold_abstains():
+    """None / nan / missing key => return None (abstain), never raise, never pass."""
+    ctx = high_churn_hit_context()
+    for bad in (None, "nan", float("nan"), "NOT_A_NUMBER"):
+        params = base_params(hc_score_threshold=bad)
+        assert rules_form.rule_high_churn(params, ctx) is None, "bad=%r must abstain" % bad
+    missing = base_params()
+    missing.pop("hc_score_threshold")
+    assert rules_form.rule_high_churn(missing, ctx) is None, "missing key must abstain"
+
+
+def test_high_churn_gate_70_keeps_real_signal():
+    """Control: threshold=70 and a 82-point context still emits a signal."""
+    assert rules_form.rule_high_churn(base_params(), high_churn_hit_context()) is not None

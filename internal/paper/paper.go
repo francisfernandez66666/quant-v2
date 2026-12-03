@@ -1736,18 +1736,16 @@ func (e *Engine) autoSellLocked(s *combat_agent.Signal, act string, quotes map[s
 		if e.trimDone[s.Code] == today {
 			return
 		}
-		baseHalf := p.Qty / 2 / 100 * 100 // 半仓取整手（A 股一手 100 股）
-		if baseHalf <= 0 {
-			return // 持仓不足两手无法半仓减仓，等清仓类信号处理
-		}
-		// 半仓目标既 ≤ 可卖量又取整手：不可卖的那截不进目标量，避免"目标 500 股、实卖 300 股"
-		// 这种由钳位产生的假残量。
-		// English: the trim target is capped by the sellable qty and rounded down to whole lots, so the
-		// residual is a real T+1 residual rather than an artefact of clamping.
-		half := baseHalf
-		sellable := e.sellableQtyLocked(p, time.Now())
-		if sellable < half {
-			half = sellable / 100 * 100
+		// §HIGH-CHURN-FIX §13.1（owner 2026-12-03）：基数=可卖量，不是持仓量。
+		// 取整手后不足一手但基数够一手 => 补一手（旧口径"留给清仓腿"作废）。
+		base := e.sellableQtyLocked(p, time.Now())
+		lot := ordbudget.DefaultLot
+		half := 0
+		if base >= lot {
+			half = base / 2 / lot * lot
+			if half <= 0 {
+				half = lot // 补一手
+			}
 		}
 		if half <= 0 {
 			// 可卖量不足一手（多半是当日买入被 T+1 锁死）：减仓做不了，但**必须留痕**——
@@ -1756,11 +1754,11 @@ func (e *Engine) autoSellLocked(s *combat_agent.Signal, act string, quotes map[s
 			// English: not enough sellable shares for a whole lot — the trim cannot run, but it leaves a
 			// rejected audit row (no fake "partial") and does not set trimDone.
 			why := "T+1限制：当日买入次日方可卖出"
-			if sellable > 0 {
-				why = fmt.Sprintf("可卖量 %d 股不足一手，无法按整手减仓", sellable)
+			if base > 0 {
+				why = fmt.Sprintf("可卖量 %d 股不足一手，无法按整手减仓", base)
 			}
 			e.recordOrderLocked(func() Order {
-				o := mkOrder("rejected", baseHalf)
+				o := mkOrder("rejected", base)
 				o.Reason = "自动减仓被拒:" + why
 				return o
 			}())
