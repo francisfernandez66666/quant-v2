@@ -32,7 +32,22 @@ import sys
 from datetime import date, timedelta
 
 # 编码/解码单点：探针绝不自己重写 p<价> 解析规则（那会让"探针说对、柜台上错"）。
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "qmt_gateway"))
+# 落位形态有三种，按序回退：仓库/朋友包 scripts 旁的 ../qmt_gateway；
+# 云端 /opt/quant/carrier_build/qmt_gateway（热更新烘焙树，2026-12-03 实测是唯一在位形态）；
+# 显式 QMT_GATEWAY_PATH。三处都没有才报缺（宁可红也不许静默跳过编解码自证）。
+_GATEWAY_CANDIDATES = [
+    os.path.dirname(os.path.abspath(__file__)),  # 云端部署形态：模块与探针同目录（scripts/）
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "qmt_gateway"),
+    "/opt/quant/carrier_build/qmt_gateway",
+    os.environ.get("QMT_GATEWAY_PATH", ""),
+]
+for _p in _GATEWAY_CANDIDATES:
+    if _p and os.path.isfile(os.path.join(_p, "local_executor.py")):
+        sys.path.insert(0, _p)
+        break
+else:
+    sys.stderr.write("SIGNAL_PRICE_PROBE gateway_modules_missing tried=%s\n"
+                     % ",".join(_GATEWAY_CANDIDATES))
 import local_executor  # noqa: E402
 import report_uplink  # noqa: E402
 
