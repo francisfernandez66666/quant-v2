@@ -190,8 +190,12 @@ type Engine struct {
 	sideFollowMu     sync.Mutex // 跟随者读根级文件的 5s 缓存
 	marketSideAt     time.Time
 	marketSideOK     bool
-	sideLastWrite    time.Time
-	sideLastBody     string
+	// §A7-6 / B7（2026-12-03）：资金流写库收敛到持租约者的观测读数。
+	// 两个计数器是累计值（进程内，重启归零），租约 owner/age 由 lease 文件现读。
+	flowWriterSkipped    atomic.Int64
+	flowSnapshotReadFail atomic.Int64
+	sideLastWrite        time.Time
+	sideLastBody         string
 	// §SIDE-FLOW-PERSIST 2026-11-30：当日采样状态落盘（重启不再清零桶/锚/latch）。
 	// 空路径＝纯内存（单测与 dataDir 为空时），落盘腿整体短路。
 	sideFlowPath    string
@@ -288,7 +292,9 @@ type Engine struct {
 	// §LOCAL-DAILY-VOL（2026-12-03）：20 日均量改读本地库后，测试注入点同步换成"按日期读量"，
 	// 不再模拟 K 线网络调用——生产路径里已经没有那条外呼了。
 	// English: test seams for the local daily-volume read and the intraday cumulative volume.
-	tDailyVolFn func(code, beforeDay string, n int) ([]float64, error)
+	// 第二个返回值是这批 vol 里**最新一根**的 trade_date（YYYYMMDD）：stale 判据要的是日期，
+	// 不能从成交量反推。测试缝必须显式给出，生产路径由 d1Store.LatestDailyDateBefore 提供。
+	tDailyVolFn func(code, beforeDay string, n int) ([]float64, string, error)
 	tCumVolFn   func(code string) (float64, bool)
 	// tSellVerdicts 该码最近一次活跃卖出/退出裁决的时刻（反 T 否决门用，5 分钟内有效）。
 	tSellVerdicts map[string]time.Time
@@ -8041,6 +8047,11 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 	// ④ 大盘 + 板块聚合写库（资金流四列专用写口；量比三列不受影响）。
 	// 两条腿任一有值就写：板块拿到而大盘没拿到时，也要让板块腿留在账上（缺哪个就 NULL 哪个）。
 	// §A8-4：用了 LKG 就必须在 source 上留痕（列面是现成的"读数来自哪"），不许静默旧值。
+	if e.d1Store != nil && !flowWriter && (mktDelta != nil || secDelta != nil || len(secMap) > 0) {
+		// 跟随者本轮有可写数据但按租约让出写库权——按**轮**计一次（不是按板块计），
+		// 让"跳过了多少轮"可从 /api/status.flow 回答，而不是只从日志里数。
+		e.flowWriterSkipped.Add(1)
+	}
 	if e.d1Store != nil && flowWriter && (mktDelta != nil || secDelta != nil) {
 		if uerr := e.d1Store.UpsertFlowMoneyOnly(store.FlowFactorDailyRow{
 			TradeDate: today, MarketFlowPct: mktPct, FlowMarketDelta: mktDelta,

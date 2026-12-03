@@ -78,3 +78,19 @@ func TestRecentDailyVolumesEmpty(t *testing.T) {
 		t.Fatalf("未知代码应返回空，实得 %v", got)
 	}
 }
+
+// TestLatestDailyDateBefore：stale 判据的日期源，上界同样不含 beforeDay。
+func TestLatestDailyDateBefore(t *testing.T) {
+	db := openDailyVolumeDB(t)
+	got, err := db.LatestDailyDateBefore("600000.SH", "20261205")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if got != "20261204" {
+		t.Fatalf("最新一根应为 20261204（不含 20261205），实得 %q", got)
+	}
+	got, err = db.LatestDailyDateBefore("000001.SZ", "20261206")
+	if err != nil || got != "" {
+		t.Fatalf("未知代码应返回空串+nil，实得 %q/%v", got, err)
+	}
+}

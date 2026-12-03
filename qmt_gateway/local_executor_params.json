@@ -2650,7 +2650,9 @@
       100,
       10000
     ],
-    "zero_amount": 0.0
+    "zero_amount": 0.0,
+    "remark_probe_enabled": false,
+    "signal_price_exact_enabled": false
   },
   "strategy_version": "v16-20261111"
 }

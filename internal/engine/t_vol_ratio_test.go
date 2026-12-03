@@ -40,14 +40,14 @@ func TestVolRatioExcludesTodayBar(t *testing.T) {
 	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc) // 周五 10:30，已流逝 60 分钟
 	day := data.TradingDayDate(now)
 	e := volEngine(t, now)
-	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, string, error) {
 		if beforeDay != day {
 			t.Fatalf("查询上界必须是今日 %s（否则今日未完成 K 线会进分母），实得 %s", day, beforeDay)
 		}
 		if n < tVolRatioAvgDays {
 			t.Fatalf("请求根数 %d 小于均量窗口 %d", n, tVolRatioAvgDays)
 		}
-		return volSeries(24, 1000), nil
+		return volSeries(24, 1000), "20261029", nil
 	}
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	v, ok := e.tVolRatioOf("600000.SH")
@@ -65,9 +65,9 @@ func TestVolRatioCachesPerDay(t *testing.T) {
 	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
 	e := volEngine(t, now)
 	calls := 0
-	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, string, error) {
 		calls++
-		return volSeries(24, 1000), nil
+		return volSeries(24, 1000), "20261029", nil
 	}
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	for i := 0; i < 5; i++ {
@@ -93,8 +93,8 @@ func TestVolRatioCachesPerDay(t *testing.T) {
 func TestVolRatioShortHistory(t *testing.T) {
 	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
 	e := volEngine(t, now)
-	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
-		return volSeries(10, 1000), nil
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, string, error) {
+		return volSeries(10, 1000), "20261029", nil
 	}
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	if v, ok := e.tVolRatioOf("600000.SH"); ok {
@@ -109,9 +109,9 @@ func TestVolRatioNegativeCacheShort(t *testing.T) {
 	e := &Engine{tVolCache: newTVolCache()}
 	e.SetClock(func() time.Time { return now })
 	calls := 0
-	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, error) {
+	e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, string, error) {
 		calls++
-		return nil, errors.New("db down")
+		return nil, "", errors.New("db down")
 	}
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	for i := 0; i < 5; i++ {
@@ -167,5 +167,61 @@ func TestVolRatioNoStoreFailsClosed(t *testing.T) {
 	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
 	if _, ok := e.tVolRatioOf("600000.SH"); ok {
 		t.Fatal("研究库未接时必须 fail-closed（ok=false），不得回源外部行情")
+	}
+}
+
+// §LOCAL-DAILY-VOL stale fail-closed（方案 §4.4 / 门禁 §296④）：
+// 20 根齐但最新一根早于上一交易日 >5 个交易日 ⇒ 判据缺失，ok=false。
+// beforeDay=20261030（周五）：上一交易日 20261029；gap=6 是边界（放行），gap=7 判 stale。
+func TestVolRatioStaleHistory(t *testing.T) {
+	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
+	for _, tc := range []struct {
+		name   string
+		latest string
+		wantOK bool
+	}{
+		{"boundary_gap6", "20261022", true},
+		{"stale_gap7", "20261021", false},
+		{"bad_date", "not-a-date", false},
+		{"empty_date", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := volEngine(t, now)
+			e.tDailyVolFn = func(code, beforeDay string, n int) ([]float64, string, error) {
+				return volSeries(24, 1000), tc.latest, nil
+			}
+			e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
+			_, ok := e.tVolRatioOf("600000.SH")
+			if ok != tc.wantOK {
+				t.Fatalf("latest=%s 应 ok=%v，实得 %v", tc.latest, tc.wantOK, ok)
+			}
+		})
+	}
+}
+
+// 生产路径的 stale 也必须生效：测试缝为 nil 时日期来自 d1Store.LatestDailyDateBefore。
+func TestVolRatioStaleFromLocalDaily(t *testing.T) {
+	now := time.Date(2026, 10, 30, 10, 30, 0, 0, cntime.Loc)
+	db, err := store.Open(filepath.Join(t.TempDir(), "trading.db"))
+	if err != nil {
+		t.Fatalf("open trading.db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	rows := make([]map[string]any, 0, 24)
+	for i := 0; i < 24; i++ {
+		d := time.Date(2026, 10, 21, 0, 0, 0, 0, cntime.Loc).AddDate(0, 0, -i).Format("20060102")
+		rows = append(rows, map[string]any{
+			"ts_code": "600000.SH", "trade_date": d,
+			"open": 10.0, "high": 10.0, "low": 10.0, "close": 10.0, "vol": 1000.0, "amount": 10000.0,
+		})
+	}
+	if _, err := db.InsertRows("daily", store.TableColumns("daily"), rows); err != nil {
+		t.Fatalf("insert daily: %v", err)
+	}
+	e := volEngine(t, now)
+	e.d1Store = db
+	e.tCumVolFn = func(string) (float64, bool) { return 1000, true }
+	if _, ok := e.tVolRatioOf("600000"); ok {
+		t.Fatal("库里最新一根是 20261021（gap=7），本地日线已 stale，量比必须 fail-closed")
 	}
 }

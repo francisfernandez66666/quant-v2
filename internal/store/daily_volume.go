@@ -14,6 +14,12 @@
 // day, returns ascending (oldest first), volume in lots (no adjustment needed).
 package store
 
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
 // RecentDailyVolumes 返回 tsCode 在 beforeDay（YYYYMMDD，**不含**）之前最近 n 个交易日的成交量（手）。
 // 行数不足 n 时返回实际行数；库错误原样返回，由调用方按 fail-closed 处理。
 func (d *DB) RecentDailyVolumes(tsCode, beforeDay string, n int) ([]float64, error) {
@@ -45,4 +51,26 @@ func (d *DB) RecentDailyVolumes(tsCode, beforeDay string, n int) ([]float64, err
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
+}
+
+// LatestDailyDateBefore 返回 tsCode 在 beforeDay（不含）之前**最近一根**日线的 trade_date。
+//
+// 为什么单开一条：stale 判据要的是"最新一根离今天几个交易日"，而 RecentDailyVolumes 只回成交量、
+// 不回日期。让调用方从返回值里反推日期做不到（vol 没有日期语义），把日期塞进 vol 切片又会破坏
+// "纯成交量升序"的既有契约。两条读面共用同一个上界（< beforeDay），口径天然一致。
+// 空表/未知代码返回空串 + nil（"没有历史"不是"库坏了"）；库错误原样返回。
+// English: latest bar date strictly before beforeDay, for the stale guard.
+func (d *DB) LatestDailyDateBefore(tsCode, beforeDay string) (string, error) {
+	var day string
+	err := d.db.QueryRow(
+		`SELECT trade_date FROM daily
+		  WHERE ts_code = ? AND trade_date < ?
+		  ORDER BY trade_date DESC LIMIT 1`, tsCode, beforeDay).Scan(&day)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("latest daily date %s: %w", tsCode, err)
+	}
+	return day, nil
 }

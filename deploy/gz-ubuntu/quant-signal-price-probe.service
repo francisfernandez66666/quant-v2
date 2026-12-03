@@ -9,8 +9,16 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/quant/scripts/signal_price_probe.py --db /var/lib/quant-trading-v2/live.db
+# 两段都在同一个 unit 里跑（各输出一行 SIGNAL_PRICE_PROBE）：
+#  preflight —— 编解码自证 +（有 --counter-export 时）柜台备注往返核对。
+#              D:\qmt 的 Order-*.csv 由 owner 核对日手动取回到 COUNTER_EXPORT_PATH；
+#              没取回时它明确 ok=0 reason=counter_export_not_supplied，不假绿、不判 unit 失败。
+#  live      —— exact 常开后的日检（成交价段反解 + 抽样对账）。
+ExecStart=/opt/quant/scripts/signal_price_probe.py --mode=preflight --counter-export=${COUNTER_EXPORT_PATH} --db /var/lib/quant-trading-v2/live.db
+ExecStart=/opt/quant/scripts/signal_price_probe.py --mode=live --db /var/lib/quant-trading-v2/live.db
 Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+# 空串＝owner 还没把柜台导出取回云端；探针据此走"未实证"分支，不会误报 ok=1。
+Environment=COUNTER_EXPORT_PATH=
 User=quant
 Group=quant
 CPUQuota=10%

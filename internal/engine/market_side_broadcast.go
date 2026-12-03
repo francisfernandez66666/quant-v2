@@ -107,6 +107,28 @@ func (e *Engine) sideHolder(now time.Time) bool {
 	return true
 }
 
+// flowLeaseReadout 把租约文件的两个读数交给 /api/status.flow（§A7-6 / B7）。
+//
+// 为什么现读而不是复用 sideHolder 的缓存：读面是**给运维回答"谁在写库"**，
+// 缓存里的 sideLeaseMine 只说"我是不是持有者"，别人持有时它恒 false，看不出是谁。
+// 每次 HTTP 读 stat 一次一个几十字节的文件，成本可忽略；读不到/坏文件一律交空串
+// （"没有租约"与"租约 pid=0"必须分得开，后者会误导成有人在写）。
+func (e *Engine) flowLeaseReadout(now time.Time) (pid string, ageSec int) {
+	if e.marketLeasePath == "" {
+		return "", -1
+	}
+	raw, err := os.ReadFile(e.marketLeasePath)
+	if err != nil {
+		return "", -1
+	}
+	lease, ok := parseMarketSideLease(string(raw))
+	if !ok {
+		return "", -1
+	}
+	age := now.Sub(time.Unix(lease.Epoch, 0))
+	return strconv.Itoa(lease.PID), int(age.Seconds())
+}
+
 // writeMarketSidePolicy 持租约者把**市场级**侧策略写进根级真源（A7-3）。
 // 内容与账号目录那份逐字相同（同一份 struct），所以迁移期两边读数一致。
 func (e *Engine) writeMarketSidePolicy(st signalctl.SidePolicyState) {
@@ -139,16 +161,19 @@ func (e *Engine) followMarketSide(now time.Time) bool {
 	raw, err := os.ReadFile(e.marketSidePath)
 	if err != nil {
 		e.marketSideOK = false
+		e.flowSnapshotReadFail.Add(1)
 		return false
 	}
 	var st signalctl.SidePolicyState
 	if jerr := json.Unmarshal(raw, &st); jerr != nil {
 		e.marketSideOK = false
+		e.flowSnapshotReadFail.Add(1)
 		return false
 	}
 	if !st.Enabled && st.Mode == "" && st.Day == "" {
 		// 空壳（半写/占位）按读不到处理：把空态当"市场无方向"会让目标静默放满。
 		e.marketSideOK = false
+		e.flowSnapshotReadFail.Add(1)
 		return false
 	}
 	e.sideMu.Lock()

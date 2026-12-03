@@ -143,6 +143,9 @@ export default function Quant() {
   // 实盘配置表单数据（按分组整体回写后端；用户编辑必须走 setFormUser 置脏位）
   const [form, setForm] = useState(cachedForm || {
     enabled: false, mode: 'manual', price_type: 'market', auto_sell: false,
+    // §GOLD-ACCOUNT-SWITCH（2026-12-03）：黄金实盘两把锁——本账号开关 + 平台白名单。
+    // 两枚都回显：白名单未批时开关即便打开也不放行，屏上必须说清是哪一把没开。
+    gold_live_enabled: false, gold_live_approved: false,
     gateway_url: '', token_masked: '',
     fixed_amount: 10000, max_positions: 10, initial_capital: 100000,
     daily_max_buys: 20, daily_budget_amount: 100000, miss_heartbeat_sec: 120,
@@ -449,6 +452,7 @@ export default function Quant() {
       const nextForm = {
         enabled: !!c.enabled, mode: c.mode || 'manual', price_type: c.price_type || 'market',
         auto_sell: !!c.auto_sell, gateway_url: c.gateway_url || '', token_masked: c.token_masked || '',
+        gold_live_enabled: !!c.gold_live_enabled, gold_live_approved: !!c.gold_live_approved,
         fixed_amount: c.fixed_amount ?? 10000, max_positions: c.max_positions ?? 10,
         initial_capital: c.initial_capital ?? 100000,
         daily_max_buys: c.daily_max_buys ?? 20, daily_budget_amount: c.daily_budget_amount ?? 100000,
@@ -959,6 +963,20 @@ export default function Quant() {
     )
   }
 
+  // §GOLD-ACCOUNT-SWITCH：账号级黄金实盘开关。它只表达"本账号想开"；
+  // 是否真放行还要过平台白名单（form.gold_live_approved，只读回显），两把锁缺一不放行。
+  // 白名单写面在 /api/config/runtime 且仅平台运营者可写，本页不提供越权入口。
+  async function saveGoldLive(v) {
+    if (saving) return
+    setFormUser((f) => ({ ...f, gold_live_enabled: v }))
+    await patch(
+      { gold_live_enabled: v },
+      v
+        ? '黄金实盘账号开关已开启；是否放行还取决于平台白名单'
+        : '黄金实盘账号开关已关闭',
+    )
+  }
+
   // 保存网关连接参数（网关地址/心跳超时/Token）；模式与价格已改为点击即存，不再随此保存
   async function saveExec() {
     const fields = {
@@ -1141,6 +1159,25 @@ export default function Quant() {
         </span>
       </Form.FormItem>
     )
+    // §GOLD-ACCOUNT-SWITCH：黄金 ETF 实盘开关（账号级）。
+    // 关键：只回显开关不够——两把锁的与必须同时可见，否则运营者开了开关却以为已放行。
+    // 白名单由平台运营者在 /api/config/runtime 写入，本页只读展示，绝不提供越权入口。
+    const goldSwitch = (
+      <Form.FormItem label="黄金 ETF 实盘">
+        <ToggleSw
+          checked={!!form.gold_live_enabled}
+          disabled={forbidden || syncing}
+          onChange={(v) => saveGoldLive(v)}
+        />
+        <Tag theme={form.gold_live_approved ? 'success' : 'default'} variant="light-outline" style={{ marginLeft: 10 }}>
+          {form.gold_live_approved ? '平台白名单已批' : '平台白名单未批'}
+        </Tag>
+        <span style={{ color: 'var(--app-text-2)', fontSize: 11, display: 'block', marginTop: 4 }}>
+          两把锁同时打开才放行黄金 ETF 实盘：本账号开关 + 平台白名单（后者仅平台运营者可改）。
+          未放行时黄金信号只进模拟盘与消息，不进真实委托。
+        </span>
+      </Form.FormItem>
+    )
     // 执行模式：手动确认（每单前端确认）或全自动（信号直接下单）
     const execMode = (
       <Form.FormItem label="执行模式">
@@ -1217,6 +1254,7 @@ export default function Quant() {
       <Form labelWidth={120} labelAlign="right">
         {/* 表单字段：主开关/执行模式/价格类型/自动卖出/心跳/网关URL/Token/保存 */}
         {masterSwitch}
+        {goldSwitch}
         {execMode}
         {priceType}
         {autoSell}

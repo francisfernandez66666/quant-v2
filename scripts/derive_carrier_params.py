@@ -680,7 +680,7 @@ CARRIER_OWNED = {
 }
 
 # ---------------------------------------------------------------------------
-# 没有 Go 主人的三枚旋钮的**登记**（§DERIVE-CARRIER-1106 逐条定过主人，不是一笔带过）
+# 没有 Go 主人的旋钮的**登记**（§DERIVE-CARRIER-1106 逐条定过主人，不是一笔带过）
 #
 # 为什么单列一段：CARRIER_OWNED 只说"这枚键不算孤儿"，它不产出任何一个值。
 # 而构建闸 g9 判的是"模块声明的每一枚都必须在烘出来的 PARAMS 里"——登记了却没落地，
@@ -689,7 +689,7 @@ CARRIER_OWNED = {
 #   ① 从别的模块读来的（下面 GATEWAY_VOCAB_READOUTS：柜台状态词表，真源在网关账本模块）；
 #   ② 让它**一律弃权**的中性形状（空表 / false / 零预算）——这不是"猜一个数"，
 #      而是"没有主人时这条腿不许动钱"，与 rules_t 自己的 fail-closed 取向同源。
-# 三枚的结论逐条写在这里，将来谁给它们找到主人，就把这条删掉、改走 MAPPING：
+# 各枚的结论逐条写在这里，将来谁给它们找到主人，就把这条删掉、改走 MAPPING：
 #   t_signal_codes          —— 委托备注短码表。Go 侧根本没有这张表（T 腿的幂等键是
 #                              `t0:<码>:<向>:<日>:<序>` 那种长键，不是两字母短码），
 #                              短码是**载体的 idempotency 构造规则**，主人是 owner 的装填动作。
@@ -702,11 +702,19 @@ CARRIER_OWNED = {
 #   t_missing_key_input     —— "本轮关键读数缺失"。它在 Go 里是**每轮的 ctx 读数**
 #                              （paper.TParams.MissingKeyInput），不是出厂配置；
 #                              落 false＝烘参那一刻没有缺失的证据，运行期由 ctx 覆盖。
+#   signal_price_exact_enabled —— §B4 / R13：载体备注是否带精确价段的开关。真源是
+#                              **云端烘参**（carrier_params_runtime.json 的 params），
+#                              仓库产物只登记 fail-closed 的出厂缺省 false；probe 核对
+#                              通过前不许出厂即开（门禁 §294 负锁）。
+#   remark_probe_enabled    —— §B4 / R13：载体是否打 REMARK_PROBE 诊断行的开关。
+#                              同上由云端烘参显式打开，仓库产物缺省 false。
 # ---------------------------------------------------------------------------
 CARRIER_UNOWNED = {
     "t_signal_codes": ({}, "carrier-shape: 幂等短码表由 owner 装填；空表＝T 腿不出单（fail-closed）"),
     "t_remark_code_max_len": (0, "counter-property: 柜台备注预算仓库里没记过；0＝任何码都判超长＝拒发"),
     "t_missing_key_input": (False, "runtime-reading: 每轮读数不是配置；烘参刻按\"没有缺失\"落，运行期由 ctx 覆盖"),
+    "signal_price_exact_enabled": (False, "baked-by-cloud: 精确价段只在 probe 核对通过后由云端烘参打开；出厂 false"),
+    "remark_probe_enabled": (False, "baked-by-cloud: 诊断行由云端烘参每日首烘打开；出厂 false"),
 }
 
 # §CAP-OVERRIDE-ASCII（2026-11-09 批）：账号级覆盖登记——这些载体键的真源不是

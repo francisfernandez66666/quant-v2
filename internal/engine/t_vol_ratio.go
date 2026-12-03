@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"log"
 	"sync"
 	"time"
 
@@ -27,7 +28,31 @@ const (
 	tVolRatioAvgDays = 20
 	// tVolRatioNeed 日 K 最少根数 = 均量窗口 + 1（最后一根可能是今日未完成 K，要剔掉）。
 	tVolRatioNeed = tVolRatioAvgDays + 1
+	// tVolMaxStaleDays 最新一根允许落后"上一交易日"的最大交易日数（§4.4：>5 判 stale）。
+	// 用交易日而非自然日：长假 8 天只算 1~2 个交易日，按自然日会把正常休市误判成断更。
+	tVolMaxStaleDays = 5
 )
+
+// tVolStale 判据：库里最新一根是否比"上一交易日"落后超过 5 个交易日（§4.4）。
+//
+// gap 用 TradingDaysUntil(latestDay, beforeDay) 算：从最新一根**之后**数到 beforeDay（含）的
+// 交易日数。最新一根＝上一交易日时 gap=1（正常）；再往前 5 个交易日 gap=6（边界，仍放行）；
+// gap>6 即"早于上一交易日 >5 个交易日" ⇒ 判 stale。用交易日而非自然日：长假 8 天只算 1~2
+// 个交易日，按自然日会把正常休市误判成断更。
+//
+// 为什么单独成纯函数：stale 是**数据新鲜度**判据，与"有没有 20 根"正交；塞进取数分支会让
+// 注入点测试必须同时造两份夹具才能覆盖。gap=-1 表示日期无法解析/倒挂，调用方按"不可信"处理
+// （fail-closed，不拿坏日期冒充新鲜）。
+func tVolStale(latestDay, beforeDay string) (bool, int) {
+	if latestDay == "" || beforeDay == "" {
+		return true, -1
+	}
+	gap := data.TradingDaysUntil(latestDay, beforeDay)
+	if gap < 0 {
+		return true, -1
+	}
+	return gap > tVolMaxStaleDays+1, gap
+}
 
 // tVolEntry 单票量比缓存条目。day 用于跨日丢弃——昨天的量比不能用来关今天的 T。
 type tVolEntry struct {
@@ -111,26 +136,38 @@ func (e *Engine) tVolRatioCompute(code string, now time.Time, day string) (float
 	e.mu.RUnlock()
 
 	var vols []float64
+	var latestDay string
 	if dailyFn != nil {
-		// 测试注入点：返回 beforeDay 之前最近 n 个交易日的成交量（手），升序。
-		v, err := dailyFn(code, day, tVolRatioAvgDays)
+		// 测试注入点：返回 beforeDay 之前最近 n 个交易日的成交量（手），升序 + 最新一根日期。
+		v, dayLatest, err := dailyFn(code, day, tVolRatioAvgDays)
 		if err != nil {
 			return 0, false
 		}
-		vols = v
+		vols, latestDay = v, dayLatest
 	} else {
 		if st == nil {
 			return 0, false // 研究库未接：判据缺失 ⇒ 不放行（不回源东财）
 		}
 		// 裸码 → 带后缀 ts_code：daily 表的主键形状是 600519.SH。
-		v, err := st.RecentDailyVolumes(withSuffix(pureTsCode(code)), day, tVolRatioAvgDays)
+		ts := withSuffix(pureTsCode(code))
+		v, err := st.RecentDailyVolumes(ts, day, tVolRatioAvgDays)
 		if err != nil {
 			return 0, false
 		}
 		vols = v
+		latestDay, err = st.LatestDailyDateBefore(ts, day)
+		if err != nil {
+			return 0, false // 日期读不到 ⇒ 无法判新鲜度，fail-closed
+		}
 	}
 	if len(vols) < tVolRatioAvgDays {
 		// 新股/停牌复牌/库内缺行 ⇒ 不拿 10 根冒充"20 日均量"。
+		return 0, false
+	}
+	if stale, gap := tVolStale(latestDay, day); stale {
+		// 日更腿断了：20 根都在但都是上周的 —— 这种"看起来有数"最危险，必须落一行读数。
+		log.Printf("[engine] §LOCAL-DAILY-VOL stale code=%s latest=%s day=%s gap=%d (fail-closed)",
+			code, latestDay, day, gap)
 		return 0, false
 	}
 	vols = vols[len(vols)-tVolRatioAvgDays:]

@@ -6,6 +6,10 @@
 package engine
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -207,5 +211,43 @@ func TestSectorMapWithinAge(t *testing.T) {
 	}
 	if e.sectorMapWithinAge(now.Add(time.Minute), "20261203") {
 		t.Fatal("跨日必须弃权")
+	}
+}
+
+// §A7-6 / B7：四个资金流写库租约读数必须在册，且"没有租约"与"有租约"分得开。
+func TestFlowLeaseReadout(t *testing.T) {
+	e := &Engine{}
+	ro := e.FlowResilience()
+	for _, k := range []string{"flow_writer_skipped", "flow_snapshot_read_fail"} {
+		if ro[k] != int64(0) {
+			t.Fatalf("未发生时应为 0，键 %s = %v", k, ro[k])
+		}
+	}
+	if _, ok := ro["flow_lease_owner_pid"]; ok {
+		t.Fatalf("没有租约文件时 owner_pid 必须缺席（不是 pid=0）")
+	}
+
+	// 真写一个租约文件：读面要能回答"谁在写、租约多老"。
+	dir := t.TempDir()
+	e.marketLeasePath = filepath.Join(dir, "market_side_policy.lease")
+	now := time.Now().Unix()
+	if err := os.WriteFile(e.marketLeasePath, []byte(fmt.Sprintf("%d|%d", os.Getpid(), now)), 0o644); err != nil {
+		t.Fatalf("write lease: %v", err)
+	}
+	pid, age := e.flowLeaseReadout(time.Now())
+	if pid != strconv.Itoa(os.Getpid()) || age < 0 || age > 2 {
+		t.Fatalf("租约读数不符 pid=%s age=%d", pid, age)
+	}
+	ro = e.FlowResilience()
+	if ro["flow_lease_owner_pid"] != pid {
+		t.Fatalf("读面未回显租约 owner: %+v", ro)
+	}
+
+	// 计数器只增不减（跟随者让出写库权 / 根级快照读失败）。
+	e.flowWriterSkipped.Add(1)
+	e.flowSnapshotReadFail.Add(2)
+	ro = e.FlowResilience()
+	if ro["flow_writer_skipped"] != int64(1) || ro["flow_snapshot_read_fail"] != int64(2) {
+		t.Fatalf("计数读数不符: %+v", ro)
 	}
 }

@@ -1554,6 +1554,13 @@ func (s *Server) handleGetQMTConfig(w http.ResponseWriter, r *http.Request) {
 	// 诊断日志：排查「开关刷新后变回关闭」——记录每次读取的真实账号与 enabled 值。
 	log.Printf("[diag-qmt] GET /api/config/qmt user=%s operator=%s enabled=%v", userIDFor(r), s.operatorID(), cfg.Enabled)
 	view := qmtConfigView(cfg, s.knownStrategyList())
+	// §GOLD-ACCOUNT-SWITCH（2026-12-03）：黄金实盘是**两把锁的与**——本账号开关 +
+	// 平台白名单。两枚都回显：只回显账号开关会让运营者开了开关却看到"没放行"，
+	// 只回显白名单则前端无法知道账号自己有没有开。资产门由 tradableLiveFor 单点把守。
+	// 白名单是平台级配置，前端只读展示，写面在 /api/config/runtime 且仅平台运营者可写。
+	uid := userIDFor(r)
+	view["gold_live_enabled"] = cfg.GoldLiveEnabled
+	view["gold_live_approved"] = s.cfg != nil && s.cfg.GoldLiveApprovedFor(uid)
 	// §FIX-20261028-F05（2026-10-29）：把**生效的**禁撤/禁挂窗口一并回显。
 	// 此前视图里根本没有这两个键，界面也就无从提示——14:57 点撤单只能收到事后 409。
 	// 取值真源是控制器里那份 SessionWindows（Describe 已把空串回落成出厂默认）；

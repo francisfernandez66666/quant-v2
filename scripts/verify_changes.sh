@@ -10612,6 +10612,24 @@ assert "REMARK_PROBE" in carrier, "载体缺 probe 打印"
 PY
 
 CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "probe 没验证带价段备注（§294 ⑧b / R13 重做）"
+import pathlib
+s = pathlib.Path("scripts/signal_price_probe.py").read_text(encoding="utf-8")
+assert "def preflight(" in s and 'choices=("preflight", "live")' in s, "preflight 模式必须在册"
+assert "def codec_selfcheck(" in s, "编解码自证缺失（不能自己重写 p<价> 解析）"
+assert "report_uplink._remark_sig_price" in s and "local_executor.build_remark" in s, \
+    "探针必须用编码/解码单点，不许另抄一份规则"
+assert "no_priced_remark_in_export" in s, "没有柜台价段样本时必须显式不绿"
+assert "priced_remark_broken" in s, "截断/短码丢失的价段样本必须判红"
+assert "price_seg_broken" in s, "live 腿必须检查备注价段反解（当天发现截断）"
+t = pathlib.Path("scripts/tests/test_signal_price_probe_20261203.py").read_text(encoding="utf-8")
+assert "test_preflight_rejects_truncated_tail" in t and "test_preflight_rejects_truncated_price" in t, \
+    "截断负例必须锁住"
+u = pathlib.Path("deploy/gz-ubuntu/quant-signal-price-probe.service").read_text(encoding="utf-8")
+assert "--mode=preflight" in u and "--mode=live" in u, "日检 unit 必须同时跑 preflight 与 live"
+PY
+
+CNT294=$((CNT294 + 1))
 python3 - <<'PY' || fail294 "契约台账缺 signal_price（§294 ⑨）"
 import json, pathlib
 d = json.loads(pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
@@ -10799,8 +10817,21 @@ assert "quant-dataload.lock" in pathlib.Path("deploy/gz-ubuntu/quant-daily-bars.
 PY
 
 CNT296=$((CNT296 + 1))
+python3 - <<'PY' || fail296 "stale 5 日 fail-closed 缺失（§296 ④）"
+import pathlib
+e = pathlib.Path("internal/engine/t_vol_ratio.go").read_text(encoding="utf-8")
+assert "tVolMaxStaleDays = 5" in e, "stale 阈值必须是 5 个交易日（不是自然日）"
+assert "TradingDaysUntil(latestDay, beforeDay)" in e, "必须用交易日工具算 gap"
+assert "LatestDailyDateBefore" in e, "生产路径必须读最新一根日期，不能只拿成交量"
+s = pathlib.Path("internal/store/daily_volume.go").read_text(encoding="utf-8")
+assert "ORDER BY trade_date DESC LIMIT 1" in s, "日期读面必须取最近一根"
+t = pathlib.Path("internal/engine/t_vol_ratio_test.go").read_text(encoding="utf-8")
+assert "TestVolRatioStaleHistory" in t and "TestVolRatioStaleFromLocalDaily" in t, "stale 注入点+生产路径两例都要在"
+PY
+
+CNT296=$((CNT296 + 1))
 G296_RC=0
-go test ./internal/store ./internal/engine -count=1 -run 'TestRecentDailyVolumes|TestVolRatio' >/dev/null 2>&1 || G296_RC=$?
+go test ./internal/store ./internal/engine -count=1 -run 'TestRecentDailyVolumes|TestVolRatio|TestLatestDailyDate' >/dev/null 2>&1 || G296_RC=$?
 [ "$G296_RC" = "0" ] || fail296 "本地日线行为腿未过（退出码 ${G296_RC}）"
 
 [ "${B296_FAILED:-0}" = "0" ] || exit 1
@@ -34040,8 +34071,8 @@ assert "func (e *Engine) followMarketSide(now time.Time) bool {" in s
 assert "now.Sub(e.marketSideAt) < marketSideFollowTTL" in s
 # 读不到：返回 false 且**不动** sideState（"绝不自算/绝不折成放满"）。
 body = s.split("func (e *Engine) followMarketSide(")[1].split("\n}")[0]
-assert "if err != nil {\n\t\te.marketSideOK = false\n\t\treturn false\n\t}" in body, \
-    "读失败分支必须是 ok=false + return false"
+assert "if err != nil {\n\t\te.marketSideOK = false\n\t\te.flowSnapshotReadFail.Add(1)\n\t\treturn false\n\t}" in body, \
+    "读失败分支必须是 ok=false + 计数一次 + return false（§B7 观测不吞错）"
 assert body.index("e.sideState = st") > body.index("if err != nil {"), \
     "读失败路径不许改写 sideState"
 f = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
@@ -34151,6 +34182,22 @@ assert "e.d1Store != nil && flowWriter" in seg, "sector write not gated"
 assert "flowWriter && (mktDelta != nil || secDelta != nil)" in seg, "market/sector write not gated"
 PY
 
+# (12) 2026-12-03 B7: the four flow-writer observability keys must be live, not just in the plan.
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "flow lease readouts missing (§291 12)"
+import pathlib
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "flowWriterSkipped    atomic.Int64" in e and "flowSnapshotReadFail atomic.Int64" in e, "counters missing"
+f = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
+for k in ("flow_writer_skipped", "flow_snapshot_read_fail", "flow_lease_owner_pid", "flow_lease_age_sec"):
+    assert '"%s"' % k in f, "readout key missing: " + k
+m = pathlib.Path("internal/engine/market_side_broadcast.go").read_text(encoding="utf-8")
+assert "func (e *Engine) flowLeaseReadout(" in m, "lease readout helper missing"
+assert "flowSnapshotReadFail.Add(1)" in m, "snapshot read failure not counted"
+t = pathlib.Path("internal/engine/flow_lkg_20261202_test.go").read_text(encoding="utf-8")
+assert "TestFlowLeaseReadout" in t, "readout behavior test missing"
+PY
+
 [ "${B291_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §291 §MARKET-SIDE-BROADCAST 锁通过（租约单采样 / 跟随真源 / 根级脏表 / 三态读 / 两阶段发布，累计判定点 ${CNT291}）"
 echo ""
@@ -34239,6 +34286,26 @@ g = pathlib.Path("internal/risk/gate.go").read_text(encoding="utf-8")
 assert "tPlusN := assetclass.SpecOf(o.Code, o.Name).TPlusN" in g
 a = pathlib.Path("internal/assetclass/asset_spec.go").read_text(encoding="utf-8")
 assert "spec.TPlusN = 0" in a, "实物金 ETF 必须是 T+0（否则当日买当日卖被拦）"
+PY
+
+# ⑧ 2026-12-03 前端开关：账号开关必须在 GET 回显（否则前端拿到 undefined 显示"关"），
+# 平台白名单由 Admin 页只读展示 + 运营者写入；两把锁缺一把都不许放行。
+CNT290B=$((CNT290B + 1))
+python3 - <<'PY' || fail290b "黄金实盘前端开关未接线（§290b ⑧）"
+import pathlib
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert 'view["gold_live_enabled"] = cfg.GoldLiveEnabled' in q, "GET 不回显账号开关"
+assert 'view["gold_live_approved"] = s.cfg != nil && s.cfg.GoldLiveApprovedFor(uid)' in q, \
+    "GET 不回显白名单判定，前端无法解释'开了却没放行'"
+s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert 'GoldLiveEnabled   *bool               `json:"gold_live_enabled"`' in s, "POST 写面缺字段"
+v = pathlib.Path("web/src/pages/Quant.jsx").read_text(encoding="utf-8")
+assert "gold_live_enabled: !!c.gold_live_enabled" in v, "表单没回填账号开关"
+assert "gold_live_approved: !!c.gold_live_approved" in v, "表单没回填白名单"
+assert "saveGoldLive(v)" in v, "账号开关没保存到后端"
+a = pathlib.Path("web/src/pages/Admin.jsx").read_text(encoding="utf-8")
+assert "toggleGoldWhitelist" in a and "fetchRuntimeConfig()" in a, "白名单管理页未接线"
+assert "updateRuntimeConfig({ gold_live_approved_uids: next })" in a, "白名单写入未走平台端点"
 PY
 
 [ "${B290B_FAILED:-0}" = "0" ] || exit 1

@@ -10,6 +10,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 const adminUsers = vi.fn()
 const fetchTenants = vi.fn()
+const fetchRuntimeConfig = vi.fn(async () => ({ gold_live_approved_uids: [] }))
 
 // api 层打桩：账号列表与租户列表转调上面的 vi.fn（每个用例可各自 mockResolvedValue 换身份/租户数据），
 // 其余只读端点给空返回值；不注入 createTenant/updateTenant 的调用，写链路只在 Go 侧覆盖。
@@ -23,6 +24,9 @@ vi.mock('../api/index.js', () => ({
   fetchTenants: () => fetchTenants(),
   createTenant: vi.fn(async () => ({})),
   updateTenant: vi.fn(async () => ({})),
+  // §GOLD-ACCOUNT-SWITCH：Admin 页平台运营者会拉黄金白名单，桩给空表（写链路只在 Go 侧覆盖）。
+  fetchRuntimeConfig: () => fetchRuntimeConfig(),
+  updateRuntimeConfig: vi.fn(async () => ({})),
 }))
 
 import Admin from '../pages/Admin.jsx'

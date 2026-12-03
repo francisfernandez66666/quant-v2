@@ -233,6 +233,19 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
   else
     probe "carrier_multitenant" 0 "accounts=$accts all_sha_ok=1"
   fi
+
+  # 第 22 条探针（2026-12-03 §POSITION-LAYER A1-8 / B6）：云端按账号 host map 必须在册。
+  # 为什么进发版判据：carrier_hot_reload_gz 的 SSH 兜底腿按 BOX_SSH_HOST_<uid> 查表，
+  # 非运营账号**无映射就 skip**——没有映射时盒子永远收不到盘中加急，而云端一切读数正常。
+  # 判据只要求"运营账号解析出 host"（显式 BOX_SSH_HOST_<uid> 或默认 10.77.0.2 都算）；
+  # 朋友账号无映射是设计态 skip，只留痕不判红。
+  hm="$(get CARRIER_HOST_MAP)"
+  owner_host="$(get CARRIER_OWNER_HOST)"
+  if [ -z "$owner_host" ] || [ "$owner_host" = "skip" ]; then
+    probe "carrier_host_map" 1 "owner_host=missing map=${hm:-missing}（运营账号连默认 host 都没有：SSH 兜底腿永远 skip）"
+  else
+    probe "carrier_host_map" 0 "owner_host=$owner_host map=${hm:-none}"
+  fi
 }
 
 summary() {
@@ -275,7 +288,9 @@ DISK_GC_TIMER=active
 DISK_GC_NEXT=n/a
 DISK_GC_SCRIPT=yes
 CARRIER_ACCTS=2
-CARRIER_BAD=none"
+CARRIER_BAD=none
+CARRIER_HOST_MAP=u_owner:10.77.0.2,u_friend:skip
+CARRIER_OWNER_HOST=10.77.0.2"
   run_probes "$GREEN"
   GREEN_OK="$FAIL"
   PASS=0; FAIL=0; FAILED_IDS=""
@@ -385,6 +400,24 @@ for mf in sorted(glob.glob(os.path.join(DATA, "accounts", "*", "carrier_manifest
         bad.append(uid + ":artifact")
 print("CARRIER_ACCTS=%d" % accts)
 print("CARRIER_BAD=%s" % (",".join(bad) if bad else "none"))
+PY
+# 第 22 探针读数：按账号查 BOX_SSH_HOST_<uid>；运营账号回落到 BOX_SSH_HOST 缺省值，
+# 与 carrier_hot_reload_gz.py:1282-1286 同源。只回显 host 字面量（内网地址，无密钥），
+# 不回显任何凭证；非运营账号无映射＝设计态 skip。
+sudo -n python3 - <<'PY' 2>/dev/null
+import glob, os
+DATA = "/var/lib/quant-trading-v2"
+OWNER = "u_1785377969825355000"
+owner_host = os.environ.get("BOX_SSH_HOST_%s" % OWNER) or os.environ.get("BOX_SSH_HOST", "10.77.0.2")
+pairs = []
+for mf in sorted(glob.glob(os.path.join(DATA, "accounts", "*", "carrier_manifest.json"))):
+    uid = os.path.basename(os.path.dirname(mf))
+    host = os.environ.get("BOX_SSH_HOST_%s" % uid)
+    if not host and uid == OWNER:
+        host = owner_host
+    pairs.append("%s:%s" % (uid, host or "skip"))
+print("CARRIER_HOST_MAP=%s" % (",".join(pairs) if pairs else "none"))
+print("CARRIER_OWNER_HOST=%s" % owner_host)
 PY
 READYZ_CODE="$(curl -ksS -o /tmp/readyz_deploy_probe.json -w '%{http_code}' --max-time 15 https://quant-trading.top/readyz 2>/dev/null)"
 emit READYZ_CODE "$READYZ_CODE"

@@ -156,6 +156,15 @@ func (e *Engine) FlowResilience() map[string]any {
 		"market_stale":           stale,
 		"market_age_sec":         int(age.Seconds()),
 		"market_src":             src, // fflow / lkg / box:<uid> / ""（本轮还没采到）
+		// §A7-6 / B7：谁持资金流写库租约、让出了多少轮、跟随快照读失败多少次。
+		// 两个计数是进程内累计（重启归零）；-1 表示"没有租约文件/文件坏"，与 pid=0 分开。
+		"flow_writer_skipped":     e.flowWriterSkipped.Load(),
+		"flow_snapshot_read_fail": e.flowSnapshotReadFail.Load(),
+	}
+	leasePID, leaseAge := e.flowLeaseReadout(time.Now())
+	if leasePID != "" {
+		out["flow_lease_owner_pid"] = leasePID
+		out["flow_lease_age_sec"] = leaseAge
 	}
 	// §A8-7：节点链读数并进同一子对象（market_node_fail 只在装配了节点链时出现——
 	// 缺席＝"没有这条腿"，与"有腿但 0 次失败"必须分得开）。

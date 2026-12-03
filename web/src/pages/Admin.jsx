@@ -186,6 +186,10 @@ export default function Admin() {
   const [tenants, setTenants] = useState([])
   const [tenantForm, setTenantForm] = useState({ name: '', maxUsers: 20, apiRate: 600, adminUser: '', adminPass: '' })
   const [tenantSaving, setTenantSaving] = useState(false)
+  // §GOLD-ACCOUNT-SWITCH（2026-12-03）：黄金实盘平台白名单（空表＝谁都不批，fail-closed）。
+  // 只有平台运营者可写；写面 /api/config/runtime 的 platformOnly 二次闸会拒绝非平台账号。
+  const [goldApproved, setGoldApproved] = useState([])
+  const [goldSaving, setGoldSaving] = useState(false)
 
   const [activeUser, setActiveUser] = useState(null)
   const [activeStrategy, setActiveStrategy] = useState({})
@@ -245,7 +249,13 @@ export default function Admin() {
       setTenantNames(res.tenant_names || {})
       setPlatform(!!res.platform)
       clearLoadFail('用户列表') // §P2-J：本轮成功即销案
-      if (res.platform) loadTenants()
+      if (res.platform) {
+        loadTenants()
+        // 黄金白名单是平台级配置：只有平台运营者能读/写，与租户清单一同拉取。
+        api.fetchRuntimeConfig().then((rt) => {
+          setGoldApproved(Array.isArray(rt.gold_live_approved_uids) ? rt.gold_live_approved_uids : [])
+        }).catch((e) => showToast('加载黄金白名单失败: ' + (e.message || e), 'error'))
+      }
     } catch (e) {
       // §A5：首拉即 403=服务端权威角色已非管理员，跳统一 403 页而非停留在错误提示
       // 该 403 分支直接重路由（页面随即卸载），记账无意义，故只在落到下面普通失败时进台账。
@@ -489,6 +499,25 @@ export default function Admin() {
 
   // 关闭战法参数代配弹窗：清空当前选中用户
   function closeStrategy() { setActiveUser(null) }
+
+  // §GOLD-ACCOUNT-SWITCH：平台白名单逐账号勾选。空表＝谁都不批；写入是稀疏 merge，
+  // 这里下发**整份名单**（加/删都是全量），避免只下发单人时把其他已批账号抹掉。
+  async function toggleGoldWhitelist(uid, on) {
+    if (!platform || goldSaving) return
+    setGoldSaving(true)
+    const next = on
+      ? Array.from(new Set(goldApproved.concat([uid])))
+      : goldApproved.filter((u) => u !== uid)
+    try {
+      await api.updateRuntimeConfig({ gold_live_approved_uids: next })
+      setGoldApproved(next)
+      showToast(on ? '已加入黄金实盘白名单' : '已移出黄金实盘白名单', 'ok')
+    } catch (e) {
+      showToast('保存黄金白名单失败: ' + (e.message || e), 'error')
+    } finally {
+      setGoldSaving(false)
+    }
+  }
 
   // 保存当前选中用户的战法参数下发配置
   async function saveStrategy() {
@@ -793,6 +822,33 @@ export default function Admin() {
             onChange: (pi) => setUserPage((p) => ({ ...p, current: pi.current ?? p.current, pageSize: pi.pageSize ?? p.pageSize })) }}
         />
       </Card>
+
+      {/* ── §GOLD-ACCOUNT-SWITCH 黄金实盘平台白名单（仅平台运营者可见）── */}
+      {platform && (
+        <Card title="黄金实盘白名单" style={{ marginBottom: 12 }}
+          actions={<Button size="small" variant="outline" onClick={() => api.fetchRuntimeConfig().then((rt) => setGoldApproved(rt.gold_live_approved_uids || [])).catch((e) => showToast(e.message || String(e), 'error'))}>刷新</Button>}>
+          <div style={{ fontSize: 12, color: 'var(--app-muted)', marginBottom: 8 }}>
+            空表＝谁都不批（fail-closed）。这里只放平台准入；每个账号自己的开关在「量化交易 → 黄金 ETF 实盘」。
+            两把锁同时打开才放行真实委托，黄金信号在放行前只进模拟盘与消息。
+          </div>
+          <Table
+            rowKey="id"
+            data={users}
+            size="small"
+            columns={[
+              { colKey: 'username', title: '账号', width: 180 },
+              { colKey: 'id', title: 'UID', ellipsis: true },
+              { colKey: 'gold', title: '黄金实盘准入', width: 150, cell: ({ row }) => (
+                <ToggleSw
+                  checked={goldApproved.indexOf(row.id) >= 0}
+                  disabled={goldSaving}
+                  onChange={(v) => toggleGoldWhitelist(row.id, v)}
+                />
+              ) },
+            ]}
+          />
+        </Card>
+      )}
 
       {/* ── §MT 租户管理（仅平台运营者可见：t_default 之外的租户签发/配额/启停）── */}
       {platform && (
