@@ -3,7 +3,12 @@
 // 锁三件事：
 //  1. isRampExemptSignal 认 dragon / n_shape，**不认** dragon_return；
 //  2. effectiveRamp 只抬不压（bear 0.35→1.0，bull 1.15 原样）；
-//  3. 早窗口 ctx 标记配对（WithEarlyAttr / EarlyAttrOf）。
+//  3. dynBudgetCtx.Intent 的值语义（空=按 new，赋值只影响本函数）。
+//
+// §13.1 半仓行为腿不在本文件：Go 侧半仓有两处，纸面在 `internal/paper`
+// （`half_trim_20261203_test.go` 覆盖"按可卖量取半 / 补一手 / 可卖 0 落 rejected"），
+// 实盘 trim 是 `autoExecuteRealSellsRound` 的内联段（要造柜台+账本+纪律状态机，属集成级），
+// 由门禁 §298 ⑭ 的静态锁（三源取最小 + 负锁旧写法）兜住。
 package engine
 
 import (

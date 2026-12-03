@@ -34552,6 +34552,68 @@ go test ./internal/paper -run '^TestHalfTrim' -count=1 >/dev/null || fail298 "�
 CNT298=$((CNT298 + 1))
 go test ./internal/strategies/high_churn -run '^TestDivergenceAndWeaknessUseExportedThresholds$' -count=1 >/dev/null || fail298 "导出阈值行为腿红（§298 行为）"
 
+# ⑲ §13.2 负锁：载体不许把 ramp 无条件写成 SZ_NEUTRAL（恒 1.0 会让 bull 档失效）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "载体 ramp 恒 1.0 回潮（§298 ⑲）"
+import pathlib, re
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+body = s.split("def sizing_cap(", 1)[1].split("\ndef ", 1)[0]
+# 无条件赋值：在 intent in ("t_leg","reduce") 分支之外还出现赋值即红
+assert 'sized["side_time_ramp"] = SZ_NEUTRAL' in body, "t_leg/reduce 分支的赋值不该被删"
+# 只在 t_leg/reduce 分支里赋，且豁免分支必须带 < SZ_NEUTRAL 条件
+assert "if ramp is not None and ramp < SZ_NEUTRAL:" in body, "豁免分支缺'只抬不压'条件"
+PY
+
+# ⑳ §13.2 载体 probe 同源 + +exempt 读数后缀。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "probe 同源/+exempt 后缀缺失（§298 ⑳）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+body = s.split("def _probe_cash_line(", 1)[1].split("\ndef ", 1)[0]
+assert "_ramp_exempt(intent, kind)" in body, "probe 未用同一个豁免 helper"
+assert '"+exempt"' in body, "读数行缺 +exempt 后缀"
+assert 'sizing_cap(ctx, positions, intent, pending_rows,' in s
+assert 'signal.get("kind"))' in s, "sizing_cap 调用点未传 kind"
+PY
+
+# ㉑ §13.3 负锁：载体侧不许出现裸 2 / >=200（数只许来自 PARAMS）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "载体两手闸写了裸数字（§298 ㉑）"
+import pathlib, re
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+body = s.split('reason": "min_open_lots"', 1)[0].rsplit("if intent == \"new\":", 1)[-1]
+assert "PARAMS.get(\"min_open_lots\")" in body, "两手闸未读 PARAMS"
+assert not re.search(r'<\s*200\b', body), "出现裸 200（应走 min_open_lots * lot_size）"
+PY
+
+# ㉒ 三枚半仓旋钮在 params 里都 = 0.5（与 Go 的 /2 同值）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "半仓旋钮不同源（§298 ㉒）"
+import json, pathlib
+p = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+for k in ("port_sell_half_fraction", "tp_half_fraction", "reduce_position_fraction"):
+    assert abs(float(p[k]) - 0.5) < 1e-9, "%s=%s 应 0.5" % (k, p.get(k))
+PY
+
+# ㉓ 派生链 --check 的 orphan=0 / UNHOUSED=0（行为腿，判输出）。
+CNT298=$((CNT298 + 1))
+python3 - <<'PY' || fail298 "派生链 orphan/UNHOUSED 非零（§298 ㉓）"
+import subprocess, sys
+out = subprocess.run([sys.executable, "scripts/derive_carrier_params.py", "--check"],
+                     capture_output=True, text=True)
+if out.returncode != 0:
+    raise SystemExit("--check 退出码 %d" % out.returncode)
+assert "orphan=0" in out.stdout, "orphan 非 0"
+assert "UNHOUSED=0" in out.stdout, "UNHOUSED 非 0"
+assert "DERIVE_RESULT=OK" in out.stdout, "DERIVE_RESULT 非 OK"
+PY
+
+# ㉔ 行为腿：pytest 两个载体测试文件（判退出码）。
+CNT298=$((CNT298 + 1))
+TMPDIR="${TMPDIR:-/tmp}" python3 -m pytest qmt_gateway/tests/test_tp_ladder_20261124.py qmt_gateway/tests/test_carrier_multitenant_20261202.py -q >/dev/null 2>&1 || fail298 "载体 pytest 行为腿红（§298 ㉔）"
+CNT298=$((CNT298 + 1))
+TMPDIR="${TMPDIR:-/tmp}" python3 -m pytest qmt_gateway/tests/test_rules_form.py -q >/dev/null 2>&1 || fail298 "rules_form pytest 行为腿红（§298 ㉕）"
+
 [ "${B298_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §298 §HIGH-CHURN-FIX 锁通过（A/B/D + 半仓/ramp/两手/fanout，累计判定点 ${CNT298}）"
 echo ""

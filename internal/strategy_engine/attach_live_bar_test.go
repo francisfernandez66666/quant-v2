@@ -36,6 +36,11 @@ func TestAttachLiveBarAppendsToday(t *testing.T) {
 	if last.Volume != 5000 {
 		t.Errorf("volume = %v, want 5000", last.Volume)
 	}
+	// §HIGH-CHURN-FIX A 项：活跃时段合成的当日 bar 是"未完成"的，形态派生要跳过它。
+	if md.LiveBarIncomplete != data.IsActiveSession(time.Now()) {
+		t.Errorf("LiveBarIncomplete = %v, want IsActiveSession(now) = %v",
+			md.LiveBarIncomplete, data.IsActiveSession(time.Now()))
+	}
 }
 
 // TestAttachLiveBarFixesToday 最后一根已是今日时，仅用实时价修正其收盘，不新增bar。
@@ -63,6 +68,11 @@ func TestAttachLiveBarFixesToday(t *testing.T) {
 	if last.High != 11.0 {
 		t.Errorf("high = %v, want 11.0 (real-time high must win)", last.High)
 	}
+	// §HIGH-CHURN-FIX A 项：覆盖分支同样要在活跃时段置"未完成"标记。
+	if md.LiveBarIncomplete != data.IsActiveSession(time.Now()) {
+		t.Errorf("LiveBarIncomplete = %v, want IsActiveSession(now) = %v",
+			md.LiveBarIncomplete, data.IsActiveSession(time.Now()))
+	}
 }
 
 // TestAttachLiveBarNoQuote 无实时价格时不应改动K线。
@@ -75,5 +85,10 @@ func TestAttachLiveBarNoQuote(t *testing.T) {
 	e.attachLiveBar(md)
 	if len(md.KLines) != 1 {
 		t.Fatalf("expected unchanged 1 bar, got %d", len(md.KLines))
+	}
+	// §HIGH-CHURN-FIX A 项：无实时价走早退，没有合成 bar ⇒ 标记必须保持 false
+	// （置位在两处早退之后，这里正是锁那个位置）。
+	if md.LiveBarIncomplete {
+		t.Error("无实时价时不合成 bar，标记必须保持 false")
 	}
 }

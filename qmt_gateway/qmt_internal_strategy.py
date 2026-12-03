@@ -4643,7 +4643,10 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
                                   pending_rows)
         # section HIGH-CHURN-FIX 13.2: probe must use the SAME ramp as sizing_cap,
         # otherwise the logged ramp= disagrees with the real decision. Shares _ramp_exempt.
-        if _ramp_exempt(intent, kind):
+        # The "+exempt" suffix on ramp_src is the operational tell: a reader must be able
+        # to see WHY the ramp reads 1.00 instead of the bear band (dragon / N-shape / add).
+        ramp_exempt = _ramp_exempt(intent, kind)
+        if ramp_exempt:
             ramp = _to_float(sized_view.get("side_time_ramp"), None)
             if ramp is not None and ramp < SZ_NEUTRAL:
                 sized_view["side_time_ramp"] = SZ_NEUTRAL
@@ -4666,8 +4669,9 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
             "na" if (not okv or pending is None) else "%.0f" % float(pending),
             "na" if target.get("room") is None else "%.0f" % float(target.get("room")),
             "na" if target.get("time_ramp") is None else "%.2f" % float(target.get("time_ramp")),
-            side_time_ramp_src(params, _STATE.get("side_policy_last") or {},
-                               sized_view.get("hhmm"), _now_ts()))
+            (side_time_ramp_src(params, _STATE.get("side_policy_last") or {},
+                                sized_view.get("hhmm"), _now_ts()) +
+             ("+exempt" if ramp_exempt else "")))
     except Exception as exc:  # noqa: BLE001 - readout only, never a decision
         cap = cap or "err:%s" % repr(exc)[:60]
         basis = basis or "basis_err:%s" % repr(exc)[:60]

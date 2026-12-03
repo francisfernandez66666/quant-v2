@@ -3,6 +3,7 @@
 package combat_agent
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -193,3 +194,33 @@ func TestStrategyDisplayNameShortTactics(t *testing.T) {
 
 // shortbase 使用占位（避免未使用 import 在重构时漂移）。
 var _ = shortbase.Data{}
+
+// TestBuildShortDataSkipsIncompleteTailBar §HIGH-CHURN-FIX A 项：
+// 末根是盘中未完成 bar 时，上影占比与连阴天数取**倒数第二根**；价格类判据仍用末根。
+func TestBuildShortDataSkipsIncompleteTailBar(t *testing.T) {
+	kl := make([]data.KLine, 60)
+	for i := range kl {
+		kl[i] = data.KLine{Open: 10, High: 10.1, Low: 9.9, Close: 10.0, Volume: 1e6}
+	}
+	// 倒数第二根（已完成）：上影 (10.2-10.1)/(10.2-10.0) = 0.5
+	kl[58] = data.KLine{Open: 10.0, High: 10.2, Low: 10.0, Close: 10.1, Volume: 1e6}
+	// 末根（盘中半天）：上影 (11.0-10.9)/(11.0-10.9) = 1.0 —— 半日噪音
+	kl[59] = data.KLine{Open: 10.9, High: 11.0, Low: 10.9, Close: 10.9, Volume: 1e6}
+
+	md := &strategy_engine.StockMarketData{
+		Code: "600001.SH", Price: 10.9, KLines: kl, LiveBarIncomplete: true,
+	}
+	sd := buildShortData("600001.SH", md, nil, nil, "", false, 0)
+	if math.Abs(sd.UpperShadowPct-0.5) > 1e-9 {
+		t.Errorf("未完成末根应跳过，上影取倒数第二根 0.5，实算 %v", sd.UpperShadowPct)
+	}
+	if sd.LastBarIncomplete != true {
+		t.Error("LastBarIncomplete 应随 md 透传")
+	}
+
+	md.LiveBarIncomplete = false
+	sd2 := buildShortData("600001.SH", md, nil, nil, "", false, 0)
+	if math.Abs(sd2.UpperShadowPct-1.0) > 1e-9 {
+		t.Errorf("已完成末根应照常用，上影 1.0，实算 %v", sd2.UpperShadowPct)
+	}
+}
