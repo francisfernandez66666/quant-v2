@@ -2045,6 +2045,33 @@ func (d *DB) OrderDayByID(orderID string) (string, bool, error) {
 	return created, true, nil
 }
 
+// OrderSignalAttribution 只读查某笔委托行已落的信号四列（价格/标签/腿/来源）。
+//
+// §SIGNAL-PRICE-DERIVE（2026-12-03）：server 侧在 `ApplyRealFill` **之前**用它判断
+// "委托行到底有没有价"。有价就不许推导——`ApplyRealFill` 的继承链只在
+// `SignalPrice<=0 || SignalKind==""` 时才读 orders 行，推导价一旦先落进去，
+// 等于用线价盖掉云端下单时点的真实信号价（那是唯一可信的一档）。
+// 用户作用域与继承链同口径：`user_id` 为空串或等于本账号（遗留全局行对查询账号可见）。
+// 查不到返回全零（调用方据此走推导）。
+// English: read the signal columns already persisted on an order row; zero means "no order row"
+// and the caller must fall back to derivation.
+func (d *DB) OrderSignalAttribution(orderID, userID string) (price float64, label, kind, source string) {
+	if strings.TrimSpace(orderID) == "" {
+		return 0, "", "", ""
+	}
+	q := `SELECT COALESCE(signal_price,0), COALESCE(signal_label,''),
+	             COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
+	        FROM orders WHERE order_id=?`
+	args := []any{orderID}
+	if userID != "" {
+		q += ` AND (user_id='' OR user_id=?)`
+		args = append(args, userID)
+	}
+	q += ` LIMIT 1`
+	_ = d.db.QueryRow(q, args...).Scan(&price, &label, &kind, &source)
+	return price, label, kind, source
+}
+
 // RealOrders 返回全部实盘委托单（倒序）。
 // （RealOrders returns all live orders, newest first.）
 func (d *DB) RealOrders() ([]RealOrder, error) {

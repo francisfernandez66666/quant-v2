@@ -33,6 +33,37 @@ func TestSignalKindOf(t *testing.T) {
 	}
 }
 
+// TestSignalLabelOf 一次性归因三件套：kind/腿中文名/战法稳定键。
+// 战法稳定键只在 buy 腿上给（卖出腿的来源战法属于持仓入场战法，由调用方补），
+// 认不出的 id 必须落到 manual + 手工 + 空键——绝不猜一个战法出来。
+func TestSignalLabelOf(t *testing.T) {
+	cases := []struct {
+		id        string
+		wantKind  string
+		wantLeg   string
+		wantStrat string
+	}{
+		{"buy:600000:dragon:20261203", SignalKindBuyStrategy, "买入", "dragon"},
+		{"buy:600000:fac_160:20261203", SignalKindBuyStrategy, "买入", "fac_160"},
+		{"buy:600000::20261203", SignalKindBuyStrategy, "买入", ""},
+		{"sell:600000:sl:20261203", SignalKindSellStop, "止损", ""},
+		{"sell:600000:tp:20261203", SignalKindSellTP, "止盈", ""},
+		{"sell:600000:tt:20261203", SignalKindSellTPClear, "止盈清仓", ""},
+		{"sell:600000:rd:20261203", SignalKindSellReduce, "减仓", ""},
+		{"t0:600000:buy_first:20261203:1", SignalKindTBuy, "做T买入腿", ""},
+		{"t0:600000:sell_first:20261203:1", SignalKindTSell, "做T卖出腿", ""},
+		{"", SignalKindManual, "手工", ""},
+		{"garbage", SignalKindManual, "手工", ""},
+	}
+	for _, c := range cases {
+		k, leg, strat := SignalLabelOf(c.id)
+		if k != c.wantKind || leg != c.wantLeg || strat != c.wantStrat {
+			t.Fatalf("SignalLabelOf(%q) = (%q,%q,%q)，期望 (%q,%q,%q)",
+				c.id, k, leg, strat, c.wantKind, c.wantLeg, c.wantStrat)
+		}
+	}
+}
+
 // TestSignalLegName 每个 kind 都必须有中文名（前端直接渲染，空串会变成空气泡）。
 func TestSignalLegName(t *testing.T) {
 	for _, k := range []string{

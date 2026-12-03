@@ -378,6 +378,11 @@ MAPPING = [
     ("sig_shift_sl_cap_pts", ("sig_shift_sl_cap_pts",), None),
     ("sig_shift_max_pts", ("sig_shift_max_pts",), None),
     ("sig_shift_signal_max_age_sec", ("sig_shift_signal_max_age_sec",), None),
+    # §SIGNAL-PRICE-DERIVE-20261203 卖出线的比例形态（清仓 0.93 / 减仓 0.96）。
+    # 真源 `carrier_knobs.go` 转调 `DefaultDisciplineConfig()` 的 7% / 4% 百分点；
+    # 云端成交归因按它反推信号价，与盒子实际挂线的数完全同源。
+    ("stop_loss_ratio", ("stop_loss_ratio",), None),
+    ("reduce_position_ratio", ("reduce_position_ratio",), None),
     # 结构常量（方向值 + 出厂窗口）：规则层禁裸数字，必须从烘参读。
     ("sig_shift_dir_long", ("sig_shift_dir_long",), None),
     ("sig_shift_dir_short", ("sig_shift_dir_short",), None),

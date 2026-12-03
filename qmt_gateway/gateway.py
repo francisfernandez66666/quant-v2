@@ -207,6 +207,10 @@ CONTRACT_IGNORED_FIELDS = {
     # §QUADRANT-GATE（2026-11-19 G4）：四象限判定与理由只随单留痕供复盘归因，
     # 真正的拦截在首尔侧 risk.Gate（quadrant_block）；网关读取它等于把同一判据复算第二遍。
     "quadrant_decision", "quadrant_reason",
+    # §SIGNAL-ATTRIBUTION（2026-12-03）：信号四列只随单留痕（云端台账/复盘用），
+    # 网关不消费——下单仍只认 code/side/qty/price。声明进 ignored 面，
+    # 与 golden 的 ignored_by_gateway 三点对齐（漏一处就是双红）。
+    "signal_price", "signal_label", "signal_kind", "signal_price_source",
 }
 
 # §SIDEGATE-PY（2026-09-22 修复批，M-1 升级 H-5）下单方向白名单：网关接单的唯一合法取值集。

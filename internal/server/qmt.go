@@ -907,14 +907,14 @@ type qmtReportEvent struct {
 	// created_at 实际记成了回报时刻。现在优先取 created_at，缺失才退回 at。
 	// English: §M4 — the gateway sends both `at` and `created_at`; the old envelope only had `at`,
 	// so created_at was dropped and order rows stored the report time as creation time.
-	CreatedAt string  `json:"created_at"`
-	SignalID  string  `json:"signal_id"`
+	CreatedAt string `json:"created_at"`
+	SignalID  string `json:"signal_id"`
 	// SignalPrice §SIGNAL-ATTRIBUTION（2026-12-03）：载体在委托备注里回传的决策价（p<价> 段）。
 	// 0/缺键=未回传（probe 未通过或旧载体），落库时由云端推导价兜底并标 line/decision。
 	SignalPrice float64 `json:"signal_price,omitempty"`
-	Reason    string  `json:"reason"`    // §FIX-0921 柜台废单/拒单原因（网关尽力透传 status_msg）
-	Fee       float64 `json:"fee"`       // §P2-FEE 20260918 经手费/佣金（尽力透传，缺=0）
-	StampTax  float64 `json:"stamp_tax"` // 印花税（卖方单边，缺=0）
+	Reason      string  `json:"reason"`    // §FIX-0921 柜台废单/拒单原因（网关尽力透传 status_msg）
+	Fee         float64 `json:"fee"`       // §P2-FEE 20260918 经手费/佣金（尽力透传，缺=0）
+	StampTax    float64 `json:"stamp_tax"` // 印花税（卖方单边，缺=0）
 	// Positions §0925EVE-W2-A1（2026-09-26）：解码目标 store.RealPosition 本批起携带
 	// can_use_qty（*int，缺键=nil=未知）——网关 broker.py 每行持仓一直发该键，旧结构无 tag
 	// 被 encoding/json 静默丢弃（断腿）。经 ReconcilePositionsForUser 透传落库，
@@ -1373,6 +1373,14 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		if ev.SignalPrice > 0 {
 			fillSource = store.SignalPriceExact
 		}
+		// §SIGNAL-PRICE-DERIVE（2026-12-03）：载体自闭环成交**没有 orders 行**，四列在
+		// ApplyRealFill 里恒空。这里在落库之前补齐：委托行有价则以委托行为准（真值），
+		// 否则按当日烘焙线反推（止损/减仓/止盈/清剩余）、当日决策价（买入/战法卖出）、
+		// T 账本开腿价（做 T）；都取不到就 0 + missing。**绝不用成交价/现价顶替**。
+		sigPrice, sigSource, sigLabel, sigKind := ev.SignalPrice, fillSource, "", fillKind
+		if ev.SignalPrice <= 0 {
+			sigPrice, sigSource, sigLabel, sigKind = s.fillSignalAttribution(db, uid, ev.OrderID, ev.Code, fillSignalID, tradedAt)
+		}
 		if err := db.ApplyRealFill(store.RealFill{
 			OrderID: ev.OrderID, Code: ev.Code, Side: tradeSide, Price: ev.Price,
 			Qty: ev.Qty, Amount: ev.Amount, TradedAt: tradedAt, SignalID: fillSignalID,
@@ -1382,10 +1390,10 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			// English: §M4 — carry the two legs the old envelope dropped: name feeds the position
 			// backfill path, trade_id gives fills an exact replay anchor.
 			Name: ev.Name, TradeID: ev.TradeID,
-			// §SIGNAL-ATTRIBUTION：T 腿显式 kind（其余腿由 ApplyRealFill 从 signal_id 反解）。
-			SignalKind: fillKind, SignalRemark: ev.Remark,
-			// 载体回传的精确价优先（probe 通过后才有）；没有就留给 ApplyRealFill 走推导/缺数。
-			SignalPrice: ev.SignalPrice, SignalPriceSource: fillSource,
+			// §SIGNAL-ATTRIBUTION：腿身份 + 展示标签；做 T 显式 kind（其余腿由 ApplyRealFill 反解）。
+			SignalKind: sigKind, SignalLabel: sigLabel, SignalRemark: ev.Remark,
+			// 载体回传的精确价优先（probe 通过后才有）；没有就走上面的推导/委托行继承。
+			SignalPrice: sigPrice, SignalPriceSource: sigSource,
 			UserID: uid, // §W2-10 成交流水打归属账号（幂等键冲突时整体回滚，持仓不重复累加）
 			// §P2-FEE 20260918：成交费用腿透传入本地 fills（网关回报缺省时为 0，与旧口径一致）。
 			Fee: ev.Fee, StampTax: ev.StampTax,
@@ -2922,6 +2930,19 @@ func (s *Server) handleTradeResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "read trade results: "+err.Error())
 		return
 	}
+	// §SIGNAL-PRICE-DERIVE：台账行的 signal_label 由 store 侧只能拿到「腿中文名」——
+	// 战法中文名要走 combat_agent（store 不能 import，成环）。这里补齐展示标签，
+	// 与成交流水/委托页共用同一套拼法（fillSignalLabel）。
+	for i := range rows {
+		if rows[i].SignalLabel != "" {
+			continue
+		}
+		kind := rows[i].SignalKind
+		if kind == "" || kind == store.SignalKindManual {
+			continue
+		}
+		rows[i].SignalLabel = fillSignalLabel(rows[i].Strategy, store.SignalLegName(kind))
+	}
 	// summary：按战法聚合**全过滤窗口**（SQL GROUP BY，不是当前页）——T10 的数据源，
 	// 与 /api/qmt/trades 的 by_strategy 在共同时间窗内一致（同一 fills 链，T3 已锁单笔数学）。
 	summary, err := db.TradeResultsSummary(uid,
@@ -3135,6 +3156,12 @@ func (s *Server) handleQMTTrades(w http.ResponseWriter, r *http.Request) {
 			"order_id": f.OrderID, "code": f.Code, "side": f.Side, "price": f.Price,
 			"qty": f.Qty, "amount": f.Amount, "traded_at": f.TradedAt,
 			"signal_id": f.SignalID, "strategy": tag,
+			// §SIGNAL-PRICE-DERIVE（2026-12-03）：成交侧的信号四列原样透传。前端按
+			// signal_price_source 决定显示数字还是「—」（missing 绝不画 0.00）。
+			"signal_price":        f.SignalPrice,
+			"signal_label":        f.SignalLabel,
+			"signal_kind":         f.SignalKind,
+			"signal_price_source": f.SignalPriceSource,
 			// §F1：费用腿回显——此前 trades 含费重算但流水不展示 fee/stamp_tax，
 			// 前端对不上账时无从核对；RealFills 现已带回两列。
 			"fee": f.Fee, "stamp_tax": f.StampTax,

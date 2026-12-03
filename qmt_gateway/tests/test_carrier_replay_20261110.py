@@ -90,6 +90,13 @@ class _Ctx(object):
     def get_market_data_ex(self, *args, **kwargs):
         return {}
 
+    def get_instrument_detail(self, symbol):
+        # 2026-12-01 owner 板价闸：买入定价腿会先读 UpStopPrice/DownStopPrice，
+        # 假上下文缺这两个读数时整条买入链会落进 limit_price_unavailable（fail-closed），
+        # 回放用例就会以"0 笔成交"红掉。给 ±10% 的带子，不改任何断言值。
+        px = (self._ticks.get(symbol) or {}).get("lastPrice") or 10.0
+        return {"UpStopPrice": round(px * 1.1, 2), "DownStopPrice": round(px * 0.9, 2)}
+
 
 def _tick(price=10.0, volume=200000, amount=2000000.0):
     """Raw QMT-shaped tick (normalize_tick reads lastPrice/lastClose/askPrice...)."""

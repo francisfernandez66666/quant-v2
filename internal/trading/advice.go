@@ -112,10 +112,10 @@ type PositionAdvice struct {
 	SignalKind        string  `json:"signal_kind,omitempty"`         // 腿类型（buy_strategy/t_sell/…）
 	SignalPrice       float64 `json:"signal_price,omitempty"`        // 信号价（缺失=无此键）
 	SignalPriceSource string  `json:"signal_price_source,omitempty"` // signal/line/decision/exact/missing
-	OrderID      string `json:"order_id,omitempty"`
-	TradeKind    string `json:"trade_kind,omitempty"`
-	CancelKind   string `json:"cancel_kind,omitempty"`
-	CancelSource string `json:"cancel_source,omitempty"`
+	OrderID           string  `json:"order_id,omitempty"`
+	TradeKind         string  `json:"trade_kind,omitempty"`
+	CancelKind        string  `json:"cancel_kind,omitempty"`
+	CancelSource      string  `json:"cancel_source,omitempty"`
 }
 
 // adviceStrategyName 战法展示名：形态战法走统一中文名，因子直接显示规则号（owner 裁决
@@ -337,8 +337,10 @@ func Advise(in AdviceInput) ([]PositionAdvice, AdviceFilter) {
 			pa.StrategyName = adviceStrategyName(p.Strategy)
 			pa.TriggerStrategy = v.TriggerStrategy
 			pa.SignalKind = adviceSellKind(v.Action)
-			pa.SignalPrice = v.RefPrice
-			pa.SignalPriceSource = store.SignalPriceLine
+			// §SIGNAL-ATTRIBUTION：什么价做＝触发这条建议的**线价**，不是轮次现价。
+			// 旧写法 `pa.SignalPrice = v.RefPrice` 把现价贴上 line 标签，持仓页会把"追高"
+			// 读成"纪律触发"（2026-12-03 owner 口径：现价/成交价绝不许冒充信号价）。
+			pa.SignalPrice, pa.SignalPriceSource = adviceSignalLineOf(*p, v.Action)
 			advByCode[pa.Code] = pa
 		}
 	}
@@ -630,6 +632,28 @@ func pureCode(tsCode string) string {
 		}
 	}
 	return c
+}
+
+// adviceSignalLineOf 把持仓成本按**载体同源的纪律比例**还原成线价（§SIGNAL-ATTRIBUTION）。
+//
+// 为什么必须从成本推：止损/减仓的判定线在载体与 Go 裁决层都是 `position_cost × ratio`，
+// 本轮现价（UnifiedSellView.RefPrice）只表示"触发时盘口在哪"，不是线本身。
+// 两个比例只许取自 config 真源（`CarrierStopLossRatio`/`CarrierReduceRatio`，与
+// `DefaultDisciplineConfig()` 的 7%/4% 同源），本包不写第二套数字。
+//
+// 止盈线依赖当日烘参 `tp_plan` 的阶段/峰值/板宽三档，本层（纯展示投影）拿不到 ⇒
+// 返回 missing，由前端显示「—」。宁可答"缺数"，也不拿现价顶替：复盘时两者方向可能相反。
+func adviceSignalLineOf(p store.RealPosition, action string) (float64, string) {
+	if p.CostPrice <= 0 {
+		return 0, store.SignalPriceMissing
+	}
+	switch action {
+	case "止损":
+		return p.CostPrice * config.CarrierStopLossRatio(), store.SignalPriceLine
+	case "减仓":
+		return p.CostPrice * config.CarrierReduceRatio(), store.SignalPriceLine
+	}
+	return 0, store.SignalPriceMissing
 }
 
 // baseAdvice 由持仓 + 现价构造基础建议骨架（含盈亏/回撤/市值）。

@@ -9714,7 +9714,7 @@ eq111 "$GB111" 'echo "GATE-SKIP ${sid} · ${reason}"' 1 'gate_need 的 SKIP 标�
 eq111 "$GB111" '本遍记 SKIP（成因由段自己声明，原文照抄）' 1 '驱动把内层日志里的 GATE-SKIP 原文回显到 stdout（只留在 log 文件里的话，现网拿到的汇总就只剩「少了一段」，看不出那段自己写了什么；§111 L1 断言的正是这份可见性）'
 eq111 "$GPY111" 'SKIP_RE = re.compile(r'"'"'^GATE-SKIP ([0-9]+[a-z]?) · (.*)$'"'"')' 1 '解析侧的字面量与上枚成对（§GATE-SELFACC 起编号允许带小写后缀，两侧口径必须一起改，见 §120）'
 eq111 "$GB111" 'GATE_COLLECT_MAX_PASSES="${GATE_COLLECT_MAX_PASSES:-60}"' 1 '遍数上限的赋值恰好一处（每遍是「从红段跑到文件尾」，红得越早后面越贵；越限时未读到的段由 MISSING 面点名，不当绿）'
-eq111 "$GB111" 'echo "WORK=${work}"' 1 '收尾三个读数各占一行、行首即键名（镜像腿就是这样取 WORK 去复跑 summary 的；挤成一行时只有第一个键能被 `^KEY=` 取到，其余两个在消费方读成空串＝反证空过）'
+eq111 "$GB111" 'echo "WORK=${work}"' 2 '收尾读数各占一行、行首即键名（镜像腿就是这样取 WORK 去复跑 summary 的；挤成一行时只有第一个键能被 `^KEY=` 取到，其余在消费方读成空串＝反证空过）。预演是 2 不是 1：串行 collect（gate_collect_main）与 §P2-LP 并行 collect（gate_collect_parallel_main）各自都要打分行的 WORK——并行版没有 PASSES（并行只跑一遍，无遍数可计），两处出口都漏了就等于镜像腿拿到空 WORK'
 
 # ── ② 装配器：六个子命令在位 + 本批真坏过的两处判据 ──
 eq111 "$GPY111" 'def cmd_sections(gate):' 1 '子命令 sections（派生段清单＝一切等值锁的分母）'
@@ -9738,7 +9738,7 @@ eq111 "$GPY111" 'def read_lines(path, errors=None):' 1 '读文本的默认口径
 neg111 "$GPY111" 'def read_lines(path):' '旧签名（没有 errors 形参＝日志与源码一个口径，正是打挂整轮那份）不许复活'
 eq111 "$GPY111" 'with open(path, encoding="utf-8", errors=errors) as fh:' 1 'errors 真的透传进了 open（只在 docstring 里讲道理＝零判据；这一串只出现在唯一的读文件处）'
 eq111 "$GPY111" 'log = read_lines(log_path, errors="replace")' 1 '只有**段日志**这一入口容错：日志是别人写的字节（go test/pytest/ssh 回来的 PS 读数），一个坏字节不该把整遍结论抹掉'
-eq111 "$GPY111" 'lines = read_lines(gate)' 10 '十个入口（sections/helpers/emit/classify/summary/check＋2026-11-10 批新增的装配/镜像入口；2026-11-14 复核实读）读**门禁源码**一律严格；其余六个入口（sections/helpers/emit/classify/summary/check）读**门禁源码**一律严格：源文件里有非法字节＝解析器读的不是人们以为在看的那份脚本，派生读数全部作废比假装能读更安全'
+eq111 "$GPY111" 'lines = read_lines(gate)' 11 '十一个入口（sections / helpers / build_inner / prologue_assignments / emit-one / derive_edges / parallel_units / selftest / classify / summary / check；2026-12-03 复核实读）读**门禁源码**一律严格：源文件里有非法字节＝解析器读的不是人们以为在看的那份脚本，派生读数全部作废比假装能读更安全。新增子命令时这个数必须同批改（少一个数＝新入口偷偷退回宽松解码）'
 
 # ── ②c §P2-M：门禁自己的日志面不许按字节截断 ──
 # 三把尺子都是「代码行」锚（`^[[:space:]]*[^#]`）而不是全文计数：本段上面那份说明注释里
@@ -9831,311 +9831,6 @@ echo "==> 7 末段..."
 echo "ok - fixture s7"
 
 echo ""
-
-
-# ── §293 §GOLD-BIAS-SPLIT（2026-12-03：降级子因 + 技术面分栏，展示不接执行）──
-echo "==> 293 §GOLD-BIAS-SPLIT（降级子因四枚举 / 技术面三分支 / 展示不接执行负锁）..."
-CNT293=0
-B293_FAILED=0
-fail293() { echo "--- FAIL: §293 $*"; B293_FAILED=1; }
-
-CNT293=$((CNT293 + 1))
-python3 - <<'PY' || fail293 "降级子因四枚举缺失（§293 ①）"
-import pathlib
-b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
-for reason in ("llm_nil", "news_empty", "chat_error", "json_error"):
-    assert reason in b, "缺降级子因 " + reason
-assert "DegradedReason" in b, "读面缺 degraded_reason"
-PY
-
-CNT293=$((CNT293 + 1))
-python3 - <<'PY' || fail293 "技术面字段/判定缺失（§293 ②）"
-import pathlib
-b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
-assert "func TechnicalDirection(" in b, "缺 TechnicalDirection"
-for k in ("broke_support", "drop_2pct", "above_ref_room"):
-    assert k in b, "缺技术面分支 " + k
-assert "TechDirection" in b and "MacroDirection" in b, "读面缺技术面字段"
-PY
-
-CNT293=$((CNT293 + 1))
-python3 - <<'PY' || fail293 "展示方向接进了执行链（§293 ③ 负锁）"
-import pathlib, re
-b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
-# 卖出/买入事件构造体内不得出现 tech_*；只有 buildInstrument（展示）可以写
-body = b
-for fn in ("func (r *Runner) buySignal(", "func (r *Runner) bearExit("):
-    i = body.index(fn)
-    j = body.index("\n}\n", i)
-    seg = body[i:j]
-    assert "TechDirection" not in seg and "tech_direction" not in seg, fn + " 不得消费技术面展示字段"
-PY
-
-CNT293=$((CNT293 + 1))
-python3 - <<'PY' || fail293 "InstrumentBias 多空不对称被改掉（§293 ④ 负锁）"
-import pathlib
-b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
-i = b.index("func InstrumentBias(")
-j = b.index("\n}\n", i)
-seg = b[i:j]
-assert 'macro.Bias == "bullish"' in seg, "判断条必须仍要求宏观 bullish 才偏多"
-assert 'macro.Bias == "bearish"' in seg, "判断条必须仍保留宏观 bearish 优先"
-PY
-
-CNT293=$((CNT293 + 1))
-python3 - <<'PY' || fail293 "前端技术栏缺失（§293 ⑤）"
-import pathlib
-b = pathlib.Path("web/src/pages/Dashboard.jsx").read_text(encoding="utf-8")
-assert "gold-tech-bias" in b and "tech_direction" in b, "Dashboard 未展示技术面"
-PY
-
-CNT293=$((CNT293 + 1))
-GO293_RC=0
-go test ./internal/goldsignal -count=1 -run 'TestTechnicalDirection|TestJudgeMacroDegraded|TestInstrumentBias' >/dev/null 2>&1 || GO293_RC=$?
-[ "$GO293_RC" = "0" ] || fail293 "黄金行为腿未过（退出码 ${GO293_RC}）"
-
-[ "${B293_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §293 §GOLD-BIAS-SPLIT 锁通过（降级子因/技术面/展示隔离/多空不对称，累计判定点 ${CNT293}）"
-
-# ── §294 §SIGNAL-ATTRIBUTION（2026-12-03：信号价与腿身份，云端+盒侧）──
-echo "==> 294 §SIGNAL-ATTRIBUTION（四列落库/归因单点/继承/契约/前端）..."
-CNT294=0
-B294_FAILED=0
-fail294() { echo "--- FAIL: §294 $*"; B294_FAILED=1; }
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "orders/fills 信号列或迁移缺失（§294 ①）"
-import pathlib
-s = pathlib.Path("internal/store/store.go").read_text(encoding="utf-8")
-for col in ("signal_price", "signal_label", "signal_kind", "signal_price_source"):
-    assert col in s, "缺列 " + col
-assert "signal_remark" in s, "缺审计列 signal_remark"
-# 唯一键重建迁移必须带新列（历史上丢过三次列）
-i = s.index("CREATE TABLE orders_new")
-j = s.index("ALTER TABLE orders_new RENAME TO orders")
-seg = s[i:j]
-for col in ("signal_price", "signal_label", "signal_kind", "signal_price_source"):
-    assert col in seg, "orders_new 重建丢列 " + col
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "腿归因单点缺失（§294 ②）"
-import pathlib
-b = pathlib.Path("internal/store/signal_attr.go").read_text(encoding="utf-8")
-for k in ("SignalKindTBuy", "SignalKindTSell", "SignalKindSellStop", "SignalKindSellReduce"):
-    assert k in b, "缺 kind " + k
-assert "func SignalKindOf(" in b and "func SignalLegName(" in b, "归因函数缺失"
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "成交未继承委托信号价（§294 ③）"
-import pathlib
-b = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
-i = b.index("func (d *DB) ApplyRealFill(")
-j = b.index("\n}\n", b.index("INSERT INTO fills", i))
-seg = b[i:j]
-assert "signal_price" in seg and "SignalPriceMissing" in seg, "ApplyRealFill 未继承/未标 missing"
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "filles_effective 视图缺信号列（§294 ④，视图是显式列名单）"
-import pathlib
-b = pathlib.Path("internal/store/fill_amendments.go").read_text(encoding="utf-8")
-for col in ("signal_price", "signal_label", "signal_kind", "signal_price_source", "signal_remark"):
-    assert col in b, "视图缺列 " + col
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "建议结构缺信号详情字段（§294 ⑤）"
-import pathlib
-b = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
-for k in ("StrategyName", "TriggerStrategy", "SignalKind", "SignalPrice", "SignalPriceSource"):
-    assert k in b, "缺字段 " + k
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "做空战法建议主副位回退（§294 ⑥）"
-import pathlib
-b = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
-assert "Strategy:          p.Strategy" in b, "主位必须是持仓入场战法"
-assert "TriggerStrategy:   mark.Tactic" in b, "副位必须是触发战法"
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "T 短码未登记/未单独归因（§294 ⑦）"
-import pathlib
-b = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
-for code in ('"TB"', '"TS"', '"XB"', '"XS"', '"TC"'):
-    assert code in b, "短码表缺 " + code
-assert "carrierTShortDir" in b, "缺 T 短码方向映射"
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "盒侧价段/上报未接线（§294 ⑧）"
-import pathlib
-lex = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
-assert "sig_price=None" in lex, "build_remark 必须带默认参数（兼容旧调用）"
-assert "p%d" in lex, "缺价格段编码"
-assert "signal_price_exact_enabled" in lex and "remark_probe_enabled" in lex, "缺两个开关默认值"
-up = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
-assert "signal_price" in up, "上报腿未发 signal_price"
-carrier = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert "REMARK_PROBE" in carrier, "载体缺 probe 打印"
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "契约台账缺 signal_price（§294 ⑨）"
-import json, pathlib
-d = json.loads(pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
-assert "signal_price" in d["consumed_by_event"]["trade"], "consumed_by_event 缺"
-assert "signal_price" in d["report_uplink_emitted_fields"]["trade"], "uplink 发出集缺"
-assert "signal_price" in d["report_event_fields"], "Go 信封反射集缺"
-assert "signal_price" not in d["gateway_emitted_fields"]["trade"], "gateway 通道不发该键（并集会红）"
-o = json.loads(pathlib.Path("qmt_gateway/contract/order_fields.json").read_text(encoding="utf-8"))
-assert "signal_price" in o["fields"] and "signal_price" in o["types"], "order 契约缺"
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "signal_price 进了幂等锚（§294 ⑩ 负锁）"
-import pathlib
-b = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
-i = b.index("func (d *DB) ApplyRealFill(")
-j = b.index("INSERT INTO fills", i)
-seg = b[i:j]
-# 判重 SQL 仍是原复合键（order_id,traded_at,price,qty），新列不得进锚
-assert "SELECT COUNT(*) FROM fills WHERE order_id=? AND traded_at=? AND price=? AND qty=?" in seg, "判重复合键被改"
-assert "UNIQUE(user_id, signal_id, signal_price" not in b, "signal_price 不得进幂等键"
-PY
-
-CNT294=$((CNT294 + 1))
-python3 - <<'PY' || fail294 "前端信号详情缺失（§294 ⑪）"
-import pathlib
-b = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
-assert "advice-detail-inline" in b and "advice-detail-dialog" in b, "行内展开/弹层缺一"
-u = pathlib.Path("web/src/utils/adviceFormat.js").read_text(encoding="utf-8")
-assert "signalKindLabel" in u and "priceSourceLabel" in u, "展示映射缺"
-PY
-
-CNT294=$((CNT294 + 1))
-GO294_RC=0
-go test ./internal/store ./internal/server -count=1 -run 'TestSignalKindOf|TestApplyRealFill|TestReportContract' >/dev/null 2>&1 || GO294_RC=$?
-[ "$GO294_RC" = "0" ] || fail294 "信号归因行为腿未过（退出码 ${GO294_RC}）"
-
-CNT294=$((CNT294 + 1))
-PY294_RC=0
-( cd qmt_gateway && python3 -m unittest tests.test_report_contract tests.test_report_uplink >/dev/null 2>&1 ) || PY294_RC=$?
-[ "$PY294_RC" = "0" ] || fail294 "盒侧回报契约未过（退出码 ${PY294_RC}）"
-
-[ "${B294_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §294 §SIGNAL-ATTRIBUTION 锁通过（四列/单点归因/继承/契约/前端/幂等负锁，累计判定点 ${CNT294}）"
-
-# ── §295 §EM-PRIORITY（2026-12-03：单桶总预算不变 + 优先级 + 老化）──
-echo "==> 295 §EM-PRIORITY（单桶/优先级/老化/P0 调用点）..."
-CNT295=0
-B295_FAILED=0
-fail295() { echo "--- FAIL: §295 $*"; B295_FAILED=1; }
-
-CNT295=$((CNT295 + 1))
-python3 - <<'PY' || fail295 "限流预算被拆/上调（§295 ① 负锁）"
-import pathlib
-b = pathlib.Path("internal/data/rate.go").read_text(encoding="utf-8")
-assert 'NewRateLimiter("eastmoney", 3, 5)' in b, "东财总预算必须仍 3/s"
-assert b.count('NewRateLimiter("eastmoney"') == 1, "不得出现第二个东财桶"
-PY
-
-CNT295=$((CNT295 + 1))
-python3 - <<'PY' || fail295 "优先级/老化实现缺失（§295 ②）"
-import pathlib
-b = pathlib.Path("internal/data/rate.go").read_text(encoding="utf-8")
-for k in ("PrioLow", "PrioNormal", "PrioHigh", "rateAging", "func (rl *RateLimiter) WaitPrio("):
-    assert k in b, "缺 " + k
-PY
-
-CNT295=$((CNT295 + 1))
-python3 - <<'PY' || fail295 "P0 调用点缺失（§295 ③）"
-import pathlib
-b = pathlib.Path("internal/data/market_index.go").read_text(encoding="utf-8")
-assert b.count("WaitPrio(PrioHigh)") >= 2, "指数行情与大盘量能都必须 P0"
-PY
-
-CNT295=$((CNT295 + 1))
-R295_RC=0
-go test -race ./internal/data -count=1 -run 'TestPriorityHighServedFirst|TestPickAgedLowBeatsFreshNormal|TestRateLimiterConcurrent' >/dev/null 2>&1 || R295_RC=$?
-[ "$R295_RC" = "0" ] || fail295 "限流行为腿未过（退出码 ${R295_RC}）"
-
-[ "${B295_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §295 §EM-PRIORITY 锁通过（单桶/优先级/老化/P0，累计判定点 ${CNT295}）"
-
-# ── §296 §LOCAL-DAILY-VOL（2026-12-03：盘中零外呼 + 双源日更）──
-echo "==> 296 §LOCAL-DAILY-VOL（本地读/不含当日/双源日更/fail-closed）..."
-CNT296=0
-B296_FAILED=0
-fail296() { echo "--- FAIL: §296 $*"; B296_FAILED=1; }
-
-CNT296=$((CNT296 + 1))
-python3 - <<'PY' || fail296 "量比仍在盘中打 K 线（§296 ① 负锁）"
-import pathlib
-b = pathlib.Path("internal/engine/t_vol_ratio.go").read_text(encoding="utf-8")
-i = b.index("func (e *Engine) tVolRatioCompute(")
-j = b.index("\n}\n", i)
-seg = b[i:j]
-assert "GetKLine" not in seg, "tVolRatioCompute 不得再调 GetKLine"
-assert "RecentDailyVolumes" in seg, "必须读本地 daily"
-PY
-
-CNT296=$((CNT296 + 1))
-python3 - <<'PY' || fail296 "读面口径漂移（§296 ②）"
-import pathlib
-b = pathlib.Path("internal/store/daily_volume.go").read_text(encoding="utf-8")
-assert "trade_date < ?" in b, "必须不含当日（上界 exclusive）"
-assert "LIMIT ?" in b, "必须限行"
-PY
-
-CNT296=$((CNT296 + 1))
-python3 - <<'PY' || fail296 "双源日更缺失（§296 ③）"
-import pathlib
-b = pathlib.Path("scripts/daily_bars_backfill.sh").read_text(encoding="utf-8")
-assert "--provider tushare" in b and "--provider baostock" in b, "必须双源"
-assert "DAILY_BARS_DIVERGE" in b, "缺计数级漂移告警"
-u = pathlib.Path("deploy/gz-ubuntu/quant-daily-bars.timer").read_text(encoding="utf-8")
-assert "15:50" in u, "日更腿必须 15:50"
-assert "quant-dataload.lock" in pathlib.Path("deploy/gz-ubuntu/quant-daily-bars.service").read_text(encoding="utf-8"), "必须共用同一把锁"
-PY
-
-CNT296=$((CNT296 + 1))
-G296_RC=0
-go test ./internal/store ./internal/engine -count=1 -run 'TestRecentDailyVolumes|TestVolRatio' >/dev/null 2>&1 || G296_RC=$?
-[ "$G296_RC" = "0" ] || fail296 "本地日线行为腿未过（退出码 ${G296_RC}）"
-
-[ "${B296_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §296 §LOCAL-DAILY-VOL 锁通过（零外呼/不含当日/双源/告警，累计判定点 ${CNT296}）"
-
-# ── §297 §CLUSTER-BARSTORE（2026-12-03：主读 trading.db + 裸码补后缀）──
-echo "==> 297 §CLUSTER-BARSTORE（barStore/代码归一/兜底）..."
-CNT297=0
-B297_FAILED=0
-fail297() { echo "--- FAIL: §297 $*"; B297_FAILED=1; }
-
-CNT297=$((CNT297 + 1))
-python3 - <<'PY' || fail297 "barStore 缺失或仍读 realStore（§297 ①）"
-import pathlib
-b = pathlib.Path("internal/engine/cluster_gate.go").read_text(encoding="utf-8")
-assert "func (e *Engine) barStore() *store.DB" in b, "缺 barStore"
-i = b.index("func (e *Engine) loadClusterSeries(")
-j = b.index("\n}\n", i)
-seg = b[i:j]
-assert "e.barStore()" in seg, "必须经 barStore 取库"
-assert "st := e.realStore" not in seg, "不得再直读 realStore"
-assert "withSuffix(pureTsCode(code))" in seg, "裸码必须补后缀"
-PY
-
-CNT297=$((CNT297 + 1))
-G297_RC=0
-go test ./internal/engine -count=1 -run 'TestClusterSeries' >/dev/null 2>&1 || G297_RC=$?
-[ "$G297_RC" = "0" ] || fail297 "簇帽读面行为腿未过（退出码 ${G297_RC}）"
-
-[ "${B297_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §297 §CLUSTER-BARSTORE 锁通过（库选择/代码归一/兜底，累计判定点 ${CNT297}）"
 
 
 echo "==> 全部通过"
@@ -10759,6 +10454,387 @@ echo "ok - §111 派生面（段数=$SEC_N 跨段 helper=$HELP_N check=OK）"
 rm -rf "$W111"
 echo "ok - §111 全段通过：收集模式静态锁 + 十条镜像行为腿（L1 内含 H1/H2/H3 三枚等值锁，另含 SKIP/SILENT 归属；L2 默认模式语义不变；L4 全绿闭合；L5 SKIP-without-FAIL；L6 收尾歧义；L7 工作树漂移；L8 EMPTY；L9 搬运顺序；L10 日志编码容错；L11 按字符截断）+ 五枚退回旧实现的反证（R1/R2/R3/R4/I2）+ P2-K 注入点等值锁与黑洞代理腿 I1 + G2 gofmt 对照 + G3 自证清单 + 派生面正锁，累计判定点 ${CNT111}"
 echo ""
+# ── §293 §GOLD-BIAS-SPLIT（2026-12-03：降级子因 + 技术面分栏，展示不接执行）──
+echo "==> 293 §GOLD-BIAS-SPLIT（降级子因四枚举 / 技术面三分支 / 展示不接执行负锁）..."
+CNT293=0
+B293_FAILED=0
+fail293() { echo "--- FAIL: §293 $*"; B293_FAILED=1; }
+
+CNT293=$((CNT293 + 1))
+python3 - <<'PY' || fail293 "降级子因四枚举缺失（§293 ①）"
+import pathlib
+b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
+for reason in ("llm_nil", "news_empty", "chat_error", "json_error"):
+    assert reason in b, "缺降级子因 " + reason
+assert "DegradedReason" in b, "读面缺 degraded_reason"
+PY
+
+CNT293=$((CNT293 + 1))
+python3 - <<'PY' || fail293 "技术面字段/判定缺失（§293 ②）"
+import pathlib
+b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
+assert "func TechnicalDirection(" in b, "缺 TechnicalDirection"
+for k in ("broke_support", "drop_2pct", "above_ref_room"):
+    assert k in b, "缺技术面分支 " + k
+assert "TechDirection" in b and "MacroDirection" in b, "读面缺技术面字段"
+PY
+
+CNT293=$((CNT293 + 1))
+python3 - <<'PY' || fail293 "展示方向接进了执行链（§293 ③ 负锁）"
+import pathlib, re
+b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
+# 卖出/买入事件构造体内不得出现 tech_*；只有 buildInstrument（展示）可以写
+body = b
+for fn in ("func (r *Runner) buySignal(", "func (r *Runner) bearExit("):
+    i = body.index(fn)
+    j = body.index("\n}\n", i)
+    seg = body[i:j]
+    assert "TechDirection" not in seg and "tech_direction" not in seg, fn + " 不得消费技术面展示字段"
+PY
+
+CNT293=$((CNT293 + 1))
+python3 - <<'PY' || fail293 "InstrumentBias 多空不对称被改掉（§293 ④ 负锁）"
+import pathlib
+b = pathlib.Path("internal/goldsignal/gold_signal.go").read_text(encoding="utf-8")
+i = b.index("func InstrumentBias(")
+j = b.index("\n}\n", i)
+seg = b[i:j]
+assert 'macro.Bias == "bullish"' in seg, "判断条必须仍要求宏观 bullish 才偏多"
+assert 'macro.Bias == "bearish"' in seg, "判断条必须仍保留宏观 bearish 优先"
+PY
+
+CNT293=$((CNT293 + 1))
+python3 - <<'PY' || fail293 "前端技术栏缺失（§293 ⑤）"
+import pathlib
+b = pathlib.Path("web/src/pages/Dashboard.jsx").read_text(encoding="utf-8")
+assert "gold-tech-bias" in b and "tech_direction" in b, "Dashboard 未展示技术面"
+PY
+
+CNT293=$((CNT293 + 1))
+GO293_RC=0
+go test ./internal/goldsignal -count=1 -run 'TestTechnicalDirection|TestJudgeMacroDegraded|TestInstrumentBias' >/dev/null 2>&1 || GO293_RC=$?
+[ "$GO293_RC" = "0" ] || fail293 "黄金行为腿未过（退出码 ${GO293_RC}）"
+
+[ "${B293_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §293 §GOLD-BIAS-SPLIT 锁通过（降级子因/技术面/展示隔离/多空不对称，累计判定点 ${CNT293}）"
+
+# ── §294 §SIGNAL-ATTRIBUTION（2026-12-03：信号价与腿身份，云端+盒侧）──
+echo "==> 294 §SIGNAL-ATTRIBUTION（四列落库/归因单点/继承/契约/前端）..."
+CNT294=0
+B294_FAILED=0
+fail294() { echo "--- FAIL: §294 $*"; B294_FAILED=1; }
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "orders/fills 信号列或迁移缺失（§294 ①）"
+import pathlib
+s = pathlib.Path("internal/store/store.go").read_text(encoding="utf-8")
+for col in ("signal_price", "signal_label", "signal_kind", "signal_price_source"):
+    assert col in s, "缺列 " + col
+assert "signal_remark" in s, "缺审计列 signal_remark"
+# 唯一键重建迁移必须带新列（历史上丢过三次列）
+i = s.index("CREATE TABLE orders_new")
+j = s.index("ALTER TABLE orders_new RENAME TO orders")
+seg = s[i:j]
+for col in ("signal_price", "signal_label", "signal_kind", "signal_price_source"):
+    assert col in seg, "orders_new 重建丢列 " + col
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "腿归因单点缺失（§294 ②）"
+import pathlib
+b = pathlib.Path("internal/store/signal_attr.go").read_text(encoding="utf-8")
+for k in ("SignalKindTBuy", "SignalKindTSell", "SignalKindSellStop", "SignalKindSellReduce"):
+    assert k in b, "缺 kind " + k
+assert "func SignalKindOf(" in b and "func SignalLegName(" in b, "归因函数缺失"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "成交未继承委托信号价（§294 ③）"
+import pathlib
+b = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+i = b.index("func (d *DB) ApplyRealFill(")
+j = b.index("\n}\n", b.index("INSERT INTO fills", i))
+seg = b[i:j]
+assert "signal_price" in seg and "SignalPriceMissing" in seg, "ApplyRealFill 未继承/未标 missing"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "filles_effective 视图缺信号列（§294 ④，视图是显式列名单）"
+import pathlib
+b = pathlib.Path("internal/store/fill_amendments.go").read_text(encoding="utf-8")
+for col in ("signal_price", "signal_label", "signal_kind", "signal_price_source", "signal_remark"):
+    assert col in b, "视图缺列 " + col
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "建议结构缺信号详情字段（§294 ⑤）"
+import pathlib
+b = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+for k in ("StrategyName", "TriggerStrategy", "SignalKind", "SignalPrice", "SignalPriceSource"):
+    assert k in b, "缺字段 " + k
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "做空战法建议主副位回退（§294 ⑥）"
+import re, pathlib
+b = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+# 对齐宽度交给 gofmt，判据只钉字段与取值（写死空格数＝gofmt 一跑就假红）
+assert re.search(r"^\s*Strategy:\s+p\.Strategy,", b, re.M), "主位必须是持仓入场战法"
+assert re.search(r"^\s*TriggerStrategy:\s+mark\.Tactic,", b, re.M), "副位必须是触发战法"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "T 短码未登记/未单独归因（§294 ⑦）"
+import pathlib
+b = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+for code in ('"TB"', '"TS"', '"XB"', '"XS"', '"TC"'):
+    assert code in b, "短码表缺 " + code
+assert "carrierTShortDir" in b, "缺 T 短码方向映射"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "盒侧价段/上报未接线（§294 ⑧）"
+import pathlib
+lex = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "sig_price=None" in lex, "build_remark 必须带默认参数（兼容旧调用）"
+assert "p%d" in lex, "缺价格段编码"
+# 两个开关住在**沙箱**（它才是下单/写备注的那一方）：exact 价是否外发、probe 是否打诊断。
+# 执行器侧只需要价段编码函数，别把开关也复制过去（两本账会各开各的）。
+sand = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert 'PARAMS.get("signal_price_exact_enabled")' in sand, "沙箱未按开关决定是否外发精确价"
+assert 'PARAMS.get("remark_probe_enabled")' in sand, "沙箱缺 probe 开关"
+assert '"signal_price_exact_enabled": true' not in sand and '"remark_probe_enabled": true' not in sand, \
+    "开关默认值不得写成 true（缺省关，由云端烘参显式打开）"
+up = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+assert "signal_price" in up, "上报腿未发 signal_price"
+carrier = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert "REMARK_PROBE" in carrier, "载体缺 probe 打印"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "契约台账缺 signal_price（§294 ⑨）"
+import json, pathlib
+d = json.loads(pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+assert "signal_price" in d["consumed_by_event"]["trade"], "consumed_by_event 缺"
+assert "signal_price" in d["report_uplink_emitted_fields"]["trade"], "uplink 发出集缺"
+assert "signal_price" in d["report_event_fields"], "Go 信封反射集缺"
+assert "signal_price" not in d["gateway_emitted_fields"]["trade"], "gateway 通道不发该键（并集会红）"
+o = json.loads(pathlib.Path("qmt_gateway/contract/order_fields.json").read_text(encoding="utf-8"))
+assert "signal_price" in o["fields"] and "signal_price" in o["types"], "order 契约缺"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "signal_price 进了幂等锚（§294 ⑩ 负锁）"
+import pathlib
+b = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+i = b.index("func (d *DB) ApplyRealFill(")
+j = b.index("INSERT INTO fills", i)
+seg = b[i:j]
+# 判重 SQL 仍是原复合键（order_id,traded_at,price,qty），新列不得进锚
+assert "SELECT COUNT(*) FROM fills WHERE order_id=? AND traded_at=? AND price=? AND qty=?" in seg, "判重复合键被改"
+assert "UNIQUE(user_id, signal_id, signal_price" not in b, "signal_price 不得进幂等键"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "前端信号详情缺失（§294 ⑪）"
+import pathlib
+b = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
+assert "advice-detail-inline" in b and "advice-detail-dialog" in b, "行内展开/弹层缺一"
+# applyAdviceMap 是 SSE/REST 载荷进屏前的**唯一**收口：白名单漏一列就等于后端算好了、
+# 屏上还是「—」。本批 UAT 实测踩过两次（归因六列 + 弹层标题的 code/name），这里锁函数体。
+i = b.index("function applyAdviceMap(")
+j = b.index("\n  }\n", i)
+seg = b[i:j]
+for k in ("strategy_type", "strategy_name", "trigger_strategy",
+          "signal_kind", "signal_price", "signal_price_source", "code", "name"):
+    assert k + ":" in seg, "applyAdviceMap 白名单缺 " + k
+u = pathlib.Path("web/src/utils/adviceFormat.js").read_text(encoding="utf-8")
+assert "signalKindLabel" in u and "priceSourceLabel" in u, "展示映射缺"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "成交信号价推导未接线/未 fail-closed（§294 ⑬）"
+import pathlib
+b = pathlib.Path("internal/server/signal_price_derive.go").read_text(encoding="utf-8")
+for k in ("SignalPriceMissing", "SignalPriceLine", "SignalPriceTDecision",
+          "OrderSignalAttribution", "carrierTPPlanFor", "tpRetrBands"):
+    assert k in b, "缺 " + k
+# 委托行优先：有价时不许被线价覆盖（读委托行是推导入口的第一步）
+assert "db.OrderSignalAttribution(" in b, "推导必须先读委托行"
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "s.fillSignalAttribution(" in q, "成交回报分支未调用推导"
+# 负锁：成交价 / 现价绝不许冒充信号价（这两条一旦回潮，复盘信号质量=看成交价）
+assert "SignalPrice: ev.Price" not in q, "成交价冒充信号价（负锁）"
+assert "SignalPrice: ev.SignalPrice" not in q, "绕过推导直接落原始价（负锁）"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "推导阈值未走 Go 真源（§294 ⑭）"
+import pathlib
+d = pathlib.Path("internal/server/signal_price_derive.go").read_text(encoding="utf-8")
+assert "config.CarrierStopLossRatio()" in d and "config.CarrierReduceRatio()" in d, "止损/减仓比例未走 config 真源"
+assert "config.CarrierPctScale()" in d, "百分点标度未走 config 真源"
+for lit in ("0.93", "0.96"):
+    assert lit not in d, "推导里出现裸比例字面量 " + lit
+# 负锁：不许从烘参文件另读一份 stop_loss_ratio（那就是第二本账）。
+# 判据只扫**代码行**：文件头注释里必须写清"载体那边叫 stop_loss_ratio"，
+# 按裸词判会把说明文字一起判红（那种锁最后只能靠删注释变绿）。
+code = [ln for ln in d.splitlines() if not ln.strip().startswith("//")]
+code = "\n".join(code)
+for lit in ("stop_loss_ratio", "reduce_position_ratio"):
+    assert lit not in code, "推导从烘参另读 " + lit + "（负锁：阈值只许走 Go 真源）"
+k = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+for fn in ("func CarrierStopLossRatio(", "func CarrierReduceRatio(", "func CarrierPctScale("):
+    assert fn in k, "缺 " + fn
+m = pathlib.Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+for key in ('c.put("stop_loss_ratio"', 'c.put("reduce_position_ratio"'):
+    assert key in m, "derive 未导出 " + key
+s = pathlib.Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+assert '("stop_loss_ratio", ("stop_loss_ratio",), None)' in s, "派生脚本未映射 stop_loss_ratio"
+assert '("reduce_position_ratio", ("reduce_position_ratio",), None)' in s, "派生脚本未映射 reduce_position_ratio"
+PY
+
+CNT294=$((CNT294 + 1))
+python3 - <<'PY' || fail294 "建议卡拿现价冒充线价（§294 ⑯ 负锁）"
+import pathlib
+a = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+# 只扫代码行：文件里必须留下"旧写法为什么错"的注释，按裸词判会把说明文字一起判红
+a_code = "\n".join(ln for ln in a.splitlines() if not ln.strip().startswith("//"))
+assert "pa.SignalPrice = v.RefPrice" not in a_code, "统一卖出投影拿轮次现价冒充线价（负锁）"
+assert "func adviceSignalLineOf(" in a, "缺成本→线价还原"
+assert "config.CarrierStopLossRatio()" in a and "config.CarrierReduceRatio()" in a, "建议线未走 config 真源"
+# 做空战法清仓没有成本比例线：必须标缺数，不许拿 q.Price 顶班
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+i = e.index("func (e *Engine) shortTacticCloseAdvices")
+j = e.index("\n}\n", i)
+seg = e[i:j]
+assert "SignalPrice: q.Price" not in seg and "SignalPrice:       q.Price" not in seg, "做空战法清仓拿现价当信号价（负锁）"
+assert "SignalPriceMissing" in seg, "做空清仓必须标缺数（missing 显示为「—」）"
+PY
+
+CNT294=$((CNT294 + 1))
+GO294_RC=0
+go test ./internal/store ./internal/server ./internal/trading ./internal/engine -count=1 -run 'TestSignalKindOf|TestApplyRealFill|TestReportContract|TestSignalLabelOf|TestSellLinePrice|TestCarrierTPPlanCache|TestFillSignalAttribution|TestAdviceSignalLineOf|TestAdviseSellProjectionSignalPrice|TestShortTacticCloseAdvices' >/dev/null 2>&1 || GO294_RC=$?
+[ "$GO294_RC" = "0" ] || fail294 "信号归因行为腿未过（退出码 ${GO294_RC}）"
+
+CNT294=$((CNT294 + 1))
+PY294_RC=0
+( cd qmt_gateway && python3 -m unittest tests.test_report_contract tests.test_report_uplink >/dev/null 2>&1 ) || PY294_RC=$?
+[ "$PY294_RC" = "0" ] || fail294 "盒侧回报契约未过（退出码 ${PY294_RC}）"
+
+[ "${B294_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §294 §SIGNAL-ATTRIBUTION 锁通过（四列/单点归因/继承/契约/前端/幂等负锁，累计判定点 ${CNT294}）"
+
+# ── §295 §EM-PRIORITY（2026-12-03：单桶总预算不变 + 优先级 + 老化）──
+echo "==> 295 §EM-PRIORITY（单桶/优先级/老化/P0 调用点）..."
+CNT295=0
+B295_FAILED=0
+fail295() { echo "--- FAIL: §295 $*"; B295_FAILED=1; }
+
+CNT295=$((CNT295 + 1))
+python3 - <<'PY' || fail295 "限流预算被拆/上调（§295 ① 负锁）"
+import pathlib
+b = pathlib.Path("internal/data/rate.go").read_text(encoding="utf-8")
+assert 'NewRateLimiter("eastmoney", 3, 5)' in b, "东财总预算必须仍 3/s"
+assert b.count('NewRateLimiter("eastmoney"') == 1, "不得出现第二个东财桶"
+PY
+
+CNT295=$((CNT295 + 1))
+python3 - <<'PY' || fail295 "优先级/老化实现缺失（§295 ②）"
+import pathlib
+b = pathlib.Path("internal/data/rate.go").read_text(encoding="utf-8")
+for k in ("PrioLow", "PrioNormal", "PrioHigh", "rateAging", "func (rl *RateLimiter) WaitPrio("):
+    assert k in b, "缺 " + k
+PY
+
+CNT295=$((CNT295 + 1))
+python3 - <<'PY' || fail295 "P0 调用点缺失（§295 ③）"
+import pathlib
+b = pathlib.Path("internal/data/market_index.go").read_text(encoding="utf-8")
+assert b.count("WaitPrio(PrioHigh)") >= 2, "指数行情与大盘量能都必须 P0"
+PY
+
+CNT295=$((CNT295 + 1))
+R295_RC=0
+go test -race ./internal/data -count=1 -run 'TestPriorityHighServedFirst|TestPickAgedLowBeatsFreshNormal|TestRateLimiterConcurrent' >/dev/null 2>&1 || R295_RC=$?
+[ "$R295_RC" = "0" ] || fail295 "限流行为腿未过（退出码 ${R295_RC}）"
+
+[ "${B295_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §295 §EM-PRIORITY 锁通过（单桶/优先级/老化/P0，累计判定点 ${CNT295}）"
+
+# ── §296 §LOCAL-DAILY-VOL（2026-12-03：盘中零外呼 + 双源日更）──
+echo "==> 296 §LOCAL-DAILY-VOL（本地读/不含当日/双源日更/fail-closed）..."
+CNT296=0
+B296_FAILED=0
+fail296() { echo "--- FAIL: §296 $*"; B296_FAILED=1; }
+
+CNT296=$((CNT296 + 1))
+python3 - <<'PY' || fail296 "量比仍在盘中打 K 线（§296 ① 负锁）"
+import pathlib
+b = pathlib.Path("internal/engine/t_vol_ratio.go").read_text(encoding="utf-8")
+i = b.index("func (e *Engine) tVolRatioCompute(")
+j = b.index("\n}\n", i)
+seg = b[i:j]
+assert "GetKLine" not in seg, "tVolRatioCompute 不得再调 GetKLine"
+assert "RecentDailyVolumes" in seg, "必须读本地 daily"
+PY
+
+CNT296=$((CNT296 + 1))
+python3 - <<'PY' || fail296 "读面口径漂移（§296 ②）"
+import pathlib
+b = pathlib.Path("internal/store/daily_volume.go").read_text(encoding="utf-8")
+assert "trade_date < ?" in b, "必须不含当日（上界 exclusive）"
+assert "LIMIT ?" in b, "必须限行"
+PY
+
+CNT296=$((CNT296 + 1))
+python3 - <<'PY' || fail296 "双源日更缺失（§296 ③）"
+import pathlib
+b = pathlib.Path("scripts/daily_bars_backfill.sh").read_text(encoding="utf-8")
+assert "--provider tushare" in b and "--provider baostock" in b, "必须双源"
+assert "DAILY_BARS_DIVERGE" in b, "缺计数级漂移告警"
+u = pathlib.Path("deploy/gz-ubuntu/quant-daily-bars.timer").read_text(encoding="utf-8")
+assert "15:50" in u, "日更腿必须 15:50"
+assert "quant-dataload.lock" in pathlib.Path("deploy/gz-ubuntu/quant-daily-bars.service").read_text(encoding="utf-8"), "必须共用同一把锁"
+PY
+
+CNT296=$((CNT296 + 1))
+G296_RC=0
+go test ./internal/store ./internal/engine -count=1 -run 'TestRecentDailyVolumes|TestVolRatio' >/dev/null 2>&1 || G296_RC=$?
+[ "$G296_RC" = "0" ] || fail296 "本地日线行为腿未过（退出码 ${G296_RC}）"
+
+[ "${B296_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §296 §LOCAL-DAILY-VOL 锁通过（零外呼/不含当日/双源/告警，累计判定点 ${CNT296}）"
+
+# ── §297 §CLUSTER-BARSTORE（2026-12-03：主读 trading.db + 裸码补后缀）──
+echo "==> 297 §CLUSTER-BARSTORE（barStore/代码归一/兜底）..."
+CNT297=0
+B297_FAILED=0
+fail297() { echo "--- FAIL: §297 $*"; B297_FAILED=1; }
+
+CNT297=$((CNT297 + 1))
+python3 - <<'PY' || fail297 "barStore 缺失或仍读 realStore（§297 ①）"
+import pathlib
+b = pathlib.Path("internal/engine/cluster_gate.go").read_text(encoding="utf-8")
+assert "func (e *Engine) barStore() *store.DB" in b, "缺 barStore"
+i = b.index("func (e *Engine) loadClusterSeries(")
+j = b.index("\n}\n", i)
+seg = b[i:j]
+assert "e.barStore()" in seg, "必须经 barStore 取库"
+assert "st := e.realStore" not in seg, "不得再直读 realStore"
+assert "withSuffix(pureTsCode(code))" in seg, "裸码必须补后缀"
+PY
+
+CNT297=$((CNT297 + 1))
+G297_RC=0
+go test ./internal/engine -count=1 -run 'TestClusterSeries' >/dev/null 2>&1 || G297_RC=$?
+[ "$G297_RC" = "0" ] || fail297 "簇帽读面行为腿未过（退出码 ${G297_RC}）"
+
+[ "${B297_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §297 §CLUSTER-BARSTORE 锁通过（库选择/代码归一/兜底，累计判定点 ${CNT297}）"
+
+
+
 echo "==> 112 §P2-E/§P2-F/§P2-G 对账三态 + 降级来源标记 + 文件桥写盘顺序（2026-10-06 修复批 波 5）：跨语言线格式等值、四处同源、窗口顺序锁、派生测试资产与十枚镜像反证（枚数由源码派生）..."
 
 # 本段守波 5 三条缺陷的**全部落点**（10-05 全量评价 P2-E/F/G → 10-06 按 docs/FIX_PLAN_20261006.md 落码）。
@@ -15423,9 +15499,23 @@ INSA124B=$(grep -c 'anchor_price)' "$RP124" || true)
 # 绝不让 Go 侧 Scan 直接吃 NULL（那会是一条打不开的错误，而不是一行诚实的空白）。
 # 2026-10-27 起同一口必须同时归一来源列（`COALESCE(anchor_source,'')`）：判据打在**成对**的形态上，
 # 只补价不补来源的那半截改动会在 Scan 处直接把 NULL 吃成错误——正是这条锁要挡的形状。
-RDA124=$(grep -c "COALESCE(anchor_price,0), COALESCE(anchor_source,'') FROM" "$RP124" || true)
-[ "${RDA124:-0}" = "4" ] ||
-	fail124 "锚点读取口数漂移（got=${RDA124} 期望=4：全表／含买日／单标的／按账号四口，且每口价与来源成对；少一口＝那个读取方看不见锚点）"
+RDA124=$(python3 - <<'PY'
+import re
+src = open("internal/store/real_positions.go", encoding="utf-8").read()
+# 判据按**语义**数读取口（SELECT … FROM real_positions 且列清单里锚点价/来源成对），
+# 不再钉"紧跟 FROM"的字面尾巴——§POSITION-LAYER（2026-12-02）给两个读口追加 asset_class
+# 列后，旧字面锁的读数从 4 掉到 2（锁没牙了，实现是对的）。
+# 期望 5 = 全表 / 按账号（含买日）/ 单标的 / 单标的按账号 四口 + ApplyRealFill 内部取行。
+n = 0
+for m in re.finditer(r"SELECT(.*?)FROM real_positions", src, re.S):
+    seg = m.group(1)
+    if "COALESCE(anchor_price,0)" in seg and "COALESCE(anchor_source,'')" in seg:
+        n += 1
+print(n)
+PY
+)
+[ "${RDA124:-0}" = "5" ] ||
+	fail124 "锚点读取口数漂移（got=${RDA124} 期望=5：四个查询口 + ApplyRealFill 内部取行，每口价与来源成对；少一口＝那个读取方看不见锚点）"
 CNT124=$((CNT124 + 6))
 
 # —— ④ 影子装配三口齐备 + 落盘接线在位 ——
@@ -15506,7 +15596,7 @@ fi
 rm -rf "$W124M"
 CNT124=$((CNT124 + 3))
 
-echo "ok - §124 §ANCHOR-FIRST W2/W3 锁通过（默认基准未换锚 5 道：basis 默认 EntryPrice／换锚唯一门／算式走单一 basis／in.AnchorPrice 门数等值／射程自证 + 三本账字段 3 道 + 写入冻结 9 道（SQL 占位符形态判红 + 同尺两向自证：写库形态必中／日志形态必不中 + 两处有门写入口的函数归属与门在不在 + 建行 INSERT 价源成对 3 口 + 残留旧尾巴 0 口 + 读侧成对 4 口） + 影子装配 7 道（三口账本标识逐个等值）+ 日志镜像 1 道 + 前端 4 道 + 行为腿 5 包共 ${LEG124_TOTAL} 条用例 + 反证 3 枚，累计判定点 ${CNT124}；W2 只影子、W3 切硬开关默认关，等 Q10 签认）"
+echo "ok - §124 §ANCHOR-FIRST W2/W3 锁通过（默认基准未换锚 5 道：basis 默认 EntryPrice／换锚唯一门／算式走单一 basis／in.AnchorPrice 门数等值／射程自证 + 三本账字段 3 道 + 写入冻结 9 道（SQL 占位符形态判红 + 同尺两向自证：写库形态必中／日志形态必不中 + 两处有门写入口的函数归属与门在不在 + 建行 INSERT 价源成对 3 口 + 残留旧尾巴 0 口 + 读侧成对 5 口（四查询口 + ApplyRealFill 内部取行）） + 影子装配 7 道（三口账本标识逐个等值）+ 日志镜像 1 道 + 前端 4 道 + 行为腿 5 包共 ${LEG124_TOTAL} 条用例 + 反证 3 枚，累计判定点 ${CNT124}；W2 只影子、W3 切硬开关默认关，等 Q10 签认）"
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════════
 # §125 §T1-PARTIAL（2026-10-24 owner 裁决三）模拟盘层账 / 减量成交 / 残量意图 / 真实减仓
@@ -15721,8 +15811,11 @@ grep -q 'data.IsActiveSession' "$D126" ||
 	fail126 "engine 侧驱动缺 IsActiveSession：集合竞价/盘后做 T 只是纸面自我安慰"
 grep -q 'e.runIntradayT(uid, pe, quotes)' internal/engine/registry.go ||
 	fail126 "共享引擎路径没挂做 T 钩子（registry.dispatchPaperMark）"
-grep -q 'e.runIntradayT(e.primaryMember(), pe, quotes)' internal/engine/engine.go ||
-	fail126 "单机回退路径没挂做 T 钩子：两套部署形态会行为分叉"
+# 2026-12-03：owner 归属在 §POSITION-LAYER（3dd037f1）后统一走 liveOwner（与建议推送同一
+# 归属口，专供实盘主账号），旧锚 primaryMember 随该批合法退役——判据跟到新形状，语义不变：
+# 单机回退路径仍必须挂做 T 钩子，且取的账号与实盘推送/持仓读面同源。
+grep -q 'e.runIntradayT(e.liveOwner(), pe, quotes)' internal/engine/engine.go ||
+	fail126 "单机回退路径没挂做 T 钩子（或归属口不再走 liveOwner）：两套部署形态会行为分叉"
 CNT126=$((CNT126 + 3))
 
 # —— ④ 回填面 6 道：模拟盘四级判据（2 道）+ 三本账各一处 + 启动装配一处（切硬前必须把存量补上） ——
@@ -21641,7 +21734,9 @@ done
 # 负锁：判断腿的调用点只能有一处（沙箱不跑 T 轮，那边没有调用点是射程外，不是缺口）
 SIZ_T=$(( $(grep -c "t_leg_judgement(" qmt_gateway/local_executor.py || true) ))
 [ "${SIZ_T:-0}" = "2" ] || fail173 "T 腿调用点数应为 2（定义 + 影子轮一处），实得 ${SIZ_T}"
-if grep -q "t_readout" qmt_gateway/qmt_internal_strategy.py; then
+# 负锁只认**函数名本身**：`_line_shift_readout`（§SELL-LEG-GUARD 位移读数）里也含
+# "t_readout" 子串，裸词判会把合法函数当成 T 腿调用（2026-12-03 实测踩到）。
+if grep -qE '(^|[^_[:alnum:]])t_readout[[:space:]]*\(' qmt_gateway/qmt_internal_strategy.py; then
 	fail173 "沙箱里出现了 t_readout 调用：那台机器不跑 T 轮，接上去只会得到一个从不被验证的读数"
 fi
 
@@ -21744,7 +21839,8 @@ T_LINE=$(( $(grep -n "autoExecuteRealSellsRound(sendTo, ctrl, realStore, advices
 C_LINE=$(( $(grep -n "cardRows := append(" internal/engine/scoring_loop.go | head -1 | cut -d: -f1 || true) ))
 [ -n "${T_LINE:-}" ] && [ -n "${C_LINE:-}" ] && [ "${C_LINE:-0}" -gt "${T_LINE:-0}" ] \
 	|| fail173 "做 T 的建议行被并到自动卖出执行之前了（展示行驱动执行腿＝重复卖）"
-grep_q 'TradeKind:   trading.AdviceTradeKindIntradayT' TCA F || fail173 "回转行不再标做 T（owner 令「特殊标注这是做 T」）"
+grep_q 'TradeKind:[[:space:]]+trading\.AdviceTradeKindIntradayT' TCA \
+	|| fail173 "回转行不再标做 T（owner 令「特殊标注这是做 T」）"
 grep_q 'action, level, statusCN := "留", "低", "已收口"' TCA F || fail173 "已收口的回转不再落 留（落 加/减 就会被当待办再推一次）"
 FEA=$(cat web/src/utils/adviceFormat.js || true)
 grep_q 'export function adviceRowLabel(advice)' FEA F || fail173 "做T 前缀不再是文案单点（只能在后端每个生产者各写一遍）"
@@ -22312,8 +22408,13 @@ CNT176=$((CNT176 + 1))
 grep -qF 'doc2["params"]["force_sell_boost"] = {' scripts/carrier_hot_reload_gz.py \
 	|| fail176 "force_sell_boost 卖出加速桶未烘焙（R10）"
 CNT176=$((CNT176 + 1))
-grep -qF '"intraday_priority": bool(reversal_events) or bool(new_buys)' scripts/carrier_hot_reload_gz.py \
-	|| fail176 "manifest 未带 intraday_priority（盘中班次闸的开关面；§INTRADAY-BUYSIG 20261116 后=反转事件 OR 新 buy 信号差分）"
+# §POSITION-LAYER A1-6 之后 manifest 的写入点与"优先级怎么算"分居两处：
+# 计算在 pending/publish 调用方（反转事件 OR 新 buy 信号，另有 flow/side 变化也置真），
+# 落盘在 publish_carrier 里。判据跟着拆成两条，语义不变。
+grep -qF '"intraday_priority": bool(intraday_priority),' scripts/carrier_hot_reload_gz.py \
+	|| fail176 "manifest 未带 intraday_priority（盘中班次闸的开关面）"
+grep -qF '"intraday": bool(reversal_events) or bool(new_buys)' scripts/carrier_hot_reload_gz.py \
+	|| fail176 "intraday 优先级不再由反转事件/新 buy 信号驱动（§INTRADAY-BUYSIG 20261116）"
 CNT176=$((CNT176 + 1))
 grep -qF 'def extract_buy_codes' scripts/carrier_hot_reload_gz.py \
 	|| fail176 "buy 信号提取函数不在册（盘中新信号差分的来源腿）"
@@ -22590,8 +22691,10 @@ grep -qF 'sizing_cap(ctx, positions, intent, pending_rows)' qmt_gateway/qmt_inte
 CNT177=$((CNT177 + 1))
 grep -qF 'def _pullback_limit_price' qmt_gateway/qmt_internal_strategy.py \
 	|| fail177 "载体缺 _pullback_limit_price（VWAP 回踩定价）"
-grep -qF 'min(target, last_price)' qmt_gateway/qmt_internal_strategy.py \
-	|| fail177 "回踩价缺 min(...,last) 现价保护（VWAP 高于现价时会抬轿）"
+# 2026-12-01 owner 板价闸之后 min 多了一个上界（trend：min(target,last,up) 再 max(down)），
+# "绝不高于现价"这条保护仍在，且更严（同时落在涨停价以内）。判据跟到新形状。
+grep -qF 'min(target, last_price, up)' qmt_gateway/qmt_internal_strategy.py \
+	|| fail177 "回踩价缺 min(...,last,...) 现价保护（VWAP 高于现价时会抬轿）"
 grep -qF "'vwap_pullback_pct': 0.7" qmt_gateway/local_executor.py \
 	|| fail177 "载体缺 vwap_pullback_pct=0.7"
 grep -qF "'entry_price_mode': 'vwap_pullback'" qmt_gateway/local_executor.py \
@@ -25226,7 +25329,12 @@ CNT217=$((CNT217 + 1))
 grep -qF 'def _turnover_pct_of(tick, pre):' "$QS217" || fail217 "载体缺 _turnover_pct_of（换手率又变成零写入点）"
 grep -qF 'cap = prev * shares' "$QS217" || fail217 "换手率分母不是「昨收 × 流通股本」（单位会错）"
 grep -qF '"turnover_pct": turnover_pct,' "$QS217" || fail217 "T 的 ctx 没带 turnover_pct（闸仍然恒拒）"
-grep -qF 't_turnover_unavailable sym=%s float_shares=%s amount=%s prev=%s' "$QS217" || fail217 "缺换手率缺失读数行（再出一次只能靠猜）"
+# §SELL-LEG-GUARD D-3（2026-12-01）把「从没烘过」与「烘了但上游没值」拆成两条读数
+# （no_precalc / unavailable），判据跟到新形状：读数行仍在，且两种缺法仍分得开。
+grep -qF '"t_turnover_%s sym=%s float_shares=%s amount=%s prev=%s"' "$QS217" \
+	|| fail217 "缺换手率缺失读数行（再出一次只能靠猜）"
+grep -qF '"no_precalc" if no_precalc else "unavailable"' "$QS217" \
+	|| fail217 "换手率两种缺法又折成一句（分不清没烘过与上游没值）"
 # ④ 用例在册 + 行为腿（解析 5 例 / 载体 1 例）。
 CNT217=$((CNT217 + 1))
 [ -f qmt_gateway/tests/test_pregen_float_shares_20261119.py ] || fail217 "缺流通股本解析用例"
@@ -25264,7 +25372,9 @@ GO218=internal/server/qmt.go
 
 # ① 备注构造：规则号中段 + 短码末段（两条都要）。
 CNT218=$((CNT218 + 1))
-grep -qF 'def build_remark(short_code, rule_tag=""):' "$LEX218" || fail218 "build_remark 不再接受规则号"
+# §SIGNAL-ATTRIBUTION（2026-12-03）增了第三个默认实参（备注价段 p<int>）；
+# 规则号/短码/版本的相对位置与语义不变，判据跟到新签名。
+grep -qF 'def build_remark(short_code, rule_tag="", sig_price=None):' "$LEX218" || fail218 "build_remark 不再接受规则号"
 # 备注必须是「一条 return + 版本常量在列表首项」：这样 g4「版本必须进备注」只有一处
 # 可被破坏（两条 return 时，改坏其中一条 g4 照样绿——今天真被这枚假绿咬过）。
 grep -qF 'parts = [STRATEGY_VERSION]' "$LEX218" || fail218 "备注构造不再以版本常量开头（g4 会失去唯一的检查点）"
@@ -25276,8 +25386,8 @@ grep -qF 'return text.rsplit("-", 1)[-1]' "$LEX218" || fail218 "short_code_from_
 CNT218=$((CNT218 + 1))
 grep -qF 'def _rule_tag(signal):' "$QS218" || fail218 "缺 _rule_tag（规则号出不了进程）"
 grep -qF 'if not digits or not digits.isdigit():' "$QS218" || fail218 "规则号没有数字白名单（中文/空格会进备注）"
-grep -qF 'remark = build_remark(signal["short_code"], _rule_tag(signal))' "$QS218" \
-	|| fail218 "下单点没把规则号传进备注"
+grep -qF 'remark = build_remark(signal["short_code"], _rule_tag(signal), sig_price)' "$QS218" \
+	|| fail218 "下单点没把规则号（与精确价）传进备注"
 # ③ 云端反解：优先 fac_<数字>，旧格式继续能解。
 CNT218=$((CNT218 + 1))
 grep -qF 'func carrierRemarkRuleTag(remark string) string {' "$GO218" || fail218 "云端缺规则号反解"
@@ -25460,7 +25570,11 @@ grep -qF 'if o.Side != SideBuy {' "$GT221" || fail221 "四象限闸未限买方�
 CNT221=$((CNT221 + 1))
 grep -qF 'QuadrantDecision: d.QuadrantDecision, QuadrantReason: d.QuadrantReason,' "$DL221" || fail221 "dispatch 未把 Decision 决策带进 ctx"
 grep -qF 'QuadrantDecision: ctx.QuadrantDecision,' "$EG221" || fail221 "下单 req 未透传四象限决策"
-grep -qF 'QuadrantDecision: req.QuadrantDecision,' "$TC221" || fail221 "controller 未把 req 决策透传给 LiveOrder"
+# §SIDE-FULL-RELEASE（2026-12-01）：14:00 后/强右侧时清掉随单的 block_buy 决策
+# （否则风控最后一道闸会拒绝已放行的买）；其余时段仍原样透传 req 的决策。
+grep -qF 'QuadrantDecision: func() string {' "$TC221" \
+	&& grep -qF 'return req.QuadrantDecision' "$TC221" \
+	|| fail221 "controller 未把 req 决策透传给 LiveOrder"
 grep -qF 'QuadrantDecision string `json:"quadrant_decision,omitempty"`' "$EX221" \
 	|| fail221 "OrderRequest 缺 quadrant_decision 字段"
 
@@ -25716,7 +25830,11 @@ CNT227=$((CNT227 + 1))
 grep -qF 'flowMoneyTTL = 60 * time.Second' "$EN227" || fail227 "资金流腿无 60s TTL"
 grep -qF 'fd.Date[:10] != today' "$EN227" || fail227 "大盘 fflow 未校验行日期=今日（盘前/断更弃权）"
 grep -qF 'e.sigCtl.SetSectorDeltaFn(e.sectorDeltaFor)' "$EN227" || fail227 "逐票板块注入未接线到 Controller"
-grep -qF 'Source: "eastmoney_fflow"' "$EN227" || fail227 "大盘腿 source 未如实标记"
+# §FLOW-LKG（2026-12-02）把来源标记收进 flowMktSourceTag（新鲜/兜底两态），
+# 判据跟到单点函数：源名仍是 eastmoney_fflow，兜底档另加 _lkg 后缀。
+grep -qF 'Source: flowMktSourceTag(' "$EN227" || fail227 "大盘腿 source 未收进单点函数"
+FR227=$(cat internal/engine/flow_resilience.go || true)
+grep_q 'return "eastmoney_fflow"' FR227 F || fail227 "大盘腿 source 未如实标记"
 
 # ⑦ 盒子中继（资金路选 A）：上游 host/path 写死、参数逐项校验、今日腿分时主路+日K兜底、TTL 缓存。
 CNT227=$((CNT227 + 1))
@@ -26290,6 +26408,9 @@ fail232() {
 CNT232=0
 CFG232=$(cat internal/config/config.go || true)
 SELL232=$(cat internal/signalctl/sell.go || true)
+# §POSITION-LAYER B4（2026-12-02）：判定线枚举与中文名搬进 internal/book，signalctl 只留别名；
+# 名字面跟到新家，否则锁会去 signalctl 里找一个已经不存在的 String()。
+BOOK232=$(cat internal/book/sell_state.go || true)
 DISC232=$(cat internal/trading/discipline.go || true)
 ANCH232=$(cat internal/signalctl/anchor_shadow.go || true)
 LEX232=$(cat qmt_gateway/local_executor.py || true)
@@ -26308,7 +26429,7 @@ CNT232=$((CNT232 + 1))
 grep_q 'ReducePct float64 `json:"reduce_pct"`' CFG232 F || fail232 "纪律配置缺 ReducePct（云端改不了减仓线）"
 grep_q 'ReducePct:         4,' CFG232 F || fail232 "出厂默认不是 4（owner 2026-12-01 裁决「4 个点减仓」）"
 grep_q 'SellLineReduce' SELL232 F || fail232 "卖出内核缺减仓线枚举"
-grep_q 'return "减仓线"' SELL232 F || fail232 "减仓线没有中文名（留痕/理由会露出数字枚举）"
+grep_q 'return "减仓线"' BOOK232 F || fail232 "减仓线没有中文名（留痕/理由会露出数字枚举）"
 grep_q 'case sh.Reduce > 0 && pnl <= -sh.Reduce:' SELL232 F || fail232 "卖出内核缺减仓档判定（位移后）"
 grep_q 'case SellLineReduce:' SELL232 F || fail232 "减仓线未接窗结算（半平那一步不存在）"
 grep_q 'LineReduce' DISC232 F || fail232 "纪律腿缺减仓线枚举"
@@ -26625,7 +26746,10 @@ CNT234=$((CNT234 + 1))
 grep_q 'func aggregateSectorFlow(netSum, amtSum, deltaSum float64, n int) (pct, delta *float64) {' ENG234 F || fail234 "缺板块聚合纯函数（两列没有口径）"
 grep_q 'const sectorAggMinBoards = 20' ENG234 F || fail234 "缺板块聚合最小样本数（残缺回包会冒充全市场）"
 grep_q 'SectorFlowPct: secPct, FlowSectorDelta: secDelta,' ENG234 F || fail234 "板块两列没有写进 flow_factor_daily"
-grep_q 'if e.d1Store != nil && (mktDelta != nil || secDelta != nil) {' ENG234 F || fail234 "大盘缺失时板块腿被一起丢掉了"
+# §A7-6/§291（2026-12-02）资金流写库加了持租约者闸（flowWriter），条件式多一项；
+# 语义不变：大盘与板块任一有值就写（大盘缺失不许把板块腿一起丢掉）。
+grep_q 'if e.d1Store != nil && flowWriter && (mktDelta != nil || secDelta != nil) {' ENG234 F \
+	|| fail234 "大盘缺失时板块腿被一起丢掉了"
 # 负锁：板块两列不许拿大盘数值顶班（那两列就是"第二个大盘"，等于没修）。
 if grep_q 'SectorFlowPct: mktPct' ENG234; then fail234 "sector_flow_pct 用大盘数值顶班（两列变同一条腿）"; fi
 
@@ -27127,8 +27251,9 @@ grep_q 'reason = "heartbeat_absent"' BH237 F || fail237 "没收到心跳必须 u
 if grep_q 'unreachable_marker_237' BH237 F; then
 	fail237 "不会发生"
 fi
-grep_q '"box_heartbeat":  heartbeat,' QMT237 F || fail237 "/api/qmt/state 的未接入分支没带 box_heartbeat"
-grep_q 'BoxHeartbeat: heartbeat}' QMT237 F || fail237 "/api/qmt/state 的已接入分支没带 box_heartbeat"
+# 对齐宽度交给 gofmt：判据只看键与取值，写死空格数会在下一次 gofmt 后变成假红。
+grep_q '"box_heartbeat":[[:space:]]+heartbeat,' QMT237 || fail237 "/api/qmt/state 的未接入分支没带 box_heartbeat"
+grep_q 'BoxHeartbeat:[[:space:]]+heartbeat' QMT237 || fail237 "/api/qmt/state 的已接入分支没带 box_heartbeat"
 grep_q 'BoxHeartbeat *boxHeartbeatReadout `json:"box_heartbeat"`' LS237 F || fail237 "state 信封缺 box_heartbeat 字段"
 
 # ③ 前端：一行只读读数 + 单点文案 + Dashboard 传参。
@@ -28798,12 +28923,16 @@ echo ""
 # ── §246 §CARRIER-DELIVERY-GATE（2026-11-26 owner 令「以后发版程序必须带上 qmt 文件重烘」）──
 # 云端发版 ≠ 载体上线。本段把「发版后必须跑载体投递 + 载体验收探针」钉成门禁：
 # 探针脚本在册 + 语法 + 自检全绿 + 部署文档含强制步骤（改坏任何一处即红）。
+# CNT246 必须在 `==> 246` 之后初始化：emit/并行收集按段头切段，写在前面的赋值会被切掉
+# （`-collect-parallel` 下就是 set -u 的 unbound variable，2026-12-03 实测踩到）。
+echo "==> 246 §CARRIER-DELIVERY-GATE（发版必须带 qmt 重烘：探针在册/自检/文档强制步骤）..."
+CNT246=0
+B246_FAILED=0
 fail246() {
 	echo "--- FAIL: §246 $*"
 	FAIL=1
+	B246_FAILED=1
 }
-CNT246=0
-echo "==> 246 §CARRIER-DELIVERY-GATE（发版必须带 qmt 重烘：探针在册/自检/文档强制步骤）..."
 CNT246=$((CNT246 + 1))
 [ -f scripts/verify_carrier_delivery_gz.sh ] || fail246 "载体验收探针脚本不在册（scripts/verify_carrier_delivery_gz.sh）"
 CNT246=$((CNT246 + 1))
@@ -31218,8 +31347,23 @@ CNT271=$((CNT271 + 1))
 python3 - <<'PY' || fail271 "烘焙副本 local_executor.py 与 params 不同源（§271 ③）"
 import pathlib
 s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
-assert "'FlowCapToday': {'min': -0.0005, 'max': 0.0005, 'mode': 'linear'}" in s, "烘焙副本 today 未回写"
-assert "'FlowCap5d': {'min': -0.0006, 'max': 0.0008, 'mode': 'linear'}" in s, "烘焙副本 5d 未回写"
+# 键序由烘参器的 json 序列化决定（dict 顺序不稳定），判据只看"同一行里三件都在"：
+# 键存在、min/max 数值对、mode=linear。写死键序会在下一次重烘后变成假红。
+def band_line(name):
+    # 同一行里同时出现带值键与 mode 的才是 scalar_bands 那一段
+    # （factor_defs 里也有同名键，但那里没有 min/max）。
+    for line in s.splitlines():
+        if ("'" + name + "':") in line and "'min':" in line and "'max':" in line:
+            return line
+    return ""
+_today = band_line("FlowCapToday")
+assert _today, "烘焙副本 today 未回写"
+assert "'min': -0.0005" in _today and "'max': 0.0005" in _today, "烘焙副本 today 带值漂移"
+assert "'mode': 'linear'" in _today, "烘焙副本 today 必须 linear"
+_5d = band_line("FlowCap5d")
+assert _5d, "烘焙副本 5d 未回写"
+assert "'min': -0.0006" in _5d and "'max': 0.0008" in _5d, "烘焙副本 5d 带值漂移"
+assert "'mode': 'linear'" in _5d, "烘焙副本 5d 必须 linear"
 assert s.count("band calibrated 2026-11-29 owner") >= 2, "factor_defs 两键文案未同步"
 assert "pending owner calibration" not in s and "(band pending)" not in s, "烘焙副本残留 pending 文案"
 PY
@@ -31432,15 +31576,23 @@ CNT274=$((CNT274 + 1))
 python3 - <<'PY' || fail274 "dispatch_live 过滤锚点漂移（§274 ②）"
 import pathlib
 s = pathlib.Path("internal/engine/dispatch_live.go").read_text(encoding="utf-8")
-f = s.find("buys = filterLiveEligibleBuys(buys)")
+# §POSITION-LAYER A6：过滤函数改为按账号资产门（多一个 predicate 实参），调用形态跟着变。
+f = s.find("buys = filterLiveEligibleBuys(buys, ")
 z = s.find("if len(buys) == 0", f)
 assert f > 0 and z > f, "过滤须在 len==0 早退之前"
-assert "func filterLiveEligibleBuys" in s and "assetclass.IsGoldETF(s.Code, s.Name)" in s, "过滤函数体缺失"
+assert "func filterLiveEligibleBuys" in s and "tradable(s.Code, s.Name)" in s, "过滤函数体缺失"
+# 黄金/资产门的判据住在 tradableLiveFor 一处（SpecOf + 账号开关 + 平台白名单），
+# 不许退回"只在过滤函数里硬判 IsGoldETF"那种第二本账。
+for anchor in ("func (e *Engine) tradableLiveFor(", "assetclass.SpecOf(code, name)",
+               "GoldLiveEnabledFor(userID)", "GoldLiveApprovedFor(userID)"):
+    assert anchor in s, "资产门判据缺 " + anchor
 PY
 
 # ③ 手动下单拒单文案在位
 CNT274=$((CNT274 + 1))
-grep -qF '黄金相关ETF只支持信号与模拟盘交易，不开放实盘委托' internal/server/qmt.go \
+# §POSITION-LAYER A6-6（2026-12-02）：判据从"黄金一律拒"改成"该账号的资产门"，
+# 拒单文案随之改成资产门口径（黄金类仍需账号开关 + 平台白名单）。
+grep -qF '该资产未在本账号开启实盘通道（黄金类需账号开关 + 平台白名单同时成立）' internal/server/qmt.go \
 	|| fail274 "手动下单拒单文案缺失（§274 ③）"
 
 # ④ goldsignal 单文件存在、import 无交易/推送包、双源符号在位
@@ -31471,7 +31623,9 @@ python3 - <<'PY' || fail274 "出租契约字段/checks 计数漂移（§274 ⑥�
 import pathlib, json, re
 o = json.loads(pathlib.Path("qmt_gateway/contract/order_fields.json").read_text(encoding="utf-8"))
 fields = o.get("fields") if isinstance(o, dict) else o
-assert isinstance(fields, list) and len(fields) == 24, f"order_fields fields 应为24，实到{len(fields) if isinstance(fields,list) else 'N/A'}"
+# §SIGNAL-ATTRIBUTION（2026-12-03）下单信封新增 signal_price/signal_label/signal_kind/
+# signal_price_source 四列（§294 ⑨ 同步锁契约面），24 -> 28 是有意新增。
+assert isinstance(fields, list) and len(fields) == 28, f"order_fields fields 应为28，实到{len(fields) if isinstance(fields,list) else 'N/A'}"
 g = pathlib.Path("internal/risk/gate.go").read_text(encoding="utf-8")
 # 用字符串定位 checks 表区间，避开正则里 []struct 被当字符类的坑。
 a = g.index("checks := []struct")

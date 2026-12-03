@@ -72,7 +72,10 @@ func TestShortTacticCloseAdvices(t *testing.T) {
 	if a.Strategy != "" {
 		t.Fatalf("持仓无入场战法时主位必须为空（不拿触发战法顶替），实得 %q", a.Strategy)
 	}
-	if a.SignalKind != "sell_stop" || a.SignalPrice != 9.5 || a.SignalPriceSource != "line" {
+	// §SIGNAL-ATTRIBUTION 真值口径（2026-12-03）：做空战法清仓没有成本比例线，
+	// "什么价做"必须标 missing（前端「—」）；旧断言钉的 9.5 是轮的**现价**（RefPrice），
+	// 拿它冒充信号价正是本批要消灭的形态。
+	if a.SignalKind != "sell_stop" || a.SignalPrice != 0 || a.SignalPriceSource != "missing" {
 		t.Fatalf("信号价/腿类型未落：kind=%q price=%.2f source=%q", a.SignalKind, a.SignalPrice, a.SignalPriceSource)
 	}
 	// 成本 10 → 现价 9.5：盈亏比应为 -5（断言落在 -5 邻域，证明按实时行情计算）

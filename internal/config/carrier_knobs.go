@@ -245,6 +245,35 @@ func CarrierSigShiftMaxPts() float64 { return carrierSigShiftMaxPts }
 // sell_signal_max_age_sec".
 func CarrierSigShiftSignalMaxAgeSec() int { return carrierSigShiftSignalMaxAgeSec }
 
+// §SIGNAL-PRICE-DERIVE-20261203 卖出线的比例形态（成交归因反推信号价用）。
+//
+// 载体烘参里的 `stop_loss_ratio` / `reduce_position_ratio` 此前只有 Python 默认表一处主人
+// （`qmt_gateway/local_executor.py` 的 PARAMS_DEFAULT），Go 与云端都没有可读的同一枚数。
+// 云端要按"载体真正用的那条线"反推成交信号价时，只能去读参数文件——那是第二本账：
+// 改这里不会动那个文件，改那个文件也不会有任何东西会响（本仓反复锤过的双账形态）。
+//
+// 现在两枚都转调 `DefaultDisciplineConfig()` 的百分点（清仓 7 / 减仓 4），与云端卖出链
+// `sellParamsOf` 读的是同一组出厂值；`derive_carrier_params` 再把同一份数烘进参数文件。
+// 注意这是**载体形态**（相对成本的乘子，1 表示不亏），不是百分点本身。
+const carrierPctScale = 100.0
+
+// CarrierPctScale 返回百分点换算标度（100）。导出给"按线推价"这类需要把
+// `tp_pct`/`giveback_pp` 这类百分点折成比率的调用方，避免那边再写一个 100.0。
+// English: percentage-point scale (100), exported so line-price derivations reuse it.
+func CarrierPctScale() float64 { return carrierPctScale }
+
+// CarrierStopLossRatio 返回清仓线的价格比例（0.93＝−7%）。
+// English: price ratio of the clear line (0.93 means −7%).
+func CarrierStopLossRatio() float64 {
+	return (carrierPctScale - DefaultDisciplineConfig().StopLossPct) / carrierPctScale
+}
+
+// CarrierReduceRatio 返回减仓线的价格比例（0.96＝−4%）。
+// English: price ratio of the trim line (0.96 means −4%).
+func CarrierReduceRatio() float64 {
+	return (carrierPctScale - DefaultDisciplineConfig().ReducePct) / carrierPctScale
+}
+
 // §SELL-LEG-GUARD-20261201 载体的结构常量（与六枚位移量同走 derive 链）。
 // 规则层有一条"不许出现裸数字"的硬闸：方向值与出厂新鲜度窗口也必须从烘参读，
 // 否则 Python 侧就成了第二份阈值真源。这三个方向值与 Go `signalLineShift` 的

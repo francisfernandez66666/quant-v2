@@ -8816,25 +8816,26 @@ func (e *Engine) shortTacticCloseAdvices(positions []store.RealPosition, advices
 			profitPct = (q.Price - p.CostPrice) / p.CostPrice * 100
 		}
 		out = append(out, trading.PositionAdvice{
-			Code:        pureTsCode(p.TsCode),
-			TsCode:      p.TsCode,
-			Name:        p.Name,
-			Qty:         p.Qty,
-			Action:      "止损",
-			Level:       "高",
-			Reason:      fmt.Sprintf("做空战法「%s」判定走弱，自动清仓持仓", mark.Tactic),
-			RefPrice:    q.Price,
-			ProfitPct:   profitPct,
+			Code:      pureTsCode(p.TsCode),
+			TsCode:    p.TsCode,
+			Name:      p.Name,
+			Qty:       p.Qty,
+			Action:    "止损",
+			Level:     "高",
+			Reason:    fmt.Sprintf("做空战法「%s」判定走弱，自动清仓持仓", mark.Tactic),
+			RefPrice:  q.Price,
+			ProfitPct: profitPct,
 			// §SIGNAL-ATTRIBUTION：主战法必须是**持仓入场战法**（这笔仓是谁开的），
 			// 触发卖出的做空战法移进副位——旧实现把 mark.Tactic 顶在主位上，
 			// 结果"什么战法"答的是卖点而不是买点，持仓页会读成"放量破位的仓位"。
-			Strategy:          p.Strategy,
-			StrategyType:      p.Strategy,
-			StrategyName:      adviceStrategyNameFor(p.Strategy),
-			TriggerStrategy:   mark.Tactic,
-			SignalKind:        store.SignalKindSellStop,
-			SignalPrice:       q.Price,
-			SignalPriceSource: store.SignalPriceLine,
+			Strategy:        p.Strategy,
+			StrategyType:    p.Strategy,
+			StrategyName:    adviceStrategyNameFor(p.Strategy),
+			TriggerStrategy: mark.Tactic,
+			SignalKind:      store.SignalKindSellStop,
+			// 做空战法清仓是**战法判定走弱即市价处置**，没有像多头那样的成本比例线；
+			// 因此"什么价做"标缺数（前端显示「—」），不拿现价冒充线价（RefPrice 已单独承载现价）。
+			SignalPriceSource: store.SignalPriceMissing,
 			GeneratedAt:       e.nowTime(),
 			Source:            "short_tactic",
 		})

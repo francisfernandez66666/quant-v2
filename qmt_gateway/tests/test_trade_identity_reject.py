@@ -155,11 +155,13 @@ class TestReportFieldsContractIntact(unittest.TestCase):
         # §BOX-HEARTBEAT（2026-11-23）再补 client_proc / strategy_log_at / strategy_log_age_sec：
         # 心跳携带的 XtItClient 三态与最近策略日志 mtime/年龄（前端"QMT 开没开"那条读数）。
         # 日志缺失时后两键按事实缺席（omitempty），契约面只登记"可能出现的并集"。有意新增。
+        # §SIGNAL-ATTRIBUTION（2026-12-03）再补 signal_price：载体备注回传的决策价随成交/委托
+        # 行上行（§294 ⑨ 同时锁 consumed_by_event 与 uplink 发出集）；缺键=未回传，由云端推导。
         self.assertEqual(
             sorted(c["report_event_fields"]),
             sorted(["amount", "asset", "at", "broker", "client_proc", "code", "created_at",
                     "data_ts", "fee", "from", "name", "order_id", "positions", "price", "qty",
-                    "reason", "remark", "shadow", "side", "side_unverified", "signal_id", "skips",
+                    "reason", "remark", "shadow", "side", "side_unverified", "signal_id", "signal_price", "skips",
                     "stamp_tax", "status", "strategy_log_age_sec", "strategy_log_at",
                     "strategy_version", "synced", "trade_id", "traded_at", "type", "user_id"]))
         self.assertIn("order_id", c["consumed_by_event"]["trade"])  # 身份锚语义保持

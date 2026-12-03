@@ -512,6 +512,11 @@ func collectCarrierShape(c *collector) {
 	c.put("sig_shift_dir_short", shiftSrc, config.CarrierSigShiftDirShort())
 	c.put("sig_shift_dir_none", shiftSrc, config.CarrierSigShiftDirNone())
 	c.put("sell_signal_max_age_sec", shiftSrc, config.CarrierSellSignalMaxAgeSecDefault())
+	// §SIGNAL-PRICE-DERIVE-20261203：卖出线的比例形态（`1 - pct/100`），云端成交归因
+	// 按它反推"载体真正挂在哪个价"时必须读同一枚数，不能再抄一份 0.93/0.96 到 Go 里。
+	const lineSrc = "internal/config/carrier_knobs.go:CarrierStopLossRatio/CarrierReduceRatio"
+	c.put("stop_loss_ratio", lineSrc, config.CarrierStopLossRatio())
+	c.put("reduce_position_ratio", lineSrc, config.CarrierReduceRatio())
 	// §PORT-SELL-GUARD-20261201（owner D-1/D-2）：移植卖出腿的两道减速闸 + 豁免清单。
 	// 与上面的位移旋钮同源同链：Python 侧只读 PARAMS，一个数都不许再写。
 	const guardSrc = "internal/config/carrier_knobs.go:CarrierPortSell*"

@@ -208,6 +208,13 @@ type Server struct {
 	degradeQuoteFn func(code string) *data.StockInfo
 
 	cacheDir string // 看板快照落盘目录（休市/重启后前端仍可读取最近一次有效数据）
+
+	// §SIGNAL-PRICE-DERIVE（2026-12-03）账号级烘焙参数的进程内缓存（按 mtime+size 懒重载）。
+	// 成交事件成串到达，而运行时文件约 19MB；逐笔全量解码会把成交回报拖成秒级。
+	// 键是绝对路径（`<cacheDir>/accounts/<uid>/carrier_params_runtime.json`），只存 `params.tp_plan`。
+	// English: lazily reloaded per-account baked params (only `params.tp_plan`) keyed by file path.
+	carrierPlanMu    sync.Mutex
+	carrierPlanCache map[string]*carrierTPPlanFile
 	// §A7（20260918 审计批）buildCommit：构建期 -ldflags 注入的 git 短指纹，经 SetBuildCommit
 	// 传入，随 GET /api/status 的 build_commit 字段下发。前端（尤其 APK 内嵌 assets）在启动与
 	// 60s 轮询中比对本地构建指纹与服务端报告值，不一致即顶栏横幅告警"内嵌前端已过期"。

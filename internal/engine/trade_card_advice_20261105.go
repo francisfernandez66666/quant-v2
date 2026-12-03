@@ -118,15 +118,15 @@ func (e *Engine) tRoundAdvices(userID string, now time.Time) []trading.PositionA
 			name = r.Code
 		}
 		out = append(out, trading.PositionAdvice{
-			Code:        pureTsCode(r.Code),
-			TsCode:      withSuffix(pureTsCode(r.Code)),
-			Name:        name,
-			Action:      action,
-			Level:       level,
-			Reason:      b.String(),
-			Source:      "t_round",
-			OrderID:     r.ID,
-			TradeKind:   trading.AdviceTradeKindIntradayT,
+			Code:      pureTsCode(r.Code),
+			TsCode:    withSuffix(pureTsCode(r.Code)),
+			Name:      name,
+			Action:    action,
+			Level:     level,
+			Reason:    b.String(),
+			Source:    "t_round",
+			OrderID:   r.ID,
+			TradeKind: trading.AdviceTradeKindIntradayT,
 			// §SIGNAL-ATTRIBUTION：做 T 的信号价＝开腿决策价（DecisionPrice），腿类型按方向落；
 			// 触发条件由 Reason 里已有的 VWAP/偏离/振幅等读数回答（不在这里重复拼）。
 			SignalPrice:       r.DecisionPrice,

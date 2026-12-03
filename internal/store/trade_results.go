@@ -55,6 +55,13 @@ type TradeResult struct {
 	LastSellAt   string  `json:"last_sell_at"`
 	ClosedAt     string  `json:"closed_at"`
 	UpdatedAt    string  `json:"updated_at"`
+	// §SIGNAL-PRICE-DERIVE（2026-12-03）：台账行关联的买入成交信号四列（LEFT JOIN
+	// fills_effective 按 fill_id）。缺行/缺数时 price=0 + source=missing，前端显示「—」。
+	// English: the buy fill's signal attribution joined in by fill_id; missing ⇒ 0 + "missing".
+	SignalPrice       float64 `json:"signal_price"`
+	SignalLabel       string  `json:"signal_label"`
+	SignalKind        string  `json:"signal_kind"`
+	SignalPriceSource string  `json:"signal_price_source"`
 }
 
 // StrategyOfSignalID 从 signal_id 解析战法归属：buy:<码>:<战法>:<日> → 战法名；其余 manual。
@@ -425,29 +432,37 @@ func (d *DB) TradeResultsForUser(userID string, strategy, status, day string, li
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	where := " WHERE user_id=?"
+	where := " WHERE t.user_id=?"
 	args := []any{userID}
 	if strategy != "" {
-		where += " AND strategy=?"
+		where += " AND t.strategy=?"
 		args = append(args, strategy)
 	}
 	if status != "" {
-		where += " AND status=?"
+		where += " AND t.status=?"
 		args = append(args, status)
 	}
 	if day != "" {
-		where += " AND day=?"
+		where += " AND t.day=?"
 		args = append(args, day)
 	}
 	var total int
-	if err := d.db.QueryRow(`SELECT count(*) FROM trade_results`+where, args...).Scan(&total); err != nil {
+	if err := d.db.QueryRow(`SELECT count(*) FROM trade_results t`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := d.db.Query(`SELECT user_id, fill_id, order_id, trade_id, signal_id, code, name,
-		strategy, day, price, qty, amount, fee, stamp_tax, limit_price, matched_qty,
-		sell_qty, sell_amount, sell_legs, sell_avg_price, realized_pnl, status,
-		traded_at, last_sell_at, closed_at, updated_at
-		FROM trade_results`+where+` ORDER BY traded_at DESC, fill_id DESC LIMIT ? OFFSET ?`,
+	// §SIGNAL-PRICE-DERIVE（2026-12-03）：LEFT JOIN fills_effective 取该笔买入成交的信号四列。
+	// 用视图而不是原始 fills：勘误后方向/价以生效值为准，台账与成交流水必须同口径。
+	// 视图里的行可能不存在（历史台账行早于 fills 视图扩列/被清理），LEFT JOIN + COALESCE 保证
+	// 台账行一条不丢——丢行比缺字段严重得多。
+	rows, err := d.db.Query(`SELECT t.user_id, t.fill_id, t.order_id, t.trade_id, t.signal_id, t.code, t.name,
+		t.strategy, t.day, t.price, t.qty, t.amount, t.fee, t.stamp_tax, t.limit_price, t.matched_qty,
+		t.sell_qty, t.sell_amount, t.sell_legs, t.sell_avg_price, t.realized_pnl, t.status,
+		t.traded_at, t.last_sell_at, t.closed_at, t.updated_at,
+		COALESCE(f.signal_price,0), COALESCE(f.signal_label,''),
+		COALESCE(f.signal_kind,''), COALESCE(f.signal_price_source,'')
+		FROM trade_results t
+		LEFT JOIN fills_effective f ON f.id = t.fill_id`+where+
+		` ORDER BY t.traded_at DESC, t.fill_id DESC LIMIT ? OFFSET ?`,
 		append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -460,8 +475,15 @@ func (d *DB) TradeResultsForUser(userID string, strategy, status, day string, li
 			&r.Name, &r.Strategy, &r.Day, &r.Price, &r.Qty, &r.Amount, &r.Fee, &r.StampTax,
 			&r.LimitPrice, &r.MatchedQty, &r.SellQty, &r.SellAmount, &r.SellLegs,
 			&r.SellAvgPrice, &r.RealizedPnl, &r.Status, &r.TradedAt, &r.LastSellAt,
-			&r.ClosedAt, &r.UpdatedAt); err != nil {
+			&r.ClosedAt, &r.UpdatedAt,
+			&r.SignalPrice, &r.SignalLabel, &r.SignalKind, &r.SignalPriceSource); err != nil {
 			return nil, 0, err
+		}
+		if r.SignalKind == "" {
+			r.SignalKind = SignalKindOf(r.SignalID)
+		}
+		if r.SignalPriceSource == "" {
+			r.SignalPriceSource = SignalPriceMissing
 		}
 		out = append(out, r)
 	}

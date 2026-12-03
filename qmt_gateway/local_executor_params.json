@@ -6,7 +6,7 @@
   "_comment_ids": "The signal short code is <signal_codes[kind]><symbol head> and travels in every order remark as <version>-<short code>; it is the idempotency key rebuilt from the broker's own same-day order table.",
   "_comment_nontrading": "non_trading_weekdays uses Python weekday numbering (0=Monday .. 6=Sunday). closed_days is the fallback when no Go-produced trading_calendar.json is reachable; a real calendar file adds to it at runtime.",
   "_comment_ported_modules": "Names of the ported rule modules the builder must inline (rules_form/rules_ladder/rules_factor/rules_t/rules_sizing). Empty list = only the builtin set, i.e. today's behaviour. A name listed here whose file is missing, or whose registered kind has no short code in signal_codes, fails the build rather than publishing a smaller rule set.",
-  "_comment_signal_codes_added": "由 tools 一次性按模块 RULES 表生成（短码唯一性当场判），rule_arm 对新移植规则缺省 shadow：P1 阈值必须先与引擎对照 >=5 交易日。",
+  "_comment_signal_codes_added": "\u7531 tools \u4e00\u6b21\u6027\u6309\u6a21\u5757 RULES \u8868\u751f\u6210\uff08\u77ed\u7801\u552f\u4e00\u6027\u5f53\u573a\u5224\uff09\uff0crule_arm \u5bf9\u65b0\u79fb\u690d\u89c4\u5219\u7f3a\u7701 shadow\uff1aP1 \u9608\u503c\u5fc5\u987b\u5148\u4e0e\u5f15\u64ce\u5bf9\u7167 >=5 \u4ea4\u6613\u65e5\u3002",
   "_comment_universe": "params.symbols is the carrier's observation universe. Landed by scripts/derive_carrier_params.py --universe-from --write from the operator's watchlist/signal files; the repo default is two placeholder codes. The downlink package channel that would refresh this daily is not built, so re-run this command after any watchlist change you want the box to see.",
   "_comment_windows": "Time windows are 'HH:MM' strings in Beijing time. no_cancel_windows = windows where cancelling is forbidden (e.g. right before the close, where a cancel that does not settle can leave a live order behind). no_new_order_windows = windows where placing a new order is forbidden (e.g. the call auction, where a limit order can be matched at a price nobody intended).",
   "params": {
@@ -201,12 +201,12 @@
     "emo_start_limitup_min": 15,
     "emotion_enabled": true,
     "emotion_phase_labels": {
-      "climax": "高潮",
-      "divergence": "背离",
-      "ferment": "发酵",
-      "ice": "冰点",
-      "retreat": "退潮",
-      "start": "启动"
+      "climax": "\u9ad8\u6f6e",
+      "divergence": "\u80cc\u79bb",
+      "ferment": "\u53d1\u9175",
+      "ice": "\u51b0\u70b9",
+      "retreat": "\u9000\u6f6e",
+      "start": "\u542f\u52a8"
     },
     "emotion_scales": {
       "climax": 0.8,
@@ -1588,10 +1588,10 @@
     "ld_retreat_cap": 30,
     "ld_retreat_max_score": 30,
     "ld_retreat_phase_keys": [
-      "退潮"
+      "\u9000\u6f6e"
     ],
     "ld_retreat_tokens": [
-      "退潮"
+      "\u9000\u6f6e"
     ],
     "ld_score_big_face": 20,
     "ld_score_huge_volume": 10,
@@ -2458,7 +2458,7 @@
       "92"
     ],
     "t_cancelled_status_tokens": [
-      "撤"
+      "\u64a4"
     ],
     "t_carrier_cap_pct": 30,
     "t_commission_rate": 0.00025,
@@ -2582,11 +2582,11 @@
     "t_stamp_tax_rate": 0.0005,
     "t_stop_guard_pct": 1.5,
     "t_terminal_status_codes": [
-      "已废",
-      "已成",
-      "已撤",
-      "废单",
-      "部撤"
+      "\u5df2\u5e9f",
+      "\u5df2\u6210",
+      "\u5df2\u64a4",
+      "\u5e9f\u5355",
+      "\u90e8\u64a4"
     ],
     "t_vol_ratio_max": 1.8,
     "t_vwap_check_tol_pct": 0.1,

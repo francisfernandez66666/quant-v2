@@ -14,7 +14,7 @@
 //      载荷没带这个键时整行不渲染（未知 ≠ 0）。
 //   外加 utils/adviceFormat.js 的纯函数用例（文案单点，页面与用例判的是同一句）。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 
 const { state } = vi.hoisted(() => ({
   state: {
@@ -152,5 +152,95 @@ describe('§ADVICE-TACTICS Positions 页建议列与过滤条数', () => {
     render(<Positions />)
     await openRealBook()
     await waitFor(() => expect(screen.queryByTestId('advice-filtered')).not.toBeInTheDocument())
+  })
+})
+
+// ── §SIGNAL-ATTRIBUTION（2026-12-03）四问落屏 ─────────────────────────────────
+//
+// 被测缺陷：`applyAdviceMap` 的白名单只留了旧的五列 + 定权四列 + 交易卡四列，
+// 新加的战法/腿/信号价三组字段全被丢掉 ⇒ 后端算好了「龙头·减仓｜信号价 10.56（按触发线推导）」，
+// 屏上仍是「—｜信号价 —」（本批 UAT 实测就是这一句）。
+// 两把尺子：
+//   A1 有信号价：行内摘要与弹层四问都要读出 10.56/按触发线推导，不许显示现价；
+//   A2 缺信号价（止盈依赖当日烘参阶段、做空清仓无成本线）：显示「—」，绝不画 0.00。
+describe('§SIGNAL-ATTRIBUTION Positions 页四问落屏', () => {
+  beforeEach(() => {
+    cleanup()
+    localStorage.clear()
+    state.positions = [{ ts_code: '600000.SH', name: '浦发银行', qty: 1000, cost_price: 11, highest_price: 11.2 }]
+    state.advice = { advices: [], filtered_by_switch: 0 }
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('A1 行内摘要与弹层都读出「龙头·减仓｜信号价 10.56（按触发线推导）」', async () => {
+    state.advice.advices = [{
+      code: '600000', ts_code: '600000.SH', action: '减仓', label: '减仓', level: '高',
+      reason: '[统一裁决] 减仓线首触未清仓，减半仓', ref_price: 10.27,
+      strategy_type: 'dragon', strategy_name: '龙头', signal_kind: 'sell_reduce',
+      signal_price: 10.56, signal_price_source: 'line',
+    }]
+    render(<Positions />)
+    await openRealBook()
+    fireEvent.click(await screen.findByTestId('advice-expand'))
+    const inline = await screen.findByTestId('advice-detail-inline')
+    expect(inline.textContent).toContain('龙头·减仓｜信号价 10.56（按触发线推导）')
+    // 现价 10.27 只许出现在"现价"列，不许被贴成信号价
+    expect(inline.textContent).not.toContain('10.27')
+
+    fireEvent.click(within(inline).getByText('详情'))
+    const dialog = await screen.findByTestId('advice-detail-dialog')
+    // 弹层标题读 code/name：白名单漏了这两列就是「信号详情 undefined」（UAT 实测抓到过）
+    expect(document.body.textContent).toContain('信号详情 600000')
+    expect(document.body.textContent).not.toContain('undefined')
+    expect(dialog.textContent).toContain('什么战法：龙头')
+    expect(dialog.textContent).toContain('哪条腿：减仓')
+    expect(dialog.textContent).toContain('什么价做：10.56（按触发线推导）')
+  })
+
+  it('A2 缺信号价 ⇒ 行内与弹层都显示「—」，不出现 0.00', async () => {
+    state.advice.advices = [{
+      code: '600000', ts_code: '600000.SH', action: '止盈', label: '止盈', level: '高',
+      reason: '[统一裁决] 止盈线', ref_price: 10.27,
+      strategy_type: 'dragon', strategy_name: '龙头', signal_kind: 'sell_tp',
+      signal_price_source: 'missing',
+    }]
+    render(<Positions />)
+    await openRealBook()
+    fireEvent.click(await screen.findByTestId('advice-expand'))
+    const inline = await screen.findByTestId('advice-detail-inline')
+    expect(inline.textContent).toContain('信号价 —')
+    expect(inline.textContent).not.toContain('0.00')
+
+    fireEvent.click(within(inline).getByText('详情'))
+    const dialog = await screen.findByTestId('advice-detail-dialog')
+    expect(dialog.textContent).toContain('什么价做：—')
+    expect(dialog.textContent).not.toContain('0.00')
+  })
+})
+
+describe('§SIGNAL-ATTRIBUTION 做 T 行摘要', () => {
+  it('A3 只有腿、没有战法时行内不出现「—·」前缀（做 T 不属于任何战法）', async () => {
+    cleanup()
+    localStorage.clear()
+    state.positions = [{ ts_code: '600000.SH', name: '浦发银行', qty: 1000, cost_price: 11, highest_price: 11 }]
+    state.advice = {
+      advices: [{
+        code: '600000', ts_code: '600000.SH', action: '留', label: '留', level: '低',
+        reason: '做T·反T（先卖底仓，计划回补） 状态=已收口', ref_price: 0,
+        signal_kind: 't_sell', signal_price: 12.1, signal_price_source: 'decision',
+        trade_kind: 'intraday_t',
+      }],
+      filtered_by_switch: 0,
+    }
+    render(<Positions />)
+    await openRealBook()
+    fireEvent.click(await screen.findByTestId('advice-expand'))
+    const inline = await screen.findByTestId('advice-detail-inline')
+    expect(inline.textContent).toContain('做T卖出腿｜信号价 12.10（T 开腿价）')
+    expect(inline.textContent).not.toContain('—·')
+    cleanup()
   })
 })

@@ -126,5 +126,11 @@ func disciplineAdvice(d *Decision, p store.RealPosition, price float64, now time
 	default:
 		return nil
 	}
+	// §SIGNAL-ATTRIBUTION（2026-12-03）：什么价做＝触发这条建议的**成本线**（止损/减仓按
+	// config 真源比例还原），不是轮次现价。止盈/移动止盈依赖当日烘参阶段与持仓峰值，
+	// 没有成本比例线 ⇒ 标缺数（屏上「—」），绝不拿现价顶班。
+	// English: the "what price" cell is the cost line for stop/trim (derived from the config source
+	// of truth); take-profit/trail depend on the day's baked plan, so they stay missing.
+	pa.SignalPrice, pa.SignalPriceSource = adviceSignalLineOf(p, pa.Action)
 	return pa
 }

@@ -216,7 +216,7 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     # 新鲜度只做读数：休市日/长假最新日停在上一交易日是正常，不据此判死。
     probe "daily_bars_leg" 0 "state=$v script=yes latest=${latest:-unknown} next=${nm:-unknown}"
   else
-    probe "daily_bars_leg" 1 "state=${v:-missing} script=$sc（日线日更腿未挂载：本地均量每天缺一根）"
+    probe "daily_bars_leg" 1 "state=${v:-missing} script=${sc}（日线日更腿未挂载：本地均量每天缺一根）"
   fi
 
   # 第 20 条探针（2026-12-02 §POSITION-LAYER A4-4）：多账号载体面齐全性。

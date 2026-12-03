@@ -6,9 +6,10 @@
 // 战法名不在这里拼——那要走 combat_agent.StrategyDisplayName（唯一口径），由展示层拼。
 //
 // 三类 id 形状（book.KeyForDay 的定义，改之前先看 book/book.go:40）：
-//   buy:<裸码>:<战法>:<日>
-//   sell:<裸码>:<腿>:<日>          （腿 = 止损/止盈/减仓/m8/tp/tt…）
-//   t0:<裸码>:<方向>:<日>:<seq>     （方向 = buy_first / sell_first）
+//
+//	buy:<裸码>:<战法>:<日>
+//	sell:<裸码>:<腿>:<日>          （腿 = 止损/止盈/减仓/m8/tp/tt…）
+//	t0:<裸码>:<方向>:<日>:<seq>     （方向 = buy_first / sell_first）
 //
 // English: single source of truth for signal-leg identity; display names are composed by callers
 // (strategy Chinese name comes from combat_agent.StrategyDisplayName).
@@ -32,11 +33,11 @@ const (
 
 // 价格来源（signal_price_source）：前端据此标注"这个价是精确的还是按线推的"。
 const (
-	SignalPriceSignal  = "signal"   // 云端下单时点的信号原值（orders 写入，最可信的一档）
-	SignalPriceExact   = "exact"    // 载体备注回传（probe 通过后才有）
-	SignalPriceLine    = "line"     // 按当日烘焙触发线推导
+	SignalPriceSignal    = "signal"   // 云端下单时点的信号原值（orders 写入，最可信的一档）
+	SignalPriceExact     = "exact"    // 载体备注回传（probe 通过后才有）
+	SignalPriceLine      = "line"     // 按当日烘焙触发线推导
 	SignalPriceTDecision = "decision" // T 开腿决策价
-	SignalPriceMissing = "missing"  // 取不到
+	SignalPriceMissing   = "missing"  // 取不到
 )
 
 // SignalKindOf 从 signal_id 解析腿类型；认不出返回 manual（不猜）。
@@ -103,6 +104,29 @@ func SignalLegName(kind string) string {
 		return "做T卖出腿"
 	}
 	return "手工"
+}
+
+// SignalLabelOf 一次性回答「这条 signal_id 是哪条腿、腿的中文名、战法稳定键」。
+//
+// 为什么不把战法中文名也拼在这里（与方案 §2.4 第 5 条的 `(kind,label,reason)` 签名有意偏离）：
+// `combat_agent` 依赖 `strategy_engine`，而 `strategy_engine` 依赖 `store` ⇒ store 反向 import
+// `combat_agent` 会立刻成环。这里只返回**稳定键**（`buy:` 的第 3 段，如 `dragon`/`fac_160`），
+// 中文显示名由调用方走 `combat_agent.StrategyDisplayName`（唯一口径）拼；卖出腿的"来源战法"
+// 属于持仓入场战法，store 也拿不到（要读 real_positions），同样由调用方补。
+// `reason` 需要读当日 signal_records 文件，store 没有数据目录，也不在此包内做文件 IO。
+//
+// English: answers leg kind + Chinese leg name + strategy stable key. The strategy DISPLAY name and
+// the signal `reason` are deliberately left to the caller (combat_agent / disk read) to avoid a
+// store→combat_agent import cycle and file IO inside the store package.
+func SignalLabelOf(signalID string) (kind, legName, strategyKey string) {
+	kind = SignalKindOf(signalID)
+	legName = SignalLegName(kind)
+	if kind == SignalKindBuyStrategy {
+		if _, _, leg, _ := splitSignalID(signalID); leg != "" {
+			strategyKey = leg
+		}
+	}
+	return kind, legName, strategyKey
 }
 
 // splitSignalID 拆 `<ns>:<code>:<leg>:<day>[:<seq>]`；t0 的 leg 是方向、sell 的 leg 是腿类。

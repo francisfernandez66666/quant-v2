@@ -251,6 +251,13 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
           action: a.action, label: a.label || a.action, ref_price: a.ref_price, reason: a.reason, level: a.level,
           suggest_qty: a.suggest_qty, suggest_amount: a.suggest_amount, capped_by: a.capped_by, sizing_at: a.sizing_at,
           order_id: a.order_id, trade_kind: a.trade_kind, cancel_kind: a.cancel_kind, cancel_source: a.cancel_source,
+          // §SIGNAL-ATTRIBUTION：弹层标题要读 code/name（漏了就是「信号详情 undefined」）。
+          code: a.code, ts_code: a.ts_code, name: a.name,
+          // §SIGNAL-ATTRIBUTION（2026-12-03）四问所需的归因四列：战法（主/副）、腿、信号价与来源。
+          // 这份白名单是 SSE/REST 载荷进屏前的**唯一**收口，漏一个字段就等于后端算好了、屏上还是「—」
+          // （本批实测：只补后端不补这里，行内摘要会显示「—｜信号价 —」）。缺席仍保持缺席。
+          strategy_type: a.strategy_type, strategy_name: a.strategy_name, trigger_strategy: a.trigger_strategy,
+          signal_kind: a.signal_kind, signal_price: a.signal_price, signal_price_source: a.signal_price_source,
         }
       }
     }
@@ -963,11 +970,14 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   // §SIGNAL-ATTRIBUTION 行内摘要：战法(主/副) · 腿 · 什么价。缺数一律「—」，
   // 绝不拿现价/成交价顶替信号价（那是两件事，混了就没法复盘信号质量）。
   function adviceInlineText(a) {
-    const strat = a.strategy_name || a.strategy || '—'
+    const strat = a.strategy_name || a.strategy || ''
     const leg = signalKindLabel(a.signal_kind)
+    // 主战法与腿各可缺席：两件都在才用「·」拼；只有腿时（做 T 行没有战法）不能渲染成
+    // 「—·做T卖出腿」——那个破折号会被读成"战法缺数"，而做 T 本来就不属于任何战法。
+    const head = strat && leg ? `${strat}·${leg}` : (strat || leg || '—')
     const trig = a.trigger_strategy ? `（触发：${a.trigger_strategy}）` : ''
     const px = a.signal_price > 0 ? `信号价 ${Number(a.signal_price).toFixed(2)}（${priceSourceLabel(a.signal_price_source)}）` : '信号价 —'
-    return `${strat}${leg ? '·' + leg : ''}${trig}｜${px}`
+    return `${head}${trig}｜${px}`
   }
   // 将实盘操作方向（add/reduce/tp/close）翻译为中文动作标签
   function realActionLabel(dir) { return ({ add: '加仓', reduce: '减仓', tp: '止盈', close: '清仓' })[dir] || dir }

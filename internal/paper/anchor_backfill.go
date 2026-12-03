@@ -42,7 +42,7 @@ const (
 	anchorSourceCostFallback = "cost_fallback"   // 摊薄成本回落档（2026-11-18 起同样可开 T）
 	// anchorSourceCounterSnapshot 柜台快照回填档（2026-12-02 裁决起可开 T；与实盘同字节）。
 	anchorSourceCounterSnapshot = "counter_snapshot"
-	anchorSourceNone         = "none"            // 无从回填（不判线、不开 T）
+	anchorSourceNone            = "none" // 无从回填（不判线、不开 T）
 )
 
 // AnchorBackfillRow 一行回填计划/结果（dry-run 报告与落盘共用同一结构，避免两套口径漂移）。

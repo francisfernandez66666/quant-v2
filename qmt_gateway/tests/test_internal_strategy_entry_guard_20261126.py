@@ -90,6 +90,14 @@ class _Ctx(object):
     def get_market_data_ex(self, *args, **kwargs):
         return {}
 
+    def get_instrument_detail(self, symbol):
+        # 2026-12-01 owner 板价闸（委托价必须落在当日涨跌停内）之后，买入改价腿会先读
+        # 标的的 UpStopPrice/DownStopPrice；假上下文必须给出这两个读数，否则所有改价腿
+        # 都会落进 limit_price_unavailable 的 fail-closed 分支（那是"读不到"，不是"改价错"）。
+        # ±10% 的带子对断言值无影响，只负责让这条腿不至于整条缺席。
+        px = (self._ticks.get(symbol) or {}).get("lastPrice") or 10.0
+        return {"UpStopPrice": round(px * 1.1, 2), "DownStopPrice": round(px * 0.9, 2)}
+
 
 def _tick(price=10.0, vwap=None):
     """lastPrice=price；vwap 给了就按 amount/volume 反算（_vwap_of 读的就是这两个）。"""
