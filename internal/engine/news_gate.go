@@ -77,22 +77,51 @@ func (e *Engine) newsGateCfg() *config.D1Config {
 // 命中板块的可操作成分股全部记入 SectorNegativeCodes；匹配失败 **fail-open**（owner §6 裁决：
 // 只留痕日志不拦截，防整市场误杀）。
 func (e *Engine) buildNewsGateSnapshot(d1Scores map[string]combat_agent.D1Score, verifiedBear []sector_agent.VerifiedSector, events []newsagent.NewsEvent, cfg *config.D1Config) *NewsGateSnapshot {
+	// §EARLY-NEWS-CUMULATE（owner 2026-12-03）：Day 用带横杠的 YYYY-MM-DD，
+	// 与烘焙链 extract_news_gate 的消费格式一致（旧写法 TradingDayDate 产 20261203，
+	// 与消费端恒不等 ⇒ 恒返回 None 回退旧规则）。交易日判定仍走 data.IsTradingDay，
+	// 但本函数只在引擎轮次里调用（非交易日主循环不驱动），无需在此重复判日历。
+	dayKey := time.Now().Format("2006-01-02")
 	snap := &NewsGateSnapshot{
-		Day:                 data.TradingDayDate(time.Now()),
+		Day:                 dayKey,
 		NegativeCodes:       map[string]string{},
 		SectorNegativeCodes: map[string]string{},
 		PositiveCodes:       map[string]float64{},
 		UpdatedAt:           time.Now(),
 	}
+	// §EARLY-NEWS-CUMULATE：先铺上一轮内存快照作基底（per-account 天然隔离；
+	// 不用 d1_scores 库——那张表主键只有 (date,code)、无 user_id，多账号会串分）。
+	// 只在同日时沿用；跨日/进程重启 ⇒ 空基底（退化为只看本轮，下一轮恢复累积）。
+	// refreshNewsGate 在 :161 调本函数、:162-164 才写 e.newsGate，读到的正是上一轮。
+	e.newsGateMu.Lock()
+	if e.newsGate != nil && e.newsGate.Day == dayKey {
+		for code, reason := range e.newsGate.NegativeCodes {
+			snap.NegativeCodes[code] = reason
+		}
+		for code, reason := range e.newsGate.SectorNegativeCodes {
+			snap.SectorNegativeCodes[code] = reason
+		}
+		for code, score := range e.newsGate.PositiveCodes {
+			snap.PositiveCodes[code] = score
+		}
+	}
+	e.newsGateMu.Unlock()
 	// 1) 个股级：D1<0 = 明确利空（RetryPending=LLM 失败，绝不当作利空）。
+	// 本轮覆盖同码：新分替换基底旧分（反转在此传到盒子）；本轮没算的票保留基底。
 	for code, d := range d1Scores {
 		if d.RetryPending {
-			continue
+			continue // LLM 失败不给 0 分、也不抹掉基底里的旧分
 		}
 		if d.Score < 0 {
 			snap.NegativeCodes[code] = fmt.Sprintf("D1=%.0f %s", d.Score, d.Reason)
+			delete(snap.PositiveCodes, code) // 正翻负：旧利好必须移除
 		} else if d.Score >= newsGatePositiveMin {
 			snap.PositiveCodes[code] = d.Score
+			delete(snap.NegativeCodes, code) // 负翻正：旧利空必须移除
+		} else {
+			// 本轮算出的 0~16 分：既非利好也非利空，基底里的旧分已不适用
+			delete(snap.PositiveCodes, code)
+			delete(snap.NegativeCodes, code)
 		}
 	}
 	// 2) 板块级（R4）：利空事件板块 → verifiedBear 成分股。

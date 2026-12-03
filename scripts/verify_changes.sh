@@ -34312,5 +34312,107 @@ PY
 echo "ok - §290b §GOLD-ACCOUNT-SWITCH 锁通过（账号开关/平台白名单/资产门三重与/手动单文案/T+0 前置，累计判定点 ${CNT290B}）"
 echo ""
 
+# ── §299 §EARLY-NEWS-ATTRIB（早归因窗口 06:30-08:30 / 跨轮累积 D1 快照）──
+# owner 2026-12-03 裁决：隔夜新闻必须在 08:45 首次自动烘入前完成归因 + D1 打分；
+# 每轮烘入都带上历史轮次算出的 D1 分/推荐股（本轮覆盖同码，反转才变）。
+echo "==> 299 §EARLY-NEWS-ATTRIB（早归因窗口 / 跨轮累积快照）..."
+CNT299=0
+B299_FAILED=0
+fail299() {
+	echo "--- FAIL: §299 $*"
+	B299_FAILED=1
+}
+
+# ① 窗口常量 06:30 / 08:30（gofmt 会把 * 两侧加空格，锁必须空白容忍）。
+CNT299=$((CNT299 + 1))
+python3 - <<'PY' || fail299 "早窗口常量缺失或值错（§299 ①）"
+import pathlib, re
+s = pathlib.Path("cmd/quant/main.go").read_text(encoding="utf-8")
+assert re.search(r'earlyAttrStartMin\s*=\s*6\s*\*\s*60\s*\+\s*30', s), "起点非 06:30"
+assert re.search(r'earlyAttrEndMin\s*=\s*8\s*\*\s*60\s*\+\s*30', s), "终点非 08:30"
+PY
+
+# ② 纯函数 isEarlyAttributionWindow 含 cntime.In + data.IsTradingDay。
+CNT299=$((CNT299 + 1))
+python3 - <<'PY' || fail299 "isEarlyAttributionWindow 缺时区/交易日闸（§299 ②）"
+import pathlib
+s = pathlib.Path("cmd/quant/main.go").read_text(encoding="utf-8")
+assert 'func isEarlyAttributionWindow(now time.Time) bool' in s, "纯函数缺失"
+assert 'now = cntime.In(now)' in s, "缺北京时间归一"
+assert 'data.IsTradingDay(now)' in s, "缺交易日闸"
+PY
+
+# ③ 位置锁：早窗口分支必须在 session := data.CurrentSession(now) 之前（按函数体切段）。
+CNT299=$((CNT299 + 1))
+python3 - <<'PY' || fail299 "早窗口分支未在 CurrentSession 之前（§299 ③）"
+import pathlib
+s = pathlib.Path("cmd/quant/main.go").read_text(encoding="utf-8")
+body = s.split('mainLoop:', 1)[1] if 'mainLoop:' in s else s
+a = body.find('if isEarlyAttributionWindow(now)')
+b = body.find('session := data.CurrentSession(now)')
+assert a >= 0 and b >= 0 and a < b, "早窗口分支必须截获在 CurrentSession 分派之前"
+PY
+
+# ④ 早窗口分支调 TryAsyncRun，且 since 来自 previousDay1500(now)。
+CNT299=$((CNT299 + 1))
+python3 - <<'PY' || fail299 "早窗口未走 TryAsyncRun/追回起点错（§299 ④）"
+import pathlib
+s = pathlib.Path("cmd/quant/main.go").read_text(encoding="utf-8")
+body = s.split('if isEarlyAttributionWindow(now)', 1)[1].split('session := data.CurrentSession(now)', 1)[0]
+assert 'since := previousDay1500(now)' in body, "追回起点非 previousDay1500"
+assert 'e.TryAsyncRun(earlyCtx, since)' in body, "未异步跑完整 Run"
+assert 'engine.WithEarlyAttr(ctx)' in body, "早窗口 ctx 未带保险闸标记"
+PY
+
+# ⑤ previousDay1500 与 SessionPreMarket 同源：main.go 内 15,0,0,0 与 -72 各只一处。
+CNT299=$((CNT299 + 1))
+python3 - <<'PY' || fail299 "追回起点不是单点（§299 ⑤）"
+import pathlib
+s = pathlib.Path("cmd/quant/main.go").read_text(encoding="utf-8")
+assert s.count('15, 0, 0, 0') == 1, "15:00 起点应只在 previousDay1500 一处"
+assert s.count('-72 * time.Hour') == 1, "-72h 应只在 previousDay1500 一处"
+PY
+
+# ⑥ 负锁：不许靠改 sessionPreMarketStart=830 实现早窗口。
+CNT299=$((CNT299 + 1))
+python3 - <<'PY' || fail299 "sessionPreMarketStart 被改（§299 ⑥）"
+import pathlib
+s = pathlib.Path("internal/data/trade_time.go").read_text(encoding="utf-8")
+assert 'sessionPreMarketStart = 830' in s, "禁止改时段常量实现早窗口"
+PY
+
+# ⑦ engine.go 买入块有 earlyAttr 保险闸（同包裸调），paperSignals 在 if 之外；helper 配对存在。
+CNT299=$((CNT299 + 1))
+python3 - <<'PY' || fail299 "早窗口保险闸缺件（§299 ⑦）"
+import pathlib
+h = pathlib.Path("internal/engine/early_attr.go").read_text(encoding="utf-8")
+assert 'func WithEarlyAttr(ctx context.Context)' in h and 'func EarlyAttrOf(ctx context.Context)' in h, "helper 配对缺失"
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert 'if !EarlyAttrOf(ctx)' in e, "买入块缺早窗口保险闸（同包裸调不加 engine. 前缀）"
+body = e.split('if !EarlyAttrOf(ctx)', 1)[1]
+assert 'e.dispatchLiveSource(' in body[:400], "保险闸未包住 dispatchLiveSource"
+assert 'e.paperSignals(' in body, "paperSignals 应在保险闸之外（纸面镜像照常）"
+PY
+
+# ⑧–⑬ 行为腿：逐条单 pattern 跑（go test 的 -run 多 pattern / | 会假绿）。
+# 早窗口 3 例。
+CNT299=$((CNT299 + 1))
+go test ./cmd/quant -run '^TestIsEarlyAttributionWindow$' -count=1 >/dev/null || fail299 "早窗口边界行为腿红（§299 ⑧）"
+CNT299=$((CNT299 + 1))
+go test ./cmd/quant -run '^TestPreviousDay1500MatchesPremarket$' -count=1 >/dev/null || fail299 "追回起点同源行为腿红（§299 ⑨）"
+CNT299=$((CNT299 + 1))
+go test ./internal/engine -run '^TestEarlyAttr' -count=1 >/dev/null || fail299 "ctx 标记配对行为腿红（§299 ⑩）"
+# 跨轮累积 5 例（⑨–⑬ 对应本文档 §5A.6 的 ⑬，这里按实际段内序号展开）。
+for _t299 in TestNewsGateCumulatesPriorRounds TestNewsGateReversalOverridesPrior \
+             TestNewsGateBackToNeutral TestNewsGateRetryPendingKeepsBase \
+             TestNewsGateCrossDayStartsEmpty; do
+	CNT299=$((CNT299 + 1))
+	go test ./internal/engine -run "^${_t299}$" -count=1 >/dev/null || fail299 "跨轮累积行为腿红: ${_t299}（§299 ⑪-⑮）"
+done
+
+[ "${B299_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §299 §EARLY-NEWS-ATTRIB 锁通过（早窗口/保险闸/跨轮累积/行为腿，累计判定点 ${CNT299}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

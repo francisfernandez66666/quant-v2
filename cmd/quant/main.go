@@ -975,6 +975,49 @@ mainLoop:
 		default:
 		}
 		now := time.Now()
+		// §EARLY-NEWS-ATTRIB：早归因窗口先于 CurrentSession 分派——这段 CurrentSession
+		// 返回 SessionClosed，但昨夜积压的新闻必须在这里跑完并落盘，才能赶上 08:45 首烘。
+		if isEarlyAttributionWindow(now) {
+			since := previousDay1500(now) // 与盘前同源：昨日 15:00（周一 72h）
+			log.Printf("[main] 早归因窗口 追回起始=%s", since.Format("01-02 15:04"))
+			engines := registry.All()
+			if len(engines) == 0 {
+				// 尚无账号引擎（懒加载未触发）：5 分钟心跳等账号登录。
+				if !sleepOrStop(ctx, 5*time.Minute) {
+					break mainLoop
+				}
+				continue
+			}
+			// 复用盘前的密集轮次：跑完即排下一轮，2 小时内尽可能多轮 LLM 归因 + D1 打分。
+			// 保险闸：早窗口 ctx 带标记，Run 末尾不投实盘单（internal/engine/early_attr.go）。
+			earlyCtx := engine.WithEarlyAttr(ctx)
+			for _, e := range engines {
+				if e.TryAsyncRun(earlyCtx, since) {
+					log.Printf("[main] 早归因异步引擎已触发 (账号 %s)", e.UserID())
+				} else {
+					log.Printf("[main] 早归因异步引擎仍在运行 (账号 %s)", e.UserID())
+				}
+			}
+			// 等所有账号异步跑完再立即排下一轮（与盘前同一忙等节奏，500ms 轮询）。
+			for {
+				allIdle := true
+				for _, e := range engines {
+					if !e.AsyncIdle() {
+						allIdle = false
+						break
+					}
+				}
+				if allIdle {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					break mainLoop
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+			continue // 立即下一轮，不 sleep
+		}
 		session := data.CurrentSession(now)
 		since, ok := sinceForSession(session, now)
 		if ok {
@@ -1136,6 +1179,38 @@ func anyNewNews(engines []*engine.Engine) bool {
 	return false
 }
 
+// §EARLY-NEWS-ATTRIB（owner 2026-12-03）：早归因窗口起点 06:30、终点 08:30。
+// 目的：把昨夜 15:00 后发布的新闻在 08:45 首次自动烘入前完成归因 + D1 打分 +
+// news_gate_today.json 落盘，让利好/D1/N 形机会池赶上当日首次烘焙。
+// 这是主循环专属分支，不改 data.CurrentSession/IsActiveSession（那些驱动打分、
+// 下单与载体 session_windows，改一个数字就牵动一大片）。
+const (
+	earlyAttrStartMin = 6*60 + 30 // 06:30
+	earlyAttrEndMin   = 8*60 + 30 // 08:30（接 SessionPreMarket 起点）
+)
+
+// isEarlyAttributionWindow 判当前是否落在早归因窗口（交易日 06:30–08:30，北京时间）。
+// 用分钟制（Hour()*60+Minute()）而非 CurrentSession 的 HHMM 制，两段各自自洽；
+// 时区统一走 cntime.In，与本进程强制的 Asia/Shanghai 同源。
+func isEarlyAttributionWindow(now time.Time) bool {
+	now = cntime.In(now)
+	if !data.IsTradingDay(now) {
+		return false
+	}
+	m := now.Hour()*60 + now.Minute()
+	return m >= earlyAttrStartMin && m < earlyAttrEndMin
+}
+
+// previousDay1500 盘前/早窗口共用的追回起点：昨日 15:00，周一追到周五 15:00（-72h）。
+// 抽成单点：盘前改起点时早窗口自动跟随，不会出现两处口径分叉。
+func previousDay1500(now time.Time) time.Time {
+	since := time.Date(now.Year(), now.Month(), now.Day(), 15, 0, 0, 0, now.Location())
+	if now.Weekday() == time.Monday {
+		return since.Add(-72 * time.Hour)
+	}
+	return since.Add(-24 * time.Hour)
+}
+
 // sinceForSession 根据市场时段计算新闻追回起始时间：
 // - 盘前：追回昨日收盘后的新闻（周一追回周五收盘后）
 // - 午前：追回上午收盘后的新闻
@@ -1144,13 +1219,7 @@ func anyNewNews(engines []*engine.Engine) bool {
 func sinceForSession(session data.MarketSession, now time.Time) (time.Time, bool) {
 	switch session {
 	case data.SessionPreMarket:
-		since := time.Date(now.Year(), now.Month(), now.Day(), 15, 0, 0, 0, now.Location())
-		if now.Weekday() == time.Monday {
-			since = since.Add(-72 * time.Hour)
-		} else {
-			since = since.Add(-24 * time.Hour)
-		}
-		return since, true
+		return previousDay1500(now), true // §EARLY-NEWS-ATTRIB：与早窗口同源
 	case data.SessionPreAfternoon:
 		return time.Date(now.Year(), now.Month(), now.Day(), 11, 30, 0, 0, now.Location()), true
 	case data.SessionMorningTrade, data.SessionAfternoonTrade:

@@ -5678,7 +5678,12 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 			e.riskPoolShadowReadout()
 			// §C1-V2 概念库每日同步（异步；rules.concept.enabled=false 时零操作）。
 			e.maybeSyncConcepts()
-			e.dispatchLiveSource(buys, e.snapshotQuotes(), false, time.Now(), true)
+			// §EARLY-NEWS-ATTRIB（owner 2026-12-03）：早归因窗口只做归因/打分/落盘，
+			// 不投实盘单、也不烧掉当日唯一影子读数行（留给 08:30 正式盘前轮）。
+			// 与 qmt.enabled 硬闸是"与"关系，不是替代；非早窗口 ctx 无标记，行为逐字不变。
+			if !EarlyAttrOf(ctx) {
+				e.dispatchLiveSource(buys, e.snapshotQuotes(), false, time.Now(), true)
+			}
 			// §统一纪律·买入确认：主循环也喂全量活跃买入信号（非仅翻转），持续性确认由
 			// 信号控制器 paper 通道在 registry 分发时统一裁定（旧 paper 内嵌状态机已删除）。
 			e.paperSignals(buys, nil, e.snapshotQuotes(), roundSellMode)
