@@ -35243,9 +35243,13 @@ import pathlib
 s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
 assert "func sameTradingDay(" in s, "跨日判据缺失"
 assert "!sameTradingDay(at, time.Now())" in s
-body = s.split("func handlePositionsAdvice(", 1)[1].split("\n}", 1)[0] if "func handlePositionsAdvice(" in s else s
-assert "len(positions) == 0" not in body, "手动账模式空持仓早退必须删掉"
-assert "cached_at" in s, "缓存时刻必须落响应"
+# 2026-12-04 复查补丁：原锁取的函数名 handlePositionsAdvice 在仓里根本不存在，
+# `if ... else s` 让它退化成"全文件扫描"——把早退写进任何别的函数也会绿。
+# 改用真名 handleRealAdvice 并按函数体切片判，缺函数本身即红。
+assert "func (s *Server) handleRealAdvice(" in s, "建议端点真函数必须在册"
+body = s.split("func (s *Server) handleRealAdvice(", 1)[1].split("\nfunc ", 1)[0]
+assert "len(positions) == 0" not in body, "handleRealAdvice 内手动账空持仓早退必须删掉"
+assert "cached_at" in body, "cached_at 必须由 handleRealAdvice 落响应（不是别处碰巧出现）"
 PY
 CNT301=$((CNT301 + 1))
 go test ./internal/server -run '^TestSameTradingDay$' -count=1 >/dev/null || fail301 "同交易日判据红（§301 ⑫）"
@@ -35365,15 +35369,19 @@ assert "MarketDelta" not in s.split("if bearMode {", 1)[1].split("\n\tswitch {",
 PY
 
 # ④ 负锁：判据常量与 3 天滞回本批不许动
+# 2026-12-04 复查补丁：原锁用 `git diff internal/config/config.go` ——提交后工作区干净恒绿，
+# 且四个侧策略常量根本不在这个文件（在 carrier_knobs.go）⇒ 双重假绿。
+# 改成按**真文件的真值**等锁：值对了才绿，改任何一个数都红，与提交状态无关。
 CNT302=$((CNT302 + 1))
 python3 - <<'PY' || fail302 "本批改了判据常量/滞回（§302 ④）"
-import subprocess, pathlib
-d = subprocess.run(["git", "diff", "--", "internal/config/config.go"], capture_output=True, text=True).stdout
-for k in ("MinStayDays", "carrierSideFlowStrongDelta", "carrierSideFlowSlopeStep",
-          "carrierSideInflowVolMin", "carrierSideInflowFadeDelta"):
-    assert k not in d, "判据常量 " + k + " 不许在本批改变"
-s = pathlib.Path("internal/research/market_state.go").read_text(encoding="utf-8")
-assert "MinStayDays int" in s and "MinStayDays: 3," in s, "三日滞回出厂值必须在册"
+import pathlib
+k = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+for name, val in (("carrierSideFlowStrongDelta", "0.50"), ("carrierSideFlowSlopeStep", "0.15"),
+                  ("carrierSideInflowVolMin", "1.0"), ("carrierSideInflowFadeDelta", "0.20")):
+    line = next((x for x in k.splitlines() if x.lstrip().startswith(name)), "")
+    assert line.rstrip().endswith(val), "判据常量 " + name + " 被改成 " + repr(line) + "（应 " + val + "）"
+m = pathlib.Path("internal/research/market_state.go").read_text(encoding="utf-8")
+assert "MinStayDays int" in m and "MinStayDays: 3," in m, "三日滞回出厂值必须在册"
 PY
 
 # ⑤ 两个口径变更开关本批不许上（§3.4 是 owner 明确后才做的独立议题；缺键即关）
@@ -35471,9 +35479,22 @@ PY
 CNT303=$((CNT303 + 1))
 python3 - <<'PY' || fail303 "两条写口缺列（§303 ③）"
 import pathlib
-for f in ("internal/store/manual_book.go", "internal/store/manual_adjust.go"):
-    s = pathlib.Path(f).read_text(encoding="utf-8")
-    assert "anchor_price" in s and "highest_price" in s and "anchor_source" in s, f + " 缺锚点列"
+# 2026-12-04 复查补丁：原锁只判"文件里含三列字符串"，而 manual_positions 实际有三处 INSERT
+# （PutManualPositions / writeManualPosition / RestoreManualPositionsFromSnapshot）。
+# 改为按两个主写口的函数体切片判真列清单；第三处是快照恢复（快照表本就不存三列），
+# 单独加负锁禁止它顺手带锚点列（那会把快照的空锚点写回去覆盖真值）。
+mb = pathlib.Path("internal/store/manual_book.go").read_text(encoding="utf-8")
+ma = pathlib.Path("internal/store/manual_adjust.go").read_text(encoding="utf-8")
+for fn, src in (("PutManualPositions", mb), ("writeManualPosition", ma)):
+    assert "func (d *DB) " + fn + "(" in src, fn + " 必须在册"
+    body = src.split("func (d *DB) " + fn + "(", 1)[1].split("\n}", 1)[0]
+    ins = body.split("INSERT INTO manual_positions", 1)[1].split("VALUES", 1)[0] if "INSERT INTO manual_positions" in body else ""
+    for col in ("anchor_price", "highest_price", "anchor_source"):
+        assert col in ins, fn + " 的 INSERT 缺列 " + col
+rb = mb.split("func (d *DB) RestoreManualPositionsFromSnapshot(", 1)[1].split("\nfunc ", 1)[0]
+rins = rb.split("INSERT INTO manual_positions", 1)[1].split("ON CONFLICT", 1)[0] if "INSERT INTO manual_positions" in rb else ""
+for col in ("anchor_price", "highest_price", "anchor_source"):
+    assert col not in rins, "快照恢复不许写 " + col + "（快照表不存这三列，写了等于用空值覆盖真值）"
 PY
 
 # ④ 全量重提冻结：DO UPDATE 的 anchor_price 必须走 COALESCE(NULLIF(...))
