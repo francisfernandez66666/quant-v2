@@ -264,7 +264,11 @@ def persist_account_state(uid, work):
 #   ② 只烘 `market?全部:accounts`；
 #   ③ 收尾按 seq 比对后**重写剩余条目**（原子 rename）。
 #
-# 幂等：`taken.seq >= current.seq` 直接退（同一 intent 重复触发不重烘）。
+# 幂等：**这条 seq 已经没有待处理项**才直接退（`taken.seq > current.seq` 或
+# `taken.seq == current.seq` 且 market/accounts 都已落下）。旧写法是 `taken.seq >= current.seq`
+# 一律退，它把"先记后做 + 进程中途被杀"变成**永久吞请求**：taken 已推进、活没干、之后每次
+# 触发都 skip（2026-12-04 08:37 现场：taken=4 / 脏表 seq=4 / 08:45 那轮常规烘焙兜住了数据，
+# 所以只看读数是看不出来的）。边沿触发下重来是有界的：一次写只触发一次，systemd 不会并发起两个。
 # **绝不"先删后处理"**：烘焙失败时删掉条目＝那次请求被静默丢掉，而读面上只剩"没有待处理"。
 URGENT_PATH = os.path.join(DATA_DIR, "carrier_urgent.json")
 URGENT_TAKEN = os.path.join(DATA_DIR, "carrier_urgent.taken.json")
@@ -283,6 +287,18 @@ def urgent_pending(doc, taken):
     return remaining
 
 
+def urgent_has_pending(doc):
+    """脏表里还有没有未处理的意图：market 广播位，或 accounts 里还有账号。
+
+    §URGENT-EDGE 2026-12-04：这是"被打断也要能重来"的唯一依据。成功收尾会把这两位都落下
+    （`urgent_pending`），所以"taken 已推进、但表里仍有待处理项"只可能是上一次跑到一半没了
+    —— 此时必须重来，不能按 seq 相等就退。
+    """
+    if bool((doc or {}).get("market")):
+        return True
+    return any(isinstance(u, str) and u for u in ((doc or {}).get("accounts") or []))
+
+
 def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
     """A7-12 的唯一入口：返回 (rc, done_uids)。"""
     doc = read_urgent()
@@ -291,10 +307,14 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
     if seq <= 0:
         print("FANOUT_URGENT idle reason=no_seq")
         return 0, []
-    if int(taken.get("seq") or 0) >= seq:
+    tseq = int(taken.get("seq") or 0)
+    # 只有"更新的 seq"或"这条 seq 已无待处理项"才算做完；见文件头关于 12-04 08:37 的说明。
+    if tseq > seq or (tseq == seq and not urgent_has_pending(doc)):
         print("FANOUT_URGENT skip reason=already_taken taken_seq=%s seq=%s"
               % (taken.get("seq"), seq))
         return 0, []
+    if tseq == seq:
+        print("FANOUT_URGENT resume seq=%s（上次记录已推进但仍有待处理项：按未完成重来）" % seq)
     market = bool(doc.get("market"))
     wanted = [u for u in (doc.get("accounts") or []) if isinstance(u, str)]
     target = accounts if market else [u for u in accounts if u in wanted]
@@ -316,12 +336,21 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
         keep["accounts"] = failed
         keep["market"] = market
         keep["seq"] = seq
-        atomic_json(URGENT_PATH, keep)
+        # ★ 2026-12-04 §URGENT-EDGE：`.path` 已改 `PathModified=`（边沿触发）⇒ **这里写一次就是
+        #   再触发一次**。反复失败时若无条件重写，几秒内就能把 `.path` 打成
+        #   unit-start-limit-hit（12-03 23:00 就是这个形态，只是当时由 PathExists 电平反复点火）。
+        #   所以只在盘上内容与待处理内容**实质不同**时才写：保留语义不变（pending 就在文件里），
+        #   但同样的内容不会自激。下一轮由 retry timer（13:00-15:59 每 30s）或下一次引擎写入带来。
+        cur = read_urgent()
+        rewrote = cur != keep
+        if rewrote:
+            atomic_json(URGENT_PATH, keep)
         try:
             os.remove(URGENT_TAKEN)
         except OSError:
             pass
-        print("FANOUT_URGENT fail kept=%s" % ",".join(failed))
+        print("FANOUT_URGENT fail kept=%s rewrite=%s"
+              % (",".join(failed), "yes" if rewrote else "no"))
         return 1, target
     # ③ 成功：按 seq 比对后重写剩余条目（期间别人又写了新 seq ⇒ 保留新的那份）。
     now_doc = read_urgent()
@@ -344,7 +373,10 @@ def bake_one(uid, timeout_sec, extra_args):
         "OWNER_UID": uid,
         "ACCOUNT_UID": uid,
     })
-    cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid] + list(extra_args)
+    cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid, "--no-pregen"] + list(extra_args)
+    # ★ `--no-pregen`：单账号预算 300s，而烘内 pregen 实测 277s（12-04 08:32 现场被砍在 300s）。
+    #   precalc / sector_map 是**全局一次**的活，由 pregen(08:35) / sector-map(08:20) timer 产出，
+    #   staging 会把当天那份一起拷进来 ⇒ 子进程不再重复跑。
     print("FANOUT_ACCOUNT uid=%s build=%s" % (uid, work))
     try:
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_sec)

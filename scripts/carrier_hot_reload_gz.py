@@ -1343,9 +1343,11 @@ def side_policy_deferred_ok():
 def _clear_side_policy_req(req_id):
     """撤掉"已经处理完"的那份 req（只撤 request_id 相同的，不能顺手删更新的请求）。
 
-    为什么必须撤：`.path` 是 `PathExists=`（level-triggered），只要文件在，systemd 就会在
+    为什么必须撤：旧 `.path` 是 `PathExists=`（level-triggered），只要文件在，systemd 就会在
     每次 service 退出后立刻再触发一次；不撤的话 10 分钟就能把 `.path` 打成
-    unit-start-limit-hit（2026-11-27 现场 13:27:05）。"""
+    unit-start-limit-hit（2026-11-27 现场 13:27:05）。**2026-12-04 §URGENT-EDGE 起 `.path` 改盯
+    根级脏表且用 `PathModified=`（边沿触发），但撤 req 的语义保持不变**——留着已处理的 req
+    只会让下一轮再走一遍 deferred 判定，没有收益。"""
     current = _read_json(SIDE_POLICY_REQ, {}) or {}
     if str(current.get("request_id") or "") != str(req_id):
         return
@@ -1919,6 +1921,15 @@ def _main_impl():
     ap.add_argument("--bake-only", action="store_true", help="bake artifact and stage publish intent, do not publish manifest")
     ap.add_argument("--publish-only", action="store_true", help="publish the staged intent from the previous bake-only run")
     ap.add_argument("--urgent-side-policy", action="store_true", help="process 13:00 side-policy request immediately")
+    # §URGENT-EDGE 2026-12-04：fan-out 子进程带这个开关。原因不是"省时间"，是**结构性超时**：
+    # 下面那两条自动补推（pregen 900s 预算 / sector_map 600s 预算）跑在**本账号的 staging 树**里，
+    # 实测 pregen 单跑 277s，而 fan-out 的单账号预算是 300s ⇒ 只要 precalc 当天的行还没到位，
+    # 这次加急就**必然**被 FANOUT_ACCOUNT_TIMEOUT 砍掉（12-04 08:32 现场：砍在 300s，
+    # 同一时刻 08:35 的 pregen timer 也在跑同一份数据，两边互相拖）。
+    # 这两步本来就是**全局一次**的活（`quant-carrier-pregen.timer` 08:35 / `quant-sector-map.timer` 08:20），
+    # 而 staging 会把主构建树当天的 precalc / sector_map 一起拷进来 ⇒ 这里跳过不丢数据。
+    ap.add_argument("--no-pregen", action="store_true",
+                    help="skip the in-bake pregen/sector-map top-ups (fan-out children; owned by their own timers)")
     # §POSITION-LAYER A1-1：本进程服务的账号。值在 import 期已由 `_early_account_uid`
     # 解析过（路径常量都按它拼好了），这里只是为了 argparse 认识这个开关、并在
     # 两处取值不一致时出声——静默取"没传的那一半"会让产物发到别人的命名空间。
@@ -1961,7 +1972,7 @@ def _main_impl():
     except Exception as exc:  # noqa: BLE001 - 同步失败不许阻断载体烘焙
         print("HOTRELOAD_GATEWAY_SYNC_FAIL %s" % exc.__class__.__name__)
 
-    if not args.urgent_side_policy:
+    if not args.urgent_side_policy and not args.no_pregen:
         # §B 自动补推（2026-11-11 owner 要求）：precalc 缺当日 / 覆盖率<80% ⇒ 自动补跑一次
         # pregen（限频：每小时最多一次，重试时间戳落 precalc_retry_ts），失败不阻断热更
         # （pregen 自带 ntfy 通知与连续失败计数）。

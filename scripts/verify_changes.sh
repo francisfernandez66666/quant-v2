@@ -27743,7 +27743,7 @@ checks = [
     ('internal/engine/side_policy_flow.go', 'urgentWritten', 'urgent 同日去重'),
     ('internal/engine/side_policy_flow.go', 'e.sideFlow.reset(day)', '按日复位'),
     ('scripts/carrier_hot_reload_gz.py', 'fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)', '热更互斥锁'),
-    ('scripts/carrier_hot_reload_gz.py', 'if not args.urgent_side_policy:', '加急跳慢腿'),
+    ('scripts/carrier_hot_reload_gz.py', 'if not args.urgent_side_policy and not args.no_pregen:', '加急跳慢腿'),
     ('scripts/carrier_hot_reload_gz.py', '"side_policy": side_digest', 'side policy 进 sha'),
     ('scripts/carrier_hot_reload_gz.py', 'or bool(side_changed)', 'side policy 进 intraday_priority'),
     ('scripts/carrier_hot_reload_gz.py', 'return r.returncode == 0', 'SSH 明确 rc'),
@@ -27799,12 +27799,30 @@ pathu=Path('deploy/gz-ubuntu/quant-carrier-side-policy.path').read_text()
 # 那条收窄本身让朋友账号的 13:00 加急永不消费。现在两处都盯 /var/lib/quant-trading-v2/carrier_urgent.json，
 # 并且 service 跑的是 fan-out 的 --urgent 分支（消费脏表、按 seq 幂等）。
 _want239='/var/lib/quant-trading-v2/carrier_urgent.json'
+_strip239=lambda txt: "\n".join(l for l in txt.splitlines() if not l.lstrip().startswith("#"))
 if ('--urgent' not in service or 'carrier_bake_fanout_gz.py' not in service
-        or 'Restart=on-failure' not in service
         or ('ConditionPathExists=' + _want239) not in service):
     missing.append('urgent_service')
-if ('PathExists=' + _want239) not in pathu:
+# 2026-12-04 §URGENT-EDGE（第二半）：`Restart=on-failure` 必须**不在**（剥注释再判——注释里点名它不算）。
+#   oneshot 的失败重启计入 StartLimit，快速失败 5 次/2.5 分钟就把服务打成 start-limit-hit，
+#   而服务被限流时 `.path` 一起 failed ⇒ 加急通道整天静默。重试归 retry timer 与 30 分钟常规烘焙。
+if 'Restart=' in _strip239(service):
+    missing.append('urgent_service_self_restart_back')
+if not Path('deploy/gz-ubuntu/quant-carrier-side-policy.service').is_file():
+    missing.append('unit:quant-carrier-side-policy.service')
+if ('cur = read_urgent()' not in Path('scripts/carrier_bake_fanout_gz.py').read_text(encoding='utf-8')):
+    missing.append('urgent_fail_rewrite_guarded')
+# 2026-12-04 §URGENT-EDGE：.path 必须是**边沿触发**（PathModified）。
+#   `PathExists=` + 常驻脏表 = 每次 service 退出立刻重触发，一秒 5 连发即 unit-start-limit-hit
+#   （12-03 23:00 现场，两个 unit 双双 failed、加急通道静默死掉）。
+if ('PathModified=' + _want239) not in _strip239(pathu):
     missing.append('urgent_path_root_table')
+if ('PathExists=' + _want239) in _strip239(pathu):
+    missing.append('urgent_path_level_trigger_back')
+# StartLimit 两键必须待在 [Unit]：写在 [Service] 里 systemd 会忽略（打 Unknown key name），
+# 退回默认 5 次/10 秒 —— 那是 12-03 限流的另一半原因。
+if 'StartLimitIntervalSec' in _strip239(service).split('[Service]', 1)[-1]:
+    missing.append('startlimit_in_service_section')
 if 'PathExistsGlob=' in pathu or 'ConditionPathExistsGlob=' in service:
     missing.append('urgent_unit_glob_back')
 _act239=lambda txt: "\n".join(l for l in txt.splitlines() if not l.lstrip().startswith("#"))
@@ -27981,8 +27999,11 @@ go test ./internal/server -run 'TestFlowStatusSidePolicy' -count=1 >/dev/null 2>
 CNT239=$((CNT239 + 1))
 UNITP239=$(cat deploy/gz-ubuntu/quant-carrier-side-policy.path || true)
 UNITS239=$(cat deploy/gz-ubuntu/quant-carrier-side-policy.service || true)
-grep_q "PathExists=/var/lib/quant-trading-v2/carrier_urgent.json" UNITP239 F || \
+grep_q "PathModified=/var/lib/quant-trading-v2/carrier_urgent.json" UNITP239 F || \
 	fail239 "A7 .path 没盯根级脏表（§239 ㊱）"
+if grep_q "PathExists=/var/lib/quant-trading-v2/carrier_urgent.json" UNITP239 F; then
+	fail239 "负锁：PathExists 电平触发回潮（§239 ㊱ / §URGENT-EDGE 2026-12-04）"
+fi
 grep_q "ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json" UNITS239 F || \
 	fail239 "A7 .service 条件不是根级脏表（§239 ㊱）"
 grep_q "carrier_bake_fanout_gz.py --urgent" UNITS239 F || \
@@ -34112,15 +34133,22 @@ import pathlib
 p = pathlib.Path("deploy/gz-ubuntu/quant-carrier-side-policy.path").read_text(encoding="utf-8")
 v = pathlib.Path("deploy/gz-ubuntu/quant-carrier-side-policy.service").read_text(encoding="utf-8")
 act = "\n".join(l for l in v.splitlines() if not l.lstrip().startswith("#"))
-assert "PathExists=/var/lib/quant-trading-v2/carrier_urgent.json" in p
+pact = "\n".join(l for l in p.splitlines() if not l.lstrip().startswith("#"))
+assert "PathModified=/var/lib/quant-trading-v2/carrier_urgent.json" in pact
+assert "PathExists=/var/lib/quant-trading-v2/carrier_urgent.json" not in pact, \
+    "PathExists 电平触发回潮：常驻脏表会在 service 退出后反复触发到 unit-start-limit-hit"
 assert "ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json" in act
 assert "carrier_bake_fanout_gz.py --urgent" in act
-pact = "\n".join(l for l in p.splitlines() if not l.lstrip().startswith("#"))
 assert "PathExistsGlob=" not in pact and "PathExistsGlob=" not in act
 assert "side_policy_urgent.req" not in pact and "side_policy_urgent.req" not in act
 PY
 
 # ⑦ 消费方：先记 taken 后动手 / seq 幂等 / 失败保留 / 新 seq 保留（行为腿）。
+#   §URGENT-EDGE 2026-12-04（第二半，消费侧）：`taken` 是**先记后做**，进程被 kill（部署重启 /
+#   手工停）时它已推进、脏表却没清；旧判据 `taken.seq >= seq` 会把这条请求**永久 skip**
+#   —— 12-04 08:37 现场就是 taken=4 / 脏表 seq=4，靠 08:45 那轮常规烘焙兜住了数据，只看读数
+#   完全看不出来。现在只有"更新的 seq，或这条 seq 已无待处理项"才退；重来有界（边沿触发，
+#   systemd 不并发起两个），且必须打 `resume` 读数把 skip 与 resume 分开。
 CNT291=$((CNT291 + 1))
 python3 - <<'PY' || fail291 "脏表消费语义缺件（§291 ⑦）"
 import pathlib
@@ -34128,10 +34156,25 @@ s = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8"
 assert 'URGENT_PATH = os.path.join(DATA_DIR, "carrier_urgent.json")' in s
 assert 'URGENT_TAKEN = os.path.join(DATA_DIR, "carrier_urgent.taken.json")' in s
 assert "def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):" in s
-assert "if int(taken.get(\"seq\") or 0) >= seq:" in s, "缺 seq 幂等短路"
+assert "def urgent_has_pending(doc):" in s, "缺'还有没有待处理项'判据"
+_body = s.split("def consume_urgent(")[1].split("\ndef ")[0]
+assert "if tseq > seq or (tseq == seq and not urgent_has_pending(doc)):" in _body, \
+    "跳过条件必须区分'已收尾'与'上次被打断'（旧 taken.seq >= seq 会把中断变成永久丢请求）"
+assert ">= seq" not in _body, "旧判据 taken.seq >= seq 回潮＝中断即丢请求"
+assert 'print("FANOUT_URGENT resume seq=%s' in _body, "重来时必须有读数（否则分不清 skip 与 resume）"
 assert 'keep["accounts"] = failed' in s, "失败时没把失败账号留在脏表里"
+# §URGENT-EDGE 2026-12-04：边沿触发下"失败重写"会再触发一次，所以只能在与盘上内容不同时写。
+assert "cur = read_urgent()" in s and "rewrote = cur != keep" in s, \
+    "失败分支无条件重写脏表 ⇒ 连续失败会自激到 unit-start-limit-hit"
 assert "if int(now_doc.get(\"seq\") or 0) > seq:" in s, "烘焙期间的新请求会被覆盖"
 assert "atomic_json(URGENT_TAKEN" in s
+_t = pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").read_text(encoding="utf-8")
+for _name in ("test_settled_seq_is_not_baked_twice",
+              "test_killed_mid_run_is_retried_on_the_same_seq",
+              "test_killed_mid_run_with_accounts_only_is_retried"):
+    # 判据必须带 `(self):` —— 只判 `def name` 时改名成 `..._DISABLED` 仍然命中前缀，
+    # 这条锁就成了摆设（2026-12-04 塞雷实测：只判前缀时改红为绿）。
+    assert ("def " + _name + "(self):") in _t, "缺行为腿 " + _name
 PY
 CNT291=$((CNT291 + 1))
 G291_PY_RC=0

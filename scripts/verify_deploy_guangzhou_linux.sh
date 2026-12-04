@@ -219,6 +219,25 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     probe "daily_bars_leg" 1 "state=${v:-missing} script=${sc}（日线日更腿未挂载：本地均量每天缺一根）"
   fi
 
+  # 第 23 条探针（2026-12-04 §URGENT-EDGE）：开盘/13:00 加急的**触发腿**必须在位。
+  # 事故形态（12-03 23:00 现场）：`.path` 用 `PathExists` 盯一张常驻脏表 ⇒ 服务每退一次立刻重触发，
+  # 一秒连发 5 次 ⇒ `unit-start-limit-hit` ⇒ `.path` 自己 failed（不再监听）⇒ 加急通道整天静默，
+  # 而 30 分钟一轮的常规烘焙把症状伪装成"只是慢"（当天 06:42 的 seq=4 一直没被消费）。
+  # 判据三条：① `.path` 在 active ② `Result=success`（failed / start-limit-hit 都红）
+  # ③ 盘上 unit 仍是 `PathModified`（回退成电平触发即红，判据看**装到盘上的**文件而不是仓库那份）。
+  v="$(get SIDEPOLICY_PATH)"
+  res="$(get SIDEPOLICY_PATH_RESULT)"
+  mode="$(get SIDEPOLICY_PATH_MODE)"
+  if [ "$v" != "active" ]; then
+    probe "side_policy_urgent" 1 "path_state=${v:-missing} result=${res:-unknown} mode=${mode:-unknown}（加急触发腿不在位：13:00/开盘加急只能等 30 分钟常规烘焙）"
+  elif [ "$res" != "success" ]; then
+    probe "side_policy_urgent" 1 "path_state=$v result=${res:-unknown} mode=${mode:-unknown}（unit 已进失败态：start-limit-hit 后 .path 不再监听，脏表会一直堆着）"
+  elif [ "$mode" != "PathModified" ]; then
+    probe "side_policy_urgent" 1 "path_state=$v result=$res mode=${mode:-unknown}（盘上是电平触发：常驻脏表会把 .path 打成 start-limit-hit）"
+  else
+    probe "side_policy_urgent" 0 "path_state=$v result=$res mode=$mode"
+  fi
+
   # 第 20 条探针（2026-12-02 §POSITION-LAYER A4-4）：多账号载体面齐全性。
   # 1:N 之后"发版成功"不等于"每个账号的载体都在"：某个账号的 manifest 在、产物没落
   # （或 sha 对不上）时，那台盒子会一直拉 404 而**云端一切读数正常**——这正是要发版盯的形态。
@@ -284,6 +303,9 @@ DAILYBASIC_ROWS=0
 DAILY_BARS_TIMER=active
 DAILY_BARS_NEXT=n/a
 DAILY_BARS_SCRIPT=yes
+SIDEPOLICY_PATH=active
+SIDEPOLICY_PATH_RESULT=success
+SIDEPOLICY_PATH_MODE=PathModified
 DISK_GC_TIMER=active
 DISK_GC_NEXT=n/a
 DISK_GC_SCRIPT=yes
@@ -297,11 +319,16 @@ CARRIER_OWNER_HOST=10.77.0.2"
   MUTATE="unit_quant"
   run_probes "$GREEN"
   MUTATED_FAIL="$FAIL"
-  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ]; then
-    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL"
+  # 第二枚反证（2026-12-04 §URGENT-EDGE）：把盘上触发方式改回电平触发，第 23 探针必须红。
+  PASS=0; FAIL=0; FAILED_IDS=""
+  MUTATE="none"
+  run_probes "$(printf '%s\n' "$GREEN" | sed 's/^SIDEPOLICY_PATH_MODE=.*/SIDEPOLICY_PATH_MODE=PathExists/')"
+  LEVEL_TRIGGER_FAIL="$FAIL"
+  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ] && [ "$LEVEL_TRIGGER_FAIL" -eq 1 ]; then
+    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s level_trigger_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL"
     exit 0
   fi
-  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL"
+  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s level_trigger_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL"
   exit 1
 fi
 
@@ -371,6 +398,13 @@ emit DISK_GC_TIMER "$DISK_GC_TIMER"
 DISK_GC_NEXT="$(systemctl list-timers quant-disk-gc.timer --no-pager --no-legend 2>/dev/null | head -1 | awk '{print $2" "$3}')"
 emit DISK_GC_NEXT "${DISK_GC_NEXT:-none}"
 if [ -x /opt/quant/bin/quant-disk-gc.sh ]; then emit DISK_GC_SCRIPT yes; else emit DISK_GC_SCRIPT no; fi
+# 第 23 探针（2026-12-04 §URGENT-EDGE）：加急触发腿的三条读数。
+# mode 取**装到盘上**的 unit 文件里 `Path*` 键名（不是仓库那份）——回退成 PathExists 要当场看得见。
+SIDEPOLICY_PATH="$(systemctl is-active quant-carrier-side-policy.path 2>/dev/null || echo missing)"
+emit SIDEPOLICY_PATH "$SIDEPOLICY_PATH"
+emit SIDEPOLICY_PATH_RESULT "$(systemctl show quant-carrier-side-policy.path -p Result --value 2>/dev/null || echo unknown)"
+_side_mode="$(sudo -n grep -hoE '^Path[A-Za-z]*' /etc/systemd/system/quant-carrier-side-policy.path 2>/dev/null | head -1 || true)"
+emit SIDEPOLICY_PATH_MODE "${_side_mode:-none}"
 # 第 20 探针（§POSITION-LAYER A4-4）：逐账号 manifest + 本账号命名空间产物 sha。
 sudo -n python3 - <<'PY' 2>/dev/null
 import glob, hashlib, json, os

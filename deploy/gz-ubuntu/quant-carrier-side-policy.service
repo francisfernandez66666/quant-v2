@@ -1,5 +1,5 @@
 # quant-carrier-side-policy.service — §POSITION-LAYER A7-11/A7-12（2026-12-02）：
-# 根级脏表的**消费方**（oneshot，失败重试）。
+# 根级脏表的**消费方**（oneshot；失败不清空、不自重启，重试交给 timer）。
 #
 # 与 11-27 那版的区别：不再"只发布 owner 的载体"，而是跑多账号 fan-out 的 `--urgent` 分支：
 # 读 `carrier_urgent.json` → 快照 seq 到 `carrier_urgent.taken.json` → 只烘
@@ -11,16 +11,24 @@
 Description=Consume the root carrier urgent dirty table (multi-account bake)
 After=network-online.target
 ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json
+# ★ 2026-12-04 §URGENT-EDGE：StartLimit 两键**必须**在 [Unit]。写在 [Service] 里 systemd 只打
+#   "Unknown key name 'StartLimitIntervalSec' in section 'Service', ignoring." 然后按默认
+#   5 次/10 秒限流——这是 12-03 23:00 那次 unit-start-limit-hit 的第二半原因。
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/carrier_bake_fanout_gz.py --urgent
 Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
 Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
-Restart=on-failure
-RestartSec=30s
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# ★ 2026-12-04 §URGENT-EDGE：这里**故意不给 `Restart=on-failure`**。
+#   `Type=oneshot` 的失败重启会被计入 StartLimit：一次快速失败（不是 300s 超时那种）在 30 秒
+#   间隔下 5 次就能把服务打成 `start-limit-hit`，而服务被限流时**`.path` 单元一起 failed**
+#   （12-03 23:00 就是这样把整条加急通道弄死的）。失败的重试职责属于：
+#   ① `quant-carrier-side-policy-retry.timer`（13:00–15:59 每 30 秒）② 30 分钟一轮的常规烘焙。
+#   两条都是**串行**触发，不会在 1 秒内排队 5 次，也就永远打不满 StartLimit。
+#   失败时脏表原样留着（消费方只在内容真的变化时才重写），`.path` 继续等着下一次写。
 
 [Install]
 WantedBy=multi-user.target

@@ -442,7 +442,13 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                      "quant-carrier-side-policy-retry.timer"):
             self.assertTrue(os.path.isfile(os.path.join(base, name)), name)
         service = open(os.path.join(base, "quant-carrier-side-policy.service"), encoding="utf-8").read()
-        self.assertIn("Restart=on-failure", service)
+        # §URGENT-EDGE 2026-12-04：oneshot 的失败自重启会计入 StartLimit，5 次/2.5 分钟就把
+        # 服务打成 start-limit-hit，而服务被限流时 .path 一起 failed（加急通道整天静默）。
+        # 重试职责属于 retry timer（13:00–15:59 每 30 秒）与 30 分钟常规烘焙，二者都是串行触发。
+        _active = "\n".join(l for l in service.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("Restart=", _active)
+        self.assertIn("StartLimitIntervalSec=300", _active.split("[Service]")[0])
+        self.assertIn("StartLimitBurst=5", _active.split("[Service]")[0])
         # 系统日历的秒级 /30 只重复当前分钟；小时通配才是真正的每 30 秒重试窗。
         timer = open(os.path.join(base, "quant-carrier-side-policy-retry.timer"), encoding="utf-8").read()
         for hour in ("13", "14", "15"):
@@ -463,7 +469,9 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         with open(os.path.join(deploy, "quant-carrier-side-policy.service"), encoding="utf-8") as fh:
             svc_unit = fh.read()
         active = "\n".join(l for l in svc_unit.splitlines() if not l.lstrip().startswith("#"))
-        self.assertIn("PathExists=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
+        self.assertIn("PathModified=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
+        # §URGENT-EDGE 2026-12-04：PathExists 是电平触发，常驻脏表会把它打成 unit-start-limit-hit。
+        self.assertNotIn("PathExists=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
         self.assertIn("ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json", active)
         self.assertIn("carrier_bake_fanout_gz.py --urgent", active)
         self.assertNotIn("PathExistsGlob=", path_unit)
@@ -512,7 +520,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
             path_unit = fh.read()
         with open(os.path.join(deploy, "quant-carrier-side-policy.service"), encoding="utf-8") as fh:
             svc_unit = fh.read()
-        self.assertIn("PathExists=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
+        self.assertIn("PathModified=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
+        self.assertNotIn("PathExists=/var/lib/quant-trading-v2/carrier_urgent.json", path_unit)
         self.assertIn("ConditionPathExists=/var/lib/quant-trading-v2/carrier_urgent.json", svc_unit)
         self.assertNotIn("PathExistsGlob=", path_unit)
         self.assertIn("carrier_bake_fanout_gz.py --urgent", svc_unit)

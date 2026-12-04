@@ -382,7 +382,8 @@ class CarrierUrgentDirtyTableTest(unittest.TestCase):
 
     四条语义都是"错了会静默"的形状：
       ① 先落 `taken` 快照 seq，再动手（宁重复一次，不丢请求）；
-      ② 同一 seq 重复触发 ⇒ 直接退（.path 一次触发 + retry timer 每 30s 共存不重烘）；
+      ② 只有"已收尾"才直接退（market 落下 + accounts 清空）；**同一 seq 仍有待处理项＝上次
+         跑到一半被打断，必须重来**（2026-12-04 §URGENT-EDGE：`>=` 会永久吞掉这条请求）；
       ③ 成功后按 seq 比对重写剩余条目（期间有新 seq 进来则保留新的那份）；
       ④ 失败 ⇒ 把失败账号与 market 旗标留在脏表里，taken 删除（下一轮继续）。
     """
@@ -424,13 +425,42 @@ class CarrierUrgentDirtyTableTest(unittest.TestCase):
         self.assertEqual(left["accounts"], [])
         self.assertEqual(left["seq"], 7, "seq 保留：它是幂等键，不允许回落")
 
-    def test_same_seq_is_not_baked_twice(self):
-        self._write_urgent({"seq": 9, "market": True, "accounts": [], "kinds": ["side_policy"]})
+    def test_settled_seq_is_not_baked_twice(self):
+        # 成功收尾后的形状：market 已落、accounts 已清。此时同 seq 重触发必须直接退
+        # （retry timer 每 30 秒打一次，不许每轮重烘一遍）。
+        self._write_urgent({"seq": 9, "market": False, "accounts": [],
+                            "kinds": ["side_policy"]})
         with open(self.mod.URGENT_TAKEN, "w") as fh:
             json.dump({"seq": 9}, fh)
         rc, done = self.mod.consume_urgent(["u_a"], [], 0, 60)
         self.assertEqual((rc, done), (0, []))
-        self.assertEqual(self.calls, [], "同一 seq 不许重复烘焙")
+        self.assertEqual(self.calls, [], "已收尾的 seq 不许重复烘焙")
+
+    def test_killed_mid_run_is_retried_on_the_same_seq(self):
+        # §URGENT-EDGE 2026-12-04：`taken` 是"先记后做"，进程被 kill（部署/手工停）时它已推进、
+        # 脏表却没清。旧判据 `taken.seq >= seq` 会把这条请求永久吞掉（12-04 08:37 现场：
+        # taken=4 / 脏表 seq=4，靠 08:45 常规烘焙兜住数据，读面上完全看不出来）。
+        self._write_urgent({"seq": 9, "market": True, "accounts": [],
+                            "kinds": ["side_policy"]})
+        with open(self.mod.URGENT_TAKEN, "w") as fh:
+            json.dump({"seq": 9}, fh)
+        rc, done = self.mod.consume_urgent(["u_a"], [], 0, 60)
+        self.assertEqual(rc, 0)
+        self.assertEqual(done, ["u_a"], "被中断的同一 seq 必须重来")
+        self.assertEqual(self.calls, ["u_a"])
+        left = self._read(self.mod.URGENT_PATH)
+        self.assertFalse(left["market"], "重来成功后照常收尾（广播位落下）")
+        self.assertEqual(left["seq"], 9, "seq 不回退")
+
+    def test_killed_mid_run_with_accounts_only_is_retried(self):
+        # 账号级写法同样要能重来：market=False、accounts 里还留着谁就烘谁。
+        self._write_urgent({"seq": 21, "market": False, "accounts": ["u_b"],
+                            "kinds": ["risk_list"]})
+        with open(self.mod.URGENT_TAKEN, "w") as fh:
+            json.dump({"seq": 21}, fh)
+        rc, done = self.mod.consume_urgent(["u_a", "u_b"], [], 0, 60)
+        self.assertEqual((rc, done), (0, ["u_b"]))
+        self.assertEqual(self.calls, ["u_b"])
 
     def test_account_scoped_only_bakes_named_accounts(self):
         self._write_urgent({"seq": 11, "market": False, "accounts": ["u_b"],

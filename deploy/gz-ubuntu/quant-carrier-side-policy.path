@@ -9,11 +9,20 @@
 # 现在：引擎把意图合并进根级 `carrier_urgent.json`（market 广播 / accounts 点名，见
 # `internal/engine/market_side_broadcast.go`），本 .path 只盯这一个文件 ⇒ 既不会 per-uid
 # 漏消费，也不会 glob 打满限流。一个文件 = 一次触发 = 一次 fan-out 消费（按 seq 幂等）。
+#
+# ★ 2026-12-04 §URGENT-EDGE：`PathExists=` 是**电平触发**（文件在条件就成立），而消费方按设计
+#   **绝不先删后处理**（`urgent_pending` 把脏表重写成 market=false/accounts=[]，文件永远留着），
+#   两者合成死循环：service 每次退出，`.path` 立刻再触发一次。12-03 23:00 现场一秒内 5 连发，
+#   随即 `quant-carrier-side-policy.service: Failed with result 'start-limit-hit'` +
+#   `.path: Failed with result 'unit-start-limit-hit'`，两个 unit 双双进 failed，加急通道静默死掉。
+#   隔离 unit 实测（2026-12-04）：`PathExists=` + 常驻文件 = 5 次/秒后限流；`PathModified=` = 启动时
+#   已有文件**不触发**、每次原子 rename 恰好触发 1 次、消费方自己重写脏表**不自激**、文件从无到有会触发。
+#   所以这里必须是 `PathModified=`（边沿触发），不是 `PathExists=`。
 [Unit]
 Description=Watch the root carrier urgent dirty table
 
 [Path]
-PathExists=/var/lib/quant-trading-v2/carrier_urgent.json
+PathModified=/var/lib/quant-trading-v2/carrier_urgent.json
 Unit=quant-carrier-side-policy.service
 
 [Install]
