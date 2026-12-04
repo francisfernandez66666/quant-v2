@@ -2793,6 +2793,12 @@ export async function adjustManualBook(adjust) {
     if (a.available_cash === undefined || a.available_cash === null) {
       throw new Error('直接改资金缺 available_cash（填 0 表示真的没有可用资金，与"没填"不是一回事）')
     }
+  } else if (a.op === 'set_anchor') {
+    // §MANUAL-ANCHOR-HIGH：只改首买锚点，**不需要**股数（与 set_cash 同属"不带数量"的动作）。
+    // 少了这个分支，前端会先抛「改账缺数量」，而后端其实已经接受这个 op。
+    if (a.price === undefined || a.price === null || !(Number(a.price) > 0)) {
+      throw new Error('设锚点缺有效价格（用本笔成交价作首买锚点）')
+    }
   } else {
     if (a.qty === undefined || a.qty === null) throw new Error('改账缺数量（"没填"与"0 股"是两回事）')
     if (a.price === undefined || a.price === null || !(Number(a.price) > 0)) throw new Error('改账缺有效成交价')

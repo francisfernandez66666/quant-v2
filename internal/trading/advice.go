@@ -32,6 +32,7 @@ import (
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/ordbudget"
 	"quant-trading-v2/internal/report"
 	"quant-trading-v2/internal/signalctl"
 	"quant-trading-v2/internal/store"
@@ -216,6 +217,11 @@ type AdviceInput struct {
 	// English: the day's dynamic-sizing snapshots injected by the engine; the ONLY source of the
 	// suggested qty/amount. Empty = absent fields on the row (never a fabricated 0).
 	Decisions []store.SignalDecision
+	// SignalPrices §ADVICE-COMPLETE（2026-12-04）：当日「信号触发价」（纯 6 位码 → 决策价），
+	// 供加仓行的「什么价做」。数据源是引擎内存的 signal_records（当日最后一笔 Price>0），
+	// 由 engine 侧用 trading.SignalPricesFromLogs 抽好注入——**本层不许查库**（Advise 是纯函数）。
+	// 缺席（nil/空）⇒ 加仓行标 missing，前端显示「—」；绝不拿现价顶替（§294 ⑬ 同族）。
+	SignalPrices map[string]float64
 	// CancelActions §TRADE-CARD（2026-11-05）：当日撤单闭环（Controller.SweepOrders）真正做过的动作。
 	// 由引擎每轮从 `ctrl.SweepActions()` 取一份注入。这里**不判"该不该撤"**——判据只住在 SweepOrders
 	// 那一处（超时 / 信号消失 / 收盘清单），本层只把它做过的事投影成卡上的一行。
@@ -340,7 +346,7 @@ func Advise(in AdviceInput) ([]PositionAdvice, AdviceFilter) {
 			// §SIGNAL-ATTRIBUTION：什么价做＝触发这条建议的**线价**，不是轮次现价。
 			// 旧写法 `pa.SignalPrice = v.RefPrice` 把现价贴上 line 标签，持仓页会把"追高"
 			// 读成"纪律触发"（2026-12-03 owner 口径：现价/成交价绝不许冒充信号价）。
-			pa.SignalPrice, pa.SignalPriceSource = adviceSignalLineOf(*p, v.Action)
+			pa.SignalPrice, pa.SignalPriceSource = adviceSignalLineOf(*p, v.Action, in.SignalPrices)
 			advByCode[pa.Code] = pa
 		}
 	}
@@ -377,6 +383,12 @@ func Advise(in AdviceInput) ([]PositionAdvice, AdviceFilter) {
 	// §ADVICE-TACTICS B（2026-11-05）：先给买入方向的行**附上当日定权读数**，再按战法开关过滤。
 	// 两步各自只看同一份列表：过滤不改留在行上的数，也不存在"滤完再补一次数"的第二遍装配。
 	attachSuggestedSizing(advices, in.Decisions)
+	// §ADVICE-COMPLETE C（2026-12-04）：卖出方向的建议量（基座=持仓，不挂定权快照）。
+	// 必须是**独立函数**：attachSuggestedSizing 开头就有 `len(decisions)==0 ⇒ return`，
+	// 把卖出量塞进去会让"盘前/全天没有定权行"变成"卖出建议量恒缺席"——比一直空更难查。
+	attachSuggestedSellSizing(advices)
+	// §ADVICE-COMPLETE A/B：战法名与腿的一次统一收口（旧五路 + 统一投影都过这里）。
+	attachAttribution(advices)
 
 	// §ADVICE-TACTICS A：战法开关只作用于买入方向（加仓）；卖出方向一条都不动。
 	// 白名单的真源是 QMTConfig.Strategies（量化页那组开关存的就是它），
@@ -390,6 +402,83 @@ func Advise(in AdviceInput) ([]PositionAdvice, AdviceFilter) {
 	// 同一只票既有一条早先算出的加仓建议、又有一笔刚被撤掉的挂单时，屏上应当显示**最新发生的事实**
 	// （系统真的撤了那笔单），而不是显示那条已经作数的建议。
 	return append(advices, cancelRows...), flt
+}
+
+// attachSuggestedSellSizing §ADVICE-COMPLETE C：卖出方向的「做多少」。
+//
+// 基座是**当前持仓股数**，不是当日定权快照：加仓量回答"这一笔买多少"，
+// 卖出量回答"这一票该卖多少"，两者方向不同源（把买入定权数标成建议卖出量正是本批要修的缺陷）。
+// 数值口径（与执行侧逐值一致，见 ordbudget.HalfLots）：
+//
+//	减仓        → HalfLots(qty)（半仓整手；半仓不足一手补一手；不足一手 ⇒ 缺席）
+//	止盈/止损/清仓 → qty（全部）
+//
+// 不给「持有/格局/撤单」附数：它们本来就没有"做多少"这一格。
+// 纯函数、无 DB：卖出行不许因为"今天还没有定权行"而缺席。
+func attachSuggestedSellSizing(advices []PositionAdvice) {
+	for i := range advices {
+		a := &advices[i]
+		if a.Qty <= 0 {
+			continue
+		}
+		switch a.Action {
+		case "减仓":
+			// HalfLots 返回 0 = 持仓本身不足一手（零股行）。此时**不写**（omitempty ⇒ 缺席），
+			// 前端不渲染这一格——写 0 会被读成"建议卖 0 股"。
+			if q := ordbudget.HalfLots(a.Qty); q > 0 {
+				a.SuggestQty = q
+			}
+		case "止盈", "止损", "清仓":
+			// 全部卖：裁决层止盈窗结算 = SellActionClose，执行侧 qty=remaining，
+			// 与「到战法止盈点卖一半」（载体内置规则）不是同一条腿，别把 tp_half_fraction 接到这里。
+			a.SuggestQty = a.Qty
+		}
+	}
+}
+
+// attachAttribution §ADVICE-COMPLETE A/B：战法显示名与腿类型的统一收口。
+//
+// 为什么必须统一收口而不是在四个生产者各补一次：`StrategyName`/`SignalKind` 原先只在
+// "统一卖出裁决"那一个分支里填（`if in.SellUnifiedOn`），而该开关缺省空串 ⇒ 现网走的是
+// 旧五路拼装（战法退出/纪律探针/卖点评估/情绪退潮/利空归因），四条腿全都不填 ⇒ 屏上恒「—」。
+// 在四个生产者各补一份则是四处会漂的重复（下一批新增生产者又会漏），所以只在这里补空位：
+// 已经填过的（统一投影）不覆盖，谁先写谁生效。
+func attachAttribution(advices []PositionAdvice) {
+	for i := range advices {
+		a := &advices[i]
+		if a.StrategyName == "" {
+			a.StrategyName = adviceStrategyName(a.Strategy)
+		}
+		if a.SignalKind == "" {
+			a.SignalKind = adviceSellKind(a.Action)
+		}
+	}
+}
+
+// SignalPricesFromLogs 从当日信号批次里抽"每票最后一笔有价信号"的决策价（纯函数）。
+//
+// 为什么放在 trading 而不是 engine：这条口径将来 server 侧（成交信号价四档推导）也可能要，
+// 放这里两处共用一份，不必再写第二遍。遍历按批次时间升序、每批按信号写入，
+// **后写覆盖前写** ⇒ 天然拿到"当日最后一笔"；Price<=0 一律跳过（绝不写 0 冒充决策价）。
+// English: latest priced signal per code from today's batches; never fabricates a price.
+func SignalPricesFromLogs(logs []combat_agent.SignalLog) map[string]float64 {
+	if len(logs) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(logs))
+	for _, batch := range logs {
+		for _, sig := range batch.Signals {
+			code := pureCode(sig.Code)
+			if code == "" || sig.Price <= 0 {
+				continue
+			}
+			out[code] = sig.Price
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // attachSuggestedSizing 把当日动态仓位快照（signal_decisions）逐票附到建议行上。
@@ -643,7 +732,18 @@ func pureCode(tsCode string) string {
 //
 // 止盈线依赖当日烘参 `tp_plan` 的阶段/峰值/板宽三档，本层（纯展示投影）拿不到 ⇒
 // 返回 missing，由前端显示「—」。宁可答"缺数"，也不拿现价顶替：复盘时两者方向可能相反。
-func adviceSignalLineOf(p store.RealPosition, action string) (float64, string) {
+func adviceSignalLineOf(p store.RealPosition, action string, signalPrices map[string]float64) (float64, string) {
+	switch action {
+	case adviceActionAdd:
+		// §ADVICE-COMPLETE D：加仓的「什么价做」= 当日 signal_records 该票的**决策价**。
+		// 绝不用现价/成交价顶替（§294 ⑬）：现价是"盘口现在在哪"，决策价是"系统当时按什么价决定买"。
+		if len(signalPrices) > 0 {
+			if px := signalPrices[pureCode(p.TsCode)]; px > 0 {
+				return px, store.SignalPriceSignal
+			}
+		}
+		return 0, store.SignalPriceMissing
+	}
 	if p.CostPrice <= 0 {
 		return 0, store.SignalPriceMissing
 	}
@@ -660,16 +760,19 @@ func adviceSignalLineOf(p store.RealPosition, action string) (float64, string) {
 // English: baseAdvice builds the advice skeleton from a position + live price (P/L, drawdown, market value).
 func baseAdvice(p store.RealPosition, price float64, now time.Time) *PositionAdvice {
 	pa := &PositionAdvice{
-		Code:        pureCode(p.TsCode),
-		TsCode:      p.TsCode,
-		Name:        p.Name,
-		Qty:         p.Qty,
-		Action:      "持有",
-		Level:       "低",
-		RefPrice:    price,
-		Amount:      price * float64(p.Qty),
-		Strategy:    p.Strategy,
-		GeneratedAt: now,
+		Code:     pureCode(p.TsCode),
+		TsCode:   p.TsCode,
+		Name:     p.Name,
+		Qty:      p.Qty,
+		Action:   "持有",
+		Level:    "低",
+		RefPrice: price,
+		Amount:   price * float64(p.Qty),
+		Strategy: p.Strategy,
+		// §ADVICE-COMPLETE：名称在这里补一次，四条生产者（统一投影/战法退出/纪律/加仓/格局）
+		// 全都受益。只补展示名，判据仍是 p.Strategy 原值（白名单/归因都读它）。
+		StrategyName: adviceStrategyName(p.Strategy),
+		GeneratedAt:  now,
 	}
 	if p.CostPrice > 0 {
 		pa.ProfitPct = (price - p.CostPrice) / p.CostPrice * 100

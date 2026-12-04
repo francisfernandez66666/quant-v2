@@ -102,7 +102,7 @@ import LoadFailBanner from '../components/LoadFailBanner.jsx'
 import { showToast } from '../ui.jsx'
 import { PriceCell, PctCell } from '../components/priceFormat.jsx' // §C7 行情来源契约（cost 不再冒充现价）
 // §ADVICE-TACTICS（2026-11-05）：建议行的股数文案与"被战法开关滤了几条"文案的唯一来源
-import { adviceSuggestText, adviceFilteredText, adviceRowLabel, tradeLevelSummaryText, signalKindLabel, priceSourceLabel } from '../utils/adviceFormat.js'
+import { adviceSuggestText, adviceSuggestQtyText, adviceFilteredText, adviceRowLabel, tradeLevelSummaryText, signalKindLabel, priceSourceLabel } from '../utils/adviceFormat.js'
 import { canStrict } from '../utils/perm.js'
 
 // 持仓与资金数据的 localStorage 缓存键
@@ -223,6 +223,9 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   const [realTrades, setRealTrades] = useState(null)
   // 实盘持仓建议映射（ts_code -> 建议）
   const [realAdvices, setRealAdvices] = useState({})
+  // §ADVICE-COMPLETE E：REST 回填那一轮建议的时刻（后端 cached_at）。只用于**显示**"读数截至几点"，
+  // 绝不参与任何判据（不许拿它拦按钮）。SSE 实时帧到达即清空——那之后就是本轮真值。
+  const [adviceCachedAt, setAdviceCachedAt] = useState(null)
   // §ADVICE-TACTICS A（2026-11-05）：这一轮被战法开关滤掉的加仓条数（null=读数未知，
   // 旧一轮载荷没带这个键时**不画 0**——"没滤"与"没报"是两件事）。
   const [adviceFiltered, setAdviceFiltered] = useState(null)
@@ -256,6 +259,9 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
           // §SIGNAL-ATTRIBUTION（2026-12-03）四问所需的归因四列：战法（主/副）、腿、信号价与来源。
           // 这份白名单是 SSE/REST 载荷进屏前的**唯一**收口，漏一个字段就等于后端算好了、屏上还是「—」
           // （本批实测：只补后端不补这里，行内摘要会显示「—｜信号价 —」）。缺席仍保持缺席。
+          // §ADVICE-COMPLETE：`strategy` 是后端既有的原始战法键（旧五路生产者只填这个）。
+          // 白名单漏一列＝后端算好了、屏上还是「—」（本批实测过两次：归因六列 + 弹层 code/name）。
+          strategy: a.strategy,
           strategy_type: a.strategy_type, strategy_name: a.strategy_name, trigger_strategy: a.trigger_strategy,
           signal_kind: a.signal_kind, signal_price: a.signal_price, signal_price_source: a.signal_price_source,
         }
@@ -1324,6 +1330,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
       // 实盘操作建议：按 ts_code 汇总成建议映射（§ADVICE-TACTICS：一并带上被战法开关滤掉的条数）
       if (msg.type === 'real_advice' && Array.isArray(msg.advices)) {
         applyAdviceMap(msg.advices, msg.filtered_by_switch)
+        setAdviceCachedAt(null) // SSE 到达＝本轮真值，清掉"读数截至"提示
       } else if (msg.type === 'qmt_report' || msg.type === 'real_order') {
         // §M-13（2026-09-22 修复批）前端半：旧写法 `tripped: !!msg.tripped` 在后端
         // qmt_report 广播载荷缺 tripped 字段时被 !!undefined=false 命中，任意一发热报
@@ -1344,6 +1351,8 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     if (canTrading) {
       api.fetchRealAdvice().then((r) => {
         if (r && Array.isArray(r.advices) && r.advices.length) applyAdviceMap(r.advices, r.filtered_by_switch)
+        // 后端把缓存时刻放在 cached_at（RFC3339）。旧载荷没有这个键 ⇒ 保持 null（不显示这行提示）。
+        setAdviceCachedAt(r && r.cached_at ? String(r.cached_at) : null)
       }).catch(() => {}) // §P2-J 可吞：建议列是增强信息，失败时保留上一轮映射（§F-6 口径）
     }
     // 卸载时清理：轮询由 usePolling 负责，这里只取消 SSE 订阅
@@ -1428,7 +1437,9 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     { colKey: 'cur_price', title: '现价', width: 90, sorter: (a, b) => curPrice(a) - curPrice(b), cell: ({ row }) => curPrice(row) ? '¥' + curPrice(row).toFixed(2) : '—' },
     // §F1 实盘持仓盈亏按 realPnlPct 派生值排序（成本价×数量的浮盈率），与展示口径一致
     { colKey: 'pnl', title: '持仓盈亏', width: 90, sorter: (a, b) => realPnlPct(a) - realPnlPct(b), cell: ({ row }) => <span style={{ color: realPnlPct(row) >= 0 ? 'var(--app-up)' : 'var(--app-down)', fontWeight: 600 }}>{row.cost_price > 0 && curPrice(row) ? (realPnlPct(row) > 0 ? '+' : '') + realPnlPct(row).toFixed(2) + '%' : '—'}</span> },
-    { colKey: 'highest_price', title: '最高价', width: 90, sorter: (a, b) => (a.highest_price || 0) - (b.highest_price || 0), cell: ({ row }) => <span>¥{row.highest_price != null ? Number(row.highest_price).toFixed(2) : '—'}</span> },
+    // §MANUAL-ANCHOR-HIGH（2026-12-04）：0 是"还没抬起来/没填"，不是"最高价 0 元"。
+    // 旧写法只判 `!= null`，于是每一只没有最高价的票都渲染成 ¥0.00（看起来像真实读数）。
+    { colKey: 'highest_price', title: '最高价', width: 90, sorter: (a, b) => (a.highest_price || 0) - (b.highest_price || 0), cell: ({ row }) => <span>{(row.highest_price || 0) > 0 ? '¥' + Number(row.highest_price).toFixed(2) : '—'}</span> },
     // 建议列：动作标签（做T 的行自动带「做T·」前缀）+ §ADVICE-TACTICS B 的"量"那一行
     // （股数/金额/被哪道帽挡住，或「未计算」）。
     // 为什么单独一行而不是并进 Tag：Tag 里塞两个事实就没法一眼判出"这条建议要买多少"；
@@ -1438,7 +1449,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     // 口径只能在后端每个生产者各写一遍——漏一个生产者就漏一类卡。
     // theme 表按**中文动作字面量**判：旧键是 add/reduce/tp 这套英文，而后端 Action 一直是中文，
     // 所以那五行配色从来没有生效过（所有标签一律 default 色）。这是顺手补真，不改任何判定。
-    { colKey: 'advice', title: '建议', width: 210, cell: ({ row }) => { const a = adviceFor(row.ts_code); if (!a) return <span style={{ color: 'var(--app-border)' }}>—</span>; const theme = { 加仓: 'danger', 减仓: 'warning', 止盈: 'success', 止损: 'success', 撤单: 'warning', 格局: 'default', 持有: 'default' }[a.action] || 'default'; const suggest = adviceSuggestText(a); const key = row.ts_code; const open = advExpanded === key; const hasDetail = !!(a.signal_kind || a.strategy_name || a.signal_price > 0 || a.reason); return (<div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}><Tag data-testid="advice-tag" theme={theme} size="small">{adviceRowLabel(a)}</Tag>{suggest ? <span data-testid="advice-suggest" className="muted" style={{ fontSize: 12 }}>{suggest}</span> : null}{hasDetail ? (<span data-testid="advice-expand" style={{ fontSize: 12, color: 'var(--app-primary)', cursor: 'pointer' }} onClick={() => setAdvExpanded(open ? '' : key)}>{open ? '收起' : '展开'}</span>) : null}{open ? (<div data-testid="advice-detail-inline" style={{ fontSize: 12, color: 'var(--app-text-2)', textAlign: 'center', lineHeight: 1.5 }}>{adviceInlineText(a)}<div style={{ marginTop: 2 }}><span style={{ color: 'var(--app-primary)', cursor: 'pointer' }} onClick={() => setAdvDetail(a)}>详情</span></div></div>) : null}</div>) } },
+    { colKey: 'advice', title: '建议', width: 210, cell: ({ row }) => { const a = adviceFor(row.ts_code); if (!a) return <span style={{ color: 'var(--app-border)' }}>—</span>; const theme = { 加仓: 'danger', 减仓: 'warning', 止盈: 'success', 止损: 'success', 撤单: 'warning', 格局: 'default', 持有: 'default' }[a.action] || 'default'; const suggest = adviceSuggestText(a); const key = row.ts_code; const open = advExpanded === key; const hasDetail = !!(a.signal_kind || a.strategy_name || a.strategy || a.signal_price > 0 || a.reason); return (<div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}><Tag data-testid="advice-tag" theme={theme} size="small">{adviceRowLabel(a)}</Tag>{suggest ? <span data-testid="advice-suggest" className="muted" style={{ fontSize: 12 }}>{suggest}</span> : null}{hasDetail ? (<span data-testid="advice-expand" style={{ fontSize: 12, color: 'var(--app-primary)', cursor: 'pointer' }} onClick={() => setAdvExpanded(open ? '' : key)}>{open ? '收起' : '展开'}</span>) : null}{open ? (<div data-testid="advice-detail-inline" style={{ fontSize: 12, color: 'var(--app-text-2)', textAlign: 'center', lineHeight: 1.5 }}>{adviceInlineText(a)}<div style={{ marginTop: 2 }}><span style={{ color: 'var(--app-primary)', cursor: 'pointer' }} onClick={() => setAdvDetail(a)}>详情</span></div></div>) : null}</div>) } },
     // 实盘操作列：加仓/减仓/止盈/清仓。§MANUAL-BOOK-UNIFY（2026-11-06 裁决 2）**一个按钮两种含义**，
     // 判据只认后端单点装配的 book_source：改账态走 adjust（不下单），其余两态走 execute（今天行为）。
     // disabled={realTripped} 只在真单态保留：桥断那天熔断必然已开，若改账态还照旧禁用，
@@ -1840,6 +1851,13 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
                 const txt = adviceFilteredText(adviceFiltered)
                 return txt ? <div data-testid="advice-filtered" className="muted" style={{ marginTop: 8, fontSize: 12 }}>{txt}</div> : null
               })()}
+              {/* §ADVICE-COMPLETE E：这一行只说"这屏数据多旧"，不拦任何按钮。
+                  SSE 到达后清空 ⇒ 正常盘中几乎看不到它；看到它＝你看到的是回填缓存。 */}
+              {adviceCachedAt ? (
+                <div data-testid="advice-cached-at" className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                  建议读数截至 {new Date(adviceCachedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+                </div>
+              ) : null}
             </Card>
           )}
           {/* §TRADE-LEDGER（2026-11-13）：交易台账——一行=一笔买入成交+闭环进度
@@ -1902,7 +1920,9 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
             <div><b>为什么：</b>{advDetail.reason || '—'}</div>
             <div><b>什么战法：</b>{(advDetail.strategy_name || advDetail.strategy || '—')}{advDetail.trigger_strategy ? `（触发：${advDetail.trigger_strategy}）` : ''}</div>
             <div><b>哪条腿：</b>{signalKindLabel(advDetail.signal_kind) || '—'}</div>
-            <div><b>做多少：</b>{advDetail.suggest_qty ? `${advDetail.suggest_qty} 股` : '未计算'}{advDetail.capped_by ? `（受限：${advDetail.capped_by}）` : ''}</div>
+            {/* §ADVICE-COMPLETE：这一格必须走单点格式化（adviceSuggestQtyText）——
+                以前裸写 '未计算'，于是行内说「300 股」、弹层说「未计算」，两处各算一次。 */}
+            <div><b>做多少：</b>{adviceSuggestQtyText(advDetail) || '—'}</div>
             <div><b>什么价做：</b>{advDetail.signal_price > 0 ? `${Number(advDetail.signal_price).toFixed(2)}（${priceSourceLabel(advDetail.signal_price_source)}）` : '—'}</div>
             <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>成交结果请到券商 App 核对；这里的价格是决策价，不是成交价。</div>
           </div>
@@ -2203,9 +2223,30 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
                 onBlur={(v) => { if (v != null) { manualFormCodeRef.current = String(v ?? '') ; setManualFormCode(String(v ?? '')) } }} />
             </Form.FormItem>
           ) : (
-            <Form.FormItem label="当前持仓">
-              <span>{manualAction?.pos?.qty} 股 / 成本 ¥{manualAction?.pos?.cost_price?.toFixed(3)}</span>
-            </Form.FormItem>
+            <>
+              <Form.FormItem label="当前持仓">
+                <span>{manualAction?.pos?.qty} 股 / 成本 ¥{manualAction?.pos?.cost_price?.toFixed(3)}</span>
+              </Form.FormItem>
+              {/* §MANUAL-ANCHOR-HIGH：锚点与最高价只读展示（它们是风险线/回撤的分母，不是这一笔的输入）。
+                  「设为锚点」把上面填的成交价写成首买锚点——导入行/老行锚点为 0 时唯一的补法。 */}
+              <Form.FormItem label="锚点 / 最高价">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span data-testid="manual-anchor-readout">
+                    {manualAction?.pos?.anchor_price > 0 ? '¥' + Number(manualAction.pos.anchor_price).toFixed(3) : '—'}
+                  </span>
+                  <span className="muted">最高</span>
+                  <span data-testid="manual-high-readout">
+                    {(manualAction?.pos?.highest_price || 0) > 0 ? '¥' + Number(manualAction.pos.highest_price).toFixed(2) : '—'}
+                  </span>
+                  <Button size="small" variant="outline" theme="primary"
+                    onClick={() => {
+                      const price = Number(manualFormPrice) || 0
+                      if (price <= 0) { MessagePlugin.warning('先把「成交价」填成要当成锚点的价格'); return }
+                      submitManualAdjust({ op: 'set_anchor', ts_code: manualAction.pos.ts_code, price })
+                    }}>按成交价设为锚点</Button>
+                </div>
+              </Form.FormItem>
+            </>
           )}
           <Form.FormItem label="成交价">
             <InputNumber value={manualFormPrice} min={0} step={0.001} placeholder="本笔成交价" onChange={(v) => setManualFormPrice(Number(v) || 0)} />

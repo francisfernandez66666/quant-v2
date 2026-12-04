@@ -433,6 +433,11 @@ func (e *Engine) writeSidePolicyLatest(st signalctl.SidePolicyState, now time.Ti
 		fmt.Printf("SIDE_POLICY_LATEST_WRITE_FAIL %v\n", err)
 		return
 	}
+	// §SIDE-BEAR-DIAG（2026-12-04）：状态**变化**时吐一行读数（不变不刷，5s 一轮不能刷屏）。
+	// 这一行回答 owner 的"上午净流入+放量为什么还是熊"：bear_why 说是哪一档定的熊，
+	// early_block 说早释卡在哪一步。两个值都来自 signalctl 的判定行，本层不重算。
+	fmt.Printf("SIDE_POLICY_STATE mode=%s level=%d reason=%s bear_why=%s early_block=%s early_path=%s\n",
+		st.Mode, st.Level, st.Reason, st.BearWhy, st.EarlyBlock, st.EarlyPath)
 	// §A7-3：持租约者**同时**写根级真源（所有账号读这一份）。账号目录那份保留是为了
 	// 迁移期盒子/热更链的旧读法（一个交易日后可以删）。
 	e.writeMarketSidePolicy(st)

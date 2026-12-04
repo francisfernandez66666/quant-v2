@@ -48,7 +48,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
-import { adviceSuggestText, adviceFilteredText } from '../utils/adviceFormat.js'
+import { adviceSuggestText, adviceSuggestQtyText, adviceFilteredText } from '../utils/adviceFormat.js'
 
 // openRealBook 等实盘面板渲染：纸面 tab 隐藏后默认落在实盘（见 §HIDE-PAPER-TAB）。
 async function openRealBook() {
@@ -77,10 +77,31 @@ describe('§ADVICE-TACTICS 文案单点 adviceFormat', () => {
     expect(adviceSuggestText({ action: '加仓', suggest_qty: 0 })).toBe('未计算')
   })
 
-  it('F2b 卖出方向不挂买入量（signal_decisions 记的是买入定权结果，方向不同源）', () => {
-    expect(adviceSuggestText({ action: '止盈', suggest_qty: 300 })).toBeNull()
-    expect(adviceSuggestText({ action: '减仓' })).toBeNull()
+  // §ADVICE-COMPLETE（2026-12-04）改判：卖出方向**要**有建议量，但基座是持仓、
+  // 不是 signal_decisions（后端 attachSuggestedSellSizing 算好，前端只显示）。
+  // 逐字断言这四句——文案是本节点唯一可见的产出，"非空就算过"等于没锁。
+  it('F2b 卖出方向的建议量文案（基座=持仓；逐字四句）', () => {
+    expect(adviceSuggestText({ action: '止盈', suggest_qty: 300 })).toBe('建议卖 300 股')
+    expect(adviceSuggestText({ action: '减仓', suggest_qty: 500 })).toBe('建议卖 500 股')
+    expect(adviceSuggestText({ action: '止损', suggest_qty: 1200 })).toBe('建议卖 1200 股')
+    expect(adviceSuggestText({ action: '清仓', suggest_qty: 800 })).toBe('建议卖 800 股')
+    // 卖出不拼金额（SuggestAmount 是买入定权算出来的数，卖出侧没有同源金额）。
+    expect(adviceSuggestText({ action: '减仓', suggest_qty: 300, suggest_amount: 3000 })).toBe('建议卖 300 股')
+    // 缺量（老后端/零股行）⇒「未计算」，不许拼「建议卖 0 股」。
+    expect(adviceSuggestText({ action: '减仓' })).toBe('未计算')
+    expect(adviceSuggestText({ action: '减仓', suggest_qty: 0 })).toBe('未计算')
+    // 没有"做多少"这一格的三个动作仍然不渲染。
+    expect(adviceSuggestText({ action: '持有' })).toBeNull()
+    expect(adviceSuggestText({ action: '格局' })).toBeNull()
+    expect(adviceSuggestText({ action: '撤单' })).toBeNull()
     expect(adviceSuggestText(null)).toBeNull()
+  })
+
+  it('F2c 详情弹层那一格走同一套判据（行内与弹层不许各算一次）', () => {
+    expect(adviceSuggestQtyText({ action: '加仓', suggest_qty: 200 })).toBe('200 股')
+    expect(adviceSuggestQtyText({ action: '减仓', suggest_qty: 300 })).toBe('300 股')
+    expect(adviceSuggestQtyText({ action: '减仓' })).toBe('未计算')
+    expect(adviceSuggestQtyText({ action: '持有', suggest_qty: 100 })).toBe('')
   })
 
   it('F3 过滤条数：>0 才有一句，0 与"没带这个键"都不画数字', () => {

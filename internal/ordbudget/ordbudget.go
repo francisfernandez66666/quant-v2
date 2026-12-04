@@ -34,6 +34,33 @@ import (
 // 保证既有调用点（paper/engine/测试）一字不改、且全系统只有一份手数定义。
 const DefaultLot = assetclass.AShareLot
 
+// HalfLots 半仓股数（整手向下取整；半仓不足一手 ⇒ 补一手；基数不足一手 ⇒ 0）。
+//
+// 为什么要有这个纯函数：实盘减仓（scoring_loop 的 trim 分支）与持仓页的「建议量」必须是
+// **同一个数**。以前只有执行侧那一行 `base / 2 / lot * lot`，展示侧要么不显示、要么得抄一份；
+// 抄一份的下场是"屏上说卖 300 股、执行卖 500 股"——方向相同、数量不同，比不显示更坏。
+//
+// 语义三档（与执行侧既有行为逐值一致，不是新口径）：
+//
+//	base ≥ 2×lot  → base/2 向下取整到整手
+//	lot ≤ base < 2×lot → 半仓不足一手 ⇒ 补一手（执行侧 2026-12-03 §HIGH-CHURN-FIX 的既有语义）
+//	base < lot    → 0（调用方自己决定弃权还是补一手；实盘 trim 在更上游就 continue 了）
+//
+// 只服务实盘减仓与展示侧；纸面/报告/影子腿的半仓算法语义不同（没有"补一手"），**不要**并进来。
+// English: the single half-position arithmetic for the live trim and the advice row; value-identical
+// to the existing inline code, including the one-lot top-up.
+func HalfLots(base int) int {
+	lot := DefaultLot
+	if base < lot {
+		return 0
+	}
+	q := base / 2 / lot * lot
+	if q <= 0 {
+		q = lot // base ∈ [lot, 2×lot)：半仓不足一手 ⇒ 补一手
+	}
+	return q
+}
+
 // moneyEpsilon 金额比较容差（0.000001 元）。百分比×权益会产生 999.9999999999977 这类
 // 浮点尾差；若按严格小于比较，会把“恰好剩 1 手”误判为不足 1 手而跳过。
 // English: money comparison tolerance — percentage×equity yields tails like 999.9999999999977,

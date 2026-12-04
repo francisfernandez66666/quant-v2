@@ -118,6 +118,9 @@ func TestSwitchInventoryCoversEveryKey(t *testing.T) {
 		// §CONSULT-DATARICH（2026-11-10）：补数轮是唯一把咨询调用数翻倍的开关，
 		// 不进清单＝现场看到额度掉得快时无从判读（与 §关态留痕 同一条纪律）。
 		"runtime.consult_data_round",
+		// §PATTERN-TPOOL（2026-12-04）：钱路径开关缺省关，必须在启动清单里点名生效值，
+		// 否则"代码发了但 owner 没开"在现场与"没这个功能"长得一模一样。
+		"rules.sizing.t_pool_identity_enabled",
 	}
 	for _, k := range want {
 		if !strings.Contains(out, k) {
@@ -144,6 +147,11 @@ func TestSwitchInventoryCoversEveryKey(t *testing.T) {
 		if !strings.Contains(out, k) {
 			t.Fatalf("行情四键出厂态必须是 enabled（缺键=开，指针位语义）: 缺 %q:\n%s", k, out)
 		}
+	}
+	// §PATTERN-TPOOL：钱路径缺省必须关；owner 账号显式写 true 后这里仍然应当是 disabled
+	// （清单取出厂/运营账号生效值，测试夹具没写这个键）。改成裸 bool 默认开会让这条先红。
+	if !strings.Contains(out, "rules.sizing.t_pool_identity_enabled=disabled") {
+		t.Fatalf("T 池恒等式开关的缺省态没写进清单:\n%s", out)
 	}
 	if !strings.Contains(out, "subscription_recognize=disabled") {
 		t.Fatalf("申购开关缺省态没写进清单:\n%s", out)

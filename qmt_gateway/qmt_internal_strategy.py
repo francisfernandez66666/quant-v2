@@ -4041,7 +4041,7 @@ def _flow_readout():
     _log("flow vol_state=%s r_yest=%s r_ma5=%s src=%s reason=%s market_delta=%s sectors=%d "
          "sector_hit=%d/%d state=%s pos_rel=%.3f decision=%s qwhy=%s "
          "side mode=%s level=%s slope=%s gap=%s tgt=%s left=%s right=%s new=%s add=%s latch=%s "
-         "ramp=%s ramp_src=%s pmrel=%s mdelta=%s dsrc=%s" % (
+         "ramp=%s ramp_src=%s pmrel=%s mdelta=%s dsrc=%s bear_why=%s early_block=%s" % (
              vol.get("vol_state") or "neutral",
              "na" if vol.get("r_yest") is None else "%.4f" % float(vol.get("r_yest")),
              "na" if vol.get("r_ma5") is None else "%.4f" % float(vol.get("r_ma5")),
@@ -4078,7 +4078,11 @@ def _flow_readout():
              # A zero is a LEGAL neutral reading, so the source cell below is what
              # says whether a reading existed at all.
              "na" if side.get("market_delta") is None else "%.4f" % float(side.get("market_delta")),
-             side.get("delta_source") or "-"))
+             side.get("delta_source") or "-",
+             # SIDE-BEAR-DIAG 2026-12-04: why the side policy is bear / where the early
+             # release got stuck. Pure readout -- "" means "not bear" / "not blocked".
+             side.get("bear_why") or "-",
+             side.get("early_block") or "-"))
 
 
 def _spent_buy_amount(orders, buy_prefixes, day):
@@ -4682,17 +4686,32 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
         cap, basis))
 
 
-# section HIGH-CHURN-FIX 13.2 (owner 2026-12-03): dragon / N-shape bypass the time ramp.
-# Carrier dragon kind is dragon_breakout (rules_ladder.py:276); N-shape uses canonical n_shape.
-# Deliberately excludes dragon_return (a separate leg; owner named only dragon / N-shape).
-_RAMP_EXEMPT_KINDS = ("dragon", "dragon_breakout", "n_shape")
+# PATTERN-TPOOL (2026-12-04): the single pattern-strategy name list, serving BOTH purposes --
+# time-ramp exemption (section HIGH-CHURN-FIX 13.2) and T-pool exemption (owner ruling:
+# "pattern strategies may use T-pool money; do not add a separate position channel").
+#
+#   4 canonical keys (cloud / whitelist): dragon / n_shape / double_bump / dragon_return
+#   3 carrier kinds (rules_ladder make_signal): dragon_breakout:276 / double_bump_buy:646 /
+#                                              dragon_return_buy:527
+#
+# One tuple, not two: a second list with the same values drifts the day someone edits one of
+# them, and the symptom is "some patterns get the pool, some don't" with no error anywhere.
+_PATTERN_KINDS = (
+    "dragon", "n_shape", "double_bump", "dragon_return",
+    "dragon_breakout", "double_bump_buy", "dragon_return_buy",
+)
 
 
 def _ramp_exempt(intent, kind):
-    """Add / dragon / N-shape bypass ramp; only raise, never lower (bull 1.15 stays 1.15)."""
+    """Add / pattern strategies bypass ramp; only raise, never lower (bull 1.15 stays 1.15)."""
     if intent == "add":
         return True
-    return str(kind or "") in _RAMP_EXEMPT_KINDS
+    return str(kind or "") in _PATTERN_KINDS
+
+
+def _pattern_pool_exempt(kind):
+    """Pattern strategies may eat the T pool; category only, never intent."""
+    return str(kind or "") in _PATTERN_KINDS
 
 
 def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
@@ -4722,6 +4741,14 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
         return None, "sizing_disabled", ""
     sized = _sizing_view(ctx, positions, pending_buys)
     sized["side_target_multiplier"] = side_target_multiplier(PARAMS, sized, intent)
+    # PATTERN-TPOOL: two keys travel with the sizing view into rules_sizing.target_position:
+    #   pattern_pool_exempt -- category-only, decides whether this order may use T-pool money;
+    #   side_time_ramp_raw  -- the ramp BEFORE any exemption bump. The pool formula needs the
+    #                          account-level ramp (bear 0.35 / bull 1.15), never the
+    #                          per-signal one -- otherwise two orders from the same account at
+    #                          the same second would compute two different pools.
+    sized["pattern_pool_exempt"] = _pattern_pool_exempt(kind)
+    sized["side_time_ramp_raw"] = sized.get("side_time_ramp")
     # D7: T and reduce are never shrunk by the ramp (same precedent as
     # rules_sizing.side_target_multiplier returning neutral for those intents).
     if intent in ("t_leg", "reduce"):

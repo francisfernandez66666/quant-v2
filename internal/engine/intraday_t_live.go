@@ -427,11 +427,15 @@ func (r *tLiveRound) publishTFunds() {
 		// 读数走现成的侧策略快照（纯读锁），不触发 sizingContextFor 的行情装配——
 		// 关时也要能看金额，但不能因为"只是看一眼"就在无行情夹具里炸掉。
 		side := r.e.SidePolicySnapshot()
+		// §PATTERN-TPOOL：读数与仲裁必须同源——这里也传 StratNet，否则开关打开后
+		// 「资金帧上的池」比「实际开腿用的池」大，屏上显示还有 8 万、下单只给 5 万（双账）。
+		_, curStrat, _, _ := r.targetCurRoom()
 		poolReading = book.TPoolRoomOf(book.TPoolInput{
 			Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketScale,
 			TM:     signalctl.TargetMultiplierForIntent(side, "new"),
 			Ramp:   signalctl.SideTimeRamp(side, r.now),
 			BuyLeg: r.book.BuyLegValue, SellLeg: r.book.SellLegValue,
+			StratNet: curStrat,
 		})
 		if sc.TPoolIdentityEnabledOf() {
 			poolSrc = "total_minus_max_dynamic_strategic"
@@ -1618,11 +1622,15 @@ func (r *tLiveRound) prepareTPool() {
 	// 不在这里再触发一次 regime 装配（那会让"只算额度"依赖行情链路，夹具里也无法验）。
 	side := r.e.SidePolicySnapshot()
 	r.tPoolActive = true
+	// §PATTERN-TPOOL：StratNet 取 T 轮自己的那一个出口（与 fundsTargetCurRoom 同一组输入），
+	// 形态战法买得越多，这里算出的池越小 ⇒ 下一轮 tqQty 自动下降，不需要新增任何额度字段。
+	_, curStrat, _, _ := r.targetCurRoom()
 	r.tPool = book.TPoolRoomOf(book.TPoolInput{
 		Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketScale,
 		TM:     signalctl.TargetMultiplierForIntent(side, "new"),
 		Ramp:   signalctl.SideTimeRamp(side, r.now),
 		BuyLeg: r.book.BuyLegValue, SellLeg: r.book.SellLegValue,
+		StratNet: curStrat,
 	})
 	// 黄金战略额度：持仓市值 + 黄金在途买单（剔黄金 T 腿），与 fundsTargetCurRoom 的 cur 同口径。
 	for code, pos := range r.positions {

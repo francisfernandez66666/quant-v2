@@ -44,6 +44,16 @@ import (
 // 运维也按它在库里区分两本账。
 const ManualSourceLabel = "manual"
 
+// ManualAnchorSource 手动账首买锚点的来源档位（§MANUAL-ANCHOR-HIGH，2026-12-04）。
+//
+// 为什么**不**复用柜台那四档（first_lot / first_buy_order / cost_fallback / counter_snapshot）：
+// 那四档的语义是"券商侧可证"，人敲的锚点混进去，日后任何一个 AnchorTicket 消费者
+// （T 腿资格、风控线）都会把"某个人在页面上填的数"当成"柜台证据"。本档刻意不在
+// store.anchorTicketSources 清单里，手动账因此天然拿不到 T 腿资格——本批也不需要。
+// English: provenance for a hand-entered anchor; deliberately NOT one of the counter-proven
+// sources, so a hand-typed number can never masquerade as broker evidence.
+const ManualAnchorSource = "manual_entry"
+
 // ErrInvalidManualPosition 手动行字段级校验失败的哨兵错误：**整批拒收**，语义与 §F2 的柜台快照同源。
 // 为什么手动面也要整批拒收而不是跳过坏行：手敲清单出错（多一位、后缀写错）时，
 // "坏行被跳过"会让页面显示成"这份账本来就少一只"，而 owner 以为已经录进去了——
@@ -56,9 +66,18 @@ type ManualPosition struct {
 	Name      string  `json:"name"`       // 股票名（可空，读数面按代码兜底）
 	Qty       int     `json:"qty"`        // 持有股数（必须 >0；要清仓请把这一行从清单里删掉）
 	CostPrice float64 `json:"cost_price"` // 成本价（可选，0=未填；不参与任何判定）
-	Source    string  `json:"source"`     // 恒为 ManualSourceLabel：由本包写入，调用方无权改写
-	AsOf      string  `json:"asof"`       // 用户声称"这份账是几点的数据"
-	UpdatedAt string  `json:"updated_at"` // 服务端落库时刻（北京时间墙钟）
+	// AnchorPrice 首买锚点（0=未填）。列名与 real_positions 逐字相同，语义也相同：
+	// 它是止损/减仓线的分母之一，加仓**绝不改写**（§ANCHOR-FIRST 建仓即冻结）。
+	AnchorPrice float64 `json:"anchor_price"`
+	// HighestPrice 期间最高价（0=未填）。只增不减，由云端每轮的行情腿抬高
+	// （RaiseManualPositionHigh），关掉开关就停在最后一次写到的值。
+	HighestPrice float64 `json:"highest_price"`
+	// AnchorSource 锚点来源（读面用）。写入侧只认 ManualAnchorSource 或空串，
+	// 请求体带来的值一律被忽略（它是判据不是数据）。
+	AnchorSource string `json:"anchor_source,omitempty"`
+	Source       string `json:"source"`     // 恒为 ManualSourceLabel：由本包写入，调用方无权改写
+	AsOf         string `json:"asof"`       // 用户声称"这份账是几点的数据"
+	UpdatedAt    string `json:"updated_at"` // 服务端落库时刻（北京时间墙钟）
 	// TakenOverAt §MANUAL-BOOK-UNIFY（2026-11-06 裁决 5）：柜台恢复回报的时刻。
 	// 非空且 asof ≤ 它 ⇒ 这本账已被柜台接管过，下次桥断**不许**自动复活（人敲的账停在接管那一刻，
 	// 而柜台已经证明自己能报数了）；行本身保留，作为"我改过哪些"的证据。
@@ -128,6 +147,9 @@ func (d *DB) ensureManualBook() error {
 		updated_at  TEXT NOT NULL,
 		user_id     TEXT NOT NULL DEFAULT '',
 		taken_over_at TEXT NOT NULL DEFAULT '',
+		anchor_price  REAL NOT NULL DEFAULT 0,
+		highest_price REAL NOT NULL DEFAULT 0,
+		anchor_source TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (ts_code, user_id)
 	)`); err != nil {
 		return fmt.Errorf("store migrate manual_positions create: %w", err)
@@ -146,16 +168,22 @@ func (d *DB) ensureManualBook() error {
 	}
 	// §MANUAL-BOOK-UNIFY（2026-11-06）接管指针列：存量库惰性补列（姿势与本包 can_use_qty 同族，
 	// 不进集中迁移清单、不动 schemaVersion——新增列不改变任何既有行的读法）。
-	for _, col := range []struct{ table, name string }{
-		{"manual_positions", "taken_over_at"},
-		{"manual_account", "taken_over_at"},
+	// 列型必须跟着走：老实现把 DDL 写死成 TEXT，本批两列是 REAL
+	// （anchor_price / highest_price，判据是 `AnchorPrice > 0`）——塞进 TEXT 列会存成 "0"，
+	// 读侧的比较行为不可控。所以结构体多一个 ddl 字段，逐列带完整定义。
+	for _, col := range []struct{ table, name, ddl string }{
+		{"manual_positions", "taken_over_at", "TEXT NOT NULL DEFAULT ''"},
+		{"manual_account", "taken_over_at", "TEXT NOT NULL DEFAULT ''"},
+		{"manual_positions", "anchor_price", "REAL NOT NULL DEFAULT 0"},
+		{"manual_positions", "highest_price", "REAL NOT NULL DEFAULT 0"},
+		{"manual_positions", "anchor_source", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := d.hasColumn(col.table, col.name)
 		if err != nil {
 			return err
 		}
 		if !has {
-			if _, err := d.db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			if _, err := d.db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
 				return fmt.Errorf("store migrate %s add %s: %w", col.table, col.name, err)
 			}
 		}
@@ -261,9 +289,14 @@ func (d *DB) PutManualPositions(userID string, rows []ManualPosition, asof strin
 		code := strings.TrimSpace(p.TsCode)
 		// 幂等主体：ON CONFLICT(ts_code,user_id) DO UPDATE——同一份清单提交两次，
 		// 第二次的读数与第一次逐字节相同（重放既不长行，也不把 asof 洗成空）。
+		// 锚点来源只由本包决定：请求体带了 anchor_source 也不采信（它是判据不是数据）。
+		anchorSrc := ""
+		if p.AnchorPrice > 0 {
+			anchorSrc = ManualAnchorSource
+		}
 		_, err := tx.Exec(`INSERT INTO manual_positions
-			(ts_code, name, qty, cost_price, source, asof, updated_at, user_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			(ts_code, name, qty, cost_price, source, asof, updated_at, user_id, anchor_price, highest_price, anchor_source)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(ts_code, user_id) DO UPDATE SET
 				name=COALESCE(NULLIF(excluded.name,''), manual_positions.name),
 				qty=excluded.qty,
@@ -271,8 +304,19 @@ func (d *DB) PutManualPositions(userID string, rows []ManualPosition, asof strin
 				-- source 有意**不**出现在 SET 列表：这列的值由这张表本身定义（手动账只有 manual 这一档），
 				-- 允许它被覆盖等于给"把手动行标成柜台真值"留一个写入口。
 				asof=excluded.asof,
-				updated_at=excluded.updated_at`,
-			code, strings.TrimSpace(p.Name), p.Qty, p.CostPrice, ManualSourceLabel, asof, now, userID)
+				updated_at=excluded.updated_at,
+				-- §MANUAL-ANCHOR-HIGH：全量清单重提**不许**把锚点洗成 0（§ANCHOR-FIRST 建仓即冻结）。
+				-- COALESCE(NULLIF(new,0), old) 就是"新值没给就保持旧值"；写成 anchor_price=excluded.anchor_price
+				-- 会让每次全量提交都清空锚点，手动加仓的票永远显示「—」。
+				anchor_price=COALESCE(NULLIF(excluded.anchor_price, 0), manual_positions.anchor_price),
+				-- 来源跟随"最终留下的那个锚点"：本次给了新锚点就写本包档位，否则沿用旧来源。
+				anchor_source=CASE WHEN COALESCE(NULLIF(excluded.anchor_price, 0), 0) > 0
+					THEN excluded.anchor_source ELSE manual_positions.anchor_source END,
+				-- 最高价只增不减（与 real_positions 的 CASE 守卫同一条规则）。
+				highest_price=CASE WHEN excluded.highest_price > manual_positions.highest_price
+					THEN excluded.highest_price ELSE manual_positions.highest_price END`,
+			code, strings.TrimSpace(p.Name), p.Qty, p.CostPrice, ManualSourceLabel, asof, now, userID,
+			p.AnchorPrice, p.HighestPrice, anchorSrc)
 		if err != nil {
 			return 0, 0, fmt.Errorf("upsert manual position %s: %w", code, err)
 		}
@@ -309,6 +353,32 @@ func (d *DB) PutManualPositions(userID string, rows []ManualPosition, asof strin
 	return written, deleted, nil
 }
 
+// RaiseManualPositionHigh 按现价抬高手动账某码的最高价（**只增不减**）。
+//
+// 为什么与 RaiseRealPositionHigh 并列却**不共用表**：手动账不是柜台账。写串了就是两本账
+// 互相污染——手动行一旦落进 real_positions，风险闸会把它当成柜台证据（见本文件头"为什么是新表"）。
+//
+// WHERE 里的 `highest_price < ?` 就是只增守卫本体：并发/重放下都不会把高点拉回；
+// 返回值表示是否真的写了一行（调用方据此决定留痕，不做无变更写盘）。
+// English: monotonic high-water raise on the manual book only; the WHERE clause is the only-up guard.
+func (d *DB) RaiseManualPositionHigh(userID, tsCode string, price float64) (bool, error) {
+	if price <= 0 {
+		return false, nil // 无有效价绝不写 0：0 会让 DrawdownPct / 移动止盈整条线失明
+	}
+	res, err := d.db.Exec(`UPDATE manual_positions
+		SET highest_price = ?, updated_at = ?
+		WHERE ts_code = ? AND user_id = ? AND highest_price < ?`,
+		price, ManualNow(), tsCode, userID, price)
+	if err != nil {
+		return false, fmt.Errorf("raise manual position high %s: %w", tsCode, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("raise manual position high rows affected %s: %w", tsCode, err)
+	}
+	return n > 0, nil
+}
+
 // PutManualAccount 账号级手动资金 upsert（按 user_id 幂等）。
 // cashFilled=false 表示这份清单**没填**可用资金（区别于"填了 0"），见 ManualAccountState 的三态。
 func (d *DB) PutManualAccount(userID string, cash float64, cashFilled bool, totalAsset float64, asof string) error {
@@ -342,7 +412,8 @@ func (d *DB) ManualPositionsForUser(userID string) ([]ManualPosition, error) {
 	if err := d.ensureManualBook(); err != nil {
 		return nil, err
 	}
-	rows, err := d.db.Query(`SELECT ts_code, name, qty, cost_price, source, asof, updated_at, user_id, taken_over_at
+	rows, err := d.db.Query(`SELECT ts_code, name, qty, cost_price, source, asof, updated_at, user_id, taken_over_at,
+		anchor_price, highest_price, anchor_source
 		FROM manual_positions WHERE user_id = ? ORDER BY ts_code`, userID)
 	if err != nil {
 		return nil, err
@@ -351,7 +422,8 @@ func (d *DB) ManualPositionsForUser(userID string) ([]ManualPosition, error) {
 	var out []ManualPosition
 	for rows.Next() {
 		var p ManualPosition
-		if err := rows.Scan(&p.TsCode, &p.Name, &p.Qty, &p.CostPrice, &p.Source, &p.AsOf, &p.UpdatedAt, &p.UserID, &p.TakenOverAt); err != nil {
+		if err := rows.Scan(&p.TsCode, &p.Name, &p.Qty, &p.CostPrice, &p.Source, &p.AsOf, &p.UpdatedAt, &p.UserID, &p.TakenOverAt,
+			&p.AnchorPrice, &p.HighestPrice, &p.AnchorSource); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

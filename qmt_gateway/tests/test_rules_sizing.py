@@ -1223,3 +1223,33 @@ def test_target_position_bull_pierces_the_blind_cap():
     assert out["target"] > 100000 * cap, out
     assert out["target"] == pytest.approx(100000 * 0.5 * 1.15 * 1.15, rel=1e-6), out
     assert out["missing_key_input"] is True
+
+
+# ---------------------------------------------------------------------------
+# PATTERN-TPOOL 2026-12-04: pool = base - max(d, s, current)
+# ---------------------------------------------------------------------------
+def test_pattern_pool_uses_raw_ramp_and_go_formula():
+    """形态战法吃 T 池：与 Go book.TPoolRoomOf 同一算式，且 s 用**未豁免**的 ramp。
+
+    构造：总资产 10 万、反 T 卖腿 1 万（current=1e4）、ramp_raw=0.35、本笔豁免后 ramp=1.0。
+      d      = base × min(MS×TM, ceiling) = target（ramp 1.0 时 target == d）
+      s      = d×0.35 + 10000
+      pool   = base − max(d, s, current)
+    若误用抬过的 ramp(1.0)，s 会变成 d+10000，池比云端小 0.65d —— 盒子吃不到池而云端以为放了。
+    """
+    # 天花板 0.5 ⇒ d = 5 万（否则 d=总资产，池恒为 0，测不出第三项）。
+    knobs = params(t_macro={"t_pool_identity_enabled": True}, max_total_position_pct=0.5)
+    ctx = side_ctx(pattern_pool_exempt=True, side_time_ramp=1.0, side_time_ramp_raw=0.35,
+                   t_buy_leg_value=0.0, t_sell_leg_value=10000.0)
+    on = rs.target_position(knobs, ctx)
+    d = on["target"]                      # ramp 1.0 ⇒ target == d = 5 万
+    pool = 100000 - max(d, d * 0.35 + 10000.0, 10000.0)  # = 5 万
+    assert on["room"] == pytest.approx((d - 10000.0) + pool, rel=1e-9), on
+
+    # 开关关 ⇒ 与今天逐值相同（不加池）。
+    off = rs.target_position(params(max_total_position_pct=0.5), dict(ctx))
+    assert off["room"] == pytest.approx(d - 10000.0, rel=1e-9), off
+
+    # 非形态类目（flag=False）⇒ 不加池，即使开关开着。
+    plain = rs.target_position(knobs, dict(ctx, pattern_pool_exempt=False))
+    assert plain["room"] == pytest.approx(off["room"], rel=1e-9), plain

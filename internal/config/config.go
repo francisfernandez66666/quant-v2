@@ -291,6 +291,11 @@ type RuntimeConfig struct {
 	// literally says false stays off. Prod decision machine only in practice; elsewhere it just reports
 	// zero coverage and the degradation rules hand pricing back to the existing chain.
 	QMTFeedEnabled *bool `json:"qmt_feed_enabled,omitempty"`
+	// ManualHighWaterEnabled §MANUAL-ANCHOR-HIGH（2026-12-04 owner 裁决「应该开」）：手动账的
+	// 最高价要不要由云端每轮按行情自己抬高。指针位＝缺键开、显式 false 才关（与行情四键同族）。
+	// 关掉只停写，不回滚已经抬上去的值（那是当日真实读数，擦掉等于伪造历史）。
+	// English: pointer bool (absent = on) for the manual book's cloud-computed high-water mark.
+	ManualHighWaterEnabled *bool `json:"manual_high_water_enabled,omitempty"`
 	// QMTFeedIntervalSec L1 feed 轮询间隔（秒，默认 0 → 取 3s；建议 1~3）。
 	// English: L1 feed polling interval in seconds (0 → 3s default; 1-3 recommended).
 	QMTFeedIntervalSec int `json:"qmt_feed_interval_sec"`
@@ -451,6 +456,11 @@ func feedOn(v *bool) bool { return v == nil || *v }
 
 // QMTFeedOn 行情 feed 是否轮询（缺省开）。
 func (r RuntimeConfig) QMTFeedOn() bool { return feedOn(r.QMTFeedEnabled) }
+
+// ManualHighWaterOn 手动账最高价是否由云端抬高（缺省开）。
+// 走同一个 feedOn 助手，是为了让"缺键即开"这条语义全仓只有一处实现——
+// 各写一份 `v == nil || *v` 迟早会有一处写成 `v != nil && *v`。
+func (r RuntimeConfig) ManualHighWaterOn() bool { return feedOn(r.ManualHighWaterEnabled) }
 
 // QMTFeedPrimaryOn 券商 tick 是否可改写快照价格（缺省开）。
 func (r RuntimeConfig) QMTFeedPrimaryOn() bool { return feedOn(r.QMTFeedPrimary) }
@@ -905,6 +915,11 @@ type QMTConfig struct {
 	// English: §B7 all-source auto-sell (nil/false = legacy): when true, strategy-native TP/trim
 	// sources also auto-execute (stop-loss already auto from any source). Off by default for rollback.
 	AutoSellAllSources *bool `json:"auto_sell_all_sources,omitempty"`
+	// CostBasisReplay §COST-BASIS（2026-12-04）成本口径回滚开关：指针位＝缺键开、显式 false 才关。
+	// 开：成本一律由 fills 重放（含费移动加权），任何写口只触发重算；
+	// 关：退回"增量加权"的旧算法（仅用于回滚，默认路径永远是重放）。
+	// English: pointer bool (absent = on) for replaying the cost basis from fills.
+	CostBasisReplay *bool `json:"cost_basis_replay,omitempty"`
 	// AutoSell 实盘卖出自动化开关（§GAP1.1，默认开启）：mode=auto 时，止损级建议
 	// （止损/清仓类）自动全仓卖出，止盈/减仓保持提醒半自动。signal_id 按日幂等防重。
 	// English: auto-sell switch for the real book (default on): in auto mode, stop-loss-class advice
@@ -1378,6 +1393,10 @@ func (m MoneyMgmtConfig) EffectiveReserve(available float64) float64 {
 	}
 	return byRatio
 }
+
+// CostBasisReplayOn §COST-BASIS（2026-12-04）成本是否由 fills 重放（缺省开）。
+// 指针位语义与行情四键同族：缺键=开，显式 false 才回到旧的增量加权算法（回滚出口）。
+func (c QMTConfig) CostBasisReplayOn() bool { return c.CostBasisReplay == nil || *c.CostBasisReplay }
 
 // EnforceT1Enabled §WS-A 返回 T+1 守卫是否生效：nil（未配置）→ true（默认开）；显式布尔按值。
 // English: §WS-A reports whether the T+1 sell guard is active; unset defaults to true.

@@ -1,0 +1,120 @@
+// advice_complete_20261204_test.go — §ADVICE-COMPLETE（2026-12-04）建议卡四列补齐。
+//
+// 覆盖方案 §301 的第 2/6/10/11/12/16 条里**不依赖引擎**的那一半：
+//   - baseAdvice 一次补齐战法名（四条生产者共同受益）；
+//   - attachAttribution 只补空位（统一投影填过的不覆盖）；
+//   - 卖出方向建议量：减仓=半仓整手、止盈/止损=全部、零股行缺席；
+//   - 加仓「什么价做」取信号决策价，缺则 missing（绝不用现价顶替）；
+//   - SignalPricesFromLogs 只认当日最后一笔有价信号。
+package trading
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"quant-trading-v2/internal/combat_agent"
+	"quant-trading-v2/internal/store"
+)
+
+func TestBaseAdviceFillsStrategyName(t *testing.T) {
+	p := store.RealPosition{TsCode: "600580.SH", Name: "卧龙", Qty: 100, CostPrice: 10, Strategy: "dragon"}
+	pa := baseAdvice(p, 11, time.Now())
+	if pa.Strategy != "dragon" {
+		t.Fatalf("原始战法键必须保留（白名单/归因都读它），got %q", pa.Strategy)
+	}
+	if pa.StrategyName == "" || pa.StrategyName == "dragon" {
+		t.Fatalf("展示名应被翻译成中文（或 fac_ 原样），got %q", pa.StrategyName)
+	}
+}
+
+func TestAttachAttributionFillsBlanksOnly(t *testing.T) {
+	rows := []PositionAdvice{
+		{Action: "减仓", Strategy: "double_bump"},                                        // 旧五路：两列都空
+		{Action: "止盈", Strategy: "dragon", StrategyName: "已填名", SignalKind: "sell_tp"}, // 统一投影：已填
+		{Action: "持有"}, // 没有腿
+	}
+	attachAttribution(rows)
+	if rows[0].StrategyName == "" || rows[0].SignalKind == "" {
+		t.Fatalf("旧五路行应被补齐：%+v", rows[0])
+	}
+	if rows[1].StrategyName != "已填名" || rows[1].SignalKind != "sell_tp" {
+		t.Fatalf("已填的列不许被覆盖：%+v", rows[1])
+	}
+	if rows[2].StrategyName != "" || rows[2].SignalKind != "" {
+		t.Fatalf("持有行没有战法也没有腿，不许凭空补：%+v", rows[2])
+	}
+}
+
+func TestAttachSuggestedSellSizing(t *testing.T) {
+	rows := []PositionAdvice{
+		{Action: "减仓", Qty: 1000},
+		{Action: "止盈", Qty: 800},
+		{Action: "止损", Qty: 300},
+		{Action: "减仓", Qty: 50}, // 零股行：半仓不足一手 ⇒ 缺席
+		{Action: "持有", Qty: 500},
+	}
+	attachSuggestedSellSizing(rows)
+	if rows[0].SuggestQty != 500 {
+		t.Fatalf("减仓应为半仓整手 500，got %d", rows[0].SuggestQty)
+	}
+	if rows[1].SuggestQty != 800 {
+		t.Fatalf("止盈是全部（§TP-LADDER 的卖半是载体另一条腿），got %d", rows[1].SuggestQty)
+	}
+	if rows[2].SuggestQty != 300 {
+		t.Fatalf("止损是全部，got %d", rows[2].SuggestQty)
+	}
+	if rows[3].SuggestQty != 0 {
+		t.Fatalf("不足一手应缺席（0=omitempty），got %d", rows[3].SuggestQty)
+	}
+	if rows[4].SuggestQty != 0 {
+		t.Fatalf("持有行不该有建议量，got %d", rows[4].SuggestQty)
+	}
+	// 恰好 1 手：半仓 0.5 手不足一手 ⇒ 补一手（执行侧既有语义）。
+	one := []PositionAdvice{{Action: "减仓", Qty: 100}}
+	attachSuggestedSellSizing(one)
+	if one[0].SuggestQty != 100 {
+		t.Fatalf("1 手减仓应补一手=100，got %d", one[0].SuggestQty)
+	}
+}
+
+func TestAdviceSignalLineOfAddUsesSignalPrice(t *testing.T) {
+	p := store.RealPosition{TsCode: "600580.SH", Qty: 100, CostPrice: 10}
+	got, src := adviceSignalLineOf(p, adviceActionAdd, map[string]float64{"600580": 9.87})
+	if math.Abs(got-9.87) > 1e-9 || src != store.SignalPriceSignal {
+		t.Fatalf("加仓「什么价做」应取信号决策价 9.87/signal，got %.4f/%s", got, src)
+	}
+	if got, src := adviceSignalLineOf(p, adviceActionAdd, nil); got != 0 || src != store.SignalPriceMissing {
+		t.Fatalf("无信号记录时必须 missing（不许拿现价/成本顶替），got %.4f/%s", got, src)
+	}
+	// 止损/减仓仍走成本线，不受信号价影响。
+	sl, srcSL := adviceSignalLineOf(p, "止损", map[string]float64{"600580": 9.87})
+	if sl == 9.87 || srcSL != store.SignalPriceLine {
+		t.Fatalf("止损线必须仍是成本线（signal 档不许串到止损），got %.4f/%s", sl, srcSL)
+	}
+}
+
+func TestSignalPricesFromLogs(t *testing.T) {
+	now := time.Now()
+	logs := []combat_agent.SignalLog{
+		{ProcessTime: now.Add(-2 * time.Minute), Signals: []combat_agent.Signal{
+			{Code: "600580", Price: 9.5}, {Code: "000001", Price: 0},
+		}},
+		{ProcessTime: now.Add(-1 * time.Minute), Signals: []combat_agent.Signal{
+			{Code: "600580.SH", Price: 9.87}, {Code: "000001", Price: 11.2},
+		}},
+	}
+	got := SignalPricesFromLogs(logs)
+	if len(got) != 2 {
+		t.Fatalf("应只留两只有价票，got %+v", got)
+	}
+	if got["600580"] != 9.87 {
+		t.Fatalf("同票应后写覆盖前写（最后一笔），got %.2f", got["600580"])
+	}
+	if got["000001"] != 11.2 {
+		t.Fatalf("Price=0 的批次不许写 0，后续有价应生效，got %.2f", got["000001"])
+	}
+	if SignalPricesFromLogs(nil) != nil {
+		t.Fatalf("空输入应返回 nil（缺席不是空 map 的语义差别留给调用方判 len）")
+	}
+}

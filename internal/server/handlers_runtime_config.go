@@ -119,7 +119,9 @@ func (s *Server) runtimeConfigView() map[string]interface{} {
 			// 现网这条通道此刻不通，按下也不产生价格影响——但键必须可回显，否则"上了没人知道"。
 			"quote_feed_index_enabled",
 			// §CONSULT-DATARICH：补数轮每次咨询现读 cfgMgr.Get().Runtime，保存即生效、无需重启。
-			"consult_data_round", "side_policy_enabled"},
+			"consult_data_round", "side_policy_enabled",
+			// §MANUAL-ANCHOR-HIGH：手动账最高价腿每轮现读开关，保存即生效。
+			"manual_high_water_enabled"},
 		"restart_required": restart,
 	}
 	// 行情通道现状一并回显：设置页要能回答"现在到底连着没有、覆盖率多少"，

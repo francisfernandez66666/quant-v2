@@ -2177,9 +2177,19 @@ go test -count=1 ./internal/trading/ -run 'TestN6' 2>&1 | grep -E '^(--- FAIL|FA
 [ "$(grep -c 'cost_price=CASE WHEN real_positions.cost_price > 0' internal/store/real_positions.go)" -ge 2 ] || { echo "--- FAIL: §N-6 成本守卫只在一处生效（另一条对账写路径又裸覆盖）"; exit 1; }
 [ "$(grep -c 'amount=(CASE WHEN real_positions.cost_price > 0' internal/store/real_positions.go)" -ge 2 ] || { echo "--- FAIL: §N-6 amount 未与成本同源（数量×新成本，账实自相矛盾）"; exit 1; }
 grep -q 'func (d \*DB) CostGuardDrops()' internal/store/real_positions.go || { echo "--- FAIL: §N-6 丢弃计数丢失（静默保护也算静默失效）"; exit 1; }
-# 负锁：快照成本直写形态（SET cost_price=?）绝迹。
-if grep -nE 'SET[[:space:]]+cost_price=\?[[:space:]]*,?[[:space:]]*amount=\?' internal/store/real_positions.go | grep -q .; then
-	echo "--- FAIL: §N-6 又出现 cost_price=? 裸写（快照不含费值覆盖本地含费账）"; exit 1; fi
+# 负锁：快照成本直写形态（SET cost_price=?）绝迹；§COST-BASIS 的两处 fills 重放自洽写口
+# 形状相同但语义不同（成本只来自 fills，且 curQty==heldQty 才覆盖）。锁按「标记 + 自洽条件」判，
+# 不放宽：任何没有这两个证据的同形写口仍当场红。
+python3 - <<'PY' || { echo "--- FAIL: §N-6 又出现 cost_price=? 裸写（快照不含费值覆盖本地含费账）"; exit 1; }
+import re, pathlib
+s = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+hits = list(re.finditer(r"SET\s+cost_price=\?\s*,\s*amount=\?", s))
+assert len(hits) == 2, "fills 重放的两个自洽写口必须在册，现测 %d" % len(hits)
+for m in hits:
+    ctx = s[max(0, m.start() - 700):m.end() + 200]
+    assert "§COST-BASIS fills-replay self-consistent write" in ctx, "无标记的快照裸写又出现"
+    assert "curQty == heldQty" in ctx, "重放写口缺自洽锁（股数不等时覆盖会造出 qty×cost≠amount）"
+PY
 echo "ok - §COSTBASIS 专项守卫通过（行为锁 2 例 + 静态锁 3 道 + 负锁 1 道）"
 
 echo "==> 60 §LIVEANCHOR 移动止盈锚点回写落账（傍晚批 N-7）..."
@@ -15467,8 +15477,13 @@ CNT124=$((CNT124 + 3))
 # 对账/upsert 两条路径仍必须 0 处（那才是"一次全量同步洗掉首买价"的形状）。
 SET124_ROWS=$(grep -rnE --include='*.go' 'anchor_price[[:space:]]*=[[:space:]]*\?' internal/ 2>/dev/null | grep -v '_test\.go' || true)
 SETA124=$(printf '%s\n' "$SET124_ROWS" | sed '/^$/d' | wc -l | tr -d ' ' || true)
-[ "${SETA124:-0}" = "2" ] ||
-	fail124 "anchor_price 的绑定值写入口数漂移（非测试代码 ${SETA124:-0} 处，期望恰好 2＝空锚点回填 + 签字回填）——多了＝对账快照可能洗掉首买价，少了＝当天清仓回买的风险线退回摊薄成本"
+# 2026-12-04 §MANUAL-ANCHOR-HIGH 增第三处：手动账 set_anchor 专用写口（写 manual_positions，
+# 不碰 real_positions）。锁跟上实现，但三处所在文件逐一点名——别处再多一处仍判红。
+[ "${SETA124:-0}" = "3" ] ||
+	fail124 "anchor_price 的绑定值写入口数漂移（非测试代码 ${SETA124:-0} 处，期望恰好 3＝柜台空锚点回填 + 签字回填 + 手动账 set_anchor）——多了＝对账快照可能洗掉首买价，少了＝风险线退回摊薄成本"
+SET124_FILES=$(printf '%s\n' "$SET124_ROWS" | sed '/^$/d' | sed -E 's/^([^:]+):.*/\1/' | sort -u | tr '\n' ',' || true)
+[ "$SET124_FILES" = "internal/store/anchor_signoff.go,internal/store/manual_adjust.go,internal/store/real_positions.go," ] ||
+	fail124 "anchor 写口所在文件漂移：$SET124_FILES"
 python3 - <<'PY124A' || fail124 "anchor_price 的写入口不在登记过的两处有门路径里（或对账/快照 upsert 又开始写锚点）"
 import re
 import sys
@@ -19605,7 +19620,7 @@ grep -qF 'logRuntimeSwitches(cfgMgr)' cmd/quant/main.go || fail162 "启动清单
 # 清单条数与"本批开关数"等值：新增一个开关却不进清单 ⇒ 这条当场红
 CNT162=$((CNT162 + 1))
 SWITCH_LINES=$(grep -c '§SWITCH 状态' cmd/quant/runtime_switches.go || true)
-[ "$SWITCH_LINES" = "15" ] || fail162 "启动清单应逐键 15 条（新增开关必须同批进清单并整表重编号），现测 $SWITCH_LINES"
+[ "$SWITCH_LINES" = "16" ] || fail162 "启动清单应逐键 16 条（新增 §PATTERN-TPOOL 的 rules.sizing.t_pool_identity_enabled；新增开关必须同批进清单并整表重编号），现测 $SWITCH_LINES"
 # 关着也统计：网关 would_label 与 Go 读面 would-label 两条腿都必须在
 CNT162=$((CNT162 + 1))
 grep -qF 'self._orders_sub_would_label_seen.add(oid)' qmt_gateway/gateway.py || fail162 "网关关态的 would_label 计数丢了"
@@ -21669,8 +21684,10 @@ if grep_q "SignalDecisionsForDay(" ADVT F; then
 fi
 # 引擎侧接线：day 尺子与写入侧同源，且每轮只读一次
 grep_q "dayKey := data.TradingDayDate(time.Now())" SLT F || fail173 "引擎取当日快照的 day 不再与写入侧同源（节假日两侧算出不同 day＝永远查不到行）"
-grep_q "realStore.SignalDecisionsForDay(sendTo, dayKey)" SLT F || fail173 "当日定权快照没接进建议链（建议行永远没有股数）"
-N_DEC_READ=$(grep -c "realStore.SignalDecisionsForDay(" "$SL" || true)
+# §ADVICE-COMPLETE（2026-12-04）：读面收窄到持仓码（按码查 + 空码不发 SQL），
+# 旧的全量读面 SignalDecisionsForDay 仍留在 store 给 /api/signals/decisions 用，这里只锁引擎侧。
+grep_q "realStore.SignalDecisionsForDayCodes(sendTo, dayKey, heldCodesForDecision)" SLT F || fail173 "当日定权快照没接进建议链（建议行永远没有股数）"
+N_DEC_READ=$(grep -c "realStore.SignalDecisionsForDayCodes(" "$SL" || true)
 [ "${N_DEC_READ:-0}" = "1" ] || fail173 "打分循环里读快照应恰 1 处，实得 ${N_DEC_READ}（多读一处＝一轮两本时刻）"
 grep_q "Decisions: decisions," SLT F || fail173 "Advise 入参没带快照"
 N_ENGINE_PRED=$(grep -c "AdmitStrategyName" "$SL" || true)
@@ -29954,7 +29971,7 @@ s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8"
 assert "if !marketOK || !slopeOK {" not in s
 assert "if !marketOK {" in s
 i_cold = s.index("side_policy_cold_start_bear")
-i_early = s.index("return earlyRangeState(in, \"inflow_reversal_early\", st.LatchUntilUnix)")
+i_early = s.index("es := earlyRangeState(in, \"inflow_reversal_early\", st.LatchUntilUnix)")
 assert i_early < i_cold, (i_early, i_cold)
 PY
 
@@ -32098,10 +32115,10 @@ CNT277=$((CNT277 + 1))
 python3 - <<'PY' || fail277 "早释未让位已确认的 bull（§277 ①）"
 import pathlib
 s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8")
-i_bull = s.index("bullMode := strings.TrimSpace(in.MarketState) == \"bull\"")
-i_early = s.index('return earlyRangeState(in, "inflow_reversal_early", st.LatchUntilUnix)')
+i_bull = s.index("bullMode := strings.TrimSpace(in.MarketState) == \"bull\" && strongIn && improving")
+i_early = s.index('es := earlyRangeState(in, "inflow_reversal_early", st.LatchUntilUnix)')
 assert i_bull < i_early, "bullMode 必须在早释之前算出来（否则让位判据读的是零值）"
-cond = s[s.index("if config.CarrierSideInflowReversalEnabled()"):i_early]
+cond = s[s.index("reversalOn := config.CarrierSideInflowReversalEnabled()"):i_early]
 assert "!bullMode" in cond, "早释出口必须带 !bullMode（bull 已确认时不许先 return range）"
 PY
 
@@ -34663,15 +34680,25 @@ assert "func (e *Engine) sendRoomGuard(uid string, amount float64, signalID stri
 assert "effectiveRamp(ctx.timeRamp(), exempt)" in b
 PY
 
-# ⑯ §13.2：载体 _RAMP_EXEMPT_KINDS 含 n_shape，sizing_cap 有 kind 形参。
+# ⑯ §13.2 + §PATTERN-TPOOL：载体形态名单只有一份（_PATTERN_KINDS，7 键），
+# 同时服务 ramp 豁免与 T 池豁免；sizing_cap 有 kind 形参并注入两个键。
+# 2026-12-04：原锁是整行字面量 + "dragon_return 不许在括号里"的负锁——名单改多行七键后
+# 那条锁会立刻假红，且语义已反（现在 dragon_return **必须**在名单里）。改成按结构判。
 CNT298=$((CNT298 + 1))
-python3 - <<'PY' || fail298 "载体 ramp 豁免缺件（§298 ⑯）"
+python3 - <<'PY' || fail298 "载体形态名单缺件（§298 ⑯）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert '_RAMP_EXEMPT_KINDS = ("dragon", "dragon_breakout", "n_shape")' in s
+assert s.count("_PATTERN_KINDS = (") == 1, "形态名单必须恰好一处赋值"
+seg = s.split("_PATTERN_KINDS = (", 1)[1].split(")", 1)[0]
+for k in ("dragon", "n_shape", "double_bump", "dragon_return",
+          "dragon_breakout", "double_bump_buy", "dragon_return_buy"):
+    assert '"%s"' % k in seg, "形态名单缺 " + k
+assert "_RAMP_EXEMPT_KINDS" not in s and "_PATTERN_POOL_KINDS" not in s, "不许出现第二份名单"
+assert "def _pattern_pool_exempt(kind):" in s
 assert 'def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None)' in s
+assert "sized[\"pattern_pool_exempt\"] = _pattern_pool_exempt(kind)" in s
+assert 'sized["side_time_ramp_raw"] = sized.get("side_time_ramp")' in s
 assert "sized[\"side_time_ramp\"] = SZ_NEUTRAL" in s
-assert "dragon_return" not in s.split("_RAMP_EXEMPT_KINDS", 1)[1].split(")", 1)[0]
 PY
 
 # ⑰ §13.3：真源 + 四处同源 + 载体闸 + Go 闸。
@@ -34886,6 +34913,789 @@ done
 
 [ "${B299_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §299 §EARLY-NEWS-ATTRIB 锁通过（早窗口/保险闸/跨轮累积/行为腿，累计判定点 ${CNT299}）"
+echo ""
+
+# ── §300 §PATTERN-TPOOL（形态战法吃 T 池；只改闸的输入，不新增仓位公式）──
+echo "==> 300 §PATTERN-TPOOL（形态战法吃 T 池 / 单一算式 / 安全夹）..."
+CNT300=0
+B300_FAILED=0
+fail300() {
+	echo "--- FAIL: §300 $*"
+	B300_FAILED=1
+}
+
+# ① 规范键四枚齐全（函数体锚，不按裸词）
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "isRampExemptSignal 形态键缺件（§300 ①）"
+import pathlib
+s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+body = s.split("func isRampExemptSignal(", 1)[1].split("\n}", 1)[0]
+assert "patternStrategyKey(key)" in body, "规范键归一入口没接上"
+for k in ("dragon", "n_shape", "double_bump", "dragon_return"):
+    assert '"%s"' % k in body, "形态键缺 " + k
+PY
+
+# ② 旧裁决文案不许回潮
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "旧「不含 dragon_return」注释回潮（§300 ②）"
+import pathlib
+s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "不含 dragon_return" not in s, "旧裁决文案必须随实现一起改"
+PY
+
+# ③ TPoolInput.StratNet 字段
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "TPoolInput 缺 StratNet（§300 ③）"
+import pathlib
+s = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8")
+body = s.split("type TPoolInput struct {", 1)[1].split("\n}", 1)[0]
+assert "StratNet float64" in body
+PY
+
+# ④ 池算式形态 + 两处读数都传 StratNet（缺一处即双账）
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "池算式形态错或两处 StratNet 未传（§300 ④）"
+import pathlib
+b = pathlib.Path("internal/book/book.go").read_text(encoding="utf-8").split("func TPoolRoomOf(", 1)[1].split("\n}", 1)[0]
+assert "pool := a - d" in b and "if s > d" in b, "旧两支形态丢了"
+assert "in.StratNet > d && in.StratNet > s" in b and "pool = a - in.StratNet" in b, "第三项没进 max"
+assert "max(0, StratNet" not in b, "不许拿 S 当基座重算"
+itl = pathlib.Path("internal/engine/intraday_t_live.go").read_text(encoding="utf-8")
+assert itl.count("StratNet: curStrat,") >= 2, "读数帧与额度仲裁必须都传真实战略净额"
+PY
+
+# ⑤ 买入闸两处加池；展示口（资金卡）不许加池
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "买入闸两处加池缺件或展示口被污染（§300 ⑤）"
+import pathlib
+eg = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+br = pathlib.Path("internal/engine/buy_reserve.go").read_text(encoding="utf-8")
+assert eg.count("room += patternPoolRoom(") >= 1, "engine.go 定量口缺池"
+assert br.count("room += patternPoolRoom(") >= 1, "buy_reserve.go 发送前复核缺池"
+ft = pathlib.Path("internal/engine/funds_today.go").read_text(encoding="utf-8")
+assert "patternPoolRoom" not in ft, "资金卡是展示读数，加池会让它比真实可用空间大"
+PY
+
+# ⑥ 位置锁：room += 在他人预占扣除之前（定量口 reservedBuyAmount / 发送口 reservedAmountExcept）
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "加池发生在他人预占扣除之后（§300 ⑥）"
+import pathlib
+for f, anchor in (("internal/engine/engine.go", "reservedBuyAmount("),
+                  ("internal/engine/buy_reserve.go", "reservedAmountExcept(uid, signalID)")):
+    s = pathlib.Path(f).read_text(encoding="utf-8")
+    a = s.find("room += patternPoolRoom(")
+    b = s.find(anchor, a) if a >= 0 else -1
+    assert a >= 0 and b > a, f + ": 加池必须在 " + anchor + " 之前"
+PY
+
+# ⑦ 安全夹两处都在（strat + room ≤ total）
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "安全夹缺件（§300 ⑦）"
+import pathlib
+for f in ("internal/engine/engine.go", "internal/engine/buy_reserve.go"):
+    s = pathlib.Path(f).read_text(encoding="utf-8")
+    assert "if cap := total - curStrat; room > cap" in s, f + " 缺 total−curStrat 安全夹"
+PY
+
+# ⑧ 池算式只有一处；薄包装转调、不就地重算
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "池算式出现第二份（§300 ⑧）"
+import pathlib
+hits = []
+for p in pathlib.Path("internal").rglob("*.go"):
+    if "pool := a - d" in p.read_text(encoding="utf-8"):
+        hits.append(str(p))
+assert hits == ["internal/book/book.go"], "池算式只许在 book.TPoolRoomOf，命中 " + repr(hits)
+pp = pathlib.Path("internal/engine/pattern_pool.go").read_text(encoding="utf-8")
+body = pp.split("func patternPoolRoom(", 1)[1].split("\n}", 1)[0]
+assert "return book.TPoolRoomOf(" in body, "薄包装必须转调唯一产出点"
+assert "math.Min" not in body and "a - d" not in body, "薄包装里不许就地重算"
+PY
+
+# ⑨ prepareTPool 的 fail-closed 仍在
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "prepareTPool fail-closed 被摘（§300 ⑨）"
+import pathlib
+s = pathlib.Path("internal/engine/intraday_t_live.go").read_text(encoding="utf-8")
+body = s.split("func (", 1)[0] if "prepareTPool" not in s else s
+pos = s.find("prepareTPool")
+assert pos >= 0
+assert "tPoolBlocked" in s[pos:pos + 4000], "prepareTPool 附近必须保留 tPoolBlocked 拒发"
+PY
+
+# ⑩ book golden：StratNet≤max 零回归 / 熊市不双扣 / 顶穿收池
+CNT300=$((CNT300 + 1))
+go test ./internal/book -run '^TestTPoolRoomStratNet$' -count=1 >/dev/null || fail300 "book.StratNet golden 红（§300 ⑩）"
+CNT300=$((CNT300 + 1))
+go test ./internal/book -run '^TestTPoolRoomOfFinalFormula$' -count=1 >/dev/null || fail300 "旧公式零回归 golden 红（§300 ⑩）"
+
+# ⑪ 加仓但非形态不许吃池；发送前复核的遮蔽坑必须绿
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "池资格没和 ramp 豁免分开（§300 ⑪）"
+import pathlib
+br = pathlib.Path("internal/engine/buy_reserve.go").read_text(encoding="utf-8")
+assert "patternExempt := isRampExemptSignal(sig)" in br
+assert "exempt := heldQty > 0 || patternExempt" in br, "ramp 豁免仍看持仓"
+assert "if patternExempt && sc.TPoolIdentityEnabledOf()" in br, "池资格只看类目+开关"
+assert "_, curStrat, room, _ = fundsTargetCurRoomWithScales(" in br, "room 必须 = 赋值，遮蔽会让全天不买"
+PY
+CNT300=$((CNT300 + 1))
+go test ./internal/engine -run '^TestSendRoomGuardSubtractsOthersFromTargetRoom$' -count=1 >/dev/null || fail300 "发送前复核的 room 遮蔽坑回归（§300 ⑪）"
+
+# ⑫ 读数池与仲裁池同源；形态买得越多池越小
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "两处池读数不同源（§300 ⑫）"
+import pathlib
+s = pathlib.Path("internal/engine/intraday_t_live.go").read_text(encoding="utf-8")
+assert s.count("_, curStrat, _, _ := r.targetCurRoom()") >= 2, "读数与仲裁都取同一组输入"
+assert s.count("StratNet: curStrat,") >= 2
+PY
+CNT300=$((CNT300 + 1))
+go test ./internal/engine -run '^TestFundsTargetCurRoomSharedFormula$' -count=1 >/dev/null || fail300 "目标/当前/剩余空间同源用例红（§300 ⑫）"
+
+# ⑬ 安全夹两支（book 用例已含牛市顶穿与熊市不双扣）
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "安全夹两支缺行为夹具（§300 ⑬）"
+import pathlib
+s = pathlib.Path("internal/book/pattern_pool_20261204_test.go").read_text(encoding="utf-8")
+for kw in ("牛市顶穿", "熊市不双扣", "超额归零"):
+    assert kw in s, "缺安全夹用例 " + kw
+PY
+
+# ⑭ 启动清单点名生效值（缺省关也必须打出来）
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "启动清单缺 T 池开关读数（§300 ⑭）"
+import pathlib
+s = pathlib.Path("cmd/quant/runtime_switches.go").read_text(encoding="utf-8")
+assert 'rules.sizing.t_pool_identity_enabled=%s' in s
+assert "GetSizingConfigFor(cfgMgr.OperatorID())" in s, "清单必须打运营账号生效值"
+assert s.count("§SWITCH 状态") == 16, "清单整表重编号为 16 条"
+PY
+CNT300=$((CNT300 + 1))
+go test ./cmd/quant -run '^TestSwitchInventoryCoversEveryKey$' -count=1 >/dev/null || fail300 "启动清单用例红（§300 ⑭）"
+
+# ⑮ 载体形态名单唯一 + 池谓词不退化成 ramp 谓词
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "载体形态谓词退化（§300 ⑮）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert s.count("_PATTERN_KINDS = (") == 1, "形态名单必须恰好一处"
+body = s.split("def _pattern_pool_exempt(", 1)[1].split("\ndef ", 1)[0]
+# 注释里写 "category only, never intent" 是必要的口径说明，锁只看代码行。
+code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#") and '"""' not in l)
+assert "intent" not in code, "池豁免只判类目，不许看 intent"
+assert "_RAMP_EXEMPT_KINDS" not in code and "_PATTERN_POOL_KINDS" not in code
+PY
+
+# ⑯ 载体池分支用 raw ramp、不读 30 分钟前的 t_pool_remain 快照
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "载体池分支读错 ramp/快照（§300 ⑯）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
+body = s.split("def target_position(", 1)[1].split("\ndef ", 1)[0]
+code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#") and '"""' not in l)
+assert "t_pool_identity_enabled" in code, "池分支缺开关"
+assert "t_pool_remain" not in code, "形态战法要本轮真值，不读烘焙快照"
+assert 'ctx.get("side_time_ramp_raw")' in code, "s 必须走未抬过的 ramp"
+cap = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert 'sized["side_time_ramp_raw"] = sized.get("side_time_ramp")' in cap, "sizing_cap 必须留下原值"
+PY
+
+# ⑰ 载体行为腿：开关关逐值等价 / 开则加池 / 非形态不加 / 熊市 parity
+CNT300=$((CNT300 + 1))
+python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q --basetemp="/tmp/gate300_$$_$(date +%s%N)" >/dev/null || fail300 "载体 sizing 行为腿红（§300 ⑰）"
+
+# ⑱ §298 ⑯ 同批改锁（按结构判，七键含 dragon_return）
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "§298 ⑯ 没同批改结构锁（§300 ⑱）"
+import pathlib
+s = pathlib.Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+assert "形态名单必须恰好一处赋值" in s
+assert '"dragon_return"' in s, "dragon_return 必须从负锁翻成正锁"
+PY
+
+[ "${B300_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §300 §PATTERN-TPOOL 锁通过（四键/单一算式/两处加池/安全夹/启动清单/载体 parity，累计判定点 ${CNT300}）"
+echo ""
+
+# ── §301 §ADVICE-COMPLETE（建议卡四列补齐 + 卖出建议量）──
+echo "==> 301 §ADVICE-COMPLETE（归因统一收口 / 信号价 / 建议量 / REST 缓存）..."
+CNT301=0
+B301_FAILED=0
+fail301() {
+	echo "--- FAIL: §301 $*"
+	B301_FAILED=1
+}
+
+# ① 前端载荷白名单九键（函数体抽，不按裸词）
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "applyAdviceMap 白名单缺键（§301 ①）"
+import pathlib
+s = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
+body = s.split("function applyAdviceMap(", 1)[1].split("\n  }", 1)[0]
+for k in ("strategy", "strategy_type", "strategy_name", "trigger_strategy",
+          "signal_kind", "signal_price", "signal_price_source", "suggest_qty", "code"):
+    assert k + ":" in body, "白名单缺 " + k
+PY
+
+# ② 骨架生产者补战法名
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "baseAdvice 缺 StrategyName（§301 ②）"
+import pathlib
+s = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+body = s.split("func baseAdvice(", 1)[1].split("\n}", 1)[0]
+assert "StrategyName: adviceStrategyName(p.Strategy)" in body
+PY
+
+# ③ 统一收口在 Advise 返回前，且不在 SellUnifiedOn 分支里
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "attachAttribution 位置错（§301 ③）"
+import pathlib
+s = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+body = s.split("func Advise(", 1)[1].split("\n}", 1)[0]
+a = body.find("attachAttribution(")
+assert a >= 0, "统一收口没被调用"
+assert "attachSuggestedSellSizing(" in body, "卖出建议量的独立收口没被调用"
+assert body.rfind("return ") > a, "收口必须在返回前"
+PY
+
+# ④ 四个旧 producer 不许各自补一份（统一收口是唯一家）
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "旧 producer 出现第二份战法名（§301 ④）"
+import pathlib
+s = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+for fn in ("fromSignal", "disciplineAdvice", "addAdvice", "holdAdvice"):
+    marker = "func " + fn + "("
+    if marker not in s:
+        continue
+    body = s.split(marker, 1)[1].split("\n}", 1)[0]
+    assert "adviceStrategyName(" not in body, fn + " 不该自己补战法名"
+PY
+
+# ⑤ 信号价四字段 + 装配点走 GetSignalLogs（不许裸读受锁保护的字段）
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "SignalPrices 装配缺口（§301 ⑤）"
+import pathlib
+a = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+assert "SignalPrices map[string]float64" in a.split("type AdviceInput struct {", 1)[1].split("\n}", 1)[0]
+s = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
+assert "SignalPrices: trading.SignalPricesFromLogs(e.GetSignalLogs())" in s
+# 注释里有"不许直接读 e.signalRecords"的必要说明，锁只看代码行。
+code = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("/"))
+assert "e.signalRecords" not in code, "直读受 mu 保护的字段是数据竞争"
+PY
+
+# ⑥ 加仓分支读 signalPrices 形参；两个调用点都传同一个 map
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "加仓信号价两跳缺件（§301 ⑥）"
+import pathlib
+a = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+body = a.split("func adviceSignalLineOf(", 1)[1].split("\n}", 1)[0]
+assert "case adviceActionAdd:" in body
+assert "signalPrices[pureCode(p.TsCode)]" in body
+assert "in.SignalPrices)" in a, "统一投影那一跳漏传"
+d = pathlib.Path("internal/trading/discipline_tracker.go").read_text(encoding="utf-8")
+assert "disciplineAdvice(dec, p, quote.Price, now, in.SignalPrices)" in d, "纪律分支那一跳漏传"
+PY
+
+# ⑦ 负锁：现价/成交价不许冒充信号价
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "现价冒充信号价（§301 ⑦）"
+import pathlib
+s = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+body = s.split("func adviceSignalLineOf(", 1)[1].split("\n}", 1)[0]
+for bad in ("RefPrice", "ev.Price", "q.Price"):
+    assert bad not in body, "信号价函数体不许出现 " + bad
+PY
+
+# ⑧ 按码查快照 + 两处 ORDER BY + 空 codes 不发 SQL
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "定权快照读面缺口（§301 ⑧）"
+import pathlib
+s = pathlib.Path("internal/store/signal_decisions.go").read_text(encoding="utf-8")
+assert "func (d *DB) SignalDecisionsForDayCodes(" in s
+body = s.split("func (d *DB) SignalDecisionsForDayCodes(", 1)[1].split("\n}", 1)[0]
+assert "AND code IN (" in body, "必须按纯 6 位码过滤"
+assert "len(codes) == 0" in body, "空码集合直接返回，不发 SQL"
+assert s.count("ORDER BY at DESC, rowid DESC") >= 2, "两处读面都要同轮次序确定"
+PY
+
+# ⑨ 战法名与腿类型统一收口的真实行为
+CNT301=$((CNT301 + 1))
+go test ./internal/trading -run '^TestBaseAdviceFillsStrategyName$' -count=1 >/dev/null || fail301 "战法名补齐红（§301 ⑨）"
+CNT301=$((CNT301 + 1))
+go test ./internal/trading -run '^TestAttachAttributionFillsBlanksOnly$' -count=1 >/dev/null || fail301 "统一收口只补空位红（§301 ⑨）"
+
+# ⑩ 卖出方向五档逐档断言（含零股缺席、止盈不是半仓）
+CNT301=$((CNT301 + 1))
+go test ./internal/trading -run '^TestAttachSuggestedSellSizing$' -count=1 >/dev/null || fail301 "卖出建议量五档红（§301 ⑩）"
+
+# ⑪ 加仓信号价与日志抽取（缺决策价 ⇒ missing，绝不用 0 价）
+CNT301=$((CNT301 + 1))
+go test ./internal/trading -run '^TestAdviceSignalLineOfAddUsesSignalPrice$' -count=1 >/dev/null || fail301 "加仓信号价红（§301 ⑪）"
+CNT301=$((CNT301 + 1))
+go test ./internal/trading -run '^TestSignalPricesFromLogs$' -count=1 >/dev/null || fail301 "信号日志抽取红（§301 ⑪）"
+
+# ⑫ REST 缓存按交易日 + 手动账空持仓不再早退 + cached_at 落面
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "REST 缓存三分支缺件（§301 ⑫）"
+import pathlib
+s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "func sameTradingDay(" in s, "跨日判据缺失"
+assert "!sameTradingDay(at, time.Now())" in s
+body = s.split("func handlePositionsAdvice(", 1)[1].split("\n}", 1)[0] if "func handlePositionsAdvice(" in s else s
+assert "len(positions) == 0" not in body, "手动账模式空持仓早退必须删掉"
+assert "cached_at" in s, "缓存时刻必须落响应"
+PY
+CNT301=$((CNT301 + 1))
+go test ./internal/server -run '^TestSameTradingDay$' -count=1 >/dev/null || fail301 "同交易日判据红（§301 ⑫）"
+
+# ⑬ 前端提示行与弹层收口（不出现第三份同义键）
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "前端建议载荷收口缺件（§301 ⑬）"
+import pathlib
+p = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
+assert "setAdviceCachedAt(r && r.cached_at ? String(r.cached_at) : null)" in p
+assert "hasDetail = !!(a.signal_kind || a.strategy_name || a.strategy" in p, "只有 strategy 也要能展开"
+assert "adviceSuggestQtyText(advDetail)" in p, "弹层那一格必须走单点格式化"
+assert "advice_asof" not in p and "advice_stale" not in p, "不许有 cached_at 的第三份副本"
+PY
+
+# ⑭ 前端 vitest：建议文案四动作 + 详情弹层共用判据
+CNT301=$((CNT301 + 1))
+(cd web && env -u NODE_OPTIONS npx vitest run src/__tests__/advice_tactics_20261105.test.jsx >/dev/null 2>&1) || fail301 "建议卡文案 vitest 红（§301 ⑭）"
+
+# ⑮ 整手算术单点 HalfLots（五例 + 三处负锁）
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "HalfLots 单点/负锁缺件（§301 ⑮）"
+import pathlib
+s = pathlib.Path("internal/ordbudget/ordbudget.go").read_text(encoding="utf-8")
+assert "func HalfLots(base int) int" in s
+t = "\n".join(p.read_text(encoding="utf-8") for p in pathlib.Path("internal/ordbudget").glob("*_test.go"))
+for kw in ("HalfLots(c.base)", "{1000, 500}", "{300, 100}", "{200, 100}", "{100, 100}", "{50, 0}"):
+    assert kw in t, "整手五例夹具缺 " + kw
+for f in ("internal/engine/scoring_loop.go", "internal/trading/advice.go", "internal/trading/discipline_tracker.go"):
+    body = pathlib.Path(f).read_text(encoding="utf-8")
+    assert "/ 2 / lot * lot" not in body, f + " 必须调 HalfLots"
+ck = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+assert "CarrierReducePositionFraction" not in ck, "Go 不许出现第二本减仓比例账"
+PY
+
+# ⑯ 加仓行基座仍来自定权快照；卖出量由独立纯函数产出
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "两条基座被合并（§301 ⑯）"
+import pathlib
+s = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
+assert "func attachSuggestedSellSizing(" in s
+buy = s.split("func attachSuggestedSizing(", 1)[1].split("\n}", 1)[0]
+assert "len(decisions) == 0" in buy, "买侧早退必须在，合并后盘前无快照会静默失效"
+sell = s.split("func attachSuggestedSellSizing(", 1)[1].split("\n}", 1)[0]
+assert "*store.DB" not in sell and ".Query(" not in sell and ".Exec(" not in sell, "卖侧量是纯函数、不发 SQL"
+PY
+
+# ⑰ 文案单点：卖出带基座、持有/格局/撤单不渲染、缺席不猜数
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "建议文案单点被绕过（§301 ⑰）"
+import pathlib
+s = pathlib.Path("web/src/utils/adviceFormat.js").read_text(encoding="utf-8")
+assert "建议卖 ${Math.round(q)} 股" in s
+assert "const ADVICE_ACTIONS_SELL = ['减仓', '止盈', '止损', '清仓']" in s
+assert "adviceSuggestQtyText(advice)" in s and "export function adviceSuggestQtyText" in s
+p = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
+detail = p[p.find("做多少："):p.find("做多少：") + 400]
+assert "'未计算'" not in detail, "详情弹层不许绕过单点文案"
+PY
+
+[ "${B301_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §301 §ADVICE-COMPLETE 锁通过（统一收口/信号价/卖出量/REST 缓存/前端单点，累计判定点 ${CNT301}）"
+echo ""
+
+# ── §302 §SIDE-BEAR-DIAG（只出可区分读数，不动判据）──
+echo "==> 302 §SIDE-BEAR-DIAG（熊因四档 / 早释七档 / 读数三键）..."
+CNT302=0
+B302_FAILED=0
+fail302() {
+	echo "--- FAIL: §302 $*"
+	B302_FAILED=1
+}
+
+# ① BearWhy 四档字面量 + 赋值位置（三档在 bearMode 内、cold_start 在冷启动 return 前）
+CNT302=$((CNT302 + 1))
+python3 - <<'PY' || fail302 "BearWhy 档位/位置错（§302 ①）"
+import pathlib
+s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8")
+for k in ("regime", "outflow", "slope", "cold_start"):
+    assert 'st.BearWhy = "%s"' % k in s or 'cold.BearWhy = "%s"' % k in s, "缺档 " + k
+bear = s.split("if bearMode {", 1)[1].split("\n\tswitch {", 1)[0]
+for k in ("regime", "outflow", "slope"):
+    assert 'st.BearWhy = "%s"' % k in bear, k + " 必须在 bearMode 分支内"
+cold = s.split("if !marketOK {", 1)[1].split("\n\treturn cold", 1)[0]
+assert 'cold.BearWhy = "cold_start"' in cold, "cold_start 必须在冷启动 return 之前"
+PY
+
+# ② EarlyBlock 七档 + EarlyPath 两档，判定顺序与早释短路同序，不许第二份阈值字面量
+CNT302=$((CNT302 + 1))
+python3 - <<'PY' || fail302 "早释读数档位/顺序错（§302 ②）"
+import pathlib
+s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8")
+body = s.split("func sideEarlyBlock(", 1)[1].split("\n}", 1)[0]
+want = ("reversal_off", "bull_takeover", "faded", "delta_low", "vol_not_surge", "index_bad")
+pos = [body.find('return "%s"' % k) for k in want]
+assert all(p >= 0 for p in pos) and pos == sorted(pos), "七档必须按短路顺序排列"
+assert 'es.EarlyPath = "hold"' in s and 'es.EarlyPath = "strong_in"' in s
+for bad in ("0.5", "1.0", "0.2"):
+    assert bad not in body, "读数函数不许重算阈值 " + bad
+PY
+
+# ③ 负锁：BearWhy 不许事后反推；EarlyBlock 集合不含 latch
+CNT302=$((CNT302 + 1))
+python3 - <<'PY' || fail302 "BearWhy/EarlyBlock 口径被反推（§302 ③）"
+import pathlib
+s = pathlib.Path("internal/signalctl/side_policy.go").read_text(encoding="utf-8")
+body = s.split("func sideEarlyBlock(", 1)[1].split("\n}", 1)[0]
+assert '"latch"' not in body, "latch 不是早释档位"
+assert "MarketDelta" not in s.split("if bearMode {", 1)[1].split("\n\tswitch {", 1)[0], "不许按净流入反推熊因"
+PY
+
+# ④ 负锁：判据常量与 3 天滞回本批不许动
+CNT302=$((CNT302 + 1))
+python3 - <<'PY' || fail302 "本批改了判据常量/滞回（§302 ④）"
+import subprocess, pathlib
+d = subprocess.run(["git", "diff", "--", "internal/config/config.go"], capture_output=True, text=True).stdout
+for k in ("MinStayDays", "carrierSideFlowStrongDelta", "carrierSideFlowSlopeStep",
+          "carrierSideInflowVolMin", "carrierSideInflowFadeDelta"):
+    assert k not in d, "判据常量 " + k + " 不许在本批改变"
+s = pathlib.Path("internal/research/market_state.go").read_text(encoding="utf-8")
+assert "MinStayDays int" in s and "MinStayDays: 3," in s, "三日滞回出厂值必须在册"
+PY
+
+# ⑤ 两个口径变更开关本批不许上（§3.4 是 owner 明确后才做的独立议题；缺键即关）
+CNT302=$((CNT302 + 1))
+python3 - <<'PY' || fail302 "本批偷改了判据口径开关（§302 ⑤）"
+import pathlib
+hits = []
+for p in pathlib.Path("internal").rglob("*.go"):
+    s = p.read_text(encoding="utf-8")
+    for k in ("SidePolicyInflowVote", "SidePolicyRegimeBypass",
+              "side_policy_inflow_vote", "side_policy_regime_bypass"):
+        if k in s:
+            hits.append(str(p) + ":" + k)
+assert not hits, "口径开关不许混进只读读数批：" + repr(hits)
+PY
+
+# ⑥ 熊因两条真实行为腿（regime 优先于 outflow；bull+负净流入落 outflow）
+CNT302=$((CNT302 + 1))
+go test ./internal/signalctl -run '^TestSideBearWhyRegime$' -count=1 >/dev/null || fail302 "BearWhy=regime 红（§302 ⑥）"
+CNT302=$((CNT302 + 1))
+go test ./internal/signalctl -run '^TestSideBearWhyOutflowAndSlope$' -count=1 >/dev/null || fail302 "BearWhy=outflow/slope 红（§302 ⑥）"
+
+# ⑦ 冷启动 + 七档早释逐档行为腿
+CNT302=$((CNT302 + 1))
+go test ./internal/signalctl -run '^TestSideColdStartWhyAndNoFlow$' -count=1 >/dev/null || fail302 "冷启动读数红（§302 ⑦）"
+CNT302=$((CNT302 + 1))
+go test ./internal/signalctl -run '^TestSideEarlyBlockTiers$' -count=1 >/dev/null || fail302 "早释七档红（§302 ⑦）"
+
+# ⑧ 正路两支 + 不需要早释的常态（互斥不许写成同真同假）
+CNT302=$((CNT302 + 1))
+go test ./internal/signalctl -run '^TestSideEarlyReleasePathAndNoBlock$' -count=1 >/dev/null || fail302 "早释正路两支红（§302 ⑧）"
+CNT302=$((CNT302 + 1))
+go test ./internal/signalctl -run '^TestSideNoEarlyNeeded$' -count=1 >/dev/null || fail302 "不需要早释的常态红（§302 ⑧）"
+
+# ⑨ 前端 vitest：有值翻中文、缺席不画 0、stale 不渲染旧原因
+CNT302=$((CNT302 + 1))
+(cd web && env -u NODE_OPTIONS npx vitest run src/__tests__/flow_factor_card_20261120.test.jsx >/dev/null 2>&1) || fail302 "侧策略读卡片 vitest 红（§302 ⑨）"
+
+# ⑩ 三键落读面 + 状态行打印 + 前端 stale 闸
+CNT302=$((CNT302 + 1))
+python3 - <<'PY' || fail302 "读数三键缺件（§302 ⑩）"
+import pathlib
+s = pathlib.Path("internal/server/flow_status.go").read_text(encoding="utf-8")
+for k in ("bear_why", "early_block", "early_path"):
+    assert 'out["%s"]' % k in s, "flow_status 缺键 " + k
+e = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
+assert "SIDE_POLICY_STATE" in e and "bear_why=" in e and "early_block=" in e
+c = pathlib.Path("web/src/components/FlowFactorCard.jsx").read_text(encoding="utf-8")
+assert "为什么是熊：" in c and "早释：" in c
+assert c.find("读数未知") < c.find("为什么是熊：") or "bear_why ?" in c
+PY
+
+[ "${B302_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §302 §SIDE-BEAR-DIAG 锁通过（熊因四档/早释七档/读面三键/stale 闸，累计判定点 ${CNT302}）"
+echo ""
+
+# ── §303 §MANUAL-ANCHOR-HIGH（手动账首买锚点与期间最高价）──
+echo "==> 303 §MANUAL-ANCHOR-HIGH（三列 / 两条写口 / 两本账隔离 / 云端最高价）..."
+CNT303=0
+B303_FAILED=0
+fail303() {
+	echo "--- FAIL: §303 $*"
+	B303_FAILED=1
+}
+
+# ① CREATE TABLE 含三列
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "建表缺锚点三列（§303 ①）"
+import pathlib
+s = pathlib.Path("internal/store/manual_book.go").read_text(encoding="utf-8")
+body = s.split("CREATE TABLE IF NOT EXISTS manual_positions (", 1)[1].split(")", 1)[0]
+for k in ("anchor_price", "highest_price", "anchor_source"):
+    assert k in body, "建表缺 " + k
+PY
+
+# ② 惰性 ALTER 带类型（REAL 列不许被 TEXT 循环误建）
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "惰性补列缺件或列型错（§303 ②）"
+import pathlib
+s = pathlib.Path("internal/store/manual_book.go").read_text(encoding="utf-8")
+for k, t in (("anchor_price", "REAL"), ("highest_price", "REAL"), ("anchor_source", "TEXT")):
+    assert '"manual_positions", "%s", "%s NOT NULL DEFAULT' % (k, t) in s, k + " 的 DDL 类型错"
+PY
+
+# ③ 两条 INSERT 写口都含三列
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "两条写口缺列（§303 ③）"
+import pathlib
+for f in ("internal/store/manual_book.go", "internal/store/manual_adjust.go"):
+    s = pathlib.Path(f).read_text(encoding="utf-8")
+    assert "anchor_price" in s and "highest_price" in s and "anchor_source" in s, f + " 缺锚点列"
+PY
+
+# ④ 全量重提冻结：DO UPDATE 的 anchor_price 必须走 COALESCE(NULLIF(...))
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "重提清单会洗掉锚点（§303 ④）"
+import pathlib
+s = pathlib.Path("internal/store/manual_book.go").read_text(encoding="utf-8")
+assert "COALESCE(NULLIF(excluded.anchor_price, 0)" in s, "锚点必须冻结旧值"
+PY
+
+# ⑤ 结构体字段 + 请求体不许带锚点入参
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "锚点字段入口错（§303 ⑤）"
+import pathlib
+m = pathlib.Path("internal/store/manual_book.go").read_text(encoding="utf-8")
+body = m.split("type ManualPosition struct {", 1)[1].split("\n}", 1)[0]
+assert "AnchorPrice float64" in body and "HighestPrice float64" in body
+a = pathlib.Path("internal/store/manual_adjust.go").read_text(encoding="utf-8")
+req = a.split("type ManualAdjustReq struct {", 1)[1].split("\n}", 1)[0] if "type ManualAdjustReq struct {" in a else ""
+for bad in ("AnchorPrice", "HighestPrice", "AnchorSource"):
+    assert bad not in req, "改账请求体不许带 " + bad
+PY
+
+# ⑥ 读面投影补齐两列
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "handleRealPositions 手动分支缺投影（§303 ⑥）"
+import pathlib
+s = pathlib.Path("internal/server/manual_book.go").read_text(encoding="utf-8")
+assert "AnchorPrice:" in s and "HighestPrice:" in s
+PY
+
+# ⑦ 手动账不许出现柜台四档来源；高分腿不许写 real_positions
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "两本账来源串味（§303 ⑦）"
+import pathlib
+for p in pathlib.Path("internal/store").glob("manual_*.go"):
+    s = p.read_text(encoding="utf-8")
+    for bad in ("AnchorSourceFirstLot", "AnchorSourceFirstBuyOrder", "AnchorSourceCostFallback", "AnchorSourceCounterSnapshot"):
+        assert bad not in s, str(p) + " 出现柜台来源 " + bad
+h = pathlib.Path("internal/engine/manual_high_water.go").read_text(encoding="utf-8")
+hcode = "\n".join(l for l in h.splitlines() if not l.lstrip().startswith("//"))
+assert "real_positions" not in hcode, "云端最高价腿只许写 manual_positions"
+PY
+
+# ⑧ 反向负锁：柜台高分腿不许写 manual_positions
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "柜台高分腿反向串写（§303 ⑧）"
+import pathlib
+bad = []
+for p in pathlib.Path("internal").rglob("*.go"):
+    s = p.read_text(encoding="utf-8")
+    for fn in ("func (d *DB) RaiseRealPositionHigh(", "func (d *DB) persistLiveSellAnchors("):
+        if fn in s:
+            body = s.split(fn, 1)[1].split("\n}", 1)[0]
+            if "manual_positions" in body:
+                bad.append(str(p) + ":" + fn)
+assert not bad, "柜台账函数体出现手动表：" + repr(bad)
+PY
+
+# ⑨ 改账四动作 + 显式改锚：新建冻结/加仓不改/减仓止盈不改/清仓消失/set_anchor 校验
+CNT303=$((CNT303 + 1))
+go test ./internal/store -run '^TestManualAnchorNewAddFreeze$' -count=1 >/dev/null || fail303 "新建/加仓锚点冻结红（§303 ⑨）"
+CNT303=$((CNT303 + 1))
+go test ./internal/store -run '^TestManualSetAnchorOnlyTouchesAnchor$' -count=1 >/dev/null || fail303 "set_anchor 只改锚点红（§303 ⑨）"
+
+# ⑩ 全量清单二次提交不洗锚点
+CNT303=$((CNT303 + 1))
+go test ./internal/store -run '^TestManualAnchorFullListDoesNotWipe$' -count=1 >/dev/null || fail303 "清单重提冻结红（§303 ⑩）"
+
+# ⑪ 最高价只增不减 + 开关关零行情查询 + 裸码取价
+CNT303=$((CNT303 + 1))
+go test ./internal/store -run '^TestRaiseManualPositionHighMonotonic$' -count=1 >/dev/null || fail303 "最高价单调/裸码用例红（§303 ⑪）"
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "高分腿取价/开关形状错（§303 ⑪）"
+import pathlib
+s = pathlib.Path("internal/engine/manual_high_water.go").read_text(encoding="utf-8")
+assert "if !cm.Get().Runtime.ManualHighWaterOn()" in s, "关掉开关必须最先 return（一次行情都不发）"
+assert "ensureQuotesForCodes(f, codes, quotes)" in s, "取价必须走共享单点"
+assert "exitQuotes[" not in s, "打分池快照不是手动票的取价源"
+assert "store.PureCode(p.TsCode)" in s and "byBare[bare]" in s, "取价裸码/写库原码必须分开"
+PY
+
+# ⑫ 前端 0 → 「—」、>0 → ¥x.xx
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "前端最高价渲染错（§303 ⑫）"
+import pathlib
+s = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
+assert "colKey: 'highest_price'" in s
+assert "(row.highest_price || 0) > 0 ? '¥'" in s and ": '—'" in s
+PY
+
+# ⑬ 钱路径边界：手动→柜台投影不许带锚点
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "锚点被送进风控/建议输入（§303 ⑬）"
+import pathlib
+s = pathlib.Path("internal/engine/manual_book_source.go").read_text(encoding="utf-8")
+a = s.find("func (e *Engine) accountBookFor(")
+assert a >= 0, "accountBookFor 缺失"
+body = s[a:a + 6000]
+assert "AnchorPrice:" not in body and "HighestPrice:" not in body
+PY
+
+# ⑭ 取价单点：ensureQuotesFor 转调同一函数
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "取价链出现第二份实现（§303 ⑭）"
+import pathlib
+hits = []
+for p in pathlib.Path("internal/engine").rglob("*.go"):
+    t = p.read_text(encoding="utf-8")
+    if "func ensureQuotesForCodes(" in t:
+        hits.append(str(p))
+        body = t.split("func ensureQuotesForCodes(", 1)[1].split("\n}", 1)[0]
+        assert "exitQuotes[" not in body, "取价单点不许直读快照"
+assert len(hits) >= 1, "ensureQuotesForCodes 必须在册"
+PY
+
+# ⑮ 读面白名单/校验三处同源（服务端白名单 + 前端 api + 开关缺省 true）
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "set_anchor 三处接线缺件（§303 ⑮）"
+import pathlib
+s = pathlib.Path("internal/store/manual_adjust.go").read_text(encoding="utf-8")
+assert '"set_anchor"' in s, "store 操作白名单缺 set_anchor"
+srv = pathlib.Path("internal/server/manual_book.go").read_text(encoding="utf-8")
+# 服务端是通用透传（Op 原样进 store 白名单），不枚举动作名——枚举会变成第三份清单。
+assert "ManualAdjustReq{Op: strings.TrimSpace(item.Op)" in srv
+api = pathlib.Path("web/src/api/index.js").read_text(encoding="utf-8")
+assert "set_anchor" in api
+cfg = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+assert "ManualHighWaterOn()" in cfg, "缺省 true 的指针位访问器必须在"
+PY
+
+[ "${B303_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §303 §MANUAL-ANCHOR-HIGH 锁通过（三列/两条写口/两本账隔离/云端最高价/set_anchor，累计判定点 ${CNT303}）"
+echo ""
+
+# ── §304 §COST-BASIS（成交加权成本；fills 重放是自洽真源）──
+echo "==> 304 §COST-BASIS（加权纯函数 / fills 重放 / 漏成交读数 / 自洽锁）..."
+CNT304=0
+B304_FAILED=0
+fail304() {
+	echo "--- FAIL: §304 $*"
+	B304_FAILED=1
+}
+
+# ① 纯函数四例（含费、空账、qty<=0 拒绝）
+CNT304=$((CNT304 + 1))
+go test ./internal/store -run '^TestWeightedCostTable$' -count=1 >/dev/null || fail304 "WeightedCost 表驱动红（§304 ①）"
+
+# ② 真 DB：卖出不改单价 / fills 重放
+CNT304=$((CNT304 + 1))
+go test ./internal/store -run '^TestRecomputeCostBasisReplay$' -count=1 >/dev/null || fail304 "fills 重放行为红（§304 ②）"
+CNT304=$((CNT304 + 1))
+go test ./internal/store -run '^TestSellKeepsPerShareCost$' -count=1 >/dev/null || fail304 "卖出不改单价红（§304 ②）"
+
+# ③ 自洽锁：屏上下发的成本就是重放值（不许拿成交价/现价顶替）
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "成本自洽链缺口（§304 ③）"
+import pathlib
+s = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+assert "recomputeCostBasis(" in s, "真账写口没触发重放"
+c = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
+assert "costDriftEpsilon" in c and "func (d *DB) CostDrifts(" in c, "漏成交必须有巡检读数"
+PY
+
+# ④ 基数错配锁：成本 × 股数 = 成本额（不是拿单价再乘一次旧股数）
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "成本额基数错配（§304 ④）"
+import pathlib
+s = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
+assert "newQty := prevQty + qty" in s
+assert "cost := (prevAmount + price*float64(qty) + fee) / float64(newQty)" in s
+PY
+
+# ⑤ 对账不覆盖：本地非零成本优先（§N-6 既有锁保留）
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "对账覆盖了本地成本（§304 ⑤）"
+import pathlib
+s = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+assert "cost_price=CASE WHEN real_positions.cost_price > 0" in s, "对账必须保留本地非零成本"
+assert s.count("curQty == heldQty") >= 2, "只在重放股数==账上股数时才覆盖（两处写口）"
+PY
+
+# ⑥ 漏成交不许静默：巡检读数 + /api/status 落面
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "漏成交读数缺口（§304 ⑥）"
+import pathlib
+s = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
+assert "costDriftEpsilon" in s
+h = pathlib.Path("internal/server/handlers_fix.go").read_text(encoding="utf-8")
+assert '"cost_drift":' in h, "/api/status 必须能查到漂移票"
+PY
+
+# ⑦ 手动账 add 与真账同式（fee=0）
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "手动账 add 另立一本成本账（§304 ⑦）"
+import pathlib
+s = pathlib.Path("internal/store/manual_adjust.go").read_text(encoding="utf-8")
+assert "WeightedCost(" in s, "手动账必须复用同一个纯函数"
+PY
+
+# ⑧ 负锁：加权算术只有一处
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "加权算术出现第二份（§304 ⑧）"
+import pathlib
+for f in ("internal/store/manual_adjust.go", "internal/store/real_positions.go"):
+    s = pathlib.Path(f).read_text(encoding="utf-8")
+    assert "CostPrice+price*float64(qty)" not in s, f + " 里出现就地加权"
+    assert "prevAmount+price*float64(qty)" not in s, f + " 里出现就地加权"
+PY
+
+# ⑨ 负锁：重放单一实现、输入只许 fills、开关走指针位每轮同步
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "重放实现/开关形状错（§304 ⑨）"
+import pathlib
+hits = []
+for p in pathlib.Path("internal").rglob("*.go"):
+    if "func recomputeCostBasis(" in p.read_text(encoding="utf-8"):
+        hits.append(str(p))
+assert hits == ["internal/store/cost_basis.go"], "重放只许一份，命中 " + repr(hits)
+b = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8").split("func recomputeCostBasis(", 1)[1].split("\n}", 1)[0]
+assert "FROM fills" in b and "FROM orders" not in b and "FROM real_positions" not in b
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+assert "CostBasisReplay *bool" in c, "开关必须是指针位（缺键=开）"
+e = pathlib.Path("internal/engine/manual_high_water.go").read_text(encoding="utf-8")
+assert "syncCostReplaySwitch" in e and "CostBasisReplayOn()" in e, "每轮同步的回滚出口必须在"
+PY
+
+# ⑩ 000995 自洽回归：夹具必须来自 fills 取证，断言屏上成本=重放值
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "000995 回归夹具缺件（§304 ⑩）"
+import pathlib
+s = pathlib.Path("internal/store/cost_basis_20261204_test.go").read_text(encoding="utf-8")
+assert "000995" in s, "夹具必须点名 000995"
+assert "16.6013" in s or "16.6105" in s, "夹具必须锁住取证后的逐分成本"
+PY
+
+[ "${B304_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §304 §COST-BASIS 锁通过（加权纯函数/fills 重放/漏成交读数/自洽锁，累计判定点 ${CNT304}）"
 echo ""
 
 echo "==> 全部通过"

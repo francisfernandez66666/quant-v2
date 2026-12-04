@@ -30,6 +30,10 @@ const (
 	ManualOpTp      = "tp"       // 止盈（卖出方向，与 reduce 同腿，动作名留给读数面分形）
 	ManualOpClose   = "close"    // 清仓（整行删除）
 	ManualOpSetCash = "set_cash" // 直接改可用资金（手续费/分红/出入金的兜平口）
+	// ManualOpSetAnchor 显式改首买锚点（§MANUAL-ANCHOR-HIGH，2026-12-04）。
+	// 为什么要有这个独立动作：`new` 会冻结锚点、`add` **绝不许**改（拿加仓价当首买价就是伪造），
+	// 导入行 / 老行的锚点为 0 时只能靠它补；混进 add 会让"加仓"变成一个会改写历史的动作。
+	ManualOpSetAnchor = "set_anchor"
 )
 
 // 基线来源（流水 seeded_from 列与响应共用）。
@@ -74,6 +78,10 @@ type ManualAdjustResult struct {
 	// 上一次该票记录已清零、本次记录已替换录入。响应带上它，前端/调用方能区分
 	// "全新建仓"与"覆盖了旧记录"（后者屏上应有一句提示，不让覆盖静默发生）。
 	Replaced bool `json:"replaced,omitempty"`
+	// AnchorPrice / HighestPrice §MANUAL-ANCHOR-HIGH：改后回显（「设为锚点」按钮要当场看见
+	// 服务端认下来的值；不回显的话，屏上只能等下一条读面才知道有没有生效）。
+	AnchorPrice  float64 `json:"anchor_price"`
+	HighestPrice float64 `json:"highest_price"`
 }
 
 // manualBaseline 一次改账读到的基线（持仓行 + 资金）。
@@ -105,12 +113,21 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		return ManualAdjustResult{}, fmt.Errorf("%w: day 为空（改账流水必须落在具体交易日）", ErrInvalidManualAdjust)
 	}
 	switch req.Op {
-	case ManualOpNew, ManualOpAdd, ManualOpReduce, ManualOpTp, ManualOpClose, ManualOpSetCash:
+	case ManualOpNew, ManualOpAdd, ManualOpReduce, ManualOpTp, ManualOpClose, ManualOpSetCash, ManualOpSetAnchor:
 	default:
 		return ManualAdjustResult{}, fmt.Errorf("%w: 未知动作 op=%q", ErrInvalidManualAdjust, req.Op)
 	}
 	code := strings.TrimSpace(req.TsCode)
-	if req.Op != ManualOpSetCash {
+	if req.Op == ManualOpSetAnchor {
+		// set_anchor 与 set_cash 同属"不带股数"的动作：只要求代码合法 + 成交价为正。
+		if !validManualTsCode(code) {
+			return ManualAdjustResult{}, fmt.Errorf("%w: ts_code=%q 为空或非法格式（应为 6位数字+.SH/.SZ/.BJ）",
+				ErrInvalidManualAdjust, req.TsCode)
+		}
+		if req.Price <= 0 {
+			return ManualAdjustResult{}, fmt.Errorf("%w: %s 的锚点价 %.2f 非法", ErrInvalidManualAdjust, code, req.Price)
+		}
+	} else if req.Op != ManualOpSetCash {
 		if !validManualTsCode(code) {
 			return ManualAdjustResult{}, fmt.Errorf("%w: ts_code=%q 为空或非法格式（应为 6位数字+.SH/.SZ/.BJ）",
 				ErrInvalidManualAdjust, req.TsCode)
@@ -161,6 +178,38 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		return res, nil
 	}
 
+	if req.Op == ManualOpSetAnchor {
+		// 显式改锚：不动持仓、不动成本、不动资金，只改 anchor_price / anchor_source。
+		// 这是"导入行/老行"唯一能补锚点的入口（add 永久冻结、new 只在建行那一刻写）。
+		if !base.posFound {
+			return res, fmt.Errorf("%w: %s 不在账上，无法设锚点（先用「改账·新增」建仓）",
+				ErrInvalidManualAdjust, code)
+		}
+		if err := d.writeManualAnchor(tx, userID, code, req.Price, req.AsOf); err != nil {
+			return res, err
+		}
+		// 回显：set_anchor 只改锚点，其余字段原样带回（录入人当场看见"这一笔改了什么、
+		// 什么没动）。数量/成本/资金三者一律取基线值，不做任何推算。
+		res.Qty = base.pos.Qty
+		res.CostPrice = base.pos.CostPrice
+		res.Price = req.Price
+		res.DealQty = 0
+		res.Cash = base.cash
+		res.CashAfter = base.cash
+		res.AmountDelta = 0
+		res.AnchorPrice = req.Price
+		res.HighestPrice = base.pos.HighestPrice
+		res.PositionRows = base.posRowsAfter
+		if err := insertManualFlow(tx, userID, day, code, req.Op, "锚点", 0, req.Price, 0, base.cash,
+			base.posSeeded, req.AsOf); err != nil {
+			return res, err
+		}
+		if err := tx.Commit(); err != nil {
+			return res, err
+		}
+		return res, nil
+	}
+
 	// ── 持仓类动作 ──
 	// 资金基线：既无手动行又无柜台读数时**拒**，不许从 0 起算。
 	// 为什么：从 0 起算会让"卖出一笔"凭空造出现金，而"买出一笔"直接判负数——
@@ -171,6 +220,11 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 	}
 	newQty := base.pos.Qty
 	newCost := base.pos.CostPrice
+	// §MANUAL-ANCHOR-HIGH：锚点默认**原样保留**（add/reduce/tp 都不许改它）；
+	// 只有 new 与 set_anchor 会写新锚点。最高价只增不减，new/add 用本笔价参与比较。
+	newAnchor := base.pos.AnchorPrice
+	newAnchorSrc := base.pos.AnchorSource
+	newHighest := base.pos.HighestPrice
 	deleted := false
 	var delta float64
 	var side string
@@ -195,12 +249,21 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 			side = "买入"
 			newQty = req.Qty
 			newCost = req.Price
+			// 同票覆盖＝重新建仓，锚点按本次录入价重新冻结（旧记录已被清零）。
+			newAnchor, newAnchorSrc = req.Price, ManualAnchorSource
+			if req.Price > newHighest {
+				newHighest = req.Price
+			}
 			delta = float64(base.pos.Qty)*base.pos.CostPrice - float64(req.Qty)*req.Price
 			break
 		}
 		side = "买入"
 		newQty = req.Qty
 		newCost = req.Price
+		newAnchor, newAnchorSrc = req.Price, ManualAnchorSource
+		if req.Price > newHighest {
+			newHighest = req.Price
+		}
 		delta = -float64(req.Qty) * req.Price
 	case ManualOpAdd:
 		if !base.posFound {
@@ -208,13 +271,22 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		}
 		side = "买入"
 		// 加权成本：旧成本为 0（没填）时不能参与加权，否则会把新价稀释成 0。
-		oldCost := base.pos.CostPrice
-		if oldCost <= 0 {
+		// §COST-BASIS（2026-12-04）：与真实账**同一个**纯函数（手动账没有费用腿，fee=0）。
+		// 以前这里是就地一份加权公式，与 real_positions 的 (额+费)/量 是两本账；
+		// 同一笔买入在"柜台可达/不可达"两种形态下成本会差一个费用腿，切账本那天止损线会跳。
+		// 旧成本为 0（没填）时**不能**参与加权——那会把新价稀释成 0（本用例锁的就是这条）。
+		if base.pos.CostPrice <= 0 {
 			newCost = req.Price
+		} else if c, ok := WeightedCost(base.pos.CostPrice*float64(base.pos.Qty), base.pos.Qty, req.Price, 0, req.Qty); ok {
+			newCost = c
 		} else {
-			newCost = (float64(base.pos.Qty)*oldCost + float64(req.Qty)*req.Price) / float64(base.pos.Qty+req.Qty)
+			newCost = req.Price
 		}
 		newQty = base.pos.Qty + req.Qty
+		// 加仓**绝不改写锚点**（§ANCHOR-FIRST）；最高价允许被本笔价抬高（只增不减）。
+		if req.Price > newHighest {
+			newHighest = req.Price
+		}
 		delta = -float64(req.Qty) * req.Price
 	case ManualOpReduce, ManualOpTp:
 		if !base.posFound {
@@ -249,6 +321,8 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 	res.Deleted = deleted
 	res.Qty = newQty
 	res.CostPrice = newCost
+	res.AnchorPrice = newAnchor
+	res.HighestPrice = newHighest
 	res.Price = req.Price
 	res.DealQty = req.Qty
 	res.Cash = base.cash
@@ -258,7 +332,7 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 	// 三写一事务：持仓行 → 资金行 → 当日改账流水。拆开任何一步都会留下
 	// 「持仓变了、资金没变」或「账变了、流水查不到」的半态；提交失败整笔回滚。
 	// English: position, cash and the day-keyed flow row are written in ONE transaction.
-	if err := d.writeManualPosition(tx, userID, code, base, newQty, newCost, deleted, req.AsOf); err != nil {
+	if err := d.writeManualPosition(tx, userID, code, base, newQty, newCost, newAnchor, newAnchorSrc, newHighest, deleted, req.AsOf); err != nil {
 		return res, err
 	}
 	if err := d.writeManualCash(tx, userID, res.CashAfter, base, req.AsOf, nil); err != nil {
@@ -290,23 +364,30 @@ func (d *DB) readManualBaseline(tx *sql.Tx, userID, code string) (manualBaseline
 		return b, err
 	}
 	var qty int
-	var cost float64
-	var name, asof string
-	err = tx.QueryRow(`SELECT name, qty, cost_price, asof FROM manual_positions WHERE user_id = ? AND ts_code = ?`,
-		userID, code).Scan(&name, &qty, &cost, &asof)
+	var cost, anchor, highest float64
+	var anchorSrc, name, asof string
+	// §MANUAL-ANCHOR-HIGH：基线必须把锚点/最高价一起读出来。漏读的后果不是"显示为空"——
+	// add/reduce 会把读到的 0 原样写回，等于**每一笔改账都清空锚点**（实测：加仓后锚点变 0）。
+	err = tx.QueryRow(`SELECT name, qty, cost_price, asof, COALESCE(anchor_price,0),
+		COALESCE(highest_price,0), COALESCE(anchor_source,'') FROM manual_positions WHERE user_id = ? AND ts_code = ?`,
+		userID, code).Scan(&name, &qty, &cost, &asof, &anchor, &highest, &anchorSrc)
 	switch {
 	case err == nil:
-		b.pos = ManualPosition{TsCode: code, Name: name, Qty: qty, CostPrice: cost}
+		b.pos = ManualPosition{TsCode: code, Name: name, Qty: qty, CostPrice: cost,
+			AnchorPrice: anchor, HighestPrice: highest, AnchorSource: anchorSrc}
 		b.posFound = true
 		b.posSeeded = ManualSeedManual
 	case errors.Is(err, sql.ErrNoRows):
 		// 手动账没这一码 ⇒ 试柜台账（桥断时 real_positions 停在最后一次回报，正是断链当天的真实持仓）。
 		var rqty int
-		var rcost float64
-		rerr := tx.QueryRow(`SELECT name, qty, cost_price FROM real_positions WHERE user_id = ? AND ts_code = ?`,
-			userID, code).Scan(&name, &rqty, &rcost)
+		var rcost, ranchor, rhighest float64
+		var ranchorSrc string
+		rerr := tx.QueryRow(`SELECT name, qty, cost_price, COALESCE(anchor_price,0),
+			COALESCE(highest_price,0), COALESCE(anchor_source,'') FROM real_positions WHERE user_id = ? AND ts_code = ?`,
+			userID, code).Scan(&name, &rqty, &rcost, &ranchor, &rhighest, &ranchorSrc)
 		if rerr == nil && rqty > 0 {
-			b.pos = ManualPosition{TsCode: code, Name: name, Qty: rqty, CostPrice: rcost}
+			b.pos = ManualPosition{TsCode: code, Name: name, Qty: rqty, CostPrice: rcost,
+				AnchorPrice: ranchor, HighestPrice: rhighest, AnchorSource: ranchorSrc}
 			b.posFound = true
 			b.posSeeded = ManualSeedCounter
 		} else {
@@ -351,7 +432,8 @@ func (d *DB) readManualBaseline(tx *sql.Tx, userID, code string) (manualBaseline
 }
 
 // writeManualPosition 写回该码的持仓行；deleted=true 时删行（清单里不留 0 股行，与全量语义同纪律）。
-func (d *DB) writeManualPosition(tx *sql.Tx, userID, code string, base manualBaseline, qty int, cost float64, deleted bool, asof string) error {
+func (d *DB) writeManualPosition(tx *sql.Tx, userID, code string, base manualBaseline,
+	qty int, cost, anchor float64, anchorSrc string, highest float64, deleted bool, asof string) error {
 	if deleted {
 		_, err := tx.Exec(`DELETE FROM manual_positions WHERE user_id = ? AND ts_code = ?`, userID, code)
 		if err != nil {
@@ -359,17 +441,41 @@ func (d *DB) writeManualPosition(tx *sql.Tx, userID, code string, base manualBas
 		}
 		return nil
 	}
-	_, err := tx.Exec(`INSERT INTO manual_positions (ts_code, name, qty, cost_price, source, asof, updated_at, user_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := tx.Exec(`INSERT INTO manual_positions
+		(ts_code, name, qty, cost_price, source, asof, updated_at, user_id, anchor_price, highest_price, anchor_source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(ts_code, user_id) DO UPDATE SET
 			name=COALESCE(NULLIF(excluded.name,''), manual_positions.name),
 			qty=excluded.qty,
 			cost_price=excluded.cost_price,
 			asof=excluded.asof,
-			updated_at=excluded.updated_at`,
-		code, strings.TrimSpace(base.pos.Name), qty, cost, ManualSourceLabel, asof, ManualNow(), userID)
+			updated_at=excluded.updated_at,
+			-- 改账路径的锚点是**调用方算好的终值**（new/set_anchor 写新值，其余沿用旧值），
+			-- 所以这里直接取 excluded；"新值没给就保持旧值"的冻结语义由 AdjustManualBook 保证。
+			anchor_price=excluded.anchor_price,
+			anchor_source=excluded.anchor_source,
+			-- 最高价即便在改账路径也只增不减（两次改账之间行情腿可能已抬到更高）。
+			highest_price=CASE WHEN excluded.highest_price > manual_positions.highest_price
+				THEN excluded.highest_price ELSE manual_positions.highest_price END`,
+		code, strings.TrimSpace(base.pos.Name), qty, cost, ManualSourceLabel, asof, ManualNow(), userID,
+		anchor, highest, anchorSrc)
 	if err != nil {
 		return fmt.Errorf("upsert manual position %s: %w", code, err)
+	}
+	return nil
+}
+
+// writeManualAnchor 只改锚点与来源（set_anchor 专用）。
+// 单独一个写点而不是复用 writeManualPosition：set_anchor 不碰 qty/cost/highest，
+// 塞进持仓 upsert 会顺带把成本与数量重写一遍（哪怕值相同，也让"这一笔改了什么"变得不可读）。
+// English: anchor-only update; quantity/cost/highest are untouched by definition.
+func (d *DB) writeManualAnchor(tx *sql.Tx, userID, code string, anchor float64, asof string) error {
+	_, err := tx.Exec(`UPDATE manual_positions
+		SET anchor_price=?, anchor_source=?, asof=?, updated_at=?
+		WHERE user_id=? AND ts_code=?`,
+		anchor, ManualAnchorSource, asof, ManualNow(), userID, code)
+	if err != nil {
+		return fmt.Errorf("set manual anchor %s: %w", code, err)
 	}
 	return nil
 }

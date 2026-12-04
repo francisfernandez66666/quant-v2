@@ -383,6 +383,10 @@ SIZING_CTX_KEYS = [
     "day", "now_ts", "side_target_multiplier",
     # D7: the release factor injected by _sizing_view (strategic target only)
     "side_time_ramp",
+    # PATTERN-TPOOL 2026-12-04: category-only flag (may this order use T-pool money) plus
+    # the pre-exemption ramp (the pool is account-level, so it must not follow the signal's
+    # exemption bump). Both are injected by qmt_internal_strategy.sizing_cap.
+    "pattern_pool_exempt", "side_time_ramp_raw",
 ]
 
 # Signal kinds registered for the counter-remark idempotency check. This module
@@ -1526,6 +1530,31 @@ def target_position(params, ctx):
     room = target - current
     if room < SZ_ABSTAIN:
         room = SZ_NEUTRAL * SZ_ABSTAIN
+    # PATTERN-TPOOL (2026-12-04, owner): pattern strategies may use T-pool money instead of
+    # being clamped by min(MS*TM, ceiling). Same formula as Go book.TPoolRoomOf:
+    #   pool = base - max(d, s, current), negatives floored at zero.
+    # Deliberately NOT reading the baked t_pool_remain: that is a 30-minute-old snapshot, while
+    # a pattern buy happens intraday -- using it would let the cloud and the box disagree about
+    # how much pool is left. All inputs here are this round's.
+    # `s` uses side_time_ramp_raw (pre-exemption): the pool is account-level, not per-signal.
+    if (ctx or {}).get("pattern_pool_exempt") and bool((params.get("t_macro") or {}).get("t_pool_identity_enabled")):
+        d = base * min(market * target_multiplier, ceiling)
+        ramp_raw = _sz_num(ctx.get("side_time_ramp_raw"))
+        if ramp_raw is None or ramp_raw <= SZ_ABSTAIN:
+            ramp_raw = SZ_NEUTRAL
+        s_val = d * ramp_raw - buy_legs + sell_legs
+        if s_val < SZ_ABSTAIN:
+            s_val = SZ_NEUTRAL * SZ_ABSTAIN
+        pool = base - max(d, s_val, current)
+        if pool < SZ_ABSTAIN:
+            pool = SZ_NEUTRAL * SZ_ABSTAIN
+        room += pool
+        # Safety clamp, same as the cloud: a position's market value cannot exceed total assets.
+        cap = base - current
+        if room > cap:
+            room = cap
+        if room < SZ_ABSTAIN:
+            room = SZ_NEUTRAL * SZ_ABSTAIN
     share = per_trade_pct(params, market, stock)
     per_trade = base * share
     amount = per_trade

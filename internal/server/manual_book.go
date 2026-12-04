@@ -48,6 +48,10 @@ type manualPositionItem struct {
 	Name      string  `json:"name,omitempty"`
 	Qty       *int    `json:"qty"`        // 指针：缺键与 0 不是一回事（缺键＝这行没填数量，拒收）
 	CostPrice float64 `json:"cost_price"` // 可选：0＝未填，不参与任何判定
+	// §MANUAL-ANCHOR-HIGH：全量清单可以显式带锚点（导入/恢复用）；不带＝保持旧值（0 则维持「—」）。
+	// 刻意**不**接受 anchor_source：来源是判据不是数据，由 store 侧按"有没有锚点"决定。
+	AnchorPrice  float64 `json:"anchor_price,omitempty"`
+	HighestPrice float64 `json:"highest_price,omitempty"`
 }
 
 // manualAdjustItem 一次增量改账（§MANUAL-BOOK-UNIFY 2026-11-06，owner 裁决 2/3/4）。
@@ -186,10 +190,12 @@ func (s *Server) handleManualPositionsPost(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			rows = append(rows, store.ManualPosition{
-				TsCode:    strings.TrimSpace(it.TsCode),
-				Name:      strings.TrimSpace(it.Name),
-				Qty:       *it.Qty,
-				CostPrice: it.CostPrice,
+				TsCode:       strings.TrimSpace(it.TsCode),
+				Name:         strings.TrimSpace(it.Name),
+				Qty:          *it.Qty,
+				CostPrice:    it.CostPrice,
+				AnchorPrice:  it.AnchorPrice,
+				HighestPrice: it.HighestPrice,
 			})
 		}
 		n, del, err := db.PutManualPositions(uid, rows, asof)

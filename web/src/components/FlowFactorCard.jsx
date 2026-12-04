@@ -214,6 +214,14 @@ export default function FlowFactorCard({ flow, funds }) {
     )
   }
 
+  // §SIDE-BEAR-DIAG（2026-12-04）：把后端的档位名翻成人话。只翻译**已知**的枚举值，
+  // 认不出来原样回显——猜一句"资金流不够"会把"没读数"读成"读数偏弱"。
+  const BEAR_WHY_TEXT = { regime: '市场状态机判熊（六票投票）', outflow: '净流入强流出', slope: '资金流斜率恶化', cold_start: '读数缺失，走冷启动' }
+  const EARLY_BLOCK_TEXT = {
+    reversal_off: '早释总闸关', bull_takeover: '已确认牛市，早释让位',
+    no_flow: '资金流无读数', faded: '净流入已回落', delta_low: '净流入未达阈值',
+    vol_not_surge: '量能未到放量档', index_bad: '指数读数不可用',
+  }
   const side = flow?.side_policy
   const sideMode = side?.mode === 'bear' ? '熊市收紧' : side?.mode === 'bull' ? '牛市镜像' : side?.mode === 'range' ? '中性' : '未启用'
   const usedPct = dynamicUsedPct(funds)
@@ -267,6 +275,17 @@ export default function FlowFactorCard({ flow, funds }) {
           </>
         )}
       </div>
+      {/* §SIDE-BEAR-DIAG：只在"有有效快照且不 stale"时渲染这两项。
+          stale 时它们说的是上一份快照的原因，硬显示会让人拿旧原因解释今天的仓位。
+          缺读数时写「读数未知」，绝不画 0 或空括号。 */}
+      {side?.known && side.enabled !== false && side.status !== 'disabled' && !side.stale && side.status !== 'stale' ? (
+        <div className="muted" style={{ fontSize: 12, marginTop: 4 }} data-testid="flow-side-why">
+          {`为什么是熊：${side.bear_why ? (BEAR_WHY_TEXT[side.bear_why] || side.bear_why) : '否（当前不判熊）'}`}
+          {' · '}
+          {`早释：${side.early_path === 'hold' ? '按已释放维持' : side.early_path === 'strong_in' ? '强流入放行'
+            : (side.early_block ? (EARLY_BLOCK_TEXT[side.early_block] || side.early_block) : '无需早释')}`}
+        </div>
+      ) : null}
     </Card>
   )
 }

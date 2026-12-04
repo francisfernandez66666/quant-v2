@@ -26,8 +26,38 @@ function groupThousands(n) {
 // adviceSuggestText 建议行的"量"那一格文案。
 // 返回 null = 这一格不渲染（非买入方向的卡片、或整张卡根本没有建议）。
 // 返回字符串 = 一定带得上「未计算」或具体股数之一——不许返回空串让读的人自己猜。
+// §ADVICE-COMPLETE（2026-12-04）：卖出方向的动作集合（与后端 trading.adviceSellKind 同源）。
+// 只在这里列一次：行内文案与详情弹层共用，"哪几个动作有建议量"就只有一个定义。
+const ADVICE_ACTIONS_SELL = ['减仓', '止盈', '止损', '清仓']
+
+/** 该动作是否有「建议量」这一格（加仓=定权快照量；卖出=按持仓比例/全部）。 */
+export function adviceHasSuggestQty(advice) {
+  if (!advice) return false
+  return advice.action === ADVICE_ACTION_ADD || ADVICE_ACTIONS_SELL.includes(advice.action)
+}
+
+// adviceSuggestQtyText 只回「量」那一格的文案（详情弹层的「做多少」用）。
+// 与 adviceSuggestText 共用同一套判据，避免"行内说 300 股、弹层说未计算"的第二处渲染。
+export function adviceSuggestQtyText(advice) {
+  if (!advice || !adviceHasSuggestQty(advice)) return ''
+  const qty = Number(advice.suggest_qty)
+  if (Number.isFinite(qty) && qty > 0) return `${Math.round(qty)} 股`
+  const capped = typeof advice.capped_by === 'string' ? advice.capped_by.trim() : ''
+  return capped ? `未计算（受限：${capped}）` : '未计算'
+}
+
 export function adviceSuggestText(advice) {
-  if (!advice || advice.action !== ADVICE_ACTION_ADD) return null
+  if (!advice) return null
+  // 卖出方向：量来自持仓（后端算好，前端只显示）。文案只比加仓多一个"卖"字，
+  // 刻意不拼金额（SuggestAmount 是买入定权算出来的数，卖出侧没有同源金额）。
+  // 也不写"半仓/全部"——那是把可调口径抄进屏幕，改 HalfLots 那天屏上还写着旧词。
+  if (ADVICE_ACTIONS_SELL.includes(advice.action)) {
+    const q = Number(advice.suggest_qty)
+    if (Number.isFinite(q) && q > 0) return `建议卖 ${Math.round(q)} 股`
+    const capped = typeof advice.capped_by === 'string' ? advice.capped_by.trim() : ''
+    return capped ? `未计算（受限：${capped}）` : '未计算'
+  }
+  if (advice.action !== ADVICE_ACTION_ADD) return null
   const qty = Number(advice.suggest_qty)
   const amount = Number(advice.suggest_amount)
   const capped = typeof advice.capped_by === 'string' ? advice.capped_by.trim() : ''

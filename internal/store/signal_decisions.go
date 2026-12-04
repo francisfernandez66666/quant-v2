@@ -103,13 +103,61 @@ func (d *DB) UpsertSignalDecision(x SignalDecision) error {
 	return err
 }
 
+// SignalDecisionsForDayCodes 返回某账号某交易日、**指定代码集合**的快照（at 倒序）。
+//
+// 为什么要有这个收窄版：建议装配每轮只需要"当前持仓这几只票"的定权行，而原函数每天扫全表
+// （一整天所有买过的票）。持仓十几只 vs 全表几百行，前者走 `code IN (...)` 是索引区间，
+// 后者是全表 + 排序——5s 轮里这一项就是"建议卡慢半拍"的来源之一。
+//
+// 纪律：
+//   - codes 为空 ⇒ 直接返回空切片，**不发 SQL**（空 IN () 是语法错误，拼之前就得挡住）；
+//   - `ORDER BY at DESC, rowid DESC`：at 只到秒，同一轮同票多战法（主键含 strategy_key）
+//     会撞在同一秒，只按 at 排序时"取最新一行"的次序由 SQLite 自定 ⇒ 建议量会在刷新间跳；
+//   - 列名是 `code`（不是 ts_code），与调用方传的纯 6 位码同形。
+func (d *DB) SignalDecisionsForDayCodes(userID, day string, codes []string) ([]SignalDecision, error) {
+	if len(codes) == 0 {
+		return []SignalDecision{}, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(codes)), ",")
+	args := make([]any, 0, len(codes)+2)
+	args = append(args, userID, day)
+	for _, c := range codes {
+		args = append(args, c)
+	}
+	rows, err := d.db.Query(`SELECT user_id, day, channel, signal_id, code, strategy_key, at, stage,
+		market_scale, stock_scale, per_trade_pct, total, cash, target, cur_strat, room,
+		industry_room, stock_room, cluster_room, capped_by, qty, notional,
+		missing_key_input, cash_stale, reason, COALESCE(pending_note,'')
+		FROM signal_decisions WHERE user_id=? AND day=? AND code IN (`+ph+`)
+		ORDER BY at DESC, rowid DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SignalDecision, 0, 32)
+	for rows.Next() {
+		var x SignalDecision
+		var mk, cs int
+		if err := rows.Scan(&x.UserID, &x.Day, &x.Channel, &x.SignalID, &x.Code, &x.Strategy,
+			&x.At, &x.Stage, &x.MarketScale, &x.StockScale, &x.PerTradePct, &x.Total, &x.Cash,
+			&x.Target, &x.CurStrat, &x.Room, &x.IndustryRoom, &x.StockRoom, &x.ClusterRoom,
+			&x.CappedBy, &x.Qty, &x.Notional, &mk, &cs, &x.Reason, &x.PendingNote); err != nil {
+			return nil, err
+		}
+		x.MissingKeyInput = mk != 0
+		x.CashStale = cs != 0
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
 // SignalDecisionsForDay 返回某账号某交易日的全部快照（at 倒序；day 为 YYYYMMDD）。
 func (d *DB) SignalDecisionsForDay(userID, day string) ([]SignalDecision, error) {
 	rows, err := d.db.Query(`SELECT user_id, day, channel, signal_id, code, strategy_key, at, stage,
 		market_scale, stock_scale, per_trade_pct, total, cash, target, cur_strat, room,
 		industry_room, stock_room, cluster_room, capped_by, qty, notional,
 		missing_key_input, cash_stale, reason, COALESCE(pending_note,'')
-		FROM signal_decisions WHERE user_id=? AND day=? ORDER BY at DESC, code ASC`, userID, day)
+		FROM signal_decisions WHERE user_id=? AND day=? ORDER BY at DESC, rowid DESC`, userID, day)
 	if err != nil {
 		return nil, err
 	}

@@ -290,10 +290,26 @@ func (e *Engine) sendRoomGuard(uid string, amount float64, signalID string, sig 
 		// §HIGH-CHURN-FIX §13.2：与 dynamicBuyQty 同一出口。持仓 >0 视为加仓，
 		// 另加 isRampExemptSignal（龙头/N 形）；ramp 只抬不压，仍吃总预算。
 		heldQty, _ := e.liveSideHeldQty(uid, sig.Code)
-		exempt := heldQty > 0 || isRampExemptSignal(sig)
+		patternExempt := isRampExemptSignal(sig)
+		// ramp 豁免的判据比池豁免宽：已持仓的普通加仓也豁免分时 ramp（既有语义），
+		// 但它**不许**连带吃到 T 池——池是"形态战法的类目"才有的资格。
+		exempt := heldQty > 0 || patternExempt
 		ramp := effectiveRamp(ctx.timeRamp(), exempt)
-		_, _, room, _ = fundsTargetCurRoomWithScales(total, ctx.MS, sc.MaxTotalPositionPct,
+		// 注意 `=` 而不是 `:=`：room 在外层已声明，用 := 会遮蔽它，外层拿到的永远是 0
+		// （这条路径是"发送前复核"，遮蔽的后果是每一笔都被判成"超可支配 0"，全天不买）。
+		var curStrat float64
+		_, curStrat, room, _ = fundsTargetCurRoomWithScales(total, ctx.MS, sc.MaxTotalPositionPct,
 			ctx.targetMultiplier(), ramp, positions, prices, pending, book)
+		// §PATTERN-TPOOL：与 engine.go 的定量口同一条口径（先加池、后扣他人预占）。
+		if patternExempt && sc.TPoolIdentityEnabledOf() {
+			room += patternPoolRoom(total, ctx.MS, ctx.targetMultiplier(), sc.MaxTotalPositionPct, ramp, book, curStrat)
+			if cap := total - curStrat; room > cap {
+				room = cap
+			}
+			if room < 0 {
+				room = 0
+			}
+		}
 	}
 	others := e.reservedAmountExcept(uid, signalID)
 	limit, ok := sendRoomLimit(room, roomOK, others, cash, cashOK)

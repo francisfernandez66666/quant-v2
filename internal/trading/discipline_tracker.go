@@ -79,7 +79,7 @@ func (t *DisciplineTracker) ProbeAll(in AdviceInput, disc config.DisciplineConfi
 		if dec == nil {
 			continue // 未命中/窗口内延持 → 交给加仓/格局判定
 		}
-		if pa := disciplineAdvice(dec, p, quote.Price, now); pa != nil {
+		if pa := disciplineAdvice(dec, p, quote.Price, now, in.SignalPrices); pa != nil {
 			out = append(out, *pa)
 		}
 	}
@@ -102,7 +102,7 @@ func (t *DisciplineTracker) Reset() {
 
 // disciplineAdvice 把纪律裁决 Decision 映射为 PositionAdvice（Source=discipline）。
 // English: maps a discipline Decision onto PositionAdvice (Source=discipline).
-func disciplineAdvice(d *Decision, p store.RealPosition, price float64, now time.Time) *PositionAdvice {
+func disciplineAdvice(d *Decision, p store.RealPosition, price float64, now time.Time, signalPrices map[string]float64) *PositionAdvice {
 	if d == nil {
 		return nil
 	}
@@ -131,6 +131,6 @@ func disciplineAdvice(d *Decision, p store.RealPosition, price float64, now time
 	// 没有成本比例线 ⇒ 标缺数（屏上「—」），绝不拿现价顶班。
 	// English: the "what price" cell is the cost line for stop/trim (derived from the config source
 	// of truth); take-profit/trail depend on the day's baked plan, so they stay missing.
-	pa.SignalPrice, pa.SignalPriceSource = adviceSignalLineOf(p, pa.Action)
+	pa.SignalPrice, pa.SignalPriceSource = adviceSignalLineOf(p, pa.Action, signalPrices)
 	return pa
 }

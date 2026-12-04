@@ -27,18 +27,18 @@ func TestAdviceSignalLineOfDerivesFromCost(t *testing.T) {
 	wantSL := 10 * config.CarrierStopLossRatio()
 	wantRD := 10 * config.CarrierReduceRatio()
 
-	if got, src := adviceSignalLineOf(p, "止损"); math.Abs(got-wantSL) > 1e-9 || src != store.SignalPriceLine {
+	if got, src := adviceSignalLineOf(p, "止损", nil); math.Abs(got-wantSL) > 1e-9 || src != store.SignalPriceLine {
 		t.Fatalf("止损线应为 cost×CarrierStopLossRatio()=%.4f/line，实得 %.4f/%s", wantSL, got, src)
 	}
-	if got, src := adviceSignalLineOf(p, "减仓"); math.Abs(got-wantRD) > 1e-9 || src != store.SignalPriceLine {
+	if got, src := adviceSignalLineOf(p, "减仓", nil); math.Abs(got-wantRD) > 1e-9 || src != store.SignalPriceLine {
 		t.Fatalf("减仓线应为 cost×CarrierReduceRatio()=%.4f/line，实得 %.4f/%s", wantRD, got, src)
 	}
 	// 止盈依赖当日烘参 tp_plan（阶段/峰值/板宽），本层拿不到 ⇒ 缺数，不猜。
-	if got, src := adviceSignalLineOf(p, "止盈"); got != 0 || src != store.SignalPriceMissing {
+	if got, src := adviceSignalLineOf(p, "止盈", nil); got != 0 || src != store.SignalPriceMissing {
 		t.Fatalf("止盈线在展示层无读数时必须 missing，实得 %.4f/%s", got, src)
 	}
 	// 成本未知（0/负）时任何比例都不成立 ⇒ missing。
-	if got, src := adviceSignalLineOf(store.RealPosition{TsCode: "600000.SH", CostPrice: 0}, "止损"); got != 0 || src != store.SignalPriceMissing {
+	if got, src := adviceSignalLineOf(store.RealPosition{TsCode: "600000.SH", CostPrice: 0}, "止损", nil); got != 0 || src != store.SignalPriceMissing {
 		t.Fatalf("成本未知时必须 missing，实得 %.4f/%s", got, src)
 	}
 }
@@ -78,7 +78,7 @@ func TestDisciplineAdviceCarriesCostLine(t *testing.T) {
 	p := store.RealPosition{TsCode: "600000.SH", Qty: 100, CostPrice: 10}
 	now := time.Now()
 
-	trim := disciplineAdvice(&Decision{Action: ActionTrim, Line: LineReduce, Reason: "减仓线"}, p, 9.5, now)
+	trim := disciplineAdvice(&Decision{Action: ActionTrim, Line: LineReduce, Reason: "减仓线"}, p, 9.5, now, nil)
 	if trim == nil || trim.Action != "减仓" {
 		t.Fatalf("期望减仓卡，got %+v", trim)
 	}
@@ -89,7 +89,7 @@ func TestDisciplineAdviceCarriesCostLine(t *testing.T) {
 		t.Fatal("减仓卡信号价与现价相同 ⇒ 又拿现价冒充线价")
 	}
 
-	closeSL := disciplineAdvice(&Decision{Action: ActionClose, Line: LineStopLoss, Reason: "止损"}, p, 9.0, now)
+	closeSL := disciplineAdvice(&Decision{Action: ActionClose, Line: LineStopLoss, Reason: "止损"}, p, 9.0, now, nil)
 	if closeSL == nil || closeSL.Action != "止损" {
 		t.Fatalf("期望止损卡，got %+v", closeSL)
 	}
@@ -98,7 +98,7 @@ func TestDisciplineAdviceCarriesCostLine(t *testing.T) {
 	}
 
 	// 止盈/移动止盈依赖当日烘参阶段与峰值 ⇒ 缺数（屏上「—」），不是 0 也不是现价。
-	tp := disciplineAdvice(&Decision{Action: ActionClose, Line: LineTakeProfit, Reason: "止盈"}, p, 12.0, now)
+	tp := disciplineAdvice(&Decision{Action: ActionClose, Line: LineTakeProfit, Reason: "止盈"}, p, 12.0, now, nil)
 	if tp == nil || tp.SignalPrice != 0 || tp.SignalPriceSource != store.SignalPriceMissing {
 		t.Fatalf("止盈卡必须 missing，实得 %+v", tp)
 	}

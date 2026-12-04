@@ -344,6 +344,11 @@ type TPoolInput struct {
 	Ramp    float64 // D7 分时释放（缺省/异常按 1.0；bull 1.15 可顶穿天花板）
 	BuyLeg  float64 // 已成交的正 T 买腿市值（战略仓要减去）
 	SellLeg float64 // 已成交的反 T 卖腿市值（战略仓要加回）
+	// StratNet §PATTERN-TPOOL（2026-12-04）：本轮**实际战略净额**（持仓 + 在途战略买单 − 正T + 反T，
+	// 与 fundsTargetCurRoomWithScales 的 cur 同口径）。零值 0 时与旧公式逐字节相同 ⇒ 现有调用点
+	// 不需要改；形态战法门的调用点传真实净额，池才会为"超出动态/战略预留的部分"收窄。
+	// English: actual strategic net exposure; zero keeps the legacy formula byte-identical.
+	StratNet float64
 }
 
 // TPoolRoomOf 账户级 T 仓金额的**唯一产出点**（B11 / A6-11）。
@@ -383,9 +388,15 @@ func TPoolRoomOf(in TPoolInput) float64 {
 	if s < 0 {
 		s = 0
 	}
+	// §PATTERN-TPOOL：pool = A − max(D, S, StratNet)。
+	// 为什么第三项对 max(D,S) 计而不是对 S 计：熊市 S = D×ramp − 买腿 + 卖腿 远小于 D，
+	// 拿 S 当基座会把 D−S 那段重复扣一次，池被凭空缩小。StratNet ≤ max(D,S) 时与旧值逐值相同。
 	pool := a - d
 	if s > d {
 		pool = a - s
+	}
+	if in.StratNet > d && in.StratNet > s {
+		pool = a - in.StratNet
 	}
 	if pool < 0 {
 		return 0

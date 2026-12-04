@@ -321,8 +321,11 @@ func (s *Server) handleRealPositions(w http.ResponseWriter, r *http.Request) {
 			// UpdatedAt 取手动 asof：这张表右上角那句"持仓数据截至"必须跟着换成**人敲的时刻**，
 			// 继续显示柜台回报时刻会让"这份清单是我早上手敲的"看起来像"券商刚报的"。
 			// CanUseQty 留 nil：手动账没有柜台 T+1 可卖量（展示层也不许伪造）。
+			// §MANUAL-ANCHOR-HIGH：锚点/最高价随行下发（只读展示）。来源同批带上，
+			// 前端据此决定「锚点」这一格显示数值还是「—」，不需要再判一次新鲜度。
 			converted = append(converted, store.RealPosition{
 				TsCode: p.TsCode, Name: p.Name, Qty: p.Qty, CostPrice: p.CostPrice,
+				AnchorPrice: p.AnchorPrice, AnchorSource: p.AnchorSource, HighestPrice: p.HighestPrice,
 				UpdatedAt: p.AsOf, UserID: uid,
 			})
 		}
@@ -531,6 +534,15 @@ func ctrlMode(c *trading.Controller) string {
 	return c.Mode()
 }
 
+// sameTradingDay 两个时刻是否落在同一个交易日（北京时，含周末/休市回滚到上一交易日）。
+// 抽成函数而不是内联两次 data.TradingDayDate：跨日判据与写入口必须同源，内联两处迟早漂。
+func sameTradingDay(a, b time.Time) bool {
+	if a.IsZero() || b.IsZero() {
+		return false
+	}
+	return data.TradingDayDate(a) == data.TradingDayDate(b)
+}
+
 // handleRealAdvice 返回实盘持仓处理建议（实时计算，供持仓页实盘 tab 展示）。
 // GET /api/positions/advice
 // §2026-09-07 多账号实盘：引擎可用性按调用方账号自身路由（liveCtrlFor），子账号只读自己的实盘建议。
@@ -551,10 +563,12 @@ func (s *Server) handleRealAdvice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "read real positions: "+err.Error())
 		return
 	}
-	if len(positions) == 0 {
-		writeJSON(w, 200, map[string]interface{}{"advices": []trading.PositionAdvice{}, "tripped": ctrlTripped(s, userIDFor(r))})
-		return
-	}
+	// §ADVICE-COMPLETE E（2026-12-04）：这里**不再**按 `len(positions)==0` 早退。
+	// 旧实现在读缓存之前就判 `real_positions` 空 ⇒ 回空表，而手动账模式下 `real_positions`
+	// 恒空（改账永不写它）——owner 一切到手动维护，"刷新页面/断线重连后建议列全空"就是必然，
+	// 与"10 分钟过期"无关。缓存 payload 是当时那本账的建议数组，前端按 ts_code 逐行取，
+	// 持仓已消失的行根本不会渲染，所以不需要再用 real_positions 复核一遍。
+	_ = positions
 	// §F-6（20260917 缺陷修复批）REST 回填：返回 SSE 中心留存的最近一轮 real_advice 广播
 	// （断线超出补发缓冲或页面重载后不再丢建议；旧实现恒返空表只能等下一次 5s 广播）。
 	// 新鲜度：建议按 5s 循环滚动，超过 10 分钟视为过期回空表（休市陈旧快照不当作现值建议）。
@@ -569,7 +583,11 @@ func (s *Server) handleRealAdvice(w http.ResponseWriter, r *http.Request) {
 		// LastRealAdvice 返回最近一次广播的原始 JSON 与时间戳；未广播过（ok=false）或
 		// 已过期（>10min）都继续尝试下一个键。
 		raw, at, ok := s.sse.LastRealAdvice(key)
-		if !ok || time.Since(at) > 10*time.Minute {
+		// 新鲜度改成**按交易日**：旧判据是"超过 10 分钟就回空表"，于是引擎停过 10 分钟、
+		// 或已收盘，屏上就是空表——而空表与"系统算过、算出来没有"长得一模一样。
+		// 现在只要缓存落在**同一交易日**就返回（跨日才回空表），并把 cached_at 一并下发，
+		// 由前端显示"建议读数截至 HH:MM"（显示层判断，不进任何判据）。
+		if !ok || !sameTradingDay(at, time.Now()) {
 			continue
 		}
 		// 解包广播 payload 中真正给前端的 advices 数组；解包失败视为缓存损坏，继续尝试。

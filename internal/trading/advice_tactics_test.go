@@ -295,8 +295,13 @@ func TestAdviseSuggestNotAttachedToSellRows(t *testing.T) {
 	if sell == nil || sell.Action != "止盈" {
 		t.Fatalf("600000 应是一张止盈卡，got %+v", out)
 	}
-	if sell.SuggestQty != 0 || sell.SuggestAmount != 0 {
-		t.Fatalf("卖出卡不得带买入量，got %+v", *sell)
+	// §ADVICE-COMPLETE（2026-12-04）改判：卖出卡**要**带建议量，但基座是持仓（qty），
+	// 不是 signal_decisions 的买入定权量（300）。金额仍然为 0——卖出侧没有同源金额。
+	if sell.SuggestQty != 100 {
+		t.Fatalf("止盈卡的建议量应为持仓量 100（全部卖出），got %+v", *sell)
+	}
+	if sell.SuggestAmount != 0 {
+		t.Fatalf("卖出卡不得带买入金额（§ADVICE-COMPLETE：方向不同源），got %+v", *sell)
 	}
 }
 

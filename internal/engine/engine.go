@@ -2086,18 +2086,33 @@ func (c dynBudgetCtx) timeRamp() float64 {
 	return c.TimeRamp
 }
 
-// isRampExemptSignal §HIGH-CHURN-FIX §13.2（owner 2026-12-03）：龙头与 N 形战法豁免
-// 分时 ramp 钳制。规范键取自 signalctl.StrategyKeyOf（dragon / n_shape），再用归一表兜底
-// 中英文别名。**不含 dragon_return**（龙回头是另一条腿，owner 只点名龙头与 N 形）。
+// isRampExemptSignal §HIGH-CHURN-FIX §13.2（owner 2026-12-03）+ §PATTERN-TPOOL（2026-12-04）：
+// 形态战法（龙头 / N 形 / 双凸 / 龙回头）豁免分时 ramp 钳制。规范键取自
+// signalctl.StrategyKeyOf，再用归一表兜底中英文别名。
+// 2026-12-04 owner 裁决把"形态战法"定义为这四类——豁免只管**类目**，是否真正启用由
+// signalctl.AdmitStrategy 白名单在买入硬拦上游决定，这里不判启用。
 // 用归一表而非写中文：与准入探针/幂等键同一键空间，避免两套口径。
 func isRampExemptSignal(sig combat_agent.Signal) bool {
 	key := signalctl.StrategyKeyOf(sig)
-	if key == "dragon" || key == "n_shape" {
+	if patternStrategyKey(key) {
 		return true
 	}
 	name := combat_agent.NormalizeStrategyName(sig.Strategy)
 	return name == combat_agent.NormalizeStrategyName("dragon") ||
-		name == combat_agent.NormalizeStrategyName("n_shape")
+		name == combat_agent.NormalizeStrategyName("n_shape") ||
+		name == combat_agent.NormalizeStrategyName("double_bump") ||
+		name == combat_agent.NormalizeStrategyName("dragon_return")
+}
+
+// patternStrategyKey 形态战法的规范键集合（**唯一一份**，ramp 豁免与 T 池豁免共用）。
+// 新增形态类目只改这里——两处各写一份名单，迟早出现"有的形态吃得到池、有的吃不到"，
+// 而这种漂移在屏上没有任何报错。
+func patternStrategyKey(key string) bool {
+	switch key {
+	case "dragon", "n_shape", "double_bump", "dragon_return":
+		return true
+	}
+	return false
 }
 
 // effectiveRamp 把"是否豁免"套到分时 ramp 上：只抬不压。
@@ -2435,6 +2450,21 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 	ramp := effectiveRamp(ctx.timeRamp(), ctx.Intent == "add" || isRampExemptSignal(sig))
 	targetVal, curStrat, room, _ := fundsTargetCurRoomWithScales(
 		total, marketScale, ceiling, ctx.targetMultiplier(), ramp, posByCode, posPrices, pend, book)
+	// §PATTERN-TPOOL（2026-12-04，owner「允许形态战法占用 t 仓资金，不要新增仓位逻辑」）：
+	// 形态战法可以吃 T 池（= A − max(动态, 战略, 实际战略净额)），**不新增任何仓位公式**。
+	// 两个变量刻意分开：patternExempt 只判类目（决定能不能吃池），ramp 豁免还看 intent/持仓。
+	if patternExempt := isRampExemptSignal(sig); patternExempt && sizingCfg.TPoolIdentityEnabledOf() {
+		room += patternPoolRoom(total, marketScale, ctx.targetMultiplier(), ceiling, ramp, book, curStrat)
+		// 安全夹：形态战法可以涨破动态目标，但持仓市值不可能超过总资产。
+		// room 的基座是 target=D×ramp、pool 的基座是 A−max(D,S,strat)，两者不同源，
+		// 所以 room+pool ≤ A−strat 并不恒成立（ramp=1.15 的牛市经常超出）——这一夹是真闸。
+		if cap := total - curStrat; room > cap {
+			room = cap
+		}
+		if room < 0 {
+			room = 0
+		}
+	}
 	// §P0-5（2026-10-30）：扣掉"已定量、还没落库"的同轮预占。
 	// 不加这一句，同一轮的多笔信号会各自按同一份余额定量，合计穿透目标仓位
 	// （当天实测：三笔 52,497 对剩余 40,915，最终超目标 11,616）。
@@ -3629,25 +3659,44 @@ type quoteSource interface {
 // 黄金 ETF 不在 fetcher 常驻池里，若不补价 paper 会按契约拒单且日志无声。
 // quotes 必须是非 nil map（调用方兜底）；拿不到价时绝不写入、绝不伪造。
 func ensureQuotesFor(src quoteSource, sigs []combat_agent.Signal, quotes map[string]*data.StockInfo) []string {
-	var missing []string
+	codes := make([]string, 0, len(sigs))
 	for _, sig := range sigs {
-		if q := quotes[sig.Code]; q != nil && q.Price > 0 {
+		codes = append(codes, sig.Code)
+	}
+	return ensureQuotesForCodes(src, codes, quotes)
+}
+
+// ensureQuotesForCodes 与 ensureQuotesFor 同一条取价顺序（入池 → 5s 快照 → 单查），
+// 但入参是**裸码列表**：§MANUAL-ANCHOR-HIGH（2026-12-04）的手动账最高价腿没有信号对象，
+// 只有持仓行；黄金桥接与个股 dispatch 仍走带信号的那层包装。
+//
+// 为什么要抽这一层而不是让手动账自己再写一遍：取价顺序一旦有第二份实现，
+// "入池"这一步迟早会在其中一份里被漏掉——表现就是"这只票明明有行情却永远补不到价"，
+// 而日志上完全看不出来（§GOLD-PAPER-QUOTE 2026-11-30 就是这么踩的）。
+// English: one pricing order for both signals and plain code lists; two copies would drift silently.
+func ensureQuotesForCodes(src quoteSource, codes []string, quotes map[string]*data.StockInfo) []string {
+	var missing []string
+	for _, code := range codes {
+		if code == "" {
+			continue
+		}
+		if q := quotes[code]; q != nil && q.Price > 0 {
 			continue
 		}
 		if src != nil {
-			if !src.Monitoring(sig.Code) {
-				src.EnsureStock(sig.Code)
+			if !src.Monitoring(code) {
+				src.EnsureStock(code)
 			}
-			if si := src.SnapshotQuote(sig.Code); si != nil && si.Price > 0 {
-				quotes[sig.Code] = si
+			if si := src.SnapshotQuote(code); si != nil && si.Price > 0 {
+				quotes[code] = si
 				continue
 			}
-			if si, err := src.Quote(sig.Code); err == nil && si != nil && si.Price > 0 {
-				quotes[sig.Code] = si
+			if si, err := src.Quote(code); err == nil && si != nil && si.Price > 0 {
+				quotes[code] = si
 				continue
 			}
 		}
-		missing = append(missing, sig.Code)
+		missing = append(missing, code)
 	}
 	return missing
 }

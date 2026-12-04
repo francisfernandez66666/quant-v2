@@ -232,3 +232,39 @@ describe('§FLOW-QUADRANT FlowFactorCard', () => {
     expect(fmtRatio('1.5')).toBe('1.50')
   })
 })
+
+// §SIDE-BEAR-DIAG 2026-12-04：把"为什么是熊 / 早释卡在哪"翻成人话。
+// stale 时这两项说的是上一份快照的原因，必须整块不渲染（否则会拿旧原因解释今天的仓位）。
+describe('§SIDE-BEAR-DIAG 侧策略原因读数', () => {
+  it('bear_why / early_block 有值时翻成中文，且不画 0', () => {
+    render(<FlowFactorCard flow={{ ...FULL, side_policy: {
+      known: true, enabled: true, stale: false, status: 'known',
+      mode: 'bear', level: 1, allow_new: false, allow_add: true, target_multiplier: 0.85,
+      bear_why: 'outflow', early_block: 'vol_not_surge',
+    } }} />)
+    const el = screen.getByTestId('flow-side-why')
+    expect(el.textContent).toContain('净流入强流出')
+    expect(el.textContent).toContain('量能未到放量档')
+    expect(el.textContent).not.toContain('0.00')
+  })
+
+  it('早释成功时只说走哪一支，不报"卡住"', () => {
+    render(<FlowFactorCard flow={{ ...FULL, side_policy: {
+      known: true, enabled: true, stale: false, status: 'known',
+      mode: 'range', level: 0, allow_new: true, allow_add: true, target_multiplier: 1,
+      early_path: 'strong_in',
+    } }} />)
+    const el = screen.getByTestId('flow-side-why')
+    expect(el.textContent).toContain('强流入放行')
+    expect(el.textContent).toContain('否（当前不判熊）')
+  })
+
+  it('stale 时不渲染原因行（旧快照的原因不许解释今天的仓位）', () => {
+    render(<FlowFactorCard flow={{ ...FULL, side_policy: {
+      known: true, enabled: true, stale: true, status: 'stale',
+      mode: 'bear', level: 1, allow_new: false, allow_add: true, target_multiplier: 1,
+      bear_why: 'regime',
+    } }} />)
+    expect(screen.queryByTestId('flow-side-why')).toBeNull()
+  })
+})

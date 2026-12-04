@@ -808,6 +808,15 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 	// 交易时段判定统一走 data 包（含周末/休市）：9:15 集合竞价开盘，15:30 收盘后进入静默释放期。
 	// session 枚举：0=盘前 1=上午盘 2=午间 3=下午盘 4=盘后 5=休市。
 	// in_trade_time = 上午/下午交易时段；active = 完整活跃覆盖窗 9:15~15:30（首尔服务器此间活跃、其余静默释放性能）。
+	// §COST-BASIS（2026-12-04）：成本漂移巡检（库内 cost_price vs fills 重放值）。
+	// 只读、10 分钟 TTL（成本漂移是天级问题，不需要跟着 5s 轮询扫库）；
+	// 空切片也是一个诚实的读数（"扫过了，没有不一致"），与"没扫"用同一个形状。
+	costDrift := []store.CostDriftRow{}
+	if db := s.realDB(); db != nil && userID != "" {
+		if rows := db.CachedCostDrifts(userID, 5, 10*time.Minute); len(rows) > 0 {
+			costDrift = rows
+		}
+	}
 	cur := data.CurrentSession(now)
 	session = int(cur)
 	inTrade := cur == data.SessionMorningTrade || cur == data.SessionAfternoonTrade
@@ -821,7 +830,9 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 		"signal_count":       finalCount,
 		"quote_source":       quoteSource,
 		"quote_source_mixed": quoteMixed,
-		"quote_age_sec":      quoteAgeSec,
+		// §COST-BASIS：最多 5 条 {code,db,replayed}；空数组＝巡检通过（不是"没接"）。
+		"cost_drift":    costDrift,
+		"quote_age_sec": quoteAgeSec,
 		// §SUBSCRIPTION-A 行情通道状态；nil=这条通道从没跑过（feed 未启用），前端按"未启用"显示，
 		// 不许把 nil 折成 ok（同 §M2 的 -1=未知 取向）。
 		"quote_feed":           quoteFeed,

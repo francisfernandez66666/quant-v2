@@ -91,6 +91,20 @@ type SidePolicyState struct {
 	BucketCount  int    `json:"bucket_count,omitempty"`
 	SrcSwitches  int    `json:"src_switches,omitempty"` // 当日样本源切换次数
 	BucketClose  string `json:"bucket_close,omitempty"` // 最近一次收口结果（""=正常收口）
+	// §SIDE-BEAR-DIAG（2026-12-04）：**纯读数**三键，不参与任何判定。
+	//   BearWhy    为什么落熊：regime（market_state=bear）/ outflow（strongOut）/ slope（worsening）/
+	//              cold_start（读数缺失走冷启动）。不能从 Reason 反推——bear_regime 之后会被
+	//              bear_tighten / bear_no_new 覆盖，读面那层还会被 ApplySidePolicyFreshness 改写成
+	//              side_policy_stale 三档。
+	//   EarlyBlock 早释卡在哪一步（""=没卡住）：reversal_off / bull_takeover / no_flow / faded /
+	//              delta_low / vol_not_surge / index_bad。只在"本来会判熊"时填——
+	//              mode 本来就是 range/bull 时留空（那不叫被卡住，叫根本不需要早释）。
+	//   EarlyPath  早释走的是哪一支：hold（earlyHold）/ strong_in（第二支）/ ""。
+	// stale 时这三键是**上一份快照**的值（ApplySidePolicyFreshness 只改 Mode/Level/...）；
+	// 前端必须在 status=stale 时同时显示"读数过期"。
+	BearWhy    string `json:"bear_why,omitempty"`
+	EarlyBlock string `json:"early_block,omitempty"`
+	EarlyPath  string `json:"early_path,omitempty"`
 	// FlowPctRaw 未钳制的净流入/成交额百分比（如 -3.10），仅供现场读数。
 	// market_delta 仍按 3% 满档钳到 [-1,1]，本字段**不参与任何判定**。
 	FlowPctRaw float64 `json:"flow_pct_raw,omitempty"`
@@ -231,9 +245,18 @@ func DecideSidePolicy(in SidePolicyInput) SidePolicyState {
 	// L2/L3 目标乘子（1.10/1.15）结构性拿不到。改成"bull 成立就让位"：
 	// 只让位给**已经确认**的 bull（market_state=bull 且 strongIn 且 slope 改善），
 	// 斜率缺失时 bullMode 仍为假，早释语义不变（这正是它当初存在的理由）。
-	if config.CarrierSideInflowReversalEnabled() && !bullMode &&
+	reversalOn := config.CarrierSideInflowReversalEnabled()
+	if reversalOn && !bullMode &&
 		(earlyHold || (!in.InflowFaded && strongIn && volSurge && indexOK)) {
-		return earlyRangeState(in, "inflow_reversal_early", st.LatchUntilUnix)
+		es := earlyRangeState(in, "inflow_reversal_early", st.LatchUntilUnix)
+		// §SIDE-BEAR-DIAG：哪一支生效必须在读面说得清——两支的阈值差 0.30，
+		// 混成一个"早释成功"就没法判断当天是"强流入放行"还是"曾经释放过就维持"。
+		if earlyHold {
+			es.EarlyPath = "hold"
+		} else {
+			es.EarlyPath = "strong_in"
+		}
+		return es
 	}
 	// 真正缺数才走冷启动。过去 `!marketOK || !slopeOK` 把"有读数但没斜率"也当缺数，
 	// 上午大半天即使板块合计 +2%、市场态 range 也被压成 35%。斜率缺失只让
@@ -250,11 +273,30 @@ func DecideSidePolicy(in SidePolicyInput) SidePolicyState {
 		}
 		cold.LatchUntilUnix = st.LatchUntilUnix
 		cold.PMRelease = in.PMReleaseLatched
+		// §SIDE-BEAR-DIAG：冷启动的 BearWhy 恒 cold_start（Reason 可能是 cold_start_bear 或
+		// pm1300_latch，两处都要标）；缺数时早释两支都不可能成立 ⇒ EarlyBlock=no_flow。
+		cold.BearWhy = "cold_start"
+		cold.EarlyBlock = "no_flow"
 		if latchActiveSide(in.Latch, in.Now) {
 			cold.AllowNew = false
 			cold.Reason = "pm1300_latch"
 		}
 		return cold
+	}
+	// §SIDE-BEAR-DIAG：读面三键只在"落熊"时才有意义。
+	// BearWhy 按 bearMode 的 || 短路顺序赋值（regime 先于 outflow 先于 slope），
+	// **不许**事后用 MarketDelta 反推——反推会把"market_state=bear 且净流入为正"误报成 outflow。
+	// EarlyBlock 只在 bearMode 为真时算：mode 本来就是 range/bull 时两个字段都留空。
+	if bearMode {
+		switch {
+		case strings.TrimSpace(in.MarketState) == "bear":
+			st.BearWhy = "regime"
+		case strongOut:
+			st.BearWhy = "outflow"
+		case worsening:
+			st.BearWhy = "slope"
+		}
+		st.EarlyBlock = sideEarlyBlock(reversalOn, bullMode, earlyHold, in.InflowFaded, strongIn, volSurge, indexOK)
 	}
 	switch {
 	case bearMode:
@@ -363,6 +405,34 @@ func DecideSidePolicy(in SidePolicyInput) SidePolicyState {
 		}
 	}
 	return st
+}
+
+// sideEarlyBlock §SIDE-BEAR-DIAG：早释卡在哪一步（纯函数，判定顺序与早释条件的短路同序）。
+//
+//	reversal_off  早释总闸关（配置）
+//	bull_takeover bull 已确认 ⇒ 早释让位（§SIDE-BULL-OVER-EARLY）
+//	faded         净流入回落（只拦第二支；earlyHold 命中的那天不算"被回落拦下"）
+//	delta_low     净流入没到 strongIn
+//	vol_not_surge 量能没到放量档
+//	index_bad     指数腿坏/缺
+//
+// 只读调用方已经算好的局部变量，**不重算任何阈值**（第二份 0.50/1.0/+0.20 就是第二本账）。
+func sideEarlyBlock(reversalOn, bullMode, earlyHold, faded, strongIn, volSurge, indexOK bool) string {
+	switch {
+	case !reversalOn:
+		return "reversal_off"
+	case bullMode:
+		return "bull_takeover"
+	case !earlyHold && faded:
+		return "faded"
+	case !earlyHold && !strongIn:
+		return "delta_low"
+	case strongIn && !volSurge:
+		return "vol_not_surge"
+	case strongIn && volSurge && !indexOK:
+		return "index_bad"
+	}
+	return ""
 }
 
 // earlyRangeState §SIDE-INFLOW-EARLY 的唯一出口：range + 100%。

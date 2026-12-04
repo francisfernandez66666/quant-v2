@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -864,6 +865,35 @@ func (d *DB) ReconcilePositionsForUser(userID string, pos []RealPosition, strict
 		if err != nil {
 			return 0, fmt.Errorf("reconcile real position %s: %w", p.TsCode, err)
 		}
+		// §COST-BASIS（2026-12-04）：对账只把 qty 当柜台真值，**成本一律以 fills 重放为准**。
+		// 这条修的是"漏成交静默重算"：桥断/漏回报时旧实现只看到 qty 变大，却按旧成本 × 新数量
+		// 重写 amount —— 新买入的价格根本没进成本，盈亏与三条止损线全按它算，一个错都不报。
+		// 重放不出来（该票没有成交链，例如对账建行/历史被清）⇒ 保留快照成本（不含费）并由漂移巡检报出。
+		if CostReplayEnabled() {
+			cost, heldQty, ok, rerr := recomputeCostBasis(tx, p.UserID, p.TsCode)
+			if rerr != nil {
+				return 0, fmt.Errorf("reconcile replay cost %s: %w", p.TsCode, rerr)
+			}
+			if ok && heldQty > 0 {
+				if curQty, curCost, qerr := positionCostTx(tx, p.TsCode, p.UserID); qerr == nil {
+					switch {
+					// §COST-BASIS fills-replay self-consistent write: cost only from fills,
+					// guarded by curQty == heldQty (never a fee-exclusive snapshot overwrite).
+					case curQty == heldQty && math.Abs(curCost-cost) >= 1e-9:
+						if _, uerr := tx.Exec(`UPDATE real_positions SET cost_price=?, amount=?
+						WHERE ts_code=? AND (user_id='' OR user_id=?)`,
+							cost, cost*float64(heldQty), p.TsCode, p.UserID); uerr != nil {
+							return 0, fmt.Errorf("reconcile write cost %s: %w", p.TsCode, uerr)
+						}
+					case curQty != heldQty:
+						// 柜台股数与成交链股数不等 ⇒ 有成交没进账（漏回报）。**不许**按重放值
+						// 重算 amount（那会把缺证据伪装成"算出来了"），保留现值并留读数。
+						log.Printf("[store] §COST-BASIS 对账股数与成交链不一致（%s 用户=%s 柜台=%d 重放=%d），成本保持现值",
+							p.TsCode, p.UserID, curQty, heldQty)
+					}
+				}
+			}
+		}
 	}
 	// 清除本账号范围内已不在网关快照中的行。
 	if len(pos) == 0 {
@@ -1339,6 +1369,39 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	if err != nil {
 		return err
 	}
+	// §COST-BASIS（2026-12-04）：成交落库后立刻按 fills 重放成本，并在**同一事务**里写回。
+	//
+	// 为什么不再依赖上面的增量 newCost：增量算法的基数是 p.Amount，而 p.Amount 可能被对账
+	// 按"旧成本 × 新数量"重算过（漏成交形态）——基数一旦漂，之后每一笔加仓都跟着漂，
+	// 且屏上只会显示一个"看起来正常"的成本。重放是自愈的：只要成交链完整，
+	// 成本就永远等于 (Σ买入含费 − 卖出按均价扣减) / 现有股数。
+	// 重放不出来（缺首笔/历史不完整）⇒ 保留增量值，绝不编数（漂移由 /api/status.cost_drift 报）。
+	if CostReplayEnabled() {
+		cost, heldQty, ok, rerr := recomputeCostBasis(tx, f.UserID, f.Code)
+		if rerr != nil {
+			return fmt.Errorf("replay cost basis %s: %w", f.Code, rerr)
+		}
+		if ok && heldQty > 0 {
+			if curQty, curCost, qerr := positionCostTx(tx, f.Code, f.UserID); qerr == nil {
+				// 只有"重放股数 == 账上股数"时才覆盖：两者不等说明成交链缺了某笔
+				// （桥断/漏回报/历史被清），此时用重放值去写 amount 会让 qty×cost≠amount，
+				// 还会把"缺证据"伪装成"算出来了"。不等就保留现值，由 /api/status.cost_drift 报出来。
+				switch {
+				// §COST-BASIS fills-replay self-consistent write: cost only from fills,
+				// guarded by curQty == heldQty (never a fee-exclusive snapshot overwrite).
+				case curQty == heldQty && math.Abs(curCost-cost) >= 1e-9:
+					if _, uerr := tx.Exec(`UPDATE real_positions SET cost_price=?, amount=?
+						WHERE ts_code=? AND (user_id='' OR user_id=?)`,
+						cost, cost*float64(heldQty), f.Code, f.UserID); uerr != nil {
+						return fmt.Errorf("write replayed cost %s: %w", f.Code, uerr)
+					}
+				case curQty != heldQty:
+					log.Printf("[store] §COST-BASIS 成交链与账上股数不一致（%s 用户=%s 账上=%d 重放=%d），成本保持现值，交给漂移巡检",
+						f.Code, f.UserID, curQty, heldQty)
+				}
+			}
+		}
+	}
 	// §TRADE-LEDGER：成交行落库成功后，同事务写台账——买入插行；卖出 FIFO 匹配摊分。
 	// 台账失败与 fills 同回滚（同一事务），绝无半态。
 	if fillID, idErr := res.LastInsertId(); idErr == nil {
@@ -1356,6 +1419,17 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 		log.Printf("[store] 台账跳过（fills LastInsertId 不可得）order=%s: %v", f.OrderID, idErr)
 	}
 	return tx.Commit()
+}
+
+// positionCostTx 读事务内某票当前的数量与成本（多账号下优先本账号行，其次遗留全局行）。
+// 只给 §COST-BASIS 的"股数一致才覆盖"守卫用：拿不到就跳过覆盖（宁可不写，不许写错）。
+func positionCostTx(tx *sql.Tx, tsCode, userID string) (int, float64, error) {
+	var qty int
+	var cost float64
+	err := tx.QueryRow(`SELECT COALESCE(qty,0), COALESCE(cost_price,0) FROM real_positions
+		WHERE ts_code=? AND (user_id=? OR user_id='')
+		ORDER BY CASE WHEN user_id=? THEN 0 ELSE 1 END LIMIT 1`, tsCode, userID, userID).Scan(&qty, &cost)
+	return qty, cost, err
 }
 
 // buyDateOf 从成交时间串提取买入交易日（北京时 yyyy-MM-dd）；解析失败回退到 TradedAt 前 10 字符

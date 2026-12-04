@@ -813,6 +813,10 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	// 桥断时若只把动态仓位切到手动实盘、推送仍读空掉的 real_positions，
 	// 屏上的「留/加/减/走」就会和真实计算输入相反——这正是方案 §2.12 的落点。
 	acctBook := e.accountBookFor(sendTo)
+	// §COST-BASIS（2026-12-04）：成本口径开关（rules.qmt.cost_basis_replay，缺省开）每轮同步到账本层。
+	// 同步成进程级原子量而不是每次成交去读配置：成交/对账路径在 store 里没有 config 依赖，
+	// 也不该为了一次布尔判断把配置管理器带进存储层。关掉后下一笔成交/对账即回到增量加权。
+	e.syncCostReplaySwitch(sendTo, realStore)
 	positions, err := acctBook.Positions, acctBook.PositionsErr
 	if err != nil || len(positions) == 0 {
 		// §GAP2-W1 平仓归零（资损级修复）：空仓时把 M8 组合回撤的进程内峰值基线清零。
@@ -835,6 +839,14 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 			e.pushTradeLevelWithoutPositions(sendTo, ctrl, sse)
 		}
 		return
+	}
+
+	// §MANUAL-ANCHOR-HIGH（2026-12-04）：手动账的「期间最高价」由云端每轮按行情抬高。
+	// 只走手动账一种来源——柜台账的最高价由 persistLiveSellAnchors → RaiseRealPositionHigh 写，
+	// 两本账各写各的（写串了就是"人敲的数"被当成"券商证据"）。开关关掉时本函数第一行就返回，
+	// 一次行情查询都不发。
+	if acctBook.PositionsSource == accountSourceManual {
+		e.raiseManualHighWater(sendTo, positions)
 	}
 
 	// 组装分析入参：复用本轮打分池的行情/日K/分数（不额外拉取）
@@ -888,7 +900,16 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	// English: read the day's dynamic-sizing snapshot once per round so advice rows can carry the
 	// computed qty. Read failure passes nil — the field stays absent, never a fabricated 0.
 	dayKey := data.TradingDayDate(time.Now())
-	decisions, decisionsErr := realStore.SignalDecisionsForDay(sendTo, dayKey)
+	// §ADVICE-COMPLETE E（2026-12-04）：只读"当前持仓这几只票"的定权行（原实现每轮扫当日全表）。
+	// 收窄的是**读面**，不是口径：/api/signals/decisions 仍走全量函数（那是"当日全部决策"的读面）。
+	// 空持仓时上游已早退，这里的 codes 至少一行；空切片仍由 store 侧挡住（不发 SQL）。
+	heldCodesForDecision := make([]string, 0, len(positions))
+	for _, p := range positions {
+		if c := pureTsCode(p.TsCode); c != "" {
+			heldCodesForDecision = append(heldCodesForDecision, c)
+		}
+	}
+	decisions, decisionsErr := realStore.SignalDecisionsForDayCodes(sendTo, dayKey, heldCodesForDecision)
 	if decisionsErr != nil {
 		decisions = nil // 读不到＝今日读数未知：四列缺席，绝不当成"今天算出来是 0"
 		log.Printf("[qmt] §ADVICE-TACTICS 当日定权快照读取失败（建议股数按缺席出）day=%s 用户=%s：%v", dayKey, sendTo, decisionsErr)
@@ -918,6 +939,10 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 		SellProjection: sellProjection,
 		// §ADVICE-TACTICS B：当日定权快照（可能为空=今日还没有定权读数）。
 		Decisions: decisions,
+		// §ADVICE-COMPLETE D：加仓行的「什么价做」＝当日信号记录里该票最后一笔有价决策价。
+		// 取数走 GetSignalLogs（RLock + 深拷贝），**不许**直接读 e.signalRecords ——
+		// 那是 e.mu 保护的字段，直读就是数据竞争；深拷贝也只在本轮装配时刻做一次，不持锁进 Advise。
+		SignalPrices: trading.SignalPricesFromLogs(e.GetSignalLogs()),
 		// §TRADE-CARD A（2026-11-05）：当日撤单闭环真做过的动作（进程内快照）。
 		// 卡上"撤"那一行只能来自这里——本层不判该不该撤，判据只住在 SweepOrders 一处。
 		CancelActions: ctrl.SweepActions(),
@@ -1307,10 +1332,9 @@ func (e *Engine) autoExecuteRealSellsRound(userID string, ctrl *trading.Controll
 				})
 				continue
 			}
-			qty = base / 2 / lot * lot
-			if qty <= 0 {
-				qty = lot // 补一手
-			}
+			// §ADVICE-COMPLETE（2026-12-04）：整手算术与展示侧共用 ordbudget.HalfLots 一处，
+			// 含"半仓不足一手补一手"的既有语义；base < lot 已在上方弃权，这里 qty 必 > 0。
+			qty = ordbudget.HalfLots(base)
 		} else {
 			qty = remaining
 		}

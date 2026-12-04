@@ -115,6 +115,12 @@ func readSidePolicyStatus(dir, fallbackDir, day string, now time.Time) map[strin
 	out["pm_release"] = st.PMRelease
 	out["latch_active"] = st.Latch.Kind == "no_new" && st.LatchUntilUnix > now.Unix()
 	out["reason"] = st.Reason
+	// §SIDE-BEAR-DIAG（2026-12-04）：为什么判熊 / 早释卡在哪一步 / 走的是哪一支。
+	// 三键都是**纯读数**（不参与任何判定）；stale 时它们是上一份快照的值——
+	// 前端必须在 status=="stale" 时同时显示"读数过期"，不许拿 bear_why 当今天的原因。
+	out["bear_why"] = st.BearWhy
+	out["early_block"] = st.EarlyBlock
+	out["early_path"] = st.EarlyPath
 	return out
 }
 
