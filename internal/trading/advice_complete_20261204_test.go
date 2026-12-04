@@ -17,6 +17,22 @@ import (
 	"quant-trading-v2/internal/store"
 )
 
+// TestProfitPctSelfConsistentWithReplayedCost §304⑩：屏上 profit_pct 必须与"重放后的成本"
+// 自洽。方案 §5.1 的 000995 取证三笔（1500@15.97 含费 5 / 卖 500@17 / 2500@16.98 含费 5）
+// 回放出的每股成本由 store.TestRecomputeCostBasisReplay 逐分锁定（夹具来源见那条测试的 fills 顺序），
+// 这里只锁展示层拿到这个成本后不再另算一份：现价 17.00 ⇒ (17-cost)/cost*100，逐值相等。
+func TestProfitPctSelfConsistentWithReplayedCost(t *testing.T) {
+	// 由 fills 回放公式得出：((1500*15.97+5)*(1000/1500) + 2500*16.98+5)/3500
+	replayed := ((1500*15.97+5)*(1000.0/1500.0) + 2500*16.98 + 5) / 3500
+	p := store.RealPosition{TsCode: "000995.SZ", Qty: 3500, CostPrice: replayed}
+	const price = 17.00
+	pa := baseAdvice(p, price, time.Now())
+	want := (price - replayed) / replayed * 100
+	if math.Abs(pa.ProfitPct-want) > 1e-9 {
+		t.Fatalf("profit_pct 必须按重放成本自洽：got %.6f want %.6f (cost=%.6f)", pa.ProfitPct, want, replayed)
+	}
+}
+
 func TestBaseAdviceFillsStrategyName(t *testing.T) {
 	p := store.RealPosition{TsCode: "600580.SH", Name: "卧龙", Qty: 100, CostPrice: 10, Strategy: "dragon"}
 	pa := baseAdvice(p, 11, time.Now())
