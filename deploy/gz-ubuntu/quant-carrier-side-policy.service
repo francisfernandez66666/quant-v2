@@ -5,8 +5,11 @@
 # 读 `carrier_urgent.json` → 快照 seq 到 `carrier_urgent.taken.json` → 只烘
 # `market?全部:accounts` → 收尾按 seq 比对后重写剩余条目（失败时把失败账号留在脏表里）。
 #
-# 幂等：同一 seq 重复触发直接退（taken.seq >= current.seq）。所以 .path 的一次触发
-# 与 retry timer 的每 2 分钟重试可以共存而不会重复烘焙。
+# 幂等（★ 2026-12-04 §URGENT-EDGE ④ 改过口径，别照旧写法判）：**不能**只看 `taken.seq >= seq`
+# 就退——那会把"先记快照、随后被杀"变成**永久丢请求**（12-03 23:00 的现场：taken=4 已写、
+# 脏表未清、之后每次触发都跳过）。现在的判据是"`taken.seq > seq`，或等于且表里已无 pending"；
+# 被打断的那种会打 `FANOUT_URGENT resume seq=` 重来一次（边沿触发下不会并发，重来有界）。
+# 所以 .path 的一次触发与 retry timer 的每 2 分钟重试可以共存而不会重复烘焙。
 [Unit]
 Description=Consume the root carrier urgent dirty table (multi-account bake)
 After=network-online.target
