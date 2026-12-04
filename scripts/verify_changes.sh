@@ -35162,6 +35162,8 @@ assert "pattern_pool exempt_orders=" in car and "pattern_pool_room" in car, "载
 siz = code("qmt_gateway/rules_sizing.py")
 assert 'ctx["pattern_pool_room"] = pool' in siz, "池分支没把金额交给读数腿"
 PY
+# ⑳ 的行为腿：`/api/status` 的键必须真的出现在响应体里（"结构体加了字段"≠"下发"）。
+{ go test ./internal/server -list '^TestStatusCarriesTPoolIdentitySwitch$' -count=1 2>/dev/null | grep -q '^TestStatusCarriesTPoolIdentitySwitch$' && go test ./internal/server -run '^TestStatusCarriesTPoolIdentitySwitch$' -count=1 >/dev/null; } || fail300 "状态读面 t_pool 键接线腿红（§300 ⑳）"
 
 [ "${B300_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §300 §PATTERN-TPOOL 锁通过（四键/单一算式/两处加池/安全夹/启动清单/载体 parity，累计判定点 ${CNT300}）"
