@@ -459,6 +459,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         hours = set()
         _timer_active = "\n".join(
             l for l in timer.splitlines() if not l.lstrip().startswith("#"))
+        # 解析三种 OnCalendar 形态（`HH..HH:*:00/N` 秒级 step / `HH:MM/N:00` 分钟级分频 /
+        # `HH:*:00/N` 单小时点名），`_period` 记下解析到的**最小重试周期（秒）**。
         _period = None
         for line in _timer_active.splitlines():
             if not line.startswith("OnCalendar="):

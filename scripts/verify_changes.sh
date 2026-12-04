@@ -6017,8 +6017,11 @@ d4_probe R3 $'\t\tos.Exit(code)' '\t\t_ = code' \
 	'in_main=0 outside=0' \
 	'把外壳那条 os.Exit 摘掉＝启动期 fail-fast 的退出码被静默吞成 0，等值锁的另一半（不许为 0）在这里生效'
 rm -rf "$D4W"
-SLEEP_STOP=$(grep -c "sleepOrStop" cmd/quant/main.go || true)
-[ "$SLEEP_STOP" = "4" ] || { echo "--- FAIL: §105 D4 sleepOrStop 锚计数漂移（got=$SLEEP_STOP 预演=4：定义+注释+两处心跳；信号可能又打不进睡眠）"; exit 1; }
+# 2026-12-03 §EARLY-NEWS-ATTRIB（0e34d02a）给"早归因窗口 06:30–08:30"加了第三条心跳：
+# 原来只有盘前会话与非处理时段两处。判据改成**按调用形状记数**，不再数裸词 "sleepOrStop"
+# ——定义与注释文案一变，裸词计数就会把"三条腿都在"读成漂移（2026-12-04 全量门禁实测 got=5）。
+SLEEP_STOP=$(grep -cF 'if !sleepOrStop(ctx, 5*time.Minute) {' cmd/quant/main.go || true)
+[ "$SLEEP_STOP" = "3" ] || { echo "--- FAIL: §105 D4 sleepOrStop 调用点漂移（got=$SLEEP_STOP 应为 3：早归因窗口 / 盘前会话 / 非处理时段；信号可能又打不进睡眠）"; exit 1; }
 grep -q "mainLoop:" cmd/quant/main.go \
 	|| { echo "--- FAIL: §105 D4 mainLoop 标签丢失（退出信号无法跳出外层轮询循环）"; exit 1; }
 
@@ -21455,7 +21458,10 @@ grep_q "TASKS_REREAD_MATCH=1 tasks=9" ITT F || fail173 "注册后复读仍少写
 grep_q "reason=no_carrier_updater" ITT F || fail173 "缺更新器时仍会注册一个空跑任务（空跑比不注册更坏）"
 CNT173=$((CNT173 + 1))
 SIZ=$(cat qmt_gateway/qmt_internal_strategy.py || true)
-grep_q "sizing_cap(ctx, positions, intent, pending_rows)" SIZ F || fail173 "沙箱买入分支又不问动态仓位（链在产物里没人调＝等于没有，本批已犯一次）"
+# 2026-12-03 §HIGH-CHURN-FIX 给 sizing_cap 加了第五个实参 kind（signal.get("kind")），
+# 用来区分 HIGH-CHURN 与普通买入的帽；锁跟着改成**新签名的完整形状**，仍钉着 pending_rows。
+grep_q 'sizing_cap(ctx, positions, intent, pending_rows,' SIZ F || fail173 "沙箱买入分支又不问动态仓位（链在产物里没人调＝等于没有，本批已犯一次）"
+grep_q 'signal.get("kind"))' SIZ F || fail173 "sizing_cap 的 kind 实参没接上（HIGH-CHURN 与普通买入同帽＝§13 的纪律失效）"
 grep_q "sizing_below_lot" SIZ F || fail173 "沙箱压额后不重算股数（沿用原金额＝绕过帽）"
 grep_q "sizing_amount_unavailable" SIZ F || fail173 "额度算不出时不再 fail-closed（把算不出过成一笔真单是最贵的形状）"
 CNT173=$((CNT173 + 1))
@@ -21956,8 +21962,10 @@ grep_q 'func (e *Engine) availableCashFor(uid string)' BRL F || fail173 "可用�
 grep_q 'if !e.buyRoomGuardOn(uid) {' BRL F || fail173 "退路开关的读取点不见了（现网误伤时没有即时退路）"
 grep_q 'BuyRoomGuard *bool `json:"buy_room_guard,omitempty"`' SGCFG F \
 	|| fail173 "rules.sizing 里没有 buy_room_guard 这枚指针键（非指针会让"没带这个键"变成"显式关掉"）"
-# 这道闸必须挂在**所有**买单都要经过的那一处（placeOrderNow），挂在定量分支上就只覆盖一条路
-grep_q 'e.sendRoomGuard(uid, req.Amount, req.SignalID)' ENG F \
+# 这道闸必须挂在**所有**买单都要经过的那一处（placeOrderNow），挂在定量分支上就只覆盖一条路。
+# 2026-12-03 §HIGH-CHURN-FIX §13.2（167cf405）给签名加了 sig：复核侧要与定量侧用同一个
+# effectiveRamp，否则牛市 0.35→1.0 的加仓会被自己的兜底闸按旧 ramp 拦掉。锁钉新签名的完整形状。
+grep_q 'e.sendRoomGuard(uid, req.Amount, req.SignalID, sig)' ENG F \
 	|| fail173 "发送前复核不在 placeOrderNow（那条路只覆盖一条定量支路，正是本轮的缺陷形状）"
 BRT=$(cat internal/engine/buy_room_guard_20261105_test.go || true)
 for name in TestSendRoomLimitSubtractsOthers TestSendRoomLimitCashFallback \
@@ -22715,7 +22723,9 @@ grep -qF 'def _pending_buy_rows' qmt_gateway/qmt_internal_strategy.py \
 	|| fail177 "载体缺 _pending_buy_rows（在途买单真实化）"
 grep -qF 'min_cash_after_reserve_pct' qmt_gateway/local_executor.py \
 	|| fail177 "载体缺剩余现金下限参数 min_cash_after_reserve_pct（裁决 4：不恢复 daily_buy_cap）"
-grep -qF 'sizing_cap(ctx, positions, intent, pending_rows)' qmt_gateway/qmt_internal_strategy.py \
+# 2026-12-03 §HIGH-CHURN-FIX 给 sizing_cap 加了 kind 实参（第五个），本锁只钉"pending_rows
+# 真的被传进去"这一段形状——kind 的接线由 §173 那条单独收口。
+grep -qF 'sizing_cap(ctx, positions, intent, pending_rows,' qmt_gateway/qmt_internal_strategy.py \
 	|| fail177 "sizing 链未接真实 pending_rows（rules_sizing.py:94-99 的 journal 纪律）"
 
 # —— ③ #4 VWAP 回踩 0.7% 买入定价（含现价保护）——
@@ -27369,9 +27379,11 @@ PYS
 [ -z "$ARM238" ] || fail238 "止盈腿被 rule_arm 钉成影子/关（owner：不要影子）：${ARM238}"
 
 # ② Stage 0 只卖一半：走 _tp_half_qty，绝不出现整仓 qty。
+#  2026-12-03 §HIGH-CHURN-FIX 给 _tp_half_qty 加了第三个实参 can_use（T+1 可用股数）：
+#  半仓要按**当日可卖**算，否则刚买入的那部分会把半仓量算大、卖单被柜台拒。
 CNT238=$((CNT238 + 1))
-grep_q 'half = _tp_half_qty(params, qty)' LE238 F || fail238 "stage0 没有走半仓算术"
-grep_q 'def _tp_half_qty(params, qty):' LE238 F || fail238 "缺 _tp_half_qty"
+grep_q 'half = _tp_half_qty(params, qty, ctx.get("can_use_qty"))' LE238 F || fail238 "stage0 没有走半仓算术"
+grep_q 'def _tp_half_qty(params, qty, can_use=None):' LE238 F || fail238 "缺 _tp_half_qty"
 TPBODY238=$( { sed -n "/^def rule_take_profit(params, ctx):/,/^def rule_take_profit_clear(/p" qmt_gateway/local_executor.py || true; } )
 if grep_q 'qty=int(qty)' TPBODY238 F; then
 	fail238 "stage0 出现整仓卖出（那是 TT 清剩余的位置，不是 TP）"
