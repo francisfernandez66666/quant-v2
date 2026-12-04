@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -34,6 +35,12 @@ const (
 	// 为什么要有这个独立动作：`new` 会冻结锚点、`add` **绝不许**改（拿加仓价当首买价就是伪造），
 	// 导入行 / 老行的锚点为 0 时只能靠它补；混进 add 会让"加仓"变成一个会改写历史的动作。
 	ManualOpSetAnchor = "set_anchor"
+	// ManualOpEditFields 直接编辑历史行的锚点/最高价/成本价（owner 2026-12-04 追加）。
+	// 为什么要独立动作：老行的锚点与最高价是 0（字段是后补的），成本价也可能录错；
+	// 这三格是"事实存量"，只能由人直接改对，不能靠再加一笔去间接覆盖——
+	// add 只动成本（加权），锚点/最高价对加减仓永远是只读的（锚点=开仓或人改，
+	// 最高价=云端每轮实时记录）。三个字段各自独立可选：给了才改，没给原样保留。
+	ManualOpEditFields = "edit_fields"
 )
 
 // 基线来源（流水 seeded_from 列与响应共用）。
@@ -55,8 +62,14 @@ type ManualAdjustReq struct {
 	Price      float64  // 本笔成交价（持仓类动作必填）
 	Cash       *float64 // 仅 set_cash：nil＝本次不改资金
 	TotalAsset *float64 // 仅 set_cash 且显式给出：人填的总资产；nil＝不猜、不改写
-	AsOf       string   // 已归一的"这份账是几点"
-	User       string   // 操作者（审计留痕用，与 user_id 同值时才有意义）
+	// §MANUAL-ANCHOR-HIGH（owner 2026-12-04）：直接编辑三格的事实存量。
+	// 三个指针各自独立：nil＝这次不碰该字段，非 nil（含 0）＝显式写入。
+	// 成本价允许填 0 吗？不允许——下方校验要求 >0；锚点/最高价允许 0（=「—」，清空读数）。
+	AnchorPrice  *float64 // 仅 edit_fields：首买锚点；nil＝不改
+	HighestPrice *float64 // 仅 edit_fields：期间最高价；nil＝不改
+	CostPrice    *float64 // 仅 edit_fields：当前成本价；nil＝不改
+	AsOf         string   // 已归一的"这份账是几点"
+	User         string   // 操作者（审计留痕用，与 user_id 同值时才有意义）
 }
 
 // ManualAdjustResult 改账后的读数回显（响应层直接透传，让录入人当场看见服务端认下来的值）。
@@ -113,12 +126,33 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		return ManualAdjustResult{}, fmt.Errorf("%w: day 为空（改账流水必须落在具体交易日）", ErrInvalidManualAdjust)
 	}
 	switch req.Op {
-	case ManualOpNew, ManualOpAdd, ManualOpReduce, ManualOpTp, ManualOpClose, ManualOpSetCash, ManualOpSetAnchor:
+	case ManualOpNew, ManualOpAdd, ManualOpReduce, ManualOpTp, ManualOpClose, ManualOpSetCash, ManualOpSetAnchor, ManualOpEditFields:
 	default:
 		return ManualAdjustResult{}, fmt.Errorf("%w: 未知动作 op=%q", ErrInvalidManualAdjust, req.Op)
 	}
 	code := strings.TrimSpace(req.TsCode)
-	if req.Op == ManualOpSetAnchor {
+	if req.Op == ManualOpEditFields {
+		// 直接编辑：代码必须合法；三格至少给一格（全 nil 是空操作，拒掉让调用方明确意图）；
+		// 成本价必须 >0（0/负让它和"没填"同形，是假账）；锚点/最高价允许 0（=「—」，显式清空）。
+		if !validManualTsCode(code) {
+			return ManualAdjustResult{}, fmt.Errorf("%w: ts_code=%q 为空或非法格式（应为 6位数字+.SH/.SZ/.BJ）",
+				ErrInvalidManualAdjust, req.TsCode)
+		}
+		if req.AnchorPrice == nil && req.HighestPrice == nil && req.CostPrice == nil {
+			return ManualAdjustResult{}, fmt.Errorf("%w: edit_fields 至少要给一格（anchor_price / highest_price / cost_price）",
+				ErrInvalidManualAdjust)
+		}
+		if req.CostPrice != nil && *req.CostPrice <= 0 {
+			return ManualAdjustResult{}, fmt.Errorf("%w: %s 的成本价 %.2f 非法（必须 >0；要清空成本请用清仓，不是填 0）",
+				ErrInvalidManualAdjust, code, *req.CostPrice)
+		}
+		for name, p := range map[string]*float64{"anchor_price": req.AnchorPrice, "highest_price": req.HighestPrice} {
+			if p != nil && (*p < 0 || math.IsNaN(*p) || math.IsInf(*p, 0)) {
+				return ManualAdjustResult{}, fmt.Errorf("%w: %s 的 %s=%.2f 非法（0=清空读数；不许负数/NaN）",
+					ErrInvalidManualAdjust, code, name, *p)
+			}
+		}
+	} else if req.Op == ManualOpSetAnchor {
 		// set_anchor 与 set_cash 同属"不带股数"的动作：只要求代码合法 + 成交价为正。
 		if !validManualTsCode(code) {
 			return ManualAdjustResult{}, fmt.Errorf("%w: ts_code=%q 为空或非法格式（应为 6位数字+.SH/.SZ/.BJ）",
@@ -210,6 +244,47 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		return res, nil
 	}
 
+	if req.Op == ManualOpEditFields {
+		// 直接编辑历史行的锚点/最高价/成本价：只改显式给的三格，qty/资金一律不碰。
+		// 这三格是"存量事实"，加减仓不再间接改写它们（owner 2026-12-04）；
+		// 老行补锚点/纠错最高价/修成本价都走这里，而不是靠再记一笔假成交。
+		if !base.posFound {
+			return res, fmt.Errorf("%w: %s 不在账上，无法直接编辑（先用「改账·新增」建仓）",
+				ErrInvalidManualAdjust, code)
+		}
+		if err := d.writeManualPositionFields(tx, userID, code, req, req.AsOf); err != nil {
+			return res, err
+		}
+		// 回显以基线为准逐格覆盖：没给的字段带回原值（证明没动），给了的带回新值。
+		res.Qty = base.pos.Qty
+		res.CostPrice = base.pos.CostPrice
+		res.AnchorPrice = base.pos.AnchorPrice
+		res.HighestPrice = base.pos.HighestPrice
+		res.DealQty = 0
+		res.Price = 0
+		if req.CostPrice != nil {
+			res.CostPrice = *req.CostPrice
+		}
+		if req.AnchorPrice != nil {
+			res.AnchorPrice = *req.AnchorPrice
+		}
+		if req.HighestPrice != nil {
+			res.HighestPrice = *req.HighestPrice
+		}
+		res.Cash = base.cash
+		res.CashAfter = base.cash
+		res.AmountDelta = 0
+		res.PositionRows = base.posRowsAfter
+		if err := insertManualFlow(tx, userID, day, code, req.Op, "直接编辑", 0, 0, 0, base.cash,
+			base.posSeeded, req.AsOf); err != nil {
+			return res, err
+		}
+		if err := tx.Commit(); err != nil {
+			return res, err
+		}
+		return res, nil
+	}
+
 	// ── 持仓类动作 ──
 	// 资金基线：既无手动行又无柜台读数时**拒**，不许从 0 起算。
 	// 为什么：从 0 起算会让"卖出一笔"凭空造出现金，而"买出一笔"直接判负数——
@@ -283,10 +358,11 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 			newCost = req.Price
 		}
 		newQty = base.pos.Qty + req.Qty
-		// 加仓**绝不改写锚点**（§ANCHOR-FIRST）；最高价允许被本笔价抬高（只增不减）。
-		if req.Price > newHighest {
-			newHighest = req.Price
-		}
+		// §MANUAL-ANCHOR-HIGH（owner 2026-12-04 定稿）：加仓**只动成本价**——
+		// 锚点是开仓/人改的事实，最高价由云端每轮按真实行情记录，两者都不许被一笔"账面上
+		// 的买入"改写。旧实现在这里用 req.Price 抬 newHighest，等于拿人敲的成交价冒充
+		// 盘中最高价（尤其成交价填的是历史补录价时，屏上最高价会凭空跳到旧价）。
+		// 老行若要纠错，走 edit_fields 直接编辑；盘中真新高由云端行情腿抬高。
 		delta = -float64(req.Qty) * req.Price
 	case ManualOpReduce, ManualOpTp:
 		if !base.posFound {
@@ -476,6 +552,42 @@ func (d *DB) writeManualAnchor(tx *sql.Tx, userID, code string, anchor float64, 
 		anchor, ManualAnchorSource, asof, ManualNow(), userID, code)
 	if err != nil {
 		return fmt.Errorf("set manual anchor %s: %w", code, err)
+	}
+	return nil
+}
+
+// writeManualPositionFields 直接编辑历史行的锚点/最高价/成本价（edit_fields 专用）。
+//
+// 为什么独立写点而不复用 writeManualPosition / writeManualAnchor：
+//   - writeManualPosition 的 highest_price 带"只增不减"守卫，用户要把录错的高价改对（下调）会被挡；
+//   - 它还会重写 qty/cost/name，edit_fields 只动显式给的三格，其余一格不许碰；
+//   - 动态拼 SET 只列非 nil 字段，SQL 形状与"这次改了什么"一一对应，事后可读。
+//
+// 锚点来源随之联动：给正数锚点⇒ manual_entry；显式给 0⇒清空来源（否则"—"仍带有效来源）；
+// 没给锚点⇒来源原样保留。持有者用 RowAffected 之外的存在性校验（调用前已读基线）。
+func (d *DB) writeManualPositionFields(tx *sql.Tx, userID, code string, req ManualAdjustReq, asof string) error {
+	sets := []string{"asof=?", "updated_at=?"}
+	args := []any{asof, ManualNow()}
+	if req.AnchorPrice != nil {
+		sets = append(sets, "anchor_price=?", "anchor_source=?")
+		src := ""
+		if *req.AnchorPrice > 0 {
+			src = ManualAnchorSource
+		}
+		args = append(args, *req.AnchorPrice, src)
+	}
+	if req.HighestPrice != nil {
+		sets = append(sets, "highest_price=?")
+		args = append(args, *req.HighestPrice)
+	}
+	if req.CostPrice != nil {
+		sets = append(sets, "cost_price=?")
+		args = append(args, *req.CostPrice)
+	}
+	args = append(args, userID, code)
+	query := "UPDATE manual_positions SET " + strings.Join(sets, ", ") + " WHERE user_id=? AND ts_code=?"
+	if _, err := tx.Exec(query, args...); err != nil {
+		return fmt.Errorf("edit manual position fields %s: %w", code, err)
 	}
 	return nil
 }

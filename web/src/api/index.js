@@ -2783,12 +2783,12 @@ export async function qmtOrderConfirm(body) {
 /** §MANUAL-BOOK-UNIFY incremental book adjustment: account-level, NO broker order is placed. */
 // 与 saveManualBook 共用 POST /api/qmt/manual-positions，body = { adjust: [一条] }。
 // 后端把 adjust 与 positions/available_cash 判成**互斥**（两种语义同时提交必有一个被吞，400 更安全），
-// 且一次只收一条（批量逐笔提交，每笔都要能单独看见结果）。op ∈ add|reduce|tp|close|new|set_cash。
+// 且一次只收一条（批量逐笔提交，每笔都要能单独看见结果）。op ∈ add|reduce|tp|close|new|set_cash|set_anchor|edit_fields。
 // 这里替调用方拦住"没填"与"填 0"的混淆：持仓类动作缺 qty/price 必被后端 400，
-// 而 set_cash 的 0 是合法值（真的没有可用资金），缺键才是没填。
+// 而 set_cash / edit_fields 的 0 是合法值，缺键才是没填。
 export async function adjustManualBook(adjust) {
   const a = { ...(adjust || {}) }
-  if (!a.op) throw new Error('改账必须带 op（add/reduce/tp/close/new/set_cash）')
+  if (!a.op) throw new Error('改账必须带 op（add/reduce/tp/close/new/set_cash/set_anchor/edit_fields）')
   if (a.op === 'set_cash') {
     if (a.available_cash === undefined || a.available_cash === null) {
       throw new Error('直接改资金缺 available_cash（填 0 表示真的没有可用资金，与"没填"不是一回事）')
@@ -2798,6 +2798,16 @@ export async function adjustManualBook(adjust) {
     // 少了这个分支，前端会先抛「改账缺数量」，而后端其实已经接受这个 op。
     if (a.price === undefined || a.price === null || !(Number(a.price) > 0)) {
       throw new Error('设锚点缺有效价格（用本笔成交价作首买锚点）')
+    }
+  } else if (a.op === 'edit_fields') {
+    // §MANUAL-ANCHOR-HIGH（owner 2026-12-04）：直接编辑三格的事实存量。
+    // 与 set_anchor 同属"不带股数/成交价"的动作；锚点/最高价允许 0（清空），
+    // 成本价必须 >0；三格至少给一格（后端还会再校验一次，这里先挡明显空提交）。
+    const has = ['anchor_price', 'highest_price', 'cost_price'].some(
+      (k) => a[k] !== undefined && a[k] !== null)
+    if (!has) throw new Error('直接编辑至少要给一格（锚点/最高价/成本价）')
+    if (a.cost_price != null && !(Number(a.cost_price) > 0)) {
+      throw new Error('成本价必须大于 0（清掉这一行请用「清仓」）')
     }
   } else {
     if (a.qty === undefined || a.qty === null) throw new Error('改账缺数量（"没填"与"0 股"是两回事）')

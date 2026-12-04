@@ -346,6 +346,11 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   const [manualFormPrice, setManualFormPrice] = useState(0)
   const [manualFormQty, setManualFormQty] = useState(0)
   const [manualFormCode, setManualFormCode] = useState('')
+  // §MANUAL-ANCHOR-HIGH（owner 2026-12-04）：直接编辑三格的事实存量。
+  // 三个值独立预填当前持仓；空串＝显式清空（锚点/最高价→0），成本价必须 >0。
+  const [manualEditAnchor, setManualEditAnchor] = useState('')
+  const [manualEditHigh, setManualEditHigh] = useState('')
+  const [manualEditCost, setManualEditCost] = useState('')
   const manualFormCodeRef = useRef('')
   // 实盘新增持仓的代码 ref（同上：确认时优先读 ref，不受渲染/IME 时序影响）。
   const realFormCodeRef = useRef('')
@@ -1121,6 +1126,14 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
       return
     }
     setManualAction({ pos: p0, dir })
+    if (dir === 'edit') {
+      // 直接编辑：三格预填**账上的真值**（不是成交价/现价），用户改哪格提交哪格。
+      // 0 显示为空串（=「—」），提交时按 0 显式清空；成本保留当前值。
+      const nz = (v) => (Number(v) > 0 ? String(v) : '')
+      setManualEditAnchor(nz(p0.anchor_price))
+      setManualEditHigh(nz(p0.highest_price))
+      setManualEditCost(Number(p0.cost_price) > 0 ? String(p0.cost_price) : '')
+    }
     setManualFormPrice(curPrice(p0) || p0.cost_price || 0)
     // 默认数量：加仓一手；减/止盈按当前持仓量与一手取小
     setManualFormQty(dir === 'add' ? 100 : Math.min(100, p0.qty || 0))
@@ -1234,10 +1247,36 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     } finally { setManualBatchBusy(false) }
   }
 
-  // 提交改账（op ∈ add|reduce|tp|close|new）：与真单语义互斥——本笔不触柜台、不产生委托。
+  // §MANUAL-ANCHOR-HIGH（owner 2026-12-04）：直接编辑锚点/最高价/成本价。
+  // 三格都发给后端 op=edit_fields（每格独立可选）：空串→显式 0 清空锚点/最高价；
+  // 成本价必填且 >0。加减仓不再间接改写锚点与最高价——它们分别是开仓/人改的事实、
+  // 云端实时记录的取值，只能在这里直接编辑。
+  async function confirmManualEdit() {
+    const a = manualAction
+    if (!a || !a.pos) return
+    const code = a.pos.ts_code
+    const cost = Number(manualEditCost)
+    if (!Number.isFinite(cost) || cost <= 0) {
+      MessagePlugin.warning('成本价必须大于 0（要清掉这一行请用「清仓」）')
+      return
+    }
+    const anchor = manualEditAnchor === '' ? 0 : Number(manualEditAnchor)
+    const high = manualEditHigh === '' ? 0 : Number(manualEditHigh)
+    if (!Number.isFinite(anchor) || anchor < 0 || !Number.isFinite(high) || high < 0) {
+      MessagePlugin.warning('锚点与最高价必须是非负数字（留空＝清空，显示「—」）')
+      return
+    }
+    await submitManualAdjust({
+      op: 'edit_fields', ts_code: code,
+      anchor_price: anchor, highest_price: high, cost_price: cost,
+    })
+  }
+
+  // 提交改账（op ∈ add|reduce|tp|close|new|edit_fields）：与真单语义互斥——本笔不触柜台、不产生委托。
   async function confirmManualAdjust() {
     const a = manualAction
     if (!a) return
+    if (a.dir === 'edit') { await confirmManualEdit(); return }
     if (a.dir === 'new') {
       // ref 优先：移动端受控 Input 可能不触发 onChange，state 会是空串（owner 11:42 实锤）
       const code = normalizeManualCode(manualFormCodeRef.current || manualFormCode)
@@ -1463,7 +1502,9 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     { colKey: 'actions', title: manualMode ? '改账' : '操作', width: 200, cell: ({ row }) => {
       if (manualMode) {
         return (
-          <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
+          <div style={{ display: 'flex', gap: 4, justifyContent: 'center', flexWrap: 'wrap' }}>
+            <Button size="small" variant="outline" theme="primary" data-testid="manual-edit-fields"
+              onClick={(e) => { e.stopPropagation(); openManualAdjust(row, 'edit') }}>编辑</Button>
             <Button size="small" variant="outline" theme="primary" onClick={(e) => { e.stopPropagation(); openManualAdjust(row, 'add') }}>加仓</Button>
             <Button size="small" variant="outline" theme="primary" onClick={(e) => { e.stopPropagation(); openManualAdjust(row, 'reduce') }}>减仓</Button>
             <Button size="small" variant="outline" theme="warning" onClick={(e) => { e.stopPropagation(); openManualAdjust(row, 'tp') }}>止盈</Button>
@@ -2127,6 +2168,8 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
           <div className="muted" style={{ marginBottom: 8 }}>
             每行一只票，三列：<b>代码 数量 成交价</b>（空格 / 逗号 / Tab 分隔；<code>600000</code> 或
             <code>600000.SH</code> 都认）。只改量仔账本，不产生任何委托；同一只票重复提交＝按本次覆盖上一次。
+            <br /><b>首买锚点默认取本行成交价</b>（买入价即开仓价）；最高价由云端按实时行情记录。
+            要改历史行的锚点/最高价/成本价，用持仓行的「编辑」按钮直接维护。
           </div>
           <div style={{ display: 'flex', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
             <Button data-testid="manual-batch-from-snapshot" size="small" variant="outline" theme="default"
@@ -2205,18 +2248,44 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
           so an operator cannot mistake bookkeeping for placing a broker order. */}
       <Dialog
         visible={!!manualAction}
-        header={'改账 · 不下单｜' + ({ add: '加仓', reduce: '减仓', tp: '止盈', close: '清仓', new: '改账新增' }[manualAction?.dir] || '改账')
+        header={'改账 · 不下单｜' + ({ add: '加仓', reduce: '减仓', tp: '止盈', close: '清仓', new: '改账新增', edit: '直接编辑三格' }[manualAction?.dir] || '改账')
           + ' ' + (manualAction?.pos?.ts_code || manualFormCode || '')}
         onClose={() => setManualAction(null)}
-        onConfirm={confirmManualAdjust}
+        onConfirm={manualAction?.dir === 'edit' ? confirmManualEdit : confirmManualAdjust}
         confirmBtn={manualSubmitting ? '改账中…' : '确认改账 · 不下单'}
         cancelBtn="取消"
       >
-        <Form onSubmit={confirmManualAdjust}>
+        <Form onSubmit={manualAction?.dir === 'edit' ? confirmManualEdit : confirmManualAdjust}>
           <div data-testid="manual-adjust-dialog" className="muted" style={{ marginBottom: 8 }}>
             本笔只改量仔账本，不产生任何委托；柜台恢复后以柜台回报为准。
           </div>
-          {manualAction?.dir === 'new' ? (
+          {manualAction?.dir === 'edit' ? (
+            <>
+              <div className="muted" style={{ marginBottom: 10, lineHeight: 1.6 }}>
+                三格都是这笔持仓的<b>事实存量</b>，可直接改对：锚点＝开仓价或你人工维护；
+                最高价＝云端每轮按真实行情记录（这里改的是纠错/补录）；成本价＝当前账面成本。
+                加减仓不会碰锚点与最高价，只按加权公式更新成本价。
+              </div>
+              <Form.FormItem label="首买锚点">
+                <InputNumber data-testid="manual-edit-anchor" value={manualEditAnchor === '' ? undefined : Number(manualEditAnchor)}
+                  min={0} step={0.001} placeholder="留空＝清空（显示「—」）"
+                  onChange={(v) => setManualEditAnchor(v == null || v === '' ? '' : String(v))} />
+              </Form.FormItem>
+              <Form.FormItem label="期间最高价">
+                <InputNumber data-testid="manual-edit-high" value={manualEditHigh === '' ? undefined : Number(manualEditHigh)}
+                  min={0} step={0.01} placeholder="留空＝清空（云端下轮会重新记录）"
+                  onChange={(v) => setManualEditHigh(v == null || v === '' ? '' : String(v))} />
+              </Form.FormItem>
+              <Form.FormItem label="当前成本价">
+                <InputNumber data-testid="manual-edit-cost" value={manualEditCost === '' ? undefined : Number(manualEditCost)}
+                  min={0.0001} step={0.001} placeholder="必须大于 0"
+                  onChange={(v) => setManualEditCost(v == null || v === '' ? '' : String(v))} />
+              </Form.FormItem>
+              <div className="muted">原值：锚点 {manualAction?.pos?.anchor_price > 0 ? '¥' + Number(manualAction.pos.anchor_price).toFixed(3) : '—'}
+                {' / '}最高 {Number(manualAction?.pos?.highest_price) > 0 ? '¥' + Number(manualAction.pos.highest_price).toFixed(2) : '—'}
+                {' / '}成本 ¥{Number(manualAction?.pos?.cost_price || 0).toFixed(3)}</div>
+            </>
+          ) : manualAction?.dir === 'new' ? (
             <Form.FormItem label="代码">
               <Input value={manualFormCode} placeholder="输入代码（如 601958 或 600000.SH）"
                 onChange={(v) => { manualFormCodeRef.current = String(v ?? ''); setManualFormCode(String(v ?? '')) }}
@@ -2227,8 +2296,10 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
               <Form.FormItem label="当前持仓">
                 <span>{manualAction?.pos?.qty} 股 / 成本 ¥{manualAction?.pos?.cost_price?.toFixed(3)}</span>
               </Form.FormItem>
-              {/* §MANUAL-ANCHOR-HIGH：锚点与最高价只读展示（它们是风险线/回撤的分母，不是这一笔的输入）。
-                  「设为锚点」把上面填的成交价写成首买锚点——导入行/老行锚点为 0 时唯一的补法。 */}
+              {/* §MANUAL-ANCHOR-HIGH（owner 2026-12-04 定稿）：锚点与最高价对加减仓是**只读**——
+                  加减仓只影响成本价。锚点＝开仓/人工维护，最高价＝云端每轮实时记录。
+                  要改这两格（或成本价）请走「直接编辑」，不再有「按成交价设为锚点」这种
+                  把一笔账面买入冒充成开仓事实的入口。 */}
               <Form.FormItem label="锚点 / 最高价">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   <span data-testid="manual-anchor-readout">
@@ -2239,24 +2310,27 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
                     {(manualAction?.pos?.highest_price || 0) > 0 ? '¥' + Number(manualAction.pos.highest_price).toFixed(2) : '—'}
                   </span>
                   <Button size="small" variant="outline" theme="primary"
-                    onClick={() => {
-                      const price = Number(manualFormPrice) || 0
-                      if (price <= 0) { MessagePlugin.warning('先把「成交价」填成要当成锚点的价格'); return }
-                      submitManualAdjust({ op: 'set_anchor', ts_code: manualAction.pos.ts_code, price })
-                    }}>按成交价设为锚点</Button>
+                    onClick={() => { setManualAction(null); openManualAdjust(manualAction.pos, 'edit') }}>
+                    直接编辑三格
+                  </Button>
                 </div>
+                <div className="muted" style={{ fontSize: 12 }}>加减仓只改成本价，不动锚点与最高价。</div>
               </Form.FormItem>
             </>
           )}
-          <Form.FormItem label="成交价">
-            <InputNumber value={manualFormPrice} min={0} step={0.001} placeholder="本笔成交价" onChange={(v) => setManualFormPrice(Number(v) || 0)} />
-          </Form.FormItem>
-          {manualAction?.dir !== 'close' && (
-            <Form.FormItem label="数量">
-              <InputNumber value={manualFormQty} min={100} step={100} placeholder="股数（一手=100）" onChange={(v) => setManualFormQty(parseInt(v) || 0)} />
-            </Form.FormItem>
+          {manualAction?.dir !== 'edit' && (
+            <>
+              <Form.FormItem label="成交价">
+                <InputNumber value={manualFormPrice} min={0} step={0.001} placeholder="本笔成交价" onChange={(v) => setManualFormPrice(Number(v) || 0)} />
+              </Form.FormItem>
+              {manualAction?.dir !== 'close' && (
+                <Form.FormItem label="数量">
+                  <InputNumber value={manualFormQty} min={100} step={100} placeholder="股数（一手=100）" onChange={(v) => setManualFormQty(parseInt(v) || 0)} />
+                </Form.FormItem>
+              )}
+              <div className="muted">资金联动：买扣卖加（数量×成交价）；手续费不建模，分红/出入金请用「直接改资金」。</div>
+            </>
           )}
-          <div className="muted">资金联动：买扣卖加（数量×成交价）；手续费不建模，分红/出入金请用「直接改资金」。</div>
         </Form>
       </Dialog>
 

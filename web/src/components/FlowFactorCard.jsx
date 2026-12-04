@@ -277,13 +277,22 @@ export default function FlowFactorCard({ flow, funds }) {
       </div>
       {/* §SIDE-BEAR-DIAG：只在"有有效快照且不 stale"时渲染这两项。
           stale 时它们说的是上一份快照的原因，硬显示会让人拿旧原因解释今天的仓位。
-          缺读数时写「读数未知」，绝不画 0 或空括号。 */}
+          ★ 三态必须分开（2026-12-04 生产实证补丁，§302⑨）：
+            ① 字段缺席（老后端没有这个键，undefined/null）⇒「读数未知」，绝不画 0、不冒充正常态；
+            ② 字段存在但空串（新后端下发的合法空值，mode=range 且无 outflow/slope）⇒
+               「否（当前不判熊）」/「无需早释」——§302⑧③/⑩ 明说这是正常态，不许报成异常；
+            ③ 有值⇒翻译档位名，认不出原样回显。
+          后端的 readSidePolicyStatus 是手工塞 map（out["bear_why"]=st.BearWhy），空串键照常下发，
+          所以 ① 与 ② 在 JSON 层可区分；把两者合并成 falsy 判断会把"没这个读数"误报成"情况正常"。 */}
       {side?.known && side.enabled !== false && side.status !== 'disabled' && !side.stale && side.status !== 'stale' ? (
         <div className="muted" style={{ fontSize: 12, marginTop: 4 }} data-testid="flow-side-why">
-          {`为什么是熊：${side.bear_why ? (BEAR_WHY_TEXT[side.bear_why] || side.bear_why) : '否（当前不判熊）'}`}
+          {`为什么是熊：${side.bear_why == null ? '读数未知'
+            : side.bear_why ? (BEAR_WHY_TEXT[side.bear_why] || side.bear_why) : '否（当前不判熊）'}`}
           {' · '}
-          {`早释：${side.early_path === 'hold' ? '按已释放维持' : side.early_path === 'strong_in' ? '强流入放行'
-            : (side.early_block ? (EARLY_BLOCK_TEXT[side.early_block] || side.early_block) : '无需早释')}`}
+          {`早释：${side.early_path == null && side.early_block == null ? '读数未知'
+            : side.early_path === 'hold' ? '按已释放维持' : side.early_path === 'strong_in' ? '强流入放行'
+            : side.early_block == null ? '读数未知'
+            : side.early_block ? (EARLY_BLOCK_TEXT[side.early_block] || side.early_block) : '无需早释'}`}
         </div>
       ) : null}
     </Card>

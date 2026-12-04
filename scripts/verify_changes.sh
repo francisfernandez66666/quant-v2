@@ -35298,9 +35298,16 @@ CNT301=$((CNT301 + 1))
 python3 - <<'PY' || fail301 "建议文案单点被绕过（§301 ⑰）"
 import pathlib
 s = pathlib.Path("web/src/utils/adviceFormat.js").read_text(encoding="utf-8")
-assert "建议卖 ${Math.round(q)} 股" in s
 assert "const ADVICE_ACTIONS_SELL = ['减仓', '止盈', '止损', '清仓']" in s
-assert "adviceSuggestQtyText(advice)" in s and "export function adviceSuggestQtyText" in s
+assert "export function adviceSuggestQtyText" in s
+# 2026-12-04 生产实证补丁：原锁 `adviceSuggestQtyText(advice) in s` 被函数定义自身满足，
+# 而 adviceSuggestText 卖出分支却复制了一份 qty/capped 判定（两处文案会漂）。改成按函数体切片判：
+# 卖出分支必须真的转调 adviceSuggestQtyText，不许就地重算「建议卖 N 股」。
+fn = s.split("export function adviceSuggestText(", 1)
+assert len(fn) == 2, "adviceSuggestText 必须在册"
+body = fn[1].split("\nexport function", 1)[0].split("\n// adviceFilteredText", 1)[0]
+assert "adviceSuggestQtyText(advice)" in body, "adviceSuggestText 卖出分支必须转调 adviceSuggestQtyText（单点收口）"
+assert "建议卖 ${Math.round" not in body, "不许在 adviceSuggestText 内就地拼卖量文案（第二份判据）"
 p = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
 detail = p[p.find("做多少："):p.find("做多少：") + 400]
 assert "'未计算'" not in detail, "详情弹层不许绕过单点文案"
@@ -35416,7 +35423,16 @@ e = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-
 assert "SIDE_POLICY_STATE" in e and "bear_why=" in e and "early_block=" in e
 c = pathlib.Path("web/src/components/FlowFactorCard.jsx").read_text(encoding="utf-8")
 assert "为什么是熊：" in c and "早释：" in c
-assert c.find("读数未知") < c.find("为什么是熊：") or "bear_why ?" in c
+# 2026-12-04 生产实证补丁：原锁 `… or "bear_why ?" in c` 被 truthy 判据自身满足，
+# 缺席时的"读数未知"从未被真正验证（实现把缺席与正常态空值都塞进 else 分支）。
+# 改成三态真锁：缺席判据（== null）、正常态文案、档位翻译三者必须在同一渲染块内。
+assert "== null" in c, "必须区分字段缺席（undefined/null）与正常态空串"
+why = c.split("为什么是熊：", 1)[1].split("{`早释：", 1)[0]
+assert "读数未知" in why, "bear_why 缺席必须显示读数未知"
+assert "否（当前不判熊）" in why, "bear_why 空串是 range 正常态，不许报成未知"
+early = c.split("{`早释：", 1)[1] if "{`早释：" in c else c.split("早释：", 1)[1]
+assert "读数未知" in early, "early_block/early_path 缺席必须显示读数未知"
+assert "无需早释" in early, "early_block 空串是正常态，不许报成异常"
 PY
 
 [ "${B302_FAILED:-0}" = "0" ] || exit 1
@@ -35477,8 +35493,12 @@ body = m.split("type ManualPosition struct {", 1)[1].split("\n}", 1)[0]
 assert "AnchorPrice float64" in body and "HighestPrice float64" in body
 a = pathlib.Path("internal/store/manual_adjust.go").read_text(encoding="utf-8")
 req = a.split("type ManualAdjustReq struct {", 1)[1].split("\n}", 1)[0] if "type ManualAdjustReq struct {" in a else ""
-for bad in ("AnchorPrice", "HighestPrice", "AnchorSource"):
-    assert bad not in req, "改账请求体不许带 " + bad
+# 2026-12-04 owner 定稿：edit_fields 是**显式**直改口，允许三个可选指针字段（给了才改）；
+# 但旧的隐含入口（add/new 靠成交价间接写锚点/高价、请求体收 anchor_source）仍不许回潮。
+assert "AnchorSource" not in req, "anchor_source 是判据不是数据，请求体不许收"
+assert "AnchorPrice  *float64" in req and "HighestPrice *float64" in req, "edit_fields 三格指针必须在册"
+for bad in ("AnchorPrice float64", "HighestPrice float64"):
+    assert bad not in req, "锚点/最高价只许走 edit_fields 的可选指针，不许退回必填标量"
 PY
 
 # ⑥ 读面投影补齐两列
@@ -35589,8 +35609,40 @@ cfg = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
 assert "ManualHighWaterOn()" in cfg, "缺省 true 的指针位访问器必须在"
 PY
 
+# ⑯ 直接编辑三格 + 加减仓只动成本（owner 2026-12-04 追加口径）
+# 老实现把锚点/最高价的维护挂在"按成交价设为锚点"和 add 抬高价上；owner 明确：
+# 历史行的锚点/最高价/成本价直接编辑，加减仓只影响成本价。此处锁真实接线：
+# 写入链 op=edit_fields 三格指针缺一红、add 分支不许抬 highest、独立 UPDATE 写点、
+# 前端「编辑」按钮 + 三输入框 + 批量录入"锚点默认=成交价"说明 + api 校验分支。
+CNT303=$((CNT303 + 1))
+python3 - <<'PY' || fail303 "直接编辑三格/加减仓只动成本缺口（§303 ⑯）"
+import pathlib
+ma = pathlib.Path("internal/store/manual_adjust.go").read_text(encoding="utf-8")
+assert 'ManualOpEditFields = "edit_fields"' in ma
+assert "ManualOpEditFields:" in ma and "AnchorPrice  *float64" in ma
+assert "HighestPrice *float64" in ma and "CostPrice    *float64" in ma
+assert 'req.Op == ManualOpEditFields' in ma, "edit_fields 校验分支必须在"
+assert "func (d *DB) writeManualPositionFields(" in ma, "独立 UPDATE 写点必须在（不能复用只增的 upsert）"
+wb = ma.split("func (d *DB) writeManualPositionFields(", 1)[1].split("\n}", 1)[0]
+assert "anchor_price=?" in wb and "highest_price=?" in wb and "cost_price=?" in wb
+assert "anchor_source=?" in wb
+# add 分支不许再拿成交价抬高 highest（owner 定稿：加减仓只动成本价）
+add = ma.split("case ManualOpAdd:", 1)[1].split("case ManualOpReduce", 1)[0]
+assert "newHighest =" not in add and "newHight =" not in add, "add 分支不许写 highest（最高价只由云端实时记录/用户直编）"
+srv = pathlib.Path("internal/server/manual_book.go").read_text(encoding="utf-8")
+assert 'AnchorPrice  *float64 `json:"anchor_price,omitempty"`' in srv
+assert "adj.AnchorPrice = item.AnchorPrice" in srv and "adj.CostPrice = item.CostPrice" in srv
+p = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
+assert 'data-testid="manual-edit-fields"' in p, "持仓行必须有「编辑」按钮"
+assert 'data-testid="manual-edit-anchor"' in p and 'data-testid="manual-edit-high"' in p and 'data-testid="manual-edit-cost"' in p
+assert "op: 'set_anchor'" not in p, "旧『按成交价设为锚点』提交入口必须删除（拿账面买入冒充开仓事实）"
+assert "首买锚点默认取本行成交价" in p, "批量录入必须说明锚点默认=买入价"
+api = pathlib.Path("web/src/api/index.js").read_text(encoding="utf-8")
+assert "a.op === 'edit_fields'" in api, "api 层必须有 edit_fields 校验分支"
+PY
+
 [ "${B303_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §303 §MANUAL-ANCHOR-HIGH 锁通过（三列/两条写口/两本账隔离/云端最高价/set_anchor，累计判定点 ${CNT303}）"
+echo "ok - §303 §MANUAL-ANCHOR-HIGH 锁通过（三列/两条写口/云端最高价/直接编辑三格/加减仓只动成本，累计判定点 ${CNT303}）"
 echo ""
 
 # ── §304 §COST-BASIS（成交加权成本；fills 重放是自洽真源）──
@@ -35640,14 +35692,30 @@ assert "cost_price=CASE WHEN real_positions.cost_price > 0" in s, "对账必须�
 assert s.count("curQty == heldQty") >= 2, "只在重放股数==账上股数时才覆盖（两处写口）"
 PY
 
-# ⑥ 漏成交不许静默：巡检读数 + /api/status 落面
+# ⑥ 漏成交不许静默：巡检读数 + /api/status 落面 + 字面告警标签 + DayOnce 节流
+# 2026-12-04 生产实证补丁：原锁只校验 costDriftEpsilon 与 cost_drift 读数，
+# 实现却把方案 §5.3③ 要求的 COST_BASIS_UNEXPLAINED 字面标签 + opslog.DayOnce 节流
+# 降级成中文 log.Printf（重放失败分支甚至全静默）——门禁假绿。此处补真锁：
+# 标签字面量、DayOnce、两处写口都转调 helper、ok=false 分支也告警，四项缺一红。
 CNT304=$((CNT304 + 1))
-python3 - <<'PY' || fail304 "漏成交读数缺口（§304 ⑥）"
+python3 - <<'PY' || fail304 "漏成交读数/告警缺口（§304 ⑥）"
 import pathlib
 s = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
 assert "costDriftEpsilon" in s
 h = pathlib.Path("internal/server/handlers_fix.go").read_text(encoding="utf-8")
 assert '"cost_drift":' in h, "/api/status 必须能查到漂移票"
+# 字面告警标签 + DayOnce 节流（对外排障契约，不许降级成裸 log.Printf）
+assert "COST_BASIS_UNEXPLAINED" in s, "必须有可 grep 的字面告警标签"
+assert "opslog.DayOnce(" in s, "告警必须经 DayOnce 节流，不许每轮刷屏"
+fn = s.split("func costBasisUnexplained(", 1)
+assert len(fn) == 2, "必须有 costBasisUnexplained helper 单点"
+body = fn[1].split("\n}", 1)[0]
+assert "COST_BASIS_UNEXPLAINED" in body and "opslog.DayOnce(" in body, "标签与节流都必须在 helper 内"
+# 两处写口 + 两处 ok=false 分支都要转调，任一漏接即红
+rp = pathlib.Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+assert rp.count("costBasisUnexplained(") >= 4, "两处写口的股数不等 + ok=false 分支都要告警（≥4 处调用）"
+assert '"reconcile_qty_mismatch"' in rp and '"fill_qty_mismatch"' in rp
+assert '"reconcile_replay_unexplained"' in rp and '"fill_replay_unexplained"' in rp
 PY
 
 # ⑦ 手动账 add 与真账同式（fee=0）

@@ -52,10 +52,13 @@ export function adviceSuggestText(advice) {
   // 刻意不拼金额（SuggestAmount 是买入定权算出来的数，卖出侧没有同源金额）。
   // 也不写"半仓/全部"——那是把可调口径抄进屏幕，改 HalfLots 那天屏上还写着旧词。
   if (ADVICE_ACTIONS_SELL.includes(advice.action)) {
-    const q = Number(advice.suggest_qty)
-    if (Number.isFinite(q) && q > 0) return `建议卖 ${Math.round(q)} 股`
-    const capped = typeof advice.capped_by === 'string' ? advice.capped_by.trim() : ''
-    return capped ? `未计算（受限：${capped}）` : '未计算'
+    // §ADVICE-COMPLETE ⑰④：卖出方向只比加仓多一个"卖"字。量的判据（含"缺量⇒未计算"、
+    // 受限帽名）一律走 adviceSuggestQtyText 这一个函数，行内与详情弹层共用；
+    // 这里只把"N 股"拼成"建议卖 N 股"，不再复制第二份 qty/capped 判定，
+    // 否则改 adviceSuggestQtyText 那天行内还按旧判据，屏上会出现两处不一致。
+    const qtyText = adviceSuggestQtyText(advice)
+    if (qtyText.startsWith('未计算')) return qtyText
+    return `建议卖 ${qtyText}`
   }
   if (advice.action !== ADVICE_ACTION_ADD) return null
   const qty = Number(advice.suggest_qty)

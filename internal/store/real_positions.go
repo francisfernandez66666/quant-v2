@@ -881,7 +881,7 @@ func (d *DB) ReconcilePositionsForUser(userID string, pos []RealPosition, strict
 					// guarded by curQty == heldQty (never a fee-exclusive snapshot overwrite).
 					case curQty == heldQty && math.Abs(curCost-cost) >= 1e-9:
 						if _, uerr := tx.Exec(`UPDATE real_positions SET cost_price=?, amount=?
-						WHERE ts_code=? AND (user_id='' OR user_id=?)`,
+					WHERE ts_code=? AND (user_id='' OR user_id=?)`,
 							cost, cost*float64(heldQty), p.TsCode, p.UserID); uerr != nil {
 							return 0, fmt.Errorf("reconcile write cost %s: %w", p.TsCode, uerr)
 						}
@@ -890,8 +890,12 @@ func (d *DB) ReconcilePositionsForUser(userID string, pos []RealPosition, strict
 						// 重算 amount（那会把缺证据伪装成"算出来了"），保留现值并留读数。
 						log.Printf("[store] §COST-BASIS 对账股数与成交链不一致（%s 用户=%s 柜台=%d 重放=%d），成本保持现值",
 							p.TsCode, p.UserID, curQty, heldQty)
+						costBasisUnexplained(p.TsCode, p.UserID, "reconcile_qty_mismatch")
 					}
 				}
+			} else if !ok {
+				// §304⑥：重放不出（缺首笔/历史被清）也是"解释不了"的一种形态，同样不许静默。
+				costBasisUnexplained(p.TsCode, p.UserID, "reconcile_replay_unexplained")
 			}
 		}
 	}
@@ -1398,8 +1402,12 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 				case curQty != heldQty:
 					log.Printf("[store] §COST-BASIS 成交链与账上股数不一致（%s 用户=%s 账上=%d 重放=%d），成本保持现值，交给漂移巡检",
 						f.Code, f.UserID, curQty, heldQty)
+					costBasisUnexplained(f.Code, f.UserID, "fill_qty_mismatch")
 				}
 			}
+		} else if !ok {
+			// §304⑥：成交已落库却重放不出成本链，同样打标签留读数，绝不静默。
+			costBasisUnexplained(f.Code, f.UserID, "fill_replay_unexplained")
 		}
 	}
 	// §TRADE-LEDGER：成交行落库成功后，同事务写台账——买入插行；卖出 FIFO 匹配摊分。

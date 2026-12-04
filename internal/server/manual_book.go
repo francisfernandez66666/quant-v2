@@ -63,7 +63,12 @@ type manualAdjustItem struct {
 	Price      float64  `json:"price"` // 本笔成交价（持仓类动作必填）
 	Cash       *float64 `json:"available_cash"`
 	TotalAsset *float64 `json:"total_asset,omitempty"` // 2026-11-11：set_cash 可显式填总资产
-	UserID     string   `json:"user_id,omitempty"`     // 收下但永不采信（§安全 T1）
+	// §MANUAL-ANCHOR-HIGH（owner 2026-12-04）：edit_fields 三格的事实存量直改。
+	// 指针：缺键＝这次不碰该字段，显式给 0＝清空锚点/最高价读数（成本价必须>0，由 store 校验）。
+	AnchorPrice  *float64 `json:"anchor_price,omitempty"`
+	HighestPrice *float64 `json:"highest_price,omitempty"`
+	CostPrice    *float64 `json:"cost_price,omitempty"`
+	UserID       string   `json:"user_id,omitempty"` // 收下但永不采信（§安全 T1）
 }
 
 // manualBookReq POST /api/qmt/manual-positions 的请求体。
@@ -149,6 +154,9 @@ func (s *Server) handleManualPositionsPost(w http.ResponseWriter, r *http.Reques
 		}
 		adj.Cash = item.Cash
 		adj.TotalAsset = item.TotalAsset
+		adj.AnchorPrice = item.AnchorPrice
+		adj.HighestPrice = item.HighestPrice
+		adj.CostPrice = item.CostPrice
 		res, err := db.AdjustManualBook(uid, adj, cntime.DayOf(cntime.Now()))
 		if err != nil {
 			if errors.Is(err, store.ErrInvalidManualAdjust) {

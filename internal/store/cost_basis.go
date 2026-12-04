@@ -22,7 +22,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"quant-trading-v2/internal/opslog"
 )
+
+// costBasisUnexplained 记录一次"成本重放解释不了当前持仓"的告警（§COST-BASIS §5.3③ / §304⑥）。
+//
+// 为什么需要它：漏成交（桥断/漏回报）或历史被清时，重放股数与账上股数不等、或根本重放不出，
+// 写口只能保留现值。若这一步静默，成本就漂了而运维没有任何可 grep 的锚点——屏上只显示一个
+// "看起来正常"的数。字面量 COST_BASIS_UNEXPLAINED 是对外排障契约（与 /api/status.cost_drift
+// 并列：前者是"这一刻发生了"，后者是"当前哪些票不一致"），两者缺一不可。
+// 盘中每轮都会触发，故按 (user,code) 经 opslog.DayOnce 节流到每本地日至多一条，避免刷屏。
+func costBasisUnexplained(code, userID, scene string) {
+	opslog.DayOnce("cost-basis-unexplained:"+userID+"|"+code, func() {
+		opslog.Logf("quant", "COST_BASIS_UNEXPLAINED scene=%s code=%s user=%s：成本保持现值，漂移票见 /api/status.cost_drift",
+			scene, code, userID)
+	})
+}
 
 // costDriftEpsilon 成本漂移判据（元/股）。0.005 是"分"的一半：低于它只可能是浮点尾差，
 // 高于它一定意味着两个写口的基数不同（含费/不含费、漏成交、摊薄成本口径），那是要人看的。

@@ -252,11 +252,26 @@ describe('§SIDE-BEAR-DIAG 侧策略原因读数', () => {
     render(<FlowFactorCard flow={{ ...FULL, side_policy: {
       known: true, enabled: true, stale: false, status: 'known',
       mode: 'range', level: 0, allow_new: true, allow_add: true, target_multiplier: 1,
-      early_path: 'strong_in',
+      // 新后端下发的合法空串（readSidePolicyStatus 手工塞 map，空串键照常下发）：
+      // 这是 §302⑧③/⑩ 的 range 正常态，必须显示"不判熊/无需早释"，不许报成读数未知。
+      bear_why: '', early_block: '', early_path: 'strong_in',
     } }} />)
     const el = screen.getByTestId('flow-side-why')
     expect(el.textContent).toContain('强流入放行')
     expect(el.textContent).toContain('否（当前不判熊）')
+  })
+
+  it('§302⑨ 字段缺席（老后端没有诊断键）⇒ 读数未知，不冒充"不判熊"的正常态', () => {
+    render(<FlowFactorCard flow={{ ...FULL, side_policy: {
+      known: true, enabled: true, stale: false, status: 'known',
+      mode: 'range', level: 0, allow_new: true, allow_add: true, target_multiplier: 1,
+      // 刻意不带 bear_why / early_block / early_path 三键——模拟老后端快照。
+    } }} />)
+    const el = screen.getByTestId('flow-side-why')
+    expect(el.textContent).toContain('为什么是熊：读数未知')
+    expect(el.textContent).toContain('早释：读数未知')
+    expect(el.textContent).not.toContain('否（当前不判熊）')
+    expect(el.textContent).not.toContain('无需早释')
   })
 
   it('stale 时不渲染原因行（旧快照的原因不许解释今天的仓位）', () => {
