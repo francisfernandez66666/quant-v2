@@ -94,6 +94,6 @@ func (e *Engine) syncCostReplaySwitch(uid string, rs *store.DB) {
 		return
 	}
 	if q := cm.GetQMTConfigFor(uid); q != nil {
-		rs.SetCostReplayEnabled(q.CostBasisReplayOn())
+		rs.SetCostReplayEnabled(uid, q.CostBasisReplayOn())
 	}
 }

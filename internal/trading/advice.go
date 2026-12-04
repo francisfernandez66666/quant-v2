@@ -440,8 +440,14 @@ func attachSuggestedSellSizing(advices []PositionAdvice) {
 	}
 }
 
-// attachAttribution §ADVICE-COMPLETE A/B：战法显示名与腿类型的统一收口。
+// AttachSuggestedSellSizing 给"Advise 之外追加的卖出卡"补建议量（做空战法清仓等）。
 //
+// 为什么导出：这些卡在 engine/scoring_loop 里追加，Advise 已经返回，拿不到上面那次收口。
+// 导出的是**同一个函数体**——判据只许一处（减仓=HalfLots、止盈/止损/清仓=全部）；
+// 在引擎里再写一句"止损=全部"就是第二本账，改 HalfLots 那天两边会漂。
+func AttachSuggestedSellSizing(advices []PositionAdvice) { attachSuggestedSellSizing(advices) }
+
+// attachAttribution §ADVICE-COMPLETE A/B：战法显示名与腿类型的统一收口。//
 // 为什么必须统一收口而不是在四个生产者各补一次：`StrategyName`/`SignalKind` 原先只在
 // "统一卖出裁决"那一个分支里填（`if in.SellUnifiedOn`），而该开关缺省空串 ⇒ 现网走的是
 // 旧五路拼装（战法退出/纪律探针/卖点评估/情绪退潮/利空归因），四条腿全都不填 ⇒ 屏上恒「—」。

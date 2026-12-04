@@ -84,11 +84,13 @@ func WeightedCost(prevAmount float64, prevQty int, price, fee float64, qty int) 
 // 口径逐条：
 //   - 只有 买入 / buy 计成本（含费）；卖出（含 卖出 / sell）只按当前单价扣减股数与成本额；
 //   - 缺首笔（重放完 qty>0 但 amount<=0）或持仓已归零 ⇒ ok=false，**绝不编一个数**；
-//   - 排序用 `traded_at, rowid`：traded_at 只到秒，同一秒的多笔必须用写入顺序兜底
-//     （与 §SIGNAL-PRICE 的四档推导同一纪律：先有确定性次序，再谈口径）。
+//   - 排序用 `traded_at, trade_id, id`：traded_at 只到秒，同一秒的多笔必须用**券商成交编号**
+//     定序（券商侧真实先后），trade_id 缺失/同号时才用本地自增 id 兜底。
+//     2026-12-04 六查修：原实现只按 rowid 排——本地入库顺序在批量/补录回报下未必等于券商成交顺序，
+//     同一秒买卖交错时会把"先卖后买"重放成"先买后卖"，成本差一个费用腿且没有任何报错。
 func recomputeCostBasis(q rowQueryer, userID, tsCode string) (cost float64, heldQty int, ok bool, err error) {
 	rows, err := q.Query(`SELECT side, price, qty, COALESCE(fee,0) FROM fills
-		WHERE code = ? AND (user_id = '' OR user_id = ?) ORDER BY traded_at, rowid`, tsCode, userID)
+		WHERE code = ? AND (user_id = '' OR user_id = ?) ORDER BY traded_at, trade_id, id`, tsCode, userID)
 	if err != nil {
 		return 0, 0, false, err
 	}
@@ -243,28 +245,35 @@ func (d *DB) CachedCostDrifts(userID string, limit int, ttl time.Duration) []Cos
 
 // ── 重放开关（回滚出口）──────────────────────────────────────────────────────
 
-// costReplayEnabled 进程级开关（缺省开）。为什么不用 DB 字段：它是"整条腿要不要走重放"的
-// 行为开关，不是每行数据；进程级原子量让读路径零锁、也让回滚不需要迁移任何列。
-var costReplayEnabled = func() *atomicBool {
-	v := &atomicBool{}
-	v.Store(true)
-	return v
-}()
-
-// atomicBool 极简原子布尔（避免为一个开关引入 sync/atomic 的具体类型名到多处调用点）。
-type atomicBool struct {
+// costReplaySwitch 按**账号**登记的重放开关（缺省开）。
+//
+// 2026-12-04 六查修：原实现是进程级单值原子量，而 `rules.qmt.cost_basis_replay` 是账号级配置
+// ⇒ 多账号引擎里每个打分轮都会用"最后那个账号"的值覆盖全局，A 账号按下回滚会被 B 账号的缺省
+// true 立刻翻回来（静默失效，日志一条都没有）。改成一个只读 map：键是 user_id，
+// 未登记的账号按缺省 true（与指针位"缺键=开"同义），写入只在配置同步那一次。
+var costReplaySwitch = struct {
 	mu sync.RWMutex
-	v  bool
+	m  map[string]bool
+}{m: map[string]bool{}}
+
+// SetCostReplayEnabled 按账号登记开关（引擎每轮按该账号配置同步；缺省不登记=开）。
+func (d *DB) SetCostReplayEnabled(userID string, on bool) {
+	costReplaySwitch.mu.Lock()
+	if costReplaySwitch.m == nil {
+		costReplaySwitch.m = map[string]bool{}
+	}
+	costReplaySwitch.m[userID] = on
+	costReplaySwitch.mu.Unlock()
 }
 
-// Store 写入开关当前值（写锁；与 Load 成对，供每轮配置同步使用）。
-func (b *atomicBool) Store(v bool) { b.mu.Lock(); b.v = v; b.mu.Unlock() }
-
-// Load 读取开关当前值（读锁；缺省由调用方在构造处给定）。
-func (b *atomicBool) Load() bool { b.mu.RLock(); defer b.mu.RUnlock(); return b.v }
-
-// SetCostReplayEnabled 由引擎每轮按账号配置同步（rules.qmt.cost_basis_replay，缺省开）。
-func (d *DB) SetCostReplayEnabled(on bool) { costReplayEnabled.Store(on) }
-
-// CostReplayEnabled 当前是否走"fills 重放"口径。
-func CostReplayEnabled() bool { return costReplayEnabled.Load() }
+// CostReplayEnabled 该账号当前是否走"fills 重放"口径（未登记 ⇒ true，缺键=开）。
+// 传空 userID 时按缺省 true（遗留空归属行与历史调用点保持今天的行为）。
+func CostReplayEnabled(userID string) bool {
+	costReplaySwitch.mu.RLock()
+	v, ok := costReplaySwitch.m[userID]
+	costReplaySwitch.mu.RUnlock()
+	if !ok {
+		return true
+	}
+	return v
+}

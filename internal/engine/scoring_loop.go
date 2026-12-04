@@ -958,7 +958,13 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	}
 
 	// §SHORT-2 做空战法卖出标记 → 实盘清仓级建议（Source=short_tactic，见 shortTacticCloseAdvices）。
-	advices = append(advices, e.shortTacticCloseAdvices(positions, advices, exitQuotes)...)
+	// §ADVICE-COMPLETE C（2026-12-04 六查补）：这些卡是 Advise 返回之后才追加的，不经过
+	// attachSuggestedSellSizing ⇒ 「做多少」恒「未计算」。用同一个导出函数补一次（判据仍只一处），
+	// 不在这里另写"止损=全部"。
+	if extra := e.shortTacticCloseAdvices(positions, advices, exitQuotes); len(extra) > 0 {
+		trading.AttachSuggestedSellSizing(extra)
+		advices = append(advices, extra...)
+	}
 
 	// §GAP1.2 M8 组合回撤熔断（risk.M8Check 口径接线）：实盘组合市值自峰值回撤超阈值 → 全部自动卖出。
 	// 此前 M8Check 是死代码；现接入实盘链路（峰值随进程内存续，平仓后基线归零）。

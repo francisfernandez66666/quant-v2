@@ -869,7 +869,7 @@ func (d *DB) ReconcilePositionsForUser(userID string, pos []RealPosition, strict
 		// 这条修的是"漏成交静默重算"：桥断/漏回报时旧实现只看到 qty 变大，却按旧成本 × 新数量
 		// 重写 amount —— 新买入的价格根本没进成本，盈亏与三条止损线全按它算，一个错都不报。
 		// 重放不出来（该票没有成交链，例如对账建行/历史被清）⇒ 保留快照成本（不含费）并由漂移巡检报出。
-		if CostReplayEnabled() {
+		if CostReplayEnabled(p.UserID) {
 			cost, heldQty, ok, rerr := recomputeCostBasis(tx, p.UserID, p.TsCode)
 			if rerr != nil {
 				return 0, fmt.Errorf("reconcile replay cost %s: %w", p.TsCode, rerr)
@@ -1153,7 +1153,11 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 			amountWithFee := f.Price * float64(f.Qty)
 			if f.Qty > 0 {
 				amountWithFee = f.Price*float64(f.Qty) + f.Fee
-				buyCostPerShare = amountWithFee / float64(f.Qty)
+				// §COST-BASIS §5.5⑧：加权算术只许住在 WeightedCost 一处。这里是"建行"的
+				// 增量路径（重放关/重放失败时才走到），仍然调同一个纯函数，逐值等价。
+				if c, ok := WeightedCost(0, 0, f.Price, f.Fee, f.Qty); ok {
+					buyCostPerShare = c
+				}
 			}
 			// §ANCHOR-T1（owner 2026-11-19）：清仓当天再买回来，锚点沿用当天第一次建仓的那个价。
 			// 行没了不等于锚点没了——锚点簿按 (代码, 账号, 交易日) 记住它，只有跨到下一个交易日
@@ -1190,7 +1194,13 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 			if newQty > 0 {
 				// §F1：加仓加权平均同样把佣金摊入本笔成本（p.Amount 本身已是含费累计账，
 				// 首仓/历史加仓都按含费口径滚动），与 paper `p.Cost += cost + fee` 同式。
-				newCost = (p.Amount + f.Price*float64(f.Qty) + f.Fee) / float64(newQty)
+				// §COST-BASIS §5.5⑧：算式只许住在 WeightedCost 一处——这是**回滚/重放失败**时的
+				// 增量路径，仍然调同一个纯函数（逐值等价），不再就地写第二份。
+				if c, ok := WeightedCost(p.Amount, p.Qty, f.Price, f.Fee, f.Qty); ok {
+					newCost = c
+				} else {
+					newCost = p.CostPrice // 价格/数量非法：保留原成本，绝不编数
+				}
 			}
 			hi := p.HighestPrice
 			if f.Price > hi {
@@ -1201,8 +1211,8 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 			// §ANCHOR-T1：本笔加仓的含费每股成本（只在"行上还没有锚点"时才会被用到——已有锚点
 			// 一律不改写，裁决二）。
 			addCostPerShare := f.Price
-			if f.Qty > 0 {
-				addCostPerShare = (f.Price*float64(f.Qty) + f.Fee) / float64(f.Qty)
+			if c, ok := WeightedCost(0, 0, f.Price, f.Fee, f.Qty); ok {
+				addCostPerShare = c
 			}
 			_, err = tx.Exec(`UPDATE real_positions SET qty=?, cost_price=?, amount=?,
 				highest_price=?, updated_at=?, user_id=?, name=CASE WHEN name='' OR name IS NULL THEN ? ELSE name END
@@ -1390,7 +1400,7 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	// 且屏上只会显示一个"看起来正常"的成本。重放是自愈的：只要成交链完整，
 	// 成本就永远等于 (Σ买入含费 − 卖出按均价扣减) / 现有股数。
 	// 重放不出来（缺首笔/历史不完整）⇒ 保留增量值，绝不编数（漂移由 /api/status.cost_drift 报）。
-	if CostReplayEnabled() {
+	if CostReplayEnabled(f.UserID) {
 		cost, heldQty, ok, rerr := recomputeCostBasis(tx, f.UserID, f.Code)
 		if rerr != nil {
 			return fmt.Errorf("replay cost basis %s: %w", f.Code, rerr)

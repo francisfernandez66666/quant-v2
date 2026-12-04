@@ -175,3 +175,21 @@ func TestAdviseAddRowCarriesSignalPrice(t *testing.T) {
 		t.Fatalf("无决策价时必须 missing，实得 %.4f/%s", miss.SignalPrice, miss.SignalPriceSource)
 	}
 }
+
+// TestAttachSuggestedSellSizingExportedForExtraCards §ADVICE-COMPLETE C 的**追加卡**腿（2026-12-04 六查补）。
+//
+// 做空战法清仓卡在 engine/scoring_loop 里是 Advise 返回之后才追加的，走不到 Advise 内那次收口，
+// 旧实现「做多少」恒「未计算」。导出同一个函数体给引擎补一次，判据仍只有一处。
+func TestAttachSuggestedSellSizingExportedForExtraCards(t *testing.T) {
+	extra := []PositionAdvice{
+		{Action: "止损", Qty: 700}, // 做空战法清仓
+		{Action: "减仓", Qty: 1000},
+	}
+	AttachSuggestedSellSizing(extra)
+	if extra[0].SuggestQty != 700 {
+		t.Fatalf("追加的止损卡必须给全部 700，实得 %d（屏上会显示「未计算」）", extra[0].SuggestQty)
+	}
+	if extra[1].SuggestQty != 500 {
+		t.Fatalf("减仓仍走半仓整手 500，实得 %d", extra[1].SuggestQty)
+	}
+}

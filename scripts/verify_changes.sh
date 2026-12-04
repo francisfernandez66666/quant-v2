@@ -35387,6 +35387,23 @@ PY
 CNT301=$((CNT301 + 1))
 { go test ./internal/trading -list '^TestAdviseAddRowCarriesSignalPrice$' -count=1 2>/dev/null | grep -q '^TestAdviseAddRowCarriesSignalPrice$' && go test ./internal/trading -run '^TestAdviseAddRowCarriesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价装配腿红（§301 ㉑）"
 
+# ㉒ 追加卖出卡（做空战法清仓）的建议量（2026-12-04 六查补）。
+# 缺陷形状：这些卡在 Advise 之后追加，走不到 attachSuggestedSellSizing ⇒ 「做多少」恒「未计算」。
+CNT301=$((CNT301 + 1))
+python3 - <<'PY' || fail301 "追加卖出卡的建议量没接（§301 ㉒）"
+import pathlib
+def code(path):
+    return "\n".join(l for l in pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+                     if not l.lstrip().startswith("//"))
+sl = code("internal/engine/scoring_loop.go")
+assert "trading.AttachSuggestedSellSizing(extra)" in sl, "追加卡必须先过建议量收口"
+# 负锁：做空清仓卡自己不许写 SuggestQty（第二本账）
+eg = code("internal/engine/engine.go")
+body = eg.split("func (e *Engine) shortTacticCloseAdvices(", 1)[1].split("\n}", 1)[0]
+assert "SuggestQty" not in body, "做空清仓卡不许自己写 SuggestQty（判据只许一处）"
+PY
+{ go test ./internal/trading -list '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 2>/dev/null | grep -q '^TestAttachSuggestedSellSizingExportedForExtraCards$' && go test ./internal/trading -run '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 >/dev/null; } || fail301 "追加卡建议量行为腿红（§301 ㉒）"
+
 [ "${B301_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §301 §ADVICE-COMPLETE 锁通过（统一收口/信号价/卖出量/REST 缓存/前端单点，累计判定点 ${CNT301}）"
 echo ""
@@ -35857,6 +35874,10 @@ for f in ("internal/store/manual_adjust.go", "internal/store/real_positions.go")
     s = pathlib.Path(f).read_text(encoding="utf-8")
     assert "CostPrice+price*float64(qty)" not in s, f + " 里出现就地加权"
     assert "prevAmount+price*float64(qty)" not in s, f + " 里出现就地加权"
+    # 2026-12-04 六查补：上面两条只认两种写法，`(p.Amount + …)/float64(newQty)` 这类
+    # 增量路径的就地加权照样漏。回滚/重放失败路径必须也调 WeightedCost。
+    assert "/ float64(newQty)" not in s, f + " 里出现就地加权（回滚路径也要调 WeightedCost）"
+    assert "amountWithFee / float64" not in s, f + " 里出现就地加权（建行路径也要调 WeightedCost）"
 PY
 
 # ⑨ 负锁：重放单一实现、输入只许 fills、开关走指针位每轮同步
@@ -35874,7 +35895,19 @@ c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
 assert "CostBasisReplay *bool" in c, "开关必须是指针位（缺键=开）"
 e = pathlib.Path("internal/engine/manual_high_water.go").read_text(encoding="utf-8")
 assert "syncCostReplaySwitch" in e and "CostBasisReplayOn()" in e, "每轮同步的回滚出口必须在"
+# 2026-12-04 六查补：开关必须是**账号级**。进程级单值会被多账号每轮互相覆盖，
+# 回滚静默失效（配置是账号级，行为却全局）。
+cb = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
+assert "func CostReplayEnabled(userID string) bool" in cb, "开关读取必须按账号"
+assert "func (d *DB) SetCostReplayEnabled(userID string, on bool)" in cb, "开关写入必须按账号"
+assert "atomicBool" not in cb, "进程级单值开关回潮"
 PY
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestCostReplaySwitchPerAccount$' -count=1 2>/dev/null | grep -q '^TestCostReplaySwitchPerAccount$' && go test ./internal/store -run '^TestCostReplaySwitchPerAccount$' -count=1 >/dev/null; } || fail304 "成本开关账号隔离行为腿红（§304 ⑨）"
+
+# ② 的行为腿（2026-12-04 六查补）：同一秒多笔按券商 trade_id 定序，不许按本地入库顺序。
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestReplayOrdersSameSecondByTradeID$' -count=1 2>/dev/null | grep -q '^TestReplayOrdersSameSecondByTradeID$' && go test ./internal/store -run '^TestReplayOrdersSameSecondByTradeID$' -count=1 >/dev/null; } || fail304 "同秒定序行为腿红（§304 ②）"
 
 # ⑩ 000995 自洽回归：夹具必须来自 fills 取证，断言屏上成本=重放值
 CNT304=$((CNT304 + 1))

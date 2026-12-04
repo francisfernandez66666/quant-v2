@@ -165,3 +165,53 @@ func TestScreenCostEqualsReplay(t *testing.T) {
 		t.Fatal("库内成本被写坏后 CostDrifts 必须报出该票（漂移不许静默）")
 	}
 }
+
+// TestCostReplaySwitchPerAccount §COST-BASIS §5.3③ 的**账号隔离**腿（2026-12-04 六查补）。
+//
+// 缺陷形状：开关原先是进程级单值，而配置是账号级 ⇒ 多账号引擎每轮用"最后那个账号"的值覆盖全局，
+// A 账号按下回滚会被 B 账号的缺省 true 立刻翻回来，日志一条都没有（静默失效）。
+func TestCostReplaySwitchPerAccount(t *testing.T) {
+	d := &DB{}
+	if !CostReplayEnabled("u_unset") {
+		t.Fatal("未登记的账号必须按缺省开（缺键=开，与指针位同义）")
+	}
+	d.SetCostReplayEnabled("u_a", false)
+	if CostReplayEnabled("u_a") {
+		t.Fatal("u_a 显式关掉后必须读到 false")
+	}
+	if !CostReplayEnabled("u_b") {
+		t.Fatal("u_b 不许被 u_a 的关闭覆盖（进程级单值的老缺陷）")
+	}
+	d.SetCostReplayEnabled("u_a", true)
+	if !CostReplayEnabled("u_a") {
+		t.Fatal("改回 true 必须立刻生效（下一笔成交即用）")
+	}
+}
+
+// TestReplayOrdersSameSecondByTradeID §5.3② 的**同秒定序**腿（2026-12-04 六查补）。
+//
+// traded_at 只到秒；同一秒的买卖交错必须按券商成交编号（trade_id）重放，而不是本地入库顺序。
+// 夹具故意把"卖"先入库（批量回报乱序），券商编号说"买"在先：
+//   - 按 rowid 重放：卖 400 被忽略（无持仓）→ 买 1000 ⇒ qty=1000（错）；
+//   - 按 trade_id 重放：买 1000@10 → 卖 400 ⇒ qty=600、cost=10（对）。
+func TestReplayOrdersSameSecondByTradeID(t *testing.T) {
+	db := testDB(t)
+	uid := "u_same_sec"
+	at := "2026-12-04 10:34:34"
+	fills := []RealFill{
+		{OrderID: "o_sell", TradeID: "106000000000002", Code: "600580.SH", Side: "卖出", Price: 11, Qty: 400, TradedAt: at, UserID: uid},
+		{OrderID: "o_buy", TradeID: "106000000000001", Code: "600580.SH", Side: "买入", Price: 10, Qty: 1000, TradedAt: at, UserID: uid},
+	}
+	for _, f := range fills {
+		if err := db.ApplyRealFill(f); err != nil {
+			t.Fatalf("apply fill %s: %v", f.OrderID, err)
+		}
+	}
+	cost, qty, ok, err := db.RecomputeCostBasis(uid, "600580.SH")
+	if err != nil || !ok {
+		t.Fatalf("重放失败: ok=%v err=%v", ok, err)
+	}
+	if qty != 600 || math.Abs(cost-10) > 1e-9 {
+		t.Fatalf("同秒必须按 trade_id 定序（买在先 ⇒ 1000-400=600 股 @10），实得 qty=%d cost=%.4f", qty, cost)
+	}
+}

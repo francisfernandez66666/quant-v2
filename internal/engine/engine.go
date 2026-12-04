@@ -2465,7 +2465,6 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 		if sizingCfg.TPoolIdentityEnabledOf() {
 			roomBefore := room
 			room += patternPoolRoom(total, marketScale, ctx.targetMultiplier(), ceiling, ctx.timeRamp(), book, curStrat)
-			out.PatternNote = fmt.Sprintf("pattern_pool=%.0f", room-roomBefore)
 			// 安全夹：形态战法可以涨破动态目标，但持仓市值不可能超过总资产。
 			// room 的基座是 target=D×ramp、pool 的基座是 A−max(D,S,strat)，两者不同源，
 			// 所以 room+pool ≤ A−strat 并不恒成立（ramp=1.15 的牛市经常超出）——这一夹是真闸。
@@ -2475,6 +2474,9 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 			if room < 0 {
 				room = 0
 			}
+			// 读数取**夹后**的实际增量：夹前差值会把"本该被夹掉的额度"报成已生效，
+			// 而现场要看的是"这一笔最终多拿了多少"。
+			out.PatternNote = fmt.Sprintf("pattern_pool=%.0f", room-roomBefore)
 		} else {
 			// 开关关着＝本批功能等于没接（T 腿看不见池的消耗，会双计）。决策快照如实记，
 			// 不静默跳过：owner 打开前就能在「今日动态仓位」看到这一笔没有吃到池。
