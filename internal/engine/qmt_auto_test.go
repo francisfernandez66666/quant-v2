@@ -9,7 +9,6 @@ package engine
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
@@ -156,7 +156,9 @@ func TestAutoPlacePlacesOrder(t *testing.T) {
 	// §GAP2-W1 确定性幂等键：buy:<纯代码>:<规范战法键>:<交易日>——不再使用每轮重生成的 sig.ID，
 	// 同股同战法当日重复触发/重启重放全部被 orders 表唯一键拦截。
 	// §C6：战法分量与 signalctl 准入探针同源（StrategyKeyOf），内置「龙头」归一为 dragon。
-	wantID := fmt.Sprintf("buy:600000:dragon:%s", data.TradingDayDate(time.Now()))
+	// §DAY-SOURCE（2026-12-05 七查）：期望值与生产同一派生（引擎走 book.KeyFor），不再另拼
+	// TradingDayDate 的尺——交易日相同、周末/休市日会回退到上一交易日（周六 00:5x 就因此假红）。
+	wantID := book.KeyFor(book.NsBuy, "600000", "dragon", time.Now(), 0)
 	if o["signal_id"] != wantID {
 		t.Fatalf("signal_id: got %v want %v", o["signal_id"], wantID)
 	}
@@ -202,7 +204,10 @@ func TestAutoPlaceIdempotencyKeyStable(t *testing.T) {
 	if len(*orders) != 1 {
 		t.Fatalf("改名后同 StrategyID 应幂等去重为 1 单, got %d: %+v", len(*orders), *orders)
 	}
-	want := fmt.Sprintf("buy:600000:fac_1:%s", data.TradingDayDate(time.Now()))
+	// §DAY-SOURCE（2026-12-05 七查）：期望值必须与生产**同一个派生**（引擎走 book.KeyFor 单点），
+	// 不许再自己用 TradingDayDate 拼一遍——两把尺在周末/休市日不同（TradingDayDate 回退到上一交易日，
+	// KeyFor 用调用时刻的紧凑日），12-04 收盘后 00:5x 就把这两条用例判成假红。
+	want := book.KeyFor(book.NsBuy, "600000", "fac_1", time.Now(), 0)
 	if o := (*orders)[0]; o["signal_id"] != want {
 		t.Fatalf("signal_id: got %v want %v", o["signal_id"], want)
 	}
@@ -225,7 +230,8 @@ func TestAutoPlaceIdempotencyKeyC6Unified(t *testing.T) {
 	if len(*orders) != 1 {
 		t.Fatalf("同 StrategyType 换 StrategyID 应命中同一幂等键（§C6 同源），got %d 单: %+v", len(*orders), *orders)
 	}
-	want := fmt.Sprintf("buy:600000:factor:%s", data.TradingDayDate(time.Now()))
+	// §DAY-SOURCE：同上，与 book.KeyFor 同源（不是另拼一把 TradingDayDate 的尺）。
+	want := book.KeyFor(book.NsBuy, "600000", "factor", time.Now(), 0)
 	if o := (*orders)[0]; o["signal_id"] != want {
 		t.Fatalf("signal_id: got %v want %v（应为 StrategyKeyOf 规范键）", o["signal_id"], want)
 	}

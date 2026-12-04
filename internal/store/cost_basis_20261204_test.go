@@ -215,3 +215,33 @@ func TestReplayOrdersSameSecondByTradeID(t *testing.T) {
 		t.Fatalf("同秒必须按 trade_id 定序（买在先 ⇒ 1000-400=600 股 @10），实得 qty=%d cost=%.4f", qty, cost)
 	}
 }
+
+// TestReplaySameSecondTradeIDComparedNumerically §5.3② 的**编号按数值比**腿（2026-12-04 六查补）。
+//
+// 生产 fills 里 trade_id 长度 11/15/16 位并存（只读核查：15 位 174 笔、16 位 80 笔、11 位 58 笔、
+// 空串 18 笔）。按 TEXT 比时位数不同会排错：'1' < '9' ⇒ "1060…"(15 位) 排在 "9999…"(11 位) 之前，
+// 同一秒的先后又反了，成本静默差一个费用腿。
+// 夹具：买 1000@10 编号 "99999999999"(11 位，数值 9.99e10)，卖 400@11 编号 "106000000000002"(15 位，1.06e14)。
+//   - TEXT 序：卖先 ⇒ 无持仓被忽略，再买 ⇒ qty=1000（错）；
+//   - 数值序：买先 ⇒ 1000-400=600 股 @10（对）。
+func TestReplaySameSecondTradeIDComparedNumerically(t *testing.T) {
+	db := testDB(t)
+	uid := "u_mixed_width"
+	at := "2026-12-04 10:35:01"
+	fills := []RealFill{
+		{OrderID: "o_sell2", TradeID: "106000000000002", Code: "600581.SH", Side: "卖出", Price: 11, Qty: 400, TradedAt: at, UserID: uid},
+		{OrderID: "o_buy2", TradeID: "99999999999", Code: "600581.SH", Side: "买入", Price: 10, Qty: 1000, TradedAt: at, UserID: uid},
+	}
+	for _, f := range fills {
+		if err := db.ApplyRealFill(f); err != nil {
+			t.Fatalf("apply fill %s: %v", f.OrderID, err)
+		}
+	}
+	cost, qty, ok, err := db.RecomputeCostBasis(uid, "600581.SH")
+	if err != nil || !ok {
+		t.Fatalf("重放失败: ok=%v err=%v", ok, err)
+	}
+	if qty != 600 || math.Abs(cost-10) > 1e-9 {
+		t.Fatalf("编号必须按数值定序（位数不同不许影响先后）：买 1000-卖 400=600 股 @10，实得 qty=%d cost=%.4f", qty, cost)
+	}
+}

@@ -82,7 +82,7 @@ func (e *Engine) raiseManualHighWater(uid string, positions []store.RealPosition
 // syncCostReplaySwitch §COST-BASIS：把账号级 `cost_basis_replay` 生效值同步到存储层。
 //
 // 为什么放在打分轮而不是启动时：这条开关是**回滚出口**，按下之后应当"下一笔成交就生效"，
-// 而不是"重启 quant 才生效"。走每轮一次（5s）的写原子量，成本可忽略。
+// 而不是"重启 quant 才生效"。走每轮一次（5s）的**按账号**登记，成本可忽略。
 func (e *Engine) syncCostReplaySwitch(uid string, rs *store.DB) {
 	if e == nil || rs == nil {
 		return

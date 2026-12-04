@@ -447,7 +447,8 @@ func attachSuggestedSellSizing(advices []PositionAdvice) {
 // 在引擎里再写一句"止损=全部"就是第二本账，改 HalfLots 那天两边会漂。
 func AttachSuggestedSellSizing(advices []PositionAdvice) { attachSuggestedSellSizing(advices) }
 
-// attachAttribution §ADVICE-COMPLETE A/B：战法显示名与腿类型的统一收口。//
+// attachAttribution §ADVICE-COMPLETE A/B：战法显示名与腿类型的统一收口。
+//
 // 为什么必须统一收口而不是在四个生产者各补一次：`StrategyName`/`SignalKind` 原先只在
 // "统一卖出裁决"那一个分支里填（`if in.SellUnifiedOn`），而该开关缺省空串 ⇒ 现网走的是
 // 旧五路拼装（战法退出/纪律探针/卖点评估/情绪退潮/利空归因），四条腿全都不填 ⇒ 屏上恒「—」。

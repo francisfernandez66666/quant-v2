@@ -1450,7 +1450,10 @@ go test -count=1 ./internal/server/ -run 'TestQMTTradesFeeInclusiveReplay' 2>&1 
 grep -q 'sellPnl := (f.Price-ps.cost)\*float64(sellQty) - (f.Fee + f.StampTax)' internal/server/qmt.go || { echo "--- FAIL: trades 重放卖出 pnl 费用减项丢失（§F1 回归）"; exit 1; }
 # A 静态锁②：买入摊成本必须含佣金
 grep -q 'costAmt := f.Price\*float64(f.Qty) + f.Fee' internal/server/qmt.go || { echo "--- FAIL: trades 重放买入成本佣金摊入丢失（§F1 回归）"; exit 1; }
-grep -q 'f.Price\*float64(f.Qty) + f.Fee) / float64(newQty)' internal/store/real_positions.go || { echo "--- FAIL: ApplyRealFill 加仓含费摊薄丢失（§F1 回归）"; exit 1; }
+# 2026-12-04 六查：加仓加权从"就地写一份算式"收口到 WeightedCost（§COST-BASIS §5.5⑧），
+# 旧锁钉的字面量随实现一起退役——改钉"调同一个纯函数且传的是含费累计账 p.Amount"，
+# 语义不变（(p.Amount+价×量+费)/(p.Qty+量)，逐值等价），行为腿仍是上面的 TestApplyRealFillBuyCostIncludesFee。
+grep -q 'WeightedCost(p.Amount, p.Qty, f.Price, f.Fee, f.Qty)' internal/store/real_positions.go || { echo "--- FAIL: ApplyRealFill 加仓含费摊薄丢失（§F1 回归：必须走 WeightedCost）"; exit 1; }
 # B 静态锁③：RealFills SELECT 必须带回费用腿列、outFills 必须回显
 grep -q 'COALESCE(fee,0), COALESCE(stamp_tax,0)' internal/store/real_positions.go || { echo "--- FAIL: RealFills 费用腿列丢失（§F1 回归）"; exit 1; }
 grep -q '"stamp_tax": f.StampTax' internal/server/qmt.go || { echo "--- FAIL: trades 流水 fee/stamp_tax 回显丢失（§F1 回归）"; exit 1; }
@@ -15479,8 +15482,11 @@ SET124_ROWS=$(grep -rnE --include='*.go' 'anchor_price[[:space:]]*=[[:space:]]*\
 SETA124=$(printf '%s\n' "$SET124_ROWS" | sed '/^$/d' | wc -l | tr -d ' ' || true)
 # 2026-12-04 §MANUAL-ANCHOR-HIGH 增第三处：手动账 set_anchor 专用写口（写 manual_positions，
 # 不碰 real_positions）。锁跟上实现，但三处所在文件逐一点名——别处再多一处仍判红。
-[ "${SETA124:-0}" = "3" ] ||
-	fail124 "anchor_price 的绑定值写入口数漂移（非测试代码 ${SETA124:-0} 处，期望恰好 3＝柜台空锚点回填 + 签字回填 + 手动账 set_anchor）——多了＝对账快照可能洗掉首买价，少了＝风险线退回摊薄成本"
+# 2026-12-04 22:xx 六查补第四处：owner 新口径的 `edit_fields`（手动账直接编辑三格）动态拼 SET，
+# 锚点只在显式给值时才进 SET（`anchor_price=?` 与 `anchor_source=?` 同进）。它不是"对账/快照"路径，
+# 写的是 manual_positions，且只动用户显式点名的格 ⇒ 计入合法口；文件集合不变，故只改计数与点名。
+[ "${SETA124:-0}" = "4" ] ||
+	fail124 "anchor_price 的绑定值写入口数漂移（非测试代码 ${SETA124:-0} 处，期望恰好 4＝柜台空锚点回填 + 签字回填 + 手动账 set_anchor + 手动账 edit_fields）——多了＝对账快照可能洗掉首买价，少了＝风险线退回摊薄成本"
 SET124_FILES=$(printf '%s\n' "$SET124_ROWS" | sed '/^$/d' | sed -E 's/^([^:]+):.*/\1/' | sort -u | tr '\n' ',' || true)
 [ "$SET124_FILES" = "internal/store/anchor_signoff.go,internal/store/manual_adjust.go,internal/store/real_positions.go," ] ||
 	fail124 "anchor 写口所在文件漂移：$SET124_FILES"
@@ -15598,12 +15604,22 @@ MIRA124=$(grep -c 'rpt\.SetAnchor("pap_"' "$REG124" || true)
 CNT124=$((CNT124 + 1))
 
 # —— ⑥ 前端两账本上屏，且「未回填」绝不显示成 ¥0.00 ——
+# 2026-12-04 22:xx 六查补：owner 新口径的 `edit_fields`（手动账直接编辑三格）在 Positions.jsx
+# 增了第 3 处「首买锚点」——编辑表单的 FormItem 标签（Paper.jsx 无此表单，仍是 2）。
+# 计数改成**剔注释行**再数（原裸词锁会被注释行骗过：Positions.jsx 顶部就有一行 §ANCHOR-FIRST 注释），
+# 并按文件分别点名期望值；两处之外的任何新增仍判红。
 for F124 in "$WEBP124" "$WEBO124"; do
-	T124=$(grep -c '首买锚点' "$F124" || true)
-	[ "${T124:-0}" = "2" ] || fail124 "$F124 的「首买锚点」计数漂移（got=${T124} 期望=2：列标题 + 悬停说明）"
+	NC124=$(grep -v '^[[:space:]]*//' "$F124" | grep -c '首买锚点' || true)
+	case "$F124" in
+	"$WEBP124") EXP124=1 ;;   # 纸面账：只有列标题（原文案写的"列标题 + 悬停说明"是错的——
+	                          # 旧锁数到 2，其中一枚是文件顶部 §ANCHOR-FIRST 注释行，属裸词锁被骗）
+	*)          EXP124=3 ;;   # 实仓账：列标题 + 悬停说明 + 直接编辑表单标签
+	esac
+	[ "${NC124:-0}" = "$EXP124" ] || fail124 "$F124 的「首买锚点」计数漂移（got=${NC124} 期望=${EXP124}，注释行不计）"
 	G124=$(grep -c 'row\.anchor_price > 0' "$F124" || true)
 	[ "${G124:-0}" = "1" ] || fail124 "$F124 缺「锚点>0 才显示」的门槛（got=${G124} 期望=1；未回填直接渲染成 0.00 就是拿假首买价骗人）"
 done
+grep -q 'label="首买锚点"' "$WEBO124" || fail124 "实仓账丢了直接编辑表单的「首买锚点」标签（三格直改少一格＝用户改不了锚点）"
 CNT124=$((CNT124 + 4))
 
 # —— ⑦ 行为腿：五包 -run Anchor 真跑，PASS 条数与源码派生的期望对拍 ——
@@ -35901,9 +35917,15 @@ cb = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
 assert "func CostReplayEnabled(userID string) bool" in cb, "开关读取必须按账号"
 assert "func (d *DB) SetCostReplayEnabled(userID string, on bool)" in cb, "开关写入必须按账号"
 assert "atomicBool" not in cb, "进程级单值开关回潮"
+# 2026-12-04 六查补：同秒定序必须按 trade_id **数值**比（生产 11/15/16 位并存，TEXT 比会排反）。
+assert "CAST(trade_id AS INTEGER)" in cb, "trade_id 必须按数值定序（TEXT 比在位数不同时排反）"
 PY
 CNT304=$((CNT304 + 1))
 { go test ./internal/store -list '^TestCostReplaySwitchPerAccount$' -count=1 2>/dev/null | grep -q '^TestCostReplaySwitchPerAccount$' && go test ./internal/store -run '^TestCostReplaySwitchPerAccount$' -count=1 >/dev/null; } || fail304 "成本开关账号隔离行为腿红（§304 ⑨）"
+
+# ⑪ 编号位数不同的数值序（2026-12-04 六查补）：TEXT 序会把 11 位编号排到 15 位之后。
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 2>/dev/null | grep -q '^TestReplaySameSecondTradeIDComparedNumerically$' && go test ./internal/store -run '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 >/dev/null; } || fail304 "trade_id 数值定序行为腿红（§304 ⑪）"
 
 # ② 的行为腿（2026-12-04 六查补）：同一秒多笔按券商 trade_id 定序，不许按本地入库顺序。
 CNT304=$((CNT304 + 1))

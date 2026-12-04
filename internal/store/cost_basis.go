@@ -84,13 +84,15 @@ func WeightedCost(prevAmount float64, prevQty int, price, fee float64, qty int) 
 // 口径逐条：
 //   - 只有 买入 / buy 计成本（含费）；卖出（含 卖出 / sell）只按当前单价扣减股数与成本额；
 //   - 缺首笔（重放完 qty>0 但 amount<=0）或持仓已归零 ⇒ ok=false，**绝不编一个数**；
-//   - 排序用 `traded_at, trade_id, id`：traded_at 只到秒，同一秒的多笔必须用**券商成交编号**
-//     定序（券商侧真实先后），trade_id 缺失/同号时才用本地自增 id 兜底。
+//   - 排序用 `traded_at, CAST(trade_id AS INTEGER), id`：traded_at 只到秒，同一秒的多笔必须用
+//     **券商成交编号**定序（券商侧真实先后），trade_id 缺失/同号时才用本地自增 id 兜底。
 //     2026-12-04 六查修：原实现只按 rowid 排——本地入库顺序在批量/补录回报下未必等于券商成交顺序，
 //     同一秒买卖交错时会把"先卖后买"重放成"先买后卖"，成本差一个费用腿且没有任何报错。
+//     编号必须按**数值**比：生产 fills 里 trade_id 长度 11/15/16 位并存（多券商/多批次），
+//     按 TEXT 比 "999…"(11 位) 会排到 "1050…"(15 位) 后面 ⇒ 定序又错了，且同样静默。
 func recomputeCostBasis(q rowQueryer, userID, tsCode string) (cost float64, heldQty int, ok bool, err error) {
 	rows, err := q.Query(`SELECT side, price, qty, COALESCE(fee,0) FROM fills
-		WHERE code = ? AND (user_id = '' OR user_id = ?) ORDER BY traded_at, trade_id, id`, tsCode, userID)
+		WHERE code = ? AND (user_id = '' OR user_id = ?) ORDER BY traded_at, CAST(trade_id AS INTEGER), id`, tsCode, userID)
 	if err != nil {
 		return 0, 0, false, err
 	}
