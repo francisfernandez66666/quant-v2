@@ -34968,10 +34968,15 @@ PY
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "买入闸两处加池缺件或展示口被污染（§300 ⑤）"
 import pathlib
-eg = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
-br = pathlib.Path("internal/engine/buy_reserve.go").read_text(encoding="utf-8")
-assert eg.count("room += patternPoolRoom(") >= 1, "engine.go 定量口缺池"
-assert br.count("room += patternPoolRoom(") >= 1, "buy_reserve.go 发送前复核缺池"
+# 2026-12-04 四查补丁（元测试 audit_gate_locks.py PY006 命中）：原 count 把注释行也算进去——
+# 把两处 `room += patternPoolRoom(` 注释化后门禁仍绿（已实证）。剔注释行后判真实调用。
+def code_lines(path):
+    return "\n".join(l for l in pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+                     if not l.lstrip().startswith("//"))
+eg = code_lines("internal/engine/engine.go")
+br = code_lines("internal/engine/buy_reserve.go")
+assert "room += patternPoolRoom(" in eg, "engine.go 定量口缺池（注释不算）"
+assert "room += patternPoolRoom(" in br, "buy_reserve.go 发送前复核缺池（注释不算）"
 ft = pathlib.Path("internal/engine/funds_today.go").read_text(encoding="utf-8")
 assert "patternPoolRoom" not in ft, "资金卡是展示读数，加池会让它比真实可用空间大"
 PY
@@ -35186,9 +35191,10 @@ import pathlib
 a = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
 assert "SignalPrices map[string]float64" in a.split("type AdviceInput struct {", 1)[1].split("\n}", 1)[0]
 s = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
-assert "SignalPrices: trading.SignalPricesFromLogs(e.GetSignalLogs())" in s
-# 注释里有"不许直接读 e.signalRecords"的必要说明，锁只看代码行。
-code = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("/"))
+# 2026-12-04 四查补丁（元测试 PY009 命中）：原裸断言被"注释化调用"满足——实证把
+# `SignalPrices: trading.SignalPricesFromLogs(...)` 注释掉后门禁仍绿。剔注释行后判真实装配。
+code = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+assert "SignalPrices: trading.SignalPricesFromLogs(e.GetSignalLogs())" in code, "装配点必须真实填 SignalPrices（注释不算）"
 assert "e.signalRecords" not in code, "直读受 mu 保护的字段是数据竞争"
 PY
 
@@ -35738,6 +35744,10 @@ assert "SELECT ts_code, COALESCE(cost_price,0), qty FROM real_positions" in c, "
 adv = pathlib.Path("internal/trading/advice.go").read_text(encoding="utf-8")
 assert "pa.ProfitPct = (price - p.CostPrice) / p.CostPrice * 100" in adv, "展示层盈亏必须取同一成本字段"
 PY
+# 2026-12-04 四查补丁（方案审查 E1 命中）：本条被方案称为"最重要一条"却只有字面锁。
+# 补**数值级行为腿**：写入 fills→读面成本==重放值（<0.005）；写坏库内成本→CostDrifts 必须报出。
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestScreenCostEqualsReplay$' -count=1 2>/dev/null | grep -q '^TestScreenCostEqualsReplay$' && go test ./internal/store -run '^TestScreenCostEqualsReplay$' -count=1 >/dev/null; } || fail304 "屏上=重放数值自洽行为腿红（§304 ③）"
 
 # ④ 基数错配锁：成本 × 股数 = 成本额（不是拿单价再乘一次旧股数）
 CNT304=$((CNT304 + 1))
@@ -35839,6 +35849,46 @@ CNT304=$((CNT304 + 1))
 
 [ "${B304_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §304 §COST-BASIS 锁通过（加权纯函数/fills 重放/漏成交读数/自洽锁，累计判定点 ${CNT304}）"
+echo ""
+
+# ── §305 §GATE-META（门禁与代码的元测试：把假绿模式固化成自动规则）──
+echo "==> 305 §GATE-META（门禁判据退化模式 / 代码假接线扫描）..."
+CNT305=0
+B305_FAILED=0
+fail305() {
+	echo "--- FAIL: §305 $*"
+	B305_FAILED=1
+}
+
+# ① 代码假接线扫描：五问接线点真实调用齐全、核心文件无 stub（剔除注释后计数）
+CNT305=$((CNT305 + 1))
+python3 scripts/audit_code_wiring.py >/tmp/audit_code_$$.log 2>&1 || fail305 "代码假接线/死代码（§305 ①）：$(head -3 /tmp/audit_code_$$.log)"
+rm -f /tmp/audit_code_$$.log
+
+# ② 门禁判据退化模式扫描：仅对**已修复的真阳性模式**判红，其余为 INFO（避免误报阻塞）。
+#    规则：go test 无 -list（系统性假绿，必须零命中）；git diff 断言（提交后恒绿，必须零命中）。
+CNT305=$((CNT305 + 1))
+python3 - <<'PY' || fail305 "门禁判据退化模式（§305 ②）"
+import re, pathlib
+s = pathlib.Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+lines = s.splitlines()
+# 段号追踪，只扫 §300–§304（本方案范围；其余历史段不在本次收口内）
+cur = None; hits = []
+for i, l in enumerate(lines, 1):
+    m = re.match(r'echo "==>\s+(\d+)\s', l)
+    if m: cur = m.group(1)
+    if cur in ("300","301","302","303","304"):
+        # 系统性假绿：go test -run 必须带 -list 存在性校验
+        if re.search(r"\bgo test\b", l) and "-run" in l and "-list" not in l:
+            hits.append("line %d: go test -run 无 -list 存在性校验 → %s" % (i, l.strip()[:90]))
+        # git diff 断言（提交后恒绿）
+        if "subprocess.run" in l and '"git"' in l and '"diff"' in l:
+            hits.append("line %d: git diff 断言提交后恒绿 → %s" % (i, l.strip()[:90]))
+assert not hits, "发现退化模式假锁：\n" + "\n".join(hits[:8])
+PY
+
+[ "${B305_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §305 §GATE-META 锁通过（代码接线扫描 + 门禁退化模式零命中，累计判定点 ${CNT305}）"
 echo ""
 
 echo "==> 全部通过"

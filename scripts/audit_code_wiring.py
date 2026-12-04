@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# audit_code_wiring.py — 产品代码的"假接线/死代码"元测试扫描器。
+#
+# 为什么需要它：门禁锁的是"源码含某字符串"，但字符串可以出现在注释、定义、或死代码里。
+# 前几轮踩过的真形态：实现被注释掉但注释里留着原字样（§300⑤ count 假绿）、
+# 函数定义了却没被调用、TODO/stub 占位、只写不读的字段、多写口只改一处。
+# 本扫描器对**五问涉及的文件**做结构级检查，输出可疑点供人工确认。
+#
+# 用法：`python3 scripts/audit_code_wiring.py`；退出码 0=干净 / 1=有可疑 / 2=错误。
+# 只读，不改任何文件。
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# (符号名, 所在文件, 最少真实调用数) —— 定义处不计，注释行不计。
+# 只列"必须被别处调用"的接线点；纯函数定义本身在册即可的不列。
+WIRING = [
+    ("patternPoolRoom(", "internal/engine/engine.go", 1),
+    ("patternPoolRoom(", "internal/engine/buy_reserve.go", 1),
+    ("StratNet:", "internal/engine/intraday_t_live.go", 2),
+    ("attachAttribution(", "internal/trading/advice.go", 1),
+    ("attachSuggestedSellSizing(", "internal/trading/advice.go", 1),
+    ("adviceSuggestQtyText(", "web/src/utils/adviceFormat.js", 1),
+    ("costBasisUnexplained(", "internal/store/real_positions.go", 4),
+    ("writeManualPositionFields(", "internal/store/manual_adjust.go", 1),
+    ("RaiseManualPositionHigh(", "internal/engine/manual_high_water.go", 1),
+]
+
+# 死代码/占位标记（五问相关文件里出现即报，需人工确认不是误报）。
+STUB_PAT = re.compile(r"\b(TODO|FIXME|XXX|not implemented|panic\(\"TODO)", re.I)
+
+
+def code_lines(path):
+    """返回 (行号, 内容) 列表，剔除 // 与 # 注释行与空行。"""
+    out = []
+    for i, l in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        s = l.strip()
+        if not s or s.startswith("//") or s.startswith("#"):
+            continue
+        out.append((i, l))
+    return out
+
+
+def count_calls(path, needle):
+    """数真实调用：剔除注释行后包含 needle 且不是"定义行"的行数。"""
+    n = 0
+    for _, l in code_lines(path):
+        if needle in l and not re.search(r"func\s+(\([^)]*\)\s*)?[\w]*" + re.escape(needle.rstrip("(")) + r"\s*\(", l):
+            n += 1
+    return n
+
+
+def main():
+    problems = []
+    for sym, rel, need in WIRING:
+        p = ROOT / rel
+        if not p.exists():
+            problems.append("MISSING_FILE %s（%s 应在册）" % (rel, sym))
+            continue
+        got = count_calls(p, sym)
+        if got < need:
+            problems.append("WIRING %s: %s 真实调用 %d < 需 %d（可能被注释化/删调用）" % (rel, sym, got, need))
+    # stub 扫描（只扫五问涉及的核心文件，避免全仓噪声）
+    core = [
+        "internal/engine/pattern_pool.go", "internal/engine/buy_reserve.go",
+        "internal/store/cost_basis.go", "internal/store/manual_adjust.go",
+        "internal/trading/advice.go", "internal/signalctl/side_policy.go",
+        "internal/engine/manual_high_water.go",
+    ]
+    for rel in core:
+        p = ROOT / rel
+        if not p.exists():
+            continue
+        for i, l in code_lines(p):
+            if STUB_PAT.search(l):
+                problems.append("STUB %s:%d %s" % (rel, i, l.strip()[:120]))
+    if not problems:
+        print("CODE_AUDIT_OK: 五问接线点真实调用齐全、核心文件无 stub")
+        return 0
+    for x in problems:
+        print("SUSPECT " + x)
+    print("CODE_AUDIT_FOUND=%d" % len(problems))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

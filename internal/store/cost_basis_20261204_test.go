@@ -109,3 +109,59 @@ func TestSellKeepsPerShareCost(t *testing.T) {
 		t.Fatalf("amount 应随数量缩到 6000，got %.2f", p.Amount)
 	}
 }
+
+// TestScreenCostEqualsReplay §304③（方案自称"最重要一条"）：**屏上下发的成本必须等于
+// RecomputeCostBasis 的重放值**（误差 < 0.005），与算例谁对谁错无关——它锁的是"屏上 = 重放"。
+// 原门禁只判源码含三个字符串（字面锁），本条是数值级行为腿：
+//
+//	① 正常成交后读面成本 == 重放值；
+//	② 故意把库内 cost_price 写坏（模拟被别的写口改过）⇒ CostDrifts 必须报出该票（漂移可见）；
+//	③ 写坏的票重放值仍是真值（巡检拿它当参照）。
+func TestScreenCostEqualsReplay(t *testing.T) {
+	db := testDB(t)
+	uid := "u_screen_replay"
+	day := time.Now().Format("2006-01-02") + " 09:30:00"
+	// 与 000995 同一组取证 fills（顺序与数量见 TestRecomputeCostBasisReplay）。
+	for _, f := range []RealFill{
+		{OrderID: "sr1", Code: "000995.SZ", Side: "买入", Price: 15.97, Qty: 1500, Fee: 5, TradedAt: day, UserID: uid},
+		{OrderID: "sr2", Code: "000995.SZ", Side: "卖出", Price: 17.00, Qty: 500, Fee: 5, TradedAt: day, UserID: uid},
+		{OrderID: "sr3", Code: "000995.SZ", Side: "买入", Price: 16.98, Qty: 2500, Fee: 5, TradedAt: day, UserID: uid},
+	} {
+		if err := db.ApplyRealFill(f); err != nil {
+			t.Fatalf("apply %s: %v", f.OrderID, err)
+		}
+	}
+	// ① 读面（/api/positions/real 取的就是这个字段）成本 == 重放值。
+	p, err := db.RealPositionByCodeForUser(uid, "000995.SZ")
+	if err != nil {
+		t.Fatalf("read position: %v", err)
+	}
+	replay, _, ok, err := db.RecomputeCostBasis(uid, "000995.SZ")
+	if err != nil || !ok {
+		t.Fatalf("replay: ok=%v err=%v", ok, err)
+	}
+	if math.Abs(p.CostPrice-replay) >= 0.005 {
+		t.Fatalf("屏上成本 %.6f 与重放 %.6f 差 >=0.005（§304③ 自洽锁）", p.CostPrice, replay)
+	}
+	// ② 把库内成本写坏（模拟另一个写口按旧基数重算过）⇒ 巡检必须报出。
+	if _, err := db.db.Exec(`UPDATE real_positions SET cost_price=16.0 WHERE ts_code=? AND (user_id='' OR user_id=?)`,
+		"000995.SZ", uid); err != nil {
+		t.Fatalf("corrupt cost: %v", err)
+	}
+	rows, err := db.CostDrifts(uid, 5)
+	if err != nil {
+		t.Fatalf("cost drifts: %v", err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.Code == "000995.SZ" {
+			found = true
+			if math.Abs(r.Replayed-replay) >= 0.005 {
+				t.Fatalf("巡检重放值 %.6f 应等于真值 %.6f", r.Replayed, replay)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("库内成本被写坏后 CostDrifts 必须报出该票（漂移不许静默）")
+	}
+}
