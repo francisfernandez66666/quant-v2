@@ -124,6 +124,12 @@ func logRuntimeSwitches(cfgMgr *config.Manager) {
 	sc, _ := cfgMgr.GetSizingConfigFor(cfgMgr.OperatorID())
 	log.Printf("[main] §SWITCH 状态 16/16 rules.sizing.t_pool_identity_enabled=%s（缺省关；开＝形态战法可占用 T 池 = A−max(动态,战略,实际战略净额)，与 T 腿同源；owner 账号施工时显式写 true）",
 		yesNo(sc.TPoolIdentityEnabledOf()))
+	// §1.2⑥ 告警式读数：关着的时候单独一行点名，别让"形态战法没放开"只剩一个 disabled。
+	// 这一行不是新判据（钱路径仍按 TPoolIdentityEnabledOf fail-closed），只是把"本批功能等于没接"
+	// 的后果写明白：不打开它，形态战法买得越多，T 腿额度也不会相应减少（同一笔钱两处各算一次）。
+	if !sc.TPoolIdentityEnabledOf() {
+		log.Printf("[main] §PATTERN-TPOOL 未启用（t_pool_identity_enabled=false）：形态战法仍被 min(MS×TM, 天花板) 钳制，且 T 腿额度不扣形态战法占用（双计）；owner 账号置 true 后下一轮生效")
+	}
 }
 
 // yesNo 把布尔开关打成可读文本（清单里用 enabled/disabled，不用 true/false：

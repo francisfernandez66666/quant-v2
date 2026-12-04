@@ -895,6 +895,16 @@ func (d *DB) ReconcilePositionsForUser(userID string, pos []RealPosition, strict
 				}
 			} else if !ok {
 				// §304⑥：重放不出（缺首笔/历史被清）也是"解释不了"的一种形态，同样不许静默。
+				// §5.3⑤ 读数：成本此时只有两个来源——新行取券商快照（不含费），存量行保持原值。
+				// 用"当前成本 == 快照成本且数量相同"区分，日志里点名 cost_src，
+				// 免得把"按快照建行"读成"重放算出来的"（两者费用口径不同）。
+				src := "kept"
+				if curQty, curCost, qerr := positionCostTx(tx, p.TsCode, p.UserID); qerr == nil &&
+					curQty == p.Qty && math.Abs(curCost-p.CostPrice) < 1e-9 {
+					src = "snapshot"
+				}
+				log.Printf("[store] §COST-BASIS 该票无成交链（%s 用户=%s），成本保持原值 cost_src=%s（snapshot 为不含费口径）",
+					p.TsCode, p.UserID, src)
 				costBasisUnexplained(p.TsCode, p.UserID, "reconcile_replay_unexplained")
 			}
 		}

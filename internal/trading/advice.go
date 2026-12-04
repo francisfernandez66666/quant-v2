@@ -365,6 +365,10 @@ func Advise(in AdviceInput) ([]PositionAdvice, AdviceFilter) {
 		sc := in.Scores[code]
 		pa := baseAdvice(p, quote.Price, now)
 		if a := addAdvice(p, pa, sc, in.Cfg.Advice, in.Quotes); a != nil {
+			// §ADVICE-COMPLETE D：加仓行的「什么价做」＝当日 signal_records 该票的决策价。
+			// 这里必须显式接一次：addAdvice 只判"该不该加"，不碰价格来源；只加 case 分支
+			// 而不在装配点调用，会让加仓行的「什么价」恒为「—」（分支变成死码）。
+			a.SignalPrice, a.SignalPriceSource = adviceSignalLineOf(p, a.Action, in.SignalPrices)
 			advByCode[code] = a
 			continue
 		}

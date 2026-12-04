@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/combat_agent"
+	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/store"
 )
 
@@ -132,5 +134,44 @@ func TestSignalPricesFromLogs(t *testing.T) {
 	}
 	if SignalPricesFromLogs(nil) != nil {
 		t.Fatalf("空输入应返回 nil（缺席不是空 map 的语义差别留给调用方判 len）")
+	}
+}
+
+// TestAdviseAddRowCarriesSignalPrice §ADVICE-COMPLETE D 的**接线腿**（不是纯函数腿）：
+// 加仓行的「什么价做」必须在 Advise 的装配点真的被填上。
+// 背景：adviceSignalLineOf 有 case adviceActionAdd 分支，但 addAdvice 只判"该不该加"、
+// 从不调用它 ⇒ 只加分支不接装配点，加仓行永远「—」，分支变成死码（本批实查到的缺陷形状）。
+func TestAdviseAddRowCarriesSignalPrice(t *testing.T) {
+	positions := []store.RealPosition{
+		{TsCode: "600580.SH", Name: "卧龙", Qty: 100, CostPrice: 10, HighestPrice: 10},
+	}
+	mk := func(sigPrices map[string]float64) PositionAdvice {
+		in := AdviceInput{
+			Positions:    positions,
+			Cfg:          config.QMTConfig{},
+			Quotes:       map[string]*data.StockInfo{"600580": {Price: 11}},
+			SignalPrices: sigPrices,
+		}
+		cards, _ := Advise(in)
+		for _, c := range cards {
+			if c.Action == adviceActionAdd {
+				return c
+			}
+		}
+		t.Fatalf("夹具应产出一张加仓卡，实得 %+v", cards)
+		return PositionAdvice{}
+	}
+	got := mk(map[string]float64{"600580": 10.42})
+	if math.Abs(got.SignalPrice-10.42) > 1e-9 || got.SignalPriceSource != store.SignalPriceSignal {
+		t.Fatalf("加仓行必须带当日决策价 10.42/signal（装配点没接 ⇒ 屏上恒「—」），实得 %.4f/%s",
+			got.SignalPrice, got.SignalPriceSource)
+	}
+	if math.Abs(got.RefPrice-11) > 1e-9 {
+		t.Fatalf("现价 11 必须留在 RefPrice，不许被信号价顶掉，实得 %.4f", got.RefPrice)
+	}
+	// 没有 signal_records 时如实 missing（不是 0 价、更不是拿现价顶替）。
+	miss := mk(nil)
+	if miss.SignalPrice != 0 || miss.SignalPriceSource != store.SignalPriceMissing {
+		t.Fatalf("无决策价时必须 missing，实得 %.4f/%s", miss.SignalPrice, miss.SignalPriceSource)
 	}
 }

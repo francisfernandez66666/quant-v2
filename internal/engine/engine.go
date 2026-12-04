@@ -2187,6 +2187,10 @@ type dynBuyReadout struct {
 	// PendingNote §P1-1（2026-10-30）在途买单占用的一句话摘要（空=无在途）。
 	// 事故当天「受限项=target」看不出是谁占的，这条把代码/数量/状态点出来。
 	PendingNote string
+	// PatternNote §PATTERN-TPOOL §1.2⑥ 读数：形态战法这一笔吃到多少 T 池。
+	// 空＝不是形态战法（类目未命中）；`pattern_pool=off`＝是形态战法但开关没开
+	// （让"功能等于没接"在决策快照上直接可见，不只靠启动清单那一行）。
+	PatternNote string
 }
 
 func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64, sizingCfg config.SizingConfig, ctrl *trading.Controller, ctx dynBudgetCtx) (int, *dynBuyReadout) {
@@ -2453,16 +2457,28 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 	// §PATTERN-TPOOL（2026-12-04，owner「允许形态战法占用 t 仓资金，不要新增仓位逻辑」）：
 	// 形态战法可以吃 T 池（= A − max(动态, 战略, 实际战略净额)），**不新增任何仓位公式**。
 	// 两个变量刻意分开：patternExempt 只判类目（决定能不能吃池），ramp 豁免还看 intent/持仓。
-	if patternExempt := isRampExemptSignal(sig); patternExempt && sizingCfg.TPoolIdentityEnabledOf() {
-		room += patternPoolRoom(total, marketScale, ctx.targetMultiplier(), ceiling, ramp, book, curStrat)
-		// 安全夹：形态战法可以涨破动态目标，但持仓市值不可能超过总资产。
-		// room 的基座是 target=D×ramp、pool 的基座是 A−max(D,S,strat)，两者不同源，
-		// 所以 room+pool ≤ A−strat 并不恒成立（ramp=1.15 的牛市经常超出）——这一夹是真闸。
-		if cap := total - curStrat; room > cap {
-			room = cap
-		}
-		if room < 0 {
-			room = 0
+	// §1.2⑥ 读数：reason 追加 pattern_pool=<本笔加池金额>；开关没开时记 pattern_pool=off。
+	// 池的 S 项必须用**账户级分时释放** ctx.timeRamp()（未豁免）：T 腿（intraday_t_live 的
+	// SideTimeRamp）与载体（side_time_ramp_raw）都用这一份。传上面已抬成 1.0 的 ramp 会让
+	// 同一账户同一时刻算出两个池（熊市卖腿>买腿时差 0.65D），云端与盒子各买各的。
+	if patternExempt := isRampExemptSignal(sig); patternExempt {
+		if sizingCfg.TPoolIdentityEnabledOf() {
+			roomBefore := room
+			room += patternPoolRoom(total, marketScale, ctx.targetMultiplier(), ceiling, ctx.timeRamp(), book, curStrat)
+			out.PatternNote = fmt.Sprintf("pattern_pool=%.0f", room-roomBefore)
+			// 安全夹：形态战法可以涨破动态目标，但持仓市值不可能超过总资产。
+			// room 的基座是 target=D×ramp、pool 的基座是 A−max(D,S,strat)，两者不同源，
+			// 所以 room+pool ≤ A−strat 并不恒成立（ramp=1.15 的牛市经常超出）——这一夹是真闸。
+			if cap := total - curStrat; room > cap {
+				room = cap
+			}
+			if room < 0 {
+				room = 0
+			}
+		} else {
+			// 开关关着＝本批功能等于没接（T 腿看不见池的消耗，会双计）。决策快照如实记，
+			// 不静默跳过：owner 打开前就能在「今日动态仓位」看到这一笔没有吃到池。
+			out.PatternNote = "pattern_pool=off"
 		}
 	}
 	// §P0-5（2026-10-30）：扣掉"已定量、还没落库"的同轮预占。
@@ -2617,6 +2633,14 @@ func (e *Engine) persistDynBuyDecision(sig combat_agent.Signal, d *dynBuyReadout
 			reason += "；"
 		}
 		reason += "在途买单占用：" + d.PendingNote
+	}
+	// §PATTERN-TPOOL §1.2⑥：形态战法的池读数进同一列（pattern_pool=<金额> / pattern_pool=off）。
+	// 与上面两段同一姿势：只增不覆盖，且只在类目命中时出现——非形态信号逐字节不变。
+	if d.PatternNote != "" {
+		if reason != "" {
+			reason += "；"
+		}
+		reason += d.PatternNote
 	}
 	// 落库失败只告警不阻断下单（既有纪律，保留）。逐成员写：每个 uid 一次，
 	// 失败只影响那一个账号，不让别人的快照跟着丢。

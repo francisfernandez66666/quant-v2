@@ -4761,6 +4761,14 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
         if ramp is not None and ramp < SZ_NEUTRAL:
             sized["side_time_ramp"] = SZ_NEUTRAL
     caps = buy_size_caps(PARAMS, sized)
+    # PATTERN-TPOOL readout (2026-12-04, plan section 1.2 item 6): how many orders this hour actually
+    # took T-pool money and how much room the pool added. target_position writes the amount
+    # into the same dict; zero orders is a normal day with no pattern signal, never an error.
+    _pp_room = _to_float(sized.get("pattern_pool_room"), None)
+    if _pp_room is not None:
+        _pp_tally = _STATE.setdefault("pattern_pool", {})
+        _pp_tally["n"] = int(_pp_tally.get("n") or 0) + 1
+        _pp_tally["amt"] = float(_pp_tally.get("amt") or 0.0) + _pp_room
     # FLOW-BLEND 2026-11-20: the four-quadrant reading lands on the AMOUNT, not
     # on a gate (owner ruling). Multiplying per_trade here is the carrier-side
     # equivalent of Go's ComputeSizingWithBlend wrapping the same chain: the
@@ -5830,6 +5838,15 @@ def run_round(ContextInfo, moment):
         _log("budget_gate rules_passed_but_no_budget=%d best_score=%.1f code=%s cash=%.0f reserve_floor=%.0f" % (
             int(bg.get("n", 0)), float(bg.get("best") or 0.0),
             str(bg.get("code") or "-"), float(cash_raw or 0.0), reserve))
+    # PATTERN-TPOOL (2026-12-04, plan section 1.2 item 6): hourly one-line beside data_health -- proves on
+    # the box that pattern strategies really took T-pool money. Only printed when at least one
+    # order took the pool; "no line" means no pattern order this hour, not "feature missing"
+    # (that is what the cloud's pattern_pool=off / 'PATTERN-TPOOL not enabled' line answers).
+    pp = _STATE.get("pattern_pool") or {}
+    if pp.get("n") and pp.get("logged_key") != cov_key:
+        _log("pattern_pool exempt_orders=%d added_room=%.0f" % (
+            int(pp.get("n") or 0), float(pp.get("amt") or 0.0)))
+        _STATE["pattern_pool"] = {"logged_key": cov_key}
     for symbol in symbols:
         ctx = build_context(ContextInfo, symbol, moment, orders, positions, cash)
         signals = []

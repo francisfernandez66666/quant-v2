@@ -1549,6 +1549,11 @@ def target_position(params, ctx):
         if pool < SZ_ABSTAIN:
             pool = SZ_NEUTRAL * SZ_ABSTAIN
         room += pool
+        # Readout only (carrier hourly line): hand the amount back through the input ctx dict.
+        # The dict is per-call (sizing_cap builds a fresh view), so this never leaks across
+        # orders and is never read as a gate -- it only feeds the "pattern_pool" hourly tally.
+        if isinstance(ctx, dict):
+            ctx["pattern_pool_room"] = pool
         # Safety clamp, same as the cloud: a position's market value cannot exceed total assets.
         cap = base - current
         if room > cap:

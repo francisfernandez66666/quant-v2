@@ -301,8 +301,11 @@ func (e *Engine) sendRoomGuard(uid string, amount float64, signalID string, sig 
 		_, curStrat, room, _ = fundsTargetCurRoomWithScales(total, ctx.MS, sc.MaxTotalPositionPct,
 			ctx.targetMultiplier(), ramp, positions, prices, pending, book)
 		// §PATTERN-TPOOL：与 engine.go 的定量口同一条口径（先加池、后扣他人预占）。
+		// 池的 S 项用**账户级** ctx.timeRamp()（未豁免），不是上面抬过的 ramp——与 T 腿
+		// （intraday_t_live 的 SideTimeRamp）和载体 side_time_ramp_raw 同源；否则同一账户
+		// 同一时刻会出现两个池，云端与盒子对"还能买多少"各说一套。
 		if patternExempt && sc.TPoolIdentityEnabledOf() {
-			room += patternPoolRoom(total, ctx.MS, ctx.targetMultiplier(), sc.MaxTotalPositionPct, ramp, book, curStrat)
+			room += patternPoolRoom(total, ctx.MS, ctx.targetMultiplier(), sc.MaxTotalPositionPct, ctx.timeRamp(), book, curStrat)
 			if cap := total - curStrat; room > cap {
 				room = cap
 			}

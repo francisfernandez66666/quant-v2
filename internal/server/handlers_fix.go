@@ -817,6 +817,15 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 			costDrift = rows
 		}
 	}
+	// §PATTERN-TPOOL §1.2⑥ 读数：该账号 T 池开关的**生效值**（不是原始配置值）。
+	// 与启动清单那一行同一个真源（GetSizingConfigFor → TPoolIdentityEnabledOf，缺键=关），
+	// 但启动清单是进程级一次性，这里是账号级每次现读——owner 改完下一轮就能在屏上看到。
+	// 缺这个键时前端无法区分"形态战法没生效"与"这轮没有形态信号"。
+	tPoolIdentity := false
+	if s.cfg != nil {
+		sc, _ := s.cfg.GetSizingConfigFor(userID)
+		tPoolIdentity = sc.TPoolIdentityEnabledOf()
+	}
 	cur := data.CurrentSession(now)
 	session = int(cur)
 	inTrade := cur == data.SessionMorningTrade || cur == data.SessionAfternoonTrade
@@ -831,8 +840,10 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 		"quote_source":       quoteSource,
 		"quote_source_mixed": quoteMixed,
 		// §COST-BASIS：最多 5 条 {code,db,replayed}；空数组＝巡检通过（不是"没接"）。
-		"cost_drift":    costDrift,
-		"quote_age_sec": quoteAgeSec,
+		"cost_drift": costDrift,
+		// §PATTERN-TPOOL：形态战法能否吃 T 池的生效值（缺键=关，钱路径保守）。
+		"t_pool_identity_enabled": tPoolIdentity,
+		"quote_age_sec":           quoteAgeSec,
 		// §SUBSCRIPTION-A 行情通道状态；nil=这条通道从没跑过（feed 未启用），前端按"未启用"显示，
 		// 不许把 nil 折成 ok（同 §M2 的 -1=未知 取向）。
 		"quote_feed":           quoteFeed,

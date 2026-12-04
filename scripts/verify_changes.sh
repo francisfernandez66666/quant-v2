@@ -35126,6 +35126,43 @@ for k in ("dragon", "n_shape", "double_bump", "dragon_return",
 assert "_RAMP_EXEMPT_KINDS" not in s and "_PATTERN_POOL_KINDS" not in s, "第二份名单回潮"
 PY
 
+# ⑲ 池的 S 项用**账户级** ramp（未豁免），与 T 腿 / 载体 side_time_ramp_raw 同源。
+# 2026-12-04 五查补：原实现把 effectiveRamp 抬成 1.0 的 ramp 传进池算式，熊市卖腿>买腿时
+# 云端池比 T 腿（raw 0.35）和盒子各小 0.65D ⇒ 同一账户同一时刻三个池。
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "池的 S 项用了已豁免的 ramp（§300 ⑲）"
+import pathlib
+for f in ("internal/engine/engine.go", "internal/engine/buy_reserve.go"):
+    lines = [l for l in pathlib.Path(f).read_text(encoding="utf-8").splitlines()
+             if "room += patternPoolRoom(" in l and not l.lstrip().startswith("//")]
+    assert lines, f + " 缺加池调用"
+    call = lines[0]
+    assert "ctx.timeRamp()" in call, f + " 池的 S 项必须用 ctx.timeRamp()（账户级，与 T 腿同源）"
+    assert ", ramp," not in call, f + " 不许把已豁免的 ramp 传给池（熊市会算出两个池）"
+PY
+
+# ⑳ §1.2⑥ 读数四项（决策快照 / /api/status / 未启用告警 / 载体小时行）
+# 2026-12-04 五查补：方案 §1.2⑥ 的四项读数此前只有启动清单一行落地，其余三项缺失。
+CNT300=$((CNT300 + 1))
+python3 - <<'PY' || fail300 "§1.2⑥ 读数缺件（§300 ⑳）"
+import pathlib
+def code(path):
+    return "\n".join(l for l in pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+                     if not l.lstrip().startswith("//"))
+eg = code("internal/engine/engine.go")
+assert 'out.PatternNote = fmt.Sprintf("pattern_pool=%.0f"' in eg, "决策快照缺 pattern_pool=<金额> 读数"
+assert '"pattern_pool=off"' in eg, "开关关时必须记 pattern_pool=off（否则'没生效'不可见）"
+assert "reason += d.PatternNote" in eg, "读数没进决策快照 reason"
+hf = code("internal/server/handlers_fix.go")
+assert '"t_pool_identity_enabled": tPoolIdentity' in hf, "/api/status 缺开关生效值"
+rs = code("cmd/quant/runtime_switches.go")
+assert "§PATTERN-TPOOL 未启用" in rs, "缺未启用告警行"
+car = code("qmt_gateway/qmt_internal_strategy.py")
+assert "pattern_pool exempt_orders=" in car and "pattern_pool_room" in car, "载体缺 pattern_pool 小时读数"
+siz = code("qmt_gateway/rules_sizing.py")
+assert 'ctx["pattern_pool_room"] = pool' in siz, "池分支没把金额交给读数腿"
+PY
+
 [ "${B300_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §300 §PATTERN-TPOOL 锁通过（四键/单一算式/两处加池/安全夹/启动清单/载体 parity，累计判定点 ${CNT300}）"
 echo ""
@@ -35341,6 +35378,12 @@ assert pos >= 0, "详情弹层「做多少：」锚点必须在册（不许靠 f
 detail = p[pos:pos + 400]
 assert "'未计算'" not in detail, "详情弹层不许绕过单点文案"
 PY
+
+# ㉑ 加仓「什么价」的**装配点**接线腿（2026-12-04 五查补）。
+# 缺陷形状：adviceSignalLineOf 有 case adviceActionAdd 分支，但 addAdvice 从不调用它 ⇒
+# 分支是死码、加仓行恒「—」。纯函数用例（§301 ⑥）绿着也发现不了，必须走 Advise 装配。
+CNT301=$((CNT301 + 1))
+{ go test ./internal/trading -list '^TestAdviseAddRowCarriesSignalPrice$' -count=1 2>/dev/null | grep -q '^TestAdviseAddRowCarriesSignalPrice$' && go test ./internal/trading -run '^TestAdviseAddRowCarriesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价装配腿红（§301 ㉑）"
 
 [ "${B301_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §301 §ADVICE-COMPLETE 锁通过（统一收口/信号价/卖出量/REST 缓存/前端单点，累计判定点 ${CNT301}）"
