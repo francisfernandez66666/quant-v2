@@ -15,6 +15,7 @@
 import datetime
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -497,6 +498,161 @@ class CarrierUrgentDirtyTableTest(unittest.TestCase):
         left = self._read(self.mod.URGENT_PATH)
         self.assertEqual(left["seq"], 16, "烘焙期间的新请求必须保留（否则那次翻转被静默吞掉）")
         self.assertTrue(left["market"])
+
+
+class CarrierHeldCodesTest(unittest.TestCase):
+    """§URGENT-EDGE 第二半（2026-12-04）：`extract_held_codes()` 必须真的读到持仓。
+
+    事故形态（**静默失效**）：函数里写的是 `SELECT DISTINCT code FROM real_positions`，而
+    `real_positions` 的真实列是 **`ts_code`**（形如 `600580.SH`）⇒ SQLite 每次抛
+    `no such column: code` ⇒ 被 fail-open 分支吞成一行 `HOTRELOAD_HELD_FALLBACK` ⇒
+    `force_sell = neg_all & held` 恒空（新闻闸的"负分持仓强制卖出"整条腿从未生效），
+    而 fan-out 只回传子进程最后 8 行，那行读数根本进不了 journal ⇒ 读面上与"今天没有负分持仓"
+    完全同形。所以这里的判据是**用生产 schema 真读一次**，不是断言源码里有个字符串。
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="mt_held_")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.db = os.path.join(self.dir, "trading.db")
+        self.mod = _load(HOTRELOAD, "hr_held_under_test", env=dict(os.environ))
+        self.mod.HOTRELOAD_DB = self.db
+
+    def _mk(self, rows, columns=("ts_code", "qty", "user_id")):
+        """按给定列建 `real_positions` 并插行（列名可换成错的那一版做负锁）。
+
+        `qty` 声明成 INTEGER 与生产一致——全声明 TEXT 时 SQLite 的类型亲和会让 `'0' > 0`
+        成立，`qty=0` 的僵尸行就会混进来（那样测的就不是真 schema 了）。
+        """
+        import sqlite3
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("CREATE TABLE real_positions (%s)" % ", ".join(
+                "%s %s" % (c, "INTEGER" if c == "qty" else "TEXT") for c in columns))
+            conn.executemany(
+                "INSERT INTO real_positions (%s) VALUES (%s)" % (
+                    ", ".join(columns), ", ".join("?" * len(columns))), rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _run(self):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            out = self.mod.extract_held_codes()
+        return out, buf.getvalue()
+
+    def test_reads_ts_code_with_suffix_stripped(self):
+        self._mk([("600580.SH", 3800, ADMIN), ("000001.SZ", 100, ADMIN)])
+        out, text = self._run()
+        self.assertEqual(out, {"600580", "000001"})
+        self.assertIn("HOTRELOAD_HELD n=2", text, "成功也要有正读数，否则 n=0 与腿没跑分不开")
+        self.assertNotIn("HOTRELOAD_HELD_FALLBACK", text)
+
+    def test_legacy_global_rows_count_as_this_account(self):
+        # 归属口径对齐 Go `store.RealPositionsForUser`：`user_id=''` 的遗留全局行属于本账号。
+        self._mk([("600519.SH", 200, ""), ("600036.SH", 300, ADMIN)])
+        out, _ = self._run()
+        self.assertEqual(out, {"600519", "600036"})
+
+    def test_other_account_and_zero_qty_are_excluded(self):
+        self._mk([("600580.SH", 3800, ADMIN), ("600580.SH", 900, "u_friend"),
+                  ("000002.SZ", 0, ADMIN)])
+        out, _ = self._run()
+        self.assertEqual(out, {"600580"}, "别的账号持仓与 qty=0 的僵尸行都不许进 force_sell")
+
+    def test_wrong_column_fails_open_with_explicit_readout(self):
+        # 负锁：真要再退回 `code` 列，这里是"空表 + 一行 FALLBACK"，不许静默变成"没持仓"。
+        self._mk([("600580.SH", 3800, ADMIN)], columns=("code", "qty", "user_id"))
+        out, text = self._run()
+        self.assertEqual(out, set(), "读不到就退化成空表（fail-open，不下猛药）")
+        self.assertIn("HOTRELOAD_HELD_FALLBACK", text)
+
+    def test_missing_db_is_fail_open(self):
+        self.mod.HOTRELOAD_DB = os.path.join(self.dir, "nope.db")
+        out, text = self._run()
+        self.assertEqual(out, set())
+        self.assertIn("HOTRELOAD_HELD_FALLBACK", text)
+
+    def test_force_sell_uses_real_holdings(self):
+        """接线锁：`held` 必须真的进 `force_sell = neg_all & held`（腿在但没接＝等于没做）。"""
+        today = datetime.datetime.now().astimezone().strftime("%Y-%m-%d")
+        gate = os.path.join(self.dir, "news_gate_today.json")
+        with open(gate, "w") as fh:
+            json.dump({"day": today, "negative_codes": {"600580": -12, "000002": -8},
+                       "positive_codes": {}}, fh)
+        self.mod.NEWS_GATE_TODAY = gate
+        self.mod.extract_held_codes = lambda: {"600580", "600036"}
+        out = self.mod.extract_news_gate()
+        self.assertEqual(out["force_sell"], ["600580"],
+                         "负分且**持有**的票才进 force_sell；未持有的负分票留在 negative")
+
+
+class CarrierCritRelayTest(unittest.TestCase):
+    """fan-out 的子进程读数转发：关键腿读数**不许被 tail-8 截掉**。
+
+    事故形态：`extract_held_codes()` 的 `HOTRELOAD_HELD_FALLBACK` 在烘焙器的**第 3 行**，
+    而这里只回传最后 8 行 ⇒ journal 里永远看不到它。每条腿静默失效时，"没读数"与"没数据"
+    在读面上同形，所以 CRIT 前缀必须**无条件**转发（按类限量防刷屏）。
+    """
+
+    def setUp(self):
+        self.mod = _load(FANOUT, "fanout_relay_under_test")
+
+    def _relay(self, text):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            self.mod.relay_critical("u_x", text)
+        return buf.getvalue()
+
+    def test_early_line_beyond_tail_window_is_forwarded(self):
+        early = "HOTRELOAD_HELD_FALLBACK OperationalError('no such column: code')"
+        body = "\n".join([early] + ["noise %d" % i for i in range(30)])
+        out = self._relay(body)
+        self.assertIn("HOTRELOAD_HELD_FALLBACK", out,
+                      "关键腿读数必须能进 journal，否则静默失效与没数据同形")
+        self.assertIn("[u_x]", out)
+
+    def test_all_declared_prefixes_are_forwarded(self):
+        out = self._relay("HOTRELOAD_HELD n=2 codes=600580\n"
+                          "HOTRELOAD_NEWS_GATE neg=1 sector_neg=0 pos=24 force_sell=1 reversal=0\n"
+                          "HOTRELOAD_TP_PLAN n=5 manual=0 unknown_tp=0 day=20261204\n"
+                          "PREGEN_BLAST_STALE limit_day=20261117 blast_day=20261117\n"
+                          "unrelated line\n")
+        for pfx in self.mod.CRIT_PREFIXES:
+            self.assertIn(pfx, out, "声明的前缀必须真的被转发（%s）" % pfx)
+        self.assertNotIn("unrelated line", out, "非关键行不许借这条通道刷屏")
+
+    def test_per_prefix_cap_prevents_flood(self):
+        body = "\n".join("HOTRELOAD_HELD n=%d" % i for i in range(20))
+        out = self._relay(body)
+        self.assertEqual(out.count("HOTRELOAD_HELD"), self.mod.CRIT_PER_PREFIX)
+
+    def test_prefix_matching_is_not_a_loose_substring(self):
+        # 负锁：只认行首前缀（`XHOTRELOAD_HELD` 或日志正文里提到它都不算）。
+        out = self._relay("XHOTRELOAD_HELD n=1\nsee HOTRELOAD_HELD for details\n")
+        self.assertEqual(out.strip(), "")
+
+    def test_bake_one_actually_calls_the_relay(self):
+        """接线锁：`relay_critical` 存在但没被 `bake_one` 调用，等于这条腿没接上。
+
+        事故形态是"读数在，但落在 tail-8 之外"——所以这里必须让关键行出现在**第 1 行**、
+        后面跟 30 行噪音，再断言它进了 stdout（真走 `bake_one` 的那条路）。
+        """
+        work = tempfile.mkdtemp(prefix="mt_relay_work_")
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        self.mod.rebuild_stage = lambda uid: work
+        self.mod.persist_account_state = lambda uid, w: None
+        early = "HOTRELOAD_HELD n=2 codes=600580"
+        body = "\n".join([early] + ["filler %d" % i for i in range(30)])
+        self.mod.subprocess.run = mock.Mock(
+            return_value=mock.Mock(returncode=0, stdout=body, stderr=""))
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            rc = self.mod.bake_one("u_x", 60, [])
+        self.assertEqual(rc, 0)
+        self.assertIn(early, buf.getvalue(),
+                      "关键腿读数必须在 bake_one 里被转发（否则 tail-8 把它吃掉）")
 
 
 if __name__ == "__main__":

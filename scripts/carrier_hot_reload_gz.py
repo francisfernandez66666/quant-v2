@@ -643,6 +643,15 @@ def extract_bearish():
 def extract_held_codes():
     """OWNER 当日持仓代码（trading.db real_positions 只读，qty>0）→ force_sell_boost 判定用。
 
+    ★ 列名是 `ts_code`（形如 `600580.SH`，由 `norm()` 剥后缀），`real_positions` 表里
+      **没有 `code` 列**。2026-12-04 之前这里写的是 `SELECT DISTINCT code`：SQLite 每次抛
+      `no such column: code`，被下面的 fail-open 分支吞成一行 `HOTRELOAD_HELD_FALLBACK`，
+      而 fan-out 只回传子进程**最后 8 行** ⇒ 那行永远进不了 journal ⇒ `force_sell` 整天恒空、
+      读面上与"今天没有负分持仓"完全同形。现在三件事一起改：
+      ① 查 `ts_code`；② 归属口径对齐 Go `store.RealPositionsForUser`（`user_id=''` 的遗留
+      全局行也算本账号）；③ 成功时打一行 `HOTRELOAD_HELD n=… codes=…` 作为"这条腿在动"的
+      正读数（`carrier_bake_fanout_gz.py` 的 CRIT 前缀**无条件转发**到 journal，不进 tail 截断）。
+
     表/列缺失或库不可读 → 空表（fail-open：退化为"负分全量加大卖出观察"，不下猛药）。
     """
     try:
@@ -650,13 +659,16 @@ def extract_held_codes():
         conn = sqlite3.connect("file:%s?mode=ro" % HOTRELOAD_DB, uri=True, timeout=5)
         try:
             cur = conn.execute(
-                "SELECT DISTINCT code FROM real_positions "
-                "WHERE user_id=? AND COALESCE(qty,0) > 0", (ACCOUNT_UID,))
+                "SELECT ts_code FROM real_positions "
+                "WHERE (user_id = '' OR user_id = ?) AND COALESCE(qty,0) > 0", (ACCOUNT_UID,))
             out = set()
             for row in cur:
                 c = norm(row[0])
                 if len(c) == 6 and c.isdigit():
                     out.add(c)
+            # 正读数：有持仓却 n=0 与"根本没持仓"必须能分家（前者是列名/归属又漂了）。
+            print("HOTRELOAD_HELD n=%d codes=%s"
+                  % (len(out), ",".join(sorted(out))[:120]))
             return out
         finally:
             conn.close()

@@ -6,7 +6,7 @@
 # `market?全部:accounts` → 收尾按 seq 比对后重写剩余条目（失败时把失败账号留在脏表里）。
 #
 # 幂等：同一 seq 重复触发直接退（taken.seq >= current.seq）。所以 .path 的一次触发
-# 与 retry timer 的每 30 秒重试可以共存而不会重复烘焙。
+# 与 retry timer 的每 2 分钟重试可以共存而不会重复烘焙。
 [Unit]
 Description=Consume the root carrier urgent dirty table (multi-account bake)
 After=network-online.target
@@ -26,7 +26,7 @@ Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
 #   `Type=oneshot` 的失败重启会被计入 StartLimit：一次快速失败（不是 300s 超时那种）在 30 秒
 #   间隔下 5 次就能把服务打成 `start-limit-hit`，而服务被限流时**`.path` 单元一起 failed**
 #   （12-03 23:00 就是这样把整条加急通道弄死的）。失败的重试职责属于：
-#   ① `quant-carrier-side-policy-retry.timer`（13:00–15:59 每 30 秒）② 30 分钟一轮的常规烘焙。
+#   ① `quant-carrier-side-policy-retry.timer`（06:00–15:59 每 2 分钟）② 30 分钟一轮的常规烘焙。
 #   两条都是**串行**触发，不会在 1 秒内排队 5 次，也就永远打不满 StartLimit。
 #   失败时脏表原样留着（消费方只在内容真的变化时才重写），`.path` 继续等着下一次写。
 

@@ -1,11 +1,26 @@
-# quant-carrier-side-policy-retry.timer — 13:00–15:59 每 30 秒重试 SSH 并清理 applied req。
+# quant-carrier-side-policy-retry.timer — 交易日 06:00–15:59 每 2 分钟兜底重试一次加急消费腿。
+#
+# ★ 2026-12-04 §URGENT-EDGE 第二半（a）：窗口原来只有 13:00–15:59。上午（早归因窗口 06:30 起、
+#   开盘前烘参、08:45 首烘）同样会往根级脏表写加急请求，而 `.path` 是**边沿**触发——它只在
+#   "文件被写"那一刻点火；一旦那次烘焙失败（超时/被杀/上游抖动），脏表内容没变，`.path`
+#   不会再看它第二眼，**上午就没有任何东西会重试**，直到 13:00 才被这台 timer 捡起来。
+#   现在窗口覆盖 06:00–15:59（含早归因与开盘前）。
+#
+# ★ 2026-12-04 §URGENT-EDGE 第二半（b）：节拍必须与 service 的启动限流**相容**，否则这条腿
+#   自己会被打死。现场（10:02:50–10:05:00 实测）：节拍 30 秒 + `StartLimitBurst=5 /
+#   StartLimitIntervalSec=300` ⇒ 5 分钟内第 6 次启动被拒 ⇒ `start-limit-hit` ⇒ service failed
+#   ⇒ `.path` 一起 failed ⇒ 加急通道再次静默（与 12-03 那次是同一结局，换了个成因）。
+#   **限流是安全的（防 1 秒 5 连发），所以让步的是节拍**：2 分钟一次 ⇒ 每 5 分钟 2.5 次启动，
+#   稳在 burst=5 以内（`06..15:0/2:00`，`systemd-analyze calendar` 已验证）。
+#   `.path` 仍然负责"写脏表即点火"的即时性，这条 timer 只是**失败后的兜底**，2 分钟的兜底
+#   迟延远小于 30 分钟常规烘焙。
+#   `Mon..Fri *-*-* 15:00:00,15:30:00` 那种逗号写法**非法**（11-30 实测被 systemd 静默忽略）。
+#   空表时这一轮只是一次 python 启动＋读一次 JSON，成本可忽略（读面无 pending 即退）。
 [Unit]
 Description=Retry and reap urgent side-policy carrier publishes
 
 [Timer]
-OnCalendar=Mon..Fri *-*-* 13:*:00/30
-OnCalendar=Mon..Fri *-*-* 14:*:00/30
-OnCalendar=Mon..Fri *-*-* 15:*:00/30
+OnCalendar=Mon..Fri *-*-* 06..15:0/2:00
 Persistent=true
 Unit=quant-carrier-side-policy.service
 

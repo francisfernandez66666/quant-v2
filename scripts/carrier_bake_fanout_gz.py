@@ -340,7 +340,7 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
         #   再触发一次**。反复失败时若无条件重写，几秒内就能把 `.path` 打成
         #   unit-start-limit-hit（12-03 23:00 就是这个形态，只是当时由 PathExists 电平反复点火）。
         #   所以只在盘上内容与待处理内容**实质不同**时才写：保留语义不变（pending 就在文件里），
-        #   但同样的内容不会自激。下一轮由 retry timer（13:00-15:59 每 30s）或下一次引擎写入带来。
+        #   但同样的内容不会自激。下一轮由 retry timer（06:00-15:59 每 2 分钟）或下一次引擎写入带来。
         cur = read_urgent()
         rewrote = cur != keep
         if rewrote:
@@ -360,6 +360,35 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
     else:
         atomic_json(URGENT_PATH, urgent_pending(doc, taken))
     return 0, target
+
+
+# 必须无条件进 journal 的子进程读数前缀（2026-12-04 §URGENT-EDGE 第二半）。
+# 为什么需要：这里只回传子进程**最后 8 行**，而烘焙器每天都会在**早期**打几条"某条腿在不在动"的
+# 读数（持仓码、新闻闸计数、炸板池陈旧、止盈计划覆盖）。落在 tail 窗口之外的那几条就永远进不了
+# journal ⇒ 一条腿静默失效时读面上与"今天恰好没数据"完全同形（12-04 的
+# `HOTRELOAD_HELD_FALLBACK OperationalError('no such column: code')` 就是这么躲了一整天）。
+# 每类最多转发 CRIT_PER_PREFIX 行，防止异常时刷屏。
+CRIT_PREFIXES = ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE",
+                 "HOTRELOAD_TP_PLAN", "PREGEN_BLAST_STALE")
+CRIT_PER_PREFIX = 3
+
+
+def relay_critical(uid, text):
+    """把 CRIT_PREFIXES 命中的行无条件转发到 journal（不进 tail 截断，按类限量）。"""
+    seen = {}
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        for pfx in CRIT_PREFIXES:
+            if not line.startswith(pfx):
+                continue
+            n = seen.get(pfx, 0)
+            if n >= CRIT_PER_PREFIX:
+                break
+            seen[pfx] = n + 1
+            print("  [%s] ! %s" % (uid, line[:200]))
+            break
 
 
 def bake_one(uid, timeout_sec, extra_args):
@@ -383,7 +412,9 @@ def bake_one(uid, timeout_sec, extra_args):
     except subprocess.TimeoutExpired:
         print("FANOUT_ACCOUNT_TIMEOUT uid=%s timeout=%ds" % (uid, timeout_sec))
         return 1
-    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-8:]:
+    out = (r.stdout or "") + (r.stderr or "")
+    relay_critical(uid, out)
+    for line in out.strip().splitlines()[-8:]:
         print("  [%s] %s" % (uid, line))
     # 即使 bake 返回 NOTHING_TO_DO（0）也要回存：这一轮的 staging 是权威的一手状态。
     persist_account_state(uid, work)

@@ -4,6 +4,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -444,16 +445,54 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         service = open(os.path.join(base, "quant-carrier-side-policy.service"), encoding="utf-8").read()
         # §URGENT-EDGE 2026-12-04：oneshot 的失败自重启会计入 StartLimit，5 次/2.5 分钟就把
         # 服务打成 start-limit-hit，而服务被限流时 .path 一起 failed（加急通道整天静默）。
-        # 重试职责属于 retry timer（13:00–15:59 每 30 秒）与 30 分钟常规烘焙，二者都是串行触发。
+        # 重试职责属于 retry timer（06:00–15:59 每 2 分钟）与 30 分钟常规烘焙，二者都是串行触发。
         _active = "\n".join(l for l in service.splitlines() if not l.lstrip().startswith("#"))
         self.assertNotIn("Restart=", _active)
         self.assertIn("StartLimitIntervalSec=300", _active.split("[Service]")[0])
         self.assertIn("StartLimitBurst=5", _active.split("[Service]")[0])
-        # 系统日历的秒级 /30 只重复当前分钟；小时通配才是真正的每 30 秒重试窗。
+        # 系统日历的秒级 step 只重复当前分钟；小时通配才是真正的周期重试窗。
         timer = open(os.path.join(base, "quant-carrier-side-policy-retry.timer"), encoding="utf-8").read()
-        for hour in ("13", "14", "15"):
-            self.assertIn("OnCalendar=Mon..Fri *-*-* %s:*:00/30" % hour, timer)
-        self.assertNotIn("13:00:00/30", timer)
+        # ★ §URGENT-EDGE 第二半（2026-12-04）：窗口原先是 13:00–15:59，上午（早归因 06:30 起、
+        #   开盘前烘参、08:45 首烘）写进来的加急请求在 `.path` 边沿触发下**没人重试**——那次烘焙
+        #   一旦失败，脏表内容不变，`.path` 不会再看它第二眼，只能干等 13:00。
+        #   判据是"小时覆盖"而不是逐小时点名：点名漏掉哪个上午小时不会红，覆盖判定才会。
+        hours = set()
+        _timer_active = "\n".join(
+            l for l in timer.splitlines() if not l.lstrip().startswith("#"))
+        _period = None
+        for line in _timer_active.splitlines():
+            if not line.startswith("OnCalendar="):
+                continue
+            spec = line.split("=", 1)[1]
+            m = re.search(r"(\d\d)\.\.(\d\d):\*:00/(\d+)$", spec)
+            if m:
+                hours.update(range(int(m.group(1)), int(m.group(2)) + 1))
+                _period = int(m.group(3))
+                continue
+            m = re.search(r"(\d\d)\.\.(\d\d):01?/(\d+):00$", spec)
+            if m:
+                hours.update(range(int(m.group(1)), int(m.group(2)) + 1))
+                _period = int(m.group(3)) * 60
+                continue
+            m = re.search(r"(\d\d):\*:00/(\d+)$", spec)
+            if m:
+                hours.add(int(m.group(1)))
+                _period = int(m.group(2))
+        self.assertTrue(set(range(6, 16)) <= hours,
+                        "加急重试必须覆盖 06:00–15:59（只覆盖下午＝上午失败后无重试）：%s" % sorted(hours))
+        # ★ 节拍与限流必须相容（2026-12-04 10:05 现场：30 秒节拍 + burst=5/300s ⇒ 第 6 次启动
+        #   被拒 ⇒ start-limit-hit ⇒ service 与 .path 一起 failed ⇒ 加急通道再次静默）。
+        #   这条是**算出来的**不变量，不是字面量：一个限流窗内的启动次数必须落在 burst 之内。
+        self.assertIsNotNone(_period, "OnCalendar 形态没解析出来（判据会变哑）")
+        burst = int(re.search(r"StartLimitBurst=(\d+)", _active).group(1))
+        window = int(re.search(r"StartLimitIntervalSec=(\d+)", _active).group(1))
+        self.assertLessEqual(window // _period + 1, burst,
+                             "重试节拍 %ss 在 %ss 限流窗内会启动 %d 次，超过 burst=%d ⇒ 自己把服务打死"
+                             % (_period, window, window // _period + 1, burst))
+        self.assertNotIn("13:00:00/30", _timer_active)
+        # 负锁：`15:00:00,15:30:00` 那种逗号写法非法，systemd 会整条静默忽略（11-30 实测）。
+        # 判据剥注释再判——注释里提到旧写法是为了留痕，不是配置。
+        self.assertNotIn("15:00:00,15:30:00", _timer_active)
 
     def test_urgent_unit_watches_the_root_dirty_table(self):
         """A7-11/A7-12（2026-12-02）：两处都盯**根级脏表**，服务跑 fan-out 的 --urgent。

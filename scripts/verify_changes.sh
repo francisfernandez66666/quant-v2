@@ -27829,8 +27829,39 @@ _act239=lambda txt: "\n".join(l for l in txt.splitlines() if not l.lstrip().star
 if 'side_policy_urgent.req' in _act239(pathu) or 'side_policy_urgent.req' in _act239(service):
     missing.append('urgent_unit_back_to_account_req')
 timer=Path('deploy/gz-ubuntu/quant-carrier-side-policy-retry.timer').read_text()
-if '13:*:00/30' not in timer or '14:*:00/30' not in timer or '15:*:00/30' not in timer:
+# ★ 2026-12-04 §URGENT-EDGE 第二半：重试窗从 13–15 扩到 06–15（早归因 06:30 起就有加急）。
+#   判据两条都是**算出来的**不变量，不是字面量：
+#   ① 小时覆盖 06..15（点名式判据漏掉哪个上午小时不会红）；
+#   ② 节拍与 service 的启动限流相容（10:05 现场：30 秒节拍 + burst=5/300s ⇒ 第 6 次启动被拒
+#      ⇒ start-limit-hit ⇒ service 与 .path 一起 failed，加急通道再次静默）。
+_tm239=_act239(timer)
+_h239=set()
+_p239=None
+import re as _re239
+for _l in _tm239.splitlines():
+    if not _l.startswith('OnCalendar='):
+        continue
+    _spec=_l.split('=',1)[1]
+    _m=_re239.search(r'(\d\d)\.\.(\d\d):\*:00/(\d+)$',_spec)
+    if _m:
+        _h239.update(range(int(_m.group(1)),int(_m.group(2))+1)); _p239=int(_m.group(3)); continue
+    _m=_re239.search(r'(\d\d)\.\.(\d\d):01?/(\d+):00$',_spec)
+    if _m:
+        _h239.update(range(int(_m.group(1)),int(_m.group(2))+1)); _p239=int(_m.group(3))*60; continue
+    _m=_re239.search(r'(\d\d):\*:00/(\d+)$',_spec)
+    if _m:
+        _h239.add(int(_m.group(1))); _p239=int(_m.group(2))
+if not set(range(6,16)) <= _h239:
     missing.append('retry_timer')
+if '15:00:00,15:30:00' in _tm239:
+    missing.append('retry_timer_illegal_calendar')
+_svc239=_act239(service)
+_burst239=_re239.search(r'StartLimitBurst=(\d+)',_svc239)
+_window239=_re239.search(r'StartLimitIntervalSec=(\d+)',_svc239)
+if _p239 is None or not _burst239 or not _window239:
+    missing.append('retry_timer_cadence_unparsed')
+elif int(_window239.group(1))//_p239 + 1 > int(_burst239.group(1)):
+    missing.append('retry_timer_beats_start_limit')
 if 'OnCalendar=Mon..Fri *-*-* 08:45,50,55:00' not in Path('deploy/gz-ubuntu/quant-carrier-hotreload.timer').read_text():
     missing.append('regular_timer')
 fac=[r for r in params.get('factor_rules',[]) if r.get('id')=='fac_118']
@@ -34182,16 +34213,29 @@ python3 -m pytest qmt_gateway/tests/test_carrier_multitenant_20261202.py -q >/de
 [ "$G291_PY_RC" = "0" ] || fail291 "脏表/多租户行为腿未过（rc=${G291_PY_RC}，§291 ⑦）"
 
 # ⑧ 持仓级负面信息**留在本账号**：force_sell 取本账号持仓；risk_list 落 staging（不共用共享路径）。
+#   ★ 2026-12-04 §URGENT-EDGE 第二半：这条锁原先钉的是 `WHERE user_id=? …`——把 `SELECT DISTINCT code`
+#   （`real_positions` 没有 `code` 列，恒抛 `no such column: code`）一起锁成了"正确形状"。
+#   现在改成钉**列名 `ts_code` + 归属口径**，并加负锁：`SELECT … code FROM real_positions` 不许回潮。
 CNT291=$((CNT291 + 1))
 python3 - <<'PY' || fail291 "持仓负面信息没有按账号（§291 ⑧）"
 import pathlib
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
-assert 'WHERE user_id=? AND COALESCE(qty,0) > 0", (ACCOUNT_UID,)' in s
+body = s.split("def extract_held_codes(")[1].split("\ndef ")[0]
+assert "SELECT ts_code FROM real_positions" in body, "列名必须是 ts_code（real_positions 没有 code 列）"
+assert 'WHERE (user_id = \'\' OR user_id = ?) AND COALESCE(qty,0) > 0' in body, \
+    "归属口径必须对齐 store.RealPositionsForUser（遗留全局行也算本账号）"
+assert "SELECT DISTINCT code FROM real_positions" not in s, "负锁：错列名不许回潮"
+assert "HOTRELOAD_HELD_FALLBACK" in body, "fail-open 必须留显式读数（静默空表＝腿死了看不出来）"
+assert "HOTRELOAD_HELD n=" in body, "成功也要有正读数（n=0 与腿没跑必须分家）"
 assert 'with open("qmt_gateway/risk_list_llm.json", "w", encoding="utf-8") as fh:' in s
 assert 'accounts", ACCOUNT_UID, "risk_list_llm.json"' not in s
 r = pathlib.Path("scripts/gen_carrier_risk_list.py").read_text(encoding="utf-8")
 assert 'ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))' in r, \
     "派生器必须按自己位置推 ROOT（staging 复制 scripts/ 后即按账号隔离）"
+t = pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").read_text(encoding="utf-8")
+assert "class CarrierHeldCodesTest(unittest.TestCase):" in t, "缺 extract_held_codes 行为腿"
+assert "def test_reads_ts_code_with_suffix_stripped(self):" in t
+assert "def test_force_sell_uses_real_holdings(self):" in t, "缺 force_sell 接线行为腿"
 PY
 
 # ⑨ Go 行为腿：租约让出/接管、跟随读与读失败保持、根级写、脏表合并。
@@ -34241,8 +34285,77 @@ t = pathlib.Path("internal/engine/flow_lkg_20261202_test.go").read_text(encoding
 assert "TestFlowLeaseReadout" in t, "readout behavior test missing"
 PY
 
+# (13) 2026-12-04 §URGENT-EDGE 第二半：单账号烘焙只回传子进程**最后 8 行**，而"某条腿在不在动"的
+#   读数（持仓码 / 新闻闸 / 止盈计划 / 炸板池陈旧）都打在**早期** ⇒ 静默失效整天进不了 journal。
+#   判据三条：① CRIT 前缀表含这四类；② `bake_one` 真的调了 `relay_critical`（函数存在但没接线
+#   ＝等于没做）；③ 行为腿在册（早期行必须越过 tail-8 被转发）。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "关键腿读数仍会被 tail-8 吃掉（§291 13）"
+import pathlib
+f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+i = f.index("CRIT_PREFIXES = (")
+j = f.index(")", i)
+tbl = f[i:j]
+for pfx in ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE", "HOTRELOAD_TP_PLAN", "PREGEN_BLAST_STALE"):
+    assert '"%s"' % pfx in tbl, "CRIT 前缀表缺 " + pfx
+body = f.split("def bake_one(")[1].split("\ndef ")[0]
+assert "relay_critical(uid, out)" in body, "bake_one 没调 relay_critical（这条腿没接上）"
+t = pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").read_text(encoding="utf-8")
+assert "class CarrierCritRelayTest(unittest.TestCase):" in t
+assert "def test_bake_one_actually_calls_the_relay(self):" in t, "缺 bake_one 接线行为腿"
+assert "def test_prefix_matching_is_not_a_loose_substring(self):" in t, "缺行首前缀负锁"
+PY
+
+# (14) 2026-12-04 §URGENT-EDGE 第二半：retry timer 只覆盖 13:00–15:59 ⇒ 上午（早归因 06:30 起、
+#   开盘前/08:45 首烘）写进来的加急请求在 `.path` 边沿触发下**没人重试**（那次烘焙失败后脏表内容
+#   不变，PathModified 不会再点火，只能干等 13:00）。判据：① 小时覆盖 06..15；② **节拍与启动限流
+#   相容**（10:05 现场：30 秒节拍 + burst=5/300s ⇒ 6 分钟内 start-limit-hit ⇒ service 与 .path
+#   一起 failed）；负锁：`15:00:00,15:30:00` 逗号写法（systemd 静默忽略）与秒级 step 冒充周期都不许回潮。
+CNT291=$((CNT291 + 1))
+python3 - <<'PY' || fail291 "加急重试窗未覆盖上午/节拍打死自己（§291 14）"
+import pathlib
+import re
+p = pathlib.Path("deploy/gz-ubuntu/quant-carrier-side-policy-retry.timer")
+txt = p.read_text(encoding="utf-8")
+active = "\n".join(l for l in txt.splitlines() if not l.lstrip().startswith("#"))
+hours = set()
+period = None
+for line in active.splitlines():
+    if not line.startswith("OnCalendar="):
+        continue
+    spec = line.split("=", 1)[1]
+    m = re.search(r"(\d\d)\.\.(\d\d):\*:00/(\d+)$", spec)
+    if m:
+        hours.update(range(int(m.group(1)), int(m.group(2)) + 1))
+        period = int(m.group(3))
+        continue
+    m = re.search(r"(\d\d)\.\.(\d\d):01?/(\d+):00$", spec)
+    if m:
+        hours.update(range(int(m.group(1)), int(m.group(2)) + 1))
+        period = int(m.group(3)) * 60
+        continue
+    m = re.search(r"(\d\d):\*:00/(\d+)$", spec)
+    if m:
+        hours.add(int(m.group(1)))
+        period = int(m.group(2))
+assert set(range(6, 16)) <= hours, "必须覆盖 06:00-15:59（只覆盖下午＝上午失败后无重试）：%s" % sorted(hours)
+svc = pathlib.Path("deploy/gz-ubuntu/quant-carrier-side-policy.service").read_text(encoding="utf-8")
+svc = "\n".join(l for l in svc.splitlines() if not l.lstrip().startswith("#"))
+burst = re.search(r"StartLimitBurst=(\d+)", svc)
+window = re.search(r"StartLimitIntervalSec=(\d+)", svc)
+assert period is not None and burst and window, "节拍/限流解析不出来（判据会变哑）"
+starts = int(window.group(1)) // period + 1
+assert starts <= int(burst.group(1)), \
+    "重试节拍 %ss 在 %ss 窗内启动 %d 次 > burst=%s ⇒ 服务自己被打成 start-limit-hit" % (
+        period, window.group(1), starts, burst.group(1))
+assert "13:00:00/30" not in active, "负锁：秒级 step 只重复当前分钟，不能当周期重试"
+assert "15:00:00,15:30:00" not in active, "负锁：逗号写法非法，systemd 会整条静默忽略"
+assert "Unit=quant-carrier-side-policy.service" in active
+assert "Persistent=true" in active
+PY
+
 [ "${B291_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §291 §MARKET-SIDE-BROADCAST 锁通过（租约单采样 / 跟随真源 / 根级脏表 / 三态读 / 两阶段发布，累计判定点 ${CNT291}）"
+echo "ok - §291 §MARKET-SIDE-BROADCAST 锁通过（租约单采样 / 跟随真源 / 根级脏表 / 三态读 / 两阶段发布 / 持仓码读 ts_code+legacy 全局 / 关键腿读数越过 tail-8 / 加急重试窗 06–15 且节拍不撞启动限流，累计判定点 ${CNT291}）"
 echo ""
 
 # ── §290b §GOLD-ACCOUNT-SWITCH（2026-12-02：A6 黄金实盘账号级开关，已落地部分）──
