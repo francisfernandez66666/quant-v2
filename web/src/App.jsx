@@ -128,6 +128,8 @@ export default function App() {
   const [signalCount, setSignalCount] = useState(0)
   const [alertCount, setAlertCount] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
+  // §ASIDE-TOGGLE 桌面端侧栏宽度折叠态（移动端仍走 menuOpen 抽屉，互不干扰）
+  const [asideCollapsed, setAsideCollapsed] = useState(false)
   const [shortEnabled, setShortEnabled] = useState(false)
   const [canResearch, setCanResearch] = useState(false)
   const [canAdmin, setCanAdmin] = useState(false)
@@ -256,6 +258,7 @@ export default function App() {
     setServerOnline(false)
     setLoggedIn(false)
     setMenuOpen(false)
+    setAsideCollapsed(false)
     setMeChecked(false) // §A5：换账号后对账门重置，下次恢复登录态必须重新过 /api/auth/me
     applyRoleGates()
     navigate('/')
@@ -330,6 +333,19 @@ export default function App() {
       setShortEnabled(!val)
       MessagePlugin.error('做空开关切换失败')
     }
+  }
+
+  // §ASIDE-TOGGLE 侧栏展开收起：menuOpen 驱动移动端抽屉，asideCollapsed 驱动桌面端宽度折叠；
+  // 两个状态同步翻转——同一颗汉堡按钮在两种布局下语义相反（移动端 open=展开，桌面端 collapsed=收起）。
+  function toggleAside() {
+    setMenuOpen((o) => !o)
+    setAsideCollapsed((c) => !c)
+  }
+
+  // §ASIDE-TOGGLE 关闭/导航后收起：移动端关抽屉，桌面端保持展开（collapsed=false）
+  function closeAside() {
+    setMenuOpen(false)
+    setAsideCollapsed(false)
   }
 
   // 处理 SSE 推送：scan 信号、重要消息提醒、单条新信号
@@ -609,8 +625,8 @@ export default function App() {
             {/*
              * 左侧状态区：汉堡按钮、量化活跃窗口指示、后端连通状态 */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 13 }}>
-              {/* 汉堡按钮：点击切换侧边栏显隐（移动端抽屉式） */}
-              <div className="hamburger" onClick={() => setMenuOpen((o) => !o)}><span></span><span></span><span></span></div>
+              {/* 汉堡按钮：PC 切换侧栏宽度折叠，移动端切换抽屉显隐 */}
+              <div className="hamburger" onClick={toggleAside} title="展开/收起侧栏"><span></span><span></span><span></span></div>
               {/* 量化活跃窗口指示：active=true 表示交易日 9:15-15:30（广州生产节点）引擎活跃；否则静默释放性能 */}
               <span>{activeWindow !== null && (activeWindow ? '🟢 量化活跃 9:15-15:30' : '🌙 静默释放')}</span>
               {/* 后端服务连通状态文字提示 */}
@@ -672,12 +688,12 @@ export default function App() {
             {/*
              * 中部主体：左侧侧边栏 + 右侧内容区（移动端侧栏折叠为抽屉） */}
             {/* 侧边栏：品牌 logo + 导航菜单 + 底部当前账号；menuOpen 控制移动端抽屉展开 */}
-            <aside className={'app-aside' + (menuOpen ? ' open' : '')}>
+            <aside className={'app-aside' + (menuOpen ? ' open' : '') + (asideCollapsed ? ' collapsed' : '')}>
               {/*
                * §F-17 移动端显式关闭按钮：汉堡在顶栏、层级低于侧栏（aside z-index 200），
                * 展开后会被盖住；这颗 ✕ 放在侧栏内部，层级高于侧栏自身，保证随时能收起。
                * English: explicit close button inside the drawer (above aside's stacking context). */}
-              <button type="button" className="sidebar-close" aria-label="关闭菜单" onClick={() => setMenuOpen(false)}>✕</button>
+              <button type="button" className="sidebar-close" aria-label="关闭菜单" onClick={closeAside}>✕</button>
               {/*
                * 品牌标识区：logo 文字 */}
               <div className="brand-logo">量仔</div>
@@ -687,7 +703,7 @@ export default function App() {
                 {/* 根据 navItems 渲染导航项，当前路由高亮；点击后跳转并收起抽屉 */}
                 {/*
                  * Menu 配置：value 取当前路由路径，选中项即导航并收起抽屉 */}
-                <Menu theme={theme === 'dark' ? 'dark' : 'light'} value={location.pathname} onChange={(v) => { navigate(v); setMenuOpen(false) }} style={{ width: '100%', background: 'transparent', borderRight: 'none' }}>
+                <Menu theme={theme === 'dark' ? 'dark' : 'light'} value={location.pathname} onChange={(v) => { navigate(v); closeAside() }} style={{ width: '100%', background: 'transparent', borderRight: 'none' }}>
                   {/* §UI-CLEAN 四组导航：每组内仍是一条 MenuItem，label/badge 与分组前逐字一致 */}
                   {/* §F-17：点「当前页」时 Menu onChange 不触发（值未变化），MenuItem 的 onClick 无条件收起抽屉 */}
                   {navGroups.map((group) => {
@@ -696,7 +712,7 @@ export default function App() {
                     return (
                       <Menu.MenuGroup key={group.title} title={group.title}>
                         {items.map((it) => (
-                          <Menu.MenuItem key={it.to} value={it.to} onClick={() => setMenuOpen(false)}>
+                          <Menu.MenuItem key={it.to} value={it.to} onClick={closeAside}>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                               {it.icon}
                               <span>{it.label}</span>
@@ -727,7 +743,7 @@ export default function App() {
             {/*
              * 移动端抽屉遮罩：menuOpen 为真时渲染全屏遮罩，点击即收起侧栏 */}
             {/* 移动端抽屉展开时，点击遮罩收起侧边栏 */}
-            {menuOpen && <div className="sidebar-overlay" onClick={() => setMenuOpen(false)} />}
+            {menuOpen && <div className="sidebar-overlay" onClick={closeAside} />}
             <main className="app-main">
               {/*
                * 右侧内容区：全局 ErrorBoundary > Suspense > Routes 三层包裹 */}
