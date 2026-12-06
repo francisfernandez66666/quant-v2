@@ -16,8 +16,14 @@ const API = process.env.E2E_API || 'http://127.0.0.1:18080'
 const ADMIN = { u: process.env.E2E_USER, p: process.env.E2E_PASS }
 const MEMBER = { u: process.env.E2E_USER2, p: process.env.E2E_PASS2 }
 
+// §UAT-FIXES-20261206 T-4 续：登录要过产品 10/min/IP 匿名频控，撞 429 等满一个窗口（61s）再重试一次。
+const LOGIN_429_BACKOFF_MS = 61000
 async function tokenOf(request, u, p) {
-  const r = await request.post(API + '/api/auth/login', { data: { username: u, password: p } })
+  let r = await request.post(API + '/api/auth/login', { data: { username: u, password: p } })
+  if (r.status() === 429) {
+    await new Promise((resolve) => setTimeout(resolve, LOGIN_429_BACKOFF_MS))
+    r = await request.post(API + '/api/auth/login', { data: { username: u, password: p } })
+  }
   expect(r.status(), `${u} 登录`).toBe(200)
   const j = await r.json()
   expect(j.token, `${u} 登录回包含 token`).toBeTruthy()

@@ -12,6 +12,15 @@ const BASE = process.env.E2E_BASE_URL || 'http://localhost:5173'
 
 export default defineConfig({
   testDir: './e2e',
+  // ── §UAT-FIXES-20261206 T-4 续（2026-12-06 实测锤出）──
+  // 登录 429 退避在 helper 里必须真等满 61s（产品匿名登录频控窗口是 1 分钟），
+  // 而 Playwright 缺省单测超时只有 30s ⇒ 退避路径必然以 "Test timeout of 30000ms exceeded"
+  // 收尾，等于重试从来没生效过（本轮全量 e2e 在「§AUDIT-UNIFY 权限」腿实测复现）。
+  // 这里把单测超时抬到 120s：61s 退避 + 一次重试 + 用例本体都放得下。
+  // 只影响测试节奏，不改任何产品判据与断言。
+  // English: T-4 follow-up — the 61s 429 backoff cannot fit the default 30s test timeout,
+  // so the retry path always died with a timeout; raise per-test budget to 120s.
+  timeout: 120_000,
   fullyParallel: false,
   // §BYTE-UAT 2026-10-22：整套只对着一个 UAT 栈跑，而用例普遍会改写服务端共享配置
   // （/api/config/qmt 的预算/帽、战法开关、删除类操作）。fullyParallel:false 只串行化同一文件内，
@@ -27,7 +36,8 @@ export default defineConfig({
     headless: !process.env.PW_HEADED,
   },
   projects: [
-    // setup：仅登录一次并落 storageState，规避后端 5/min 匿名登录频控（避免多用例各自登录触发 429 假失败）
+    // setup：仅登录一次并落 storageState，规避后端匿名登录频控（避免多用例各自登录触发 429 假失败）
+    // 频控真值是 10/min/IP（internal/server/server.go 的 limiter.allow），旧注释写 5/min 已过期。
     { name: 'setup', testMatch: /auth\.setup\.mjs/ },
     {
       name: 'chromium',

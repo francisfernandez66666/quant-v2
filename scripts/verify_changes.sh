@@ -36052,10 +36052,27 @@ if grep -q "page.locator('tr', { hasText: uname })" web/e2e/uat_full.spec.mjs; t
 	fail306 "T-3 裸行定位回潮（§306 ⑦）"
 fi
 
-# ⑧ T-4：e2e 登录 429 退避（正锁两件）+ 产品频控阈值仍 10/min（负锁，防误改削弱防爆破）
+# ⑧ T-4：e2e 登录 429 退避（正锁十件 + 超时预算不变量）+ 产品频控阈值仍 10/min（负锁，防误改削弱防爆破）
+# 每条腿都锁三件：常量在、429 分支在、真的等满窗口（只锁常量名挡不住"把分支删了"）。
 CNT306=$((CNT306 + 1))
 grep -q "LOGIN_429_BACKOFF_MS" web/e2e/uat_full.spec.mjs || fail306 "T-4 退避常量缺席（§306 ⑧）"
 grep -q "status() === 429" web/e2e/uat_full.spec.mjs || fail306 "T-4 429 捕获缺席（§306 ⑧）"
+grep -q "setTimeout(r, LOGIN_429_BACKOFF_MS)" web/e2e/uat_full.spec.mjs || fail306 "T-4 API 腿未真退避（§306 ⑧）"
+grep -q "waitForTimeout(LOGIN_429_BACKOFF_MS)" web/e2e/uat_full.spec.mjs || fail306 "T-4 UI 腿未真退避（§306 ⑧）"
+# setup 是全量 e2e 的总闸：它 429 则整套用例连启动都起不来（2026-12-06 全量实跑补的腿）。
+grep -q "LOGIN_429_BACKOFF_MS" web/e2e/auth.setup.mjs || fail306 "T-4 setup 退避常量缺席（§306 ⑧）"
+grep -q "status() !== 429" web/e2e/auth.setup.mjs || fail306 "T-4 setup 429 分支缺席（§306 ⑧）"
+grep -q "waitForTimeout(LOGIN_429_BACKOFF_MS)" web/e2e/auth.setup.mjs || fail306 "T-4 setup 未真退避（§306 ⑧）"
+# 另外两个自己换 token 的 spec 同样会撞频控（friend_leg 一条腿要连换好几把）。
+grep -q "status() === 429" web/e2e/friend_leg.spec.mjs || fail306 "T-4 friend_leg 429 分支缺席（§306 ⑧）"
+grep -q "setTimeout(resolve, LOGIN_429_BACKOFF_MS)" web/e2e/friend_leg.spec.mjs || fail306 "T-4 friend_leg 未真退避（§306 ⑧）"
+grep -q "status() === 429" web/e2e/x_account_scope.spec.mjs || fail306 "T-4 x_account_scope 429 分支缺席（§306 ⑧）"
+grep -q "setTimeout(resolve, LOGIN_429_BACKOFF_MS)" web/e2e/x_account_scope.spec.mjs || fail306 "T-4 x_account_scope 未真退避（§306 ⑧）"
+# 不变量：单测超时必须大于 61s 退避窗口，否则重试路径只会以 "Test timeout" 收尾
+# （Playwright 缺省 30s 就是这形状——2026-12-06 全量 e2e 实测锤出，重试等于没生效）。
+PW_TIMEOUT_MS=$(grep -oE '^[[:space:]]*timeout: [0-9_]+' web/playwright.config.mjs | head -1 | grep -oE '[0-9_]+' | tr -d '_') || true
+[ -n "${PW_TIMEOUT_MS:-}" ] && [ "${PW_TIMEOUT_MS:-0}" -gt 61000 ] \
+	|| fail306 "Playwright 单测超时未覆盖 61s 退避（§306 ⑧）"
 grep -q 'allow("login|"+clientIP(r), 10, time.Minute)' internal/server/server.go \
 	|| fail306 "T-4 登录频控阈值被改（§306 ⑧）"
 
@@ -36100,6 +36117,26 @@ grep -q 'mock.patch.object(self.mod.subprocess, "run"' qmt_gateway/tests/test_ca
 if grep -qE '^[[:space:]]*self\.mod\.subprocess\.run[[:space:]]*=' qmt_gateway/tests/test_carrier_multitenant_20261202.py; then
 	fail306 "共享 subprocess.run 被裸赋值（§306 ⑭）"
 fi
+
+# ⑮ §PAPER-STATE-FRESH（2026-12-06 全量 e2e 锤出的**真产品缺陷**，不是夹具滞后）：
+#    /api/paper/state 有 10s 每账号 TTL 缓存，而写口落库后从不失效缓存 ⇒ 页面 load() 拿到旧
+#    enabled，渲染「未启用（rules.paper.enabled）」并把持仓表清空（该页无轮询兜底）；而
+#    /api/paper/positions 明明有仓（e2e 现场：state.enabled=false + 当前持仓(0) vs 400/100 股）。
+#    判据三件：① 整表失效函数在册；② handleSetPaperConfig **函数体**里真的调它——配置经
+#    Registry.SetPaperConfig 扩散到所有已建账号引擎，只失效本人会让其他账号继续读旧帧（负锁）；
+#    ③ 行为腿跑通：保存 enabled 后立刻读 state 必须反映新值（同账号写后读一致）。
+#    ★ 行为腿只读本账号，把写口换成 per-uid 失效它**不会红**——"写口必须调整表"这条只由 ② 的
+#      函数体结构锁盯住，别因为"用例绿了"就把 ② 删掉或放宽（这正是 2026-12-06 那枚缺陷的形状）。
+CNT306=$((CNT306 + 1))
+grep -q "func invalidatePaperStateCacheAll()" internal/server/paper.go \
+	|| fail306 "PAPER-STATE-FRESH 整表失效函数缺席（§306 ⑮）"
+awk '/func \(s \*Server\) handleSetPaperConfig\(/{f=1} f{print} f&&/^}$/{exit}' internal/server/paper_config.go \
+	| grep -q "invalidatePaperStateCacheAll()" \
+	|| fail306 "配置写口未整表失效缓存（§306 ⑮）"
+grep -q "TestPaperStateFreshAfterConfigWrite" internal/server/paper_state_fresh_20261206_test.go 2>/dev/null \
+	|| fail306 "PAPER-STATE-FRESH 用例缺席（§306 ⑮）"
+go test ./internal/server -run 'TestPaperStateFreshAfterConfigWrite|TestPaperStateCacheInvalidateAll' -count=1 >/dev/null 2>&1 \
+	|| fail306 "PAPER-STATE-FRESH 用例红（§306 ⑮）"
 
 [ "${B306_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §306 §UAT-FIXES-20261206 锁通过（累计判定点 ${CNT306}）"

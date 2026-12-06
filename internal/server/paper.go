@@ -84,6 +84,31 @@ var paperStateCache = struct {
 	m map[string]paperStateCacheEntry
 }{m: map[string]paperStateCacheEntry{}}
 
+// invalidatePaperStateCache 丢弃某账号的 /api/paper/state 读缓存。
+// §PAPER-STATE-FRESH（2026-12-06 UAT 全量 e2e 锤出）：10s TTL 缓存只该服务"没发生写入"的重复读，
+// 写口落库后必须立刻失效——否则刚保存的 enabled/资金池读数会被旧帧盖回去。现场形态：
+// 开启模拟盘后页面仍显示「未启用（rules.paper.enabled）」并把持仓表清空，直到缓存过期或下一条
+// SSE（本页没有轮询兜底，用户视角就是"开了没用"）。缓存键与 handlePaperState 完全同源
+// （requestUserID），跨账号写口（如纸面补回）要把目标账号也一起失效。
+// English: drop the per-uid /api/paper/state cache entry after any paper write; a 10s stale
+// `enabled`/stats frame otherwise masks the write (and the paper page has no polling fallback).
+func invalidatePaperStateCache(uid string) {
+	paperStateCache.Lock()
+	delete(paperStateCache.m, uid)
+	paperStateCache.Unlock()
+}
+
+// invalidatePaperStateCacheAll 清空所有账号的 /api/paper/state 读缓存。
+// 用于**跨账号生效**的写口：handleSetPaperConfig 保存后经 Registry.SetPaperConfig 扩散到所有已建
+// 账号引擎（enabled/auto_sell/帽全部换掉），只失效本人会让其他账号继续读旧帧。
+// English: clears every per-uid /api/paper/state entry for writes that propagate across accounts
+// (paper config is spread to all created engines by Registry.SetPaperConfig).
+func invalidatePaperStateCacheAll() {
+	paperStateCache.Lock()
+	paperStateCache.m = map[string]paperStateCacheEntry{}
+	paperStateCache.Unlock()
+}
+
 func (s *Server) handlePaperState(w http.ResponseWriter, r *http.Request) {
 	uid := requestUserID(r)
 	paperStateCache.Lock()
@@ -388,6 +413,7 @@ func (s *Server) handlePaperBuy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	invalidatePaperStateCache(requestUserID(r)) // 写后读一致：下一帧 state 必须反映新持仓/池余量
 	writeJSON(w, 200, map[string]interface{}{"ok": true})
 }
 
@@ -458,6 +484,8 @@ func (s *Server) handlePaperAdjust(w http.ResponseWriter, r *http.Request) {
 	}
 	opslog.Audit("paper_adjust", userIDFor(r), target,
 		fmt.Sprintf("code=%s qty=%d price=%.2f reason=%s", code, req.Qty, req.Price, reason))
+	// 跨账号写口：失效的是**被改账的那个账号**（target），不是调用者。
+	invalidatePaperStateCache(target)
 	writeJSON(w, 200, map[string]any{
 		"status": "ok", "account_id": target, "code": code,
 		"qty": req.Qty, "price": req.Price, "positions": pe.Positions(),
@@ -613,6 +641,7 @@ func (s *Server) handlePaperSell(w http.ResponseWriter, r *http.Request) {
 			left = p.Qty
 		}
 	}
+	invalidatePaperStateCache(requestUserID(r)) // 写后读一致：state 里的池余量/统计不得停在卖出前
 	writeJSON(w, 200, map[string]interface{}{
 		"ok":        true,
 		"sold":      held - left,
@@ -653,6 +682,7 @@ func (s *Server) handlePaperShortOpen(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	invalidatePaperStateCache(requestUserID(r))                       // 写后读一致：做空权益/现金不得停在开仓前
 	writeJSON(w, 200, map[string]interface{}{"ok": true, "qty": qty}) // qty=开仓手数回显
 }
 
@@ -679,6 +709,7 @@ func (s *Server) handlePaperShortCover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	invalidatePaperStateCache(requestUserID(r))                            // 写后读一致：做空权益/已实现盈亏不得停在回买前
 	writeJSON(w, 200, map[string]interface{}{"ok": true, "realized": pnl}) // realized=本次平仓已实现盈亏
 }
 
@@ -711,6 +742,7 @@ func (s *Server) handlePaperPoolReset(w http.ResponseWriter, r *http.Request) {
 	pe.ResetPool(req.Pool) // 引擎侧只清该池：平仓回池现金、清池级持久化，其余池不动
 	// §F2-20261114：破坏性动作落审计（按账号归属，审计目标带池名）。
 	opslog.Audit("destructive_write", auditActorID(r), "paper/pool/reset", "pool="+req.Pool)
+	invalidatePaperStateCache(requestUserID(r)) // 写后读一致：池现金/持仓必须立刻重算
 	writeJSON(w, 200, map[string]interface{}{"ok": true, "pool": req.Pool})
 }
 
@@ -789,6 +821,7 @@ func (s *Server) handlePaperPoolConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	invalidatePaperStateCache(requestUserID(r)) // 写后读一致：上限/池分配/池规则不得停在保存前
 	writeJSON(w, 200, map[string]interface{}{"ok": true})
 }
 
@@ -854,6 +887,7 @@ func (s *Server) handlePaperReset(w http.ResponseWriter, r *http.Request) {
 	// §F2-20261114：破坏性动作落审计（谁在什么时候清了/注入了哪个账号的模拟盘）。
 	opslog.Audit("destructive_write", auditActorID(r), "paper/reset",
 		fmt.Sprintf("deposit=%.2f reset_to=%.2f max_positions=%d", req.InitialCapital, req.ResetTo, req.MaxPositions))
+	invalidatePaperStateCache(requestUserID(r)) // 写后读一致：清盘/注资后 state 不得回放旧帧
 	// 回显落库后的最终配置，前端据此刷新资金/上限显示。
 	writeJSON(w, 200, map[string]interface{}{
 		"ok":              true,

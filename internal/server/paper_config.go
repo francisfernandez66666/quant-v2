@@ -162,6 +162,9 @@ func (s *Server) handleSetPaperConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[paper] §F-4 账号 %s 撮合配置已热更新: enabled=%v auto_sell=%v fixed=%.0f max_pos=%d short_cap=%.0f",
 		uid, pc.Enabled, pc.AutoSell, pc.FixedAmount, pc.MaxPositions, pc.ShortCapital)
+	// §PAPER-STATE-FRESH：热同步经 Registry.SetPaperConfig 扩散到**所有已建账号引擎**，
+	// 因此必须整表失效——只失效本人会让其他账号继续拿到旧 enabled（页面显示「未启用」并清空持仓）。
+	invalidatePaperStateCacheAll()
 	// 审计留痕（adminMiddleware 正常保证 user 非空；直调测试路径下防御 nil）。
 	actor := ""
 	if u := userFromContext(r); u != nil {
@@ -203,6 +206,8 @@ func (s *Server) syncPaperSizing(target string) {
 	}
 	log.Printf("[paper] §DYN-SIZE-v3 模拟盘预算口径已热更新: budget_mode=%s sizing_enabled=%v shadow=%v",
 		pc.BudgetMode, pc.SizingEnabled, pc.SizingShadow)
+	// 同一份模板配置扩散到所有账号引擎 ⇒ state 缓存整表失效（与 handleSetPaperConfig 同源）。
+	invalidatePaperStateCacheAll()
 }
 
 // paperRiskGate §F-4（2026-11-01）：取某账号的 qmt.risk_gate，供纸面装配使用。

@@ -27,8 +27,15 @@ async function tokenOf(page) {
 }
 
 // loginToken 用指定账号现换一把 token（权限面用例需要"另一种身份"，不能复用 admin 会话）。
+// §UAT-FIXES-20261206 T-4 续：本文件也会连着换好几把 token，同样要过产品 10/min/IP 的匿名登录频控；
+// 撞 429 就等满一个窗口（61s）再换一次，避免整条腿因"测试自己太密"假红（频控阈值不动）。
+const LOGIN_429_BACKOFF_MS = 61000
 async function loginToken(request, username, password) {
-  const r = await request.post(API + '/api/auth/login', { data: { username, password } })
+  let r = await request.post(API + '/api/auth/login', { data: { username, password } })
+  if (r.status() === 429) {
+    await new Promise((resolve) => setTimeout(resolve, LOGIN_429_BACKOFF_MS))
+    r = await request.post(API + '/api/auth/login', { data: { username, password } })
+  }
   expect(r.status(), `${username} 登录必须 200`).toBe(200)
   const tk = (await r.json()).token
   expect(tk, `${username} 登录响应含 token`).toBeTruthy()
