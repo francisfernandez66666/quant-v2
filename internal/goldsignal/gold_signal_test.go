@@ -369,6 +369,56 @@ func TestMacroBiasRegimeRules(t *testing.T) {
 	}
 }
 
+// TestNFPSurpriseFold §GOLD-NFP：非农只兜底不覆盖，且必须经过 regime 闸门。
+func TestNFPSurpriseFold(t *testing.T) {
+	cases := []struct {
+		name     string
+		nfp      string
+		rate     string
+		usd      string
+		regime   string
+		wantNFP  string
+		wantRate string
+		wantBias string
+	}{
+		{"强非农兜底看空", "高于预期", "未知", "未知", "real_rate", "高于预期", "上行", "bearish"},
+		{"弱非农但美元未知→观望", "低于预期", "未知", "未知", "real_rate", "低于预期", "下行", "neutral"},
+		{"弱非农+美元贬值→看多", "低于预期", "未知", "贬值", "real_rate", "低于预期", "下行", "bullish"},
+		{"强非农不覆盖LLM明确下行", "高于预期", "下行", "贬值", "real_rate", "高于预期", "下行", "bullish"},
+		{"弱非农不覆盖LLM明确上行", "低于预期", "上行", "未知", "real_rate", "低于预期", "上行", "bearish"},
+		{"符合预期不折算", "符合预期", "未知", "未知", "real_rate", "符合预期", "未知", "neutral"},
+		{"越界值归未知", "乱写", "未知", "未知", "real_rate", "未知", "未知", "neutral"},
+		{"credit闸门压过强非农", "高于预期", "未知", "贬值", "credit", "高于预期", "上行", "bullish"},
+	}
+	for _, c := range cases {
+		got := NormalizeMacro(MacroSnapshot{
+			NFPSurprise: c.nfp, RealRateDirection: c.rate,
+			USD: c.usd, Regime: c.regime,
+		}, cntime.Now())
+		if got.NFPSurprise != c.wantNFP || got.RealRateDirection != c.wantRate || got.Bias != c.wantBias {
+			t.Errorf("%s: nfp=%s rate=%s bias=%s; want nfp=%s rate=%s bias=%s",
+				c.name, got.NFPSurprise, got.RealRateDirection, got.Bias,
+				c.wantNFP, c.wantRate, c.wantBias)
+		}
+	}
+}
+
+// TestNFPSurpriseFoldIdempotent 同一快照连续归一两遍不重复改方向；降级快照显式未知。
+func TestNFPSurpriseFoldIdempotent(t *testing.T) {
+	first := NormalizeMacro(MacroSnapshot{
+		NFPSurprise: "高于预期", RealRateDirection: "未知",
+		USD: "未知", Regime: "real_rate",
+	}, cntime.Now())
+	second := NormalizeMacro(first, cntime.Now())
+	if first.RealRateDirection != "上行" || second.RealRateDirection != first.RealRateDirection ||
+		first.Bias != second.Bias {
+		t.Fatalf("折算应幂等：first=%+v second=%+v", first, second)
+	}
+	if got := JudgeMacro(context.Background(), nil, nil); got.NFPSurprise != "未知" {
+		t.Fatalf("降级快照非农字段应为未知：%+v", got)
+	}
+}
+
 // TestWarNeverImpliesBullish 战争不直接看多 + 方向未知时 neutral。
 func TestWarNeverImpliesBullish(t *testing.T) {
 	// War=true + 实际上行 → inflation_drag 且 bias 不上调。

@@ -122,6 +122,9 @@ type MacroSnapshot struct {
 	Regime            string `json:"regime"`     // real_rate / credit / mixed / unknown
 	Bias              string `json:"bias"`       // bullish / bearish / neutral
 	Summary           string `json:"summary"`
+	// NFPSurprise 非农意外程度（§GOLD-NFP）：只由 LLM 从新闻抽取，
+	// 经 applyNFPSurprise 折算到 real_rate_direction，绝不直接写 bias。
+	NFPSurprise string `json:"nfp_surprise,omitempty"` // 高于预期/低于预期/符合预期/未知
 	// DegradedReason §GOLD-BIAS-SPLIT（2026-12-03）：宏观降级的**子因**枚举。
 	// 旧实现只给一句"资讯判断暂不可用"，四种完全不同的故障（没配 LLM / 没新闻 /
 	// 调用失败 / 解析失败）在屏上是同一张脸，排查只能靠猜。空串=未降级。
@@ -173,7 +176,8 @@ func init() {
 	latestMacro.Store(MacroSnapshot{
 		RateStance: "未知", RealRateDirection: "未知", USD: "未知",
 		WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
-		Summary: "资讯判断暂不可用", AsOf: time.Now(),
+		NFPSurprise: "未知",
+		Summary:     "资讯判断暂不可用", AsOf: time.Now(),
 	})
 	latestReadout.Store(GoldReadout{})
 }
@@ -776,7 +780,8 @@ const goldMacroSystemPrompt = `你是黄金宏观分析的结构化抽取器，�
 字段：rate_stance(加息/降息/维持/未知)、real_rate_direction(上行/下行/未知，指10年期TIPS实际利率方向)、
 usd(升值/贬值/未知)、war(true/false，是否有国家战争或重大军事冲突)、
 war_impact(risk_on/inflation_drag/unknown)、regime(real_rate/credit/mixed/unknown)、
-summary(简短结论)、bias(bullish/bearish/neutral)。
+summary(简短结论)、bias(bullish/bearish/neutral)、
+nfp_surprise(高于预期/低于预期/符合预期/未知，指美国非农就业数据的意外程度)。
 
 硬规则：
 1. rate_stance 只是政策标签，不能单独决定方向；真正的锚是 real_rate_direction。
@@ -787,7 +792,8 @@ summary(简短结论)、bias(bullish/bearish/neutral)。
    无法判断=mixed 或 unknown；不得按年份硬编码。
 4. credit 下即使实际利率上行也可以不跌；usd=升值 时 bias=neutral。
 5. 出现流动性冲击、保证金追缴、央行慢钱与ETF快钱节奏错位时，summary 必须以 [流动性冲击] 开头。
-6. 任何字段无法从新闻确认，一律填"未知"/false/unknown，不得臆造方向。`
+6. 任何字段无法从新闻确认，一律填"未知"/false/unknown，不得臆造方向。
+7. nfp_surprise 只许通过降息预期折算成 real_rate_direction：高于预期→就业强→降息预期降温→实际利率偏上行；低于预期→就业弱→降息预期升温→实际利率偏下行；不得直接写 bias；新闻未提及填"未知"。`
 
 // JudgeMacro 从新闻文本经 LLM 抽取 MacroSnapshot；LLM 不可用时全未知降级（§5.4）。
 // llmClient 为 nil 时不 panic，直接返回降级快照；原批次留队重试由调用方负责。
@@ -796,7 +802,8 @@ func JudgeMacro(ctx context.Context, llmClient *llm.Client, news []data.NewsItem
 	degraded := MacroSnapshot{
 		RateStance: "未知", RealRateDirection: "未知", USD: "未知",
 		WarImpact: "unknown", Regime: "unknown", Bias: "neutral",
-		Summary: "资讯判断暂不可用", AsOf: now, DegradedReason: "llm_nil",
+		NFPSurprise: "未知",
+		Summary:     "资讯判断暂不可用", AsOf: now, DegradedReason: "llm_nil",
 	}
 	if llmClient == nil {
 		return degraded
@@ -873,6 +880,10 @@ func NormalizeMacro(in MacroSnapshot, now time.Time) MacroSnapshot {
 	if !oneOf(out.Bias, "bullish", "bearish", "neutral") {
 		out.Bias = "neutral"
 	}
+	// §GOLD-NFP：非农意外越界一律归未知，防止 LLM 自由发挥的字符串污染折算链。
+	if !oneOf(out.NFPSurprise, "高于预期", "低于预期", "符合预期", "未知") {
+		out.NFPSurprise = "未知"
+	}
 	// WarImpact 硬规则：方向未知时必须 unknown，不得默认按避险看多。
 	if out.War {
 		switch {
@@ -888,8 +899,23 @@ func NormalizeMacro(in MacroSnapshot, now time.Time) MacroSnapshot {
 		out.WarImpact = "unknown"
 	}
 	// Bias 由 Regime + 实际利率方向 + 美元重新判定（§5.3 规则表），不让 LLM 自由发挥。
+	// §GOLD-NFP：非农只在关键字段"未知"时兜底补填，必须在 decideBias 之前调用。
+	out = applyNFPSurprise(out)
 	out.Bias = decideBias(out)
 	return out
+}
+
+// applyNFPSurprise 把非农意外折算为实际利率方向；仅在 real_rate_direction 为"未知"时兜底。
+// 非农不进 decideBias——这是"间接影响"的关键：它只改中间变量，不改方向规则。
+// 幂等：同一快照连续走两遍不会重复改方向（首遍已把"未知"替换掉）。
+func applyNFPSurprise(m MacroSnapshot) MacroSnapshot {
+	if m.NFPSurprise == "高于预期" && m.RealRateDirection == "未知" {
+		m.RealRateDirection = "上行"
+	}
+	if m.NFPSurprise == "低于预期" && m.RealRateDirection == "未知" {
+		m.RealRateDirection = "下行"
+	}
+	return m
 }
 
 // oneOf 判断字符串是否在允许集合内。
