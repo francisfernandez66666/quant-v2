@@ -803,6 +803,11 @@ export default function Admin() {
         )}
       </Card>
 
+      {/* §UAT-FIXES-20261206 T-3：账号列表卡外包一层带 testid 的容器——平台运营者视图下同一用户
+          也出现在下方「黄金实盘白名单」表（同样渲染 username），e2e 的 `locator('tr',{hasText})`
+          会双命中触发 strict 违规；夹具按此 testid 限定到本表。TDesign Card 不透传 data-* 属性，
+          故用原生 div 承载。 */}
+      <div data-testid="admin-user-table">
       <Card title="账号列表" style={{ marginBottom: 12 }}
         // §U-5 卡片右上角：僵尸账号清理入口（先预览后确认，非破坏式两步）
         actions={
@@ -822,6 +827,7 @@ export default function Admin() {
             onChange: (pi) => setUserPage((p) => ({ ...p, current: pi.current ?? p.current, pageSize: pi.pageSize ?? p.pageSize })) }}
         />
       </Card>
+      </div>
 
       {/* ── §GOLD-ACCOUNT-SWITCH 黄金实盘平台白名单（仅平台运营者可见）── */}
       {platform && (

@@ -135,10 +135,14 @@ for (const [label, path] of MENUS) {
 }
 
 // ── S18 深链刷新（SPA fallback）──
+// 注意：同文档 hash 导航 page.goto 解析为 null（Playwright 契约），此时没有 HTTP Response 可读；
+// 深链刷新的真实意图是「整页重载后仍能渲染」，所以显式 reload 一次并只读 body/URL，不再对 null 读 .status()。
 await step(`S${i++} 深链直接刷新 /#/quant`, async () => {
-  const r = await page.goto(BASE + '/#/quant', { waitUntil: 'domcontentloaded', timeout: 30000 })
+  await page.goto(BASE + '/#/quant', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null)
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null)
   await page.waitForTimeout(1200)
-  return { http: r.status(), bodyLen: (await page.locator('body').innerText()).length }
+  const bodyLen = (await page.locator('body').innerText()).length
+  return { url: page.url(), bodyLen, whiteScreen: bodyLen < 30 }
 })
 
 // ── S19 退出登录 ──

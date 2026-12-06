@@ -53,6 +53,14 @@ def build_sandbox(out_dir):
 
 
 def load_module(path, name):
+    """加载构建产物模块；产物缺失时显式报「构建未产出」而不是 NoneType 解引用（G-07）。
+
+    构建器并发跑时可能超时/被饿死而不打印 artifact=，此时 path 为空串——直接进
+    spec_from_file_location 会抛 TypeError（NoneType），把基础设施问题伪装成产品缺陷。
+    English: fails loudly when the builder produced no artifact.
+    """
+    if not path or not os.path.exists(path):
+        raise AssertionError("artifact 缺失：%r" % path)
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

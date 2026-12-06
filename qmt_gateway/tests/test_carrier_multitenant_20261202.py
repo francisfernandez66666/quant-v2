@@ -645,11 +645,17 @@ class CarrierCritRelayTest(unittest.TestCase):
         self.mod.persist_account_state = lambda uid, w: None
         early = "HOTRELOAD_HELD n=2 codes=600580"
         body = "\n".join([early] + ["filler %d" % i for i in range(30)])
-        self.mod.subprocess.run = mock.Mock(
-            return_value=mock.Mock(returncode=0, stdout=body, stderr=""))
-        buf = io.StringIO()
-        with mock.patch("sys.stdout", buf):
-            rc = self.mod.bake_one("u_x", 60, [])
+        # §TEST-ISOLATION（2026-12-06 UAT 复核顺手修）：这里必须用 mock.patch.object 而**不能**
+        # 直接给 `self.mod.subprocess.run` 赋值——热更模块里的 `subprocess` 就是全局模块对象，
+        # 直接赋值等于把整个测试进程的 subprocess.run 永久换成 Mock，之后所有跑构建器/CLI 的
+        # 用例（replay / close_gate / friend_package / local_executor / wiring…）都会拿到空
+        # stdout 而假红（实测全量 pytest 32 failed / 274 errors，单文件跑全绿就是这个原因）。
+        # English: patch the shared subprocess.run only inside the with-block so it is restored.
+        with mock.patch.object(self.mod.subprocess, "run", mock.Mock(
+                return_value=mock.Mock(returncode=0, stdout=body, stderr=""))):
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = self.mod.bake_one("u_x", 60, [])
         self.assertEqual(rc, 0)
         self.assertIn(early, buf.getvalue(),
                       "关键腿读数必须在 bake_one 里被转发（否则 tail-8 把它吃掉）")

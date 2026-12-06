@@ -22,6 +22,30 @@ from store import Store  # noqa: E402
 from gateway import Gateway, _Handler  # noqa: E402
 from broker import QueuedBroker  # noqa: E402
 from http.server import ThreadingHTTPServer  # noqa: E402
+from datetime import datetime  # noqa: E402
+from unittest import mock  # noqa: E402
+
+# G-08（2026-12-06 UAT 复核）：撤单判据 `QueuedBroker.cancel → broker._now_cn_minutes()` 读真实
+# 北京时间，而 09:20–09:30 / 14:57–15:00 是禁撤窗——测试恰好在这两段跑就会拿到「窗口拦截」⇒ 假红
+# （首跑 09:25:52 三条红、09:29:59 复跑全绿就是这条）。这里把「当前时刻」钉到 10:30（沿用
+# test_internal_strategy_sandbox 的 _MID_SESSION 先例），**只注入时钟，产品判据与断言一字未改**。
+# English: freezes the no-cancel-window clock at mid-session so the cancel tests are time-independent.
+_MID_SESSION = datetime(2026, 10, 28, 10, 30)
+_MID_SESSION_MINUTES = _MID_SESSION.hour * 60 + _MID_SESSION.minute
+_clock_patch = None
+
+
+def setUpModule():
+    """整模块把禁撤窗口判据的时钟钉在 10:30（不在任何禁撤窗内）。"""
+    global _clock_patch
+    _clock_patch = mock.patch("broker._now_cn_minutes", return_value=_MID_SESSION_MINUTES)
+    _clock_patch.start()
+
+
+def tearDownModule():
+    """撤销时钟注入，避免污染同进程的其他测试文件。"""
+    if _clock_patch is not None:
+        _clock_patch.stop()
 
 
 def new_db_path():

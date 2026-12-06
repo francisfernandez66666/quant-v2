@@ -5,7 +5,7 @@ name: ci
 
 on:
   push:
-    branches: [main, enhanced]
+    branches: [main, enhanced, diversity]
   pull_request:
 
 jobs:

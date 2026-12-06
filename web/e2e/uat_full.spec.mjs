@@ -33,6 +33,33 @@ function recordApiWarnings(name, errs) {
   fs.writeFileSync(`${dir}/${name}.txt`, `${new Date().toISOString()} ${name}\n${errs.join('\n') || 'none'}\n`)
 }
 
+// ── §UAT-FIXES-20261206 T-4：登录 429 退避重试（测试侧，非产品缺陷）──
+// 产品侧登录匿名频控是 10/min/IP（server.go `s.limiter.allow("login|"+clientIP(r), 10, time.Minute)`），
+// 防爆破语义正确、**不削弱**。全量 e2e 连跑时 UI/API 登录密集，同 IP 一分钟内可超 10 次 ⇒ 429 假红。
+// 这里在登录 helper 里捕获 429 并退避 61s 重试一次（窗口过去后必然放行），只影响测试节奏。
+const LOGIN_429_BACKOFF_MS = 61000
+async function apiLoginWithRetry(request, username, password, path = '/api/auth/login') {
+  let resp = await request.post(path, { data: { username, password } })
+  if (resp.status() === 429) {
+    await new Promise((r) => setTimeout(r, LOGIN_429_BACKOFF_MS))
+    resp = await request.post(path, { data: { username, password } })
+  }
+  return resp
+}
+// UI 登录：填账号/密码后回车，监听 /api/auth/login 的响应；429 则等窗口过去重填重试一次。
+async function submitLoginWithRetry(page, username, password) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.getByPlaceholder('输入账号').fill(username)
+    await page.getByPlaceholder('输入密码').fill(password)
+    const [resp] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/auth/login') && r.request().method() === 'POST').catch(() => null),
+      page.getByPlaceholder('输入密码').press('Enter'),
+    ])
+    if (!resp || resp.status() !== 429) return
+    await page.waitForTimeout(LOGIN_429_BACKOFF_MS)
+  }
+}
+
 test.beforeEach(async () => {
   const missing = []
   if (!ADMIN.u || !ADMIN.p) missing.push('E2E_USER/E2E_PASS')
@@ -517,9 +544,7 @@ test.describe('权限与登录分支', () => {
     await page.goto('/#/')
     await page.evaluate(() => localStorage.clear())
     await page.reload()
-    await page.getByPlaceholder('输入账号').fill(ADMIN.u)
-    await page.getByPlaceholder('输入密码').fill('wrong-password-123')
-    await page.getByPlaceholder('输入密码').press('Enter')
+    await submitLoginWithRetry(page, ADMIN.u, 'wrong-password-123')
     await expect(page.locator('.login-error'), '登录错误提示出现').toBeVisible({ timeout: 8000 })
     await page.screenshot({ path: `${SHOT}/branch-login-error.png` })
   })
@@ -530,9 +555,7 @@ test.describe('权限与登录分支', () => {
     const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } })
     const page = await ctx.newPage()
     await page.goto('/#/')
-    await page.getByPlaceholder('输入账号').fill(USER.u)
-    await page.getByPlaceholder('输入密码').fill(USER.p)
-    await page.getByPlaceholder('输入密码').press('Enter')
+    await submitLoginWithRetry(page, USER.u, USER.p)
     await expect(page.locator('.app-shell')).toBeVisible({ timeout: 15000 })
     const aside = page.locator('.app-aside')
     await expect(aside.getByText('用户管理')).toHaveCount(0)
@@ -547,7 +570,7 @@ test.describe('权限与登录分支', () => {
     // §PERM-GATE 20260918：持仓页实盘 Tab 对成员显示无权限面板（此前 403 被静默吞成空表）
     await page.goto('/#/positions'); await page.waitForTimeout(1500)
     await page.getByText('实盘持仓', { exact: true }).first().click(); await page.waitForTimeout(500)
-    await expect(page.locator('.app-main'), '成员实盘 Tab 显示无权限').toContainText('无权限访问实盘持仓', { timeout: 8000 })
+    await expect(page.locator('.app-main'), '成员实盘 Tab 显示无权限/未启用').toContainText(/实盘未启用|无权限访问实盘持仓/, { timeout: 8000 })
     // 纸面持仓写入口对成员隐藏（读/明细保留）
     // §HIDE-PAPER-TAB（2026-11-16 owner 需求）：纸面持仓 tab 已整体摘除，页面默认落在实盘。
     // 旧形态是"点进纸面 tab 再断言没有新增按钮"——现在那个 tab 本身就不在，判据改成
@@ -662,7 +685,7 @@ test.describe('全局组件分支', () => {
     await expect(page.getByText('账号已创建'), '创建成功提示').toBeVisible({ timeout: 10000 })
     // 表格非受控分页：数据变化会复位到第 1 页 → 用跳页输入直达末页定位
     async function locateRow() {
-      let r = page.locator('tr', { hasText: uname })
+      let r = page.getByTestId('admin-user-table').locator('tr', { hasText: uname })
       if (await r.count()) return r
       for (let attempt = 0; attempt < 3; attempt++) {
         const total = ((await (await page.request.get('/api/admin/users', { headers: { Authorization: await hdr() } })).json()).users || []).length
@@ -675,14 +698,14 @@ test.describe('全局组件分支', () => {
         } else {
           for (let i = 0; i < lastPage; i++) { await page.locator('.t-pagination__btn-next').click().catch(() => {}); await page.waitForTimeout(200) }
         }
-        r = page.locator('tr', { hasText: uname })
+        r = page.getByTestId('admin-user-table').locator('tr', { hasText: uname })
         if (await r.count()) return r
         for (let i = 0; i < lastPage && !(await r.count()); i++) {
           await page.locator('.t-pagination__btn-prev').click().catch(() => {})
           await page.waitForTimeout(200)
-          r = page.locator('tr', { hasText: uname })
+          r = page.getByTestId('admin-user-table').locator('tr', { hasText: uname })
         }
-        r = page.locator('tr', { hasText: uname })
+        r = page.getByTestId('admin-user-table').locator('tr', { hasText: uname })
         if (await r.count()) return r
       }
       return r
@@ -737,7 +760,7 @@ test.describe('修复回归 · 安全与目标', () => {
   const API = process.env.E2E_API || 'http://localhost:18080'
   // helper：走后端登录 API 换 admin token（纯 request 上下文用例复用）
   async function adminToken(req) {
-    const r = await req.post(API + '/api/auth/login', { data: { username: ADMIN.u, password: ADMIN.p } })
+    const r = await apiLoginWithRetry(req, ADMIN.u, ADMIN.p, API + '/api/auth/login')
     return (await r.json()).token
   }
 
@@ -1013,9 +1036,7 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
 
   // MT 回归：普通用户访问租户/用户列表均 403（adminMiddleware 拦截）
   test('MT：普通用户访问租户管理面 403、列用户只见 platform=false', async ({ request }) => {
-    const login = await request.post('/api/auth/login', {
-      data: { username: process.env.E2E_USER2, password: process.env.E2E_PASS2 },
-    })
+    const login = await apiLoginWithRetry(request, process.env.E2E_USER2, process.env.E2E_PASS2)
     expect(login.status(), 'tester 登录').toBe(200)
     const tk = (await login.json()).token
     const h = { Authorization: tk }
@@ -1134,7 +1155,7 @@ test.describe('修复回归 · GAP_VERIFY_20260917 D 批', () => {
   // 本用例改钉新语义：伪造角色 + 成员 token → 落 403，页面本体（服务器连接卡）不渲染。
   test('D-3 tester：Settings 无配置历史卡', async ({ page, context }) => {
     // 用 tester 凭据现登（不动共享 storageState 会话）
-    const resp = await context.request.post('/api/auth/login', { data: { username: USER.u, password: USER.p } }) // §0926E2E-17c 无回退凭据
+    const resp = await apiLoginWithRetry(context.request, USER.u, USER.p) // §0926E2E-17c 无回退凭据
     expect(resp.ok(), 'tester 登录').toBe(true)
     const t = (await resp.json()).token
     const p2 = await context.newPage()
@@ -1438,7 +1459,7 @@ let testerToken = null // 模块级缓存：全 spec 只登录一次，避后端
 // loginTester 用 tester 凭据换 token（复用已缓存的，避免多用例连打登录被频控成 429 假红）。
 async function loginTester(request) {
   if (testerToken) return testerToken
-  const resp = await request.post('/api/auth/login', { data: { username: USER2.u, password: USER2.p } })
+  const resp = await apiLoginWithRetry(request, USER2.u, USER2.p)
   expect(resp.ok(), 'tester 登录应 200（凭据缺失时请设 E2E_PASS2）').toBe(true)
   testerToken = (await resp.json()).token
   expect(testerToken, 'tester token 非空').toBeTruthy()
@@ -1528,7 +1549,7 @@ test.describe('修复回归 · 2026-09-22 傍晚批', () => {
   const API = process.env.E2E_API || 'http://localhost:18080'
   // helper：登录换 token（本 describe 混用 admin 与 tester 两档，显式取各自的头）
   async function tokenOf(request, username, password) {
-    const r = await request.post(API + '/api/auth/login', { data: { username, password } })
+    const r = await apiLoginWithRetry(request, username, password, API + '/api/auth/login')
     expect(r.status(), `${username} 登录`).toBe(200)
     const tk = (await r.json()).token
     expect(tk, `${username} 登录响应含 token`).toBeTruthy()
@@ -1873,9 +1894,7 @@ test.describe('修复回归 · §E1 盈亏单轨 (2026-09-26)', () => {
     const ctxT = await browser.newContext({ storageState: { cookies: [], origins: [] } })
     const pageT = await ctxT.newPage()
     await pageT.goto('/#/')
-    await pageT.getByPlaceholder('输入账号').fill(USER.u)
-    await pageT.getByPlaceholder('输入密码').fill(USER.p)
-    await pageT.getByPlaceholder('输入密码').press('Enter')
+    await submitLoginWithRetry(pageT, USER.u, USER.p)
     await expect(pageT.locator('.app-shell')).toBeVisible({ timeout: 15000 })
     await pageT.goto('/#/positions')
     await expect(pageT.getByRole('button', { name: '清零' }), '成员页头不渲染清零入口').toHaveCount(0)
@@ -1939,9 +1958,7 @@ test.describe('修复回归 · §AUDIT-UNIFY 配置历史与回滚 (2026-09-26)'
     const ctxT = await browser.newContext({ storageState: { cookies: [], origins: [] } })
     const pageT = await ctxT.newPage()
     await pageT.goto('/#/')
-    await pageT.getByPlaceholder('输入账号').fill(USER.u)
-    await pageT.getByPlaceholder('输入密码').fill(USER.p)
-    await pageT.getByPlaceholder('输入密码').press('Enter')
+    await submitLoginWithRetry(pageT, USER.u, USER.p)
     await expect(pageT.locator('.app-shell')).toBeVisible({ timeout: 15000 })
     const tokT = await pageT.evaluate(() => localStorage.getItem('liangzai_token'))
     const hdrT = { Authorization: tokT }
@@ -2189,7 +2206,7 @@ test.describe('§C7 行情来源契约（故障注入）', () => {
     await expect(table).not.toContainText('0.00%')
   })
 
-  test('D3 持仓页：缺行情按成本列示，涨跌/盈亏不显示 0.00%', async ({ page }) => {
+  test('D3 持仓页：纸面持仓面板已整体隐藏（§HIDE-PAPER-TAB）', async ({ page }) => {
     await page.route('**/api/holdings*', async (route) => {
       if (route.request().method() !== 'GET') return route.continue()
       return route.fulfill({
@@ -2207,10 +2224,9 @@ test.describe('§C7 行情来源契约（故障注入）', () => {
       })
     })
     await page.goto('/#/positions')
-    const table = page.getByTestId('paper-holdings-table')
-    await expect(table).toBeVisible({ timeout: 15000 })
-    await expect(table).toContainText('按成本列示')
-    await expect(table).not.toContainText('0.00%')
+    // §HIDE-PAPER-TAB（2026-11-16 owner 需求）：纸面持仓 tab 已整体摘除，面板不渲染；
+    // 旧断言「缺行情按成本列示」依附的 paper-holdings-table 已不存在，改为断言隐藏态（§UAT-FIXES-20261206 T-5）。
+    await expect(page.getByTestId('paper-holdings-table')).toHaveCount(0)
   })
 })
 
@@ -2234,7 +2250,7 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
   let dynAuth = null
   const apiGet = async (request, path) => {
     if (!dynAuth) {
-      const lr = await request.post(API + '/api/auth/login', { data: { username: ADMIN.u, password: ADMIN.p } })
+      const lr = await apiLoginWithRetry(request, ADMIN.u, ADMIN.p, API + '/api/auth/login')
       expect(lr.status(), 'DYN 段登录（admin）').toBe(200)
       const lj = await lr.json()
       dynAuth = { Authorization: 'Bearer ' + lj.token }

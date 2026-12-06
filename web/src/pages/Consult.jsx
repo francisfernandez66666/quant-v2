@@ -220,8 +220,11 @@ export default function Consult() {
   }
 
   // 输入框按键事件处理：Enter 发送、Shift+Enter 换行
-  function handleInputKeydown(e) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+  // TDesign Textarea 的 onKeydown 回调签名是 (value, context)，原生 KeyboardEvent 在 context.e 里；
+  // 直接把第一个参数当事件用会让 e.key 恒 undefined（2026-12-06 UAT D-2 修复）。
+  function handleInputKeydown(value, context) {
+    const e = context && context.e
+    if (e && e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       onSend()
     }

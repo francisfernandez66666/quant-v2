@@ -15026,7 +15026,11 @@ grep -q 'onRowClick=' web/src/pages/Watchlist.jsx || fail2026 "F-16 整行点击
 
 # F-17/F-03/F-20 移动端
 grep -q 'sidebar-close' web/src/App.jsx web/src/styles.css || fail2026 "移动抽屉显式关闭按钮缺失"
-grep -q 'onClick={() => setMenuOpen(false)}' web/src/App.jsx || fail2026 "菜单点击收起缺失"
+# §ASIDE-TOGGLE（2026-12-06 随 pc 折叠菜单落地）：收起动作收敛到 closeAside 单一助手，
+# 旧写法 `onClick={() => setMenuOpen(false)}` 已被替换。判据改锁「助手真关抽屉 + 导航项真接助手」两件，
+# 不是放宽：只锁 onClick 字面量会让「接了个空函数」照样绿。
+awk '/^  function closeAside\(\)/,/^  }/' web/src/App.jsx | grep -q 'setMenuOpen(false)' || fail2026 "菜单点击收起缺失（closeAside 未关抽屉）"
+grep -q 'onClick={closeAside}' web/src/App.jsx || fail2026 "菜单点击收起缺失（导航项未接 closeAside）"
 grep -q '.t-size-s' web/src/styles.css || fail2026 "TDesign small 按钮触控选择器缺失"
 grep -q 'dash-two-col' web/src/styles.css web/src/pages/Dashboard.jsx || fail2026 "仪表盘窄屏单列缺失"
 
@@ -34755,13 +34759,13 @@ for _t298 in TestDeriveThresholdTable TestDivergenceOneSideScoresZero; do
 	go test ./internal/strategies/high_churn -run "^${_t298}$" -count=1 >/dev/null || fail298 "high_churn 行为腿红: ${_t298}（§298 行为）"
 done
 CNT298=$((CNT298 + 1))
-{ go test ./internal/engine -list '^TestIsRampExemptSignal$' -count=1 2>/dev/null | grep -q '^TestIsRampExemptSignal$' && go test ./internal/engine -run '^TestIsRampExemptSignal$' -count=1 >/dev/null; } || fail298 "ramp 豁免行为腿红（§298 行为）"
+{ go test ./internal/engine -list '^TestIsRampExemptSignal$' -count=1 2>/dev/null | grep -c '^TestIsRampExemptSignal$' >/dev/null && go test ./internal/engine -run '^TestIsRampExemptSignal$' -count=1 >/dev/null; } || fail298 "ramp 豁免行为腿红（§298 行为）"
 CNT298=$((CNT298 + 1))
-{ go test ./internal/engine -list '^TestEffectiveRamp$' -count=1 2>/dev/null | grep -q '^TestEffectiveRamp$' && go test ./internal/engine -run '^TestEffectiveRamp$' -count=1 >/dev/null; } || fail298 "effectiveRamp 行为腿红（§298 行为）"
+{ go test ./internal/engine -list '^TestEffectiveRamp$' -count=1 2>/dev/null | grep -c '^TestEffectiveRamp$' >/dev/null && go test ./internal/engine -run '^TestEffectiveRamp$' -count=1 >/dev/null; } || fail298 "effectiveRamp 行为腿红（§298 行为）"
 CNT298=$((CNT298 + 1))
 go test ./internal/paper -run '^TestHalfTrim' -count=1 >/dev/null || fail298 "纸面半仓行为腿红（§298 行为）"
 CNT298=$((CNT298 + 1))
-{ go test ./internal/strategies/high_churn -list '^TestDivergenceAndWeaknessUseExportedThresholds$' -count=1 2>/dev/null | grep -q '^TestDivergenceAndWeaknessUseExportedThresholds$' && go test ./internal/strategies/high_churn -run '^TestDivergenceAndWeaknessUseExportedThresholds$' -count=1 >/dev/null; } || fail298 "导出阈值行为腿红（§298 行为）"
+{ go test ./internal/strategies/high_churn -list '^TestDivergenceAndWeaknessUseExportedThresholds$' -count=1 2>/dev/null | grep -c '^TestDivergenceAndWeaknessUseExportedThresholds$' >/dev/null && go test ./internal/strategies/high_churn -run '^TestDivergenceAndWeaknessUseExportedThresholds$' -count=1 >/dev/null; } || fail298 "导出阈值行为腿红（§298 行为）"
 
 # ⑲ §13.2 负锁：载体不许把 ramp 无条件写成 SZ_NEUTRAL（恒 1.0 会让 bull 档失效）。
 CNT298=$((CNT298 + 1))
@@ -34914,9 +34918,9 @@ PY
 # ⑧–⑬ 行为腿：逐条单 pattern 跑（go test 的 -run 多 pattern / | 会假绿）。
 # 早窗口 3 例。
 CNT299=$((CNT299 + 1))
-{ go test ./cmd/quant -list '^TestIsEarlyAttributionWindow$' -count=1 2>/dev/null | grep -q '^TestIsEarlyAttributionWindow$' && go test ./cmd/quant -run '^TestIsEarlyAttributionWindow$' -count=1 >/dev/null; } || fail299 "早窗口边界行为腿红（§299 ⑧）"
+{ go test ./cmd/quant -list '^TestIsEarlyAttributionWindow$' -count=1 2>/dev/null | grep -c '^TestIsEarlyAttributionWindow$' >/dev/null && go test ./cmd/quant -run '^TestIsEarlyAttributionWindow$' -count=1 >/dev/null; } || fail299 "早窗口边界行为腿红（§299 ⑧）"
 CNT299=$((CNT299 + 1))
-{ go test ./cmd/quant -list '^TestPreviousDay1500MatchesPremarket$' -count=1 2>/dev/null | grep -q '^TestPreviousDay1500MatchesPremarket$' && go test ./cmd/quant -run '^TestPreviousDay1500MatchesPremarket$' -count=1 >/dev/null; } || fail299 "追回起点同源行为腿红（§299 ⑨）"
+{ go test ./cmd/quant -list '^TestPreviousDay1500MatchesPremarket$' -count=1 2>/dev/null | grep -c '^TestPreviousDay1500MatchesPremarket$' >/dev/null && go test ./cmd/quant -run '^TestPreviousDay1500MatchesPremarket$' -count=1 >/dev/null; } || fail299 "追回起点同源行为腿红（§299 ⑨）"
 CNT299=$((CNT299 + 1))
 go test ./internal/engine -run '^TestEarlyAttr' -count=1 >/dev/null || fail299 "ctx 标记配对行为腿红（§299 ⑩）"
 # 跨轮累积 5 例（⑨–⑬ 对应本文档 §5A.6 的 ⑬，这里按实际段内序号展开）。
@@ -35046,9 +35050,9 @@ PY
 
 # ⑩ book golden：StratNet≤max 零回归 / 熊市不双扣 / 顶穿收池
 CNT300=$((CNT300 + 1))
-{ go test ./internal/book -list '^TestTPoolRoomStratNet$' -count=1 2>/dev/null | grep -q '^TestTPoolRoomStratNet$' && go test ./internal/book -run '^TestTPoolRoomStratNet$' -count=1 >/dev/null; } || fail300 "book.StratNet golden 红（§300 ⑩）"
+{ go test ./internal/book -list '^TestTPoolRoomStratNet$' -count=1 2>/dev/null | grep -c '^TestTPoolRoomStratNet$' >/dev/null && go test ./internal/book -run '^TestTPoolRoomStratNet$' -count=1 >/dev/null; } || fail300 "book.StratNet golden 红（§300 ⑩）"
 CNT300=$((CNT300 + 1))
-{ go test ./internal/book -list '^TestTPoolRoomOfFinalFormula$' -count=1 2>/dev/null | grep -q '^TestTPoolRoomOfFinalFormula$' && go test ./internal/book -run '^TestTPoolRoomOfFinalFormula$' -count=1 >/dev/null; } || fail300 "旧公式零回归 golden 红（§300 ⑩）"
+{ go test ./internal/book -list '^TestTPoolRoomOfFinalFormula$' -count=1 2>/dev/null | grep -c '^TestTPoolRoomOfFinalFormula$' >/dev/null && go test ./internal/book -run '^TestTPoolRoomOfFinalFormula$' -count=1 >/dev/null; } || fail300 "旧公式零回归 golden 红（§300 ⑩）"
 
 # ⑪ 加仓但非形态不许吃池；发送前复核的遮蔽坑必须绿
 CNT300=$((CNT300 + 1))
@@ -35061,7 +35065,7 @@ assert "if patternExempt && sc.TPoolIdentityEnabledOf()" in br, "池资格只看
 assert "_, curStrat, room, _ = fundsTargetCurRoomWithScales(" in br, "room 必须 = 赋值，遮蔽会让全天不买"
 PY
 CNT300=$((CNT300 + 1))
-{ go test ./internal/engine -list '^TestSendRoomGuardSubtractsOthersFromTargetRoom$' -count=1 2>/dev/null | grep -q '^TestSendRoomGuardSubtractsOthersFromTargetRoom$' && go test ./internal/engine -run '^TestSendRoomGuardSubtractsOthersFromTargetRoom$' -count=1 >/dev/null; } || fail300 "发送前复核的 room 遮蔽坑回归（§300 ⑪）"
+{ go test ./internal/engine -list '^TestSendRoomGuardSubtractsOthersFromTargetRoom$' -count=1 2>/dev/null | grep -c '^TestSendRoomGuardSubtractsOthersFromTargetRoom$' >/dev/null && go test ./internal/engine -run '^TestSendRoomGuardSubtractsOthersFromTargetRoom$' -count=1 >/dev/null; } || fail300 "发送前复核的 room 遮蔽坑回归（§300 ⑪）"
 
 # ⑫ 读数池与仲裁池同源；形态买得越多池越小
 CNT300=$((CNT300 + 1))
@@ -35072,7 +35076,7 @@ assert s.count("_, curStrat, _, _ := r.targetCurRoom()") >= 2, "读数与仲裁�
 assert s.count("StratNet: curStrat,") >= 2
 PY
 CNT300=$((CNT300 + 1))
-{ go test ./internal/engine -list '^TestFundsTargetCurRoomSharedFormula$' -count=1 2>/dev/null | grep -q '^TestFundsTargetCurRoomSharedFormula$' && go test ./internal/engine -run '^TestFundsTargetCurRoomSharedFormula$' -count=1 >/dev/null; } || fail300 "目标/当前/剩余空间同源用例红（§300 ⑫）"
+{ go test ./internal/engine -list '^TestFundsTargetCurRoomSharedFormula$' -count=1 2>/dev/null | grep -c '^TestFundsTargetCurRoomSharedFormula$' >/dev/null && go test ./internal/engine -run '^TestFundsTargetCurRoomSharedFormula$' -count=1 >/dev/null; } || fail300 "目标/当前/剩余空间同源用例红（§300 ⑫）"
 
 # ⑬ 安全夹两支（book 用例已含牛市顶穿与熊市不双扣）
 CNT300=$((CNT300 + 1))
@@ -35093,7 +35097,7 @@ assert "GetSizingConfigFor(cfgMgr.OperatorID())" in s, "清单必须打运营账
 assert s.count("§SWITCH 状态") == 16, "清单整表重编号为 16 条"
 PY
 CNT300=$((CNT300 + 1))
-{ go test ./cmd/quant -list '^TestSwitchInventoryCoversEveryKey$' -count=1 2>/dev/null | grep -q '^TestSwitchInventoryCoversEveryKey$' && go test ./cmd/quant -run '^TestSwitchInventoryCoversEveryKey$' -count=1 >/dev/null; } || fail300 "启动清单用例红（§300 ⑭）"
+{ go test ./cmd/quant -list '^TestSwitchInventoryCoversEveryKey$' -count=1 2>/dev/null | grep -c '^TestSwitchInventoryCoversEveryKey$' >/dev/null && go test ./cmd/quant -run '^TestSwitchInventoryCoversEveryKey$' -count=1 >/dev/null; } || fail300 "启动清单用例红（§300 ⑭）"
 
 # ⑮ 载体形态名单唯一 + 池谓词不退化成 ramp 谓词
 CNT300=$((CNT300 + 1))
@@ -35179,7 +35183,7 @@ siz = code("qmt_gateway/rules_sizing.py")
 assert 'ctx["pattern_pool_room"] = pool' in siz, "池分支没把金额交给读数腿"
 PY
 # ⑳ 的行为腿：`/api/status` 的键必须真的出现在响应体里（"结构体加了字段"≠"下发"）。
-{ go test ./internal/server -list '^TestStatusCarriesTPoolIdentitySwitch$' -count=1 2>/dev/null | grep -q '^TestStatusCarriesTPoolIdentitySwitch$' && go test ./internal/server -run '^TestStatusCarriesTPoolIdentitySwitch$' -count=1 >/dev/null; } || fail300 "状态读面 t_pool 键接线腿红（§300 ⑳）"
+{ go test ./internal/server -list '^TestStatusCarriesTPoolIdentitySwitch$' -count=1 2>/dev/null | grep -c '^TestStatusCarriesTPoolIdentitySwitch$' >/dev/null && go test ./internal/server -run '^TestStatusCarriesTPoolIdentitySwitch$' -count=1 >/dev/null; } || fail300 "状态读面 t_pool 键接线腿红（§300 ⑳）"
 
 [ "${B300_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §300 §PATTERN-TPOOL 锁通过（四键/单一算式/两处加池/安全夹/启动清单/载体 parity，累计判定点 ${CNT300}）"
@@ -35290,19 +35294,19 @@ PY
 
 # ⑨ 战法名与腿类型统一收口的真实行为
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestBaseAdviceFillsStrategyName$' -count=1 2>/dev/null | grep -q '^TestBaseAdviceFillsStrategyName$' && go test ./internal/trading -run '^TestBaseAdviceFillsStrategyName$' -count=1 >/dev/null; } || fail301 "战法名补齐红（§301 ⑨）"
+{ go test ./internal/trading -list '^TestBaseAdviceFillsStrategyName$' -count=1 2>/dev/null | grep -c '^TestBaseAdviceFillsStrategyName$' >/dev/null && go test ./internal/trading -run '^TestBaseAdviceFillsStrategyName$' -count=1 >/dev/null; } || fail301 "战法名补齐红（§301 ⑨）"
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAttachAttributionFillsBlanksOnly$' -count=1 2>/dev/null | grep -q '^TestAttachAttributionFillsBlanksOnly$' && go test ./internal/trading -run '^TestAttachAttributionFillsBlanksOnly$' -count=1 >/dev/null; } || fail301 "统一收口只补空位红（§301 ⑨）"
+{ go test ./internal/trading -list '^TestAttachAttributionFillsBlanksOnly$' -count=1 2>/dev/null | grep -c '^TestAttachAttributionFillsBlanksOnly$' >/dev/null && go test ./internal/trading -run '^TestAttachAttributionFillsBlanksOnly$' -count=1 >/dev/null; } || fail301 "统一收口只补空位红（§301 ⑨）"
 
 # ⑩ 卖出方向五档逐档断言（含零股缺席、止盈不是半仓）
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAttachSuggestedSellSizing$' -count=1 2>/dev/null | grep -q '^TestAttachSuggestedSellSizing$' && go test ./internal/trading -run '^TestAttachSuggestedSellSizing$' -count=1 >/dev/null; } || fail301 "卖出建议量五档红（§301 ⑩）"
+{ go test ./internal/trading -list '^TestAttachSuggestedSellSizing$' -count=1 2>/dev/null | grep -c '^TestAttachSuggestedSellSizing$' >/dev/null && go test ./internal/trading -run '^TestAttachSuggestedSellSizing$' -count=1 >/dev/null; } || fail301 "卖出建议量五档红（§301 ⑩）"
 
 # ⑪ 加仓信号价与日志抽取（缺决策价 ⇒ missing，绝不用 0 价）
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAdviceSignalLineOfAddUsesSignalPrice$' -count=1 2>/dev/null | grep -q '^TestAdviceSignalLineOfAddUsesSignalPrice$' && go test ./internal/trading -run '^TestAdviceSignalLineOfAddUsesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价红（§301 ⑪）"
+{ go test ./internal/trading -list '^TestAdviceSignalLineOfAddUsesSignalPrice$' -count=1 2>/dev/null | grep -c '^TestAdviceSignalLineOfAddUsesSignalPrice$' >/dev/null && go test ./internal/trading -run '^TestAdviceSignalLineOfAddUsesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价红（§301 ⑪）"
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestSignalPricesFromLogs$' -count=1 2>/dev/null | grep -q '^TestSignalPricesFromLogs$' && go test ./internal/trading -run '^TestSignalPricesFromLogs$' -count=1 >/dev/null; } || fail301 "信号日志抽取红（§301 ⑪）"
+{ go test ./internal/trading -list '^TestSignalPricesFromLogs$' -count=1 2>/dev/null | grep -c '^TestSignalPricesFromLogs$' >/dev/null && go test ./internal/trading -run '^TestSignalPricesFromLogs$' -count=1 >/dev/null; } || fail301 "信号日志抽取红（§301 ⑪）"
 
 # ⑫ REST 缓存按交易日 + 手动账空持仓不再早退 + cached_at 落面
 CNT301=$((CNT301 + 1))
@@ -35324,7 +35328,7 @@ body_code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith(
 assert '"cached_at":' in body_code, "cached_at 必须由 handleRealAdvice 作为响应键真实下发（注释不算）"
 PY
 CNT301=$((CNT301 + 1))
-{ go test ./internal/server -list '^TestSameTradingDay$' -count=1 2>/dev/null | grep -q '^TestSameTradingDay$' && go test ./internal/server -run '^TestSameTradingDay$' -count=1 >/dev/null; } || fail301 "同交易日判据红（§301 ⑫）"
+{ go test ./internal/server -list '^TestSameTradingDay$' -count=1 2>/dev/null | grep -c '^TestSameTradingDay$' >/dev/null && go test ./internal/server -run '^TestSameTradingDay$' -count=1 >/dev/null; } || fail301 "同交易日判据红（§301 ⑫）"
 
 # ⑬ 前端提示行与弹层收口（不出现第三份同义键）
 CNT301=$((CNT301 + 1))
@@ -35401,7 +35405,7 @@ PY
 # 缺陷形状：adviceSignalLineOf 有 case adviceActionAdd 分支，但 addAdvice 从不调用它 ⇒
 # 分支是死码、加仓行恒「—」。纯函数用例（§301 ⑥）绿着也发现不了，必须走 Advise 装配。
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAdviseAddRowCarriesSignalPrice$' -count=1 2>/dev/null | grep -q '^TestAdviseAddRowCarriesSignalPrice$' && go test ./internal/trading -run '^TestAdviseAddRowCarriesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价装配腿红（§301 ㉑）"
+{ go test ./internal/trading -list '^TestAdviseAddRowCarriesSignalPrice$' -count=1 2>/dev/null | grep -c '^TestAdviseAddRowCarriesSignalPrice$' >/dev/null && go test ./internal/trading -run '^TestAdviseAddRowCarriesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价装配腿红（§301 ㉑）"
 
 # ㉒ 追加卖出卡（做空战法清仓）的建议量（2026-12-04 六查补）。
 # 缺陷形状：这些卡在 Advise 之后追加，走不到 attachSuggestedSellSizing ⇒ 「做多少」恒「未计算」。
@@ -35418,7 +35422,7 @@ eg = code("internal/engine/engine.go")
 body = eg.split("func (e *Engine) shortTacticCloseAdvices(", 1)[1].split("\n}", 1)[0]
 assert "SuggestQty" not in body, "做空清仓卡不许自己写 SuggestQty（判据只许一处）"
 PY
-{ go test ./internal/trading -list '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 2>/dev/null | grep -q '^TestAttachSuggestedSellSizingExportedForExtraCards$' && go test ./internal/trading -run '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 >/dev/null; } || fail301 "追加卡建议量行为腿红（§301 ㉒）"
+{ go test ./internal/trading -list '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 2>/dev/null | grep -c '^TestAttachSuggestedSellSizingExportedForExtraCards$' >/dev/null && go test ./internal/trading -run '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 >/dev/null; } || fail301 "追加卡建议量行为腿红（§301 ㉒）"
 
 [ "${B301_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §301 §ADVICE-COMPLETE 锁通过（统一收口/信号价/卖出量/REST 缓存/前端单点，累计判定点 ${CNT301}）"
@@ -35515,21 +35519,21 @@ PY
 
 # ⑥ 熊因两条真实行为腿（regime 优先于 outflow；bull+负净流入落 outflow）
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideBearWhyRegime$' -count=1 2>/dev/null | grep -q '^TestSideBearWhyRegime$' && go test ./internal/signalctl -run '^TestSideBearWhyRegime$' -count=1 >/dev/null; } || fail302 "BearWhy=regime 红（§302 ⑥）"
+{ go test ./internal/signalctl -list '^TestSideBearWhyRegime$' -count=1 2>/dev/null | grep -c '^TestSideBearWhyRegime$' >/dev/null && go test ./internal/signalctl -run '^TestSideBearWhyRegime$' -count=1 >/dev/null; } || fail302 "BearWhy=regime 红（§302 ⑥）"
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideBearWhyOutflowAndSlope$' -count=1 2>/dev/null | grep -q '^TestSideBearWhyOutflowAndSlope$' && go test ./internal/signalctl -run '^TestSideBearWhyOutflowAndSlope$' -count=1 >/dev/null; } || fail302 "BearWhy=outflow/slope 红（§302 ⑥）"
+{ go test ./internal/signalctl -list '^TestSideBearWhyOutflowAndSlope$' -count=1 2>/dev/null | grep -c '^TestSideBearWhyOutflowAndSlope$' >/dev/null && go test ./internal/signalctl -run '^TestSideBearWhyOutflowAndSlope$' -count=1 >/dev/null; } || fail302 "BearWhy=outflow/slope 红（§302 ⑥）"
 
 # ⑦ 冷启动 + 七档早释逐档行为腿
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideColdStartWhyAndNoFlow$' -count=1 2>/dev/null | grep -q '^TestSideColdStartWhyAndNoFlow$' && go test ./internal/signalctl -run '^TestSideColdStartWhyAndNoFlow$' -count=1 >/dev/null; } || fail302 "冷启动读数红（§302 ⑦）"
+{ go test ./internal/signalctl -list '^TestSideColdStartWhyAndNoFlow$' -count=1 2>/dev/null | grep -c '^TestSideColdStartWhyAndNoFlow$' >/dev/null && go test ./internal/signalctl -run '^TestSideColdStartWhyAndNoFlow$' -count=1 >/dev/null; } || fail302 "冷启动读数红（§302 ⑦）"
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideEarlyBlockTiers$' -count=1 2>/dev/null | grep -q '^TestSideEarlyBlockTiers$' && go test ./internal/signalctl -run '^TestSideEarlyBlockTiers$' -count=1 >/dev/null; } || fail302 "早释七档红（§302 ⑦）"
+{ go test ./internal/signalctl -list '^TestSideEarlyBlockTiers$' -count=1 2>/dev/null | grep -c '^TestSideEarlyBlockTiers$' >/dev/null && go test ./internal/signalctl -run '^TestSideEarlyBlockTiers$' -count=1 >/dev/null; } || fail302 "早释七档红（§302 ⑦）"
 
 # ⑧ 正路两支 + 不需要早释的常态（互斥不许写成同真同假）
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideEarlyReleasePathAndNoBlock$' -count=1 2>/dev/null | grep -q '^TestSideEarlyReleasePathAndNoBlock$' && go test ./internal/signalctl -run '^TestSideEarlyReleasePathAndNoBlock$' -count=1 >/dev/null; } || fail302 "早释正路两支红（§302 ⑧）"
+{ go test ./internal/signalctl -list '^TestSideEarlyReleasePathAndNoBlock$' -count=1 2>/dev/null | grep -c '^TestSideEarlyReleasePathAndNoBlock$' >/dev/null && go test ./internal/signalctl -run '^TestSideEarlyReleasePathAndNoBlock$' -count=1 >/dev/null; } || fail302 "早释正路两支红（§302 ⑧）"
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideNoEarlyNeeded$' -count=1 2>/dev/null | grep -q '^TestSideNoEarlyNeeded$' && go test ./internal/signalctl -run '^TestSideNoEarlyNeeded$' -count=1 >/dev/null; } || fail302 "不需要早释的常态红（§302 ⑧）"
+{ go test ./internal/signalctl -list '^TestSideNoEarlyNeeded$' -count=1 2>/dev/null | grep -c '^TestSideNoEarlyNeeded$' >/dev/null && go test ./internal/signalctl -run '^TestSideNoEarlyNeeded$' -count=1 >/dev/null; } || fail302 "不需要早释的常态红（§302 ⑧）"
 
 # ⑨ 前端 vitest：有值翻中文、缺席不画 0、stale 不渲染旧原因
 CNT302=$((CNT302 + 1))
@@ -35678,17 +35682,17 @@ PY
 
 # ⑨ 改账四动作 + 显式改锚：新建冻结/加仓不改/减仓止盈不改/清仓消失/set_anchor 校验
 CNT303=$((CNT303 + 1))
-{ go test ./internal/store -list '^TestManualAnchorNewAddFreeze$' -count=1 2>/dev/null | grep -q '^TestManualAnchorNewAddFreeze$' && go test ./internal/store -run '^TestManualAnchorNewAddFreeze$' -count=1 >/dev/null; } || fail303 "新建/加仓锚点冻结红（§303 ⑨）"
+{ go test ./internal/store -list '^TestManualAnchorNewAddFreeze$' -count=1 2>/dev/null | grep -c '^TestManualAnchorNewAddFreeze$' >/dev/null && go test ./internal/store -run '^TestManualAnchorNewAddFreeze$' -count=1 >/dev/null; } || fail303 "新建/加仓锚点冻结红（§303 ⑨）"
 CNT303=$((CNT303 + 1))
-{ go test ./internal/store -list '^TestManualSetAnchorOnlyTouchesAnchor$' -count=1 2>/dev/null | grep -q '^TestManualSetAnchorOnlyTouchesAnchor$' && go test ./internal/store -run '^TestManualSetAnchorOnlyTouchesAnchor$' -count=1 >/dev/null; } || fail303 "set_anchor 只改锚点红（§303 ⑨）"
+{ go test ./internal/store -list '^TestManualSetAnchorOnlyTouchesAnchor$' -count=1 2>/dev/null | grep -c '^TestManualSetAnchorOnlyTouchesAnchor$' >/dev/null && go test ./internal/store -run '^TestManualSetAnchorOnlyTouchesAnchor$' -count=1 >/dev/null; } || fail303 "set_anchor 只改锚点红（§303 ⑨）"
 
 # ⑩ 全量清单二次提交不洗锚点
 CNT303=$((CNT303 + 1))
-{ go test ./internal/store -list '^TestManualAnchorFullListDoesNotWipe$' -count=1 2>/dev/null | grep -q '^TestManualAnchorFullListDoesNotWipe$' && go test ./internal/store -run '^TestManualAnchorFullListDoesNotWipe$' -count=1 >/dev/null; } || fail303 "清单重提冻结红（§303 ⑩）"
+{ go test ./internal/store -list '^TestManualAnchorFullListDoesNotWipe$' -count=1 2>/dev/null | grep -c '^TestManualAnchorFullListDoesNotWipe$' >/dev/null && go test ./internal/store -run '^TestManualAnchorFullListDoesNotWipe$' -count=1 >/dev/null; } || fail303 "清单重提冻结红（§303 ⑩）"
 
 # ⑪ 最高价只增不减 + 开关关零行情查询 + 裸码取价
 CNT303=$((CNT303 + 1))
-{ go test ./internal/store -list '^TestRaiseManualPositionHighMonotonic$' -count=1 2>/dev/null | grep -q '^TestRaiseManualPositionHighMonotonic$' && go test ./internal/store -run '^TestRaiseManualPositionHighMonotonic$' -count=1 >/dev/null; } || fail303 "最高价单调/裸码用例红（§303 ⑪）"
+{ go test ./internal/store -list '^TestRaiseManualPositionHighMonotonic$' -count=1 2>/dev/null | grep -c '^TestRaiseManualPositionHighMonotonic$' >/dev/null && go test ./internal/store -run '^TestRaiseManualPositionHighMonotonic$' -count=1 >/dev/null; } || fail303 "最高价单调/裸码用例红（§303 ⑪）"
 CNT303=$((CNT303 + 1))
 python3 - <<'PY' || fail303 "高分腿取价/开关形状错（§303 ⑪）"
 import pathlib
@@ -35799,13 +35803,13 @@ fail304() {
 
 # ① 纯函数四例（含费、空账、qty<=0 拒绝）
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestWeightedCostTable$' -count=1 2>/dev/null | grep -q '^TestWeightedCostTable$' && go test ./internal/store -run '^TestWeightedCostTable$' -count=1 >/dev/null; } || fail304 "WeightedCost 表驱动红（§304 ①）"
+{ go test ./internal/store -list '^TestWeightedCostTable$' -count=1 2>/dev/null | grep -c '^TestWeightedCostTable$' >/dev/null && go test ./internal/store -run '^TestWeightedCostTable$' -count=1 >/dev/null; } || fail304 "WeightedCost 表驱动红（§304 ①）"
 
 # ② 真 DB：卖出不改单价 / fills 重放
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestRecomputeCostBasisReplay$' -count=1 2>/dev/null | grep -q '^TestRecomputeCostBasisReplay$' && go test ./internal/store -run '^TestRecomputeCostBasisReplay$' -count=1 >/dev/null; } || fail304 "fills 重放行为红（§304 ②）"
+{ go test ./internal/store -list '^TestRecomputeCostBasisReplay$' -count=1 2>/dev/null | grep -c '^TestRecomputeCostBasisReplay$' >/dev/null && go test ./internal/store -run '^TestRecomputeCostBasisReplay$' -count=1 >/dev/null; } || fail304 "fills 重放行为红（§304 ②）"
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestSellKeepsPerShareCost$' -count=1 2>/dev/null | grep -q '^TestSellKeepsPerShareCost$' && go test ./internal/store -run '^TestSellKeepsPerShareCost$' -count=1 >/dev/null; } || fail304 "卖出不改单价红（§304 ②）"
+{ go test ./internal/store -list '^TestSellKeepsPerShareCost$' -count=1 2>/dev/null | grep -c '^TestSellKeepsPerShareCost$' >/dev/null && go test ./internal/store -run '^TestSellKeepsPerShareCost$' -count=1 >/dev/null; } || fail304 "卖出不改单价红（§304 ②）"
 
 # ③ 自洽锁：屏上下发的成本就是重放值（不许拿成交价/现价顶替）
 CNT304=$((CNT304 + 1))
@@ -35825,7 +35829,7 @@ PY
 # 2026-12-04 四查补丁（方案审查 E1 命中）：本条被方案称为"最重要一条"却只有字面锁。
 # 补**数值级行为腿**：写入 fills→读面成本==重放值（<0.005）；写坏库内成本→CostDrifts 必须报出。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestScreenCostEqualsReplay$' -count=1 2>/dev/null | grep -q '^TestScreenCostEqualsReplay$' && go test ./internal/store -run '^TestScreenCostEqualsReplay$' -count=1 >/dev/null; } || fail304 "屏上=重放数值自洽行为腿红（§304 ③）"
+{ go test ./internal/store -list '^TestScreenCostEqualsReplay$' -count=1 2>/dev/null | grep -c '^TestScreenCostEqualsReplay$' >/dev/null && go test ./internal/store -run '^TestScreenCostEqualsReplay$' -count=1 >/dev/null; } || fail304 "屏上=重放数值自洽行为腿红（§304 ③）"
 
 # ④ 基数错配锁：成本 × 股数 = 成本额（不是拿单价再乘一次旧股数）
 CNT304=$((CNT304 + 1))
@@ -35921,15 +35925,15 @@ assert "atomicBool" not in cb, "进程级单值开关回潮"
 assert "CAST(trade_id AS INTEGER)" in cb, "trade_id 必须按数值定序（TEXT 比在位数不同时排反）"
 PY
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestCostReplaySwitchPerAccount$' -count=1 2>/dev/null | grep -q '^TestCostReplaySwitchPerAccount$' && go test ./internal/store -run '^TestCostReplaySwitchPerAccount$' -count=1 >/dev/null; } || fail304 "成本开关账号隔离行为腿红（§304 ⑨）"
+{ go test ./internal/store -list '^TestCostReplaySwitchPerAccount$' -count=1 2>/dev/null | grep -c '^TestCostReplaySwitchPerAccount$' >/dev/null && go test ./internal/store -run '^TestCostReplaySwitchPerAccount$' -count=1 >/dev/null; } || fail304 "成本开关账号隔离行为腿红（§304 ⑨）"
 
 # ⑪ 编号位数不同的数值序（2026-12-04 六查补）：TEXT 序会把 11 位编号排到 15 位之后。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 2>/dev/null | grep -q '^TestReplaySameSecondTradeIDComparedNumerically$' && go test ./internal/store -run '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 >/dev/null; } || fail304 "trade_id 数值定序行为腿红（§304 ⑪）"
+{ go test ./internal/store -list '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 2>/dev/null | grep -c '^TestReplaySameSecondTradeIDComparedNumerically$' >/dev/null && go test ./internal/store -run '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 >/dev/null; } || fail304 "trade_id 数值定序行为腿红（§304 ⑪）"
 
 # ② 的行为腿（2026-12-04 六查补）：同一秒多笔按券商 trade_id 定序，不许按本地入库顺序。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestReplayOrdersSameSecondByTradeID$' -count=1 2>/dev/null | grep -q '^TestReplayOrdersSameSecondByTradeID$' && go test ./internal/store -run '^TestReplayOrdersSameSecondByTradeID$' -count=1 >/dev/null; } || fail304 "同秒定序行为腿红（§304 ②）"
+{ go test ./internal/store -list '^TestReplayOrdersSameSecondByTradeID$' -count=1 2>/dev/null | grep -c '^TestReplayOrdersSameSecondByTradeID$' >/dev/null && go test ./internal/store -run '^TestReplayOrdersSameSecondByTradeID$' -count=1 >/dev/null; } || fail304 "同秒定序行为腿红（§304 ②）"
 
 # ⑩ 000995 自洽回归：夹具必须来自 fills 取证，断言屏上成本=重放值
 CNT304=$((CNT304 + 1))
@@ -35945,7 +35949,7 @@ assert "(price - replayed) / replayed * 100" in t, "行为腿必须锁 (17-cost)
 assert "fills 回放" in t, "夹具必须写清成本来源（不许按口述数量硬编）"
 PY
 CNT304=$((CNT304 + 1))
-{ go test ./internal/trading -list '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 2>/dev/null | grep -q '^TestProfitPctSelfConsistentWithReplayedCost$' && go test ./internal/trading -run '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 >/dev/null; } || fail304 "profit_pct 自洽行为腿红（§304 ⑩）"
+{ go test ./internal/trading -list '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 2>/dev/null | grep -c '^TestProfitPctSelfConsistentWithReplayedCost$' >/dev/null && go test ./internal/trading -run '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 >/dev/null; } || fail304 "profit_pct 自洽行为腿红（§304 ⑩）"
 
 [ "${B304_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §304 §COST-BASIS 锁通过（加权纯函数/fills 重放/漏成交读数/自洽锁，累计判定点 ${CNT304}）"
@@ -35989,6 +35993,116 @@ PY
 
 [ "${B305_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §305 §GATE-META 锁通过（代码接线扫描 + 门禁退化模式零命中，累计判定点 ${CNT305}）"
+echo ""
+
+# ── §306 §UAT-FIXES-20261206（UAT 复核：1 产品缺陷 + 5 夹具滞后 + 3 测试基础设施 + CI/台账）──
+echo "==> 306 §UAT-FIXES-20261206（D-2 修复 / 夹具同步 / CI / 台账）..."
+CNT306=0
+B306_FAILED=0
+fail306() {
+	echo "--- FAIL: §306 $*"
+	B306_FAILED=1
+}
+
+# ① D-2 正锁：Consult.jsx 处理函数签名为 (value, context) 且读 context.e
+CNT306=$((CNT306 + 1))
+awk '/function handleInputKeydown/{f=1} f{print} /^  }/{if(f)exit}' web/src/pages/Consult.jsx \
+	| grep -q 'context.e' || fail306 "D-2 签名未修（§306 ①）"
+
+# ② D-2 负锁：禁止回潮成 function handleInputKeydown(e) + e.key
+CNT306=$((CNT306 + 1))
+if awk '/function handleInputKeydown\(e\)/{f=1} f{print} /^  }/{if(f)exit}' web/src/pages/Consult.jsx \
+	| grep -q 'e\.key'; then fail306 "D-2 回潮（§306 ②）"; fi
+
+# ③ D-2 行为腿：用例存在 + 跑通
+CNT306=$((CNT306 + 1))
+grep -q "Enter 发送" web/src/__tests__/consult_enter_send_20261206.test.jsx 2>/dev/null \
+	|| fail306 "D-2 用例缺席（§306 ③）"
+(cd web && npx vitest run src/__tests__/consult_enter_send_20261206.test.jsx >/dev/null 2>&1) \
+	|| fail306 "D-2 用例红（§306 ③）"
+
+# ④ D-1 负锁：深链刷新步骤不许再对 page.goto 的 null 返回值读 .status()
+#    同文档 hash 导航的 page.goto 解析为 null（Playwright 契约），旧写法 r.status() 必抛
+#    TypeError: Cannot read properties of null（2026-12-06 UAT D-1 的假阳性根因）。
+#    判据按「S18 步骤体」抽取而不是全文件 grep——S1 的整页导航读 r.status() 是合法用法，
+#    全文件判会把它一起误伤（这是「锁要收到发射点」的同一课）。
+CNT306=$((CNT306 + 1))
+awk '/深链直接刷新/,/── S19/' tools/cloud_click_uat_20261114.mjs | grep -q 'page.reload' \
+	|| fail306 "D-1 未加显式 reload（§306 ④）"
+if awk '/深链直接刷新/,/── S19/' tools/cloud_click_uat_20261114.mjs | grep -q '\.status()'; then
+	fail306 "D-1 仍对 null 读 .status()（§306 ④）"
+fi
+
+# ⑤ T-1：告警数 27（正锁 + 负锁：旧值 24 不许回潮）
+CNT306=$((CNT306 + 1))
+grep -q "toBe(27)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 27（§306 ⑤）"
+if grep -q "toBe(24)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 24（§306 ⑤）"; fi
+
+# ⑥ T-2：夹具兼容「实盘未启用」+ 负锁：产品代码不得再有旧文案
+#    （只判夹具会让「产品改回旧文案」照样绿——两态兼容是给夹具的，不是给产品的）
+CNT306=$((CNT306 + 1))
+grep -q "实盘未启用" web/e2e/uat_full.spec.mjs || fail306 "T-2 未同步（§306 ⑥）"
+if grep -rq "无权限访问实盘持仓" web/src; then fail306 "T-2 旧文案回潮（§306 ⑥）"; fi
+
+# ⑦ T-3：Admin 有 data-testid 且夹具限定在账号表内（负锁：裸 page.locator('tr') 不许回潮）
+CNT306=$((CNT306 + 1))
+grep -q 'data-testid="admin-user-table"' web/src/pages/Admin.jsx || fail306 "T-3 testid 缺（§306 ⑦）"
+grep -q "getByTestId('admin-user-table')" web/e2e/uat_full.spec.mjs || fail306 "T-3 夹具未用 testid（§306 ⑦）"
+if grep -q "page.locator('tr', { hasText: uname })" web/e2e/uat_full.spec.mjs; then
+	fail306 "T-3 裸行定位回潮（§306 ⑦）"
+fi
+
+# ⑧ T-4：e2e 登录 429 退避（正锁两件）+ 产品频控阈值仍 10/min（负锁，防误改削弱防爆破）
+CNT306=$((CNT306 + 1))
+grep -q "LOGIN_429_BACKOFF_MS" web/e2e/uat_full.spec.mjs || fail306 "T-4 退避常量缺席（§306 ⑧）"
+grep -q "status() === 429" web/e2e/uat_full.spec.mjs || fail306 "T-4 429 捕获缺席（§306 ⑧）"
+grep -q 'allow("login|"+clientIP(r), 10, time.Minute)' internal/server/server.go \
+	|| fail306 "T-4 登录频控阈值被改（§306 ⑧）"
+
+# ⑨ T-5：纸面表按隐藏态断言（正锁：产品常量 false + 夹具断言 0 行）+ 负锁：不得再断言可见
+#    锚到具体这一行：全文件 toHaveCount(0) 有十几处，裸 grep 会被别处喂饱。
+CNT306=$((CNT306 + 1))
+grep -q 'SHOW_PAPER_TAB = false' web/src/pages/Positions.jsx || fail306 "T-5 纸面 tab 开关被改（§306 ⑨）"
+grep -q "getByTestId('paper-holdings-table')).toHaveCount(0)" web/e2e/uat_full.spec.mjs \
+	|| fail306 "T-5 未改隐藏态（§306 ⑨）"
+if grep -q "paper-holdings-table')).toBeVisible" web/e2e/uat_full.spec.mjs; then
+	fail306 "T-5 仍断言纸面表可见（§306 ⑨）"
+fi
+
+# ⑩ G-07：load_module 守卫
+CNT306=$((CNT306 + 1))
+grep -q "if not path or not os.path.exists(path)" qmt_gateway/tests/test_internal_strategy_sandbox.py \
+	|| fail306 "G-07 无守卫（§306 ⑩）"
+
+# ⑪ G-08：三条用例注入固定钟
+CNT306=$((CNT306 + 1))
+grep -q "_MID_SESSION\|no_cancel_windows=\"\"" qmt_gateway/tests/test_queued_broker.py \
+	|| fail306 "G-08 未注入钟（§306 ⑪）"
+
+# ⑫ CI-1：分支含 diversity
+CNT306=$((CNT306 + 1))
+grep -q "diversity" .github/workflows/ci.yml || fail306 "CI 缺 diversity（§306 ⑫）"
+
+# ⑬ LED-1：台账无漂移
+CNT306=$((CNT306 + 1))
+python3 scripts/contract_ledger_check.py 2>/dev/null | grep -q "STALE_LINENO=0" \
+	|| fail306 "台账行号漂移（§306 ⑬）"
+
+# ⑭ 测试隔离（2026-12-06 跑全量 pytest 顺手抓到的真缺陷）：热更用例曾直接给
+#    `self.mod.subprocess.run` 赋值——那是**全局** subprocess 模块，等于把整个测试进程的
+#    subprocess.run 永久换成 Mock，之后所有跑构建器/CLI 的用例（replay / close_gate /
+#    friend_package / local_executor / wiring…）都拿到空 stdout 而假红（实测全量
+#    32 failed / 274 errors，单文件跑全绿）。判据两件：必须用 mock.patch.object 限定作用域，
+#    且文件里不得再有裸赋值（回潮即红）。
+CNT306=$((CNT306 + 1))
+grep -q 'mock.patch.object(self.mod.subprocess, "run"' qmt_gateway/tests/test_carrier_multitenant_20261202.py \
+	|| fail306 "测试隔离未用 patch.object（§306 ⑭）"
+if grep -qE '^[[:space:]]*self\.mod\.subprocess\.run[[:space:]]*=' qmt_gateway/tests/test_carrier_multitenant_20261202.py; then
+	fail306 "共享 subprocess.run 被裸赋值（§306 ⑭）"
+fi
+
+[ "${B306_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §306 §UAT-FIXES-20261206 锁通过（累计判定点 ${CNT306}）"
 echo ""
 
 echo "==> 全部通过"
