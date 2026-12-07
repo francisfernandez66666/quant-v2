@@ -100,6 +100,9 @@ class _Fixture:
                        "uplink_strategy_file": self.strategy_file,
                        "uplink_executor_file": self.executor_file,
                        "uplink_state_dir": tmp,
+                       # §HUANGTAI P3：本夹具钉的是旧 sqlite 路径，重建路径另起新用例；
+                       # 不显式写死的话新默认值会把这批历史断言全部改写成新语义。
+                       "uplink_shadow_mode": "legacy_sqlite",
                        "uplink_shadow_db": self.shadow_db}, fh)
 
     def build_shadow_journal(self, rows, state="present", day=None):
@@ -341,7 +344,8 @@ class TestCarrierShadowLeg(unittest.TestCase):
         self.assertGreaterEqual(rep3.get("forced", 0), 1)
         # 仍只走同一条上报链：positions/account/order 这些 type 集合不新增第三条上报 kind。
         self.assertTrue({e.get("type") for _, _, e in self.opener.calls} <= {
-            "positions", "account", "order", "trade", "heartbeat", "carrier_shadow", "diagnostic"})
+            "positions", "account", "order", "trade", "heartbeat", "carrier_shadow",
+            "holdings_watch", "diagnostic"})
 
     def test_batches_respect_the_row_cap(self):
         """超单批上限必须**切批**而不是截断：Go 侧超 carrierShadowMaxRows 是整条 400。
@@ -466,13 +470,15 @@ class TestEnvelopeShape(unittest.TestCase):
         want = self.golden["report_uplink_emitted_fields"]
         seen_types = set()
         for t, keys in want.items():
-            if t == "diagnostic":
+            # diagnostic 只在发生 skip 的轮次发；holdings_watch 只在 T10 显式 --types 时发
+            # （两者都由各自行为腿单独钉住，主夹具的“四类齐全”不要求它们出现）。
+            if t in ("diagnostic", "holdings_watch"):
                 continue
             for e in self._by_type(t):
                 seen_types.add(t)
                 self.assertEqual(set(e.keys()), set(keys),
                                  "事件 %s 发出键集与 golden.report_uplink_emitted_fields 不一致" % t)
-        self.assertEqual(seen_types, set(want.keys()) - {"diagnostic"},
+        self.assertEqual(seen_types, set(want.keys()) - {"diagnostic", "holdings_watch"},
                          "夹具应逐类各至少发出一条（diagnostic 除外），都要被钉到")
 
     def test_diagnostic_event_on_missing_exports(self):

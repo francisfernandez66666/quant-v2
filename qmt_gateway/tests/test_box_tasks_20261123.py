@@ -129,9 +129,11 @@ class InstallTasksShapeTests(unittest.TestCase):
         self.assertIn("$settings.StartWhenAvailable = $true", self.src)
         self.assertIn('$settings.MultipleInstances = "IgnoreNew"', self.src)
         self.assertIn("Set-ScheduledTask -TaskName $Name -Settings $settings -Trigger $triggers", self.src)
-        # 九条任务全部进姿态补丁表（少一条＝那条的 StartWhenAvailable 还是 false）。
+        # 十条任务全部进姿态补丁表（少一条＝那条的 StartWhenAvailable 还是 false；
+        # T10 是 §HUANGTAI P4 的 10s 观测热腿，12-07 入册）。
         posture_names = re.findall(r"@\{ N = \$T(\d+); Boot = \$", self.src)
-        self.assertEqual(sorted(posture_names), ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+        self.assertEqual(sorted(posture_names, key=int),
+                         ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
 
 
 if __name__ == "__main__":

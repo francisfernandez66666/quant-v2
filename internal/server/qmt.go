@@ -999,6 +999,19 @@ type qmtReportEvent struct {
 	// （AGENTS.md：「委托来源/投资备注是单据归属第一证据」）。Go 在成交落库前反解短码
 	// 补 signal_id（见 carrierRemarkStrategy），不改导出原文。
 	Remark string `json:"remark,omitempty"`
+	// §HUANGTAI P4（2026-12-07）：holdings_watch 观测行。只进 holding_watch_ticks 一张表，
+	// 不参与任何下单裁决（§OBS-GUARD）。code/qty 复用信封同名键；其余十枚为本事件专用。
+	// 缺价词 price_source=missing/fill/cloud_quote；0 值一律读成"未取到"，不编造行情。
+	Ts           string  `json:"ts,omitempty"`
+	Last         float64 `json:"last,omitempty"`
+	Vwap         float64 `json:"vwap,omitempty"`
+	DayHigh      float64 `json:"day_high,omitempty"`
+	DayLow       float64 `json:"day_low,omitempty"`
+	Cost         float64 `json:"cost,omitempty"`
+	LineTP       float64 `json:"line_tp,omitempty"`
+	LineSL       float64 `json:"line_sl,omitempty"`
+	ConfirmState string  `json:"confirm_state,omitempty"`
+	PriceSource  string  `json:"price_source,omitempty"`
 }
 
 // qmtSnapshotMaxAge 已于 2026-11-13 停用（owner 裁决 A7）：柜台帧是稀疏上报，
@@ -1530,6 +1543,32 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// English: §CARRIER-SHADOW ingest — key-derived attribution, empty batch refused,
 		// no controller / no book / no breaker touched (observation leg).
 		s.ingestCarrierShadow(w, db, uid, ev, cntime.Now())
+		return
+	case "holdings_watch":
+		// §HUANGTAI P4（2026-12-07）：持仓观测证据。与 carrier_shadow 同一把盒子 key 判据，
+		// 未分配 key 的账号 200+discarded（不 400，避免盒子重试风暴）。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=holdings_watch dropped", uid)
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
+		// 只落 holding_watch_ticks 一张观测表，按 (user_id, code, ts) 幂等；
+		// 不读仓、不下单、不触发任何熔断（§OBS-GUARD）。
+		if ev.Code == "" || ev.Ts == "" {
+			writeError(w, 400, "holdings_watch requires code and ts")
+			return
+		}
+		written, err := db.InsertHoldingWatchTick(uid, store.HoldingWatchTick{
+			Code: ev.Code, Ts: ev.Ts, Last: ev.Last, Vwap: ev.Vwap,
+			DayHigh: ev.DayHigh, DayLow: ev.DayLow, Cost: ev.Cost,
+			LineTP: ev.LineTP, LineSL: ev.LineSL, Qty: ev.Qty,
+			ConfirmState: ev.ConfirmState, PriceSource: ev.PriceSource,
+		})
+		if err != nil {
+			writeError(w, 500, "holdings_watch store: "+err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "written": written})
 		return
 	case "diagnostic":
 		// §C3（2026-11-13）：上行观测诊断——uplink 本轮哪些读数类为什么一个事件都没发

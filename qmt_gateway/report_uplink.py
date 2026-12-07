@@ -94,6 +94,19 @@ UPLINK_LOCK_NAME = ".uplink.lock"
 # 那一侧超上限是整条 400（毒丸进死信），宁可在这里多切一刀，也不要让一天的判定全丢。
 DEFAULT_SHADOW_BATCH_ROWS = 200
 
+# §HUANGTAI P3/P4（2026-12-07）：影子账恢复模式与 10s 观测事件。
+#   reconstruct = 从 broker 导出 + 已烘 tp_plan/PARAMS 重建判定证据（不写载体文件、不发空批次）；
+#   legacy_sqlite = 旧路径，只读执行器账本的 shadow_decisions 表（保留兜底，不清算历史证据）。
+#   默认 reconstruct：现网事故日 journal_missing 5190 次、云端 0 行，旧路径已经证明会失明。
+SHADOW_MODE_RECONSTRUCT = "reconstruct"
+SHADOW_MODE_LEGACY = "legacy_sqlite"
+# T10 只发这两类；T8 仍发全量（含 fills，fills 仍走 T8 的唯一口径不变）。
+HOT_TYPES = ("holdings_watch", "carrier_shadow")
+# 观测价的来源词（缺价不许编造：没有 fill/quote 就不发这条）。
+WATCH_PRICE_FILL = "fill"
+WATCH_PRICE_CLOUD = "cloud_quote"
+WATCH_PRICE_MISSING = "missing"
+
 # STRATEGY_VERSION 常量的读取姿势：按行正则，不 import 目标文件（构建产物可能在别人机器上，
 # 读它不等于运行它；而且 import 会执行顶层代码，那是沙箱外都不该有的动作）。
 _VERSION_PAT = re.compile(r'^STRATEGY_VERSION\s*=\s*"([^"]+)"', re.MULTILINE)
@@ -246,6 +259,46 @@ def shadow_judgement_note(blob):
     return out
 
 
+def _shadow_remark_parts(remark, codes):
+    """从柜台委托备注里取 (短码, 限价来源, 下单理由)；取不到就返回空串，不猜。
+
+    build_remark 的短码必须在末段，`l<src>`/`r<reason>` 在中段；coded 白名单来自
+    烘参 signal_codes（载体与 Go 共用的那张表），上行侧不抄第二份前缀表。
+    """
+    text = str(remark or "").strip()
+    if not text:
+        return "", "", ""
+    segs = text.split("-")
+    tail = segs[-1]
+    known = sorted((str(c) for c in (codes or {}).keys()), key=len, reverse=True)
+    # 末段是「短码+裸码」（TP000995）；按最长前缀匹配，LD1 必须压过 LD。
+    # 返回整枚 tail（短码+裸码），与载体账本/Go 侧幂等键的 short_code 同形。
+    short = tail if any(tail.startswith(c) and tail[len(c):].isdigit() for c in known) else ""
+    src, reason = "", ""
+    for seg in segs[:-1]:
+        if seg.startswith("l") and len(seg) > 1 and not src:
+            src = seg[1:]
+        elif seg.startswith("r") and len(seg) > 1 and not reason:
+            reason = seg[1:]
+    return short, src, reason
+
+
+def _row_ts_epoch(value, now):
+    """导出时间 → epoch 秒；解析不出来退回当前分钟，绝不伪造交易所时间。"""
+    s = str(value or "").strip()
+    if s:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y%m%d %H:%M:%S"):
+            try:
+                return datetime.strptime(s[:19], fmt).replace(tzinfo=_BJ).timestamp()
+            except ValueError:
+                continue
+        try:
+            return float(s)
+        except ValueError:
+            pass
+    return float(now)
+
+
 def load_xt_config(config_path):
     """读 config.xt.json（utf-8 优先、gbk 兜底），返回 dict；文件缺失/坏 JSON 抛 ValueError。
 
@@ -310,6 +363,11 @@ def _event_hash(event):
         blob = json.dumps({"type": "diagnostic", "user_id": event.get("user_id"),
                            "skips": pairs}, sort_keys=True, ensure_ascii=True)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    if event.get("type") == "trade":
+        # §HUANGTAI P4 A4-3：Deal CSV 每 10s 刷新会改 at/data_ts（mtime），
+        # 但同一笔成交是同一件事。哈希必须排除这两个键，否则 T10 一开就每 10s 重发。
+        stable = {k: v for k, v in event.items() if k not in ("at", "data_ts")}
+        return _canonical_hash(stable)
     return _canonical_hash(event)
 
 
@@ -427,6 +485,15 @@ class ReportUplink:
         # 200 是给单事件留体积余量（一天几十条判定 × 每行十几个字段）。
         self.shadow_max_rows = max(1, int(cfg.get("uplink_shadow_max_rows")
                                           or DEFAULT_SHADOW_BATCH_ROWS))
+        # §HUANGTAI P3：重建模式的开关与烘参真源文件。参数文件缺省与执行器同级
+        # （install_local_executor.ps1 把 local_executor_params.json 放那里），
+        # 与 config.xt.json 分目录的部署必须显式登记 uplink_params_file。
+        mode = str(cfg.get("uplink_shadow_mode") or SHADOW_MODE_RECONSTRUCT).strip()
+        self.shadow_mode = mode if mode in (SHADOW_MODE_RECONSTRUCT, SHADOW_MODE_LEGACY) \
+            else SHADOW_MODE_RECONSTRUCT
+        self.params_path = str(cfg.get("uplink_params_file") or
+                               os.path.join(os.path.dirname(self.executor_file),
+                                            "local_executor_params.json")).strip()
         self.queue_max = int(cfg.get("uplink_queue_max") or DEFAULT_QUEUE_MAX)
         self.sent_keep = int(cfg.get("uplink_sent_keep") or DEFAULT_SENT_KEEP)
         self.skip_keep = int(cfg.get("uplink_skip_keep") or DEFAULT_SKIP_KEEP)
@@ -557,8 +624,12 @@ class ReportUplink:
             self._ledgers[kind] = led
         return led
 
-    def build_events(self):
-        """按当前导出与已安装版本构造本轮事件清单（positions/account/order/shadow/heartbeat）。
+    def build_events(self, types=None):
+        """按当前导出与已安装版本构造本轮事件清单（positions/account/order/shadow/heartbeat/watch）。
+
+        §HUANGTAI P4：`types` 非空时只保留指定类型（T10 只发 holdings_watch,carrier_shadow）。
+        过滤发生在构造之后、去重之前——T8 与 T10 共用同一份 .uplink.lock 与同一本哈希账，
+        两类任务谁先跑都不会互相顶掉；T10 永远不发 fills。
 
         每一类都独立走"缺→不发并记原因 / 半文件→不发 / 空→可发"三态，任何一类意外都不
         拖累其它类（单类读数坏掉是常态，全轮陪葬才是事故）。
@@ -576,11 +647,21 @@ class ReportUplink:
         events.extend(self._build_account_event())
         events.extend(self._build_order_events())
         events.extend(self._build_fill_events())
-        events.extend(self._build_shadow_events())
+        # §HUANGTAI P4：holdings_watch 只在 T10 显式点名时构造——T8 保持原四类+fills
+        # 的节拍，避免两枚任务各发一份成交派生观测行（同一件事两个哈希）。
+        if types and "holdings_watch" in types:
+            events.extend(self._build_holdings_watch_events())
+        if self.shadow_mode == SHADOW_MODE_RECONSTRUCT:
+            events.extend(self._build_shadow_reconstructed())
+        else:
+            events.extend(self._build_shadow_events())
         hb = self._build_heartbeat()
         if hb is not None:
             events.append(hb)
-        if self.skips:
+        if types:
+            wanted = set(str(t) for t in types)
+            events = [e for e in events if e.get("type") in wanted]
+        if self.skips and (not types or "diagnostic" in wanted):
             # §UPLINK-NOISE（2026-11-23）：diagnostic 携带**当前全部**去重 skip（kind/reason/count），
             # 不带 `at`。内容只在"类别集合变化"时才变（哈希对 count 不敏感，见 _event_hash），
             # 所以状态不变就只发一次，而不是每分钟一条。
@@ -927,6 +1008,180 @@ class ReportUplink:
             events.append(out)
         return events
 
+    # ---------------- §HUANGTAI P3/P4：判定证据重建 + 10s 持仓观测 ----------------
+    def _baked_params(self):
+        """读盒上已烘的 PARAMS（tp_plan/signal_codes/观察窗参数）真源。
+
+        只读、缺文件返回空 dict；不 import、不执行。这里读的是**同一份**烘参文件，
+        载体行为与重建证据不会各用一套数——这是"判定证据重建"能成立的前提。
+        """
+        path = self.params_path
+        if not path:
+            self._note_skip("shadow", "params_not_configured")
+            return {}
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+            params = doc.get("params") if isinstance(doc, dict) else None
+            if not isinstance(params, dict):
+                raise ValueError("params_not_object")
+            return params
+        except (OSError, ValueError) as exc:
+            self._note_skip("shadow", "params_unreadable:%s" % type(exc).__name__)
+            return {}
+
+    def _shadow_kind(self, short, params):
+        """短码 → 规则种类：读烘参 signal_codes（烘参是 name→code，这里反转一次），不写第二份表。"""
+        raw = (params or {}).get("signal_codes") or {}
+        inverse = {str(v): str(k) for k, v in raw.items()}
+        text = str(short or "")
+        for code in sorted(inverse, key=len, reverse=True):
+            if text.startswith(code) and text[len(code):].isdigit():
+                return inverse[code]
+        return ""
+
+    def _build_shadow_reconstructed(self):
+        """从 broker 导出重建**今天已发生的**载体判定证据（不是内部 _STATE 的原样导出）。
+
+        数据源三件：orders/fills 导出（事实）、委托备注中段（载体写下的 l/r 证据）、
+        已烘 tp_plan/PARAMS（判定输入）。只把柜台能证实的事写成一行：
+          * 委托/成交流里带合法短码 ⇒ 一行 carrier_shadow，kind 由烘参 signal_codes 反解；
+          * 理由段 r<reason>（tp/rebound/requote/below_cost）原样进 sizing_note，绝不反推
+            未发生的判定；
+          * 成本闸证据用烘参 tp_plan 的 cost 与成交价对账，只标 below_cost，不编行情。
+        每行 sizing_note 带 source=reconstructed，前端据此把它与载体原生影子账分开。
+        """
+        day = _day_beijing(self._now_fn())
+        params = self._baked_params()
+        raw_codes = (params or {}).get("signal_codes") or {}
+        codes = {str(v): str(k) for k, v in raw_codes.items()}
+        tp_rows = ((params or {}).get("tp_plan") or {}).get(day) or {}
+        if not isinstance(tp_rows, dict):
+            tp_rows = {}
+        rows = []
+        seen = set()
+        for kind_export in ("orders", "fills"):
+            exported, _result = self._read_kind(kind_export)
+            if exported is None:
+                continue  # missing/半文件在本类已记原因，不用空批次冒充"今天没判定"
+            for raw in exported:
+                short, limit_src, reason = _shadow_remark_parts(raw.get("remark"), codes)
+                if not short:
+                    continue
+                code = normalize_code(raw.get("symbol"))
+                if not code:
+                    self._note_skip("shadow", "reconstruct_bad_code")
+                    continue
+                # 同一 (day, short) 每批只发一行：fills 比 orders 更接近"真下了单"，后来覆盖。
+                key = short
+                plain = code.split(".", 1)[0]
+                plan_row = tp_rows.get(plain) or {}
+                basis = _to_float(plan_row.get("cost"))
+                px = _to_float(raw.get("price"))
+                note = ["source=reconstructed", "evidence=%s" % kind_export]
+                if reason:
+                    note.append("reason=%s" % reason)
+                if limit_src:
+                    note.append("limit_src=%s" % limit_src)
+                if basis and px is not None and px > 0:
+                    note.append("cost_gate=%s" % ("below_cost" if px <= basis else "above_cost"))
+                    note.append("basis=%s" % basis)
+                row = {
+                    "day": day,
+                    "ts_code": code,
+                    "kind": self._shadow_kind(short, params) or "carrier_signal",
+                    "side": "sell" if "卖" in str(raw.get("side") or "") or
+                            str(raw.get("side") or "").lower() in ("sell", "s") else "buy",
+                    "short_code": short,
+                    "qty": int(_to_float(raw.get("qty")) or 0),
+                    "price": float(px or 0.0),
+                    # epoch 秒（decided_ts）：Go 侧按 RFC3339 落库，转换只在这一处做。
+                    "decided_at": _iso_beijing(_row_ts_epoch(raw.get("time"), self._now_fn())),
+                    "sizing_note": " ".join(note)[:200],
+                }
+                if raw.get("amount") is not None:
+                    amt = _to_float(raw.get("amount"))
+                    if amt is not None:
+                        row["amount"] = amt
+                if key in seen:
+                    for i, old in enumerate(rows):
+                        if old["short_code"] == key:
+                            rows[i] = row
+                            break
+                else:
+                    seen.add(key)
+                    rows.append(row)
+        if not rows:
+            self._note_skip("shadow", "reconstruct_no_rows")
+            return []
+        self._note_skip("shadow", "reconstruct_rows=%d" % len(rows))
+        events = []
+        size = max(1, int(self.shadow_max_rows or 1))
+        for start in range(0, len(rows), size):
+            chunk = rows[start:start + size]
+            out = self._base_event("carrier_shadow")
+            out["at"] = max(str(c.get("decided_at") or "") for c in chunk)
+            out["shadow"] = chunk
+            events.append(out)
+        return events
+
+    def _build_holdings_watch_events(self):
+        """§HUANGTAI P4：只从**成交证据**派生持仓观测行（不编造逐笔行情）。
+
+        broker 导出没有 tick/high/low，云端行情在普通 Python 上行腿里也拿不到；
+        所以这里只发成交派生行（price_source=fill），价格就是成交价，high/low 缺席
+        记 0（Go 侧把 0 读成"未取到"，不是"今天最高价是 0"）。没有成交就不发。
+        """
+        rows, _result = self._read_kind("fills")
+        if rows is None:
+            return []
+        day = _day_beijing(self._now_fn())
+        params = self._baked_params()
+        tp_rows = ((params or {}).get("tp_plan") or {}).get(day) or {}
+        if not isinstance(tp_rows, dict):
+            tp_rows = {}
+        events = []
+        for raw in rows:
+            code = normalize_code(raw.get("symbol"))
+            if not code:
+                self._note_skip("holdings_watch", "bad_code_row")
+                continue
+            px = _to_float(raw.get("price"))
+            if px is None or px <= 0:
+                self._note_skip("holdings_watch", "missing_price")
+                continue
+            plain = code.split(".", 1)[0]
+            plan = tp_rows.get(plain) or {}
+            basis = _to_float(plan.get("cost"))
+            peak = _to_float(plan.get("peak"))
+            tp_pct = _to_float(plan.get("tp_pct"))
+            stop_ratio = _to_float(params.get("stop_loss_ratio"))
+            open_px = _to_float(plan.get("open_price")) or basis
+            line_tp = round(peak * (1 - tp_pct / 100.0), 4) if peak and tp_pct else 0.0
+            line_sl = round(open_px * stop_ratio, 4) if open_px and stop_ratio else 0.0
+            decided_ts = _row_ts_epoch(raw.get("time"), self._now_fn())
+            ts_text = _iso_beijing(decided_ts)
+            out = self._base_event("holdings_watch")
+            out.update({
+                "code": code,
+                "ts": ts_text,
+                "at": ts_text,
+                "last": px,
+                "vwap": 0.0,          # 导出没有均价列：0=未取到，不编造
+                "day_high": 0.0,      # 同上
+                "day_low": 0.0,
+                "cost": basis or 0.0,
+                "line_tp": line_tp,
+                "line_sl": line_sl,
+                "qty": int(_to_float(raw.get("qty")) or 0),
+                "confirm_state": "fill",
+                "price_source": WATCH_PRICE_FILL,
+            })
+            events.append(out)
+        if not events:
+            self._note_skip("holdings_watch", "no_rows")
+        return events
+
     def _build_heartbeat(self):
         """心跳带版本三件套：已装内置策略版本（进信封 strategy_version）+ 执行器/本模块
         自身版本与指纹（进 reason，ASCII 键值串）。策略文件读不到时 strategy_version 缺席
@@ -982,7 +1237,7 @@ class ReportUplink:
             return "dead"  # 永久拒绝（毒丸）：记死信，不再重发（§P1-8 同口径）
         return "retry"
 
-    def run_once(self, force=False):
+    def run_once(self, force=False, types=None):
         """完整一轮：先排空重试队列（保持原序，老事实先到），再构造并发本轮新事件。
 
         返回统计 dict（供 cron 日志与测试断言）。发送成功才把内容哈希推进"已发"账——
@@ -999,7 +1254,7 @@ class ReportUplink:
         pending = []
         while self._retry:
             pending.append(self._retry.popleft())
-        for event in self.build_events():
+        for event in self.build_events(types=types):
             pending.append(event)
         for event in pending:
             h = _event_hash(event)
@@ -1217,7 +1472,11 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true",
                     help="cloud manual refresh: re-post current positions/account/order this "
                          "round even if unchanged (same POST/attribution path, dedup bypassed only)")
+    ap.add_argument("--types", default="",
+                    help="comma-separated event types for this round (T10=holdings_watch,carrier_shadow; "
+                         "empty keeps the legacy full set including fills)")
     args = ap.parse_args(argv)
+    wanted_types = [t.strip() for t in str(args.types or "").split(",") if t.strip()] or None
 
     try:
         uplink = ReportUplink(args.config)
@@ -1232,7 +1491,7 @@ def main(argv=None):
              os.path.basename(uplink.state_path)))
 
     if args.dry_run:
-        events = uplink.build_events()
+        events = uplink.build_events(types=wanted_types)
         kinds = {}
         for ev in events:
             kinds[str(ev.get("type"))] = kinds.get(str(ev.get("type")), 0) + 1
@@ -1262,7 +1521,7 @@ def main(argv=None):
               % (lock_info.get("pid", 0), lock_info.get("age_sec", 0)))
         return 0
     try:
-        report = uplink.run_once(force=args.force)
+        report = uplink.run_once(force=args.force, types=wanted_types)
     finally:
         release_run_lock(lock_path)
     print("UPLINK_RESULT=OK sent=%d retry=%d dead=%d skipped_dupe=%d forced=%d net_fail=%d drops=%d"

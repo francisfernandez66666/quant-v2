@@ -29,6 +29,20 @@
       "strategy_log_at",
       "type"
     ],
+    "holdings_watch": [
+      "code",
+      "ts",
+      "last",
+      "vwap",
+      "day_high",
+      "day_low",
+      "cost",
+      "line_tp",
+      "line_sl",
+      "qty",
+      "confirm_state",
+      "price_source"
+    ],
     "order": [
       "order_id",
       "code",
@@ -143,8 +157,8 @@
   "positions_row_fields": [
     "amount",
     "anchor_price",
-    "asset_class",
     "anchor_source",
+    "asset_class",
     "buy_date",
     "can_use_qty",
     "cost_price",
@@ -166,14 +180,22 @@
     "broker",
     "client_proc",
     "code",
+    "confirm_state",
+    "cost",
     "created_at",
     "data_ts",
+    "day_high",
+    "day_low",
     "fee",
     "from",
+    "last",
+    "line_sl",
+    "line_tp",
     "name",
     "order_id",
     "positions",
     "price",
+    "price_source",
     "qty",
     "reason",
     "remark",
@@ -191,8 +213,10 @@
     "synced",
     "trade_id",
     "traded_at",
+    "ts",
     "type",
-    "user_id"
+    "user_id",
+    "vwap"
   ],
   "report_uplink_emitted_fields": {
     "account": [
@@ -222,6 +246,23 @@
       "strategy_version",
       "type",
       "user_id"
+    ],
+    "holdings_watch": [
+      "at",
+      "code",
+      "confirm_state",
+      "cost",
+      "day_high",
+      "day_low",
+      "last",
+      "line_sl",
+      "line_tp",
+      "price_source",
+      "qty",
+      "ts",
+      "type",
+      "user_id",
+      "vwap"
     ],
     "order": [
       "at",
@@ -293,5 +334,5 @@
     "user_id"
   ],
   "source": "internal/server/qmt.go qmtReportEvent + internal/store/real_positions.go RealPosition + internal/store/carrier_shadow.go CarrierShadowDecision + qmt_gateway/handler.py 实际发出载荷 + qmt_gateway/report_uplink.py 本地进程上行发出载荷",
-  "updated": "2026-11-23"
+  "updated": "2026-12-07"
 }

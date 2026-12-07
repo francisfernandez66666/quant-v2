@@ -105,6 +105,10 @@ $T8 = "QMTF-Uplink"
 # §EXPORT-ARCHIVE（2026-11-23）：D:\qmt 导出按日归档。07:10 刻意选在收盘导出全部落盘之后、
 # 08:35 pregen 之前——每天开工前把树收回到「今日+昨日」，上行腿与发现层都省两个数量级。
 $T9 = "QMTF-Export-Archive"
+# §HUANGTAI P4（2026-12-07）：10s 观测证据热腿。DAILY/St=09:30/Ri=10/Du=06:00
+# （到 15:30，与盘中载体腿同窗）；与 T8 共用 report_uplink 的 .uplink.lock，
+# 只发 holdings_watch,carrier_shadow，绝不发 fills（fills 仍只走 T8）。
+$T10 = "QMTF-Uplink-Hot"
 
 function Tr($mode) {
     return ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Mode {2} -GatewayDir "{3}"' -f `
@@ -112,7 +116,7 @@ function Tr($mode) {
 }
 
 if ($Uninstall) {
-    foreach ($t in @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9)) {
+    foreach ($t in @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)) {
         if (-not $Apply) {
             Write-Host ("WOULD_DELETE task={0}" -f $t)
             continue
@@ -148,7 +152,11 @@ $jobs = @(
              $PsExe, (Join-Path $GatewayDir "report_run.ps1")) },
     @{ Name = $T9; Sc = "DAILY"; St = "07:10"; It = $false;
        Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
-             $PsExe, $ArchiveScript) }
+             $PsExe, $ArchiveScript) },
+    # §HUANGTAI P4：DAILY + /RI 10 + /DU 06:00，不用 /ET（/ET 会把结束边界钉在注册当天）。
+    @{ Name = $T10; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"; It = $false;
+       Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
+             $PsExe, (Join-Path $GatewayDir "report_run_hot.ps1")) }
 )
 
 # carrier_run.ps1: short /TR wrapper for T5; python comes from friend.env (261-char /TR limit)
@@ -209,6 +217,33 @@ exit $LASTEXITCODE
 [System.IO.File]::WriteAllText($reportRun, $reportRunSrc, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "WROTE report_run.ps1"
 
+# report_run_hot.ps1: /TR wrapper for T10 QMTF-Uplink-Hot. 与 T8 同一 python 取数姿势
+# （friend.env），只把 --types 收窄到持仓观测 + 影子判定；python 路径仍不进 /TR。
+$reportRunHot = Join-Path $GatewayDir "report_run_hot.ps1"
+$reportRunHotSrc = @'
+# report_run_hot.ps1 - 10s 观测证据上行；python path comes from friend.env (261-char /TR limit)
+# §HUANGTAI P4 2026-12-07: T10 只发 holdings_watch,carrier_shadow，fills 仍走 T8。
+param([string]$GatewayDir = "C:\qmt\quant-trading-v2\qmt_gateway")
+$envFile = Join-Path $GatewayDir "friend.env"
+$py = "python"
+if (Test-Path $envFile) {
+    foreach ($ln in (Get-Content $envFile)) {
+        if ($ln -match "^PYTHON_EXE=(.+)$") { $py = $Matches[1].Trim() }
+    }
+}
+$ru = Join-Path $GatewayDir "report_uplink.py"
+$cfg = Join-Path $GatewayDir "config.xt.json"
+if (-not (Test-Path $ru)) { Write-Host "REPORT_UPLINK result=missing_script"; exit 2 }
+$eap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$out = & $py $ru --config $cfg --once --types holdings_watch,carrier_shadow 2>&1
+$ErrorActionPreference = $eap
+$out | ForEach-Object { Write-Host $_ }
+exit $LASTEXITCODE
+'@
+[System.IO.File]::WriteAllText($reportRunHot, $reportRunHotSrc, (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "WROTE report_run_hot.ps1"
+
 foreach ($j in $jobs) {
     if (-not $Apply) {
         Write-Host ("WOULD_CREATE task={0} sch={1} run={2}" -f $j.Name, $j.Sc, $j.Tr)
@@ -224,9 +259,15 @@ foreach ($j in $jobs) {
             exit 2
         }
     }
-    if ($j.Name -eq $T8) {
+    if ($j.Name -eq $T8 -or $j.Name -eq $T10) {
         if (-not (Test-Path (Join-Path $GatewayDir "report_uplink.py"))) {
             Write-Host "TASKS_RESULT=ABORT reason=no_report_uplink（回传腿缺脚本：注册了也是空跑）"
+            exit 2
+        }
+    }
+    if ($j.Name -eq $T10) {
+        if (-not (Test-Path (Join-Path $GatewayDir "report_run_hot.ps1"))) {
+            Write-Host "TASKS_RESULT=ABORT reason=no_report_run_hot（T10 的 /TR wrapper 缺失）"
             exit 2
         }
     }
@@ -300,7 +341,8 @@ if ($Apply) {
         @{ N = $T6; Boot = $false },
         @{ N = $T7; Boot = $false },
         @{ N = $T8; Boot = $false },
-        @{ N = $T9; Boot = $false }
+        @{ N = $T9; Boot = $false },
+        @{ N = $T10; Boot = $false }
     )
     foreach ($p in $posture) {
         try {
@@ -312,10 +354,10 @@ if ($Apply) {
     }
 }
 
-# 注册后复读自证：九个名字必须在 schtasks 查询里逐个出现（写了不注册＝没有，§164 那批的"写了没跑"同形）
+# 注册后复读自证：十个名字必须在 schtasks 查询里逐个出现（写了不注册＝没有，§164 那批的"写了没跑"同形）
 if ($Apply) {
     $missing = @()
-    foreach ($n in @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9)) {
+    foreach ($n in @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)) {
         $found = schtasks /Query /TN $n 2>$null
         if (-not $found) { $missing += $n }
     }
@@ -323,7 +365,7 @@ if ($Apply) {
         Write-Host ("TASKS_RESULT=ABORT reason=reread_missing tasks={0}" -f ($missing -join ","))
         exit 2
     }
-    Write-Host "TASKS_REREAD_MATCH=1 tasks=9"
+    Write-Host "TASKS_REREAD_MATCH=1 tasks=10"
 }
 
 Write-Host ("TASKS_RESULT={0}" -f $(if ($Apply) { "INSTALLED" } else { "DRYRUN" }))

@@ -21496,7 +21496,7 @@ CNT173=$((CNT173 + 1))
 ITT=$(cat deploy/qmt-friend/install_tasks.ps1 || true)
 grep_q "QMTF-Carrier-Update" ITT F || fail173 "每日收盘后的自动更新没有触发器"
 grep_q 'St = "15:40"' ITT F || fail173 "载体更新任务的时间锚漂了（15:40 选在收盘快照与关闭腿之后）"
-grep_q "TASKS_REREAD_MATCH=1 tasks=9" ITT F || fail173 "注册后复读仍少写 tasks（9＝T1..T9：Ensure/Start/Gateway-Ensure/Close/Carrier-Update/Gateway-Start/Carrier-Update-Intraday/Uplink/Export-Archive；少注册一条也不会红＝恒绿锁）"
+grep_q "TASKS_REREAD_MATCH=1 tasks=10" ITT F || fail173 "注册后复读仍少写 tasks（10＝T1..T10：Ensure/Start/Gateway-Ensure/Close/Carrier-Update/Gateway-Start/Carrier-Update-Intraday/Uplink/Export-Archive/Uplink-Hot；少注册一条也不会红＝恒绿锁）"
 grep_q "reason=no_carrier_updater" ITT F || fail173 "缺更新器时仍会注册一个空跑任务（空跑比不注册更坏）"
 CNT173=$((CNT173 + 1))
 SIZ=$(cat qmt_gateway/qmt_internal_strategy.py || true)
@@ -21552,6 +21552,12 @@ grep_q "def shadow_days(self):" LEG F || fail173 "少了「哪些天报过」那
 grep_q "def shadow_journal_probe(path):" LEG F || fail173 "影子账本探针不见了（它必须只读探，不许用 LocalState 顺手把缺账本问成空账本）"
 UP=$(cat qmt_gateway/report_uplink.py || true)
 grep_q "events.extend(self._build_shadow_events())" UP F || fail173 "上行腿不再构造 carrier_shadow 事件（Go 侧收到的是一个从不存在的类型）"
+# §HUANGTAI P3（2026-12-07）：legacy_sqlite 兜底保留，但默认走导出重建；
+# 事故日 journal_missing 5190 次、云端 0 行，旧路径失明必须被新路径补上。
+grep_q "def _build_shadow_reconstructed(self):" UP F || fail173 "影子判定重建路径缺席（journal_missing 仍会阻断整条腿）"
+grep_q "reconstruct_no_rows" UP F || fail173 "重建路径缺空批四态（空导出不许发空批次）"
+grep_q "source=reconstructed" UP F || fail173 "重建证据没在 sizing_note 里标来源（与载体原生判定混账）"
+grep_q "decided_ts" UP F || fail173 "重建判定时刻没用 epoch 秒（Go 侧 RFC3339 转换断腿）"
 for k in journal_missing journal_table_absent no_rows_today; do
 	grep_q "$k" UP F || fail173 "上行腿少了 $k 这一态（三种「没」折成一种＝把载体没跑读成今天没命中）"
 done
@@ -22559,8 +22565,8 @@ CNT176=$((CNT176 + 1))
 grep -qF 'QMTF-Carrier-Update-Intraday' deploy/qmt-friend/install_tasks.ps1 \
 	|| fail176 "第七条盘中拉取计划任务缺失"
 CNT176=$((CNT176 + 1))
-grep -qF 'tasks=9' deploy/qmt-friend/install_tasks.ps1 \
-	|| fail176 "计划任务复读自证未升级为 9 条（T9 导出归档腿在 11-23 已入册）"
+grep -qF 'tasks=10' deploy/qmt-friend/install_tasks.ps1 \
+	|| fail176 "计划任务复读自证未升级为 10 条（T9 导出归档腿 11-23、T10 观测热腿 12-07 均已入册）"
 CNT176=$((CNT176 + 1))
 grep -qF '"{1}" -Intraday' deploy/qmt-friend/install_tasks.ps1 \
 	|| fail176 "carrier_run.ps1 未透传盘中旗标"
@@ -23454,6 +23460,9 @@ CNT191=$((CNT191 + 1))
 	|| fail191 "成本口径回归用例不在册（5 例：两列都在每股优先/合计不覆盖/反推/qty=0 不造数/合计=0 不造数）"
 grep -qF 'func TestCarrierIntradayPriorityPassthrough' internal/server/carrier_test.go \
 	|| fail191 "intraday_priority 透传双向断言用例不在册（true→true / 未写→false）"
+# §HUANGTAI §7.3：持仓成本/TP 线/观察窗 diff 也必须在白名单里，否则改成本不重启盒子。
+grep -qF 'HOTRELOAD_TP_DIFF' scripts/carrier_hot_reload_gz.py \
+	|| fail191 "持仓 TP diff 没进 intraday_priority 白名单（成本改了盘中不生效）"
 grep -qF 'BUILD_GATES gates=10 all_passed=1' qmt_gateway/tests/test_local_executor_build_update.py \
 	|| fail191 "构建闸数断言未随 g11 刷新为 10（闸被摘都测不出）"
 grep -qF 'gate_no_duplicate_toplevel' qmt_gateway/tests/test_local_executor_build_update.py \
@@ -28043,6 +28052,11 @@ if 'if pending != {req_id: version}:' not in early:
     missing.append('same_version_no_rewrite')
 if 'return False' not in retry or 'ssh_intraday_trigger(version)' not in retry:
     missing.append('retry_failure_visible')
+# §HUANGTAI §7.3：持仓 TP diff 白名单与执行端闸必须同在——白名单负责"该拉"，
+# intraday_skip_no_priority 负责"不该拉不许拉"，少一边都是串轴。
+if 'HOTRELOAD_TP_DIFF' not in hot or \
+   'intraday_skip_no_priority' not in Path('qmt_gateway/carrier_updater.py').read_text():
+    missing.append('tp_intraday_priority_with_executor_gate')
 # §SIDE-POLICY-DEFER 2026-11-27：盒子 `intraday_skip_no_priority` 时"跳过≠送达"。
 # 五处必须同时在场，少一处就回到"每 30 秒 2 分钟烘焙、版本号空涨、盒子整天收不到"的现场。
 if 'SIDE_POLICY_DEFERRED = _side_state_path("side_policy_urgent.deferred.json")' not in hot:
@@ -37073,6 +37087,124 @@ CNT314=$((CNT314 + 1))
 { python3 -m pytest qmt_gateway/tests/test_hotreload_tp_plan.py -q >/dev/null 2>&1; } || fail314 "日内优先级行为腿红（§314 ⑪）"
 [ "${B314_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §314 §ADVICE-PER-ACCOUNT 锁通过（按 uid 分家 / 读面不回落 / 显示名归一 / box_allocated 单点与三处收口+日内优先级白名单，累计判定点 ${CNT314}）"
+
+# ════════════════════════════════════════════════════════════════════════════
+# §315 §HUANGTAI-P3-P4（2026-12-07，docs/PLAN_HUANGTAI_TP_AUDIT_FIX_20261207.md §6/§7）
+# 影子判定重建 + 10s 持仓观测证据 + T10 热腿 + trade 去重哈希。
+# 这四块此前只写在方案里、代码里没有一行；本段专治「文档说做完、代码不认识」。
+# ════════════════════════════════════════════════════════════════════════════
+echo "==> 315 §HUANGTAI-P3-P4（影子重建 / 持仓观测 / T10 / 去重哈希）..."
+B315_FAILED=0
+fail315() {
+	echo "--- FAIL: §315 $*"
+	FAIL=1
+	B315_FAILED=1
+}
+CNT315=0
+
+# ① 重建路径：不依赖 journal_missing，evidence 从导出+烘参来，source 中段落地。
+CNT315=$((CNT315 + 1))
+python3 - <<'PY' || fail315 "影子重建路径缺席（§315 ①）"
+import pathlib
+s = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+for token in ("def _build_shadow_reconstructed(", "SHADOW_MODE_RECONSTRUCT",
+              "SHADOW_MODE_LEGACY", "reconstruct_no_rows", "source=reconstructed",
+              "decided_ts", "uplink_shadow_mode"):
+    assert token in s, token
+body = s.split("def _build_shadow_reconstructed(", 1)[1].split("\ndef ", 1)[0]
+assert "journal_missing" not in body, "重建路径不许仍被 journal_missing 阻断"
+assert "for kind_export in (\"orders\", \"fills\")" in body, "必须读 broker 导出而非载体内部状态"
+PY
+
+# ② 10s 观测只从成交派生，缺价不发；idle 路径不构造 watch。
+CNT315=$((CNT315 + 1))
+python3 - <<'PY' || fail315 "持仓观测证据路径缺席（§315 ②）"
+import pathlib
+s = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+for token in ("def _build_holdings_watch_events(", "WATCH_PRICE_FILL", "WATCH_PRICE_MISSING",
+              "confirm_state", "price_source", "no_rows"):
+    assert token in s, token
+body = s.split("def _build_holdings_watch_events(", 1)[1].split("\ndef ", 1)[0]
+assert "missing_price" in body and "code.split(\".\", 1)[0]" in body
+assert "tp_rows.get(plain)" in body, "观测行必须读烘参 tp_plan，不是自造一条线"
+PY
+
+# ③ trade 事件哈希排除 at/data_ts（同一笔成交 mtime 变化不重发）。
+CNT315=$((CNT315 + 1))
+python3 - <<'PY' || fail315 "trade 去重哈希仍吃墙钟（§315 ③）"
+import pathlib
+s = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+body = s.split("def _event_hash(", 1)[1].split("\ndef ", 1)[0]
+assert 'event.get("type") == "trade"' in body
+assert 'k not in ("at", "data_ts")' in body
+PY
+
+# ④ --types 只发白名单两类；T8 节拍不动、T10 = DAILY/RI10/DU06:00 + wrapper。
+CNT315=$((CNT315 + 1))
+python3 - <<'PY' || fail315 "T10 热腿调度缺席（§315 ④）"
+import pathlib
+s = pathlib.Path("deploy/qmt-friend/install_tasks.ps1").read_text(encoding="utf-8")
+assert '$T10 = "QMTF-Uplink-Hot"' in s
+assert 'Name = $T10; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"' in s
+assert 'report_run_hot.ps1' in s
+assert 'Name = $T8; Sc = "DAILY"; St = "08:50"; Ri = 1; Du = "06:50"' in s
+assert "/ET" not in s.split("$T8 =", 1)[1].split("$T9 =", 1)[0]
+assert 'tasks=10' in s, "复读自证必须数到十枚任务"
+PY
+CNT315=$((CNT315 + 1))
+python3 - <<'PY' || fail315 "--types CLI 未接线（§315 ⑤）"
+import pathlib
+s = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+assert 'ap.add_argument("--types"' in s
+assert "build_events(types=wanted_types)" in s and "run_once(force=args.force, types=wanted_types)" in s
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow")' in s
+PY
+
+# ⑥ 云端 case 真接线 + box key 准入 + 观测表幂等 + 不碰账面。
+CNT315=$((CNT315 + 1))
+python3 - <<'PY' || fail315 "holdings_watch 云端消费面缺席（§315 ⑥）"
+import pathlib
+s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+body = s.split('case "holdings_watch":', 1)[1].split("\ndefault:", 1)[0]
+assert "s.boxKeyAllocated(uid)" in body and "CARRIER_REPORT_NO_KEY" in body
+assert "db.InsertHoldingWatchTick(" in body
+for tag in ('json:"ts,omitempty"', 'json:"last,omitempty"', 'json:"vwap,omitempty"',
+            'json:"day_high,omitempty"', 'json:"day_low,omitempty"', 'json:"cost,omitempty"',
+            'json:"line_tp,omitempty"', 'json:"line_sl,omitempty"',
+            'json:"confirm_state,omitempty"', 'json:"price_source,omitempty"'):
+    assert tag in s, tag
+t = pathlib.Path("internal/store/holding_watch_ticks.go").read_text(encoding="utf-8")
+assert "CREATE TABLE IF NOT EXISTS holding_watch_ticks" in t
+assert "PRIMARY KEY (user_id, code, ts)" in t
+assert "func (d *DB) EnsureHoldingWatchTicks()" in t
+PY
+
+# ⑦ 契约 golden 三面同步（信封/发出集/消费集）。
+CNT315=$((CNT315 + 1))
+python3 - <<'PY' || fail315 "golden 契约没跟上 holdings_watch（§315 ⑦）"
+import json, pathlib
+g = json.loads(pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+env = set(g["report_event_fields"])
+for k in ("code", "ts", "last", "vwap", "day_high", "day_low", "cost",
+          "line_tp", "line_sl", "qty", "confirm_state", "price_source"):
+    assert k in env, k
+for k in ("code", "ts", "last", "vwap", "day_high", "day_low", "cost",
+          "line_tp", "line_sl", "qty", "confirm_state", "price_source"):
+    assert k in g["consumed_by_event"]["holdings_watch"], k
+    assert k in g["report_uplink_emitted_fields"]["holdings_watch"], k
+PY
+
+# ⑧ 行为腿：Python 重建/观测/哈希 + Go 信封/落库/box key。
+CNT315=$((CNT315 + 1))
+{ python3 -m pytest qmt_gateway/tests/test_huangtai_shadow_watch_20261207.py -q >/dev/null 2>&1; } \
+	|| fail315 "P3/P4 上行行为腿红（§315 ⑧）"
+CNT315=$((CNT315 + 1))
+{ TMPDIR="${TMPDIR:-$HOME/qmtpytest}" go test ./internal/server -list 'TestHoldingsWatch|TestReportContractGolden' 2>/dev/null | grep -c '^Test' >/dev/null \
+	&& TMPDIR="${TMPDIR:-$HOME/qmtpytest}" go test ./internal/server -run 'TestHoldingsWatch|TestReportContractGolden' -count=1 >/dev/null 2>&1; } \
+	|| fail315 "holdings_watch 云端行为腿红（§315 ⑨）"
+
+[ "${B315_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §315 §HUANGTAI-P3-P4 锁通过（影子重建 / 持仓观测 / T10 / 契约，累计判定点 ${CNT315}）"
 
 echo "==> 全部通过"
 echo ""
