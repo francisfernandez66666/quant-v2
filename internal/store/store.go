@@ -258,6 +258,33 @@ func (d *DB) migrate() error {
 			params TEXT DEFAULT '',
 			fidelity TEXT DEFAULT ''
 		)`,
+		// §COMBO-SEARCH（2026-12-07）搜索记忆：失败组合 + 失败原因。
+		// 为什么要有它：每晚从同一贪心起点重跑、失败组合既不落库也不参与下一轮 ⇒ 同一批死路
+		// 反复走（"零产出"的头号成因不是算力）。这张表**只做记忆**，不参与战法启用/禁用。
+		// English: search memory — failed combos with reasons so the next nightly run excludes them.
+		`CREATE TABLE IF NOT EXISTS research_failures (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			created_at TEXT NOT NULL,
+			combo TEXT NOT NULL,
+			reason TEXT DEFAULT '',
+			oos_ir REAL DEFAULT 0,
+			gen_t REAL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_rfail_created ON research_failures(created_at)`,
+		// §FACTOR-LIFECYCLE（2026-12-07）因子级健康度：夜间一行/因子，只告警不改战法状态。
+		// English: per-factor health rows written nightly; alerting only, never mutates strategies.
+		`CREATE TABLE IF NOT EXISTS research_factor_health (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			created_at TEXT NOT NULL,
+			factor_id TEXT NOT NULL,
+			ir_window REAL DEFAULT 0,
+			ir_slope REAL DEFAULT 0,
+			kl_drift REAL DEFAULT 0,
+			crowding REAL DEFAULT 0,
+			zero_signal_days INTEGER DEFAULT 0,
+			verdict TEXT DEFAULT 'healthy'
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_rfh_day ON research_factor_health(created_at, factor_id)`,
 		// 参数扫参结果（§P2-c）：optimize 任务 TOP-N 排名，审批后转规则级参数覆盖。
 		// English: parameter-sweep rankings per task; approvals become rule-level overrides.
 		`CREATE TABLE IF NOT EXISTS optimization_results (
@@ -1919,6 +1946,10 @@ func TableColumns(table string) []string {
 		return []string{"trade_date", "ts_code", "sector", "sector_type"}
 	case "leader_rank_daily":
 		return []string{"trade_date", "ts_code", "sector", "pct_chg", "gain_rank"}
+	case "research_factor_health":
+		// §FACTOR-LIFECYCLE 2026-12-07 因子级健康度写入白名单（与建表列逐字一致）。
+		return []string{"created_at", "factor_id", "ir_window", "ir_slope", "kl_drift",
+			"crowding", "zero_signal_days", "verdict"}
 	}
 	return nil
 }

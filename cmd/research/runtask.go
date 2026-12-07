@@ -53,7 +53,15 @@ func cmdRunTask(db *store.DB, dbPath string, args []string) {
 			"start", "end", "h", "min-stocks", "max-factors", "split",
 			"min-ir", "min-days", "min-gen-t", "metric", "factors", "codes",
 			"pool", "top-n", "dedup-jaccard", "guard-strong", "guard-weak",
-			"min-yr-sign", "change-gate", "staleness-days", "hysteresis"))
+			"min-yr-sign", "change-gate", "staleness-days", "hysteresis",
+			"availability-policy",
+			// §WALK-FORWARD / §COMBO-SEARCH 2026-12-07：滚动折与采样器参数经调度器透传。
+			// English: walk-forward & sampler knobs forwarded from the scheduler payload.
+			"wf-policy", "train-days", "test-days", "step-days", "purge-days", "embargo-days",
+			// §COMBO-SEARCH / §VAG-GATE 2026-12-07：采样器 / 保护位 / FSA / 跨批次去重 / VaG-LLM。
+			// 全部缺省关或 grid，payload 不带这些键时行为与施工前逐字节一致。
+			// English: sampler / protect-new / FSA / cross-batch dedup / VaG-LLM, all default-off.
+			"sampler", "sampler-seed", "protect-new", "fsa-max-freq", "dedup-crossbatch-exact", "vag-llm"))
 	case store.TaskDiscoverPatterns:
 		cmdDiscoverPatterns(db, payloadArgs(p,
 			"start", "end", "h", "min-trigger", "min-excess", "split", "codes"))

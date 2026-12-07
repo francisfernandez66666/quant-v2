@@ -19,8 +19,10 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -761,4 +763,277 @@ func (d *DB) CountCollectableCodes() (int, error) {
 		return 0, err
 	}
 	return n, nil
+}
+
+// safeSQLIdent 只接受裸标识符（字母/数字/下划线，首字符非数字），用于把内部白名单里的
+// 表名/列名拼进 SQL 前做最后一道校验。表名与列名都来自 research 包的常量映射，不来自
+// 外部输入；这里是"即便上游被改坏也不要变成注入面"的地板。
+// English: bare-identifier check applied before interpolating internal table/column names into SQL.
+func safeSQLIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			continue
+		}
+		if r >= '0' && r <= '9' && i > 0 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// EarliestDateCol 返回 table.dateCol 的最早值（字符串形态 YYYYMMDD）；空表 / 表或列不存在返回 ""。
+//
+// 用途：§DATA-WINDOW-ALIGN 的数据期探测。上层只传内部白名单里的表名/列名（见
+// internal/research/availability.go 的 factorSourceTables），但这里仍做裸标识符校验。
+// modernc.org/sqlite 对 MIN(...) 可能返回 []byte 或 nil，这里统一折成 string/""。
+// **SQL 错误折成空串而不是 panic**：探测失败只意味着"这一维对齐不了"，不该把整条发现链打断。
+// English: earliest value of table.dateCol; empty on empty table or SQL error (probe must not crash).
+func (d *DB) EarliestDateCol(table, dateCol string) string {
+	if !safeSQLIdent(table) || !safeSQLIdent(dateCol) {
+		return ""
+	}
+	rows, err := d.QueryRows(fmt.Sprintf("SELECT MIN(%s) AS m FROM %s", dateCol, table))
+	if err != nil || len(rows) == 0 {
+		return ""
+	}
+	switch v := rows[0]["m"].(type) {
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	default:
+		return ""
+	}
+}
+
+// —— §COMBO-SEARCH / §FACTOR-LIFECYCLE（2026-12-07）搜索记忆与因子健康度写入面 ——
+//
+// 这两组表刻意与四张回放输入表放在同一个文件：它们都是"研究侧的状态面"，
+// 读写入口必须单点（research 包不直接拼 SQL），与 EarliestDateCol 同一纪律。
+// English: search memory + factor health rows. Kept beside the replay-input tables because they
+// are all research-side state with a single read/write entry (research never builds SQL itself).
+
+// FailureRecord 一条失败组合留痕（写入面）。
+// Combo 是**排序后**因子 ID 的 JSON 数组字符串——排序在写入边界完成，读侧一律按集合语义比较。
+// English: one failed-combo row; Combo is the sorted factor-ID JSON array.
+type FailureRecord struct {
+	Combo     string  // 排序后 JSON 数组
+	Reason    string  // guard_reject | oos_ir_low | gen_t_neg | corr_high
+	OOSIR     float64 // 样本外 IR 读数
+	GenT      float64 // 反推泛化 Welch t
+	CreatedAt string  // 留痕时间（"2006-01-02 15:04:05"）
+}
+
+// InsertFailure 落一条失败组合（独立事务，不参与 SaveCandidate 的事务）。
+// English: persist one failed combo in its own transaction.
+func (d *DB) InsertFailure(rec FailureRecord) error {
+	createdAt := rec.CreatedAt
+	if createdAt == "" {
+		createdAt = cntime.Now().Format("2006-01-02 15:04:05")
+	}
+	_, err := d.db.Exec(
+		`INSERT INTO research_failures (created_at, combo, reason, oos_ir, gen_t) VALUES (?,?,?,?,?)`,
+		createdAt, rec.Combo, rec.Reason, rec.OOSIR, rec.GenT)
+	return err
+}
+
+// ListFailures 读近 days 天（<=0 表示不限）的失败组合，按 id 倒序（新的在前）。
+// 解析失败的 combo 行跳过而不是报错——一条坏行不该让整轮搜索失去记忆。
+// English: recent failure rows (newest first); malformed combo rows are skipped, not fatal.
+func (d *DB) ListFailures(days int) ([]FailureRecord, error) {
+	query := `SELECT created_at, combo, reason, oos_ir, gen_t FROM research_failures`
+	args := []any{}
+	if days > 0 {
+		cutoff := cntime.Now().AddDate(0, 0, -days).Format("2006-01-02 15:04:05")
+		query += ` WHERE created_at >= ?`
+		args = append(args, cutoff)
+	}
+	query += ` ORDER BY id DESC`
+	rows, err := d.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FailureRecord
+	for rows.Next() {
+		var rec FailureRecord
+		if err := rows.Scan(&rec.CreatedAt, &rec.Combo, &rec.Reason, &rec.OOSIR, &rec.GenT); err != nil {
+			return nil, err
+		}
+		if !jsonArrayOfStrings(rec.Combo) {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// jsonArrayOfStrings 校验 combo 是否为非空 JSON 字符串数组（只看形状，不做业务解释）。
+// English: shape check only — is Combo a non-empty JSON string array?
+func jsonArrayOfStrings(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+		return false
+	}
+	return s != "[]"
+}
+
+// SkeletonCounts 统计历史候选里"排序后因子全集"出现次数，返回 (计数, 候选总数)。
+// 只统计 kind='factor' 且 factors 非空的行；解析失败的行计入 total 但不计入任何骨架
+// （"分母如实、分子不臆造"）。
+// English: full-skeleton frequency over historical factor candidates.
+func (d *DB) SkeletonCounts() (map[string]int, int, error) {
+	rows, err := d.db.Query(`SELECT factors FROM research_candidates WHERE kind='factor' AND factors<>''`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	total := 0
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, 0, err
+		}
+		total++
+		var combo []string
+		if json.Unmarshal([]byte(raw), &combo) != nil || len(combo) == 0 {
+			continue
+		}
+		sort.Strings(combo)
+		counts[strings.Join(combo, "\x1f")]++
+	}
+	return counts, total, rows.Err()
+}
+
+// FactorHealthRow 因子健康度一行（写入/读取面）。
+// English: one factor-health row.
+type FactorHealthRow struct {
+	CreatedAt      string
+	FactorID       string
+	IRWindow       float64
+	IRSlope        float64
+	KLDrift        float64
+	Crowding       float64
+	ZeroSignalDays int
+	Verdict        string
+}
+
+// InsertFactorHealth 批量写入因子健康度（走 InsertRows，落位白名单见 TableColumns）。
+// English: batch-insert factor-health rows via InsertRows (column whitelist in TableColumns).
+func (d *DB) InsertFactorHealth(rows []FactorHealthRow) (int64, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	cols := []string{"created_at", "factor_id", "ir_window", "ir_slope", "kl_drift", "crowding", "zero_signal_days", "verdict"}
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		createdAt := r.CreatedAt
+		if createdAt == "" {
+			createdAt = cntime.Now().Format("2006-01-02 15:04:05")
+		}
+		verdict := r.Verdict
+		if verdict == "" {
+			verdict = "healthy"
+		}
+		out = append(out, map[string]any{
+			"created_at": createdAt, "factor_id": r.FactorID,
+			"ir_window": r.IRWindow, "ir_slope": r.IRSlope, "kl_drift": r.KLDrift,
+			"crowding": r.Crowding, "zero_signal_days": r.ZeroSignalDays, "verdict": verdict,
+		})
+	}
+	return d.InsertRows("research_factor_health", cols, out)
+}
+
+// FactorHealthRange 读 [from, to] 内的健康度行（新→旧）。from/to 用 YYYY-MM-DD 形态，
+// 与 created_at 前缀比较（SQLite 里 date(created_at) 最稳，别直接比 "YYYYMMDD"）。
+// English: read health rows within [from,to] (newest first), comparing on date(created_at).
+func (d *DB) FactorHealthRange(from, to string) ([]FactorHealthRow, error) {
+	query := `SELECT created_at, factor_id, ir_window, ir_slope, kl_drift, crowding, zero_signal_days, verdict
+		FROM research_factor_health`
+	args := []any{}
+	where := make([]string, 0, 2)
+	if from != "" {
+		where = append(where, "date(created_at) >= date(?)")
+		args = append(args, from)
+	}
+	if to != "" {
+		where = append(where, "date(created_at) <= date(?)")
+		args = append(args, to)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY id DESC"
+	rows, err := d.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FactorHealthRow
+	for rows.Next() {
+		var r FactorHealthRow
+		if err := rows.Scan(&r.CreatedAt, &r.FactorID, &r.IRWindow, &r.IRSlope, &r.KLDrift,
+			&r.Crowding, &r.ZeroSignalDays, &r.Verdict); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CountStaleFactorHealth 统计 [from,to] 内 verdict='stale' 的最新一行数（供告警 gauge）。
+// 口径是"每个因子取最新一条判定"，否则一周 5 条 stale 会被读成 5 个坏因子。
+// English: count factors whose latest verdict in [from,to] is "stale" (dedup per factor).
+func (d *DB) CountStaleFactorHealth(from, to string) (int, error) {
+	rows, err := d.FactorHealthRange(from, to)
+	if err != nil {
+		return 0, err
+	}
+	seen := map[string]bool{}
+	n := 0
+	for _, r := range rows { // 新→旧，每个因子只看第一条
+		if seen[r.FactorID] {
+			continue
+		}
+		seen[r.FactorID] = true
+		if r.Verdict == "stale" {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// SignalCountByStrategy §FACTOR-LIFECYCLE 2026-12-07：按 (交易日, 战法键) 统计 signal_decisions
+// 行数，供因子健康度把"战法级信号"聚合到"因子级"。day 是紧凑 YYYYMMDD，from/to 同形。
+//
+// 为什么不让 research 包自己拼 SQL：与 EarliestDateCol / ListFailures 同一条纪律——表名与列名
+// 只在本包出现，研究链只拿结构体。stage 不筛：evaluated/placed/rejected/skipped 都代表"战法
+// 真的跑过并产出了信号行"，而零信号要看的是"一行都没有"（fac_172~179 那种形态）。
+// English: per (day, strategy_key) signal_decisions row counts for factor-level health;
+// no stage filter — a skipped decision is still evidence that the strategy ran.
+func (d *DB) SignalCountByStrategy(from, to string) (map[string]map[string]int, error) {
+	q := `SELECT day, strategy_key, COUNT(*) FROM signal_decisions WHERE day >= ? AND day <= ? GROUP BY day, strategy_key`
+	rows, err := d.db.Query(q, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]int{}
+	for rows.Next() {
+		var day, key string
+		var n int
+		if err := rows.Scan(&day, &key, &n); err != nil {
+			return nil, err
+		}
+		if out[day] == nil {
+			out[day] = map[string]int{}
+		}
+		out[day][key] = n
+	}
+	return out, rows.Err()
 }

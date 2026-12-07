@@ -231,9 +231,15 @@ const AdjBasisMarker = "|adj=" + AdjBaselineVersion
 // adjBasisTag 拼进各断点键的口径位（前缀 "|" 由各 key 模板自行决定位置）。
 var adjBasisTag = AdjBasisMarker
 
-// discoveryResumeKey 断点键：任何影响结果的参数（区间/前瞻/最小样本/窗口宽/因子池/股票池/**复权口径**）
-// 变更都会生成新 key，旧缓存自动失效。English: checkpoint key — any result-affecting change rolls a fresh key.
-func discoveryResumeKey(start, end string, horizon, minStocks, winDays int, fids []string, codes []string, excl [][]string) string {
+// discoveryResumeKey 断点键：任何影响结果的参数（区间/前瞻/最小样本/窗口宽/因子池/股票池/**复权口径**
+// /数据期对齐/滚动验证/采样器口径）变更都会生成新 key，旧缓存自动失效。
+// English: checkpoint key — any result-affecting change rolls a fresh key.
+//
+// alignTag/wfTag/samplerTag 是一/二/四三批新增的口径位（§DATA-WINDOW-ALIGN / §WALK-FORWARD /
+// §COMBO-SEARCH）：它们改变研究结果，若不进键第一晚仍会命中旧断点（"修了等于没修，日志看不出来"，
+// 与 panelAssemblyTag 同一教训）。位置刻意放在 panelAssemblyTag 之前、adjBasisTag 仍留末尾——
+// `TestCkptRotationOnBasisBump` 靠 TrimSuffix(adjBasisTag) 构造旧键，顺序错了那条锁会变哑。
+func discoveryResumeKey(start, end string, horizon, minStocks, winDays int, fids []string, codes []string, excl [][]string, alignTag, wfTag, samplerTag string) string {
 	sorted := append([]string{}, fids...)
 	sort.Strings(sorted)
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%v", codes)))
@@ -251,10 +257,32 @@ func discoveryResumeKey(start, end string, horizon, minStocks, winDays int, fids
 	// 那份断点会被修好之后的发现复用，新因子仍然进不了候选池（修了等于没修）。
 	// 位置刻意放在 adjBasisTag 之前：`TestCkptRotationOnBasisBump` 靠 TrimSuffix(adjBasisTag)
 	// 构造旧键，口径位排在它后面会让那条锁当场变哑。
-	return fmt.Sprintf("df|%s|%s|h%d|ms%d|w%d|%s|%s|x%s|%s|%s",
+	return fmt.Sprintf("df|%s|%s|h%d|ms%d|w%d|%s|%s|x%s|al%s|wf%s|sm%s|%s|%s",
 		start, end, horizon, minStocks, winDays,
 		strings.Join(sorted, ","), hex.EncodeToString(sum[:])[:10], strings.Join(ex, ","),
-		panelAssemblyTag, adjBasisTag)
+		alignTag, wfTag, samplerTag, panelAssemblyTag, adjBasisTag)
+}
+
+// resumeTagsOf 把三批新口径（数据期对齐 / 滚动验证 / 采样器）归一成断点键标签：
+// 空串按各自默认（strict / legacy-split / grid），保证"未配置"与"显式默认"逐字节同键。
+// English: normalise the three new result-affecting policies into resume-key tags; empty falls back
+// to each default so an unset option and an explicit default produce the identical key.
+func resumeTagsOf(opts DiscoverOpts) (alignTag, wfTag, samplerTag string) {
+	align := opts.AvailabilityPolicy
+	if align == "" {
+		align = "strict"
+	}
+	wf := opts.WFPolicy
+	if wf == "" {
+		wf = "legacy-split"
+	}
+	wfTag = fmt.Sprintf("%s/%d/%d/%d/%d/%d", wf, opts.TrainDays, opts.TestDays, opts.StepDays, opts.PurgeDays, opts.EmbargoDays)
+	kind := opts.Sampler
+	if kind == "" {
+		kind = "grid"
+	}
+	samplerTag = fmt.Sprintf("%s/%d", kind, opts.SamplerSeed)
+	return align, wfTag, samplerTag
 }
 
 // windowDays 每个窗口包含的交易日数。越小峰值内存越低、但装配次数越多（越慢）。
@@ -482,9 +510,17 @@ func FactorCoverage(panels []*Panel, factorID string) FactorDayStats {
 		}
 	}
 	var out FactorDayStats
-	for _, st := range acc {
+	for d, st := range acc {
 		if st.has {
 			out.ValueDays++
+			// 诊断：对日期 key 直接取字典序 min/max（日期为 YYYYMMDD，字典序即时序），
+			// 不必给 dayStat 加字段。
+			if out.FirstDate == "" || d < out.FirstDate {
+				out.FirstDate = d
+			}
+			if out.LastDate == "" || d > out.LastDate {
+				out.LastDate = d
+			}
 		}
 		if st.vary {
 			out.VaryingDays++
@@ -938,6 +974,23 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	if len(codes) == 0 {
 		return empty("无有效面板")
 	}
+	// §DATA-WINDOW-ALIGN 2026-12-07：数据期对齐。在算交易日清单之前用 SQL 探测各因子
+	// 真实依赖表的最早 trade_date，取"参与因子的最晚起点"抬高评估起点，让资金流这类
+	// 晚数据因子也能进池（否则样本内窗口早于数据起点 → 0 个 IC 行 → 预筛静默丢弃）。
+	// strict（缺省）逐字节保持现行为；只有 align 才动 start。护栏：对齐后交易日不足
+	// MinDays*2 就放弃对齐（防把窗口压到没样本）。
+	// English: before building the trading-day list, raise the start to the latest first-date of
+	// the factors' real source tables (strict = legacy byte-identical; align = probe & raise).
+	if opts.AvailabilityPolicy == "align" {
+		if a, detail := AlignedStart(db, opts.Factors, start); a != "" && a > start {
+			if ds, _ := db.TradeDates(a, end); alignWindowLongEnough(len(ds), opts.MinDays) {
+				log.Printf("[discover] 数据期对齐：%s → %s 依据=%v", start, a, detail)
+				start = a
+			} else {
+				log.Printf("[discover] 数据期对齐跳过：对齐后仅 %d 交易日 < %d（保持 %s）", len(ds), opts.MinDays*2, start)
+			}
+		}
+	}
 	// 全局交易日列表 + 分段边界
 	dates, err := db.TradeDates(start, end)
 	if err != nil || len(dates) < 10 {
@@ -955,7 +1008,8 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	// 分段/反推(gen)依赖最终组合，per-rerun 用含排除集的 rk 保证缓存正确。
 	// English: pre-screen and greedy-subset IC rows are exclusion-independent → shared rkBase;
 	// segment/gen rows depend on the final combo → per-rerun rk carrying the exclusion set.
-	rkBase := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, nil)
+	alignTag, wfTag, samplerTag := resumeTagsOf(opts)
+	rkBase := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, nil, alignTag, wfTag, samplerTag)
 	log.Printf("[discover] 断点key=%s 窗口数=%d 排他重跑 topN=%d（中断续跑跳过已完成窗口）", rkBase, len(chunks), topN)
 
 	// 1) 单因子预筛：每窗口装配一次（含全部候选因子），§GAP 二.3#4 只算样本内（≤split）|IR|
@@ -1018,11 +1072,54 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	segProg := newStageProgress(89, 99, postN*3)
 
 	var results []DiscoverResult
-	exclude := append([][]string{}, opts.ExcludeCombos...)
+	// §COMBO-SEARCH 2026-12-07：搜索记忆 + FSA 骨架规避 + 新因子保护位 + 采样器。
+	// 四件的关系：记忆/FSA 只**缩小**候选面（安全方向），采样器只改**排序**（grid 逐字节回归），
+	// protect-new 只改**起点**（默认关）。任何一件都不得改变战法启用状态。
+	// English: search memory + FSA skeleton gate + protect-new seeds + sampler. Only ordering/seeds
+	// change; grid stays byte-identical.
+	failExclude, _ := LoadFailures(db, failureMemoryDays)
+	exclude := mergeExcludes(opts.ExcludeCombos, failExclude)
+	skelCounts, skelTotal, _ := db.SkeletonCounts()
+	fsaMaxFreq := opts.FSAMaxFreq
+	fsaBlock := func(combo []string) bool { return FSABlocked(combo, skelCounts, skelTotal, fsaMaxFreq) }
+	// --protect-new 必须显式打开（ProtectNewDays>0）：空 cutoff 下 FactorsSeenBefore("") 返回空集，
+	// 会把**所有**因子都判成"新因子"，等于默认开保护位——那会让默认路径多选因子、
+	// 破坏"默认逐字节回归老行为"（2026-12-07 实测：负制度用例从单因子变成双因子）。
+	// English: protect-new is gated on ProtectNewDays>0; with an empty cutoff every factor looks new,
+	// which would silently enable seeding by default and break byte-identical legacy behaviour.
+	var newFactors []string
+	if opts.ProtectNewDays > 0 {
+		newFactors = ProtectNewSet(pre, recentFactorsSeen(db, protectNewCutoff(opts.ProtectNewDays)))
+	}
+	sampler := NewSampler(opts.Sampler, opts.SamplerSeed)
+	complexWeight := complexityWeightOf(opts.Sampler)
+	if len(failExclude) > 0 {
+		log.Printf("[discover] §COMBO-SEARCH 搜索记忆：近 %d 天失败组合 %d 组并入排除集（共 %d 组）",
+			failureMemoryDays, len(failExclude), len(exclude))
+	}
+	if fsaMaxFreq > 0 {
+		log.Printf("[discover] §COMBO-SEARCH FSA 骨架规避：历史候选 %d 条 频次阈 %.2f", skelTotal, fsaMaxFreq)
+	}
+	if len(newFactors) > 0 {
+		log.Printf("[discover] §COMBO-SEARCH 新因子保护位：%v（topN=%d）", briefIDs(newFactors, 12), topN)
+	}
+	// §ROBUST-4 全口径试验计数：预筛（每个候选一次）+ 贪心子集评估 + 坐标上升 + 排他轮次。
+	// trialOOS 收集每个 topN 轮次的样本外 IC 行（键=排序后的因子组合），供真 CSCV PBO 使用。
+	// English: full-pipeline trial count and per-round OOS rows for the true CSCV PBO.
+	trialsPre := len(opts.Factors)
+	trialsGreedy, trialsCoord := 0, 0
+	trialOOS := map[string][]ICRow{}
 	for r := 0; r < topN; r++ {
-		// 2) 贪心前向选择（等权），命中排除集（F4 已驳回 + 前几轮冠军）的组合跳过
+		// 2) 贪心前向选择（等权），命中排除集（F4 已驳回 + 失败记忆 + 前几轮冠军）的组合跳过
 		selected := make([]string, 0, opts.MaxFactors)
 		selectedSet := map[string]bool{}
+		// §COMBO-SEARCH --protect-new：第 r 轮把第 r 个新因子塞进起点，再跑坐标上升。
+		// 直接针对"新因子永远选不上"：它不靠 IR 竞争，而是先占一个位置再被优化权重。
+		if seed := protectNewForRound(newFactors, r); seed != "" {
+			selected = append(selected, seed)
+			selectedSet[seed] = true
+			log.Printf("[discover] §protect-new 第%d轮强制注入新因子 %s", r+1, seed)
+		}
 		bestIR := -1e9
 		for len(selected) < opts.MaxFactors {
 			var cands []string
@@ -1034,25 +1131,37 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 			if len(cands) == 0 {
 				break
 			}
-			bestFid := ""
-			bestCandIR := bestIR
 			subsetIC := windowCompositeICForSubsets(db, codes, selected, cands, opts.Horizon, opts.MinStocks, inChunks, dates[:splitIdx+1],
 				&winCkpt{db: db, resumeKey: rkBase, stage: "greedy|" + strings.Join(selected, "+")})
 			greedyProg.tick()
+			// 复杂度惩罚只对非 grid 采样器生效（grid 必须逐字节回归老行为）：
+			// 同一深度下惩罚是常数、不改变排序；跨深度时它要求"新增因子带来的 IR 增益
+			// 必须超过 0.02"才值得继续加，防止为了多一个因子而堆复杂度。
+			pen := complexWeight * complexityPenalty(len(selected)+1)
+			irMap := make(map[string]float64, len(cands))
 			for _, fid := range cands {
 				if comboExcluded(selected, fid, exclude) {
 					continue
 				}
-				ir := absf(IR(subsetIC[fid]))
-				if isNaN(ir) {
+				if fsaBlock(append(append([]string{}, selected...), fid)) {
 					continue
 				}
-				if ir > bestCandIR {
-					bestCandIR = ir
-					bestFid = fid
+				if ir := absf(IR(subsetIC[fid])); !isNaN(ir) {
+					irMap[fid] = ir - pen
 				}
 			}
-			if bestFid == "" || bestCandIR <= bestIR {
+			ranked := sampler.Rank(cands, irMap)
+			// §COMBO-SEARCH：试验计数取采样器的诚实累计（Rank 对每个传入候选计一次，
+			// 与老贪心"每步计 len(cands)"逐字节等值），DSR/Bonferroni 折减基数不再是
+			// 坐标上升轮次的冒名估值。
+			// English: honest trial count from the sampler (counts every ranked-in candidate).
+			trialsGreedy = sampler.Tested()
+			if len(ranked) == 0 {
+				break
+			}
+			bestFid := ranked[0]
+			bestCandIR := irMap[bestFid]
+			if bestCandIR <= bestIR {
 				break
 			}
 			selected = append(selected, bestFid)
@@ -1063,7 +1172,7 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 			break
 		}
 		// per-rerun 断点 key（含排除集 → gen 缓存与最终组合绑定）
-		rk := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, exclude)
+		rk := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, exclude, alignTag, wfTag, samplerTag)
 
 		// 3) 方向 + 权重优化
 		dirs := map[string]int{}
@@ -1104,6 +1213,34 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 		fitSign := fitDirsByInSampleSign(IR(inRows), dirs)
 		res.InsampleIR = irOrZero(inRows) * fitSign
 		res.OutsampleIR = irOrZero(outRows) * fitSign
+		// §WALK-FORWARD：rolling 时用滚动折重算样本外判据（每折独立 IR 再聚合，不拼接跨折净值），
+		// 并把均值/衰减/正折率写回。legacy-split（默认）下单次 70/30 切分口径逐字节不变。
+		// English: when WFPolicy=rolling, re-judge OOS via rolling folds (independent per-fold IR);
+		// the default legacy-split path stays byte-identical.
+		if opts.WFPolicy == "rolling" {
+			folds := WalkForwardFolds(dates, opts.TrainDays, opts.TestDays, opts.StepDays, opts.PurgeDays, opts.EmbargoDays)
+			fe := make([]FoldEval, 0, len(folds))
+			for _, f := range folds {
+				trChunks := windowChunks(datesInRange(dates, f.TrainStart, f.TrainEnd), winDays)
+				teChunks := windowChunks(datesInRange(dates, f.TestStart, f.TestEnd), winDays)
+				tr := windowCompositeIC(db, codes, selected, opt.Weights, opts.Horizon, opts.MinStocks, trChunks, dates, irCk())
+				te := windowCompositeIC(db, codes, selected, opt.Weights, opts.Horizon, opts.MinStocks, teChunks, dates, irCk())
+				fe = append(fe, FoldEval{TrainRows: tr, TestRows: te})
+			}
+			wf := EvaluateWalkForward(fe, res.InsampleIR)
+			res.WFMeanOOSIR, res.WFDecayPct = wf.MeanOOSIR, wf.DecayPct
+			res.WFPositive, res.WFTotal = wf.PositiveFolds, wf.TotalFolds
+			// 判据：均值 OOS IR 不足，或正折比 < 0.6 → 不过护栏（OverfitSuspect 只标注不拦，按 owner 裁决）。
+			positiveRatio := 0.0
+			if wf.TotalFolds > 0 {
+				positiveRatio = float64(wf.PositiveFolds) / float64(wf.TotalFolds)
+			}
+			if res.PassGuard && (wf.MeanOOSIR < opts.MinIR || positiveRatio < 0.6) {
+				res.Reason = "滚动验证不足(均值OOS IR=" + trimFloat(wf.MeanOOSIR) +
+					"，正折=" + trimFloat(positiveRatio) + ")"
+				res.PassGuard = false
+			}
+		}
 		if opts.MinYrSign > 0 {
 			res.YearlyConsistentYears, res.YearlyTotalYears = yearlySignConsistency(outRows, 5)
 		}
@@ -1120,6 +1257,18 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 		// §ENH-B 稳健性原料（与 legacy 内核同口径）：试验计数 + PBO-lite 4 块符号一致性。
 		res.Trials = opt.Trials
 		res.PBOConsistent, res.PBOTotal = PBOSignConsistency(outRows, 4, 5)
+		// §ROBUST-4：全阶段试验数 + 样本内 IC 形状（偏度/峰度）+ 完整 DSR + Monte Carlo p 值。
+		// 这些都只进 reason/params 软标注，不改变护栏判定（观察期纪律）。
+		// English: full-pipeline trial count, IS IC shape, full DSR and MC p-value — soft notes only.
+		trialsCoord += opt.Trials
+		res.TrialsTotal = trialsTotalOf(trialsPre, trialsGreedy, trialsCoord, r+1)
+		res.Skew, res.Kurt = icSkewKurt(inRows)
+		res.DSR = DeflatedIRFull(res.InsampleIR, float64(res.TrialsTotal), float64(res.NDays), res.Skew, res.Kurt)
+		res.MCPValue = MonteCarloPValue(res.InsampleIR, res.TrialsTotal, res.NDays, 0, 42)
+		// 收集本轮的样本外 IC 行，键=排序后的因子组合（PBO 需要跨策略对齐）。
+		comboKeyTrial := append([]string{}, selected...)
+		sort.Strings(comboKeyTrial)
+		trialOOS[strings.Join(comboKeyTrial, "+")] = outRows
 
 		res.Factors = selected
 		res.Directions = dirs
@@ -1152,6 +1301,16 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	}
 	if len(results) == 0 {
 		return empty("前向选择未选出因子")
+	}
+	// §ROBUST-4 真 CSCV PBO：需要 ≥2 个互异组合才有意义；单组合返回 NaN，明确标注"样本不足"，
+	// 绝不写成 PBO=0 冒充稳健。
+	// English: true CSCV PBO across the top-N trials; a single combo yields NaN + "insufficient sample".
+	pboScore, pboCombos := PBO(trialOOS, 4)
+	for i := range results {
+		results[i].PBOScore = pboScore
+		if pboCombos == 0 {
+			results[i].Reason += "；样本不足以算 PBO"
+		}
 	}
 	return results
 }

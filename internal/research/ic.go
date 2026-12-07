@@ -19,6 +19,13 @@ func isNaN(v float64) bool { return math.IsNaN(v) }
 type FactorDayStats struct {
 	ValueDays   int // 至少有一个非 NaN 值的日数
 	VaryingDays int // 当日出现 ≥2 个不同非 NaN 值的日数
+	// FirstDate/LastDate 诊断用：装配窗口内最早/最晚有非 NaN 值的日期（YYYYMMDD）。
+	// **只作诊断，不参与对齐**——对齐用的是 SQL 探测源表最早日期（见 availability.go），
+	// 因为窗口早于数据起点时装配列全 NaN，这里拿不到真实起点。窗口外不可见。
+	// English: diagnostic only (first/last date with a non-NaN value inside the assembled window);
+	// NOT used for alignment (alignment probes source tables via SQL).
+	FirstDate string
+	LastDate  string
 }
 
 // ICRow 单日横截面 IC 结果。

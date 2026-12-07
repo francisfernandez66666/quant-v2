@@ -298,7 +298,7 @@ func TestFactorCoverageSplitsBlindCauses(t *testing.T) {
 // 仍然认为新因子没有 IC，而且日志上完全看不出（缓存命中是静默的）。
 func TestDiscoveryResumeKeyCarriesPanelAssembly(t *testing.T) {
 	k := discoveryResumeKey("20230801", "20261127", 5, 20, 60,
-		[]string{"FlowToday", "Mom20"}, []string{"600519.SH"}, nil)
+		[]string{"FlowToday", "Mom20"}, []string{"600519.SH"}, nil, "", "", "")
 	if !strings.Contains(k, panelAssemblyTag) {
 		t.Fatalf("发现断点键缺少面板装配口径位 %q（改前面板会被复用）: %s", panelAssemblyTag, k)
 	}

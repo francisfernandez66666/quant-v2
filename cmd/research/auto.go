@@ -20,6 +20,7 @@ import (
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/factor"
+	"quant-trading-v2/internal/metrics"
 	"quant-trading-v2/internal/notify"
 	"quant-trading-v2/internal/opslog"
 	"quant-trading-v2/internal/research"
@@ -431,7 +432,13 @@ func cmdLifecycle(db *store.DB, dataDir string, args []string) {
 		log.Printf("[lifecycle] §RFIX-4 过期寻优 pending %d 条（>%d 天未审批）", n, *pendingExpireDays)
 		opslog.Logf("research", "寻优 pending 过期清理 %d 条（阈值 %d 天）", n, *pendingExpireDays)
 	}
-	// —— 2. 灰度晋升评估（既有内核，参数一致透传）——
+	// —— 2. 因子级健康度（只告警不干预）——
+	// 放在灰度晋升之前：晋升腿在灰度库缺失时会提前 return，健康度不能被它连坐跳过
+	// （fac_172~179 零信号数月，恰恰可能发生在灰度库还没建立的早期阶段）。
+	// English: run factor health before promotion — the promotion path returns early when the
+	// grayscale library is absent, and health must not be skipped because of that.
+	evaluateFactorHealth(db, dataDir)
+	// —— 3. 灰度晋升评估（既有内核，参数一致透传）——
 	// 灰度库未初始化（无文件）属正常早期状态：跳过晋升而非 Fatal，避免夜间任务永久失败重排。
 	if _, err := os.Stat(research.GrayscalePath(dataDir)); err != nil {
 		log.Printf("[lifecycle] 灰度库不存在（%v），跳过晋升评估", err)
@@ -442,6 +449,195 @@ func cmdLifecycle(db *store.DB, dataDir string, args []string) {
 		promoteArgs = append(promoteArgs, "--paper", *paperPath)
 	}
 	cmdLifecycleEval(db, dataDir, promoteArgs)
+}
+
+// factorHealthEvalDays / factorHealthBaseDays §FACTOR-LIFECYCLE 评估窗与基线窗的交易日数。
+// 评估窗 30 天：零信号阈值 20 天需要至少 20 个骨架日才判得出，30 天留出余量；
+// 基线窗 60 天：KL 漂移要比较"长期分布"与"近期分布"，太短会把季节性当成漂移。
+// English: evaluation window (30 trading days) and KL baseline window (60 trading days).
+const (
+	factorHealthEvalDays = 30
+	factorHealthBaseDays = 60
+)
+
+// evaluateFactorHealth §FACTOR-LIFECYCLE 夜间包装：读 signal_decisions + applied_factors.json
+// → 聚合出因子级逐日信号数 → 调纯函数 → 落 research_factor_health → 打 [factor-health] 行。
+//
+// 数据源是方案 §7.2 的 A 路（不新增因子级信号表）：
+//   - 战法→因子映射取 applied_factors.json（启用中的规则），其 Factors 为空时回落到来
+//     源候选的 factors 列（老条目可能只存了 CandID）；
+//   - 日期骨架取 trade_cal 的交易日（db.TradeDates），逐 (因子, 日) 先填 0 再用 signal_decisions
+//     覆盖——不填 0 就数不出"从没出过信号"，那正是本优化要抓的形态；
+//   - KL 基线取评估窗前 60 个交易日的日信号数直方图；不足两天基线 → base=nil（跳过 drift）。
+//
+// 全程 best-effort：任何一步失败只打日志、不返回错误，绝不让夜间 lifecycle 因告警腿失败。
+// 只告警不干预：本函数不碰 applied_factors.json、不调 UpdateCandidateStatus。
+// English: nightly factor-health wrapper (plan §7.2 route A). Best-effort, read-only with respect
+// to strategy state; feeds research_factor_health and the [factor-health] log line.
+func evaluateFactorHealth(db *store.DB, dataDir string) {
+	entries, err := research.ListAppliedFactorRules(dataDir)
+	if err != nil {
+		log.Printf("[factor-health] 读取战法库失败（跳过健康度）: %v", err)
+		return
+	}
+	// 因子 → 它的战法键列表。只统计启用中的战法：停用是人为决定，不该每天当作"衰减"报警。
+	factorStrategies := map[string][]string{}
+	for _, e := range entries {
+		if !e.Enabled {
+			continue
+		}
+		factors := e.Factors
+		if len(factors) == 0 && e.CandID > 0 {
+			// 老条目可能没把因子带进 applied_factors.json，回落到来源候选。
+			if cand, err := db.CandidateByID(e.CandID); err == nil && cand != nil {
+				_ = json.Unmarshal([]byte(cand.Factors), &factors)
+			}
+		}
+		if len(factors) == 0 || e.ID == "" {
+			// 无因子映射的旧战法：跳过该战法，不臆造因子、也不把它计入任何因子的零信号。
+			continue
+		}
+		for _, f := range factors {
+			if f == "" {
+				continue
+			}
+			factorStrategies[f] = append(factorStrategies[f], e.ID)
+		}
+	}
+	if len(factorStrategies) == 0 {
+		log.Printf("[factor-health] 无可评估因子（战法库为空或无因子映射），跳过")
+		return
+	}
+
+	now := cntime.Now()
+	to := now.Format("20060102")
+	// 日历跨度按自然日放大到约 2 倍交易日数，足以覆盖 90 个交易日（30 评估 + 60 基线）。
+	from := now.AddDate(0, 0, -(factorHealthEvalDays+factorHealthBaseDays)*2).Format("20060102")
+	dates, err := db.TradeDates(from, to)
+	if err != nil {
+		log.Printf("[factor-health] 读取交易日骨架失败（跳过健康度）: %v", err)
+		return
+	}
+	if len(dates) < 2 {
+		log.Printf("[factor-health] 交易日骨架不足（%d 天，可能是日历未同步），跳过", len(dates))
+		return
+	}
+	// 最近 evalDays 天作为评估窗，更早的（最多 baseDays 天）作为 KL 基线窗。
+	evalStart := len(dates) - factorHealthEvalDays
+	if evalStart < 0 {
+		evalStart = 0
+	}
+	evalDates := dates[evalStart:]
+	baseDates := dates[:evalStart]
+	if len(baseDates) > factorHealthBaseDays {
+		baseDates = baseDates[len(baseDates)-factorHealthBaseDays:]
+	}
+
+	counts, err := db.SignalCountByStrategy(dates[0], to)
+	if err != nil {
+		log.Printf("[factor-health] 读取 signal_decisions 失败（跳过健康度）: %v", err)
+		return
+	}
+	// 某因子在某天的信号数 = 它所有战法键当天行数之和。
+	signalOf := func(strats []string, day string) int {
+		n := 0
+		for _, st := range strats {
+			n += counts[day][st]
+		}
+		return n
+	}
+
+	rows := make([]research.FactorHealth, 0, len(factorStrategies))
+	nowStr := now.Format("2006-01-02 15:04:05")
+	storeRows := make([]store.FactorHealthRow, 0, len(factorStrategies))
+	for factorID, strats := range factorStrategies {
+		hist := make([]research.DailyFactorStat, 0, len(evalDates))
+		for _, d := range evalDates {
+			hist = append(hist, research.DailyFactorStat{
+				FactorID:   factorID,
+				IR:         0, // signal_decisions 没有因子级逐日 IR；健康度靠信号数三判据，不用这条
+				SignalDays: signalOf(strats, d),
+			})
+		}
+		var baseVals []int
+		for _, d := range baseDates {
+			baseVals = append(baseVals, signalOf(strats, d))
+		}
+		fh := research.EvaluateFactorHealth(hist, research.SignalCountsToBase(baseVals), research.HealthOpts{})
+		fh.FactorID = factorID
+		rows = append(rows, fh)
+		storeRows = append(storeRows, store.FactorHealthRow{
+			CreatedAt: nowStr, FactorID: fh.FactorID,
+			IRWindow: fh.IRWindow, IRSlope: fh.IRSlope,
+			KLDrift: fh.KLDrift, Crowding: fh.Crowding,
+			ZeroSignalDays: fh.ZeroSignalDays, Verdict: fh.Verdict,
+		})
+		log.Printf("[factor-health] factor=%s verdict=%s zero_days=%d crowding=%.3f kl=%.3f ir=%.3f slope=%.4f",
+			fh.FactorID, fh.Verdict, fh.ZeroSignalDays, fh.Crowding, fh.KLDrift, fh.IRWindow, fh.IRSlope)
+	}
+	research.SortHealthByVerdict(rows)
+	bad := 0
+	for _, r := range rows {
+		if r.Verdict != "healthy" {
+			bad++
+		}
+	}
+	// 告警量规 §FACTOR-LIFECYCLE：键名按方案叫 factor_health_stale，值是**当天异常因子数**
+	// （stale/drift/crowded 三档合计——三档的处置方向都是"人工看 [factor-health] 再判断"，
+	// 分三个量规只会让规则表多出两条同样的日汇总）。规则阈值 ge 1 ⇒ 正常日（bad=0）不触发。
+	// 只有落库成功才写量规：落库失败说明"今晚没评估完"，写 0 会伪装成"评估过且全健康"。
+	// English: gauge = count of abnormal factors today, written only after a successful insert.
+	if n, err := db.InsertFactorHealth(storeRows); err != nil {
+		log.Printf("[factor-health] 落库失败（不影响夜间链）: %v", err)
+	} else {
+		// 量规在**成功分支**内写：失败时保持上一轮读数（宁可短暂陈旧，也不写假 0）。
+		metrics.SetGauge("factor_health_stale", int64(bad))
+		opslog.Logf("research", "因子健康度：评估 %d 个因子，异常 %d 个（stale/drift/crowded）", n, bad)
+	}
+}
+
+// cmdSchedulerHealth §SCHED-HEALTH（2026-12-07）调度健康探针：只读，回答"夜间发现链最近
+// 一次真的跑成是什么时候；跑不成是关了、步骤缺了、还是卡住了"。
+//
+// 为什么需要一个专门的探针：2026-12 月台账零 discover 记录，而整个系统没有任何报错——
+// 没跑就没有失败，没失败就没有告警。这就是"静默失效"在调度层的形态。
+//
+// 三条实现纪律（与纯判据 EvaluateSchedulerHealth 对称）：
+//  1. **只读**：不写 research_tasks、不写 config（§312 ④ 有负锁）。
+//  2. **锚 finished_at**：updated_at 在 requeue/preempt/started 时都会刷新，用它会把
+//     "被反复重排但一次没跑完"读成"刚跑过"。
+//  3. **没有 done 行 = -1 哨兵**：不冒充"今天跑过"，也不冒充"0 天前"。
+//
+// English: read-only scheduler-health probe (§8). Emits a single [sched-health] line.
+func cmdSchedulerHealth(db *store.DB, dataDir string, args []string) {
+	fs := flag.NewFlagSet("scheduler-health", flag.ExitOnError)
+	fs.Parse(args)
+
+	// 取最近一次 **status='done'** 的 discover 的 finished_at（不是 updated_at，见上）。
+	var lastRun string
+	rows, err := db.QueryRows(
+		`SELECT finished_at FROM research_tasks WHERE type=? AND status='done' ORDER BY id DESC LIMIT 1`,
+		store.TaskDiscoverFactors)
+	if err != nil {
+		log.Printf("[sched-health] 读取任务表失败（按无记录处理）: %v", err)
+	} else if len(rows) > 0 {
+		lastRun, _ = rows[0]["finished_at"].(string)
+	}
+
+	// 调度配置：Enabled 与 nightly.steps 是否含 discover_factors。
+	sc := config.LoadSchedulerConfig(filepath.Join(dataDir, "config.json"))
+	hasStep := false
+	for _, st := range sc.Nightly.Steps {
+		if strings.TrimSpace(st) == store.TaskDiscoverFactors {
+			hasStep = true
+			break
+		}
+	}
+
+	maxStale := sc.Nightly.Discover.SchedHealthMaxStaleDays
+	sh := research.EvaluateSchedulerHealth(lastRun, sc.Enabled, hasStep, cntime.Now(), maxStale)
+	log.Printf("[sched-health] verdict=%s last=%s days=%d enabled=%v has_step=%v detail=%s",
+		sh.Verdict, sh.LastRunAt, sh.DaysSince, sh.Enabled, sh.HasStep, sh.Detail)
 }
 
 // pushZeroObsAlerts §RFIX-3 零观测告警推送：已启用战法连续零成交观测超阈值 → 运维通知
@@ -604,6 +800,29 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 	hysteresis := fs.Float64("hysteresis", 0.05, "C4 滞回：与最新 applied 组合相同且 |ΔIR|<此值 则跳过")
 	// §P1.3 因子相关度去重开关（0=关闭，0~1 阈值）。调度器经 rules.enhance.factor_dedup 注入。
 	dedupCorr := fs.Float64("dedup-corr", 0, "P1.3 因子相关度去重阈值（0=关闭，建议 0.7）")
+	// §DATA-WINDOW-ALIGN 数据期对齐策略：strict（缺省）=现行为逐字节不变；align=抬高评估起点
+	// 让晚数据因子（资金流/板块等 2026-05 才有）也能进池。
+	availabilityPolicy := fs.String("availability-policy", "strict", "数据期对齐策略: strict|align")
+	// §WALK-FORWARD 滚动验证：legacy-split（缺省）=单次 70/30 切分，逐字节不变；
+	// rolling=滚动折 + purge/embargo，每折独立算 OOS IR 再聚合。
+	wfPolicy := fs.String("wf-policy", "legacy-split", "样本外验证策略: legacy-split|rolling")
+	trainDays := fs.Int("train-days", 252, "滚动折训练窗交易日数")
+	testDays := fs.Int("test-days", 63, "滚动折测试窗交易日数")
+	stepDays := fs.Int("step-days", 63, "滚动折步长交易日数")
+	purgeDays := fs.Int("purge-days", 0, "滚动折训练尾 purge 交易日数（0=取 h）")
+	embargoDays := fs.Int("embargo-days", 0, "滚动折测试前 embargo 交易日数")
+	// §COMBO-SEARCH 2026-12-07：组合搜索升级四项。
+	// 采样器只改"下一步给谁排序"，grid（缺省）与老贪心逐字节等价；新因子保护位与 FSA
+	// 缺省全关；跨批次去重开关缺省关（老口径不变，owner 拍板后再开）。
+	// English: sampler / protect-new / FSA / cross-batch dedup; all exploration knobs default off,
+	// sampler defaults to "grid" so the legacy ordering stays byte-identical.
+	sampler := fs.String("sampler", "grid", "组合采样器: grid|random|bayes")
+	samplerSeed := fs.Int64("sampler-seed", 20261207, "采样器随机种子（random/bayes，进断点键）")
+	protectNew := fs.Int("protect-new", 0, "新因子保护位：最近 N 个自然日内新出现的因子强制注入（0=关闭）")
+	fsaMaxFreq := fs.Float64("fsa-max-freq", 0, "FSA 骨架频次规避阈值（0=关闭，方案建议 0.15）")
+	dedupCrossExact := fs.Bool("dedup-crossbatch-exact", false, "跨批次去重只拦完全相同组合（默认关＝老口径）")
+	// §VAG-GATE 2026-12-07：语义闸门是否允许调用 LLM（默认关，纯规则表足够；开之前要评估时延）。
+	vagLLM := fs.Bool("vag-llm", false, "VaG 语义闸门是否调用 LLM（默认关）")
 	fs.Parse(args)
 
 	codes, err := db.StockCodes()
@@ -617,10 +836,22 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 		log.Fatalf("研究池为空")
 	}
 	poolFactors := resolveFactorPool(*factors, *pool)
+	// purge 缺省取前瞻天数 h：训练尾与测试头之间隔开 h 日，消除 horizon 前瞻重叠（隔离未来信息）。
+	// English: purge defaults to the horizon h so the training tail and the test head never share
+	// forward-looking outcomes.
+	resolvedPurge := *purgeDays
+	if resolvedPurge == 0 {
+		resolvedPurge = *h
+	}
 	opts := research.DiscoverOpts{
 		Factors: poolFactors, Horizon: *h, MinStocks: *minStocks, Metric: *metric,
 		MaxFactors: *maxFactors, SplitPct: *split, MinIR: *minIR, MinDays: *minDays, MinGenT: *minGenT,
-		MinYrSign: *minYrSign,
+		MinYrSign: *minYrSign, AvailabilityPolicy: *availabilityPolicy,
+		WFPolicy: *wfPolicy, TrainDays: *trainDays, TestDays: *testDays, StepDays: *stepDays,
+		PurgeDays: resolvedPurge, EmbargoDays: *embargoDays,
+		// §COMBO-SEARCH / §VAG-GATE：探索类开关全部显式透传（缺省即老行为）。
+		Sampler: *sampler, SamplerSeed: *samplerSeed, ProtectNewDays: *protectNew,
+		FSAMaxFreq: *fsaMaxFreq, VagLLM: *vagLLM,
 	}
 	// §F4 已驳回去重：取历史全部 rejected 的 factor 候选，解析其因子组合注入 ExcludeCombos，
 	// 贪心选择时命中即跳过，避免每晚重复生成同一已驳回战法（如 #108~#111 的 Brk60）。
@@ -693,21 +924,33 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 	}
 	// S2 去重的状态集合：已提出/已审批/已应用/灰度中 都算占用，杜绝重复副本堆进审批面。
 	live := []string{store.CandProposed, store.CandApproved, store.CandApplied, store.CandGrayscale}
+	// §COMBO-SEARCH 去重门改造：同批次内仍按 Jaccard 拦近似重复；跨批次在
+	// --dedup-crossbatch-exact 开启时只拦完全相同的组合（老口径缺省不变）。
+	// kept 记录本轮已保留的组合，供"同批次内去重"使用。
+	// English: same-batch Jaccard + (opt-in) exact-only cross-batch dedup; kept tracks this run's
+	// surviving combos for the in-batch check.
+	kept := make([][]string, 0, len(results))
 	for i := range results {
 		res := &results[i]
 		if len(res.Factors) == 0 {
 			continue
 		}
 		// S2 落库前全状态去重：精确重复或 Jaccard 近似重复 → 跳过（任务仍 Done，不落 error）。
-		if fd, _ := db.ComboExistsLike(res.Factors, live...); fd {
-			log.Printf("§S2 组合已存在（proposed/approved/applied/grayscale），跳过：因子=%v", res.Factors)
-			continue
+		exactHit, _ := db.ComboExistsLike(res.Factors, live...)
+		nearHit := false
+		if *dedupJaccard > 0 && !exactHit {
+			nearHit, _ = db.ComboNearDup(res.Factors, *dedupJaccard, live...)
 		}
-		if *dedupJaccard > 0 {
-			if nd, _ := db.ComboNearDup(res.Factors, *dedupJaccard, live...); nd {
+		if drop, why := research.DedupVerdict(res.Factors, kept, *dedupJaccard, *dedupCrossExact, exactHit, nearHit); drop {
+			switch why {
+			case "exact_history":
+				log.Printf("§S2 组合已存在（proposed/approved/applied/grayscale），跳过：因子=%v", res.Factors)
+			case "near_batch":
+				log.Printf("§S2 组合与本批次内候选近似重复（Jaccard≥%.2f），跳过：因子=%v", *dedupJaccard, res.Factors)
+			default:
 				log.Printf("§S2 组合近似重复（Jaccard≥%.2f），跳过：因子=%v", *dedupJaccard, res.Factors)
-				continue
 			}
+			continue
 		}
 		// S3 变化门（默认关）：与最新 proposed 组合精确相同且在冷却期内 → 当晚跳过。
 		if *changeGate {
@@ -733,17 +976,28 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 		tier := factorGuardTier(res.OutsampleIR, *guardStrong, *minIR, *guardWeak)
 		if tier == "reject" {
 			log.Printf("§C2 护栏不够（样本外IR=%.3f<%.3f），不落库：因子=%v", res.OutsampleIR, *guardWeak, res.Factors)
+			// §COMBO-SEARCH 搜索记忆：护栏拒掉的组合也要留痕，否则下一晚从同一贪心起点
+			// 重跑还会把它算出来（"失败不留痕"正是零产出的头号成因）。
+			// English: rejected combos are still remembered, so the next nightly run can skip them.
+			_ = research.InsertFailure(db, research.FailureRecord{
+				Combo: res.Factors, Reason: "guard_reject",
+				OOSIR: res.OutsampleIR, GenT: res.GenT,
+			})
 			continue
 		}
-		// §ENH-B 多重检验软降级（观察期不硬 reject）：坐标上升共评估 trials 个组合，
-		// 纯噪声海选最优 IR 的期望 ≈ sqrt(2lnN/T)；DSR<0 = 冠军与噪声最优不可区分 →
+		// §ENH-B / §ROBUST-4 多重检验软降级（观察期不硬 reject）：预筛+贪心+坐标上升+排他轮次的
+		// 全口径试验数下，纯噪声海选最优 IR 的期望 ≈ sqrt(2lnN/T)；DSR<0 = 冠军与噪声最优不可区分 →
 		// C2 档位下调一级（strong→standard→weak），reason/params 全量透出供审计。
-		trials := res.Trials
+		// English: full-pipeline trial count feeds the Cornish-Fisher deflated IR (soft downgrade only).
+		trials := res.TrialsTotal
+		if trials < 1 {
+			trials = res.Trials
+		}
 		if trials < 1 {
 			trials = 1
 		}
-		dsr := research.DeflatedIR(res.InsampleIR, trials, res.NDays)
-		robustNote := fmt.Sprintf(" DSR=%.3f trials=%d", dsr, trials)
+		dsr := research.DeflatedIRFull(res.InsampleIR, float64(trials), float64(res.NDays), res.Skew, res.Kurt)
+		robustNote := fmt.Sprintf(" DSR=%.3f trials_total=%d", dsr, trials)
 		if dsr < 0 {
 			if dt := downgradeGuardTier(tier); dt != tier {
 				robustNote = fmt.Sprintf("[多重检验软降级 %s→%s]", tier, dt) + robustNote
@@ -758,6 +1012,9 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 				robustNote += "(跨块稳定性不足)"
 			}
 		}
+		// §ROBUST-4 真 CSCV PBO + Monte Carlo p 值：样本不足时明确写"样本不足"，绝不画 0 冒充稳健。
+		// English: true CSCV PBO and MC p-value; insufficient sample is stated explicitly, never 0.
+		robustNote += " " + robustFullNote(res)
 		// C4 参数快照：精确复现审批战法的全量参数 JSON。
 		// §RFIX-2 dir_fit 标记：候选方向为样本内符号拟合（dirOfCat 先验 + IS 带符号 IR 裁决），
 		// 供审计复现时区分新旧口径。
@@ -768,8 +1025,14 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 			"metric": *metric, "guard_strong": *guardStrong, "guard_weak": *guardWeak,
 			"min_yr_sign": *minYrSign, "dir_fit": "in-sample-sign",
 			// §ENH-B 稳健性审计字段：DSR 折减后 IR、试验次数、PBO-lite 同号块/非平凡块。
+			// §ROBUST-4 追加全口径试验数 / 真 PBO / MC p 值 / IC 偏度峰度（NaN 以字符串"样本不足"落库）。
 			"dsr": fmt.Sprintf("%.3f", dsr), "trials": trials,
-			"pbo": fmt.Sprintf("%d/%d", res.PBOConsistent, res.PBOTotal),
+			"pbo":          fmt.Sprintf("%d/%d", res.PBOConsistent, res.PBOTotal),
+			"trials_total": res.TrialsTotal,
+			"pbo_score":    numOrInsufficient(res.PBOScore, 3),
+			"mc_p":         numOrInsufficient(res.MCPValue, 4),
+			"skew":         fmt.Sprintf("%.3f", res.Skew),
+			"kurt":         fmt.Sprintf("%.3f", res.Kurt),
 		})
 		fj, _ := json.Marshal(res.Factors)
 		// E6：方向与权重一并存盘，供实盘因子 runner 恢复完整规则。
@@ -795,6 +1058,22 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 		}
 		// §ENH-B 稳健性摘要（DSR/PBO/软降级标记）随 reason 落库，审批页直接可见。
 		reason += robustNote
+		// §VAG-GATE 组合语义闸门（观察期只降档不翻盘）：
+		//  结构＝组合自洽（非空 / 权重和≈1 容差 1e-4 / 方向只取 ±1 / 不超上限）；
+		//  行为＝样本内外 IR 同号，且"已估算却零触发"不放过（TrigDays==0 是未估算，不参与）；
+		//  语义＝最小冲突表（规模×波动率同向、价值×成长互斥）。
+		// 不过只把档位降到 weak 并在 reason 前缀标注，**绝不改 PassGuard**
+		// （观察期先收集误杀率，规则表稳定后再由 owner 决定是否硬拦）。
+		// English: VaG gate — downgrade to weak only, never flip PassGuard.
+		vg := research.VaGCheck(res.Factors, res.Directions, res.Weights, research.VaGMeta{
+			MaxFactors: *maxFactors, Trig70: res.Trig70, TrigDays: res.TrigDays,
+			InsampleIR: res.InsampleIR, OutsampleIR: res.OutsampleIR, AllowLLM: *vagLLM,
+		})
+		res.VaG = vg
+		if vg.Reason != "" {
+			tier = "weak"
+			reason = "[VaG-" + vg.Reason + "] " + reason
+		}
 		id, err := db.SaveCandidate(&store.Candidate{
 			Kind: "factor", Status: store.CandProposed, Guard: tier, Params: string(params),
 			Factors: string(fj), Weights: string(ruleJSON),
@@ -812,6 +1091,16 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 		log.Printf("因子候选[%s] #%d（%s）：因子=%v IR=%.3f 样本内=%.3f 样本外=%.3f 反推=%.4f 反推t=%.2f",
 			rank, id, tier, res.Factors, res.IR, res.InsampleIR, res.OutsampleIR, res.GenExcess, res.GenT)
 		_ = rank
+		// §COMBO-SEARCH 搜索记忆（独立事务，绝不与 SaveCandidate 同事务）：
+		// 落库成功但护栏 REALLY 没过（PassGuard=false）时同样留痕，下一轮排除。
+		// English: remember guard-failing combos too (own transaction, after SaveCandidate).
+		if !res.PassGuard {
+			_ = research.InsertFailure(db, research.FailureRecord{
+				Combo: res.Factors, Reason: failureReasonOf(res),
+				OOSIR: res.OutsampleIR, GenT: res.GenT,
+			})
+		}
+		kept = append(kept, append([]string(nil), res.Factors...))
 		for _, f := range sortedIDs(res.Weights) {
 			dir := "+"
 			if res.Directions[f] < 0 {
@@ -820,6 +1109,25 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 			log.Printf("  %s%s %.3f", dir, f, res.Weights[f])
 		}
 	}
+}
+
+// failureReasonOf §COMBO-SEARCH 失败原因归类（落 research_failures.reason）。
+// 四档与方案 §6.2 一致：guard_reject 已由调用点直接写；其余按护栏读数分：
+//   - gen_t_neg：反推 Welch t 显著为负（"高分票反而更差"）；
+//   - oos_ir_low：样本外 IR 低于弱护栏（信号在样本外不成立）；
+//   - corr_high：其余（含相关度过高、样本量不足等未细分原因）。
+//
+// 这样分而不是一律写 guard_reject：原因决定下一轮怎么改（换因子 / 换方向 / 查数据期），
+// 全都糊成一档等于没有记忆。
+// English: classify why a combo failed so the next run knows how to adapt.
+func failureReasonOf(res *research.DiscoverResult) string {
+	if res.GenT < 0 && math.Abs(res.GenT) >= 2 {
+		return "gen_t_neg"
+	}
+	if res.OutsampleIR < 0.2 {
+		return "oos_ir_low"
+	}
+	return "corr_high"
 }
 
 // factorTrigNote §RFIX-3 预期触发率 reason 尾巴（样本内 runner 口径近似估算，仅 70/95
@@ -848,6 +1156,28 @@ func downgradeGuardTier(tier string) string {
 		return "weak"
 	}
 	return tier
+}
+
+// robustFullNote §ROBUST-4 稳健性新增读数（真 CSCV PBO / Monte Carlo p 值）。
+// PBO 的零假设是 0.5（随机挑选），>0.5 表示"挑最优"本身有害；样本不足时明确写"样本不足"，
+// 绝不把 NaN 渲染成 0（0 会被读成"极稳健"）。MC p 值同理。
+// English: §ROBUST-4 readout for true CSCV PBO and Monte-Carlo p; NaN renders as "insufficient",
+// never as 0 (0 would be read as extremely robust).
+func robustFullNote(res *research.DiscoverResult) string {
+	out := "PBOScore=" + numOrInsufficient(res.PBOScore, 3) + " MC=" + numOrInsufficient(res.MCPValue, 4)
+	if !math.IsNaN(res.PBOScore) && !research.PBOAcceptable(res.PBOScore) {
+		out += "(挑最优有害)"
+	}
+	return out
+}
+
+// numOrInsufficient 浮点读数落库格式化：NaN/Inf 写"样本不足"，其余按定点位数输出。
+// English: format a float for audit; NaN/Inf becomes "insufficient sample".
+func numOrInsufficient(v float64, prec int) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "样本不足"
+	}
+	return fmt.Sprintf("%.*f", prec, v)
 }
 
 // factorGuardTier §C2 护栏分级：基于样本外 IR 判定 strong/standard/weak/reject。

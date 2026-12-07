@@ -52,6 +52,33 @@ type DiscoverOpts struct {
 	// 一致的年份少于该值则判为护栏不过并标注 Reason。English: minimum count of non-trivial
 	// years whose IR sign matches the overall sign (0=disabled). Below it the guard fails.
 	MinYrSign int
+	// AvailabilityPolicy 数据期对齐策略（§DATA-WINDOW-ALIGN）：""/"strict"=现行为逐字节不变；
+	// "align"=用 SQL 探测各因子源表最早日期并抬高评估起点，让晚数据因子也能进池。
+	// English: data-window alignment policy — empty/"strict" keeps legacy behavior byte-identical;
+	// "align" probes each factor source table's earliest date and raises the evaluation start.
+	AvailabilityPolicy string
+	// WFPolicy 样本外验证策略（§WALK-FORWARD）：""/"legacy-split"=单次 70/30 切分（现行为）；
+	// "rolling"=滚动折 + purge/embargo，每折独立算 OOS IR 再聚合。
+	WFPolicy string
+	// TrainDays/TestDays/StepDays/PurgeDays/EmbargoDays 滚动折窗口参数（trainDays 默认 252、
+	// testDays 默认 63、stepDays 默认 63、purgeDays 默认 = Horizon、embargoDays 默认 0）。
+	TrainDays   int
+	TestDays    int
+	StepDays    int
+	PurgeDays   int
+	EmbargoDays int
+	// Sampler 组合采样器（§COMBO-SEARCH）：""/"grid"=按 IR 降序贪心（现行为逐字节等价）；
+	// "random"=固定 seed 随机序；"bayes"=TPE-lite。SamplerSeed 为随机种子（进断点键）。
+	Sampler     string
+	SamplerSeed int64
+	// ProtectNewDays 新因子保护窗口（§COMBO-SEARCH）：最近 N 个自然日内新增的因子强制注入至少
+	// 一个组合（0=关闭）。English: force-inject factors added within the last N days (0=off).
+	ProtectNewDays int
+	// FSAMaxFreq 骨架频次规避阈值（§COMBO-SEARCH）：同一排序后因子子集在历史候选中的占比超过
+	// 该值即禁止复用（0=关闭，默认关；防搜索退化成"换皮"）。
+	FSAMaxFreq float64
+	// VagLLM VaG 语义闸门是否调用 LLM（§VAG-GATE，默认关）。
+	VagLLM bool
 }
 
 // DiscoverResult 因子发现结果。
@@ -87,6 +114,23 @@ type DiscoverResult struct {
 	Trials        int
 	PBOConsistent int
 	PBOTotal      int
+	// §ROBUST-4 稳健性四件套：DSR=完整 Cornish-Fisher 折减后的 IR；PBOScore=真 CSCV PBO
+	// （NaN=样本不足，不编 0）；MCPValue=Monte Carlo p 值；TrialsTotal=全阶段试验数
+	//（预筛+贪心+坐标上升+排他轮次）；Skew/Kurt=样本内 IC 序列的偏度/峰度（供 DSRFull 用）。
+	DSR         float64
+	PBOScore    float64
+	MCPValue    float64
+	TrialsTotal int
+	Skew        float64
+	Kurt        float64
+	// §WALK-FORWARD 滚动验证聚合：WFMeanOOSIR=各折 OOS IR 均值；WFDecayPct=IS→OOS 衰减百分数；
+	// WFPositive/WFTotal=正折数/总折数（WFTotal=0 表示未跑 rolling）。
+	WFMeanOOSIR float64
+	WFDecayPct  float64
+	WFPositive  int
+	WFTotal     int
+	// §VAG-GATE 三道闸门结论（只降档不翻盘）。
+	VaG VaGVerdict
 }
 
 // DiscoverFactors 执行因子子集选择 + 分段/反推验证。

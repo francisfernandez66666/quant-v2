@@ -234,22 +234,22 @@ func datesEnd(db *store.DB) string {
 
 // TestDiscoveryResumeKeyAndCkpt 断点键稳定性/参数敏感性与窗口缓存往返。
 func TestDiscoveryResumeKeyAndCkpt(t *testing.T) {
-	base := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"B", "A"}, []string{"600000.SH"}, nil)
-	same := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil)
+	base := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"B", "A"}, []string{"600000.SH"}, nil, "", "", "")
+	same := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil, "", "", "")
 	if base != same {
 		t.Fatal("因子池顺序不应影响 resume_key")
 	}
-	diff := discoveryResumeKey("20230101", "20260822", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil)
+	diff := discoveryResumeKey("20230101", "20260822", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil, "", "", "")
 	if diff == base {
 		t.Fatal("区间变更必须换 key（旧缓存自动失效）")
 	}
 	// §F4 已驳回组合参与 key：新增排除必须失效旧断点缓存（否则复用的贪心结果绕过排除）。
 	// English: §F4 excluded combos participate in the key — adding exclusions must invalidate the cache.
-	d2 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"Brk60"}})
+	d2 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"Brk60"}}, "", "", "")
 	if d2 == base {
 		t.Fatal("已驳回组合加入必须换 key")
 	}
-	d3 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"A"}, {"B"}})
+	d3 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"A"}, {"B"}}, "", "", "")
 	if d3 == d2 {
 		t.Fatal("已驳回组合集合不同必须换 key")
 	}
@@ -405,5 +405,44 @@ func TestOptTrialCheckpointResume(t *testing.T) {
 	}
 	if weightsVecTag(wA) != weightsVecTag(map[string]float64{"STO20": 1.0, "Mom20": 1.0}) {
 		t.Fatal("权重表顺序不应影响 key")
+	}
+}
+
+// TestTrialsTotalCountsAllPipelineStages §ROBUST-4 行为腿：真正跑一遍窗口发现，断言
+// TrialsTotal 把坐标上升阶段的预算算进来了——旧口径（只赋 opt.Trials 或只算预筛）
+// 会低估选择偏差，DSR 也随之虚高。合成数据上把坐标预算钉成 7，只要 TrialsTotal < 7
+// 就说明漏了某一阶段。
+// English: behaviour leg for the full-pipeline trial count through the real windowed path;
+// it catches both the legacy opt.Trials-only assignment and a prescreen-only mutation.
+func TestTrialsTotalCountsAllPipelineStages(t *testing.T) {
+	db := seedWindowDB(t)
+	codes, _ := db.StockCodes()
+	opts := DiscoverOpts{
+		Factors:    []string{"Mom20", "STO20", "Brk20", "RSI14", "AtrRatio14"},
+		Horizon:    5,
+		MinStocks:  3,
+		MaxFactors: 4,
+		SplitPct:   0.7,
+		MinIR:      0.1,
+		MinDays:    5,
+	}
+	results := DiscoverFactorsWindowedN(db, codes, "20230101", datesEnd(db), opts, 1)
+	if len(results) == 0 {
+		t.Fatalf("应产出 ≥1 条结果")
+	}
+	// Trials 是坐标上升阶段实际评估过的权重组合数（初值+每轮候选），必然 <= 全阶段总数。
+	// 合成数据上它远大于 len(Factors)（预筛口径），所以这条能把"只算预筛/只赋 opt.Trials"打红。
+	if results[0].Trials < 2 {
+		t.Fatalf("合成数据上坐标上升应评估 >1 次权重组合，实际 Trials=%d", results[0].Trials)
+	}
+	// trialsTotalOf = 预筛(len(Factors)) + 贪心(≥0) + 坐标(Trials) + 排他轮次(r+1≥1)，
+	// 所以总数至少是 len(Factors)+Trials+1。只赋预筛值/只赋 opt.Trials 都会低于这条下界。
+	lower := len(opts.Factors) + results[0].Trials + 1
+	if results[0].TrialsTotal < lower {
+		t.Fatalf("TrialsTotal=%d 低于全阶段下界 %d（预筛 %d + 坐标 %d + 轮次 ≥1）：试验计数漏阶段",
+			results[0].TrialsTotal, lower, len(opts.Factors), results[0].Trials)
+	}
+	if math.IsNaN(results[0].DSR) || math.IsInf(results[0].DSR, 0) {
+		t.Fatalf("DSR 应为有限值，实际 %v", results[0].DSR)
 	}
 }

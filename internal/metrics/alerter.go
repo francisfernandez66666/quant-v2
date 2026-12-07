@@ -192,6 +192,17 @@ func DefaultAlertRules() []AlertRule {
 		// For=900s：偶发一次退避/重启后的首轮不算事。
 		// English: p2 daily when the money-flow legs sit at the 600s floor for 15 minutes.
 		{Name: "flow_downgraded", Metric: "flow_downgrade_state", Op: "ge", Threshold: 2, For: "900s", Level: "p2", Message: "资金流取数腿长期处于兜底档（600s 一轮）：连续多轮整轮失败（东财 fflow 被 WAF 掐 / 盒子节点全降级 / 广州直连也不通）。资金流 blend 少一项乘子、四象限可能恒 Neutral——看 /api/status.flow 的 market_fail_streak / market_src / market_nodes_active 与 /api/status.data_source_breakers"},
+		// §FACTOR-LIFECYCLE（2026-12-07，第 28 条）：因子级健康度异常（零信号 / 分布漂移 / 拥挤）。
+		// 为什么单独立一条而不是复用 library_stale_days：那条盯的是"战法库多久没动过"（研究链产出节拍），
+		// 这条盯的是"已启用的因子还在不在产出信号"——fac_172~179 那种形态是**库没变、信号没了**，
+		// 用库陈旧度结构上看不见（库一直是 37 条不动正好让它永远不报）。
+		// 为什么走日汇总不占必推位：因子衰减是周尺度趋势，不是"钱此刻被挡住"；持续状态每 30 分钟
+		// 推一条只会把真告警训练成噪音（与 library_stale_days / market_data_stale 同族纪律）。
+		// 量规 factor_health_stale 由 research.evaluateFactorHealth 每晚写一次当天 stale/drift/crowded 因子数；
+		// 值=0 时合法性由 setGauge 侧保证（不写 0 就永不触发——这里约定写入即代表当天评估过）。
+		// 只告警不干预：这条规则不会改任何战法 Enabled，处置永远是人工看 [factor-health] 日志。
+		// English: p2 daily when the nightly factor-health pass flags any stale/drift/crowded factor.
+		{Name: "factor_health_stale", Metric: "factor_health_stale", Op: "ge", Threshold: 1, For: "0s", Level: "p2", Message: "因子级健康度异常（零信号/漂移/拥挤）：夜间 [factor-health] 日志逐个点名 factor=… verdict=…，库内 research_factor_health 表按 created_at 可查历史。先确认是因子真失效还是上游输入停更（D1/资金流/板块表哪条空）——这条只报不断，战法状态未改"},
 	}
 }
 

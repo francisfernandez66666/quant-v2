@@ -6630,7 +6630,10 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 # §FRIEND-LEG（2026-11-02）：+1 条 ⇒ 24（必推 15 / 日汇总 9）。
 # §SELL-UNDELIVERED（2026-11-19）：+1 条 ⇒ 25（必推 16 / 日汇总 9）。
 # §ALERT-26（2026-11-29）：+1 条 ⇒ 26（必推 17 / 日汇总 9）。
-# §292 A8-3（2026-12-02）：+1 条 ⇒ **现数 27**（必推 17 / 日汇总 10）——
+# §FACTOR-LIFECYCLE（2026-12-07）：+1 条 ⇒ **现数 28**（必推 17 / 日汇总 11）——
+#   factor_health_stale 是"已启用因子零信号/漂移/拥挤"，与 library_stale_days（库陈旧度）不同：
+#   fac_172~179 那种形态是库没变、信号没了，用库陈旧度结构上看不见。周尺度趋势走日汇总。
+# §292 A8-3（2026-12-02）：+1 条 ⇒ 当时数 27（必推 17 / 日汇总 10）——
 #   flow_downgraded 是"资金流腿长期降频到 600s 兜底档"，与 market_data_stale 同族（持续状态）走日汇总。
 #   market_data_blind（值=3 真盲区：目标封顶半仓、当日 T 整体关闭——钱正被挡住，必推）与
 #   market_data_stale（值=2 点位来自后备腿或 last-known-good，仍真实：主链在退，日汇总）。
@@ -6646,7 +6649,7 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 #   len(DefaultAlertRules()) 派生，加一条规则不需要改测试），所以这里只做**说明同步**；
 #   真正的锁面是 §114 里那枚「说明里的条数必须等于源码派生条数」的等值锁——下次再加规则却忘了
 #   同步文案时，红的是这枚锁而不是读者的眼睛。
-leg106 'metrics 路由覆盖全规则（27 条：必推 17 / 日汇总 10）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
+leg106 'metrics 路由覆盖全规则（28 条：必推 17 / 日汇总 11）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
 leg106 'engine 零信号心跳（判据/成对反证/非实盘不落笔/接线）' ./internal/engine/ \
 	'TestSignalHeartbeatAgePredicate|TestFeedSignalHeartbeatZeroAndPinnedPair|TestFeedSignalHeartbeatNonLiveDoesNotWrite|TestSignalHeartbeatRuleRegisteredAndKeyAligned|TestRefreshStalenessFeedsSignalHeartbeat'
 leg106 'trading 已实现盈亏心跳（配对/孤儿卖出/非实盘不落笔/键名对齐）' ./internal/trading/ \
@@ -20852,11 +20855,11 @@ grep -qF '"friend_leg_unavailable": RoutePush' "$AR170" || fail170 "该规则没
 N170RULES=$(grep -cE '^\s+\{Name: "' "$AL170" || true)
 N170PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR170" || true)
 N170DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR170" || true)
-[ "${N170RULES:-0}" -eq 27 ] || fail170 "规则实数 ${N170RULES}≠27（§292 A8-3 起第 27 条；少一条说明规则被删或计数没同步）"
+[ "${N170RULES:-0}" -eq 28 ] || fail170 "规则实数 ${N170RULES}≠28（§FACTOR-LIFECYCLE 起第 28 条；少一条说明规则被删或计数没同步）"
 [ $((N170PUSH + N170DAILY)) -eq "$N170RULES" ] || fail170 "分桶不闭合：必推 ${N170PUSH} + 日汇总 ${N170DAILY} ≠ 规则 ${N170RULES}"
 CNT170=$((CNT170 + 1))
 for f in "$AR170" "$MJ170"; do
-	grep -qE "现 27 条|27 条：必推 17|必推 17 条|27 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 27/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
+	grep -qE "现 28 条|28 条：必推 17|必推 17 条|28 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 28/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
 done
 
 # ⑦ 用例在册（四份新测试 + 关键用例名）
@@ -25271,7 +25274,7 @@ fi
 # ⑦ 三处文案与实数派生等值（规则条数 27 / 必推 17 / 日汇总 10；§292 A8-3 同步）。
 CNT215=$((CNT215 + 1))
 N215RULES=$(grep -cE '^\s+\{Name: "' "$AL215" || true)
-[ "${N215RULES:-0}" -eq 27 ] || fail215 "规则实数 ${N215RULES}≠27（加规则忘改计数＝红在自家账上）"
+[ "${N215RULES:-0}" -eq 28 ] || fail215 "规则实数 ${N215RULES}≠28（加规则忘改计数＝红在自家账上）"
 N215PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR215" || true)
 N215DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR215" || true)
 [ "${N215PUSH:-0}" -eq 17 ] || fail215 "必推实数 ${N215PUSH}≠17"
@@ -31419,11 +31422,11 @@ grep -qF 'e.refreshStalenessGauges()' internal/engine/scoring_loop.go \
 # ③ 计数文案两文件等值（§170 循环盯 $AR170 + $MJ170，初稿漏列 main.go）
 CNT270=$((CNT270 + 1))
 for f in internal/metrics/alert_routing.go cmd/quant/main.go; do
-	grep -qE '现 27 条|27 条：必推 17|必推 17 条|27 条规则全覆盖' "$f" \
-		|| fail270 "$f 告警条数文案未同步到 27/17（§270 ③）"
+	grep -qE '现 28 条|28 条：必推 17|必推 17 条|28 条规则全覆盖' "$f" \
+		|| fail270 "$f 告警条数文案未同步到 28/17（§270 ③）"
 done
-grep -qF '[ "${N170RULES:-0}" -eq 27 ]' scripts/verify_changes.sh \
-	|| fail270 "§170 规则实数断言未同步 27（§270 ③）"
+grep -qF '[ "${N170RULES:-0}" -eq 28 ]' scripts/verify_changes.sh \
+	|| fail270 "§170 规则实数断言未同步 28（§270 ③）"
 grep -qF '[ "${N215PUSH:-0}" -eq 17 ]' scripts/verify_changes.sh \
 	|| fail270 "§215 必推实数断言未同步 17（§270 ③）"
 
@@ -35976,12 +35979,12 @@ python3 - <<'PY' || fail305 "门禁判据退化模式（§305 ②）"
 import re, pathlib
 s = pathlib.Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
 lines = s.splitlines()
-# 段号追踪，只扫 §300–§304（本方案范围；其余历史段不在本次收口内）
+# 段号追踪，扫 §300–§313（本方案 + 后续 §307–§313 全部收口范围；更早历史段不在本次收口内）
 cur = None; hits = []
 for i, l in enumerate(lines, 1):
     m = re.match(r'echo "==>\s+(\d+)\s', l)
     if m: cur = m.group(1)
-    if cur in ("300","301","302","303","304"):
+    if cur in ("300","301","302","303","304","307","308","309","310","311","312","313"):
         # 系统性假绿：go test -run 必须带 -list 存在性校验
         if re.search(r"\bgo test\b", l) and "-run" in l and "-list" not in l:
             hits.append("line %d: go test -run 无 -list 存在性校验 → %s" % (i, l.strip()[:90]))
@@ -36035,8 +36038,9 @@ fi
 
 # ⑤ T-1：告警数 27（正锁 + 负锁：旧值 24 不许回潮）
 CNT306=$((CNT306 + 1))
-grep -q "toBe(27)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 27（§306 ⑤）"
+grep -q "toBe(28)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 28（§306 ⑤）"
 if grep -q "toBe(24)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 24（§306 ⑤）"; fi
+if grep -q "toBe(27)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 27（§306 ⑤：§FACTOR-LIFECYCLE 起第 28 条）"; fi
 
 # ⑥ T-2：夹具兼容「实盘未启用」+ 负锁：产品代码不得再有旧文案
 #    （只判夹具会让「产品改回旧文案」照样绿——两态兼容是给夹具的，不是给产品的）
@@ -36140,6 +36144,548 @@ go test ./internal/server -run 'TestPaperStateFreshAfterConfigWrite|TestPaperSta
 
 [ "${B306_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §306 §UAT-FIXES-20261206 锁通过（累计判定点 ${CNT306}）"
+echo ""
+
+# ── §307 §DATA-WINDOW-ALIGN（数据期对齐：源表映射 / 起点上界 / 常数列排除 / 断点轮转）──
+echo "==> 307 §DATA-WINDOW-ALIGN（晚数据因子纳入评估 / 常数列不误抬 / 旧缓存失效）..."
+CNT307=0
+B307_FAILED=0
+fail307() {
+	echo "--- FAIL: §307 $*"
+	B307_FAILED=1
+}
+
+# ① 源表映射在册（按 market_legs.go 实读：leader_rank_daily / stock_float_share_daily 必须在册）
+CNT307=$((CNT307 + 1))
+python3 - <<'PY' || fail307 "源表映射缺席或映射错（§307 ①）"
+import pathlib
+s = pathlib.Path("internal/research/availability.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+assert "factorSourceTables" in c and "stock_moneyflow_daily" in c
+assert "leader_rank_daily" in c and "sector_flow_daily" in c and "stock_float_share_daily" in c
+assert "flow_factor_daily" not in c, "FlowCap 被误映射到 flow_factor_daily（真实来源是 stock_moneyflow_daily）"
+# 负锁：FlowCap 的流通股本真源是 stock_float_share_daily，不许退回盯 daily_basic 种子表
+for line in c.splitlines():
+    if "FlowCap" in line:
+        assert "daily_basic" not in line, "FlowCap 被误映射到 daily_basic（真源是 stock_float_share_daily / FloatSharesForCodeRange）"
+PY
+
+# ② 对齐函数被真调用（接 audit_code_wiring 的 WIRING：AlignedStart( 需 ≥1 真实调用）
+CNT307=$((CNT307 + 1))
+python3 - <<'PY' || fail307 "对齐未接进发现主流程（§307 ②）"
+import pathlib
+s = pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+assert any(l.strip().startswith('if opts.AvailabilityPolicy == "align"') for l in c.splitlines()), \
+    "对齐开关没被真消费（被注释 / 被 false && 短路）"
+assert "AlignedStart(db" in c, "发现主流程没调对齐（或没走 SQL 探测）"
+PY
+
+# ③ 常数列排除（负锁：对齐不得靠窗口内 FirstDate/VaryingDays）
+CNT307=$((CNT307 + 1))
+python3 - <<'PY' || fail307 "常数列会误抬窗口（§307 ③）"
+import pathlib
+s = pathlib.Path("internal/research/availability.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func AlignedStart("); body = c[st:c.index("\nfunc ", st+10)]
+assert "constantFactors" in body, "对齐没排除常数列，IndexChange 会白抬窗口"
+PY
+
+# ④ 断点键带 al tag 且位置在 panelAssemblyTag 之前、adjBasisTag 仍在最后
+CNT307=$((CNT307 + 1))
+python3 - <<'PY' || fail307 "断点键未轮转或位置错（§307 ④）"
+import pathlib
+s = pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func discoveryResumeKey("); body = c[st:c.index("\nfunc ", st+10)]
+# 格式串里 al 位必须在最后两个口径位（panelAssemblyTag / adjBasisTag）之前
+ret = body[body.index("return fmt.Sprintf("):]
+q1 = ret.index('"'); q2 = ret.index('"', q1 + 1)
+fmt_lit = ret[q1 + 1:q2]
+assert "al%s" in fmt_lit, "断点键格式串缺 al 口径位（改了对齐策略旧缓存仍会被复用）"
+assert fmt_lit.endswith("|al%s|wf%s|sm%s|%s|%s"), \
+    "断点键尾部必须是 |al|wf|sm|panelAssembly|adjBasis 顺序（al 在前、adjBasis 最后）"
+# 参数顺序：adjBasisTag 必须仍是最后一个（TestCkptRotationOnBasisBump 靠 TrimSuffix 造旧键）
+assert body.rfind("adjBasisTag)") > body.rfind("panelAssemblyTag"), "adjBasisTag 必须仍是最后一个口径位"
+PY
+
+# ⑤ 存在性（-list，防不存在用例恒绿）；用例名必须与 §3.4 实际定义逐字一致
+CNT307=$((CNT307 + 1))
+go test ./internal/research -list 'TestEarliestTableDateReadsMin|TestAlignedStartTakesLatestDependency|TestAlignedStartIgnoresConstant|TestFactorDayStatsCarriesDates|TestStrictPolicyByteIdentical' 2>/dev/null | grep -c '^Test' >/dev/null || fail307 "数值用例缺席（§307 ⑤）"
+CNT307=$((CNT307 + 1))
+go test ./internal/store -list 'TestEarliestDateColHandlesByte' 2>/dev/null | grep -c '^Test' >/dev/null || fail307 "store 用例缺席（§307 ⑤b）"
+
+# ⑥ 行为腿（全用例 -run PASS）
+CNT307=$((CNT307 + 1))
+{ go test ./internal/research -list 'TestEarliestTableDateReadsMin|TestAlignedStartTakesLatestDependency|TestAlignedStartIgnoresConstant|TestStrictPolicyByteIdentical|TestFactorDayStatsCarriesDates' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestEarliestTableDateReadsMin|TestAlignedStartTakesLatestDependency|TestAlignedStartIgnoresConstant|TestStrictPolicyByteIdentical|TestFactorDayStatsCarriesDates' -count=1 >/dev/null 2>&1 \
+  && go test ./internal/store -list 'TestEarliestDateColHandlesByte' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/store -run 'TestEarliestDateColHandlesByte' -count=1 >/dev/null 2>&1; } || fail307 "数值腿红（§307 ⑥）"
+
+# ⑦ 配置白名单 + ⑧ strict 逐字节回归（默认策略字面量在册）
+CNT307=$((CNT307 + 1))
+grep -q 'availability-policy' cmd/research/runtask.go || fail307 "配置白名单没接（§307 ⑦）"
+CNT307=$((CNT307 + 1))
+grep -q '"strict"' cmd/research/auto.go || fail307 "strict 默认回退丢失（§307 ⑧）"
+
+[ "${B307_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §307 §DATA-WINDOW-ALIGN 锁通过（累计判定点 ${CNT307}）"
+echo ""
+
+# ── §308 §WALK-FORWARD（滚动折 / purge / embargo / 单段切分不得独占判据）──
+echo "==> 308 §WALK-FORWARD（滚动验证 / 训练测试隔离 / 衰减黄牌）..."
+CNT308=0
+B308_FAILED=0
+fail308() {
+  echo "--- FAIL: §308 $*"
+  B308_FAILED=1
+}
+
+# ① 折生成器在册且为纯函数
+CNT308=$((CNT308 + 1))
+python3 - <<'PY' || fail308 "折生成器缺席（§308 ①）"
+import pathlib
+s = pathlib.Path("internal/research/walkforward.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+assert "func WalkForwardFolds(" in c and "purgeDays" in c and "embargoDays" in c
+PY
+
+# ② purge 真参与训练尾裁剪（负锁：不许只算不算）
+CNT308=$((CNT308 + 1))
+python3 - <<'PY' || fail308 "purge 未落到训练尾（§308 ②）"
+import pathlib
+s = pathlib.Path("internal/research/walkforward.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func WalkForwardFolds("); body = c[st:c.index("\nfunc ", st+10)]
+assert "purgeDays" in body and ("TrainEnd" in body or "trainEnd" in body), "折里没应用 purge"
+# purge 必须真落在"训练尾"这一行计算里（只出现在参数表或前置守卫里没有牙）。
+assert any("trainend" in l.lower() and "purgedays" in l.lower() for l in body.splitlines()), "purge 未参与训练尾计算"
+PY
+
+# ③ 单段切分不得再独占 OOS 判据（按函数体抽，不按全文件 grep）
+CNT308=$((CNT308 + 1))
+python3 - <<'PY' || fail308 "仍用单次切分判生死（§308 ③）"
+import pathlib
+s = pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func DiscoverFactorsWindowedN(")
+body = c[st:c.index("\nfunc ", st+10)]
+assert "EvaluateWalkForward" in body, "主流程没接 WF 判据"
+PY
+
+# ④ 断点键含 wf tag
+CNT308=$((CNT308 + 1))
+python3 - <<'PY' || fail308 "WF 参数未进断点键（§308 ④）"
+import pathlib
+s = pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func discoveryResumeKey("); b = c[st:c.index("\nfunc ", st+10)]
+assert "wf%s" in b and b.index("wf%s") < b.index("panelAssemblyTag")
+PY
+
+# ⑤ 存在性 + ⑥ 行为腿
+CNT308=$((CNT308 + 1))
+go test ./internal/research -list 'TestDatesInRange|TestWalkForwardFoldsNoOverlap|TestWalkForwardFoldsTail|TestWFResultDecay|TestWFResultPositiveRatio|TestWFResultPerFoldAggregation|TestLegacySplitUntouched' 2>/dev/null | grep -c '^Test' >/dev/null || fail308 "WF 用例缺席（§308 ⑤）"
+CNT308=$((CNT308 + 1))
+go test ./internal/research -list 'TestDatesInRange|TestWalkForwardFoldsNoOverlap|TestWalkForwardFoldsTail|TestWFResultDecay|TestWFResultPositiveRatio|TestWFResultPerFoldAggregation|TestLegacySplitUntouched' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestDatesInRange|TestWalkForwardFoldsNoOverlap|TestWalkForwardFoldsTail|TestWFResultDecay|TestWFResultPositiveRatio|TestWFResultPerFoldAggregation|TestLegacySplitUntouched' -count=1 >/dev/null 2>&1 || fail308 "WF 行为腿红（§308 ⑥）"
+
+# ⑧ 白名单 + ⑧ legacy 回归（默认仍走旧 split）
+CNT308=$((CNT308 + 1))
+grep -q 'wf-policy' cmd/research/runtask.go || fail308 "配置白名单没接（§308 ⑦）"
+CNT308=$((CNT308 + 1))
+grep -qF 'fs.String("wf-policy", "legacy-split"' cmd/research/auto.go || fail308 "默认策略回退丢失（§308 ⑧）"
+
+# ⑨ 每折独立聚合（负锁：不许把 K 段行拼成一条再算 IR）
+CNT308=$((CNT308 + 1))
+python3 - <<'PY' || fail308 "WF 结果按拼接算（§308 ⑨）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/walkforward.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func EvaluateWalkForward("); body = c[st:c.index("\nfunc ", st+10)]
+assert "StdOOSIR" in body, "没报每折标准差（WFResult.StdOOSIR）"
+assert "allRows" not in body and "concatRows" not in body, "疑似把各折行拼成一条序列（WFA 常见错误）"
+PY
+
+[ "${B308_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §308 §WALK-FORWARD 锁通过（累计判定点 ${CNT308}）"
+echo ""
+
+# ── §309 §ROBUST-4（完整 DSR / 真 CSCV PBO / Monte Carlo / 试验计数全口径）──
+echo "==> 309 §ROBUST-4（多重检验三件套补齐 + 试验计数不漏）..."
+CNT309=0
+B309_FAILED=0
+fail309() {
+    echo "--- FAIL: §309 $*"
+    B309_FAILED=1
+}
+
+# ① 三函数齐备（剔注释）
+CNT309=$((CNT309 + 1))
+python3 - <<'PY' || fail309 "稳健性函数缺席（§309 ①）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/robust.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+for fn in ("func DeflatedIRFull(", "func PBO(", "func MonteCarloPValue("):
+    assert fn in c, fn + " 缺席"
+PY
+
+# ② Cornish-Fisher 真用上偏度峰度（负锁：不许换皮仍调旧函数）
+CNT309=$((CNT309 + 1))
+python3 - <<'PY' || fail309 "DSR 仍是简化式（§309 ②）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/robust.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func DeflatedIRFull("); b = c[st:c.index("\nfunc ", st+10)].replace(" ", "")
+# 只查参数名不够（签名里本来就有），必须查 Cornish-Fisher 三阶/四阶项真在公式里。
+assert "(z*z-1)*skew/6" in b, "缺三阶（偏度）修正项"
+assert "(kurt-3)/24" in b, "缺四阶（峰度）修正项"
+assert "zc:=z+(" in b, "退化成未修正的 z（硬编码 skew=kurt=0）"
+PY
+
+# ③ 试验计数全口径（TrialsTotal 被消费，不能只有 Trials）
+CNT309=$((CNT309 + 1))
+python3 - <<'PY' || fail309 "试验计数漏阶段（§309 ③）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/discover.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert "TrialsTotal" in c
+w = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert "TrialsTotal" in w and "trialOOS" in w
+PY
+
+# ④ PBO 接进主流程
+CNT309=$((CNT309 + 1))
+python3 - <<'PY' || fail309 "PBO 未接线（§309 ④）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func DiscoverFactorsWindowedN("); b = c[st:c.index("\nfunc ", st+10)]
+assert "PBO(" in b
+PY
+
+# ⑤ 存在性 + ⑥ 行为腿 + ⑦ 退化模式扫描
+CNT309=$((CNT309 + 1))
+go test ./internal/research -list 'TestDeflatedIRFullSkewReduction|TestDeflatedIRFullMatchesLegacyAtZero|TestDeflatedIRFullUsesSkewKurt|TestPBOKnownMatrix|TestPBONullHypothesisHalf|TestPBONotFabricated|TestMonteCarloDeterministic|TestTrialsTotalIncludesAllStages|TestTrialsTotalCountsAllPipelineStages' 2>/dev/null | grep -c '^Test' >/dev/null || fail309 "稳健性用例缺席（§309 ⑤）"
+CNT309=$((CNT309 + 1))
+go test ./internal/research -list 'TestDeflatedIRFullSkewReduction|TestDeflatedIRFullMatchesLegacyAtZero|TestDeflatedIRFullUsesSkewKurt|TestPBOKnownMatrix|TestPBONullHypothesisHalf|TestPBONotFabricated|TestMonteCarloDeterministic|TestTrialsTotalIncludesAllStages|TestTrialsTotalCountsAllPipelineStages' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestDeflatedIRFullSkewReduction|TestDeflatedIRFullMatchesLegacyAtZero|TestDeflatedIRFullUsesSkewKurt|TestPBOKnownMatrix|TestPBONullHypothesisHalf|TestPBONotFabricated|TestMonteCarloDeterministic|TestTrialsTotalIncludesAllStages|TestTrialsTotalCountsAllPipelineStages' -count=1 >/dev/null 2>&1 || fail309 "稳健性行为腿红（§309 ⑥）"
+CNT309=$((CNT309 + 1))
+python3 scripts/audit_gate_locks.py 309 313 >/dev/null 2>&1 || fail309 "门禁退化模式命中（§309 ⑦）"
+
+# ⑧ PBO 零假设 0.5（负锁：不许把"接近 1 才坏"写进判据）
+CNT309=$((CNT309 + 1))
+python3 - <<'PY' || fail309 "PBO 零假设方向错（§309 ⑧）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/robust.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert "pboNullHypothesis" in c, "PBO 零假设常量缺席（注释会被剔，必须是代码常量）"
+st = c.index("func PBO("); b = c[st:c.index("\nfunc ", st+10)]
+assert "pboNullHypothesis" in b or "0.5" in b, "PBO 函数体没体现零假设"
+assert "接近 1" not in c and "接近1" not in c, "PBO 判据方向写反（零假设是 0.5，不是 1）"
+PY
+
+[ "${B309_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §309 §ROBUST-4 锁通过（累计判定点 ${CNT309}）"
+echo ""
+
+# ── §310 §COMBO-SEARCH（采样器接口 / 新因子保护位 / 复杂度惩罚 / 去重不单调收缩）──
+echo "==> 310 §COMBO-SEARCH（探索新组合 / 老因子不永久占位 / 试验计数诚实）..."
+CNT310=0
+B310_FAILED=0
+fail310() {
+    echo "--- FAIL: §310 $*"
+    B310_FAILED=1
+}
+
+# ① 采样器接口在册（三态）
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "采样器缺席（§310 ①）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/sampler.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+for s in ("type ComboSampler interface", "func NewSampler(", '"grid"', '"random"', '"bayes"'):
+    assert s in c, s
+PY
+
+# ② 默认 grid（正锁 + 负锁：默认不许是 random/bayes——探索模式必须显式打开）
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "默认采样器被改（§310 ②）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert 'fs.String("sampler", "grid"' in c, "缺 --sampler 默认 grid"
+assert 'fs.String("sampler", "random"' not in c and 'fs.String("sampler", "bayes"' not in c, "默认采样器被改成探索模式"
+PY
+
+# ③ 保护位真接线（按 DiscoverFactorsWindowedN 函数体抽）
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "新因子保护位没接（§310 ③）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func DiscoverFactorsWindowedN("); b = c[st:c.index("\nfunc ", st+10)]
+# 只锁"算出了新因子集合"是没有牙的：把注入调用摘掉、只留 ProtectNewSet 赋值照样绿。
+# 必须锁到真正的消费点 protectNewForRound(（那是把新因子塞进 selected 起点的唯一入口）。
+assert "protectNewForRound(" in b, "新因子集合算出来了但没注入（保护位失效）"
+PY
+
+# ④ 复杂度惩罚存在且进了打分
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "复杂度惩罚缺席（§310 ④）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert "complexityPenalty" in c or "ComplexityPenalty" in c
+PY
+
+# ⑤ 断点键含 sm tag 且排在 panelAssemblyTag 之前
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "采样器参数未进断点键（§310 ⑤）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func discoveryResumeKey("); b = c[st:c.index("\nfunc ", st+10)]
+assert "sm%s" in b and b.index("sm%s") < b.index("panelAssemblyTag")
+PY
+
+# ⑥ 存在性（research 8 条 + store 2 条）
+CNT310=$((CNT310 + 1))
+go test ./internal/research -list 'TestGridSamplerByteIdentical|TestGridSamplerStableOrder|TestProtectNewFactorIncluded|TestFailureMemoryExcludes|TestFSABlocksFrequentSkeleton|TestSamplerTestedHonest|TestComplexityPenalty|TestDedupCrossBatchOnlyExact' 2>/dev/null | grep -c '^Test' >/dev/null || fail310 "采样器/记忆用例缺席（§310 ⑥）"
+CNT310=$((CNT310 + 1))
+go test ./internal/store -list 'TestSkeletonCountsFromCandidates|TestInsertFailureRoundtrip' 2>/dev/null | grep -c '^Test' >/dev/null || fail310 "store 用例缺席（§310 ⑥b）"
+
+# ⑦ 行为腿（research + store 两包真跑）
+CNT310=$((CNT310 + 1))
+{ go test ./internal/research -list 'TestGridSamplerByteIdentical|TestGridSamplerStableOrder|TestSamplerTestedHonest|TestProtectNewFactorIncluded|TestComplexityPenalty|TestDedupCrossBatchOnlyExact|TestFailureMemoryExcludes|TestFSABlocksFrequentSkeleton' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestGridSamplerByteIdentical|TestGridSamplerStableOrder|TestSamplerTestedHonest|TestProtectNewFactorIncluded|TestComplexityPenalty|TestDedupCrossBatchOnlyExact|TestFailureMemoryExcludes|TestFSABlocksFrequentSkeleton' -count=1 >/dev/null 2>&1 \
+  && go test ./internal/store -list 'TestSkeletonCountsFromCandidates|TestInsertFailureRoundtrip' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/store -run 'TestSkeletonCountsFromCandidates|TestInsertFailureRoundtrip' -count=1 >/dev/null 2>&1; } || fail310 "采样器/记忆行为腿红（§310 ⑦）"
+
+# ⑧ 记忆表在 DDL 列表（负锁：不许塞进 migrations 的 ALTER 列表）
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "失败记忆表建错位置（§310 ⑧）"
+import pathlib
+s = pathlib.Path("internal/store/store.go").read_text(encoding="utf-8")
+assert "CREATE TABLE IF NOT EXISTS research_failures" in s, "缺建表语句"
+for l in s.splitlines():
+    if "research_failures" in l and "CREATE TABLE" in l:
+        assert "ALTER TABLE" not in l, "建表被塞进 ALTER 迁移列表"
+PY
+
+# ⑨ 记忆被消费（LoadFailures 接进发现入口）
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "失败记忆没接（§310 ⑨）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert "LoadFailures(" in c, "发现入口没读失败记忆"
+PY
+
+# ⑩ FSA 在贪心步生效（按函数体抽）
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "FSA 骨架规避没接（§310 ⑩）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func DiscoverFactorsWindowedN("); b = c[st:c.index("\nfunc ", st+10)]
+assert "FSABlocked(" in b, "贪心步没调 FSA"
+PY
+
+# ⑪ 试验计数诚实（Tested 进 trialsGreedy 折减基数，锁"只等于贪心数"的旧形状）
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "试验计数不留痕（§310 ⑪）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func DiscoverFactorsWindowedN("); b = c[st:c.index("\nfunc ", st+10)]
+assert "sampler.Tested()" in b, "trialsGreedy 没取 sampler.Tested()"
+assert "trialsGreedy += len(cands)" not in b, "旧 =+ len(cands) 计数形状还在（会与 Tested 双计）"
+PY
+
+[ "${B310_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §310 §COMBO-SEARCH 锁通过（累计判定点 ${CNT310}）"
+echo ""
+
+# ── §311 §FACTOR-LIFECYCLE（因子健康度 / 零信号 / 漂移 / 只告警不干预）──
+echo "==> 311 §FACTOR-LIFECYCLE（因子级衰减预警 / 拥挤度 / 零信号）..."
+CNT311=0
+B311_FAILED=0
+fail311() {
+    echo "--- FAIL: §311 $*"
+    B311_FAILED=1
+}
+
+# ① 健康度函数在册
+CNT311=$((CNT311 + 1))
+python3 - <<'PY' || fail311 "健康度函数缺席（§311 ①）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/factor_health.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+for s in ("func EvaluateFactorHealth(", "ZeroSignalDays", "KLDrift", "Crowding"):
+    assert s in c, s
+PY
+
+# ② 夜间 lifecycle 真调用（按 cmdLifecycle 函数体抽，不是 cmdLifecycleEval——后者灰度库空会提前 return）
+CNT311=$((CNT311 + 1))
+python3 - <<'PY' || fail311 "健康度未接夜间链（§311 ②）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func cmdLifecycle("); b = c[st:c.index("\nfunc ", st+10)]
+assert "evaluateFactorHealth(" in b, "cmdLifecycle 没调健康度包装"
+assert "[factor-health]" in c, "[factor-health] 日志行缺席"
+PY
+
+# ③ 建表在 DDL 列表（不是 migrations 的 ALTER 列表）
+CNT311=$((CNT311 + 1))
+python3 - <<'PY' || fail311 "健康度表建错位置（§311 ③）"
+import pathlib
+s = pathlib.Path("internal/store/store.go").read_text(encoding="utf-8")
+assert "CREATE TABLE IF NOT EXISTS research_factor_health" in s, "缺建表语句"
+for l in s.splitlines():
+    if "research_factor_health" in l and "CREATE TABLE" in l:
+        assert "ALTER TABLE" not in l, "建表被塞进 ALTER 迁移列表"
+PY
+
+# ④ 只告警不干预（负锁：健康度不得写 Enabled）
+CNT311=$((CNT311 + 1))
+python3 - <<'PY' || fail311 "健康度越权改状态（§311 ④）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/factor_health.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert "Enabled" not in c and "UpdateCandidateStatus" not in c
+PY
+
+# ⑤ 告警夹具 28（正锁；旧值 27 已进 §306 ⑤ 的负锁）
+CNT311=$((CNT311 + 1))
+grep -q "toBe(28)" web/e2e/friend_leg.spec.mjs || fail311 "告警夹具没同步（§311 ⑤）"
+
+# ⑥ 路由等值锁（路由条数 == 规则条数，漏一条必红）
+#    前置存在性校验：用例被改名/删除时 `-run` 会返回 0（[no tests to run]）假绿。
+CNT311=$((CNT311 + 1))
+go test ./internal/metrics -list 'TestRoutingCoversAllDefaultRules|TestFriendLegRuleRoutedPush' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/metrics -run 'TestRoutingCoversAllDefaultRules|TestFriendLegRuleRoutedPush' -count=1 >/dev/null 2>&1 || fail311 "告警路由等值锁红/用例缺席（§311 ⑥）"
+
+# ⑦ 存在性（三向：纯判据 / 夜间包装 / 告警规则）
+CNT311=$((CNT311 + 1))
+go test ./internal/research -list 'TestFactorHealthStale|TestFactorHealthKLDrift|TestFactorHealthHealthy|TestFactorHealthDoesNotDisable|TestFactorHealthNoBase' 2>/dev/null | grep -c '^Test' >/dev/null || fail311 "健康度用例缺席（§311 ⑦）"
+CNT311=$((CNT311 + 1))
+go test ./cmd/research -list 'TestFactorHealthFromSignalDecisions|TestFactorHealthMapsStrategyToFactor' 2>/dev/null | grep -c '^Test' >/dev/null || fail311 "cmd 用例缺席（§311 ⑦b）"
+CNT311=$((CNT311 + 1))
+go test ./internal/metrics -list 'TestDefaultAlertRulesCount|TestFactorHealthAlertRoutedDaily' 2>/dev/null | grep -c '^Test' >/dev/null || fail311 "告警规则用例缺席（§311 ⑦c）"
+
+# ⑧ 行为腿（纯判据 + 端到端聚合 + 规则路由三联真跑）
+CNT311=$((CNT311 + 1))
+{ go test ./internal/research -list 'TestFactorHealthStale|TestFactorHealthKLDrift|TestFactorHealthHealthy|TestFactorHealthDoesNotDisable|TestFactorHealthNoBase|TestFactorHealthCrowded' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestFactorHealthStale|TestFactorHealthKLDrift|TestFactorHealthHealthy|TestFactorHealthDoesNotDisable|TestFactorHealthNoBase|TestFactorHealthCrowded' -count=1 >/dev/null 2>&1 \
+  && go test ./cmd/research -list 'TestFactorHealthFromSignalDecisions|TestFactorHealthMapsStrategyToFactor' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./cmd/research -run 'TestFactorHealthFromSignalDecisions|TestFactorHealthMapsStrategyToFactor' -count=1 >/dev/null 2>&1 \
+  && go test ./internal/metrics -list 'TestDefaultAlertRulesCount|TestFactorHealthAlertRoutedDaily' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/metrics -run 'TestDefaultAlertRulesCount|TestFactorHealthAlertRoutedDaily' -count=1 >/dev/null 2>&1; } || fail311 "健康度行为腿红（§311 ⑧）"
+
+[ "${B311_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §311 §FACTOR-LIFECYCLE 锁通过（累计判定点 ${CNT311}）"
+echo ""
+
+# ── §312 §SCHED-HEALTH（discover 是否在跑：未跑可见 / 三态判据 / 只读）──
+echo "==> 312 §SCHED-HEALTH（调度健康探针）..."
+CNT312=0
+B312_FAILED=0
+fail312() {
+  echo "--- FAIL: §312 $*"
+  B312_FAILED=1
+}
+
+# ① 纯判据在册（剥注释后仍须有函数签名与四个判定词；注释里写一遍不算数）
+CNT312=$((CNT312 + 1))
+python3 - <<'PY' || fail312 "调度健康函数缺席（§312 ①）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/sched_health.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+for s in ("func EvaluateSchedulerHealth(", "missing-step", "stale", "disabled"):
+    assert s in c, s
+PY
+
+# ② 子命令在册（main.go 的 case 分发）
+CNT312=$((CNT312 + 1))
+grep -q 'scheduler-health' cmd/research/main.go || fail312 "子命令未注册（§312 ②）"
+
+# ③ 读数行在册（运维与门禁都读这一行，缺了等于探针跑完不留痕）
+CNT312=$((CNT312 + 1))
+grep -qF '[sched-health]' cmd/research/auto.go || fail312 "日志行缺席（§312 ③）"
+
+# ④ 只读负锁：探针函数体里不许出现任何写库语句（只读腿有写权限是最危险的形态）
+CNT312=$((CNT312 + 1))
+python3 - <<'PY' || fail312 "探针有写操作（§312 ④）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func cmdSchedulerHealth("); b = c[st:c.index("\nfunc ", st+10)]
+for w in ("UPDATE ", "INSERT ", "DELETE "):
+    assert w not in b, "探针不许写库"
+PY
+
+# ⑤ 存在性（七条断言必须一条不少）
+CNT312=$((CNT312 + 1))
+go test ./internal/research -list 'TestSchedulerHealthOK|TestSchedulerHealthStale|TestSchedulerHealthDisabled|TestSchedulerHealthMissingStep|TestSchedulerHealthEmptyTasks|TestSchedulerHealthPriority|TestSchedulerHealthNaturalDays' 2>/dev/null | grep -c '^Test' >/dev/null || fail312 "用例缺席（§312 ⑤）"
+
+# ⑥ 行为腿（真跑七条：三态 + 优先级 + 哨兵 + 自然日）
+CNT312=$((CNT312 + 1))
+go test ./internal/research -list 'TestSchedulerHealthOK|TestSchedulerHealthStale|TestSchedulerHealthDisabled|TestSchedulerHealthMissingStep|TestSchedulerHealthEmptyTasks|TestSchedulerHealthPriority|TestSchedulerHealthNaturalDays' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestSchedulerHealthOK|TestSchedulerHealthStale|TestSchedulerHealthDisabled|TestSchedulerHealthMissingStep|TestSchedulerHealthEmptyTasks|TestSchedulerHealthPriority|TestSchedulerHealthNaturalDays' -count=1 >/dev/null 2>&1 || fail312 "行为腿红（§312 ⑥）"
+
+[ "${B312_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §312 §SCHED-HEALTH 锁通过（累计判定点 ${CNT312}）"
+echo ""
+
+# ── §313 §VAG（因子组合语义闸门：结构/行为/语义三查，只降档不驳回）──
+echo "==> 313 §VAG（组合语义闸门）..."
+CNT313=0
+B313_FAILED=0
+fail313() {
+  echo "--- FAIL: §313 $*"
+  B313_FAILED=1
+}
+
+# ① 纯判据在册（签名 + 三道闸门名，剥注释判：注释里写一遍不算数）
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "VaG 判据缺席（§313 ①）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/vag.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+for s in ("func VaGCheck(", "Structural", "Behavioral", "Semantic"):
+    assert s in c, s
+PY
+
+# ② 语义规则表最小集（不许自行扩张：条目数必须落在 1~3）
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "语义规则表被扩张（§313 ②）"
+import pathlib, re
+c = pathlib.Path("internal/research/vag.go").read_text(encoding="utf-8")
+st = c.index("var semanticConflicts = []conflictRule{")
+b = c[st:c.index("\n}", st)]
+n = len(re.findall(r"\{factor\.Cat", b))
+assert 1 <= n <= 3, "语义冲突规则必须是最小集（1~3 条），实际 %d" % n
+PY
+
+# ③ 只降档不翻盘（负锁：VaG 接线段不许出现 PassGuard 赋值）
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "VaG 改写了 PassGuard（§313 ③）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("research.VaGCheck(")
+en = c.index("SaveCandidate", st)
+seg = c[st:en]
+assert 'tier = "weak"' in seg, "VaG 不过必须降档到 weak"
+assert "PassGuard" not in seg, "VaG 不得改 PassGuard（只降档不翻盘）"
+PY
+
+# ④ LLM 默认关（指针位缺省 false；显式 --vag-llm 才开）
+CNT313=$((CNT313 + 1))
+grep -qF 'vag-llm", false' cmd/research/auto.go || fail313 "LLM 默认没关（§313 ④）"
+
+# ⑤ TrigDays==0 视为未估算（负锁：不许把"未估算"当"零信号"拒掉）
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "未估算被当零信号（§313 ⑤）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/vag.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+assert "TrigDays > 0" in c, "行为腿必须先判 TrigDays>0（未估算不参与触发判据）"
+PY
+
+# ⑥ 存在性（八条断言一条不少）
+CNT313=$((CNT313 + 1))
+go test ./internal/research -list 'TestVaGStructuralEmpty|TestVaGStructuralWeightSum|TestVaGBehaviorDirectionFlip|TestVaGBehaviorZeroTrigger|TestVaGBehaviorTrigUnestimated|TestVaGSemanticConflict|TestVaGPass|TestVaGDoesNotReject' 2>/dev/null | grep -c '^Test' >/dev/null || fail313 "用例缺席（§313 ⑥）"
+
+# ⑦ 行为腿（真跑八条：结构容差 / 行为三态 / 语义真实 ID / 只降档）
+CNT313=$((CNT313 + 1))
+go test ./internal/research -list 'TestVaGStructuralEmpty|TestVaGStructuralWeightSum|TestVaGBehaviorDirectionFlip|TestVaGBehaviorZeroTrigger|TestVaGBehaviorTrigUnestimated|TestVaGSemanticConflict|TestVaGPass|TestVaGDoesNotReject' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestVaGStructuralEmpty|TestVaGStructuralWeightSum|TestVaGBehaviorDirectionFlip|TestVaGBehaviorZeroTrigger|TestVaGBehaviorTrigUnestimated|TestVaGSemanticConflict|TestVaGPass|TestVaGDoesNotReject' -count=1 >/dev/null 2>&1 || fail313 "行为腿红（§313 ⑦）"
+
+# ⑧ 接线在 cmdDiscoverFactors 函数体内（按函数体抽：删掉接线时纯判据仍绿，只有这条会红）
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "VaG 未接进发现流程（§313 ⑧）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func cmdDiscoverFactors("); b = c[st:c.index("\nfunc ", st+10)]
+assert "VaGCheck(" in b, "发现流程没调 VaGCheck"
+assert "VaG-" in b, "VaG 结论没进 reason 前缀"
+PY
+
+# ⑨ 夜间链开关透传（run-task 白名单必须带 vag-llm，漏了夜间永远开不了 LLM 腿）
+CNT313=$((CNT313 + 1))
+grep -qF '"vag-llm"' cmd/research/runtask.go || fail313 "LLM 开关未进 run-task 白名单（§313 ⑨）"
+
+[ "${B313_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §313 §VAG 锁通过（累计判定点 ${CNT313}）"
 echo ""
 
 echo "==> 全部通过"

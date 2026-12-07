@@ -52,6 +52,10 @@ type OptResult struct {
 	// Trials §ENH-B 试验计数：坐标上升累计评估过的权重组合数（含初值），
 	// 供 DSR 多重检验折减（DeflatedIR）使用。
 	Trials int
+	// TrialsTotal §ROBUST-4 全口径试验计数：预筛 + 贪心子集 + 坐标上升 + 排他轮次。
+	// 单阶段旧入口只填 Trials，窗口发现链会在 windowed.go 里覆盖成全口径值。
+	// English: full-pipeline trial count (pre-screen + greedy + coordinate ascent + exclusion rounds).
+	TrialsTotal int
 }
 
 // OptimizeWeights 用坐标上升搜索因子权重，最大化复合 |IR|（或 |IC|）。
@@ -112,6 +116,8 @@ func OptimizeWeights(panels []*Panel, opts OptimizeOpts) OptResult {
 		}
 	}
 	best.Trials = trials
+	// 单阶段入口默认与 Trials 同口径；窗口发现链会用全阶段计数覆盖（§ROBUST-4）。
+	best.TrialsTotal = trials
 	best.Weights = cloneWeights(w) // 末尾再归一化一次（候选 bump 后未归一）
 	// English: re-normalize once at the end (candidate was not normalized after the bump).
 	// 护栏判定

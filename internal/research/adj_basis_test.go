@@ -19,7 +19,7 @@ import (
 func TestDiscoveryResumeKeyCarriesAdjBasis(t *testing.T) {
 	codes := []string{"000001.SZ", "600000.SH"}
 	fids := []string{"Mom20", "Brk60"}
-	k := discoveryResumeKey("20230801", "20260922", 5, 10, 60, fids, codes, nil)
+	k := discoveryResumeKey("20230801", "20260922", 5, 10, 60, fids, codes, nil, "", "", "")
 	if !strings.Contains(k, adjBasisTag) {
 		t.Fatalf("因子发现断点键丢失复权口径位（改前/改后面板会被混用）: %s", k)
 	}
@@ -27,11 +27,11 @@ func TestDiscoveryResumeKeyCarriesAdjBasis(t *testing.T) {
 		t.Fatalf("断点键口径位与常量脱钩: %s 应含 %s", k, AdjBaselineVersion)
 	}
 	// 同参必须同键：口径位是常量，不得掺入时间/随机量，否则每晚都全量重算（本末倒置）。
-	if k2 := discoveryResumeKey("20230801", "20260922", 5, 10, 60, fids, codes, nil); k2 != k {
+	if k2 := discoveryResumeKey("20230801", "20260922", 5, 10, 60, fids, codes, nil, "", "", ""); k2 != k {
 		t.Fatalf("同参两次生成的断点键不相等（口径位掺入了不稳定量）:\n %s\n %s", k, k2)
 	}
 	// 参数变更仍须换键（口径位不得取代原有失效语义）。
-	if k3 := discoveryResumeKey("20230801", "20260922", 10, 10, 60, fids, codes, nil); k3 == k {
+	if k3 := discoveryResumeKey("20230801", "20260922", 10, 10, 60, fids, codes, nil, "", "", ""); k3 == k {
 		t.Fatal("horizon 变更未换断点键")
 	}
 }
@@ -48,7 +48,7 @@ func TestCkptRotationOnBasisBump(t *testing.T) {
 
 	codes := []string{"000001.SZ", "600000.SH"}
 	fids := []string{"Mom20"}
-	rk := discoveryResumeKey("20230801", "20260922", 5, 10, 60, fids, codes, nil)
+	rk := discoveryResumeKey("20230801", "20260922", 5, 10, 60, fids, codes, nil, "", "", "")
 	legacy := strings.TrimSuffix(rk, adjBasisTag) // §ADJ 之前那代键
 	if legacy == rk {
 		t.Fatalf("当前断点键不含口径位，轮换无从谈起: %s", rk)

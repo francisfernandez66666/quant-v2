@@ -26,6 +26,16 @@ WIRING = [
     ("costBasisUnexplained(", "internal/store/real_positions.go", 4),
     ("writeManualPositionFields(", "internal/store/manual_adjust.go", 1),
     ("RaiseManualPositionHigh(", "internal/engine/manual_high_water.go", 1),
+    # §307–§313（2026-12-07 回测优化批）：纯判据/纯函数的**消费点**必须真接上，
+    # 否则"函数写了、夜间链没调"读面上完全看不出来（本批多枚缺陷同形）。
+    ("AlignedStart(", "internal/research/windowed.go", 1),
+    ("EvaluateWalkForward(", "internal/research/windowed.go", 1),
+    ("PBO(", "internal/research/windowed.go", 1),
+    ("LoadFailures(", "internal/research/windowed.go", 1),
+    ("FSABlocked(", "internal/research/windowed.go", 1),
+    ("EvaluateFactorHealth(", "cmd/research/auto.go", 1),
+    ("EvaluateSchedulerHealth(", "cmd/research/auto.go", 1),
+    ("VaGCheck(", "cmd/research/auto.go", 1),
 ]
 
 # 死代码/占位标记（五问相关文件里出现即报，需人工确认不是误报）。

@@ -387,3 +387,46 @@ func placeholders(n int) string {
 	}
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
+
+// FactorsSeenBefore §COMBO-SEARCH 2026-12-07：返回 cutoff（YYYYMMDD）**之前**创建的因子候选
+// 用过的全部因子 ID，供 `--protect-new` 判定"哪些因子还是新的（从没被历史候选选上过）"。
+//
+// 为什么用"历史候选用过的因子"而不是因子的注册日期：factor.Def 没有注册时间字段
+// （见 internal/factor/factor.go 的 Def），硬加一列会把"因子代码何时合并"与"因子何时
+// 真正进过候选"混为一谈——后者才是"永远选不上"这个缺陷的判据。
+// cutoff 为空 ⇒ 返回空集（调用方按"关闭保护位"处理，不在这里猜）。
+// English: factors used by factor candidates created before cutoff (YYYYMMDD); empty cutoff ⇒ empty
+// set. Judging "new" by never-selected beats inventing a registration date.
+func (d *DB) FactorsSeenBefore(cutoff string) (map[string]bool, error) {
+	seen := map[string]bool{}
+	if strings.TrimSpace(cutoff) == "" {
+		return seen, nil
+	}
+	// 紧凑 YYYYMMDD → "YYYY-MM-DD 00:00:00"：created_at 是带横线的时间串，
+	// 直接拿紧凑形态比大小会把 12 月读成 1 月（字符串序第一条不同就错）。
+	dashed := cutoff
+	if len(cutoff) == 8 {
+		dashed = cutoff[:4] + "-" + cutoff[4:6] + "-" + cutoff[6:8]
+	}
+	rows, err := d.db.Query(
+		`SELECT factors FROM research_candidates WHERE kind='factor' AND factors<>'' AND created_at < ?`,
+		dashed+" 00:00:00")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var combo []string
+		if json.Unmarshal([]byte(raw), &combo) != nil {
+			continue
+		}
+		for _, fid := range combo {
+			seen[fid] = true
+		}
+	}
+	return seen, rows.Err()
+}

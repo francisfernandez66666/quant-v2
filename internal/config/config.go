@@ -1762,6 +1762,25 @@ type DiscoverConfig struct {
 	StalenessDays int `json:"staleness_days"`
 	// Hysteresis §C4 滞回：与已应用候选组合相同且 |ΔIR| < 时跳过（防边际改进顶掉已应用战法，默认 0.05）
 	Hysteresis float64 `json:"hysteresis"`
+	// —— §DATA-WINDOW-ALIGN / §WALK-FORWARD / §COMBO-SEARCH / §VAG-GATE / §SCHED-HEALTH（2026-12-07）——
+	// 这 11 个字段全部**默认零值＝今天的行为**：availability_policy 空串按 strict、
+	// wf_policy 空串按 legacy-split、sampler 空串按 grid、protect_new_days/fsa_max_freq 0 关闭、
+	// vag_llm false 不调 LLM、sched_health_max_stale_days 0 按 2 天。写入 config.json 才改变。
+	// English: eleven 2026-12-07 knobs; every zero value means "legacy behavior".
+	AvailabilityPolicy string  `json:"availability_policy"` // strict（缺省）| align
+	WFPolicy           string  `json:"wf_policy"`           // legacy-split（缺省）| rolling
+	TrainDays          int     `json:"train_days"`          // 滚动折训练窗（默认 252）
+	TestDays           int     `json:"test_days"`           // 滚动折测试窗（默认 63）
+	StepDays           int     `json:"step_days"`           // 滚动折步长（默认 63）
+	PurgeDays          int     `json:"purge_days"`          // 训练尾 purge（0=取 h）
+	EmbargoDays        int     `json:"embargo_days"`        // 测试前 embargo（默认 0）
+	Sampler            string  `json:"sampler"`             // grid（缺省）| random | bayes
+	SamplerSeed        int64   `json:"sampler_seed"`        // random/bayes 种子（进断点键）
+	ProtectNewDays     int     `json:"protect_new_days"`    // 新因子保护窗口（0=关）
+	FSAMaxFreq         float64 `json:"fsa_max_freq"`        // FSA 骨架频次阈值（0=关）
+	VagLLM             bool    `json:"vag_llm"`             // VaG 语义闸门是否调 LLM（默认关）
+	// SchedHealthMaxStaleDays §SCHED-HEALTH 判定 stale 的最大闲置自然日数（0=默认 2）。
+	SchedHealthMaxStaleDays int `json:"sched_health_max_stale_days"`
 }
 
 // NightlyConfig 夜间研究作业配置（盘后/周末触发）。
@@ -5816,6 +5835,47 @@ func applyDiscoverConfig(d *DiscoverConfig, m map[string]json.RawMessage) {
 	}
 	if v, ok := cfgFloat(m, "hysteresis"); ok && v >= 0 {
 		d.Hysteresis = v
+	}
+	// §2026-12-07 十一键（缺省零值＝今天行为；只接受白名单值，未知值忽略而非猜）。
+	// English: eleven 2026-12-07 knobs; unknown enum values are ignored rather than guessed.
+	if v, ok := cfgStr(m, "availability_policy"); ok && (v == "strict" || v == "align") {
+		d.AvailabilityPolicy = v
+	}
+	if v, ok := cfgStr(m, "wf_policy"); ok && (v == "legacy-split" || v == "rolling") {
+		d.WFPolicy = v
+	}
+	if v, ok := cfgInt(m, "train_days"); ok && v > 0 {
+		d.TrainDays = v
+	}
+	if v, ok := cfgInt(m, "test_days"); ok && v > 0 {
+		d.TestDays = v
+	}
+	if v, ok := cfgInt(m, "step_days"); ok && v > 0 {
+		d.StepDays = v
+	}
+	if v, ok := cfgInt(m, "purge_days"); ok && v >= 0 {
+		d.PurgeDays = v
+	}
+	if v, ok := cfgInt(m, "embargo_days"); ok && v >= 0 {
+		d.EmbargoDays = v
+	}
+	if v, ok := cfgStr(m, "sampler"); ok && (v == "grid" || v == "random" || v == "bayes") {
+		d.Sampler = v
+	}
+	if v, ok := cfgFloat(m, "sampler_seed"); ok {
+		d.SamplerSeed = int64(v)
+	}
+	if v, ok := cfgInt(m, "protect_new_days"); ok && v >= 0 {
+		d.ProtectNewDays = v
+	}
+	if v, ok := cfgFloat(m, "fsa_max_freq"); ok && v >= 0 && v <= 1 {
+		d.FSAMaxFreq = v
+	}
+	if v, ok := cfgBool(m, "vag_llm"); ok {
+		d.VagLLM = v
+	}
+	if v, ok := cfgInt(m, "sched_health_max_stale_days"); ok && v > 0 {
+		d.SchedHealthMaxStaleDays = v
 	}
 }
 

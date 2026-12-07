@@ -1158,7 +1158,49 @@ func discoverVariantPayload(cfg config.SchedulerConfig, today string, v int) (st
 		hysteresis = 0.05
 	}
 	start := startWindowYear(today, years)
-	return store.TaskDiscoverFactors, mustJSON(map[string]any{
+	// §DATA-WINDOW-ALIGN / §WALK-FORWARD / §COMBO-SEARCH / §VAG-GATE（2026-12-07）：
+	// 新参数**仅在配置显式非零时**才进 payload——payload 逐键透传到 CLI，缺键即 CLI 缺省，
+	// 保证"没写这两段配置的账号"每晚生成的 payload 与施工前逐字节一致（断点键也随之不变）。
+	// English: new knobs are only added when configured; absent keys keep the legacy payload
+	// byte-identical (and therefore the discovery resume keys too).
+	extra := map[string]any{}
+	if d.AvailabilityPolicy != "" {
+		extra["availability-policy"] = d.AvailabilityPolicy
+	}
+	if d.WFPolicy != "" {
+		extra["wf-policy"] = d.WFPolicy
+	}
+	if d.TrainDays > 0 {
+		extra["train-days"] = d.TrainDays
+	}
+	if d.TestDays > 0 {
+		extra["test-days"] = d.TestDays
+	}
+	if d.StepDays > 0 {
+		extra["step-days"] = d.StepDays
+	}
+	if d.PurgeDays > 0 {
+		extra["purge-days"] = d.PurgeDays
+	}
+	if d.EmbargoDays > 0 {
+		extra["embargo-days"] = d.EmbargoDays
+	}
+	if d.Sampler != "" {
+		extra["sampler"] = d.Sampler
+	}
+	if d.SamplerSeed != 0 {
+		extra["sampler-seed"] = d.SamplerSeed
+	}
+	if d.ProtectNewDays > 0 {
+		extra["protect-new"] = d.ProtectNewDays
+	}
+	if d.FSAMaxFreq > 0 {
+		extra["fsa-max-freq"] = d.FSAMaxFreq
+	}
+	if d.VagLLM {
+		extra["vag-llm"] = true
+	}
+	payload := map[string]any{
 		"start": start, "end": today,
 		"h": h, "metric": metric, "pool": pool, "top-n": topN,
 		"min-stocks": minStocks, "max-factors": maxFactors,
@@ -1168,7 +1210,11 @@ func discoverVariantPayload(cfg config.SchedulerConfig, today string, v int) (st
 		"min-yr-sign": d.MinYrSign,
 		"change-gate": d.ChangeGate, "staleness-days": stalenessDays,
 		"hysteresis": hysteresis,
-	}), true
+	}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	return store.TaskDiscoverFactors, mustJSON(payload), true
 }
 
 // nightlyBacktestPayload §2026-09-05 配对 B4 回测 payload：--since 今日 → 回填当日全部候选

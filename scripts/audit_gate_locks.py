@@ -61,7 +61,7 @@ def main(argv):
     if len(argv) not in (1, 3):
         print("用法: audit_gate_locks.py [start_section] [end_section]  (例: 300 304 / 0 0=全脚本)")
         return 2
-    lo, hi = (300, 304) if len(argv) == 1 else (int(argv[1]), int(argv[2]))
+    lo, hi = (300, 313) if len(argv) == 1 else (int(argv[1]), int(argv[2]))
     text = GATE.read_text(encoding="utf-8")
     lines = text.splitlines()
     # 段头：echo "==> NNN ..."
@@ -72,6 +72,8 @@ def main(argv):
             starts.append((i, m.group(1)))
     in_py = False
     findings = []
+    # SH001 的「存在性校验」以**同一段内前 3 行**有 -list 为准：门禁普遍写成
+    # `go test -list ...` 紧接下一行 `go test -run ...`，按单行判会把成对写法误报成假锁。
     for i, l in enumerate(lines, 1):
         if l.startswith("python3 - <<'PY'"):
             in_py = True
@@ -88,8 +90,20 @@ def main(argv):
                 continue
         rules = PY_RULES if in_py else SH_RULES
         for code, pat, desc in rules:
-            if pat.search(l) and not any(x in l for x in EXEMPT):
-                findings.append((sid, i, code, desc, l.strip()[:140]))
+            if not pat.search(l):
+                continue
+            if any(x in l for x in EXEMPT):
+                continue
+            # SH001 例外：**同一段内**前 8 行已有 `-list` + `grep -c` 的存在性校验，
+            # 属成对写法而非假锁。窗口取 8 行是因为门禁常写成「-list 检查 / 计数自增 /
+            # 注释 / 空行 / 复合 -run」这样的多行块；段边界不可跨（上移窗口不能越出段头，
+            # 否则「删掉本段的 -list 检查」会被上一段的 -list 顶掉、锁就变哑了）。
+            if code == "SH001":
+                sec_start = max([no for no, _ in starts if no <= i] or [1])
+                prev = lines[max(sec_start - 1, i - 9):i - 1]
+                if any("go test" in q and "-list" in q and "grep -c" in q for q in prev):
+                    continue
+            findings.append((sid, i, code, desc, l.strip()[:140]))
     if not findings:
         print("AUDIT_OK: §%d–§%d 未发现退化模式假锁" % (lo, hi))
         return 0

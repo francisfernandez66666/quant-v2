@@ -185,3 +185,72 @@ func TestCandidateByID_NotFoundReturnsErr(t *testing.T) {
 		t.Fatalf("不存在的候选 c 应为 nil, got %+v", c)
 	}
 }
+
+// TestSkeletonCountsFromCandidates §COMBO-SEARCH 2026-12-07：骨架频次统计必须按"排序后集合"
+// 计数——A+B 与 B+A 是同一骨架，否则 FSA 会把同一个换皮组合当成新组合放过。
+// English: skeleton counts must treat A+B and B+A as the same skeleton.
+func TestSkeletonCountsFromCandidates(t *testing.T) {
+	db := testDB(t)
+	combos := [][]string{
+		{"A", "B"},
+		{"B", "A"}, // 换序同骨架
+		{"A", "B", "C"},
+	}
+	for _, c := range combos {
+		raw, _ := json.Marshal(c)
+		if _, err := db.SaveCandidate(&Candidate{
+			Kind: "factor", Status: CandProposed, Factors: string(raw),
+			Weights: "{}", Metric: 0.3, IR: 0.3, Horizon: 5,
+		}); err != nil {
+			t.Fatalf("SaveCandidate: %v", err)
+		}
+	}
+	counts, total, err := db.SkeletonCounts()
+	if err != nil {
+		t.Fatalf("SkeletonCounts: %v", err)
+	}
+	if total != 3 {
+		t.Fatalf("分子/分母口径：total=%d，期望 3（解析失败也要计入分母）", total)
+	}
+	if n := counts[comboKey([]string{"A", "B"})]; n != 2 {
+		t.Fatalf("A+B 骨架计数=%d，期望 2（换序必须同骨架）", n)
+	}
+	if n := counts[comboKey([]string{"A", "B", "C"})]; n != 1 {
+		t.Fatalf("A+B+C 骨架计数=%d，期望 1", n)
+	}
+}
+
+// TestInsertFailureRoundtrip §COMBO-SEARCH：失败留痕独立事务落库后可读回，且近 N 天窗口生效。
+// English: failure records round-trip through their own transaction with a days window.
+func TestInsertFailureRoundtrip(t *testing.T) {
+	db := testDB(t)
+	raw, _ := json.Marshal([]string{"B", "A"})
+	if err := db.InsertFailure(FailureRecord{
+		Combo: string(raw), Reason: "guard_reject", OOSIR: 0.05, GenT: -2.7,
+	}); err != nil {
+		t.Fatalf("InsertFailure: %v", err)
+	}
+	rows, err := db.ListFailures(30)
+	if err != nil {
+		t.Fatalf("ListFailures: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("回读行数=%d，期望 1", len(rows))
+	}
+	if rows[0].Reason != "guard_reject" || rows[0].Combo != string(raw) {
+		t.Fatalf("回读内容不符: %+v", rows[0])
+	}
+	// 坏行（非 JSON 数组）应被跳过而不是让整轮搜索失去记忆。
+	if _, err := db.db.Exec(`INSERT INTO research_failures (created_at, combo, reason) VALUES ('2000-01-01 00:00:00','not-json','x')`); err != nil {
+		t.Fatalf("插入坏行失败: %v", err)
+	}
+	rows, err = db.ListFailures(0)
+	if err != nil {
+		t.Fatalf("ListFailures(0): %v", err)
+	}
+	for _, r := range rows {
+		if r.Combo == "not-json" {
+			t.Fatalf("坏行不该通过形状校验")
+		}
+	}
+}

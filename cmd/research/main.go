@@ -124,6 +124,11 @@ func main() {
 		// §GAP-P1 20260915 完整生命周期：衰退自动降级 + 灰度晋升评估（夜间链 run-task 分发同源）
 		dataDir := filepath.Dir(*dbPath)
 		cmdLifecycle(db, dataDir, args[1:])
+	case "scheduler-health":
+		// §SCHED-HEALTH（2026-12-07）调度健康探针：只读，回答"discover 最近一次真的跑成是什么时候"。
+		// English: read-only scheduler-health probe (§8).
+		dataDir := filepath.Dir(*dbPath)
+		cmdSchedulerHealth(db, dataDir, args[1:])
 	case "sizing-evo":
 		// §SIZING-EVO 动态仓位进化：周度 L1 快筛 / 夜间 L2 灰度+降级。
 		// 与 research 生命周期**完全独立**（自己的状态库/影子库，零共享战法库）。
