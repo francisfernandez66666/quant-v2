@@ -66,9 +66,11 @@ def _make_dbs(root):
     conn.executescript(
         """
         CREATE TABLE fills (id INTEGER PRIMARY KEY, user_id TEXT, code TEXT, side TEXT,
-                            qty INTEGER, traded_at TEXT, signal_id TEXT, price REAL);
+                            qty INTEGER, traded_at TEXT, signal_id TEXT, price REAL,
+                            fee REAL);
         CREATE TABLE real_positions (user_id TEXT, ts_code TEXT, qty INTEGER,
                                      highest_price REAL);
+        CREATE TABLE stocks (ts_code TEXT, name TEXT);
         """
     )
     conn.commit()
@@ -77,7 +79,7 @@ def _make_dbs(root):
     conn = sqlite3.connect(quant)
     conn.executescript(
         """
-        CREATE TABLE daily (ts_code TEXT, trade_date TEXT, high REAL);
+        CREATE TABLE daily (ts_code TEXT, trade_date TEXT, high REAL, close REAL);
         """
     )
     conn.commit()
@@ -116,6 +118,12 @@ class TpPlanRebaseTest(unittest.TestCase):
         self.build_dir, self.live, self.quant = _make_dbs(self.root)
         self.mod = _load_hotreload(self.build_dir, self.live, self.quant)
         self.today = _today()
+        # §HUANGTAI §3.6：分配过盒子 key 的账号才烘计划（与扇出/上行同一判据）。
+        acct = os.path.join(self.root, "accounts", OWNER)
+        os.makedirs(acct, exist_ok=True)
+        with open(os.path.join(acct, "box_key.json"), "w", encoding="utf-8") as fh:
+            json.dump({"uid": OWNER, "key_id": "k-test",
+                       "allocated_at": "2026-12-07T10:00:00Z"}, fh)
 
     def _plan(self, code):
         plan = self.mod.bake_tp_plan(qc={})

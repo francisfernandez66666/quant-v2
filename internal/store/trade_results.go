@@ -221,9 +221,15 @@ func (d *DB) TradeResultCounts(userID, code string) (open, closed int, err error
 // matchSellTradeResultsTx 卖出成交 → FIFO 匹配同代码的 open/partial 买入行。
 // sellPnl 由调用方按持仓加权成本现算（与 handleQMTTrades 重放同式），按匹配量摊分；
 // 摊分基数 = 实际可定价量（clamped），超卖无基准的余量不摊（不计盈亏，与重放同口径）。
+//
+// §HUANGTAI P6（2026-12-07）：每个 FIFO 分摊在**同事务内**再落一条卖出腿
+// （trade_result_legs），把「这笔卖出赚了还是亏了」变成一等公民——买入行的 realized_pnl
+// 仍保留为汇总列，但不再承担唯一证据。sellFillID 是本笔卖出的 fills.id（调用方从
+// LastInsertId / 重放流取），与 buyFillID 一起构成腿主键。
 // English: FIFO-match a sell against open/partial buy rows of the same code; the replay pnl
-// is allocated pro-rata by matched qty so the ledger sums to the replay exactly.
-func matchSellTradeResultsTx(tx *sql.Tx, f RealFill, costPerShare float64, clampedQty int, now string) error {
+// is allocated pro-rata by matched qty so the ledger sums to the replay exactly. Each
+// allocation also writes a first-class sell leg in the same transaction (§HUANGTAI P6).
+func matchSellTradeResultsTx(tx *sql.Tx, f RealFill, sellFillID int64, costPerShare float64, clampedQty int, now string) error {
 	if clampedQty <= 0 {
 		return nil // 空仓卖出（重放 no-op）或无基准——不摊分
 	}
@@ -271,6 +277,14 @@ func matchSellTradeResultsTx(tx *sql.Tx, f RealFill, costPerShare float64, clamp
 		if newMatched >= c.qty {
 			status = "closed"
 		}
+		// §HUANGTAI P6：本腿分摊费用按量占比（与盈亏同比例，否则 Σ腿费用 ≠ 卖出总费用）。
+		// feeShare 只进卖出腿，不改买入行的任何列——买入行的 realized_pnl 仍是汇总。
+		feeShare := (f.Fee + f.StampTax) * float64(take) / float64(clampedQty)
+		signalKind := SignalKindOf(f.SignalID)
+		if err := writeSellLegTx(tx, f, sellFillID, c.fillID, take,
+			costPerShare, share, feeShare, signalKind, closeTypeOf(signalKind, status == "closed"), now); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE trade_results SET
 			matched_qty=?, sell_qty=sell_qty+?, sell_amount=sell_amount+?,
 			sell_legs=sell_legs+1, sell_avg_price=CASE WHEN sell_qty+?>0
@@ -304,11 +318,19 @@ func (d *DB) RebuildTradeResultsForCode(userID, code string) (int, error) {
 	if err := d.ensureTradeResults(); err != nil {
 		return 0, err
 	}
+	// §HUANGTAI P6：卖出腿与台账同生共死——重建前先清掉该 (账号, 代码) 的腿，
+	// 否则「买入行删了重建、腿还留着旧分摊」会变成孤儿证据。
+	if err := d.ensureTradeResultLegs(); err != nil {
+		return 0, err
+	}
 	tx, err := d.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := deleteSellLegsForCodeTx(tx, userID, code); err != nil {
+		return 0, err
+	}
 	if _, err := tx.Exec(`DELETE FROM trade_results WHERE user_id=? AND code=?`, userID, code); err != nil {
 		return 0, err
 	}
@@ -368,7 +390,7 @@ func (d *DB) RebuildTradeResultsForCode(userID, code string) (int, error) {
 		cost := posAmount / float64(posQty)
 		posQty -= clamped
 		posAmount -= cost * float64(clamped)
-		if err := matchSellTradeResultsTx(tx, f, cost, clamped, now); err != nil {
+		if err := matchSellTradeResultsTx(tx, f, fr.id, cost, clamped, now); err != nil {
 			return 0, err
 		}
 	}

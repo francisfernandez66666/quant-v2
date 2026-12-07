@@ -25,6 +25,7 @@ import (
 	"quant-trading-v2/internal/opslog"
 	"quant-trading-v2/internal/ordbudget"
 	"quant-trading-v2/internal/risk"
+	"quant-trading-v2/internal/server"
 	"quant-trading-v2/internal/store"
 	"quant-trading-v2/internal/strategy"
 	"quant-trading-v2/internal/strategy_engine"
@@ -806,17 +807,55 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 		}
 	}
 
-	// §GAP2-W2 实盘建议定向化（I-4）：只读主账号（=QMT 归属账号，实盘仅 admin 开启）的持仓，
-	// SSE 只推给该账号——admin 真实持仓代码/数量/买卖建议不再每 5s 广播给所有在线用户。
-	sendTo := e.liveOwner()
+	// §ADVICE-PER-ACCOUNT（2026-12-07）：实盘建议从「单 owner」改为「遍历本引擎成员」。
+	// 旧实现 sendTo=e.liveOwner() 只服务一个账号，非实盘账号（facai2027 等）永远看不到
+	// 自己持仓的建议；读面又回落 operatorID，于是屏上显示的是 admin 的票。
+	// 现在按 memberIDs() 逐个计算：每个 uid 用自己的账本/配置/纪律状态机，SSE 只推给本人。
+	// 下单（autoExecuteRealSellsRound / M8 / 撤单闭环）仍严格 owner-only，非 owner 只算建议不下单。
+	// English: per-account advice — iterate this engine's members; each uid uses its own book,
+	// config and discipline tracker. Order execution stays owner-only.
+	owner := e.liveOwner()
+	for _, uid := range e.memberIDs() {
+		e.pushRealAdviceForUser(uid, owner, md, scores, d1Scores, emotionPhase, quotes, bearReasons, sellMode,
+			ctrl, realStore, agent, marketAPI, sse)
+	}
+}
+
+// pushRealAdviceForUser 为**单个账号**生成并推送实盘持仓建议（§ADVICE-PER-ACCOUNT §3.1 抽出的循环体）。
+//
+// 拆出来的原因：旧 pushRealAdvice 把「实盘 owner」与「建议归属」绑成同一个身份，共享引擎下
+// 只能服务一个账号。这里每个 uid 用**自己的**账本（accountBookFor）、**自己的**账号配置
+// （GetQMTConfigFor，而不是 ctrl.Config()＝owner 的配置）、**自己的**纪律状态机
+// （disciplineTrackerFor）与撤单动作（仅 owner 有）。
+//
+// 下单隔离：只有 uid == owner（本引擎实盘归属）时才跑 M8 兜底清仓 / 自动卖出 / 撤单动作；
+// 非 owner 一律只算建议、只推卡片，绝不下单。判据复用 controller 既有三闸，不新写。
+// English: per-uid advice body — own book, own account config, own discipline tracker. Execution
+// (M8 / auto-sell / cancel actions) is gated to the engine's live owner only.
+func (e *Engine) pushRealAdviceForUser(uid, owner string,
+	md map[string]*strategy_engine.StockMarketData,
+	scores map[string]combat_agent.StockScores,
+	d1Scores map[string]combat_agent.D1Score,
+	emotionPhase string,
+	quotes map[string]*data.StockInfo,
+	bearReasons map[string]string,
+	sellMode string,
+	ctrl *trading.Controller,
+	realStore *store.DB,
+	agent *combat_agent.Agent,
+	marketAPI *data.MarketAPI,
+	sse *server.SSEBroker,
+) {
+	isOwner := uid != "" && uid == owner
 	// §MANUAL-BOOK-FALLBACK（11-06）：买卖建议/推送必须和动态仓位读同一本账。
 	// 桥断时若只把动态仓位切到手动实盘、推送仍读空掉的 real_positions，
 	// 屏上的「留/加/减/走」就会和真实计算输入相反——这正是方案 §2.12 的落点。
-	acctBook := e.accountBookFor(sendTo)
+	acctBook := e.accountBookFor(uid)
 	// §COST-BASIS（2026-12-04）：成本口径开关（rules.qmt.cost_basis_replay，缺省开）每轮同步到账本层。
 	// 同步成进程级原子量而不是每次成交去读配置：成交/对账路径在 store 里没有 config 依赖，
 	// 也不该为了一次布尔判断把配置管理器带进存储层。关掉后下一笔成交/对账即回到增量加权。
-	e.syncCostReplaySwitch(sendTo, realStore)
+	// §ADVICE-PER-ACCOUNT §3.5：该开关按 uid 同步，非实盘账号不参与云端成本重算（手工账为准）。
+	e.syncCostReplaySwitch(uid, realStore)
 	positions, err := acctBook.Positions, acctBook.PositionsErr
 	if err != nil || len(positions) == 0 {
 		// §GAP2-W1 平仓归零（资损级修复）：空仓时把 M8 组合回撤的进程内峰值基线清零。
@@ -824,19 +863,21 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 		// 后果：峰值 16 万 → 全平 → 再建仓 10 万时回撤判定 (10-16)/16=-37.5% 直接命中阈值，
 		// 新仓位被立刻整体强平；用户再入场再触发，死亡螺旋直到进程重启。归零后新基线从当前市值起算。
 		// English: §GAP2-W1 reset-on-flat: when the book is empty, clear the in-process M8 drawdown
-		// peak. The old early-return never reset m8PeakTotal despite the comment claiming it did —
-		// after a full liquidation, any re-entry was instantly "in drawdown" vs the stale peak and got
-		// force-liquidated again, looping until restart.
+		// peak. The old early-return never reset m8PeakTotal despite the comment claiming it did.
+		// §ADVICE-PER-ACCOUNT：只有本引擎实盘 owner 才维护 M8 基线；非 owner 空仓直接跳过，
+		// 否则共享引擎里 A 的空仓会把 B 的峰值清掉（串账）。
 		if err == nil && len(positions) == 0 {
-			e.mu.Lock()
-			e.m8PeakTotal = 0
-			e.mu.Unlock()
-			e.saveM8Peak(0) // §R4-7 空仓归零同步落盘
-			// §TRADE-CARD（2026-11-05）空仓**不等于没发生交易级动作**：这条链上最常见的撤单
-			// 恰恰是建仓买单——那只票还没买进来，持仓表里根本没有它的行。旧实现在这里直接 return，
-			// 于是"系统撤了一笔单"这件事在屏上与提醒里一次都不出现（owner 要的 撤/留/加/减/走
-			// 五个动作里，撤 是唯一会整天不响的）。这里只走"不需要持仓"的那两条投影腿。
-			e.pushTradeLevelWithoutPositions(sendTo, ctrl, sse)
+			if isOwner {
+				e.mu.Lock()
+				e.m8PeakTotal = 0
+				e.mu.Unlock()
+				e.saveM8Peak(0) // §R4-7 空仓归零同步落盘
+				// §TRADE-CARD（2026-11-05）空仓**不等于没发生交易级动作**：这条链上最常见的撤单
+				// 恰恰是建仓买单——那只票还没买进来，持仓表里根本没有它的行。旧实现在这里直接 return，
+				// 于是"系统撤了一笔单"这件事在屏上与提醒里一次都不出现（owner 要的 撤/留/加/减/走
+				// 五个动作里，撤 是唯一会整天不响的）。这里只走"不需要持仓"的那两条投影腿。
+				e.pushTradeLevelWithoutPositions(uid, ctrl, sse)
+			}
 		}
 		return
 	}
@@ -846,7 +887,7 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	// 两本账各写各的（写串了就是"人敲的数"被当成"券商证据"）。开关关掉时本函数第一行就返回，
 	// 一次行情查询都不发。
 	if acctBook.PositionsSource == accountSourceManual {
-		e.raiseManualHighWater(sendTo, positions)
+		e.raiseManualHighWater(uid, positions)
 	}
 
 	// 组装分析入参：复用本轮打分池的行情/日K/分数（不额外拉取）
@@ -865,15 +906,11 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	}
 
 	// 统一纪律裁决引擎惰性初始化（§统一纪律 B）：实盘止盈/止损/移动止盈/深破走探针+扳机状态机，
-	// 与模拟盘同口径。nil 安全：qmtCtrl 未启用时 pushRealAdvice 不会到这里。
-	// English: lazy-init the unified-discipline tracker — live TP/SL/trail/deep go through the probe+
-	// trigger state machine, unified with paper. Nil-safe: pushRealAdvice exits before this when QMT is off.
-	e.mu.Lock()
-	if e.disciplineTracker == nil {
-		e.disciplineTracker = trading.NewDisciplineTracker()
-	}
-	dt := e.disciplineTracker
-	e.mu.Unlock()
+	// 与模拟盘同口径。§ADVICE-PER-ACCOUNT §3.1：按 uid 分家（共享引擎下绝不能共用一个实例，
+	// 否则 A 的止损探针状态会被算到 B 头上）。
+	// English: per-uid unified-discipline tracker — a shared instance would cross-contaminate
+	// probe/trigger state between members of a shared engine.
+	dt := e.disciplineTrackerFor(uid)
 
 	// §REFACTOR_UNIFIED_SELL P2：统一卖出裁决先于展示拼装运行（同轮行情/信号，留痕与卡片时刻对齐）。
 	// shadow（缺省）只留痕不改行为；on 时本轮裁决处置/观察结论经 unifiedSellViews 投影为卖出卡片
@@ -883,9 +920,9 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	// 翻转时机不当即产生「既无旧路卖出也无统一投影」的保护空轮。
 	// English: §M9 — sellMode is the round-start snapshot threaded in by the host loop; every
 	// consumer in this round uses it instead of re-reading config.
-	sellVerdicts := e.runSellUnifiedJudge(sendTo, positions, exitQuotes, quotes, scores, d1Scores, bearReasons, sellMode)
+	sellVerdicts := e.runSellUnifiedJudge(uid, positions, exitQuotes, quotes, scores, d1Scores, bearReasons, sellMode)
 	// §PROD-T1 可卖量一次装配：Advise 的 T+1 卖出闸与 P2 处置降级共用同一口径。
-	sellableQty := sellableQtyByCode(realStore, sendTo, positions)
+	sellableQty := sellableQtyByCode(realStore, uid, positions)
 	var sellProjection []trading.UnifiedSellView
 	if sellMode == "on" {
 		sellProjection = e.unifiedSellViews(positions, sellVerdicts, sellableQty)
@@ -909,10 +946,31 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 			heldCodesForDecision = append(heldCodesForDecision, c)
 		}
 	}
-	decisions, decisionsErr := realStore.SignalDecisionsForDayCodes(sendTo, dayKey, heldCodesForDecision)
+	decisions, decisionsErr := realStore.SignalDecisionsForDayCodes(uid, dayKey, heldCodesForDecision)
 	if decisionsErr != nil {
 		decisions = nil // 读不到＝今日读数未知：四列缺席，绝不当成"今天算出来是 0"
-		log.Printf("[qmt] §ADVICE-TACTICS 当日定权快照读取失败（建议股数按缺席出）day=%s 用户=%s：%v", dayKey, sendTo, decisionsErr)
+		log.Printf("[qmt] §ADVICE-TACTICS 当日定权快照读取失败（建议股数按缺席出）day=%s 用户=%s：%v", dayKey, uid, decisionsErr)
+	}
+
+	// §ADVICE-PER-ACCOUNT §3.1：Cfg 必须是**该 uid 的账号配置**，不能用 ctrl.Config()。
+	// 旧实现传 ctrl.Config()＝本引擎构建账号（owner）的配置，共享引擎按成员循环时会把
+	// owner 的止盈/止损/加仓阈值套到别人头上（串账）。GetQMTConfigFor 是账号级配置真源。
+	// English: Cfg must be the target uid's own account config, not the engine's owner controller
+	// config — otherwise a shared engine applies the owner's thresholds to other members.
+	var qcfg config.QMTConfig
+	e.mu.RLock()
+	cm := e.cfgMgr
+	e.mu.RUnlock()
+	if cm != nil {
+		if q := cm.GetQMTConfigFor(uid); q != nil {
+			qcfg = *q
+		}
+	}
+	// §TRADE-CARD A：撤单动作是**本引擎实盘 owner** 的（controller 单实例），非 owner 传 nil。
+	// §ADVICE-PER-ACCOUNT：否则共享引擎里 B 的建议卡会显示 A 的撤单记录（串账）。
+	var cancelActions []trading.SweepAction
+	if isOwner {
+		cancelActions = ctrl.SweepActions()
 	}
 	advices, advFilter := trading.Advise(trading.AdviceInput{
 		Agent:        agent,
@@ -926,7 +984,7 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 		ShortEnabled: e.ShortEnabled(),
 		EmotionPhase: emotionPhase,
 		BearReasons:  bearReasons, // FIX#13 利空归因接线：实盘持仓命中利空 → 止损级建议 → 自动清仓
-		Cfg:          ctrl.Config(),
+		Cfg:          qcfg,
 		DiscTracker:  dt, // 统一纪律裁决（探针+扳机）
 		// §PROD-T1（2026-09-18 生产实录）T+1 可卖量装配：可卖 = 持仓 − 当日买入成交
 		// （store.BuyableQtyForUserSell 既有账本口径，与下单闸 §WS-A 同源）。全锁持仓在
@@ -943,10 +1001,30 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 		// 取数走 GetSignalLogs（RLock + 深拷贝），**不许**直接读 e.signalRecords ——
 		// 那是 e.mu 保护的字段，直读就是数据竞争；深拷贝也只在本轮装配时刻做一次，不持锁进 Advise。
 		SignalPrices: trading.SignalPricesFromLogs(e.GetSignalLogs()),
-		// §TRADE-CARD A（2026-11-05）：当日撤单闭环真做过的动作（进程内快照）。
+		// §TRADE-CARD A（2026-11-05）：当日撤单闭环真做过的动作（进程内快照，owner-only）。
 		// 卡上"撤"那一行只能来自这里——本层不判该不该撤，判据只住在 SweepOrders 一处。
-		CancelActions: ctrl.SweepActions(),
+		CancelActions: cancelActions,
 	})
+
+	// §ADVICE-PER-ACCOUNT §3.5：非实盘账号的建议按**手工账**口径计算（不参与云端 fills 重算）。
+	// 必须在卡片上标明口径，否则用户会把"手工账成本算出来的盈亏"当成"券商真值"。
+	// 不改前端（§2 非目标）——把口径写进 Reason，前端原样渲染。
+	if !qcfg.Enabled {
+		note := "按手工账，仅供参考"
+		if acctBook.PositionsSource != accountSourceManual {
+			note = "非实盘账号，仅供参考"
+		}
+		for i := range advices {
+			if strings.Contains(advices[i].Reason, note) {
+				continue
+			}
+			if advices[i].Reason == "" {
+				advices[i].Reason = note
+			} else {
+				advices[i].Reason = advices[i].Reason + "｜" + note
+			}
+		}
+	}
 
 	// §ADVICE-TACTICS A：过滤不许静默——战法开关挡掉的加仓条数打一行 ASCII 锚点读数。
 	// 0 条不打（与 EXEC_RULES_ALERT 同姿态：没发生的事不制造噪音），发生的每一轮都打，
@@ -954,7 +1032,7 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	// strategies=开关里存了几枚（0=空白名单=存量"全部开启"语义，那种形态下一律不该有 dropped）。
 	if advFilter.FilteredBySwitch > 0 {
 		log.Printf("ADVICE_TACTICS_FILTER dropped=%d kept=%d strategies=%d",
-			advFilter.FilteredBySwitch, len(advices), len(ctrl.Config().Strategies))
+			advFilter.FilteredBySwitch, len(advices), len(qcfg.Strategies))
 	}
 
 	// §SHORT-2 做空战法卖出标记 → 实盘清仓级建议（Source=short_tactic，见 shortTacticCloseAdvices）。
@@ -968,15 +1046,20 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 
 	// §GAP1.2 M8 组合回撤熔断（risk.M8Check 口径接线）：实盘组合市值自峰值回撤超阈值 → 全部自动卖出。
 	// 此前 M8Check 是死代码；现接入实盘链路（峰值随进程内存续，平仓后基线归零）。
-	e.checkM8RealDrawdown(ctrl, realStore, positions, exitQuotes)
+	// §ADVICE-PER-ACCOUNT：M8 基线/清仓是**本引擎实盘 owner** 的组合级保险丝，非 owner 不跑
+	// （否则共享引擎里 A 的组合市值会被拿去和 B 的峰值比）。
+	if isOwner {
+		e.checkM8RealDrawdown(ctrl, realStore, positions, exitQuotes)
+	}
 
 	// §GAP1.1 实盘卖出自动化：mode=auto 且 qmt.auto_sell 开启时，止损级建议自动全仓卖出。
 	// signal_id 按"码+类+日"幂等——orders 表唯一键天然防重，跨重启/跨轮次不会二次下单。
-	if len(advices) > 0 {
+	// §ADVICE-PER-ACCOUNT §3.1：**保留 owner-only**——非 owner 只算建议不下单。
+	if isOwner && len(advices) > 0 {
 		// §P1-4（2026-09-15）：卖出自动执行链路透传行情快照（CurrentPrice/PrevClose 由
 		// sellRealPosition 注入 OrderRequest），涨跌停闸对自动卖单真正生效。
 		// §M9：来源闸吃轮首快照，与上方投影/裁决同一口径（见 pushRealAdvice 头注释）。
-		e.autoExecuteRealSellsRound(sendTo, ctrl, realStore, advices, sellMode)
+		e.autoExecuteRealSellsRound(uid, ctrl, realStore, advices, sellMode)
 	}
 
 	// §SELLPOINT-UNIFY P1-b/P2：卖出统一裁决通道已上移至 trading.Advise 之前运行（见上方
@@ -988,23 +1071,29 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	// autoExecuteRealSellsRound，一条"正 T 买腿在途"的展示行就可能被当成减仓指令再卖一笔
 	// ——回转腿的买卖时机由 §DYN-T 编排自己负责（在途腿配平/收摊），展示层永远不许驱动它。
 	// 撤单行同理（Advise 已把它排在列表末尾，见 advice.go 的 return）。
-	cardRows := append(append([]trading.PositionAdvice{}, advices...), e.tRoundAdvices(sendTo, time.Now())...)
+	cardRows := append(append([]trading.PositionAdvice{}, advices...), e.tRoundAdvices(uid, time.Now())...)
 
 	// §TRADE-CARD：交易级提醒（撤/加/减/走四类；持有/格局/观察预警卡不推）。
 	// 旧实现在这里传的是 `Enabled && mode=auto && AutoSell` 这个**开关状态**，
 	// 于是风控拒掉的单照样被报成【已触发自动卖出】。现在读执行点的真实留痕（trade_action_ledger.go）。
 	// English: trade-level reminders (cancel/add/trim/exit only); the "did the system act?" suffix now
 	// comes from the executor's own record instead of the auto-sell switch state.
-	e.syncTradeLevelAlerts(sendTo, cardRows)
+	e.syncTradeLevelAlerts(uid, cardRows)
 
-	if len(cardRows) == 0 || sse == nil || sendTo == "" {
+	if len(cardRows) == 0 || sse == nil || uid == "" {
 		return
 	}
-	// §GAP2-W2 定向推送替代全员广播
-	sse.BroadcastTo(sendTo, map[string]interface{}{
+	// §GAP2-W2 定向推送替代全员广播（§ADVICE-PER-ACCOUNT：按 uid 逐个推，SSE 快照按 uid 存）。
+	// §ADVICE-PER-ACCOUNT：tripped 是**本引擎实盘 owner** 的熔断状态，非 owner 恒 false，
+	// 否则共享引擎里 B 的卡会显示 A 的熔断态（串账）。
+	tripped := false
+	if isOwner {
+		tripped = ctrl.Tripped()
+	}
+	sse.BroadcastTo(uid, map[string]interface{}{
 		"type":    "real_advice",
 		"advices": cardRows,
-		"tripped": ctrl.Tripped(),
+		"tripped": tripped,
 		// §ADVICE-TACTICS A：这一轮被战法开关滤掉的加仓条数（0=没有滤）。
 		// 为什么要单独一个字段而不是只让前端数列表：过滤之后"少了 N 条"在屏上与
 		// "本来就没有 N 条"长得一模一样，owner 要看得见自己关掉的是什么。

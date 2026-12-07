@@ -453,6 +453,14 @@ func (s *Server) handleRealPositions(w http.ResponseWriter, r *http.Request) {
 	// "回报于 14:15"的假新鲜。前端据此在页头挂「数据冻结，以券商 App 为准」的横幅，
 	// 不再把冻结账当可信柜台展示。
 	frameAt, frameFrozen := counterFrameReadout(acc, positions, cntime.DayOf(cntime.Now()))
+	// §HUANGTAI P6（2026-12-07）：今日卖出腿汇总随持仓接口下发——持仓页要能直接看到
+	// 「今天卖了什么、赚没赚、成本是多少」，而不是只有持仓行（卖掉的票在持仓表里已经不在了，
+	// 皇台事故当天页面上"什么也没发生"就是这么来的）。
+	// 读失败不打死页面：legs_known=false，前端显示「今日卖出腿读数未知」而不是画 0。
+	todaySellLegs, legsErr := db.SellLegsSummaryFor(uid, cntime.DayOf(cntime.Now()))
+	if legsErr != nil {
+		log.Printf("[server] §HUANGTAI P6 今日卖出腿汇总失败 user=%s: %v", uid, legsErr)
+	}
 	writeJSON(w, 200, map[string]interface{}{
 		"positions":        positions,   // 持仓列表（已补名称/现价；来源见 book_source.positions）
 		"account":          acc,         // 账户资产快照（来源见 book_source.cash）
@@ -473,6 +481,10 @@ func (s *Server) handleRealPositions(w http.ResponseWriter, r *http.Request) {
 		// 前端按它决定"操作"列点下去是下真单还是改账，也按它挂来源角标——
 		// 判据只在这里装配一次，前端不许再读一次新鲜度（两处判一个时间迟早不一致）。
 		"book_source": bookSource,
+		// §HUANGTAI P6：今日卖出腿（含止盈腿亏钱的腿数 tp_below_cost_legs）。
+		// legs_known=false ⇒ 读失败，前端必须显示「读数未知」，不许把零值当"今天没卖"。
+		"today_sell_legs": todaySellLegs,
+		"legs_known":      legsErr == nil,
 		// §2.12（2026-11-04 外脑化）手动维护账明细：改账流水、可用性三态、接管时刻。
 		// 与 book_source 分开是因为职责不同：book_source 说"这张表当前用谁"，
 		// manual 说"人敲的那本账长什么样"——后者是审计与回看面，不许被并进表里冒充柜台行。
@@ -574,47 +586,44 @@ func (s *Server) handleRealAdvice(w http.ResponseWriter, r *http.Request) {
 	// 新鲜度：建议按 5s 循环滚动，超过 10 分钟视为过期回空表（休市陈旧快照不当作现值建议）。
 	// English: §F-6 — return the broker's last real_advice broadcast snapshot (reconnect/reload
 	// backfill); payloads older than 10 minutes are treated as stale and reported empty.
-	// 依次尝试调用方账号 → 运营账号两个缓存键（多账号实盘下子账号可能共享运营账号的引擎轮次）。
+	// §ADVICE-PER-ACCOUNT §3.2（2026-12-07）：建议读面**只查调用方自己的 key**，不再回落运营账号。
+	// 旧实现依次试「uid → operatorID」两个缓存键，于是非 owner 账号（facai2027）自己的 key 恒空
+	// 时回落到 admin 的建议 —— 屏上显示的是别人的票（皇台酒业/华东重机）。去掉回落之后，
+	// 自己的 key 空就如实返回空表（前端按 cached_at 显示「建议读数截至 HH:MM」，空帧显示「无建议」）。
+	// 这是「建议归属」与「实盘 owner（下单身份）」解耦的读面那一半（写面见 pushRealAdvice 的成员遍历）。
 	uid := userIDFor(r)
-	for _, key := range []string{uid, s.operatorID()} {
-		if key == "" {
-			continue // 空键跳过（未登录/未配置运营账号）
-		}
-		// LastRealAdvice 返回最近一次广播的原始 JSON 与时间戳；未广播过（ok=false）或
-		// 已过期（>10min）都继续尝试下一个键。
-		raw, at, ok := s.sse.LastRealAdvice(key)
+	if uid != "" {
+		raw, at, ok := s.sse.LastRealAdvice(uid)
 		// 新鲜度改成**按交易日**：旧判据是"超过 10 分钟就回空表"，于是引擎停过 10 分钟、
 		// 或已收盘，屏上就是空表——而空表与"系统算过、算出来没有"长得一模一样。
 		// 现在只要缓存落在**同一交易日**就返回（跨日才回空表），并把 cached_at 一并下发，
 		// 由前端显示"建议读数截至 HH:MM"（显示层判断，不进任何判据）。
-		if !ok || !sameTradingDay(at, time.Now()) {
-			continue
+		if ok && sameTradingDay(at, time.Now()) {
+			// 解包广播 payload 中真正给前端的 advices 数组；解包失败视为缓存损坏，回空表。
+			var payload struct {
+				Advices []trading.PositionAdvice `json:"advices"`
+				// §ADVICE-TACTICS A：这一轮被战法开关滤掉的加仓条数。用 **指针** 而不是 int：
+				// 旧载荷（升级前落的那一轮）根本没有这个键，折成 0 会让屏上显示"没有建议被过滤"，
+				// 而真实情况是"这轮还没带过滤读数"——两种"没有"必须分开（missing ≠ 0）。
+				FilteredBySwitch *int `json:"filtered_by_switch"`
+			}
+			if err := json.Unmarshal(raw, &payload); err == nil {
+				// 命中：返回缓存建议 + 缓存时间（cached_at 供前端展示新鲜度）。
+				resp := map[string]interface{}{
+					"advices":   payload.Advices,
+					"tripped":   ctrlTripped(s, uid),
+					"cached_at": at.Format(time.RFC3339),
+				}
+				// 载荷带过滤读数才回传（不带就**不写这个键**，让前端如实显示"读数未知"而不是 0）。
+				if payload.FilteredBySwitch != nil {
+					resp["filtered_by_switch"] = *payload.FilteredBySwitch
+				}
+				writeJSON(w, 200, resp)
+				return
+			}
 		}
-		// 解包广播 payload 中真正给前端的 advices 数组；解包失败视为缓存损坏，继续尝试。
-		var payload struct {
-			Advices []trading.PositionAdvice `json:"advices"`
-			// §ADVICE-TACTICS A：这一轮被战法开关滤掉的加仓条数。用 **指针** 而不是 int：
-			// 旧载荷（升级前落的那一轮）根本没有这个键，折成 0 会让屏上显示"没有建议被过滤"，
-			// 而真实情况是"这轮还没带过滤读数"——两种"没有"必须分开（missing ≠ 0）。
-			FilteredBySwitch *int `json:"filtered_by_switch"`
-		}
-		if err := json.Unmarshal(raw, &payload); err != nil {
-			continue
-		}
-		// 命中：返回缓存建议 + 缓存时间（cached_at 供前端展示新鲜度）。
-		resp := map[string]interface{}{
-			"advices":   payload.Advices,
-			"tripped":   ctrlTripped(s, uid),
-			"cached_at": at.Format(time.RFC3339),
-		}
-		// 载荷带过滤读数才回传（不带就**不写这个键**，让前端如实显示"读数未知"而不是 0）。
-		if payload.FilteredBySwitch != nil {
-			resp["filtered_by_switch"] = *payload.FilteredBySwitch
-		}
-		writeJSON(w, 200, resp)
-		return
 	}
-	// 从未广播过（引擎未跑/无建议轮次）：维持空表形状。
+	// 从未广播过（引擎未跑/无建议轮次/跨日）：维持空表形状。
 	writeJSON(w, 200, map[string]interface{}{"advices": []trading.PositionAdvice{}, "tripped": ctrlTripped(s, uid)})
 }
 
@@ -1505,6 +1514,14 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// 导致 outbox 里的切换回报反复 400 重推刷屏（2026-09-11 生产实录）。
 		log.Printf("[trading] 网关节点通道切换事件: %s -> %s at=%s", ev.From, ev.Broker, ev.At)
 	case "carrier_shadow":
+		// §HUANGTAI §3.6（owner 裁决 #7）：没有分配过盒子 key 的账号不回传影子判定。
+		// 返回 200 + discarded（不是 400）：盒子重试风暴比"少收一批观测"更贵，
+		// 而这条腿本来就是观测面（丢了不影响账本）。判据与扇出/烘焙同源。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=carrier_shadow dropped", uid)
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
 		// §CARRIER-SHADOW（2026-11-05 载体影子对照批）：载体 shadow 档的判定上行，只落观测表。
 		// 四条边界都写在 ingestCarrierShadow（同包 carrier_shadow_ingest.go），这里只挂接线：
 		// 归属 uid 由**那把钥匙**反查（§安全 T1，与 positions/account 同一口径，回报体自报的
@@ -2671,6 +2688,10 @@ var carrierSignalCodes = map[string]string{
 	// 两者都必须在这里登记，否则载体卖出的成交反解不出战法名（§179 静态锁逐键核对
 	// local_executor_params.json 的 signal_codes，改名/漏登记会当场红）。
 	"TT": "take_profit_clear",
+	// §HUANGTAI-TP-AUDIT-20261207：止盈限价单超时重挂用独立短码 TPR（与 TP 并行计数）。
+	// 归到 take_profit 腿：重挂成交卖掉的仍是"卖一半"那半仓，不推进阶梯 stage
+	// （stage 只由真实成交推进）。不登记的话重挂成交在云端反解不出腿类，台账落 manual。
+	"TPR": "take_profit",
 	// factor_composite 家族（fac_*）共用 FC；n_shape 无短码（unapped，载体侧登记）。
 	"FC": "factor_composite",
 	// §SIGNAL-ATTRIBUTION（2026-12-03）：做 T 的五枚短码（载体 local_executor.py 的
@@ -2981,10 +3002,32 @@ func (s *Server) handleTradeResults(w http.ResponseWriter, r *http.Request) {
 	if pageSize > 0 {
 		totalPages = (total + pageSize - 1) / pageSize
 	}
+	// §HUANGTAI P5（2026-12-07）：卖出腿扁平化成独立行，与买入行**同一张表、同一套列语义**
+	// 展示（方向列由前端按 row_kind 渲染）。为什么不让前端自己从买入行的 sell_qty 反算：
+	// 一笔卖出可以摊到多条买入行，反算只能得到「买入行少赚了多少」，正是皇台事故里
+	// 「亏损卖出看起来像少赚」的那个形状。
+	//
+	// 口径说明（写进响应体，前端不再猜）：
+	//   - rows      = 买入行（分页）；sell_rows = 卖出腿（不分页，按同一 day/strategy 过滤）；
+	//   - display_total = total + len(sell_rows)：页头「共 N 行」按屏幕行数算，
+	//     否则卖出腿那几行会让总数对不上；
+	//   - status 过滤只作用于买入行（腿没有 open/closed 语义），响应里 has_status_filter 说明。
+	sellRows, lerr := db.SellLegsFilteredForUser(uid,
+		strings.TrimSpace(q.Get("day")), strings.TrimSpace(q.Get("strategy")))
+	if lerr != nil {
+		// 卖出腿读失败不许把整张台账打死（它是新增证据面，缺了买入行仍然可读）。
+		log.Printf("[server] §HUANGTAI P5 卖出腿读取失败（买入行照常返回）user=%s: %v", uid, lerr)
+		sellRows = nil
+	}
+	// 卖出腿不需要补中文标签：Strategy 是买入行的战法键（如 dragon），与买入行同一套前端映射。
+	displayTotal := total + len(sellRows)
 	setPaginationHeaders(w, total, page, pageSize)
 	writeJSON(w, 200, map[string]interface{}{
 		"rows": rows, "total": total, "page": page, "page_size": pageSize,
 		"total_pages": totalPages, "summary": summary,
+		"sell_rows": sellRows, "sell_row_count": len(sellRows),
+		"display_total":     displayTotal,
+		"has_status_filter": strings.TrimSpace(q.Get("status")) != "",
 	})
 }
 

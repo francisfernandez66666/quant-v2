@@ -120,6 +120,58 @@ const (
 	carrierTPDragonOpenNoResealSec = 900.0
 )
 
+// §HUANGTAI-TP-AUDIT-20261207（owner 裁决 #1/#2/#5）：Stage-0 止盈的成本闸与卖单限价。
+//
+// 现场：2026-12-07 09:35:35 皇台酒业(000995) 被 v2211 的 Stage-0 止盈以 16.53 卖掉 1000 股，
+// 而按 fills 重放的加权成本是 16.6934（实亏 −0.979%）。根因有两层：
+//  1. 规则层拿 `tp_open_price`（当前建仓段的首买价）当分母，而重放成本才是真值；
+//  2. Stage-0 止盈是唯一跳过 `_confirm_sell` 观察窗的卖出腿，一跳就成交。
+//
+// 现在成本以云端每轮烘进 `tp_plan[code].cost` 的重放值为准（重放值存在时冻结值只做兜底），
+// 并加一道"必须高于成本 + 费用缓冲"的闸；卖单价格改用线价（不是 tick），
+// 钳价与涨跌停三级降级放在载体 dispatch（那里同时握有 ContextInfo 与 tick）。
+const (
+	// 成本闸总闸：true 时 take_profit / take_profit_clear 必须站上"成本 + 费用缓冲"。
+	// 关掉它只是回到旧口径（仍以重放成本为分母），不是"允许亏本止盈"的开关。
+	carrierTPCostGateEnabled = true
+	// 卖出费用缓冲（百分点）：成本 × (1 + buffer/100) 才是允许止盈的最低卖价。
+	// 覆盖佣金 + 印花税 + 过户费的合计口径（约 0.08 个百分点），0.1 留一点余量。
+	carrierTPFeeBufferPct = 0.1
+	// 卖单限价模式：line = 线价（回撤线，且不低于成本 + 缓冲）；rebound = 线价再与
+	// 窗口低点反弹价取高。两种模式都**不使用 tick 作价格**（那是 002771 废单的成因）。
+	carrierTPSellPriceMode = "line"
+	// 同一只票当日止盈重挂次数上限（TPR 短码，与原 TP 分开计数）。
+	carrierTPRequoteMax = 2
+	// 止盈挂单超过这么久仍未成交，视为需要撤单重挂（秒）。
+	carrierTPOrderTimeoutSec = 60.0
+	// 止盈重挂短码前缀：与 TP/TT 分开，避免被 `_tp_fired` 计入阶梯已触发。
+	carrierTPRequoteCode = "TPR"
+)
+
+// CarrierTPCostGateEnabled 返回 Stage-0 止盈成本闸总闸。
+// English: master switch for the take-profit cost gate.
+func CarrierTPCostGateEnabled() bool { return carrierTPCostGateEnabled }
+
+// CarrierTPFeeBufferPct 返回止盈卖价必须覆盖的费用缓冲（百分点）。
+// English: fee buffer (percentage points) a take-profit sell must clear above cost.
+func CarrierTPFeeBufferPct() float64 { return carrierTPFeeBufferPct }
+
+// CarrierTPSellPriceMode 返回卖单限价模式（line / rebound）。
+// English: take-profit sell price mode (line or rebound).
+func CarrierTPSellPriceMode() string { return carrierTPSellPriceMode }
+
+// CarrierTPRequoteMax 返回同一只票当日止盈重挂次数上限。
+// English: daily cap on take-profit re-quotes per symbol.
+func CarrierTPRequoteMax() int { return carrierTPRequoteMax }
+
+// CarrierTPOrderTimeoutSec 返回止盈挂单的陈旧判定秒数。
+// English: seconds after which an unfilled take-profit order is stale.
+func CarrierTPOrderTimeoutSec() float64 { return carrierTPOrderTimeoutSec }
+
+// CarrierTPRequoteCode 返回止盈重挂短码前缀。
+// English: short-code prefix used for take-profit re-quotes.
+func CarrierTPRequoteCode() string { return carrierTPRequoteCode }
+
 // CarrierTPLadderEnabled 返回止盈阶梯总闸（异常止血用）。
 // English: master switch for the two-stage take-profit ladder.
 func CarrierTPLadderEnabled() bool { return carrierTPLadderEnabled }

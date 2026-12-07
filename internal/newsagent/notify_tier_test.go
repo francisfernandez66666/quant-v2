@@ -630,7 +630,7 @@ func TestNewsEventsStillPersisted(t *testing.T) {
 }
 
 // TestNoNewAlertRuleAdded §5A.1 前提 + §7 组⑨：通知增强**只调分级与文案**，
-// 不新增 metrics 规则——28 条（必推 17 / 日汇总 11）是四处文案等值锁盯着的数，
+// 不新增 metrics 规则——29 条（必推 17 / 日汇总 12）是四处文案等值锁盯着的数，
 // 顺手加第五条规则会把那些等值锁一起推红。
 //
 // 为什么基线从 24 抬到 25（2026-11-19 §SELL-UNDELIVERED）：那一条是 owner 早前裁定要加的
@@ -648,10 +648,15 @@ func TestNewsEventsStillPersisted(t *testing.T) {
 // 为什么抬到 28（2026-12-07 §FACTOR-LIFECYCLE）：新增第 28 条 `factor_health_stale`（因子级
 // 零信号/漂移/拥挤，p2 日汇总）。这是研究面生命周期监控的告警出口，规则本体与写端由
 // internal/metrics/factor_health_alert_test.go 与 §311 锁定；本处只是同批抬基线，不是顺手加规则。
+//
+// 为什么抬到 29（2026-12-07 §HUANGTAI P6）：新增第 29 条 `tp_below_cost_sell`（止盈腿卖出却
+// 亏钱，p2 日汇总）。2026-12-07 皇台酒业被 Stage-0 止盈腿以 16.53 卖掉 1000 股、真实成本
+// ≈16.693438（实亏 ≈−0.98%），而报表上只显示"买入行少赚了点"——卖出腿成为一等公民之后，
+// 这条规则就是让同形状下一次自己现形。规则本体与写端由 internal/store 卖出腿用例 + §179 锁定。
 func TestNoNewAlertRuleAdded(t *testing.T) {
 	rules := metrics.DefaultAlertRules()
-	if len(rules) != 28 {
-		t.Fatalf("默认告警规则条数变了（%d ≠ 28）——通知增强不许顺手增减规则（§FACTOR-LIFECYCLE 之后的基线）", len(rules))
+	if len(rules) != 29 {
+		t.Fatalf("默认告警规则条数变了（%d ≠ 29）——通知增强不许顺手增减规则（§HUANGTAI P6 之后的基线）", len(rules))
 	}
 	cfg := metrics.DefaultAlertRouting()
 	if len(cfg.Routes) != len(rules) {
@@ -672,8 +677,9 @@ func TestNoNewAlertRuleAdded(t *testing.T) {
 	// 2026-11-29 §ALERT-26：push 16→17（stock_flow_stale 同为 p1 必推），daily 仍 9。
 	// 2026-12-02 §292 A8-3：daily 9→10（flow_downgraded 是持续状态，走日汇总），push 仍 17。
 	// 2026-12-07 §FACTOR-LIFECYCLE：daily 10→11（factor_health_stale 同为持续状态），push 仍 17。
-	if push != 17 || daily != 11 {
-		t.Fatalf("必推/日汇总条数变了：push=%d daily=%d（应为 17/11）", push, daily)
+	// 2026-12-07 §HUANGTAI P6：daily 11→12（tp_below_cost_sell 是"已经发生的一笔账"），push 仍 17。
+	if push != 17 || daily != 12 {
+		t.Fatalf("必推/日汇总条数变了：push=%d daily=%d（应为 17/12）", push, daily)
 	}
 }
 

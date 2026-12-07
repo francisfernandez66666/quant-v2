@@ -1368,7 +1368,10 @@ VOCAB_END = "# ==== STATUS VOCAB END ===="
 # on purpose -- the sandbox cannot call them even if they were present.
 SHARED_FUNCTIONS = [
     "now_cn", "day_key", "hhmm_now", "symbol_head", "text_sha256",
-    "build_remark", "short_code_from_remark", "normalize_tick",
+    # HUANGTAI-TP-AUDIT-20261207: build_remark now carries middle evidence segments
+    # (l<limit-source> / r<reason>) through a small normaliser; both carriers must
+    # share that exact normaliser, otherwise the sandbox would mangle the token.
+    "build_remark", "_remark_token", "short_code_from_remark", "normalize_tick",
     "normalize_order_status",
     # §PORTED-RULES：注册表本身也共用一份。沙箱不能 import，所以"怎么登记一条规则、
     # 怎么取它的武装态、缺模块怎么报"这三件事必须在两个载体里逐字相同——

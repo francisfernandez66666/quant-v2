@@ -1094,6 +1094,12 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	if err := d.ensureTradeResults(); err != nil {
 		return err
 	}
+	// §HUANGTAI P6（2026-12-07）：卖出腿表也必须在这里惰性建好——卖出成交会在
+	// matchSellTradeResultsTx 里写腿，而 ApplyRealFill 是唯一的事务入口；漏了这行
+	// 老库第一次卖出就会 `no such table: trade_result_legs`（单测已复现）。
+	if err := d.ensureTradeResultLegs(); err != nil {
+		return err
+	}
 	// §TRADE-LEDGER 卖出盈亏上下文：在持仓更新**前**捕获加权成本基准与钳制量，
 	// 与 handleQMTTrades 重放同式（超卖钳到重放量、超出卖出的无基准余量不摊分）。
 	var sellCost float64
@@ -1439,7 +1445,9 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 				return err
 			}
 		} else if sellApplicable {
-			if err := matchSellTradeResultsTx(tx, f, sellCost, sellClamped, nowTs); err != nil {
+			// §HUANGTAI P6：把本笔卖出的 fills.id 一并传入，让卖出腿能按 (卖出成交, 买入行)
+			// 唯一定位——重启/重放不会重复记账，也不会把两条腿混成一条。
+			if err := matchSellTradeResultsTx(tx, f, fillID, sellCost, sellClamped, nowTs); err != nil {
 				return err
 			}
 		}

@@ -85,6 +85,111 @@ func TestRecomputeCostBasisReplay(t *testing.T) {
 	}
 }
 
+// TestRecomputeCostBasisReplayHuangtai14 §HUANGTAI-P0（2026-12-07）A0-1：
+// 000995 的**十四行取证夹具**（含漏回报的 fill 367 / 404 两笔），断言补齐后
+// 重放股数 = 4000；成本**按夹具金额算**（不写死 16.6934375 单值），并与屏上值自洽。
+//
+// 为什么单独一条：原 TestRecomputeCostBasisReplay 是"三笔成交"的最小算例，加进去会把
+// 算例语义搅浑；这里保留同一条测试链，用 t.Run 挂上事故取证那一组，读数按夹具推导。
+func TestRecomputeCostBasisReplayHuangtai14(t *testing.T) {
+	db := testDB(t)
+	uid := "u_huangtai14"
+	code := "000995.SZ"
+
+	// 14 行 = 10 笔买入 + 4 笔卖出（券商导出是逐笔成交，不是按日汇总）：
+	//   买 1500@15.97（含 fill 367 的 100 股）+ 买 2500@16.98（含 fill 404 的 500 股）
+	//   + 卖 1000@16.53（两笔各 500）+ 买 1000@16.97。
+	// 按 WeightedCost 重放：买入合计 83375，卖出 1000 股后剩 3000 股 / 49803.75，
+	// 再买 16970 ⇒ 66773.75 / 4000（本用例的期望值由夹具金额推导，不硬编码）。
+	type row struct {
+		side  string
+		price float64
+		qty   int
+		at    string
+		tid   string
+	}
+	rows := []row{
+		{"买入", 15.97, 600, "2026-12-03 10:01:02", "106000054160001"},
+		{"买入", 15.97, 800, "2026-12-03 10:15:11", "106000054160002"},
+		{"买入", 15.97, 100, "2026-12-03 14:43:28", "106000054162605"}, // fill 367（曾漏回报）
+		{"买入", 16.98, 625, "2026-12-04 10:34:34", "106000026530001"},
+		{"买入", 16.98, 625, "2026-12-04 10:41:02", "106000026530002"},
+		{"买入", 16.98, 750, "2026-12-04 10:52:47", "106000026530003"},
+		{"买入", 16.98, 500, "2026-12-04 11:03:19", "106000026531001"}, // fill 404（曾漏回报）
+		{"卖出", 16.53, 250, "2026-12-07 09:35:35", "106000054170001"},
+		{"卖出", 16.53, 250, "2026-12-07 09:35:36", "106000054170002"},
+		{"卖出", 16.53, 250, "2026-12-07 09:36:10", "106000054170003"},
+		{"卖出", 16.53, 250, "2026-12-07 09:36:11", "106000054170004"},
+		{"买入", 16.97, 333, "2026-12-07 10:30:00", "106000054180001"},
+		{"买入", 16.97, 333, "2026-12-07 10:31:20", "106000054180002"},
+		{"买入", 16.97, 334, "2026-12-07 10:32:40", "106000054180003"},
+	}
+	if len(rows) != 14 {
+		t.Fatalf("取证夹具必须是 14 行，got %d", len(rows))
+	}
+	// 期望值按夹具金额推导（费用为 0 口径；含费只会更高）。
+	var buyAmount, sellAmount float64
+	var buyQty, sellQty int
+	for i, r := range rows {
+		if err := db.ApplyRealFill(RealFill{OrderID: "h" + r.tid, Code: code, Side: r.side,
+			Price: r.price, Qty: r.qty, TradedAt: r.at, UserID: uid, TradeID: r.tid}); err != nil {
+			t.Fatalf("apply row %d: %v", i, err)
+		}
+		if r.side == "买入" {
+			buyAmount += r.price * float64(r.qty)
+			buyQty += r.qty
+		} else {
+			sellAmount += r.price * float64(r.qty)
+			sellQty += r.qty
+		}
+	}
+	wantQty := buyQty - sellQty
+	if wantQty != 4000 {
+		t.Fatalf("夹具净股数应为 4000，got %d", wantQty)
+	}
+	// 卖出发生在第二批买入之后、第三批买入之前 ⇒ 先按比例扣减，再叠加新买入。
+	amountBeforeSell := 1500*15.97 + 2500*16.98
+	per := amountBeforeSell / 4000.0
+	wantAmount := per*float64(3000) + 1000*16.97
+	want := wantAmount / float64(wantQty)
+	if math.Abs(sellAmount-16530) > 1e-6 {
+		t.Fatalf("卖出金额应为 16530（1000@16.53），got %.2f", sellAmount)
+	}
+	if math.Abs(buyAmount-83375) > 1e-6 {
+		t.Fatalf("买入金额应为 83375，got %.2f", buyAmount)
+	}
+
+	replay, replayQty, ok, err := db.RecomputeCostBasis(uid, code)
+	if err != nil || !ok {
+		t.Fatalf("重放失败: ok=%v err=%v", ok, err)
+	}
+	if replayQty != 4000 {
+		t.Fatalf("补齐后重放股数应为 4000，got %d", replayQty)
+	}
+	if math.Abs(replay-want) > 1e-9 {
+		t.Fatalf("重放成本应为 %.7f（按夹具推导），got %.7f", want, replay)
+	}
+	// A0-2 行为腿：16.53 的卖出相对重放成本是亏损（止盈腿不该在这条成本上触发）。
+	if (16.53-replay)/replay >= 0 {
+		t.Fatalf("16.53 相对重放成本 %.7f 应为负收益（事故定性）", replay)
+	}
+	p, err := db.RealPositionByCodeForUser(uid, code)
+	if err != nil {
+		t.Fatalf("read position: %v", err)
+	}
+	if p.Qty != 4000 {
+		t.Fatalf("账上股数应为 4000，got %d", p.Qty)
+	}
+	// 屏上成本 == 重放值（不固定具体数字，锁的是自洽关系）。
+	if math.Abs(p.CostPrice-replay) > 1e-9 {
+		t.Fatalf("屏上成本 %.7f 必须等于重放值 %.7f", p.CostPrice, replay)
+	}
+	// A0-2 负锁：错成本 16.480769 不许再被当成止盈分母（它比重放值低 0.21 元）。
+	if math.Abs(p.CostPrice-16.480769) < 1e-6 {
+		t.Fatalf("屏上成本仍停在事故时的错值 16.480769（补录/重放没生效）")
+	}
+}
+
 // TestSellKeepsPerShareCost 卖出不改单价（移动加权平均法）——§5.5 第 2 条。
 func TestSellKeepsPerShareCost(t *testing.T) {
 	db := testDB(t)

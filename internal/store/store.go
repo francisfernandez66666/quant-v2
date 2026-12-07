@@ -756,11 +756,19 @@ func (d *DB) migrate() error {
 		)`,
 		// §W3-b 成交回报幂等唯一键：同一委托+同一回报时间戳+同价同量只入账一次，
 		// 根除 outbox 重试遇响应丢失时的双倍记账（首尔侧此前零幂等）。
-		// ⚠️ 建唯一索引前必须先去重历史行——生产 fills 已有 outbox 重试造成的重复记录，
-		// 直接建索引会因冲突失败导致迁移中断、服务起不来。保留每组最早一条（MIN(rowid)）。
-		`DELETE FROM fills WHERE rowid NOT IN (
-			SELECT MIN(rowid) FROM fills GROUP BY order_id, traded_at, price, qty)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_idem ON fills(order_id, traded_at, price, qty)`,
+		//
+		// §HUANGTAI-P0（2026-12-07）真缺陷：这段清理**每次启动**都跑，而它按
+		// (order_id, traded_at, price, qty) 分组、不看 trade_id ⇒ 券商在同一秒拆出的
+		// 多笔同价同量成交（000995 12-03 14:43:28 的 100/100/100/400）会被删成一条，
+		// 重放股数永远差一截（现场：重启后 sell 500 的那笔直接消失）。
+		// 现在只清理**没有券商成交编号**的旧行；有 trade_id 的行由 idx_fills_trade
+		// 唯一索引兜底（同一编号不可能重复），同秒多笔是合法形态。
+		`DELETE FROM fills WHERE (trade_id = '' OR trade_id IS NULL) AND rowid NOT IN (
+			SELECT MIN(rowid) FROM fills WHERE trade_id = '' OR trade_id IS NULL
+			GROUP BY user_id, order_id, traded_at, price, qty)`,
+		// 全局复合唯一索引**不再创建**：它与"同秒多笔不同 trade_id"结构性冲突。
+		// 空编号行的唯一性由 idx_fills_idem_notid_v2（部分索引）保证，非空由
+		// idx_fills_trade 保证；旧索引名在下面的迁移里仍会被 DROP（存量清理）。
 		// §WS-A T+1/交割单对账查询加速：按交易日聚合成交/费用
 		`CREATE INDEX IF NOT EXISTS idx_fills_traded_at ON fills(traded_at)`,
 		// §C1-V2 概念库：概念→成分（反向查询走 idx_concept_members_ts），以及每个概念的同步状态。

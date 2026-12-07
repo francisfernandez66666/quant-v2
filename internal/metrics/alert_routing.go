@@ -126,7 +126,7 @@ const (
 	defaultResolvedCooldown = 10 * time.Minute
 )
 
-// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 28 条：
+// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 29 条：
 // §0925EVE-A2 加入 halt_cancel_failed、§0925EVE-C1 加入实盘战法库闸两条、§0929HB-1/-2/-3
 // 加入三条"应有值缺失"型业务心跳、§0929HB-4 加入休市日增量型心跳＝第 19 条、
 // §P2-E（波 5）加入 settlement_not_verified＝第 20 条；§SUBSCRIPTION-A 改判 16 加入
@@ -141,6 +141,8 @@ const (
 // ＝必推 17 条 / 日汇总 10 条，
 // §FACTOR-LIFECYCLE（2026-12-07）加入 factor_health_stale＝第 28 条（因子级零信号/漂移/拥挤，日汇总）
 // ＝必推 17 条 / 日汇总 11 条，
+// §HUANGTAI P6（2026-12-07）加入 tp_below_cost_sell＝第 29 条（止盈腿卖出却亏钱，日汇总）
+// ＝必推 17 条 / 日汇总 12 条，
 // 门禁 §106/§114 的文案与 RUNBOOK 的「业务心跳」条与 §3.7 运维卡同批同步——这段文案本身就被等值锁盯着），
 // alert_routing_test 有等值锁（路由条数 == 规则条数），漏一条即判红）。
 // English: factory routing table covering all DefaultAlertRules() entries.
@@ -224,6 +226,9 @@ func DefaultAlertRouting() AlertRoutingConfig {
 			"flow_downgraded": RouteDaily,
 			// §FACTOR-LIFECYCLE（2026-12-07）因子级衰减：周尺度趋势，与 library_stale_days 同族走日汇总。
 			"factor_health_stale": RouteDaily,
+			// §HUANGTAI P6（2026-12-07）止盈腿止出亏损：已经发生的一笔账，不是"钱此刻被挡住"，
+			// 走日汇总不占必推位（与 settlement_diff / library_stale_days 同族纪律）。
+			"tp_below_cost_sell": RouteDaily,
 			// —— 必推：§ADJ-BASIS-2 战法参数基线失效（不推就是"owner 永远不知道这批权重的历史依据没了"）——
 			"applied_factor_stale_basis":  RoutePush,
 			"applied_pattern_stale_basis": RoutePush, // §ADJ-BASIS-2P 形态侧同规

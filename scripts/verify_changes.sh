@@ -6630,7 +6630,11 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 # §FRIEND-LEG（2026-11-02）：+1 条 ⇒ 24（必推 15 / 日汇总 9）。
 # §SELL-UNDELIVERED（2026-11-19）：+1 条 ⇒ 25（必推 16 / 日汇总 9）。
 # §ALERT-26（2026-11-29）：+1 条 ⇒ 26（必推 17 / 日汇总 9）。
-# §FACTOR-LIFECYCLE（2026-12-07）：+1 条 ⇒ **现数 28**（必推 17 / 日汇总 11）——
+# §HUANGTAI P6（2026-12-07）：+1 条 ⇒ **现数 29**（必推 17 / 日汇总 12）——
+#   tp_below_cost_sell 是"止盈腿卖出却亏钱"（皇台酒业 000995 的形状：16.53 卖出 1000 股、
+#   真实成本 ≈16.693438、实亏 ≈−0.98%，报表上只显示"买入行少赚了点"）。卖出腿成为一等公民
+#   之后（trade_result_legs），这条规则让同形状下一次自己现形。已经发生的一笔账 ⇒ 日汇总。
+# §FACTOR-LIFECYCLE（2026-12-07）：+1 条 ⇒ 当时数 28（必推 17 / 日汇总 11）——
 #   factor_health_stale 是"已启用因子零信号/漂移/拥挤"，与 library_stale_days（库陈旧度）不同：
 #   fac_172~179 那种形态是库没变、信号没了，用库陈旧度结构上看不见。周尺度趋势走日汇总。
 # §292 A8-3（2026-12-02）：+1 条 ⇒ 当时数 27（必推 17 / 日汇总 10）——
@@ -6649,7 +6653,7 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 #   len(DefaultAlertRules()) 派生，加一条规则不需要改测试），所以这里只做**说明同步**；
 #   真正的锁面是 §114 里那枚「说明里的条数必须等于源码派生条数」的等值锁——下次再加规则却忘了
 #   同步文案时，红的是这枚锁而不是读者的眼睛。
-leg106 'metrics 路由覆盖全规则（28 条：必推 17 / 日汇总 11）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
+leg106 'metrics 路由覆盖全规则（29 条：必推 17 / 日汇总 12）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
 leg106 'engine 零信号心跳（判据/成对反证/非实盘不落笔/接线）' ./internal/engine/ \
 	'TestSignalHeartbeatAgePredicate|TestFeedSignalHeartbeatZeroAndPinnedPair|TestFeedSignalHeartbeatNonLiveDoesNotWrite|TestSignalHeartbeatRuleRegisteredAndKeyAligned|TestRefreshStalenessFeedsSignalHeartbeat'
 leg106 'trading 已实现盈亏心跳（配对/孤儿卖出/非实盘不落笔/键名对齐）' ./internal/trading/ \
@@ -20855,11 +20859,11 @@ grep -qF '"friend_leg_unavailable": RoutePush' "$AR170" || fail170 "该规则没
 N170RULES=$(grep -cE '^\s+\{Name: "' "$AL170" || true)
 N170PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR170" || true)
 N170DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR170" || true)
-[ "${N170RULES:-0}" -eq 28 ] || fail170 "规则实数 ${N170RULES}≠28（§FACTOR-LIFECYCLE 起第 28 条；少一条说明规则被删或计数没同步）"
+[ "${N170RULES:-0}" -eq 29 ] || fail170 "规则实数 ${N170RULES}≠29（§HUANGTAI P6 起第 29 条；少一条说明规则被删或计数没同步）"
 [ $((N170PUSH + N170DAILY)) -eq "$N170RULES" ] || fail170 "分桶不闭合：必推 ${N170PUSH} + 日汇总 ${N170DAILY} ≠ 规则 ${N170RULES}"
 CNT170=$((CNT170 + 1))
 for f in "$AR170" "$MJ170"; do
-	grep -qE "现 28 条|28 条：必推 17|必推 17 条|28 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 28/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
+	grep -qE "现 29 条|29 条：必推 17|必推 17 条|29 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 29/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
 done
 
 # ⑦ 用例在册（四份新测试 + 关键用例名）
@@ -22896,7 +22900,7 @@ grep -qF 'ensureTradeResults' internal/store/real_positions.go \
 	|| fail179 "ApplyRealFill 未接台账建表"
 grep -qF 'writeTradeResultBuyTx(tx, f, fillID, nowTs)' internal/store/real_positions.go \
 	|| fail179 "ApplyRealFill 买入腿未写台账"
-grep -qF 'matchSellTradeResultsTx(tx, f, sellCost, sellClamped, nowTs)' internal/store/real_positions.go \
+grep -qF 'matchSellTradeResultsTx(tx, f, fillID, sellCost, sellClamped, nowTs)' internal/store/real_positions.go \
 	|| fail179 "ApplyRealFill 卖出腿未摊分台账"
 
 # —— ② 台账断言用例在册（T1-T6/T11/T12）——
@@ -22965,6 +22969,53 @@ grep -qF 'func TestMergeConstituentsTHSFirstEmTopUp' internal/data/sector_consti
 	|| fail179 "合并语义回归用例缺失（T11）"
 grep -qF 'func TestMergeConstituentsCapAndEdge' internal/data/sector_constituents_merge_test.go \
 	|| fail179 "兜底韧性回归用例缺失（T12）"
+
+# —— ⑦ §HUANGTAI P5（2026-12-07）：卖出腿一等公民 + 台账 API 分页口径 ——
+CNT179=$((CNT179 + 1))
+grep -qF 'func (d *DB) ensureTradeResultLegs' internal/store/trade_result_legs.go \
+	|| fail179 "缺卖出腿表（ensureTradeResultLegs）"
+grep -qF 'PRIMARY KEY (user_id, sell_fill_id, buy_fill_id)' internal/store/trade_result_legs.go \
+	|| fail179 "卖出腿主键必须是 (user_id, sell_fill_id, buy_fill_id)"
+grep -qF 'func (d *DB) SellLegsFilteredForUser' internal/store/trade_result_legs.go \
+	|| fail179 "缺卖出腿读面"
+grep -qF 'func closeTypeOf' internal/store/trade_result_legs.go \
+	|| fail179 "缺 close_type 推导（止盈/止损/减仓/清仓）"
+grep -qF 'writeSellLegTx(tx' internal/store/trade_results.go \
+	|| fail179 "卖出匹配未在同事务内 append 卖出腿"
+grep -qF 'deleteSellLegsForCodeTx(tx' internal/store/trade_results.go \
+	|| fail179 "台账重建前未清空卖出腿（会留下孤儿腿）"
+grep -qF 'ensureTradeResultLegs()' internal/store/real_positions.go \
+	|| fail179 "ApplyRealFill 未接卖出腿建表（老库首次卖出会 no such table）"
+grep -qF 'SellLegsFilteredForUser(uid' internal/server/qmt.go \
+	|| fail179 "台账 API 未下发 sell_rows"
+grep -qF '"display_total":     displayTotal' internal/server/qmt.go \
+	|| fail179 "台账 API 缺 display_total（分页 total 会被前端自行相加）"
+grep -qF 'has_status_filter' internal/server/qmt.go \
+	|| fail179 "台账 API 未说明 status 过滤只作用于买入行"
+
+# —— ⑧ §HUANGTAI P5 前端方向列 + 用例在册（含 4 枚负锁）——
+CNT179=$((CNT179 + 1))
+grep -qF "colKey: 'row_kind', title: '方向'" web/src/pages/Positions.jsx \
+	|| fail179 "台账缺方向列"
+grep -qF 'trade-ledger-row-sell' web/src/pages/Positions.jsx \
+	|| fail179 "台账缺卖出腿行样式锚"
+grep -qF 'data-testid="trade-ledger-table"' web/src/pages/Positions.jsx \
+	|| fail179 "台账缺稳定 testid（e2e 无判据锚点）"
+grep -qF 'realLedger.displayTotal' web/src/pages/Positions.jsx \
+	|| fail179 "分页 total 未用后端 display_total"
+grep -qF "func TestSellSeparateRow" web/src/__tests__/sell_separate_row_20261207.test.jsx 2>/dev/null \
+	|| grep -qF "§HUANGTAI P5 卖出单独一行" web/src/__tests__/sell_separate_row_20261207.test.jsx \
+	|| fail179 "卖出单独一行 vitest 用例缺失"
+grep -qF 'D4 持仓页台账：卖出腿单独一行' web/e2e/uat_full.spec.mjs \
+	|| fail179 "卖出单独一行 e2e 用例缺失"
+# 负锁 1：不许把表直接铺在买入行上（旧折叠语义回潮）。
+if grep -qF 'data={realLedger.rows}' web/src/pages/Positions.jsx; then fail179 "台账回潮到旧折叠语义（data=realLedger.rows）"; fi
+# 负锁 2：卖出腿必须来自后端，不许前端从买入行反算 sell_qty 当独立行。
+if grep -qE 'sell_rows\s*[:=].*reduce|sellRows.*\.map\(.*sell_qty' web/src/pages/Positions.jsx; then fail179 "卖出腿被前端反算（必须只读后端 leg）"; fi
+# 负锁 3：close_type 不许前端造枚举之外的第二套（标签只做翻译）。
+if grep -qF "close_type === 'clear' ? '止盈'" web/src/pages/Positions.jsx; then fail179 "close_type 标签映射被改写"; fi
+# 负锁 4：卖出腿读失败不许把整张台账打死（服务端必须留 log 且买入行照常返回）。
+if ! grep -qF '卖出腿读取失败（买入行照常返回）' internal/server/qmt.go; then fail179 "卖出腿读失败未降级（整张台账会被打死）"; fi
 
 [ "$B179_FAILED" = "0" ] || exit 1
 echo "ok - §179 §20261113-LEDGER-TOPN 锁通过（台账四用例/remark全链/端点/TopN三处接线，累计判定点 ${CNT179}）"
@@ -25271,10 +25322,10 @@ grep -qF 'metrics.SetGauge("sell_undelivered_today", int64(n))' internal/engine/
 if grep -nE 'PlaceOrder|CancelOrder|setTripped|Degrade' internal/engine/heartbeat.go | grep -qi 'sell_undelivered'; then
 	fail215 "读数腿越界（只报不断：不许碰下单/撤单/熔断/降级账）"
 fi
-# ⑦ 三处文案与实数派生等值（规则条数 27 / 必推 17 / 日汇总 10；§292 A8-3 同步）。
+# ⑦ 三处文案与实数派生等值（规则条数 29 / 必推 17 / 日汇总 12；§HUANGTAI P6 同步）。
 CNT215=$((CNT215 + 1))
 N215RULES=$(grep -cE '^\s+\{Name: "' "$AL215" || true)
-[ "${N215RULES:-0}" -eq 28 ] || fail215 "规则实数 ${N215RULES}≠28（加规则忘改计数＝红在自家账上）"
+[ "${N215RULES:-0}" -eq 29 ] || fail215 "规则实数 ${N215RULES}≠29（加规则忘改计数＝红在自家账上）"
 N215PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR215" || true)
 N215DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR215" || true)
 [ "${N215PUSH:-0}" -eq 17 ] || fail215 "必推实数 ${N215PUSH}≠17"
@@ -25454,8 +25505,9 @@ GO218=internal/server/qmt.go
 # ① 备注构造：规则号中段 + 短码末段（两条都要）。
 CNT218=$((CNT218 + 1))
 # §SIGNAL-ATTRIBUTION（2026-12-03）增了第三个默认实参（备注价段 p<int>）；
+# §HUANGTAI-TP-AUDIT-20261207 又增了 limit_src/reason 两个默认实参（中段证据段）；
 # 规则号/短码/版本的相对位置与语义不变，判据跟到新签名。
-grep -qF 'def build_remark(short_code, rule_tag="", sig_price=None):' "$LEX218" || fail218 "build_remark 不再接受规则号"
+grep -qF 'def build_remark(short_code, rule_tag="", sig_price=None, limit_src=None, reason=None):' "$LEX218" || fail218 "build_remark 不再接受规则号"
 # 备注必须是「一条 return + 版本常量在列表首项」：这样 g4「版本必须进备注」只有一处
 # 可被破坏（两条 return 时，改坏其中一条 g4 照样绿——今天真被这枚假绿咬过）。
 grep -qF 'parts = [STRATEGY_VERSION]' "$LEX218" || fail218 "备注构造不再以版本常量开头（g4 会失去唯一的检查点）"
@@ -25467,8 +25519,10 @@ grep -qF 'return text.rsplit("-", 1)[-1]' "$LEX218" || fail218 "short_code_from_
 CNT218=$((CNT218 + 1))
 grep -qF 'def _rule_tag(signal):' "$QS218" || fail218 "缺 _rule_tag（规则号出不了进程）"
 grep -qF 'if not digits or not digits.isdigit():' "$QS218" || fail218 "规则号没有数字白名单（中文/空格会进备注）"
-grep -qF 'remark = build_remark(signal["short_code"], _rule_tag(signal), sig_price)' "$QS218" \
+grep -qF 'remark = build_remark(signal["short_code"], _rule_tag(signal), sig_price,' "$QS218" \
 	|| fail218 "下单点没把规则号（与精确价）传进备注"
+grep -qF 'signal.get("limit_source"), signal.get("remark_reason"))' "$QS218" \
+	|| fail218 "下单点没把限价来源/原因传进备注中段（P2 证据段）"
 # ③ 云端反解：优先 fac_<数字>，旧格式继续能解。
 CNT218=$((CNT218 + 1))
 grep -qF 'func carrierRemarkRuleTag(remark string) string {' "$GO218" || fail218 "云端缺规则号反解"
@@ -27730,7 +27784,44 @@ assert s.count('rule_breakdown_sell') == 0
 PY
 
 [ "$B238_FAILED" = "0" ] || exit 1
-echo "ok - §238 §TP-LADDER 锁通过（全平腿退役+破位腿BK整条退役+卖半/清剩余两条腿实盘直上+板宽三档5/8与6/10+当日止盈禁回买+t_leg豁免+盒内计划/峰值/阶段三读且短码6位严格+龙头开板fail-closed且封板判据用乘子+云端按成交重放并把手动仓标出+指纹不含峰值且在sha之前+退役键真删不扩通配+卖出成交归因 sell:码:tp|tt:日 取成交时刻+小时读数按持仓计数且弃权可见，累计判定点 ${CNT238}）"
+# ㉑ §HUANGTAI P1：止盈成本闸 + 线价单（静态锚 + 行为腿）。
+CNT238=$((CNT238 + 1))
+python3 - <<'PY' || fail238 "止盈成本闸/线价单缺件（§238 ㉑）"
+import pathlib
+lex = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+for token in ("def _tp_cost_of(", "def _tp_cost_ok(", "def _tp_order_price(",
+              "tp_plan_cost", "tp_cost_gate_enabled", "tp_fee_buffer_pct"):
+    assert token in lex, token
+assert "make_signal(params, ctx, \"take_profit\", \"sell\", None, price" in lex, "止盈必须用线价而不是 last"
+PY
+CNT238=$((CNT238 + 1))
+{ python3 -m pytest qmt_gateway/tests/test_tp_cost_gate_20261207.py -q >/dev/null 2>&1; } || fail238 "止盈成本闸行为腿红（§238 ㉑）"
+
+# ㉒ §HUANGTAI P2：卖出限价三级降级（静态锚 + 行为腿）。
+CNT238=$((CNT238 + 1))
+python3 - <<'PY' || fail238 "限价三级降级缺件（§238 ㉒）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+for token in ("def _limit_pct_of(", "def _clamp_sell_price(", "sell_limit_unknown",
+              "signal[\"limit_source\"]", "def _tp_leg_of_short("):
+    assert token in s, token
+PY
+CNT238=$((CNT238 + 1))
+{ python3 -m pytest qmt_gateway/tests/test_tp_limit_price_20261207.py -q >/dev/null 2>&1; } || fail238 "限价三级降级行为腿红（§238 ㉒）"
+
+# ㉓ §HUANGTAI P2：Stage 只由**确认成交**推进（未成交/重挂不推进）。
+CNT238=$((CNT238 + 1))
+python3 - <<'PY' || fail238 "Stage 推进语义回潮（§238 ㉓）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+note = s.split("def _tp_note_placed(", 1)[1].split("\ndef ", 1)[0]
+assert "tp_stage_mem" not in note, "_tp_note_placed 不许推进 stage（只有成交才推进）"
+assert "tp_pending" in note and "tp_fired" in note, "下单只记 pending/fired"
+filled = s.split("def _tp_filled(", 1)[1].split("\ndef ", 1)[0]
+assert "traded <= 0.0" in filled, "成交判据必须要求 traded > 0"
+PY
+
+echo "ok - §238 §TP-LADDER 锁通过（全平腿退役+破位腿BK整条退役+卖半/清剩余两条腿实盘直上+板宽三档5/8与6/10+当日止盈禁回买+t_leg豁免+盒内计划/峰值/阶段三读且短码6位严格+龙头开板fail-closed且封板判据用乘子+云端按成交重放并把手动仓标出+指纹不含峰值且在sha之前+退役键真删不扩通配+卖出成交归因 sell:码:tp|tt:日 取成交时刻+止盈成本闸与线价单+限价三级降级+Stage 只随成交推进+小时读数按持仓计数且弃权可见，累计判定点 ${CNT238}）"
 echo ""
 
 echo "==> 239 §SIDE-POLICY（熊市左右侧比例 + 牛市镜像 + 13:00 OR 加急 + 强稳定左侧例外）..."
@@ -29677,12 +29768,13 @@ s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf
 assert not re.search(r"_confirm_sell\([^)\n]*,\s*now_ts\s*\)", s), s
 PY
 
-# ③ 四处调用：take_profit_clear 显式 rebound=False，另外三处走默认反弹闸。
+# ③ 五处调用：take_profit_clear 显式 rebound=False，另外四处走默认反弹闸
+#   （2026-12-07 §HUANGTAI P1 新增 take_profit：Stage-0 止盈也要过观察窗）。
 CNT255=$((CNT255 + 1))
-python3 - <<'PY' || fail255 "观察窗四处调用不齐（§255 ③）"
+python3 - <<'PY' || fail255 "观察窗五处调用不齐（§255 ③）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert s.count("_confirm_sell(day, symbol, kind, now_ts, last") == 4
+assert s.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5
 assert s.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1
 PY
 
@@ -31422,11 +31514,11 @@ grep -qF 'e.refreshStalenessGauges()' internal/engine/scoring_loop.go \
 # ③ 计数文案两文件等值（§170 循环盯 $AR170 + $MJ170，初稿漏列 main.go）
 CNT270=$((CNT270 + 1))
 for f in internal/metrics/alert_routing.go cmd/quant/main.go; do
-	grep -qE '现 28 条|28 条：必推 17|必推 17 条|28 条规则全覆盖' "$f" \
-		|| fail270 "$f 告警条数文案未同步到 28/17（§270 ③）"
+	grep -qE '现 29 条|29 条：必推 17|必推 17 条|29 条规则全覆盖' "$f" \
+		|| fail270 "$f 告警条数文案未同步到 29/17（§270 ③）"
 done
-grep -qF '[ "${N170RULES:-0}" -eq 28 ]' scripts/verify_changes.sh \
-	|| fail270 "§170 规则实数断言未同步 28（§270 ③）"
+grep -qF '[ "${N170RULES:-0}" -eq 29 ]' scripts/verify_changes.sh \
+	|| fail270 "§170 规则实数断言未同步 29（§270 ③）"
 grep -qF '[ "${N215PUSH:-0}" -eq 17 ]' scripts/verify_changes.sh \
 	|| fail270 "§215 必推实数断言未同步 17（§270 ③）"
 
@@ -32757,8 +32849,11 @@ python3 - <<'PY' || fail280 "台账文案判据漂移（§280 ⑰）"
 import pathlib
 s = pathlib.Path("web/src/pages/Positions.jsx").read_text(encoding="utf-8")
 assert "待修复（基准缺失）" in s
-assert "row.status === 'open'" in s and "Number(row.matched_qty || 0) === 0" in s
+# §HUANGTAI P5（2026-12-07）：状态判据抽成 ledgerBuyStatus(r)（买入行专用；
+# 卖出行走 close_type 标签）。语义不变：open + 未匹配 + 当前无持仓 ⇒ 待修复。
+assert "r.status === 'open'" in s and "Number(r.matched_qty || 0) === 0" in s
 assert "Number(p.qty || 0) > 0" in s
+assert "ledgerBuyStatus(row)" in s
 PY
 
 CNT280=$((CNT280 + 1))
@@ -35317,7 +35412,10 @@ python3 - <<'PY' || fail301 "REST 缓存三分支缺件（§301 ⑫）"
 import pathlib
 s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
 assert "func sameTradingDay(" in s, "跨日判据缺失"
-assert "!sameTradingDay(at, time.Now())" in s
+# 2026-12-07 §ADVICE-PER-ACCOUNT 收口后形状是"同日才采用缓存"（正向判定），
+# 与旧写法 `!sameTradingDay(...)` 语义等价；锁跟到真形状，并禁止 10 分钟年龄闸回潮。
+assert "sameTradingDay(at, time.Now())" in s, "缓存新鲜度必须按交易日判定"
+assert "10*time.Minute" not in s.split("func (s *Server) handleRealAdvice(", 1)[1].split("\nfunc ", 1)[0], "10 分钟年龄闸不许回潮"
 # 2026-12-04 复查补丁：原锁取的函数名 handlePositionsAdvice 在仓里根本不存在，
 # `if ... else s` 让它退化成"全文件扫描"——把早退写进任何别的函数也会绿。
 # 改用真名 handleRealAdvice 并按函数体切片判，缺函数本身即红。
@@ -35912,8 +36010,17 @@ for p in pathlib.Path("internal").rglob("*.go"):
     if "func recomputeCostBasis(" in p.read_text(encoding="utf-8"):
         hits.append(str(p))
 assert hits == ["internal/store/cost_basis.go"], "重放只许一份，命中 " + repr(hits)
-b = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8").split("func recomputeCostBasis(", 1)[1].split("\n}", 1)[0]
-assert "FROM fills" in b and "FROM orders" not in b and "FROM real_positions" not in b
+b = pathlib.Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
+# 2026-12-07 §HUANGTAI-P0：重放实现抽成 replayCostBasisDetailed（诊断与写口同源），
+# 唯一实现体的判据跟着挪；recomputeCostBasis 只许薄包装，不许自己再查一遍。
+detail = b.split("func replayCostBasisDetailed(", 1)
+assert len(detail) == 2, "重放唯一实现体 replayCostBasisDetailed 缺失"
+assert b.count("func replayCostBasisDetailed(") == 1, "重放实现只许一份"
+body = detail[1].split("\n}", 1)[0]
+assert "FROM fills" in body and "FROM orders" not in body and "FROM real_positions" not in body
+thin = b.split("func recomputeCostBasis(", 1)[1].split("\n}", 1)[0]
+assert "replayCostBasisDetailed(" in thin, "薄包装必须转调唯一实现体"
+assert "FROM fills" not in thin, "薄包装不许自己再写一份查询"
 c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
 assert "CostBasisReplay *bool" in c, "开关必须是指针位（缺键=开）"
 e = pathlib.Path("internal/engine/manual_high_water.go").read_text(encoding="utf-8")
@@ -35944,7 +36051,8 @@ python3 - <<'PY' || fail304 "000995 回归夹具缺件（§304 ⑩）"
 import pathlib
 s = pathlib.Path("internal/store/cost_basis_20261204_test.go").read_text(encoding="utf-8")
 assert "000995" in s, "夹具必须点名 000995"
-assert "16.6013" in s or "16.6105" in s, "夹具必须锁住取证后的逐分成本"
+assert "16.60125" in s, "夹具必须锁住取证后的逐分成本（不含费口径）"
+assert "16.6105" in s, "夹具必须锁住含费口径的逐分成本"
 # 2026-12-04 三查补丁：方案 §304⑩ 还要求 profit_pct=(17.00-cost)/cost 自洽，原锁无判据。
 t = pathlib.Path("internal/trading/advice_complete_20261204_test.go").read_text(encoding="utf-8")
 assert "func TestProfitPctSelfConsistentWithReplayedCost(" in t, "必须有 profit_pct 自洽行为腿"
@@ -35953,6 +36061,40 @@ assert "fills 回放" in t, "夹具必须写清成本来源（不许按口述数
 PY
 CNT304=$((CNT304 + 1))
 { go test ./internal/trading -list '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 2>/dev/null | grep -c '^TestProfitPctSelfConsistentWithReplayedCost$' >/dev/null && go test ./internal/trading -run '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 >/dev/null; } || fail304 "profit_pct 自洽行为腿红（§304 ⑩）"
+
+# ⑩ 续（2026-12-07 §HUANGTAI-P0）：14 行取证夹具（含漏回报的 367/404），断言重放股数=4000、
+# 成本按夹具推导（不写死单值）、屏上成本==重放值，且错成本 16.480769 不许回潮。
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestRecomputeCostBasisReplayHuangtai14$' -count=1 2>/dev/null | grep -c '^TestRecomputeCostBasisReplayHuangtai14$' >/dev/null && go test ./internal/store -run '^TestRecomputeCostBasisReplayHuangtai14$' -count=1 >/dev/null; } || fail304 "000995 十四行取证夹具红（§304 ⑩）"
+
+# ⑫ 补录命令静态锚（2026-12-07 §HUANGTAI-P0）：命令必须存在、缺省 dry-run、三项必填、
+# 按 trade_id 去重、只在 replay qty == 账上 qty 时回写成本，且 CSV 支持 GBK。
+CNT304=$((CNT304 + 1))
+python3 - <<'PY' || fail304 "补录命令静态锚缺失（§304 ⑫）"
+import pathlib
+m = pathlib.Path("cmd/trade-fill-backfill/main.go").read_text(encoding="utf-8")
+assert 'flag.Bool("apply", false' in m, "缺省必须 dry-run（apply 默认 false）"
+assert 'flag.Bool("with-fees", false' in m, "费用列必须显式开关（缺省不同步）"
+for need in ('"db"', '"user"', '"code"'):
+    assert 'flag.String(' + need in m, "三项必填缺 " + need
+assert 'BackfillFillForUser(' in m and 'ApplyBackfilledCost(' in m, "命令必须真调存储面补录与成本回写"
+assert 'simplifiedchinese.GBK' in m, "券商导出常为 GBK，必须能解"
+assert '-from csv' in m or '"csv"' in m, "必须支持 CSV 来源"
+s = pathlib.Path("internal/store/fill_backfill.go").read_text(encoding="utf-8")
+assert 'INSERT OR IGNORE INTO fills' in s, "补录必须靠唯一索引兜底（重复行不重复入账）"
+assert 'fillTradeIDExists(' in s, "必须按券商成交编号去重"
+assert 'det.HeldQty != ledgerQty' in s, "重放股数 != 账上股数时不许回写（保留现值）"
+assert 'PreviewBackfilledCost(' in s, "dry-run 必须能预览成本（判定同源）"
+PY
+
+# ⑬ 补录行为腿（2026-12-07 §HUANGTAI-P0）：补齐后成本回到重放真值 / 同 trade_id 只入账一次 /
+# 无日期与无后缀代码一律拒收。
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestFillBackfillReplayRestoresCost$' -count=1 2>/dev/null | grep -c '^TestFillBackfillReplayRestoresCost$' >/dev/null && go test ./internal/store -run '^TestFillBackfillReplayRestoresCost$' -count=1 >/dev/null; } || fail304 "补录后成本回真值行为腿红（§304 ⑬）"
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestFillBackfillDedupByTradeID$' -count=1 2>/dev/null | grep -c '^TestFillBackfillDedupByTradeID$' >/dev/null && go test ./internal/store -run '^TestFillBackfillDedupByTradeID$' -count=1 >/dev/null; } || fail304 "同 trade_id 只入账一次行为腿红（§304 ⑬）"
+CNT304=$((CNT304 + 1))
+{ go test ./internal/store -list '^TestFillBackfillRejectsUndatedAndBadCode$' -count=1 2>/dev/null | grep -c '^TestFillBackfillRejectsUndatedAndBadCode$' >/dev/null && go test ./internal/store -run '^TestFillBackfillRejectsUndatedAndBadCode$' -count=1 >/dev/null; } || fail304 "补录负锁（无日期/无后缀代码）红（§304 ⑬）"
 
 [ "${B304_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §304 §COST-BASIS 锁通过（加权纯函数/fills 重放/漏成交读数/自洽锁，累计判定点 ${CNT304}）"
@@ -36036,11 +36178,12 @@ if awk '/深链直接刷新/,/── S19/' tools/cloud_click_uat_20261114.mjs | 
 	fail306 "D-1 仍对 null 读 .status()（§306 ④）"
 fi
 
-# ⑤ T-1：告警数 27（正锁 + 负锁：旧值 24 不许回潮）
+# ⑤ T-1：告警数 29（正锁 + 负锁：旧值 24/27/28 不许回潮）
 CNT306=$((CNT306 + 1))
-grep -q "toBe(28)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 28（§306 ⑤）"
+grep -q "toBe(29)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 29（§306 ⑤）"
 if grep -q "toBe(24)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 24（§306 ⑤）"; fi
 if grep -q "toBe(27)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 27（§306 ⑤：§FACTOR-LIFECYCLE 起第 28 条）"; fi
+if grep -q "toBe(28)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 28（§306 ⑤：§HUANGTAI P6 起第 29 条）"; fi
 
 # ⑥ T-2：夹具兼容「实盘未启用」+ 负锁：产品代码不得再有旧文案
 #    （只判夹具会让「产品改回旧文案」照样绿——两态兼容是给夹具的，不是给产品的）
@@ -36610,9 +36753,9 @@ c = "\n".join(l for l in pathlib.Path("internal/research/factor_health.go").read
 assert "Enabled" not in c and "UpdateCandidateStatus" not in c
 PY
 
-# ⑤ 告警夹具 28（正锁；旧值 27 已进 §306 ⑤ 的负锁）
+# ⑤ 告警夹具 29（正锁；§HUANGTAI P6 起第 29 条；旧值 27/28 已进 §306 ⑤ 的负锁）
 CNT311=$((CNT311 + 1))
-grep -q "toBe(28)" web/e2e/friend_leg.spec.mjs || fail311 "告警夹具没同步（§311 ⑤）"
+grep -q "toBe(29)" web/e2e/friend_leg.spec.mjs || fail311 "告警夹具没同步（§311 ⑤）"
 
 # ⑥ 路由等值锁（路由条数 == 规则条数，漏一条必红）
 #    前置存在性校验：用例被改名/删除时 `-run` 会返回 0（[no tests to run]）假绿。
@@ -36803,6 +36946,116 @@ PY
 [ "${B313_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §313 §VAG 锁通过（累计判定点 ${CNT313}）"
 echo ""
+
+# ════════════════════════════════════════════════════════════════════════════
+# §314 §ADVICE-PER-ACCOUNT（2026-12-07，docs/PLAN_ADVICE_PER_ACCOUNT_20261207.md）
+# 建议按账号分家 / 读面不回落 operatorID / 显示名归一 / 盒子 key 单点判据。
+# ════════════════════════════════════════════════════════════════════════════
+echo "==> 314 §ADVICE-PER-ACCOUNT（建议按 uid 分家 / 读面不回落 / 显示名归一 / box_allocated 单点）..."
+B314_FAILED=0
+fail314() {
+	echo "--- FAIL: §314 $*"
+	FAIL=1
+	B314_FAILED=1
+}
+CNT314=0
+
+# ① 显示名 → 规范键（因子战法#N → fac_N / 形态战法#N → pat_N）。
+CNT314=$((CNT314 + 1))
+python3 - <<'PY' || fail314 "显示名归一缺失（§314 ①）"
+import pathlib
+s = pathlib.Path("internal/signalctl/signalctl.go").read_text(encoding="utf-8")
+assert "func displayRuleKey(" in s, "缺 displayRuleKey"
+assert "因子战法" in s and "形态战法" in s, "两种显示名前缀都必须在册"
+assert "fac_" in s and "pat_" in s, "归一目标键必须是 fac_/pat_"
+PY
+
+# ② 显示名归一行为腿。
+CNT314=$((CNT314 + 1))
+{ go test ./internal/signalctl -list '^TestStrategyKeyByDisplayLibraryRuleNames$' -count=1 2>/dev/null | grep -c '^TestStrategyKeyByDisplayLibraryRuleNames$' >/dev/null && go test ./internal/signalctl -run '^TestStrategyKeyByDisplayLibraryRuleNames$' -count=1 >/dev/null; } || fail314 "显示名归一行为腿红（§314 ②）"
+
+# ③ 引擎：建议按成员遍历 + 每个 uid 自己的账本/配置/纪律状态机。
+CNT314=$((CNT314 + 1))
+python3 - <<'PY' || fail314 "pushRealAdvice 未按成员遍历（§314 ③）"
+import pathlib
+s = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
+body = s.split("func (e *Engine) pushRealAdvice(", 1)[1].split("\nfunc ", 1)[0]
+assert "for _, uid := range e.memberIDs()" in body, "必须遍历本引擎成员"
+assert "pushRealAdviceForUser(" in body, "必须调用 per-uid 实现"
+assert "sendTo := e.liveOwner()" not in body, "旧的单 owner 广播点不许回潮"
+sub = s.split("func (e *Engine) pushRealAdviceForUser(", 1)[1].split("\nfunc ", 1)[0]
+for token in ("accountBookFor(uid)", "GetQMTConfigFor(uid)", "disciplineTrackerFor(uid)",
+              "syncCostReplaySwitch(uid,", "BroadcastTo(uid,", "isOwner"):
+    assert token in sub, token
+assert "autoExecuteRealSellsRound(" in sub and "if isOwner" in sub, "自动执行必须 owner-only"
+PY
+
+# ④ 引擎状态按 uid 分家（行为腿）。
+CNT314=$((CNT314 + 1))
+{ go test ./internal/engine -list 'TestMemberIDsReturnsACopy|TestMemberIDsFallbacks|TestDisciplineTrackerIsPerUser' -count=1 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/engine -run 'TestMemberIDsReturnsACopy|TestMemberIDsFallbacks|TestDisciplineTrackerIsPerUser' -count=1 >/dev/null; } || fail314 "引擎按 uid 分家行为腿红（§314 ④）"
+
+# ⑤ 读面只查调用方自己的建议缓存（不回落 operatorID）。
+CNT314=$((CNT314 + 1))
+python3 - <<'PY' || fail314 "建议读面仍回落 operatorID（§314 ⑤）"
+import pathlib
+s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+body = s.split("func (s *Server) handleRealAdvice(", 1)[1].split("\nfunc ", 1)[0]
+assert "operatorID()" not in body, "读面不许回落运营账号"
+assert "LastRealAdvice(uid)" in body, "必须只查调用方自己的 key"
+PY
+CNT314=$((CNT314 + 1))
+{ go test ./internal/server -list '^TestAdviceReadIsPerAccount$|^TestHandleRealAdviceHasNoOperatorFallback$' -count=1 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/server -run '^TestAdviceReadIsPerAccount$|^TestHandleRealAdviceHasNoOperatorFallback$' -count=1 >/dev/null; } || fail314 "建议归属行为腿红（§314 ⑥）"
+
+# ⑥ box_allocated 单点判据（Python 侧）。
+CNT314=$((CNT314 + 1))
+python3 - <<'PY' || fail314 "box_allocated 单点判据缺失（§314 ⑥）"
+import pathlib
+s = pathlib.Path("scripts/carrier_box_key.py").read_text(encoding="utf-8")
+for token in ("def box_allocated(", "def box_allocated_why(", "box_key.json", "def allocate("):
+    assert token in s, token
+fan = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert "box_key_allocated(uid, DATA_DIR)" in fan, "扇出必须走 box_allocated"
+assert "_box_evidence(uid)" not in fan.split("def accounts_with_carrier(", 1)[1].split("\ndef ", 1)[0], \
+    "环回/心跳旧启发式回潮"
+hr = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "box_key_allocated(ACCOUNT_UID, DATA_DIR)" in hr, "烘焙入口必须走同一判据"
+assert "HOTRELOAD_GZ_NO_BOX_KEY" in hr and "HOTRELOAD_SSH_SKIP reason=no_box_key" in hr
+assert "HOTRELOAD_TP_PLAN_SKIP reason=no_box_key" in hr, "无 key 不许烘 tp_plan"
+PY
+
+# ⑦ box_allocated 行为腿（Python：缺文件/过期/半截 + 烘焙/SSH 准入 + 扇出清单）。
+CNT314=$((CNT314 + 1))
+PY314_RC=0
+python3 -m pytest qmt_gateway/tests/test_box_key_alloc_20261207.py \
+	qmt_gateway/tests/test_carrier_multitenant_20261202.py -q >/dev/null 2>&1 || PY314_RC=$?
+[ "$PY314_RC" = "0" ] || fail314 "盒子 key 行为腿红（退出码 ${PY314_RC}）"
+
+# ⑧ 云端上行接收口：无 key 的账号丢弃影子判定（200 + discarded，不 400）。
+CNT314=$((CNT314 + 1))
+python3 - <<'PY' || fail314 "上行接收口未接 box_allocated（§314 ⑧）"
+import pathlib
+s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+body = s.split('case "carrier_shadow":', 1)[1].split("case ", 1)[0]
+assert "s.boxKeyAllocated(uid)" in body, "carrier_shadow 必须判 box key"
+assert "CARRIER_REPORT_NO_KEY" in body, "丢弃必须留痕"
+bk = pathlib.Path("internal/server/box_key.go").read_text(encoding="utf-8")
+assert "func boxKeyAllocatedAt(" in bk and "func (s *Server) boxKeyAllocated(" in bk
+PY
+CNT314=$((CNT314 + 1))
+{ go test ./internal/server -list '^TestBoxKeyAllocated$|^TestServerBoxKeyAllocatedUsesAuthDataDir$' -count=1 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/server -run '^TestBoxKeyAllocated$|^TestServerBoxKeyAllocatedUsesAuthDataDir$' -count=1 >/dev/null; } || fail314 "云端 box key 判据行为腿红（§314 ⑨）"
+
+# ⑨ 负锁：非实盘账号不参与云端成本重算（裁决 #4）。
+CNT314=$((CNT314 + 1))
+python3 - <<'PY' || fail314 "非实盘账号成本口径回潮（§314 ⑩）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "HOTRELOAD_TP_PLAN_SKIP reason=not_live" in s, "非实盘账号必须整段跳过烘参"
+body = s.split("def bake_tp_plan(", 1)[1].split("\ndef ", 1)[0]
+assert '"cost": None' in body, "手动仓（非实盘）的 cost 必须是 None，绝不重算"
+PY
+
+[ "${B314_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §314 §ADVICE-PER-ACCOUNT 锁通过（按 uid 分家 / 读面不回落 / 显示名归一 / box_allocated 单点与三处收口，累计判定点 ${CNT314}）"
 
 echo "==> 全部通过"
 echo ""

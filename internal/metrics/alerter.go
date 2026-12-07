@@ -203,6 +203,15 @@ func DefaultAlertRules() []AlertRule {
 		// 只告警不干预：这条规则不会改任何战法 Enabled，处置永远是人工看 [factor-health] 日志。
 		// English: p2 daily when the nightly factor-health pass flags any stale/drift/crowded factor.
 		{Name: "factor_health_stale", Metric: "factor_health_stale", Op: "ge", Threshold: 1, For: "0s", Level: "p2", Message: "因子级健康度异常（零信号/漂移/拥挤）：夜间 [factor-health] 日志逐个点名 factor=… verdict=…，库内 research_factor_health 表按 created_at 可查历史。先确认是因子真失效还是上游输入停更（D1/资金流/板块表哪条空）——这条只报不断，战法状态未改"},
+		// §HUANGTAI P6（2026-12-07，第 29 条）：止盈腿卖出却亏钱（TP_BELOW_COST_SELL）。
+		// 2026-12-07 皇台酒业（000995）的形状：09:35:35 载体 Stage-0 止盈腿以 16.53 卖出 1000 股，
+		// 真实成本 ≈16.693438 ⇒ 实亏 ≈−0.98%，而报表上只看到「买入行少赚了点」——因为卖出被
+		// FIFO 摊进买入行，亏损没有自己的行。现在卖出腿是一等公民（trade_result_legs），
+		// 这条规则就是让"止盈止出了亏损"下一次自己现形，而不是等人手工重放。
+		// 为什么走日汇总：它是"已经发生的一笔账"，不是"此刻钱被挡住"；必推位要留给停摆类。
+		// 量规 tp_below_cost_sell_today 由 engine 每轮喂当日止盈腿中 realized_pnl<0 的条数。
+		// English: p2 daily when any take-profit leg actually realized a loss (the Huangtai shape).
+		{Name: "tp_below_cost_sell", Metric: "tp_below_cost_sell_today", Op: "gt", Threshold: 0, For: "0s", Level: "p2", Message: "今日有止盈腿（take_profit / take_profit_clear）卖出后是亏的：说明止盈线落在了成本价之下（成本口径漂移或限价/滑点吃穿）。看 /api/positions/real 的 today_sell_legs.tp_below_cost_legs 与 /api/qmt/trade-results 的 sell_rows（basis_at_sell 对 price），先核 fills 成本重放是否完整（/api/status.cost_drift），再核载体 tp_plan.cost 是否过期"},
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,6 +44,13 @@ func newCarrierShadowServer(t *testing.T) (*Server, *store.DB) {
 	t.Helper()
 	s := &Server{}
 	s.SetCacheDir(t.TempDir())
+	// §HUANGTAI §3.6：影子上行的准入是"分配过盒子 key"；夹具给一个 auth 根，
+	// 具体 uid 的分配记录在 carrierPostReport 里按需写入（与生产同 schema）。
+	mgr := auth.NewManager(t.TempDir())
+	if err := mgr.Init(); err != nil {
+		t.Fatalf("auth init: %v", err)
+	}
+	s.auth = mgr
 	db, err := store.Open(t.TempDir() + "/live.db")
 	if err != nil {
 		t.Fatalf("open live db: %v", err)
@@ -68,6 +76,19 @@ func carrierShadowRow(day, code, kind string, mut ...func(*store.CarrierShadowDe
 // 绕开它去调内部函数就测不到"新事件类型有没有接进 switch"。
 func carrierPostReport(t *testing.T, s *Server, uid string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
+	// §HUANGTAI §3.6：没有分配记录的账号会被 200 丢弃（不是 400）；本文件的靶子是
+	// 影子写面本身，所以先按生产 schema 写一份分配记录。
+	if s.auth != nil {
+		dir := s.auth.DataDir()
+		acct := dir + "/accounts/" + uid
+		if err := os.MkdirAll(acct, 0o755); err != nil {
+			t.Fatalf("mkdir box key: %v", err)
+		}
+		key := []byte(`{"uid":"` + uid + `","key_id":"k-test","allocated_at":"2026-12-07T10:00:00Z"}`)
+		if err := os.WriteFile(acct+"/box_key.json", key, 0o644); err != nil {
+			t.Fatalf("write box key: %v", err)
+		}
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)

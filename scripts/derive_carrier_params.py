@@ -369,6 +369,14 @@ MAPPING = [
     ("tp_double_bump_take_profit_pct", ("tp_double_bump_take_profit_pct",), None),
     ("tp_dragon_return_take_profit_pct", ("tp_dragon_return_take_profit_pct",), None),
     ("tp_dragon_open_no_reseal_sec", ("tp_dragon_open_no_reseal_sec",), None),
+    # §HUANGTAI-TP-AUDIT-20261207（owner 裁决 #1/#2/#5）：成本闸与卖单限价。
+    # 成本真值＝按 fills 重放的加权成本；Python 侧不写这几枚数。
+    ("tp_cost_gate_enabled", ("tp_cost_gate_enabled",), None),
+    ("tp_fee_buffer_pct", ("tp_fee_buffer_pct",), None),
+    ("tp_sell_price_mode", ("tp_sell_price_mode",), None),
+    ("tp_requote_max", ("tp_requote_max",), None),
+    ("tp_order_timeout_sec", ("tp_order_timeout_sec",), None),
+    ("tp_requote_code", ("tp_requote_code",), None),
     # §SELL-LEG-GUARD-20261201 信号位移七枚（owner 2026-12-01 最终口径，D-7）。
     # 与云端 `DisciplineConfig.SigShift*` 是同一组数：云端 `sellParamsOf` 读配置，
     # 载体读烘参。六枚是正数量级位移量（方向由 dir 承载），第七枚 0＝复用

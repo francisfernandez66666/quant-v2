@@ -51,10 +51,13 @@ def _live_db(path):
     # 否则整条 SELECT 抛 "no such column" 被 fail-closed 吞成空计划（假红）。
     conn.execute("CREATE TABLE fills (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT,"
                  " code TEXT, side TEXT, qty INTEGER, traded_at TEXT, signal_id TEXT,"
-                 " price REAL)")
+                 " price REAL, fee REAL, trade_id TEXT)")
     conn.execute("CREATE TABLE real_positions (user_id TEXT, ts_code TEXT, qty INTEGER,"
                  " highest_price REAL)")
-    conn.execute("CREATE TABLE daily (ts_code TEXT, trade_date TEXT, high REAL)")
+    conn.execute("CREATE TABLE daily (ts_code TEXT, trade_date TEXT, high REAL, close REAL)")
+    # HUANGTAI-TP-AUDIT-20261207: limit_pct is baked from stocks.name (ST first),
+    # so the fixture needs the lookup table the production query reads.
+    conn.execute("CREATE TABLE stocks (ts_code TEXT, name TEXT)")
     rows = [
         # 龙头：11-20 建仓，今天卖掉一半（TP）⇒ Stage 1。
         ("buy:%s:dragon:%s" % (DRAGON, OPEN_DASH), DRAGON, "买入", 1000, OPEN_DASH + " 09:35:00", 12.0),
@@ -76,9 +79,16 @@ def _live_db(path):
         conn.execute("INSERT INTO real_positions VALUES (?,?,?,?)", ("u_owner", code, qty, high))
     # daily.trade_date 是**紧凑**形态（20261124）；flow 表才是带横线的。查错形状＝
     # 峰值永远只剩券商那条腿，而它只跟成交价 ⇒ 阶梯的"跟峰值"退化成"跟成交价"。
-    conn.execute("INSERT INTO daily VALUES (?,?,?)", (DRAGON + ".SH", OPEN_DASH.replace("-", ""), 11.0))
-    conn.execute("INSERT INTO daily VALUES (?,?,?)", (DRAGON + ".SH", TODAY, 13.4))
-    conn.execute("INSERT INTO daily VALUES (?,?,?)", (DOUBLE_BUMP + ".SZ", TODAY, 22.2))
+    conn.execute("INSERT INTO daily (ts_code, trade_date, high, close) VALUES (?,?,?,?)",
+                 (DRAGON + ".SH", OPEN_DASH.replace("-", ""), 11.0, 10.5))
+    conn.execute("INSERT INTO daily (ts_code, trade_date, high, close) VALUES (?,?,?,?)",
+                 (DRAGON + ".SH", TODAY, 13.4, 13.0))
+    conn.execute("INSERT INTO daily (ts_code, trade_date, high, close) VALUES (?,?,?,?)",
+                 (DOUBLE_BUMP + ".SZ", TODAY, 22.2, 21.5))
+    for ts_code, nm in ((DRAGON + ".SH", "贵州茅台"), (DOUBLE_BUMP + ".SZ", "海康威视"),
+                        (FAC + ".SZ", "中国武夷"), (MANUAL + ".SZ", "锦州港"),
+                        (CLOSED + ".SZ", "中国宝安")):
+        conn.execute("INSERT INTO stocks VALUES (?,?)", (ts_code, nm))
     conn.commit()
     conn.close()
 
@@ -95,17 +105,33 @@ class TestBakeTPPlan(unittest.TestCase):
         with open(self.params_path, "w", encoding="utf-8") as fh:
             json.dump({"params": {"tp_dragon_take_profit_pct": 30,
                                   "tp_double_bump_take_profit_pct": 15,
-                                  "tp_dragon_return_take_profit_pct": 25}}, fh)
+                                  "tp_dragon_return_take_profit_pct": 25,
+                                  # HUANGTAI-TP-AUDIT-20261207: the limit_pct bake reads
+                                  # the already-baked board table (same values as the
+                                  # production params file).
+                                  "t_limit_pct_main": 9.9, "t_limit_pct_wide": 19.9,
+                                  "t_limit_pct_star": 19.9, "t_limit_pct_bse": 29.9,
+                                  "t_limit_pct_st": 4.9, "t_st_markers": ["ST"],
+                                  "t_wide_board_prefixes": ["30", "68"],
+                                  "t_bse_board_prefixes": ["4", "8", "92"]}}, fh)
         self.db = os.path.join(self.dir, "live.db")
         _live_db(self.db)
-        self.keep = (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.ACCOUNT_UID)
+        self.keep = (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.ACCOUNT_UID, hr.DATA_DIR)
         hr.BUILD_DIR = self.dir
         hr.LIVE_DB = self.db
         hr.HOTRELOAD_DB = self.db
         hr.ACCOUNT_UID = "u_owner"
+        # §HUANGTAI §3.6：烘参链的准入是"分配过盒子 key"；夹具必须同形，否则
+        # bake_tp_plan 直接返回空表（那不是产品缺陷，是夹具缺文件）。
+        hr.DATA_DIR = self.dir
+        acct = os.path.join(self.dir, "accounts", "u_owner")
+        os.makedirs(acct, exist_ok=True)
+        with open(os.path.join(acct, "box_key.json"), "w", encoding="utf-8") as fh:
+            json.dump({"uid": "u_owner", "key_id": "k-test",
+                       "allocated_at": "2026-12-07T10:00:00Z"}, fh)
 
     def tearDown(self):
-        (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.ACCOUNT_UID) = self.keep
+        (hr.BUILD_DIR, hr.LIVE_DB, hr.HOTRELOAD_DB, hr.ACCOUNT_UID, hr.DATA_DIR) = self.keep
 
     def _plan(self, qc=None):
         plan = hr.bake_tp_plan(qc if qc is not None else {})
@@ -132,6 +158,21 @@ class TestBakeTPPlan(unittest.TestCase):
                                msg="today's daily high is above the broker's highest_price")
         self.assertAlmostEqual(per[DOUBLE_BUMP]["peak"], 22.2)
         self.assertAlmostEqual(per[FAC]["peak"], 9.2)
+
+    def test_payload_carries_cost_prev_close_and_limit_pct(self):
+        """HUANGTAI-TP-AUDIT-20261207：载体侧三类新原料必须随计划一起下发。
+
+        `cost` 是 fills 实时重放值（裁决 #2）；`prev_close` / `limit_pct` 是盒内
+        限价三级降级的第 2 档原料（裁决 #1）。三者都不进 digest（每天/每笔会变），
+        但少了它们载体只能弃权，事故形状就会原样回来。
+        """
+        per = self._plan()
+        self.assertAlmostEqual(per[DRAGON]["cost"], 12.0, places=6,
+                               msg="1000@12 买 + 500 卖 ⇒ 剩 500 股，成本额 6000 ⇒ 12.00")
+        self.assertAlmostEqual(per[DRAGON]["prev_close"], 10.5, places=4,
+                               msg="today's close must NOT be used as prev_close")
+        self.assertAlmostEqual(per[DRAGON]["limit_pct"], 9.9, places=4,
+                               msg="600519 is a 10cm main-board name")
 
     # ---- ② 战法 → 止盈点 --------------------------------------------------
     def test_strategy_points(self):

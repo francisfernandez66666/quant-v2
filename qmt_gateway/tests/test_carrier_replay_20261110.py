@@ -271,8 +271,14 @@ class ReplayTest(unittest.TestCase):
                     "price": 10.5, "amount": 10500.0, "symbol": SYM}
         self.mod.rule_pullback_buy = lambda params, ctx: None
         self.mod.rule_take_profit = lambda params, ctx: sell_signal(params, ctx)
+        # HUANGTAI-TP-AUDIT-20261207: take_profit is now subject to the sell
+        # observation window, so the first hit is pending by design; the second
+        # round (3 minutes later) confirms. This scenario's point stays the same:
+        # the CAN_USE clip, not the window timing.
         self.clock.now = _T1.timestamp()
-        summary = self.mod.run_round(_Ctx({self.symbol: self.tick}), _T1)
+        self.mod.run_round(_Ctx({self.symbol: self.tick}), _T1)
+        self.clock.now = _T2.timestamp()
+        summary = self.mod.run_round(_Ctx({self.symbol: self.tick}), _T2)
         self.assertEqual(len(self.placed), 1, "the sellable 200 shares are clipped and sent")
         self.assertEqual(int(self.placed[0][6]), 200, "qty must be clipped to can_use")
 

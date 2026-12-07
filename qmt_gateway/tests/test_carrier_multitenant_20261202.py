@@ -206,6 +206,14 @@ class CarrierFanoutWorkspaceTest(unittest.TestCase):
             fh.write(body)
         return path
 
+    def _write_box_key(self, uid, allocated_at="2026-12-07T10:00:00Z"):
+        """§HUANGTAI §3.6：分配记录是唯一准入判据（文件里不含 token）。"""
+        acct = os.path.join(self.dir, "accounts", uid)
+        os.makedirs(acct, exist_ok=True)
+        with open(os.path.join(acct, "box_key.json"), "w") as fh:
+            json.dump({"uid": uid, "key_id": "k-" + uid,
+                       "allocated_at": allocated_at}, fh)
+
     def test_stage_whitelist_excludes_db_and_pycache(self):
         self._write("local_executor.py")
         self._write("local_executor_params.json", json.dumps({"params": {"symbols": ["600519.SH"]}}))
@@ -274,9 +282,8 @@ class CarrierFanoutWorkspaceTest(unittest.TestCase):
         self.assertEqual(before, after, "staging must never mutate the shared tree")
 
     def test_accounts_with_carrier_needs_enabled_qmt(self):
-        # section HIGH-CHURN-FIX 13.4: enabled alone is no longer enough.
-        # A non-loopback gateway_url is the physical-box evidence; loopback needs a
-        # fresh heartbeat file (see the next two cases).
+        # §HUANGTAI §3.6：准入 = enabled + 分配过盒子 key。enabled 单独不够，
+        # 环回/心跳也不再是替代判据（见下面两条负锁）。
         cfg = {"configs": [
             {"key": "quant_config_json_v1", "user_id": "u_on",
              "value": json.dumps({"qmt": {"enabled": True,
@@ -291,10 +298,23 @@ class CarrierFanoutWorkspaceTest(unittest.TestCase):
         ]}
         with open(self.mod.AUTH, "w") as fh:
             json.dump(cfg, fh)
+        self._write_box_key("u_on")
+        self._write_box_key("u_off")  # 分配过 key 但没开实盘 ⇒ 仍不烘
         self.assertEqual(self.mod.accounts_with_carrier(), ["u_on"])
 
-    def test_accounts_with_carrier_accepts_box_heartbeat_evidence(self):
-        """Loopback gateway + fresh heartbeat at => eligible (the ops account shape)."""
+    def test_accounts_with_carrier_requires_allocated_box_key(self):
+        """有 enabled + 非环回网关但**没有** box_key ⇒ 不在清单里（裁决 #7）。"""
+        cfg = {"configs": [
+            {"key": "quant_config_json_v1", "user_id": "u_nokey",
+             "value": json.dumps({"qmt": {"enabled": True,
+                                          "gateway_url": "http://10.77.0.2:8789"}})},
+        ]}
+        with open(self.mod.AUTH, "w") as fh:
+            json.dump(cfg, fh)
+        self.assertEqual(self.mod.accounts_with_carrier(), [])
+
+    def test_accounts_with_carrier_ignores_heartbeat_without_key(self):
+        """负锁：环回 + 新鲜心跳**不再**是准入判据（旧启发式回潮即红）。"""
         cfg = {"configs": [
             {"key": "quant_config_json_v1", "user_id": "u_ops",
              "value": json.dumps({"qmt": {"enabled": True,
@@ -307,7 +327,35 @@ class CarrierFanoutWorkspaceTest(unittest.TestCase):
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         with open(os.path.join(acct, "box_heartbeat.json"), "w") as fh:
             json.dump({"at": now}, fh)
+        self.assertEqual(self.mod.accounts_with_carrier(), [])
+
+    def test_accounts_with_carrier_accepts_allocated_box_key(self):
+        """分配过 key 的运营账号（环回网关）照常烘焙——判据是 key，不是 host。"""
+        cfg = {"configs": [
+            {"key": "quant_config_json_v1", "user_id": "u_ops",
+             "value": json.dumps({"qmt": {"enabled": True,
+                                          "gateway_url": "http://127.0.0.1:8789"}})},
+        ]}
+        with open(self.mod.AUTH, "w") as fh:
+            json.dump(cfg, fh)
+        self._write_box_key("u_ops")
         self.assertEqual(self.mod.accounts_with_carrier(), ["u_ops"])
+
+    def test_accounts_with_carrier_rejects_expired_box_key(self):
+        """过期的分配记录按未分配处理。"""
+        cfg = {"configs": [
+            {"key": "quant_config_json_v1", "user_id": "u_exp",
+             "value": json.dumps({"qmt": {"enabled": True,
+                                          "gateway_url": "http://10.77.0.2:8789"}})},
+        ]}
+        with open(self.mod.AUTH, "w") as fh:
+            json.dump(cfg, fh)
+        acct = os.path.join(self.dir, "accounts", "u_exp")
+        os.makedirs(acct, exist_ok=True)
+        with open(os.path.join(acct, "box_key.json"), "w") as fh:
+            json.dump({"uid": "u_exp", "key_id": "k", "allocated_at": "2026-01-01T00:00:00Z",
+                       "expires_at": "2026-06-01T00:00:00Z"}, fh)
+        self.assertEqual(self.mod.accounts_with_carrier(), [])
 
     def test_accounts_with_carrier_rejects_stale_heartbeat(self):
         """Stale `at` but FRESH file mtime => NOT eligible (never fall back to mtime)."""

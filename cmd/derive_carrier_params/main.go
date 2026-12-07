@@ -598,6 +598,15 @@ func collectCarrierShape(c *collector) {
 	c.put("tp_rebuy_block", tpSrc, config.CarrierTPRebuyBlock())
 	c.put("tp_dragon_take_profit_pct", tpSrc, config.CarrierTPDragonTakeProfitPct())
 	c.put("tp_dragon_open_no_reseal_sec", tpSrc, config.CarrierTPDragonOpenNoResealSec())
+	// §HUANGTAI-TP-AUDIT-20261207（owner 裁决 #1/#2/#5）：成本闸与卖单限价。
+	// 成本真值＝按 fills 重放的加权成本（云端每轮烘进 tp_plan[code].cost）；
+	// 这里只导出"允许止盈的最低卖价必须覆盖多少费用"与卖单价格模式/重挂上限。
+	c.put("tp_cost_gate_enabled", tpSrc, config.CarrierTPCostGateEnabled())
+	c.put("tp_fee_buffer_pct", tpSrc, config.CarrierTPFeeBufferPct())
+	c.put("tp_sell_price_mode", tpSrc, config.CarrierTPSellPriceMode())
+	c.put("tp_requote_max", tpSrc, config.CarrierTPRequoteMax())
+	c.put("tp_order_timeout_sec", tpSrc, config.CarrierTPOrderTimeoutSec())
+	c.put("tp_requote_code", tpSrc, config.CarrierTPRequoteCode())
 	// 两枚战法止盈点是**转调**而非新数：双凸读战法包的出厂常量，龙回头读账号级策略出厂表
 	// 并把小数换成百分点（0.25 → 25）。账号里显式配过的值在烘参时优先，这里只烘兜底。
 	c.put("tp_double_bump_take_profit_pct",

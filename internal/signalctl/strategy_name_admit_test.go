@@ -126,3 +126,32 @@ func TestAdmitStrategyNameLegacyAllOnSemantics(t *testing.T) {
 		t.Fatal("开关存显示名、持仓存规范键时必须命中（反方向同一件事）")
 	}
 }
+
+// TestStrategyKeyByDisplayLibraryRuleNames §ADVICE-PER-ACCOUNT §3.3（2026-12-07）：
+// 白名单存的是规范键 `fac_170` / `pat_12`，而持仓建议层手里常常只有显示名
+// 「因子战法#170」「形态战法#12」。旧实现直接原串返回 ⇒ 三键（规范键/显示名/规则ID）
+// 都不命中 ⇒ 日志报「因子战法#170 白名单外」，admin 自己也中招。
+func TestStrategyKeyByDisplayLibraryRuleNames(t *testing.T) {
+	cases := []struct{ display, key string }{
+		{"因子战法#170", "fac_170"},
+		{"形态战法#12", "pat_12"},
+		{"因子战法#0", "fac_0"},
+		{"形态战法#007", "pat_007"},
+	}
+	for _, c := range cases {
+		if got := StrategyKeyByDisplay(c.display); got != c.key {
+			t.Fatalf("显示名 %q 应归一到 %q，实得 %q", c.display, c.key, got)
+		}
+		// 白名单存规范键时，用显示名问也必须放行。
+		pol := Policy{Strategies: []string{c.key}}
+		if ok, why := AdmitStrategyName(pol, c.display); !ok {
+			t.Fatalf("白名单 %q 必须放行显示名 %q，实得 %s", c.key, c.display, why)
+		}
+	}
+	// 负锁：没有 #数字 的不许被误当归一（保持 passthrough）。
+	for _, s := range []string{"因子战法", "形态战法#", "因子战法#abc", "别的战法#1"} {
+		if got := StrategyKeyByDisplay(s); got != s {
+			t.Fatalf("%q 不应被归一，实得 %q", s, got)
+		}
+	}
+}

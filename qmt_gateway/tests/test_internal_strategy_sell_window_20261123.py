@@ -9,7 +9,8 @@
 #   §SELL-BASIS-FREEZE：阶梯基座用**我们真正付出的成本**（_basis_of），减仓后冻结成本、
 #     只跟数量；跨日重置。柜台重新摊薄剩余股的成本不再抬高清仓线。
 #   §SELL-OBS-WINDOW：stop_loss / take_profit_clear / reduce 必须连续命中 ≥N 轮且 ≥S 秒才放单；
-#     take_profit 不在本批；清仓线永不被 bull 信号延后；观察窗只推迟时机，不改方向与数量。
+#     take_profit 自 2026-12-07（HUANGTAI-TP-AUDIT owner 裁决 #1）起也纳入同一观察窗；
+#     龙头开板清仓（exit-now）不受窗约束；清仓线永不被 bull 信号延后；观察窗只推迟时机，不改方向与数量。
 #
 # English: locks for the in-box sell observation window and the frozen cost basis.
 import importlib.util
@@ -204,7 +205,12 @@ class SellWindowBehaviorTest(unittest.TestCase):
         self.mod.PARAMS.update(self.saved_params)
 
     def _round(self):
-        ctx = _FakeContext({self.symbol: {"last_price": 9.0, "prev_close": 10.0,
+        # Counter tick keys (normalize_tick reads lastPrice/lastClose): the sell
+        # dispatch now needs prev_close to clamp the limit into the board band,
+        # so a fixture with our own field names would silently read None and
+        # land on sell_limit_unknown. Quote 9.00 vs prev 10.00 -> the band is
+        # [9.51, 10.49], so the placed price is clamped up to 9.51.
+        ctx = _FakeContext({self.symbol: {"lastPrice": 9.0, "lastClose": 10.0,
                                           "volume": 100000, "ask1": 9.01, "bid1": 9.0}})
         return self.mod.run_round(ctx, _MID_SESSION)
 
@@ -237,12 +243,21 @@ class SellWindowBehaviorTest(unittest.TestCase):
         self.assertEqual(self.placed[0]["side"], "sell")
 
 
-    def test_take_profit_is_not_in_the_window(self):
+    def test_take_profit_is_in_the_window(self):
+        # HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): Stage-0 take_profit is
+        # now subject to the SAME observation window as the clear line -- the
+        # accident sold on the tick at 16.53 while the line was 16.608. Only
+        # the dragon-open clear (exit-now) stays out of the window.
         self.mod.rule_stop_loss = lambda p, c: None
         self.mod.rule_take_profit = lambda p, c: dict(
             self.stop_hit, short_code="TP000001")
+        first = self._round()
+        self.assertEqual(self.placed, [], "止盈第一跳就放单（观察窗没生效）：%s" % first)
+        self.assertTrue([s for s in first["skipped"] if s["reason"] == "sell_confirm_pending"], first)
+        self.now = 1061.0
         summary = self._round()
-        self.assertEqual(len(self.placed), 1, "止盈也被观察窗拖住了：%s" % summary)
+        self.assertEqual(len(self.placed), 1, "止盈观察窗确认后仍未放单：%s" % summary)
+        self.assertEqual(self.placed[0]["short_code"], "TP000001")
 
 
 if __name__ == "__main__":

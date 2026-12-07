@@ -2228,6 +2228,59 @@ test.describe('§C7 行情来源契约（故障注入）', () => {
     // 旧断言「缺行情按成本列示」依附的 paper-holdings-table 已不存在，改为断言隐藏态（§UAT-FIXES-20261206 T-5）。
     await expect(page.getByTestId('paper-holdings-table')).toHaveCount(0)
   })
+
+  // §HUANGTAI P5（2026-12-07）：台账「卖出单独一行」。
+  // 判据打在"卖出行是否真的独立存在"上——旧形态把卖出折叠进买入行，
+  // 单看买入行的 sell_qty 也"看着对"，只有数行数才能分出这两种语义。
+  test('D4 持仓页台账：卖出腿单独一行（§HUANGTAI P5）', async ({ page }) => {
+    await page.route('**/api/positions/real*', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        positions: [{
+          ts_code: '000995.SZ', name: '皇台酒业', qty: 3000, cost_price: 16.693438,
+          cur_price: 16.53, amount: 49590, updated_at: '2026-12-07 09:36:00',
+        }],
+        account: { available_cash: 1000, total_asset: 50000, market_value: 49590, updated_at: '2026-12-07 09:36:00' },
+        book_source: { cash: 'counter', positions: 'counter', cash_asof: '2026-12-07 09:36:00', positions_asof: '2026-12-07 09:36:00' },
+      }),
+    }))
+    await page.route('**/api/qmt/state*', (route) => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ enabled: true, tripped: false }),
+    }))
+    await page.route('**/api/qmt/trades*', (route) => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify({ summary: {} }),
+    }))
+    await page.route('**/api/qmt/trade-results*', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        rows: [{
+          fill_id: 101, code: '000995.SZ', name: '皇台酒业', strategy: 'dragon',
+          day: '2026-12-03', price: 16.98, qty: 1000, limit_price: 16.97,
+          sell_qty: 400, sell_avg_price: 16.53, realized_pnl: -64, matched_qty: 400, status: 'partial',
+        }],
+        summary: [{ strategy: 'dragon', buys: 16980, realized_pnl: -64 }],
+        total: 1,
+        sell_rows: [{
+          sell_fill_id: 501, buy_fill_id: 101, code: '000995.SZ', name: '皇台酒业',
+          strategy: 'dragon', day: '2026-12-07', qty: 400, price: 16.53,
+          basis_at_sell: 16.693438, fee: 11.74, realized_pnl: -64, close_type: 'take_profit',
+        }],
+        display_total: 2,
+      }),
+    }))
+    await page.goto('/#/positions')
+    const table = page.getByTestId('trade-ledger-table')
+    await expect(table).toBeVisible({ timeout: 15000 })
+    await expect(table.locator('tr.trade-ledger-row-buy')).toHaveCount(1)
+    await expect(table.locator('tr.trade-ledger-row-sell')).toHaveCount(1)
+    await expect(table.locator('tr.trade-ledger-row-sell')).toContainText('卖出')
+    await expect(table.locator('tr.trade-ledger-row-sell')).toContainText('16.53')
+    await expect(table.locator('tr.trade-ledger-row-sell')).toContainText('止盈')
+    await page.screenshot({ path: `${SHOT}/pos-ledger-sell-row.png` })
+  })
 })
 
 // ── §DYN-T / §DYN-SIZE v4（2026-10-26 批 + 2026-10-27 收尾）UAT ──

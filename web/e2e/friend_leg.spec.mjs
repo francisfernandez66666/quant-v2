@@ -104,7 +104,7 @@ test('§FRIEND-LEG ③ 告警腿在册：第 24 条规则的五元组逐字对',
   const rules = body.rules || []
   // 总数等值：本仓的纪律是"改告警面必须同批改被等值锁盯着的四处文案"，
   // 夜跑这里就是那把尺子的运行态腿——代码静态锁（§106）绿而现网跑的是旧二进制，只有这条能抓。
-  expect(rules.length, `告警规则总数应 28（实际 ${rules.length}）：加规则要同批同步 alert_routing 头注释与 main.go 两行`).toBe(28)
+  expect(rules.length, `告警规则总数应 29（实际 ${rules.length}）：加规则要同批同步 alert_routing 头注释与 main.go 两行`).toBe(29)
   const leg = rules.find((x) => x.name === 'friend_leg_unavailable')
   expect(leg, 'friend_leg_unavailable 必须在册').toBeTruthy()
   // 五元组逐字对，而不是"存在即可"：阈值 2 才是"不可达"，写成 1 会把健康腿报成事故；

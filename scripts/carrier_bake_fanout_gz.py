@@ -32,6 +32,15 @@ import sys
 import time
 from urllib.parse import urlparse
 
+# 同目录兄弟模块：脚本既可被直接执行（目录已在 sys.path），也可被用例按文件 import
+# （此时 sys.path 里没有 scripts/）。显式补一次，避免"跑起来才 ImportError"。
+_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _HERE_DIR not in sys.path:
+    sys.path.insert(0, _HERE_DIR)
+
+from carrier_box_key import box_allocated as box_key_allocated
+from carrier_box_key import warn_if_missing as box_key_warn
+
 MAIN_BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
 AUTH = os.path.join(DATA_DIR, "auth.json")
@@ -122,17 +131,22 @@ def _box_evidence(uid):
 def accounts_with_carrier(auth_path=None):
     """需要烘焙的账号列表（升序、去重）。
 
-    §HIGH-CHURN-FIX §13.4（owner 2026-12-03）两条**都要满足**：
-      ① 该账号在册的 `quant_config_json_v1` 里 `qmt.enabled == true`；
-      ② 有盒子证据：非环回 gateway_url，**或** 心跳文件 at 在 14 天内。
-    旧判据只有 ①，且运营账号**恒在列表里**——于是没盒子的账号也会每 5 分钟烘一份
-    永远没人取的包（占磁盘、涨版本号），甚至把别人的账留在云端磁盘上。
+    §HUANGTAI §3.6（2026-12-07 owner 裁决 #7）：判据是「**分配过盒子 key** 且开了实盘」。
+
+    旧判据（enabled + 非环回网关 **或** 14 天内心跳）只是"看起来像有盒子"的启发式：
+    环回地址会把运营账号恒算进来、没有 key 的账号只要留过一个心跳文件就永远合格。
+    现在统一走 `carrier_box_key.box_allocated(uid)` 这一个真源——它就是
+    `accounts/<uid>/box_key.json`（分配 key 的安装动作写入，文件里不含 token）。
+
     读不到 auth.json 仍 ABORT（故障必须红）；零合格账号是合法状态，由 main 打 SKIP 退 0。
+    兼容期：有 enabled 但没有 box_key 的账号会打 `CARRIER_NO_BOX_KEY uid=`，
+    便于把漏分配的账号点出来（**不**再按心跳/环回放行）。
     """
     doc = read_json(auth_path or AUTH)
     if not isinstance(doc, dict):
         die("auth_unreadable")
     out = []
+    warned = set()
     for entry in doc.get("configs") or []:
         if not isinstance(entry, dict) or entry.get("key") != "quant_config_json_v1":
             continue
@@ -146,10 +160,11 @@ def accounts_with_carrier(auth_path=None):
             continue
         if not bool(((cfg.get("qmt") or {}).get("enabled"))):
             continue
-        host = _gateway_host(cfg)
-        loopback = host in ("", "127.0.0.1", "localhost", "::1")
-        if not loopback or _box_evidence(uid):
-            out.append(uid)
+        # 单点判据：没有分配过盒子 key 的账号不下发（含回传侧同一判据）。
+        if not box_key_allocated(uid, DATA_DIR):
+            box_key_warn(uid, data_dir=DATA_DIR, seen=warned)
+            continue
+        out.append(uid)
     seen = []
     for uid in out:
         if uid not in seen:

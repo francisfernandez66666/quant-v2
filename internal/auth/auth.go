@@ -293,6 +293,11 @@ func NewManager(dataDir string) *Manager {
 	}
 }
 
+// DataDir 返回该管理器使用的数据目录（只读）。
+// §HUANGTAI §3.6：盒子 key 分配记录落在 <dataDir>/accounts/<uid>/box_key.json，
+// 上行接收口需要与 auth.json 同一个根目录来判定"这个账号有没有盒子"。
+func (m *Manager) DataDir() string { return m.dataDir }
+
 // Init 初始化认证数据库（不存在时新建）。
 // 若 auth.json 已存在则解析加载；解析失败时重置为空库，保证进程可继续运行。
 // 加载后执行兼容迁移：默认角色 user、默认启用；首个 "admin" 用户提升为管理员。

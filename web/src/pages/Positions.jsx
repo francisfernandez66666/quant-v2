@@ -206,7 +206,10 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   // 两处判一个迟早一处漂，漂的方向不是放行买入就是把手敲账悄悄换成旧柜台账。
   const [realBookSource, setRealBookSource] = useState(null)
   // §TRADE-LEDGER（2026-11-13）：交易台账（rows/summary/total），随 loadReal 同轮刷新
-  const [realLedger, setRealLedger] = useState({ rows: [], summary: [], total: 0 })
+  // §HUANGTAI P5（2026-12-07）：交易台账状态。
+  // sellRows 是后端把卖出腿扁平化后的独立行（一笔卖出可摊到多条买入行 ⇒ 多条腿），
+  // displayTotal 是「买入行 + 卖出行」的屏幕行数（分页 total 只认它，前端不自行相加）。
+  const [realLedger, setRealLedger] = useState({ rows: [], summary: [], total: 0, sellRows: [], displayTotal: 0 })
   // 2026-11-11：资金维护补齐「总资产」显式输入（不填就不改，服务端绝不推算）
   const [manualSetTotalVal, setManualSetTotalVal] = useState('')
   // 维护模式显式开关（localStorage 记住选择；SSR/隐私模式下 localStorage 不可用也不炸）
@@ -947,7 +950,15 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
       try {
         const lr = await api.fetchTradeResults()
         if (realGuard.current.isStale(token)) return
-        setRealLedger({ rows: lr?.rows || [], summary: lr?.summary || [], total: lr?.total || 0 })
+        // §HUANGTAI P5：sell_rows/display_total 与买入行同一响应；旧后端不带这两个键时
+        // 回落成「只有买入行」的今天形态（display_total=total），不做本地推导。
+        setRealLedger({
+          rows: lr?.rows || [],
+          summary: lr?.summary || [],
+          total: lr?.total || 0,
+          sellRows: lr?.sell_rows || [],
+          displayTotal: Number.isFinite(lr?.display_total) ? lr.display_total : (lr?.total || 0),
+        })
       } catch (e) {
         if (!api.isForbidden(e)) ledger.mark('交易台账', failMsg(e))
       }
@@ -977,6 +988,34 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   }
   // 按 ts_code 取出该实盘持仓对应的操作建议（无则 null）
   function adviceFor(tsCode) { return realAdvices[tsCode] || null }
+
+  // §HUANGTAI P5（2026-12-07）台账「卖出单独一行」：买入行 + 卖出腿拼成同一张表。
+  // 纪律：卖出行的一切（价/量/成本基准/已实现盈亏）**只读后端 leg**，前端不做反算——
+  // 一笔卖出可摊到多条买入行，从买入行的 sell_qty 反算只能得到「买入行少赚了多少」，
+  // 正是皇台事故里「亏损卖出看起来像少赚」的那个形状。
+  function ledgerDisplayRows() {
+    const buys = (realLedger.rows || []).map((r) => ({ ...r, row_kind: 'buy' }))
+    const sells = (realLedger.sellRows || []).map((l) => ({ ...l, row_kind: 'sell' }))
+    return [...buys, ...sells]
+  }
+  // 行键：买入行用 fill_id；卖出行用「卖成交号 + 买入成交号」两半（同一笔卖出摊到多行时唯一）。
+  function ledgerRowKey(r) {
+    if (r.row_kind === 'sell') return `sell-${r.sell_fill_id}-${r.buy_fill_id}`
+    return `buy-${r.fill_id}`
+  }
+  // 卖出腿闭合类型的中文标签（后端 close_type 是枚举，展示层只做翻译，不推导）。
+  function closeTypeLabel(t) {
+    return ({
+      take_profit: '止盈', take_profit_clear: '止盈清仓', stop_loss: '止损',
+      trim: '减仓', clear: '清仓', partial: '部分平',
+    })[t] || (t || '—')
+  }
+  // 买入行状态：保留原有「基准缺失」自洽判据（快照先于成交的错账不许说在持）。
+  function ledgerBuyStatus(r) {
+    const heldNow = (realPositions || []).some((p) => p.ts_code === r.code && Number(p.qty || 0) > 0)
+    if (!heldNow && r.status === 'open' && Number(r.matched_qty || 0) === 0) return '待修复（基准缺失）'
+    return r.status === 'closed' ? '已平' : r.status === 'partial' ? '部分平' : '在持'
+  }
 
   // §SIGNAL-ATTRIBUTION 行内摘要：战法(主/副) · 腿 · 什么价。缺数一律「—」，
   // 绝不拿现价/成交价顶替信号价（那是两件事，混了就没法复盘信号质量）。
@@ -1911,35 +1950,37 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
                 {realLedger.summary?.map(s => `${s.strategy} ¥${s.buys.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}/盈亏 ${s.realized_pnl}`).join(' · ')}
               </span>
             </div>
+            <div data-testid="trade-ledger-table">
             <Table
-              data={realLedger.rows}
-              rowKey={(r) => `${r.fill_id}`}
+              data={ledgerDisplayRows()}
+              rowKey={ledgerRowKey}
+              rowClassName={({ row }) => (row.row_kind === 'sell' ? 'trade-ledger-row-sell' : 'trade-ledger-row-buy')}
               size="small"
               columns={[
+                { colKey: 'row_kind', title: '方向', width: 70, cell: ({ row }) => (row.row_kind === 'sell' ? '卖出' : '买入') },
                 { colKey: 'day', title: '交易日', width: 100 },
                 { colKey: 'code', title: '代码', width: 100 },
                 { colKey: 'name', title: '名称', width: 110 },
                 { colKey: 'strategy', title: '战法', width: 110 },
                 { colKey: 'price', title: '成交价', width: 90, align: 'right', cell: ({ row }) => `¥${Number(row.price || 0).toFixed(2)}` },
-                { colKey: 'limit_price', title: '挂单价', width: 90, align: 'right', cell: ({ row }) => row.limit_price > 0 ? `¥${Number(row.limit_price).toFixed(2)}` : '—' },
+                // 挂单价只属于买入行（卖出行是成交后按线价/重挂腿成交的，没有"挂单价"语义）。
+                { colKey: 'limit_price', title: '挂单价', width: 90, align: 'right', cell: ({ row }) => (row.row_kind === 'buy' && row.limit_price > 0 ? `¥${Number(row.limit_price).toFixed(2)}` : '—') },
+                // 数量：买入行=本笔买入量；卖出行=**本腿分摊量**（不是整笔卖出量，腿可能只是其中一段）。
                 { colKey: 'qty', title: '数量', width: 80, align: 'right' },
-                { colKey: 'sell_qty', title: '已卖', width: 80, align: 'right' },
-                { colKey: 'sell_avg_price', title: '卖出均价', width: 95, align: 'right', cell: ({ row }) => row.sell_avg_price > 0 ? `¥${Number(row.sell_avg_price).toFixed(2)}` : '—' },
+                // 已卖/卖出均价是买入行的**汇总列**；卖出行已单独成行，这两列对卖出腿留空，
+                // 否则同一笔卖出会在屏上出现两次，读起来像卖了两遍。
+                { colKey: 'sell_qty', title: '已卖', width: 80, align: 'right', cell: ({ row }) => (row.row_kind === 'sell' ? '—' : row.sell_qty) },
+                { colKey: 'sell_avg_price', title: '卖出均价', width: 95, align: 'right', cell: ({ row }) => (row.row_kind === 'buy' && row.sell_avg_price > 0 ? `¥${Number(row.sell_avg_price).toFixed(2)}` : '—') },
                 { colKey: 'realized_pnl', title: '已实现盈亏', width: 110, align: 'right', cell: ({ row }) => {
                     const v = Number(row.realized_pnl || 0)
                     return <span style={{ color: v > 0 ? '#d54941' : v < 0 ? '#2a8674' : undefined }}>{v === 0 ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}`}</span>
                   } },
-                { colKey: 'status', title: '状态', width: 120, cell: ({ row }) => {
-                    // §LEDGER-SELF-BASIS（2026-12-01）：open + 未匹配 + 该票当前无持仓
-                    // 是「快照先于成交」留下的错账，再说「在持」就是自相矛盾。
-                    const heldNow = (realPositions || []).some(p => p.ts_code === row.code && Number(p.qty || 0) > 0)
-                    if (!heldNow && row.status === 'open' && Number(row.matched_qty || 0) === 0) return '待修复（基准缺失）'
-                    return row.status === 'closed' ? '已平' : row.status === 'partial' ? '部分平' : '在持'
-                  } },
+                { colKey: 'status', title: '状态', width: 120, cell: ({ row }) => (row.row_kind === 'sell' ? closeTypeLabel(row.close_type) : ledgerBuyStatus(row)) },
               ]}
-              pagination={{ defaultPageSize: 20, pageSizeOptions: [20, 50], total: realLedger.total || realLedger.rows.length }}
+              pagination={{ defaultPageSize: 20, pageSizeOptions: [20, 50], total: realLedger.displayTotal || realLedger.total || realLedger.rows.length }}
               empty="暂无台账记录（发版时刻起记）"
             />
+            </div>
           </Card>
           </>
         </Tabs.TabPanel>

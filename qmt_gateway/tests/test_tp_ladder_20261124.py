@@ -280,13 +280,21 @@ class TakeProfitLadderTest(unittest.TestCase):
 
     def test_stage_is_the_max_of_three_sources(self):
         mod = self.mod
-        orders = [{"symbol": SYM, "short_code": "TP600519", "cancel_like": False}]
-        # plan says 0, memory says nothing, counter says a TP order exists -> 1
-        self.assertEqual(mod._tp_stage_of(DAY, SYM, {"stage": 0}, orders), 1)
+        # HUANGTAI-TP-AUDIT-20261207 (owner ruling #3): only a CONFIRMED fill
+        # advances the ladder. A counter row without `traded` (still resting,
+        # or stale-cancelled) must NOT move the remaining position to Stage 1.
+        resting = [{"symbol": SYM, "short_code": "TP600519", "cancel_like": False}]
+        self.assertEqual(mod._tp_stage_of(DAY, SYM, {"stage": 0}, resting), 0,
+                         "an accepted-but-unfilled TP order must not advance the stage")
+        filled = [{"symbol": SYM, "short_code": "TP600519", "cancel_like": False, "traded": 500}]
+        # plan says 0, memory says nothing, counter says the TP order FILLED -> 1
+        self.assertEqual(mod._tp_stage_of(DAY, SYM, {"stage": 0}, filled), 1)
         # a remembered half-sale outranks a stale plan
         mod._STATE["tp_stage_mem"] = {(DAY, "600519"): 1}
         self.assertEqual(mod._tp_stage_of(DAY, SYM, {"stage": 0}, []), 1)
+        # clearing every source returns to Stage 0 (the fill memory persisted itself above).
         mod._STATE["tp_stage_mem"] = {}
+        mod._STATE.pop("tp_fill_mem", None)
         self.assertEqual(mod._tp_stage_of(DAY, SYM, {"stage": 0}, []), 0)
 
     def test_same_round_rebuy_is_blocked_before_the_counter_sees_it(self):
@@ -419,17 +427,19 @@ class TakeProfitProfitOnlyGateTest(TakeProfitLadderTest):
                     tp_stage=params["tp_stage_half"])
         self.assertIsNone(self.mod.rule_take_profit_clear(params, ctx(last_price=9.619, **base)))
 
-    def test_gate_boundary_is_exactly_break_even(self):
-        """`pnl_now > zero_amount`：刚好等于成本（0 点）**不放行**，一分钱浮盈才放行。
+    def test_gate_boundary_is_cost_plus_fee_buffer(self):
+        """`last > cost × (1 + fee_buffer)`：刚好到费用地板**不放行**，再高一分钱才放行。
 
-        取"严格大于"而不是 `>=`：0 点浮盈谈不上"保护利润"，而 0.01% 已经是真钱。
+        2026-12-07 HUANGTAI（owner 裁决 #5）：闸门不是"大于成本"而是"大于成本 + 费用缓冲"——
+        按成本价卖出仍然倒亏手续费，那不算"保护利润"。缓冲是烘参 `tp_fee_buffer_pct`（0.1 点），
+        所以成本 10.00 的地板是 10.01；10.01 恰好等于地板仍然不给，10.02 才放行。
         """
         params = self.mod.PARAMS
         base = dict(position_cost=10.0, tp_pct=None, tp_peak=10.5)
-        # 恰好在成本：不给。
-        self.assertIsNone(self.mod.rule_take_profit(params, ctx(last_price=10.0, **base)))
-        # 高一分钱（+0.1 点），且峰值回撤已过 3% ⇒ 给。
-        hit = self.mod.rule_take_profit(params, ctx(last_price=10.01, **base))
+        # 恰好在费用地板：不给（round trip 还没赚回来）。
+        self.assertIsNone(self.mod.rule_take_profit(params, ctx(last_price=10.01, **base)))
+        # 高过地板一分钱，且峰值回撤已过 3% ⇒ 给。
+        hit = self.mod.rule_take_profit(params, ctx(last_price=10.02, **base))
         self.assertIsNotNone(hit)
         self.assertEqual(hit["qty"], 500)
 
@@ -449,21 +459,35 @@ class TakeProfitProfitOnlyGateTest(TakeProfitLadderTest):
         base = dict(position_cost=None, tp_pct=None, tp_peak=10.5)
         self.assertIsNone(self.mod.rule_take_profit(params, ctx(last_price=10.01, **base)))
 
-    def test_baked_open_price_is_the_denominator(self):
-        """D2 烘的 open_price 优先于柜台成本：分母换人，判据不变。
+    def test_replay_cost_outranks_counter_and_open_price(self):
+        """成本四级取值（owner 裁决 #2）：重放值为主，柜台值只在**不低于**它时参与。
 
-        成本 10.00、现价 10.02（+0.2 点）在柜面看是浮盈；但这一段建仓价是 9.00，
-        真实浮盈 +11.3%，峰值 11.0 回撤 8.9% ⇒ 该卖。反例（用柜台成本）会弃权。
+        000995 的事故形状：`tp_open_price`（本建仓段首买价）让 16.6934 成本的仓在 16.53
+        看起来是浮盈。现在：
+          1. 有重放值（`tp_plan_cost`）时它定地板；柜台报得更低不许放宽；
+          2. 柜台报得更高（含费口径）可以采纳——更保守的方向；
+          3. 两级都没有才退回 `tp_open_price`（仅参考），再没有就弃权。
         """
         params = self.mod.PARAMS
-        # 建仓价 9.00、峰值 9.40（+4.4 点，刚过 arm 档）、现价 9.01（+0.11 点，
-        # 距峰值回撤 4.15% ≥ 4%）。两个分母给出**相反**的结论，正是这条锁的意义。
-        base = dict(position_cost=10.0, tp_pct=None, tp_peak=9.40)
-        self.assertIsNone(self.mod.rule_take_profit(params, ctx(last_price=9.01, **base)),
-                          "on the counter basis 9.01 is a loss -> the leg must abstain")
+        # 1) 无重放值、无柜台成本 ⇒ 退回 open_price（0.01 元浮盈在 9.00 建仓价上是 +0.11 点，
+        #    峰值 9.40 回撤 4.15% ≥ 4% ⇒ 该卖）。这是"只做参考"的兜底腿。
+        base = dict(position_cost=None, tp_pct=None, tp_peak=9.40)
         hit = self.mod.rule_take_profit(params, ctx(last_price=9.01, tp_open_price=9.0, **base))
-        self.assertIsNotNone(hit, "the baked open price must be the denominator")
+        self.assertIsNotNone(hit, "no replay/counter cost -> the open-price fallback must fire")
         self.assertEqual(hit["qty"], 500)
+        # 2) 重放值 10.00、柜台只报 9.00 ⇒ 柜台更低不许放宽地板：9.01 在 10.00 成本下是亏损，
+        #    止盈腿必须弃权（事故里 16.53 相对 16.6934 就是这个形状）。
+        base2 = dict(position_cost=9.0, tp_pct=None, tp_peak=10.55)
+        self.assertIsNone(
+            self.mod.rule_take_profit(
+                params, ctx(last_price=9.01, tp_plan_cost=10.0, tp_open_price=9.0, **base2)),
+            "a LOWER counter cost must not loosen the replayed floor")
+        # 3) 重放值 9.00、柜台报 10.00（含费更高）⇒ 采纳 10.00：同样弃权。
+        self.assertIsNone(
+            self.mod.rule_take_profit(
+                params, ctx(last_price=9.01, tp_plan_cost=9.0, position_cost=10.0,
+                            tp_open_price=9.0, tp_peak=10.55, tp_pct=None)),
+            "a HIGHER counter cost is adopted (more conservative)")
 
     def test_stop_ladder_keeps_the_counter_cost(self):
         """刻意不做的一件事：止损/减仓**不**跟着换分母。

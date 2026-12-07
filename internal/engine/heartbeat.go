@@ -44,6 +44,7 @@
 package engine
 
 import (
+	"log"
 	"time"
 
 	"quant-trading-v2/internal/combat_agent"
@@ -141,6 +142,7 @@ func (e *Engine) feedSignalHeartbeatGauge(now time.Time) {
 	tradingDay := data.IsTradingDay(now)
 	e.feedClosedDayPinnedGauge(now, tradingDay)
 	e.feedSellUndeliveredGauge(now)
+	e.feedTPBelowCostGauge(now)
 	if !data.IsActiveSession(now) || !tradingDay {
 		// 盘后/盘前/休市日：写 0 收案。本函数由 scoreCycle 顶部每轮调用（会话门禁之前），
 		// 所以这条收案一定会发生，不会把上午的读数留到晚上冒充故障。
@@ -271,4 +273,30 @@ func (e *Engine) feedSellUndeliveredGauge(now time.Time) {
 		return
 	}
 	metrics.SetGauge("sell_undelivered_today", int64(n))
+}
+
+// feedTPBelowCostGauge 喂 §HUANGTAI P6 量规 tp_below_cost_sell_today。
+//
+// 口径：当日 + 本账号的卖出腿里，signal_kind ∈ {take_profit, take_profit_clear} 且 realized_pnl<0
+// 的条数（判据在 store.SellLegsSummaryFor 一处，本函数只搬数——两处各判一套必漂移）。
+// 皇台事故（2026-12-07）的形状：止盈腿止出亏损，报表上却只显示"买入行少赚了点"。
+//
+// 为什么 uid 为空时**不写 0**：共享非实盘引擎的 uid 是空串，按它查必然零腿，
+// 写 0 会把某个真实盘账号刚喂上的读数盖掉（与 feedSellUndeliveredGauge 的"没资格盖"同纪律）。
+// English: feeds the tp_below_cost_sell_today gauge (today's TP legs that actually lost money).
+func (e *Engine) feedTPBelowCostGauge(now time.Time) {
+	e.mu.Lock()
+	rs := e.realStore
+	uid := e.userID
+	e.mu.Unlock()
+	if rs == nil || uid == "" {
+		return
+	}
+	sum, err := rs.SellLegsSummaryFor(uid, data.TradingDayDate(now))
+	if err != nil {
+		// 读失败不写 0：这条腿是"有没有亏钱"，读不到 ≠ 没亏（写 0 会让告警静默）。
+		log.Printf("[engine] §HUANGTAI P6 卖出腿汇总读取失败 user=%s: %v", uid, err)
+		return
+	}
+	metrics.SetGauge("tp_below_cost_sell_today", int64(sum.TPBelowCostLegs))
 }

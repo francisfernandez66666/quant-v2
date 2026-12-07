@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -279,6 +280,14 @@ func (c *Controller) AttachAudit(dir string) error {
 // English: display-name/canonical-key → canonical strategy key. Exported so the presentation side,
 // which only holds a strategy string, shares ONE membership table with the admission predicate.
 func StrategyKeyByDisplay(name string) string {
+	// §ADVICE-PER-ACCOUNT §3.3（2026-12-07）：因子/形态战法的显示名归一。
+	// 战法库里显示名是「因子战法#<candidate_id>」「形态战法#<id>」（research/apply.go），
+	// 而白名单/开关里存的是 `fac_<n>` / `pat_<n>` 规范键。旧实现对这两个显示名原样返回，
+	// 于是规范键、显示名、规则 ID 三键都不命中 ⇒ 日志报「因子战法#170 白名单外」——
+	// admin 自己也中招（与白名单内容无关，是归一化缺陷）。
+	if key := displayRuleKey(name); key != "" {
+		return key
+	}
 	switch combat_agent.NormalizeStrategyName(name) {
 	case "龙头":
 		return "dragon"
@@ -304,6 +313,33 @@ func StrategyKeyByDisplay(name string) string {
 		return "good_news_fade"
 	}
 	return name
+}
+
+// displayRuleRe 从「因子战法#170」这类显示名里抽出候选号。
+var displayRuleRe = regexp.MustCompile(`#(\d+)`)
+
+// displayRuleKey §ADVICE-PER-ACCOUNT §3.3：把「因子战法#N」「形态战法#N」映射到规范键
+// fac_N / pat_N；不是这两种前缀（或没有 #N）时返回空串，交给后续既有归一表处理。
+// 为什么只认这两个前缀：它们对应 research 落盘的两类库规则（fac_/pat_），
+// 而内置四形态/做空四战法走的是中文名（由 NormalizeStrategyName 处理）。
+func displayRuleKey(name string) string {
+	n := strings.TrimSpace(name)
+	idx := strings.Index(n, "#")
+	if idx <= 0 {
+		return ""
+	}
+	m := displayRuleRe.FindStringSubmatch(n[idx:])
+	if m == nil {
+		return ""
+	}
+	prefix := n[:idx]
+	switch {
+	case strings.Contains(prefix, "因子"):
+		return "fac_" + m[1]
+	case strings.Contains(prefix, "形态"):
+		return "pat_" + m[1]
+	}
+	return ""
 }
 
 // StrategyKeyOf 解析信号的规范战法键（白名单/探针统一键空间）：

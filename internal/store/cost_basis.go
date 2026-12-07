@@ -90,31 +90,68 @@ func WeightedCost(prevAmount float64, prevQty int, price, fee float64, qty int) 
 //     同一秒买卖交错时会把"先卖后买"重放成"先买后卖"，成本差一个费用腿且没有任何报错。
 //     编号必须按**数值**比：生产 fills 里 trade_id 长度 11/15/16 位并存（多券商/多批次），
 //     按 TEXT 比 "999…"(11 位) 会排到 "1050…"(15 位) 后面 ⇒ 定序又错了，且同样静默。
-func recomputeCostBasis(q rowQueryer, userID, tsCode string) (cost float64, heldQty int, ok bool, err error) {
-	rows, err := q.Query(`SELECT side, price, qty, COALESCE(fee,0) FROM fills
+//
+// CostBasisDetail §HUANGTAI P0（2026-12-07）：成本重放的**只读诊断**读数。
+//
+// 为什么需要它：皇台事故的根因是「fills 少了两笔成交」，而 RecomputeCostBasis 只会返回一个
+// "重放不出/股数对不上"的 ok=false，运维看不出**缺的是哪两笔**。这个结构把重放过程摊开：
+// 参与重放的成交笔数、买卖分家、最终股数/成本额，以及本次重放用到的成交编号清单——
+// 后者与券商导出的成交编号逐一比对，就能定位"哪几笔没进库"。
+//
+// 纪律：**不放宽 ok 条件**。qty<=0 或 amount<=0 时 OK 仍为 false，绝不编一个成本数。
+// English: read-only replay diagnostics — never loosens the ok condition, only exposes the trail.
+type CostBasisDetail struct {
+	Cost     float64 `json:"cost"`      // 重放出的每股成本（OK=false 时无意义）
+	HeldQty  int     `json:"held_qty"`  // 重放出的持仓股数
+	Amount   float64 `json:"amount"`    // 重放出的成本额（含买入费用）
+	OK       bool    `json:"ok"`        // 与 RecomputeCostBasis 的 ok 完全同源
+	FillRows int     `json:"fill_rows"` // 参与重放的成交行数（非法行已跳过）
+	BuyRows  int     `json:"buy_rows"`  // 其中买入行数
+	SellRows int     `json:"sell_rows"` // 其中卖出行数
+	// TradeIDs 本次重放用到的成交编号（去重、按重放顺序）。与券商导出的成交编号比对，
+	// 缺哪一笔一眼可见——这是"补齐成交"这一步的取证件。
+	TradeIDs []string `json:"trade_ids"`
+}
+
+// replayCostBasisDetailed 是重放算法的唯一实现体（recomputeCostBasis 只是它的薄包装）。
+//
+// 把「算成本」与「摊开过程」放在同一处，是为了让诊断读数与生产口径**不可能**漂成两套：
+// 诊断读到的股数/成本额，就是写口此刻会用到的那个数。多查一列 trade_id 只为留痕，
+// 不参与任何算术，也不改变排序（排序仍由 SQL 的 traded_at, CAST(trade_id AS INTEGER), id 决定）。
+func replayCostBasisDetailed(q rowQueryer, userID, tsCode string) (CostBasisDetail, error) {
+	var det CostBasisDetail
+	rows, err := q.Query(`SELECT side, price, qty, COALESCE(fee,0), COALESCE(trade_id,'') FROM fills
 		WHERE code = ? AND (user_id = '' OR user_id = ?) ORDER BY traded_at, CAST(trade_id AS INTEGER), id`, tsCode, userID)
 	if err != nil {
-		return 0, 0, false, err
+		return det, err
 	}
 	defer rows.Close()
 	qty := 0
 	amount := 0.0
+	seenTrade := map[string]bool{}
 	for rows.Next() {
-		var side string
+		var side, tradeID string
 		var price, fee float64
 		var q int
-		if err := rows.Scan(&side, &price, &q, &fee); err != nil {
-			return 0, 0, false, err
+		if err := rows.Scan(&side, &price, &q, &fee, &tradeID); err != nil {
+			return det, err
 		}
 		if q <= 0 || price <= 0 || math.IsNaN(price) {
 			continue
 		}
+		det.FillRows++
+		if tid := strings.TrimSpace(tradeID); tid != "" && !seenTrade[tid] {
+			seenTrade[tid] = true
+			det.TradeIDs = append(det.TradeIDs, tid)
+		}
 		s := strings.TrimSpace(side)
 		if s == "买入" || strings.EqualFold(s, "buy") {
+			det.BuyRows++
 			amount += price*float64(q) + fee
 			qty += q
 			continue
 		}
+		det.SellRows++
 		// 卖出：移动加权平均——单价不变，按比例扣减成本额。
 		if qty <= 0 {
 			continue
@@ -129,18 +166,36 @@ func recomputeCostBasis(q rowQueryer, userID, tsCode string) (cost float64, held
 		amount = per * float64(qty)
 	}
 	if err := rows.Err(); err != nil {
+		return det, err
+	}
+	det.HeldQty = qty
+	det.Amount = amount
+	if qty <= 0 || amount <= 0 {
+		return det, nil
+	}
+	det.Cost = amount / float64(qty)
+	det.OK = true
+	return det, nil
+}
+
+func recomputeCostBasis(q rowQueryer, userID, tsCode string) (cost float64, heldQty int, ok bool, err error) {
+	det, err := replayCostBasisDetailed(q, userID, tsCode)
+	if err != nil {
 		return 0, 0, false, err
 	}
-	if qty <= 0 || amount <= 0 {
-		return 0, 0, false, nil
-	}
-	return amount / float64(qty), qty, true, nil
+	return det.Cost, det.HeldQty, det.OK, nil
 }
 
 // RecomputeCostBasis 对外的重放入口（读面 / 巡检 / 测试用）。
 // 成交回报与对账在事务内走未导出的 recomputeCostBasis(tx, ...)，保证"本笔成交"被算进去。
 func (d *DB) RecomputeCostBasis(userID, tsCode string) (cost float64, heldQty int, ok bool, err error) {
 	return recomputeCostBasis(d.db, userID, tsCode)
+}
+
+// RecomputeCostBasisDetailed §HUANGTAI P0：重放诊断读数（只读）。写口口径与
+// RecomputeCostBasis 逐字同源（同一个 replayCostBasisDetailed），不产生第二份算法。
+func (d *DB) RecomputeCostBasisDetailed(userID, tsCode string) (CostBasisDetail, error) {
+	return replayCostBasisDetailed(d.db, userID, tsCode)
 }
 
 // ── 漂移巡检（§COST-BASIS 读数）──────────────────────────────────────────────

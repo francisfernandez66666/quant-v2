@@ -33,6 +33,13 @@ import subprocess
 import sys
 import time
 
+# §HUANGTAI §3.6：盒子 key 分配判据（与扇出/上行同一个真源）。同目录兄弟模块，
+# 补 sys.path 以支持"按文件 import"的用例。
+_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _HERE_DIR not in sys.path:
+    sys.path.insert(0, _HERE_DIR)
+from carrier_box_key import box_allocated as box_key_allocated
+
 BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
 DEFAULT_ACCOUNT_UID = "u_1785377969825355000"
@@ -790,6 +797,46 @@ def _tp_explicit_pct(qc, strategy):
     return value if value > 0 else None
 
 
+def _float_or_none(value):
+    """Best-effort float -> None when unusable (never fabricates a 0).
+
+    §HUANGTAI-TP-AUDIT-20261207: `cost` / `prev_close` / `limit_pct` all feed a
+    price gate. A fabricated 0 would silently disable (or invert) that gate, so
+    every conversion here is fail-closed instead of defaulting.
+    """
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if out != out or out in (float("inf"), float("-inf")):
+        return None
+    return out
+
+
+def _baked_limit_pct(params, code, name):
+    """Board band percent for this name, mirroring `assetclass.LimitPct` order.
+
+    §HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): the box must never grow a
+    second prefix table, so the cloud resolves the percent here and bakes ONE
+    number into `tp_plan[code].limit_pct`. Order matters: an ST ChiNext name is
+    a 5% band, so ST is checked BEFORE the board prefixes. The numeric source is
+    `assetclass.LimitPct` -> `data.LimitUpPctBands`; this function only reads the
+    already-baked `t_limit_pct_*` values (9.9/19.9/29.9/4.9).
+    """
+    text = str(name or "").upper()
+    for marker in (params.get("t_st_markers") or []):
+        if str(marker).upper() in text:
+            return _float_or_none(params.get("t_limit_pct_st"))
+    head = str(code or "")
+    for prefix in (params.get("t_bse_board_prefixes") or []):
+        if head.startswith(str(prefix)):
+            return _float_or_none(params.get("t_limit_pct_bse"))
+    for prefix in (params.get("t_wide_board_prefixes") or []):
+        if head.startswith(str(prefix)):
+            return _float_or_none(params.get("t_limit_pct_wide"))
+    return _float_or_none(params.get("t_limit_pct_main"))
+
+
 def bake_tp_plan(qc=None):
     """§TP-LADDER-20261124：把「每只持仓的止盈梯子起点」从云端真源烘进载体。
 
@@ -822,29 +869,55 @@ def bake_tp_plan(qc=None):
             print("HOTRELOAD_TP_PLAN_CONFIG_MISS %s" % repr(exc)[:80])
             qc = {}
 
+    # §HUANGTAI §3.6（owner 裁决 #7）：没有分配过盒子 key 的账号不烘计划。
+    # 与扇出/上行同一判据（accounts/<uid>/box_key.json）；兼容期缺文件即未分配。
+    if not box_key_allocated(ACCOUNT_UID, DATA_DIR):
+        print("HOTRELOAD_TP_PLAN_SKIP reason=no_box_key uid=%s" % ACCOUNT_UID)
+        return {}
+
+    # §HUANGTAI-TP-AUDIT-20261207 (owner ruling #4): a non-live account keeps its
+    # cost in the MANUAL book. The cloud must not replay fills for it, must not
+    # write `tp_plan.cost`, and must not bake `prev_close`/`limit_pct` (there is
+    # no box leg to consume them). An explicitly `enabled=false` account bakes
+    # NOTHING, so a stale plan from an earlier live period cannot leak through.
+    if isinstance(qc, dict) and qc.get("qmt") is not None:
+        if not bool((qc.get("qmt") or {}).get("enabled")):
+            print("HOTRELOAD_TP_PLAN_SKIP reason=not_live uid=%s" % ACCOUNT_UID)
+            return {}
+
     # ---- 1) 按成交重建「现在这一轮建仓」：开仓日、战法、Stage ----
     legs = {}
     try:
         import sqlite3
         conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
         try:
+            # §HUANGTAI-TP-AUDIT-20261207 (owner ruling #2): `fee` joins the replay
+            # so the baked `cost` is the SAME arithmetic as
+            # `store.replayCostBasisDetailed` (buy amount = price*qty + fee).
             cur = conn.execute(
-                "SELECT code, side, qty, traded_at, signal_id, price FROM fills "
+                "SELECT code, side, qty, traded_at, signal_id, price, "
+                "COALESCE(fee, 0) FROM fills "
                 "WHERE user_id=? ORDER BY traded_at, id", (ACCOUNT_UID,))
-            for code, side, qty, traded_at, signal_id, price in cur:
+            for code, side, qty, traded_at, signal_id, price, fee in cur:
                 c = norm(code)
                 if len(c) != 6 or not c.isdigit():
                     continue
-                st = legs.setdefault(c, {"net": 0, "open": None, "strategy": "",
-                                         "stage": 0, "open_price": None})
+                st = legs.setdefault(c, {"net": 0, "amount": 0.0, "open": None,
+                                         "strategy": "", "stage": 0,
+                                         "open_price": None})
                 try:
                     q = int(qty or 0)
                 except (TypeError, ValueError):
                     q = 0
                 if q <= 0:
                     continue
+                px = _float_or_none(price)
+                fe = _float_or_none(fee) or 0.0
                 if str(side) == "买入":
                     net_after = st["net"] + q
+                    # 加权成本：与 WeightedCost 同口径（含费、只加买入）。
+                    if px is not None and px > 0:
+                        st["amount"] = st["amount"] + px * q + fe
                     # D2 2026-11-25：段重置两条判据——
                     #   ① 净头寸从 0 起来（清仓后重建，原行为）；
                     #   ② 这笔买入本身就是当前头寸的主体（零头被打断）。
@@ -866,12 +939,16 @@ def bake_tp_plan(qc=None):
                     if st["net"] <= 0:
                         # 清仓：下一笔买入才算新一轮建仓，阶梯从 Stage 0 重来。
                         st["net"] = 0
+                        st["amount"] = 0.0
                         st["open"] = None
                         st["strategy"] = ""
                         st["stage"] = 0
                         st["open_price"] = None
-                    elif _leg_of_signal(signal_id) == "tp":
-                        st["stage"] = 1
+                    else:
+                        # 卖出：移动加权平均——单价不变，按比例扣减成本额。
+                        st["amount"] = st["amount"] * (float(st["net"]) / (st["net"] + q))
+                        if _leg_of_signal(signal_id) == "tp":
+                            st["stage"] = 1
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 — 库缺表/锁繁忙 → 空表，载体 fail-closed
@@ -908,7 +985,8 @@ def bake_tp_plan(qc=None):
             manual += 1
             out[code] = {"strategy": strategy, "open_date": open_day or "",
                          "stage": 0, "peak": round(highest, 4) if highest > 0 else None,
-                         "tp_pct": None, "manual": True, "open_price": None}
+                         "tp_pct": None, "manual": True, "open_price": None,
+                         "cost": None, "prev_close": None, "limit_pct": None}
             continue
         tp_pct = _tp_explicit_pct(qc, strategy) if strategy else None
         if tp_pct is None and strategy in TP_PCT_KNOB_BY_STRATEGY:
@@ -920,28 +998,55 @@ def bake_tp_plan(qc=None):
                 unknown += 1
                 print("HOTRELOAD_TP_PLAN_WARN key=%s strategy=%s code=%s" % (knob, strategy, code))
         peak = highest if highest > 0 else None
+        prev_close = None
+        limit_pct = None
         try:
             import sqlite3
             conn = sqlite3.connect("file:%s?mode=ro" % HOTRELOAD_DB, uri=True, timeout=5)
             try:
+                ts_code = _ts_code_of(code)
                 row = conn.execute(
                     "SELECT MAX(high) FROM daily WHERE ts_code=? AND trade_date>=? AND trade_date<=?",
-                    (_ts_code_of(code), open_day.replace("-", ""), today_dash.replace("-", ""))
+                    (ts_code, open_day.replace("-", ""), today_dash.replace("-", ""))
                 ).fetchone()
                 if row and row[0] is not None and float(row[0]) > 0:
                     daily_high = float(row[0])
                     peak = daily_high if peak is None else max(peak, daily_high)
+                # §HUANGTAI-TP-AUDIT-20261207 (owner ruling #1 level 2): the box
+                # clamps a sell limit against `prev_close * limit_pct`. Both are
+                # baked here so the box never needs a second prefix table. Only
+                # the most recent close BEFORE today counts (a today row would
+                # already include the move we are trying to bound).
+                if ts_code:
+                    pr = conn.execute(
+                        "SELECT close FROM daily WHERE ts_code=? AND trade_date<? "
+                        "ORDER BY trade_date DESC LIMIT 1", (ts_code, today)).fetchone()
+                    if pr and pr[0] is not None:
+                        prev_close = _float_or_none(pr[0])
+                    nm = conn.execute(
+                        "SELECT name FROM stocks WHERE ts_code=?", (ts_code,)).fetchone()
+                    limit_pct = _baked_limit_pct(tp_params, code,
+                                                 (nm[0] if nm else ""))
             finally:
                 conn.close()
         except Exception as exc:  # noqa: BLE001 — 峰值缺一条腿只影响阶梯宽容度
             print("HOTRELOAD_TP_PLAN_DAILY_MISS code=%s %s" % (code, repr(exc)[:60]))
+        cost = None
+        if st.get("net", 0) > 0 and st.get("amount", 0.0) > 0:
+            cost = st["amount"] / float(st["net"])
         out[code] = {"strategy": strategy, "open_date": open_day,
                      "stage": int(st.get("stage") or 0),
                      "peak": round(peak, 4) if peak else None,
                      "tp_pct": tp_pct, "manual": False,
                      # D2：段起点价（止盈 pnl 的分母）。缺则载体回落 position_cost。
                      "open_price": (round(float(st.get("open_price")), 4)
-                                    if st.get("open_price") else None)}
+                                    if st.get("open_price") else None),
+                     # §HUANGTAI-TP-AUDIT-20261207：成本以 fills 实时重放为准
+                     # （裁决 #2），回放值存在时载体不得再用首帧冻结值。
+                     "cost": round(cost, 6) if cost else None,
+                     # 限价三级降级的第 2/3 档原料（裁决 #1）。
+                     "prev_close": round(prev_close, 4) if prev_close else None,
+                     "limit_pct": limit_pct}
     print("HOTRELOAD_TP_PLAN n=%d manual=%d unknown_tp=%d day=%s" % (
         len(out), manual, unknown, today))
     return {today: out} if out else {}
@@ -1293,6 +1398,11 @@ def ssh_intraday_trigger(ver):
     （2026-11-27 现场：30 秒一轮、每轮 2 分钟烘焙、版本号涨到 v2063，盒子整天没收到）。"""
     key = os.environ.get("BOX_SSH_KEY", "/home/ubuntu/.ssh/win_admin")
     user = os.environ.get("BOX_SSH_USER", "57516")
+    # §HUANGTAI §3.6（owner 裁决 #7）：SSH 兜底腿的准入是"分配过盒子 key"，
+    # 不是"环境变量里碰巧有 host 映射"——后者缺映射时只 skip，下次有映射会自己跑回来。
+    if not box_key_allocated(ACCOUNT_UID, DATA_DIR):
+        print("HOTRELOAD_SSH_SKIP reason=no_box_key uid=%s" % ACCOUNT_UID)
+        return False, "no_box_key"
     # §POSITION-LAYER A1-8（2026-12-03）：按账号查 host map。
     # 先看 BOX_SSH_HOST_<uid>（fanout 用 env 继承，不需要落盘文件），
     # 没有映射才回落运营账号的 BOX_SSH_HOST；仍然为 None 表示"未纳管"，
@@ -2425,6 +2535,11 @@ def sync_live_daily():
 
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
+    # §HUANGTAI §3.6（owner 裁决 #7）：没有分配过盒子 key 的账号不烘焙、不下发。
+    # 判据与扇出/上行同一份（accounts/<uid>/box_key.json）；兼容期没有该文件即未分配。
+    if not box_key_allocated(ACCOUNT_UID, DATA_DIR):
+        print("HOTRELOAD_GZ_NO_BOX_KEY uid=%s" % ACCOUNT_UID)
+        return 0
     lock = open(HOTRELOAD_LOCK, "a+")
     try:
         try:

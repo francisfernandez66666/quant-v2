@@ -94,7 +94,7 @@ func TestFillsNameNeverAnchorsIdempotency(t *testing.T) {
 	settleSrc := readRepoFile(t, "settlement.go")
 
 	// ① 幂等/唯一锚索引：CREATE UNIQUE INDEX ... ON fills(...) 的每一条都不许带 name。
-	idxRe := regexp.MustCompile(`CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_[a-z_]* ON fills\(([^)]*)\)`)
+	idxRe := regexp.MustCompile(`CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_[a-z0-9_]* ON fills\(([^)]*)\)`)
 	legs := idxRe.FindAllStringSubmatch(storeSrc, -1)
 	if len(legs) < 3 {
 		t.Fatalf("§0929FILL-NAME 负锁读不到幂等锚定义（只匹配到 %d 条 idx_fills_* 唯一索引）——判据本身已失效", len(legs))
@@ -104,7 +104,9 @@ func TestFillsNameNeverAnchorsIdempotency(t *testing.T) {
 			t.Fatalf("§0929FILL-NAME 负锁：成交锚 %q 里出现了 name——券商名称是自由文本，绝不参与去重", m[1])
 		}
 		// 正向半锁：锚列必须仍是 order_id/traded_at/price/qty 或 trade_id 这两族之一。
-		if !strings.Contains(m[1], "trade_id") && m[1] != "order_id, traded_at, price, qty" {
+		if !strings.Contains(m[1], "trade_id") &&
+			m[1] != "order_id, traded_at, price, qty" &&
+			m[1] != "user_id, order_id, traded_at, price, qty" {
 			t.Fatalf("§0929FILL-NAME：成交唯一锚形状变了（%q），本锁需要按新锚形重读后再改", m[1])
 		}
 	}

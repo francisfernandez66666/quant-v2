@@ -507,11 +507,13 @@ type Engine struct {
 	// "待确认/被拦+原因"（§SIGNAL_CONTROLLER 裁决④：消息与下单解耦，全部翻转照常进消息、
 	// 带拦截原因，下单只走 pass）。每轮 dispatchLive 覆盖，读侧无锁竞态容忍（展示用途）。
 	liveDecisions map[string]signalctl.Decision
-	// disciplineTracker 实盘统一止盈止损纪律状态机（§统一纪律 B：pushRealAdvice 经 trading.Advise
-	// 注入）。pushRealAdvice 惰性初始化（避免 build 顺序耦合）；nil = 未接入纪律裁决。
-	// English: the live unified-discipline tracker (wired into trading.Advise by pushRealAdvice).
-	// Lazy-initialized in pushRealAdvice to avoid build-order coupling; nil = no discipline adjudication.
-	disciplineTracker *trading.DisciplineTracker
+	// disciplineTrackers 实盘统一止盈止损纪律状态机，**按账号分家**（§ADVICE-PER-ACCOUNT §3.1）。
+	// 键 = 账号 uid，值 = 该账号自己的探针+扳机状态机。旧实现是「一个引擎一份」（单字段
+	// disciplineTracker），共享引擎按成员循环推建议时会把 A 的止损/止盈探针状态算到 B 头上
+	// （串账）。改为 map 后每个成员各自一份，惰性初始化（避免 build 顺序耦合）。
+	// English: per-account unified-discipline trackers (keyed by uid). A single shared tracker would
+	// cross-contaminate probe/trigger state when one engine pushes advice for multiple members.
+	disciplineTrackers map[string]*trading.DisciplineTracker
 	// realTrimDone 实盘纪律减仓去重：code → 交易日（同一交易日只响应一次"减仓"裁决，
 	// 防纪律状态机每轮重放 ActionTrim 把仓位反复减半）。e.mu 保护。
 	// English: live discipline-trim dedup — code → trading day (at most one 减仓 per code per day, so the
@@ -1037,6 +1039,23 @@ func (e *Engine) memberIDs() []string {
 	}
 	// 无成员且无 userID（旧装配/e2e）：回退单 "" 账号，保持 ListFor("") 的全局语义
 	return []string{""}
+}
+
+// disciplineTrackerFor §ADVICE-PER-ACCOUNT §3.1：取该账号自己的统一纪律状态机（惰性初始化）。
+// 共享引擎按成员循环推建议时必须用这一处，绝不共用一个实例——否则 A 的止损探针状态会被
+// 算到 B 头上（串账）。空 uid 回退到一个固定的空串键，保持旧装配/ e2e 的单引擎行为。
+func (e *Engine) disciplineTrackerFor(uid string) *trading.DisciplineTracker {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.disciplineTrackers == nil {
+		e.disciplineTrackers = map[string]*trading.DisciplineTracker{}
+	}
+	dt := e.disciplineTrackers[uid]
+	if dt == nil {
+		dt = trading.NewDisciplineTracker()
+		e.disciplineTrackers[uid] = dt
+	}
+	return dt
 }
 
 // SetLiveOwnerID 由 registry 在构建实盘专属引擎时钉死归属账号；共享引擎保持空串。

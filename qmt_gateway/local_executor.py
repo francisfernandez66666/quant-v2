@@ -499,7 +499,7 @@ PARAMS = {
     'sig_shift_sl_cap_pts': 1,
     'sig_shift_sl_pts': 1,
     'sig_shift_tp_pts': 3,
-    'signal_codes': {'break_down': 'BD', 'double_bump': 'DB', 'dragon': 'D', 'dragon_return': 'DR', 'factor_composite': 'FC', 'good_news_fade': 'GN', 'high_churn': 'HC', 'leader_decay': 'LD', 'leader_decay_v2': 'LD1', 'pattern_template': 'PT', 'pullback_buy': 'PB', 'reduce_position': 'RD', 'stop_loss': 'SL', 'take_profit': 'TP', 'take_profit_clear': 'TT'},
+    'signal_codes': {'break_down': 'BD', 'double_bump': 'DB', 'dragon': 'D', 'dragon_return': 'DR', 'factor_composite': 'FC', 'good_news_fade': 'GN', 'high_churn': 'HC', 'leader_decay': 'LD', 'leader_decay_v2': 'LD1', 'pattern_template': 'PT', 'pullback_buy': 'PB', 'reduce_position': 'RD', 'stop_loss': 'SL', 'take_profit': 'TP', 'take_profit_clear': 'TT', 'take_profit_requote': 'TPR'},
     'signal_gone_cancel_sec': 0,
     'signal_price_exact_enabled': False,
     'single_stock_cap_pct': 35.0,
@@ -584,16 +584,22 @@ PARAMS = {
     't_wide_board_prefixes': ['30', '68'],
     'tier_red_default': 0.3,
     'tier_scales': {'Red': 0.3, 'Yellow': 0.6},
+    'tp_cost_gate_enabled': True,
     'tp_double_bump_take_profit_pct': 15,
     'tp_dragon_open_no_reseal_sec': 900,
     'tp_dragon_return_take_profit_pct': 25,
     'tp_dragon_take_profit_pct': 30,
+    'tp_fee_buffer_pct': 0.1,
     'tp_giveback_pp': 5,
     'tp_half_fraction': 0.5,
     'tp_ladder_enabled': True,
+    'tp_order_timeout_sec': 60,
     'tp_pct_base': 100.0,
     'tp_peak_arm_pct': 3,
     'tp_rebuy_block': True,
+    'tp_requote_code': 'TPR',
+    'tp_requote_max': 2,
+    'tp_sell_price_mode': 'line',
     'tp_stage_half': 1,
     'tp_trail_clear_retr_pct': 7,
     'tp_trail_clear_retr_pct_20cm': 10,
@@ -724,8 +730,8 @@ def execution_mode_from(path):
     return mode
 
 
-def build_remark(short_code, rule_tag="", sig_price=None):
-    """Compose the broker remark: <version>[-<rule tag>]-<signal short code>.
+def build_remark(short_code, rule_tag="", sig_price=None, limit_src=None, reason=None):
+    """Compose the broker remark: <version>[-<mid segments>]-<signal short code>.
 
     The version prefix makes the deployed artifact traceable; the short code
     makes it idempotent; the optional rule tag says WHICH library rule fired
@@ -736,6 +742,17 @@ def build_remark(short_code, rule_tag="", sig_price=None):
     because `short_code_from_remark` reads it with rsplit("-", 1)[-1] and that
     value is the idempotency key matched against the counter's ORDER table.
     Putting the tag in the middle keeps every existing reader working.
+
+    HUANGTAI-TP-AUDIT-20261207: two more MIDDLE evidence segments, both
+    optional and both dash-free so the last-segment rule is untouched:
+
+      * `l<source>` -- which leg produced the sell's limit band
+        (`instrument` / `tick_prev` / `baked_prev`); the counter echo is the
+        only durable proof of how a clamped order got its price;
+      * `r<reason>` -- why that particular order went out (`tp` / `rebound` /
+        `requote`), for the upstream shadow reconstruction.
+
+    With both absent the output is byte-identical to the previous version.
     """
     # ONE return (and one reference to the version constant) on purpose: build gate g4
     # proves "the version actually reaches the remark" by looking for that constant in
@@ -756,10 +773,32 @@ def build_remark(short_code, rule_tag="", sig_price=None):
             price_int = 0
         if price_int > 0:
             parts.append("p%d" % price_int)
+    if limit_src:
+        parts.append("l" + _remark_token(limit_src))
+    if reason:
+        parts.append("r" + _remark_token(reason))
     if rule_tag:
         parts.append(rule_tag)
     parts.append(short_code)
     return "-".join(parts)
+
+
+def _remark_token(text):
+    """ASCII, dash-free token for a remark middle segment (max 12 chars).
+
+    A dash inside a middle segment would split it into two, and any non-ASCII
+    would be mangled by the counter's GBK echo. Both failures would be silent,
+    so the token is normalised here rather than trusted at each call site.
+    """
+    out = []
+    for ch in str(text or ""):
+        if ch.isalnum() or ch == "_":
+            out.append(ch)
+        else:
+            out.append("_")
+        if len(out) >= 12:
+            break
+    return "".join(out)
 
 
 def sig_price_from_remark(remark):
@@ -1122,26 +1161,128 @@ def _tp_pnl_pct(params, cost, price):
 
 
 def _tp_cost_of(params, ctx):
-    """Cost denominator for the take-profit legs: baked open price, else counter.
+    """Cost denominator for the take-profit legs -- four levels, replay first.
 
-    Owner 2026-11-25 (D2): the ladder is rebuilt from the CURRENT accumulation
-    segment and bakes `open_price` alongside it, so P&L must be measured against
-    that price. A 100-share leftover from six weeks ago must not become the
-    denominator of today's position (live case: 000521 open_date 2026-10-12).
+    Owner ruling 2026-12-07 (#2): the TRUE basis is the weighted cost the cloud
+    replays from `fills` every round, baked into `tp_plan[code].cost`. The old
+    `tp_open_price` (the open price of the CURRENT accumulation segment) is
+    only a reference: on 000995 it made a 16.6934-cost position look profitable
+    at 16.53, and the Stage-0 leg sold half at a real loss.
+
+    Levels (first usable wins):
+      1. `tp_plan_cost` -- the replayed value baked this round (primary);
+      2. `position_cost` -- the counter's basis read this round, used ONLY when
+         it is >= the replayed value (a counter that reports LOW must never
+         loosen the gate; a higher, fee-inclusive value is safe);
+      3. `tp_open_price` -- first-buy anchor of the segment, fallback only;
+      4. none -- the caller abstains (fail-closed, never 0 or a made-up price).
 
     Only the two take-profit legs use this. rule_stop_loss / rule_reduce_position
-    keep `position_cost` (the counter's frozen basis, _basis_of) on purpose --
-    changing the stop ladder's denominator is a separate decision.
+    keep `position_cost` on purpose -- changing the stop ladder's denominator is
+    a separate decision.
     """
-    baked = ctx.get("tp_open_price")
-    if baked is not None:
+    zero = params["zero_amount"]
+    basis = None
+    replay = ctx.get("tp_plan_cost")
+    if replay is not None:
         try:
-            v = float(baked)
+            v = float(replay)
         except (TypeError, ValueError):
             v = None
-        if v is not None and v > params["zero_amount"]:
-            return v
-    return ctx.get("position_cost")
+        if v is not None and v > zero:
+            basis = v
+    counter = ctx.get("position_cost")
+    if counter is not None:
+        try:
+            c = float(counter)
+        except (TypeError, ValueError):
+            c = None
+        if c is not None and c > zero and (basis is None or c > basis):
+            basis = c
+    if basis is None:
+        baked = ctx.get("tp_open_price")
+        if baked is not None:
+            try:
+                b = float(baked)
+            except (TypeError, ValueError):
+                b = None
+            if b is not None and b > zero:
+                basis = b
+    return basis
+
+
+def _tp_cost_ok(params, ctx, cost, last):
+    """Cost gate: a take-profit sell must clear cost + the fee buffer.
+
+    Owner ruling 2026-12-07 (#5): "do not take profit below cost". The buffer
+    covers commission + stamp duty + transfer fee (about 0.08 points), so a
+    breakeven exit still pays the round trip instead of handing back the fees.
+
+    Returns `(allow, why)`. `why` is None when the price clears the floor,
+    "tp_below_cost" when the gate blocks the sell, and "tp_cost_gate_off" when
+    the gate is DISABLED and the price would have failed it -- that case still
+    sells (old behaviour) but the round summary names it, so "the gate is off"
+    is never mistaken for "the gate passed". A missing cost or price always
+    fails closed with "tp_below_cost".
+    """
+    if cost is None or last is None:
+        return False, "tp_below_cost"
+    floor = (float(cost) * (params["pct_scale"] + params["tp_fee_buffer_pct"])
+             / params["pct_scale"])
+    passed = float(last) > floor
+    if not params["tp_cost_gate_enabled"]:
+        return True, (None if passed else "tp_cost_gate_off")
+    return (passed, None if passed else "tp_below_cost")
+
+
+def _tp_order_price(params, ctx, line_price, basis):
+    """Sell limit price for the take-profit legs -- NEVER the tick.
+
+    Owner ruling 2026-12-07 (#2). The live defect: 000995 was sold at 16.53
+    while the line was 16.608, because the sell used `last_price` as the limit.
+    A tick is a print, not a price you may rest an order at: 002771's order was
+    rejected for exactly this (tick outside the day's limit band).
+
+    The price is the SHIFTED line, raised to the cost floor when the line sits
+    below it (the caller has already confirmed `last` clears the floor):
+
+      * mode "line":    max(line, basis * (1 + fee_buffer/100))
+      * mode "rebound": the same, and also at least the observation window's
+                        low plus `sell_confirm_rebound_pct` percent
+
+    Rounded to the tick size in the caller's favour (up for a sell) so the
+    order never lands a sub-cent below the floor. `last` is used ONLY to know
+    whether the leg may fire -- never as the price.
+    """
+    zero = params["zero_amount"]
+    scale = params["pct_scale"]
+    price = None
+    if line_price is not None:
+        try:
+            price = float(line_price)
+        except (TypeError, ValueError):
+            price = None
+    if basis is not None:
+        try:
+            floor = float(basis) * (scale + params["tp_fee_buffer_pct"]) / scale
+        except (TypeError, ValueError):
+            floor = None
+        if floor is not None and floor > zero:
+            if price is None or floor > price:
+                price = floor
+    if price is None:
+        return None
+    if params["tp_sell_price_mode"] == "rebound":
+        low = ctx.get("sell_obs_low")
+        if low is not None:
+            try:
+                reb = float(low) * (scale + params["sell_confirm_rebound_pct"]) / scale
+            except (TypeError, ValueError):
+                reb = None
+            if reb is not None and reb > price:
+                price = reb
+    return price
+
 
 
 def _tp_thresholds(params, symbol):
@@ -1365,6 +1506,16 @@ def rule_take_profit(params, ctx):
     pnl_now = _tp_pnl_pct(params, cost, last)
     if pnl_now is None or pnl_now <= params["zero_amount"]:
         return None
+    # HUANGTAI-TP-AUDIT-20261207 (owner ruling #5): never take profit below
+    # cost. The live case: 000995 was "taken profit" at 16.53 against a replayed
+    # cost of 16.6934 -- a real loss of -0.979% booked under a profit label.
+    # `_tp_cost_ok` compares the TICK against cost+fee buffer; the ORDER price
+    # is then built from the line by `_tp_order_price`, never from the tick.
+    allow, why = _tp_cost_ok(params, ctx, cost, last)
+    if why:
+        ctx["_tp_gate_reason"] = why
+    if not allow:
+        return None
     # SELL-LEG-GUARD 2026-12-01 (D-5): the ladder reads the SHIFTED lines. A
     # long signal raises the target and widens the peak-retrace band; a bearish
     # one does the opposite. With dir=0 these are the untouched baked values.
@@ -1373,6 +1524,7 @@ def rule_take_profit(params, ctx):
     if tp_pct is not None:
         if pnl_now < float(tp_pct):
             return None
+        line_price = float(cost) * (params["pct_scale"] + float(tp_pct)) / params["pct_scale"]
     else:
         peak_pnl = _tp_pnl_pct(params, cost, peak)
         retr = _tp_retr_pct(params, peak, last)
@@ -1383,11 +1535,15 @@ def rule_take_profit(params, ctx):
             return None
         if retr < half_retr:
             return None
+        line_price = float(peak) * (params["pct_scale"] - half_retr) / params["pct_scale"]
     # section HIGH-CHURN-FIX 13.1: pass sellable qty (context_for injects can_use_qty; None=unknown).
     half = _tp_half_qty(params, qty, ctx.get("can_use_qty"))
     if half is None:
         return None
-    return make_signal(params, ctx, "take_profit", "sell", None, last, qty=half)
+    price = _tp_order_price(params, ctx, line_price, cost)
+    if price is None:
+        return None
+    return make_signal(params, ctx, "take_profit", "sell", None, price, qty=half)
 
 
 def rule_take_profit_clear(params, ctx):
@@ -1429,6 +1585,15 @@ def rule_take_profit_clear(params, ctx):
     pnl_now = _tp_pnl_pct(params, cost, last)
     if pnl_now is None or pnl_now <= params["zero_amount"]:
         return None
+    # HUANGTAI-TP-AUDIT-20261207 (owner ruling #5): the trailing clear leg is a
+    # take-profit too, so it obeys the same "never below cost" gate. The dragon
+    # open-board leg above has already returned -- it is an exit-now action, not
+    # a profit-taking one (owner ruling 9), so it is never subject to this gate.
+    allow, why = _tp_cost_ok(params, ctx, cost, last)
+    if why:
+        ctx["_tp_gate_reason"] = why
+    if not allow:
+        return None
     if ctx.get("tp_stage") != params["tp_stage_half"]:
         return None
     lines = _shifted_lines(params, ctx)
@@ -1439,12 +1604,17 @@ def rule_take_profit_clear(params, ctx):
             return None
         if peak_pnl - pnl_now < lines["tp_giveback_pp"]:
             return None
+        line_price = (float(peak) - float(cost) * lines["tp_giveback_pp"] / params["pct_scale"])
     else:
         retr = _tp_retr_pct(params, peak, last)
         clear_retr = lines["clear_retr"]
         if retr is None or retr < clear_retr:
             return None
-    return make_signal(params, ctx, "take_profit_clear", "sell", None, last, qty=int(qty))
+        line_price = float(peak) * (params["pct_scale"] - clear_retr) / params["pct_scale"]
+    price = _tp_order_price(params, ctx, line_price, cost)
+    if price is None:
+        return None
+    return make_signal(params, ctx, "take_profit_clear", "sell", None, price, qty=int(qty))
 
 
 def rule_stop_loss(params, ctx):

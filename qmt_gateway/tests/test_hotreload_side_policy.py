@@ -37,6 +37,12 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         self.mod.SIDE_POLICY_DEFERRED = os.path.join(self.dir, "side_policy_urgent.deferred.json")
         self.mod.CARRIER_ACK_HISTORY = os.path.join(self.dir, "carrier_ack_history.jsonl")
         self.now = datetime.datetime(2026, 11, 24, 13, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+        # §HUANGTAI §3.6：烘焙入口的准入是"分配过盒子 key"（与扇出/上行同一判据）。
+        acct = os.path.join(self.dir, "accounts", self.mod.ACCOUNT_UID)
+        os.makedirs(acct, exist_ok=True)
+        with open(os.path.join(acct, "box_key.json"), "w", encoding="utf-8") as fh:
+            json.dump({"uid": self.mod.ACCOUNT_UID, "key_id": "k-test",
+                       "allocated_at": "2026-12-07T10:00:00Z"}, fh)
 
     def _rules_sizing(self):
         path = os.path.join(REPO, "qmt_gateway", "rules_sizing.py")
@@ -293,7 +299,7 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         self.mod._atomic_json(self.mod.SIDE_POLICY_LATEST, snap)
         version = "v180-20261124"
         account = os.path.join(self.dir, "accounts", self.mod.ACCOUNT_UID)
-        os.makedirs(account)
+        os.makedirs(account, exist_ok=True)
         self.mod._atomic_json(os.path.join(account, "carrier_manifest.json"),
                               {"strategy_version": version})
         with open(os.path.join(self.mod.PUB_DIR, "qmt_internal_strategy_%s.py" % version), "w") as fh:

@@ -1,7 +1,7 @@
 // factor_health_alert_test.go — §FACTOR-LIFECYCLE（2026-12-07）第 28 条告警规则锁。
 //
 // 三件必须同时成立（漏一件就是"加了规则没人知道 / 规则永远不触发 / 该进日汇总的进了必推"）：
-//  1. 规则条数与形状：28 条，第 28 条 `factor_health_stale`（ge 1 / 0s / p2）；
+//  1. 规则条数与形状：29 条（§HUANGTAI P6 起），第 28 条 `factor_health_stale`（ge 1 / 0s / p2）；
 //  2. 路由归属：走日汇总（周尺度趋势，持续状态不该每 30 分钟推一条）；
 //  3. 量规键名与规则 Metric 同源（写成 factor_health_staled 这种死规则不会有任何报错）。
 //
@@ -10,12 +10,12 @@ package metrics
 
 import "testing"
 
-// TestDefaultAlertRulesCount 规则总数与第 28 条形状（夹具 27→28 之后这里必须同批为 28）。
+// TestDefaultAlertRulesCount 规则总数与第 28 条形状（28→29 之后这里必须同批为 29）。
 // English: asserts 28 rules and the shape of the 28th.
 func TestDefaultAlertRulesCount(t *testing.T) {
 	rules := DefaultAlertRules()
-	if len(rules) != 28 {
-		t.Fatalf("告警规则应为 28 条（§FACTOR-LIFECYCLE 起），实际 %d 条", len(rules))
+	if len(rules) != 29 {
+		t.Fatalf("告警规则应为 29 条（§HUANGTAI P6 起），实际 %d 条", len(rules))
 	}
 	var hit *AlertRule
 	for i := range rules {

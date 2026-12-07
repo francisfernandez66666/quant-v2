@@ -1714,6 +1714,91 @@ def _instrument_limit_prices(ContextInfo, symbol):
     return tuple(out)
 
 
+def _limit_pct_of(plan):
+    """Baked board band percent for this name, or None when it cannot be known.
+
+    HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): the percent is NOT recomputed
+    on the box. The cloud bakes `tp_plan[code].limit_pct` (ST-first, picked from
+    the already-baked `t_limit_pct_*` table, whose numeric source is
+    `assetclass.LimitPct`) so this file only ever reads ONE number and never
+    grows a second prefix table. When the plan carries none, fall back to the
+    NARROWEST band (`t_limit_pct_st`, 4.9%): refusing to rest a wide-band order
+    is far cheaper than sending a board-invalid one (the 002771 direction).
+    """
+    if isinstance(plan, dict):
+        baked = _to_float(plan.get("limit_pct"), None)
+        if baked is not None and baked > 0.0:
+            return baked
+    narrow = _to_float(PARAMS.get("t_limit_pct_st"), None)
+    if narrow is not None and narrow > 0.0:
+        return narrow
+    return None
+
+
+def _clamp_sell_price(ContextInfo, symbol, price, ctx):
+    """Clamp a sell limit price into today's board band -> (price, source).
+
+    HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): three-level degrade, NOT
+    "unknown means don't sell":
+
+      1. `instrument`  -- exact UpStopPrice/DownStopPrice from the client;
+      2. `tick_prev`   -- tick.prev_close * baked limit_pct;
+      3. `baked_prev`  -- tp_plan[code].prev_close * baked limit_pct;
+      4. `none`        -- nothing usable: the caller refuses (sell_limit_unknown).
+
+    `source` travels into the round summary and the order remark so a later
+    rebuild can tell which leg produced the band. The clamp direction is
+    deliberate: a price outside the band is pulled to the boundary, never
+    rejected (only a completely unknowable band rejects).
+    """
+    p = _to_float(price, None)
+    if p is None or p <= 0.0:
+        return None, "none"
+    up = None
+    down = None
+    source = "instrument"
+    bounds = _instrument_limit_prices(ContextInfo, symbol)
+    if bounds:
+        up, down = bounds
+    else:
+        plan = _tp_plan_of(ctx.get("day") or "", symbol)
+        pct = _limit_pct_of(plan)
+        prev = _to_float(ctx.get("prev_close"), None)
+        source = "tick_prev"
+        if prev is None or prev <= 0.0:
+            prev = _to_float((plan or {}).get("prev_close"), None)
+            source = "baked_prev"
+        if prev is None or prev <= 0.0 or pct is None or pct <= 0.0:
+            return None, "none"
+        up = round(prev * (1.0 + pct / 100.0), 2)
+        down = round(prev * (1.0 - pct / 100.0), 2)
+    if up is None or down is None or up <= 0.0 or down <= 0.0:
+        return None, "none"
+    if p > up:
+        p = up
+    if p < down:
+        p = down
+    return round(p, 2), source
+
+
+def _tp_leg_of_short(short):
+    """'take_profit' / 'take_profit_clear' when `short` is that leg's code+code.
+
+    The requote code (`TPR`, owner ruling #3) maps to the SAME `take_profit`
+    leg on purpose: a requote is still the same ladder step, so it shares the
+    placement counter and never becomes a third leg. The Go side mirrors this
+    in `carrierTPLegOfShort`, otherwise a TPR fill would be unattributable.
+    """
+    codes = PARAMS.get("signal_codes") or {}
+    pairs = (("take_profit", "take_profit"), ("take_profit_clear", "take_profit_clear"),
+             ("take_profit_requote", "take_profit"))
+    for name, leg in pairs:
+        code = str(codes.get(name) or "")
+        if code and _short_is(short, code):
+            return leg
+    return ""
+
+
 def _pullback_limit_price(vwap, last_price, up=None, down=None):
     """VWAP minus the baked pullback pct, never above the last price.
 
@@ -2940,14 +3025,55 @@ def _tp_fired(day, symbol, orders):
     return False
 
 
+def _tp_filled(day, symbol, orders):
+    """Did a take-profit order for this code actually FILL today (traded > 0)?
+
+    HUANGTAI-TP-AUDIT-20261207 (owner ruling #3): the LADDER stage may only be
+    advanced by a confirmed fill. An accepted-but-unfilled take-profit -- still
+    resting, or stale-cancelled after `tp_order_timeout_sec` -- must not turn
+    the remaining position into Stage 1, otherwise the second half is sold at a
+    moment the owner never intended. `_tp_fired` stays the BUY-GATE leg and is
+    deliberately broader (ANY status, because owner ruling 7 blocks a same-day
+    re-buy from the second the order goes out).
+
+    Sources: this process's own fill memory (survives the counter row leaving
+    the snapshot) and the counter's ORDER rows (`traded` is the fill volume,
+    the same field `counter_codes` trusts). Day-keyed throughout.
+    """
+    mem = _STATE.get("tp_fill_mem") or {}
+    if (day, _bare(symbol)) in mem:
+        return True
+    codes = PARAMS.get("signal_codes") or {}
+    wanted = []
+    for name in ("take_profit", "take_profit_clear", "take_profit_requote"):
+        code = str(codes.get(name) or "")
+        if code:
+            wanted.append(code)
+    if not wanted:
+        return False
+    for row in orders or []:
+        if _bare(row.get("symbol")) != _bare(symbol):
+            continue
+        traded = _to_float(row.get("traded"), 0.0) or 0.0
+        if traded <= 0.0:
+            continue
+        for code in wanted:
+            if _short_is(row.get("short_code"), code):
+                return True
+    return False
+
+
 def _tp_stage_of(day, symbol, plan, orders):
     """0 = full position, 1 = half already sold (max of all three readings).
 
     Three sources, deliberately max()ed: the baked plan (survives a delivery),
-    this process's own memory (best latency) and the counter's own rows (the
-    durable proof). Reading LOW would sell a second half at the take-profit
+    this process's own fill memory (best latency) and the counter's own rows
+    (the durable proof). Reading LOW would sell a second half at the take-profit
     point; reading HIGH only defers the half sale to the next fresh position,
     so the conservative direction is unambiguous.
+
+    A placement that has NOT filled is intentionally absent from every source
+    here (`_tp_filled`, not `_tp_fired`): the ladder moves only on a fill.
     """
     stage = 0
     if isinstance(plan, dict):
@@ -2962,29 +3088,35 @@ def _tp_stage_of(day, symbol, plan, orders):
             stage = max(stage, int(remembered))
         except (TypeError, ValueError):
             pass
-    if _tp_fired(day, symbol, orders):
+    if _tp_filled(day, symbol, orders):
+        # A counter row proves the fill for this round; remember it so a later
+        # snapshot that no longer carries the row (the counter keeps a window)
+        # cannot demote the position back to Stage 0.
+        _STATE.setdefault("tp_fill_mem", {})[(day, _bare(symbol))] = True
         stage = max(stage, int(PARAMS.get("tp_stage_half") or 0))
     return stage
 
 
 def _tp_note_placed(day, symbol, short):
-    """Remember that the ladder fired here (cache only; the counter is proof).
+    """Remember that a TP order was PLACED here (cache only, never a stage move).
 
     Writes two things, both day-keyed so a stale day can never leak in:
 
-    * `tp_stage_mem` -- Stage 1 in session memory, so the SAME process does not
-      sell a second half before the plan is re-baked;
+    * `tp_pending` -- the placement is still waiting for a fill. Kept for the
+      readout only; it never promotes the ladder (see `_tp_filled`);
     * `tp_fired` -- the buy gate's memory leg (`_tp_fired`), which closes the
       seconds-long window where the counter's ORDER row does not exist yet and
       a same-round add could otherwise slip through.
+
+    HUANGTAI-TP-AUDIT-20261207: the Stage-1 write that used to live here moved
+    to `_tp_stage_of`'s fill-confirmed branch. An unfilled TP (the 000995 case:
+    order out, cancelled, never traded) must leave the position at Stage 0.
     """
     codes = PARAMS.get("signal_codes") or {}
-    half = int(PARAMS.get("tp_stage_half") or 0)
-    mem = _STATE.setdefault("tp_stage_mem", {})
     for name in ("take_profit", "take_profit_clear"):
         code = str(codes.get(name) or "")
         if code and _short_is(short, code):
-            mem[(day, _bare(symbol))] = half
+            _STATE.setdefault("tp_pending", {})[(day, _bare(symbol))] = short
             fired = _STATE.get("tp_fired")
             if not isinstance(fired, set):
                 fired = set()
@@ -4287,6 +4419,12 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         # stop_loss / reduce_position -- the two chains must keep separate
         # denominators, never overwrite one with the other.
         "tp_open_price": (tp_plan or {}).get("open_price") if isinstance(tp_plan, dict) else None,
+        # HUANGTAI-TP-AUDIT-20261207 (owner ruling #2): the replayed weighted
+        # cost baked into the plan is the PRIMARY take-profit denominator. The
+        # rule layer (`_tp_cost_of`) reads it first, then the counter's basis
+        # (only when HIGHER), then `tp_open_price` as a reference. No baked cost
+        # -> None, and the leg abstains instead of inventing a basis.
+        "tp_plan_cost": (tp_plan or {}).get("cost") if isinstance(tp_plan, dict) else None,
         "can_use_qty": held.get("can_use"),
         "available_cash": cash,
         "daily_buy_total": spent,
@@ -4891,7 +5029,12 @@ def _place(ContextInfo, signal):
     # stays last (idempotency) and the version stays first (self-proof). When the switch is
     # off the remark is byte-identical to the old one, so a failed probe rolls back by config.
     sig_price = float(signal["price"]) if PARAMS.get("signal_price_exact_enabled") else None
-    remark = build_remark(signal["short_code"], _rule_tag(signal), sig_price)
+    # HUANGTAI-TP-AUDIT-20261207: the middle evidence segments travel in the
+    # remark so a rebuild can tell which leg produced the band (`l<src>`) and
+    # why this order went out (`r<reason>`). Both are absent for every order
+    # that does not carry them, keeping those remarks byte-identical.
+    remark = build_remark(signal["short_code"], _rule_tag(signal), sig_price,
+                          signal.get("limit_source"), signal.get("remark_reason"))
     # PROBE (one day only): print the exact remark once so the box can compare it with what
     # the counter echoes back in the order/fill export. One line per process, never per order.
     if PARAMS.get("remark_probe_enabled") and not _STATE.get("remark_probe_done"):
@@ -5620,7 +5763,12 @@ def run_round(ContextInfo, moment):
 
     Never raises. A round that cannot see the counter places nothing.
     """
-    summary = {"placed": [], "skipped": [], "cancelled": [], "reason": ""}
+    summary = {"placed": [], "skipped": [], "cancelled": [], "reason": "",
+               # HUANGTAI-TP-AUDIT-20261207: take-profit sells that were
+               # suppressed (or, with the gate off, allowed) below cost. Kept
+               # apart from `skipped` so the histogram never inflates the
+               # suppression count with a sell that actually happened.
+               "below_cost": []}
     _STATE["cash_probe_done"] = False  # CASH-PROBE: allow one new candidate this round
     _STATE["round_moment"] = moment
     # 2026-11-13 P0: refuse the WHOLE round outside the two cash sessions.
@@ -5893,15 +6041,33 @@ def run_round(ContextInfo, moment):
                            ("take_profit_clear", rule_take_profit_clear),
                            ("take_profit", rule_take_profit)):
             hit = rule(PARAMS, ctx)
+            # HUANGTAI-TP-AUDIT-20261207 (owner ruling #5): the rule layer
+            # cannot append to the round summary, so it leaves the cost-gate
+            # verdict on the context. Pop it here and name it: a suppression
+            # that is not named reads as "nothing to sell" on the box log.
+            gate_why = ctx.pop("_tp_gate_reason", None)
             if not hit:
+                if gate_why:
+                    summary["below_cost"].append({"short": "", "reason": gate_why})
                 continue
             sell_hit = True
             seen_kinds.add(kind)
+            if gate_why:
+                summary["below_cost"].append({"short": hit["short_code"],
+                                              "reason": gate_why})
             if kind == "take_profit":
-                # Stage 0 fires at once: it sells HALF, and waiting on it only
-                # gives the peak away. (Old behaviour kept on purpose -- the
-                # observation window exists for full exits, not for a trim.)
-                signals = [(hit, "live")]
+                # HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): Stage 0 is no
+                # longer the one sell leg that skips the observation window.
+                # On 2026-12-07 09:35:35 a single tick at 16.53 sold 000995
+                # half a second after the line was crossed. It now waits out
+                # the same 2-round / 60-second / rebound window as every other
+                # full exit; `_confirm_sell` itself is unchanged.
+                if _confirm_sell(day, symbol, kind, now_ts, last):
+                    signals = [(hit, "live")]
+                else:
+                    bull = None
+                    summary["skipped"].append({"short": hit["short_code"],
+                                               "reason": _sell_pending_reason(day, symbol, kind)})
             elif kind == "take_profit_clear":
                 # TP-LADDER 2026-11-24: same window as the clear-out line --
                 # a retrace that is one tick deep must not dump the rest. The
@@ -6129,12 +6295,61 @@ def run_round(ContextInfo, moment):
                     signal = dict(signal)
                     signal["qty"] = clipped
                     signal["amount"] = round(clipped * (signal.get("price") or 0.0), 2)
+                # HUANGTAI-TP-AUDIT-20261207 (owner ruling #2): the rule layer
+                # only produces the SHIFTED line price. The board band is only
+                # readable here, where both `ContextInfo` and the tick exist, so
+                # every sell is clamped into today's [down, up] before it goes
+                # out. A tick is a print, not a price you may rest an order at:
+                # 000995 sold at 16.53 while the line was 16.608, and 002771
+                # was rejected for resting outside the band.
+                _clamped, _limit_src = _clamp_sell_price(
+                    ContextInfo, symbol, signal.get("price"), ctx)
+                if _clamped is None:
+                    summary["skipped"].append({"short": short, "reason": "sell_limit_unknown"})
+                    continue
+                if abs(_clamped - float(signal.get("price") or 0.0)) > 0.0001:
+                    signal = dict(signal)
+                    signal["price"] = _clamped
+                    signal["amount"] = round(
+                        float(signal.get("qty") or 0.0) * _clamped, 2)
+                signal["limit_source"] = _limit_src
+                # HUANGTAI-TP-AUDIT-20261207 (owner ruling #3): a take-profit
+                # half-sale that times out unfilled is re-placed under its own
+                # short code TPR, capped by `tp_requote_max`. The original TP
+                # order was already stale-cancelled (which cleared `sent`), so
+                # reaching here again for the SAME code means this is a requote.
+                # Stage is NOT advanced here -- only a confirmed fill does that
+                # (see `_tp_stage_of`), so an unfilled requote never turns the
+                # remaining position into Stage 1.
+                _tp_leg = _tp_leg_of_short(short)
+                if _tp_leg:
+                    # The remark carries WHY this order went out; only a
+                    # take-profit order has one of these reasons.
+                    _rebound_mode = str(PARAMS.get("tp_sell_price_mode") or "") == "rebound"
+                    signal["remark_reason"] = "rebound" if _rebound_mode else "tp"
+                _tp_pkey = (day, _bare(symbol))
+                _tp_places = int((_STATE.get("tp_place") or {}).get(_tp_pkey) or 0)
+                if _tp_leg == "take_profit" and _tp_places >= 1:
+                    _req_max = int(PARAMS.get("tp_requote_max") or 0)
+                    if _tp_places - 1 >= _req_max:
+                        summary["skipped"].append({"short": short,
+                                                   "reason": "tp_requote_exhausted"})
+                        continue
+                    _tpr = str(PARAMS.get("tp_requote_code") or "TPR")
+                    signal = dict(signal)
+                    signal["short_code"] = _tpr + _bare(symbol)
+                    signal["requote"] = _tp_places
+                    signal["remark_reason"] = "requote"
+                    short = signal["short_code"]
                 ok, why = _place(ContextInfo, signal)
                 if ok:
                     _STATE["sent"].add((day, symbol, short))
-                    # TP-LADDER: a fired half-sale promotes the position to
-                    # stage 1 in session memory, so the SAME process does not
-                    # sell a second half if the plan has not been re-baked yet.
+                    if _tp_leg == "take_profit":
+                        _STATE.setdefault("tp_place", {})[_tp_pkey] = _tp_places + 1
+                    # TP-LADDER: remember the placement so the buy gate blocks a
+                    # same-day re-buy from the second the order goes out. The
+                    # LADDER stage itself is advanced only on a confirmed fill
+                    # (`_tp_stage_of`), never by an accepted-but-unfilled order.
                     _tp_note_placed(day, symbol, short)
                     summary["placed"].append(short)
                 else:
@@ -6568,6 +6783,20 @@ def handlebar(ContextInfo):
         parts = sorted(counts.items())[:12]
         _log("round_skips total=%d %s" % (
             len(skips), " ".join("%s=%d" % (k, v) for k, v in parts)))
+    # HUANGTAI-TP-AUDIT-20261207: the cost gate's own readout. `tp_below_cost`
+    # means a take-profit trigger was REFUSED because the tick did not clear
+    # cost+fees; `tp_cost_gate_off` means the gate is off and a below-cost
+    # take-profit went through anyway. Both must be visible -- "no take-profit
+    # today" and "take-profit was blocked" are different facts on the box log.
+    below = summary.get("below_cost") or []
+    if below:
+        counts = {}
+        for row in below:
+            why = str((row or {}).get("reason") or "unknown")
+            counts[why] = counts.get(why, 0) + 1
+        parts = sorted(counts.items())[:12]
+        _log("round_below_cost total=%d %s" % (
+            len(below), " ".join("%s=%d" % (k, v) for k, v in parts)))
 
 
 if __name__ == "__main__":
