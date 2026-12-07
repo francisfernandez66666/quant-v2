@@ -21713,7 +21713,7 @@ fi
 grep_q "dayKey := data.TradingDayDate(time.Now())" SLT F || fail173 "引擎取当日快照的 day 不再与写入侧同源（节假日两侧算出不同 day＝永远查不到行）"
 # §ADVICE-COMPLETE（2026-12-04）：读面收窄到持仓码（按码查 + 空码不发 SQL），
 # 旧的全量读面 SignalDecisionsForDay 仍留在 store 给 /api/signals/decisions 用，这里只锁引擎侧。
-grep_q "realStore.SignalDecisionsForDayCodes(sendTo, dayKey, heldCodesForDecision)" SLT F || fail173 "当日定权快照没接进建议链（建议行永远没有股数）"
+grep_q "realStore.SignalDecisionsForDayCodes(uid, dayKey, heldCodesForDecision)" SLT F || fail173 "当日定权快照没接进建议链（建议行永远没有股数）"
 N_DEC_READ=$(grep -c "realStore.SignalDecisionsForDayCodes(" "$SL" || true)
 [ "${N_DEC_READ:-0}" = "1" ] || fail173 "打分循环里读快照应恰 1 处，实得 ${N_DEC_READ}（多读一处＝一轮两本时刻）"
 grep_q "Decisions: decisions," SLT F || fail173 "Advise 入参没带快照"
@@ -21883,7 +21883,8 @@ if grep_q 'adviceActionCancel' FILTER_BODY F; then
 	fail173 "战法过滤器开始认识撤单行（只许滤买入方向，这是 owner 裁过的不对称边界）"
 fi
 SLP=$(cat internal/engine/scoring_loop.go || true)
-grep_q 'CancelActions: ctrl.SweepActions(),' SLP F || fail173 "引擎不再把撤单动作喂给建议层（卡上的撤就成了摆设）"
+grep_q 'cancelActions = ctrl.SweepActions()' SLP F || fail173 "引擎不再把撤单动作喂给建议层（卡上的撤就成了摆设）"
+grep_q 'CancelActions: cancelActions,' SLP F || fail173 "撤单动作没有进建议载荷（卡上的撤成了摆设）"
 
 # ㉓ §TRADE-CARD 交易级提醒（四类全推 + 非交易级静默 + 执行留痕取代开关 + 做T 标注）
 CNT173=$((CNT173 + 1))
@@ -21898,7 +21899,7 @@ grep_q 'func (e *Engine) syncTradeLevelAlerts(' TCA F || fail173 "交易级提�
 grep_q 'if !tradeLevelAlertActions[a.Action] {' TCA F || fail173 "提醒不再按词表白名单过滤（不到交易级别也推＝把用户训练成忽略提醒）"
 grep_q 'return "【本进程未见证该动作，请核对当日委托】"' TCA F || fail173 "三态里的\"未见证\"不见了：没有留痕会被写成\"没下单\"，那是让人去手动补一笔已存在的委托"
 grep_q 'func (e *Engine) pushTradeLevelWithoutPositions(' TCA F || fail173 "空仓路径的投影腿不见了（撤单/做T 不需要持仓，空仓时也必须响）"
-grep_q 'e.pushTradeLevelWithoutPositions(sendTo, ctrl, sse)' SLP F || fail173 "pushRealAdvice 的空仓分支又不走交易级投影（建仓单被撤而屏上零字）"
+grep_q 'e.pushTradeLevelWithoutPositions(uid, ctrl, sse)' SLP F || fail173 "pushRealAdvice 的空仓分支又不走交易级投影（建仓单被撤而屏上零字）"
 grep_q '已自动%s %d股@%.2f' TCA F || fail173 "已受理态的正文不再报动作与量价（只说\"已触发\"就还是开关那句话的翻版）"
 if grep -rqE 'autoActive|WriteString\(" 【已触发自动卖出】' internal/engine/*.go internal/server/*.go; then
 	fail173 "按开关状态报结果的旧形态回潮了（autoActive 那个参数/那句\"已触发自动卖出\"）：风控拒掉的单也会被报成已执行"
