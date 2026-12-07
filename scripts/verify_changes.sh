@@ -37055,8 +37055,24 @@ body = s.split("def bake_tp_plan(", 1)[1].split("\ndef ", 1)[0]
 assert '"cost": None' in body, "手动仓（非实盘）的 cost 必须是 None，绝不重算"
 PY
 
+
+# ⑪ §7.3 日内优先级白名单：持仓成本/TP 线/观察窗 diff + manifest force_intraday。
+CNT314=$((CNT314 + 1))
+python3 - <<'PY' || fail314 "日内优先级白名单缺失（§314 ⑪）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+for token in ("def tp_intraday_snapshot(", "def tp_intraday_changed(",
+              "TP_INTRADAY_STATE", "force_intraday", "HOTRELOAD_TP_DIFF"):
+    assert token in s, token
+assert "bool(tp_changed) or bool(force_intraday)" in s, "新条件没进 intraday_priority"
+# 负锁：peak/prev_close 不许进白名单（每天变 ⇒ 每次烘焙都重启盒子）。
+body = s.split("TP_INTRADAY_ROW_KEYS = (", 1)[1].split(")", 1)[0]
+assert "peak" not in body and "prev_close" not in body and "limit_pct" not in body
+PY
+CNT314=$((CNT314 + 1))
+{ python3 -m pytest qmt_gateway/tests/test_hotreload_tp_plan.py -q >/dev/null 2>&1; } || fail314 "日内优先级行为腿红（§314 ⑪）"
 [ "${B314_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §314 §ADVICE-PER-ACCOUNT 锁通过（按 uid 分家 / 读面不回落 / 显示名归一 / box_allocated 单点与三处收口，累计判定点 ${CNT314}）"
+echo "ok - §314 §ADVICE-PER-ACCOUNT 锁通过（按 uid 分家 / 读面不回落 / 显示名归一 / box_allocated 单点与三处收口+日内优先级白名单，累计判定点 ${CNT314}）"
 
 echo "==> 全部通过"
 echo ""

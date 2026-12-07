@@ -156,6 +156,14 @@ APPLIED = os.path.join(DATA_DIR, "applied_factors.json")
 SIGNALS_TODAY = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "signals_today.json")
 # §INTRADAY-BUYSIG：上次**发布**时的 buy 信号集合（差分基准；发布腿写回）。
 BUY_STATE_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "buy_signals_state.json")
+# §HUANGTAI P1（2026-12-07）：持仓票的成本/TP 线/观察窗参数的上次发布快照。
+# 只存"会改变卖出决策"的键（不含 peak/prev_close：它们每天/每轮都会变，算进去＝
+# 每个整点都 intraday_priority=true，而一次投递＝盒子客户端一次有序重启）。
+TP_INTRADAY_STATE = os.path.join(DATA_DIR, "carrier_tp_plan_state_%s.json" % ACCOUNT_UID)
+TP_INTRADAY_ROW_KEYS = ("cost", "tp_pct", "stage", "open_price", "manual")
+TP_INTRADAY_WINDOW_KEYS = ("sell_confirm_rounds", "sell_confirm_sec",
+                           "sell_confirm_rebound_pct", "tp_sell_price_mode",
+                           "tp_cost_gate_enabled", "tp_fee_buffer_pct")
 if not os.path.exists(SIGNALS_TODAY):
     SIGNALS_TODAY = os.path.join(DATA_DIR, "signals_today.json")
 # §NEWS-GATE 2026-11-12（R10/R11/R12）：脑侧资讯闸快照——烘焙唯一真源（取代旧
@@ -1050,6 +1058,31 @@ def bake_tp_plan(qc=None):
     print("HOTRELOAD_TP_PLAN n=%d manual=%d unknown_tp=%d day=%s" % (
         len(out), manual, unknown, today))
     return {today: out} if out else {}
+
+
+def tp_intraday_snapshot(tp_plan, tp_params):
+    """§HUANGTAI P1：持仓票的成本/TP 线/观察窗参数快照（intraday_priority 白名单）。
+
+    `cost` 随 fills 重放变（补录/新成交）；`tp_pct/stage/open_price/manual` 是阶梯静态口径；
+    窗口参数来自烘参。`peak`/`prev_close`/`limit_pct` **刻意排除**：它们每天/每轮都变，
+    算进 diff 会让每次积分烘焙都成为"盘中优先投递"，而一次投递＝客户端一次有序重启。
+    """
+    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+    rows = ((tp_plan or {}).get(today) or {}) if isinstance(tp_plan, dict) else {}
+    snap = {}
+    for code, row in rows.items():
+        if isinstance(row, dict):
+            snap[str(code)] = {k: row.get(k) for k in TP_INTRADAY_ROW_KEYS}
+    window = {k: (tp_params or {}).get(k) for k in TP_INTRADAY_WINDOW_KEYS}
+    return {"rows": snap, "window": window}
+
+
+def tp_intraday_changed(tp_plan, tp_params, prev):
+    """上一份发布快照与本次是否不同；没有快照（首次）不据此置 intraday。"""
+    cur = tp_intraday_snapshot(tp_plan, tp_params)
+    if not isinstance(prev, dict) or not prev:
+        return False, cur
+    return (prev.get("rows") != cur["rows"] or prev.get("window") != cur["window"]), cur
 
 
 def tp_plan_digest(tp_plan):
@@ -2382,6 +2415,25 @@ def _main_impl():
     print("HOTRELOAD_BUY_DIFF now=%d prev=%d new=%d %s" % (
         len(buys_now), len(buys_prev), len(new_buys), ",".join(new_buys[:12])))
 
+    # §HUANGTAI P1（2026-12-07 §7.3）：持仓票的成本/TP 线/观察窗参数 diff 命中 ⇒
+    # intraday_priority=true；manifest `force_intraday=true` 也放行。原有
+    # new_buys/reversal/flow/side 四档不变；盒子端 `intraday_skip_no_priority` 闸不放宽。
+    try:
+        prev_tp_state = _read_json(TP_INTRADAY_STATE, {}) or {}
+    except (OSError, ValueError):
+        prev_tp_state = {}
+    tp_changed, tp_state_now = tp_intraday_changed(
+        tp_plan, (doc2.get("params") or {}), prev_tp_state)
+    try:
+        prev_manifest = _read_json(os.path.join(
+            DATA_DIR, "accounts", ACCOUNT_UID, "carrier_manifest.json"), {}) or {}
+    except (OSError, ValueError):
+        prev_manifest = {}
+    force_intraday = bool(isinstance(prev_manifest, dict)
+                          and prev_manifest.get("force_intraday"))
+    print("HOTRELOAD_TP_DIFF changed=%d force=%d held=%d" % (
+        int(tp_changed), int(force_intraday), len((tp_state_now.get("rows") or {}))))
+
     # 3) 版本号 +1 自动 bump（vNN-YYYYMMDD）。§VER-COLLISION-20261112：out_dir 里
     # 历史产物会按字典序被 sorted()[-1] 错拿（v18>v17 ⇒ 11-12 实锤 pool=600 新产物
     # 被丢、发布的还是旧 v18 文件——AGENTS「11-11 v14/v15/v17 混名事故」的代码位置）。
@@ -2437,7 +2489,8 @@ def _main_impl():
             "version": ver, "sha": sha_art, "art_path": art_path,
             "state_sha": sha, "buys": sorted(buys_now),
             "intraday": bool(reversal_events) or bool(new_buys)
-            or bool(flow_changed) or bool(side_changed),
+            or bool(flow_changed) or bool(side_changed)
+            or bool(tp_changed) or bool(force_intraday),
             "reversal": bool(reversal_events), "side_request": side_request,
         })
         print("HOTRELOAD_GZ_BAKED_ONLY version=%s sha=%s pending=%s" % (
@@ -2445,7 +2498,13 @@ def _main_impl():
         return 0
     publish_carrier(art_path, ver, sha_art,
                     bool(reversal_events) or bool(new_buys)
-                    or bool(flow_changed) or bool(side_changed))
+                    or bool(flow_changed) or bool(side_changed)
+                    or bool(tp_changed) or bool(force_intraday))
+    # 发布成功才推进持仓参数快照（bake-only / 失败轮不推进，下一轮仍能识别 diff）。
+    try:
+        _atomic_json(TP_INTRADAY_STATE, tp_state_now)
+    except OSError as exc:
+        print("HOTRELOAD_TP_STATE_FAIL %s" % type(exc).__name__)
     # §INTRADAY-BUYSIG：发布腿才推进 buy 信号基准（NOTHING_TO_DO 轮绝不写，
     # 否则新信号被一次空轮消费、永远到不了盘中班次）。
     try:

@@ -267,3 +267,42 @@ class TestRetiredParamKeys(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TpIntradayDiffTest(unittest.TestCase):
+    """§HUANGTAI §7.3：intraday_priority 的持仓参数白名单。
+
+    只有"会改变卖出决策"的键参与 diff：成本/止盈点/阶段/段起点/手工标记 + 观察窗参数。
+    peak/prev_close/limit_pct 每天或每轮都变，算进去会让每次积分烘焙都重启盒子客户端。
+    """
+
+    def _snap(self, **row):
+        base = {"cost": 10.0, "tp_pct": None, "stage": 0, "open_price": 10.0,
+                "manual": False, "peak": 11.0, "prev_close": 9.0, "limit_pct": 9.9}
+        base.update(row)
+        plan = {TODAY: {"600519": base}}
+        params = {"sell_confirm_rounds": 2, "sell_confirm_sec": 60,
+                  "sell_confirm_rebound_pct": 0.7, "tp_sell_price_mode": "line",
+                  "tp_cost_gate_enabled": True, "tp_fee_buffer_pct": 0.1}
+        return plan, params
+
+    def test_first_snapshot_does_not_force_intraday(self):
+        plan, params = self._snap()
+        changed, snap = hr.tp_intraday_changed(plan, params, {})
+        self.assertFalse(changed)
+        self.assertIn("600519", snap["rows"])
+
+    def test_cost_or_window_change_forces_intraday(self):
+        plan, params = self._snap()
+        _, snap = hr.tp_intraday_changed(plan, params, {})
+        p2, params2 = self._snap(cost=10.5)
+        self.assertTrue(hr.tp_intraday_changed(p2, params2, snap)[0])
+        params3 = dict(params, sell_confirm_rounds=3)
+        self.assertTrue(hr.tp_intraday_changed(plan, params3, snap)[0])
+
+    def test_peak_and_prev_close_are_excluded(self):
+        plan, params = self._snap()
+        _, snap = hr.tp_intraday_changed(plan, params, {})
+        p2, _ = self._snap(peak=99.0, prev_close=1.0, limit_pct=4.9)
+        self.assertFalse(hr.tp_intraday_changed(p2, params, snap)[0],
+                         "daily-moving keys must not force an intraday client restart")
