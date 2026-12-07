@@ -73,7 +73,7 @@ func main() {
 	case "scan-depth":
 		cmdScanDepth(db, args[1:])
 	case "discover-factors":
-		cmdDiscoverFactors(db, args[1:])
+		cmdDiscoverFactors(db, filepath.Dir(*dbPath), args[1:])
 	case "discover-patterns":
 		cmdDiscoverPatterns(db, args[1:])
 	case "sector-rebuild":

@@ -49,7 +49,7 @@ func cmdRunTask(db *store.DB, dbPath string, args []string) {
 	// 按任务类型分发到对应子命令，payload 中的参数统一转换为 CLI 参数串。
 	switch tk.Type {
 	case store.TaskDiscoverFactors:
-		cmdDiscoverFactors(db, payloadArgs(p,
+		cmdDiscoverFactors(db, dataDirOf(dbPath), payloadArgs(p,
 			"start", "end", "h", "min-stocks", "max-factors", "split",
 			"min-ir", "min-days", "min-gen-t", "metric", "factors", "codes",
 			"pool", "top-n", "dedup-jaccard", "guard-strong", "guard-weak",

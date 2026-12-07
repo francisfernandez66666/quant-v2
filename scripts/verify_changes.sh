@@ -36760,6 +36760,46 @@ PY
 CNT313=$((CNT313 + 1))
 grep -qF '"vag-llm"' cmd/research/runtask.go || fail313 "LLM 开关未进 run-task 白名单（§313 ⑨）"
 
+# ⑩ VaGCheck 真消费 AllowLLM + Reviewer（按函数体抽：只加字段不消费＝空转开关，这条会红）
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "AllowLLM/Reviewer 未被 VaGCheck 消费（空转开关）（§313 ⑩）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/vag.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func VaGCheck("); b = c[st:]
+assert "meta.AllowLLM" in b and "meta.Reviewer" in b, "VaGCheck 没消费 AllowLLM/Reviewer（空转）"
+assert ".Review(" in b, "VaGCheck 没调用 reviewer.Review"
+assert "语义LLM" in b, "LLM 否决必须与规则语义区分（Reason=语义LLM）"
+PY
+
+# ⑪ LLM 后端文件 + 装配在册（NewLLMReviewer / Review / buildVaGReviewer 经权威链解析）
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "LLM 后端或装配缺席（§313 ⑪）"
+import pathlib
+vl = pathlib.Path("internal/research/vag_llm.go").read_text(encoding="utf-8")
+assert "func NewLLMReviewer(" in vl, "缺 NewLLMReviewer"
+assert "func (r *LLMReviewer) Review(" in vl, "LLMReviewer 未实现 Review"
+assert "type VaGLLMReviewer interface" in pathlib.Path("internal/research/vag.go").read_text(encoding="utf-8"), "缺 VaGLLMReviewer 接口"
+setup = pathlib.Path("cmd/research/vag_llm_setup.go").read_text(encoding="utf-8")
+assert "func buildVaGReviewer(" in setup, "缺 buildVaGReviewer"
+assert "llmcfg.Resolve(" in setup and "llm.New(" in setup, "装配未走权威 LLM 配置链"
+assert "buildVaGReviewer(" in pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8"), "发现流程没调 buildVaGReviewer"
+PY
+
+# ⑫ 行为腿（存在性 + 真跑：消费/默认不调/规则闸门后/缓存/解析/fail-open）
+CNT313=$((CNT313 + 1))
+{ go test ./internal/research -list 'TestVaGCheckLLMDowngrade|TestVaGCheckLLMDisabledNotCalled|TestVaGCheckLLMOnlyAfterRuleGates|TestVaGCheckLLMFailOpen|TestVaGCheckLLMPass|TestLLMReviewerCache|TestLLMReviewerNilAlwaysPass|TestLLMReviewerErrorReturnsFailOpen|TestParseVaGLLMVerdict|TestSanitizeVaGReason' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestVaGCheckLLMDowngrade|TestVaGCheckLLMDisabledNotCalled|TestVaGCheckLLMOnlyAfterRuleGates|TestVaGCheckLLMFailOpen|TestVaGCheckLLMPass|TestLLMReviewerCache|TestLLMReviewerNilAlwaysPass|TestLLMReviewerErrorReturnsFailOpen|TestParseVaGLLMVerdict|TestSanitizeVaGReason' -count=1 >/dev/null 2>&1; } || fail313 "LLM 复核行为腿红（§313 ⑫）"
+
+# ⑬ fail-open 负锁：出错必须视为通过（返回 true）且不缓存错误，否则 LLM 抖动会清空候选池
+CNT313=$((CNT313 + 1))
+python3 - <<'PY' || fail313 "LLM 出错未 fail-open（会把候选池打空）（§313 ⑬）"
+import pathlib
+vl = pathlib.Path("internal/research/vag_llm.go").read_text(encoding="utf-8")
+assert 'return true, "", err' in vl, "Review 出错必须返回 (true, \"\", err)（fail-open）"
+assert "不缓存错误" in vl or "don't cache" in vl.lower() or "不缓存" in vl, "错误不得缓存"
+vg = pathlib.Path("internal/research/vag.go").read_text(encoding="utf-8")
+assert "fail-open" in vg, "VaGCheck 的 err 分支必须显式 fail-open（记录但不否决）"
+PY
+
 [ "${B313_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §313 §VAG 锁通过（累计判定点 ${CNT313}）"
 echo ""

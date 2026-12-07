@@ -16,6 +16,7 @@
 package research
 
 import (
+	"log"
 	"math"
 
 	"quant-trading-v2/internal/factor"
@@ -35,15 +36,34 @@ type VaGMeta struct {
 	InsampleIR  float64
 	OutsampleIR float64
 	AllowLLM    bool
+	// Reviewer 语义复核后端（§VAG-GATE-LLM 2026-12-07）。只在 AllowLLM 为真且三道规则闸门
+	// **全过**时才调用——避免把 LLM 预算浪费在结构/行为/语义规则已否决的组合上。nil 表示
+	// 不接外部依赖（纯规则，默认路径逐字节不变）。复核**只降档不翻盘**：不过只把 Semantic
+	// 置 false、Reason 标 "语义LLM"，绝不改 PassGuard。出错走 fail-open（视为通过并记录），
+	// 绝不因 LLM 抖动把候选池打空。
+	// English: optional LLM semantic reviewer, consulted only when AllowLLM is set and all rule
+	// gates pass. nil = no external dependency (pure-rule default, byte-identical). Downgrade-only;
+	// errors fail open.
+	Reviewer VaGLLMReviewer
+}
+
+// VaGLLMReviewer 语义复核后端接口（由 internal/research 的 LLMReviewer 实现；测试可注入 fake）。
+// Review 返回 (通过, 理由, 错误)；错误时调用方 fail-open（视为通过）。
+// English: semantic reviewer backend; returns (pass, reason, err); errors fail open.
+type VaGLLMReviewer interface {
+	Review(combo []string, dirs map[string]int, weights map[string]float64) (bool, string, error)
 }
 
 // VaGVerdict 三道闸门的结论。Reason 为空表示全过。
-// English: VaG verdict; empty Reason means all three gates passed.
+// LLMReason 是 LLM 语义复核给出的具体理由（仅 Reason=="语义LLM" 时非空）。
+// English: VaG verdict; empty Reason means all three gates passed. LLMReason carries the reviewer's
+// specific rationale when Reason=="语义LLM".
 type VaGVerdict struct {
 	Structural bool
 	Behavioral bool
 	Semantic   bool
 	Reason     string
+	LLMReason  string
 }
 
 // conflictRule 语义冲突规则：A/B 两类因子的冲突形态由 SameDir 区分。
@@ -143,6 +163,24 @@ func VaGCheck(combo []string, dirs map[string]int, weights map[string]float64, m
 		v.Semantic = false
 	}
 
+	// —— LLM 语义复核（§VAG-GATE-LLM，默认关） ——
+	// 只有 AllowLLM 且**三道规则闸门全过**时才调用：规则已否决的组合不再花 LLM 预算。
+	// 复核不过只把 Semantic 置 false 并标 "语义LLM"（不是规则表那条 "语义"），
+	// 具体理由进 LLMReason 供候选 reason 展示。err≠nil 走 fail-open（视为通过并记录）。
+	// English: LLM semantic review only when enabled and all rule gates pass; downgrade-only;
+	// errors fail open so a flaky provider never empties the candidate pool.
+	llmDenied := false
+	if meta.AllowLLM && meta.Reviewer != nil && v.Structural && v.Behavioral && v.Semantic {
+		ok, why, err := meta.Reviewer.Review(combo, dirs, weights)
+		switch {
+		case err != nil:
+			log.Printf("[VaG-LLM] 语义复核跳过（fail-open 视为通过）: %v", err)
+		case !ok:
+			llmDenied = true
+			v.LLMReason = sanitizeVaGReason(why)
+		}
+	}
+
 	// Reason 只记录第一道未过的闸门，供调用方拼 `[VaG-结构/行为/语义]` 前缀。
 	switch {
 	case !v.Structural:
@@ -151,6 +189,9 @@ func VaGCheck(combo []string, dirs map[string]int, weights map[string]float64, m
 		v.Reason = "行为"
 	case !v.Semantic:
 		v.Reason = "语义"
+	case llmDenied:
+		v.Semantic = false
+		v.Reason = "语义LLM"
 	}
 	return v
 }

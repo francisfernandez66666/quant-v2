@@ -774,7 +774,7 @@ func defaultFactorPool() string {
 // English: E2/E3 factor-strategy discovery — greedy forward subset selection over the full factor
 // pool, weight optimization, train/test split + reverse-extension validation, saving a kind="factor"
 // candidate for approval.
-func cmdDiscoverFactors(db *store.DB, args []string) {
+func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 	fs := flag.NewFlagSet("discover-factors", flag.ExitOnError)
 	start := fs.String("start", "20200101", "起始日期 YYYYMMDD")
 	end := fs.String("end", cntime.DayCompactOf(time.Now()), "结束日期 YYYYMMDD")
@@ -824,6 +824,14 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 	// §VAG-GATE 2026-12-07：语义闸门是否允许调用 LLM（默认关，纯规则表足够；开之前要评估时延）。
 	vagLLM := fs.Bool("vag-llm", false, "VaG 语义闸门是否调用 LLM（默认关）")
 	fs.Parse(args)
+
+	// §VAG-GATE-LLM 2026-12-07：只在 --vag-llm 时装配 LLM 复核后端；无密钥/初始化失败则
+	// 返回 nil（VaG 退回纯规则，fail-open 不阻断发现）。纯规则默认路径不碰网络。
+	// English: assemble the LLM reviewer only when --vag-llm; nil falls back to pure-rule VaG.
+	var vagReviewer research.VaGLLMReviewer
+	if *vagLLM {
+		vagReviewer = buildVaGReviewer(dataDir)
+	}
 
 	codes, err := db.StockCodes()
 	if *codesFile != "" {
@@ -1077,11 +1085,18 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 		vg := research.VaGCheck(res.Factors, res.Directions, res.Weights, research.VaGMeta{
 			MaxFactors: *maxFactors, Trig70: res.Trig70, TrigDays: res.TrigDays,
 			InsampleIR: res.InsampleIR, OutsampleIR: res.OutsampleIR, AllowLLM: *vagLLM,
+			Reviewer: vagReviewer,
 		})
 		res.VaG = vg
 		if vg.Reason != "" {
 			tier = "weak"
 			reason = "[VaG-" + vg.Reason + "] " + reason
+			// LLM 语义复核给出的具体理由（仅 Reason=="语义LLM" 时非空）随 reason 落库，
+			// 审批页能直接看到模型判它不自洽的理由，而不是只有一个"语义LLM"标签。
+			// English: surface the reviewer's specific rationale for the semantic-LLM downgrade.
+			if vg.LLMReason != "" {
+				reason += "（LLM复核: " + vg.LLMReason + "）"
+			}
 		}
 		id, err := db.SaveCandidate(&store.Candidate{
 			Kind: "factor", Status: store.CandProposed, Guard: tier, Params: string(params),
