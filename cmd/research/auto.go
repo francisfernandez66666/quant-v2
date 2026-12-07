@@ -1018,7 +1018,7 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 		// C4 参数快照：精确复现审批战法的全量参数 JSON。
 		// §RFIX-2 dir_fit 标记：候选方向为样本内符号拟合（dirOfCat 先验 + IS 带符号 IR 裁决），
 		// 供审计复现时区分新旧口径。
-		params, _ := json.Marshal(map[string]any{
+		paramMap := map[string]any{
 			"start": *start, "end": *end, "h": *h, "variant": i + 1, "top_n": *topN,
 			"pool": *pool, "min_stocks": *minStocks, "max_factors": *maxFactors,
 			"split": *split, "min_ir": *minIR, "min_days": *minDays, "min_gen_t": *minGenT,
@@ -1033,7 +1033,16 @@ func cmdDiscoverFactors(db *store.DB, args []string) {
 			"mc_p":         numOrInsufficient(res.MCPValue, 4),
 			"skew":         fmt.Sprintf("%.3f", res.Skew),
 			"kurt":         fmt.Sprintf("%.3f", res.Kurt),
-		})
+		}
+		// §WALK-FORWARD 滚动读数落库：只在真的跑了 rolling 时写（WFTotal>0），
+		// 默认 legacy-split 下 params 逐字节不变；后续回看历史结果直接读这三键。
+		// English: persist WF readouts only when rolling actually ran, keeping legacy params byte-identical.
+		if res.WFTotal > 0 {
+			paramMap["wf_mean_oos_ir"] = numOrInsufficient(res.WFMeanOOSIR, 3)
+			paramMap["wf_decay_pct"] = fmt.Sprintf("%.1f", res.WFDecayPct)
+			paramMap["wf_folds"] = fmt.Sprintf("%d/%d", res.WFPositive, res.WFTotal)
+		}
+		params, _ := json.Marshal(paramMap)
 		fj, _ := json.Marshal(res.Factors)
 		// E6：方向与权重一并存盘，供实盘因子 runner 恢复完整规则。
 		// English: store directions alongside weights so the live factor runner can rebuild the full rule.

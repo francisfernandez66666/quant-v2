@@ -1110,6 +1110,10 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	trialsGreedy, trialsCoord := 0, 0
 	trialOOS := map[string][]ICRow{}
 	for r := 0; r < topN; r++ {
+		// wfNote §WALK-FORWARD 黄牌标注：在 rolling 分支里算好，等 res.Reason 被各段护栏
+		// 最后一次赋值之后再追加（否则会被 res.Reason = opt.Reason 覆盖——旧实现就是在这里丢读数的）。
+		// English: WF yellow-card note, appended after the final reason assignment.
+		wfNote := ""
 		// 2) 贪心前向选择（等权），命中排除集（F4 已驳回 + 失败记忆 + 前几轮冠军）的组合跳过
 		selected := make([]string, 0, opts.MaxFactors)
 		selectedSet := map[string]bool{}
@@ -1230,16 +1234,28 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 			wf := EvaluateWalkForward(fe, res.InsampleIR)
 			res.WFMeanOOSIR, res.WFDecayPct = wf.MeanOOSIR, wf.DecayPct
 			res.WFPositive, res.WFTotal = wf.PositiveFolds, wf.TotalFolds
-			// 判据：均值 OOS IR 不足，或正折比 < 0.6 → 不过护栏（OverfitSuspect 只标注不拦，按 owner 裁决）。
+			// §WALK-FORWARD 黄牌（owner 2026-12-07 裁决，方案 §11「先黄牌（只标注）」）：
+			// 滚动折不达标**只写读数与 reason 标注，绝不翻 PassGuard**——硬拦会再次把候选池
+			// 打成零产出（本仓 11 月已发生过一次）。衰减 >50%（OverfitSuspect）同款处理：
+			// 阈值与判据一字不动，只是不再据此拒单。
+			// English: WF shortfall is a yellow card only (plan §11): annotate, never flip PassGuard.
 			positiveRatio := 0.0
 			if wf.TotalFolds > 0 {
 				positiveRatio = float64(wf.PositiveFolds) / float64(wf.TotalFolds)
 			}
-			if res.PassGuard && (wf.MeanOOSIR < opts.MinIR || positiveRatio < 0.6) {
-				res.Reason = "滚动验证不足(均值OOS IR=" + trimFloat(wf.MeanOOSIR) +
-					"，正折=" + trimFloat(positiveRatio) + ")"
-				res.PassGuard = false
+			var wfNotes []string
+			// 只有真的评估出折（TotalFolds>0）才判"不足"：0 折时 MeanOOSIR 是零值，
+			// 拿它比 MinIR 会给每一条候选都贴一条假"滚动验证不足(均值OOS IR=0)"。
+			// English: judge shortfall only when at least one fold was evaluable; a zero-value
+			// MeanOOSIR with TotalFolds=0 would otherwise annotate every candidate falsely.
+			if wf.TotalFolds > 0 && (wf.MeanOOSIR < opts.MinIR || positiveRatio < 0.6) {
+				wfNotes = append(wfNotes, "滚动验证不足(均值OOS IR="+trimFloat(wf.MeanOOSIR)+
+					"，正折="+trimFloat(positiveRatio)+")")
 			}
+			if wf.OverfitSuspect {
+				wfNotes = append(wfNotes, "滚动衰减黄牌(DecayPct="+trimFloat(wf.DecayPct)+"%)")
+			}
+			wfNote = strings.Join(wfNotes, "；")
 		}
 		if opts.MinYrSign > 0 {
 			res.YearlyConsistentYears, res.YearlyTotalYears = yearlySignConsistency(outRows, 5)
@@ -1294,6 +1310,15 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 			res.YearlyConsistentYears < opts.MinYrSign {
 			res.Reason = fmt.Sprintf("样本外分年度IR符号一致性不足(%d/%d年与总体同号)", res.YearlyConsistentYears, res.YearlyTotalYears)
 			res.PassGuard = false
+		}
+		// §WALK-FORWARD 黄牌标注：放在所有护栏最后一次改 reason 之后，保证它不会被覆盖。
+		// English: append the WF yellow-card note after every guard has had its final say.
+		if wfNote != "" {
+			if res.Reason == "" {
+				res.Reason = wfNote
+			} else {
+				res.Reason += "；" + wfNote
+			}
 		}
 		results = append(results, res)
 		// 排他：把本轮最优组合加入排除集，保证下一轮产出互异组合

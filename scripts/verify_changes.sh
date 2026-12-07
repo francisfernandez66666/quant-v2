@@ -36226,6 +36226,39 @@ grep -q 'availability-policy' cmd/research/runtask.go || fail307 "配置白名�
 CNT307=$((CNT307 + 1))
 grep -q '"strict"' cmd/research/auto.go || fail307 "strict 默认回退丢失（§307 ⑧）"
 
+# ⑨ 日期归一（真缺陷锁）：现网 d1_scores / sector_flow_daily 是横线形态，daily 是紧凑形态。
+#    EarliestTableDate 必须经 cntime.CompactDay 归一；返回裸 EarliestDateCol 会让字符串比较恒偏小。
+CNT307=$((CNT307 + 1))
+python3 - <<'PY' || fail307 "横线日期未归一（对齐起点算错且不报错）（§307 ⑨）"
+import pathlib
+s = pathlib.Path("internal/research/availability.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+st = c.index("func EarliestTableDate("); body = c[st:c.index("\nfunc ", st+10)]
+assert "cntime.CompactDay(" in body, "EarliestTableDate 未归一日期（横线形态与紧凑形态混比会错）"
+# 负锁：不许原样返回 db.EarliestDateCol(...)（横线串未归一）
+assert "return db.EarliestDateCol(" not in body, "EarliestTableDate 原样返回未归一的日期（回潮即红）"
+PY
+
+# ⑩ sector_map_daily / d1_scores 不得参与对齐（负锁）：板块归属是 as-of + 前向回填（现网 3 天快照），
+#    d1_scores 只有 ~73 天——任一当依赖都会把共享窗口压到不足（护栏跳过对齐 / 滚动验证无折）。
+CNT307=$((CNT307 + 1))
+python3 - <<'PY' || fail307 "稀疏表被误计入对齐依赖（§307 ⑩）"
+import pathlib
+s = pathlib.Path("internal/research/availability.go").read_text(encoding="utf-8")
+c = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+for line in c.splitlines():
+    if "SectorFlowQuantile" in line and "{" in line:
+        assert "sector_map_daily" not in line, \
+            "SectorFlowQuantile 对齐依赖误含 sector_map_daily（真源是 sector_flow_daily，归属走 as-of 回填）"
+# 负锁：d1_scores 不得出现在映射体（D1Event 刻意不参与对齐，避免把窗口压到滚动验证无折）
+st = c.index("var factorSourceTables"); body = c[st:c.index("}\n", st)+2]
+assert "d1_scores" not in body, "d1_scores 被计入对齐依赖（会压垮共享窗口与滚动验证）"
+PY
+
+# ⑪ 行为腿 + 存在性（横线归一 / sector_map 不拖后起点）
+CNT307=$((CNT307 + 1))
+{ go test ./internal/research -list 'TestEarliestTableDateNormalizesDashed|TestSectorFlowQuantileIgnoresSectorMapForAlign' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/research -run 'TestEarliestTableDateNormalizesDashed|TestSectorFlowQuantileIgnoresSectorMapForAlign' -count=1 >/dev/null 2>&1; } || fail307 "横线归一/sector_map 行为腿红（§307 ⑪）"
+
 [ "${B307_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §307 §DATA-WINDOW-ALIGN 锁通过（累计判定点 ${CNT307}）"
 echo ""
@@ -36301,6 +36334,28 @@ c = "\n".join(l for l in pathlib.Path("internal/research/walkforward.go").read_t
 st = c.index("func EvaluateWalkForward("); body = c[st:c.index("\nfunc ", st+10)]
 assert "StdOOSIR" in body, "没报每折标准差（WFResult.StdOOSIR）"
 assert "allRows" not in body and "concatRows" not in body, "疑似把各折行拼成一条序列（WFA 常见错误）"
+PY
+
+# ⑩ 滚动不达标只黄牌（负锁：滚动块内不许出现 res.PassGuard = false）
+CNT308=$((CNT308 + 1))
+python3 - <<'PY' || fail308 "滚动分支仍在硬拦 PassGuard（§308 ⑩）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index('if opts.WFPolicy == "rolling" {')
+en = c.index("if opts.MinYrSign > 0 {", st)
+block = c[st:en]
+assert "res.PassGuard = false" not in block, "方案 §11 要求先黄牌（只标注），滚动不达标不许硬拦"
+assert "wfNote" in block, "滚动分支必须产出黄牌标注"
+PY
+
+# ⑪ 黄牌标注必须活到最后（负锁：不许在 res.Reason = opt.Reason 之前写，会被覆盖丢读数）
+CNT308=$((CNT308 + 1))
+python3 - <<'PY' || fail308 "黄牌标注会被 reason 覆盖（§308 ⑪）"
+import pathlib
+c = "\n".join(l for l in pathlib.Path("internal/research/windowed.go").read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("//"))
+st = c.index("res.Reason = opt.Reason")
+app = c.index('res.Reason += "；" + wfNote', st)
+assert app > st, "wfNote 追加点必须排在 res.Reason = opt.Reason 之后"
 PY
 
 [ "${B308_FAILED:-0}" = "0" ] || exit 1

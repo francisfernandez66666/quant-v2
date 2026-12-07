@@ -15,6 +15,7 @@ import (
 	"log"
 	"sort"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/store"
 )
 
@@ -31,21 +32,34 @@ type sourceTable struct{ Table, DateCol string }
 //	FlowCap* 另依赖流通股本 ← db.FloatSharesForCodeRange（**stock_float_share_daily**，不是 daily_basic）
 //	  daily_basic.float_share 只是经 syncFloatShareDailySQL 种子灌进 stock_float_share_daily 的上游，
 //	  对齐必须盯真源表；盯 daily_basic 会让 subtrain 起点早于 float_share 表实际覆盖 → FlowCap 仍 NaN。
-//	SectorFlowQuantile ← db.SectorFlowRange（sector_flow_daily）+ 归属 sector_map_daily
+//	SectorFlowQuantile ← db.SectorFlowRange（sector_flow_daily）
+//	  **不含 sector_map_daily**：板块归属是 as-of 解析 + 前向回填（market_legs.go ④ 段：
+//	  `SectorSnapshotFallbackForCode` 借最早一份快照回填早于首份的日期）。现网 sector_map_daily
+//	  只有 3 天快照（20261124–20261130），若把它当依赖会把对齐起点拖到 20261124 ⇒ 仅约 8 个
+//	  交易日 < MinDays*2 ⇒ 护栏直接跳过对齐（align 变成 no-op）。真源是 sector_flow_daily。
 //	SectorGainRank ← db.LeaderRanksForCode（leader_rank_daily，**不是** sector_flow_daily）
-//	IndexChange ← db.IndexBars（index_daily）；D1 ← db.D1ScoresRange（d1_scores，列名 date）
+//	IndexChange ← db.IndexBars（index_daily）
+//
+// ★ 刻意**不含** D1Event（d1_scores）：
+//
+//	d1_scores 现网只有约 73 个交易日（2026-08-24 起）。若把它当作对齐依赖，"取最晚起点"会把
+//	共享评估窗从资金流类的 ~131 天（2026-05-27 起）压缩到 ~69 天 ⇒ 训练/测试窗一起变短，
+//	滚动验证（train_days）几乎无折可算——一个稀疏因子拖垮所有因子的窗口。因此 D1Event 不参与
+//	起点对齐：它按自身可用日逐因子计算 IC，当样本内 IC 行数不足 MinDays 时由预筛正常弃权
+//	（这是数据现实，不是"接不上"）。窗口保住后 SectorFlowQuantile 等晚数据因子仍被纳入。
 //
 // English: factor → real source tables (verified against market_legs.go). FlowCap's float-share
-// dependency is stock_float_share_daily, not the daily_basic seed table.
+// dependency is stock_float_share_daily, not the daily_basic seed table. D1Event is intentionally
+// NOT an alignment dependency: its ~73-day history would over-shrink the shared window and starve
+// rolling validation; it is instead scored per-factor and dropped by pre-screen when too sparse.
 var factorSourceTables = map[string][]sourceTable{
 	"FlowToday":          {{"stock_moneyflow_daily", "trade_date"}},
 	"Flow5d":             {{"stock_moneyflow_daily", "trade_date"}},
 	"FlowCapToday":       {{"stock_moneyflow_daily", "trade_date"}, {"stock_float_share_daily", "trade_date"}},
 	"FlowCap5d":          {{"stock_moneyflow_daily", "trade_date"}, {"stock_float_share_daily", "trade_date"}},
-	"SectorFlowQuantile": {{"sector_flow_daily", "trade_date"}, {"sector_map_daily", "trade_date"}},
+	"SectorFlowQuantile": {{"sector_flow_daily", "trade_date"}},
 	"SectorGainRank":     {{"leader_rank_daily", "trade_date"}},
 	"IndexChange":        {{"index_daily", "trade_date"}},
-	"D1":                 {{"d1_scores", "date"}},
 }
 
 // constantFactors 横截面结构性无 IC 的因子：不参与对齐（否则会为它们白抬窗口）。
@@ -53,14 +67,18 @@ var factorSourceTables = map[string][]sourceTable{
 // English: structurally cross-sectionally constant factors; excluded from alignment.
 var constantFactors = map[string]bool{"IndexChange": true}
 
-// EarliestTableDate 返回某表某日期列的最早值（YYYYMMDD）；表空/不存在返回 ""。
+// EarliestTableDate 返回某表某日期列的最早值，**归一成紧凑 YYYYMMDD**；表空/不存在/日期读不懂返回 ""。
 // table/dateCol 只来自上面的内部白名单，不来自外部输入（无注入面）。
-// English: earliest value of table.dateCol, "" when the table is empty or missing.
+//
+// ★ 必须归一：现网日期形态不统一——`daily`/`index_daily`/`sector_map_daily`/`stock_moneyflow_daily`
+// 是紧凑 `YYYYMMDD`，而 `d1_scores`/`sector_flow_daily` 是横线 `YYYY-MM-DD`。若不归一，横线串
+// （如 `2026-05-27`）与紧凑串（如 `20240102`）做字符串比较会恒判偏小，对齐起点算错且不报错。
+// English: earliest value of table.dateCol, normalised to compact YYYYMMDD; "" when empty or unparsable.
 func EarliestTableDate(db *store.DB, table, dateCol string) string {
 	if db == nil {
 		return ""
 	}
-	return db.EarliestDateCol(table, dateCol)
+	return cntime.CompactDay(db.EarliestDateCol(table, dateCol))
 }
 
 // AlignedStart 返回"非恒定因子各依赖表最早日期"的最大值（即所有因子都有数据的最早日）；

@@ -193,6 +193,20 @@ func TestLegacySplitUntouched(t *testing.T) {
 	if oos := strings.Index(s, "res.OutsampleIR = irOrZero(outRows) * fitSign"); oos < 0 || oos > guard {
 		t.Fatalf("单次切分 OutsampleIR 赋值必须早于滚动分支（确保默认口径不变）")
 	}
+	// §WALK-FORWARD 黄牌（owner 2026-12-07，方案 §11）：滚动不达标只标注、只写读数，
+	// 绝不许翻 PassGuard——硬拦会再次把候选池打成零产出。负锁按"滚动块内不许出现
+	// res.PassGuard = false"判，正向要求 wfNote 真被算出来。
+	end := strings.Index(s[guard:], "if opts.MinYrSign > 0 {")
+	if end < 0 {
+		t.Fatalf("找不到滚动分支的结束锚（MinYrSign 段），无法判黄牌语义")
+	}
+	block := s[guard : guard+end]
+	if strings.Contains(block, "res.PassGuard = false") {
+		t.Fatalf("滚动分支仍在硬拦 PassGuard（方案 §11 要求先黄牌、只标注）")
+	}
+	if !strings.Contains(block, "wfNote") {
+		t.Fatalf("滚动分支没产出黄牌标注（wfNote）")
+	}
 }
 
 // TestCPCVFoldCount CPCV 组合数 = C(n,k)（二期接口，仅接口正确性）。

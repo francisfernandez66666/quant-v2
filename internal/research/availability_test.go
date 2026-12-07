@@ -178,3 +178,53 @@ func TestAlignSkipsWhenWindowTooShort(t *testing.T) {
 		t.Fatalf("40 == 20*2 应判足够（执行对齐）")
 	}
 }
+
+// TestEarliestTableDateNormalizesDashed 生产上两张表是横线形态日期：
+//
+//	d1_scores.date = "2026-08-24"、sector_flow_daily.trade_date = "2026-05-27"。
+//
+// 若 EarliestTableDate 原样返回横线串，它与紧凑日（daily.trade_date="20240102"）做字符串比较会
+// 恒判偏小 ⇒ 对齐起点算错且**不报错**。这里锁死"探测结果必须归一成紧凑 YYYYMMDD"。
+// English: dashed-form dates (d1_scores / sector_flow_daily) must be normalised to compact YYYYMMDD.
+func TestEarliestTableDateNormalizesDashed(t *testing.T) {
+	db := newAvailDB(t)
+	// 横线形态直接写入（生产就是这么写的：UpsertD1Scores / UpsertSectorFlowDaily 不归一 TradeDate）。
+	if err := db.UpsertD1Scores("2026-08-24", []store.D1ScoreRow{{Code: "600519.SH", Score: 1}}); err != nil {
+		t.Fatalf("写 d1（横线）失败: %v", err)
+	}
+	if err := db.UpsertSectorFlowDaily(store.SectorFlowDailyRow{
+		TradeDate: "2026-05-27", Sector: "半导体", NetInflow: 1, Amount: 10, Delta: 0.1,
+	}); err != nil {
+		t.Fatalf("写 sector_flow（横线）失败: %v", err)
+	}
+	if got := EarliestTableDate(db, "d1_scores", "date"); got != "20260824" {
+		t.Fatalf("d1_scores 横线日期应归一成 20260824，得 %q", got)
+	}
+	if got := EarliestTableDate(db, "sector_flow_daily", "trade_date"); got != "20260527" {
+		t.Fatalf("sector_flow_daily 横线日期应归一成 20260527，得 %q", got)
+	}
+}
+
+// TestSectorFlowQuantileIgnoresSectorMapForAlign SectorFlowQuantile 的板块归属是 as-of +
+// 前向回填（早于首份快照也有值），故 **sector_map_daily 不参与起点对齐**：
+// 即使 sector_map_daily 只有很晚的 3 天，对齐起点也必须由真源 sector_flow_daily 决定，
+// 否则会将起点拖到 20261124 ⇒ 窗口过短 ⇒ 护栏跳过对齐（align 变 no-op）。
+// English: sector_map_daily must not constrain alignment — the quantile uses as-of sector attribution.
+func TestSectorFlowQuantileIgnoresSectorMapForAlign(t *testing.T) {
+	db := newAvailDB(t)
+	// 真源早期就有数据（横线形态）。
+	if err := db.UpsertSectorFlowDaily(store.SectorFlowDailyRow{
+		TradeDate: "2026-05-27", Sector: "半导体", NetInflow: 1, Amount: 10, Delta: 0.1,
+	}); err != nil {
+		t.Fatalf("写 sector_flow 失败: %v", err)
+	}
+	// 归属表只有很晚的一天（紧凑形态）——不得把对齐起点拖到这里。
+	if _, err := db.UpsertSectorMapDay("20261124", map[string]string{"600519.SH": "半导体"}, nil); err != nil {
+		t.Fatalf("写 sector_map 失败: %v", err)
+	}
+	got, detail := AlignedStart(db, []string{"SectorFlowQuantile"}, "20200101")
+	if got != "20260527" {
+		t.Fatalf("SectorFlowQuantile 对齐起点应由 sector_flow_daily 决定=20260527，"+
+			"不得被 sector_map_daily(20261124) 拖后，得 %q（detail=%v）", got, detail)
+	}
+}
