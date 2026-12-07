@@ -45,6 +45,7 @@ version+fingerprint on the heartbeat so the decision brain can answer "is the bu
 the build that is running?".
 """
 
+import ast
 import hashlib
 import json
 import logging
@@ -494,6 +495,9 @@ class ReportUplink:
         self.params_path = str(cfg.get("uplink_params_file") or
                                os.path.join(os.path.dirname(self.executor_file),
                                             "local_executor_params.json")).strip()
+        # 同一轮里 orders/fills/watch 三处都要读烘参；按 (path, mtime) 缓存，避免 10s 任务
+        # 反复解析一份 9MB 的已安装策略文件。
+        self._params_cache = None
         self.queue_max = int(cfg.get("uplink_queue_max") or DEFAULT_QUEUE_MAX)
         self.sent_keep = int(cfg.get("uplink_sent_keep") or DEFAULT_SENT_KEEP)
         self.skip_keep = int(cfg.get("uplink_skip_keep") or DEFAULT_SKIP_KEEP)
@@ -1020,11 +1024,35 @@ class ReportUplink:
             self._note_skip("shadow", "params_not_configured")
             return {}
         try:
+            stamp = (path, os.path.getmtime(path))
+            if self._params_cache and self._params_cache[0] == stamp:
+                return self._params_cache[1]
             with open(path, "r", encoding="utf-8") as fh:
                 doc = json.load(fh)
             params = doc.get("params") if isinstance(doc, dict) else None
             if not isinstance(params, dict):
                 raise ValueError("params_not_object")
+            # 现网盒子上的 local_executor_params.json 是 11-08 安装包里的旧静态文件，
+            # 真正每一轮在跑的 PARAMS 烘在已安装策略文件里（build_local_executor 注入）。
+            # 缺 tp_plan/signal_codes 时从**那份策略文件**用 ast.literal_eval 只读取出，
+            # 不 import、不 exec——读别人的构建产物不等于执行它。
+            if not params.get("tp_plan") and self.strategy_file:
+                try:
+                    # 盒上策略是 GBK/UTF-8 混排的构建产物：只读 PARAMS 字面量，
+                    # 用 errors=replace 过编码噪音（不做 import，读坏了就弃权）。
+                    with open(self.strategy_file, "r", encoding="utf-8",
+                              errors="replace") as sf:
+                        tree = ast.parse(sf.read(), filename=self.strategy_file)
+                    for node in tree.body:
+                        targets = node.targets if isinstance(node, ast.Assign) else []
+                        if any(isinstance(t, ast.Name) and t.id == "PARAMS" for t in targets):
+                            baked = ast.literal_eval(node.value)
+                            if isinstance(baked, dict):
+                                params = dict(baked)
+                                break
+                except (OSError, ValueError, SyntaxError) as exc:
+                    self._note_skip("shadow", "baked_params_unreadable:%s" % type(exc).__name__)
+            self._params_cache = (stamp, params)
             return params
         except (OSError, ValueError) as exc:
             self._note_skip("shadow", "params_unreadable:%s" % type(exc).__name__)
