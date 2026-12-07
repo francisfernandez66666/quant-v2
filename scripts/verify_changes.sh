@@ -36538,6 +36538,27 @@ assert "sampler.Tested()" in b, "trialsGreedy 没取 sampler.Tested()"
 assert "trialsGreedy += len(cands)" not in b, "旧 =+ len(cands) 计数形状还在（会与 Tested 双计）"
 PY
 
+# ⑫ dedup_crossbatch_exact 全链接线（配置面 → 调度 payload → run-task 白名单 → CLI）
+#    之前只有 CLI flag，配置里写了也不生效；这条锁住"配置面存在 + 三处透传齐全"。
+CNT310=$((CNT310 + 1))
+python3 - <<'PY' || fail310 "dedup_crossbatch_exact 未全链接线（§310 ⑫）"
+import pathlib
+cfg = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+assert 'json:"dedup_crossbatch_exact"' in cfg, "DiscoverConfig 缺 dedup_crossbatch_exact 配置字段"
+assert 'cfgBool(m, "dedup_crossbatch_exact")' in cfg, "配置解析没读 dedup_crossbatch_exact"
+wk = pathlib.Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
+assert '"dedup-crossbatch-exact"' in wk, "调度 payload 没透传 dedup-crossbatch-exact"
+rt = pathlib.Path("cmd/research/runtask.go").read_text(encoding="utf-8")
+assert '"dedup-crossbatch-exact"' in rt, "run-task 白名单缺 dedup-crossbatch-exact"
+au = pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8")
+assert 'fs.Bool("dedup-crossbatch-exact"' in au, "CLI 旗标 dedup-crossbatch-exact 丢失"
+PY
+
+# ⑬ 配置面 + payload 透传的行为腿（真解析真解 JSON，防"静态字面量在但没接"）
+CNT310=$((CNT310 + 1))
+{ go test ./internal/config -list 'TestDiscoverConfigParsesAllOnKnobs' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/config -run 'TestDiscoverConfigParsesAllOnKnobs' -count=1 >/dev/null 2>&1 \
+  && go test ./internal/scheduler -list 'TestDedupCrossBatchExactWiring|TestAllOnKnobsPassThrough' 2>/dev/null | grep -c '^Test' >/dev/null && go test ./internal/scheduler -run 'TestDedupCrossBatchExactWiring|TestAllOnKnobsPassThrough' -count=1 >/dev/null 2>&1; } || fail310 "dedup/全开配置接线行为腿红（§310 ⑬）"
+
 [ "${B310_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §310 §COMBO-SEARCH 锁通过（累计判定点 ${CNT310}）"
 echo ""

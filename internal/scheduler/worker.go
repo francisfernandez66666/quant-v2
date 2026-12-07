@@ -1200,6 +1200,10 @@ func discoverVariantPayload(cfg config.SchedulerConfig, today string, v int) (st
 	if d.VagLLM {
 		extra["vag-llm"] = true
 	}
+	// §COMBO-SEARCH 跨批次去重只拦完全相同组合（默认关，配置 true 才进 payload）。English: exact-only dedup.
+	if d.DedupCrossBatchExact {
+		extra["dedup-crossbatch-exact"] = true
+	}
 	payload := map[string]any{
 		"start": start, "end": today,
 		"h": h, "metric": metric, "pool": pool, "top-n": topN,

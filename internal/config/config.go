@@ -1779,6 +1779,10 @@ type DiscoverConfig struct {
 	ProtectNewDays     int     `json:"protect_new_days"`    // 新因子保护窗口（0=关）
 	FSAMaxFreq         float64 `json:"fsa_max_freq"`        // FSA 骨架频次阈值（0=关）
 	VagLLM             bool    `json:"vag_llm"`             // VaG 语义闸门是否调 LLM（默认关）
+	// DedupCrossBatchExact §COMBO-SEARCH 跨批次去重只拦完全相同组合（默认 false＝老口径 Jaccard）。
+	// 之前只有 CLI `--dedup-crossbatch-exact`，调度链不传 ⇒ 配置里写了也不生效；此处补上配置面。
+	// English: cross-batch dedup exact-only (default false = legacy Jaccard); wired through config+scheduler.
+	DedupCrossBatchExact bool `json:"dedup_crossbatch_exact"`
 	// SchedHealthMaxStaleDays §SCHED-HEALTH 判定 stale 的最大闲置自然日数（0=默认 2）。
 	SchedHealthMaxStaleDays int `json:"sched_health_max_stale_days"`
 }
@@ -5873,6 +5877,10 @@ func applyDiscoverConfig(d *DiscoverConfig, m map[string]json.RawMessage) {
 	}
 	if v, ok := cfgBool(m, "vag_llm"); ok {
 		d.VagLLM = v
+	}
+	// §COMBO-SEARCH 跨批次去重精确口径（配置面，缺省 false＝老口径）。English: exact-only cross-batch dedup.
+	if v, ok := cfgBool(m, "dedup_crossbatch_exact"); ok {
+		d.DedupCrossBatchExact = v
 	}
 	if v, ok := cfgInt(m, "sched_health_max_stale_days"); ok && v > 0 {
 		d.SchedHealthMaxStaleDays = v
