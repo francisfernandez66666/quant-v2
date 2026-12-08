@@ -140,6 +140,29 @@ def _t__num(value):
     return out
 
 
+def _t_pool_pct(params, ctx, offensive_key, defensive_key, generic_key):
+    """W11.5 split T caps: per-pool limit, falling back to the unified value.
+
+    A defensive name may trade a wider T slice (it is a base position being
+    averaged down); an offensive name is a trend position that is easy to lose,
+    so its slice stays tight. `pool` comes from the baked tp_plan.trend.block.
+    Missing / non-positive per-pool reading falls back to the unified key, so a
+    carrier built before the split keys existed keeps its exact old behaviour.
+    This is a pure limit lookup -- it never widens past _T_POOL_CAP bounds here;
+    callers keep their own clamps.
+    """
+    pool = str(ctx.get("pool") or "")
+    if pool == "defensive":
+        value = _t__num(params.get(defensive_key))
+        if value is not None and value > _ZERO_F:
+            return value
+    elif pool == "offensive":
+        value = _t__num(params.get(offensive_key))
+        if value is not None and value > _ZERO_F:
+            return value
+    return _t__num(params.get(generic_key))
+
+
 def _param(params, key):
     """Required threshold: a missing key raises rather than defaulting."""
     return params[key]
@@ -860,8 +883,16 @@ def sell_notional_from_counter(params, ctx):
 
 
 def t_sell_cap_gate(params, ctx, cap_base):
-    """Daily reverse-round sell-notional cap (intraday_t_live.go:1313-1325)."""
-    limit_pct = _param(params, "t_intraday_sell_cap_total_pct")
+    """Daily reverse-round sell-notional cap (intraday_t_live.go:1313-1325).
+
+    W11.5: the limit is per-pool (offensive 20 / defensive 40) via the baked
+    split keys, falling back to the unified t_intraday_sell_cap_total_pct when
+    a key is absent -- a carrier built before the split keeps its old limit.
+    """
+    limit_pct = _t_pool_pct(params, ctx, "t_sell_cap_offensive",
+                            "t_sell_cap_defensive", "t_intraday_sell_cap_total_pct")
+    if limit_pct is None:
+        limit_pct = _param(params, "t_intraday_sell_cap_total_pct")
     if limit_pct <= _ZERO_F:
         return False, _EMPTY
     if cap_base is None or cap_base <= _ZERO_F:
@@ -1154,7 +1185,11 @@ def t_open_qty(params, ctx, direction, cap_base):
         return _ZERO, "no_position"
     keep = _param(params, "t_min_base_keep_qty")
     lot = _param(params, "lot_size")
-    cap_pct = _t__num(params.get("t_carrier_cap_pct"))
+    # W11.5: defensive names get their own per-name T cap (40) so the split is
+    # not silently truncated by the unified 30; offensive / neutral fall back
+    # to the unified t_carrier_cap_pct. Missing key = old behaviour byte-for-byte.
+    cap_pct = _t_pool_pct(params, ctx, "t_carrier_cap_pct",
+                          "t_carrier_cap_pct_defensive", "t_carrier_cap_pct")
     if cap_pct is None or cap_pct <= _ZERO_F:
         cap_pct = _param(params, "t_intraday_cap_pct")
     if cap_pct < _T_POOL_CAP_MIN_PCT:
@@ -1223,7 +1258,13 @@ def t_open_qty(params, ctx, direction, cap_base):
     one_lot_keep = position_qty - keep
     if one_lot_keep < max_sell:
         max_sell = one_lot_keep
-    cap_pct = _param(params, "t_intraday_sell_cap_total_pct")
+    # W11.5: defensive names may sell up to 40% of the daily notional, offensive
+    # only 20% -- the split keys are baked from carrier_knobs.go; missing key
+    # falls back to the unified t_intraday_sell_cap_total_pct (old behaviour).
+    cap_pct = _t_pool_pct(params, ctx, "t_sell_cap_offensive",
+                          "t_sell_cap_defensive", "t_intraday_sell_cap_total_pct")
+    if cap_pct is None:
+        cap_pct = _param(params, "t_intraday_sell_cap_total_pct")
     if cap_pct > _ZERO_F and cap_base and cap_base > _ZERO_F:
         used = _t__num(ctx.get("t_sell_notional"))
         if used is None:

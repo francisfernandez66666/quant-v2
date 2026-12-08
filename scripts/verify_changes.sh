@@ -37760,8 +37760,40 @@ CNT320=$((CNT320 + 1))
 { python3 -m pytest qmt_gateway/tests/test_seesaw_20261208.py -q >/dev/null 2>&1; } \
 	|| fail320 "跷跷板行为腿红（§320 ⑥）"
 
+# ⑦ W11.5 分时做 T cap（owner 2026-12-08 22:4x 裁决启用）：三处消费必须真接，
+#    且四键真源四处在册。负锁：不许烘了不用（S4 的"看起来生效"）。
+CNT320=$((CNT320 + 1))
+python3 - <<'PY' || fail320 "分时 cap 未消费或真源不全（§320 ⑦）"
+import pathlib, json
+r = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert "def _t_pool_pct(" in r, "缺按池取额度的纯函数"
+gate = r.split("def t_sell_cap_gate(", 1)[1].split("\ndef ", 1)[0]
+assert "_t_pool_pct(" in gate and '"t_sell_cap_defensive"' in gate
+body = r.split("def t_open_qty(", 1)[1].split("\ndef ", 1)[0]
+assert body.count("_t_pool_pct(") == 2, "t_open_qty 需两处（单票帽 + 日内额度）"
+assert '"t_carrier_cap_pct_defensive"' in body
+# 真源四处：Go -> derive(go/py) -> params -> DEFAULT
+k = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+for fn in ("CarrierTSellCapOffensive", "CarrierTSellCapDefensive",
+           "CarrierTCarrierCapPctDefensive"):
+    assert "func %s()" % fn in k, "Go 真源缺 %s" % fn
+d = pathlib.Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+p = pathlib.Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+j = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+for key in ("t_sell_cap_offensive", "t_sell_cap_defensive", "t_carrier_cap_pct_defensive"):
+    assert '"%s"' % key in d, "derive(go) 缺 %s" % key
+    assert '"%s"' % key in p, "derive(py) 缺 %s" % key
+    assert key in j, "参数文件缺 %s" % key
+assert j["t_sell_cap_offensive"] == 20 and j["t_sell_cap_defensive"] == 40
+assert j["t_carrier_cap_pct_defensive"] == 40
+PY
+# 行为腿真跑
+CNT320=$((CNT320 + 1))
+{ python3 -m pytest qmt_gateway/tests/test_split_cap_20261208.py -q >/dev/null 2>&1; } \
+	|| fail320 "分时 cap 行为腿红（§320 ⑦b）"
+
 [ "${B320_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §320 §SEESAW-20261208 锁通过（配置化池 / 滞回 / 动作矩阵 / 开实盘 / 载体消费 / 行为腿，累计判定点 ${CNT320}）"
+echo "ok - §320 §SEESAW-20261208 锁通过（配置化池 / 滞回 / 动作矩阵 / 开实盘 / 载体消费 / 行为腿 / 分时 cap，累计判定点 ${CNT320}）"
 echo ""
 
 # ── §321 §SECTOR-QUADRANT-MATRIX-20261208（跨库回填 / NULL 不画 0 / 每日四象限图形表）──
