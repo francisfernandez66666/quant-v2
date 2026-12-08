@@ -1351,9 +1351,19 @@ python3 scripts/build_local_executor.py --target sandbox                     # g
 ③ 全量在沙盒内无法得到可信的四桶守恒结论，故以定向段 + 构建 + 测试为验收依据，
    不声称"316/316 全绿"。在正常环境应补跑一次全量并回填本节。
 
-**待发版（未擅自动生产）**：本次改动只动载体 Python 与烘参脚本（Go 未变），四处均为纯读数、
-不改交易行为，晚发版无风险。按发版铁律需 owner 确认后走：
-「rsync → `--refresh-source --target executor` → 云端 deploy → 载体 hotreload → 盒子 ACK →
-`verify_deploy --expect-commit=<new>` 23/23 + `verify_carrier_delivery` 9/9」。
-发版完成后再把生产烘参里 trend 字段与 sector_src 的实读值回填本节。
-发版前生产仍为 `1307cce9`，本批 `b64135fe`（代码）/ `91facba6`（文档）尚未上线。
+**✅ 已发版（owner 2026-12-08 22:xx 确认后执行，最终指纹 `d84d74a1`）**：
+- 提交链：`b64135fe`（代码补齐）→ `91facba6`/`21513835`（文档）→ `d84d74a1`（ASCII 修复）。
+  中间踩坑：首轮 `21513835` 发版时 hotreload 因 `BUILD_RESULT=ABORT detail=g1_ascii` 失败——
+  载体产物 `qmt_internal_strategy.py` 强制纯 ASCII，我补的注释用了 `§` 符号；改成 ASCII 后
+  sandbox 构建 12 闸全过，重新编译注入 `d84d74a1`。
+- 云端：`/livez.build=d84d74a1`、`web/BUILD_COMMIT=d84d74a1`，
+  `verify_deploy_guangzhou_linux.sh --expect-commit=d84d74a1` **23/23 PASS**（carrier_multitenant all_sha_ok=1）。
+- 载体：`FANOUT_RESULT OK`，版本 v2246（owner 号）/ v239，
+  `verify_carrier_delivery_gz.sh` **9/9 PASS**（两账号产物 SHA 与 manifest 一致）。
+- **生产烘参实读新字段已生效**：000995 trend 带 `ma5=16.782/ma20=16.009/ma60=13.8732/
+  ma20_slope_pct=-0.23/rps20=88.38/sector_rps20=87.88/sector_src=csrc/market_state=range/baked_at`；
+  000630（次新股）读数为 `None` 而非 0（D3/S6 的"缺数不画 0"验证通过）。
+- **盒子 ACK 待上线**：发版时盒子 `10.77.0.2` ping 不通（离线），manifest `intraday_priority=false`；
+  载体 ACK 仍是 15:40 班次的 v2244。新载体 v2246/v239 已就位、待盒子上线后 15:40 班次自动拉取，
+  或 SSH `carrier_run.ps1 -Intraday` 兜底。四处改动均为纯读数、不改交易行为，盒子晚一步上线无风险。
+  验收脚本 `carrier_applied_has_new_code` 已确认旧 ACK 产物含新代码符号（syms=5,1,1）。
