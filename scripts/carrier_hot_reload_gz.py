@@ -881,9 +881,12 @@ def _load_sector_map():
         import sqlite3
         conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
         try:
+            # L2（东财二级）优先；同步源不可用时回落的是证监会门类（level='csrc'），
+            # 那也比"没有板块"强——但绝不能用 concept_members 的题材标签顶替。
             for code, sector in conn.execute(
-                    "SELECT ts_code, sector FROM sector_members WHERE level='L2'"):
-                out[str(code)] = str(sector)
+                    "SELECT ts_code, sector FROM sector_members "
+                    "ORDER BY CASE level WHEN 'L2' THEN 0 ELSE 1 END"):
+                out.setdefault(str(code), str(sector))
         finally:
             conn.close()
     except Exception:
