@@ -37523,16 +37523,28 @@ for col in ("sector_quadrant_obs", "rps20", "mom5", "mom20", "crowd_pct", "bread
     assert col in s, col
 PY
 
-# ② 落表用的是同一份计算结果（在 sector_trend 合成之后调用）。
+# ② 落表用的是同一份计算结果（本轮优先；重复烘焙不抹列——2026-12-08 现场缺陷）。
 CNT319=$((CNT319 + 1))
-python3 - <<'PY' || fail319 "四象限没有落表或落表顺序错（§319 ②）"
+python3 - <<'PY' || fail319 "四象限落表/合并形状错（§319 ②）"
 import pathlib
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 assert "def _write_sector_obs(" in s
-assert "INSERT OR REPLACE INTO sector_quadrant_obs" in s
-i_merge = s.index("sector_trend[_name] = _item")
-i_write = s.index("_write_sector_obs(today, sector_trend, tp_params)")
+assert "ON CONFLICT(day, sector) DO UPDATE SET" in s, "重复烘焙必须 upsert（整行替换会抹掉回填列）"
+assert "INSERT OR REPLACE INTO sector_quadrant_obs" not in s, "INSERT OR REPLACE 回潮即抹 fwd/amp"
+upsert_set = s.split("ON CONFLICT(day, sector) DO UPDATE SET", 1)[1].split("VALUES", 1)[0]
+for col in ("fwd1", "fwd3", "fwd5", "amp_pct"):
+    assert "%s=excluded.%s" % (col, col) not in upsert_set, "回填列 %s 不许被落表覆盖" % col
+assert "def _merge_sector_trend(fresh, carried):" in s
+merge_body = s.split("def _merge_sector_trend(", 1)[1].split("\ndef ", 1)[0]
+assert "merged = dict(fresh or {})" in merge_body, "本轮计算必须是基底（旧形状是反向合并）"
+assert "if name not in merged:" in merge_body, "上日读数只能补缺，不许覆盖本轮"
+assert "def _load_sector_trend_from_db(before_day):" in s
+assert "WHERE day < ?" in s, "读取必须严格早于当天（今天自己的行不许回灌）"
+i_merge = s.index("sector_trend = _merge_sector_trend(")
+i_write = s.index("_write_sector_obs(today, fresh_trend, tp_params)")
 assert i_merge < i_write, "必须在合并之后落表"
+assert "_write_sector_obs(today, sector_trend" not in s, "只落本轮真算出来的读数"
+assert "_load_sector_trend_from_db()" not in s, "读取必须带日期上界"
 PY
 
 # ③ 负锁：行业名不许出现在代码里（名单只能来自账号配置 qmt.pools）。
@@ -37689,8 +37701,14 @@ assert "def _load_sector_src_map(" in s, "sector_src 来源映射缺失"
 assert '"ma60": None' in fn, "缺窗口必须 None 不许画 0"
 PY
 
+# ⑫ 重复烘焙行为腿（2026-12-08 现场缺陷）：读取带日期上界 / 本轮恒优先 /
+#    再烘不把 mom5·mom20·crowd·crowd_pct 写成 NULL / 回填列 fwd*/amp_pct 不被覆盖。
+CNT319=$((CNT319 + 1))
+py_tests qmt_gateway/tests/test_sector_obs_preserve_20261208.py 2>&1 | grep -Eq "[0-9]+ passed|^OK$" \
+	|| fail319 "四象限重复烘焙行为腿红（§319 ⑫）"
+
 [ "${B319_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §319 §SECTOR-QUADRANT-20261208 锁通过（obs 表 / 同批落表 / 行业名负锁 / 读数口径 / 阈值对账 / 任务注册 / 影子接线 / 前端 tab / 行为腿 / 影子归因 / trend 字段，累计判定点 ${CNT319}）"
+echo "ok - §319 §SECTOR-QUADRANT-20261208 锁通过（obs 表 / 同批落表 / 行业名负锁 / 读数口径 / 阈值对账 / 任务注册 / 影子接线 / 前端 tab / 行为腿 / 影子归因 / trend 字段 / 重复烘焙保列，累计判定点 ${CNT319}）"
 echo ""
 
 # ── §320 §SEESAW-20261208（攻守跷跷板：纯函数 / 滞回 / 动作矩阵 / 直接开实盘）──

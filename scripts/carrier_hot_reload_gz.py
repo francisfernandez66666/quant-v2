@@ -954,8 +954,18 @@ def _load_sector_src_map():
     return out
 
 
-def _load_sector_trend_from_db():
-    """板块四象限读数（截至昨收），来自 sector_quadrant_obs 的最近一行。"""
+def _load_sector_trend_from_db(before_day):
+    """板块四象限读数（截至**昨收**），来自 sector_quadrant_obs 里严格早于 before_day 的最近一日。
+
+    为什么必须带日期上界（§W10 现场缺陷 2026-12-08）：这张表**本函数的上游**每 5 分钟
+    烘焙一次就会重写当日行，而这里的旧形状只带 state/rps20/breadth 三列。不加日期上界时，
+    同一天第二次烘焙读到的是**今天自己刚写的行**，于是"数据源里已有该板块" ⇒ 新算的
+    mom5/mom20/crowd/crowd_pct 被丢掉，落表又把那四列写成 NULL（生产 20261208 实测：
+    34 行里只有 rps20/breadth/state 有值）。"截至昨收"必须真的取昨日。
+    English: reads the latest observation day strictly BEFORE `before_day`. Today's own rows
+    must never feed back into the merge: they only carry state/rps20/breadth, so re-reading
+    them would drop (and then persist as NULL) the freshly computed momentum/crowding columns.
+    """
     out = {}
     try:
         import sqlite3
@@ -963,7 +973,8 @@ def _load_sector_trend_from_db():
         try:
             for sector, state, rps20, breadth in conn.execute(
                     "SELECT sector, state, rps20, breadth FROM sector_quadrant_obs "
-                    "WHERE day=(SELECT MAX(day) FROM sector_quadrant_obs)"):
+                    "WHERE day=(SELECT MAX(day) FROM sector_quadrant_obs WHERE day < ?)",
+                    (str(before_day),)):
                 out[str(sector)] = {"state": str(state or ""),
                                     "rps20": rps20, "breadth": breadth}
         finally:
@@ -971,6 +982,21 @@ def _load_sector_trend_from_db():
     except Exception:
         pass
     return out
+
+
+def _merge_sector_trend(fresh, carried):
+    """本轮算出来的读数优先；上日读数只补本轮算不出的板块（不覆盖、不回写）。
+
+    样本不足（min_members）时 `_sector_trend_of` 会整块跳过该板块。这里保留上一交易日的
+    象限只用于载体逐票动作矩阵的稳定性，**它不是当天的读数**，所以只进载体，不落观测表。
+    English: fresh readings always win; the previous close only fills sectors this round could
+    not compute (too few members) and is passed to the carrier only — never persisted as today.
+    """
+    merged = dict(fresh or {})
+    for name, item in (carried or {}).items():
+        if name not in merged:
+            merged[name] = item
+    return merged
 
 
 SEESAW_STATE = os.path.join(DATA_DIR, "seesaw_state_%s.json" % ACCOUNT_UID)
@@ -1097,8 +1123,14 @@ def _write_sector_obs(day, sector_trend, params):
     params_json **记录本次生效的三个分类阈值**（不是每行的 rps/crowd 值——那两列
     本来就是行级读数，写进 params 既重复又让"这一版是按哪套阈值分的象限"无从追溯）。
     研究侧优化要调的正是这三个数；归属不清的 params 会让历史评估无法对账。
+
+    重复烘焙必须是**幂等更新自己那几列**（§W10 现场缺陷 2026-12-08）：旧写法
+    INSERT OR REPLACE 会整行替换，把研究链回填的 fwd1/fwd3/fwd5/amp_pct 一起抹成 NULL。
+    现在 ON CONFLICT(day,sector) 只更新本节拍得出的九列，衍生列原样保留。
     English: params_json records the effective classification thresholds, not per-row readings,
-    so the research loop can attribute each historical evaluation to the cut-offs that produced it.
+    so the research loop can attribute each historical evaluation to the cut-offs that produced
+    it. Re-bakes upsert only the columns computed here, preserving the forward/amplitude cells
+    filled later by the research backfill (the old INSERT OR REPLACE erased them).
     """
     if not sector_trend:
         return 0
@@ -1120,9 +1152,14 @@ def _write_sector_obs(day, sector_trend, params):
         for sector, item in sector_trend.items():
             try:
                 conn.execute(
-                    "INSERT OR REPLACE INTO sector_quadrant_obs"
+                    "INSERT INTO sector_quadrant_obs"
                     "(day, sector, rps20, mom5, mom20, crowd, crowd_pct, breadth, state,"
-                    " params_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    " params_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(day, sector) DO UPDATE SET"
+                    " rps20=excluded.rps20, mom5=excluded.mom5, mom20=excluded.mom20,"
+                    " crowd=excluded.crowd, crowd_pct=excluded.crowd_pct,"
+                    " breadth=excluded.breadth, state=excluded.state,"
+                    " params_json=excluded.params_json, created_at=excluded.created_at",
                     (day, sector, item.get("rps20"), item.get("mom5"), item.get("mom20"),
                      item.get("crowd"), item.get("crowd_pct"), item.get("breadth"),
                      item.get("state"), th_json,
@@ -1426,15 +1463,16 @@ def bake_tp_plan(qc=None):
         "na" if _off5 is None else round(_off5, 2),
         "na" if _def5 is None else round(_def5, 2),
         _prev_state or "-"))
-    # Four quadrants computed here (C2). A published observation table, when it
-    # exists, wins -- it carries the tuned thresholds of the research loop.
-    sector_trend = _load_sector_trend_from_db()
-    for _name, _item in _sector_trend_of(precalc_all, sector_map, tp_params).items():
-        if _name not in sector_trend:
-            sector_trend[_name] = _item
-    # W10 观测底座：落当日四象限读数（旁路，失败不阻断烘焙）。params 传的是本次烘焙生效的
+    # Four quadrants computed here (C2), from this round's precalc + the baked knobs.
+    # Readings carried from the last close only fill sectors this round could not compute;
+    # the fresh ones always win (see _merge_sector_trend for the 2026-12-08 regression).
+    fresh_trend = _sector_trend_of(precalc_all, sector_map, tp_params)
+    sector_trend = _merge_sector_trend(fresh_trend,
+                                       _load_sector_trend_from_db(today))
+    # W10 观测底座：只落**本轮真算出来的**读数（衍生列 fwd*/amp_pct 由研究链回填，
+    # 落表是 upsert，绝不把回填好的格子写回 NULL）。params 传的是本次烘焙生效的
     # 三个分类阈值，落进 params_json 供研究侧对账。
-    _write_sector_obs(today, sector_trend, tp_params)
+    _write_sector_obs(today, fresh_trend, tp_params)
 
     out = {}
     manual = 0
