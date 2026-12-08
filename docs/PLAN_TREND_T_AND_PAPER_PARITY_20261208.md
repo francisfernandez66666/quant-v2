@@ -1430,8 +1430,9 @@ owner 盒子 10.77.0.2 在线。载体 ACK 停在旧班次是因 manifest `intra
 `INSERT OR REPLACE` 与 `MAX(day)` 回潮），新增 §319 ⑫ 行为腿在册（§319 现 **12** 点）；
 `qmt_gateway/tests/test_sector_obs_preserve_20261208.py` 8 例（重复烘焙不抹列 / 本轮优先 / 跨日上界 /
 只写自己的列 / `crowd` 与 `crowd_pct` 分列 …），与止盈计划两组用例合计 **34 passed**。
-另把 `HOTRELOAD_SECTOR_OBS` 并入 fan-out 的 `CRIT_PREFIXES`——它落在烘焙早期，否则被 tail-8 截掉，
-"这轮到底写没写"在 journal 里看不出来（§291 ⑬ 同批锁五类前缀）。
+另把 `HOTRELOAD_SECTOR_OBS` 并入 fan-out 的 `CRIT_PREFIXES`（提交 `27511c09`）——它落在烘焙早期，
+否则被 tail-8 截掉，"这轮到底写没写"在 journal 里看不出来（§291 ⑬ 同批锁五类前缀，
+`CarrierCritRelayTest` 的输入行也补上该读数，声明的前缀必须真的被转发）。
 
 **生产证据**（`sudo -u quant sqlite3 /var/lib/quant-trading-v2/live.db`）：
 - 修复后连烘两次，`20261208` 均 **34 行**，`mom5/mom20/crowd/crowd_pct` **0 NULL**；
@@ -1440,11 +1441,16 @@ owner 盒子 10.77.0.2 在线。载体 ACK 停在旧班次是因 manifest `intra
 - 样例行：`I65软件和信息技术服务业 … crowd=0.125563 crowd_pct=96.97 state=overheat`；
 - `fwd1/fwd3/fwd5/amp_pct` 仍 34 NULL 属**设计**：回填只在 `sector_quadrant` 任务里跑，出厂夜间
   `steps` 未含它（owner 未 opt-in）；`sector_quadrant_evals` 0 行同理。**不是缺陷**。
+- journal 可见性实证（`27511c09` 同步后强制烘一轮）：
+  `! HOTRELOAD_SECTOR_OBS day=20261208 rows=34 thresholds={"breadth_line": 0.5, "crowd_hot": 80.0,
+  "min_members": 5, "rps_strong": 70.0}` —— `!` 前缀即 `relay_critical` 越 tail-8 转发的标记。
 
-**部署面**：纯脚本改动（`scripts/carrier_hot_reload_gz.py` + fan-out）——`rsync_carrier_build.sh`
-同步后 `systemctl start quant-carrier-hotreload.service` 即生效，Go/前端零改动
+**部署面**：纯脚本改动（`scripts/carrier_hot_reload_gz.py` + `scripts/carrier_bake_fanout_gz.py`）——
+`rsync_carrier_build.sh` 同步后 `systemctl start quant-carrier-hotreload.service` 即生效，Go/前端零改动
 （`go build ./...` RC=0、`gofmt -l internal cmd` 空、`/livez.build=fd73be40` 未变）。
-载体 v2250（owner）/ v243（朋友）发布，`verify_carrier_delivery_gz.sh` **9/9 PASS**。
+gz 上两份脚本 sha256 与仓库逐字节一致（hotreload `be8a6e21…` / fanout `9ee871f6…`）；
+载体 **v2252-20261208**（owner）/ **v245-20261208**（朋友）发布，`verify_carrier_delivery_gz.sh`
+**9/9 PASS**；再烘一轮后 obs 仍 34 行 / 0 NULL、列和逐位不变（幂等）。
 
 **结论**：W10 至此无未完成项；"obs 缺列"不是设计取舍，是重复烘焙的写回方向错误，已修并用两次烘焙的
 逐位相同读数锁住。
