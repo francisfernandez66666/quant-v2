@@ -20,7 +20,11 @@ const PAD_R = 22
 const PAD_T = 22
 const PAD_B = 54
 
+// 缺失值一律「—」：`Number(null)` 是 0、`Number('')` 也是 0，只判 Number.isFinite 会把
+// "没读数"显示成 0.00（0 是中性，不是缺失）。现网旧版烘焙的 crowd_pct/mom5 就是 NULL，
+// 悬停条若画成 0.00 正好把这条纪律破在唯一的读数面上。
 function fmt(v, d = 2) {
+  if (v === null || v === undefined || v === '') return '—'
   const n = Number(v)
   return Number.isFinite(n) ? n.toFixed(d) : '—'
 }
@@ -152,7 +156,7 @@ export default function SectorQuadrantChart({ data, quads = [], day, isLatest })
       </svg>
       {/* 悬停信息条：交所选板块的全部读数（缺数显示「—」） */}
       {hover != null && points[hover] && (
-        <div style={{ position: 'absolute', left: 8, top: 26, fontSize: 11, background: 'var(--app-surface)', border: '1px solid var(--app-border)', borderRadius: 4, padding: '4px 8px', pointerEvents: 'none', boxShadow: '0 2px 8px rgba(0,0,0,.12)' }}>
+        <div data-testid="sector-quad-tooltip" style={{ position: 'absolute', left: 8, top: 26, fontSize: 11, background: 'var(--app-surface)', border: '1px solid var(--app-border)', borderRadius: 4, padding: '4px 8px', pointerEvents: 'none', boxShadow: '0 2px 8px rgba(0,0,0,.12)' }}>
           <b>{points[hover].sector}</b>
           <span style={{ marginLeft: 6, color: colorOf(points[hover].state) }}>{labelOf(points[hover].state)}</span>
           <span style={{ marginLeft: 8 }}>RPS20 {fmt(points[hover].raw.rps20, 1)}</span>

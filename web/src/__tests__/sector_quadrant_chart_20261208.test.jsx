@@ -113,6 +113,26 @@ describe('SectorQuadrantChart（图与名单不截断、缺数不画 0）', () =
     expect(getByText(/前瞻5日/).textContent).not.toContain('0.00%')
   })
 
+  // 现网形态：旧版烘焙只写 rps20/breadth，crowd_pct 与 mom5 全 NULL（横轴退化到宽度）。
+  // 悬停条必须把这两列显示成「—」，`Number(null)===0` 会静默画成 0.00 / 0.00 —— 那是编数。
+  it('悬停时缺失的拥挤度/动量显示「—」，不退化成 0.00', () => {
+    const data = buildQuadrantPoints([
+      { sector: 'A', state: 'offense', rps20: 72, crowd_pct: null, breadth: 0.62, mom5: null, fwd5_pct: null },
+    ], {})
+    const { container } = render(
+      <SectorQuadrantChart data={data} quads={QUADS} day="2026-12-08" isLatest />,
+    )
+    expect(data.xKey).toBe('breadth')
+    fireEvent.mouseEnter(container.querySelectorAll('circle')[0])
+    const tip = container.querySelector('[data-testid="sector-quad-tooltip"]').textContent
+    expect(tip).toContain('拥挤度 —')
+    expect(tip).toContain('动量5 —')
+    expect(tip).not.toContain('拥挤度 0.00')
+    expect(tip).not.toContain('动量5 0.00')
+    // 宽度是本例的横轴，必须有真值（0.62），证明「—」只贴给缺数列。
+    expect(tip).toContain('0.62')
+  })
+
   it('没有可入图的点时不渲染坐标系，只说明缺数（不画空轴冒充有读数）', () => {
     const data = buildQuadrantPoints([
       { sector: 'A', state: 'latent', rps20: 40, crowd_pct: null, breadth: null },
