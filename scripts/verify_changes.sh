@@ -37401,5 +37401,199 @@ PY
 echo "ok - §317 §T-TREND-20261208 锁通过（乖离不越限价带 / 方向接线 / 回买无信号 / 追回不占轮次 / bear 例外 / 锁仓约束，累计判定点 ${CNT317}）"
 echo ""
 
+# ── §318 §PAPER-PARITY-20261208（尾随清仓线 / 成本闸 / 与载体同参）──
+echo "==> 318 §PAPER-PARITY-20261208（SellLineClear / 成本闸 / 阶梯顺序）..."
+fail318() {
+	echo "--- FAIL: §318 $*"
+	FAIL=1
+	B318_FAILED=1
+}
+CNT318=0
+
+# ① 尾随清仓线型在册，且追加在末尾（既有枚举值不许变）。
+CNT318=$((CNT318 + 1))
+python3 - <<'PY' || fail318 "SellLineClear 缺失或插错位置（§318 ①）"
+import pathlib
+s = pathlib.Path("internal/book/sell_state.go").read_text(encoding="utf-8")
+assert "SellLineClear" in s
+assert s.index("SellLineReduce") < s.index("SellLineClear"), "必须追加在末尾"
+assert "尾随清仓" in s
+PY
+
+# ② 阶梯顺序：尾随清仓排在止盈之前（该走的时候整仓走，不先卖一半）。
+CNT318=$((CNT318 + 1))
+python3 - <<'PY' || fail318 "阶梯顺序或成本闸缺失（§318 ②）"
+import pathlib
+s = pathlib.Path("internal/signalctl/sell.go").read_text(encoding="utf-8")
+assert "SellLineClear = book.SellLineClear" in s
+body = s.split("func sellProbe(", 1)[1].split("\nfunc ", 1)[0]
+assert body.index("line = SellLineClear") < body.index("line = SellLineTakeProfit")
+assert "p.costGate && pnl < sellCostFloorPct" in body
+assert "尾随清仓窗结算，整仓离场" in body
+assert "if st.Line == SellLineClear {" in body
+# lineBeyond 里必须给清仓线一个单向棘轮分支（信号位移不解除它）。
+assert "case SellLineClear:" in s
+PY
+
+# ③ 与载体同参：三枚档位进 DisciplineConfig，缺键按出厂默认（7/3/true）。
+CNT318=$((CNT318 + 1))
+python3 - <<'PY' || fail318 "paper 与载体不同参（§318 ③）"
+import pathlib
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+for key in ("clear_retrace_pct", "peak_arm_pct", "cost_gate_enabled"):
+    assert key in c, key
+s = pathlib.Path("internal/signalctl/sell.go").read_text(encoding="utf-8")
+assert "clearRetr: 7, peakArm: 3, costGate: true" in s
+assert "cfg.ClearRetracePct > 0" in s and "cfg.PeakArmPct > 0" in s
+PY
+
+# ④ 行为腿：paper 阶梯四例（Go）。
+CNT318=$((CNT318 + 1))
+{ go test ./internal/signalctl -run '^TestPaperParity' -count=1 >/dev/null 2>&1; } \
+	|| fail318 "paper 阶梯行为腿红（§318 ④）"
+
+[ "${B318_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §318 §PAPER-PARITY-20261208 锁通过（清仓线 / 顺序 / 成本闸 / 同参 / 行为腿，累计判定点 ${CNT318}）"
+echo ""
+
+# ── §319 §SECTOR-QUADRANT-20261208（观测落表 / 行业名不进代码）──
+echo "==> 319 §SECTOR-QUADRANT-20261208（obs 表 / 落表 / 负锁）..."
+fail319() {
+	echo "--- FAIL: §319 $*"
+	FAIL=1
+	B319_FAILED=1
+}
+CNT319=0
+
+# ① 观测表列齐（day/sector/rps20/mom5/mom20/crowd/crowd_pct/breadth/state）。
+CNT319=$((CNT319 + 1))
+python3 - <<'PY' || fail319 "sector_quadrant_obs 列不全（§319 ①）"
+import pathlib
+s = pathlib.Path("internal/store/store.go").read_text(encoding="utf-8")
+for col in ("sector_quadrant_obs", "rps20", "mom5", "mom20", "crowd_pct", "breadth", "state"):
+    assert col in s, col
+PY
+
+# ② 落表用的是同一份计算结果（在 sector_trend 合成之后调用）。
+CNT319=$((CNT319 + 1))
+python3 - <<'PY' || fail319 "四象限没有落表或落表顺序错（§319 ②）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "def _write_sector_obs(" in s
+assert "INSERT OR REPLACE INTO sector_quadrant_obs" in s
+i_merge = s.index("sector_trend[_name] = _item")
+i_write = s.index("_write_sector_obs(today, sector_trend)")
+assert i_merge < i_write, "必须在合并之后落表"
+PY
+
+# ③ 负锁：行业名不许出现在代码里（名单只能来自账号配置 qmt.pools）。
+CNT319=$((CNT319 + 1))
+python3 - <<'PY' || fail319 "代码里出现行业名字符串（§319 ③）"
+import pathlib
+# 只锁"烘参脚本里不许有行业名"——名单必须来自账号配置 qmt.pools。
+# 不扫全仓：LLM 提示词、风控文案、行情源里的"银行/白酒"是正常内容，
+# 把它们也算进来等于让这条锁永远红（门禁假红比没有门禁更糟）。
+banned = ("白酒", "半导体", "化学制药", "医疗器械")
+hits = []
+for path in pathlib.Path("qmt_gateway").glob("*.py"):
+    text = path.read_text(encoding="utf-8")
+    for name in banned:
+        if name in text:
+            hits.append((str(path), name))
+for path in pathlib.Path("scripts").glob("*.py"):
+    if path.name.startswith("sync_sector"):
+        continue  # 同步脚本本身就是拉板块成分的，出现板块名是它的输入
+    text = path.read_text(encoding="utf-8")
+    for name in banned:
+        if name in text:
+            hits.append((str(path), name))
+assert not hits, hits
+PY
+
+# ④ 读数口径：中位数 + 样本下限，不足返回 None（不猜）。
+CNT319=$((CNT319 + 1))
+python3 - <<'PY' || fail319 "板块读数口径缺失（§319 ④）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "def _sector_trend_of(" in s and "def _code_stats(" in s
+assert "sector_min_members" in s
+assert "return None, None" in s
+PY
+
+[ "${B319_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §319 §SECTOR-QUADRANT-20261208 锁通过（obs 表 / 同批落表 / 行业名负锁 / 读数口径，累计判定点 ${CNT319}）"
+echo ""
+
+# ── §320 §SEESAW-20261208（攻守跷跷板：纯函数 / 滞回 / 动作矩阵 / 直接开实盘）──
+echo "==> 320 §SEESAW-20261208（状态机 / 滞回 / 动作矩阵 / 开实盘）..."
+fail320() {
+	echo "--- FAIL: §320 $*"
+	FAIL=1
+	B320_FAILED=1
+}
+CNT320=0
+
+# ① 池归属来自账号配置（代码只留"读不到就 neutral"）。
+CNT320=$((CNT320 + 1))
+python3 - <<'PY' || fail320 "池配置没有从文件读（§320 ①）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "def _load_pool_config(" in s
+assert 'pools.get("offensive")' in s and 'pools.get("defensive")' in s
+assert 'return set(), set()' in s
+PY
+
+# ② 状态机是纯函数，且滞回系数写死为 band×0.6（进入 band、退出 0.6band）。
+CNT320=$((CNT320 + 1))
+python3 - <<'PY' || fail320 "滞回缺失或系数被改（§320 ②）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+body = s.split("def _seesaw_state(", 1)[1].split("\ndef ", 1)[0]
+assert "band * 0.6" in body or "band*0.6" in body
+for state in ("offense_leading", "defense_leading", "turning_to_defense", "turning_to_offense"):
+    assert state in body, state
+PY
+
+# ③ 动作矩阵五态齐，且 reduce_only 与 hold_only 是两个不同动作。
+CNT320=$((CNT320 + 1))
+python3 - <<'PY' || fail320 "动作矩阵不完整（§320 ③）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+body = s.split("def _seesaw_actions(", 1)[1].split("\ndef ", 1)[0]
+for state in ("offense_leading", "turning_to_defense", "balanced",
+              "turning_to_offense", "defense_leading"):
+    assert state in body, state
+assert "reduce_only" in body and "hold_only" in body and "hold_and_t" in body
+PY
+
+# ④ 直接开实盘：Go 真源与参数文件都是 true（不是影子）。
+CNT320=$((CNT320 + 1))
+python3 - <<'PY' || fail320 "跷跷板仍是影子（§320 ④）"
+import json, pathlib
+k = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+assert "carrierSeesawEnabled" in k and "= true" in k.split("carrierSeesawEnabled")[1][:40]
+j = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+assert j.get("seesaw_enabled") is True, j.get("seesaw_enabled")
+PY
+
+# ⑤ 载体真的消费 pool_action（不只是烘出来好看）。
+CNT320=$((CNT320 + 1))
+python3 - <<'PY' || fail320 "载体没消费 pool_action（§320 ⑤）"
+import pathlib
+t = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert '_pool_action in ("hold_and_t", "reduce_only")' in t
+r = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert "pool_action reduce_only: no new T leg" in r
+PY
+
+# ⑥ 行为腿：状态机/矩阵/读数九例。
+CNT320=$((CNT320 + 1))
+{ python3 -m pytest qmt_gateway/tests/test_seesaw_20261208.py -q >/dev/null 2>&1; } \
+	|| fail320 "跷跷板行为腿红（§320 ⑥）"
+
+[ "${B320_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §320 §SEESAW-20261208 锁通过（配置化池 / 滞回 / 动作矩阵 / 开实盘 / 载体消费 / 行为腿，累计判定点 ${CNT320}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

@@ -1450,6 +1450,17 @@ type DisciplineConfig struct {
 	MaxPullbackPct float64 `json:"max_pullback_pct"`
 	// 深破倍数：浮亏达 止损线×此倍数 触发深破判定（默认 2 → -12%），同样走观察窗确认
 	DeepStopMult float64 `json:"deep_stop_mult"`
+	// ClearRetracePct 尾随清仓线（%）：峰值武装后自峰值回撤达此值 → 整仓清仓（默认 7）。
+	// 与 MaxPullbackPct 的区别：移动止盈**要求已有浮盈**，尾随清仓不要求——跌破成本后
+	// 它仍是唯一还在的保护腿（2026-12-08 000995 跌停时"一张牌都没有"就是缺这一条）。
+	// 0 或缺键＝出厂默认 7（存量纪律快照没有该键）。
+	ClearRetracePct float64 `json:"clear_retrace_pct"`
+	// PeakArmPct 峰值武装（%）：最高价必须先达到 成本×(1+此值) 才允许尾随清仓成立
+	// （默认 3）。没有它，新建仓的一次小回撤就会触发清仓。
+	PeakArmPct float64 `json:"peak_arm_pct"`
+	// CostGateEnabled 止盈成本闸：止盈线在"现价 ≤ 成本×(1+费用缓冲)"时不成立
+	// （默认 true）。只约束**止盈**，不约束清仓/减仓/止损——保护腿必须走得掉。
+	CostGateEnabled *bool `json:"cost_gate_enabled"`
 	// 低置信买入确认（分钟）：置信度<高置信阈值的买入信号需持续存在该时长才下单（默认 5）
 	BuyConfirmMin int `json:"buy_confirm_min"`
 	// 高置信买入观察（秒）：置信度≥高置信阈值的买入信号至少观察该秒数才下单（默认 30）

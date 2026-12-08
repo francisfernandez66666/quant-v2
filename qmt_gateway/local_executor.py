@@ -445,7 +445,7 @@ PARAMS = {
     'sector_min_members': 5,
     'sector_rps_strong': 70,
     'seesaw_band_pct': 2,
-    'seesaw_enabled': False,
+    'seesaw_enabled': True,
     'seesaw_slope_band_pct': 1,
     'sell_boost_level': 'L2',
     'sell_confirm_rebound_clear': 0,

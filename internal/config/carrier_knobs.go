@@ -65,13 +65,14 @@ const (
 	carrierTSellCapOffensive       = 20.0
 	carrierTSellCapDefensive       = 40.0
 	carrierTCarrierCapPctDefensive = 40.0
-	carrierSeesawEnabled           = false
-	carrierSeesawBandPct           = 2.0
-	carrierSeesawSlopeBandPct      = 1.0
-	carrierSectorMinMembers        = 5
-	carrierSectorRpsStrong         = 70.0
-	carrierSectorCrowdHot          = 80.0
-	carrierSectorBreadthLine       = 0.5
+	// 2026-12-08 owner：跷跷板直接开实盘，不跑影子期。
+	carrierSeesawEnabled      = true
+	carrierSeesawBandPct      = 2.0
+	carrierSeesawSlopeBandPct = 1.0
+	carrierSectorMinMembers   = 5
+	carrierSectorRpsStrong    = 70.0
+	carrierSectorCrowdHot     = 80.0
+	carrierSectorBreadthLine  = 0.5
 )
 
 // CarrierSellConfirmRounds 返回卖出观察窗的确认轮数（连续命中多少轮才放行）。

@@ -910,6 +910,159 @@ def _load_sector_trend_from_db():
     return out
 
 
+SEESAW_STATE = os.path.join(DATA_DIR, "seesaw_state_%s.json" % ACCOUNT_UID)
+
+
+def _code_stats(precalc_all):
+    """每只票的 5/20 日收益、当日成交额、是否在 MA20 上方（一次遍历，两个调用方共用）。"""
+    out = {}
+    for code, row in (precalc_all or {}).items():
+        seq = (row or {}).get("bars_seq") or {}
+        rows = seq.get("rows") or []
+        scale = float(seq.get("scale") or 1000.0)
+        if len(rows) < 21:
+            continue
+        try:
+            closes = [float(item[2]) / scale for item in rows[-21:]]
+            amount = float(rows[-1][4]) if len(rows[-1]) > 4 else 0.0
+        except (TypeError, ValueError, IndexError):
+            continue
+        if closes[-21] <= 0 or closes[-6] <= 0:
+            continue
+        out[str(code)] = {
+            "ret5": closes[-1] / closes[-6] - 1.0,
+            "ret20": closes[-1] / closes[-21] - 1.0,
+            "amount": amount,
+            "above": closes[-1] > sum(closes[-20:]) / 20.0,
+        }
+    return out
+
+
+def _median(values):
+    ordered = sorted(values)
+    n = len(ordered)
+    if not n:
+        return None
+    mid = n // 2
+    return ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _pool_returns(stats, sector_map, pool_sectors):
+    """一个攻守池的 5/20 日收益中位数（%）；池内不足 3 只返回 None（不猜）。"""
+    rets5, rets20 = [], []
+    for code, item in stats.items():
+        if sector_map.get(code) in pool_sectors:
+            rets5.append(item["ret5"])
+            rets20.append(item["ret20"])
+    if len(rets20) < 3:
+        return None, None
+    return _median(rets5) * 100.0, _median(rets20) * 100.0
+
+
+def _seesaw_state(off20, def20, off5, def5, prev, band, slope_band):
+    """攻守跷跷板状态机（带滞回，防阈值附近每轮翻面）。
+
+    进入某状态要跨过 band，退出要回到 band×0.6——否则同一个阈值上的抖动会让
+    "卖出资格"每 5 分钟翻一次，做 T 被反复掐断。
+
+    五状态：offense_leading / turning_to_defense / balanced / turning_to_offense /
+    defense_leading。两个 turning_* 是最有价值的预警态（转向往往先发生在斜率上）。
+    """
+    if off20 is None or def20 is None:
+        return "balanced"
+    diff = off20 - def20
+    slope = (off5 or 0.0) - (def5 or 0.0)
+    exit_band = band * 0.6
+    if prev == "offense_leading":
+        state = "offense_leading" if diff > exit_band else "balanced"
+    elif prev == "defense_leading":
+        state = "defense_leading" if diff < -exit_band else "balanced"
+    elif diff >= band:
+        state = "offense_leading"
+    elif diff <= -band:
+        state = "defense_leading"
+    else:
+        state = "balanced"
+    if state == "balanced":
+        if slope <= -slope_band:
+            state = "turning_to_defense"
+        elif slope >= slope_band:
+            state = "turning_to_offense"
+    return state
+
+
+def _seesaw_actions(state):
+    """二维动作矩阵（相对状态 × 池归属）→ 每只票的动作。
+
+    hold_only  = 只保筹码（禁净卖出，做 T 保留）
+    hold_and_t = 跳过 Stage-0 半仓止盈，只做 T
+    reduce_only= 只留保护腿（止盈/做 T 都不新开，跌破成本仍有清仓腿）
+    normal     = 常规阶梯
+    """
+    return {
+        "offense_leading": ("normal", "hold_and_t"),
+        "turning_to_defense": ("reduce_only", "hold_only"),
+        "balanced": ("normal", "normal"),
+        "turning_to_offense": ("normal", "normal"),
+        "defense_leading": ("reduce_only", "hold_only"),
+    }[state]
+
+
+def _load_seesaw_prev():
+    try:
+        with open(SEESAW_STATE, encoding="utf-8") as fh:
+            return str((json.load(fh) or {}).get("state") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def _save_seesaw_prev(state):
+    try:
+        with open(SEESAW_STATE, "w", encoding="utf-8") as fh:
+            json.dump({"state": state, "at": datetime.datetime.now().isoformat()}, fh)
+    except OSError as exc:  # noqa: BLE001 — 状态写不下去只影响滞回，不影响本轮判定
+        print("HOTRELOAD_SEESAW_STATE_MISS %s" % repr(exc)[:80])
+
+
+def _write_sector_obs(day, sector_trend):
+    """把当日四象限读数落进 live.db.sector_quadrant_obs（W10 的观测底座）。
+
+    为什么在烘焙里顺手写：读数和落表用的是**同一份**计算结果，分成两个进程就必然
+    出现"表里的 state 和载体里的 state 不是同一次算的"这种无法解释的偏差。
+    写失败只打印，不阻断烘焙——观测是旁路，不能因为它让卖出腿拿不到参数。
+    """
+    if not sector_trend:
+        return 0
+    try:
+        import sqlite3
+        conn = sqlite3.connect(LIVE_DB, timeout=3)
+    except Exception as exc:  # noqa: BLE001
+        print("HOTRELOAD_SECTOR_OBS_MISS %s" % repr(exc)[:80])
+        return 0
+    written = 0
+    try:
+        for sector, item in sector_trend.items():
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO sector_quadrant_obs"
+                    "(day, sector, rps20, mom5, mom20, crowd, crowd_pct, breadth, state,"
+                    " params_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (day, sector, item.get("rps20"), item.get("mom5"), item.get("mom20"),
+                     item.get("crowd"), item.get("crowd_pct"), item.get("breadth"),
+                     item.get("state"),
+                     json.dumps({"rps_strong": item.get("rps20"),
+                                 "crowd_pct": item.get("crowd_pct")}),
+                     datetime.datetime.now().isoformat(timespec="seconds")))
+                written += 1
+            except Exception:  # noqa: BLE001 — 单行失败不影响其它板块
+                continue
+        conn.commit()
+    finally:
+        conn.close()
+    print("HOTRELOAD_SECTOR_OBS day=%s rows=%d" % (day, written))
+    return written
+
+
 def _load_pool_config():
     """Read the account-level offensive/defensive sector lists (qmt.pools).
 
@@ -1178,12 +1331,34 @@ def bake_tp_plan(qc=None):
         precalc_all = {}
     precalc_all = precalc_all or {}
     pool_off, pool_def = _load_pool_config()
+    # §SEESAW：攻守跷跷板。默认开（owner 2026-12-08「要开实盘，不要影子」），
+    # seesaw_enabled=false 才回到"只按四象限逐票判"的旧口径。
+    stats = _code_stats(precalc_all)
+    _off5, _off20 = _pool_returns(stats, sector_map, pool_off)
+    _def5, _def20 = _pool_returns(stats, sector_map, pool_def)
+    _band = float(tp_params.get("seesaw_band_pct") or 2.0)
+    _slope_band = float(tp_params.get("seesaw_slope_band_pct") or 1.0)
+    _prev_state = _load_seesaw_prev()
+    seesaw_state = _seesaw_state(_off20, _def20, _off5, _def5, _prev_state, _band, _slope_band)
+    seesaw_on = tp_params.get("seesaw_enabled") is not False
+    if seesaw_on:
+        _save_seesaw_prev(seesaw_state)
+    _off_action, _def_action = _seesaw_actions(seesaw_state)
+    print("HOTRELOAD_SEESAW state=%s off20=%s def20=%s off5=%s def5=%s prev=%s" % (
+        seesaw_state,
+        "na" if _off20 is None else round(_off20, 2),
+        "na" if _def20 is None else round(_def20, 2),
+        "na" if _off5 is None else round(_off5, 2),
+        "na" if _def5 is None else round(_def5, 2),
+        _prev_state or "-"))
     # Four quadrants computed here (C2). A published observation table, when it
     # exists, wins -- it carries the tuned thresholds of the research loop.
     sector_trend = _load_sector_trend_from_db()
     for _name, _item in _sector_trend_of(precalc_all, sector_map, tp_params).items():
         if _name not in sector_trend:
             sector_trend[_name] = _item
+    # W10 观测底座：落当日四象限读数（旁路，失败不阻断烘焙）。
+    _write_sector_obs(today, sector_trend)
 
     out = {}
     manual = 0
@@ -1287,9 +1462,11 @@ def bake_tp_plan(qc=None):
             pool = "defensive"
         else:
             pool = "neutral"
-        # 二维动作矩阵（绝对方向 × 相对状态）；here 只用相对态，绝对方向由 market_scale 管。
+        # 二维动作矩阵：人工锁仓优先，其次跷跷板（相对态），最后逐票趋势兜底。
         if row.get("hold_only"):
             action = "hold_only"
+        elif seesaw_on and pool in ("offensive", "defensive"):
+            action = _def_action if pool == "defensive" else _off_action
         elif sector_state == "retreat" or trend_stock == "down":
             action = "reduce_only"
         elif pool == "defensive":
@@ -1298,7 +1475,7 @@ def bake_tp_plan(qc=None):
             action = "normal"
         row["trend"] = {"trend_stock": trend_stock, "sector": sector,
                         "sector_state": sector_state, "pool": pool,
-                        "pool_action": action}
+                        "pool_action": action, "seesaw_state": seesaw_state}
 
     print("HOTRELOAD_TP_PLAN n=%d manual=%d unknown_tp=%d day=%s" % (
         len(out), manual, unknown, today))

@@ -2665,7 +2665,7 @@
     "sector_min_members": 5,
     "sector_rps_strong": 70,
     "seesaw_band_pct": 2,
-    "seesaw_enabled": false,
+    "seesaw_enabled": true,
     "seesaw_slope_band_pct": 1,
     "sell_confirm_rebound_clear": 0,
     "sell_confirm_reset_buffer_pct": 0.5,

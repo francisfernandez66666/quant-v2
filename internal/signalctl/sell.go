@@ -56,7 +56,14 @@ const (
 	SellLineTrail      = book.SellLineTrail
 	SellLineDeepBreach = book.SellLineDeepBreach
 	SellLineReduce     = book.SellLineReduce
+	// SellLineClear 尾随清仓线（§PAPER-PARITY 2026-12-08）：峰值武装后回撤达阈值即整仓清，
+	// **不要求浮盈**——它是跌破成本后唯一还在的保护腿。
+	SellLineClear = book.SellLineClear
 )
+
+// sellCostFloorPct 止盈成本闸的费用缓冲（百分点）：与载体 tp_fee_buffer_pct 同口径，
+// 保证"平价出货"不会把手续费倒贴进去。
+const sellCostFloorPct = 0.1
 
 // 利空验证等级（§八护栏4：Blocked 验证等级绑定处置权限）。
 // 未触线的利空一律无处置资格；触线即时硬清仅认 BearVerifiedDual。
@@ -181,11 +188,19 @@ type sellParams struct {
 	// 档位改行为集、权重改时长）。由 JudgeSellView 从 SellInput 的两个比值解析后注入。
 	// English: net-outflow confirm-window weight (0 = not injected); coexists with the boost tier.
 	flowWeight float64
+	// ── §PAPER-PARITY 2026-12-08（与载体 local_executor 的阶梯同参）──
+	// clearRetr 尾随清仓回撤（%）；peakArm 峰值武装（%）；costGate 止盈成本闸。
+	// 三者都进 DisciplineConfig，缺键按出厂默认（7/3/true）——存量快照没有这些键。
+	// English: paper-side parity with the carrier ladder; zero keys fall back to 7/3/true.
+	clearRetr float64
+	peakArm   float64
+	costGate  bool
 }
 
 // sellParamsOf 从纪律配置解析卖出裁决参数（缺省与 DefaultDisciplineConfig 同口径）。
 func sellParamsOf(cfg config.DisciplineConfig) sellParams {
-	p := sellParams{sl: 7, reduce: 4, tp: 15, pb: 7, dm: 2, exitMin: 15, trailMin: 45, bullMaxAge: 5 * time.Minute, maxExt: 2}
+	p := sellParams{sl: 7, reduce: 4, tp: 15, pb: 7, dm: 2, exitMin: 15, trailMin: 45, bullMaxAge: 5 * time.Minute, maxExt: 2,
+		clearRetr: 7, peakArm: 3, costGate: true}
 	if cfg.StopLossPct > 0 {
 		p.sl = cfg.StopLossPct
 	}
@@ -208,6 +223,16 @@ func sellParamsOf(cfg config.DisciplineConfig) sellParams {
 	}
 	if cfg.DeepStopMult > 0 {
 		p.dm = cfg.DeepStopMult
+	}
+	// §PAPER-PARITY：三枚新档位同样是"0/缺键＝出厂默认"，不把"没配"读成"关掉"。
+	if cfg.ClearRetracePct > 0 {
+		p.clearRetr = cfg.ClearRetracePct
+	}
+	if cfg.PeakArmPct > 0 {
+		p.peakArm = cfg.PeakArmPct
+	}
+	if cfg.CostGateEnabled != nil {
+		p.costGate = *cfg.CostGateEnabled
 	}
 	if cfg.ExitConfirmMin > 0 {
 		p.exitMin = cfg.ExitConfirmMin
@@ -614,9 +639,18 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 		// English: §STOP-LADDER step 1 — trim at the shifted −4% line; signals move the line
 		// itself instead of deferring past it.
 		line = SellLineReduce
-	case pnl >= sh.TP:
+	case p.peakArm > 0 && pnl <= 0 && st.HighPrice > 0 &&
+		st.HighPrice >= basis*(1+p.peakArm/100) &&
+		(st.HighPrice-in.CurPrice)/st.HighPrice*100 >= p.clearRetr:
+		// §PAPER-PARITY：尾随清仓（保护腿）——**只在跌破成本后成立**。
+		// 这是 2026-12-08 那个"洞"：成本到 −4% 之间原本一条腿都没有，跌停 −1.88% 时
+		// 三条线一条没碰。有浮盈时仍由止盈/移动止盈那条线管，不在这里抢——
+		// 否则"卖一半让利润跑"会被整仓清仓顶掉，那是另一个方向的错。
+		line = SellLineClear
+	case pnl >= sh.TP && !(p.costGate && pnl < sellCostFloorPct):
 		// 止盈点也是位移后的（做多 18%、做空 12%）。旧实现"止盈线有活跃做多信号⇒延持不开窗"
 		// 已随 D-8 退役：做多信号此刻已经把这条线抬到 18%，能到 18% 就按 18% 执行。
+		// §PAPER-PARITY 成本闸：止盈线在成本附近不成立（平价出货＝倒贴手续费）。
 		// English: the take-profit line is the shifted one; the old "bull ⇒ defer" is retired.
 		line = SellLineTakeProfit
 		if st.HighPrice > 0 && (st.HighPrice-in.CurPrice)/st.HighPrice*100 >= sh.PB {
@@ -709,6 +743,13 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 	// 是过滤盘中插针（首触锁定结算点），与"触线后是否可以被信号豁免"是两件事，插针过滤保留。
 	// English: D-6 — the clear line itself shifts (≤1 point), but touching it still settles
 	// unconditionally; the window stays purely as the intrabar-spike filter.
+	if st.Line == SellLineClear {
+		// 尾随清仓与止损一样：一旦触线，结算无条件整仓离场（不被信号豁免）。
+		st.Settled, st.Confirmed = true, true
+		st.ConfirmedAt, st.ConfirmedAction = now, SellActionClose
+		return st, &SellDisposal{Code: in.Code, Action: SellActionClose, Line: st.Line, PnlPct: pnl, At: now,
+			Reason: "尾随清仓窗结算，整仓离场" + evi}, ""
+	}
 	if st.Line == SellLineStopLoss {
 		st.Settled, st.Confirmed = true, true
 		st.ConfirmedAt, st.ConfirmedAction = now, SellActionClose
@@ -772,6 +813,9 @@ func lineBeyond(line SellLine, pnl float64, st *sellState, basis, cur float64, s
 	case SellLineTrail:
 		return st.HighPrice > basis && st.HighPrice > 0 &&
 			(st.HighPrice-cur)/st.HighPrice*100 >= sh.PB
+	case SellLineClear:
+		// 尾随清仓是单向棘轮：信号位移不解除它（它不参与位移），与深破同性质。
+		return true
 	}
 	return true
 }

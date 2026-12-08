@@ -667,6 +667,9 @@ def t_gate_open(params, ctx):
     # failed buy-back would silently turn the lock into a reduction.
     if sell and bool(ctx.get("hold_only")) and not _opt_flag(params, "t_chase_back", True):
         return False, "step0 hold_only_sell_first_without_chase_back"
+    # SEESAW: "protection only" forbids new T legs (hold_and_t is the tier that allows T).
+    if str(ctx.get("pool_action") or "") == "reduce_only":
+        return False, "step0 pool_action reduce_only: no new T leg"
     market_scale = _t__num(ctx.get("market_scale"))
     if buy:
         if market_scale is None:

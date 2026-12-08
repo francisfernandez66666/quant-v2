@@ -6119,7 +6119,13 @@ def run_round(ContextInfo, moment):
                     summary["skipped"].append({"short": hit.get("short_code", ""),
                                                "code": symbol, "reason": "hold_only"})
                     continue
-            if plan_now.get("defensive") and kind == "take_profit":
+            # SEESAW 2026-12-08: both "hold and T only" and "protection only" skip the
+            # Stage-0 half sale -- a half take-profit on an intact trend just wastes the
+            # position (owner's rate-hike read). Stop/trim/trailing clear are unaffected:
+            # they are protection, not profit-taking.
+            _pool_action = str(plan_now.get("pool_action") or "")
+            if kind == "take_profit" and (
+                    plan_now.get("defensive") or _pool_action in ("hold_and_t", "reduce_only")):
                 summary["skipped"].append({"short": hit.get("short_code", ""),
                                            "code": symbol, "reason": "defensive_skip_tp"})
                 continue

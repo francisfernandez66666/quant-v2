@@ -46,6 +46,11 @@ const (
 	// SellLineReduce 减仓线（浮亏 ≥ ReducePct，默认 −4）——阶梯的第一级。
 	// 追加在末尾而不是插在止损后面：保持既有枚举值不变。
 	SellLineReduce
+	// SellLineClear 尾随清仓线（峰值已武装 ≥ PeakArmPct 后，自峰值回撤 ≥ ClearRetracePct）。
+	// 与移动止盈的区别是**不要求浮盈**：跌破成本后它仍然是唯一还在的保护腿
+	// （2026-12-08 000995：跌停 −1.88% 时三条线一条没碰，就是因为缺这一条）。
+	// 追加在末尾，既有枚举值不变。
+	SellLineClear
 )
 
 // String 判定线中文名（留痕/理由文案用）。
@@ -61,6 +66,8 @@ func (l SellLine) String() string {
 		return "深破兜底"
 	case SellLineReduce:
 		return "减仓线"
+	case SellLineClear:
+		return "尾随清仓"
 	default:
 		return "未触线"
 	}
