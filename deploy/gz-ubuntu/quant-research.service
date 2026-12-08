@@ -1,10 +1,10 @@
 # 广州 Ubuntu 外脑 quant-research unit（§6.6 工单 ③，2026-11-07）
-# §RESOURCE-CAP-20261129（owner 裁决：日常 research 在安全边境内并发提速）：
-# 常驻硬配额放开到 CPUQuota=160%（单核 80% / 双核 160%）、MemoryHigh/MemoryMax=3000M；
+# §RESOURCE-CAP-20261207（owner 裁决：夜间 research 再提速，回测/挖战法太慢）：
+# 常驻硬配额放到 CPUQuota=180%（单核 90% / 双核 180%）、MemoryHigh/MemoryMax=3584M（3.5G）；
 # 非交易时段回测据此提速，交易时段仍由 scheduler.NightlyEligible 让位给 quant（时段退避
 # 与 cgroup 配额是两条独立闸，放开配额不等于允许盘中研究）。
-# 旧口径 60% / 500M / 650M（2026-11-12）作废；仓库根 deploy/quant-research.service
-# 是首尔 1.6G 旧模板、不再同口径，发版以本模板为准。
+# 旧口径 60% / 500M / 650M（2026-11-12）、160% / 3000M（2026-11-29）作废；
+# 仓库根 deploy/quant-research.service 是首尔 1.6G 旧模板、不再同口径，发版以本模板为准。
 [Unit]
 Description=quant-trading-v2 research scheduler (Guangzhou external brain)
 After=network-online.target
@@ -23,9 +23,9 @@ EnvironmentFile=-/etc/quant.env
 
 Nice=10
 CPUWeight=8
-CPUQuota=160%
-MemoryHigh=3000M
-MemoryMax=3000M
+CPUQuota=180%
+MemoryHigh=3584M
+MemoryMax=3584M
 MemorySwapMax=512M
 IOSchedulingClass=idle
 

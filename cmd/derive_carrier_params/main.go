@@ -496,6 +496,33 @@ func collectCarrierShape(c *collector) {
 	c.put("market_scale_ceiling_margin", src, config.CarrierMarketScaleCeilingMargin())
 	c.put("buy_retry_improve_pct", src, config.CarrierBuyRetryImprovePct())
 	c.put("buy_retry_max_per_day", src, config.CarrierBuyRetryMaxPerDay())
+	// §SELL-EXIT-20261208：观察窗分腿（扁平标量，与 derive 三元组兼容）+ 回差复位。
+	c.put("sell_confirm_reset_buffer_pct", src, config.CarrierSellConfirmResetBufferPct())
+	c.put("sell_confirm_rounds_stop_loss", src, config.CarrierSellConfirmRoundsStopLoss())
+	c.put("sell_confirm_sec_stop_loss", src, config.CarrierSellConfirmSecStopLoss())
+	c.put("sell_confirm_rounds_clear", src, config.CarrierSellConfirmRoundsClear())
+	c.put("sell_confirm_sec_clear", src, config.CarrierSellConfirmSecClear())
+	c.put("sell_confirm_rebound_clear", src, config.CarrierSellConfirmReboundClear())
+	c.put("sell_confirm_rounds_reduce", src, config.CarrierSellConfirmRoundsReduce())
+	c.put("sell_confirm_sec_reduce", src, config.CarrierSellConfirmSecReduce())
+	// 保护性腿"触发即成交"模式与 clear 腿浮盈闸回退开关。
+	c.put("tp_sell_price_mode_hit", src, config.CarrierTPSellPriceModeHit())
+	c.put("tp_sell_hit_enabled", src, config.CarrierTPSellHitEnabled())
+	c.put("sell_hit_buffer_ticks", src, config.CarrierSellHitBufferTicks())
+	c.put("tp_requote_max_clear", src, config.CarrierTPRequoteMaxClear())
+	c.put("tp_clear_require_profit", src, config.CarrierTPClearRequireProfit())
+	// 做 T / 跷跷板 / 四象限阈值。
+	c.put("t_regime_use_trend", src, config.CarrierTRegimeUseTrend())
+	c.put("t_sell_cap_offensive", src, config.CarrierTSellCapOffensive())
+	c.put("t_sell_cap_defensive", src, config.CarrierTSellCapDefensive())
+	c.put("t_carrier_cap_pct_defensive", src, config.CarrierTCarrierCapPctDefensive())
+	c.put("seesaw_enabled", src, config.CarrierSeesawEnabled())
+	c.put("seesaw_band_pct", src, config.CarrierSeesawBandPct())
+	c.put("seesaw_slope_band_pct", src, config.CarrierSeesawSlopeBandPct())
+	c.put("sector_min_members", src, config.CarrierSectorMinMembers())
+	c.put("sector_rps_strong", src, config.CarrierSectorRpsStrong())
+	c.put("sector_crowd_hot", src, config.CarrierSectorCrowdHot())
+	c.put("sector_breadth_line", src, config.CarrierSectorBreadthLine())
 	// §HIGH-CHURN-FIX §13.3（owner 2026-12-03）：建仓不低于两手（真源 carrier_knobs.go）。
 	c.put("min_open_lots", src, config.CarrierMinOpenLots())
 	// §SELL-LEG-GUARD-20261201（owner D-7）：信号位移六枚正数量级旋钮。

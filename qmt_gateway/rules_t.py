@@ -74,6 +74,12 @@ _ZERO = 0
 _ONE = 1
 _ONE_F = 1.0
 _ZERO_F = 0.0
+# Market units, not tunables: one tick and the price precision. They live in this
+# block because the sandbox artifact copies this constant region (the executor's
+# rule-layer splice only carries FunctionDefs, so a constant defined beside the
+# functions would be an undefined global inside the artifact).
+_TICK_SIZE = 0.01
+_PRICE_DIGITS = 2
 _T_POOL_CAP_MIN_PCT = 25.0
 _T_POOL_CAP_MAX_PCT = 50.0
 _EMPTY = ""
@@ -85,6 +91,9 @@ T_STATE_OPEN = "open"
 T_STATE_DONE = "done"            # the only terminal state that carries a "T profit"
 T_STATE_UNWOUND = "unwound"      # half state sealed: the position changed passively
 T_STATE_CONVERTED = "converted"  # not bought back: becomes a strategic reduction
+# SELL-EXIT-20261208: a failed T buys back at market instead of becoming a
+# strategic reduction (that path loses shares, which is what we are protecting).
+T_STATE_CHASED = "chased"
 T_STATE_UNKNOWN = "unknown"      # rebuilt round cannot be attributed: hands off
 
 ACTION_OPEN = "open_leg"
@@ -139,6 +148,13 @@ def _param(params, key):
 def _flag(params, key):
     """Required switch."""
     return bool(params[key])
+
+
+def _opt_flag(params, key, default):
+    """Optional switch: a baked params file that predates the key must not crash
+    the round. Required keys still go through _flag/_param so a typo is loud."""
+    value = params.get(key)
+    return default if value is None else bool(value)
 
 
 def _round4(value):
@@ -646,6 +662,11 @@ def t_gate_open(params, ctx):
     buy, sell, why = t_direction(params, ctx)
     if not buy and not sell:
         return False, "step4 deviation below the gate (%s)" % (why or "no_side")
+    # W2.2b: hold_only forbids NET selling. A sell-first T still sells first, so it
+    # may only open when the buy-back path (chase-back) is armed -- otherwise a
+    # failed buy-back would silently turn the lock into a reduction.
+    if sell and bool(ctx.get("hold_only")) and not _opt_flag(params, "t_chase_back", True):
+        return False, "step0 hold_only_sell_first_without_chase_back"
     market_scale = _t__num(ctx.get("market_scale"))
     if buy:
         if market_scale is None:
@@ -691,7 +712,7 @@ def t_gate_open(params, ctx):
     if opening is not None and current is not None:
         if current < opening + _param(params, "t_open_cooling_min"):
             return False, "step3 inside the opening cooling window: V and price still coincide"
-    blocked, reason = t_intraday_gate(params, ctx, vwap)
+    blocked, reason = t_intraday_gate(params, ctx, vwap, sell)
     if blocked:
         return False, "step4 " + reason
     blocked, reason = t_vmin_gate(params, ctx, vwap)
@@ -740,11 +761,24 @@ def t_regime_gate(params, ctx):
     blocked_states = [str(item) for item in (_param(params, "t_regime_block_states") or [])]
     if state == "bear" and _t_policy_bear(params, ctx):
         return False, _EMPTY
-    if state in blocked_states:
-        return True, "step0 regime_gate: market state %s is not a range" % state
-    if state in [str(item) for item in (_param(params, "t_regime_allow_states") or [])]:
-        return False, _EMPTY
-    return True, "step0 regime_gate: unknown market state %s, fail closed" % state
+    # SELL-EXIT-20261208: the market state is only a sizing coefficient now, not a veto.
+    # The veto moves to stock trend and sector quadrant; t_regime_use_trend=false
+    # restores the old semantics for rollback.
+    if not _opt_flag(params, "t_regime_use_trend", False):
+        if state in blocked_states:
+            return True, "step0 regime_gate: market state %s is not a range" % state
+        if state in [str(item) for item in (_param(params, "t_regime_allow_states") or [])]:
+            return False, _EMPTY
+        return True, "step0 regime_gate: unknown market state %s, fail closed" % state
+    trend = str(ctx.get("trend_stock") or _EMPTY)
+    sector_state = str(ctx.get("sector_state") or _EMPTY)
+    if trend == "down":
+        return True, "step0 regime_gate: stock trend down"
+    if sector_state == "retreat":
+        return True, "step0 regime_gate: sector retreating"
+    # "unknown" never vetoes (new listings have <20 bars, a missing sector must not
+    # freeze T); the caller counts it instead of hiding it.
+    return False, _EMPTY
 
 
 def t_day_breaker_gate(params, ctx):
@@ -978,8 +1012,13 @@ def t_volume_gate(params, ctx):
     return False, _EMPTY
 
 
-def t_intraday_gate(params, ctx, vwap):
-    """Intraday position gates (intraday_t_live.go:1368-1398): amplitude, extremes, limit band."""
+def t_intraday_gate(params, ctx, vwap, sell_first=None):
+    """Intraday position gates (intraday_t_live.go:1368-1398): amplitude, extremes, limit band.
+
+    sell_first=None keeps the pre-2026-12-08 behaviour for every caller (the VWAP
+    deviation shortcut is opt-in). True means this round is a sell-first leg, which
+    is the only direction the shortcut may relax.
+    """
     base = _prev_close(ctx)
     high, low = _intraday_high_low(ctx)
     price = _t__num(ctx.get("last_price"))
@@ -995,8 +1034,8 @@ def t_intraday_gate(params, ctx, vwap):
     band = _param(params, "t_near_extreme_pct")
     if dev is not None and dev < _ZERO_F and price < low * (_ONE_F + band / _PERCENT):
         return True, "buy_first_position_gate: the price is falling into the intraday low"
-    if dev is not None and dev > _ZERO_F and price < high * (_ONE_F - band / _PERCENT):
-        return True, "sell_first_position_gate: already faded off the high, no mid-slope sell"
+    # Limit-band checks run BEFORE any entry shortcut: a sealed sell leg or an
+    # unsellable buy leg is a money risk, not an entry-timing preference.
     distance = _param(params, "t_limit_distance_pct")
     if distance > _ZERO_F:
         pct = _limit_pct(params, ctx.get("symbol"), ctx.get("name"))
@@ -1006,6 +1045,15 @@ def t_intraday_gate(params, ctx, vwap):
             return True, "near_limit_up: the sell leg could be sealed and the buy leg unfillable"
         if down > _ZERO_F and price <= down * (_ONE_F + distance / _PERCENT):
             return True, "near_limit_down: a buy leg that could not be sold again"
+    # SELL-EXIT-20261208: a high-sell is justified by VWAP deviation (the day cost
+    # line), not by "within 5 cents of the high" -- a 0.3% gate cannot be caught by an
+    # 85-second poll with a 2-round confirmation.
+    if sell_first is True:
+        dev_gate = _param(params, "t_vwap_dev_pct")
+        if dev is not None and dev_gate > _ZERO_F and dev >= dev_gate:
+            return False, _EMPTY
+    if dev is not None and dev > _ZERO_F and price < high * (_ONE_F - band / _PERCENT):
+        return True, "sell_first_position_gate: already faded off the high, no mid-slope sell"
     return False, _EMPTY
 
 
@@ -1330,14 +1378,14 @@ def t_allow_buy_back(params, ctx, legs, need, price):
         return False, "round_spread_uncomputable: close the buy-back channel", T_STATE_CONVERTED
     stop = _param(params, "t_round_stop_pct")
     if stop > _ZERO_F and spread <= -stop:
-        return False, "buy_back_breaker: spread %.2f%% <= -%.2f%% -> strategic reduction" % (
-            spread, stop), T_STATE_CONVERTED
+        # 2026-12-08: chase back instead of conceding a reduction; keeping shares wins.
+        return False, "buy_back_chase: spread %.2f%% <= -%.2f%% -> buy back at market" % (
+            spread, stop), T_STATE_CHASED
+    # 2026-12-08: the pairing leg exists because "I just sold, I must buy back", so it
+    # no longer requires a fresh buy signal (that turned T into one-way selling).
     signal = str(ctx.get("active_buy_signal_id") or _EMPTY)
-    if not signal:
-        return False, "no_live_buy_signal_at_end_of_day: do not buy back (strategic reduction)", \
-            T_STATE_CONVERTED
     consumed = [str(item) for item in (ctx.get("consumed_signal_ids") or [])]
-    if signal in consumed:
+    if signal and signal in consumed:
         return False, "signal_already_consumed: one-shot consumption, no buy back", T_STATE_CONVERTED
     allowed_qty = _t__num(ctx.get("strategic_allowed_qty"))
     if allowed_qty is None:
@@ -1559,7 +1607,9 @@ class TRoundBook(object):
         for rnd in self.rounds.values():
             if rnd.get("symbol") != symbol:
                 continue
-            if rnd.get("status") == T_STATE_UNKNOWN:
+            if rnd.get("status") in (T_STATE_UNKNOWN, T_STATE_CHASED):
+                # Chase-back is a failure compensation, not a successful round: it must not spend
+                # the t_max_rounds budget.
                 continue
             if day and rnd.get("day") and rnd.get("day") != day:
                 continue

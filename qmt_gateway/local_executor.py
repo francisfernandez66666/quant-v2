@@ -440,10 +440,26 @@ PARAMS = {
     'scale_cap': 1.15,
     'scale_floor': 0.15,
     'score_domain': {'divisor': 2, 'floor': 0, 'full': 100, 'shift': 1},
+    'sector_breadth_line': 0.5,
+    'sector_crowd_hot': 80,
+    'sector_min_members': 5,
+    'sector_rps_strong': 70,
+    'seesaw_band_pct': 2,
+    'seesaw_enabled': False,
+    'seesaw_slope_band_pct': 1,
     'sell_boost_level': 'L2',
+    'sell_confirm_rebound_clear': 0,
     'sell_confirm_rebound_pct': 0.7,
+    'sell_confirm_reset_buffer_pct': 0.5,
     'sell_confirm_rounds': 2,
+    'sell_confirm_rounds_clear': 2,
+    'sell_confirm_rounds_reduce': 2,
+    'sell_confirm_rounds_stop_loss': 1,
     'sell_confirm_sec': 60,
+    'sell_confirm_sec_clear': 30,
+    'sell_confirm_sec_reduce': 30,
+    'sell_confirm_sec_stop_loss': 0,
+    'sell_hit_buffer_ticks': 1,
     'sell_signal_max_age_sec': 300,
     'session_gate_enabled': True,
     'session_windows': [['09:30', '11:30'], ['13:00', '14:52']],
@@ -518,6 +534,7 @@ PARAMS = {
     't_bse_board_prefixes': ['4', '8', '92'],
     't_cancelled_status_tokens': ['\u64a4'],
     't_carrier_cap_pct': 30,
+    't_carrier_cap_pct_defensive': 40,
     't_commission_rate': 0.00025,
     't_cost_safety_multiplier': 1.3,
     't_day_loss_limit_pct': 0,
@@ -564,8 +581,11 @@ PARAMS = {
     't_regime_gate_enabled': True,
     't_regime_min_votes': 4,
     't_regime_stale_sec': 900,
+    't_regime_use_trend': True,
     't_remark_code_max_len': 16,
     't_round_stop_pct': 2,
+    't_sell_cap_defensive': 40,
+    't_sell_cap_offensive': 20,
     't_sell_env_min_market_scale': 0.2,
     't_session_open_hhmm': '09:30',
     't_session_windows': [['08:30', '15:00']],
@@ -584,6 +604,7 @@ PARAMS = {
     't_wide_board_prefixes': ['30', '68'],
     'tier_red_default': 0.3,
     'tier_scales': {'Red': 0.3, 'Yellow': 0.6},
+    'tp_clear_require_profit': False,
     'tp_cost_gate_enabled': True,
     'tp_double_bump_take_profit_pct': 15,
     'tp_dragon_open_no_reseal_sec': 900,
@@ -599,7 +620,10 @@ PARAMS = {
     'tp_rebuy_block': True,
     'tp_requote_code': 'TPR',
     'tp_requote_max': 2,
+    'tp_requote_max_clear': 3,
+    'tp_sell_hit_enabled': True,
     'tp_sell_price_mode': 'line',
+    'tp_sell_price_mode_hit': 'hit',
     'tp_stage_half': 1,
     'tp_trail_clear_retr_pct': 7,
     'tp_trail_clear_retr_pct_20cm': 10,
@@ -959,6 +983,14 @@ def normalize_tick(symbol, raw):
 #   * missing PARAMS keys raise instead of defaulting: a silently missing
 #     threshold must fail loudly, not fall back to a baked-in number.
 #
+# Market units used by the quote helper. Kept here for the standalone module AND
+# in rules_t's copied constant block, because the sandbox artifact splices only
+# FunctionDefs out of this region -- a constant defined beside them would be an
+# undefined global inside the artifact (caught by test_undefined_names).
+_TICK_SIZE = 0.01
+_PRICE_DIGITS = 2
+_ZERO_F = 0.0
+
 # ==== RULE LAYER BEGIN ====
 def rule_is_trading_day(params, ctx):
     """Is the moment a trading day?
@@ -1235,7 +1267,49 @@ def _tp_cost_ok(params, ctx, cost, last):
     return (passed, None if passed else "tp_below_cost")
 
 
-def _tp_order_price(params, ctx, line_price, basis):
+def _protective_mode(params):
+    """Quote mode for the three protective legs: "hit", or None for the old line quote.
+
+    `tp_sell_hit_enabled=false` is the parameter-level rollback (carrier_knobs.go is
+    the source of truth). None makes `_tp_order_price` fall back to the baked
+    `tp_sell_price_mode`, which is exactly the pre-2026-12-08 behaviour.
+    """
+    if params.get("tp_sell_hit_enabled") is False:
+        return None
+    return "hit"
+
+
+def _tp_order_price(params, ctx, line_price, basis, mode=None):
+    """Sell limit price for one leg. mode=None keeps the baked tp_sell_price_mode.
+
+    2026-12-08 adds the "hit" mode: a protective leg (clear / stop_loss / reduce) has
+    already fired, so it MUST actually leave. The line is a CRITERION, not a QUOTE;
+    resting at the line while the market trades through it is a sell order in the sky.
+    hit rests at bid1 minus a few ticks and never applies the cost floor -- otherwise
+    the order is lifted back above cost and the whole fix is undone. line / rebound
+    branches are byte-for-byte unchanged.
+    """
+    if mode is None:
+        mode = params["tp_sell_price_mode"]
+    if mode == "hit":
+        anchor = ctx.get("bid1")
+        if anchor is None:
+            anchor = ctx.get("last_price")
+        try:
+            anchor = float(anchor) if anchor is not None else None
+        except (TypeError, ValueError):
+            anchor = None
+        if anchor is None:
+            return None
+        try:
+            line = float(line_price) if line_price is not None else None
+        except (TypeError, ValueError):
+            line = None
+        ticks = float(params.get("sell_hit_buffer_ticks") or _ZERO_F)
+        hit = anchor - ticks * _TICK_SIZE
+        price = min(line, hit) if line is not None else hit
+        return round(price, _PRICE_DIGITS)
+
     """Sell limit price for the take-profit legs -- NEVER the tick.
 
     Owner ruling 2026-12-07 (#2). The live defect: 000995 was sold at 16.53
@@ -1272,7 +1346,7 @@ def _tp_order_price(params, ctx, line_price, basis):
                 price = floor
     if price is None:
         return None
-    if params["tp_sell_price_mode"] == "rebound":
+    if mode == "rebound":
         low = ctx.get("sell_obs_low")
         if low is not None:
             try:
@@ -1583,17 +1657,13 @@ def rule_take_profit_clear(params, ctx):
     # "the dragon is often already a tail when we buy it").
     cost = _tp_cost_of(params, ctx)
     pnl_now = _tp_pnl_pct(params, cost, last)
-    if pnl_now is None or pnl_now <= params["zero_amount"]:
+    if pnl_now is None:
         return None
-    # HUANGTAI-TP-AUDIT-20261207 (owner ruling #5): the trailing clear leg is a
-    # take-profit too, so it obeys the same "never below cost" gate. The dragon
-    # open-board leg above has already returned -- it is an exit-now action, not
-    # a profit-taking one (owner ruling 9), so it is never subject to this gate.
-    allow, why = _tp_cost_ok(params, ctx, cost, last)
-    if why:
-        ctx["_tp_gate_reason"] = why
-    if not allow:
+    # SELL-EXIT-20261208: the trailing clear leg is a PROTECTIVE leg, not a
+    # bookkeeping take-profit, so an unrealised loss no longer vetoes it.
+    if params.get("tp_clear_require_profit") and pnl_now <= params["zero_amount"]:
         return None
+    # Cost gate exemption: it must still be able to leave below cost.
     if ctx.get("tp_stage") != params["tp_stage_half"]:
         return None
     lines = _shifted_lines(params, ctx)
@@ -1611,7 +1681,15 @@ def rule_take_profit_clear(params, ctx):
         if retr is None or retr < clear_retr:
             return None
         line_price = float(peak) * (params["pct_scale"] - clear_retr) / params["pct_scale"]
-    price = _tp_order_price(params, ctx, line_price, cost)
+    # Protective leg quotes at the counterparty price, never with the cost floor.
+    # The CRITERION line travels on ctx for the observation-window reset buffer:
+    # feeding the quote back in would let a 17.32 line reset at ~16.87.
+    ctx["_tp_line_price"] = line_price
+    hit_mode = _protective_mode(params)
+    if hit_mode:
+        price = _tp_order_price(params, ctx, line_price, None, mode=hit_mode)
+    else:
+        price = _tp_order_price(params, ctx, line_price, cost)
     if price is None:
         return None
     return make_signal(params, ctx, "take_profit_clear", "sell", None, price, qty=int(qty))
@@ -1635,7 +1713,17 @@ def rule_stop_loss(params, ctx):
         return None
     if last > cost * _shifted_lines(params, ctx)["sl_ratio"]:
         return None
-    return make_signal(params, ctx, "stop_loss", "sell", None, last, qty=qty)
+    # SELL-EXIT-20261208: protective leg quotes hit; resting at the line waits for a
+    # pullback that may never come.
+    ctx["_tp_line_price"] = cost * _shifted_lines(params, ctx)["sl_ratio"]
+    hit_mode = _protective_mode(params)
+    if hit_mode:
+        price = _tp_order_price(params, ctx, last, None, mode=hit_mode)
+        if price is None:
+            return None
+    else:
+        price = last
+    return make_signal(params, ctx, "stop_loss", "sell", None, price, qty=qty)
 
 
 def rule_reduce_position(params, ctx):
@@ -1677,7 +1765,16 @@ def rule_reduce_position(params, ctx):
     trimmed = (int(base * params["reduce_position_fraction"]) // lot) * lot
     if not trimmed:
         trimmed = lot  # top up to one lot when half is sub-lot (supersedes old "leave to clear leg")
-    return make_signal(params, ctx, "reduce_position", "sell", None, last, qty=trimmed)
+    # SELL-EXIT-20261208: the trim leg uses the same quote rule as the other three.
+    ctx["_tp_line_price"] = cost * _shifted_lines(params, ctx)["reduce_ratio"]
+    hit_mode = _protective_mode(params)
+    if hit_mode:
+        price = _tp_order_price(params, ctx, last, None, mode=hit_mode)
+        if price is None:
+            return None
+    else:
+        price = last
+    return make_signal(params, ctx, "reduce_position", "sell", None, price, qty=trimmed)
 
 
 def make_signal(params, ctx, kind, side, amount, price, qty=None):

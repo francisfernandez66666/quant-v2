@@ -213,6 +213,12 @@ type tLiveFunds struct {
 	// 与 MarketScale 同帧写入，由外脑烘进物理机载体——沙箱零外部输入拿不到指数。
 	// 0 是合法读数（指数平盘）；缺失用 IndexSource 空判断，不能把 0 当"没读到"。
 	IndexPct float64 `json:"index_change_pct"`
+
+	// §MARKET-STATE-20261208 市场状态读数与年龄秒。载体 t_regime_gate 原先走 abstain，
+	// 就是因为这条链上游没有字段；与 flow_snapshot.market_state 同源同口径。
+	// 年龄由写入方算好（不是时间戳）——载体沙箱不能解析 ISO，只比数字。
+	MarketState       string  `json:"market_state,omitempty"`
+	MarketStateAgeSec float64 `json:"market_state_age_sec,omitempty"`
 }
 
 // tLiveCostDaily 当日成本分解（与 paper.TCostDaily 同名字段同语义，前端一套渲染）。

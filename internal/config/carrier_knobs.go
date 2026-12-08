@@ -38,6 +38,40 @@ const (
 	carrierBuyRetryImprovePct = 0.2
 	// 同一只票一天的买单次数上限（含第一次）。这是防"价格来回抖"的病态循环的硬底。
 	carrierBuyRetryMaxPerDay = 3
+
+	// §SELL-EXIT-20261208：观察窗按腿覆盖 + 回差复位。扁平标量，与 derive 的三元组兼容。
+	carrierSellConfirmResetBufferPct = 0.5
+	carrierSellConfirmRoundsStopLoss = 1
+	carrierSellConfirmSecStopLoss    = 0.0
+	carrierSellConfirmRoundsClear    = 2
+	carrierSellConfirmSecClear       = 30.0
+	carrierSellConfirmReboundClear   = 0.0
+	carrierSellConfirmRoundsReduce   = 2
+	carrierSellConfirmSecReduce      = 30.0
+
+	// §SELL-EXIT-20261208：保护性腿"触发即成交"报价模式。hit 分支跳过成本地板，
+	// 否则跌破成本后挂单仍被抬到成本之上（2026-12-08 皇台酒业实证）。
+	carrierTPSellPriceModeHit = "hit"
+	carrierSellHitBufferTicks = 1.0
+	carrierTPRequoteMaxClear  = 3
+	// §SELL-EXIT-20261208：保护腿是否用"对手价"报价。false = 参数级回滚到线价
+	// （tp_sell_price_mode 对这三条腿已不生效，不能再当回滚开关）。
+	carrierTPSellHitEnabled = true
+	// clear 腿解除浮盈前置；true=回退到 12-08 之前的行为。
+	carrierTPClearRequireProfit = false
+
+	// §T-TREND / §SEESAW 2026-12-08。
+	carrierTRegimeUseTrend         = true
+	carrierTSellCapOffensive       = 20.0
+	carrierTSellCapDefensive       = 40.0
+	carrierTCarrierCapPctDefensive = 40.0
+	carrierSeesawEnabled           = false
+	carrierSeesawBandPct           = 2.0
+	carrierSeesawSlopeBandPct      = 1.0
+	carrierSectorMinMembers        = 5
+	carrierSectorRpsStrong         = 70.0
+	carrierSectorCrowdHot          = 80.0
+	carrierSectorBreadthLine       = 0.5
 )
 
 // CarrierSellConfirmRounds 返回卖出观察窗的确认轮数（连续命中多少轮才放行）。
@@ -666,3 +700,76 @@ func CarrierPortSellExempt() []string {
 	copy(out, carrierPortSellExempt)
 	return out
 }
+
+// §SELL-EXIT-20261208 访问器（唯一真源，派生器按名字取值）。
+// CarrierSellConfirmResetBufferPct 观察窗回差复位阈值（%）：价格回到线上方这么多才清时钟。
+func CarrierSellConfirmResetBufferPct() float64 { return carrierSellConfirmResetBufferPct }
+
+// CarrierSellConfirmRoundsStopLoss 止损腿的确认轮数（1＝首轮即出，只防单笔插针）。
+func CarrierSellConfirmRoundsStopLoss() int { return carrierSellConfirmRoundsStopLoss }
+
+// CarrierSellConfirmSecStopLoss 止损腿的最短等待秒数（0＝不额外等待）。
+func CarrierSellConfirmSecStopLoss() float64 { return carrierSellConfirmSecStopLoss }
+
+// CarrierSellConfirmRoundsClear 尾随清仓腿的确认轮数。
+func CarrierSellConfirmRoundsClear() int { return carrierSellConfirmRoundsClear }
+
+// CarrierSellConfirmSecClear 尾随清仓腿的最短等待秒数。
+func CarrierSellConfirmSecClear() float64 { return carrierSellConfirmSecClear }
+
+// CarrierSellConfirmReboundClear 清仓腿的反弹闸（0＝关；该腿本身按 rebound=False 调用）。
+func CarrierSellConfirmReboundClear() float64 { return carrierSellConfirmReboundClear }
+
+// CarrierSellConfirmRoundsReduce 减仓腿的确认轮数。
+func CarrierSellConfirmRoundsReduce() int { return carrierSellConfirmRoundsReduce }
+
+// CarrierSellConfirmSecReduce 减仓腿的最短等待秒数。
+func CarrierSellConfirmSecReduce() float64 { return carrierSellConfirmSecReduce }
+
+// CarrierTPSellPriceModeHit 保护腿"对手价"模式的字面量（导出给烘参，判定用字面量比较）。
+func CarrierTPSellPriceModeHit() string { return carrierTPSellPriceModeHit }
+
+// CarrierTPSellHitEnabled 保护腿是否用对手价报价；false＝参数级回滚到线价。
+func CarrierTPSellHitEnabled() bool { return carrierTPSellHitEnabled }
+
+// CarrierSellHitBufferTicks 对手价再让几跳（1 跳＝0.01 元）。
+func CarrierSellHitBufferTicks() float64 { return carrierSellHitBufferTicks }
+
+// CarrierTPRequoteMaxClear 清仓腿的超时重挂上限（0＝无上限，即旧行为）。
+func CarrierTPRequoteMaxClear() int { return carrierTPRequoteMaxClear }
+
+// CarrierTPClearRequireProfit 清仓腿是否仍要求浮盈；true＝回到 2026-12-07 之前。
+func CarrierTPClearRequireProfit() bool { return carrierTPClearRequireProfit }
+
+// CarrierTRegimeUseTrend 做 T 准入是否改由个股趋势/板块象限判定；false＝回到大盘状态一票否决。
+func CarrierTRegimeUseTrend() bool { return carrierTRegimeUseTrend }
+
+// CarrierTSellCapOffensive 进攻池做 T 的日内卖出额度（%）。
+func CarrierTSellCapOffensive() float64 { return carrierTSellCapOffensive }
+
+// CarrierTSellCapDefensive 防守池做 T 的日内卖出额度（%）。
+func CarrierTSellCapDefensive() float64 { return carrierTSellCapDefensive }
+
+// CarrierTCarrierCapPctDefensive 防守池单票做 T 上限（%，必须同步抬高否则被 30% 静默截断）。
+func CarrierTCarrierCapPctDefensive() float64 { return carrierTCarrierCapPctDefensive }
+
+// CarrierSeesawEnabled 攻守跷跷板是否进动作矩阵（默认 false＝只影子）。
+func CarrierSeesawEnabled() bool { return carrierSeesawEnabled }
+
+// CarrierSeesawBandPct 跷跷板进入某状态所需的两池相对强度差（%）。
+func CarrierSeesawBandPct() float64 { return carrierSeesawBandPct }
+
+// CarrierSeesawSlopeBandPct 跷跷板斜率带（%，用于"正在转向"的判据）。
+func CarrierSeesawSlopeBandPct() float64 { return carrierSeesawSlopeBandPct }
+
+// CarrierSectorMinMembers 板块样本下限（少于它则 state=unknown，不参与判定）。
+func CarrierSectorMinMembers() int { return carrierSectorMinMembers }
+
+// CarrierSectorRpsStrong 四象限里"相对强度够强"的 RPS20 分位阈值。
+func CarrierSectorRpsStrong() float64 { return carrierSectorRpsStrong }
+
+// CarrierSectorCrowdHot 四象限里"拥挤"的成交额分位阈值。
+func CarrierSectorCrowdHot() float64 { return carrierSectorCrowdHot }
+
+// CarrierSectorBreadthLine 板块宽度线（MA20 上方个股占比）。
+func CarrierSectorBreadthLine() float64 { return carrierSectorBreadthLine }

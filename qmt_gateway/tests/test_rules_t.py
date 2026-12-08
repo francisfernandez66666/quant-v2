@@ -756,14 +756,15 @@ class RoundStateTests(unittest.TestCase):
         self.assertEqual(action["action"], rt.ACTION_BALANCE)
         self.assertIn("end of day", action["reason"])
 
-    def test_end_of_day_reverse_without_signal_converts(self):
+    def test_end_of_day_reverse_without_signal_buys_back(self):
+        # 2026-12-08（W6.2）：配对腿的依据是"我刚卖了要买回"，不再要求新鲜买入信号。
+        # 没有信号也走回买，只有额度/价差/熔断才拦。
         c = ctx(hhmm="14:55",
                 fills_today=[fill_row(rt.KIND_SELL_FIRST, qty=1000, price=10.0)],
-                last_price=9.9, active_buy_signal_id="")
+                last_price=9.9, active_buy_signal_id="", strategic_allowed_qty=1000)
         action = rt.t_round_state(params(), c, round_record(direction=rt.T_DIR_SELL_FIRST))
-        self.assertEqual(action["action"], rt.ACTION_CLOSE)
-        self.assertEqual(action["terminal"], rt.T_STATE_CONVERTED)
-        self.assertIn("no_live_buy_signal", action["reason"])
+        self.assertEqual(action["action"], rt.ACTION_BALANCE)
+        self.assertEqual(action["side"], "buy")
 
     def test_end_of_day_reverse_with_signal_and_gate_balance_buys_back(self):
         c = ctx(hhmm="14:55",
@@ -784,13 +785,14 @@ class RoundStateTests(unittest.TestCase):
         self.assertIn("strategic_gate_partial 500/1000", action["reason"])
 
     def test_buy_back_breaker_uses_the_single_spread_measure(self):
-        # 整笔价差率 <= -round_stop_pct ⇒ 封买回通道（不是单腿价差）。
+        # 整笔价差率 <= -round_stop_pct ⇒ 2026-12-08 起不再认赔转减仓，改成市价追回。
         c = ctx(hhmm="14:55",
                 fills_today=[fill_row(rt.KIND_SELL_FIRST, qty=1000, price=10.0)],
                 last_price=10.35, active_buy_signal_id="sig-2", strategic_allowed_qty=1000)
         action = rt.t_round_state(params(), c, round_record(direction=rt.T_DIR_SELL_FIRST))
         self.assertEqual(action["action"], rt.ACTION_CLOSE)
-        self.assertIn("buy_back_breaker", action["reason"])
+        self.assertIn("buy_back_chase", action["reason"])
+        self.assertEqual(action["terminal"], rt.T_STATE_CHASED)
 
     def test_breaker_day_seals_the_reverse_leg_as_unwound(self):
         c = ctx(hhmm="14:55", today_realized_pnl=-8000.0,

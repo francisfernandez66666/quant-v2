@@ -958,11 +958,30 @@ def _basis_of(symbol, day, cost, qty):
     return cur["cost"]
 
 
-def _sell_obs_clear(day, symbol, kind):
-    """Reset one trigger's observation clock (the line was crossed back)."""
+def _sell_obs_clear(day, symbol, kind, last=None):
+    """Reset one trigger clock: only a move back above the line by reset_buffer
+clears it, so oscillation around the line no longer restarts the countdown.
+    
+    2026-12-08 evidence: the clear line 17.3166 sat inside the chop band, price
+    crossed it repeatedly 09:35-09:43, every cross zeroed the clock and the first
+    order slipped from 09:34 to 09:45 (11 minutes). Calling without last keeps the
+    old unconditional-clear semantics used by fixtures.
+    """
     obs = _STATE.get("sell_obs")
-    if isinstance(obs, dict):
-        obs.pop((day, symbol, kind), None)
+    if not isinstance(obs, dict):
+        return
+    key = (day, symbol, kind)
+    entry = obs.get(key)
+    if last is None or not isinstance(entry, dict):
+        obs.pop(key, None)
+        return
+    line = entry.get("line")
+    buffer_pct = float(PARAMS.get("sell_confirm_reset_buffer_pct") or 0.0)
+    if line is None or line <= 0 or buffer_pct <= 0:
+        obs.pop(key, None)
+        return
+    if float(last) > float(line) * (1.0 + buffer_pct / 100.0):
+        obs.pop(key, None)
 
 
 def _confirm_sell(day, symbol, kind, now, last, rebound=True):
@@ -987,8 +1006,20 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     behaviour, one warning). A missing `sell_confirm_rebound_pct` turns only
     the rebound gate off (one warning) -- it never silently disables the window.
     """
+    # SELL-EXIT-20261208: per-leg window (flat scalars) with a fallback to the
+    # generic triple; the numbers are exported from carrier_knobs.go only.
+    def _win(suffix, default):
+        value = PARAMS.get("sell_confirm_" + suffix)
+        return default if value is None else value
+
     rounds = PARAMS.get("sell_confirm_rounds")
+    rounds = _win("rounds_" + str(kind), rounds)
     secs = PARAMS.get("sell_confirm_sec")
+    secs = _win("sec_" + str(kind), secs)
+    if rebound:
+        reb = _win("rebound_" + str(kind), PARAMS.get("sell_confirm_rebound_pct"))
+    else:
+        reb = 0.0
     if rounds is None or secs is None:
         _warn_once("sell_confirm_cfg",
                    "sell_confirm_rounds/sec missing: observation window off")
@@ -1000,27 +1031,35 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     key = (day, symbol, kind)
     entry = obs.get(key)
     if entry is None:
-        obs[key] = {"since": now, "rounds": 1, "low": last, "why": "pending"}
+        line_now = _STATE.get("sell_lines", {}).get((day, symbol, kind))
+        obs[key] = {"since": now, "rounds": 1, "low": last, "why": "pending",
+                    "line": line_now}
+        # SELL-EXIT-20261208: rounds<=1 with secs<=0 means "one hit is enough".
+        # The old shape returned False on the creating round, so rounds=1 still
+        # needed a second poll (85s) -- the stop-loss could never be immediate.
+        if float(rounds) <= 1.0 and float(secs) <= 0.0:
+            return True
         return False
     low = entry.get("low")
     if last is not None and (low is None or last < low):
         low = last
         entry["low"] = low
-    reb = None
-    if rebound:
-        reb = PARAMS.get("sell_confirm_rebound_pct")
-        if reb is None:
-            _warn_once("sell_confirm_rebound_cfg",
-                       "sell_confirm_rebound_pct missing: rebound gate off")
-        elif float(reb) > 0 and last is not None and low and low > 0:
-            # 0 turns the gate OFF (never "always bounced"); a missing key does
-            # the same. Only a positive threshold can defer a sell.
-            if last >= low * (1.0 + float(reb) / 100.0):
-                # Bounced off the window low: delay, KEEP the low, restart the
-                # clock. Falling back to the low re-arms it; a new low does too.
-                obs[key] = {"since": now, "rounds": 1, "low": low,
-                            "why": "rebound"}
-                return False
+    # The shifted line can move between rounds; keep the reset reference current so
+    # the buffer always measures against today's criterion, not a stale one.
+    cur_line = _STATE.get("sell_lines", {}).get(key)
+    if cur_line is not None:
+        entry["line"] = cur_line
+    if rebound and PARAMS.get("sell_confirm_rebound_pct") is None:
+        _warn_once("sell_confirm_rebound_cfg",
+                   "sell_confirm_rebound_pct missing: rebound gate off")
+    if reb is None:
+        reb = 0.0
+    elif float(reb) > 0 and last is not None and low and low > 0:
+        # A bounce restarts the clock but keeps the low; falling back re-arms it.
+        if last >= low * (1.0 + float(reb) / 100.0):
+            obs[key] = {"since": now, "rounds": 1, "low": low,
+                        "why": "rebound"}
+            return False
     entry["rounds"] = int(entry.get("rounds", 0)) + 1
     confirmed = (entry["rounds"] >= int(rounds)
                  and (now - float(entry.get("since", now))) >= float(secs))
@@ -4412,6 +4451,12 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "tp_peak": tp_peak,
         "tp_stage": tp_stage,
         "tp_manual": bool((tp_plan or {}).get("manual")) if isinstance(tp_plan, dict) else False,
+        # SELL-EXIT-20261208: position health and pool readings (cloud precomputed,
+        # the box only reads them).
+        "sector": ((tp_plan or {}).get("trend") or {}).get("sector"),
+        "sector_state": ((tp_plan or {}).get("trend") or {}).get("sector_state"),
+        "pool": ((tp_plan or {}).get("trend") or {}).get("pool"),
+        "pool_action": ((tp_plan or {}).get("trend") or {}).get("pool_action"),
         "tp_dragon_open_no_reseal": tp_dragon_open,
         # D2 2026-11-25: the baked open price of the CURRENT accumulation segment.
         # Only the two take-profit legs measure against it (local_executor
@@ -5556,6 +5601,7 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         # uses (_vwap_of applies vwap_sanity_* + vwap_unit_candidates), plus the
         # raw fields so a future miss is diagnosable from the log instead of
         # being inferred.
+        plan_now = _tp_plan_of(day, symbol) or {}
         pre_row = (PARAMS.get("precalc") or {}).get(str(symbol).split(".")[0]) or {}
         # SELL-LEG-GUARD D-3 (2a): "never baked" and "baked but no upstream
         # value" are different defects. Keep fail-closed, but split the reason
@@ -5612,6 +5658,14 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
             "index_change_pct": macro.get("index_change_pct"),
             "market_state": macro.get("market_state"),
             "market_state_age_sec": macro.get("market_state_age_sec"),
+            # SELL-EXIT-20261208: position health readings for the T admission path.
+            "trend_stock": (plan_now.get("trend") or {}).get("trend_stock") if plan_now else None,
+            "sector": (plan_now.get("trend") or {}).get("sector") if plan_now else None,
+            "sector_state": (plan_now.get("trend") or {}).get("sector_state") if plan_now else None,
+            "pool": (plan_now.get("trend") or {}).get("pool") if plan_now else None,
+            "pool_action": (plan_now.get("trend") or {}).get("pool_action") if plan_now else None,
+            # W2.2b: the lock is enforced inside t_gate_open, so the T ctx must carry it.
+            "hold_only": bool((plan_now or {}).get("hold_only")),
             "initial_capital": float(PARAMS.get("initial_capital", 0) or 0),
             "t_has_open_leg": bool(book.open_for(symbol, day)),
             # F3 2026-11-25: listed days + the coverage that decides A vs B.
@@ -6046,12 +6100,33 @@ def run_round(ContextInfo, moment):
             # verdict on the context. Pop it here and name it: a suppression
             # that is not named reads as "nothing to sell" on the box log.
             gate_why = ctx.pop("_tp_gate_reason", None)
+            # SELL-EXIT-20261208: the CRITERION line (not the quote) is what the reset
+            # buffer must compare against. Protective legs leave it on ctx.
+            line_now = ctx.pop("_tp_line_price", None)
             if not hit:
                 if gate_why:
                     summary["below_cost"].append({"short": "", "reason": gate_why})
                 continue
             sell_hit = True
+            # HOLD-ONLY 2026-12-08: a manually locked position forbids net selling; only
+            # stop_loss and the dragon open-board clear survive. T is unaffected because it
+            # does not run through this chain; defensive only skips the Stage-0 half sale.
+            plan_now = _tp_plan_of(day, symbol) or {}
+            if plan_now.get("hold_only"):
+                allowed = (kind == "stop_loss") or (
+                    kind == "take_profit_clear" and bool(ctx.get("tp_dragon_open_no_reseal")))
+                if not allowed:
+                    summary["skipped"].append({"short": hit.get("short_code", ""),
+                                               "code": symbol, "reason": "hold_only"})
+                    continue
+            if plan_now.get("defensive") and kind == "take_profit":
+                summary["skipped"].append({"short": hit.get("short_code", ""),
+                                           "code": symbol, "reason": "defensive_skip_tp"})
+                continue
             seen_kinds.add(kind)
+            # SELL-EXIT-20261208: remember this round CRITERION line for the reset buffer.
+            # The _confirm_sell signature stays untouched (gates 236/255 pin it).
+            _STATE.setdefault("sell_lines", {})[(day, symbol, kind)] = line_now
             if gate_why:
                 summary["below_cost"].append({"short": hit["short_code"],
                                               "reason": gate_why})
@@ -6151,7 +6226,7 @@ def run_round(ContextInfo, moment):
         for kind in (("stop_loss", "take_profit_clear", "reduce") +
                      tuple(sorted(_PORTED_RULES))):
             if kind not in seen_kinds:
-                _sell_obs_clear(day, symbol, kind)
+                _sell_obs_clear(day, symbol, kind, last)
         # BUDGET-GATE (2026-11-16 owner): the rules layer marks ctx when a factor
         # composite PASSED but entry_amount was None (full position + reserve
         # floor) -- aggregate per round here; the hourly log beside data_health
@@ -6290,7 +6365,11 @@ def run_round(ContextInfo, moment):
                 if signal.get("qty", 0.0) > can_use and lot > 0.0:
                     clipped = int(can_use / lot) * int(lot)
                     if clipped <= 0:
-                        summary["skipped"].append({"short": short, "reason": "can_use_zero"})
+                        # W8: the cloud cannot locate the name from a reason alone, so
+                        # every skip that is caused by the frozen sellable qty carries
+                        # its code -- that is what turns "locked today" into "000995".
+                        summary["skipped"].append({"short": short, "code": symbol,
+                                                   "reason": "can_use_zero"})
                         continue
                     signal = dict(signal)
                     signal["qty"] = clipped
@@ -6329,6 +6408,11 @@ def run_round(ContextInfo, moment):
                     signal["remark_reason"] = "rebound" if _rebound_mode else "tp"
                 _tp_pkey = (day, _bare(symbol))
                 _tp_places = int((_STATE.get("tp_place") or {}).get(_tp_pkey) or 0)
+                # SELL-EXIT-20261208 (W7): the clear leg is re-placed too, under its own
+                # cap, and the price is RECOMPUTED from the live bid -- re-sending the
+                # stale 17.32 is exactly the 2026-12-08 five-times-no-fill loop.
+                _clear_pkey = (day, _bare(symbol), "clear")
+                _clear_places = int((_STATE.get("tp_place_clear") or {}).get(_clear_pkey) or 0)
                 if _tp_leg == "take_profit" and _tp_places >= 1:
                     _req_max = int(PARAMS.get("tp_requote_max") or 0)
                     if _tp_places - 1 >= _req_max:
@@ -6341,11 +6425,34 @@ def run_round(ContextInfo, moment):
                     signal["requote"] = _tp_places
                     signal["remark_reason"] = "requote"
                     short = signal["short_code"]
+                elif _tp_leg == "take_profit_clear" and _clear_places >= 1:
+                    _req_max_clear = int(PARAMS.get("tp_requote_max_clear") or 0)
+                    if _req_max_clear > 0 and _clear_places - 1 >= _req_max_clear:
+                        summary["skipped"].append({"short": short,
+                                                   "reason": "tt_requote_exhausted"})
+                        continue
+                    _anchor = ctx.get("bid1")
+                    if _anchor is None:
+                        _anchor = ctx.get("last_price")
+                    try:
+                        _anchor = float(_anchor)
+                    except (TypeError, ValueError):
+                        _anchor = None
+                    if _anchor is not None:
+                        _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
+                        signal = dict(signal)
+                        signal["price"] = round(_anchor - _ticks * 0.01, 2)
+                        signal["amount"] = round(
+                            float(signal.get("qty") or 0.0) * signal["price"], 2)
+                    signal["requote"] = _clear_places
+                    signal["remark_reason"] = "requote"
                 ok, why = _place(ContextInfo, signal)
                 if ok:
                     _STATE["sent"].add((day, symbol, short))
                     if _tp_leg == "take_profit":
                         _STATE.setdefault("tp_place", {})[_tp_pkey] = _tp_places + 1
+                    elif _tp_leg == "take_profit_clear":
+                        _STATE.setdefault("tp_place_clear", {})[_clear_pkey] = _clear_places + 1
                     # TP-LADDER: remember the placement so the buy gate blocks a
                     # same-day re-buy from the second the order goes out. The
                     # LADDER stage itself is advanced only on a confirmed fill

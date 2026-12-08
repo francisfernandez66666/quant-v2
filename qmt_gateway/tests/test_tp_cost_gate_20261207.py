@@ -112,12 +112,27 @@ class TPAccidentTest(unittest.TestCase):
         self.assertIsNotNone(hit)
         self.assertAlmostEqual(hit["price"], 11.70, places=2)
 
-    def test_take_profit_clear_shares_the_same_gate(self):
-        """D1 清仓腿与 D2 止盈腿同闸：成本下方不许以"止盈清仓"名义出单。"""
-        c = ctx(last_price=10.005, tp_plan_cost=10.0, position_cost=10.0,
+    def test_take_profit_clear_is_a_protective_leg_below_cost(self):
+        """2026-12-08（W5）：尾随清仓是**保护腿**，浮亏不再一票否决。
+
+        12-07 的裁决约束的是"把亏损卖成止盈"（记账口径与 Stage-0），不是把
+        跌破成本后唯一还在的尾随腿一起关掉——那正是 12-08 跌停时"一张牌都没有"的成因。
+        参数级回滚：tp_clear_require_profit=true 时恢复 12-07 之前的拦截。
+        """
+        # peak 10.6 → 回撤 7% 线在 9.858；现价 9.80 已在线下且低于成本 10.0。
+        c = ctx(last_price=9.80, tp_plan_cost=10.0, position_cost=10.0,
                 tp_peak=10.6, tp_stage=1, position_qty=1000)
-        self.assertIsNone(self.mod.rule_take_profit_clear(self.mod.PARAMS, c))
-        self.assertEqual(c.get("_tp_gate_reason"), "tp_below_cost")
+        hit = self.mod.rule_take_profit_clear(self.mod.PARAMS, c)
+        self.assertIsNotNone(hit, "保护腿在成本下方必须仍然能走")
+        self.assertEqual(hit["qty"], 1000)
+        # 回滚开关：置 true 即回到"浮亏不卖"的旧行为。
+        self.mod.PARAMS["tp_clear_require_profit"] = True
+        try:
+            c2 = ctx(last_price=9.80, tp_plan_cost=10.0, position_cost=10.0,
+                     tp_peak=10.6, tp_stage=1, position_qty=1000)
+            self.assertIsNone(self.mod.rule_take_profit_clear(self.mod.PARAMS, c2))
+        finally:
+            self.mod.PARAMS["tp_clear_require_profit"] = False
 
     def test_dragon_open_leg_is_exempt(self):
         """龙头开板是 exit-now（不是止盈），任何盈亏下都清——唯一例外。"""

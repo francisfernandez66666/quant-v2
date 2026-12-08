@@ -23769,7 +23769,9 @@ grep -qF 'force_consumed' qmt_gateway/carrier_updater.py \
 
 # ③ report_uplink force：旁路去重但仍同一条 POST；CLI --force
 CNT194=$((CNT194 + 1))
-grep -qE 'def run_once\(self, force=False\)' qmt_gateway/report_uplink.py \
+# §HUANGTAI P4（2026-12-07）：run_once 新增 `types` 过滤参数后，旧锚点写成精确右括号会假红；
+# 这里只钉 "force 是第二个形参且后面允许追加具名参数"，不把签名钉死。
+grep -qE 'def run_once\(self, force=False[,)]' qmt_gateway/report_uplink.py \
 	|| fail194 "report_uplink.run_once 缺 force 形参"
 CNT194=$((CNT194 + 1))
 grep -qF 'if not (force and forceable) and seen:' qmt_gateway/report_uplink.py \
@@ -31479,13 +31481,14 @@ GO_RC=0
 go test ./internal/research -run 'TestAmihud20AssemblyNotBlank' -count=1 >/dev/null 2>&1 || GO_RC=$?
 [ "$GO_RC" = "0" ] || fail269 "Amihud20 装配回归腿未过（§269 ⑧）"
 
-# ⑦ 常驻硬配额数字（owner 2026-11-29：单核 80% / 双核 160%，内存 3000M）
+# ⑦ 常驻硬配额数字（owner 2026-12-07：单核 90% / 双核 180%，内存 3584M=3.5G；11-29 的 160%/3000M 作废）
 CNT269=$((CNT269 + 1))
 python3 - <<'PY' || fail269 "现役 researchd 常驻配额数字不对（§269 ⑦）"
 import pathlib
 s = pathlib.Path("deploy/gz-ubuntu/quant-research.service").read_text(encoding="utf-8")
-assert "CPUQuota=160%" in s, "双核 160% 未落模板"
-assert "MemoryHigh=3000M" in s and "MemoryMax=3000M" in s, "内存 3000M 未落模板"
+assert "CPUQuota=180%" in s, "双核 180% 未落模板"
+assert "MemoryHigh=3584M" in s and "MemoryMax=3584M" in s, "内存 3584M（3.5G）未落模板"
+assert "CPUQuota=160%" not in s and "MemoryHigh=3000M" not in s, "旧 160%/3000M 口径残留"
 assert "CPUQuota=60%" not in s and "MemoryHigh=500M" not in s, "旧 60%/500M 口径残留"
 assert "scheduler.NightlyEligible" in s, "放开配额不等于取消时段退避：注释锚点丢失"
 PY
@@ -37205,6 +37208,198 @@ CNT315=$((CNT315 + 1))
 
 [ "${B315_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §315 §HUANGTAI-P3-P4 锁通过（影子重建 / 持仓观测 / T10 / 契约，累计判定点 ${CNT315}）"
+
+# ── §316 §SELL-EXIT-20261208（卖价与判据分离 / 按腿窗口 / 回差复位 / TT 重挂 / can_use 出声）──
+echo "==> 316 §SELL-EXIT-20261208（hit 报价 / 判据线 / 分腿窗口 / 回差 / TT 重挂 / 告警带码）..."
+fail316() {
+	echo "--- FAIL: §316 $*"
+	FAIL=1
+	B316_FAILED=1
+}
+CNT316=0
+
+# ① 保护腿报价走 hit，且有参数级回滚开关（tp_sell_price_mode 对这三条腿已不生效）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "hit 报价分支或回滚开关缺失（§316 ①）"
+import pathlib
+s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert 'if mode == "hit":' in s, 'hit branch must compare the literal (gate 238 pins it)'
+assert "def _protective_mode(" in s
+assert 'params.get("tp_sell_hit_enabled") is False' in s
+k = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+assert "carrierTPSellHitEnabled = true" in k
+assert "func CarrierTPSellHitEnabled() bool" in k
+PY
+
+# ② 三条保护腿都接同一个报价函数（不再是 stop/reduce 直接传 tick）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "保护腿没走统一报价（§316 ②）"
+import pathlib
+s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+for fn in ("rule_take_profit_clear", "rule_stop_loss", "rule_reduce_position"):
+    i = s.index("def %s(" % fn)
+    j = s.find("\ndef ", i + 1)
+    body = s[i:j if j > 0 else len(s)]
+    assert "_tp_order_price(" in body, fn
+    assert "_protective_mode(" in body, fn
+PY
+
+# ③ 判据线（不是报价）进 ctx，供回差复位使用。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "判据线传递缺失（§316 ③）"
+import pathlib
+s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert s.count('ctx["_tp_line_price"]') >= 3
+t = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert 'ctx.pop("_tp_line_price", None)' in t
+assert '_STATE.setdefault("sell_lines", {})[(day, symbol, kind)] = line_now' in t
+PY
+
+# ④ 按腿窗口三组键：Go 真源 + derive 导出 + Python 兜底 + 参数文件，四处同源。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "按腿窗口键不同源（§316 ④）"
+import json, pathlib
+d = pathlib.Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+m = pathlib.Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+p = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+j = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+for leg in ("stop_loss", "clear", "reduce"):
+    key = "sell_confirm_rounds_" + leg
+    assert 'c.put("%s"' % key in d, key
+    assert '("%s"' % key in m, key
+    assert "'%s'" % key in p, key
+    assert key in j, key
+assert j["sell_confirm_rounds_stop_loss"] == 1
+assert j["sell_confirm_rounds_clear"] == 2
+assert j["sell_confirm_reset_buffer_pct"] == 0.5
+PY
+
+# ⑤ 回差复位读的是 reset buffer，且首轮即出的语义在（rounds<=1 且 secs<=0）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "回差复位或首轮即出缺失（§316 ⑤）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+body = s.split("def _sell_obs_clear(", 1)[1].split("\ndef ", 1)[0]
+assert 'sell_confirm_reset_buffer_pct' in body
+assert "float(last) > float(line) * (1.0 + buffer_pct / 100.0)" in body
+c = s.split("def _confirm_sell(", 1)[1].split("\ndef ", 1)[0]
+assert "float(rounds) <= 1.0 and float(secs) <= 0.0" in c
+PY
+
+# ⑥ clear 腿不再有浮盈前置；参数级回滚开关在册。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "clear 腿浮盈闸未解除（§316 ⑥）"
+import pathlib
+s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+body = s.split("def rule_take_profit_clear(", 1)[1].split("\ndef ", 1)[0]
+assert 'if pnl_now is None or pnl_now <= params["zero_amount"]' not in body
+assert 'if params.get("tp_clear_require_profit") and pnl_now <= params["zero_amount"]' in body
+assert 'params.get("tp_clear_require_profit")' in body
+assert 'pnl_now = _tp_pnl_pct(' in body
+PY
+
+# ⑦ TT 腿有独立重挂上限，且重挂时按实时买一重算价（不许沿用旧线价）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "TT 重挂上限/重算价缺失（§316 ⑦）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert 'tp_requote_max_clear' in s
+assert 'tt_requote_exhausted' in s
+i = s.index('_tp_leg == "take_profit_clear" and _clear_places >= 1')
+seg = s[i:i + 1400]
+assert 'ctx.get("bid1")' in seg, 'requote must re-price from the live bid'
+assert 'signal["price"] = round(' in seg
+PY
+
+# ⑧ can_use_zero 必须带 code（云端才定位得到是哪只票被锁）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "can_use_zero 没带 code（§316 ⑧）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+i = s.index('"reason": "can_use_zero"')
+seg = s[max(0, i - 160):i]
+assert '"code": symbol' in seg, seg
+PY
+
+[ "${B316_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §316 §SELL-EXIT-20261208 锁通过（hit 报价 / 统一报价 / 判据线 / 分腿窗口 / 回差 / clear 无浮盈闸 / TT 重挂 / 告警带码，累计判定点 ${CNT316}）"
+echo ""
+
+# ── §317 §T-TREND-20261208（VWAP 乖离不越过限价带 / 趋势准入 / 回买无信号 / 追回终态 / 锁仓做 T）──
+echo "==> 317 §T-TREND-20261208（VWAP 乖离 / 趋势准入 / 回买 / 追回 / 锁仓约束）..."
+fail317() {
+	echo "--- FAIL: §317 $*"
+	FAIL=1
+	B317_FAILED=1
+}
+CNT317=0
+
+# ① 限价带检查必须在任何入场捷径之前；VWAP 乖离只对卖腿生效。
+CNT317=$((CNT317 + 1))
+python3 - <<'PY' || fail317 "VWAP 捷径越过了限价带（§317 ①）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+sig = s.split("def t_intraday_gate(", 1)[1].split("\n", 1)[0]
+assert "sell_first=None" in sig, sig
+body = s.split("def t_intraday_gate(", 1)[1].split("\ndef ", 1)[0]
+assert body.index("near_limit_up") < body.index('"t_vwap_dev_pct"')
+assert body.index("near_limit_down") < body.index('"t_vwap_dev_pct"')
+assert "if sell_first is True:" in body
+PY
+
+# ② 调用点把方向传进去（否则 VWAP 捷径永远不生效）。
+CNT317=$((CNT317 + 1))
+python3 - <<'PY' || fail317 "t_intraday_gate 没接方向（§317 ②）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert "t_intraday_gate(params, ctx, vwap, sell)" in s
+PY
+
+# ③ 回买不再要求新鲜买入信号（负锁：旧理由不许回潮）。
+CNT317=$((CNT317 + 1))
+python3 - <<'PY' || fail317 "回买仍被信号闸住（§317 ③）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert "no_live_buy_signal" not in s
+body = s.split("def t_allow_buy_back(", 1)[1].split("\ndef ", 1)[0]
+assert "if not signal:" not in body
+PY
+
+# ④ 追回终态在册，且不占 t_max_rounds 预算。
+CNT317=$((CNT317 + 1))
+python3 - <<'PY' || fail317 "追回终态缺失或占预算（§317 ④）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert 'T_STATE_CHASED = "chased"' in s
+assert "buy_back_chase" in s
+body = s.split("def count_for(", 1)[1].split("\ndef ", 1)[0]
+assert "T_STATE_CHASED" in body
+PY
+
+# ⑤ 趋势准入开关在册；bear+policy 例外必须仍在（否则熊市政策日做 T 被禁死）。
+CNT317=$((CNT317 + 1))
+python3 - <<'PY' || fail317 "regime 闸改口径破坏了 bear 例外（§317 ⑤）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+body = s.split("def t_regime_gate(", 1)[1].split("\ndef ", 1)[0]
+assert "t_regime_use_trend" in body
+assert body.index("_t_policy_bear(") < body.index("t_regime_use_trend")
+assert "stock trend down" in body and "sector retreating" in body
+PY
+
+# ⑥ 锁仓 + 先卖腿必须有追回兜底（否则锁仓会被做 T 变成净卖出）。
+CNT317=$((CNT317 + 1))
+python3 - <<'PY' || fail317 "锁仓做 T 约束缺失（§317 ⑥）"
+import pathlib
+s = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert "hold_only_sell_first_without_chase_back" in s
+t = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert '"hold_only": bool((plan_now or {}).get("hold_only"))' in t
+PY
+
+[ "${B317_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §317 §T-TREND-20261208 锁通过（乖离不越限价带 / 方向接线 / 回买无信号 / 追回不占轮次 / bear 例外 / 锁仓约束，累计判定点 ${CNT317}）"
+echo ""
 
 echo "==> 全部通过"
 echo ""

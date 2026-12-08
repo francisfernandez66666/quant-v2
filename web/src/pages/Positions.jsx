@@ -198,6 +198,9 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   const [qmtState, setQmtState] = useState({ enabled: false, mode: 'manual', tripped: false, gateway_url: '' })
   // 实盘持仓列表
   const [realPositions, setRealPositions] = useState([])
+  // §HOLD-ONLY 2026-12-08：本账号的持仓人工标记（键＝6 位纯代码）。
+  // 只做展示与开关，不参与任何盈亏/仓位推导——它是"人对筹码的意图"，不是读数。
+  const [posFlags, setPosFlags] = useState({})
   // 实盘账户资产（广州 QMT 上报的可用资金/冻结/总值/市值）
   const [realAccount, setRealAccount] = useState(null)
   // §MANUAL-BOOK-UNIFY（2026-11-06 裁决 1/2）：book_source 是后端单点装配的"这一维用谁"
@@ -888,6 +891,21 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   // page.route 阻断 /api/positions/real 复现：屏上零失败提示）。
   // 现在接仓里统一的"按腿记账"设施（useLoadLedger）：失败只点名那一腿、不清旧数据，
   // 成功即销案；页头用共享的 LoadFailBanner 渲染（testid=load-ledger 全站唯一）。
+  // §HOLD-ONLY 2026-12-08：切换一只票的锁仓标记。
+  // 写失败必须出声——用户以为锁上了、实际没锁，正是"用挂单当熔断器"那类错觉的反面。
+  // 标记是人工事实：不由成交自动清除，清仓后由后端按日清理。
+  async function toggleHoldOnly(code, next) {
+    try {
+      await api.setPositionFlag(code, { hold_only: !!next })
+      setPosFlags((prev) => ({ ...prev, [code]: { ...(prev[code] || {}), hold_only: !!next } }))
+      MessagePlugin.success(next
+        ? `已锁仓 ${code}：下一轮热更生效（禁止净卖出，做 T 与止损保留）`
+        : `已解锁 ${code}：止盈/减仓/尾随清仓恢复`)
+    } catch (e) {
+      MessagePlugin.error('锁仓标记写入失败：' + (e && e.message ? e.message : '请求失败'))
+    }
+  }
+
   async function loadReal() {
     // 2026-11-10 owner 需求（全用户手动持仓维护）：实盘账读三腿改为**所有登录用户**发起
     // （后端 GET /api/positions/real 已放宽为账号级 authMiddleware，按请求者取账）。
@@ -932,6 +950,14 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
         })
       } else setRealBookSource(null)
       ledger.clear('实盘持仓')
+      // §HOLD-ONLY：标记表与持仓同批拉取。读不到就当"没有标记"——它只是开关状态，
+      // 不该因为一个附属读失败把持仓页打成红色；写失败才提示（见 toggleHoldOnly）。
+      try {
+        const flagDoc = await api.fetchPositionFlags()
+        if (!realGuard.current.isStale(token) && flagDoc && flagDoc.flags) {
+          setPosFlags(flagDoc.flags || {})
+        }
+      } catch (_) { /* 无权限/未实现：保持空表，不刷失败条 */ }
     } catch (e) {
       ledger.mark('实盘持仓', failMsg(e))
     }
@@ -1504,6 +1530,23 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
       </span>
     ) },
     { colKey: 'name', title: '名称', width: 85, cell: ({ row }) => <span style={{ color: 'var(--app-faint)' }}>{row.name}</span> },
+    // §HOLD-ONLY：一列一个开关。锁仓＝禁止净卖出（止盈半仓/尾随清仓/减仓全部停用），
+    // 只留 −7% 止损与开板清仓；做 T 不受影响（它靠回买腿保股数）。这是替代"挂涨停价
+    // 卖单当熔断器"的正解——那个做法会把可卖量锁死，连做 T 一起关掉。
+    { colKey: 'hold_only', title: '锁仓', width: 76, cell: ({ row }) => {
+      const code = String(row.ts_code || '').split('.')[0]
+      const on = !!(posFlags[code] && posFlags[code].hold_only)
+      return (
+        <Tag
+          data-testid={`hold-only-${code}`}
+          theme={on ? 'danger' : 'default'}
+          size="small"
+          style={{ cursor: 'pointer' }}
+          title={on ? '已锁仓：禁止净卖出，保留做 T 与止损；点击解锁' : '点击锁仓：禁止止盈/减仓/尾随清仓'}
+          onClick={() => toggleHoldOnly(code, !on)}
+        >{on ? '锁仓中' : '锁仓'}</Tag>
+      )
+    } },
     { colKey: 'qty', title: '数量', width: 70, sorter: (a, b) => (a.qty || 0) - (b.qty || 0), cell: ({ row }) => row.qty },
     { colKey: 'cost_price', title: '成本价', width: 90, sorter: (a, b) => (a.cost_price || 0) - (b.cost_price || 0), cell: ({ row }) => (row.cost_price != null ? '¥' + Number(row.cost_price).toFixed(3) : '-') },
     // §ANCHOR-FIRST（2026-10-24 裁决二）首买锚点=风险线基准（建仓即冻结，加仓摊薄不改写它），

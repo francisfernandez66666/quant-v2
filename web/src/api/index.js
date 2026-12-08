@@ -1029,6 +1029,24 @@ export async function fetchRealPositions() {
   return request('/api/positions/real')
 }
 
+/** §HOLD-ONLY 2026-12-08：持仓人工标记（锁仓 / 防守 / 攻守池优先级） */
+/** Position flags: hold-only (no net selling), defensive (skip the Stage-0 half sale) */
+// 对应 GET /api/positions/flags，返回 { flags: { "<6位代码>": {hold_only,defensive,priority} } }
+// 标记是"人工事实"，不由成交推导：清仓后由后端按日 Prune，前端不自行清理。
+export async function fetchPositionFlags() {
+  return request('/api/positions/flags')
+}
+
+/** 半字段更新一只票的标记：body 里不传的键＝不改（后端用 COALESCE 落库） */
+// PATCH /api/positions/{code}/flags，body = { hold_only?:bool, defensive?:bool, priority?:0|1|2 }
+// 注意：传 null 与不传等价（都是"这次不改"），想关掉必须显式传 false。
+export async function setPositionFlag(code, patch) {
+  return request(`/api/positions/${encodeURIComponent(code)}/flags`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch || {}),
+  })
+}
+
 /** §2.12 手动维护账：桥断后由人手工录持仓与可用资金（账号级，非实盘下单通道） */
 /** §2.12 manual book: hand-maintained positions / available cash (account-level, NOT an order path) */
 // 对应 POST /api/qmt/manual-positions，body = {

@@ -782,6 +782,46 @@ func (d *DB) migrate() error {
 			PRIMARY KEY (concept_code, ts_code)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_concept_members_ts ON concept_members(ts_code)`,
+		// §SECTOR-GRAIN 2026-12-08：东财二级行业成分。与题材概念（concept_members）刻意分家——
+		// 题材表皇台酒业被标成"农业种植"，不能用于攻守池/四象限判定；行业成分才是正确口径。
+		// 回落链：sector_members → stocks.industry（证监会门类）→ none。
+		`CREATE TABLE IF NOT EXISTS sector_members (
+			ts_code TEXT NOT NULL,
+			sector TEXT NOT NULL,
+			level TEXT NOT NULL DEFAULT 'L2',
+			source TEXT NOT NULL DEFAULT 'em',
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (ts_code, sector)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sector_members_sector ON sector_members(sector)`,
+		// §HOLD-ONLY 2026-12-08：锁仓/防守标记独立成表，绝不写进 real_positions。
+		// real_positions 的 UpsertRealPositions / ReconcilePositionsForUser 是每 60 秒对账一次的
+		// 孪生 UPSERT，人工标记写进去会被对账覆盖成默认值；独立表天然免疫柜台快照。
+		`CREATE TABLE IF NOT EXISTS position_flags (
+			ts_code TEXT NOT NULL,
+			user_id TEXT NOT NULL DEFAULT '',
+			hold_only INTEGER NOT NULL DEFAULT 0,
+			defensive INTEGER NOT NULL DEFAULT 0,
+			priority INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (ts_code, user_id)
+		)`,
+		// §SECTOR-QUADRANT 2026-12-08：四象限观测与评估，供自动研究 tab 的候选优化闭环使用。
+		`CREATE TABLE IF NOT EXISTS sector_quadrant_obs (
+			day TEXT NOT NULL,
+			sector TEXT NOT NULL,
+			rps20 REAL, mom5 REAL, mom20 REAL, crowd REAL, crowd_pct REAL, breadth REAL,
+			state TEXT, fwd1 REAL, fwd3 REAL, fwd5 REAL, amp_pct REAL,
+			params_json TEXT, created_at TEXT,
+			PRIMARY KEY (day, sector)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sq_obs_sector ON sector_quadrant_obs(sector, day)`,
+		`CREATE TABLE IF NOT EXISTS sector_quadrant_evals (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id INTEGER, params_json TEXT,
+			offense_ret REAL, overheat_ret REAL, latent_ret REAL, retreat_ret REAL,
+			offense_t_rate REAL, max_dd REAL, objective REAL, created_at TEXT
+		)`,
 		`CREATE TABLE IF NOT EXISTS concept_sync_state (
 			concept_code TEXT PRIMARY KEY,
 			concept_name TEXT NOT NULL,

@@ -160,7 +160,10 @@ BUY_STATE_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "buy_signals_state.json"
 # 只存"会改变卖出决策"的键（不含 peak/prev_close：它们每天/每轮都会变，算进去＝
 # 每个整点都 intraday_priority=true，而一次投递＝盒子客户端一次有序重启）。
 TP_INTRADAY_STATE = os.path.join(DATA_DIR, "carrier_tp_plan_state_%s.json" % ACCOUNT_UID)
-TP_INTRADAY_ROW_KEYS = ("cost", "tp_pct", "stage", "open_price", "manual")
+# §HOLD-ONLY 2026-12-08：锁仓/防守是"打了立刻要生效"的开关，必须进日内优先级，
+# 否则当天打标要等 15:40 才下发。trend/seesaw 刻意不在表里（每天/每轮都变）。
+TP_INTRADAY_ROW_KEYS = ("cost", "tp_pct", "stage", "open_price", "manual",
+                        "hold_only", "defensive")
 TP_INTRADAY_WINDOW_KEYS = ("sell_confirm_rounds", "sell_confirm_sec",
                            "sell_confirm_rebound_pct", "tp_sell_price_mode",
                            "tp_cost_gate_enabled", "tp_fee_buffer_pct")
@@ -845,6 +848,179 @@ def _baked_limit_pct(params, code, name):
     return _float_or_none(params.get("t_limit_pct_main"))
 
 
+def _trend_of_bars(bars_seq):
+    """从 precalc 的 80 根前复权日线算个股趋势分（只到昨收，不含当日实时价）。
+
+    缺口一律 "unknown" —— 次新股 bars 不足时不猜，且 unknown 不得被当作否决条件。
+    """
+    try:
+        rows = (bars_seq or {}).get("rows") or []
+        scale = float((bars_seq or {}).get("scale") or 1000.0)
+        closes = [float(row[2]) / scale for row in rows if len(row) >= 3]
+    except (TypeError, ValueError):
+        return None
+    if len(closes) < 20:
+        return None
+    ma20 = sum(closes[-20:]) / 20.0
+    last = closes[-1]
+    if len(closes) < 25:
+        return "flat" if last >= ma20 else "down"
+    prev20 = sum(closes[-25:-5]) / 20.0
+    slope = (ma20 / prev20 - 1.0) * 100.0 if prev20 > 0 else 0.0
+    if slope > 1.0 and last >= ma20:
+        return "up"
+    if slope < -1.0 or last < ma20 * 0.97:
+        return "down"
+    return "flat"
+
+
+def _load_sector_map():
+    """code → 东财二级行业名；缺表时返回空 dict（回落由调用方处理）。"""
+    out = {}
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
+        try:
+            for code, sector in conn.execute(
+                    "SELECT ts_code, sector FROM sector_members WHERE level='L2'"):
+                out[str(code)] = str(sector)
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
+
+
+def _load_sector_trend_from_db():
+    """板块四象限读数（截至昨收），来自 sector_quadrant_obs 的最近一行。"""
+    out = {}
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
+        try:
+            for sector, state, rps20, breadth in conn.execute(
+                    "SELECT sector, state, rps20, breadth FROM sector_quadrant_obs "
+                    "WHERE day=(SELECT MAX(day) FROM sector_quadrant_obs)"):
+                out[str(sector)] = {"state": str(state or ""),
+                                    "rps20": rps20, "breadth": breadth}
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
+
+
+def _load_pool_config():
+    """Read the account-level offensive/defensive sector lists (qmt.pools).
+
+    No industry name may live in this file: the owner changes themes by editing
+    the account config, not by shipping a release. Missing config => empty sets,
+    which degrades to pool="neutral" (never to a hardcoded guess).
+    """
+    candidates = [os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "config.json"),
+                  CONFIG_PATH]
+    for path in candidates:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh) or {}
+        except (OSError, ValueError):
+            continue
+        qmt = doc.get("qmt") or {}
+        pools = qmt.get("pools") or {}
+        off = {str(item) for item in (pools.get("offensive") or [])}
+        dfn = {str(item) for item in (pools.get("defensive") or [])}
+        if off or dfn:
+            return off, dfn
+    return set(), set()
+
+
+def _sector_trend_of(precalc_all, sector_map, params):
+    """Four-quadrant sector reading computed from the baked daily series.
+
+    rps20  = cross-sectional percentile of the sector's median 20-day return (0-100)
+    crowd  = sector turnover share today, ranked against the other sectors (0-100).
+             A rank, not a 20-day percentile: per-sector amount history is not
+             baked, and a rank keeps the axis comparable across days.
+    breadth= share of members trading above their own MA20
+    state  = offense / overheat / latent / retreat (thresholds from PARAMS)
+    """
+    strong = float(params.get("sector_rps_strong") or 70.0)
+    hot = float(params.get("sector_crowd_hot") or 80.0)
+    line = float(params.get("sector_breadth_line") or 0.5)
+    min_members = int(params.get("sector_min_members") or 5)
+    per_code = {}
+    total_amount = 0.0
+    for code, row in (precalc_all or {}).items():
+        seq = (row or {}).get("bars_seq") or {}
+        rows = seq.get("rows") or []
+        scale = float(seq.get("scale") or 1000.0)
+        if len(rows) < 21:
+            continue
+        try:
+            closes = [float(item[2]) / scale for item in rows[-21:]]
+            amount = float(rows[-1][4]) if len(rows[-1]) > 4 else 0.0
+        except (TypeError, ValueError, IndexError):
+            continue
+        if closes[-21] <= 0 or closes[-6] <= 0:
+            continue
+        ma20 = sum(closes[-20:]) / 20.0
+        per_code[str(code)] = {
+            "ret5": closes[-1] / closes[-6] - 1.0,
+            "ret20": closes[-1] / closes[-21] - 1.0,
+            "amount": amount,
+            "above": closes[-1] > ma20,
+        }
+        total_amount += max(amount, 0.0)
+    groups = {}
+    for code, item in per_code.items():
+        sector = sector_map.get(code)
+        if not sector:
+            continue
+        groups.setdefault(sector, []).append(item)
+
+    def _median(values):
+        ordered = sorted(values)
+        n = len(ordered)
+        if not n:
+            return None
+        mid = n // 2
+        return ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
+
+    raw = {}
+    for sector, items in groups.items():
+        if len(items) < min_members:
+            continue
+        mom5 = _median([item["ret5"] for item in items])
+        mom20 = _median([item["ret20"] for item in items])
+        crowd = (sum(item["amount"] for item in items) / total_amount) if total_amount > 0 else 0.0
+        breadth = sum(1 for item in items if item["above"]) / float(len(items))
+        raw[sector] = {"mom5": mom5, "mom20": mom20, "crowd": crowd, "breadth": breadth}
+
+    if not raw:
+        return {}
+    ordered_rps = sorted(raw.items(), key=lambda kv: kv[1]["mom20"])
+    ordered_crowd = sorted(raw.items(), key=lambda kv: kv[1]["crowd"])
+    n = len(raw)
+    out = {}
+    for rank, (sector, item) in enumerate(ordered_rps):
+        rps = (rank / float(n - 1) * 100.0) if n > 1 else 50.0
+        crowd_rank = [i for i, (name, _v) in enumerate(ordered_crowd) if name == sector]
+        crowd_pct = (crowd_rank[0] / float(n - 1) * 100.0) if n > 1 and crowd_rank else 50.0
+        if rps >= strong and crowd_pct < hot:
+            state = "offense"
+        elif rps >= strong:
+            state = "overheat"
+        elif crowd_pct < hot and item["breadth"] >= line:
+            state = "latent"
+        else:
+            state = "retreat"
+        out[sector] = {"state": state, "rps20": round(rps, 2),
+                       "crowd_pct": round(crowd_pct, 2),
+                       "breadth": round(item["breadth"], 4),
+                       "mom5": round(item["mom5"], 6), "mom20": round(item["mom20"], 6)}
+    return out
+
+
 def bake_tp_plan(qc=None):
     """§TP-LADDER-20261124：把「每只持仓的止盈梯子起点」从云端真源烘进载体。
 
@@ -965,6 +1141,7 @@ def bake_tp_plan(qc=None):
 
     # ---- 2) 现在真的还持有什么（real_positions）+ 峰值读数 ----
     held = {}
+    flags = {}
     try:
         import sqlite3
         conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
@@ -974,11 +1151,39 @@ def bake_tp_plan(qc=None):
                 "WHERE user_id=? AND COALESCE(qty,0)>0", (ACCOUNT_UID,))
             for code, qty, highest in cur:
                 held[norm(code)] = float(highest or 0)
+            # §HOLD-ONLY：人工标记独立表，柜台对账永不覆盖。
+            try:
+                for code, ho, df, pr in conn.execute(
+                        "SELECT ts_code, hold_only, defensive, priority "
+                        "FROM position_flags WHERE user_id=?", (ACCOUNT_UID,)):
+                    flags[norm(code)] = {"hold_only": bool(ho), "defensive": bool(df),
+                                         "priority": int(pr or 0)}
+            except sqlite3.OperationalError:
+                pass  # 老库还没建表 → 全默认，行为与今天之前一致
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001
         print("HOTRELOAD_TP_PLAN_HELD_FALLBACK %s" % repr(exc)[:80])
         return {}
+
+    # §SELL-EXIT-20261208：趋势/板块/攻守池读数（云端预计算，截至昨收，盘中稳定）。
+    sector_map = _load_sector_map()
+    # §SELL-EXIT-20261208 C1: precalc is NOT in local_executor_params.json (that file
+    # carries knobs only). It lives in local_executor_precalc.json, under the same
+    # "today only, never overnight" rule as load_precalc(). Reading the knob file made
+    # trend_stock "unknown" for every symbol, so the whole trend layer silently no-op.
+    try:
+        _precalc_meta, precalc_all = load_precalc()
+    except Exception:  # noqa: BLE001 -- a broken pregen must not block the ladder
+        precalc_all = {}
+    precalc_all = precalc_all or {}
+    pool_off, pool_def = _load_pool_config()
+    # Four quadrants computed here (C2). A published observation table, when it
+    # exists, wins -- it carries the tuned thresholds of the research loop.
+    sector_trend = _load_sector_trend_from_db()
+    for _name, _item in _sector_trend_of(precalc_all, sector_map, tp_params).items():
+        if _name not in sector_trend:
+            sector_trend[_name] = _item
 
     out = {}
     manual = 0
@@ -994,7 +1199,10 @@ def bake_tp_plan(qc=None):
             out[code] = {"strategy": strategy, "open_date": open_day or "",
                          "stage": 0, "peak": round(highest, 4) if highest > 0 else None,
                          "tp_pct": None, "manual": True, "open_price": None,
-                         "cost": None, "prev_close": None, "limit_pct": None}
+                         "cost": None, "prev_close": None, "limit_pct": None,
+                         "hold_only": bool((flags.get(code) or {}).get("hold_only")),
+                         "defensive": bool((flags.get(code) or {}).get("defensive")),
+                         "pool_priority": int((flags.get(code) or {}).get("priority") or 0)}
             continue
         tp_pct = _tp_explicit_pct(qc, strategy) if strategy else None
         if tp_pct is None and strategy in TP_PCT_KNOB_BY_STRATEGY:
@@ -1054,7 +1262,44 @@ def bake_tp_plan(qc=None):
                      "cost": round(cost, 6) if cost else None,
                      # 限价三级降级的第 2/3 档原料（裁决 #1）。
                      "prev_close": round(prev_close, 4) if prev_close else None,
-                     "limit_pct": limit_pct}
+                     "limit_pct": limit_pct,
+                     "hold_only": bool((flags.get(code) or {}).get("hold_only")),
+                     "defensive": bool((flags.get(code) or {}).get("defensive")),
+                     "pool_priority": int((flags.get(code) or {}).get("priority") or 0)}
+    # 统一后处理：给每只票挂 trend 子块（两条早退分支已经写好的票也覆盖到）。
+    for code, row in out.items():
+        bars = (precalc_all.get(code) or {}).get("bars_seq")
+        trend_stock = _trend_of_bars(bars) or "unknown"
+        sector = sector_map.get(code) or ""
+        st = sector_trend.get(sector) or {}
+        sector_state = st.get("state") or "unknown"
+        flags_now = flags.get(code) or {}
+        priority = int(flags_now.get("priority") or 0)
+        if priority == 1:
+            pool = "offensive"
+        elif priority == 2:
+            pool = "defensive"
+        elif bool(flags_now.get("defensive")):
+            pool = "defensive"
+        elif sector and sector in pool_off:
+            pool = "offensive"
+        elif sector and sector in pool_def:
+            pool = "defensive"
+        else:
+            pool = "neutral"
+        # 二维动作矩阵（绝对方向 × 相对状态）；here 只用相对态，绝对方向由 market_scale 管。
+        if row.get("hold_only"):
+            action = "hold_only"
+        elif sector_state == "retreat" or trend_stock == "down":
+            action = "reduce_only"
+        elif pool == "defensive":
+            action = "hold_and_t"
+        else:
+            action = "normal"
+        row["trend"] = {"trend_stock": trend_stock, "sector": sector,
+                        "sector_state": sector_state, "pool": pool,
+                        "pool_action": action}
+
     print("HOTRELOAD_TP_PLAN n=%d manual=%d unknown_tp=%d day=%s" % (
         len(out), manual, unknown, today))
     return {today: out} if out else {}
@@ -1188,8 +1433,31 @@ def bake_t_macro():
         # 这是设计语义：不把"没读到位"伪装成"读到牛市/熊市"。
         if funds.get("market_state") is not None:
             out["market_state"] = funds["market_state"]
-            if funds.get("market_state_at") is not None:
-                out["market_state_age_sec"] = funds["market_state_at"]
+            # 兼容旧键：若上游写的是"年龄秒"直接读；若写 market_state_at，
+            # 只在它明显是个小数字（< t_regime_stale_sec）时当年龄用，避免时间戳恒假。
+            age = funds.get("market_state_age_sec")
+            if age is None:
+                age = funds.get("market_state_at")
+            try:
+                if age is not None and 0.0 <= float(age) <= 3600.0:
+                    out["market_state_age_sec"] = float(age)
+            except (TypeError, ValueError):
+                pass
+        if not out.get("market_state"):
+            # 回落：从上一份烘参的 flow_snapshot 取（bake_flow_snapshot 已每 30 分钟算好）。
+            # 这是刻意的顺序解耦：t_macro 在 flow_snapshot 之前烘，不能依赖本轮结果。
+            try:
+                with open(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"),
+                          encoding="utf-8") as fh:
+                    snap = ((json.load(fh) or {}).get("params") or {}).get("flow_snapshot") or {}
+                state = snap.get("market_state")
+                if state:
+                    out["market_state"] = state
+                    baked_at = float(snap.get("baked_at") or 0.0)
+                    if baked_at > 0:
+                        out["market_state_age_sec"] = max(0.0, __import__('time').time() - baked_at)
+            except (OSError, ValueError, TypeError):
+                pass
     except Exception as exc:  # noqa: BLE001 — 账本缺失 → 空表，沙箱停开 T
         print("HOTRELOAD_T_MACRO_FALLBACK %s" % repr(exc)[:80])
         return {}

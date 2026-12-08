@@ -902,6 +902,9 @@ func (s *Server) registerRoutes() {
 	// without a physical machine must be able to maintain their own live book); every privileged
 	// write path keeps its strict guard.
 	s.mux.HandleFunc("GET /api/positions/real", s.authMiddleware(s.handleRealPositions))
+	// §HOLD-ONLY 2026-12-08：锁仓/防守标记是人工事实，读面按账号、写面与持仓编辑同档。
+	s.mux.HandleFunc("GET /api/positions/flags", s.authMiddleware(s.handlePositionFlags))
+	s.mux.HandleFunc("PATCH /api/positions/{code}/flags", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleSetPositionFlag))
 	s.mux.HandleFunc("GET /api/positions/advice", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleRealAdvice))
 	s.mux.HandleFunc("POST /api/positions/execute", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleExecuteAction))
 	s.mux.HandleFunc("POST /api/qmt/report", s.qmtReportMiddleware(s.handleQMTReport))

@@ -160,6 +160,12 @@ class ReboundRoundTest(unittest.TestCase):
         m.PARAMS["sell_confirm_rounds"] = 2
         m.PARAMS["sell_confirm_sec"] = 60
         m.PARAMS["sell_confirm_rebound_pct"] = 0.7
+        # 2026-12-08：本文件锁的是"反弹闸 + 连续 N 轮"的旧语义，而生产默认已改为
+        # 按腿窗口（stop_loss 首轮即出）+ 回差复位。这里把两个新键钉回旧值，
+        # 让这 16 例继续测它本来要测的东西；新语义由 test_sell_exit_20261208.py 覆盖。
+        m.PARAMS["sell_confirm_rounds_stop_loss"] = 2
+        m.PARAMS["sell_confirm_sec_stop_loss"] = 60
+        m.PARAMS["sell_confirm_reset_buffer_pct"] = 0
         m.PARAMS["rule_arm"] = dict(m.PARAMS.get("rule_arm") or {})
         m._STATE.update({
             "acct": "8001", "acct_ok": True, "acct_type": "", "ops": [],

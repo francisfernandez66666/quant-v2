@@ -162,6 +162,12 @@ class SellWindowBehaviorTest(unittest.TestCase):
         m.PARAMS["hot_pool"] = {}
         m.PARAMS["sell_confirm_rounds"] = 2
         m.PARAMS["sell_confirm_sec"] = 60
+        # 2026-12-08：生产默认改成按腿窗口（stop_loss 首轮即出）+ 回差复位。
+        # 本文件测的是"连续 N 轮 + 秒数"的通用窗口，用 stop_loss 当载体，
+        # 所以把该腿的两个新键钉回旧值；新语义见 test_sell_exit_20261208.py。
+        m.PARAMS["sell_confirm_rounds_stop_loss"] = 2
+        m.PARAMS["sell_confirm_sec_stop_loss"] = 60
+        m.PARAMS["sell_confirm_reset_buffer_pct"] = 0
         m._STATE.update({
             "acct": "8001", "acct_ok": True, "acct_type": "", "ops": [],
             "cancel_tried": [], "warned": {}, "last_round": 0.0,
