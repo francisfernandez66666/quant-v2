@@ -24,3 +24,26 @@ export function sectorShadowSummary(sectors) {
 }
 
 export default sectorShadowSummary
+
+// 四象限的固定顺序：页面上的 2×2 矩阵按这个顺序摆（左上→右上→左下→右下）。
+// 顺序改了必须同步 Research.jsx 的配色数组，否则标签与颜色会错位。
+export const QUADRANT_KEYS = ['offense', 'overheat', 'latent', 'retreat']
+
+// groupQuadrant 把一批板块行按 state 分成四象限（外加 unknown 兜底）。
+//
+// 这条纯函数存在的意义：图形表要"按象限摆板块"，分组口径必须只有一处——
+// 页面里再写一份同样的循环，两处迟早对不上（例如一处把空 state 归到退潮）。
+// 只认四个合法象限；state 为空/未知的词一律落 unknown，页面单列一行，
+// 不猜进任何一格（把未知画成退潮等于给一个假读数）。
+// English: groups sector rows into the four quadrants; anything else lands in `unknown`
+// instead of being guessed into a bucket.
+export function groupQuadrant(sectors) {
+  const out = { offense: [], overheat: [], latent: [], retreat: [], unknown: [] }
+  const list = Array.isArray(sectors) ? sectors : []
+  list.forEach((o) => {
+    if (!o || typeof o !== 'object' || !o.sector) return
+    if (QUADRANT_KEYS.indexOf(o.state) >= 0) out[o.state].push(o)
+    else out.unknown.push(o)
+  })
+  return out
+}

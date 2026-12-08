@@ -21,7 +21,7 @@ import { showToast, confirmDialog } from '../ui.jsx'
 // useStaleGuard 用于固定几条腿（内部 useRef 惰性初始化，严禁写成 useRef(createStaleGuard())）。
 import { createStaleGuard, useStaleGuard } from '../utils/staleGuard.js' // §P2-I 轮询后到丢弃（统一 hook）
 // §W10.6 影子象限归因的统计口径（纯函数）：页面只渲染，差异数由后端给的 shadow_state 推。
-import { sectorShadowSummary } from '../utils/sectorQuadrant.js'
+import { sectorShadowSummary, groupQuadrant } from '../utils/sectorQuadrant.js'
 
 
 // §ADJ-BASIS-2（2026-09-23）当前复权口径基线版本，与 Go 侧 internal/research/windowed.go 的
@@ -1979,6 +1979,28 @@ export default function Research() {
     const shadowInfo = sectorShadowSummary(obsSectors)
     const hasShadowCol = shadowInfo.hasShadow
     const shadowDiff = shadowInfo.diff
+    // 四象限的展示顺序与配色。语义与后端 state 一一对应，前端不参与判定：
+    // 进攻＝强且未过热 / 过热＝强但拥挤 / 潜伏＝弱强度低拥挤 / 退潮＝弱势。
+    const QUADS = [
+      { key: 'offense', label: '进攻', color: 'var(--app-up)', desc: '强度高、拥挤度未过热，可作为进攻方向' },
+      { key: 'overheat', label: '过热', color: '#ed7b2f', desc: '强度高但拥挤度已高，只做减法、不追高' },
+      { key: 'latent', label: '潜伏', color: '#0052d9', desc: '强度未起、拥挤度低，等启动信号' },
+      { key: 'retreat', label: '退潮', color: 'var(--app-down)', desc: '强度弱，清仓回避、不新开仓' },
+    ]
+    // 逐日分布来自后端 `days`（最近 N 个真实观测日，升序）。后端升级前没有这个键，
+    // 这里按空序列降级成一句说明，绝不拿当日数据伪造历史。
+    const obsDays = sqObs && Array.isArray(sqObs.days) ? sqObs.days : []
+    // 表格字段说明：只解释口径，数字仍全部由后端给出（前端不重算）。
+    const fieldNotes = [
+      'RPS20：板块成员的 20 日收益中位数在全市场板块里的排名分（0–100，越高越强）',
+      '动量5 / 动量20：成员 5 / 20 日涨跌幅的中位数（%）',
+      '拥挤度：板块成交额占比在所有板块中的排名分（0–100，越高越拥挤）',
+      '宽度：站上自身 MA20 的成员占比（0–1）',
+      '象限：由 rps / 拥挤度 / 宽度三档阈值组合判定，由后端计算，前端只显示',
+      '前瞻5日：该板块成员在此后 5 个交易日的收益中位数（未回填显示「—」）',
+      '振幅：成员当日 (最高−最低)/昨收 的中位数（%）',
+      '持仓票：本板块里我当前持有的票',
+    ]
     return (
       <div style={{ marginTop: 12 }}>
         {/* ① 当前象限表：每行一个板块，四维读数 + 象限 + 前瞻收益 + 本板块持仓票。 */}
@@ -2027,14 +2049,78 @@ export default function Research() {
                           )}
                         </td>
                       )}
-                      <td style={{ ...td, color: (o.fwd5_pct || 0) >= 0 ? 'var(--app-up)' : 'var(--app-down)' }}>{num(o.fwd5_pct, 2)}{o.fwd5_pct != null ? '%' : ''}</td>
+                      <td style={{ ...td, color: o.fwd5_pct == null ? 'var(--app-muted)' : (o.fwd5_pct >= 0 ? 'var(--app-up)' : 'var(--app-down)') }}>{num(o.fwd5_pct, 2)}{o.fwd5_pct != null ? '%' : ''}</td>
                       <td style={td}>{num(o.amp_pct, 2)}{o.amp_pct != null ? '%' : ''}</td>
                       <td style={td}>{(o.held || []).map((h) => h.name || h.code).join('、') || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              {/* 字段口径说明：解释每一列算什么，避免把「未回填」的「—」读成 0。 */}
+              <div style={{ marginTop: 8, fontSize: 11, color: 'var(--app-muted)', lineHeight: 1.7 }} data-testid="sector-field-notes">
+                {fieldNotes.map((t) => <div key={t}>· {t}</div>)}
+              </div>
             </>
+          )}
+        </Card>
+
+        {/* ④ 每日四象限图形表：把最近 N 个观测日的板块按象限摆进 2×2 矩阵。
+            用户要的是「每天的板块情况都能进四象限」，所以这里逐日各画一张，而不是只画当日。
+            象限标签与颜色都只映射后端 state，前端不重算；某象限当天无板块显示「—」。 */}
+        <Card style={{ marginBottom: 12 }} title="每日四象限分布（最近观测日）">
+          <div style={{ fontSize: 12, color: 'var(--app-muted)', marginBottom: 8 }} data-testid="sector-quad-legend">
+            {QUADS.map((q) => (
+              <span key={q.key} style={{ marginRight: 16, whiteSpace: 'nowrap', display: 'inline-block' }}>
+                <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: q.color, marginRight: 4 }} />
+                <b style={{ color: 'var(--app-text)' }}>{q.label}</b>：{q.desc}
+              </span>
+            ))}
+          </div>
+          {obsDays.length === 0 ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>暂无逐日观测（需要至少一个观测日的读数；升级后端后自动出现）</div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 10 }} data-testid="sector-quad-matrix">
+              {obsDays.map((d) => {
+                // 按 state 分组；unknown 单列一行，不折进任何一个象限（不猜）。
+                // 分组口径在 utils/groupQuadrant 里只有一处，页面不再写第二份循环。
+                const groups = groupQuadrant(d.sectors)
+                const unknown = groups.unknown
+                return (
+                  <div key={d.day} style={{ border: '1px solid var(--app-border)', borderRadius: 6, padding: 8, background: 'var(--app-surface-2)' }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                      {d.day}
+                      {sqObs && sqObs.day === d.day ? <Tag size="small" style={{ marginLeft: 6 }}>最新</Tag> : null}
+                      <span style={{ color: 'var(--app-faint)', fontWeight: 400, marginLeft: 6 }}>{(d.sectors || []).length} 个板块</span>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      {QUADS.map((q) => {
+                        const list = groups[q.key] || []
+                        const names = list.map((x) => x.sector).join('、')
+                        return (
+                          <div
+                            key={q.key}
+                            title={names || q.label}
+                            style={{ borderTop: '3px solid ' + q.color, background: 'var(--app-surface)', borderRadius: 4, padding: '4px 6px', minHeight: 56 }}
+                          >
+                            <div style={{ fontSize: 11, color: 'var(--app-muted)', marginBottom: 2 }}>
+                              {q.label} <b style={{ color: 'var(--app-text)' }}>{list.length}</b>
+                            </div>
+                            <div style={{ fontSize: 11, lineHeight: 1.5, wordBreak: 'break-all' }}>
+                              {list.length === 0 ? '—' : list.slice(0, 6).map((x) => x.sector).join('、') + (list.length > 6 ? ' …+' + (list.length - 6) : '')}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    {unknown.length > 0 && (
+                      <div style={{ fontSize: 11, color: 'var(--app-muted)', marginTop: 4 }}>
+                        未知象限 {unknown.length}：{unknown.map((x) => x.sector).join('、')}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
           )}
         </Card>
 

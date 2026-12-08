@@ -28,24 +28,33 @@ import (
 // SectorQuadrantObs 一行四象限观测（sector_quadrant_obs）。
 // English: one sector-quadrant observation row.
 type SectorQuadrantObs struct {
-	Day       string
-	Sector    string
-	RPS20     float64
-	Mom5      float64
-	Mom20     float64
-	Crowd     float64
-	CrowdPct  float64
-	Breadth   float64
-	State     string
-	Fwd1      float64
-	Fwd3      float64
-	Fwd5      float64
-	AmpPct    float64
-	HasFwd1   bool
-	HasFwd3   bool
-	HasFwd5   bool
-	HasAmpPct bool
-	ParamsRaw string
+	Day      string
+	Sector   string
+	RPS20    float64
+	Mom5     float64
+	Mom20    float64
+	Crowd    float64
+	CrowdPct float64
+	Breadth  float64
+	State    string
+	Fwd1     float64
+	Fwd3     float64
+	Fwd5     float64
+	AmpPct   float64
+	// Has* 标记"这一格真的有读数"：读面的 float64 零值与"读数就是 0"分不开，
+	// 不加标记就只能把 NULL 画成 0（页面上的 0.00 会被读成"板块横盘"，是假读数）。
+	// English: Has* flags distinguish a real 0 reading from a NULL cell.
+	HasRPS20    bool
+	HasMom5     bool
+	HasMom20    bool
+	HasCrowd    bool
+	HasCrowdPct bool
+	HasBreadth  bool
+	HasFwd1     bool
+	HasFwd3     bool
+	HasFwd5     bool
+	HasAmpPct   bool
+	ParamsRaw   string
 }
 
 // SectorQuadrantEvalRow 一行象限评估（sector_quadrant_evals）。
@@ -175,8 +184,12 @@ func (d *DB) SectorQuadrantObsRange(from, to string) ([]SectorQuadrantObs, error
 			&state, &f1, &f3, &f5, &amp, &o.ParamsRaw); err != nil {
 			return nil, err
 		}
-		o.RPS20, o.Mom5, o.Mom20, o.Crowd, o.CrowdPct, o.Breadth =
-			rps.Float64, m5.Float64, m20.Float64, crowd.Float64, cpct.Float64, breadth.Float64
+		o.RPS20, o.HasRPS20 = rps.Float64, rps.Valid
+		o.Mom5, o.HasMom5 = m5.Float64, m5.Valid
+		o.Mom20, o.HasMom20 = m20.Float64, m20.Valid
+		o.Crowd, o.HasCrowd = crowd.Float64, crowd.Valid
+		o.CrowdPct, o.HasCrowdPct = cpct.Float64, cpct.Valid
+		o.Breadth, o.HasBreadth = breadth.Float64, breadth.Valid
 		o.State = state.String
 		o.Fwd1, o.HasFwd1 = f1.Float64, f1.Valid
 		o.Fwd3, o.HasFwd3 = f3.Float64, f3.Valid
@@ -204,6 +217,39 @@ func (d *DB) SectorQuadrantObsLatest() (string, []SectorQuadrantObs, error) {
 	return day.String, rows, err
 }
 
+// SectorQuadrantRecentDays 最近 limit 个观测日的全部行（升序）。读面「每日象限」用：
+// 逐日回看只能取真实观测日，不能按自然日推（周末/节假日没有 obs 行）。
+// English: all rows of the newest `limit` observation days, ascending — for the per-day matrix.
+func (d *DB) SectorQuadrantRecentDays(limit int) ([]SectorQuadrantObs, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := d.db.Query(`SELECT DISTINCT day FROM sector_quadrant_obs
+		ORDER BY day DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	var days []string
+	for rows.Next() {
+		var day string
+		if err := rows.Scan(&day); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		days = append(days, day)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(days) == 0 {
+		return nil, nil
+	}
+	// days 是降序；取最小日到最大日整段（这段里的每一天都在最近 limit 天内）。
+	from, to := days[len(days)-1], days[0]
+	return d.SectorQuadrantObsRange(from, to)
+}
+
 // BackfillSectorQuadrantForward 按日幂等回填前瞻 1/3/5 日收益与当日振幅。
 //
 // 口径（写死，别处不再自己算）：
@@ -218,7 +264,23 @@ func (d *DB) SectorQuadrantObsLatest() (string, []SectorQuadrantObs, error) {
 // Returns are member medians; only real trading days from `daily` count; missing samples stay NULL
 // (never 0). Only the four derived columns are touched, and existing values win.
 func (d *DB) BackfillSectorQuadrantForward(until string, maxDays int) (SectorQuadrantBackfillStats, error) {
+	// 兼容入口：观测与日线同库时行为不变（历史调用点/用例都走这里）。
+	// English: compatibility entry — observation and daily bars in the same DB.
+	return d.BackfillSectorQuadrantForwardWith(d, until, maxDays)
+}
+
+// BackfillSectorQuadrantForwardWith 与 BackfillSectorQuadrantForward 同口径，但把"读日线"
+// 单独交给 bars：生产上观测行在 live.db，而全市场日线只装在 trading.db（live.db 只有
+// 持仓/估值的几十只票），同库回填会让每一天都判成"无日历"、fwd1/3/5 结构性全 NULL。
+// 写回仍落在 receiver（live.db），sector_members 也继续从 receiver 读（它只在 live.db）。
+// English: same semantics as BackfillSectorQuadrantForward, but daily bars come from `bars`.
+// In production observations live in live.db while full-market daily bars live in trading.db;
+// reading both from live.db makes every day look like "no calendar" and forward returns stay NULL.
+func (d *DB) BackfillSectorQuadrantForwardWith(bars *DB, until string, maxDays int) (SectorQuadrantBackfillStats, error) {
 	var st SectorQuadrantBackfillStats
+	if bars == nil {
+		bars = d
+	}
 	if strings.TrimSpace(until) == "" {
 		return st, fmt.Errorf("store: 四象限回填缺少 until")
 	}
@@ -263,8 +325,8 @@ func (d *DB) BackfillSectorQuadrantForward(until string, maxDays int) (SectorQua
 	}
 	var updates []upd
 	for _, day := range days {
-		// 该日及其后 5 个交易日（来自 daily，紧凑日）。
-		cal, err := d.tradeDaysFrom(day, 6)
+		// 该日及其后 5 个交易日（来自日线库 daily，紧凑日）。
+		cal, err := bars.tradeDaysFrom(day, 6)
 		if err != nil {
 			return st, err
 		}
@@ -279,14 +341,14 @@ func (d *DB) BackfillSectorQuadrantForward(until string, maxDays int) (SectorQua
 				targets = append(targets, t)
 			}
 		}
-		bars, err := d.dailyBarsOnDays(targets)
+		dayBars, err := bars.dailyBarsOnDays(targets)
 		if err != nil {
 			return st, err
 		}
 		// 当日若没有行情 baseline（停牌/缺日线），整日计一次"无日历"并跳过，
 		// 绝不拿 0 冒充前向收益。
 		// English: no baseline bars for the day -> count it as no-calendar and skip.
-		base := bars[day] // code6 → close
+		base := dayBars[day] // code6 → close
 		if len(base) == 0 {
 			st.NoCalendar++
 			continue
@@ -308,7 +370,7 @@ func (d *DB) BackfillSectorQuadrantForward(until string, maxDays int) (SectorQua
 			if !o.HasAmpPct {
 				var amps []float64
 				for _, c := range codes {
-					b := bars[day][c]
+					b := dayBars[day][c]
 					if b.preClose <= 0 || b.high <= 0 || b.low <= 0 {
 						continue
 					}
@@ -338,7 +400,7 @@ func (d *DB) BackfillSectorQuadrantForward(until string, maxDays int) (SectorQua
 				var rets []float64
 				for _, c := range codes {
 					bc := base[c]
-					bt, ok := bars[target][c]
+					bt, ok := dayBars[target][c]
 					if !ok || bc.close <= 0 || bt.close <= 0 {
 						continue
 					}

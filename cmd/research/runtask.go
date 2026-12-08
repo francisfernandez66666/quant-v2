@@ -185,7 +185,11 @@ func cmdRunTask(db *store.DB, dbPath string, args []string) {
 		}
 		defer live.Close()
 		rep, err := research.RunSectorQuadrant(research.SectorQuadrantRunOptions{
-			LiveDB:     live,
+			LiveDB: live,
+			// 全市场日线在 trading.db（=dbPath 打开的 research 库），live.db 只有持仓/估值票。
+			// 回填前瞻收益必须读 db，否则 fwd1/3/5 结构性全 NULL（写回仍落 live.db）。
+			// English: full-market daily bars live in trading.db (the research DB); read them from there.
+			MarketDB:   db,
 			ResearchDB: db,
 			TaskID:     *taskID,
 			Until:      payloadStr(p, "until", today()),

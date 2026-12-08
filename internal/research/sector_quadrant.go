@@ -361,7 +361,8 @@ func quadrantSamplesOK(ev SectorQuadrantEval) bool {
 // SectorQuadrantRunOptions 一次优化任务的入参。
 // English: arguments for one optimization task run.
 type SectorQuadrantRunOptions struct {
-	LiveDB         *store.DB // live.db：观测/评估表
+	LiveDB         *store.DB // live.db：观测/评估/成分表
+	MarketDB       *store.DB // trading.db：全市场日线（回填前瞻收益用）；nil 则退回 LiveDB
 	ResearchDB     *store.DB // trading.db：候选表
 	TaskID         int64
 	Until          string // 截止日（紧凑 YYYYMMDD，通常=今日）
@@ -401,7 +402,10 @@ func RunSectorQuadrant(o SectorQuadrantRunOptions) (SectorQuadrantReport, error)
 	if o.WindowDays <= 0 {
 		o.WindowDays = sqDefaultWindowDays
 	}
-	st, err := o.LiveDB.BackfillSectorQuadrantForward(o.Until, o.BackfillDays)
+	// 观测行在 live.db，全市场日线只装在 trading.db（live.db 的 daily 只有几十只持仓/估值票）。
+	// 回填必须"写 live.db、读 MarketDB"，否则每一天都判成无日历、fwd1/3/5 结构性全 NULL。
+	// English: write observations to live.db but read daily bars from MarketDB (trading.db).
+	st, err := o.LiveDB.BackfillSectorQuadrantForwardWith(o.MarketDB, o.Until, o.BackfillDays)
 	if err != nil {
 		return rep, fmt.Errorf("回填前瞻收益失败: %w", err)
 	}

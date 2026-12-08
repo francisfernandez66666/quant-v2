@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"quant-trading-v2/internal/research"
+	"quant-trading-v2/internal/store"
 )
 
 // heldBySector 把"持仓代码"映射到板块：返回 sector → 持有的票（6 位代码 + 名称）。
@@ -72,12 +73,45 @@ func code6Of(tsCode string) string {
 	return ""
 }
 
+// sectorQuadrantItem 把一行观测压成前端读面：缺数一律显式 null，绝不填 0。
+//
+// 这里最关键的一条：`rps20/mom5/mom20/crowd_pct/breadth` 在库里是 REAL 且可为 NULL，
+// 结构体上的 float64 零值与"真实读数就是 0"分不开——旧实现直接输出 o.Mom5 会把 NULL
+// 画成 0.00（页面上读成"板块横盘"，是假读数）。所以一律走 Has* 标志 + nullFloat。
+// 单位不变：rps20/crowd_pct 是 0-100 的排名分、breadth 是 0-1、mom5/mom20 是原始比值，
+// 只有 fwd5_pct/amp_pct 存的是比值需 ×100 转百分点。
+// English: renders one observation row; NULL cells become JSON null instead of a fake 0.
+func sectorQuadrantItem(o store.SectorQuadrantObs, shadowDoc *research.SectorQuadrantShadow, shadowSince string) map[string]any {
+	item := map[string]any{
+		"sector":    o.Sector,
+		"rps20":     nullFloat(o.RPS20, o.HasRPS20, 1.0),
+		"mom5":      nullFloat(o.Mom5, o.HasMom5, 1.0),
+		"mom20":     nullFloat(o.Mom20, o.HasMom20, 1.0),
+		"crowd_pct": nullFloat(o.CrowdPct, o.HasCrowdPct, 1.0),
+		"breadth":   nullFloat(o.Breadth, o.HasBreadth, 1.0),
+		"state":     o.State,
+		"fwd5_pct":  nullFloat(o.Fwd5, o.HasFwd5, 100.0),
+		"amp_pct":   nullFloat(o.AmpPct, o.HasAmpPct, 100.0),
+	}
+	if shadowDoc != nil && shadowSince != "" && o.Day >= shadowSince {
+		item["shadow_state"] = research.ClassifySectorQuadrant(o, shadowDoc.Shadow)
+	}
+	return item
+}
+
+// sectorQuadrantDaysDefault 图形表回看的观测日数（最近 N 个真实观测日）。
+const sectorQuadrantDaysDefault = 10
+
 // handleSectorQuadrantObs 处理 GET /api/research/sector-quadrant/obs。
 //
-// 返回最新观测日的一整张象限表；每一行带四维读数、象限（state）、前瞻 5 日收益（可为 null）、
-// 振幅（可为 null）以及"本板块里我持有的票"。缺数一律显式 null，绝不填 0（0 是"真的没涨"，
-// 与"还没回填"是两件事）。
-// English: serves the newest observation day with per-row readings, quadrant and held stocks.
+// 返回两块：
+//   - day + sectors：最新观测日的一整张象限表（每行四维读数/象限/前瞻/振幅/本板块持仓票）；
+//   - days：最近 N 个观测日的逐日分布（升序），供前端画"每天板块进四象限"的 2×2 图形表。
+//     缺数一律显式 null，绝不填 0（0 是"真的没涨"，与"还没回填"是两件事）。
+//
+// 历史日不带 held：持仓是"此刻"的状态，把当前持仓套到历史日会编造归属。
+// 观测日只取真实有 obs 行的日子（周末/节假日没有行，不能按自然日补）。
+// English: serves the newest day plus the newest N observation days for the per-day matrix.
 func (s *Server) handleSectorQuadrantObs(w http.ResponseWriter, r *http.Request) {
 	db := s.realDB()
 	if db == nil {
@@ -103,27 +137,44 @@ func (s *Server) handleSectorQuadrantObs(w http.ResponseWriter, r *http.Request)
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, o := range rows {
-		item := map[string]any{
-			"sector":    o.Sector,
-			"rps20":     o.RPS20,
-			"mom5":      o.Mom5,
-			"mom20":     o.Mom20,
-			"crowd_pct": o.CrowdPct,
-			"breadth":   o.Breadth,
-			"state":     o.State,
-			"fwd5_pct":  nullFloat(o.Fwd5, o.HasFwd5, 100.0),
-			"amp_pct":   nullFloat(o.AmpPct, o.HasAmpPct, 100.0),
-		}
-		if shadowDoc != nil && shadowSince != "" && o.Day >= shadowSince {
-			item["shadow_state"] = research.ClassifySectorQuadrant(o, shadowDoc.Shadow)
-		}
+		item := sectorQuadrantItem(o, shadowDoc, shadowSince)
 		if h := held[o.Sector]; len(h) > 0 {
 			item["held"] = h
 		}
 		out = append(out, item)
 	}
+	// 逐日分布：最近 N 个观测日（升序）。days 是图形表的数据源，与当前表同口径但无 held。
+	nDays := sectorQuadrantDaysDefault
+	if v, _ := strconv.Atoi(r.URL.Query().Get("days")); v > 0 && v <= 60 {
+		nDays = v
+	}
+	recent, err := db.SectorQuadrantRecentDays(nDays)
+	if err != nil {
+		// 图形表读失败不影响当前表：降级成空 days 并留一句原因。
+		// English: matrix read failure degrades to an empty series, never blocks the table.
+		recent = nil
+	}
+	// 按 day 分桶（recent 已按 day, sector 升序）。
+	byDay := make([]map[string]any, 0)
+	var curDay string
+	var curRows []map[string]any
+	flush := func() {
+		if curDay == "" {
+			return
+		}
+		byDay = append(byDay, map[string]any{"day": curDay, "sectors": curRows})
+	}
+	for _, o := range recent {
+		if o.Day != curDay {
+			flush()
+			curDay = o.Day
+			curRows = make([]map[string]any, 0, 32)
+		}
+		curRows = append(curRows, sectorQuadrantItem(o, shadowDoc, shadowSince))
+	}
+	flush()
 	payload := map[string]any{"ok": true, "day": day, "sectors": out,
-		"effective": research.DefaultSectorQuadrantParams()}
+		"days": byDay, "effective": research.DefaultSectorQuadrantParams()}
 	if shadowSince != "" {
 		payload["shadow_since"] = shadowSince
 	}

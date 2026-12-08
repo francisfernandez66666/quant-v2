@@ -37714,5 +37714,110 @@ CNT320=$((CNT320 + 1))
 echo "ok - §320 §SEESAW-20261208 锁通过（配置化池 / 滞回 / 动作矩阵 / 开实盘 / 载体消费 / 行为腿，累计判定点 ${CNT320}）"
 echo ""
 
+# ── §321 §SECTOR-QUADRANT-MATRIX-20261208（跨库回填 / NULL 不画 0 / 每日四象限图形表）──
+echo "==> 321 §SECTOR-QUADRANT-MATRIX-20261208（跨库日线 / NULL 口径 / 逐日矩阵）..."
+fail321() {
+	echo "--- FAIL: §321 $*"
+	FAIL=1
+	B321_FAILED=1
+}
+CNT321=0
+
+# ① 跨库回填：观测写 live.db、日线读 trading.db（否则 fwd1/3/5 结构性全 NULL）。
+CNT321=$((CNT321 + 1))
+python3 - <<'PY' || fail321 "前瞻回填仍读 live.db 的日线（§321 ①）"
+import pathlib
+st = pathlib.Path("internal/store/sector_quadrant.go").read_text(encoding="utf-8")
+assert "func (d *DB) BackfillSectorQuadrantForwardWith(bars *DB, until string, maxDays int)" in st
+# 旧入口必须转调自己（保留单库测试/脚本调用），不许另写一份。
+assert "return d.BackfillSectorQuadrantForwardWith(d, until, maxDays)" in st
+res = pathlib.Path("internal/research/sector_quadrant.go").read_text(encoding="utf-8")
+assert "o.LiveDB.BackfillSectorQuadrantForwardWith(o.MarketDB, o.Until, o.BackfillDays)" in res
+assert "MarketDB" in res
+runtask = pathlib.Path("cmd/research/runtask.go").read_text(encoding="utf-8")
+body = runtask.split("case store.TaskSectorQuadrantOpt:", 1)[1].split("\n\tcase ", 1)[0]
+assert "MarketDB:" in body, "run-task 必须把 trading.db 作为日线源传进去"
+PY
+
+# ② NULL 与真实 0 分开：读面一律走 Has* 标志 + nullFloat，绝不裸输出 float64。
+CNT321=$((CNT321 + 1))
+python3 - <<'PY' || fail321 "观测读面把 NULL 画成 0（§321 ②）"
+import pathlib
+st = pathlib.Path("internal/store/sector_quadrant.go").read_text(encoding="utf-8")
+for flag in ("HasRPS20", "HasMom5", "HasMom20", "HasCrowd", "HasCrowdPct", "HasBreadth"):
+    assert flag in st, flag
+srv = pathlib.Path("internal/server/sector_quadrant.go").read_text(encoding="utf-8")
+assert "func sectorQuadrantItem(" in srv
+for key, field, flag in (
+    ('"rps20"', "o.RPS20", "o.HasRPS20"),
+    ('"mom5"', "o.Mom5", "o.HasMom5"),
+    ('"mom20"', "o.Mom20", "o.HasMom20"),
+    ('"crowd_pct"', "o.CrowdPct", "o.HasCrowdPct"),
+    ('"breadth"', "o.Breadth", "o.HasBreadth"),
+):
+    assert 'nullFloat(%s, %s, 1.0)' % (field, flag) in srv, (key, field, flag)
+# 负锁：裸 float64 输出不许回潮（NULL 会被序列化成 0）。
+assert '"mom5":      o.Mom5,' not in srv
+assert '"breadth":   o.Breadth,' not in srv
+PY
+
+# ③ 逐日序列：最近 N 个真实观测日（升序），读面按天分桶输出 days。
+CNT321=$((CNT321 + 1))
+python3 - <<'PY' || fail321 "逐日观测序列缺失或未接线（§321 ③）"
+import pathlib
+st = pathlib.Path("internal/store/sector_quadrant.go").read_text(encoding="utf-8")
+assert "func (d *DB) SectorQuadrantRecentDays(limit int) ([]SectorQuadrantObs, error)" in st
+body = st.split("func (d *DB) SectorQuadrantRecentDays(", 1)[1].split("\nfunc ", 1)[0]
+assert "SELECT DISTINCT day" in body, "观测日必须从真实 obs 行取（不按自然日补）"
+assert "ORDER BY day DESC LIMIT ?" in body, "只取最近 N 个观测日"
+# 升序由共享读面保证（同一份 ORDER BY day, sector）。
+rng = st.split("func (d *DB) SectorQuadrantObsRange(", 1)[1].split("\nfunc ", 1)[0]
+assert "ORDER BY day, sector" in rng, "逐日序列必须按天升序"
+srv = pathlib.Path("internal/server/sector_quadrant.go").read_text(encoding="utf-8")
+assert "db.SectorQuadrantRecentDays(nDays)" in srv
+assert '"days": byDay' in srv
+# 历史日不带 held：逐日序列只用 sectorQuadrantItem，不塞持仓。
+assert 'item["held"]' in srv  # 当前表带
+PY
+
+# ④ 前端每日四象限图形表：2×2 矩阵 + 象限含义 + 字段说明，全部来自 res.days。
+CNT321=$((CNT321 + 1))
+python3 - <<'PY' || fail321 "前端每日四象限图形表缺失（§321 ④）"
+import pathlib
+jsx = pathlib.Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
+assert 'data-testid="sector-quad-matrix"' in jsx
+assert "Array.isArray(sqObs.days)" in jsx
+assert "groupQuadrant(d.sectors)" in jsx
+assert 'data-testid="sector-quad-legend"' in jsx
+assert 'data-testid="sector-field-notes"' in jsx
+for label in ("进攻", "过热", "潜伏", "退潮"):
+    assert label in jsx, label
+helper = pathlib.Path("web/src/utils/sectorQuadrant.js").read_text(encoding="utf-8")
+assert "export function groupQuadrant(" in helper
+assert "export const QUADRANT_KEYS = ['offense', 'overheat', 'latent', 'retreat']" in helper
+PY
+
+# ⑤ 前端 null 不画 0：fwd5 颜色按 null 判，负锁禁止 `(o.fwd5_pct || 0)` 回潮。
+CNT321=$((CNT321 + 1))
+python3 - <<'PY' || fail321 "前端把 null 当前瞻收益 0（§321 ⑤）"
+import pathlib
+jsx = pathlib.Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
+assert "o.fwd5_pct == null ? 'var(--app-muted)'" in jsx, "缺数为 null 时颜色必须走 muted"
+assert "(o.fwd5_pct || 0) >= 0" not in jsx, "不许把 null 当 0 判涨跌"
+PY
+
+# ⑥ 行为腿：存储层（NULL 标记 / 跨库回填 / 逐日取数）+ 读面（null 不画 0 / 影子窗口）真跑。
+CNT321=$((CNT321 + 1))
+{ go test ./internal/store -run 'TestSectorQuadrant|TestBackfillForwardAcrossDBs' -count=1 >/dev/null 2>&1; } \
+	|| fail321 "存储层四象限行为腿红（§321 ⑥a）"
+{ go test ./internal/server -run '^TestSectorQuadrantItem' -count=1 >/dev/null 2>&1; } \
+	|| fail321 "读面 null/影子窗口行为腿红（§321 ⑥b）"
+{ test -f web/src/__tests__/sector_quadrant_matrix_20261208.test.jsx; } \
+	|| fail321 "缺每日矩阵的 JS 用例（§321 ⑥c）"
+
+[ "${B321_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §321 §SECTOR-QUADRANT-MATRIX-20261208 锁通过（跨库回填 / NULL 不画 0 / 逐日序列 / 图形表 / 字段说明 / 行为腿，累计判定点 ${CNT321}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""
