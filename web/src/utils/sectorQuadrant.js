@@ -47,3 +47,72 @@ export function groupQuadrant(sectors) {
   })
   return out
 }
+
+// buildQuadrantPoints 把"某一天的一批板块行"映射成一张二维散点图的点位（供 SVG 图渲染）。
+//
+// 为什么轴要自适应：四象限散点的标准横轴是「拥挤度 crowd_pct」、纵轴是「强度 rps20」——
+// 阈值线 `crowd_hot` 与 `rps_strong` 一竖一横，正好切出四个象限。但旧版烘焙只写了
+// rps20/breadth、没写 crowd_pct（DB 里是 NULL），此时若硬用 crowd 当 x，整张图会空白。
+// 所以这里按"当天数据里有拥挤度就用拥挤度、否则退到宽度 breadth"选横轴，并在返回值里
+// 带上 `xKey/xLabel/xThreshold`，让图把"用的是哪一维"如实标在坐标轴上（不混单位、不编数）。
+//
+// 缺任一维的行不进图（skipped），由页面在名单里原样列出——绝不把缺失值画成 0（0 是"中性"，
+// 与"没读数"是两件事）。点的颜色仍只由后端 `state` 决定，前端不重算象限。
+// English: maps one day's sector rows into 2-D scatter points. X axis prefers crowding
+// (crowd_pct) and falls back to breadth when crowding is NULL (legacy baked rows); rows missing
+// either axis are returned as `skipped` instead of being plotted as zero. Point color follows the
+// backend `state` only — the frontend never re-classifies.
+export function buildQuadrantPoints(sectors, eff) {
+  const cfg = eff || {}
+  const list = Array.isArray(sectors) ? sectors : []
+  const rows = list.filter((o) => o && typeof o === 'object' && o.sector)
+  // 空串/非数也算"没读数"：Number('') 是 0，若只判 isNaN 会把空串画成 0（0 是中性，不是缺失）。
+  const numOrNull = (v) => {
+    if (v === null || v === undefined || v === '') return null
+    const n = Number(v)
+    return Number.isFinite(n) ? n : null
+  }
+  const yThreshold = numOrNull(cfg.rps_strong) == null ? 70 : Number(cfg.rps_strong)
+  const hasCrowd = rows.some((o) => numOrNull(o.crowd_pct) != null)
+  const hasBreadth = rows.some((o) => numOrNull(o.breadth) != null)
+
+  let xKey
+  let xLabel
+  let xMax
+  let xThreshold
+  if (hasCrowd) {
+    xKey = 'crowd_pct'
+    xLabel = '拥挤度（成交额占比分位）'
+    xMax = 100
+    xThreshold = numOrNull(cfg.crowd_hot) == null ? 80 : Number(cfg.crowd_hot)
+  } else if (hasBreadth) {
+    xKey = 'breadth'
+    xLabel = '宽度（站上 MA20 的成员占比）'
+    xMax = 1
+    xThreshold = numOrNull(cfg.breadth_line) == null ? 0.5 : Number(cfg.breadth_line)
+  } else {
+    // 两维横轴都没有：只能保留空图 + 全部行进 skipped（页面退化成纯名单）。
+    return {
+      xKey: null, xLabel: '', xMax: 100, xThreshold: null,
+      yKey: 'rps20', yLabel: 'RPS20 强度', yMax: 100, yThreshold,
+      points: [], skipped: rows,
+    }
+  }
+
+  const points = []
+  const skipped = []
+  rows.forEach((o) => {
+    const x = numOrNull(o[xKey])
+    const y = numOrNull(o.rps20)
+    if (x == null || y == null) {
+      skipped.push(o)
+      return
+    }
+    points.push({ sector: o.sector, state: o.state, x, y, raw: o })
+  })
+  return {
+    xKey, xLabel, xMax, xThreshold,
+    yKey: 'rps20', yLabel: 'RPS20 强度', yMax: 100, yThreshold,
+    points, skipped,
+  }
+}

@@ -37780,20 +37780,30 @@ assert '"days": byDay' in srv
 assert 'item["held"]' in srv  # 当前表带
 PY
 
-# ④ 前端每日四象限图形表：2×2 矩阵 + 象限含义 + 字段说明，全部来自 res.days。
+# ④ 前端每日四象限图：坐标系散点图（SectorQuadrantChart）+ 象限含义 + 字段说明，全部来自 res.days。
+#   2026-12-08 改造：2×2 卡片列表（带 …+N 折叠）换成可按观测日切换的放大散点图，
+#   图下按象限完整列出全部板块（不折叠），因此锁点跟着换成"图 + 选择器 + 全量名单"。
 CNT321=$((CNT321 + 1))
-python3 - <<'PY' || fail321 "前端每日四象限图形表缺失（§321 ④）"
+python3 - <<'PY' || fail321 "前端每日四象限图缺失（§321 ④）"
 import pathlib
 jsx = pathlib.Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
-assert 'data-testid="sector-quad-matrix"' in jsx
 assert "Array.isArray(sqObs.days)" in jsx
-assert "groupQuadrant(d.sectors)" in jsx
+assert "from '../components/SectorQuadrantChart'" in jsx
+assert "<SectorQuadrantChart" in jsx
+assert "buildQuadrantPoints(activeDay.sectors, eff)" in jsx
+assert "groupQuadrant(activeDay.sectors)" in jsx
+assert 'data-testid="sector-quad-day-selector"' in jsx
+assert 'data-testid="sector-quad-names"' in jsx
 assert 'data-testid="sector-quad-legend"' in jsx
 assert 'data-testid="sector-field-notes"' in jsx
-for label in ("进攻", "过热", "潜伏", "退潮"):
+# 名单必须完整（不折叠、不截断）：旧的 "slice(0, 6) + …+N" 不许回潮。
+assert "slice(0, 6)" not in jsx, "板块名单被截断回潮"
+assert "…+" not in jsx, "…+N 折叠回潮"
+for label in ("进攻", "过热", "潜伏", "退潮", "未知"):
     assert label in jsx, label
 helper = pathlib.Path("web/src/utils/sectorQuadrant.js").read_text(encoding="utf-8")
 assert "export function groupQuadrant(" in helper
+assert "export function buildQuadrantPoints(" in helper
 assert "export const QUADRANT_KEYS = ['offense', 'overheat', 'latent', 'retreat']" in helper
 PY
 
@@ -37814,9 +37824,98 @@ CNT321=$((CNT321 + 1))
 	|| fail321 "读面 null/影子窗口行为腿红（§321 ⑥b）"
 { test -f web/src/__tests__/sector_quadrant_matrix_20261208.test.jsx; } \
 	|| fail321 "缺每日矩阵的 JS 用例（§321 ⑥c）"
+{ test -f web/src/__tests__/sector_quadrant_chart_20261208.test.jsx; } \
+	|| fail321 "缺散点图的 JS 用例（§321 ⑥c）"
 
 [ "${B321_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §321 §SECTOR-QUADRANT-MATRIX-20261208 锁通过（跨库回填 / NULL 不画 0 / 逐日序列 / 图形表 / 字段说明 / 行为腿，累计判定点 ${CNT321}）"
+echo ""
+
+# ── §322 §SECTOR-QUADRANT-SCATTER-20261208（每日四象限改真坐标系散点图 / 轴自适应 / 名单不折叠）──
+# owner 现场反馈：「+18 折叠有点丑」「图可以画大一点，更有坐标系感觉一点」。本段把这条路锁住：
+# 图表是手绘 SVG 坐标系（不引图表库），横轴按当日数据在拥挤度/宽度之间自适应，品种颜色只认
+# 后端 state，名单完整展开；缺数行不入图、绝不画 0。
+echo "==> 322 §SECTOR-QUADRANT-SCATTER-20261208（坐标系散点图 / 轴自适应 / 名单不折叠）..."
+fail322() {
+	echo "--- FAIL: §322 $*"
+	FAIL=1
+	B322_FAILED=1
+}
+CNT322=0
+
+# ① 组件在册且不引图表库：与 ParetoChart 同风格的手绘 SVG（引库会让构建/主题两套口径）。
+CNT322=$((CNT322 + 1))
+python3 - <<'PY' || fail322 "散点图组件缺失或引了图表库（§322 ①）"
+import pathlib
+comp = pathlib.Path("web/src/components/SectorQuadrantChart.jsx").read_text(encoding="utf-8")
+assert "export default function SectorQuadrantChart(" in comp
+for lib in ("recharts", "chart.js", "echarts", "d3", "vega", "highcharts"):
+    assert lib not in comp, "不许引图表库：%s" % lib
+assert "import React" in comp
+assert 'data-testid="sector-quad-chart"' in comp
+PY
+
+# ② 轴自适应与缺数处理只有一处真源（utils 纯函数），前端不另写第二份选轴/建点。
+CNT322=$((CNT322 + 1))
+python3 - <<'PY' || fail322 "选轴/建点口径缺失或分裂（§322 ②）"
+import pathlib
+h = pathlib.Path("web/src/utils/sectorQuadrant.js").read_text(encoding="utf-8")
+assert "xKey = 'crowd_pct'" in h
+assert "xKey = 'breadth'" in h, "拥挤度缺失时必须退化到宽度轴（旧版烘焙 crowd_pct 全 NULL）"
+assert "skipped.push(o)" in h, "缺任一维的行必须落 skipped，不许静默丢"
+assert "Number.isFinite(n) ? n : null" in h
+# 负锁：不许把空串/缺失当 0 参与建点（Number('') === 0，正是"没读数被画成中性"的形状）。
+assert "isNaN(v) ? null : Number(v)" not in h
+jsx = pathlib.Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
+assert "buildQuadrantPoints(activeDay.sectors, eff)" in jsx
+assert jsx.count("buildQuadrantPoints(") == 1, "建点必须在纯函数一处完成"
+PY
+
+# ③ 阈值参考线取后端 effective（与烘参同源），缺配置才回落出厂 70/80/0.5。
+CNT322=$((CNT322 + 1))
+python3 - <<'PY' || fail322 "阈值线未接 effective 阈值（§322 ③）"
+import pathlib
+h = pathlib.Path("web/src/utils/sectorQuadrant.js").read_text(encoding="utf-8")
+assert "cfg.rps_strong" in h and "cfg.crowd_hot" in h and "cfg.breadth_line" in h
+assert "? 70 :" in h and "? 80 :" in h and "? 0.5 :" in h
+comp = pathlib.Path("web/src/components/SectorQuadrantChart.jsx").read_text(encoding="utf-8")
+assert "xThreshold" in comp and "yThreshold" in comp
+assert "strokeDasharray" in comp, "阈值线必须是虚线参考线（不是格线）"
+PY
+
+# ④ 图是真坐标系：viewBox + 坐标轴 + 刻度 + 散点，不是 2×2 等宽卡片列表。
+CNT322=$((CNT322 + 1))
+python3 - <<'PY' || fail322 "每日四象限不是坐标系散点图（§322 ④）"
+import pathlib
+comp = pathlib.Path("web/src/components/SectorQuadrantChart.jsx").read_text(encoding="utf-8")
+for token in ("<svg", "viewBox={`0 0", "xTicks", "yTicks", "<circle", "xLabel", "yLabel"):
+    assert token in comp, token
+assert "grid" not in comp, "组件里不应再出现卡片网格布局"
+jsx = pathlib.Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
+assert 'data-testid="sector-quad-matrix"' not in jsx, "旧 2×2 矩阵标记不许回潮"
+PY
+
+# ⑤ 悬停/统计里 NULL 一律「—」：fwd5 与拥挤度缺失都不得以 0 展示（0 是中性，不是没读数）。
+CNT322=$((CNT322 + 1))
+python3 - <<'PY' || fail322 "散点图把 NULL 画成 0（§322 ⑤）"
+import pathlib
+comp = pathlib.Path("web/src/components/SectorQuadrantChart.jsx").read_text(encoding="utf-8")
+assert "fwd5_pct == null ? '—'" in comp
+assert "(points[hover].raw.fwd5_pct || 0)" not in comp
+assert "Number.isFinite(n) ? n.toFixed(d) : '—'" in comp
+PY
+
+# ⑥ 行为腿：JS 用例在册并真跑（轴退化 / 不折叠 / 缺数不画 0 三条），Go 侧不变。
+CNT322=$((CNT322 + 1))
+{ test -f web/src/__tests__/sector_quadrant_chart_20261208.test.jsx; } \
+	|| fail322 "缺散点图 JS 行为腿（§322 ⑥）"
+if [ -x web/node_modules/.bin/vitest ]; then
+	( cd web && ./node_modules/.bin/vitest run src/__tests__/sector_quadrant_chart_20261208.test.jsx >/dev/null 2>&1 ) \
+		|| fail322 "散点图 JS 行为腿红（§322 ⑥ 轴退化/不折叠/缺数）"
+fi
+
+[ "${B322_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §322 §SECTOR-QUADRANT-SCATTER-20261208 锁通过（坐标系散点图 / 轴自适应 / 阈值线 / 名单不折叠 / NULL 不画 0，累计判定点 ${CNT322}）"
 echo ""
 
 echo "==> 全部通过"

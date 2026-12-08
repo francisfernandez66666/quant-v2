@@ -10,6 +10,7 @@ import {
 } from 'tdesign-react'
 import ToggleSw from '../components/ToggleSw'
 import ParetoChart from '../components/ParetoChart'
+import SectorQuadrantChart from '../components/SectorQuadrantChart'
 import BacktestConfigPanel from '../components/BacktestConfigPanel'
 import * as api from '../api/index.js'
 import { showToast, confirmDialog } from '../ui.jsx'
@@ -21,7 +22,7 @@ import { showToast, confirmDialog } from '../ui.jsx'
 // useStaleGuard 用于固定几条腿（内部 useRef 惰性初始化，严禁写成 useRef(createStaleGuard())）。
 import { createStaleGuard, useStaleGuard } from '../utils/staleGuard.js' // §P2-I 轮询后到丢弃（统一 hook）
 // §W10.6 影子象限归因的统计口径（纯函数）：页面只渲染，差异数由后端给的 shadow_state 推。
-import { sectorShadowSummary, groupQuadrant } from '../utils/sectorQuadrant.js'
+import { sectorShadowSummary, groupQuadrant, buildQuadrantPoints } from '../utils/sectorQuadrant.js'
 
 
 // §ADJ-BASIS-2（2026-09-23）当前复权口径基线版本，与 Go 侧 internal/research/windowed.go 的
@@ -249,6 +250,9 @@ export default function Research() {
   const [sqShadow, setSqShadow] = useState(null)
   const [loadingSq, setLoadingSq] = useState(false)
   const [sqError, setSqError] = useState('')
+  // 每日四象限图当前选中的观测日（空串＝跟随最新一天）。逐日图用选择器切换，一次只把
+  // 一张图放大画清楚，避免十几个小卡片把坐标轴挤到看不清；名单仍完整列出该日全部板块。
+  const [quadDay, setQuadDay] = useState('')
 
   const canApprove = api.hasPerm('research_approve')
   // 常量 canApprove：局部定义
@@ -1988,8 +1992,18 @@ export default function Research() {
       { key: 'retreat', label: '退潮', color: 'var(--app-down)', desc: '强度弱，清仓回避、不新开仓' },
     ]
     // 逐日分布来自后端 `days`（最近 N 个真实观测日，升序）。后端升级前没有这个键，
-    // 这里按空序列降级成一句说明，绝不拿当日数据伪造历史。
+    // 这里按空序列降级成一句说明，绝不拿当日数据伪造历史；若 `days` 缺但当日观测有行，
+    // 用当日这一行兜底成单日序列（不是伪造历史，只是把"今天"画出来）。
     const obsDays = sqObs && Array.isArray(sqObs.days) ? sqObs.days : []
+    const chartDays = obsDays.length > 0
+      ? obsDays
+      : (sqObs && sqObs.ok && obsSectors.length > 0 ? [{ day: sqObs.day, sectors: obsSectors }] : [])
+    // 选中日：用户点过就在列表里找，找不到（或没点过）就跟随最新一天。
+    const activeDay = chartDays.find((d) => d.day === quadDay) || chartDays[chartDays.length - 1] || null
+    // 图的点位/轴由纯函数单点决定（含"缺拥挤度退宽度轴"的降级），页面只渲染。
+    const activeChart = activeDay ? buildQuadrantPoints(activeDay.sectors, eff) : null
+    // 名单完整列出该日全部板块（不折叠、不截断）；分组口径仍只认 groupQuadrant 一处。
+    const activeGroups = activeDay ? groupQuadrant(activeDay.sectors) : null
     // 表格字段说明：只解释口径，数字仍全部由后端给出（前端不重算）。
     const fieldNotes = [
       'RPS20：板块成员的 20 日收益中位数在全市场板块里的排名分（0–100，越高越强）',
@@ -2064,9 +2078,9 @@ export default function Research() {
           )}
         </Card>
 
-        {/* ④ 每日四象限图形表：把最近 N 个观测日的板块按象限摆进 2×2 矩阵。
-            用户要的是「每天的板块情况都能进四象限」，所以这里逐日各画一张，而不是只画当日。
-            象限标签与颜色都只映射后端 state，前端不重算；某象限当天无板块显示「—」。 */}
+        {/* ④ 每日四象限分布：逐日一张可放大的坐标系散点图（x=拥挤度/宽度，y=RPS20 强度），
+            阈值虚线取后端 effective 阈值，点色只映射后端 state。下方按象限完整列出该日全部板块
+            （不折叠、不截断）。一次只放大展示选中的一天，避免十张小图把坐标轴挤到看不清。 */}
         <Card style={{ marginBottom: 12 }} title="每日四象限分布（最近观测日）">
           <div style={{ fontSize: 12, color: 'var(--app-muted)', marginBottom: 8 }} data-testid="sector-quad-legend">
             {QUADS.map((q) => (
@@ -2076,51 +2090,63 @@ export default function Research() {
               </span>
             ))}
           </div>
-          {obsDays.length === 0 ? (
+          {chartDays.length === 0 ? (
             <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>暂无逐日观测（需要至少一个观测日的读数；升级后端后自动出现）</div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 10 }} data-testid="sector-quad-matrix">
-              {obsDays.map((d) => {
-                // 按 state 分组；unknown 单列一行，不折进任何一个象限（不猜）。
-                // 分组口径在 utils/groupQuadrant 里只有一处，页面不再写第二份循环。
-                const groups = groupQuadrant(d.sectors)
-                const unknown = groups.unknown
-                return (
-                  <div key={d.day} style={{ border: '1px solid var(--app-border)', borderRadius: 6, padding: 8, background: 'var(--app-surface-2)' }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
-                      {d.day}
-                      {sqObs && sqObs.day === d.day ? <Tag size="small" style={{ marginLeft: 6 }}>最新</Tag> : null}
-                      <span style={{ color: 'var(--app-faint)', fontWeight: 400, marginLeft: 6 }}>{(d.sectors || []).length} 个板块</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                      {QUADS.map((q) => {
-                        const list = groups[q.key] || []
-                        const names = list.map((x) => x.sector).join('、')
-                        return (
-                          <div
-                            key={q.key}
-                            title={names || q.label}
-                            style={{ borderTop: '3px solid ' + q.color, background: 'var(--app-surface)', borderRadius: 4, padding: '4px 6px', minHeight: 56 }}
-                          >
-                            <div style={{ fontSize: 11, color: 'var(--app-muted)', marginBottom: 2 }}>
-                              {q.label} <b style={{ color: 'var(--app-text)' }}>{list.length}</b>
-                            </div>
-                            <div style={{ fontSize: 11, lineHeight: 1.5, wordBreak: 'break-all' }}>
-                              {list.length === 0 ? '—' : list.slice(0, 6).map((x) => x.sector).join('、') + (list.length > 6 ? ' …+' + (list.length - 6) : '')}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                    {unknown.length > 0 && (
-                      <div style={{ fontSize: 11, color: 'var(--app-muted)', marginTop: 4 }}>
-                        未知象限 {unknown.length}：{unknown.map((x) => x.sector).join('、')}
+            <>
+              {chartDays.length > 1 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }} data-testid="sector-quad-day-selector">
+                  {chartDays.map((d) => {
+                    const on = activeDay && activeDay.day === d.day
+                    return (
+                      <Button
+                        key={d.day}
+                        size="small"
+                        variant={on ? 'base' : 'outline'}
+                        theme={on ? 'primary' : 'default'}
+                        onClick={() => setQuadDay(d.day)}
+                      >
+                        {d.day}{sqObs && sqObs.day === d.day ? ' · 最新' : ''}
+                      </Button>
+                    )
+                  })}
+                </div>
+              )}
+              <SectorQuadrantChart
+                data={activeChart}
+                quads={QUADS}
+                day={activeDay.day}
+                isLatest={!!(sqObs && sqObs.day === activeDay.day)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--app-faint)', margin: '8px 0 4px' }} data-testid="sector-quad-names">
+                按象限列出该日全部板块（不折叠）：颜色与图上点位一致，由后端 state 决定。
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+                {QUADS.map((q) => {
+                  const list = activeGroups[q.key] || []
+                  return (
+                    <div key={q.key} style={{ border: '1px solid var(--app-border)', borderTop: '3px solid ' + q.color, borderRadius: 6, padding: '6px 8px', background: 'var(--app-surface)' }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                        {q.label} <span style={{ color: 'var(--app-muted)', fontWeight: 400 }}>{list.length}</span>
                       </div>
-                    )}
+                      <div style={{ fontSize: 12, lineHeight: 1.7, color: 'var(--app-text)', wordBreak: 'break-word' }}>
+                        {list.length === 0 ? '—' : list.map((x) => x.sector).join('、')}
+                      </div>
+                    </div>
+                  )
+                })}
+                {activeGroups.unknown.length > 0 && (
+                  <div style={{ border: '1px solid var(--app-border)', borderTop: '3px solid #909399', borderRadius: 6, padding: '6px 8px', background: 'var(--app-surface)' }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                      未知 <span style={{ color: 'var(--app-muted)', fontWeight: 400 }}>{activeGroups.unknown.length}</span>
+                    </div>
+                    <div style={{ fontSize: 12, lineHeight: 1.7, color: 'var(--app-text)', wordBreak: 'break-word' }}>
+                      {activeGroups.unknown.map((x) => x.sector).join('、')}
+                    </div>
                   </div>
-                )
-              })}
-            </div>
+                )}
+              </div>
+            </>
           )}
         </Card>
 
