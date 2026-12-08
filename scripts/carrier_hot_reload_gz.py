@@ -1027,12 +1027,18 @@ def _save_seesaw_prev(state):
         print("HOTRELOAD_SEESAW_STATE_MISS %s" % repr(exc)[:80])
 
 
-def _write_sector_obs(day, sector_trend):
+def _write_sector_obs(day, sector_trend, params):
     """把当日四象限读数落进 live.db.sector_quadrant_obs（W10 的观测底座）。
 
     为什么在烘焙里顺手写：读数和落表用的是**同一份**计算结果，分成两个进程就必然
     出现"表里的 state 和载体里的 state 不是同一次算的"这种无法解释的偏差。
     写失败只打印，不阻断烘焙——观测是旁路，不能因为它让卖出腿拿不到参数。
+
+    params_json **记录本次生效的三个分类阈值**（不是每行的 rps/crowd 值——那两列
+    本来就是行级读数，写进 params 既重复又让"这一版是按哪套阈值分的象限"无从追溯）。
+    研究侧优化要调的正是这三个数；归属不清的 params 会让历史评估无法对账。
+    English: params_json records the effective classification thresholds, not per-row readings,
+    so the research loop can attribute each historical evaluation to the cut-offs that produced it.
     """
     if not sector_trend:
         return 0
@@ -1042,6 +1048,13 @@ def _write_sector_obs(day, sector_trend):
     except Exception as exc:  # noqa: BLE001
         print("HOTRELOAD_SECTOR_OBS_MISS %s" % repr(exc)[:80])
         return 0
+    thresholds = {
+        "rps_strong": float((params or {}).get("sector_rps_strong") or 70.0),
+        "crowd_hot": float((params or {}).get("sector_crowd_hot") or 80.0),
+        "breadth_line": float((params or {}).get("sector_breadth_line") or 0.5),
+        "min_members": int((params or {}).get("sector_min_members") or 5),
+    }
+    th_json = json.dumps(thresholds, sort_keys=True)
     written = 0
     try:
         for sector, item in sector_trend.items():
@@ -1052,9 +1065,7 @@ def _write_sector_obs(day, sector_trend):
                     " params_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (day, sector, item.get("rps20"), item.get("mom5"), item.get("mom20"),
                      item.get("crowd"), item.get("crowd_pct"), item.get("breadth"),
-                     item.get("state"),
-                     json.dumps({"rps_strong": item.get("rps20"),
-                                 "crowd_pct": item.get("crowd_pct")}),
+                     item.get("state"), th_json,
                      datetime.datetime.now().isoformat(timespec="seconds")))
                 written += 1
             except Exception:  # noqa: BLE001 — 单行失败不影响其它板块
@@ -1062,7 +1073,7 @@ def _write_sector_obs(day, sector_trend):
         conn.commit()
     finally:
         conn.close()
-    print("HOTRELOAD_SECTOR_OBS day=%s rows=%d" % (day, written))
+    print("HOTRELOAD_SECTOR_OBS day=%s rows=%d thresholds=%s" % (day, written, th_json))
     return written
 
 
@@ -1360,8 +1371,9 @@ def bake_tp_plan(qc=None):
     for _name, _item in _sector_trend_of(precalc_all, sector_map, tp_params).items():
         if _name not in sector_trend:
             sector_trend[_name] = _item
-    # W10 观测底座：落当日四象限读数（旁路，失败不阻断烘焙）。
-    _write_sector_obs(today, sector_trend)
+    # W10 观测底座：落当日四象限读数（旁路，失败不阻断烘焙）。params 传的是本次烘焙生效的
+    # 三个分类阈值，落进 params_json 供研究侧对账。
+    _write_sector_obs(today, sector_trend, tp_params)
 
     out = {}
     manual = 0

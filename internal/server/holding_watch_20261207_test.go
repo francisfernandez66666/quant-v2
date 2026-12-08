@@ -51,6 +51,8 @@ func TestHoldingsWatchEnvelopeDecodesAllFields(t *testing.T) {
 	}
 }
 
+// 同一 box_key 的重复上报必须幂等：第二次同键同内容不得追加第二行观测。
+// English: re-posting with the same box key must stay idempotent (no duplicate rows).
 func TestHoldingsWatchReportIdempotentWithBoxKey(t *testing.T) {
 	s, db, dir := newTestResearchServer(t)
 	s.auth = auth.NewManager(dir)

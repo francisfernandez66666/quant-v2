@@ -21,6 +21,8 @@ import report_uplink as up
 FIXED_NOW = 1793772000.0
 
 
+# 测试夹具：把临时根目录按盒上目录形状铺好（exports 子目录 + 固定钟点）。
+# English: fixture that lays out the temp root like the box directory tree.
 class _Fixture:
     def __init__(self, root):
         self.root = root

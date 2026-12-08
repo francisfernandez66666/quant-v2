@@ -17,12 +17,14 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strconv"
 	"time"
 
 	"quant-trading-v2/internal/btreplay"
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/research"
 	"quant-trading-v2/internal/store"
 )
 
@@ -170,6 +172,36 @@ func cmdRunTask(db *store.DB, dbPath string, args []string) {
 		if err := o.Run(); err != nil {
 			log.Fatalf("战法库回放失败: %v", err)
 		}
+	case store.TaskSectorQuadrantOpt:
+		// §W10 板块四象限（2026-12-08）：观测/评估表在 live.db，候选表在 trading.db（researchDB）。
+		// 这里按"与 quant 同一个姿势"打开 live.db（store.Open 跑的是幂等迁移），跑完即关。
+		// 观测行由烘参进程写，本任务只回填前瞻收益并做评估/搜索，不碰实盘常量。
+		// English: opens live.db (observation/evaluation) alongside the research DB (candidates), runs
+		// backfill + evaluation + threshold search; live trading constants are untouched.
+		livePath := filepath.Join(dataDirOf(dbPath), "live.db")
+		live, err := store.Open(livePath)
+		if err != nil {
+			log.Fatalf("四象限任务打开 live.db 失败: %v", err)
+		}
+		defer live.Close()
+		rep, err := research.RunSectorQuadrant(research.SectorQuadrantRunOptions{
+			LiveDB:     live,
+			ResearchDB: db,
+			TaskID:     *taskID,
+			Until:      payloadStr(p, "until", today()),
+			MaxEvals:   payloadIntDef(p, "max_evals", 200),
+			// 回填是"还旧账"：每晚追 60 个历史观测日足够，旧的会先被追平。
+			BackfillDays: payloadIntDef(p, "backfill_days", 60),
+			WindowDays:   payloadIntDef(p, "window_days", 0),
+			// 缺省写候选；payload no_candidate=true 只评估不出候选（人工先看评估表的用法）。
+			WriteCandidate: !payloadBool(p, "no_candidate"),
+		})
+		if err != nil {
+			log.Fatalf("四象限任务失败: %v", err)
+		}
+		fmt.Printf("SECTOR_QUADRANT_RESULT obs=%d days=%d evals=%d eval_id=%d candidate=%d baseline_obj=%.4f best_obj=%.4f\n",
+			rep.ObsRows, rep.Days, rep.Evals, rep.EvalID, rep.CandidateID,
+			rep.Baseline.Objective, rep.Best.Objective)
 	default:
 		log.Fatalf("未知任务类型: %s", tk.Type)
 	}

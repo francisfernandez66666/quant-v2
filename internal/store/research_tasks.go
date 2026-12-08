@@ -46,6 +46,12 @@ const (
 	TaskEvoR4 = "evo_r4"
 	// TaskEvoR08 §R-08 因子值取证：扫描影子库确认 annotations 已落因子值（flow_ratio_5d/today）。
 	TaskEvoR08 = "evo_r08"
+	// TaskSectorQuadrantOpt §W10 板块四象限评估/优化（2026-12-08）：回填前瞻收益 →
+	// 按象限统计 → 搜三阈值 → 落评估 + 提候选。默认不在夜间链自动跑，由人工派 high 任务
+	// 触发（目标函数与阈值口径需要 owner 看过评估表再启用，见方案 W10.7）。
+	// English: quadrant evaluation/optimization; not part of the default nightly chain until the
+	// owner signs off on the objective, so it is dispatched manually as a high-priority task.
+	TaskSectorQuadrantOpt = "sector_quadrant_opt"
 )
 
 // 任务状态（status 列取值）。

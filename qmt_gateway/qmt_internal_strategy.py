@@ -1012,6 +1012,7 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         value = PARAMS.get("sell_confirm_" + suffix)
         return default if value is None else value
 
+    # Per-leg rounds/secs: the kind-specific key wins, the generic triple is the fallback.
     rounds = PARAMS.get("sell_confirm_rounds")
     rounds = _win("rounds_" + str(kind), rounds)
     secs = PARAMS.get("sell_confirm_sec")

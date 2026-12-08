@@ -20,6 +20,8 @@ import { showToast, confirmDialog } from '../ui.jsx'
 // createStaleGuard 用于「按候选 id 动态生成」的那条腿（实例存在 ref 映射里，跨渲染复用）；
 // useStaleGuard 用于固定几条腿（内部 useRef 惰性初始化，严禁写成 useRef(createStaleGuard())）。
 import { createStaleGuard, useStaleGuard } from '../utils/staleGuard.js' // §P2-I 轮询后到丢弃（统一 hook）
+// §W10.6 影子象限归因的统计口径（纯函数）：页面只渲染，差异数由后端给的 shadow_state 推。
+import { sectorShadowSummary } from '../utils/sectorQuadrant.js'
 
 
 // §ADJ-BASIS-2（2026-09-23）当前复权口径基线版本，与 Go 侧 internal/research/windowed.go 的
@@ -240,6 +242,14 @@ export default function Research() {
   const [loadingEvo, setLoadingEvo] = useState(false)
   const [evoError, setEvoError] = useState('')
 
+  // §W10 板块四象限（板块轮动 tab）：观测/历史评估/影子参数三块只读数据。
+  // 拆成三个 state 而不是一个对象——三块独立失败，一块读不到不该让整页空白。
+  const [sqObs, setSqObs] = useState(null)
+  const [sqEvals, setSqEvals] = useState(null)
+  const [sqShadow, setSqShadow] = useState(null)
+  const [loadingSq, setLoadingSq] = useState(false)
+  const [sqError, setSqError] = useState('')
+
   const canApprove = api.hasPerm('research_approve')
   // 常量 canApprove：局部定义
 
@@ -249,6 +259,8 @@ export default function Research() {
     { value: 'library', label: '战法库' },
     { value: 'backtests', label: '回测' },
     { value: 'sizingevo', label: '仓位进化' },
+    // §W10 板块四象限：观测→评估→优化→候选的落地面（只读 + 候选走既有审批流）。
+    { value: 'sectorquad', label: '板块轮动' },
     { value: 'settings', label: '设置' },
   ]
   // §ENH-4 首次进入"回测"tab 拉一次事件因子报告；接口异常按未生成降级（卡内给引导语）
@@ -262,6 +274,10 @@ export default function Research() {
   // §SIZING-EVO 每次进入"仓位进化"tab 都重拉（灰度判定随时间推进，缓存会误导）
   useEffect(() => {
     if (activeTab === 'sizingevo') loadEvoStatus()
+  }, [activeTab])
+  // §W10 每次进入"板块轮动"tab 都重拉（观测按日更新、优化任务会写新评估行，缓存必然过期）
+  useEffect(() => {
+    if (activeTab === 'sectorquad') loadSectorQuadrant()
   }, [activeTab])
   const builtinPatterns = [
   // 内置形态战法枚举（双响炮/龙头/龙回头/N形），用于回测与战法库归类
@@ -702,6 +718,27 @@ export default function Research() {
       setEvoError((e && (e.message || e.toString())) || '未知错误')
     } finally {
       setLoadingEvo(false)
+    }
+  }
+  // §W10 板块轮动三块并拉：观测/评估/影子参数各自独立降级——任何一块失败只影响它自己，
+  // 三块整体失败才在页顶给一条可重试错误（不要把"评估还没跑过"当成读取失败）。
+  async function loadSectorQuadrant() {
+    setLoadingSq(true)
+    setSqError('')
+    try {
+      const [obs, evals, shadow] = await Promise.all([
+        api.fetchSectorQuadrantObs().catch(() => null),
+        api.fetchSectorQuadrantEvals().catch(() => null),
+        api.fetchSectorQuadrantShadow().catch(() => null),
+      ])
+      setSqObs(obs)
+      setSqEvals(evals)
+      setSqShadow(shadow)
+      if (!obs && !evals && !shadow) setSqError('三块读数均未取到（检查 live.db 与权限）')
+    } catch (e) {
+      setSqError((e && (e.message || e.toString())) || '未知错误')
+    } finally {
+      setLoadingSq(false)
     }
   }
   async function toggleLibrary(s) {
@@ -1909,6 +1946,149 @@ export default function Research() {
     )
   }
 
+  // §W10 板块轮动面板：①当前象限表 ②历史评估 ③影子参数（审批后写入，观察期内归因用）。
+  // 三块都只渲染、不重算：象限标签直接取后端 state 列（烘参按生效阈值算出的），
+  // 前端再判一次必然与载体漂。缺数（fwd5/amp）后端给 null，这里显示「—」，绝不画 0。
+  function renderSectorQuadrant() {
+    if (sqError) {
+      return (
+        <Card>
+          <div style={{ color: 'var(--app-up)', fontSize: 13 }}>读取失败：{sqError}</div>
+          <Button style={{ marginTop: 8 }} size="small" theme="primary" variant="outline" onClick={loadSectorQuadrant}>重试</Button>
+        </Card>
+      )
+    }
+    if (!sqObs && !sqEvals && !sqShadow) {
+      return <Card>{loadingSq ? '加载中…' : '暂无数据（首次进入请点刷新）'}</Card>
+    }
+    const quadrantLabel = (s) => ({
+      offense: '进攻', overheat: '过热', latent: '潜伏', retreat: '退潮', unknown: '未知',
+    }[s] || s || '未知')
+    const quadrantTheme = (s) => ({
+      offense: 'success', overheat: 'warning', latent: 'default', retreat: 'danger', unknown: 'default',
+    }[s] || 'default')
+    const num = (v, d) => (v === null || v === undefined || isNaN(v) ? '—' : Number(v).toFixed(d === undefined ? 2 : d))
+    const th = { fontSize: 12, color: 'var(--app-muted)', textAlign: 'left', padding: '4px 8px', borderBottom: '1px solid var(--app-divider)' }
+    const td = { fontSize: 12, padding: '4px 8px', borderBottom: '1px solid var(--app-divider)' }
+    const eff = (sqObs && sqObs.effective) || {}
+    const obsSectors = (sqObs && sqObs.sectors) || []
+    const evals = (sqEvals && sqEvals.evals) || []
+    const shadow = sqShadow && sqShadow.exists ? sqShadow.shadow : null
+    // 影子象限是后端按影子阈值对同一批原始读数重算的（W10.6 归因），前端只渲染。
+    // 只有观察期内的日子才带这一列；没有影子文件时整列不出现（不画全 0 的空表）。
+    const shadowInfo = sectorShadowSummary(obsSectors)
+    const hasShadowCol = shadowInfo.hasShadow
+    const shadowDiff = shadowInfo.diff
+    return (
+      <div style={{ marginTop: 12 }}>
+        {/* ① 当前象限表：每行一个板块，四维读数 + 象限 + 前瞻收益 + 本板块持仓票。 */}
+        <Card style={{ marginBottom: 12 }} title={<span>当前板块四象限 {sqObs && sqObs.day ? <Tag size="small" style={{ marginLeft: 6 }}>{sqObs.day}</Tag> : null}</span>}>
+          {!sqObs || !sqObs.ok ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>观测读数未取到（{sqObs && sqObs.reason ? sqObs.reason : '今日尚未烘焙'}）</div>
+          ) : obsSectors.length === 0 ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>今日暂无观测行</div>
+          ) : (
+            <>
+              <div style={{ fontSize: 12, color: 'var(--app-faint)', marginBottom: 6 }}>
+                分类阈值 rps≥{num(eff.rps_strong, 1)} · crowd≥{num(eff.crowd_hot, 1)} · breadth≥{num(eff.breadth_line, 2)} · 成组≥{eff.min_members ?? 5} 只
+              </div>
+              {hasShadowCol && (
+                <div style={{ fontSize: 12, color: 'var(--app-faint)', marginBottom: 6 }} data-testid="sector-shadow-line">
+                  影子参数自 {sqObs.shadow_since || '—'} 起观察：{shadowDiff} / {shadowInfo.compared} 个板块会判成不同象限（只归因，不影响实盘）
+                </div>
+              )}
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={th}>板块</th><th style={th}>RPS20</th><th style={th}>动量5</th><th style={th}>动量20</th>
+                    <th style={th}>拥挤度</th><th style={th}>宽度</th><th style={th}>象限</th>
+                    {hasShadowCol && <th style={th}>影子象限</th>}
+                    <th style={th}>前瞻5日</th><th style={th}>振幅</th><th style={th}>持仓票</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {obsSectors.map((o) => (
+                    <tr key={o.sector}>
+                      <td style={td}>{o.sector}</td>
+                      <td style={td}>{num(o.rps20, 1)}</td>
+                      <td style={td}>{num(o.mom5, 2)}</td>
+                      <td style={td}>{num(o.mom20, 2)}</td>
+                      <td style={td}>{num(o.crowd_pct, 1)}</td>
+                      <td style={td}>{num(o.breadth, 2)}</td>
+                      <td style={td}><Tag theme={quadrantTheme(o.state)} size="small">{quadrantLabel(o.state)}</Tag></td>
+                      {hasShadowCol && (
+                        <td style={td}>
+                          {o.shadow_state == null ? '—' : (
+                            <Tag
+                              theme={o.shadow_state === o.state ? 'default' : quadrantTheme(o.shadow_state)}
+                              size="small"
+                              variant={o.shadow_state === o.state ? 'light' : 'dark'}
+                            >{quadrantLabel(o.shadow_state)}</Tag>
+                          )}
+                        </td>
+                      )}
+                      <td style={{ ...td, color: (o.fwd5_pct || 0) >= 0 ? 'var(--app-up)' : 'var(--app-down)' }}>{num(o.fwd5_pct, 2)}{o.fwd5_pct != null ? '%' : ''}</td>
+                      <td style={td}>{num(o.amp_pct, 2)}{o.amp_pct != null ? '%' : ''}</td>
+                      <td style={td}>{(o.held || []).map((h) => h.name || h.code).join('、') || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </Card>
+
+        {/* ② 历史评估：优化任务每跑一次写一行，目标函数按象限加权。 */}
+        <Card style={{ marginBottom: 12 }} title="历史评估（优化任务）">
+          {evals.length === 0 ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>尚无评估记录（人工派 <code>sector_quadrant_opt</code> 任务后生成）</div>
+          ) : (
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th style={th}>时间</th><th style={th}>进攻收益</th><th style={th}>过热收益</th><th style={th}>潜伏收益</th>
+                  <th style={th}>退潮收益</th><th style={th}>做T可行率</th><th style={th}>最大回撤</th><th style={th}>目标函数</th>
+                </tr>
+              </thead>
+              <tbody>
+                {evals.map((e) => (
+                  <tr key={e.id}>
+                    <td style={td}>{e.created_at || e.id}</td>
+                    <td style={td}>{num(e.offense_ret, 2)}</td>
+                    <td style={td}>{num(e.overheat_ret, 2)}</td>
+                    <td style={td}>{num(e.latent_ret, 2)}</td>
+                    <td style={td}>{num(e.retreat_ret, 2)}</td>
+                    <td style={td}>{num((e.offense_t_rate || 0) * 100, 1)}%</td>
+                    <td style={td}>{num(e.max_dd, 2)}</td>
+                    <td style={{ ...td, fontWeight: 600 }}>{num(e.objective, 3)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+
+        {/* ③ 影子参数：审批后先写这里、观察 5 个交易日再切硬（不影响实盘直到切硬）。 */}
+        <Card title="影子参数（审批后写入，观察期归因）">
+          {!shadow ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>暂无影子参数（候选审批通过后写入 sector_quadrant_shadow.json）</div>
+          ) : (
+            <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+              <div>候选 #{shadow.candidate_id} · 写入 {shadow.applied_at} · 观察 {shadow.observe_days} 个交易日 · 状态 {shadow.status}</div>
+              <div>影子：rps≥{num((shadow.shadow || {}).rps_strong, 1)} · crowd≥{num((shadow.shadow || {}).crowd_hot, 1)} · breadth≥{num((shadow.shadow || {}).breadth_line, 2)} · 成组≥{(shadow.shadow || {}).min_members ?? 5}</div>
+              <div>生效：rps≥{num((shadow.effective || {}).rps_strong, 1)} · crowd≥{num((shadow.effective || {}).crowd_hot, 1)} · breadth≥{num((shadow.effective || {}).breadth_line, 2)} · 成组≥{(shadow.effective || {}).min_members ?? 5}</div>
+              {shadow.note && <div style={{ color: 'var(--app-faint)' }}>{shadow.note}</div>}
+            </div>
+          )}
+        </Card>
+
+        <div style={{ marginTop: 8 }}>
+          <Button size="small" variant="outline" onClick={loadSectorQuadrant}>刷新</Button>
+        </div>
+      </div>
+    )
+  }
+
   // ===== 兜底渲染错误 =====
   if (renderError) {
     return (
@@ -2321,6 +2501,10 @@ export default function Research() {
 
         <Tabs.TabPanel value="sizingevo" label="仓位进化">
           {renderSizingEvo()}
+        </Tabs.TabPanel>
+
+        <Tabs.TabPanel value="sectorquad" label="板块轮动">
+          {renderSectorQuadrant()}
         </Tabs.TabPanel>
 
         <Tabs.TabPanel value="settings" label="设置">

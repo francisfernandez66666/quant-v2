@@ -2841,3 +2841,25 @@ export async function requestCarrierForceReport(userId) {
   const data = userId ? { user_id: userId } : {}
   return request('/api/qmt/carrier/force-report', { method: 'POST', data })
 }
+
+// ── §W10 板块四象限（板块轮动 tab 只读读面）──
+// Sector-quadrant read-only endpoints for the 板块轮动 tab: observations, historical
+// evaluations and the approved shadow parameter file.
+
+/** 获取最新一日板块四象限观测（GET /api/research/sector-quadrant/obs，只读） */
+/** Fetch the newest sector-quadrant observation day (read-only) */
+export async function fetchSectorQuadrantObs() {
+  return request('/api/research/sector-quadrant/obs')
+}
+
+/** 获取历史评估（GET /api/research/sector-quadrant/evals?limit=N，只读） */
+/** Fetch historical sector-quadrant evaluations (read-only) */
+export async function fetchSectorQuadrantEvals(limit = 20) {
+  return request('/api/research/sector-quadrant/evals?limit=' + encodeURIComponent(limit))
+}
+
+/** 获取审批后写入的影子参数（GET /api/research/sector-quadrant/shadow，只读；无则 exists=false） */
+/** Fetch the approved shadow parameters (read-only; exists=false when none) */
+export async function fetchSectorQuadrantShadow() {
+  return request('/api/research/sector-quadrant/shadow')
+}

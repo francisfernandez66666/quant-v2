@@ -1016,6 +1016,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/research/progress", s.permMiddleware(auth.PermResearchApprove, s.handleResearchProgress))
 	s.mux.HandleFunc("GET /api/research/factors", s.authMiddleware(s.handleResearchFactors))
 	s.mux.HandleFunc("GET /api/research/candidates", s.permMiddleware(auth.PermResearchApprove, s.handleResearchCandidates))
+	// §W10 板块四象限只读读面（观测/评估/影子参数），与候选审批同一权限位。
+	// English: read-only sector-quadrant endpoints sharing the research-approve permission.
+	s.mux.HandleFunc("GET /api/research/sector-quadrant/obs", s.permMiddleware(auth.PermResearchApprove, s.handleSectorQuadrantObs))
+	s.mux.HandleFunc("GET /api/research/sector-quadrant/evals", s.permMiddleware(auth.PermResearchApprove, s.handleSectorQuadrantEvals))
+	s.mux.HandleFunc("GET /api/research/sector-quadrant/shadow", s.permMiddleware(auth.PermResearchApprove, s.handleSectorQuadrantShadow))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/approve", s.permMiddleware(auth.PermResearchApprove, s.handleResearchApprove))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/reject", s.permMiddleware(auth.PermResearchApprove, s.handleResearchReject))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/grayscale", s.permMiddleware(auth.PermResearchApprove, s.handleResearchGrayscale))

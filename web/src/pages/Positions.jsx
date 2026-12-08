@@ -957,7 +957,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
         if (!realGuard.current.isStale(token) && flagDoc && flagDoc.flags) {
           setPosFlags(flagDoc.flags || {})
         }
-      } catch (_) { /* 无权限/未实现：保持空表，不刷失败条 */ }
+      } catch (_) { /* §P2-J 可吞：锁仓标记是附属读数（无权限/未实现属常态），读失败保持空表不刷失败条；写失败由 toggleHoldOnly 当场提示 */ }
     } catch (e) {
       ledger.mark('实盘持仓', failMsg(e))
     }

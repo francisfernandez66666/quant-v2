@@ -1067,6 +1067,10 @@ func stepTask(step string, cfg config.SchedulerConfig, today string) (string, st
 	case "evo_r08":
 		// §R-08 因子值取证：扫描影子库确认 annotations 已落因子值（只读）。
 		return store.TaskEvoR08, "{}", true
+	case "sector_quadrant":
+		// §W10 板块四象限评估/优化（默认不在出厂 Steps 里，由 owner 决定何时加进夜间链）。
+		// English: quadrant optimization; opt-in step, not part of the factory chain.
+		return store.TaskSectorQuadrantOpt, mustJSON(map[string]any{"until": today}), true
 	case "evo_l1":
 		// §SIZING-EVO 周度 L1 快筛（候选→护栏→进灰度）。周度执行：仅周六夜里入队，
 		// 其余夜晚 stepTask 返回 ok=false 跳过（避免每晚重跑全量网格搜索）。

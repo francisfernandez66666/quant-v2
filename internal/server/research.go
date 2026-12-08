@@ -573,6 +573,18 @@ func (s *Server) approveCandidate(w http.ResponseWriter, r *http.Request, action
 			applied = true
 			reload = true
 		}
+		// §W10 板块四象限阈值候选审批 → 只写影子参数 sector_quadrant_shadow.json，不碰实盘常量、
+		// 不热重载（载体读的是烘焙 PARAMS，切硬需人工改 carrier_knobs.go 常量并重烘；见方案 W10.6）。
+		// English: §W10 quadrant candidate — approval only writes the shadow parameter set; live
+		// constants and carrier params are untouched, so no engine reload.
+		if c.Kind == research.SectorQuadrantKind {
+			if err := research.ApplySectorQuadrantShadow(s.researchDir, c); err != nil {
+				writeError(w, 500, "写四象限影子参数失败(状态未变更，可修复后重新审批): "+err.Error())
+				return
+			}
+			applied = true
+			reload = false
+		}
 		// §0925EVE-W3-G：全部 Apply* 已成功后才落状态——approved 先写（不可应用类型的终态），
 		// 可应用类型再推进 applied；两步之间失败即 ③ 描述的安全侧反向不一致，重新审批可收敛。
 		if err := s.researchDB.UpdateCandidateStatus(id, "approved"); err != nil {
