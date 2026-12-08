@@ -34457,9 +34457,9 @@ assert "TestFlowLeaseReadout" in t, "readout behavior test missing"
 PY
 
 # (13) 2026-12-04 §URGENT-EDGE 第二半：单账号烘焙只回传子进程**最后 8 行**，而"某条腿在不在动"的
-#   读数（持仓码 / 新闻闸 / 止盈计划 / 炸板池陈旧）都打在**早期** ⇒ 静默失效整天进不了 journal。
-#   判据三条：① CRIT 前缀表含这四类；② `bake_one` 真的调了 `relay_critical`（函数存在但没接线
-#   ＝等于没做）；③ 行为腿在册（早期行必须越过 tail-8 被转发）。
+#   读数（持仓码 / 新闻闸 / 止盈计划 / 炸板池陈旧 / 四象限观测落表）都打在**早期** ⇒ 静默失效整天
+#   进不了 journal。判据三条：① CRIT 前缀表含这五类；② `bake_one` 真的调了 `relay_critical`
+#   （函数存在但没接线＝等于没做）；③ 行为腿在册（早期行必须越过 tail-8 被转发）。
 CNT291=$((CNT291 + 1))
 python3 - <<'PY' || fail291 "关键腿读数仍会被 tail-8 吃掉（§291 13）"
 import pathlib
@@ -34467,7 +34467,8 @@ f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8"
 i = f.index("CRIT_PREFIXES = (")
 j = f.index(")", i)
 tbl = f[i:j]
-for pfx in ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE", "HOTRELOAD_TP_PLAN", "PREGEN_BLAST_STALE"):
+for pfx in ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE", "HOTRELOAD_TP_PLAN",
+            "PREGEN_BLAST_STALE", "HOTRELOAD_SECTOR_OBS"):
     assert '"%s"' % pfx in tbl, "CRIT 前缀表缺 " + pfx
 body = f.split("def bake_one(")[1].split("\ndef ")[0]
 assert "relay_critical(uid, out)" in body, "bake_one 没调 relay_critical（这条腿没接上）"

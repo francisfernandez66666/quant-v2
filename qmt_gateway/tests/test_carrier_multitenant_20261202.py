@@ -666,6 +666,7 @@ class CarrierCritRelayTest(unittest.TestCase):
                           "HOTRELOAD_NEWS_GATE neg=1 sector_neg=0 pos=24 force_sell=1 reversal=0\n"
                           "HOTRELOAD_TP_PLAN n=5 manual=0 unknown_tp=0 day=20261204\n"
                           "PREGEN_BLAST_STALE limit_day=20261117 blast_day=20261117\n"
+                          "HOTRELOAD_SECTOR_OBS day=20261208 rows=34 thresholds={}\n"
                           "unrelated line\n")
         for pfx in self.mod.CRIT_PREFIXES:
             self.assertIn(pfx, out, "声明的前缀必须真的被转发（%s）" % pfx)

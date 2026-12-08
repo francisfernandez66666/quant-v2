@@ -1272,6 +1272,9 @@ python3 scripts/build_local_executor.py --target sandbox                     # g
 | 新增 §319 | SECTOR-QUADRANT 4 点：obs 表列齐 / 生产者存在 / 代码无行业名（负锁）/ 评估写回 |
 | 新增 §320 | SEESAW 5 点：池配置来自文件 / seesaw 纯函数 / 滞回 / 影子默认关 / 二维矩阵 |
 
+> 本表是**方案时**的规划值。实施后实测：§319 **12** 点（含重复烘焙抹列的行为腿）、§320 **8** 点
+> （含分时做 T cap 接线）、§321 **6** 点、§322 **6** 点——以 `scripts/verify_changes.sh` 与 §9 为准。
+
 ### 8.6 本节自审（第二轮）
 
 - D1 的"rounds=1 与 2 同效"是**代码结构事实**（create 轮 return False），已在 §8.1 写明并给出修正，不会再出现"调了参数没变化"。
@@ -1305,9 +1308,9 @@ python3 scripts/build_local_executor.py --target sandbox                     # g
 | W7 TT 重挂 | ✅ | `tp_requote_max_clear=3`，重挂按实时 bid 重算 |
 | W8 can_use=0 告警 | ✅ | 第 30 条 `sell_blocked_by_frozen_qty` 在册，skip 带 code，量规有真源 |
 | W9 模拟盘对齐 | ✅（mode_from 见 9.3 备案） | `sell_unified_mode=on`、SellLineClear 阶梯 + 成本闸；产物链在册 |
-| W10 四象限闭环 | ✅ | obs 34 板块/日、evals 表、优化任务注册链、候选 approve→影子、前端 tab + 散点图 + 影子归因 |
+| W10 四象限闭环 | ✅（重复烘焙抹列缺陷已修，见 9.7） | obs 34 板块/日、evals 表、优化任务注册链、候选 approve→影子、前端 tab + 散点图 + 影子归因；`mom5/mom20/crowd/crowd_pct` 实测非 NULL，`fwd*/amp_pct` 按设计待回填 |
 | W11 攻守跷跷板 | ✅（分时 cap 见 9.3 备案） | `seesaw_enabled=true`、`seesaw_state=turning_to_defense`；000995→defensive→`hold_only` 已生效 |
-| §316–§322 门禁 | ✅ | 改动相关段（§316 10 点 / §317 7 点 / §319 11 点）emit-one 单跑全绿；全量 collect-parallel 受沙盒限制未跑完，见 §9.4 |
+| §316–§322 门禁 | ✅ | 改动相关段（§316 10 点 / §317 7 点 / §319 12 点）emit-one 单跑全绿；全量 collect-parallel 受沙盒限制未跑完，见 §9.4 |
 
 **结论：W0–W11 的功能主链路已全部接线并在生产生效，不存在"整套没做"的批次。**
 
@@ -1341,7 +1344,7 @@ python3 scripts/build_local_executor.py --target sandbox                     # g
 
 ### 9.4 验收读数与待发版
 
-**已验证**：改动相关门禁段 §316（10 点）/ §317（7 点）/ §319（11 点）emit-one 单跑全绿；
+**已验证**：改动相关门禁段 §316（10 点）/ §317（7 点）/ §319（12 点）emit-one 单跑全绿；
 载体构建 `--refresh-source --target executor` 10 闸 OK；`go build ./...` 0；
 新增 `test_readout_wiring_20261208.py` 6 例 + 相关定向测试 30 例全绿；
 云端 dry-run 实读新烘参函数：trend 字段正确算出、`sector_src` 读到 5546 只的 csrc 来源。
@@ -1396,3 +1399,52 @@ ICMP ping 三 IP 全丢包是防火墙策略，不能据此判死活；真实判
 WG 两个 peer 均在（一个 25 秒前握手活跃，一个 49 分钟前）。不通的是**朋友账号的 10.77.0.3**，
 owner 盒子 10.77.0.2 在线。载体 ACK 停在旧班次是因 manifest `intraday_priority=false` 等 15:40，
 与连通性无关（owner 盒子在线但盘后也不自动加急）。
+
+### 9.7 W10 观测缺陷：重复烘焙抹列（提交 `6202cefe` + `90157e9e`）
+
+> owner 令「不看文档/记忆，逐条读代码与生产复核」时抓出的**真缺陷**（此前归因"旧版烘焙没写
+> crowd_pct/mom5"是错的，现更正）。
+
+**现场**（2026-12-08 `live.db` 实读）：`sector_quadrant_obs` 当天 34 行里 `mom5/mom20/crowd/crowd_pct`
+全是 NULL，`fwd1/fwd3/fwd5/amp_pct` 也全 NULL。
+
+**定性（读码）**：当前代码一直在算这些列，不是"没写"。两层成因：
+1. `_load_sector_trend_from_db()` 取 `MAX(day)`（**含今天**），而 `bake_tp_plan` 让"表里已有的板块"
+   胜出、新读数只补缺名 ⇒ 同一天第二次烘焙把当天自己刚写的行读回来当基线，本轮真算出的动量/拥挤度
+   被丢弃（`crowd/crowd_pct` 当时没落表，所以必然 NULL）。
+2. 落表是 `INSERT OR REPLACE`：整行替换会把研究链回填的 `fwd1/fwd3/fwd5/amp_pct` 一并抹成 NULL
+   ——"刚回填完的 fwd 又不在了"就是这条。
+
+**修复（三件同批）**：
+1. `_load_sector_trend_from_db(before_day)` 只读**严格早于今天**的最近一日（`day < ?`）；
+2. 新增 `_merge_sector_trend`：本轮读数恒优先，库里带过来的行只用于**喂载体**（当天无新读数时才用旧
+   状态），**绝不写回数据库**；
+3. `_write_sector_obs` 改 `INSERT ... ON CONFLICT(day,sector) DO UPDATE SET`，只更新本节拍自己算的
+   九列（`rps20/mom5/mom20/crowd/crowd_pct/breadth/state/params_json/created_at`），
+   `fwd1/fwd3/fwd5/amp_pct` 原样保留。
+
+补丁（`90157e9e`）：`_sector_trend_of` 此前只带出 `crowd_pct`（截面分位 0–100），丢了原始拥挤度占比
+`crowd`（0–1）。两列口径不同、都要观测；载体判据仍只认 `crowd_pct`，**交易行为零改动**。
+
+**门禁与用例**：§319 ② 重写成锁正确形状（读取上界 / 本轮优先 / upsert 只写九列，附负锁禁
+`INSERT OR REPLACE` 与 `MAX(day)` 回潮），新增 §319 ⑫ 行为腿在册（§319 现 **12** 点）；
+`qmt_gateway/tests/test_sector_obs_preserve_20261208.py` 8 例（重复烘焙不抹列 / 本轮优先 / 跨日上界 /
+只写自己的列 / `crowd` 与 `crowd_pct` 分列 …），与止盈计划两组用例合计 **34 passed**。
+另把 `HOTRELOAD_SECTOR_OBS` 并入 fan-out 的 `CRIT_PREFIXES`——它落在烘焙早期，否则被 tail-8 截掉，
+"这轮到底写没写"在 journal 里看不出来（§291 ⑬ 同批锁五类前缀）。
+
+**生产证据**（`sudo -u quant sqlite3 /var/lib/quant-trading-v2/live.db`）：
+- 修复后连烘两次，`20261208` 均 **34 行**，`mom5/mom20/crowd/crowd_pct` **0 NULL**；
+- 两次烘焙的列和逐位相同（`mom5=-1.081272 / mom20=-2.502758 / crowd=0.937863 / crowd_pct=1700.0`）
+  ⇒ **幂等**，重复烘焙不再抹数；
+- 样例行：`I65软件和信息技术服务业 … crowd=0.125563 crowd_pct=96.97 state=overheat`；
+- `fwd1/fwd3/fwd5/amp_pct` 仍 34 NULL 属**设计**：回填只在 `sector_quadrant` 任务里跑，出厂夜间
+  `steps` 未含它（owner 未 opt-in）；`sector_quadrant_evals` 0 行同理。**不是缺陷**。
+
+**部署面**：纯脚本改动（`scripts/carrier_hot_reload_gz.py` + fan-out）——`rsync_carrier_build.sh`
+同步后 `systemctl start quant-carrier-hotreload.service` 即生效，Go/前端零改动
+（`go build ./...` RC=0、`gofmt -l internal cmd` 空、`/livez.build=fd73be40` 未变）。
+载体 v2250（owner）/ v243（朋友）发布，`verify_carrier_delivery_gz.sh` **9/9 PASS**。
+
+**结论**：W10 至此无未完成项；"obs 缺列"不是设计取舍，是重复烘焙的写回方向错误，已修并用两次烘焙的
+逐位相同读数锁住。

@@ -379,12 +379,14 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
 
 # 必须无条件进 journal 的子进程读数前缀（2026-12-04 §URGENT-EDGE 第二半）。
 # 为什么需要：这里只回传子进程**最后 8 行**，而烘焙器每天都会在**早期**打几条"某条腿在不在动"的
-# 读数（持仓码、新闻闸计数、炸板池陈旧、止盈计划覆盖）。落在 tail 窗口之外的那几条就永远进不了
-# journal ⇒ 一条腿静默失效时读面上与"今天恰好没数据"完全同形（12-04 的
-# `HOTRELOAD_HELD_FALLBACK OperationalError('no such column: code')` 就是这么躲了一整天）。
+# 读数（持仓码、新闻闸计数、炸板池陈旧、止盈计划覆盖、四象限观测落表行数）。落在 tail 窗口之外的
+# 那几条就永远进不了 journal ⇒ 一条腿静默失效时读面上与"今天恰好没数据"完全同形（12-04 的
+# `HOTRELOAD_HELD_FALLBACK OperationalError('no such column: code')` 就是这么躲了一整天；
+# 12-08 的 `HOTRELOAD_SECTOR_OBS day=… rows=…` 同理——它是判断"观测这轮到底写没写"的唯一读数）。
 # 每类最多转发 CRIT_PER_PREFIX 行，防止异常时刷屏。
 CRIT_PREFIXES = ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE",
-                 "HOTRELOAD_TP_PLAN", "PREGEN_BLAST_STALE")
+                 "HOTRELOAD_TP_PLAN", "PREGEN_BLAST_STALE",
+                 "HOTRELOAD_SECTOR_OBS")
 CRIT_PER_PREFIX = 3
 
 
