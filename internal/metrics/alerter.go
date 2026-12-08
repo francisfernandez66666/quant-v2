@@ -212,6 +212,11 @@ func DefaultAlertRules() []AlertRule {
 		// 量规 tp_below_cost_sell_today 由 engine 每轮喂当日止盈腿中 realized_pnl<0 的条数。
 		// English: p2 daily when any take-profit leg actually realized a loss (the Huangtai shape).
 		{Name: "tp_below_cost_sell", Metric: "tp_below_cost_sell_today", Op: "gt", Threshold: 0, For: "0s", Level: "p2", Message: "今日有止盈腿（take_profit / take_profit_clear）卖出后是亏的：说明止盈线落在了成本价之下（成本口径漂移或限价/滑点吃穿）。看 /api/positions/real 的 today_sell_legs.tp_below_cost_legs 与 /api/qmt/trade-results 的 sell_rows（basis_at_sell 对 price），先核 fills 成本重放是否完整（/api/status.cost_drift），再核载体 tp_plan.cost 是否过期"},
+		// §SELL-EXIT W8（2026-12-08，第 30 条）：在途卖单锁死可卖量（can_use==0）——
+		// 12-08 实录：手动涨停价挂单把全部可卖量冻结，止损/做 T/尾随清仓全部发不出，
+		// 盒侧只有一条不带 code 的 skip。量规由上行 diagnostic 事件聚合（qmt.go）。
+		// 走日汇总不占必推位：它是"已经发生的一笔账"，不是"此刻停摆"（与 tp_below_cost_sell 同形）。
+		{Name: "sell_blocked_by_frozen_qty", Metric: "sell_frozen_qty_skips_today", Op: "gt", Threshold: 2, For: "0s", Level: "p1", Message: "今日多笔卖出被『可卖量=0』挡下：在途卖单（含人工挂单）锁住了全部可卖量，止损/做T/尾随清仓均已停用。请先处理挂单（撤单或等成交）；若这是有意的锁仓，请改用持仓页的锁仓开关（PATCH /api/positions/{code}/flags），别用挂单当熔断器"},
 	}
 }
 

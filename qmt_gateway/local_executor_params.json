@@ -2482,7 +2482,7 @@
     "t_listed_days_coverage_min_pct": 95,
     "t_macro": {},
     "t_market_plunge_pct": -2,
-    "t_max_rounds": 1,
+    "t_max_rounds": 2,
     "t_min_amount_wan": 3000,
     "t_min_amplitude_pct": 2.5,
     "t_min_amplitude_tiers": [
@@ -2683,7 +2683,8 @@
     "tp_clear_require_profit": false,
     "tp_requote_max_clear": 3,
     "tp_sell_hit_enabled": true,
-    "tp_sell_price_mode_hit": "hit"
+    "tp_sell_price_mode_hit": "hit",
+    "t_chase_back": true
   },
   "strategy_version": "v16-20261111"
 }

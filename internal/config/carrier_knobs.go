@@ -61,6 +61,8 @@ const (
 	carrierTPClearRequireProfit = false
 
 	// §T-TREND / §SEESAW 2026-12-08。
+	// W6.3：做 T 失败改市价追回（false＝回到认赔转减仓，会丢筹码）。
+	carrierTChaseBack              = true
 	carrierTRegimeUseTrend         = true
 	carrierTSellCapOffensive       = 20.0
 	carrierTSellCapDefensive       = 40.0
@@ -743,6 +745,10 @@ func CarrierTPRequoteMaxClear() int { return carrierTPRequoteMaxClear }
 func CarrierTPClearRequireProfit() bool { return carrierTPClearRequireProfit }
 
 // CarrierTRegimeUseTrend 做 T 准入是否改由个股趋势/板块象限判定；false＝回到大盘状态一票否决。
+// CarrierTChaseBack 做 T 价差走坏时是否市价追回（而不是转成战略减仓）。
+func CarrierTChaseBack() bool { return carrierTChaseBack }
+
+// CarrierTRegimeUseTrend 做T准入是否改由个股趋势/板块象限判定。
 func CarrierTRegimeUseTrend() bool { return carrierTRegimeUseTrend }
 
 // CarrierTSellCapOffensive 进攻池做 T 的日内卖出额度（%）。

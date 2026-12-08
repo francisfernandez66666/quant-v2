@@ -37,6 +37,40 @@ import (
 	"quant-trading-v2/internal/trading"
 )
 
+// ── §SELL-EXIT W8（2026-12-08）：在途卖单锁死可卖量的云端计数 ─────────────────
+// 盒侧对 can_use==0 的 skip 已带 code（§316 ⑧），上行 diagnostic 事件把 skip 清单带上来。
+// 这里聚合成当日计数并喂给告警第 30 条（sell_blocked_by_frozen_qty）：手动挂单锁死
+// 可卖量就是 2026-12-08 的原形，云端不出声＝owner 要到复盘时才知道止损停了一上午。
+// 只计数，不落账、不动账本（观测腿不许有钱的动作）。
+var frozenQtySkips struct {
+	mu  sync.Mutex
+	day string
+	n   int64
+}
+
+// recordFrozenQtySkips 累加当日 can_use_zero 跳过条数并喂量规（跨日自动归零）。
+func recordFrozenQtySkips(skips []map[string]interface{}) {
+	n := 0
+	for _, sk := range skips {
+		if strings.EqualFold(fmt.Sprint(sk["reason"]), "can_use_zero") {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	today := cntime.DayOf(cntime.Now())
+	frozenQtySkips.mu.Lock()
+	if frozenQtySkips.day != today {
+		frozenQtySkips.day = today
+		frozenQtySkips.n = 0
+	}
+	frozenQtySkips.n += int64(n)
+	total := frozenQtySkips.n
+	frozenQtySkips.mu.Unlock()
+	metrics.SetGauge("sell_frozen_qty_skips_today", total)
+}
+
 // knownStrategyInfo 实盘战法白名单中的单条战法元信息（供前端分组展示与切换）。
 // kind 取值：form=内置形态战法，factor=因子战法（fac_*），pattern=形态自动发现战法（pat_*）。
 type knownStrategyInfo struct {
@@ -1579,6 +1613,8 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[trading] 上行诊断(用户=%s): kind=%v reason=%v at=%v",
 				uid, sk["kind"], sk["reason"], sk["at"])
 		}
+		// §SELL-EXIT W8：can_use_zero 的跳过计数喂告警第 30 条（其它 reason 不计数）。
+		recordFrozenQtySkips(ev.Skips)
 		opslog.DayOnce("diagnostic:"+uid, func() {
 			opslog.Logf("quant", "上行诊断事件 用户=%s 跳过类别数=%d（明细见应用日志）", uid, len(ev.Skips))
 		})

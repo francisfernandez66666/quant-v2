@@ -668,8 +668,9 @@ func TestRegimeConfigSizingTSubKeys(t *testing.T) {
 	if mode, _ := tv["mode"].(string); mode != "both" {
 		t.Fatalf("t.mode 出厂应为 both（正反都做），got %v", mode)
 	}
-	if rounds, _ := tv["max_rounds_per_code_per_day"].(float64); rounds != 1 {
-		t.Fatalf("五轮 T5-2：灰度期发版值必须是 1，got %v", rounds)
+	// 2026-12-08 W6.5（owner 裁决）：一天一次抓不到节奏，出厂默认 1 → 2；硬顶 5 仍在 TMaxRounds()。
+	if rounds, _ := tv["max_rounds_per_code_per_day"].(float64); rounds != 2 {
+		t.Fatalf("2026-12-08 W6.5：出厂默认应为 2，got %v", rounds)
 	}
 
 	// 第二次只发一个键：第一例写入的 vwap_dev_pct 必须保留（键级合并，不是整段替换）。

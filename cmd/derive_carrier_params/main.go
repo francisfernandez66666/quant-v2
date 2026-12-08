@@ -512,6 +512,7 @@ func collectCarrierShape(c *collector) {
 	c.put("tp_requote_max_clear", src, config.CarrierTPRequoteMaxClear())
 	c.put("tp_clear_require_profit", src, config.CarrierTPClearRequireProfit())
 	// 做 T / 跷跷板 / 四象限阈值。
+	c.put("t_chase_back", src, config.CarrierTChaseBack())
 	c.put("t_regime_use_trend", src, config.CarrierTRegimeUseTrend())
 	c.put("t_sell_cap_offensive", src, config.CarrierTSellCapOffensive())
 	c.put("t_sell_cap_defensive", src, config.CarrierTSellCapDefensive())

@@ -37321,6 +37321,20 @@ seg = s[max(0, i - 160):i]
 assert '"code": symbol' in seg, seg
 PY
 
+# ⑨ 云端第 30 条告警在册、路由走日汇总、量规有真实的计数来源（不是只写规则没人喂）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "W8 告警缺规则或缺量规来源（§316 ⑨）"
+import pathlib
+a = pathlib.Path("internal/metrics/alerter.go").read_text(encoding="utf-8")
+assert '"sell_blocked_by_frozen_qty"' in a
+assert 'Metric: "sell_frozen_qty_skips_today"' in a
+r = pathlib.Path("internal/metrics/alert_routing.go").read_text(encoding="utf-8")
+assert '"sell_blocked_by_frozen_qty": RouteDaily' in r
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "func recordFrozenQtySkips(" in q
+assert '"can_use_zero"' in q, "量规必须真的数 can_use_zero"
+PY
+
 [ "${B316_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §316 §SELL-EXIT-20261208 锁通过（hit 报价 / 统一报价 / 判据线 / 分腿窗口 / 回差 / clear 无浮盈闸 / TT 重挂 / 告警带码，累计判定点 ${CNT316}）"
 echo ""

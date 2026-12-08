@@ -2532,8 +2532,9 @@ const (
 	// （方案 §1.7：这比写迁移更强，不会把 owner 手调过的保守档冲成新默认）。
 	defaultTIntradayCapPct = 50.0
 	defaultTMinSpreadPct   = 2.0
-	defaultTMaxRounds      = 1
-	defaultTForceUnwindAt  = "1450"
+	// 2026-12-08 W6.5：一天一次抓不到节奏（owner 裁决）。硬顶 5 仍在 TMaxRounds() 里。
+	defaultTMaxRounds     = 2
+	defaultTForceUnwindAt = "1450"
 	// defaultTMode 回显用：Mode 空串在语义上等于 both（TSellFirst/TBuyFirst 都放行），
 	// 面板若显示空串会被读成"没配方向"，这里显影成 both。
 	defaultTMode = "both"

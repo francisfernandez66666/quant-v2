@@ -310,6 +310,7 @@ MAPPING = [
     ("sell_hit_buffer_ticks", ("sell_hit_buffer_ticks",), None),
     ("tp_requote_max_clear", ("tp_requote_max_clear",), None),
     ("tp_clear_require_profit", ("tp_clear_require_profit",), None),
+    ("t_chase_back", ("t_chase_back",), None),
     ("t_regime_use_trend", ("t_regime_use_trend",), None),
     ("t_sell_cap_offensive", ("t_sell_cap_offensive",), None),
     ("t_sell_cap_defensive", ("t_sell_cap_defensive",), None),
