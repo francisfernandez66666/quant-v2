@@ -37341,8 +37341,22 @@ assert "func recordFrozenQtySkips(" in q
 assert '"can_use_zero"' in q, "量规必须真的数 can_use_zero"
 PY
 
+# ⑩ W3.3 留痕：保护腿 hit 报价低于判据线时必须在 summary 记 sell_price_below_line_pct，
+#    且日志真的输出它——"少卖了多少"事后必须可查（负锁：不许只写不报）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "W3.3 below-line 读数缺失或未输出（§316 ⑩）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+body = s.split("def run_round(", 1)[1] if "def run_round(" in s else s
+assert 'summary.setdefault("sell_price_below_line_pct", [])' in s, "读数写入点缺失"
+assert '_tp_leg in ("take_profit_clear", "stop_loss", "reduce")' in s, "只对三条保护腿留痕"
+assert 'round_sell_below_line' in s, "必须真的输出到盒子日志"
+# 负锁：不许把报价当判据线（hit 价低于线才记，不是反过来）
+assert '_quote_px < _line_px' in s, "方向错：应是报价低于判据线"
+PY
+
 [ "${B316_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §316 §SELL-EXIT-20261208 锁通过（hit 报价 / 统一报价 / 判据线 / 分腿窗口 / 回差 / clear 无浮盈闸 / TT 重挂 / 告警带码，累计判定点 ${CNT316}）"
+echo "ok - §316 §SELL-EXIT-20261208 锁通过（hit 报价 / 统一报价 / 判据线 / 分腿窗口 / 回差 / clear 无浮盈闸 / TT 重挂 / 告警带码 / below-line 留痕，累计判定点 ${CNT316}）"
 echo ""
 
 # ── §317 §T-TREND-20261208（VWAP 乖离不越过限价带 / 趋势准入 / 回买无信号 / 追回终态 / 锁仓做 T）──
@@ -37417,8 +37431,23 @@ t = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf
 assert '"hold_only": bool((plan_now or {}).get("hold_only"))' in t
 PY
 
+# ⑦ D3（§8.1/§7.4 S6）：unknown 读数放行做 T，但必须计数并输出——
+#    "整层因缺读数静默失效"比误判更贵。负锁：不许把 unknown 变成否决。
+CNT317=$((CNT317 + 1))
+python3 - <<'PY' || fail317 "sector_unknown 计数缺失或未输出（§317 ⑦）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert 'summary.setdefault("sector_unknown", [])' in s, "计数写入点缺失"
+assert '_trend_reading in (None, "", "unknown")' in s, "trend unknown 必须计入"
+assert '_sector_reading in (None, "", "unknown")' in s, "sector unknown 必须计入"
+assert 'round_sector_unknown' in s, "必须真的输出到盒子日志"
+# 契约对账：规则层注释承诺 caller 计数，载体必须真的实现
+r = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert "the caller counts it instead of hiding it" in r
+PY
+
 [ "${B317_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §317 §T-TREND-20261208 锁通过（乖离不越限价带 / 方向接线 / 回买无信号 / 追回不占轮次 / bear 例外 / 锁仓约束，累计判定点 ${CNT317}）"
+echo "ok - §317 §T-TREND-20261208 锁通过（乖离不越限价带 / 方向接线 / 回买无信号 / 追回不占轮次 / bear 例外 / 锁仓约束 / unknown 计数，累计判定点 ${CNT317}）"
 echo ""
 
 # ── §318 §PAPER-PARITY-20261208（尾随清仓线 / 成本闸 / 与载体同参）──
@@ -37639,8 +37668,29 @@ idx = [fn.index('state = "%s"' % s) for s in ("offense", "overheat", "latent", "
 assert idx == sorted(idx), "Python 侧四象限分支顺序与 Go 不一致: %s" % idx
 PY
 
+# ⑪ W1 持仓体检 trend 块逐字段 + W0.1 sector_src 可解释性标记（生产曾只有 6 键）。
+CNT319=$((CNT319 + 1))
+python3 - <<'PY' || fail319 "W1 trend 字段 / W0.1 sector_src 缺失（§319 ⑪）"
+import pathlib
+s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "def _trend_fields_of_bars(" in s, "逐字段读数函数缺失"
+fn = s.split("def _trend_fields_of_bars(", 1)[1].split("\ndef ", 1)[0]
+for key in ("ma5", "ma10", "ma20", "ma60", "ma20_slope_pct",
+            "pos_vs_ma20_pct", "rps20"):
+    assert '"%s"' % key in fn, "trend 字段 %s 缺失" % key
+body = s.split("def bake_tp_plan(", 1)[1]
+for key in ('"ma5": _detail["ma5"]', '"rps20": _detail["rps20"]',
+            '"sector_rps20": _detail["sector_rps20"]',
+            '"market_state": _detail["market_state"]',
+            '"baked_at":', '"sector_src":'):
+    assert key in body, "trend 块未带出 %s" % key
+assert "def _load_sector_src_map(" in s, "sector_src 来源映射缺失"
+# 负锁：缺窗口字段是 None 不是 0（0 是横盘，None 才是没读数）
+assert '"ma60": None' in fn, "缺窗口必须 None 不许画 0"
+PY
+
 [ "${B319_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §319 §SECTOR-QUADRANT-20261208 锁通过（obs 表 / 同批落表 / 行业名负锁 / 读数口径 / 阈值对账 / 任务注册 / 影子接线 / 前端 tab / 行为腿 / 影子归因，累计判定点 ${CNT319}）"
+echo "ok - §319 §SECTOR-QUADRANT-20261208 锁通过（obs 表 / 同批落表 / 行业名负锁 / 读数口径 / 阈值对账 / 任务注册 / 影子接线 / 前端 tab / 行为腿 / 影子归因 / trend 字段，累计判定点 ${CNT319}）"
 echo ""
 
 # ── §320 §SEESAW-20261208（攻守跷跷板：纯函数 / 滞回 / 动作矩阵 / 直接开实盘）──

@@ -5604,6 +5604,20 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         # being inferred.
         plan_now = _tp_plan_of(day, symbol) or {}
         pre_row = (PARAMS.get("precalc") or {}).get(str(symbol).split(".")[0]) or {}
+        # §T-TREND-20261208 D3 (§8.1 / §7.4 S6): "unknown" never vetoes a T leg
+        # (new listings have <20 bars, a missing sector must not freeze T), but a
+        # silent pass is worse than a misjudgement -- the whole trend layer can
+        # no-op for a day without a single line on the box log. Count every
+        # candidate name whose trend or sector reading is unknown/empty and name
+        # it in the round summary, so "0 T because the readings never arrived"
+        # is distinguishable from "0 T because no setup fired". This is a pure
+        # observation write: it cannot change any gate verdict or quantity.
+        _trend_reading = (plan_now.get("trend") or {}).get("trend_stock")
+        _sector_reading = (plan_now.get("trend") or {}).get("sector_state")
+        if _trend_reading in (None, "", "unknown") or _sector_reading in (None, "", "unknown"):
+            summary.setdefault("sector_unknown", []).append({
+                "code": symbol, "trend": _trend_reading or "none",
+                "sector": _sector_reading or "none"})
         # SELL-LEG-GUARD D-3 (2a): "never baked" and "baked but no upstream
         # value" are different defects. Keep fail-closed, but split the reason
         # so the hourly line can tell a missing pregen row from a stale source.
@@ -6399,6 +6413,21 @@ def run_round(ContextInfo, moment):
                     signal["amount"] = round(
                         float(signal.get("qty") or 0.0) * _clamped, 2)
                 signal["limit_source"] = _limit_src
+                # §SELL-EXIT W3.3: a protective leg in "hit" mode may rest BELOW its
+                # criterion line (that is the whole point -- the line is a judge, not
+                # a quote). Record how far below, so "we sold N% under the line" is
+                # visible after the fact instead of silent. Pure observation: it
+                # never touches the price, qty or any gate verdict.
+                if _tp_leg in ("take_profit_clear", "stop_loss", "reduce"):
+                    try:
+                        _quote_px = float(signal.get("price") or 0.0)
+                        _line_px = float(line_now) if line_now is not None else 0.0
+                    except (TypeError, ValueError):
+                        _quote_px, _line_px = 0.0, 0.0
+                    if _quote_px > 0 and _line_px > 0 and _quote_px < _line_px:
+                        summary.setdefault("sell_price_below_line_pct", []).append({
+                            "short": short, "code": symbol,
+                            "pct": round((_line_px - _quote_px) / _line_px * 100.0, 3)})
                 # HUANGTAI-TP-AUDIT-20261207 (owner ruling #3): a take-profit
                 # half-sale that times out unfilled is re-placed under its own
                 # short code TPR, capped by `tp_requote_max`. The original TP
@@ -6911,6 +6940,22 @@ def handlebar(ContextInfo):
         parts = sorted(counts.items())[:12]
         _log("round_below_cost total=%d %s" % (
             len(below), " ".join("%s=%d" % (k, v) for k, v in parts)))
+    # §T-TREND-20261208 D3: an unknown trend/sector reading is ALLOWED through
+    # the admission gates, so without this line the trend layer could be dead
+    # for the whole session and the log would only show "no T leg opened".
+    unk = summary.get("sector_unknown") or []
+    if unk:
+        _codes = [str((row or {}).get("code") or "") for row in unk]
+        _log("round_sector_unknown total=%d codes=%s" % (
+            len(unk), ",".join(_codes[:12])))
+    # §SELL-EXIT W3.3: protective legs that rested below their criterion line.
+    below_line = summary.get("sell_price_below_line_pct") or []
+    if below_line:
+        _parts = ["%s:%s=%.2f" % (str((r or {}).get("short") or "?"),
+                                str((r or {}).get("code") or "?"),
+                                float((r or {}).get("pct") or 0.0))
+                  for r in below_line[:12]]
+        _log("round_sell_below_line total=%d %s" % (len(below_line), " ".join(_parts)))
 
 
 if __name__ == "__main__":

@@ -848,6 +848,42 @@ def _baked_limit_pct(params, code, name):
     return _float_or_none(params.get("t_limit_pct_main"))
 
 
+def _trend_fields_of_bars(bars_seq):
+    """W1 持仓体检 trend 块的逐字段读数（只到昨收，不含当日实时价）。
+
+    返回 dict：ma5/ma10/ma20/ma60/ma20_slope_pct/pos_vs_ma20_pct/rps20，
+    缺窗口的字段为 None（绝不画 0：0 是"横盘"，None 才是"没读数"）。
+    rps20 是本票 20 日涨幅在 precalc 全样本中的百分位，由调用方注入 rank 接口；
+    这里只算个股自身的均线/斜率/位置。窗口不足一律 None，不猜。
+    """
+    out = {"ma5": None, "ma10": None, "ma20": None, "ma60": None,
+           "ma20_slope_pct": None, "pos_vs_ma20_pct": None, "rps20": None}
+    try:
+        rows = (bars_seq or {}).get("rows") or []
+        scale = float((bars_seq or {}).get("scale") or 1000.0)
+        closes = [float(row[2]) / scale for row in rows if len(row) >= 3]
+    except (TypeError, ValueError):
+        return out
+    if len(closes) < 5:
+        return out
+    out["ma5"] = round(sum(closes[-5:]) / 5.0, 4)
+    if len(closes) >= 10:
+        out["ma10"] = round(sum(closes[-10:]) / 10.0, 4)
+    if len(closes) >= 20:
+        ma20 = sum(closes[-20:]) / 20.0
+        out["ma20"] = round(ma20, 4)
+        last = closes[-1]
+        if ma20 > 0:
+            out["pos_vs_ma20_pct"] = round((last / ma20 - 1.0) * 100.0, 4)
+        if len(closes) >= 25:
+            prev20 = sum(closes[-25:-5]) / 20.0
+            if prev20 > 0:
+                out["ma20_slope_pct"] = round((ma20 / prev20 - 1.0) * 100.0, 4)
+    if len(closes) >= 60:
+        out["ma60"] = round(sum(closes[-60:]) / 60.0, 4)
+    return out
+
+
 def _trend_of_bars(bars_seq):
     """从 precalc 的 80 根前复权日线算个股趋势分（只到昨收，不含当日实时价）。
 
@@ -887,6 +923,30 @@ def _load_sector_map():
                     "SELECT ts_code, sector FROM sector_members "
                     "ORDER BY CASE level WHEN 'L2' THEN 0 ELSE 1 END"):
                 out.setdefault(str(code), str(sector))
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
+
+
+def _load_sector_src_map():
+    """code -> 板块归属来源（W0.1 的 sector_src 可解释性标记）。
+
+    sector_members 的 source 列是 'em'（东财二级）或 'csrc'（证监会门类回落）；
+    没有归属则不给键（调用方标 'none'）。这解决"事后无法解释为什么这只票
+    被归到那个板块"：回落层级与来源必须随读数一起烘出，事后可据可查。
+    读失败返回空 dict，绝不猜一个来源。
+    """
+    out = {}
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
+        try:
+            for code, level, source in conn.execute(
+                    "SELECT ts_code, level, source FROM sector_members "
+                    "ORDER BY CASE level WHEN 'L2' THEN 0 ELSE 1 END"):
+                out.setdefault(str(code), str(source or level or "unknown"))
         finally:
             conn.close()
     except Exception:
@@ -1335,6 +1395,7 @@ def bake_tp_plan(qc=None):
 
     # §SELL-EXIT-20261208：趋势/板块/攻守池读数（云端预计算，截至昨收，盘中稳定）。
     sector_map = _load_sector_map()
+    sector_src_map = _load_sector_src_map()
     # §SELL-EXIT-20261208 C1: precalc is NOT in local_executor_params.json (that file
     # carries knobs only). It lives in local_executor_precalc.json, under the same
     # "today only, never overnight" rule as load_precalc(). Reading the knob file made
@@ -1456,6 +1517,53 @@ def bake_tp_plan(qc=None):
                      "hold_only": bool((flags.get(code) or {}).get("hold_only")),
                      "defensive": bool((flags.get(code) or {}).get("defensive")),
                      "pool_priority": int((flags.get(code) or {}).get("priority") or 0)}
+    # W1 持仓体检：个股 20 日涨幅在 precalc 全样本中的百分位（rps20）。
+    # 只在持仓票上输出，但分母用全市场样本——否则"持仓内部排名"没有意义。
+    _ret20_all = []
+    for _code_all, _row_all in precalc_all.items():
+        _seq = (_row_all or {}).get("bars_seq") or {}
+        _rows = _seq.get("rows") or []
+        if len(_rows) < 21:
+            continue
+        try:
+            _scale = float(_seq.get("scale") or 1000.0)
+            _c0 = float(_rows[-21][2]) / _scale
+            _c1 = float(_rows[-1][2]) / _scale
+        except (TypeError, ValueError, IndexError):
+            continue
+        if _c0 > 0:
+            _ret20_all.append(_c1 / _c0 - 1.0)
+    _ret20_all.sort()
+
+    # market_state 从上一份烘参的 flow_snapshot 读一次（与 bake_t_macro :1726 同源，
+    # 避免逐票调用 bake_t_macro 的开销/副作用）。缺则 None —— 不猜。
+    _market_state = None
+    try:
+        _bp = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json")
+        with open(_bp, "r", encoding="utf-8") as fh:
+            _market_state = (((json.load(fh) or {}).get("params") or {}).get(
+                "flow_snapshot") or {}).get("market_state")
+    except (OSError, ValueError):
+        _market_state = None
+
+    def _rps20_of(bars_seq):
+        if not _ret20_all:
+            return None
+        _rows = (bars_seq or {}).get("rows") or []
+        if len(_rows) < 21:
+            return None
+        try:
+            _scale = float((bars_seq or {}).get("scale") or 1000.0)
+            _c0 = float(_rows[-21][2]) / _scale
+            _c1 = float(_rows[-1][2]) / _scale
+        except (TypeError, ValueError, IndexError):
+            return None
+        if _c0 <= 0:
+            return None
+        import bisect
+        _rank = bisect.bisect_left(_ret20_all, _c1 / _c0 - 1.0)
+        return round(_rank / float(len(_ret20_all)) * 100.0, 2)
+
     # 统一后处理：给每只票挂 trend 子块（两条早退分支已经写好的票也覆盖到）。
     for code, row in out.items():
         bars = (precalc_all.get(code) or {}).get("bars_seq")
@@ -1488,9 +1596,26 @@ def bake_tp_plan(qc=None):
             action = "hold_and_t"
         else:
             action = "normal"
+        # W1 持仓体检逐字段：ma5/ma10/ma20/ma60/ma20_slope_pct/pos_vs_ma20_pct/
+        # rps20/sector_rps20/market_state/baked_at。缺窗口的字段为 None（不画 0）。
+        _detail = _trend_fields_of_bars(bars)
+        _detail["rps20"] = _rps20_of(bars)
+        # sector_rps20 来自板块四象限读数（同一份烘焙计算结果，不是第二套）。
+        _detail["sector_rps20"] = st.get("rps20")
+        _detail["market_state"] = _market_state
         row["trend"] = {"trend_stock": trend_stock, "sector": sector,
                         "sector_state": sector_state, "pool": pool,
-                        "pool_action": action, "seesaw_state": seesaw_state}
+                        "pool_action": action, "seesaw_state": seesaw_state,
+                        "ma5": _detail["ma5"], "ma10": _detail["ma10"],
+                        "ma20": _detail["ma20"], "ma60": _detail["ma60"],
+                        "ma20_slope_pct": _detail["ma20_slope_pct"],
+                        "pos_vs_ma20_pct": _detail["pos_vs_ma20_pct"],
+                        "rps20": _detail["rps20"],
+                        "sector_rps20": _detail["sector_rps20"],
+                        "market_state": _detail["market_state"],
+                        # W0.1: 归属来源（em/csrc/none），解释"为什么归到这个板块"。
+                        "sector_src": sector_src_map.get(code) if sector else "none",
+                        "baked_at": datetime.datetime.now().astimezone().isoformat()}
 
     print("HOTRELOAD_TP_PLAN n=%d manual=%d unknown_tp=%d day=%s" % (
         len(out), manual, unknown, today))
