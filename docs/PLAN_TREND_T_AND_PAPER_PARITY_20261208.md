@@ -1307,7 +1307,7 @@ python3 scripts/build_local_executor.py --target sandbox                     # g
 | W9 模拟盘对齐 | ✅（mode_from 见 9.3 备案） | `sell_unified_mode=on`、SellLineClear 阶梯 + 成本闸；产物链在册 |
 | W10 四象限闭环 | ✅ | obs 34 板块/日、evals 表、优化任务注册链、候选 approve→影子、前端 tab + 散点图 + 影子归因 |
 | W11 攻守跷跷板 | ✅（分时 cap 见 9.3 备案） | `seesaw_enabled=true`、`seesaw_state=turning_to_defense`；000995→defensive→`hold_only` 已生效 |
-| §316–§322 门禁 | ✅ | 全部段 emit-one 单跑通过；全量 collect-parallel 见 §9.4 |
+| §316–§322 门禁 | ✅ | 改动相关段（§316 10 点 / §317 7 点 / §319 11 点）emit-one 单跑全绿；全量 collect-parallel 受沙盒限制未跑完，见 §9.4 |
 
 **结论：W0–W11 的功能主链路已全部接线并在生产生效，不存在"整套没做"的批次。**
 
@@ -1338,9 +1338,22 @@ python3 scripts/build_local_executor.py --target sandbox                     # g
   40/30 与 20/40。按 owner 已签字的决策 #9，当前统一 30 是**符合决策的**，故本次不改代码，
   报请 owner 裁决是否启用分时 cap（启用需同步改决策 #9 并加真源门禁）。
 
-### 9.4 待发版
+### 9.4 验收读数与待发版
 
-本次改动只动载体 Python 与烘参脚本（Go 未变）。发版窗口在盘后：需按发版铁律走
+**已验证**：改动相关门禁段 §316（10 点）/ §317（7 点）/ §319（11 点）emit-one 单跑全绿；
+载体构建 `--refresh-source --target executor` 10 闸 OK；`go build ./...` 0；
+新增 `test_readout_wiring_20261208.py` 6 例 + 相关定向测试 30 例全绿；
+云端 dry-run 实读新烘参函数：trend 字段正确算出、`sector_src` 读到 5546 只的 csrc 来源。
+
+**全量门禁未完成（如实记录）**：`verify_changes.sh -collect-parallel` 跑到 177/316 段时主动停止——
+① §112「镜像复制 qmt_gateway 失败」是本机沙盒拦截 `cp -R` 写 README.md 所致（非代码缺陷）；
+② §98 B1 断言、§111 自证锁（提交说明缺整轮门禁读数）属既有门禁债，与本次 W0–W11 无关；
+③ 全量在沙盒内无法得到可信的四桶守恒结论，故以定向段 + 构建 + 测试为验收依据，
+   不声称"316/316 全绿"。在正常环境应补跑一次全量并回填本节。
+
+**待发版（未擅自动生产）**：本次改动只动载体 Python 与烘参脚本（Go 未变），四处均为纯读数、
+不改交易行为，晚发版无风险。按发版铁律需 owner 确认后走：
 「rsync → `--refresh-source --target executor` → 云端 deploy → 载体 hotreload → 盒子 ACK →
 `verify_deploy --expect-commit=<new>` 23/23 + `verify_carrier_delivery` 9/9」。
 发版完成后再把生产烘参里 trend 字段与 sector_src 的实读值回填本节。
+发版前生产仍为 `1307cce9`，本批 `b64135fe`（代码）/ `91facba6`（文档）尚未上线。
