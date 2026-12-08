@@ -1202,9 +1202,11 @@ def _sector_trend_of(precalc_all, sector_map, params):
     """Four-quadrant sector reading computed from the baked daily series.
 
     rps20  = cross-sectional percentile of the sector's median 20-day return (0-100)
-    crowd  = sector turnover share today, ranked against the other sectors (0-100).
+    crowd  = sector turnover share today (raw, 0-1): sector amount / market amount
+    crowd_pct = cross-sectional rank of `crowd` against the other sectors (0-100).
              A rank, not a 20-day percentile: per-sector amount history is not
-             baked, and a rank keeps the axis comparable across days.
+             baked, and a rank keeps the axis comparable across days. The carrier
+             judges heat on this rank; the observation table keeps both columns.
     breadth= share of members trading above their own MA20
     state  = offense / overheat / latent / retreat (thresholds from PARAMS)
     """
@@ -1279,6 +1281,9 @@ def _sector_trend_of(precalc_all, sector_map, params):
         else:
             state = "retreat"
         out[sector] = {"state": state, "rps20": round(rps, 2),
+                       # crowd 是原始成交额占比（0~1），crowd_pct 是它的横截面分位；
+                       # 观测表两列都要（§2 的口径），载体判据只用 crowd_pct。
+                       "crowd": round(item["crowd"], 6),
                        "crowd_pct": round(crowd_pct, 2),
                        "breadth": round(item["breadth"], 4),
                        "mom5": round(item["mom5"], 6), "mom20": round(item["mom20"], 6)}

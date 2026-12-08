@@ -37540,6 +37540,8 @@ assert "merged = dict(fresh or {})" in merge_body, "本轮计算必须是基底�
 assert "if name not in merged:" in merge_body, "上日读数只能补缺，不许覆盖本轮"
 assert "def _load_sector_trend_from_db(before_day):" in s
 assert "WHERE day < ?" in s, "读取必须严格早于当天（今天自己的行不许回灌）"
+trend_fn = s.split("def _sector_trend_of(", 1)[1].split("\ndef ", 1)[0]
+assert '"crowd": round(item["crowd"]' in trend_fn, "原始成交额占比 crowd 必须带出（观测表两列都要有值）"
 i_merge = s.index("sector_trend = _merge_sector_trend(")
 i_write = s.index("_write_sector_obs(today, fresh_trend, tp_params)")
 assert i_merge < i_write, "必须在合并之后落表"

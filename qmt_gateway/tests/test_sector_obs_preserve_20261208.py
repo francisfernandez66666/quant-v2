@@ -152,6 +152,20 @@ class TestSectorObsPreserve(unittest.TestCase):
         self.assertAlmostEqual(row[0], 12.0)
         self.assertAlmostEqual(row[1], -0.02)
 
+    # ---- ④ 计算腿：原始成交额占比也要带出来 ------------------------------
+    def test_sector_trend_emits_raw_crowd_share(self):
+        """crowd（原始占比）与 crowd_pct（分位）是两列，观测表两列都要有值。"""
+        rows = [[0, 0, 10.0 * 1000.0, 0, 100.0] for _ in range(21)]
+        precalc = {("60000%d" % i): {"bars_seq": {"scale": 1000.0, "rows": rows}}
+                   for i in range(6)}
+        sector_map = {("60000%d" % i): "银行" for i in range(6)}
+        out = hr._sector_trend_of(precalc, sector_map, PARAMS)
+        self.assertIn("银行", out)
+        self.assertAlmostEqual(out["银行"]["crowd"], 1.0)
+        self.assertIsNotNone(out["银行"]["crowd_pct"])
+        self.assertIsNotNone(out["银行"]["mom5"])
+        self.assertIsNotNone(out["银行"]["mom20"])
+
 
 if __name__ == "__main__":
     unittest.main()
