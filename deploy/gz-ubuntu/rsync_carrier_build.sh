@@ -17,6 +17,8 @@ FILES=(
   scripts/gen_industry_buckets_gz.py
   scripts/pregen_carrier_factors_gz.py
   scripts/pregen_sector_map_gz.py
+  # §SECTOR-GRAIN（2026-12-08）：东财二级行业成分同步（四象限/攻守池的数据前提）。
+  scripts/sync_sector_members_gz.py
   qmt_gateway/local_executor.py
   qmt_gateway/qmt_internal_strategy.py
   qmt_gateway/handler.py
