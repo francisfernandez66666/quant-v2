@@ -5604,7 +5604,7 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         # being inferred.
         plan_now = _tp_plan_of(day, symbol) or {}
         pre_row = (PARAMS.get("precalc") or {}).get(str(symbol).split(".")[0]) or {}
-        # §T-TREND-20261208 D3 (§8.1 / §7.4 S6): "unknown" never vetoes a T leg
+        # T-TREND-20261208 D3 (8.1 / 7.4 S6): "unknown" never vetoes a T leg
         # (new listings have <20 bars, a missing sector must not freeze T), but a
         # silent pass is worse than a misjudgement -- the whole trend layer can
         # no-op for a day without a single line on the box log. Count every
@@ -6413,7 +6413,7 @@ def run_round(ContextInfo, moment):
                     signal["amount"] = round(
                         float(signal.get("qty") or 0.0) * _clamped, 2)
                 signal["limit_source"] = _limit_src
-                # §SELL-EXIT W3.3: a protective leg in "hit" mode may rest BELOW its
+                # SELL-EXIT W3.3: a protective leg in "hit" mode may rest BELOW its
                 # criterion line (that is the whole point -- the line is a judge, not
                 # a quote). Record how far below, so "we sold N% under the line" is
                 # visible after the fact instead of silent. Pure observation: it
@@ -6940,7 +6940,7 @@ def handlebar(ContextInfo):
         parts = sorted(counts.items())[:12]
         _log("round_below_cost total=%d %s" % (
             len(below), " ".join("%s=%d" % (k, v) for k, v in parts)))
-    # §T-TREND-20261208 D3: an unknown trend/sector reading is ALLOWED through
+    # T-TREND-20261208 D3: an unknown trend/sector reading is ALLOWED through
     # the admission gates, so without this line the trend layer could be dead
     # for the whole session and the log would only show "no T leg opened".
     unk = summary.get("sector_unknown") or []
@@ -6948,7 +6948,7 @@ def handlebar(ContextInfo):
         _codes = [str((row or {}).get("code") or "") for row in unk]
         _log("round_sector_unknown total=%d codes=%s" % (
             len(unk), ",".join(_codes[:12])))
-    # §SELL-EXIT W3.3: protective legs that rested below their criterion line.
+    # SELL-EXIT W3.3: protective legs that rested below their criterion line.
     below_line = summary.get("sell_price_below_line_pct") or []
     if below_line:
         _parts = ["%s:%s=%.2f" % (str((r or {}).get("short") or "?"),
