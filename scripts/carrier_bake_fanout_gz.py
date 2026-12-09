@@ -383,10 +383,14 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
 # 那几条就永远进不了 journal ⇒ 一条腿静默失效时读面上与"今天恰好没数据"完全同形（12-04 的
 # `HOTRELOAD_HELD_FALLBACK OperationalError('no such column: code')` 就是这么躲了一整天；
 # 12-08 的 `HOTRELOAD_SECTOR_OBS day=… rows=…` 同理——它是判断"观测这轮到底写没写"的唯一读数）。
+# 2026-12-09 §SECTOR-FACTOR 又补一类：`HOTRELOAD_SECTOR_MAP_JOIN mapped=/boards=/hit=` 是
+# 「象限连接键与 `sector_state` 是否同源」的唯一读数（`hit=0 且 mapped>0` ＝表在但查不到，
+# 买入侧全票弃权且读面只有安静的"弃权"）。它同样打在早期，不在这里点名就会被 tail-8 吃掉——
+# 本批实测：17:20 那次重烘的 journal 里一行都没留下，只能靠事后翻产物 PARAMS 自证。
 # 每类最多转发 CRIT_PER_PREFIX 行，防止异常时刷屏。
 CRIT_PREFIXES = ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE",
                  "HOTRELOAD_TP_PLAN", "PREGEN_BLAST_STALE",
-                 "HOTRELOAD_SECTOR_OBS")
+                 "HOTRELOAD_SECTOR_OBS", "HOTRELOAD_SECTOR_MAP_JOIN")
 CRIT_PER_PREFIX = 3
 
 

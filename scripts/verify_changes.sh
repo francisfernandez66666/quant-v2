@@ -34465,8 +34465,9 @@ assert "TestFlowLeaseReadout" in t, "readout behavior test missing"
 PY
 
 # (13) 2026-12-04 §URGENT-EDGE 第二半：单账号烘焙只回传子进程**最后 8 行**，而"某条腿在不在动"的
-#   读数（持仓码 / 新闻闸 / 止盈计划 / 炸板池陈旧 / 四象限观测落表）都打在**早期** ⇒ 静默失效整天
-#   进不了 journal。判据三条：① CRIT 前缀表含这五类；② `bake_one` 真的调了 `relay_critical`
+#   读数（持仓码 / 新闻闸 / 止盈计划 / 炸板池陈旧 / 四象限观测落表 / 象限连接键 join 命中）都打在
+#   **早期** ⇒ 静默失效整天进不了 journal（最后那一类 2026-12-09 补，它与 §323 ⑬ 同一件事的两半）。
+#   判据三条：① CRIT 前缀表含这六类；② `bake_one` 真的调了 `relay_critical`
 #   （函数存在但没接线＝等于没做）；③ 行为腿在册（早期行必须越过 tail-8 被转发）。
 CNT291=$((CNT291 + 1))
 python3 - <<'PY' || fail291 "关键腿读数仍会被 tail-8 吃掉（§291 13）"
@@ -38247,6 +38248,13 @@ assert '"sector_state_map": hashlib.sha256(' in h, "连接键没进 sha 载荷"
 assert "if sector_states and sector_state_map:" in h, "写参必须两份齐才写（单有键没表＝全票弃权而不报错）"
 assert 'doc2["params"].pop("sector_state_map", None)' in h, "空表必须 pop（不许留宿昨天/上一账号的连接键）"
 assert "HOTRELOAD_SECTOR_MAP_JOIN" in h, "缺 join_hit 读数（缺口 B 是否真接通只能看这个数）"
+# 读数存在不等于读得到：fan-out 只回传子进程最后 8 行，而这行打在早期。本批实测（17:20 重烘）
+# journal 里一行都没有，只能事后翻产物 PARAMS 自证 ⇒ 必须进 CRIT 前缀表才真正可观测。
+fo = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+_crit = fo[fo.index("CRIT_PREFIXES = ("):]
+_crit = _crit[:_crit.index(")")]
+assert '"HOTRELOAD_SECTOR_MAP_JOIN"' in _crit, \
+    "join 读数没进 CRIT 前缀表（会被 tail-8 吃掉，缺口 B 的读数等于看不见）"
 
 src = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
