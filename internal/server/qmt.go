@@ -74,10 +74,16 @@ func recordFrozenQtySkips(skips []map[string]interface{}) {
 // knownStrategyInfo 实盘战法白名单中的单条战法元信息（供前端分组展示与切换）。
 // kind 取值：form=内置形态战法，factor=因子战法（fac_*），pattern=形态自动发现战法（pat_*）。
 type knownStrategyInfo struct {
-	ID   string `json:"id"`   // 战法 ID（如 dragon/fac_1/pat_2）
-	Name string `json:"name"` // 显示名
-	Kind string `json:"kind"` // form/factor/pattern（内置形态/因子/形态自动发现）
+	ID               string `json:"id"`                // 战法 ID（如 dragon/fac_1/pat_2）
+	Name             string `json:"name"`              // 显示名
+	Kind             string `json:"kind"`              // form/factor/pattern（内置形态/因子/形态自动发现）
+	CarrierSupported bool   `json:"carrier_supported"` // 载体（QMT 内置策略）是否实现；false = 盒上永不下单
 }
+
+// carrierUnsupportedStrategies 是「白名单能开、载体没有实现」的战法。
+// 真源 = qmt_gateway/local_executor_params.json 的 unmapped_strategies，
+// 门禁 §326 ② 逐键比对两侧；改一处必须同批改另一处。
+var carrierUnsupportedStrategies = map[string]bool{"n_shape": true}
 
 // knownStrategyList 返回实盘战法白名单全集：内置四形态战法 + 动量战法 + 已应用的因子/形态战法（fac_*/pat_*）。
 // 因子/形态战法审批注入 applied_factors.json / applied_patterns.json 后即出现在实盘准入列表，
@@ -92,11 +98,11 @@ type knownStrategyInfo struct {
 func (s *Server) knownStrategyList() []knownStrategyInfo {
 	list := []knownStrategyInfo{
 		// 内置形态战法五件套：kind 统一为 form（§20260917 动量战法显式入列受开关管控）。
-		{ID: "dragon", Name: "龙头战法 Dragon", Kind: "form"},
-		{ID: "double_bump", Name: "双响炮 DoubleBump", Kind: "form"},
-		{ID: "n_shape", Name: "N形超短 NShape", Kind: "form"},
-		{ID: "dragon_return", Name: "龙回头(中线) DragonReturn", Kind: "form"},
-		{ID: "momentum", Name: "动量战法 Momentum", Kind: "form"},
+		{ID: "dragon", Name: "龙头战法 Dragon", Kind: "form", CarrierSupported: true},
+		{ID: "double_bump", Name: "双响炮 DoubleBump", Kind: "form", CarrierSupported: true},
+		{ID: "n_shape", Name: "N形超短 NShape", Kind: "form", CarrierSupported: !carrierUnsupportedStrategies["n_shape"]},
+		{ID: "dragon_return", Name: "龙回头(中线) DragonReturn", Kind: "form", CarrierSupported: true},
+		{ID: "momentum", Name: "动量战法 Momentum", Kind: "form", CarrierSupported: true},
 	}
 	// 追加战法库已启用的规则进白名单（因子 fac_ 与形态 pat_）。
 	// researchDir 为空（研究库未配置）时跳过，白名单退化为仅内置战法。
@@ -105,7 +111,7 @@ func (s *Server) knownStrategyList() []knownStrategyInfo {
 		if es, err := research.ListAppliedFactorRules(s.researchDir); err == nil {
 			for _, e := range es {
 				if e.Enabled {
-					list = append(list, knownStrategyInfo{ID: e.ID, Name: e.Name, Kind: "factor"})
+					list = append(list, knownStrategyInfo{ID: e.ID, Name: e.Name, Kind: "factor", CarrierSupported: true})
 				}
 			}
 		}
@@ -113,7 +119,7 @@ func (s *Server) knownStrategyList() []knownStrategyInfo {
 		if ps, err := research.ListAppliedPatternRules(s.researchDir); err == nil {
 			for _, p := range ps {
 				if p.Enabled {
-					list = append(list, knownStrategyInfo{ID: p.ID, Name: p.Name, Kind: "pattern"})
+					list = append(list, knownStrategyInfo{ID: p.ID, Name: p.Name, Kind: "pattern", CarrierSupported: true})
 				}
 			}
 		}
@@ -130,7 +136,7 @@ func (s *Server) knownStrategyList() []knownStrategyInfo {
 		}
 	}
 	if !hasFactorEntry {
-		list = append(list, knownStrategyInfo{ID: "factor", Name: "波动突破战法", Kind: "factor"})
+		list = append(list, knownStrategyInfo{ID: "factor", Name: "波动突破战法", Kind: "factor", CarrierSupported: true})
 	}
 	return list
 }

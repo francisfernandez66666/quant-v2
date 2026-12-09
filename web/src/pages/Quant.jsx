@@ -485,8 +485,15 @@ export default function Quant() {
       let list = []
       if (Array.isArray(c.known_strategies)) {
         list = c.known_strategies.map((x) => {
-          if (typeof x === 'string') return { id: x, name: x, kind: 'form' }
-          return { id: x.id, name: x.name || x.id, kind: x.kind || 'form' }
+          // W3 2026-12-09：carrier_supported 必须随归一化一起传下去，
+          // 否则徽章永远不出现（mapper 丢字段是最常见的假绿形状）。
+          if (typeof x === 'string') return { id: x, name: x, kind: 'form', carrier_supported: true }
+          return {
+            id: x.id,
+            name: x.name || x.id,
+            kind: x.kind || 'form',
+            carrier_supported: x.carrier_supported !== false,
+          }
         })
       }
       setStrategyList(list)
@@ -1376,7 +1383,17 @@ export default function Quant() {
           <div key={s.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '9px 4px', borderBottom: '1px solid #ededed' }}>
             {/* 战法名称+ID */}
             <div>
-              <div style={{ fontSize: 13, color: 'var(--app-text)' }}>{s.name}</div>
+              <div style={{ fontSize: 13, color: 'var(--app-text)' }}>
+                {s.name}
+                {s.carrier_supported === false && (
+                  <span data-testid="strategy-carrier-unsupported"
+                        title="载体（QMT 内置策略）未实现该战法：开关只影响云端模拟盘，盒上不会下单"
+                        style={{ marginLeft: 6, fontSize: 10, padding: '1px 5px',
+                                 borderRadius: 3, background: '#fff4e5', color: '#a15c00' }}>
+                    载体未支持
+                  </span>
+                )}
+              </div>
               <div style={{ fontFamily: 'monospace', fontSize: 11, color: 'var(--app-text-2)', marginTop: 2 }}>{s.id}</div>
             </div>
             {/* 金额输入+日预算分配输入+开关：单次金额、日预算上限、开关控制准入状态 */}

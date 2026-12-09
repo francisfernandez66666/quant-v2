@@ -170,11 +170,20 @@ class TestRuleLayerHasNoBareNumbers(unittest.TestCase):
 
     def test_signal_codes_cover_every_rule_kind(self):
         """A signal kind with no short code cannot be keyed, and a missing
-        key would silently drop the signal."""
+        key would silently drop the signal.
+
+        W1 2026-12-09: the four ported ladder rules emit their registered
+        RULES keys now, so every registered kind must have a production short
+        code. Iterate rules_ladder.RULES (NOT the sandbox copy _PORTED_RULES,
+        which is empty in this repo build and would make the check vacuous).
+        """
+        import rules_ladder
         kinds = ["pullback_buy", "take_profit", "take_profit_clear",
                  "stop_loss", "reduce_position"]
+        kinds = kinds + sorted(rules_ladder.RULES)
         for kind in kinds:
-            self.assertIn(kind, lex.PARAMS["signal_codes"])
+            self.assertIn(kind, lex.PARAMS["signal_codes"],
+                          "registered kind %s has no short code" % kind)
 
 
 # ---------------------------------------------------------------------------

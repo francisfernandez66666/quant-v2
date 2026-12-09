@@ -632,6 +632,48 @@ def ported_param_keys(source, name):
     return sorted(set(out))
 
 
+def gate_emitted_kinds_registered_src(name, source):
+    """§PATTERN-EMIT-KIND（W1 2026-12-09）：模块内 make_signal emit 的 kind
+    必须在该模块 RULES 表里注册。规则表注册的是规范名，函数体若 emit 载体别名，
+    make_signal 按 kind 直查 signal_codes 取不到就 return None——不报错、不计数、
+    不留 skip，规则"算得出、发不出"。本闸在装配期把它变成构建失败。
+
+    只判字符串字面量的第 3 个位置参数；动态 kind（如 params["break_down_kind"]）
+    不在此判，交给运行期白名单链。纯函数入口便于门禁塞雷验红。
+    """
+    import ast
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return False, "syntax_error:%s:%s" % (name, exc)
+    registered = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if "RULES" in targets and isinstance(node.value, ast.Dict):
+                for key in node.value.keys:
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                        registered.add(key.value)
+    if not registered:
+        return True, ""  # RULES = {} 的模块无 emit 可判
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        fname = fn.id if isinstance(fn, ast.Name) else (
+            fn.attr if isinstance(fn, ast.Attribute) else "")
+        if fname not in ("make_signal", "_f_emit_signal"):
+            continue
+        if len(node.args) < 3:
+            continue
+        kind = node.args[2]
+        if not (isinstance(kind, ast.Constant) and isinstance(kind.value, str)):
+            continue
+        if kind.value not in registered:
+            return False, "ported_emitted_kind_not_registered:%s:%s" % (name, kind.value)
+    return True, ""
+
+
 def assemble_pported(params):
     """Inline every ported module params asks for, and merge their RULES tables.
 
@@ -658,6 +700,11 @@ def assemble_pported(params):
             missing.append(name)
             continue
         table = ported_rules_table(source, name)
+        # §PATTERN-EMIT-KIND（W1）：emit 的 kind 必须是 RULES 注册名，否则
+        # make_signal 按 kind 查不到短码就静默 return None（规则算得出、发不出）。
+        emit_ok, emit_detail = gate_emitted_kinds_registered_src(name, source)
+        if not emit_ok:
+            raise ValueError(emit_detail)
         # 这一腿以前没有：构建器只验"模块到没到"，从不验"模块声明要的旋钮在不在 PARAMS"。
         # 11-04 的实际形态就是 rules_form 的代码进来了、它的 102 枚阈值一枚都没进来，
         # 于是产物里每条移植规则第一次被调用就 raise KeyError——装载自证（g7）看到的是

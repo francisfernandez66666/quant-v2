@@ -6090,6 +6090,31 @@ def run_round(ContextInfo, moment):
         _log("budget_gate rules_passed_but_no_budget=%d best_score=%.1f code=%s cash=%.0f reserve_floor=%.0f" % (
             int(bg.get("n", 0)), float(bg.get("best") or 0.0),
             str(bg.get("code") or "-"), float(cash_raw or 0.0), reserve))
+    # RULE-SHADOW-HITS (W2 2026-12-09): shadow ported rules are real signals that
+    # are deliberately not spent. One hourly line beside data_health names the
+    # kind and up to 6 short codes, so "the rule is still in shadow" is visible
+    # instead of a silent skip. Pure observation -- never feeds a gate.
+    sh = _STATE.get("shadow_hits") or {}
+    if sh.get("n") and sh.get("logged_key") != cov_key:
+        _STATE["shadow_hits"]["logged_key"] = cov_key
+        _log("rule_shadow_hits kind=%s n=%d codes=%s" % (
+            str(sh.get("kind") or "-"), int(sh.get("n", 0)),
+            ",".join((sh.get("codes") or [])[:6]) +
+            ("+N" if len(sh.get("codes") or []) > 6 else "")))
+        _STATE["shadow_hits"] = {}
+    # ROUND-ERRORS (W4): hourly one-line window counter, beside data_health.
+    # The daily verdict stays the log grep -- this counter resets on hot reload,
+    # so `since` is what tells a restart apart from a clean day.
+    er = _STATE.get("round_errors") or {}
+    if er.get("logged_key") != cov_key:
+        _STATE.setdefault("round_errors", {})["logged_key"] = cov_key
+        try:
+            sec = int(float(er.get("since") or 0)) % 86400
+            since = "%02d:%02d:%02d" % (sec // 3600, (sec % 3600) // 60, sec % 60)
+        except (TypeError, ValueError):
+            since = "-"
+        _log("round_errors total=%d since=%s last=%s" % (
+            int(er.get("total") or 0), since, str(er.get("last") or "-")))
     # PATTERN-TPOOL (2026-12-04, plan section 1.2 item 6): hourly one-line beside data_health -- proves on
     # the box that pattern strategies really took T-pool money. Only printed when at least one
     # order took the pool; "no line" means no pattern order this hour, not "feature missing"
@@ -6255,6 +6280,18 @@ def run_round(ContextInfo, moment):
                 if not _go_admitted(kind, rule_id=hit.get("rule_id")):
                     _mode = "switch_off"
             if _mode == "live" and _side == "sell":
+                # HOLD-ONLY-PORTED 2026-12-09: the builtin ladder's hold_only
+                # only covers its own four legs; ported sells (break_down /
+                # high_churn / good_news_fade / leader_decay) run through this
+                # loop instead. Without this gate the lock covers half the
+                # exits -- a locked position could still be sold by a ported
+                # rule. Check BEFORE the confirm window so a blocked leg does
+                # not leave sell_confirm_pending noise in the log.
+                _plan_ho = _tp_plan_of(day, symbol) or {}
+                if _plan_ho.get("hold_only"):
+                    summary["skipped"].append({"short": hit.get("short_code", ""),
+                                               "code": symbol, "reason": "hold_only"})
+                    continue
                 # 2026-11-27 (owner R4): ported sells ride the SAME window as
                 # the builtin sell ladder.
                 seen_kinds.add(kind)
@@ -6300,6 +6337,14 @@ def run_round(ContextInfo, moment):
                 # shadow/off: counted in the round summary, never sent. The
                 # >=5-day shadow window against the engine is the price of
                 # porting a re-calibrated threshold; spending during it is not.
+                if mode == "shadow":
+                    sh = _STATE.setdefault("shadow_hits", {"n": 0, "codes": []})
+                    sh["n"] = int(sh.get("n") or 0) + 1
+                    sh["kind"] = signal.get("kind") or sh.get("kind") or "-"
+                    codes = sh.setdefault("codes", [])
+                    code = str(signal.get("short_code") or "-")
+                    if code not in codes:
+                        codes.append(code)
                 summary["skipped"].append({"short": signal["short_code"],
                                            "reason": "rule_" + mode})
                 continue
@@ -6902,6 +6947,16 @@ def init(ContextInfo):
     _log("init version=%s params_digest=%s universe=%d" % (
         STRATEGY_VERSION, text_sha256(repr(sorted(PARAMS.items())))[:12],
         len(PARAMS.get("symbols") or [])))
+    # W4 2026-12-09: window counter needs a start stamp -- _STATE resets on
+    # every hot reload, so without `since` a fresh restart looks like "no
+    # errors today" to the operator. Never appended to the init receipt.
+    _STATE["round_errors"] = {"total": 0, "since": _now_ts(), "last": "-",
+                              "logged_key": ""}
+    # W3 2026-12-09: name the strategies the tab can enable but this carrier
+    # has no rule code for. Its own line -- the init receipt above is parsed
+    # by the updater at a fixed shape, do not extend it.
+    _log("carrier_unsupported=%s" % ",".join(
+        sorted(PARAMS.get("unmapped_strategies") or [])))
     counter_api = _fn("get_trade_detail_data")
     _log("counter_api=%s passorder_api=%s cancel_api=%s" % (
         bool(counter_api), bool(_fn("passorder")), bool(_fn("cancel"))))
@@ -6947,6 +7002,10 @@ def handlebar(ContextInfo):
     try:
         summary = run_round(ContextInfo, moment)
     except Exception as exc:
+        re_ = _STATE.setdefault("round_errors", {"total": 0, "since": _now_ts(),
+                                                "last": "-", "logged_key": ""})
+        re_["total"] = int(re_.get("total") or 0) + 1
+        re_["last"] = repr(exc)[:60]
         _log("round error swallowed: %s" % repr(exc)[:160])
         return
     if summary.get("placed") or summary.get("cancelled") or summary.get("reason"):

@@ -273,7 +273,7 @@ def rule_dragon(params, ctx, side_hint=""):
         total = scale
     if total < full_chain_min:                       # from dragon.go:207; brief/watch legs are ActionWatch in Go (GenerateSignal:293-306) -> no order
         return None
-    return make_signal(params, ctx, "dragon_breakout", "buy", buy_amount, price)
+    return make_signal(params, ctx, "dragon", "buy", buy_amount, price)
 
 
 # ---------------------------------------------------------------------------
@@ -524,7 +524,7 @@ def rule_dragon_return(params, ctx, side_hint=""):
 
     if total < tier_first:                                     # from dragon_return.go:206-208,509-531
         return None                                            # (first/main/accelerate all ActionBuy; below first -> nil)
-    return make_signal(params, ctx, "dragon_return_buy", "buy", buy_amount, price)
+    return make_signal(params, ctx, "dragon_return", "buy", buy_amount, price)
 
 
 # ---------------------------------------------------------------------------
@@ -643,7 +643,7 @@ def rule_double_bump(params, ctx, side_hint=""):
         total = scale
     if total < full_chain_min:                         # from double_bump.go:260; brief is ActionWatch (GenerateSignal:359-370) -> no order
         return None
-    return make_signal(params, ctx, "double_bump_buy", "buy", buy_amount, price)
+    return make_signal(params, ctx, "double_bump", "buy", buy_amount, price)
 
 
 # ---------------------------------------------------------------------------
@@ -777,7 +777,7 @@ def rule_leader_decay_v2(params, ctx, side_hint=""):
     qty = _num(ctx.get("position_qty"))                # Go emits sell for held names (GenerateSignal:202-209);
     if not qty:                                        # a non-held watch signal has no executable shape here
         return None
-    return make_signal(params, ctx, "leader_decay_sell", "sell", None, price, qty=qty)
+    return make_signal(params, ctx, "leader_decay_v2", "sell", None, price, qty=qty)
 
 
 # ---------------------------------------------------------------------------
@@ -919,10 +919,10 @@ LADDER_PARAM_KEYS = [
 # leader_decay is ported TWICE on this box: rules_form.py carries the version
 # taken from internal/strategies/leader_decay/leader_decay.go, this one was
 # derived together with shortbase's data feed. Both are registered -- the second
-# under its own kind and short code -- and both run in shadow. That is deliberate:
-# deleting one would throw away an independent reading of the same Go code
-# without ever comparing them, and the shadow window exists exactly to answer
-# "do these two agree, and with the engine".
+# under its own kind and short code. Armed state is decided by rule_arm, NOT by
+# this table: both leader_decay and leader_decay_v2 are live today (owner D5).
+# Do not read "registered" as "shadow" -- the old comment said both run in
+# shadow, which contradicted the baked rule_arm and misled the sell-leg audit.
 RULES = {
     "dragon": rule_dragon,
     "dragon_return": rule_dragon_return,

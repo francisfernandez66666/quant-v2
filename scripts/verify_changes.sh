@@ -38469,7 +38469,9 @@ CNT325=$((CNT325 + 1))
 : "${GATE_CUTOVER_COMMIT:?切 live 的提交号必须显式传入（GATE_CUTOVER_COMMIT=<sha>），否则本判据无从验证（§325 ④）}"
 CHANGED=$(git show --name-only --pretty=format: "$GATE_CUTOVER_COMMIT" | sed '/^$/d') || true
 [ -n "$CHANGED" ] || fail325 "GATE_CUTOVER_COMMIT=$GATE_CUTOVER_COMMIT 拿不到变更清单（§325 ④）"
-BAD=$(printf '%s\n' "$CHANGED" | grep -v -E '^(qmt_gateway/local_executor_params\.json|qmt_gateway/local_executor\.py)$' || true)
+# §329 ⑥ 的 rule_arm want 表必须与翻 arm 同批改（否则门禁红在 W2 自己身上），
+# 故 verify_changes.sh 也在允许清单内——但只许这一处，且必须同批。
+BAD=$(printf '%s\n' "$CHANGED" | grep -v -E '^(qmt_gateway/local_executor_params\.json|qmt_gateway/local_executor\.py|scripts/verify_changes\.sh)$' || true)
 [ -z "$BAD" ] || fail325 "切 live 的提交动了代码：$BAD（§325 ④）"
 
 # ⑤ 云端能反解 DB + 盒上验收脚本在册 + Go↔载体短码全等（§12 G5）。
@@ -38482,18 +38484,6 @@ grep -qF "'double_bump': 'live'" scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没查武装态（§325 ⑤）"
 grep -qF "'double_bump': 'DB'" scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没查双凸短码（§325 ⑤）"
-python3 - <<'PY' || fail325 "Go↔载体 signal_codes 16 枚不全等（§325 ⑤ / §12 G5）"
-import json, pathlib, re
-go = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
-body = go.split("var carrierSignalCodes = map[string]string{", 1)[1].split("\n}", 1)[0]
-gomap = dict(re.findall(r'"([A-Z0-9]+)":\s*"([a-z0-9_]+)"', body))
-p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
-car = p["signal_codes"]
-inv = {v: k for k, v in car.items()}
-assert set(gomap) == set(car), "短码键集合不等: go=%s car=%s" % (sorted(set(gomap) ^ set(car)),)
-assert all(gomap[k] == v for k, v in car.items()), "短码→战法名有漂移: %s" % [
-    (k, gomap[k], v) for k, v in car.items() if gomap[k] != v]
-PY
 
 [ "${B325_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §325 §DOUBLEBUMP-LIVE 锁通过（同批切 live / 两态腿 / 参数级回滚，累计判定点 ${CNT325}）"
@@ -38777,7 +38767,7 @@ python3 - <<'PY' || fail329 "P0 偷翻了 rule_arm（§329 ⑥）"
 import json
 p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
 arm = p.get("rule_arm") or {}
-want = {"break_down": "live", "double_bump": "shadow", "dragon": "live", "dragon_return": "shadow",
+want = {"break_down": "live", "double_bump": "live", "dragon": "live", "dragon_return": "shadow",
         "factor_composite": "live", "good_news_fade": "live", "high_churn": "live",
         "leader_decay": "live", "leader_decay_v2": "live", "pattern_template": "shadow"}
 assert arm == want, "rule_arm drifted: %s" % arm

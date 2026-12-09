@@ -36,11 +36,13 @@ def base_params():
         "pct_scale": 100.0,
         "lot_size": 100,
         "symbol_head_len": 6,
+        # 生产真值短码（local_executor_params.json signal_codes），不再自造别名：
+        # alias 夹具曾让 emit 名错误在用例里显示通过（§324 / PLAN E19）。
         "signal_codes": {
-            "dragon_breakout": "DB",
-            "dragon_return_buy": "DR",
-            "double_bump_buy": "BB",
-            "leader_decay_sell": "LD",
+            "dragon": "D",
+            "dragon_return": "DR",
+            "double_bump": "DB",
+            "leader_decay_v2": "LD1",
         },
         "ladder_buy_amount": 20000.0,
         # dragon（internal/strategies/dragon/dragon.go）
@@ -196,11 +198,11 @@ def test_dragon_hit_full_chain():
     # F1=27.3(27+0.3) F2=25 F3=20 F4=25 => 97.3 >= 60 -> full_chain 买入
     sig = rules_ladder.rule_dragon(base_params(), dragon_ctx())
     assert sig is not None
-    assert sig["kind"] == "dragon_breakout"
+    assert sig["kind"] == "dragon"
     assert sig["side"] == "buy"
     assert sig["symbol"] == "600123.SH"
     assert sig["qty"] == 1800            # 20000/11 向下取整到百股
-    assert sig["short_code"] == "DB600123"
+    assert sig["short_code"] == "D600123"
 
 
 def test_dragon_no_hit_weak_tape():
@@ -259,7 +261,7 @@ def test_dragon_return_hit_go_fixture():
     # Go: 25 + 21(8+5+8) + 12(5+2+5) + 7(5+2) = 65 >= 60 -> first 档买入
     sig = rules_ladder.rule_dragon_return(base_params(), dr_readout_ctx())
     assert sig is not None
-    assert sig["kind"] == "dragon_return_buy"
+    assert sig["kind"] == "dragon_return"
     assert sig["side"] == "buy"
     assert sig["qty"] == 1600            # 20000/12 取整到百股
     assert sig["short_code"] == "DR000456"
@@ -363,10 +365,10 @@ def test_double_bump_hit_two_waves():
     # vol 40 + adjust 30 + ma 30 = 100 >= 60 -> full_chain 买入
     sig = rules_ladder.rule_double_bump(base_params(), db_ctx())
     assert sig is not None
-    assert sig["kind"] == "double_bump_buy"
+    assert sig["kind"] == "double_bump"
     assert sig["side"] == "buy"
     assert sig["qty"] == 1800            # 20000/10.9 取整到百股
-    assert sig["short_code"] == "BB600789"
+    assert sig["short_code"] == "DB600789"
 
 
 def test_double_bump_no_hit_without_second_wave():
@@ -435,10 +437,10 @@ def test_leader_decay_hit_sell():
     # board 18 + weakness min(20+15+10,40)=40 + retreat 30 = 88 >= 65 -> 卖出
     sig = rules_ladder.rule_leader_decay_v2(base_params(), ld_ctx())
     assert sig is not None
-    assert sig["kind"] == "leader_decay_sell"
+    assert sig["kind"] == "leader_decay_v2"
     assert sig["side"] == "sell"
     assert sig["qty"] == 700
-    assert sig["short_code"] == "LD001234"
+    assert sig["short_code"] == "LD1001234"
 
 
 def test_leader_decay_still_sealed_blocks():
@@ -529,6 +531,34 @@ def test_rule_signatures_carry_side_hint():
         params = list(spec.parameters)
         assert params[:3] == ["params", "ctx", "side_hint"]
         assert spec.parameters["side_hint"].default == ""
+
+
+def test_emitted_kind_is_the_registered_kind():
+    """W1 2026-12-09: every ported rule emits a registered RULES key and a
+    production short code derived from that key. A carrier-style alias that
+    is absent from signal_codes would silently drop the signal."""
+    cases = (
+        (rules_ladder.rule_dragon, dragon_ctx()),
+        (rules_ladder.rule_dragon_return, dr_readout_ctx()),
+        (rules_ladder.rule_double_bump, db_ctx()),
+        (rules_ladder.rule_leader_decay_v2, ld_ctx()),
+    )
+    codes = base_params()["signal_codes"]
+    for fn, ctx in cases:
+        sig = fn(base_params(), ctx)
+        assert sig is not None, fn.__name__
+        kind = sig["kind"]
+        assert kind in rules_ladder.RULES, (fn.__name__, kind)
+        assert kind in codes, (fn.__name__, kind, "no production short code")
+        assert sig["short_code"].startswith(codes[kind]), (
+            fn.__name__, sig["short_code"], codes[kind])
+
+
+def test_registered_kind_always_has_short_code():
+    """W1 2026-12-09: no registered ported kind may lack a short code."""
+    codes = base_params()["signal_codes"]
+    for kind in rules_ladder.RULES:
+        assert codes.get(kind), "registered kind %s has no short code" % kind
 
 
 if __name__ == "__main__":
