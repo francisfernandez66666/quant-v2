@@ -36,9 +36,11 @@ case "$SRC" in
     ;;
 esac
 
-# ② 最后一条投递记录（判「盒上这份确实是当前版本且已被客户端接受」）。
+# ② 投递记录（判「盒上这份确实是当前版本且已被客户端接受」）。
+# 2026-12-09 实跑修正：最后一条可能是同版本同 sha 的 `up_to_date` 空跑（acked=False），
+# 不能拿它冒充「客户端没 ACK」；只有同版本同 sha 的上一笔真投递 ACK 才算接受。
 RUN="$(bash "$ROOT/scripts/win_remote_exec.sh" exec \
-  "if (Test-Path -LiteralPath '$STATE') { \$d = Get-Content -LiteralPath '$STATE' -Raw | ConvertFrom-Json; \$r = \$d.runs[-1]; Write-Output ('LAST_STATUS=' + \$r.status); Write-Output ('LAST_VERSION=' + \$r.version); Write-Output ('LAST_ACKED=' + \$r.acked); Write-Output ('LAST_AT=' + \$r.at) } else { 'STATE_MISSING' }")" \
+  "if (Test-Path -LiteralPath '$STATE') { \$d = Get-Content -LiteralPath '$STATE' -Raw | ConvertFrom-Json; \$r = \$d.runs[-1]; Write-Output ('LAST_STATUS=' + \$r.status); Write-Output ('LAST_VERSION=' + \$r.version); Write-Output ('LAST_ACKED=' + \$r.acked); Write-Output ('LAST_REASON=' + \$r.reason); Write-Output ('LAST_AT=' + \$r.at); \$a = \$null; if (\$r.acked -eq \$true) { \$a = \$r } elseif (\$r.reason -eq 'up_to_date') { for (\$i = \$d.runs.Count - 2; \$i -ge 0; \$i--) { \$q = \$d.runs[\$i]; if (\$q.acked -eq \$true -and \$q.status -eq 'OK' -and \$q.version -eq \$r.version -and \$q.sha256 -eq \$r.sha256) { \$a = \$q; break } } }; if (\$null -eq \$a) { Write-Output 'ACKED_STATUS=-' } else { Write-Output ('ACKED_STATUS=' + \$a.status); Write-Output ('ACKED_VERSION=' + \$a.version); Write-Output ('ACKED_AT=' + \$a.at) } } else { 'STATE_MISSING' }")" \
   || RUN='STATE_UNREACHABLE'
 case "$RUN" in
   STATE_UNREACHABLE) bad reason=carrier_state_unreachable "读不到 carrier_state.json" ;;
@@ -46,7 +48,12 @@ case "$RUN" in
   *)
     echo "$RUN" | sed 's/^/  /'
     printf '%s\n' "$RUN" | grep -qF -- 'LAST_STATUS=OK' || bad reason=last_run_not_ok "最后一次投递不是 OK"
-    printf '%s\n' "$RUN" | grep -qF -- 'LAST_ACKED=True' || bad reason=last_run_not_acked "客户端没有 ACK"
+    printf '%s\n' "$RUN" | grep -qF -- 'ACKED_STATUS=OK' \
+      || bad reason=last_run_not_acked "同版本同 sha 的投递没有客户端 ACK"
+    LAST_V="$(printf '%s\n' "$RUN" | sed -n 's/^LAST_VERSION=//p' | tail -1)"
+    ACK_V="$(printf '%s\n' "$RUN" | sed -n 's/^ACKED_VERSION=//p' | tail -1)"
+    { test -n "$LAST_V" && test "$LAST_V" = "$ACK_V"; } \
+      || bad reason=acked_version_mismatch "ACK 版本与最新投递不同（LAST=$LAST_V ACKED=$ACK_V）"
     ;;
 esac
 

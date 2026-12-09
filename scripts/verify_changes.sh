@@ -38484,6 +38484,12 @@ grep -qF "'double_bump': 'live'" scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没查武装态（§325 ⑤）"
 grep -qF "'double_bump': 'DB'" scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没查双凸短码（§325 ⑤）"
+# 2026-12-09 实跑修正：最后一条可能是同版本同 sha 的 up_to_date 空跑（acked=False），
+# 脚本必须找「同版本同 sha 的上一笔真 ACK」，否则会把正常空跑误判成没 ACK。
+grep -qF 'ACKED_STATUS=OK' scripts/verify_pattern_buy_box_20261209.sh \
+	|| fail325 "盒上验收脚本没按同版本 ACK 判据（会把 up_to_date 空跑误判）（§325 ⑤）"
+grep -qF 'ACKED_VERSION=' scripts/verify_pattern_buy_box_20261209.sh \
+	|| fail325 "盒上验收脚本没核对 ACK 版本（§325 ⑤）"
 
 [ "${B325_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §325 §DOUBLEBUMP-LIVE 锁通过（同批切 live / 两态腿 / 参数级回滚，累计判定点 ${CNT325}）"
@@ -38615,6 +38621,12 @@ grep -qF 'round error swallowed' scripts/verify_tpleg_box_20261209.sh \
 	|| fail327 "验收脚本没查异常行（§327 ⑤）"
 grep -qF 'round_errors total=' scripts/verify_tpleg_box_20261209.sh \
 	|| fail327 "验收脚本没查 round_errors 读数（§327 ⑤）"
+# 2026-12-09 实跑修正：载体 _log 带 `[local_strategy]` 前缀，判据不能钉行首；
+# 但必须锁「独立行」——不许把 carrier_unsupported 拼进 init 回执行。
+grep -qF 'UNSUPPORTED=carrier_unsupported=n_shape' scripts/verify_tpleg_box_20261209.sh \
+	|| fail327 "验收脚本没查 carrier_unsupported 独立行（§327 ⑤）"
+grep -qF "Contains('init version=')" scripts/verify_tpleg_box_20261209.sh \
+	|| fail327 "验收脚本没排除把 carrier_unsupported 拼进 init 行（§327 ⑤）"
 
 [ "${B327_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §327 §TPLEG-ORDER 锁通过（顺序 / 可观测 / 盒上验收，累计判定点 ${CNT327}）"

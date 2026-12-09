@@ -561,5 +561,28 @@ def test_registered_kind_always_has_short_code():
         assert codes.get(kind), "registered kind %s has no short code" % kind
 
 
+def test_emitted_kind_gate_catches_old_names():
+    """W1 2026-12-09: the assembly-time gate must reject carrier-style names.
+
+    This is the behaviour leg for §324 ④: if the gate ever degrades to a
+    tautology, feeding it the old emit name must return ok=False.
+    """
+    import importlib.util
+
+    repo_root = os.path.dirname(_GATEWAY_DIR)
+    path = os.path.join(repo_root, "scripts", "build_local_executor.py")
+    spec = importlib.util.spec_from_file_location("build_local_executor_probe", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    bad = ('RULES = {"dragon": rule_dragon}\n\n'
+           'def rule_dragon(p, c, s=""):\n'
+           '    return make_signal(p, c, "dragon_breakout", "buy", 1, 1)\n')
+    ok, why = mod.gate_emitted_kinds_registered_src("probe", bad)
+    assert not ok and "dragon_breakout" in why, (ok, why)
+    good = bad.replace('"dragon_breakout"', '"dragon"')
+    ok2, why2 = mod.gate_emitted_kinds_registered_src("probe", good)
+    assert ok2, why2
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
