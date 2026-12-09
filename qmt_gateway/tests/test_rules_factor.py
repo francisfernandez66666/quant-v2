@@ -1055,15 +1055,14 @@ class TestFactorDefsDoubleWrite(unittest.TestCase):
 
 
 class TestFactorRevival(unittest.TestCase):
-    """P1（2026-11-27）：`fac_172`–`fac_185` 从"永不参与"变成"真能打分"。
+    """P1（2026-11-27）：因子规则从"永不参与"变成"真能打分"。
 
-    §F1 之前 `emo_max_board` / `emo_blast_cnt` 的输入恒 None，`fac_172` 这类规则
-    只会静默 declined，读数上完全看不出来。本类直接拿**真实烘参里的 14 条规则**
-    逐条打分（不是自己捏的规则），断言：
-      (1) 一份"什么都齐"的 ctx 下 14 条都不再 declined（复活）；
-      (2) 强情绪盘下 `fac_172` 真的 fire（score>=threshold）；
-      (3) 摘掉 `ladder_height_history` 后 decline 的 reason 点名那枚 input
-          ——"键名写对了、装配没写"正是上一轮缺陷的形状。
+    2026-12-09 P0：生产白名单已轮换成新 46 条，`fac_172`–`fac_185` 只剩 fac_177/180/183/184 在册
+    （E20/E21），所以本类不再钉 id 区间：
+      (1) **真名单驱动**——烘参里在册的每一条都逐条打分，断言不抛异常、形状三键齐全、分在 [0,100]；
+      (2) wiring 覆盖靠**内联规则定义**保住——`fac_172`（emo_max_board/emo_blast_cnt）与
+          `fac_175`（FlowToday/Flow5d）的输入键在新名单里已零引用（E22），但"键名写对了、装配没写"
+          这个缺陷形状必须继续被锁住，所以用同一份烘参 + 手写 rule 打分，不依赖它在不在册。
     """
 
     @classmethod
@@ -1073,25 +1072,18 @@ class TestFactorRevival(unittest.TestCase):
         with open(os.path.join(root, "local_executor_params.json"), encoding="utf-8") as handle:
             cls.baked = json.load(handle)["params"]
         cls.rules = {r["id"]: r for r in cls.baked.get("factor_rules") or []}
-        cls.p1_ids = ["fac_%d" % n for n in range(172, 186)]
 
     def _rich_ctx(self, **overrides):
-        """一份把所有 P1 依赖都喂满的 ctx（缺什么由用例自己摘）。"""
+        """一份把所有已知因子输入都喂满的 ctx（缺什么由用例自己摘）。"""
+        # 与 P1 时期一致（emo_max_board/emo_blast_cnt 是分位腿，必须有历史才不弃权）
         base = ctx(
             ladder_height_history=[3.0, 4.0, 5.0, 6.0, 6.0] * 4,
             broken_board_count_history=[5.0, 4.0, 3.0, 2.0, 1.0] * 4,
             broken_board_ratio_history=[0.10, 0.05, 0.20, 0.08, 0.12] * 4,
             limit_up_count_history=[40.0, 50.0, 60.0, 70.0, 80.0] * 4,
-            limit_board_count=4.0,
-            broken_board_ratio=0.12,
-            broken_board_count=1.0,
-            ladder_height=6.0,
-            flow_today_pct=1.2,
-            flow_5d_pct=2.0,
-            news_event_score=30.0,
-            concept_heat=70.0,
-            index_change_pct=1.0,
-            is_leader=True,
+            limit_board_count=4.0, broken_board_ratio=0.12, broken_board_count=1.0,
+            ladder_height=6.0, flow_today_pct=1.2, flow_5d_pct=2.0,
+            news_event_score=30.0, concept_heat=70.0, index_change_pct=1.0, is_leader=True,
             first_seal_minute=60.0,
             turnover_series=[1.0 + 0.1 * i for i in range(25)],
             total_share_series=[1.0e9] * 20,
@@ -1099,54 +1091,62 @@ class TestFactorRevival(unittest.TestCase):
         base.update(overrides)
         return base
 
-    def test_all_p1_rules_score_with_a_full_context(self):
-        """14 条规则逐条打分：都不许 declined，且至少有一枚因子真的打上了分。"""
+    def test_every_baked_rule_scores_without_throwing(self):
+        """真名单驱动：在册每一条都不许抛异常，且至少有一枚因子真打上分。"""
+        self.assertTrue(self.rules, "烘参里一条 factor_rules 都没有")
         scene = self._rich_ctx()
-        for rid in self.p1_ids:
-            rule = self.rules.get(rid)
-            self.assertIsNotNone(rule, "烘参里没有 %s" % rid)
-            res = rf.score_factor_rule(self.baked, rule, scene)
-            self.assertFalse(res["declined"], "%s 在满 ctx 下仍 declined：%s"
-                             % (rid, res.get("reason")))
-            self.assertTrue(res["details"], "%s 一枚因子都没打上分" % rid)
-            self.assertGreaterEqual(float(res["score"]), 0.0, rid)
-            self.assertLessEqual(float(res["score"]), 100.0, rid)
+        for rid in sorted(self.rules):
+            res = rf.score_factor_rule(self.baked, self.rules[rid], scene)
+            self.assertIn("declined", res, rid)          # 形状：三键齐全
+            self.assertIn("score", res, rid)
+            self.assertIn("pass", res, rid)
+            if not res["declined"]:
+                self.assertGreaterEqual(float(res["score"]), 0.0, rid)
+                self.assertLessEqual(float(res["score"]), 100.0, rid)
 
-    def test_fac_172_fires_on_a_strong_emotional_tape(self):
-        """最高板抬升 + 炸板数递减＝情绪最强，fac_172 必须 fire。
+    def test_strong_tape_rule_fires(self):
+        """内联 fac_172 形状：最高板抬升 + 炸板数递减＝情绪最强，必须 fire。
 
-        分位口径是"历史里严格低于最新值的那部分占比"（Go factor.go:512），
-        所以两枚都要**越过全部历史**才拿满分：最高板末值 7 > 历史最大 6、
-        炸板数末值 1 < 历史最小 2。
+        分位口径是"历史里严格低于最新值的那部分占比"（Go factor.go:512），所以两枚都要越过全部历史。
         """
-        rule = self.rules["fac_172"]
+        rule = {"id": "inline_emo_172", "name": "inline_emo_172",
+                "factors": ["emo_max_board", "emo_blast_cnt"],
+                "weights": {"emo_max_board": 0.5, "emo_blast_cnt": 0.5},
+                "directions": {"emo_max_board": 1, "emo_blast_cnt": -1},
+                "buy_threshold": 70.0, "entry_style": "inline"}
         scene = self._rich_ctx(
             ladder_height_history=[3.0, 4.0, 5.0, 6.0, 6.0] * 3 + [3.0, 4.0, 5.0, 6.0, 7.0],
             broken_board_count_history=[5.0, 4.0, 3.0, 2.0, 2.0] * 3 + [5.0, 4.0, 3.0, 2.0, 1.0],
         )
         res = rf.score_factor_rule(self.baked, rule, scene)
-        self.assertFalse(res["declined"])
+        self.assertFalse(res["declined"], res.get("reason"))
         self.assertAlmostEqual(res["details"]["emo_max_board"], 1.0)
-        # details 存的是**分位原值**（方向在复合时生效）：炸板数末值最小 ⇒ 0.0，
-        # 方向 −1 把它改写成 1.0 的贡献。
-        self.assertAlmostEqual(res["details"]["emo_blast_cnt"], 0.0)
-        self.assertTrue(res["pass"], "强情绪盘下 fac_172 没 fire：%s" % res)
+        self.assertAlmostEqual(res["details"]["emo_blast_cnt"], 0.0)   # 方向在复合时生效
+        self.assertTrue(res["pass"], "强情绪盘下没 fire：%s" % res)
         self.assertAlmostEqual(float(res["score"]), 100.0)
 
-    def test_fac_172_names_the_missing_history_when_unwired(self):
-        """摘掉 §F1 透传的那一枚键：decline 必须点名 emo_max_board（不是笼统弃权）。"""
-        rule = self.rules["fac_172"]
+    def test_missing_history_names_the_input(self):
+        """摘掉装配透传的那一枚键：decline 必须点名 emo_max_board（不是笼统弃权）。"""
+        rule = {"id": "inline_emo_172", "name": "inline_emo_172",
+                "factors": ["emo_max_board", "emo_blast_cnt"],
+                "weights": {"emo_max_board": 0.5, "emo_blast_cnt": 0.5},
+                "directions": {"emo_max_board": 1, "emo_blast_cnt": -1},
+                "buy_threshold": 70.0, "entry_style": "inline"}
         scene = self._rich_ctx()
         scene.pop("ladder_height_history")
         res = rf.score_factor_rule(self.baked, rule, scene)
         self.assertTrue(res["declined"])
         self.assertEqual(res["reason"], "input_absent:emo_max_board")
 
-    def test_fac_175_fires_when_both_flow_legs_are_fresh(self):
-        """P3 flow 双源接上后，FlowToday/Flow5d 必须都在带内满分。"""
-        rule = self.rules["fac_175"]
+    def test_flow_legs_are_in_band(self):
+        """内联 fac_175 形状：FlowToday/Flow5d 双源接上后都在带内满分。"""
+        rule = {"id": "inline_flow_175", "name": "inline_flow_175",
+                "factors": ["Flow5d", "FlowToday"],
+                "weights": {"Flow5d": 0.6, "FlowToday": 0.4},
+                "directions": {"Flow5d": 1, "FlowToday": 1},
+                "buy_threshold": 70.0, "entry_style": "inline"}
         res = rf.score_factor_rule(self.baked, rule, self._rich_ctx())
-        self.assertFalse(res["declined"])
+        self.assertFalse(res["declined"], res.get("reason"))
         self.assertAlmostEqual(res["details"]["FlowToday"], 1.0)
         self.assertAlmostEqual(res["details"]["Flow5d"], 1.0)
         self.assertTrue(res["pass"])

@@ -1,39 +1,57 @@
 {
   "_comment": "\u91cf\u5316\u4ea4\u6613 tab \u6218\u6cd5\u5f00\u5173 + \u5df2\u5ba1\u6279\u56e0\u5b50\u89c4\u5219\u7684\u73b0\u7f51\u5feb\u7167\u3002params \u7684 enabled_strategies/factor_rules \u7531\u672c\u6587\u4ef6\u6d3e\u751f\uff1b\u6539\u5f00\u5173\u5fc5\u987b\u91cd\u8dd1 scripts/sync_strategy_switches.py\uff0c\u4e0d\u8981\u5728 params \u91cc\u624b\u6539\u3002",
-  "captured_at": "2026-11-27T10:55:02+08:00",
+  "captured_at": "2026-12-09T17:17:32+08:00",
   "source": "gz auth.json+applied_factors.json (carrier_hot_reload_gz)",
   "enabled_strategies": [
     "dragon",
+    "double_bump",
     "n_shape",
     "fac_118",
     "fac_117",
     "fac_136",
+    "fac_135",
+    "fac_134",
+    "fac_133",
+    "fac_130",
     "fac_131",
+    "fac_129",
     "fac_137",
     "fac_123",
     "fac_150",
-    "fac_153",
-    "fac_154",
     "fac_155",
     "fac_157",
-    "fac_156",
-    "fac_160",
     "fac_163",
-    "fac_162",
-    "fac_172",
-    "fac_173",
-    "fac_174",
-    "fac_175",
-    "fac_176",
     "fac_177",
-    "fac_178",
-    "fac_179",
     "fac_180",
-    "fac_181",
-    "fac_182",
     "fac_183",
     "fac_184",
-    "fac_185"
+    "fac_115",
+    "fac_116",
+    "fac_119",
+    "fac_121",
+    "fac_124",
+    "fac_128",
+    "fac_139",
+    "fac_140",
+    "fac_141",
+    "fac_142",
+    "fac_143",
+    "fac_144",
+    "fac_149",
+    "fac_151",
+    "fac_152",
+    "fac_158",
+    "fac_161",
+    "fac_164",
+    "fac_165",
+    "fac_166",
+    "fac_167",
+    "fac_168",
+    "fac_169",
+    "fac_170",
+    "fac_171",
+    "fac_192",
+    "fac_193"
   ],
   "factor_rules": [
     {
@@ -41,7 +59,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#118",
       "enabled": true,
       "candidate_id": 118,
-      "applied_at": "2026-09-22 14:27:02",
+      "applied_at": "2026-11-29 12:49:56",
       "factors": [
         "VMIN10",
         "VSTD20"
@@ -58,18 +76,19 @@
       "entry_style": "left",
       "horizon": 10,
       "ir": 1.35320342492775,
-      "excess": 0.0014130140513282624,
+      "excess": 0.000586009688600862,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
-      "cum_return": 0
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
     },
     {
       "id": "fac_117",
       "name": "\u56e0\u5b50\u6218\u6cd5#117",
       "enabled": true,
       "candidate_id": 117,
-      "applied_at": "2026-09-22 14:27:06",
+      "applied_at": "2026-11-29 12:49:53",
       "factors": [
         "VSTD20"
       ],
@@ -83,18 +102,19 @@
       "entry_style": "unclassified",
       "horizon": 10,
       "ir": 1.342697965127352,
-      "excess": 0.006453593046222632,
+      "excess": 0.004567304245178407,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
-      "cum_return": 0
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
     },
     {
       "id": "fac_136",
       "name": "\u56e0\u5b50\u6218\u6cd5#136",
       "enabled": true,
       "candidate_id": 136,
-      "applied_at": "2026-09-28 09:33:22",
+      "applied_at": "2026-11-29 12:50:58",
       "factors": [
         "VSTD20",
         "BBI",
@@ -129,7 +149,177 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0.9883016762331999,
-      "excess": 0,
+      "excess": 0.0032420559543379834,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_135",
+      "name": "\u56e0\u5b50\u6218\u6cd5#135",
+      "enabled": true,
+      "candidate_id": 135,
+      "applied_at": "2026-11-29 12:50:49",
+      "factors": [
+        "VSTD20",
+        "BBI",
+        "VolSurge5",
+        "Mom60",
+        "TurnoverStd20",
+        "VMA10",
+        "VMIN10",
+        "GrossMargin"
+      ],
+      "weights": {
+        "BBI": 0.31947022992716595,
+        "GrossMargin": 0.07761516538239438,
+        "Mom60": 0.07761516538239438,
+        "TurnoverStd20": 0.07761516538239438,
+        "VMA10": 0.07761516538239438,
+        "VMIN10": 0.07761516538239438,
+        "VSTD20": 0.21483877777846766,
+        "VolSurge5": 0.07761516538239438
+      },
+      "directions": {
+        "BBI": -1,
+        "GrossMargin": -1,
+        "Mom60": -1,
+        "TurnoverStd20": -1,
+        "VMA10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.973506950935705,
+      "excess": 0.003011309826379523,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_134",
+      "name": "\u56e0\u5b50\u6218\u6cd5#134",
+      "enabled": true,
+      "candidate_id": 134,
+      "applied_at": "2026-11-29 12:50:41",
+      "factors": [
+        "VSTD20",
+        "BBI",
+        "VMIN10",
+        "Brk60"
+      ],
+      "weights": {
+        "BBI": 0.4953047616529011,
+        "Brk60": 0.06265451568737804,
+        "VMIN10": 0.17578241635396527,
+        "VSTD20": 0.2662583063057556
+      },
+      "directions": {
+        "BBI": -1,
+        "Brk60": -1,
+        "VMIN10": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.8447210571584437,
+      "excess": 0.00030459868268060394,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_133",
+      "name": "\u56e0\u5b50\u6218\u6cd5#133",
+      "enabled": true,
+      "candidate_id": 133,
+      "applied_at": "2026-11-29 12:50:39",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "VMIN10",
+        "Mom60",
+        "TurnoverStd20",
+        "Mom5",
+        "DebtToAssets"
+      ],
+      "weights": {
+        "DebtToAssets": 0.3124143058014937,
+        "Mom5": 0.07055924125672215,
+        "Mom60": 0.07055924125672215,
+        "STOA": 0.07055924125672215,
+        "TurnoverStd20": 0.07055924125672215,
+        "VMIN10": 0.07055924125672215,
+        "VSTD20": 0.20213811435225765,
+        "VolSurge5": 0.13265137356263765
+      },
+      "directions": {
+        "DebtToAssets": -1,
+        "Mom5": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9589724403966344,
+      "excess": 0.0036134061989389035,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_130",
+      "name": "\u56e0\u5b50\u6218\u6cd5#130",
+      "enabled": true,
+      "candidate_id": 130,
+      "applied_at": "2026-11-29 12:50:28",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VMIN10",
+        "VolSurge5",
+        "VMAX10",
+        "Brk60"
+      ],
+      "weights": {
+        "Brk60": 0.11498543019613985,
+        "STOA": 0.11498543019613985,
+        "VMAX10": 0.11498543019613985,
+        "VMIN10": 0.08986571311549114,
+        "VSTD20": 0.2758040528684611,
+        "VolSurge5": 0.2893739434276284
+      },
+      "directions": {
+        "Brk60": -1,
+        "STOA": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9114042448443644,
+      "excess": 0.0021684725853228634,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -141,7 +331,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#131",
       "enabled": true,
       "candidate_id": 131,
-      "applied_at": "2026-09-28 09:34:17",
+      "applied_at": "2026-11-29 12:50:30",
       "factors": [
         "STOA",
         "VSTD20",
@@ -170,7 +360,39 @@
       "entry_style": "unclassified",
       "horizon": 10,
       "ir": 0.9937341097234296,
-      "excess": 0.0011728339269175402,
+      "excess": 0.0009614183100306396,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_129",
+      "name": "\u56e0\u5b50\u6218\u6cd5#129",
+      "enabled": true,
+      "candidate_id": 129,
+      "applied_at": "2026-11-29 12:50:24",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5"
+      ],
+      "weights": {
+        "STOA": 0.20508111417202327,
+        "VSTD20": 0.48882767064585253,
+        "VolSurge5": 0.3060912151821243
+      },
+      "directions": {
+        "STOA": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9076483435382446,
+      "excess": 0.0019227012565282819,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -182,7 +404,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#137",
       "enabled": true,
       "candidate_id": 137,
-      "applied_at": "2026-09-30 09:59:05",
+      "applied_at": "2026-11-29 12:51:01",
       "factors": [
         "VSTD20",
         "BBI",
@@ -217,7 +439,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0.9894890315198249,
-      "excess": 0.0007514196798304429,
+      "excess": 0.0006281064869881703,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -229,7 +451,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#123",
       "enabled": true,
       "candidate_id": 123,
-      "applied_at": "2026-10-01 22:25:55",
+      "applied_at": "2026-11-29 12:50:07",
       "factors": [
         "VSTD20",
         "STOA",
@@ -264,7 +486,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0.9758609700234222,
-      "excess": 0.005926915018044505,
+      "excess": 0.006071627767457143,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -276,7 +498,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#150",
       "enabled": true,
       "candidate_id": 150,
-      "applied_at": "2026-10-22 09:35:52",
+      "applied_at": "2026-11-29 12:51:40",
       "factors": [
         "VSTD20",
         "STOA",
@@ -311,80 +533,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 1.017681212982167,
-      "excess": 0.0011694998049495958,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_153",
-      "name": "\u56e0\u5b50\u6218\u6cd5#153",
-      "enabled": true,
-      "candidate_id": 153,
-      "applied_at": "2026-10-23 09:45:25",
-      "factors": [
-        "VMIN10",
-        "VSTD20",
-        "VMAX10"
-      ],
-      "weights": {
-        "VMAX10": 0.21664456007890354,
-        "VMIN10": 0.4421317552630684,
-        "VSTD20": 0.34122368465802805
-      },
-      "directions": {
-        "VMAX10": -1,
-        "VMIN10": -1,
-        "VSTD20": -1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 10,
-      "ir": 1.3470116712681393,
-      "excess": 0.0005703475750753782,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_154",
-      "name": "\u56e0\u5b50\u6218\u6cd5#154",
-      "enabled": true,
-      "candidate_id": 154,
-      "applied_at": "2026-10-25 19:13:20",
-      "factors": [
-        "VSTD20",
-        "BBI",
-        "VMIN10",
-        "Brk60",
-        "DebtToAssets",
-        "lu_board3"
-      ],
-      "weights": {
-        "BBI": 0.20965691067779363,
-        "Brk60": 0.044552093519031125,
-        "DebtToAssets": 0,
-        "VMIN10": 0.13103556917362102,
-        "VSTD20": 0.13103556917362102,
-        "lu_board3": 0.4837198574559332
-      },
-      "directions": {
-        "BBI": -1,
-        "Brk60": -1,
-        "DebtToAssets": -1,
-        "VMIN10": -1,
-        "VSTD20": -1,
-        "lu_board3": -1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0.8650337803051504,
-      "excess": 0,
+      "excess": 0.0004220172506999756,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -396,7 +545,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#155",
       "enabled": true,
       "candidate_id": 155,
-      "applied_at": "2026-10-28 10:06:07",
+      "applied_at": "2026-11-29 12:51:54",
       "factors": [
         "VSTD20",
         "BBI",
@@ -419,7 +568,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0.8570858151519516,
-      "excess": 0.004742718945952542,
+      "excess": 0.00473051743532297,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -431,7 +580,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#157",
       "enabled": true,
       "candidate_id": 157,
-      "applied_at": "2026-11-02 20:53:09",
+      "applied_at": "2026-11-29 12:51:58",
       "factors": [
         "VSTD20",
         "BBI",
@@ -451,77 +600,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0.8507520381105635,
-      "excess": 0.0008608553608783275,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_156",
-      "name": "\u56e0\u5b50\u6218\u6cd5#156",
-      "enabled": true,
-      "candidate_id": 156,
-      "applied_at": "2026-11-02 20:53:12",
-      "factors": [
-        "VSTD20",
-        "BBI",
-        "VMIN10",
-        "lu_board3"
-      ],
-      "weights": {
-        "BBI": 0.31660088350205146,
-        "VMIN10": 0.09658776136475745,
-        "VSTD20": 0.17247814529420977,
-        "lu_board3": 0.41433320983898125
-      },
-      "directions": {
-        "BBI": -1,
-        "VMIN10": -1,
-        "VSTD20": -1,
-        "lu_board3": -1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0.8505974470376946,
-      "excess": -0.002275100175415022,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_160",
-      "name": "\u56e0\u5b50\u6218\u6cd5#160",
-      "enabled": true,
-      "candidate_id": 160,
-      "applied_at": "2026-11-06 03:50:29",
-      "factors": [
-        "VSTD20",
-        "BBI",
-        "Brk60",
-        "lu_board3"
-      ],
-      "weights": {
-        "BBI": 0.1425439217307519,
-        "Brk60": 0.5729384104946673,
-        "VSTD20": 0.0855263530384511,
-        "lu_board3": 0.1989913147361296
-      },
-      "directions": {
-        "BBI": -1,
-        "Brk60": -1,
-        "VSTD20": -1,
-        "lu_board3": -1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0.8543626909798725,
-      "excess": 0,
+      "excess": 0.0005556209147919476,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -533,7 +612,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#163",
       "enabled": true,
       "candidate_id": 163,
-      "applied_at": "2026-11-07 02:01:44",
+      "applied_at": "2026-11-29 12:52:13",
       "factors": [
         "VSTD20",
         "BBI",
@@ -553,187 +632,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0.9098863035482037,
-      "excess": 0.0006682830078871995,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_162",
-      "name": "\u56e0\u5b50\u6218\u6cd5#162",
-      "enabled": true,
-      "candidate_id": 162,
-      "applied_at": "2026-11-07 02:01:46",
-      "factors": [
-        "VSTD20",
-        "BBI",
-        "VolSurge5",
-        "lu_board3"
-      ],
-      "weights": {
-        "BBI": 0.24869508438980883,
-        "VSTD20": 0.1814195367482296,
-        "VolSurge5": 0.06686605783006178,
-        "lu_board3": 0.5030193210318997
-      },
-      "directions": {
-        "BBI": -1,
-        "VSTD20": -1,
-        "VolSurge5": -1,
-        "lu_board3": -1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0.9100204411026779,
-      "excess": -0.004069037296940686,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_172",
-      "name": "\u56e0\u5b50\u6218\u6cd5#172",
-      "enabled": true,
-      "candidate_id": 172,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "emo_max_board",
-        "emo_blast_cnt"
-      ],
-      "weights": {
-        "emo_blast_cnt": 0.5,
-        "emo_max_board": 0.5
-      },
-      "directions": {
-        "emo_blast_cnt": -1,
-        "emo_max_board": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_173",
-      "name": "\u56e0\u5b50\u6218\u6cd5#173",
-      "enabled": true,
-      "candidate_id": 173,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "emo_blast_rate",
-        "emo_chg5"
-      ],
-      "weights": {
-        "emo_blast_rate": 0.5,
-        "emo_chg5": 0.5
-      },
-      "directions": {
-        "emo_blast_rate": -1,
-        "emo_chg5": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_174",
-      "name": "\u56e0\u5b50\u6218\u6cd5#174",
-      "enabled": true,
-      "candidate_id": 174,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "lu_reblast_low",
-        "lu_board3"
-      ],
-      "weights": {
-        "lu_board3": 0.5,
-        "lu_reblast_low": 0.5
-      },
-      "directions": {
-        "lu_board3": 1,
-        "lu_reblast_low": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_175",
-      "name": "\u56e0\u5b50\u6218\u6cd5#175",
-      "enabled": true,
-      "candidate_id": 175,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "Flow5d",
-        "FlowToday"
-      ],
-      "weights": {
-        "Flow5d": 0.6,
-        "FlowToday": 0.4
-      },
-      "directions": {
-        "Flow5d": 1,
-        "FlowToday": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_176",
-      "name": "\u56e0\u5b50\u6218\u6cd5#176",
-      "enabled": true,
-      "candidate_id": 176,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "NewsEvent",
-        "ConceptHeat"
-      ],
-      "weights": {
-        "ConceptHeat": 0.5,
-        "NewsEvent": 0.5
-      },
-      "directions": {
-        "ConceptHeat": 1,
-        "NewsEvent": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
+      "excess": 0.00034509515291704845,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -745,7 +644,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#177",
       "enabled": true,
       "candidate_id": 177,
-      "applied_at": "2026-11-27 10:53:11",
+      "applied_at": "2026-11-29 12:52:44",
       "factors": [
         "IndexChange",
         "ConceptHeat"
@@ -762,65 +661,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_178",
-      "name": "\u56e0\u5b50\u6218\u6cd5#178",
-      "enabled": true,
-      "candidate_id": 178,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "IsLeader",
-        "lu_early_seal"
-      ],
-      "weights": {
-        "IsLeader": 0.5,
-        "lu_early_seal": 0.5
-      },
-      "directions": {
-        "IsLeader": 1,
-        "lu_early_seal": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_179",
-      "name": "\u56e0\u5b50\u6218\u6cd5#179",
-      "enabled": true,
-      "candidate_id": 179,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "FlowToday",
-        "emo_chg5"
-      ],
-      "weights": {
-        "FlowToday": 0.5,
-        "emo_chg5": 0.5
-      },
-      "directions": {
-        "FlowToday": 1,
-        "emo_chg5": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
+      "excess": 0.006340734973123844,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -832,7 +673,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#180",
       "enabled": true,
       "candidate_id": 180,
-      "applied_at": "2026-11-27 10:53:11",
+      "applied_at": "2026-11-29 12:52:50",
       "factors": [
         "Mom10"
       ],
@@ -846,62 +687,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_181",
-      "name": "\u56e0\u5b50\u6218\u6cd5#181",
-      "enabled": true,
-      "candidate_id": 181,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "Mom20"
-      ],
-      "weights": {
-        "Mom20": 1
-      },
-      "directions": {
-        "Mom20": -1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
-      "signal_count": 0,
-      "win": 0,
-      "loss": 0,
-      "cum_return": 0,
-      "adj_basis": "hfq-forward-fill-1"
-    },
-    {
-      "id": "fac_182",
-      "name": "\u56e0\u5b50\u6218\u6cd5#182",
-      "enabled": true,
-      "candidate_id": 182,
-      "applied_at": "2026-11-27 10:53:11",
-      "factors": [
-        "RSI14",
-        "STO20"
-      ],
-      "weights": {
-        "RSI14": 0.5,
-        "STO20": 0.5
-      },
-      "directions": {
-        "RSI14": 1,
-        "STO20": 1
-      },
-      "buy_threshold": 70,
-      "entry_style": "unclassified",
-      "horizon": 5,
-      "ir": 0,
-      "excess": 0,
+      "excess": 0.0018988561163433566,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -913,7 +699,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#183",
       "enabled": true,
       "candidate_id": 183,
-      "applied_at": "2026-11-27 10:53:11",
+      "applied_at": "2026-11-29 12:53:11",
       "factors": [
         "VSTD20",
         "LnMktCap"
@@ -930,7 +716,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0,
-      "excess": 0,
+      "excess": 0.0026809451472703393,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -942,7 +728,7 @@
       "name": "\u56e0\u5b50\u6218\u6cd5#184",
       "enabled": true,
       "candidate_id": 184,
-      "applied_at": "2026-11-27 10:53:11",
+      "applied_at": "2026-11-29 12:53:13",
       "factors": [
         "Mom5",
         "VSTD20"
@@ -959,7 +745,7 @@
       "entry_style": "unclassified",
       "horizon": 5,
       "ir": 0,
-      "excess": 0,
+      "excess": 0.0032040625532288015,
       "signal_count": 0,
       "win": 0,
       "loss": 0,
@@ -967,30 +753,1114 @@
       "adj_basis": "hfq-forward-fill-1"
     },
     {
-      "id": "fac_185",
-      "name": "\u56e0\u5b50\u6218\u6cd5#185",
+      "id": "fac_115",
+      "name": "\u56e0\u5b50\u6218\u6cd5#115",
       "enabled": true,
-      "candidate_id": 185,
-      "applied_at": "2026-11-27 10:53:11",
+      "candidate_id": 115,
+      "applied_at": "2026-11-29 12:49:49",
       "factors": [
-        "RSI14",
-        "BBI",
-        "VMIN10"
+        "Brk20",
+        "Brk60",
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "TurnoverStd20",
+        "Mom60",
+        "VMA10"
       ],
       "weights": {
-        "BBI": 0.3,
-        "RSI14": 0.4,
-        "VMIN10": 0.3
+        "Brk20": 0.1305175601864844,
+        "Brk60": 0.09090909090909093,
+        "Mom60": 0.07407016718110665,
+        "STOA": 0.08370794031017725,
+        "TurnoverStd20": 0.07407016718110665,
+        "VMA10": 0.07407016718110665,
+        "VSTD20": 0.32345325977966316,
+        "VolSurge5": 0.14920164727126445
       },
       "directions": {
-        "BBI": 1,
-        "RSI14": 1,
-        "VMIN10": 1
+        "Brk20": -1,
+        "Brk60": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMA10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
       },
       "buy_threshold": 70,
       "entry_style": "unclassified",
       "horizon": 5,
-      "ir": 0,
+      "ir": 0.9779630191994314,
+      "excess": 0.001293468011185311,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_116",
+      "name": "\u56e0\u5b50\u6218\u6cd5#116",
+      "enabled": true,
+      "candidate_id": 116,
+      "applied_at": "2026-11-29 12:49:51",
+      "factors": [
+        "Brk20",
+        "Brk60",
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "TurnoverStd20",
+        "Mom60",
+        "VMIN10"
+      ],
+      "weights": {
+        "Brk20": 0.1671685565579793,
+        "Brk60": 0,
+        "Mom60": 0.08452392845880577,
+        "STOA": 0.08133223730105849,
+        "TurnoverStd20": 0.08452392845880577,
+        "VMIN10": 0,
+        "VSTD20": 0.36254728446895024,
+        "VolSurge5": 0.21990406475440027
+      },
+      "directions": {
+        "Brk20": -1,
+        "Brk60": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9757941202065316,
+      "excess": 0.0015525243472558604,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_119",
+      "name": "\u56e0\u5b50\u6218\u6cd5#119",
+      "enabled": true,
+      "candidate_id": 119,
+      "applied_at": "2026-11-29 12:49:58",
+      "factors": [
+        "Brk20",
+        "Brk60",
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "TurnoverStd20",
+        "Mom60",
+        "VMA5"
+      ],
+      "weights": {
+        "Brk20": 0.1681792154214631,
+        "Brk60": 0,
+        "Mom60": 0.08553458732228952,
+        "STOA": 0.07626879654684057,
+        "TurnoverStd20": 0.08553458732228952,
+        "VMA5": 0,
+        "VSTD20": 0.3594913833524853,
+        "VolSurge5": 0.22499143003463212
+      },
+      "directions": {
+        "Brk20": -1,
+        "Brk60": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMA5": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9791401837413282,
+      "excess": 0.0016900770093319797,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_121",
+      "name": "\u56e0\u5b50\u6218\u6cd5#121",
+      "enabled": true,
+      "candidate_id": 121,
+      "applied_at": "2026-11-29 12:50:02",
+      "factors": [
+        "Brk20",
+        "Brk60",
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "TurnoverStd20",
+        "Mom60",
+        "emo_chg5"
+      ],
+      "weights": {
+        "Brk20": 0.0486797082613045,
+        "Brk60": 0.08486742174241868,
+        "Mom60": 0.0486797082613045,
+        "STOA": 0.0486797082613045,
+        "TurnoverStd20": 0.0486797082613045,
+        "VSTD20": 0.18682722923579484,
+        "VolSurge5": 0.14932616951017325,
+        "emo_chg5": 0.38426034646639523
+      },
+      "directions": {
+        "Brk20": -1,
+        "Brk60": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1,
+        "emo_chg5": 1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9732013626355968,
+      "excess": 0.0019326442219988133,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_124",
+      "name": "\u56e0\u5b50\u6218\u6cd5#124",
+      "enabled": true,
+      "candidate_id": 124,
+      "applied_at": "2026-11-29 12:50:10",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "DebtToAssets",
+        "VMIN10",
+        "VMAX10",
+        "Mom5",
+        "STO20"
+      ],
+      "weights": {
+        "DebtToAssets": 0.38754578589165145,
+        "Mom5": 0.07055924125672217,
+        "STO20": 0.07055924125672217,
+        "STOA": 0.07055924125672217,
+        "VMAX10": 0.07055924125672217,
+        "VMIN10": 0.07055924125672217,
+        "VSTD20": 0.1270066342620999,
+        "VolSurge5": 0.1326513735626377
+      },
+      "directions": {
+        "DebtToAssets": -1,
+        "Mom5": -1,
+        "STO20": -1,
+        "STOA": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9716523141864518,
+      "excess": 0.005201965814418558,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_128",
+      "name": "\u56e0\u5b50\u6218\u6cd5#128",
+      "enabled": true,
+      "candidate_id": 128,
+      "applied_at": "2026-11-29 12:50:21",
+      "factors": [
+        "VSTD20"
+      ],
+      "weights": {
+        "VSTD20": 1
+      },
+      "directions": {
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 0.6421117056837531,
+      "excess": 0.0015023063291748058,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_139",
+      "name": "\u56e0\u5b50\u6218\u6cd5#139",
+      "enabled": true,
+      "candidate_id": 139,
+      "applied_at": "2026-11-29 12:51:04",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "Mom60",
+        "TurnoverStd20",
+        "VMIN10",
+        "Mom5",
+        "GrossMargin"
+      ],
+      "weights": {
+        "GrossMargin": 0.26186176282936524,
+        "Mom5": 0.09582119183011654,
+        "Mom60": 0.09582119183011654,
+        "STOA": 0.01149854301961398,
+        "TurnoverStd20": 0.09582119183011654,
+        "VMIN10": 0.012341769507719006,
+        "VSTD20": 0.2551227733933833,
+        "VolSurge5": 0.17171157575956886
+      },
+      "directions": {
+        "GrossMargin": -1,
+        "Mom5": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 1.0075838269695687,
+      "excess": 0.004696945599596715,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_140",
+      "name": "\u56e0\u5b50\u6218\u6cd5#140",
+      "enabled": true,
+      "candidate_id": 140,
+      "applied_at": "2026-11-29 12:51:07",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "Mom60",
+        "TurnoverStd20",
+        "VMIN10",
+        "Mom5",
+        "VMA10"
+      ],
+      "weights": {
+        "Mom5": 0.08623907264710488,
+        "Mom60": 0.08623907264710488,
+        "STOA": 0.08548016880781037,
+        "TurnoverStd20": 0.08623907264710488,
+        "VMA10": 0.08623907264710488,
+        "VMIN10": 0.16888370074627845,
+        "VSTD20": 0.3144407672103868,
+        "VolSurge5": 0.08623907264710488
+      },
+      "directions": {
+        "Mom5": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMA10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9972101703658088,
+      "excess": 0.00448917531087497,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_141",
+      "name": "\u56e0\u5b50\u6218\u6cd5#141",
+      "enabled": true,
+      "candidate_id": 141,
+      "applied_at": "2026-11-29 12:51:09",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "Mom60",
+        "TurnoverStd20",
+        "VMIN10",
+        "Mom5",
+        "VMA5"
+      ],
+      "weights": {
+        "Mom5": 0.09582119183011654,
+        "Mom60": 0.09582119183011654,
+        "STOA": 0.09582119183011654,
+        "TurnoverStd20": 0.09582119183011654,
+        "VMA5": 0.0030662781385637143,
+        "VMIN10": 0.0791337396305181,
+        "VSTD20": 0.34686665852569815,
+        "VolSurge5": 0.18764855638475386
+      },
+      "directions": {
+        "Mom5": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMA5": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9966911548665757,
+      "excess": 0.003840810177621624,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_142",
+      "name": "\u56e0\u5b50\u6218\u6cd5#142",
+      "enabled": true,
+      "candidate_id": 142,
+      "applied_at": "2026-11-29 12:51:11",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "Mom60",
+        "TurnoverStd20",
+        "VMIN10",
+        "Mom5",
+        "emo_chg5"
+      ],
+      "weights": {
+        "Mom5": 0.0776151653823944,
+        "Mom60": 0.0776151653823944,
+        "STOA": 0.0776151653823944,
+        "TurnoverStd20": 0.0776151653823944,
+        "VMIN10": 0.0776151653823944,
+        "VSTD20": 0.3132610166965744,
+        "VolSurge5": 0.14591651091890148,
+        "emo_chg5": 0.15274664547255218
+      },
+      "directions": {
+        "Mom5": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1,
+        "emo_chg5": 1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 0.9954807317533366,
+      "excess": 0.004293837512729939,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_143",
+      "name": "\u56e0\u5b50\u6218\u6cd5#143",
+      "enabled": true,
+      "candidate_id": 143,
+      "applied_at": "2026-11-29 12:51:18",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "Mom60",
+        "TurnoverStd20",
+        "Mom5",
+        "GrossMargin",
+        "CFP_ttm"
+      ],
+      "weights": {
+        "CFP_ttm": 0.30561387740113166,
+        "GrossMargin": 0.21600872127046503,
+        "Mom5": 0.07127196086537595,
+        "Mom60": 0.07127196086537595,
+        "STOA": 0.00855263530384511,
+        "TurnoverStd20": 0.07127196086537595,
+        "VSTD20": 0.12828952955767667,
+        "VolSurge5": 0.12771935387075367
+      },
+      "directions": {
+        "CFP_ttm": -1,
+        "GrossMargin": -1,
+        "Mom5": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 1.0213084845970861,
+      "excess": 0.0028422820240267543,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_144",
+      "name": "\u56e0\u5b50\u6218\u6cd5#144",
+      "enabled": true,
+      "candidate_id": 144,
+      "applied_at": "2026-11-29 12:51:20",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "Mom60",
+        "TurnoverStd20",
+        "Mom5",
+        "GrossMargin",
+        "VMA5"
+      ],
+      "weights": {
+        "GrossMargin": 0.2659023724611307,
+        "Mom5": 0.0970185726922522,
+        "Mom60": 0.0970185726922522,
+        "STOA": 0.011642228723070257,
+        "TurnoverStd20": 0.0970185726922522,
+        "VMA5": 0,
+        "VSTD20": 0.25070375332259504,
+        "VolSurge5": 0.18069592741644744
+      },
+      "directions": {
+        "GrossMargin": -1,
+        "Mom5": -1,
+        "Mom60": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VMA5": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 1.0041103530103543,
+      "excess": 0.004605012365269573,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_149",
+      "name": "\u56e0\u5b50\u6218\u6cd5#149",
+      "enabled": true,
+      "candidate_id": 149,
+      "applied_at": "2026-11-29 12:51:38",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "DebtToAssets",
+        "Brk60",
+        "TurnoverStd20",
+        "Mom5",
+        "GrossMargin"
+      ],
+      "weights": {
+        "Brk60": 0.44306473286803916,
+        "DebtToAssets": 0.18000030774211412,
+        "GrossMargin": 0.09265544047246373,
+        "Mom5": 0.03620804746708599,
+        "STOA": 0.03620804746708599,
+        "TurnoverStd20": 0.03620804746708599,
+        "VSTD20": 0.10758424727800328,
+        "VolSurge5": 0.06807112923812168
+      },
+      "directions": {
+        "Brk60": -1,
+        "DebtToAssets": -1,
+        "GrossMargin": -1,
+        "Mom5": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 1.02794972364747,
+      "excess": 0.004586247113347667,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_151",
+      "name": "\u56e0\u5b50\u6218\u6cd5#151",
+      "enabled": true,
+      "candidate_id": 151,
+      "applied_at": "2026-11-29 12:51:42",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "DebtToAssets",
+        "Brk60",
+        "TurnoverStd20",
+        "Mom5",
+        "Alpha12"
+      ],
+      "weights": {
+        "Alpha12": 0,
+        "Brk60": 0.4633492201674762,
+        "DebtToAssets": 0.19910790345360307,
+        "Mom5": 0.04354672729909394,
+        "STOA": 0.04354672729909394,
+        "TurnoverStd20": 0.04354672729909394,
+        "VSTD20": 0.12503484715934246,
+        "VolSurge5": 0.0818678473222966
+      },
+      "directions": {
+        "Alpha12": -1,
+        "Brk60": -1,
+        "DebtToAssets": -1,
+        "Mom5": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 1.0210112886354858,
+      "excess": 0.002947521998755795,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_152",
+      "name": "\u56e0\u5b50\u6218\u6cd5#152",
+      "enabled": true,
+      "candidate_id": 152,
+      "applied_at": "2026-11-29 12:51:45",
+      "factors": [
+        "VSTD20",
+        "STOA",
+        "VolSurge5",
+        "DebtToAssets",
+        "Brk60",
+        "TurnoverStd20",
+        "Mom5",
+        "SP_ttm"
+      ],
+      "weights": {
+        "Brk60": 0.24868519909842224,
+        "DebtToAssets": 0.28837820140049186,
+        "Mom5": 0.059378805894791824,
+        "SP_ttm": 0,
+        "STOA": 0.059378805894791824,
+        "TurnoverStd20": 0.059378805894791824,
+        "VSTD20": 0.163329243616003,
+        "VolSurge5": 0.12147093820070733
+      },
+      "directions": {
+        "Brk60": -1,
+        "DebtToAssets": -1,
+        "Mom5": -1,
+        "SP_ttm": -1,
+        "STOA": -1,
+        "TurnoverStd20": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 1.0230764655943791,
+      "excess": 0.0027833281368346476,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_158",
+      "name": "\u56e0\u5b50\u6218\u6cd5#158",
+      "enabled": true,
+      "candidate_id": 158,
+      "applied_at": "2026-11-29 12:52:00",
+      "factors": [
+        "TurnoverStd20",
+        "VSTD20",
+        "VMIN10",
+        "VolShrink",
+        "VMAX10",
+        "VMA5"
+      ],
+      "weights": {
+        "TurnoverStd20": 0,
+        "VMA5": 0.061466672204367086,
+        "VMAX10": 0.22434416204473145,
+        "VMIN10": 0.32875410594468135,
+        "VSTD20": 0.38543505980622006,
+        "VolShrink": 0
+      },
+      "directions": {
+        "TurnoverStd20": -1,
+        "VMA5": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolShrink": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.4569554099158348,
+      "excess": 0.0005095155611896548,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_161",
+      "name": "\u56e0\u5b50\u6218\u6cd5#161",
+      "enabled": true,
+      "candidate_id": 161,
+      "applied_at": "2026-11-29 12:52:07",
+      "factors": [
+        "TurnoverStd20",
+        "VSTD20",
+        "VMA5",
+        "VMIN10"
+      ],
+      "weights": {
+        "TurnoverStd20": 0.00802174838973816,
+        "VMA5": 0.011584045602926092,
+        "VMIN10": 0.04685078801348569,
+        "VSTD20": 0.9335434179938501
+      },
+      "directions": {
+        "TurnoverStd20": -1,
+        "VMA5": -1,
+        "VMIN10": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.4159096695265463,
+      "excess": 0.00023267904529013935,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_164",
+      "name": "\u56e0\u5b50\u6218\u6cd5#164",
+      "enabled": true,
+      "candidate_id": 164,
+      "applied_at": "2026-11-29 12:52:15",
+      "factors": [
+        "TurnoverStd20",
+        "VSTD20",
+        "VMIN10",
+        "VMAX10",
+        "VolSurge5"
+      ],
+      "weights": {
+        "TurnoverStd20": 0,
+        "VMAX10": 0.25638890822572724,
+        "VMIN10": 0.24817184706860615,
+        "VSTD20": 0.4954392447056665,
+        "VolSurge5": 0
+      },
+      "directions": {
+        "TurnoverStd20": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.5076608518191326,
+      "excess": 0.00021130388866961064,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_165",
+      "name": "\u56e0\u5b50\u6218\u6cd5#165",
+      "enabled": true,
+      "candidate_id": 165,
+      "applied_at": "2026-11-29 12:52:17",
+      "factors": [
+        "TurnoverStd20",
+        "VSTD20",
+        "VMIN10",
+        "VMAX10"
+      ],
+      "weights": {
+        "TurnoverStd20": 0,
+        "VMAX10": 0.2586263906809873,
+        "VMIN10": 0.2359407408231207,
+        "VSTD20": 0.505432868495892
+      },
+      "directions": {
+        "TurnoverStd20": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.5573409943931686,
+      "excess": 0.0010535403301272668,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_166",
+      "name": "\u56e0\u5b50\u6218\u6cd5#166",
+      "enabled": true,
+      "candidate_id": 166,
+      "applied_at": "2026-11-29 12:52:24",
+      "factors": [
+        "TurnoverStd20",
+        "VSTD20",
+        "VMA5",
+        "VMAX10",
+        "VolSurge5",
+        "VMIN10"
+      ],
+      "weights": {
+        "TurnoverStd20": 0,
+        "VMA5": 0,
+        "VMAX10": 0.25100712232464245,
+        "VMIN10": 0.2501327028824768,
+        "VSTD20": 0.4314811353230429,
+        "VolSurge5": 0.06737903946983788
+      },
+      "directions": {
+        "TurnoverStd20": -1,
+        "VMA5": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.3864903825896395,
+      "excess": 0.0013688664396932528,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_167",
+      "name": "\u56e0\u5b50\u6218\u6cd5#167",
+      "enabled": true,
+      "candidate_id": 167,
+      "applied_at": "2026-11-29 12:52:27",
+      "factors": [
+        "Mom60",
+        "VSTD20",
+        "VMAX10",
+        "VMIN10"
+      ],
+      "weights": {
+        "Mom60": 0,
+        "VMAX10": 0.1811252545543384,
+        "VMIN10": 0.25285085535785634,
+        "VSTD20": 0.5660238900878052
+      },
+      "directions": {
+        "Mom60": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.2884495221202743,
+      "excess": 0.0005057961091827268,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_168",
+      "name": "\u56e0\u5b50\u6218\u6cd5#168",
+      "enabled": true,
+      "candidate_id": 168,
+      "applied_at": "2026-11-29 12:52:29",
+      "factors": [
+        "Mom60",
+        "VSTD20",
+        "VMAX10",
+        "VMIN10"
+      ],
+      "weights": {
+        "Mom60": 0,
+        "VMAX10": 0.19923778000977224,
+        "VMIN10": 0.27813594089364196,
+        "VSTD20": 0.5226262790965858
+      },
+      "directions": {
+        "Mom60": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.2797984446147919,
+      "excess": 0.0003236333712664048,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_169",
+      "name": "\u56e0\u5b50\u6218\u6cd5#169",
+      "enabled": true,
+      "candidate_id": 169,
+      "applied_at": "2026-11-29 12:52:30",
+      "factors": [
+        "Mom60",
+        "VSTD20",
+        "VMAX10",
+        "VolSurge5",
+        "VMIN10",
+        "Alpha1"
+      ],
+      "weights": {
+        "Alpha1": 0.021511053001997703,
+        "Mom60": 0,
+        "VMAX10": 0.23964831657625932,
+        "VMIN10": 0.2517044469391999,
+        "VSTD20": 0.40075527591897403,
+        "VolSurge5": 0.08638090756356906
+      },
+      "directions": {
+        "Alpha1": -1,
+        "Mom60": -1,
+        "VMAX10": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "VolSurge5": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.297763331844329,
+      "excess": 0.0015418408210070567,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_170",
+      "name": "\u56e0\u5b50\u6218\u6cd5#170",
+      "enabled": true,
+      "candidate_id": 170,
+      "applied_at": "2026-11-29 12:52:32",
+      "factors": [
+        "Mom60",
+        "VSTD20",
+        "VMIN10"
+      ],
+      "weights": {
+        "Mom60": 0,
+        "VMIN10": 0.2157257502977462,
+        "VSTD20": 0.7842742497022539
+      },
+      "directions": {
+        "Mom60": -1,
+        "VMIN10": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.0847074589330346,
+      "excess": 0.0011045110784661165,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_171",
+      "name": "\u56e0\u5b50\u6218\u6cd5#171",
+      "enabled": true,
+      "candidate_id": 171,
+      "applied_at": "2026-11-29 12:52:34",
+      "factors": [
+        "Mom60",
+        "VSTD20"
+      ],
+      "weights": {
+        "Mom60": 0,
+        "VSTD20": 1
+      },
+      "directions": {
+        "Mom60": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 10,
+      "ir": 1.1610241169208648,
+      "excess": 0.0023634102781303692,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_192",
+      "name": "\u56e0\u5b50\u6218\u6cd5#192",
+      "enabled": true,
+      "candidate_id": 192,
+      "applied_at": "2026-12-07 23:09:32",
+      "factors": [
+        "FlowCapToday",
+        "VSTD20",
+        "VMIN10",
+        "DebtToAssets",
+        "emo_chg5",
+        "SUE"
+      ],
+      "weights": {
+        "DebtToAssets": 0.20523791795162707,
+        "FlowCapToday": 0,
+        "SUE": 0,
+        "VMIN10": 0.3048304385893259,
+        "VSTD20": 0.40660504877068654,
+        "emo_chg5": 0.08332659468836057
+      },
+      "directions": {
+        "DebtToAssets": -1,
+        "FlowCapToday": 1,
+        "SUE": -1,
+        "VMIN10": -1,
+        "VSTD20": -1,
+        "emo_chg5": 1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 3,
+      "ir": 0.9016623674854084,
+      "excess": 0.0021122281649981764,
+      "signal_count": 0,
+      "win": 0,
+      "loss": 0,
+      "cum_return": 0,
+      "adj_basis": "hfq-forward-fill-1"
+    },
+    {
+      "id": "fac_193",
+      "name": "\u56e0\u5b50\u6218\u6cd5#193",
+      "enabled": true,
+      "candidate_id": 193,
+      "applied_at": "2026-12-08 12:50:20",
+      "factors": [
+        "VSTD20",
+        "BBI"
+      ],
+      "weights": {
+        "BBI": 0.720807709788426,
+        "VSTD20": 0.27919229021157393
+      },
+      "directions": {
+        "BBI": -1,
+        "VSTD20": -1
+      },
+      "buy_threshold": 70,
+      "entry_style": "unclassified",
+      "horizon": 5,
+      "ir": 1.0563627540142866,
       "excess": 0,
       "signal_count": 0,
       "win": 0,

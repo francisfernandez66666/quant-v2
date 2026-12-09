@@ -217,36 +217,54 @@
     },
     "enabled_strategies": [
       "dragon",
+      "double_bump",
       "n_shape",
       "fac_118",
       "fac_117",
       "fac_136",
+      "fac_135",
+      "fac_134",
+      "fac_133",
+      "fac_130",
       "fac_131",
+      "fac_129",
       "fac_137",
       "fac_123",
       "fac_150",
-      "fac_153",
-      "fac_154",
       "fac_155",
       "fac_157",
-      "fac_156",
-      "fac_160",
       "fac_163",
-      "fac_162",
-      "fac_172",
-      "fac_173",
-      "fac_174",
-      "fac_175",
-      "fac_176",
       "fac_177",
-      "fac_178",
-      "fac_179",
       "fac_180",
-      "fac_181",
-      "fac_182",
       "fac_183",
       "fac_184",
-      "fac_185"
+      "fac_115",
+      "fac_116",
+      "fac_119",
+      "fac_121",
+      "fac_124",
+      "fac_128",
+      "fac_139",
+      "fac_140",
+      "fac_141",
+      "fac_142",
+      "fac_143",
+      "fac_144",
+      "fac_149",
+      "fac_151",
+      "fac_152",
+      "fac_158",
+      "fac_161",
+      "fac_164",
+      "fac_165",
+      "fac_166",
+      "fac_167",
+      "fac_168",
+      "fac_169",
+      "fac_170",
+      "fac_171",
+      "fac_192",
+      "fac_193"
     ],
     "entry_price_mode": "vwap_pullback",
     "entry_pullback_chase_guard": true,
@@ -768,51 +786,39 @@
     "factor_id_prefix": "fac_",
     "factor_rules": [
       {
-        "buy_threshold": 70,
-        "directions": {
-          "VMIN10": -1,
-          "VSTD20": -1
-        },
-        "entry_style": "left",
         "factors": [
           "VMIN10",
           "VSTD20"
         ],
-        "id": "fac_118",
-        "name": "fac_118",
         "weights": {
           "VMIN10": 0.09116249668631496,
           "VSTD20": 0.9088375033136851
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
+          "VMIN10": -1,
           "VSTD20": -1
         },
-        "entry_style": "unclassified",
+        "buy_threshold": 70,
+        "entry_style": "left",
+        "id": "fac_118",
+        "name": "fac_118"
+      },
+      {
         "factors": [
           "VSTD20"
         ],
-        "id": "fac_117",
-        "name": "fac_117",
         "weights": {
           "VSTD20": 1
-        }
+        },
+        "directions": {
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_117",
+        "name": "fac_117"
       },
       {
-        "buy_threshold": 70,
-        "directions": {
-          "BBI": -1,
-          "Mom5": -1,
-          "Mom60": -1,
-          "TurnoverStd20": -1,
-          "VMA10": -1,
-          "VMIN10": -1,
-          "VSTD20": -1,
-          "VolSurge5": -1
-        },
-        "entry_style": "unclassified",
         "factors": [
           "VSTD20",
           "BBI",
@@ -823,8 +829,6 @@
           "VMIN10",
           "Mom5"
         ],
-        "id": "fac_136",
-        "name": "fac_136",
         "weights": {
           "BBI": 0.25141725291988254,
           "Mom5": 0.08537668192063383,
@@ -834,19 +838,149 @@
           "VMIN10": 0.08537668192063383,
           "VSTD20": 0.23632265555631443,
           "VolSurge5": 0.08537668192063383
-        }
+        },
+        "directions": {
+          "BBI": -1,
+          "Mom5": -1,
+          "Mom60": -1,
+          "TurnoverStd20": -1,
+          "VMA10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_136",
+        "name": "fac_136"
       },
       {
-        "buy_threshold": 70,
+        "factors": [
+          "VSTD20",
+          "BBI",
+          "VolSurge5",
+          "Mom60",
+          "TurnoverStd20",
+          "VMA10",
+          "VMIN10",
+          "GrossMargin"
+        ],
+        "weights": {
+          "BBI": 0.31947022992716595,
+          "GrossMargin": 0.07761516538239438,
+          "Mom60": 0.07761516538239438,
+          "TurnoverStd20": 0.07761516538239438,
+          "VMA10": 0.07761516538239438,
+          "VMIN10": 0.07761516538239438,
+          "VSTD20": 0.21483877777846766,
+          "VolSurge5": 0.07761516538239438
+        },
         "directions": {
+          "BBI": -1,
+          "GrossMargin": -1,
           "Mom60": -1,
+          "TurnoverStd20": -1,
+          "VMA10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_135",
+        "name": "fac_135"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "BBI",
+          "VMIN10",
+          "Brk60"
+        ],
+        "weights": {
+          "BBI": 0.4953047616529011,
+          "Brk60": 0.06265451568737804,
+          "VMIN10": 0.17578241635396527,
+          "VSTD20": 0.2662583063057556
+        },
+        "directions": {
+          "BBI": -1,
+          "Brk60": -1,
+          "VMIN10": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_134",
+        "name": "fac_134"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "VMIN10",
+          "Mom60",
+          "TurnoverStd20",
+          "Mom5",
+          "DebtToAssets"
+        ],
+        "weights": {
+          "DebtToAssets": 0.3124143058014937,
+          "Mom5": 0.07055924125672215,
+          "Mom60": 0.07055924125672215,
+          "STOA": 0.07055924125672215,
+          "TurnoverStd20": 0.07055924125672215,
+          "VMIN10": 0.07055924125672215,
+          "VSTD20": 0.20213811435225765,
+          "VolSurge5": 0.13265137356263765
+        },
+        "directions": {
+          "DebtToAssets": -1,
+          "Mom5": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_133",
+        "name": "fac_133"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VMIN10",
+          "VolSurge5",
+          "VMAX10",
+          "Brk60"
+        ],
+        "weights": {
+          "Brk60": 0.11498543019613985,
+          "STOA": 0.11498543019613985,
+          "VMAX10": 0.11498543019613985,
+          "VMIN10": 0.08986571311549114,
+          "VSTD20": 0.2758040528684611,
+          "VolSurge5": 0.2893739434276284
+        },
+        "directions": {
+          "Brk60": -1,
           "STOA": -1,
           "VMAX10": -1,
           "VMIN10": -1,
           "VSTD20": -1,
           "VolSurge5": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
+        "id": "fac_130",
+        "name": "fac_130"
+      },
+      {
         "factors": [
           "STOA",
           "VSTD20",
@@ -855,8 +989,6 @@
           "VMAX10",
           "VMIN10"
         ],
-        "id": "fac_131",
-        "name": "fac_131",
         "weights": {
           "Mom60": 0.12983567319796552,
           "STOA": 0.11290058538953526,
@@ -864,21 +996,42 @@
           "VMIN10": 0.03396614111444168,
           "VSTD20": 0.2822514634738381,
           "VolSurge5": 0.2822514634738381
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
-          "BBI": -1,
-          "Brk60": -1,
           "Mom60": -1,
-          "TurnoverStd20": -1,
-          "VMA5": -1,
+          "STOA": -1,
+          "VMAX10": -1,
           "VMIN10": -1,
           "VSTD20": -1,
           "VolSurge5": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
+        "id": "fac_131",
+        "name": "fac_131"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5"
+        ],
+        "weights": {
+          "STOA": 0.20508111417202327,
+          "VSTD20": 0.48882767064585253,
+          "VolSurge5": 0.3060912151821243
+        },
+        "directions": {
+          "STOA": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_129",
+        "name": "fac_129"
+      },
+      {
         "factors": [
           "VSTD20",
           "BBI",
@@ -889,8 +1042,6 @@
           "Brk60",
           "VMIN10"
         ],
-        "id": "fac_137",
-        "name": "fac_137",
         "weights": {
           "BBI": 0.389245479614369,
           "Brk60": 0.07839915695191352,
@@ -900,21 +1051,23 @@
           "VMIN10": 0.0025087730224612305,
           "VSTD20": 0.2162499626036021,
           "VolSurge5": 0.07839915695191352
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
-          "DebtToAssets": -1,
-          "Mom5": -1,
-          "STOA": -1,
+          "BBI": -1,
+          "Brk60": -1,
+          "Mom60": -1,
           "TurnoverStd20": -1,
-          "VMAX10": -1,
+          "VMA5": -1,
           "VMIN10": -1,
           "VSTD20": -1,
           "VolSurge5": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
+        "id": "fac_137",
+        "name": "fac_137"
+      },
+      {
         "factors": [
           "VSTD20",
           "STOA",
@@ -925,8 +1078,6 @@
           "Mom5",
           "TurnoverStd20"
         ],
-        "id": "fac_123",
-        "name": "fac_123",
         "weights": {
           "DebtToAssets": 0.4432234417196832,
           "Mom5": 0.06414476477883833,
@@ -936,21 +1087,23 @@
           "VMIN10": 0.06414476477883833,
           "VSTD20": 0.11546057660190902,
           "VolSurge5": 0.12059215778421609
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
-          "CFP_ttm": -1,
-          "GrossMargin": -1,
-          "Mom60": -1,
+          "DebtToAssets": -1,
+          "Mom5": -1,
           "STOA": -1,
           "TurnoverStd20": -1,
+          "VMAX10": -1,
           "VMIN10": -1,
           "VSTD20": -1,
           "VolSurge5": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
+        "id": "fac_123",
+        "name": "fac_123"
+      },
+      {
         "factors": [
           "VSTD20",
           "STOA",
@@ -961,8 +1114,6 @@
           "GrossMargin",
           "CFP_ttm"
         ],
-        "id": "fac_150",
-        "name": "fac_150",
         "weights": {
           "CFP_ttm": 0.2991346082315521,
           "GrossMargin": 0.2095294521008854,
@@ -972,445 +1123,975 @@
           "VMIN10": 0.06479269169579631,
           "VSTD20": 0.11662684505243333,
           "VolSurge5": 0.11610850351886697
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "VMAX10": -1,
-          "VMIN10": -1,
-          "VSTD20": -1
         },
-        "entry_style": "unclassified",
-        "factors": [
-          "VMIN10",
-          "VSTD20",
-          "VMAX10"
-        ],
-        "id": "fac_153",
-        "name": "fac_153",
-        "weights": {
-          "VMAX10": 0.21664456007890354,
-          "VMIN10": 0.4421317552630684,
-          "VSTD20": 0.34122368465802805
-        }
-      },
-      {
-        "buy_threshold": 70,
         "directions": {
-          "BBI": -1,
-          "Brk60": -1,
-          "DebtToAssets": -1,
+          "CFP_ttm": -1,
+          "GrossMargin": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
           "VMIN10": -1,
           "VSTD20": -1,
-          "lu_board3": -1
+          "VolSurge5": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
-        "factors": [
-          "VSTD20",
-          "BBI",
-          "VMIN10",
-          "Brk60",
-          "DebtToAssets",
-          "lu_board3"
-        ],
-        "id": "fac_154",
-        "name": "fac_154",
-        "weights": {
-          "BBI": 0.20965691067779363,
-          "Brk60": 0.044552093519031125,
-          "DebtToAssets": 0,
-          "VMIN10": 0.13103556917362102,
-          "VSTD20": 0.13103556917362102,
-          "lu_board3": 0.4837198574559332
-        }
+        "id": "fac_150",
+        "name": "fac_150"
       },
       {
-        "buy_threshold": 70,
-        "directions": {
-          "BBI": -1,
-          "DebtToAssets": -1,
-          "VMIN10": -1,
-          "VSTD20": -1
-        },
-        "entry_style": "unclassified",
         "factors": [
           "VSTD20",
           "BBI",
           "VMIN10",
           "DebtToAssets"
         ],
-        "id": "fac_155",
-        "name": "fac_155",
         "weights": {
           "BBI": 0.3535353535353535,
           "DebtToAssets": 0.25252525252525254,
           "VMIN10": 0.1414141414141414,
           "VSTD20": 0.25252525252525254
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
           "BBI": -1,
+          "DebtToAssets": -1,
           "VMIN10": -1,
           "VSTD20": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
+        "id": "fac_155",
+        "name": "fac_155"
+      },
+      {
         "factors": [
           "VSTD20",
           "BBI",
           "VMIN10"
         ],
-        "id": "fac_157",
-        "name": "fac_157",
         "weights": {
           "BBI": 0.4888276706458524,
           "VMIN10": 0.2050811141720232,
           "VSTD20": 0.30609121518212423
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
           "BBI": -1,
           "VMIN10": -1,
-          "VSTD20": -1,
-          "lu_board3": -1
+          "VSTD20": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
-        "factors": [
-          "VSTD20",
-          "BBI",
-          "VMIN10",
-          "lu_board3"
-        ],
-        "id": "fac_156",
-        "name": "fac_156",
-        "weights": {
-          "BBI": 0.31660088350205146,
-          "VMIN10": 0.09658776136475745,
-          "VSTD20": 0.17247814529420977,
-          "lu_board3": 0.41433320983898125
-        }
+        "id": "fac_157",
+        "name": "fac_157"
       },
       {
-        "buy_threshold": 70,
-        "directions": {
-          "BBI": -1,
-          "Brk60": -1,
-          "VSTD20": -1,
-          "lu_board3": -1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "VSTD20",
-          "BBI",
-          "Brk60",
-          "lu_board3"
-        ],
-        "id": "fac_160",
-        "name": "fac_160",
-        "weights": {
-          "BBI": 0.1425439217307519,
-          "Brk60": 0.5729384104946673,
-          "VSTD20": 0.0855263530384511,
-          "lu_board3": 0.1989913147361296
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "BBI": -1,
-          "VSTD20": -1,
-          "VolSurge5": -1
-        },
-        "entry_style": "unclassified",
         "factors": [
           "VSTD20",
           "BBI",
           "VolSurge5"
         ],
-        "id": "fac_163",
-        "name": "fac_163",
         "weights": {
           "BBI": 0.5123975931918757,
           "VSTD20": 0.35442837219914053,
           "VolSurge5": 0.1331740346089838
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
           "BBI": -1,
           "VSTD20": -1,
-          "VolSurge5": -1,
-          "lu_board3": -1
+          "VolSurge5": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
-        "factors": [
-          "VSTD20",
-          "BBI",
-          "VolSurge5",
-          "lu_board3"
-        ],
-        "id": "fac_162",
-        "name": "fac_162",
-        "weights": {
-          "BBI": 0.24869508438980883,
-          "VSTD20": 0.1814195367482296,
-          "VolSurge5": 0.06686605783006178,
-          "lu_board3": 0.5030193210318997
-        }
+        "id": "fac_163",
+        "name": "fac_163"
       },
       {
-        "buy_threshold": 70,
-        "directions": {
-          "emo_blast_cnt": -1,
-          "emo_max_board": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "emo_max_board",
-          "emo_blast_cnt"
-        ],
-        "id": "fac_172",
-        "name": "fac_172",
-        "weights": {
-          "emo_blast_cnt": 0.5,
-          "emo_max_board": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "emo_blast_rate": -1,
-          "emo_chg5": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "emo_blast_rate",
-          "emo_chg5"
-        ],
-        "id": "fac_173",
-        "name": "fac_173",
-        "weights": {
-          "emo_blast_rate": 0.5,
-          "emo_chg5": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "lu_board3": 1,
-          "lu_reblast_low": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "lu_reblast_low",
-          "lu_board3"
-        ],
-        "id": "fac_174",
-        "name": "fac_174",
-        "weights": {
-          "lu_board3": 0.5,
-          "lu_reblast_low": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "Flow5d": 1,
-          "FlowToday": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "Flow5d",
-          "FlowToday"
-        ],
-        "id": "fac_175",
-        "name": "fac_175",
-        "weights": {
-          "Flow5d": 0.6,
-          "FlowToday": 0.4
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "ConceptHeat": 1,
-          "NewsEvent": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "NewsEvent",
-          "ConceptHeat"
-        ],
-        "id": "fac_176",
-        "name": "fac_176",
-        "weights": {
-          "ConceptHeat": 0.5,
-          "NewsEvent": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "ConceptHeat": 1,
-          "IndexChange": 1
-        },
-        "entry_style": "unclassified",
         "factors": [
           "IndexChange",
           "ConceptHeat"
         ],
-        "id": "fac_177",
-        "name": "fac_177",
         "weights": {
           "ConceptHeat": 0.5,
           "IndexChange": 0.5
-        }
+        },
+        "directions": {
+          "ConceptHeat": 1,
+          "IndexChange": 1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_177",
+        "name": "fac_177"
       },
       {
-        "buy_threshold": 70,
-        "directions": {
-          "IsLeader": 1,
-          "lu_early_seal": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "IsLeader",
-          "lu_early_seal"
-        ],
-        "id": "fac_178",
-        "name": "fac_178",
-        "weights": {
-          "IsLeader": 0.5,
-          "lu_early_seal": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "FlowToday": 1,
-          "emo_chg5": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "FlowToday",
-          "emo_chg5"
-        ],
-        "id": "fac_179",
-        "name": "fac_179",
-        "weights": {
-          "FlowToday": 0.5,
-          "emo_chg5": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "Mom10": -1
-        },
-        "entry_style": "unclassified",
         "factors": [
           "Mom10"
         ],
-        "id": "fac_180",
-        "name": "fac_180",
         "weights": {
           "Mom10": 1
-        }
+        },
+        "directions": {
+          "Mom10": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_180",
+        "name": "fac_180"
       },
       {
-        "buy_threshold": 70,
-        "directions": {
-          "Mom20": -1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "Mom20"
-        ],
-        "id": "fac_181",
-        "name": "fac_181",
-        "weights": {
-          "Mom20": 1
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "RSI14": 1,
-          "STO20": 1
-        },
-        "entry_style": "unclassified",
-        "factors": [
-          "RSI14",
-          "STO20"
-        ],
-        "id": "fac_182",
-        "name": "fac_182",
-        "weights": {
-          "RSI14": 0.5,
-          "STO20": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
-        "directions": {
-          "LnMktCap": 1,
-          "VSTD20": -1
-        },
-        "entry_style": "unclassified",
         "factors": [
           "VSTD20",
           "LnMktCap"
         ],
-        "id": "fac_183",
-        "name": "fac_183",
         "weights": {
           "LnMktCap": 0.5,
           "VSTD20": 0.5
-        }
-      },
-      {
-        "buy_threshold": 70,
+        },
         "directions": {
-          "Mom5": -1,
+          "LnMktCap": 1,
           "VSTD20": -1
         },
+        "buy_threshold": 70,
         "entry_style": "unclassified",
+        "id": "fac_183",
+        "name": "fac_183"
+      },
+      {
         "factors": [
           "Mom5",
           "VSTD20"
         ],
-        "id": "fac_184",
-        "name": "fac_184",
         "weights": {
           "Mom5": 0.5,
           "VSTD20": 0.5
-        }
+        },
+        "directions": {
+          "Mom5": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_184",
+        "name": "fac_184"
       },
       {
-        "buy_threshold": 70,
-        "directions": {
-          "BBI": 1,
-          "RSI14": 1,
-          "VMIN10": 1
-        },
-        "entry_style": "unclassified",
         "factors": [
-          "RSI14",
-          "BBI",
+          "Brk20",
+          "Brk60",
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "TurnoverStd20",
+          "Mom60",
+          "VMA10"
+        ],
+        "weights": {
+          "Brk20": 0.1305175601864844,
+          "Brk60": 0.09090909090909093,
+          "Mom60": 0.07407016718110665,
+          "STOA": 0.08370794031017725,
+          "TurnoverStd20": 0.07407016718110665,
+          "VMA10": 0.07407016718110665,
+          "VSTD20": 0.32345325977966316,
+          "VolSurge5": 0.14920164727126445
+        },
+        "directions": {
+          "Brk20": -1,
+          "Brk60": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMA10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_115",
+        "name": "fac_115"
+      },
+      {
+        "factors": [
+          "Brk20",
+          "Brk60",
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "TurnoverStd20",
+          "Mom60",
           "VMIN10"
         ],
-        "id": "fac_185",
-        "name": "fac_185",
         "weights": {
-          "BBI": 0.3,
-          "RSI14": 0.4,
-          "VMIN10": 0.3
-        }
+          "Brk20": 0.1671685565579793,
+          "Brk60": 0,
+          "Mom60": 0.08452392845880577,
+          "STOA": 0.08133223730105849,
+          "TurnoverStd20": 0.08452392845880577,
+          "VMIN10": 0,
+          "VSTD20": 0.36254728446895024,
+          "VolSurge5": 0.21990406475440027
+        },
+        "directions": {
+          "Brk20": -1,
+          "Brk60": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_116",
+        "name": "fac_116"
+      },
+      {
+        "factors": [
+          "Brk20",
+          "Brk60",
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "TurnoverStd20",
+          "Mom60",
+          "VMA5"
+        ],
+        "weights": {
+          "Brk20": 0.1681792154214631,
+          "Brk60": 0,
+          "Mom60": 0.08553458732228952,
+          "STOA": 0.07626879654684057,
+          "TurnoverStd20": 0.08553458732228952,
+          "VMA5": 0,
+          "VSTD20": 0.3594913833524853,
+          "VolSurge5": 0.22499143003463212
+        },
+        "directions": {
+          "Brk20": -1,
+          "Brk60": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMA5": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_119",
+        "name": "fac_119"
+      },
+      {
+        "factors": [
+          "Brk20",
+          "Brk60",
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "TurnoverStd20",
+          "Mom60",
+          "emo_chg5"
+        ],
+        "weights": {
+          "Brk20": 0.0486797082613045,
+          "Brk60": 0.08486742174241868,
+          "Mom60": 0.0486797082613045,
+          "STOA": 0.0486797082613045,
+          "TurnoverStd20": 0.0486797082613045,
+          "VSTD20": 0.18682722923579484,
+          "VolSurge5": 0.14932616951017325,
+          "emo_chg5": 0.38426034646639523
+        },
+        "directions": {
+          "Brk20": -1,
+          "Brk60": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1,
+          "emo_chg5": 1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_121",
+        "name": "fac_121"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "DebtToAssets",
+          "VMIN10",
+          "VMAX10",
+          "Mom5",
+          "STO20"
+        ],
+        "weights": {
+          "DebtToAssets": 0.38754578589165145,
+          "Mom5": 0.07055924125672217,
+          "STO20": 0.07055924125672217,
+          "STOA": 0.07055924125672217,
+          "VMAX10": 0.07055924125672217,
+          "VMIN10": 0.07055924125672217,
+          "VSTD20": 0.1270066342620999,
+          "VolSurge5": 0.1326513735626377
+        },
+        "directions": {
+          "DebtToAssets": -1,
+          "Mom5": -1,
+          "STO20": -1,
+          "STOA": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_124",
+        "name": "fac_124"
+      },
+      {
+        "factors": [
+          "VSTD20"
+        ],
+        "weights": {
+          "VSTD20": 1
+        },
+        "directions": {
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_128",
+        "name": "fac_128"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "Mom60",
+          "TurnoverStd20",
+          "VMIN10",
+          "Mom5",
+          "GrossMargin"
+        ],
+        "weights": {
+          "GrossMargin": 0.26186176282936524,
+          "Mom5": 0.09582119183011654,
+          "Mom60": 0.09582119183011654,
+          "STOA": 0.01149854301961398,
+          "TurnoverStd20": 0.09582119183011654,
+          "VMIN10": 0.012341769507719006,
+          "VSTD20": 0.2551227733933833,
+          "VolSurge5": 0.17171157575956886
+        },
+        "directions": {
+          "GrossMargin": -1,
+          "Mom5": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_139",
+        "name": "fac_139"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "Mom60",
+          "TurnoverStd20",
+          "VMIN10",
+          "Mom5",
+          "VMA10"
+        ],
+        "weights": {
+          "Mom5": 0.08623907264710488,
+          "Mom60": 0.08623907264710488,
+          "STOA": 0.08548016880781037,
+          "TurnoverStd20": 0.08623907264710488,
+          "VMA10": 0.08623907264710488,
+          "VMIN10": 0.16888370074627845,
+          "VSTD20": 0.3144407672103868,
+          "VolSurge5": 0.08623907264710488
+        },
+        "directions": {
+          "Mom5": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMA10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_140",
+        "name": "fac_140"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "Mom60",
+          "TurnoverStd20",
+          "VMIN10",
+          "Mom5",
+          "VMA5"
+        ],
+        "weights": {
+          "Mom5": 0.09582119183011654,
+          "Mom60": 0.09582119183011654,
+          "STOA": 0.09582119183011654,
+          "TurnoverStd20": 0.09582119183011654,
+          "VMA5": 0.0030662781385637143,
+          "VMIN10": 0.0791337396305181,
+          "VSTD20": 0.34686665852569815,
+          "VolSurge5": 0.18764855638475386
+        },
+        "directions": {
+          "Mom5": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMA5": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_141",
+        "name": "fac_141"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "Mom60",
+          "TurnoverStd20",
+          "VMIN10",
+          "Mom5",
+          "emo_chg5"
+        ],
+        "weights": {
+          "Mom5": 0.0776151653823944,
+          "Mom60": 0.0776151653823944,
+          "STOA": 0.0776151653823944,
+          "TurnoverStd20": 0.0776151653823944,
+          "VMIN10": 0.0776151653823944,
+          "VSTD20": 0.3132610166965744,
+          "VolSurge5": 0.14591651091890148,
+          "emo_chg5": 0.15274664547255218
+        },
+        "directions": {
+          "Mom5": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1,
+          "emo_chg5": 1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_142",
+        "name": "fac_142"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "Mom60",
+          "TurnoverStd20",
+          "Mom5",
+          "GrossMargin",
+          "CFP_ttm"
+        ],
+        "weights": {
+          "CFP_ttm": 0.30561387740113166,
+          "GrossMargin": 0.21600872127046503,
+          "Mom5": 0.07127196086537595,
+          "Mom60": 0.07127196086537595,
+          "STOA": 0.00855263530384511,
+          "TurnoverStd20": 0.07127196086537595,
+          "VSTD20": 0.12828952955767667,
+          "VolSurge5": 0.12771935387075367
+        },
+        "directions": {
+          "CFP_ttm": -1,
+          "GrossMargin": -1,
+          "Mom5": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_143",
+        "name": "fac_143"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "Mom60",
+          "TurnoverStd20",
+          "Mom5",
+          "GrossMargin",
+          "VMA5"
+        ],
+        "weights": {
+          "GrossMargin": 0.2659023724611307,
+          "Mom5": 0.0970185726922522,
+          "Mom60": 0.0970185726922522,
+          "STOA": 0.011642228723070257,
+          "TurnoverStd20": 0.0970185726922522,
+          "VMA5": 0,
+          "VSTD20": 0.25070375332259504,
+          "VolSurge5": 0.18069592741644744
+        },
+        "directions": {
+          "GrossMargin": -1,
+          "Mom5": -1,
+          "Mom60": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VMA5": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_144",
+        "name": "fac_144"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "DebtToAssets",
+          "Brk60",
+          "TurnoverStd20",
+          "Mom5",
+          "GrossMargin"
+        ],
+        "weights": {
+          "Brk60": 0.44306473286803916,
+          "DebtToAssets": 0.18000030774211412,
+          "GrossMargin": 0.09265544047246373,
+          "Mom5": 0.03620804746708599,
+          "STOA": 0.03620804746708599,
+          "TurnoverStd20": 0.03620804746708599,
+          "VSTD20": 0.10758424727800328,
+          "VolSurge5": 0.06807112923812168
+        },
+        "directions": {
+          "Brk60": -1,
+          "DebtToAssets": -1,
+          "GrossMargin": -1,
+          "Mom5": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_149",
+        "name": "fac_149"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "DebtToAssets",
+          "Brk60",
+          "TurnoverStd20",
+          "Mom5",
+          "Alpha12"
+        ],
+        "weights": {
+          "Alpha12": 0,
+          "Brk60": 0.4633492201674762,
+          "DebtToAssets": 0.19910790345360307,
+          "Mom5": 0.04354672729909394,
+          "STOA": 0.04354672729909394,
+          "TurnoverStd20": 0.04354672729909394,
+          "VSTD20": 0.12503484715934246,
+          "VolSurge5": 0.0818678473222966
+        },
+        "directions": {
+          "Alpha12": -1,
+          "Brk60": -1,
+          "DebtToAssets": -1,
+          "Mom5": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_151",
+        "name": "fac_151"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "STOA",
+          "VolSurge5",
+          "DebtToAssets",
+          "Brk60",
+          "TurnoverStd20",
+          "Mom5",
+          "SP_ttm"
+        ],
+        "weights": {
+          "Brk60": 0.24868519909842224,
+          "DebtToAssets": 0.28837820140049186,
+          "Mom5": 0.059378805894791824,
+          "SP_ttm": 0,
+          "STOA": 0.059378805894791824,
+          "TurnoverStd20": 0.059378805894791824,
+          "VSTD20": 0.163329243616003,
+          "VolSurge5": 0.12147093820070733
+        },
+        "directions": {
+          "Brk60": -1,
+          "DebtToAssets": -1,
+          "Mom5": -1,
+          "SP_ttm": -1,
+          "STOA": -1,
+          "TurnoverStd20": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_152",
+        "name": "fac_152"
+      },
+      {
+        "factors": [
+          "TurnoverStd20",
+          "VSTD20",
+          "VMIN10",
+          "VolShrink",
+          "VMAX10",
+          "VMA5"
+        ],
+        "weights": {
+          "TurnoverStd20": 0,
+          "VMA5": 0.061466672204367086,
+          "VMAX10": 0.22434416204473145,
+          "VMIN10": 0.32875410594468135,
+          "VSTD20": 0.38543505980622006,
+          "VolShrink": 0
+        },
+        "directions": {
+          "TurnoverStd20": -1,
+          "VMA5": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolShrink": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_158",
+        "name": "fac_158"
+      },
+      {
+        "factors": [
+          "TurnoverStd20",
+          "VSTD20",
+          "VMA5",
+          "VMIN10"
+        ],
+        "weights": {
+          "TurnoverStd20": 0.00802174838973816,
+          "VMA5": 0.011584045602926092,
+          "VMIN10": 0.04685078801348569,
+          "VSTD20": 0.9335434179938501
+        },
+        "directions": {
+          "TurnoverStd20": -1,
+          "VMA5": -1,
+          "VMIN10": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_161",
+        "name": "fac_161"
+      },
+      {
+        "factors": [
+          "TurnoverStd20",
+          "VSTD20",
+          "VMIN10",
+          "VMAX10",
+          "VolSurge5"
+        ],
+        "weights": {
+          "TurnoverStd20": 0,
+          "VMAX10": 0.25638890822572724,
+          "VMIN10": 0.24817184706860615,
+          "VSTD20": 0.4954392447056665,
+          "VolSurge5": 0
+        },
+        "directions": {
+          "TurnoverStd20": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_164",
+        "name": "fac_164"
+      },
+      {
+        "factors": [
+          "TurnoverStd20",
+          "VSTD20",
+          "VMIN10",
+          "VMAX10"
+        ],
+        "weights": {
+          "TurnoverStd20": 0,
+          "VMAX10": 0.2586263906809873,
+          "VMIN10": 0.2359407408231207,
+          "VSTD20": 0.505432868495892
+        },
+        "directions": {
+          "TurnoverStd20": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_165",
+        "name": "fac_165"
+      },
+      {
+        "factors": [
+          "TurnoverStd20",
+          "VSTD20",
+          "VMA5",
+          "VMAX10",
+          "VolSurge5",
+          "VMIN10"
+        ],
+        "weights": {
+          "TurnoverStd20": 0,
+          "VMA5": 0,
+          "VMAX10": 0.25100712232464245,
+          "VMIN10": 0.2501327028824768,
+          "VSTD20": 0.4314811353230429,
+          "VolSurge5": 0.06737903946983788
+        },
+        "directions": {
+          "TurnoverStd20": -1,
+          "VMA5": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_166",
+        "name": "fac_166"
+      },
+      {
+        "factors": [
+          "Mom60",
+          "VSTD20",
+          "VMAX10",
+          "VMIN10"
+        ],
+        "weights": {
+          "Mom60": 0,
+          "VMAX10": 0.1811252545543384,
+          "VMIN10": 0.25285085535785634,
+          "VSTD20": 0.5660238900878052
+        },
+        "directions": {
+          "Mom60": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_167",
+        "name": "fac_167"
+      },
+      {
+        "factors": [
+          "Mom60",
+          "VSTD20",
+          "VMAX10",
+          "VMIN10"
+        ],
+        "weights": {
+          "Mom60": 0,
+          "VMAX10": 0.19923778000977224,
+          "VMIN10": 0.27813594089364196,
+          "VSTD20": 0.5226262790965858
+        },
+        "directions": {
+          "Mom60": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_168",
+        "name": "fac_168"
+      },
+      {
+        "factors": [
+          "Mom60",
+          "VSTD20",
+          "VMAX10",
+          "VolSurge5",
+          "VMIN10",
+          "Alpha1"
+        ],
+        "weights": {
+          "Alpha1": 0.021511053001997703,
+          "Mom60": 0,
+          "VMAX10": 0.23964831657625932,
+          "VMIN10": 0.2517044469391999,
+          "VSTD20": 0.40075527591897403,
+          "VolSurge5": 0.08638090756356906
+        },
+        "directions": {
+          "Alpha1": -1,
+          "Mom60": -1,
+          "VMAX10": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "VolSurge5": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_169",
+        "name": "fac_169"
+      },
+      {
+        "factors": [
+          "Mom60",
+          "VSTD20",
+          "VMIN10"
+        ],
+        "weights": {
+          "Mom60": 0,
+          "VMIN10": 0.2157257502977462,
+          "VSTD20": 0.7842742497022539
+        },
+        "directions": {
+          "Mom60": -1,
+          "VMIN10": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_170",
+        "name": "fac_170"
+      },
+      {
+        "factors": [
+          "Mom60",
+          "VSTD20"
+        ],
+        "weights": {
+          "Mom60": 0,
+          "VSTD20": 1
+        },
+        "directions": {
+          "Mom60": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_171",
+        "name": "fac_171"
+      },
+      {
+        "factors": [
+          "FlowCapToday",
+          "VSTD20",
+          "VMIN10",
+          "DebtToAssets",
+          "emo_chg5",
+          "SUE"
+        ],
+        "weights": {
+          "DebtToAssets": 0.20523791795162707,
+          "FlowCapToday": 0,
+          "SUE": 0,
+          "VMIN10": 0.3048304385893259,
+          "VSTD20": 0.40660504877068654,
+          "emo_chg5": 0.08332659468836057
+        },
+        "directions": {
+          "DebtToAssets": -1,
+          "FlowCapToday": 1,
+          "SUE": -1,
+          "VMIN10": -1,
+          "VSTD20": -1,
+          "emo_chg5": 1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_192",
+        "name": "fac_192"
+      },
+      {
+        "factors": [
+          "VSTD20",
+          "BBI"
+        ],
+        "weights": {
+          "BBI": 0.720807709788426,
+          "VSTD20": 0.27919229021157393
+        },
+        "directions": {
+          "BBI": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_193",
+        "name": "fac_193"
       }
     ],
     "factor_thresholds": {},
@@ -1608,8 +2289,61 @@
     "ld_weakness_max_score": 40,
     "leader_decay_kind": "leader_decay",
     "live_rules": {
+      "captured_at": "2026-12-09T17:17:32+08:00",
+      "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-11-27 after P1 seed; other sections keep the 2026-11-10 export values)",
       "account_key": "quant_config_json_v1",
       "account_user_id": "u_1785377969825355000",
+      "enabled_strategies": [
+        "dragon",
+        "double_bump",
+        "n_shape",
+        "fac_118",
+        "fac_117",
+        "fac_136",
+        "fac_135",
+        "fac_134",
+        "fac_133",
+        "fac_130",
+        "fac_131",
+        "fac_129",
+        "fac_137",
+        "fac_123",
+        "fac_150",
+        "fac_155",
+        "fac_157",
+        "fac_163",
+        "fac_177",
+        "fac_180",
+        "fac_183",
+        "fac_184",
+        "fac_115",
+        "fac_116",
+        "fac_119",
+        "fac_121",
+        "fac_124",
+        "fac_128",
+        "fac_139",
+        "fac_140",
+        "fac_141",
+        "fac_142",
+        "fac_143",
+        "fac_144",
+        "fac_149",
+        "fac_151",
+        "fac_152",
+        "fac_158",
+        "fac_161",
+        "fac_164",
+        "fac_165",
+        "fac_166",
+        "fac_167",
+        "fac_168",
+        "fac_169",
+        "fac_170",
+        "fac_171",
+        "fac_192",
+        "fac_193"
+      ],
       "applied_factor_ids": [
         "fac_1",
         "fac_118",
@@ -1647,117 +2381,274 @@
         "fac_182",
         "fac_183",
         "fac_184",
-        "fac_185"
+        "fac_185",
+        "fac_115",
+        "fac_116",
+        "fac_119",
+        "fac_121",
+        "fac_124",
+        "fac_128",
+        "fac_139",
+        "fac_140",
+        "fac_141",
+        "fac_142",
+        "fac_143",
+        "fac_144",
+        "fac_149",
+        "fac_151",
+        "fac_152",
+        "fac_158",
+        "fac_161",
+        "fac_164",
+        "fac_165",
+        "fac_166",
+        "fac_167",
+        "fac_168",
+        "fac_169",
+        "fac_170",
+        "fac_171",
+        "fac_192",
+        "fac_193"
       ],
-      "captured_at": "2026-11-27T11:25:38+08:00",
-      "concept": {
-        "enabled": false,
-        "max_staleness_hours": 0,
-        "min_coverage_pct": 0,
-        "shadow": false
-      },
-      "emotion_cycle": {
-        "emo_breadth_ice_down_ratio": 0,
-        "emo_breadth_retreat_down_ratio": 0,
-        "emo_climax_blast_max": 0,
-        "emo_climax_board_min": 0,
-        "emo_climax_limitup_min": 0,
-        "emo_diverge_blast_rise": 0,
-        "emo_diverge_board_drop": 0,
-        "emo_diverge_limitup_drop": 0,
-        "emo_ferment_blast_max": 0,
-        "emo_ferment_board_max": 0,
-        "emo_ferment_limitup_max": 0,
-        "emo_ferment_limitup_min": 0,
-        "emo_ice_blast_min": 0,
-        "emo_ice_board_max": 0,
-        "emo_ice_limitup_max": 0,
-        "emo_retreat_blast_min": 0,
-        "emo_retreat_board_max": 0,
-        "emo_retreat_limitup_max": 0,
-        "emo_start_blast_max": 0,
-        "emo_start_blast_min": 0,
-        "emo_start_board_max": 0,
-        "emo_start_limitup_max": 0,
-        "emo_start_limitup_min": 0
-      },
-      "enabled_strategies": [
-        "dragon",
-        "n_shape",
-        "fac_118",
-        "fac_117",
-        "fac_136",
-        "fac_131",
-        "fac_137",
-        "fac_123",
-        "fac_150",
-        "fac_153",
-        "fac_154",
-        "fac_155",
-        "fac_157",
-        "fac_156",
-        "fac_160",
-        "fac_163",
-        "fac_162",
-        "fac_172",
-        "fac_173",
-        "fac_174",
-        "fac_175",
-        "fac_176",
-        "fac_177",
-        "fac_178",
-        "fac_179",
-        "fac_180",
-        "fac_181",
-        "fac_182",
-        "fac_183",
-        "fac_184",
-        "fac_185"
-      ],
-      "enhance": {
-        "auction_signal_enabled": false,
-        "dynweight_enabled": false,
-        "factor_dedup_enabled": false,
-        "market_state_enabled": false,
-        "news_decay_enabled": false,
-        "news_decay_half_life_min": 0,
-        "news_impact_enabled": false,
-        "orderflow_enabled": false,
-        "sector_linkage_enabled": false,
-        "t0_enabled": false,
-        "tech_filter": {
-          "kdj_j_max": 0,
-          "ma_filter": ""
-        }
-      },
-      "main_sector": {
-        "sector_constituent_top_n": 0
-      },
-      "paper": {
+      "qmt": {
+        "enabled": true,
+        "mode": "auto",
+        "gateway_url": "http://127.0.0.1:8789",
+        "price_type": "limit",
+        "fixed_amount": 40000,
+        "max_positions": 6,
+        "initial_capital": 100000,
+        "strategies": [
+          "dragon",
+          "double_bump",
+          "n_shape",
+          "fac_118",
+          "fac_117",
+          "fac_136",
+          "fac_135",
+          "fac_134",
+          "fac_133",
+          "fac_130",
+          "fac_131",
+          "fac_129",
+          "fac_137",
+          "fac_123",
+          "fac_150",
+          "fac_155",
+          "fac_157",
+          "fac_163",
+          "fac_177",
+          "fac_180",
+          "fac_183",
+          "fac_184",
+          "fac_115",
+          "fac_116",
+          "fac_119",
+          "fac_121",
+          "fac_124",
+          "fac_128",
+          "fac_139",
+          "fac_140",
+          "fac_141",
+          "fac_142",
+          "fac_143",
+          "fac_144",
+          "fac_149",
+          "fac_151",
+          "fac_152",
+          "fac_158",
+          "fac_161",
+          "fac_164",
+          "fac_165",
+          "fac_166",
+          "fac_167",
+          "fac_168",
+          "fac_169",
+          "fac_170",
+          "fac_171",
+          "fac_192",
+          "fac_193"
+        ],
+        "timeout_sec": 10,
+        "subscription_recognize": false,
+        "subscription_cancel_guard": false,
+        "miss_heartbeat_sec": 120,
+        "daily_max_buys": 0,
+        "daily_budget_amount": 150000,
+        "min_buy_price": 0,
+        "entry_pullback_pct": 0.7,
+        "entry_pullback_max_gap_pct": 0,
+        "entry_timeout_sec": 300,
+        "max_signal_vwap_premium_pct": 5,
+        "max_signal_vwap_premium_shadow": false,
+        "min_order_amount": 10000,
+        "auto_sell_all_sources": true,
         "auto_sell": true,
+        "sell_unified_mode": "shadow",
+        "advice": {
+          "add_reopen_drawdown_pct": -5,
+          "add_signal_active": true,
+          "hold_min_profit_pct": 0
+        },
         "discipline": {
-          "buy_confirm_high_sec": 0,
-          "buy_confirm_min": 0,
-          "deep_stop_mult": 0,
-          "exit_confirm_min": 0,
-          "high_conf_threshold": 0,
-          "max_extends": 0,
-          "max_pullback_pct": 0,
-          "probe_sec": 0,
-          "sell_signal_max_age_sec": 0,
           "stop_loss_pct": 0,
           "take_profit_pct": 0,
-          "trail_confirm_min": 0
+          "max_pullback_pct": 0,
+          "deep_stop_mult": 0,
+          "buy_confirm_min": 0,
+          "buy_confirm_high_sec": 0,
+          "exit_confirm_min": 0,
+          "trail_confirm_min": 0,
+          "probe_sec": 0,
+          "high_conf_threshold": 0,
+          "sell_signal_max_age_sec": 0,
+          "max_extends": 0
         },
+        "halted": false,
+        "signal_gone_cancel_sec": 0,
+        "cancel_stale_sec": 0,
+        "close_sweep_at": 0,
+        "money": {
+          "cash_reserve_ratio": 0,
+          "min_reserve_amount": 0
+        },
+        "settle": {
+          "enabled": false,
+          "mode": "",
+          "at": 0
+        },
+        "risk_gate": {
+          "day_loss_limit_pct": 3.5,
+          "sector_value_pct": 35,
+          "sector_value_shadow": false,
+          "concept_value_pct": 35,
+          "concept_value_shadow": false,
+          "risk_per_trade_pct": 0.5,
+          "risk_budget_shadow": true,
+          "single_stock_value_pct": 25,
+          "stale_quote_ms": 30000,
+          "limit_up_block_buy": true,
+          "limit_down_block_sell": true,
+          "max_order_amount": 0,
+          "cross_check_pct": 0
+        },
+        "auto_risk_caution": true
+      },
+      "sizing": {
+        "enabled": false,
+        "floor": 0,
+        "cap": 0,
+        "kelly_lambda": 0,
+        "kelly_min_prob": 0,
+        "vol_target_pct": 0,
+        "vol_clamp_lo": 0,
+        "vol_clamp_hi": 0,
+        "breadth_missing_scale": 0,
+        "macro_lead_days": 0,
+        "macro_event_day_scale": 0,
+        "llm_bearish_scale": 0,
+        "max_total_position_pct": 0,
+        "per_trade_position_pct": 0,
+        "per_trade_position_max_pct": 0,
+        "cluster_rho": 0,
+        "max_drawdown_pct": 0,
+        "stoploss_guard_count": 0,
+        "stoploss_guard_window_days": 0,
+        "sl_offset_per_pct": 0,
+        "sl_offset_cap": 0,
+        "tp_offset_per_pct": 0,
+        "tp_offset_cap": 0,
+        "sl_offset_min_index_drop": 0,
+        "bear_sl_tighten_pt": 0,
+        "sell_boost_level": "",
+        "t": {},
+        "flow_factor": {},
+        "evo": {}
+      },
+      "strategy": {
+        "dragon": {
+          "f1_seal_weight": 0.3,
+          "f2_resonance_weight": 0.25,
+          "f3_premium_weight": 0.2,
+          "f4_rs_weight": 0.25,
+          "pullback_max_pct": 0.05,
+          "breaker_sell_half_pct": 0.08,
+          "breaker_sell_all_pct": 0.12,
+          "buy_pullback_sell_half_pct": 0.05,
+          "buy_pullback_sell_all_pct": 0.08,
+          "buy_day_close_below": 0.03,
+          "next_open_if_below": 0.05,
+          "take_profit_pct": 0
+        },
+        "double_bump": {
+          "first_break_volume_multiple": 1.5,
+          "second_break_volume_multiple": 1.5,
+          "adjust_vol_ratio_max": 3,
+          "adjust_days_overflow": 6,
+          "min_change_pct": 0,
+          "position_weight": 0.3,
+          "ma_weight": 0.3,
+          "volume_weight": 0.4,
+          "double_bump_take_profit_pct": 0.15
+        },
+        "n_shape": {
+          "n_pattern_score_threshold": 60,
+          "hard_stop_loss": 0.08
+        },
+        "dragon_return": {
+          "stop_loss_pct": 0.05,
+          "take_profit_pct": 0.25,
+          "max_hold_days": 8,
+          "target1_multiplier": 1,
+          "target2_multiplier": 1.25,
+          "trailing_drawback": 0.08
+        },
+        "momentum": {
+          "volume_price_weight": 40,
+          "macd_weight": 30,
+          "trend_weight": 30,
+          "signal_threshold": 0,
+          "buy_signal_threshold": 0,
+          "momentum_gate_enabled": false,
+          "momentum_delta_tol": 0
+        },
+        "macro_gate": {
+          "enabled": false,
+          "levels": null,
+          "min_confidence": 0,
+          "block_n_shape": false,
+          "block_momentum": false
+        },
+        "short": {
+          "enabled": null,
+          "high_churn_min": 0,
+          "break_down_min": 0,
+          "leader_decay_min": 0,
+          "good_news_fade_min": 0,
+          "margin_rate": 0,
+          "annual_fee_rate": 0
+        }
+      },
+      "paper": {
         "enabled": true,
         "fixed_amount": 0,
-        "initial_capital": 0,
         "max_positions": 0,
-        "short_capital": 0,
-        "short_fee_annual": 0,
-        "short_fixed_amount": 0,
-        "short_margin_rate": 0,
-        "short_stop_loss_pct": 0,
+        "initial_capital": 0,
+        "auto_sell": true,
+        "discipline": {
+          "stop_loss_pct": 0,
+          "take_profit_pct": 0,
+          "max_pullback_pct": 0,
+          "deep_stop_mult": 0,
+          "buy_confirm_min": 0,
+          "buy_confirm_high_sec": 0,
+          "exit_confirm_min": 0,
+          "trail_confirm_min": 0,
+          "probe_sec": 0,
+          "high_conf_threshold": 0,
+          "sell_signal_max_age_sec": 0,
+          "max_extends": 0
+        },
         "strategies": [
           "dragon",
           "double_bump",
@@ -1770,120 +2661,12 @@
           "fac_131",
           "fac_145",
           "fac_150"
-        ]
-      },
-      "position": {
-        "atr_enabled": false,
-        "atr_stop_mult": 0,
-        "auto_track_signals": false,
-        "daily_drop_alert_pct": 5,
-        "max_total_position_pct": 0
-      },
-      "qmt": {
-        "advice": {
-          "add_reopen_drawdown_pct": -5,
-          "add_signal_active": true,
-          "hold_min_profit_pct": 0
-        },
-        "auto_risk_caution": true,
-        "auto_sell": true,
-        "auto_sell_all_sources": true,
-        "cancel_stale_sec": 0,
-        "close_sweep_at": 0,
-        "daily_budget_amount": 150000,
-        "daily_max_buys": 0,
-        "discipline": {
-          "buy_confirm_high_sec": 0,
-          "buy_confirm_min": 0,
-          "deep_stop_mult": 0,
-          "exit_confirm_min": 0,
-          "high_conf_threshold": 0,
-          "max_extends": 0,
-          "max_pullback_pct": 0,
-          "probe_sec": 0,
-          "sell_signal_max_age_sec": 0,
-          "stop_loss_pct": 0,
-          "take_profit_pct": 0,
-          "trail_confirm_min": 0
-        },
-        "enabled": true,
-        "entry_pullback_max_gap_pct": 0,
-        "entry_pullback_pct": 0.7,
-        "entry_timeout_sec": 300,
-        "fixed_amount": 40000,
-        "gateway_url": "http://127.0.0.1:8789",
-        "halted": false,
-        "initial_capital": 100000,
-        "max_positions": 6,
-        "max_signal_vwap_premium_pct": 5,
-        "max_signal_vwap_premium_shadow": false,
-        "min_buy_price": 0,
-        "min_order_amount": 10000,
-        "miss_heartbeat_sec": 120,
-        "mode": "auto",
-        "money": {
-          "cash_reserve_ratio": 0,
-          "min_reserve_amount": 0
-        },
-        "price_type": "limit",
-        "risk_gate": {
-          "concept_value_pct": 35,
-          "concept_value_shadow": false,
-          "cross_check_pct": 0,
-          "day_loss_limit_pct": 3.5,
-          "limit_down_block_sell": true,
-          "limit_up_block_buy": true,
-          "max_order_amount": 0,
-          "risk_budget_shadow": true,
-          "risk_per_trade_pct": 0.5,
-          "sector_value_pct": 35,
-          "sector_value_shadow": false,
-          "single_stock_value_pct": 25,
-          "stale_quote_ms": 30000
-        },
-        "sell_unified_mode": "shadow",
-        "settle": {
-          "at": 0,
-          "enabled": false,
-          "mode": ""
-        },
-        "signal_gone_cancel_sec": 0,
-        "strategies": [
-          "dragon",
-          "n_shape",
-          "fac_118",
-          "fac_117",
-          "fac_136",
-          "fac_131",
-          "fac_137",
-          "fac_123",
-          "fac_150",
-          "fac_153",
-          "fac_154",
-          "fac_155",
-          "fac_157",
-          "fac_156",
-          "fac_160",
-          "fac_163",
-          "fac_162",
-          "fac_172",
-          "fac_173",
-          "fac_174",
-          "fac_175",
-          "fac_176",
-          "fac_177",
-          "fac_178",
-          "fac_179",
-          "fac_180",
-          "fac_181",
-          "fac_182",
-          "fac_183",
-          "fac_184",
-          "fac_185"
         ],
-        "subscription_cancel_guard": false,
-        "subscription_recognize": false,
-        "timeout_sec": 10
+        "short_capital": 0,
+        "short_margin_rate": 0,
+        "short_fee_annual": 0,
+        "short_fixed_amount": 0,
+        "short_stop_loss_pct": 0
       },
       "risk_ctrl": {
         "compliance": {
@@ -1894,113 +2677,74 @@
         "per_stock_max": 0
       },
       "runtime": {
+        "trim_after_hours": false,
+        "trim_interval_min": 0,
         "feed_interval_sec": 0,
-        "monitor_pool_hot_max": 0,
-        "qmt_feed_coverage_min_pct": 0,
         "qmt_feed_enabled": false,
         "qmt_feed_interval_sec": 0,
+        "qmt_feed_coverage_min_pct": 0,
         "qmt_feed_volume_to_shares": 0,
-        "review_max_stocks": 0,
+        "monitor_pool_hot_max": 0,
         "scoring_interval_sec": 0,
-        "trim_after_hours": false,
-        "trim_interval_min": 0
+        "review_max_stocks": 0
+      },
+      "position": {
+        "max_total_position_pct": 0,
+        "auto_track_signals": false,
+        "atr_enabled": false,
+        "atr_stop_mult": 0,
+        "daily_drop_alert_pct": 5
+      },
+      "enhance": {
+        "news_decay_enabled": false,
+        "news_decay_half_life_min": 0,
+        "auction_signal_enabled": false,
+        "factor_dedup_enabled": false,
+        "news_impact_enabled": false,
+        "sector_linkage_enabled": false,
+        "market_state_enabled": false,
+        "orderflow_enabled": false,
+        "dynweight_enabled": false,
+        "t0_enabled": false,
+        "tech_filter": {
+          "kdj_j_max": 0,
+          "ma_filter": ""
+        }
       },
       "signal_ctl": {},
-      "sizing": {
-        "bear_sl_tighten_pt": 0,
-        "breadth_missing_scale": 0,
-        "cap": 0,
-        "cluster_rho": 0,
-        "enabled": false,
-        "evo": {},
-        "floor": 0,
-        "flow_factor": {},
-        "kelly_lambda": 0,
-        "kelly_min_prob": 0,
-        "llm_bearish_scale": 0,
-        "macro_event_day_scale": 0,
-        "macro_lead_days": 0,
-        "max_drawdown_pct": 0,
-        "max_total_position_pct": 0,
-        "per_trade_position_max_pct": 0,
-        "per_trade_position_pct": 0,
-        "sell_boost_level": "",
-        "sl_offset_cap": 0,
-        "sl_offset_min_index_drop": 0,
-        "sl_offset_per_pct": 0,
-        "stoploss_guard_count": 0,
-        "stoploss_guard_window_days": 0,
-        "t": {},
-        "tp_offset_cap": 0,
-        "tp_offset_per_pct": 0,
-        "vol_clamp_hi": 0,
-        "vol_clamp_lo": 0,
-        "vol_target_pct": 0
+      "emotion_cycle": {
+        "emo_ice_board_max": 0,
+        "emo_ice_limitup_max": 0,
+        "emo_ice_blast_min": 0,
+        "emo_start_board_max": 0,
+        "emo_start_limitup_min": 0,
+        "emo_start_limitup_max": 0,
+        "emo_start_blast_min": 0,
+        "emo_start_blast_max": 0,
+        "emo_ferment_board_max": 0,
+        "emo_ferment_limitup_min": 0,
+        "emo_ferment_limitup_max": 0,
+        "emo_ferment_blast_max": 0,
+        "emo_climax_board_min": 0,
+        "emo_climax_limitup_min": 0,
+        "emo_climax_blast_max": 0,
+        "emo_diverge_board_drop": 0,
+        "emo_diverge_limitup_drop": 0,
+        "emo_diverge_blast_rise": 0,
+        "emo_retreat_board_max": 0,
+        "emo_retreat_limitup_max": 0,
+        "emo_retreat_blast_min": 0,
+        "emo_breadth_ice_down_ratio": 0,
+        "emo_breadth_retreat_down_ratio": 0
       },
-      "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-11-27 after P1 seed; other sections keep the 2026-11-10 export values)",
-      "strategy": {
-        "double_bump": {
-          "adjust_days_overflow": 6,
-          "adjust_vol_ratio_max": 3,
-          "double_bump_take_profit_pct": 0.15,
-          "first_break_volume_multiple": 1.5,
-          "ma_weight": 0.3,
-          "min_change_pct": 0,
-          "position_weight": 0.3,
-          "second_break_volume_multiple": 1.5,
-          "volume_weight": 0.4
-        },
-        "dragon": {
-          "breaker_sell_all_pct": 0.12,
-          "breaker_sell_half_pct": 0.08,
-          "buy_day_close_below": 0.03,
-          "buy_pullback_sell_all_pct": 0.08,
-          "buy_pullback_sell_half_pct": 0.05,
-          "f1_seal_weight": 0.3,
-          "f2_resonance_weight": 0.25,
-          "f3_premium_weight": 0.2,
-          "f4_rs_weight": 0.25,
-          "next_open_if_below": 0.05,
-          "pullback_max_pct": 0.05,
-          "take_profit_pct": 0
-        },
-        "dragon_return": {
-          "max_hold_days": 8,
-          "stop_loss_pct": 0.05,
-          "take_profit_pct": 0.25,
-          "target1_multiplier": 1,
-          "target2_multiplier": 1.25,
-          "trailing_drawback": 0.08
-        },
-        "macro_gate": {
-          "block_momentum": false,
-          "block_n_shape": false,
-          "enabled": false,
-          "levels": null,
-          "min_confidence": 0
-        },
-        "momentum": {
-          "buy_signal_threshold": 0,
-          "macd_weight": 30,
-          "momentum_delta_tol": 0,
-          "momentum_gate_enabled": false,
-          "signal_threshold": 0,
-          "trend_weight": 30,
-          "volume_price_weight": 40
-        },
-        "n_shape": {
-          "hard_stop_loss": 0.08,
-          "n_pattern_score_threshold": 60
-        },
-        "short": {
-          "annual_fee_rate": 0,
-          "break_down_min": 0,
-          "enabled": null,
-          "good_news_fade_min": 0,
-          "high_churn_min": 0,
-          "leader_decay_min": 0,
-          "margin_rate": 0
-        }
+      "concept": {
+        "enabled": false,
+        "shadow": false,
+        "min_coverage_pct": 0,
+        "max_staleness_hours": 0
+      },
+      "main_sector": {
+        "sector_constituent_top_n": 0
       },
       "theme": {
         "black_list": null
@@ -2343,8 +3087,8 @@
     "stop_loss_ratio": 0.93,
     "stoploss_guard_count": 4,
     "strategy_kind_to_go": {
-      "double_bump": "double_bump",
       "dragon": "dragon",
+      "double_bump": "double_bump",
       "dragon_return": "dragon_return"
     },
     "symbol_head_len": 6,
