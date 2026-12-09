@@ -2894,7 +2894,7 @@
     ],
     "rule_arm": {
       "break_down": "live",
-      "double_bump": "shadow",
+      "double_bump": "live",
       "dragon": "live",
       "dragon_return": "shadow",
       "factor_composite": "live",

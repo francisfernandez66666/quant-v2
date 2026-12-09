@@ -434,7 +434,7 @@ PARAMS = {
     'require_trading_day': True,
     'risk_list_dynamic': [],
     'risk_list_static': ['000520.SZ'],
-    'rule_arm': {'break_down': 'live', 'double_bump': 'shadow', 'dragon': 'live', 'dragon_return': 'shadow', 'factor_composite': 'live', 'good_news_fade': 'live', 'high_churn': 'live', 'leader_decay': 'live', 'leader_decay_v2': 'live', 'pattern_template': 'shadow'},
+    'rule_arm': {'break_down': 'live', 'double_bump': 'live', 'dragon': 'live', 'dragon_return': 'shadow', 'factor_composite': 'live', 'good_news_fade': 'live', 'high_churn': 'live', 'leader_decay': 'live', 'leader_decay_v2': 'live', 'pattern_template': 'shadow'},
     'rule_side': 'sell',
     'scalar_bands': {'ConceptHeat': {'max': 100, 'min': 0, 'mode': 'linear'}, 'Flow5d': {'max': 2.0, 'min': -1.0, 'mode': 'linear'}, 'FlowCap5d': {'max': 0.0008, 'min': -0.0006, 'mode': 'linear'}, 'FlowCapToday': {'max': 0.0005, 'min': -0.0005, 'mode': 'linear'}, 'FlowToday': {'max': 1.2, 'min': -0.5, 'mode': 'linear'}, 'IndexChange': {'max': 1.5, 'min': -2.0, 'mode': 'linear'}, 'IsLeader': {'max': 1, 'min': 0}, 'NewsEvent': {'max': 40, 'min': 0, 'mode': 'linear'}, 'cmra': {'max': 1.38, 'min': 0.36, 'mode': 'linear'}, 'flow_resid': {'max': 2.0, 'min': -2.6, 'mode': 'linear'}, 'lu_board': {'max': 100, 'min': 2}, 'lu_board3': {'max': 100, 'min': 3}, 'lu_early_seal': {'max': 600, 'min': 0}, 'stom_21': {'max': 1.79, 'min': 0.11, 'mode': 'linear'}, 'vwap_dev': {'max': 3.0, 'min': -3.0, 'mode': 'linear'}},
     'scale_cap': 1.15,
