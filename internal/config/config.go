@@ -2381,6 +2381,24 @@ type SizingConfig struct {
 	// SLOffsetRiskBudgetKeep 放宽止损强制同比例缩仓（默认 true）：止损 6%→9% ⇒ 仓位 ×6/9。
 	// 不缩仓等于股灾日把单笔最大亏损放大 50%（owner 已裁决强制）。
 	SLOffsetRiskBudgetKeep *bool `json:"sl_offset_risk_budget_keep,omitempty"`
+	// SectorFactorEnabled §SECTOR-FACTOR 板块四象限因子总开关。**缺省关**（nil=false）：
+	// 代码上线不等于启用，owner 明确「先不动」。与 EnabledOn 的 nil=开相反——那条是主宰
+	// 开关，这条是新功能，语义必须不同。
+	// English: §SECTOR-FACTOR master switch for the sector-quadrant factor. Off by default
+	// (nil=false) — shipping the code is not the same as enabling it (owner ruled "not yet").
+	SectorFactorEnabled *bool `json:"sector_factor_enabled,omitempty"`
+	// SectorFactorAmp 板块因子幅度（±）。出厂 0.30；读侧硬夹 [0.05,0.50]。
+	// 为什么 0.30：`stock` 组 power_p=0.5、n=7 时，amp=0.30 才给出 ×1.0405 / ×0.9539 的
+	// 真实效应（amp=0.10 只有 ±1.5%，比噪声还小）。上限 0.50 保证 1−amp 仍高于
+	// group_floor_stock=0.35，单因子永不把组值压到地板（§3.4）。
+	// English: perturbation amplitude, factory 0.30, hard-clamped to [0.05,0.50] on read.
+	SectorFactorAmp *float64 `json:"sector_factor_amp,omitempty"`
+	// SectorFactorObserve P2 观察开关（**仅云端**）。observe 时照算板块因子但不进 vals、
+	// 不改 StockScale，只在 reason 带一段读数。出厂 false；**不进三处同改链、不烘载体**——
+	// 加进 SIZING_DEFAULTS 会让载体 g9 闸去找那个键并 ABORT（§4.1 / §8 ⑫）。
+	// English: P2 observe-only switch, cloud-only. Computes the factor but never feeds vals or
+	// StockScale; the reading goes into reason. Deliberately not in the carrier same-change chain.
+	SectorFactorObserve *bool `json:"sector_factor_observe,omitempty"`
 	// SellBoostLevel 卖出加权档位（L1/L2/L3，默认 L2）。
 	SellBoostLevel string `json:"sell_boost_level"`
 	// T §T-MODE 做 T（正 T / 反 T）的账号级参数（2026-10-24 owner 裁决四，施工波次 W6/W7）。
@@ -2639,6 +2657,11 @@ func (c TConfig) TForceUnwindHM() string {
 
 // T 侧出厂默认（与方案 §8.8 表一一对应；改默认只改这里，不散落在调用点）。
 const (
+	// defaultSectorFactorAmp §SECTOR-FACTOR 板块因子出厂幅度 ±0.30。
+	// 不放 DefaultSizingConfig() 的字面量：那两个键的出厂语义是"不写"（nil＝关/未配），
+	// 写进字面量就等于出厂就把开关打开。这里只给出读侧兜底值（§4.1）。
+	// English: factory amplitude for the sector factor, used only as a read-side fallback.
+	defaultSectorFactorAmp          = 0.30
 	defaultTVWAPDevPct              = 0.8
 	defaultTMinAmplitudePct         = 2.5
 	defaultTLastOpenAt              = "1400"
@@ -3209,6 +3232,41 @@ func (s SizingConfig) PowerPOf() float64 {
 	return 0.5
 }
 
+// clampF 本包内的小夹取（config 包**没有** signalctl 的 clampF，别跨包引用）。
+// English: package-local clamp; config has no signalctl clampF and must not import it.
+func clampF(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// SectorFactorOn 板块因子是否参与。**缺省关**：nil = 不参与（与 EnabledOn 的 nil=开相反，
+// 那条是主宰开关，这条是新功能，语义必须不同）。§SECTOR-FACTOR。
+// English: whether the sector factor participates; nil = off (opposite of EnabledOn's nil=on).
+func (s SizingConfig) SectorFactorOn() bool {
+	return s.SectorFactorEnabled != nil && *s.SectorFactorEnabled
+}
+
+// SectorFactorAmpOf 板块因子幅度，硬夹 [0.05,0.50]。
+// 夹取而不是报错：读侧永远要给出一个可用的数；写侧（MergeSizingConfigFor）负责 400 拒非法值。
+// English: amplitude, hard-clamped to [0.05,0.50]; write side rejects out-of-range values with 400.
+func (s SizingConfig) SectorFactorAmpOf() float64 {
+	if s.SectorFactorAmp == nil || *s.SectorFactorAmp <= 0 {
+		return defaultSectorFactorAmp // 0.30
+	}
+	return clampF(*s.SectorFactorAmp, 0.05, 0.50)
+}
+
+// SectorFactorObserveOn P2 观察开关。缺省关（nil=false）。**仅云端**，不烘载体。
+// English: P2 observe-only switch; nil = off, cloud-only (never baked to the carrier).
+func (s SizingConfig) SectorFactorObserveOn() bool {
+	return s.SectorFactorObserve != nil && *s.SectorFactorObserve
+}
+
 // GroupFloor 返回分组 floor（未设置时 market=0.45、stock=0.35，其余=0）。
 // English: per-group floor (market 0.45 / stock 0.35 by default; other groups 0).
 func (s SizingConfig) GroupFloor(group string) float64 {
@@ -3322,6 +3380,14 @@ func (s SizingConfig) WithDefaults() SizingConfig {
 	}
 	if out.PowerP == nil {
 		out.PowerP = d.PowerP
+	}
+	// §SECTOR-FACTOR：**只补幅度、绝不补开关**。本函数的惯例是"nil→出厂、≤0→出厂"，
+	// 照抄会把 SectorFactorEnabled 补成出厂值，而本键出厂语义是"关（nil=false）"——
+	// 补了就等于默认开，正是 §4.1 明确禁止的形态（§7 #7 是这个负锁）。
+	// English: only backfill the amplitude. Never backfill SectorFactorEnabled — its factory
+	// semantics is "off (nil=false)", and the generic nil→default rule would turn it on.
+	if out.SectorFactorAmp == nil || *out.SectorFactorAmp <= 0 {
+		out.SectorFactorAmp = sizingFloat(defaultSectorFactorAmp)
 	}
 	out.GroupFloors = mergeScales(d.GroupFloors, out.GroupFloors)
 	if out.Floor <= 0 {
@@ -4965,6 +5031,15 @@ func (m *Manager) MergeSizingConfigFor(userID string, patch map[string]json.RawM
 	var next SizingConfig
 	if err := mergeStructPatch(base, patch, &next); err != nil {
 		return base, err
+	}
+	// §SECTOR-FACTOR 写侧校验：幅度越界要吵（400），读侧 SectorFactorAmpOf 静默夹取。
+	// 与同文件 MergeConceptConfig 的越界校验同姿势；enabled/observe 是 *bool 原样透传，不校验。
+	// English: write-side amplitude validation (400 on out-of-range); the read side clamps silently.
+	if next.SectorFactorAmp != nil {
+		amp := *next.SectorFactorAmp
+		if amp < 0.05 || amp > 0.50 {
+			return base, fmt.Errorf("sizing.sector_factor_amp 超出范围 0.05-0.50（实际 %.3f）", amp)
+		}
 	}
 	data, err := json.Marshal(next)
 	if err != nil {

@@ -2684,7 +2684,9 @@
     "tp_requote_max_clear": 3,
     "tp_sell_hit_enabled": true,
     "tp_sell_price_mode_hit": "hit",
-    "t_chase_back": true
+    "t_chase_back": true,
+    "sector_factor_amp": 0.3,
+    "sector_factor_enabled": false
   },
   "strategy_version": "v16-20261111"
 }

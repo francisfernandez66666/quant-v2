@@ -293,6 +293,13 @@ func collectFlow(c *collector) {
 	const src = "internal/config/sizing_flow.go:DefaultFlowFactorConfig"
 	f := config.DefaultSizingConfig().FlowFactor
 	c.put("flow_factor_enabled", "internal/config/config.go:SizingConfig.FlowFactorOn", config.DefaultSizingConfig().FlowFactorOn())
+	// §SECTOR-FACTOR 两枚键（开关 + 幅度）紧跟同族开关：开关是 bool 单独 put（不能塞进
+	// CarrierFlowKnob 的 float64 Value），幅度由 carrier_knobs 转调同一枚出厂访问器。
+	// English: sector-factor switch (bool) + amplitude, both from the single factory source.
+	c.put("sector_factor_enabled",
+		"internal/config/config.go:SizingConfig.SectorFactorOn",
+		config.DefaultSizingConfig().SectorFactorOn()) // 出厂 false
+	// 幅度不在这里 put：它走 FlowQuadrantCarrierKnobs（同一枚数两处 put 会 DERIVE_DUPLICATE）。
 	c.put("flow_sell_enabled", "internal/config/config.go:SizingConfig.FlowSellOn", config.DefaultSizingConfig().FlowSellOn())
 	c.put("flow_ratio_basis", "internal/config/config.go:SizingConfig.FlowRatioBasisOf", config.DefaultSizingConfig().FlowRatioBasisOf())
 	c.put("flow_5d_scales", src, f.Buy5DScales)

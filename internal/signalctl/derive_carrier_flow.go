@@ -10,6 +10,8 @@
 // re-export of the package's own constant; no new numbers are introduced here.
 package signalctl
 
+import "quant-trading-v2/internal/config"
+
 // CarrierFlowKnob 一枚载体烘参键值（顺序由导出函数给定，避免 map 迭代导致输出抖动）。
 type CarrierFlowKnob struct {
 	Key   string
@@ -37,5 +39,8 @@ func FlowQuadrantCarrierKnobs() []CarrierFlowKnob {
 		{"flow_blend_pct", flowBlendPct},
 		{"flow_blend_lo", flowBlendLo},
 		{"flow_blend_hi", flowBlendHi},
+		// §SECTOR-FACTOR：板块强度因子幅度（浮点；开关走 collectFlow 的单独 bool put，不进这里）。
+		// English: the sector-factor amplitude; its on/off switch is a separate bool put in collectFlow.
+		{"sector_factor_amp", config.CarrierSectorFactorAmp()},
 	}
 }

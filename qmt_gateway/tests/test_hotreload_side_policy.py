@@ -316,6 +316,11 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    "tp_plan": self.mod.tp_plan_digest({}),
                    "flow_snapshot": self.mod.flow_snapshot_digest({}),
                    "side_policy": self.mod.side_policy_digest(merged), "side_policy_enabled": True,
+                   # §SECTOR-FACTOR：象限整表指纹（本夹具为空的 states）+ 开关/幅度生效值。
+                   # 空象限表 ⇒ sha256("{}")[:16]；无静态 base ⇒ 出厂关/0.30。
+                   "sector_state": hashlib.sha256(json.dumps(
+                       {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16],
+                   "sector_factor": {"enabled": False, "amp": 0.30},
                    "static_base": "base", "buckets": {"industry": 0, "concept": 0,
                        "digest": hashlib.sha256(json.dumps({"i": [], "c": []}, ensure_ascii=True).encode()).hexdigest()[:16]}}
         with open(self.mod.STATE, "w") as fh:
@@ -327,6 +332,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
             "load_precalc": mock.Mock(return_value=({}, {})), "load_sector_map": mock.Mock(return_value=({}, {})),
             "bake_t_anchor_book": mock.Mock(return_value={}), "bake_t_macro": mock.Mock(return_value={}),
             "bake_flow_snapshot": mock.Mock(return_value=({}, False)), "bake_tp_plan": mock.Mock(return_value={}),
+            # §SECTOR-FACTOR：夹具里象限表为空（等价于当日 precalc/库补都没读数）。
+            "bake_sector_trend": mock.Mock(return_value=("", {})),
             "static_base_digest": mock.Mock(return_value="base"), "extract_buy_codes": mock.Mock(return_value=[]),
             "apply_static_params_base": mock.Mock(side_effect=RuntimeError("bake reached")),
         }

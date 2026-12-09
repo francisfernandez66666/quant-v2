@@ -127,6 +127,14 @@ SZ_CLOCK_LEN = 5
 SZ_CLOCK_DIGITS = 2
 SZ_CLOCK_HOUR_MAX = 23
 SZ_CLOCK_MINUTE_MAX = 59
+# Sector-factor amplitude clamp (SHAPE/safety, not a tunable threshold). The
+# real value comes from params["sector_factor_amp"], which the Go read side
+# already hard-clamps to the same [0.05, 0.50] (config.SizingConfig.SectorFactorAmpOf);
+# this carrier copy is defence in depth against a hand-edited params file.
+# They live here for the same reason as SZ_CLOCK_HOUR_MAX: function bodies hold
+# zero numeric literals (build gate), so bounds must have a name.
+SZ_SECTOR_AMP_FLOOR = 0.05
+SZ_SECTOR_AMP_CEIL = 0.50
 
 # Machine-readable dimension codes -- the same three strings the Go side puts
 # into JSON, alerts and the frontend tag (internal/signalctl/sizing.go:319-322).
@@ -327,6 +335,15 @@ SIZING_DEFAULTS = {
     "side_ramp_bear_pm": 0.50,
     "side_ramp_pm_check_at": "13:00",
     "side_ramp_full_at": "14:00",
+    # -- SECTOR-FACTOR-20261208 (stock group, 7th factor) ---------------------
+    # Declared here, NOT used as a runtime fallback: the carrier reads the baked
+    # PARAMS and _sz_p raises KeyError on a missing key. Registration matters for
+    # three generation-time things: g9's declared list (SIZING_PARAM_KEYS),
+    # defaults_table_drift() comparing these against Go, and resolve_extras()
+    # filling a missing key -- which is why `--emit-derived-keys` must prove the
+    # Go side actually owns them (see the plan, section 5.4).
+    "sector_factor_enabled": False,   # factory off; same as Go DefaultSizingConfig (drift = --check red)
+    "sector_factor_amp": 0.30,        # same as config.CarrierSectorFactorAmp()
 }
 
 SIZING_PARAM_KEYS = sorted(SIZING_DEFAULTS)
@@ -374,6 +391,10 @@ SIZING_CTX_KEYS = [
     # per-stock readings
     "quality_weight", "confidence", "atr", "price", "last_price", "d1_blocked",
     "flow_ratio_5d", "flow_ratio_today",
+    # SECTOR-FACTOR 2026-12-08: the per-stock quadrant state (offense/overheat/
+    # latent/retreat). Declared so a forgotten build_context wiring is visible
+    # instead of silently abstaining forever.
+    "sector_state",
     # per-round switches (absent = the baked default)
     "sizing_enabled", "shadow", "t_enabled", "emotion_enabled",
     "market_state_enabled", "red_block_new_buy", "holiday_block_new",
@@ -842,6 +863,39 @@ def _sz_flow_factor(params, ctx, ratio, scales):
     return value
 
 
+def _sz_sector_factor(params, ctx):
+    """Sector quadrant factor. Returns None (abstain) unless BOTH the switch is on
+    and the ctx carries a known state.
+
+    Deliberately reads ONLY the discrete state -- never `rps20`. rps20 is a
+    momentum percentile and the strategies already score momentum; feeding it
+    here would count the same signal twice (see the Go twin,
+    internal/signalctl/sector_factor.go).
+    """
+    if not _sz_p(params, "sector_factor_enabled"):
+        return None                      # switch off = abstain, NOT 1.0
+    delta = _sz_sector_delta(ctx.get("sector_state"))   # unknown/empty -> None
+    if delta is None:
+        return None                      # missing data = abstain, NOT 0
+    amp = _sz_p(params, "sector_factor_amp")
+    amp = min(max(float(amp), SZ_SECTOR_AMP_FLOOR), SZ_SECTOR_AMP_CEIL)
+    return min(max(SZ_NEUTRAL + amp * delta, SZ_NEUTRAL - amp),
+               SZ_NEUTRAL + amp)
+
+
+# The one table. Same as Go's SectorQuadrantDeltaOf(); two copies of one table
+# are tolerable only because a gate asserts they agree (verify_changes section
+# 323). Kept as a module constant (not a dict literal inside the function) so the
+# artifact's privileged-call gate can review the receiver statically.
+SZ_SECTOR_DELTAS = {"offense": 1.0, "overheat": 0.3, "latent": 0.0,
+                    "retreat": -1.0}
+
+
+def _sz_sector_delta(state):
+    """offense/overheat/latent/retreat -> delta; anything else -> None."""
+    return SZ_SECTOR_DELTAS.get(str(state or ""))
+
+
 # ---------------------------------------------------------------------------
 # hard blocks and the blind spot
 # ---------------------------------------------------------------------------
@@ -1050,6 +1104,10 @@ def stock_factors(params, ctx):
                         _sz_p(params, "flow_5d_scales")),
         _sz_flow_factor(params, ctx, _sz_read(ctx, "flow_ratio_today"),
                         _sz_p(params, "flow_today_scales")),
+        # SECTOR-FACTOR 2026-12-08: the 7th factor (sector quadrant). It only
+        # yields a value when the switch is on and the state is known, else None
+        # (abstain) -- see _sz_sector_factor.
+        _sz_sector_factor(params, ctx),
     ]
 
 
@@ -1097,7 +1155,7 @@ def stock_scale(params, ctx):
     aggregate = _sz_aggregate(factors, params, _sz_p(params, "group_floor_stock"))
     scale = _sz_clamp_group(aggregate, SZ_NO_CAP, params)
     names = ["quality", "confidence", "volatility", "llm_bearish",
-             "flow_5d", "flow_today"]
+             "flow_5d", "flow_today", "sector"]
     missing = [name for name, value in zip(names, factors)
                if value is None or value <= SZ_ABSTAIN]
     return scale, missing

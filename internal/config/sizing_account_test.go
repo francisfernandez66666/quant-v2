@@ -14,6 +14,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -154,5 +155,48 @@ func TestMergeSizingConfigForPersistenceError(t *testing.T) {
 		"enabled": json.RawMessage(`true`),
 	}); err == nil {
 		t.Fatal("持久化失败仍返回 nil")
+	}
+}
+
+// TestMergeSizingSectorFactorAmpRange §SECTOR-FACTOR #11：幅度写面校验与"开关缺省关"不被补开。
+//
+// 两条语义都容易写反：
+//   - 幅度是**写侧 400、读侧静默夹取**：0.9 / 0.01 必须在 MergeSizingConfigFor 就吵；
+//   - SectorFactorEnabled 的出厂语义是**关**，WithDefaults 只补幅度、绝不补开关
+//     （照抄"nil→出厂"的惯例就等于新功能出厂即开，方案 §4.1 明令禁止）。
+func TestMergeSizingSectorFactorAmpRange(t *testing.T) {
+	m, _ := newSizingTestManager(t, &Rules{})
+	for _, amp := range []string{"0.9", "0.01"} {
+		if _, err := m.MergeSizingConfigFor("A", map[string]json.RawMessage{
+			"sector_factor_amp": json.RawMessage(amp),
+		}); err == nil {
+			t.Fatalf("amp=%s 应返回 error（写面 400 的源头）", amp)
+		}
+	}
+	// 0.30 合法 + enabled=false 落盘。
+	if _, err := m.MergeSizingConfigFor("A", map[string]json.RawMessage{
+		"sector_factor_amp":     json.RawMessage(`0.30`),
+		"sector_factor_enabled": json.RawMessage(`false`),
+	}); err != nil {
+		t.Fatalf("合法 amp 写失败: %v", err)
+	}
+	got, _ := m.GetSizingConfigFor("A")
+	if math.Abs(got.SectorFactorAmpOf()-0.30) > 1e-12 {
+		t.Fatalf("amp 应落盘 0.30，got %v", got.SectorFactorAmpOf())
+	}
+	if got.SectorFactorOn() {
+		t.Fatal("显式 enabled=false 不应变成 true")
+	}
+	// WithDefaults 再补一遍也不得翻真（这是本测试最要紧的一条）。
+	if got.WithDefaults().SectorFactorOn() {
+		t.Fatal("WithDefaults 把 enabled=false 翻成了 true")
+	}
+	// 账号没写该键 ⇒ 出厂仍是关 + 幅度 0.30。
+	gotB, _ := m.GetSizingConfigFor("B")
+	if gotB.SectorFactorOn() {
+		t.Fatal("未写键的账号出厂应为关")
+	}
+	if math.Abs(gotB.SectorFactorAmpOf()-0.30) > 1e-12 {
+		t.Fatalf("未写键的账号幅度应为出厂 0.30，got %v", gotB.SectorFactorAmpOf())
 	}
 }

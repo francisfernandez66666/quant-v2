@@ -442,6 +442,8 @@ PARAMS = {
     'score_domain': {'divisor': 2, 'floor': 0, 'full': 100, 'shift': 1},
     'sector_breadth_line': 0.5,
     'sector_crowd_hot': 80,
+    'sector_factor_amp': 0.3,
+    'sector_factor_enabled': False,
     'sector_min_members': 5,
     'sector_rps_strong': 70,
     'seesaw_band_pct': 2,

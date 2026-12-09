@@ -25973,6 +25973,10 @@ CNT227=$((CNT227 + 1))
 grep -qF 'func (c *Controller) SetSectorDeltaFn(fn func(code string) (float64, bool)) {' "$SG227" || fail227 "缺板块注入缝 setter"
 grep -qF 'if fn != nil && sig.Code != "" {' "$SG227" || fail227 "applySizing 未接线板块注入"
 grep -qF 'sig = withMetaDelta(sig, MetaFlowSectorDelta, v)' "$SG227" || fail227 "板块 delta 未注入 MetaFlowSectorDelta"
+# §SECTOR-FACTOR（2026-12-08）：四象限 delta 是**另一条**注入缝与**另一个** Meta 键，
+# 与金额层的 flow_sector_delta 各走各的（混键会让 flow_blend 吃到它 ⇒ 跨层重复计入）。
+grep -qF 'func (c *Controller) SetSectorQuadrantDeltaFn(fn func(code string) (float64, bool)) {' "$SG227" || fail227 "缺板块象限注入缝 setter（§SECTOR-FACTOR）"
+grep -qF 'sig = withMetaDelta(sig, MetaSectorQuadrantDelta, v)' "$SG227" || fail227 "板块象限 delta 未注入 MetaSectorQuadrantDelta（§SECTOR-FACTOR）"
 
 # ⑥ engine：60s TTL + fflow 日期=今日校验 + 缝 + 注入接线。
 CNT227=$((CNT227 + 1))
@@ -27584,11 +27588,11 @@ fi
 
 # ⑩ 云端烘参：从 fills 重放（开仓日/战法/Stage）+ manual + 峰值 + 指纹不含峰值 + 在 sha 之前。
 CNT238=$((CNT238 + 1))
-grep_q 'def bake_tp_plan(qc=None):' HR238 F || fail238 "缺 bake_tp_plan"
+grep_q 'def bake_tp_plan(qc=None, sector_trend=None):' HR238 F || fail238 "缺 bake_tp_plan"
 grep_q 'def tp_plan_digest(tp_plan):' HR238 F || fail238 "缺 tp_plan_digest"
 grep_q 'for k in ("strategy", "open_date", "stage", "manual", "tp_pct",' HR238 F || fail238 "指纹把峰值也算进去了（每个整点都会投递一次）"
 grep_q '"tp_plan": tp_digest' HR238 F || fail238 "tp_digest 没进 sha（新开仓/卖半不会触发重烘）"
-TPPOS238=$( { grep -n 'tp_plan = bake_tp_plan(qc)' scripts/carrier_hot_reload_gz.py || true; } | head -1 | cut -d: -f1)
+TPPOS238=$( { grep -n 'tp_plan = bake_tp_plan(qc, sector_trend)' scripts/carrier_hot_reload_gz.py || true; } | head -1 | cut -d: -f1)
 SHAPOS238=$( { grep -n 'payload = json.dumps({"wl": wl' scripts/carrier_hot_reload_gz.py || true; } | head -1 | cut -d: -f1)
 [ -n "$TPPOS238" ] || fail238 "主流程没调 bake_tp_plan"
 if [ -n "$TPPOS238" ] && [ -n "$SHAPOS238" ] && [ "$TPPOS238" -gt "$SHAPOS238" ]; then
@@ -38019,6 +38023,206 @@ fi
 
 [ "${B322_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §322 §SECTOR-QUADRANT-SCATTER-20261208 锁通过（坐标系散点图 / 轴自适应 / 阈值线 / 名单不折叠 / NULL 不画 0，累计判定点 ${CNT322}）"
+echo ""
+
+# ── §323 §SECTOR-FACTOR（板块四象限作为 stock 组第 7 个因子 / observe 只读数 / 两表同源 / 烘表口径）──
+# 方案 docs/PLAN_SECTOR_FACTOR_20261208.md 是唯一施工依据。这一层只动**信号强度**（StockScale），
+# 绝不进 MarketScale、绝不进 product 连乘的第 7 个因子；开关出厂关（nil=false），observe 只带读数。
+# 下面 12 点对应方案 §8：前三条咬"进组位置与弃权语义"，中间三条咬"默认关/夹取/载体四点"，
+# 后六条咬"两表同源/烘表/位置/陈旧闸/行为腿"。常驻负锁见 §323 注释与方案表格。
+echo "==> 323 §SECTOR-FACTOR（第 7 因子 / 弃权纪律 / observe 只读数 / 两表同源 / 烘表口径）..."
+fail323() {
+	echo "--- FAIL: §323 $*"
+	FAIL=1
+	B323_FAILED=1
+}
+CNT323=0
+
+# ① 因子在册：真开进组第 7 项；observe 只算读数、绝不 append，且必须走 raw。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "板块因子没进 stock 组，或 observe 分支越界（§323 ①）"
+import pathlib
+s = pathlib.Path("internal/signalctl/sizing.go").read_text(encoding="utf-8")
+assert "sectorOn := cfg.SectorFactorOn()" in s
+block = s.split("sectorOn := cfg.SectorFactorOn()", 1)[1].split("mg, mr := sizingGroup(", 1)[0]
+assert 'stock = append(stock, sizingFactor{"板块", sf})' in block, "第 7 项没 append 进 stock 组"
+assert "sf = sectorFactor(sig, cfg)" in block
+assert "} else if sectorObs {" in block, "缺 observe 分支（P2 观察期无处取读数）"
+obs = block.split("} else if sectorObs {", 1)[1].split("\n\t}", 1)[0]
+assert "sectorFactorRaw(" in obs, "observe 必须走 raw（走 sectorFactor 在 enabled=false 下恒 0，观察期成死码）"
+assert "append(" not in obs, "observe 绝不许进组（会改 StockScale）"
+assert "sectorFactor(" not in obs
+PY
+
+# ② 弃权语义：开关关→0，缺键/NaN→0；两处都没有 return 1（1.0 只可能是 latent 映射后的值）。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "弃权语义被改成 1（开关关/缺数必须弃权，不许当满分）（§323 ②）"
+import pathlib
+s = pathlib.Path("internal/signalctl/sector_factor.go").read_text(encoding="utf-8")
+on = s.split("func sectorFactor(", 1)[1].split("\n}\n", 1)[0]
+assert "if !cfg.SectorFactorOn() {" in on
+assert "return 0" in on
+assert "return 1" not in on, "开关关不许返回 1.0（1.0 是参与的形状，不是弃权）"
+raw = s.split("func sectorFactorRaw(", 1)[1].split("\n}\n", 1)[0]
+assert "return 0" in raw
+assert "return 1.0" not in raw and "return 1\n" not in raw, "缺数不许返回 1.0"
+PY
+
+# ③ 只动 StockScale（且只接 power_mean）：市场组与 product 连乘里都不许出现板块因子。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "板块因子越界到 MarketScale 或 product 连乘（§323 ③）"
+import pathlib
+s = pathlib.Path("internal/signalctl/sizing.go").read_text(encoding="utf-8")
+pm = s.split("func computeSizingPowerMean(", 1)[1].split("\n}\n", 1)[0]
+market = pm.split("market := []sizingFactor{", 1)[1].split("\n\t}", 1)[0]
+assert "板块" not in market and "sector" not in market, "板块因子不许塞进市场组（会拖动目标仓位）"
+assert "MarketScale:   clampGroup(mg, m, cfg)" in pm, "MarketScale 必须只由市场组决定"
+prod = s.split("mul := func(name string, v float64, market bool) {", 1)[1].split("// 3. 上限类", 1)[0]
+assert "sectorFactor" not in prod and "板块" not in prod, "板块因子不许进 product 连乘（§5.5 只接 power_mean）"
+PY
+
+# ④ Meta 注入：withMetaDelta（不覆盖）+ 排在 Blend 之前 + 条件含 ObserveOn；键只许在 signalctl 包内。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "Meta 注入不是 withMetaDelta / 条件漏 observe / 键越包泄漏（§323 ④）"
+import pathlib
+sg = pathlib.Path("internal/signalctl/signalctl.go").read_text(encoding="utf-8")
+assert "sig = withMetaDelta(sig, MetaSectorQuadrantDelta, v)" in sg
+assert "sig.Meta[MetaSectorQuadrantDelta] = " not in sg, "直接赋值会覆盖已有键"
+assert "(cfg.SectorFactorOn() || cfg.SectorFactorObserveOn()) && qfn != nil" in sg
+assert "(r.SizeCfg.SectorFactorOn() || r.SizeCfg.SectorFactorObserveOn()) && !math.IsNaN(d)" in sg
+inj = sg.index("if (cfg.SectorFactorOn() || cfg.SectorFactorObserveOn()) && qfn != nil")
+blend = sg.index("res := ComputeSizingWithBlend(pol.Regime, sig)")
+assert inj < blend, "注入点必须排在 ComputeSizingWithBlend 之前"
+hits = [str(p) for p in pathlib.Path("internal").rglob("*.go")
+        if not p.name.endswith("_test.go")
+        and "MetaSectorQuadrantDelta" in p.read_text(encoding="utf-8", errors="ignore")]
+bad = [p for p in hits if not p.startswith("internal/signalctl")]
+assert not bad, "板块 delta 键只许出现在 signalctl 包内：%s" % bad
+PY
+
+# ⑤ 默认关：WithDefaults 只补幅度、绝不补开关（nil→出厂＝默认开，§4.1 禁止）。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "WithDefaults 把板块开关补成出厂值（等于默认开）（§323 ⑤）"
+import pathlib
+s = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+fn = s.split("func (s SizingConfig) WithDefaults() SizingConfig {", 1)[1].split("\n}\n", 1)[0]
+# 剥注释再判：本键在函数注释里被点名解释过（"照抄会把它补成出厂值"），裸词判据会被自己的
+# 说明文本命中 ⇒ 恒红（§323 ⑤ 反证会读不出真伪）。判据只认代码行。
+code = "\n".join(l for l in fn.splitlines() if not l.strip().startswith("//"))
+assert "SectorFactorEnabled" not in code, "开关绝不能进 WithDefaults（nil→出厂＝默认开）"
+assert "SectorFactorAmp" in code, "幅度必须补出厂值（否则因子读不到）"
+PY
+
+# ⑥ amp 夹取：读侧永远给出可用数，边界字面量必须还在（0.05 / 0.50）。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "amp 夹取边界丢失（§323 ⑥）"
+import pathlib
+s = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+fn = s.split("func (s SizingConfig) SectorFactorAmpOf() float64 {", 1)[1].split("\n}\n", 1)[0]
+assert "0.05" in fn and "0.50" in fn
+assert "clampF(*s.SectorFactorAmp, 0.05, 0.50)" in fn
+PY
+
+# ⑦ 载体四点同改：调用 / names / ctx 键 / build_context 的回落腿（本方案最重要的锁）。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "载体四点没同改（第 7 项/names/ctx 键/回落腿）（§323 ⑦）"
+import pathlib
+rs = pathlib.Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
+assert "_sz_sector_factor(params, ctx)," in rs, "stock_factors 没调板块因子"
+assert '"flow_5d", "flow_today", "sector"]' in rs, "names 漏 sector（missing 归属会静默少一维）"
+assert '    "sector_state",' in rs, "SIZING_CTX_KEYS 漏 sector_state"
+q = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+i = q.index('"sector_state":')
+seg = q[i:i + 400]
+assert "tp_plan" in seg and 'PARAMS.get("sector_state")' in seg, "只对接持仓＝新票永远弃权"
+assert "_sector_of(symbol)" in seg, "回落腿必须经 sector_map 连接键"
+PY
+
+# ⑧ 两表同源：Go 字面量四行 == Python dict；正查/反查都只引用那张表（反查不许另写数值）。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "Go 与载体两张 delta 表不同源 / 反查另写一份数值（§323 ⑧）"
+import pathlib, re
+g = pathlib.Path("internal/signalctl/sector_factor.go").read_text(encoding="utf-8")
+tbl = g.split("Delta float64\n}{", 1)[1].split("\n}", 1)[0]
+go_map = dict(re.findall(r'\{"(\w+)",\s*(-?[0-9.]+)\}', tbl))
+rs = pathlib.Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
+m = re.search(r'SZ_SECTOR_DELTAS = \{([^}]*)\}', rs)
+assert m, "缺 SZ_SECTOR_DELTAS 表"
+py_map = dict(re.findall(r'"(\w+)":\s*(-?[0-9.]+)', m.group(1)))
+assert len(go_map) == 4, "Go 表必须四行：%s" % go_map
+assert go_map == py_map, "两表不同源：go=%s py=%s" % (go_map, py_map)
+for name in ("func SectorQuadrantDeltaOf(", "func SectorStateOfDelta("):
+    body = g.split(name, 1)[1].split("\n}\n", 1)[0]
+    assert "1.0" not in body and "0.3" not in body, "%s 里另写了一份数值表" % name
+PY
+
+# ⑨ 烘表口径四件：只烘 state / 空表 pop / 账号级稀疏覆盖 / 回退源是静态 base（不是 _bp）。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "烘表口径四件（只烘 state / 空表 pop / 账号覆盖 / 回退源）（§323 ⑨）"
+import pathlib
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+i = h.index("sector_states = {")
+comp = h[i:i + 240]
+assert 'get("state")' in comp
+assert "rps20" not in comp and "crowd" not in comp, "只许烘 state（连续读数进载体＝二次打分诱因）"
+assert 'doc2["params"].pop("sector_state", None)' in h, "空表必须 pop（不许留宿昨天的象限）"
+write_seg = h.split("# §SECTOR-FACTOR（方案 §5.1 改动点 4", 1)[1].split('doc2["params"]["sector_factor_enabled"]', 1)[0]
+# 同样剥注释：这一段用整段中文注释解释"为什么不烘 rps20"，裸词判据会被自己的理由命红。
+write_code = "\n".join(l for l in write_seg.splitlines() if not l.strip().startswith("#"))
+assert "rps20" not in write_code, "sector_state 与 rps20 不许同处一个 dict（只烘离散 state）"
+assert '_sizing_acct = ((qc.get("rules") or {}).get("sizing") or {})' in h, "缺账号级 sizing 稀疏覆盖（盒子永远是全局出厂）"
+assert '_base_param("sector_factor_enabled"' in h
+assert '_bp.get("sector_factor_enabled")' not in h, "回退源不许是运行态 _bp（删键会粘住上一轮的 true）"
+assert "_params_base_path()" in h
+PY
+
+# ⑩ 计算在 sha 之前 + 进 sha：位置锁用带左值锚（裸 `bake_sector_trend(` 有 def 行与自举调用，恒真）。
+CNT323=$((CNT323 + 1))
+SECTPOS323=$( { grep -n 'sector_state_day, sector_trend = bake_sector_trend(qc)' scripts/carrier_hot_reload_gz.py || true; } | head -1 | cut -d: -f1)
+SHAPOS323=$( { grep -n 'payload = json.dumps({"wl": wl' scripts/carrier_hot_reload_gz.py || true; } | head -1 | cut -d: -f1)
+[ -n "$SECTPOS323" ] || fail323 "主流程没算板块表（§323 ⑩）"
+[ -n "$SHAPOS323" ] || fail323 "找不到 sha 位置锚（§323 ⑩）"
+if [ -n "$SECTPOS323" ] && [ -n "$SHAPOS323" ] && [ "$SECTPOS323" -ge "$SHAPOS323" ]; then
+	fail323 "板块表算在 sha 之后（象限变了会被 sha 闸拦成 NOTHING_TO_DO）（§323 ⑩）"
+fi
+grep -qF '"sector_state": hashlib.sha256(' scripts/carrier_hot_reload_gz.py || fail323 "象限整表指纹没进 sha（§323 ⑩）"
+grep -qF 'tp_plan = bake_tp_plan(qc, sector_trend)' scripts/carrier_hot_reload_gz.py || fail323 "持仓计划没吃到同一份板块表（两处两份＝持仓与新开仓可能判成两个象限）（§323 ⑩）"
+
+# ⑪ 观测陈旧闸：库补象限必须带"是哪一天"，且过期整份丢弃（夜间链没跑起来时唯一能发现停摆的锁）。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "观测陈旧闸缺失（库补象限会天天用几周前的数）（§323 ⑪）"
+import pathlib
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "SECTOR_STATE_MAX_AGE_DAYS = 5" in h
+assert "HOTRELOAD_SECTOR_STATE_STALE" in h
+assert "_load_sector_trend_from_db(before_day):" in h
+body = h.split("def _load_sector_trend_from_db(before_day):", 1)[1].split("\ndef ", 1)[0]
+assert "return day, out" in body, "库补读数必须带出是哪一天（否则年龄闸无从判）"
+assert "WHERE day < ?" in body, "读取必须严格早于当天"
+age = h.split("def bake_sector_trend(", 1)[1].split("\ndef ", 1)[0]
+assert "_age > SECTOR_STATE_MAX_AGE_DAYS" in age
+assert "carried, stale = {}, 1" in age, "过期必须整份丢弃（不是只丢单板块）"
+PY
+
+# ⑫ 行为腿在册并真跑 + 派生键有主 + P2 observe 不进三处同改链。
+CNT323=$((CNT323 + 1))
+{ test -f internal/signalctl/sector_factor_test.go; } || fail323 "缺 Go 因子行为腿（§323 ⑫）"
+{ test -f qmt_gateway/tests/test_rules_sizing_sector_20261208.py; } || fail323 "缺载体因子行为腿（§323 ⑫）"
+{ test -f qmt_gateway/tests/test_carrier_hot_reload_sector_20261208.py; } || fail323 "缺烘表行为腿（§323 ⑫）"
+go test ./internal/signalctl -count=1 >/dev/null 2>&1 || fail323 "Go 因子行为腿红（§323 ⑫）"
+py_tests qmt_gateway/tests/test_rules_sizing_sector_20261208.py >/dev/null 2>&1 || fail323 "载体因子行为腿红（§323 ⑫）"
+py_tests qmt_gateway/tests/test_carrier_hot_reload_sector_20261208.py >/dev/null 2>&1 || fail323 "烘表行为腿红（§323 ⑫）"
+DERKEYS323=$(python3 scripts/derive_carrier_params.py --emit-derived-keys 2>/dev/null || true)
+grep_q '^sector_factor_enabled$' DERKEYS323 || fail323 "派生键没有 sector_factor_enabled 的主人（Go 侧无 put ⇒ 三处同源退化成表自证）"
+grep_q '^sector_factor_amp$' DERKEYS323 || fail323 "派生键没有 sector_factor_amp 的主人（Go 侧无 put）"
+for f in internal/config/carrier_knobs.go scripts/derive_carrier_params.py qmt_gateway/local_executor_params.json qmt_gateway/rules_sizing.py; do
+	if grep -q 'sector_factor_observe' "$f"; then
+		fail323 "P2 observe 开关不许进三处同改链（${f}）"
+	fi
+done
+
+[ "${B323_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §323 §SECTOR-FACTOR 锁通过（第 7 因子 / 弃权纪律 / observe 只读数 / 两表同源 / 烘表口径，累计判定点 ${CNT323}）"
 echo ""
 
 echo "==> 全部通过"

@@ -4001,6 +4001,28 @@ def _sector_delta_for(symbol, snap):
     return _clamp_delta(table.get(str(industry)))
 
 
+def _sector_of(symbol):
+    """Code -> the baked EastMoney board name (the join key of `sector_state`).
+
+    SECTOR-FACTOR 2026-12-08: the quadrant table is baked as `sector_state`
+    (board name -> offense/overheat/latent/retreat). Its join key is the SAME
+    `sector_map` the flow leg uses -- deliberately NOT `industry_map` (CSRC
+    taxonomy, empty intersection; see _sector_delta_for). Three lookups in the
+    same order as that leg, because the baked pool mixes dotted and bare codes
+    (the 2026-11-18 probe receipt). Missing map / missing board -> None: the
+    factor then abstains rather than guessing a quadrant.
+    """
+    maps = PARAMS.get("sector_map") or {}
+    if not maps:
+        return None
+    industry = maps.get(symbol)
+    if not industry:
+        industry = maps.get(_qmt_code(symbol))
+    if not industry:
+        industry = maps.get(_bare(symbol))
+    return str(industry) if industry else None
+
+
 def _bump_sector_tally(hit):
     """Count one per-stock sector lookup into the HOURLY tally (diagnostics only).
 
@@ -4455,7 +4477,13 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         # SELL-EXIT-20261208: position health and pool readings (cloud precomputed,
         # the box only reads them).
         "sector": ((tp_plan or {}).get("trend") or {}).get("sector"),
-        "sector_state": ((tp_plan or {}).get("trend") or {}).get("sector_state"),
+        # SECTOR-FACTOR 2026-12-08: a held name has a cloud-baked position trend;
+        # a buy candidate has neither position nor plan, so it falls back to the
+        # account-wide `sector_state` table joined through `sector_map`. Without
+        # this second leg the 7th stock factor would only ever score names we
+        # already hold -- i.e. it would never affect a buy, which is its whole job.
+        "sector_state": (((tp_plan or {}).get("trend") or {}).get("sector_state")
+                         or (PARAMS.get("sector_state") or {}).get(_sector_of(symbol) or "")),
         "pool": ((tp_plan or {}).get("trend") or {}).get("pool"),
         "pool_action": ((tp_plan or {}).get("trend") or {}).get("pool_action"),
         "tp_dragon_open_no_reseal": tp_dragon_open,
@@ -6418,6 +6446,11 @@ def run_round(ContextInfo, moment):
                 # a quote). Record how far below, so "we sold N% under the line" is
                 # visible after the fact instead of silent. Pure observation: it
                 # never touches the price, qty or any gate verdict.
+                # 2026-12-08 fix: resolve the leg BEFORE the below-line readout.
+                # The readout names the leg, so reading it here (it used to be
+                # assigned further down) raised UnboundLocalError on any sell that
+                # passed the price clamp -- i.e. the whole round died on a sell.
+                _tp_leg = _tp_leg_of_short(short)
                 if _tp_leg in ("take_profit_clear", "stop_loss", "reduce"):
                     try:
                         _quote_px = float(signal.get("price") or 0.0)
@@ -6436,7 +6469,6 @@ def run_round(ContextInfo, moment):
                 # Stage is NOT advanced here -- only a confirmed fill does that
                 # (see `_tp_stage_of`), so an unfilled requote never turns the
                 # remaining position into Stage 1.
-                _tp_leg = _tp_leg_of_short(short)
                 if _tp_leg:
                     # The remark carries WHY this order went out; only a
                     # take-profit order has one of these reasons.

@@ -362,6 +362,12 @@ MAPPING = [
     ("side_ramp_bear_pm", ("side_ramp_bear_pm",), None),
     ("side_ramp_pm_check_at", ("side_ramp_pm_check_at",), None),
     ("side_ramp_full_at", ("side_ramp_full_at",), None),
+    # §SECTOR-FACTOR-20261208 板块四象限强度因子（stock 组第 7 项）：开关 + 幅度。
+    # 开关是 bool（Go 侧默认 false，与 rules_sizing.SIZING_DEFAULTS 同值）；幅度真源
+    # internal/config/carrier_knobs.go::CarrierSectorFactorAmp（转调出厂访问器）。
+    # 两枚都由 --emit-derived-keys 自证 Go 侧有主；漏 put 会 go_key_absent_in_output 硬红。
+    ("sector_factor_enabled", ("sector_factor_enabled",), None),
+    ("sector_factor_amp", ("sector_factor_amp",), None),
     # §BUY-PENDING-ENTRY-20261126 买入侧四枚（owner 2026-11-26 裁决）：
     # 进程内买单账判死等待 / 确认窗最小时间跨度 / 断档重置 / 不追刀闸。
     ("open_buys_grace_sec", ("open_buys_grace_sec",), None),

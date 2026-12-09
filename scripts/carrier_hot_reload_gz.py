@@ -967,10 +967,17 @@ def _load_sector_trend_from_db(before_day):
     them would drop (and then persist as NULL) the freshly computed momentum/crowding columns.
     """
     out = {}
+    day = ""
     try:
         import sqlite3
         conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
         try:
+            # §SECTOR-FACTOR：把这份库补读数"是哪一天"一并带出（供缺省新鲜度闸与排障读数）。
+            # 查的仍是同一把 WHERE day < ?，只取上界，取不到就是空串。
+            row = conn.execute(
+                "SELECT MAX(day) FROM sector_quadrant_obs WHERE day < ?",
+                (str(before_day),)).fetchone()
+            day = str((row[0] if row else "") or "")
             for sector, state, rps20, breadth in conn.execute(
                     "SELECT sector, state, rps20, breadth FROM sector_quadrant_obs "
                     "WHERE day=(SELECT MAX(day) FROM sector_quadrant_obs WHERE day < ?)",
@@ -981,7 +988,7 @@ def _load_sector_trend_from_db(before_day):
             conn.close()
     except Exception:
         pass
-    return out
+    return day, out
 
 
 def _merge_sector_trend(fresh, carried):
@@ -997,6 +1004,30 @@ def _merge_sector_trend(fresh, carried):
         if name not in merged:
             merged[name] = item
     return merged
+
+
+# §SECTOR-FACTOR：库补的象限最多允许比今天旧几天。夜间链 steps 目前不含 sector_quadrant
+# （owner 2026-12-08 已裁加入，但上线前观测会停住），没有这道年龄闸时盒子会拿几周前的
+# 象限天天打分而读面上完全正常（静默失效）。5 天覆盖周末 + 一个短假期。
+# English: max age (natural days) for the DB-carried quadrant table; older than this is dropped
+# so a stalled observation chain cannot feed stale quadrants into live sizing unnoticed.
+SECTOR_STATE_MAX_AGE_DAYS = 5
+
+
+def _sector_state_age_days(day, today):
+    """`day` 比 `today` 早几个自然日；任一侧空串/不可解析 ⇒ None。
+
+    None 在上层被当成"过陈旧、丢弃库补那份"（方向与"看不见就弃权"一致），
+    绝不因为算不出年龄就当它新鲜。
+    English: natural-day age of `day` vs `today`; unparsable input returns None and the caller
+    treats that as stale — never as fresh.
+    """
+    try:
+        d0 = datetime.datetime.strptime(str(day or ""), "%Y%m%d")
+        d1 = datetime.datetime.strptime(str(today or ""), "%Y%m%d")
+    except (TypeError, ValueError):
+        return None
+    return (d1 - d0).days
 
 
 SEESAW_STATE = os.path.join(DATA_DIR, "seesaw_state_%s.json" % ACCOUNT_UID)
@@ -1290,7 +1321,71 @@ def _sector_trend_of(precalc_all, sector_map, params):
     return out
 
 
-def bake_tp_plan(qc=None):
+def bake_sector_trend(qc=None):
+    """§SECTOR-FACTOR：返回 (day, trend)，trend 是 sector -> {state, ...} 的
+    **截至昨收**静态快照，供烘焙与持仓共用一次计算。
+
+    `qc` 只为与 `bake_tp_plan(qc)` 同形（本函数只依赖 precalc / 板块表 / 烘参数文件，
+    **不读账号配置**；谁将来想让象限吃账号配置，先想清楚"一台盒子只有一个账号"这个前提）。
+
+    day 是这份表的新鲜度来源（紧凑 YYYYMMDD）：现算成功时取当日 precalc 的 day，
+    现算缺板块、靠库补时取 `_load_sector_trend_from_db(today)` 回来的那天。
+    它只用来填 `params.sector_state_day`（排障）与打读数行，**不进 sha**（见 bake_sector_trend 的调用点）。
+
+    口径（顺序不许换）：
+      1) `_sector_trend_of(precalc, sector_map, params)` 用当日 precalc 现算——precalc 是盘前
+         按昨收烘的，所以它天然就是"截至昨收"；
+      2) 库里 `sector_quadrant_obs` 的最近一天**只补现算缺的板块**（例如样本不足被
+         `sector_min_members` 挡掉的），且 `MAX(day)` 必须落在 `SECTOR_STATE_MAX_AGE_DAYS`
+         个自然日内，否则**丢弃库补那一份**（现算仍是主源）并打 `HOTRELOAD_SECTOR_STATE_STALE`。
+         不收这条闸的后果：夜间链 steps 目前**不含** `sector_quadrant`（AGENTS §W10），
+         观测会停在某一天，盒子会拿几周前的象限天天打分，且读面上看不出来。
+
+    三个 load 各自兜底：任何一份读不到都只让"现算"这一路变空，绝不让烘焙抛（现有单测用
+    极简夹具直接调 bake_tp_plan，本条是它们还能跑的前提）。
+    English: returns the as-of-last-close quadrant table plus its day; every load degrades to
+    empty rather than raising, matching bake_tp_plan's fail-open-to-abstain posture.
+    """
+    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+    try:
+        _precalc_meta, precalc_all = load_precalc()
+    except Exception:  # noqa: BLE001
+        _precalc_meta, precalc_all = {}, None
+    precalc_all = precalc_all or {}
+    try:
+        sector_map = _load_sector_map() or {}
+    except Exception:  # noqa: BLE001
+        sector_map = {}
+    tp_params = {}
+    try:
+        with open(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"),
+                  encoding="utf-8") as fh:
+            tp_params = json.load(fh).get("params") or {}
+    except (OSError, ValueError):
+        tp_params = {}
+
+    # ① 现算（主源）：precalc 是盘前按昨收烘的，所以它天然"截至昨收"。
+    fresh_trend = _sector_trend_of(precalc_all, sector_map, tp_params) or {}
+    # ② 库补（只补现算缺的板块，且必须够新；不够新就整份丢弃，现算仍是主源）。
+    db_day, carried = _load_sector_trend_from_db(today)
+    stale = 0
+    _age = _sector_state_age_days(db_day, today)
+    if carried and (_age is None or _age > SECTOR_STATE_MAX_AGE_DAYS):
+        carried, stale = {}, 1
+        print("HOTRELOAD_SECTOR_STATE_STALE day=%s max_age_days=%d"
+              % (db_day or "-", SECTOR_STATE_MAX_AGE_DAYS))
+    sector_trend = _merge_sector_trend(fresh_trend, carried)
+    # ③ 观测只落**本轮真算的**（库补那份不落表）。变量名 fresh_trend 是 §319 ② 的正锚。
+    _write_sector_obs(today, fresh_trend, tp_params)
+
+    from_db = sum(1 for name in carried if name not in fresh_trend)
+    day = today if fresh_trend else (db_day or "")
+    print("HOTRELOAD_SECTOR_STATE n=%d computed=%d from_db=%d day=%s stale=%d"
+          % (len(sector_trend), len(fresh_trend), from_db, day or "-", stale))
+    return day, sector_trend
+
+
+def bake_tp_plan(qc=None, sector_trend=None):
     """§TP-LADDER-20261124：把「每只持仓的止盈梯子起点」从云端真源烘进载体。
 
     载体没有磁盘（券商禁令）、每次投递都重载策略，柜台 POSITION 行又不带入场战法与
@@ -1308,6 +1403,11 @@ def bake_tp_plan(qc=None):
     """
     today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
     today_dash = datetime.datetime.now().astimezone().strftime("%Y-%m-%d")
+    # §SECTOR-FACTOR：没传象限表就自己算一份（保持旧调用/旧测试可直接跑）。
+    # 传了实参就**绝不重算**——主流程要求"持仓看到的象限"与烘进 params 的是同一份。
+    # English: compute the quadrant table only when the caller did not pass one.
+    if sector_trend is None:
+        _unused_day, sector_trend = bake_sector_trend(qc)
     tp_params = {}
     try:
         with open(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"),
@@ -1468,16 +1568,10 @@ def bake_tp_plan(qc=None):
         "na" if _off5 is None else round(_off5, 2),
         "na" if _def5 is None else round(_def5, 2),
         _prev_state or "-"))
-    # Four quadrants computed here (C2), from this round's precalc + the baked knobs.
-    # Readings carried from the last close only fill sectors this round could not compute;
-    # the fresh ones always win (see _merge_sector_trend for the 2026-12-08 regression).
-    fresh_trend = _sector_trend_of(precalc_all, sector_map, tp_params)
-    sector_trend = _merge_sector_trend(fresh_trend,
-                                       _load_sector_trend_from_db(today))
-    # W10 观测底座：只落**本轮真算出来的**读数（衍生列 fwd*/amp_pct 由研究链回填，
-    # 落表是 upsert，绝不把回填好的格子写回 NULL）。params 传的是本次烘焙生效的
-    # 三个分类阈值，落进 params_json 供研究侧对账。
-    _write_sector_obs(today, fresh_trend, tp_params)
+    # §SECTOR-FACTOR：四象限已由调用方在 sha 之前算好并**传进来**（主流程算一次用两处：
+    # 持仓 tp_plan 与 params.sector_state 必须是同一份）。这里若再算一遍就会覆盖传进来的表，
+    # 还会把观测表写两次 —— 那正是本方案明确要避免的形状。
+    # English: the quadrant table arrives via the `sector_trend` argument; never recompute here.
 
     out = {}
     manual = 0
@@ -2871,7 +2965,16 @@ def _main_impl():
     # "已经卖过一半"这两种变化都必须触发重烘，否则载体阶梯停在旧阶段（会把剩下的
     # 一半再卖一次，或永远不卖）。sha 里只放**静态三元组**：峰值每天都在变，把它算进
     # sha 会让每个整点都重烘投递，而一次投递＝客户端一次有序重启。
-    tp_plan = bake_tp_plan(qc)
+    # §SECTOR-FACTOR（方案 §5.1 位置 A）：象限表在同一处算一次、用两处——持仓的
+    # `tp_plan.trend.sector_state` 与写进 params 的 `sector_state` 必须是**同一份**，
+    # 否则会出现"持仓看到 offense、新开仓看到 retreat"。必须在 sha 之前算（位置 B 要用
+    # 它的指纹），也必须在这里就把 `sector_states` 建好——放到写参那一步才建会让 B 处 NameError
+    # 或（更糟）引用到上一轮遗留的旧变量。
+    sector_state_day, sector_trend = bake_sector_trend(qc)
+    sector_states = {name: str((item or {}).get("state") or "")
+                     for name, item in (sector_trend or {}).items()
+                     if str((item or {}).get("state") or "")}
+    tp_plan = bake_tp_plan(qc, sector_trend)
     tp_digest = tp_plan_digest(tp_plan)
     # §BUCKETS-SHA-20261112：行业/概念桶内容纳入 sha——桶由 pregen 的回填腿维护，
     # 桶变化必须触发重烘投递（否则 params 变了产物不变，盒子上永远拿不到桶）。
@@ -2883,6 +2986,23 @@ def _main_impl():
                               encoding="utf-8")).get("params") or {}
     except (OSError, ValueError):
         _bp = {}
+    # ---- §5.6 第一步：账号级 sizing 覆盖（早于 sha）----
+    # 稀疏语义：账号没写这个键 -> 用**静态 base** 的出厂值。**不能是 `_bp`**——那是上一轮写回
+    # 运行态的生效值，拿它当出厂会让账号删键后粘住旧值（开着的永远开着，读面上看不出来）。
+    # English: sparse account override falling back to the shipped static base, never the
+    # runtime file (which already carries last round's effective value).
+    def _base_param(key, fallback):
+        try:
+            with open(_params_base_path(), encoding="utf-8") as fh:
+                return (json.load(fh).get("params") or {}).get(key, fallback)
+        except (OSError, ValueError):
+            return fallback  # base 缺失=旧部署；按出厂兜底（apply_static_params_base 会打 ABSENT）
+
+    _sizing_acct = ((qc.get("rules") or {}).get("sizing") or {})
+    _sector_enabled_eff = bool(_sizing_acct["sector_factor_enabled"]) \
+        if "sector_factor_enabled" in _sizing_acct else bool(_base_param("sector_factor_enabled", False))
+    _sector_amp_eff = float(_sizing_acct["sector_factor_amp"]) \
+        if "sector_factor_amp" in _sizing_acct else float(_base_param("sector_factor_amp", 0.30))
     payload = json.dumps({"wl": wl, "rules": [r.get("id") for r in rules],
                           "bearish": bearish, "bullish": bullish,
                           "force_sell": force_sell,
@@ -2902,6 +3022,14 @@ def _main_impl():
                           "flow_snapshot": flow_digest,
                           "side_policy": side_digest,
                           "side_policy_enabled": runtime_side_enabled,
+                          # §SECTOR-FACTOR：象限整表指纹（状态变了才重烘）+ 开关/幅度生效值
+                          # （账号改开关必须重烘，否则 NOTHING_TO_DO 把盒子永远停在旧值）。
+                          # 两枚缺任一枚都会在"某一类变化"上被 NOTHING_TO_DO 拦住。
+                          "sector_state": hashlib.sha256(json.dumps(
+                              sector_states, ensure_ascii=True,
+                              sort_keys=True).encode()).hexdigest()[:16],
+                          "sector_factor": {"enabled": _sector_enabled_eff,
+                                            "amp": _sector_amp_eff},
                           # §PARAMS-STATIC-BASE: a change to a static knob (or to
                           # this base file itself) must re-bake, otherwise the box
                           # keeps running the old number forever.
@@ -3010,6 +3138,19 @@ def _main_impl():
         doc2["params"]["sector_map"] = sector_map
     else:
         doc2["params"].pop("sector_map", None)
+    # §SECTOR-FACTOR（方案 §5.1 改动点 4 / §5.6 第二步）：板块四象限整表（sector -> state）。
+    # **只烘 state**（4 个离散值）：rps20/crowd/breadth 是连续动量读数，进了载体就给了
+    # "拿它二次打分"的诱因，而那正是本方案要避免的双重计数（§3.5）。
+    # 复用位置 A 已建好的 sector_states（sha 用的同一份），不再重建。
+    if sector_states:
+        doc2["params"]["sector_state"] = sector_states
+        doc2["params"]["sector_state_day"] = sector_state_day   # 仅供排障，不进 sha
+    else:
+        doc2["params"].pop("sector_state", None)      # 宁可弃权，也不留宿昨天的象限
+        doc2["params"].pop("sector_state_day", None)
+    # 生效值（账号覆盖全局出厂）在 §5.6 第一步已算好，这里直接写；不要在此再从 _bp 读一遍。
+    doc2["params"]["sector_factor_enabled"] = _sector_enabled_eff
+    doc2["params"]["sector_factor_amp"] = _sector_amp_eff
     # §LIVE-T-20261116：外脑烘参——做 T 的锚点表 + 宏观读数。沙箱零外部输入，
     # 从柜台读不到 anchor，也没法自算 market_scale，只能靠这里烘进去。
     # 空表/空宏观是安全的：沙箱 t_gate_open 会 fail-closed 停开 T（不会瞎下）。

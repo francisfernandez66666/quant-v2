@@ -143,6 +143,9 @@ func (e *Engine) dispatchLiveSource(buys []combat_agent.Signal, live map[string]
 				TimeRamp:         d.TimeRamp,
 				QuadrantDecision: d.QuadrantDecision, QuadrantReason: d.QuadrantReason,
 				MissingKeyInput: d.MissingKeyInput, MissingKeyDims: d.MissingKeyDims,
+				// §SECTOR-FACTOR P2：四个只读标量随拆分读数一起带进执行层（不进金额算术）。
+				SectorState: d.SectorState, SectorFactor: d.SectorFactor,
+				SectorObserve: d.SectorObserve, KellyFactor: d.KellyFactor,
 				At: now},
 			pol.Regime.SizeCfg)
 	}

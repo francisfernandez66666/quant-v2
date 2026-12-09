@@ -83,7 +83,10 @@ class TestSectorObsPreserve(unittest.TestCase):
                      " VALUES('20261208','银行', 88.5, 'offense', 0.72)")
         conn.commit()
         conn.close()
-        got = hr._load_sector_trend_from_db("20261208")
+        # §SECTOR-FACTOR：既有签名已改为返回 (day, out)，把库补读数是哪一天一并带出
+        # （供 `bake_sector_trend` 的缺省新鲜度闸用）。判据不变：只认昨收那一行。
+        db_day, got = hr._load_sector_trend_from_db("20261208")
+        self.assertEqual(db_day, "20261205", "必须读昨收那一行")
         self.assertIn("银行", got)
         self.assertEqual(got["银行"]["state"], "latent", "必须读昨收那一行")
         self.assertAlmostEqual(got["银行"]["rps20"], 55.0)
@@ -95,7 +98,10 @@ class TestSectorObsPreserve(unittest.TestCase):
                      " VALUES('20261208','银行', 88.5, 'offense', 0.72)")
         conn.commit()
         conn.close()
-        self.assertEqual(hr._load_sector_trend_from_db("20261208"), {})
+        # §SECTOR-FACTOR：返回 (day, out)，只有今天的行 ⇒ day 空串、out 空表。
+        db_day, got = hr._load_sector_trend_from_db("20261208")
+        self.assertEqual(got, {})
+        self.assertEqual(db_day, "")
 
     # ---- ② 合并方向：本轮恒优先 -----------------------------------------
     def test_fresh_reading_wins_over_carried_row(self):

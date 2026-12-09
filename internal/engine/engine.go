@@ -154,6 +154,14 @@ type Engine struct {
 	sectorDeltaDay string             // sectorDeltaMap 所属北京日（跨日作废）
 	sectorDeltaAt  time.Time          // sectorDeltaMap 写入时刻（A8-4：超 flowLKGMaxAge 即作废）
 	sectorDeltaMap map[string]float64 // 板块名 → 当日资金流 delta∈[-1,1]（缺=该板块弃权）
+	// §SECTOR-FACTOR（2026-12-08）板块四象限 state 缓存。**绝不与上面 sectorDelta* 共用同一组变量**：
+	// 两个日级读数各有各的刷新时机（资金流盘中 60s 刷、象限表一天只由烘参写一次），
+	// 共用一个 day 变量就会互相擦掉。共用同一把 flowMoneyMu（同族日级缓存，锁粒度一致）。
+	// English: sector-quadrant state snapshot cache. Deliberately separate from sectorDelta* — the two
+	// day-level readings refresh on different clocks, so sharing a day var would erase one another.
+	sectorStateDay string            // sectorStateMap 所属观测日（紧凑 YYYYMMDD，取自 MAX(day)）
+	sectorStateMap map[string]string // 板块名 → state（缺键=该板块弃权；空串 state 同样弃权）
+	sectorStateAt  time.Time         // 上次读库时刻（陈旧重试窗，最多分钟一次）
 	// §292 §FLOW-RESILIENCE A8-3/A8-4/A8-5（2026-12-02）：降频等级、整轮成败计数、同日 LKG、
 	// 相位错开。全部挂在 flowMoneyMu 下，与上面的 TTL 缓存同一把锁（同一次刷新的状态必须一致）。
 	flowFailStreak  int           // 连续整轮失败轮数（成功清零）
@@ -968,6 +976,10 @@ func New(
 	// §FLOW-MONEY（2026-11-19）：逐票板块资金流 delta 注入缝——个股按行业名查引擎的当日板块
 	// 缓存（fillFlowMoney 60s TTL 刷新）。板块腿是逐票维度，大盘/量比两腿走 Regime 全局值。
 	e.sigCtl.SetSectorDeltaFn(e.sectorDeltaFor)
+	// §SECTOR-FACTOR（2026-12-08）：逐票板块四象限 state 注入缝。只吃离散 state，
+	// 与上面的资金流腿**不同 Meta 键**（混键会让 flow_blend 跨层重复计入）。
+	// English: per-code sector-quadrant state hook; separate Meta key from the flow leg.
+	e.sigCtl.SetSectorQuadrantDeltaFn(e.sectorQuadrantDeltaFor)
 	e.syncMessages(nil, nil, nil, nil, nil) // 首次同步：把历史持仓/止盈止损提示并入消息中心（First sync: merge historical holdings/profit-loss notices into the message center）
 	// 启动时回填上次持久化的 8a/8b 打分与当日固化信号（重启后前端立即可见）
 	// English: on startup, backfill the last persisted 8a/8b scores and the day's pinned signals so the
@@ -1447,6 +1459,20 @@ func (e *Engine) SetQMT(qmtCtrl *trading.Controller, realStore *store.DB) {
 	e.qmtCtrl = qmtCtrl
 	e.realStore = realStore
 	e.mu.Unlock()
+	// §SECTOR-FACTOR 启动自证读数（realStore 就绪后打一次，New() 里此时还拿不到 live.db）：
+	// day/sectors/fresh 三值让"表在但没读进来""读的是上一交易日"两类静默失效一眼可见。
+	// English: startup self-check for the sector factor; realStore is only available here, not in New().
+	e.logSectorFactorStartup()
+}
+
+// logSectorFactorStartup §SECTOR-FACTOR 启动一行：观测日 / 板块数 / 是否新鲜。
+// 只读、不改变任何状态；sectors=0 与 day≈空 分别对应"表里没行"与"没装配 live.db"。
+// English: one read-only startup line: observation day / sector count / freshness.
+func (e *Engine) logSectorFactorStartup() {
+	day, by := e.sectorStateSnapshot()
+	base := data.TradingDayDate(time.Now())
+	log.Printf("[sector-factor] day=%s sectors=%d fresh=%v (base=%s realStore=%v)",
+		day, len(by), quadrantObsFresh(day, base), base, e.realStore != nil)
 }
 
 // SetD1Store 注入 D1 评分历史库（trading.db：d1_scores 落库，与研究数据同库；可空）。
@@ -2074,6 +2100,13 @@ type dynBudgetCtx struct {
 	// At 本轮快照时刻（北京时间）。黄金坑回购期据此把侧策略乘子归 1.0，
 	// 不读 mode/level——bear / range / bull 三态在 14:00 后一视同仁。
 	At time.Time
+	// §SECTOR-FACTOR P2：板块因子只读标量（与 Decision 同名同义）。空/0 均表示"未注入或弃权"，
+	// 不参与任何金额算术，只供 reason 落库与观察期相关性分析。
+	// English: P2 read-only sector-factor scalars travelling alongside MS/SS; never used in sizing math.
+	SectorState   string
+	SectorFactor  float64
+	SectorObserve bool
+	KellyFactor   float64
 }
 
 // hasSplit 是否带了有效拆分读数。
@@ -2210,10 +2243,20 @@ type dynBuyReadout struct {
 	// 空＝不是形态战法（类目未命中）；`pattern_pool=off`＝是形态战法但开关没开
 	// （让"功能等于没接"在决策快照上直接可见，不只靠启动清单那一行）。
 	PatternNote string
+	// §SECTOR-FACTOR P2 只读标量（从 dynBudgetCtx 原样搬入，供 reason 拼装）。
+	// English: P2 read-only sector-factor scalars copied from dynBudgetCtx for the reason text.
+	SectorState   string
+	SectorFactor  float64
+	SectorObserve bool
+	KellyFactor   float64
 }
 
 func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64, sizingCfg config.SizingConfig, ctrl *trading.Controller, ctx dynBudgetCtx) (int, *dynBuyReadout) {
 	out := &dynBuyReadout{At: time.Now(), MissingKeyInput: ctx.MissingKeyInput, MissingKeyDims: ctx.MissingKeyDims}
+	// §SECTOR-FACTOR P2：把只读标量从 ctx 搬入本笔读数（供 persistDynBuyDecision 拼 reason）。
+	// English: copy the P2 sector scalars from ctx for the persisted decision reason.
+	out.SectorState, out.SectorFactor, out.SectorObserve, out.KellyFactor =
+		ctx.SectorState, ctx.SectorFactor, ctx.SectorObserve, ctx.KellyFactor
 	e.mu.RLock()
 	st := e.realStore
 	uid := e.userID
@@ -2662,6 +2705,19 @@ func (e *Engine) persistDynBuyDecision(sig combat_agent.Signal, d *dynBuyReadout
 			reason += "；"
 		}
 		reason += d.PatternNote
+	}
+	// §SECTOR-FACTOR P2：板块因子读数进同一列（observe 期）+ kelly 供相关性分析。
+	// 两段都不进 ⇒ P1 字节不变（enabled=false && observe=false 时 SectorState 空、SectorObserve false）。
+	// observe 分支**弃权也显式记**（"非弃权率"要靠它数得出来）；real 分支仅在真有 state 时出现。
+	// English: append the P2 sector segment; observe always records (even abstention), real only with state.
+	if d.SectorObserve {
+		seg := "｜板块(观察)=弃权"
+		if d.SectorState != "" {
+			seg = "｜板块(观察)=" + d.SectorState + "×" + fmt.Sprintf("%.2f", d.SectorFactor)
+		}
+		reason += seg + "|kelly×" + fmt.Sprintf("%.2f", d.KellyFactor)
+	} else if d.SectorState != "" {
+		reason += "｜板块=" + d.SectorState + "×" + fmt.Sprintf("%.2f", d.SectorFactor)
 	}
 	// 落库失败只告警不阻断下单（既有纪律，保留）。逐成员写：每个 uid 一次，
 	// 失败只影响那一个账号，不让别人的快照跟着丢。
@@ -8273,6 +8329,113 @@ func (e *Engine) sectorDeltaFor(code string) (float64, bool) {
 	return d, true
 }
 
+// prevTradingDay 返回 base（紧凑 YYYYMMDD）之前最近的交易日。
+// ★ 不能写 data.AddTradingDays(base, -1)：那个函数只支持 n>=0（trade_time.go:375 的
+//
+//	`for added < n` 对负数一次都不进，直接原样返回 base），窗口会悄悄退化成"只认今天"。
+//	这里用导出的 data.IsTradingDay 往回走，最多回看 15 个自然日（足够跨春节长假）。
+//
+// English: walk back to the previous trading day; AddTradingDays only supports n>=0.
+func prevTradingDay(base string) string {
+	t, err := time.ParseInLocation("20060102", base, cntime.Loc)
+	if err != nil {
+		return base
+	}
+	for i := 1; i <= 15; i++ {
+		if d := t.AddDate(0, 0, -i); data.IsTradingDay(d) {
+			return d.Format("20060102")
+		}
+	}
+	return base
+}
+
+// quadrantObsFresh 观测日是否"今天或上一交易日"。
+// 窄窗口是刻意的：更宽的窗口会让上周的退潮继续压今天的仓（§SIDE-FLOW 同族静默失效）。
+// 两档都必须有：开盘后第一轮烘焙跑过 ⇒ day==base；第一轮之前/隔夜 ⇒ day==prevTradingDay(base)。
+// English: fresh means today OR the previous trading day — a deliberate narrow window.
+func quadrantObsFresh(day, base string) bool {
+	return day != "" && (day == base || day == prevTradingDay(base))
+}
+
+// sectorStateSnapshot 板块四象限观测快照（观测日 + 板块→state）。
+// ★ 必须读 e.realStore（live.db）——sector_quadrant_obs 由烘参脚本写进 live.db，
+//
+//	读错库（d1Store/researchDB=trading.db）会让板块因子对全体票 100% 弃权而读面看不出来。
+//
+// 缓存判据是"新鲜则一直用、陈旧则最多 60 秒重试一次"，不是"按 day 永久缓存"：
+// 盘前 MAX(day) 还停在上一交易日，08:45 首轮烘焙会把它写成今天，永久缓存要等进程重启才看见。
+// English: reads live.db; caches until stale then retries at most once a minute (never pins a stale day).
+func (e *Engine) sectorStateSnapshot() (string, map[string]string) {
+	if e.realStore == nil {
+		return "", nil // 未装配 live.db：弃权（读面 sectors=0 可与"表里没这块"区分）
+	}
+	base := data.TradingDayDate(time.Now())
+	e.flowMoneyMu.RLock()
+	day, m, at := e.sectorStateDay, e.sectorStateMap, e.sectorStateAt
+	e.flowMoneyMu.RUnlock()
+	// 新鲜（今天/上一交易日）→ 直接用；其余情况 60 秒内读过就复用（限速，防每笔票打一次库）。
+	// ★ 限速判据**不能**写成 `m != nil && (...)`：读库一直失败时 m 恒 nil，那会在每一笔票上重打库。
+	if (m != nil && quadrantObsFresh(day, base)) || time.Since(at) < time.Minute {
+		return day, m
+	}
+	d, rows, err := e.realStore.SectorQuadrantObsLatest()
+	now := time.Now()
+	if err != nil {
+		// 读库失败：保留上次好值（可能是空），只推进重试时刻——失败也限速，且不把好表清掉。
+		e.flowMoneyMu.Lock()
+		e.sectorStateAt = now
+		e.flowMoneyMu.Unlock()
+		return day, m
+	}
+	by := make(map[string]string, len(rows))
+	for _, o := range rows {
+		if o.Sector == "" || o.State == "" {
+			continue // 空板块名/空 state 都不猜（后者与"该板块没有观测行"同档）
+		}
+		by[o.Sector] = o.State
+	}
+	e.flowMoneyMu.Lock()
+	e.sectorStateDay, e.sectorStateMap, e.sectorStateAt = d, by, now
+	e.flowMoneyMu.Unlock()
+	return d, by
+}
+
+// sectorQuadrantDeltaFor code -> 板块四象限 delta。
+// 四段任一不成立即弃权（返回 ok=false）：连接键 / 板块名 / 象限观测 / 观测新鲜度。
+// 绝不返回 (0,true) 冒充中性 —— 那是把"不知道"写成"板块横盘"（sectorDeltaFor:8259 同款边界）。
+// English: four gates, any failure abstains; never returns (0,true) to fake neutrality.
+func (e *Engine) sectorQuadrantDeltaFor(code string) (float64, bool) {
+	if code == "" {
+		return 0, false
+	}
+	now := time.Now()
+	// 1) 连接键：与 sectorDeltaFor 共用同一份 sector_map（绝不另造第二套）。
+	e.mu.RLock()
+	sm := e.sectorMap
+	e.mu.RUnlock()
+	name := ""
+	if sm != nil {
+		if n, ok := sm.Lookup(code, cntime.DayCompactOf(now)); ok {
+			name = n
+		}
+	}
+	if name == "" {
+		return 0, false // 刻意**不**落东财直连兜底：那条腿是给资金流用的，象限表只认日烘的表
+	}
+	// 2) 象限观测：观测日够新（今天/上一交易日）就一直用（不是滑动 TTL —— obs 一天只写一次）。
+	//    obs.day 是**紧凑** YYYYMMDD，所以新鲜度基准也必须用紧凑形态。
+	day, bySector := e.sectorStateSnapshot()
+	base := data.TradingDayDate(now) // 紧凑 YYYYMMDD；周末/节假日自动回退（trade_time.go:364）
+	if day == "" || !quadrantObsFresh(day, base) {
+		return 0, false
+	}
+	st, ok := bySector[name]
+	if !ok || st == "" {
+		return 0, false // 表里有该板块但 state 为空串：同样不猜
+	}
+	return signalctl.SectorQuadrantDeltaOf(st) // 未知 state → (0,false)
+}
+
 // applyFlowRow 把一行日级读数填进 Regime；NULL→NaN（弃权口径与字段注释一致）。
 func applyFlowRow(r *signalctl.Regime, row *store.FlowFactorDailyRow, today string) {
 	r.FlowDay = today
@@ -8468,7 +8631,16 @@ func (e *Engine) regimeShadowReadout(r signalctl.Regime, buys []combat_agent.Sig
 	downgrades := 0
 	var sampleReasons []string
 	for _, s := range buys {
-		res := signalctl.ComputeSizing(r, s)
+		// §SECTOR-FACTOR §6.4 缺口 1：影子读数也要看见板块因子，否则 observe 期"接了等于没接"。
+		// 取不到 delta 用 NaN（不是 0）——ComputeSizingWithSector 只在 !IsNaN 时注入，
+		// 两开关全关时本行与改造前逐位相同（P0 基线不被污染）。
+		// English: inject the sector delta into the shadow readout too; NaN = abstain, so with both
+		// switches off this line is byte-identical to the old ComputeSizing call.
+		d := math.NaN()
+		if v, ok := e.sectorQuadrantDeltaFor(s.Code); ok {
+			d = v
+		}
+		res := signalctl.ComputeSizingWithSector(r, s, d)
 		if res.Downgrade {
 			downgrades++
 		}

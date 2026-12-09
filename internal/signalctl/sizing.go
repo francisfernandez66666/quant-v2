@@ -82,6 +82,13 @@ type SizingResult struct {
 	SidePolicyLevel int      `json:"side_policy_level,omitempty"`
 	StyleWeight     float64  `json:"style_weight,omitempty"`
 	Reasons         []string `json:"reasons,omitempty"`
+	// §SECTOR-FACTOR P2 只读标量（**没有任何计算路径**，只供留痕与观察期分析）。
+	// SectorObserve 只在该笔走 observe 分支时为真；SectorFactor/KellyFactor 用以数弃权率与相关性。
+	// English: P2 read-only scalars for the sector factor; they never feed any computation.
+	SectorState   string  `json:"sector_state,omitempty"`
+	SectorFactor  float64 `json:"sector_factor,omitempty"`
+	SectorObserve bool    `json:"sector_observe,omitempty"`
+	KellyFactor   float64 `json:"kelly_factor,omitempty"`
 }
 
 // BuyScale 单笔金额缩放（新模型口径）＝ MarketScale × StockScale。
@@ -435,15 +442,32 @@ func computeSizingPowerMean(r Regime, sig combat_agent.Signal, cfg config.Sizing
 		{"大盘跌幅", indexFactor(r.IndexChangePct, cfg)},
 		{"广度", breadthFactor(r.BreadthUpRatio, cfg)},
 	}
+	// P2 的 observe 读数要复用同一个标量，先抓成局部变量（§4.2）。
+	// English: capture Kelly as a local so the P2 observe reading can reuse the same scalar.
+	kf := kellyFactor(sig.Confidence, cfg)
 	stock := []sizingFactor{
 		{"信号质量", qualityFactor(sig)},
-		{"信号强度", kellyFactor(sig.Confidence, cfg)},
+		{"信号强度", kf}, // 原逻辑不变，只是换了变量名
 		{"个股波动率", volFactor(sig, cfg)},
 		{"LLM利空", llmFactor(sig, cfg)},
 		// §FLOW-FACTOR：两个净流入维度同属个股组（都是"这只票本身"的证据）。
 		// 5 日是主、当日是辅（当日档位幅度减半）；未解析 → 0，sizingGroup 按弃权跳过。
 		{"5日净流入", flow5DFactor(sig, cfg)},
 		{"当日净流入", flowTodayFactor(sig, cfg)},
+	}
+	// §SECTOR-FACTOR：板块四象限（只吃离散 state，不吃 rps20 —— 后者与战法动量同源）。
+	// 弃权（开关关/无读数）返回 0；真开进组成为第 7 项；observe 只算读数、绝不进组。
+	// 唯一形状是**条件 append**：P2 的 observe 必须"照算但不进 vals"，写死在字面量里就没法在
+	// 不改 StockScale 的前提下取读数（§4.2）。
+	// English: sector quadrant is a pure std factor; on => 7th element, observe => compute-only.
+	sectorOn := cfg.SectorFactorOn()
+	sectorObs := !sectorOn && cfg.SectorFactorObserveOn()
+	sf := 0.0
+	if sectorOn {
+		sf = sectorFactor(sig, cfg)
+		stock = append(stock, sizingFactor{"板块", sf})
+	} else if sectorObs {
+		sf = sectorFactorRaw(sig, cfg.SectorFactorAmpOf()) // ★ 必须走 raw：走 sectorFactor 在 enabled=false 下恒 0
 	}
 	mg, mr := sizingGroup("市场组", cfg.GroupFloor("market"), market, p)
 	sg, sr := sizingGroup("个股组", cfg.GroupFloor("stock"), stock, p)
@@ -482,10 +506,22 @@ func computeSizingPowerMean(r Regime, sig combat_agent.Signal, cfg config.Sizing
 	}
 	// 拆分读数：mg（含账户上限）→ MarketScale 决定目标仓位；sg → StockScale 只决定这一笔。
 	res := SizingResult{
-		Scale:       scale,
-		MarketScale: clampGroup(mg, m, cfg),
-		StockScale:  clampGroup(sg, math.Inf(1), cfg),
-		Reasons:     reasons,
+		Scale:         scale,
+		MarketScale:   clampGroup(mg, m, cfg),
+		StockScale:    clampGroup(sg, math.Inf(1), cfg),
+		Reasons:       reasons,
+		SectorFactor:  sf,
+		SectorObserve: sectorObs,
+		KellyFactor:   kf,
+	}
+	// §SECTOR-FACTOR P2：state 名只能反查，不能从 Meta 拿（Meta 只装 delta）。
+	// 反查必须**先确认 delta 查得到**（ok==true）再反查——否则 delta=0 会被误标成 latent
+	// （弃权与 latent 的 delta 都是 0，正是 §3.3 铁律 3 要守住的坑）。
+	// English: reverse-lookup the state name only after the delta lookup succeeds (0 is ambiguous).
+	if dv, ok := metaDelta(sig.Meta, MetaSectorQuadrantDelta); ok {
+		if name, k := SectorStateOfDelta(dv); k {
+			res.SectorState = name
+		}
 	}
 	applyMissingKeyCap(r, cfg, &res)
 	return res

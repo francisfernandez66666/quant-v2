@@ -129,6 +129,12 @@ type Decision struct {
 	// SellBoost §DYN-SIZE 卖出加权档位（L1/L2/L3；空=未命中）。由卖出裁决 JudgeSell 消费并回填。
 	// English: the sell-boost tier (L1/L2/L3; empty = not fired), consumed by JudgeSell.
 	SellBoost string `json:"sell_boost,omitempty"`
+	// §SECTOR-FACTOR P2 只读标量（与 SizingResult 同名同义，applySizing 无条件带出）。
+	// English: P2 read-only sector-factor scalars carried out by applySizing.
+	SectorState   string  `json:"sector_state,omitempty"`
+	SectorFactor  float64 `json:"sector_factor,omitempty"`
+	SectorObserve bool    `json:"sector_observe,omitempty"`
+	KellyFactor   float64 `json:"kelly_factor,omitempty"`
 }
 
 // Policy 单通道准入策略快照（由流程引擎每轮装配下发；控制器不读配置文件、不持 Manager）。
@@ -194,6 +200,10 @@ type Controller struct {
 	// 板块是**逐票维度**的信号（各票板块不同），不能走全局 Regime——大盘腿走 Regime 全局值，
 	// 板块腿在此按票注入 Signal.Meta[MetaFlowSectorDelta]（withRegimeFlowDeltas 不覆盖已有键）。
 	sectorDeltaFn func(code string) (float64, bool)
+	// §SECTOR-FACTOR（2026-12-08）逐票板块四象限 state 解析缝（nil=弃权，零行为变更）。
+	// 与 sectorDeltaFn 同形但**不同 Meta 键**——混键会让 flow_blend 也吃到它，跨层重复计入。
+	// English: per-code sector-quadrant delta hook; a separate Meta key from the flow leg on purpose.
+	sectorQuadrantDeltaFn func(code string) (float64, bool)
 }
 
 // New 创建控制器（留痕环默认 512 条）。
@@ -588,6 +598,21 @@ func (c *Controller) applySizing(d *Decision, sig combat_agent.Signal, pol Polic
 			sig = withMetaDelta(sig, MetaFlowSectorDelta, v)
 		}
 	}
+	// §SECTOR-FACTOR：板块四象限 delta 注入。与 flow 腿同一形状（nil=弃权/NaN=弃权/Meta 已有键不覆盖），
+	// 但**不同 Meta 键** —— 混键就等于让 flow_blend 也吃到它，跨层重复计入。
+	// ★ 开关条件必须写成 `On() || ObserveOn()`：P2 observe 时 enabled=false、observe=true，
+	//   若这里只认 On()，Meta 键永远不注入 ⇒ observe 分支恒弃权，观察期跑再久也只有一个"弃权"读数。
+	//   两者都关时连"读一次 live.db 的象限表"都不做 ⇒ P1 发版当天行为逐字节零变化。
+	//   注意 On() 优先：两键同时为真时按真开算（observe 只是"未开时也想看数"的补充，不是并行通道）。
+	// English: inject the sector-quadrant delta; gate on (On() || ObserveOn()) so observe can see it.
+	c.mu.Lock()
+	qfn := c.sectorQuadrantDeltaFn
+	c.mu.Unlock()
+	if (cfg.SectorFactorOn() || cfg.SectorFactorObserveOn()) && qfn != nil && sig.Code != "" {
+		if v, ok := qfn(sig.Code); ok && !math.IsNaN(v) {
+			sig = withMetaDelta(sig, MetaSectorQuadrantDelta, v)
+		}
+	}
 	res := ComputeSizingWithBlend(pol.Regime, sig)
 	// §FLOW-QUADRANT：四象限决策**无条件带出**（与 MS/SS 一条纪律），供执行层硬闸/减仓共用。
 	// 量比 NaN 时归 Neutral，零行为变更；这里算的结果与 sizingHardBlock 内部同源同判据。
@@ -627,6 +652,10 @@ func (c *Controller) applySizing(d *Decision, sig combat_agent.Signal, pol Polic
 	// §INDEX-BLIND：维度清单同样**无条件带出**（与 MS/SS 一条纪律），并做深拷贝——
 	// 决策对象会被多个消费方持有（执行层、快照落库、前端），共享底层数组就是互相写。
 	d.MissingKeyDims = append([]string(nil), res.MissingKeyDims...)
+	// §SECTOR-FACTOR P2：四个只读标量**无条件带出**（否则 Scale==1.0 的票读数缺席）。
+	// English: carry out the P2 read-only scalars unconditionally (same discipline as MS/SS).
+	d.SectorState, d.SectorFactor, d.SectorObserve, d.KellyFactor =
+		res.SectorState, res.SectorFactor, res.SectorObserve, res.KellyFactor
 	return false
 }
 
@@ -728,6 +757,31 @@ func (c *Controller) SetSectorDeltaFn(fn func(code string) (float64, bool)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sectorDeltaFn = fn
+}
+
+// SetSectorQuadrantDeltaFn §SECTOR-FACTOR 注入逐票板块象限 state 解析器（nil = 弃权）。
+// fn(code) 返回该票所属板块的四象限离散 delta∈{+1,+0.3,0,−1} 与是否可得；NaN 视为不可得。
+// English: inject the per-code sector-quadrant delta resolver (nil = abstain; NaN = abstain).
+func (c *Controller) SetSectorQuadrantDeltaFn(fn func(code string) (float64, bool)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sectorQuadrantDeltaFn = fn
+}
+
+// ComputeSizingWithSector 与 ComputeSizing 完全相同，只是先把板块四象限 delta 注入 sig.Meta。
+// d 为 NaN / 开关全关 → 不注入（因子结构性弃权，绝不把"不知道"写成中性 0）。
+// 门条件与 applySizing 的注入腿同一条（On() || ObserveOn()），但**不复制** applySizing 的
+// EnabledOn() 早退 —— 影子读数的职责是"因子会缩多少"，不是"今天真下发了多少"
+// （两者差异由日志里已有的 enabled=/shadow= 两个读数区分）。
+// 放 signalctl 包内（与 withMetaDelta 同文件），**只给 regimeShadowReadout 用**；
+// applySizing 继续走 ComputeSizingWithBlend + 自己的注入（它要过 flow 注入，顺序不能挪，见 §4.3）。
+// English: identical to ComputeSizing but injects the sector-quadrant delta first; used only by the
+// shadow readout so P0 baselines stay byte-identical while the switches are off.
+func ComputeSizingWithSector(r Regime, sig combat_agent.Signal, d float64) SizingResult {
+	if (r.SizeCfg.SectorFactorOn() || r.SizeCfg.SectorFactorObserveOn()) && !math.IsNaN(d) {
+		sig = withMetaDelta(sig, MetaSectorQuadrantDelta, d)
+	}
+	return ComputeSizing(r, sig)
 }
 
 // withMetaDelta 拷贝 sig.Meta 并写入单个 delta 键（不覆盖已有键、不污染原 sig）。

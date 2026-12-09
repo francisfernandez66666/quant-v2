@@ -780,3 +780,10 @@ func CarrierSectorCrowdHot() float64 { return carrierSectorCrowdHot }
 
 // CarrierSectorBreadthLine 板块宽度线（MA20 上方个股占比）。
 func CarrierSectorBreadthLine() float64 { return carrierSectorBreadthLine }
+
+// CarrierSectorFactorAmp 板块四象限强度因子的幅度（stock 组第 7 项）。零新数字：直接转调
+// SizingConfig 的出厂访问器，所以"Go 出厂改了、载体没跟上"这种漂移在构造上不可能发生。
+// English: the sector-factor amplitude, re-exported from the single sizing accessor (no new number).
+func CarrierSectorFactorAmp() float64 {
+	return DefaultSizingConfig().SectorFactorAmpOf()
+}
