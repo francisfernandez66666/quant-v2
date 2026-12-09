@@ -44,11 +44,11 @@ if (\$un.Count -gt 0) { Write-Output ('UNSUPPORTED=' + \$un[-1].Line) } else { W
 
 case "$OUT" in
   BOX_UNREACHABLE) bad reason=box_unreachable "win_remote_exec 失败" ;;
-  LOG_MISSING) bad reason=log_missing "path=$LOG（BOX_LOG_DAY / BOX_LOG_DIR 可覆盖）" ;;
+  LOG_MISSING) bad reason=log_missing "path=${LOG}（BOX_LOG_DAY / BOX_LOG_DIR 可覆盖）" ;;
   *)
     echo "$OUT" | sed 's/^/  /'
     printf '%s\n' "$OUT" | grep -qF -- 'INIT_FOUND=1' \
-      || bad reason=version_not_loaded "盒上还没装载 $BOX_EXPECT_VERSION（看 LAST_INIT）"
+      || bad reason=version_not_loaded "盒上还没装载 ${BOX_EXPECT_VERSION}（看 LAST_INIT）"
     printf '%s\n' "$OUT" | grep -qF -- 'SWALLOWED=0' \
       || bad reason=round_error_swallowed "该版本之后仍有整轮异常（看 SWALLOWED_LAST）"
     # G7：carrier_unsupported 必须是独立行（UNSUPPORTED 行不含 init version）。
