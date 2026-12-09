@@ -674,6 +674,35 @@ def gate_emitted_kinds_registered_src(name, source):
     return True, ""
 
 
+def count_dynamic_emitted_kinds_src(name, source):
+    """§3.4 读数（W1 2026-12-09）：非字面量 kind 的 emit 条数。
+
+    动态 kind（`params["break_down_kind"]`、变量 `kind`）在装配期无法判注册，
+    本闸有意放过——但"放过了几条"必须可见。否则闸放行一半 emit 而读数上
+    与"全部经过字面量校验"同形，正是本仓反复锤的静默降级。
+    """
+    import ast
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return 0
+    n = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        fname = fn.id if isinstance(fn, ast.Name) else (
+            fn.attr if isinstance(fn, ast.Attribute) else "")
+        if fname not in ("make_signal", "_f_emit_signal"):
+            continue
+        if len(node.args) < 3:
+            continue
+        kind = node.args[2]
+        if not (isinstance(kind, ast.Constant) and isinstance(kind.value, str)):
+            n += 1
+    return n
+
+
 def assemble_pported(params):
     """Inline every ported module params asks for, and merge their RULES tables.
 
@@ -687,6 +716,7 @@ def assemble_pported(params):
     """
     wanted = list(params.get("ported_modules") or [])
     codes = params.get("signal_codes") or {}
+    dynamic_kinds = 0
     missing, missing_codes, collisions = [], [], []
     seen_names = {}
     deduped = []
@@ -705,6 +735,7 @@ def assemble_pported(params):
         emit_ok, emit_detail = gate_emitted_kinds_registered_src(name, source)
         if not emit_ok:
             raise ValueError(emit_detail)
+        dynamic_kinds += count_dynamic_emitted_kinds_src(name, source)
         # 这一腿以前没有：构建器只验"模块到没到"，从不验"模块声明要的旋钮在不在 PARAMS"。
         # 11-04 的实际形态就是 rules_form 的代码进来了、它的 102 枚阈值一枚都没进来，
         # 于是产物里每条移植规则第一次被调用就 raise KeyError——装载自证（g7）看到的是
@@ -749,6 +780,8 @@ def assemble_pported(params):
         raise ValueError("ported_name_collision:%s" % ",".join(collisions[:6]))
     if deduped:
         sys.stdout.write("PORTED_DEDUP=%s\n" % ",".join(deduped))
+    # §3.4：闸放过多少条「非字面量 kind」的 emit，必须是个可见数。
+    sys.stdout.write("PORTED_DYNAMIC_KINDS=%d\n" % dynamic_kinds)
     if not blocks:
         # 没有模块内联进来时也必须把两处注册表建出来：载体代码里
         # _PORTED_LEGS.get(...) 与 _PORTED_KNOBS 是无条件读的，缺名字就是 NameError，

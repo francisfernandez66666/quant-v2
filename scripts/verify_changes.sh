@@ -38370,6 +38370,9 @@ grep -qF 'def gate_emitted_kinds_registered_src(' scripts/build_local_executor.p
 python3 scripts/build_local_executor.py --target sandbox --out-dir /tmp/g324_bake \
 	>/tmp/g324_build.log 2>&1 || fail324 "载体构建被新闸拦红（§324 ③）"
 grep -qF 'BUILD_RESULT=OK' /tmp/g324_build.log || fail324 "构建没有 BUILD_RESULT=OK（§324 ③）"
+# §3.4 读数：闸放过多少条非字面量 emit 必须可见（同判定点内加锁，不新增 CNT）。
+grep -qE '^PORTED_DYNAMIC_KINDS=[0-9]+$' /tmp/g324_build.log \
+	|| fail324 "缺 PORTED_DYNAMIC_KINDS 读数（§324 ③ / §3.4）"
 
 # ④ 塞雷验红：闸对旧名字必须判红（不是恒真）。
 CNT324=$((CNT324 + 1))
@@ -38477,6 +38480,11 @@ BAD=$(printf '%s\n' "$CHANGED" | grep -v -E '^(qmt_gateway/local_executor_params
 # ⑤ 云端能反解 DB + 盒上验收脚本在册 + Go↔载体短码全等（§12 G5）。
 CNT325=$((CNT325 + 1))
 grep -qF '"DB": "double_bump"' internal/server/qmt.go || fail325 "Go 短码表缺 DB（§325 ⑤）"
+python3 - <<'PY' || fail325 "TestCarrierRemarkShortCode 用例不在册（改名后 no tests to run 仍 rc=0，恒绿）（§325 ⑤）"
+import pathlib, re
+assert any(re.search(r'^func TestCarrierRemarkShortCode\(', p.read_text(errors="replace"), re.M)
+           for p in pathlib.Path("internal/server").glob("*_test.go"))
+PY
 go test ./internal/server -run 'TestCarrierRemarkShortCode' -count=1 >/dev/null 2>&1 \
 	|| fail325 "remark 反解行为腿红（§325 ⑤）"
 { test -f scripts/verify_pattern_buy_box_20261209.sh; } || fail325 "缺盒上验收脚本（§325 ⑤）"
@@ -38555,6 +38563,11 @@ fi
 
 # ⑤ 行为腿：Go + 前端都真跑。
 CNT326=$((CNT326 + 1))
+python3 - <<'PY' || fail326 "TestKnownStrategyCarrierSupport 用例不在册（改名后恒绿）（§326 ⑤）"
+import pathlib, re
+assert any(re.search(r'^func TestKnownStrategyCarrierSupport\(', p.read_text(errors="replace"), re.M)
+           for p in pathlib.Path("internal/server").glob("*_test.go"))
+PY
 go test ./internal/server -run 'TestKnownStrategyCarrierSupport' -count=1 >/dev/null 2>&1 \
 	|| fail326 "Go carrier_supported 行为腿红（§326 ⑤）"
 { test -f web/src/__tests__/quant_strategy_carrier_support_20261209.test.jsx; } \
@@ -38746,6 +38759,10 @@ CNT329=$((CNT329 + 1))
 if ! grep -qF 'LIVE_RULES_STRATEGIES=49' "$GATE_SELF_ABS"; then
 	fail329 "§173 ⑩c 没跟上 49（白名单判据会红在自己身上）"
 fi
+# 运行时腿（不只读脚本文字）：--check 的真实输出必须真的是 49，否则"脚本写了 49、
+# 快照却是别的数"这种形态靠自指锁看不出来。
+printf '%s\n' "$LR_OUT" | grep -qF -- 'LIVE_RULES_STRATEGIES=49' \
+	|| fail329 "sync_live_rules --check 实读白名单数不是 49（自指锁看不到这一层）"
 OLD173="LIVE_RULES_STRATE""GIES=31"
 if grep -qF "$OLD173" "$GATE_SELF_ABS"; then
 	fail329 "§173 ⑩c 的旧值 31 仍在（P0 后必红）"
