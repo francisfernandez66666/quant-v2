@@ -158,12 +158,13 @@ func TestMergeSizingConfigForPersistenceError(t *testing.T) {
 	}
 }
 
-// TestMergeSizingSectorFactorAmpRange §SECTOR-FACTOR #11：幅度写面校验与"开关缺省关"不被补开。
+// TestMergeSizingSectorFactorAmpRange §SECTOR-FACTOR #11：幅度写面校验与"开关显式 false 不被补开"。
 //
-// 两条语义都容易写反：
+// 三条语义都容易写反：
 //   - 幅度是**写侧 400、读侧静默夹取**：0.9 / 0.01 必须在 MergeSizingConfigFor 就吵；
-//   - SectorFactorEnabled 的出厂语义是**关**，WithDefaults 只补幅度、绝不补开关
-//     （照抄"nil→出厂"的惯例就等于新功能出厂即开，方案 §4.1 明令禁止）。
+//   - SectorFactorEnabled 出厂是**开**（nil=开，owner 2026-12-09 令），所以"关"只能用显式
+//     false 表达，且 WithDefaults 不许把它翻回 true（否则账号级退路失效）；
+//   - WithDefaults 只补幅度、绝不补开关：稀疏语义下"继承出厂"与"显式开"必须仍然可分。
 func TestMergeSizingSectorFactorAmpRange(t *testing.T) {
 	m, _ := newSizingTestManager(t, &Rules{})
 	for _, amp := range []string{"0.9", "0.01"} {
@@ -191,10 +192,13 @@ func TestMergeSizingSectorFactorAmpRange(t *testing.T) {
 	if got.WithDefaults().SectorFactorOn() {
 		t.Fatal("WithDefaults 把 enabled=false 翻成了 true")
 	}
-	// 账号没写该键 ⇒ 出厂仍是关 + 幅度 0.30。
+	// 账号没写该键 ⇒ 继承出厂开（nil=开）。
 	gotB, _ := m.GetSizingConfigFor("B")
-	if gotB.SectorFactorOn() {
-		t.Fatal("未写键的账号出厂应为关")
+	if !gotB.SectorFactorOn() {
+		t.Fatal("未写键的账号应继承出厂开（nil=开）")
+	}
+	if gotB.SectorFactorEnabled != nil {
+		t.Fatal("WithDefaults 不得把开关物化进账号配置（稀疏语义）")
 	}
 	if math.Abs(gotB.SectorFactorAmpOf()-0.30) > 1e-12 {
 		t.Fatalf("未写键的账号幅度应为出厂 0.30，got %v", gotB.SectorFactorAmpOf())

@@ -162,6 +162,14 @@ type Engine struct {
 	sectorStateDay string            // sectorStateMap 所属观测日（紧凑 YYYYMMDD，取自 MAX(day)）
 	sectorStateMap map[string]string // 板块名 → state（缺键=该板块弃权；空串 state 同样弃权）
 	sectorStateAt  time.Time         // 上次读库时刻（陈旧重试窗，最多分钟一次）
+	// §SECTOR-FACTOR 缺口 B（2026-12-09）：象限腿**自己的连接键**（6 位码 → 板块名），
+	// 来源 live.db.sector_members（L2 优先、csrc 回落）——与 sectorStateMap 的键同源。
+	// ★ 绝不能用 data.SectorMapCache（东财名）代替：csrc 回落态下两侧名字不同源，
+	//   查不到就整层静默弃权；而资金流板块腿又必须继续用东财名 join sector_flow_daily。
+	// English: the quadrant leg's own join key from sector_members (same taxonomy as
+	// sectorStateMap). Never substitute the EastMoney sector_map here.
+	quadSectorMap map[string]string // 6 位码 → 板块名（缺键=该票弃权）
+	quadSectorAt  time.Time         // 上次读库时刻（5 分钟限速，失败也限速）
 	// §292 §FLOW-RESILIENCE A8-3/A8-4/A8-5（2026-12-02）：降频等级、整轮成败计数、同日 LKG、
 	// 相位错开。全部挂在 flowMoneyMu 下，与上面的 TTL 缓存同一把锁（同一次刷新的状态必须一致）。
 	flowFailStreak  int           // 连续整轮失败轮数（成功清零）
@@ -8400,6 +8408,43 @@ func (e *Engine) sectorStateSnapshot() (string, map[string]string) {
 	return d, by
 }
 
+// quadSectorCodeMap 象限腿的连接键：6 位码 → 板块名（live.db.sector_members，L2 优先、csrc 回落）。
+//
+// 为什么必须单独一份（§14.7 缺口 B，2026-12-09 实读）：`sector_members` 在同步源不可用时
+// 回落证监会门类（`level='L2'` 但 `source='csrc'`，板块名 "C15酒、饮料和精制茶制造业"），
+// 而 `sector_quadrant_obs.sector` 与 `params.sector_state` 的键**就是这份名字**（烘参读同一条
+// SELECT）。此前这里走 `data.SectorMapCache`（东财名 "黄金/饲料"）⇒ 两侧不同源，第 7 因子对
+// 买入侧 100% 弃权，读面只有安静的"弃权"。资金流板块腿不能跟着换：它 join 的
+// `sector_flow_daily.sector` 是东财名。
+//
+// 缓存：5 分钟 TTL（sector_members 一天由同步腿写一次，读 5.5 千行是毫秒级；按 day 永久缓存
+// 会让 08:20 的同步在当天剩余时间里不可见）。失败同样推进 at：读不到时每 5 分钟才重试一次，
+// 不在每笔票上重打库。
+// English: the quadrant leg's join key from sector_members (L2 before the CSRC fallback), 5-minute TTL.
+func (e *Engine) quadSectorCodeMap() map[string]string {
+	if e.realStore == nil {
+		return nil // 未装配 live.db：弃权（与"表里没这只票"分档）
+	}
+	e.flowMoneyMu.RLock()
+	m, at := e.quadSectorMap, e.quadSectorAt
+	e.flowMoneyMu.RUnlock()
+	if m != nil && time.Since(at) < 5*time.Minute {
+		return m
+	}
+	nm, err := e.realStore.SectorCodeMap()
+	now := time.Now()
+	e.flowMoneyMu.Lock()
+	e.quadSectorAt = now
+	if err == nil {
+		e.quadSectorMap = nm
+	}
+	e.flowMoneyMu.Unlock()
+	if err != nil {
+		return m // 保留上次好值（可能是空），失败不清表
+	}
+	return nm
+}
+
 // sectorQuadrantDeltaFor code -> 板块四象限 delta。
 // 四段任一不成立即弃权（返回 ok=false）：连接键 / 板块名 / 象限观测 / 观测新鲜度。
 // 绝不返回 (0,true) 冒充中性 —— 那是把"不知道"写成"板块横盘"（sectorDeltaFor:8259 同款边界）。
@@ -8409,14 +8454,21 @@ func (e *Engine) sectorQuadrantDeltaFor(code string) (float64, bool) {
 		return 0, false
 	}
 	now := time.Now()
-	// 1) 连接键：与 sectorDeltaFor 共用同一份 sector_map（绝不另造第二套）。
-	e.mu.RLock()
-	sm := e.sectorMap
-	e.mu.RUnlock()
+	// 1) 连接键：**象限腿单独一份**（sector_members，与 sector_state 同源）。
+	//    先查 csrc/东财同源的这份；缺了才回落日烘的东财 sector_map（source='em' 时两者同名，
+	//    回落等价；csrc 回落态下那份查不到就弃权，正是要的行为）。
 	name := ""
-	if sm != nil {
-		if n, ok := sm.Lookup(code, cntime.DayCompactOf(now)); ok {
-			name = n
+	if cm := e.quadSectorCodeMap(); cm != nil {
+		name = cm[pureTsCode(code)]
+	}
+	if name == "" {
+		e.mu.RLock()
+		sm := e.sectorMap
+		e.mu.RUnlock()
+		if sm != nil {
+			if n, ok := sm.Lookup(code, cntime.DayCompactOf(now)); ok {
+				name = n
+			}
 		}
 	}
 	if name == "" {

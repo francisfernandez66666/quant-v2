@@ -298,7 +298,7 @@ func collectFlow(c *collector) {
 	// English: sector-factor switch (bool) + amplitude, both from the single factory source.
 	c.put("sector_factor_enabled",
 		"internal/config/config.go:SizingConfig.SectorFactorOn",
-		config.DefaultSizingConfig().SectorFactorOn()) // 出厂 false
+		config.DefaultSizingConfig().SectorFactorOn()) // 出厂 true（nil=开，owner 2026-12-09）
 	// 幅度不在这里 put：它走 FlowQuadrantCarrierKnobs（同一枚数两处 put 会 DERIVE_DUPLICATE）。
 	c.put("flow_sell_enabled", "internal/config/config.go:SizingConfig.FlowSellOn", config.DefaultSizingConfig().FlowSellOn())
 	c.put("flow_ratio_basis", "internal/config/config.go:SizingConfig.FlowRatioBasisOf", config.DefaultSizingConfig().FlowRatioBasisOf())

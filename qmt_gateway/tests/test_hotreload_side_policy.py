@@ -27,6 +27,13 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         self.mod = load_module()
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        # 烘焙入口 `_main_impl` 会 `os.chdir(BUILD_DIR)` 且**不还原**（生产是短命 CLI，
+        # 退出即结束）。用例各建临时构建树再调用它，于是进程 cwd 停在树里；树被 rmtree
+        # 之后任何 `os.getcwd()` 都会 `FileNotFoundError`（2026-12-09 实测：同一批用例
+        # 换个先后就 10 例假红）。收尾按 LIFO 最后执行，把 cwd 拉回仓库根。
+        # English: baking chdirs into the temp build tree and never restores; pull cwd back
+        # last so a removed tree never becomes the process cwd (poisoned later os.getcwd()).
+        self.addCleanup(os.chdir, REPO)
         self.mod.DATA_DIR = self.dir
         self.mod.CONFIG_PATH = os.path.join(self.dir, "config.json")
         self.mod.SIDE_POLICY_LATEST = os.path.join(self.dir, "side_policy_latest.json")
@@ -317,10 +324,13 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    "flow_snapshot": self.mod.flow_snapshot_digest({}),
                    "side_policy": self.mod.side_policy_digest(merged), "side_policy_enabled": True,
                    # §SECTOR-FACTOR：象限整表指纹（本夹具为空的 states）+ 开关/幅度生效值。
-                   # 空象限表 ⇒ sha256("{}")[:16]；无静态 base ⇒ 出厂关/0.30。
+                   # 空象限表 ⇒ sha256("{}")[:16]；无静态 base ⇒ 出厂开/0.30。
                    "sector_state": hashlib.sha256(json.dumps(
                        {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16],
-                   "sector_factor": {"enabled": False, "amp": 0.30},
+                   # §GAP-B-20261209：连接键（code -> 板块名）也在载荷里；夹具无 live.db ⇒ 空表。
+                   "sector_state_map": hashlib.sha256(json.dumps(
+                       {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16],
+                   "sector_factor": {"enabled": True, "amp": 0.30},
                    "static_base": "base", "buckets": {"industry": 0, "concept": 0,
                        "digest": hashlib.sha256(json.dumps({"i": [], "c": []}, ensure_ascii=True).encode()).hexdigest()[:16]}}
         with open(self.mod.STATE, "w") as fh:

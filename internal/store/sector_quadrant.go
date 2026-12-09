@@ -152,6 +152,47 @@ func (d *DB) SectorMemberCodes() (map[string][]string, error) {
 	return out, rows.Err()
 }
 
+// SectorCodeMap 个股 6 位代码 → 板块名，L2（东财二级）优先于 csrc 回落档。
+// ★ 与 SectorMemberCodes 共用同一条 ORDER BY，因为它是**同一份快照的另一个方向**：
+//
+//	sector_members 在同步源不可用时回落证监会门类（level='L2' 但 source='csrc'，
+//	板块名形如 "C15酒、饮料和精制茶制造业"），而 sector_quadrant_obs 的 sector 列与
+//	params.sector_state 的键**正是这份名字**（烘参读的是同一条 SELECT）。
+//	那天拿东财名的 sector_map（"黄金/饲料/黑色家电"）来查象限表会 100% 未命中，
+//	第 7 因子对全体票静默弃权，而读面上只有一片安静的"弃权"（§14.7 缺口 B）。
+//
+// 象限腿因此必须用这个口做连接键；**资金流板块腿继续用东财 sector_map**（它要 join
+// sector_flow_daily.sector，那份是东财名），两件事绝不能合成一份表。
+// English: code → sector name from sector_members, L2 ahead of the CSRC fallback — the same
+//
+//	snapshot SectorMemberCodes walks. The quadrant leg must use this key; the money-flow
+//	sector leg must keep the EastMoney map (it joins sector_flow_daily.sector).
+func (d *DB) SectorCodeMap() (map[string]string, error) {
+	rows, err := d.db.Query(`SELECT sector, ts_code FROM sector_members
+		ORDER BY CASE level WHEN 'L2' THEN 0 ELSE 1 END, sector, ts_code`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var sector, code string
+		if err := rows.Scan(&sector, &code); err != nil {
+			return nil, err
+		}
+		sector = strings.TrimSpace(sector)
+		c := code6(code)
+		if sector == "" || c == "" {
+			continue
+		}
+		// 先到先得：L2 行排在前面，所以同一只票的 L2 归属赢过 csrc 回落档。
+		if _, ok := out[c]; !ok {
+			out[c] = sector
+		}
+	}
+	return out, rows.Err()
+}
+
 // SectorQuadrantObsRange 读 [from, to] 区间的观测行（升序）。
 // English: reads observation rows in [from,to], ascending.
 func (d *DB) SectorQuadrantObsRange(from, to string) ([]SectorQuadrantObs, error) {

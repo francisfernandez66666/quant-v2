@@ -35,6 +35,17 @@ func sectorObserveRegime() Regime {
 	return r
 }
 
+// sectorOffRegime 基准 regime + 板因子**显式关**、observe 也关（"两开关全关"的唯一表达）。
+// 出厂是开（nil=开），所以"全关"不能靠"键不写"——那反而是开。baseRegime 的稀疏配置
+// 在出厂翻成开之后已经代表"开"，任何"关"的断言都必须显式写 false，否则测的是反的那一档。
+// English: the only way to express "both switches off" once nil means on.
+func sectorOffRegime() Regime {
+	r := baseRegime()
+	r.SizeCfg.SectorFactorEnabled = boolPtr(false)
+	r.SizeCfg.SectorFactorObserve = boolPtr(false)
+	return r
+}
+
 // sectorSig 给基准信号装上板块四象限 delta。
 // English: baseline signal carrying the sector-quadrant delta.
 func sectorSig(d float64) combat_agent.Signal {
@@ -43,17 +54,18 @@ func sectorSig(d float64) combat_agent.Signal {
 	return s
 }
 
-// TestSectorFactorAbstainsWhenDisabled #1：开关 nil ⇒ 0（即使 Meta 有读数）。
+// TestSectorFactorAbstainsWhenDisabled #1：显式 false ⇒ 0（即使 Meta 有读数）。
+// 出厂是开（nil=开，owner 2026-12-09），所以"关"只能用显式 false 表达——这条同时
+// 证明账号级退路仍然有效，不会因为出厂翻成开就再也关不掉。
 func TestSectorFactorAbstainsWhenDisabled(t *testing.T) {
-	cfg := config.SizingConfig{} // enabled=nil
-	if got := sectorFactor(sectorSig(1.0), cfg); got != 0 {
-		t.Fatalf("开关关应弃权 0，got %v", got)
-	}
-	// 显式 false 同义。
 	off := false
-	cfg.SectorFactorEnabled = &off
+	cfg := config.SizingConfig{SectorFactorEnabled: &off}
 	if got := sectorFactor(sectorSig(1.0), cfg); got != 0 {
 		t.Fatalf("显式 false 应弃权 0，got %v", got)
+	}
+	// nil 是出厂开（反证：开关没被写成"永远关"）。
+	if got := sectorFactor(sectorSig(1.0), config.SizingConfig{}); got == 0 {
+		t.Fatal("nil 应为出厂开（1.30），不得弃权")
 	}
 }
 
@@ -169,16 +181,21 @@ func TestSectorFactorMixLowersStockScale(t *testing.T) {
 	}
 }
 
-// TestWithDefaultsKeepsSectorFactorOff #9（最重要）：WithDefaults 只补幅度、绝不补开关。
-func TestWithDefaultsKeepsSectorFactorOff(t *testing.T) {
+// TestWithDefaultsKeepsSectorFactorSwitchSparse #9（最重要）：WithDefaults 只补幅度、绝不补开关。
+// 出厂是开（nil=开），所以"没写键"读出来是 true，但 WithDefaults 不许把开关物化进配置：
+// 一旦物化，"继承出厂"与"显式开"就分不开，账号显式写下的 false 也会被盖回去。
+func TestWithDefaultsKeepsSectorFactorSwitchSparse(t *testing.T) {
 	got := config.SizingConfig{}.WithDefaults()
-	if got.SectorFactorOn() {
-		t.Fatal("WithDefaults 不得把 SectorFactorEnabled 补成 true（出厂语义是关）")
+	if !got.SectorFactorOn() {
+		t.Fatal("nil 应读作出厂开（owner 2026-12-09）")
+	}
+	if got.SectorFactorEnabled != nil {
+		t.Fatal("WithDefaults 不得把 SectorFactorEnabled 物化（稀疏语义）")
 	}
 	if amp := got.SectorFactorAmpOf(); math.Abs(amp-0.30) > 1e-12 {
 		t.Fatalf("幅度应补成出厂 0.30，got %v", amp)
 	}
-	// 显式 false 原样保留。
+	// 显式 false 原样保留（账号级退路）。
 	off := false
 	c := config.SizingConfig{SectorFactorEnabled: &off}.WithDefaults()
 	if c.SectorFactorOn() {
@@ -222,7 +239,7 @@ func TestSectorQuadrantDeltaInjectionDoesNotOverwrite(t *testing.T) {
 // enabled=false 下 observe 开/关的 Scale 与 StockScale 逐位相同，observe 只带出读数。
 func TestSectorFactorObserveDoesNotTouchStockScale(t *testing.T) {
 	sig := sectorSig(1.0)
-	off := ComputeSizing(baseRegime(), sig)
+	off := ComputeSizing(sectorOffRegime(), sig)
 	obs := ComputeSizing(sectorObserveRegime(), sig)
 	if off.Scale != obs.Scale || off.StockScale != obs.StockScale || off.MarketScale != obs.MarketScale {
 		t.Fatalf("observe 不得改金额：off=(%v,%v,%v) obs=(%v,%v,%v)",
@@ -237,8 +254,12 @@ func TestSectorFactorObserveDoesNotTouchStockScale(t *testing.T) {
 	}
 	// 生产形态下开关全关时 Meta 根本不会被注入，所以 state 也是空（这里的 sig 是手工带键，
 	// 只用来证明"读量表不跟开关"，不能拿它当"开关关还有读数"的证据）。
-	if got := ComputeSizing(baseRegime(), baseSig()); got.SectorState != "" || got.SectorFactor != 0 {
+	if got := ComputeSizing(sectorOffRegime(), baseSig()); got.SectorState != "" || got.SectorFactor != 0 {
 		t.Fatalf("无 Meta + 开关全关应零读数，got %+v", got)
+	}
+	// 出厂开（nil）下同样的空 Meta 仍必须弃权：没有读数 ≠ 中性，出厂翻开也不能改这条。
+	if got := ComputeSizing(baseRegime(), baseSig()); got.SectorState != "" || got.SectorFactor != 0 {
+		t.Fatalf("无 Meta + 出厂开（nil）也应零读数，got %+v", got)
 	}
 }
 
@@ -265,13 +286,19 @@ func TestSectorStateOfDeltaReverse(t *testing.T) {
 }
 
 // TestSectorFactorRawIgnoresSwitch #17：raw 不看开关（observe 能读到数的前提）。
+// 注意"关"只能写显式 false：出厂是开（nil=开），拿空配置当"关"会测到反的那一档。
 func TestSectorFactorRawIgnoresSwitch(t *testing.T) {
-	cfg := config.SizingConfig{} // enabled=nil、amp=0.30
+	off := false
+	cfg := config.SizingConfig{SectorFactorEnabled: &off} // 显式关、amp 走 0.30
 	if got := sectorFactor(sectorSig(1.0), cfg); got != 0 {
-		t.Fatalf("sectorFactor 在 enabled=nil 下应 0，got %v", got)
+		t.Fatalf("sectorFactor 在显式 false 下应 0，got %v", got)
 	}
 	if got := sectorFactorRaw(sectorSig(1.0), cfg.SectorFactorAmpOf()); math.Abs(got-1.30) > 1e-9 {
 		t.Fatalf("sectorFactorRaw 应忽略开关返回 1.30，got %v", got)
+	}
+	// 出厂开（nil）下 sectorFactor 必须与 raw 同值：否则"开关开了却没接线"。
+	if got := sectorFactor(sectorSig(1.0), config.SizingConfig{}); math.Abs(got-1.30) > 1e-9 {
+		t.Fatalf("nil（出厂开）下 sectorFactor 应为 1.30，got %v", got)
 	}
 }
 
@@ -305,7 +332,7 @@ func TestSectorFactorObserveInjection(t *testing.T) {
 	}
 	// 两开关全关：不注入、不读表。
 	d2 := Decision{}
-	c.applySizing(&d2, baseSig(), Policy{Regime: baseRegime()})
+	c.applySizing(&d2, baseSig(), Policy{Regime: sectorOffRegime()})
 	if d2.SectorState != "" || d2.SectorFactor != 0 || d2.SectorObserve {
 		t.Fatalf("两开关全关不应注入，got state=%q factor=%v obs=%v",
 			d2.SectorState, d2.SectorFactor, d2.SectorObserve)
@@ -332,8 +359,8 @@ func TestSectorShadowReadoutInjects(t *testing.T) {
 	if got := ComputeSizingWithSector(on, baseSig(), math.NaN()); got.StockScale != base.StockScale || got.Scale != base.Scale {
 		t.Fatalf("d=NaN 应弃权（逐位等于基准），got (%v,%v)", got.Scale, got.StockScale)
 	}
-	// 两开关全关 ⇒ 不注入，逐位相等。
-	offR := baseRegime()
+	// 两开关全关 ⇒ 不注入，逐位相等（显式 false，出厂 nil 是开不是关）。
+	offR := sectorOffRegime()
 	offBase := ComputeSizing(offR, baseSig())
 	if got := ComputeSizingWithSector(offR, baseSig(), 1.0); got.StockScale != offBase.StockScale || got.Scale != offBase.Scale {
 		t.Fatalf("两开关全关应逐位相等，got (%v,%v)", got.Scale, got.StockScale)

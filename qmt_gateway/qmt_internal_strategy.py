@@ -4002,25 +4002,32 @@ def _sector_delta_for(symbol, snap):
 
 
 def _sector_of(symbol):
-    """Code -> the baked EastMoney board name (the join key of `sector_state`).
+    """Code -> the baked board name that is the join key of `sector_state`.
 
     SECTOR-FACTOR 2026-12-08: the quadrant table is baked as `sector_state`
-    (board name -> offense/overheat/latent/retreat). Its join key is the SAME
-    `sector_map` the flow leg uses -- deliberately NOT `industry_map` (CSRC
-    taxonomy, empty intersection; see _sector_delta_for). Three lookups in the
-    same order as that leg, because the baked pool mixes dotted and bare codes
-    (the 2026-11-18 probe receipt). Missing map / missing board -> None: the
-    factor then abstains rather than guessing a quadrant.
+    (board name -> offense/overheat/latent/retreat). GAP-B 2026-12-09: its join
+    key must come from the SAME source that produced `sector_state`'s keys, so
+    the cloud now bakes `sector_state_map` (code -> board) out of
+    `sector_members`, exactly like the table itself. `sector_map` is still tried
+    as a second leg for older artifacts (and for the EastMoney-producer state,
+    where both maps carry the same board names). Deliberately NOT `industry_map`
+    (CSRC taxonomy, empty intersection; see _sector_delta_for).
+    Three lookups per map in the same order as the flow leg, because the baked
+    pool mixes dotted and bare codes (the 2026-11-18 probe receipt). Nothing
+    found -> None: the factor abstains rather than guessing a quadrant.
     """
-    maps = PARAMS.get("sector_map") or {}
-    if not maps:
-        return None
-    industry = maps.get(symbol)
-    if not industry:
-        industry = maps.get(_qmt_code(symbol))
-    if not industry:
-        industry = maps.get(_bare(symbol))
-    return str(industry) if industry else None
+    for key in ("sector_state_map", "sector_map"):
+        maps = PARAMS.get(key) or {}
+        if not maps:
+            continue
+        industry = maps.get(symbol)
+        if not industry:
+            industry = maps.get(_qmt_code(symbol))
+        if not industry:
+            industry = maps.get(_bare(symbol))
+        if industry:
+            return str(industry)
+    return None
 
 
 def _bump_sector_tally(hit):

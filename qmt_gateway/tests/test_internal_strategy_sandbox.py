@@ -122,6 +122,38 @@ class SandboxArtifactTest(unittest.TestCase):
                     missing.append("%s:%s" % (module, key))
         self.assertEqual(missing, [], "声明了却没有主人的旋钮：%s" % missing[:20])
 
+    def test_sector_join_key_prefers_the_same_source_as_sector_state(self):
+        """§GAP-B-20261209：`_sector_of` 必须先查 `sector_state_map`（与象限表同源），
+        再回落 `sector_map`（东财名，给资金流腿用）。
+
+        缺口 B 的形态：`sector_state` 的键是 csrc 门类名（`C15酒、饮料和精制茶制造业`），
+        而 `sector_map` 是东财名（`黄金/饲料`）。只查后者 ⇒ 第 7 因子对**买入侧** 100% 弃权，
+        读面上只有安静的"弃权"，而持仓侧反而正常（tp_plan 用同一份表）。
+        这条断言两表矛盾时取 state_map 的值，从而钉住"连接键换了"，而不是碰巧同名。
+        """
+        params = self.mod.PARAMS
+        saved = {k: params.get(k) for k in ("sector_state_map", "sector_map")}
+        try:
+            params["sector_state_map"] = {"600580.SH": "C15酒、饮料和精制茶制造业"}
+            params["sector_map"] = {"600580.SH": "电网设备", "000001.SZ": "银行"}
+            # 两表矛盾：必须跟 sector_state_map（象限表那一份）。
+            self.assertEqual(self.mod._sector_of("600580.SH"), "C15酒、饮料和精制茶制造业")
+            # 三个形态都要能查到（烘入的池子混着带后缀与裸码）。
+            self.assertEqual(self.mod._sector_of("600580"), "C15酒、饮料和精制茶制造业")
+            # state_map 没有这只票时才回落东财 map（旧产物的兼容腿）。
+            self.assertEqual(self.mod._sector_of("000001.SZ"), "银行")
+            # 两表都没有 → None（弃权），绝不猜一个板块。
+            self.assertIsNone(self.mod._sector_of("999999.SH"))
+            # state_map 为空表时同样回落（不能把空 dict 当成"命中但为空"）。
+            params["sector_state_map"] = {}
+            self.assertEqual(self.mod._sector_of("600580.SH"), "电网设备")
+        finally:
+            for key, val in saved.items():
+                if val is None:
+                    params.pop(key, None)
+                else:
+                    params[key] = val
+
     def test_a_round_raises_no_keyerror_for_the_ported_rules(self):
         """真跑一轮：移植规则不许再抛 KeyError（11-04 的实际死法就是这一条）。
 

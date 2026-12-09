@@ -2381,11 +2381,11 @@ type SizingConfig struct {
 	// SLOffsetRiskBudgetKeep 放宽止损强制同比例缩仓（默认 true）：止损 6%→9% ⇒ 仓位 ×6/9。
 	// 不缩仓等于股灾日把单笔最大亏损放大 50%（owner 已裁决强制）。
 	SLOffsetRiskBudgetKeep *bool `json:"sl_offset_risk_budget_keep,omitempty"`
-	// SectorFactorEnabled §SECTOR-FACTOR 板块四象限因子总开关。**缺省关**（nil=false）：
-	// 代码上线不等于启用，owner 明确「先不动」。与 EnabledOn 的 nil=开相反——那条是主宰
-	// 开关，这条是新功能，语义必须不同。
-	// English: §SECTOR-FACTOR master switch for the sector-quadrant factor. Off by default
-	// (nil=false) — shipping the code is not the same as enabling it (owner ruled "not yet").
+	// SectorFactorEnabled §SECTOR-FACTOR 板块四象限因子总开关。**出厂开**（nil=true，与
+	// EnabledOn 同语义）：owner 2026-12-09 令「开关出厂要开」，交付即参与 stock 组第 7 项；
+	// 稀疏语义下显式写 false 才是账号级退路。**observe 仍只活在云端**（不烘载体）。
+	// English: §SECTOR-FACTOR master switch for the sector-quadrant factor. On by default
+	// (nil=true, same semantics as EnabledOn); an explicit false is the per-account opt-out.
 	SectorFactorEnabled *bool `json:"sector_factor_enabled,omitempty"`
 	// SectorFactorAmp 板块因子幅度（±）。出厂 0.30；读侧硬夹 [0.05,0.50]。
 	// 为什么 0.30：`stock` 组 power_p=0.5、n=7 时，amp=0.30 才给出 ×1.0405 / ×0.9539 的
@@ -3244,11 +3244,12 @@ func clampF(v, lo, hi float64) float64 {
 	return v
 }
 
-// SectorFactorOn 板块因子是否参与。**缺省关**：nil = 不参与（与 EnabledOn 的 nil=开相反，
-// 那条是主宰开关，这条是新功能，语义必须不同）。§SECTOR-FACTOR。
-// English: whether the sector factor participates; nil = off (opposite of EnabledOn's nil=on).
+// SectorFactorOn 板块因子是否参与。**出厂开**：nil = 参与（与 EnabledOn 同语义，
+// owner 2026-12-09 令开关出厂即开）；显式 false 才是关。§SECTOR-FACTOR。
+// English: whether the sector factor participates; nil = on (same as EnabledOn, owner
+// 2026-12-09 shipped it enabled); an explicit false turns it off.
 func (s SizingConfig) SectorFactorOn() bool {
-	return s.SectorFactorEnabled != nil && *s.SectorFactorEnabled
+	return s.SectorFactorEnabled == nil || *s.SectorFactorEnabled
 }
 
 // SectorFactorAmpOf 板块因子幅度，硬夹 [0.05,0.50]。
@@ -3381,11 +3382,12 @@ func (s SizingConfig) WithDefaults() SizingConfig {
 	if out.PowerP == nil {
 		out.PowerP = d.PowerP
 	}
-	// §SECTOR-FACTOR：**只补幅度、绝不补开关**。本函数的惯例是"nil→出厂、≤0→出厂"，
-	// 照抄会把 SectorFactorEnabled 补成出厂值，而本键出厂语义是"关（nil=false）"——
-	// 补了就等于默认开，正是 §4.1 明确禁止的形态（§7 #7 是这个负锁）。
-	// English: only backfill the amplitude. Never backfill SectorFactorEnabled — its factory
-	// semantics is "off (nil=false)", and the generic nil→default rule would turn it on.
+	// §SECTOR-FACTOR：**只补幅度、绝不补开关**。开关出厂已经是开（nil 即开，见
+	// SectorFactorOn），补它只是把每个账号的配置里都物化出一枚 true——稀疏语义下
+	// "继承出厂"与"显式开"从此分不开，账号显式写下的 false 也会被盖掉。
+	// English: only backfill the amplitude, never the switch. The switch already reads as on
+	// when nil (see SectorFactorOn); materializing it would erase the difference between
+	// "inherit the factory default" and "explicitly on" and clobber an explicit false.
 	if out.SectorFactorAmp == nil || *out.SectorFactorAmp <= 0 {
 		out.SectorFactorAmp = sizingFloat(defaultSectorFactorAmp)
 	}

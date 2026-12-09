@@ -138,7 +138,8 @@ class BuildMapTest(unittest.TestCase):
                 raise RuntimeError("upstream reset")
             return ["600519"]
 
-        with mock.patch.object(psm, "members_of", side_effect=fake_members):
+        with mock.patch.object(psm, "members_of", side_effect=fake_members), \
+                mock.patch.object(psm, "MEMBER_SLEEP", 0):
             mapping, stats = psm.build_map("http://x", "t",
                                            [("BK1", "A"), ("BK9", "坏")], [])
         self.assertEqual(mapping, {"600519": "A"})
@@ -260,6 +261,118 @@ class FailureReadoutTest(unittest.TestCase):
                 psm.with_retry("t", fn, attempts=2, base_sleep=0)
         finally:
             psm.time.sleep = saved
+
+
+class DegradeAndMemberRetryTest(unittest.TestCase):
+    """§FLOW-SECTOR-JOIN 两档独立降级 + 逐板块重试（2026-12-09）。
+
+    现场：盒子到东财是**间歇性断连**（`Remote end closed connection without response`），
+    概念板块列表（`m:90+t:3`，567 个）会整段失败成簇。旧实现把行业与概念放在**同一个**
+    try 里 ⇒ 概念块一失败就 `board_list_failed` 整天弃权，连接键不落盘，资金流板块腿与
+    第 7 因子一起静默失效。现在：概念块失败只让概念为空并打 `concept_unavailable=<归因>`。
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.out = os.path.join(self.dir, "local_executor_sector_map.json")
+        self.engine_out = os.path.join(self.dir, "data", "sector_map.json")
+        self.saved = (psm.OUT_PATH, psm.ENGINE_OUT, psm.MIN_BOARD_OK_PCT,
+                      psm.MIN_STOCKS, psm.SLEEP_MS, psm.BOARD_LIST_SLEEP, psm.MEMBER_SLEEP)
+        psm.OUT_PATH = self.out
+        psm.ENGINE_OUT = self.engine_out
+        psm.MIN_BOARD_OK_PCT = 60.0
+        psm.MIN_STOCKS = 1
+        psm.SLEEP_MS = 0
+        psm.BOARD_LIST_SLEEP = 0
+        psm.MEMBER_SLEEP = 0
+
+    def tearDown(self):
+        (psm.OUT_PATH, psm.ENGINE_OUT, psm.MIN_BOARD_OK_PCT,
+         psm.MIN_STOCKS, psm.SLEEP_MS, psm.BOARD_LIST_SLEEP,
+         psm.MEMBER_SLEEP) = self.saved
+
+    def test_concept_list_failure_degrades_to_industry_only(self):
+        import urllib.error
+
+        def fake_board_rows(base, token, fs):
+            if fs == psm.CONCEPT_FS:
+                raise urllib.error.HTTPError("http://x", 502, "Bad Gateway", None, None)
+            return [("BK0420", "汽车整车")]
+
+        with mock.patch.object(psm, "load_endpoint", return_value=("http://x", "t")), \
+                mock.patch.object(psm, "board_rows", side_effect=fake_board_rows), \
+                mock.patch.object(psm, "members_of", return_value=["600519"]):
+            rc = psm.main()
+        self.assertEqual(rc, 0)
+        doc = json.load(open(self.out, encoding="ascii"))
+        self.assertEqual(doc["sector_map"], {"600519": "汽车整车"})
+        self.assertEqual(doc["concept_boards"], 0)       # 概念为空，但写入照常
+        self.assertTrue(doc["concept_unavailable"])      # 读数点名了是哪一档缺
+        self.assertFalse(doc["industry_unavailable"])
+
+    def test_both_board_lists_failing_aborts(self):
+        import urllib.error
+
+        def fake_board_rows(base, token, fs):
+            raise urllib.error.HTTPError("http://x", 502, "Bad Gateway", None, None)
+
+        with mock.patch.object(psm, "load_endpoint", return_value=("http://x", "t")), \
+                mock.patch.object(psm, "board_rows", side_effect=fake_board_rows):
+            with mock.patch("sys.stdout"):
+                with self.assertRaises(SystemExit) as ctx:
+                    psm.main()
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertFalse(os.path.exists(self.out))       # 不写空表
+
+    def test_industry_failure_still_runs_on_concept_only(self):
+        import urllib.error
+
+        def fake_board_rows(base, token, fs):
+            if fs == psm.INDUSTRY_FS:
+                raise urllib.error.HTTPError("http://x", 502, "Bad Gateway", None, None)
+            return [("BK2000", "白酒概念")]
+
+        with mock.patch.object(psm, "load_endpoint", return_value=("http://x", "t")), \
+                mock.patch.object(psm, "board_rows", side_effect=fake_board_rows), \
+                mock.patch.object(psm, "members_of", return_value=["600519"]):
+            rc = psm.main()
+        self.assertEqual(rc, 0)
+        doc = json.load(open(self.out, encoding="ascii"))
+        self.assertEqual(doc["sector_map"], {"600519": "白酒概念"})
+        self.assertTrue(doc["industry_unavailable"])
+
+    def test_members_retry_recovers_within_the_same_board(self):
+        import urllib.error
+        calls = {"n": 0}
+
+        def fake_members(base, token, code):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise urllib.error.URLError("flaky relay")
+            return ["600519"]
+
+        with mock.patch.object(psm, "members_of", side_effect=fake_members), \
+                mock.patch.object(psm, "MEMBER_SLEEP", 0):
+            mapping, stats = psm.build_map("http://x", "t", [("BK1", "A")], [])
+        self.assertEqual(mapping, {"600519": "A"})
+        self.assertEqual(stats["boards_ok"], 1)
+        self.assertEqual(stats["boards_failed"], 0)
+        self.assertEqual(calls["n"], 3)
+
+    def test_members_retry_is_bounded_and_counts_the_board_failed(self):
+        calls = {"n": 0}
+
+        def fake_members(base, token, code):
+            calls["n"] += 1
+            raise RuntimeError("permanently broken")
+
+        with mock.patch.object(psm, "members_of", side_effect=fake_members), \
+                mock.patch.object(psm, "MEMBER_SLEEP", 0), \
+                mock.patch.object(psm, "MEMBER_ATTEMPTS", 3):
+            _, stats = psm.build_map("http://x", "t", [("BK1", "A")], [])
+        self.assertEqual(calls["n"], 3)                   # 有界：恰好 MEMBER_ATTEMPTS 次
+        self.assertEqual(stats["boards_ok"], 0)
+        self.assertEqual(stats["boards_failed"], 1)
 
 
 if __name__ == "__main__":

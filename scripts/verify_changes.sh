@@ -34169,7 +34169,10 @@ CNT290=$((CNT290 + 1))
 RUNS290=$(grep -E '^go test .*-run ' scripts/verify_changes.sh | sed -nE "s/.*-run '([^']*)'.*/\1/p" || true)
 while IFS= read -r t290; do
 	[ -n "$t290" ] || continue
-	echo "$RUNS290" | grep -qF "$t290" || fail290 "合批成员测试名不在任何 -run 正则里（拼丢了＝从此没人跑）：${t290}"
+	# 判据用 herestring 而不是 `echo "$RUNS290" | grep -q`：后者在 pipefail 下是**假红源**
+	# ——grep -q 命中即退，写方 echo 吃 SIGPIPE（141）⇒「匹配成功」被读成整条管道失败。
+	# 2026-12-09 实测踩到：同一 -run 行上的三个名字过了两个，`-collect-parallel` 随机红一个。
+	grep -qF -- "$t290" <<<"$RUNS290" || fail290 "合批成员测试名不在任何 -run 正则里（拼丢了＝从此没人跑）：${t290}"
 done <<'EOF290'
 TestCountBuyFilled
 TestSum.*FilledAmountByDay
@@ -34240,9 +34243,10 @@ EOF290
 #    只有 -v 的 === RUN 计数能揭穿「正则还在、名字已丢」的假绿）。
 CNT290=$((CNT290 + 1))
 GB290=$(go test -count=1 -v ./internal/store/ -run 'TestCountBuyFilled|TestSum.*FilledAmountByDay' 2>&1 || true)
-NRUN290=$(echo "$GB290" | grep -c '^=== RUN' || true)
+# 这两条同样不用 `echo "$GB290" | grep`：pipefail 下 `grep -q` 提前退出会让写方吃 SIGPIPE。
+NRUN290=$(grep -c '^=== RUN' <<<"$GB290" || true)
 [ "${NRUN290:-0}" -ge 3 ] || fail290 "store 组合批并集实跑 RUN 计数 ${NRUN290}<3（成员名丢失/正则拼坏＝静默漏跑）"
-echo "$GB290" | grep -qE "^(FAIL|--- FAIL)" && fail290 "store 组合批并集实跑判红（成员用例本身坏了，与合批无关但要现形）"
+grep -qE "^(FAIL|--- FAIL)" <<<"$GB290" && fail290 "store 组合批并集实跑判红（成员用例本身坏了，与合批无关但要现形）"
 
 [ "${B290_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §290 §GO-BATCH 锁通过（11 组合批 / 63 成员名零丢失 / store 并集实跑 RUN=${NRUN290}，累计判定点 ${CNT290}）"
@@ -38027,9 +38031,11 @@ echo ""
 
 # ── §323 §SECTOR-FACTOR（板块四象限作为 stock 组第 7 个因子 / observe 只读数 / 两表同源 / 烘表口径）──
 # 方案 docs/PLAN_SECTOR_FACTOR_20261208.md 是唯一施工依据。这一层只动**信号强度**（StockScale），
-# 绝不进 MarketScale、绝不进 product 连乘的第 7 个因子；开关出厂关（nil=false），observe 只带读数。
-# 下面 12 点对应方案 §8：前三条咬"进组位置与弃权语义"，中间三条咬"默认关/夹取/载体四点"，
-# 后六条咬"两表同源/烘表/位置/陈旧闸/行为腿"。常驻负锁见 §323 注释与方案表格。
+# 绝不进 MarketScale、绝不进 product 连乘的第 7 个因子。开关**出厂开**（nil=开，owner 2026-12-09
+# 令「开关出厂要开」），账号显式写 false 才是退路；observe 只带读数、不改金额。
+# 下面 14 点（方案 §8 的 12 点 + §14.8 补的 ⑬⑭）：前三条咬"进组位置与弃权语义"，中间三条咬
+# "出厂开/稀疏/夹取/载体四点"，后六条咬"两表同源/烘表/位置/陈旧闸/行为腿"，最后两条咬
+# "连接键与 sector_state 同源（缺口 B）/ 资金流板块腿不许跟着换表"。常驻负锁见注释与方案表格。
 echo "==> 323 §SECTOR-FACTOR（第 7 因子 / 弃权纪律 / observe 只读数 / 两表同源 / 烘表口径）..."
 fail323() {
 	echo "--- FAIL: §323 $*"
@@ -38100,16 +38106,20 @@ bad = [p for p in hits if not p.startswith("internal/signalctl")]
 assert not bad, "板块 delta 键只许出现在 signalctl 包内：%s" % bad
 PY
 
-# ⑤ 默认关：WithDefaults 只补幅度、绝不补开关（nil→出厂＝默认开，§4.1 禁止）。
+# ⑤ 出厂开 + 稀疏：SectorFactorOn 的 nil 必须读作"开"（owner 2026-12-09），WithDefaults
+# 只补幅度、绝不物化开关（物化了就分不清"继承出厂"与"显式开"，账号 false 也会被盖回去）。
 CNT323=$((CNT323 + 1))
-python3 - <<'PY' || fail323 "WithDefaults 把板块开关补成出厂值（等于默认开）（§323 ⑤）"
+python3 - <<'PY' || fail323 "板块开关语义不对（出厂应 nil=开；WithDefaults 不得物化开关）（§323 ⑤）"
 import pathlib
 s = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+on = s.split("func (s SizingConfig) SectorFactorOn() bool {", 1)[1].split("\n}\n", 1)[0]
+assert "s.SectorFactorEnabled == nil ||" in on, "nil 必须读作出厂开（owner 2026-12-09 令开关出厂要开）"
+assert "*s.SectorFactorEnabled" in on, "显式 false 必须仍能关（账号级退路不许被抹掉）"
 fn = s.split("func (s SizingConfig) WithDefaults() SizingConfig {", 1)[1].split("\n}\n", 1)[0]
-# 剥注释再判：本键在函数注释里被点名解释过（"照抄会把它补成出厂值"），裸词判据会被自己的
+# 剥注释再判：本键在函数注释里被点名解释过（"绝不补开关"），裸词判据会被自己的
 # 说明文本命中 ⇒ 恒红（§323 ⑤ 反证会读不出真伪）。判据只认代码行。
 code = "\n".join(l for l in fn.splitlines() if not l.strip().startswith("//"))
-assert "SectorFactorEnabled" not in code, "开关绝不能进 WithDefaults（nil→出厂＝默认开）"
+assert "SectorFactorEnabled" not in code, "开关绝不能进 WithDefaults（稀疏语义：继承≠显式开）"
 assert "SectorFactorAmp" in code, "幅度必须补出厂值（否则因子读不到）"
 PY
 
@@ -38221,8 +38231,81 @@ for f in internal/config/carrier_knobs.go scripts/derive_carrier_params.py qmt_g
 	fi
 done
 
+# ⑬ 连接键与 `sector_state` 同源（§GAP-B-20261209）：云端必须**另烘**一份 `sector_state_map`
+# （code→板块名，源＝live.db.sector_members），且它要进 sha、空表要 pop、位置在 sha 之前。
+# 载体侧 `_sector_of` 必须先查这份、再回落东财 `sector_map`；顺序反了在 csrc 回落态下
+# 第 7 因子对买入侧 100% 弃权，而读面只有安静的"弃权"。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "连接键没与 sector_state 同源（§323 ⑬）"
+import ast
+import pathlib
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "sector_state_map = _load_sector_map() or {}" in h, "云端没烘同源连接键（sector_state_map）"
+assert h.index("sector_state_map = _load_sector_map() or {}") < h.index('payload = json.dumps({"wl": wl'), \
+    "连接键算在 sha 之后（改了它 sha 不变 -> NOTHING_TO_DO，盒子永远拿不到新键）"
+assert '"sector_state_map": hashlib.sha256(' in h, "连接键没进 sha 载荷"
+assert "if sector_states and sector_state_map:" in h, "写参必须两份齐才写（单有键没表＝全票弃权而不报错）"
+assert 'doc2["params"].pop("sector_state_map", None)' in h, "空表必须 pop（不许留宿昨天/上一账号的连接键）"
+assert "HOTRELOAD_SECTOR_MAP_JOIN" in h, "缺 join_hit 读数（缺口 B 是否真接通只能看这个数）"
+
+src = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+assert "_sector_of" in fns, "载体缺 _sector_of"
+node = fns["_sector_of"]
+used = set()
+for a in ast.walk(node):
+    if isinstance(a, ast.Name):
+        used.add(a.id)
+    elif isinstance(a, ast.Attribute):
+        used.add(a.attr)
+    elif isinstance(a, ast.Constant) and isinstance(a.value, str):
+        if a.value in ("sector_state_map", "sector_map", "industry_map"):
+            used.add(a.value)
+assert "industry_map" not in used, "_sector_of 不许改用 industry_map（证监会门类，与板块名交集为空）"
+assert "sector_state_map" in used and "sector_map" in used, "两份表都要查（同源那份 + 旧产物兼容腿）"
+assert 'for key in ("sector_state_map", "sector_map"):' in src, "查询顺序必须是同源表在前（顺序反了＝缺口 B 没修）"
+PY
+
+# ⑭ 资金流板块腿**不许**跟着换表 + Go 侧同源连接键 + 三条行为腿真跑。
+# `_sector_delta_for` join 的是 `sector_flow_daily.sector`（东财名），换成 csrc 门类会静默 0% 命中。
+CNT323=$((CNT323 + 1))
+python3 - <<'PY' || fail323 "资金流板块腿被换表 / Go 侧连接键没同源（§323 ⑭）"
+import ast
+import pathlib
+src = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+fns = {n.name: n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)}
+assert "_sector_delta_for" in fns, "载体缺 _sector_delta_for"
+lits = {a.value for a in ast.walk(fns["_sector_delta_for"])
+        if isinstance(a, ast.Constant) and isinstance(a.value, str)}
+assert "sector_map" in lits, "资金流板块腿必须继续用东财 sector_map"
+assert "sector_state_map" not in lits, "资金流板块腿不许改读同源表（join 不到 sector_flow_daily.sector）"
+
+g = pathlib.Path("internal/store/sector_quadrant.go").read_text(encoding="utf-8")
+assert "func (d *DB) SectorCodeMap() (map[string]string, error)" in g, "store 缺 SectorCodeMap"
+body = g.split("func (d *DB) SectorCodeMap() (map[string]string, error)", 1)[1].split("\n}\n", 1)[0]
+assert "ORDER BY CASE level WHEN 'L2' THEN 0 ELSE 1 END" in body, "L2 必须排在 csrc 前面"
+assert "if _, ok := out[c]; !ok {" in body, "必须先到先得（后到覆盖会让 csrc 顶掉 L2）"
+
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "func (e *Engine) quadSectorCodeMap() map[string]string" in e, "engine 缺 quadSectorCodeMap"
+qb = e.split("func (e *Engine) quadSectorCodeMap() map[string]string", 1)[1].split("\n}\n", 1)[0]
+assert "time.Since(at) < 5*time.Minute" in qb, "缓存必须是 5 分钟 TTL（按 day 永久缓存＝当天同步不可见）"
+assert "e.quadSectorMap = nm" in qb, "成功后必须落表"
+assert "return m // 保留上次好值" in qb, "读失败必须保留上次好值（一次抖动不能让因子空一天）"
+d = e.split("func (e *Engine) sectorQuadrantDeltaFor(code string) (float64, bool) {", 1)[1]
+seg = d.split("// 2)", 1)[0]
+assert "e.quadSectorCodeMap()" in seg, "象限腿连接键必须走 sector_members 那份"
+assert seg.index("e.quadSectorCodeMap()") < seg.index("sm.Lookup("), "东财表只能是回落腿（顺序反了＝缺口 B 没修）"
+PY
+
+{ test -f internal/engine/sector_code_map_20261209_test.go; } || fail323 "缺连接键行为腿（§323 ⑭）"
+go test ./internal/store -run 'TestSectorCodeMapL2AheadOfCSRC' -count=1 >/dev/null 2>&1 || fail323 "store 连接键行为腿红（§323 ⑭）"
+go test ./internal/engine -run 'TestSectorQuadrantDeltaUsesSectorMembersJoinKey|TestQuadSectorCodeMap' -count=1 >/dev/null 2>&1 || fail323 "engine 连接键行为腿红（§323 ⑭）"
+py_tests qmt_gateway/tests/test_internal_strategy_sandbox.py "sector_join_key" >/dev/null 2>&1 || fail323 "载体连接键优先级行为腿红（§323 ⑭）"
+
 [ "${B323_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §323 §SECTOR-FACTOR 锁通过（第 7 因子 / 弃权纪律 / observe 只读数 / 两表同源 / 烘表口径，累计判定点 ${CNT323}）"
+echo "ok - §323 §SECTOR-FACTOR 锁通过（第 7 因子 / 弃权纪律 / observe 只读数 / 两表同源 / 烘表口径 / 连接键同源，累计判定点 ${CNT323}）"
 echo ""
 
 echo "==> 全部通过"

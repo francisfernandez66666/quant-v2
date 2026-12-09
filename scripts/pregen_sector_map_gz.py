@@ -21,6 +21,10 @@
   2. **覆盖率闸**：成功板块 < 60% 或映射股票 < 3000 只 ⇒ **不覆盖旧文件**、退出码 1，
      由热更链下一轮重试（宁可今天弃权，也不写一份看起来正常的残表）。
   3. **只读**：不碰 orders/fills/持仓，不写 params——它是烘参的输入，不是烘参本身。
+  4. **两档独立降级**（2026-12-09 补）：行业/概念板块列表各自重试后仍失败时，只让那一档
+     为空并打 `*_unavailable=<归因>`，**不 die**（概念列表上游常年间歇 502，行业优先已
+     覆盖大多数票）。两档同时失败才 `board_list_failed`，两档同时为空才 `board_list_empty`。
+     逐板块成分取数另有 `MEMBER_ATTEMPTS`/`MEMBER_SLEEP` 有界重试。
 
 输出（BUILD_DIR 内）：`qmt_gateway/local_executor_sector_map.json`，day-keyed（跨日不留宿，
 与 precalc 同一纪律）；热更链读它并烘进 `params.sector_map`。
@@ -62,6 +66,13 @@ MIN_STOCKS = int(os.environ.get("SECTOR_MAP_MIN_STOCKS", "3000"))
 INDUSTRY_FS = "m:90+t:2"
 CONCEPT_FS = "m:90+t:3"
 MEMBER_FIELDS = "f12,f14"
+
+# 板块列表与成分股的**有界**重试参数（2026-12-09 实测：盒子到东财是间歇性断连，
+# 失败会成簇约 5s，紧循环重试全部落在同一簇内；间隔 2s 起步才有用）。
+BOARD_LIST_ATTEMPTS = int(os.environ.get("SECTOR_MAP_LIST_ATTEMPTS", "5"))
+BOARD_LIST_SLEEP = float(os.environ.get("SECTOR_MAP_LIST_SLEEP_SEC", "2.0"))
+MEMBER_ATTEMPTS = int(os.environ.get("SECTOR_MAP_MEMBER_ATTEMPTS", "3"))
+MEMBER_SLEEP = float(os.environ.get("SECTOR_MAP_MEMBER_SLEEP_SEC", "2.0"))
 
 
 def die(reason):
@@ -220,6 +231,16 @@ def board_rows(base, token, fs):
     return sorted(out, key=lambda item: item[0])
 
 
+def try_board_list(label, base, token, fs):
+    """板块列表 → (rows, None) 或 ([], 归因串)。失败**不抛**，由 main 决定降级还是 die。"""
+    try:
+        return with_retry(label, lambda: board_rows(base, token, fs),
+                          attempts=BOARD_LIST_ATTEMPTS,
+                          base_sleep=BOARD_LIST_SLEEP), None
+    except (urllib.error.URLError, RuntimeError, ValueError, OSError) as exc:
+        return [], describe(exc)
+
+
 def members_of(base, token, bk_code):
     """一个板块的成分股 6 位代码（完整或抛错）。"""
     rows = clist_pages(base, token, "b:" + bk_code, MEMBER_FIELDS)
@@ -231,6 +252,18 @@ def members_of(base, token, bk_code):
     return codes
 
 
+def members_with_retry(base, token, bk_code):
+    """成分股取数包一层**有界**重试（边界 1 不变：完整或抛错）。
+
+    为什么要逐板块重试：板块列表成功后，几百个 `b:BKxxxx` 仍会零星撞上同一种连接级瞬断。
+    没有这一层，一次抖动就把该板块整体记 failed——单个没事，但成片失败会让 ok_pct 掉到
+    60% 以下，整天弃权（读面上只有 `coverage_too_low`，看不出是"上游抖"还是"参数错"）。
+    """
+    return with_retry("members:%s" % bk_code,
+                      lambda: members_of(base, token, bk_code),
+                      attempts=MEMBER_ATTEMPTS, base_sleep=MEMBER_SLEEP)
+
+
 def build_map(base, token, industry, concept):
     """行业优先、同档按码升序、先到先得；返回 (map, stats)。"""
     mapping = {}
@@ -238,7 +271,7 @@ def build_map(base, token, industry, concept):
     for tier, boards in (("industry", industry), ("concept", concept)):
         for bk_code, name in boards:
             try:
-                codes = members_of(base, token, bk_code)
+                codes = members_with_retry(base, token, bk_code)
             except (urllib.error.URLError, RuntimeError, ValueError, OSError) as exc:
                 stats["boards_failed"] += 1
                 if len(stats["failed_codes"]) < 12:
@@ -260,20 +293,31 @@ def build_map(base, token, industry, concept):
 def main():
     day = datetime.now().astimezone().strftime("%Y%m%d")
     base, token = load_endpoint()
-    try:
-        industry = with_retry("board_list_industry", lambda: board_rows(base, token, INDUSTRY_FS))
-        concept = with_retry("board_list_concept", lambda: board_rows(base, token, CONCEPT_FS))
-    except (urllib.error.URLError, RuntimeError, ValueError, OSError) as exc:
-        die("board_list_failed:%s" % describe(exc))
+    industry, industry_err = try_board_list("board_list_industry", base, token, INDUSTRY_FS)
+    concept, concept_err = try_board_list("board_list_concept", base, token, CONCEPT_FS)
+    # 两档**独立降级**：概念列表上游常年间歇 502（2026-12-09 实测 567 个概念板块的列表
+    # 会整段失败），而行业优先本就把大多数票覆盖住了 ⇒ 概念块失败不该让整个生产者 die，
+    # 否则连接键当天整天弃权、资金流板块腿与第 7 因子一起静默失效。
+    # 但也不能"两档都空还给 OK"——那会写出一份空表覆盖旧文件。
+    if industry_err and concept_err:
+        die("board_list_failed industry=%s concept=%s" % (industry_err, concept_err))
     if not industry and not concept:
         die("board_list_empty")
-    print("SECTOR_MAP_BOARDS industry=%d concept=%d" % (len(industry), len(concept)))
+    extra = ""
+    if industry_err:
+        extra += " industry_unavailable=%s" % industry_err
+    if concept_err:
+        extra += " concept_unavailable=%s" % concept_err
+    print("SECTOR_MAP_BOARDS industry=%d concept=%d%s" % (
+        len(industry), len(concept), extra))
+    sys.stdout.flush()
     mapping, stats = build_map(base, token, industry, concept)
     attempted = stats["boards_ok"] + stats["boards_failed"]
     ok_pct = (100.0 * stats["boards_ok"] / attempted) if attempted else 0.0
     print("SECTOR_MAP_FETCH ok=%d failed=%d ok_pct=%.1f stocks=%d %s" % (
         stats["boards_ok"], stats["boards_failed"], ok_pct, len(mapping),
         " ".join(stats["failed_codes"])))
+    sys.stdout.flush()
     # 覆盖率闸（边界 2）：残表不覆盖旧文件，交给热更链下一轮重试。
     if ok_pct < MIN_BOARD_OK_PCT or len(mapping) < MIN_STOCKS:
         die("coverage_too_low ok_pct=%.1f<%s stocks=%d<%d" % (
@@ -284,6 +328,8 @@ def main():
         "count": len(mapping),
         "industry_boards": len(industry),
         "concept_boards": len(concept),
+        "industry_unavailable": bool(industry_err),
+        "concept_unavailable": bool(concept_err),
         "boards_ok": stats["boards_ok"],
         "boards_failed": stats["boards_failed"],
         "industry_mapped": stats.get("industry_boards", 0),

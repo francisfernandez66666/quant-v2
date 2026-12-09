@@ -143,14 +143,15 @@ class StockGroupShapeTest(unittest.TestCase):
 
 
 class FactoryRegistrationTest(unittest.TestCase):
-    """出厂关 + amp=0.30，且两键都在 SIZING_PARAM_KEYS 里。
+    """出厂开（owner 2026-12-09）+ amp=0.30，且两键都在 SIZING_PARAM_KEYS 里。
 
     漏登记 ⇒ 构建闸 g9 不把该键纳入声明清单 ⇒ 参数文件缺键不会被拦，
     一路退化成运行期 `_sz_p` 的 KeyError（不是静默走兜底）。
     """
 
     def test_defaults(self):
-        self.assertIs(rs.SIZING_DEFAULTS["sector_factor_enabled"], False)
+        # 出厂开：与 Go DefaultSizingConfig().SectorFactorOn() 同值，`--check` 会逐键对账。
+        self.assertIs(rs.SIZING_DEFAULTS["sector_factor_enabled"], True)
         self.assertEqual(rs.SIZING_DEFAULTS["sector_factor_amp"], 0.30)
 
     def test_both_keys_are_registered(self):

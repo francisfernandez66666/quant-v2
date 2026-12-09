@@ -23,8 +23,10 @@
 English: allow-listed, TTL-cached relay of EastMoney fund-flow/clist endpoints, so the
 decision host (which EastMoney RSTs) can read flow data through the box (which can reach it).
 """
+import http.client
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -74,6 +76,66 @@ _TTL_CLIST = 30.0
 _cache = {}
 _cache_lock = threading.Lock()
 _CACHE_MAX = 256
+
+
+def _env_num(name, default, low, high):
+    """读一个数值环境变量（非法/越界一律回落出厂档，绝不抛——网关起不来比慢更糟）。"""
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if val < low or val > high:
+        return default
+    return val
+
+
+def _env_sleeps(name, default_ms):
+    """读"逗号分隔的毫秒间隔"，返回秒元组；任一项非法即整串回落出厂档。
+
+    `default_ms` 本身也是**毫秒**（与变量同名同单位，避免出现"默认是秒、环境变量是毫秒"
+    这种一格错档；首版就是这样把 1500 秒当成默认间隔，测试当场咬出来）。
+    """
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        parts = list(default_ms)
+    else:
+        parts = str(raw).split(",")
+    out = []
+    for part in parts:
+        part = str(part).strip()
+        if part == "":
+            continue
+        try:
+            ms = float(part)
+        except (TypeError, ValueError):
+            return tuple(float(v) / 1000.0 for v in default_ms)
+        if ms < 0 or ms > 60000:
+            return tuple(float(v) / 1000.0 for v in default_ms)
+        out.append(ms / 1000.0)
+    return tuple(out) or tuple(float(v) / 1000.0 for v in default_ms)
+
+
+# §FLOW-MONEY-RETRY（2026-12-09）：连接级瞬断的**有界重试**。
+#
+# 现场定性（不是推测）：盒子到东财是**间歇性断连**，不是"HTTPS 被关"——
+# 同一端点同日连续 5 次里 0~4 次成功，失败形态一律是 `RemoteDisconnected:
+# Remote end closed connection without response`（连 HTTP 状态码都没有，属连接级瞬断）。
+# 没有重试时这类抖动直穿到 `/flow/money` 的 502，下游（资金流腿 / 板块映射生产者）
+# 当天就弃权，而读面上只写"upstream unavailable"，看不出是上游抖动还是参数错。
+#
+# 三条纪律（改动前必读）：
+#  1. **只重试连接级失败**：HTTP 4xx/5xx 是上游明确答复（参数错/被封），重试无意义；
+#     `FlowProxyError` 是调用方参数非法，更不能重试。
+#  2. **必须留间隔**：实测"立即重试"对 `clist m:90+t:2` 是 0/4（同一时间窗内照样被断），
+#     间隔 2s 后 4/4 成功；所以用递增退避，不用紧循环。
+#  3. **总预算有界**：Go 侧客户端是 12s 超时（`data.NewFlowProxy`），这里把"继续重试"
+#     的累计墙钟压在 5s 内——首次尝试就卡满 8s 时不再叠加下一次，避免网关自己拖过客户端超时。
+RETRY_ATTEMPTS = int(_env_num("FLOW_PROXY_RETRY_ATTEMPTS", 3, 1, 6))
+RETRY_SLEEPS = _env_sleeps("FLOW_PROXY_RETRY_SLEEP_MS", (1500, 3000))
+RETRY_BUDGET_SEC = _env_num("FLOW_PROXY_RETRY_BUDGET_SEC", 5.0, 0.0, 60.0)
 
 
 class FlowProxyError(Exception):
@@ -166,21 +228,52 @@ def build_clist_url(fs, fields, pn, pz):
 
 
 def fetch_upstream(url, timeout=8.0):
-    """取上游原始 body。返回 (status, text)；HTTP 非 200 由调用方判失败，不在这里抛。"""
+    """取上游原始 body。返回 (status, text)；HTTP 非 200 由调用方判失败，不在这里抛。
+
+    §FLOW-MONEY-RETRY：连接级瞬断（`RemoteDisconnected` / 连接重置 / 超时）按
+    `RETRY_ATTEMPTS` / `RETRY_SLEEPS` / `RETRY_BUDGET_SEC` 做有界重试；
+    **HTTP 状态码结果不重试**（那是上游明确答复），重试耗尽后原样抛最后一次异常，
+    由网关映射成 502（形状与改造前一致，只是多给了上游几次机会）。
+    """
     req = urllib.request.Request(url, headers={
         "User-Agent": _UA,
         "Referer": _REFERER,
         "Accept": "application/json, text/plain, */*",
     })
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:  # 4xx/5xx 也带上 body，便于判"被封"还是"参数错"
+    attempts = max(1, int(RETRY_ATTEMPTS))
+    started = time.time()
+    last_exc = None
+    for i in range(attempts):
         try:
-            body = exc.read().decode("utf-8", "replace")
-        except Exception:  # noqa: BLE001 — 读 body 失败不该盖掉原始状态码
-            body = ""
-        return exc.code, body
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if i > 0:
+                    log.warning("[flow_proxy] 上游重试成功 attempt=%d/%d url=%s",
+                                i + 1, attempts, url)
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:  # 4xx/5xx 也带上 body，便于判"被封"还是"参数错"
+            try:
+                body = exc.read().decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001 — 读 body 失败不该盖掉原始状态码
+                body = ""
+            return exc.code, body
+        except (urllib.error.URLError, http.client.HTTPException,
+                ConnectionError, OSError) as exc:
+            last_exc = exc
+            if i >= attempts - 1:
+                break
+            delay = RETRY_SLEEPS[min(i, len(RETRY_SLEEPS) - 1)] if RETRY_SLEEPS else 0.0
+            # 预算判据用"已耗时 + 本次等待"：连首次尝试就卡满 timeout 的情况也不再叠加，
+            # 保证网关整体耗时不会把 12s 的 Go 客户端拖超时。
+            if time.time() - started + delay >= RETRY_BUDGET_SEC:
+                break
+            log.warning("[flow_proxy] 上游连接级失败，%.1fs 后重试 attempt=%d/%d err=%s url=%s",
+                        delay, i + 1, attempts, exc.__class__.__name__, url)
+            time.sleep(delay)
+    log.warning("[flow_proxy] 上游连接级失败且重试耗尽 err=%s url=%s",
+                last_exc.__class__.__name__ if last_exc is not None else "unknown", url)
+    if last_exc is None:
+        raise RuntimeError("fetch_upstream failed without exception")
+    raise last_exc
 
 
 def _cached(key, ttl, producer):

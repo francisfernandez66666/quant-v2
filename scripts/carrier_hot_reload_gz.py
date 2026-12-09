@@ -2974,6 +2974,19 @@ def _main_impl():
     sector_states = {name: str((item or {}).get("state") or "")
                      for name, item in (sector_trend or {}).items()
                      if str((item or {}).get("state") or "")}
+    # §SECTOR-FACTOR §GAP-B-20261209：象限腿的连接键必须与 `sector_state` 的键**同源**。
+    # `sector_members` 在 csrc 回落态下给的是证监会门类名（C15酒、饮料和精制茶制造业），
+    # 而 `sector_map`（东财生产者）是东财板块名 —— 两侧不同源时 `_sector_of` 查不到，
+    # 第 7 因子对**买入侧**全票弃权且读面只有安静的"弃权"（方案 §14.7 缺口 B）。
+    # 所以单独烘一份同源映射；资金流腿 `_sector_delta_for` 继续用东财 `sector_map`，
+    # 那一条必须 join `sector_flow_daily.sector`，一个字都不许动。
+    # join_hit 是"有多少只票能落到一个真有象限的板块"——缺口 B 是否真接通就看这个数。
+    # English: bake a join key that shares `sector_state`'s source; the flow leg keeps
+    # the EastMoney `sector_map` untouched. join_hit is the visible proof of the wiring.
+    sector_state_map = _load_sector_map() or {}
+    _join_hit = sum(1 for _s in sector_state_map.values() if _s in sector_states)
+    print("HOTRELOAD_SECTOR_MAP_JOIN mapped=%d boards=%d hit=%d"
+          % (len(sector_state_map), len(set(sector_state_map.values())), _join_hit))
     tp_plan = bake_tp_plan(qc, sector_trend)
     tp_digest = tp_plan_digest(tp_plan)
     # §BUCKETS-SHA-20261112：行业/概念桶内容纳入 sha——桶由 pregen 的回填腿维护，
@@ -2999,8 +3012,10 @@ def _main_impl():
             return fallback  # base 缺失=旧部署；按出厂兜底（apply_static_params_base 会打 ABSENT）
 
     _sizing_acct = ((qc.get("rules") or {}).get("sizing") or {})
+    # 出厂兜底＝开（owner 2026-12-09 令开关出厂要开）：base 文件缺这两键时按出厂语义走，
+    # 而不是把"旧部署文件里没这个键"读成关——后者会让升级后静默退回弃权。
     _sector_enabled_eff = bool(_sizing_acct["sector_factor_enabled"]) \
-        if "sector_factor_enabled" in _sizing_acct else bool(_base_param("sector_factor_enabled", False))
+        if "sector_factor_enabled" in _sizing_acct else bool(_base_param("sector_factor_enabled", True))
     _sector_amp_eff = float(_sizing_acct["sector_factor_amp"]) \
         if "sector_factor_amp" in _sizing_acct else float(_base_param("sector_factor_amp", 0.30))
     payload = json.dumps({"wl": wl, "rules": [r.get("id") for r in rules],
@@ -3027,6 +3042,12 @@ def _main_impl():
                           # 两枚缺任一枚都会在"某一类变化"上被 NOTHING_TO_DO 拦住。
                           "sector_state": hashlib.sha256(json.dumps(
                               sector_states, ensure_ascii=True,
+                              sort_keys=True).encode()).hexdigest()[:16],
+                          # §GAP-B-20261209：连接键（code -> 板块名）也是载荷的一部分。
+                          # 只把 state 算进 sha 不够：成分表把某只票改归到另一个板块
+                          # （而那个板块的 state 恰好相同）时，盒子会继续拿着旧的连接键。
+                          "sector_state_map": hashlib.sha256(json.dumps(
+                              sector_state_map, ensure_ascii=True,
                               sort_keys=True).encode()).hexdigest()[:16],
                           "sector_factor": {"enabled": _sector_enabled_eff,
                                             "amp": _sector_amp_eff},
@@ -3148,6 +3169,12 @@ def _main_impl():
     else:
         doc2["params"].pop("sector_state", None)      # 宁可弃权，也不留宿昨天的象限
         doc2["params"].pop("sector_state_day", None)
+    # §GAP-B-20261209：与 `sector_state` 同源的连接键（code -> 板块名）。没有象限表时
+    # 一并丢弃：留着它只会让人以为"连接键在、因子应该能打分"，而 state 侧本来就是空。
+    if sector_states and sector_state_map:
+        doc2["params"]["sector_state_map"] = sector_state_map
+    else:
+        doc2["params"].pop("sector_state_map", None)
     # 生效值（账号覆盖全局出厂）在 §5.6 第一步已算好，这里直接写；不要在此再从 _bp 读一遍。
     doc2["params"]["sector_factor_enabled"] = _sector_enabled_eff
     doc2["params"]["sector_factor_amp"] = _sector_amp_eff

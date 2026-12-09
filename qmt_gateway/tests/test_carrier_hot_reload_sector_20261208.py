@@ -90,10 +90,11 @@ class HotReloadSectorBakeTest(unittest.TestCase):
         self.params_path = os.path.join(self.build, "qmt_gateway", "local_executor_params.json")
         self.base_path = os.path.join(self.build, "qmt_gateway", self.mod.PARAMS_BASE_NAME)
         self._write_params({"strategy_version": "v16-20261111", "params": {}})
-        # 静态 base 是账号级覆盖的**回退源**：出厂关、幅度 0.30（与 Go 侧出厂同值）。
-        self._write_base({"params": {"sector_factor_enabled": False,
+        # 静态 base 是账号级覆盖的**回退源**：出厂开（owner 2026-12-09）、幅度 0.30，
+        # 与 Go 侧出厂同值。保持"打开 + 0.30"这一形态，账号覆盖必须能改它。
+        self._write_base({"params": {"sector_factor_enabled": True,
                                      "sector_factor_amp": 0.30}})
-        self.old_cwd = os.getcwd()
+        self.old_cwd = os.getcwd() if os.path.isdir(".") else REPO
         os.chdir(self.build)
         self.addCleanup(os.chdir, self.old_cwd)
 
@@ -124,7 +125,7 @@ class HotReloadSectorBakeTest(unittest.TestCase):
             qc["rules"]["sizing"] = sizing
         return qc
 
-    def _patches(self, qc, trend, day, abort):
+    def _patches(self, qc, trend, day, abort, state_map=None):
         """All external legs of `_main_impl` are stubbed; only the sector write is real."""
         # 只把象限那一腿留成真实现，其余外部腿全部打桩——测试盯的是
         # `bake_sector_trend` → `params.sector_state` 这一段，别把别的腿的副作用带进来。
@@ -155,6 +156,8 @@ class HotReloadSectorBakeTest(unittest.TestCase):
             "release_version": mock.Mock(return_value=None),
             "restore_params_version": mock.Mock(return_value=None),
             "bake_sector_trend": mock.Mock(return_value=(day, trend)),
+            # §GAP-B-20261209：连接键的库里读取口（与 `load_sector_map` 是两个函数）。
+            "_load_sector_map": mock.Mock(return_value=dict(state_map or {})),
         }
         if abort == "sha":
             # 在 sha 打印之后、静态 base 合并之前短路：只验证指纹，不写参。
@@ -165,8 +168,8 @@ class HotReloadSectorBakeTest(unittest.TestCase):
             patches["run"] = mock.Mock(side_effect=_run_side_effect)
         return patches
 
-    def _run(self, qc, trend, day="20261209", abort="build"):
-        patches = self._patches(qc, trend, day, abort)
+    def _run(self, qc, trend, day="20261209", abort="build", state_map=None):
+        patches = self._patches(qc, trend, day, abort, state_map=state_map)
         buf = io.StringIO()
         with contextlib.ExitStack() as stack:
             for name, value in patches.items():
@@ -189,6 +192,40 @@ class HotReloadSectorBakeTest(unittest.TestCase):
                          {"A": "offense", "B": "overheat", "C": "latent", "D": "retreat"})
         self.assertTrue(set(params["sector_state"].values()) <= QUADRANT_STATES)
         self.assertEqual(params["sector_state_day"], "20261209")
+
+    # ---- §GAP-B-20261209：连接键与 `sector_state` 同源 ----
+    def test_sector_state_map_baked_from_live_db(self):
+        """csrc 回落态：sector_state 的键是证监会门类名，连接键也必须同源。
+
+        缺口 B（方案 §14.7）：`sector_map` 是东财名，`sector_state` 的键却是 csrc 名，
+        两侧不同源时 `_sector_of` 查不到、第 7 因子对买入侧全票弃权且读面安静。
+        """
+        trend = {"C15酒、饮料和精制茶制造业": {"state": "offense"}}
+        state_map = {"000995.SZ": "C15酒、饮料和精制茶制造业",
+                     "600580.SH": "C15酒、饮料和精制茶制造业"}
+        out = self._run(self._qc(), trend, state_map=state_map)
+        params = self._params()
+        self.assertEqual(params["sector_state"], {"C15酒、饮料和精制茶制造业": "offense"})
+        self.assertEqual(params["sector_state_map"], state_map)
+        # 读数要能回答"缺口 B 接通了吗"：2 只票落在一个真有象限的板块上。
+        self.assertIn("HOTRELOAD_SECTOR_MAP_JOIN mapped=2 boards=1 hit=2", out)
+
+    def test_sector_state_map_pops_without_states(self):
+        """没有象限表时连接键一并丢弃：留着只会让人以为"应该能打分"。"""
+        self._write_params({"strategy_version": "v16-20261111",
+                            "params": {"sector_state_map": {"OLD": "C15"}}})
+        self._run(self._qc(), {}, state_map={"000995.SZ": "C15"})
+        self.assertNotIn("sector_state_map", self._params())
+
+    def test_sector_state_map_change_moves_bake_sha(self):
+        """只改归属、不改 state，也必须换指纹（否则盒子继续拿旧连接键）。"""
+        trend = {"A": {"state": "offense"}}
+        out1 = self._run(self._qc(), trend, abort="sha",
+                         state_map={"000995.SZ": "A"})
+        out2 = self._run(self._qc(), trend, abort="sha",
+                         state_map={"000995.SZ": "B"})
+        self.assertTrue(_sha(out1))
+        self.assertNotEqual(_sha(out1), _sha(out2))
 
     # ---- §9.3 ② ----
     def test_empty_trend_pops_key(self):
@@ -252,14 +289,18 @@ class HotReloadSectorBakeTest(unittest.TestCase):
         params = self._params()
         self.assertIs(params["sector_factor_enabled"], True)
         self.assertEqual(params["sector_factor_amp"], 0.42)
-        # 账号没写该键 → 保留静态 base 的出厂值（不是被抹成 None/0）。
-        qc_off = self._qc()
-        self._run(qc_off, {"A": {"state": "offense"}})
+        # 账号没写该键 → 保留静态 base 的出厂值（出厂开，不是被抹成 None/0）。
+        qc_default = self._qc()
+        self._run(qc_default, {"A": {"state": "offense"}})
         params = self._params()
-        self.assertIs(params["sector_factor_enabled"], False)
+        self.assertIs(params["sector_factor_enabled"], True)
         self.assertEqual(params["sector_factor_amp"], 0.30)
-        # 覆盖后进 sha：开关 True vs False 必须改变烘焙指纹。
-        s_on = _sha(self._run(qc_on, {"A": {"state": "offense"}}, abort="sha"))
+        # 显式 false 是账号级退路：出厂开之后仍必须能关掉。
+        qc_off = self._qc(sizing={"sector_factor_enabled": False})
+        self._run(qc_off, {"A": {"state": "offense"}})
+        self.assertIs(self._params()["sector_factor_enabled"], False)
+        # 覆盖后进 sha：开关 True vs False 必须改变烘焙指纹（幅度同为 0.30，只差开关）。
+        s_on = _sha(self._run(qc_default, {"A": {"state": "offense"}}, abort="sha"))
         s_off = _sha(self._run(qc_off, {"A": {"state": "offense"}}, abort="sha"))
         self.assertTrue(s_on and s_off)
         self.assertNotEqual(s_on, s_off)
@@ -274,7 +315,7 @@ class HotReloadSectorBakeTest(unittest.TestCase):
         # 用 `_bp`（运行态）当回退源的写法在这里会粘住 True/0.45 ⇒ 必红。
         self._run(self._qc(), {"A": {"state": "offense"}})
         params = self._params()
-        self.assertIs(params["sector_factor_enabled"], False)
+        self.assertIs(params["sector_factor_enabled"], True)
         self.assertEqual(params["sector_factor_amp"], 0.30)
 
 

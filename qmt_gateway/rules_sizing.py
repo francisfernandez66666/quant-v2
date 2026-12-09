@@ -342,7 +342,7 @@ SIZING_DEFAULTS = {
     # defaults_table_drift() comparing these against Go, and resolve_extras()
     # filling a missing key -- which is why `--emit-derived-keys` must prove the
     # Go side actually owns them (see the plan, section 5.4).
-    "sector_factor_enabled": False,   # factory off; same as Go DefaultSizingConfig (drift = --check red)
+    "sector_factor_enabled": True,    # factory ON since 2026-12-09 (owner ruling); same as Go
     "sector_factor_amp": 0.30,        # same as config.CarrierSectorFactorAmp()
 }
 

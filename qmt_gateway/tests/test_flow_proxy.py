@@ -11,9 +11,11 @@
   3. TTL 缓存命中时不打上游（fetch_upstream 只被调用一次）；
   4. 路由映射：参数非法→400、上游不可用→502、正常→200，且该路由排在 broker 连接闸之前。
 """
+import io
 import os
 import sys
 import unittest
+import urllib.error
 from types import SimpleNamespace
 from unittest import mock
 
@@ -255,6 +257,105 @@ class TestRouteMapping(unittest.TestCase):
                 _GatewayStub(), "GET", "/flow/money", None,
                 _Handler("/flow/money?kind=fflow&secid=1.000001&klt=1&lmt=0"))
         self.assertEqual(status, 200)
+
+
+class _FakeResp:
+    """urlopen 响应桩：上下文管理器 + status/read（只给 fetch_upstream 用到的两件事）。"""
+
+    def __init__(self, status, body):
+        self.status = status
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def _http_error(code, body):
+    """构造真 HTTPError（带可读 body）——fetch_upstream 要能原样回状态码与 body。"""
+    return urllib.error.HTTPError(
+        "https://upstream.test/x", code, "err", {}, io.BytesIO(body.encode("utf-8")))
+
+
+class TestUpstreamRetry(unittest.TestCase):
+    """§FLOW-MONEY-RETRY（2026-12-09）：连接级瞬断有界重试。
+
+    现场形态（盒上实测）：同一端点连续 5 次里 0~4 次成功，失败一律是
+    `RemoteDisconnected: Remote end closed connection without response`
+    （连接级，没有 HTTP 状态码）。没有重试时它直穿成 502，下游当天弃权。
+    四条判据：连接级失败要重试且能成功 / 重试耗尽如实抛 / HTTP 状态码不重试 / 预算封顶。
+    """
+
+    URL = "https://upstream.test/x"
+
+    def test_connection_reset_retried_then_success(self):
+        import http.client as http_client  # noqa: PLC0415 — 与生产同一异常类型
+        seq = [http_client.RemoteDisconnected("closed"), _FakeResp(200, b'{"rc":0,"data":{}}')]
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen", side_effect=seq) as up, \
+                mock.patch.object(flow_proxy, "RETRY_SLEEPS", (0.0, 0.0)):
+            status, body = flow_proxy.fetch_upstream(self.URL)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, '{"rc":0,"data":{}}')
+        self.assertEqual(up.call_count, 2)          # 一次失败 + 一次成功，多一次都不该有
+
+    def test_retry_exhausted_raises_original_exception(self):
+        import http.client as http_client  # noqa: PLC0415
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                               side_effect=http_client.RemoteDisconnected("closed")) as up, \
+                mock.patch.object(flow_proxy, "RETRY_SLEEPS", (0.0, 0.0)):
+            with self.assertRaises(http_client.RemoteDisconnected):
+                flow_proxy.fetch_upstream(self.URL)
+        self.assertEqual(up.call_count, flow_proxy.RETRY_ATTEMPTS)
+
+    def test_http_status_is_not_retried(self):
+        # 403/404/500 是上游明确答复（被封 / 参数错），重试只会放大压力。
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                               side_effect=_http_error(403, '{"rc":403}')) as up:
+            status, body = flow_proxy.fetch_upstream(self.URL)
+        self.assertEqual(status, 403)
+        self.assertEqual(body, '{"rc":403}')
+        self.assertEqual(up.call_count, 1)
+
+    def test_retry_budget_caps_total_attempts(self):
+        # 预算 0 ⇒ 首次连接级失败后不再重试（防止网关自己把 12s 的 Go 客户端拖超时）。
+        import http.client as http_client  # noqa: PLC0415
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                               side_effect=http_client.RemoteDisconnected("closed")) as up, \
+                mock.patch.object(flow_proxy, "RETRY_BUDGET_SEC", 0.0):
+            with self.assertRaises(http_client.RemoteDisconnected):
+                flow_proxy.fetch_upstream(self.URL)
+        self.assertEqual(up.call_count, 1)
+
+    def test_retry_sleeps_between_attempts(self):
+        # 结构性判据：必须留间隔重试（"立即重试"对 clist m:90+t:2 实测 0/4），
+        # 且次数 = attempts-1（最后一次失败后不再空等）。
+        import http.client as http_client  # noqa: PLC0415
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                               side_effect=http_client.RemoteDisconnected("closed")), \
+                mock.patch.object(flow_proxy, "RETRY_BUDGET_SEC", 60.0), \
+                mock.patch.object(flow_proxy.time, "sleep") as sl:
+            with self.assertRaises(http_client.RemoteDisconnected):
+                flow_proxy.fetch_upstream(self.URL)
+        self.assertEqual(sl.call_count, flow_proxy.RETRY_ATTEMPTS - 1)
+        self.assertTrue(all(c[0][0] > 0 for c in sl.call_args_list))
+
+    def test_env_overrides_are_sanitised(self):
+        # 环境变量非法/越界一律回落出厂档：网关起不来比慢更糟。
+        with mock.patch.dict(os.environ, {"FLOW_PROXY_RETRY_ATTEMPTS": "abc",
+                                          "FLOW_PROXY_RETRY_SLEEP_MS": "x,y",
+                                          "FLOW_PROXY_RETRY_BUDGET_SEC": "-1"}):
+            self.assertEqual(flow_proxy._env_num("FLOW_PROXY_RETRY_ATTEMPTS", 3, 1, 6), 3)
+            self.assertEqual(flow_proxy._env_sleeps("FLOW_PROXY_RETRY_SLEEP_MS", (1500, 3000)),
+                             (1.5, 3.0))
+            self.assertEqual(flow_proxy._env_num("FLOW_PROXY_RETRY_BUDGET_SEC", 5.0, 0.0, 60.0), 5.0)
+        with mock.patch.dict(os.environ, {"FLOW_PROXY_RETRY_SLEEP_MS": "500, 2500"}):
+            self.assertEqual(flow_proxy._env_sleeps("FLOW_PROXY_RETRY_SLEEP_MS", (1500, 3000)),
+                             (0.5, 2.5))
 
 
 if __name__ == "__main__":

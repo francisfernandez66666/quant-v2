@@ -177,6 +177,52 @@ func TestSectorQuadrantRecentDays(t *testing.T) {
 	}
 }
 
+// TestSectorCodeMapL2AheadOfCSRC §GAP-B-20261209：象限腿的连接键取自 sector_members，
+//
+//	L2 归属赢过 csrc 回落档，且代码统一归一到 6 位（表里混着带后缀的行）。
+//
+// 为什么必须在存储层锁：这个口的唯一用途是**与 sector_state 的键同源**。若它按
+//
+//	`ORDER BY level` 的字典序（`'L2' < 'csrc'` 成立是巧合，换个名字就不成立）或后到先得，
+//	csrc 行就可能顶掉 L2 归属，而读面上只会看到"这只票的象限变了"，没有任何报错。
+//
+// English: the quadrant join key from sector_members — L2 wins over the CSRC fallback and codes
+//
+//	normalise to 6 digits (the table mixes dotted and bare rows).
+func TestSectorCodeMapL2AheadOfCSRC(t *testing.T) {
+	db := sqOpenTest(t, "codemap.db")
+	// 同一只票既有 L2（东财二级）又有 csrc 回落行：L2 必须赢，与插入顺序无关。
+	sqExec(t, db, `INSERT INTO sector_members (ts_code, sector, level, source, updated_at)
+		VALUES ('600580.SH', 'C15酒、饮料和精制茶制造业', 'csrc', 'csrc', '2026-12-09')`)
+	sqExec(t, db, `INSERT INTO sector_members (ts_code, sector, level, source, updated_at)
+		VALUES ('600580.SH', '电网设备', 'L2', 'em', '2026-12-09')`)
+	// 只有 csrc 行的票：如实返回 csrc 板块名（不丢弃）。
+	sqExec(t, db, `INSERT INTO sector_members (ts_code, sector, level, source, updated_at)
+		VALUES ('000995.SZ', 'C15酒、饮料和精制茶制造业', 'csrc', 'csrc', '2026-12-09')`)
+	// 空板块名与空代码都必须跳过（否则会凭空造出"归到空板块"的键）。
+	sqExec(t, db, `INSERT INTO sector_members (ts_code, sector, level, source, updated_at)
+		VALUES ('600001.SH', '   ', 'L2', 'em', '2026-12-09')`)
+	sqExec(t, db, `INSERT INTO sector_members (ts_code, sector, level, source, updated_at)
+		VALUES ('', '军工', 'L2', 'em', '2026-12-09')`)
+
+	got, err := db.SectorCodeMap()
+	if err != nil {
+		t.Fatalf("SectorCodeMap 失败: %v", err)
+	}
+	if got["600580"] != "电网设备" {
+		t.Fatalf("L2 归属必须赢过 csrc 回落档，得到 %q", got["600580"])
+	}
+	if got["000995"] != "C15酒、饮料和精制茶制造业" {
+		t.Fatalf("只有 csrc 行的票应如实返回门类名，得到 %q", got["000995"])
+	}
+	if _, ok := got["600001"]; ok {
+		t.Fatalf("空板块名必须跳过，得到 %q", got["600001"])
+	}
+	if len(got) != 2 {
+		t.Fatalf("应只有 2 个有效键（600580/000995），得到 %d: %v", len(got), got)
+	}
+}
+
 // near 判断浮点近似相等（回填是比值，整数分位无累积误差，1e-9 足够）。
 func near(a, b float64) bool {
 	d := a - b
