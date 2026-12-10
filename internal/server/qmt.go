@@ -1797,7 +1797,7 @@ type setQMTConfigReq struct {
 	Token             *string             `json:"token"`               // 网关鉴权令牌
 	PriceType         *string             `json:"price_type"`          // 委托价格类型（市价/限价）
 	FixedAmount       *float64            `json:"fixed_amount"`        // 单笔固定买入金额
-	MaxPositions      *int                `json:"max_positions"`       // 最大持仓数
+	MaxPositions      *int                `json:"max_positions"`       // 最大持仓数（0=不限）
 	InitialCapital    *float64            `json:"initial_capital"`     // 初始资金
 	Strategies        *[]string           `json:"strategies"`          // 启用战法列表
 	StrategyAmounts   *map[string]float64 `json:"strategy_amounts"`    // 各战法分配资金
@@ -2072,8 +2072,14 @@ func (s *Server) applySetQMTConfig(w http.ResponseWriter, actor, target string, 
 		cfg.InitialCapital = *req.InitialCapital
 	}
 	if req.MaxPositions != nil {
-		if *req.MaxPositions < 1 || *req.MaxPositions > 50 {
-			writeError(w, 400, "max_positions 超出范围（1-50）")
+		// 0 = 不限（2026-12-10 §CLOUD-BOX-UNIFY ITEM-3：云端与盒子同时取消最大持仓只数）。
+		// 下界必须是 0 而不是 1：出厂默认已改 0，但老账号文档里残留显式 6，只能靠本通道写 0
+		// 覆盖——写不进去这个账号就永远被 6 只卡住，读面还会显示"已取消"。前端上限输入框
+		// 早就允许 0（ExecutionRiskPanel.jsx 判 `< 0`），此处收窄纯属后端与前端口径不一致。
+		// English: 0 means unlimited; the lower bound must be 0 or legacy accounts stuck at
+		// an explicit 6 can never be released through this channel.
+		if *req.MaxPositions < 0 || *req.MaxPositions > 50 {
+			writeError(w, 400, "max_positions 超出范围（0-50，0=不限）")
 			return
 		}
 		cfg.MaxPositions = *req.MaxPositions
