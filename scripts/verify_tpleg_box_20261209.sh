@@ -39,8 +39,10 @@ if (\$sw.Count -gt 0) { Write-Output ('SWALLOWED_LAST=' + \$sw[-1].Line) }
 \$re = @(\$tail | Select-String -SimpleMatch 'round_errors total=')
 if (\$re.Count -gt 0) { Write-Output ('ROUND_ERRORS=' + \$re[-1].Line) } else { Write-Output 'ROUND_ERRORS=-' }
 \$un = @(\$tail | Select-String -SimpleMatch 'carrier_unsupported=')
-# G7 实跑修正：载体 _log 会给行加 `[local_strategy]` 前缀，判据不能钉行首；
-# 但必须是独立行，绝不能拼进 `init version=` 回执行。
+# G7 实跑修正：载体 _log 会给行加 '[local_strategy]' 前缀，判据不能钉行首；
+# 但必须是独立行，绝不能拼进 'init version=' 回执行。
+# 2026-12-10 实跑修正：这两行在双引号里，原文用反引号会被 *本地* bash 当命令替换执行
+# （实测真跑了 [local_strategy] 与 init），改用单引号——注释只解释，不许变成可执行面。
 \$mixed = @(\$un | Where-Object { \$_.Line.Contains('carrier_unsupported=') -and \$_.Line.Contains('init version=') })
 \$standalone = @(\$un | Where-Object { \$_.Line.Contains('carrier_unsupported=n_shape') -and -not \$_.Line.Contains('init version=') })
 if (\$standalone.Count -gt 0 -and \$mixed.Count -eq 0) { Write-Output 'UNSUPPORTED=carrier_unsupported=n_shape' }
