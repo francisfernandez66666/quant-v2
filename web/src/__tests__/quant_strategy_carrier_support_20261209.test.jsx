@@ -19,6 +19,7 @@ const fetchConfig = vi.fn(async () => ({
   strategies: ['dragon'], strategy_amounts: {},
 }))
 
+// API 桩：只给 Quant 页真正调用的那几个函数，其余返回稳定空值（不打真网络）。
 vi.mock('../api/index.js', () => ({
   getAccount: () => 'admin',
   isAdmin: () => true,

@@ -537,6 +537,7 @@ def test_emitted_kind_is_the_registered_kind():
     """W1 2026-12-09: every ported rule emits a registered RULES key and a
     production short code derived from that key. A carrier-style alias that
     is absent from signal_codes would silently drop the signal."""
+    # 四条阶梯规则各配一个能触发它的最小 ctx（W1 2026-12-09）。
     cases = (
         (rules_ladder.rule_dragon, dragon_ctx()),
         (rules_ladder.rule_dragon_return, dr_readout_ctx()),

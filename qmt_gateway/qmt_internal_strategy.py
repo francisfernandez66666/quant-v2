@@ -1355,6 +1355,25 @@ def _hhmm_now():
     return datetime.now().strftime("%H:%M")
 
 
+def _epoch_hhmmss_cn(ts):
+    """Epoch seconds -> 'HH:MM:SS' Beijing wall clock (pure arithmetic).
+
+    2026-12-10: the round_errors `since` readout rendered `ts % 86400`, i.e.
+    UTC time-of-day, so a 09:41 restart printed `since=01:41` ("8 hours ago")
+    on the box. China has no DST, so shifting by +28800s is exact -- the same
+    idiom the staleness leg uses above. `time.strftime`/`fromtimestamp` stay
+    off-limits (g2), so this is arithmetic only. Missing/zero stamp returns
+    None; the caller renders '-', never a plausible-looking time.
+    """
+    if not ts:
+        return None
+    try:
+        sod = (int(float(ts)) + 28800) % 86400
+    except (TypeError, ValueError):
+        return None
+    return "%02d:%02d:%02d" % (sod // 3600, (sod % 3600) // 60, sod % 60)
+
+
 def _trade_session_ok(moment=None):
     """Whitelist gate: trade only inside a trading day's two cash sessions.
 
@@ -6108,11 +6127,9 @@ def run_round(ContextInfo, moment):
     er = _STATE.get("round_errors") or {}
     if er.get("logged_key") != cov_key:
         _STATE.setdefault("round_errors", {})["logged_key"] = cov_key
-        try:
-            sec = int(float(er.get("since") or 0)) % 86400
-            since = "%02d:%02d:%02d" % (sec // 3600, (sec % 3600) // 60, sec % 60)
-        except (TypeError, ValueError):
-            since = "-"
+        # Beijing wall clock, same idiom as _epoch_hhmmss_cn (see 2026-12-10
+        # note there: raw `% 86400` printed UTC and read as "8 hours ago").
+        since = _epoch_hhmmss_cn(er.get("since")) or "-"
         _log("round_errors total=%d since=%s last=%s" % (
             int(er.get("total") or 0), since, str(er.get("last") or "-")))
     # PATTERN-TPOOL (2026-12-04, plan section 1.2 item 6): hourly one-line beside data_health -- proves on

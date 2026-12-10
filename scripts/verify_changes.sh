@@ -38615,17 +38615,33 @@ grep -qF 'round error swallowed: %s' qmt_gateway/qmt_internal_strategy.py \
 grep -qF 'round_errors' qmt_gateway/qmt_internal_strategy.py \
 	|| fail327 "整轮异常没有计数（§327 ②）"
 
-# ③ 读数在册（每小时一行，字段固定）。
+# ③ 读数在册（每小时一行，字段固定）+ since 必须是北京时（2026-12-10 实跑抓到）。
 CNT327=$((CNT327 + 1))
-grep -qF 'round_errors total=%d since=%s last=%s' qmt_gateway/qmt_internal_strategy.py \
-	|| fail327 "缺 round_errors 小时读数（§327 ③）"
+python3 - <<'PY' || fail327 "缺 round_errors 小时读数 / since 没做北京时（§327 ③）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert "round_errors total=%d since=%s last=%s" in s, "缺小时读数"
+assert "since = _epoch_hhmmss_cn(er.get(\"since\")) or \"-\"" in s, "读数没走 _epoch_hhmmss_cn"
+fn = s.split("def _epoch_hhmmss_cn(", 1)
+assert len(fn) == 2, "缺 _epoch_hhmmss_cn"
+body = fn[1].split("\ndef ", 1)[0]
+# 旧实现直接 %86400 打的是 UTC（09:41 重启显示成 01:41）；+28800 是中国无夏令时的精确平移。
+# 钉**完整表达式**而不是裸数字：docstring 里写着 "+28800s" 也能让裸值判定恒绿（实测过）。
+assert "(int(float(ts)) + 28800) % 86400" in body, "since 渲染没做 +28800 北京时平移（会打出 UTC）"
+# 只判调用形态：注释里点名这两个禁用件是允许的，真调用才是 g2 违规。
+assert "strftime(" not in body and "fromtimestamp(" not in body, "载体禁 strftime/fromtimestamp"
+PY
 
-# ④ 行为腿：既有回放用例必须还在且按名可见。
+# ④ 行为腿：既有回放用例必须还在且按名可见；since 时区读数另有一枚行为腿。
 CNT327=$((CNT327 + 1))
 grep -qF 'def test_s5c_sell_clipped_to_can_use' qmt_gateway/tests/test_carrier_replay_20261110.py \
 	|| fail327 "回放用例被删/改名（§327 ④）"
 py_tests qmt_gateway/tests/test_carrier_replay_20261110.py >/dev/null 2>&1 \
 	|| fail327 "载体回放腿红（§327 ④）"
+{ test -f qmt_gateway/tests/test_round_errors_readout_20261209.py; } \
+	|| fail327 "缺 since 北京时读数行为腿（§327 ④）"
+py_tests qmt_gateway/tests/test_round_errors_readout_20261209.py >/dev/null 2>&1 \
+	|| fail327 "since 北京时读数行为腿红（§327 ④）"
 
 # ⑤ 盒上验收脚本在册且检查异常行。
 CNT327=$((CNT327 + 1))
