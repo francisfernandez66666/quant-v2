@@ -152,7 +152,12 @@ func CompareAnchor(in SellInput, pol Policy, book string) AnchorShadowRow {
 	// §STOP-LADDER 减仓线价位也一并在两侧各算一遍，owner 签认时能看到"哪一档先命中"。
 	if in.EntryPrice > 0 {
 		row.StopPriceByCost = in.EntryPrice * (1 - p.sl/100)
-		row.DeepPriceByCost = in.EntryPrice * (1 - p.sl*p.dm/100)
+		// §9/§14.1 同一条道理：深破腿关闭（p.dm<=0）时这条线**不存在**，价位必须留 0。
+		// 不守这一条会写成 `EntryPrice*(1-0) = 成本价`——签认的人会把「成本价」读成
+		// 「深破线就挂在成本上」，与止盈关闭时写成成本价是同一个谎言。
+		if p.dm > 0 {
+			row.DeepPriceByCost = in.EntryPrice * (1 - p.sl*p.dm/100)
+		}
 		// §14.1：固定止盈关闭（p.tp<=0）时止盈价位留 0＝"不存在的线"，绝不写成"成本价"
 		// （成本价会被签认的人误读成"平价止盈"）。
 		if p.tp > 0 {
@@ -170,7 +175,10 @@ func CompareAnchor(in SellInput, pol Policy, book string) AnchorShadowRow {
 	if in.AnchorPrice > 0 {
 		// 锚点侧同一套线位（分母换成首买价）；减仓线只在生效时才写，留 0＝算不出来。
 		row.StopPriceByAnchor = in.AnchorPrice * (1 - p.sl/100)
-		row.DeepPriceByAnchor = in.AnchorPrice * (1 - p.sl*p.dm/100)
+		// §9：深破腿关闭时同成本侧——留 0（算不出来），不写成"锚点价"。
+		if p.dm > 0 {
+			row.DeepPriceByAnchor = in.AnchorPrice * (1 - p.sl*p.dm/100)
+		}
 		// §14.1：同上——止盈关闭时留 0，不伪造一条"平价止盈线"。
 		if p.tp > 0 {
 			row.TakePriceByAnchor = in.AnchorPrice * (1 + p.tp/100)

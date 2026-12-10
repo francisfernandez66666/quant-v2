@@ -208,7 +208,13 @@ func sellParamsOf(cfg config.DisciplineConfig) sellParams {
 	// §CLOUD-BOX-UNIFY ITEM-8（owner 2026-12-10）：深破兜底出厂关闭（dm=0）。−7% 清仓线
 	// 本身就是最外侧的止损腿，再往下挂一条 −14% 的"深破"只会把本该在 −7% 走掉的仓留到 −14%，
 	// 而两条线之间没有任何额外信息。置 0 后 ② 分支的 `p.dm > 0` 前置会让该线整体不存在。
-	p := sellParams{sl: 7, reduce: 4, tp: 0, pb: 7, dm: 0, exitMin: 15, trailMin: 45, bullMaxAge: 5 * time.Minute, maxExt: 2,
+	// §CLOUD-BOX-UNIFY ITEM-1（2026-12-10）：`trailMin` 的结构体缺省值必须与
+	// `DefaultDisciplineConfig().TrailConfirmMin` 同口径（30）。此前这里硬写 45，
+	// 而账号级纪律文档里的 `trail_confirm_min` 常是显式 0（前端全零表单保存的形态），
+	// `cfg.TrailConfirmMin > 0` 守卫不生效 ⇒ 生效值仍是 45 —— 只改出厂默认等于没改。
+	// English: the struct default must match the factory default (30); an explicit 0 in the
+	// account document must land here, not on the old 45 literal.
+	p := sellParams{sl: 7, reduce: 4, tp: 0, pb: 7, dm: 0, exitMin: 15, trailMin: 30, bullMaxAge: 5 * time.Minute, maxExt: 2,
 		clearRetr: 7, peakArm: 3, costGate: true}
 	if cfg.StopLossPct > 0 {
 		p.sl = cfg.StopLossPct

@@ -218,7 +218,7 @@ func TestSellBoostLevelL1L3(t *testing.T) {
 
 // TestSellBoostHalvesWindow L2 下首触观察窗减半：默认 15 分钟窗 → 7 分钟。结算点仍走 09:30
 // 锚定的**固定栅格**（边界⑤），栅格步长即窗长——7 分钟栅格（09:30/09:37/…/09:58/10:05）下
-// 10:00 首触取下一格 = 10:05。栅格语义与既有 exitMin=15 / trailMin=45 两套栅格同构。
+// 10:00 首触取下一格 = 10:05。栅格语义与既有 exitMin=15 / trailMin=30（§CLOUD-BOX-UNIFY ITEM-1）两套栅格同构。
 func TestSellBoostHalvesWindow(t *testing.T) {
 	r := boostRegime()
 	r.EmotionPhase = "退潮"

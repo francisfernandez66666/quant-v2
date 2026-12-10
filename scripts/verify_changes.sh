@@ -27839,7 +27839,37 @@ filled = s.split("def _tp_filled(", 1)[1].split("\ndef ", 1)[0]
 assert "traded <= 0.0" in filled, "成交判据必须要求 traded > 0"
 PY
 
-echo "ok - §238 §TP-LADDER 锁通过（全平腿退役+破位腿BK整条退役+卖半/清剩余两条腿实盘直上+板宽三档5/8与6/10+当日止盈禁回买+t_leg豁免+盒内计划/峰值/阶段三读且短码6位严格+龙头开板fail-closed且封板判据用乘子+云端按成交重放并把手动仓标出+指纹不含峰值且在sha之前+退役键真删不扩通配+卖出成交归因 sell:码:tp|tt:日 取成交时刻+止盈成本闸与线价单+限价三级降级+Stage 只随成交推进+小时读数按持仓计数且弃权可见，累计判定点 ${CNT238}）"
+# ㉔ §14.1/§14.2（2026-12-10 §CLOUD-BOX-UNIFY）：取消固定止盈后的口径登记。
+# 这一条锁的是「止盈只剩峰值回撤」这件事本身：三档回撤平铺 4/7（4 严格 < 7），
+# 且 `rule_take_profit` 的止盈点分支只剩回滚用途（`tp_pct is not None` 恒假）。
+# `tp_giveback_pp` 那条「按点数回吐」分支**当前不可达**——显式登记，免得下次有人
+# 以为它还在工作（旋钮留着是为了回滚与 derive 对齐，不是为了生效）。
+CNT238=$((CNT238 + 1))
+python3 - <<'PY' || fail238 "取消固定止盈口径回潮（§238 ㉔ / §14.1+§14.2）"
+import json, pathlib
+p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
+for tier in ("", "_20cm", "_30cm"):
+    half = p["tp_trail_half_retr_pct" + tier]
+    clear = p["tp_trail_clear_retr_pct" + tier]
+    assert (half, clear) == (4, 7), "档位 %r 必须平铺 4/7，实得 %r" % (tier or "10cm", (half, clear))
+    assert half < clear, "卖半必须严格小于清剩余（相等＝取消半仓腿）"
+lex = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+tp = lex.split("def rule_take_profit(params, ctx):", 1)[1].split("\ndef ", 1)[0]
+assert 'tp_pct = lines["tp_pct"]' in tp, "止盈腿没读位移后的止盈点"
+assert "if tp_pct is not None:" in tp and "half_retr = lines[\"half_retr\"]" in tp, \
+    "止盈腿必须保留 点数(回滚)/峰值回撤 两条分支"
+clear = lex.split("def rule_take_profit_clear(params, ctx):", 1)[1].split("\ndef ", 1)[0]
+assert "tp_giveback_pp" in clear and "tp_pct is not None" in clear, \
+    "点数回吐分支必须仍在 tp_pct is not None 守卫内（当前不可达，留作回滚）"
+# 生产侧两条来源都必须断：烘参侧 tp_pct 恒 None，载体不自带战法止盈点表。
+hr = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "TP_PCT_KNOB_BY_STRATEGY" not in hr.split("def _tp_explicit_pct", 1)[1].split("\ndef ", 1)[0], \
+    "烘参仍在按战法表回填 tp_pct（§14.1 要求两条来源都断）"
+PY
+{ python3 -m pytest qmt_gateway/tests/test_hotreload_tp_plan.py qmt_gateway/tests/test_tp_ladder_20261124.py -q >/dev/null 2>&1; } \
+	|| fail238 "取消固定止盈行为腿红（§238 ㉔）"
+
+echo "ok - §238 §TP-LADDER 锁通过（全平腿退役+破位腿BK整条退役+卖半/清剩余两条腿实盘直上+回撤三档平铺4/7+当日止盈禁回买+t_leg豁免+盒内计划/峰值/阶段三读且短码6位严格+龙头开板fail-closed且封板判据用乘子+云端按成交重放并把手动仓标出+指纹不含峰值且在sha之前+退役键真删不扩通配+卖出成交归因 sell:码:tp|tt:日 取成交时刻+止盈成本闸与线价单+限价三级降级+Stage 只随成交推进+小时读数按持仓计数且弃权可见，累计判定点 ${CNT238}）"
 echo ""
 
 echo "==> 239 §SIDE-POLICY（熊市左右侧比例 + 牛市镜像 + 13:00 OR 加急 + 强稳定左侧例外）..."
@@ -38657,6 +38687,11 @@ assert mods, "PORTED_MODULE_ORDER 解析为空"
 lst = pathlib.Path("deploy/gz-ubuntu/rsync_carrier_build.sh").read_text(encoding="utf-8")
 missing = [mod for mod in mods if ("qmt_gateway/%s.py" % mod) not in lst]
 assert not missing, "rsync 清单缺模块: %s" % ", ".join(missing)
+# 同一类清单还有第二处：朋友包白名单（GW_FILES）。2026-12-10 实测：只补 rsync 没补这里，
+# `test_friend_package` 直接 ABORT（ported_modules_missing:rules_nshape）——两份清单必须同源。
+pkg = pathlib.Path("scripts/build_friend_package.sh").read_text(encoding="utf-8")
+miss2 = [mod for mod in mods if ("%s.py" % mod) not in pkg]
+assert not miss2, "朋友包白名单缺模块: %s" % ", ".join(miss2)
 PY
 
 [ "${B326_FAILED:-0}" = "0" ] || exit 1

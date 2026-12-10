@@ -80,3 +80,32 @@ func TestSellLineShiftKeepsTakeProfitOff(t *testing.T) {
 		}
 	}
 }
+
+// TestSellParamsTrailWindowDefault30 §CLOUD-BOX-UNIFY ITEM-1 的"第二条腿"：
+// 出厂默认改成 30 还不够——`sellParamsOf` 里的结构体缺省值也必须同步到 30。
+//
+// 现场形态（2026-12-10 生产实读）：账号纪律文档里 `trail_confirm_min` 是**显式 0**
+// （前端全零表单保存留下的），`if cfg.TrailConfirmMin > 0` 守卫不生效 ⇒ 生效值取决于
+// 这里的字面量。字面量还写 45 时，ITEM-1 在生产等于没做，而 `DefaultDisciplineConfig`
+// 的断言（TestDefaultDisciplineTrailConfirm30）照样绿。
+//
+// English: the fallback literal inside sellParamsOf must also be 30 — an explicit 0 in the
+// account document bypasses the `>0` guard, so the literal is what production actually uses.
+func TestSellParamsTrailWindowDefault30(t *testing.T) {
+	// 全零纪律（账号文档的真实形态）：止损/减仓/回撤都回落到 7/4/7，移动止盈窗必须是 30。
+	p := sellParamsOf(config.DisciplineConfig{})
+	if p.trailMin != 30 {
+		t.Fatalf("全零纪律下移动止盈窗应为 30（出厂默认），实得 %v —— 结构体缺省值还在写 45？", p.trailMin)
+	}
+	if p.exitMin != 15 {
+		t.Fatalf("全零纪律下通用退出窗应为 15，实得 %v", p.exitMin)
+	}
+	if p.sl != 7 || p.pb != 7 {
+		t.Fatalf("全零纪律下止损/回撤应回落到 7/7，实得 sl=%v pb=%v", p.sl, p.pb)
+	}
+	// 反向锁：显式正数仍要覆盖（别把"回落"写成"忽略配置"）。
+	p2 := sellParamsOf(config.DisciplineConfig{TrailConfirmMin: 45, ExitConfirmMin: 20})
+	if p2.trailMin != 45 || p2.exitMin != 20 {
+		t.Fatalf("显式正数必须覆盖缺省，实得 trail=%v exit=%v", p2.trailMin, p2.exitMin)
+	}
+}

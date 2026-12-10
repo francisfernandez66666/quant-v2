@@ -340,33 +340,36 @@ func TestSellFirstTouchFixedGrid(t *testing.T) {
 	}
 }
 
-// TestSellTrailLine 移动止盈：有利润后自最高价回撤超阈值 → 45 分钟长窗；做多信号把回撤容忍
-// 挪大（7% → 8%），回撤回到线内即解窗（不是"延持一格"）。
+// TestSellTrailLine 移动止盈：有利润后自最高价回撤超阈值 → **30 分钟**长窗（§CLOUD-BOX-UNIFY
+// ITEM-1：抗插针窗 45→30，与盒子 `sell_confirm_window_cap_min=30` 同一条上限）；做多信号把
+// 回撤容忍挪大（7% → 8%），回撤回到线内即解窗（不是"延持一格"）。
+//
+// 栅格：09:30 起的 30 分钟格。10:00 首触 ⇒ 结算点 10:30；11:00 重新越线 ⇒ 11:30。
 func TestSellTrailLine(t *testing.T) {
 	c := New()
 	in := sellIn("600012", 11.1)
 	in.HighPrice = 12 // 最高回撤 7.5% ≥ 7（2026-12-01 由 6 改档），涨幅 11% 未触止盈线
 	judge(c, "600012", in, st(10, 0))
 	s := stateOf(t, c, "600012")
-	if s.Line != SellLineTrail || s.WindowMin != 45 {
-		t.Fatalf("应锁定移动止盈+45分钟窗: %+v", s)
+	if s.Line != SellLineTrail || s.WindowMin != 30 {
+		t.Fatalf("应锁定移动止盈+30分钟窗: %+v", s)
 	}
-	// 结算点 09:30+45=10:15；做多信号把回撤容忍挪到 8% ⇒ 7.5% 回到线内 ⇒ 解窗。
+	// 结算点 10:00 落下一格 = 10:30；做多信号把回撤容忍挪到 8% ⇒ 7.5% 回到线内 ⇒ 解窗。
 	inB := in
-	inB.Bull = freshBull(st(10, 15))
-	if d := judge(c, "600012", inB, st(10, 15)); d != nil {
+	inB.Bull = freshBull(st(10, 30))
+	if d := judge(c, "600012", inB, st(10, 30)); d != nil {
 		t.Fatalf("位移后回撤回到线内不应处置，得 %+v", d)
 	}
 	if s := stateOf(t, c, "600012"); s.Line != SellLineNone || s.WindowMin != 0 {
 		t.Fatalf("应解除移动止盈观察窗，得 %+v", s)
 	}
-	// 信号消失后重新越线 ⇒ 新开 45 分钟窗（11:00 落 11:45 栅格点）。
+	// 信号消失后重新越线 ⇒ 新开 30 分钟窗（11:00 落 11:30 栅格点）。
 	judge(c, "600012", in, st(11, 0))
-	if got := stateOf(t, c, "600012").SettleStart; !got.Equal(st(11, 45)) {
-		t.Fatalf("重新越线应新开 45 分钟窗（11:45），得 %v", got)
+	if got := stateOf(t, c, "600012").SettleStart; !got.Equal(st(11, 30)) {
+		t.Fatalf("重新越线应新开 30 分钟窗（11:30），得 %v", got)
 	}
-	// 11:45 无信号 → 止盈全平。
-	if d := judge(c, "600012", in, st(11, 45)); d == nil || d.Action != SellActionClose {
+	// 11:30 无信号 → 止盈全平。
+	if d := judge(c, "600012", in, st(11, 30)); d == nil || d.Action != SellActionClose {
 		t.Fatalf("移动止盈结算无信号应全平，得 %+v", d)
 	}
 }
@@ -416,14 +419,22 @@ func TestSellDeepBreachUpgradesTakeProfit(t *testing.T) {
 func TestSellDeepBreachUpgradesTrail(t *testing.T) {
 	c := New()
 	in := sellIn("600032", 11.1)
-	in.HighPrice = 12 // 有利润回撤 7.5% ≥ 7 → 移动止盈 45 分钟窗，结算点 10:15
+	in.HighPrice = 12 // 有利润回撤 7.5% ≥ 7 → 移动止盈观察窗，结算点 10:00 落下一格 = 10:30
 	judge(c, "600032", in, st(10, 0))
 	if s := stateOf(t, c, "600032"); s.Line != SellLineTrail {
 		t.Fatalf("应锁定移动止盈线, got %v", s.Line)
 	}
+	// §CLOUD-BOX-UNIFY ITEM-1：移动止盈窗 45→30 ⇒ 结算点从 10:15 挪到 10:30。
+	// 夹具仍须落在**窗内**（10:30 之前）才叫"砸穿"，否则测到的是结算而不是升级。
 	deep := sellIn("600032", 8.3) // −17% ≤ 深破 −16
-	deep.Bull = freshBull(st(10, 15))
-	d := judge(c, "600032", deep, st(10, 15))
+	deep.Bull = freshBull(st(10, 20))
+	if d := judge(c, "600032", deep, st(10, 20)); d != nil {
+		t.Fatalf("窗内升级轮未到结算点不应处置，得 %+v", d)
+	}
+	if s := stateOf(t, c, "600032"); s.Line != SellLineDeepBreach {
+		t.Fatalf("窗内砸穿深破应把线型升级为深破, got %v", s.Line)
+	}
+	d := judge(c, "600032", deep, st(10, 30))
 	if d == nil || d.Action != SellActionClose || d.Line != SellLineDeepBreach {
 		t.Fatalf("移动止盈窗内砸穿深破应升级并无条件全平，得 %+v", d)
 	}
