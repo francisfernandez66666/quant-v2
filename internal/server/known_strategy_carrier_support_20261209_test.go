@@ -3,16 +3,25 @@ package server
 import "testing"
 
 // TestKnownStrategyCarrierSupport —— W3（门禁 §326 ⑤）：实盘战法白名单必须
-// 如实告诉前端「载体到底实现了没有」。n_shape 只活在云端模拟盘、盒上没有
-// 规则代码，必须显式 false；内置形态与动态 fac_/pat_ 条目必须有实现。
+// 如实告诉前端「载体到底实现了没有」。
+//
+// §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 的载体执行腿已落地
+// （qmt_gateway/rules_nshape.py），因此它从「未支持」翻成「已支持」——
+// 前端那枚「载体未支持」徽章随之消失。这条断言的方向必须一起翻：继续断言
+// false 会把「接线完成」判成红，而断言 true 又会在有人把 n_shape 从载体里摘掉时
+// 保持沉默，所以下面同时锁「未支持集合里没有它」。
 func TestKnownStrategyCarrierSupport(t *testing.T) {
 	s := &Server{researchDir: ""} // 无研究库时仍有 fallback 的 factor 条目
 	byID := make(map[string]knownStrategyInfo)
 	for _, info := range s.knownStrategyList() {
 		byID[info.ID] = info
 	}
-	if got := byID["n_shape"]; got.CarrierSupported {
-		t.Fatal("n_shape 没有载体实现，CarrierSupported 必须为 false")
+	// ITEM-10：n_shape 已有载体执行腿 ⇒ 必须 true，且不得留在未支持集合里。
+	if got := byID["n_shape"]; !got.CarrierSupported {
+		t.Fatal("n_shape 的载体执行腿已落地（rules_nshape.py），CarrierSupported 必须为 true")
+	}
+	if carrierUnsupportedStrategies["n_shape"] {
+		t.Fatal("n_shape 不得再登记在 carrierUnsupportedStrategies（两侧同源会与烘参 unmapped_strategies 打架）")
 	}
 	for _, id := range []string{"dragon", "double_bump", "dragon_return", "momentum"} {
 		info, ok := byID[id]

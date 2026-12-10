@@ -407,8 +407,10 @@ PARAMS_TEMPLATE = {
     "buy_signals": ["factor_composite", "pattern_template"],
     "lot_size": 100,
     "symbol_head_len": 6,
-    "min_cash_reserve": 1000.0,
-    "order_amount_cap": 20000.0,
+    # 2026-12-10 CLOUD-BOX-UNIFY ITEM-5: cash buffer zeroed (the guard is a plain
+    # subtraction, so 0 means no buffer).
+    "min_cash_reserve": 0.0,
+    "order_amount_cap": 0.0,
     # 2026-11-10 FIX (PLAN_CARRIER_RISK_REBUILD section 1.3 item 13): these two
     # module-local fallbacks used to disagree with the baked account truth
     # (min_order_amount 1000 vs Go factory 10000, daily_buy_cap 100000 vs the
@@ -416,8 +418,11 @@ PARAMS_TEMPLATE = {
     # through the local chain. They must mirror the baked top-level values;
     # the baked keys are the single source, these only keep the module
     # importable standalone.
-    "daily_buy_cap": 150000.0,
+    "daily_buy_cap": 0.0,
     "min_order_amount": 10000.0,
+    # The zero the money-cap comparisons use (rule layer may not carry a bare
+    # numeric literal). Same key name as the local executor's rule layer.
+    "zero_amount": 0.0,
     # NEWS-GATE (owner ruling 2026-11-12, R1/R5): news-factor weight boost; the
     # baked value from carrier_hot_reload_gz (NEWS_WEIGHT_BOOST env) is the
     # single source, this keeps the module importable standalone.
@@ -1708,13 +1713,18 @@ def entry_amount(params, ctx):
     the caller then sends nothing.
     """
     caps = []
+    zero = float(params["zero_amount"])
     cash = ctx.get("available_cash")
     if cash is not None:
         caps.append(float(cash) - float(params["min_cash_reserve"]))
-    caps.append(float(params["order_amount_cap"]))
+    # 0/negative caps are switched OFF -- skip them rather than append 0.
+    _oac = float(params["order_amount_cap"])
+    if _oac > zero:
+        caps.append(_oac)
     spent = ctx.get("daily_buy_total")
-    if spent is not None:
-        caps.append(float(params["daily_buy_cap"]) - float(spent))
+    _dbc = float(params["daily_buy_cap"])
+    if spent is not None and _dbc > zero:
+        caps.append(_dbc - float(spent))
     amount = min(caps)
     if amount < float(params["min_order_amount"]):
         return None
@@ -1774,6 +1784,9 @@ FACTOR_PARAM_KEYS = [
     "score_domain",
     "signal_codes",
     "symbol_head_len",
+    # CLOUD-BOX-UNIFY ITEM-4/6 (2026-12-10): entry_amount compares caps against
+    # this zero instead of a bare literal (rule layer carries no numbers).
+    "zero_amount",
 ]
 
 # Order-gate ctx keys read directly by rules_factor outside the factor loop

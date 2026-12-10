@@ -166,6 +166,15 @@ class ReboundRoundTest(unittest.TestCase):
         m.PARAMS["sell_confirm_rounds_stop_loss"] = 2
         m.PARAMS["sell_confirm_sec_stop_loss"] = 60
         m.PARAMS["sell_confirm_reset_buffer_pct"] = 0
+        # CLOUD-BOX-UNIFY ITEM-1：生产默认已换成**分钟**窗（止损 5 / 通用 15 /
+        # 移动止盈 30），本文件守的是 legacy「轮数+秒数」路径，所以这里把四个
+        # 分钟窗键显式摘掉（tearDown 会用 saved_params 原样还原）。不摘的话
+        # 61 秒后的第二跳仍然落在 15 分钟窗内，三例必假红。
+        for _minute_key in ("sell_confirm_window_min",
+                            "sell_confirm_window_min_stop_loss",
+                            "sell_confirm_window_min_take_profit_clear",
+                            "sell_confirm_window_cap_min"):
+            m.PARAMS.pop(_minute_key, None)
         m.PARAMS["rule_arm"] = dict(m.PARAMS.get("rule_arm") or {})
         m._STATE.update({
             "acct": "8001", "acct_ok": True, "acct_type": "", "ops": [],

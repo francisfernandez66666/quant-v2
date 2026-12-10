@@ -83,7 +83,15 @@ type knownStrategyInfo struct {
 // carrierUnsupportedStrategies 是「白名单能开、载体没有实现」的战法。
 // 真源 = qmt_gateway/local_executor_params.json 的 unmapped_strategies，
 // 门禁 §326 ② 逐键比对两侧；改一处必须同批改另一处。
-var carrierUnsupportedStrategies = map[string]bool{"n_shape": true}
+//
+// §CLOUD-BOX-UNIFY ITEM-10（owner 2026-12-10）：n_shape 的载体执行腿已落地
+// （qmt_gateway/rules_nshape.py），集合因此为空。**保留这个变量而不是删掉它**：
+// 它是「未支持」的唯一真源，§326 ① 的锚点、§326 ② 的两侧同源判据都挂在它上面；
+// 删掉变量就得同时删两处门禁锚点，将来再出现「tab 能开、盒子没实现」的战法时
+// 还得重新造一个同形的东西。空集合的含义是「当前没有未支持战法」，不是「这个机制没了」。
+// English: the single source of "whitelisted but not implemented in the carrier"; empty
+// today because n_shape now has an execution leg.
+var carrierUnsupportedStrategies = map[string]bool{}
 
 // knownStrategyList 返回实盘战法白名单全集：内置四形态战法 + 动量战法 + 已应用的因子/形态战法（fac_*/pat_*）。
 // 因子/形态战法审批注入 applied_factors.json / applied_patterns.json 后即出现在实盘准入列表，
@@ -2773,8 +2781,12 @@ var carrierSignalCodes = map[string]string{
 	// 归到 take_profit 腿：重挂成交卖掉的仍是"卖一半"那半仓，不推进阶梯 stage
 	// （stage 只由真实成交推进）。不登记的话重挂成交在云端反解不出腿类，台账落 manual。
 	"TPR": "take_profit",
-	// factor_composite 家族（fac_*）共用 FC；n_shape 无短码（unapped，载体侧登记）。
+	// factor_composite 家族（fac_*）共用 FC。
 	"FC": "factor_composite",
+	// §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：N 形战法的载体执行腿落地（rules_nshape.py），
+	// 短码 NS 随烘参一起下发。不登记的话盒上 n_shape 的买入成交在云端反解不出战法名，
+	// 台账会落 manual——"盒子买了、云端不知道是谁买的"正是这条表要防的形态。
+	"NS": "n_shape",
 	// §SIGNAL-ATTRIBUTION（2026-12-03）：做 T 的五枚短码（载体 local_executor.py 的
 	// t_signal_codes 同源）。不登记的话，载体自闭环的 T 成交反解不出腿类，台账全落 manual。
 	// 值刻意用**中文腿名**而不是战法名：做 T 不是战法，战法归属看底仓（见持仓页拼装）。

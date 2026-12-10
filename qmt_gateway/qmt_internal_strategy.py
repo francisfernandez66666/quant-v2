@@ -648,9 +648,9 @@ def _positions():
 def _deals():
     """Today's fills from the DEAL table, or None when unreadable.
 
-    The day-loss fuse (account truth day_loss_limit_pct=3.5) needs REALIZED
-    pnl, and realized pnl only exists in fills -- the ORDER table never carries
-    it. Field families are probed one by one exactly like the bridge did
+    The day-loss fuse (PARAMS day_loss_limit_pct; 0 = switched OFF) needs
+    REALIZED pnl, and realized pnl only exists in fills -- the ORDER table never
+    carries it. Field families are probed one by one exactly like the bridge did
     (qmt_bridge_strategy.py embed_trades_rows); direction is resolved by the
     op codes baked in PARAMS, never by one ambiguous enum field.
     """
@@ -987,24 +987,36 @@ clears it, so oscillation around the line no longer restarts the countdown.
 def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     """In-box sell observation window: a trigger must HOLD before it fires.
 
-    Two gates, both must pass:
-      1) the SAME (day, symbol, kind) hit for `sell_confirm_rounds` consecutive
-         rounds AND at least `sell_confirm_sec` seconds;
-      2) (when `rebound` is True) the price did NOT bounce
-         `sell_confirm_rebound_pct` off the LOW seen inside the window.
+    CLOUD-BOX-UNIFY ITEM-1 (owner 2026-12-10): the window is now measured in
+    MINUTES, the same ruler the cloud uses (`ExitConfirmMin=15` / `TrailConfirmMin`).
+    Why it had to change: one in-box poll runs every 6-45 seconds, so the old
+    "2 rounds + 60 seconds" could complete in 12s or drag to 90s -- it was not
+    comparable with the cloud's "15 minutes" at all (plan section 2.2).
 
-    Owner ruling 2026-11-27: "if it bounces 0.7% off the window low, do not
-    sell -- reset and wait for it to fall back". A bounce restarts the clock
-    but KEEPS the running low, so falling back to the low re-arms it; a new low
-    always re-arms it (a downtrend never gets stuck).
+    Gates now in force (per (day, symbol, kind)):
+      1) the SAME trigger held for `sell_confirm_window_min` minutes (per-leg
+         `sell_confirm_window_min_<kind>` wins; stop_loss is baked as 5,
+         take_profit_clear as 30, everything else 15);
+      2) (when `rebound` is True) the price did NOT bounce
+         `sell_confirm_rebound_pct` off the LOW seen inside the window;
+      3) anti-spike cap: once `now - first_hit_at >= sell_confirm_window_cap_min`
+         (code-clamped to <= 30) the exit fires REGARDLESS of bounces. This is
+         what stops a name that keeps oscillating around the line from holding
+         a protective exit forever (the old rebound reset had no ceiling).
+
+    A bounce restarts the continuous-hit clock but KEEPS the running low AND
+    `first_hit_at`, so the cap still counts from the first hit (owner: "the
+    anti-spike ceiling must not be reset by a bounce"). Falling back to the low
+    re-arms the continuous clock; a new low always re-arms it.
 
     `take_profit_clear` passes rebound=False: the rest of a position follows
     its peak mechanically (owner ruling 2026-11-24 #4), a bounce must not turn
     that into a discretionary hold.
 
-    Missing `sell_confirm_rounds/sec` turns the WHOLE window off (old
-    behaviour, one warning). A missing `sell_confirm_rebound_pct` turns only
-    the rebound gate off (one warning) -- it never silently disables the window.
+    Rollback path: when `sell_confirm_window_min` is absent the legacy
+    rounds/seconds logic runs verbatim (missing rounds/sec still turns the whole
+    window off with one warning; a missing `sell_confirm_rebound_pct` turns only
+    the rebound gate off -- it never silently disables the window).
     """
     # SELL-EXIT-20261208: per-leg window (flat scalars) with a fallback to the
     # generic triple; the numbers are exported from carrier_knobs.go only.
@@ -1012,7 +1024,21 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         value = PARAMS.get("sell_confirm_" + suffix)
         return default if value is None else value
 
-    # Per-leg rounds/secs: the kind-specific key wins, the generic triple is the fallback.
+    # ITEM-1 minute keys. The per-leg key is built from the REAL kind name
+    # (`take_profit_clear`, not `clear`), otherwise the key is baked but no leg
+    # ever looks it up -- that is exactly how the old `_clear` triple died.
+    generic_win = PARAMS.get("sell_confirm_window_min")
+    window_min = _win("window_min_" + str(kind), generic_win)
+    if window_min is not None:
+        window_min = float(window_min)
+    cap_cfg = PARAMS.get("sell_confirm_window_cap_min")
+    if cap_cfg is None or float(cap_cfg) <= 0:
+        cap_cfg = window_min
+    # The 30-minute ceiling is a hard anti-spike invariant; even a bad baked
+    # value cannot push it higher (plan section 2.5 negative lock).
+    cap_min = None if cap_cfg is None else min(float(cap_cfg), 30.0)
+
+    # Legacy rounds/secs: still read every call so the rollback path is exact.
     rounds = PARAMS.get("sell_confirm_rounds")
     rounds = _win("rounds_" + str(kind), rounds)
     secs = PARAMS.get("sell_confirm_sec")
@@ -1021,9 +1047,13 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         reb = _win("rebound_" + str(kind), PARAMS.get("sell_confirm_rebound_pct"))
     else:
         reb = 0.0
-    if rounds is None or secs is None:
+    if window_min is None and (rounds is None or secs is None):
         _warn_once("sell_confirm_cfg",
                    "sell_confirm_rounds/sec missing: observation window off")
+        return True
+    if window_min is not None and window_min <= 0.0:
+        # 0 minutes == fire on the first hit (the stop_loss leg is baked as 5
+        # precisely to avoid falling back to this, owner ruling 2026-12-10).
         return True
     if _STATE.get("sell_obs_day") != day:
         _STATE["sell_obs_day"] = day
@@ -1033,12 +1063,17 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     entry = obs.get(key)
     if entry is None:
         line_now = _STATE.get("sell_lines", {}).get((day, symbol, kind))
-        obs[key] = {"since": now, "rounds": 1, "low": last, "why": "pending",
-                    "line": line_now}
-        # SELL-EXIT-20261208: rounds<=1 with secs<=0 means "one hit is enough".
-        # The old shape returned False on the creating round, so rounds=1 still
-        # needed a second poll (85s) -- the stop-loss could never be immediate.
-        if float(rounds) <= 1.0 and float(secs) <= 0.0:
+        entry = {"since": now, "rounds": 1, "low": last, "why": "pending",
+                 "line": line_now}
+        if window_min is not None:
+            # first_hit_at is the anti-spike anchor; bounce resets below must
+            # never clear it (plan section 2.3 B.3).
+            entry["first_hit_at"] = now
+        obs[key] = entry
+        # SELL-EXIT-20261208 legacy immediate path: rounds<=1 with secs<=0 means
+        # "one hit is enough" -- only on the rollback path, otherwise a baked
+        # stop_loss=1/0 would silently nullify the new 5-minute window.
+        if window_min is None and float(rounds) <= 1.0 and float(secs) <= 0.0:
             return True
         return False
     low = entry.get("low")
@@ -1053,17 +1088,36 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     if rebound and PARAMS.get("sell_confirm_rebound_pct") is None:
         _warn_once("sell_confirm_rebound_cfg",
                    "sell_confirm_rebound_pct missing: rebound gate off")
+    # first_hit_at survives bounces; fall back to `since` for state created
+    # before this field existed so the cap still has a sane anchor.
+    first_hit_at = entry.get("first_hit_at")
+    if window_min is not None and first_hit_at is None:
+        first_hit_at = entry.get("since", now)
+        entry["first_hit_at"] = first_hit_at
+    capped = (window_min is not None and cap_min is not None
+              and (now - float(first_hit_at)) >= cap_min * 60.0)
     if reb is None:
         reb = 0.0
     elif float(reb) > 0 and last is not None and low and low > 0:
-        # A bounce restarts the clock but keeps the low; falling back re-arms it.
+        # A bounce restarts the continuous clock but keeps the low AND the
+        # first_hit_at anchor; falling back re-arms it.
         if last >= low * (1.0 + float(reb) / 100.0):
-            obs[key] = {"since": now, "rounds": 1, "low": low,
-                        "why": "rebound"}
+            entry["since"] = now
+            entry["rounds"] = 1
+            entry["why"] = "rebound"
+            if capped:
+                # Anti-spike ceiling: bouncing around the line cannot dodge an
+                # exit past the cap (plan section 2.3 B.3).
+                entry["why"] = ""
+                return True
             return False
     entry["rounds"] = int(entry.get("rounds", 0)) + 1
-    confirmed = (entry["rounds"] >= int(rounds)
-                 and (now - float(entry.get("since", now))) >= float(secs))
+    if window_min is None:
+        confirmed = (entry["rounds"] >= int(rounds)
+                     and (now - float(entry.get("since", now))) >= float(secs))
+    else:
+        held = (now - float(entry.get("since", now))) >= window_min * 60.0
+        confirmed = held or capped
     entry["why"] = "pending" if not confirmed else ""
     return confirmed
 
@@ -1556,7 +1610,11 @@ def _pending_buy_rows(orders):
             # consume; over-reserving only refuses buys, under-reserving is
             # exactly the 39,198 overshoot this exists to stop. If even the cap
             # is unreadable the build gate g10 has already refused to publish.
-            cap = _to_float(PARAMS.get("order_amount_cap"), 0.0)
+            # 2026-12-10 CLOUD-BOX-UNIFY ITEM-4: `order_amount_cap` now means
+            # "per-order cap" ONLY (0 = off). The money a working buy freezes is
+            # a separate idea -- `pending_reserve_amount` (default 30k) -- so
+            # zeroing the cap must not make this estimate collapse to 0.
+            cap = _to_float(PARAMS.get("pending_reserve_amount"), 0.0)
             if cap <= 0.0:
                 cap = _to_float(PARAMS.get("min_order_amount"), 0.0)
             if cap <= 0.0:
@@ -5891,7 +5949,13 @@ def run_round(ContextInfo, moment):
                # suppressed (or, with the gate off, allowed) below cost. Kept
                # apart from `skipped` so the histogram never inflates the
                # suppression count with a sell that actually happened.
-               "below_cost": []}
+               "below_cost": [],
+               # section CLOUD-BOX-UNIFY ITEM-10: why a ported rule that scored but did
+               # not signal abstained (missing feed / below threshold / weak
+               # priority). Kept apart from `skipped` on purpose: one entry per
+               # scanned symbol per round would crowd the money reasons out of the
+               # top-12 histogram, which is the only place they are visible.
+               "rule_abstain": {}}
     _STATE["cash_probe_done"] = False  # CASH-PROBE: allow one new candidate this round
     _STATE["round_moment"] = moment
     # 2026-11-13 P0: refuse the WHOLE round outside the two cash sessions.
@@ -6019,9 +6083,14 @@ def run_round(ContextInfo, moment):
         _warn_once("deal_table", "DEAL table unreadable: buys decline this round")
     day = day_key(moment)
     day_loss, loss_ok = _day_loss_pct(deals, positions, day)
+    # 2026-12-10 CLOUD-BOX-UNIFY ITEM-7: a 0/negative day_loss_limit_pct
+    # switches the fuse OFF (leave day_loss_limit=None so the buy gate never
+    # fires). Zero used to be the TIGHTEST tier -- `(-day_loss) >= 0` is always
+    # true at the open -- so the value and the judgement must change together.
     day_loss_limit = None
-    if loss_ok and total and total > 0.0:
-        day_loss_limit = total * float(PARAMS.get("day_loss_limit_pct", 0.0)) / 100.0
+    _dll_pct = float(PARAMS.get("day_loss_limit_pct", 0.0))
+    if loss_ok and total and total > 0.0 and _dll_pct > 0.0:
+        day_loss_limit = total * _dll_pct / 100.0
     emergency = bool(PARAMS.get("emergency_stop", False))
     if emergency:
         _warn_once("emergency_stop", "emergency_stop=true: every buy refused, sells unaffected")
@@ -6200,17 +6269,14 @@ def run_round(ContextInfo, moment):
                     summary["below_cost"].append({"short": "", "reason": gate_why})
                 continue
             sell_hit = True
-            # HOLD-ONLY 2026-12-08: a manually locked position forbids net selling; only
-            # stop_loss and the dragon open-board clear survive. T is unaffected because it
-            # does not run through this chain; defensive only skips the Stage-0 half sale.
+            # ITEM-9 2026-12-10 (owner ruling): the manual hold_only lock no longer
+            # blocks BUILTIN sells on the box. The cloud is the single place that
+            # decides a position is held (W0 flag write); the box used to mirror it
+            # here AND in the ported-sell loop below, so one stuck flag silently
+            # disabled every exit (000995 held a locked position through the whole
+            # 12-08 session). The readout `plan_now["hold_only"]` is kept so the box
+            # log still shows the cloud flag, but it no longer skips a leg.
             plan_now = _tp_plan_of(day, symbol) or {}
-            if plan_now.get("hold_only"):
-                allowed = (kind == "stop_loss") or (
-                    kind == "take_profit_clear" and bool(ctx.get("tp_dragon_open_no_reseal")))
-                if not allowed:
-                    summary["skipped"].append({"short": hit.get("short_code", ""),
-                                               "code": symbol, "reason": "hold_only"})
-                    continue
             # SEESAW 2026-12-08: both "hold and T only" and "protection only" skip the
             # Stage-0 half sale -- a half take-profit on an intact trend just wastes the
             # position (owner's rate-hike read). Stop/trim/trailing clear are unaffected:
@@ -6283,6 +6349,11 @@ def run_round(ContextInfo, moment):
         _sell_pending = False
         for kind in sorted(_PORTED_RULES):
             fn, _src = _PORTED_RULES[kind]
+            # section CLOUD-BOX-UNIFY ITEM-10: a ported rule may name WHY it abstained
+            # (missing feed / below threshold / weak priority) by setting
+            # ctx["_n_shape_skip"]. Clear it first so a rule that says nothing
+            # never inherits the previous rule's reason.
+            ctx.pop("_n_shape_skip", None)
             try:
                 hit = fn(PARAMS, ctx)
             except Exception as exc:  # noqa: BLE001
@@ -6290,6 +6361,11 @@ def run_round(ContextInfo, moment):
                 _warn_once("rule_raise:%s" % kind, "rule %s raised %s" % (kind, repr(exc)[:100]))
                 continue
             if not hit:
+                _why = ctx.pop("_n_shape_skip", None)
+                if _why:
+                    _agg = summary.setdefault("rule_abstain", {})
+                    _key = "%s:%s" % (kind, _why)
+                    _agg[_key] = int(_agg.get(_key) or 0) + 1
                 continue
             _mode = rule_arm_mode(PARAMS, kind)
             _side = str(hit.get("side") or "")
@@ -6297,18 +6373,10 @@ def run_round(ContextInfo, moment):
                 if not _go_admitted(kind, rule_id=hit.get("rule_id")):
                     _mode = "switch_off"
             if _mode == "live" and _side == "sell":
-                # HOLD-ONLY-PORTED 2026-12-09: the builtin ladder's hold_only
-                # only covers its own four legs; ported sells (break_down /
-                # high_churn / good_news_fade / leader_decay) run through this
-                # loop instead. Without this gate the lock covers half the
-                # exits -- a locked position could still be sold by a ported
-                # rule. Check BEFORE the confirm window so a blocked leg does
-                # not leave sell_confirm_pending noise in the log.
-                _plan_ho = _tp_plan_of(day, symbol) or {}
-                if _plan_ho.get("hold_only"):
-                    summary["skipped"].append({"short": hit.get("short_code", ""),
-                                               "code": symbol, "reason": "hold_only"})
-                    continue
+                # ITEM-9 2026-12-10 (owner ruling): the ported-sell hold_only skip was
+                # removed together with the builtin-ladder one -- a single stuck cloud
+                # flag used to silence half the exits (this loop's legs included).
+                # The readout at the ladder top still shows the flag.
                 # 2026-11-27 (owner R4): ported sells ride the SAME window as
                 # the builtin sell ladder.
                 seen_kinds.add(kind)
@@ -6698,7 +6766,8 @@ def run_round(ContextInfo, moment):
                 if not confirmed:
                     summary["skipped"].append({"short": short, "reason": cwhy})
                     continue
-            if intent == "new" and held_symbols >= int(PARAMS.get("max_positions", 0)):
+            if intent == "new" and int(PARAMS.get("max_positions", 0) or 0) > 0 \
+                    and held_symbols >= int(PARAMS.get("max_positions", 0) or 0):
                 summary["skipped"].append({"short": short, "reason": "max_positions"})
                 continue
             session_amount = float(_STATE["buy_amounts"].get((day, symbol), 0.0) or 0.0)
@@ -7041,6 +7110,15 @@ def handlebar(ContextInfo):
         parts = sorted(counts.items())[:12]
         _log("round_skips total=%d %s" % (
             len(skips), " ".join("%s=%d" % (k, v) for k, v in parts)))
+    # section CLOUD-BOX-UNIFY ITEM-10: ported-rule abstentions get their own line. Without
+    # it "n_shape produced nothing" and "n_shape never had a D1 reading" look the
+    # same in the log -- and the second one is a broken feed, not a quiet market.
+    abstain = summary.get("rule_abstain") or {}
+    if abstain:
+        parts = sorted(abstain.items())[:8]
+        _log("rule_abstain total=%d %s" % (
+            sum(int(v or 0) for v in abstain.values()),
+            " ".join("%s=%d" % (k, v) for k, v in parts)))
     # HUANGTAI-TP-AUDIT-20261207: the cost gate's own readout. `tp_below_cost`
     # means a take-profit trigger was REFUSED because the tick did not clear
     # cost+fees; `tp_cost_gate_off` means the gate is off and a below-cost

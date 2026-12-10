@@ -561,7 +561,9 @@ def test_sizing_disabled_returns_no_target():
 # ---------------------------------------------------------------------------
 
 def test_buy_size_amount_is_the_strictest_cap():
-    knobs = params()
+    # 出厂 order_amount_cap / daily_buy_cap 已归零（0＝关，§CLOUD-BOX-UNIFY
+    # ITEM-4/ITEM-6），「取最小」这条帽语义要靠显式给帽来验，不能靠出厂值。
+    knobs = params(order_amount_cap=20000.0, daily_buy_cap=100000.0)
     ctx = base_ctx()
     caps = rs.buy_size_caps(knobs, ctx)
     assert caps["cash"] == pytest.approx(50000.0 - knobs["min_cash_reserve"])
@@ -569,11 +571,19 @@ def test_buy_size_amount_is_the_strictest_cap():
     assert caps["daily_remaining"] == pytest.approx(knobs["daily_buy_cap"])
     assert rs.buy_size_amount(knobs, ctx) == pytest.approx(
         min(v for v in caps.values() if v is not None))
+    # 0＝关：两顶帽从 min() 里消失（None），不再是「把每笔压到 0」。
+    off = rs.buy_size_caps(params(), ctx)
+    assert off["order_amount_cap"] is None
+    assert off["daily_remaining"] is None
+    # 剩下的帽（现金 / 单笔占比 / 目标空间）照旧取最小，金额不为 0。
+    assert rs.buy_size_amount(params(), ctx) == pytest.approx(
+        min(v for v in off.values() if v is not None))
 
 
 def test_cash_and_daily_quota_shrink_the_amount():
-    knobs = params()
-    # 现金只剩 1500、预留 1000 -> 只剩 500，低于最小单额即拒（返回 None）
+    # 0＝关的出厂值下日额度不参与，语义要用显式帽验（ITEM-4/ITEM-6）。
+    knobs = params(order_amount_cap=20000.0, daily_buy_cap=100000.0)
+    # 现金只剩 1500（出厂 min_cash_reserve=0）-> 低于最小单额即拒（返回 None）
     assert rs.buy_size_amount(knobs, base_ctx(available_cash=1500.0)) is None
     # 当日额度已用满 -> 同样拒
     assert rs.buy_size_amount(
@@ -585,6 +595,12 @@ def test_cash_and_daily_quota_shrink_the_amount():
         knobs["daily_buy_cap"] - 85000.0, knobs["min_order_amount"])
     assert rs.buy_size_amount(knobs, base_ctx(daily_buy_total=85000.0)) == pytest.approx(
         min(leftover, knobs["order_amount_cap"]))
+    # 0＝关：同样的「日额度已用满」不再挡住，日额度从 min() 里消失。
+    off = params()
+    off_ctx = base_ctx(daily_buy_total=1e9)
+    assert rs.buy_size_caps(off, off_ctx)["daily_remaining"] is None
+    assert rs.buy_size_amount(off, off_ctx) == pytest.approx(
+        min(v for v in rs.buy_size_caps(off, off_ctx).values() if v is not None))
 
 
 def test_missing_cash_reading_does_not_become_an_unlimited_order():
@@ -834,9 +850,16 @@ def test_readout_never_writes_a_missing_reading_as_zero():
     read = rs.sizing_readout(knobs, {"emotion_phase": None,
                                      "index_change_pct": None})
     assert read["target"] is None
-    assert read["buy_amount"] == pytest.approx(knobs["order_amount_cap"])
+    # 出厂两顶金额帽已归零（0＝关），这份 ctx 又没有现金读数 -> 无法定金额，
+    # 只能是 None（= 本轮不发），绝不能写成 0 冒充「可下 0 元」。
+    assert read["buy_amount"] is None
     assert read["breadth_up_ratio"] is None
     assert read["missing_key_dims"] == [rs.DIM_EMOTION_PHASE, rs.DIM_INDEX_CHANGE]
+    # 有现金读数时金额仍可读出来，且不会因为 0＝关而变成 0。
+    read_cash = rs.sizing_readout(knobs, {"emotion_phase": None,
+                                          "index_change_pct": None,
+                                          "available_cash": 50000.0})
+    assert read_cash["buy_amount"] == pytest.approx(50000.0)
 
 
 def test_param_keys_cover_the_baked_defaults():

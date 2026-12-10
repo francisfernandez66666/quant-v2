@@ -8,8 +8,10 @@
 // 裁决语义（owner 已拍板，§六/§七实施基准；§STOP-LADDER 2026-11-20 增补；
 // §SELL-LEG-GUARD 2026-12-01 改档 + 信号位移）：
 //   - 硬线判定：**减仓线 −ReducePct（默认 −4）** / **清仓线 −StopLossPct（默认 −7）** /
-//     止盈 +TakeProfitPct（默认 15）/ 移动止盈=最高价−MaxPullbackPct（默认 7）/
-//     深破兜底=清仓线×DeepStopMult（默认 −14）；
+//     固定止盈 +TakeProfitPct（**2026-12-10 §14.1 起出厂 0＝关闭**，0/负值一律读成「无止盈点」，
+//     绝不再回落 15；止盈改由峰值回撤承担）/ 移动止盈=最高价−MaxPullbackPct（默认 7）/
+//     深破兜底=清仓线×DeepStopMult（**2026-12-10 §CLOUD-BOX-UNIFY ITEM-8 起出厂 0＝取消**，
+//     0/缺键一律读成「这条线不存在」，绝不再回落 2；−7% 清仓线已是最后一道）；
 //     阶梯语义（owner 2026-12-01 改档）：−4% 只半平，−7% 才整仓离场；
 //   - **信号不"延持"，而是"挪线"**（owner 2026-12-01 最终口径，D-8）：新鲜做多信号把止盈点调高、
 //     止损/减仓点调低（更宽，让利润跑）；已确认做空信号反向收紧（更早落袋、更早离场）；
@@ -198,8 +200,15 @@ type sellParams struct {
 }
 
 // sellParamsOf 从纪律配置解析卖出裁决参数（缺省与 DefaultDisciplineConfig 同口径）。
+//
+// **固定止盈关闭语义**（§14.1，owner 2026-12-10）：`tp` 出厂 0，配置 `<=0` 一律读成「关闭」，
+// 不再回落 15。`pnl>=sh.TP` 那条分支另有 `sh.TP > 0` 前置（见 sellProbe ③），否则 0 会让
+// 「盈亏 ≥ 0」被当成止盈线，任何平价以上的票都会被误触发。
 func sellParamsOf(cfg config.DisciplineConfig) sellParams {
-	p := sellParams{sl: 7, reduce: 4, tp: 15, pb: 7, dm: 2, exitMin: 15, trailMin: 45, bullMaxAge: 5 * time.Minute, maxExt: 2,
+	// §CLOUD-BOX-UNIFY ITEM-8（owner 2026-12-10）：深破兜底出厂关闭（dm=0）。−7% 清仓线
+	// 本身就是最外侧的止损腿，再往下挂一条 −14% 的"深破"只会把本该在 −7% 走掉的仓留到 −14%，
+	// 而两条线之间没有任何额外信息。置 0 后 ② 分支的 `p.dm > 0` 前置会让该线整体不存在。
+	p := sellParams{sl: 7, reduce: 4, tp: 0, pb: 7, dm: 0, exitMin: 15, trailMin: 45, bullMaxAge: 5 * time.Minute, maxExt: 2,
 		clearRetr: 7, peakArm: 3, costGate: true}
 	if cfg.StopLossPct > 0 {
 		p.sl = cfg.StopLossPct
@@ -224,6 +233,9 @@ func sellParamsOf(cfg config.DisciplineConfig) sellParams {
 	if cfg.DeepStopMult > 0 {
 		p.dm = cfg.DeepStopMult
 	}
+	// §CLOUD-BOX-UNIFY ITEM-8（owner 2026-12-10）：深破腿取消，出厂 0＝关闭。0/缺键**不再兜底成 2**
+	// ——兜底会让"写 0 想关掉"变成"还是 −14%"，与 §14.1 取消固定止盈同一种陷阱。
+	// English: 0 (or a missing key) means the deep-breach line does not exist; no fallback to 2.
 	// §PAPER-PARITY：三枚新档位同样是"0/缺键＝出厂默认"，不把"没配"读成"关掉"。
 	if cfg.ClearRetracePct > 0 {
 		p.clearRetr = cfg.ClearRetracePct
@@ -338,6 +350,9 @@ func signalLineShift(dir int, p sellParams) lineShift {
 		}
 		return base + float64(dir)*delta
 	}
+	// §14.1：固定止盈关闭（p.tp<=0）时这条位移必须保持 0——shiftOne 的 `base <= 0` 早退
+	// 就是这里的结构性保证，任何方向/任何 Δ 都抬不动一条不存在的线。
+	// English: with p.tp<=0 the shift must stay 0; shiftOne's `base <= 0` guard is that guarantee.
 	s.TP = shiftOne(p.tp, p.sigTP, 0) // 止盈点只有总量上限（它本来就是"让利润跑"的那条）
 	s.SL = shiftOne(p.sl, p.sigSL, p.sigSLCap)
 	s.Reduce = shiftOne(p.reduce, p.sigReduce, 0)
@@ -615,7 +630,10 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 	st.ShiftDir, st.ShiftCapped = sh.Dir, sh.Capped
 	line := SellLineNone
 	switch {
-	case pnl <= -sh.SL*p.dm:
+	// §CLOUD-BOX-UNIFY ITEM-8：`p.dm > 0` 是「深破腿取消」的结构性前置——dm=0 时若只写
+	// `pnl <= -sh.SL*p.dm`，那条式子退化成 `pnl <= 0`，任何浮亏票都会被判成深破并**无条件全平**
+	// （比原来的 −14% 激进得多，方向正好相反）。0 不是"立即深破"，是"这条线不存在"。
+	case p.dm > 0 && pnl <= -sh.SL*p.dm:
 		line = SellLineDeepBreach
 	case pnl <= -sh.SL:
 		if in.bearHard(p) {
@@ -647,7 +665,9 @@ func sellProbe(st *sellState, in SellInput, now time.Time, p sellParams) (*sellS
 		// 三条线一条没碰。有浮盈时仍由止盈/移动止盈那条线管，不在这里抢——
 		// 否则"卖一半让利润跑"会被整仓清仓顶掉，那是另一个方向的错。
 		line = SellLineClear
-	case pnl >= sh.TP && !(p.costGate && pnl < sellCostFloorPct):
+	// §14.1：`sh.TP > 0` 是「固定止盈关闭」的结构性前置——tp=0 时若只写 `pnl >= sh.TP`，
+	// 任何盈亏非负的票都会被判成止盈线（0 不是"立即止盈"，是"这条线不存在"）。
+	case sh.TP > 0 && pnl >= sh.TP && !(p.costGate && pnl < sellCostFloorPct):
 		// 止盈点也是位移后的（做多 18%、做空 12%）。旧实现"止盈线有活跃做多信号⇒延持不开窗"
 		// 已随 D-8 退役：做多信号此刻已经把这条线抬到 18%，能到 18% 就按 18% 执行。
 		// §PAPER-PARITY 成本闸：止盈线在成本附近不成立（平价出货＝倒贴手续费）。
@@ -809,7 +829,8 @@ func lineBeyond(line SellLine, pnl float64, st *sellState, basis, cur float64, s
 	case SellLineReduce:
 		return sh.Reduce > 0 && pnl <= -sh.Reduce
 	case SellLineTakeProfit:
-		return pnl >= sh.TP
+		// §14.1：止盈关闭（sh.TP<=0）时这条线不存在 ⇒ 窗一律解锁，交给移动止盈兜底。
+		return sh.TP > 0 && pnl >= sh.TP
 	case SellLineTrail:
 		return st.HighPrice > basis && st.HighPrice > 0 &&
 			(st.HighPrice-cur)/st.HighPrice*100 >= sh.PB

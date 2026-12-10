@@ -121,7 +121,9 @@ func buildIntradayB(md *strategy_engine.StockMarketData) *n_shape.IntradayB {
 	// 空K线（len=0）时禁止切片 kl[:-1]（panic: slice bounds out of range），留零值由 avgVol 兜底返回 0。
 	// English: with an empty K-line list, slicing kl[:-1] would panic; leave the zero value (avgVol returns 0).
 	if len(kl) > 1 {
-		ib.AvgDailyVol = avgVol(kl[:len(kl)-1], 20)
+		// §CLOUD-BOX-UNIFY ITEM-10：窗口从 n_shape 包导出（载体算同一枚均量，
+		// 分母必须是同一个窗口；写字面量就成了第二本账）。
+		ib.AvgDailyVol = avgVol(kl[:len(kl)-1], n_shape.AvgVolWindow)
 	}
 	// 分钟级 MACD 三值直接透传，供 B 段多头/红柱判断
 	// The three minute-level MACD values are passed through for the Segment-B bullish/red-bar judgement.

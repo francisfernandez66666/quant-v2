@@ -35,12 +35,16 @@ PARAMS = os.path.join(ROOT, "qmt_gateway", "local_executor_params.json")
 
 # 量化交易 tab 开了、但载体没有移植规则代码的战法。必须显式登记并如实打 unmapped 读数：
 # 把「没移植」静默当成「已启用」正是本仓一路在锤的降级报成功。
-KNOWN_UNMAPPED = {
-    "n_shape": "owner 11-04 裁决：N 形战法不移植进 py",
-}
+#
+# §CLOUD-BOX-UNIFY ITEM-10（owner 2026-12-10）：n_shape 的载体执行腿已落地
+# （qmt_gateway/rules_nshape.py，D1~D4 与云端 scorer 同一套算式），本表因此为空。
+# 空表不是"没登记"：unmapped_strategies 会烘成 []，§326 ② 断言 Go 的未支持集合同样为空，
+# 两侧同源。**将来再有战法只开不移植，必须回到这里显式登记**——静默少一行就是假账。
+KNOWN_UNMAPPED = {}
 
-# 载体移植的形态规则 kind 与 Go 战法 ID 同名的三枚；其余 ID 一律要显式登记。
-FORM_KIND_IDS = ("dragon", "double_bump", "dragon_return")
+# 载体移植的形态规则 kind 与 Go 战法 ID 同名的四枚；其余 ID 一律要显式登记。
+# n_shape 在 2026-12-10 从 KNOWN_UNMAPPED 转到这里（规则代码在 rules_nshape.py）。
+FORM_KIND_IDS = ("dragon", "double_bump", "dragon_return", "n_shape")
 
 
 def _read(path):
@@ -115,12 +119,15 @@ def derive(snapshot, params_doc):
         ],
         "factor_id_prefix": "fac_",
         "pattern_id_prefix": "pat_",
-        # 载体移植的形态规则 kind -> Go 战法 ID（同名的三枚）。其余 kind 没有
+        # 载体移植的形态规则 kind -> Go 战法 ID（同名的四枚）。其余 kind 没有
         # tab 开关归属：影子档照常观察，但绝不许以 live 身份碰钱（见 decide_with_modes）。
         "strategy_kind_to_go": {
             "dragon": "dragon",
             "double_bump": "double_bump",
             "dragon_return": "dragon_return",
+            # §CLOUD-BOX-UNIFY ITEM-10：n_shape 的执行腿已移植，这里给它 Go 战法 ID，
+            # 否则 `_go_admitted` 查不到白名单归属 ⇒ 信号永远停在 switch_off。
+            "n_shape": "n_shape",
         },
     }
     return block, bad

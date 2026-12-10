@@ -296,6 +296,9 @@ MAPPING = [
     ("market_scale_ceiling_margin", ("market_scale_ceiling_margin",), None),
     ("buy_retry_improve_pct", ("buy_retry_improve_pct",), None),
     ("buy_retry_max_per_day", ("buy_retry_max_per_day",), None),
+    # §CLOUD-BOX-UNIFY ITEM-4：在途买单占款估算（原借用 order_amount_cap）。
+    # 单笔帽归零后必须独立成键，否则「取消单笔帽」会顺手把占款砍到 min_order_amount。
+    ("pending_reserve_amount", ("pending_reserve_amount",), None),
     # §SELL-EXIT-20261208 观察窗分腿与保护腿报价（扁平标量，真源 carrier_knobs.go）。
     ("sell_confirm_reset_buffer_pct", ("sell_confirm_reset_buffer_pct",), None),
     ("sell_confirm_rounds_stop_loss", ("sell_confirm_rounds_stop_loss",), None),
@@ -305,6 +308,13 @@ MAPPING = [
     ("sell_confirm_rebound_clear", ("sell_confirm_rebound_clear",), None),
     ("sell_confirm_rounds_reduce", ("sell_confirm_rounds_reduce",), None),
     ("sell_confirm_sec_reduce", ("sell_confirm_sec_reduce",), None),
+    # §CLOUD-BOX-UNIFY ITEM-1（owner 2026-12-10）：观察窗分钟尺（与云端同口径）。
+    # 移动止盈腿真实 kind 是 take_profit_clear，键按真实 kind 名落，避免死键。
+    ("sell_confirm_window_min", ("sell_confirm_window_min",), None),
+    ("sell_confirm_window_min_stop_loss", ("sell_confirm_window_min_stop_loss",), None),
+    ("sell_confirm_window_min_take_profit_clear",
+     ("sell_confirm_window_min_take_profit_clear",), None),
+    ("sell_confirm_window_cap_min", ("sell_confirm_window_cap_min",), None),
     ("tp_sell_price_mode_hit", ("tp_sell_price_mode_hit",), None),
     ("tp_sell_hit_enabled", ("tp_sell_hit_enabled",), None),
     ("sell_hit_buffer_ticks", ("sell_hit_buffer_ticks",), None),
@@ -521,7 +531,9 @@ MAPPING.extend([(key, (key,), None) for key in BEAR_TACTIC_KEYS])
 #   3. **不属于战法常量**的两枚：`pct_scale` 是所有战法共用的分值域刻度（Go 侧新命名的
 #      strategy.ScoreScale，dragon/double_bump 的评分腿都转调它），
 #      `ladder_buy_amount` 则**没有 Go 主人**（Go 的单笔额由仓位引擎按目标仓位算，
-#      没有"每档固定金额"这个量）——它按别名接进载体已有的那枚单笔帽，见 ALIAS。
+#      没有"每档固定金额"这个量）——它登记在 CARRIER_OWNED，是载体自有的每档买入额。
+#      §CLOUD-BOX-UNIFY ITEM-4（2026-12-10）之前它别名接 `order_amount_cap`；
+#      单笔帽归零（0=关）后两者必须脱钩，否则 amount=0 会让阶梯战法永不出信号。
 #
 # rules_factor 那 14 枚：8 枚有 Go 主人（评分尺度与绝对区间，全部来自
 # internal/strategies/factor 的判据常量），6 枚是**移植侧自己的表**（因子库/规则模板/
@@ -592,6 +604,29 @@ T_VOCAB_KEYS = (
 
 MAPPING.extend([(key, (key,), None)
                 for key in LADDER_DIRECT_KEYS + FACTOR_SCORING_KEYS + T_VOCAB_KEYS])
+
+# N 形战法（§CLOUD-BOX-UNIFY ITEM-10，2026-12-10）：`rules_nshape.py` 是它的载体执行腿，
+# 声明的 40 枚旋钮全部由 `internal/strategies/n_shape/derive_carrier.go` 从 knobs.go 的
+# 常量导出（同名直搬，一个数都不在这里落地）。这一行不给值，只把"载体键 ← Go 键"钉住，
+# 于是 --check 会逐键核对烘参表与 Go 常量，漂了当场红。
+N_SHAPE_KEYS = (
+    "n_shape_max_d1", "n_shape_max_d2", "n_shape_max_d3", "n_shape_max_d4",
+    "n_shape_threshold", "n_shape_strong_min", "n_shape_observe_min",
+    "n_shape_auction_best_lo", "n_shape_auction_best_hi", "n_shape_auction_best_score",
+    "n_shape_auction_high_score", "n_shape_auction_low_score",
+    "n_shape_vol_lo", "n_shape_vol_hi", "n_shape_vol_cap",
+    "n_shape_vol_lo_score", "n_shape_vol_hi_score", "n_shape_vol_over_score",
+    "n_shape_excess_full_pct", "n_shape_excess_max_score",
+    "n_shape_session_open_hhmm", "n_shape_session_minutes", "n_shape_time_floor",
+    "n_shape_avg_vol_window",
+    "n_shape_fib_best_lo", "n_shape_fib_best_hi", "n_shape_fib_shallow_lo",
+    "n_shape_fib_deep_hi", "n_shape_fib_best_ratio", "n_shape_fib_shallow_ratio",
+    "n_shape_fib_deep_ratio",
+    "n_shape_macd_score", "n_shape_vol_confirm_score", "n_shape_vol_confirm_mult",
+    "n_shape_shares_per_lot",
+    "n_shape_priority", "n_shape_emotion_tokens",
+)
+MAPPING.extend([(key, (key,), None) for key in N_SHAPE_KEYS])
 
 # ld_* 那一族的**换名**：同一枚 Go 常量在两条移植腿上叫不同名字。
 # 元组是 (Go 键, ladder 侧的名字)；Go 键自己那一份已经由上面两段供到（rules_form 读的就是它），
@@ -678,8 +713,14 @@ CARRIER_OWNED = {
                                   "出厂 0＝该轴不设门（载体显式保留 0，不许从别处推）",
     "emo_breadth_retreat_down_ratio": "needs-go-naming: 同上（退潮轴）",
     "min_cash_reserve": "needs-go-naming: Go 侧是 CashReserveRatio（比例）而非金额，量纲不同不可直搬",
-    "order_amount_cap": "needs-go-naming: 载体侧单笔帽；Go 的 RiskGate.MaxOrderAmount 出厂为 0（＝关），"
-                        "把 0 烘进来等于拆掉载体的帽，故显式保留载体值",
+    "order_amount_cap": "needs-go-naming: 载体侧单笔帽（0=关，§CLOUD-BOX-UNIFY ITEM-4 出厂归零）；"
+                        "Go 的 RiskGate.MaxOrderAmount 出厂也为 0（＝关），两端同义，载体显式保留该键",
+    # §CLOUD-BOX-UNIFY ITEM-4（2026-12-10）：三条阶梯战法（dragon/dragon_return/double_bump）
+    # 的每档买入额。它曾经别名接 `order_amount_cap`，单笔帽归零后必须独立成键——否则
+    # `rules_ladder.make_signal` 用 amount 反算 qty，amount=0 ⇒ qty=0 ⇒ return None，
+    # 三条战法结构上永不出信号且不报错。值保持原来的 20000（不改行为，只解除耦合）。
+    "ladder_buy_amount": "carrier-shape: 阶梯战法每档买入额（Go 无对应量，载体自有）；"
+                         "§CLOUD-BOX-UNIFY ITEM-4 起与 order_amount_cap 脱钩",
     "industry_cap_pct": "needs-go-naming: 行业敞口帽在 Go 出厂为 0（＝关），不可当默认搬",
     "single_stock_cap_pct": "needs-go-naming: 同上（SingleStockValuePct 出厂 0）",
     "zero_amount": "math-constant: 规则层禁裸数字，预算算术的零元由这里给出；不是策略阈值，Go 无对应",
@@ -702,7 +743,7 @@ CARRIER_OWNED = {
     # 的现网开关快照，由 scripts/sync_strategy_switches.py 单点派生进 params；derive 不产出值。
     "enabled_strategies": "snapshot-derived: 量化交易 tab 的战法白名单（auth.json#qmt.strategies），由 sync_strategy_switches.py 派生",
     "factor_rules": "snapshot-derived: 白名单内已审批因子规则（applied_factors.json），由 sync_strategy_switches.py 派生；不再是模块模板",
-    "unmapped_strategies": "snapshot-derived: tab 已开但载体未移植的战法（如 n_shape），如实打 unmapped 读数，不许当成已启用",
+    "unmapped_strategies": "snapshot-derived: tab 已开但载体未移植的战法（§CLOUD-BOX-UNIFY ITEM-10 起 n_shape 已移植 ⇒ 本表为空），如实打 unmapped 读数，不许当成已启用",
     "max_ops_per_min": "carrier-shape: 执行器自身的节流，Go 无对应",
     "ops_window_sec": "carrier-shape: 同上",
     "poll_interval_sec": "carrier-shape: 本地进程轮询节拍",
@@ -775,14 +816,15 @@ SNAPSHOT_OVERRIDES = {
 
 # §3.0 终裁（2026-11-10 10:45 owner 六卡拍板，覆盖 §1.1 早期任何相反表述）的**故意背离
 # Go 出厂值**登记表。这些载体键的有意取值与 Go 默认不同，差异登记在案，不许静默：
-#   * single_stock_cap_pct 35  —— Q4：覆盖账号 single_stock_value_pct=25（单票 35%）。
+#   * single_stock_cap_pct 35  —— Q4：账号 single_stock_value_pct 2026-12-10 起亦为 35
+#                            （§4.5 集中度统一），此键回归"恒等投影"，取值仍登记在案。
 #   * cluster_cap_pct      35  —— Q4：对齐账号 concept_value_pct=35（概念/集群帽）。
 #   * sizing_enabled       True —— Q2′：账号 sizing.enabled=false（全套 0）视为"未配置"而非
 #                            "要关"，恢复 Go 出厂动态仓位（power_mean + 10%~30% 单笔 + T 仓
 #                            净额剔除 + 总资产量纲护栏）。
 #   * t_intraday_cap_pct   30  —— Q2：T 机动仓 30%（§3.0 "T 仓...机动仓 30%"）。
-#   * daily_buy_cap     150000 —— §CAP-OVERRIDE-ASCII / Q4：账号 daily_budget_amount，日额随
-#                            动态仓位 room，此值仅作绝对上限旁证（亦在 SNAPSHOT_OVERRIDES）。
+#   * daily_buy_cap          0 —— 2026-12-10 CLOUD-BOX-UNIFY ITEM-6：日额帽取消（0＝关），
+#                            判据同批改为 cap<=0 恒放行；亦在 SNAPSHOT_OVERRIDES。
 # 用途：① --write 模式跳过这些键，保留参数文件里的 override 值，绝不被 Go 出厂值覆盖；
 #       ② 测试端到对账时只核 override 值、不核 Go，避免把已裁决背离误报成漂移。
 REGISTERED_OVERRIDES = {
@@ -790,7 +832,7 @@ REGISTERED_OVERRIDES = {
     "cluster_cap_pct": 35,
     "sizing_enabled": True,
     "t_intraday_cap_pct": 30,
-    "daily_buy_cap": 150000,
+    "daily_buy_cap": 0,
 }
 
 # 柜台状态词表：真源在网关账本模块（构建器烘沙箱产物时读的也是这两个模块，见
@@ -832,13 +874,11 @@ ALIAS = {
     "breadth_missing_default": "breadth_missing_scale",
     # T 腿的"在途单多久算陈旧"与执行器自己那枚同源（local_executor 的撤单轮用的就是它）。
     "t_stale_order_sec": "stale_order_sec",
-    # rules_ladder 的每档买入额：**Go 没有这个量**（Go 的单笔额由仓位引擎按目标仓位现算，
-    # 不存在"每档固定金额"这枚出厂默认）。这里不新造一个数，而是把它接到载体已有的那枚
-    # 单笔帽上——两条腿从此共用同一枚帽，改帽只有一处要动。
-    # 为什么这样算诚实而不是敷衍：写一个新数（哪怕"看起来合理"的 20000）等于让工具替策略
-    # 做决定；接现有键则只声明"载体侧这条腿的最大单笔＝那张已有的帽"。owner 若要给它
-    # 单独一枚数，那是**一次显式配置**，届时把这条别名换成 params 里的显式值并登记主人。
-    "ladder_buy_amount": "order_amount_cap",
+    # 注意（§CLOUD-BOX-UNIFY ITEM-4，2026-12-10）：`ladder_buy_amount` 曾别名接
+    # `order_amount_cap`，两个键共用一枚帽。单笔帽取消（0=关）后不能再共用——
+    # `rules_ladder.make_signal` 用 amount 反算 qty，amount=0 会让三条阶梯战法
+    # 直接 return None（买不出来且一声不响）。因此已改为载体自有键（见 CARRIER_OWNED），
+    # 保留原来的每档买入额，不新造数字。
 }
 
 

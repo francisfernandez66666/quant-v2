@@ -71,7 +71,13 @@ func TestSellLinePriceCostLines(t *testing.T) {
 	}
 }
 
-// TestSellLinePriceTPWithPlan 止盈两腿：有 tp_pct 走战法止盈点，无 tp_pct 走峰值回撤。
+// TestSellLinePriceTPWithPlan 止盈两腿的线价重建。
+//
+// §14.1（2026-12-10 取消固定止盈）：烘焙侧 `tp_pct` **恒为 null** ⇒ 生产环境只走
+// 「峰值回撤」这一支；`tp_pct>0` 那支属历史兼容（旧烘参/回滚），这里保留一条用例
+// 保证回滚时该分支仍能正确工作。§14.2 起回撤档三档统一 4/7，板宽只影响查哪把键。
+// English: §14.1 makes tp_pct always null in baked plans; the >0 branch is rollback-only.
+// §14.2 unifies the peak-retrace bands to 4/7 across board widths.
 func TestSellLinePriceTPWithPlan(t *testing.T) {
 	s, _, dir := newDeriveServer(t)
 	const uid = "u_tp"
@@ -84,36 +90,36 @@ func TestSellLinePriceTPWithPlan(t *testing.T) {
 	}}}}`)
 	pos := &store.RealPosition{CostPrice: 10}
 
-	// 有 tp_pct：open × (1 + 15/100) = 11.5
+	// 历史兼容（回滚路径）：有 tp_pct 时 open × (1 + 15/100) = 11.5
 	if got, ok := s.sellLinePrice(uid, "600519.SH", store.SignalKindSellTP, pos, "20261203"); !ok || !almostEq(got, 11.5) {
-		t.Fatalf("止盈(有tp_pct) = %v ok=%v，期望 11.5", got, ok)
+		t.Fatalf("止盈(历史兼容 tp_pct) = %v ok=%v，期望 11.5", got, ok)
 	}
-	// 清剩余：peak − open × 5/100 = 11.5
+	// 历史兼容：清剩余 peak − open × 5/100 = 11.5
 	if got, ok := s.sellLinePrice(uid, "600519.SH", store.SignalKindSellTPClear, pos, "20261203"); !ok || !almostEq(got, 11.5) {
-		t.Fatalf("清剩余(有tp_pct) = %v ok=%v，期望 11.5", got, ok)
+		t.Fatalf("清剩余(历史兼容 tp_pct) = %v ok=%v，期望 11.5", got, ok)
 	}
-	// 无 tp_pct：主板半仓 4% ⇒ peak × 0.96 = 11.52
+	// §14.1/§14.2 生产形态（tp_pct=null）：主板半仓 4% ⇒ peak × 0.96 = 11.52
 	if got, ok := s.sellLinePrice(uid, "000001.SZ", store.SignalKindSellTP, pos, "20261203"); !ok || !almostEq(got, 11.52) {
 		t.Fatalf("止盈(主板) = %v ok=%v，期望 11.52", got, ok)
 	}
-	// 无 tp_pct：主板清剩余 7% ⇒ peak × 0.93 = 11.16
+	// §14.1/§14.2 生产形态：主板清剩余 7% ⇒ peak × 0.93 = 11.16
 	if got, ok := s.sellLinePrice(uid, "000001.SZ", store.SignalKindSellTPClear, pos, "20261203"); !ok || !almostEq(got, 11.16) {
 		t.Fatalf("清剩余(主板) = %v ok=%v，期望 11.16", got, ok)
 	}
-	// 双创（30 开头）：半仓 6% ⇒ 11.28
-	if got, ok := s.sellLinePrice(uid, "300750.SZ", store.SignalKindSellTP, pos, "20261203"); !ok || !almostEq(got, 11.28) {
-		t.Fatalf("止盈(双创) = %v ok=%v，期望 11.28", got, ok)
+	// 双创（30 开头）：§14.2 起与主板同值，半仓 4% ⇒ 11.52
+	if got, ok := s.sellLinePrice(uid, "300750.SZ", store.SignalKindSellTP, pos, "20261203"); !ok || !almostEq(got, 11.52) {
+		t.Fatalf("止盈(双创) = %v ok=%v，期望 11.52", got, ok)
 	}
-	// 双创：清剩余 10% ⇒ 10.8
-	if got, ok := s.sellLinePrice(uid, "300750.SZ", store.SignalKindSellTPClear, pos, "20261203"); !ok || !almostEq(got, 10.8) {
-		t.Fatalf("清剩余(双创) = %v ok=%v，期望 10.8", got, ok)
+	// 双创：清剩余 7% ⇒ 11.16
+	if got, ok := s.sellLinePrice(uid, "300750.SZ", store.SignalKindSellTPClear, pos, "20261203"); !ok || !almostEq(got, 11.16) {
+		t.Fatalf("清剩余(双创) = %v ok=%v，期望 11.16", got, ok)
 	}
-	// 北交所（8 开头）：半仓 7% ⇒ 11.16；清剩余 12% ⇒ 10.56
-	if got, ok := s.sellLinePrice(uid, "830799.BJ", store.SignalKindSellTP, pos, "20261203"); !ok || !almostEq(got, 11.16) {
-		t.Fatalf("止盈(北交所) = %v ok=%v，期望 11.16", got, ok)
+	// 北交所（8 开头）：§14.2 起同值 4/7 ⇒ 11.52 / 11.16
+	if got, ok := s.sellLinePrice(uid, "830799.BJ", store.SignalKindSellTP, pos, "20261203"); !ok || !almostEq(got, 11.52) {
+		t.Fatalf("止盈(北交所) = %v ok=%v，期望 11.52", got, ok)
 	}
-	if got, ok := s.sellLinePrice(uid, "830799.BJ", store.SignalKindSellTPClear, pos, "20261203"); !ok || !almostEq(got, 10.56) {
-		t.Fatalf("清剩余(北交所) = %v ok=%v，期望 10.56", got, ok)
+	if got, ok := s.sellLinePrice(uid, "830799.BJ", store.SignalKindSellTPClear, pos, "20261203"); !ok || !almostEq(got, 11.16) {
+		t.Fatalf("清剩余(北交所) = %v ok=%v，期望 11.16", got, ok)
 	}
 	// 手动仓：阶梯整条不参与 ⇒ 弃权
 	if _, ok := s.sellLinePrice(uid, "600000.SH", store.SignalKindSellTP, pos, "20261203"); ok {
@@ -230,13 +236,14 @@ func TestFillSignalAttributionSellLine(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("seed position: %v", err)
 	}
+	// §14.1：真实烘参 tp_pct 恒为 null ⇒ 止盈线走峰值回撤 4% = 12 × 0.96 = 11.52。
 	writeCarrierPlan(t, dir, uid, `{"params":{"tp_plan":{"20261203":{
-		"600519":{"strategy":"dragon","open_price":10,"peak":12,"tp_pct":15,"stage":0,"manual":false}
+		"600519":{"strategy":"dragon","open_price":10,"peak":12,"tp_pct":null,"stage":0,"manual":false}
 	}}}}`)
 	price, source, label, kind := s.fillSignalAttribution(db, uid, "", "600519.SH",
 		"sell:600519.SH:止盈:20261203", "2026-12-03 13:00:00")
-	if !almostEq(price, 11.5) || source != store.SignalPriceLine {
-		t.Fatalf("price=%v source=%q，期望 11.5/line", price, source)
+	if !almostEq(price, 11.52) || source != store.SignalPriceLine {
+		t.Fatalf("price=%v source=%q，期望 11.52/line", price, source)
 	}
 	if kind != store.SignalKindSellTP {
 		t.Fatalf("kind=%q，期望 sell_tp", kind)

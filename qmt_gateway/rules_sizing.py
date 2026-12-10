@@ -259,8 +259,10 @@ SIZING_DEFAULTS = {
     "per_trade_default_hi": 0.30,
     "per_trade_hard_max": 0.50,
     # -- money caps ANDed with the sizing caps (local_executor rule layer) --
-    "min_cash_reserve": 1000.0,
-    "order_amount_cap": 20000.0,
+    # 2026-12-10 CLOUD-BOX-UNIFY ITEM-5: cash buffer zeroed (the guard is a plain
+    # subtraction, so 0 means no buffer).
+    "min_cash_reserve": 0.0,
+    "order_amount_cap": 0.0,
     # daily_buy_cap: true source = live_rules_snapshot#configs.qmt.daily_budget_amount
     # (owner ruling 2026-11-09 15:15, commit fa6939b: align the carrier cap with
     # the live account value). Semantics: a day-cumulative-buy MONEY gate, not a
@@ -270,7 +272,7 @@ SIZING_DEFAULTS = {
     # key); this table is only a declared catalog. The Go-factory comparison
     # covers MAPPED rows only; this key is reconciled hard against the snapshot
     # by scripts/sync_live_rules.py (reason=daily_buy_cap_mismatch).
-    "daily_buy_cap": 150000.0,
+    "daily_buy_cap": 0.0,
     # Go: config.QMTConfig.EffectiveMinOrderAmount (factory 10000). This table is a DECLARED
     # catalog, never a runtime fallback (_sz_p raises on a missing key) -- and scripts/
     # derive_carrier_params.py --check compares its Go-mapped rows against the Go factory
@@ -1688,8 +1690,12 @@ def buy_size_caps(params, ctx):
     daily quota, per-trade share and target room are ANDed -- min, never a
     product (qmt_gateway/local_executor.py rule_buy_amount,
     internal/ordbudget/ordbudget.go:141-322)."""
+    # A 0/negative per-order cap is switched OFF: None drops it from the min()
+    # instead of collapsing every order to zero. A missing reading (None) is the
+    # same thing as "no cap", never a TypeError.
+    _oac = _sz_num(_sz_p(params, "order_amount_cap"))
     caps = {
-        "order_amount_cap": _sz_num(_sz_p(params, "order_amount_cap")),
+        "order_amount_cap": (_oac if _oac is not None and _oac > SZ_ABSTAIN else None),
         "daily_remaining": None,
         "cash": None,
         "per_trade": None,
@@ -1718,8 +1724,9 @@ def buy_size_caps(params, ctx):
     if cash is not None:
         caps["cash"] = cash - _sz_p(params, "min_cash_reserve")
     spent = _sz_read(ctx, "daily_buy_total")
-    if spent is not None:
-        caps["daily_remaining"] = _sz_p(params, "daily_buy_cap") - spent
+    _dbc = _sz_num(_sz_p(params, "daily_buy_cap"))
+    if spent is not None and _dbc is not None and _dbc > SZ_ABSTAIN:
+        caps["daily_remaining"] = _dbc - spent
     sized = target_position(params, ctx)
     if sized is not None:
         caps["per_trade"] = sized["per_trade_amount"]

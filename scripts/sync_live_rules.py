@@ -52,26 +52,25 @@ SECTIONS = (
 # ---------------------------------------------------------------------------
 PROJECTIONS = (
     {"path": "qmt.max_signal_vwap_premium_pct", "key": "max_signal_vwap_premium_pct", "expect": 5},
-    {"path": "qmt.max_positions", "key": "max_positions", "expect": 6},
-    {"path": "qmt.risk_gate.day_loss_limit_pct", "key": "day_loss_limit_pct", "expect": 3.5},
+    {"path": "qmt.max_positions", "key": "max_positions", "expect": 0},
+    {"path": "qmt.risk_gate.day_loss_limit_pct", "key": "day_loss_limit_pct", "expect": 0},
     {"path": "qmt.min_order_amount", "key": "min_order_amount", "expect": 10000},
-    # Q4（owner 10:45）：单票 35% 覆盖账号 25%，差异登记在案。
+    # Q4（owner 10:45）：单票 35%，账号值 2026-12-10 已改为 35（§4.5 集中度统一），
+    # 投影恢复为恒等，不再需要 owner override。
     {"path": "qmt.risk_gate.single_stock_value_pct", "key": "single_stock_cap_pct",
-     "expect": 25, "override": 35},
+     "expect": 35},
     {"path": "qmt.risk_gate.sector_value_pct", "key": "industry_cap_pct", "expect": 35},
     {"path": "qmt.risk_gate.concept_value_pct", "key": "cluster_cap_pct", "expect": 35},
     # Q4：日额随动态仓位 room，daily_budget_amount 仅作绝对上限旁证留痕。
-    {"path": "qmt.daily_budget_amount", "key": "daily_buy_cap", "expect": 150000},
+    {"path": "qmt.daily_budget_amount", "key": "daily_buy_cap", "expect": 0},
     # Q2′（owner 10:45）：恢复 Go 出厂全套动态仓位公式（账号 sizing.enabled=false
     # 是账号里未配置全 0 的表现，不是"要关"的裁决；最终裁决以 §3.0 为准）。
     {"path": "sizing.enabled", "key": "sizing_enabled", "expect": False, "override": True},
 )
 
 # owner 覆盖的登记账（随 params 烘入载体，审计可见，不许静默改）。
+# 2026-12-10 §4.5：single_stock_cap_pct 的 Q4 覆盖已随账号值改 35 而消除，登记撤除。
 PROJECTION_OVERRIDES = {
-    "single_stock_cap_pct": {
-        "account_value": 25, "value": 35,
-        "source": "owner 2026-11-10 10:45 Q4 (PLAN 3.0)"},
     "sizing_enabled": {
         "account_value": False, "value": True,
         "source": "owner 2026-11-10 10:45 Q2' (PLAN 3.0)"},

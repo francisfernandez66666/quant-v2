@@ -412,8 +412,8 @@ func TestTConfigDefaultsUnset(t *testing.T) {
 		wants["intradaycap"] != defaultTIntradayCapPct || wants["spread"] != defaultTMinSpreadPct {
 		t.Fatalf("未配置时的默认值与方案 §8.8 不符：%v", wants)
 	}
-	if wants["intradaycap"] != 50 {
-		t.Fatalf("单票 T 帽默认应已提到 50（owner 裁决留 50~70%% 底仓），got %.0f", wants["intradaycap"])
+	if wants["intradaycap"] != 30 {
+		t.Fatalf("§ITEM-2（owner 2026-12-10）：T 战略仓上限默认 30（夹 [25,50] 不变），got %.0f", wants["intradaycap"])
 	}
 	if wants["spread"] != 2.0 {
 		t.Fatalf("配对价差默认应已提到 2.0（日内 2%% 及以上才做 T），got %.1f", wants["spread"])

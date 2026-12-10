@@ -636,20 +636,23 @@ func filterEntryAdviceByTactics(list []PositionAdvice, pol signalctl.Policy) ([]
 }
 
 // execLogsFromReal 把实盘持仓映射为 ExecLog 视图（SignalID 用 ts_code 保持稳定，供 RaiseHighest）。
-// 方向固定做多；止盈/止损阈值取统一纪律 DisciplineConfig（默认止盈+15/止损-7），使实盘走
-// CheckPositionAlerts 与模拟盘同口径严格执行（此前留 0 → 0 阈值跳过止盈止损，仅跌幅提醒生效）。
+// 方向固定做多；止盈/止损阈值取统一纪律 DisciplineConfig（**止盈默认 0＝已关闭**、止损 -7），使实盘走
+// CheckPositionAlerts 与模拟盘同口径严格执行。
 // English: maps real positions onto an ExecLog view (SignalID stable via ts_code for RaiseHighest).
-// Direction is fixed to 做多; TP/SL thresholds come from the unified DisciplineConfig (default +15 / −7)
-// so the live CheckPositionAlerts enforces the same lines as paper (previously left 0 → TP/SL skipped).
+// Direction is fixed to 做多; TP/SL thresholds come from the unified DisciplineConfig
+// (TP default 0 = disabled, SL −7) so the live CheckPositionAlerts enforces the same lines as paper.
+//
+// §14.1（2026-12-10 取消固定止盈）：这里**不许再写 `if tp <= 0 { tp = 15 }` 回落**——那是方案点名的
+// 三处之外的第 4 处消费点。ExecLog.TakeProfitPct 被 combat_agent.CheckPositionAlerts 以
+// `pos.TakeProfitPct > 0 && pnl >= effTP` 消费，回落 15 会让「止盈关闭」在实盘提醒侧失效。
+// 0 一律透传，下游 >0 判据自然把这条线关掉；止损的兜底保留（止损不是本轮要关的腿）。
 func execLogsFromReal(positions []store.RealPosition, disc config.DisciplineConfig) []report.ExecLog {
 	sl := disc.StopLossPct
 	if sl <= 0 {
 		sl = 7 // 与 DefaultDisciplineConfig 同口径兜底（旧配置未设；2026-12-01 由 6 改档）
 	}
+	// 止盈 0＝关闭：原样透传，绝不回落出厂 15（§14.1）。
 	tp := disc.TakeProfitPct
-	if tp <= 0 {
-		tp = 15
-	}
 	logs := make([]report.ExecLog, 0, len(positions))
 	for _, p := range positions {
 		if p.Qty <= 0 {

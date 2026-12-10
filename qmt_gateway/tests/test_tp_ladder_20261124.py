@@ -163,33 +163,35 @@ class TakeProfitLadderTest(unittest.TestCase):
             params, ctx(last_price=9.5, position_cost=10.0, tp_pct=None, tp_peak=9.6)))
 
     def test_board_width_tables(self):
-        """10cm 4/7, 20cm 6/10, 30cm 7/12 (owner 2026-12-01) — BSE wins over the wide table."""
+        """§14.2 (2026-12-10): peak-retrace bands are flat 4/7 across every board width.
+
+        The 20cm/30cm keys still exist and `_tp_thresholds` still looks them up per board,
+        but they now carry the same values as the 10cm main board.
+        """
         params = self.mod.PARAMS
         self.assertEqual(
             (params["tp_trail_half_retr_pct"], params["tp_trail_clear_retr_pct"]), (4, 7))
         self.assertEqual(
-            (params["tp_trail_half_retr_pct_20cm"], params["tp_trail_clear_retr_pct_20cm"]), (6, 10))
+            (params["tp_trail_half_retr_pct_20cm"], params["tp_trail_clear_retr_pct_20cm"]), (4, 7))
         self.assertEqual(
-            (params["tp_trail_half_retr_pct_30cm"], params["tp_trail_clear_retr_pct_30cm"]), (7, 12))
-        for symbol in (SYM_20CM,):
+            (params["tp_trail_half_retr_pct_30cm"], params["tp_trail_clear_retr_pct_30cm"]), (4, 7))
+        for symbol in (SYM_20CM, SYM_30CM, SYM_BJ92):
             self.assertEqual(self.mod._tp_thresholds(params, symbol),
-                             {"half": 6, "clear": 10}, symbol)
-        for symbol in (SYM_30CM, SYM_BJ92):
-            self.assertEqual(self.mod._tp_thresholds(params, symbol),
-                             {"half": 7, "clear": 12}, symbol)
+                             {"half": 4, "clear": 7}, symbol)
         self.assertEqual(self.mod._tp_thresholds(params, SYM), {"half": 4, "clear": 7})
 
     def test_twenty_centimeter_clear_line(self):
         params = self.mod.PARAMS
-        # D1 2026-11-25：清仓腿只在**浮盈**时接管。20cm 的 10% 回撤必须落在一个
-        # 仍浮盈的价位上（成本 10、峰值 12 = +20%），否则测到的是 -4%/-7% 阶梯。
+        # D1 2026-11-25：清仓腿只在**浮盈**时接管。§14.2（2026-12-10）起回撤档全板宽平铺
+        # 4/7（20cm 由 6/10 收成与主板同值），所以这里的 7% 必须落在一个仍浮盈的价位上
+        # （成本 10、峰值 12 = +20%），否则测到的是 -4%/-7% 阶梯。
         base = dict(symbol=SYM_20CM, tp_pct=None, position_cost=10.0, tp_peak=12.0,
                     tp_stage=params["tp_stage_half"])
-        # (12.0-10.9)/12.0 = 9.17% < 10% -> hold
+        # (12.0-11.2)/12.0 = 6.67% < 7% -> hold
         self.assertIsNone(self.mod.rule_take_profit_clear(
-            params, ctx(last_price=10.9, **base)))
-        # (12.0-10.7)/12.0 = 10.83% >= 10% -> clear (still +7.0% in the money)
-        hit = self.mod.rule_take_profit_clear(params, ctx(last_price=10.7, **base))
+            params, ctx(last_price=11.2, **base)))
+        # (12.0-11.1)/12.0 = 7.5% >= 7% -> clear (still +11.0% in the money)
+        hit = self.mod.rule_take_profit_clear(params, ctx(last_price=11.1, **base))
         self.assertEqual(hit["kind"], "take_profit_clear")
         self.assertEqual(hit["qty"], 1000)
 

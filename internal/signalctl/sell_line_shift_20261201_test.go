@@ -29,14 +29,19 @@ import (
 )
 
 // shiftOf 用出厂纪律算一条持仓的信号位移（同包测试特权：直接调纯函数）。
+// §14.1（2026-12-10）起出厂止盈默认 0（关闭）；位移表仍按「显式 15% 止盈」考核，
+// 因为那张表描述的是有固定止盈点时的挪线行为，关闭态另有断言。
 func shiftOf(dir int) lineShift {
-	return signalLineShift(dir, sellParamsOf(config.DefaultDisciplineConfig()))
+	cfg := config.DefaultDisciplineConfig()
+	cfg.TakeProfitPct = 15
+	return signalLineShift(dir, sellParamsOf(cfg))
 }
 
 // TestSellLineShiftNoSignalIsByteIdentical dir=0 必须与出厂档**逐字段**一致：
 // 无信号轮次的行为一个字节都不许变（这是位移上线的基准态反证锁）。
 func TestSellLineShiftNoSignalIsByteIdentical(t *testing.T) {
 	cfg := config.DefaultDisciplineConfig()
+	cfg.TakeProfitPct = 15 // §14.1 出厂止盈默认 0；本条考核的是「有显式止盈点」时的基准态
 	sh := signalLineShift(0, sellParamsOf(cfg))
 	if sh.Dir != 0 || sh.Capped || sh.Reduced {
 		t.Fatalf("无信号不该有方向/封顶/兜底标记，得 %+v", sh)

@@ -388,8 +388,13 @@ class TestFactorComposite(unittest.TestCase):
         """现金不够 / 日额度用完：判定成立也不出单（cap 与打分是两道独立的闸）。"""
         table = params(factor_rules=[mom_rule()])
         self.assertIsNone(rf.rule_factor_composite(table, ctx(available_cash=500.0)))
-        spent = float(params()["daily_buy_cap"])
-        self.assertIsNone(rf.rule_factor_composite(table, ctx(daily_buy_total=spent)))
+        # 出厂 daily_buy_cap 已归零（0＝关，ITEM-6），日额度语义要用显式帽验。
+        capped = params(factor_rules=[mom_rule()], daily_buy_cap=100000.0)
+        self.assertIsNone(
+            rf.rule_factor_composite(capped, ctx(daily_buy_total=100000.0)))
+        # 0＝关：同样"用完"的日总额不再挡住出单。
+        self.assertIsNotNone(
+            rf.rule_factor_composite(table, ctx(daily_buy_total=1e9)))
 
     def test_signal_without_a_baked_code_declines(self):
         """没登记短码 = 这台机器没法幂等，宁可不发（短码是去重的唯一凭据）。"""

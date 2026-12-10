@@ -40,6 +40,7 @@ import (
 	"strings"
 
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/strategy"
 )
 
 // N 形评分各维度满分常量。
@@ -71,7 +72,9 @@ const (
 
 // emotionHardBlock 情绪硬闸：标记不可操作的周期阶段。
 // "衰退"阶段禁止任何开仓操作。（Emotion hard-block: "衰退" (recession) forbids any position opening.）
-var emotionHardBlock = map[string]bool{"衰退": true}
+// §CLOUD-BOX-UNIFY ITEM-10：字样取自 knobs.go 的 nsPhaseRecession（载体要靠烘参拿同一批词，
+// 这里若再写一遍中文字面量，就成了"载体一份、Go 一份"的第二本账）。
+var emotionHardBlock = map[string]bool{nsPhaseRecession: true}
 
 // PriorityResult 时间优先级计算结果。
 // 根据当前时间、D1分数、是否龙头、情绪周期计算优先级。
@@ -103,21 +106,23 @@ func priorityOf(t int, d1 float64, isLeader bool, emotion string) PriorityResult
 		return PriorityResult{-1, "mute", false}
 	}
 	if t >= t915 && t < t920 {
-		return PriorityResult{70, "observe", false}
+		return PriorityResult{nsPrioPreAuctionScore, "observe", false}
 	}
 
 	var base int
 	switch {
 	case t >= t920 && t < t1000:
-		base = 100
+		base = nsPrioGoldScore
 	case t >= t1000 && t <= t1130:
-		mins := float64(t/100*60 + t%100 - 600) // 10:00起分钟数（Minutes since 10:00）
-		blocks := math.Floor(mins / 30.0)
-		base = int(90.0 - 5.0*blocks)
+		// 10:00 起分钟数（Minutes since 10:00）
+		mins := float64(t/100*60 + t%100 - (nsPrioAMBaseHHMM/100*60 + nsPrioAMBaseHHMM%100))
+		blocks := math.Floor(mins / nsPrioBlockMinutes)
+		base = int(nsPrioBaseScore - nsPrioAMStep*blocks)
 	case t >= t1300 && t <= t1500:
-		mins := float64(t/100*60 + t%100 - 780) // 13:00起分钟数（Minutes since 13:00）
-		blocks := math.Floor(mins / 30.0)
-		base = int(90.0 - 7.5*blocks)
+		// 13:00 起分钟数（Minutes since 13:00）
+		mins := float64(t/100*60 + t%100 - (nsPrioPMBaseHHMM/100*60 + nsPrioPMBaseHHMM%100))
+		blocks := math.Floor(mins / nsPrioBlockMinutes)
+		base = int(nsPrioBaseScore - nsPrioPMStep*blocks)
 	default:
 		base = 0
 	}
@@ -127,10 +132,10 @@ func priorityOf(t int, d1 float64, isLeader bool, emotion string) PriorityResult
 	}
 
 	switch emotion {
-	case "退潮":
-		base = maxInt(10, base-30)
-	case "高潮":
-		base = maxInt(20, base-20)
+	case nsPhaseRetreat:
+		base = maxInt(nsPrioRetreatFloor, base-nsPrioRetreatCut)
+	case nsPhaseClimax:
+		base = maxInt(nsPrioClimaxFloor, base-nsPrioClimaxCut)
 	}
 	if emotionHardBlock[emotion] {
 		return PriorityResult{-1, "mute", false}
@@ -362,16 +367,16 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 	// "无特定事件"之类的占位低分仍触发左侧买入/提醒。
 	// English: left-breakout requires a valid D1 event score along with the price/volume shape, so a
 	// placeholder low/zero D1 never fires the left-buy reminder.
-	if res.D1Event > 0 && ib.CurPrice > ib.PrevHigh*1.005 && ib.CumVol > 0 && ib.PrevClose > 0 {
+	if res.D1Event > 0 && ib.CurPrice > ib.PrevHigh*nsLeftPrevHighMult && ib.CumVol > 0 && ib.PrevClose > 0 {
 		// 量比 = 当日累计成交量(手) / 近20日日均成交量(手)。
 		// ib.CumVol 已为手，ib.AvgDailyVol 为股，需统一为手后比较。
 		// English: volume ratio = today's cumulative volume (lots) / 20-day average daily volume (lots).
 		// ib.CumVol is already in lots; ib.AvgDailyVol is in shares, so convert to lots before comparing.
 		volRatio := 0.0
 		if ib.AvgDailyVol > 0 {
-			volRatio = ib.CumVol / (ib.AvgDailyVol / 100)
+			volRatio = ib.CumVol / (ib.AvgDailyVol / nsSharesPerLot)
 		}
-		if volRatio >= 1.8 {
+		if volRatio >= nsLeftVolRatio {
 			res.LeftSignal = true
 		}
 	}
@@ -442,36 +447,36 @@ func (s *LeftSideScorer) calcD1(ctx *Ctx) (float64, []string, bool) {
 func (s *LeftSideScorer) calcD2(wa *WaveA, ib *IntradayB) float64 {
 	score := 0.0
 	switch {
-	case ib.AuctionChgPct >= 1.5 && ib.AuctionChgPct <= 5.0:
-		score += 15.0
-	case ib.AuctionChgPct > 5.0:
-		score += 10.0
+	case ib.AuctionChgPct >= nsAuctionBestLo && ib.AuctionChgPct <= nsAuctionBestHi:
+		score += nsAuctionBestScore
+	case ib.AuctionChgPct > nsAuctionBestHi:
+		score += nsAuctionHighScore
 	case ib.AuctionChgPct < 0:
-		score += 2.0
+		score += nsAuctionLowScore
 	}
 	// D2b: 量比 = CumVol / (AvgDailyVol × 时间进度)（Volume ratio = CumVol / (AvgDailyVol × time progress)）
 	if ib.AvgDailyVol > 0 && ib.CumVol > 0 {
-		mins := float64(ib.TTime/100*60 + ib.TTime%100 - 570)
+		mins := float64(ib.TTime/100*60 + ib.TTime%100 - nsSessionOpenHHMM)
 		if mins < 0 {
 			mins = 0
 		}
-		timeRatio := mins / 330.0
-		if timeRatio < 0.1 {
-			timeRatio = 0.1
+		timeRatio := mins / nsSessionMinutes
+		if timeRatio < nsTimeFloorRatio {
+			timeRatio = nsTimeFloorRatio
 		}
 		ratio := safeDiv(ib.CumVol, ib.AvgDailyVol*timeRatio)
 		switch {
-		case ratio >= 1.8 && ratio <= 3.0:
-			score += 8.0
-		case ratio > 3.0:
-			score += 3.0
-		case ratio >= 1.2 && ratio < 1.8:
-			score += 4.0
+		case ratio >= nsVolHi && ratio <= nsVolCap:
+			score += nsVolHiScore
+		case ratio > nsVolCap:
+			score += nsVolOverScore
+		case ratio >= nsVolLo && ratio < nsVolHi:
+			score += nsVolLoScore
 		}
 	}
 	stockChg := safeDiv(ib.CurPrice, ib.PrevClose) - 1
 	excess := stockChg - ib.BenchCurChg
-	score += math.Min(7.0, math.Max(0.0, excess/0.03*7.0))
+	score += math.Min(nsExcessMaxScore, math.Max(0.0, excess/(nsExcessFullPct/strategy.ScoreScale)*nsExcessMaxScore))
 	return math.Min(score, MaxD2)
 }
 
@@ -497,14 +502,14 @@ func (s *LeftSideScorer) calcD2(wa *WaveA, ib *IntradayB) float64 {
 func (s *LeftSideScorer) calcD3(wa *WaveA, ib *IntradayB, ctx *Ctx) float64 {
 	if ctx.StockPE > 0 {
 		// 有 PE 数据：估值越低回撤容忍度越高（<15 满配，≥50 归零）
-		if ctx.StockPE < 15 {
-			return MaxD3
+		if ctx.StockPE < nsPELow {
+			return MaxD3 * nsPELowRatio
 		}
-		if ctx.StockPE < 30 {
-			return MaxD3 * 0.5
+		if ctx.StockPE < nsPEMid {
+			return MaxD3 * nsPEMidRatio
 		}
-		if ctx.StockPE < 50 {
-			return MaxD3 * 0.25
+		if ctx.StockPE < nsPEHigh {
+			return MaxD3 * nsPEHighRatio
 		}
 		return 0
 	}
@@ -515,12 +520,12 @@ func (s *LeftSideScorer) calcD3(wa *WaveA, ib *IntradayB, ctx *Ctx) float64 {
 	}
 	depth := safeDiv(wa.AHigh-ib.CurPrice, span)
 	switch {
-	case depth >= 0.382 && depth <= 0.618:
-		return MaxD3 * 0.6 // 回调到 0.382~0.618 黄金分割区
-	case depth >= 0.2 && depth < 0.382:
-		return MaxD3 * 0.8 // 浅回调 0.2~0.382：蓄势充分
-	case depth > 0.618 && depth <= 1.0:
-		return MaxD3 * 0.4 // 深回调 0.618~1.0：分歧加大
+	case depth >= nsFibBestLo && depth <= nsFibBestHi:
+		return MaxD3 * nsFibBestRatio // 回调到 0.382~0.618 黄金分割区
+	case depth >= nsFibShallowLo && depth < nsFibBestLo:
+		return MaxD3 * nsFibShallowRatio // 浅回调 0.2~0.382：蓄势充分
+	case depth > nsFibBestHi && depth <= nsFibDeepHi:
+		return MaxD3 * nsFibDeepRatio // 深回调 0.618~1.0：分歧加大
 	default:
 		return 0
 	}
@@ -546,27 +551,27 @@ func (s *LeftSideScorer) calcD4(ib *IntradayB, avgVol float64) float64 {
 	score := 0.0
 	// MACD水上: DIF > DEA AND DIF > 0（MACD above zero line: DIF > DEA and DIF > 0）
 	if ib.MinuteMACDDIF > ib.MinuteMACDDEA && ib.MinuteMACDDIF > 0 {
-		score += 5.0
+		score += nsMACDScore
 	}
 	// 量能放大: 当日累计量 > 20日均量 × 1.5 (按时间比例折算)（Volume expansion: cumulative volume > 20-day avg ×1.5, scaled by time progress）
 	if ib.CumVol > 0 && avgVol > 0 {
 		// 当天时间进度 (从9:30开始到15:00 = 330分钟)（Time progress from 9:30 to 15:00 = 330 minutes）
-		mins := float64(ib.TTime/100*60 + ib.TTime%100 - 570) // 570=9:30（570 = 9:30）
+		mins := float64(ib.TTime/100*60 + ib.TTime%100 - nsSessionOpenHHMM) // 570=9:30（570 = 9:30）
 		// 时间进度归一：先把分钟数夹在 [0,330]（盘前与收盘后的数据不让进度为负或超过全天），
 		// 再给进度设 10% 下限，避免开盘瞬间期望量太小、把普通成交误判成放量。
 		if mins < 0 {
 			mins = 0
 		}
-		if mins > 330 {
-			mins = 330
+		if mins > nsSessionMinutes {
+			mins = nsSessionMinutes
 		}
-		timeRatio := mins / 330.0
-		if timeRatio < 0.1 {
-			timeRatio = 0.1
+		timeRatio := mins / nsSessionMinutes
+		if timeRatio < nsTimeFloorRatio {
+			timeRatio = nsTimeFloorRatio
 		}
 		expectedVol := avgVol * timeRatio
-		if ib.CumVol > expectedVol*1.5 {
-			score += 5.0
+		if ib.CumVol > expectedVol*nsVolConfirmMult {
+			score += nsVolConfirmScore
 		}
 	}
 	return math.Min(score, MaxD4)
@@ -632,27 +637,27 @@ func d1desc(tags []string) string {
 func d2desc(wa *WaveA, ib *IntradayB, score float64) string {
 	var parts []string
 	// 竞价强度档位（Auction strength tier）
-	if ib.AuctionChgPct >= 1.5 && ib.AuctionChgPct <= 5 {
+	if ib.AuctionChgPct >= nsAuctionBestLo && ib.AuctionChgPct <= nsAuctionBestHi {
 		parts = append(parts, "竞价强")
-	} else if ib.AuctionChgPct > 5 {
+	} else if ib.AuctionChgPct > nsAuctionBestHi {
 		parts = append(parts, "竞价过强")
 	} else if ib.AuctionChgPct < 0 {
 		parts = append(parts, "竞价弱")
 	}
 	// 量比档位（与 calcD2 同一时间进度口径）（Volume-ratio tier, same time-progress basis as calcD2）
 	if ib.AvgDailyVol > 0 && ib.CumVol > 0 {
-		mins := float64(ib.TTime/100*60 + ib.TTime%100 - 570)
+		mins := float64(ib.TTime/100*60 + ib.TTime%100 - nsSessionOpenHHMM)
 		if mins < 0 {
 			mins = 0
 		}
-		timeRatio := mins / 330.0
-		if timeRatio < 0.1 {
-			timeRatio = 0.1
+		timeRatio := mins / nsSessionMinutes
+		if timeRatio < nsTimeFloorRatio {
+			timeRatio = nsTimeFloorRatio
 		}
 		ratio := safeDiv(ib.CumVol, ib.AvgDailyVol*timeRatio)
-		if ratio >= 1.8 {
+		if ratio >= nsVolHi {
 			parts = append(parts, "放量")
-		} else if ratio >= 1.2 {
+		} else if ratio >= nsVolLo {
 			parts = append(parts, "量平")
 		} else {
 			parts = append(parts, "缩量")
@@ -676,11 +681,11 @@ func d2desc(wa *WaveA, ib *IntradayB, score float64) string {
 func d3desc(wa *WaveA, ib *IntradayB, ctx *Ctx, score float64) string {
 	// PE 估值档位（PE valuation band）
 	if ctx.StockPE > 0 {
-		if ctx.StockPE < 15 {
+		if ctx.StockPE < nsPELow {
 			return "PE低估"
-		} else if ctx.StockPE < 30 {
+		} else if ctx.StockPE < nsPEMid {
 			return "PE合理偏低"
-		} else if ctx.StockPE < 50 {
+		} else if ctx.StockPE < nsPEHigh {
 			return "PE中性"
 		}
 		return "PE高估"
@@ -691,11 +696,11 @@ func d3desc(wa *WaveA, ib *IntradayB, ctx *Ctx, score float64) string {
 	}
 	depth := safeDiv(wa.AHigh-ib.CurPrice, span)
 	switch {
-	case depth >= 0.382 && depth <= 0.618:
+	case depth >= nsFibBestLo && depth <= nsFibBestHi:
 		return "黄金回撤区"
-	case depth >= 0.2 && depth < 0.382:
+	case depth >= nsFibShallowLo && depth < nsFibBestLo:
 		return "浅回调"
-	case depth > 0.618 && depth <= 1.0:
+	case depth > nsFibBestHi && depth <= nsFibDeepHi:
 		return "深回调"
 	}
 	return fmt.Sprintf("回撤%.0f分", score)
@@ -711,19 +716,19 @@ func d4desc(ib *IntradayB, avgVol float64, score float64) string {
 	}
 	// 量能对比（与 calcD4 同一时间进度折算口径）（Volume comparison, same time-progress basis as calcD4）
 	if ib.CumVol > 0 && avgVol > 0 {
-		mins := float64(ib.TTime/100*60 + ib.TTime%100 - 570)
+		mins := float64(ib.TTime/100*60 + ib.TTime%100 - nsSessionOpenHHMM)
 		if mins < 0 {
 			mins = 0
 		}
-		if mins > 330 {
-			mins = 330
+		if mins > nsSessionMinutes {
+			mins = nsSessionMinutes
 		}
-		timeRatio := mins / 330.0
-		if timeRatio < 0.1 {
-			timeRatio = 0.1
+		timeRatio := mins / nsSessionMinutes
+		if timeRatio < nsTimeFloorRatio {
+			timeRatio = nsTimeFloorRatio
 		}
 		expectedVol := avgVol * timeRatio
-		if ib.CumVol > expectedVol*1.5 {
+		if ib.CumVol > expectedVol*nsVolConfirmMult {
 			parts = append(parts, "增量资金")
 		} else {
 			parts = append(parts, "量能平平")

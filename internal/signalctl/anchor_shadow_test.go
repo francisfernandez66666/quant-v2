@@ -22,9 +22,10 @@ import (
 )
 
 // TestCompareAnchorShiftedBasis 高位加仓的标准形态：成本 15.05 / 锚点 10.05 / 高点 14 / 现价 14。
-// 默认纪律 sl=7 tp=15 pb=7 dm=2（2026-12-01 改档）⇒
+// 默认纪律 sl=7 **tp=0（§14.1 固定止盈关闭）** pb=7 dm=2（2026-12-01 改档 + 2026-12-10 关止盈）⇒
 //   - 止损价 13.997（成本）vs 9.347（锚点）：切硬会把止损线整体下移 4.65 元；
-//   - 判线 成本口径 −7.64% 触止损 vs 锚点口径 +38.3% 止盈 ⇒ LineChanged（行为真的会变）；
+//   - 判线 成本口径 −7.64% 触止损 vs 锚点口径 +38.3%（**盈利但固定止盈已关闭、回撤不足 7% ⇒ 未触线**）
+//     ⇒ LineChanged（行为真的会变：成本口径要卖、锚点口径不动）；
 //   - 移动止盈资格：high>cost 为假（今天资格被抹掉）、high>anchor 为真（裁决二买回资格）。
 func TestCompareAnchorShiftedBasis(t *testing.T) {
 	in := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 13.9}
@@ -41,8 +42,9 @@ func TestCompareAnchorShiftedBasis(t *testing.T) {
 	if row.LineByCost != SellLineStopLoss.String() {
 		t.Fatalf("成本口径应判止损线, got %q", row.LineByCost)
 	}
-	if row.LineByAnchor != SellLineTakeProfit.String() {
-		t.Fatalf("锚点口径应判止盈线, got %q", row.LineByAnchor)
+	// §14.1：止盈点关闭后，锚点口径 +38.3% 不再落止盈线；回撤仅 0.7% 也不够移动止盈 ⇒ 未触线。
+	if row.LineByAnchor != SellLineNone.String() {
+		t.Fatalf("锚点口径 +38.3%% 在止盈关闭后应判未触线, got %q", row.LineByAnchor)
 	}
 	if !row.LineChanged {
 		t.Fatal("判线两侧不同必须记 LineChanged（这张表的存在理由）")
@@ -54,7 +56,9 @@ func TestCompareAnchorShiftedBasis(t *testing.T) {
 		t.Fatal("裁决二买回的正是这一格资格（high > 首买锚点）")
 	}
 	// 阈值随行带出：读表的人不必再去猜这轮用的是哪套纪律
-	if row.StopLossPct != 7 || row.TakeProfitPct != 15 || row.PullbackPct != 7 || row.DeepMult != 2 {
+	// （§14.1：止盈出厂 0＝关闭，这里必须如实回显 0，不许显示一个假的 15；
+	//   §CLOUD-BOX-UNIFY ITEM-8：深破倍数出厂 0＝该腿取消，同样如实回显 0）。
+	if row.StopLossPct != 7 || row.TakeProfitPct != 0 || row.PullbackPct != 7 || row.DeepMult != 0 {
 		t.Fatalf("阈值应取默认纪律, got sl=%v tp=%v pb=%v dm=%v", row.StopLossPct, row.TakeProfitPct, row.PullbackPct, row.DeepMult)
 	}
 }
@@ -163,8 +167,9 @@ func TestSellProbeIgnoresAnchorInW2(t *testing.T) {
 	if absDiff(dA.PnlPct, (14-15.05)/15.05*100) > 1e-9 {
 		t.Fatalf("处置单盈亏必须仍按成本口径（-7.0%%），得 %v", dA.PnlPct)
 	}
-	// 射程的第二维：换成锚点口径同一条输入会落到止盈线（+39.3%），W3 切硬时这里的 Line
-	// 必然变红——所以断言锁死"仍是止损"，而不只是"两腿相同"。
+	// 射程的第二维：换成锚点口径同一条输入会落在**未触线**（§14.1 固定止盈关闭后 +39.3% 不再是
+	// 止盈线、回撤 0% 也不触移动止盈），W3 切硬时这里的 Line 必然变红——所以断言锁死"仍是止损"，
+	// 而不只是"两腿相同"。
 	if dA.Line != SellLineStopLoss {
 		t.Fatalf("W2 内核判线必须停在成本口径的止损线，得 %v", dA.Line)
 	}

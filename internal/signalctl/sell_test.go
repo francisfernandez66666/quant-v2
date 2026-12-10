@@ -35,8 +35,17 @@ func freshBull(now time.Time) SignalFresh {
 }
 
 // judge 用默认纪律参数跑一轮裁决。
+// §14.1（2026-12-10）起出厂 TakeProfitPct=0（固定止盈默认关闭），而本文件的用例矩阵
+// 建立在「显式 15% 止盈」这套历史上仍然合法的配置之上（内核依旧尊重账号显式值），
+// 故夹具显式写回 15；测「关闭态」的用例请用空 Policy 单独写。
+//
+// §CLOUD-BOX-UNIFY ITEM-8（2026-12-10）：出厂 DeepStopMult 0＝深破腿取消。本文件多条用例
+// （TestSellDeepBreach*）测的是「深破升级/全平」这条**合法可选**行为，需显式写回 2 才复现；
+// 测「关闭态」的用例见 sell_deep_breach_off_20261210_test.go。
 func judge(c *Controller, code string, in SellInput, now time.Time) *SellDisposal {
-	return c.JudgeSell(ChannelLive, "u1", in, Policy{}, now)
+	return c.JudgeSell(ChannelLive, "u1", in, Policy{
+		Discipline: config.DisciplineConfig{TakeProfitPct: 15, DeepStopMult: 2},
+	}, now)
 }
 
 // sellStateOf 夹具直读 book 账本：只换访问方式（map 下标 → 账本读口），断言不变。

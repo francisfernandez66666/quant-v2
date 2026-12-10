@@ -39,6 +39,13 @@ const (
 	// 同一只票一天的买单次数上限（含第一次）。这是防"价格来回抖"的病态循环的硬底。
 	carrierBuyRetryMaxPerDay = 3
 
+	// §CLOUD-BOX-UNIFY ITEM-4（owner 2026-12-10）：单笔金额帽 order_amount_cap 归零之后
+	// （0＝关），"在途买单占款"从它身上解耦成独立的一枚数：预算里要为已发出但未成交的
+	// 买单预留多少元。旧代码拿 order_amount_cap 当占款估算，帽一关占款就一起消失，
+	// 同轮就会把同一笔钱再花一次。默认 30000 = 3× min_order_amount。
+	// English: money reserved for in-flight buys once the per-order cap is disabled.
+	carrierPendingReserveAmount = 30000.0
+
 	// §SELL-EXIT-20261208：观察窗按腿覆盖 + 回差复位。扁平标量，与 derive 的三元组兼容。
 	carrierSellConfirmResetBufferPct = 0.5
 	carrierSellConfirmRoundsStopLoss = 1
@@ -48,6 +55,25 @@ const (
 	carrierSellConfirmReboundClear   = 0.0
 	carrierSellConfirmRoundsReduce   = 2
 	carrierSellConfirmSecReduce      = 30.0
+
+	// §CLOUD-BOX-UNIFY ITEM-1（owner 2026-12-10）：把盒子的卖出观察窗从「轮次 + 秒」改成
+	// 与云端同一把尺——「持续命中分钟数」，并加一条抗插针硬上限。
+	//
+	// 为什么要换尺子：盒子一轮轮询间隔 6~45 秒不定，`2 轮 + 60 秒` 可能在 12 秒完成、也可能
+	// 拖到 90 秒，与云端 `ExitConfirmMin=15` 根本不可比（§2.2）。换分钟后两侧语义一致。
+	//
+	//   - 通用窗 `sell_confirm_window_min`=15：对齐云端 `ExitConfirmMin`；
+	//   - 止损分腿 `sell_confirm_window_min_stop_loss`=5：owner 裁定（既不首轮即出、也不拖 15 分钟）；
+	//   - 移动止盈分腿 30：真实 kind 是 `take_profit_clear`（"剩余跟峰值"那条腿），
+	//     **key 必须按真实 kind 名烘出** `sell_confirm_window_min_take_profit_clear`，
+	//     不能沿用旧 `_clear`（旧三键 `sell_confirm_{rounds,sec,rebound}_clear` 无任何腿查得到，
+	//     是导出死键，见 §2.1 陷阱）。常量名叫 Trail 只是 Go 侧的语义别名；
+	//   - 抗插针硬上限 `sell_confirm_window_cap_min`=30：首次命中起最多等 30 分钟，
+	//     期间无论是否反弹都放行（反弹只重置连续命中计时，不重置 first_hit_at）。
+	carrierSellConfirmWindowMin         = 15.0
+	carrierSellConfirmWindowMinStopLoss = 5.0
+	carrierSellConfirmWindowMinTrail    = 30.0
+	carrierSellConfirmWindowCapMin      = 30.0
 
 	// §SELL-EXIT-20261208：保护性腿"触发即成交"报价模式。hit 分支跳过成本地板，
 	// 否则跌破成本后挂单仍被抬到成本之上（2026-12-08 皇台酒业实证）。
@@ -101,6 +127,11 @@ func CarrierBuyRetryImprovePct() float64 { return carrierBuyRetryImprovePct }
 // English: hard cap on buy attempts per symbol per trading day.
 func CarrierBuyRetryMaxPerDay() int { return carrierBuyRetryMaxPerDay }
 
+// CarrierPendingReserveAmount 返回在途买单占款估算（元）；order_amount_cap 归零后
+// 占款不再借用单笔帽，改由这枚数独立表达。
+// English: money (CNY) reserved for in-flight buy orders until they fill or cancel.
+func CarrierPendingReserveAmount() float64 { return carrierPendingReserveAmount }
+
 // §TP-LADDER-20261124 两段式止盈阶梯的出厂值（owner 2026-11-24 九条裁决）。
 //
 // 口径：旧载体只有一条 `take_profit_ratio=1.05` 的**全平**腿，命中即清仓、不看战法、
@@ -136,15 +167,21 @@ const (
 	// 保留 3.0 是为了让"峰值站上成本 3 个点才武装"这条口径在参数文件里看得见，且将来若 D1
 	// 判据被放宽，它还会是一条独立的锁（写 0 就不会）。
 	carrierTPPeakArmPct = 3.0
-	// 10cm 主板：峰值回落 4% 卖一半、7% 清剩余（owner 2026-12-01 裁决：4/7）。
+	// §14.2（owner 2026-12-10）：峰值回撤三档**统一成 卖半 4% / 清剩余 7%**。
+	// 2026-12-01 的 4/6/7 与 7/10/12 两套板宽差异被取消——“卖半要快、清剩余稍远”这条
+	// 结构关系保留（4 < 7），但不再按 10cm/20cm/30cm 拉开。20cm/30cm 三键**保留**
+	// （载体 `_tp_thresholds` 仍按板宽查键、参数文件与烘参链路不动），只是值与主板相同；
+	// 这样回滚只需改回这六个数，不用重新接板宽识别。
+	// English: §14.2 unifies peak-retrace bands to 4/7 across all board widths; the
+	// 20cm/30cm keys remain (carrier still looks them up) but carry the same values.
 	carrierTPTrailHalfRetrPct  = 4.0
 	carrierTPTrailClearRetrPct = 7.0
-	// 20cm 创业板/科创板：owner 2026-12-01 裁决 6/10（等比拉开，清仓仍远于卖半）。
-	carrierTPTrailHalfRetrPct20  = 6.0
-	carrierTPTrailClearRetrPct20 = 10.0
-	// 30cm 北交所（4/8/92 段，复用载体既有的 t_bse_board_prefixes）：owner 2026-12-01 裁决 7/12。
-	carrierTPTrailHalfRetrPct30  = 7.0
-	carrierTPTrailClearRetrPct30 = 12.0
+	// 20cm 创业板/科创板：§14.2 起与主板同值（4/7）。
+	carrierTPTrailHalfRetrPct20  = 4.0
+	carrierTPTrailClearRetrPct20 = 7.0
+	// 30cm 北交所（4/8/92 段，复用载体既有的 t_bse_board_prefixes）：§14.2 起同值（4/7）。
+	carrierTPTrailHalfRetrPct30  = 4.0
+	carrierTPTrailClearRetrPct30 = 7.0
 	// 有战法止盈点的票：Stage 1 允许从峰值浮盈回吐这么多**百分点**才清（30→25）。
 	carrierTPGivebackPP = 5.0
 	// 裁决 7：当日已触发过止盈（TP/TT）的票，当天禁止再加仓/回买。
@@ -728,6 +765,23 @@ func CarrierSellConfirmRoundsReduce() int { return carrierSellConfirmRoundsReduc
 
 // CarrierSellConfirmSecReduce 减仓腿的最短等待秒数。
 func CarrierSellConfirmSecReduce() float64 { return carrierSellConfirmSecReduce }
+
+// CarrierSellConfirmWindowMin 观察窗的通用分钟数（§CLOUD-BOX-UNIFY ITEM-1，对齐云端 ExitConfirmMin）。
+// English: generic sell observation window in minutes (matches cloud ExitConfirmMin).
+func CarrierSellConfirmWindowMin() float64 { return carrierSellConfirmWindowMin }
+
+// CarrierSellConfirmWindowMinStopLoss 止损腿的分钟窗（owner 裁定 5 分钟：挡单根影线、又不拖太久）。
+// English: stop-loss leg observation window in minutes.
+func CarrierSellConfirmWindowMinStopLoss() float64 { return carrierSellConfirmWindowMinStopLoss }
+
+// CarrierSellConfirmWindowMinTrail 移动止盈（"剩余跟峰值"腿，真实 kind=take_profit_clear）的分钟窗 30。
+// 烘参键名必须是 `sell_confirm_window_min_take_profit_clear`（按真实 kind 名，不是 `_trail`/`_clear`）。
+// English: trailing take-profit (kind=take_profit_clear) observation window in minutes.
+func CarrierSellConfirmWindowMinTrail() float64 { return carrierSellConfirmWindowMinTrail }
+
+// CarrierSellConfirmWindowCapMin 抗插针硬上限（分钟）：首次命中起最多等这么久，期间不论反弹都放行。
+// English: hard anti-spike cap (minutes) on the sell observation window.
+func CarrierSellConfirmWindowCapMin() float64 { return carrierSellConfirmWindowCapMin }
 
 // CarrierTPSellPriceModeHit 保护腿"对手价"模式的字面量（导出给烘参，判定用字面量比较）。
 func CarrierTPSellPriceModeHit() string { return carrierTPSellPriceModeHit }

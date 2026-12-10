@@ -285,6 +285,9 @@ func (s *Server) sellLinePrice(uid, code, kind string, pos *store.RealPosition, 
 	}
 	scale := config.CarrierPctScale()
 	if kind == store.SignalKindSellTP {
+		// §14.1（2026-12-10 取消固定止盈）：烘焙侧 tp_pct 恒为 None ⇒ TPPct 恒 nil ⇒
+		// 止盈线一律走"峰值回撤"这一支。上面的 TPPct>0 分支属**历史兼容**（旧烘参会带点），
+		// 不再有生产来源；rollback 只需恢复烘焙读取即可复用。
 		if entry.TPPct != nil && *entry.TPPct > 0 {
 			return open * (1 + *entry.TPPct/scale), true
 		}
@@ -292,6 +295,8 @@ func (s *Server) sellLinePrice(uid, code, kind string, pos *store.RealPosition, 
 		return entry.Peak * (1 - half/scale), true
 	}
 	// SignalKindSellTPClear：有战法止盈点走"回吐百分点"，否则走"峰值回撤"。
+	// §14.1：TPPct 恒 nil ⇒ 下面 `tp_giveback_pp` 那条分支已**不可达**（烘焙不再写 tp_pct）；
+	// 保留代码是为回滚，不是活路径。活动路径只有最后一行"峰值回撤"。
 	if entry.TPPct != nil && *entry.TPPct > 0 {
 		px := entry.Peak - open*config.CarrierTPGivebackPP()/scale
 		if px <= 0 {

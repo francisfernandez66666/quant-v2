@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""qmt_gateway.rules_nshape -- N-shape (n_shape) scoring ported to pure Python.
+
+Why this file exists (owner 2026-12-10, PLAN_CLOUD_BOX_UNIFY ITEM-10):
+  The cloud has a complete N-shape package (internal/strategies/n_shape), but the
+  carrier had NO execution leg, so `n_shape` sat in `unmapped_strategies` and on the
+  live whitelist with a "carrier unsupported" badge. This module is the execution
+  leg: the same D1/D2/D3/D4 scoring, the same total gate and the same time-priority
+  gate as scorer.go, so a signal the cloud would buy is a signal the box buys.
+
+Hard contract honored here (the build gates check all of it):
+  * pure ASCII source (the artifact is loaded into a GBK console; anything else
+    silently becomes '?');
+  * every threshold is a params[...] read -- the values are baked by
+    cmd/derive_carrier_params from internal/strategies/n_shape/knobs.go, so the
+    cloud and the box can never disagree about a band;
+  * no I/O, no clock, no randomness: the moment arrives in ctx["hhmm"].
+
+Two Go-side unit quirks are reproduced ON PURPOSE. The cloud and the box must reach
+the same verdict; "fixing" one side alone would silently split them:
+  1. D2c excess return: Go compares stockChg (a RATIO) against BenchCurChg (a
+     PERCENT), so `excess` is always negative and the leg always scores 0. The box
+     does the identical arithmetic with the identical units.
+  2. Volume ratio (D2b/D4b): Go's KLine volume is in SHARES while the tick volume
+     is in LOTS, so the ratio is ~1/100 of the "true" value and both legs are
+     effectively dead. The box converts bar volume with
+     params["n_shape_shares_per_lot"] to reproduce it exactly.
+  Fixing either one is a two-sided change (cloud + box in one batch), not a silent
+  improvement here.
+
+Dimensions that have no reading on the box abstain instead of being invented:
+  * D1 (event gate) -- there is no event library / LLM on the box; the baked
+    `news_event_score` is the cloud's authoritative signed D1. Absent -> decline
+    (`d1_absent`), never 0: a fabricated 0 would make Valid impossible and hide a
+    missing feed behind "no signal today".
+  * D4a (minute MACD) -- reading minute bars for the whole scan pool costs ~45s per
+    round (A-ROUTE 2026-11-18), so the leg scores only when the reading is already
+    in ctx. Missing is recorded as abstention, not as "MACD under water".
+  * PE (D3) -- not on the box, so the Fibonacci pullback path Go itself falls back
+    to is used. That is Go's own no-PE branch, not a substitute formula.
+  * sector_cold / pre_overdrawn -- Go only writes them into Reason and never
+    returns early, so they do not gate a signal on either side.
+
+English: pure-ASCII, params-driven port of the N-shape scoring core for the sandbox.
+"""
+
+
+# ---------------------------------------------------------------------------
+# shared signal shape (byte-identical to rules_ladder / local_executor on purpose:
+# the builder dedups identical top-level definitions when it inlines several
+# carriers into one namespace, so the artifact keeps exactly one copy)
+# ---------------------------------------------------------------------------
+
+def symbol_head(symbol, length):
+    """Leading digits of a symbol, e.g. '600000.SH' -> '600000'."""
+    text = str(symbol or "")
+    return text.split(".")[0][:length]
+
+def make_signal(params, ctx, kind, side, amount, price, qty=None):
+    """Assemble a signal dict: kind, side, symbol, quantity, price, short code.
+
+    The short code is <kind code><symbol head> and is the idempotency key
+    of the whole system: it travels in the broker remark and it is rebuilt
+    from the broker's own order table after a restart.
+    """
+    symbol = ctx.get("symbol")
+    if qty is None:
+        if price is None or not price:
+            return None
+        lot = params["lot_size"]
+        qty = (int(amount / price) // lot) * lot
+        if not qty:
+            return None
+    code = (params["signal_codes"] or {}).get(kind)
+    if not code:
+        return None
+    short = "%s%s" % (code, symbol_head(symbol, params["symbol_head_len"]))
+    return {
+        "kind": kind,
+        "side": side,
+        "symbol": symbol,
+        "qty": int(qty),
+        "price": float(price),
+        "amount": None if amount is None else float(amount),
+        "short_code": short,
+        "entry_style": "left" if kind == "pullback_buy" else ("right" if side == "buy" else "unclassified"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# helpers (pure computation only; no reading, no pull, no clock)
+# ---------------------------------------------------------------------------
+
+def _ns_num(value):
+    """Coerce a reading to float, or None when it is not a number.
+
+    Bools are refused on purpose: a True slipped in as a numeric reading would
+    silently satisfy a >= comparison.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return float(value)
+    if isinstance(value, float):
+        return value
+    return None
+
+
+def _ns_bar(bars, index, field):
+    """Read one numeric field of one bar, or None when absent/unreadable."""
+    if not isinstance(bars, list) or index < 0 or index >= len(bars):
+        return None
+    row = bars[index]
+    if not isinstance(row, dict):
+        return None
+    return _ns_num(row.get(field))
+
+
+def _ns_tail_mean(values, window):
+    """Mean of the last `window` values; mean of all when shorter (Go ma/avgVol).
+
+    Go's ma() falls back to the mean of everything it has during the warm-up and
+    avgVol() clamps the window to the list length -- same shape here, and an empty
+    list yields None so the caller can tell "no bars" from "average 0".
+    """
+    clean = [v for v in values if v is not None]
+    if not clean:
+        return None
+    count = len(clean)
+    if window is not None and 0 < window < count:
+        count = window
+    tail = clean[len(clean) - count:]
+    return sum(tail) / float(count)
+
+
+def _ns_minutes(hhmm):
+    """HHMM integer -> minutes since midnight (935 -> 575)."""
+    return hhmm // 100 * 60 + hhmm % 100
+
+
+def _ns_decline(ctx, reason):
+    """Record WHY this symbol produced no signal, then return None.
+
+    The carrier aggregates these into one `n_shape_skips` line per round. Without
+    it "no signal today" and "the feed is missing" look identical on the box log --
+    the exact shape this repo keeps getting bitten by.
+    """
+    if isinstance(ctx, dict):
+        ctx["_n_shape_skip"] = reason
+    return None
+
+
+def _ns_priority(params, ttime, emotion):
+    """Time priority of scorer.go priorityOf: (base score, may open).
+
+    Windows (HHMM) and decay steps all come from params["n_shape_priority"]; the
+    emotion deduction uses the baked phase tokens (a Chinese literal inside the
+    artifact would be mangled by the GBK console).
+    """
+    prio = params["n_shape_priority"]
+    tokens = params["n_shape_emotion_tokens"]
+    zero = params["zero_amount"]
+
+    if ttime < prio["open_hhmm"] or ttime > prio["close_hhmm"]:
+        return -1, False
+    if prio["open_hhmm"] <= ttime < prio["freeze_hhmm"]:
+        # Auction window: the score is only a reminder level, opening is forbidden.
+        return prio["pre_score"], False
+
+    base = 0
+    if prio["freeze_hhmm"] <= ttime < prio["gold_end_hhmm"]:
+        base = prio["gold_score"]
+    elif prio["gold_end_hhmm"] <= ttime <= prio["am_end_hhmm"]:
+        mins = _ns_minutes(ttime) - _ns_minutes(prio["am_base_hhmm"])
+        blocks = int(mins // prio["block_minutes"])
+        base = int(prio["base_score"] - prio["am_step"] * blocks)
+    elif prio["pm_start_hhmm"] <= ttime <= prio["close_hhmm"]:
+        mins = _ns_minutes(ttime) - _ns_minutes(prio["pm_base_hhmm"])
+        blocks = int(mins // prio["block_minutes"])
+        base = int(prio["base_score"] - prio["pm_step"] * blocks)
+
+    # Floor the base so time decay never goes negative (scorer.go does the same).
+    if base < zero:
+        base = 0
+
+    if emotion == tokens["retreat"]:
+        base = max(prio["retreat_floor"], base - prio["retreat_cut"])
+    elif emotion == tokens["climax"]:
+        base = max(prio["climax_floor"], base - prio["climax_cut"])
+
+    return base, base >= prio["strong_min"]
+
+
+def _ns_d2(params, auction_chg_pct, cum_vol, avg_daily_vol, ttime, stock_chg, bench_chg):
+    """D2 relative strength: auction strength + volume ratio + excess return.
+
+    Mirrors scorer.go calcD2 one for one, including the two unit quirks named in
+    the module docstring (they are the cloud's behaviour, not a choice here).
+    """
+    zero = params["zero_amount"]
+    scale = params["pct_scale"]
+    score = zero
+
+    if auction_chg_pct >= params["n_shape_auction_best_lo"] and auction_chg_pct <= params["n_shape_auction_best_hi"]:
+        score += params["n_shape_auction_best_score"]
+    elif auction_chg_pct > params["n_shape_auction_best_hi"]:
+        score += params["n_shape_auction_high_score"]
+    elif auction_chg_pct < zero:
+        score += params["n_shape_auction_low_score"]
+
+    if avg_daily_vol > zero and cum_vol > zero:
+        mins = _ns_minutes(ttime) - params["n_shape_session_open_hhmm"]
+        if mins < zero:
+            mins = zero
+        time_ratio = mins / params["n_shape_session_minutes"]
+        if time_ratio < params["n_shape_time_floor"]:
+            time_ratio = params["n_shape_time_floor"]
+        expected = avg_daily_vol * time_ratio
+        if expected > zero:
+            ratio = cum_vol / expected
+            if ratio >= params["n_shape_vol_hi"] and ratio <= params["n_shape_vol_cap"]:
+                score += params["n_shape_vol_hi_score"]
+            elif ratio > params["n_shape_vol_cap"]:
+                score += params["n_shape_vol_over_score"]
+            elif ratio >= params["n_shape_vol_lo"] and ratio < params["n_shape_vol_hi"]:
+                score += params["n_shape_vol_lo_score"]
+
+    # Go: excess = stockChg(ratio) - BenchCurChg(percent); negative -> clamped to 0.
+    excess = stock_chg - bench_chg
+    if excess > zero:
+        leg = excess / (params["n_shape_excess_full_pct"] / scale) * params["n_shape_excess_max_score"]
+        score += min(params["n_shape_excess_max_score"], leg)
+
+    if score > params["n_shape_max_d2"]:
+        score = params["n_shape_max_d2"]
+    return score
+
+
+def _ns_d3(params, a_high, a_low, cur_price):
+    """D3 oversold: Go's no-PE branch (Fibonacci pullback depth).
+
+    The box has no PE reading, so this is exactly the branch Go itself takes when
+    StockPE<=0 -- not a substitute formula.
+    """
+    zero = params["zero_amount"]
+    max_d3 = params["n_shape_max_d3"]
+    span = a_high - a_low
+    if span <= zero:
+        return zero
+    depth = (a_high - cur_price) / span
+    if depth >= params["n_shape_fib_best_lo"] and depth <= params["n_shape_fib_best_hi"]:
+        return max_d3 * params["n_shape_fib_best_ratio"]
+    if depth >= params["n_shape_fib_shallow_lo"] and depth < params["n_shape_fib_best_lo"]:
+        return max_d3 * params["n_shape_fib_shallow_ratio"]
+    if depth > params["n_shape_fib_best_hi"] and depth <= params["n_shape_fib_deep_hi"]:
+        return max_d3 * params["n_shape_fib_deep_ratio"]
+    return zero
+
+
+def _ns_d4(params, cum_vol, avg_daily_vol, ttime, macd_dif, macd_dea):
+    """D4 fund confirmation: MACD above zero + volume expansion.
+
+    macd_dif/macd_dea are None on the box today (see the module docstring); the
+    leg then contributes nothing and the caller records the abstention.
+    """
+    zero = params["zero_amount"]
+    score = zero
+
+    if macd_dif is not None and macd_dea is not None and macd_dif > macd_dea and macd_dif > zero:
+        score += params["n_shape_macd_score"]
+
+    if cum_vol > zero and avg_daily_vol > zero:
+        mins = _ns_minutes(ttime) - params["n_shape_session_open_hhmm"]
+        if mins < zero:
+            mins = zero
+        if mins > params["n_shape_session_minutes"]:
+            mins = params["n_shape_session_minutes"]
+        time_ratio = mins / params["n_shape_session_minutes"]
+        if time_ratio < params["n_shape_time_floor"]:
+            time_ratio = params["n_shape_time_floor"]
+        if cum_vol > avg_daily_vol * time_ratio * params["n_shape_vol_confirm_mult"]:
+            score += params["n_shape_vol_confirm_score"]
+
+    if score > params["n_shape_max_d4"]:
+        score = params["n_shape_max_d4"]
+    return score
+
+
+# ---------------------------------------------------------------------------
+# rule: n_shape (N-shape intraday momentum breakout)
+# Go source: internal/strategies/n_shape/scorer.go Evaluate (D1..D4 -> total ->
+#            Valid) and n_shape.go GenerateSignal (buy only on full_chain with
+#            canopen != 0).
+# ---------------------------------------------------------------------------
+
+def rule_n_shape(params, ctx, side_hint=""):
+    """N-shape buy when D1>0, total >= threshold and the time priority is strong.
+
+    Inputs are the box's own flat context: bars (daily, tail may be today's
+    in-progress bar), last_price / volume / day_open, hhmm, index_change_pct,
+    news_event_score (baked signed D1), emotion_phase and is_leader.
+    Every missing reading declines (None) with a named reason; nothing is guessed.
+    side_hint is accepted for contract uniformity; the side is fixed buy.
+    """
+    zero = params["zero_amount"]
+    scale = params["pct_scale"]
+
+    bars = ctx.get("bars")
+    if not isinstance(bars, list) or len(bars) < 2:
+        return _ns_decline(ctx, "bars_absent")
+    last_is_today = ctx.get("last_bar_is_today")
+    if last_is_today is None:
+        # Unreadable time axis: the A-wave bar cannot be identified, and picking one
+        # anyway would score yesterday's numbers as if they were today's.
+        return _ns_decline(ctx, "bar_axis_unknown")
+    tail = len(bars) - 1
+    if last_is_today:
+        tail = tail - 1
+    if tail < 1:
+        return _ns_decline(ctx, "bars_absent")
+
+    cur_price = _ns_num(ctx.get("last_price"))
+    if cur_price is None or cur_price <= zero:
+        return _ns_decline(ctx, "price_absent")
+
+    ttime = ctx.get("hhmm")
+    if not isinstance(ttime, int) or isinstance(ttime, bool):
+        return _ns_decline(ctx, "clock_absent")
+
+    # ---- WaveA: yesterday's bar (Go buildWaveA takes kl[len-2]) ---------------
+    a_open = _ns_bar(bars, tail, "open")
+    a_high = _ns_bar(bars, tail, "high")
+    a_low = _ns_bar(bars, tail, "low")
+    a_close = _ns_bar(bars, tail, "close")
+    d2_close = _ns_bar(bars, tail - 1, "close")
+    d2_open = _ns_bar(bars, tail - 1, "open")
+    if a_high is None or a_low is None or a_close is None or a_close <= zero:
+        return _ns_decline(ctx, "bars_absent")
+
+    # ---- D1 event gate: the cloud's signed score, baked into precalc ----------
+    d1 = _ns_num(ctx.get("news_event_score"))
+    if d1 is None:
+        # No event feed on the box. 0 would be a fabricated "no event" and would
+        # silently make every name invalid -- name the missing feed instead.
+        return _ns_decline(ctx, "d1_absent")
+    if d1 <= zero:
+        return _ns_decline(ctx, "d1_not_positive")
+
+    emotion = ctx.get("emotion_phase") or ""
+    if emotion in (params["n_shape_emotion_tokens"].get("block") or []):
+        return _ns_decline(ctx, "emotion_block")
+
+    # ---- D2/D3/D4 ------------------------------------------------------------
+    avg_vol = _ns_tail_mean([_ns_bar(bars, i, "volume") for i in range(tail + 1)],
+                            params["n_shape_avg_vol_window"])
+    # Go's KLine volume is in shares while the tick volume is in lots; convert so
+    # the volume-ratio legs reproduce the cloud's arithmetic exactly (see docstring).
+    avg_daily_vol = zero
+    if avg_vol is not None:
+        avg_daily_vol = avg_vol * params["n_shape_shares_per_lot"]
+
+    auction_chg = zero
+    day_open = _ns_num(ctx.get("day_open"))
+    if day_open is not None and day_open > zero and a_close > zero:
+        auction_chg = (day_open - a_close) / a_close * scale
+
+    cum_vol = _ns_num(ctx.get("volume"))
+    if cum_vol is None:
+        cum_vol = zero
+
+    bench_chg = _ns_num(ctx.get("index_change_pct"))
+    if bench_chg is None:
+        bench_chg = zero
+
+    stock_chg = cur_price / a_close - 1
+    d2 = _ns_d2(params, auction_chg, cum_vol, avg_daily_vol, ttime, stock_chg, bench_chg)
+    d3 = _ns_d3(params, a_high, a_low, cur_price)
+    d4 = _ns_d4(params, cum_vol, avg_daily_vol, ttime,
+                _ns_num(ctx.get("minute_macd_dif")), _ns_num(ctx.get("minute_macd_dea")))
+
+    total = d1 + d2 + d3 + d4
+
+    # ---- gates (scorer.go Evaluate tail + GenerateSignal) --------------------
+    if total < params["n_shape_threshold"]:
+        return _ns_decline(ctx, "total_below_threshold")
+
+    _prio, can_open = _ns_priority(params, ttime, emotion)
+    if not can_open:
+        # Valid but not "strong" (post-10:00 decay): Go downgrades to watch.
+        return _ns_decline(ctx, "priority_below_strong")
+
+    buy_amount = params["ladder_buy_amount"]
+    signal = make_signal(params, ctx, "n_shape", "buy", buy_amount, cur_price)
+    if signal is None:
+        return _ns_decline(ctx, "signal_unbuildable")
+    # Score readout travels with the signal so the round log can be reconciled with
+    # the cloud's d1/d2/d3/d4 for the same name and second.
+    signal["score"] = total
+    signal["threshold"] = params["n_shape_threshold"]
+    return signal
+
+
+# Every params key this module reads. The build gate (g9) refuses an artifact whose
+# baked PARAMS misses one of these, and derive_carrier_params --check reports it as
+# UNHOUSED -- both are the "code arrived, thresholds did not" shape from 11-04.
+N_SHAPE_PARAM_KEYS = [
+    "ladder_buy_amount",
+    "lot_size",
+    "n_shape_auction_best_hi",
+    "n_shape_auction_best_lo",
+    "n_shape_auction_best_score",
+    "n_shape_auction_high_score",
+    "n_shape_auction_low_score",
+    "n_shape_avg_vol_window",
+    "n_shape_emotion_tokens",
+    "n_shape_excess_full_pct",
+    "n_shape_excess_max_score",
+    "n_shape_fib_best_hi",
+    "n_shape_fib_best_lo",
+    "n_shape_fib_best_ratio",
+    "n_shape_fib_deep_hi",
+    "n_shape_fib_deep_ratio",
+    "n_shape_fib_shallow_lo",
+    "n_shape_fib_shallow_ratio",
+    "n_shape_macd_score",
+    "n_shape_max_d2",
+    "n_shape_max_d3",
+    "n_shape_max_d4",
+    "n_shape_priority",
+    "n_shape_session_minutes",
+    "n_shape_session_open_hhmm",
+    "n_shape_shares_per_lot",
+    "n_shape_threshold",
+    "n_shape_time_floor",
+    "n_shape_vol_cap",
+    "n_shape_vol_confirm_mult",
+    "n_shape_vol_confirm_score",
+    "n_shape_vol_hi",
+    "n_shape_vol_hi_score",
+    "n_shape_vol_lo",
+    "n_shape_vol_lo_score",
+    "n_shape_vol_over_score",
+    "pct_scale",
+    "signal_codes",
+    "symbol_head_len",
+    "zero_amount",
+]
+
+# Registration table read by scripts/build_local_executor.py (it inlines this module
+# into both carriers and refuses a kind without a short code in params.signal_codes).
+RULES = {
+    "n_shape": rule_n_shape,
+}

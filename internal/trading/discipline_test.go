@@ -11,6 +11,14 @@ import (
 // testCfg 返回默认纪律配置夹具。
 func testCfg() config.DisciplineConfig {
 	c := config.DefaultDisciplineConfig()
+	// §14.1（2026-12-10）起出厂 TakeProfitPct=0（固定止盈默认关闭）。本文件的探针矩阵
+	// 建立在「显式 15% 止盈」这套仍然合法的配置之上，故夹具显式写回 15；
+	// 关闭态的行为由 config/sell 侧的专项用例覆盖。
+	c.TakeProfitPct = 15
+	// §CLOUD-BOX-UNIFY ITEM-8（2026-12-10）起出厂 DeepStopMult=0（深破−14% 腿取消）。
+	// 本文件的深破矩阵测的是这条**合法可选**配置下的行为，故显式写回 2；
+	// 出厂关闭态由 discipline_deep_breach_off_20261210_test.go 守。
+	c.DeepStopMult = 2
 	return c
 }
 

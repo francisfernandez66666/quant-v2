@@ -28649,8 +28649,10 @@ s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf
 m = re.search(r"def _pending_buy_rows\(orders\):.*?(?=\ndef )", s, re.S)
 body = m.group(0) if m else ""
 assert body, "function not found"
-# 预占三件必须同时在场：单笔帽、兜底底限、以及 size_unknown 标记。
-assert 'PARAMS.get("order_amount_cap")' in body
+# 预占三件必须同时在场：预占额、兜底底限、以及 size_unknown 标记。
+# CLOUD-BOX-UNIFY ITEM-4（2026-12-10）：预占额已从单笔帽（`order_amount_cap`，0=关）
+# 脱钩成 `pending_reserve_amount`，本锁跟着改名，判据意图（读不到尺寸也要占钱）不变。
+assert 'PARAMS.get("pending_reserve_amount")' in body
 assert 'PARAMS.get("min_order_amount")' in body
 assert '"size_unknown": True' in body
 # 负锁：`qty <= 0.0 or price <= 0.0` 之后紧跟着裸 continue 就是回潮。
@@ -29815,7 +29817,8 @@ s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf
 body = s.split("def _confirm_sell(", 1)[1].split("\ndef _sell_pending_reason(", 1)[0]
 for token in ('PARAMS.get("sell_confirm_rebound_pct")',
               'elif float(reb) > 0 and last is not None and low and low > 0:',
-              'entry["low"] = low', 'obs[key] = {"since": now, "rounds": 1, "low": low,',
+              'entry["low"] = low', 'entry = {"since": now, "rounds": 1, "low": last,',
+              'obs[key] = entry',
               '_warn_once("sell_confirm_rebound_cfg"'):
     assert token in body, token
 PY
@@ -29826,7 +29829,8 @@ python3 - <<'PY' || fail255 "反弹闸写点或关闸语义错（§255 ⑤）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert s.count('entry["low"] = low') == 1
-assert s.count('"why": "rebound"') == 1
+# ITEM-1 起 entry 先建后注册，反弹标记是**赋值**而不是字面量：仍然必须只有一处。
+assert s.count('entry["why"] = "rebound"') == 1
 assert s.count('float(reb) > 0') == 1
 PY
 
@@ -37371,8 +37375,57 @@ assert 'round_sell_below_line' in s, "必须真的输出到盒子日志"
 assert '_quote_px < _line_px' in s, "方向错：应是报价低于判据线"
 PY
 
+# ⑪ §CLOUD-BOX-UNIFY ITEM-1：观察窗换成**分钟**，四处同源（Go 常量 / 导出器 / Python 兜底 / 参数文件）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "卖出分钟观察窗四处不同源（§316 ⑪）"
+import json, pathlib
+k = pathlib.Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+d = pathlib.Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+m = pathlib.Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+p = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+j = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+keys = ("sell_confirm_window_min", "sell_confirm_window_min_stop_loss",
+        "sell_confirm_window_min_take_profit_clear", "sell_confirm_window_cap_min")
+for key in keys:
+    assert 'c.put("%s"' % key in d, "导出器缺 %s" % key
+    assert '("%s"' % key in m, "derive 映射缺 %s" % key
+    assert "'%s'" % key in p, "Python 兜底表缺 %s" % key
+    assert key in j, "参数文件缺 %s" % key
+# 兜底档必须是 owner 裁决的那三个数（15 / 5 / 30 / 30）。
+assert j["sell_confirm_window_min"] == 15
+assert j["sell_confirm_window_min_stop_loss"] == 5
+assert j["sell_confirm_window_min_take_profit_clear"] == 30
+assert j["sell_confirm_window_cap_min"] == 30
+# Go 侧常量与访问器在册（阈值只有一个家，Python 不许自己造数）。
+for token in ("carrierSellConfirmWindowMin ", "carrierSellConfirmWindowMinStopLoss ",
+              "carrierSellConfirmWindowMinTrail ", "carrierSellConfirmWindowCapMin ",
+              "func CarrierSellConfirmWindowMin()", "func CarrierSellConfirmWindowCapMin()"):
+    assert token in k, token
+PY
+
+# ⑫ §CLOUD-BOX-UNIFY ITEM-1：三条硬不变量——cap 夹 ≤30 / 反弹不清 first_hit_at /
+#    stop_loss 窗口必须 >0（否则 5 分钟被 legacy 首跳即出吞掉）。
+CNT316=$((CNT316 + 1))
+python3 - <<'PY' || fail316 "分钟窗三条不变量缺失（§316 ⑫）"
+import pathlib
+s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+c = s.split("def _confirm_sell(", 1)[1].split("\ndef ", 1)[0]
+# ① 反插针上限在代码里再夹一次：烘错的值也越不过 30 分钟。
+assert "min(float(cap_cfg), 30.0)" in c, "缺 30 分钟硬夹（负锁：cap 可被烘成任意大）"
+# ② 反弹只重置连续命中时钟，不许清 first_hit_at。
+assert 'entry["since"] = now' in c
+assert 'entry["first_hit_at"]' in c
+bounce = c.split('if last >= low * (1.0 + float(reb) / 100.0):', 1)[1].split('entry["why"] = "rebound"', 1)[0]
+assert 'first_hit_at' not in bounce, "反弹不许重写 first_hit_at（上限会被无限重置）"
+# ③ 分钟档与 legacy 档互斥：window_min<=0 才是首跳即出，legacy 短路只在 window_min is None。
+assert "window_min is not None and window_min <= 0.0" in c
+assert "window_min is None and float(rounds) <= 1.0 and float(secs) <= 0.0" in c
+# ④ 按腿键必须用真实 kind 名拼（`_clear` 三键是没有消费方的死键）。
+assert '_win("window_min_" + str(kind)' in c, "按腿窗口没有按真实 kind 拼键"
+PY
+
 [ "${B316_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §316 §SELL-EXIT-20261208 锁通过（hit 报价 / 统一报价 / 判据线 / 分腿窗口 / 回差 / clear 无浮盈闸 / TT 重挂 / 告警带码 / below-line 留痕，累计判定点 ${CNT316}）"
+echo "ok - §316 §SELL-EXIT-20261208 锁通过（hit 报价 / 统一报价 / 判据线 / 分腿窗口 / 回差 / clear 无浮盈闸 / TT 重挂 / 告警带码 / below-line 留痕 / 分钟窗四处同源 / 分钟窗三条不变量，累计判定点 ${CNT316}）"
 echo ""
 
 # ── §317 §T-TREND-20261208（VWAP 乖离不越过限价带 / 趋势准入 / 回买无信号 / 追回终态 / 锁仓做 T）──
@@ -38393,16 +38446,20 @@ CNT324=$((CNT324 + 1))
 py_tests qmt_gateway/tests/test_rules_ladder.py >/dev/null 2>&1 || fail324 "rules_ladder 行为腿红（§324 ⑤）"
 py_tests qmt_gateway/tests/test_local_executor.py "signal_codes" >/dev/null 2>&1 || fail324 "短码覆盖腿红（§324 ⑤）"
 
-# ⑥ 不许靠"加 alias 表"绕过去：新参数键零新增，短码仍是 16 枚。
+# ⑥ 不许靠"加 alias 表"绕过去：新参数键零新增，短码仍是 17 枚。
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 的载体执行腿落地，短码表从 16 增至 17
+# （NS）。数字必须**指名道姓**地涨：只把 16 改成 17 会让"谁多了一枚"重新变成无人回答的问题，
+# 所以同时断言 NS 就是 n_shape 的码、且别名表仍然不存在。
 CNT324=$((CNT324 + 1))
 python3 - <<'PY' || fail324 "短码表被扩/被加第二层映射（§324 ⑥）"
 import json
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 assert "kind_code_aliases" not in p, "不许引入 alias 表（emit 已经用规范名）"
 codes = p.get("signal_codes") or {}
-assert len(codes) == 16, "短码表应为 16 枚，实为 %d" % len(codes)
+assert len(codes) == 17, "短码表应为 17 枚，实为 %d" % len(codes)
 assert codes.get("dragon") == "D" and codes.get("double_bump") == "DB"
 assert codes.get("leader_decay_v2") == "LD1"
+assert codes.get("n_shape") == "NS", "第 17 枚必须是 n_shape=NS（ITEM-10）"
 assert "dragon_breakout" not in codes
 PY
 
@@ -38532,7 +38589,10 @@ for kind in ("factor", "pattern"):
         assert "CarrierSupported: true" in h, "动态条目缺 CarrierSupported: true: " + h
 PY
 
-# ② 两侧同源：Go 集合 == params.unmapped_strategies（+ n_shape 正锁，§12 G6）。
+# ② 两侧同源：Go 集合 == params.unmapped_strategies。
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 已有载体执行腿，判据从
+# 「n_shape 必须在未支持集合里」翻成「n_shape 必须不在」——同一条假绿锁换方向：
+# 有人把 n_shape 重新登记成未支持（或把执行腿摘掉却留着徽章消失），这里就红。
 CNT326=$((CNT326 + 1))
 python3 - <<'PY' || fail326 "Go 未支持集合与烘参不一致（§326 ②）"
 import json, pathlib, re
@@ -38542,7 +38602,7 @@ s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
 m = re.search(r"carrierUnsupportedStrategies = map\[string\]bool\{([^}]*)\}", s)
 assert m, "找不到 carrierUnsupportedStrategies"
 got = set(re.findall(r'"([a-z_]+)":\s*true', m.group(1)))
-assert "n_shape" in got, "n_shape 必须显式登记在 Go 未支持集合里（§12 G6 假绿锁）"
+assert "n_shape" not in got, "n_shape 已有载体执行腿（rules_nshape.py），不得再登记为未支持（§326 ②）"
 assert got == want, "两侧不一致: go=%s params=%s" % (sorted(got), sorted(want))
 PY
 
@@ -38661,8 +38721,8 @@ grep -qF "Contains('init version=')" scripts/verify_tpleg_box_20261209.sh \
 echo "ok - §327 §TPLEG-ORDER 锁通过（顺序 / 可观测 / 盒上验收，累计判定点 ${CNT327}）"
 echo ""
 
-# ── §328 §HOLD-ONLY-PORTED（移植卖腿也认锁仓 / 内置语义不变）──
-echo "==> 328 §HOLD-ONLY-PORTED（移植卖腿也认锁仓 / 内置语义不变）..."
+# ── §328 §HOLD-ONLY-PORTED（2026-12-10 ITEM-9：载体不消费 hold_only）──
+echo "==> 328 §HOLD-ONLY-PORTED（载体不消费 hold_only，只留读数）..."
 fail328() {
 	echo "--- FAIL: §328 $*"
 	FAIL=1
@@ -38670,53 +38730,54 @@ fail328() {
 }
 CNT328=0
 
-# ① 移植卖腿在确认窗之前查 hold_only，reason 带 code。
+# ① 负锁：移植卖腿循环里不许再有 hold_only 判据与 skip reason。
 CNT328=$((CNT328 + 1))
-python3 - <<'PY' || fail328 "移植卖腿没过 hold_only 闸（§328 ①）"
+python3 - <<'PY' || fail328 "移植卖腿又按 hold_only 拦卖了（§328 ①）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 loop = s.split("for kind in sorted(_PORTED_RULES):", 1)[1].split("for _kind, _hit, _mode in _ported_hits:", 1)[0]
-assert "hold_only" in loop, "移植卖腿循环里没有 hold_only"
-assert 'reason": "hold_only"' in loop, "skip reason 不是 hold_only"
-assert "code" in loop, "skip 没带 code"
-assert loop.index("hold_only") < loop.index("_confirm_sell"), "闸必须在确认窗之前"
-assert loop.index("hold_only") < loop.index("seen_kinds.add(kind)"), "闸必须在 seen_kinds 之前"
+code = "\n".join(ln for ln in loop.splitlines() if not ln.strip().startswith("#"))
+assert "hold_only" not in code, "移植卖腿循环里又读 hold_only 了"
+assert '"reason": "hold_only"' not in code, "hold_only skip reason 回潮了"
 PY
 
-# ② 内置阶梯的锁仓语义不许被改（仍放行 stop_loss 与龙头开板）。
+# ② 负锁：内置阶梯不许再按 hold_only 跳过（旧白名单三元 + 整块 skip 都不许回来）。
 CNT328=$((CNT328 + 1))
-python3 - <<'PY' || fail328 "内置阶梯的 hold_only 语义被改动（§328 ②）"
+python3 - <<'PY' || fail328 "内置阶梯又按 hold_only 跳过（§328 ②）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 builtin = s.split('for kind, rule in (("stop_loss", rule_stop_loss),', 1)[1].split("for kind in sorted(_PORTED_RULES):", 1)[0]
-assert 'if plan_now.get("hold_only"):' in builtin
-assert 'kind == "stop_loss"' in builtin
-assert 'tp_dragon_open_no_reseal' in builtin
+code = "\n".join(ln for ln in builtin.splitlines() if not ln.strip().startswith("#"))
+assert "hold_only" not in code, "内置阶梯又读 hold_only 了"
+assert "defensive_skip_tp" in code, "defensive_skip_tp 语义被误删（只该删 hold_only）"
+assert 'allowed = (kind == "stop_loss")' not in code, "旧 hold_only 白名单三元回潮"
 PY
 
-# ③ 行为腿：锁仓下移植卖腿不发；解除后能发。
+# ③ 行为腿：hold_only=True 时移植卖腿照常出单；skip 里不再有 hold_only。
 CNT328=$((CNT328 + 1))
-{ test -f qmt_gateway/tests/test_hold_only_ported_20261209.py; } || fail328 "缺锁仓×移植卖腿行为腿（§328 ③）"
+{ test -f qmt_gateway/tests/test_hold_only_ported_20261209.py; } || fail328 "缺 hold_only 不拦卖的行为腿（§328 ③）"
 py_tests qmt_gateway/tests/test_hold_only_ported_20261209.py >/dev/null 2>&1 \
-	|| fail328 "锁仓×移植卖腿行为腿红（§328 ③）"
+	|| fail328 "hold_only 不拦卖行为腿红（§328 ③）"
 
-# ④ 读数：round_skips 里 hold_only 可见（内置/移植同词）。
+# ④ 读数保留：T 腿 ctx 仍写 hold_only（只读留痕，不参与执行裁决）。
 CNT328=$((CNT328 + 1))
-grep -qF '"reason": "hold_only"' qmt_gateway/qmt_internal_strategy.py \
-	|| fail328 "skip reason 不是 hold_only（§328 ④）"
+grep -qF '"hold_only": bool((plan_now or {}).get("hold_only"))' qmt_gateway/qmt_internal_strategy.py \
+	|| fail328 "T 腿 ctx 的 hold_only 读数被删（§328 ④）"
 
-# ⑤ 负锁：不许退化成全局开关（一只票锁仓会锁住全账户）。
+# ⑤ 计数锁：本文件里 hold_only 只剩那一处读数（注释除外），不许长出第二条判据。
 CNT328=$((CNT328 + 1))
-python3 - <<'PY' || fail328 "锁仓被写成全局开关（§328 ⑤）"
+python3 - <<'PY' || fail328 "hold_only 又长出执行判据（§328 ⑤）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-loop = s.split("for kind in sorted(_PORTED_RULES):", 1)[1].split("for _kind, _hit, _mode in _ported_hits:", 1)[0]
-assert 'PARAMS.get("hold_only")' not in loop, "不许读全局 hold_only"
-assert "_tp_plan_of(day, symbol)" in loop, "必须按持仓取 plan"
+code = [ln.strip() for ln in s.splitlines()
+        if "hold_only" in ln and not ln.strip().startswith("#")]
+assert len(code) == 1, "hold_only 出现处数不是 1：%r" % (code,)
+assert code[0] == '"hold_only": bool((plan_now or {}).get("hold_only")),', \
+    "唯一那处不是读数行：%r" % (code[0],)
 PY
 
 [ "${B328_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §328 §HOLD-ONLY-PORTED 锁通过（移植卖腿也认锁仓 / 内置语义不变，累计判定点 ${CNT328}）"
+echo "ok - §328 §HOLD-ONLY-PORTED 锁通过（载体不消费 hold_only / 只留读数，累计判定点 ${CNT328}）"
 echo ""
 
 # ── §329 §WHITELIST-MIRROR（2026-12-09 P0：仓库镜像=生产 49/46）──
@@ -38747,7 +38808,10 @@ fac_wl = [x for x in a if str(x).startswith(p.get("factor_id_prefix") or "fac_")
 assert len(ids) == 46, "factor_rules size is %d, expected 46" % len(ids)
 assert not [i for i in ids if i not in fac_wl], "rules missing from whitelist"
 assert not [i for i in fac_wl if i not in ids], "whitelisted ids with no rule"
-assert p.get("unmapped_strategies") == ["n_shape"], p.get("unmapped_strategies")
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 的执行腿已落地，unmapped 归空。
+# 这里继续要求"恰好等于空表"而不是"随便什么"：多出任何一条都意味着又有战法
+# 只开了开关、盒上没有实现，而屏上不会有任何提示。
+assert p.get("unmapped_strategies") == [], p.get("unmapped_strategies")
 PY
 
 # ② 三个文件纯 ASCII
@@ -38807,6 +38871,9 @@ assert "gold_live_enabled" not in lr["qmt"], "wholesale copy leaked qmt.gold_liv
 PY
 
 # ⑥ 加性信任：rule_arm / signal_codes 一个字节都不许动（翻 arm 是 W2 的事）
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：新移植腿 n_shape 进表，两处期望值同批更新
+# （arm=shadow：新腿按仓库铁律先影子对照；短码 NS）。判据意图不变——**任何**未登记的
+# 翻档仍会红，只是现在多锁了一枚已知状态。
 CNT329=$((CNT329 + 1))
 python3 - <<'PY' || fail329 "P0 偷翻了 rule_arm（§329 ⑥）"
 import json
@@ -38814,11 +38881,13 @@ p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))[
 arm = p.get("rule_arm") or {}
 want = {"break_down": "live", "double_bump": "live", "dragon": "live", "dragon_return": "shadow",
         "factor_composite": "live", "good_news_fade": "live", "high_churn": "live",
-        "leader_decay": "live", "leader_decay_v2": "live", "pattern_template": "shadow"}
+        "leader_decay": "live", "leader_decay_v2": "live", "pattern_template": "shadow",
+        "n_shape": "shadow"}
 assert arm == want, "rule_arm drifted: %s" % arm
 codes = p.get("signal_codes") or {}
-assert len(codes) == 16, "signal_codes key count %d != 16" % len(codes)
+assert len(codes) == 17, "signal_codes key count %d != 17" % len(codes)
 assert codes.get("double_bump") == "DB" and codes.get("dragon") == "D", codes
+assert codes.get("n_shape") == "NS", codes
 PY
 
 [ "${B329_FAILED:-0}" = "0" ] || exit 1

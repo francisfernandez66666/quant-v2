@@ -7,7 +7,8 @@
 //   - 止损线 −StopLossPct（默认 6）：§STOP-LADDER 起是**清仓线**，窗结算整仓离场，做多信号不延持
 //   - 止盈线 +TakeProfitPct：盈利达此值触发止盈判定
 //   - 移动止盈：突破止盈线后按 最高价 − MaxPullbackPct 动态上移；利润回落到 +15−(−6)=+21 必触发
-//   - 深破兜底：浮亏达 StopLossPct×DeepStopMult（默认 −12）触发深破判定，同样走观察窗
+//   - 深破兜底：浮亏达 StopLossPct×DeepStopMult（**§CLOUD-BOX-UNIFY ITEM-8 起出厂 0＝关闭**，
+//     0/缺键读成「这条线不存在」，绝不再兜底 2；−7% 清仓线已是最后一道）
 //
 // 触发后：窗口内有同向信号 → 延持；无 → 全平（清仓/止盈）或半平（减仓线）。
 //
@@ -117,25 +118,26 @@ func probeDiscipline(st *PositionState, code string, entryPrice, highPrice, curP
 	if rd >= sl {
 		rd = 0
 	}
+	// §14.1（owner 2026-12-10）：固定止盈**取消**。`tp<=0` 读成「关闭」，不再回落 15——
+	// 回落到 15 会让写 0 变成"还是 15%"，等于没改。关闭后止盈唯一触发是峰值回撤（下方 LineTrail）。
 	tp := cfg.TakeProfitPct
-	if tp <= 0 {
-		tp = 15
-	}
 	pb := cfg.MaxPullbackPct
 	if pb <= 0 {
 		pb = 7
 	}
+	// §CLOUD-BOX-UNIFY ITEM-8（owner 2026-12-10）：深破腿取消，出厂 0＝关闭。
+	// 这里**不再兜底成 2**（兜底会让"写 0 想关掉"变成"还是 −14%"），
+	// 判线处用 `dm > 0` 前置把整条腿断掉。
 	dm := cfg.DeepStopMult
-	if dm <= 0 {
-		dm = 2
-	}
 	exitMin := cfg.ExitConfirmMin
 	if exitMin <= 0 {
 		exitMin = 15
 	}
+	// §CLOUD-BOX-UNIFY ITEM-1（owner 2026-12-10）：缺配置时的兜底与出厂值同为 30 分钟，
+	// 不许再落回 45（那会让「TrailConfirmMin 30」在缺键账号上又变成 45，两处口径打架）。
 	trailMin := cfg.TrailConfirmMin
 	if trailMin <= 0 {
-		trailMin = 45
+		trailMin = 30
 	}
 
 	if st == nil {
@@ -185,8 +187,10 @@ func probeDiscipline(st *PositionState, code string, entryPrice, highPrice, curP
 
 	// 未结算：判断当前命中哪条判定线。
 	line := LineNone
-	// 深破兜底（最高优先级）：浮亏 ≥ 止损线×倍数。
-	if pnl <= -sl*dm {
+	// 深破兜底（最高优先级）：浮亏 ≥ 止损线×倍数。§CLOUD-BOX-UNIFY ITEM-8 起出厂关闭
+	// （dm=0 ⇒ 整支不进），`dm > 0` 是结构性前置：没有它 `pnl <= -sl*0` 会把任何浮亏
+	// 判成深破并硬清，比原来的 −14% 激进得多。
+	if dm > 0 && pnl <= -sl*dm {
 		line = LineDeepBreach
 	} else if pnl <= -sl {
 		// 止损线：但有反向(做空/利空)信号或深破 → 硬清；否则进入观察窗。
@@ -198,7 +202,9 @@ func probeDiscipline(st *PositionState, code string, entryPrice, highPrice, curP
 	} else if rd > 0 && pnl <= -rd {
 		// §STOP-LADDER 第一级：−4% 减仓（窗结算才会半平；做多信号可压过本档，见结算段）。
 		line = LineReduce
-	} else if pnl >= tp {
+		// §14.1：`tp > 0` 前置——关闭态（0）不许把「盈亏 ≥ 0」当止盈线，否则任意平价以上的票
+		// 都会被误判。关闭后直接落到下方的峰值回撤支路（LineTrail）。
+	} else if tp > 0 && pnl >= tp {
 		// 止盈线：有做多信号 → 延持；无 → 进入观察窗。
 		if hasBull {
 			return *st, nil // 有同向信号继续持有

@@ -41,6 +41,10 @@ func shadowTestEnv(t *testing.T, mode string) *Engine {
 	cfg := config.DefaultQMTConfig()
 	cfg.Enabled = true
 	cfg.SellUnifiedMode = mode
+	// §14.1（2026-12-10）起出厂 TakeProfitPct=0（固定止盈默认关闭）。本夹具服务的是卖出
+	// 裁决内核的止盈线回归，故显式写回 15 保持旧语义——内核仍尊重账号显式配置的止盈幅度，
+	// 关闭只是出厂默认值的变化，不是删掉这条腿。
+	cfg.Discipline.TakeProfitPct = 15
 	ctrl := newPinnedController(trading.NoopExecutor{}, realDB, "u_1", cfg, nil)
 	e := &Engine{}
 	e.SetQMT(ctrl, realDB)

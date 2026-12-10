@@ -44,7 +44,9 @@ func TestTPKnobsUnitsAndOrdering(t *testing.T) {
 				"asks for both a trim and a full exit", lad.name, lad.half, lad.clear)
 		}
 	}
-	// 板越宽，容忍越大（10cm <= 20cm <= 30cm）。相等是允许的，反过来不行。
+	// §14.2（owner 2026-12-10）起三档平铺，相等是**预期**而非巧合；这里仍按
+	// 「10cm <= 20cm <= 30cm」判（相等允许、反过来不行），这样将来若有人重新拉宽板宽，
+	// 只要方向仍然是"板越宽容忍越大"就不会假红。
 	if !(cfg.CarrierTPTrailHalfRetrPct() <= cfg.CarrierTPTrailHalfRetrPct20() &&
 		cfg.CarrierTPTrailHalfRetrPct20() <= cfg.CarrierTPTrailHalfRetrPct30()) {
 		t.Fatalf("half-sale retrace must not shrink as the board widens: %v / %v / %v",
@@ -57,15 +59,27 @@ func TestTPKnobsUnitsAndOrdering(t *testing.T) {
 	}
 }
 
-// TestTPKnobsOwnersRulings 钉死 owner 2026-12-01 改档后的三个实数（原 11-24 档：3/5、5/8、6/10）。
+// TestTPKnobsOwnersRulings 钉死 §14.2 改档后的实数（三档平铺 4/7）。
+//
+// 历史：11-24 档 3/5、5/8、6/10；12-01 改档 4/7、6/10、7/12；
+// §14.2（owner 2026-12-10）取消板宽差异，统一 卖半 4% / 清剩余 7%。
 func TestTPKnobsOwnersRulings(t *testing.T) {
-	// 20cm 卖半 6% / 清 10%（owner 2026-12-01 改档）
-	if got := cfg.CarrierTPTrailClearRetrPct20(); got != 10.0 {
-		t.Fatalf("ChiNext/STAR clear retrace must be 10%%, got %v", got)
+	// §14.2：三档六个值必须**逐一对齐** 4/7。这里不只锁 20cm/30cm——
+	// 如果有人只改回其中一档（比如 20cm 又拉回 6/10），上面那条单调性锁会因为
+	// 10cm<=20cm 仍成立而放行，所以这里必须显式钉住每一个数。
+	ladders := []struct {
+		name      string
+		half, cle float64
+	}{
+		{"10cm", cfg.CarrierTPTrailHalfRetrPct(), cfg.CarrierTPTrailClearRetrPct()},
+		{"20cm", cfg.CarrierTPTrailHalfRetrPct20(), cfg.CarrierTPTrailClearRetrPct20()},
+		{"30cm", cfg.CarrierTPTrailHalfRetrPct30(), cfg.CarrierTPTrailClearRetrPct30()},
 	}
-	// 30cm 卖半 7% / 清 12%（owner 2026-12-01 改档）
-	if got := cfg.CarrierTPTrailClearRetrPct30(); got != 12.0 {
-		t.Fatalf("BSE clear retrace must be 12%%, got %v", got)
+	for _, lad := range ladders {
+		if math.Abs(lad.half-4.0) > 1e-9 || math.Abs(lad.cle-7.0) > 1e-9 {
+			t.Fatalf("%s: §14.2 peak-retrace must be flat 4/7, got half=%v clear=%v",
+				lad.name, lad.half, lad.cle)
+		}
 	}
 	// 卖半比例就是一半，且阶梯只有一个 Stage-1 常量。
 	if got := cfg.CarrierTPHalfFraction(); math.Abs(got-0.5) > 1e-9 {

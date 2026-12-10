@@ -436,7 +436,7 @@ def bake(source, params, version):
 # idempotency check cannot vouch for that rule, and two rules sharing one code
 # would let the first one's orders silence the second forever.
 # ---------------------------------------------------------------------------
-PORTED_MODULE_ORDER = ("rules_form", "rules_ladder", "rules_factor", "rules_t", "rules_sizing")
+PORTED_MODULE_ORDER = ("rules_form", "rules_ladder", "rules_nshape", "rules_factor", "rules_t", "rules_sizing")
 PORTED_BEGIN = "# ==== PORTED RULES BEGIN ===="
 PORTED_END = "# ==== PORTED RULES END ===="
 

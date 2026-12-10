@@ -1425,7 +1425,8 @@ func (c QMTConfig) AnchorHardEnabled() bool {
 }
 
 // DisciplineConfig 统一止盈止损纪律参数（探针5s扫描 + 扳机确认窗）。
-// 判定线全部相对买入价：止损-7 / 止盈+15 / 移动止盈=最高价-7（突破+15后动态上移）/ 深破=-14(2×止损线)。
+// 判定线全部相对买入价：止损-7（最后一道）/ 固定止盈关闭 / 移动止盈=最高价-7 · 回撤 7 /
+// 深破关闭（2026-12-10 §CLOUD-BOX-UNIFY ITEM-8 起出厂 0，不再有 −14% 那一档）。
 // 触发后进入固定观察窗（不滚动）：窗内持续有同向信号→跟随；窗结算仍无信号→离场。
 // 实盘与模拟盘统一严格执行；战法自带止盈止损降级为触发通知。
 type DisciplineConfig struct {
@@ -1448,7 +1449,10 @@ type DisciplineConfig struct {
 	TakeProfitPct float64 `json:"take_profit_pct"`
 	// 移动止盈最大回撤（%）：突破止盈线后，按最高价-此值动态上移止盈点（默认 7，2026-12-01 由 6 改档）
 	MaxPullbackPct float64 `json:"max_pullback_pct"`
-	// 深破倍数：浮亏达 止损线×此倍数 触发深破判定（默认 2 → -12%），同样走观察窗确认
+	// 深破倍数：浮亏达 止损线×此倍数 触发深破判定，同样走观察窗确认。
+	// §CLOUD-BOX-UNIFY ITEM-8（owner 2026-12-10）：**出厂 0＝关闭**。0/缺键一律读成
+	// 「这条线不存在」，判线处用 `dm > 0` 前置断掉整条腿；**绝不**再回落 2——回落会让
+	// 「写 0 想取消」变成「还是 −14%」。−7% 清仓线已是最后一道保护。
 	DeepStopMult float64 `json:"deep_stop_mult"`
 	// ClearRetracePct 尾随清仓线（%）：峰值武装后自峰值回撤达此值 → 整仓清仓（默认 7）。
 	// 与 MaxPullbackPct 的区别：移动止盈**要求已有浮盈**，尾随清仓不要求——跌破成本后
@@ -1542,16 +1546,20 @@ type DisciplineConfig struct {
 // English: returns factory-default QMT live-trading config: disabled, manual mode, market price.
 func DefaultQMTConfig() QMTConfig {
 	return QMTConfig{
-		Enabled:           false,
-		Mode:              "manual",
-		PriceType:         "market",
-		FixedAmount:       10000,
-		MaxPositions:      10,
+		Enabled:     false,
+		Mode:        "manual",
+		PriceType:   "market",
+		FixedAmount: 10000,
+		// MaxPositions/DailyMaxBuys/DailyBudgetAmount：owner 2026-12-10 裁定归零＝关闭该闸
+		// （§CLOUD-BOX-UNIFY ITEM-3/ITEM-6）。判据侧本就按 <=0 放行（checkMaxPositions 直接 return、
+		// checkBuyDiscipline 只判 >0），故只改值不改判据。注意 MaxPositions=0 不等于「不许开仓」，
+		// 它表示「不按只数限制」，真正的敞口由集中度三帽与动态目标空间管住。
+		MaxPositions:      0,
 		InitialCapital:    100000,
 		TimeoutSec:        10,
 		MissHeartbeatSec:  120,
-		DailyMaxBuys:      20,
-		DailyBudgetAmount: 100000,
+		DailyMaxBuys:      0,
+		DailyBudgetAmount: 0,
 		MinBuyPrice:       5,
 		MinOrderAmount:    10000,
 		// §B6（owner 2026-10-27）：软回踩 v2 出厂开 1%，让价上限 1%，超时 120s。
@@ -2544,11 +2552,12 @@ type TTurnoverTier struct {
 // T 做 T 的出厂阈值（访问器兜底用；刻意不写进 DefaultSizingConfig，理由见 TConfig 注释）。
 // English: factory thresholds used by the accessors (deliberately not materialized into defaults).
 const (
-	// defaultTIntradayCapPct 由 30 提到 **50**（owner：反 T 必留 50~70% 底仓，防止被洗下车）；
+	// defaultTIntradayCapPct 反 T 底仓比例上限（百分比，总资产口径）：owner 2026-12-10 裁定由 50 回到 **30**
+	// （§CLOUD-BOX-UNIFY ITEM-2：50 会留一半仓不能做 T，节奏太慢；30 与 `IntradaySellCapTotalPct=20` 配合，
+	// 反 T 可动用 30%、卖出累计封顶 20%）。夹取区间仍 [25,50]，TConfig 整块没被 DefaultSizingConfig 物化，
+	// 所以"没配过"的账号自动吃新默认、显式配过的不动。
 	// defaultTMinSpreadPct 由 1.0 提到 **2.0**（owner：日内 2% 及以上价差才值得做 T）。
-	// TConfig 整块没被 DefaultSizingConfig 物化，所以"没配过"的账号自动吃新默认、显式配过的不动
-	// （方案 §1.7：这比写迁移更强，不会把 owner 手调过的保守档冲成新默认）。
-	defaultTIntradayCapPct = 50.0
+	defaultTIntradayCapPct = 30.0
 	defaultTMinSpreadPct   = 2.0
 	// 2026-12-08 W6.5：一天一次抓不到节奏（owner 裁决）。硬顶 5 仍在 TMaxRounds() 里。
 	defaultTMaxRounds     = 2
@@ -6029,23 +6038,32 @@ var DefaultRules = &Rules{
 }
 
 // DefaultDisciplineConfig 统一止盈止损纪律的出厂默认（可后台配置覆盖）：
-// 止损-7 / 止盈+15 / 移动回撤-7 / 深破2×(-14) / 低置信买入确认5min / 高置信观察30s /
-// 止损止盈结算窗15min / 移动止盈洗盘过滤45min / 探针5s / 高置信阈值85 / 延持上限2次。
+// 止损-7 / **固定止盈关闭（0）** / 移动回撤-7 / **深破关闭（0）** / 低置信买入确认5min /
+// 高置信观察30s / 止损止盈结算窗15min / 移动止盈洗盘过滤30min / 探针5s / 高置信阈值85 /
+// 延持上限2次。
 //
 // 2026-12-01 owner 裁决（§SELL-LEG-GUARD）：止损清仓点 6→7、止损减半点 3→4、
 // 止盈回撤清仓点 6→7（MaxPullbackPct）。单调性必须保持 4 < 7：减半点永远早于清仓点，
 // 否则 sellParamsOf 会把该档置 0（半平/全平不许落在同一价位）。
+//
+// 2026-12-10 owner 裁决（§14.1 取消固定止盈）：TakeProfitPct 15→**0**，语义改成
+// 「0/负值＝关闭固定止盈点」，今后止盈唯一触发是**峰值回撤**（MaxPullbackPct / 载体
+// tp_trail_*_retr_pct）。三处消费点（sell.go::sellParamsOf、discipline.go::probeDiscipline、
+// anchor_shadow.go）都必须把 0 读成「关闭」，**不许**再回落 15——否则写 0 仍是 15，止盈点照旧。
 func DefaultDisciplineConfig() DisciplineConfig {
 	return DisciplineConfig{
 		StopLossPct:       7,
 		ReducePct:         4,
-		TakeProfitPct:     15,
+		TakeProfitPct:     0, // 0＝关闭固定止盈点；止盈只走峰值回撤（§14.1）
 		MaxPullbackPct:    7,
-		DeepStopMult:      2,
+		DeepStopMult:      0, // §CLOUD-BOX-UNIFY ITEM-8：深破腿取消（0＝这条线不存在，不回落 2）
 		BuyConfirmMin:     5,
 		BuyConfirmHighSec: 30,
 		ExitConfirmMin:    15,
-		TrailConfirmMin:   45,
+		// §CLOUD-BOX-UNIFY ITEM-1（owner 2026-12-10）：移动止盈的抗插针观察窗 45→30 分钟。
+		// 云端「最多观察 30 分钟」与盒子的 `sell_confirm_window_cap_min=30` 同为一条上限：
+		// 插针后价格回抽不再让移动止盈无限等待。ExitConfirmMin=15 天然 < 30，符合上限。
+		TrailConfirmMin:   30,
 		ProbeSec:          5,
 		HighConfThreshold: 85,
 		// §SELLPOINT-UNIFY 边界⑥：延持信号默认一个打分周期（5min）内有效

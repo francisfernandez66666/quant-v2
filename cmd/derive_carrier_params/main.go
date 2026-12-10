@@ -49,6 +49,7 @@ import (
 	"quant-trading-v2/internal/strategies/good_news_fade"
 	"quant-trading-v2/internal/strategies/high_churn"
 	"quant-trading-v2/internal/strategies/leader_decay"
+	nshape "quant-trading-v2/internal/strategies/n_shape"
 	"quant-trading-v2/internal/strategy"
 	"quant-trading-v2/internal/tcalib"
 )
@@ -95,6 +96,7 @@ func main() {
 	collectBoards(c)
 	collectEngineTimings(c)
 	collectBearTactics(c)
+	collectNShape(c)
 	collectScoreScale(c)
 	collectFactorScoring(c)
 	collectCarrierVocabulary(c)
@@ -414,6 +416,28 @@ func collectBearTactics(c *collector) {
 	c.put("good_news_fade_kind", kindSrc, string(strategy.SignalGoodNewsFade))
 }
 
+// collectNShape 取 N 形战法（n_shape）的全部评分阈值（§CLOUD-BOX-UNIFY ITEM-10，2026-12-10）。
+//
+// 为什么单列一个函数而不并进 collectBearTactics：那张表是**熊市战术**（断板/高换手/
+// 龙头断板/利好兑现）的批次，n_shape 是做多形态战法，语义不同；混进去以后"这批到底
+// 是谁的旋钮"就没人答得上来。
+//
+// 值全部转调 internal/strategies/n_shape 的 DeriveCarrierThresholds（那一侧一个数字都没有，
+// 只转调 knobs.go / scorer.go 里生产判定正在用的常量）。空表＝导出断了，当场判红：
+// "包在、旋钮空"比"键缺失"更安静，正是 11-04 那批事故的形状。
+// English: N-shape thresholds, read from the tactic package's own constants.
+func collectNShape(c *collector) {
+	const src = "internal/strategies/n_shape/knobs.go:nsXxx constants"
+	table := nshape.DeriveCarrierThresholds()
+	if len(table) == 0 {
+		fmt.Fprintf(os.Stderr, "DERIVE_EMPTY_TABLE source=%s\n", src)
+		os.Exit(1)
+	}
+	for _, key := range sortedInterfaceKeys(table) {
+		c.put(key, src, table[key])
+	}
+}
+
 // collectScoreScale 取两条做多腿共用的**分值域刻度**与两个战法共用的**最少根数**。
 //
 // 为什么单独成一个采集函数：载体侧 rules_ladder 的 `pct_scale` 与 rules_factor 的 `min_bars`
@@ -503,6 +527,9 @@ func collectCarrierShape(c *collector) {
 	c.put("market_scale_ceiling_margin", src, config.CarrierMarketScaleCeilingMargin())
 	c.put("buy_retry_improve_pct", src, config.CarrierBuyRetryImprovePct())
 	c.put("buy_retry_max_per_day", src, config.CarrierBuyRetryMaxPerDay())
+	// §CLOUD-BOX-UNIFY ITEM-4：order_amount_cap 归零后，在途买单占款改由这枚独立数表达。
+	c.put("pending_reserve_amount", "internal/config/carrier_knobs.go:carrierPendingReserveAmount",
+		config.CarrierPendingReserveAmount())
 	// §SELL-EXIT-20261208：观察窗分腿（扁平标量，与 derive 三元组兼容）+ 回差复位。
 	c.put("sell_confirm_reset_buffer_pct", src, config.CarrierSellConfirmResetBufferPct())
 	c.put("sell_confirm_rounds_stop_loss", src, config.CarrierSellConfirmRoundsStopLoss())
@@ -512,6 +539,13 @@ func collectCarrierShape(c *collector) {
 	c.put("sell_confirm_rebound_clear", src, config.CarrierSellConfirmReboundClear())
 	c.put("sell_confirm_rounds_reduce", src, config.CarrierSellConfirmRoundsReduce())
 	c.put("sell_confirm_sec_reduce", src, config.CarrierSellConfirmSecReduce())
+	// §CLOUD-BOX-UNIFY ITEM-1（owner 2026-12-10）：观察窗改用分钟尺，与云端同口径。
+	// 移动止盈那条腿的真实 kind 是 `take_profit_clear`，键名必须按真实 kind 名烘出，
+	// 否则又会变成「导出键没人查得到」的死键（旧 `_clear` 三键就是这么死的）。
+	c.put("sell_confirm_window_min", src, config.CarrierSellConfirmWindowMin())
+	c.put("sell_confirm_window_min_stop_loss", src, config.CarrierSellConfirmWindowMinStopLoss())
+	c.put("sell_confirm_window_min_take_profit_clear", src, config.CarrierSellConfirmWindowMinTrail())
+	c.put("sell_confirm_window_cap_min", src, config.CarrierSellConfirmWindowCapMin())
 	// 保护性腿"触发即成交"模式与 clear 腿浮盈闸回退开关。
 	c.put("tp_sell_price_mode_hit", src, config.CarrierTPSellPriceModeHit())
 	c.put("tp_sell_hit_enabled", src, config.CarrierTPSellHitEnabled())

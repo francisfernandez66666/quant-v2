@@ -215,11 +215,10 @@ func TestFromSignalNoLivePriceNoFakeRef(t *testing.T) {
 }
 
 // TestExecLogsFromRealDiscipline §统一纪律：execLogsFromReal 把实盘持仓映射为 ExecLog 视图时，
-// 止盈/止损阈值取自统一纪律 DisciplineConfig（默认 +15/−6），使实盘 CheckPositionAlerts 与
-// 模拟盘同口径严格执行；空配置（旧配置未设）兜底出厂默认。
-// English: §unified-discipline — execLogsFromReal must stamp the TP/SL thresholds from the unified
-// DisciplineConfig (default +15/−6) onto the ExecLog view so the live CheckPositionAlerts enforces the
-// same lines as paper; zero config falls back to the factory defaults.
+// 止盈/止损阈值取自统一纪律 DisciplineConfig（**止盈默认 0＝关闭**、止损 −7），使实盘
+// CheckPositionAlerts 与模拟盘同口径；空配置（旧配置未设）只兜底止损、**止盈不得被回落成 15**。
+// English: §unified-discipline — execLogsFromReal stamps the TP/SL thresholds from DisciplineConfig
+// (TP default 0 = disabled, SL −7); zero config falls back for SL only — TP must stay 0 (§14.1).
 func TestExecLogsFromRealDiscipline(t *testing.T) {
 	positions := []store.RealPosition{
 		{TsCode: "600000.SH", Name: "浦发", Qty: 100, CostPrice: 10, Amount: 1000, HighestPrice: 11, Strategy: "龙头"},
@@ -230,15 +229,16 @@ func TestExecLogsFromRealDiscipline(t *testing.T) {
 	if len(logs) != 1 {
 		t.Fatalf("应映射 1 条 ExecLog（Qty≤0 跳过）, got %d", len(logs))
 	}
-	if logs[0].TakeProfitPct != 15 || logs[0].StopLossPct != 7 {
-		t.Fatalf("统一纪律应写 止盈15/止损7, got %.0f/%.0f", logs[0].TakeProfitPct, logs[0].StopLossPct)
+	// §14.1：出厂止盈已关闭（0），止损仍 7。回落 15 会让实盘提醒侧继续触止盈。
+	if logs[0].TakeProfitPct != 0 || logs[0].StopLossPct != 7 {
+		t.Fatalf("统一纪律应写 止盈关闭(0)/止损7, got %.0f/%.0f", logs[0].TakeProfitPct, logs[0].StopLossPct)
 	}
-	// 空配置兜底出厂默认
+	// 空配置：止盈保持 0（不回落），止损兜底 7。
 	zero := execLogsFromReal(positions, config.DisciplineConfig{})
-	if zero[0].TakeProfitPct != 15 || zero[0].StopLossPct != 7 {
-		t.Fatalf("空纪律应兜底 止盈15/止损7, got %.0f/%.0f", zero[0].TakeProfitPct, zero[0].StopLossPct)
+	if zero[0].TakeProfitPct != 0 || zero[0].StopLossPct != 7 {
+		t.Fatalf("空纪律应 止盈0/兜底止损7, got %.0f/%.0f", zero[0].TakeProfitPct, zero[0].StopLossPct)
 	}
-	// 自定义纪律（后台可配）取值生效
+	// 自定义纪律（后台可配）取值生效：显式正数止盈仍可用。
 	custom := config.DefaultDisciplineConfig()
 	custom.TakeProfitPct, custom.StopLossPct = 20, 8
 	cc := execLogsFromReal(positions, custom)

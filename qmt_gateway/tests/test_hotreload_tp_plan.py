@@ -174,18 +174,24 @@ class TestBakeTPPlan(unittest.TestCase):
         self.assertAlmostEqual(per[DRAGON]["limit_pct"], 9.9, places=4,
                                msg="600519 is a 10cm main-board name")
 
-    # ---- ② 战法 → 止盈点 --------------------------------------------------
-    def test_strategy_points(self):
+    # ---- ② 战法 → 止盈点（§14.1 起全部关闭）--------------------------------
+    def test_strategy_points_disabled(self):
+        """§14.1：取消固定止盈后，所有战法的 tp_pct 必须为 None。
+
+        载体阶梯只能靠峰值回撤触发；任何非 None 的 tp_pct 都会把「到点卖一半」重新打开。
+        """
         per = self._plan()
-        self.assertEqual(per[DRAGON]["tp_pct"], 30)
-        self.assertEqual(per[DOUBLE_BUMP]["tp_pct"], 15)
+        self.assertIsNone(per[DRAGON]["tp_pct"], "dragon fixed TP retired (§14.1)")
+        self.assertIsNone(per[DOUBLE_BUMP]["tp_pct"], "double_bump fixed TP retired (§14.1)")
         self.assertIsNone(per[FAC]["tp_pct"],
-                          "fac_* has no strategy take-profit point -> peak-retrace ladder")
+                          "fac_* never had a strategy point -> peak-retrace ladder")
         self.assertEqual(per[DOUBLE_BUMP]["stage"], 0, "a fresh position starts at stage 0")
 
-    def test_explicit_account_value_wins(self):
+    def test_explicit_account_value_does_not_reopen_tp(self):
+        """§14.1 方案 A：账号显式写的止盈点也不再生效（键保留、盒子不读）。"""
         qc = {"rules": {"strategy": {"dragon": {"take_profit_pct": 22}}}}
-        self.assertEqual(self._plan(qc)[DRAGON]["tp_pct"], 22)
+        self.assertIsNone(self._plan(qc)[DRAGON]["tp_pct"],
+                          "explicit account TP must not reopen a retired fixed TP")
 
     def test_dragon_return_fraction_is_converted_once(self):
         qc = {"rules": {"strategy": {"dragon_return": {"take_profit_pct": 0.25}}}}

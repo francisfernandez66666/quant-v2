@@ -118,8 +118,8 @@ PARAMS = {
     'cluster_cap_pct': 35,
     'cluster_rho': 0.7,
     'concept_map': {},
-    'daily_buy_cap': 150000.0,
-    'day_loss_limit_pct': 3.5,
+    'daily_buy_cap': 0.0,
+    'day_loss_limit_pct': 0.0,
     'db_adjust_max_pct': 6,
     'db_break_ratio': 1.05,
     'db_first_vol_multiple': 1.5,
@@ -371,7 +371,7 @@ PARAMS = {
     'ld_weakness_cap': 40,
     'ld_weakness_max_score': 40,
     'leader_decay_kind': 'leader_decay',
-    'live_rules': {'captured_at': '2026-12-09T17:17:32+08:00', 'source': 'gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-11-27 after P1 seed; other sections keep the 2026-11-10 export values)', 'account_key': 'quant_config_json_v1', 'account_user_id': 'u_1785377969825355000', 'enabled_strategies': ['dragon', 'double_bump', 'n_shape', 'fac_118', 'fac_117', 'fac_136', 'fac_135', 'fac_134', 'fac_133', 'fac_130', 'fac_131', 'fac_129', 'fac_137', 'fac_123', 'fac_150', 'fac_155', 'fac_157', 'fac_163', 'fac_177', 'fac_180', 'fac_183', 'fac_184', 'fac_115', 'fac_116', 'fac_119', 'fac_121', 'fac_124', 'fac_128', 'fac_139', 'fac_140', 'fac_141', 'fac_142', 'fac_143', 'fac_144', 'fac_149', 'fac_151', 'fac_152', 'fac_158', 'fac_161', 'fac_164', 'fac_165', 'fac_166', 'fac_167', 'fac_168', 'fac_169', 'fac_170', 'fac_171', 'fac_192', 'fac_193'], 'applied_factor_ids': ['fac_1', 'fac_118', 'fac_117', 'fac_136', 'fac_135', 'fac_134', 'fac_133', 'fac_130', 'fac_131', 'fac_129', 'fac_138', 'fac_137', 'fac_123', 'fac_145', 'fac_150', 'fac_153', 'fac_154', 'fac_155', 'fac_157', 'fac_156', 'fac_160', 'fac_163', 'fac_162', 'fac_172', 'fac_173', 'fac_174', 'fac_175', 'fac_176', 'fac_177', 'fac_178', 'fac_179', 'fac_180', 'fac_181', 'fac_182', 'fac_183', 'fac_184', 'fac_185', 'fac_115', 'fac_116', 'fac_119', 'fac_121', 'fac_124', 'fac_128', 'fac_139', 'fac_140', 'fac_141', 'fac_142', 'fac_143', 'fac_144', 'fac_149', 'fac_151', 'fac_152', 'fac_158', 'fac_161', 'fac_164', 'fac_165', 'fac_166', 'fac_167', 'fac_168', 'fac_169', 'fac_170', 'fac_171', 'fac_192', 'fac_193'], 'qmt': {'enabled': True, 'mode': 'auto', 'gateway_url': 'http://127.0.0.1:8789', 'price_type': 'limit', 'fixed_amount': 40000, 'max_positions': 6, 'initial_capital': 100000, 'strategies': ['dragon', 'double_bump', 'n_shape', 'fac_118', 'fac_117', 'fac_136', 'fac_135', 'fac_134', 'fac_133', 'fac_130', 'fac_131', 'fac_129', 'fac_137', 'fac_123', 'fac_150', 'fac_155', 'fac_157', 'fac_163', 'fac_177', 'fac_180', 'fac_183', 'fac_184', 'fac_115', 'fac_116', 'fac_119', 'fac_121', 'fac_124', 'fac_128', 'fac_139', 'fac_140', 'fac_141', 'fac_142', 'fac_143', 'fac_144', 'fac_149', 'fac_151', 'fac_152', 'fac_158', 'fac_161', 'fac_164', 'fac_165', 'fac_166', 'fac_167', 'fac_168', 'fac_169', 'fac_170', 'fac_171', 'fac_192', 'fac_193'], 'timeout_sec': 10, 'subscription_recognize': False, 'subscription_cancel_guard': False, 'miss_heartbeat_sec': 120, 'daily_max_buys': 0, 'daily_budget_amount': 150000, 'min_buy_price': 0, 'entry_pullback_pct': 0.7, 'entry_pullback_max_gap_pct': 0, 'entry_timeout_sec': 300, 'max_signal_vwap_premium_pct': 5, 'max_signal_vwap_premium_shadow': False, 'min_order_amount': 10000, 'auto_sell_all_sources': True, 'auto_sell': True, 'sell_unified_mode': 'shadow', 'advice': {'add_reopen_drawdown_pct': -5, 'add_signal_active': True, 'hold_min_profit_pct': 0}, 'discipline': {'stop_loss_pct': 0, 'take_profit_pct': 0, 'max_pullback_pct': 0, 'deep_stop_mult': 0, 'buy_confirm_min': 0, 'buy_confirm_high_sec': 0, 'exit_confirm_min': 0, 'trail_confirm_min': 0, 'probe_sec': 0, 'high_conf_threshold': 0, 'sell_signal_max_age_sec': 0, 'max_extends': 0}, 'halted': False, 'signal_gone_cancel_sec': 0, 'cancel_stale_sec': 0, 'close_sweep_at': 0, 'money': {'cash_reserve_ratio': 0, 'min_reserve_amount': 0}, 'settle': {'enabled': False, 'mode': '', 'at': 0}, 'risk_gate': {'day_loss_limit_pct': 3.5, 'sector_value_pct': 35, 'sector_value_shadow': False, 'concept_value_pct': 35, 'concept_value_shadow': False, 'risk_per_trade_pct': 0.5, 'risk_budget_shadow': True, 'single_stock_value_pct': 25, 'stale_quote_ms': 30000, 'limit_up_block_buy': True, 'limit_down_block_sell': True, 'max_order_amount': 0, 'cross_check_pct': 0}, 'auto_risk_caution': True}, 'sizing': {'enabled': False, 'floor': 0, 'cap': 0, 'kelly_lambda': 0, 'kelly_min_prob': 0, 'vol_target_pct': 0, 'vol_clamp_lo': 0, 'vol_clamp_hi': 0, 'breadth_missing_scale': 0, 'macro_lead_days': 0, 'macro_event_day_scale': 0, 'llm_bearish_scale': 0, 'max_total_position_pct': 0, 'per_trade_position_pct': 0, 'per_trade_position_max_pct': 0, 'cluster_rho': 0, 'max_drawdown_pct': 0, 'stoploss_guard_count': 0, 'stoploss_guard_window_days': 0, 'sl_offset_per_pct': 0, 'sl_offset_cap': 0, 'tp_offset_per_pct': 0, 'tp_offset_cap': 0, 'sl_offset_min_index_drop': 0, 'bear_sl_tighten_pt': 0, 'sell_boost_level': '', 't': {}, 'flow_factor': {}, 'evo': {}}, 'strategy': {'dragon': {'f1_seal_weight': 0.3, 'f2_resonance_weight': 0.25, 'f3_premium_weight': 0.2, 'f4_rs_weight': 0.25, 'pullback_max_pct': 0.05, 'breaker_sell_half_pct': 0.08, 'breaker_sell_all_pct': 0.12, 'buy_pullback_sell_half_pct': 0.05, 'buy_pullback_sell_all_pct': 0.08, 'buy_day_close_below': 0.03, 'next_open_if_below': 0.05, 'take_profit_pct': 0}, 'double_bump': {'first_break_volume_multiple': 1.5, 'second_break_volume_multiple': 1.5, 'adjust_vol_ratio_max': 3, 'adjust_days_overflow': 6, 'min_change_pct': 0, 'position_weight': 0.3, 'ma_weight': 0.3, 'volume_weight': 0.4, 'double_bump_take_profit_pct': 0.15}, 'n_shape': {'n_pattern_score_threshold': 60, 'hard_stop_loss': 0.08}, 'dragon_return': {'stop_loss_pct': 0.05, 'take_profit_pct': 0.25, 'max_hold_days': 8, 'target1_multiplier': 1, 'target2_multiplier': 1.25, 'trailing_drawback': 0.08}, 'momentum': {'volume_price_weight': 40, 'macd_weight': 30, 'trend_weight': 30, 'signal_threshold': 0, 'buy_signal_threshold': 0, 'momentum_gate_enabled': False, 'momentum_delta_tol': 0}, 'macro_gate': {'enabled': False, 'levels': None, 'min_confidence': 0, 'block_n_shape': False, 'block_momentum': False}, 'short': {'enabled': None, 'high_churn_min': 0, 'break_down_min': 0, 'leader_decay_min': 0, 'good_news_fade_min': 0, 'margin_rate': 0, 'annual_fee_rate': 0}}, 'paper': {'enabled': True, 'fixed_amount': 0, 'max_positions': 0, 'initial_capital': 0, 'auto_sell': True, 'discipline': {'stop_loss_pct': 0, 'take_profit_pct': 0, 'max_pullback_pct': 0, 'deep_stop_mult': 0, 'buy_confirm_min': 0, 'buy_confirm_high_sec': 0, 'exit_confirm_min': 0, 'trail_confirm_min': 0, 'probe_sec': 0, 'high_conf_threshold': 0, 'sell_signal_max_age_sec': 0, 'max_extends': 0}, 'strategies': ['dragon', 'double_bump', 'n_shape', 'dragon_return', 'momentum', 'fac_1', 'fac_118', 'fac_117', 'fac_131', 'fac_145', 'fac_150'], 'short_capital': 0, 'short_margin_rate': 0, 'short_fee_annual': 0, 'short_fixed_amount': 0, 'short_stop_loss_pct': 0}, 'risk_ctrl': {'compliance': {'compliance_mode': False}, 'm8_enabled': False, 'm8_portfolio_drawdown_pct': 0, 'per_stock_max': 0}, 'runtime': {'trim_after_hours': False, 'trim_interval_min': 0, 'feed_interval_sec': 0, 'qmt_feed_enabled': False, 'qmt_feed_interval_sec': 0, 'qmt_feed_coverage_min_pct': 0, 'qmt_feed_volume_to_shares': 0, 'monitor_pool_hot_max': 0, 'scoring_interval_sec': 0, 'review_max_stocks': 0}, 'position': {'max_total_position_pct': 0, 'auto_track_signals': False, 'atr_enabled': False, 'atr_stop_mult': 0, 'daily_drop_alert_pct': 5}, 'enhance': {'news_decay_enabled': False, 'news_decay_half_life_min': 0, 'auction_signal_enabled': False, 'factor_dedup_enabled': False, 'news_impact_enabled': False, 'sector_linkage_enabled': False, 'market_state_enabled': False, 'orderflow_enabled': False, 'dynweight_enabled': False, 't0_enabled': False, 'tech_filter': {'kdj_j_max': 0, 'ma_filter': ''}}, 'signal_ctl': {}, 'emotion_cycle': {'emo_ice_board_max': 0, 'emo_ice_limitup_max': 0, 'emo_ice_blast_min': 0, 'emo_start_board_max': 0, 'emo_start_limitup_min': 0, 'emo_start_limitup_max': 0, 'emo_start_blast_min': 0, 'emo_start_blast_max': 0, 'emo_ferment_board_max': 0, 'emo_ferment_limitup_min': 0, 'emo_ferment_limitup_max': 0, 'emo_ferment_blast_max': 0, 'emo_climax_board_min': 0, 'emo_climax_limitup_min': 0, 'emo_climax_blast_max': 0, 'emo_diverge_board_drop': 0, 'emo_diverge_limitup_drop': 0, 'emo_diverge_blast_rise': 0, 'emo_retreat_board_max': 0, 'emo_retreat_limitup_max': 0, 'emo_retreat_blast_min': 0, 'emo_breadth_ice_down_ratio': 0, 'emo_breadth_retreat_down_ratio': 0}, 'concept': {'enabled': False, 'shadow': False, 'min_coverage_pct': 0, 'max_staleness_hours': 0}, 'main_sector': {'sector_constituent_top_n': 0}, 'theme': {'black_list': None}},
+    'live_rules': {'captured_at': '2026-12-10T15:07:37+08:00', 'source': 'gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-11-27 after P1 seed; other sections keep the 2026-11-10 export values)', 'account_key': 'quant_config_json_v1', 'account_user_id': 'u_1785377969825355000', 'enabled_strategies': ['dragon', 'double_bump', 'n_shape', 'fac_118', 'fac_117', 'fac_136', 'fac_135', 'fac_134', 'fac_133', 'fac_130', 'fac_131', 'fac_129', 'fac_137', 'fac_123', 'fac_150', 'fac_155', 'fac_157', 'fac_163', 'fac_177', 'fac_180', 'fac_183', 'fac_184', 'fac_115', 'fac_116', 'fac_119', 'fac_121', 'fac_124', 'fac_128', 'fac_139', 'fac_140', 'fac_141', 'fac_142', 'fac_143', 'fac_144', 'fac_149', 'fac_151', 'fac_152', 'fac_158', 'fac_161', 'fac_164', 'fac_165', 'fac_166', 'fac_167', 'fac_168', 'fac_169', 'fac_170', 'fac_171', 'fac_192', 'fac_193'], 'applied_factor_ids': ['fac_1', 'fac_118', 'fac_117', 'fac_136', 'fac_135', 'fac_134', 'fac_133', 'fac_130', 'fac_131', 'fac_129', 'fac_138', 'fac_137', 'fac_123', 'fac_145', 'fac_150', 'fac_153', 'fac_154', 'fac_155', 'fac_157', 'fac_156', 'fac_160', 'fac_163', 'fac_162', 'fac_172', 'fac_173', 'fac_174', 'fac_175', 'fac_176', 'fac_177', 'fac_178', 'fac_179', 'fac_180', 'fac_181', 'fac_182', 'fac_183', 'fac_184', 'fac_185', 'fac_115', 'fac_116', 'fac_119', 'fac_121', 'fac_124', 'fac_128', 'fac_139', 'fac_140', 'fac_141', 'fac_142', 'fac_143', 'fac_144', 'fac_149', 'fac_151', 'fac_152', 'fac_158', 'fac_161', 'fac_164', 'fac_165', 'fac_166', 'fac_167', 'fac_168', 'fac_169', 'fac_170', 'fac_171', 'fac_192', 'fac_193'], 'qmt': {'enabled': True, 'mode': 'auto', 'gateway_url': 'http://127.0.0.1:8789', 'price_type': 'limit', 'fixed_amount': 40000, 'max_positions': 0, 'initial_capital': 100000, 'strategies': ['dragon', 'double_bump', 'n_shape', 'fac_118', 'fac_117', 'fac_136', 'fac_135', 'fac_134', 'fac_133', 'fac_130', 'fac_131', 'fac_129', 'fac_137', 'fac_123', 'fac_150', 'fac_155', 'fac_157', 'fac_163', 'fac_177', 'fac_180', 'fac_183', 'fac_184', 'fac_115', 'fac_116', 'fac_119', 'fac_121', 'fac_124', 'fac_128', 'fac_139', 'fac_140', 'fac_141', 'fac_142', 'fac_143', 'fac_144', 'fac_149', 'fac_151', 'fac_152', 'fac_158', 'fac_161', 'fac_164', 'fac_165', 'fac_166', 'fac_167', 'fac_168', 'fac_169', 'fac_170', 'fac_171', 'fac_192', 'fac_193'], 'timeout_sec': 10, 'subscription_recognize': False, 'subscription_cancel_guard': False, 'miss_heartbeat_sec': 120, 'daily_max_buys': 0, 'daily_budget_amount': 0, 'min_buy_price': 0, 'entry_pullback_pct': 0.7, 'entry_pullback_max_gap_pct': 0, 'entry_timeout_sec': 300, 'max_signal_vwap_premium_pct': 5, 'max_signal_vwap_premium_shadow': False, 'min_order_amount': 10000, 'auto_sell_all_sources': True, 'auto_sell': True, 'sell_unified_mode': 'shadow', 'advice': {'add_reopen_drawdown_pct': -5, 'add_signal_active': True, 'hold_min_profit_pct': 0}, 'discipline': {'stop_loss_pct': 0, 'take_profit_pct': 0, 'max_pullback_pct': 0, 'deep_stop_mult': 0, 'buy_confirm_min': 0, 'buy_confirm_high_sec': 0, 'exit_confirm_min': 0, 'trail_confirm_min': 0, 'probe_sec': 0, 'high_conf_threshold': 0, 'sell_signal_max_age_sec': 0, 'max_extends': 0}, 'halted': False, 'signal_gone_cancel_sec': 0, 'cancel_stale_sec': 0, 'close_sweep_at': 0, 'money': {'cash_reserve_ratio': 0, 'min_reserve_amount': 0}, 'settle': {'enabled': False, 'mode': '', 'at': 0}, 'risk_gate': {'day_loss_limit_pct': 0, 'sector_value_pct': 35, 'sector_value_shadow': False, 'concept_value_pct': 35, 'concept_value_shadow': False, 'risk_per_trade_pct': 0.5, 'risk_budget_shadow': True, 'single_stock_value_pct': 35, 'stale_quote_ms': 30000, 'limit_up_block_buy': True, 'limit_down_block_sell': True, 'max_order_amount': 0, 'cross_check_pct': 0}, 'auto_risk_caution': True}, 'sizing': {'enabled': False, 'floor': 0, 'cap': 0, 'kelly_lambda': 0, 'kelly_min_prob': 0, 'vol_target_pct': 0, 'vol_clamp_lo': 0, 'vol_clamp_hi': 0, 'breadth_missing_scale': 0, 'macro_lead_days': 0, 'macro_event_day_scale': 0, 'llm_bearish_scale': 0, 'max_total_position_pct': 0, 'per_trade_position_pct': 0, 'per_trade_position_max_pct': 0, 'cluster_cap_pct': 35, 'cluster_rho': 0, 'max_drawdown_pct': 0, 'stoploss_guard_count': 0, 'stoploss_guard_window_days': 0, 'sl_offset_per_pct': 0, 'sl_offset_cap': 0, 'tp_offset_per_pct': 0, 'tp_offset_cap': 0, 'sl_offset_min_index_drop': 0, 'bear_sl_tighten_pt': 0, 'sell_boost_level': '', 't': {}, 'flow_factor': {}, 'evo': {}}, 'strategy': {'dragon': {'f1_seal_weight': 0.3, 'f2_resonance_weight': 0.25, 'f3_premium_weight': 0.2, 'f4_rs_weight': 0.25, 'pullback_max_pct': 0.05, 'breaker_sell_half_pct': 0.08, 'breaker_sell_all_pct': 0.12, 'buy_pullback_sell_half_pct': 0.05, 'buy_pullback_sell_all_pct': 0.08, 'buy_day_close_below': 0.03, 'next_open_if_below': 0.05, 'take_profit_pct': 0}, 'double_bump': {'first_break_volume_multiple': 1.5, 'second_break_volume_multiple': 1.5, 'adjust_vol_ratio_max': 3, 'adjust_days_overflow': 6, 'min_change_pct': 0, 'position_weight': 0.3, 'ma_weight': 0.3, 'volume_weight': 0.4, 'double_bump_take_profit_pct': 0.15}, 'n_shape': {'n_pattern_score_threshold': 60, 'hard_stop_loss': 0.08}, 'dragon_return': {'stop_loss_pct': 0.05, 'take_profit_pct': 0.25, 'max_hold_days': 8, 'target1_multiplier': 1, 'target2_multiplier': 1.25, 'trailing_drawback': 0.08}, 'momentum': {'volume_price_weight': 40, 'macd_weight': 30, 'trend_weight': 30, 'signal_threshold': 0, 'buy_signal_threshold': 0, 'momentum_gate_enabled': False, 'momentum_delta_tol': 0}, 'macro_gate': {'enabled': False, 'levels': None, 'min_confidence': 0, 'block_n_shape': False, 'block_momentum': False}, 'short': {'enabled': None, 'high_churn_min': 0, 'break_down_min': 0, 'leader_decay_min': 0, 'good_news_fade_min': 0, 'margin_rate': 0, 'annual_fee_rate': 0}}, 'paper': {'enabled': True, 'fixed_amount': 0, 'max_positions': 0, 'initial_capital': 0, 'auto_sell': True, 'discipline': {'stop_loss_pct': 0, 'take_profit_pct': 0, 'max_pullback_pct': 0, 'deep_stop_mult': 0, 'buy_confirm_min': 0, 'buy_confirm_high_sec': 0, 'exit_confirm_min': 0, 'trail_confirm_min': 0, 'probe_sec': 0, 'high_conf_threshold': 0, 'sell_signal_max_age_sec': 0, 'max_extends': 0}, 'strategies': ['dragon', 'double_bump', 'n_shape', 'dragon_return', 'momentum', 'fac_1', 'fac_118', 'fac_117', 'fac_131', 'fac_145', 'fac_150'], 'short_capital': 0, 'short_margin_rate': 0, 'short_fee_annual': 0, 'short_fixed_amount': 0, 'short_stop_loss_pct': 0}, 'risk_ctrl': {'compliance': {'compliance_mode': False}, 'm8_enabled': False, 'm8_portfolio_drawdown_pct': 0, 'per_stock_max': 0}, 'runtime': {'trim_after_hours': False, 'trim_interval_min': 0, 'feed_interval_sec': 0, 'qmt_feed_enabled': False, 'qmt_feed_interval_sec': 0, 'qmt_feed_coverage_min_pct': 0, 'qmt_feed_volume_to_shares': 0, 'monitor_pool_hot_max': 0, 'scoring_interval_sec': 0, 'review_max_stocks': 0}, 'position': {'max_total_position_pct': 0, 'auto_track_signals': False, 'atr_enabled': False, 'atr_stop_mult': 0, 'daily_drop_alert_pct': 5}, 'enhance': {'news_decay_enabled': False, 'news_decay_half_life_min': 0, 'auction_signal_enabled': False, 'factor_dedup_enabled': False, 'news_impact_enabled': False, 'sector_linkage_enabled': False, 'market_state_enabled': False, 'orderflow_enabled': False, 'dynweight_enabled': False, 't0_enabled': False, 'tech_filter': {'kdj_j_max': 0, 'ma_filter': ''}}, 'signal_ctl': {}, 'emotion_cycle': {'emo_ice_board_max': 0, 'emo_ice_limitup_max': 0, 'emo_ice_blast_min': 0, 'emo_start_board_max': 0, 'emo_start_limitup_min': 0, 'emo_start_limitup_max': 0, 'emo_start_blast_min': 0, 'emo_start_blast_max': 0, 'emo_ferment_board_max': 0, 'emo_ferment_limitup_min': 0, 'emo_ferment_limitup_max': 0, 'emo_ferment_blast_max': 0, 'emo_climax_board_min': 0, 'emo_climax_limitup_min': 0, 'emo_climax_blast_max': 0, 'emo_diverge_board_drop': 0, 'emo_diverge_limitup_drop': 0, 'emo_diverge_blast_rise': 0, 'emo_retreat_board_max': 0, 'emo_retreat_limitup_max': 0, 'emo_retreat_blast_min': 0, 'emo_breadth_ice_down_ratio': 0, 'emo_breadth_retreat_down_ratio': 0}, 'concept': {'enabled': False, 'shadow': False, 'min_coverage_pct': 0, 'max_staleness_hours': 0}, 'main_sector': {'sector_constituent_top_n': 0}, 'theme': {'black_list': None}},
     'live_tradable_codes': ['a_share'],
     'llm_bearish_scale': 0.5,
     'lot_size': 100,
@@ -388,27 +388,65 @@ PARAMS = {
     'market_state_enabled': False,
     'max_drawdown_pct': 0.1,
     'max_ops_per_min': 6,
-    'max_positions': 6,
+    'max_positions': 0,
     'max_signal_vwap_premium_pct': 5.0,
     'max_total_position_pct': 1,
     'min_bars': 30,
-    'min_cash_after_reserve_pct': 0.2,
-    'min_cash_reserve': 1000.0,
+    'min_cash_after_reserve_pct': 0.0,
+    'min_cash_reserve': 0.0,
     'min_open_lots': 2,
     'min_order_amount': 10000,
     'min_price': 0.01,
     'min_volume': 1.0,
     'missing_key_target_cap': 0.5,
+    'n_shape_auction_best_hi': 5,
+    'n_shape_auction_best_lo': 1.5,
+    'n_shape_auction_best_score': 15,
+    'n_shape_auction_high_score': 10,
+    'n_shape_auction_low_score': 2,
+    'n_shape_avg_vol_window': 20,
+    'n_shape_emotion_tokens': {'block': ['\u8870\u9000'], 'climax': '\u9ad8\u6f6e', 'retreat': '\u9000\u6f6e'},
+    'n_shape_excess_full_pct': 3,
+    'n_shape_excess_max_score': 7,
+    'n_shape_fib_best_hi': 0.618,
+    'n_shape_fib_best_lo': 0.382,
+    'n_shape_fib_best_ratio': 0.6,
+    'n_shape_fib_deep_hi': 1,
+    'n_shape_fib_deep_ratio': 0.4,
+    'n_shape_fib_shallow_lo': 0.2,
+    'n_shape_fib_shallow_ratio': 0.8,
+    'n_shape_macd_score': 5,
+    'n_shape_max_d1': 40,
+    'n_shape_max_d2': 30,
+    'n_shape_max_d3': 20,
+    'n_shape_max_d4': 10,
+    'n_shape_observe_min': 40,
+    'n_shape_priority': {'am_base_hhmm': 1000, 'am_end_hhmm': 1130, 'am_step': 5, 'base_score': 90, 'block_minutes': 30, 'climax_cut': 20, 'climax_floor': 20, 'close_hhmm': 1500, 'freeze_hhmm': 920, 'gold_end_hhmm': 1000, 'gold_score': 100, 'observe_min': 40, 'open_hhmm': 915, 'pm_base_hhmm': 1300, 'pm_start_hhmm': 1300, 'pm_step': 7.5, 'pre_score': 70, 'retreat_cut': 30, 'retreat_floor': 10, 'strong_min': 80},
+    'n_shape_session_minutes': 330,
+    'n_shape_session_open_hhmm': 570,
+    'n_shape_shares_per_lot': 100,
+    'n_shape_strong_min': 80,
+    'n_shape_threshold': 60,
+    'n_shape_time_floor': 0.1,
+    'n_shape_vol_cap': 3,
+    'n_shape_vol_confirm_mult': 1.5,
+    'n_shape_vol_confirm_score': 5,
+    'n_shape_vol_hi': 1.8,
+    'n_shape_vol_hi_score': 8,
+    'n_shape_vol_lo': 1.2,
+    'n_shape_vol_lo_score': 4,
+    'n_shape_vol_over_score': 3,
     'news_weight_boost': 2.0,
     'no_cancel_windows': [['09:20', '09:30'], ['14:57', '15:00']],
     'no_new_order_windows': [['09:15', '09:30'], ['14:52', '15:00']],
     'non_trading_weekdays': [5, 6],
     'open_buys_grace_sec': 120,
     'ops_window_sec': 60,
-    'order_amount_cap': 20000.0,
+    'order_amount_cap': 0.0,
     'pattern_id_prefix': 'pat_',
     'pattern_rules': [{'conds': [{'factor': 'Drawdown20', 'max': 0.3, 'min': 0.0}, {'factor': 'VolShrink', 'max': 1.0, 'min': 0.0}, {'factor': 'BullAlign', 'max': 2.0, 'min': 0.5}], 'id': 'pat_1', 'name': 'pattern_template'}],
     'pct_scale': 100,
+    'pending_reserve_amount': 30000,
     'per_trade_default_hi': 0.3,
     'per_trade_default_lo': 0.1,
     'per_trade_hard_max': 0.5,
@@ -421,9 +459,9 @@ PARAMS = {
     'port_sell_near_low_max_rounds': 6,
     'port_sell_near_low_pct': 1,
     'port_sell_pnl_floor_pct': 0,
-    'ported_modules': ['rules_form', 'rules_ladder', 'rules_factor', 'rules_t', 'rules_sizing'],
+    'ported_modules': ['rules_form', 'rules_ladder', 'rules_factor', 'rules_t', 'rules_sizing', 'rules_nshape'],
     'power_p': 0.5,
-    'projection_overrides': {'single_stock_cap_pct': {'account_value': 25, 'source': 'owner 2026-11-10 10:45 Q4 (PLAN 3.0)', 'value': 35}, 'sizing_enabled': {'account_value': False, 'source': "owner 2026-11-10 10:45 Q2' (PLAN 3.0)", 'value': True}},
+    'projection_overrides': {'sizing_enabled': {'account_value': False, 'source': "owner 2026-11-10 10:45 Q2' (PLAN 3.0)", 'value': True}},
     'pullback_ratio': 0.98,
     'quality_weight_clamp': [0.9, 1.1],
     'red_block_new_buy': False,
@@ -434,7 +472,7 @@ PARAMS = {
     'require_trading_day': True,
     'risk_list_dynamic': [],
     'risk_list_static': ['000520.SZ'],
-    'rule_arm': {'break_down': 'live', 'double_bump': 'live', 'dragon': 'live', 'dragon_return': 'shadow', 'factor_composite': 'live', 'good_news_fade': 'live', 'high_churn': 'live', 'leader_decay': 'live', 'leader_decay_v2': 'live', 'pattern_template': 'shadow'},
+    'rule_arm': {'break_down': 'live', 'double_bump': 'live', 'dragon': 'live', 'dragon_return': 'shadow', 'factor_composite': 'live', 'good_news_fade': 'live', 'high_churn': 'live', 'leader_decay': 'live', 'leader_decay_v2': 'live', 'pattern_template': 'shadow', 'n_shape': 'shadow'},
     'rule_side': 'sell',
     'scalar_bands': {'ConceptHeat': {'max': 100, 'min': 0, 'mode': 'linear'}, 'Flow5d': {'max': 2.0, 'min': -1.0, 'mode': 'linear'}, 'FlowCap5d': {'max': 0.0008, 'min': -0.0006, 'mode': 'linear'}, 'FlowCapToday': {'max': 0.0005, 'min': -0.0005, 'mode': 'linear'}, 'FlowToday': {'max': 1.2, 'min': -0.5, 'mode': 'linear'}, 'IndexChange': {'max': 1.5, 'min': -2.0, 'mode': 'linear'}, 'IsLeader': {'max': 1, 'min': 0}, 'NewsEvent': {'max': 40, 'min': 0, 'mode': 'linear'}, 'cmra': {'max': 1.38, 'min': 0.36, 'mode': 'linear'}, 'flow_resid': {'max': 2.0, 'min': -2.6, 'mode': 'linear'}, 'lu_board': {'max': 100, 'min': 2}, 'lu_board3': {'max': 100, 'min': 3}, 'lu_early_seal': {'max': 600, 'min': 0}, 'stom_21': {'max': 1.79, 'min': 0.11, 'mode': 'linear'}, 'vwap_dev': {'max': 3.0, 'min': -3.0, 'mode': 'linear'}},
     'scale_cap': 1.15,
@@ -461,6 +499,10 @@ PARAMS = {
     'sell_confirm_sec_clear': 30,
     'sell_confirm_sec_reduce': 30,
     'sell_confirm_sec_stop_loss': 0,
+    'sell_confirm_window_cap_min': 30,
+    'sell_confirm_window_min': 15,
+    'sell_confirm_window_min_stop_loss': 5,
+    'sell_confirm_window_min_take_profit_clear': 30,
     'sell_hit_buffer_ticks': 1,
     'sell_signal_max_age_sec': 300,
     'session_gate_enabled': True,
@@ -517,7 +559,7 @@ PARAMS = {
     'sig_shift_sl_cap_pts': 1,
     'sig_shift_sl_pts': 1,
     'sig_shift_tp_pts': 3,
-    'signal_codes': {'break_down': 'BD', 'double_bump': 'DB', 'dragon': 'D', 'dragon_return': 'DR', 'factor_composite': 'FC', 'good_news_fade': 'GN', 'high_churn': 'HC', 'leader_decay': 'LD', 'leader_decay_v2': 'LD1', 'pattern_template': 'PT', 'pullback_buy': 'PB', 'reduce_position': 'RD', 'stop_loss': 'SL', 'take_profit': 'TP', 'take_profit_clear': 'TT', 'take_profit_requote': 'TPR'},
+    'signal_codes': {'break_down': 'BD', 'double_bump': 'DB', 'dragon': 'D', 'dragon_return': 'DR', 'factor_composite': 'FC', 'good_news_fade': 'GN', 'high_churn': 'HC', 'leader_decay': 'LD', 'leader_decay_v2': 'LD1', 'pattern_template': 'PT', 'pullback_buy': 'PB', 'reduce_position': 'RD', 'stop_loss': 'SL', 'take_profit': 'TP', 'take_profit_clear': 'TT', 'take_profit_requote': 'TPR', 'n_shape': 'NS'},
     'signal_gone_cancel_sec': 0,
     'signal_price_exact_enabled': False,
     'single_stock_cap_pct': 35.0,
@@ -529,7 +571,7 @@ PARAMS = {
     'state_scales': {'bear': 0.4, 'bull': 1, 'range': 0.7},
     'stop_loss_ratio': 0.93,
     'stoploss_guard_count': 4,
-    'strategy_kind_to_go': {'dragon': 'dragon', 'double_bump': 'double_bump', 'dragon_return': 'dragon_return'},
+    'strategy_kind_to_go': {'dragon': 'dragon', 'double_bump': 'double_bump', 'dragon_return': 'dragon_return', 'n_shape': 'n_shape'},
     'symbol_head_len': 6,
     'symbols': ['000417.SZ', '000520.SZ', '000530.SZ', '000533.SZ', '000625.SZ', '000652.SZ', '000753.SZ', '000823.SZ', '000831.SZ', '000905.SZ', '000927.SZ', '000980.SZ', '001316.SZ', '001331.SZ', '001379.SZ', '002093.SZ', '002115.SZ', '002124.SZ', '002141.SZ', '002149.SZ', '002214.SZ', '002310.SZ', '002316.SZ', '002347.SZ', '002367.SZ', '002385.SZ', '002415.SZ', '002420.SZ', '002477.SZ', '002488.SZ', '002548.SZ', '002578.SZ', '002594.SZ', '002708.SZ', '002811.SZ', '002889.SZ', '002913.SZ', '003004.SZ', '003006.SZ', '300023.SZ', '300033.SZ', '300104.SZ', '300118.SZ', '300169.SZ', '300292.SZ', '300308.SZ', '300310.SZ', '300367.SZ', '300407.SZ', '300479.SZ', '300489.SZ', '300498.SZ', '301226.SZ', '301361.SZ', '301366.SZ', '301592.SZ', '301630.SZ', '600018.SH', '600089.SH', '600408.SH', '600458.SH', '600609.SH', '600620.SH', '600715.SH', '600717.SH', '600770.SH', '600776.SH', '600805.SH', '600839.SH', '600844.SH', '600881.SH', '600928.SH', '601000.SH', '601009.SH', '601011.SH', '601018.SH', '601022.SH', '601188.SH', '601288.SH', '601328.SH', '601398.SH', '601866.SH', '601939.SH', '601988.SH', '603019.SH', '603121.SH', '603220.SH', '603286.SH', '603323.SH', '603366.SH', '603660.SH', '603706.SH', '603881.SH', '603920.SH', '688130.SH', '920062.SH'],
     't_anchor_ok_sources': ['first_buy_order', 'first_lot', 'cost_fallback', 'counter_snapshot'],
@@ -629,12 +671,12 @@ PARAMS = {
     'tp_sell_price_mode_hit': 'hit',
     'tp_stage_half': 1,
     'tp_trail_clear_retr_pct': 7,
-    'tp_trail_clear_retr_pct_20cm': 10,
-    'tp_trail_clear_retr_pct_30cm': 12,
+    'tp_trail_clear_retr_pct_20cm': 7,
+    'tp_trail_clear_retr_pct_30cm': 7,
     'tp_trail_half_retr_pct': 4,
-    'tp_trail_half_retr_pct_20cm': 6,
-    'tp_trail_half_retr_pct_30cm': 7,
-    'unmapped_strategies': ['n_shape'],
+    'tp_trail_half_retr_pct_20cm': 4,
+    'tp_trail_half_retr_pct_30cm': 4,
+    'unmapped_strategies': [],
     'vol20_window': 20,
     'vol5_window': 5,
     'vol_clamp': [0.5, 1.5],
@@ -1054,24 +1096,42 @@ def rule_cash_ok(params, ctx, amount):
 
 
 def rule_amount_cap_ok(params, amount):
-    """Per-order amount cap."""
-    return amount <= params["order_amount_cap"]
+    """Per-order amount cap (a 0/negative cap disables the gate)."""
+    cap = params["order_amount_cap"]
+    return cap <= params["zero_amount"] or amount <= cap
 
 
 def rule_daily_buy_cap_ok(params, ctx, amount):
-    """Daily cumulative buy cap, evaluated against what is already spent."""
+    """Daily cumulative buy cap, evaluated against what is already spent.
+
+    A 0/negative cap means the daily cap is switched OFF: it never blocks, and
+    it does not require the daily total to be readable (the cap has no reading
+    to compare against). The conservative "spent unknown => refuse" branch is
+    only kept for a live cap.
+    """
+    cap = params["daily_buy_cap"]
+    if cap <= params["zero_amount"]:
+        return True
     spent = ctx.get("daily_buy_total")
     if spent is None:
         return False
-    return (spent + amount) <= params["daily_buy_cap"]
+    return (spent + amount) <= cap
 
 
 def rule_remaining_quota(params, ctx):
-    """Remaining daily buy quota (None when the daily total is unknown)."""
+    """Remaining daily buy quota.
+
+    None when the daily cap is OFF (cap<=0) or the daily total is unknown --
+    both mean "this cap has no reading", so the caller must skip it rather
+    than treat it as zero room.
+    """
+    cap = params["daily_buy_cap"]
+    if cap <= params["zero_amount"]:
+        return None
     spent = ctx.get("daily_buy_total")
     if spent is None:
         return None
-    return params["daily_buy_cap"] - spent
+    return cap - spent
 
 
 def rule_buy_amount(params, ctx):
@@ -1085,7 +1145,11 @@ def rule_buy_amount(params, ctx):
     cash = ctx.get("available_cash")
     if cash is not None:
         caps.append(cash - params["min_cash_reserve"])
-    caps.append(params["order_amount_cap"])
+    # A 0/negative per-order cap is switched OFF: it must not participate in
+    # the min() (appending 0 would refuse every order).
+    cap = params["order_amount_cap"]
+    if cap > params["zero_amount"]:
+        caps.append(cap)
     remaining = rule_remaining_quota(params, ctx)
     if remaining is not None:
         caps.append(remaining)

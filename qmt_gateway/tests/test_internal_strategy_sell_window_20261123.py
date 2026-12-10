@@ -106,6 +106,117 @@ class BasisFreezeTest(unittest.TestCase):
         self.assertIsNone(mod._basis_of("000001.SZ", "20261123", None, 1000))
 
 
+class MinuteWindowTest(unittest.TestCase):
+    """CLOUD-BOX-UNIFY ITEM-1：观察窗改「分钟」口径（与云端同尺）。
+
+    要点（方案 §2.5）：
+      · 同一个触发必须连续成立 `sell_confirm_window_min` 分钟；
+      · 按腿覆盖键点名，且 kind 名必须是**真实 kind**（`take_profit_clear`，
+        不是 `clear`）——旧 `_clear` 三键就是这样变成死键的；
+      · 反弹复位重启"连续计时"，但**不清** `first_hit_at`；
+      · `sell_confirm_window_cap_min` 是反插针上限，代码再夹 ≤30；
+      · `stop_loss` 分腿窗口必须 >0（烘成 5），否则保护腿退化成首跳即出。
+    """
+
+    def setUp(self):
+        mod.PARAMS = {
+            "sell_confirm_window_min": 15,
+            "sell_confirm_window_cap_min": 30,
+            "sell_confirm_window_min_stop_loss": 5,
+            "sell_confirm_window_min_take_profit_clear": 30,
+            "sell_confirm_rebound_pct": 0,
+        }
+        mod._STATE.update({"sell_obs": {}, "sell_obs_day": "", "warned": {}})
+
+    def _k(self, symbol="000672.SZ", kind="reduce"):
+        return ("20261123", symbol, kind)
+
+    def test_pending_until_minutes_elapsed(self):
+        # 15 分钟 = 900 秒；899 秒还差一秒。
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1000.0, 9.0))
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1899.0, 9.0))
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1900.0, 9.0))
+
+    def test_stop_loss_leg_uses_its_own_five_minutes(self):
+        # stop_loss 烘成 5 分钟：300 秒放行，而不是通用 15 分钟。
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "stop_loss", 1000.0, 9.0))
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "stop_loss", 1299.0, 9.0))
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ", "stop_loss", 1300.0, 9.0))
+
+    def test_stop_loss_window_must_be_positive(self):
+        # 保护腿的窗口必须是正数：0 会让止损首跳即出（方案 §2.5 负锁）。
+        self.assertGreater(mod.PARAMS["sell_confirm_window_min_stop_loss"], 0)
+
+    def test_take_profit_clear_reads_the_real_kind_key(self):
+        # kind 名陷阱：真名是 take_profit_clear。若按 `clear` 拼键，
+        # 就会落到通用 15 分钟，这里能分辨出来（30 vs 15）。
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
+                                           "take_profit_clear", 1000.0, 9.0))
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
+                                           "take_profit_clear", 1899.0, 9.0))
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ",
+                                          "take_profit_clear", 2800.0, 9.0))
+
+    def test_rebound_restarts_clock_but_keeps_first_hit_at(self):
+        mod.PARAMS["sell_confirm_rebound_pct"] = 1.0
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1000.0, 9.0))
+        anchor = mod._STATE["sell_obs"][self._k()]["first_hit_at"]
+        self.assertEqual(anchor, 1000.0)
+        # 从 9.00 反弹到 9.10（+1.11%）⇒ 连续计时重启，但反插针锚点不许动。
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1200.0, 9.10))
+        entry = mod._STATE["sell_obs"][self._k()]
+        self.assertEqual(entry["first_hit_at"], 1000.0, "反弹把反插针锚点清零了")
+        self.assertEqual(entry["since"], 1200.0)
+        self.assertEqual(entry["why"], "rebound")
+        # 回落到低点重新武装：从 1200 起再满 15 分钟才放行。
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1400.0, 9.0))
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ", "reduce", 2100.0, 9.0))
+
+    def test_cap_fires_even_while_bouncing(self):
+        # 从首次命中起满 cap（30 分钟）后，抖动再大也必须出 —— 旧的无上限复位
+        # 会让一只贴着线的票把保护腿无限拖下去。
+        mod.PARAMS["sell_confirm_rebound_pct"] = 1.0
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1000.0, 9.0))
+        # 每 60 秒来回蹦一次，每次都触发反弹复位。
+        t = 1000.0
+        fired = False
+        while t < 2900.0:
+            t += 60.0
+            last = 9.10 if (int(t) // 60) % 2 == 0 else 9.0
+            if mod._confirm_sell("20261123", "000672.SZ", "reduce", t, last):
+                fired = True
+                break
+        self.assertTrue(fired, "反插针上限没有生效，贴着线的票永远出不来")
+        self.assertLessEqual(t - 1000.0, 30 * 60 + 60)
+
+    def test_cap_is_clamped_to_thirty_minutes(self):
+        # 烘进来的坏值（比如 120 分钟）也不许把上限抬高。
+        mod.PARAMS["sell_confirm_window_cap_min"] = 120
+        mod.PARAMS["sell_confirm_rebound_pct"] = 0
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "reduce", 0.0, 9.0))
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ", "reduce", 1800.0, 9.0))
+
+    def test_take_profit_clear_ignores_bounce(self):
+        # take_profit_clear 传 rebound=False：剩余仓跟峰值机械离场，
+        # 反弹不许把它变成"主观持有"。
+        mod.PARAMS["sell_confirm_rebound_pct"] = 1.0
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
+                                           "take_profit_clear", 1000.0, 9.0,
+                                           rebound=False))
+        # 即便价格反弹 5%，也是满 30 分钟就出。
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ",
+                                          "take_profit_clear", 2800.0, 9.5,
+                                          rebound=False))
+
+    def test_legacy_rollback_when_window_key_absent(self):
+        # 回退路：没有分钟键时回到"轮数 + 秒数"，行为与旧版逐字一致。
+        mod.PARAMS = {"sell_confirm_rounds": 2, "sell_confirm_sec": 60}
+        mod._STATE.update({"sell_obs": {}, "sell_obs_day": "", "warned": {}})
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "stop_loss", 1000.0, 9.0))
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ", "stop_loss", 1030.0, 9.0))
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ", "stop_loss", 1061.0, 9.0))
+
+
 # ---------------------------------------------------------------------------
 # 行为腿：真跑 run_round，看观察窗在"命中但未确认"时不发单、"确认后"发单。
 # ---------------------------------------------------------------------------
@@ -168,6 +279,15 @@ class SellWindowBehaviorTest(unittest.TestCase):
         m.PARAMS["sell_confirm_rounds_stop_loss"] = 2
         m.PARAMS["sell_confirm_sec_stop_loss"] = 60
         m.PARAMS["sell_confirm_reset_buffer_pct"] = 0
+        # CLOUD-BOX-UNIFY ITEM-1 (2026-12-10): the baked params now carry the
+        # MINUTE window (`sell_confirm_window_min`=15 / stop_loss=5), which
+        # takes precedence over rounds/secs. This file exists to lock the
+        # LEGACY rollback path, so drop the minute keys here; the minute
+        # window has its own cases in MinuteWindowTest below.
+        for _k in ("sell_confirm_window_min", "sell_confirm_window_cap_min",
+                   "sell_confirm_window_min_stop_loss",
+                   "sell_confirm_window_min_take_profit_clear"):
+            m.PARAMS.pop(_k, None)
         m._STATE.update({
             "acct": "8001", "acct_ok": True, "acct_type": "", "ops": [],
             "cancel_tried": [], "warned": {}, "last_round": 0.0,

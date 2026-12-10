@@ -21,17 +21,14 @@ import (
 
 // paperOpenTpSl 返回模拟盘镜像开仓的统一止盈/止损百分比（单位：百分数）。
 // §统一纪律 E：不再按战法各自默认（龙头10/8、龙回头25/5、动量10/8…），统一走
-// rules.paper.discipline 总纪律（默认止盈+15/止损−7）；战法自带止盈止损降级为触发通知。
-// ATR 动态止损仍由调用方（registry.paperMirror）覆盖，此函数只提供统一固定百分比。
-// English: returns the unified take-profit/stop-loss percent for a paper open (percent units). Per-strategy
-// defaults (dragon 10/8, dragon_return 25/5, momentum 10/8…) are replaced by the unified discipline from
-// rules.paper.discipline (default +15/−7); strategy-native TP/SL degrade to notification-only. The ATR
-// dynamic stop still overrides at the caller (registry.paperMirror).
+// rules.paper.discipline 总纪律（**止盈默认 0＝关闭**、止损 −7）；战法自带止盈止损降级为触发通知。
+// §14.1（2026-12-10 取消固定止盈）：止盈**不许回落 15**——0 原样透传，镜像写进 report 的
+// TakeProfitPct=0，下游 CheckPositionsExits/CheckPositionAlerts 的 `>0` 判据自然关闭止盈腿。
+// 止损的兜底保留（止损不是本轮要关的腿）。ATR 动态止损仍由调用方覆盖。
+// English: returns the unified TP/SL percent for a paper open (percent units). TP default 0 = disabled
+// (§14.1) and must not fall back to 15; SL still falls back to −7. ATR dynamic stop still overrides.
 func paperOpenTpSl(disc config.DisciplineConfig) (tp, sl float64) {
-	tp = disc.TakeProfitPct
-	if tp <= 0 {
-		tp = 15
-	}
+	tp = disc.TakeProfitPct // 0＝关闭，原样透传（§14.1：绝不回落 15）
 	sl = disc.StopLossPct
 	if sl <= 0 {
 		sl = 7

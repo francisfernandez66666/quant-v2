@@ -1592,15 +1592,14 @@ def bake_tp_plan(qc=None, sector_trend=None):
                          "defensive": bool((flags.get(code) or {}).get("defensive")),
                          "pool_priority": int((flags.get(code) or {}).get("priority") or 0)}
             continue
-        tp_pct = _tp_explicit_pct(qc, strategy) if strategy else None
-        if tp_pct is None and strategy in TP_PCT_KNOB_BY_STRATEGY:
-            knob = TP_PCT_KNOB_BY_STRATEGY[strategy]
-            try:
-                tp_pct = float(tp_params.get(knob))
-            except (TypeError, ValueError):
-                tp_pct = None
-                unknown += 1
-                print("HOTRELOAD_TP_PLAN_WARN key=%s strategy=%s code=%s" % (knob, strategy, code))
+        # §14.1（2026-12-10 取消固定止盈）：tp_pct **恒为 None**——两条来源（账号显式
+        # `_tp_explicit_pct` 与战法出厂 `TP_PCT_KNOB_BY_STRATEGY`）都断开。载体据此只走
+        # 「峰值回撤」阶梯，不再有"到某个盈利点就卖一半"的固定止盈。下面两个定义保留供
+        # 审计/回滚参考，但烘焙不再读取它们（方案 A：键保留、盒子不读）。
+        # The fixed take-profit point is retired box-side: tp_pct is always None so the
+        # carrier ladder triggers on peak-retrace only. The two helpers stay for audit but
+        # are no longer consumed by the bake.
+        tp_pct = None
         peak = highest if highest > 0 else None
         prev_close = None
         limit_pct = None

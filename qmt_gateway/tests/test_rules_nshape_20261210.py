@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""rules_nshape 行为锁（§CLOUD-BOX-UNIFY ITEM-10，2026-12-10）。
+
+这份用例回答四个问题，缺一个这条腿就不算接上：
+  1. **命中**：D1>0 + 总分过线 + 时间优先级够强 ⇒ 真的出买单（kind/short_code/qty 都对）；
+  2. **不命中**：总分不足 / 优先级不足 / 情绪硬闸 ⇒ None，且**说得出原因**（不是静默）；
+  3. **缺读数弃权**：没有 D1 烘参、没有 bars、时间轴不可读 ⇒ None + 具名原因（绝不猜 0）；
+  4. **判据来自烘参**：改一枚 params 就改判定（阈值写死在代码里的话，这条会红）。
+
+另加两条静态锁：
+  * 模块必须纯 ASCII（GBK 终端会把非 ASCII 静默变 '?'）；
+  * 源码里读到的每一个 params 键都必须在 N_SHAPE_PARAM_KEYS 台账里（台账是构建闸 g9 与
+    derive --check 的共同尺子，漏一枚就是"代码在、阈值没烘"的老形状）。
+
+参数一律取**仓库现烘的参数文件**（qmt_gateway/local_executor_params.json），不手抄一份数字：
+用例要证明的是"烘出来的这套数会让规则怎么动"，抄一份就等于换了被测对象。
+"""
+
+import json
+import os
+import re
+import sys
+
+_GATEWAY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _GATEWAY_DIR)
+
+import pytest  # noqa: E402
+
+import rules_nshape  # noqa: E402
+
+MODULE_PATH = os.path.join(_GATEWAY_DIR, "rules_nshape.py")
+PARAMS_PATH = os.path.join(_GATEWAY_DIR, "local_executor_params.json")
+
+
+def baked_params():
+    """现烘参数（深拷贝一层：用例会改顶层键）。"""
+    with open(PARAMS_PATH, "r", encoding="utf-8") as handle:
+        return json.load(handle)["params"]
+
+
+def make_bars(last_is_today=True, a_high=12.0, a_low=10.0, a_close=11.0,
+              prev_close=10.5, a_vol=100000.0, tail_vol=5000.0, n=25):
+    """造一段日线：n-2 根背景 + 前日 + 昨日(A波) [+ 今日未完成 bar]。
+
+    A 波 = 倒数第二根（Go buildWaveA 取 kl[len-2]）；last_is_today=True 时
+    载体 ctx 的最后一根就是今日未完成 bar，A 波落在倒数第二根。
+    """
+    bars = []
+    for _ in range(n - 2):
+        bars.append({"open": 9.8, "high": 10.0, "low": 9.7, "close": 9.9, "volume": 80000.0})
+    bars.append({"open": 9.9, "high": prev_close, "low": 9.8,
+                 "close": prev_close, "volume": 90000.0})
+    bars.append({"open": prev_close, "high": a_high, "low": a_low,
+                 "close": a_close, "volume": a_vol})
+    if last_is_today:
+        bars.append({"open": 11.0, "high": 11.3, "low": 10.9,
+                     "close": 11.2, "volume": tail_vol})
+    return bars
+
+
+def base_ctx(**over):
+    """命中形态的基线：D1=40、竞价 +2%、黄金回调区、黄金窗口 09:50。"""
+    ctx = {
+        "symbol": "000001.SZ",
+        "hhmm": 950,
+        "last_price": 11.2,
+        "volume": 5000.0,
+        "day_open": 11.22,
+        "index_change_pct": 1.0,
+        "news_event_score": 40.0,
+        "emotion_phase": "启动",
+        "is_leader": False,
+        "bars": make_bars(),
+        "last_bar_is_today": True,
+    }
+    ctx.update(over)
+    return ctx
+
+
+def test_hit_produces_buy_signal():
+    """D1=40 + 竞价 15 + 黄金回撤 12 = 67 ≥ 60，09:50 优先级 100 ⇒ 出买单。"""
+    params = baked_params()
+    ctx = base_ctx()
+    sig = rules_nshape.rule_n_shape(params, ctx)
+    assert sig is not None
+    assert sig["kind"] == "n_shape"
+    assert sig["side"] == "buy"
+    assert sig["symbol"] == "000001.SZ"
+    assert sig["short_code"] == "NS000001"          # 短码 NS + 代码头（幂等键）
+    assert sig["price"] == pytest.approx(11.2)
+    # 20000 / 11.2 = 1785.7 → 17 手 → 1700 股（make_signal 按手取整）
+    assert sig["qty"] == 1700
+    assert sig["score"] == pytest.approx(67.0)      # 40 + 15 + 12 + 0
+    assert sig["threshold"] == params["n_shape_threshold"]
+
+
+def test_total_below_threshold_declines_with_reason():
+    """D1 只有 5 分：总分不足 ⇒ None，原因点名 total_below_threshold。"""
+    params = baked_params()
+    ctx = base_ctx(news_event_score=5.0)
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "total_below_threshold"
+
+
+def test_priority_below_strong_declines():
+    """14:40 的优先级只剩 67.5 → 67（< strong_min 80）⇒ 过线也不买（Go 的 §N-RELAX）。"""
+    params = baked_params()
+    ctx = base_ctx(hhmm=1440)
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "priority_below_strong"
+    # 同一形态在 10:30 仍可开仓（base 85），证明拒绝来自时间窗而不是别的闸。
+    ok = base_ctx(hhmm=1030)
+    assert rules_nshape.rule_n_shape(params, ok) is not None
+
+
+def test_emotion_block_uses_baked_tokens():
+    """情绪硬闸字样来自烘参（衰退），命中即弃权——中文字面量不许写在 py 里。"""
+    params = baked_params()
+    token = params["n_shape_emotion_tokens"]["block"][0]
+    ctx = base_ctx(emotion_phase=token)
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "emotion_block"
+
+
+def test_d1_absent_declines_instead_of_scoring_zero():
+    """没有 D1 烘参 ⇒ 弃权（d1_absent）。写 0 会让"没数据"伪装成"今天没信号"。"""
+    params = baked_params()
+    ctx = base_ctx()
+    ctx.pop("news_event_score")
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "d1_absent"
+
+
+def test_negative_d1_declines():
+    """LLM 判定利空（负分）⇒ 硬闸不过（Go: d1<0 提前返回）。"""
+    params = baked_params()
+    ctx = base_ctx(news_event_score=-12.0)
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "d1_not_positive"
+
+
+def test_missing_bars_and_bar_axis_decline():
+    """没有日线 / 时间轴不可读 ⇒ 弃权并点名（不许把昨日当今日）。"""
+    params = baked_params()
+    ctx = base_ctx(bars=[])
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "bars_absent"
+
+    ctx = base_ctx(last_bar_is_today=None)
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "bar_axis_unknown"
+
+
+def test_threshold_is_params_driven():
+    """把门槛抬到 200 ⇒ 同一形态不再出单（证明判据来自烘参而非写死）。"""
+    params = baked_params()
+    params["n_shape_threshold"] = 200.0
+    ctx = base_ctx()
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "total_below_threshold"
+
+
+def test_d2_volume_ratio_reproduces_cloud_unit_quirk():
+    """D2b 量比腿复刻云端量纲（手 / 股），因此"看起来量比 1.5"时仍得 0 分。
+
+    这是**故意**的：云端 Go 的 KLine 量是股、快照量是手，比值恒为真实值的 1/100，
+    这条腿在云端本来就不给分。盒上若"顺手修正"，同一只票两侧就会算出不同的总分 ⇒
+    不同决策。修它必须是两侧同批改，不是在这里悄悄变好。
+    """
+    params = baked_params()
+    # 均价量 100000 手（= 10,000,000 股），09:50 时间进度下限 0.1 ⇒ 期望量 1,000,000 股；
+    # 若单位一致，15000 手 就是"量比 1.5"（应得 4 分）；按云端口径只有 0.015（0 分）。
+    score = rules_nshape._ns_d2(
+        params,
+        auction_chg_pct=0.0,
+        cum_vol=15000.0,
+        avg_daily_vol=100000.0 * params["n_shape_shares_per_lot"],
+        ttime=950,
+        stock_chg=0.0,
+        bench_chg=0.0,
+    )
+    assert score == pytest.approx(0.0)
+
+
+def test_d2_auction_bands():
+    """竞价三档：理想区 15 / 过高 10 / 低开 2（与 scorer.go calcD2 同档）。"""
+    params = baked_params()
+    common = dict(cum_vol=0.0, avg_daily_vol=0.0, ttime=950, stock_chg=0.0, bench_chg=0.0)
+    assert rules_nshape._ns_d2(params, 2.0, **common) == pytest.approx(15.0)
+    assert rules_nshape._ns_d2(params, 7.0, **common) == pytest.approx(10.0)
+    assert rules_nshape._ns_d2(params, -1.0, **common) == pytest.approx(2.0)
+    assert rules_nshape._ns_d2(params, 0.5, **common) == pytest.approx(0.0)
+
+
+def test_d3_fibonacci_bands():
+    """D3 无 PE 兜底：黄金回撤区 12 / 浅回调 16 / 深回调 8（MaxD3=20 的比例档）。"""
+    params = baked_params()
+    assert rules_nshape._ns_d3(params, 12.0, 10.0, 11.2) == pytest.approx(12.0)  # depth 0.40
+    assert rules_nshape._ns_d3(params, 12.0, 10.0, 11.5) == pytest.approx(16.0)  # depth 0.25
+    assert rules_nshape._ns_d3(params, 12.0, 10.0, 10.6) == pytest.approx(8.0)   # depth 0.70
+    assert rules_nshape._ns_d3(params, 12.0, 10.0, 9.0) == pytest.approx(0.0)    # depth 1.50
+
+
+def test_priority_windows():
+    """时间优先级：竞价段不可开、黄金窗口 100、11:30 衰减到 75、午后逐格下滑。"""
+    params = baked_params()
+    prio = rules_nshape._ns_priority
+    assert prio(params, 915, "") == (70, False)     # 9:15~9:20 只提醒
+    assert prio(params, 925, "") == (100, True)     # 黄金窗口
+    assert prio(params, 1000, "") == (90, True)     # 10:00 起每半小时 -5
+    assert prio(params, 1100, "") == (80, True)
+    assert prio(params, 1130, "") == (75, False)
+    assert prio(params, 1300, "") == (90, True)
+    assert prio(params, 1430, "") == (67, False)
+    assert prio(params, 903, "") == (-1, False)     # 盘前
+    # 退潮扣 30（地板 10）、高潮扣 20（地板 20），字样取自烘参。
+    tokens = params["n_shape_emotion_tokens"]
+    assert prio(params, 1000, tokens["retreat"]) == (60, False)
+    assert prio(params, 1000, tokens["climax"]) == (70, False)
+
+
+def test_module_is_pure_ascii():
+    """产物要跑在 GBK 终端上：模块源码必须逐字节纯 ASCII。"""
+    with open(MODULE_PATH, "rb") as handle:
+        raw = handle.read()
+    bad = [i for i, b in enumerate(raw) if b > 127]
+    assert not bad, "rules_nshape.py 含非 ASCII 字节 offset=%d" % (bad[0] if bad else -1)
+
+
+def test_every_params_key_is_declared():
+    """源码读的每一枚 params 键都必须在 N_SHAPE_PARAM_KEYS 台账里。
+
+    台账是构建闸 g9 与 derive --check 的共同尺子：漏登记一枚，产物第一次调用就 KeyError，
+    而 --check 还会说绿（"代码在、阈值没烘"的 11-04 形状）。
+    """
+    with open(MODULE_PATH, "r", encoding="utf-8") as handle:
+        source = handle.read()
+    used = set(re.findall(r'params\["([a-z0-9_]+)"\]', source))
+    declared = set(rules_nshape.N_SHAPE_PARAM_KEYS)
+    assert used, "没解析到任何 params 读取（正则或代码形状变了）"
+    assert used <= declared, "未登记的 params 键：%s" % sorted(used - declared)
+
+
+def test_baked_params_carry_every_declared_key():
+    """台账里的每一枚都真的烘进了参数文件（g9 的同一判据，提前在仓库侧看到）。"""
+    params = baked_params()
+    missing = sorted(k for k in rules_nshape.N_SHAPE_PARAM_KEYS if k not in params)
+    assert not missing, "参数文件缺键：%s" % missing

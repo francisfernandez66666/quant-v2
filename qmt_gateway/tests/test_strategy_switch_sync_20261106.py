@@ -74,8 +74,15 @@ class TestStrategyAdmit(unittest.TestCase):
         self.assertTrue(library, "现网快照里没有库规则，判据恒真")
         self.assertEqual(set(library) - ids, set(),
                          "开关说开了、载体却没有可跑的规则表（降级报成功）")
-        self.assertIn("n_shape", p["unmapped_strategies"],
-                      "n_shape 未移植必须如实登记，不许当成已启用")
+        # §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 的执行腿已落地
+        # （qmt_gateway/rules_nshape.py），因此它**不再**属于"未移植"。
+        # 判据方向翻转但仍是双向锁：既不许留在 unmapped 里（否则屏上挂着
+        # "载体未支持"而盒子已经在买），也必须真的在 ported_modules 里
+        # （否则就是"从 unmapped 删掉就算移植"的假账）。
+        self.assertNotIn("n_shape", p["unmapped_strategies"],
+                         "n_shape 已有载体执行腿，不许再登记为未移植")
+        self.assertIn("rules_nshape", p.get("ported_modules") or [],
+                      "n_shape 从 unmapped 摘掉的前提是 rules_nshape 真的进了内联清单")
 
 
 # ---------------------------------------------------------------------------

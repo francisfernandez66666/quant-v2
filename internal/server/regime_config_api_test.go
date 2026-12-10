@@ -655,8 +655,9 @@ func TestRegimeConfigSizingTSubKeys(t *testing.T) {
 		"intraday_sell_cap_total_pct": 20,
 		"near_extreme_pct":            0.3,
 		"stop_guard_pct":              1.5,
-		"intraday_cap_pct":            50,
-		"min_spread_pct":              2.0,
+		// §ITEM-2（owner 2026-12-10）：T 战略仓上限出厂 50→30（夹 [25,50] 不变）。
+		"intraday_cap_pct": 30,
+		"min_spread_pct":   2.0,
 	} {
 		if got, _ := tv[key].(float64); got != want {
 			t.Fatalf("GET t.%s 应回显默认生效值 %v，got %v", key, want, tv[key])

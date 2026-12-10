@@ -20,7 +20,11 @@ import (
 // 2026-12-01 改档后清仓线是 −7%：现价 14 只到 −6.98%，会落进 −4% 减仓档，两态就不再是
 // "止损 vs 止盈"——这枚锁要的是跨线，不是某个具体百分比。
 func TestSellProbeAnchorSwitchChangesLine(t *testing.T) {
-	p := sellParamsOf(config.DefaultDisciplineConfig())
+	// §14.1（2026-12-10）出厂止盈默认 0；本锁要的是"止损 vs 止盈跨线"，
+	// 夹具显式给 15% 止盈以保留原语义。
+	cfg := config.DefaultDisciplineConfig()
+	cfg.TakeProfitPct = 15
+	p := sellParamsOf(cfg)
 	now := st(10, 0)
 	base := SellInput{Code: "600519.SH", EntryPrice: 15.05, AnchorPrice: 10.05, HighPrice: 14, CurPrice: 13.9}
 

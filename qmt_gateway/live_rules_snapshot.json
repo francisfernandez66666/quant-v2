@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-09T17:17:32+08:00",
+  "captured_at": "2026-12-10T15:07:37+08:00",
   "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-11-27 after P1 seed; other sections keep the 2026-11-10 export values)",
   "configs": [
     {
@@ -253,7 +253,7 @@
           "gateway_url": "http://127.0.0.1:8789",
           "price_type": "limit",
           "fixed_amount": 40000,
-          "max_positions": 6,
+          "max_positions": 0,
           "initial_capital": 100000,
           "strategies": [
             "dragon",
@@ -311,7 +311,7 @@
           "subscription_cancel_guard": false,
           "miss_heartbeat_sec": 120,
           "daily_max_buys": 0,
-          "daily_budget_amount": 150000,
+          "daily_budget_amount": 0,
           "min_buy_price": 0,
           "entry_pullback_pct": 0.7,
           "entry_pullback_max_gap_pct": 0,
@@ -355,14 +355,14 @@
             "at": 0
           },
           "risk_gate": {
-            "day_loss_limit_pct": 3.5,
+            "day_loss_limit_pct": 0,
             "sector_value_pct": 35,
             "sector_value_shadow": false,
             "concept_value_pct": 35,
             "concept_value_shadow": false,
             "risk_per_trade_pct": 0.5,
             "risk_budget_shadow": true,
-            "single_stock_value_pct": 25,
+            "single_stock_value_pct": 35,
             "stale_quote_ms": 30000,
             "limit_up_block_buy": true,
             "limit_down_block_sell": true,
@@ -432,6 +432,7 @@
           "max_total_position_pct": 0,
           "per_trade_position_pct": 0,
           "per_trade_position_max_pct": 0,
+          "cluster_cap_pct": 35,
           "cluster_rho": 0,
           "max_drawdown_pct": 0,
           "stoploss_guard_count": 0,

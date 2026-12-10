@@ -437,6 +437,10 @@ func TestSellBoostDeepBreachStillWins(t *testing.T) {
 	r := boostRegime()
 	r.EmotionPhase = "冰点"
 	pol := boostPol(r)
+	// §CLOUD-BOX-UNIFY ITEM-8（2026-12-10）：出厂 DeepStopMult=0＝深破腿取消。
+	// 本用例测的是「深破优先序不被加权口径架空」这条**合法可选**配置下的行为，
+	// 故显式写回 2；出厂关闭态的用例见 sell_deep_breach_off_20261210_test.go。
+	pol.Discipline = config.DisciplineConfig{DeepStopMult: 2}
 	c := New()
 	in := sellIn("600107", 9.25)
 	if d := c.JudgeSell(ChannelLive, "u1", in, pol, st(10, 0)); d != nil {
@@ -574,6 +578,9 @@ func TestSellBoostL3ProfitLinesUnaffected(t *testing.T) {
 	r := boostL3Regime()
 	r.EmotionPhase = "冰点"
 	pol := boostPol(r)
+	// §14.1（2026-12-10）出厂止盈默认 0；本用例测的是「止盈线不受 L3 加权影响」，
+	// 故夹具显式给出 15% 止盈。
+	pol.Discipline = config.DisciplineConfig{TakeProfitPct: 15}
 
 	c := New()
 	in := sellIn("600205", 11.6) // +16% 触 15 止盈线

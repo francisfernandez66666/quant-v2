@@ -289,19 +289,31 @@ class TestRiskCapsAreAnded(unittest.TestCase):
     ORing them would let a small balance through a huge daily cap."""
 
     def test_cash_cap_blocks_oversized_order(self):
-        p = params()
+        # §14.5 / ITEM-5（2026-12-10）起出厂现金缓冲归零（min_cash_reserve=0）。
+        # 本条考核的是**判据语义**（可用现金必须先扣缓冲），不是某个具体缓冲值，
+        # 所以显式给 1000 缓冲来验证「扣完才放行」，再验证出厂 0 时全额可用。
+        p = params(min_cash_reserve=1000.0)
         # 1500 cash minus the 1000 reserve leaves 500 usable.
         c = ctx(available_cash=1500.0)
         self.assertFalse(lex.rule_cash_ok(p, c, 1000.0))
         self.assertTrue(lex.rule_cash_ok(p, c, 500.0))
+        # 出厂值 0：缓冲不占款，整笔现金都可用。
+        self.assertEqual(params()["min_cash_reserve"], 0)
+        self.assertTrue(lex.rule_cash_ok(params(), c, 1500.0))
 
     def test_per_order_cap_blocks_oversized_order(self):
-        p = params()
+        # 出厂 order_amount_cap 已归零（0＝关，§CLOUD-BOX-UNIFY ITEM-4），
+        # 「帽挡住大单」的语义要靠显式给帽来验，不能靠出厂值。
+        p = params(order_amount_cap=20000.0)
         self.assertFalse(lex.rule_amount_cap_ok(p, 30000.0))
         self.assertTrue(lex.rule_amount_cap_ok(p, 10000.0))
+        # 0＝关：再大的单也不被这道闸挡（云端 0＝关，两端同义）。
+        off = params(order_amount_cap=0.0)
+        self.assertTrue(lex.rule_amount_cap_ok(off, 99999999.0))
 
     def test_daily_cap_accounts_for_what_was_already_spent(self):
-        p = params()
+        # 与 per-order 同因：出厂 daily_buy_cap 已归零，语义要用显式帽验。
+        p = params(daily_buy_cap=100000.0)
         # The daily cap's value is owner-aligned to the account's live
         # daily_budget_amount (§CAP-OVERRIDE-ASCII 2026-11-09), so this case
         # pins the SEMANTICS, not the number: spent near the cap must refuse,
@@ -313,7 +325,7 @@ class TestRiskCapsAreAnded(unittest.TestCase):
             lex.rule_daily_buy_cap_ok(p, c, max(remainder - 1000.0, 1.0)))
 
     def test_buy_amount_is_the_minimum_of_every_cap(self):
-        p = params()
+        p = params(order_amount_cap=20000.0, daily_buy_cap=100000.0)
         # No literal cap values here: the cap numbers live in params
         # (owner-aligned), and this case pins the invariant -- the sendable
         # amount is the MIN of every live cap, never the max or the last.
@@ -330,6 +342,11 @@ class TestRiskCapsAreAnded(unittest.TestCase):
         else:
             self.assertIsNotNone(amount)
             self.assertEqual(amount, expected)
+        # 两顶帽都关时只剩现金这顶：可用现金必须原样成为上限。
+        off = params(order_amount_cap=0.0, daily_buy_cap=0.0)
+        self.assertEqual(
+            lex.rule_buy_amount(off, ctx(available_cash=50000.0)),
+            50000.0)
 
     def test_buy_amount_is_none_when_nothing_survives(self):
         p = params()
@@ -337,19 +354,25 @@ class TestRiskCapsAreAnded(unittest.TestCase):
         self.assertIsNone(lex.rule_buy_amount(p, c))
 
     def test_remaining_quota_reflects_daily_cap(self):
-        p = params()
+        p = params(daily_buy_cap=100000.0)
         c = ctx(daily_buy_total=25000.0)
         self.assertAlmostEqual(
             lex.rule_remaining_quota(p, c),
             p["daily_buy_cap"] - 25000.0)
+        # 0＝关：没有日额度这顶帽，读数必须是 None（不是 0，也不是负数）。
+        self.assertIsNone(
+            lex.rule_remaining_quota(params(daily_buy_cap=0.0), c))
 
     def test_unknown_daily_total_denies_the_order(self):
         """A missing daily total must not be read as zero: that would
         hand out a fresh daily budget on every restart."""
-        p = params()
+        p = params(daily_buy_cap=100000.0)
         c = ctx(daily_buy_total=None)
         self.assertFalse(lex.rule_daily_buy_cap_ok(p, c, 1000.0))
         self.assertIsNone(lex.rule_remaining_quota(p, c))
+        # 帽关了就不存在「读数缺失」这回事：日总额读不到也直接放行。
+        off = params(daily_buy_cap=0.0)
+        self.assertTrue(lex.rule_daily_buy_cap_ok(off, c, 1000.0))
 
     def test_unknown_cash_denies_the_order(self):
         p = params()

@@ -80,13 +80,17 @@ func anchorLineAt(basis, cur, high float64, p sellParams) SellLine {
 	}
 	pnl := (cur - basis) / basis * 100
 	switch {
-	case pnl <= -p.sl*p.dm:
+	// §CLOUD-BOX-UNIFY ITEM-8：深破腿出厂关闭（p.dm=0）⇒ 这里必须同 sellProbe 加 `p.dm > 0` 前置，
+	// 否则 `pnl <= -p.sl*0` 恒真，所有浮亏票的对照表都会被标成"深破"，签认表直接撒谎。
+	case p.dm > 0 && pnl <= -p.sl*p.dm:
 		return SellLineDeepBreach
 	case pnl <= -p.sl:
 		return SellLineStopLoss
 	case p.reduce > 0 && pnl <= -p.reduce:
 		return SellLineReduce // §STOP-LADDER 减仓线（−4%）：与内核 ② 同阈值、同顺序
-	case pnl >= p.tp:
+	case p.tp > 0 && pnl >= p.tp:
+		// §14.1：固定止盈关闭（p.tp<=0）时这一支不存在——`pnl >= 0` 不是止盈线。
+		// 关闭后止盈只剩峰值回撤（下方 Trail 支路）。
 		// 内核在这一支用的是**位移后**的止盈点（做多 +3 个点），表只记未位移线位。
 		if high > 0 && (high-cur)/high*100 >= p.pb {
 			return SellLineTrail
@@ -149,7 +153,11 @@ func CompareAnchor(in SellInput, pol Policy, book string) AnchorShadowRow {
 	if in.EntryPrice > 0 {
 		row.StopPriceByCost = in.EntryPrice * (1 - p.sl/100)
 		row.DeepPriceByCost = in.EntryPrice * (1 - p.sl*p.dm/100)
-		row.TakePriceByCost = in.EntryPrice * (1 + p.tp/100)
+		// §14.1：固定止盈关闭（p.tp<=0）时止盈价位留 0＝"不存在的线"，绝不写成"成本价"
+		// （成本价会被签认的人误读成"平价止盈"）。
+		if p.tp > 0 {
+			row.TakePriceByCost = in.EntryPrice * (1 + p.tp/100)
+		}
 		if p.reduce > 0 { // §STOP-LADDER 减仓线价位（该档不成立时留 0＝算不出来，不伪造）
 			row.ReducePriceByCost = in.EntryPrice * (1 - p.reduce/100)
 		}
@@ -163,7 +171,10 @@ func CompareAnchor(in SellInput, pol Policy, book string) AnchorShadowRow {
 		// 锚点侧同一套线位（分母换成首买价）；减仓线只在生效时才写，留 0＝算不出来。
 		row.StopPriceByAnchor = in.AnchorPrice * (1 - p.sl/100)
 		row.DeepPriceByAnchor = in.AnchorPrice * (1 - p.sl*p.dm/100)
-		row.TakePriceByAnchor = in.AnchorPrice * (1 + p.tp/100)
+		// §14.1：同上——止盈关闭时留 0，不伪造一条"平价止盈线"。
+		if p.tp > 0 {
+			row.TakePriceByAnchor = in.AnchorPrice * (1 + p.tp/100)
+		}
 		if p.reduce > 0 {
 			row.ReducePriceByAnchor = in.AnchorPrice * (1 - p.reduce/100)
 		}

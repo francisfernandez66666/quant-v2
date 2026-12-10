@@ -7768,7 +7768,10 @@ func (e *Engine) disciplineStopLossPct(uid string) float64 {
 }
 
 // disciplineTakeProfitPct 该账号的纪律止盈幅度%（反 T 否决门要算"现价距止盈线多远"）。
-// 与 disciplineStopLossPct 同一套回落：读不到配置就用出厂默认，绝不返回 0 让否决门形同虚设。
+// §14.1（2026-12-10 取消固定止盈）：出厂默认已是 **0＝关闭**，此函数在未显式配置时返回 0 是
+// 正确结果（调用侧 `if tpPct > 0` 才计入距离，见 intraday_t*.go）。否决门本身仍由止损腿撑住
+// （`slPct <= 0 && tpPct <= 0` 才整体弃权，而 StopLossPct 出厂 7）。仅当账号显式配了正数止盈
+// 才返回该值——**不要**为了"不让否决门虚设"把 0 抬回正数，那等于把止盈重新打开。
 func (e *Engine) disciplineTakeProfitPct(uid string) float64 {
 	e.mu.RLock()
 	cm := e.cfgMgr
