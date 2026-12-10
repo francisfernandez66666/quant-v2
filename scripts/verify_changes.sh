@@ -38643,6 +38643,21 @@ s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf
 seg = s.split("_PATTERN_KINDS = (", 1)[1].split(")", 1)[0]
 assert '"n_shape"' in seg, "形态名单不许删 n_shape"
 PY
+# ⑥-b 载体移植模块必须全部在 rsync 烘焙清单里（§CLOUD-BOX-UNIFY ITEM-10 实测缺口）。
+# 这是「新增模块忘了进清单」的通用形态：build_local_executor 的 PORTED_MODULE_ORDER 加了
+# 新模块，而 rsync_carrier_build.sh 的 FILES 没加 ⇒ gz 构建树缺该文件，产物悄悄少一条腿，
+# 云端 readout 仍显示「已支持」。判据从真源派生（不写死模块名），新增模块自动纳入。
+python3 - <<'PY' || fail326 "移植模块没进 rsync 烘焙清单（§326 ⑥-b）"
+import pathlib, re
+src = pathlib.Path("scripts/build_local_executor.py").read_text(encoding="utf-8")
+m = re.search(r"PORTED_MODULE_ORDER\s*=\s*\(([^)]*)\)", src)
+assert m, "找不到 PORTED_MODULE_ORDER"
+mods = re.findall(r'"(rules_[a-z_]+)"', m.group(1))
+assert mods, "PORTED_MODULE_ORDER 解析为空"
+lst = pathlib.Path("deploy/gz-ubuntu/rsync_carrier_build.sh").read_text(encoding="utf-8")
+missing = [mod for mod in mods if ("qmt_gateway/%s.py" % mod) not in lst]
+assert not missing, "rsync 清单缺模块: %s" % ", ".join(missing)
+PY
 
 [ "${B326_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §326 §CARRIER-UNSUPPORTED 锁通过（标注 / 两侧同源 / 盒上读数，累计判定点 ${CNT326}）"

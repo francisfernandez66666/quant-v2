@@ -28,6 +28,10 @@ FILES=(
   qmt_gateway/rules_factor.py
   qmt_gateway/rules_t.py
   qmt_gateway/rules_sizing.py
+  # §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 执行腿。这是「新增模块忘了进清单」的
+  # 标准形态——少了它，gz 上的 build_local_executor 找不到 rules_nshape.py，构建要么 ABORT
+  # 要么产物里没有 n_shape 腿，而云端 readout 依旧显示「已支持」。§326 ⑥ 有同批锁。
+  qmt_gateway/rules_nshape.py
   # §GATEWAY-FILE-SYNC（2026-11-20）：网关侧脚本也要下发——热更链把它发到 Caddy 的
   # /leg/gateway/ 静态面，盒子投递成功后按 sha 自检同步（否则改 flow_proxy 仍要手工 push）。
   qmt_gateway/flow_proxy.py
