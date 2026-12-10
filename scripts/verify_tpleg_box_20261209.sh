@@ -4,7 +4,7 @@
 # 只读：不重启客户端、不写盘。判读锚点 TPLEG_BOX_RESULT=OK|FAIL|PENDING。
 #   OK      —— 本批版本已装载 + 该版本之后零 `round error swallowed` + `round_errors total=0`
 #   PENDING —— 版本已装载、异常为 0，但小时读数 `round_errors total=` 还没到打印点
-#   FAIL    —— 版本没装载 / 有异常 / n_shape 读数丢了
+#   FAIL    —— 版本没装载 / 有异常 / 未支持读数丢了 / 未支持读数又把 n_shape 列回来了
 # 用法（版本号必须显式点名，不许用「最新那版」代替）：
 #   BOX_EXPECT_VERSION=v2315-20261209 bash scripts/verify_tpleg_box_20261209.sh
 # §12 G7 修正：carrier_unsupported 必须是独立行，不能拼进 init 回执行。
@@ -44,8 +44,11 @@ if (\$re.Count -gt 0) { Write-Output ('ROUND_ERRORS=' + \$re[-1].Line) } else { 
 # 2026-12-10 实跑修正：这两行在双引号里，原文用反引号会被 *本地* bash 当命令替换执行
 # （实测真跑了 [local_strategy] 与 init），改用单引号——注释只解释，不许变成可执行面。
 \$mixed = @(\$un | Where-Object { \$_.Line.Contains('carrier_unsupported=') -and \$_.Line.Contains('init version=') })
-\$standalone = @(\$un | Where-Object { \$_.Line.Contains('carrier_unsupported=n_shape') -and -not \$_.Line.Contains('init version=') })
-if (\$standalone.Count -gt 0 -and \$mixed.Count -eq 0) { Write-Output 'UNSUPPORTED=carrier_unsupported=n_shape' }
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 已有载体执行腿，未支持集合已空，
+# 读数行实际打 `carrier_unsupported=`（空值）。判据从「点名 n_shape」改成「独立行存在」，
+# 「又把 n_shape 列回来」由下面 bash 段的反向锁判红。
+\$standalone = @(\$un | Where-Object { -not \$_.Line.Contains('init version=') })
+if (\$standalone.Count -gt 0 -and \$mixed.Count -eq 0) { Write-Output 'UNSUPPORTED=standalone' }
 elseif (\$un.Count -gt 0) { Write-Output ('UNSUPPORTED=' + \$un[-1].Line) }
 else { Write-Output 'UNSUPPORTED=-' }
 ")" || OUT='BOX_UNREACHABLE'
@@ -60,10 +63,14 @@ case "$OUT" in
     printf '%s\n' "$OUT" | grep -qF -- 'SWALLOWED=0' \
       || bad reason=round_error_swallowed "该版本之后仍有整轮异常（看 SWALLOWED_LAST）"
     # G7：carrier_unsupported 必须是独立行（UNSUPPORTED 行不含 init version）。
-    if printf '%s\n' "$OUT" | grep -qF -- 'UNSUPPORTED=carrier_unsupported=n_shape'; then
+    if printf '%s\n' "$OUT" | grep -qF -- 'UNSUPPORTED=standalone'; then
       :
     else
-      bad reason=unsupported_readout_missing "init 读数里没有独立的 carrier_unsupported=n_shape 行"
+      bad reason=unsupported_readout_missing "init 读数里没有独立的 carrier_unsupported 行"
+    fi
+    # 反向锁（ITEM-10）：n_shape 已有执行腿，读数里若又列出它，说明有人把它打回未支持。
+    if printf '%s\n' "$OUT" | grep -qF -- 'carrier_unsupported=n_shape'; then
+      bad reason=unsupported_still_lists_nshape "未支持读数又把 n_shape 列回来了（ITEM-10 已接线）"
     fi
     if printf '%s\n' "$OUT" | grep -qF -- 'ROUND_ERRORS=-'; then
       PENDING=1
@@ -80,5 +87,5 @@ if [ "$PENDING" != "0" ]; then
   echo "TPLEG_BOX_RESULT=PENDING reason=round_errors_not_yet_printed（日级判据仍是 SWALLOWED=0；满一小时再跑一次）"
   exit 2
 fi
-echo "TPLEG_BOX_RESULT=OK version=$BOX_EXPECT_VERSION swallowed=0 round_errors=0 unsupported=n_shape"
+echo "TPLEG_BOX_RESULT=OK version=$BOX_EXPECT_VERSION swallowed=0 round_errors=0 unsupported=standalone_empty"
 exit 0

@@ -38727,8 +38727,13 @@ grep -qF 'round_errors total=' scripts/verify_tpleg_box_20261209.sh \
 	|| fail327 "验收脚本没查 round_errors 读数（§327 ⑤）"
 # 2026-12-09 实跑修正：载体 _log 带 `[local_strategy]` 前缀，判据不能钉行首；
 # 但必须锁「独立行」——不许把 carrier_unsupported 拼进 init 回执行。
-grep -qF 'UNSUPPORTED=carrier_unsupported=n_shape' scripts/verify_tpleg_box_20261209.sh \
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）翻向：n_shape 已有载体执行腿，未支持集合为空，
+# 读数行打的是空值 ⇒ 判据从「点名 n_shape」改为「独立行存在（standalone）」，并加反向锁
+# 「读数里若又列出 n_shape 即红」——否则删掉执行腿的人可以靠留下旧读数蒙过验收。
+grep -qF 'UNSUPPORTED=standalone' scripts/verify_tpleg_box_20261209.sh \
 	|| fail327 "验收脚本没查 carrier_unsupported 独立行（§327 ⑤）"
+grep -qF 'unsupported_still_lists_nshape' scripts/verify_tpleg_box_20261209.sh \
+	|| fail327 "验收脚本缺「n_shape 又被打回未支持」反向锁（§327 ⑤）"
 grep -qF "Contains('init version=')" scripts/verify_tpleg_box_20261209.sh \
 	|| fail327 "验收脚本没排除把 carrier_unsupported 拼进 init 行（§327 ⑤）"
 
