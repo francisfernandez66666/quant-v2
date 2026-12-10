@@ -69,6 +69,9 @@ const ASCII_ONLY = new Set([
   'qmt_gateway/rules_factor.py',
   'qmt_gateway/rules_t.py',
   'qmt_gateway/rules_sizing.py',
+  // §CLOUD-BOX-UNIFY ITEM-10: the sixth ported module is inlined into the same
+  // ASCII-only carrier artifact, so English comments are the rule here too.
+  'qmt_gateway/rules_nshape.py',
   'qmt_gateway/tests/test_update_qmt_strategy.py',
 ])
 

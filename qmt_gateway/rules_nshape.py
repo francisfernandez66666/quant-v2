@@ -209,6 +209,8 @@ def _ns_d2(params, auction_chg_pct, cum_vol, avg_daily_vol, ttime, stock_chg, be
     elif auction_chg_pct < zero:
         score += params["n_shape_auction_low_score"]
 
+    # Volume confirmation: today's cumulative volume against the session-elapsed
+    # fraction of average daily volume. Both readings are shares, not lots.
     if avg_daily_vol > zero and cum_vol > zero:
         mins = _ns_minutes(ttime) - params["n_shape_session_open_hhmm"]
         if mins < zero:

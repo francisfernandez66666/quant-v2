@@ -63,7 +63,7 @@ case "$RUN" in
     case "$MODE" in
       self|up_to_date)
         { test -n "$LAST_V" && test "$LAST_V" = "$ACK_V"; } \
-          || bad reason=acked_version_mismatch "ACK 版本与最新投递不同（LAST=$LAST_V ACKED=$ACK_V）"
+          || bad reason=acked_version_mismatch "ACK 版本与最新投递不同（LAST=${LAST_V} ACKED=${ACK_V}）"
         ;;
       intraday_deferred)
         : # 新版待 15:40 日常拉取；真值交给下面「state 已应用版本 == 盒上文件版本」判

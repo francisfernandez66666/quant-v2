@@ -7513,7 +7513,9 @@ def read(path):
 qmt, sig, ada = read(Q), read(S), read(A)
 
 # K：配置写入侧允许的键 = 内置白名单里 Kind:"form" 的 ID
-K = set(re.findall(r'\{ID:\s*"([a-z0-9_]+)",\s*Name:\s*"[^"]*",\s*Kind:\s*"form"\}', qmt))
+# §CLOUD-BOX-UNIFY ITEM-10 后白名单条目追加了 CarrierSupported 字段；旧正则要求
+# `}` 紧跟 Kind 导致 K=0 恒红。允许 Kind 后还有任意字段，但仍只收 Kind="form"。
+K = set(re.findall(r'\{ID:\s*"([a-z0-9_]+)",\s*Name:\s*"[^"]*",\s*Kind:\s*"form"(?:,|\})', qmt))
 # P：生产可产生的规范键 = StrategyKeyOf 与 StrategyKeyByDisplay 两函数体并集的字面 return。
 # §07ca013（11-05 批）把映射字面量整批搬进 StrategyKeyByDisplay（StrategyKeyOf 只剩
 # StrategyType/StrategyID 两腿透传）——只取 StrategyKeyOf 的旧尺子从那批起 P 退成空集：
@@ -16059,8 +16061,10 @@ grep -q 'func (c \*TConfig) FillEffective()' "$C127" ||
 	fail127 "缺 FillEffective（只用于回显）：面板要显示生效值，但回显值一旦落盘就把今天的默认钉成账号显式配置"
 grep -q 'func (c SizingConfig) WithTEffective()' "$C127" ||
 	fail127 "缺 WithTEffective：GET 回显与写盘路径必须走两个方法，合并成一个就是物化陷阱"
-grep -q 'defaultTIntradayCapPct = 50.0' "$C127" && grep -q 'defaultTMinSpreadPct   = 2.0' "$C127" ||
-	fail127 "六轮把机动仓帽 30→50、最小价差 1.0→2.0 的出厂值缺失：改默认值必须同时改这里，否则灰度参数与文档分叉"
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）owner 又把单票反 T 帽 50→30（夹取 [25,50] 不变），
+# 旧锁钉 50.0 与出厂真值相反，会让全量门禁假红；最小价差 2.0 不变。
+grep -q 'defaultTIntradayCapPct = 30.0' "$C127" && grep -q 'defaultTMinSpreadPct   = 2.0' "$C127" ||
+	fail127 "ITEM-2 单票反 T 帽出厂 30、最小价差 2.0 的锁缺失：改默认值必须同时改这里，否则灰度参数与文档分叉"
 CNT127=$((CNT127 + 6))
 
 # —— ④ 迁移与签字面 7 道：dry-run 不写盘、只迁旧物化默认、token 单一来源、四个路由都在 ——
@@ -29434,7 +29438,10 @@ live = json.load(open("qmt_gateway/live_rules_snapshot.json", encoding="utf-8"))
 applied = live.get("applied_factor_ids") or []
 missing = [i for i in ids if i not in applied]
 assert not missing, "missing in live_rules.applied_factor_ids: %s" % missing
-assert p.get("unmapped_strategies") == ["n_shape"], p.get("unmapped_strategies")
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 载体执行腿已落地，未支持集合必须为空。
+# 旧锁钉 ["n_shape"]，与 §326 ② 翻向后的真值相反 —— 全量门禁里这一段会假红。
+unmapped = p.get("unmapped_strategies") or []
+assert unmapped == [], "n_shape 已移植后未支持集合必须为空: %s" % unmapped
 PY
 
 # ② 每条规则形状齐全（factors/weights/directions/buy_threshold），且引用的因子都在 factor_defs
@@ -38562,7 +38569,7 @@ CHANGED=$(git show --name-only --pretty=format: "$GATE_CUTOVER_COMMIT" | sed '/^
 # §329 ⑥ 的 rule_arm want 表必须与翻 arm 同批改（否则门禁红在 W2 自己身上），
 # 故 verify_changes.sh 也在允许清单内——但只许这一处，且必须同批。
 BAD=$(printf '%s\n' "$CHANGED" | grep -v -E '^(qmt_gateway/local_executor_params\.json|qmt_gateway/local_executor\.py|scripts/verify_changes\.sh)$' || true)
-[ -z "$BAD" ] || fail325 "切 live 的提交动了代码：$BAD（§325 ④）"
+[ -z "$BAD" ] || fail325 "切 live 的提交动了代码：${BAD}（§325 ④）"
 
 # ⑤ 云端能反解 DB + 盒上验收脚本在册 + Go↔载体短码全等（§12 G5）。
 CNT325=$((CNT325 + 1))
@@ -38883,10 +38890,11 @@ PY
 # ③ 派生对账两条 OK
 CNT329=$((CNT329 + 1))
 SW_OUT=$(python3 scripts/sync_strategy_switches.py --check 2>&1 || true)
-printf '%s\n' "$SW_OUT" | grep -qF -- 'SYNC_RESULT=OK enabled=49 rules=46' \
+# §129 姿势锁：先按 KEY= 前缀筛成短行再 grep -q，避免整份输出直灌 grep 触发 SIGPIPE。
+printf '%s\n' "$SW_OUT" | grep "^SYNC_RESULT=" | grep -qF -- 'SYNC_RESULT=OK enabled=49 rules=46' \
 	|| fail329 "--check 白名单对账未过：${SW_OUT##*$'\n'}"
 LR_OUT=$(python3 scripts/sync_live_rules.py --check 2>&1 || true)
-printf '%s\n' "$LR_OUT" | grep -qF -- 'LIVE_RULES_RESULT=OK' \
+printf '%s\n' "$LR_OUT" | grep "^LIVE_RULES_RESULT=" | grep -qF -- 'LIVE_RULES_RESULT=OK' \
 	|| fail329 "--check 现网规则对账未过：${LR_OUT##*$'\n'}"
 
 # ④ §173 ⑩c 已跟上 49，且 31 不许回潮（用 GATE_SELF_ABS：脚本无 SELF 变量）
@@ -38896,7 +38904,7 @@ if ! grep -qF 'LIVE_RULES_STRATEGIES=49' "$GATE_SELF_ABS"; then
 fi
 # 运行时腿（不只读脚本文字）：--check 的真实输出必须真的是 49，否则"脚本写了 49、
 # 快照却是别的数"这种形态靠自指锁看不出来。
-printf '%s\n' "$LR_OUT" | grep -qF -- 'LIVE_RULES_STRATEGIES=49' \
+printf '%s\n' "$LR_OUT" | grep "^LIVE_RULES_STRATEGIES=" | grep -qF -- 'LIVE_RULES_STRATEGIES=49' \
 	|| fail329 "sync_live_rules --check 实读白名单数不是 49（自指锁看不到这一层）"
 OLD173="LIVE_RULES_STRATE""GIES=31"
 if grep -qF "$OLD173" "$GATE_SELF_ABS"; then
