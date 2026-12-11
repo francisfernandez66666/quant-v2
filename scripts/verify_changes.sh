@@ -38414,7 +38414,7 @@ echo ""
 
 # ══════════════════════════════════════════════════════════════════════════════
 # §324–§329（2026-12-09 PATTERN-BUY-UNBLOCK 批，接手审计修正版）
-# 判定点：§324 8 / §325 5 / §326 6 / §327 5 / §328 5 / §329 6
+# 判定点：§324 8 / §325 5 / §326 7 / §327 5 / §328 5 / §329 6
 # 审计修正（见 docs/PLAN §12）：§326 ① 用 python 正则（gofmt 空白数不定）；
 #   §326 ② 加 n_shape 正锁；§329 ④ 用 GATE_SELF_ABS（脚本无 SELF 变量）。
 # ══════════════════════════════════════════════════════════════════════════════
@@ -38701,8 +38701,21 @@ miss2 = [mod for mod in mods if ("%s.py" % mod) not in pkg]
 assert not miss2, "朋友包白名单缺模块: %s" % ", ".join(miss2)
 PY
 
+# ⑦ 执行腿的时钟接线（2026-12-11 现场：截面全弃权）。
+# 生产 ctx["hhmm"] 是 'HH:MM' 字符串（hhmm_now -> strftime），而 Go 判据用 HHMM 整数；
+# rule_n_shape 原先只认 int ⇒ 盒上每个扫描票都 n_shape:clock_absent，而当时的用例夹具传
+# int 950 所以全绿——"腿在、永不说话"的老形状。这条锁两件事：源码必须走唯一收敛点
+# _ns_hhmm，行为腿必须真跑（字符串/整数同分 + 坏值弃权）。
+CNT326=$((CNT326 + 1))
+grep -qF 'def _ns_hhmm(' qmt_gateway/rules_nshape.py \
+	|| fail326 "缺 _ns_hhmm 纯解析入口（§326 ⑦）"
+grep -qF 'ttime = _ns_hhmm(ctx.get("hhmm"))' qmt_gateway/rules_nshape.py \
+	|| fail326 "n_shape 时钟没走 _ns_hhmm 收敛点（'HH:MM' 会整天 clock_absent）（§326 ⑦）"
+py_tests qmt_gateway/tests/test_rules_nshape_20261210.py >/dev/null 2>&1 \
+	|| fail326 "rules_nshape 行为腿红（含字符串时钟同分 / 坏值弃权）（§326 ⑦）"
+
 [ "${B326_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §326 §CARRIER-UNSUPPORTED 锁通过（标注 / 两侧同源 / 盒上读数，累计判定点 ${CNT326}）"
+echo "ok - §326 §CARRIER-UNSUPPORTED 锁通过（标注 / 两侧同源 / 盒上读数 / 执行腿时钟接线，累计判定点 ${CNT326}）"
 echo ""
 
 # ── §327 §TPLEG-ORDER（卖腿读数顺序 / 整轮异常可见 / 盒上验收）──

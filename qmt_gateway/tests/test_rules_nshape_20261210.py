@@ -114,6 +114,58 @@ def test_priority_below_strong_declines():
     assert rules_nshape.rule_n_shape(params, ok) is not None
 
 
+def test_clock_string_spelling_scores_same_as_int():
+    """生产 ctx["hhmm"] 是 'HH:MM' 字符串（hhmm_now），Go 判据用 HHMM 整数。
+
+    2026-12-11 现场：盒上 rule_abstain 全是 n_shape:clock_absent=993，因为
+    rule_n_shape 只认 int 而 ctx 传的是字符串——用例当时传 int 950 所以全绿。
+    这条锁住"两种写法同分"，它是那次静默失效的行为腿。
+    """
+    params = baked_params()
+    as_int = base_ctx(hhmm=950)
+    as_text = base_ctx(hhmm="09:50")
+    sig_int = rules_nshape.rule_n_shape(params, as_int)
+    sig_text = rules_nshape.rule_n_shape(params, as_text)
+    assert sig_int is not None and sig_text is not None
+    assert sig_text["score"] == pytest.approx(sig_int["score"])
+    assert sig_text["symbol"] == sig_int["symbol"]
+    assert sig_text["qty"] == sig_int["qty"]
+
+    # 时间窗判据同理：14:40 的两种写法都该判"优先级不足"。
+    late_int = base_ctx(hhmm=1440)
+    late_text = base_ctx(hhmm="14:40")
+    assert rules_nshape.rule_n_shape(params, late_int) is None
+    assert rules_nshape.rule_n_shape(params, late_text) is None
+    assert late_text.get("_n_shape_skip") == "priority_below_strong"
+
+
+def test_clock_malformed_values_decline_not_guess():
+    """读不出时间就弃权（clock_absent）：空串/越界/bool/小数/非数字都不许猜。"""
+    params = baked_params()
+    for bad in ("", " ", "25:00", "09:60", "9:7x", "abc", "0950:00",
+                True, False, 950.5, [950], None):
+        ctx = base_ctx(hhmm=bad)
+        assert rules_nshape.rule_n_shape(params, ctx) is None, bad
+        assert ctx.get("_n_shape_skip") == "clock_absent", bad
+
+
+def test_clock_helper_accepts_both_spellings():
+    """_ns_hhmm 是两种写法的唯一收敛点（纯解析，不读钟）。"""
+    parse = rules_nshape._ns_hhmm
+    assert parse(950) == 950
+    assert parse("09:50") == 950
+    assert parse("9:50") == 950
+    assert parse("0930") == 930
+    assert parse(" 09:50 ") == 950
+    assert parse(950.0) == 950
+    assert parse(True) is None
+    assert parse(950.5) is None
+    assert parse("") is None
+    assert parse("23:60") is None
+    assert parse("24:00") is None
+    assert parse(None) is None
+
+
 def test_emotion_block_uses_baked_tokens():
     """情绪硬闸字样来自烘参（衰退），命中即弃权——中文字面量不许写在 py 里。"""
     params = baked_params()

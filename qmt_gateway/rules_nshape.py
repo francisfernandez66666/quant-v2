@@ -15,7 +15,9 @@ Hard contract honored here (the build gates check all of it):
   * every threshold is a params[...] read -- the values are baked by
     cmd/derive_carrier_params from internal/strategies/n_shape/knobs.go, so the
     cloud and the box can never disagree about a band;
-  * no I/O, no clock, no randomness: the moment arrives in ctx["hhmm"].
+  * no I/O, no clock, no randomness: the moment arrives in ctx["hhmm"] (the
+    carrier spells it 'HH:MM', the Go scorer uses the HHMM integer, and
+    _ns_hhmm bridges the two spellings).
 
 Two Go-side unit quirks are reproduced ON PURPOSE. The cloud and the box must reach
 the same verdict; "fixing" one side alone would silently split them:
@@ -137,6 +139,52 @@ def _ns_tail_mean(values, window):
 def _ns_minutes(hhmm):
     """HHMM integer -> minutes since midnight (935 -> 575)."""
     return hhmm // 100 * 60 + hhmm % 100
+
+
+def _ns_hhmm(value):
+    """Coerce a clock reading to the HHMM integer the scorer compares.
+
+    The box context spells the wall clock as 'HH:MM' (hhmm_now -> strftime) and
+    every other carrier rule reads it that way, while the Go scorer -- and each
+    window inside params.n_shape_priority -- uses the integer HHMM spelling.
+    This pure parse bridges the two. A bool, an empty value or a malformed
+    string yields None so the caller declines (clock_absent) instead of scoring
+    a made-up time.
+
+    No clock read and no IO happen here: the reading is already in the context.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if value != int(value):
+            return None
+        return int(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if ":" not in text:
+        if not text.isdigit():
+            return None
+        digits = int(text)
+        if digits < 0 or digits > 2359:
+            return None
+        return digits
+    parts = text.split(":")
+    if len(parts) != 2:
+        return None
+    hour_text = parts[0]
+    minute_text = parts[1]
+    if not hour_text.isdigit() or not minute_text.isdigit():
+        return None
+    hour = int(hour_text)
+    minute = int(minute_text)
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return None
+    return hour * 100 + minute
 
 
 def _ns_decline(ctx, reason):
@@ -326,8 +374,8 @@ def rule_n_shape(params, ctx, side_hint=""):
     if cur_price is None or cur_price <= zero:
         return _ns_decline(ctx, "price_absent")
 
-    ttime = ctx.get("hhmm")
-    if not isinstance(ttime, int) or isinstance(ttime, bool):
+    ttime = _ns_hhmm(ctx.get("hhmm"))
+    if ttime is None:
         return _ns_decline(ctx, "clock_absent")
 
     # ---- WaveA: yesterday's bar (Go buildWaveA takes kl[len-2]) ---------------
