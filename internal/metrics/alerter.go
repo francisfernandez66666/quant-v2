@@ -48,6 +48,11 @@ func DefaultAlertRules() []AlertRule {
 		// 一次超预算即异常，不等第二十五次）。
 		{Name: "sse_broadcast_skipped", Metric: "sse_broadcast_skipped_total", Op: "gt", Threshold: 0, For: "0s", Level: "p1", Message: "SSE 广播锁超预算丢推送（上行回报入口曾被堵住的同族形态）"},
 		{Name: "settlement_diff", Metric: "settlement_diff_count", Op: "gt", Threshold: 0, For: "0s", Level: "p1", Message: "交割单对账出现差异"},
+		// §OPS-MATURITY ④（2026-12-11）：对账差异**已按配置联动停单**。与上面那条 settlement_diff
+		// 刻意分家——那条是"有差异"（可能还在容忍阈内、只告警），这条是"实质差异 + 已摁住手"，
+		// 处置动作完全不同（前者看差异，后者先解除 halt 再查账）。量规 settle_auto_halt_count 由
+		// server.maybeHaltOnSettleDiff 置 1、下一次对账评估复位 0（销案），属"此刻正疼"⇒ p1 必推。
+		{Name: "settle_auto_halt", Metric: "settle_auto_halt_count", Op: "gt", Threshold: 0, For: "0s", Level: "p1", Message: "对账实质差异已自动停单（需人工核对差异并解除 halt）"},
 		// §D4（2026-09-22 PM 修复批）：日终结算失败当日会按 10 分钟节流自动重试，本规则盯"当日
 		// 连续失败次数"（settlement.go 失败抬升、成功归零，是真实赋值不是 N-1 那种死规则）。
 		// 触发即说明三方对账这道日终安全网今天到目前为止没跑成——差异/漏单不会被发现。

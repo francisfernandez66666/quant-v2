@@ -933,6 +933,8 @@ func (s *Server) registerRoutes() {
 	// 读数面（期望版/请求态/最近回执）不在这条上，走 GET /api/qmt/state 的 carrier 键增量。
 	s.mux.HandleFunc("POST /api/qmt/carrier/update", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleCarrierUpdatePost))
 	s.mux.HandleFunc("POST /api/qmt/carrier/force-report", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleCarrierForceReportPost))
+	// §PARAMS-AUDIT（2026-12-11 ITEM-①）：烘参逐键 diff 只读读面（与 /carrier/update 同族）。
+	s.mux.HandleFunc("GET /api/qmt/carrier/params-diff", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleCarrierParamsDiff))
 	// QMT 实盘状态/成交：§MULTI-ACCT-B 批5 起 quant_trade 也能读**自己账号**的这两本账
 	// （handler 全按 userIDFor(r) 过滤，跨账号视图仍只有运营侧的 trading_admin 拿得到）。
 	s.mux.HandleFunc("GET /api/qmt/state", s.strictAnyPermsMiddleware(auth.PermTradingAdmin, auth.PermQuantTrade)(s.handleQMTState))
@@ -991,6 +993,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/qmt/fills/conservation", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleFillConservation))
 	// §WS-C：风控闸口状态（命中明细 + 开关状态，仅 admin）
 	s.mux.HandleFunc("GET /api/risk/gates", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleRiskGates))
+	// §CAP-CONSISTENCY（2026-12-11 ITEM-⑦）：仓位帽三层只读一致性自检（只报告，不改值）。
+	// English: §CAP-CONSISTENCY read-only position-cap consistency self-check.
+	s.mux.HandleFunc("GET /api/risk/caps", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleRiskCaps))
 	// §WS-E 敏感管线隔离：llm-debug / stage-records 含运营账号 LLM 密钥池与全链路日志，
 	// 仅管理员可见（子账号 403）。English: §WS-E sensitive-pipeline isolation — these endpoints expose
 	// the operator's LLM key pool and full pipeline logs, so they are admin-only.

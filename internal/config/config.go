@@ -1222,6 +1222,47 @@ type RiskGateConfig struct {
 	// English: nil/true = cross-check hits are recorded ([shadow]-prefixed) but not enforced;
 	// explicit false turns the gate into a hard reject. Mirrors the shadow_blacklist convention.
 	CrossCheckShadow *bool `json:"cross_check_shadow,omitempty"`
+	// SettleDiffAutoHalt 对账差异联动停单开关（§OPS-MATURITY ④，指针位：缺省 nil＝关）。
+	// **方向刻意是"只告警不停单"**：对账差异常见成因是交割单未同步/券商日终未结，并非真账错；
+	// 收盘后自动停单容易误伤次日开盘，真要停必须显式 true（与"观测腿不许有停机权限"一致）。
+	// English: settlement-diff auto-halt switch (§OPS-MATURITY ④). Pointer, default nil = OFF: a diff
+	// often means "broker day-close not finished yet", so auto-halting must be explicitly opted in.
+	SettleDiffAutoHalt *bool `json:"settle_diff_auto_halt,omitempty"`
+	// SettleDiffCashTolYuan 现金差容忍阈值（元）：|CashDiff| 超过该值即算"实质差异"。
+	// **0/负值＝严格（任何现金差都算）**，不是"关掉这一维"——这是 0 值语义的例外，已登记
+	// docs/TRADING_LOGIC_BUSINESS_20261210.md §10.1。缺省 0 时因自动停单缺省关，实际不会误停。
+	// English: cash-diff tolerance in yuan. 0/negative means STRICT (any cash diff counts), not
+	// "dimension off" — a zero-value exception registered in §10.1.
+	SettleDiffCashTolYuan float64 `json:"settle_diff_cash_tol_yuan"`
+	// SettleDiffMinMismatch 行级不符容忍条数：Missing+Extra+Mismatch 合计超过该值即算实质差异。
+	// **0＝严格（任何一条不符都算）**，同样不是"关"，与上面同一条例外登记。
+	// English: row-level mismatch tolerance. 0 means STRICT (every mismatch counts) — same exception.
+	SettleDiffMinMismatch int `json:"settle_diff_min_mismatch"`
+}
+
+// SettleDiffAutoHaltEnabled §OPS-MATURITY ④：只有显式 true 才启用对账差异联动停单；
+// nil（未配置）/false 均维持"只告警"（与 CrossCheckEnforce 相反的指针默认方向，理由见字段注释）。
+// English: only an explicit true enables settle-diff auto-halt; unset/false keep alert-only.
+func (r RiskGateConfig) SettleDiffAutoHaltEnabled() bool {
+	return r.SettleDiffAutoHalt != nil && *r.SettleDiffAutoHalt
+}
+
+// SettleDiffCashTol 返回现金差容忍阈值的"生效值"：<=0 收敛为 0（严格），与 §10.1 例外一致。
+// English: effective cash-diff tolerance; <=0 collapses to 0 (strict) per the §10.1 exception.
+func (r RiskGateConfig) SettleDiffCashTol() float64 {
+	if r.SettleDiffCashTolYuan > 0 {
+		return r.SettleDiffCashTolYuan
+	}
+	return 0
+}
+
+// SettleDiffMinMismatchOf 返回行级不符容忍条数的"生效值"：负值收敛为 0（严格）。
+// English: effective row-level mismatch tolerance; negative collapses to 0 (strict).
+func (r RiskGateConfig) SettleDiffMinMismatchOf() int {
+	if r.SettleDiffMinMismatch > 0 {
+		return r.SettleDiffMinMismatch
+	}
+	return 0
 }
 
 // CrossCheckEnforce §XCHECK 价格复核闸是否已切正式（拒单）模式：仅显式 false 时为 true；

@@ -61,6 +61,7 @@ import (
 	"quant-trading-v2/internal/paper"
 	"quant-trading-v2/internal/report"
 	"quant-trading-v2/internal/research"
+	"quant-trading-v2/internal/risk"
 	"quant-trading-v2/internal/sector_agent"
 	"quant-trading-v2/internal/server"
 	"quant-trading-v2/internal/store"
@@ -570,7 +571,7 @@ func run() int {
 	srv.SetNotifier(notifier) // §C9-清扫：/api/notify-test 升级为逐通道真实探测，需注入全局通知器
 	// §高-3（2026-09-23 修复批）指标型告警出口接线。此前 internal/metrics 的评估器只
 	// `log.Printf` 一条就返回，9 条指标规则**从不出站**（R7 验收单 D1/维5 却打了 ✅，属
-	// 「声称已做」）。路由表与冷却窗在 metrics 包内自持（现 30 条规则全覆盖：必推 17 条 /
+	// 「声称已做」）。路由表与冷却窗在 metrics 包内自持（现 31 条规则全覆盖：必推 18 条 /
 	// 日汇总 13 条，2026-10-09 波 7 按脚本实数同步；2026-11-01 §SUBSCRIPTION-A 改判 16 加第 21 条
 	// （broker_feed_unavailable，必推 +1）时两侧同批同步；2026-11-02 §INDEX-BLIND owner 裁决 3
 	// 加第 22/23 条（market_data_blind 必推 +1、market_data_stale 日汇总 +1——关键读数盲区与
@@ -591,6 +592,8 @@ func run() int {
 	// 报表上只显示"买入行少赚了点"。卖出腿成为一等公民之后，这条规则让同形状自己现形）。
 	// 2026-12-08 §SELL-EXIT W8 加第 30 条（sell_blocked_by_frozen_qty，日汇总 +1——可卖量被在途
 	// 卖单锁死：止损/做T/尾随清仓全部发不出去，与"没有信号"在账上同形，必须自己现形）。
+	// 2026-12-11 §OPS-MATURITY ④ 加第 31 条（settle_auto_halt，必推 +1——对账实质差异已自动停单：
+	// 新开仓已被摁住，须当场核差异再解除 halt，与只"有差异"的 settlement_diff（日汇总）分家）。
 	// 旧文案写的「6 条 / 4 条」是 §0929HB 之前
 	// 的世代），这里只提供出口闭包：p1→LevelHigh 走既有高优通道、其余→LevelMedium。
 	// 一律经 Push —— M8 已把 WS/Webhook/推送网关三路内聚在 Push 里，绝不再直调
@@ -630,6 +633,12 @@ func run() int {
 	})
 	log.Printf("[main] §ADJ-BASIS-2 基线失效因子战法处置策略=%s（shadow=只标记+告警；disable=剔除不再产生买入信号）",
 		research.StaleAdjBasisAction())
+	// §RISK-GATES-EXPLICIT（2026-12-11）：启动自证「代码里有几道下单前置闸」。
+	// 闸名清单是唯一真源（risk.AllRiskGates()），这一行让"代码几道闸"上屏，与读面/门禁同源，
+	// 避免再出现注释写 12 道、代码实际 15 道的漂移。
+	// English: startup readout of the live-order gate count, derived from the single source of truth
+	// (risk.AllRiskGates) so the on-screen number can never drift from the code again.
+	log.Printf("[main] [risk] gates=%d（下单前置闸，来源 risk.AllRiskGates）", len(risk.AllRiskGates()))
 	log.Printf("[main] 实时行情采集已启动: 监控 %d 只(自选+持仓), 5s 轮询", len(baseStocks))
 
 	// 板块→个股成分股覆盖数（默认20）：扩大同板块强势股进打分池，避免只覆盖龙头前10漏选
@@ -684,6 +693,10 @@ func run() int {
 		FlowNodes:          flowNodes,   // §292 A8-7：多节点链优先（nil 时退回上面的单台中继/直连）
 	})
 	srv.SetEngineRegistry(registry)
+	// §OPS-MATURITY ④（2026-12-11）：把"对账差异→联动停单"的唯一实现挂到调度侧对账腿上。
+	// 观察者注册在 trading 包的包级槽位，之后懒加载新建的账号引擎同样命中；
+	// 未显式开 settle_diff_auto_halt 时它只做"算一遍 subst 然后返回"，不碰任何状态。
+	srv.AttachSettleDiffObserver()
 	// §OBSERVABILITY：/api/usage 读取注册表当前 LLM 客户端的当日调用/token 用量（热更新后自动跟随）。
 	srv.SetLLMUsageFn(func() map[string]int64 {
 		if c := registry.LLMClient(); c != nil {

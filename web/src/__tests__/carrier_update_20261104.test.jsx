@@ -13,7 +13,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import CarrierUpdatePanel, { carrierStateText } from '../components/CarrierUpdatePanel.jsx'
 
-vi.mock('../api/index.js', () => ({ requestCarrierUpdate: vi.fn(), requestCarrierForceReport: vi.fn() }))
+vi.mock('../api/index.js', () => ({ requestCarrierUpdate: vi.fn(), requestCarrierForceReport: vi.fn(), fetchCarrierParamsDiff: vi.fn(() => Promise.resolve({ available: false })) }))
 import { requestCarrierUpdate, requestCarrierForceReport } from '../api/index.js'
 
 const READY = {

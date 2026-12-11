@@ -25,6 +25,10 @@ type SettlementDiff struct {
 	LocalFeeTotal  float64  `json:"local_fee_total"`
 	BrokerFeeTotal float64  `json:"broker_fee_total"`
 	Mode           string   `json:"mode"` // report_only | sync_fills
+	// AutoHalted §OPS-MATURITY ④：该日差异是否触发了"自动停单"（false=未触发/只告警）。
+	// 单独一列而非进 diff_json——它是"对该次差异做了什么"的处置结论，不是差异本身的事实。
+	// English: whether this day's diff triggered the auto-halt (false = alert-only).
+	AutoHalted bool `json:"auto_halted"`
 }
 
 // ListFillsByDay 返回某账号指定交易日（traded_at 前缀 yyyy-MM-dd）的全部成交，按 traded_at 升序。
@@ -102,7 +106,7 @@ func (d *DB) ListSettlementDiffs(limit int) ([]SettlementDiff, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := d.db.Query(`SELECT diff_json FROM settlement_diff ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := d.db.Query(`SELECT diff_json, COALESCE(auto_halted,0) FROM settlement_diff ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -110,15 +114,31 @@ func (d *DB) ListSettlementDiffs(limit int) ([]SettlementDiff, error) {
 	var out []SettlementDiff
 	for rows.Next() {
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var autoHalted int
+		if err := rows.Scan(&raw, &autoHalted); err != nil {
 			return nil, err
 		}
 		var sd SettlementDiff
 		if json.Unmarshal([]byte(raw), &sd) == nil {
+			// auto_halted 是独立列（处置结论），以列为准覆盖 JSON 里的值。
+			sd.AutoHalted = autoHalted != 0
 			out = append(out, sd)
 		}
 	}
 	return out, rows.Err()
+}
+
+// UpdateSettlementAutoHalt §OPS-MATURITY ④：把某日对账差异行的"是否已自动停单"标记为 halted。
+// 只动处置列、不改差异事实（diff_json）；该行不存在时不做插入（自动停单一定发生在差异已落库之后）。
+// English: flips the auto_halted处置 column for one (user, day); never inserts (a halt always
+// follows a persisted diff).
+func (d *DB) UpdateSettlementAutoHalt(userID, day string, halted bool) error {
+	v := 0
+	if halted {
+		v = 1
+	}
+	_, err := d.db.Exec(`UPDATE settlement_diff SET auto_halted=? WHERE user_id=? AND day=?`, v, userID, day)
+	return err
 }
 
 // ApplySettlementFill §WS-B sync_fills 纠偏：补记券商有、本地无的成交（幂等）。

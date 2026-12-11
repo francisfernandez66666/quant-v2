@@ -630,7 +630,7 @@ func TestNewsEventsStillPersisted(t *testing.T) {
 }
 
 // TestNoNewAlertRuleAdded §5A.1 前提 + §7 组⑨：通知增强**只调分级与文案**，
-// 不新增 metrics 规则——30 条（必推 17 / 日汇总 13）是四处文案等值锁盯着的数，
+// 不新增 metrics 规则——31 条（必推 18 / 日汇总 13）是四处文案等值锁盯着的数，
 // 顺手加第五条规则会把那些等值锁一起推红。
 //
 // 为什么基线从 24 抬到 25（2026-11-19 §SELL-UNDELIVERED）：那一条是 owner 早前裁定要加的
@@ -656,10 +656,14 @@ func TestNewsEventsStillPersisted(t *testing.T) {
 // 为什么抬到 30（2026-12-08 §SELL-EXIT W8）：新增第 30 条 `sell_blocked_by_frozen_qty`
 // （可卖量被在途卖单锁死导致全部卖出腿静默，p1 日汇总）。它是卖出链的"想卖卖不了"出口，
 // 同批 §170/§215 与 cmd/quant 文案已按 30 计数锁定，本处是最后一条等值锁。
+//
+// 为什么抬到 31（2026-12-11 §OPS-MATURITY ④）：新增第 31 条 `settle_auto_halt`
+// （对账实质差异已自动停单，p1 必推）。它是"比 settlement_diff 更进一步"的出口——差异已
+// 摁住新开仓，owner 必须当场解除 halt；规则本体与写端由 §333 §SETTLE-AUTOHALT 锁定。
 func TestNoNewAlertRuleAdded(t *testing.T) {
 	rules := metrics.DefaultAlertRules()
-	if len(rules) != 30 {
-		t.Fatalf("默认告警规则条数变了（%d ≠ 30）——通知增强不许顺手增减规则（§SELL-EXIT W8 之后的基线）", len(rules))
+	if len(rules) != 31 {
+		t.Fatalf("默认告警规则条数变了（%d ≠ 31）——通知增强不许顺手增减规则（§OPS-MATURITY ④ 之后的基线）", len(rules))
 	}
 	cfg := metrics.DefaultAlertRouting()
 	if len(cfg.Routes) != len(rules) {
@@ -682,8 +686,9 @@ func TestNoNewAlertRuleAdded(t *testing.T) {
 	// 2026-12-07 §FACTOR-LIFECYCLE：daily 10→11（factor_health_stale 同为持续状态），push 仍 17。
 	// 2026-12-07 §HUANGTAI P6：daily 11→12（tp_below_cost_sell 是"已经发生的一笔账"），push 仍 17。
 	// 2026-12-08 §SELL-EXIT W8：daily 12→13（sell_blocked_by_frozen_qty 是当日累计的阻塞态），push 仍 17。
-	if push != 17 || daily != 13 {
-		t.Fatalf("必推/日汇总条数变了：push=%d daily=%d（应为 17/13）", push, daily)
+	// 2026-12-11 §OPS-MATURITY ④：push 17→18（settle_auto_halt 是"已摁住手"的瞬时疼），daily 仍 13。
+	if push != 18 || daily != 13 {
+		t.Fatalf("必推/日汇总条数变了：push=%d daily=%d（应为 18/13）", push, daily)
 	}
 }
 

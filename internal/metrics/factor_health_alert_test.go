@@ -14,8 +14,8 @@ import "testing"
 // English: asserts 28 rules and the shape of the 28th.
 func TestDefaultAlertRulesCount(t *testing.T) {
 	rules := DefaultAlertRules()
-	if len(rules) != 30 {
-		t.Fatalf("告警规则应为 30 条（§SELL-EXIT W8 起），实际 %d 条", len(rules))
+	if len(rules) != 31 {
+		t.Fatalf("告警规则应为 31 条（§OPS-MATURITY ④ 起，2026-12-11 加第 31 条 settle_auto_halt），实际 %d 条", len(rules))
 	}
 	var hit *AlertRule
 	for i := range rules {

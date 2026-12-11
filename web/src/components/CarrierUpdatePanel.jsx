@@ -21,10 +21,31 @@
 // English: read-only carrier manifest panel; unknown is never rendered (or even worded) as
 // up-to-date, a successful click means "queued for the box", and the trigger is additionally
 // gated on the explicit trading_admin permission bit (read stays open, the control does not).
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Button, Tag } from 'tdesign-react'
-import { requestCarrierUpdate, requestCarrierForceReport } from '../api/index.js'
+import { requestCarrierUpdate, requestCarrierForceReport, fetchCarrierParamsDiff } from '../api/index.js'
 import { canStrict } from '../utils/perm.js'
+
+// §PARAMS-AUDIT（2026-12-11 ITEM-①）烘参变更一行的单点文案。
+//
+// 这一行回答的是"这次烘焙到底动了哪几个 params 键"，数据来自烘焙器在成功出口落的
+// `<版本>.diff.json`。三条判读纪律：
+//  ① 三态必须分开：`available=false`（没有 diff 文件）≠「本版零变更」，前者是"没读数"；
+//  ② 版本缺省 = 最新一版（由后端按版本序号选，前端不排序）；
+//  ③ 读数里只报计数与来源分布，逐键明细要用户点开才请求——把 400+ 键直接铺在卡片上会淹掉
+//     同一张卡里的版本/回执读数（这块面板的主问题只有一个：装机到底落没落地）。
+// English: one-line summary for the baked params diff. "No diff file" is a missing readout,
+// never "zero changes"; the per-key detail is folded behind a toggle.
+export function paramsDiffSummary(diff) {
+  if (!diff || diff.available !== true) {
+    return '参数变更：读数未知（本版没有 diff 文件；不等于「本版零变更」）'
+  }
+  const total = Number(diff.changed_total) || 0
+  const head = '参数变更：本篇 ' + total + ' 键'
+  const src = diff.changed_by_source || {}
+  const parts = Object.keys(src).sort().map((k) => k + '=' + src[k])
+  return parts.length ? head + '（' + parts.join(' / ') + '）' : head
+}
 
 // stateText 把五种请求态各指向一句不同的话（折成同一句就等于让人猜下一步做什么）。
 // unknown 独立成档：它是"清单读不出来"，不是"没有待处理请求"。
@@ -69,11 +90,25 @@ export default function CarrierUpdatePanel({ carrier, heartbeat }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [failed, setFailed] = useState(false)
+  // §PARAMS-AUDIT：烘参 diff 是纯只读观测腿——拉不到就整行显示「读数未知」，
+  // 绝不弹错、绝不停轮询、绝不拖累同卡的版本/回执读数（§OBS-GUARD 同口径）。
+  const [paramsDiff, setParamsDiff] = useState(null)
+  const [diffOpen, setDiffOpen] = useState(false)
   // §WIRING-C 强制刷新实盘账的独立态：它不依赖载体版本 ready（强刷与换版互不相干），
   // 也不许复用更新载体的 busy/msg（否则一次点击的结论会被另一次覆盖）。
   const [forceBusy, setForceBusy] = useState(false)
   const [forceMsg, setForceMsg] = useState('')
   const [forceFailed, setForceFailed] = useState(false)
+
+  // §PARAMS-AUDIT：挂载时拉一次（只读；失败静默降级为空态）。
+  // 不跟随 60s 轮询是因为这块面板只在 Dashboard 打开时渲染，重开即重拉，够新鲜。
+  useEffect(() => {
+    let alive = true
+    fetchCarrierParamsDiff()
+      .then((d) => { if (alive) setParamsDiff(d || null) })
+      .catch(() => { if (alive) setParamsDiff(null) })
+    return () => { alive = false }
+  }, [])
 
   const known = !!(carrier && carrier.known)
   const state = carrier && carrier.request_state ? carrier.request_state : 'unknown'
@@ -146,6 +181,32 @@ export default function CarrierUpdatePanel({ carrier, heartbeat }) {
       {!!lastAck && <span style={{ marginLeft: 8 }}>最近回执版 {lastAck}</span>}
       {/* §BOX-HEARTBEAT：盒子活没活的一行只读读数（进程三态 / 策略日志年龄 / 心跳年龄）。 */}
       <div data-testid="box-heartbeat" style={{ marginTop: 4 }}>{boxHeartbeatText(heartbeat)}</div>
+      {/* §PARAMS-AUDIT（ITEM-①）：本次烘焙动了哪几个 params 键。三态如实（unknown ≠ 零变更），
+          逐键明细折叠在「展开」后面——同卡的主问题只有一个：装机到底落没落地。 */}
+      <div data-testid="carrier-params-diff" style={{ marginTop: 4 }}>
+        <span>{paramsDiffSummary(paramsDiff)}</span>
+        {paramsDiff && paramsDiff.available === true && (
+          <Button tag="button" size="small" variant="text" style={{ marginLeft: 6 }}
+            onClick={() => setDiffOpen((v) => !v)}>
+            {diffOpen ? '收起' : '展开'}
+          </Button>
+        )}
+        {diffOpen && paramsDiff && paramsDiff.available === true && (
+          <div data-testid="carrier-params-diff-detail" style={{ marginTop: 4, fontSize: 12, color: 'var(--app-text-2)' }}>
+            {(paramsDiff.changed || []).length === 0 ? (
+              <div>本版没有改动已有键（只有新增/删除，见下方计数）</div>
+            ) : (
+              (paramsDiff.changed || []).map((c, i) => (
+                <div key={(c && c.key) || i}>
+                  {(c && c.key) || '—'}：{String((c && c.old))} → {String((c && c.new))}
+                  {(c && c.source) ? '（' + c.source + '）' : ''}
+                </div>
+              ))
+            )}
+            <div>新增 {Number(paramsDiff.added && paramsDiff.added.length) || 0} 键 / 删除 {Number(paramsDiff.removed && paramsDiff.removed.length) || 0} 键</div>
+          </div>
+        )}
+      </div>
       {/* tag="button" 是刻意的：TDesign 的 Button 在 disabled 时默认降级成 <div>——
           禁用的触发器就查无此钮（role 缺失），既骗过探针也骗过读屏用户。
           禁用态必须是**真实可发现的 disabled <button>**（用例锁的就是 getByRole('button').disabled）。 */}

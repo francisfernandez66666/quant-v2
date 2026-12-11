@@ -6,9 +6,17 @@
 //     unknown 说读数未知（探测失败与进程没了是两种处置）；
 //  ③ 策略日志与进程读数互不拖累：日志缺失只说"无读数"，不许连进程一起沉默。
 // English: locks for the box-heartbeat line; missing is unknown, never "client stopped".
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import CarrierUpdatePanel, { boxHeartbeatText } from '../components/CarrierUpdatePanel.jsx'
+
+// §PARAMS-AUDIT（2026-12-11 ITEM-①）本文件只锁心跳文案，烘参 diff 那条只读腿给空态即可，
+// 免得渲染时真发一次网络请求（本用例集不关心它，别的用例集专门锁它）。
+vi.mock('../api/index.js', () => ({
+  requestCarrierUpdate: vi.fn(),
+  requestCarrierForceReport: vi.fn(),
+  fetchCarrierParamsDiff: vi.fn(() => Promise.resolve({ available: false })),
+}))
 
 afterEach(() => cleanup())
 

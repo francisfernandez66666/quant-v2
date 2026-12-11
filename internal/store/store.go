@@ -831,6 +831,8 @@ func (d *DB) migrate() error {
 			error TEXT DEFAULT ''
 		)`,
 		// §WS-B 券商交割单三方对账结果：每日一条对账差异快照（report_only 落账 / sync_fills 纠偏留痕）。
+		// auto_halted（§OPS-MATURITY ④）：该日差异是否触发了"自动停单"（0=否/只告警）。旧库由
+		// 下面的增量迁移补列，DEFAULT 0 即回填。
 		`CREATE TABLE IF NOT EXISTS settlement_diff (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			user_id TEXT DEFAULT '',
@@ -839,6 +841,7 @@ func (d *DB) migrate() error {
 			fee_diff REAL DEFAULT 0,
 			cash_diff REAL DEFAULT 0,
 			mode TEXT DEFAULT 'report_only',
+			auto_halted INTEGER DEFAULT 0,
 			created_at TEXT DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_settle_day ON settlement_diff(day)`,
@@ -1114,6 +1117,9 @@ func (d *DB) migrate() error {
 		// （个股/板块/宏观）随当日 D1 分落库，供 pregen 烘 news_propagation。
 		// 旧行空串＝本列落地前的历史，不回填（D1 是日更新闻，过期即无意义）。
 		{"d1_scores", "level", "ALTER TABLE d1_scores ADD COLUMN level TEXT NOT NULL DEFAULT ''"},
+		// §OPS-MATURITY ④（2026-12-11）：对账差异联动停单标记列。旧库补列，DEFAULT 0＝历史行
+		// 都没触发过自动停单（本列落地前的行为确实是只告警）。
+		{"settlement_diff", "auto_halted", "ALTER TABLE settlement_diff ADD COLUMN auto_halted INTEGER DEFAULT 0"},
 	} {
 		has, err := d.hasColumn(mig.table, mig.column)
 		if err != nil {

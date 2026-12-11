@@ -2696,7 +2696,7 @@ func (e *Engine) persistDynBuyDecision(sig combat_agent.Signal, d *dynBuyReadout
 		if reason != "" {
 			reason += "；"
 		}
-		reason += "关键读数缺失" + paper.MissingDimsSuffix(d.MissingKeyDims)
+		reason += paper.BlindReasonMarker + paper.MissingDimsSuffix(d.MissingKeyDims)
 	}
 	// §P1-1：被目标仓位拦住、或被其它原因跳过时，把在途买单占用一并写进「原因」——
 	// 这样信号表的「受限项/原因」不再只有一个 target，而是能点到具体代码与状态。

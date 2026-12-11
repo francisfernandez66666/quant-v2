@@ -37,6 +37,85 @@ const (
 	SideSell = "卖出"
 )
 
+// 风控闸名具名常量（§RISK-GATES-EXPLICIT，2026-12-11）。
+//
+// 为什么要有这一层：闸名此前是散落在 checks 切片里的裸字符串，写错一个字读面就分家
+// （risk_gates 表按 gate 列聚合，`"stale_quote"` 与 `"stalequote"` 会成为两行），
+// 而且"一共几道闸"只能人肉数代码。这里把闸名收敛成具名常量、由 AllRiskGates() 派生全名单，
+// 「漏登记一道闸」从此可以被一条断言抓住，而不是靠读代码。
+//
+// 铁律：常量值 = 历史字符串原样，一个字节都不改。risk_gates 里已经落库的历史行按这些字符串
+// 聚合，改值等于把过去的留痕切到另一道闸名下（存量数据无迁移）。
+//
+// English: named gate identifiers (value == the historical literal, byte-for-byte, so previously
+// recorded risk_gates rows keep aggregating correctly). AllRiskGates() derives the full list so a
+// forgot-to-register gate becomes an assertion failure instead of a manual code count.
+const (
+	// GateSideUnknown 方向白名单前置 fail-close（未知方向直接拒单，不是 checks 表的一员，
+	// 但同属"能出现在 risk_gates.gate 列里的闸名"，故一并纳入全名单）。
+	GateSideUnknown = "side_unknown"
+	// GateST ST/退市股禁买。
+	GateST = "st"
+	// GateQuadrantBlock §FLOW-QUADRANT 四象限硬拒买。
+	GateQuadrantBlock = "quadrant_block"
+	// GateBlacklist 个股黑名单禁买。
+	GateBlacklist = "blacklist"
+	// GateMaxOrderAmount 单笔金额绝对帽。
+	GateMaxOrderAmount = "max_order_amount"
+	// GateT1Sellable T+1 可卖量（含在途卖单）。
+	GateT1Sellable = "t1_sellable"
+	// GateLimitUpDown 涨停不可追买 / 跌停不可追卖。
+	GateLimitUpDown = "limit_up_down"
+	// GateStaleQuote 行情新鲜度硬闸。
+	GateStaleQuote = "stale_quote"
+	// GatePriceCrossCheck §XCHECK 价格复核闸。
+	GatePriceCrossCheck = "price_cross_check"
+	// GateDayLoss 日内已实现亏损熔断。
+	GateDayLoss = "day_loss"
+	// GateConcentration 单票市值集中度。
+	GateConcentration = "concentration"
+	// GateSectorExposure §C1 行业敞口。
+	GateSectorExposure = "sector_exposure"
+	// GateConceptExposure §C1-V2 概念敞口。
+	GateConceptExposure = "concept_exposure"
+	// GateBuyDiscipline 买入纪律（已成交笔数/预算/可用资金）。
+	GateBuyDiscipline = "buy_discipline"
+	// GateWhitelist 战法白名单。
+	GateWhitelist = "whitelist"
+	// GateMaxPositions 持仓数上限。
+	GateMaxPositions = "max_positions"
+)
+
+// AllRiskGates 返回全部风控闸名的权威清单（含入口方向闸 side_unknown）。
+//
+// 顺序 = CheckLiveOrder 的实际评估顺序（side_unknown 在最前），读面/门禁/前端共用这一份，
+// 不再各自维护字符串表。新增闸必须同时登记到 checks 里，否则
+// 「len(AllRiskGates()) == len(checks)+1」这条断言会红。
+//
+// English: authoritative list of every gate name (entrance side-whitelist gate first, then the
+// checks-slice order). Derived from the same source the gate itself iterates, so a new gate that is
+// forgotten in checks trips the length assertion instead of silently missing from read surfaces.
+func AllRiskGates() []string {
+	return []string{
+		GateSideUnknown,
+		GateST,
+		GateQuadrantBlock,
+		GateBlacklist,
+		GateMaxOrderAmount,
+		GateT1Sellable,
+		GateLimitUpDown,
+		GateStaleQuote,
+		GatePriceCrossCheck,
+		GateDayLoss,
+		GateConcentration,
+		GateSectorExposure,
+		GateConceptExposure,
+		GateBuyDiscipline,
+		GateWhitelist,
+		GateMaxPositions,
+	}
+}
+
 // LiveOrder 下单风控视图：Gate 需要的全部判定字段（由 controller 从 OrderRequest 装配，
 // 行情相关字段缺失时相应闸 fail-open 跳过——宁可放行也不因数据缺口误拦）。
 // English: the risk view of an order — all fields the gate needs, assembled by the controller from the
@@ -384,6 +463,51 @@ func (g *Gate) SetConceptPolicy(minCoveragePct float64, maxStalenessHours int) {
 	g.conceptMaxStaleness = time.Duration(maxStalenessHours) * time.Hour
 }
 
+// gateCheck 单道下单前置闸的评估项：gate=留痕用的具名闸名，alert=命中是否触发高优告警，
+// run 返回非空字符串即视为命中并携带人可读原因。
+// English: one pre-order gate check — gate is the named identifier, alert controls high-priority
+// alerting, run returns a non-empty reason when the gate blocks the order.
+type gateCheck struct {
+	gate  string
+	alert bool
+	run   func() string
+}
+
+// liveOrderChecks 构造下单前置闸的评估序列（CheckLiveOrder 的唯一闸表来源）。
+//
+// 拆成独立函数而不是内联，是为了让「闸数对账」可被断言：AllRiskGates() 与这里必须严格同源同序
+// （用例断言 len(AllRiskGates()) == len(checks)+1 且逐项 gate 名一致），新增/删除闸时漏登记一处会红。
+// clampQty 用指针承接 §T1-PARTIAL-W5 的减量放行股数（CheckLiveOrder 是单 goroutine 纯判据，不放 Gate 字段）。
+//
+// English: builds the ordered gate list (single source of truth for CheckLiveOrder). Extracted so the
+// gate-count reconciliation can be asserted against AllRiskGates() instead of a manual code count;
+// clampQty carries the §T1-PARTIAL-W5 shrink-allow share count out via a pointer.
+func (g *Gate) liveOrderChecks(cfg config.QMTConfig, o LiveOrder, clampQty *int) []gateCheck {
+	return []gateCheck{
+		{GateST, false, func() string { return g.checkST(o) }},                             // ST/退市股禁买
+		{GateQuadrantBlock, true, func() string { return g.checkQuadrantBlock(o) }},        // §FLOW-QUADRANT 四象限硬拒买（必推告警）
+		{GateBlacklist, false, func() string { return g.checkBlacklist(cfg, o) }},          // 个股黑名单禁买
+		{GateMaxOrderAmount, true, func() string { return g.checkMaxOrderAmount(cfg, o) }}, // 单笔金额绝对帽
+		{GateT1Sellable, false, func() string { // T+1 可卖量（含在途卖单）
+			reason, clamp := g.checkT1Sellable(cfg, o)
+			if reason == "" && clamp > 0 {
+				*clampQty = clamp
+			}
+			return reason
+		}},
+		{GateLimitUpDown, true, func() string { return g.checkLimitPrice(cfg, o) }},          // 涨停不可追买/跌停不可追卖
+		{GateStaleQuote, true, func() string { return g.checkStaleQuote(cfg, o) }},           // 行情新鲜度硬闸
+		{GatePriceCrossCheck, true, func() string { return g.checkPriceCross(cfg, o) }},      // §XCHECK 价格复核闸（数据类闸与上闸聚拢）
+		{GateDayLoss, true, func() string { return g.checkDayLoss(cfg, o) }},                 // 日内已实现亏损熔断
+		{GateConcentration, true, func() string { return g.checkConcentration(cfg, o) }},     // 单票市值集中度
+		{GateSectorExposure, true, func() string { return g.checkSectorExposure(cfg, o) }},   // §C1 行业敞口
+		{GateConceptExposure, true, func() string { return g.checkConceptExposure(cfg, o) }}, // §C1-V2 概念敞口
+		{GateBuyDiscipline, false, func() string { return g.checkBuyDiscipline(cfg, o) }},    // 买入纪律（已成交笔数/预算/可用资金）
+		{GateWhitelist, false, func() string { return g.checkWhitelist(cfg, o) }},            // 战法白名单
+		{GateMaxPositions, false, func() string { return g.checkMaxPositions(cfg, o) }},      // 持仓数上限
+	}
+}
+
 // CheckLiveOrder 下单前置守卫统一入口：按序执行全部闸口，首个命中即返回阻断裁定
 // （后续闸不再评估，行为与既有 controller 短路语义一致）。全部放行返回 Pass。
 // English: single entry for all live-order pre-checks — runs every gate in order and returns the first
@@ -407,45 +531,20 @@ func (g *Gate) CheckLiveOrder(cfg config.QMTConfig, o LiveOrder) *Verdict {
 	// direction must never collect the skip dividend of directional gates, so we reject once here
 	// instead of letting each gate abstain on its own.
 	if o.Side != SideBuy && o.Side != SideSell {
-		return g.verdict("side_unknown", fmt.Sprintf(
+		return g.verdict(GateSideUnknown, fmt.Sprintf(
 			"非法下单方向(side=%q)：只接受 %s/%s（不做任何归一/缺省），未知方向一律拒单（fail-close，防止方向性风控闸被静默跳过）",
 			o.Side, SideBuy, SideSell), true)
 	}
-	// 闸口清单：按序评估，gate=留痕标识，alert=命中是否触发高优告警（新机构级闸为 true），
-	// run 返回非空字符串即视为命中并携带原因。共 12 道闸（§XCHECK 2026-09-22 C批 新增第 12 道
-	// price_cross_check）：其中 st/blacklist/t1_sellable/buy_discipline/whitelist/max_positions
-	// 为存量守卫（不告警），其余为新增机构闸（命中高优告警）。
+	// 闸口清单：按序评估，gate=留痕标识（具名常量，见顶部 Gate* 定义；新增闸必须同时加到
+	// AllRiskGates() 与 checks，否则闸数对账断言会红），alert=命中是否触发高优告警
+	// （新机构级闸为 true），run 返回非空字符串即视为命中并携带原因。其中
+	// st/blacklist/t1_sellable/buy_discipline/whitelist/max_positions 为存量守卫（不告警），
+	// 其余为新增机构闸（命中高优告警）。闸数不在这里写死——以 len(checks) 与 AllRiskGates() 为准。
 	// §T1-PARTIAL-W5 钳位量出口：checks 表里每道闸的 run 只返回拒单原因（签名统一），
 	// 减量档需要额外把"允许股数"带出循环，所以用本函数的局部变量承接——CheckLiveOrder 是
 	// 单次调用单 goroutine 的纯判据，不放 Gate 字段上（放字段＝并发下会串单）。
 	clampQty := 0
-	checks := []struct {
-		gate  string
-		alert bool
-		run   func() string
-	}{
-		{"st", false, func() string { return g.checkST(o) }},                               // ST/退市股禁买
-		{"quadrant_block", true, func() string { return g.checkQuadrantBlock(o) }},         // §FLOW-QUADRANT 四象限硬拒买（必推告警）
-		{"blacklist", false, func() string { return g.checkBlacklist(cfg, o) }},            // 个股黑名单禁买
-		{"max_order_amount", true, func() string { return g.checkMaxOrderAmount(cfg, o) }}, // 单笔金额绝对帽
-		{"t1_sellable", false, func() string { // T+1 可卖量（含在途卖单）
-			reason, clamp := g.checkT1Sellable(cfg, o)
-			if reason == "" && clamp > 0 {
-				clampQty = clamp
-			}
-			return reason
-		}},
-		{"limit_up_down", true, func() string { return g.checkLimitPrice(cfg, o) }},         // 涨停不可追买/跌停不可追卖
-		{"stale_quote", true, func() string { return g.checkStaleQuote(cfg, o) }},           // 行情新鲜度硬闸
-		{"price_cross_check", true, func() string { return g.checkPriceCross(cfg, o) }},     // §XCHECK 价格复核闸（数据类闸与上闸聚拢）
-		{"day_loss", true, func() string { return g.checkDayLoss(cfg, o) }},                 // 日内已实现亏损熔断
-		{"concentration", true, func() string { return g.checkConcentration(cfg, o) }},      // 单票市值集中度
-		{"sector_exposure", true, func() string { return g.checkSectorExposure(cfg, o) }},   // §C1 行业敞口
-		{"concept_exposure", true, func() string { return g.checkConceptExposure(cfg, o) }}, // §C1-V2 概念敞口
-		{"buy_discipline", false, func() string { return g.checkBuyDiscipline(cfg, o) }},    // 买入纪律（已成交笔数/预算/可用资金）
-		{"whitelist", false, func() string { return g.checkWhitelist(cfg, o) }},             // 战法白名单
-		{"max_positions", false, func() string { return g.checkMaxPositions(cfg, o) }},      // 持仓数上限
-	}
+	checks := g.liveOrderChecks(cfg, o, &clampQty)
 	// 短路语义：首个命中即返回阻断裁定，后续闸不再评估（与原 controller 行为一致）。
 	for _, c := range checks {
 		if reason := c.run(); reason != "" {

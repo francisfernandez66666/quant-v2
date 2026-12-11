@@ -19,6 +19,7 @@ import CarrierUpdatePanel from '../components/CarrierUpdatePanel.jsx' // §CARRI
 import CarrierShadowPanel from '../components/CarrierShadowPanel.jsx'
 import CarrierFleetPanel from '../components/CarrierFleetPanel.jsx' // §CARRIER-SHADOW 移植规则与引擎的按日对照（纯读数）
 import FlowFactorCard from '../components/FlowFactorCard.jsx' // §FLOW-QUADRANT 云端净流入 + 量能读数（纯读数）
+import AbstainCodesCard from '../components/AbstainCodesCard.jsx' // §OPS-MATURITY ⑥ 当日弃权原因分布（纯读数）
 import { canLiveTrading, canStrictAny, FUNDS_READ_PERMS } from '../utils/perm.js'
 
 // 根据 IPO/上市日期计算倒计时或上市状态
@@ -515,6 +516,14 @@ export default function Dashboard({ marketEnv = {} }) {
           缺数由组件自己显示「弃权」——这里不兜底、不补 0，避免把未读数画成中性。 */}
       <div style={{ marginBottom: 16 }}>
         <FlowFactorCard flow={status.flow} funds={fundFrame && fundFrame.live && fundFrame.live.funds} />
+      </div>
+
+      {/* §OPS-MATURITY ⑥（2026-12-11）：当日弃权原因分布。
+          与上面的 FlowFactorCard 相邻：两者都是「缺数要说清楚」的读数，但口径不同——
+          资金流卡说的是市场级读数此刻有没有值，这张卡说的是全天有多少次决策因缺维度被封顶半仓。
+          数据来自同一个 GET /api/status 的 abstain 键，不新开路由。 */}
+      <div style={{ marginBottom: 16 }}>
+        <AbstainCodesCard abstain={status.abstain} />
       </div>
 
       {/* 左栏热门个股 + 右栏资讯动态，双栏并列展示（窄屏单列，§F-20） */}

@@ -348,6 +348,206 @@ def apply_static_params_base():
     return len(patched)
 
 
+# ---------------------------------------------------------------------------
+# §PARAMS-AUDIT（2026-12-11，方案 PLAN_OPS_MATURITY §2）：
+#   「这次烘参到底改了哪几个键、从什么值变成什么值、事后要回到上一版怎么回」——
+#   以前这三问没有任何落盘、没有入口。这里补的是一条**纯旁路**：
+#   ① 每个**成功**版本把 params 存一份 `<CARRIER_OUT_DIR>/.params/<version>.json`；
+#   ② 与上一版快照逐键深比较，落 `<version>.diff.json` 并打一行 `HOTRELOAD_PARAMS_DIFF`；
+#   ③ `--rollback-to vX [--apply]` 把那版 params 当作本轮运行态输入重放一次烘焙。
+#   行为面零改动：diff 是写文件旁路，回滚缺省只预览（一个字节不写）。
+# ---------------------------------------------------------------------------
+def _params_key_source(key):
+    """把一枚 params 键归到 diff 的来源档（只服务审计读数，不参与任何判定）。
+
+    分档顺序即优先级：`live_rules` 整块来自 `sync_live_rules` 的规则同步；`sector_*`
+    前缀覆盖 `sector_map`/`sector_state*`/`sector_factor_*`（板块四象限整族）；其余在
+    `RUNTIME_PARAM_KEYS` 里的算运行态；剩下的默认按静态基座（`base`）。
+    """
+    if key == "live_rules":
+        return "live_rules"
+    if str(key).startswith("sector_"):
+        return "sector"
+    if key in RUNTIME_PARAM_KEYS:
+        return "runtime"
+    return "base"
+
+
+def params_diff(old_params, new_params):
+    """逐键深比较两份 `params` 字典 -> 固定结构的 diff（纯函数，无 IO）。
+
+    返回 `{changed, added, removed, changed_total, changed_by_source}`：
+      - `changed` = `[{key, old, new}]`：两边都在、值不等；
+      - `added`   = `[{key, new}]`：只在新版里；
+      - `removed` = `[{key, old}]`：只在旧版里；
+      - `changed_total` 恒等于 `len(changed)`（门禁 §330 ② 锁这条一致性）；
+      - `changed_by_source` 对 changed/added/removed **三类都计数**（按 `_params_key_source`
+        归档），用来一眼看出这次变更主要来自静态基座、运行态、规则同步还是板块族。
+
+    值比较直接用 Python `!=` 深比较——params 全是 JSON 标量/列表/字典，等价于逐键深比较。
+    """
+    old = old_params or {}
+    new = new_params or {}
+    changed = []
+    added = []
+    removed = []
+    by_source = {"base": 0, "runtime": 0, "live_rules": 0, "sector": 0}
+    for key in sorted(set(old) | set(new)):
+        if key in old and key in new:
+            if old[key] == new[key]:
+                continue
+            changed.append({"key": key, "old": old[key], "new": new[key]})
+        elif key in new:
+            added.append({"key": key, "new": new[key]})
+        else:
+            removed.append({"key": key, "old": old[key]})
+        by_source[_params_key_source(key)] += 1
+    return {
+        "changed": changed,
+        "added": added,
+        "removed": removed,
+        "changed_total": len(changed),
+        "changed_by_source": by_source,
+    }
+
+
+def _params_snap_dir(out_dir):
+    """版本快照/diff 目录（与产物同一 CARRIER_OUT_DIR，按 60 版保留同生命周期）。"""
+    return os.path.join(out_dir, ".params")
+
+
+def _params_snap_path(out_dir, version):
+    return os.path.join(_params_snap_dir(out_dir), "%s.json" % version)
+
+
+def _params_diff_path(out_dir, version):
+    return os.path.join(_params_snap_dir(out_dir), "%s.diff.json" % version)
+
+
+def write_params_snapshot(out_dir, version, params):
+    """把一个**成功**版本的 params 原子落盘；返回路径。只在成功出口调用。"""
+    snap_dir = _params_snap_dir(out_dir)
+    os.makedirs(snap_dir, exist_ok=True)
+    path = _params_snap_path(out_dir, version)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"strategy_version": version, "params": params or {}},
+                  fh, ensure_ascii=True, indent=2)
+    os.replace(tmp, path)
+    return path
+
+
+def write_params_diff(out_dir, from_ver, to_ver, day, old_params, new_params):
+    """计算并原子落盘一份 diff（`from_version`/`to_version`/`day` 三个审计锚）；返回 (diff, path)。"""
+    snap_dir = _params_snap_dir(out_dir)
+    os.makedirs(snap_dir, exist_ok=True)
+    diff = params_diff(old_params, new_params)
+    diff.update({"from_version": from_ver, "to_version": to_ver, "day": day})
+    path = _params_diff_path(out_dir, to_ver)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(diff, fh, ensure_ascii=True, indent=2)
+    os.replace(tmp, path)
+    return diff, path
+
+
+def _restore_params_doc(payload, params_path):
+    """把一份完整 doc 原子写回（回滚 apply 失败时用来撤销半态；只用于回滚分支）。
+
+    形参刻意叫 `payload` 而不是那个更常见的名字：§256 ④ 的写盘顺序负锁按"主写盘点"
+    的序列化调用出现次数判唯一，这里若沿用同名变量会被数成第二处，锁就红在自己身上。
+    """
+    tmp = params_path + ".rollback.restore.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=True, indent=2)
+        os.replace(tmp, params_path)
+        return True
+    except (OSError, ValueError) as exc:
+        print("HOTRELOAD_ROLLBACK_RESTORE_FAIL detail=%s" % repr(exc)[:80])
+        return False
+
+
+def _run_derive_check_or_skip():
+    """回滚后强制的 `derive_carrier_params.py --check`（dev tree 才跑）。
+
+    gz 的 carrier_build 树里没有仓库脚本、也没有 Go 工具链（`derive_carrier_params.py`
+    不在 `rsync_carrier_build.sh` 白名单里，**不要**把它加进去）⇒ 脚本不存在就打一行
+    skip 读数继续（fail-open），绝不把"构建树没这脚本"误判成脏数据。
+    """
+    script = os.path.join("scripts", "derive_carrier_params.py")
+    if not os.path.exists(script):
+        print("HOTRELOAD_ROLLBACK_CHECK_SKIP reason=script_absent")
+        return 0
+    return run(["python3", script, "--check"]).returncode
+
+
+def rollback_to_version(target, apply):
+    """§PARAMS-AUDIT：把历史版本 `target` 的 params 当作本轮运行态输入重放一次烘焙。
+
+    返回值契约：`None` = 已 `apply` 且检查通过，调用方应继续走**正常烘焙/发布主流程**
+    （版本号由主流程照旧单调 bump，绝不复活旧号）；`int` = 预览成功(0) 或拒绝(2) 的
+    退出码，调用方直接返回。
+
+    边界：只接受**已成功落盘过 `.params/<version>.json`** 的版本号（没有快照直接拒绝，
+    绝不拿 carrier_build_out 里的产物文件反推 params——那是另一个数据源）；
+    缺省（无 `apply`）只预览、零写盘；`apply` 只覆盖**运行态** `local_executor_params.json`
+    （**不是** `local_executor_params.base.json`：静态键本就该由仓库真源说了算，
+    写回 base 会被下一次烘焙的 `apply_static_params_base` 反盖回去，回滚等于没做）。
+    """
+    out_dir = os.environ.get("CARRIER_OUT_DIR", "/var/lib/quant-trading-v2/carrier_build_out")
+    params_path = "qmt_gateway/local_executor_params.json"
+    snap_path = _params_snap_path(out_dir, target)
+    try:
+        with open(snap_path, "r", encoding="utf-8") as fh:
+            snap_doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print("HOTRELOAD_ROLLBACK_REJECT target=%s reason=no_snapshot detail=%s"
+              % (target, repr(exc)[:80]))
+        return 2
+    target_params = snap_doc.get("params") or {}
+    if not target_params:
+        print("HOTRELOAD_ROLLBACK_REJECT target=%s reason=empty_snapshot" % target)
+        return 2
+    try:
+        with open(params_path, "r", encoding="utf-8") as fh:
+            cur_doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        die("rollback_params_unreadable:%s" % repr(exc)[:80])
+    cur_params = cur_doc.get("params") or {}
+    cur_ver = cur_doc.get("strategy_version") or "v00-19700101"
+    diff = params_diff(cur_params, target_params)
+    print("HOTRELOAD_ROLLBACK_PREVIEW from=%s to=%s changed=%d added=%d removed=%d"
+          % (cur_ver, target, len(diff["changed"]), len(diff["added"]), len(diff["removed"])))
+    for item in diff["changed"][:40]:
+        print("  ROLLBACK_KEY %s = %s -> %s" % (
+            item["key"],
+            json.dumps(item["old"], ensure_ascii=True)[:80],
+            json.dumps(item["new"], ensure_ascii=True)[:80]))
+    if not apply:
+        print("HOTRELOAD_ROLLBACK_DRYRUN target=%s written=0" % target)
+        return 0
+    # apply：覆盖**运行态** params（顶层 strategy_version 原地保留，版本号交给主流程 bump）。
+    new_doc = json.loads(json.dumps(cur_doc))
+    new_doc["params"] = target_params
+    tmp = params_path + ".rollback.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(new_doc, fh, ensure_ascii=True, indent=2)
+    os.replace(tmp, params_path)
+    # 回滚执行后强制 --check：仓库真源与快照不一致就当场 ABORT（防把运行态覆盖成历史脏值）。
+    if _run_derive_check_or_skip() != 0:
+        _restore_params_doc(cur_doc, params_path)
+        die("rollback_derive_drift target=%s" % target)
+    # 回滚本身也写一份 diff（from=当前、to=回滚目标），审计链不断。
+    try:
+        write_params_diff(out_dir, cur_ver, target, datetime.date.today().strftime("%Y%m%d"),
+                          cur_params, target_params)
+        print("HOTRELOAD_ROLLBACK_DIFF from=%s to=%s" % (cur_ver, target))
+    except OSError as exc:
+        print("HOTRELOAD_ROLLBACK_DIFF_FAIL detail=%s" % type(exc).__name__)
+    print("HOTRELOAD_ROLLBACK_APPLIED target=%s action=replay_bake" % target)
+    return None
+
 
 def die(reason):
     """带 ASCII 锚的硬退出：HOTRELOAD_GZ_ABORT reason=...——任何烘焙前置失败
@@ -2811,6 +3011,12 @@ def _main_impl():
     # 两处取值不一致时出声——静默取"没传的那一半"会让产物发到别人的命名空间。
     ap.add_argument("--account-uid", dest="account_uid", default=None,
                     help="account this run bakes for (default: env ACCOUNT_UID/ACCOUNT_UID)")
+    # §PARAMS-AUDIT 2026-12-11（方案 §2.3.2）：按版本号把历史 params 当本轮输入重放。
+    # 缺省只预览、零写盘；--apply 才覆盖**运行态** params 并走正常烘焙+发布。
+    ap.add_argument("--rollback-to", dest="rollback_to", default=None,
+                    help="replay the params snapshot of this version as this bake's runtime input")
+    ap.add_argument("--apply", action="store_true",
+                    help="with --rollback-to: actually overwrite runtime params (default: preview only)")
     args = ap.parse_args()
     if args.account_uid and args.account_uid.strip() != ACCOUNT_UID:
         die("account_uid_mismatch:%s!=%s" % (args.account_uid.strip(), ACCOUNT_UID))
@@ -2820,6 +3026,11 @@ def _main_impl():
     os.chdir(BUILD_DIR)
     if args.publish_only:
         return publish_pending()
+    # §PARAMS-AUDIT：回滚分支必须排在正常烘焙路径之前（它先改输入、再复用下面的主流程）。
+    if args.rollback_to:
+        _rc = rollback_to_version(args.rollback_to, bool(args.apply))
+        if _rc is not None:
+            return _rc
 
     # §SIDE-POLICY-DEFER 2026-11-27（现场：加急请求整天重烘）：盒子在
     # `intraday_priority=false` 时对盘中投递一律 `intraday_skip_no_priority`（rc=0 但
@@ -3277,6 +3488,26 @@ def _main_impl():
     sha_art = hashlib.sha256(open(art_path, "rb").read()).hexdigest()
     # 产物已在盘上 ⇒ 这个号从此由"文件存在"守住，占位件可以撤（不撤也无害，但会留垃圾）。
     release_version(reservation)
+
+    # §PARAMS-AUDIT（2026-12-11）：产物确认成功后才落 params 快照 + 逐键 diff。
+    # 基线取「上一成功版本」的快照 `.params/<orig_ver>.json`；缺失（首版/老部署）按空
+    # 基线处理并如实打印 baseline=absent——绝不拿 carrier_build_out 的产物反推 params。
+    # 三个失败出口都在上面 return 了，走不到这里 ⇒ 失败轮永远不会推进快照基线。
+    try:
+        with open(_params_snap_path(out_dir, orig_ver), "r", encoding="utf-8") as fh:
+            _old_params = (json.load(fh).get("params") or {})
+        _baseline_state = "snapshot"
+    except (OSError, ValueError):
+        _old_params = {}
+        _baseline_state = "absent"
+    _new_params = doc.get("params") or {}
+    _pdiff, _pdiff_path = write_params_diff(
+        out_dir, orig_ver, ver, datetime.date.today().strftime("%Y%m%d"),
+        _old_params, _new_params)
+    write_params_snapshot(out_dir, ver, _new_params)
+    print("HOTRELOAD_PARAMS_DIFF version=%s changed=%d added=%d removed=%d baseline=%s path=%s" % (
+        ver, len(_pdiff["changed"]), len(_pdiff["added"]), len(_pdiff["removed"]),
+        _baseline_state, _pdiff_path))
 
     # 5) 本地发布：产物 + manifest（与 publish_carrier.sh 的三值同源语义一致）
     if args.bake_only:

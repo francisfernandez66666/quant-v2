@@ -6653,7 +6653,7 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 #   len(DefaultAlertRules()) 派生，加一条规则不需要改测试），所以这里只做**说明同步**；
 #   真正的锁面是 §114 里那枚「说明里的条数必须等于源码派生条数」的等值锁——下次再加规则却忘了
 #   同步文案时，红的是这枚锁而不是读者的眼睛。
-leg106 'metrics 路由覆盖全规则（30 条：必推 17 / 日汇总 13）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
+leg106 'metrics 路由覆盖全规则（31 条：必推 18 / 日汇总 13）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
 leg106 'engine 零信号心跳（判据/成对反证/非实盘不落笔/接线）' ./internal/engine/ \
 	'TestSignalHeartbeatAgePredicate|TestFeedSignalHeartbeatZeroAndPinnedPair|TestFeedSignalHeartbeatNonLiveDoesNotWrite|TestSignalHeartbeatRuleRegisteredAndKeyAligned|TestRefreshStalenessFeedsSignalHeartbeat'
 leg106 'trading 已实现盈亏心跳（配对/孤儿卖出/非实盘不落笔/键名对齐）' ./internal/trading/ \
@@ -13166,12 +13166,12 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 226 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226）'
-eqkey115 CALLPATH_DERIVED 184 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184）'
-eqkey115 CALLSITES_DERIVED 189 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189）'
+eqkey115 ROUTES_DERIVED 228 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）'
+eqkey115 CALLPATH_DERIVED 186 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）'
+eqkey115 CALLSITES_DERIVED 191 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 226 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226）'
-eqkey115 COVERED_BY_WEB 184 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184）'
+eqkey115 LEDGER_ROWS 228 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）'
+eqkey115 COVERED_BY_WEB 186 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）'
 eqkey115 UNCALLED 42 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
@@ -13243,8 +13243,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 226 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226）'
-eqkey115 LEDGER_ROWS 226 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226）'
+eqkey115 ROUTES_DERIVED 228 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）'
+eqkey115 LEDGER_ROWS 228 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -18615,7 +18615,9 @@ N144=$(grep -cE 'strict(All)?Perm(s)?Middleware\(auth\.PermTradingAdmin|strictAn
 # 28 -> 29（§20261113-LEDGER-TOPN：GET /api/qmt/trade-results 台账读面入账；2026-11-14 复核实读）
 # 30 -> 31（2026-12-08 §SELL-EXIT 锁仓：PATCH /api/positions/{code}/flags 走 trading_admin 严格位——
 # 锁仓/解锁是禁净卖出的钱路径写面，不能放开给普通登录账号；GET /api/positions/flags 读面走 authMiddleware 不计数）。
-[ "$N144" -eq 31 ] || fail144 "trading_admin 严格路由应为 31，实得 ${N144}（2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report 入账 29→30；2026-12-08 §SELL-EXIT 锁仓 PATCH /api/positions/{code}/flags 入账 →31）"
+# 31 -> 32（2026-12-11 §CAP-CONSISTENCY ITEM-⑦：GET /api/risk/caps 只读自检走 trading_admin 严格位——
+# 它把账号/载体/T 三层的仓位帽与开关并排摆出来，属实盘风控读面，与 /api/risk/gates 同一档）。
+[ "$N144" -eq 33 ] || fail144 "trading_admin 严格路由应为 33，实得 ${N144}（2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report 入账 29→30；2026-12-08 §SELL-EXIT 锁仓 PATCH /api/positions/{code}/flags 入账 →31；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →32；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →33）"
 CNT144=$((CNT144 + 1))
 N144=$(grep -cF 'strictPermMiddleware(auth.PermUserAdmin' internal/server/server.go || true)
 [ "$N144" -eq 14 ] || fail144 "user_admin 严格路由应为 14，实得 $N144"
@@ -20053,7 +20055,13 @@ CNT165=$((CNT165 + 1))
 INJECT165=$(grep -rl 'SetSizingContext(' --include='*.go' internal | grep -v _test | sort | tr '\n' ' ' || true)
 [ "$INJECT165" = "internal/engine/intraday_t.go internal/paper/paper.go " ] || fail165 "纸面注入点不再是「调用一处 + 定义一处」（实测：${INJECT165}）——两处各注入一套就是 §F-3 漂移家族"
 CNT165=$((CNT165 + 1))
-grep -qF '关键读数缺失' "$EG165" || fail165 "决策原因里没拼维度名（signal_decisions 不加列：schemaVersion=2 有断言锁）"
+# 2026-12-11 §ABSTAIN-READOUT 起后缀文案收敛成唯一格式源 `paper.MissingDimsSuffix`
+# （引擎里不再有裸 `关键读数缺失` 字面量，只剩对那个函数的调用）——判据跟着结构走：
+# 引擎必须**调用**同一份后缀，且那份后缀的定义处确实还写着这句人读前缀。
+grep -qF 'paper.MissingDimsSuffix(' "$EG165" \
+	|| fail165 "决策原因里没拼维度名（signal_decisions 不加列：schemaVersion=2 有断言锁）"
+grep -qF 'BlindReasonMarker = "关键读数缺失"' internal/paper/blind_reason.go \
+	|| fail165 "唯一格式源里的盲区段人读前缀「关键读数缺失」被改掉/删掉了"
 if grep -rqE 'ALTER TABLE signal_decisions ADD COLUMN (missing_key_dims|index_source)' internal/store/; then
 	fail165 "给 signal_decisions 加列了（本批明确走 reason 文本承载）"
 fi
@@ -20865,11 +20873,11 @@ grep -qF '"friend_leg_unavailable": RoutePush' "$AR170" || fail170 "该规则没
 N170RULES=$(grep -cE '^\s+\{Name: "' "$AL170" || true)
 N170PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR170" || true)
 N170DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR170" || true)
-[ "${N170RULES:-0}" -eq 30 ] || fail170 "规则实数 ${N170RULES}≠30（§SELL-EXIT W8 起第 30 条；少一条说明规则被删或计数没同步）"
+[ "${N170RULES:-0}" -eq 31 ] || fail170 "规则实数 ${N170RULES}≠31（§OPS-MATURITY ④ 起第 31 条；少一条说明规则被删或计数没同步）"
 [ $((N170PUSH + N170DAILY)) -eq "$N170RULES" ] || fail170 "分桶不闭合：必推 ${N170PUSH} + 日汇总 ${N170DAILY} ≠ 规则 ${N170RULES}"
 CNT170=$((CNT170 + 1))
 for f in "$AR170" "$MJ170"; do
-	grep -qE "现 30 条|30 条：必推 17|必推 17 条|30 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 30/17（这段文案被等值锁盯着，漂开就红在自家计数上）"
+	grep -qE "现 31 条|31 条：必推 18|必推 18 条|31 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 31/18（这段文案被等值锁盯着，漂开就红在自家计数上）"
 done
 
 # ⑦ 用例在册（四份新测试 + 关键用例名）
@@ -25343,10 +25351,10 @@ fi
 # ⑦ 三处文案与实数派生等值（规则条数 30 / 必推 17 / 日汇总 13；§SELL-EXIT W8 同步）。
 CNT215=$((CNT215 + 1))
 N215RULES=$(grep -cE '^\s+\{Name: "' "$AL215" || true)
-[ "${N215RULES:-0}" -eq 30 ] || fail215 "规则实数 ${N215RULES}≠30（加规则忘改计数＝红在自家账上）"
+[ "${N215RULES:-0}" -eq 31 ] || fail215 "规则实数 ${N215RULES}≠31（加规则忘改计数＝红在自家账上）"
 N215PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR215" || true)
 N215DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR215" || true)
-[ "${N215PUSH:-0}" -eq 17 ] || fail215 "必推实数 ${N215PUSH}≠17"
+[ "${N215PUSH:-0}" -eq 18 ] || fail215 "必推实数 ${N215PUSH}≠18"
 [ $((N215PUSH + N215DAILY)) -eq "${N215RULES:-0}" ] || fail215 "分桶不闭合：${N215PUSH}+${N215DAILY}≠${N215RULES}"
 # ⑧ 用例在册（账本层四个维度 + 规则层五元组/路由/行为腿）。
 CNT215=$((CNT215 + 1))
@@ -25715,7 +25723,9 @@ grep -qF 'd.QuadrantDecision, d.QuadrantReason = qd.Decision, qd.Reason' "$SC221
 # ③ 执行最后一道：gate checks 表项（alert=true 必推）+ 闸函数（仅买方向）。
 CNT221=$((CNT221 + 1))
 grep -qF 'func (g *Gate) checkQuadrantBlock(o LiveOrder) string {' "$GT221" || fail221 "缺执行层四象限闸函数"
-grep -qF '{"quadrant_block", true, func() string { return g.checkQuadrantBlock(o) }},' "$GT221" \
+# 2026-12-11 §RISK-GATES-EXPLICIT：闸表每项改用具名常量（`{GateQuadrantBlock, …}`），
+# 值仍是 "quadrant_block"（常量定义处逐字保留），判据跟着结构走、意图不变。
+grep -qF '{GateQuadrantBlock, true, func() string { return g.checkQuadrantBlock(o) }},' "$GT221" \
 	|| fail221 "checks 表缺 quadrant_block 项（最后一道闸没挂上=定权层被绕过时无人兜底）"
 grep -qF 'if o.Side != SideBuy {' "$GT221" || fail221 "四象限闸未限买方向（卖出敞口必须可退出）"
 
@@ -31585,13 +31595,13 @@ grep -qF 'e.refreshStalenessGauges()' internal/engine/scoring_loop.go \
 # ③ 计数文案两文件等值（§170 循环盯 $AR170 + $MJ170，初稿漏列 main.go）
 CNT270=$((CNT270 + 1))
 for f in internal/metrics/alert_routing.go cmd/quant/main.go; do
-	grep -qE '现 29 条|29 条：必推 17|必推 17 条|29 条规则全覆盖' "$f" \
-		|| fail270 "$f 告警条数文案未同步到 29/17（§270 ③）"
+	grep -qE '现 31 条|31 条：必推 18|必推 18 条|31 条规则全覆盖' "$f" \
+		|| fail270 "$f 告警条数文案未同步到 31/18（§270 ③）"
 done
-grep -qF '[ "${N170RULES:-0}" -eq 29 ]' scripts/verify_changes.sh \
-	|| fail270 "§170 规则实数断言未同步 29（§270 ③）"
-grep -qF '[ "${N215PUSH:-0}" -eq 17 ]' scripts/verify_changes.sh \
-	|| fail270 "§215 必推实数断言未同步 17（§270 ③）"
+grep -qF '[ "${N170RULES:-0}" -eq 31 ]' scripts/verify_changes.sh \
+	|| fail270 "§170 规则实数断言未同步 31（§270 ③）"
+grep -qF '[ "${N215PUSH:-0}" -eq 18 ]' scripts/verify_changes.sh \
+	|| fail270 "§215 必推实数断言未同步 18（§270 ③）"
 
 # ④ 用例在册 + 行为腿（三向：交易日龄 / 非交易日 0 / 空表 0）
 CNT270=$((CNT270 + 1))
@@ -31925,11 +31935,13 @@ fields = o.get("fields") if isinstance(o, dict) else o
 # signal_price_source 四列（§294 ⑨ 同步锁契约面），24 -> 28 是有意新增。
 assert isinstance(fields, list) and len(fields) == 28, f"order_fields fields 应为28，实到{len(fields) if isinstance(fields,list) else 'N/A'}"
 g = pathlib.Path("internal/risk/gate.go").read_text(encoding="utf-8")
-# 用字符串定位 checks 表区间，避开正则里 []struct 被当字符类的坑。
-a = g.index("checks := []struct")
-b = g.index("for _, c := range checks", a)
+# 用字符串定位闸表区间，避开正则里 []struct 被当字符类的坑。
+# 2026-12-11 §RISK-GATES-EXPLICIT 起闸表搬进 liveOrderChecks()，且每项引用具名常量
+# （`{GateST, …}`）而不是裸字符串（`{"st", …}`）——判据跟着结构走，数量仍是 15。
+a = g.index("func (g *Gate) liveOrderChecks(")
+b = g.index("func (g *Gate) CheckLiveOrder(", a)
 tbl = g[a:b]
-checks = sum(1 for line in tbl.splitlines() if line.strip().startswith('{"'))
+checks = sum(1 for line in tbl.splitlines() if line.strip().startswith("{Gate"))
 assert checks == 15, f"risk/gate.go checks 应为15，实到{checks}"
 PY
 
@@ -38968,6 +38980,543 @@ PY
 
 [ "${B329_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §329 §WHITELIST-MIRROR 锁通过（49/46 三处同源 + 纯 ASCII + 派生对账 + ⑩c 49 + 无整份拷贝 + arm 未偷翻，累计判定点 ${CNT329}）"
+echo ""
+
+# ── §330 §PARAMS-AUDIT（2026-12-11 烘参逐键 diff 落盘 + 按版本回滚预览/执行 + 只读端点）──
+echo "==> 330 §PARAMS-AUDIT（烘参 diff 落盘 + 回滚预览零写 + 拒绝无快照 + 端点/前端/CRIT）..."
+fail330() {
+	echo "--- FAIL: §330 $*"
+	FAIL=1
+	B330_FAILED=1
+}
+CNT330=0
+
+# ① 烘焙当场必须打一行结构化 diff 读数（"这次到底改了几个键"的唯一上屏出口）
+CNT330=$((CNT330 + 1))
+grep -qF 'HOTRELOAD_PARAMS_DIFF' scripts/carrier_hot_reload_gz.py \
+	|| fail330 "缺 HOTRELOAD_PARAMS_DIFF 读数（§330 ①）"
+
+# ①b 该读数必须在 fan-out 的 CRIT_PREFIXES 里，否则被 tail-8 截掉＝读面看不见（老坑）
+CNT330=$((CNT330 + 1))
+python3 - <<'PY' || fail330 "HOTRELOAD_PARAMS_DIFF 未进 CRIT_PREFIXES（§330 ①）"
+import re
+src = open("scripts/carrier_bake_fanout_gz.py", encoding="utf-8").read()
+m = re.search(r"CRIT_PREFIXES\s*=\s*\((.*?)\)", src, re.S)
+assert m, "找不到 CRIT_PREFIXES 元组定义"
+assert "HOTRELOAD_PARAMS_DIFF" in m.group(1), "diff 读数会被 tail-8 吃掉"
+PY
+
+# ②③④⑤ 行为腿：diff 三键分家 + changed_total 一致 + 来源分档 + 预览零写 + 无快照拒绝 +
+#        apply 只覆盖运行态（临时目录真跑，全部落在 qmt_gateway/tests/test_params_diff_20261211.py）
+CNT330=$((CNT330 + 1))
+G330_LOG="$(mktemp /tmp/gate330-XXXXXX)"
+if ! py_tests qmt_gateway/tests/test_params_diff_20261211.py >"$G330_LOG" 2>&1; then
+	fail330 "params diff/回滚行为腿红（§330 ②–⑤，日志 ${G330_LOG}）：$(tail -3 "$G330_LOG" | tr '\n' ' ')"
+fi
+
+# ⑥ 只读端点 GET /api/qmt/carrier/params-diff 在册且是 trading_admin（与 carrier/update 同族）
+CNT330=$((CNT330 + 1))
+grep -qF 'GET /api/qmt/carrier/params-diff' internal/server/server.go \
+	|| fail330 "params-diff 端点未注册（§330 ⑥）"
+grep -qF 'strictPermMiddleware(auth.PermTradingAdmin, s.handleCarrierParamsDiff)' internal/server/server.go \
+	|| fail330 "params-diff 端点未走 trading_admin 严格位（§330 ⑥）"
+# 端点必须是"读不到就 available=false"，绝不许 500 拖垮前端载体卡（§OBS-GUARD）
+CNT330=$((CNT330 + 1))
+grep -qF '"available"' internal/server/carrier_params_diff.go \
+	|| fail330 "params-diff 端点缺 available 三态（§330 ⑥）"
+
+# ⑦ 前端载体卡读数行 + api 调用点都在册
+CNT330=$((CNT330 + 1))
+grep -qF 'data-testid="carrier-params-diff"' web/src/components/CarrierUpdatePanel.jsx \
+	|| fail330 "前端缺 carrier-params-diff 读数行（§330 ⑦）"
+grep -qF '/api/qmt/carrier/params-diff' web/src/api/index.js \
+	|| fail330 "前端 api 未拨 params-diff（§330 ⑦）"
+
+# ⑧ 负锁：旧的 HOTRELOAD_PARAMS_STATIC_PATCH 逐条读数必须还在（不许用新 diff 顶替它）
+CNT330=$((CNT330 + 1))
+grep -qF 'HOTRELOAD_PARAMS_STATIC_PATCH' scripts/carrier_hot_reload_gz.py \
+	|| fail330 "HOTRELOAD_PARAMS_STATIC_PATCH 被新 diff 顶掉了（§330 ⑧）"
+
+# ⑨ 负锁（最容易写错的一刀）：回滚 --apply 只许写**运行态** params，绝不写静态基座 base.json——
+#    写回 base 会被下一次烘焙的 apply_static_params_base 反盖回去，读面"回滚成功"而行为没变。
+CNT330=$((CNT330 + 1))
+python3 - <<'PY' || fail330 "回滚 apply 把静态基座当成了写入目标（§330 ⑨）"
+import re
+src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+m = re.search(r"\ndef rollback_to_version\(.*?\n(?=\ndef )", src, re.S)
+assert m, "找不到 rollback_to_version 函数体"
+body = m.group(0)
+# 只看"代码"，不看注释与 docstring：函数 docstring 里**故意**写了「不是 base.json」这句反证说明，
+# 拿裸字符串判会把这段说明本身判成违规（第一次实跑就踩到）。
+code = re.sub(r'""".*?"""', "", body, flags=re.S)
+code = re.sub(r"^\s*#.*$", "", code, flags=re.M)
+assert 'params_path = "qmt_gateway/local_executor_params.json"' in code, \
+	"回滚分支没把运行态 params 当写入目标"
+assert "PARAMS_BASE_NAME" not in code and ".base.json" not in code, \
+	"回滚把静态基座当成了写入目标（下次烘焙会反盖回去，回滚等于没做）"
+assert "rollback_derive_drift" in code, "回滚后没有 derive --check 漂移 ABORT 分支"
+PY
+# CLI 入口必须在册（缺省只预览，--apply 才落盘）
+CNT330=$((CNT330 + 1))
+grep -qF '"--rollback-to"' scripts/carrier_hot_reload_gz.py \
+	|| fail330 "CLI 缺 --rollback-to（§330 ⑨）"
+
+[ "${B330_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §330 §PARAMS-AUDIT 锁通过（diff 落盘 + 回滚预览零写 + 拒绝无快照 + 端点/前端/CRIT + 回滚不写 base，累计判定点 ${CNT330}）"
+echo ""
+
+# ── §331 §RISK-GATES-EXPLICIT（2026-12-11 闸名类型化 + 闸数对账 + 过时注释清除）──
+echo "==> 331 §RISK-GATES-EXPLICIT（具名闸常量 + AllRiskGates 对账 + 无 12 道闸 + 启动读数）..."
+fail331() {
+	echo "--- FAIL: §331 $*"
+	FAIL=1
+	B331_FAILED=1
+}
+CNT331=0
+
+# ① 具名常量块在册，且 checks 表里一个裸字符串闸名都不剩（负锁：塞回 {"st", …} 即红）
+CNT331=$((CNT331 + 1))
+python3 - <<'PY' || fail331 "checks 表里仍有裸字符串闸名（§331 ①）"
+import re
+src = open("internal/risk/gate.go", encoding="utf-8").read()
+m = re.search(r"func \(g \*Gate\) liveOrderChecks\(.*?\n\}\n", src, re.S)
+assert m, "找不到 liveOrderChecks 函数体"
+body = m.group(0)
+assert not re.search(r"\{\s*\"", body), "checks 表出现裸字符串闸名（改一个字读面就分家）"
+# 每一条都必须引用 Gate* 常量；条目数即"代码几道闸"，读面/门禁/前端共用
+entries = re.findall(r"\{Gate\w+,", body)
+assert len(entries) == 15, "checks 条目 %d != 15" % len(entries)
+for name in ("GateST", "GateQuadrantBlock", "GateBlacklist", "GateMaxOrderAmount", "GateT1Sellable",
+             "GateLimitUpDown", "GateStaleQuote", "GatePriceCrossCheck", "GateDayLoss",
+             "GateConcentration", "GateSectorExposure", "GateConceptExposure", "GateBuyDiscipline",
+             "GateWhitelist", "GateMaxPositions"):
+    assert name in body, "checks 表缺 %s" % name
+PY
+
+# ② AllRiskGates() 长度 == len(checks)+1（含入口方向闸 side_unknown）——防"加闸忘登记"
+CNT331=$((CNT331 + 1))
+G331_LOG="$(mktemp /tmp/gate331-XXXXXX)"
+if ! go test -count=1 ./internal/risk/ -run 'TestAllRiskGates|TestGateConstantValuesFrozen' >"$G331_LOG" 2>&1; then
+	fail331 "闸枚举行为腿红（§331 ②）：$(tail -3 "$G331_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G331_LOG"; then
+	fail331 "闸枚举用例根本没跑到（§331 ②，-run 模式失配＝假绿）"
+fi
+
+# ③ 过时注释「12 道闸」必须消失（负锁：命中即红）
+CNT331=$((CNT331 + 1))
+if grep -rqF '12 道闸' internal/ cmd/; then
+	fail331 "仍有「12 道闸」过时注释（§331 ③）"
+fi
+
+# ④ 启动自证：[risk] gates=<n> 上屏，让"代码几道闸"不必翻代码数
+CNT331=$((CNT331 + 1))
+grep -qF '[risk] gates=' cmd/quant/main.go \
+	|| fail331 "缺启动闸数读数 [risk] gates=（§331 ④）"
+
+# ⑤ 按闸汇总读面：GET /api/risk/gates 下发 top_gate，前端风控卡据此显示"今日主要被哪道闸拦"
+CNT331=$((CNT331 + 1))
+grep -qF 'top_gate' internal/server/risk_gates.go \
+	|| fail331 "risk/gates 读面缺 top_gate（§331 ⑤）"
+grep -qF 'data-testid="risk-top-gate"' web/src/pages/Quant.jsx \
+	|| fail331 "前端风控卡缺 risk-top-gate 读数行（§331 ⑤）"
+
+# ⑥ 负锁：全闸只读评估**绝不进**下单路径（CheckLiveOrder 函数体不许引用它）
+CNT331=$((CNT331 + 1))
+python3 - <<'PY' || fail331 "全闸评估混进了下单路径（§331 ⑥）"
+import re
+src = open("internal/risk/gate.go", encoding="utf-8").read()
+m = re.search(r"func \(g \*Gate\) CheckLiveOrder\(.*?\n\}\n", src, re.S)
+assert m, "找不到 CheckLiveOrder 函数体"
+assert "EvaluateAllGatesForReadonly" not in m.group(0), \
+	"下单路径里出现了只读全闸评估（延迟与 hits 语义双输）"
+PY
+
+[ "${B331_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §331 §RISK-GATES-EXPLICIT 锁通过（16 枚具名常量 + checks 15 条零裸串 + top_gate + 启动读数 + 过时注释清零，累计判定点 ${CNT331}）"
+echo ""
+
+# ── §332 §REAL-TCA（2026-12-11 实盘成交滑点/延迟归因，bp 口径复用 SlippageCalib）──
+echo "==> 332 §REAL-TCA（买贵=+bp / 缺信号价进 Skipped / trades 带 tca / 不与模拟盘混口径）..."
+fail332() {
+	echo "--- FAIL: §332 $*"
+	FAIL=1
+	B332_FAILED=1
+}
+CNT332=0
+
+# ① 只读 store 函数在册（数据源是 fills_effective，不是模拟盘 paper_trades）
+CNT332=$((CNT332 + 1))
+grep -qF 'func (d *DB) RealFillSlippage' internal/store/tca_real.go \
+	|| fail332 "缺 store.RealFillSlippage（§332 ①）"
+grep -qF 'fills_effective' internal/store/tca_real.go \
+	|| fail332 "实盘 TCA 数据源不是 fills_effective（§332 ①）"
+
+# ①② 行为腿：买贵 1% ⇒ +100bp、卖便宜 1% ⇒ +100bp、缺信号价进 Skipped 不进 Priced
+CNT332=$((CNT332 + 1))
+G332_LOG="$(mktemp /tmp/gate332-XXXXXX)"
+if ! go test -count=1 ./internal/store/ -run 'TestRealFillSlippage' >"$G332_LOG" 2>&1; then
+	fail332 "实盘 TCA 行为腿红（§332 ①②）：$(tail -3 "$G332_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G332_LOG"; then
+	fail332 "TCA 用例根本没跑到（§332 ①②，-run 模式失配＝假绿）"
+fi
+
+# ③ 读面：/api/qmt/trades 响应带 tca 键；无样本时结构在但读数不伪造 0
+CNT332=$((CNT332 + 1))
+grep -qF '"tca":' internal/server/qmt.go \
+	|| fail332 "/api/qmt/trades 响应缺 tca 键（§332 ③）"
+grep -qF 'RealFillSlippage' internal/server/qmt.go \
+	|| fail332 "trades 读面没接实盘 TCA（§332 ③）"
+
+# ④ 负锁：实盘 TCA 与模拟盘 SlippageCalib 不许共用同一字段/同一函数
+CNT332=$((CNT332 + 1))
+python3 - <<'PY' || fail332 "handleQMTTrades 混用了模拟盘滑点标定（§332 ④）"
+import re
+src = open("internal/server/qmt.go", encoding="utf-8").read()
+m = re.search(r"func \(s \*Server\) handleQMTTrades\(.*?\n\}\n", src, re.S)
+assert m, "找不到 handleQMTTrades 函数体"
+assert "PaperSlippageCalib" not in m.group(0), "实盘成交页混进了模拟盘滑点口径"
+PY
+
+# ⑤ 前端成交页有今日 TCA 一行
+CNT332=$((CNT332 + 1))
+grep -qF 'data-testid="qmt-tca"' web/src/pages/Quant.jsx \
+	|| fail332 "前端缺 qmt-tca 读数行（§332 ⑤）"
+
+[ "${B332_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §332 §REAL-TCA 锁通过（bp 同向 + Skipped 分账 + trades.tca + 不与模拟盘混 + 前端一行，累计判定点 ${CNT332}）"
+echo ""
+
+# ── §333 §SETTLE-AUTOHALT（2026-12-11 对账实质差异联动停单，缺省只告警）──
+echo "==> 333 §SETTLE-AUTOHALT（三枚配置键 + 唯一联动点 + 缺省只告警 + 告警 31 条 + 历史列）..."
+fail333() {
+	echo "--- FAIL: §333 $*"
+	FAIL=1
+	B333_FAILED=1
+}
+CNT333=0
+
+# ① 三枚配置键在册，且开关是 *bool 指针位（缺省 nil＝关；改成普通 bool 默认 true 即红）
+CNT333=$((CNT333 + 1))
+grep -qF 'SettleDiffAutoHalt *bool' internal/config/config.go \
+	|| fail333 "settle_diff_auto_halt 不是 *bool 指针位（§333 ①）"
+grep -qF 'settle_diff_cash_tol_yuan' internal/config/config.go \
+	|| fail333 "缺 settle_diff_cash_tol_yuan（§333 ①）"
+grep -qF 'settle_diff_min_mismatch' internal/config/config.go \
+	|| fail333 "缺 settle_diff_min_mismatch（§333 ①）"
+
+# ② 唯一联动点：notifySettleDiff 是告警函数，体内**不许**出现停机动作
+CNT333=$((CNT333 + 1))
+python3 - <<'PY' || fail333 "告警函数里塞了停机动作（§333 ②）"
+import re
+src = open("internal/server/qmt.go", encoding="utf-8").read()
+m = re.search(r"func \(s \*Server\) notifySettleDiff\(.*?\n\}\n", src, re.S)
+assert m, "找不到 notifySettleDiff 函数体"
+assert "applyKillSwitchNow" not in m.group(0), \
+	"notifySettleDiff 里出现了 applyKillSwitchNow（看告警会变成误停）"
+assert "func (s *Server) maybeHaltOnSettleDiff" in src, "缺唯一联动点 maybeHaltOnSettleDiff"
+PY
+
+# ②b 调度侧那条腿也必须走同一个实现（方案 §5.3.2「联动点一处，别铺开」）：
+#     引擎每轮 MaybeSettleDay 到点自动对账时把同一份 diff 交给 server 注册的观察者，
+#     否则"没人点按钮的那天"差异只会躺在告警里——而自动对账才是常态。
+CNT333=$((CNT333 + 1))
+python3 - <<'PY' || fail333 "调度侧对账腿没接联动（§333 ②）"
+import re
+src = open("internal/trading/settlement.go", encoding="utf-8").read()
+m = re.search(r"func \(c \*Controller\) MaybeSettleDay\(.*?\n\}\n", src, re.S)
+assert m, "找不到 MaybeSettleDay 函数体"
+assert "notifySettleDiffObserver" in m.group(0), \
+	"调度侧对账成功后没有把 diff 交给观察者（自动对账那天的差异不会联动停单）"
+obs = open("internal/trading/settle_observer.go", encoding="utf-8").read()
+assert "func SetSettleDiffObserver" in obs, "缺观察者注册入口"
+assert "_ = recover()" in obs, "观察者没有兜 panic（停单腿炸了会把对账结果一起带走）"
+srv = open("internal/server/qmt.go", encoding="utf-8").read()
+assert "func (s *Server) AttachSettleDiffObserver" in srv, "server 没把唯一实现挂上观察者槽位"
+main = open("cmd/quant/main.go", encoding="utf-8").read()
+assert "AttachSettleDiffObserver()" in main, "装配期没挂观察者（生产上等于没接线）"
+PY
+
+# ②c 行为腿：观察者收参 / 未注册空操作 / nil diff 不触发 / panic 被吞
+CNT333=$((CNT333 + 1))
+G333O_LOG="$(mktemp /tmp/gate333o-XXXXXX)"
+if ! go test -count=1 ./internal/trading/ -run 'TestSettleObserver' >"$G333O_LOG" 2>&1; then
+	fail333 "对账观察者行为腿红（§333 ②）：$(tail -3 "$G333O_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G333O_LOG"; then
+	fail333 "观察者用例根本没跑到（§333 ②，-run 模式失配＝假绿）"
+fi
+
+# ③⑦ 行为腿：三档 subst（行级超阈 / 现金差超阈 / 都在阈内不停）+ 开关 true 才停 + 空配置不停
+CNT333=$((CNT333 + 1))
+G333_LOG="$(mktemp /tmp/gate333-XXXXXX)"
+if ! go test -count=1 ./internal/server/ -run 'TestMaybeHaltOnSettleDiff' >"$G333_LOG" 2>&1; then
+	fail333 "对账联动停单行为腿红（§333 ③⑦）：$(tail -3 "$G333_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G333_LOG"; then
+	fail333 "联动停单用例根本没跑到（§333 ③⑦，-run 模式失配＝假绿）"
+fi
+
+# ④ 告警：新增独立告警名 settle_auto_halt（p1 必推），条数等值锁 30→31 同批更新
+CNT333=$((CNT333 + 1))
+grep -qF 'settle_auto_halt' internal/metrics/alerter.go \
+	|| fail333 "缺 settle_auto_halt 告警规则（§333 ④）"
+grep -qF '"settle_auto_halt": RoutePush' internal/metrics/alert_routing.go \
+	|| fail333 "settle_auto_halt 未进必推路由（§333 ④）"
+CNT333=$((CNT333 + 1))
+G333_ALERT="$(mktemp /tmp/gate333a-XXXXXX)"
+if ! go test -count=1 ./internal/metrics/ -run 'TestDefaultAlertRulesCount' >"$G333_ALERT" 2>&1; then
+	fail333 "告警条数等值锁红（§333 ④）：$(tail -3 "$G333_ALERT" | tr '\n' ' ')"
+fi
+
+# ⑤ 读面：对账历史带 auto_halted 处置列，前端据此显示「已停单 / —」
+CNT333=$((CNT333 + 1))
+grep -qF 'json:"auto_halted"' internal/store/settlement.go \
+	|| fail333 "settlement_diff 缺 auto_halted 处置列（§333 ⑤）"
+grep -qF 'auto_halted' web/src/pages/Quant.jsx \
+	|| fail333 "前端对账历史缺「自动停单」列（§333 ⑤）"
+
+# ⑥ 0 值语义例外（SettleDiffMinMismatch=0 是"严格"不是"关"）必须在代码里写明并如实收敛
+CNT333=$((CNT333 + 1))
+python3 - <<'PY' || fail333 "min_mismatch=0 的严格语义没有写清（§333 ⑥）"
+src = open("internal/config/config.go", encoding="utf-8").read()
+assert "严格" in src and "SettleDiffMinMismatchOf" in src, "缺 0=严格 的语义说明与生效值读取器"
+body = src.split("func (r RiskGateConfig) SettleDiffMinMismatchOf() int {")[1].split("\n}")[0]
+assert "return 0" in body, "负值/0 未收敛为 0（严格档）"
+PY
+
+[ "${B333_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §333 §SETTLE-AUTOHALT 锁通过（*bool 缺省关 + 唯一联动点 + 调度腿同源 + 三档 subst + 告警 31 + 历史列 + 0=严格，累计判定点 ${CNT333}）"
+echo ""
+
+# ── §334 §PROMOTION-SOP（2026-12-11 灰度准入建议：只读建议，翻 live 永远是人手改一个字节）──
+echo "==> 334 §PROMOTION-SOP（具名阈值 + 四档 verdict + 静默日不凑样本 + 不许脚本偷翻档）..."
+fail334() {
+	echo "--- FAIL: §334 $*"
+	FAIL=1
+	B334_FAILED=1
+}
+CNT334=0
+
+# ① 样本天数/同意率是具名常量（负锁：文件里不许再出现第二份 0.9 字面量）
+CNT334=$((CNT334 + 1))
+python3 - <<'PY' || fail334 "灰度准入阈值没有收敛成具名常量（§334 ①）"
+src = open("internal/server/carrier_shadow.go", encoding="utf-8").read()
+assert "shadowMinDays" in src and "shadowMinAgreeRate" in src, "缺 shadowMinDays/shadowMinAgreeRate"
+# 只数"代码行"里的 0.9：常量定义旁的中文注释会写「0.9＝…」做说明，那不算第二本账。
+code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//"))
+assert code.count("0.9") == 1, "0.9 出现 %d 次（阈值必须只有一个家）" % code.count("0.9")
+assert "carrierShadowRequiredDays = shadowMinDays" in src, "观察天数没有从常量派生"
+PY
+
+# ②③ 行为腿：四档 verdict（不足天数/低同意率/ready/无数据）+ no_report 日不计入样本
+CNT334=$((CNT334 + 1))
+G334_LOG="$(mktemp /tmp/gate334-XXXXXX)"
+if ! go test -count=1 ./internal/server/ -run 'TestCarrierPromotion' >"$G334_LOG" 2>&1; then
+	fail334 "灰度准入行为腿红（§334 ②③）：$(tail -3 "$G334_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G334_LOG"; then
+	fail334 "灰度准入用例根本没跑到（§334 ②③，-run 模式失配＝假绿）"
+fi
+
+# ④ 负锁（本项最重要的边界）：全仓没有任何脚本依据 verdict/promotion 去写 rule_arm
+CNT334=$((CNT334 + 1))
+python3 - <<'PY' || fail334 "有脚本按建议自动翻 rule_arm（§334 ④）"
+import glob
+bad = []
+for path in glob.glob("scripts/*.py") + glob.glob("qmt_gateway/*.py"):
+    for i, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
+        if "rule_arm" not in line:
+            continue
+        if "promotion" in line or "verdict" in line:
+            bad.append("%s:%d" % (path, i))
+assert not bad, "翻档建议被脚本消费了：%s" % bad[:5]
+PY
+
+# ⑤ 读面：/api/qmt/state 的 carrier_shadow 带 promotion；前端有建议行
+CNT334=$((CNT334 + 1))
+grep -qF 'Promotion' internal/server/carrier_shadow.go \
+	|| fail334 "carrier_shadow 读面缺 promotion 字段（§334 ⑤）"
+grep -qF 'data-testid="carrier-promotion"' web/src/components/CarrierShadowPanel.jsx \
+	|| fail334 "前端缺 carrier-promotion 建议行（§334 ⑤）"
+
+# ⑥ §329 ⑥ 的 11 键 rule_arm 期望锁必须还在（本项不许顺手放宽）
+CNT334=$((CNT334 + 1))
+grep -qF '"n_shape": "shadow"' scripts/verify_changes.sh \
+	|| fail334 "§329 ⑥ 的 rule_arm 11 键锁被删了（§334 ⑥）"
+
+[ "${B334_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §334 §PROMOTION-SOP 锁通过（阈值具名 + 四档 verdict + 静默日不凑样本 + 无脚本偷翻档 + 建议行，累计判定点 ${CNT334}）"
+echo ""
+
+# ── §335 §ABSTAIN-READOUT（2026-12-11 弃权原因码清单 + 当日分布读面 + 缺数不许画 0）──
+echo "==> 335 §ABSTAIN-READOUT（三枚码恰等 MissingDim* + reason 聚合 + 缺数不画 0 + 载体两行分家）..."
+fail335() {
+	echo "--- FAIL: §335 $*"
+	FAIL=1
+	B335_FAILED=1
+}
+CNT335=0
+
+# ① 清单**恰等于**三枚 MissingDim*，每枚有非空标签；负锁：不许混入别层的原因名
+CNT335=$((CNT335 + 1))
+python3 - <<'PY' || fail335 "弃权码清单与三枚关键维度不同源（§335 ①）"
+import re
+src = open("internal/signalctl/abstain_codes.go", encoding="utf-8").read()
+assert "AbstainMissingMarketState  = MissingDimMarketState" in src
+assert "AbstainMissingEmotionPhase = MissingDimEmotionPhase" in src
+assert "AbstainMissingIndexChange  = MissingDimIndexChange" in src
+# 标签必须取自同一张表（missingDimLabel），不许在清单里另写一份中文
+assert "missingDimLabel(c)" in src, "标签没有复用 missingDimLabel"
+# 负锁只看**代码**：文件头注释里正列举了"刻意不登记的三类"作为反证说明，
+# 拿裸字符串判会把那段说明本身判成违规（第一次实跑就踩到）。
+code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//"))
+for bad in ("stale_quote", "breadth_missing", "n_shape:"):
+    assert bad not in code, "清单混进了别层的原因名 %s（只会读出恒 0 计数）" % bad
+# 三枚码必须真能从 applyMissingKeyCap 产出（否则读面出现永远为 0 的行）
+sizing = open("internal/signalctl/sizing.go", encoding="utf-8").read()
+for name in ("MissingDimMarketState", "MissingDimEmotionPhase", "MissingDimIndexChange"):
+    assert name in sizing, "sizing 里没有 %s 的生产点" % name
+PY
+
+# ② 行为腿：三枚维度命中 ⇒ MissingKeyInput=true 且 MarketScale 封顶 ≤0.50
+CNT335=$((CNT335 + 1))
+G335_LOG="$(mktemp /tmp/gate335-XXXXXX)"
+if ! go test -count=1 ./internal/signalctl/ -run 'TestMissingKeyDims|TestMissingDimsAbsentMeansNotBlind|TestBreadthMissingNotKeyInput' >"$G335_LOG" 2>&1; then
+	fail335 "缺数封顶行为腿红（§335 ②）：$(tail -3 "$G335_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G335_LOG"; then
+	fail335 "缺数封顶用例根本没跑到（§335 ②，-run 模式失配＝假绿）"
+fi
+
+# ③ 读面：/api/status 的 abstain 键从 signal_decisions.reason 的标记聚合（不是列、不是资金帧）
+CNT335=$((CNT335 + 1))
+grep -qF 'abstainStatusReadout' internal/server/handlers_fix.go \
+	|| fail335 "/api/status 没挂 abstain 读面（§335 ③）"
+python3 - <<'PY' || fail335 "abstain 读面数据源不对（§335 ③）"
+src = open("internal/server/abstain_status.go", encoding="utf-8").read()
+assert "paper.ParseMissingDims" in src, "没有复用唯一格式源 paper.ParseMissingDims"
+assert "SignalDecisionsForDay" in src, "没从 signal_decisions 当日行聚合"
+# 负锁只看代码：注释里写了标记形态 `关键读数缺失(缺:a|b)` 做说明，不算"另写一份文案"。
+code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//"))
+assert "缺:" not in code, "server 里另写了一份 缺: 文案（格式源必须唯一）"
+PY
+CNT335=$((CNT335 + 1))
+G335B_LOG="$(mktemp /tmp/gate335b-XXXXXX)"
+if ! go test -count=1 ./internal/server/ -run 'TestAbstainReadout|TestAbstainCodesRegisteredShape' >"$G335B_LOG" 2>&1; then
+	fail335 "弃权分布读面行为腿红（§335 ③）：$(tail -3 "$G335B_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G335B_LOG"; then
+	fail335 "弃权分布用例根本没跑到（§335 ③，-run 模式失配＝假绿）"
+fi
+CNT335=$((CNT335 + 1))
+grep -qF 'data-testid="abstain-codes"' web/src/components/AbstainCodesCard.jsx \
+	|| fail335 "前端缺 abstain-codes 卡片（§335 ③）"
+
+# ④ 负锁：弃权卡片不许把缺数画成 0
+CNT335=$((CNT335 + 1))
+if grep -qF '0.00' web/src/components/AbstainCodesCard.jsx; then
+	fail335 "弃权卡片出现 0.00 字面量（缺数不许画 0，§335 ④）"
+fi
+
+# ⑤ 负锁：载体 rule_abstain 与 round_skips 必须是两条独立读数行（弃权不许挤掉钱的理由）
+CNT335=$((CNT335 + 1))
+python3 - <<'PY' || fail335 "载体弃权读数被塞进了 round_skips（§335 ⑤）"
+src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+assert 'round_skips total=%d' in src, "缺 round_skips 读数行"
+assert 'rule_abstain total=%d' in src, "缺 rule_abstain 独立读数行"
+# 两行之间必须被独立打印语句隔开：rule_abstain 不得拼进 round_skips 那一行
+i_skip = src.index('round_skips total=%d')
+i_abs = src.index('rule_abstain total=%d')
+seg = src[i_skip:i_abs]
+assert "_log(" in seg and "abstain" not in seg.split("_log(")[-1].split(")")[0], \
+	"round_skips 行里混进了弃权内容"
+PY
+
+# ⑥ 负锁：广度缺失仍不算关键读数缺失（它已有 BreadthMissingScale 单独降权，再计一次是双罚）
+CNT335=$((CNT335 + 1))
+python3 - <<'PY' || fail335 "广度缺失被算进了关键读数缺失（§335 ⑥）"
+import re
+src = open("internal/signalctl/sizing.go", encoding="utf-8").read()
+m = re.search(r"func applyMissingKeyCap\(.*?\n\}\n", src, re.S)
+assert m, "找不到 applyMissingKeyCap 函数体"
+assert "Breadth" not in m.group(0), "applyMissingKeyCap 里出现 Breadth（同一件事罚两遍）"
+PY
+
+# ⑦ 负锁：不许用"给 signal_decisions 加一列"的方式实现本项（schemaVersion 锁仍在）
+CNT335=$((CNT335 + 1))
+python3 - <<'PY' || fail335 "signal_decisions 被加了 missing_key_dims 列（§335 ⑦）"
+import re
+src = open("internal/store/store.go", encoding="utf-8").read()
+m = re.search(r"CREATE TABLE IF NOT EXISTS signal_decisions \((.*?)\n\t\t\)", src, re.S)
+assert m, "找不到 signal_decisions 建表语句"
+assert "missing_key_dims" not in m.group(1), "signal_decisions 多了 missing_key_dims 列（抬 schema）"
+assert "missing_key_input INTEGER" in m.group(1), "缺数标记列 missing_key_input 丢了"
+PY
+CNT335=$((CNT335 + 1))
+grep -qF 'schemaVersion' internal/store/store.go \
+	|| fail335 "schemaVersion 常量丢了（§335 ⑦）"
+
+[ "${B335_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §335 §ABSTAIN-READOUT 锁通过（三码同源 + reason 聚合 + 缺数不画 0 + 载体两行分家 + 广度不双罚 + 不加列，累计判定点 ${CNT335}）"
+echo ""
+
+# ── §336 §CAP-CONSISTENCY（2026-12-11 仓位帽三层只读一致性自检：只报不改）──
+echo "==> 336 §CAP-CONSISTENCY（只读自检 + 四条冲突判据 + 0⇒35 陷阱可见 + 只读端点）..."
+fail336() {
+	echo "--- FAIL: §336 $*"
+	FAIL=1
+	B336_FAILED=1
+}
+CNT336=0
+
+# ① 只读自检在册，且体内**不含任何钱的动作**（负锁：出现下单/停单/qty 计算即红）
+CNT336=$((CNT336 + 1))
+grep -qF 'func BuildCapReport' internal/config/cap_consistency.go \
+	|| fail336 "缺 BuildCapReport（§336 ①）"
+python3 - <<'PY' || fail336 "仓位帽自检腿里出现了钱的动作（§336 ①）"
+src = open("internal/config/cap_consistency.go", encoding="utf-8").read()
+for bad in ("placeOrder", "HaltAll", "SetQMTConfigFor", "PlaceOrder"):
+    assert bad not in src, "只读自检腿里出现 %s（观测腿不许有钱的权限）" % bad
+PY
+
+# ② 四条冲突判据行为腿（差>5pt / 一致不记 / 簇帽比簇内单层窄 / 一层真关只是提示）
+CNT336=$((CNT336 + 1))
+G336_LOG="$(mktemp /tmp/gate336-XXXXXX)"
+if ! go test -count=1 ./internal/config/ -run 'TestCapConsistency' >"$G336_LOG" 2>&1; then
+	fail336 "仓位帽一致性行为腿红（§336 ②）：$(tail -3 "$G336_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G336_LOG"; then
+	fail336 "仓位帽用例根本没跑到（§336 ②，-run 模式失配＝假绿）"
+fi
+
+# ③ 只读端点 GET /api/risk/caps 在册且是 trading_admin
+CNT336=$((CNT336 + 1))
+grep -qF 'GET /api/risk/caps' internal/server/server.go \
+	|| fail336 "risk/caps 端点未注册（§336 ③）"
+grep -qF 'strictPermMiddleware(auth.PermTradingAdmin, s.handleRiskCaps)' internal/server/server.go \
+	|| fail336 "risk/caps 未走 trading_admin 严格位（§336 ③）"
+
+# ④ clampCapPct(0)==35 这个 0 值陷阱必须被如实解析进 Resolved 列（On=false + Resolved=35）
+CNT336=$((CNT336 + 1))
+python3 - <<'PY' || fail336 "clampCapPct(0)=35 的 0 值陷阱没有被自检如实解析（§336 ④）"
+src = open("internal/config/cap_consistency.go", encoding="utf-8").read()
+assert "clampCapResolved" in src, "缺 clampCapPct 的只读复刻"
+assert "35" in src, "缺 0⇒35 的兜底值"
+body = src.split("func clampCapResolved(")[1].split("\n}")[0]
+assert "<= 0" in body or "<=0" in body, "没有按 <=0 ⇒ 35 的云端口径解析"
+PY
+
+# ⑤ 前端风控卡折叠区在册
+CNT336=$((CNT336 + 1))
+grep -qF 'data-testid="cap-consistency"' web/src/components/CapConsistencyCard.jsx \
+	|| fail336 "前端缺 cap-consistency 折叠区（§336 ⑤）"
+grep -qF 'CapConsistencyCard' web/src/pages/Quant.jsx \
+	|| fail336 "cap-consistency 卡片没挂进风控页（§336 ⑤）"
+
+[ "${B336_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §336 §CAP-CONSISTENCY 锁通过（只读自检 + 四条判据 + 0⇒35 可见 + trading_admin 端点 + 前端折叠区，累计判定点 ${CNT336}）"
 echo ""
 
 echo "==> 全部通过"

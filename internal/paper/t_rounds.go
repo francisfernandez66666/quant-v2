@@ -1768,5 +1768,7 @@ func MissingDimsSuffix(dims []string) string {
 	if len(dims) == 0 {
 		return ""
 	}
-	return "(缺:" + strings.Join(dims, "|") + ")"
+	// 定界符在 blind_reason.go（与 ParseMissingDims 同源）：改文案只改那一处，
+	// 读面不会因为写面换了括号而静默归零。
+	return missingDimsOpen + strings.Join(dims, "|") + missingDimsClose
 }

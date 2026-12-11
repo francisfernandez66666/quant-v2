@@ -16,7 +16,7 @@
 // three different kinds of "zero" stay three separate columns.
 import React from 'react'
 import { Tag } from 'tdesign-react'
-import { shadowDayText, windowProgress, kindRow } from '../utils/carrierShadow.js'
+import { shadowDayText, windowProgress, kindRow, promotionRow, promotionSummary } from '../utils/carrierShadow.js'
 
 // DayCells 把一类规则的窗口逐日摊成一排格子：一眼能看出"缺的是哪天、缺的是哪一种"。
 function DayCells({ days }) {
@@ -45,6 +45,10 @@ export default function CarrierShadowPanel({ shadow }) {
     )
   }
   const rows = progress.kinds.map(kindRow)
+  // 灰度准入建议：每条 shadow 腿一行（纯只读派生，不进任何写路径）。
+  // 没有建议行时整块不渲染——空块会被读成"全部够格"。
+  const promotion = Array.isArray(shadow.promotion) ? shadow.promotion.map(promotionRow) : []
+  const promotionLine = promotionSummary(shadow)
   return (
     <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
@@ -71,6 +75,19 @@ export default function CarrierShadowPanel({ shadow }) {
             <DayCells days={progress.kinds.find((k) => k.kind === r.kind).days} />
           </div>
         ))
+      )}
+      {/* 灰度准入建议（SOP 见 docs/SOP_STRATEGY_PROMOTION.md）：只给建议、绝不自动翻档 */}
+      {promotion.length > 0 && (
+        <div data-testid="carrier-promotion" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span>{promotionLine}</span>
+          {promotion.map((p) => (
+            <div key={p.kind} style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
+              <Tag size="small" variant="light-outline" theme={p.theme}>建议</Tag>
+              <span>{p.text}</span>
+              <span>⇒ {p.action}</span>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   )

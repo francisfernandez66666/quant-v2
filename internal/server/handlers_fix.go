@@ -805,6 +805,11 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// §OPS-MATURITY ⑥（2026-12-11）：今日弃权原因分布（当日全天因缺关键读数被封顶的次数）。
+	// 只读 signal_decisions.reason 的 `关键读数缺失(缺:a|b)` 标记，不走资金帧（那是瞬时快照），
+	// 也不新开路由；缺数一律 available=false（不编全 0）。前端据 data-testid="abstain-codes" 展示。
+	// English: per-day abstain-cause distribution, aggregated from signal_decisions.reason only.
+	abstainReadout := s.abstainStatusReadout(userID, now)
 	// 交易时段判定统一走 data 包（含周末/休市）：9:15 集合竞价开盘，15:30 收盘后进入静默释放期。
 	// session 枚举：0=盘前 1=上午盘 2=午间 3=下午盘 4=盘后 5=休市。
 	// in_trade_time = 上午/下午交易时段；active = 完整活跃覆盖窗 9:15~15:30（首尔服务器此间活跃、其余静默释放性能）。
@@ -852,6 +857,9 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 		// + 合成金额乘子预览 + 板块读数行数。缺数一律 null 且 *_known=false——
 		// 前端据此显示"今日无读数（弃权）"，绝不画成 0 或"平量"。
 		"flow": flowReadout,
+		// §OPS-MATURITY ⑥：今日弃权原因分布 {available,day,total,codes:[{code,count,label}]}。
+		// 未读数/无行时 available=false，前端显示"今日无弃权读数"，绝不画成 0 次。
+		"abstain": abstainReadout,
 		// §A7（20260918 审计批）：下发后端二进制 git 指纹。部署脚本对后端与前端 dist 用同一
 		// checkout 构建（deploy_seoul.sh LDFLAGS 同源），故该值即"服务端配套前端版本"；
 		// APK 内嵌 assets 的构建指纹与之比对不一致时顶栏横幅告警。未注入时为 "unknown"，

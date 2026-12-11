@@ -2865,3 +2865,26 @@ export async function fetchSectorQuadrantEvals(limit = 20) {
 export async function fetchSectorQuadrantShadow() {
   return request('/api/research/sector-quadrant/shadow')
 }
+
+// ── §CAP-CONSISTENCY（2026-12-11 ITEM-⑦）仓位帽三层一致性只读自检 ──
+// 仓位上限在仓里独立存于三处（账号风险闸 / 载体占比帽 / T 帽）。本端点把它们并排摆出来并标出明显矛盾，
+// **只读、绝不改值**：分层是设计，自动对齐会抹掉合法组合（判据全在 internal/config/cap_consistency.go）。
+// English: read-only three-layer position-cap consistency readout (never mutates any cap value).
+/** 获取仓位帽三层一致性读数（GET /api/risk/caps，trading_admin；只读） */
+/** Fetch the three-layer position-cap consistency readout (read-only) */
+export async function fetchRiskCaps() {
+  return request('/api/risk/caps')
+}
+
+// ── §PARAMS-AUDIT（2026-12-11 ITEM-①）烘参逐键 diff 只读读面 ──
+// 烘焙器每次出一版都会把 `<版本>.json` 快照与 `<版本>.diff.json` 逐键差异落盘；本函数读那份差异。
+// 读面纪律：文件缺失时后端返回 `available=false`（不是 404/500），所以调用方可以无条件拉，
+// 并把「没有 diff 文件」如实显示成空态，绝不折成「本版零变更」。
+// English: read the per-version baked-params diff. Missing file yields available=false, never a
+// 404/500 — callers may poll unconditionally and must render the empty state verbatim.
+/** 获取某版本烘参 diff（GET /api/qmt/carrier/params-diff?version=，trading_admin；缺省最新版，只读） */
+/** Fetch the baked-params diff for a version (defaults to the latest; read-only) */
+export async function fetchCarrierParamsDiff(version) {
+  const q = version ? '?version=' + encodeURIComponent(version) : ''
+  return request('/api/qmt/carrier/params-diff' + q)
+}

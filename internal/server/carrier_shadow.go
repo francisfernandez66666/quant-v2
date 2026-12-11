@@ -48,9 +48,16 @@ import (
 )
 
 const (
+	// shadowMinDays §OPS-MATURITY ⑤ 灰度准入的最小观察交易日数：≥5 天才准考虑翻 live。
+	// 抽成具名常量是刻意的——它是**验收口径**不是调参旋钮，改它等于改发版纪律；
+	// 全仓不许再出现裸 5 当作样本天数（门禁 §334 有负锁）。
+	shadowMinDays = 5
+	// shadowMinAgreeRate §OPS-MATURITY ⑤ 灰度准入的最低同意率：低于它判 low_agreement。
+	// 0.9＝"十次判断里至少九次与引擎一致"，同样是口径不是旋钮。
+	shadowMinAgreeRate = 0.9
 	// carrierShadowRequiredDays 计划文档要求的最小对照交易日数（≥5 天才准武装）。
-	// 写在这里而不是从配置读：它是**验收口径**不是调参旋钮，改它等于改发版纪律。
-	carrierShadowRequiredDays = 5
+	// 直接取 shadowMinDays，保持单一真源；写在读面而不是从配置读（理由同上）。
+	carrierShadowRequiredDays = shadowMinDays
 	// carrierShadowDefaultDays 缺省回看窗口（交易日）：留出"5 天已满但今天没跑"的余量。
 	carrierShadowDefaultDays = 10
 	// carrierShadowMaxDays 窗口上限：读面按天各查一次定权快照，窗口越长越贵，30 足够看趋势。
@@ -99,6 +106,38 @@ type carrierShadowKind struct {
 	Days         []carrierShadowDay `json:"days"`
 }
 
+// §OPS-MATURITY ⑤ 灰度准入的建议档位（前端按值渲染，改值必须同批改 web/src/utils/carrierShadow.js）。
+// 四档是刻意的，一条都不许折——尤其 no_data 与 ready：把 compared==0 当成 100% 同意，
+// 就等于把"这条腿根本没跑出过可对照的决策"读成"它与引擎完全一致"，直接把人推向错误的翻档决定。
+const (
+	// shadowVerdictInsufficientDays 观察交易日不足 shadowMinDays ⇒ 样本不够，先别谈同意率。
+	shadowVerdictInsufficientDays = "insufficient_days"
+	// shadowVerdictLowAgreement 天数够了但同意率低于 shadowMinAgreeRate ⇒ 先查阈值/移植口径。
+	shadowVerdictLowAgreement = "low_agreement"
+	// shadowVerdictReady 天数够、同意率也够 ⇒ 可以进入人工确认（**不是**自动翻 live）。
+	shadowVerdictReady = "ready"
+	// shadowVerdictNoData 窗口内一条可对照决策都没有 ⇒ 无从评分（绝不等于"100% 同意"）。
+	shadowVerdictNoData = "no_data"
+)
+
+// carrierShadowPromotion 一枚规则种类的灰度准入**建议**（只读，绝不进写路径）。
+// 它把 carrierShadowKind 已有的三枚计数换算成一句人能直接判读的话：样本够不够、同不同意、
+// 要不要开始考虑翻 live。翻档永远是 owner 手动改 local_executor_params.json 的一个字节，
+// 本结构不驱动任何 rule_arm 写入（门禁 §334 有负锁盯着这件事）。
+type carrierShadowPromotion struct {
+	Kind string `json:"kind"`
+	// DaysObserved 该腿在窗口内**有观察**的不同交易日数（agreeing/diverged/no_hits，no_report 不计）。
+	// 与 days_with_data 不同：no_hits 也是"报过的一天"，只是这天这条腿没触发；静默日才是真空缺。
+	DaysObserved int `json:"days_observed"`
+	DaysRequired int `json:"days_required"`
+	// Agree / Compared 同意率的分子分母（引擎认的条数 / 载体产出的可对照条数）。
+	Agree    int `json:"agree"`
+	Compared int `json:"compared"`
+	// AgreeRate 同意率（0~1）。Compared==0 时保持 0，语义由 verdict=no_data 表达，绝不硬凑成 1.0。
+	AgreeRate float64 `json:"agree_rate"`
+	Verdict   string  `json:"verdict"`
+}
+
 // carrierShadowView GET /api/qmt/state 的 carrier_shadow 键。
 type carrierShadowView struct {
 	// Known false＝这份读数**构建不出来**（身份缺失/账本没接/任一日的查询报错/窗口定不出来）。
@@ -113,7 +152,38 @@ type carrierShadowView struct {
 	DaysReported int                 `json:"days_reported"`
 	RequiredDays int                 `json:"required_days"`
 	Kinds        []carrierShadowKind `json:"kinds"`
-	UpdatedAt    string              `json:"updated_at"`
+	// Promotion §OPS-MATURITY ⑤ 每类一条灰度准入建议（加性字段，旧读面不变）。
+	Promotion []carrierShadowPromotion `json:"promotion"`
+	UpdatedAt string                   `json:"updated_at"`
+}
+
+// carrierShadowPromotionOf 把一类规则的窗口汇总换算成一条灰度准入建议（纯函数，只读）。
+//
+// 判定顺序有意为之（plan §6.3.1）：先看有没有可对照决策（compared==0 ⇒ no_data），
+// 再看样本天数够不够，最后才谈同意率——把 no_data 与 ready 分开是因为
+// "一条都没对照上"和"对照得上且全一致"在屏上必须长得不一样，否则人会拿 0/0 当满分去翻档。
+func carrierShadowPromotionOf(agg carrierShadowKind) carrierShadowPromotion {
+	p := carrierShadowPromotion{
+		Kind:         agg.Kind,
+		DaysObserved: agg.DaysWithData + agg.DaysNoHits,
+		DaysRequired: shadowMinDays,
+		Agree:        agg.EngineAgreed,
+		Compared:     agg.CarrierRows,
+	}
+	if p.Compared > 0 {
+		p.AgreeRate = float64(p.Agree) / float64(p.Compared)
+	}
+	switch {
+	case p.Compared == 0:
+		p.Verdict = shadowVerdictNoData
+	case p.DaysObserved < shadowMinDays:
+		p.Verdict = shadowVerdictInsufficientDays
+	case p.AgreeRate < shadowMinAgreeRate:
+		p.Verdict = shadowVerdictLowAgreement
+	default:
+		p.Verdict = shadowVerdictReady
+	}
+	return p
 }
 
 // carrierShadowPureCodePat 6 位代码前缀（orders / signal_decisions 两张表的代码形态混着带与不带后缀）。
@@ -218,13 +288,14 @@ func (s *Server) carrierShadowReadout(uid string, days int, now time.Time) *carr
 	view := &carrierShadowView{
 		Known: false, AsOfDay: cntime.DayCompactOf(now), WindowDays: days,
 		RequiredDays: carrierShadowRequiredDays, UpdatedAt: now.Format(time.RFC3339),
-		Window: []string{}, Kinds: []carrierShadowKind{},
+		Window: []string{}, Kinds: []carrierShadowKind{}, Promotion: []carrierShadowPromotion{},
 	}
 	unknown := func(reason string) *carrierShadowView {
 		view.Reason = reason
 		view.Known = false
 		view.Kinds = []carrierShadowKind{}
 		view.Window = []string{}
+		view.Promotion = []carrierShadowPromotion{}
 		return view
 	}
 	if strings.TrimSpace(uid) == "" {
@@ -372,6 +443,8 @@ func (s *Server) carrierShadowReadout(uid string, days int, now time.Time) *carr
 		}
 		agg.WindowFilled = agg.DaysWithData >= carrierShadowRequiredDays
 		view.Kinds = append(view.Kinds, agg)
+		// 每类一条灰度准入建议：纯只读派生，不进任何写路径（翻档永远是人工改一个字节）。
+		view.Promotion = append(view.Promotion, carrierShadowPromotionOf(agg))
 	}
 	view.Known = true
 	view.Reason = ""

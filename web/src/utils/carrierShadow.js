@@ -46,6 +46,36 @@ const STATE_COPY = {
   },
 }
 
+// 灰度准入建议的四档，与 Go 侧 shadowVerdict* 常量一一对应（值即契约）。
+// 这四档与"影子日四态"是两件事：日态回答"这一天算不算数"，建议回答"现在够不够格翻 live"。
+export const PROMOTION_VERDICT = {
+  INSUFFICIENT_DAYS: 'insufficient_days',
+  LOW_AGREEMENT: 'low_agreement',
+  READY: 'ready',
+  NO_DATA: 'no_data',
+}
+
+// 每档一句结论 + theme + 下一步。四档各说各的：`no_data` 与 `ready` 必须长得不一样，
+// 否则人会拿 0/0 当满分去翻档（那正是这套建议存在的理由）。
+const PROMOTION_COPY = {
+  [PROMOTION_VERDICT.INSUFFICIENT_DAYS]: {
+    theme: 'default',
+    action: '继续跑，静默日不算样本',
+  },
+  [PROMOTION_VERDICT.LOW_AGREEMENT]: {
+    theme: 'warning',
+    action: '查阈值/移植口径，不是查链路',
+  },
+  [PROMOTION_VERDICT.READY]: {
+    theme: 'success',
+    action: '天数与同意率都够，翻档仍需人工确认（见 SOP）',
+  },
+  [PROMOTION_VERDICT.NO_DATA]: {
+    theme: 'warning',
+    action: '一条可对照决策都没有，先确认载体在产出这类判定',
+  },
+}
+
 export function shadowDayText(state) {
   const hit = STATE_COPY[state]
   // 未登记的态只能判"读不出"：折成四档里的任何一档都是替载体编一个结论。
@@ -80,6 +110,41 @@ export function windowProgress(view) {
       `（满不满只说明证据够不够，武装与否是另一个决定）`,
     kinds,
   }
+}
+
+// promotionRow 把一条灰度准入建议摊成"结论 + 样本 + 同意率"的一行。
+//
+// 两个刻意的形状：
+//  ① compared==0（no_data）时**不显示 100%**——`agree/compared` 会算成 0/0，
+//     前端若按 0 兜底显示"0%"会被读成"一条都没同意"，按 1 兜底又会被读成"全同意"，
+//     两样都是编数；这一档只显示"无可对照"。
+//  ② 结论文案只说"可考虑上线"，**绝不说"已可上线/可以武装"**：天数与同意率是证据，
+//     翻档是 owner 改一个字节（SOP 第 0 条边界）。
+export function promotionRow(p) {
+  if (!p || !p.kind) {
+    return { kind: '', theme: 'warning', text: '读数未知（建议行缺种类）', action: '' }
+  }
+  const copy = PROMOTION_COPY[p.verdict] || { theme: 'warning', action: '未登记的判定（读数未知）' }
+  const compared = p.compared || 0
+  const rateText = compared > 0
+    ? `同意率 ${((p.agree_rate || 0) * 100).toFixed(1)}%（${p.agree || 0}/${compared}）`
+    : '无可对照（未把"没命中"算成同意）'
+  return {
+    kind: p.kind,
+    verdict: p.verdict,
+    theme: copy.theme,
+    action: copy.action,
+    text: `${p.kind}：样本 ${p.days_observed || 0}/${p.days_required || 5} 天，${rateText} ⇒ ${p.verdict}`,
+  }
+}
+
+// promotionSummary 整块一句：没有建议行时返回空串（调用方不渲染这块）。
+export function promotionSummary(view) {
+  if (!view || view.known !== true) return ''
+  const rows = Array.isArray(view.promotion) ? view.promotion : []
+  if (rows.length === 0) return ''
+  const ready = rows.filter((r) => r.verdict === PROMOTION_VERDICT.READY).length
+  return `${rows.length} 类灰度准入建议：${ready} 类够格考虑上线（够格≠自动翻档）`
 }
 
 // kindRow 把一类规则的三枚天数摊平成"分子/分母 + 三种零各几条"的一行读数。

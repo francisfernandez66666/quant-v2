@@ -390,7 +390,10 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
 # 每类最多转发 CRIT_PER_PREFIX 行，防止异常时刷屏。
 CRIT_PREFIXES = ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE",
                  "HOTRELOAD_TP_PLAN", "PREGEN_BLAST_STALE",
-                 "HOTRELOAD_SECTOR_OBS", "HOTRELOAD_SECTOR_MAP_JOIN")
+                 "HOTRELOAD_SECTOR_OBS", "HOTRELOAD_SECTOR_MAP_JOIN",
+                 # §PARAMS-AUDIT 2026-12-11：烘参逐键 diff 读数。它打在发布前中段，
+                 # 不进这里就会被 tail-8 截掉 —— "这次到底改了几个键"从此看不见。
+                 "HOTRELOAD_PARAMS_DIFF")
 CRIT_PER_PREFIX = 3
 
 

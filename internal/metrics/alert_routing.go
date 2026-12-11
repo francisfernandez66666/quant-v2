@@ -126,7 +126,7 @@ const (
 	defaultResolvedCooldown = 10 * time.Minute
 )
 
-// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 30 条：
+// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 31 条：
 // §0925EVE-A2 加入 halt_cancel_failed、§0925EVE-C1 加入实盘战法库闸两条、§0929HB-1/-2/-3
 // 加入三条"应有值缺失"型业务心跳、§0929HB-4 加入休市日增量型心跳＝第 19 条、
 // §P2-E（波 5）加入 settlement_not_verified＝第 20 条；§SUBSCRIPTION-A 改判 16 加入
@@ -145,6 +145,8 @@ const (
 // ＝必推 17 条 / 日汇总 12 条，
 // §SELL-EXIT W8（2026-12-08）加入 sell_blocked_by_frozen_qty＝第 30 条（可卖量被在途卖单锁死，日汇总）
 // ＝必推 17 条 / 日汇总 13 条，
+// §OPS-MATURITY ④（2026-12-11）加入 settle_auto_halt＝第 31 条（对账实质差异已自动停单，必推）
+// ＝必推 18 条 / 日汇总 13 条，
 // 门禁 §106/§114 的文案与 RUNBOOK 的「业务心跳」条与 §3.7 运维卡同批同步——这段文案本身就被等值锁盯着），
 // alert_routing_test 有等值锁（路由条数 == 规则条数），漏一条即判红）。
 // English: factory routing table covering all DefaultAlertRules() entries.
@@ -170,6 +172,12 @@ func DefaultAlertRouting() AlertRoutingConfig {
 			// 而"止损没送到"恰恰和通道断同一天发生。路由显式列出它（同 friend_leg 的理由），
 			// 且 QuietAlertRules 的白名单里**不许**出现这个名字（§SELL-UNDELIVERED 有负锁）。
 			"sell_undelivered": RoutePush,
+			// §OPS-MATURITY ④（2026-12-11，第 31 条）：对账实质差异已自动停单 ⇒ 必推。
+			// 与 settlement_diff（日汇总）分家的理由写死在规则注释里：那条只是"有差异"，
+			// 这条是"已经把新开仓摁住了"——owner 必须当场知道交易已被停，去核差异再解除 halt，
+			// 等到日汇总意味着错过一个交易时段。持续触发由评估器 Firing 态去重 + 冷却窗挡刷屏，
+			// 下一次对账评估复位量规 0 成对销案（resolved）。
+			"settle_auto_halt": RoutePush,
 			// §ALERT-26（2026-11-29 owner 裁决 2）：资金流停更是"整条采集链断了、打分腿在拿陈旧数"
 			// 的形态，与卖出未送达同级——无人值守时没人知道，必须必推。
 			"stock_flow_stale":      RoutePush,

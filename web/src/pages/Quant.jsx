@@ -34,6 +34,7 @@ import { usePolling } from '../utils/usePolling.js' // §N-09 统一可见性轮
 import { fmtCNY2 } from '../utils'
 import { verdictDisplay, sizingDisplay } from './quantVerdicts.js'
 import FundsOverviewCard from '../components/FundsOverviewCard.jsx' // §FUNDS-TODAY 信号仓/T仓资金一帧
+import CapConsistencyCard from '../components/CapConsistencyCard.jsx' // §CAP-CONSISTENCY 仓位帽三层只读自检
 import TRoundsCard from '../components/TRoundsCard.jsx' // §W-04 T 仓子页：T 回合明细（实盘账本）
 import ExternalBrainTag from '../components/ExternalBrainTag.jsx' // §EXT-BRAIN-1104 外脑档位（还有没有手）
 import { useSearchParams } from 'react-router-dom' // §W-04 子页签写进 URL，刷新不丢、可分享
@@ -229,8 +230,11 @@ export default function Quant() {
   const [confirmBusy, setConfirmBusy] = useState(false)            // 人工改判请求中（防连点双击改判）
   // §SIGNAL_CONTROLLER 信号裁定留痕（实盘/模拟盘两通道 hold/block 与原因，30s 随流水刷新）
   const [verdicts, setVerdicts] = useState([])
-  // §F-5（20260917 缺陷修复批）风控闸口状态（下单前 12 道闸的当日命中与开关，30s 随流水刷新）
+  // §F-5（20260917 缺陷修复批）风控闸口状态（下单前全部风控闸的当日命中与开关，闸数以
+  // risk.AllRiskGates() 为准，30s 随流水刷新）
   const [riskGates, setRiskGates] = useState(null)
+  // §CAP-CONSISTENCY（2026-12-11 ITEM-⑦）仓位帽三层一致性只读读数（与风控闸卡同源账号、同轮刷新）
+  const [capConsistency, setCapConsistency] = useState(null)
   const [killBusy, setKillBusy] = useState(false)   // kill-switch 请求中
   const [settleBusy, setSettleBusy] = useState(false)
   const [settle, setSettle] = useState(null)        // 最近一次对账结果/历史
@@ -578,6 +582,14 @@ export default function Quant() {
       if (tradesGuard.isStale(token)) return // §P2-I：链尾同样在后到判据之外，否则旧闸口读数覆盖新读数
       if (g && Array.isArray(g.gates)) setRiskGates(g)
     } catch (e) { noteForbidden(e) }
+    // §CAP-CONSISTENCY（2026-12-11 ITEM-⑦）仓位帽三层一致性：与风控闸卡同账号、同轮刷新。
+    // 纯只读观测腿——它失败只让本卡缺席，绝不影响上面的闸口/流水读数（§OBS-GUARD：只读腿没有停机权）。
+    try {
+      const c = await api.fetchRiskCaps()
+      if (pollingDeadRef.current) return
+      if (tradesGuard.isStale(token)) return
+      if (c && Array.isArray(c.rows)) setCapConsistency(c)
+    } catch (_) { /* 只读自检缺席：静默降级，不拖累其它卡片 */ }
   }
 
   // §F9：向更早的成交翻一页（只在用户点「加载更早成交」时发，不参与 60s 轮询）。
@@ -869,7 +881,15 @@ export default function Quant() {
     setSettleBusy(true)
     try {
       const r = await api.qmtSettle({ mode })
-      setSettle({ result: r && r.diff ? r.diff : null, ok: true, mode })
+      // §OPS-MATURITY ④：本轮是否因对账实质差异自动停单 + 顺带撤销的在途委托笔数。
+      // 缺省（未开 settle_diff_auto_halt）恒 false，界面据此不显示停单横幅。
+      setSettle({
+        result: r && r.diff ? r.diff : null,
+        ok: true,
+        mode,
+        autoHalted: !!(r && r.auto_halted),
+        autoCancelled: (r && r.auto_cancelled) || 0,
+      })
       MessagePlugin.success('对账完成')
       await loadSettleHistory()
     } catch (e) {
@@ -1469,6 +1489,40 @@ export default function Quant() {
     )
   }
 
+  // §REAL-TCA（2026-12-11 ITEM-③）当日成交 TCA 读数行：买/卖中位滑点 bp、90 分位、信号→成交延迟。
+  // 三条纪律（与后端 RealTCA 的指针字段配合，缺一不可）：
+  //   ① bp 方向：买贵为正、卖便宜为正（与后端 SlippageCalib 同向，前端不许再翻符号）；
+  //   ② priced===0 ⇒ **不显示 0.00 bp**，而显示「今日无可用信号价样本」——0 bp 会被误读成完美成交；
+  //   ③ 缺某个字段（后端 omitempty）⇒ 该格显示「—」，绝不 Number(undefined) 变 0。
+  // English: render today's real TCA row; never show 0.00 bp when priced===0 (would read as perfect fills).
+  function renderTCA() {
+    const tca = trades && trades.tca
+    if (!tca) return null
+    // 买卖滑点用带符号的 bp 文案；undefined/null 一律「—」。
+    const bpCell = (v) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${Number(v).toFixed(2)} bp`)
+    const secCell = (v) => (v == null ? '—' : `${Number(v).toFixed(1)} s`)
+    return (
+      // TDesign Card 不透传 data-*，用原生 div 承载 testid（e2e/用例定位锚）。
+      <div data-testid="qmt-tca" style={{ marginBottom: 12, padding: 10, borderRadius: 8, border: '1px solid #eef0f3', background: 'var(--app-surface-2)' }}>
+        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+          今日成交质量（TCA）· 买 {tca.buys ?? 0} 笔 / 卖 {tca.sells ?? 0} 笔 · 参与 {tca.priced ?? 0} 笔{tca.skipped ? ` · 缺信号价跳过 ${tca.skipped} 笔` : ''}
+        </div>
+        {tca.priced ? (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8, fontSize: 12 }}>
+            <div>买入滑点中位：<b style={{ fontFamily: 'monospace' }}>{bpCell(tca.buy_med_bps)}</b></div>
+            <div>买入滑点 P90：<b style={{ fontFamily: 'monospace' }}>{bpCell(tca.buy_p90_bps)}</b></div>
+            <div>卖出滑点中位：<b style={{ fontFamily: 'monospace' }}>{bpCell(tca.sell_med_bps)}</b></div>
+            <div>卖出滑点 P90：<b style={{ fontFamily: 'monospace' }}>{bpCell(tca.sell_p90_bps)}</b></div>
+            <div>信号→成交延迟中位：<b style={{ fontFamily: 'monospace' }}>{secCell(tca.median_latency_s)}</b></div>
+          </div>
+        ) : (
+          // 无可用样本：明确说是"没读数"而不是"0 滑点"（与后端指针缺席口径一致）。
+          <div style={{ fontSize: 12, color: 'var(--app-text-2)' }}>今日无可用信号价样本——成交缺少信号价，TCA 暂不计算（不代表 0 滑点）</div>
+        )}
+      </div>
+    )
+  }
+
   /* 渲染链路状态卡：实盘启用态/运行模式、网关地址、熔断、下行探测心跳、上行回报新鲜度、
      §QMT-DUAL 执行路径（xt=miniQMT兼容 / queued=QMT桥兜底）与二次确认切换。数据来自 10s 轮询的 state 与 broker。
      English: render the link-status card — enabled/mode, gateway, circuit-breaker, downlink probe,
@@ -1843,6 +1897,13 @@ export default function Quant() {
           <Button size="small" theme="primary" variant="outline" loading={settleBusy} disabled={forbidden} title={forbidden ? ADMIN_ONLY_HINT : undefined} onClick={() => runSettle('report_only')}>立即对账</Button>
           <span style={{ fontSize: 11, color: 'var(--app-text-2)' }}>拉券商交割单与本地委托/成交三方比对，差异自动 P1 告警（休市/盘后运行最佳）</span>
         </div>
+        {/* §OPS-MATURITY ④：对账实质差异已触发自动停单——醒目横幅，提示 owner 先核差异再解除 halt。
+            缺省只告警不停单（settle_diff_auto_halt 未开时恒不显示）。 */}
+        {settle && settle.autoHalted && (
+          <div data-testid="settle-auto-halt-banner" style={{ fontSize: 12, marginBottom: 10, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--app-warn-border)', background: 'var(--app-warn-bg)', color: 'var(--app-warn-text)' }}>
+            ⚠️ 对账差异触发自动停单：已暂停新开仓并撤销 {settle.autoCancelled || 0} 笔在途委托——请先核对差异，再在链路卡解除「紧急停止」。
+          </div>
+        )}
         {/* 最近一次对账结果摘要：本地缺失/多余/不符笔数 + 费用差与现金差 */}
         {diff && (
           <div style={{ fontSize: 12, marginBottom: 10, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--app-border)', background: 'var(--app-bg-2, transparent)' }}>
@@ -1858,6 +1919,8 @@ export default function Quant() {
               { colKey: 'extra', title: '本地多余', width: 90, cell: ({ row }) => (row.extra_in_local || []).length },
               { colKey: 'mismatch', title: '不符', width: 70, cell: ({ row }) => (row.mismatch || []).length },
               { colKey: 'fee_diff', title: '费用差', width: 90, cell: ({ row }) => <span style={{ color: pnlColor(-(row.fee_diff || 0)) }}>{(row.fee_diff || 0).toFixed(2)}</span> },
+              // §OPS-MATURITY ④：该日是否因实质差异自动停单（读库 auto_halted 独立列，非重算）。
+              { colKey: 'auto_halted', title: '自动停单', width: 90, cell: ({ row }) => (row.auto_halted ? <span style={{ color: 'var(--td-warning-color)' }}>已停单</span> : <span style={{ color: 'var(--app-text-2)' }}>—</span>) },
               { colKey: 'mode', title: '模式', width: 110 },
             ]}
           />
@@ -1983,13 +2046,23 @@ export default function Quant() {
         )}
       </Card>
 
-      {/* §F-5（20260917 缺陷修复批）风控闸口卡：下单前 risk.Gate 12 道闸的当日命中明细与开关态。
+      {/* §F-5（20260917 缺陷修复批）风控闸口卡：下单前 risk.Gate 全部风控闸的当日命中明细与开关态。
           旧缺口：GET /api/risk/gates 有数据面无消费方——闸拦了什么只有 opslog 可查，UI 不可见。 */}
       {riskGates && (
         <Card title="风控闸口状态" style={{ marginBottom: 14 }}>
           <div style={{ fontSize: 11, color: 'var(--app-text-2)', marginBottom: 8 }}>
             下单前最后防线（ST/黑名单/单笔帽/T+1/涨跌停/陈旧价/日亏/集中度/买法纪律/战法准入/持仓数）当日命中记录 · {riskGates.day} {riskGates.time}
           </div>
+          {/* §RISK-GATES-EXPLICIT（2026-12-11 ITEM-②）：今日主要被哪道闸拦。
+              后端已按当日命中次数聚合出 top_gate（闸名取自 risk.AllRiskGates 同一份清单），
+              前端只做展示、**不重算**——否则"哪道闸最常拦人"这个排行会出现两套口径。
+              没有命中时整行不渲染：把"今天一次都没拦"画成"0 次"只会让人以为闸坏了。 */}
+          {riskGates.top_gate && riskGates.top_gate.gate ? (
+            <div data-testid="risk-top-gate" style={{ fontSize: 12, marginBottom: 8, color: 'var(--app-text-1)' }}>
+              今日主要拦截：<b>{riskGates.top_gate.gate}</b> × {riskGates.top_gate.hits}
+              {riskGates.top_gate.reason ? `（${riskGates.top_gate.reason}）` : ''}
+            </div>
+          ) : null}
           {/* §0926E2E-4B 缺配置告警条：六闸默认关是 owner 裁决（出厂开闸会在存量账号产生新拒单），
               但"一条都没配"的裸奔状态必须一屏可见。只信后端 gates_config_unset（生效配置判定），
               不在前端复制判定逻辑（口径漂移先例：白名单显示名比对失配）。 */}
@@ -2024,12 +2097,18 @@ export default function Quant() {
         </Card>
       )}
 
+      {/* §CAP-CONSISTENCY（2026-12-11 ITEM-⑦）仓位帽三层一致性只读自检：与风控闸卡同账号、同轮刷新。
+          只标明显矛盾、绝不自动改值——分层是设计（账号级可收紧、载体级可放宽）。 */}
+      <CapConsistencyCard caps={capConsistency} />
+
       {/* 交易流水与整体盈亏卡片：汇总指标 + 分战法盈亏表 + 成交流水表 */}
       <Card title="交易流水与整体盈亏" style={{ marginBottom: 14 }}>
         <div style={{ fontSize: 11, color: 'var(--app-text-2)', marginBottom: 12 }}>已实现=加权成本重放；浮动=市值-成本×数量；30s 刷新</div>
         {trades && trades.summary ? (
           <>
             {renderSummaryCards()}
+            {/* §REAL-TCA（2026-12-11 ITEM-③）：当日实盘成交 TCA 读数行（买/卖滑点 bp + 延迟）。 */}
+            {renderTCA()}
             {/* 分战法盈亏统计表：各战法的买入额/卖出额/已实现盈亏/笔数 */}
             {(trades.by_strategy || []).length ? (
               <div style={{ marginBottom: 12 }}>

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/risk"
 	"quant-trading-v2/internal/store"
 )
 
@@ -60,9 +61,23 @@ func (s *Server) handleRiskGates(w http.ResponseWriter, r *http.Request) {
 	if rows == nil {
 		rows = []store.RiskGateHit{}
 	}
+	// §RISK-GATES-EXPLICIT（2026-12-11）：当日命中次数最高的那道闸（"今天主要被什么拦"），
+	// 以及**全闸名单**（risk.AllRiskGates() 唯一真源）。top_gate 只在有命中时给出（空日 → 空对象，
+	// 前端据此显示"今日无拦截"），绝不拿 0 次命中的闸冒充"最高"。hits 与门名同时给出，方便前端直接渲染。
+	// English: the most-hit gate today plus the authoritative full gate list. top_gate is empty on a
+	// zero-hit day (never a fake 0-hit pick), and the list comes from the single source of truth.
+	topGate := map[string]interface{}{}
+	for _, row := range rows {
+		cur, ok := topGate["hits"].(int)
+		if !ok || row.Hits > cur {
+			topGate = map[string]interface{}{"gate": row.Gate, "hits": row.Hits, "reason": row.LastReason}
+		}
+	}
 	writeJSON(w, 200, map[string]interface{}{
 		"day": day, "gates": rows, "switches": switches,
 		"disabled_gates": disabled, "gates_config_unset": configUnset,
-		"time": time.Now().Format("15:04:05"),
+		"top_gate":  topGate,
+		"all_gates": risk.AllRiskGates(),
+		"time":      time.Now().Format("15:04:05"),
 	})
 }

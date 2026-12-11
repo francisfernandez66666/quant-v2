@@ -525,6 +525,12 @@ func (c *Controller) MaybeSettleDay(day string, mode string, settleAt int, enabl
 	// §N-1：成功即把 streak 量规归零——alerter 的 settle_failed 规则据此发 recover 事件，
 	// 否则失败后会一直停在触发态（告警只 fire 不 recover 等于没有恢复通知）。
 	metrics.SetGauge("settle_fail_streak", 0)
+	// §OPS-MATURITY ④（2026-12-11）：把同一份 diff 交给"对账差异→联动停单"的唯一实现
+	// （server 装配期用 SetSettleDiffObserver 注册）。**只在调度这条腿调用**：手工
+	// POST /api/qmt/settle 那条路径自己在响应里带 auto_halted/auto_cancelled，若这里也覆盖它
+	// 就会让同一次对账被处理两遍（第二次因 cfg.Halted 已是停单态而丢掉撤销笔数）。
+	// 未注册观察者时本调用是空操作 ⇒ 缺省行为（只告警）与改造前逐字一致。
+	notifySettleDiffObserver(c.userID, day, diff)
 	if diff != nil && (len(diff.MissingInLocal)+len(diff.ExtraInLocal)+len(diff.Mismatch) > 0) {
 		c.fireOnAlert("high", "券商交割单三方对账差异",
 			fmt.Sprintf("%s: 缺失%d 多余%d 不符%d 费用差%.2f（详见 settlement_diff）",

@@ -2641,6 +2641,10 @@ func (s *Server) handleQMTSettle(w http.ResponseWriter, r *http.Request) {
 	if diff != nil && (len(diff.MissingInLocal)+len(diff.ExtraInLocal)+len(diff.Mismatch) > 0) {
 		s.notifySettleDiff(userIDFor(r), diff)
 	}
+	// §OPS-MATURITY ④：对账差异联动停单——**唯一联动点**，独立于上面"有行级差异才告警"的判据
+	// （现金差可能在行级差异为 0 时单独超阈，subst 的完整判定在函数内部自己做）。缺省只告警，
+	// 只有账号显式开 settle_diff_auto_halt 才真正摁住手。返回值回显到响应，前端与运维面据此显示。
+	autoHalted, autoCancelled := s.maybeHaltOnSettleDiff(userIDFor(r), diff)
 	writeJSON(w, 200, map[string]interface{}{
 		"ok": "1", "day": req.Day, "mode": req.Mode,
 		// verified=本轮是否真完成了三方比对；outcome=三态原文（verified /
@@ -2649,6 +2653,9 @@ func (s *Server) handleQMTSettle(w http.ResponseWriter, r *http.Request) {
 		"verified": outcome.Verified(),
 		"outcome":  outcome.String(),
 		"diff":     diff,
+		// §OPS-MATURITY ④：本轮是否因对账差异自动停单 + 顺带撤销的在途委托笔数。
+		"auto_halted":    autoHalted,
+		"auto_cancelled": autoCancelled,
 	})
 }
 
@@ -2664,6 +2671,98 @@ func (s *Server) notifySettleDiff(uid string, diff *store.SettlementDiff) {
 			"time": time.Now().Format("15:04:05"),
 		})
 	}
+}
+
+// maybeHaltOnSettleDiff §OPS-MATURITY ④ 对账差异联动停单——**唯一联动点**。
+//
+// 判据（subst＝实质差异）：行级不符合计（缺失+多余+不符）超过【容忍条数】，或现金差绝对值超过
+// 【现金差容忍阈值】。两个容忍值的 0/负值语义是**严格**（任何一条/任何一分钱都算），不是"关掉该维"——
+// 这是 0 值语义的例外，已在 docs/TRADING_LOGIC_BUSINESS_20261210.md §10.1 登记。
+//
+// 只有 subst 成立且账号显式开 settle_diff_auto_halt 才停单；否则缺省只告警（notifySettleDiff 已发）。
+// **刻意不放进 notifySettleDiff**：告警函数带停机动作，会让"看一眼告警"变成"误停"。
+//
+// 覆盖范围：只兜手工/HTTP 对账路径（handleQMTSettle）。调度侧 MaybeSettleDay 在 engine 包里，
+// 其差异同样落 settlement_diff，但联动停单只在有人值守的手工对账里做（方向保守：宁可人按）。
+//
+// 返回 (是否已停单, 本次顺带撤销的在途委托笔数)。已经处于停单态时不重复停（避免重复 HaltAll 与审计）。
+// English: the sole settle-diff → kill-switch link. Fires only when the diff is substantive AND the
+// account explicitly opted in; otherwise alert-only (default). Never lives inside notifySettleDiff.
+func (s *Server) maybeHaltOnSettleDiff(uid string, diff *store.SettlementDiff) (bool, int) {
+	// 复位自动停单量规：本轮若不再停单即视为"已销案"（下一次评估把告警 resolved）。
+	metrics.SetGauge("settle_auto_halt_count", 0)
+	if diff == nil {
+		return false, 0
+	}
+	// 读账号配置（与 handleQMTHalt 同源：值拷贝，避免并发半读）。
+	src := s.cfg.GetQMTConfigFor(uid)
+	if src == nil {
+		return false, 0
+	}
+	cfg := *src
+	rg := cfg.RiskGate
+	// subst：行级不符合计超过容忍条数，或现金差绝对值超过容忍阈值（<=0 收敛为 0＝严格）。
+	nRow := len(diff.MissingInLocal) + len(diff.ExtraInLocal) + len(diff.Mismatch)
+	subst := nRow > rg.SettleDiffMinMismatchOf() || math.Abs(diff.CashDiff) > rg.SettleDiffCashTol()
+	if !subst {
+		return false, 0
+	}
+	// 实质差异成立，但缺省只告警：只有显式开启自动停单才摁住手。
+	if !rg.SettleDiffAutoHaltEnabled() {
+		return false, 0
+	}
+	// 已是停单态：不重复停（重复 HaltAll 会刷审计、重复撤单失败告警）。
+	if cfg.Halted {
+		return true, 0
+	}
+	// 置位并**先确认落盘**再执行——持久化失败即不停单，否则出现"内存熔断、磁盘没记"的危险半态
+	//（与 handleQMTHalt 的 §0926E2E-W1B 同一条纪律）。
+	cfg.Halted = true
+	if err := s.cfg.SetQMTConfigFor(uid, &cfg); err != nil {
+		log.Printf("[qmt] 对账差异自动停单持久化失败 uid=%s day=%s: %v", uid, diff.Day, err)
+		return false, 0
+	}
+	// 走与手动 halt 同一执行体（来源码 settle_diff:auto 与手动端点可在 opslog 里分辨）。
+	cancelled, _ := s.applyKillSwitchNow(uid, &cfg, "settle_diff:auto")
+	// 处置结论回写该日对账行（读面 auto_halted 标记）。
+	if db := s.realDB(); db != nil {
+		if err := db.UpdateSettlementAutoHalt(uid, diff.Day, true); err != nil {
+			log.Printf("[qmt] 对账差异自动停单标记回写失败 uid=%s day=%s: %v", uid, diff.Day, err)
+		}
+	}
+	// 独立告警名 settle_auto_halt（p1，必推）：与 settlement_diff（"有差异"）区分——这条是"已按差异停单"。
+	// 量规置 1，alerter 下一轮评估即推；随后的对账把它复位为 0 即销案。
+	metrics.SetGauge("settle_auto_halt_count", 1)
+	if s.sse != nil {
+		s.sse.BroadcastTo(uid, map[string]interface{}{
+			"type":      "settle_auto_halt",
+			"day":       diff.Day,
+			"row_diff":  nRow,
+			"cash_diff": diff.CashDiff,
+			"cancelled": cancelled,
+			"time":      time.Now().Format("15:04:05"),
+		})
+	}
+	opslog.Logf("quant", "§OPS-MATURITY ④ 对账差异自动停单 用户=%s 日=%s 行级不符=%d 现金差=%.2f 撤销在途=%d",
+		uid, diff.Day, nRow, diff.CashDiff, cancelled)
+	return true, cancelled
+}
+
+// AttachSettleDiffObserver §OPS-MATURITY ④（2026-12-11）：把"对账差异→联动停单"的唯一实现
+// 挂到**调度侧**对账腿上（引擎每轮 MaybeSettleDay 到点自动对账那条路径）。
+//
+// 为什么必须挂（而不是只在手工端点里做）：对账有两条腿，若只有手工那条会停单，那么"没人点按钮
+// 的那天"对账差异就只会在告警里躺着——而自动对账恰恰是常态。两条腿共用 `maybeHaltOnSettleDiff`
+// 这一个实现（判据不漂），手工腿自己带结果回显、不走观察者，因此同一次对账只会被处理一遍。
+//
+// 装配期调用一次即可（`cmd/quant/main.go`）：观察者注册在 trading 包的包级槽位上，
+// 之后**懒加载新建**的账号引擎同样能命中，不存在"只覆盖启动时已存在的账号"这种半接线。
+func (s *Server) AttachSettleDiffObserver() {
+	trading.SetSettleDiffObserver(func(uid, _ string, diff *store.SettlementDiff) {
+		// 返回值（是否停单/撤销笔数）在调度腿没有接收方：结论已经通过 settlement_diff 的
+		// auto_halted 列、settle_auto_halt 告警与 SSE 广播三条腿各自上屏，这里不再重复落点。
+		s.maybeHaltOnSettleDiff(uid, diff)
+	})
 }
 
 // handleQMTSettleHistory §WS-B 对账历史（GET /api/qmt/settle/history，admin）。
@@ -3366,6 +3465,14 @@ func (s *Server) handleQMTTrades(w http.ResponseWriter, r *http.Request) {
 	if pageSize > 0 {
 		totalPages = (total + pageSize - 1) / pageSize
 	}
+	// §REAL-TCA（2026-12-11）：当日实盘成交 TCA（信号价 → 成交价的 bp 偏离 + 信号到成交延迟）。
+	// 只算**当日**，只读 fills_effective；读失败不去打断整个成交页（降级为缺席，前端显示"读数未知"），
+	// 但绝不会伪造 0 bp——RealTCA 用指针字段，无样本时序列化即为缺席。
+	tca, tcaErr := db.RealFillSlippage(cntime.DayOf(cntime.Now()), uid)
+	tcaOut := interface{}(nil)
+	if tcaErr == nil && tca != nil {
+		tcaOut = tca
+	}
 	writeJSON(w, 200, map[string]interface{}{
 		"summary": map[string]interface{}{
 			"realized_pnl":   math.Round(realized*100) / 100,
@@ -3376,6 +3483,7 @@ func (s *Server) handleQMTTrades(w http.ResponseWriter, r *http.Request) {
 			"losses":         losses,
 		},
 		"by_strategy": stratList,
+		"tca":         tcaOut, // §REAL-TCA：nil 表示当日 TCA 不可得（读库失败），与"无样本"由字段区分
 		"fills":       outFills,
 		"pagination": map[string]interface{}{
 			"page":        page,

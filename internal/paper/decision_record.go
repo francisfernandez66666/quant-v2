@@ -74,7 +74,7 @@ func paperBlindSuffix(reason string, ctx paperSizingCtx) string {
 	if !ctx.MissingKey {
 		return reason
 	}
-	suffix := "关键读数缺失" + MissingDimsSuffix(ctx.MissingDims)
+	suffix := BlindReasonMarker + MissingDimsSuffix(ctx.MissingDims)
 	if reason == "" {
 		return suffix
 	}
