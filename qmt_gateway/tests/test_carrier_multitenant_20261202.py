@@ -672,6 +672,7 @@ class CarrierCritRelayTest(unittest.TestCase):
                           # 本用例是"声明了就必须真转发"的闭环锁，夹具必须跟着补一行——
                           # 漏补时红的是这条用例而不是转发表，正好逼出"加了前缀没补夹具"。
                           "HOTRELOAD_PARAMS_DIFF version=v9-20261211 changed=1 added=0 removed=0\n"
+                          "HOTRELOAD_PARAMS_SNAPSHOT keep=12 versions=3 pruned=0 freed_bytes=0\n"
                           "unrelated line\n")
         for pfx in self.mod.CRIT_PREFIXES:
             self.assertIn(pfx, out, "声明的前缀必须真的被转发（%s）" % pfx)

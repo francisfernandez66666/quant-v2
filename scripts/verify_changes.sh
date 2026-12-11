@@ -39037,6 +39037,26 @@ CNT330=$((CNT330 + 1))
 grep -qF 'HOTRELOAD_PARAMS_STATIC_PATCH' scripts/carrier_hot_reload_gz.py \
 	|| fail330 "HOTRELOAD_PARAMS_STATIC_PATCH 被新 diff 顶掉了（§330 ⑧）"
 
+# ⑧b 快照保留策略（2026-12-11 生产实测修正方案 §2 的磁盘假设：单份快照 ~20MB 不是 <1MB，
+#     60 版 = 2.4GB）。判据：保留常量在册、修剪在**快照写成功之后**调用、读数进了 CRIT_PREFIXES。
+CNT330=$((CNT330 + 1))
+python3 - <<'GATEPY' || fail330 "快照保留策略缺失或顺序错（§330 ⑧b）"
+import re
+src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+assert "PARAMS_SNAPSHOT_KEEP" in src, "缺保留版数常量（无上限＝快照目录无限增长）"
+assert "def prune_params_snapshots(" in src, "缺修剪函数"
+# 顺序：先写快照、再修剪（否则本轮这版可能被自己删掉）
+i_snap = src.index("    write_params_snapshot(out_dir, ver, _new_params)")
+i_prune = src.index("prune_params_snapshots(out_dir)")
+assert i_snap < i_prune, "修剪跑在快照写盘之前（本轮这版会被自己删掉）"
+# 修剪只认版本号形状，别的东西不许动
+body = src.split("def prune_params_snapshots(")[1].split("\ndef ")[0]
+assert "_params_version_key(name)" in body, "修剪没有按版本号形状过滤（会误删 .tmp 半截件）"
+fan = open("scripts/carrier_bake_fanout_gz.py", encoding="utf-8").read()
+m = re.search(r"CRIT_PREFIXES\s*=\s*\((.*?)\)", fan, re.S)
+assert m and "HOTRELOAD_PARAMS_SNAPSHOT" in m.group(1), "保留读数会被 tail-8 截掉"
+GATEPY
+
 # ⑨ 负锁（最容易写错的一刀）：回滚 --apply 只许写**运行态** params，绝不写静态基座 base.json——
 #    写回 base 会被下一次烘焙的 apply_static_params_base 反盖回去，读面"回滚成功"而行为没变。
 CNT330=$((CNT330 + 1))

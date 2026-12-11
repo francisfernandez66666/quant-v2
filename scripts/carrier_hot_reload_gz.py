@@ -28,6 +28,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -449,6 +450,75 @@ def write_params_diff(out_dir, from_ver, to_ver, day, old_params, new_params):
         json.dump(diff, fh, ensure_ascii=True, indent=2)
     os.replace(tmp, path)
     return diff, path
+
+
+# §PARAMS-AUDIT 保留策略（2026-12-11 生产实测修正方案 §2 的磁盘假设）：
+# 方案原写"按 60 版保留、单份 < 1MB，可忽略"——**实测单份快照约 20MB、首版 diff 约 22MB**
+# （params 里带全量 precalc / factor_rules / tp_plan，不是薄薄一层旋钮）。60 版 = 2.4GB，
+# 在一台 59GB 系统盘、日常还要写 3.3GB 日备的机器上不能"可忽略"。这里按版本序号留最近
+# PARAMS_SNAPSHOT_KEEP 版（含 .json 与 .diff.json 成对删），并把占用打成一行读数，
+# 让"快照目录涨到多大"在 journal 里看得见——观测腿不参与任何判定，删失败只打一行 FAIL 读数。
+PARAMS_SNAPSHOT_KEEP = 12
+
+
+def _params_version_key(name):
+    """从 `v<数字>-<YYYYMMDD>[.diff].json` 里取排序键 (day, n)；认不出即 None（不参与修剪）。
+
+    与读面 `carrier_params_diff.go` 的 `^v(\\d+)-(\\d{8})$` 同一口径：**按版本序号排，不按 mtime**
+    （mtime 会被一次 touch 骗过，而版本序号是单调分配的）。
+    """
+    base = name
+    for suffix in (".diff.json", ".json"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    else:
+        return None
+    m = re.match(r"^v(\d+)-(\d{8})$", base)
+    if not m:
+        return None
+    return (m.group(2), int(m.group(1)))
+
+
+def prune_params_snapshots(out_dir, keep=None):
+    """把 `.params/` 修剪到最近 `keep` 版（成对删 .json 与 .diff.json），返回 (deleted, files, bytes)。
+
+    三条边界：
+      1. **只碰**形如 `v<n>-<YYYYMMDD>` 的 `.json` / `.diff.json`；目录里别的东西（含 `.tmp` 半截件）
+         一律不动——修剪腿误删一个正在写的临时文件，等于把一次成功烘焙变成半态。
+      2. 保留集合按 `(day, n)` 取最大的 `keep` 个版本号，**同一版本的两份文件一起留/一起删**，
+         绝不出现"快照还在、diff 没了"这种半套（回滚与读面都靠成对存在）。
+      3. 删除失败（权限/占用）只让本次读数少删几个，**不抛异常、不影响烘焙**：这是纯运维卫生腿。
+    """
+    keep = PARAMS_SNAPSHOT_KEEP if keep is None else int(keep)
+    snap_dir = _params_snap_dir(out_dir)
+    try:
+        names = os.listdir(snap_dir)
+    except OSError:
+        return 0, 0, 0
+    by_ver = {}
+    for name in names:
+        key = _params_version_key(name)
+        if key is None:
+            continue
+        by_ver.setdefault(key, []).append(name)
+    if len(by_ver) <= keep:
+        return 0, len(by_ver), 0
+    keep_keys = set(sorted(by_ver)[-keep:])
+    deleted = 0
+    freed = 0
+    for key, group in by_ver.items():
+        if key in keep_keys:
+            continue
+        for name in group:
+            path = os.path.join(snap_dir, name)
+            try:
+                freed += os.path.getsize(path)
+                os.unlink(path)
+                deleted += 1
+            except OSError as exc:
+                print("HOTRELOAD_PARAMS_PRUNE_FAIL file=%s detail=%s" % (name, repr(exc)[:60]))
+    return deleted, len(keep_keys), freed
 
 
 def _restore_params_doc(payload, params_path):
@@ -3508,6 +3578,12 @@ def _main_impl():
     print("HOTRELOAD_PARAMS_DIFF version=%s changed=%d added=%d removed=%d baseline=%s path=%s" % (
         ver, len(_pdiff["changed"]), len(_pdiff["added"]), len(_pdiff["removed"]),
         _baseline_state, _pdiff_path))
+    # §PARAMS-AUDIT 保留策略：修剪到最近 PARAMS_SNAPSHOT_KEEP 版并打出占用读数。
+    # 放在**快照写成功之后**：本轮这版必然在保留集合里（它是最大的 (day, n)），不会被自己删掉。
+    # 失败只影响这行读数，绝不影响烘焙（纯运维卫生腿）。
+    _pruned, _kept, _freed = prune_params_snapshots(out_dir)
+    print("HOTRELOAD_PARAMS_SNAPSHOT keep=%d versions=%d pruned=%d freed_bytes=%d"
+          % (PARAMS_SNAPSHOT_KEEP, _kept, _pruned, _freed))
 
     # 5) 本地发布：产物 + manifest（与 publish_carrier.sh 的三值同源语义一致）
     if args.bake_only:

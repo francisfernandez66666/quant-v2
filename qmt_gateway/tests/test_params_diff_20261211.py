@@ -115,6 +115,57 @@ class TestSnapshotAndDiffFiles(unittest.TestCase):
         self.assertEqual(diff["changed_total"], 1)
 
 
+class TestSnapshotRetention(unittest.TestCase):
+    """M5：快照目录按版本序号修剪（2026-12-11 生产实测：单份 ~20MB，方案假设的 <1MB 不成立）。
+
+    锁三件事：
+      1. 只留最近 keep 版，且 `.json` 与 `.diff.json` **成对**删（留半套会让回滚/读面各自失明）；
+      2. 认不出版本号的文件（`.tmp` 半截件、别人放的东西）一律不动——误删临时件会把一次成功烘焙变半态；
+      3. 版本号跨 99 之后按**数字**比较，不按字典序（`v100` 字典序排在 `v99` 前面是老坑）。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="params-retention-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _seed(self, versions):
+        for ver in versions:
+            hr.write_params_snapshot(self.tmp, ver, {"a": 1})
+            hr.write_params_diff(self.tmp, "v0-20260101", ver, "20261211", {}, {"a": 1})
+
+    def test_keeps_newest_and_deletes_pairs(self):
+        self._seed(["v1-20261201", "v2-20261202", "v3-20261203", "v4-20261204"])
+        deleted, kept, freed = hr.prune_params_snapshots(self.tmp, keep=2)
+        self.assertEqual(kept, 2)
+        self.assertEqual(deleted, 4)  # 两个旧版本 × (快照 + diff)
+        self.assertGreater(freed, 0)
+        left = sorted(os.listdir(os.path.join(self.tmp, ".params")))
+        self.assertEqual(left, ["v3-20261203.diff.json", "v3-20261203.json",
+                                "v4-20261204.diff.json", "v4-20261204.json"])
+
+    def test_unknown_files_untouched(self):
+        self._seed(["v1-20261201", "v2-20261202", "v3-20261203"])
+        junk = os.path.join(self.tmp, ".params", "v2-20261202.json.tmp")
+        _write_json(junk, {"half": "written"})
+        other = os.path.join(self.tmp, ".params", "notes.txt")
+        _write_json(other, {"note": 1})
+        hr.prune_params_snapshots(self.tmp, keep=1)
+        self.assertTrue(os.path.exists(junk), "半截临时件被删了（可能正在被写）")
+        self.assertTrue(os.path.exists(other), "非快照文件被删了")
+
+    def test_numeric_not_lexical_order(self):
+        # v99 与 v100 必须按数字比：字典序会把 v100 当成更旧的那个删掉。
+        self._seed(["v99-20261201", "v100-20261201"])
+        hr.prune_params_snapshots(self.tmp, keep=1)
+        left = sorted(os.listdir(os.path.join(self.tmp, ".params")))
+        self.assertEqual(left, ["v100-20261201.diff.json", "v100-20261201.json"])
+
+    def test_under_keep_is_noop(self):
+        self._seed(["v1-20261201", "v2-20261202"])
+        deleted, kept, freed = hr.prune_params_snapshots(self.tmp, keep=12)
+        self.assertEqual((deleted, kept, freed), (0, 2, 0))
+
+
 class TestRollback(unittest.TestCase):
     """M3/M4：回滚预览零写盘、apply 只覆盖运行态、缺快照拒绝。"""
 
