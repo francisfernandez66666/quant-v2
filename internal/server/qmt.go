@@ -2716,7 +2716,7 @@ func (s *Server) maybeHaltOnSettleDiff(uid string, diff *store.SettlementDiff) (
 		return true, 0
 	}
 	// 置位并**先确认落盘**再执行——持久化失败即不停单，否则出现"内存熔断、磁盘没记"的危险半态
-	//（与 handleQMTHalt 的 §0926E2E-W1B 同一条纪律）。
+	//（与 handleQMTHalt 的"落盘先行"同一条纪律：先确认写盘成功，再执行动作）。
 	cfg.Halted = true
 	if err := s.cfg.SetQMTConfigFor(uid, &cfg); err != nil {
 		log.Printf("[qmt] 对账差异自动停单持久化失败 uid=%s day=%s: %v", uid, diff.Day, err)
