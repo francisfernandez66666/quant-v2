@@ -573,6 +573,15 @@ export default function Quant() {
     } catch (_) {
       if (pollingDeadRef.current) return // §M-6：verdicts 失败不再连带放行链尾 admin 端点
     }
+    // §KLINE-ASOF：日K落日只读观测。必须排在 `adminReadsAllowed()` 早退**之前**——本页对
+    // trading_admin 与 quant_trade 都开放，/api/status 也是全员可读；放在链尾会让成员账号
+    // 整行缺席。纯观测腿：失败只让本行缺席，不影响流水/闸口（§OBS-GUARD）。
+    try {
+      const st = await api.fetchStatus()
+      if (pollingDeadRef.current) return
+      if (tradesGuard.isStale(token)) return
+      if (st && st.kline_asof && typeof st.kline_asof === 'object') setKlineAsOf(st.kline_asof)
+    } catch (_) { /* 只读观测缺席：静默降级 */ }
     // §F-5 风控闸口状态（非 admin/无实盘账本时后端 403/503，静默降级不显示卡片）
     // §M13：其中 403 不再"静默"——它是权限判定信号，必须参与停轮询；503 等其他错误仍降级。
     // §MULTI-ACCT-B 批5：/api/risk/gates 属运营面（风险闸配置读数），本批没对 quant_trade 开放，
@@ -592,14 +601,6 @@ export default function Quant() {
       if (tradesGuard.isStale(token)) return
       if (c && Array.isArray(c.rows)) setCapConsistency(c)
     } catch (_) { /* 只读自检缺席：静默降级，不拖累其它卡片 */ }
-    // §KLINE-ASOF：日K落日只读观测。/api/status 是公开读面（authMiddleware），成员也可读；
-    // 与 cap 卡同属纯观测腿——失败只让本行缺席，绝不影响上面的流水/闸口读数（§OBS-GUARD）。
-    try {
-      const st = await api.fetchStatus()
-      if (pollingDeadRef.current) return
-      if (tradesGuard.isStale(token)) return
-      if (st && st.kline_asof && typeof st.kline_asof === 'object') setKlineAsOf(st.kline_asof)
-    } catch (_) { /* 只读观测缺席：静默降级 */ }
   }
 
   // §F9：向更早的成交翻一页（只在用户点「加载更早成交」时发，不参与 60s 轮询）。

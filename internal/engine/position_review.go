@@ -465,7 +465,9 @@ func (e *Engine) runPositionReview(now time.Time, force bool) (int, error) {
 			continue
 		}
 		barDay := data.KLineLastDate(kl)
-		if asOfRaw == "" {
+		// 取本批**最新**的日K截止日（不是"第一条"）：某只票停牌会让它的末根停在很早的日期，
+		// 若拿第一条做整批标注，会把整批复盘标成旧日期，比实际数据老。
+		if barDay > asOfRaw {
 			asOfRaw = barDay
 		}
 		e.noteKLineAsOf("review", kl, expected) // §KLINE-ASOF 只读观测：记本腿日K截止日
@@ -479,8 +481,10 @@ func (e *Engine) runPositionReview(now time.Time, force bool) (int, error) {
 				e.mu.Unlock()
 				return 0, fmt.Errorf("日K未落当日线（%s，期望 %s），等待下轮", barDay, expected)
 			}
-			facts = append(facts, fmt.Sprintf("%s %s｜%s（截止 %s）｜日K非当日线，以下数值为历史口径",
-				t.Code, t.Name, reviewFactForCode(t, kl), data.FormatKLineDay(barDay)))
+			// reviewFactForCode 本身已以「code name｜来源:…」开头，这里只追加截止日与警示，
+			// 不再重复拼 code/name（否则事实行会出现两遍「600519 贵州茅台｜」）。
+			facts = append(facts, fmt.Sprintf("%s（截止 %s）｜日K非当日线，以下数值为历史口径",
+				reviewFactForCode(t, kl), data.FormatKLineDay(barDay)))
 			continue
 		}
 		facts = append(facts, reviewFactForCode(t, kl))

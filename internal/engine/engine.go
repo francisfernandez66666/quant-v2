@@ -494,7 +494,7 @@ type Engine struct {
 	// §KLINE-ASOF（2026-12-12）：日K落日观测账（只读，不参与任何下单/风控判定）。
 	// 复盘腿与咨询腿各自在取到日K后写一次，GET /api/status 读快照；锁独立于 e.mu 避免读面阻塞主链。
 	klineAsOf struct {
-		mu      sync.Mutex
+		mu      sync.RWMutex // 读面（/api/status）远多于写面（两条腿取完K各写一次），用读写锁
 		review  klineAsOfEntry
 		consult klineAsOfEntry
 	}

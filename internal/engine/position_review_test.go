@@ -281,6 +281,10 @@ func TestReviewFactRequiresCurrentKLine(t *testing.T) {
 		!strings.Contains(msgs[0].Body, "非当日线") {
 		t.Errorf("force 复盘 Body 应含双日期栏与非当日线标注: %s", msgs[0].Body)
 	}
+	// 防事实行重复前缀：reviewFactForCode 已带「code name｜」，追加截止日时不得再拼一遍。
+	if strings.Contains(msgs[0].Body, "600519 贵州茅台｜600519 贵州茅台") {
+		t.Errorf("事实行出现重复的 code/name 前缀: %s", msgs[0].Body)
+	}
 	// ③ 末根=当日 ⇒ 自动照常产、守卫置当日、两栏相同仍都写
 	e3 := newE()
 	e3.reviewDailyK = func(string) ([]data.KLine, error) {

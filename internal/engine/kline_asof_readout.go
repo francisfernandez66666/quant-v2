@@ -30,7 +30,8 @@ func (e *Engine) noteKLineAsOf(leg string, kl []data.KLine, expected string) {
 		AsOf:      asOf,
 		Stale:     asOf != "" && !data.KLineIsAsOf(kl, expected),
 		Available: asOf != "",
-		At:        time.Now(),
+		// 走引擎统一时钟（可注入），与复盘/咨询的 now 同源；测试注入固定时刻时这里也受控。
+		At: e.nowTime(),
 	}
 	e.klineAsOf.mu.Lock()
 	switch leg {
@@ -45,9 +46,9 @@ func (e *Engine) noteKLineAsOf(leg string, kl []data.KLine, expected string) {
 // KLineFreshness 返回两路观测腿的只读深拷贝快照（map[string]any，供 /api/status 直接嵌入）。
 // 无数据的腿仍给出 available=false 的三态行，与"这条腿跑过但读到旧数据"分得开。
 func (e *Engine) KLineFreshness() map[string]any {
-	e.klineAsOf.mu.Lock()
+	e.klineAsOf.mu.RLock()
 	review, consult := e.klineAsOf.review, e.klineAsOf.consult
-	e.klineAsOf.mu.Unlock()
+	e.klineAsOf.mu.RUnlock()
 	return map[string]any{
 		"review":  entryToMap(review),
 		"consult": entryToMap(consult),
@@ -55,12 +56,13 @@ func (e *Engine) KLineFreshness() map[string]any {
 }
 
 // entryToMap 把快照转成 JSON 友好结构；空腿输出 {available:false, asof:""}，不输出 0。
+// expected 是"本该是哪天"，与是否取到数据无关，空腿也保留（前端可显示"期望 X，未取到"）。
 func entryToMap(ent klineAsOfEntry) map[string]any {
 	if !ent.Available {
 		return map[string]any{
 			"available": false,
 			"asof":      "",
-			"expected":  "",
+			"expected":  ent.Expected,
 			"stale":     false,
 		}
 	}
