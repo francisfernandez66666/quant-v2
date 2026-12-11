@@ -5,6 +5,7 @@
 // 缺文件/损坏文件必须显示明确空态，不许伪装成"没有差异"。
 import React, { useEffect, useMemo, useState } from 'react'
 import { Card, Table, Tag, Select } from 'tdesign-react'
+import PagedTable from './PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import * as api from '../api/index.js'
 
 const BOOK_ORDER = ['live', 'paper', 'report']
@@ -139,7 +140,7 @@ export default function AnchorShadowCard() {
           </div>
           <Table data={summaryRows} columns={summaryColumns} rowKey="key" size="small" pagination={false} />
           <div style={{ marginTop: 12 }}>
-            <Table data={detailRows} columns={detailColumns} rowKey="key" size="small" pagination={{ pageSize: 10, total: detailRows.length, showJumper: true, pageSizeOptions: [10, 20, 50] }} empty="该账本当日无对照行" />
+            <PagedTable data={detailRows} columns={detailColumns} rowKey="key" size="small" pagination={{ pageSize: 10, total: detailRows.length, showJumper: true, pageSizeOptions: [10, 20, 50] }} empty="该账本当日无对照行" />
           </div>
         </>
       )}

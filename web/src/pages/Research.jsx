@@ -8,6 +8,7 @@ import {
   Card, Table, Tag, Button, Dialog, Select, Input, InputNumber,
   Tabs, MessagePlugin,
 } from 'tdesign-react'
+import PagedTable from '../components/PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import ToggleSw from '../components/ToggleSw'
 import ParetoChart from '../components/ParetoChart'
 import SectorQuadrantChart from '../components/SectorQuadrantChart'
@@ -2566,7 +2567,7 @@ export default function Research() {
             <Card title="事件因子检验（新闻冲击分）" style={{ marginTop: 12 }}>
               {eventFactor === null && <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>加载中…</span>}
               {Array.isArray(eventFactor) && eventFactor.length > 0 && (
-                <Table
+                <PagedTable
                   data={eventFactor}
                   rowKey={(r) => r.id + ':' + r.horizon}
                   size="small"
@@ -2605,7 +2606,7 @@ export default function Research() {
             {backtestJobs.length > 0 && (
               <Card style={{ marginTop: 12 }} title="回测任务">
                 {/* §FIX-20260902 补 total=长度：不传 total 时 tdesign 分页错显「共 0 条」且无法翻页 */}
-                <Table data={backtestJobs} columns={btColumns} rowKey={(r) => (r.kind || 'candidate') + ':' + r.candidate_id} size="small" pagination={{ pageSize: 10, showJumper: true, total: backtestJobs.length }} />
+                <PagedTable data={backtestJobs} columns={btColumns} rowKey={(r) => (r.kind || 'candidate') + ':' + r.candidate_id} size="small" pagination={{ pageSize: 10, showJumper: true, total: backtestJobs.length }} />
               </Card>
             )}
           </div>

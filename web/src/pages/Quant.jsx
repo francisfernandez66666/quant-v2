@@ -19,6 +19,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react'
 import ToggleSw from '../components/ToggleSw'
 import FillAmendPanel from '../components/FillAmendPanel'
 import { Card, Form, Input, Button, Tag, Table, MessagePlugin, Tabs } from 'tdesign-react'
+import PagedTable from '../components/PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import * as api from '../api/index.js'
 // §0926E2E-17A：接入 §F5 事件总线，实盘链路 SSE 事件驱动本页即时刷新
 import { on as sseOn } from '../sseBus.js'
@@ -1694,7 +1695,7 @@ export default function Quant() {
         ) : orders == null ? (
           <div style={{ color: 'var(--app-text-2)', fontSize: 13 }}>加载委托列表…</div>
         ) : orders.length ? (
-          <Table data={orders} columns={cols} rowKey="order_id" size="small"
+          <PagedTable data={orders} columns={cols} rowKey="order_id" size="small"
             pagination={{ pageSize: 10, showJumper: true, total: orders.length }} />
         ) : (
           <div style={{ padding: '8px 2px', color: 'var(--app-text-2)', fontSize: 13 }}>今日暂无实盘委托</div>
@@ -1813,7 +1814,7 @@ export default function Quant() {
           <div style={{ color: 'var(--app-text-2)', fontSize: 13 }}>加载待核对清单…</div>
         ) : pendingReview.length ? (
           <>
-            <Table data={pendingReview} columns={cols} rowKey="signal_id" size="small"
+            <PagedTable data={pendingReview} columns={cols} rowKey="signal_id" size="small"
               pagination={{ pageSize: 10, showJumper: true, total: pendingReview.length }} />
             {pendingReviewMeta && pendingReviewMeta.truncated && (
               // 网关单页最多回 20 条：计数>清单长度时明说"仍有未展示行"，防"页面空=风险小"误读
@@ -1953,7 +1954,7 @@ export default function Quant() {
           （触线进窗=观察窗预警、窗结算处置=卖出「处置」行；shadow 灰度期处置行不执行只投影）；消息中心对应条目带 ⛔ 标注。
         </div>
         {verdicts && verdicts.length ? (
-          <Table data={verdicts} rowKey={(r) => String(r.at) + r.channel + r.code + r.verdict} size="small" pagination={{ pageSize: 10, total: verdicts.length }}
+          <PagedTable data={verdicts} rowKey={(r) => String(r.at) + r.channel + r.code + r.verdict} size="small" pagination={{ pageSize: 10, total: verdicts.length }}
             columns={[
               { colKey: 'at', title: '时间', width: 150, cell: ({ row }) => (row.at || '').slice(11, 19) },
               { colKey: 'stage', title: '环节', width: 70, cell: ({ row }) => {
@@ -2008,7 +2009,7 @@ export default function Quant() {
           </div>
           {/* 兼容后端历史 null 值：gates 为 null 时按空数组处理，避免 TypeError 拖垮整页渲染 */}
           {(riskGates.gates || []).length ? (
-            <Table data={(riskGates.gates || [])} rowKey={(r) => r.user_id + r.gate} size="small" pagination={{ pageSize: 8, total: (riskGates.gates || []).length }}
+            <PagedTable data={(riskGates.gates || [])} rowKey={(r) => r.user_id + r.gate} size="small" pagination={{ pageSize: 8, total: (riskGates.gates || []).length }}
               columns={[
                 { colKey: 'gate', title: '闸口', width: 150 },
                 { colKey: 'hits', title: '当日命中', width: 90, cell: ({ row }) => <Tag theme="danger" variant="light">{row.hits}</Tag> },
@@ -2040,7 +2041,7 @@ export default function Quant() {
             {/* 成交流水明细表：时间、代码、名称（§0929FILL-NAME 前端旁证）、方向、价格、数量、金额、战法 */}
             {allFills.length ? (
               <>
-                <Table data={allFills} columns={fillsColumns} rowKey="order_id" size="small"
+                <PagedTable data={allFills} columns={fillsColumns} rowKey="order_id" size="small"
                   // §FIX-20260902 补 total=长度：tdesign 未传 total 时分页默认 0 → 页脚「共 0 条」且无法翻页
                   pagination={{ pageSize: 10, showJumper: true, total: allFills.length }} />
                 {tradesTotal > allFills.length && (

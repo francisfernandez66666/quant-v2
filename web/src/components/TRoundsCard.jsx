@@ -13,7 +13,8 @@
 // (ruling T6-5); paper and live books are fetched separately, and a corrupt live file is shown as
 // corrupt rather than as "no rounds today".
 import React, { useEffect, useMemo, useState } from 'react'
-import { Card, Table, Tag, Tabs } from 'tdesign-react'
+import { Card, Tag, Tabs } from 'tdesign-react'
+import PagedTable from './PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import BlindTag from './BlindTag.jsx'
 import * as api from '../api/index.js'
 
@@ -344,7 +345,7 @@ export default function TRoundsCard({ defaultTab = 'paper' }) {
           {/* 实盘账本处于 missing/corrupt 时**不渲染明细表**：损坏态旁边再挂一句"暂无实盘回转记录"
               等于同时说"读不到"和"确实没有"，后者是前者最容易伪装成的形态（本项目的招牌缺陷）。 */}
           {!(tab === 'live' && (liveState === 'corrupt' || liveState === 'missing')) && (
-            <Table data={rounds} columns={columns} rowKey={(row, i) => row.id || `r${i}`} size="small"
+            <PagedTable data={rounds} columns={columns} rowKey={(row, i) => row.id || `r${i}`} size="small"
               empty={tab === 'live' ? '暂无实盘回转记录' : '今日暂无回转（被拦分布见下表）'}
               pagination={{ pageSize: 10, total: rounds.length, showJumper: true, pageSizeOptions: [10, 20, 50] }} />
           )}
@@ -353,7 +354,7 @@ export default function TRoundsCard({ defaultTab = 'paper' }) {
               <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
                 为什么没做 T（当日按拦截步骤计数；分布形状就是调参依据——step2 最多＝次数帽太紧，step4 最多＝行情不给振幅）
               </div>
-              <Table data={blockRows} rowKey="key" size="small" empty="当日没有任何一次不开腿记录"
+              <PagedTable data={blockRows} rowKey="key" size="small" empty="当日没有任何一次不开腿记录"
                 columns={[
                   { colKey: 'step', title: '步骤', width: 80 },
                   { colKey: 'stepName', title: '拦在哪里', width: 260 },

@@ -11,6 +11,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { Tabs, Card, Table, Dialog, Form, Input, InputNumber, Button, Tag, MessagePlugin, DialogPlugin, Textarea } from 'tdesign-react'
 import * as api from '../api/index.js'
 import MinuteView from '../components/MinuteView.jsx'
+import PagedTable from '../components/PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import AnchorShadowCard from '../components/AnchorShadowCard.jsx' // §ANCHOR-FIRST W2 影子对照（只读）
 import StockDetailDrawer from '../components/StockDetailDrawer.jsx'
 // §MANUAL-BOOK-UNIFY（2026-11-06 裁决 1/2/4）：独立的手动维护面板已删除（方案 §6.1），
@@ -1733,7 +1734,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
             <Card>
               {/* 持仓表格：数据绑定/列定义/行展开分时图 */}
               <div data-testid="paper-holdings-table">
-              <Table
+              <PagedTable
                 data={holdings}
                 columns={paperColumns}
                 rowKey="code"
@@ -1966,7 +1967,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
             <Card>
               {/* §FIX-20261112：tdesign 未传 total 时页脚错显「共 0 条数据」且翻页按钮不可用
                   （与 §FIX-20260902 的 Research/Signals/Hotspot/LLMDebug 同形），必须显式给 total。 */}
-              <Table data={realPositions} columns={realColumns} rowKey="ts_code" size="small" pagination={{ defaultPageSize: 20, pageSizeOptions: [20, 50, 100], total: realPositions.length }} empty="暂无实盘持仓" />
+              <PagedTable data={realPositions} columns={realColumns} rowKey="ts_code" size="small" pagination={{ defaultPageSize: 20, pageSizeOptions: [20, 50, 100], total: realPositions.length }} empty="暂无实盘持仓" />
               {/* §ADVICE-TACTICS A：战法开关做的是**硬过滤**（owner 裁决），所以"滤掉几条"必须自己上屏
                   ——不然屏上少了几条加仓建议与"今天本来就没有几条信号"在用户眼里是同一张脸。
                   读数未知（旧一轮载荷没带这个键）时整行不渲染，绝不显示「另有 0 条」。 */}
@@ -1994,7 +1995,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
               </span>
             </div>
             <div data-testid="trade-ledger-table">
-            <Table
+            <PagedTable
               data={ledgerDisplayRows()}
               rowKey={ledgerRowKey}
               rowClassName={({ row }) => (row.row_kind === 'sell' ? 'trade-ledger-row-sell' : 'trade-ledger-row-buy')}

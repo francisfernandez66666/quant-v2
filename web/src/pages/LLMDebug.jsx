@@ -5,6 +5,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Card, Table, Tag, Button, Dialog, Tabs, Input, Select } from 'tdesign-react'
+import PagedTable from '../components/PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import * as api from '../api/index.js'
 import { showToast } from '../ui.jsx'
 // §P2-I（2026-10-06 修复批 波 6）轮询「后到丢弃」统一入口。本页两条读取路都写 state 且会交错：
@@ -424,7 +425,7 @@ function LogModal({ visible, onClose }) {
                     <SectionLabel>Stage2 · LLM 分析结果</SectionLabel>
                     {llmData.stage2_events && llmData.stage2_events.length > 0 ? (
                       // 有事件结果：分页展示 Stage2 分析明细
-                      <Table
+                      <PagedTable
                         data={llmData.stage2_events.map((ev, i) => ({ ...ev, _k: i }))}
                         columns={stage2Columns}
                         rowKey="_k"
@@ -526,7 +527,7 @@ function LogModal({ visible, onClose }) {
                     </div>
                     {sigFiltered.length > 0 ? (
                       // 有信号：按战法过滤后分页展示
-                      <Table
+                      <PagedTable
                         data={sigFiltered.map((sg, i) => ({ ...sg, _k: i }))}
                         columns={signalColumns}
                         rowKey="_k"
@@ -806,7 +807,7 @@ export default function LLMDebug() {
 
           <Card title="Stage2 · LLM 分析结果">
             {data.stage2_events && data.stage2_events.length > 0 ? (
-              <Table
+              <PagedTable
                 data={data.stage2_events.map((ev, i) => ({ ...ev, _k: i }))}
                 columns={stage2Columns}
                 rowKey="_k"

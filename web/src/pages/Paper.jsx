@@ -19,6 +19,7 @@ import { useStaleGuard } from '../utils/staleGuard.js' // §P2-I 轮询后到丢
 import { useLoadLedger } from '../utils/loadLedger.js' // §P2-J 读取失败按腿记账（共用台账）
 import LoadFailBanner from '../components/LoadFailBanner.jsx' // §P2-J 台账红条（单实现，testid 只有一处）
 import MinuteView from '../components/MinuteView.jsx'
+import PagedTable from '../components/PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import TRoundsCard from '../components/TRoundsCard.jsx' // §DYN-T 日内回转：做 T 收益独立口径 + 被拦分布
 import FundsOverviewCard from '../components/FundsOverviewCard.jsx' // §FUNDS-TODAY 信号仓/T仓资金一帧
 import StockDetailDrawer from '../components/StockDetailDrawer.jsx'
@@ -1291,7 +1292,7 @@ export default function Paper() {
             {legFailFlag('成交')}
             {/* 成交表格：代码/方向/价格/数量/时间/状态 */}
             {tradeData.length ? (
-              <Table
+              <PagedTable
                 rowKey="__key"
                 data={tradeData}
                 columns={tradeColumns}
@@ -1317,7 +1318,7 @@ export default function Paper() {
             {legFailFlag('委托')}
             {/* 订单表格：代码/方向/价格/数量/时间/状态 */}
             {orderData.length ? (
-              <Table rowKey="__key" data={orderData} columns={orderColumns} bordered size="small"
+              <PagedTable rowKey="__key" data={orderData} columns={orderColumns} bordered size="small"
                 // §F1 订单记录固定表头 + 分页
                 fixedHeader maxHeight="calc(100vh - 360px)"
                 pagination={{ defaultPageSize: 20, showJumper: true, pageSizeOptions: [20, 50, 100] }} />

@@ -20,6 +20,7 @@
 // 变成"改不动"的谜）。
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { Card, Table, Tag, Button, Input, Textarea, Dialog, Select } from 'tdesign-react'
+import PagedTable from './PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import * as api from '../api/index.js'
 import { showToast, confirmDialog } from '../ui.jsx'
 import { fmtCNY2 } from '../utils'
@@ -252,7 +253,7 @@ export default function FillAmendPanel({ fills = [], target = null, onCloseTarge
           前端按角色跳过了注定被后端拒绝的请求，后端仍是权限的唯一裁决方。
         </div>
       ) : rows.length ? (
-        <Table data={rows} columns={ledgerColumns} rowKey="id" size="small"
+        <PagedTable data={rows} columns={ledgerColumns} rowKey="id" size="small"
           pagination={{ pageSize: 8, total: rows.length }} />
       ) : (
         <div style={{ color: 'var(--app-text-2)', fontSize: 12, marginBottom: 4 }}>

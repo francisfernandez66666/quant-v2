@@ -1041,9 +1041,11 @@ export async function fetchPositionFlags() {
 // PATCH /api/positions/{code}/flags，body = { hold_only?:bool, defensive?:bool, priority?:0|1|2 }
 // 注意：传 null 与不传等价（都是"这次不改"），想关掉必须显式传 false。
 export async function setPositionFlag(code, patch) {
+  // §FIX：统一走 data（request/requestInner 只读 opts.data 序列化到 body），
+  // 此前误用 body: 导致请求体为空、后端 json.Decode 报 EOF（“invalid json: EOF”）
   return request(`/api/positions/${encodeURIComponent(code)}/flags`, {
     method: 'PATCH',
-    body: JSON.stringify(patch || {}),
+    data: patch || {},
   })
 }
 

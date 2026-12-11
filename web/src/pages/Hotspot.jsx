@@ -9,6 +9,7 @@ import { fetchSignalLogs, fetchStageRecords } from '../api/index.js'
 import { useStaleGuard } from '../utils/staleGuard.js' // §P2-I 轮询后到丢弃（统一 hook）
 import { useLoadLedger } from '../utils/loadLedger.js' // §P2-J 读取失败按腿记账（共用台账）
 import LoadFailBanner from '../components/LoadFailBanner.jsx' // §P2-J 台账红条（单实现，testid 只有一处）
+import PagedTable from '../components/PagedTable.jsx' // 受控分页（轮询刷新不再跳回第 1 页）
 import { PriceCell, PctCell } from '../components/priceFormat.jsx' // §C7 行情来源契约（缺行情不再显示 ¥0.00）
 
 // ── 工具函数 ──
@@ -710,7 +711,7 @@ export default function Hotspot() {
         </div>
         {evals.length ? (
           <div data-testid="eval-table">
-            <Table
+            <PagedTable
               data={sortedEvals}
               columns={evalColumns}
               rowKey="code"
