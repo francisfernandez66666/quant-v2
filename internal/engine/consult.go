@@ -508,6 +508,7 @@ func (e *Engine) buildConsultContext(userMsg string) string {
 	sb.WriteString("【要求】仅可引用下列提供的数据与对话历史；未提供的信息（如同板块个股、期指贴水、撤单、盘口等）如实说明" +
 		"无法获取，严禁编造净流入/成交量/涨跌/触发等任何具体数字；净流入口径=主力(超大单+大单)，东方财富；" +
 		"资金明细/净流入均为抓取当日累计口径（非盘中即时增量），引用时须带【当日累计】限定；" +
+		"各股票块的日K单独标注截止日；实时报价与日K可能不是同一交易日，引用时分别带口径，不得混为一谈；" +
 		"如有『历史同类事件』段，其中的数字与走向均属往日发生，引用必须带发生日期，且不得当作今日行情。\n")
 
 	for _, code := range order {
@@ -767,6 +768,9 @@ func (e *Engine) buildStockBlockUncached(code, name string) string {
 	}
 
 	// 日K：当日振幅、MA5/MA10、前5个交易日量能、量比
+	// §KLINE-ASOF（2026-12-12）：日K截止日单独标注，与上方实时报价的时点分家——
+	// 实测新浪当日线收盘后较晚落库，15:25 咨询拿到的日K可能是 T-1，若继续写"最新一根"
+	// 会让模型把 T-1 价当成 T 日收盘引用。取值统一走 data 包落日函数（单点真源）。
 	if kl, err := e.marketAPI.GetSinaKLine(code, 30); err == nil && len(kl) > 0 {
 		last := kl[len(kl)-1]
 		amp := 0.0
@@ -775,8 +779,16 @@ func (e *Engine) buildStockBlockUncached(code, name string) string {
 		}
 		// §CONSULT-DATARICH B①：收/高/低补"元"。无单位的数不进白名单也不被审，
 		// 模型规范复述成"收盘22.09元"时那个"元"会让它撞不上任何锚点而被抹（与 MA 同族误杀）。
-		b.WriteString(fmt.Sprintf("日K(最新一根 %s): 振幅%.2f%% 收%.2f元 高%.2f元 低%.2f元\n",
-			last.Date.Format("2006-01-02"), amp, last.Close, last.High, last.Low))
+		// §KLINE-ASOF：expected 按时段算，标注只给原因短语（不含日期），日期统一 YYYY-MM-DD 展示态。
+		expected := data.ExpectedKLineDay(now)
+		e.noteKLineAsOf("consult", kl, expected) // 只读观测：记本腿日K截止日
+		asOf := data.FormatKLineDay(data.KLineLastDate(kl))
+		label := asOf
+		if note := data.KLineCutNote(kl, expected); note != "" {
+			label = asOf + "（" + note + "）"
+		}
+		b.WriteString(fmt.Sprintf("日K(截止 %s): 振幅%.2f%% 收%.2f元 高%.2f元 低%.2f元\n",
+			label, amp, last.Close, last.High, last.Low))
 		if len(kl) >= 10 {
 			ma5, ma10 := consultMA(kl[len(kl)-5:]), consultMA(kl[len(kl)-10:])
 			b.WriteString(fmt.Sprintf("MA5=%.2f元 MA10=%.2f元 %s\n", ma5, ma10, consultMATrend(kl)))

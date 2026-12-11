@@ -810,6 +810,15 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 	// 也不新开路由；缺数一律 available=false（不编全 0）。前端据 data-testid="abstain-codes" 展示。
 	// English: per-day abstain-cause distribution, aggregated from signal_decisions.reason only.
 	abstainReadout := s.abstainStatusReadout(userID, now)
+	// §KLINE-ASOF（2026-12-12）：日K落日观测（review/consult 两路 expected/asof/stale/available）。
+	// 复用 §292 flow 的 ctrl 接口探测模式；引擎不在位/未实现该接口 ⇒ 空 map（腿缺席），不编 0。
+	// 只读：不参与任何下单/风控判定。
+	klineAsOfReadout := map[string]any{}
+	if c := s.ctrlFor(userID); c != nil {
+		if p, ok := c.(interface{ KLineFreshness() map[string]any }); ok {
+			klineAsOfReadout = p.KLineFreshness()
+		}
+	}
 	// 交易时段判定统一走 data 包（含周末/休市）：9:15 集合竞价开盘，15:30 收盘后进入静默释放期。
 	// session 枚举：0=盘前 1=上午盘 2=午间 3=下午盘 4=盘后 5=休市。
 	// in_trade_time = 上午/下午交易时段；active = 完整活跃覆盖窗 9:15~15:30（首尔服务器此间活跃、其余静默释放性能）。
@@ -860,6 +869,8 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 		// §OPS-MATURITY ⑥：今日弃权原因分布 {available,day,total,codes:[{code,count,label}]}。
 		// 未读数/无行时 available=false，前端显示"今日无弃权读数"，绝不画成 0 次。
 		"abstain": abstainReadout,
+		// §KLINE-ASOF：日K落日观测；空 map=两腿都没跑过（与 flow 的 nil 缺席语义不同，别套用）。
+		"kline_asof": klineAsOfReadout,
 		// §A7（20260918 审计批）：下发后端二进制 git 指纹。部署脚本对后端与前端 dist 用同一
 		// checkout 构建（deploy_seoul.sh LDFLAGS 同源），故该值即"服务端配套前端版本"；
 		// APK 内嵌 assets 的构建指纹与之比对不一致时顶栏横幅告警。未注入时为 "unknown"，

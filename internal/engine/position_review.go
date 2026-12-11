@@ -332,11 +332,17 @@ func reviewTokenBudget(stocks int) int {
 	return b
 }
 
-// buildReviewPrompt 组装合并 user 提示词（日期 + 每股事实）。
-// buildReviewPrompt assembles the merged user prompt (date + one fact line per stock).
-func buildReviewPrompt(facts []string, dateStr string) string {
+// buildReviewPrompt 组装合并 user 提示词（复盘日 + 量化事实截止日 + 每股事实）。
+//
+// §KLINE-ASOF（2026-12-12）：两个日期必须分家——reviewDay 是「哪天做的复盘」（生成日），
+// asOf 是「量化事实是哪天收盘的数据」。此前只传一个日期，且传的是生成日，LLM 于是把 T-1 的
+// 日K价格当成 T 日收盘写进正文。两者相同也照写两栏，让模型明确区分两个语义，不再靠猜。
+//
+// English: assembles the merged user prompt with separate review-day and fact-as-of dates.
+func buildReviewPrompt(facts []string, reviewDay, asOf string) string {
 	var b strings.Builder
-	b.WriteString("交易日收盘后复盘。复盘日期：" + dateStr + "。请逐只输出，每行一只（CODE|倾向|正文）：\n\n")
+	b.WriteString("交易日收盘后复盘。复盘日期：" + reviewDay + "。量化事实截止：" + asOf +
+		"。请逐只输出，每行一只（CODE|倾向|正文）：\n\n")
 	// 事实行逐条换行拼接（每股一行，与系统提示的输出协议一一对应）。
 	for _, f := range facts {
 		b.WriteString(f + "\n")
@@ -443,6 +449,13 @@ func (e *Engine) runPositionReview(now time.Time, force bool) (int, error) {
 		return 0, nil
 	}
 
+	// §KLINE-ASOF（2026-12-12）落日校验：日K最后一根本该是「期望日」。
+	// 实测新浪当日线在收盘后较晚才落库，15:25 自动跑时拿到的仍是上一交易日 ⇒
+	// 若照常产出就会把 T-1 价格标成 T 日收盘（用户投诉的本源）。
+	expected := data.ExpectedKLineDay(now)
+	asOfRaw := "" // 取第一只成功拿到日K的票的截止日，作为本批复盘的事实截止标注
+	reviewDay := now.Format("2006-01-02")
+
 	// 逐票取日 K 算事实（单票失败不影响整体，标注数据不足）。
 	facts := make([]string, 0, len(universe))
 	for _, t := range universe {
@@ -451,7 +464,30 @@ func (e *Engine) runPositionReview(now time.Time, force bool) (int, error) {
 			facts = append(facts, fmt.Sprintf("%s %s｜日K获取失败，暂不复盘", t.Code, t.Name))
 			continue
 		}
+		barDay := data.KLineLastDate(kl)
+		if asOfRaw == "" {
+			asOfRaw = barDay
+		}
+		e.noteKLineAsOf("review", kl, expected) // §KLINE-ASOF 只读观测：记本腿日K截止日
+		// 当日线未落（asOf ≠ 期望日）：自动路径弃权、回退守卫等下轮；
+		// 手动 force 照常产出，但事实行带"非当日线"标注，不冒充当日。
+		note := data.KLineCutNote(kl, expected)
+		if note != "" {
+			if !force {
+				e.mu.Lock()
+				e.reviewGuardDay = "" // 失败回退当日守卫，允许后续唤醒重试
+				e.mu.Unlock()
+				return 0, fmt.Errorf("日K未落当日线（%s，期望 %s），等待下轮", barDay, expected)
+			}
+			facts = append(facts, fmt.Sprintf("%s %s｜%s（截止 %s）｜日K非当日线，以下数值为历史口径",
+				t.Code, t.Name, reviewFactForCode(t, kl), data.FormatKLineDay(barDay)))
+			continue
+		}
 		facts = append(facts, reviewFactForCode(t, kl))
+	}
+	asOf := data.FormatKLineDay(asOfRaw)
+	if asOf == "" {
+		asOf = reviewDay // 全部取数失败的兜底：至少让两栏有值，但事实行会标注"日K获取失败"
 	}
 
 	// LLM 依赖后置解析：按标的数给推理长度预算（每只 ~300 token，2048 起、8192 封顶），
@@ -468,7 +504,7 @@ func (e *Engine) runPositionReview(now time.Time, force bool) (int, error) {
 		ask = func(s, u string) (string, error) { return lc.ChatD1(s, u, budget) }
 	}
 
-	resp, err := ask(reviewSystemPrompt, buildReviewPrompt(facts, now.Format("2006年01月02日")))
+	resp, err := ask(reviewSystemPrompt, buildReviewPrompt(facts, reviewDay, asOf))
 	if err != nil {
 		if !force {
 			e.mu.Lock()
@@ -493,6 +529,8 @@ func (e *Engine) runPositionReview(now time.Time, force bool) (int, error) {
 		// 消息字段约定：Level=复盘（筛选/配色依据）、Action/Direction=后市倾向（前端 Tag）、
 		// Strategy=盘后复盘（区别于战法信号分类）、Body=LLM 正文 + 分隔线后的量化事实（可追溯）、
 		// Scope=本人账号（仅本账号可见）、ID 含日期 → 同日重跑覆盖、跨日累积由 Sync 前清理兜底。
+		// §KLINE-ASOF：正文首行如实写明「数据截止哪天 / 复盘哪天生成」，两个日期不再被混淆。
+		bodyHead := fmt.Sprintf("数据截止：%s（复盘生成：%s）\n\n", asOf, now.Format("2006-01-02 15:04:05"))
 		items = append(items, data.MessageItem{
 			ID:          fmt.Sprintf("pos-review@%s@%s@%s", userID, t.Code, day),
 			Code:        t.Code,
@@ -502,7 +540,7 @@ func (e *Engine) runPositionReview(now time.Time, force bool) (int, error) {
 			Strategy:    "盘后复盘",
 			Time:        nowTimeString(),
 			Title:       fmt.Sprintf("收盘复盘·%s(%s)", title, t.Code),
-			Body:        text + "\n\n—— 量化事实 ——\n" + factFor(t, facts),
+			Body:        bodyHead + text + "\n\n—— 量化事实 ——\n" + factFor(t, facts),
 			Direction:   bias,
 			GeneratedAt: now,
 			Scope:       userID,

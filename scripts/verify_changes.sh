@@ -39539,5 +39539,156 @@ grep -qF 'CapConsistencyCard' web/src/pages/Quant.jsx \
 echo "ok - §336 §CAP-CONSISTENCY 锁通过（只读自检 + 四条判据 + 0⇒35 可见 + trading_admin 端点 + 前端折叠区，累计判定点 ${CNT336}）"
 echo ""
 
+# ── §337 §KLINE-ASOF（2026-12-12 日K落日校验：复盘不冒充 + 咨询标日期 + 只读读数）──
+echo "==> 337 §KLINE-ASOF（落日单点 + 复盘重试 + 咨询分家 + status 读数）..."
+fail337() {
+	echo "--- FAIL: §337 $*"
+	FAIL=1
+	B337_FAILED=1
+}
+CNT337=0
+
+# ① 六个落日公共函数都在册（单点真源）
+CNT337=$((CNT337 + 1))
+for fn in PrevTradingDay ExpectedKLineDay KLineLastDate KLineIsAsOf KLineCutNote FormatKLineDay; do
+	grep -qF "func ${fn}" internal/data/kline_freshness.go \
+		|| fail337 "缺落日公共函数 ${fn}（§337 ①）"
+done
+
+# ② 单点负锁：三处消费点都走 data.KLineLastDate，旧"最新一根"文案清除
+CNT337=$((CNT337 + 1))
+python3 - <<'PY' || fail337 "消费点绕过落日函数/旧文案复活（§337 ②）"
+names = ["internal/engine/consult.go", "internal/engine/consult_data_round.go", "internal/engine/position_review.go"]
+code = "\n".join(
+    line for f in names
+    for line in open(f, encoding="utf-8").read().splitlines()
+    if not line.lstrip().startswith("//")
+)
+assert "data.KLineLastDate(" in code, "消费点没走 data.KLineLastDate"
+assert "日K(最新一根" not in code, "consult 里旧'日K(最新一根'文案复活"
+assert "含最新一根" not in code, "补数轮里旧'含最新一根'文案复活"
+PY
+
+# ③ 落日公共函数行为腿（存在性 + 执行）
+CNT337=$((CNT337 + 1))
+G337D_LOG="$(mktemp /tmp/gate337d-XXXXXX)"
+go test ./internal/data/ -list 'TestKLineFreshness' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail337 "落日用例根本没在册（§337 ③）"
+if ! go test -count=1 ./internal/data/ -run 'TestKLineFreshness' >"$G337D_LOG" 2>&1; then
+	fail337 "落日行为腿红（§337 ③）：$(tail -3 "$G337D_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G337D_LOG"; then
+	fail337 "落日用例没跑到（-run 失配＝假绿，§337 ③）"
+fi
+
+# ④ 复盘不冒充行为腿
+CNT337=$((CNT337 + 1))
+G337R_LOG="$(mktemp /tmp/gate337r-XXXXXX)"
+go test ./internal/engine/ -list 'TestReviewFactRequiresCurrentKLine|TestBuildReviewPromptUsesAsOf' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail337 "复盘落日用例没在册（§337 ④）"
+if ! go test -count=1 ./internal/engine/ -run 'TestReviewFactRequiresCurrentKLine|TestBuildReviewPromptUsesAsOf' >"$G337R_LOG" 2>&1; then
+	fail337 "复盘落日行为腿红（§337 ④）：$(tail -3 "$G337R_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G337R_LOG"; then
+	fail337 "复盘落日用例没跑到（§337 ④）"
+fi
+
+# ⑤ 复盘负锁：prompt 两栏分家（reviewDay + 量化事实截止），不再用生成日冒充事实日
+CNT337=$((CNT337 + 1))
+python3 - <<'PY' || fail337 "prompt 仍用生成日冒充事实日（§337 ⑤）"
+src = open("internal/engine/position_review.go", encoding="utf-8").read()
+code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//"))
+assert "buildReviewPrompt(facts, now.Format(" not in code, "调用处仍把 now 当唯一日期"
+assert "量化事实截止：" in code, "prompt 缺'量化事实截止'两栏分家锚"
+PY
+
+# ⑥ 复盘四道门未回归
+CNT337=$((CNT337 + 1))
+G337G_LOG="$(mktemp /tmp/gate337g-XXXXXX)"
+go test ./internal/engine/ -list 'TestReviewPositionsIfDueGates|TestReviewPositionsIfDueRunsOnce' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail337 "复盘门控用例没在册（§337 ⑥）"
+if ! go test -count=1 ./internal/engine/ -run 'TestReviewPositionsIfDueGates|TestReviewPositionsIfDueRunsOnce' >"$G337G_LOG" 2>&1; then
+	fail337 "复盘四道门回归（§337 ⑥）：$(tail -3 "$G337G_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G337G_LOG"; then
+	fail337 "复盘门控用例没跑到（§337 ⑥）"
+fi
+
+# ⑦ 咨询标注行为腿
+CNT337=$((CNT337 + 1))
+G337C_LOG="$(mktemp /tmp/gate337c-XXXXXX)"
+go test ./internal/engine/ -list 'TestBuildStockBlockKLineAsOf|TestConsultSupplementKLineAsOf' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail337 "咨询标注用例没在册（§337 ⑦）"
+if ! go test -count=1 ./internal/engine/ -run 'TestBuildStockBlockKLineAsOf|TestConsultSupplementKLineAsOf' >"$G337C_LOG" 2>&1; then
+	fail337 "咨询标注行为腿红（§337 ⑦）：$(tail -3 "$G337C_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G337C_LOG"; then
+	fail337 "咨询标注用例没跑到（§337 ⑦）"
+fi
+
+# ⑧ 咨询展示格式：日K(截止 YYYY-MM-DD) + 旧锚仍在
+CNT337=$((CNT337 + 1))
+python3 - <<'PY' || fail337 "咨询展示格式/旧锚回归（§337 ⑧）"
+code = "\n".join(
+    l for l in open("internal/engine/consult.go", encoding="utf-8").read().splitlines()
+    if not l.lstrip().startswith("//")
+)
+assert "日K(截止 %s)" in code, "日K段没改成'日K(截止 %s)'展示格式"
+ctx = open("internal/engine/consult.go", encoding="utf-8").read()
+assert "实时抓取" in ctx and "严禁编造" in ctx, "buildConsultContext 旧锚被删"
+PY
+
+# ⑨ 数字审计回归（日期引用不被误抹）
+CNT337=$((CNT337 + 1))
+G337A_LOG="$(mktemp /tmp/gate337a-XXXXXX)"
+go test ./internal/engine/ -list 'TestAuditNumbersFiltersPercentTime|TestAuditNumbersFabricated' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail337 "数字审计用例没在册（§337 ⑨）"
+if ! go test -count=1 ./internal/engine/ -run 'TestAuditNumbersFiltersPercentTime|TestAuditNumbersFabricated' >"$G337A_LOG" 2>&1; then
+	fail337 "数字审计回归（§337 ⑨）：$(tail -3 "$G337A_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G337A_LOG"; then
+	fail337 "数字审计用例没跑到（§337 ⑨）"
+fi
+
+# ⑩ status 读数在册（字面量形态，无 status[ 变量）
+CNT337=$((CNT337 + 1))
+grep -qF '"kline_asof": klineAsOfReadout' internal/server/handlers_fix.go \
+	|| fail337 "status 未挂 kline_asof 读数（§337 ⑩）"
+grep -qF 'KLineFreshness()' internal/server/handlers_fix.go \
+	|| fail337 "status 未探测 KLineFreshness 接口（§337 ⑩）"
+
+# ⑪ status 读数行为腿 + 只读负锁
+CNT337=$((CNT337 + 1))
+G337S_LOG="$(mktemp /tmp/gate337s-XXXXXX)"
+go test ./internal/server/ -list 'TestKLineAsOfStatus|TestKLineFreshnessReadonly' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail337 "status 读数用例没在册（§337 ⑪）"
+if ! go test -count=1 ./internal/server/ -run 'TestKLineAsOfStatus|TestKLineFreshnessReadonly' >"$G337S_LOG" 2>&1; then
+	fail337 "status 读数行为腿红（§337 ⑪）：$(tail -3 "$G337S_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G337S_LOG"; then
+	fail337 "status 读数用例没跑到（§337 ⑪）"
+fi
+CNT337=$((CNT337 + 1))
+python3 - <<'PY' || fail337 "只读观测腿出现写动作（§337 ⑪）"
+import re
+src = open("internal/engine/kline_asof_readout.go", encoding="utf-8").read()
+m = re.search(r"func \(e \*Engine\) KLineFreshness\(\).*?\n\}\n", src, re.S)
+assert m, "找不到 KLineFreshness() 函数体"
+body = m.group(0)
+for bad in ("placeOrder", "HaltAll", "SetQMTConfigFor", "PlaceOrder"):
+    assert bad not in body, "只读观测腿里出现 %s" % bad
+PY
+
+# ⑫ 前端读数行 + UI 断言
+CNT337=$((CNT337 + 1))
+grep -qF 'data-testid="kline-asof"' web/src/pages/Quant.jsx \
+	|| fail337 "前端缺 kline-asof 读数行（§337 ⑫）"
+grep -qF '数据截止' web/src/__tests__/daily_review.test.jsx \
+	|| fail337 "前端 UI 断言缺数据截止锚（§337 ⑫）"
+
+[ "${B337_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §337 §KLINE-ASOF 锁通过（落日单点 + 复盘不冒充 + 咨询逐段标日期 + 只读三态读数，累计判定点 ${CNT337}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

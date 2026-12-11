@@ -22,12 +22,22 @@ import (
 var reviewTestLoc = time.FixedZone("CST", 8*3600)
 
 // makeBars 合成 n 根日线：base 起按 step 单调（可负=下跌），量能从 v0 起线性增长。
-func makeBars(n int, base, step, v0 float64) []data.KLine {
+// §KLINE-ASOF：可选 endDay（YYYY-MM-DD）把末根钉到指定交易日——落日校验要求日K末根与
+// runPositionReview 的 now 交易日一致，否则自动路径会正确地弃权（老测试不钉就会红）。
+func makeBars(n int, base, step, v0 float64, endDay ...string) []data.KLine {
 	out := make([]data.KLine, 0, n)
+	// 末根日期：显式给定优先；否则沿用历史默认 2026-09-01（仅供不触发落日校验的纯计算测试）。
+	lastDay := time.Date(2026, 9, 1, 0, 0, 0, 0, reviewTestLoc)
+	if len(endDay) > 0 && endDay[0] != "" {
+		if d, err := time.ParseInLocation("2006-01-02", endDay[0], reviewTestLoc); err == nil {
+			lastDay = d
+		}
+	}
 	for i := 0; i < n; i++ {
 		c := base + step*float64(i)
+		// 日期按自然日往前推，保证末根=lastDay（原实现的 i 是小时、末根仍 9-01，语义错误）。
 		out = append(out, data.KLine{
-			Date: time.Date(2026, 9, 1, i, 0, 0, 0, reviewTestLoc),
+			Date: lastDay.AddDate(0, 0, -(n - 1 - i)),
 			Open: c * 0.99, High: c * 1.01, Low: c * 0.98, Close: c,
 			Volume: v0 * (1 + 0.02*float64(i)),
 		})
@@ -118,9 +128,9 @@ func TestRunPositionReviewPipeline(t *testing.T) {
 	e := &Engine{userID: "u1", msgStore: store, signalStore: ss}
 	e.reviewDailyK = func(code string) ([]data.KLine, error) {
 		if code == "000001" {
-			return makeBars(60, 20, -0.2, 5e6), nil
+			return makeBars(60, 20, -0.2, 5e6, "2026-09-14"), nil
 		}
-		return makeBars(60, 1500, 3, 3e4), nil
+		return makeBars(60, 1500, 3, 3e4, "2026-09-14"), nil
 	}
 	e.reviewAsk = func(system, user string) (string, error) {
 		prompts++
@@ -208,7 +218,7 @@ func TestReviewPositionsIfDueRunsOnce(t *testing.T) {
 	ss := newSignalStore("")
 	ss.Upsert([]combat_agent.Signal{sig("600519", "贵州茅台")})
 	e := &Engine{userID: "u", msgStore: data.NewMessageStore(""), signalStore: ss, cfgMgr: config.NewManagerWithRules(&config.Rules{})}
-	e.reviewDailyK = func(string) ([]data.KLine, error) { return makeBars(60, 100, 1, 1e6), nil }
+	e.reviewDailyK = func(string) ([]data.KLine, error) { return makeBars(60, 100, 1, 1e6, "2026-09-14"), nil }
 	calls := 0
 	e.reviewAsk = func(string, string) (string, error) {
 		calls++
@@ -228,5 +238,71 @@ func TestReviewPositionsIfDueRunsOnce(t *testing.T) {
 	e.ReviewPositionsIfDue(now.Add(15 * time.Minute)) // 盘后休眠分支 15min 后再唤醒
 	if calls != 1 {
 		t.Errorf("同日二次唤醒应被守卫拦截: calls=%d", calls)
+	}
+}
+
+// TestReviewFactRequiresCurrentKLine §KLINE-ASOF：日K末根必须是期望交易日才能自动产复盘。
+// 盘后末根=上一交易日 ⇒ 自动弃权+回退守卫；手动 force 照产但正文标"非当日线"；
+// 盘中末根=上一交易日是正常的（当日K未收盘）⇒ 自动照常产。
+// English: auto review must abstain when the newest daily bar predates the expected day.
+func TestReviewFactRequiresCurrentKLine(t *testing.T) {
+	newE := func() *Engine {
+		ss := newSignalStore("")
+		ss.Upsert([]combat_agent.Signal{sig("600519", "贵州茅台")})
+		e := &Engine{userID: "u1", msgStore: data.NewMessageStore(""), signalStore: ss}
+		e.reviewDailyK = func(string) ([]data.KLine, error) {
+			return makeBars(60, 100, 1, 1e6, "2026-09-11"), nil // 末根=09-11
+		}
+		e.reviewAsk = func(string, string) (string, error) {
+			return "600519|中性|震荡整理，量能平稳。", nil
+		}
+		return e
+	}
+	afterClose := time.Date(2026, 9, 14, 15, 30, 0, 0, reviewTestLoc) // 周一盘后，期望 09-14
+	// ① 自动路径：T-1 日K ⇒ 弃权、守卫回退、错误含"日K未落"
+	e := newE()
+	n, err := e.runPositionReview(afterClose, false)
+	if n != 0 || err == nil || e.reviewGuardDay != "" || !strings.Contains(err.Error(), "日K未落") {
+		t.Fatalf("盘后T-1日K应自动弃权+回退守卫: n=%d err=%v guard=%q", n, err, e.reviewGuardDay)
+	}
+	// ② 手动 force：照常产出，Body 两日期栏都在且带"非当日线"
+	e2 := newE()
+	n2, err2 := e2.runPositionReview(afterClose, true)
+	if err2 != nil || n2 != 1 {
+		t.Fatalf("force 应照常产出: n=%d err=%v", n2, err2)
+	}
+	msgs := e2.msgStore.ListVisible("u1")
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Body, "数据截止：2026-09-11") ||
+		!strings.Contains(msgs[0].Body, "复盘生成：2026-09-14") ||
+		!strings.Contains(msgs[0].Body, "非当日线") {
+		t.Errorf("force 复盘 Body 应含双日期栏与非当日线标注: %s", msgs[0].Body)
+	}
+	// ③ 末根=当日 ⇒ 自动照常产、守卫置当日、两栏相同仍都写
+	e3 := newE()
+	e3.reviewDailyK = func(string) ([]data.KLine, error) {
+		return makeBars(60, 100, 1, 1e6, "2026-09-14"), nil
+	}
+	if n3, err3 := e3.runPositionReview(afterClose, false); err3 != nil || n3 != 1 || e3.reviewGuardDay != "2026-09-14" {
+		t.Fatalf("末根当日应自动产出: n=%d err=%v guard=%q", n3, err3, e3.reviewGuardDay)
+	}
+	// ④ 盘中 T-1 正常：末根 09-11、now=09-14 10:00 ⇒ 期望 09-11 ⇒ 自动照常产
+	e4 := newE()
+	intraday := time.Date(2026, 9, 14, 10, 0, 0, 0, reviewTestLoc)
+	if n4, err4 := e4.runPositionReview(intraday, false); err4 != nil || n4 != 1 {
+		t.Fatalf("盘中T-1日K属正常，应自动产出: n=%d err=%v", n4, err4)
+	}
+}
+
+// TestBuildReviewPromptUsesAsOf §KLINE-ASOF：复盘日与事实截止日两栏分家，相同也各写一次。
+func TestBuildReviewPromptUsesAsOf(t *testing.T) {
+	p := buildReviewPrompt([]string{"600519 贵州茅台｜现价100.00元"}, "2026-09-14", "2026-09-11")
+	for _, want := range []string{"复盘日期：2026-09-14", "量化事实截止：2026-09-11"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("提示词缺 %q：%s", want, p)
+		}
+	}
+	p2 := buildReviewPrompt([]string{"x"}, "2026-09-14", "2026-09-14")
+	if strings.Count(p2, "复盘日期：2026-09-14") != 1 || strings.Count(p2, "量化事实截止：2026-09-14") != 1 {
+		t.Errorf("两参相同时仍应各写一次：%s", p2)
 	}
 }

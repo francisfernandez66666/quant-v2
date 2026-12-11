@@ -235,6 +235,8 @@ export default function Quant() {
   const [riskGates, setRiskGates] = useState(null)
   // §CAP-CONSISTENCY（2026-12-11 ITEM-⑦）仓位帽三层一致性只读读数（与风控闸卡同源账号、同轮刷新）
   const [capConsistency, setCapConsistency] = useState(null)
+  // §KLINE-ASOF（2026-12-12）日K落日只读观测（复盘/咨询两路 expected/asof/stale/available），随流水轮次刷新
+  const [klineAsOf, setKlineAsOf] = useState(null)
   const [killBusy, setKillBusy] = useState(false)   // kill-switch 请求中
   const [settleBusy, setSettleBusy] = useState(false)
   const [settle, setSettle] = useState(null)        // 最近一次对账结果/历史
@@ -590,6 +592,14 @@ export default function Quant() {
       if (tradesGuard.isStale(token)) return
       if (c && Array.isArray(c.rows)) setCapConsistency(c)
     } catch (_) { /* 只读自检缺席：静默降级，不拖累其它卡片 */ }
+    // §KLINE-ASOF：日K落日只读观测。/api/status 是公开读面（authMiddleware），成员也可读；
+    // 与 cap 卡同属纯观测腿——失败只让本行缺席，绝不影响上面的流水/闸口读数（§OBS-GUARD）。
+    try {
+      const st = await api.fetchStatus()
+      if (pollingDeadRef.current) return
+      if (tradesGuard.isStale(token)) return
+      if (st && st.kline_asof && typeof st.kline_asof === 'object') setKlineAsOf(st.kline_asof)
+    } catch (_) { /* 只读观测缺席：静默降级 */ }
   }
 
   // §F9：向更早的成交翻一页（只在用户点「加载更早成交」时发，不参与 60s 轮询）。
@@ -2100,6 +2110,32 @@ export default function Quant() {
       {/* §CAP-CONSISTENCY（2026-12-11 ITEM-⑦）仓位帽三层一致性只读自检：与风控闸卡同账号、同轮刷新。
           只标明显矛盾、绝不自动改值——分层是设计（账号级可收紧、载体级可放宽）。 */}
       <CapConsistencyCard caps={capConsistency} />
+
+      {/* §KLINE-ASOF（2026-12-12）日K落日只读观测：复盘/咨询两路的数据截止日是否跟上期望交易日。
+          纯观测腿——滞后只如实显示，不拦单、不改数据；两腿都没跑过时整行不渲染。 */}
+      {klineAsOf && (klineAsOf.review || klineAsOf.consult) && (
+        <Card style={{ marginBottom: 14 }}>
+          <div data-testid="kline-asof" style={{ fontSize: 12, color: 'var(--app-text-1)' }}>
+            <b>日K口径（数据截止 vs 期望交易日）：</b>
+            {['review', 'consult'].map((leg) => {
+              const row = klineAsOf[leg]
+              if (!row) return null
+              const label = leg === 'review' ? '盘后复盘' : '股票咨询'
+              // 后端读数是 YYYYMMDD，展示统一 YYYY-MM-DD；空串不编造
+              const fmtDay = (d) => (typeof d === 'string' && /^\d{8}$/.test(d)
+                ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : '—')
+              return (
+                <span key={leg} style={{ marginLeft: 14 }}>
+                  {label}：{!row.available ? '未提供' : (
+                    <>截止 {fmtDay(row.asof)} / 期望 {fmtDay(row.expected)}
+                      {row.stale ? <b style={{ color: 'var(--td-warning-color)' }}>（滞后）</b> : '（当日）'}</>
+                  )}
+                </span>
+              )
+            })}
+          </div>
+        </Card>
+      )}
 
       {/* 交易流水与整体盈亏卡片：汇总指标 + 分战法盈亏表 + 成交流水表 */}
       <Card title="交易流水与整体盈亏" style={{ marginBottom: 14 }}>

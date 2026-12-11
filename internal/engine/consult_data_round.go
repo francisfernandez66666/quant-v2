@@ -247,6 +247,13 @@ func (e *Engine) consultSupplementKLine(code string) string {
 	if hi > 0 && lo > 0 {
 		sb.WriteString(fmt.Sprintf("；近%d日最高%.2f元 最低%.2f元", len(kl), hi, lo))
 	}
-	sb.WriteString("（日K口径，含最新一根）\n")
+	// §KLINE-ASOF（2026-12-12）：补数轮同样如实标截止日（YYYY-MM-DD 展示态），
+	// 不再写"含最新一根"——当日线未落时那根其实是上一交易日，不能冒充当日。
+	asOf := data.FormatKLineDay(data.KLineLastDate(kl))
+	sb.WriteString(fmt.Sprintf("（日K口径，截止 %s）", asOf))
+	if !data.KLineIsAsOf(kl, data.ExpectedKLineDay(e.nowTime())) {
+		sb.WriteString("（非当日线）")
+	}
+	sb.WriteString("\n")
 	return sb.String()
 }

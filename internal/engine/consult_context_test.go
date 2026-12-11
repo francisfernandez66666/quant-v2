@@ -137,3 +137,43 @@ func TestBuildStockBlockCacheHit(t *testing.T) {
 		t.Fatal("过期缓存必须失效重建")
 	}
 }
+
+// TestBuildStockBlockKLineAsOf §KLINE-ASOF：日K段标注真实截止日，不再写"最新一根"。
+// 复用 consult_datarich_test.go 的 dataRichBlockEngine（marketAPI 是具体类型，写不了假桩）。
+// English: consult data block labels the real as-of day instead of claiming "latest bar = today".
+func TestBuildStockBlockKLineAsOf(t *testing.T) {
+	// 2026-12-11 周五盘后（expected=20261211），注入日K末根 12-10 ⇒ 应标"非当日线"
+	e := dataRichBlockEngine(t, cstTime(2026, 12, 11, 16, 0), "2026-12-10")
+	block := e.buildStockBlockUncached("301068", "大地海洋")
+	if !strings.Contains(block, "日K(截止 2026-12-10") {
+		t.Errorf("日K段应标截止 2026-12-10：%s", block)
+	}
+	if !strings.Contains(block, "非当日线") {
+		t.Errorf("盘后日K落后应标非当日线：%s", block)
+	}
+	// 只禁"日K(最新一根"这个误导文案；"最新一根量"是量能描述，不是日K截止口径，属正常术语。
+	if strings.Contains(block, "日K(最新一根") {
+		t.Errorf("不得再写'日K(最新一根'误导：%s", block)
+	}
+	if strings.Contains(block, "20261210") {
+		t.Errorf("展示态应是 2026-12-10，不得出现无分隔 20261210：%s", block)
+	}
+	// 末根=当日 ⇒ 标截止当日、不带"非当日线"
+	e2 := dataRichBlockEngine(t, cstTime(2026, 12, 11, 16, 0), "2026-12-11")
+	block2 := e2.buildStockBlockUncached("301068", "大地海洋")
+	if !strings.Contains(block2, "日K(截止 2026-12-11") || strings.Contains(block2, "非当日线") {
+		t.Errorf("末根当日应标 2026-12-11 且不提非当日线：%s", block2)
+	}
+}
+
+// TestConsultSupplementKLineAsOf §KLINE-ASOF：补数轮标截止日，不再写"含最新一根"。
+func TestConsultSupplementKLineAsOf(t *testing.T) {
+	e := dataRichBlockEngine(t, cstTime(2026, 12, 11, 16, 0), "2026-12-10")
+	got := e.consultSupplementKLine("301068")
+	if !strings.Contains(got, "日K口径，截止 ") || strings.Contains(got, "含最新一根") {
+		t.Errorf("补数轮应标截止日、不写含最新一根：%s", got)
+	}
+	if !strings.Contains(got, "非当日线") || !strings.Contains(got, "2026-12-10") {
+		t.Errorf("补数轮应如实标滞后与截止日：%s", got)
+	}
+}

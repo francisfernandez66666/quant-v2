@@ -33,7 +33,7 @@ vi.mock('../api/index.js', async (orig) => {
       level: '复盘',
       direction: '中性',
       title: '收盘复盘·600519(贵州茅台)',
-      body: '测试复盘：均线纠缠、量能平稳。\n—— 量化事实 ——\n600519 ｜来源:持仓｜现价1275.16',
+      body: '数据截止：2026-09-14（复盘生成：2026-09-14 15:05:00）\n\n测试复盘：均线纠缠、量能平稳。\n—— 量化事实 ——\n600519 ｜来源:持仓｜现价1275.16',
       code: '600519',
       created_at: '2026-09-14 15:05:00',
     }]),
@@ -64,6 +64,13 @@ describe('§DAILY_REVIEW MsgCenter 复盘渲染', () => {
     await waitFor(() => expect(screen.getByText(/收盘复盘·600519/)).toBeInTheDocument())
     expect(screen.getByText('中性')).toBeInTheDocument()
     expect(screen.getByText(/量化事实/)).toBeInTheDocument()
+  })
+
+  it('§KLINE-ASOF：复盘正文首行显示数据截止日与复盘生成时刻（两栏分家）', async () => {
+    render(<MsgCenter />)
+    await waitFor(() => expect(screen.getByText(/数据截止：2026-09-14/)).toBeInTheDocument())
+    // 正文里的生成时刻也必须同屏可见，用户能自行核对数据是哪一天的
+    expect(screen.getByText(/复盘生成：2026-09-14 15:05:00/)).toBeInTheDocument()
   })
 
   it('存在"盘后复盘"筛选页签与"立即复盘"按钮，点击后调用 API', async () => {

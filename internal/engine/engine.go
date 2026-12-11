@@ -487,12 +487,19 @@ type Engine struct {
 	// English: §DAILY_REVIEW after-hours per-account LLM position review state. reviewGuardDay de-dupes
 	// one auto run per trading day; reviewRunning prevents auto/manual overlap; reviewDailyK/reviewAsk are
 	// injectable deps (default → marketAPI.GetSinaKLine / llmClient.Chat) so tests run fully offline.
-	reviewGuardDay   string                                    // 最近一次复盘交易日（YYYY-MM-DD，每日去重）
-	reviewRunning    bool                                      // 复盘执行中标志（防自动/手动并发）
-	reviewDailyK     func(code string) ([]data.KLine, error)   // 可注入日K源（nil→marketAPI.GetSinaKLine）
-	reviewAsk        func(system, user string) (string, error) // 可注入 LLM 调用（nil→llmClient.Chat）
-	reportTrimDone   map[string]string                         // FIX#15 report 账本减仓去重：code → 交易日（autoExitReportSells 半仓每日一次）
-	reportTrimDoneMu sync.Mutex                                // reportTrimDone 互斥（主循环独占写，SSE/HTTP 可能读，防御性）
+	reviewGuardDay string                                    // 最近一次复盘交易日（YYYY-MM-DD，每日去重）
+	reviewRunning  bool                                      // 复盘执行中标志（防自动/手动并发）
+	reviewDailyK   func(code string) ([]data.KLine, error)   // 可注入日K源（nil→marketAPI.GetSinaKLine）
+	reviewAsk      func(system, user string) (string, error) // 可注入 LLM 调用（nil→llmClient.Chat）
+	// §KLINE-ASOF（2026-12-12）：日K落日观测账（只读，不参与任何下单/风控判定）。
+	// 复盘腿与咨询腿各自在取到日K后写一次，GET /api/status 读快照；锁独立于 e.mu 避免读面阻塞主链。
+	klineAsOf struct {
+		mu      sync.Mutex
+		review  klineAsOfEntry
+		consult klineAsOfEntry
+	}
+	reportTrimDone   map[string]string // FIX#15 report 账本减仓去重：code → 交易日（autoExitReportSells 半仓每日一次）
+	reportTrimDoneMu sync.Mutex        // reportTrimDone 互斥（主循环独占写，SSE/HTTP 可能读，防御性）
 
 	// §SHORT-2 做空战法卖出标记：主循环命中持仓走弱的 sell 信号时记录（纯code → 标记），
 	// 近实时 pushRealAdvice 消费同交易日的标记生成实盘清仓级建议（Source=short_tactic），
