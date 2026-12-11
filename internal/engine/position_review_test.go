@@ -189,28 +189,32 @@ func TestRunPositionReviewPipeline(t *testing.T) {
 	}
 }
 
-// TestReviewPositionsIfDueGates 四道门：开关关闭/盘中/周末/每日一次。
+// TestReviewPositionsIfDueGates 四道门：开关关闭/盘中/周末/午间。
+//
+// §KLINE-ASOF 施工修正（2026-12-12）：桩日K末根必须钉成「该时刻的期望交易日」，
+// 否则某道门失效后会被落日校验先拦下（返回 error、走不到 boom），门控测试对门失效失去敏感性。
+// 盘中/午间/周末的期望日都是 20260911（盘中取上一交易日；周六回退周五），开关档无所谓。
 func TestReviewPositionsIfDueGates(t *testing.T) {
 	boom := func(system, user string) (string, error) { t.Error("门控拦截时不应调用 LLM"); return "", nil }
-	newE := func(cm *config.Manager) *Engine {
+	newE := func(cm *config.Manager, endDay string) *Engine {
 		ss := newSignalStore("")
 		ss.Upsert([]combat_agent.Signal{sig("600519", "贵州茅台")})
 		e := &Engine{userID: "u", msgStore: data.NewMessageStore(""), signalStore: ss, cfgMgr: cm}
-		e.reviewDailyK = func(string) ([]data.KLine, error) { return makeBars(60, 100, 1, 1e6), nil }
+		e.reviewDailyK = func(string) ([]data.KLine, error) { return makeBars(60, 100, 1, 1e6, endDay), nil }
 		e.reviewAsk = boom
 		return e
 	}
 	off := false
 	mOff := config.NewManagerWithRules(&config.Rules{})
 	mOff.Get().Runtime.ReviewEnabled = &off
-	// ① 开关关闭
-	newE(mOff).ReviewPositionsIfDue(time.Date(2026, 9, 14, 16, 0, 0, 0, reviewTestLoc))
-	// ② 盘中（10:00 交易时段）
-	newE(config.NewManagerWithRules(&config.Rules{})).ReviewPositionsIfDue(time.Date(2026, 9, 14, 10, 0, 0, 0, reviewTestLoc))
-	// ③ 收盘后但非交易日（周六 16:00）
-	newE(config.NewManagerWithRules(&config.Rules{})).ReviewPositionsIfDue(time.Date(2026, 9, 12, 16, 0, 0, 0, reviewTestLoc))
-	// ④ 午间休市时刻（12:00 非活跃但早于15点）
-	newE(config.NewManagerWithRules(&config.Rules{})).ReviewPositionsIfDue(time.Date(2026, 9, 14, 12, 0, 0, 0, reviewTestLoc))
+	// ① 开关关闭（16:00 盘后，期望 20260914）
+	newE(mOff, "2026-09-14").ReviewPositionsIfDue(time.Date(2026, 9, 14, 16, 0, 0, 0, reviewTestLoc))
+	// ② 盘中（10:00 交易时段，期望上一交易日 20260911）
+	newE(config.NewManagerWithRules(&config.Rules{}), "2026-09-11").ReviewPositionsIfDue(time.Date(2026, 9, 14, 10, 0, 0, 0, reviewTestLoc))
+	// ③ 收盘后但非交易日（周六 16:00，回退周五 20260911）
+	newE(config.NewManagerWithRules(&config.Rules{}), "2026-09-11").ReviewPositionsIfDue(time.Date(2026, 9, 12, 16, 0, 0, 0, reviewTestLoc))
+	// ④ 午间休市时刻（12:00 仍在 IsTradeTime 内、早于15点，期望上一交易日 20260911）
+	newE(config.NewManagerWithRules(&config.Rules{}), "2026-09-11").ReviewPositionsIfDue(time.Date(2026, 9, 14, 12, 0, 0, 0, reviewTestLoc))
 }
 
 // TestReviewPositionsIfDueRunsOnce 门全开时：交易日收盘后触发一次，reviewAsk 被调用且守卫置当日。

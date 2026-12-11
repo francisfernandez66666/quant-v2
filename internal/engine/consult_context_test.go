@@ -118,6 +118,14 @@ func TestAuditNumbersFiltersPercentTime(t *testing.T) {
 	if !strings.Contains(got, "振幅12%") {
 		t.Errorf("有出处的百分比应保留, got: %s", got)
 	}
+
+	// §KLINE-ASOF（2026-12-12）：日K截止日是数据块新增的日期口径，模型引用它必须原样保留、
+	// 不得被 auditNumbers 当成"无出处数字"抹成 [数据缺失]（否则"截止 2026-12-10"整段消失）。
+	dated := collectTrustedNumbers("日K(截止 2026-12-10): 振幅10.77% 收22.09元")
+	kept := auditNumbers("日K数据截止 2026-12-10，收22.09元。", dated)
+	if !strings.Contains(kept, "2026-12-10") {
+		t.Errorf("日K截止日期应原样保留（有出处），got: %s", kept)
+	}
 }
 
 // TestBuildStockBlockCacheHit §生产 20260916：数据上下文改默认注入后，同代码 60s 内

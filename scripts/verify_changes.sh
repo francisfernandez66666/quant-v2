@@ -39686,6 +39686,30 @@ grep -qF 'data-testid="kline-asof"' web/src/pages/Quant.jsx \
 grep -qF '数据截止' web/src/__tests__/daily_review.test.jsx \
 	|| fail337 "前端 UI 断言缺数据截止锚（§337 ⑫）"
 
+# ⑬ 同族日期口径：象限连接键与 obs 新鲜度必须同一基准（TradingDayDate，周末回退）
+CNT337=$((CNT337 + 1))
+python3 - <<'PY' || fail337 "象限连接键日期基准与观测新鲜度分叉（§337 ⑬）"
+import re
+src = open("internal/engine/engine.go", encoding="utf-8").read()
+m = re.search(r"func \(e \*Engine\) sectorQuadrantDeltaFor\(.*?\n\}\n", src, re.S)
+assert m, "找不到 sectorQuadrantDeltaFor 函数体"
+body = m.group(0)
+assert "sm.Lookup(code, data.TradingDayDate(now))" in body, \
+    "连接键没用 TradingDayDate（周末/节假日会按自然日查不到最后一次产出）"
+assert "sm.Lookup(code, cntime.DayCompactOf(now))" not in body, \
+    "连接键仍用自然日 DayCompactOf，与 obs 新鲜度基准分叉"
+PY
+CNT337=$((CNT337 + 1))
+G337SEC_LOG="$(mktemp /tmp/gate337sec-XXXXXX)"
+go test ./internal/engine/ -list 'TestSectorQuadrantDeltaReadsRealStore|TestSectorQuadrantObsFreshWindow' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail337 "象限日期口径用例没在册（§337 ⑬）"
+if ! go test -count=1 ./internal/engine/ -run 'TestSectorQuadrantDeltaReadsRealStore|TestSectorQuadrantObsFreshWindow' >"$G337SEC_LOG" 2>&1; then
+	fail337 "象限日期口径行为腿红（§337 ⑬）：$(tail -3 "$G337SEC_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G337SEC_LOG"; then
+	fail337 "象限日期口径用例没跑到（§337 ⑬）"
+fi
+
 [ "${B337_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §337 §KLINE-ASOF 锁通过（落日单点 + 复盘不冒充 + 咨询逐段标日期 + 只读三态读数，累计判定点 ${CNT337}）"
 echo ""

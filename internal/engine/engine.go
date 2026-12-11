@@ -8476,7 +8476,12 @@ func (e *Engine) sectorQuadrantDeltaFor(code string) (float64, bool) {
 		sm := e.sectorMap
 		e.mu.RUnlock()
 		if sm != nil {
-			if n, ok := sm.Lookup(code, cntime.DayCompactOf(now)); ok {
+			// §KLINE-ASOF 同族（2026-12-12）：日期基准必须与观测新鲜度**同一口径**（TradingDayDate，
+			// 周末/节假日回退到最近交易日）。此前这里用 cntime.DayCompactOf(now)（自然日不回退）：
+			// 周六运行时会按 12-12 去查只在 12-11 烘过的 sector_map ⇒ 查不到 ⇒ 板块因子对全体票
+			// 静默弃权，而读面只显示"没有板块读数"。生产者（pregen_sector_map_gz.py / 烘参脚本）
+			// 写的是自然日；交易日两者相等，周末/节假日只有 TradingDayDate 才能命中最后一次产出。
+			if n, ok := sm.Lookup(code, data.TradingDayDate(now)); ok {
 				name = n
 			}
 		}
