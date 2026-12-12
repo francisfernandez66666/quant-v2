@@ -37,6 +37,9 @@ import (
 // every other source returns an unparseable 200 so the source ledger records a real failure.
 type tierRoundTransport struct{ thsOK bool }
 
+// RoundTrip 实现 http.RoundTripper：同花顺按 thsOK 回一条合法快讯或整体失败，
+// 其余源一律回"200 + 不可解析载荷"——目的是让上游账本记到一次**真实失败**，
+// 而不是"这一源从没被取过"（后者会让降级链的判据空转）。
 func (m *tierRoundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if m.thsOK && strings.Contains(req.URL.Host, "10jqka") {
 		body := `{"code":"200","data":{"list":[{"title":"测试股发布业绩提示",` +

@@ -53,6 +53,8 @@ type tSigStamp struct {
 	At time.Time
 }
 
+// newTSigLedger 建一个空的信号消费账本（三张 map 都必须非 nil：读侧直接索引，
+// nil map 读不 panic 但写会 panic，构造期一次建好省掉每个写点的判空）。
 func newTSigLedger() *tSignalLedger {
 	return &tSignalLedger{latest: map[string]tSigStamp{}, byT: map[string]bool{}, byStrat: map[string]bool{}}
 }
@@ -129,6 +131,9 @@ func (e *Engine) tMarkTConsumed(signalID string) {
 	e.tSignals.mu.Unlock()
 }
 
+// tTConsumed 该 signal_id 是否已被 T 腿花掉（账本缺席 ⇒ false＝没花过，按可买处理）。
+//
+// 与 tMarkTConsumed 配对：一个 ID 只允许产生一条 T 买入腿，重复消费会被这里挡掉。
 func (e *Engine) tTConsumed(signalID string) bool {
 	if e.tSignals == nil {
 		return false
@@ -165,6 +170,9 @@ func (e *Engine) tActiveBuySignal(code string, since time.Time) (string, bool) {
 	return e.tFreshBuySignal(code, since)
 }
 
+// minuteKlineScope 分时链（分钟 K）的 registry scope（方案 §3.2 命名 scope 表）。
+const minuteKlineScope = "minute:kline"
+
 // tMinuteVWAP 分钟链复算的分时均线（Σ成交额/Σ成交量，当日 1 分钟根）。
 // 只作为主源的**校验腿**：两者不一致说明至少一个读数不可信，paper 侧据此本轮不开腿；
 // 分钟链自己取不到时只降级、不拦（它不该成为日内操作的新单点依赖）。
@@ -177,7 +185,7 @@ func (e *Engine) tMinuteVWAP(code string) (float64, bool) {
 		return 0, false
 	}
 	// §ADAPTIVE-THROTTLE：分时链健康时缩短缓存（Fast 档），被限流时拉长。
-	ttl := e.throttleRegistry().TTL("minute:kline", tMinuteTTLOf, 3*tMinuteTTLOf, 6*tMinuteTTLOf)
+	ttl := e.throttleRegistry().TTL(minuteKlineScope, tMinuteTTLOf, 3*tMinuteTTLOf, 6*tMinuteTTLOf)
 	return cache.fetch(dc, code, time.Now(), ttl)
 }
 
@@ -187,6 +195,8 @@ type tMinuteCache struct {
 	m  map[string]tMinuteEntry
 }
 
+// newTMinuteCache 建分时均线缓存（map 非 nil，写点不必判空）。
+// TTL 不在构造期定：它由调用方按 registry 档位逐次传入（Fast/Slow/Floor 各不相同）。
 func newTMinuteCache() *tMinuteCache {
 	return &tMinuteCache{m: map[string]tMinuteEntry{}}
 }
@@ -197,6 +207,15 @@ func (c *tMinuteCache) fetch(dc *data.DataCoordinator, code string, now time.Tim
 		return e.v, e.v > 0
 	}
 	bars, err := dc.GetMinuteKLine(code, 1, 240)
+	// §ADAPTIVE-THROTTLE：观测点只认**传输层成败**，不认"根数够不够"。
+	// 早盘 09:31 只有两三根分钟线是正常形态，把它算失败会让分时腿在每个交易日开盘
+	// 被判一次"上游故障"（三次就降 Slow，缓存从 60s 拉到 180s，恰好把开盘最需要的
+	// 分时读数拖慢）。所以 err!=nil ⇒ 故障；err==nil ⇒ 健康（无论根数）。
+	if err != nil {
+		data.Throttle().Observe(minuteKlineScope, data.Outcome{Fail: true})
+	} else {
+		data.Throttle().Observe(minuteKlineScope, data.Outcome{OK: true})
+	}
 	if err != nil || len(bars) < 5 {
 		// 根数不足（早盘/停牌/新上市）也缓存，避免每 60 秒重试打爆上游；值 0 会被读成"不可得"。
 		c.m[code] = tMinuteEntry{v: 0, at: now}

@@ -5055,6 +5055,11 @@ var (
 	legacySizingBridgeDay = map[string]string{}
 )
 
+// logLegacySizingBridge 记一行"旧 position 字段被桥接成 sizing 上限"的日级证据。
+//
+// 只在 legacy>1（百分数写法）时记，且**每个账号每天至多一行**：这条日志的读者是运维，
+// 目的是让人知道"你写的 30 被当成 30% 归一成了 0.30"，而不是让人在 5 秒轮询里刷屏。
+// 归一化本身由调用方完成，本函数不改任何配置。
 func logLegacySizingBridge(userID string, legacy, normalized float64) {
 	if legacy <= 1 {
 		return

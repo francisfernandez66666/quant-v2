@@ -345,8 +345,28 @@ func defaultHTTPClient() *http.Client {
 	return &http.Client{Timeout: 10 * time.Second}
 }
 
+// sinaFuturesScope 新浪期货/外盘腿的 registry scope（方案 §3.2 命名 scope 表：`sina:futures`）。
+// 日K缓存（`dailyCacheTTL`）与报价轮询打的是同一个上游主机，因此共用一格健康状态。
+const sinaFuturesScope = "sina:futures"
+
+// observeSinaFutures 把一次真实 HTTP 的成败喂进节流表。
+//
+// 只由 `Quote` 调用，**刻意不由 `Daily` 调用**：`Daily` 有 10 分钟缓存，缓存命中根本没有
+// 打到上游，把它记成"健康"会让 okStreak 靠缓存刷满、Fast 档凭空出现。`Quote` 是 15s 轮询的
+// 无缓存腿，它的成败才是这个上游的真实信号。
+func observeSinaFutures(err error) {
+	if err != nil {
+		data.Throttle().Observe(sinaFuturesScope, data.Outcome{Fail: true})
+		return
+	}
+	data.Throttle().Observe(sinaFuturesScope, data.Outcome{OK: true})
+}
+
 // Quote 实现 Provider：一次请求取 nf_AU0 + hf_XAU 两行，按 symbol 返回对应 Quote。
-func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (Quote, error) {
+// 具名返回 + defer 观测：这条腿有 6 个错误出口，逐个加 Observe 迟早漏一个
+// （漏掉的出口会被读成"健康"，与 §338 ⑤「观测点紧贴成败判定」反向）。
+func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (q Quote, err error) {
+	defer func() { observeSinaFutures(err) }()
 	client := p.HTTPClient
 	if client == nil {
 		// §GOLD-LINKAGE 数据源口径：独立 client + 10s 超时（同 data.NewMarketAPI/NewTHSClient），

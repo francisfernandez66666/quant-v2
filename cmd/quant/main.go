@@ -530,6 +530,11 @@ func run() int {
 	// 这条启动日志是"功能如预期上线"的现场答案（与 §SWITCH 同一纪律：缺键＝开要说出来）。
 	data.Throttle().SetEnabled(rt.AdaptiveThrottleOn())
 	data.Throttle().SetFastFactor(rt.AdaptiveThrottleFastFactorEffective())
+	// §ADAPTIVE-THROTTLE §12.5 收口：把四条新闻腿的**真实出厂配额**登记进 registry
+	// （CLS 3/5、Sina 30/60、EM 3/5、THS 8/12，取值从 limiter 自身派生）。
+	// 不登记时它们的 base_rate 会统一落到 data 包默认 3/5，读数把一条 30/s 的腿报成 3/s；
+	// 登记只改读数与 minRate 基准，**不改任何实际速率/并发**（令牌桶的 rate 没有生产写口）。
+	data.ConfigureNewsScopes()
 	log.Printf("[main] §ADAPTIVE-THROTTLE 上游自适应节流 %s，Fast 档幅度=%.2f（Normal 档 TTL 与今日逐字节相同；"+
 		"冷却按 upstream×endpoint 隔离，不碰下单/风控/熔断）",
 		yesNo(rt.AdaptiveThrottleOn()), rt.AdaptiveThrottleFastFactorEffective())

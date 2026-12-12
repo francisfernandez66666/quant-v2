@@ -68,6 +68,7 @@ type tVolCache struct {
 	m  map[string]tVolEntry
 }
 
+// newTVolCache 建量比缓存（map 非 nil）。
 func newTVolCache() *tVolCache { return &tVolCache{m: map[string]tVolEntry{}} }
 
 // get 命中返回 (值, 成功与否, true)；未命中返回 (0,false,false)。
@@ -89,6 +90,11 @@ func (c *tVolCache) get(code, day string, now time.Time, okTTL time.Duration) (f
 	return e.v, e.ok, true
 }
 
+// put 写一条缓存（成功/失败都写，ok 标记区分）。
+//
+// 失败也写是刻意的：量比读不到时上游多半在抖，不缓存会让同一票在 5s 循环里被反复重试，
+// 把一次抖动放大成持续压力。失败项走 `tVolRatioTTLErr` 这个**固定**负缓存期，不参与加速
+// （否则"惩罚"会被自己的 TTL 缩短，越失败越快重试）。
 func (c *tVolCache) put(code, day string, now time.Time, v float64, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -40103,21 +40103,21 @@ grep -qF 'riskBreakRateTTL = 60 * time.Second' internal/engine/engine.go \
 grep -qF 'riskDailyRefreshEvery = 5 * time.Minute' internal/engine/engine.go \
 	|| fail338 "冻结常量 riskDailyRefreshEvery 被改（§338 ⑱）"
 
-# ⑲ 用例在册且真跑（三个包各一遍；-list 与 -run 同一窗口）
+# ⑲ 用例在册且真跑（四个包各一遍；-list 与 -run 同一窗口）
 CNT338=$((CNT338 + 1))
 G338L1_LOG="$(mktemp /tmp/gate338l1-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottle|TestNews' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+go test ./internal/data/ -list 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
 	|| fail338 "data 节流用例不在册（§338 ⑲）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottle|TestNews' >"$G338L1_LOG" 2>&1; then
+if ! go test -count=1 ./internal/data/ -run 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes' >"$G338L1_LOG" 2>&1; then
 	fail338 "data 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L1_LOG" | tr '\n' ' ')"
 fi
 if grep -q 'no tests to run' "$G338L1_LOG"; then
 	fail338 "data 节流用例没跑到（§338 ⑲）"
 fi
 G338L2_LOG="$(mktemp /tmp/gate338l2-XXXXXX)"
-go test ./internal/engine/ -list 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+go test ./internal/engine/ -list 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover|TestConsultBlockTTL|TestMinuteKlineTTL|TestThrottleWiringScopes' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
 	|| fail338 "engine 节流用例不在册（§338 ⑲）"
-if ! go test -count=1 ./internal/engine/ -run 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' >"$G338L2_LOG" 2>&1; then
+if ! go test -count=1 ./internal/engine/ -run 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover|TestConsultBlockTTL|TestMinuteKlineTTL|TestThrottleWiringScopes' >"$G338L2_LOG" 2>&1; then
 	fail338 "engine 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L2_LOG" | tr '\n' ' ')"
 fi
 if grep -q 'no tests to run' "$G338L2_LOG"; then
@@ -40132,6 +40132,15 @@ fi
 if grep -q 'no tests to run' "$G338L3_LOG"; then
 	fail338 "server 节流用例没跑到（§338 ⑲）"
 fi
+G338L4_LOG="$(mktemp /tmp/gate338l4-XXXXXX)"
+go test ./internal/goldsignal/ -list 'TestSinaFuturesQuote' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "goldsignal 节流用例不在册（§338 ⑲）"
+if ! go test -count=1 ./internal/goldsignal/ -run 'TestSinaFuturesQuote' >"$G338L4_LOG" 2>&1; then
+	fail338 "goldsignal 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L4_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338L4_LOG"; then
+	fail338 "goldsignal 节流用例没跑到（§338 ⑲）"
+fi
 
 # ⑳ 文档三处同步：方案 §12 + AGENTS 段 + PROGRESS 同日条
 CNT338=$((CNT338 + 1))
@@ -40143,8 +40152,95 @@ grep -qF '§ADAPTIVE-THROTTLE' AGENTS.md \
 grep -qF 'ADAPTIVE-THROTTLE' docs/PROGRESS.md \
 	|| fail338 "PROGRESS.md 缺同日条（§338 ⑳）"
 
+# ㉑ 每个 TTL scope 都必须有 Observe 喂入（否则 TTL 恒返 normal，提速是死的）
+#
+# 这条锁是 2026-12-12 收尾轮补的，起因是现场审计发现的真缺陷：`quote:feed` /
+# `consult:quote` / `minute:kline` / `sina:futures` 四条腿都调了 `TTL(...)`，却**没有任何
+# 一处 `Observe` 喂它们**。而 `TTL` 对"从未观测过"的 scope 恒返 normal（不建状态）⇒
+# 这四条腿的 Fast 档永远不会发生，方案 §3.6.3 说"对云端最有感"的行情提速一直是死的。
+# 当时 20 个判定点全绿也抓不到，因为 ⑩ 用的是用例里自建的 scope，与生产接线无关。
+#
+# 判据：把生产代码里所有 `TTL("<字面量>", …)` 的 scope 收齐，逐个要求
+# ① 同值字面量出现在某处 `Observe("…"` 里，或 ② 它有一个具名常量且该常量被 `Observe(NAME`
+# 用到。两条都不满足即红——"只有 TTL 没有喂入"是静默失效，比报错更难发现。
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "有 TTL scope 没有任何 Observe 喂入（提速是死的）（§338 ㉑）"
+import glob
+import re
+
+# 本地库腿豁免：数据来自本机 SQLite（daily 表 / 20 日均量），没有"上游健康"这个信号，
+# 缩短 TTL 只是多读一次本地库，不会带来任何新鲜度收益。它们的 TTL 调用保留着，
+# 将来若接入上游观测即可零改动生效。
+LOCAL_ONLY = {"db:daybars", "db:tvol"}
+
+srcs = {}
+for path in glob.glob("internal/**/*.go", recursive=True):
+    if path.endswith("_test.go"):
+        continue
+    srcs[path] = open(path, encoding="utf-8").read()
+
+# scope 值 -> 具名常量名（`const x = "v"`、const 块里的 `x = "v"` 两种形态都认）
+const_of = {}
+for src in srcs.values():
+    for m in re.finditer(r'^\s*(?:const\s+)?([A-Za-z_]\w*)\s*=\s*"([^"]+)"', src, re.M):
+        const_of.setdefault(m.group(2), set()).add(m.group(1))
+
+# TTL 的第一个实参可能是字面量，也可能是具名常量——两种都要解析出"值"，
+# 否则把 scope 抽成常量之后这条锁会自动变成"无 scope 可查"的空转（本锁首跑即踩）。
+# `(?<![A-Za-z_])` 是必要的：裸 `TTL\(` 会匹配到 `cacheTTL(`/`flowCacheTTL(` 的尾巴。
+ttl_scopes = set()
+dynamic = []
+for path, src in srcs.items():
+    for m in re.finditer(r'(?<![A-Za-z_])TTL\(\s*(?:"([^"]+)"|([A-Za-z_]\w*))', src):
+        if m.group(1):
+            ttl_scopes.add(m.group(1))
+            continue
+        name = m.group(2)
+        vals = {v for v, names in const_of.items() if name in names}
+        if len(vals) == 1:
+            ttl_scopes.update(vals)
+        else:
+            # 形参 / 循环变量（`TTL(s, …)`、方法定义里的 `scope string`）：静态解析不出值，
+            # 这类调用由"同文件里的 scope 常量"覆盖，这里跳过而不是判红（判红会让锁依赖写法）。
+            dynamic.append("%s:%s" % (path, name))
+
+# 分母自检：解析出的 scope 少于 3 个 ⇒ 正则与代码格式脱节，这条锁已经在空转。
+assert len(ttl_scopes) >= 3, "只解析出 %d 个 TTL scope（期望 ≥3）：锁与代码格式脱节，判据空转" % len(ttl_scopes)
+
+observed = "\n".join(srcs.values())
+code_lines = observed.splitlines()
+
+
+def feeds_ok(scope, names):
+    """该 scope 有没有一条"成功观测"喂入。
+
+    只认带 `OK: true` 的 `Observe(...)` 行——这条收紧是塞雷验出来的：只要求"有 Observe"
+    时，把 quote:feed 的成功观测删掉、只留失败观测，锁照样绿；而只喂失败的腿永远不会
+    进 Fast（okStreak 不涨），反而会被失败推进 Slow/Floor，比不接还糟。
+    新闻四腿例外：它们的成功/失败分类在 `observeNewsBody` 这个单点里（参数是 scope 变量），
+    所以调用 `observeNewsBody(<scope>, ...)` 也算喂入。
+    """
+    keys = [scope] + sorted(names)
+    for line in code_lines:
+        if not any(k in line for k in keys):
+            continue
+        if "Observe(" in line and "OK: true" in line:
+            return True
+        if "observeNewsBody(" in line:
+            return True
+    return False
+
+
+missing = []
+for scope in sorted(ttl_scopes - LOCAL_ONLY):
+    names = const_of.get(scope, set())
+    if not feeds_ok(scope, names):
+        missing.append("%s（常量=%s）" % (scope, ",".join(sorted(names)) or "无"))
+assert not missing, ("以下 scope 只被问 TTL、从未被喂过成功观测，Fast 档永远不会发生: %s" % missing)
+PY
+
 [ "${B338_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §338 §ADAPTIVE-THROTTLE 锁通过（scope 单点 + 双向 AIMD + Retry-After 遵守 + 健康提速 + 只读读数，累计判定点 ${CNT338}）"
+echo "ok - §338 §ADAPTIVE-THROTTLE 锁通过（scope 单点 + 双向 AIMD + Retry-After 遵守 + 健康提速 + 只读读数 + TTL 必有观测喂入，累计判定点 ${CNT338}）"
 echo ""
 
 echo "==> 全部通过"

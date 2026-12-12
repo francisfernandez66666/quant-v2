@@ -37,6 +37,36 @@ const (
 // newsProbeScopes 是参与新闻探测节拍计算的全部 scope（清单只此一处）。
 var newsProbeScopes = []string{newsScopeTHS, newsScopeCLS, newsScopeSina, newsScopeEM}
 
+// ConfigureNewsScopes 把四条新闻腿**真实在用的**出厂配额登记进 registry。
+//
+// 为什么必须显式登记（方案 §12.5 遗留项收口）：`Configure` 缺省零调用时，四条腿的
+// `base_rate/base_burst` 会统一落到 data 包的默认档案 3/5，而它们实际用的是
+// CLSLimiter 3/5、SinaLimiter 30/60、EastMoneyLimiter 3/5、THSLimiter 8/12。
+// 读数于是把一条 30/s 的腿报成 3/s——`rate == base_rate` 这个"健康"判据还在，
+// 但两边同时错到同一个值，运维照着读数判断配额余量就会判错。
+//
+// 取值**从 limiter 自己派生**（`Rate()`/`Burst()`），不写第二份字面量：将来调 SinaLimiter
+// 的出厂值，这里自动跟随；写死的话两份数迟早漂开。
+// 并发槽沿用 `throttleBaseConc`（＝今天的缺省，不改变任何实际并发上限）——按腿逐个定
+// conc 属于"并发策略"决策，不在本次收口范围内（改动会真实影响新闻抓取的并发度）。
+func ConfigureNewsScopes() {
+	reg := Throttle()
+	for _, leg := range []struct {
+		scope   string
+		limiter *RateLimiter
+	}{
+		{newsScopeCLS, CLSLimiter},
+		{newsScopeSina, SinaLimiter},
+		{newsScopeEM, EastMoneyLimiter},
+		{newsScopeTHS, THSLimiter},
+	} {
+		if leg.limiter == nil {
+			continue
+		}
+		reg.Configure(leg.scope, leg.limiter.Rate(), leg.limiter.Burst(), throttleBaseConc)
+	}
+}
+
 // NewsProbeInterval 返回新闻探测的当前间隔：取四条新闻腿里**最慢**的那一个。
 //
 // 任一条上游在降速/地板档，整体就跟着放慢（宁可慢一轮，也不去打正在拒绝我们的上游）；

@@ -3416,6 +3416,12 @@ func (s *Server) sseTicketMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// handleFixSSE 消息中心 SSE 长连接入口（/api/fix/sse）。
+//
+// 身份两道：正常路径由 sseTicketMiddleware 把 userID 塞进 context；直调（测试/旧注册形态）
+// 时在这里兜底解析，保证"注册层有门槛"与"handler 自己不裸奔"同时成立——只靠中间件的话，
+// 任何绕过注册表的调用都会变成无鉴权的长连接。
+// 拿不到身份一律 401 直接返回，绝不下发事件流（空流会让前端以为"连上了但没消息"）。
 func (s *Server) handleFixSSE(w http.ResponseWriter, r *http.Request) {
 	// §P2-1：正常路径由 sseTicketMiddleware 注入；直调（测试/旧注册形态）时在此兜底解析，
 	// 保证"注册层有门槛"与"handler 自身也不会裸奔"两件事同时成立。

@@ -590,10 +590,14 @@ func (e *Engine) buildConsultContext(userMsg string) string {
 // 上游健康时进 Fast 档、被限流时进 Slow/Floor 档，缓存期跟着变。
 const consultBlockCacheTTL = 60 * time.Second
 
+// consultQuoteScope 咨询数据块行情腿的 registry scope（方案 §3.2 命名 scope 表）。
+// 与资金流的 em:flow 分开记：咨询打的是"单票实时报价+资金流"链，健康与否跟大盘资金流不是同一件事。
+const consultQuoteScope = "consult:quote"
+
 // consultBlockTTL 当前咨询数据块缓存时长（registry 优先；未观测过该 scope 时恒为常量原值）。
 // English: registry-first TTL for the consult quote block cache.
 func (e *Engine) consultBlockTTL() time.Duration {
-	return e.throttleRegistry().TTL("consult:quote", consultBlockCacheTTL, 3*consultBlockCacheTTL, 6*consultBlockCacheTTL)
+	return e.throttleRegistry().TTL(consultQuoteScope, consultBlockCacheTTL, 3*consultBlockCacheTTL, 6*consultBlockCacheTTL)
 }
 
 // consultBlockEntry 单股数据块缓存项。
@@ -758,8 +762,14 @@ func (e *Engine) buildStockBlockUncached(code, name string) string {
 		} else {
 			b.WriteString("主力净流入: 数据源未返回（无法获取该字段，请勿编造）\n")
 		}
+		// §ADAPTIVE-THROTTLE：这一支是"真的拿到了实时报价"，与上面 refPrice 的赋值同一判据——
+		// 喂一次成功观测，连续 20 次后咨询数据块缓存 60s→30s（更勤地刷新单票行情）。
+		e.throttleRegistry().Observe(consultQuoteScope, data.Outcome{OK: true})
 	} else {
 		b.WriteString("实时行情获取失败。\n")
+		// 失败同样要紧贴判据：连续 3 次失败降 Slow（缓存 180s），别让一个正在限流的源
+		// 被"每 60 秒重试一次"持续顶着打（这一支此前没有任何观测，提速/降速都不会发生）。
+		e.throttleRegistry().Observe(consultQuoteScope, data.Outcome{Fail: true})
 	}
 
 	// 所属行业（东财 f127）§修复 SECTOR-CTX(20260920)：此前数据块完全不含行业/板块字段，

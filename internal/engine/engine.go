@@ -1607,6 +1607,11 @@ func (e *Engine) warmPaperIndustries(emit, exit []combat_agent.Signal, pe *paper
 	e.marketAPI.WarmIndustryCache(codes)
 }
 
+// paperSignals 把本轮买入/卖出信号交给纸面撮合器（paper）记账。
+//
+// 两条边界：① 撮合回调与 paper 实例在**锁内取、锁外调**（回调里会再回锁引擎，锁内调会自锁）；
+// ② 统一卖出闸（sellMode=on）在交给 paper 之前先过一遍 `unifiedSellGateSigs`，
+// 保证"纸面成交"与"实盘下单"看到的是同一份卖出裁决，不会一个放行一个拦截。
 func (e *Engine) paperSignals(emit []combat_agent.Signal, exit []combat_agent.Signal, quotes map[string]*data.StockInfo, sellMode string) {
 	e.mu.RLock()
 	dispatch := e.paperOnSignals
@@ -1839,6 +1844,11 @@ func (e *Engine) sideStyleWeight(sig combat_agent.Signal, now time.Time) float64
 	return signalctl.CombineSideWeight(1, weight)
 }
 
+// annotateSideWeights 给**买入**信号挂"方向风格权重"（SideWeight）。
+//
+// 只挂 buy 且非做空的信号：卖出裁决走的是另一条路径（judgeSellPositions），在那里算权重
+// 等于让同一个字段被两套判据写。策略关掉（sidePolicyEnabled=false）时整段不动，
+// 信号上的 SideWeight 保持零值 ⇒ 下游按 1.0 处理，与引入本特性之前逐字节一致。
 func (e *Engine) annotateSideWeights(sigs []combat_agent.Signal, now time.Time) {
 	if !e.sidePolicyEnabled() {
 		return
@@ -2136,6 +2146,11 @@ type dynBudgetCtx struct {
 // hasSplit 是否带了有效拆分读数。
 func (c dynBudgetCtx) hasSplit() bool { return c.MarketScale > 0 && c.StockScale > 0 }
 
+// targetMultiplier 14:00 之后的目标仓位乘子（只抬不压）。
+//
+// 14:00 后的"中性化"只对**压低**方向生效：bear 的 TM<1 放回 1.0（恢复原意），
+// bull 的 TM>1 保留（"牛市就是可以顶穿 14:00 的中性化"）。写成恒 1.0 会让牛市在 14:00
+// 反而少配 15%，方向与 owner 2026-12-02 的二次裁决相反。
 func (c dynBudgetCtx) targetMultiplier() float64 {
 	// 14:00 后侧策略不再缩放目标——**只抬不压**（owner 2026-12-02 二次裁决）：
 	// bear 的 TM<1 放回 1.0（原意），bull 的 TM>1 **保留**（"牛市就是可以顶穿 14:00 的
@@ -2275,6 +2290,13 @@ type dynBuyReadout struct {
 	KellyFactor   float64
 }
 
+// dynamicBuyQty 算一笔买入的最终股数，并把每一项乘子的读数一并带出。
+//
+// 返回值第二项是"读数"而不是错误：缺关键读数时本函数仍返回股数（按保守口径），
+// 由调用方决定是下单还是弃权——把"算不出"与"算出 0"混在一个 int 里，
+// 事后审计就分不清"没买是因为判据缺"还是"没买是因为算出来就是 0"。
+// 所有乘子（凯利/板块/方向/预算）的入参来自 ctx，本函数不再自己取数：取数在锁外做完，
+// 这里只做纯计算，保证同一份 ctx 重算两次结果一致（撮合与审计用同一把尺）。
 func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64, sizingCfg config.SizingConfig, ctrl *trading.Controller, ctx dynBudgetCtx) (int, *dynBuyReadout) {
 	out := &dynBuyReadout{At: time.Now(), MissingKeyInput: ctx.MissingKeyInput, MissingKeyDims: ctx.MissingKeyDims}
 	// §SECTOR-FACTOR P2：把只读标量从 ctx 搬入本笔读数（供 persistDynBuyDecision 拼 reason）。
@@ -4527,6 +4549,11 @@ func filterSignalsByBoard(signals []combat_agent.Signal, bf config.BoardFilterCo
 	return out
 }
 
+// syncMessages 把本轮信号写进消息中心并推 SSE（交易提醒 surface）。
+//
+// 写之前先过账号级板块过滤（科创/创业/北交所三开关，口径与前端 utils/boardFilter.js 同一份）：
+// 关掉的板块不该在消息中心出现，否则"我明明关了创业板"会被一条提醒打脸。
+// msgStore 缺席（最小装配/测试）时整段跳过——消息不是交易链路的前置，缺它不许拦撮合。
 func (e *Engine) syncMessages(bull, bear, alertSignals []combat_agent.Signal, sr *strategy_engine.StrategyResult, quotes map[string]*data.StockInfo) {
 	if e.msgStore == nil {
 		return

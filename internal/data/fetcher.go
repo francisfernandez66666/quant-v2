@@ -302,9 +302,20 @@ func (f *Fetcher) SetRefreshInterval(d time.Duration) {
 	f.mu.Unlock()
 }
 
+// quoteFeedScope 行情采集节拍的 registry scope（方案 §3.2 命名 scope 表：`quote:feed`）。
+//
+// 单点常量而不是两处字面量：`interval()` 拿它问 TTL、`fetch()` 拿它喂 Observe，
+// 两处一旦拼法不同，就会出现"按 A 格加速、往 B 格记健康"的静默失效——
+// 读数是 Normal 而节拍已经变了，或反过来（§INDEX-BLIND 的 #index 事故同形）。
+const quoteFeedScope = "quote:feed"
+
 // interval 返回本轮应使用的采集间隔。
-// §ADAPTIVE-THROTTLE：档位由 throttle registry 的 "quote:feed" 一格决定——
+// §ADAPTIVE-THROTTLE：档位由 throttle registry 的 quoteFeedScope 一格决定——
 // Normal 档恒为 base（＝今天的 5s，零回归）；Fast 档 ×0.5（夹下界 1s）；Slow/Floor 拉长。
+//
+// 注意：`TTL` 对**从未被观测过**的 scope 恒返 normal（不建状态），所以这一格必须由
+// `fetch()` 的成败观测喂出来；只有 TTL 调用、没有 Observe 喂入时，提速是死的
+// （门禁 §338 ㉑ 用负锁盯住"每个 TTL scope 都得有 Observe"）。
 // English: registry-first poll interval for the quote feed; Normal equals today's cadence.
 func (f *Fetcher) interval() time.Duration {
 	f.mu.RLock()
@@ -313,7 +324,7 @@ func (f *Fetcher) interval() time.Duration {
 	if base <= 0 {
 		base = 5 * time.Second
 	}
-	return Throttle().TTL("quote:feed", base, 2*base, 4*base)
+	return Throttle().TTL(quoteFeedScope, base, 2*base, 4*base)
 }
 
 // FetchOnce 执行一次数据获取（非交易时段用）。
@@ -572,6 +583,10 @@ func (f *Fetcher) fetch() {
 	// the §WS-C stale-quote gate).
 	if len(all) > 0 && len(snapshot.Stocks) == 0 {
 		log.Printf("[fetcher] §M2 本轮行情全源失败 (0/%d 只)，保留上一份快照、不刷新 lastOK", len(all))
+		// §ADAPTIVE-THROTTLE：整轮全源失败是这条腿唯一的"故障"信号——喂给 quoteFeedScope，
+		// 连续 3 轮降 Slow（间隔 ×2）、5 轮降 Floor（×4），避免对着正在拒绝我们的上游继续 5s 硬打。
+		// 只记一次、不按"每股失败"记：一只票的失败是选股问题，全源全败才是上游问题。
+		Throttle().Observe(quoteFeedScope, Outcome{Fail: true})
 		f.checkStaleAlert()
 		return
 	}
@@ -592,6 +607,11 @@ func (f *Fetcher) fetch() {
 	f.snapshot = snapshot
 	f.mu.Unlock()
 	f.lastOK.Store(time.Now().Unix())
+	// §ADAPTIVE-THROTTLE：本轮取到了行情（至少一股）⇒ 这条腿健康，喂一次成功观测。
+	// 连续 20 轮成功即进 Fast 档，采集间隔 5s→2.5s（夹下界 1s）——这是本批"提速"在云端
+	// 最直观的一处读数（`/api/status.quote_age_sec` 会跟着降）。观测点与 lastOK 同一行位置：
+	// 两者都是"这一轮真的拿到了外部数据"的判据，放在一起才不会一个说健康一个说没拿到。
+	Throttle().Observe(quoteFeedScope, Outcome{OK: true})
 	f.emitSink(snapshot)
 	f.persistSnapshotMaybe(snapshot)
 	// 成功轮 lastOK 刚刷新，Staleness≈0，无需陈旧告警（全败分支才需要）。
