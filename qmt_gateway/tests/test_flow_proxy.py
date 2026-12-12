@@ -358,5 +358,104 @@ class TestUpstreamRetry(unittest.TestCase):
                              (0.5, 2.5))
 
 
+class TestUpstreamQuotaPassthrough(unittest.TestCase):
+    """§ADAPTIVE-THROTTLE（方案 §5.4 下一批落地，2026-12-12）：429/503 限流头透传。
+
+    四条判据（每条都对应一处现场风险）：
+      1. Retry-After 两种形态（delta-seconds / HTTP-date）折成非负毫秒，非法/过去/负数一律 0；
+      2. 429/503 打**独立日志行** FLOW_PROXY_UPSTREAM_429（不拼进 FLOW_PROXY_FAIL）；
+      3. **不重试**——HTTP 状态码是上游明确答复，重试只会放大压力；
+      4. retry_after_ms 透传进 payload 给云端调用方，但**不记状态**（两次调用互不串味）。
+    """
+
+    URL = "https://upstream.test/x"
+
+    def setUp(self):
+        flow_proxy.clear_cache()
+
+    def test_parse_retry_after_ms_two_forms_and_nonnegative(self):
+        p = flow_proxy.parse_retry_after_ms
+        self.assertEqual(p("30"), 30000)
+        self.assertEqual(p("0.5"), 500)
+        self.assertEqual(p("-1"), 0)          # 负数在 time.After 里等于立即重拨
+        self.assertEqual(p("junk"), 0)
+        self.assertEqual(p(""), 0)
+        self.assertEqual(p(None), 0)
+        import email.utils
+        import datetime
+        # HTTP-date 只有秒精度，format/parse 之间有亚秒漂移：给 ±1s 容差。
+        future = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=45)
+        got = p(email.utils.format_datetime(future))
+        self.assertTrue(44000 <= got <= 45000, got)
+        past = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30)
+        self.assertEqual(p(email.utils.format_datetime(past)), 0)
+
+    def _quota_error(self, code, retry_after=None):
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        exc = urllib.error.HTTPError(self.URL, code, "err", headers, io.BytesIO(b"slow down"))
+        return exc
+
+    def test_429_logs_independent_anchor_and_passthrough(self):
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                               side_effect=self._quota_error(429, "30")) as up, \
+                mock.patch.object(flow_proxy.log, "warning") as warn:
+            sink = {}
+            status, body = flow_proxy.fetch_upstream(self.URL, ra_sink=sink)
+        self.assertEqual(status, 429)
+        self.assertEqual(body, "slow down")
+        self.assertEqual(sink["retry_after_ms"], 30000)
+        self.assertEqual(up.call_count, 1)          # HTTP 状态码不重试
+        # 独立锚点行：status 与 retry_after_ms 两栏都在，且不混入 FLOW_PROXY_FAIL。
+        anchor = [c for c in warn.call_args_list
+                  if len(c[0]) >= 2 and str(c[0][0]).startswith("FLOW_PROXY_UPSTREAM_429 ")]
+        self.assertEqual(len(anchor), 1)
+        self.assertIn("status=429", anchor[0][0][0] % anchor[0][0][1:])
+        self.assertIn("retry_after_ms=30000", anchor[0][0][0] % anchor[0][0][1:])
+
+    def test_503_also_passthrough_but_no_header_yields_zero(self):
+        for code in (429, 503):
+            with self.subTest(code=code), \
+                    mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                                      side_effect=self._quota_error(code)), \
+                    mock.patch.object(flow_proxy.log, "warning"):
+                sink = {}
+                status, _ = flow_proxy.fetch_upstream(self.URL, ra_sink=sink)
+                self.assertEqual(status, code)
+                self.assertEqual(sink["retry_after_ms"], 0)
+
+    def test_non_quota_http_status_has_no_anchor_no_sink(self):
+        # 403 是"被封"不是"限流"：不打 429 锚点行、不写 sink（处置方向不同）。
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                               side_effect=self._quota_error(403, "30")), \
+                mock.patch.object(flow_proxy.log, "warning") as warn:
+            sink = {}
+            status, _ = flow_proxy.fetch_upstream(self.URL, ra_sink=sink)
+        self.assertEqual(status, 403)
+        self.assertNotIn("retry_after_ms", sink)
+        for c in warn.call_args_list:
+            self.assertFalse(str(c[0][0] if c[0] else "").startswith("FLOW_PROXY_UPSTREAM_429"))
+
+    def test_payload_carries_retry_after_ms_without_state(self):
+        # 透传进 payload；且两次独立调用互不串味（不记状态）。
+        def quota(code, ra):
+            return urllib.error.HTTPError(self.URL, code, "err", {"Retry-After": ra},
+                                          io.BytesIO(b"slow"))
+        with mock.patch.object(flow_proxy.urllib.request, "urlopen",
+                               side_effect=[quota(429, "30"), quota(429, "5")]), \
+                mock.patch.object(flow_proxy.log, "warning"):
+            first = flow_proxy.relay_fflow("1.000001", 101, 5)
+            second = flow_proxy.relay_fflow("0.399001", 101, 5)
+        self.assertEqual(first["upstream_status"], 429)
+        self.assertEqual(first["retry_after_ms"], 30000)
+        self.assertEqual(second["retry_after_ms"], 5000)   # 第二次没被第一次的 30s 串味
+
+    def test_success_payload_has_no_retry_after_key(self):
+        # 200 成功不许加 retry_after_ms=0——0 会被调用方误读成"限流 0ms"。
+        with mock.patch.object(flow_proxy, "fetch_upstream", return_value=(200, _FFLOW_BODY)):
+            out = flow_proxy.relay_fflow("1.000001", 1, 0)
+        self.assertTrue(out["ok"])
+        self.assertNotIn("retry_after_ms", out)
+
+
 if __name__ == "__main__":
     unittest.main()

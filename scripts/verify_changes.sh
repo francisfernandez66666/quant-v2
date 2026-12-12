@@ -26056,6 +26056,19 @@ grep -qF '盒子中继大盘取数失败（落回直连腿）' "$EN227" || fail2
 grep -qF 'FlowProxy:          flowProxy,' cmd/quant/main.go || fail227 "main 未把中继装配进引擎"
 grep -qF 'data.NewFlowProxy(feedURL, feedToken)' cmd/quant/main.go || fail227 "中继地址/钥匙未与 feed 同源"
 
+# ⑨a §ADAPTIVE-THROTTLE 载体 429 透传（方案 §5.4 下一批落地，2026-12-12）：
+# 429/503 打独立 ASCII 锚点行 + Retry-After 折非负毫秒透传进 payload；不重试、不记状态。
+# 负锁钉住"不许把锚点拼进 FLOW_PROXY_FAIL"（连接级失败与限流是两件事）。
+CNT227=$((CNT227 + 1))
+grep -qF 'def parse_retry_after_ms(value):' "$FP227" || fail227 "缺 Retry-After 解析单点（§227 429 透传）"
+grep -qF 'FLOW_PROXY_UPSTREAM_429 status=%d retry_after_ms=%d' "$FP227" || fail227 "缺 429 独立锚点行（§227 429 透传）"
+grep -qF 'if exc.code in (429, 503):' "$FP227" || fail227 "429/503 未进限流分支（§227 429 透传）"
+grep -qF 'ra_sink["retry_after_ms"] = ra_ms' "$FP227" || fail227 "Retry-After 未透传给调用方（§227 429 透传）"
+FPCODE227=$( grep -v '^[[:space:]]*#' "$FP227" || true )
+printf '%s\n' "$FPCODE227" | grep -qF 'FLOW_PROXY_FAIL' && fail227 "429 锚点不许拼进 FLOW_PROXY_FAIL（§227 负锁）" || true
+grep -qF 'test_429_logs_independent_anchor_and_passthrough' qmt_gateway/tests/test_flow_proxy.py \
+	|| fail227 "429 透传行为腿未注册（§227）"
+
 # ⑩ 行为腿：Go 三条（客户端/偏好/落回）+ 网关 pytest（白名单/缓存/兜底/路由序）。
 CNT227=$((CNT227 + 1))
 # 判据用**退出码**：多包 go test 时只要有一个包通过就会打出 "ok   ..."，
@@ -26081,7 +26094,7 @@ else
 fi
 
 [ "$B227_FAILED" = "0" ] || exit 1
-echo "ok - §227 §FLOW-MONEY 锁通过（fflow secid显式+板块f6分母+3%满档归一+两写口隔离负锁+逐票注入缝+60sTTL+日期校验+盒子中继白名单/缓存/分时主路日K兜底+路由在连接闸前+客户端分页取全+中继优先失败落回直连+行为腿，累计判定点 ${CNT227}）"
+echo "ok - §227 §FLOW-MONEY 锁通过（fflow secid显式+板块f6分母+3%满档归一+两写口隔离负锁+逐票注入缝+60sTTL+日期校验+盒子中继白名单/缓存/分时主路日K兜底+路由在连接闸前+客户端分页取全+中继优先失败落回直连+载体429透传独立锚点+行为腿，累计判定点 ${CNT227}）"
 echo ""
 echo "==> 228 §REPLAY-TRADES（实盘逐笔复盘：只读 + FIFO + 证据质量自证）..."
 B228_FAILED=0

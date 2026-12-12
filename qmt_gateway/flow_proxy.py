@@ -23,6 +23,8 @@
 English: allow-listed, TTL-cached relay of EastMoney fund-flow/clist endpoints, so the
 decision host (which EastMoney RSTs) can read flow data through the box (which can reach it).
 """
+import datetime
+import email.utils
 import http.client
 import json
 import logging
@@ -138,6 +140,48 @@ RETRY_SLEEPS = _env_sleeps("FLOW_PROXY_RETRY_SLEEP_MS", (1500, 3000))
 RETRY_BUDGET_SEC = _env_num("FLOW_PROXY_RETRY_BUDGET_SEC", 5.0, 0.0, 60.0)
 
 
+# §ADAPTIVE-THROTTLE（2026-12-12，方案 §5.4 下一批落地）：上游限流头透传。
+# 边界（改动前必读）：
+#  1. 这一层**只透传、不记状态**——不引入 AIMD（rate/okStreak/until 无处安放，塞进
+#     carrier_state.json 就是第二本账，且盒子时钟不可信）。状态机仍只在云端 Go 进程。
+#  2. **不重试**：429/503 是上游明确答复（"打太快"/"稍后再来"），重试只会放大压力；
+#     连接级瞬断才走上面的 RETRY_* 有界重试。
+#  3. 透传 = 把 Retry-After（秒数或 HTTP-date）折成非负毫秒，随 payload 回给云端调用方
+#     （`retry_after_ms` 字段），并打一行独立日志 `FLOW_PROXY_UPSTREAM_429`，
+#     **绝不拼进既有 FLOW_PROXY_FAIL**（后者是连接级失败，处置方向不同）。
+#  4. 日志锚点纯 ASCII（GBK 传回乱码会让判据永久假绿），且 Retry-After 永远非负
+#     （负数在 time.After 语义里等于立即重拨，比没有这个头更糟）。
+def parse_retry_after_ms(value):
+    """把 Retry-After 头折成非负毫秒；缺失/非法/过去时间一律 0。
+
+    RFC 7231 两种形态都认：delta-seconds（"30"）与 HTTP-date
+    （"Wed, 21 Oct 2015 07:28:00 GMT"）。与 Go 侧 internal/httpx.ParseRetryAfter
+    同口径，两边不各写一份判据。
+    """
+    if value is None or str(value).strip() == "":
+        return 0
+    text = str(value).strip()
+    try:
+        secs = float(text)  # delta-seconds
+        if secs <= 0:
+            return 0
+        return int(secs * 1000)
+    except (TypeError, ValueError):
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return 0
+    if when is None:
+        return 0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    delta = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+    if delta <= 0:
+        return 0
+    return int(delta * 1000)
+
+
 class FlowProxyError(Exception):
     """参数非法（网关转 400）——与"上游不可用"（502）分开，处置方向不同。"""
 
@@ -227,13 +271,17 @@ def build_clist_url(fs, fields, pn, pz):
             % (_EM_CLIST, pn, pz, fs, ",".join(wanted)))
 
 
-def fetch_upstream(url, timeout=8.0):
+def fetch_upstream(url, timeout=8.0, ra_sink=None):
     """取上游原始 body。返回 (status, text)；HTTP 非 200 由调用方判失败，不在这里抛。
 
     §FLOW-MONEY-RETRY：连接级瞬断（`RemoteDisconnected` / 连接重置 / 超时）按
     `RETRY_ATTEMPTS` / `RETRY_SLEEPS` / `RETRY_BUDGET_SEC` 做有界重试；
     **HTTP 状态码结果不重试**（那是上游明确答复），重试耗尽后原样抛最后一次异常，
     由网关映射成 502（形状与改造前一致，只是多给了上游几次机会）。
+
+    §ADAPTIVE-THROTTLE：`ra_sink` 是可选的 dict（调用方传入）；遇 429/503 时写入
+    `retry_after_ms`（非负）。用 sink 而不是改返回值，是为了不破坏现有 (status, text)
+    二元组契约（关卡与用例都按这个形状 mock）；它只是本次调用的出参，不是跨调用状态。
     """
     req = urllib.request.Request(url, headers={
         "User-Agent": _UA,
@@ -255,6 +303,13 @@ def fetch_upstream(url, timeout=8.0):
                 body = exc.read().decode("utf-8", "replace")
             except Exception:  # noqa: BLE001 — 读 body 失败不该盖掉原始状态码
                 body = ""
+            # §ADAPTIVE-THROTTLE：429/503 是限流信号——透传 Retry-After + 独立日志行。
+            # 不重试（这里 return，不进下面的连接级重试循环）、不记状态、只透传。
+            if exc.code in (429, 503):
+                ra_ms = parse_retry_after_ms(exc.headers.get("Retry-After") if exc.headers else None)
+                log.warning("FLOW_PROXY_UPSTREAM_429 status=%d retry_after_ms=%d", exc.code, ra_ms)
+                if ra_sink is not None:
+                    ra_sink["retry_after_ms"] = ra_ms
             return exc.code, body
         except (urllib.error.URLError, http.client.HTTPException,
                 ConnectionError, OSError) as exc:
@@ -293,9 +348,9 @@ def _cached(key, ttl, producer):
     return payload, "miss"
 
 
-def _fetch_fflow(url):
+def _fetch_fflow(url, ra_sink=None):
     """取一次 fflow 上游，返回 payload dict（含 ok/upstream_status/upstream_body/src）。"""
-    status, body = fetch_upstream(url)
+    status, body = fetch_upstream(url, ra_sink=ra_sink)
     ok = status == 200 and body.strip() not in ("", "null")
     if ok:
         # 200 但 data 为 null 同样是"没数据"，不能当成功回给广州（那边会解析失败后被
@@ -304,13 +359,18 @@ def _fetch_fflow(url):
             ok = bool(json.loads(body).get("data"))
         except (ValueError, TypeError):
             ok = False
-    return {
+    out = {
         "ok": ok,
         "upstream_status": status,
         "upstream_body": body,
         "src": "eastmoney_fflow",
         "upstream_url": url,
     }
+    # §ADAPTIVE-THROTTLE：429/503 的 Retry-After 透传给云端调用方（只透传、不记状态）。
+    # 只在真的收到限流头时加这个键——正常 200 不加，避免调用方把 0 误读成"被限流 0ms"。
+    if ra_sink is not None and "retry_after_ms" in ra_sink:
+        out["retry_after_ms"] = ra_sink["retry_after_ms"]
+    return out
 
 
 def relay_fflow(secid, klt, lmt):
@@ -324,14 +384,15 @@ def relay_fflow(secid, klt, lmt):
     ttl = _TTL_FFLOW_INTRADAY if klt == 1 else _TTL_FFLOW_HISTORY
 
     def produce():
-        payload = _fetch_fflow(primary_url)
+        ra_sink = {}
+        payload = _fetch_fflow(primary_url, ra_sink)
         if payload["ok"]:
             return payload
         if klt == 1:
             # 兜底：push2his 日K（末根=当日累计）。板块 secid 在这条上游会被拒，
             # 失败也照样回失败——绝不拿"昨日那根"冒充当日。
             fallback_url = build_fflow_daily_url(secid, 101, 2)
-            fb = _fetch_fflow(fallback_url)
+            fb = _fetch_fflow(fallback_url, ra_sink)
             if fb["ok"]:
                 fb["src"] = "eastmoney_fflow_daily_fallback"
                 log.warning("[flow_proxy] fflow 分时失败、日K兜底成功 secid=%s status=%s",
@@ -361,17 +422,22 @@ def relay_clist(fs, fields, pn, pz):
     url = build_clist_url(fs, fields, pn, pz)
 
     def produce():
-        status, body = fetch_upstream(url)
+        ra_sink = {}
+        status, body = fetch_upstream(url, ra_sink)
         ok = status == 200 and body.strip() not in ("", "null")
         if not ok:
             log.warning("[flow_proxy] clist 上游异常 status=%s fs=%s pn=%s", status, fs, pn)
-        return {
+        out = {
             "ok": ok,
             "upstream_status": status,
             "upstream_body": body,
             "src": "eastmoney_clist",
             "upstream_url": url,
         }
+        # §ADAPTIVE-THROTTLE：同 fflow，429/503 的 Retry-After 只在有限流头时透传。
+        if "retry_after_ms" in ra_sink:
+            out["retry_after_ms"] = ra_sink["retry_after_ms"]
+        return out
 
     payload, how = _cached("clist|%s|%s|%d|%d" % (fs, ",".join(fields), pn, pz), _TTL_CLIST, produce)
     out = dict(payload)
