@@ -57,6 +57,9 @@ func TestNewsSourceHealthUnknownBeforeAnyProbe(t *testing.T) {
 func TestNewsSourceHealthDrivenByRealFetches(t *testing.T) {
 	DisableAll = true // 单测不打真实限流节拍
 	defer func() { DisableAll = false }()
+	// §ADAPTIVE-THROTTLE：失败轮会给 ths:news 开一个冷却窗，本用例工位点就在它之后立刻
+	// 断言"成功轮"读数——不清零会被 ErrThrottled 挡在抓取之前（生产里两轮相隔一个探测周期）。
+	resetThrottleForTest(t)
 
 	api := NewMarketAPI()
 	dc := NewDataCoordinator(api, nil)
@@ -82,6 +85,7 @@ func TestNewsSourceHealthDrivenByRealFetches(t *testing.T) {
 	}
 
 	// —— 成功轮：合法空列表 JSON → ok，连续错误清零，保留历史累计 ——
+	resetThrottleForTest(t) // 清掉上一轮失败开的冷却窗（见函数头注释）
 	okBody := `{"code":"200","data":{"list":[]}}`
 	api.SetTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(okBody))}, nil

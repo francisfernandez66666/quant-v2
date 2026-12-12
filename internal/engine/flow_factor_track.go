@@ -85,6 +85,10 @@ type flowHistEntry struct {
 type flowFactorTracker struct {
 	mu   sync.Mutex
 	hist map[string]*flowHistEntry
+	// succTTL 成功腿的缓存 TTL 来源（§ADAPTIVE-THROTTLE §3.6.1）。
+	// 装配期由引擎注入（问 registry）；nil ⇒ 回落 flowHistTTL（用例与旧装配路径同行为）。
+	// 失败负缓存**永远**走 flowHistFailTTL：负缓存被加速等于让惩罚自己缩短。
+	succTTL func() time.Duration
 }
 
 // newFlowFactorTracker 建解析器。
@@ -104,7 +108,7 @@ func (t *flowFactorTracker) fiveDaySum(code, day string, fetch func() ([]data.Fl
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if e := t.hist[code]; e != nil && e.day == day && now.Sub(e.at) < flowCacheTTL(e.ok) {
+	if e := t.hist[code]; e != nil && e.day == day && now.Sub(e.at) < t.cacheTTL(e.ok) {
 		if !e.ok && lkgValid(e.lkgAt, now) {
 			return e.lkgSum, true, "" // 负缓存期内仍可用同日 LKG，不让一次抖动把因子打空
 		}
@@ -163,6 +167,17 @@ func flowCacheTTL(ok bool) time.Duration {
 		return flowHistTTL
 	}
 	return flowHistFailTTL
+}
+
+// cacheTTL 实例口径的缓存 TTL：成功腿问注入的 TTL 源（registry），失败腿恒走负缓存。
+func (t *flowFactorTracker) cacheTTL(ok bool) time.Duration {
+	if !ok || t.succTTL == nil {
+		return flowCacheTTL(ok)
+	}
+	if d := t.succTTL(); d > 0 {
+		return d
+	}
+	return flowHistTTL
 }
 
 // flowHistFresh R3 日期断言：序列非空且**末行日期**（最新一行）等于本交易日。
@@ -247,6 +262,18 @@ func (e *Engine) flowHistFetch(code string) func() ([]data.FlowDay, error) {
 	}
 }
 
+// flowHistTTLNow 5 日历史成功腿的缓存 TTL（§3.6.1 的 `flowHistTTL` 那一行）。
+//
+// registry 已观测过 `em:flow` ⇒ 问它（健康时加速、异常时降速）；尚未观测过（刚启动 /
+// 开关关闭）⇒ 回落今天的常量，行为逐字节一致。失败负缓存不经过这里（见 cacheTTL）。
+func (e *Engine) flowHistTTLNow() time.Duration {
+	reg := e.throttleRegistry()
+	if reg == nil || !reg.Registered(flowScope) {
+		return flowHistTTL
+	}
+	return reg.TTL(flowScope, flowHistTTL, flowHistTTL*3, flowHistTTL*6)
+}
+
 // flowTrackerRef 惰性建解析器（每引擎一份）。
 // English: lazily creates the per-engine ratio resolver.
 func (e *Engine) flowTrackerRef() *flowFactorTracker {
@@ -254,6 +281,7 @@ func (e *Engine) flowTrackerRef() *flowFactorTracker {
 	defer e.mu.Unlock()
 	if e.flowTrack == nil {
 		e.flowTrack = newFlowFactorTracker()
+		e.flowTrack.succTTL = e.flowHistTTLNow
 	}
 	return e.flowTrack
 }

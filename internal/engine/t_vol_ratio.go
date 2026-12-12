@@ -71,7 +71,8 @@ type tVolCache struct {
 func newTVolCache() *tVolCache { return &tVolCache{m: map[string]tVolEntry{}} }
 
 // get 命中返回 (值, 成功与否, true)；未命中返回 (0,false,false)。
-func (c *tVolCache) get(code, day string, now time.Time) (float64, bool, bool) {
+// okTTL 由调用方按档位给出（成功腿可被加速）；失败腿恒用 tVolRatioTTLErr——负缓存不许被加速。
+func (c *tVolCache) get(code, day string, now time.Time, okTTL time.Duration) (float64, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, has := c.m[code]
@@ -80,7 +81,7 @@ func (c *tVolCache) get(code, day string, now time.Time) (float64, bool, bool) {
 	}
 	ttl := tVolRatioTTLErr
 	if e.ok {
-		ttl = tVolRatioTTLOk
+		ttl = okTTL
 	}
 	if now.Sub(e.at) >= ttl {
 		return 0, false, false
@@ -106,7 +107,8 @@ func (e *Engine) tVolRatioOf(code string) (float64, bool) {
 	now := e.nowTime()
 	day := data.TradingDayDate(now)
 	if e.tVolCache != nil {
-		if v, ok, hit := e.tVolCache.get(code, day, now); hit {
+		okTTL := e.throttleRegistry().TTL("db:tvol", tVolRatioTTLOk, 2*tVolRatioTTLOk, 3*tVolRatioTTLOk)
+		if v, ok, hit := e.tVolCache.get(code, day, now, okTTL); hit {
 			return v, ok
 		}
 	}

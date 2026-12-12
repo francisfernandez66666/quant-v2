@@ -10,6 +10,7 @@
 package data
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,10 @@ var (
 	// ErrHithinkRateLimited 频率超限（code=4001）——调用方应退避重试。
 	ErrHithinkRateLimited = errors.New("hithink: 频率超限(4001)")
 )
+
+// hithinkScope §ADAPTIVE-THROTTLE：同花顺整源共用一个 scope。
+// 与 THSLimiter（旧同花顺，8/s）刻意分开——它是另一个上游，混用会让两侧互相拖慢。
+const hithinkScope = "hithink"
 
 // HithinkEnvelope 统一响应信封。
 type HithinkEnvelope struct {
@@ -70,6 +75,8 @@ func newHithinkLimiter(qps float64) *hithinkLimiter {
 }
 
 // wait 阻塞直到取得一个令牌；penalize 在收到 4001 时按倍数拉长间隔。
+// §ADAPTIVE-THROTTLE：**只做本地节拍，不再做冷却判定**——冷却窗由调用方的
+// `Throttle().Admit` fast-fail 接住（开关关闭时 Admit 是空操作，本节拍与今天逐字节相同）。
 func (l *hithinkLimiter) wait(penalize bool) {
 	l.mu.Lock()
 	wait := time.Duration(0)
@@ -132,6 +139,15 @@ func NewHithinkClient() (*HithinkClient, error) {
 // get 发起限速 GET 并解析统一信封；非 0 业务码转为分类错误。
 // penalize=true 表示本次失败后下次调用前额外加倍等待（仅 4001 触发）。
 func (c *HithinkClient) get(path string, params url.Values, out any) error {
+	// §ADAPTIVE-THROTTLE：冷却窗内 fast-fail（不 sleep、不占 goroutine）；正常时这层
+	// 顺带提供并发上限（release 覆盖整个请求）。开关关闭 ⇒ 空操作，与今天逐字节相同。
+	release, aerr := Throttle().Admit(context.Background(), hithinkScope)
+	if aerr != nil {
+		return aerr
+	}
+	if release != nil {
+		defer release()
+	}
 	c.limiter.wait(false)
 	req, err := http.NewRequest(http.MethodGet, HithinkBaseURL+path+"?"+params.Encode(), nil)
 	if err != nil {
@@ -140,11 +156,13 @@ func (c *HithinkClient) get(path string, params url.Values, out any) error {
 	req.Header.Set("X-api-key", c.apiKey)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		c.noteHithink(0, err)
 		return fmt.Errorf("hithink: 网络错误: %w", err)
 	}
 	defer resp.Body.Close()
 	var env HithinkEnvelope
 	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		c.noteHithink(0, err)
 		return fmt.Errorf("hithink: 响应解析失败: %w", err)
 	}
 	switch env.Code {
@@ -152,20 +170,53 @@ func (c *HithinkClient) get(path string, params url.Values, out any) error {
 		c.limiter.reward() // §R3-8 P1-E：成功即回收限速惩罚
 		if out != nil && len(env.Data) > 0 {
 			if err := json.Unmarshal(env.Data, out); err != nil {
+				c.noteHithink(0, err)
 				return fmt.Errorf("hithink: data 解析失败: %w", err)
 			}
 		}
+		c.noteHithink(0, nil)
 		return nil
 	case 4001:
 		c.limiter.wait(true) // 惩罚性加倍限速间隔
+		c.noteHithink(4001, ErrHithinkRateLimited)
 		return ErrHithinkRateLimited
 	case 2001:
+		c.noteHithink(2001, ErrHithinkAuth)
 		return ErrHithinkAuth
 	case 2003:
+		c.noteHithink(2003, ErrHithinkForbidden)
 		return ErrHithinkForbidden
 	default:
+		c.noteHithink(env.Code, nil)
 		return fmt.Errorf("hithink: 业务错误 code=%d message=%s request_id=%s",
 			env.Code, env.Message, env.RequestID)
+	}
+}
+
+// noteHithink 把一次同花顺取数结果喂给节流 registry。
+//
+// 分类口径（§ADAPTIVE-THROTTLE §3.3）：4001（频率超限）与 2003（权限受限）算**配额**——
+// 它们的正确反应是"慢下来"，不是"上游坏了"；2001（Key 无效）算**故障**——它会一直失败，
+// 让它冷却降温，别把废 Key 打成风暴。
+//
+// 其余业务码（4000/5000/…）算 **no_data**：上游正常运行并回了包，只是这一次请求没有可用数据
+// （参数/单批代码问题）。按故障处理会让"某一片 300 只代码里有一只不合法"把**整条上游**冷却
+// 30 秒——分片失败会连坐吞掉后面的分片（§SIGBATCH 的原始事故形态）、hithink 的所有消费方
+// 一起停摆，而 retry 同一个请求本来也不会成功。no_data 进 succ 但清零 okStreak，所以它
+// 既不推进加速额度，也不冷却上游。
+func (c *HithinkClient) noteHithink(code int, err error) {
+	switch {
+	case err == nil && code == 0:
+		Throttle().Observe(hithinkScope, Outcome{OK: true})
+	case code == 4001 || code == 2003:
+		Throttle().Observe(hithinkScope, Outcome{Code: code, Quota: true})
+	case code == 2001:
+		Throttle().Observe(hithinkScope, Outcome{Code: code, Fail: true})
+	case code == 0:
+		// 解析失败/网络错误：上游真的坏了，按故障降温。
+		Throttle().Observe(hithinkScope, Outcome{Fail: true})
+	default:
+		Throttle().Observe(hithinkScope, Outcome{Code: code, NoData: true})
 	}
 }
 

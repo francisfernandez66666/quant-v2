@@ -41,6 +41,8 @@ import (
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
+
+	"quant-trading-v2/internal/httpx"
 )
 
 // indexMarketPrefix 指数代码 → 市场前缀白名单。
@@ -321,28 +323,55 @@ func (m *MarketAPI) indexLiveFromTencent(code string) (*IndexLiveQuote, error) {
 // 刻意不复用 getWithHeaders——那条带着东财熔断记账，新浪/腾讯的失败不该记到东财头上，
 // 反之东财熔断也不许把这两条腿挡在门外（那正是本批要拆的那道连带）。
 func (m *MarketAPI) getIndexBody(url, referer, ua string) (string, error) {
+	// §ADAPTIVE-THROTTLE §3.2：新浪/腾讯指数腿也要进节流表——它们与东财腿用同一个
+	// 降级链，只给东财自适应就等于"上游一换源，限速全失效"。scope 仍由 ScopeOf 单点构造
+	// （host+接口+`#index`），与熔断域那格对齐，但**各自独立一格**（host 不同即是不同上游）。
+	scope := m.indexBodyScope(url)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
+		Throttle().Observe(scope, Outcome{Fail: true})
 		return "", err
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", referer)
 	resp, err := m.client.Do(req)
 	if err != nil {
+		Throttle().Observe(scope, Outcome{Fail: true})
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		// 429/503 的 Retry-After 照 §3.4 带上：上游说"多久后再来"比我们的缺省冷却权威。
+		ra := httpx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		o := Outcome{Code: resp.StatusCode, RetryAfter: ra}
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusPaymentRequired, http.StatusForbidden:
+			o.Quota = true
+		default:
+			o.Fail = true
+		}
+		Throttle().Observe(scope, o)
 		return "", fmt.Errorf("http status %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		Throttle().Observe(scope, Outcome{Fail: true})
 		return "", err
 	}
 	if len(strings.TrimSpace(string(body))) == 0 {
+		// 200 + 空体＝上游没给数（反爬/降级），按 NoData 记：它证明链路通，但不该让
+		// okStreak 涨到 Fast（这与东财腿的"空体算失败"刻意相反，因为本函数不参与熔断）。
+		Throttle().Observe(scope, Outcome{NoData: true})
 		return "", fmt.Errorf("空响应体")
 	}
+	Throttle().Observe(scope, Outcome{OK: true})
 	return string(body), nil
+}
+
+// indexBodyScope 指数非东财腿（新浪/腾讯）的节流 scope：仍由 ScopeOf 单点构造
+// （host+接口+`#index`），解析失败时它自己退化成"整条 URL 一格"，不会把两条腿混成一格。
+func (m *MarketAPI) indexBodyScope(rawurl string) string {
+	return ScopeOf(rawurl, m.indexScopeSuffix())
 }
 
 // indexScopeSuffix 指数请求的熔断域后缀：开时 "#index"，关时空串＝与个股共享 host+path 名额。

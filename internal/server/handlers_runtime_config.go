@@ -50,6 +50,11 @@ type runtimeConfigPatch struct {
 	// §CONSULT-DATARICH（2026-11-10）咨询补数轮：同为"缺键=开"的指针位，理由同上——
 	// 裸 bool 的 false 会被稀疏 merge 当成"用户显式关了"，一进卡点保存就把出厂开悄悄改掉。
 	ConsultDataRound *bool `json:"consult_data_round"`
+	// §ADAPTIVE-THROTTLE（2026-12-12）上游自适应节流两枚键。
+	// 开关同样是"缺键=开"的指针位（出厂开的理由见 config.RuntimeConfig 字段注释）；
+	// 幅度是裸 float64——稀疏 merge 下 0 值等于"没填过"，正好与"0 越界 ⇒ 回落 0.5"同向。
+	AdaptiveThrottleEnabled    *bool    `json:"adaptive_throttle_enabled"`
+	AdaptiveThrottleFastFactor *float64 `json:"adaptive_throttle_fast_factor"`
 	// SidePolicyEnabled 熊市左右侧策略总闸；稀疏 merge，显式 true 才启用。
 	SidePolicyEnabled *bool `json:"side_policy_enabled"`
 	// §POSITION-LAYER A5（owner D1）：三枚引擎共享开关。**只有平台运营者能写**
@@ -95,6 +100,9 @@ func (s *Server) runtimeConfigView() map[string]interface{} {
 		// 这一枚管的是 LLM 调用次数与咨询延迟，不参与行情装配，故与上面三枚分开注释。
 		"consult_data_round":  rt.ConsultDataRoundOn(),
 		"side_policy_enabled": rt.SidePolicyEnabledOn(),
+		// §ADAPTIVE-THROTTLE 两枚键同样下发**生效值**（幅度 0/越界回落 0.5，前端不该看到 0）。
+		"adaptive_throttle_enabled":     rt.AdaptiveThrottleOn(),
+		"adaptive_throttle_fast_factor": rt.AdaptiveThrottleFastFactorEffective(),
 		// §POSITION-LAYER A5：三枚共享开关下发**生效值** + 硬钳边界（前端据此提示）。
 		"share_engine_live":     rt.ShareEngineLiveOn(),
 		"share_engine_live_max": rt.ShareEngineLiveMaxEffective(),
@@ -120,6 +128,9 @@ func (s *Server) runtimeConfigView() map[string]interface{} {
 			"quote_feed_index_enabled",
 			// §CONSULT-DATARICH：补数轮每次咨询现读 cfgMgr.Get().Runtime，保存即生效、无需重启。
 			"consult_data_round", "side_policy_enabled",
+			// §ADAPTIVE-THROTTLE：registry 的开关/幅度由保存路径即时推进去（见 handleSetRuntime
+			// 末尾），取数腿每轮现读 registry ⇒ 保存即生效、无需重启。
+			"adaptive_throttle_enabled", "adaptive_throttle_fast_factor",
 			// §MANUAL-ANCHOR-HIGH：手动账最高价腿每轮现读开关，保存即生效。
 			"manual_high_water_enabled"},
 		"restart_required": restart,
@@ -197,6 +208,15 @@ func validateRuntimePatch(req runtimeConfigPatch, exists func(string) bool) []st
 		v := *req.QMTFeedIntervalSec
 		if v < 0 || v > 60 {
 			errs = append(errs, fmt.Sprintf("qmt_feed_interval_sec 只接受 0..60（0＝出厂 3s），收到 %d", v))
+		}
+	}
+	// §ADAPTIVE-THROTTLE：幅度越界不夹静默——400 点名边界与回落值。
+	// 这里拒的是"用户显式填了一个荒谬数"；config 的 Effective* 还留着一层兜底（0/越界→0.5），
+	// 那一层是防"手改 config.json 写坏"，不是给 UI 放行用的。
+	if req.AdaptiveThrottleFastFactor != nil {
+		v := *req.AdaptiveThrottleFastFactor
+		if v != 0 && (v < 0.25 || v > 1.0) {
+			errs = append(errs, fmt.Sprintf("adaptive_throttle_fast_factor 只接受 0（＝出厂 0.5）或 0.25..1.0（Fast 档 TTL 相对 Normal 的倍数），收到 %v", v))
 		}
 	}
 	// §POSITION-LAYER A5-2：套数越界不夹静默——直接 400 说明边界（夹到边界会让设置页
@@ -293,6 +313,14 @@ func (s *Server) handleSetRuntimeConfig(w http.ResponseWriter, r *http.Request) 
 	if req.SidePolicyEnabled != nil {
 		rt.SidePolicyEnabled = req.SidePolicyEnabled
 	}
+	// §ADAPTIVE-THROTTLE：两枚键都是"每次取数现读"型（registry 由下面那段热更口推进去），
+	// 所以保存即生效，列在 hot_keys 而不是 restart_required。
+	if req.AdaptiveThrottleEnabled != nil {
+		rt.AdaptiveThrottleEnabled = req.AdaptiveThrottleEnabled
+	}
+	if req.AdaptiveThrottleFastFactor != nil {
+		rt.AdaptiveThrottleFastFactor = *req.AdaptiveThrottleFastFactor
+	}
 	if req.ShareEngineLive != nil {
 		rt.ShareEngineLive = req.ShareEngineLive
 	}
@@ -338,6 +366,8 @@ func (s *Server) handleSetRuntimeConfig(w http.ResponseWriter, r *http.Request) 
 		{"quote_feed_index_enabled", req.QuoteFeedIndexEnabled != nil},
 		{"consult_data_round", req.ConsultDataRound != nil},
 		{"side_policy_enabled", req.SidePolicyEnabled != nil},
+		{"adaptive_throttle_enabled", req.AdaptiveThrottleEnabled != nil},
+		{"adaptive_throttle_fast_factor", req.AdaptiveThrottleFastFactor != nil},
 		{"share_engine_live", req.ShareEngineLive != nil},
 		{"share_engine_live_max", req.ShareEngineLiveMax != nil},
 		{"share_engine_paper", req.ShareEnginePaper != nil},
@@ -366,6 +396,16 @@ func (s *Server) handleSetRuntimeConfig(w http.ResponseWriter, r *http.Request) 
 			submittedFallback, submittedScope, switchStateOf(rt.IndexFallbackSourcesOn()), switchStateOf(rt.IndexBreakerScopeOn()),
 			indexLegsActual(rt, s.dc), uid)
 		s.dc.SetIndexSourcePolicy(rt.IndexFallbackSourcesOn(), rt.IndexBreakerScopeOn())
+	}
+	// §ADAPTIVE-THROTTLE：registry 是进程级单例，开关/幅度必须**落盘成功后**再推进去
+	// （放在这里而不是 merge 段，是为了不让"保存失败但仍改了内存开关"这种半态出现）。
+	// 关态语义＝今天的行为（TTL 走各腿常量、速率=base），由 registry 自己保证，见 §338 ⑰。
+	if req.AdaptiveThrottleEnabled != nil || req.AdaptiveThrottleFastFactor != nil {
+		data.Throttle().SetEnabled(rt.AdaptiveThrottleOn())
+		data.Throttle().SetFastFactor(rt.AdaptiveThrottleFastFactorEffective())
+		opslog.Logf("quant", "§ADAPTIVE-THROTTLE 热更（本次提交 开关=%v 幅度=%v）生效值：%s 幅度=%.2f 操作者=%s",
+			req.AdaptiveThrottleEnabled != nil, req.AdaptiveThrottleFastFactor != nil,
+			switchStateOf(rt.AdaptiveThrottleOn()), rt.AdaptiveThrottleFastFactorEffective(), uid)
 	}
 	resp := s.runtimeConfigView()
 	resp["status"] = "ok"

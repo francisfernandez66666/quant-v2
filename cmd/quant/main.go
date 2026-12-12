@@ -523,6 +523,16 @@ func run() int {
 	// 两键都是 feedOn 语义（配置里没有＝开）；显式写 false 才回到今天的形态（只试东财主域+镜像、
 	// 且与个股共享 `/api/qt/stock/get` 那一格熔断名额）。成因见 internal/data/market_index.go 文件头。
 	marketAPI.SetIndexSourcePolicy(rt.IndexFallbackSourcesOn(), rt.IndexBreakerScopeOn())
+	// §ADAPTIVE-THROTTLE（2026-12-12）：上游自适应节流的开关与幅度在装配期注入进程级 registry。
+	// 与上面两枚指数键同一个姿势：启动装配 + 设置页热更走同一个 Set* 方法，两处各写一份必然漂。
+	// **整条链只调速不停请求**：停请求仍是 emBreakers 的事（它做的是"停 + 切镜像"的二元动作），
+	// registry 只调速率/并发/TTL，冷却按 scope（upstream×endpoint）隔离，永不全局。
+	// 这条启动日志是"功能如预期上线"的现场答案（与 §SWITCH 同一纪律：缺键＝开要说出来）。
+	data.Throttle().SetEnabled(rt.AdaptiveThrottleOn())
+	data.Throttle().SetFastFactor(rt.AdaptiveThrottleFastFactorEffective())
+	log.Printf("[main] §ADAPTIVE-THROTTLE 上游自适应节流 %s，Fast 档幅度=%.2f（Normal 档 TTL 与今日逐字节相同；"+
+		"冷却按 upstream×endpoint 隔离，不碰下单/风控/熔断）",
+		yesNo(rt.AdaptiveThrottleOn()), rt.AdaptiveThrottleFastFactorEffective())
 	feedURL, feedToken, credFrom := feedEndpoint(cfgMgr)
 	if rt.QMTFeedOn() && feedURL != "" {
 		intervalSec := rt.QMTFeedIntervalSec
@@ -1153,28 +1163,33 @@ func adaptiveIntradayWait(ctx context.Context, engines []*engine.Engine) {
 		maxIdleWait   = 3 * time.Minute  // 无新新闻时的兜底触发间隔
 	)
 	lastTrigger := time.Now()
-	probe := time.NewTicker(probeInterval)
-	defer probe.Stop()
 	for {
+		// §ADAPTIVE-THROTTLE §3.6.3：探测节拍改为每轮向节流表取一次——四条新闻腿里
+		// 任一上游在降速/地板档就整体放慢（别去打正在拒绝我们的上游），全部健康时可进
+		// Fast 档更快发现新闻。开关关闭或 scope 未登记时恒等于 probeInterval，即今天的行为。
+		// 用 NewTimer 而非 NewTicker：间隔每轮都可能变（Ticker 的周期固定）。
+		wait := data.NewsProbeInterval(probeInterval, 2*probeInterval, 4*probeInterval)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-probe.C:
-			// 上一轮异步尚未结束时不排下一轮（asyncBusy 忙锁防并发重入）
-			if !allEnginesIdle(engines) {
-				continue
-			}
-			// 有新新闻到达 → 立即触发下一轮扫描
-			if anyNewNews(engines) {
-				log.Printf("[main] 盘中探测到新新闻, 立即排下一轮")
-				return
-			}
-			// 兜底：距上次触发已超最大空闲间隔，即使无新新闻也刷新一轮
-			// （行情/自选持仓打分需要周期性更新，防止盘中长时间静默）
-			if time.Since(lastTrigger) >= maxIdleWait {
-				log.Printf("[main] 盘中无新新闻已达 %v, 超时兜底排下一轮", maxIdleWait)
-				return
-			}
+		case <-timer.C:
+		}
+		// 上一轮异步尚未结束时不排下一轮（asyncBusy 忙锁防并发重入）
+		if !allEnginesIdle(engines) {
+			continue
+		}
+		// 有新新闻到达 → 立即触发下一轮扫描
+		if anyNewNews(engines) {
+			log.Printf("[main] 盘中探测到新新闻, 立即排下一轮")
+			return
+		}
+		// 兜底：距上次触发已超最大空闲间隔，即使无新新闻也刷新一轮
+		// （行情/自选持仓打分需要周期性更新，防止盘中长时间静默）
+		if time.Since(lastTrigger) >= maxIdleWait {
+			log.Printf("[main] 盘中无新新闻已达 %v, 超时兜底排下一轮", maxIdleWait)
+			return
 		}
 	}
 }

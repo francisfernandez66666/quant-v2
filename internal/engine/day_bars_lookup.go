@@ -77,7 +77,8 @@ func (l *DayBarsLookup) Lookup(code string, count int) ([]data.KLine, bool) {
 	key := fmt.Sprintf("%s|%d", ts, count)
 
 	l.mu.Lock()
-	if e, ok := l.cache[key]; ok && time.Since(e.at) <= dayBarsTTL {
+	ttl := data.Throttle().TTL("db:daybars", dayBarsTTL, 2*dayBarsTTL, 3*dayBarsTTL)
+	if e, ok := l.cache[key]; ok && time.Since(e.at) <= ttl {
 		bars := e.bars
 		l.mu.Unlock()
 		return bars, len(bars) > 0

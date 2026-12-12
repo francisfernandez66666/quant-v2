@@ -110,6 +110,7 @@ func sbCodes(n int) []string {
 // sbCoordinator 构造注入了 hithink 客户端的协调器（客户端只读 env 里的 Key，不碰真实网络）。
 func sbCoordinator(t *testing.T) *DataCoordinator {
 	t.Helper()
+	resetThrottleForTest(t) // 分片失败用例会推进 hithink 冷却，跨用例清一次
 	t.Setenv(HithinkAPIKeyEnv, "stub-key-for-unit-test")
 	hc, err := NewHithinkClient()
 	if err != nil {

@@ -676,6 +676,44 @@ export default function Dashboard({ marketEnv = {} }) {
             if (!parts.length) return null
             return <span style={{ color: 'var(--app-warning, #e37318)' }}>数据源熔断：{parts.join(' / ')}</span>
           })()}
+          {/* §ADAPTIVE-THROTTLE（2026-12-12）：上游自适应节流三档读数——只读一行、不加路由。
+              四条口径：① 缺 `throttle` 键整行不渲染（旧后端兼容）；② 档位名与数字都来自后端，
+              前端不重算象限；③ `cooldown_ms=0` 是"不在冷却"不是"未知"——未知只有键缺席这一种形态；
+              ④ "限速中"只在 `rate < base_rate` 时出现：两者相等就是健康，把 3/s 说成被压会让人
+              去查一个不存在的限速。熔断卡（data_source_breakers）是另一件事，形状一字不动。 */}
+          {(() => {
+            const t = status.throttle
+            if (!t || !t.tiers) return null
+            const num = (v) => Number(v || 0)
+            const tiers = t.tiers
+            const slowN = num(tiers.slow) + num(tiers.floor)
+            const scopes = Array.isArray(t.scopes) ? t.scopes : []
+            // 档位排名只用于挑"最慢的那一格"展示，不参与任何判定
+            const rank = { floor: 3, slow: 2, normal: 1, fast: 0 }
+            let worst = null
+            for (const s of scopes) {
+              if (!s) continue
+              const key = [rank[s.tier] === undefined ? 1 : rank[s.tier], num(s.cooldown_ms)]
+              if (!worst || key[0] > worst.key[0] || (key[0] === worst.key[0] && key[1] > worst.key[1])) {
+                worst = { s, key }
+              }
+            }
+            // 负锁：只按 rate<base_rate 判"限速中"，冷却窗本身不改变速率（故障 1–2 次不动 rate）
+            const limited = scopes.filter((s) => s && num(s.rate) < num(s.base_rate))
+            return (
+              <span data-testid="throttle-readout">
+                节流：{slowN > 0 ? `慢档 ${slowN}` : '正常'}（快档 {num(tiers.fast)} / 正常 {num(tiers.normal)} / 慢档 {num(tiers.slow)} / 地板 {num(tiers.floor)}）
+                {worst && worst.key[0] > 1 && (
+                  <span className="muted">
+                    {' '}· 最慢：{worst.s.scope}{num(worst.s.cooldown_ms) > 0 ? ` 冷却 ${Math.ceil(num(worst.s.cooldown_ms) / 1000)}s` : ''}
+                  </span>
+                )}
+                {limited.length > 0 && (
+                  <span style={{ color: 'var(--app-warning, #e37318)' }}> · 限速中 {limited.length} 个上游</span>
+                )}
+              </span>
+            )
+          })()}
           {/* §F-18：– 期间不是“故障”，而是尚未取到（首次探测进行中）；把口径写在屏上 */}
           <span className="muted" style={{ fontSize: 11 }}>– = 尚未取到（首次探测进行中或该腿从未成功），会自动刷新</span>
           <span>新闻：财联社{newsMark(newsSourceHealth.cailanshe)} 同花顺{newsMark(newsSourceHealth.kuaixun)} 新浪{newsMark(newsSourceHealth.sina)}</span>

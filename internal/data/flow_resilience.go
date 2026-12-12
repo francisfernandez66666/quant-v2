@@ -36,6 +36,9 @@ const (
 	// flowRetryMin/flowRetryMax 重试抖动区间（必须短于 EastMoneyLimiter 的队列间隔）。
 	flowRetryMin = 200 * time.Millisecond
 	flowRetryMax = 600 * time.Millisecond
+	// flowRetryAfterCap 本进程愿意为一次 Retry-After 等待的上限。
+	// 超过它就不在这条链上等，交给 registry 的冷却窗 fast-fail（§ADAPTIVE-THROTTLE §3.4）。
+	flowRetryAfterCap = 5 * time.Second
 	// flowFailWindow / flowFailMinSample / flowFailThreshold 失败率熔断三参数：
 	// 最近 10 次里失败 ≥7 次（且至少 8 次样本）才开——比"连续 5 次"更贴合间歇切断。
 	//
@@ -129,6 +132,30 @@ func flowBackoff(attempt int) time.Duration {
 	return flowRetryMin + time.Duration(rand.Int63n(span+1))
 }
 
+// flowRetrySleep 返回第 attempt 次重试前的等待时长，以及"是否应当放弃本次重试"。
+//
+// §ADAPTIVE-THROTTLE §3.4：**先读上游的 Retry-After，再谈自己的退避**。
+// 今日的形态是"上游说 60 秒后再来，我们 0.4 秒后就去"——200–600ms 的抖动退避
+// 在 429 面前不是礼貌，是把一次限流升级成一段封禁。所以这里取二者的较大值：
+// 上游给了明确时限就绝不早到，没给才退回原有抖动。
+//
+// 第二条边界：**超过一轮预算就直接放弃**，不许把打分轮按小时级 sleep 挂住。
+// 这类长时限由 registry 的冷却窗接住（`Observe` 已经把 `until` 拉到 now+Retry-After，
+// 之后的调用在 `Admit` 处 fast-fail），睡眠不是唯一手段。
+func flowRetrySleep(err error, attempt int) (time.Duration, bool) {
+	sleep := flowBackoff(attempt)
+	var he *emHTTPError
+	if errors.As(err, &he) && he.RetryAfter > 0 {
+		if he.RetryAfter > flowRetryAfterCap {
+			return 0, true
+		}
+		if he.RetryAfter > sleep {
+			sleep = he.RetryAfter
+		}
+	}
+	return sleep, false
+}
+
 // flowPending 一次在途取数：等待方共享同一个 done 通道与结果。
 type flowPending struct {
 	done chan struct{}
@@ -187,8 +214,12 @@ func flowWithRetry[T any](fn func() (T, error)) (T, error) {
 		if attempt == flowAttempts || !flowRetryable(err) {
 			return zero, err
 		}
+		sleep, abandon := flowRetrySleep(err, attempt)
+		if abandon {
+			return zero, err
+		}
 		flowRetryTotal.Add(1)
-		time.Sleep(flowBackoff(attempt))
+		time.Sleep(sleep)
 	}
 	return zero, err
 }

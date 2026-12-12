@@ -10,6 +10,7 @@ package data
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/httpx"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
@@ -646,10 +648,8 @@ func (m *MarketAPI) getWithHeadersScoped(url, referer, scopeSuffix string) (*htt
 	for i, cand := range cands {
 		// 熔断 scope = 主机 + 路径（+ 可选域后缀）：主机维度隔离保证"主域名熔断不吃掉镜像的取数机会"，
 		// 路径维度隔离沿用既有语义（单接口故障不拖垮其他接口）。
-		scope := cand
-		if u, perr := urlpkg.Parse(cand); perr == nil {
-			scope = u.Host + u.Path + scopeSuffix
-		}
+		// §ADAPTIVE-THROTTLE §3.5：scope 的拼法收敛到 ScopeOf 一处（镜像主机天然是独立 scope）。
+		scope := ScopeOf(cand, scopeSuffix)
 		// 熔断窗口内直接快速失败，触发上层既有降级/缓存路径，不发起网络请求。
 		if !m.emAllow(scope) {
 			lastErr = fmt.Errorf("eastmoney circuit-breaker open (%s): fast-fail (cooldown)", scope)
@@ -658,6 +658,9 @@ func (m *MarketAPI) getWithHeadersScoped(url, referer, scopeSuffix string) (*htt
 		resp, err := m.doWithHeaders(cand, referer)
 		if err != nil {
 			m.emRecord(scope, err)
+			// §ADAPTIVE-THROTTLE §4.1 唯一接缝：与 emRecord 同一个 err、同一个位置喂观测，
+			// 两条机制从同一处取得真相 ⇒ 不可能分叉（两个 fail_streak 刻意各记各的）。
+			Throttle().Observe(scope, outcomeOf(err))
 			lastErr = err
 			if i+1 < len(cands) {
 				log.Printf("[market] 东财主机降级: %v（%s 不可达）→ 改试镜像 %s", err, scope, emMirrorPush2Host)
@@ -666,9 +669,46 @@ func (m *MarketAPI) getWithHeadersScoped(url, referer, scopeSuffix string) (*htt
 		}
 		// 到达 HTTP 层且确为 JSON 即视为该主机连通，清零其熔断计数（业务层解析错误由调用方另判）。
 		m.emRecord(scope, nil)
+		Throttle().Observe(scope, outcomeOf(nil))
 		return resp, nil
 	}
 	return nil, lastErr
+}
+
+// emHTTPError 带状态码与 Retry-After 的东财 HTTP 错误（§ADAPTIVE-THROTTLE §3.4）。
+//
+// 为什么要把状态码从字符串里"捞"出来：doWithHeaders 原先用 fmt.Errorf 造一条纯文本错误，
+// 上层只能靠字符串匹配猜 429/503，节流表因此拿不到"这一格被限流"这个事实。这里保留原文案
+// （`eastmoney http status %d` 有灰测/门禁锚），额外带上结构化字段供 Outcome 使用。
+type emHTTPError struct {
+	Status     int
+	RetryAfter time.Duration
+	URL        string
+}
+
+// Error 保持既有文案逐字节不变（靠它做归因的地方不许跟着改）。
+func (e *emHTTPError) Error() string {
+	return fmt.Sprintf("eastmoney http status %d (%s)", e.Status, e.URL)
+}
+
+// outcomeOf 把一次东财取数结果翻成节流观测（§4.1 的接缝只此一处）。
+// 429/402/403 是"配额"信号（只降速率、不动档位），其余失败是"故障"（驱动降档）。
+func outcomeOf(err error) Outcome {
+	if err == nil {
+		return Outcome{OK: true}
+	}
+	var he *emHTTPError
+	if errors.As(err, &he) {
+		o := Outcome{Code: he.Status, RetryAfter: he.RetryAfter}
+		switch he.Status {
+		case http.StatusTooManyRequests, http.StatusPaymentRequired, http.StatusForbidden:
+			o.Quota = true
+		default:
+			o.Fail = true
+		}
+		return o
+	}
+	return Outcome{Fail: true}
 }
 
 // doWithHeaders 执行单次带浏览器头部的 GET，并做反爬空体/HTML 判定（不含主机降级与熔断记账）。
@@ -693,8 +733,12 @@ func (m *MarketAPI) doWithHeaders(url, referer string) (*http.Response, error) {
 	// 每次都把空体丢给上层解析失败重试。现对非 200 与空体（ContentLength==0）直接
 	// 计为失败并快速失败，让熔断窗口正确开启、走既有降级/缓存路径。
 	if resp.StatusCode != http.StatusOK {
+		code := resp.StatusCode
+		// §ADAPTIVE-THROTTLE §3.4：429/503 必须把 Retry-After 带上去（上游说"多久后再来"
+		// 比我们自己的缺省冷却权威）。解析失败给 0，调用方按缺省兜底。
+		retry := httpx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		resp.Body.Close()
-		return nil, fmt.Errorf("eastmoney http status %d (%s)", resp.StatusCode, url)
+		return nil, &emHTTPError{Status: code, RetryAfter: retry, URL: url}
 	}
 	// §修复 D2（2026-08-29）：东财反爬常返回 200 + HTML（geo-block/风控）而非 JSON。
 	// 旧逻辑仅 HTTP 失败才计熔断、到达 HTTP 层即清零 → 反爬风暴下熔断永不触发，
@@ -1955,6 +1999,12 @@ func (m *MarketAPI) GetSinaNews(pageSize int) ([]NewsItem, error) {
 // fetchSinaNews is the original Sina news body (logic unchanged), wrapped by GetSinaNews.
 func (m *MarketAPI) fetchSinaNews(pageSize int) ([]NewsItem, error) {
 	url := fmt.Sprintf("https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2516&knum=%d", pageSize)
+	// §ADAPTIVE-THROTTLE：冷却窗内 fast-fail；间距限流器照旧（两条机制各管一件事）。
+	release, err := admitNews(newsScopeSina)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	SinaLimiter.Wait()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -1964,15 +2014,24 @@ func (m *MarketAPI) fetchSinaNews(pageSize int) ([]NewsItem, error) {
 	req.Header.Set("Referer", "https://finance.sina.com.cn")
 	resp, err := m.client.Do(req)
 	if err != nil {
+		observeNewsError(newsScopeSina)
 		return nil, fmt.Errorf("sina news http: %v", err)
 	}
 	defer resp.Body.Close()
+	// 旧实现不判状态码：429/503/403 会被当"取到空新闻"静默吞掉（读数只像上游没新闻）。
+	if resp.StatusCode != http.StatusOK {
+		observeNewsHTTP(newsScopeSina, resp)
+		return nil, fmt.Errorf("sina news status=%d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		observeNewsError(newsScopeSina)
 		return nil, fmt.Errorf("sina news read: %v", err)
 	}
 	log.Printf("sina news: got %d bytes", len(body))
-	return parseSinaNews(body)
+	items, err := parseSinaNews(body)
+	observeNewsBody(newsScopeSina, items, err)
+	return items, err
 }
 
 // sinaNewsItemRaw 新浪新闻原始响应条目。
@@ -2024,17 +2083,28 @@ func (m *MarketAPI) GetEastMoneyNews(pageSize int) ([]NewsItem, error) {
 		pageSize = 20
 	}
 	apiURL := fmt.Sprintf("https://np-anotice-stock.eastmoney.com/api/security/announcement/query?page_size=%d&page_index=1&ann_type=fast", pageSize)
+	// §ADAPTIVE-THROTTLE：冷却窗内 fast-fail（不 sleep）。东财族另有熔断器管"停"，
+	// 这里只管"打多快"，两条机制各记各的 fail_streak（刻意不合并）。
+	release, err := admitNews(newsScopeEM)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	EastMoneyLimiter.Wait()
 	resp, err := m.getWithHeaders(apiURL, emNewsReferer)
 	if err != nil {
+		observeNewsEMError(err)
 		return nil, fmt.Errorf("eastmoney news http: %v", err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		observeNewsError(newsScopeEM)
 		return nil, fmt.Errorf("eastmoney news read: %v", err)
 	}
-	return parseEastMoneyNews(body)
+	items, err := parseEastMoneyNews(body)
+	observeNewsBody(newsScopeEM, items, err)
+	return items, err
 }
 
 // parseEastMoneyNews 解析东方财富快讯 JSON。
@@ -2092,6 +2162,11 @@ func (m *MarketAPI) fetchTonghuashunNews(pageSize int) ([]NewsItem, error) {
 		pageSize = 20
 	}
 	url := fmt.Sprintf("https://news.10jqka.com.cn/tapp/news/push/stock?page=1&pagesize=%d", pageSize)
+	release, err := admitNews(newsScopeTHS)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	THSLimiter.Wait()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -2101,14 +2176,23 @@ func (m *MarketAPI) fetchTonghuashunNews(pageSize int) ([]NewsItem, error) {
 	req.Header.Set("Referer", "https://www.10jqka.com.cn/")
 	resp, err := m.client.Do(req)
 	if err != nil {
+		observeNewsError(newsScopeTHS)
 		return nil, fmt.Errorf("ths news http: %v", err)
 	}
 	defer resp.Body.Close()
+	// 旧实现不判状态码：503/429 会被当"今天没快讯"静默吞掉（读数只像上游安静）。
+	if resp.StatusCode != http.StatusOK {
+		observeNewsHTTP(newsScopeTHS, resp)
+		return nil, fmt.Errorf("ths news status=%d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		observeNewsError(newsScopeTHS)
 		return nil, fmt.Errorf("ths news read: %v", err)
 	}
-	return parseTonghuashunNews(body)
+	items, err := parseTonghuashunNews(body)
+	observeNewsBody(newsScopeTHS, items, err)
+	return items, err
 }
 
 // GetTonghuashunNewsPage 获取指定页的同花顺快讯（用于分页历史追回）。
@@ -2127,6 +2211,11 @@ func (m *MarketAPI) fetchTonghuashunNewsPage(page, pageSize int) ([]NewsItem, er
 		pageSize = 20
 	}
 	url := fmt.Sprintf("https://news.10jqka.com.cn/tapp/news/push/stock?page=%d&pagesize=%d", page, pageSize)
+	release, err := admitNews(newsScopeTHS)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	THSLimiter.Wait()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -2136,14 +2225,22 @@ func (m *MarketAPI) fetchTonghuashunNewsPage(page, pageSize int) ([]NewsItem, er
 	req.Header.Set("Referer", "https://www.10jqka.com.cn/")
 	resp, err := m.client.Do(req)
 	if err != nil {
+		observeNewsError(newsScopeTHS)
 		return nil, fmt.Errorf("ths news http: %v", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		observeNewsHTTP(newsScopeTHS, resp)
+		return nil, fmt.Errorf("ths news status=%d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		observeNewsError(newsScopeTHS)
 		return nil, fmt.Errorf("ths news read: %v", err)
 	}
-	return parseTonghuashunNews(body)
+	items, err := parseTonghuashunNews(body)
+	observeNewsBody(newsScopeTHS, items, err)
+	return items, err
 }
 
 // parseTonghuashunNews 解析同花顺快讯 JSON。

@@ -862,6 +862,11 @@ func (s *Server) handleFixStatus(w http.ResponseWriter, r *http.Request) {
 		// 不许把 nil 折成 ok（同 §M2 的 -1=未知 取向）。
 		"quote_feed":           quoteFeed,
 		"data_source_breakers": breakers,
+		// §ADAPTIVE-THROTTLE：自适应上游节流器的只读读数（一个键、一处汇总，不新增路由）。
+		// 形状见 docs/PLAN_ADAPTIVE_THROTTLE_20261212.md §3.7。四条口径：
+		// ① tier 给枚举名 + 数字两栏；② cooldown_ms=0 是"不在冷却"（未知＝该 scope 缺席）；
+		// ③ rate 是当前生效值、base_rate 是出厂上限（相等＝健康）；④ 既有熔断二态形状一字不改。
+		"throttle": data.Throttle().Snapshot(),
 		// §FLOW-QUADRANT：云端净流入（market_pct/market_delta）+ 量能（vol_state/r_yest/r_ma5）
 		// + 合成金额乘子预览 + 板块读数行数。缺数一律 null 且 *_known=false——
 		// 前端据此显示"今日无读数（弃权）"，绝不画成 0 或"平量"。

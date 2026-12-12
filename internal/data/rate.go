@@ -16,6 +16,7 @@
 package data
 
 import (
+	"context"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -228,3 +229,156 @@ var (
 	CLSLimiter       = NewRateLimiter("cls", 3, 5)       // 3/s，5突发
 	YahooLimiter     = NewRateLimiter("yahoo", 5, 8)
 )
+
+// ── §ADAPTIVE-THROTTLE 运行态写口（2026-12-12）──────────────────────────────
+//
+// registry 需要把"健康/异常"变成真实的令牌速率：Normal 档必须等价于今天的常量，
+// Fast 档回到 baseRate，Slow/Floor 按比例降。写口只有下面三个，且都必须持同一把 mu，
+// 写完敲 notify——不敲的话发牌器还在按旧速率睡的 select 里，降速会多放一枚、加速会白等一轮。
+
+// SetRate 运行时改补充速率（每秒令牌数；<=0 忽略）。
+func (rl *RateLimiter) SetRate(ratePerSec float64) {
+	if rl == nil || ratePerSec <= 0 {
+		return
+	}
+	rl.mu.Lock()
+	rl.rate = ratePerSec
+	rl.mu.Unlock()
+	select {
+	case rl.notify <- struct{}{}: // 唤醒发牌器重算等待时长
+	default:
+	}
+}
+
+// SetBurst 运行时改桶容量（<1 夹到 1；写后把多余令牌截掉）。
+func (rl *RateLimiter) SetBurst(burst float64) {
+	if rl == nil {
+		return
+	}
+	if burst < 1 {
+		burst = 1
+	}
+	rl.mu.Lock()
+	rl.burst = burst
+	if rl.tokens > burst {
+		rl.tokens = burst
+	}
+	rl.mu.Unlock()
+	select {
+	case rl.notify <- struct{}{}:
+	default:
+	}
+}
+
+// Rate 读当前补充速率（只读，不参与判定）。
+func (rl *RateLimiter) Rate() float64 {
+	if rl == nil {
+		return 0
+	}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.rate
+}
+
+// Burst 读当前桶容量（只读）。
+func (rl *RateLimiter) Burst() float64 {
+	if rl == nil {
+		return 0
+	}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.burst
+}
+
+// ConcGate 容量可变的并发闸（§ADAPTIVE-THROTTLE §3.3.5）。
+//
+// 为什么不用 channel 信号量：Slow/Floor 档要把并发减半/降到 1，而 channel 定长没法缩容；
+// 这里用计数 + 等待者队列，SetCap 缩容时只是"暂时不再放行"，扩容/释放时唤醒等待者。
+type ConcGate struct {
+	mu      sync.Mutex
+	cap     int
+	used    int
+	waiters []chan struct{}
+}
+
+// NewConcGate 建一个指定容量的闸（<1 夹到 1）。
+func NewConcGate(capacity int) *ConcGate {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &ConcGate{cap: capacity}
+}
+
+// SetCap 调整容量：扩容时按 FIFO 唤醒至多 (cap-used) 个等待者。
+func (g *ConcGate) SetCap(capacity int) {
+	if g == nil {
+		return
+	}
+	if capacity < 1 {
+		capacity = 1
+	}
+	g.mu.Lock()
+	g.cap = capacity
+	for g.used < g.cap && len(g.waiters) > 0 {
+		ch := g.waiters[0]
+		g.waiters = g.waiters[1:]
+		close(ch)
+		// 刻意不预占槽位：被唤醒者自己回循环里抢，避免"唤醒 N 个却只空 1 个"时双重计数。
+		// 代价是多一次重排队，可接受（容量变化本来就不频繁）。
+		g.used++
+	}
+	g.mu.Unlock()
+}
+
+// Acquire 取一个并发槽；ctx 取消时返回错误（不泄漏槽位）。
+func (g *ConcGate) Acquire(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	g.mu.Lock()
+	for g.used >= g.cap {
+		ch := make(chan struct{})
+		g.waiters = append(g.waiters, ch)
+		g.mu.Unlock()
+		select {
+		case <-ch:
+			g.mu.Lock()
+		case <-ctx.Done():
+			g.mu.Lock()
+			g.removeWaiterLocked(ch)
+			g.mu.Unlock()
+			return ctx.Err()
+		}
+	}
+	g.used++
+	g.mu.Unlock()
+	return nil
+}
+
+// removeWaiterLocked 把等待者从队列摘掉（若已被 SetCap 唤醒则不必摘）。
+func (g *ConcGate) removeWaiterLocked(target chan struct{}) {
+	for i, w := range g.waiters {
+		if w == target {
+			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
+			return
+		}
+	}
+}
+
+// Release 归还一个并发槽并唤醒队首等待者（nil-safe，便于 defer gate.Release）。
+func (g *ConcGate) Release() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.used > 0 {
+		g.used--
+	}
+	if g.used < g.cap && len(g.waiters) > 0 {
+		ch := g.waiters[0]
+		g.waiters = g.waiters[1:]
+		close(ch)
+		g.used++ // 唤醒即占位，释放者只负责这一个
+	}
+	g.mu.Unlock()
+}

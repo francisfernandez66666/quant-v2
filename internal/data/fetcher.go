@@ -67,6 +67,8 @@ type Fetcher struct {
 	// 落盘节拍计数
 	persistTick int
 	// §A+B 行情刷新间隔（秒）：默认 0 → 回退 5s。降低可缩短"行情变化→信号检测"感知延迟。
+	// §ADAPTIVE-THROTTLE：改为受 mu 保护（interval()/setInterval()），Start() 之后仍可改——
+	// 循环每轮重读，档位变化在下一次到点时生效（不再"建好 ticker 就定死"）。
 	refreshInterval time.Duration
 	// §SUBSCRIPTION-A（2026-11-01）券商 L1 主源的装配状态（overlay / 覆盖率 / 池分档 / 迟滞）。
 	// 单点收口在 quote_feed_hub.go：这里只挂指针，状态与锁都在 hub 内部，
@@ -290,10 +292,28 @@ func (f *Fetcher) Running() bool {
 	}
 }
 
-// SetRefreshInterval §A+B 设置行情快照刷新间隔（0 → 回退默认 5s）。须在 Start() 前调用。
-// English: A+B — sets the quote-snapshot refresh interval (0 → default 5s). Call before Start().
+// SetRefreshInterval §A+B 设置行情快照刷新间隔（0 → 回退默认 5s）。
+// §ADAPTIVE-THROTTLE：线程安全，Start() 之后调用同样生效——loop 每轮重读，
+// 下一跳到点即按新间隔重建定时器。English: A+B — sets the quote-snapshot refresh
+// interval (0 → default 5s); safe to call after Start() because loop re-reads it each round.
 func (f *Fetcher) SetRefreshInterval(d time.Duration) {
+	f.mu.Lock()
 	f.refreshInterval = d
+	f.mu.Unlock()
+}
+
+// interval 返回本轮应使用的采集间隔。
+// §ADAPTIVE-THROTTLE：档位由 throttle registry 的 "quote:feed" 一格决定——
+// Normal 档恒为 base（＝今天的 5s，零回归）；Fast 档 ×0.5（夹下界 1s）；Slow/Floor 拉长。
+// English: registry-first poll interval for the quote feed; Normal equals today's cadence.
+func (f *Fetcher) interval() time.Duration {
+	f.mu.RLock()
+	base := f.refreshInterval
+	f.mu.RUnlock()
+	if base <= 0 {
+		base = 5 * time.Second
+	}
+	return Throttle().TTL("quote:feed", base, 2*base, 4*base)
 }
 
 // FetchOnce 执行一次数据获取（非交易时段用）。
@@ -400,12 +420,11 @@ func (f *Fetcher) loop() {
 	// §R3-2 P0-D3 锁内取数：启动日志不再锁外直读两个字段
 	baseN, hotN := f.watchCounts()
 	log.Printf("数据采集开始, 监控 %d 只股票(自选+持仓%d 热点%d), 来源 %s", len(all), baseN, hotN, f.dc.SourceName())
-	interval := f.refreshInterval
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	// §ADAPTIVE-THROTTLE：不再启动建 ticker（建好间隔就定死）。每跳重读档位，
+	// 变了就重建定时器——Fast 档 2.5s / Slow 档 10s 都能在下一跳生效。
+	interval := f.interval()
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 
 	// 非活跃时段门控：盘后/休市停止抓行情（保留上一份快照供 HTTP/SSE 读旧值），
 	// 避免 5s 循环 24/7 空转消耗 CPU；时段切换各打一条日志。
@@ -418,7 +437,18 @@ func (f *Fetcher) loop() {
 		case <-f.stopCh:
 			log.Println("数据采集停止")
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			// §ADAPTIVE-THROTTLE：每轮重读间隔；档位/配置变了就地重建定时器（不重置计时会漏掉提速）。
+			if next := f.interval(); next != interval {
+				interval = next
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(interval)
+			}
 			active := IsActiveSession(time.Now())
 			if !active {
 				if !paused {

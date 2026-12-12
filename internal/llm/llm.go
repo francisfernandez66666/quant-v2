@@ -18,6 +18,8 @@ import (
 	"strconv"
 
 	"quant-trading-v2/internal/cntime"
+	throttle "quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/httpx"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,11 +309,20 @@ func (c *Client) pickKey() string {
 	return c.apiKeys[start%uint64(len(c.apiKeys))]
 }
 
+// llmScope 返回 provider 维度的节流 scope（§ADAPTIVE-THROTTLE §4.5）。
+//
+// 为什么用 URL 主机名而不是另加配置键：provider 是"这台机器打哪个上游"，APIURL 就是它的
+// 唯一真源；再加一个键只会产生"地址改了、键没改"的静默分叉。解析失败时退化成固定串，
+// 让读数仍然可见（缺数不许变成 0）。
+func (c *Client) llmScope() string {
+	if u, err := url.Parse(c.apiURL); err == nil && u.Host != "" {
+		return "llm:" + u.Host
+	}
+	return "llm:unknown"
+}
+
 // markKeyStatus §S6 按响应状态给 key 记冷却：401/403 长冷却、429 读 Retry-After、5xx 短冷却。
 func (c *Client) markKeyStatus(key string, status int, retryAfter time.Duration) {
-	if len(c.apiKeys) <= 1 {
-		return // 单 key 无可回避，标记无意义
-	}
 	// 按状态码映射冷却时长并写入对应 key 槽位，直至其过期前不再被轮询使用。
 	var cool time.Duration
 	switch {
@@ -327,6 +338,18 @@ func (c *Client) markKeyStatus(key string, status int, retryAfter time.Duration)
 	default:
 		return
 	}
+	// §ADAPTIVE-THROTTLE §4.5：provider 维度只喂观测（与上面这次状态判定紧贴）。
+	// 绝不用 registry 的冷却去拒绝某个 key——那是密钥维度，会绕过 probe.go 的
+	// ProbeRateLimited 判据；两件事的方向与作用域都不同。
+	throttle.Throttle().Observe(c.llmScope(), throttle.Outcome{
+		Code:       status,
+		RetryAfter: retryAfter,
+		Quota:      status == 429 || status == 403,
+		Fail:       status >= 500,
+	})
+	if len(c.apiKeys) <= 1 {
+		return // 单 key 无可回避，标记无意义
+	}
 	for i, k := range c.apiKeys {
 		if k == key {
 			until := time.Now().Add(cool).Unix()
@@ -338,19 +361,12 @@ func (c *Client) markKeyStatus(key string, status int, retryAfter time.Duration)
 }
 
 // parseRetryAfter 解析 Retry-After 头（秒数或 HTTP 日期），非法/缺失返回 0。
+//
+// §ADAPTIVE-THROTTLE §3.4：全仓只有 internal/httpx.ParseRetryAfter 一处解析（同一个头
+// 在两个包各写一份，迟早出现"一边认日期、一边只认秒"的分叉）。这里只做薄委托，
+// 函数与既有用例都保留。
 func parseRetryAfter(v string) time.Duration {
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := time.Until(t); d > 0 {
-			return d
-		}
-	}
-	return 0
+	return httpx.ParseRetryAfter(v, time.Now())
 }
 
 // SetBudgets §GAP5.1 配置当日预算（热更新；0=不设限）。

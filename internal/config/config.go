@@ -405,6 +405,21 @@ type RuntimeConfig struct {
 	// monitor pool so it never dilutes the coverage denominator; factory-on but inert until the
 	// broker's quote service is reachable (measured blocked on 2026-11-02).
 	QuoteFeedIndexEnabled *bool `json:"quote_feed_index_enabled,omitempty"`
+	// AdaptiveThrottleEnabled §ADAPTIVE-THROTTLE（2026-12-12 owner 拍板「缺省开」）：上游自适应节流总闸。
+	// 健康的上游会被**主动提速**（TTL 缩到 Fast 档、速率回到并越过基准），失败的上游按 scope
+	// （upstream×endpoint）进冷却/降档；冷却**永不全局**，且 registry 只调速不停请求
+	// （停请求仍是 emBreakers 的事）。
+	// **这是仓库惯例「新功能缺省＝今天字节行为」的唯一豁免**：本键只碰取数节奏，不碰任何钱判据，
+	// 而 owner 的诉求就是"提速"——缺省关等于没做。豁免只登记在门禁 §338 ⑰，别处不许援引。
+	// 指针位：nil=开；显式 false＝逐字节回到今天的行为（TTL 用各腿常量、速率=base、Fetcher 间隔不变）。
+	// English: §ADAPTIVE-THROTTLE master switch. Default-on per the owner ruling of 2026-12-12 — the
+	// only registered exception to "new features default to today's bytes" — because it touches fetch
+	// cadence only, never money judgement. Explicit false restores today's behavior byte-for-byte.
+	AdaptiveThrottleEnabled *bool `json:"adaptive_throttle_enabled,omitempty"`
+	// AdaptiveThrottleFastFactor 幅度旋钮：Fast 档 TTL = Normal 档 × 此值（缺省 0.5，夹 [0.25,1.0]）。
+	// 0 或越界一律按 0.5 生效（静默夹位比失败更危险：一个填错的 0.01 会让上游被打爆）。
+	// English: amplitude knob for the Fast tier (TTL = Normal × factor); 0/out-of-range falls back to 0.5.
+	AdaptiveThrottleFastFactor float64 `json:"adaptive_throttle_fast_factor,omitempty"`
 	// MonitorPoolHotMax §SUBSCRIPTION-A（owner 裁决 12）：券商为主源时的热点监控池上限。
 	// 缺省 0 → 出厂 400；降级档（现行链当家时）仍是既有常数 60——扩容只在券商这条本地通道扛得住
 	// 的时候发生，退回外部源就收回，因为新浪是 80 只一片、池越大后备链请求越多。
@@ -555,6 +570,25 @@ func (r RuntimeConfig) IndexBreakerScopeOn() bool { return feedOn(r.IndexBreaker
 
 // QuoteFeedIndexOn 券商 L1 侧是否请求指数点位（缺省开，§A7-3；通道不通时不产生价格影响）。
 func (r RuntimeConfig) QuoteFeedIndexOn() bool { return feedOn(r.QuoteFeedIndexEnabled) }
+
+// AdaptiveThrottleOn 上游自适应节流是否启用（缺省开，§ADAPTIVE-THROTTLE §3.8）。
+// 关态必须逐字节等于今天的行为：TTL 走各腿常量、速率=base、Fetcher 间隔不变（门禁 §338 ⑰ 行为腿）。
+func (r RuntimeConfig) AdaptiveThrottleOn() bool { return feedOn(r.AdaptiveThrottleEnabled) }
+
+// AdaptiveThrottleFastFactorDefault Fast 档幅度出厂值（owner 2026-12-12 拍板 0.5）。
+const AdaptiveThrottleFastFactorDefault = 0.5
+
+// AdaptiveThrottleFastFactorEffective Fast 档幅度生效值：0/越界 → 0.5；夹 [0.25, 1.0]。
+// 0 不能解释成"提速到 0 秒"：那样 K 线腿会变成死循环打上游。夹取而不是报错，是因为这个数
+// 只影响取数节奏（不进钱判据），夹住比让整条链因为一个配置笔误停摆更安全。
+// English: effective Fast-tier factor — 0/out-of-range → 0.5, clamped to [0.25, 1.0].
+func (r RuntimeConfig) AdaptiveThrottleFastFactorEffective() float64 {
+	f := r.AdaptiveThrottleFastFactor
+	if f < 0.25 || f > 1.0 {
+		return AdaptiveThrottleFastFactorDefault
+	}
+	return f
+}
 
 const FeedCoverageDefault = 80
 

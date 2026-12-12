@@ -36,6 +36,7 @@ func pf(v float64) *float64 { return &v }
 
 // 校验 hithink 资金流请求的参数组装与响应解析。
 func TestHithinkStockMoneyFlowAssembly(t *testing.T) {
+	resetThrottleForTest(t)
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.RawQuery
@@ -76,6 +77,7 @@ func TestHithinkStockMoneyFlowAssembly(t *testing.T) {
 
 // 校验 hithink 返回净额为 null 时安全降级、不虚构数据。
 func TestHithinkStockMoneyFlowNullNet(t *testing.T) {
+	resetThrottleForTest(t)
 	// 超大单净额 null（缺数）：主力净流入不可用"大单净额+0"拼凑，必须报错交调用方降级。
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(flowJSON(0, nil, nil, nil, pf(100), pf(0), pf(100), nil, nil, nil, nil, nil, nil)))
@@ -103,6 +105,7 @@ func (failEMTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // 校验主源失败时 GetStockMoneyFlow 回落 hithink 第二源。
 func TestGetStockMoneyFlowFallbackToHithink(t *testing.T) {
+	resetThrottleForTest(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(flowJSON(1,
 			pf(1000), pf(0), pf(1000), pf(500), pf(0), pf(500),
@@ -132,6 +135,7 @@ func TestGetStockMoneyFlowFallbackToHithink(t *testing.T) {
 
 // 校验 Sina 源缺资金流时由 hithink 回填（§ENH-3）。
 func TestEnrichFlowFromHithinkOnSina(t *testing.T) {
+	resetThrottleForTest(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(flowJSON(1,
 			pf(2000), pf(0), pf(2000), pf(0), pf(300), pf(-300),

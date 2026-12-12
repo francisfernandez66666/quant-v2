@@ -104,6 +104,12 @@ func (m *MarketAPI) fetchCLSNews(limit int) ([]NewsItem, error) {
 	sort.Strings(query)
 
 	apiURL := clsRollURL + "?" + strings.Join(query, "&")
+	// §ADAPTIVE-THROTTLE：冷却窗内 fast-fail（不 sleep）；拿不到许可直接当本轮无新闻。
+	release, err := admitNews(newsScopeCLS)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	CLSLimiter.Wait()
 
 	req, err := http.NewRequest("GET", apiURL, nil)
@@ -118,17 +124,22 @@ func (m *MarketAPI) fetchCLSNews(limit int) ([]NewsItem, error) {
 	// 读体失败与解析失败分开报错，方便定位是网络抖动还是接口改版。
 	resp, err := m.client.Do(req)
 	if err != nil {
+		observeNewsError(newsScopeCLS)
 		return nil, fmt.Errorf("cls news http: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		observeNewsHTTP(newsScopeCLS, resp)
 		return nil, fmt.Errorf("cls news status=%d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		observeNewsError(newsScopeCLS)
 		return nil, fmt.Errorf("cls news read: %v", err)
 	}
-	return parseCLSNews(body)
+	items, err := parseCLSNews(body)
+	observeNewsBody(newsScopeCLS, items, err)
+	return items, err
 }
 
 // parseCLSNews 解析财联社电报 JSON，转为统一 NewsItem。

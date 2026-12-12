@@ -314,10 +314,12 @@ type dailyCacheEntry struct {
 
 // cachedDaily 读缓存；未命中或已过期返回 false。
 func (p *SinaFuturesProvider) cachedDaily(symbol string) ([]Bar, bool) {
+	// §ADAPTIVE-THROTTLE：日K腿健康时缩短缓存，被限流时拉长（未观测过该 scope 时恒为 10 分钟）。
+	ttl := data.Throttle().TTL("sina:futures", dailyCacheTTL, 2*dailyCacheTTL, 3*dailyCacheTTL)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e, ok := p.cache[symbol]
-	if !ok || time.Since(e.at) >= dailyCacheTTL {
+	if !ok || time.Since(e.at) >= ttl {
 		return nil, false
 	}
 	return e.bars, true

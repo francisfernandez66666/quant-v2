@@ -11,6 +11,7 @@ import (
 // handler 决定池接口返回体；返回可改写的 HithinkBaseURL 复位闭包已用 defer 处理。
 func newTestHithink(t *testing.T, handler http.HandlerFunc) *HithinkClient {
 	t.Helper()
+	resetThrottleForTest(t) // 池接口失败会推进 hithink 冷却，跨用例清一次
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	old := HithinkBaseURL

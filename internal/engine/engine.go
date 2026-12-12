@@ -188,6 +188,15 @@ type Engine struct {
 	flowMktStale    bool          // 本轮大盘读数是否来自 LKG（陈旧）
 	flowMktAge      time.Duration // 本轮大盘读数的年龄（LKG 时=now-at，新鲜时=0）
 	flowMktSrc      string        // 本轮大盘读数来源：fflow / lkg
+	// §ADAPTIVE-THROTTLE §5.5（2026-12-12）：落库最小间隔的判据状态（常量 flowWriteMinInterval）。
+	// TTL 缩短只该加快**取数**；没有这道闸，Fast 档会让 flow_factor_daily 的 upsert 次数翻倍。
+	// 与上面那组同锁：判据与"上次写成的时刻"必须是同一次刷新的观察。
+	flowWriteAt      time.Time    // 上次成功落库时刻（同 day 才有效）
+	flowWriteDay     string       // flowWriteAt 所属北京日（跨日重置）
+	flowWriteSkipped atomic.Int64 // 因最小间隔跳过落库的轮数（进程内累计，读数用）
+	// §ADAPTIVE-THROTTLE（2026-12-12）：上游健康登记处。nil ⇒ 回落 data.Throttle() 进程级单例
+	// （bare &Engine{} 用例与旧装配路径仍然可用，不会因为"没注入"而变成第二套判据）。
+	throttle *data.Registry
 	// §SIDE-POLICY-20261124：固定 30 分钟资金流桶、09:30 缺口、13:00 加急 latch 与载体快照。
 	dataDir           string
 	sideMu            sync.RWMutex
@@ -7881,7 +7890,9 @@ func (e *Engine) fillFlowReadings(r *signalctl.Regime, now time.Time) {
 	e.flowFactorMu.RLock()
 	cachedAt, cached := e.flowFactorAt, e.flowFactorVolRow
 	e.flowFactorMu.RUnlock()
-	if cached != nil && now.Sub(cachedAt) < flowFactorTTL && cached.TradeDate == today {
+	// §ADAPTIVE-THROTTLE §3.6.1：缓存窗口改问 registry（Fast 档 15s / Slow 90s / Floor 180s），
+	// 未观测过时回落 flowFactorTTL 常量（今天的行为）。
+	if cached != nil && now.Sub(cachedAt) < e.flowFactorTTLNow() && cached.TradeDate == today {
 		row.RYest, row.RMa5, row.VolSurgeDelta = cached.RYest, cached.RMa5, cached.VolSurgeDelta
 		applyFlowRow(r, row, today)
 		e.updateSidePolicy(now, r)
@@ -7930,6 +7941,13 @@ func (e *Engine) seedFlowVolume(now time.Time) *store.FlowFactorDailyRow {
 	}
 	today := cntime.DayOf(now)
 	series, label, err := seriesFn(6, today)
+	// §ADAPTIVE-THROTTLE §3.6.1：量比腿的上游 scope（东财指数日K / 新浪兜底）只喂观测，
+	// 不改这里任何判据。abstain（不足 6 根 / 末根断更 / 折算不可用）**不算上游故障**，不降档。
+	if err != nil {
+		e.throttleRegistry().Observe(quoteFactorScope, data.Outcome{Fail: true})
+	} else {
+		e.throttleRegistry().Observe(quoteFactorScope, data.Outcome{OK: true})
+	}
 	if err != nil || len(series) < 6 {
 		return nil // 三源两指数都取不到/不足 6 根/末根断更：弃权
 	}
@@ -8045,7 +8063,6 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 	today := cntime.DayOf(now)
 	e.flowMoneyMu.RLock()
 	at, day := e.flowMoneyAt, e.flowMoneyDay
-	level := e.flowDowngrade
 	phaseArmed, phaseBase := e.flowPhaseArmed, e.flowPhaseBase
 	e.flowMoneyMu.RUnlock()
 	// §A8-5 相位错开：**只影响首次取数起点**（1:N 时 N 个引擎不许在同一秒打同一接口）。
@@ -8058,11 +8075,14 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 		phaseBase = e.flowPhaseBase
 		e.flowMoneyMu.Unlock()
 	}
-	if ph := flowPhaseOffset(e.primaryMember()); ph > 0 && at.IsZero() && now.Sub(phaseBase) < ph {
+	// §ADAPTIVE-THROTTLE：TTL 优先问 registry（健康提速 / 异常降速），未观测过回落旧 level 常量。
+	// 相位错开的上界随之收缩（Fast 档 TTL=30s ⇒ 上界 10s），见 flowPhaseMaxSecFor。
+	ttlNow := e.flowTTL()
+	if ph := flowPhaseOffset(e.primaryMember(), ttlNow); ph > 0 && at.IsZero() && now.Sub(phaseBase) < ph {
 		return
 	}
 	// §A8-3 降频：连续整轮失败把 TTL 抬到 180s / 600s（兜底探测，绝不归零＝不停摆）。
-	if day == today && now.Sub(at) < flowTTLForLevel(level) {
+	if day == today && now.Sub(at) < ttlNow {
 		return
 	}
 
@@ -8274,12 +8294,18 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 		e.flowWriterSkipped.Add(1)
 	}
 	if e.d1Store != nil && flowWriter && (mktDelta != nil || secDelta != nil) {
-		if uerr := e.d1Store.UpsertFlowMoneyOnly(store.FlowFactorDailyRow{
+		// §ADAPTIVE-THROTTLE §5.5：写库最小间隔 15s（同一 day）。TTL 缩短只该加快取数，
+		// 不该让 upsert 次数翻倍；内存值已是最新，读面不受影响。判据在写口第一行。
+		if !e.flowWriteDue(now, today) {
+			e.flowWriteSkipped.Add(1)
+		} else if uerr := e.d1Store.UpsertFlowMoneyOnly(store.FlowFactorDailyRow{
 			TradeDate: today, MarketFlowPct: mktPct, FlowMarketDelta: mktDelta,
 			SectorFlowPct: secPct, FlowSectorDelta: secDelta,
 			Source: flowMktSourceTag(mktStale || secStale),
 		}); uerr != nil {
 			log.Printf("[engine] §FLOW-MONEY 大盘/板块写库失败: %v", uerr)
+		} else {
+			e.markFlowWrite(now, today)
 		}
 	}
 

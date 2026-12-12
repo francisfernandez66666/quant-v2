@@ -13,9 +13,15 @@
 //  3. **相位错开只影响首次取数起点**：稳态仍是 base TTL，单账号部署的刷新节奏一个字节都不变。
 //  4. **读数不加路由**：全部并进既有 `/api/status.flow`（契约台账与 §115 派生计数不动）。
 //
+// §ADAPTIVE-THROTTLE（2026-12-12）：降频档位**不再自己算一份**，改为 `data.Throttle()` 的镜像——
+// `noteFlowRound` 只喂观测，档位由 registry 的 tier 派生；TTL 也优先问 registry（未观测过的 scope
+// 回落今天的常量，Normal 档逐字节等于今天）。豁免名单见方案 §3.6.1 末段：LKG 年龄与"别人账本的
+// 新鲜度"（sizingCtxTTL / buyReserveTTL / riskBreakRateTTL）**不参与**节奏调整。
+//
 // English: in-process resilience state for the money-flow legs — cadence downshift (A8-3),
 // same-day LKG with explicit staleness (A8-4), first-fetch phase offset for 1:N (A8-5) and the
-// three-state readout (A8-6). No new routes.
+// three-state readout (A8-6). No new routes. §ADAPTIVE-THROTTLE: the downshift level is now a
+// mirror of the throttle registry tier instead of a second bookkeeping copy.
 package engine
 
 import (
@@ -37,10 +43,37 @@ const (
 	// flowPhaseMaxSec 1:N 相位错开的上界（秒）：按 uid 哈希摊到 0..19s。
 	// 为什么必须小于 base TTL 的三分之一：错开是为了"不同秒打同一接口"，
 	// 若接近 TTL 就变成"不同引擎刷新周期不同"，那会让大盘读数在引擎之间漂移。
+	// §ADAPTIVE-THROTTLE §3.6.2：Fast 档把 TTL 压到 30s 后，20s 会破掉"≤TTL/3"这条不变量，
+	// 所以实际上界走 flowPhaseMaxSecFor（min(20s, ttl/3)），本常量只是它的上沿。
 	flowPhaseMaxSec = 20
+	// flowWriteMinInterval §ADAPTIVE-THROTTLE §5.5：同一 day 的行在 15s 内重复 upsert 直接跳过
+	// （只写内存值，落库延后到下一个窗口）。**常量不是旋钮**：这是提速的副作用闸，不是配置面。
+	flowWriteMinInterval = 15 * time.Second
 )
 
+const (
+	// flowScope 资金流腿的 registry scope（方案 §3.2 命名 scope 表）。
+	// 同一 scope 上的"多个消费者"共享一份状态：大盘 fflow 与板块 clist 打的是同一族上游。
+	flowScope = "em:flow"
+	// quoteFactorScope 量比腿取数缓存的上游 scope。量比腿吃的是指数日K（东财主腿 / 新浪兜底），
+	// 与资金流不是同一个上游健康问题，因此单列一格（降速互不连坐）。
+	quoteFactorScope = "em:quote"
+)
+
+// throttleRegistry 取本引擎的节流登记处。
+// 装配期未注入时回落进程级单例（`bare &Engine{}` 的用例与旧装配路径都还能跑），
+// 这样"这条腿有没有 registry"不会变成第二套判据。
+func (e *Engine) throttleRegistry() *data.Registry {
+	if e != nil && e.throttle != nil {
+		return e.throttle
+	}
+	return data.Throttle()
+}
+
 // flowTTLForLevel 把降频等级映射成当前 TTL（纯函数，供取数闸与读数共用一处）。
+//
+// **刻意保持纯 level 映射**：既有用例与 `market_ttl_sec` 读数钉的就是 0/1/2 三档常量；
+// registry 接管后另有 `flowTTL()` 走 tier，两者分工见下。
 func flowTTLForLevel(level int) time.Duration {
 	switch {
 	case level >= 2:
@@ -52,15 +85,71 @@ func flowTTLForLevel(level int) time.Duration {
 	}
 }
 
-// flowPhaseOffset 按 uid 算首次取数的相位错开（0..flowPhaseMaxSec-1 秒）。
+// flowTTL 本引擎资金流腿当前应使用的取数间隔。
+//
+// 两级取值：registry 已经观测过 `em:flow` ⇒ 问它（Fast 档会加速、Slow/Floor 会降速）；
+// 尚未观测过（刚启动 / 开关关闭）⇒ 回落今天的 level 常量，行为与旧版逐字节一致。
+func (e *Engine) flowTTL() time.Duration {
+	reg := e.throttleRegistry()
+	if reg == nil || !reg.Registered(flowScope) {
+		e.flowMoneyMu.RLock()
+		level := e.flowDowngrade
+		e.flowMoneyMu.RUnlock()
+		return flowTTLForLevel(level)
+	}
+	return reg.TTL(flowScope, flowMoneyTTL, flowTTLSlow, flowTTLFloor)
+}
+
+// flowFactorTTLNow 量比腿当前的取数缓存 TTL（§3.6.1 的 `flowFactorTTL` 那一行）。
+//
+// registry 已观测过 quoteFactorScope ⇒ 问它（Fast 加速 / Slow·Floor 降速）；
+// 尚未观测过（刚启动 / 开关关闭）⇒ 回落今天的常量，行为逐字节一致。
+func (e *Engine) flowFactorTTLNow() time.Duration {
+	reg := e.throttleRegistry()
+	if reg == nil || !reg.Registered(quoteFactorScope) {
+		return flowFactorTTL
+	}
+	return reg.TTL(quoteFactorScope, flowFactorTTL, flowFactorTTL*3, flowFactorTTL*6)
+}
+
+// flowDowngradeOfTier 把 registry 的四档压成既有读数用的 0/1/2 三档。
+//
+// 映射必须显式写：`int(TierOf)` 是 0/1/2/3，直接落进 `flowDowngrade` 会让 3（Floor）
+// 被 `flowTTLForLevel` 当成 600s 却与 Fast=0 混淆——那会让读数显示"满速"而实际已降到底。
+func flowDowngradeOfTier(t data.Tier) int {
+	switch t {
+	case data.TierSlow:
+		return 1
+	case data.TierFloor:
+		return 2
+	default: // Fast / Normal 都是"没有降频"
+		return 0
+	}
+}
+
+// flowPhaseMaxSecFor 相位错开的上界 = min(flowPhaseMaxSec, ttl/3)。
+// Fast 档 TTL=30s 时上界缩到 10s，否则"错开 19s"会落在下一个刷新周期里，等于没起作用。
+func flowPhaseMaxSecFor(ttl time.Duration) time.Duration {
+	win := time.Duration(flowPhaseMaxSec) * time.Second
+	if third := ttl / 3; third < win {
+		win = third
+	}
+	return win
+}
+
+// flowPhaseOffset 按 uid 算首次取数的相位错开（0..上界-1 秒，上界随 ttl 缩）。
 // 空 uid（共享引擎无成员/旧装配）返回 0＝不错开，行为与今天一致。
-func flowPhaseOffset(uid string) time.Duration {
+func flowPhaseOffset(uid string, ttl time.Duration) time.Duration {
 	if uid == "" {
+		return 0
+	}
+	win := flowPhaseMaxSecFor(ttl)
+	if win <= 0 {
 		return 0
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(uid))
-	return time.Duration(h.Sum32()%flowPhaseMaxSec) * time.Second
+	return time.Duration(h.Sum32()%uint32(win/time.Second)) * time.Second
 }
 
 // noteFlowRound 记录一轮取数的整轮成败，驱动降频等级。
@@ -68,32 +157,56 @@ func flowPhaseOffset(uid string) time.Duration {
 // 「整轮失败」的判据是**两条腿都没拿到任何值**：只缺一条腿（大盘拿到、板块没拿到）仍是成功轮——
 // 那正是"间歇切断"下的可用态，把它算失败会让降频在最需要刷新的时候把频率压下去。
 // 等级变化只打一行点名日志（不许每轮刷）。
+//
+// §ADAPTIVE-THROTTLE §4.2：成败判据**只喂观测**，档位从 registry 的 tier 派生（不再自己算第二本账）。
 func (e *Engine) noteFlowRound(roundOK bool) {
+	reg := e.throttleRegistry()
 	e.flowMoneyMu.Lock()
 	old := e.flowDowngrade
 	if roundOK {
 		e.flowFailStreak = 0
 		e.flowOKStreak++
-		if e.flowOKStreak >= 2 {
-			e.flowDowngrade = 0
-		}
 	} else {
 		e.flowOKStreak = 0
 		e.flowFailStreak++
-		switch {
-		case e.flowFailStreak >= 5:
-			e.flowDowngrade = 2
-		case e.flowFailStreak >= 3:
-			e.flowDowngrade = 1
-		}
 	}
-	level := e.flowDowngrade
+	e.flowMoneyMu.Unlock()
+	// 观测紧贴成败判定（§338 ⑤ 相邻三行锁）：读侧档位必须是"这一次观测之后"的结论。
+	if roundOK {
+		reg.Observe(flowScope, data.Outcome{OK: true})
+	} else {
+		reg.Observe(flowScope, data.Outcome{Fail: true})
+	}
+	level := flowDowngradeOfTier(reg.TierOf(flowScope))
+	e.flowMoneyMu.Lock()
+	e.flowDowngrade = level
 	fail, ok := e.flowFailStreak, e.flowOKStreak
 	e.flowMoneyMu.Unlock()
 	if level != old {
-		log.Printf("[flowfactor] §FLOW-RESILIENCE level=%d ttl=%v fail_streak=%d ok_streak=%d",
-			level, flowTTLForLevel(level), fail, ok)
+		log.Printf("[flowfactor] §FLOW-RESILIENCE level=%d ttl=%v fail_streak=%d ok_streak=%d tier=%s",
+			level, e.flowTTL(), fail, ok, reg.TierOf(flowScope).String())
 	}
+}
+
+// flowWriteDue 本次是否允许落库（§5.5 写库最小间隔）。
+//
+// 只压**写库**频率，不压取数：内存里的 mktPct/secPct 已经是最新值，`/api/status.flow`
+// 与 sectorDeltaFor 读的都是内存，所以提速期间读面不会看到 15s 前的旧数。
+// 跨日（day 变了）一律立即放行——昨天的时刻对今天没有约束力。
+func (e *Engine) flowWriteDue(now time.Time, day string) bool {
+	e.flowMoneyMu.Lock()
+	defer e.flowMoneyMu.Unlock()
+	if e.flowWriteDay != day || e.flowWriteAt.IsZero() {
+		return true
+	}
+	return now.Sub(e.flowWriteAt) >= flowWriteMinInterval
+}
+
+// markFlowWrite 记下本次落库时刻（写失败也记：判据是"上游被打了没有"，不是"库里有没有"）。
+func (e *Engine) markFlowWrite(now time.Time, day string) {
+	e.flowMoneyMu.Lock()
+	e.flowWriteAt, e.flowWriteDay = now, day
+	e.flowMoneyMu.Unlock()
 }
 
 // storeFlowLKG 记住本轮成功的大盘/板块读数（同日 LKG 的唯一写口）。
@@ -152,7 +265,7 @@ func (e *Engine) FlowResilience() map[string]any {
 		"market_ok_streak":       okStreak,
 		"market_retry_count":     data.FlowRetryTotal(),
 		"market_downgrade_level": level,
-		"market_ttl_sec":         int(flowTTLForLevel(level).Seconds()),
+		"market_ttl_sec":         int(e.flowTTL().Seconds()),
 		"market_stale":           stale,
 		"market_age_sec":         int(age.Seconds()),
 		"market_src":             src, // fflow / lkg / box:<uid> / ""（本轮还没采到）
@@ -160,6 +273,9 @@ func (e *Engine) FlowResilience() map[string]any {
 		// 两个计数是进程内累计（重启归零）；-1 表示"没有租约文件/文件坏"，与 pid=0 分开。
 		"flow_writer_skipped":     e.flowWriterSkipped.Load(),
 		"flow_snapshot_read_fail": e.flowSnapshotReadFail.Load(),
+		// §5.5：因 15s 最小间隔跳过落库的轮数（与"让出写库权"分开计——两者原因不同，
+		// 折成一档就看不出"整库在提速"还是"多个引擎在抢租约"）。
+		"flow_write_skipped": e.flowWriteSkipped.Load(),
 	}
 	leasePID, leaseAge := e.flowLeaseReadout(time.Now())
 	if leasePID != "" {

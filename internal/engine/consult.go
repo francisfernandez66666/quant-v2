@@ -585,7 +585,16 @@ func (e *Engine) buildConsultContext(userMsg string) string {
 
 // consultBlockCacheTTL 咨询数据块缓存有效期（60s）：收敛外部行情调用频次，
 // 替代此前"盘中 15 分钟 429 拒绝"的粗暴限流（§生产 20260916）。
+//
+// §ADAPTIVE-THROTTLE：常量仍是 Normal 档的零回归锚，实际取值走 consultBlockTTL()——
+// 上游健康时进 Fast 档、被限流时进 Slow/Floor 档，缓存期跟着变。
 const consultBlockCacheTTL = 60 * time.Second
+
+// consultBlockTTL 当前咨询数据块缓存时长（registry 优先；未观测过该 scope 时恒为常量原值）。
+// English: registry-first TTL for the consult quote block cache.
+func (e *Engine) consultBlockTTL() time.Duration {
+	return e.throttleRegistry().TTL("consult:quote", consultBlockCacheTTL, 3*consultBlockCacheTTL, 6*consultBlockCacheTTL)
+}
 
 // consultBlockEntry 单股数据块缓存项。
 type consultBlockEntry struct {
@@ -607,11 +616,12 @@ const consultBlockCacheMax = 50
 
 // buildStockBlock 组装单只股票的实时行情数据块（含 60s 缓存 + §FIX-6 single-flight/条数上限）。
 func (e *Engine) buildStockBlock(code, name string) string {
+	ttl := e.consultBlockTTL()
 	e.consultBlockMu.Lock()
 	if e.consultBlockCache == nil {
 		e.consultBlockCache = map[string]consultBlockEntry{}
 	}
-	if ent, ok := e.consultBlockCache[code]; ok && time.Since(ent.at) < consultBlockCacheTTL {
+	if ent, ok := e.consultBlockCache[code]; ok && time.Since(ent.at) < ttl {
 		e.consultBlockMu.Unlock()
 		return ent.text
 	}
@@ -647,8 +657,9 @@ func (e *Engine) buildStockBlock(code, name string) string {
 // evictConsultBlocksLocked 缓存条数治理（调用方持 consultBlockMu）：先清 TTL 过期项，
 // 仍在上限外则按写入时间淘汰最旧。
 func (e *Engine) evictConsultBlocksLocked() {
+	ttl := e.consultBlockTTL()
 	for k, ent := range e.consultBlockCache {
-		if time.Since(ent.at) >= consultBlockCacheTTL {
+		if time.Since(ent.at) >= ttl {
 			delete(e.consultBlockCache, k)
 		}
 	}

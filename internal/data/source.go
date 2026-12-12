@@ -241,6 +241,7 @@ func (dc *DataCoordinator) thsAvailable(op string) bool {
 
 // tripThs §R3-2 P0-D1 熔断置位锁内写入（默认 60s，与历史口径一致）。
 // §修复 THS-BREAKER(20260920)：只熔断指定操作域；op 为空时不做任何事（防误用成全局熔断）。
+// §ADAPTIVE-THROTTLE：同域再喂一条失败观测（两套机制并存：registry 只降速不停腿）。
 // English: trips the breaker for one operation domain only (op == "" is a no-op).
 func (dc *DataCoordinator) tripThs(op string) {
 	if op == "" {
@@ -252,6 +253,41 @@ func (dc *DataCoordinator) tripThs(op string) {
 	}
 	dc.thsDeadlines[op] = time.Now().Add(60 * time.Second)
 	dc.mu.Unlock()
+	// 熔断置位本身就是一次明确的失败观测（不再伪造 error 对象喂给观测腿）。
+	Throttle().Observe("ths:"+op, Outcome{Fail: true})
+}
+
+// noteThsOutcome 把一次同花顺取数结果喂给节流 registry（scope = ths:<操作域>）。
+//
+// 与 tripThs 的分工：熔断是二态开关（停这条源），registry 只有速率/并发/TTL 三个旋钮。
+// 两者都保留——把熔断折进 registry 会让"整源 60s 不可用"退化成"慢一点但继续打"，
+// 那正好是 WAF 最恨的形态。
+func (dc *DataCoordinator) noteThsOutcome(op string, err error) {
+	if op == "" {
+		return
+	}
+	Throttle().Observe("ths:"+op, outcomeOf(err))
+}
+
+// noteThsMinuteOutcome 分钟腿的观测口径比其余域细一档。
+//
+//   - 周期不支持 = **客户端能力缺失**，不喂观测（否则一个 15 分钟请求就能把同花顺整源判慢）；
+//   - 200 空体/解析失败 = 单票数据问题，已有 noteThsSoftFailure 的软失败闸（5 票/60s），不喂观测；
+//   - 空结果 = no_data（计入成功但不涨 okStreak，不假装"加速信号"）；
+//   - 其余（传输/非 2xx/429）= 真源级结果，按 outcomeOf 喂（429 记配额、5xx 记故障）。
+func (dc *DataCoordinator) noteThsMinuteOutcome(err error, n int) {
+	if errors.Is(err, ErrTHSUnsupportedPeriod) || errors.Is(err, ErrTHSParseError) {
+		return
+	}
+	if err == nil {
+		if n == 0 {
+			Throttle().Observe("ths:"+thsOpMinute, Outcome{NoData: true})
+			return
+		}
+		Throttle().Observe("ths:"+thsOpMinute, Outcome{OK: true})
+		return
+	}
+	dc.noteThsOutcome(thsOpMinute, err)
 }
 
 // noteThsSoftFailure §N-12b：记录一次“200 但空体/解析失败”的软失败。
@@ -433,6 +469,7 @@ func (dc *DataCoordinator) GetQuote(code string) (*StockInfo, error) {
 	// ③ 同花顺（旧）ths：保留原链，失败按既有逻辑熔断 60s（熔断按操作域隔离，见 thsDeadlines）。
 	if dc.thsAvailable(thsOpQuote) {
 		thsSi, thsErr := dc.ths.GetQuote(code)
+		dc.noteThsOutcome(thsOpQuote, thsErr)
 		if thsErr == nil && thsSi != nil && thsSi.Price > 0 {
 			dc.setLastSource(QuoteSourceTHS) // §M1 枚举常量
 			log.Printf("同花顺返回 %s 最新价 %.2f", code, thsSi.Price)
@@ -611,6 +648,7 @@ func (dc *DataCoordinator) GetKLine(code, period string, count int) ([]KLine, er
 		}
 		if dc.thsAvailable(thsOpKLine) {
 			thsKL, thsErr := dc.ths.GetTHSKLine(code)
+			dc.noteThsOutcome(thsOpKLine, thsErr)
 			if thsErr == nil && ValidateKLine(thsKL) {
 				return thsKL, nil
 			} else if thsErr != nil {
@@ -706,6 +744,7 @@ func (dc *DataCoordinator) minuteKLineChain(rawCode string, scale, count int, al
 		// §修复 THS-KLINE(20260920)：把调用方要的周期透传给同花顺（旧实现忽略 scale、
 		// 且写死无效的 06 码，该源从未生效）。不支持 15 分钟等周期时同花顺返回错误，此处降级。
 		thsKL, thsErr := dc.ths.GetTHSMinuteKLine(code, scale)
+		dc.noteThsMinuteOutcome(thsErr, len(thsKL))
 		if thsErr == nil && len(thsKL) > 0 {
 			legServed("同花顺", len(thsKL))
 			return thsKL, nil
@@ -788,6 +827,7 @@ func (dc *DataCoordinator) GetSectors() ([]SectorInfo, error) {
 	if dc.thsAvailable(thsOpBoards) {
 		var thsErr error
 		thsSectors, thsErr = dc.ths.GetBoardList()
+		dc.noteThsOutcome(thsOpBoards, thsErr)
 		if thsErr == nil && len(thsSectors) > 0 {
 			log.Printf("GetSectors: 同花顺 (%d个板块)", len(thsSectors))
 		} else if thsErr != nil {

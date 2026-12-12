@@ -33200,7 +33200,10 @@ assert "b.needProbe" in allow and "b.probing = true" in allow, "半开必须只�
 assert "≥4 次失败" not in m and "至少 6 个样本" not in m, "注释里旧阈值 4/6 不许回潮"
 PY
 
-# ④ 降频阶梯 3 轮→180s、5 轮→600s、2 轮成功回满速；600s 是兜底探测不是停摆。
+# ④ 降频阶梯 3 轮→180s、5 轮→600s、成功即回满速；600s 是兜底探测不是停摆。
+# §ADAPTIVE-THROTTLE：阶梯阈值**只在 registry 一处**（throttle.go），引擎侧只做 tier→level 镜像，
+# 恢复由转移表"成功 1 次：Slow/Floor ⇒ Normal"给出；语义由行为腿
+# TestNoteFlowRoundDowngradeAndRecover（3/5 阶梯 + TTL 回满速）真跑兜住。
 CNT292=$((CNT292 + 1))
 python3 - <<'PY' || fail292 "降频阶梯或兜底探测丢失（§292 ④）"
 import pathlib, re
@@ -33209,9 +33212,15 @@ assert re.search(r"flowTTLSlow\s*=\s*180 \* time\.Second", e)
 assert re.search(r"flowTTLFloor\s*=\s*600 \* time\.Second", e), "600s 兜底探测不许删（删了就是停摆）"
 assert "func flowTTLForLevel(level int) time.Duration {" in e
 assert "case level >= 2:" in e and "return flowTTLFloor" in e
+t = pathlib.Path("internal/data/throttle.go").read_text(encoding="utf-8")
+assert re.search(r"throttleSlowAfterFails\s*=\s*3\b", t), "3 轮降一档的阈值漂移"
+assert re.search(r"throttleFloorAfterFails\s*=\s*5\b", t), "5 轮降到兜底探测的阈值漂移"
 n = re.search(r"func \(e \*Engine\) noteFlowRound\(roundOK bool\) \{(.*?)\n\}", e, re.S).group(1)
-assert "e.flowFailStreak >= 5" in n and "e.flowFailStreak >= 3" in n, "失败阶梯漂移"
-assert "e.flowOKStreak >= 2" in n and "e.flowDowngrade = 0" in n, "成功两轮必须回满速"
+assert "flowDowngradeOfTier(reg.TierOf(flowScope))" in n, "降频等级必须是 registry tier 的镜像"
+assert "e.flowFailStreak >= 5" not in n and "e.flowFailStreak >= 3" not in n, "负锁：阶梯阈值不许在引擎里写第二份"
+assert "e.flowDowngrade = 0" not in n, "负锁：恢复不许在引擎里自己判（转移表在 registry）"
+assert re.search(r"if Tier\(u\.tier\) == TierSlow \|\| Tier\(u\.tier\) == TierFloor \{", t), "成功即恢复的转移缺失"
+assert "r.setTierLocked(u, TierNormal, now)" in t, "恢复必须回到 Normal"
 PY
 
 # ⑤ 同日 LKG：只认当天 + 年龄 ≤10 分钟 + 窗口内必须有值；负锁：跨日直接可用即红。
@@ -33251,19 +33260,22 @@ assert "if !freshMktOK && e.flowLKGWithinAge(now, today) {" in e, "大盘 LKG �
 assert "if !freshSecOK && e.sectorMapWithinAge(now, today) {" in e, "板块旧表未按同一把尺"
 PY
 
-# ⑧ 相位错开：只影响首次取数起点；负锁：TTL 闸不许绕过降频档。
+# ⑧ 相位错开：只影响首次取数起点，上界随当前 TTL 收缩（≤TTL/3）；负锁：TTL 闸不许绕过降频档。
 CNT292=$((CNT292 + 1))
 python3 - <<'PY' || fail292 "相位错开或 TTL 用法回潮（§292 ⑧）"
 import pathlib, re
 e = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
 assert re.search(r"flowPhaseMaxSec\s*=\s*20\b", e)
-ph = re.search(r"func flowPhaseOffset\(uid string\) time\.Duration \{(.*?)\n\}", e, re.S).group(1)
-assert "fnv.New32a()" in ph and "%flowPhaseMaxSec" in ph, "相位必须按 uid 哈希摊开"
+body = re.search(r"func flowPhaseMaxSecFor\(ttl time\.Duration\) time\.Duration \{(.*?)\n\}", e, re.S).group(1)
+assert "ttl / 3" in body and "flowPhaseMaxSec" in body, "相位上界必须 min(20s, ttl/3)"
+ph = re.search(r"func flowPhaseOffset\(uid string, ttl time\.Duration\) time\.Duration \{(.*?)\n\}", e, re.S).group(1)
+assert "fnv.New32a()" in ph and "flowPhaseMaxSecFor(ttl)" in ph, "相位必须按 uid 哈希摊开且上界随 TTL 收缩"
 assert 'if uid == "" {' in ph, "空 uid 必须不错开（单账号行为一个字节都不变）"
 eng = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
-assert "now.Sub(at) < flowTTLForLevel(level)" in eng, "TTL 闸未接降频档"
+assert "ttlNow := e.flowTTL()" in eng, "TTL 必须走当前档位（registry 优先，未观测回落旧常量）"
+assert "now.Sub(at) < ttlNow" in eng, "TTL 闸未接当前档位"
 assert "now.Sub(at) < flowMoneyTTL" not in eng, "负锁：裸 flowMoneyTTL 当闸回潮即红"
-assert "if ph := flowPhaseOffset(e.primaryMember()); ph > 0 && at.IsZero()" in eng, "相位只能影响首次取数"
+assert "if ph := flowPhaseOffset(e.primaryMember(), ttlNow); ph > 0 && at.IsZero()" in eng, "相位只能影响首次取数"
 PY
 
 # ⑨ 读数三态分家（失败连击/降频档/重试次数/陈旧/来源）并进既有 /api/status.flow；不加路由。
@@ -39712,6 +39724,427 @@ fi
 
 [ "${B337_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §337 §KLINE-ASOF 锁通过（落日单点 + 复盘不冒充 + 咨询逐段标日期 + 只读三态读数，累计判定点 ${CNT337}）"
+echo ""
+
+# ── §338 §ADAPTIVE-THROTTLE（2026-12-12 双向自适应节流：健康提速 + 异常降速 + 读数单点）──
+echo "==> 338 §ADAPTIVE-THROTTLE（scope 单点 + 双向 AIMD + Retry-After + 健康提速 + 只读读数）..."
+fail338() {
+	echo "--- FAIL: §338 $*"
+	FAIL=1
+	B338_FAILED=1
+}
+CNT338=0
+
+# ① 核心注册表在册：四个入口 + Normalize 单点；gofmt 干净
+CNT338=$((CNT338 + 1))
+for fn in 'func (r *Registry) Observe(' 'func (r *Registry) Admit(' 'func (r *Registry) TTL(' 'func (r *Registry) Snapshot(' 'func (r *Registry) Normalize('; do
+	grep -qF "$fn" internal/data/throttle.go \
+		|| fail338 "throttle.go 缺 ${fn}（§338 ①）"
+done
+[ -z "$(gofmt -l internal/data/throttle.go)" ] \
+	|| fail338 "throttle.go gofmt 不干净（§338 ①）"
+# §4.6 硬约束 1：`internal/data` 里能写 `.tier` 的文件只许 throttle.go（Normalize 单点）。
+# 写成负锁而不是只禁包级变量：第二本账最可能的形态是某个调用方自己把 tier 改一格"顺手调一下"。
+python3 - <<'PY' || fail338 "internal/data 有第二处写 tier（§338 ① / §4.6-1）"
+import glob
+import re
+
+# 赋值形态（`.tier =`，但排除 `==`/`>=` 等比较）与结构体字面量（`tier:`）都算写点。
+assign = re.compile(r"\.tier\s*=(?!=)")
+literal = re.compile(r"\btier\s*:")
+bad = []
+for path in sorted(glob.glob("internal/data/*.go")):
+    if path.endswith("_test.go") or path.endswith("/throttle.go"):
+        continue
+    for no, line in enumerate(open(path, encoding="utf-8"), 1):
+        code = line.split("//", 1)[0]
+        if assign.search(code) or literal.search(code):
+            bad.append("%s:%d" % (path, no))
+assert not bad, "档位出现第二写点: %s" % bad
+PY
+
+# ② scope 单点：两个消费方都走 ScopeOf；内联 host+path 串在 internal/data 里 0 处
+CNT338=$((CNT338 + 1))
+grep -qF 'ScopeOf(cand, scopeSuffix)' internal/data/market.go \
+	|| fail338 "market.go 未走 ScopeOf 单点（§338 ②）"
+grep -qF 'ScopeOf(rawurl, m.indexScopeSuffix())' internal/data/market_index.go \
+	|| fail338 "market_index.go 未走 ScopeOf 单点（§338 ②）"
+python3 - <<'PY' || fail338 "scope 内联串复活（§338 ②）"
+import glob
+
+bad = []
+for path in sorted(glob.glob("internal/data/*.go")):
+    if path.endswith("_test.go"):
+        continue
+    for no, line in enumerate(open(path, encoding="utf-8"), 1):
+        if line.lstrip().startswith("//"):
+            continue
+        if "u.Host + u.Path" in line or "u.Host+u.Path" in line:
+            bad.append("%s:%d" % (path, no))
+assert not bad, "scope 内联串复活: %s" % bad
+PY
+
+# ③ SetRate/SetBurst 必须持锁并敲 notify（否则降速多放一枚、加速白等一轮）
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "SetRate/SetBurst 未持锁或未唤醒发牌器（§338 ③）"
+import re
+
+src = open("internal/data/rate.go", encoding="utf-8").read()
+for name in ("SetRate", "SetBurst"):
+    m = re.search(r"func \(rl \*RateLimiter\) %s\(.*?\n\}\n" % name, src, re.S)
+    assert m, "找不到 RateLimiter.%s" % name
+    body = m.group(0)
+    assert "rl.mu.Lock()" in body, "%s 未持锁" % name
+    assert "rl.notify <-" in body, "%s 写完没敲 notify" % name
+PY
+
+# ④ AIMD 双向：加性增/乘性减都有具名常量，速率硬夹在 baseRate，且没有裸 0.5
+CNT338=$((CNT338 + 1))
+grep -qF 'throttleIncreaseStep = 0.10' internal/data/throttle.go \
+	|| fail338 "缺 throttleIncreaseStep 具名常量（§338 ④）"
+grep -qF 'throttleDecreaseFactor = 0.5' internal/data/throttle.go \
+	|| fail338 "缺 throttleDecreaseFactor 具名常量（§338 ④）"
+python3 - <<'PY' || fail338 "AIMD 上限夹取被放宽或出现裸 0.5（§338 ④）"
+src = open("internal/data/throttle.go", encoding="utf-8").read()
+code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//"))
+assert "if u.rate > u.baseRate" in code, "加性增没有按 baseRate 夹取（会超过上游配额）"
+assert "* 0.5" not in code, "出现裸 0.5 乘法，应引用 throttleDecreaseFactor"
+PY
+
+# ⑤ 观测点紧贴既有成败判定；429 只降速不降档；Outcome 有 Quota；两个 fail_streak 不合并
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "观测点未紧贴既有成败判定 / 429 降档 / 两个 fail_streak 合并（§338 ⑤）"
+import re
+
+# 1) 东财唯一接缝：Observe 必须与 emRecord 同一行附近（成功/失败各一处）。
+lines = open("internal/data/market.go", encoding="utf-8").read().splitlines()
+for needle in ("m.emRecord(scope, err)", "m.emRecord(scope, nil)"):
+    idx = [i for i, l in enumerate(lines) if needle in l]
+    assert idx, "market.go 找不到 %s" % needle
+    ok = False
+    for i in idx:
+        window = "\n".join(lines[i:i + 4])
+        if "Throttle().Observe(scope, outcomeOf(" in window:
+            ok = True
+    assert ok, "%s 之后的窗口里没有 Throttle().Observe" % needle
+
+# 2) 429 分支只降速/开冷却，绝不调用 setTierLocked（不降档）。
+thr = open("internal/data/throttle.go", encoding="utf-8").read()
+m = re.search(r"case o\.quota\(\):(.*?)case o\.NoData:", thr, re.S)
+assert m, "找不到 quota 分支"
+quota = m.group(1)
+assert "setTierLocked(" not in quota, "429 分支调了 setTierLocked：配额信号不许降档"
+assert "u.rate *=" in quota, "429 分支没有降速"
+assert "u.until =" in quota, "429 分支没有开冷却窗"
+
+# 3) Outcome 必须有 Quota 字段。
+assert re.search(r"type Outcome struct \{.*?Quota\s+bool", thr, re.S), "Outcome 缺 Quota 字段"
+
+# 4) emRecord 函数体不许回写 registry 判据（两个 fail_streak 不合并）。
+mk = open("internal/data/market.go", encoding="utf-8").read()
+m = re.search(r"func \(m \*MarketAPI\) emRecord\(.*?\n\}\n", mk, re.S)
+assert m, "找不到 emRecord"
+assert "Throttle().Observe" not in m.group(0), "emRecord 里回写 registry：两个 fail_streak 被合并"
+
+# 5) flow 观测紧贴成败判定。
+fl = open("internal/engine/flow_resilience.go", encoding="utf-8").read().splitlines()
+idx = [i for i, l in enumerate(fl) if "reg.Observe(flowScope" in l]
+assert idx, "flow_resilience.go 找不到 reg.Observe(flowScope"
+for i in idx:
+    window = "\n".join(fl[max(0, i - 6):i + 1])
+    assert "roundOK" in window, "flow 观测点没紧贴 roundOK 成败判定"
+PY
+
+# ⑥ 冷却隔离：until 是 per-scope 字段，不是包级变量
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "冷却截止不是 per-scope 字段（§338 ⑥）"
+import re
+
+src = open("internal/data/throttle.go", encoding="utf-8").read()
+assert re.search(r"scopes\s+map\[string\]\*upstream", src), "Registry 不是 map[string]*upstream"
+m = re.search(r"type upstream struct \{.*?\n\}", src, re.S)
+assert m, "找不到 upstream 结构"
+assert re.search(r"until\s+time\.Time", m.group(0)), "upstream 没有 per-scope until"
+code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//"))
+assert "var throttleUntil" not in code, "出现包级 throttleUntil：冷却会跨 scope 串味"
+PY
+
+# ⑦ Normal 档 TTL 逐值等于今天的 60/180/600（零回归锚）
+CNT338=$((CNT338 + 1))
+G338N_LOG="$(mktemp /tmp/gate338n-XXXXXX)"
+go test ./internal/data/ -list 'TestThrottleNormalTTLIsLegacyConstants' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "Normal TTL 用例没在册（§338 ⑦）"
+if ! go test -count=1 ./internal/data/ -run 'TestThrottleNormalTTLIsLegacyConstants' >"$G338N_LOG" 2>&1; then
+	fail338 "Normal 逐值锚红（§338 ⑦）：$(tail -3 "$G338N_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338N_LOG"; then
+	fail338 "Normal TTL 用例没跑到（§338 ⑦）"
+fi
+
+# ⑧ Retry-After 单点：httpx 有解析，llm/data 里 0 处第二份
+CNT338=$((CNT338 + 1))
+grep -qF 'http.TimeFormat' internal/httpx/retry_after.go \
+	|| fail338 "httpx 不是 Retry-After 单点（§338 ⑧）"
+if grep -rn 'http.TimeFormat' internal/llm internal/data --include='*.go' | grep -v '_test.go' | grep -q .; then
+	fail338 "llm/data 里仍有第二份 Retry-After 解析（§338 ⑧）"
+fi
+
+# ⑨ Admit 冷却窗内 fast-fail（静态不许 sleep + 行为腿 100ms 超时）
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "Admit 在冷却窗内没有 fast-fail（§338 ⑨）"
+import re
+
+src = open("internal/data/throttle.go", encoding="utf-8").read()
+m = re.search(r"func \(r \*Registry\) Admit\(.*?\n\}\n", src, re.S)
+assert m, "找不到 Registry.Admit"
+body = m.group(0)
+assert "time.Sleep" not in body, "Admit 里出现 time.Sleep：会把调用方线程挂住"
+assert "ErrThrottled" in body, "Admit 不在冷却窗内返回 ErrThrottled"
+PY
+G338A_LOG="$(mktemp /tmp/gate338a-XXXXXX)"
+go test ./internal/data/ -list 'TestThrottleAdmitFastFailsInsideCooldown' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "fast-fail 用例没在册（§338 ⑨）"
+if ! go test -count=1 ./internal/data/ -run 'TestThrottleAdmitFastFailsInsideCooldown' >"$G338A_LOG" 2>&1; then
+	fail338 "fast-fail 行为腿红（§338 ⑨）：$(tail -3 "$G338A_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338A_LOG"; then
+	fail338 "fast-fail 用例没跑到（§338 ⑨）"
+fi
+
+# ⑩ 健康提速：20 连成功 ⇒ Fast 且 TTL = normal×factor（且 rate 不越 base）
+CNT338=$((CNT338 + 1))
+G338H_LOG="$(mktemp /tmp/gate338h-XXXXXX)"
+go test ./internal/data/ -list 'TestThrottleHealthyAcceleratesToFast' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "健康提速用例没在册（§338 ⑩）"
+if ! go test -count=1 ./internal/data/ -run 'TestThrottleHealthyAcceleratesToFast' >"$G338H_LOG" 2>&1; then
+	fail338 "健康提速行为腿红（§338 ⑩）：$(tail -3 "$G338H_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338H_LOG"; then
+	fail338 "健康提速用例没跑到（§338 ⑩）"
+fi
+
+# ⑪ Fetcher 必须能在 Start 后改间隔（结构锁，别被注释骗过）
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "Fetcher.loop 退回一次性 ticker（§338 ⑪）"
+import re
+
+src = open("internal/data/fetcher.go", encoding="utf-8").read()
+m = re.search(r"func \(f \*Fetcher\) loop\(\)\s*\{.*?\n\}\n", src, re.S)
+assert m, "找不到 Fetcher.loop"
+body = m.group(0)
+assert "time.NewTicker(" not in body, "loop 里仍有 time.NewTicker：间隔建好即固定，改不动"
+assert "timer.Reset(" in body, "loop 没有按新间隔重建定时器"
+PY
+
+# ⑫ 相位错开 ≤ TTL/3 + flowDowngrade 只由 registry 派生（单赋值点）
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "相位错开未随 TTL 收缩 / flowDowngrade 被直接赋值（§338 ⑫）"
+import re
+
+src = open("internal/engine/flow_resilience.go", encoding="utf-8").read()
+m = re.search(r"func flowPhaseMaxSecFor\(.*?\n\}\n", src, re.S)
+assert m, "找不到 flowPhaseMaxSecFor"
+body = m.group(0)
+assert "ttl / 3" in body, "相位上界没有按 ttl/3 收缩"
+assert "flowPhaseMaxSec" in body, "相位上界没有 min(20s, ttl/3) 的上沿常量"
+assert "flowDowngradeOfTier(reg.TierOf(flowScope))" in src, "flowDowngrade 没走 registry 派生"
+assert src.count("e.flowDowngrade =") == 1, "e.flowDowngrade 有多个赋值点（旧逻辑复活）"
+for bad in ("e.flowDowngrade = 1", "e.flowDowngrade = 2"):
+    assert bad not in src, "出现 %s 直接赋值（绕过 registry）" % bad
+PY
+G338P_LOG="$(mktemp /tmp/gate338p-XXXXXX)"
+go test ./internal/engine/ -list 'TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "相位/降频派生用例没在册（§338 ⑫）"
+if ! go test -count=1 ./internal/engine/ -run 'TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' >"$G338P_LOG" 2>&1; then
+	fail338 "相位/降频派生行为腿红（§338 ⑫）：$(tail -3 "$G338P_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338P_LOG"; then
+	fail338 "相位/降频派生用例没跑到（§338 ⑫）"
+fi
+
+# ⑬ status 读数与旧熔断键同屏；写口 15s 合并；载荷形状与接线用例真跑
+CNT338=$((CNT338 + 1))
+grep -qF '"throttle": data.Throttle().Snapshot()' internal/server/handlers_fix.go \
+	|| fail338 "status 未挂 throttle 读数（§338 ⑬）"
+grep -qF '"data_source_breakers": breakers' internal/server/handlers_fix.go \
+	|| fail338 "旧熔断键 data_source_breakers 被改名（§338 ⑬）"
+grep -qF 'flowWriteMinInterval = 15 * time.Second' internal/engine/flow_resilience.go \
+	|| fail338 "资金流写库 15s 合并未在位（§338 ⑬）"
+grep -qF 'func (e *Engine) flowWriteDue(' internal/engine/flow_resilience.go \
+	|| fail338 "flowWriteDue 闸未在位（§338 ⑬）"
+grep -qF '"flow_write_skipped"' internal/engine/flow_resilience.go \
+	|| fail338 "跳过落库计数未进读数（§338 ⑬）"
+G338S_LOG="$(mktemp /tmp/gate338s-XXXXXX)"
+go test ./internal/server/ -list 'TestThrottleStatus' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "status 读数用例没在册（§338 ⑬）"
+if ! go test -count=1 ./internal/server/ -run 'TestThrottleStatus' >"$G338S_LOG" 2>&1; then
+	fail338 "status 读数行为腿红（§338 ⑬）：$(tail -3 "$G338S_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338S_LOG"; then
+	fail338 "status 读数用例没跑到（§338 ⑬）"
+fi
+G338J_LOG="$(mktemp /tmp/gate338j-XXXXXX)"
+go test ./internal/data/ -list 'TestThrottleSnapshotJSONShape' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "载荷形状用例没在册（§338 ⑬）"
+if ! go test -count=1 ./internal/data/ -run 'TestThrottleSnapshotJSONShape' >"$G338J_LOG" 2>&1; then
+	fail338 "载荷形状行为腿红（§338 ⑬）：$(tail -3 "$G338J_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338J_LOG"; then
+	fail338 "载荷形状用例没跑到（§338 ⑬）"
+fi
+
+# ⑭ 前端只读三态：缺键不渲染、缺数不画 0；用例在册且真跑
+CNT338=$((CNT338 + 1))
+grep -qF 'data-testid="throttle-readout"' web/src/pages/Dashboard.jsx \
+	|| fail338 "Dashboard 缺 throttle-readout 行（§338 ⑭）"
+[ -f web/src/__tests__/adaptive_throttle_20261212.test.jsx ] \
+	|| fail338 "前端节流用例不在册（§338 ⑭）"
+G338W_LOG="$(mktemp /tmp/gate338w-XXXXXX)"
+if ! ( cd web && npx vitest run src/__tests__/adaptive_throttle_20261212.test.jsx ) >"$G338W_LOG" 2>&1; then
+	fail338 "前端节流用例红（§338 ⑭）：$(tail -5 "$G338W_LOG" | tr '\n' ' ')"
+fi
+
+# ⑮ 新闻四条腿全部接入：四个 scope 在册；四条 fetch 各有许可/释放/观测；东财另走 EM 错误分类
+CNT338=$((CNT338 + 1))
+for v in '"cls:news"' '"sina:news"' '"em:news"' '"ths:news"'; do
+	grep -qF "$v" internal/data/news_scope.go \
+		|| fail338 "新闻 scope 常量缺 ${v}（§338 ⑮）"
+done
+python3 - <<'PY' || fail338 "新闻四条腿未全部接入节流（§338 ⑮）"
+import re
+
+specs = [
+    ("internal/data/cls.go", "func (m *MarketAPI) fetchCLSNews("),
+    ("internal/data/market.go", "func (m *MarketAPI) fetchSinaNews("),
+    ("internal/data/market.go", "func (m *MarketAPI) GetEastMoneyNews("),
+    ("internal/data/market.go", "func (m *MarketAPI) fetchTonghuashunNews("),
+]
+for path, head in specs:
+    src = open(path, encoding="utf-8").read()
+    m = re.search(re.escape(head) + r".*?\n\}\n", src, re.S)
+    assert m, "找不到 %s" % head
+    body = m.group(0)
+    assert "admitNews(" in body, "%s 没申请节流许可" % head
+    assert "defer release()" in body, "%s 没释放许可" % head
+    assert "observeNews" in body, "%s 没喂观测" % head
+
+em = open("internal/data/market.go", encoding="utf-8").read()
+m = re.search(r"func \(m \*MarketAPI\) GetEastMoneyNews\(.*?\n\}\n", em, re.S)
+assert m and "observeNewsEMError(" in m.group(0), "东财新闻没走 observeNewsEMError"
+PY
+G338NF_LOG="$(mktemp /tmp/gate338nf-XXXXXX)"
+go test ./internal/data/ -list 'TestNewsThrottle|TestNewsScopeConstantsSingleSource' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "新闻腿用例没在册（§338 ⑮）"
+if ! go test -count=1 ./internal/data/ -run 'TestNewsThrottle|TestNewsScopeConstantsSingleSource' >"$G338NF_LOG" 2>&1; then
+	fail338 "新闻腿行为用例红（§338 ⑮）：$(tail -3 "$G338NF_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338NF_LOG"; then
+	fail338 "新闻腿用例没跑到（§338 ⑮）"
+fi
+
+# ⑯ 新闻节拍派生：取四条腿最慢；cmd/quant 真接；关态/未登记恒返 normal
+CNT338=$((CNT338 + 1))
+grep -qF 'data.NewsProbeInterval(probeInterval, 2*probeInterval, 4*probeInterval)' cmd/quant/main.go \
+	|| fail338 "盘前探测没按节流表取节拍（§338 ⑯）"
+grep -qF 'func NewsProbeInterval(' internal/data/news_scope.go \
+	|| fail338 "缺 NewsProbeInterval 派生口（§338 ⑯）"
+G338NP_LOG="$(mktemp /tmp/gate338np-XXXXXX)"
+go test ./internal/data/ -list 'TestNewsProbeIntervalTracksSlowestNewsScope|TestNewsThrottleDisabledEqualsLegacyCadence' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "新闻节拍用例没在册（§338 ⑯）"
+if ! go test -count=1 ./internal/data/ -run 'TestNewsProbeIntervalTracksSlowestNewsScope|TestNewsThrottleDisabledEqualsLegacyCadence' >"$G338NP_LOG" 2>&1; then
+	fail338 "新闻节拍行为腿红（§338 ⑯）：$(tail -3 "$G338NP_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338NP_LOG"; then
+	fail338 "新闻节拍用例没跑到（§338 ⑯）"
+fi
+
+# ⑰ 关态 = 今天字节行为（注册表三腿 + 新闻节拍腿）
+CNT338=$((CNT338 + 1))
+G338D_LOG="$(mktemp /tmp/gate338d-XXXXXX)"
+go test ./internal/data/ -list 'TestThrottleDisabledEqualsLegacy|TestNewsThrottleDisabledEqualsLegacyCadence' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "关态用例没在册（§338 ⑰）"
+if ! go test -count=1 ./internal/data/ -run 'TestThrottleDisabledEqualsLegacy|TestNewsThrottleDisabledEqualsLegacyCadence' >"$G338D_LOG" 2>&1; then
+	fail338 "关态行为腿红（§338 ⑰）：$(tail -3 "$G338D_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338D_LOG"; then
+	fail338 "关态用例没跑到（§338 ⑰）"
+fi
+
+# ⑱ 只读腿无写权限 + 无第二个 30s + §5.6 冻结常量逐键未变
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "只读腿有写权限或出现第二个冷却常量（§338 ⑱）"
+src = open("internal/data/throttle.go", encoding="utf-8").read()
+# 说明注释里逐字写着那三个包名（正文就是"不许 import 它们"），所以这几条要先剥注释再判，
+# 否则锁会被自己的说明文字喂饱（§338 ⑱ 首跑真踩）。
+code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//"))
+for bad in ("internal/trading", "internal/risk", "internal/engine"):
+    assert bad not in code, "throttle.go import 了 %s（只读腿不许有写权限）" % bad
+assert "30 * time.Second" not in code, "throttle.go 写了第二个 30s，应引用 emBreakerCooldown"
+assert "emBreakerCooldown" in code, "冷却常量没有复用 emBreakerCooldown"
+PY
+grep -qF 'emBreakerThreshold = 5' internal/data/market.go \
+	|| fail338 "冻结常量 emBreakerThreshold 被改（§338 ⑱）"
+grep -qF 'emBreakerCooldown = 30 * time.Second' internal/data/market.go \
+	|| fail338 "冻结常量 emBreakerCooldown 被改（§338 ⑱）"
+grep -qF 'rateAging = 2 * time.Second' internal/data/rate.go \
+	|| fail338 "冻结常量 rateAging 被改（§338 ⑱）"
+grep -qF 'EastMoneyLimiter = NewRateLimiter("eastmoney", 3, 5)' internal/data/rate.go \
+	|| fail338 "冻结常量 EastMoneyLimiter 被改（§338 ⑱）"
+grep -qF 'flowPhaseMaxSec = 20' internal/engine/flow_resilience.go \
+	|| fail338 "冻结常量 flowPhaseMaxSec 被改（§338 ⑱）"
+grep -qF 'flowLKGMaxAge = 10 * time.Minute' internal/engine/flow_resilience.go \
+	|| fail338 "冻结常量 flowLKGMaxAge 被改（§338 ⑱）"
+grep -qF 'sizingCtxTTL = 10 * time.Second' internal/engine/funds_today.go \
+	|| fail338 "冻结常量 sizingCtxTTL 被改（§338 ⑱）"
+grep -qF 'buyReserveTTL = 2 * time.Minute' internal/engine/buy_reserve.go \
+	|| fail338 "冻结常量 buyReserveTTL 被改（§338 ⑱）"
+grep -qF 'riskBreakRateTTL = 60 * time.Second' internal/engine/engine.go \
+	|| fail338 "冻结常量 riskBreakRateTTL 被改（§338 ⑱）"
+grep -qF 'riskDailyRefreshEvery = 5 * time.Minute' internal/engine/engine.go \
+	|| fail338 "冻结常量 riskDailyRefreshEvery 被改（§338 ⑱）"
+
+# ⑲ 用例在册且真跑（三个包各一遍；-list 与 -run 同一窗口）
+CNT338=$((CNT338 + 1))
+G338L1_LOG="$(mktemp /tmp/gate338l1-XXXXXX)"
+go test ./internal/data/ -list 'TestThrottle|TestNews' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "data 节流用例不在册（§338 ⑲）"
+if ! go test -count=1 ./internal/data/ -run 'TestThrottle|TestNews' >"$G338L1_LOG" 2>&1; then
+	fail338 "data 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L1_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338L1_LOG"; then
+	fail338 "data 节流用例没跑到（§338 ⑲）"
+fi
+G338L2_LOG="$(mktemp /tmp/gate338l2-XXXXXX)"
+go test ./internal/engine/ -list 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "engine 节流用例不在册（§338 ⑲）"
+if ! go test -count=1 ./internal/engine/ -run 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' >"$G338L2_LOG" 2>&1; then
+	fail338 "engine 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L2_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338L2_LOG"; then
+	fail338 "engine 节流用例没跑到（§338 ⑲）"
+fi
+G338L3_LOG="$(mktemp /tmp/gate338l3-XXXXXX)"
+go test ./internal/server/ -list 'TestThrottleStatus' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "server 节流用例不在册（§338 ⑲）"
+if ! go test -count=1 ./internal/server/ -run 'TestThrottleStatus' >"$G338L3_LOG" 2>&1; then
+	fail338 "server 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L3_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338L3_LOG"; then
+	fail338 "server 节流用例没跑到（§338 ⑲）"
+fi
+
+# ⑳ 文档三处同步：方案 §12 + AGENTS 段 + PROGRESS 同日条
+CNT338=$((CNT338 + 1))
+# 锚必须带正文标题：裸 '## §12' 会被 '### §12.1' 这类子标题喂饱（本批塞雷首跑真踩）。
+grep -qF '## §12 施工实录' docs/PLAN_ADAPTIVE_THROTTLE_20261212.md \
+	|| fail338 "方案缺 §12 施工实录（§338 ⑳）"
+grep -qF '§ADAPTIVE-THROTTLE' AGENTS.md \
+	|| fail338 "AGENTS.md 缺 §ADAPTIVE-THROTTLE 段（§338 ⑳）"
+grep -qF 'ADAPTIVE-THROTTLE' docs/PROGRESS.md \
+	|| fail338 "PROGRESS.md 缺同日条（§338 ⑳）"
+
+[ "${B338_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §338 §ADAPTIVE-THROTTLE 锁通过（scope 单点 + 双向 AIMD + Retry-After 遵守 + 健康提速 + 只读读数，累计判定点 ${CNT338}）"
 echo ""
 
 echo "==> 全部通过"

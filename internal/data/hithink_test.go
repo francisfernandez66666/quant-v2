@@ -12,6 +12,7 @@ import (
 
 // TestHithinkEnvelopeAndErrors 验证信封解析、data 注入及业务错误（4001/2001/2003）分类。
 func TestHithinkEnvelopeAndErrors(t *testing.T) {
+	resetThrottleForTest(t) // 4001 会推进配额冷却，逐例清零（见 throttle_test_reset_test.go）
 	// 成功路径：信封解析 + data 注入
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-api-key") == "" {
@@ -43,6 +44,7 @@ func TestHithinkEnvelopeAndErrors(t *testing.T) {
 		`{"code":2003,"message":"perm"}`: ErrHithinkForbidden,
 	}
 	for body, want := range cases {
+		resetThrottleForTest(t) // 每个错误档之间清冷却，否则 4001 之后的三档全被 ErrThrottled 挡住
 		s2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte(body))
 		}))

@@ -53,6 +53,20 @@ func (m *tierRoundTransport) RoundTrip(req *http.Request) (*http.Response, error
 		Body: io.NopCloser(strings.NewReader(`!!!not-json!!!`))}, nil
 }
 
+// muteAdaptiveThrottle 关掉 §ADAPTIVE-THROTTLE 再放回去。
+//
+// 为什么这个文件需要它：进程级节流表会记住"上一条用例把三条新闻腿都打挂了"（故障 ⇒ 30s 冷却），
+// 而本文件的多条用例共用同一个进程、工位点就在上一轮失败之后立刻要出新闻。冷却窗内
+// `Admit` 按设计 fast-fail（绝不 sleep），于是后者会拿到"零进料"——那是夹具串味，
+// 不是产品行为。本文件证的是分级腿的出站接线，节流腿有它自己的行为腿。
+func muteAdaptiveThrottle(t *testing.T) {
+	t.Helper()
+	th := data.Throttle()
+	prev := th.Enabled()
+	th.SetEnabled(false)
+	t.Cleanup(func() { th.SetEnabled(prev) })
+}
+
 // newTierRoundEngine 造一台"过真流水线"的引擎：MarketAPI 挂假传输、LLM 缺席、
 // 固化层预置一条命中持仓的利空（Stage0 失败时由 6a 回填供给 out.valid）。
 // 时钟由用例持有（与冷却/日切同一时刻源），推送走真实 notify.Notifier 的 WS 捕获。
@@ -60,6 +74,7 @@ func (m *tierRoundTransport) RoundTrip(req *http.Request) (*http.Response, error
 // pre-frozen bearish event on a held code so the frozen-backfill branch finalizes out.valid.
 func newTierRoundEngine(t *testing.T, uids ...string) (*Engine, chan notify.Message, *newsagent.Agent) {
 	t.Helper()
+	muteAdaptiveThrottle(t)
 	dir := t.TempDir()
 	api := data.NewMarketAPI()
 	api.SetTransport(&tierRoundTransport{thsOK: true})
@@ -127,6 +142,7 @@ func TestNewsTierProduceNewsRoundReachesDispatcher(t *testing.T) {
 // English: the zero-intake early return still dispatches — the all-sources-down channel
 // announcement can only fire there; skipping it swallows an outage as "no bad news today".
 func TestNewsTierZeroIntakeRoundStillDispatches(t *testing.T) {
+	muteAdaptiveThrottle(t)
 	dir := t.TempDir()
 	api := data.NewMarketAPI()
 	api.SetTransport(&tierRoundTransport{thsOK: false}) // 全部源解析失败

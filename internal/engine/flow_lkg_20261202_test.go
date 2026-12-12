@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"quant-trading-v2/internal/data"
 )
 
 // TestFlowTTLForLevel 降频三档是纯函数，档位与 TTL 必须一一对应。
@@ -40,9 +42,12 @@ func TestFlowTTLForLevel(t *testing.T) {
 	}
 }
 
-// TestNoteFlowRoundDowngradeAndRecover 连续整轮失败逐档降频，连续两轮成功才恢复。
+// TestNoteFlowRoundDowngradeAndRecover 连续整轮失败逐档降频，成功一次即回满速。
+//
+// §ADAPTIVE-THROTTLE §3.3.2 转移表把"成功 1 次 ⇒ Slow/Floor 回 Normal"写成硬口径
+// （fast-fail 冷却已经保证不会在故障未愈时刷成功），因此从旧版的"连续两轮"改为一次。
 func TestNoteFlowRoundDowngradeAndRecover(t *testing.T) {
-	e := &Engine{}
+	e := &Engine{throttle: data.NewThrottleRegistry()} // 独立 registry：不许与同包其它用例共享状态
 	steps := []struct {
 		roundOK bool
 		want    int
@@ -60,17 +65,20 @@ func TestNoteFlowRoundDowngradeAndRecover(t *testing.T) {
 			t.Fatalf("第 %d 轮失败后档位=%d，want %d", i+1, e.flowDowngrade, s.want)
 		}
 	}
-	// 成功一轮不够（抖动期一次成功不代表恢复），必须连续两轮。
-	e.noteFlowRound(true)
-	if e.flowDowngrade != 2 {
-		t.Fatalf("单轮成功不该立刻恢复满速，got level=%d", e.flowDowngrade)
-	}
+	// 转移表：成功 1 次即 Slow/Floor ⇒ Normal（清冷却）。
 	e.noteFlowRound(true)
 	if e.flowDowngrade != 0 {
-		t.Fatalf("连续两轮成功应恢复满速，got level=%d", e.flowDowngrade)
+		t.Fatalf("成功一轮应恢复满速，got level=%d", e.flowDowngrade)
 	}
-	if e.flowFailStreak != 0 || e.flowOKStreak != 2 {
+	if e.flowFailStreak != 0 || e.flowOKStreak != 1 {
 		t.Fatalf("连击计数不符: fail=%d ok=%d", e.flowFailStreak, e.flowOKStreak)
+	}
+	// 降频等级是 registry tier 的镜像：tier 回到 Normal，TTL 也回到今天常量。
+	if got := e.throttleRegistry().TierOf(flowScope); got != data.TierNormal {
+		t.Fatalf("恢复后 tier=%v want normal", got)
+	}
+	if got := e.flowTTL(); got != flowMoneyTTL {
+		t.Fatalf("恢复后 TTL=%v want %v", got, flowMoneyTTL)
 	}
 }
 
@@ -118,18 +126,18 @@ func TestFlowLKGNotOverwrittenByFailure(t *testing.T) {
 	}
 }
 
-// TestFlowPhaseOffset 相位错开：空 uid 恒 0（单账号字节不变），非空落在 0..19s 且稳定。
+// TestFlowPhaseOffset 相位错开：空 uid 恒 0（单账号字节不变），非空落在 0..上界且稳定。
 func TestFlowPhaseOffset(t *testing.T) {
-	if d := flowPhaseOffset(""); d != 0 {
+	if d := flowPhaseOffset("", flowMoneyTTL); d != 0 {
 		t.Fatalf("空 uid 必须不错开（今天的行为），got %v", d)
 	}
 	seen := map[time.Duration]bool{}
 	for _, uid := range []string{"u_1", "u_2", "u_1785377969825355000", "u_1792728708736589500"} {
-		d := flowPhaseOffset(uid)
+		d := flowPhaseOffset(uid, flowMoneyTTL)
 		if d < 0 || d >= flowPhaseMaxSec*time.Second {
 			t.Fatalf("uid=%s 相位 %v 越界", uid, d)
 		}
-		if d != flowPhaseOffset(uid) {
+		if d != flowPhaseOffset(uid, flowMoneyTTL) {
 			t.Fatalf("uid=%s 相位不稳定（每轮变等于随机丢数）", uid)
 		}
 		if d%time.Second != 0 {
@@ -144,11 +152,19 @@ func TestFlowPhaseOffset(t *testing.T) {
 	if flowPhaseMaxSec*time.Second >= flowMoneyTTL/2 {
 		t.Fatalf("相位上界 %ds 相对 base TTL %v 太大", flowPhaseMaxSec, flowMoneyTTL)
 	}
+	// §ADAPTIVE-THROTTLE §3.6.2：上界随 TTL 缩，Fast 档（30s）下必须 ≤10s。
+	if got := flowPhaseMaxSecFor(3 * flowMoneyTTL / 6); got > 10*time.Second {
+		t.Fatalf("Fast 档相位上界 %v 必须 ≤10s，否则错开会跨进下一周期", got)
+	}
+	if d := flowPhaseOffset("u_1", flowMoneyTTL/2); d >= flowPhaseMaxSecFor(flowMoneyTTL/2) {
+		t.Fatalf("TTL 缩短后相位 %v 必须落在新上界 %v 内", d, flowPhaseMaxSecFor(flowMoneyTTL/2))
+	}
 }
 
 // TestFlowResilienceReadout 读数三态分家：stale / age / src 与写库 source 标记。
 func TestFlowResilienceReadout(t *testing.T) {
-	e := &Engine{}
+	// 独立 registry：`data.Throttle()` 是进程级单例，同包其它用例喂过的观测会漏进来。
+	e := &Engine{throttle: data.NewThrottleRegistry()}
 	// 从没采过：src 空、不陈旧（缺席与陈旧必须分开）。
 	ro := e.FlowResilience()
 	if ro["market_src"] != "" || ro["market_stale"] != false {

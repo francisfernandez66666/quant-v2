@@ -176,23 +176,24 @@ func (e *Engine) tMinuteVWAP(code string) (float64, bool) {
 	if dc == nil || cache == nil {
 		return 0, false
 	}
-	return cache.fetch(dc, code, time.Now())
+	// §ADAPTIVE-THROTTLE：分时链健康时缩短缓存（Fast 档），被限流时拉长。
+	ttl := e.throttleRegistry().TTL("minute:kline", tMinuteTTLOf, 3*tMinuteTTLOf, 6*tMinuteTTLOf)
+	return cache.fetch(dc, code, time.Now(), ttl)
 }
 
-// tMinuteCache 分钟均线缓存（按代码，TTL 60s）。
+// tMinuteCache 分钟均线缓存（按代码，TTL 由调用方按档位给出）。
 type tMinuteCache struct {
-	mu  sync.Mutex
-	ttl time.Duration
-	m   map[string]tMinuteEntry
+	mu sync.Mutex
+	m  map[string]tMinuteEntry
 }
 
 func newTMinuteCache() *tMinuteCache {
-	return &tMinuteCache{ttl: tMinuteTTLOf, m: map[string]tMinuteEntry{}}
+	return &tMinuteCache{m: map[string]tMinuteEntry{}}
 }
 
 // fetch 取值；ok=false 表示"取不到"（外网失败/根数不足/当日无成交），调用方按降级处理，不当 0 用。
-func (c *tMinuteCache) fetch(dc *data.DataCoordinator, code string, now time.Time) (float64, bool) {
-	if e, has := c.m[code]; has && now.Sub(e.at) < c.ttl {
+func (c *tMinuteCache) fetch(dc *data.DataCoordinator, code string, now time.Time, ttl time.Duration) (float64, bool) {
+	if e, has := c.m[code]; has && now.Sub(e.at) < ttl {
 		return e.v, e.v > 0
 	}
 	bars, err := dc.GetMinuteKLine(code, 1, 240)
