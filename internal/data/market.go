@@ -655,6 +655,9 @@ func (m *MarketAPI) getWithHeadersScoped(url, referer, scopeSuffix string) (*htt
 			lastErr = fmt.Errorf("eastmoney circuit-breaker open (%s): fast-fail (cooldown)", scope)
 			continue
 		}
+		// §ADAPTIVE-THROTTLE §3.6.4：这一格进过 Slow/Floor ⇒ 按**它自己**的桶节拍（共享桶不动）。
+		// 位置刻意在 emAllow 之后：熔断已开的请求 fast-fail，不该白等一个令牌。
+		PaceScope(scope)
 		resp, err := m.doWithHeaders(cand, referer)
 		if err != nil {
 			m.emRecord(scope, err)
@@ -2005,6 +2008,8 @@ func (m *MarketAPI) fetchSinaNews(pageSize int) ([]NewsItem, error) {
 		return nil, err
 	}
 	defer release()
+	// §ADAPTIVE-THROTTLE §3.6.4：scope 自己的节拍桶（共享 SinaLimiter 给行情/K线用，绝不动它）。
+	PaceScope(newsScopeSina)
 	SinaLimiter.Wait()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -2167,6 +2172,8 @@ func (m *MarketAPI) fetchTonghuashunNews(pageSize int) ([]NewsItem, error) {
 		return nil, err
 	}
 	defer release()
+	// §ADAPTIVE-THROTTLE §3.6.4：news scope 自己的节拍桶（共享 THSLimiter 给行情/板块用）。
+	PaceScope(newsScopeTHS)
 	THSLimiter.Wait()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -2216,6 +2223,8 @@ func (m *MarketAPI) fetchTonghuashunNewsPage(page, pageSize int) ([]NewsItem, er
 		return nil, err
 	}
 	defer release()
+	// §ADAPTIVE-THROTTLE §3.6.4：news scope 自己的节拍桶（共享 THSLimiter 给行情/板块用）。
+	PaceScope(newsScopeTHS)
 	THSLimiter.Wait()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {

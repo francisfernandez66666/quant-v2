@@ -313,6 +313,7 @@ export default function Dashboard({ marketEnv = {} }) {
   useEffect(() => {
     if (typeof api.fetchFundsToday !== 'function' || !canStrictAny(FUNDS_READ_PERMS)) return undefined
     let alive = true
+    // 资金帧只读拉取：卸载后不再回写状态，403 不记失败（无权限是常态，不是故障）。
     const loadFunds = async () => {
       try {
         const res = await api.fetchFundsToday()
@@ -335,6 +336,7 @@ export default function Dashboard({ marketEnv = {} }) {
   useEffect(() => {
     if (typeof api.fetchGoldReadout !== 'function') return undefined
     let alive = true
+    // 黄金判断条拉取：后端没装配或读取失败时只留空态，不让展示条把整页打挂。
     const loadGold = async () => {
       try {
         const res = await api.fetchGoldReadout()
@@ -618,6 +620,7 @@ export default function Dashboard({ marketEnv = {} }) {
               仅交易时段对 >60s 的数据龄打「可能过期」，盘后不误报。 */}
           {(() => {
             const rawAge = status.quote_age_sec
+            // 空值/null/非数一律归到"未知"而不是 0 秒，避免把没取到的行情年龄画成"刚刚更新"。
             const age = (rawAge === null || rawAge === undefined || rawAge === '') ? null : Number(rawAge)
             const hasAge = Number.isFinite(age)
             const stale = !!status.in_trade_time && hasAge && age > 60
@@ -684,6 +687,7 @@ export default function Dashboard({ marketEnv = {} }) {
           {(() => {
             const t = status.throttle
             if (!t || !t.tiers) return null
+            // 后端数值缺失一律按 0 参与本行计数；这里的 0 是"这一格没有"，不是"这一格健康"。
             const num = (v) => Number(v || 0)
             const tiers = t.tiers
             const slowN = num(tiers.slow) + num(tiers.floor)
@@ -763,6 +767,7 @@ function goldBiasLabel(d) {
   if (d === 'neutral') return '观望'
   return '—'
 }
+// 方向 → 配色：与 goldBiasLabel 共用同一套 A股惯例（看多红、看空绿），只映射颜色不改文案。
 function goldBiasColor(d) {
   if (d === 'bullish') return 'var(--app-up)'
   if (d === 'bearish') return 'var(--app-down)'

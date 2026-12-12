@@ -319,50 +319,80 @@ func (g *ConcGate) SetCap(capacity int) {
 	}
 	g.mu.Lock()
 	g.cap = capacity
-	for g.used < g.cap && len(g.waiters) > 0 {
-		ch := g.waiters[0]
-		g.waiters = g.waiters[1:]
-		close(ch)
-		// 刻意不预占槽位：被唤醒者自己回循环里抢，避免"唤醒 N 个却只空 1 个"时双重计数。
-		// 代价是多一次重排队，可接受（容量变化本来就不频繁）。
-		g.used++
-	}
+	g.wakeLocked()
 	g.mu.Unlock()
 }
 
 // Acquire 取一个并发槽；ctx 取消时返回错误（不泄漏槽位）。
+//
+// 槽位记账的**唯一**约定（2026-12-12 收尾轮修）：被唤醒者不再自增 `used`——
+// `Release`/`SetCap` 在 close(ch) 的同时已经把这一格预占给它了。旧写法两边都自增，
+// 被唤醒者回到 `used >= cap` 判断时看到的是"自己刚占掉"的计数 ⇒ 条件仍成立 ⇒
+// 重新排队等待 ⇒ **等待者永远拿不到槽位**（容量 1 的闸直接死锁，容量 N 的闸每争用一次
+// 就永久少放行一格）。表现是上游请求被无声串行化：不报错、无读数，只有越来越慢。
 func (g *ConcGate) Acquire(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	g.mu.Lock()
-	for g.used >= g.cap {
-		ch := make(chan struct{})
-		g.waiters = append(g.waiters, ch)
+	if g.used < g.cap {
+		g.used++
 		g.mu.Unlock()
-		select {
-		case <-ch:
-			g.mu.Lock()
-		case <-ctx.Done():
-			g.mu.Lock()
-			g.removeWaiterLocked(ch)
+		return nil
+	}
+	ch := make(chan struct{})
+	g.waiters = append(g.waiters, ch)
+	g.mu.Unlock()
+
+	select {
+	case <-ch:
+		// 槽位已由唤醒方预占，直接进入（不再自增 used）。
+		return nil
+	case <-ctx.Done():
+		g.mu.Lock()
+		if g.removeWaiterLocked(ch) {
+			// 还在队列里：没被唤醒，也就没有预占，直接走。
 			g.mu.Unlock()
 			return ctx.Err()
 		}
+		// 已被唤醒（槽位已预占）但调用方不要了：归还并唤醒下一位，否则这一格永远空着。
+		g.releaseLocked()
+		g.mu.Unlock()
+		return ctx.Err()
 	}
-	g.used++
-	g.mu.Unlock()
-	return nil
 }
 
-// removeWaiterLocked 把等待者从队列摘掉（若已被 SetCap 唤醒则不必摘）。
-func (g *ConcGate) removeWaiterLocked(target chan struct{}) {
+// removeWaiterLocked 把等待者从队列摘掉，返回"确实摘到了"。
+//
+// 返回 false 有两种含义：不在队列里（已被 SetCap/Release 唤醒，槽位已预占）或已被别人摘走。
+// 两种都必须由调用方按"已预占"处理，否则会漏还一格。
+func (g *ConcGate) removeWaiterLocked(target chan struct{}) bool {
 	for i, w := range g.waiters {
 		if w == target {
 			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
-			return
+			return true
 		}
 	}
+	return false
+}
+
+// wakeLocked 在容量允许时按 FIFO 唤醒等待者，并**为每个被唤醒者预占一格**（调用方持锁）。
+// 预占是这套记账的核心：唤醒方负责 `used++`，被唤醒方只负责干活与归还。
+func (g *ConcGate) wakeLocked() {
+	for g.used < g.cap && len(g.waiters) > 0 {
+		ch := g.waiters[0]
+		g.waiters = g.waiters[1:]
+		close(ch)
+		g.used++ // 唤醒即占位：被唤醒者不再自增
+	}
+}
+
+// releaseLocked 归还一格并补唤醒（调用方持锁）。
+func (g *ConcGate) releaseLocked() {
+	if g.used > 0 {
+		g.used--
+	}
+	g.wakeLocked()
 }
 
 // Release 归还一个并发槽并唤醒队首等待者（nil-safe，便于 defer gate.Release）。
@@ -371,14 +401,6 @@ func (g *ConcGate) Release() {
 		return
 	}
 	g.mu.Lock()
-	if g.used > 0 {
-		g.used--
-	}
-	if g.used < g.cap && len(g.waiters) > 0 {
-		ch := g.waiters[0]
-		g.waiters = g.waiters[1:]
-		close(ch)
-		g.used++ // 唤醒即占位，释放者只负责这一个
-	}
+	g.releaseLocked()
 	g.mu.Unlock()
 }

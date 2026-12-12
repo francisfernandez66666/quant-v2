@@ -189,6 +189,14 @@ func (c *FlowNodeChain) candidatesLocked(now time.Time) []int {
 
 // noteLocked 记录一次节点调用结果，驱动粘滞与降级（调用方持锁）。
 func (c *FlowNodeChain) noteLocked(idx int, ok bool) {
+	// §ADAPTIVE-THROTTLE §3.2：盒子中继按 `box:<uid>` 单独一格——"某台盒子今天通不通"
+	// 与东财直连的健康不是同一件事，混成一格会让一台盒子掉线被读成"东财限流"。
+	// **只喂观测、不做闸**：这条链自己的粘滞/降级（连败 3 次降 5 分钟）比 registry 的冷却更强，
+	// registry 在这里只负责让 /api/status 看得见，绝不接管判据。
+	// 空 UID（配置残缺）不喂：否则所有缺 UID 的节点会被折进同一个 `box:` 格，读数变成假的一台。
+	if uid := c.nodes[idx].UID; uid != "" {
+		Throttle().Observe("box:"+uid, Outcome{OK: ok})
+	}
 	if ok {
 		c.fails[idx] = 0
 		// 粘滞到成功的这台：下一轮从它开始，而不是每次都先撞一遍坏节点（那等于给好节点加延迟）。

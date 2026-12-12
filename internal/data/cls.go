@@ -110,6 +110,8 @@ func (m *MarketAPI) fetchCLSNews(limit int) ([]NewsItem, error) {
 		return nil, err
 	}
 	defer release()
+	// §ADAPTIVE-THROTTLE §3.6.4：这条腿进过 Slow/Floor ⇒ 按它自己的桶节拍（共享 CLSLimiter 不动）。
+	PaceScope(newsScopeCLS)
 	CLSLimiter.Wait()
 
 	req, err := http.NewRequest("GET", apiURL, nil)

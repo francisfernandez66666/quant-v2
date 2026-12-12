@@ -39881,12 +39881,20 @@ if grep -q 'no tests to run' "$G338N_LOG"; then
 	fail338 "Normal TTL 用例没跑到（§338 ⑦）"
 fi
 
-# ⑧ Retry-After 单点：httpx 有解析，llm/data 里 0 处第二份
+# ⑧ Retry-After 单点：httpx 有解析，llm/data 里 0 处第二份；解析口径有行为腿
 CNT338=$((CNT338 + 1))
 grep -qF 'http.TimeFormat' internal/httpx/retry_after.go \
 	|| fail338 "httpx 不是 Retry-After 单点（§338 ⑧）"
 if grep -rn 'http.TimeFormat' internal/llm internal/data --include='*.go' | grep -v '_test.go' | grep -q .; then
 	fail338 "llm/data 里仍有第二份 Retry-After 解析（§338 ⑧）"
+fi
+# 单点解析的口径必须真跑：负数/已过期解析成"立刻重拨"会同时污染东财/资金流/新闻四腿/LLM 五处。
+G338RA_LOG="$(mktemp /tmp/gate338ra-XXXXXX)"
+if ! go test -count=1 ./internal/httpx/ -run 'TestParseRetryAfter' >"$G338RA_LOG" 2>&1; then
+	fail338 "Retry-After 解析行为腿红（§338 ⑧）：$(tail -3 "$G338RA_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338RA_LOG"; then
+	fail338 "Retry-After 解析用例没跑到（§338 ⑧）"
 fi
 
 # ⑨ Admit 冷却窗内 fast-fail（静态不许 sleep + 行为腿 100ms 超时）
@@ -39974,6 +39982,13 @@ grep -qF 'func (e *Engine) flowWriteDue(' internal/engine/flow_resilience.go \
 	|| fail338 "flowWriteDue 闸未在位（§338 ⑬）"
 grep -qF '"flow_write_skipped"' internal/engine/flow_resilience.go \
 	|| fail338 "跳过落库计数未进读数（§338 ⑬）"
+# 读数口径：每条腿的 base_rate 必须从它**真正在用的** limiter 派生。
+# 不登记时 hithink（5/s）与 ths:<op>（8/s）会统一报成 registry 缺省 3/s——rate==base_rate
+# 的"健康"判据还在，但两边同时错到同一个值，运维照读数判断配额余量就会判错。
+grep -qF 'ConfigureIfAbsent(hithinkScope, hithinkDefaultQPS, hithinkDefaultQPS' internal/data/hithink.go \
+	|| fail338 "hithink 出厂配额未从 limiter 登记（读数会报成 3/s）（§338 ⑬）"
+grep -qF 'ConfigureIfAbsent(scope, THSLimiter.Rate(), THSLimiter.Burst()' internal/data/source.go \
+	|| fail338 "ths:<op> 出厂配额未从 THSLimiter 登记（读数会报成 3/s）（§338 ⑬）"
 G338S_LOG="$(mktemp /tmp/gate338s-XXXXXX)"
 go test ./internal/server/ -list 'TestThrottleStatus' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
 	|| fail338 "status 读数用例没在册（§338 ⑬）"
@@ -40106,9 +40121,9 @@ grep -qF 'riskDailyRefreshEvery = 5 * time.Minute' internal/engine/engine.go \
 # ⑲ 用例在册且真跑（四个包各一遍；-list 与 -run 同一窗口）
 CNT338=$((CNT338 + 1))
 G338L1_LOG="$(mktemp /tmp/gate338l1-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+go test ./internal/data/ -list 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes|TestConcGate|TestHithink|TestFlowNodeChainFeedsBox|TestPaceScope' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
 	|| fail338 "data 节流用例不在册（§338 ⑲）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes' >"$G338L1_LOG" 2>&1; then
+if ! go test -count=1 ./internal/data/ -run 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes|TestConcGate|TestHithink|TestFlowNodeChainFeedsBox|TestPaceScope' >"$G338L1_LOG" 2>&1; then
 	fail338 "data 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L1_LOG" | tr '\n' ' ')"
 fi
 if grep -q 'no tests to run' "$G338L1_LOG"; then
@@ -40239,8 +40254,73 @@ for scope in sorted(ttl_scopes - LOCAL_ONLY):
 assert not missing, ("以下 scope 只被问 TTL、从未被喂过成功观测，Fast 档永远不会发生: %s" % missing)
 PY
 
+# ㉒ 速率热调只写 per-scope 桶（绝不写共享桶），且 Normal/Fast 是空操作
+#
+# 这条锁是本轮新增的：此前 `SetRate/SetBurst` 生产零调用方，"降速"只体现在 TTL 与并发上。
+# 现在速率真正接到生产，但**只能**落在 per-scope 桶上——七个 `*Limiter` 是包级共享桶，
+# 把某一格的 rate 写进去＝让一个接口的 429 拖慢同主机所有接口（隔离承诺当场作废）。
+# 所以这里用负锁钉住"共享桶不许出现写点"，用正锁钉住"per-scope 桶存在且正常档不加延迟"。
+CNT338=$((CNT338 + 1))
+python3 - <<'PY' || fail338 "速率热调写到了共享桶 / per-scope 桶缺失（§338 ㉒）"
+import glob
+import re
+
+# 1) 负锁：七个包级共享桶的 SetRate/SetBurst 调用点必须 0 处。
+shared = re.compile(r"\b(?:Tushare|Sina|EastMoney|THS|Tencent|CLS|Yahoo)Limiter\.Set(?:Rate|Burst)\(")
+bad = []
+for path in glob.glob("internal/**/*.go", recursive=True):
+    if path.endswith("_test.go"):
+        continue
+    for no, line in enumerate(open(path, encoding="utf-8"), 1):
+        code = line.split("//", 1)[0]
+        if shared.search(code):
+            bad.append("%s:%d" % (path, no))
+assert not bad, "共享限流桶被写入（隔离被破坏，一个接口的 429 会连坐同主机全部接口）: %s" % bad
+
+# 2) 正锁：per-scope 节拍桶在位，且正常/快档直接返回（零回归锚）。
+src = open("internal/data/scope_pace.go", encoding="utf-8").read()
+assert "func PaceScope(" in src, "缺 PaceScope 入口"
+assert 'NewRateLimiter("scope:"+scope' in src, "per-scope 桶不是独立实例（写进共享桶了？）"
+assert "if lv != TierSlow && lv != TierFloor" in src, "PaceScope 没有在 Normal/Fast 直接返回（会改今天的节奏）"
+assert "scopePaceMaxEntries" in src, "per-scope 桶没有条数上限（scope 由 URL 派生，可能无界）"
+
+# 3) 接线点：每条已登记 scope 的腿都要有节拍入口，且东财那处在 emAllow 之后。
+wiring = [
+    ("internal/data/market.go", "PaceScope(scope)"),
+    ("internal/data/market_index.go", "PaceScope(ScopeOf(url, m.indexScopeSuffix()))"),
+    ("internal/data/cls.go", "PaceScope(newsScopeCLS)"),
+    ("internal/data/ths.go", "PaceScope(thsThrottleScope(thsOpQuote))"),
+    ("internal/data/ths.go", "PaceScope(thsThrottleScope(thsOpKLine))"),
+    ("internal/data/ths.go", "PaceScope(thsThrottleScope(thsOpMinute))"),
+    ("internal/data/ths.go", "PaceScope(thsThrottleScope(thsOpBoards))"),
+    ("internal/goldsignal/gold_signal.go", "data.PaceScope(sinaFuturesScope)"),
+]
+for path, needle in wiring:
+    body = open(path, encoding="utf-8").read()
+    assert needle in body, "%s 缺节拍接线 %s" % (path, needle)
+assert open("internal/data/market.go", encoding="utf-8").read().count("PaceScope(newsScopeSina)") == 1, \
+    "新浪新闻腿缺节拍接线"
+assert open("internal/data/market.go", encoding="utf-8").read().count("PaceScope(newsScopeTHS)") == 2, \
+    "同花顺新闻两条取数路径都要有节拍接线"
+
+# 4) 东财：节拍必须在熔断闸之后（熔断已开的请求要 fast-fail，不该白等令牌）。
+em = open("internal/data/market.go", encoding="utf-8").read()
+i_allow = em.index("if !m.emAllow(scope) {")
+i_pace = em.index("PaceScope(scope)")
+assert i_allow > 0 and i_pace > i_allow, "东财节拍不在 emAllow 之后（fast-fail 的请求会白等一个令牌）"
+PY
+G338SP_LOG="$(mktemp /tmp/gate338sp-XXXXXX)"
+go test ./internal/data/ -list 'TestPaceScope' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail338 "per-scope 节拍用例没在册（§338 ㉒）"
+if ! go test -count=1 ./internal/data/ -run 'TestPaceScope' >"$G338SP_LOG" 2>&1; then
+	fail338 "per-scope 节拍行为腿红（§338 ㉒）：$(tail -3 "$G338SP_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G338SP_LOG"; then
+	fail338 "per-scope 节拍用例没跑到（§338 ㉒）"
+fi
+
 [ "${B338_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §338 §ADAPTIVE-THROTTLE 锁通过（scope 单点 + 双向 AIMD + Retry-After 遵守 + 健康提速 + 只读读数 + TTL 必有观测喂入，累计判定点 ${CNT338}）"
+echo "ok - §338 §ADAPTIVE-THROTTLE 锁通过（scope 单点 + 双向 AIMD + Retry-After 遵守 + 健康提速 + 只读读数 + TTL 必有观测喂入 + 速率只写 per-scope 桶，累计判定点 ${CNT338}）"
 echo ""
 
 echo "==> 全部通过"

@@ -239,6 +239,21 @@ func (dc *DataCoordinator) thsAvailable(op string) bool {
 	return dc.ths != nil && time.Now().After(dc.thsDeadlines[op])
 }
 
+// thsThrottleScope 返回 ths 某操作域的 registry scope，并在**首次接触**时登记出厂配额。
+//
+// 为什么登记：`ths:<op>` 各格若不登记，`base_rate/base_burst` 会落到 data 包缺省 3/5，
+// 而这条腿真正在用的是 `THSLimiter`（8/s、12 突发）。读数于是把一条 8/s 的腿报成 3/s——
+// `rate == base_rate` 这个"健康"判据还在，但两边同时错到同一个值，运维照读数判断配额余量
+// 就会判错（与 §12.7 新闻四腿同一处缺陷形状，同一个修法）。
+//
+// 用 `ConfigureIfAbsent` 而不是 `Configure`：这条腿可能已经因为 429/5xx 被降过速，
+// 登记读数口径不许把刚学到的惩罚当场抹掉。
+func thsThrottleScope(op string) string {
+	scope := "ths:" + op
+	Throttle().ConfigureIfAbsent(scope, THSLimiter.Rate(), THSLimiter.Burst(), throttleBaseConc)
+	return scope
+}
+
 // tripThs §R3-2 P0-D1 熔断置位锁内写入（默认 60s，与历史口径一致）。
 // §修复 THS-BREAKER(20260920)：只熔断指定操作域；op 为空时不做任何事（防误用成全局熔断）。
 // §ADAPTIVE-THROTTLE：同域再喂一条失败观测（两套机制并存：registry 只降速不停腿）。
@@ -254,7 +269,7 @@ func (dc *DataCoordinator) tripThs(op string) {
 	dc.thsDeadlines[op] = time.Now().Add(60 * time.Second)
 	dc.mu.Unlock()
 	// 熔断置位本身就是一次明确的失败观测（不再伪造 error 对象喂给观测腿）。
-	Throttle().Observe("ths:"+op, Outcome{Fail: true})
+	Throttle().Observe(thsThrottleScope(op), Outcome{Fail: true})
 }
 
 // noteThsOutcome 把一次同花顺取数结果喂给节流 registry（scope = ths:<操作域>）。
@@ -266,7 +281,7 @@ func (dc *DataCoordinator) noteThsOutcome(op string, err error) {
 	if op == "" {
 		return
 	}
-	Throttle().Observe("ths:"+op, outcomeOf(err))
+	Throttle().Observe(thsThrottleScope(op), outcomeOf(err))
 }
 
 // noteThsMinuteOutcome 分钟腿的观测口径比其余域细一档。
@@ -281,10 +296,10 @@ func (dc *DataCoordinator) noteThsMinuteOutcome(err error, n int) {
 	}
 	if err == nil {
 		if n == 0 {
-			Throttle().Observe("ths:"+thsOpMinute, Outcome{NoData: true})
+			Throttle().Observe(thsThrottleScope(thsOpMinute), Outcome{NoData: true})
 			return
 		}
-		Throttle().Observe("ths:"+thsOpMinute, Outcome{OK: true})
+		Throttle().Observe(thsThrottleScope(thsOpMinute), Outcome{OK: true})
 		return
 	}
 	dc.noteThsOutcome(thsOpMinute, err)

@@ -379,6 +379,10 @@ func (p *SinaFuturesProvider) Quote(ctx context.Context, symbol string) (q Quote
 	}
 	req.Header.Set("Referer", "https://finance.sina.com.cn")
 	req.Header.Set("User-Agent", "Mozilla/5.0")
+	// §ADAPTIVE-THROTTLE §3.6.4：这条腿没有共享 limiter（独立 client + 15s 轮询），
+	// 所以"降速"只能靠 per-scope 节拍桶落地——Normal/Fast 档它是空操作（不建桶、不加延迟），
+	// 只有进过 Slow/Floor 才会真的等待。刻意只挂在 Quote（无缓存腿）：Daily 命中缓存时根本没打上游。
+	data.PaceScope(sinaFuturesScope)
 	resp, err := client.Do(req)
 	if err != nil {
 		return Quote{}, err

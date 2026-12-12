@@ -157,6 +157,8 @@ func (tc *THSClient) GetBoardList() ([]SectorInfo, error) {
 // fetchDecoded 发起请求并自动将 GBK 响应解码为 UTF-8 文本。
 // fetchDecoded issues a request and decodes a GBK response into UTF-8 text.
 func (tc *THSClient) fetchDecoded(url string) (string, error) {
+	// §ADAPTIVE-THROTTLE §3.6.4：这条腿进过 Slow/Floor ⇒ 按 `ths:boards` 自己的桶节拍。
+	PaceScope(thsThrottleScope(thsOpBoards))
 	THSLimiter.Wait()
 	resp, err := tc.getWithHeaders(url)
 	if err != nil {
@@ -429,6 +431,8 @@ func (tc *THSClient) GetQuote(code string) (*StockInfo, error) {
 	code = stripSuffix(strings.TrimSpace(code))
 	url := thsRealheadURL(code)
 
+	// §ADAPTIVE-THROTTLE §3.6.4：`ths:quote` 自己的节拍桶（共享 THSLimiter 不动）。
+	PaceScope(thsThrottleScope(thsOpQuote))
 	THSLimiter.Wait()
 	resp, err := tc.getWithHeaders(url)
 	if err != nil {
@@ -586,6 +590,8 @@ func parseTHSLine(body []byte, isMinute bool) ([]KLine, error) {
 // parse failures/empty results return errors so the caller can fall back.
 func (tc *THSClient) GetTHSKLine(code string) ([]KLine, error) {
 	url := thsLineURL(code, thsScaleDaily)
+	// §ADAPTIVE-THROTTLE §3.6.4：`ths:kline` 自己的节拍桶。
+	PaceScope(thsThrottleScope(thsOpKLine))
 	THSLimiter.Wait()
 	resp, err := tc.getWithHeaders(url)
 	if err != nil {
@@ -614,6 +620,8 @@ func (tc *THSClient) GetTHSMinuteKLine(code string, scale int) ([]KLine, error) 
 		return nil, fmt.Errorf("%w: %d 分钟（支持 1/5/30/60）", ErrTHSUnsupportedPeriod, scale)
 	}
 	url := thsLineURL(code, sc)
+	// §ADAPTIVE-THROTTLE §3.6.4：`ths:minute` 自己的节拍桶。
+	PaceScope(thsThrottleScope(thsOpMinute))
 	THSLimiter.Wait()
 	resp, err := tc.getWithHeaders(url)
 	if err != nil {

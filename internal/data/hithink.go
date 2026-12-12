@@ -45,6 +45,11 @@ var (
 // 与 THSLimiter（旧同花顺，8/s）刻意分开——它是另一个上游，混用会让两侧互相拖慢。
 const hithinkScope = "hithink"
 
+// hithinkDefaultQPS 同花顺（新）的出厂 QPS（`newHithinkLimiter` 的标称值）。
+// 单点常量：既做本地令牌桶的基准，又做 registry 的 base_rate——两处各写一个 5 迟早漂开，
+// 而读数会把"出厂 5/s"报成 registry 缺省的 3/s（与 §12.7 新闻四腿同一处缺陷形状）。
+const hithinkDefaultQPS = 5.0
+
 // HithinkEnvelope 统一响应信封。
 type HithinkEnvelope struct {
 	Code      int             `json:"code"`       // 业务码（0=成功，非 0 见分类错误表）
@@ -129,10 +134,13 @@ func NewHithinkClient() (*HithinkClient, error) {
 	if key == "" {
 		return nil, fmt.Errorf("hithink: 环境变量 %s 未设置", HithinkAPIKeyEnv)
 	}
+	// §ADAPTIVE-THROTTLE：登记整源的出厂配额（5/s，与本地令牌桶同源）。
+	// 用 ConfigureIfAbsent：多实例装配/热重建时不许把已经学到的 4001 惩罚抬回 base。
+	Throttle().ConfigureIfAbsent(hithinkScope, hithinkDefaultQPS, hithinkDefaultQPS, throttleBaseConc)
 	return &HithinkClient{
 		apiKey:  key,
 		http:    &http.Client{Timeout: 30 * time.Second},
-		limiter: newHithinkLimiter(5),
+		limiter: newHithinkLimiter(hithinkDefaultQPS),
 	}, nil
 }
 

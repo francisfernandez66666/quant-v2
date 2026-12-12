@@ -17,6 +17,8 @@ import { MemoryRouter } from 'react-router-dom'
 
 const { state } = vi.hoisted(() => ({ state: {} }))
 
+// 造一套「健康空仪表盘」的 api mock：status 只带节流读数所需字段，
+// 让 T1–T4 只观察节流行本身，不被其它卡片的缺字段报错干扰。
 function okPayloads() {
   return {
     isAdmin: () => false,

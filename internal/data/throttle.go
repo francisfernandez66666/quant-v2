@@ -303,6 +303,27 @@ func (r *Registry) getOrCreateLocked(scope string) *upstream {
 func (r *Registry) Configure(scope string, rate, burst float64, conc int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.configureLocked(scope, rate, burst, conc)
+}
+
+// ConfigureIfAbsent 只在"该 scope 还没有档案"时登记出厂上限，返回是否真的登记了。
+//
+// 与 Configure 的区别只有一个，但很关键：**不覆盖已有运行态**。装配期/首次接触某条腿时
+// 用它登记真实配额（`hithink` 5/s、`ths:<op>` 8/s），而这条腿可能已经因为 429/4001 被降过速——
+// 无条件 Configure 会把 `rate` 抬回 base，等于把刚刚学到的惩罚当场抹掉。
+// 所以"登记读数口径"与"覆盖运行态"必须是两个方法，不能图省事共用一个。
+func (r *Registry) ConfigureIfAbsent(scope string, rate, burst float64, conc int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.scopes[scope]; ok {
+		return false
+	}
+	r.configureLocked(scope, rate, burst, conc)
+	return true
+}
+
+// configureLocked 登记出厂上限（调用方持锁）。
+func (r *Registry) configureLocked(scope string, rate, burst float64, conc int) {
 	u := r.getOrCreateLocked(scope)
 	if rate > 0 {
 		u.baseRate, u.rate = rate, rate

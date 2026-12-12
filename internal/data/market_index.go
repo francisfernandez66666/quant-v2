@@ -618,6 +618,9 @@ func (m *MarketAPI) emIndexAmount(code string, count int, host string) ([]IndexA
 	var err error
 	if strings.Contains(host, "push2his") {
 		// push2his 走 doWithHeaders（它不在 emFailoverURLs 白名单，避免再被换回主站）。
+		// §ADAPTIVE-THROTTLE §3.6.4：这条支路绕过了 getWithHeadersScoped，节拍要在这里补一次
+		// （scope 与观测口径同源，仍走 ScopeOf + indexScopeSuffix）。
+		PaceScope(ScopeOf(url, m.indexScopeSuffix()))
 		resp, err = m.doWithHeaders(url, emReferer)
 	} else {
 		resp, err = m.getWithHeaders(url, emReferer)
