@@ -1504,15 +1504,20 @@ export async function resetPaperPool(pool) {
 /** Paper trading: pool-level config (global position cap + per-pool caps/cash allocation, decoupled
  *  from the global capital/cap and customizable). Conservation: Σpool cash = total cash,
  *  Σpool caps ≤ the global cap (checked on the frontend). */
-// 对应 POST /api/paper/pool/config，data: { max_positions, pool_caps, pool_rules, pool_allocs }
+// 对应 POST /api/paper/pool/config，data: { max_positions, max_distinct_stocks, pool_caps, pool_rules, pool_allocs }
 // §A3 新增 poolRules：每池买入纪律 {key:{max_daily_buys,cooldown_minutes,min_score,budget_pct_per_day}}；
 // 传 {} 有语义（清空全部池规则）；null/undefined = 不触碰纪律设置。
-export async function configPaperPools(maxPositions, poolCaps, poolAllocs, poolRules) {
+// §第3步 追加 maxDistinctStocks（放在末位以保证既有调用向后兼容）：持有股票种类数硬上限，
+// 不受预算模式影响；null/undefined = 不触碰，>=0 生效（0=不设限）。
+export async function configPaperPools(maxPositions, poolCaps, poolAllocs, poolRules, maxDistinctStocks) {
   // §反馈解耦：各字段按"是否传入"独立生效——null=不触碰该类设置；
   // poolAllocs 传空对象 {} 是有语义的（显式清除自定义恢复均分），不能与 null 混淆。
   const data = {}
   if (maxPositions !== null && maxPositions !== undefined && maxPositions >= 0) {
     data.max_positions = maxPositions
+  }
+  if (maxDistinctStocks !== null && maxDistinctStocks !== undefined && maxDistinctStocks >= 0) {
+    data.max_distinct_stocks = maxDistinctStocks
   }
   if (poolCaps && Object.keys(poolCaps).length) data.pool_caps = poolCaps
   if (poolAllocs !== null && poolAllocs !== undefined) data.pool_allocs = poolAllocs

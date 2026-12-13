@@ -54,10 +54,12 @@ func LimitUpPct(code, name string) float64 {
 // Config 模拟盘配置（rules.paper）。
 // English: paper-trading config (rules.paper).
 type Config struct {
-	Enabled        bool    `json:"enabled"`         // 总开关（默认 false）
-	FixedAmount    float64 `json:"fixed_amount"`    // 每票固定买入资金（元，默认 10000；现金不足时按剩余现金整手买入）
-	MaxPositions   int     `json:"max_positions"`   // 自定义持仓上限（0=不设限，持仓数由本金/现金余额自然决定；默认 0）
-	InitialCapital float64 `json:"initial_capital"` // 初始资金（元，默认 100000）
+	Enabled      bool    `json:"enabled"`       // 总开关（默认 false）
+	FixedAmount  float64 `json:"fixed_amount"`  // 每票固定买入资金（元，默认 10000；现金不足时按剩余现金整手买入）
+	MaxPositions int     `json:"max_positions"` // 自定义持仓上限（0=不设限，持仓数由本金/现金余额自然决定；默认 0）
+	// MaxDistinctStocks 种类数硬上限（0=不设限）：legacy/dynamic 都拦截新开仓。
+	MaxDistinctStocks int     `json:"max_distinct_stocks"`
+	InitialCapital    float64 `json:"initial_capital"` // 初始资金（元，默认 100000）
 	// AutoSell 卖出信号自动成交开关（阶段1.1 全自动执行）：开启时 清仓/减仓/硬止盈/硬止损
 	// 告警直接在模拟盘自动平仓。由 config.PaperConfig.AutoSell 缺省填充（未配置=true）。
 	// English: auto-sell switch (full-auto execution) — when on, 清仓/减仓/hard-TP/hard-SL alerts close
@@ -926,6 +928,14 @@ func (e *Engine) dynamicBudgetOn() bool {
 	return strings.EqualFold(strings.TrimSpace(e.cfg.BudgetMode), "dynamic")
 }
 
+// atDistinctStockCapLocked 判断"持有股票种类数硬上限"是否已满（调用方须持 e.mu）。
+// 与 MaxPositions 的本质区别：本上限不受预算模式影响，legacy/dynamic 一律生效；
+// 0=不设限。统计口径是 e.positions 的键数（每只票一个键）= 当前持有的不同股票数。
+// English: whether the distinct-stock hard cap is reached; mode-agnostic, 0 = unlimited.
+func (e *Engine) atDistinctStockCapLocked() bool {
+	return e.cfg.MaxDistinctStocks > 0 && len(e.positions) >= e.cfg.MaxDistinctStocks
+}
+
 // clockNow 取"现在"：测试注入 nowFn 时用注入值，生产路径回落 time.Now。
 // English: "now" — the injected test clock when set, time.Now in production.
 func (e *Engine) clockNow() time.Time {
@@ -1027,12 +1037,13 @@ type persistedState struct {
 	// 保证 0（不设限）也明确落盘可见，避免"上限设置没固化"的排查困惑。
 	// English: custom position cap — applies when > 0, 0 = unlimited (driven by the balance).
 	// No omitempty so that 0 (unlimited) is explicitly written to disk, avoiding "cap not persisted" confusion.
-	MaxPositions int                  `json:"max_positions"`
-	Positions    map[string]*Position `json:"positions"`        // 持仓（key=代码）
-	Trades       []Trade              `json:"trades"`           // 成交记录
-	Orders       []Order              `json:"orders,omitempty"` // 订单生命周期（旧数据无此字段，load 兼容为空）
-	Equity       []EquityPoint        `json:"equity"`           // 净值序列
-	Realized     float64              `json:"realized"`         // 已实现盈亏
+	MaxPositions      int                  `json:"max_positions"`
+	MaxDistinctStocks int                  `json:"max_distinct_stocks"` // 种类数硬上限（0=不设限）
+	Positions         map[string]*Position `json:"positions"`           // 持仓（key=代码）
+	Trades            []Trade              `json:"trades"`              // 成交记录
+	Orders            []Order              `json:"orders,omitempty"`    // 订单生命周期（旧数据无此字段，load 兼容为空）
+	Equity            []EquityPoint        `json:"equity"`              // 净值序列
+	Realized          float64              `json:"realized"`            // 已实现盈亏
 	// Pools 战法资金池（key=策略类型，""=其他池；Pools 与 PoolTypes 同时落盘，跨重启保留各池现金）。
 	// 旧数据（无 Pools）兼容：load 时按现金建单池 {"": cash}，行为与分仓前完全一致。
 	// English: strategy cash pools (key = strategy type, "" = the other pool; both Pools and PoolTypes are
@@ -1103,22 +1114,23 @@ func (e *Engine) persist() {
 	}
 	e.trimTradesLocked()
 	st := persistedState{
-		Cash:           e.cash,
-		InitialCapital: e.cfg.InitialCapital,
-		MaxPositions:   e.cfg.MaxPositions,
-		Positions:      e.positions,
-		Trades:         e.trades,
-		Orders:         e.orders,
-		Equity:         e.equity,
-		Realized:       e.realized,
-		Pools:          e.pools,
-		PoolTypes:      e.poolTypes,
-		PoolMaxPos:     e.poolMaxPos,
-		PoolPerf:       e.poolPerf,
-		HasFilled:      e.hasFilled,
-		PoolBuyRules:   e.poolBuyRules,
-		PoolGrp:        e.poolGrp,
-		PoolIR:         e.poolIR,
+		Cash:              e.cash,
+		InitialCapital:    e.cfg.InitialCapital,
+		MaxPositions:      e.cfg.MaxPositions,
+		MaxDistinctStocks: e.cfg.MaxDistinctStocks,
+		Positions:         e.positions,
+		Trades:            e.trades,
+		Orders:            e.orders,
+		Equity:            e.equity,
+		Realized:          e.realized,
+		Pools:             e.pools,
+		PoolTypes:         e.poolTypes,
+		PoolMaxPos:        e.poolMaxPos,
+		PoolPerf:          e.poolPerf,
+		HasFilled:         e.hasFilled,
+		PoolBuyRules:      e.poolBuyRules,
+		PoolGrp:           e.poolGrp,
+		PoolIR:            e.poolIR,
 		// §SHORT-3 做空侧落盘（负持仓/池现金/已实现/计提与去重表）
 		Shorts:        e.shorts,
 		ShortCash:     e.shortCash,
@@ -1175,6 +1187,11 @@ func (e *Engine) load() {
 	}
 	if st.MaxPositions > 0 {
 		e.cfg.MaxPositions = st.MaxPositions
+	}
+	// 种类数硬上限落盘恢复：与 MaxPositions 同口径，仅 >0 时覆盖。
+	// 老 paper.json 无此字段（反序列化为 0）时保留 ConfigFromRules 装配值，向后兼容。
+	if st.MaxDistinctStocks > 0 {
+		e.cfg.MaxDistinctStocks = st.MaxDistinctStocks
 	}
 	e.cash = st.Cash
 	e.realized = st.Realized
@@ -1552,6 +1569,15 @@ func (e *Engine) OnSignals(sigs []combat_agent.Signal, quotes map[string]*data.S
 				StrategyType: s.StrategyType, Side: "buy", Kind: "自动撮合",
 				SignalPrice: s.Price, Status: "rejected", CreatedAt: now},
 				fmt.Sprintf("持仓数达上限(%d)", e.cfg.MaxPositions))
+			continue
+		}
+		// 持有股票种类数硬上限：不受预算模式影响，addPos==nil（新开仓）时才拦。
+		// 与上面的 MaxPositions 并列而非嵌套：两个上限独立生效，先命中者先拒。
+		if addPos == nil && e.atDistinctStockCapLocked() {
+			e.recordBuyRejectLocked(Order{Code: s.Code, Name: s.Name, Strategy: s.Strategy,
+				StrategyType: s.StrategyType, Side: "buy", Kind: "自动撮合",
+				SignalPrice: s.Price, Status: "rejected", CreatedAt: now},
+				fmt.Sprintf("持有股票种类数达上限(%d)", e.cfg.MaxDistinctStocks))
 			continue
 		}
 		// 战法分池：按信号 StrategyType 归池；类型未启用（无对应池）时显式拒绝留痕。
@@ -2439,6 +2465,10 @@ func (e *Engine) BuyInPool(code, name, strategy, poolKey string, signalPrice flo
 	if !e.dynamicBudgetOn() && e.cfg.MaxPositions > 0 && len(e.positions) >= e.cfg.MaxPositions {
 		return errMaxPos
 	}
+	// 持有股票种类数硬上限：新开仓（未持有）时才拦，加仓路径已在上面 return。
+	if !held && e.atDistinctStockCapLocked() {
+		return errMaxDistinct
+	}
 	var price float64
 	if q, ok := quotes[code]; ok && q != nil && q.Price > 0 {
 		price = q.Price
@@ -2553,6 +2583,10 @@ func (e *Engine) BuyExInPool(code, name, strategy, poolKey string, signalPrice, 
 	}
 	if !e.dynamicBudgetOn() && e.cfg.MaxPositions > 0 && len(e.positions) >= e.cfg.MaxPositions {
 		return errMaxPos
+	}
+	// 持有股票种类数硬上限：此分支已确认未持有（held 时在上方提前 return）。
+	if e.atDistinctStockCapLocked() {
+		return errMaxDistinct
 	}
 	if _, ok := e.pools[poolKey]; !ok {
 		// §健壮性：未知池 key 显式报错（同 BuyInPool），不静默回退其他池。
@@ -3442,6 +3476,19 @@ func (e *Engine) SetMaxPositions(n int) {
 	e.persist()
 }
 
+// SetMaxDistinctStocks 设置持有股票种类数硬上限（>0 生效；0/负数=不设限），并持久化。
+// 与 SetMaxPositions 的区别：本上限在 dynamic 预算模式下同样生效。
+// English: sets the distinct-stock hard cap (mode-agnostic) and persists it.
+func (e *Engine) SetMaxDistinctStocks(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n < 0 {
+		n = 0
+	}
+	e.cfg.MaxDistinctStocks = n
+	e.persist()
+}
+
 // SetPoolCaps 设置每池持仓上限（key=策略类型；n<=0 = 该池不单独设限）。
 // 与全局持仓上限解耦：池上限是全局上限之内的子约束，Σ池上限 ≤ 全局上限由调用方（前端）守恒校验。
 // 池集合变化的池自动初始化；仅覆盖传入的池，其余保留。持久化。
@@ -3773,6 +3820,7 @@ var (
 	errNoQuote     = errMsg("无实时行情，无法成交")
 	errHeld        = errMsg("已持有该股票")
 	errMaxPos      = errMsg("已达持仓数量上限")
+	errMaxDistinct = errMsg("已达持有股票种类数上限")
 	errLotTooSmall = errMsg("预算不足以买入一手（整手/额度不足）")
 	errCash        = errMsg("可用资金不足")
 	errTPlusOne    = errMsg("T+1限制：当日买入次日方可卖出")

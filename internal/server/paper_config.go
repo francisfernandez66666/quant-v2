@@ -22,10 +22,11 @@ import (
 
 // paperConfigView 模拟盘撮合配置的响应视图（rules 层字段 + 引擎实时值）。
 type paperConfigView struct {
-	Enabled      bool    `json:"enabled"`       // 总开关（rules 层）
-	AutoSell     bool    `json:"auto_sell"`     // 自动卖出（nil=开，回显归一后值）
-	FixedAmount  float64 `json:"fixed_amount"`  // 每票固定买入资金
-	MaxPositions int     `json:"max_positions"` // 持仓上限
+	Enabled           bool    `json:"enabled"`             // 总开关（rules 层）
+	AutoSell          bool    `json:"auto_sell"`           // 自动卖出（nil=开，回显归一后值）
+	FixedAmount       float64 `json:"fixed_amount"`        // 每票固定买入资金
+	MaxPositions      int     `json:"max_positions"`       // 持仓上限
+	MaxDistinctStocks int     `json:"max_distinct_stocks"` // 持有股票种类数硬上限（0=不设限）
 	// 初始资金（新清盘重置基准；不影响既有账本现金）
 	InitialCapital float64 `json:"initial_capital"`
 	ShortEnabled   bool    `json:"short_enabled"`    // 融券开关（归一后值）
@@ -46,13 +47,14 @@ func (s *Server) handleGetPaperConfig(w http.ResponseWriter, r *http.Request) {
 	// 前端拿到的永远是布尔值，不再二次判 nil）。
 	if rules := s.cfg.GetRulesFor(uid); rules != nil {
 		v = paperConfigView{
-			Enabled:        rules.Paper.Enabled,
-			AutoSell:       rules.Paper.AutoSell == nil || *rules.Paper.AutoSell,
-			ShortEnabled:   rules.Paper.ShortEnabled == nil || *rules.Paper.ShortEnabled,
-			FixedAmount:    rules.Paper.FixedAmount,
-			MaxPositions:   rules.Paper.MaxPositions,
-			InitialCapital: rules.Paper.InitialCapital,
-			ShortCapital:   rules.Paper.ShortCapital,
+			Enabled:           rules.Paper.Enabled,
+			AutoSell:          rules.Paper.AutoSell == nil || *rules.Paper.AutoSell,
+			ShortEnabled:      rules.Paper.ShortEnabled == nil || *rules.Paper.ShortEnabled,
+			FixedAmount:       rules.Paper.FixedAmount,
+			MaxPositions:      rules.Paper.MaxPositions,
+			MaxDistinctStocks: rules.Paper.MaxDistinctStocks,
+			InitialCapital:    rules.Paper.InitialCapital,
+			ShortCapital:      rules.Paper.ShortCapital,
 		}
 	}
 	if pe := s.paperEngineFor(uid); pe != nil {
@@ -64,13 +66,14 @@ func (s *Server) handleGetPaperConfig(w http.ResponseWriter, r *http.Request) {
 // setPaperConfigReq POST /api/paper/config 请求体：指针字段=本次要改的，nil=保持原值
 // （与 setPaperStrategiesReq /api/config/qmt 同契约）。
 type setPaperConfigReq struct {
-	Enabled        *bool    `json:"enabled,omitempty"`
-	AutoSell       *bool    `json:"auto_sell,omitempty"`
-	FixedAmount    *float64 `json:"fixed_amount,omitempty"`
-	MaxPositions   *int     `json:"max_positions,omitempty"`
-	InitialCapital *float64 `json:"initial_capital,omitempty"`
-	ShortEnabled   *bool    `json:"short_enabled,omitempty"`
-	ShortCapital   *float64 `json:"short_capital,omitempty"`
+	Enabled           *bool    `json:"enabled,omitempty"`
+	AutoSell          *bool    `json:"auto_sell,omitempty"`
+	FixedAmount       *float64 `json:"fixed_amount,omitempty"`
+	MaxPositions      *int     `json:"max_positions,omitempty"`
+	MaxDistinctStocks *int     `json:"max_distinct_stocks,omitempty"`
+	InitialCapital    *float64 `json:"initial_capital,omitempty"`
+	ShortEnabled      *bool    `json:"short_enabled,omitempty"`
+	ShortCapital      *float64 `json:"short_capital,omitempty"`
 }
 
 // handleSetPaperConfig 处理 POST /api/paper/config（admin）：校验→局部落库→即时热同步。
@@ -96,6 +99,10 @@ func (s *Server) handleSetPaperConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MaxPositions != nil && *req.MaxPositions < 0 {
 		writeError(w, http.StatusBadRequest, "max_positions 不能为负")
+		return
+	}
+	if req.MaxDistinctStocks != nil && *req.MaxDistinctStocks < 0 {
+		writeError(w, http.StatusBadRequest, "max_distinct_stocks 不能为负")
 		return
 	}
 	if req.InitialCapital != nil && *req.InitialCapital < 0 {
@@ -125,6 +132,9 @@ func (s *Server) handleSetPaperConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.MaxPositions != nil { // 持仓上限（只约束新开仓，不减既有持仓）
 			p.MaxPositions = *req.MaxPositions
+		}
+		if req.MaxDistinctStocks != nil { // 种类数硬上限（不受预算模式影响）
+			p.MaxDistinctStocks = *req.MaxDistinctStocks
 		}
 		if req.InitialCapital != nil { // 初始资金：仅作为新清盘的基准，不回溯既有账本现金
 			p.InitialCapital = *req.InitialCapital
@@ -160,8 +170,8 @@ func (s *Server) handleSetPaperConfig(w http.ResponseWriter, r *http.Request) {
 	if s.registry != nil {
 		s.registry.SetPaperConfig(pc)
 	}
-	log.Printf("[paper] §F-4 账号 %s 撮合配置已热更新: enabled=%v auto_sell=%v fixed=%.0f max_pos=%d short_cap=%.0f",
-		uid, pc.Enabled, pc.AutoSell, pc.FixedAmount, pc.MaxPositions, pc.ShortCapital)
+	log.Printf("[paper] §F-4 账号 %s 撮合配置已热更新: enabled=%v auto_sell=%v fixed=%.0f max_pos=%d max_distinct=%d short_cap=%.0f",
+		uid, pc.Enabled, pc.AutoSell, pc.FixedAmount, pc.MaxPositions, pc.MaxDistinctStocks, pc.ShortCapital)
 	// §PAPER-STATE-FRESH：热同步经 Registry.SetPaperConfig 扩散到**所有已建账号引擎**，
 	// 因此必须整表失效——只失效本人会让其他账号继续拿到旧 enabled（页面显示「未启用」并清空持仓）。
 	invalidatePaperStateCacheAll()

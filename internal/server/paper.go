@@ -124,12 +124,13 @@ func (s *Server) handlePaperState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := map[string]interface{}{
-		"enabled":         pe.Enabled(),            // 模拟盘总开关
-		"is_admin":        s.auth.IsAdmin(uid),     // 账号角色（admin 额外支持回测/自动交易联动）
-		"stats":           pe.Stats(),              // 绩效/信号质量汇总（现金/净值/胜率等）
-		"initial_capital": pe.Cfg().InitialCapital, // 初始资金（收益基准）
-		"max_positions":   pe.Cfg().MaxPositions,   // 全局持仓上限
-		"strategy_pools":  pe.StrategyPools(),      // 战法资金池快照（各池现金/持仓/上限）
+		"enabled":             pe.Enabled(),               // 模拟盘总开关
+		"is_admin":            s.auth.IsAdmin(uid),        // 账号角色（admin 额外支持回测/自动交易联动）
+		"stats":               pe.Stats(),                 // 绩效/信号质量汇总（现金/净值/胜率等）
+		"initial_capital":     pe.Cfg().InitialCapital,    // 初始资金（收益基准）
+		"max_positions":       pe.Cfg().MaxPositions,      // 全局持仓上限
+		"max_distinct_stocks": pe.Cfg().MaxDistinctStocks, // 持有股票种类数硬上限（0=不设限，不受预算模式影响）
+		"strategy_pools":      pe.StrategyPools(),         // 战法资金池快照（各池现金/持仓/上限）
 		// §SHORT-3/决策⑤ 融券做空卡（负持仓/担保/利息/做空权益），enabled=false 时前端整卡隐藏。
 		// English: §SHORT-3 margin-short card payload; the frontend hides it entirely when disabled.
 		"short_book": pe.ShortBook(),
@@ -773,11 +774,19 @@ func (s *Server) handlePaperPoolConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// §F2-20261114：map 解码写面 → 键白名单回报（四个消费键之外的键如实上报，不静默吞）。
-	stashIgnoredKeys(r, unknownMapKeys(raw, nil, "max_positions", "pool_caps", "pool_rules", "pool_allocs"))
+	stashIgnoredKeys(r, unknownMapKeys(raw, nil, "max_positions", "max_distinct_stocks", "pool_caps", "pool_rules", "pool_allocs"))
 	if v, ok := raw["max_positions"]; ok {
 		var mp int
 		if json.Unmarshal(v, &mp) == nil && mp >= 0 {
 			pe.SetMaxPositions(mp)
+		}
+	}
+	// 持有股票种类数硬上限：与 MaxPositions 独立生效，dynamic 模式下同样拦截新开仓。
+	// >=0 生效（0=不设限），负值/non-int 忽略——保持与 max_positions 一致的宽松边界语义。
+	if v, ok := raw["max_distinct_stocks"]; ok {
+		var mds int
+		if json.Unmarshal(v, &mds) == nil && mds >= 0 {
+			pe.SetMaxDistinctStocks(mds)
 		}
 	}
 	if v, ok := raw["pool_caps"]; ok {
