@@ -225,6 +225,8 @@ export default function Paper() {
   const [resetMaxPos, setResetMaxPos] = useState(0)
   // 设置弹窗-全局持仓上限草稿（caps 标签页）
   const [cfgMaxPos, setCfgMaxPos] = useState(0)
+  // 设置弹窗-持有股票种类数硬上限草稿（caps 标签页；0=不设限，不受预算模式影响）
+  const [cfgMaxDistinct, setCfgMaxDistinct] = useState(0)
   // 设置弹窗-各池资金分配草稿 {poolKey: 金额}（alloc 标签页）
   const [cfgAllocs, setCfgAllocs] = useState({})
   // 设置弹窗-各池持仓上限草稿 {poolKey: 数量}（caps 标签页）
@@ -454,6 +456,8 @@ export default function Paper() {
       if (st.initial_capital > 0 && !initialCapital) setInitialCapital(String(st.initial_capital))
       if (st.max_positions !== undefined && !maxPos) setMaxPos(st.max_positions > 0 ? String(st.max_positions) : '0')
       setAppliedMax((st.max_positions !== undefined && st.max_positions > 0) ? st.max_positions : 0)
+      // 种类数硬上限回填（0=不设限）：与持仓上限独立，来自 state 的 max_distinct_stocks。
+      setCfgMaxDistinct(st.max_distinct_stocks > 0 ? st.max_distinct_stocks : 0)
       setStats(st.stats || null)
       setPools(Array.isArray(st.strategy_pools) ? st.strategy_pools : [])
       setShortBook(st.short_book || null)
@@ -708,7 +712,8 @@ export default function Paper() {
     })
     const gCap = parseInt(cfgMaxPos, 10)
     if (gCap > 0 && capSum > gCap) { setCfgWarn(`Σ池上限 ${capSum} > 全局 ${gCap}`); return }
-    try { await api.configPaperPools(gCap, caps, null); setSettingsOpen(false); await load() }
+    const gDistinct = parseInt(cfgMaxDistinct, 10)
+    try { await api.configPaperPools(gCap, caps, null, undefined, gDistinct); setSettingsOpen(false); await load() }
     catch (e) { showToast(e.message || '保存失败','error') }
   }
 
@@ -943,6 +948,10 @@ export default function Paper() {
           <Tabs.TabPanel value="caps" label="仓位上限">
             <Form.FormItem label="全局持仓上限（0=不设限）">
               <InputNumber value={cfgMaxPos} min={0} step={1} placeholder="0=不设限" onChange={(v) => setCfgMaxPos(v || 0)} style={{ width: 240 }} />
+            </Form.FormItem>
+            <Form.FormItem label="持有股票种类数上限（0=不设限）">
+              <InputNumber value={cfgMaxDistinct} min={0} step={1} placeholder="0=不设限" onChange={(v) => setCfgMaxDistinct(v || 0)} style={{ width: 240 }} />
+              <div style={{ fontSize: 12, color: 'var(--app-muted)', marginTop: 4 }}>最多同时持有几只不同股票。与预算模式无关，动态预算下同样生效；加仓不占新种类。</div>
             </Form.FormItem>
             <div style={{ fontSize: 12, color: 'var(--app-muted)', margin: '8px 0' }}>每池持仓上限（0=不单独设限）。Σ ≤ 全局。不影响资金分配。</div>
             {pools.map((p) => (

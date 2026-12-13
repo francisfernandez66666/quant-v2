@@ -43,17 +43,18 @@ func ConfigFromRules(rp config.PaperConfig, rg config.RiskGateConfig, sizing ...
 		shortStopPct = d.ShortStopLossPct
 	}
 	c := Config{
-		Enabled:          rp.Enabled,
-		FixedAmount:      rp.FixedAmount,
-		MaxPositions:     rp.MaxPositions,
-		InitialCapital:   rp.InitialCapital,
-		AutoSell:         rp.AutoSell == nil || *rp.AutoSell,
-		ShortEnabled:     rp.ShortEnabled == nil || *rp.ShortEnabled,
-		ShortCapital:     rp.ShortCapital,
-		ShortMarginRate:  shortMarginRate,
-		ShortFeeAnnual:   shortFeeAnnual,
-		ShortFixedAmount: rp.ShortFixedAmount,
-		ShortStopLossPct: shortStopPct,
+		Enabled:           rp.Enabled,
+		FixedAmount:       rp.FixedAmount,
+		MaxPositions:      rp.MaxPositions,
+		MaxDistinctStocks: rp.MaxDistinctStocks,
+		InitialCapital:    rp.InitialCapital,
+		AutoSell:          rp.AutoSell == nil || *rp.AutoSell,
+		ShortEnabled:      rp.ShortEnabled == nil || *rp.ShortEnabled,
+		ShortCapital:      rp.ShortCapital,
+		ShortMarginRate:   shortMarginRate,
+		ShortFeeAnnual:    shortFeeAnnual,
+		ShortFixedAmount:  rp.ShortFixedAmount,
+		ShortStopLossPct:  shortStopPct,
 		// §F-4 单笔金额绝对帽：与实盘 risk.checkMaxOrderAmount 同一阈值。负值按未启用处理
 		// （config.validate 已经拒负，这里再兜一次：装配层的口径必须自洽，不能指望上游）。
 		MaxOrderAmount: max0(rg.MaxOrderAmount),

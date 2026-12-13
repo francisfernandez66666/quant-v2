@@ -740,6 +740,9 @@ type PaperConfig struct {
 	FixedAmount float64 `json:"fixed_amount"`
 	// 最大并行持仓数（默认 10）
 	MaxPositions int `json:"max_positions"`
+	// MaxDistinctStocks 持有股票种类数硬上限（0=不设限）：与 MaxPositions 不同，
+	// 本上限在 dynamic 动态预算模式下同样生效，与预算口径无关。
+	MaxDistinctStocks int `json:"max_distinct_stocks"`
 	// 初始资金（元，默认 100000）
 	InitialCapital float64 `json:"initial_capital"`
 	// AutoSell 卖出信号自动成交开关（阶段1.1 全自动执行）：nil/未配置=开启。开启时 清仓/减仓/
