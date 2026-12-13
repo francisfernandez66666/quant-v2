@@ -26065,7 +26065,8 @@ grep -qF 'FLOW_PROXY_UPSTREAM_429 status=%d retry_after_ms=%d' "$FP227" || fail2
 grep -qF 'if exc.code in (429, 503):' "$FP227" || fail227 "429/503 未进限流分支（§227 429 透传）"
 grep -qF 'ra_sink["retry_after_ms"] = ra_ms' "$FP227" || fail227 "Retry-After 未透传给调用方（§227 429 透传）"
 FPCODE227=$( grep -v '^[[:space:]]*#' "$FP227" || true )
-printf '%s\n' "$FPCODE227" | grep -qF 'FLOW_PROXY_FAIL' && fail227 "429 锚点不许拼进 FLOW_PROXY_FAIL（§227 负锁）" || true
+# 负锁判读走 grep_q（§129 姿势锁）：整份测试原文不许直接管道给 grep -q。
+grep_q 'FLOW_PROXY_FAIL' FPCODE227 F && fail227 "429 锚点不许拼进 FLOW_PROXY_FAIL（§227 负锁）" || true
 grep -qF 'test_429_logs_independent_anchor_and_passthrough' qmt_gateway/tests/test_flow_proxy.py \
 	|| fail227 "429 透传行为腿未注册（§227）"
 
@@ -36296,12 +36297,16 @@ if awk '/深链直接刷新/,/── S19/' tools/cloud_click_uat_20261114.mjs | 
 	fail306 "D-1 仍对 null 读 .status()（§306 ④）"
 fi
 
-# ⑤ T-1：告警数 29（正锁 + 负锁：旧值 24/27/28 不许回潮）
+# ⑤ T-1：告警数 31（正锁 + 负锁：旧值 24/27/28/29 不许回潮）
+#    ← 29 是 2026-12-08 末次同步的夹具值（第 29 条 tp_below_cost_sell），此后产品侧
+#    第 30 条（sell_blocked_by_frozen_qty）/ 第 31 条（settle_auto_halt）都没跟上，
+#    夹具红了三天而静态锁全绿；§UAT-BYTELEVEL-20261213 的 F-04 就是这条滞后。
 CNT306=$((CNT306 + 1))
-grep -q "toBe(29)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 29（§306 ⑤）"
+grep -q "toBe(31)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 31（§306 ⑤）"
 if grep -q "toBe(24)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 24（§306 ⑤）"; fi
 if grep -q "toBe(27)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 27（§306 ⑤：§FACTOR-LIFECYCLE 起第 28 条）"; fi
 if grep -q "toBe(28)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 28（§306 ⑤：§HUANGTAI P6 起第 29 条）"; fi
+if grep -q "toBe(29)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 29（§306 ⑤：§SELL-EXIT W8 第 30 条 / §OPS-MATURITY ④ 第 31 条）"; fi
 
 # ⑥ T-2：夹具兼容「实盘未启用」+ 负锁：产品代码不得再有旧文案
 #    （只判夹具会让「产品改回旧文案」照样绿——两态兼容是给夹具的，不是给产品的）
@@ -36871,9 +36876,10 @@ c = "\n".join(l for l in pathlib.Path("internal/research/factor_health.go").read
 assert "Enabled" not in c and "UpdateCandidateStatus" not in c
 PY
 
-# ⑤ 告警夹具 29（正锁；§HUANGTAI P6 起第 29 条；旧值 27/28 已进 §306 ⑤ 的负锁）
+# ⑤ 告警夹具 31（正锁；第 30 条 §SELL-EXIT W8 / 第 31 条 §OPS-MATURITY ④；
+#    旧值 24/27/28/29 已进 §306 ⑤ 的负锁）
 CNT311=$((CNT311 + 1))
-grep -q "toBe(29)" web/e2e/friend_leg.spec.mjs || fail311 "告警夹具没同步（§311 ⑤）"
+grep -q "toBe(31)" web/e2e/friend_leg.spec.mjs || fail311 "告警夹具没同步（§311 ⑤）"
 
 # ⑥ 路由等值锁（路由条数 == 规则条数，漏一条必红）
 #    前置存在性校验：用例被改名/删除时 `-run` 会返回 0（[no tests to run]）假绿。

@@ -162,12 +162,14 @@ def parse_retry_after_ms(value):
         return 0
     text = str(value).strip()
     try:
+        # 形态一：delta-seconds（"30"）；非正数＝上游已经过期，按"无该头"处理（返回 0）。
         secs = float(text)  # delta-seconds
         if secs <= 0:
             return 0
         return int(secs * 1000)
     except (TypeError, ValueError):
         pass
+    # 形态二：HTTP-date；解析失败/无时区/已过去一律 0，绝不返回负数（负数＝立即重拨）。
     try:
         when = email.utils.parsedate_to_datetime(text)
     except (TypeError, ValueError, IndexError):

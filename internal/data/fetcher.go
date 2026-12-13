@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"quant-trading-v2/internal/cntime"
 )
 
 // MarketSnapshot 全量行情快照，包含个股行情和板块列表。
@@ -776,6 +778,7 @@ func (f *Fetcher) StalenessMs(code string) int64 {
 // English: §0925EVE-W3-E — the 15th session gate now joins the CAL-GATE discipline:
 // IsTradingDay first, then the HH:MM window, so closed days no longer fire auction fetches.
 func InAuctionWindow(now time.Time) bool {
+	now = cntime.In(now) // §TZ1 北京时区统一（本文件族 17 个时段判据同一姿势）
 	if !IsTradingDay(now) {
 		return false // 休市日（周末/日历节假日）无集合竞价，窗口判据一律关
 	}
