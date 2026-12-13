@@ -159,7 +159,7 @@ func TestAsyncDispatcherDropsOnFullQueue(t *testing.T) {
 // 本测试不启动 HTTP worker，仅验证入队非阻塞与 channel 深度 + 唯一键格式。
 // English: re-enqueuing the same signal returns immediately and keeps a deterministic signal_id (idempotency via DB unique key). No HTTP worker here.
 func TestAsyncDispatcherIdempotentKey(t *testing.T) {
-	e, _, srv, _, _ := newAsyncEngine(t)
+	e, _, srv, orders, mu := newAsyncEngine(t)
 	defer srv.Close()
 	// 手动建 capacity-64 channel（模拟 StartBuyDispatcher），不启 worker
 	e.mu.Lock()
@@ -173,15 +173,24 @@ func TestAsyncDispatcherIdempotentKey(t *testing.T) {
 	}
 	live := map[string]*data.StockInfo{"600000": {Code: "600000", Price: 10}}
 
-	started := time.Now()
+	// §TZ-QUIET-RACE-BUDGET（2026-12-13）：「入队不阻塞」用**结构**判据证明，不用墙钟阈值。
+	// 入队路径是 select{ case buyCh <- …: 异步; default: 同步兜底 }（结构上非阻塞），
+	// 而全量 `go test ./... -race`（整机多包并行、-race 放大 5–20 倍开销）下入队**之前**的
+	// 同步守卫/预算/读数链实测可达 85ms，与「入队是否阻塞」无关——旧 50ms 墙钟阈值因此假红。
+	// 两条结构判据缺一不可：
+	//   ① buyCh 深度==2：两次都走了 `case buyCh <-` 异步分支（而不是 default 同步兜底）；
+	//   ② 零委托落到 mock 柜台：default 兜底会同步 placeOrderNow → POST /order，orders=0 即证明未走兜底。
+	// 没有 worker 消费时两次调用仍返回、任务留在队列里 ⇒ 调用方在任务未被执行时立刻拿回控制权。
 	e.autoPlace(sig, live)
-	e.autoPlace(sig, live) // 同 signal_id，两次均应快速入队返回
-	elapsed := time.Since(started)
-	if elapsed > 50*time.Millisecond {
-		t.Errorf("重复入队应快速返回（入队不阻塞），实际耗时 %v", elapsed)
-	}
+	e.autoPlace(sig, live) // 同 signal_id，两次都应走异步入队分支
 	if got, want := len(e.buyCh), 2; got != want {
-		t.Errorf("buyCh 深度=%d, want %d", got, want)
+		t.Fatalf("buyCh 深度=%d, want %d（两次都应异步入队，不走同步兜底）", got, want)
+	}
+	mu.Lock()
+	placed := len(*orders)
+	mu.Unlock()
+	if placed != 0 {
+		t.Fatalf("无 worker 时不应有同步兜底下单，orders=%d（说明入队走进了 default 兜底）", placed)
 	}
 	// 验证唯一键格式（与 autoPlace 内一致）：buy:<code>:<规范战法键>:<交易日>（§C6 与探针同源）
 	id := fmt.Sprintf("buy:%s:%s:%s", pureTsCode(sig.Code), signalctl.StrategyKeyOf(sig), data.TradingDayDate(time.Now()))
