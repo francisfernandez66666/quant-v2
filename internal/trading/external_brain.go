@@ -158,14 +158,24 @@ func (c *Controller) cashAsOf() string {
 // parseSnapshotTime 解析落库时刻串。本仓历史上出现过两种写法：
 // 北京时间墙钟串（"2006-01-02 15:04:05"）与 RFC3339。都试，都失败就当"读数未知"
 // （不许拿零值冒充"很久没更新"，也不许因为解析失败就误报过期）。
-// English: parse the cash-row timestamp; unknown stays unknown.
+//
+// §TZ-SNAPSHOT-20261213：墙钟串**必须按北京时间解析**，不许用 time.Local。
+// 资金行的 UpdatedAt 由远端的北京墙钟（`cntime.In(time.Now()).Format(...)`）写入，
+// 不带时区后缀；用 time.Local 解析等于让宿主机时区决定这一刻的含义：
+// CI / UTC 容器把北京 16:58 读成 UTC 16:58 ⇒ 转回北京已是次日 00:58 ⇒ 与
+// `cntime.DayOf(now)` 差一天 ⇒ 档 2「资金帧不属于当前交易日」拦掉全部自动买入。
+// 该缺陷只在**北京 16:00 之后**显形（墙钟 +8h 跨过日界），白天的 CI 永远看不到。
+// cntime.Loc 是本仓唯一时区源（main 里的 time.Local 加固只是兜底，不是判据），
+// RFC3339 带偏移量时 ParseInLocation 仍以串内偏移为准，两者行为都不变。
+// English: parse zone-less wall clocks in Asia/Shanghai, never host-local; the
+// UpdatedAt string is written in Beijing wall time and a UTC host shifts it a day.
 func parseSnapshotTime(s string) (time.Time, bool) {
 	layouts := []string{
 		"2006-01-02 15:04:05",
 		time.RFC3339,
 	}
 	for _, layout := range layouts {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+		if t, err := time.ParseInLocation(layout, s, cntime.Loc); err == nil {
 			return t, true
 		}
 	}

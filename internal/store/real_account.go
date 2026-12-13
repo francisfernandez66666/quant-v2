@@ -7,7 +7,7 @@
 package store
 
 import (
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // RealAccount 实盘账户资产行（账户级，非持仓级）。
@@ -41,7 +41,17 @@ func (d *DB) UpsertRealAccount(acc RealAccount) error {
 		return err
 	}
 	if acc.UpdatedAt == "" {
-		acc.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+		// §TZ-REALACCOUNT-20261213：缺省时间戳必须是**北京墙钟**，不能是宿主机 Local。
+		// 这里写入的串会被 §M12-A 的新鲜度闸（store.CashReportFresh → 解析用 cntime.Loc）
+		// 反着读：UTC 主机上 time.Now().Format 给出 UTC 墙钟（如 12:00），而读取侧把它当
+		// 北京 12:00 与真实北京 20:00 比 ⇒ 恒差 8 小时 ⇒ 「资金口径不可得」⇒ 自动买入
+		// 整段 fail-close（表现是"有信号不下单"，且不报错只打一行跳过日志）。
+		// 生产主进程 init 会把 time.Local 钉成 Asia/Shanghai 所以现网不触发；但显式 TZ=UTC
+		// 的部署（容器/CI）会踩，因此这里与读取侧同源收口到 cntime。
+		// English: default the report timestamp to Beijing wall clock — the freshness reader
+		// parses with cntime.Loc, so a host-local stamp looks 8h stale on UTC hosts and would
+		// silently fail-close every auto-buy.
+		acc.UpdatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
 	_, err := d.db.Exec(`INSERT INTO real_account
 		(user_id, available_cash, frozen_cash, total_asset, market_value, updated_at)

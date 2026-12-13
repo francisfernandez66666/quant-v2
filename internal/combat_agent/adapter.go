@@ -233,13 +233,12 @@ func evalFor(runner StrategyRunner, code string, md *strategy_engine.StockMarket
 	if md == nil {
 		return runner.Strategy.Evaluate(code, md)
 	}
-	// §NEWS-GATE（R7）：带符号 D1 统一注入行情快照——因子战法（D1Event 因子）与其它潜在
-	// 消费方从这里读；同一轮同股重复 stamp 同值幂等。负分的买入拦截在 engine news gate。
-	// English: §NEWS-GATE — stamp the signed D1 onto the market-data snapshot once per eval so the
-	// factor strategy's D1Event factor (and other consumers) see it; idempotent per round.
-	if d1 != nil {
-		md.D1 = d1.Score
-	}
+	// §NEWS-GATE（R7）：带符号 D1 由调用方在并发评分前统一注入行情快照（agent.evalAll 的
+	// §D1-STAMP），这里不再逐 goroutine 写 md.D1——并发写同一份快照是数据竞争（-race 稳定红）。
+	// 因子战法（D1Event 因子）与其它潜在消费方从 md.D1 读；同一轮同股重复求值不再产生写入。
+	// English: §NEWS-GATE — the signed D1 is stamped by the caller once before parallel scoring
+	// (agent.evalAll §D1-STAMP); evalFor no longer writes md.D1 per goroutine because concurrent
+	// writes to the same snapshot are a data race under -race.
 	// 按策略具体类型分发到真实评分逻辑
 	// English: dispatch by the concrete strategy type.
 	switch st := runner.Strategy.(type) {

@@ -984,6 +984,17 @@ func (a *Agent) evalAll(input *ScanInput, runners []StrategyRunner, code string,
 	// improvement gate first compares against the *previous* baseline, then stores this round's value for
 	// next round. Recording it earlier would overwrite the baseline before comparison and break the gate.
 
+	// §D1-STAMP（2026-12-13）：带符号 D1 分在并发评分之前只写一次。
+	// evalFor 会并行跑同一只股票的各战法，若每个 goroutine 都往同一份 md.D1 写，
+	// 即使写的是同值也会被 -race 判成数据竞争（CI 的 UTC + -race 稳定红）。
+	// 同轮同股同值，提前 stamp 与原先逐 goroutine 赋值语义完全一致。
+	// English: stamp the signed D1 once before parallel scoring — writing the same md.D1 from every
+	// goroutine is a data race under -race even when the value is identical; stamping early is
+	// semantically the same.
+	if md != nil && d1 != nil {
+		md.D1 = d1.Score
+	}
+
 	// 战法评分并发化：同一只股票的各战法评分彼此独立（无共享可变状态），
 	// 并发调用 evalFor 后按原 runner 顺序合并处理，保证信号顺序与波状态机确定性。
 	// English: each strategy's scoring on one stock is independent, so scoring is parallelized and results

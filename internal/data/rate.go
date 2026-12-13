@@ -144,6 +144,12 @@ func (rl *RateLimiter) Stats() (low, normal, high, maxMs int64) {
 
 // dispatch 唯一的令牌发牌器：按有效优先级挑一个等待者，发一枚令牌后继续。
 func (rl *RateLimiter) dispatch() {
+	// §TZ-QUIET-START（2026-12-13）：先等首个入队者再读时钟。包初始化期就调 time.Now 会与
+	// 测试里固定 time.Local 的赋值竞争（-race 判数据竞争，CI 稳定红）；空队列时空转一帧
+	// 本来就补不到任何令牌，语义不变。
+	// English: wait for the first waiter before touching the clock — reading time.Now during package
+	// init races with tests that pin time.Local under -race; an empty queue refills nothing anyway.
+	<-rl.notify
 	for {
 		rl.mu.Lock()
 		now := time.Now()

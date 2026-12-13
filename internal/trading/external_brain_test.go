@@ -212,6 +212,74 @@ func TestExternalBrainUnparsableTimeIsNotStale(t *testing.T) {
 	}
 }
 
+// TestParseSnapshotTimeIgnoresHostTimezone §TZ-SNAPSHOT-20261213：
+// 资金行的 UpdatedAt 是**不带时区的北京墙钟串**（`cntime.In(now).Format("2006-01-02 15:04:05")`），
+// 解析结果不许随宿主 `time.Local` 变化。
+//
+// 复现形态（CI = UTC 主机）：墙钟 `2026-12-13 16:58:00`（北京）若按 time.Local=UTC 解析，
+// 转回北京已是 12-14 00:58 ⇒ `cntime.DayOf` 与今日（12-13）差一天 ⇒ 档 2「资金帧不属于
+// 当前交易日」拦下全部自动买入。该缺陷只在**北京 16:00 之后**的 CI 显形（墙钟 +8h 跨过日界），
+// 白天跑一百次也不会红——所以必须显式把宿主机时区钉成 UTC 才能把失败形状复现出来。
+//
+// 反证：把 `parseSnapshotTime` 里的 `cntime.Loc` 改回 `time.Local` ⇒ 本用例立刻红。
+// English: zone-less wall-clock timestamps must parse as Asia/Shanghai regardless of host local tz.
+func TestParseSnapshotTimeIgnoresHostTimezone(t *testing.T) {
+	origLocal := time.Local
+	time.Local = time.UTC // 模拟 UTC 主机（CI / 容器默认）
+	t.Cleanup(func() { time.Local = origLocal })
+
+	cases := []struct {
+		name    string
+		in      string
+		wantDay string
+	}{
+		{"北京墙钟·跨日界 16:58", "2026-12-13 16:58:00", "2026-12-13"},
+		{"北京墙钟·开盘 08:54", "2026-12-13 08:54:21", "2026-12-13"},
+		{"RFC3339 带 +08:00", "2026-12-13T16:58:00+08:00", "2026-12-13"},
+		{"RFC3339 带 Z（UTC 时刻）", "2026-12-13T08:58:00Z", "2026-12-13"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := parseSnapshotTime(tc.in)
+			if !ok {
+				t.Fatalf("应能解析 %q", tc.in)
+			}
+			if day := cntime.DayOf(got); day != tc.wantDay {
+				t.Fatalf("%q 解析成北京日 %s（want %s）——墙钟串必须按北京时间，不许吃宿主 time.Local=%v",
+					tc.in, day, tc.wantDay, time.Local)
+			}
+		})
+	}
+}
+
+// TestExternalBrainReadStaleNotTriggeredByHostTimezone §TZ-SNAPSHOT-20261213 的行为腿：
+// 在 UTC 宿主机上，**同一北京自然日**的墙钟帧不得被判档 2；同时前一交易日的帧仍必须判档 2
+// （修复只纠正"时刻的含义"，不许顺手把真正的过期读数也说成新鲜）。
+func TestExternalBrainReadStaleNotTriggeredByHostTimezone(t *testing.T) {
+	origLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = origLocal })
+
+	nowBJ := time.Date(2026, 12, 13, 17, 0, 0, 0, cntime.Loc)
+
+	db := ebDB(t)
+	uid := "u_ebtz"
+	ebSeedCash(t, db, uid, "2026-12-13 16:58:00") // 北京同日、刚过 16:00 的墙钟串
+	c := ebCtrl(t, &ebExec{healthOK: true, queued: boolPtr(true)}, db, uid)
+	c.HealthCheck()
+	if code, reason := c.externalBrainAt(nowBJ); code != ExternalBrainNormal {
+		t.Fatalf("UTC 主机下同日北京墙钟帧不得判档 2，实得 %d（%s）", code, reason)
+	}
+
+	uidOld := "u_ebtz_old"
+	ebSeedCash(t, db, uidOld, "2026-12-12 15:00:00") // 前一交易日
+	cOld := ebCtrl(t, &ebExec{healthOK: true, queued: boolPtr(true)}, db, uidOld)
+	cOld.HealthCheck()
+	if code, reason := cOld.externalBrainAt(nowBJ); code != ExternalBrainReadStale {
+		t.Fatalf("跨日帧必须仍判档 2，实得 %d（%s）", code, reason)
+	}
+}
+
 // TestExternalBrainJudgementIsReadOnly 判定函数连判五次不推进任何状态：
 // 桥心跳缓存、探测结果、资金行时间戳三者前后逐值一致。
 // 反证：把 captureQueuedConnected 或任何写盘/推进塞进判定体 ⇒ 这里红。
