@@ -22496,8 +22496,16 @@ CNT176=$((CNT176 + 1))
 grep -qF 'series := seriesFromKLines(md.KLines, md.Fina, md.D1)' internal/strategies/factor/factor.go \
 	|| fail176 "因子战法序列未装配 D1 列"
 CNT176=$((CNT176 + 1))
-grep -qF 'md.D1 = d1.Score' internal/combat_agent/adapter.go \
-	|| fail176 "evalFor 未把带符号 D1 注入行情快照"
+# §D1-STAMP（2026-12-13）：带符号 D1 只许在 agent.evalAll 并发评分**之前** stamp 一次。
+# evalFor 会并行跑同一只票的各战法，逐 goroutine 写同一份 md.D1 即使同值也是数据竞争
+# （CI 的 UTC + `go test -race` 稳定红）。判据：单点仍在 evalAll，且 adapter 侧不许回潮。
+grep -qF 'md.D1 = d1.Score' internal/combat_agent/agent.go \
+	|| fail176 "evalAll 未把带符号 D1 注入行情快照（§D1-STAMP 单点缺失）"
+CNT176=$((CNT176 + 1))
+# 负锁：evalFor 不许再出现逐 goroutine 写 md.D1（并发写共享快照＝数据竞争）。
+if grep -qF 'md.D1 = d1.Score' internal/combat_agent/adapter.go; then
+	fail176 "evalFor 又在逐 goroutine 写 md.D1（并发写共享行情快照＝数据竞争，§D1-STAMP）"
+fi
 CNT176=$((CNT176 + 1))
 grep -qF 'D1 []float64 // 当日 D1 事件分（带符号；缺失 NaN）' internal/factor/factor.go \
 	|| fail176 "StockSeries 缺 D1 列"
