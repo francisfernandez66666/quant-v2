@@ -364,6 +364,19 @@ if ($Apply) {
         Write-Host ("TASKS_RESULT=ABORT reason=cwd_failed task={0}" -f $T2)
         exit 2
     }
+    # §QMT-GUI-SESSION（2026-12-14 现网实证）：QMT 是 GUI 客户端，SYSTEM 非交互启动会落到
+    # **Session 0** —— 用户看不到窗口，进程也没有真实桌面/行情上下文（实测 pid 在 sess=0，
+    # 用户桌面是 sess=5，看屏幕就是"客户端没起来"）。客户端任务必须跑在**登录用户桌面**，
+    # 与 /IT 语义一致；`$RunAsSystem` 对它无效（SYSTEM 与 /IT 互斥）。
+    try {
+        $pr = New-ScheduledTaskPrincipal -UserId ("{0}\{1}" -f $env:COMPUTERNAME, $env:USERNAME) `
+            -LogonType Interactive -RunLevel Highest
+        Set-ScheduledTask -TaskName $T2 -Principal $pr | Out-Null
+        Write-Host ("TASK_SESSION task={0} user={1} logon=Interactive" -f $T2, $env:USERNAME)
+    } catch {
+        Write-Host ("TASKS_RESULT=ABORT reason=principal_failed task={0}" -f $T2)
+        exit 2
+    }
 }
 
 # 注册后复读自证：十个名字必须在 schtasks 查询里逐个出现（写了不注册＝没有，§164 那批的"写了没跑"同形）
