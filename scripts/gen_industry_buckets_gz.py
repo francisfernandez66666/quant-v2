@@ -15,12 +15,26 @@
 # 用法：/opt/quant/venv/bin/python3 scripts/gen_industry_buckets_gz.py [--build-dir D]
 # 锚行：BUCKETS_RESULT covered=x/y entries=z sources=a,b,c
 import argparse
+import datetime
 import json
 import os
 import sys
 import time
 
 DEFAULT_BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
+
+
+def symbol_base(c):
+    """任意键形态归一到纯 6 位：裸码 / 000001.SZ / SZ000001 / 带空白。
+
+    §BUCKETS-MULTITENANT（2026-12-14）：本脚本自己写出的双形态键里带前缀的那种
+    必须自产自认，否则下一轮回填把 `SZ000001` 当垃圾丢掉，出现 covered=0/0 静默退 2。
+    非纯 6 位数字（含 GARBAGE / None）一律返回空串，由调用方过滤。
+    """
+    s = str(c or "").strip()
+    if s[:2].upper() in ("SH", "SZ"):      # 本脚本自己写出的前缀形态
+        s = s[2:]
+    return s[:6] if len(s) >= 6 and s[:6].isdigit() else ""
 
 
 def suffix_shape(c):
@@ -119,10 +133,21 @@ def main():
     with open(params_path, "r", encoding="utf-8") as fh:
         doc = json.load(fh)
     params = doc.get("params") or {}
-    symbols = [s for s in (params.get("symbols") or []) if len(s) == 6 and s.isdigit()]
+    # 池里的键形态混杂（纯 6 位 / 带后缀 / 带前缀），先归一再去重；
+    # 否则三种形态会被当成三只票重复查源，覆盖率读数也会失真。
+    symbols = []
+    for raw in (params.get("symbols") or []):
+        base = symbol_base(raw)
+        if base and base not in symbols:
+            symbols.append(base)
 
     im = dict(params.get("industry_map") or {})
-    have = {k for k in im if len(k) == 6 and k.isdigit()}
+    # 已有映射的键同样可能带前后缀，必须按归一键判断是否"已覆盖"。
+    have = set()
+    for k in im:
+        base = symbol_base(k)
+        if base:
+            have.add(base)
     miss = [s for s in symbols if s not in have]
     sources = []
     for src_fn in (src_baostock, src_em):
@@ -134,7 +159,13 @@ def main():
                     im[s] = data[s]
         except Exception as exc:  # noqa: BLE001 — 单源失败跳过不阻塞
             print("BUCKETS_SRC_FAIL %s %r" % (src_fn.__name__, exc))
-    still = [s for s in symbols if s not in im]
+    # 兜底源之后仍按归一键判残余，避免把已覆盖的票重复送进慢速逐只接口。
+    have_now = set()
+    for k in im:
+        base = symbol_base(k)
+        if base:
+            have_now.add(base)
+    still = [s for s in symbols if s not in have_now]
     if still:
         try:
             data, tag = src_xq(still)
@@ -146,7 +177,7 @@ def main():
     # 双形态展开（只有纯 6 位键才展开；来源键可能已带后缀，先归一到纯 6 位）
     norm = {}
     for k, v in im.items():
-        base = k[:6] if len(k) >= 6 and k[:6].isdigit() else None
+        base = symbol_base(k)
         if base and v:
             norm[base] = v
     out = {}
@@ -157,6 +188,25 @@ def main():
                 out[k] = v
     params["industry_map"] = out
     params["concept_map"] = dict(out)
+    # §BUCKETS-MULTITENANT：市场级共享产物。扇出白名单会把 qmt_gateway/*.json
+    # 原样带进每棵 staging；烘焙器读它注入 PARAMS，账号运行态空不再致命。
+    buckets_path = os.path.join(os.path.dirname(params_path),
+                                "local_executor_buckets.json")
+    if out:
+        # 只有查到行才覆盖共享产物：某次数据源全挂时保留上一版好表，
+        # 绝不让一次失败把全部账号送进空桶 ABORT。
+        buckets_doc = {
+            "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "industry_map": out,
+            "concept_map": dict(out),
+        }
+        tmp_path = buckets_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(buckets_doc, fh, ensure_ascii=True, indent=2)
+        os.replace(tmp_path, buckets_path)
+        print("BUCKETS_SHARED_WRITTEN path=%s entries=%d" % (buckets_path, len(out)))
+    else:
+        print("BUCKETS_SHARED_SKIP reason=no_rows keep_previous=1")
     json.dump(doc, open(params_path, "w", encoding="utf-8", newline=""),
               ensure_ascii=True, indent=2)
     covered = sum(1 for s in symbols if s in out)

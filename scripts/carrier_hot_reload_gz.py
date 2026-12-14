@@ -366,12 +366,16 @@ def apply_static_params_base():
 def _params_key_source(key):
     """把一枚 params 键归到 diff 的来源档（只服务审计读数，不参与任何判定）。
 
-    分档顺序即优先级：`live_rules` 整块来自 `sync_live_rules` 的规则同步；`sector_*`
-    前缀覆盖 `sector_map`/`sector_state*`/`sector_factor_*`（板块四象限整族）；其余在
-    `RUNTIME_PARAM_KEYS` 里的算运行态；剩下的默认按静态基座（`base`）。
+    分档顺序即优先级：`live_rules` 整块来自 `sync_live_rules` 的规则同步；`buckets`
+    整块来自市场级共享产物（`GLOBAL_BUCKET_KEYS`，即使两表仍在 RUNTIME_PARAM_KEYS
+    里也不算运行态）；`sector_*` 前缀覆盖 `sector_map`/`sector_state*`/
+    `sector_factor_*`（板块四象限整族）；其余在 `RUNTIME_PARAM_KEYS` 里的算运行态；
+    剩下的默认按静态基座（`base`）。
     """
     if key == "live_rules":
         return "live_rules"
+    if key in GLOBAL_BUCKET_KEYS:
+        return "buckets"
     if str(key).startswith("sector_"):
         return "sector"
     if key in RUNTIME_PARAM_KEYS:
@@ -629,6 +633,63 @@ def die(reason):
     （快照漂移/同步失败/闸门红）都必须走这里点名成因，绝不带病继续发布。"""
     print("HOTRELOAD_GZ_ABORT reason=%s" % reason)
     sys.exit(1)
+
+
+# §BUCKETS-MULTITENANT（2026-12-14）：行业/概念桶是**市场级共享产物**，与
+# `local_executor_sector_map.json` 同一范式——生成器全局一次写共享 JSON，扇出白名单
+# 带进每棵 staging，烘焙器按生效值注入 PARAMS。账号运行态即使空表也不再是决定因素。
+GLOBAL_BUCKET_KEYS = ("industry_map", "concept_map")
+BUCKETS_PATH = "qmt_gateway/local_executor_buckets.json"
+
+
+def read_global_bucket_maps(path):
+    """读市场级共享产物；缺文件/坏 JSON/非 dict/空表都返回 ({}, {})，绝不猜。
+
+    §BUCKETS-MULTITENANT：任何异常都按"共享不可用"处理，让上层成对回落到运行态；
+    绝不让一份坏文件把烘焙变成不可诊断的 AttributeError。
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(doc, dict):
+        return {}, {}
+    out = {}
+    for key in GLOBAL_BUCKET_KEYS:
+        value = doc.get(key)
+        out[key] = dict(value) if isinstance(value, dict) and value else {}
+    return out["industry_map"], out["concept_map"]
+
+
+def resolve_bucket_maps(params, shared):
+    """共享产物**成对**优先：两表都非空才整体采用；否则整体回落账号运行态。
+
+    绝不混用两侧来源——concept_map 与 industry_map 同源同值（gen 写 dict(out)），
+    各取一侧会造出覆盖不一致的两张表。返回 (ind, con, effective)。
+    """
+    sh_ind = shared.get("industry_map") or {}
+    sh_con = shared.get("concept_map") or {}
+    if sh_ind and sh_con:
+        effective = {"industry_map": dict(sh_ind), "concept_map": dict(sh_con)}
+    else:
+        effective = {}
+        for key in GLOBAL_BUCKET_KEYS:
+            value = (params or {}).get(key)
+            effective[key] = dict(value) if isinstance(value, dict) else {}
+    return (len(effective["industry_map"]), len(effective["concept_map"]), effective)
+
+
+def assert_bucket_maps_usable(symbols, ind, con):
+    """池非空而任一表为空 ⇒ die('buckets_missing:...')。空池是合法状态。
+
+    必须在 sha / NOTHING_TO_DO 之前判定：否则"坏状态无变化"会被当成幂等跳过，
+    盒子继续拿空桶拒买且不告警。空池（休市/首日建仓前）不误杀。
+    """
+    if symbols and (ind == 0 or con == 0):
+        die("buckets_missing:industry=%d/concept=%d symbols=%d" % (ind, con, len(symbols)))
+        return False
+    return True
 
 
 def restore_params_version(ver, params_path="qmt_gateway/local_executor_params.json"):
@@ -3284,6 +3345,17 @@ def _main_impl():
                               encoding="utf-8")).get("params") or {}
     except (OSError, ValueError):
         _bp = {}
+    # §BUCKETS-MULTITENANT：注入前判据，必须早于 sha / NOTHING_TO_DO。
+    # 按"生效值"判定——共享表优先、运行态整体回落；两手都空且池非空就响亮 ABORT。
+    _sh_ind, _sh_con = read_global_bucket_maps(BUCKETS_PATH)
+    _bp_ind, _bp_con, _bucket_maps = resolve_bucket_maps(_bp, {
+        "industry_map": _sh_ind, "concept_map": _sh_con})
+    assert_bucket_maps_usable(_bp.get("symbols") or [], _bp_ind, _bp_con)
+    # 回执里的 shared 读数必须打**条数**：read_global_bucket_maps 返回的是两张字典，
+    # 直接塞进 %d 会在每个账号的每次烘焙上抛 TypeError（方案初稿的坑，实测抓到）。
+    print("HOTRELOAD_BUCKETS source=%s industry=%d concept=%d shared=%d/%d" % (
+        "shared" if _sh_ind and _sh_con else "runtimeFallback",
+        _bp_ind, _bp_con, len(_sh_ind), len(_sh_con)))
     # ---- §5.6 第一步：账号级 sizing 覆盖（早于 sha）----
     # 稀疏语义：账号没写这个键 -> 用**静态 base** 的出厂值。**不能是 `_bp`**——那是上一轮写回
     # 运行态的生效值，拿它当出厂会让账号删键后粘住旧值（开着的永远开着，读面上看不出来）。
@@ -3340,11 +3412,14 @@ def _main_impl():
                           # this base file itself) must re-bake, otherwise the box
                           # keeps running the old number forever.
                           "static_base": static_base_digest(),
-                          "buckets": {"industry": len(_bp.get("industry_map") or {}),
-                                      "concept": len(_bp.get("concept_map") or {}),
+                          # §BUCKETS-MULTITENANT：指纹必须取**注入后的生效值**，
+                          # 否则共享表换了而账号运行态没变时 NOTHING_TO_DO 会把盒子
+                          # 永远停在旧桶表上。
+                          "buckets": {"industry": _bp_ind,
+                                      "concept": _bp_con,
                                       "digest": hashlib.sha256(json.dumps(
-                                          {"i": sorted((_bp.get("industry_map") or {}).items())[:4000],
-                                           "c": sorted((_bp.get("concept_map") or {}).items())[:4000]},
+                                          {"i": sorted(_bucket_maps["industry_map"].items())[:4000],
+                                           "c": sorted(_bucket_maps["concept_map"].items())[:4000]},
                                           ensure_ascii=True).encode()).hexdigest()[:16]}}, ensure_ascii=True)
     sha = hashlib.sha256(payload.encode()).hexdigest()
 
@@ -3483,6 +3558,11 @@ def _main_impl():
         doc2["params"]["flow_snapshot"] = flow_snapshot
     doc2["params"]["side_policy_enabled"] = runtime_side_enabled
     doc2["params"]["side_policy"] = side_policy
+    # 市场级共享表注入：与 sector_state_map 同位置同语义，晚于静态合并、早于版本 bump。
+    # 注入的是上面 sha 里那一份生效值，保证"算过指纹的字节"就是产物里的字节。
+    for _k in GLOBAL_BUCKET_KEYS:
+        if _bucket_maps.get(_k):
+            doc2["params"][_k] = _bucket_maps[_k]
     json.dump(doc2, open("qmt_gateway/local_executor_params.json", "w", encoding="utf-8"),
               ensure_ascii=True, indent=2)
 

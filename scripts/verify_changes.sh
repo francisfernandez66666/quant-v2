@@ -22364,6 +22364,21 @@ grep -qF 'AllDayResearch §DEPRECATED（2026-11-12 owner 更正）' internal/con
 CNT175=$((CNT175 + 1))
 grep -qF '§BUCKETS-20261112' scripts/gen_industry_buckets_gz.py \
 	|| fail175 "集中度行业桶回填缺 §BUCKETS-20261112"
+# §BUCKETS-MULTITENANT（2026-12-14）：市场级共享桶产物 + 烘焙期硬闸七连。
+grep -qF 'def symbol_base(c):' scripts/gen_industry_buckets_gz.py \
+	|| fail175 "桶回填键形态归一函数缺失（带后缀池会 covered=0/0 静默退 0）"
+grep -qF 'local_executor_buckets.json' scripts/gen_industry_buckets_gz.py \
+	|| fail175 "桶回填未写市场级共享产物"
+grep -qF 'BUCKETS_SHARED_WRITTEN' scripts/gen_industry_buckets_gz.py \
+	|| fail175 "共享产物写入无回执"
+grep -qF 'BUCKETS_SHARED_SKIP reason=no_rows keep_previous=1' scripts/gen_industry_buckets_gz.py \
+	|| fail175 "空源时没保住上一版共享表（一次源故障会放大成全局停摆）"
+grep -qF 'assert_bucket_maps_usable' scripts/carrier_hot_reload_gz.py \
+	|| fail175 "烘焙期缺空桶硬闸"
+grep -qF 'buckets_missing:industry=%d/concept=%d symbols=%d' scripts/carrier_hot_reload_gz.py \
+	|| fail175 "空桶 ABORT 原因串被改（排障判据失效）"
+grep -qF 'return "buckets"' scripts/carrier_hot_reload_gz.py \
+	|| fail175 "烘参审计把共享桶表误归到 runtime"
 
 # —— ⑧ 载体 math NameError 根治 + 买入确认窗 gap 语义修复 ——
 CNT175=$((CNT175 + 1))
@@ -33697,8 +33712,51 @@ PY
 CNT286=$((CNT286 + 1))
 grep -q 'scripts/carrier_hot_reload_gz.py' deploy/gz-ubuntu/rsync_carrier_build.sh || fail286 "rsync 清单缺文件（§286 ⑧）"
 
+# ⑩ 市场级桶表共享产物：生产者写 → 白名单带进 staging → 烘焙注入 + 空桶硬闸。
+CNT286=$((CNT286 + 1))
+python3 - <<'PY' || fail286 "市场级桶表共享链失守（§286 ⑩）"
+import pathlib, re
+f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert 'elif name.endswith(".json") and name not in STAGE_DENY_JSON:' in f
+# 只查 STAGE_DENY_JSON 那一块，别用"整文件不出现该名字"的过宽断言（加注释就会误红）。
+deny = re.search(r"STAGE_DENY_JSON\s*=\s*frozenset\(\(.*?\)\)", f, re.S)
+assert deny, "STAGE_DENY_JSON 结构变了"
+assert "local_executor_buckets.json" not in deny.group(0), "共享产物不许进账号私有拒绝名单"
+g = pathlib.Path("scripts/gen_industry_buckets_gz.py").read_text(encoding="utf-8")
+assert "local_executor_buckets.json" in g
+assert "def symbol_base(c):" in g
+assert 's[:2].upper() in ("SH", "SZ")' in g, "前缀形态键必须自产自认"
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'BUCKETS_PATH = "qmt_gateway/local_executor_buckets.json"' in h
+assert "def resolve_bucket_maps(" in h
+assert "assert_bucket_maps_usable(_bp.get(\"symbols\") or [], _bp_ind, _bp_con)" in h
+assert 'die("buckets_missing:' in h
+assert 'return "buckets"' in h
+PY
+G286_BUCKETS_RC=0
+python3 -m pytest qmt_gateway/tests/test_global_bucket_maps_20261214.py -q >/dev/null 2>&1 \
+	|| G286_BUCKETS_RC=$?
+[ "$G286_BUCKETS_RC" = "0" ] || fail286 "共享桶表行为腿未过（§286 ⑩）"
+
+# ⑪ 生效值与注入位置：sha 必须取注入后的表（否则 NOTHING_TO_DO 永远停在旧桶），
+#    注入必须早于 doc2 落盘、判据必须早于 sha。
+CNT286=$((CNT286 + 1))
+python3 - <<'PY' || fail286 "共享桶表生效值/注入顺序失守（§286 ⑪）"
+import pathlib
+h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert '"buckets": {"industry": _bp_ind,' in h, "sha 必须取注入后的生效值"
+assert 'len(_sh_ind), len(_sh_con)' in h, "回执的 shared 读数必须是条数（字典塞 %d 会让每次烘焙 TypeError）"
+assert 'sorted(_bucket_maps["industry_map"].items())[:4000]' in h
+assert 'sorted(_bucket_maps["concept_map"].items())[:4000]' in h
+gate_at = h.index("assert_bucket_maps_usable(_bp.get")
+sha_at = h.index('"buckets": {"industry": _bp_ind,')
+inject_at = h.index('doc2["params"][_k] = _bucket_maps[_k]')
+dump_at = h.index('json.dump(doc2, open("qmt_gateway/local_executor_params.json"')
+assert gate_at < sha_at < inject_at < dump_at, (gate_at, sha_at, inject_at, dump_at)
+PY
+
 [ "${B286_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §286 §BAKE-WORKSPACE-ISOLATION 锁通过（白名单/pregen 参数化/共享输入/按账号保留，累计判定点 ${CNT286}）"
+echo "ok - §286 §BAKE-WORKSPACE-ISOLATION 锁通过（白名单/pregen 参数化/共享输入/共享桶表/按账号保留，累计判定点 ${CNT286}）"
 echo ""
 # ── §287 §ACCOUNT-LIVE-BINDING（2026-12-02：引擎共享开关 + 指纹账号身份，已落地部分）──
 # 对应方案 §5.8 §287 的 ① ② ③④⑤（判据层）⑨ ⑩ ⑯ ⑰；A3-3（35 处 liveOwner 清扫）、
