@@ -612,13 +612,26 @@ class ReportUplink:
         # 解析出 ≥1 行数据的即用；全空才退回最新一份（合法空语义不丢）。
         # English: prefer the newest export that actually parses rows; header-only
         # shells refresh constantly and must not shadow the real account file.
+        # 2026-12-14 写锁回退：探测时把"可读（含合法空）"的候选按新旧记下来。
+        # 0 成交/0 持仓的全空态下，mtime 最新的往往是 HGT/SGT 空壳；正式读撞 QMT 重写
+        # 文件的瞬时 PermissionError 时，不能让整类读数随机失明——`_read_kind` 会用
+        # 这里记录的可读候选逐个重试。仍走同一 ledger.refresh（半文件骤降判定不变）。
+        if not hasattr(self, "_probe_ok"):
+            self._probe_ok = {}
+        readable = []
         for exp in hits:
             try:
-                if broker_reads.ReadLedger(kind, source="probe").refresh(exp.path).row_count > 0:
-                    return exp
+                probe = broker_reads.ReadLedger(kind, source="probe").refresh(exp.path)
+                if probe.state in (broker_reads.STATE_OK, broker_reads.STATE_EMPTY):
+                    readable.append(exp)
+                    if probe.row_count > 0:
+                        self._probe_ok[kind] = readable
+                        return exp
             except Exception:  # noqa: BLE001 - 读坏的候选跳过，继续找下一份
                 continue
-        return hits[0]
+        if readable:
+            self._probe_ok[kind] = readable
+        return readable[0] if readable else hits[0]
 
     def _ledger_for(self, kind):
         """每类读数一本跨轮账本：半文件骤降判定需要"上一份可信行数"当参照物。"""
@@ -692,6 +705,16 @@ class ReportUplink:
             return None, None
         led = self._ledger_for(kind)
         result = led.refresh(exp.path)  # refresh 把本次 ReadResult 原样回传（行数参照从账本取）
+        # 写锁回退：探测阶段已证实可读的另一份候选，在正式读撞 read_error 时可重试一次。
+        fallbacks = getattr(self, "_probe_ok", {}).get(kind) or []
+        if result.state == broker_reads.STATE_PARSE_FAIL and "read_error" in str(result.reason):
+            for cand in fallbacks:
+                if cand.path == exp.path:
+                    continue
+                retried = led.refresh(cand.path)
+                if retried.state in (broker_reads.STATE_OK, broker_reads.STATE_EMPTY):
+                    result = retried
+                    break
         if result.state in (broker_reads.STATE_MISSING,
                             broker_reads.STATE_PARSE_FAIL,
                             broker_reads.STATE_UNSUPPORTED):

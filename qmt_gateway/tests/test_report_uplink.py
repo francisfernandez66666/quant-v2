@@ -838,5 +838,47 @@ class CommandLine(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class TestExportWriteLockFallback(unittest.TestCase):
+    """2026-12-14：QMT 重写导出撞 PermissionError 时，用探测阶段已读过的候选回退，
+    不许把整类读数（fills→holdings_watch/carrier_shadow）随机打成 parse_fail。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.fx = _Fixture(self._tmp.name, with_positions=False)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_read_kind_falls_back_to_probeable_candidate_on_lock(self):
+        import types as _types
+        from unittest import mock
+
+        shell = os.path.join(self.fx.export_dir, "成交_shell.csv")
+        good = os.path.join(self.fx.export_dir, "成交_good.csv")
+        with open(shell, "w", encoding="utf-8") as fh:
+            fh.write("代码,委托号,买卖标志,成交均价,成交数量,成交金额,成交时间,成交编号,投资备注\n")
+        with open(good, "w", encoding="utf-8") as fh:
+            fh.write("代码,委托号,买卖标志,成交均价,成交数量,成交金额,成交时间,成交编号,投资备注\n"
+                     "600519,7701,买入,10.05,100,1005.0,2026-11-13 09:31:05,T9001,v24-FC600519\n")
+
+        u = self.fx.uplink(_OkOpener())
+        u._scan = [_types.SimpleNamespace(kind="fills", path=shell),
+                   _types.SimpleNamespace(kind="fills", path=good)]
+
+        real_refresh = up.broker_reads.ReadLedger.refresh
+
+        def flaky_refresh(self_ledger, path, *a, **kw):
+            if os.path.basename(str(path)) == "成交_shell.csv":
+                raise PermissionError(13, "denied", str(path))
+            return real_refresh(self_ledger, path, *a, **kw)
+
+        with mock.patch.object(up.broker_reads.ReadLedger, "refresh",
+                               side_effect=flaky_refresh, autospec=True):
+            rows, result = u._read_kind("fills")
+        self.assertIsNotNone(rows, "撞锁时应用另一份可读候选，不许整类失明")
+        self.assertGreaterEqual(len(rows), 1)
+        self.assertIn(result.state, (up.broker_reads.STATE_OK,))
+
+
 if __name__ == "__main__":
     unittest.main()

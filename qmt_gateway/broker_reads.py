@@ -48,6 +48,35 @@ STATE_UNSUPPORTED = "unsupported"  # 二进制格式：结构性读不了（不�
 STATE_STALE = "stale"              # 上一次可信读数已过新鲜度窗口
 STATE_NEVER = "never"              # 从未成功提交过任何读数
 
+# ── 导出文件写锁重试（2026-12-14）：QMT 每分钟重写 Deal/Order/Account 等 CSV，
+# Python 恰好在重写瞬间 open 会吃 PermissionError（Windows 共享违例），旧实现直接收成
+# parse_fail ⇒ 那一整类读数（含 holdings_watch / carrier_shadow 的 fills 证据）当轮静默失明。
+# 只对 PermissionError 做**有界**重试：短间隔重试几次仍失败就照旧 parse_fail，不吞错、不造数据。
+# 重试期间文件仍在被写，半文件保护（表头/行数骤降）照常生效，绝不把重试当"等到完整"。
+# 实测（2026-12-14 facai 物理机）：QMT 每分钟重写导出，10 次直读里 1 次吃 PermissionError，
+# 写窗常在 0.3~0.6s。3×0.08s 仍会撞上 ⇒ 提到 6×0.15s（≈0.9s 有界窗），仍不吞错。
+READ_LOCK_RETRIES = 6
+READ_LOCK_RETRY_SEC = 0.15
+
+
+def _read_bytes_with_lock_retry(path, opener=None):
+    """只读打开并读全文；仅对 PermissionError 做有界重试，其余 OSError 原样上抛。
+
+    `opener` 仅供测试注入撞锁形态；生产恒为 None（走内置 open，绝不改读取模式）。
+    """
+    open_fn = opener or open
+    last = None
+    for attempt in range(READ_LOCK_RETRIES + 1):
+        try:
+            with open_fn(path, "rb") as fh:
+                return fh.read()
+        except PermissionError as exc:
+            last = exc
+            if attempt < READ_LOCK_RETRIES:
+                time.sleep(READ_LOCK_RETRY_SEC)
+    raise last
+
+
 # ── 白名单：缺省为空＝什么都不许读；生产由调用方（网关装配处）显式登记导出根目录 ──
 # 为什么缺省为空而不是内置 C:\ 路径：本机开发态/CI 没有券商客户端，内置真实路径会让
 # "忘了配白名单"表现成"读到别人机器上的文件"，而空白的表现是发现零个文件——后者才是 fail-closed。
@@ -453,8 +482,7 @@ def _require_text_format(path):
         raise UnsupportedFormatError("unsupported_binary_format:%s" % ext)
     if ext not in TEXT_EXTS:
         raise UnsupportedFormatError("unsupported_format:%s" % (ext or "<none>"))
-    with open(path, "rb") as fh:
-        head = fh.read(8)
+    head = _read_bytes_with_lock_retry(path)[:8]
     # OLE2（真 .xls）与 zip（.xlsx 改名）都是二进制复合文档，文本嗅探救不回来
     if head.startswith(b"\xd0\xcf\x11\xe0") or head.startswith(b"PK\x03\x04"):
         raise UnsupportedFormatError("unsupported_binary_magic:%s" % ext)
@@ -504,10 +532,12 @@ def _parse(path, kind, prev_row_count=None):
         return ReadResult(kind, STATE_PARSE_FAIL, file_name=file_name, reason="not_a_regular_file")
     # 二进制格式在这里向上抛 UnsupportedFormatError（调用方显式处理；ledger 侧收成 unsupported 态）：
     # "读不了"必须是一条独立读数，不许伪装成"读出来是空的"（边界 2 的另一半）。
-    _require_text_format(path)
+    # 格式闸的魔数读取和全文读取都走同一个有界重试腿；两者都必须把 OSError 收成 parse_fail
+    # （原来格式闸在 try 之外，写锁会直接抛穿整个解析链）。UnsupportedFormatError 不是
+    # OSError，照旧上抛给 ledger 收成 unsupported，不许折进 parse_fail。
     try:
-        with open(path, "rb") as fh:  # 只读打开（边界 1：全模块没有第二个 open 模式）
-            raw = fh.read()
+        _require_text_format(path)
+        raw = _read_bytes_with_lock_retry(path)  # 只读打开（边界 1：全模块没有第二个 open 模式）
     except OSError as exc:
         return ReadResult(kind, STATE_PARSE_FAIL, file_name=file_name, reason="read_error:%s" % exc)
 

@@ -16,6 +16,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -196,6 +197,58 @@ class HalfWrittenTest(TmpCase):
         clock["t"] += 3601
         self.assertEqual(ledger.state(), br.STATE_STALE)
         self.assertGreater(ledger.age_sec(), 3600)
+
+
+class ExportWriteLockTest(TmpCase):
+    """2026-12-14：QMT 重写导出瞬间的 PermissionError 必须有界重试，不许整类失明。"""
+
+    def test_transient_permission_error_recovers(self):
+        path = self.put("成交明细.csv", FILL_HEADER + "\n000001,1,10.5,100\n")
+        real_open = open
+        calls = {"n": 0}
+
+        def flaky_opener(p, mode="rb"):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise PermissionError(13, "Permission denied", str(p))
+            return real_open(p, mode)
+
+        raw = br._read_bytes_with_lock_retry(path, opener=flaky_opener)
+        self.assertIn(b"000001", raw)
+        self.assertGreaterEqual(calls["n"], 2, "第一次撞锁后必须真的重试过")
+
+    def test_persistent_permission_error_raises_after_bounded_retries(self):
+        path = self.put("持仓明细.csv", positions_text(POS_ROWS[:1]))
+        calls = {"n": 0}
+
+        def locked_opener(p, mode="rb"):
+            calls["n"] += 1
+            raise PermissionError(13, "denied", str(p))
+
+        with self.assertRaises(PermissionError):
+            br._read_bytes_with_lock_retry(path, opener=locked_opener)
+        self.assertEqual(calls["n"], br.READ_LOCK_RETRIES + 1, "重试必须有界")
+
+    def test_parse_fails_closed_when_read_is_locked(self):
+        path = self.put("持仓明细.csv", positions_text(POS_ROWS[:1]))
+        ledger = br.ReadLedger("positions")
+        first = ledger.refresh(path)
+        self.assertEqual(first.state, br.STATE_OK)
+        kept = ledger.current_rows()
+
+        real_read = br._read_bytes_with_lock_retry
+
+        def always_locked(p, opener=None):
+            raise PermissionError(13, "denied", str(p))
+
+        with mock.patch.object(br, "_read_bytes_with_lock_retry", side_effect=always_locked):
+            res = ledger.refresh(path)
+        self.assertEqual(res.state, br.STATE_PARSE_FAIL)
+        self.assertIn("read_error:", res.reason)
+        self.assertIn("13", res.reason)
+        self.assertEqual(ledger.current_rows(), kept, "重试耗尽仍不许推翻上一份可信读数")
+        self.assertEqual(ledger.parse_fail_total, 1)
+        self.assertIsNotNone(real_read)
 
 
 class EncodingTest(TmpCase):
