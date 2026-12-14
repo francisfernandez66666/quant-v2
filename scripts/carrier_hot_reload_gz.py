@@ -392,7 +392,9 @@ def params_diff(old_params, new_params):
       - `removed` = `[{key, old}]`：只在旧版里；
       - `changed_total` 恒等于 `len(changed)`（门禁 §330 ② 锁这条一致性）；
       - `changed_by_source` 对 changed/added/removed **三类都计数**（按 `_params_key_source`
-        归档），用来一眼看出这次变更主要来自静态基座、运行态、规则同步还是板块族。
+        归档），用来一眼看出这次变更主要来自静态基座、运行态、规则同步、板块族还是
+        市场级共享桶表（`buckets`）。**新分档必须同步在这里加零初值**，否则共享桶变化
+        第一次进 diff 就 KeyError（2026-12-14 云端实跑抓到）。
 
     值比较直接用 Python `!=` 深比较——params 全是 JSON 标量/列表/字典，等价于逐键深比较。
     """
@@ -401,7 +403,7 @@ def params_diff(old_params, new_params):
     changed = []
     added = []
     removed = []
-    by_source = {"base": 0, "runtime": 0, "live_rules": 0, "sector": 0}
+    by_source = {"base": 0, "runtime": 0, "live_rules": 0, "sector": 0, "buckets": 0}
     for key in sorted(set(old) | set(new)):
         if key in old and key in new:
             if old[key] == new[key]:

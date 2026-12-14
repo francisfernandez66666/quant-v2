@@ -191,6 +191,14 @@ class TestProducerAndClassification(unittest.TestCase):
         self.assertIn("len(_sh_ind), len(_sh_con)", src)
         self.assertNotIn("_bp_ind, _bp_con, _sh_ind, _sh_con))", src)
 
+    def test_params_diff_counts_bucket_source(self):
+        """共享桶首次变化必须能进 diff；来源分桶缺零初值会在云端写 diff 时 KeyError。"""
+        diff = hr.params_diff({"industry_map": {}, "concept_map": {}},
+                              {"industry_map": {"000001": "J"},
+                               "concept_map": {"000001": "J"}})
+        self.assertEqual(diff["changed_by_source"]["buckets"], 2)
+        self.assertEqual(diff["changed_total"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

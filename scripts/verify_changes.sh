@@ -33746,6 +33746,7 @@ import pathlib
 h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 assert '"buckets": {"industry": _bp_ind,' in h, "sha 必须取注入后的生效值"
 assert 'len(_sh_ind), len(_sh_con)' in h, "回执的 shared 读数必须是条数（字典塞 %d 会让每次烘焙 TypeError）"
+assert '"buckets": 0' in h, "params_diff 来源分桶缺 buckets 零初值（共享桶首次进 diff 会 KeyError）"
 assert 'sorted(_bucket_maps["industry_map"].items())[:4000]' in h
 assert 'sorted(_bucket_maps["concept_map"].items())[:4000]' in h
 gate_at = h.index("assert_bucket_maps_usable(_bp.get")
