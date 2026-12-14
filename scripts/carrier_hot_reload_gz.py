@@ -217,6 +217,11 @@ SIGNAL_POOL_MAX = int(os.environ.get("SIGNAL_POOL_MAX", "1000"))  # owner 2026-1
 # 文件里的新键都原样保留（宁可多留，不可像 11-12 那次把 600 池冲掉）。
 PARAMS_BASE_NAME = "local_executor_params.base.json"
 RUNTIME_PARAM_KEYS = frozenset((
+    # §ACCT-PER-ACCOUNT（2026-12-14）：柜台资金账号是**每账号**的，不是静态旋钮。
+    # 曾把 account 留在共享基座里 ⇒ 朋友账号（002069009150）烘出来的 PARAMS.account
+    # 恒为运营账号 2069008957，载体在 ACCOUNT 表里探不到这个号 ⇒ fail-closed 全天不下单。
+    # 归入运行态后：每个账号读自己的 carrier_params_runtime.json，运营账号值不变。
+    "account",
     "hot_pool", "precalc", "symbols", "t_anchor_book", "t_macro",
     # §A6-8/A6-11d（2026-12-02）：资产规格与账户准入集合、单票额度命名都按账号烘。
     "asset_specs", "live_tradable_codes", "t_carrier_cap_pct",
