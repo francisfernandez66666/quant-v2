@@ -192,13 +192,21 @@ def test_negative_d1_declines():
     assert ctx.get("_n_shape_skip") == "d1_not_positive"
 
 
-def test_missing_bars_and_bar_axis_decline():
-    """没有日线 / 时间轴不可读 ⇒ 弃权并点名（不许把昨日当今日）。"""
+def test_missing_bars_not_in_candidate_pool():
+    """没有日线 ⇒ 不进入 n_shape 候选池，且不记 bars_absent 弃权。
+
+    2026-12-14 §PRECALC-TRIM：precalc 只保留候选集 bars，缺 bars 的票若仍记弃权，
+    rule_abstain 会被 700+ 条淹没，真正的数据质量问题看不见。
+    """
     params = baked_params()
     ctx = base_ctx(bars=[])
     assert rules_nshape.rule_n_shape(params, ctx) is None
-    assert ctx.get("_n_shape_skip") == "bars_absent"
+    assert ctx.get("_n_shape_skip") is None
 
+
+def test_bar_axis_unreadable_declines():
+    """时间轴不可读 ⇒ 弃权并点名（不许把昨日当今日）。"""
+    params = baked_params()
     ctx = base_ctx(last_bar_is_today=None)
     assert rules_nshape.rule_n_shape(params, ctx) is None
     assert ctx.get("_n_shape_skip") == "bar_axis_unknown"

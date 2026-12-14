@@ -358,7 +358,12 @@ def rule_n_shape(params, ctx, side_hint=""):
 
     bars = ctx.get("bars")
     if not isinstance(bars, list) or len(bars) < 2:
-        return _ns_decline(ctx, "bars_absent")
+        # 2026-12-14 PRECALC-TRIM: precalc keeps bars only for the candidate set.
+        # A symbol without bars does NOT enter the n_shape candidate pool -- do not
+        # record bars_absent here, otherwise rule_abstain is drowned by 700+ rows
+        # and the real data-quality reasons (tail<1 / missing OHLC, below) become
+        # invisible. Those still decline with bars_absent.
+        return None
     last_is_today = ctx.get("last_bar_is_today")
     if last_is_today is None:
         # Unreadable time axis: the A-wave bar cannot be identified, and picking one
