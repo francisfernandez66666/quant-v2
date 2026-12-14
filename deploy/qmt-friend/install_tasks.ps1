@@ -352,6 +352,18 @@ if ($Apply) {
             exit 2
         }
     }
+    # §QMT-GUI-CWD（2026-12-14 现网实证）：QMT 是 GUI 客户端，`schtasks /TR` 只带 exe、
+    # **不带工作目录**；以 SYSTEM 非交互启动时返回 0x80070002（找不到 bin.x64 依赖），
+    # 于是"自动更新 → 重启客户端"这条腿一直拉不起 QMT（11:41 的 v491 就是失败后人工重启的）。
+    # 补 WorkingDirectory 是"更新→重启→策略自启"整条链能自动闭合的唯一前提。
+    try {
+        $act = New-ScheduledTaskAction -Execute $QmtExe -WorkingDirectory (Split-Path -Parent $QmtExe)
+        Set-ScheduledTask -TaskName $T2 -Action $act | Out-Null
+        Write-Host ("TASK_CWD task={0} wd={1}" -f $T2, (Split-Path -Parent $QmtExe))
+    } catch {
+        Write-Host ("TASKS_RESULT=ABORT reason=cwd_failed task={0}" -f $T2)
+        exit 2
+    }
 }
 
 # 注册后复读自证：十个名字必须在 schtasks 查询里逐个出现（写了不注册＝没有，§164 那批的"写了没跑"同形）
