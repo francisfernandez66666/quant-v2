@@ -102,6 +102,8 @@ class HotReloadVwapPullbackTest(unittest.TestCase):
         return qc
 
     def _patches(self, qc, abort):
+        """装配 _main_impl 的桩集合：load_live 注入账号配置 qc；
+        abort='sha' 在静态基座回写处截停（验 payload sha），否则在构建期截停（验产物 params）。"""
         patches = {
             "publish_gateway_files": mock.Mock(return_value=None),
             "load_live": mock.Mock(return_value=(qc, [{"id": "fac_1"}])),
