@@ -40409,5 +40409,152 @@ fi
 echo "ok - §338 §ADAPTIVE-THROTTLE 锁通过（scope 单点 + 双向 AIMD + Retry-After 遵守 + 健康提速 + 只读读数 + TTL 必有观测喂入 + 速率只写 per-scope 桶，累计判定点 ${CNT338}）"
 echo ""
 
+# ── §339 §POOL-REAL（2026-12-15 券商真仓并入监控池/打分池/卖出评估三条腿）──
+# 缺陷本体：云端"持仓"腿只读 report.json（手动账本），而券商回报只写 live.db.real_positions。
+# 于是券商买进来的票既没有 5s 行情也没有卖出裁决——生产实测 000995.SZ qty=6600 一整天 0 条
+# sell-judge、0 条 signal_decisions，而 report.json 里根本没有这只票。
+# 八条锁的共同目的：这条腿**不许再退回只读 report.json**，也不许把失败静默吞掉。
+# English: the gate that keeps broker truth (`real_positions`) wired into all three holdings legs.
+echo "==> 339 §POOL-REAL（券商真仓并入监控池/打分池/卖出评估）..."
+fail339() {
+	echo "--- FAIL: §339 $*"
+	FAIL=1
+	B339_FAILED=1
+}
+CNT339=0
+
+# ① 真仓腿真存在：池构造链（syncMonitorBase 函数体）里必须真的去取 real_positions。
+CNT339=$((CNT339 + 1))
+P339_SMB="$(awk '/^func \(e \*Engine\) syncMonitorBase\(\)/{f=1} f{print} f && /^}$/{exit}' internal/engine/engine.go)"
+if [ -z "$P339_SMB" ]; then
+	fail339 "抽不出 (*Engine).syncMonitorBase 函数体（§339 ①，锚点漂了）"
+fi
+if ! grep_q 'realHeldCodes(' P339_SMB B; then
+	fail339 "syncMonitorBase 里没有 realHeldCodes( —— 真仓腿被摘掉了（§339 ①）"
+fi
+
+# ② 负锁：持仓腿不许只读 report。两条腿必须同时在场；只有 HeldPositionCodes( 就是本方案的缺陷形态。
+CNT339=$((CNT339 + 1))
+if ! grep_q 'HeldPositionCodes(' P339_SMB B; then
+	fail339 "syncMonitorBase 里没有 HeldPositionCodes( —— 手动账本腿不该被替换掉（§339 ②，语义是并集不是替换）"
+fi
+if ! grep_q 'realHeldCodes(' P339_SMB B; then
+	fail339 "syncMonitorBase 只有手动账本腿、没有真仓腿（§339 ② 负锁：这就是缺陷本体）"
+fi
+
+# ③ 后缀归一单点：只认 store.PureCode；normalizeCode 会切第一个点，破坏 signal_id 幂等键口径。
+CNT339=$((CNT339 + 1))
+if ! grep -qF 'store.PureCode(' internal/engine/real_held_codes.go; then
+	fail339 "real_held_codes.go 没有走 store.PureCode（§339 ③：后缀归一必须单点）"
+fi
+if grep -qF 'strings.Index(' internal/engine/real_held_codes.go; then
+	fail339 "real_held_codes.go 出现 strings.Index(（§339 ③ 负锁：手搓剥后缀会漂）"
+fi
+if grep -qF 'normalizeCode(' internal/engine/real_held_codes.go; then
+	fail339 "real_held_codes.go 出现 normalizeCode(（§339 ③ 负锁：它切第一个点，会破坏 signal_id 幂等键）"
+fi
+
+# ④ qty>0 过滤：僵尸行（清仓后 qty=0）不入池，否则白多一份 5s 轮询与打分开销。
+CNT339=$((CNT339 + 1))
+P339_HELD="$(awk '/^func realHeldCodes\(rs \*store\.DB, uid string\)/{f=1} f{print} f && /^}$/{exit}' internal/engine/real_held_codes.go)"
+if [ -z "$P339_HELD" ]; then
+	fail339 "抽不出 realHeldCodes 函数体（§339 ④，锚点漂了）"
+fi
+if ! grep_q 'p.Qty <= 0' P339_HELD B; then
+	fail339 "realHeldCodes 没有 qty>0 过滤（§339 ④：僵尸行会空耗行情与打分）"
+fi
+
+# ⑤ 启动期同源：cmd/quant 的 baseStocks 必须并真仓，否则开盘后到首轮 syncMonitorBase 之间是空窗。
+CNT339=$((CNT339 + 1))
+if ! awk '/baseStocks :=/{f=1; n=0} f && n<15 {print; n++} f && n>=15 {exit}' cmd/quant/main.go | grep -q 'RealHeldCodes'; then
+	fail339 "cmd/quant/main.go 的 baseStocks 之后 15 行内没有 RealHeldCodes（§339 ⑤：启动期未并真仓）"
+fi
+
+# ⑥ 失败不能静默（两处日志 + 三型吞错负锁 + 包装体必须自己打日志）。
+#    这条腿曾经静默过一次，代价是一整天的卖出链失效——"不报错的缺数"比报错更难发现。
+CNT339=$((CNT339 + 1))
+if ! grep -qF '[pool] §POOL-REAL' internal/engine/engine.go; then
+	fail339 "engine.go 缺 [pool] §POOL-REAL 失败/构成日志（§339 ⑥）"
+fi
+if ! grep -qF '§POOL-REAL' cmd/quant/main.go; then
+	fail339 "cmd/quant/main.go 缺 §POOL-REAL 启动期日志（§339 ⑥）"
+fi
+if grep_q '_ = err' P339_HELD F; then
+	fail339 "realHeldCodes 里出现 _ = err（§339 ⑥ 负锁：错误被丢弃了）"
+fi
+# `if err != nil { … }` 的下一行非注释代码必须把 err 交出去（`return nil, err`）。
+# 只判裸 `return nil` 会把 `rs == nil` 那条合法早退也判红——那是"未装配账本"不是"读失败"。
+if ! python3 - <<'PY'
+import re
+src = open("internal/engine/real_held_codes.go", encoding="utf-8").read()
+m = re.search(r'^func realHeldCodes\(rs \*store\.DB, uid string\) \(?\[\]string, error\)? \{.*?^\}', src, re.S | re.M)
+assert m, "抽不出 realHeldCodes 函数体"
+lines = m.group(0).splitlines()
+for i, ln in enumerate(lines):
+    if "if err != nil" not in ln:
+        continue
+    nxt = ""
+    for j in range(i + 1, len(lines)):
+        s = lines[j].strip()
+        if not s or s.startswith("//"):
+            continue
+        nxt = s
+        break
+    if "err" not in nxt:
+        raise SystemExit("realHeldCodes 的 if err != nil 分支没有把 err 返回给调用方: " + nxt)
+PY
+then
+	fail339 "realHeldCodes 的 err 分支没有把 err 交回调用方（§339 ⑥ 负锁：静默失败的形态）"
+fi
+P339_WRAP="$(awk '/^func \(e \*Engine\) realHeldCodesForUser\(uid string\)/{f=1} f{print} f && /^}$/{exit}' internal/engine/real_held_codes.go)"
+if [ -z "$P339_WRAP" ]; then
+	fail339 "抽不出 (*Engine).realHeldCodesForUser 函数体（§339 ⑥，锚点漂了）"
+fi
+if ! grep_q 'log.Printf' P339_WRAP B; then
+	fail339 "realHeldCodesForUser 没有 log.Printf（§339 ⑥：允许返回 nil，但不许安静返回）"
+fi
+
+# ⑦ 两处 long-only 一起改：engine.go 主循环的持仓入参与 sellCodes、scoring_loop.go 的打分池与 sellCodes。
+#    三份各写一份 mergeCodes 才会漂——所以两边都必须走同一个 heldWithRealPositions() 单点。
+CNT339=$((CNT339 + 1))
+# 计数必须先剥注释行：注释里提一句 `heldWithRealPositions()` 就能把只留一处的回潮喂成"两处都在"。
+N339_ENG="$(grep -v '^[[:space:]]*//' internal/engine/engine.go | grep -c 'heldWithRealPositions()' || true)"
+N339_SCO="$(grep -v '^[[:space:]]*//' internal/engine/scoring_loop.go | grep -c 'heldWithRealPositions()' || true)"
+if [ "${N339_ENG:-0}" -lt 2 ]; then
+	fail339 "engine.go 的 heldWithRealPositions() 不足 2 处（§339 ⑦：主循环持仓 + long-only sellCodes，实读 ${N339_ENG:-0}）"
+fi
+if [ "${N339_SCO:-0}" -lt 2 ]; then
+	fail339 "scoring_loop.go 的 heldWithRealPositions() 不足 2 处（§339 ⑦：打分池 + long-only sellCodes，实读 ${N339_SCO:-0}）"
+fi
+P339_UNION="$(awk '/^func \(e \*Engine\) heldWithRealPositions\(\)/{f=1} f{print} f && /^}$/{exit}' internal/engine/real_held_codes.go)"
+if ! grep_q 'realHeldCodesForUser(uid)' P339_UNION B; then
+	fail339 "heldWithRealPositions 没调 realHeldCodesForUser（§339 ⑦：单点里缺真仓腿，三处调用会一起失效）"
+fi
+
+# ⑧ 行为腿在册且真跑（-list 存在性检查在前：-run 名字写错时 go test 会静默 0 用例返回 0 退出码）。
+#    逐个名字断言在册——只判"像样数量的 Test 命中"会被同包别的用例（TestSyncMonitorBasePins…）
+#    喂饱，改名本方案的用例也照样绿，那就是假锁。
+CNT339=$((CNT339 + 1))
+G339_LOG="$(mktemp /tmp/gate339-XXXXXX)"
+G339_LIST="$(go test ./internal/engine/ -list 'TestSyncMonitorBase|TestRealHeldCodes|TestScoreCyclePoolIncludesReal|TestEvaluatePositionsIncludeReal|TestRealPositionsNotWrittenIntoReport' -count=1 2>/dev/null || true)"
+for t339 in TestSyncMonitorBaseIncludesRealPositions TestSyncMonitorBaseSkipsZeroQtyRealPositions \
+	TestSyncMonitorBaseRealPositionsNilStoreSafe TestSyncMonitorBaseRealPositionsUIDIsolation \
+	TestScoreCyclePoolIncludesRealPositions TestEvaluatePositionsIncludeRealPositions \
+	TestRealHeldCodesAllUnionSemantics TestRealHeldCodesErrorIsLogged TestRealPositionsNotWrittenIntoReport; do
+	if ! grep_q "^$t339\$" G339_LIST; then
+		fail339 "§POOL-REAL 行为腿 $t339 不在册（§339 ⑧，-list 失配＝改名/删除）"
+	fi
+done
+if ! go test -count=1 ./internal/engine/ -run 'TestSyncMonitorBase|TestRealHeldCodes|TestScoreCyclePoolIncludesReal|TestEvaluatePositionsIncludeReal|TestRealPositionsNotWrittenIntoReport' >"$G339_LOG" 2>&1; then
+	fail339 "§POOL-REAL 行为腿红（§339 ⑧）：$(tail -5 "$G339_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G339_LOG"; then
+	fail339 "§POOL-REAL 行为腿没跑到（§339 ⑧，-run 模式失配＝假绿）"
+fi
+
+[ "${B339_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §339 §POOL-REAL 锁通过（真仓腿在池链 + 并集不是替换 + 后缀归一单点 + qty>0 + 启动期同源 + 失败不静默 + 两处 long-only 同改 + 行为腿真跑，累计判定点 ${CNT339}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

@@ -3669,22 +3669,30 @@ func backfillPaperQuotes(e *Engine, pe *paper.Engine, quotes map[string]*data.St
 	return backed
 }
 
-// syncMonitorBase 重建 5s 监控池的 base（持仓池）：自选 ∪ 实盘持仓 ∪ 全部账号模拟盘持仓。
+// syncMonitorBase 重建 5s 监控池的 base（持仓池）：自选 ∪ 实盘持仓 ∪ 全部账号模拟盘持仓 ∪ 券商真仓。
 // base 无上限、永不轮换——持仓/自选从此永远有 5s 实时行情（纸面估值、实盘建议 RefPrice、
 // 自动卖出行情依赖全部恒可用）；与"监控池 hot（≤60）只管潜在机会、可任意淘汰"彻底分离。
 // 每一轮近实时循环调用一次，覆盖盘中新买入/手动加仓（含手动录入模拟持仓）。
+// §POOL-REAL（2026-12-15）起并入 real_positions：券商回报只写那张表、从不写 report.json，
+// 少了这条腿就是"真仓票取不到价 ⇒ 卖出裁决永远弃权"。
 // English: rebuilds the monitor-pool base ("held pool"): watchlist ∪ real held ∪ every account's
-// paper held. Base is uncapped and never rotated — held/watchlist codes always carry a live 5s quote
-// (paper valuation, live-advice RefPrice, auto-sell guards all stay warm), decoupled from the ≤60 hot
-// pool that only serves speculative candidates and may evict freely. Runs once per near-realtime cycle,
-// so intraday buys and manual entries are pinned the next tick.
+// paper held ∪ broker truth. Base is uncapped and never rotated — held/watchlist codes always carry a
+// live 5s quote (paper valuation, live-advice RefPrice, auto-sell guards all stay warm), decoupled from
+// the ≤60 hot pool that only serves speculative candidates and may evict freely. Runs once per
+// near-realtime cycle, so intraday buys and manual entries are pinned the next tick.
 func (e *Engine) syncMonitorBase() {
+	// §POOL-REAL（2026-12-15）实盘归属必须**在 RLock 之外**先取：
+	// liveOwner → primaryMember 自己还要 RLock（engine.go:1121），在有写者排队时第二次 RLock
+	// 会阻塞在同一个 RWMutex 上，形成自等死锁。
+	// English: resolve the live owner before taking the engine RLock (liveOwner re-enters it).
+	owner := e.liveOwner()
 	e.mu.RLock()
 	f := e.fetcher
 	rpt := e.rpt
 	wl := e.wlMgr
 	paper := e.paper
 	heldFn := e.paperHeldCodes
+	rs := e.realStore
 	e.mu.RUnlock()
 	if f == nil {
 		return
@@ -3723,6 +3731,22 @@ func (e *Engine) syncMonitorBase() {
 			}
 		}
 	}
+	// §POOL-REAL（2026-12-15）券商真仓腿：real_positions 是券商回报的唯一落点，
+	// 它从不写 report.json，所以上面那条 rpt 腿永远看不到券商买进来的票（正是本方案的缺陷本体）。
+	// 失败不早退（池照旧用前三腿构建），但必须打日志——这条腿静默过一次就是一整天卖出链失效。
+	// English: broker-truth leg; a read failure degrades the pool but is always logged.
+	realN := 0
+	if rs != nil {
+		codes, err := realHeldCodes(rs, owner)
+		if err != nil {
+			log.Printf("[pool] §POOL-REAL 券商真仓读取失败 uid=%q（本轮按不含真仓的池算）: %v", owner, err)
+		} else {
+			for _, c := range codes {
+				set[c] = true
+				realN++
+			}
+		}
+	}
 	if len(set) == 0 {
 		return
 	}
@@ -3732,11 +3756,11 @@ func (e *Engine) syncMonitorBase() {
 	}
 	sort.Strings(codes)
 	f.SetBaseStocks(codes)
-	// §QUOTE_POOL_SPLIT 观测：节流打印 base 构成（自选/实盘/纸面），线上确认持仓钉仓生效。
-	// English: throttled observation log — base composition (watchlist/real/paper) so ops can confirm pinning.
+	// §QUOTE_POOL_SPLIT 观测：节流打印 base 构成（自选/实盘/纸面/真仓），线上确认持仓钉仓生效。
+	// English: throttled observation log — base composition so ops can confirm pinning.
 	if time.Since(e.lastBaseLog) >= 60*time.Second {
 		e.lastBaseLog = time.Now()
-		log.Printf("[pool] 持仓池 base=%d (自选%d 实盘%d 纸面%d)", len(codes), wlN, rptN, paperN)
+		log.Printf("[pool] 持仓池 base=%d (自选%d 实盘%d 纸面%d 真仓%d)", len(codes), wlN, rptN, paperN, realN)
 	}
 }
 
@@ -5380,10 +5404,11 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 
 	// 7. 策略评估：归因 + 分流 + 评分池 + 行情数据（无事件时仅覆盖 持仓+自选 打分池）
 	// §P1-2 多账号隔离：持仓/自选按本账号过滤（共享引擎且 userID 为空时回退全局并集）。
-	positions := e.rpt.HeldPositionCodesFor(e.userID)
-	if e.userID == "" {
-		positions = e.rpt.HeldPositionCodes()
-	}
+	// §POOL-REAL（2026-12-15）持仓 = 手动账本 ∪ **券商真仓**（heldWithRealPositions 单点）：
+	// 真仓票必须参与打分/卖出评估，否则它们连行情都拿不到（主循环是 5min 粒度那一轮，池子缺票
+	// ＝整轮看不到）。失败已打 §POOL-REAL 日志并返回 nil，本轮按不含真仓算。
+	// English: holdings = manual ledger ∪ broker truth, so real positions are scored and sell-evaluated.
+	positions := e.heldWithRealPositions()
 	// §SHORT-1 持仓集合：做空战法 sell 信号仅对持仓股发出（非持仓降级 watch 规避提示）。
 	// §SHORT-2 并入全账号纸面持仓：纸面账本持有的也要出 sell 才能走自动卖出（决策②）。
 	heldSet := make(map[string]bool, len(positions))
@@ -6010,11 +6035,11 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 	if len(sr.ScoringPool) > 0 {
 		sellCodes := sr.ScoringPool
 		if !e.ShortEnabled() {
-			// §P1-2 多账号隔离：仅本账号持仓参与卖出侧评估（共享引擎 userID 为空时回退全局）。
-			sellCodes = e.rpt.HeldPositionCodesFor(e.userID)
-			if e.userID == "" {
-				sellCodes = e.rpt.HeldPositionCodes()
-			}
+			// §P1-2 多账号隔离 + §POOL-REAL（2026-12-15）：仅本账号的持仓参与卖出侧评估，
+			// 持仓 = 手动账本（report.json）∪ 券商真仓（real_positions），见 heldWithRealPositions。
+			// 只并真仓、不并自选：自选没持仓、无从减仓，评了纯噪音（该语义与改动前一致）。
+			// English: holdings = manual ledger ∪ broker truth (watchlist codes stay out).
+			sellCodes = e.heldWithRealPositions()
 		}
 		alertSignals = append(alertSignals, e.combatAgent.AssessSellSide(sellCodes, sr.MarketData, d1Scores, stockScores, e.ShortEnabled())...)
 	}

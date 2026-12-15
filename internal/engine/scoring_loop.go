@@ -276,8 +276,13 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 	e.publishSignalFunds(e.primaryMember(), quotes)
 
 	// §P1-2 按账号过滤持仓池与自选池：多账号共享 rpt/wlMgr 时只取本账号数据。
+	// §POOL-REAL（2026-12-15）持仓腿统一走 heldWithRealPositions()（手动账本 ∪ 券商真仓）：
+	// rpt（report.json）是手动账本，券商回报只写 real_positions，缺了这条腿 ⇒ 真仓票无行情
+	// ⇒ 卖出裁决/纪律探针静默弃权（生产实测 000995.SZ 一整天 0 条 sell-judge）。
+	// 失败已由 realHeldCodesForUser 打 §POOL-REAL 日志并返回 nil，本轮按不含真仓的池算、不中断。
+	// English: the holdings leg is manual-ledger ∪ broker-truth, so broker-bought codes carry quotes.
 	pool := mergeCodes(
-		e.rpt.HeldPositionCodesFor(e.userID),
+		e.heldWithRealPositions(),
 		e.wlMgr.List(e.userID),
 	)
 	// §P1-B nil stockTracker 防御：注册表/测试可能未注入跟踪池，避免 panic。
@@ -351,7 +356,10 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 	// are skipped; in long+short mode the whole pool is assessed with 做空 as the level badge.
 	sellCodes := pool
 	if !e.ShortEnabled() {
-		sellCodes = e.rpt.HeldPositionCodesFor(e.userID)
+		// §POOL-REAL（2026-12-15）仅做多时只评"持仓票"，这里的持仓 = 手动账本 ∪ 券商真仓。
+		// 只并真仓不并自选：自选没持仓、无从减仓，评了纯噪音（该语义与改动前一致）。
+		// English: in long-only mode evaluate held codes only — manual ledger ∪ broker truth.
+		sellCodes = e.heldWithRealPositions()
 	}
 	sellSigs := e.combatAgent.AssessSellSide(sellCodes, md, d1Scores, scores, e.ShortEnabled())
 	if len(exitSigs) > 0 || len(alertSigs) > 0 || len(sellSigs) > 0 {

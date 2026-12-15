@@ -456,6 +456,17 @@ func run() int {
 
 	// 5秒实时行情采集器（激活 data.Fetcher：自选+持仓为监控池，供实时触发/快照使用）
 	baseStocks := append(wlMgr.All(), rpt.HeldPositionCodes()...)
+	// §POOL-REAL（2026-12-15）启动期把**券商真仓**并进监控池：real_positions 是券商回报的唯一落点，
+	// 它从不写 report.json，所以上面那条 rpt 腿结构性看不到券商买进来的票 —— 这些票拿不到 5s 行情，
+	// 卖出裁决/纪律探针就会在"缺价"路径上静默弃权（生产实测 000995.SZ 一整天零条 sell-judge）。
+	// 读失败不阻断启动（池按不含真仓算），但必须打日志：这条腿静默过一次就是一整天的卖出链失效。
+	// English: union broker truth into the startup monitor pool; a read failure degrades but never blocks boot.
+	if realCodes, err := engine.RealHeldCodesAll(realStore); err != nil {
+		log.Printf("[main] §POOL-REAL 启动期券商真仓读取失败（base 按不含真仓算）: %v", err)
+	} else if len(realCodes) > 0 {
+		baseStocks = append(baseStocks, realCodes...)
+		log.Printf("[main] §POOL-REAL 启动期已并入券商真仓 %d 只", len(realCodes))
+	}
 	dc := data.NewDataCoordinator(marketAPI, thsClient) // 统一行情源：hithink→新浪→同花顺→东财 四级降级链
 
 	// 注入同花顺（新）hithink 最高优先级源（可选）：Key 缺失时 NewHithinkClient 返回错误，
