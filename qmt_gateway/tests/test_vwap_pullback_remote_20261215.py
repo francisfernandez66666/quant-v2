@@ -179,6 +179,15 @@ class HotReloadVwapPullbackTest(unittest.TestCase):
         p = self._params()
         self.assertEqual(p["vwap_pullback_max_gap_pct"], 0.0)
 
+    def test_top_level_qmt_shape_from_auth_json(self):
+        """现网 auth.json 真形态：qmt 在顶层（无 rules 包裹）也必须被账号覆盖读到。"""
+        qc = {"qmt": {"strategies": ["dragon"], "entry_pullback_pct": 0.7,
+                      "entry_pullback_max_gap_pct": 0}}
+        self._run(qc)
+        p = self._params()
+        self.assertEqual(p["vwap_pullback_pct"], 0.7)
+        self.assertEqual(p["vwap_pullback_max_gap_pct"], 1.0)
+
     def test_override_changes_sha(self):
         """生效值必须进 payload：账号覆盖不同 ⇒ sha 必须不同（否则 NOTHING_TO_DO）。"""
         out_a = self._run(self._qc(), abort="sha")

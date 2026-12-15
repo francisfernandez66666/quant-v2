@@ -3382,7 +3382,10 @@ def _main_impl():
     # `entry_pullback_max_gap_pct` 同量纲；载体消费名是 `vwap_pullback_pct` /
     # `vwap_pullback_max_gap_pct`（历史命名，见 local_executor.py），**不做单位换算**。
     # 稀疏语义同上：账号没写 -> 静态 base 出厂值。缺失/非法一律退回 base，绝不猜。
-    _qmt_acct = ((qc.get("rules") or {}).get("qmt") or {})
+    # 2026-12-15 现网复核：auth.json 的 quant_config_json_v1 值是**顶层** qmt/sizing
+    # （Go Config 的 json tag 平铺），而 live_rules_snapshot.json 与旧测试把它包在 rules 下；
+    # 两种形态都认，优先 rules.qmt（测试/快照形态），否则回落顶层 qmt（现网真形态）。
+    _qmt_acct = ((qc.get("rules") or {}).get("qmt") or qc.get("qmt") or {})
 
     def _pct_eff(acct, acct_key, base_val):
         try:
