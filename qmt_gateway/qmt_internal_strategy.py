@@ -1917,16 +1917,32 @@ def _tp_leg_of_short(short):
 
 
 def _pullback_limit_price(vwap, last_price, up=None, down=None):
-    """VWAP minus the baked pullback pct, never above the last price.
+    """VWAP minus the baked pullback pct, never above the MARKET last price.
 
     2026-11-13 owner ruling: "VWAP price minus 0.7%". The min() cap matters:
     VWAP is a session average and can sit ABOVE the last price; without the
     cap a "pullback" limit would rest above the market and lift the ask.
+    `last_price` is therefore the market reading, NOT the signal's own limit:
+    a stale signal limit above the market must never become the ceiling (it
+    would push the order back up to a price the market already left behind).
+    The caller only adopts the result when it is strictly BELOW its own limit,
+    so a patient limit that already sits lower is never lifted.
     2026-12-01 owner ruling: the result is clamped into today's board prices;
     a pullback below limit-down is an invalid order, never a bargain.
+    2026-12-15 owner ruling (ORDER-ATTR D-5): also keep the pullback from
+    hanging too far below the market -- when VWAP sits well under the last
+    price, "minus the pullback pct" can rest a limit nobody will ever fill.
+    `vwap_pullback_max_gap_pct` is the floor: at most that many percent under
+    the last price. 0 / absent disables the guard (byte-identical to before).
     Returns None when either reading is unusable (caller keeps the old price).
     """
     pct = float(PARAMS.get("vwap_pullback_pct", 0.0))
+    gap = float(PARAMS.get("vwap_pullback_max_gap_pct", 0.0) or 0.0)
+    # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback (same as Go:
+    # only pct > 0 enables it); the caller keeps its own price and this helper
+    # also returns None as a second guard.
+    if pct <= 0.0:
+        return None
     if not vwap or vwap <= 0.0 or not last_price or last_price <= 0.0:
         return None
     if not up or up <= 0.0 or not down or down <= 0.0:
@@ -1934,6 +1950,8 @@ def _pullback_limit_price(vwap, last_price, up=None, down=None):
     target = vwap * (1.0 - pct / 100.0)
     if target <= 0.0:
         return None
+    if gap > 0.0:
+        target = max(target, last_price * (1.0 - gap / 100.0))
     price = min(target, last_price, up)
     price = max(price, down)
     return round(price, 2)
@@ -6718,30 +6736,39 @@ def run_round(ContextInfo, moment):
             new_price = None
             if str(PARAMS.get("entry_price_mode") or "") == "vwap_pullback":
                 pct = float(PARAMS.get("vwap_pullback_pct", 0.0))
-                target = vwap * (1.0 - pct / 100.0)
-                # 2026-11-26 P2: min(target, last) turned "wait for a 0.7% dip"
-                # into "buy whatever the falling price is". When the market is
-                # already BELOW the pullback target, the dip has run past us --
-                # skip this round instead of lifting the ask into a collapse
-                # (live: 002009 bought at 14.01, target 14.03, -2.1% an hour
-                # later). Default ON; an explicit false restores the old cap.
-                # The comparison is against the MARKET price, not the signal's
-                # limit: a signal limit that already sits under the target is a
-                # better entry, not a chase (replay fixtures carry price=9.7
-                # with last=10.0 -- blocking that would refuse every patient
-                # limit order and only keep the ones that chase).
-                _last = _to_float(ctx.get("last_price"), None)
-                if PARAMS.get("entry_pullback_chase_guard", True) and _last is not None \
-                        and target > 0.0 and _last <= target:
-                    summary["skipped"].append({"short": short,
-                                               "reason": "vwap_pullback_passed"})
-                    continue
-                _board = _instrument_limit_prices(ContextInfo, symbol)
-                if _board is None:
-                    summary["skipped"].append({"short": short,
-                                               "reason": "limit_price_unavailable"})
-                    continue
-                new_price = _pullback_limit_price(vwap, price, _board[0], _board[1])
+                # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback, skip
+                # the whole repricing block (same semantics as the Go side).
+                if pct > 0.0:
+                    target = vwap * (1.0 - pct / 100.0)
+                    # 2026-11-26 P2: min(target, last) turned "wait for a 0.7% dip"
+                    # into "buy whatever the falling price is". When the market is
+                    # already BELOW the pullback target, the dip has run past us --
+                    # skip this round instead of lifting the ask into a collapse
+                    # (live: 002009 bought at 14.01, target 14.03, -2.1% an hour
+                    # later). Default ON; an explicit false restores the old cap.
+                    # The comparison is against the MARKET price, not the signal's
+                    # limit: a signal limit that already sits under the target is a
+                    # better entry, not a chase (replay fixtures carry price=9.7
+                    # with last=10.0 -- blocking that would refuse every patient
+                    # limit order and only keep the ones that chase).
+                    _last = _to_float(ctx.get("last_price"), None)
+                    if PARAMS.get("entry_pullback_chase_guard", True) and _last is not None \
+                            and target > 0.0 and _last <= target:
+                        summary["skipped"].append({"short": short,
+                                                   "reason": "vwap_pullback_passed"})
+                        continue
+                    _board = _instrument_limit_prices(ContextInfo, symbol)
+                    if _board is None:
+                        summary["skipped"].append({"short": short,
+                                                   "reason": "limit_price_unavailable"})
+                        continue
+                    # 2026-12-15 ORDER-ATTR D-5: the guard's reference price is the
+                    # MARKET last price, never the signal's own limit. A stale
+                    # signal limit above the market would otherwise become the
+                    # "never above" ceiling and lift the order back up; the caller
+                    # only adopts the result below its own limit anyway.
+                    _guard_ref = _last if _last is not None else price
+                    new_price = _pullback_limit_price(vwap, _guard_ref, _board[0], _board[1])
             if new_price and new_price < price:
                 lot = float(PARAMS.get("lot_size") or 0.0)
                 amount = float(signal.get("amount", 0.0))

@@ -911,12 +911,13 @@ type QMTConfig struct {
 	// if 0 meant "off"); negative = explicitly disable. Read via EffectiveMinBuyPrice.
 	// 最低买入价
 	MinBuyPrice float64 `json:"min_buy_price"`
-	// EntryPullbackPct 软回踩 v2 目标（%，默认 1.0；0=关）。
+	// EntryPullbackPct 软回踩 v2 目标（%，默认 0.6；0=关）。
 	// 委托价 = max(VWAP×(1−p), 现价×(1−max_gap))，再被现价+1tick 封顶；只在连续竞价挂。
 	// **旧实现（min(信号价, VWAP×(1−p))）已在 2026-10-26 下线**：没有让价上限、没有时段门，
 	// 委托价最远可以比现价低 8%，生产上留下 14:06–14:10 一整排「已撤」。v2 必须同时有
 	// EntryPullbackMaxGapPct 与时段门，缺一个就退回事故形态。
-	// English: soft pullback target in percent (default 1.0; 0 = off). v2 pricing is
+	// 2026-12-15（owner）：出厂 1.0→0.6，盒子侧 `vwap_pullback_pct` 同值同批下发，两侧不再各写一份。
+	// English: soft pullback target in percent (default 0.6; 0 = off). v2 pricing is
 	// max(VWAP×(1−p), price×(1−max_gap)) capped at price+1tick, continuous session only.
 	EntryPullbackPct float64 `json:"entry_pullback_pct"`
 	// EntryPullbackMaxGapPct 让价上限（%，默认 1.0）：委托价最多比现价低这么多。
@@ -1640,9 +1641,10 @@ func DefaultQMTConfig() QMTConfig {
 		DailyBudgetAmount: 0,
 		MinBuyPrice:       5,
 		MinOrderAmount:    10000,
-		// §B6（owner 2026-10-27）：软回踩 v2 出厂开 1%，让价上限 1%，超时 120s。
+		// §B6（owner 2026-10-27）：软回踩 v2 出厂开 0.6%，让价上限 1%，超时 120s。
 		// 三个数一起出厂才安全：只给 pct 不给 max_gap，就是 10-26 那次「已撤」的形态。
-		EntryPullbackPct:       1.0,
+		// 2026-12-15（owner）：pct 1.0→0.6，与盒子侧 `vwap_pullback_pct` 同值（本批之前两处各写一份 0.7/1.0）。
+		EntryPullbackPct:       0.6,
 		EntryPullbackMaxGapPct: 1.0,
 		EntryTimeoutSec:        120,
 		AutoSell:               true,

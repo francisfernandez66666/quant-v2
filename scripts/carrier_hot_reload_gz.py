@@ -3377,6 +3377,42 @@ def _main_impl():
         if "sector_factor_enabled" in _sizing_acct else bool(_base_param("sector_factor_enabled", True))
     _sector_amp_eff = float(_sizing_acct["sector_factor_amp"]) \
         if "sector_factor_amp" in _sizing_acct else float(_base_param("sector_factor_amp", 0.30))
+    # ---- §VWAP-PULLBACK-REMOTE：入场软回踩 + 让价上限的账号级覆盖（同样早于 sha）----
+    # 这两枚是**百分数**（0.6 = 0.6%），与 Go 侧 `entry_pullback_pct` /
+    # `entry_pullback_max_gap_pct` 同量纲；载体消费名是 `vwap_pullback_pct` /
+    # `vwap_pullback_max_gap_pct`（历史命名，见 local_executor.py），**不做单位换算**。
+    # 稀疏语义同上：账号没写 -> 静态 base 出厂值。缺失/非法一律退回 base，绝不猜。
+    _qmt_acct = ((qc.get("rules") or {}).get("qmt") or {})
+
+    def _pct_eff(acct, acct_key, base_val):
+        try:
+            if acct_key in acct:
+                return float(acct[acct_key])
+            return float(base_val)
+        except (TypeError, ValueError):
+            try:
+                return float(base_val)
+            except (TypeError, ValueError):
+                return 0.0
+
+    # §VWAP-PULLBACK-REMOTE：max_gap 三态归一必须复刻 Go
+    # EffectiveEntryPullbackMaxGapPct()：账号值 0 = 出厂默认 1.0（不是关），
+    # 负数 = 显式取消下限护栏（烘焙成载体侧的 0），正数原样。
+    def _norm_gap(v):
+        v = float(v)
+        if v > 0.0:
+            return v
+        if v < 0.0:
+            return 0.0
+        return 1.0
+
+    # 账号级键名与 Go JSON 同名（`entry_pullback_*`），基座/产物键名是载体名
+    # `vwap_pullback_*`；两者只是名字不同，量纲一致，绝不在这里乘/除 100。
+    _vwap_pullback_eff = _pct_eff(_qmt_acct, "entry_pullback_pct",
+                                  _base_param("vwap_pullback_pct", 0.6))
+    _vwap_pullback_gap_eff = _norm_gap(
+        _pct_eff(_qmt_acct, "entry_pullback_max_gap_pct",
+                 _base_param("vwap_pullback_max_gap_pct", 1.0)))
     payload = json.dumps({"wl": wl, "rules": [r.get("id") for r in rules],
                           "bearish": bearish, "bullish": bullish,
                           "force_sell": force_sell,
@@ -3410,6 +3446,10 @@ def _main_impl():
                               sort_keys=True).encode()).hexdigest()[:16],
                           "sector_factor": {"enabled": _sector_enabled_eff,
                                             "amp": _sector_amp_eff},
+                          # §VWAP-PULLBACK-REMOTE：两枚生效值必须进 sha，否则账号改了云端
+                          # 配置会被 NOTHING_TO_DO 拦成"没变"，盒子上永远停在旧数。
+                          "vwap_pullback": {"pct": _vwap_pullback_eff,
+                                            "max_gap_pct": _vwap_pullback_gap_eff},
                           # §PARAMS-STATIC-BASE: a change to a static knob (or to
                           # this base file itself) must re-bake, otherwise the box
                           # keeps running the old number forever.
@@ -3540,6 +3580,10 @@ def _main_impl():
     # 生效值（账号覆盖全局出厂）在 §5.6 第一步已算好，这里直接写；不要在此再从 _bp 读一遍。
     doc2["params"]["sector_factor_enabled"] = _sector_enabled_eff
     doc2["params"]["sector_factor_amp"] = _sector_amp_eff
+    # §VWAP-PULLBACK-REMOTE：与 sha 里那两枚**同一个变量**，保证"算过指纹的值"就是
+    # 烘进产物的值。载体名是历史命名 vwap_pullback_*，量与 Go entry_pullback_* 一致。
+    doc2["params"]["vwap_pullback_pct"] = _vwap_pullback_eff
+    doc2["params"]["vwap_pullback_max_gap_pct"] = _vwap_pullback_gap_eff
     # §LIVE-T-20261116：外脑烘参——做 T 的锚点表 + 宏观读数。沙箱零外部输入，
     # 从柜台读不到 anchor，也没法自算 market_scale，只能靠这里烘进去。
     # 空表/空宏观是安全的：沙箱 t_gate_open 会 fail-closed 停开 T（不会瞎下）。

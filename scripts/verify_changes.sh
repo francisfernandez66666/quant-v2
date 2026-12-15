@@ -16686,16 +16686,21 @@ grep -q 'TimeoutSec: entryTimeout,' "$EG131" ||
 	fail131 "订单没把回踩超时带出去（配置算了但没落到订单＝不生效）"
 CNT131=$((CNT131 + 2))
 
-# —— ③ 配置面：默认 1% / 让价上限 1% / 超时 120，且三者都有访问器兜底 ——
-grep -q 'EntryPullbackPct:       1.0,' "$CF131" ||
-	fail131 "软回踩出厂默认不是 1%（owner 拍板）"
+# —— ③ 配置面：默认 0.6% / 让价上限 1% / 超时 120，且三者都有访问器兜底 ——
+# 2026-12-15（§VWAP-PULLBACK-REMOTE D-2）：出厂 pct 1.0 → 0.6，与盒子侧
+# vwap_pullback_pct 同值同批下发（本批之前两侧各写一份 0.7/1.0）。
+grep -q 'EntryPullbackPct:       0.6,' "$CF131" ||
+	fail131 "软回踩出厂默认不是 0.6%（owner 2026-12-15 裁决 D-2）"
 grep -qE 'EntryPullbackMaxGapPct:[[:space:]]+1.0,' "$CF131" ||
 	fail131 "让价上限出厂默认不是 1%"
 grep -qE 'EntryTimeoutSec:[[:space:]]+120,' "$CF131" ||
 	fail131 "回踩超时出厂默认不是 120s"
 grep -q 'func (c QMTConfig) EffectiveEntryPullbackMaxGapPct() float64' "$CF131" ||
 	fail131 "让价上限缺访问器（0=默认、负数=显式取消，两态必须与"未配置"分开）"
-CNT131=$((CNT131 + 4))
+# 2026-12-15：§C2 注释块已改成"回踩仍生效，见 §B6 v2"（防回潮到"已退役"旧结论）。
+grep -qF '不要照本段的旧结论去关开关' "$EG131" ||
+	fail131 "§C2 注释未改成「回踩仍生效、见 §B6 v2」（旧结论会诱导下一批删活代码）"
+CNT131=$((CNT131 + 5))
 
 # —— 行为腿：三条子用例（让价上限 / 时段门 / 不追高）真跑 ——
 VTN131=$(grep -cE 't\.Run\("(回踩生效但被让价上限夹住|非连续竞价不回踩且按tick加价|现价已低于VWAP时不等待，按tick加价)' "$VT131" || true)
@@ -22816,7 +22821,7 @@ grep -qF 'min_cash_after_reserve_pct' qmt_gateway/local_executor.py \
 grep -qF 'sizing_cap(ctx, positions, intent, pending_rows,' qmt_gateway/qmt_internal_strategy.py \
 	|| fail177 "sizing 链未接真实 pending_rows（rules_sizing.py:94-99 的 journal 纪律）"
 
-# —— ③ #4 VWAP 回踩 0.7% 买入定价（含现价保护）——
+# —— ③ #4 VWAP 回踩买入定价（含现价保护 + 让价下限护栏）——
 CNT177=$((CNT177 + 1))
 grep -qF 'def _pullback_limit_price' qmt_gateway/qmt_internal_strategy.py \
 	|| fail177 "载体缺 _pullback_limit_price（VWAP 回踩定价）"
@@ -22824,8 +22829,13 @@ grep -qF 'def _pullback_limit_price' qmt_gateway/qmt_internal_strategy.py \
 # "绝不高于现价"这条保护仍在，且更严（同时落在涨停价以内）。判据跟到新形状。
 grep -qF 'min(target, last_price, up)' qmt_gateway/qmt_internal_strategy.py \
 	|| fail177 "回踩价缺 min(...,last,...) 现价保护（VWAP 高于现价时会抬轿）"
-grep -qF "'vwap_pullback_pct': 0.7" qmt_gateway/local_executor.py \
-	|| fail177 "载体缺 vwap_pullback_pct=0.7"
+# 2026-12-15（§VWAP-PULLBACK-REMOTE D-2）：载体出厂值 0.7 → 0.6；同批加让价下限护栏键。
+grep -qF "'vwap_pullback_pct': 0.6" qmt_gateway/local_executor.py \
+	|| fail177 "载体缺 vwap_pullback_pct=0.6"
+grep -qF "'vwap_pullback_max_gap_pct': 1.0" qmt_gateway/local_executor.py \
+	|| fail177 "载体缺让价下限护栏 vwap_pullback_max_gap_pct=1.0（D-5）"
+grep -qF 'vwap_pullback_max_gap_pct' qmt_gateway/qmt_internal_strategy.py \
+	|| fail177 "盒侧 _pullback_limit_price 未接让价下限护栏（D-5）"
 grep -qF "'entry_price_mode': 'vwap_pullback'" qmt_gateway/local_executor.py \
 	|| fail177 "载体缺 entry_price_mode 旋钮"
 
@@ -28861,10 +28871,13 @@ start = s.index("def run_round(ContextInfo, moment):")
 body = s[start:]
 guard = body.index('reason": "vwap_pullback_passed"')
 # 2026-12-02：调用点已扩到四参（板宽上下限），锚串用前缀，避免把"参数变多"误判成"闸没了"。
-call = body.index("_pullback_limit_price(vwap, price")
+# 2026-12-15（D-5）：第二参改为 _guard_ref（市场最新价，信号限价不再当天花板）——
+# 锚前缀到 "vwap, " 为止，仍判 guard 在 call 之前。
+call = body.index("_pullback_limit_price(vwap, ")
 if not guard < call:
     raise SystemExit("guard must run BEFORE the limit price is computed")
 assert 'PARAMS.get("entry_pullback_chase_guard", True)' in body
+assert '_guard_ref' in body[guard:call]
 PY
 PY243_RC=0
 python3 -m pytest qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py -q \
@@ -40554,6 +40567,224 @@ fi
 
 [ "${B339_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §339 §POOL-REAL 锁通过（真仓腿在池链 + 并集不是替换 + 后缀归一单点 + qty>0 + 启动期同源 + 失败不静默 + 两处 long-only 同改 + 行为腿真跑，累计判定点 ${CNT339}）"
+echo ""
+
+# ── §340 §VWAP-PULLBACK-REMOTE / §ORDER-ATTR（2026-12-15）──
+# 两条腿：① 设置页「软回踩比例」经账号级覆盖烘进盒子参数（基座键名 vwap_pullback_*、
+# 账号键名 entry_pullback_*、max_gap 三态归一、生效值进 payload+产物）；② 委托记录上传
+# 与落库对齐成交腿（signal_price 反解、order 去重剥 at、INSERT 19 列对称、归因只改
+# signal_* 不改 signal_id、读面回读四列）。十条判定点逐条对应方案 §6 §340。
+echo "==> 340 §VWAP-PULLBACK-REMOTE / §ORDER-ATTR（软回踩接云端 + 委托上传落库对齐成交腿）..."
+B340_FAILED=0
+fail340() {
+	echo "--- FAIL: §340 $*"
+	FAIL=1
+	B340_FAILED=1
+}
+CNT340=0
+
+# ① 烘焙链正锁 + 基座键名负锁（基座读 vwap_pullback_*，产物与 payload 同变量）
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "① 烘焙链两键未落地或基座键名写错（§340 ①）"
+from pathlib import Path
+body = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert '_base_param("vwap_pullback_pct", 0.6)' in body, "基座未读 vwap_pullback_pct"
+assert '_base_param("vwap_pullback_max_gap_pct", 1.0)' in body, "基座未读 vwap_pullback_max_gap_pct"
+assert '"vwap_pullback": {"pct": _vwap_pullback_eff' in body, "payload 未纳入 vwap_pullback 生效值"
+assert 'doc2["params"]["vwap_pullback_pct"] = _vwap_pullback_eff' in body, "产物未写 vwap_pullback_pct"
+assert 'doc2["params"]["vwap_pullback_max_gap_pct"] = _vwap_pullback_gap_eff' in body, "产物未写 vwap_pullback_max_gap_pct"
+assert '_base_param("entry_pullback_pct"' not in body, "基座键名误用 Go 名 entry_pullback_pct"
+assert '_base_param("entry_pullback_max_gap_pct"' not in body, "基座键名误用 Go 名 entry_pullback_max_gap_pct"
+PY
+
+# ② 账号级覆盖正锁（entry_pullback_* in 判定 + 回退基座 + max_gap 三态归一）
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "② 账号级覆盖或 max_gap 三态归一缺失（§340 ②）"
+import re
+from pathlib import Path
+body = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert 'if acct_key in acct:' in body, "账号覆盖缺 in 判定（稀疏语义）"
+assert '_pct_eff(_qmt_acct, "entry_pullback_pct",' in body, "账号键 entry_pullback_pct 未接"
+assert '_pct_eff(_qmt_acct, "entry_pullback_max_gap_pct",' in body, "账号键 entry_pullback_max_gap_pct 未接"
+m = re.search(r"def _norm_gap\(v\):.*?return 1\.0", body, re.S)
+assert m, "max_gap 三态归一缺 0->1.0 分支"
+assert "return 0.0" in m.group(0), "max_gap 三态归一缺负数->0 分支"
+PY
+
+# ③ 取值一致锁（四处出厂值 0.6 + 让价下限 1.0 + signal_price_exact_enabled=true）
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "③ 四处出厂值不一致（§340 ③）"
+import json
+from pathlib import Path
+go = Path("internal/config/config.go").read_text(encoding="utf-8")
+assert "EntryPullbackPct:       0.6," in go, "config.go 出厂 pct 不是 0.6"
+jsx = Path("web/src/components/ExecutionRiskPanel.jsx").read_text(encoding="utf-8")
+assert "num(cfg.entry_pullback_pct, 0.6)" in jsx, "前端缺省 pct 不是 0.6"
+assert "num(v, 0.6)" in jsx, "前端兜底 pct 不是 0.6"
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8")).get("params") or {}
+assert float(params.get("vwap_pullback_pct")) == 0.6, "静态参数 vwap_pullback_pct 不是 0.6"
+assert float(params.get("vwap_pullback_max_gap_pct")) == 1.0, "静态参数缺 vwap_pullback_max_gap_pct=1.0"
+assert params.get("signal_price_exact_enabled") is True, "D-8 未打开 signal_price_exact_enabled"
+ex = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "'vwap_pullback_pct': 0.6" in ex, "local_executor.py 未回写 0.6"
+assert "'vwap_pullback_max_gap_pct': 1.0" in ex, "local_executor.py 未回写 1.0"
+assert "'signal_price_exact_enabled': True" in ex, "local_executor.py 未回写 True"
+PY
+
+# ④ §C2 注释负锁（注释块不得回潮到"已退役/不再影响报价"）
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "④ §C2 注释回潮（§340 ④）"
+from pathlib import Path
+body = Path("internal/engine/engine.go").read_text(encoding="utf-8")
+start = body.index("§C2-VWAP-PRICE")
+end = body.index("const minTick = 0.01", start)
+block = body[start:end]
+assert "不再影响报价" not in block, "§C2 注释回潮：仍写'不再影响报价'"
+assert "§B6 v2" in block and "重新启用" in block, "§C2 注释缺'回踩已在 §B6 v2 重新启用'说明"
+PY
+
+# ⑤ 载体 _build_order_events 发 signal_price（经 _remark_sig_price）+ 无第二份解析
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "⑤ 委托 signal_price 未发出或另写了一份解析（§340 ⑤）"
+from pathlib import Path
+body = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+assert 'out["signal_price"] = _remark_sig_price(out["remark"])' in body, "委托腿未发 signal_price"
+assert 'out["remark"] = ' in body, "委托腿 remark 未保留"
+assert body.count("def _remark_sig_price(remark):") == 1, "备注价格解析必须单点（出现第二份）"
+import re as _re340
+assert len(_re340.findall(r"_remark_sig_price\(", body)) >= 3, "成交腿/委托腿应共用 _remark_sig_price"
+PY
+
+# ⑥ _event_hash order 分支剥 at、保留 created_at；D-8 开关为 True
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "⑥ order 哈希分支或 D-8 开关不对（§340 ⑥）"
+import json
+from pathlib import Path
+body = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+start = body.index('if event.get("type") == "order":')
+branch = body[start:start + 600]
+assert 'k != "at"' in branch, "order 哈希分支未剥 at"
+assert '"created_at"' not in branch, "order 哈希分支误剥 created_at"
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8")).get("params") or {}
+assert params.get("signal_price_exact_enabled") is True, "params 里 signal_price_exact_enabled 不是 true"
+ex = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "'signal_price_exact_enabled': True" in ex, "local_executor.py 里 signal_price_exact_enabled 不是 True"
+PY
+
+# ⑦ 委托 signal_id 仍是 ext: 占位键、不被战法键替换（负锁只扫 case order → case trade）
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "⑦ 委托分支改写了 signal_id（§340 ⑦）"
+from pathlib import Path
+body = Path("internal/server/qmt.go").read_text(encoding="utf-8")
+start = body.index('case "order":')
+end = body.index('case "trade":', start)
+block = body[start:end]
+assert '"ext:" + reportDayKey(orderCreated)' in block, "占位键形态缺失"
+assert "orderReportSignalAttribution(ev.Remark, orderSide)" in block, "委托归因未接"
+assert "SignalPriceSource: orderPriceSource" in block, "委托 signal_* 字面量未补"
+assert "book.KeyForDay(book.NsBuy" not in block, "委托分支抢占了 buy 业务键"
+assert "book.NsT0" not in block, "委托分支抢占了 t0 业务键"
+assert "book.KeyForDay(book.NsSell" not in block, "委托分支抢占了 sell 业务键"
+PY
+
+# ⑧ ApplyOrderReportTx 插入列集 == UpsertRealOrder 插入列集（等值锁）
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "⑧ 两条插入路径列集不对称（§340 ⑧）"
+import re
+from pathlib import Path
+body = Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+m = re.search(r"const realOrderInsertColumns = `([^`]+)`", body, re.S)
+assert m, "缺 realOrderInsertColumns 常量"
+cols = [c.strip() for c in m.group(1).replace("\n", " ").split(",") if c.strip()]
+assert len(cols) == 19, "插入列清单应为 19 列，实得 %d" % len(cols)
+for col in ("signal_price", "signal_label", "signal_kind", "signal_price_source"):
+    assert col in cols, "插入列缺 " + col
+ph = re.search(r"const realOrderInsertPlaceholders = `([^`]+)`", body)
+assert ph, "缺 realOrderInsertPlaceholders 常量"
+assert len([x for x in ph.group(1).split(",") if x.strip()]) == 19, "占位符不是 19 个"
+for fn in ("func (d *DB) UpsertRealOrder(o RealOrder)", "func (d *DB) ApplyOrderReportTx(o RealOrder)"):
+    i = body.index(fn)
+    try:
+        j = body.index("\nfunc ", i + 10)
+    except ValueError:
+        j = len(body)
+    seg = body[i:j]
+    assert "realOrderInsertColumns" in seg, fn + " 未引用统一列清单"
+    assert "realOrderInsertArgs(o)" in seg, fn + " 未引用统一参数构造"
+PY
+
+# ⑨ 读面列锁 + 全字段回读用例 + 行为腿真跑
+CNT340=$((CNT340 + 1))
+python3 - <<'PY' || fail340 "⑨ 读面缺 signal_* 四列（§340 ⑨）"
+from pathlib import Path
+body = Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+m = __import__("re").search(r"const realOrderSelectColumns = `([^`]+)`", body, __import__("re").S)
+assert m, "缺 realOrderSelectColumns"
+cols = m.group(1)
+for col in ("COALESCE(signal_price,0)", "COALESCE(signal_label,'')",
+            "COALESCE(signal_kind,'')", "COALESCE(signal_price_source,'')"):
+    assert col in cols, "读面缺 " + col
+start = body.index("func (d *DB) RealOrdersForUser(userID string)")
+scan = body[start:start + 4000]
+for field in ("&o.SignalPrice", "&o.SignalLabel", "&o.SignalKind", "&o.SignalPriceSource"):
+    assert field in scan, "RealOrdersForUser Scan 缺 " + field
+test = Path("internal/store/vwap_persist_test.go").read_text(encoding="utf-8")
+assert "SignalPrice: 12.01" in test and "SignalPriceSource: SignalPriceExact" in test, "全字段回读用例未补四字段"
+PY
+G340_LIST="$(go test ./internal/store/ -list 'TestApplyOrderReportTx|TestMergeOrderReportSignalRanks|TestRealOrderReadRoundTripAllFields' -count=1 2>/dev/null || true)"
+printf '%s\n' "$G340_LIST" | grep -c '^Test' >/dev/null || true
+for t340 in TestApplyOrderReportTxInsertMatchesUpsertRealOrder TestApplyOrderReportTxUpdateSignalGuards \
+	TestMergeOrderReportSignalRanks TestRealOrderReadRoundTripAllFields; do
+	if ! grep_q "^$t340\$" G340_LIST; then
+		fail340 "§ORDER-ATTR 行为腿 $t340 不在册（§340 ⑨）"
+	fi
+done
+G340_STORE_LOG="$(mktemp /tmp/gate340store-XXXXXX)"
+if ! go test -count=1 ./internal/store/ -run 'TestApplyOrderReportTx|TestMergeOrderReportSignalRanks|TestRealOrderReadRoundTripAllFields' >"$G340_STORE_LOG" 2>&1; then
+	fail340 "§ORDER-ATTR store 行为腿红（§340 ⑨）：$(tail -5 "$G340_STORE_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G340_STORE_LOG"; then
+	fail340 "§ORDER-ATTR store 行为腿没跑到（§340 ⑨）"
+fi
+
+# ⑩ 门禁随动锁（§131/§177/§243 锚 + 投递探针 11 键 + 新用例在册并真跑）
+CNT340=$((CNT340 + 1))
+G340_SELF_TEXT="$(cat "$GATE_SELF_ABS")"
+grep_q 'EntryPullbackPct:       0.6,' G340_SELF_TEXT F || fail340 "§131 出厂锚未重锚到 0.6（§340 ⑩）"
+grep_q "'vwap_pullback_pct': 0.6" G340_SELF_TEXT F || fail340 "§177 载体锚未重锚到 0.6（§340 ⑩）"
+grep_q 'vwap_pullback_max_gap_pct' G340_SELF_TEXT F || fail340 "§177 缺让价下限护栏锚（§340 ⑩）"
+grep_q '_guard_ref' G340_SELF_TEXT F || fail340 "§243 ⑫ 调用点锚未跟随 _guard_ref（§340 ⑩）"
+python3 - <<'PY' || fail340 "投递探针未加两键/阈值/selftest（§340 ⑩）"
+from pathlib import Path
+body = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+assert body.count("'vwap_pullback_pct','vwap_pullback_max_gap_pct'") == 2, "BASE/RUNTIME 键清单未各加两键"
+assert body.count("-ge 11") == 2, "阈值未改到 -ge 11"
+assert body.count("selftest=11") == 2, "selftest 未改到 11"
+PY
+G340_DELIV_OUT="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true)"
+grep_q 'pass=7 fail=0' G340_DELIV_OUT F || fail340 "投递探针 selftest 未通过（§340 ⑩）"
+G340_PY_LOG="$(mktemp /tmp/gate340py-XXXXXX)"
+if ! python3 -m pytest qmt_gateway/tests/test_vwap_pullback_remote_20261215.py \
+	qmt_gateway/tests/test_order_uplink_attr_20261215.py -q >"$G340_PY_LOG" 2>&1; then
+	fail340 "§VWAP-PULLBACK-REMOTE/§ORDER-ATTR 载体行为腿红（§340 ⑩）：$(tail -5 "$G340_PY_LOG" | tr '\n' ' ')"
+fi
+G340_SRV_LIST="$(go test ./internal/server/ -list 'TestOrderReportCarrierRemarkAttribution|TestOrderReportSignalAttributionCases|TestOrderReportSignalAttributionNeverRewritesSignalID' -count=1 2>/dev/null || true)"
+printf '%s\n' "$G340_SRV_LIST" | grep -c '^Test' >/dev/null || true
+for t340 in TestOrderReportCarrierRemarkAttribution TestOrderReportSignalAttributionCases TestOrderReportSignalAttributionNeverRewritesSignalID; do
+	if ! grep_q "^$t340\$" G340_SRV_LIST; then
+		fail340 "§ORDER-ATTR server 行为腿 $t340 不在册（§340 ⑩）"
+	fi
+done
+G340_SRV_LOG="$(mktemp /tmp/gate340srv-XXXXXX)"
+if ! go test -count=1 ./internal/server/ -run 'TestOrderReportCarrierRemarkAttribution|TestOrderReportSignalAttributionCases|TestOrderReportSignalAttributionNeverRewritesSignalID' >"$G340_SRV_LOG" 2>&1; then
+	fail340 "§ORDER-ATTR server 行为腿红（§340 ⑩）：$(tail -5 "$G340_SRV_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G340_SRV_LOG"; then
+	fail340 "§ORDER-ATTR server 行为腿没跑到（§340 ⑩）"
+fi
+
+[ "${B340_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §340 §VWAP-PULLBACK-REMOTE / §ORDER-ATTR 锁通过（烘焙链两键+账号覆盖三态归一+四处0.6一致+§C2负锁+signal_price单点+order哈希剥at+signal_id占位负锁+19列对称+读面四列+门禁随动，累计判定点 ${CNT340}）"
 echo ""
 
 echo "==> 全部通过"

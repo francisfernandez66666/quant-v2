@@ -369,6 +369,13 @@ def _event_hash(event):
         # 但同一笔成交是同一件事。哈希必须排除这两个键，否则 T10 一开就每 10s 重发。
         stable = {k: v for k, v in event.items() if k not in ("at", "data_ts")}
         return _canonical_hash(stable)
+    if event.get("type") == "order":
+        # §ORDER-ATTR（2026-12-15）：委托导出每轮刷新会改 at（文件 mtime），但在途委托
+        # 状态没变就是同一件事；旧实现按全量哈希 ⇒ 每一轮约 10s 重发一次，云端幂等键
+        # 吃掉重复但白占了带宽。只剥 at，**保留 created_at**（不同委托的时间锚），
+        # status/price/qty 仍在哈希里 ⇒ 已报→已成→已撤 照常逐帧上报。
+        stable = {k: v for k, v in event.items() if k != "at"}
+        return _canonical_hash(stable)
     return _canonical_hash(event)
 
 
@@ -869,6 +876,9 @@ class ReportUplink:
             # §TRADE-LEDGER（2026-11-13）：委托备注随行上行（唯一战法归因源，审计与
             # 在途单归因可查；成交腿同字段，Go 反解同一条 carrierRemarkStrategy 链）。
             out["remark"] = str(row.get("remark") or "").strip()
+            # §ORDER-ATTR（2026-12-15）：委托腿与成交腿同口径回显决策价。备注里由载体写入
+            # "p<price*100>" 段；缺段=0.0（Go 侧 omitempty 当"未捕获"，不是"捕获为 0"）。
+            out["signal_price"] = _remark_sig_price(out["remark"])
             created = str(row.get("time") or "").strip()
             out["created_at"] = created or stamp
             out["at"] = stamp

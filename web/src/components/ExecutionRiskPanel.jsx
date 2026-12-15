@@ -90,7 +90,10 @@ export default function ExecutionRiskPanel() {
         sellUnifiedMode: String(cfg.sell_unified_mode || 'shadow'),
         minOrderAmount: num(cfg.min_order_amount, 10000),
         maxPositions: num(cfg.max_positions, 0),
-        entryPullback: num(cfg.entry_pullback_pct, 1),
+        // 2026-12-15（§VWAP-PULLBACK-REMOTE D-2）：软回踩比例缺省值 1 → 0.6，
+        // 与云端 Go 出厂（config.go EntryPullbackPct）和盒侧静态参数同值同批下发。
+        // 后端未返回该字段时按 0.6 回显；保存后写入账号配置文档（账号覆盖优先于基座）。
+        entryPullback: num(cfg.entry_pullback_pct, 0.6),
         entryPullbackMaxGap: num(cfg.entry_pullback_max_gap_pct, 1),
         entryTimeout: num(cfg.entry_timeout_sec, 120),
         maxVwapPremium: num(cfg.max_signal_vwap_premium_pct, 0),
@@ -328,8 +331,8 @@ export default function ExecutionRiskPanel() {
           </Row>
 
           <div style={groupStyle}>VWAP 执行质量（C2，默认只落库）</div>
-          <Row label="软回踩比例 %" hint="默认 1（§B6 v2 定价）：委托价 = max(VWAP×(1−该比例), 现价×(1−让价上限))，只在连续竞价挂。0=关。">
-            <InputNumber min={0} max={100} step={0.1} value={form.entryPullback} onChange={(v) => set({ entryPullback: num(v, 1) })} />
+          <Row label="软回踩比例 %" hint="默认 0.6（§B6 v2 定价）：委托价 = max(VWAP×(1−该比例), 现价×(1−让价上限))，只在连续竞价挂。0=关。">
+            <InputNumber min={0} max={100} step={0.1} value={form.entryPullback} onChange={(v) => set({ entryPullback: num(v, 0.6) })} />
           </Row>
           <Row label="回踩让价上限 %" hint="默认 1：委托价最多比现价低这么多（没有它＝10-26 那排「已撤」的成因）。0=出厂默认 1%，-1=显式取消上限（不建议）。">
             <InputNumber min={-1} max={100} step={0.1} value={form.entryPullbackMaxGap} onChange={(v) => set({ entryPullbackMaxGap: num(v, 1) })} />

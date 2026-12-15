@@ -40,6 +40,26 @@ const (
 	SignalPriceMissing   = "missing"  // 取不到
 )
 
+// signalPriceSourceRank 信号价来源的可信度秩（数值越大越可信）。
+// §ORDER-ATTR（2026-12-15）：委托状态回报合并 signal_* 时用于「来源不降级」——
+// 仅当来值来源秩严格高于现值来源秩才允许覆盖价格与来源；同秩不覆盖。
+// 合法来源只有 signal / exact / line / decision / missing 五档，未知串按 0 处理（最不可信）。
+func signalPriceSourceRank(source string) int {
+	switch source {
+	case SignalPriceSignal:
+		return 5
+	case SignalPriceExact:
+		return 4
+	case SignalPriceLine:
+		return 3
+	case SignalPriceTDecision:
+		return 2
+	case SignalPriceMissing:
+		return 1
+	}
+	return 0
+}
+
 // SignalKindOf 从 signal_id 解析腿类型；认不出返回 manual（不猜）。
 func SignalKindOf(signalID string) string {
 	ns, _, leg, _ := splitSignalID(signalID)

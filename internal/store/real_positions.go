@@ -1716,19 +1716,37 @@ func (d *DB) SweepStaleBuyOrders(userID, beforeDay string) (int64, error) {
 	return res.RowsAffected()
 }
 
+// realOrderInsertColumns 委托行 INSERT 的列清单单一事实源（§ORDER-ATTR 2026-12-15）。
+//
+// 为什么抽成常量：UpsertRealOrder（下单回填，19 列）与 ApplyOrderReportTx（回报补插，
+// 旧实现只有 15 列、缺 signal_* 四列）长期不对称，导致"盒侧回报补插的委托行查不到
+// 信号价/战法归因"。两处引用同一份列清单 + 同一份参数构造，从结构上消掉再次漂移的根因。
+// 顺序：基础 9 列 + VWAP/超时 6 列 + signal_* 4 列 = 19 列。
+const realOrderInsertColumns = `order_id, signal_id, code, side, status, price, qty, created_at, user_id,
+	market_vwap, vwap_source, vwap_as_of, signal_vwap_premium_pct, timeout_sec, intraday_t,
+	signal_price, signal_label, signal_kind, signal_price_source`
+
+// realOrderInsertPlaceholders 与 realOrderInsertColumns 一一对应的 19 个占位符。
+const realOrderInsertPlaceholders = `?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?`
+
+// realOrderInsertArgs 把 RealOrder 摊成与 realOrderInsertColumns 同序的 19 个参数。
+// 两条插入路径共用它，保证列与值永远对齐（改列只改一处）。
+func realOrderInsertArgs(o RealOrder) []interface{} {
+	return []interface{}{
+		o.OrderID, o.SignalID, o.Code, o.Side, o.Status, o.Price, o.Qty, o.CreatedAt, o.UserID,
+		o.MarketVWAP, o.VWAPSource, o.VWAPAsOf, o.SignalVWAPPremiumPct, o.TimeoutSec, b2i(o.IntradayT),
+		o.SignalPrice, o.SignalLabel, o.SignalKind, o.SignalPriceSource,
+	}
+}
+
 // UpsertRealOrder 写入/更新委托单；signal_id 冲突时返回已存在（幂等，不重复下单）。
 // 返回 (是否已存在, 错误)。English: upserts an order; a signal_id conflict means the order already
 // exists (idempotent — never double-sends). Returns (alreadyExisted, err).
 func (d *DB) UpsertRealOrder(o RealOrder) (bool, error) {
 	// §W2-10 租户列：委托行打归属账号（存量行为空串=遗留全局）
 	res, err := d.db.Exec(`INSERT OR IGNORE INTO orders
-		(order_id, signal_id, code, side, status, price, qty, created_at, user_id,
-		 market_vwap, vwap_source, vwap_as_of, signal_vwap_premium_pct, timeout_sec, intraday_t,
-		 signal_price, signal_label, signal_kind, signal_price_source)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.OrderID, o.SignalID, o.Code, o.Side, o.Status, o.Price, o.Qty, o.CreatedAt, o.UserID,
-		o.MarketVWAP, o.VWAPSource, o.VWAPAsOf, o.SignalVWAPPremiumPct, o.TimeoutSec, b2i(o.IntradayT),
-		o.SignalPrice, o.SignalLabel, o.SignalKind, o.SignalPriceSource)
+		(`+realOrderInsertColumns+`)
+		VALUES (`+realOrderInsertPlaceholders+`)`, realOrderInsertArgs(o)...)
 	if err != nil {
 		return false, err
 	}
@@ -2183,10 +2201,11 @@ func (d *DB) OrderSignalAttribution(orderID, userID string) (price float64, labe
 }
 
 // RealOrders 返回全部实盘委托单（倒序）。
+// §ORDER-ATTR（2026-12-15）：读取列统一收口到 realOrderSelectColumns（含 signal_* 四列），
+// 避免全量读面与按账号读面各缺一半字段。
 // （RealOrders returns all live orders, newest first.）
 func (d *DB) RealOrders() ([]RealOrder, error) {
-	rows, err := d.db.Query(`SELECT order_id, signal_id, code, side, status, price, qty, created_at,
-		COALESCE(user_id,'') FROM orders ORDER BY created_at DESC, order_id DESC`)
+	rows, err := d.db.Query(`SELECT ` + realOrderSelectColumns + ` FROM orders ORDER BY created_at DESC, order_id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -2194,9 +2213,14 @@ func (d *DB) RealOrders() ([]RealOrder, error) {
 	var out []RealOrder
 	for rows.Next() {
 		var o RealOrder
-		if err := rows.Scan(&o.OrderID, &o.SignalID, &o.Code, &o.Side, &o.Status, &o.Price, &o.Qty, &o.CreatedAt, &o.UserID); err != nil {
+		var it int
+		if err := rows.Scan(&o.OrderID, &o.SignalID, &o.Code, &o.Side, &o.Status, &o.Price, &o.Qty, &o.CreatedAt, &o.UserID, &o.TimeoutSec,
+			&o.MarketVWAP, &o.VWAPSource, &o.VWAPAsOf, &o.SignalVWAPPremiumPct, &it,
+			&o.CancelRequestedAt, &o.CancelSource, &o.CancelReason,
+			&o.SignalPrice, &o.SignalLabel, &o.SignalKind, &o.SignalPriceSource); err != nil {
 			return nil, err
 		}
+		o.IntradayT = it != 0
 		out = append(out, o)
 	}
 	return out, rows.Err()
@@ -2210,7 +2234,8 @@ const realOrderSelectColumns = `order_id, signal_id, code, side, status, price, 
 	COALESCE(user_id,''), COALESCE(timeout_sec,0),
 	COALESCE(market_vwap,0), COALESCE(vwap_source,''), COALESCE(vwap_as_of,''),
 	COALESCE(signal_vwap_premium_pct,0), COALESCE(intraday_t,0),
-	COALESCE(cancel_requested_at,''), COALESCE(cancel_source,''), COALESCE(cancel_reason,'')`
+	COALESCE(cancel_requested_at,''), COALESCE(cancel_source,''), COALESCE(cancel_reason,''),
+	COALESCE(signal_price,0), COALESCE(signal_label,''), COALESCE(signal_kind,''), COALESCE(signal_price_source,'')`
 
 // RealOrdersForUser 返回该账号的实盘委托列表（含 §C2-VWAP-READ 的四列 VWAP 读数），
 // 供对账页与成交质量分析；只读不改状态。
@@ -2233,7 +2258,8 @@ func (d *DB) RealOrdersForUser(userID string) ([]RealOrder, error) {
 		var it int
 		if err := rows.Scan(&o.OrderID, &o.SignalID, &o.Code, &o.Side, &o.Status, &o.Price, &o.Qty, &o.CreatedAt, &o.UserID, &o.TimeoutSec,
 			&o.MarketVWAP, &o.VWAPSource, &o.VWAPAsOf, &o.SignalVWAPPremiumPct, &it,
-			&o.CancelRequestedAt, &o.CancelSource, &o.CancelReason); err != nil {
+			&o.CancelRequestedAt, &o.CancelSource, &o.CancelReason,
+			&o.SignalPrice, &o.SignalLabel, &o.SignalKind, &o.SignalPriceSource); err != nil {
 			return nil, err
 		}
 		// §DYN-T 读侧必须把 0/1 还原成布尔，漏接会让 T 腿被当战略单计入目标仓位（由全字段回读锁兜）。
@@ -2558,6 +2584,39 @@ const (
 	OrderReportIgnored  = "ignored"  // 乱序/重放/回退或唯一键冲突，未写任何数据（no-op）
 )
 
+// mergeOrderReportSignal 合并委托状态回报携带的 signal_* 四列（§ORDER-ATTR 2026-12-15）。
+//
+// 规则（与方案 §3.3-2 一致）：
+//   - 价格/来源不降级：来值 SignalPrice>0 且（现值 signal_price<=0 或来值来源秩严格高于
+//     现值来源秩）时才覆盖 signal_price + signal_price_source；同秩/低秩保持现值
+//     （例：云端下单行已有 signal 来源，盒侧回报的 exact 不得覆盖它）。
+//     来值 SignalPrice<=0 时不动价格/来源（Controller 四个调用方传零值，天然无影响）。
+//   - 标签/腿身份只补空：signal_label / signal_kind 仅在现值为空且来值非空时写入，
+//     绝不覆盖已有值。
+//
+// 返回合并后的四字段与是否发生变化；未变化时调用方不执行 UPDATE。
+func mergeOrderReportSignal(curPrice float64, curLabel, curKind, curSource string, in RealOrder) (float64, string, string, string, bool) {
+	price, label, kind, source := curPrice, curLabel, curKind, curSource
+	if in.SignalPrice > 0 {
+		inSource := in.SignalPriceSource
+		if inSource == "" {
+			// 有价无来源时按最保守的 missing 档处理（不伪造更高可信度）。
+			inSource = SignalPriceMissing
+		}
+		if curPrice <= 0 || signalPriceSourceRank(inSource) > signalPriceSourceRank(curSource) {
+			price, source = in.SignalPrice, inSource
+		}
+	}
+	if curLabel == "" && in.SignalLabel != "" {
+		label = in.SignalLabel
+	}
+	if curKind == "" && in.SignalKind != "" {
+		kind = in.SignalKind
+	}
+	changed := price != curPrice || label != curLabel || kind != curKind || source != curSource
+	return price, label, kind, source, changed
+}
+
 // ApplyOrderReportTx §A4（20260918 全栈审计批）委托状态回报的单事务原子落库：
 // 把旧 server/qmt.go "case order" 路径的两步独立写——AdvanceRealOrderStatus（按 signal_id
 // 单调推进）→ 未命中再 UpsertRealOrder（补插）——合并为一个事务内的 SELECT+UPDATE/INSERT。
@@ -2581,13 +2640,21 @@ func (d *DB) ApplyOrderReportTx(o RealOrder) (string, error) {
 	}
 	defer tx.Rollback()
 
-	// 先按 user_id 作用域读出本地状态：空账号只匹配遗留的全局行，
-	// 拿到 cur 才能在下面做「只升不降」的秩比较。
+	// 先按 user_id 作用域读出本地状态与既有 signal_* 四列：空账号只匹配遗留的全局行，
+	// 拿到 cur 才能在下面做「只升不降」的秩比较；signal_* 用于 §ORDER-ATTR 的带守卫合并。
 	var cur string
+	var curPrice float64
+	var curLabel, curKind, curSource string
 	if o.UserID == "" {
-		err = tx.QueryRow(`SELECT status FROM orders WHERE signal_id=? AND user_id=''`, o.SignalID).Scan(&cur)
+		err = tx.QueryRow(`SELECT status, COALESCE(signal_price,0), COALESCE(signal_label,''),
+			COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
+			FROM orders WHERE signal_id=? AND user_id=''`, o.SignalID).Scan(
+			&cur, &curPrice, &curLabel, &curKind, &curSource)
 	} else {
-		err = tx.QueryRow(`SELECT status FROM orders WHERE signal_id=? AND user_id=?`, o.SignalID, o.UserID).Scan(&cur)
+		err = tx.QueryRow(`SELECT status, COALESCE(signal_price,0), COALESCE(signal_label,''),
+			COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
+			FROM orders WHERE signal_id=? AND user_id=?`, o.SignalID, o.UserID).Scan(
+			&cur, &curPrice, &curLabel, &curKind, &curSource)
 	}
 	switch err {
 	case nil:
@@ -2653,18 +2720,32 @@ func (d *DB) ApplyOrderReportTx(o RealOrder) (string, error) {
 				_, _ = tx.Exec(`UPDATE orders SET cancel_reason=? WHERE signal_id=? AND user_id=?`, o.Reason, o.SignalID, o.UserID)
 			}
 		}
+		// §ORDER-ATTR（2026-12-15）：状态回报携带的 signal_* 按守卫规则合并写回——
+		// 价格/来源不降级（来源秩严格更高才覆盖），标签/腿身份只补空、绝不覆盖已有值。
+		// Controller 四个调用方传的都是零值 ⇒ 天然不改任何 signal 列；状态秩守卫与幂等键不动。
+		if nPrice, nLabel, nKind, nSource, changed := mergeOrderReportSignal(curPrice, curLabel, curKind, curSource, o); changed {
+			if o.UserID == "" {
+				_, err = tx.Exec(`UPDATE orders SET signal_price=?, signal_label=?, signal_kind=?, signal_price_source=?
+					WHERE signal_id=? AND user_id=''`, nPrice, nLabel, nKind, nSource, o.SignalID)
+			} else {
+				_, err = tx.Exec(`UPDATE orders SET signal_price=?, signal_label=?, signal_kind=?, signal_price_source=?
+					WHERE signal_id=? AND user_id=?`, nPrice, nLabel, nKind, nSource, o.SignalID, o.UserID)
+			}
+			if err != nil {
+				return "", err
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return "", err
 		}
 		return OrderReportAdvanced, nil
 	case sql.ErrNoRows:
 		// 本地无此单（网侧重放/回报先于下单回填到达）：补插完整委托行。
+		// §ORDER-ATTR（2026-12-15）：列清单与 UpsertRealOrder 共用 realOrderInsertColumns（19 列，
+		// 含 signal_* 四列），不再出现"下单回填有、回报补插没有"的不对称。
 		res, err := tx.Exec(`INSERT OR IGNORE INTO orders
-			(order_id, signal_id, code, side, status, price, qty, created_at, user_id,
-			 market_vwap, vwap_source, vwap_as_of, signal_vwap_premium_pct, timeout_sec, intraday_t)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			o.OrderID, o.SignalID, o.Code, o.Side, o.Status, o.Price, o.Qty, o.CreatedAt, o.UserID,
-			o.MarketVWAP, o.VWAPSource, o.VWAPAsOf, o.SignalVWAPPremiumPct, o.TimeoutSec, b2i(o.IntradayT))
+			(`+realOrderInsertColumns+`)
+			VALUES (`+realOrderInsertPlaceholders+`)`, realOrderInsertArgs(o)...)
 		if err != nil {
 			return "", err
 		}

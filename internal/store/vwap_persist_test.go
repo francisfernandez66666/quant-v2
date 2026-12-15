@@ -77,6 +77,10 @@ func TestRealOrderReadRoundTripAllFields(t *testing.T) {
 		Price: 12.34, Qty: 300, CreatedAt: "2026-10-26 09:31:00", UserID: "u_round",
 		MarketVWAP: 11.99, VWAPSource: "quote", VWAPAsOf: "2026-10-26T09:31:00+08:00",
 		SignalVWAPPremiumPct: (12.34 - 11.99) / 11.99 * 100, TimeoutSec: 120,
+		// §ORDER-ATTR（2026-12-15）：四枚 signal_* 字段必须一并回读——此前读面漏 SELECT/Scan，
+		// 写进去了也查不到（本用例是"新增字段漏接读侧"的通用反例锁）。
+		SignalPrice: 12.01, SignalLabel: "龙头·买入",
+		SignalKind: SignalKindBuyStrategy, SignalPriceSource: SignalPriceExact,
 	}
 	if _, err := db.UpsertRealOrder(want); err != nil {
 		t.Fatalf("UpsertRealOrder: %v", err)
@@ -98,6 +102,10 @@ func TestRealOrderReadRoundTripAllFields(t *testing.T) {
 		got.VWAPSource != want.VWAPSource || got.VWAPAsOf != want.VWAPAsOf ||
 		math.Abs(got.SignalVWAPPremiumPct-want.SignalVWAPPremiumPct) > 1e-9 {
 		t.Fatalf("订单 VWAP 字段回读不一致:\nwant=%+v\ngot =%+v", want, got)
+	}
+	if got.SignalPrice != want.SignalPrice || got.SignalLabel != want.SignalLabel ||
+		got.SignalKind != want.SignalKind || got.SignalPriceSource != want.SignalPriceSource {
+		t.Fatalf("订单 signal_* 字段回读不一致:\nwant=%+v\ngot =%+v", want, got)
 	}
 }
 

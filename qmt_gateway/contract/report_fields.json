@@ -51,6 +51,7 @@
       "price",
       "qty",
       "signal_id",
+      "signal_price",
       "reason",
       "at",
       "created_at"
@@ -275,6 +276,7 @@
       "remark",
       "side",
       "signal_id",
+      "signal_price",
       "status",
       "type",
       "user_id"

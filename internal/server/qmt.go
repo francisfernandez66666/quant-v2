@@ -1344,11 +1344,27 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 				log.Printf("[trading] §REPORT-STAMP 委托号跨日复用：%s 已属 %s，今日行改用键 %s(code=%s status=%s)",
 					ev.OrderID, prevDay, orderKey, ev.Code, ev.Status)
 			}
+			// §ORDER-ATTR（2026-12-15）：委托行补齐 signal_* 四列——与成交腿同口径：
+			//   - 信号价来自载体备注反解（ev.SignalPrice，>0 来源记 exact，否则 missing）；
+			//   - 战法归因从 ev.Remark 反解（D-3=3a 只存反解结果，不加 signal_remark 列）；
+			//   - **绝不改 signal_id**：委托行的 signal_id 必须继续是 ext:<日>:<单号> 占位键
+			//     （orders 有 UNIQUE(user_id, signal_id)，抢占用业务键会让后续状态回报串行）。
+			orderSignalPrice := ev.SignalPrice
+			orderPriceSource := store.SignalPriceMissing
+			if orderSignalPrice > 0 {
+				orderPriceSource = store.SignalPriceExact
+			}
+			orderLabel, orderKind := orderReportSignalAttribution(ev.Remark, orderSide)
 			action, err := db.ApplyOrderReportTx(store.RealOrder{
 				OrderID: orderKey, SignalID: orderSignalID, Code: ev.Code,
 				Side: orderSide, Status: ev.Status, Price: ev.Price, Qty: ev.Qty,
 				CreatedAt: created,
 				UserID:    uid, // §W2-10 委托行打归属账号
+				// §ORDER-ATTR：四枚信号归因列（此前字面量只有 9 字段，回报补插永远查不到战法名）
+				SignalPrice:       orderSignalPrice,
+				SignalLabel:       orderLabel,
+				SignalKind:        orderKind,
+				SignalPriceSource: orderPriceSource,
 			})
 			if err != nil {
 				// §M4：状态腿落库失败绝不再吞错回 ok——500 让网关 outbox 重推（成交腿同口径）。
@@ -2896,6 +2912,45 @@ var carrierSignalCodes = map[string]string{
 	// t_signal_codes 同源）。不登记的话，载体自闭环的 T 成交反解不出腿类，台账全落 manual。
 	// 值刻意用**中文腿名**而不是战法名：做 T 不是战法，战法归属看底仓（见持仓页拼装）。
 	"TB": "做T买入腿", "TS": "做T卖出腿", "XB": "做T卖出腿", "XS": "做T买入腿", "TC": "做T收盘清",
+}
+
+// orderReportSignalAttribution 委托回报的战法归因（§ORDER-ATTR 2026-12-15）。
+//
+// 与成交分支共用同一组反解函数（carrierRemarkShortCode / carrierTShortDir /
+// carrierRemarkStrategy / fillSignalLabel），但**只做归因、不改 signal_id**。
+// 规则：
+//   - 备注为空 / 短码认不出 ⇒ 返回空（不猜）；
+//   - T 腿短码（TB/TS/TC/XB/XS）：按委托方向归 t_buy（买入）/ t_sell（卖出），标签只留腿名；
+//   - 战法短码：仅买入方向归 buy_strategy，标签为「战法中文名·买入」；
+//   - 卖出腿不在此处归因（与成交腿既有取舍一致，退出归因仍由成交回报补齐）。
+//
+// English: §ORDER-ATTR — order-report strategy attribution reusing the fill-leg helpers;
+// attribution only, never rewrites the order's placeholder signal_id.
+func orderReportSignalAttribution(remark, orderSide string) (label, kind string) {
+	text := strings.TrimSpace(remark)
+	if text == "" {
+		return "", ""
+	}
+	short := carrierRemarkShortCode(text)
+	if short == "" {
+		return "", ""
+	}
+	if _, ok := carrierTShortDir(short); ok {
+		switch orderSide {
+		case "买入":
+			kind = store.SignalKindTBuy
+		case "卖出":
+			kind = store.SignalKindTSell
+		default:
+			return "", ""
+		}
+		return fillSignalLabel("", store.SignalLegName(kind)), kind
+	}
+	if strat := carrierRemarkStrategy(text); strat != "" && orderSide == "买入" {
+		kind = store.SignalKindBuyStrategy
+		return fillSignalLabel(strat, store.SignalLegName(kind)), kind
+	}
+	return "", ""
 }
 
 // carrierRemarkStrategy 从委托备注反解战法名：`v24-FC600519` → factor_composite。

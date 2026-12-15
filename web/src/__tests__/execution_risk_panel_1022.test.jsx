@@ -78,4 +78,21 @@ describe('§C1/C2/C3/C5/C6/B7 执行层面板', () => {
     expect(body.risk_gate.limit_up_block_buy).toBe(true)
     expect(body.risk_gate.stale_quote_ms).toBe(30000)
   })
+
+  // §VWAP-PULLBACK-REMOTE D-2（2026-12-15）：后端未下发软回踩字段时，前端缺省必须按
+  // 0.6 / 1.0 回显并随保存提交（与 Go 出厂值、盒侧静态参数同值，防两侧各写一份）。
+  it('软回踩字段缺失时缺省 0.6 / 让价上限 1.0', async () => {
+    mocks.fetchQMTConfig.mockResolvedValueOnce({
+      mode: 'auto',
+      auto_sell: true,
+      risk_gate: {},
+    })
+    render(<ExecutionRiskPanel />)
+    await waitFor(() => expect(screen.getByText('执行层风控与执行质量')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '保存执行层配置' }))
+    await waitFor(() => expect(mocks.updateQMTConfig).toHaveBeenCalledTimes(1))
+    const body = mocks.updateQMTConfig.mock.calls[0][0]
+    expect(body.entry_pullback_pct).toBe(0.6)
+    expect(body.entry_pullback_max_gap_pct).toBe(1)
+  })
 })

@@ -669,11 +669,12 @@ func TestM8PeakResetsWhenFlat(t *testing.T) {
 // TestVWAPPlanCOrderPrice §C2 方案 C（2026-10-26 实盘第二条 bug 的修复锁）三件事：
 //
 //	① 委托价＝现价 + 1 个最小变动价位，并按 0.01 取整（不再出现 `VWAP×0.97` 那种长小数）；
-//	② `entry_pullback_pct` 即便仍配着正值，也**不得**改变报价（软回踩退役，回滚靠配置不靠代码）；
+//	② 软回踩只在 pct>0 且连续竞价时段生效，并受 `entry_pullback_max_gap_pct` 让价上限夹住；
 //	③ VWAP 硬闸改按**委托价**判定：现价已高出 VWAP 阈值时不追高，留痕口径同步是委托价。
 //
-// English: plan-C locks — order price is current price plus one tick rounded to 0.01, the retired
-// pullback knob can no longer move the quote, and the VWAP ceiling is judged on the order price.
+// English: plan-C locks — order price is current price plus one tick rounded to 0.01, the pullback
+// knob only applies when pct > 0 in continuous trading and is capped by the max-gap floor, and
+// the VWAP ceiling is judged on the order price.
 func TestVWAPPlanCOrderPrice(t *testing.T) {
 	t.Run("回踩生效但被让价上限夹住", func(t *testing.T) {
 		old := isContinuousTrade
