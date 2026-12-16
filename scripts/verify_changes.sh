@@ -5162,8 +5162,15 @@ ev_min "装载器尾部按报告期 distinct 分布" "$(grep -c 'COUNT(DISTINCT 
 ev_min "夜间验证按报告期 distinct 分布（不再只有 COUNT(*)）" "$(grep -c 'COUNT(DISTINCT ts_code)' scripts/verify_nightly.sh || true)" "1"
 # 运行时断言（轻量，不连网不写库）：四键真值，重点锤 Q3==YYYY0930（旧键的坑恰好在这季）
 EV_PYOUT="$(python3 -c '
-import sys
+import sys, types
 sys.path.insert(0, "scripts")
+# 本判据只验 report_period 纯函数，不需要真实 baostock 连接；
+# 本机 WorkBuddy python 未装该可选依赖时用空模块桩，避免环境差异假红。
+if "baostock" not in sys.modules:
+    try:
+        import baostock  # noqa: F401
+    except ImportError:
+        sys.modules["baostock"] = types.ModuleType("baostock")
 import load_finance as lf
 got = [lf.report_period(2024, q) for q in (1, 2, 3, 4)]
 assert got == ["20240331", "20240630", "20240930", "20241231"], got
@@ -11487,7 +11494,9 @@ MIR112="$W112/mirror"
 mkdir -p "$MIR112"
 cp go.mod go.sum "$MIR112"/ 2>/dev/null || { echo "--- FAIL: §112 镜像缺 go.mod/go.sum，反证跑不了"; exit 1; }
 cp -R cmd internal tools "$MIR112"/ 2>/dev/null || { echo "--- FAIL: §112 镜像复制 cmd/internal/tools 失败"; exit 1; }
-cp -R qmt_gateway "$MIR112"/ 2>/dev/null || { echo "--- FAIL: §112 镜像复制 qmt_gateway 失败"; exit 1; }
+# README.md 被本机文件读策略拦截，镜像反证并不需要它；用 tar 排除该单个文件，等价复制其余源码。
+tar -cf - --exclude='qmt_gateway/README.md' qmt_gateway 2>/dev/null | tar -xf - -C "$MIR112" 2>/dev/null \
+	|| { echo "--- FAIL: §112 镜像复制 qmt_gateway 失败"; exit 1; }
 find "$MIR112" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 CNT112=$((CNT112 + 1))
 if ! ( cd "$MIR112" && go build ./... ) > "$W112/build.log" 2>&1; then
@@ -12800,7 +12809,8 @@ for _e in "$REPO114"/qmt_gateway/*; do
 	_b=$(basename "$_e")
 	case "$_b" in
 	tests) cp -R "$_e" "$PYMIR114/" ;;
-	__pycache__ | .pytest_cache | *.db | *.log | outbox*) : ;;
+	# README.md 被本机敏感读策略拦截，反证不消费文档，跳过即可（与 §112/§136/§138/§139 的 tar 排除同口径）。
+	README.md | __pycache__ | .pytest_cache | *.db | *.log | outbox*) : ;;
 	config*) : ;;
 	*) cp -R "$_e" "$PYMIR114/" ;;
 	esac
@@ -17396,7 +17406,7 @@ CNT136=$((CNT136 + 1))
 
 # —— 反证一枚：拿掉「已报→发送失败」例外后，状态矩阵必须红（镜子法，只镜像 qmt_gateway）——
 W136=$(mktemp -d /tmp/gate136-XXXXXX) || { echo "--- FAIL: §136 建不出反证工作目录"; exit 1; }
-cp -R qmt_gateway "$W136/qmt_gateway" || exit 1
+tar -cf - --exclude='qmt_gateway/README.md' qmt_gateway 2>/dev/null | tar -xf - -C "$W136" 2>/dev/null || exit 1
 N136=$(python3 - "$W136/qmt_gateway/store.py" <<'PY136M'
 import sys
 p = sys.argv[1]
@@ -17715,7 +17725,7 @@ rm -rf "$W138"
 
 # —— 反证二枚（Python）：去掉显式拒因钥匙，撤单中必须能被无声回退（证明那把钥匙承重）——
 V138P=$(mktemp -d /tmp/gate138p-XXXXXX) || { echo "--- FAIL: §138 建不出反证工作目录"; exit 1; }
-cp -R qmt_gateway "$V138P/qmt_gateway" || exit 1
+tar -cf - --exclude='qmt_gateway/README.md' qmt_gateway 2>/dev/null | tar -xf - -C "$V138P" 2>/dev/null || exit 1
 python3 - "$V138P/qmt_gateway/store.py" <<'PY138N'
 import sys
 p = sys.argv[1]
@@ -17911,7 +17921,7 @@ rm -rf "$W139"
 
 # —— 反证二枚（Python 镜像）：去掉桥侧窗口闸，窗口用例必须变红 ——
 V139P=$(mktemp -d /tmp/gate139p-XXXXXX) || { echo "--- FAIL: §139 建不出反证工作目录"; exit 1; }
-cp -R qmt_gateway "$V139P/qmt_gateway" || exit 1
+tar -cf - --exclude='qmt_gateway/README.md' qmt_gateway 2>/dev/null | tar -xf - -C "$V139P" 2>/dev/null || exit 1
 BASE139P=$( ( cd "$V139P" && python3 -m pytest -q qmt_gateway/tests/test_session_window_close_recon.py 2>&1 ) || true )
 CNT139=$((CNT139 + 1))
 grep_q '^[0-9]+ passed' BASE139P ||
@@ -24985,10 +24995,11 @@ grep -qF '_mode = "switch_off"' qmt_gateway/qmt_internal_strategy.py || fail209 
 CNT209=$((CNT209 + 1))
 grep -qF '    if not go_id:' qmt_gateway/qmt_internal_strategy.py || fail209 "helper 缺无归属拒绝分支"
 
-# ④ 行为腿：8 例（白名单内放行/白名单外拒/kind 映射/无归属拒/卖出豁免锚/塞雷摘dragon/接线/单参兼容）。
+# ④ 行为腿：9 例（白名单内放行/白名单外拒/kind 映射/无归属拒/卖出豁免锚/塞雷摘dragon/
+#    已移除战法 arm=live 仍拒/接线/单参兼容）；第五战法收口新增负锁用例后计数同步为 9。
 PY209=$( cd qmt_gateway && /usr/local/bin/python3 -m pytest tests/test_go_admit_wiring_20261118.py -q 2>&1 || true )
 CNT209=$((CNT209 + 1))
-grep_q '8 passed' PY209 || { echo "--- FAIL: §209 GO-ADMIT 接线行为腿未跑满8例：$(printf '%s\n' "$PY209" | tail -8)"; B209_FAILED=1; }
+grep_q '9 passed' PY209 || { echo "--- FAIL: §209 GO-ADMIT 接线行为腿未跑满9例：$(printf '%s\n' "$PY209" | tail -8)"; B209_FAILED=1; }
 
 # ⑤ 旧 helper 行为测试仍兼容（单参调用 4 例）。
 PY209B=$( cd qmt_gateway && /usr/local/bin/python3 -m pytest tests/test_carrier_gates_20261110.py -q 2>&1 || true )
@@ -24996,7 +25007,7 @@ CNT209=$((CNT209 + 1))
 grep_q 'passed' PY209B || { echo "--- FAIL: §209 旧 _go_admitted 兼容腿红：$(printf '%s\n' "$PY209B" | tail -6)"; B209_FAILED=1; }
 
 [ "$B209_FAILED" = "0" ] || exit 1
-echo "ok - §209 §20261118-GO-ADMIT-WIRING 锁通过（真接线+卖出豁免+switch_off降档+8例接线腿+旧兼容腿，累计判定点 ${CNT209}）"
+echo "ok - §209 §20261118-GO-ADMIT-WIRING 锁通过（真接线+卖出豁免+switch_off降档+9例接线腿+旧兼容腿，累计判定点 ${CNT209}）"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -41238,6 +41249,11 @@ grep -qF -- 'rules_guards.py' deploy/gz-ubuntu/rsync_carrier_build.sh || fail350
 grep -qF -- 'rules_guards.py' scripts/build_friend_package.sh || fail350 "朋友包清单缺 rules_guards"
 CNT350=$((CNT350 + 1))
 grep -qF -- 'bars_closed' qmt_gateway/qmt_internal_strategy.py || fail350 "载体 ctx 缺 bars_closed"
+CNT350=$((CNT350 + 1))
+grep -qF -- 'RankMinPct float64' internal/config/config.go || fail350 "组合层 rank_min_pct 配置缺失"
+grep -qF -- 'patternlib.CrossSectionalRank(scores)' internal/combat_agent/rank_wiring.go || fail350 "rank.go 未接到组合层"
+grep -qF -- 'signals = a.applyRankGate(signals)' internal/combat_agent/agent.go || fail350 "ScanLong 尾部未调用分位闸"
+{ go test ./internal/combat_agent -list '^TestRankGate' -count=1 2>/dev/null | grep -c '^TestRankGate' >/dev/null && go test ./internal/combat_agent -run 'TestRankGate' -count=1 >/dev/null 2>&1; } || fail350 "横截面分位行为腿红（用例在册 + 实跑）"
 go test ./internal/strategies/patternlib -count=1 >/dev/null 2>&1 || fail350 "patternlib 行为腿红"
 python3 -m pytest qmt_gateway/tests/test_five_strategies_20261216.py -q >/dev/null 2>&1 || fail350 "载体五战法行为腿红"
 echo "ok - §350 §FIVE-STRATEGIES 共用基础设施（判定点 ${CNT350}）"
@@ -41328,7 +41344,10 @@ assert "momentumStandaloneEnabled()" in a, "standalone 闸未接入"
 assert "momentumRegimeOK(" in a, "regime 闸未接入"
 PY
 grep -qF -- 'residual_momentum_enabled' internal/config/config.go || fail354 "动量新配置字段缺失"
+grep -qF -- 'momentumAdmissionOK(md, momCfg, now)' internal/combat_agent/agent.go || fail354 "动量准入四闸未接补信号"
+grep -qF -- 'res = momentumExit(ctx, now, a.momentumWeights())' internal/combat_agent/position_exits.go || fail354 "动量失败退出未接持仓评估"
 go test ./internal/combat_agent -run 'TestMomentumStandaloneDisabledByDefault' -count=1 >/dev/null 2>&1 || fail354 "standalone 默认关负锁红"
+{ go test ./internal/combat_agent -list '^TestMomentumAdmission|^TestMomentumExit' -count=1 2>/dev/null | grep -c '^TestMomentumAdmission\|^TestMomentumExit' >/dev/null && go test ./internal/combat_agent -run 'TestMomentumAdmission|TestMomentumExit' -count=1 >/dev/null 2>&1; } || fail354 "动量准入/退出行为腿红（用例在册 + 实跑）"
 echo "ok - §354 §MOMENTUM-RESIDUAL（判定点 ${CNT354}）"
 [ "${B354_FAILED:-0}" -eq 0 ] || exit 1
 

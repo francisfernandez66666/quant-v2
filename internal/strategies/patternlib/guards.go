@@ -15,14 +15,14 @@ import (
 // 0 / 负值 = 该闸关闭（不是"阈值等于 0"）。派生到载体 params 的 *_pct 键是百分点，
 // 由 rules_ladder 侧除以 100 后再进同名守卫，确保两侧口径同源。
 type GuardConfig struct {
-	OverheatMaxGainPct  float64 // 0=off，20 日涨幅上限（比例）
-	ChaseMaxGapPct      float64 // 0=off，入场价距信号价上限（比例）
-	FailExitDays        int     // 0=off，时间止损（交易日近似：自然日）
-	FailExitDrawdownPct float64 // 0=off，从阶段高点回撤止损（比例）
-	MinAmount           float64 // 0=off，日成交额下限（元）
-	MaxConsecutiveBoards int    // 0=off，连板上限
-	OverheatAtrMult     float64 // 0=off，距 MA20 的 ATR 倍数上限
-	OverheatWarnPct     float64 // 0=off，排序惩罚起点（比例）
+	OverheatMaxGainPct   float64 // 0=off，20 日涨幅上限（比例）
+	ChaseMaxGapPct       float64 // 0=off，入场价距信号价上限（比例）
+	FailExitDays         int     // 0=off，时间止损（交易日近似：自然日）
+	FailExitDrawdownPct  float64 // 0=off，从阶段高点回撤止损（比例）
+	MinAmount            float64 // 0=off，日成交额下限（元）
+	MaxConsecutiveBoards int     // 0=off，连板上限
+	OverheatAtrMult      float64 // 0=off，距 MA20 的 ATR 倍数上限
+	OverheatWarnPct      float64 // 0=off，排序惩罚起点（比例）
 }
 
 // Entry 失败退出所需的入场上下文（与 strategy.ExitContext 解耦，便于纯函数测试）。

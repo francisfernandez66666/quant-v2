@@ -78,6 +78,7 @@ const (
 	exitStrategyDoubleBump                       // 双响炮
 	exitStrategyNShape                           // N 形超短
 	exitStrategyDragonReturn                     // 龙回头(中线)
+	exitStrategyMomentum                         // 动量（standalone 打开才发信号；默认走通用兜底）
 )
 
 // classifyExitStrategy 把持仓记录的 Strategy 字符串归一化为退出引擎枚举。
@@ -94,6 +95,8 @@ func classifyExitStrategy(s string) exitStrategy {
 		return exitStrategyNShape
 	case "dragon_return", "dragonreturn", "龙回头", "回":
 		return exitStrategyDragonReturn
+	case "momentum", "动量":
+		return exitStrategyMomentum
 	}
 	return exitStrategyGeneric
 }
@@ -310,6 +313,47 @@ func genericTrailingExitWith(ctx *strategy.ExitContext, now time.Time, trailPct 
 	return nil
 }
 
+// momentumMA10 返回日K末 10 根收盘均线；不足 10 根返回 0（弃权，不误拦）。
+func momentumMA10(kl []strategy.KLine) float64 {
+	if len(kl) < 10 {
+		return 0
+	}
+	sum := 0.0
+	for i := len(kl) - 10; i < len(kl); i++ {
+		sum += kl[i].Close
+	}
+	return sum / 10
+}
+
+// momentumExit §4.5.5 动量失败退出：分数回落减半 / 跌破 MA10 清仓 / 时间止损。
+// 三条判据各自 0=off；全部关闭时返回 nil（与旧通用兜底之外的新增行为仅在打开时生效）。
+func momentumExit(ctx *strategy.ExitContext, now time.Time, w config.MomentumConfig) *strategy.ExitResult {
+	if ctx == nil {
+		return nil
+	}
+	// 全关时整条动量退出腿不进（含 MA10 判据），保证关闭态与今天逐字节一致。
+	if w.ExitScoreDrop <= 0 && w.FailExitDays <= 0 {
+		return nil
+	}
+	if w.ExitScoreDrop > 0 {
+		if score := ctx.EntryMeta["momentum_score"]; score > 0 && score < w.ExitScoreDrop {
+			return &strategy.ExitResult{Reason: "动量分回落减仓", Priority: strategy.P2}
+		}
+	}
+	if ma10 := momentumMA10(ctx.DailyK); ma10 > 0 && ctx.CurPrice > 0 && ctx.CurPrice < ma10 {
+		return &strategy.ExitResult{Reason: "动量跌破MA10", Priority: strategy.P1}
+	}
+	if w.FailExitDays > 0 && ctx.EntryAt != "" && !now.IsZero() {
+		if entry, err := time.Parse("2006-01-02", ctx.EntryAt); err == nil {
+			deadline := data.AddTradingDays(entry.Format("20060102"), w.FailExitDays)
+			if deadline != "" && data.TradingDayDate(now) >= deadline {
+				return &strategy.ExitResult{Reason: "动量时间止损", Priority: strategy.P3}
+			}
+		}
+	}
+	return nil
+}
+
 // CheckPositionsExits 对全部持仓逐只运行对应战法的退出引擎，返回退出告警信号。
 // 与 CheckPositionAlerts（按预设百分比止盈/止损）互补：覆盖移动止盈、分批止盈、尾盘强平、
 // 破位、量能派发、形态失败、超期等战法级卖点。仅提醒、不自动执行。
@@ -362,6 +406,8 @@ func (a *Agent) CheckPositionsExits(rpt *report.Report, quotes map[string]*data.
 			res = n_shape.CheckExit(ctx, &nsCfg)
 		case exitStrategyDragonReturn:
 			res = dragon_return.CheckExit(ctx, &drCfg)
+		case exitStrategyMomentum:
+			res = momentumExit(ctx, now, a.momentumWeights())
 		default:
 			// §P2-d 实盘接线：因子/形态战法持仓优先用规则级出场覆盖（扫参审批后热生效）
 			if ov := ruleExitParamsFor(pos.Strategy); ov != nil {

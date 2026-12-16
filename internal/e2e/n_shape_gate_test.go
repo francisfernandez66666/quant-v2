@@ -39,9 +39,11 @@ func evaluate(in gateInput) *n_shape.ScoreResult {
 		AClose: 100.0,
 	}
 
-	// D4b 量能放大需 当日量 > 20日均量×1.5（按 9:35 时间进度=0.1 折算）。
+	// D4b 量能放大需当日量 > 20日均量×1.5（9:35 时间进度 0.1）。
+	// §4.2.2 单位修正后 AvgDailyVol 是股、CumVol 是手，夹具同步换算成手，
+	// 否则 20000 手会被当成 200 倍量比触发 nsVolOverScore，D2b 少 5 分。
 	const avgVol = 100000.0
-	cumVol := avgVol * 1.0 * 0.1 * in.volRatio
+	cumVol := (avgVol / 100.0) * 0.1 * in.volRatio
 
 	// D2c 超额：个股涨幅 = 基准涨幅 + excessChg
 	bench := 0.0

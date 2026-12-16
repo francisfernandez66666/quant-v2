@@ -54,6 +54,58 @@ func MomentumScore(md *strategy_engine.StockMarketData, w config.MomentumConfig,
 	return math.Round(s)
 }
 
+// momentumRatioPct 把比例口径（0.07=7%）与百分点口径（7=7%）归一为百分点，
+// 与 §10 的 JSON 比例约定一致；0/负值保持 0（=关闸）。
+func momentumRatioPct(v float64) float64 {
+	if v > 0 && v < 1 {
+		return v * 100
+	}
+	if v <= 0 {
+		return 0
+	}
+	return v
+}
+
+// momentumVolumeRatioNow 当日量 / 剔除今日的 20 日均量（盘中按已流逝交易分钟归一）。
+func momentumVolumeRatioNow(md *strategy_engine.StockMarketData, now time.Time) float64 {
+	if md == nil || md.Quote == nil || len(md.KLines) == 0 {
+		return 0
+	}
+	kl := md.KLines
+	avgV := avgVol(kl[:len(kl)-1], 20)
+	if avgV <= 0 {
+		return 0
+	}
+	return IntradayVolumeRatio(now, md.Quote.Volume, avgV)
+}
+
+// momentumAdmissionOK §4.5.3 动量准入四闸：成交额、当日涨幅、量比、追高。
+// 全部默认 0=off；关闭时与今天逐字节一致。涨幅/追高按 JSON 比例口径（0.07=7%）。
+func momentumAdmissionOK(md *strategy_engine.StockMarketData, w config.MomentumConfig, now time.Time) bool {
+	if md == nil {
+		return false
+	}
+	if w.MinAmount > 0 && (md.Quote == nil || md.Quote.Amount < w.MinAmount) {
+		return false
+	}
+	if pct := momentumRatioPct(w.MaxIntradayGainPct); pct > 0 && md.ChangePct > pct {
+		return false
+	}
+	if w.MinVolRatio > 0 && momentumVolumeRatioNow(md, now) < w.MinVolRatio {
+		return false
+	}
+	if pct := momentumRatioPct(w.ChaseMaxGapPct); pct > 0 && md.Quote != nil {
+		base := md.Quote.PrevClose
+		if base <= 0 {
+			base = md.Quote.Close
+		}
+		if base > 0 && md.Price > 0 && (md.Price-base)/base*100 > pct {
+			return false
+		}
+	}
+	return true
+}
+
 // residualMomentumScore 残差/时序/换手 z 综合动量分（0~100，§4.5.3）。
 // 残差动量 = 跳过最近 skip_recent_days 的窗口累计收益 / 日收益波动（信息比）；
 // 时序动量 = Close[-1]/Close[-window]-1；换手 z 用成交量对 20 日均量的 z 近似。

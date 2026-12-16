@@ -82,6 +82,7 @@ func (n *NShapeStrategy) strategyCfg() config.NShapeConfig {
 	return n.cfg.GetStrategyConfigFor("").NShape
 }
 
+// Evaluate 保留旧接口占位（真实判据走 EvaluateWave + LeftSideScorer，见 §4.2 五战法优化）。
 func (n *NShapeStrategy) Evaluate(code string, data interface{}) (*strategy.Evaluation, error) {
 	return &strategy.Evaluation{Pass: false, Level: "stub", Confidence: 0}, nil
 }

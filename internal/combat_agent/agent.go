@@ -874,6 +874,8 @@ func (a *Agent) ScanLong(input ScanInput) []Signal {
 	// 对最终信号批量附加盘口因子（买卖压力/封单量，供战法与前端使用）
 	// English: attach order-book factors (bid/ask pressure & seal volume) to final signals.
 	a.attachDepthFactors(signals)
+	// §3.3 组合层横截面分位：当日池统一只算一次；rank_min_pct=0 时零行为变更。
+	signals = a.applyRankGate(signals)
 	log.Printf("[combat_agent] ScanLong: %d 板块 %d 个股 → %d 做多信号", len(input.Sectors), len(input.IndividualStocks), len(signals))
 	return signals
 }
@@ -976,8 +978,11 @@ func (a *Agent) evalAll(input *ScanInput, runners []StrategyRunner, code string,
 	// 提前到循环前算出，供"动量提升才提醒"门槛对 double_bump/龙头/龙回头 逐战法放行判断。
 	// English: momentum score (volume-price + MACD + trend) computed up front so the "improvement-only"
 	// momentum gate can be applied per strategy (double-bump / dragon / dragon-return) inside the loop.
-	momentumScore := MomentumScore(md, a.momentumWeights())
+	momCfg := a.momentumWeights()
+	momentumScore := MomentumScore(md, momCfg)
 	momentumValid := momentumDataValid(md)
+	// §4.5.3 动量准入四闸（成交额/涨幅/量比/追高）；默认全 0=off，零行为变更。
+	momAdmission := momentumAdmissionOK(md, momCfg, now)
 	// 注意：本轮动量分在循环结束后才 record（见函数末尾），先以"上一轮"历史值做提升门槛比较，
 	// 再写入本轮新值供下一轮比较。若在循环前提前覆盖，会丢失上一轮基准导致门槛失效。
 	// English: this round's momentum is only recorded at the end of evalAll (see below), so the
@@ -1307,7 +1312,7 @@ func (a *Agent) evalAll(input *ScanInput, runners []StrategyRunner, code string,
 	// （momentum_standalone_enabled=false）；regime 闸打开时指数在 MA20 下方且情绪衰退不补信号。
 	momStandalone := a.momentumStandaloneEnabled()
 	momRegimeOK := a.momentumRegimeOK(md)
-	if len(sigs) == 0 && momStandalone && momRegimeOK && sc.MomentumValid && sc.MomentumScore >= a.momentumSignalThreshold() {
+	if len(sigs) == 0 && momStandalone && momRegimeOK && momAdmission && sc.MomentumValid && sc.MomentumScore >= a.momentumSignalThreshold() {
 		action := "watch"
 		reasonPrefix := ""
 		if sc.MomentumScore >= a.momentumBuySignalThreshold() {
@@ -1327,6 +1332,9 @@ func (a *Agent) evalAll(input *ScanInput, runners []StrategyRunner, code string,
 			Reason:       fmt.Sprintf("%s动量%.0f 量价齐升(MA+MACD+走势)", reasonPrefix, sc.MomentumScore),
 			Sector:       sectorName,
 			GeneratedAt:  now,
+			// §4.5.5 组合层分位与失败退出读同一份动量分（standalone 关闭时不发信号，零行为变更）。
+			Meta:    map[string]float64{"rank_score": sc.MomentumScore, "momentum_score": sc.MomentumScore},
+			Reasons: map[string]string{},
 		}
 		freezeMarketQuote(&mSig, md)
 		sigs = append(sigs, mSig)

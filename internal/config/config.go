@@ -3605,6 +3605,10 @@ func mergeScales(base, override map[string]float64) map[string]float64 {
 // StrategyConfig 各策略的独立参数配置。
 // （StrategyConfig holds the per-strategy parameter configuration.）
 type StrategyConfig struct {
+	// §3.3 组合层横截面分位下限（0=off，缺省/负=不走分位闸，字节行为同今天）。
+	// 只在 combat_agent 当日候选池统一计算一次；战法包不改自己的绝对分。
+	// omitempty：存量配置回显不因新增字段产生字节差异。
+	RankMinPct float64 `json:"rank_min_pct,omitempty"`
 	// 龙头战法配置
 	Dragon DragonConfig `json:"dragon"`
 	// 双响炮战法配置
