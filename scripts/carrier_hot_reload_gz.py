@@ -630,6 +630,47 @@ def rollback_to_version(target, apply):
     return None
 
 
+def _opslog_line(tag, msg):
+    """best-effort 追加一行 opslog（与 internal/opslog 同文件命名/行格式；失败静默）。"""
+    try:
+        d = os.path.join(DATA_DIR, "opslog")
+        os.makedirs(d, exist_ok=True)
+        stamp = datetime.datetime.now()
+        path = os.path.join(d, "opslog-%s.log" % stamp.strftime("%Y%m%d"))
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("%s [%s] %s\n" % (stamp.strftime("%Y-%m-%d %H:%M:%S"), tag, msg))
+    except OSError:
+        pass
+
+
+def _warn_identical_whitelists(wl_eff, wl_sha):
+    """§WL-SELFCHECK（2026-12-16）：跨账号白名单同表只告警不中断（用户可能真的配成一样）。"""
+    acct_root = os.path.join(DATA_DIR, "accounts")
+    try:
+        names = sorted(os.listdir(acct_root))
+    except OSError:
+        return
+    mine = sorted(str(x) for x in wl_eff)
+    for name in names:
+        if name == ACCOUNT_UID:
+            continue
+        path = os.path.join(acct_root, name, "carrier_params_runtime.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        other = (doc.get("params") or {}).get("enabled_strategies")
+        if not isinstance(other, list) or not other:
+            continue
+        if sorted(str(x) for x in other) != mine:
+            continue
+        line = ("WHITELIST_IDENTICAL_ACROSS_ACCOUNTS a=%s b=%s n=%d sha=%s"
+                % (ACCOUNT_UID, name, len(mine), wl_sha))
+        print(line)
+        _opslog_line("quant", line)
+
+
 def die(reason):
     """带 ASCII 锚的硬退出：HOTRELOAD_GZ_ABORT reason=...——任何烘焙前置失败
     （快照漂移/同步失败/闸门红）都必须走这里点名成因，绝不带病继续发布。"""
@@ -2649,7 +2690,8 @@ def rebuild_snapshots(qc, rules, wl):
     }
     json.dump(snap, open(os.path.join(qg, "live_rules_snapshot.json"), "w", encoding="utf-8"),
               ensure_ascii=True, indent=2)
-    return sel
+    # §WL-SELFCHECK（2026-12-16）：把 enabled:false 滤后的白名单带出，供调用方复读产物比对。
+    return sel, wl
 
 
 def run(cmd, cwd=None):
@@ -3503,7 +3545,7 @@ def _main_impl():
 
     # 1) 快照重建 + 双派生（漂移各自 ABORT，绝不带病烘参）
     try:
-        rebuild_snapshots(qc, rules, wl)
+        sel, wl_eff = rebuild_snapshots(qc, rules, wl)
     except ValueError as exc:
         die(str(exc))
     for cmd in (["python3", "scripts/sync_strategy_switches.py", "--write"],
@@ -3511,6 +3553,22 @@ def _main_impl():
         r = run(cmd)
         if r.returncode != 0:
             die("sync_failed:" + cmd[1])
+
+    # §WL-SELFCHECK: 产物白名单 = 本账号 auth 白名单 − 战法库里停用的，逐位同序。
+    # 12-14 的事故是产物里出现了一份"不属于本账号"的 50 项（与 admin 逐位同序）。
+    # 注意别拿裸 wl 比：rebuild_snapshots 已滤掉 enabled:false 的条目，比裸 wl 会天天假红。
+    try:
+        with open("qmt_gateway/local_executor_params.json", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        # 此刻产物必然已被 rebuild_snapshots 写出；读不到＝链路断了，fail-closed 比静默跳过好。
+        die("whitelist_selfcheck_unreadable:%s" % type(exc).__name__)
+    got = (doc.get("params") or {}).get("enabled_strategies") or []
+    if list(got) != list(wl_eff):
+        die("whitelist_selfcheck_mismatch:got=%d_want=%d" % (len(got), len(wl_eff)))
+    wl_sha = hashlib.sha256("|".join(str(x) for x in wl_eff).encode("ascii")).hexdigest()[:12]
+    print("HOTRELOAD_WL_SELFCHECK n=%d db=%d sha=%s" % (len(got), int("double_bump" in got), wl_sha))
+    _warn_identical_whitelists(wl_eff, wl_sha)
 
     # 2) Q3 利空归因：候选已在 sha 前提取，这里落盘合并（空=保留上一版）
     with open("qmt_gateway/risk_list_llm.json", "w", encoding="utf-8") as fh:

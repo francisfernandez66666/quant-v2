@@ -63,7 +63,9 @@ import broker_reads
 LOG = logging.getLogger("qmt_gateway.report_uplink")
 
 # 本模块自身版本（进心跳 reason，与执行器版本分开——排查时要知道断的是哪一段）。
-UPLINK_VERSION = "uplink-v01-20261105"
+# §ORDER-STAMP（2026-12-16）：日期/委托量修复批升级到 v02；push 后 leg_status 的
+# uplink_version 必须变化，这是"改过的上行腿真的到达盒子"的唯一到达证明。
+UPLINK_VERSION = "uplink-v02-20261216"
 
 # 北京时间轴（回报时间串一律 +08:00，与 handler._now_cn / Go cntime 同源，不自造第三种）。
 _BJ = timezone(timedelta(hours=8))
@@ -186,6 +188,15 @@ def file_fingerprint(path):
         return h.hexdigest()[:12]
     except OSError:
         return ""
+
+
+def _sha12_text(text):
+    """文本 SHA256 前 12 位——心跳身份摘要（allow_sha/arm_live_sha）与云端漂移检查共用。
+
+    §WL-SELFCHECK（2026-12-16）：拼法固定为 sorted() + "|" 连接 + sha256 前 12，
+    云端 leg_status 侧必须用同一条拼法，否则每次心跳都会误报"白名单漂移"。
+    """
+    return hashlib.sha256(text.encode("ascii")).hexdigest()[:12]
 
 
 def _day_beijing(ts):
@@ -846,6 +857,9 @@ class ReportUplink:
             return []
         events = []
         stamp = self._stamp_of(result)
+        # §ORDER-STAMP（2026-12-16）：行内日期优先，文件名日期是第二源；过期导出行**照发真实日期**
+        # （不 skip、不改写成今天）——跳过会让盒子离线那天的成交永久丢失，重复投递由云端幂等键吃掉。
+        exp_day = broker_reads.export_date_of(result.file_name) if result else ""
         for row in rows:
             biz = _row_business(row)
             if biz:
@@ -870,7 +884,14 @@ class ReportUplink:
             out["side"] = _side_word(row.get("side"))
             out["status"] = str(row.get("status") or "").strip()
             out["price"] = _to_float(row.get("price")) or 0.0
-            out["qty"] = int(_to_float(row.get("qty")) or 0)
+            # §ORDER-QTY（2026-12-16）：委托量取 order_qty（委托量列），老导出没有该列才回退 qty。
+            # 落 0 只记 skip 原因、不丢行（申购行要能看见），云端据此在途单才占额度。
+            qty_val = _to_float(row.get("order_qty"))
+            if qty_val is None or qty_val <= 0:
+                qty_val = _to_float(row.get("qty"))
+            out["qty"] = int(qty_val or 0)
+            if out["qty"] <= 0:
+                self._note_skip("orders", "row_without_order_qty")
             out["signal_id"] = ""  # 柜台导出不含信号归因；Go 走 ext:<order_id> 占位键（§F5）
             out["reason"] = ""
             # §TRADE-LEDGER（2026-11-13）：委托备注随行上行（唯一战法归因源，审计与
@@ -879,8 +900,10 @@ class ReportUplink:
             # §ORDER-ATTR（2026-12-15）：委托腿与成交腿同口径回显决策价。备注里由载体写入
             # "p<price*100>" 段；缺段=0.0（Go 侧 omitempty 当"未捕获"，不是"捕获为 0"）。
             out["signal_price"] = _remark_sig_price(out["remark"])
-            created = str(row.get("time") or "").strip()
-            out["created_at"] = created or stamp
+            # §ORDER-STAMP：行内日期 → 文件名日期 → 批次 stamp 三级兜底；缺日期才退回 stamp。
+            row_day = (broker_reads.norm_day(row.get("date")) or exp_day
+                       or broker_reads.norm_day(row.get("time")))
+            out["created_at"] = broker_reads.join_stamp(row_day, row.get("time")) or stamp
             out["at"] = stamp
             events.append(out)
         return events
@@ -905,6 +928,8 @@ class ReportUplink:
             return []
         events = []
         stamp = self._stamp_of(result)
+        # §ORDER-STAMP（2026-12-16）：成交腿同样用行内日期列，文件名日期作第二源。
+        exp_day = broker_reads.export_date_of(result.file_name) if result else ""
         for row in rows:
             biz = _row_business(row)
             if biz:
@@ -922,7 +947,10 @@ class ReportUplink:
             out["price"] = _to_float(row.get("price")) or 0.0
             out["qty"] = int(_to_float(row.get("qty")) or 0)
             out["amount"] = _to_float(row.get("amount")) or 0.0
-            out["traded_at"] = str(row.get("time") or "").strip() or stamp
+            # §ORDER-STAMP：成交日期随行上行；昨日成交落昨日（重发由 trade_id 唯一键去重）。
+            row_day = (broker_reads.norm_day(row.get("date")) or exp_day
+                       or broker_reads.norm_day(row.get("time")))
+            out["traded_at"] = broker_reads.join_stamp(row_day, row.get("time")) or stamp
             out["trade_id"] = str(row.get("fill_id") or "").strip()
             out["remark"] = str(row.get("remark") or "").strip()
             # SIGNAL-ATTRIBUTION (2026-12-03): echo the decision price the carrier wrote into
@@ -1046,15 +1074,17 @@ class ReportUplink:
         return events
 
     # ---------------- §HUANGTAI P3/P4：判定证据重建 + 10s 持仓观测 ----------------
-    def _baked_params(self):
+    def _baked_params(self, note_skip=True):
         """读盒上已烘的 PARAMS（tp_plan/signal_codes/观察窗参数）真源。
 
         只读、缺文件返回空 dict；不 import、不执行。这里读的是**同一份**烘参文件，
         载体行为与重建证据不会各用一套数——这是"判定证据重建"能成立的前提。
+        note_skip=False 供心跳身份腿使用：读不到时只报 -1，不污染影子账本的 skip 计数。
         """
         path = self.params_path
         if not path:
-            self._note_skip("shadow", "params_not_configured")
+            if note_skip:
+                self._note_skip("shadow", "params_not_configured")
             return {}
         try:
             stamp = (path, os.path.getmtime(path))
@@ -1084,11 +1114,13 @@ class ReportUplink:
                                 params = dict(baked)
                                 break
                 except (OSError, ValueError, SyntaxError) as exc:
-                    self._note_skip("shadow", "baked_params_unreadable:%s" % type(exc).__name__)
+                    if note_skip:
+                        self._note_skip("shadow", "baked_params_unreadable:%s" % type(exc).__name__)
             self._params_cache = (stamp, params)
             return params
         except (OSError, ValueError) as exc:
-            self._note_skip("shadow", "params_unreadable:%s" % type(exc).__name__)
+            if note_skip:
+                self._note_skip("shadow", "params_unreadable:%s" % type(exc).__name__)
             return {}
 
     def _shadow_kind(self, short, params):
@@ -1122,10 +1154,24 @@ class ReportUplink:
         rows = []
         seen = set()
         for kind_export in ("orders", "fills"):
-            exported, _result = self._read_kind(kind_export)
+            # §ORDER-STAMP（2026-12-16）：影子重建与订单/成交腿同一套日期口径——
+            # 行内日期优先、文件名日期兜底；同一 (day, short) 不再把昨日判定记成今天。
+            exported, result = self._read_kind(kind_export)
             if exported is None:
                 continue  # missing/半文件在本类已记原因，不用空批次冒充"今天没判定"
+            exp_day = broker_reads.export_date_of(result.file_name) if result else ""
             for raw in exported:
+                # §ORDER-QTY：影子账本的 qty 按导出来源分腿——orders 腿是委托量（order_qty），
+                # fills 腿是成交数量（qty）；旧实现两腿共用 raw.get("qty") 会让成交腿读成委托量。
+                if kind_export == "orders":
+                    qty_val = _to_float(raw.get("order_qty"))
+                    if qty_val is None:
+                        qty_val = _to_float(raw.get("qty"))
+                else:
+                    qty_val = _to_float(raw.get("qty"))
+                row_day = (broker_reads.norm_day(raw.get("date")) or exp_day
+                           or broker_reads.norm_day(raw.get("time")))
+                row_stamp = broker_reads.join_stamp(row_day, raw.get("time"))
                 short, limit_src, reason = _shadow_remark_parts(raw.get("remark"), codes)
                 if not short:
                     continue
@@ -1148,16 +1194,20 @@ class ReportUplink:
                     note.append("cost_gate=%s" % ("below_cost" if px <= basis else "above_cost"))
                     note.append("basis=%s" % basis)
                 row = {
-                    "day": day,
+                    "day": row_day or day,
                     "ts_code": code,
                     "kind": self._shadow_kind(short, params) or "carrier_signal",
                     "side": "sell" if "卖" in str(raw.get("side") or "") or
                             str(raw.get("side") or "").lower() in ("sell", "s") else "buy",
                     "short_code": short,
-                    "qty": int(_to_float(raw.get("qty")) or 0),
+                    "qty": int(qty_val or 0),
                     "price": float(px or 0.0),
                     # epoch 秒（decided_ts）：Go 侧按 RFC3339 落库，转换只在这一处做。
-                    "decided_at": _iso_beijing(_row_ts_epoch(raw.get("time"), self._now_fn())),
+                    # §ORDER-STAMP：先 join_stamp(行内日期,时刻) 再转 epoch——旧实现把 HH:MM:SS
+                    # 直接当绝对时刻，同一批行会被记成"今天同一秒"。
+                    "decided_at": _iso_beijing(
+                        _row_ts_epoch(row_stamp, self._now_fn()) if row_stamp else self._now_fn()
+                    ),
                     "sizing_note": " ".join(note)[:200],
                 }
                 if raw.get("amount") is not None:
@@ -1274,6 +1324,27 @@ class ReportUplink:
             parts.append("executor_version=%s" % exec_ver)
         if exec_fp:
             parts.append("executor_fingerprint=%s" % exec_fp)
+        # §WL-SELFCHECK（2026-12-16 / F-4 / G-1）：盒子身份进心跳 reason（不新增信封字段）。
+        # 云端 leg_status 落 allow_n/allow_sha/arm_live_n/arm_live_sha/params_sha，与账号运行态
+        # runtime 的 enabled_strategies 逐字同拼法比对，白名单串味时立刻可证。
+        # 读不到一律报 -1（"未知"），绝不报 0——0 在读数上等于"白名单全关"会被当成真实状态告警。
+        prm = self._baked_params(note_skip=False) or {}
+        allow = prm.get("enabled_strategies")
+        if not isinstance(allow, list):
+            parts.append("allow_n=-1")
+        else:
+            parts.append("allow_n=%d" % len(allow))
+            parts.append("allow_sha=%s" % _sha12_text("|".join(sorted(str(x) for x in allow))))
+        arm = prm.get("rule_arm")
+        arm = arm if isinstance(arm, dict) else None
+        if arm is None:
+            parts.append("arm_live_n=-1")
+        else:
+            live = sorted(k for k, v in arm.items() if v == "live")
+            parts.append("arm_live_n=%d" % len(live))
+            parts.append("arm_live_sha=%s" % _sha12_text("|".join(live)))
+        fp = file_fingerprint(self.params_path)
+        parts.append("params_sha=%s" % (fp or "-1"))  # 读不到报 -1；空值会被 parseLegStatusReason 丢掉
         out["reason"] = " ".join(parts)
         return out
 

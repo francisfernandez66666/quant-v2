@@ -20,6 +20,9 @@ var (
 	httpPanics      atomic.Int64 // panic 恢复次数（引擎/HTTP 顶层异常保护命中）
 	settleFailures  atomic.Int64 // §H1 交割单三方对账失败次数（旧实现只打一行日志，不可观测）
 	fillsUnverified atomic.Int64 // §SIDE-AUTH-2 方向未证实（网关未命中派发行）被留痕拒入账本的成交笔数
+	// §REPORT-STAMP（2026-12-16）：缺日期且拼出未来时刻（> now+10min）被拒收的回报行数。
+	// 旧盒子仍发 HH:MM:SS 时这是唯一的实时信号；恒涨说明盒子 updater 没把新版推上去。
+	reportStaleRows atomic.Int64
 )
 
 // countersVar expvar 发布用的可序列化快照。
@@ -37,7 +40,8 @@ func publish() {
 		`,"llm_degrades":` + itoa(llmDegrades.Load()) +
 		`,"panics_recovered":` + itoa(httpPanics.Load()) +
 		`,"settle_failures":` + itoa(settleFailures.Load()) +
-		`,"fills_side_unverified":` + itoa(fillsUnverified.Load()) + `}`)
+		`,"fills_side_unverified":` + itoa(fillsUnverified.Load()) +
+		`,"report_stale_rows":` + itoa(reportStaleRows.Load()) + `}`)
 }
 
 // itoa 手写 int64→十进制字符串（无符号分支处理），避免为 6 个计数器引入 strconv 别名噪音。
@@ -93,3 +97,9 @@ func SettleFailed() { settleFailures.Add(1); publish() }
 // English: counts fills the gateway could not vouch for (no dispatch row) — the only live
 // signal that direction may be wrong; growth means the dispatch/attribution chain is leaking.
 func FillsSideUnverified() { fillsUnverified.Add(1); publish() }
+
+// ReportStaleRowsSkipped §REPORT-STAMP（2026-12-16）未来戳拒收 +1——缺日期回报拼出的时刻
+// 晚于 now+10min 时永久丢弃（回 2xx+skipped），不进 4xx 死信；此计数让"旧盒子还在发纯时刻"
+// 可被实时看见。
+// English: counts report rows rejected as future-stamped when the raw time lacked a date.
+func ReportStaleRowsSkipped() { reportStaleRows.Add(1); publish() }

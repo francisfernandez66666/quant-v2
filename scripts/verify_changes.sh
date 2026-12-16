@@ -1429,7 +1429,9 @@ go test -count=1 ./internal/trading/ -run 'TestSweepOrdersStaleBuyUnconditional'
 #   "改了全局那本、战法那本忘改"）。锚点因此从 `LocalBuyFrozen` 挪到 localBuyFrozen——
 #   薄壳体内本来就没有 SQL，照旧名点这条锁会在**健康代码**上恒红（§0929DRILL-C 同族：
 #   判据按想象中的代码形状写、而不是按要防的失效形态写）。日期过滤这条不变量一字未改。
-grep -A6 'func (d \*DB) localBuyFrozen' internal/store/real_positions.go | grep -q "substr(created_at,1,10)=?" || { echo "--- FAIL: LocalBuyFrozen 日期过滤丢失（§C1 回归）"; exit 1; }
+#   §ORDER-QTY（2026-12-16）：localBuyFrozen 改为带别名 o 的统一查询，按函数体切片判日期过滤，
+#   不再依赖"函数头后 6 行"固定行数（加了谱系注释就容易把过滤条件挤出窗口）。
+sed -n '/^func (d \*DB) localBuyFrozen/,/^}/p' internal/store/real_positions.go | grep -q "substr(o.created_at,1,10)=?" || { echo "--- FAIL: LocalBuyFrozen 日期过滤丢失（§C1 回归）"; exit 1; }
 # A 静态锁②（负向）：gate 侧不得回到单值吞错形态 `frozen := g.st.LocalBuyFrozen(...)`
 if grep -q 'frozen := g.st.LocalBuyFrozen' internal/risk/gate.go; then echo "--- FAIL: 冻结账读取错误被吞回单值形态（§C1 fail-open 复活）"; exit 1; fi
 # C 静态锁③：跨日清扫必须接在 SweepOrders 早退之前（引用 + 独立节流戳同时在位）
@@ -2164,7 +2166,9 @@ go test -count=1 ./internal/engine/ -run 'TestN3' 2>&1 | grep -E '^(--- FAIL|FAI
 go test -count=1 ./internal/store/ -run 'TestSumOpenSellQty|TestRealPosition' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 grep -q 'COALESCE((SELECT SUM(f.qty) FROM fills f' internal/store/real_positions.go || { echo "--- FAIL: §N-3 在途净额子查询丢失（又按整笔委托量占额，部成单被双扣）"; exit 1; }
 # 双键归属（order_id OR signal_id）必须在位：只按 order_id 是本缺陷的隐蔽半态。
-grep -q "OR (o.signal_id <> '' AND f.signal_id = o.signal_id)" internal/store/real_positions.go || { echo "--- FAIL: §N-3 成交归属又只认 order_id（pend: 占位行恒得 0 成交）"; exit 1; }
+# §ORDER-QTY（2026-12-16）：旧内联 OR 已统一到 fillQtyByOrderSQL（内部复用 fillSignalMatchSQL）。
+grep -q 'fillQtyByOrderSQL("o")' internal/store/real_positions.go || { echo "--- FAIL: §N-3 在途净额子查询未改走统一构造器"; exit 1; }
+grep -q 'fillSignalMatchSQL("f.signal_id", "f.traded_at", orderAlias+".signal_id")' internal/store/real_positions.go || { echo "--- FAIL: §N-3 成交归属又只认 order_id（pend: 占位行恒得 0 成交）"; exit 1; }
 # 净额下限钳 0：负在途量会把剩余量抬高 → 超卖敞口。
 grep -q 'if remain := qty - filled; remain > 0' internal/store/real_positions.go || { echo "--- FAIL: §N-3 负在途量钳 0 丢失（filled>qty 异常行会抬高剩余量）"; exit 1; }
 # 查询失败必须留痕（本函数是卖出剩余量与 T+1 可卖量两道闸的共同输入，静默回 0 = 两道闸同盲）。
@@ -3772,8 +3776,9 @@ grep -q "instr(%s, replace(substr(%s,1,10),'-','')) > 0" internal/store/real_pos
 gm=$(grep -c 'func fillSignalMatchSQL' internal/store/real_positions.go || true)
 [ "$gm" = "1" ] || { echo "--- FAIL: 配对谓词构造函数不是唯一一处（计数=${gm}）"; exit 1; }
 gu=$(grep -c 'fillSignalMatchSQL(' internal/store/real_positions.go || true)
-# 1 处定义 + 2 处调用（SumFilledQty / ResetFailedRealOrder）：少一处调用就等于两条资金查询又各写一份 SQL。
-[ "$gu" = "3" ] || { echo "--- FAIL: 配对谓词调用点 ≠ 2（计数=$gu 含定义行；两处钱查询必须同源）"; exit 1; }
+# 1 处定义 + 3 处调用（SumFilledQty / ResetFailedRealOrder / §ORDER-QTY 的 fillQtyByOrderSQL）：
+# 少一处调用就等于那笔资金查询又各写一份 SQL。
+[ "$gu" = "4" ] || { echo "--- FAIL: 配对谓词调用点 ≠ 3（计数=$gu 含定义行；三处钱查询必须同源）"; exit 1; }
 grep -q 'eligibleWhere := `signal_id=? AND user_id=? AND COALESCE(retry_blocked,0)=0 AND (status=' internal/store/real_positions.go \
 	|| { echo "--- FAIL: 「已撤+零成交可重放」的谓词不再现算配对 SQL（退回编译期常量即漏掉反向腿）"; exit 1; }
 if grep -qE 'const eligibleWhere' internal/store/real_positions.go; then
@@ -25259,7 +25264,7 @@ python3 - <<'PY214B' || fail214 "apply_static_params_base 必须在 rebuild_snap
 import sys
 src = open('scripts/carrier_hot_reload_gz.py', encoding='utf-8').read()
 app = src.index('    apply_static_params_base()')
-reb = src.index('        rebuild_snapshots(qc, rules, wl)')
+reb = src.index('= rebuild_snapshots(qc, rules, wl)')
 if not app < reb:
     print('apply=%d rebuild=%d' % (app, reb))
     sys.exit(1)
@@ -40785,6 +40790,305 @@ fi
 
 [ "${B340_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §340 §VWAP-PULLBACK-REMOTE / §ORDER-ATTR 锁通过（烘焙链两键+账号覆盖三态归一+四处0.6一致+§C2负锁+signal_price单点+order哈希剥at+signal_id占位负锁+19列对称+读面四列+门禁随动，累计判定点 ${CNT340}）"
+echo ""
+
+
+# ── §341 §ORDER-STAMP / §ORDER-QTY（2026-12-16）──
+# 五个修复面：① 盒子导出补齐"行内日期 + 委托量"；② 云端未来戳拒收；③ qty 只补空；
+# ④ 审计作用域（子账号留痕）；⑤ 白名单自检/fanout 断言/心跳身份/前端列。
+# 下面按 **七段判定点** 逐段收口（⑦ 单独收观测/前端那批，便于定位红在哪一条）。
+# 每条判定点对应方案 §3.A–§3.F（断言编号见 §4）。
+echo "==> 341 §ORDER-STAMP / §ORDER-QTY（导出日期与委托量 + 未来戳拒收 + 白名单自检）..."
+B341_FAILED=0
+fail341() {
+	echo "--- FAIL: §341 $*"
+	FAIL=1
+	B341_FAILED=1
+}
+CNT341=0
+
+CNT341=$((CNT341 + 1))
+# 结构断言用 ast：别名表是 tuple 元组，按行 grep 在"拆行/换序"时会被绕过。
+python3 - <<'PY' || fail341 "① 盒子解析层缺 date/order_qty 或 qty 仍占委托数量（§341 A1/A2/A3）"
+import ast
+from pathlib import Path
+body = Path("qmt_gateway/broker_reads.py").read_text(encoding="utf-8")
+aliases = {}
+for node in ast.walk(ast.parse(body)):
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "HEADER_ALIASES":
+        aliases = ast.literal_eval(node.value)
+assert aliases, "找不到 HEADER_ALIASES 字面量"
+assert "委托日期" in aliases.get("date", ()), "缺 date 规范名（委托日期）"
+assert "成交日期" in aliases.get("date", ()), "缺 date 规范名（成交日期）"
+assert "委托量" in aliases.get("order_qty", ()), "缺 order_qty 规范名（委托量）"
+assert "委托数量" not in aliases.get("qty", ()), "qty 仍占用委托数量（会与 order_qty 二义）"
+assert "成交数量" in aliases.get("qty", ()), "qty 丢了成交数量（成交腿会整类失败）"
+assert '"orders": ("symbol", "order_id", "status")' in body, "REQUIRED_COLUMNS 不该逼老导出整类失败"
+PY
+
+CNT341=$((CNT341 + 1))
+# 函数级负锁：qty 的来源必须是 order_qty（订单分支），日期必须经 join_stamp 拼；
+# 过期导出行**照发真实日期**（负锁：不许再出现 stale_day / 跳过过期行）。
+python3 - <<'PY' || fail341 "② report_uplink 订单/成交腿未用行内日期与委托量（§341 A4/A5/A6/A7/A8/A9）"
+import re
+from pathlib import Path
+body = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+def fn(name):
+    m = re.search(r"\n    def %s\(.*?\n(?=    def )" % name, body, re.S)
+    assert m, "找不到函数 " + name
+    return m.group(0)
+orders = fn("_build_order_events")
+fills = fn("_build_fill_events")
+shadow = fn("_build_shadow_reconstructed")
+assert "order_qty" in orders, "订单分支未读 order_qty"
+assert 'out["qty"] = int(_to_float(row.get("qty")) or 0)' not in orders, "订单分支仍直接落成交数量"
+assert "stale_day" not in orders, "订单分支仍按 stale_day 跳过过期行（会丢盒子离线那天的成交）"
+assert "join_stamp(" in orders and "join_stamp(" in fills, "订单/成交腿未拼行内日期"
+assert "export_date_of(" in orders and "export_date_of(" in fills, "订单/成交腿缺文件名日期兜底"
+assert "_row_ts_epoch(raw.get(\"time\")" not in shadow, "重建影子仍用 HH:MM:SS 当绝对时刻"
+assert "join_stamp(" in shadow and "export_date_of(" in shadow, "重建影子未用同一套日期拼接"
+assert "_result" not in shadow and "result.file_name" in shadow, "影子腿未接住 result 文件名日期"
+assert '"qty": int(_to_float(raw.get("qty")) or 0)' not in shadow, "影子 qty 两腿仍共用 raw.get('qty')"
+assert 'raw.get("order_qty")' in shadow and 'raw.get("qty")' in shadow, "影子 qty 未按 kind_export 分支（orders→order_qty / fills→qty）"
+eh = body.split("def _event_hash(", 1)[1].split("\ndef ", 1)[0]
+order_hash = eh.split('event.get("type") == "order"', 1)[1].split("return ", 1)[0]
+assert 'k != "at"' in order_hash and '"created_at"' not in order_hash, "order 哈希分支误剥 at/created_at（§340 ⑥ 不得回退）"
+PY
+
+CNT341=$((CNT341 + 1))
+# 未来戳分支必须回 2xx：4xx 会让网关 outbox 判死信并无限重推（`skipped` 是永久丢弃语义）。
+# 判读用 `if !ok {` 的花括号配对取分支体：定长窗口写小了会漏判（绿得假），
+# 写大了会吃到同函数里别的 400 分支（红得假）。
+python3 - <<'PY' || fail341 "③ reportStampStrict 未接线或未来戳分支回了 4xx（§341 B1/B2/B3）"
+import re
+from pathlib import Path
+body = Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "func reportStampAt(" in body, "缺 reportStampAt（strict 的纯内核，否则未来戳判据没法用固定 now 测）"
+assert "func reportStampStrict(" in body, "缺 reportStampStrict"
+assert "func reportStampFromParts(" in body, "旧入口被删（旧调用点会整体失效）"
+assert "reportStampAt(raw, at, cntime.Now())" in body, "reportStampFromParts 未转调 reportStampAt（旧口径被重写成第二份）"
+
+def brace_block(text, start):
+    i = text.index("{", start)
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[i:j + 1]
+    raise AssertionError("花括号不配对（拒收分支被写残）")
+
+hits = 0
+for m in re.finditer(r"reportStampStrict\(", body):
+    # 跳过函数定义本身：定义体内也可能出现 `if !ok {`（如解析失败分支），
+    # 那一段没有 writeJSON/return 语义，按调用点判会假红。
+    if body[:m.start()].endswith("func "):
+        continue
+    tail = body[m.start():m.start() + 600]
+    if "if !ok {" not in tail:
+        continue
+    blk = brace_block(tail, tail.index("if !ok {"))
+    assert "writeError(w, 4" not in blk, "未来戳拒收回了 4xx（会进网关死信无限重推）"
+    assert "skipped" in blk, "未来戳拒收缺 skipped 语义"
+    assert "writeJSON(w, 200" in blk or "http.StatusOK" in blk, "未来戳拒收未明确回 200"
+    hits += 1
+assert hits >= 2, "order/trade 两处都要有未来戳拒收分支（只接一处等于另一本账照旧错日）"
+PY
+
+CNT341=$((CNT341 + 1))
+# B4 读面标签派生 / B5 metrics 三处同改 / C6 OrderReportQtyFilled 消费分支。
+python3 - <<'PY' || fail341 "④ 读面 signal_label / metrics 计数 / OrderReportQtyFilled 消费缺项（§341 B4/B5/C6）"
+import re
+from pathlib import Path
+qmt = Path("internal/server/qmt.go").read_text(encoding="utf-8")
+h = re.search(r"func \(s \*Server\) handleQMTOrders\(.*?\n}\n", qmt, re.S)
+assert h, "找不到 handleQMTOrders"
+hb = h.group(0)
+assert 'strings.HasPrefix(o.SignalID, "ext:")' in hb, "读面未排除 ext: 行（不许给手动单猜战法）"
+assert "o.SignalLabel = fillSignalLabel(" in hb, "读面未补 signal_label（sys 行仍无战法列）"
+assert "case store.OrderReportQtyFilled:" in qmt, "switch action 缺 OrderReportQtyFilled 分支"
+st = Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+assert 'OrderReportQtyFilled = "qty_filled"' in st, "缺新动作常量 OrderReportQtyFilled = \"qty_filled\""
+mt = Path("internal/metrics/metrics.go").read_text(encoding="utf-8")
+assert "reportStaleRows" in mt, "metrics 缺 reportStaleRows 变量"
+assert '"report_stale_rows":' in mt, "publish() 缺 report_stale_rows 键"
+assert "func ReportStaleRowsSkipped(" in mt, "缺 ReportStaleRowsSkipped 计数函数"
+PY
+
+CNT341=$((CNT341 + 1))
+# C1/C2/C3/C4/C5：qty 只补空（双归属分支 UPDATE + 早退前回填）+ 三道钱闸统一成交关联。
+python3 - <<'PY' || fail341 "⑤ qty 回填缺失/下调覆盖，或三道钱闸未统一 fillQtyByOrderSQL（§341 C1/C2/C3/C4/C5）"
+import re
+from pathlib import Path
+body = Path("internal/store/real_positions.go").read_text(encoding="utf-8")
+fn = re.search(r"func \(d \*DB\) ApplyOrderReportTx\(.*?\n}\n", body, re.S)
+assert fn, "找不到 ApplyOrderReportTx"
+fn = fn.group(0)
+assert "§ORDER-QTY" in fn, "缺 §ORDER-QTY 回填段"
+assert sum(1 for ln in fn.splitlines() if "&curQty" in ln) >= 2, "两份 SELECT（user_id='' / user_id=?）都要多 Scan &curQty"
+assert sum(1 for ln in fn.splitlines() if "COALESCE(qty,0)" in ln) >= 4, "SELECT 与两条 UPDATE WHERE 都要带 COALESCE(qty,0)"
+assert "curQty <= 0" in fn, "回填缺只补空守卫"
+assert "OrderReportQtyFilled" in fn, "缺 OrderReportQtyFilled 返回"
+assert fn.index("§ORDER-QTY") < fn.rindex("if !allow {"), "qty 回填排在最后一个 if !allow 早退之后（已报→已报重放补不到；函数内有两处 if !allow）"
+writes = list(re.finditer(r"UPDATE orders SET qty=\?", fn))
+assert len(writes) == 2, "qty 回填 UPDATE 应为双归属分支（user_id='' / user_id=?），且只此两处"
+for w in writes:
+    seg = fn[w.start():w.start() + 200]
+    assert "COALESCE(qty,0)<=0" in seg, "qty 回填 UPDATE 未带只补空守卫（绝不下调/覆盖）"
+    assert "user_id=''" in seg or "user_id=?" in seg, "qty 回填 UPDATE 缺归属过滤"
+assert len(re.findall(r"SET qty=\?", fn)) == 2, "回报路径出现第三条未受守卫的 qty 写入（只许这两条 guarded UPDATE）"
+# !allow 早退分支必须先把 qty 提交再返回：不提交会被 defer Rollback 吃掉＝等于没补。
+# 用花括号配对取**最后一处** `if !allow {` 的分支体，避免被函数末尾 allow==true 那条 Commit 蒙混。
+def _brace(text, start):
+    i = text.index("{", start)
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[i:j + 1]
+    raise AssertionError("花括号不配对（!allow 早退分支被写残）")
+
+_blk = _brace(fn, fn.rindex("if !allow {"))
+assert "if qtyFilled {" in _blk, "!allow 早退分支缺 qtyFilled 判据（补了 qty 也不返回）"
+assert "tx.Commit()" in _blk, "!allow 补了 qty 未 Commit 就 return（defer Rollback 会吃掉回填）"
+assert "return OrderReportQtyFilled" in _blk, "!allow 补了 qty 未返回 OrderReportQtyFilled"
+assert "return OrderReportIgnored" in _blk, "!allow 未补 qty 时应仍返回 OrderReportIgnored"
+# C2：PendingBuys 用同一构造器，且不再调 SumFilledQty
+pb = re.search(r"func \(d \*DB\) PendingBuys\(.*?\n}\n", body, re.S)
+assert pb, "找不到 PendingBuys"
+pbb = pb.group(0)
+assert 'fillQtyByOrderSQL("o")' in pbb, "PendingBuys 未用 fillQtyByOrderSQL"
+assert "SumFilledQty(" not in pbb, "PendingBuys 仍按 signal_id 前缀聚合成交"
+# C4：localBuyFrozen 用同一构造器（两个公开入口共用）
+lbf = re.search(r"func \(d \*DB\) localBuyFrozen\(.*?\n}\n", body, re.S)
+assert lbf, "找不到 localBuyFrozen"
+lb = lbf.group(0)
+assert 'fillQtyByOrderSQL("o")' in lb, "localBuyFrozen 未用 fillQtyByOrderSQL"
+assert "SumFilledQty(" not in lb, "localBuyFrozen 仍调 SumFilledQty"
+# C5：SumOpenSellQty 用同一构造器，WHERE 三元（遗留全局行 + 日键前缀）保留
+sos = re.search(r"func \(d \*DB\) SumOpenSellQty\(.*?\n}\n", body, re.S)
+assert sos, "找不到 SumOpenSellQty"
+ss = sos.group(0)
+assert 'fillQtyByOrderSQL("o")' in ss, "SumOpenSellQty 未用 fillQtyByOrderSQL"
+assert "(o.user_id = '' OR o.user_id = ?)" in ss, "SumOpenSellQty 的遗留全局行分支被改丢（不许改成 o.user_id=?）"
+assert "o.created_at LIKE ?||'%'" in ss, "SumOpenSellQty 日键前缀条件被改丢"
+ctor = re.search(r"func fillQtyByOrderSQL\(.*?\n}\n", body, re.S)
+assert ctor, "找不到 fillQtyByOrderSQL"
+cb = ctor.group(0)
+assert "f.user_id = %[1]s.user_id OR f.user_id = ''" in cb, "构造器缺成交归属过滤（跨账号撞号会串账）"
+assert "f.order_id = %[1]s.order_id" in cb, "构造器缺 order_id 关联腿"
+assert 'fillSignalMatchSQL("f.signal_id", "f.traded_at", orderAlias+".signal_id")' in cb, "signal_id 腿未复用 fillSignalMatchSQL（丢截断语义）"
+assert "%[1]s.signal_id <> ''" in cb, "OR 前缺 signal_id <> '' 守卫（空 signal_id 会 LIKE '%%' 匹配全账）"
+PY
+
+CNT341=$((CNT341 + 1))
+# 作用域分组断言：快照 uid 必须 == 各 setter 实际写库 uid（qmt/paper/regime_sizing 用 userID，
+# strategy/llm/longshort 用 ownerOf，d1 用 D1WriteTargetFor；switch 前不得统一盖 ownerOf）。
+python3 - <<'PY' || fail341 "⑥ resolveWriteScope 分组错误（子账号留痕会翻错账，§341 D5）"
+import re
+from pathlib import Path
+body = Path("internal/config/history.go").read_text(encoding="utf-8")
+m = re.search(r"func \(m \*Manager\) resolveWriteScope\(.*?\n}\n", body, re.S)
+assert m, "找不到 resolveWriteScope"
+fn = m.group(0)
+head = fn.split("switch surface", 1)[0]
+assert "ownerOf(" not in head, "switch 之前统一盖 ownerOf（会与 userID 组写库 uid 不一致）"
+
+def _opt_pos(text, needle, start):
+    try:
+        return text.index(needle, start)
+    except ValueError:
+        return -1
+
+def block(label, nexts):
+    try:
+        i = fn.index(label)
+    except ValueError:
+        raise AssertionError("缺分组 " + label)
+    ends = [_opt_pos(fn, n, i + len(label)) for n in nexts]
+    ends = [x for x in ends if x >= 0]
+    return fn[i:min(ends)] if ends else fn[i:]
+
+uid_blk = block('case "qmt", "paper", "regime_sizing":',
+                ['case "strategy"', 'case "d1"', 'case "qmt"', 'default:'])
+assert "ownerOf(" not in uid_blk, "qmt/paper/regime_sizing 快照仍用 ownerOf（写库是 userID）"
+assert "return userID" in uid_blk, "qmt/paper/regime_sizing 未返回 userID 作用域"
+assert "perUserKey" in uid_blk and "perUserSizingKey" in uid_blk, "userID 组缺键分流（rules/sizing）"
+own_blk = block('case "strategy", "llm", "longshort":',
+                ['case "d1"', 'case "qmt"', 'default:'])
+assert "m.ownerOf(userID)" in own_blk, "strategy/llm/longshort 未用 ownerOf（写库是 ownerOf）"
+d1_blk = block('case "d1":', ['case "qmt"', 'case "strategy"', 'default:'])
+assert "D1WriteTargetFor" in d1_blk, "d1 作用域被改（应走 D1WriteTargetFor）"
+# 表面名对齐：configSurfaces 里每个账号级表面都必须显式落进 case 分组，不许漏到 default 全局组。
+cs = re.search(r"var configSurfaces = map\[string\]bool\{(.*?)\n\}", body, re.S)
+assert cs, "找不到 configSurfaces"
+surfaces = set(re.findall(r'"([a-z0-9_]+)"\s*:\s*true', cs.group(1)))
+covered = set()
+for m2 in re.finditer(r'case\s+((?:"[a-z0-9_]+"(?:\s*,\s*)?)+):', fn):
+    covered |= set(re.findall(r'"([a-z0-9_]+)"', m2.group(1)))
+assert {"d1", "qmt", "paper", "regime_sizing", "strategy", "llm", "longshort"} <= surfaces, "账号级表面名从 configSurfaces 丢了"
+assert {"d1", "qmt", "paper", "regime_sizing", "strategy", "llm", "longshort"} <= covered, "账号级表面未全部显式落 case 分组"
+assert surfaces - covered <= {"scheduler", "global", "regime", "runtime"}, "新增表面落进 default 全局组（快照会翻错账，必须显式分组）"
+PY
+
+CNT341=$((CNT341 + 1))
+# 5b 观测/前端腿：顺序敏感的两条（自检必须在派生之后、fanout 断言必须在 persist 之前）
+#    用"位置比较"而不是"存在性"判读——只判存在会漏掉"接线接反了"这一类。
+python3 - <<'PY' || fail341 "5b 烘参自检/fanout 断言接错位置，或心跳身份/前端列缺失（§341 D1/D2/D3/D4/D6/E1）"
+from pathlib import Path
+
+def idx(path, needle):
+    body = Path(path).read_text(encoding="utf-8")
+    try:
+        i = body.index(needle)
+    except ValueError:
+        raise AssertionError("缺 %s（%s）" % (needle, path))
+    return body, i
+
+hot, i_self = idx("scripts/carrier_hot_reload_gz.py", "whitelist_selfcheck_mismatch")
+assert "wl_eff" in hot, "白名单自检拿裸 wl 比（停用项会被滤掉，恒假红）"
+assert "return sel, wl" in hot, "rebuild_snapshots 未把滤后的 wl_eff 带出（调用方拿不到）"
+_, i_sync = idx("scripts/carrier_hot_reload_gz.py", "sync_strategy_switches.py")
+assert i_self > i_sync, "白名单自检插在派生之前（那时产物还是旧的，恒绿）"
+hot_lines = [ln for ln in hot.splitlines() if "WHITELIST_IDENTICAL_ACROSS_ACCOUNTS" in ln]
+assert hot_lines, "缺跨账号同表告警"
+assert not any("die(" in ln for ln in hot_lines), "跨账号同表只能告警，不许 die（用户可能真的配成一样）"
+
+fan, i_mis = idx("scripts/carrier_bake_fanout_gz.py", "FANOUT_WL_MISMATCH")
+assert "want_set" in fan and "extra" in fan, "fanout 白名单断言应只判 extra，不做整表等比"
+assert "extra = [x for x in got_wl if x not in want_set]" in fan, "fanout 判据必须是 stage ⊄ auth 的 extra 差集"
+assert "got_wl == " not in fan and "set(got_wl) == " not in fan, "fanout 白名单断言做成了整表等比（少条目合法，停用项会被滤掉）"
+# 针必须带 4 空格缩进：裸 "persist_account_state(uid, work)" 会先命中 `def persist_account_state(uid, work):`
+# （:259 的定义），位置比较立刻变成"断言在定义之后"⇒ 恒假红。
+_, i_persist = idx("scripts/carrier_bake_fanout_gz.py", "\n    persist_account_state(uid, work)")
+assert i_mis < i_persist, "fanout 白名单断言在 persist 之后（脏状态已经回存了才报错）"
+
+up, _ = idx("qmt_gateway/report_uplink.py", "allow_sha=")
+for k in ("allow_n=", "arm_live_sha=", "params_sha="):
+    assert k in up, "心跳 reason 缺 " + k
+leg, _ = idx("internal/server/leg_status.go", "allow_sha")
+for k in ("arm_live_sha", "params_sha", "AllowSHA"):
+    assert k in leg, "parseLegStatusReason/legStatus 缺 " + k
+web, _ = idx("web/src/pages/Quant.jsx", "signal_label")
+assert "colKey: 'signal_label'" in web, "委托卡缺 signal_label 列"
+assert ("title: '战法'" in web) or ('title: "战法"' in web), "委托卡缺战法列"
+try:
+    i_manual = web.index(">手动</Tag>")
+except ValueError:
+    raise AssertionError("缺「手动」标签")
+seg = web[max(0, i_manual - 400):i_manual]
+assert "startsWith('ext:')" in seg, "「手动」判据丢了 ext: 前缀"
+assert "!row.signal_label" in seg or "signal_label === ''" in seg or "!!row.signal_label" in seg, \
+    "「手动」判据仍是裸 startsWith('ext:')（载体单会被全标成手动；须加 signal_label 为空条件）"
+PY
+
+[ "${B341_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §341 §ORDER-STAMP / §ORDER-QTY 锁通过（导出日期+委托量、未来戳拒收回2xx、qty只补空、三道钱闸统一成交关联、审计作用域分组、白名单自检/fanout/心跳身份/战法列，累计判定点 ${CNT341}）"
 echo ""
 
 echo "==> 全部通过"

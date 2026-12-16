@@ -69,7 +69,7 @@ class CarrierEnabledFilter20261127(unittest.TestCase):
 
     def test_disabled_rule_leaves_both_legs(self):
         wl = ["fac_172", "fac_173", "dragon"]
-        sel = self.mod.rebuild_snapshots({}, self._rules(disabled=True), wl)
+        sel, wl_eff = self.mod.rebuild_snapshots({}, self._rules(disabled=True), wl)
         ids = [r["id"] for r in sel]
         self.assertNotIn("fac_172", ids, "停用的战法必须从 factor_rules 里摘掉")
         self.assertIn("fac_173", ids, "enabled 缺省＝启用（老条目没有该字段）")
@@ -81,7 +81,7 @@ class CarrierEnabledFilter20261127(unittest.TestCase):
 
     def test_reenabled_rule_comes_back(self):
         wl = ["fac_172", "fac_173"]
-        sel = self.mod.rebuild_snapshots({}, self._rules(disabled=False), wl)
+        sel, wl_eff = self.mod.rebuild_snapshots({}, self._rules(disabled=False), wl)
         self.assertEqual(sorted(r["id"] for r in sel), ["fac_172", "fac_173"])
         self.assertIn("fac_172", self._snapshot()["enabled_strategies"])
 

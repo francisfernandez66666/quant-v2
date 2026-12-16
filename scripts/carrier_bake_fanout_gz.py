@@ -418,6 +418,20 @@ def relay_critical(uid, text):
             break
 
 
+def _account_whitelist(uid):
+    """auth.json 里该账号 tab 上的白名单（只读；缺账号返回空表，调用方按"无判据"处理）。
+
+    §WL-SELFCHECK（2026-12-16 / F-4）：json.loads 故意不吞异常——auth 值坏了就让它炸
+    （fail-closed）；吞成 [] 会让 want_set 变空、整道判据静默失效。
+    """
+    doc = read_json(AUTH) or {}
+    for c in doc.get("configs") or []:
+        if c.get("key") == "quant_config_json_v1" and c.get("user_id") == uid:
+            qc = json.loads(c["value"]) if isinstance(c.get("value"), str) else c["value"]
+            return [str(x) for x in ((qc.get("qmt") or {}).get("strategies") or [])]
+    return []
+
+
 def bake_one(uid, timeout_sec, extra_args):
     work = rebuild_stage(uid)
     env = dict(os.environ)
@@ -443,6 +457,17 @@ def bake_one(uid, timeout_sec, extra_args):
     relay_critical(uid, out)
     for line in out.strip().splitlines()[-8:]:
         print("  [%s] %s" % (uid, line))
+    # §WL-SELFCHECK（2026-12-16 / F-4）：发布前断言 stage 产物的白名单不含本账号 auth 之外
+    # 的条目（挡 12-14 那次 stage 混进别账号 50 项的串味）。只判"多出来的"：少条目是合法的
+    # （战法库停用会被 rebuild_snapshots 滤掉），多条目才是串味的指纹。
+    want_set = set(_account_whitelist(uid))
+    stage_doc = read_json(os.path.join(work, "qmt_gateway", "local_executor_params.json")) or {}
+    got_wl = [str(x) for x in ((stage_doc.get("params") or {}).get("enabled_strategies") or [])]
+    extra = [x for x in got_wl if x not in want_set]
+    if want_set and extra:
+        print("FANOUT_WL_MISMATCH uid=%s stage=%d auth=%d extra=%s"
+              % (uid, len(got_wl), len(want_set), ",".join(extra[:5])))
+        return 1
     # 即使 bake 返回 NOTHING_TO_DO（0）也要回存：这一轮的 staging 是权威的一手状态。
     persist_account_state(uid, work)
     if r.returncode != 0:

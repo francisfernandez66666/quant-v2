@@ -1706,7 +1706,10 @@ export default function Quant() {
           {row.order_id}
           {/* §MANUAL-SYNC：券商 App 手动单以 ext:<委托号> 落账（网关从柜台委托表同步），
               标记出来避免和系统单混淆；例行自动撤单不碰它们，紧急停止仍会全撤。 */}
-          {String(row.signal_id || '').startsWith('ext:')
+          {/* §G-2（2026-12-16）：过渡口径——「手动」只标"ext: 且备注里反解不出战法标签"的行
+              （载体单同样是 ext:，但 signal_label 非空时不再被误标成手动）；真判据是导出里的
+              「委托来源」字段，留给下一批动信封契约时做。 */}
+          {String(row.signal_id || '').startsWith('ext:') && !row.signal_label
             ? <Tag size="small" theme="warning" style={{ marginLeft: 4 }}>手动</Tag>
             : null}
           {/* §SUBSCRIPTION（2026-11-01 裁决 7）：申购类委托行**要能看见，不隐藏**，只标注。
@@ -1720,6 +1723,15 @@ export default function Quant() {
       ) },
       { colKey: 'code', title: '代码', width: 100 },
       { colKey: 'side', title: '方向', width: 70, cell: ({ row }) => <span style={{ color: row.side === '买入' ? 'var(--app-up)' : 'var(--app-down)' }}>{row.side}</span> },
+      // §ORDER-ATTR（2026-12-16）：战法列——有标签直接显示；ext: 无标签＝备注里没有可反解短码
+      // （显示「未捕获」）；其余（sys 占位键解析不出战法）显示「—」，不猜不伪造。
+      { colKey: 'signal_label', title: '战法', width: 110, cell: ({ row }) => {
+        const lbl = row.signal_label || ''
+        if (lbl) return <span style={{ fontSize: 12 }}>{lbl}</span>
+        return String(row.signal_id || '').startsWith('ext:')
+          ? <span style={{ color: 'var(--app-muted-2)', fontSize: 12 }} title="委托备注里没有可反解的战法短码">未捕获</span>
+          : <span style={{ color: 'var(--app-muted-2)', fontSize: 12 }}>—</span>
+      } },
       { colKey: 'price', title: '价格', width: 80 },
       { colKey: 'qty', title: '数量', width: 70 },
       { colKey: 'status', title: '状态', width: 90, cell: ({ row }) => (

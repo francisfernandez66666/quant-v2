@@ -108,8 +108,12 @@ HEADER_ALIASES = {
     # 2026-11-10: the QMT client's own PositionStatics export calls the held
     # qty "当前拥股" -- without this alias every positions file failed
     # header_missing:qty (PLAN_CARRIER_RISK_REBUILD 1.3 item 12).
+    # 2026-12-16 §ORDER-QTY：委托量（下单量）与成交量是两列，混用会让在途单在云端等于 0 股。
+    # QMT 委托导出的下单量列叫「委托量」，旧别名表只把「委托数量」挂在 qty 上，于是列序靠后的
+    # 「成交数量」抢走 qty；现在委托量单独归 order_qty，qty 只认成交量/持仓量（删掉「委托数量」）。
+    "order_qty": ("委托量", "委托数量", "order_qty", "entrust_qty"),
     "qty": ("数量", "持仓数量", "股票数量", "当前拥股", "拥股数量", "拥股",
-            "委托数量", "成交数量", "累计成交数量", "qty", "volume", "amount"),
+            "成交数量", "累计成交数量", "qty", "volume", "amount"),
     "usable_qty": ("可用数量", "可用余额", "可用拥股", "平仓数量", "usable_qty", "available"),
     "price": ("价格", "委托价格", "成交价", "成交均价", "最新价", "price"),
     # 2026-11-13: the QMT position export carries cost / period-high / first-buy
@@ -140,6 +144,11 @@ HEADER_ALIASES = {
     "amount": ("成交金额", "发生金额", "成交额"),
     "status": ("委托状态", "状态", "订单状态", "status", "state"),
     "side": ("买卖标志", "操作", "业务名称", "交易方向", "委托方向", "买卖", "side", "direction"),
+    # 2026-12-16 §ORDER-STAMP：QMT 的委托/成交导出**有独立日期列**（`委托日期=20261216`、
+    # `成交日期`），文件名里也带日期；旧别名表没有 date 规范名，于是日期被整列丢掉，上行只剩
+    # HH:MM:SS，云端只能拿"回报到达日"补日期——昨日导出被读一次就变成"今天的未来委托"。
+    # 三种现实形态都要认：`20261216` / `2026-12-16` / `2026/12/16`。
+    "date": ("日期", "委托日期", "成交日期", "发生日期", "date", "trade_date"),
     "time": ("时间", "委托时间", "成交时间", "发生时间", "datetime", "time"),
     # 2026-11-10: the funding-account column is how the A-share main account is
     # told apart from the HGT/SGT (HK Connect) shell accounts that sit beside it
@@ -200,6 +209,70 @@ def _norm_header(cell):
     # 货币后缀（人民币/港币/美元）保留——它们区分的是不同的列。
     s = re.sub(r"[（(](%s)?[)）]$" % "|".join(HEADER_UNITS), "", s)
     return s
+
+
+def norm_day(value):
+    """导出日期 → 紧凑 YYYYMMDD；认不出返回空串（三种形态：20261216 / 2026-12-16 / 2026/12/16）。
+
+    §ORDER-STAMP（2026-12-16）：日期的形态口径与 export_date_of/_day_beijing 同一把尺子，
+    这里不再造第二种。注意 _coerce 会把 20261216 转成 int，所以第一步必须 str()。
+    """
+    s = str(value if value is not None else "").strip()
+    if not s:
+        return ""
+    # 允许后面带时刻尾巴（例如 "2026-12-16 09:36:55"），只要前段是合法日期就取日期部分。
+    m = re.fullmatch(r"(20\d{2})[-/]?(\d{2})[-/]?(\d{2})(?:[ T].*)?", s)
+    if not m:
+        return ""
+    day = "".join(m.groups())
+    try:
+        time.strptime(day, "%Y%m%d")
+    except (ValueError, OverflowError):
+        return ""
+    return day
+
+
+def norm_clock(value):
+    """导出时刻 → HH:MM:SS；`9:01:05` 补成 `09:01:05`，非时刻返回空串。
+
+    兼容"时间列直接写完整时间戳"的旧导出（`2026-12-15 09:31:00` / ISO `T` 分隔）：
+    此时只取最后一段时刻部分；时分秒之外的内容一律不认。
+    """
+    s = str(value if value is not None else "").strip()
+    if not s:
+        return ""
+    # 完整时间戳：空格/T 分隔后取时刻尾巴，去掉 +08:00 / Z 这类时区后缀。
+    if " " in s or "T" in s:
+        tail = s.replace("T", " ").split()[-1]
+        tail = tail.split("+", 1)[0].rstrip("Z")
+        if "." in tail:
+            tail = tail.split(".", 1)[0]
+        s = tail
+    if not s or ":" not in s:
+        return ""
+    parts = s.split(":")
+    if len(parts) != 3:
+        return ""
+    try:
+        h, m, sec = int(parts[0]), int(parts[1]), int(parts[2])
+    except (TypeError, ValueError):
+        return ""
+    if h < 0 or h > 23 or m < 0 or m > 59 or sec < 0 or sec > 60:
+        return ""
+    return "%02d:%02d:%02d" % (h, m, sec)
+
+
+def join_stamp(day, clock):
+    """日期+时刻 → `YYYY-MM-DD HH:MM:SS`；日期有效即拼（时刻缺失按 00:00:00），日期无效返回空串。
+
+    §ORDER-STAMP 的语义是"日期必须真、时刻尽力而为"：created_at 前 10 位是所有日键钱闸
+    与当日读面的切片条件，缺时刻补 00:00:00 是可解释的缺省，绝不许把日期改成今天。
+    """
+    d = norm_day(day) or norm_day(clock)
+    if not d:
+        return ""
+    c = norm_clock(clock) or "00:00:00"
+    return "%s-%s-%s %s" % (d[:4], d[4:6], d[6:8], c)
 
 
 def _canon_columns(header):

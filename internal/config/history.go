@@ -610,34 +610,37 @@ var configSurfaces = map[string]bool{
 // English: resolves which document a write replaces, mirroring each setter exactly — d1 follows the
 // runtime reader, strategy/llm/qmt/paper live in the per-user rules document, long-short lives in its
 // own KV key, and scheduler/global live in config.json.
-func (m *Manager) resolveWriteScope(userID, surface string) (oid string, key string, target string) {
-	oid = m.ownerOf(userID)
+func (m *Manager) resolveWriteScope(userID, surface string) (oid, key, target string) {
 	switch surface {
 	case "d1":
-		k := ""
-		oid, k = m.D1WriteTargetFor(userID)
-		if k != "" {
-			return oid, k, "account:d1"
+		oid, key = m.D1WriteTargetFor(userID)
+		if key != "" {
+			return oid, key, "account:d1"
 		}
 		return oid, "", "global"
-	case "longshort":
+	case "qmt", "paper", "regime_sizing":
+		// §F-5（2026-12-16）：写库用 userID（SetQMTConfigFor / SetPaperStrategyFor /
+		// SetPaperConfigFor / MergeSizingConfigFor）；快照必须同 uid，否则子账号保存的
+		// diff 恒 "(无变更)"——旧实现 switch 前统一 ownerOf，把子账号账翻到 admin 文档上。
+		if m.store == nil || userID == "" {
+			return userID, "", "global"
+		}
+		if surface == "regime_sizing" {
+			return userID, perUserSizingKey, "account:sizing"
+		}
+		return userID, perUserKey, "account:rules"
+	case "strategy", "llm", "longshort":
+		// 写库用 ownerOf（SetStrategyConfigFor / SetLLMConfigFor / SetLongShortConfigFor）。
+		oid = m.ownerOf(userID)
 		if m.store == nil || oid == "" {
 			return oid, "", "global"
 		}
-		return oid, perUserLongShortKey, "account:longshort"
-	case "strategy", "llm", "qmt", "paper":
-		if m.store == nil || oid == "" {
-			return oid, "", "global"
+		if surface == "longshort" {
+			return oid, perUserLongShortKey, "account:longshort"
 		}
 		return oid, perUserKey, "account:rules"
-	case "regime_sizing":
-		// §A0：账号级 sizing 专用键；无 store / 无账号时与旧行为一致回退全局文件。
-		if m.store == nil || oid == "" {
-			return oid, "", "global"
-		}
-		return oid, perUserSizingKey, "account:sizing"
-	default: // scheduler / global
-		return oid, "", "global"
+	default: // scheduler / global / regime / runtime
+		return m.ownerOf(userID), "", "global"
 	}
 }
 

@@ -1315,7 +1315,16 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// UNIQUE(user_id, signal_id) 让"昨天那笔 ext:1253"吃掉"今天这笔 ext:1253"——状态秩守卫
 		// 只推进旧行，今天的委托连一行都不存在（漏账方向）。日期进键后同号不同日各成一行，
 		// 而所有消费方判的都是 `HasPrefix("ext:")`，前缀语义不变。
-		orderCreated := reportStampFromParts(ev.CreatedAt, ev.At)
+		// §REPORT-STAMP（2026-12-16）：未来戳拒收——缺日期且拼出的时刻晚于 now+10min 的回报
+		// 不属于今天（昨日粘滞导出）；永久丢弃并回 2xx（4xx 会进网关死信无限重推）。
+		orderCreated, ok := reportStampStrict(ev.CreatedAt, ev.At, cntime.Now())
+		if !ok {
+			metrics.ReportStaleRowsSkipped()
+			opslog.Logf("quant", "§REPORT-STAMP 未来戳拒收(委托) code=%s status=%s order=%s raw=%q at=%q",
+				ev.Code, ev.Status, ev.OrderID, ev.CreatedAt, ev.At)
+			writeJSON(w, 200, map[string]string{"ok": "1", "skipped": "stale_row"})
+			return
+		}
 		if orderSignalID == "" {
 			orderSignalID = "ext:" + reportDayKey(orderCreated) + ":" + ev.OrderID // §F5 手工单占位信号键
 			log.Printf("[trading] §F5 order 回报缺 signal_id，以占位键 %s 落最小状态行(code=%s status=%s)",
@@ -1394,6 +1403,11 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 						}
 						return ""
 					}())
+			case store.OrderReportQtyFilled:
+				// §ORDER-QTY（2026-12-16）：状态未推进、只补了委托量（如已报→已报重放/已撤终态）。
+				// 不是状态推进，不得写"委托状态推进"那行 opslog。
+				log.Printf("[trading] §ORDER-QTY 委托量补空 %s: qty=%d status=%s order=%s",
+					orderSignalID, ev.Qty, ev.Status, ev.OrderID)
 			case store.OrderReportInserted:
 				// 本地无单（网侧重放/回报先于下单回填到达）：补插留痕，便于次日取证还原时间线
 				log.Printf("[trading] 委托回报本地无单，补插 %s %s status=%s order=%s", orderSignalID, ev.Code, ev.Status, ev.OrderID)
@@ -1442,7 +1456,16 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// §REPORT-STAMP（2026-11-19）：成交导出的 traded_at 同样只有时分秒（现网 fills 表 45 行
 		// 形如 `10:01:51`）。它不只是显示问题：日报盈亏、当日成交读面、`tradeDayOfTradedAt`
 		// 反解战法归因的日期全部吃这个前缀 ⇒ 当日成交整天读不到。先归一，再落库与归因。
-		tradedAt := reportStampFromParts(ev.TradedAt, ev.At)
+		// §REPORT-STAMP（2026-12-16）：成交腿同样在 ApplyRealFill 之前拒收未来戳——一笔昨日
+		// 成交被当成今日成交入账会直接改持仓/成本/已实现盈亏三本账；永久丢弃 + 回 2xx。
+		tradedAt, ok := reportStampStrict(ev.TradedAt, ev.At, cntime.Now())
+		if !ok {
+			metrics.ReportStaleRowsSkipped()
+			opslog.Logf("quant", "§REPORT-STAMP 未来戳拒收(成交) code=%s side=%s qty=%d order=%s trade_id=%s raw=%q at=%q",
+				ev.Code, tradeSide, ev.Qty, ev.OrderID, ev.TradeID, ev.TradedAt, ev.At)
+			writeJSON(w, 200, map[string]string{"ok": "1", "skipped": "stale_row"})
+			return
+		}
 		// §SIGNAL-ATTRIBUTION：做 T 的五枚短码单独走一条归因——它们既不是 buy 也不是
 		// 战略 sell，硬塞进 buy: 会把"做 T 买入"记成"战法加仓"（目标仓位模型会把 T 腿
 		// 当战略建仓剔不出去）。这里落 t0:<码>:<方向>:<日>:0，方向按"首腿"口径。
@@ -2431,6 +2454,19 @@ func (s *Server) handleQMTOrders(w http.ResponseWriter, r *http.Request) {
 	for _, o := range orders {
 		// 按当日前缀过滤：created_at 形如 "2026-09-17 09:31:00"，前缀匹配即当日委托。
 		if strings.HasPrefix(o.CreatedAt, today) {
+			// §ORDER-ATTR（2026-12-16）：读面派生战法标签——sys（云端派发）行的 signal_label
+			// 历史为空，不补的话委托卡战法列只有载体单看得到。ext: 行不猜、不伪造，
+			// 其标签仍只来自备注反解（写面 orderReportSignalAttribution）。
+			// 必须在 recognize 早退之前，否则识别开关关闭的账号看不到该列。
+			if strings.TrimSpace(o.SignalLabel) == "" && !strings.HasPrefix(o.SignalID, "ext:") {
+				if k := store.SignalKindOf(o.SignalID); k != store.SignalKindManual {
+					strat := store.StrategyOfSignalID(o.SignalID)
+					if strat == "manual" { // t0:/sell: 解析不出战法；传 "manual" 会拼出 "manual·做T买入腿"
+						strat = ""
+					}
+					o.SignalLabel = fillSignalLabel(strat, store.SignalLegName(k))
+				}
+			}
 			out = append(out, o)
 		}
 	}
@@ -3149,11 +3185,17 @@ func tradeDayOfTradedAt(tradedAt string) string {
 // English: §REPORT-STAMP — the carrier export only carries HH:MM:SS; combining it with the report
 // time keeps every day-keyed read (orders list, day budget, sweep, close reconciliation) honest.
 func reportStampFromParts(raw, at string) string {
+	return reportStampAt(raw, at, cntime.Now())
+}
+
+// reportStampAt 是 reportStampFromParts 的纯函数内核：base 显式传入（旧入口传 cntime.Now()），
+// 规则一字未改——带日期原样返回；缺日期才用 base 的日期拼 raw 的时刻。
+// 拆出来是为了让 reportStampStrict 能按测试传入的 now 判"未来"，同时也保证旧口径只有一份实现。
+func reportStampAt(raw, at string, base time.Time) string {
 	t := strings.TrimSpace(raw)
 	if len(t) >= 10 && t[4] == '-' && t[7] == '-' {
 		return t
 	}
-	base := cntime.Now()
 	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
 		if parsed, err := time.Parse(layout, strings.TrimSpace(at)); err == nil {
 			base = parsed.In(base.Location())
@@ -3165,6 +3207,31 @@ func reportStampFromParts(raw, at string) string {
 		return base.Format("2006-01-02 15:04:05")
 	}
 	return base.Format("2006-01-02") + " " + clock
+}
+
+// staleStampTolerance 缺日期回报的"未来"容忍窗：柜面时钟偏差/批量导出/网络延迟超过 10 分钟
+// 的"未来时刻"不可能是真单。只在缺日期时判，带日期的行原样放行。
+const staleStampTolerance = 10 * time.Minute
+
+// reportStampStrict 在 reportStampAt 之上加一道"未来戳"裁决。
+// 只有"缺日期"的输入才会被裁决：带日期的原样返回（旧网关口径逐字节不变）。
+// 缺日期 + 拼出来的时刻晚于 now+tolerance ⇒ 这一行不属于今天，拒收。
+// 为什么不能"自动退一天"：我们没有证据说明它属于哪一天（可能是昨天，也可能是更早的
+// 一次粘滞导出），猜错日就是把一笔历史委托记成另一天的账。宁可不入账 + 留痕。
+func reportStampStrict(raw, at string, now time.Time) (string, bool) {
+	t := strings.TrimSpace(raw)
+	if len(t) >= 10 && t[4] == '-' && t[7] == '-' {
+		return t, true // 带日期：不裁决
+	}
+	stamp := reportStampAt(raw, at, now)
+	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", stamp, now.Location())
+	if err != nil {
+		return stamp, true // 解析不出就不拦：兜底闸只拦"确定的未来"
+	}
+	if parsed.After(now.Add(staleStampTolerance)) {
+		return "", false
+	}
+	return stamp, true
 }
 
 // normalizeClock 把 `H:MM:SS` / `HH:MM:SS` 补成两位时区无关的时刻串；不是时刻形态返回空串。

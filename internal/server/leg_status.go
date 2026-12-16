@@ -24,14 +24,20 @@
 package server
 
 import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"quant-trading-v2/internal/opslog"
 	"quant-trading-v2/internal/trading"
 )
 
@@ -58,6 +64,13 @@ type legStatus struct {
 	// UplinkVersion/UplinkFingerprint 上行客户端自身的版本与指纹（排查断在哪一段）。
 	UplinkVersion     string `json:"uplink_version,omitempty"`
 	UplinkFingerprint string `json:"uplink_fingerprint,omitempty"`
+	// §WL-SELFCHECK（2026-12-16 / F-4 / G-1）：盒子心跳 reason 携带的身份摘要——
+	// 白名单条数/摘要、rule_arm live 条数/摘要、烘参文件指纹。读不到时上行报 -1（不是 0）。
+	AllowN     int    `json:"allow_n,omitempty"`
+	AllowSHA   string `json:"allow_sha,omitempty"`
+	ArmLiveN   int    `json:"arm_live_n,omitempty"`
+	ArmLiveSHA string `json:"arm_live_sha,omitempty"`
+	ParamsSHA  string `json:"params_sha,omitempty"`
 }
 
 // parseLegStatusReason 把 heartbeat reason 的 "k=v k=v" ASCII 串解进 legStatus 的执行器段。
@@ -80,12 +93,134 @@ func parseLegStatusReason(reason string, st *legStatus) bool {
 			st.UplinkVersion = v
 		case "uplink_fingerprint":
 			st.UplinkFingerprint = v
+		case "allow_n":
+			if n, err := strconv.Atoi(v); err == nil {
+				st.AllowN = n
+			} else {
+				continue
+			}
+		case "allow_sha":
+			st.AllowSHA = v
+		case "arm_live_n":
+			if n, err := strconv.Atoi(v); err == nil {
+				st.ArmLiveN = n
+			} else {
+				continue
+			}
+		case "arm_live_sha":
+			st.ArmLiveSHA = v
+		case "params_sha":
+			st.ParamsSHA = v
 		default:
 			continue // 未知键：不动任何字段，也不算"有更新"
 		}
 		updated = true
 	}
 	return updated
+}
+
+// whitelistDriftStreak 每账号连续"心跳白名单摘要 != 云端 runtime 摘要"的次数（观测用）。
+// 由 legStatusMu 保护（recordLegStatus 持锁期间读写），达到 3 次才告警，避免每次烘参发版
+// 的分钟级时差都响一次；无自动翻转动作（与"灰度准入只给建议"同口径）。
+var whitelistDriftStreak = map[string]int{}
+
+// carrierRuntimeWhitelistCache 账号运行时烘参里 enabled_strategies 的轻量缓存。
+type carrierRuntimeWhitelistCacheEntry struct {
+	modTime time.Time
+	size    int64
+	list    []string
+	ok      bool
+}
+
+var (
+	carrierRuntimeWhitelistMu    sync.Mutex
+	carrierRuntimeWhitelistCache = map[string]*carrierRuntimeWhitelistCacheEntry{}
+)
+
+// carrierRuntimeEnabledStrategies 只读账号 runtime 烘参的 params.enabled_strategies。
+// 读不到/解析失败返回 (nil,false)——缺数不是"空白名单"，调用方必须跳过比较。
+func (s *Server) carrierRuntimeEnabledStrategies(uid string) ([]string, bool) {
+	if s.cacheDir == "" || strings.TrimSpace(uid) == "" ||
+		filepath.Base(uid) != uid || strings.ContainsAny(uid, `/\`) {
+		return nil, false
+	}
+	path := filepath.Join(s.cacheDir, "accounts", uid, "carrier_params_runtime.json")
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, false
+	}
+	carrierRuntimeWhitelistMu.Lock()
+	defer carrierRuntimeWhitelistMu.Unlock()
+	if c := carrierRuntimeWhitelistCache[path]; c != nil &&
+		c.size == st.Size() && c.modTime.Equal(st.ModTime()) {
+		return c.list, c.ok
+	}
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer fh.Close()
+	var doc struct {
+		Params struct {
+			EnabledStrategies []string `json:"enabled_strategies"`
+		} `json:"params"`
+	}
+	if err := json.NewDecoder(bufio.NewReaderSize(fh, 1<<20)).Decode(&doc); err != nil {
+		log.Printf("[leg-status] 运行时烘参解析失败（跳过白名单漂移比较）uid=%s err=%v", uid, err)
+		return nil, false
+	}
+	list := doc.Params.EnabledStrategies
+	carrierRuntimeWhitelistCache[path] = &carrierRuntimeWhitelistCacheEntry{
+		modTime: st.ModTime(), size: st.Size(), list: list, ok: true,
+	}
+	return list, true
+}
+
+// whitelistDigestSHA12 与 report_uplink._sha12_text 逐字同拼法：sorted() + "|" 连接 + sha256 前 12。
+func whitelistDigestSHA12(items []string) string {
+	sorted := make([]string, len(items))
+	copy(sorted, items)
+	sort.Strings(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "|")))
+	return hex.EncodeToString(sum[:6])
+}
+
+// checkWhitelistDrift §WL-SELFCHECK 云端漂移检查：仅 heartbeat 且盒子报了 allow_sha/allow_n/params_sha
+// 时比较；连续 3 次不一致才 opslog+SSE 告警 carrier_whitelist_drift（只告警不自动翻）。
+// 调用方必须已持有 legStatusMu。
+func (s *Server) checkWhitelistDrift(uid, evType string, st *legStatus) {
+	if !strings.EqualFold(strings.TrimSpace(evType), "heartbeat") {
+		return
+	}
+	if st == nil || st.AllowSHA == "" || st.AllowN < 0 || st.ParamsSHA == "-1" || st.ParamsSHA == "" {
+		return // 盒子没报上来（旧版/缺数）——跳过比较，别把缺数当漂移
+	}
+	want, ok := s.carrierRuntimeEnabledStrategies(uid)
+	if !ok {
+		return
+	}
+	wantSHA := whitelistDigestSHA12(want)
+	if wantSHA == st.AllowSHA {
+		whitelistDriftStreak[uid] = 0
+		return
+	}
+	whitelistDriftStreak[uid]++
+	if whitelistDriftStreak[uid] < 3 {
+		return
+	}
+	whitelistDriftStreak[uid] = 0
+	msg := "carrier_whitelist_drift uid=" + uid + " allow_sha=" + st.AllowSHA +
+		" runtime_sha=" + wantSHA + " allow_n=" + strconv.Itoa(st.AllowN) +
+		" runtime_n=" + strconv.Itoa(len(want))
+	log.Printf("[leg-status] ⚠ %s（连续 3 次心跳不一致，仅告警不自动翻）", msg)
+	opslog.Logf("quant", "%s 请核对盒子 config 与账号 runtime 白名单（只告警不自动翻）", msg)
+	if s.sse != nil {
+		s.sse.BroadcastTo(uid, map[string]interface{}{
+			"type": "carrier_whitelist_drift", "allow_sha": st.AllowSHA,
+			"runtime_sha": wantSHA, "allow_n": st.AllowN, "runtime_n": len(want),
+			"time": time.Now().Format("15:04:05"),
+		})
+	}
 }
 
 // legStatusPath 账号目录下的落盘路径。cacheDir/uid 任一为空即返回空串——
@@ -132,6 +267,8 @@ func (s *Server) recordLegStatus(uid string, ev qmtReportEvent, now time.Time) {
 	if err := writeLegStatusFile(path, prev); err != nil {
 		log.Printf("[leg-status] 落盘失败(用户=%s): %v", uid, err)
 	}
+	// §WL-SELFCHECK：心跳身份与账号 runtime 白名单摘要比对（连续 3 次不一致才告警）。
+	s.checkWhitelistDrift(uid, ev.Type, prev)
 }
 
 // readLegStatus 观测读面：返回该账号最近的腿状态（nil=从未收到过任何版本读数）。

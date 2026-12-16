@@ -123,7 +123,7 @@ class HotReloadVwapPullbackTest(unittest.TestCase):
             "reap_side_policy_requests": mock.Mock(return_value=None),
             "state_sha_read": mock.Mock(return_value=""),
             "state_sha_write": mock.Mock(return_value=None),
-            "rebuild_snapshots": mock.Mock(return_value=None),
+            "rebuild_snapshots": mock.Mock(return_value=([], [])),
             "bake_tp_plan": mock.Mock(return_value={}),
             "allocate_version": mock.Mock(return_value=("v17-20261215", None)),
             "release_version": mock.Mock(return_value=None),

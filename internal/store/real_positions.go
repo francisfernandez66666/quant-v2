@@ -1596,10 +1596,13 @@ func (d *DB) PendingBuys(userID, day string) ([]PendingBuy, error) {
 	if len(day) == 8 {
 		day = day[:4] + "-" + day[4:6] + "-" + day[6:]
 	}
-	rows, err := d.db.Query(`SELECT code, signal_id, price, qty, COALESCE(intraday_t,0), COALESCE(cancel_requested_at,''), COALESCE(created_at,'') FROM orders
-		WHERE user_id=? AND side='买入'
-		  AND status IN ('已报','部成','撤单中','已报待撤','部成待撤')
-		AND substr(created_at,1,10)=?`, userID, day)
+	// §ORDER-QTY（2026-12-16）：成交关联走 fillQtyByOrderSQL（order_id 或 signal_id 双键 +
+	// 成交归属过滤），ext: 载体单的 signal_id 与成交腿永远不相等，旧 SumFilledQty 口径 filled 恒 0。
+	rows, err := d.db.Query(`SELECT o.code, o.signal_id, o.price, o.qty, COALESCE(o.intraday_t,0), COALESCE(o.cancel_requested_at,''), COALESCE(o.created_at,''), `+
+		fillQtyByOrderSQL("o")+` FROM orders o
+		WHERE o.user_id=? AND o.side='买入'
+		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤')
+		AND substr(o.created_at,1,10)=?`, userID, day)
 	if err != nil {
 		return nil, err
 	}
@@ -1608,11 +1611,10 @@ func (d *DB) PendingBuys(userID, day string) ([]PendingBuy, error) {
 	for rows.Next() {
 		var code, sid, cancelAt, createdAt string
 		var price float64
-		var qty, it int
-		if err := rows.Scan(&code, &sid, &price, &qty, &it, &cancelAt, &createdAt); err != nil {
+		var qty, it, filled int
+		if err := rows.Scan(&code, &sid, &price, &qty, &it, &cancelAt, &createdAt, &filled); err != nil {
 			continue
 		}
-		filled := d.SumFilledQty(userID, sid)
 		remain := qty - filled
 		if remain <= 0 || price <= 0 {
 			continue
@@ -1657,13 +1659,17 @@ func (d *DB) CountStuckCancelBuys(userID, day string) (int, time.Duration, error
 func (d *DB) localBuyFrozen(userID, day, strategyKey string) (float64, error) {
 	// §CANCEL-STATE：撤单中/旧待撤 仍占用资金——撤单未确认前交易所可能成交，
 	// 把它从冻结账里剔掉会低估敞口（与「请求≠已撤」同一纪律）。
-	q := `SELECT signal_id, status, price, qty FROM orders
-		WHERE user_id=? AND side='买入'
-		  AND status IN ('已报','部成','撤单中','已报待撤','部成待撤')
-		AND substr(created_at,1,10)=?`
+	// §ORDER-QTY（2026-12-16）：在途买单冻结额 = (委托量 − 该委托关联成交)，关联口径统一
+	// 走 fillQtyByOrderSQL（order_id 或 signal_id 任一匹配 + 成交归属过滤）。
+	// 注：LocalBuyFrozenByStrategy 只统计 signal_id 带该战法键的委托；ext: 载体单不进战法子闸，
+	// 只进全局 LocalBuyFrozen，这是既有结构，本批不扩。
+	q := `SELECT o.signal_id, o.status, o.price, o.qty, ` + fillQtyByOrderSQL("o") + ` FROM orders o
+		WHERE o.user_id=? AND o.side='买入'
+		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤')
+		AND substr(o.created_at,1,10)=?`
 	args := []interface{}{userID, day}
 	if strategyKey != "" {
-		q += ` AND ` + signalIDHasStrategySQL("signal_id")
+		q += ` AND ` + signalIDHasStrategySQL("o.signal_id")
 		args = append(args, strategyKey)
 	}
 	rows, err := d.db.Query(q, args...)
@@ -1675,11 +1681,10 @@ func (d *DB) localBuyFrozen(userID, day, strategyKey string) (float64, error) {
 	for rows.Next() {
 		var sid, status string
 		var price float64
-		var qty int
-		if err := rows.Scan(&sid, &status, &price, &qty); err != nil {
+		var qty, filled int
+		if err := rows.Scan(&sid, &status, &price, &qty, &filled); err != nil {
 			continue
 		}
-		filled := d.SumFilledQty(userID, sid)
 		remain := qty - filled
 		if remain < 0 {
 			remain = 0
@@ -1794,6 +1799,25 @@ func fillSignalMatchSQL(fillsID, fillsTradedAt, orderExpr string) string {
 		fillsID, fillsID, orderExpr, orderExpr, fillsID, orderExpr, fillsTradedAt)
 }
 
+// fillQtyByOrderSQL 返回"按委托关联成交"的相关子查询（orderAlias 是委托表别名，如 "o"）。
+// §ORDER-QTY（2026-12-16）：三道钱闸（PendingBuys / localBuyFrozen / SumOpenSellQty）共用
+// 这一份构造器，不许各写一份。两条命中任一：order_id 精确相等（ext:<日>:<号> / 真实柜台号），
+// 或 signal_id 匹配。signal_id 腿**必须复用 fillSignalMatchSQL**（双向前缀 + 成交交易日闸），
+// 不许退化成裸等值：柜台把成交回报里的编号截到 24 位时 f.signal_id 是 o.signal_id 的前缀
+// （见该函数上方注释）。OR 之前的 o.signal_id 非空守卫是必要的：否则空 o.signal_id 会让
+// f.signal_id LIKE '%%' 把全账成交都匹配进来。
+// 成交归属限定"本账号或遗留全局行"：f.user_id = o.user_id OR f.user_id 为空串——
+// 这是**归属过滤防串账**（委托号跨账号撞号会把别人的成交计进来），空串只保未归属的遗留行，
+// 不是把口径放宽成"多算也认"。
+func fillQtyByOrderSQL(orderAlias string) string {
+	return fmt.Sprintf(`COALESCE((SELECT SUM(f.qty) FROM fills f
+		WHERE (f.user_id = %[1]s.user_id OR f.user_id = '')
+		  AND (f.order_id = %[1]s.order_id
+		       OR (%[1]s.signal_id <> '' AND %[2]s))), 0)`,
+		orderAlias,
+		fillSignalMatchSQL("f.signal_id", "f.traded_at", orderAlias+".signal_id"))
+}
+
 // signalIDHasStrategySQL §STRATEGY-FIX（2026-10-06 波 1）：判断一条 signal_id 里是否含有指定
 // **战法键**的单一事实源谓词构造器——fills 侧的「按战法聚合已成交金额」（risk_gates.go
 // SumBuyFilledAmountByDayForStrategy）与 orders 侧的「按战法派生在途冻结」
@@ -1890,10 +1914,10 @@ func (d *DB) SumFilledQty(userID, signalID string) int {
 // The old whole-order qty double-counted the filled part against the caller's Σfilled term, so a
 // partially filled sell could never be topped up during the rest of the day.
 func (d *DB) SumOpenSellQty(userID, tsCode, day string) int {
-	rows, err := d.db.Query(`SELECT o.qty,
-		COALESCE((SELECT SUM(f.qty) FROM fills f
-			WHERE f.order_id = o.order_id
-			   OR (o.signal_id <> '' AND f.signal_id = o.signal_id)), 0)
+	// §ORDER-QTY（2026-12-16）：内联子查询换成统一构造器 fillQtyByOrderSQL——补上缺失的
+	// f.user_id 归属过滤与 fillSignalMatchSQL 截断/交易日语义；WHERE 三条件原样保留
+	// （遗留全局行可见 + 日键前缀 + 在途状态集合）。
+	rows, err := d.db.Query(`SELECT o.qty, `+fillQtyByOrderSQL("o")+`
 		FROM orders o
 		WHERE (o.user_id = '' OR o.user_id = ?) AND o.code = ? AND o.side = '卖出'
 		  AND o.created_at LIKE ?||'%'
@@ -2582,6 +2606,8 @@ const (
 	OrderReportAdvanced = "advanced" // 本地已有单且秩推进成功（updated）
 	OrderReportInserted = "inserted" // 本地无单，补插完整委托行（inserted）
 	OrderReportIgnored  = "ignored"  // 乱序/重放/回退或唯一键冲突，未写任何数据（no-op）
+	// OrderReportQtyFilled §ORDER-QTY（2026-12-16）：状态未推进、只补了 qty（委托量只补空）。
+	OrderReportQtyFilled = "qty_filled"
 )
 
 // mergeOrderReportSignal 合并委托状态回报携带的 signal_* 四列（§ORDER-ATTR 2026-12-15）。
@@ -2643,18 +2669,19 @@ func (d *DB) ApplyOrderReportTx(o RealOrder) (string, error) {
 	// 先按 user_id 作用域读出本地状态与既有 signal_* 四列：空账号只匹配遗留的全局行，
 	// 拿到 cur 才能在下面做「只升不降」的秩比较；signal_* 用于 §ORDER-ATTR 的带守卫合并。
 	var cur string
+	var curQty int
 	var curPrice float64
 	var curLabel, curKind, curSource string
 	if o.UserID == "" {
-		err = tx.QueryRow(`SELECT status, COALESCE(signal_price,0), COALESCE(signal_label,''),
+		err = tx.QueryRow(`SELECT status, COALESCE(qty,0), COALESCE(signal_price,0), COALESCE(signal_label,''),
 			COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
 			FROM orders WHERE signal_id=? AND user_id=''`, o.SignalID).Scan(
-			&cur, &curPrice, &curLabel, &curKind, &curSource)
+			&cur, &curQty, &curPrice, &curLabel, &curKind, &curSource)
 	} else {
-		err = tx.QueryRow(`SELECT status, COALESCE(signal_price,0), COALESCE(signal_label,''),
+		err = tx.QueryRow(`SELECT status, COALESCE(qty,0), COALESCE(signal_price,0), COALESCE(signal_label,''),
 			COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
 			FROM orders WHERE signal_id=? AND user_id=?`, o.SignalID, o.UserID).Scan(
-			&cur, &curPrice, &curLabel, &curKind, &curSource)
+			&cur, &curQty, &curPrice, &curLabel, &curKind, &curSource)
 	}
 	switch err {
 	case nil:
@@ -2681,7 +2708,41 @@ func (d *DB) ApplyOrderReportTx(o RealOrder) (string, error) {
 				allow = true
 			}
 		}
+		// §ORDER-QTY（2026-12-16）：委托量只补空、绝不下调。
+		// 首次回报插入时订单刚受理（旧盒子的成交数量=0）⇒ qty 落 0；旧实现只推进 status，
+		// 于是"已报/已撤"委托在三道钱闸上等于不存在。
+		// 关键：回填必须排在下面的 `if !allow { return OrderReportIgnored }` 早退**之前**——
+		// orderStatusAdvance("已报","已报") == false，旧路径里"已报→已报"的重放根本到不了
+		// 推进分支；排后面会让已存在的 0 行（含已撤终态）永远补不回来。
+		qtyFilled := false
+		if o.Qty > 0 && curQty <= 0 {
+			// WHERE 里再带 COALESCE(qty,0)<=0：并发/重放下也只有"仍为空"的行会被写，
+			// 绝不覆盖已有值，更绝不下调（§ORDER-QTY 的硬边界）。
+			// 归属双分支，与同函数既有 status UPDATE 同形：
+			//   o.UserID=="" ⇒ WHERE signal_id=? AND user_id=''   （只动遗留全局行）
+			//   否则          ⇒ WHERE signal_id=? AND user_id=?    （只动本账号行）
+			var res sql.Result
+			if o.UserID == "" {
+				res, err = tx.Exec(`UPDATE orders SET qty=? WHERE signal_id=? AND user_id='' AND COALESCE(qty,0)<=0`,
+					o.Qty, o.SignalID)
+			} else {
+				res, err = tx.Exec(`UPDATE orders SET qty=? WHERE signal_id=? AND user_id=? AND COALESCE(qty,0)<=0`,
+					o.Qty, o.SignalID, o.UserID)
+			}
+			if err != nil {
+				return "", err
+			}
+			n, _ := res.RowsAffected()
+			qtyFilled = n > 0
+		}
 		if !allow {
+			if qtyFilled {
+				// 状态未推进但补了 qty：必须先 Commit，否则 defer Rollback 会把回填吃掉。
+				if err := tx.Commit(); err != nil {
+					return "", err
+				}
+				return OrderReportQtyFilled, nil
+			}
 			return OrderReportIgnored, nil // defer Rollback：无写入
 		}
 		if o.UserID == "" {

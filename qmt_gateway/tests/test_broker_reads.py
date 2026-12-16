@@ -283,7 +283,9 @@ class EncodingTest(TmpCase):
         self.assertEqual(res3.state, br.STATE_OK)
         self.assertEqual(res3.rows[0]["order_id"], 88001)
         self.assertEqual(res3.rows[0]["status"], "已报")
-        self.assertEqual(res3.rows[0]["qty"], 500)
+        # §ORDER-QTY（2026-12-16）：委托数量/委托量归 order_qty（qty 只认成交量/持仓量）。
+        self.assertEqual(res3.rows[0]["order_qty"], 500)
+        self.assertNotIn("qty", res3.rows[0])
 
     def test_undecodable_bytes_is_parse_fail_not_empty(self):
         # 三种兜底全失败＝解析失败（保留旧读数），绝不能读成"空仓"
