@@ -75,6 +75,13 @@ func (n *NShapeStrategy) Type() strategy.SignalType {
 // 返回空结果，表示无数据可评分。
 // §UAT-FIX 20260918：Level 用独立等级 stub（而非 nodata），便于区分"真缺数据"与"走了占位实现"。
 // English: stub-level (not nodata) so the defensive evalFor fallback is observable in logs.
+func (n *NShapeStrategy) strategyCfg() config.NShapeConfig {
+	if n.cfg == nil {
+		return config.NShapeConfig{}
+	}
+	return n.cfg.GetStrategyConfigFor("").NShape
+}
+
 func (n *NShapeStrategy) Evaluate(code string, data interface{}) (*strategy.Evaluation, error) {
 	return &strategy.Evaluation{Pass: false, Level: "stub", Confidence: 0}, nil
 }
@@ -95,6 +102,11 @@ func (n *NShapeStrategy) Evaluate(code string, data interface{}) (*strategy.Eval
 //
 // （Inputs: wa yesterday's wave, ib intraday snapshot, ctx sector/emotion/event context. Pipeline: scorer.Evaluate→D1..D4→Total→Valid.）
 func (n *NShapeStrategy) EvaluateWave(wa *WaveA, ib *IntradayB, ctx *Ctx) (*strategy.Evaluation, error) {
+	if ctx == nil {
+		ctx = &Ctx{}
+	}
+	// 注入账号生效的 N 形策略配置（开关默认 0/false；closed_bars_only 缺省 true）
+	ctx.Cfg = n.strategyCfg()
 	sr := n.scorer.Evaluate(wa, ib, ctx)
 	// 评分器返回 nil 表示数据不足或情绪硬闸（"衰退"）拦截（Nil from scorer → insufficient data or emotion hard-block "衰退"）
 	if sr == nil {
@@ -119,6 +131,7 @@ func (n *NShapeStrategy) EvaluateWave(wa *WaveA, ib *IntradayB, ctx *Ctx) (*stra
 			"remind":      float64(remindToInt(sr.RemindLevel)),
 			"canopen":     boolToFloat(sr.CanOpen),
 			"left_signal": boolToFloat(sr.LeftSignal),
+			"rank_score":  40*(sr.D1Event/MaxD1) + 25*(sr.D2RS/MaxD2) + 15*(sr.D3Pullback/MaxD3) + 10*(sr.D4Accept/MaxD4),
 		},
 		Reasons: map[string]string{
 			"d1": d1desc(sr.Matched),
@@ -129,6 +142,8 @@ func (n *NShapeStrategy) EvaluateWave(wa *WaveA, ib *IntradayB, ctx *Ctx) (*stra
 		Pass:       sr.Valid,
 		Level:      level,
 		Confidence: sr.Total / 100.0,
+		// 龙头/N 形是唯一享有 T 池/ramp 特权的两类形态战法（§1.5）
+		PoolPrivileged: true,
 	}, nil
 }
 

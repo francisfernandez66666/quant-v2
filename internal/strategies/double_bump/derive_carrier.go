@@ -46,5 +46,28 @@ func DeriveCarrierThresholds() map[string]interface{} {
 		"db_ma_align_ratio": dbMaAlignRatio,
 		// 出单档：只有 full_chain 会变成买入
 		"db_full_chain_min": dbFullChainMin,
+		// §FIVE-STRATEGIES 2026-12-16 新键（比例→百分点；bool→0/1；出厂默认全 0=关）
+		"db_closed_bars_only":     boolToInt(dbc.ClosedBarsOnly),
+		"db_second_bull":          boolToInt(dbc.SecondWaveRequireBullBody),
+		"db_second_min_clv":       dbc.SecondWaveMinCLV,
+		"db_adjust_depth_min_pct": dbc.AdjustMinDepthPct * 100,
+		"db_adjust_depth_max_pct": dbc.AdjustMaxDepthPct * 100,
+		"db_adjust_shrink_max":    dbc.AdjustVolShrinkMax,
+		"db_adjust_max_days":      dbc.AdjustMaxDays,
+		"db_max_boards":           dbc.MaxConsecutiveBoards,
+		"db_overheat_max_pct":     dbc.OverheatMaxGainPct * 100,
+		"db_overheat_warn_pct":    dbc.OverheatWarnPct * 100,
+		"db_chase_max_pct":        dbc.ChaseMaxGapPct * 100,
+		"db_fail_days":            dbc.FailExitDays,
+		"db_fail_drawdown_pct":    dbc.FailExitDrawdownPct * 100,
+		"db_min_amount":           dbc.MinAmount,
 	}
+}
+
+// boolToInt 把开关导出成载体参数里的 0/1（JSON 数字，规则体按真值判）。
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

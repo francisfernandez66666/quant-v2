@@ -2178,10 +2178,9 @@ func (c dynBudgetCtx) timeRamp() float64 {
 }
 
 // isRampExemptSignal §HIGH-CHURN-FIX §13.2（owner 2026-12-03）+ §PATTERN-TPOOL（2026-12-04）：
-// 形态战法（龙头 / N 形 / 双凸 / 龙回头）豁免分时 ramp 钳制。规范键取自
-// signalctl.StrategyKeyOf，再用归一表兜底中英文别名。
-// 2026-12-04 owner 裁决把"形态战法"定义为这四类——豁免只管**类目**，是否真正启用由
-// signalctl.AdmitStrategy 白名单在买入硬拦上游决定，这里不判启用。
+// 只认 dragon/n_shape 两类形态战法豁免分时 ramp 钳制（owner 2026-12-16 §1.5 裁决收窄）。
+// 规范键取自 signalctl.StrategyKeyOf，再用归一表兜底中英文别名。
+// double_bump / dragon_return / momentum 不再享受 T 池与 ramp 特权（见 §T-POOL-PRIVILEGE）。
 // 用归一表而非写中文：与准入探针/幂等键同一键空间，避免两套口径。
 func isRampExemptSignal(sig combat_agent.Signal) bool {
 	key := signalctl.StrategyKeyOf(sig)
@@ -2190,17 +2189,15 @@ func isRampExemptSignal(sig combat_agent.Signal) bool {
 	}
 	name := combat_agent.NormalizeStrategyName(sig.Strategy)
 	return name == combat_agent.NormalizeStrategyName("dragon") ||
-		name == combat_agent.NormalizeStrategyName("n_shape") ||
-		name == combat_agent.NormalizeStrategyName("double_bump") ||
-		name == combat_agent.NormalizeStrategyName("dragon_return")
+		name == combat_agent.NormalizeStrategyName("n_shape")
 }
 
 // patternStrategyKey 形态战法的规范键集合（**唯一一份**，ramp 豁免与 T 池豁免共用）。
-// 新增形态类目只改这里——两处各写一份名单，迟早出现"有的形态吃得到池、有的吃不到"，
-// 而这种漂移在屏上没有任何报错。
+// 2026-12-16 §1.5 收窄为龙头/N 形两类：新增形态类目只改这里——两处各写一份名单，
+// 迟早出现"有的形态吃得到池、有的吃不到"，而这种漂移在屏上没有任何报错。
 func patternStrategyKey(key string) bool {
 	switch key {
-	case "dragon", "n_shape", "double_bump", "dragon_return":
+	case "dragon", "n_shape":
 		return true
 	}
 	return false

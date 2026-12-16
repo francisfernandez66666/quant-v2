@@ -19,17 +19,12 @@ Hard contract honored here (the build gates check all of it):
     carrier spells it 'HH:MM', the Go scorer uses the HHMM integer, and
     _ns_hhmm bridges the two spellings).
 
-Two Go-side unit quirks are reproduced ON PURPOSE. The cloud and the box must reach
-the same verdict; "fixing" one side alone would silently split them:
-  1. D2c excess return: Go compares stockChg (a RATIO) against BenchCurChg (a
-     PERCENT), so `excess` is always negative and the leg always scores 0. The box
-     does the identical arithmetic with the identical units.
-  2. Volume ratio (D2b/D4b): Go's KLine volume is in SHARES while the tick volume
-     is in LOTS, so the ratio is ~1/100 of the "true" value and both legs are
-     effectively dead. The box converts bar volume with
-     params["n_shape_shares_per_lot"] to reproduce it exactly.
-  Fixing either one is a two-sided change (cloud + box in one batch), not a silent
-  improvement here.
+Two unit bugs found in 2026-12-16 were fixed ON BOTH SIDES in one batch:
+  1. D2c excess return: stockChg is a RATIO and bench_chg is in PERCENT points;
+     the fix divides bench_chg by pct_scale before subtracting.
+  2. Volume ratio (D2b/D4b): bar volume is in SHARES while tick volume is in LOTS;
+     the fix converts avg_daily_vol with params["n_shape_shares_per_lot"].
+  Cloud (scorer.go) and box (this file) use the identical corrected arithmetic.
 
 Dimensions that have no reading on the box abstain instead of being invented:
   * D1 (event gate) -- there is no event library / LLM on the box; the baked
@@ -47,6 +42,8 @@ Dimensions that have no reading on the box abstain instead of being invented:
 English: pure-ASCII, params-driven port of the N-shape scoring core for the sandbox.
 """
 
+
+from rules_guards import pg_overheated, pg_chase_too_far, pg_gain20, pg_complete_bars
 
 # ---------------------------------------------------------------------------
 # shared signal shape (byte-identical to rules_ladder / local_executor on purpose:
@@ -257,8 +254,8 @@ def _ns_d2(params, auction_chg_pct, cum_vol, avg_daily_vol, ttime, stock_chg, be
     elif auction_chg_pct < zero:
         score += params["n_shape_auction_low_score"]
 
-    # Volume confirmation: today's cumulative volume against the session-elapsed
-    # fraction of average daily volume. Both readings are shares, not lots.
+    # Volume confirmation: cum_vol is in LOTS, avg_daily_vol is in SHARES ->
+    # convert avg_daily_vol to lots before comparing (2026-12-16 unit fix).
     if avg_daily_vol > zero and cum_vol > zero:
         mins = _ns_minutes(ttime) - params["n_shape_session_open_hhmm"]
         if mins < zero:
@@ -266,7 +263,7 @@ def _ns_d2(params, auction_chg_pct, cum_vol, avg_daily_vol, ttime, stock_chg, be
         time_ratio = mins / params["n_shape_session_minutes"]
         if time_ratio < params["n_shape_time_floor"]:
             time_ratio = params["n_shape_time_floor"]
-        expected = avg_daily_vol * time_ratio
+        expected = (avg_daily_vol / params["n_shape_shares_per_lot"]) * time_ratio
         if expected > zero:
             ratio = cum_vol / expected
             if ratio >= params["n_shape_vol_hi"] and ratio <= params["n_shape_vol_cap"]:
@@ -276,8 +273,8 @@ def _ns_d2(params, auction_chg_pct, cum_vol, avg_daily_vol, ttime, stock_chg, be
             elif ratio >= params["n_shape_vol_lo"] and ratio < params["n_shape_vol_hi"]:
                 score += params["n_shape_vol_lo_score"]
 
-    # Go: excess = stockChg(ratio) - BenchCurChg(percent); negative -> clamped to 0.
-    excess = stock_chg - bench_chg
+    # excess = stockChg(ratio) - bench_chg(percent)/pct_scale (2026-12-16 unit fix)
+    excess = stock_chg - bench_chg / scale
     if excess > zero:
         leg = excess / (params["n_shape_excess_full_pct"] / scale) * params["n_shape_excess_max_score"]
         score += min(params["n_shape_excess_max_score"], leg)
@@ -329,7 +326,7 @@ def _ns_d4(params, cum_vol, avg_daily_vol, ttime, macd_dif, macd_dea):
         time_ratio = mins / params["n_shape_session_minutes"]
         if time_ratio < params["n_shape_time_floor"]:
             time_ratio = params["n_shape_time_floor"]
-        if cum_vol > avg_daily_vol * time_ratio * params["n_shape_vol_confirm_mult"]:
+        if cum_vol > (avg_daily_vol / params["n_shape_shares_per_lot"]) * time_ratio * params["n_shape_vol_confirm_mult"]:
             score += params["n_shape_vol_confirm_score"]
 
     if score > params["n_shape_max_d4"]:
@@ -405,6 +402,46 @@ def rule_n_shape(params, ctx, side_hint=""):
     emotion = ctx.get("emotion_phase") or ""
     if emotion in (params["n_shape_emotion_tokens"].get("block") or []):
         return _ns_decline(ctx, "emotion_block")
+
+    # ---- FIVE-STRATEGIES 2026-12-16 switches (all default 0=off) ---------------
+    a_chg_pct = ((a_close - d2_close) / d2_close * scale) if (d2_close is not None and d2_close > zero) else zero
+    if int(params["n_shape_morph_gate"] or 0) > 0:
+        if cur_price < a_low:
+            return _ns_decline(ctx, "morph:broke_a_low")
+        if a_chg_pct < 5:
+            return _ns_decline(ctx, "morph:weak_wave_a")
+        if ctx.get("a_above_ma60") is False:
+            return _ns_decline(ctx, "morph:a_not_above_ma60")
+    if int(params["n_shape_block_cold"] or 0) > 0:
+        st = _ns_num(ctx.get("sector_turnover"))
+        stma = _ns_num(ctx.get("sector_turnover_ma20"))
+        if st is not None and stma is not None and stma > zero:
+            mult = float(params["n_shape_cold_mult"] or 0.0) or 2.0
+            if st < stma * mult:
+                return _ns_decline(ctx, "sector_cold")
+    if int(params["n_shape_block_overdrawn"] or 0) > 0:
+        pe5 = _ns_num(ctx.get("pre_event_return_5d"))
+        od = float(params["n_shape_overdrawn_pct"] or 0.0) or 40.0
+        if pe5 is not None and pe5 * scale > od:
+            return _ns_decline(ctx, "pre_overdrawn")
+    closed_bars = ctx.get("bars_closed") if int(params["n_shape_closed_bars_only"] or 0) else bars
+    if not isinstance(closed_bars, list) or not closed_bars:
+        closed_bars = bars
+    gcfg = {
+        "overheat_max_gain_pct": float(params["n_shape_overheat_max_pct"] or 0.0) / scale,
+        "overheat_atr_mult": float(params["n_shape_overheat_atr"] or 0.0),
+        "chase_max_gap_pct": float(params["n_shape_chase_max_pct"] or 0.0) / scale,
+        "min_amount": float(params["n_shape_min_amount"] or 0.0),
+    }
+    if pg_overheated(closed_bars, None, gcfg)[0]:
+        return _ns_decline(ctx, "overheat_block")
+    min_amt = gcfg["min_amount"]
+    if min_amt > zero:
+        amt = _ns_num(ctx.get("amount"))
+        if amt is not None and amt < min_amt:
+            return _ns_decline(ctx, "liquidity_block")
+    if pg_chase_too_far(a_high, cur_price, gcfg)[0]:
+        return _ns_decline(ctx, "chase_block")
 
     # ---- D2/D3/D4 ------------------------------------------------------------
     avg_vol = _ns_tail_mean([_ns_bar(bars, i, "volume") for i in range(tail + 1)],
@@ -500,6 +537,18 @@ N_SHAPE_PARAM_KEYS = [
     "signal_codes",
     "symbol_head_len",
     "zero_amount",
+    "n_shape_closed_bars_only",
+    "n_shape_morph_gate",
+    "n_shape_block_cold",
+    "n_shape_cold_mult",
+    "n_shape_block_overdrawn",
+    "n_shape_overdrawn_pct",
+    "n_shape_overheat_max_pct",
+    "n_shape_overheat_atr",
+    "n_shape_chase_max_pct",
+    "n_shape_fail_days",
+    "n_shape_fail_drawdown_pct",
+    "n_shape_min_amount",
 ]
 
 # Registration table read by scripts/build_local_executor.py (it inlines this module

@@ -46,6 +46,11 @@ KNOWN_UNMAPPED = {}
 # n_shape 在 2026-12-10 从 KNOWN_UNMAPPED 转到这里（规则代码在 rules_nshape.py）。
 FORM_KIND_IDS = ("dragon", "double_bump", "dragon_return", "n_shape")
 
+# 2026-12-16 §1.5 owner 裁决：双凸 / 龙回头生产关闭（云端白名单移除 + 盒子 rule_arm=off）。
+# 白名单里出现这两枚直接 ABORT（重开必须 owner 单独裁决并留痕）；它们仍保留在
+# FORM_KIND_IDS 中（已移植、不是 unmapped），也保留 strategy_kind_to_go 映射（历史归因）。
+PRODUCTION_DISABLED = ("double_bump", "dragon_return")
+
 
 def _read(path):
     with open(path, "r", encoding="utf-8") as handle:
@@ -98,6 +103,11 @@ def derive(snapshot, params_doc):
             continue
         bad.append("unmapped_form:" + rid)
 
+    # ④b 2026-12-16 §1.5：生产关闭战法禁止出现在实盘白名单（纸面白名单不烘载体、不受此限）。
+    for rid in allow:
+        if rid in PRODUCTION_DISABLED:
+            bad.append("form_disabled_in_production:" + rid)
+
     # 空白名单分支的词表与 Go internal/signalctl/signalctl.go:admit 逐字一致
     # （内置形态 + 因子/形态聚合池；动量与未知键必须显式列名）。这不是阈值，
     # 是口径词表，所以也由快照派生而不许载体自己抄第二份。
@@ -110,10 +120,32 @@ def derive(snapshot, params_doc):
         if any(ord(ch) > 127 for ch in json.dumps(value, ensure_ascii=False)):
             bad.append("non_ascii_in_block:" + key)
 
+    # ⑤ rule_arm 派生（§7.5.3）：白名单外强制 off；生产关闭类永久 off；白名单内沿用现有
+    # arm 配置（缺省 shadow）。非形态规则（卖出/因子等）原样保留，不在这里重排。
+    existing_arm = dict(((params_doc.get("params") or {}).get("rule_arm") or {}))
+    rule_arm = {}
+    for kind, mode in existing_arm.items():
+        rule_arm[kind] = mode
+    for sid in FORM_KIND_IDS:
+        if sid in PRODUCTION_DISABLED:
+            rule_arm[sid] = "off"
+        elif sid not in allow:
+            rule_arm[sid] = "off"
+        else:
+            if rule_arm.get(sid) not in ("live", "shadow", "off"):
+                rule_arm[sid] = "shadow"
+            if rule_arm.get(sid) == "off":
+                # 白名单内但当前是 off：保持 off（off 是明确关闭，不由派生偷翻）
+                rule_arm[sid] = "off"
+    # 生产关闭类即使不在白名单也必须显式登记 off
+    for sid in PRODUCTION_DISABLED:
+        rule_arm[sid] = "off"
+
     block = {
         "enabled_strategies": list(allow),
         "factor_rules": rules,
         "unmapped_strategies": sorted(KNOWN_UNMAPPED),
+        "rule_arm": rule_arm,
         "default_allowed_strategies": [
             "dragon", "double_bump", "n_shape", "dragon_return", "factor", "pattern",
         ],

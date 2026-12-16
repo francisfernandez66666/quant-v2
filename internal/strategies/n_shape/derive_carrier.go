@@ -22,8 +22,11 @@ package n_shape
 // English: read-only export of the N-shape thresholds. No numbers here — every value is the
 // package constant the live scorer already uses, so the carrier's baked params have one owner.
 
+import "quant-trading-v2/internal/config"
+
 // DeriveCarrierThresholds 返回本战法的全部评分阈值（键名＝载体 params 键名）。
 func DeriveCarrierThresholds() map[string]interface{} {
+	nsc := config.DefaultStrategyConfig().NShape
 	return map[string]interface{}{
 		// 总分与四维满分、信号硬闸
 		"n_shape_max_d1":      MaxD1,
@@ -107,5 +110,27 @@ func DeriveCarrierThresholds() map[string]interface{} {
 			"retreat": nsPhaseRetreat,
 			"climax":  nsPhaseClimax,
 		},
+
+		// §FIVE-STRATEGIES 2026-12-16 新键（closed_bars_only 影子期默认 1，其余默认 0=关）
+		"n_shape_closed_bars_only":  boolToInt(nsc.ClosedBarsOnlyEnabled()),
+		"n_shape_morph_gate":        boolToInt(nsc.MorphologyGateEnabled),
+		"n_shape_block_cold":        boolToInt(nsc.BlockSectorCold),
+		"n_shape_cold_mult":         nsc.SectorColdMult,
+		"n_shape_block_overdrawn":   boolToInt(nsc.BlockPreOverdrawn),
+		"n_shape_overdrawn_pct":     nsc.PreOverdrawnPct * 100,
+		"n_shape_overheat_max_pct":  nsc.OverheatMaxGainPct * 100,
+		"n_shape_overheat_atr":      nsc.OverheatAtrMult,
+		"n_shape_chase_max_pct":     nsc.ChaseMaxGapPct * 100,
+		"n_shape_fail_days":         nsc.FailExitDays,
+		"n_shape_fail_drawdown_pct": nsc.FailExitDrawdownPct * 100,
+		"n_shape_min_amount":        nsc.MinAmount,
 	}
+}
+
+// boolToInt 把开关导出成载体参数里的 0/1。
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

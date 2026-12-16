@@ -556,12 +556,21 @@ LADDER_DIRECT_KEYS = (
     "db_break_ratio", "db_first_vol_multiple", "db_second_vol_multiple", "db_volume_weight",
     "db_adjust_max_pct", "db_position_weight", "db_ma_short", "db_ma_mid", "db_ma_weight",
     "db_ma_align_ratio", "db_full_chain_min",
+    # --- double_bump 2026-12-16 优化新键（14） ---
+    "db_closed_bars_only", "db_second_bull", "db_second_min_clv",
+    "db_adjust_depth_min_pct", "db_adjust_depth_max_pct", "db_adjust_shrink_max",
+    "db_adjust_max_days", "db_max_boards", "db_overheat_max_pct", "db_overheat_warn_pct",
+    "db_chase_max_pct", "db_fail_days", "db_fail_drawdown_pct", "db_min_amount",
     # --- dragon（19） ---
     "dragon_min_bars", "dragon_seal_tolerance_pct", "dragon_f1_weight", "dragon_f1_base_ratio",
     "dragon_f1_vol_ratio", "dragon_f2_weight", "dragon_f2_full_pct", "dragon_f2_half_pct",
     "dragon_f2_half_ratio", "dragon_f3_weight", "dragon_f3_premium_pct", "dragon_f3_own_gain_pct",
     "dragon_f3_half_ratio", "dragon_rs_window", "dragon_f4_weight", "dragon_f4_full_pct",
     "dragon_f4_half_pct", "dragon_f4_half_ratio", "dragon_full_chain_min",
+    # --- dragon 2026-12-16 优化新键（10） ---
+    "dragon_closed_bars_only", "dragon_seal_volume_mode", "dragon_sector_breadth_mode",
+    "dragon_sector_min_limitup", "dragon_rs_mode", "dragon_max_boards",
+    "dragon_overheat_max_pct", "dragon_chase_max_pct", "dragon_fail_bars", "dragon_min_amount",
     # --- dragon_return（64，含 adapter 派生窗口那五枚：Go 侧同名导出） ---
     "dr_min_bars", "dr_ma_short", "dr_ma_mid", "dr_ma_long", "dr_rally_window",
     "dr_first_rise_min", "dr_first_rise_max", "dr_sector_rps_min", "dr_score_dragon",
@@ -580,6 +589,12 @@ LADDER_DIRECT_KEYS = (
     "dr_confirm_vr_lo", "dr_confirm_vr_hi", "dr_confirm_vol_full", "dr_confirm_vr_mid_lo",
     "dr_confirm_vol_mid", "dr_k_hold_ratio", "dr_k_score_hold", "dr_k_score_cross",
     "dr_k_near_lo_ratio", "dr_k_score_near", "dr_level_first",
+    # --- dragon_return 2026-12-16 优化新键（15；4 枚与既有键同名复用） ---
+    "dr_closed_bars_only", "dr_pullback_min_pct", "dr_pullback_max_pct", "dr_pullback_shrink_max",
+    "dr_pullback_atr_mult", "dr_pullback_days_min", "dr_pullback_days_max",
+    "dr_confirm_bars", "dr_confirm_vol_ratio", "dr_duck_slope_mode", "dr_duck_slope_min",
+    "dr_overheat_max_pct", "dr_overheat_atr", "dr_chase_max_pct", "dr_fail_days",
+    "dr_min_amount",
 )
 
 # 因子/形态腿里**有 Go 主人**的那 8 枚（同名直搬；真源是战法包自己的判据常量）。
@@ -626,6 +641,11 @@ N_SHAPE_KEYS = (
     "n_shape_macd_score", "n_shape_vol_confirm_score", "n_shape_vol_confirm_mult",
     "n_shape_shares_per_lot",
     "n_shape_priority", "n_shape_emotion_tokens",
+    # --- N 形 2026-12-16 优化新键（12） ---
+    "n_shape_closed_bars_only", "n_shape_morph_gate", "n_shape_block_cold",
+    "n_shape_cold_mult", "n_shape_block_overdrawn", "n_shape_overdrawn_pct",
+    "n_shape_overheat_max_pct", "n_shape_overheat_atr", "n_shape_chase_max_pct",
+    "n_shape_fail_days", "n_shape_fail_drawdown_pct", "n_shape_min_amount",
 )
 MAPPING.extend([(key, (key,), None) for key in N_SHAPE_KEYS])
 

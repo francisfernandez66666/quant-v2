@@ -13,9 +13,12 @@ package dragon_return
 // 也不做退出管理，给一个它用不上的数只会多一本账。
 // English: read-only export; every value delegates to the constant the scorer itself uses.
 
+import "quant-trading-v2/internal/config"
+
 // DeriveCarrierThresholds 返回本战法的全部评分阈值（键名＝载体 params 键名）。
 // 返回新建的 map：调用方（离线导出工具）改了也不该动到进程内的判定。
 func DeriveCarrierThresholds() map[string]interface{} {
+	drc := config.DefaultStrategyConfig().DragonReturn
 	return map[string]interface{}{
 		// 龙性识别（硬性前置，任一不达标整笔归零）
 		"dr_first_rise_min": drFirstRiseMin,
@@ -83,5 +86,31 @@ func DeriveCarrierThresholds() map[string]interface{} {
 		"dr_k_score_near":      drKScoreNear,
 		// 总分档位：载体只在 first 档出单（main/accelerate 在 Go 也是买入，同一门槛线）
 		"dr_level_first": drLevelFirst,
+		// §FIVE-STRATEGIES 2026-12-16 新键（dr_first_rise_min/max、dr_sector_rps_min、
+		// dr_shrink_max 沿用既有键名，策略侧读账号配置覆盖、0 回退常量）。
+		"dr_closed_bars_only":    boolToInt(drc.ClosedBarsOnly),
+		"dr_pullback_min_pct":    drc.PullbackMinPct * 100,
+		"dr_pullback_max_pct":    drc.PullbackMaxPct * 100,
+		"dr_pullback_shrink_max": drc.ShrinkMax,
+		"dr_pullback_atr_mult":   drc.PullbackAtrMult,
+		"dr_pullback_days_min":   drc.PullbackDaysMin,
+		"dr_pullback_days_max":   drc.PullbackDaysMax,
+		"dr_confirm_bars":        drc.ConfirmBars,
+		"dr_confirm_vol_ratio":   drc.ConfirmMinVolRatio,
+		"dr_duck_slope_mode":     drc.DuckSlopeMode,
+		"dr_duck_slope_min":      drc.DuckSlopeMin,
+		"dr_overheat_max_pct":    drc.OverheatMaxGainPct * 100,
+		"dr_overheat_atr":        drc.OverheatAtrMult,
+		"dr_chase_max_pct":       drc.ChaseMaxGapPct * 100,
+		"dr_fail_days":           drc.FailExitDays,
+		"dr_min_amount":          drc.MinAmount,
 	}
+}
+
+// boolToInt 把开关导出成载体参数里的 0/1。
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

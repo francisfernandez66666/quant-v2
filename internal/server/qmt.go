@@ -110,7 +110,7 @@ func (s *Server) knownStrategyList() []knownStrategyInfo {
 		{ID: "double_bump", Name: "双响炮 DoubleBump", Kind: "form", CarrierSupported: true},
 		{ID: "n_shape", Name: "N形超短 NShape", Kind: "form", CarrierSupported: !carrierUnsupportedStrategies["n_shape"]},
 		{ID: "dragon_return", Name: "龙回头(中线) DragonReturn", Kind: "form", CarrierSupported: true},
-		{ID: "momentum", Name: "动量战法 Momentum", Kind: "form", CarrierSupported: true},
+		{ID: "momentum", Name: "动量战法 Momentum", Kind: "form", CarrierSupported: false}, // 2026-12-16 §7.5.1：载体无动量规则，与 derive 接受集一致
 	}
 	// 追加战法库已启用的规则进白名单（因子 fac_ 与形态 pat_）。
 	// researchDir 为空（研究库未配置）时跳过，白名单退化为仅内置战法。
@@ -2397,7 +2397,14 @@ func (s *Server) applySetQMTConfig(w http.ResponseWriter, actor, target string, 
 	log.Printf("[diag-qmt] POST qmt config target=%s operator=%s reqEnabled=%v savedEnabled=%v ctrlEnabled=%v", target, s.operatorID(), cfg.Enabled, saved.Enabled, ctrlEnabled)
 	log.Printf("[trading] qmt 配置已更新: enabled=%v mode=%s price=%s max_pos=%d fixed=%.0f strategies=%v",
 		cfg.Enabled, cfg.Mode, cfg.PriceType, cfg.MaxPositions, cfg.FixedAmount, cfg.Strategies)
-	writeJSON(w, 200, map[string]string{"ok": "1"})
+	// 2026-12-16 §7.5.2：落库/审计成功后给目标账号排一次用户级重烘（只影响本账号）。
+	delivery := s.carrierDirtyForAccount(target, "qmt_config_saved")
+	if queued, _ := delivery["queued"].(bool); queued {
+		opslog.Audit("carrier_dirty_enqueued", actor, target, "kind=strategy_switch")
+	} else if why, _ := delivery["reason"].(string); why != "" {
+		opslog.Audit("carrier_dirty_skipped", actor, target, why)
+	}
+	writeJSON(w, 200, map[string]interface{}{"ok": "1", "carrier_delivery": delivery})
 }
 
 // handleQMTState 返回网关互通健康快照（GET /api/qmt/state）。

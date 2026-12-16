@@ -217,7 +217,6 @@
     },
     "enabled_strategies": [
       "dragon",
-      "double_bump",
       "n_shape",
       "fac_118",
       "fac_117",
@@ -264,7 +263,8 @@
       "fac_170",
       "fac_171",
       "fac_192",
-      "fac_193"
+      "fac_193",
+      "fac_194"
     ],
     "entry_price_mode": "vwap_pullback",
     "entry_pullback_chase_guard": true,
@@ -2092,6 +2092,27 @@
         "entry_style": "unclassified",
         "id": "fac_193",
         "name": "fac_193"
+      },
+      {
+        "factors": [
+          "FlowCapToday",
+          "VSTD20",
+          "VMIN10"
+        ],
+        "weights": {
+          "FlowCapToday": 0,
+          "VMIN10": 0.5088559672384323,
+          "VSTD20": 0.49114403276156765
+        },
+        "directions": {
+          "FlowCapToday": 1,
+          "VMIN10": -1,
+          "VSTD20": -1
+        },
+        "buy_threshold": 70,
+        "entry_style": "unclassified",
+        "id": "fac_194",
+        "name": "fac_194"
       }
     ],
     "factor_thresholds": {},
@@ -2289,13 +2310,12 @@
     "ld_weakness_max_score": 40,
     "leader_decay_kind": "leader_decay",
     "live_rules": {
-      "captured_at": "2026-12-10T15:07:37+08:00",
-      "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-11-27 after P1 seed; other sections keep the 2026-11-10 export values)",
+      "captured_at": "2026-12-16T20:45:00+08:00",
+      "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-12-16 after double_bump production off; other sections keep prior export values)",
       "account_key": "quant_config_json_v1",
       "account_user_id": "u_1785377969825355000",
       "enabled_strategies": [
         "dragon",
-        "double_bump",
         "n_shape",
         "fac_118",
         "fac_117",
@@ -2342,7 +2362,8 @@
         "fac_170",
         "fac_171",
         "fac_192",
-        "fac_193"
+        "fac_193",
+        "fac_194"
       ],
       "applied_factor_ids": [
         "fac_1",
@@ -2408,7 +2429,8 @@
         "fac_170",
         "fac_171",
         "fac_192",
-        "fac_193"
+        "fac_193",
+        "fac_194"
       ],
       "qmt": {
         "enabled": true,
@@ -2420,7 +2442,6 @@
         "initial_capital": 100000,
         "strategies": [
           "dragon",
-          "double_bump",
           "n_shape",
           "fac_118",
           "fac_117",
@@ -2467,7 +2488,8 @@
           "fac_170",
           "fac_171",
           "fac_192",
-          "fac_193"
+          "fac_193",
+          "fac_194"
         ],
         "timeout_sec": 10,
         "subscription_recognize": false,
@@ -2860,6 +2882,7 @@
     "port_sell_near_low_pct": 1,
     "port_sell_pnl_floor_pct": 0,
     "ported_modules": [
+      "rules_guards",
       "rules_form",
       "rules_ladder",
       "rules_factor",
@@ -2891,9 +2914,9 @@
     ],
     "rule_arm": {
       "break_down": "live",
-      "double_bump": "live",
+      "double_bump": "off",
       "dragon": "live",
-      "dragon_return": "shadow",
+      "dragon_return": "off",
       "factor_composite": "live",
       "good_news_fade": "live",
       "high_churn": "live",
@@ -3499,7 +3522,59 @@
     "n_shape_vol_hi_score": 8,
     "n_shape_vol_lo": 1.2,
     "n_shape_vol_lo_score": 4,
-    "n_shape_vol_over_score": 3
+    "n_shape_vol_over_score": 3,
+    "db_adjust_depth_max_pct": 0,
+    "db_adjust_depth_min_pct": 0,
+    "db_adjust_max_days": 0,
+    "db_adjust_shrink_max": 0,
+    "db_chase_max_pct": 0,
+    "db_closed_bars_only": 0,
+    "db_fail_days": 0,
+    "db_fail_drawdown_pct": 0,
+    "db_max_boards": 0,
+    "db_min_amount": 0,
+    "db_overheat_max_pct": 0,
+    "db_overheat_warn_pct": 0,
+    "db_second_bull": 0,
+    "db_second_min_clv": 0,
+    "dr_chase_max_pct": 0,
+    "dr_closed_bars_only": 0,
+    "dr_confirm_bars": 0,
+    "dr_confirm_vol_ratio": 0,
+    "dr_duck_slope_min": 0,
+    "dr_duck_slope_mode": 0,
+    "dr_fail_days": 0,
+    "dr_min_amount": 0,
+    "dr_overheat_atr": 0,
+    "dr_overheat_max_pct": 0,
+    "dr_pullback_atr_mult": 0,
+    "dr_pullback_days_max": 0,
+    "dr_pullback_days_min": 0,
+    "dr_pullback_max_pct": 0,
+    "dr_pullback_min_pct": 0,
+    "dragon_chase_max_pct": 0,
+    "dragon_closed_bars_only": 0,
+    "dragon_fail_bars": 0,
+    "dragon_max_boards": 0,
+    "dragon_min_amount": 0,
+    "dragon_overheat_max_pct": 0,
+    "dragon_rs_mode": 0,
+    "dragon_seal_volume_mode": 0,
+    "dragon_sector_breadth_mode": 0,
+    "dragon_sector_min_limitup": 0,
+    "n_shape_block_cold": 0,
+    "n_shape_block_overdrawn": 0,
+    "n_shape_chase_max_pct": 0,
+    "n_shape_closed_bars_only": 1,
+    "n_shape_cold_mult": 0,
+    "n_shape_fail_days": 0,
+    "n_shape_fail_drawdown_pct": 0,
+    "n_shape_min_amount": 0,
+    "n_shape_morph_gate": 0,
+    "n_shape_overdrawn_pct": 0,
+    "n_shape_overheat_atr": 0,
+    "n_shape_overheat_max_pct": 0,
+    "dr_pullback_shrink_max": 0
   },
   "strategy_version": "v16-20261111"
 }

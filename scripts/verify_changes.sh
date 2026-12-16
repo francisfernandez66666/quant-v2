@@ -35043,19 +35043,21 @@ assert "func (e *Engine) sendRoomGuard(uid string, amount float64, signalID stri
 assert "effectiveRamp(ctx.timeRamp(), exempt)" in b
 PY
 
-# ⑯ §13.2 + §PATTERN-TPOOL：载体形态名单只有一份（_PATTERN_KINDS，7 键），
-# 同时服务 ramp 豁免与 T 池豁免；sizing_cap 有 kind 形参并注入两个键。
-# 2026-12-04：原锁是整行字面量 + "dragon_return 不许在括号里"的负锁——名单改多行七键后
-# 那条锁会立刻假红，且语义已反（现在 dragon_return **必须**在名单里）。改成按结构判。
+# ⑯ §13.2 + §PATTERN-TPOOL（2026-12-16 §1.5 收窄）：载体特权名单只有一份
+# （_PRIVILEGED_KINDS，2 键 dragon/n_shape），同时服务 ramp 豁免与 T 池豁免；
+# 五条负锁：被移除的四类 + 旧短码不得回潮。
 CNT298=$((CNT298 + 1))
-python3 - <<'PY' || fail298 "载体形态名单缺件（§298 ⑯）"
+python3 - <<'PY' || fail298 "载体特权名单缺件（§298 ⑯）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert s.count("_PATTERN_KINDS = (") == 1, "形态名单必须恰好一处赋值"
-seg = s.split("_PATTERN_KINDS = (", 1)[1].split(")", 1)[0]
-for k in ("dragon", "n_shape", "double_bump", "dragon_return",
-          "dragon_breakout", "double_bump_buy", "dragon_return_buy"):
-    assert '"%s"' % k in seg, "形态名单缺 " + k
+assert s.count("_PRIVILEGED_KINDS = (") == 1, "特权名单必须恰好一处赋值"
+seg = s.split("_PRIVILEGED_KINDS = (", 1)[1].split(")", 1)[0]
+for k in ("dragon", "n_shape"):
+    assert '"%s"' % k in seg, "特权名单缺 " + k
+for k in ("double_bump", "dragon_return", "dragon_breakout",
+          "double_bump_buy", "dragon_return_buy"):
+    assert '"%s"' % k not in seg, "特权名单不得含被移除战法 " + k
+assert "_PATTERN_KINDS" not in s, "旧名单名回潮"
 assert "_RAMP_EXEMPT_KINDS" not in s and "_PATTERN_POOL_KINDS" not in s, "不许出现第二份名单"
 assert "def _pattern_pool_exempt(kind):" in s
 assert 'def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None)' in s
@@ -35287,23 +35289,31 @@ fail300() {
 	B300_FAILED=1
 }
 
-# ① 规范键四枚齐全（函数体锚，不按裸词）
+# ① 规范键只认 dragon/n_shape（函数体锚，不按裸词）+ 三个负锁
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "isRampExemptSignal 形态键缺件（§300 ①）"
 import pathlib
 s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
 body = s.split("func isRampExemptSignal(", 1)[1].split("\n}", 1)[0]
 assert "patternStrategyKey(key)" in body, "规范键归一入口没接上"
-for k in ("dragon", "n_shape", "double_bump", "dragon_return"):
+for k in ("dragon", "n_shape"):
     assert '"%s"' % k in body, "形态键缺 " + k
+for k in ("double_bump", "dragon_return", "momentum"):
+    assert '"%s"' % k not in body, "被移除战法不得在特权名单: " + k
+pk = s.split("func patternStrategyKey(", 1)[1].split("\n}", 1)[0]
+for k in ("dragon", "n_shape"):
+    assert '"%s"' % k in pk, "patternStrategyKey 缺 " + k
+for k in ("double_bump", "dragon_return", "momentum"):
+    assert '"%s"' % k not in pk, "patternStrategyKey 不得含 " + k
 PY
 
-# ② 旧裁决文案不许回潮
+# ② 旧裁决文案不许回潮 + 正向锁（注释必须写明只认 dragon/n_shape）
 CNT300=$((CNT300 + 1))
-python3 - <<'PY' || fail300 "旧「不含 dragon_return」注释回潮（§300 ②）"
+python3 - <<'PY' || fail300 "旧「不含 dragon_return」注释回潮或正向口径缺失（§300 ②）"
 import pathlib
 s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
 assert "不含 dragon_return" not in s, "旧裁决文案必须随实现一起改"
+assert "只认 dragon/n_shape" in s, "注释必须写明只认 dragon/n_shape"
 PY
 
 # ③ TPoolInput.StratNet 字段
@@ -35447,7 +35457,7 @@ CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "载体形态谓词退化（§300 ⑮）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert s.count("_PATTERN_KINDS = (") == 1, "形态名单必须恰好一处"
+assert s.count("_PRIVILEGED_KINDS = (") == 1, "特权名单必须恰好一处"
 body = s.split("def _pattern_pool_exempt(", 1)[1].split("\ndef ", 1)[0]
 # 注释里写 "category only, never intent" 是必要的口径说明，锁只看代码行。
 code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#") and '"""' not in l)
@@ -35473,19 +35483,19 @@ PY
 CNT300=$((CNT300 + 1))
 python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q --basetemp="/tmp/gate300_$$_$(date +%s%N)" >/dev/null || fail300 "载体 sizing 行为腿红（§300 ⑰）"
 
-# ⑱ §298 ⑯ 同批改锁（按结构判，七键含 dragon_return）
+# ⑱ §298 ⑯ 同批改锁（按结构判：二键 dragon/n_shape + 五条负锁）
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "§298 ⑯ 没同批改结构锁（§300 ⑱）"
 import pathlib
-# 2026-12-04 三查补丁：原锁读 scripts/verify_changes.sh 自身（自指锁）——
-# 即便 §298 ⑯ 的七键真锁被改回旧负锁，本条仍绿。改成直接校验载体源码的七键结构：
-# 名单唯一一份、七键齐全、dragon_return 必须在（正锁，不是旧的"不许在"）。
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert s.count("_PATTERN_KINDS = (") == 1, "形态名单必须恰好一处赋值"
-seg = s.split("_PATTERN_KINDS = (", 1)[1].split(")", 1)[0]
-for k in ("dragon", "n_shape", "double_bump", "dragon_return",
-          "dragon_breakout", "double_bump_buy", "dragon_return_buy"):
-    assert '"%s"' % k in seg, "七键名单缺 " + k
+assert s.count("_PRIVILEGED_KINDS = (") == 1, "特权名单必须恰好一处赋值"
+seg = s.split("_PRIVILEGED_KINDS = (", 1)[1].split(")", 1)[0]
+for k in ("dragon", "n_shape"):
+    assert '"%s"' % k in seg, "二键名单缺 " + k
+for k in ("double_bump", "dragon_return", "dragon_breakout",
+          "double_bump_buy", "dragon_return_buy"):
+    assert '"%s"' % k not in seg, "被移除战法回潮: " + k
+assert "_PATTERN_KINDS" not in s, "旧名单名回潮"
 assert "_RAMP_EXEMPT_KINDS" not in s and "_PATTERN_POOL_KINDS" not in s, "第二份名单回潮"
 PY
 
@@ -38608,16 +38618,18 @@ for old in ("dragon_breakout", "double_bump_buy", "dragon_return_buy", "leader_d
     assert 'make_signal(params, ctx, "%s"' % old not in s, "旧载体 kind 回潮: " + old
 PY
 
-# ② 七键名单不许被顺手清掉（旧名还在，ramp/T 池豁免与 §298 都靠它）。
+# ② 二键特权名单（dragon/n_shape）+ 被移除短码负锁。
 CNT324=$((CNT324 + 1))
-python3 - <<'PY' || fail324 "七键名单被改动（§324 ②）"
+python3 - <<'PY' || fail324 "特权名单被改动（§324 ②）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert s.count("_PATTERN_KINDS = (") == 1
-seg = s.split("_PATTERN_KINDS = (", 1)[1].split(")", 1)[0]
-for k in ("dragon", "n_shape", "double_bump", "dragon_return",
-          "dragon_breakout", "double_bump_buy", "dragon_return_buy"):
-    assert '"%s"' % k in seg, "七键名单缺 " + k
+assert s.count("_PRIVILEGED_KINDS = (") == 1
+seg = s.split("_PRIVILEGED_KINDS = (", 1)[1].split(")", 1)[0]
+for k in ("dragon", "n_shape"):
+    assert '"%s"' % k in seg, "二键名单缺 " + k
+for k in ("double_bump", "dragon_return", "dragon_breakout",
+          "double_bump_buy", "dragon_return_buy"):
+    assert '"%s"' % k not in seg, "被移除战法回潮: " + k
 PY
 
 # ③ 装配期闸在册，且现行模块能真的构建通过。
@@ -38698,8 +38710,8 @@ PY
 echo "ok - §324 §PATTERN-EMIT-KIND 锁通过（四条规则 / 装配期闸 / 短码覆盖 / 卖腿边界未动，累计判定点 ${CNT324}）"
 echo ""
 
-# ── §325 §DOUBLEBUMP-LIVE（同批切 live / 两态行为腿 / 参数级回滚 / 盒上读数）──
-echo "==> 325 §DOUBLEBUMP-LIVE（同批切 live / 两态行为腿 / 参数级回滚 / 盒上读数）..."
+# ── §325 §DOUBLEBUMP-OFF（2026-12-16 §1.5：双凸/龙回头生产关闭 / off 态行为腿 / 关闸提交）──
+echo "==> 325 §DOUBLEBUMP-OFF（双凸/龙回头生产关闭 / off 态行为腿 / 关闸提交）..."
 fail325() {
 	echo "--- FAIL: §325 $*"
 	FAIL=1
@@ -38707,38 +38719,50 @@ fail325() {
 }
 CNT325=0
 
-# ① 武装态就是 live，且只在一处定义。
+# ① 武装态就是 off（双凸/龙回头），且 rule_arm 只在一处定义。
 CNT325=$((CNT325 + 1))
-python3 - <<'PY' || fail325 "双凸武装态不是 live 或 rule_arm 有多处定义（§325 ①）"
+python3 - <<'PY' || fail325 "双凸/龙回头武装态不是 off 或 rule_arm 有多处定义（§325 ①）"
 import json, pathlib, re
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 arm = p.get("rule_arm") or {}
-assert arm.get("double_bump") == "live", arm.get("double_bump")
+assert arm.get("double_bump") == "off", arm.get("double_bump")
+assert arm.get("dragon_return") == "off", arm.get("dragon_return")
+assert arm.get("dragon") == "live", arm.get("dragon")
+assert "double_bump" not in (p.get("enabled_strategies") or []), "白名单仍含 double_bump"
+assert "dragon_return" not in (p.get("enabled_strategies") or []), "白名单仍含 dragon_return"
 s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
 assert len(re.findall(r"'rule_arm':\s*\{", s)) == 1, "rule_arm 在烘入副本里必须只有一处"
-assert "'double_bump': 'live'" in s, "烘入副本没跟着刷新（--refresh-source）"
+assert "'double_bump': 'off'" in s, "烘入副本没跟着刷新（--refresh-source）"
+assert "'dragon_return': 'off'" in s, "烘入副本没跟着刷新（--refresh-source）"
 PY
 
-# ② 两态行为腿：live 发、shadow 不发。
+# ② off 态行为腿：off 不发、不记 live/shadow 命中；白名单外 arm=live 也 switch_off。
 CNT325=$((CNT325 + 1))
-{ test -f qmt_gateway/tests/test_pattern_arm_modes_20261209.py; } || fail325 "缺双凸两态行为腿（§325 ②）"
+{ test -f qmt_gateway/tests/test_pattern_arm_modes_20261209.py; } || fail325 "缺双凸 off 态行为腿（§325 ②）"
 py_tests qmt_gateway/tests/test_pattern_arm_modes_20261209.py >/dev/null 2>&1 \
-	|| fail325 "双凸两态行为腿红（§325 ②）"
+	|| fail325 "双凸 off 态行为腿红（§325 ②）"
 
 # ③ 影子读数在册。
 CNT325=$((CNT325 + 1))
 grep -qF 'rule_shadow_hits kind=%s n=%d' qmt_gateway/qmt_internal_strategy.py \
 	|| fail325 "缺影子命中读数（§325 ③）"
 
-# ④ 回滚是参数级：切 live 的提交只许动 params 与烘入副本。
+# ④ 关闸提交可审计：GATE_CUTOVER_COMMIT 指向的提交必须已把 double_bump 烘成 off。
 CNT325=$((CNT325 + 1))
-: "${GATE_CUTOVER_COMMIT:?切 live 的提交号必须显式传入（GATE_CUTOVER_COMMIT=<sha>），否则本判据无从验证（§325 ④）}"
-CHANGED=$(git show --name-only --pretty=format: "$GATE_CUTOVER_COMMIT" | sed '/^$/d') || true
-[ -n "$CHANGED" ] || fail325 "GATE_CUTOVER_COMMIT=$GATE_CUTOVER_COMMIT 拿不到变更清单（§325 ④）"
-# §329 ⑥ 的 rule_arm want 表必须与翻 arm 同批改（否则门禁红在 W2 自己身上），
-# 故 verify_changes.sh 也在允许清单内——但只许这一处，且必须同批。
-BAD=$(printf '%s\n' "$CHANGED" | grep -v -E '^(qmt_gateway/local_executor_params\.json|qmt_gateway/local_executor\.py|scripts/verify_changes\.sh)$' || true)
-[ -z "$BAD" ] || fail325 "切 live 的提交动了代码：${BAD}（§325 ④）"
+: "${GATE_CUTOVER_COMMIT:?关闸提交号必须显式传入（GATE_CUTOVER_COMMIT=<sha>），否则本判据无从验证（§325 ④）}"
+git cat-file -e "$GATE_CUTOVER_COMMIT^{commit}" 2>/dev/null \
+	|| fail325 "GATE_CUTOVER_COMMIT=$GATE_CUTOVER_COMMIT 不是有效提交（§325 ④）"
+CUTOVER_ARM=$(git show "$GATE_CUTOVER_COMMIT:qmt_gateway/local_executor_params.json" 2>/dev/null | python3 -c '
+import json,sys
+try:
+    p=json.load(sys.stdin)["params"]
+except Exception:
+    print("unreadable"); raise SystemExit
+arm=p.get("rule_arm") or {}
+wl=p.get("enabled_strategies") or []
+print("%s/%s/%s" % (arm.get("double_bump"), arm.get("dragon_return"), "in" if "double_bump" in wl else "out"))
+') || CUTOVER_ARM="unreadable"
+[ "$CUTOVER_ARM" = "off/off/out" ] || fail325 "关闸提交的参数不是 off/off/out，实为 ${CUTOVER_ARM}（§325 ④）"
 
 # ⑤ 云端能反解 DB + 盒上验收脚本在册 + Go↔载体短码全等（§12 G5）。
 CNT325=$((CNT325 + 1))
@@ -38751,19 +38775,17 @@ PY
 go test ./internal/server -run 'TestCarrierRemarkShortCode' -count=1 >/dev/null 2>&1 \
 	|| fail325 "remark 反解行为腿红（§325 ⑤）"
 { test -f scripts/verify_pattern_buy_box_20261209.sh; } || fail325 "缺盒上验收脚本（§325 ⑤）"
-grep -qF "'double_bump': 'live'" scripts/verify_pattern_buy_box_20261209.sh \
-	|| fail325 "盒上验收脚本没查武装态（§325 ⑤）"
+grep -qF "'double_bump': 'off'" scripts/verify_pattern_buy_box_20261209.sh \
+	|| fail325 "盒上验收脚本没查关闭态（§325 ⑤）"
 grep -qF "'double_bump': 'DB'" scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没查双凸短码（§325 ⑤）"
-# 2026-12-09 实跑修正：最后一条可能是同版本同 sha 的 up_to_date 空跑（acked=False），
-# 脚本必须找「同版本同 sha 的上一笔真 ACK」，否则会把正常空跑误判成没 ACK。
 grep -qF 'ACKED_STATUS=OK' scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没按同版本 ACK 判据（会把 up_to_date 空跑误判）（§325 ⑤）"
 grep -qF 'ACKED_VERSION=' scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没核对 ACK 版本（§325 ⑤）"
 
 [ "${B325_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §325 §DOUBLEBUMP-LIVE 锁通过（同批切 live / 两态腿 / 参数级回滚，累计判定点 ${CNT325}）"
+echo "ok - §325 §DOUBLEBUMP-OFF 锁通过（off 态 / 行为腿 / 关闸提交可审计，累计判定点 ${CNT325}）"
 echo ""
 
 # ── §326 §CARRIER-UNSUPPORTED（未支持战法如实标注 / 两侧同源 / 盒上读数）──
@@ -38846,8 +38868,8 @@ import json, pathlib
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 assert "n_shape" in (p.get("enabled_strategies") or []), "白名单不许删 n_shape（模拟盘在用）"
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-seg = s.split("_PATTERN_KINDS = (", 1)[1].split(")", 1)[0]
-assert '"n_shape"' in seg, "形态名单不许删 n_shape"
+seg = s.split("_PRIVILEGED_KINDS = (", 1)[1].split(")", 1)[0]
+assert '"n_shape"' in seg, "特权名单不许删 n_shape"
 PY
 # ⑥-b 载体移植模块必须全部在 rsync 烘焙清单里（§CLOUD-BOX-UNIFY ITEM-10 实测缺口）。
 # 这是「新增模块忘了进清单」的通用形态：build_local_executor 的 PORTED_MODULE_ORDER 加了
@@ -39025,7 +39047,7 @@ echo "ok - §328 §HOLD-ONLY-PORTED 锁通过（载体不消费 hold_only / 只�
 echo ""
 
 # ── §329 §WHITELIST-MIRROR（2026-12-09 P0：仓库镜像=生产 49/46）──
-echo "==> 329 §WHITELIST-MIRROR（2026-12-09 P0：镜像 49/46 三处同源 + 无整份拷贝 + arm 未偷翻）..."
+echo "==> 329 §WHITELIST-MIRROR（2026-12-09 P0：镜像 49/47 三处同源 + 无整份拷贝 + arm 未偷翻）..."
 fail329() {
 	echo "--- FAIL: §329 $*"
 	FAIL=1
@@ -39049,7 +39071,7 @@ assert a == d, "snapshot.enabled_strategies drifted"
 assert len(a) == 49, "whitelist size is %d, expected 49" % len(a)
 ids = [r["id"] for r in p.get("factor_rules") or []]
 fac_wl = [x for x in a if str(x).startswith(p.get("factor_id_prefix") or "fac_")]
-assert len(ids) == 46, "factor_rules size is %d, expected 46" % len(ids)
+assert len(ids) == 47, "factor_rules size is %d, expected 47" % len(ids)
 assert not [i for i in ids if i not in fac_wl], "rules missing from whitelist"
 assert not [i for i in fac_wl if i not in ids], "whitelisted ids with no rule"
 # §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 的执行腿已落地，unmapped 归空。
@@ -39073,7 +39095,7 @@ PY
 CNT329=$((CNT329 + 1))
 SW_OUT=$(python3 scripts/sync_strategy_switches.py --check 2>&1 || true)
 # §129 姿势锁：先按 KEY= 前缀筛成短行再 grep -q，避免整份输出直灌 grep 触发 SIGPIPE。
-printf '%s\n' "$SW_OUT" | grep "^SYNC_RESULT=" | grep -qF -- 'SYNC_RESULT=OK enabled=49 rules=46' \
+printf '%s\n' "$SW_OUT" | grep "^SYNC_RESULT=" | grep -qF -- 'SYNC_RESULT=OK enabled=49 rules=47' \
 	|| fail329 "--check 白名单对账未过：${SW_OUT##*$'\n'}"
 LR_OUT=$(python3 scripts/sync_live_rules.py --check 2>&1 || true)
 printf '%s\n' "$LR_OUT" | grep "^LIVE_RULES_RESULT=" | grep -qF -- 'LIVE_RULES_RESULT=OK' \
@@ -39124,7 +39146,7 @@ python3 - <<'PY' || fail329 "P0 偷翻了 rule_arm（§329 ⑥）"
 import json
 p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
 arm = p.get("rule_arm") or {}
-want = {"break_down": "live", "double_bump": "live", "dragon": "live", "dragon_return": "shadow",
+want = {"break_down": "live", "double_bump": "off", "dragon": "live", "dragon_return": "off",
         "factor_composite": "live", "good_news_fade": "live", "high_churn": "live",
         "leader_decay": "live", "leader_decay_v2": "live", "pattern_template": "shadow",
         "n_shape": "shadow"}
@@ -39136,7 +39158,7 @@ assert codes.get("n_shape") == "NS", codes
 PY
 
 [ "${B329_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §329 §WHITELIST-MIRROR 锁通过（49/46 三处同源 + 纯 ASCII + 派生对账 + ⑩c 49 + 无整份拷贝 + arm 未偷翻，累计判定点 ${CNT329}）"
+echo "ok - §329 §WHITELIST-MIRROR 锁通过（49/47 三处同源 + 纯 ASCII + 派生对账 + ⑩c 49 + 无整份拷贝 + arm 未偷翻，累计判定点 ${CNT329}）"
 echo ""
 
 # ── §330 §PARAMS-AUDIT（2026-12-11 烘参逐键 diff 落盘 + 按版本回滚预览/执行 + 只读端点）──
@@ -41192,6 +41214,230 @@ grep_q 'signal_reversed' FMT F || fail342 "撤单来源文案表缺 signal_rever
 grep_q 'signal_reversed' QJS F || fail342 "委托卡撤单来源表缺 signal_reversed（两处必须同改）"
 echo "ok - §342 §SIGNAL-WATCH 数据面（判定点 ${CNT342}）"
 [ "${B342_FAILED:-0}" = "0" ] || exit 1
+
+# ============================================================================
+# §350 §FIVE-STRATEGIES 数据时点/共用守卫（2026-12-16 五战法统一优化）
+# ============================================================================
+echo "==> 350 §FIVE-STRATEGIES 数据时点/共用守卫"
+B350_FAILED=0
+fail350() {
+	echo "  FAIL §350: $*"
+	B350_FAILED=1
+}
+CNT350=0
+CNT350=$((CNT350 + 1))
+for f in internal/strategies/patternlib/bars.go internal/strategies/patternlib/guards.go internal/strategies/patternlib/rank.go qmt_gateway/rules_guards.py; do
+	[ -f "$f" ] || fail350 "缺共用基础设施 $f"
+done
+grep -qF -- 'func CompleteBars' internal/strategies/patternlib/bars.go || fail350 "CompleteBars 缺失"
+grep -qF -- 'func Overheated' internal/strategies/patternlib/guards.go || fail350 "Overheated 缺失"
+grep -qF -- 'func CrossSectionalRank' internal/strategies/patternlib/rank.go || fail350 "CrossSectionalRank 缺失"
+grep -qF -- 'RULES = {}' qmt_gateway/rules_guards.py || fail350 "rules_guards 必须显式 RULES={}"
+grep -qF -- 'rules_guards' scripts/build_local_executor.py || fail350 "rules_guards 未登记 PORTED_MODULE_ORDER"
+grep -qF -- 'rules_guards.py' deploy/gz-ubuntu/rsync_carrier_build.sh || fail350 "rsync 清单缺 rules_guards"
+grep -qF -- 'rules_guards.py' scripts/build_friend_package.sh || fail350 "朋友包清单缺 rules_guards"
+CNT350=$((CNT350 + 1))
+grep -qF -- 'bars_closed' qmt_gateway/qmt_internal_strategy.py || fail350 "载体 ctx 缺 bars_closed"
+go test ./internal/strategies/patternlib -count=1 >/dev/null 2>&1 || fail350 "patternlib 行为腿红"
+python3 -m pytest qmt_gateway/tests/test_five_strategies_20261216.py -q >/dev/null 2>&1 || fail350 "载体五战法行为腿红"
+echo "ok - §350 §FIVE-STRATEGIES 共用基础设施（判定点 ${CNT350}）"
+[ "${B350_FAILED:-0}" = "0" ] || exit 1
+
+# ============================================================================
+# §351 §N-SHAPE-FIX（单位修正双向 golden + 形态闸/冷/透支开关）
+# ============================================================================
+echo "==> 351 §N-SHAPE-FIX（单位修正/形态闸/冷/透支）"
+B351_FAILED=0
+fail351() {
+	echo "  FAIL §351: $*"
+	B351_FAILED=1
+}
+CNT351=0
+CNT351=$((CNT351 + 1))
+grep -qF -- 'ib.BenchCurChg/strategy.ScoreScale' internal/strategies/n_shape/scorer.go || fail351 "Go D2c 单位修正缺失"
+grep -qF -- 'bench_chg / scale' qmt_gateway/rules_nshape.py || fail351 "载体 D2c 单位修正缺失"
+grep -qF -- 'nsSharesPerLot' internal/strategies/n_shape/scorer.go || fail351 "Go 量比单位换算缺失"
+grep -qF -- 'n_shape_shares_per_lot' qmt_gateway/rules_nshape.py || fail351 "载体量比单位换算缺失"
+grep -qF -- 'morphologyGate(wa, ib)' internal/strategies/n_shape/scorer.go || fail351 "morphologyGate 未接入 Evaluate"
+grep -qF -- 'BlockSectorCold' internal/strategies/n_shape/scorer.go || fail351 "冷板块开关未接入"
+grep -qF -- 'BlockPreOverdrawn' internal/strategies/n_shape/scorer.go || fail351 "透支开关未接入"
+grep -qF -- 'PoolPrivileged: true' internal/strategies/n_shape/n_shape.go || fail351 "n_shape PoolPrivileged 读数缺失"
+go test ./internal/strategies/n_shape -count=1 >/dev/null 2>&1 || fail351 "n_shape Go 行为腿红"
+python3 -m pytest qmt_gateway/tests/test_rules_nshape_20261210.py -q >/dev/null 2>&1 || fail351 "rules_nshape 行为腿红"
+echo "ok - §351 §N-SHAPE-FIX（判定点 ${CNT351}）"
+[ "${B351_FAILED:-0}" = "0" ] || exit 1
+
+# ============================================================================
+# §352 §DRAGON-QUALITY（F1 量额模式 / F4 完成 K / 守卫）
+# ============================================================================
+echo "==> 352 §DRAGON-QUALITY（F1量额模式/F4/守卫）"
+B352_FAILED=0
+fail352() {
+	echo "  FAIL §352: $*"
+	B352_FAILED=1
+}
+CNT352=0
+CNT352=$((CNT352 + 1))
+grep -qF -- 'SealVolumeMode' internal/strategies/dragon/dragon.go || fail352 "龙头 F1 模式分支缺失"
+grep -qF -- 'sectorMedian' internal/strategies/dragon/dragon.go || fail352 "龙头 F3 中位数基准缺失"
+grep -qF -- 'dragon_seal_volume_mode' qmt_gateway/rules_ladder.py || fail352 "载体 F1 模式缺失"
+grep -qF -- 'PoolPrivileged: true' internal/strategies/dragon/dragon.go || fail352 "dragon PoolPrivileged 读数缺失"
+go test ./internal/strategies/dragon -count=1 >/dev/null 2>&1 || fail352 "dragon Go 行为腿红"
+python3 -m pytest qmt_gateway/tests/test_rules_ladder.py -q >/dev/null 2>&1 || fail352 "rules_ladder 行为腿红"
+echo "ok - §352 §DRAGON-QUALITY（判定点 ${CNT352}）"
+[ "${B352_FAILED:-0}" -eq 0 ] || exit 1
+
+# ============================================================================
+# §353 §DRAGON-RETURN-GATES（鸭头斜率模式/确认连续性/ATR）
+# ============================================================================
+echo "==> 353 §DRAGON-RETURN-GATES（斜率/确认/ATR）"
+B353_FAILED=0
+fail353() {
+	echo "  FAIL §353: $*"
+	B353_FAILED=1
+}
+CNT353=0
+CNT353=$((CNT353 + 1))
+grep -qF -- 'DuckSlopeMode' internal/strategies/dragon_return/dragon_return.go || fail353 "斜率模式分支缺失"
+grep -qF -- 'ConfirmBars' internal/strategies/dragon_return/dragon_return.go || fail353 "确认连续性闸缺失"
+grep -qF -- 'dr_pullback_shrink_max' internal/strategies/dragon_return/derive_carrier.go || fail353 "dr_pullback_shrink_max 派生缺失"
+grep -qF -- 'dr_duck_slope_mode' qmt_gateway/rules_ladder.py || fail353 "载体斜率模式缺失"
+go test ./internal/strategies/dragon_return -count=1 >/dev/null 2>&1 || fail353 "dragon_return Go 行为腿红"
+echo "ok - §353 §DRAGON-RETURN-GATES（判定点 ${CNT353}）"
+[ "${B353_FAILED:-0}" -eq 0 ] || exit 1
+
+# ============================================================================
+# §354 §MOMENTUM-RESIDUAL（cntime 锁 + standalone 默认关负锁）
+# ============================================================================
+echo "==> 354 §MOMENTUM-RESIDUAL（cntime/standalone 默认关）"
+B354_FAILED=0
+fail354() {
+	echo "  FAIL §354: $*"
+	B354_FAILED=1
+}
+CNT354=0
+CNT354=$((CNT354 + 1))
+python3 - <<'PY' || fail354 "momentum.go 仍含 time.Now() 或缺少残差模式"
+import pathlib
+s = pathlib.Path("internal/combat_agent/momentum.go").read_text(encoding="utf-8")
+assert "time.Now()" not in s.replace("cntime.Now()", ""), "momentum.go 不得直取 time.Now()（走 cntime）"
+assert "cntime.Now()" in s
+assert "residualMomentumScore" in s and "tsMomentum" in s and "turnoverZ" in s
+a = pathlib.Path("internal/combat_agent/agent.go").read_text(encoding="utf-8")
+assert "momentumStandaloneEnabled()" in a, "standalone 闸未接入"
+assert "momentumRegimeOK(" in a, "regime 闸未接入"
+PY
+grep -qF -- 'residual_momentum_enabled' internal/config/config.go || fail354 "动量新配置字段缺失"
+go test ./internal/combat_agent -run 'TestMomentumStandaloneDisabledByDefault' -count=1 >/dev/null 2>&1 || fail354 "standalone 默认关负锁红"
+echo "ok - §354 §MOMENTUM-RESIDUAL（判定点 ${CNT354}）"
+[ "${B354_FAILED:-0}" -eq 0 ] || exit 1
+
+# ============================================================================
+# §355 §T-POOL-PRIVILEGE（特权名单 4→2：Go/Python 同批 + 负锁 + 探针）
+# ============================================================================
+echo "==> 355 §T-POOL-PRIVILEGE（特权名单 4→2）"
+B355_FAILED=0
+fail355() {
+	echo "  FAIL §355: $*"
+	B355_FAILED=1
+}
+CNT355=0
+CNT355=$((CNT355 + 1))
+python3 - <<'PY' || fail355 "Go 特权名单收窄不完整"
+import pathlib
+e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+pk = e.split("func patternStrategyKey(", 1)[1].split("\n}", 1)[0]
+for k in ("dragon", "n_shape"):
+    assert '"%s"' % k in pk
+for k in ("double_bump", "dragon_return", "momentum"):
+    assert '"%s"' % k not in pk, "Go 特权名单回潮: " + k
+PY
+CNT355=$((CNT355 + 1))
+python3 - <<'PY' || fail355 "载体特权名单/探针不完整"
+import importlib.util, pathlib, sys
+sys.path.insert(0, str(pathlib.Path("qmt_gateway").resolve()))
+spec = importlib.util.spec_from_file_location("qis", "qmt_gateway/qmt_internal_strategy.py")
+m = importlib.util.module_from_spec(spec)
+try:
+    spec.loader.exec_module(m)
+except Exception:
+    # 独立 import 可能因 xtquant 依赖失败：退回源码结构 + 函数探针
+    m = None
+src = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert m is not None, "载体模块无法独立装载，无法跑 sizing 探针"
+for k in ("double_bump", "dragon_return", "momentum"):
+    assert m._pattern_pool_exempt(k) is False, "被移除战法仍吃池: " + k
+for k in ("dragon", "n_shape"):
+    assert m._pattern_pool_exempt(k) is True, "特权战法失去池资格: " + k
+PY
+CNT355=$((CNT355 + 1))
+python3 - <<'PY' || fail355 "生产关闭战法仍可被 derive 接受"
+import importlib.util, json, pathlib
+spec = importlib.util.spec_from_file_location("ss", "scripts/sync_strategy_switches.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+snap = json.load(open("qmt_gateway/strategy_switches_snapshot.json"))
+params = json.load(open("qmt_gateway/local_executor_params.json"))
+for sid in ("double_bump", "dragon_return"):
+    bad_snap = dict(snap, enabled_strategies=list(snap["enabled_strategies"]) + [sid])
+    _block, bad = m.derive(bad_snap, params)
+    assert any(x == "form_disabled_in_production:" + sid for x in bad), bad
+PY
+CNT355=$((CNT355 + 1))
+python3 - <<'PY' || fail355 "rule_arm 未按白名单强制 off"
+import json
+p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
+arm = p["rule_arm"]
+wl = set(p["enabled_strategies"])
+for sid in ("double_bump", "dragon_return"):
+    assert arm.get(sid) == "off", sid
+    assert sid not in wl, sid
+assert arm.get("dragon") == "live"
+PY
+echo "ok - §355 §T-POOL-PRIVILEGE（判定点 ${CNT355}）"
+[ "${B355_FAILED:-0}" -eq 0 ] || exit 1
+
+# ============================================================================
+# §356 §CARRIER-USER-DELIVERY（用户级下发链路 / 全局参数边界 / 前端显式白名单）
+# ============================================================================
+echo "==> 356 §CARRIER-USER-DELIVERY（保存→只给该账号重烘）"
+B356_FAILED=0
+fail356() {
+	echo "  FAIL §356: $*"
+	B356_FAILED=1
+}
+CNT356=0
+CNT356=$((CNT356 + 1))
+grep -qF -- 'carrierDirtyForAccount(target, "qmt_config_saved")' internal/server/qmt.go || fail356 "applySetQMTConfig 缺账号级 dirty 调用"
+grep -qF -- '"carrier_delivery": delivery' internal/server/qmt.go || fail356 "响应缺 carrier_delivery"
+grep -qF -- '"ok": "1"' internal/server/qmt.go || fail356 "响应丢了 ok:"1" 兼容"
+grep -qF -- 'strategy_switch' internal/server/carrier_dirty.go || fail356 "urgent kind 不是 strategy_switch"
+grep -qF -- 'no_box_key' internal/server/carrier_dirty.go || fail356 "缺 no_box_key 前检"
+grep -qF -- 'qmt_disabled' internal/server/carrier_dirty.go || fail356 "缺 qmt_disabled 前检"
+grep -qF -- 'unchanged' internal/server/carrier_dirty.go || fail356 "缺哈希不变不排队"
+CNT356=$((CNT356 + 1))
+python3 - <<'PY' || fail356 "前端量化 tab 仍发 [] 或全不选未拦截"
+import pathlib
+s = pathlib.Path("web/src/pages/Quant.jsx").read_text(encoding="utf-8")
+assert "allStrategyOn ? [] : values" not in s, "全选仍发空数组"
+assert "strategies: values" in s, "未发显式白名单"
+assert "至少保留一项" in s, "全不选未拦截"
+PY
+CNT356=$((CNT356 + 1))
+python3 - <<'PY' || fail356 "momentum 载体支持标注不一致 / 纸面默认全集口径被改"
+import pathlib, re
+s = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+m = re.search(r'\{ID: "momentum"[^}]*\}', s)
+assert m and "CarrierSupported: false" in m.group(0), "momentum CarrierSupported 必须 false"
+p = pathlib.Path("web/src/pages/Paper.jsx").read_text(encoding="utf-8")
+assert "v.id !== 'momentum'" in p, "纸面空白名单=默认全集（除动量）口径被改"
+PY
+CNT356=$((CNT356 + 1))
+grep -qF -- 'FANOUT_URGENT_INELIGIBLE' scripts/carrier_bake_fanout_gz.py || fail356 "fanout 缺不合格账号读数"
+grep -qF -- 'FANOUT_WL_MISMATCH' scripts/carrier_bake_fanout_gz.py || fail356 "fanout 缺白名单不一致闸"
+CNT356=$((CNT356 + 1))
+go test ./internal/server -run 'TestKnownStrategyCarrierSupport' -count=1 >/dev/null 2>&1 || fail356 "carrier_supported 行为腿红"
+echo "ok - §356 §CARRIER-USER-DELIVERY（判定点 ${CNT356}）"
+[ "${B356_FAILED:-0}" -eq 0 ] || exit 1
 
 echo "==> 全部通过"
 echo ""

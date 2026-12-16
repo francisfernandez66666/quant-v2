@@ -1039,7 +1039,12 @@ export default function Quant() {
 
   // 保存战法白名单与自定义金额/预算：全部开启时传空数组表示不设白名单（含因子/形态战法）
   async function saveStrategies() {
+    // 2026-12-16 §7.5.1：全选发显式全集（不再发 []）；全不选拦住"至少保留一项"
     const values = strategyList.filter((s) => strategyOn[s.id]).map((s) => s.id)
+    if (values.length === 0) {
+      window.alert('至少保留一项战法开关')
+      return
+    }
     const amounts = {}
     for (const v of strategyList) {
       const n = parseFloat(amountsInput[v.id])
@@ -1051,7 +1056,7 @@ export default function Quant() {
       if (!Number.isNaN(a) && a > 0) allocs[v.id] = a
     }
     return patch(
-      { strategies: allStrategyOn ? [] : values, strategy_amounts: amounts, strategy_allocs: allocs },
+      { strategies: values, strategy_amounts: amounts, strategy_allocs: allocs },
       '战法开关、仓位与资金分配已保存',
     )
   }

@@ -1303,7 +1303,11 @@ func (a *Agent) evalAll(input *ScanInput, runners []StrategyRunner, code string,
 	// signal: buy at/above the buy threshold (routed to the paper momentum pool after controller
 	// admission), watch between the watch and buy thresholds. Gated on MomentumValid (pre-open volume
 	// of 0 = incomplete data).
-	if len(sigs) == 0 && sc.MomentumValid && sc.MomentumScore >= a.momentumSignalThreshold() {
+	// §FIVE-STRATEGIES 2026-12-16：动量默认只做排序加分，不单独出买点
+	// （momentum_standalone_enabled=false）；regime 闸打开时指数在 MA20 下方且情绪衰退不补信号。
+	momStandalone := a.momentumStandaloneEnabled()
+	momRegimeOK := a.momentumRegimeOK(md)
+	if len(sigs) == 0 && momStandalone && momRegimeOK && sc.MomentumValid && sc.MomentumScore >= a.momentumSignalThreshold() {
 		action := "watch"
 		reasonPrefix := ""
 		if sc.MomentumScore >= a.momentumBuySignalThreshold() {
@@ -1503,6 +1507,36 @@ func (a *Agent) momentumBuySignalThreshold() float64 {
 func (a *Agent) momentumGateEnabled() bool {
 	w := a.momentumWeights()
 	return w.MomentumGateEnabled
+}
+
+// momentumStandaloneEnabled 动量是否允许单独出买点（新键，默认 false=只做排序/加分）。
+func (a *Agent) momentumStandaloneEnabled() bool {
+	w := a.momentumWeights()
+	return w.MomentumStandaloneEnabled
+}
+
+// momentumRegimeOK regime 闸（momentum_regime_gate，默认 false=旧行为）：
+// 打开时指数收盘在 MA20 上方或情绪非衰退才允许动量补信号。
+func (a *Agent) momentumRegimeOK(md *strategy_engine.StockMarketData) bool {
+	w := a.momentumWeights()
+	if !w.MomentumRegimeGate {
+		return true
+	}
+	if md != nil && len(md.KLines) >= 20 {
+		closes := make([]float64, len(md.KLines))
+		for i, k := range md.KLines {
+			closes[i] = k.Close
+		}
+		ma20 := 0.0
+		for _, c := range closes[len(closes)-20:] {
+			ma20 += c
+		}
+		ma20 /= 20
+		if ma20 > 0 && closes[len(closes)-1] < ma20 {
+			return false
+		}
+	}
+	return true
 }
 
 // momentumDeltaTol 读取动量分回落容忍差（默认 5）。

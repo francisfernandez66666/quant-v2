@@ -51,5 +51,24 @@ func DeriveCarrierThresholds() map[string]interface{} {
 		"dragon_f4_half_ratio": dgWeightHalf,
 		// 出单档：只有 full_chain 会变成买入
 		"dragon_full_chain_min": dgFullChainMin,
+		// §FIVE-STRATEGIES 2026-12-16 新键（出厂默认全 0=旧判据）
+		"dragon_closed_bars_only":    boolToInt(dc.ClosedBarsOnly),
+		"dragon_seal_volume_mode":    dc.SealVolumeMode,
+		"dragon_sector_breadth_mode": dc.SectorBreadthMode,
+		"dragon_sector_min_limitup":  dc.SectorMinLimitup,
+		"dragon_rs_mode":             dc.RsMode,
+		"dragon_max_boards":          dc.MaxConsecutiveBoards,
+		"dragon_overheat_max_pct":    dc.OverheatMaxGainPct * 100,
+		"dragon_chase_max_pct":       dc.ChaseMaxGapPct * 100,
+		"dragon_fail_bars":           dc.FailExitBars,
+		"dragon_min_amount":          dc.MinAmount,
 	}
+}
+
+// boolToInt 把开关导出成载体参数里的 0/1。
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

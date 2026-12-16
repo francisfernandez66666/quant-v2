@@ -1,6 +1,6 @@
 {
-  "captured_at": "2026-12-10T15:07:37+08:00",
-  "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-11-27 after P1 seed; other sections keep the 2026-11-10 export values)",
+  "captured_at": "2026-12-16T20:45:00+08:00",
+  "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-12-16 after double_bump production off; other sections keep prior export values)",
   "configs": [
     {
       "user_id": "u_1785377969825355000",
@@ -257,7 +257,6 @@
           "initial_capital": 100000,
           "strategies": [
             "dragon",
-            "double_bump",
             "n_shape",
             "fac_118",
             "fac_117",
@@ -304,7 +303,8 @@
             "fac_170",
             "fac_171",
             "fac_192",
-            "fac_193"
+            "fac_193",
+            "fac_194"
           ],
           "timeout_sec": 10,
           "subscription_recognize": false,
@@ -521,6 +521,7 @@
     "fac_170",
     "fac_171",
     "fac_192",
-    "fac_193"
+    "fac_193",
+    "fac_194"
   ]
 }

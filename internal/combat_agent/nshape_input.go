@@ -9,7 +9,7 @@
 package combat_agent
 
 import (
-	"time"
+	"quant-trading-v2/internal/cntime"
 
 	"quant-trading-v2/internal/sector_agent"
 	"quant-trading-v2/internal/strategies/n_shape"
@@ -92,7 +92,8 @@ func buildIntradayB(md *strategy_engine.StockMarketData) *n_shape.IntradayB {
 	kl := md.KLines
 	// 当前时间转为 HHMM 整数格式（如 14:35 → 1435），供日内时段判断
 	// Convert the current time to an HHMM integer (e.g. 14:35 → 1435) for the intraday-period judgement.
-	now := time.Now()
+	// §TZ-RACE-CI：北京时间墙钟统一走 cntime.Now()（UTC 主机会差 8 小时）
+	now := cntime.Now()
 	ib.TTime = now.Hour()*100 + now.Minute()
 	ib.CurPrice = md.Price
 	// 实时成交量：股 → 手 换算
@@ -161,6 +162,16 @@ func buildCtx(md *strategy_engine.StockMarketData, emotionPhase string, d1 *D1Sc
 		// 与 buildIntradayB 同口径：剔除今日未收盘K线。
 		// English: same口径 as buildIntradayB — exclude today's unfinished bar.
 		ctx.AvgDailyVol = avgVol(md.KLines[:len(md.KLines)-1], 20)
+	}
+	if md != nil {
+		// §FIVE-STRATEGIES 2026-12-16：守卫/完成 K 过滤所需读数
+		ctx.Code = md.Code
+		ctx.Bars = md.KLines
+		ctx.LiveBarIncomplete = md.LiveBarIncomplete
+		if n := len(md.KLines); n > 0 {
+			ctx.Amount = md.KLines[n-1].Amount
+			ctx.SignalPrice = md.KLines[n-1].High
+		}
 	}
 	return ctx
 }

@@ -516,6 +516,20 @@ export default function Signals() {
       colKey: 'total_score', title: '总分', width: 70, sorter: sorterNum('total_score'),
       cell: ({ row }) => (row.total_score != null ? row.total_score.toFixed(0) : '—'),
     },
+    {
+      // 2026-12-16 §3.3/§5.3：横截面分位 rank_score 与准入阻断原因（block_*）只读展示
+      colKey: 'rank_score', title: '排序分位/阻断', width: 130,
+      cell: ({ row }) => {
+        const rs = row.rank_score != null ? row.rank_score : (row.meta && row.meta.rank_score)
+        const block = row.block_reason || (row.reasons && row.reasons.block) || ''
+        return (
+          <span style={{ fontSize: 12 }}>
+            {rs != null ? `分位 ${Number(rs).toFixed(2)}` : '—'}
+            {block ? <span style={{ color: 'var(--app-down)', marginLeft: 6 }}>{block}</span> : null}
+          </span>
+        )
+      },
+    },
 
     // 信号等级列：按 level/remind_level 映射为 交易/观望/可开仓/观察/静默 标签
     {

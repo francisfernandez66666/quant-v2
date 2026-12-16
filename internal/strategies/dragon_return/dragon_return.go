@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/strategies/patternlib"
 	"quant-trading-v2/internal/strategy"
 )
 
@@ -215,6 +216,14 @@ func (d *DragonReturnStrategy) Name() string { return "dragon_return" }
 // （Type returns the signal type identifier.）
 func (d *DragonReturnStrategy) Type() strategy.SignalType { return "dragon_return" }
 
+// strategyCfg 返回当前生效的龙回头策略配置（账号级覆盖 → 运营者/全局 → 出厂）。
+func (d *DragonReturnStrategy) strategyCfg() config.DragonReturnConfig {
+	if d.cfg == nil {
+		return config.DragonReturnConfig{}
+	}
+	return d.cfg.GetStrategyConfigFor("").DragonReturn
+}
+
 // StockData 龙回头策略的输入数据结构。
 // 由外部数据源（Tushare/行情API）填充后传入 Evaluate 执行评分。
 // 包含了龙回头评分所需的所有数据：
@@ -242,6 +251,16 @@ type StockData struct {
 	SectorRPS20  float64 // 板块20日相对强弱指标 RPS（需≥75）（Sector 20-day RPS, needs ≥75）
 	SectorRPS60  float64 // 板块60日相对强弱指标 RPS（Sector 60-day RPS）
 	HasRiseFirst bool    // 板块内是否最先涨停（辨识度指标）（Whether first to limit-up in sector, recognition flag）
+	// ── §FIVE-STRATEGIES 2026-12-16 优化新增输入（缺省 0 = 该判据弃权）──
+	ATR20               float64 // 20 日 ATR（ATR 归一化回调深度/斜率/过热）
+	MA10Slope           float64 // MA10 斜率（ATR/日）
+	ConsecutiveAboveMA5 int     // 连续收盘站上 MA5 天数
+	PullbackLow         float64 // 回调低点
+	ConfirmClose        float64 // 确认 K 收盘价（追高基准）
+	ConfirmVolRatio     float64 // 确认 K 量 / 20 日均量
+	Gain20              float64 // 20 日涨幅（比例）
+	Amount              float64 // 当日成交额（元）
+	LiveBarIncomplete   bool    // 末根是否盘中未完成 bar
 }
 
 // ScoreResult 四因子评分结果。
@@ -275,12 +294,107 @@ func (d *DragonReturnStrategy) Evaluate(code string, data interface{}) (*strateg
 	if !ok || sd == nil {
 		return &strategy.Evaluation{Pass: false, TotalScore: 0, Confidence: 0}, nil
 	}
+	cfg := d.strategyCfg()
+	blocked := func(reason string) (*strategy.Evaluation, error) {
+		return &strategy.Evaluation{
+			TotalScore: 0, Pass: false, Level: "none", Confidence: 0,
+			Details: map[string]float64{},
+			Reasons: map[string]string{"block": reason},
+		}, nil
+	}
+	// 准入（§4.4.3，全部默认 0=off；身份门槛的账号覆盖同样以 >0 生效）
+	riseMin := cfg.FirstRiseMin
+	if riseMin <= 0 {
+		riseMin = drFirstRiseMin
+	}
+	riseMax := cfg.FirstRiseMax
+	if riseMax <= 0 {
+		riseMax = drFirstRiseMax
+	}
+	rpsMin := cfg.SectorRpsMin
+	if rpsMin <= 0 {
+		rpsMin = drSectorRPSMin
+	}
+	if !sd.IsSectorTop2 {
+		return blocked("dragon_identity:not_top2")
+	}
+	if sd.FirstRisePct < riseMin || sd.FirstRisePct > riseMax {
+		return blocked(fmt.Sprintf("dragon_identity:first_rise=%.0f%% out of [%.0f%%,%.0f%%]", sd.FirstRisePct*100, riseMin*100, riseMax*100))
+	}
+	if sd.SectorRPS20 < rpsMin {
+		return blocked(fmt.Sprintf("dragon_identity:rps20=%.0f<%.0f", sd.SectorRPS20, rpsMin))
+	}
+	if cfg.PullbackMinPct > 0 && sd.PullbackPct < cfg.PullbackMinPct {
+		return blocked(fmt.Sprintf("pullback_block:depth=%.1f%%<%.1f%%", sd.PullbackPct*100, cfg.PullbackMinPct*100))
+	}
+	if cfg.PullbackMaxPct > 0 && sd.PullbackPct > cfg.PullbackMaxPct {
+		return blocked(fmt.Sprintf("pullback_block:depth=%.1f%%>%.1f%%", sd.PullbackPct*100, cfg.PullbackMaxPct*100))
+	}
+	if cfg.PullbackAtrMult > 0 {
+		if sd.ATR20 <= 0 || sd.HighestPrice <= 0 {
+			return blocked("pullback_block:atr_absent")
+		}
+		mult := (sd.PullbackPct * sd.HighestPrice) / sd.ATR20
+		if mult > cfg.PullbackAtrMult {
+			return blocked(fmt.Sprintf("pullback_block:depth_atr=%.1f>%.1f", mult, cfg.PullbackAtrMult))
+		}
+	}
+	if cfg.PullbackDaysMin > 0 && sd.PullbackDays < cfg.PullbackDaysMin {
+		return blocked(fmt.Sprintf("pullback_block:days=%d<%d", sd.PullbackDays, cfg.PullbackDaysMin))
+	}
+	if cfg.PullbackDaysMax > 0 && sd.PullbackDays > cfg.PullbackDaysMax {
+		return blocked(fmt.Sprintf("pullback_block:days=%d>%d", sd.PullbackDays, cfg.PullbackDaysMax))
+	}
+	if cfg.ShrinkMax > 0 && sd.VolumeRatio > cfg.ShrinkMax {
+		return blocked(fmt.Sprintf("pullback_block:shrink=%.2f>%.2f", sd.VolumeRatio, cfg.ShrinkMax))
+	}
+	if cfg.ConfirmBars > 0 {
+		if sd.ConsecutiveAboveMA5 < cfg.ConfirmBars {
+			return blocked(fmt.Sprintf("confirm_block:above_ma5=%d<%d", sd.ConsecutiveAboveMA5, cfg.ConfirmBars))
+		}
+	}
+	if cfg.ConfirmMinVolRatio > 0 {
+		if sd.ConfirmVolRatio <= 0 || sd.ConfirmVolRatio < cfg.ConfirmMinVolRatio {
+			return blocked(fmt.Sprintf("confirm_block:vol_ratio=%.2f<%.2f", sd.ConfirmVolRatio, cfg.ConfirmMinVolRatio))
+		}
+	}
+	if cfg.DuckSlopeMode > 0 {
+		if sd.ATR20 <= 0 {
+			return blocked("duck_slope:atr_absent")
+		}
+		if cfg.DuckSlopeMin > 0 && sd.MA10Slope < cfg.DuckSlopeMin {
+			return blocked(fmt.Sprintf("duck_slope:slope=%.2f<%.2f", sd.MA10Slope, cfg.DuckSlopeMin))
+		}
+	}
+	if cfg.OverheatMaxGainPct > 0 {
+		totalGain := (1+sd.FirstRisePct)*(1-sd.PullbackPct) - 1
+		if totalGain > cfg.OverheatMaxGainPct {
+			return blocked(fmt.Sprintf("overheat_block:gain=%.1f%%>%.1f%%", totalGain*100, cfg.OverheatMaxGainPct*100))
+		}
+	}
+	if cfg.OverheatAtrMult > 0 {
+		if sd.ATR20 <= 0 {
+			return blocked("overheat_block:atr_absent")
+		}
+		if dist := (sd.CurrentPrice - sd.MA20) / sd.ATR20; dist > cfg.OverheatAtrMult {
+			return blocked(fmt.Sprintf("overheat_block:ma20_atr=%.1f>%.1f", dist, cfg.OverheatAtrMult))
+		}
+	}
+	if cfg.MinAmount > 0 && sd.Amount > 0 && sd.Amount < cfg.MinAmount {
+		return blocked(fmt.Sprintf("liquidity_block:amount=%.0f<%.0f", sd.Amount, cfg.MinAmount))
+	}
+	if cfg.ChaseMaxGapPct > 0 {
+		sigPrice := sd.ConfirmClose
+		if sigPrice <= 0 {
+			sigPrice = sd.CurrentPrice
+		}
+		if hit, why := patternlib.ChaseTooFar(sigPrice, sd.CurrentPrice, patternlib.GuardConfig{ChaseMaxGapPct: cfg.ChaseMaxGapPct}); hit {
+			return blocked(why)
+		}
+	}
 
 	sr := d.score(sd)
-	// 通过判定：总分 ≥ 60（ScoreThreshold）（Pass: total ≥ 60 (ScoreThreshold)）
 	pass := sr.Total >= drLevelFirst
-
-	// 信号级别分档：≥85 加速 / ≥75 主升 / ≥60 首次 / 其余不操作（Signal tiers: ≥85 accelerate / ≥75 main / ≥60 first / else none）
 	level := "none"
 	if sr.Total >= drLevelAccelerate {
 		level = "accelerate"
@@ -289,32 +403,34 @@ func (d *DragonReturnStrategy) Evaluate(code string, data interface{}) (*strateg
 	} else if sr.Total >= drLevelFirst {
 		level = "first"
 	}
-	// 置信度 = 总分 / 100（满分 100 口径）（Confidence = total / 100 on a 100-point scale）
 	confidence := sr.Total / 100.0
-
-	// 组装结果：总分 + 四因子明细 + 原始输入指标（供前端/复盘展示）（Assemble total + four factors + raw inputs for display/review）
+	// 排序分（0~100）：四维归一加权（§4.4.3）；无过热惩罚项时默认 0。
+	rankScore := 30*(sr.DragonID/drScoreDragon) + 30*(sr.PullbackHealth/30.0) + 25*(sr.DuckHead/25.0) + 15*(sr.Confirm/14.0)
 	return &strategy.Evaluation{
 		TotalScore: sr.Total,
 		Pass:       pass,
 		Level:      level,
 		Confidence: confidence,
 		Details: map[string]float64{
-			"dragon_score":   sr.DragonID,
-			"pullback_score": sr.PullbackHealth,
-			"duck_score":     sr.DuckHead,
-			"confirm_score":  sr.Confirm,
-			"first_rise":     sd.FirstRisePct,
-			"pullback_pct":   sd.PullbackPct,
-			"pullback_days":  float64(sd.PullbackDays),
-			"volume_ratio":   sd.VolumeRatio,
-			"ma5":            sd.MA5,
-			"ma10":           sd.MA10,
-			"ma20":           sd.MA20,
+			"dragon_score":    sr.DragonID,
+			"pullback_score":  sr.PullbackHealth,
+			"duck_score":      sr.DuckHead,
+			"confirm_score":   sr.Confirm,
+			"first_rise":      sd.FirstRisePct,
+			"pullback_pct":    sd.PullbackPct,
+			"pullback_days":   float64(sd.PullbackDays),
+			"volume_ratio":    sd.VolumeRatio,
+			"ma5":             sd.MA5,
+			"ma10":            sd.MA10,
+			"ma20":            sd.MA20,
+			"dragon_identity": sr.DragonID,
+			"pullback_health": sr.PullbackHealth,
+			"duck_head":       sr.DuckHead,
+			"confirm":         sr.Confirm,
+			"atr20":           sd.ATR20,
+			"slope":           sd.MA10Slope,
+			"rank_score":      rankScore,
 		},
-		// §0929DIM 四因子理由：把各维打分依据的原始量（首涨/回调幅度与天数/缩量比/均线）
-		// 写成一句话随信号过界。这些量本来就在 StockData 上，此前只有分数进了 Details。
-		// English: §0929DIM — the raw quantities behind each factor (first-leg gain, pullback depth/days,
-		// volume shrink ratio, MAs) already live on StockData; only their scores used to cross the boundary.
 		Reasons: map[string]string{
 			"dragon_score":   fmt.Sprintf("板块Top2=%v 首涨%.0f%% RPS20=%.0f", sd.IsSectorTop2, sd.FirstRisePct*100, sd.SectorRPS20),
 			"pullback_score": fmt.Sprintf("回调%.0f%%/%d日/缩量%.0f%%", sd.PullbackPct*100, sd.PullbackDays, sd.VolumeRatio*100),

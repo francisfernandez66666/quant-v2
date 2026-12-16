@@ -24,6 +24,7 @@ FILES=(
   qmt_gateway/handler.py
   qmt_gateway/store.py
   qmt_gateway/rules_form.py
+  qmt_gateway/rules_guards.py
   qmt_gateway/rules_ladder.py
   qmt_gateway/rules_factor.py
   qmt_gateway/rules_t.py

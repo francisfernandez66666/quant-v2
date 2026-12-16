@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/verify_pattern_buy_box_20261209.sh — 盒上「双凸能不能下买单」只读核验（2026-12-09，§325/§7.5）。
+# scripts/verify_pattern_buy_box_20261209.sh — 盒上「双凸/龙回头生产关闭态」只读核验（2026-12-16 §1.5/§DOUBLEBUMP-OFF）。
 #
 # 只读：不重启客户端、不写盘、不下单。判读锚点 PATTERN_BUY_BOX_RESULT=OK|FAIL。
 # 为什么只 grep 盒上策略文件：武装态 rule_arm 与短码 signal_codes 都烘进 PARAMS，
@@ -25,13 +25,22 @@ case "$SRC" in
   BOX_UNREACHABLE) bad reason=box_unreachable "win_remote_exec 失败，先跑 win_remote_exec.sh test" ;;
   BOX_FILE_MISSING) bad reason=strategy_file_missing "path=$STRATEGY" ;;
   *)
-    printf '%s\n' "$SRC" | grep -qF -- "'double_bump': 'live'" \
-      || bad reason=double_bump_not_live "产物没烘到新武装态（查 rule_arm + 有没有跑 --refresh-source）"
+    # 2026-12-16 §1.5：双凸/龙回头生产关闭——盒上必须烘到 off，且白名单不含。
+    printf '%s\n' "$SRC" | grep -qF -- "'double_bump': 'off'" \
+      || bad reason=double_bump_not_off "产物没烘到生产关闭态（查 rule_arm + 有没有跑 --refresh-source）"
+    printf '%s\n' "$SRC" | grep -qF -- "'dragon_return': 'off'" \
+      || bad reason=dragon_return_not_off "龙回头必须生产关闭（rule_arm=off）"
     printf '%s\n' "$SRC" | grep -qF -- "'double_bump': 'DB'" \
-      || bad reason=double_bump_short_code_missing "signal_codes 里没有 DB"
-    # 负锁（owner 边界 B）：本批只放行双凸，龙回头必须仍是 shadow。
+      || bad reason=double_bump_short_code_missing "signal_codes 里没有 DB（历史归因保留）"
+    if printf '%s\n' "$SRC" | grep -E "^[[:space:]]*'enabled_strategies':" \
+        | grep -qF -- "'double_bump'"; then
+      bad reason=double_bump_in_whitelist "生产关闭战法仍在 enabled_strategies 白名单里"
+    fi
+    if printf '%s\n' "$SRC" | grep -qF -- "'double_bump': 'live'"; then
+      bad reason=double_bump_armed "双凸生产关闭期不得为 live"
+    fi
     if printf '%s\n' "$SRC" | grep -qF -- "'dragon_return': 'live'"; then
-      bad reason=dragon_return_armed "越界：owner 只放行双凸，龙回头保持 shadow"
+      bad reason=dragon_return_armed "龙回头生产关闭期不得为 live"
     fi
     ;;
 esac
@@ -82,7 +91,7 @@ case "$RUN" in
 esac
 
 if [ "$FAILED" = "0" ]; then
-  echo "PATTERN_BUY_BOX_RESULT=OK double_bump=live short=DB dragon_return=shadow"
+  echo "PATTERN_BUY_BOX_RESULT=OK double_bump=off short=DB dragon_return=off"
   exit 0
 fi
 echo "PATTERN_BUY_BOX_RESULT=FAIL reason=$WHY"

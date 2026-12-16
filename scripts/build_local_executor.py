@@ -220,6 +220,7 @@ ALLOWED_IMPORTS = {
     "sys": "process exit",
     "time": "clock and pacing",
     "math": "pure numeric helpers (percentile/clamp), no IO and no network",
+    "rules_guards": "shared pure guards (inlined in the artifact, import for standalone tests)",
     "xtquant": "the local QMT SDK",
 }
 
@@ -436,7 +437,7 @@ def bake(source, params, version):
 # idempotency check cannot vouch for that rule, and two rules sharing one code
 # would let the first one's orders silence the second forever.
 # ---------------------------------------------------------------------------
-PORTED_MODULE_ORDER = ("rules_form", "rules_ladder", "rules_nshape", "rules_factor", "rules_t", "rules_sizing")
+PORTED_MODULE_ORDER = ("rules_guards", "rules_form", "rules_ladder", "rules_nshape", "rules_factor", "rules_t", "rules_sizing")
 PORTED_BEGIN = "# ==== PORTED RULES BEGIN ===="
 PORTED_END = "# ==== PORTED RULES END ===="
 
@@ -628,6 +629,11 @@ def ported_param_keys(source, name):
                 raise ValueError("ported_param_keys_non_ascii:%s:%s" % (name, item.value))
             out.append(item.value)
     if not out:
+        # 2026-12-16: pure helper modules (RULES = {}) read no params directly
+        # (cfg dicts are passed in by the caller); an explicit empty
+        # *_PARAM_KEYS list is accepted for them only.
+        if re.search(r'^RULES\s*=\s*\{\s*\}\s*$', source, re.M):
+            return []
         raise ValueError("ported_module_declares_no_param_keys:%s" % name)
     return sorted(set(out))
 

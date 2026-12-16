@@ -218,6 +218,8 @@ func TestScorePoolMomentumSignal(t *testing.T) {
 	mc := config.NewManager(filepath.Join(t.TempDir(), "config.json")).GetStrategyConfig()
 	mc.Momentum.SignalThreshold = 60
 	mc.Momentum.BuySignalThreshold = 75
+	// 2026-12-16 §4.5：动量默认只做排序加分，旧"补信号"用例显式打开 standalone 保持覆盖
+	mc.Momentum.MomentumStandaloneEnabled = true
 	a := New(mc)
 	a.SetRunners([]StrategyRunner{{Type: strategy.SignalNShape, Strategy: failStrategy{}}})
 
@@ -250,6 +252,7 @@ func TestScorePoolMomentumSignal(t *testing.T) {
 	mc2 := config.NewManager(filepath.Join(t.TempDir(), "config.json")).GetStrategyConfig()
 	mc2.Momentum.SignalThreshold = 60
 	mc2.Momentum.BuySignalThreshold = 99
+	mc2.Momentum.MomentumStandaloneEnabled = true
 	a2 := New(mc2)
 	a2.SetRunners([]StrategyRunner{{Type: strategy.SignalNShape, Strategy: failStrategy{}}})
 	_, sigsWatch := a2.ScorePool([]string{"600000"}, map[string]*strategy_engine.StockMarketData{"600000": md}, nil, "")
@@ -324,6 +327,8 @@ func TestScorePoolMomentumAlwaysEmitted(t *testing.T) {
 	mc := config.NewManager(filepath.Join(t.TempDir(), "config.json")).GetStrategyConfig()
 	mc.Momentum.SignalThreshold = 60
 	mc.Momentum.BuySignalThreshold = 75
+	// 2026-12-16 §4.5：动量默认只做排序加分，旧"补信号"用例显式打开 standalone 保持覆盖
+	mc.Momentum.MomentumStandaloneEnabled = true
 	a := New(mc)
 	a.SetRunners([]StrategyRunner{{Type: strategy.SignalNShape, Strategy: failStrategy{}}})
 
@@ -337,5 +342,23 @@ func TestScorePoolMomentumAlwaysEmitted(t *testing.T) {
 	}
 	if sc := scores["600000"]; sc.MomentumScore < 75 || !sc.MomentumValid {
 		t.Fatalf("动量分应正常写入打分结果, got %+v", sc)
+	}
+}
+
+// TestMomentumStandaloneDisabledByDefault 2026-12-16 §4.5：standalone 默认 false，
+// 动量达买入阈值也不单独补信号（只做排序/加分）；显式打开后才补发。
+func TestMomentumStandaloneDisabledByDefault(t *testing.T) {
+	mc := config.NewManager(filepath.Join(t.TempDir(), "config.json")).GetStrategyConfig()
+	mc.Momentum.SignalThreshold = 60
+	mc.Momentum.BuySignalThreshold = 75
+	mc.Momentum.MomentumStandaloneEnabled = false
+	a := New(mc)
+	a.SetRunners([]StrategyRunner{{Type: strategy.SignalNShape, Strategy: failStrategy{}}})
+	md := mkBullMarketData()
+	_, sigs := a.ScorePool([]string{"600000"}, map[string]*strategy_engine.StockMarketData{"600000": md}, nil, "")
+	for _, s := range sigs {
+		if s.StrategyType == "momentum" {
+			t.Fatalf("standalone=false 时不得补发动量信号: %+v", s)
+		}
 	}
 }

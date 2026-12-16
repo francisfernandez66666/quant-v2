@@ -4524,6 +4524,10 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         if isinstance(hist_payload, dict):
             hist_entry = hist_payload.get(symbol, hist_payload)
         last_bar_is_today = _last_bar_is_today_of(hist_entry, len(bars), day)
+    # FIVE-STRATEGIES 2026-12-16: closed-bars window for pattern rules (today's
+    # in-progress bar is dropped when last_bar_is_today is True; shape rules read
+    # ctx["bars_closed"], price rules keep reading ctx["bars"]).
+    bars_closed = list(bars[:-1]) if (bars and last_bar_is_today) else list(bars)
     closes = [b["close"] for b in bars if b.get("close")]
     vols = [b["volume"] for b in bars if b.get("volume")]
     ma5 = _mean_tail(closes, 5)
@@ -4659,6 +4663,7 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "daily_buy_total": spent,
         "ops_last_minute": _ops_budget_used(),
         "bars": bars,
+        "bars_closed": bars_closed,
         # section HIGH-CHURN-FIX 2026-12-03: True = tail bar is today in-progress bar;
         # False = finished daily K; None = time axis unreadable (rules treat as incomplete).
         # Deliberately no time key in bar dicts -- that would revive _f_event_bar_index.
@@ -5053,32 +5058,33 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
         cap, basis))
 
 
-# PATTERN-TPOOL (2026-12-04): the single pattern-strategy name list, serving BOTH purposes --
-# time-ramp exemption (section HIGH-CHURN-FIX 13.2) and T-pool exemption (owner ruling:
-# "pattern strategies may use T-pool money; do not add a separate position channel").
+# PATTERN-TPOOL (2026-12-04, narrowed 2026-12-16 section 1.5): the single privileged
+# pattern-strategy list, serving BOTH purposes -- time-ramp exemption (section
+# HIGH-CHURN-FIX 13.2) and T-pool exemption (owner ruling: "pattern strategies may use
+# T-pool money; do not add a separate position channel").
 #
-#   4 canonical keys (cloud / whitelist): dragon / n_shape / double_bump / dragon_return
-#   3 carrier kinds (rules_ladder make_signal): dragon_breakout:276 / double_bump_buy:646 /
-#                                              dragon_return_buy:527
+#   2 canonical keys: dragon / n_shape
 #
+# double_bump / dragon_return / momentum are removed from this list by owner ruling
+# (2026-12-16): they get neither T-pool room nor the intraday ramp exemption. Legacy
+# short kinds are forbidden by the emit-kind gate, so they are not listed here either.
 # One tuple, not two: a second list with the same values drifts the day someone edits one of
 # them, and the symptom is "some patterns get the pool, some don't" with no error anywhere.
-_PATTERN_KINDS = (
-    "dragon", "n_shape", "double_bump", "dragon_return",
-    "dragon_breakout", "double_bump_buy", "dragon_return_buy",
+_PRIVILEGED_KINDS = (
+    "dragon", "n_shape",
 )
 
 
 def _ramp_exempt(intent, kind):
-    """Add / pattern strategies bypass ramp; only raise, never lower (bull 1.15 stays 1.15)."""
+    """Add / privileged pattern strategies bypass ramp; only raise, never lower (bull 1.15 stays 1.15)."""
     if intent == "add":
         return True
-    return str(kind or "") in _PATTERN_KINDS
+    return str(kind or "") in _PRIVILEGED_KINDS
 
 
 def _pattern_pool_exempt(kind):
-    """Pattern strategies may eat the T pool; category only, never intent."""
-    return str(kind or "") in _PATTERN_KINDS
+    """Privileged pattern strategies may eat the T pool; category only, never intent."""
+    return str(kind or "") in _PRIVILEGED_KINDS
 
 
 def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):

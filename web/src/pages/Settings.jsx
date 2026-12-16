@@ -17,6 +17,7 @@ import QuoteFeedConfigCard from './QuoteFeedConfigCard.jsx'
 import ConsultDataRoundCard from './ConsultDataRoundCard.jsx' // §CONSULT-DATARICH 咨询补数轮开关（A 期）
 
 // 五大战法参数分组定义：每个 group 含标题与字段列表（k=后端字段名, label=展示名, step=步进, type=控件类型, hint=悬浮说明）
+// 战法参数为全局级设置（§7.5.1）：保存会影响全体账号；白名单/额度/预算/VWAP回踩等属账号级。
 const strategyGroups = [
   {
     // ── 龙头战法：打分因子权重 + 卖出风控/止盈参数 ──
@@ -36,6 +37,17 @@ const strategyGroups = [
       { k: 'buy_day_close_below', label: '买入日收盘低于%', step: 0.01 },
       { k: 'next_open_if_below', label: '次日开盘低于%', step: 0.01 },
       { k: 'take_profit_pct', label: '止盈%', step: 1 },
+      // ── 2026-12-16 五战法优化新键（默认 0/false=旧判据；比例字段 0.03=3%）──
+      { k: 'closed_bars_only', label: '只用完成K', type: 'switch' },
+      { k: 'seal_volume_mode', label: 'F1量额模式(0旧/1额比/2量比)', step: 1 },
+      { k: 'sector_breadth_mode', label: 'F2板块宽度模式', step: 1 },
+      { k: 'sector_min_limitup', label: '板块最少涨停家数', step: 1 },
+      { k: 'rs_mode', label: 'F4模式(0五日/1二十日)', step: 1 },
+      { k: 'max_consecutive_boards', label: '连板上限', step: 1 },
+      { k: 'overheat_max_gain_pct', label: '20日涨幅上限%', step: 0.01 },
+      { k: 'chase_max_gap_pct', label: '追高上限%', step: 0.01 },
+      { k: 'fail_exit_bars', label: '失败退出天数', step: 1 },
+      { k: 'min_amount', label: '成交额下限(元)', step: 1000000 },
     ],
   },
   {
@@ -49,6 +61,21 @@ const strategyGroups = [
       { k: 'ma_weight', label: '均线权重', step: 0.05 },
       { k: 'volume_weight', label: '量能权重', step: 0.05 },
       { k: 'double_bump_take_profit_pct', label: '止盈%', step: 0.01 },
+      // ── 2026-12-16 五战法优化新键（默认 0/false=旧路径）──
+      { k: 'closed_bars_only', label: '只用完成K', type: 'switch' },
+      { k: 'second_wave_require_bull_body', label: '二波须阳线', type: 'switch' },
+      { k: 'second_wave_min_clv', label: '二波最小CLV', step: 0.05 },
+      { k: 'adjust_min_depth_pct', label: '回调深度下限%', step: 0.01 },
+      { k: 'adjust_max_depth_pct', label: '回调深度上限%', step: 0.01 },
+      { k: 'adjust_vol_shrink_max', label: '缩量比上限', step: 0.05 },
+      { k: 'adjust_max_days', label: '调整最长天数', step: 1 },
+      { k: 'max_consecutive_boards', label: '连板上限', step: 1 },
+      { k: 'overheat_max_gain_pct', label: '20日涨幅上限%', step: 0.01 },
+      { k: 'overheat_warn_pct', label: '过热惩罚起点%', step: 0.01 },
+      { k: 'chase_max_gap_pct', label: '追高上限%', step: 0.01 },
+      { k: 'fail_exit_days', label: '时间止损天数', step: 1 },
+      { k: 'fail_exit_drawdown_pct', label: '回撤止损%', step: 0.01 },
+      { k: 'min_amount', label: '成交额下限(元)', step: 1000000 },
     ],
   },
   {
@@ -57,6 +84,20 @@ const strategyGroups = [
     fields: [
       { k: 'n_pattern_score_threshold', label: 'N 形态分阈值', step: 1 },
       { k: 'hard_stop_loss', label: '硬止损%', step: 0.01 },
+      // ── 2026-12-16 五战法优化新键（closed_bars_only 影子期缺省开；其余默认关）──
+      { k: 'closed_bars_only', label: '只用完成K', type: 'switch' },
+      { k: 'morphology_gate_enabled', label: '形态闸', type: 'switch' },
+      { k: 'block_sector_cold', label: '冷板块拦截', type: 'switch' },
+      { k: 'sector_cold_mult', label: '冷板块倍数', step: 0.1 },
+      { k: 'block_pre_overdrawn', label: '事件透支拦截', type: 'switch' },
+      { k: 'pre_overdrawn_pct', label: '5日涨幅上限%', step: 0.01 },
+      { k: 'overheat_max_gain_pct', label: '20日涨幅上限%', step: 0.01 },
+      { k: 'overheat_atr_mult', label: '距MA20 ATR上限', step: 0.1 },
+      { k: 'chase_max_gap_pct', label: '追高上限%', step: 0.01 },
+      { k: 'fail_exit_days', label: '时间止损天数', step: 1 },
+      { k: 'fail_exit_drawdown_pct', label: '回撤止损%', step: 0.01 },
+      { k: 'min_amount', label: '成交额下限(元)', step: 1000000 },
+      { k: 'd1_calibration', label: 'D1概率校准', type: 'switch' },
     ],
   },
   {
@@ -69,6 +110,26 @@ const strategyGroups = [
       { k: 'target1_multiplier', label: '目标1倍数', step: 0.05 },
       { k: 'target2_multiplier', label: '目标2倍数', step: 0.05 },
       { k: 'trailing_drawback', label: '移动止损回撤%', step: 0.01 },
+      // ── 2026-12-16 五战法优化新键（生产关闭；默认 0/false=旧路径）──
+      { k: 'closed_bars_only', label: '只用完成K', type: 'switch' },
+      { k: 'first_rise_min', label: '首轮涨幅下限', step: 0.01 },
+      { k: 'first_rise_max', label: '首轮涨幅上限', step: 0.01 },
+      { k: 'sector_rps_min', label: '板块RPS20下限', step: 1 },
+      { k: 'pullback_min_pct', label: '回调深度下限%', step: 0.01 },
+      { k: 'pullback_max_pct', label: '回调深度上限%', step: 0.01 },
+      { k: 'pullback_atr_mult', label: '回调/ATR上限', step: 0.1 },
+      { k: 'pullback_days_min', label: '回调最短天数', step: 1 },
+      { k: 'pullback_days_max', label: '回调最长天数', step: 1 },
+      { k: 'shrink_max', label: '缩量比上限', step: 0.05 },
+      { k: 'confirm_bars', label: '连续站上MA5天数', step: 1 },
+      { k: 'confirm_min_vol_ratio', label: '确认放量比', step: 0.1 },
+      { k: 'duck_slope_mode', label: '鸭头斜率模式(0旧/1ATR)', step: 1 },
+      { k: 'duck_slope_min', label: '斜率下限(ATR/日)', step: 0.1 },
+      { k: 'overheat_max_gain_pct', label: '累计涨幅上限%', step: 0.01 },
+      { k: 'overheat_atr_mult', label: '距MA20 ATR上限', step: 0.1 },
+      { k: 'chase_max_gap_pct', label: '追高上限%', step: 0.01 },
+      { k: 'fail_exit_days', label: '时间止损天数', step: 1 },
+      { k: 'min_amount', label: '成交额下限(元)', step: 1000000 },
     ],
   },
   {
@@ -82,6 +143,21 @@ const strategyGroups = [
       { k: 'trend_weight', label: '走势权重', step: 5 },
       { k: 'momentum_gate_enabled', label: '动量提升才提醒', type: 'switch', hint: '开启后仅当动量分提升(或回落≤容忍差)才放行 双响炮/龙头/龙回头 战法信号；N形不受影响' },
       { k: 'momentum_delta_tol', label: '回落容忍差(分)', step: 1, hint: '动量分相对上一轮回落 ≤ 该值仍视为提升；设为0表示需严格不回落' },
+      // ── 2026-12-16 五战法优化新键（默认 0/false=旧 40/30/30 路径）──
+      { k: 'residual_momentum_enabled', label: '残差动量模式', type: 'switch' },
+      { k: 'momentum_window', label: '残差窗口(日)', step: 5 },
+      { k: 'skip_recent_days', label: '跳过最近天数', step: 1 },
+      { k: 'ts_momentum_enabled', label: '时序动量', type: 'switch' },
+      { k: 'ts_momentum_window', label: '时序窗口(日)', step: 10 },
+      { k: 'turnover_z_enabled', label: '换手z', type: 'switch' },
+      { k: 'min_vol_ratio', label: '量比下限', step: 0.1 },
+      { k: 'max_intraday_gain_pct', label: '当日涨幅上限%', step: 0.01 },
+      { k: 'chase_max_gap_pct', label: '追高上限%', step: 0.01 },
+      { k: 'fail_exit_days', label: '时间止损天数', step: 1 },
+      { k: 'exit_score_drop', label: '动量分回落卖出', step: 1 },
+      { k: 'min_amount', label: '成交额下限(元)', step: 1000000 },
+      { k: 'momentum_standalone_enabled', label: '允许单独出买点', type: 'switch' },
+      { k: 'momentum_regime_gate', label: '指数/情绪regime闸', type: 'switch' },
     ],
   },
 ]

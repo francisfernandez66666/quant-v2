@@ -333,8 +333,19 @@ def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
     market = bool(doc.get("market"))
     wanted = [u for u in (doc.get("accounts") or []) if isinstance(u, str)]
     target = accounts if market else [u for u in accounts if u in wanted]
+    # 2026-12-16 §7.5.5：wanted 中无资格（无 box_key / qmt 关）的账号必须显式读数，不得静默丢。
+    ineligible = [] if market else [u for u in wanted if u not in accounts]
+    if ineligible:
+        print("FANOUT_URGENT_INELIGIBLE seq=%d uids=%s" % (seq, ",".join(ineligible)))
     print("FANOUT_URGENT seq=%d market=%s kinds=%s targets=%d"
           % (seq, market, ",".join(doc.get("kinds") or []), len(target)))
+    if not target and wanted:
+        try:
+            os.remove(URGENT_TAKEN)
+        except OSError:
+            pass
+        print("FANOUT_URGENT skip reason=no_eligible_targets")
+        return 1, []
     # ① 先落 taken（快照 seq）：**先记后做**，宁可重复做一次也不静默丢请求。
     atomic_json(URGENT_TAKEN, {"seq": seq, "at": doc.get("at"), "market": market,
                                "accounts": target})
@@ -467,7 +478,8 @@ def bake_one(uid, timeout_sec, extra_args):
     stage_doc = read_json(os.path.join(work, "qmt_gateway", "local_executor_params.json")) or {}
     got_wl = [str(x) for x in ((stage_doc.get("params") or {}).get("enabled_strategies") or [])]
     extra = [x for x in got_wl if x not in want_set]
-    if want_set and extra:
+    # 2026-12-16 §7.5.5：want_set 为空也比对（空名单账号的 stage 也必须为空，不得混进别账号白名单）
+    if extra or (not want_set and got_wl):
         print("FANOUT_WL_MISMATCH uid=%s stage=%d auth=%d extra=%s"
               % (uid, len(got_wl), len(want_set), ",".join(extra[:5])))
         return 1

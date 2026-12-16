@@ -21,11 +21,17 @@ const { state } = vi.hoisted(() => ({ state: {} }))
 function strategyPayload() {
   return {
     updated_at: 'v1',
-    dragon: { f1_seal_weight: 0.4, f2_resonance_weight: 0.2, f3_premium_weight: 0.2, f4_rs_weight: 0.2, pullback_max_pct: 0.03, breaker_sell_half_pct: 0.02, breaker_sell_all_pct: 0.05, buy_pullback_sell_half_pct: 0.03, buy_pullback_sell_all_pct: 0.05, buy_day_close_below: 0.01, next_open_if_below: 0.02, take_profit_pct: 10 },
-    double_bump: { first_break_volume_multiple: 2.5, second_break_volume_multiple: 3, adjust_vol_ratio_max: 0.5, position_weight: 0.4, ma_weight: 0.3, volume_weight: 0.3, double_bump_take_profit_pct: 0.08 },
-    n_shape: { n_pattern_score_threshold: 70, hard_stop_loss: 0.05 },
-    dragon_return: { stop_loss_pct: 0.03, take_profit_pct: 0.12, max_hold_days: 5, target1_multiplier: 1.5, target2_multiplier: 2.5, trailing_drawback: 0.05 },
-    momentum: { volume_price_weight: 40, macd_weight: 30, trend_weight: 30, momentum_gate_enabled: true, momentum_delta_tol: 2 },
+    dragon: { f1_seal_weight: 0.4, f2_resonance_weight: 0.2, f3_premium_weight: 0.2, f4_rs_weight: 0.2, pullback_max_pct: 0.03, breaker_sell_half_pct: 0.02, breaker_sell_all_pct: 0.05, buy_pullback_sell_half_pct: 0.03, buy_pullback_sell_all_pct: 0.05, buy_day_close_below: 0.01, next_open_if_below: 0.02, take_profit_pct: 10,
+      // 2026-12-16 五战法优化新字段（默认值）
+      closed_bars_only: false, seal_volume_mode: 0, sector_breadth_mode: 0, sector_min_limitup: 0, rs_mode: 0, max_consecutive_boards: 0, overheat_max_gain_pct: 0, chase_max_gap_pct: 0, fail_exit_bars: 0, min_amount: 0 },
+    double_bump: { first_break_volume_multiple: 2.5, second_break_volume_multiple: 3, adjust_vol_ratio_max: 0.5, position_weight: 0.4, ma_weight: 0.3, volume_weight: 0.3, double_bump_take_profit_pct: 0.08,
+      closed_bars_only: false, second_wave_require_bull_body: false, second_wave_min_clv: 0, adjust_min_depth_pct: 0, adjust_max_depth_pct: 0, adjust_vol_shrink_max: 0, adjust_max_days: 0, max_consecutive_boards: 0, overheat_max_gain_pct: 0, overheat_warn_pct: 0, chase_max_gap_pct: 0, fail_exit_days: 0, fail_exit_drawdown_pct: 0, min_amount: 0 },
+    n_shape: { n_pattern_score_threshold: 70, hard_stop_loss: 0.05,
+      closed_bars_only: true, morphology_gate_enabled: false, block_sector_cold: false, sector_cold_mult: 0, block_pre_overdrawn: false, pre_overdrawn_pct: 0, overheat_max_gain_pct: 0, overheat_atr_mult: 0, chase_max_gap_pct: 0, fail_exit_days: 0, fail_exit_drawdown_pct: 0, min_amount: 0, d1_calibration: false },
+    dragon_return: { stop_loss_pct: 0.03, take_profit_pct: 0.12, max_hold_days: 5, target1_multiplier: 1.5, target2_multiplier: 2.5, trailing_drawback: 0.05,
+      closed_bars_only: false, first_rise_min: 0, first_rise_max: 0, sector_rps_min: 0, pullback_min_pct: 0, pullback_max_pct: 0, pullback_atr_mult: 0, pullback_days_min: 0, pullback_days_max: 0, shrink_max: 0, confirm_bars: 0, confirm_min_vol_ratio: 0, duck_slope_mode: 0, duck_slope_min: 0, overheat_max_gain_pct: 0, overheat_atr_mult: 0, chase_max_gap_pct: 0, fail_exit_days: 0, min_amount: 0 },
+    momentum: { volume_price_weight: 40, macd_weight: 30, trend_weight: 30, momentum_gate_enabled: true, momentum_delta_tol: 2,
+      residual_momentum_enabled: false, momentum_window: 0, skip_recent_days: 0, ts_momentum_enabled: false, ts_momentum_window: 0, turnover_z_enabled: false, min_vol_ratio: 0, max_intraday_gain_pct: 0, chase_max_gap_pct: 0, fail_exit_days: 0, exit_score_drop: 0, min_amount: 0, momentum_standalone_enabled: false, momentum_regime_gate: false },
   }
 }
 

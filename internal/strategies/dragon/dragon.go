@@ -45,6 +45,7 @@ import (
 
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/strategies/patternlib"
 	"quant-trading-v2/internal/strategy"
 )
 
@@ -165,60 +166,166 @@ func (d *DragonStrategy) Evaluate(code string, data interface{}) (*strategy.Eval
 //
 // （English: Inputs are si (realtime info), kLines (daily bars for RS trend) and sectors (for resonance). Scores the
 // seal quality F1, sector resonance F2, premium F3 and 5-day RS strength F4.）
-func (d *DragonStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []data.KLine, sectors []data.SectorInfo) *strategy.Evaluation {
-	// 基础数据校验：无实时价或 K 线不足 5 根无法评分（Guard: require a live price and ≥5 bars to score）
-	if si == nil || si.Price <= 0 || len(kLines) < dgMinBars {
+func (d *DragonStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []data.KLine, sectors []data.SectorInfo, liveIncomplete ...bool) *strategy.Evaluation {
+	live := len(liveIncomplete) > 0 && liveIncomplete[0]
+	if si == nil || si.Price <= 0 {
 		return nil
 	}
 	dc := d.strategyCfg()
-
-	// F1: 封板质量 — 基于涨幅和成交量（F1: seal quality — based on gain and volume）
-	// §R6 P1-4 北交所显式适配：旧硬编码 `>9.5` 是主板假设，对 30% 板的 BJ 股 10% 远未封板却误判触及。
-	// 现按板块涨停阈值（data.LimitUpPct）判"贴近封板"（-0.5% 容差），ST/双创/BJ/主板同口径。
-	// English: F1 seal detection is now board-aware via data.LimitUpPct (ST/ChiNext/STAR/BJ/main) instead
-	// of the old main-board-only >9.5 — fixes BJ (30% board) where a 10% gain was falsely scored as sealed.
+	// 形态窗口：开关打开时剔除盘中未完成 bar（§4.3.3）
+	bars := patternlib.CompleteBars(kLines, live && dc.ClosedBarsOnly)
+	if len(bars) < dgMinBars {
+		return nil
+	}
+	n := len(bars)
 	limitPct := data.LimitUpPct(code, si.Name)
+
+	// 准入守卫（过热/连板/流动性/追高），默认全关
+	gcfg := patternlib.GuardConfig{
+		OverheatMaxGainPct:   dc.OverheatMaxGainPct,
+		ChaseMaxGapPct:       dc.ChaseMaxGapPct,
+		FailExitDays:         dc.FailExitBars,
+		MinAmount:            dc.MinAmount,
+		MaxConsecutiveBoards: dc.MaxConsecutiveBoards,
+	}
+	blocked := func(reason string) *strategy.Evaluation {
+		return &strategy.Evaluation{
+			TotalScore:     0,
+			Details:        map[string]float64{},
+			Reasons:        map[string]string{"block": reason},
+			Pass:           false,
+			Level:          "watch",
+			Confidence:     0,
+			PoolPrivileged: true,
+		}
+	}
+	if hit, why := patternlib.Overheated(bars, si, gcfg); hit {
+		return blocked(why)
+	}
+	if hit, why := patternlib.LiquidityTooThin(si, gcfg); hit {
+		return blocked(why)
+	}
+	// 追高：次日开盘/现价距信号日收盘超过 chase_max_gap_pct（0=off）
+	if hit, why := patternlib.ChaseTooFar(bars[n-1].Close, si.Price, gcfg); hit {
+		return blocked(why)
+	}
+
+	// F1 封板质量
 	f1 := 0.0
-	if si.ChangePct > limitPct-dgSealTolerance {
-		// 基础分 = 权重×90%；量额比（成交量/成交额）越高封板越坚决，最高补充 10%（Base=weight×90%; volume/turnover ratio adds up to 10%）
+	sealStrength := 0.0
+	sealed := si.ChangePct > limitPct-dgSealTolerance
+	if sealed && dc.SealVolumeMode > 0 {
+		// 新式要求真正封住：现价 ≥ 涨停价×0.995
+		prevClose := si.PrevClose
+		if prevClose <= 0 && n >= 2 {
+			prevClose = bars[n-2].Close
+		}
+		limitPrice := prevClose * (1 + limitPct/100)
+		if limitPrice > 0 && si.Price < limitPrice*0.995 {
+			sealed = false
+		}
+	}
+	if sealed {
 		f1 = dc.F1SealWeight * strategy.ScoreScale * dgSealBaseRatio
-		if si.Amount > 0 {
-			f1 += (float64(si.Volume) / si.Amount) * dgSealVolRatio * dc.F1SealWeight * strategy.ScoreScale
+		switch dc.SealVolumeMode {
+		case 1:
+			// 成交额/20 日均额（剔除末根未完成/今日），clamp 0~1.5
+			avgAmt := dragonAvgAmount(bars, db20Lookback)
+			if avgAmt > 0 && si.Amount > 0 {
+				sealStrength = math.Min(si.Amount/avgAmt, 1.5)
+				f1 += (sealStrength / 1.5) * dgSealVolRatio * dc.F1SealWeight * strategy.ScoreScale
+			}
+		case 2:
+			// 成交量/20 日均量，clamp 0~1.5
+			avgVol := dragonAvgVolume(bars, db20Lookback)
+			if avgVol > 0 && si.Volume > 0 {
+				sealStrength = math.Min(si.Volume/avgVol, 1.5)
+				f1 += (sealStrength / 1.5) * dgSealVolRatio * dc.F1SealWeight * strategy.ScoreScale
+			}
+		default:
+			if si.Amount > 0 {
+				sealStrength = float64(si.Volume) / si.Amount
+				f1 += sealStrength * dgSealVolRatio * dc.F1SealWeight * strategy.ScoreScale
+			}
 		}
 	}
 
-	// F2: 板块共振 — 取板块最大涨幅（F2: sector resonance — max sector gain）
+	// F2 板块共振：旧式取最大涨幅；新式叠加板块宽度（涨停家数均值）
 	f2 := 0.0
 	bestSector := 0.0
-	for _, sec := range sectors {
-		if sec.ChangePct > bestSector {
-			bestSector = sec.ChangePct
+	sectorMedian := 0.0
+	breadth := 0.0
+	totalLimitup := 0
+	if len(sectors) > 0 {
+		changes := make([]float64, 0, len(sectors))
+		for _, sec := range sectors {
+			changes = append(changes, sec.ChangePct)
+			if sec.ChangePct > bestSector {
+				bestSector = sec.ChangePct
+			}
+			totalLimitup += sec.LimitupCnt
+		}
+		sectorMedian = dragonMedian(changes)
+		breadth = float64(totalLimitup) / float64(len(sectors))
+	}
+	if dc.SectorMinLimitup > 0 && totalLimitup < dc.SectorMinLimitup {
+		return blocked(fmt.Sprintf("sector_block:limitup=%d<%d", totalLimitup, dc.SectorMinLimitup))
+	}
+	if dc.SectorBreadthMode > 0 {
+		// 新式：涨停家数均值 + 最大涨幅共同决定（宽度 >0 且涨幅 >3% 满分；否则半值）
+		if bestSector > dgSectorFullPct && breadth >= 1 {
+			f2 = dc.F2ResonanceWeight * strategy.ScoreScale
+		} else if bestSector > dgSectorHalfPct {
+			f2 = dc.F2ResonanceWeight * strategy.ScoreScale * dgWeightHalf
+		}
+	} else {
+		if bestSector > dgSectorFullPct {
+			f2 = dc.F2ResonanceWeight * strategy.ScoreScale
+		} else if bestSector > dgSectorHalfPct {
+			f2 = dc.F2ResonanceWeight * strategy.ScoreScale * dgWeightHalf
 		}
 	}
-	// 板块涨幅 >3% → 满分；>1% → 半值；否则 0（Sector gain >3% → full marks, >1% → half, else 0）
-	if bestSector > dgSectorFullPct {
-		f2 = dc.F2ResonanceWeight * strategy.ScoreScale
-	} else if bestSector > dgSectorHalfPct {
-		f2 = dc.F2ResonanceWeight * strategy.ScoreScale * dgWeightHalf
-	}
 
-	// F3: 溢价率 — 个股涨幅偏离板块最强涨幅（F3: premium — stock gain vs. the strongest sector gain）
-	// 超出最强板块 2%+ → 满分（辨识度突出）；个股自身 >5% → 半值（+2% above the best sector → full marks (outstanding); own gain >5% → half）
+	// F3 溢价率：新式用板块涨幅中位数作基准，缺失回退最大涨幅
+	premiumBase := bestSector
+	if dc.SectorBreadthMode > 0 && len(sectors) > 0 {
+		premiumBase = sectorMedian
+	}
 	f3 := 0.0
-	if bestSector > 0 && si.ChangePct > bestSector+dgPremiumPct {
+	premium := 0.0
+	if premiumBase > 0 {
+		premium = si.ChangePct - premiumBase
+	}
+	if premiumBase > 0 && si.ChangePct > premiumBase+dgPremiumPct {
 		f3 = dc.F3PremiumWeight * strategy.ScoreScale
 	} else if si.ChangePct > dgOwnGainPct {
 		f3 = dc.F3PremiumWeight * strategy.ScoreScale * dgWeightHalf
 	}
 
-	// F4: RS强度 — 近5日趋势涨幅（F4: RS strength — 5-day trend gain）
-	// trend5 提到外层声明：§0929DIM 要把它写进 f4_rs 的维度理由文本，
-	// 让前端 D4 列能显示"5日+X%"而不只是一个分数。
+	// F4 相对强度：旧式 5 日绝对涨幅；新式 20 日收益（横截面 RPS 由组合层注入）
 	f4 := 0.0
 	trend5 := 0.0
-	if len(kLines) >= dgRsWindow {
-		trend5 = (kLines[len(kLines)-1].Close - kLines[len(kLines)-dgRsWindow].Close) / kLines[len(kLines)-dgRsWindow].Close * strategy.ScoreScale
-		// 5日涨幅 >10% → 满分；>5% → 半值（5-day gain >10% → full marks, >5% → half）
+	rsRaw := 0.0
+	if dc.RsMode > 0 {
+		if n >= 21 {
+			base := bars[n-21].Close
+			if base > 0 {
+				rsRaw = (bars[n-1].Close - base) / base * strategy.ScoreScale
+			}
+		} else if n >= 2 && bars[0].Close > 0 {
+			rsRaw = (bars[n-1].Close - bars[0].Close) / bars[0].Close * strategy.ScoreScale
+		}
+		if rsRaw > dgRsFullPct {
+			f4 = dc.F4RsWeight * strategy.ScoreScale
+		} else if rsRaw > dgRsHalfPct {
+			f4 = dc.F4RsWeight * strategy.ScoreScale * dgWeightHalf
+		}
+		trend5 = rsRaw
+	} else if n >= dgRsWindow {
+		base := bars[n-dgRsWindow].Close
+		if base > 0 {
+			trend5 = (bars[n-1].Close - base) / base * strategy.ScoreScale
+		}
 		if trend5 > dgRsFullPct {
 			f4 = dc.F4RsWeight * strategy.ScoreScale
 		} else if trend5 > dgRsHalfPct {
@@ -226,44 +333,106 @@ func (d *DragonStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []
 		}
 	}
 
-	// 总分封顶 100；pass 至少需 ≥50（Cap total at 100; pass requires ≥50）
+	// 四因子加权总分封顶 100，≥50 记 brief、≥60 记 full_chain（买入）
 	total := math.Min(f1+f2+f3+f4, strategy.ScoreScale)
 	pass := total >= dgBriefMin
 	level := "watch"
-	// 总分 ≥60 → full_chain（完整链，买入；放宽买入层级统一到60）；≥50 → brief（半确认，观察）
-	// English: total ≥60 → full_chain (buy; relaxed gate unified to 60); ≥50 → brief (watch)
 	if total >= dgFullChainMin {
 		level = "full_chain"
 		pass = true
 	} else if total >= dgBriefMin {
 		level = "brief"
 	}
-
-	// 回传评分结果：四因子（封单/共振/溢价/相对强度）各自留分在 Details，
-	// 便于前端拆条展示，也便于复盘时定位是哪一维把龙头判定抬过门槛。
-	// §0929DIM Reasons 与 Details 同键，把每维的**判定依据原值**写成一句话（涨幅贴板阈值、
-	// 板块最强涨幅、5日趋势等），这些量本来就在评分现场算过，此前只留了分数没留话。
-	// English: §0929DIM — Reasons mirrors Details' keys and states each factor's raw evidence
-	// (gain vs. the board's limit threshold, strongest sector gain, 5-day trend); these values were
-	// already computed at scoring time but never carried to the UI.
+	gain20, _ := patternlib.Gain20(bars)
+	boards := patternlib.ConsecutiveBoards(bars, code, si.Name)
+	rsRank := patternlib.Clamp01(rsRaw / dgRsFullPct)
 	return &strategy.Evaluation{
 		TotalScore: total,
 		Details: map[string]float64{
-			"f1_seal":      f1,
-			"f2_resonance": f2,
-			"f3_premium":   f3,
-			"f4_rs":        f4,
+			"f1_seal":            f1,
+			"f2_resonance":       f2,
+			"f3_premium":         f3,
+			"f4_rs":              f4,
+			"seal_strength":      sealStrength,
+			"sector_breadth":     breadth,
+			"premium":            premium,
+			"rs_rank":            rsRank,
+			"gain20":             gain20,
+			"consecutive_boards": float64(boards),
 		},
 		Reasons: map[string]string{
 			"f1_seal":      dragonSealDesc(si.ChangePct, limitPct),
 			"f2_resonance": dragonSectorDesc(bestSector),
-			"f3_premium":   dragonPremiumDesc(si.ChangePct, bestSector),
+			"f3_premium":   dragonPremiumDesc(si.ChangePct, premiumBase),
 			"f4_rs":        fmt.Sprintf("5日趋势%+.1f%%", trend5),
 		},
-		Pass:       pass,
-		Level:      level,
-		Confidence: total / strategy.ScoreScale,
+		Pass:           pass,
+		Level:          level,
+		Confidence:     total / strategy.ScoreScale,
+		PoolPrivileged: true,
 	}
+}
+
+const db20Lookback = 20
+
+// dragonAvgAmount 返回末根之前 lookback 根的平均成交额（剔除今日/未完成末根）。
+func dragonAvgAmount(bars []data.KLine, lookback int) float64 {
+	n := len(bars)
+	if n < 2 || lookback <= 0 {
+		return 0
+	}
+	end := n - 1
+	start := end - lookback
+	if start < 0 {
+		start = 0
+	}
+	if end <= start {
+		return 0
+	}
+	sum := 0.0
+	for i := start; i < end; i++ {
+		sum += bars[i].Amount
+	}
+	return sum / float64(end-start)
+}
+
+// dragonAvgVolume 返回末根之前 lookback 根的平均成交量。
+func dragonAvgVolume(bars []data.KLine, lookback int) float64 {
+	n := len(bars)
+	if n < 2 || lookback <= 0 {
+		return 0
+	}
+	end := n - 1
+	start := end - lookback
+	if start < 0 {
+		start = 0
+	}
+	if end <= start {
+		return 0
+	}
+	sum := 0.0
+	for i := start; i < end; i++ {
+		sum += bars[i].Volume
+	}
+	return sum / float64(end-start)
+}
+
+// dragonMedian 返回切片中位数（空表返回 0）。
+func dragonMedian(vals []float64) float64 {
+	n := len(vals)
+	if n == 0 {
+		return 0
+	}
+	cp := append([]float64(nil), vals...)
+	for i := 1; i < len(cp); i++ {
+		for j := i; j > 0 && cp[j] < cp[j-1]; j-- {
+			cp[j], cp[j-1] = cp[j-1], cp[j]
+		}
+	}
+	if n%2 == 1 {
+		return cp[n/2]
+	}
+	return (cp[n/2-1] + cp[n/2]) / 2
 }
 
 // dragonSealDesc 生成 F1 封板质量的维度理由（§0929DIM）。

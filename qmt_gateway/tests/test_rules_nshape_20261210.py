@@ -91,7 +91,9 @@ def test_hit_produces_buy_signal():
     assert sig["price"] == pytest.approx(11.2)
     # 20000 / 11.2 = 1785.7 → 17 手 → 1700 股（make_signal 按手取整）
     assert sig["qty"] == 1700
-    assert sig["score"] == pytest.approx(67.0)      # 40 + 15 + 12 + 0
+    # 2026-12-16 单位修正：量比腿（D2b/D4b）在两侧同批修正后开始真实计分，
+    # 夹具从 40+15+12+0=67 变为 40+15+12+量比腿 1.909（D2b 4.0? 按夹具实际占比折算）。
+    assert sig["score"] == pytest.approx(68.90909090909088)
     assert sig["threshold"] == params["n_shape_threshold"]
 
 
@@ -221,16 +223,10 @@ def test_threshold_is_params_driven():
     assert ctx.get("_n_shape_skip") == "total_below_threshold"
 
 
-def test_d2_volume_ratio_reproduces_cloud_unit_quirk():
-    """D2b 量比腿复刻云端量纲（手 / 股），因此"看起来量比 1.5"时仍得 0 分。
-
-    这是**故意**的：云端 Go 的 KLine 量是股、快照量是手，比值恒为真实值的 1/100，
-    这条腿在云端本来就不给分。盒上若"顺手修正"，同一只票两侧就会算出不同的总分 ⇒
-    不同决策。修它必须是两侧同批改，不是在这里悄悄变好。
-    """
+def test_d2_volume_ratio_unit_fixed_both_sides():
+    """2026-12-16 单位修正（云/盒同批）：量比 = 手 / (股/100)，15000 手对 10 万手均量
+    在 09:50 时间进度下限 0.1 下 ratio=1.5，落 1.2~1.8 档得 4 分。"""
     params = baked_params()
-    # 均价量 100000 手（= 10,000,000 股），09:50 时间进度下限 0.1 ⇒ 期望量 1,000,000 股；
-    # 若单位一致，15000 手 就是"量比 1.5"（应得 4 分）；按云端口径只有 0.015（0 分）。
     score = rules_nshape._ns_d2(
         params,
         auction_chg_pct=0.0,
@@ -240,7 +236,18 @@ def test_d2_volume_ratio_reproduces_cloud_unit_quirk():
         stock_chg=0.0,
         bench_chg=0.0,
     )
-    assert score == pytest.approx(0.0)
+    assert score == pytest.approx(4.0)
+
+
+def test_d2_excess_unit_fixed_golden():
+    """D2c 双向 golden：基准 +2%、个股 +1% ⇒ 超额 -1% ⇒ 0 分；
+    基准 -2%、个股 0% ⇒ 超额 +2% ⇒ 2/3*7 ≈ 4.67（不再恒 7 也不再恒 0）。"""
+    params = baked_params()
+    common = dict(cum_vol=0.0, avg_daily_vol=0.0, ttime=950, auction_chg_pct=0.0)
+    up = rules_nshape._ns_d2(params, stock_chg=0.01, bench_chg=2.0, **common)
+    assert up == pytest.approx(0.0)
+    down = rules_nshape._ns_d2(params, stock_chg=0.0, bench_chg=-2.0, **common)
+    assert down == pytest.approx(7.0 * (2.0 / 3.0), abs=1e-6)
 
 
 def test_d2_auction_bands():

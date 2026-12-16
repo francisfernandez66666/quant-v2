@@ -94,15 +94,23 @@ func CheckExit(ctx *strategy.ExitContext, cfg *config.DragonReturnConfig) *strat
 		return &strategy.ExitResult{Reason: "龙回头止盈T1", Priority: strategy.P2}
 	}
 
-	// 超期：持仓超过 MaxHoldDays（默认 8 天）强制离场（二波逻辑失效）（Timeout: held beyond MaxHoldDays (default 8) → force exit, second-leg logic has lapsed）
-	if ctx.EntryAt != "" {
-		now := ctx.Now
-		if now.IsZero() {
-			now = time.Now()
+	// 跌破回调低点：收盘低于 EntryMeta 记录的回调低点 → 形态失效（§4.4.3）
+	if ctx.EntryMeta != nil && len(ctx.DailyK) > 0 {
+		if low, ok := ctx.EntryMeta["pullback_low"]; ok && low > 0 {
+			if last := ctx.DailyK[len(ctx.DailyK)-1]; last.Close > 0 && last.Close < low {
+				return &strategy.ExitResult{Reason: "龙回头跌破回调低点", Priority: strategy.P2}
+			}
 		}
-		entryDate, err := time.Parse("2006-01-02", ctx.EntryAt)
-		if err == nil {
-			days := int(now.Sub(entryDate).Hours() / 24)
+	}
+
+	// 失败退出时间止损（fail_exit_days，0=off）与超期：统一用 ctx.Now，不回落 time.Now()
+	// （§TZ-RACE-CI）；ctx.Now 零值时跳过时间类判据（历史回放不注入时钟）。
+	if ctx.EntryAt != "" && !ctx.Now.IsZero() {
+		if entryDate, err := time.ParseInLocation("2006-01-02", ctx.EntryAt, ctx.Now.Location()); err == nil {
+			days := int(ctx.Now.Sub(entryDate).Hours() / 24)
+			if cfg.FailExitDays > 0 && days >= cfg.FailExitDays {
+				return &strategy.ExitResult{Reason: "龙回头失败退出(时间止损)", Priority: strategy.P3}
+			}
 			if days >= cfg.MaxHoldDays {
 				return &strategy.ExitResult{Reason: "龙回头超期退出", Priority: strategy.P3}
 			}

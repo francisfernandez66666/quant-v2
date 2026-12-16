@@ -39,7 +39,9 @@ import (
 	"math"
 	"strings"
 
+	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/strategies/patternlib"
 	"quant-trading-v2/internal/strategy"
 )
 
@@ -205,6 +207,13 @@ type Ctx struct {
 	PreEventReturn5d   float64 // 事件预支回报率5日（大于40%可能已被提前透支）（5-day pre-event return; >40% may be pre-priced）
 	StockPE            float64 // 个股PE（用于D3超跌评分）（Stock PE for D3 oversold scoring）
 	AvgDailyVol        float64 // 20日均量（用于D4量能放大对比）（20-day avg volume for D4 volume expansion）
+	// ── §FIVE-STRATEGIES 2026-12-16 优化新增输入 ──
+	Code              string              // 股票代码（连板/板感知涨停阈值用）
+	Bars              []data.KLine        // 日K序列（守卫/过热/完成 K 过滤用）
+	LiveBarIncomplete bool                // 末根是否盘中未完成 bar
+	Amount            float64             // 当日成交额（元，流动性闸）
+	SignalPrice       float64             // 一突触发价/信号价（追高闸）
+	Cfg               config.NShapeConfig // 账号生效的 N 形策略配置（开关全默认 0/false）
 }
 
 // ScoreResult N 形策略完整评分结果。（ScoreResult is the complete N-shape scoring result.）
@@ -292,14 +301,65 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 		return res
 	}
 	res.D1Event = d1
+	cfg := ctx.Cfg
 
-	// 板块冷清检查：板块当日成交 < 20日均量×2 → 流动性不足，否决（Sector-cold check: turnover < 20-day avg ×2 → illiquid, veto）
-	if ctx.SectorTurnoverMA20 > 0 && ctx.SectorTurnover < ctx.SectorTurnoverMA20*2.0 {
-		res.Reason = "sector_cold"
+	// 形态闸（§4.2.3）：morphology_gate_enabled 打开时调用；关闭时保持旧行为（不拦）。
+	morphBlocked := ""
+	if cfg.MorphologyGateEnabled {
+		if why := morphologyGate(wa, ib); why != "" {
+			morphBlocked = "morph:" + why
+		}
 	}
-	// 事件预支检查：事件发生后 5 日内涨幅已超 40%，预期已被透支（Pre-priced check: >40% gain within 5 days → expectations exhausted）
-	if ctx.PreEventReturn5d > 0.40 {
+
+	// 板块冷清检查：板块当日成交 < 20日均量×冷清倍数 → 流动性不足。
+	// 开关 block_sector_cold 打开时硬拦（Valid=false 并 return）；关闭时只写 Reason（旧行为）。
+	coldMult := cfg.SectorColdMult
+	if coldMult <= 0 {
+		coldMult = 2.0
+	}
+	if ctx.SectorTurnoverMA20 > 0 && ctx.SectorTurnover < ctx.SectorTurnoverMA20*coldMult {
+		res.Reason = "sector_cold"
+		if cfg.BlockSectorCold {
+			res.Valid = false
+			return res
+		}
+	}
+	// 事件预支检查：事件发生后 5 日内涨幅已超阈值（默认 40%）。
+	overdrawnPct := cfg.PreOverdrawnPct
+	if overdrawnPct <= 0 {
+		overdrawnPct = 0.40
+	}
+	if ctx.PreEventReturn5d > overdrawnPct {
 		res.Reason = "pre_overdrawn"
+		if cfg.BlockPreOverdrawn {
+			res.Valid = false
+			return res
+		}
+	}
+
+	// 过热 / 流动性 / 追高守卫（patternlib 纯函数；全部 0=off）
+	bars := patternlib.CompleteBars(ctx.Bars, ctx.LiveBarIncomplete && cfg.ClosedBarsOnlyEnabled())
+	gcfg := patternlib.GuardConfig{
+		OverheatMaxGainPct:  cfg.OverheatMaxGainPct,
+		OverheatAtrMult:     cfg.OverheatAtrMult,
+		ChaseMaxGapPct:      cfg.ChaseMaxGapPct,
+		FailExitDays:        cfg.FailExitDays,
+		FailExitDrawdownPct: cfg.FailExitDrawdownPct,
+		MinAmount:           cfg.MinAmount,
+	}
+	blockedReason := ""
+	if len(bars) > 0 {
+		if hit, why := patternlib.Overheated(bars, &data.StockInfo{Code: ctx.Code}, gcfg); hit {
+			blockedReason = why
+		}
+	}
+	if blockedReason == "" && cfg.MinAmount > 0 && ctx.Amount > 0 && ctx.Amount < cfg.MinAmount {
+		blockedReason = "liquidity_block:amount_below_min"
+	}
+	if blockedReason == "" && cfg.ChaseMaxGapPct > 0 && ctx.SignalPrice > 0 {
+		if hit, why := patternlib.ChaseTooFar(ctx.SignalPrice, ib.CurPrice, gcfg); hit {
+			blockedReason = why
+		}
 	}
 
 	// D2: 三层受益 proxy（集合竞价强度+量比+超额收益）
@@ -330,7 +390,21 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 	// D2/D3/D4 仅贡献总分（软门槛），不单独拦截信号。
 	// （Scores always computed, but only D1>0 with total ≥60 is valid — D1 relaxed from ==40 to >0 for LLM-scored stocks;
 	// D2/D3/D4 are soft contributors only.）
-	if d1 > 0 && res.Total >= Threshold {
+	if morphBlocked != "" {
+		res.Valid = false
+		if res.Reason == "" {
+			res.Reason = morphBlocked
+		} else {
+			res.Reason = morphBlocked + ";" + res.Reason
+		}
+	} else if blockedReason != "" {
+		res.Valid = false
+		if res.Reason == "" {
+			res.Reason = blockedReason
+		} else {
+			res.Reason = blockedReason + ";" + res.Reason
+		}
+	} else if d1 > 0 && res.Total >= Threshold {
 		res.Valid = true
 	} else if d1 > 0 {
 		// D1 有分但总分不足（D2/D3/D4 凑分不够）（D1 scored but total insufficient after D2/D3/D4）
@@ -464,7 +538,9 @@ func (s *LeftSideScorer) calcD2(wa *WaveA, ib *IntradayB) float64 {
 		if timeRatio < nsTimeFloorRatio {
 			timeRatio = nsTimeFloorRatio
 		}
-		ratio := safeDiv(ib.CumVol, ib.AvgDailyVol*timeRatio)
+		// 量比单位统一（§4.2.2 D4）：AvgDailyVol 是"股"，CumVol 是"手"，先换算成手再比。
+		avgLots := ib.AvgDailyVol / nsSharesPerLot
+		ratio := safeDiv(ib.CumVol, avgLots*timeRatio)
 		switch {
 		case ratio >= nsVolHi && ratio <= nsVolCap:
 			score += nsVolHiScore
@@ -475,7 +551,9 @@ func (s *LeftSideScorer) calcD2(wa *WaveA, ib *IntradayB) float64 {
 		}
 	}
 	stockChg := safeDiv(ib.CurPrice, ib.PrevClose) - 1
-	excess := stockChg - ib.BenchCurChg
+	// D2c 单位修正（§4.2.2 D3）：BenchCurChg 是百分点（1.0=1%），stockChg 是比例（0.01=1%），
+	// 统一除以 ScoreScale 转成比例后再相减；Go 与载体 rules_nshape.py 同式修改。
+	excess := stockChg - ib.BenchCurChg/strategy.ScoreScale
 	score += math.Min(nsExcessMaxScore, math.Max(0.0, excess/(nsExcessFullPct/strategy.ScoreScale)*nsExcessMaxScore))
 	return math.Min(score, MaxD2)
 }
@@ -569,7 +647,8 @@ func (s *LeftSideScorer) calcD4(ib *IntradayB, avgVol float64) float64 {
 		if timeRatio < nsTimeFloorRatio {
 			timeRatio = nsTimeFloorRatio
 		}
-		expectedVol := avgVol * timeRatio
+		// 量能单位统一：avgVol 是"股"，CumVol 是"手"，换算成手后再比。
+		expectedVol := (avgVol / nsSharesPerLot) * timeRatio
 		if ib.CumVol > expectedVol*nsVolConfirmMult {
 			score += nsVolConfirmScore
 		}
@@ -654,7 +733,7 @@ func d2desc(wa *WaveA, ib *IntradayB, score float64) string {
 		if timeRatio < nsTimeFloorRatio {
 			timeRatio = nsTimeFloorRatio
 		}
-		ratio := safeDiv(ib.CumVol, ib.AvgDailyVol*timeRatio)
+		ratio := safeDiv(ib.CumVol, (ib.AvgDailyVol/nsSharesPerLot)*timeRatio)
 		if ratio >= nsVolHi {
 			parts = append(parts, "放量")
 		} else if ratio >= nsVolLo {
@@ -665,7 +744,7 @@ func d2desc(wa *WaveA, ib *IntradayB, score float64) string {
 	}
 	// 相对大盘超额收益（Excess return vs. benchmark）
 	stockChg := safeDiv(ib.CurPrice, ib.PrevClose) - 1
-	excess := stockChg - ib.BenchCurChg
+	excess := stockChg - ib.BenchCurChg/strategy.ScoreScale
 	if excess > 0.02 {
 		parts = append(parts, "超额收益")
 	} else if excess < -0.02 {

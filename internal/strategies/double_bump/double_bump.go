@@ -45,6 +45,7 @@ import (
 
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/strategies/patternlib"
 	"quant-trading-v2/internal/strategy"
 )
 
@@ -139,66 +140,46 @@ func (d *DoubleBumpStrategy) Evaluate(code string, data interface{}) (*strategy.
 	return &strategy.Evaluation{Pass: false, Level: "stub", Confidence: 0}, nil
 }
 
-// EvaluateReal 执行双凸战法核心评分。
-// 这是双凸战法的核心评分函数，实现三维评分体系。
+// EvaluateReal 执行双凸战法核心评分（2026-12-16 §4.1 目标判定链）。
 //
-// 评分步骤：
-//  1. 计算 20 日均量和均价（lookback ≤ 可用K线数）
-//  2. 检测近 5 日内是否存在放量突破（Close > avgClose×1.05 且 Vol > avgVol×FirstBreakVolumeMultiple）
-//  3. 若无第一波突破则返回 nil（不构成双凸的前提缺失）
-//  4. Vol 评分：最后一根K线量 > avgVol×SecondBreakVolumeMultiple 给满分
-//  5. Adjust 评分：当日振幅 / 均价 < AdjustVolRatioMax×2 给满分（调整温和）
-//  6. MA 评分：MA5 > MA10 多头排列 + 收盘 > MA5 确认强势
-//  7. 总分 = volScore + adjustScore + maScore，上限 100
-//
-// 输入参数：
-//   - code: 股票代码
-//   - si: 个股信息（含价格/涨跌幅）
-//   - kLines: 日K线列表（需 ≥10 根）
-//
-// 返回值：
-//   - nil: 不构成双凸形态
-//   - *Evaluation: 评分结果
-//
-// （EvaluateReal runs the core Double Bump scoring.）
-func (d *DoubleBumpStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []data.KLine) *strategy.Evaluation {
-	// 基础校验：无实时价或 K 线不足 10 根无法评分（Guard: require a live price and ≥10 bars to score）
-	if si == nil || si.Price <= 0 || len(kLines) < dbMinBars {
+// liveIncomplete 表示 kLines 末根可能是盘中合成的当日未完成 bar；cfg.ClosedBarsOnly
+// 打开时形态窗口走 patternlib.CompleteBars（去掉未完成 bar），关闭时与旧路径逐字节一致。
+// 所有新判据开关默认 0/false，关闭态不改变原信号；打开后才有回调深度/缩量/第二波阳线
+// /过热/追高/流动性等硬闸。
+func (d *DoubleBumpStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []data.KLine, liveIncomplete ...bool) *strategy.Evaluation {
+	live := len(liveIncomplete) > 0 && liveIncomplete[0]
+	if si == nil || si.Price <= 0 {
 		return nil
 	}
-	// 今日实时走弱（低开低走）时，双凸第二波确认被打破，不构成做多信号：
-	// 日K最后一根可能是昨日收盘，需用实时涨跌幅抑制当日下跌时的误报。（If today is already weak (≤-1.5%),
-	// the second wave confirm is broken — return watch to suppress false signals on falling days.）
-	if si.ChangePct <= dbWeakDayPct {
-		return &strategy.Evaluation{
-			TotalScore: 0,
-			Pass:       false,
-			Level:      "watch",
-			Confidence: 0,
-		}
-	}
-	// 读取热加载的双凸配置（放量倍数、权重、调整阈值等）（Load the hot-reloaded Double Bump config）
 	dbc := d.strategyCfg()
-	// 第二波当日方向闸门：双凸的"第二波"必须是向上结构，
-	// 水下/平盘（ChangePct<=MinChangePct，默认0）不能充当"放量上攻波"。
-	// 此时量能分/调整分强制为 0，只剩均线分（≤MAWeight×100，远低于 full_chain 阈值）。（Direction gate: the second
-	// wave must be an up session; otherwise volume/adjust scores are forced to 0 leaving only the MA score.）
+	// 形态窗口：完成 K（开关打开时剔除当日未完成 bar；关闭时原样）
+	bars := patternlib.CompleteBars(kLines, live && dbc.ClosedBarsOnly)
+	if len(bars) < dbMinBars {
+		return nil
+	}
+	// 今日实时走弱（低开低走）时，双凸第二波确认被打破，不构成做多信号
+	if si.ChangePct <= dbWeakDayPct {
+		return &strategy.Evaluation{TotalScore: 0, Pass: false, Level: "watch", Confidence: 0}
+	}
+	// 方向闸：第二波必须是向上结构
 	upSession := si.ChangePct > dbc.MinChangePct
+	n := len(bars)
 
-	// 计算回看期内均量和均价（去掉最后一根，作为"第一波"的对比基准）（Compute average volume/close in the lookback window, excluding the last bar）
+	// 计算回看期内均量和均价（去掉最后一根，作为第一波对比基准）
 	avgVol := 0.0
 	avgClose := 0.0
-	n := len(kLines)
-	// 回看窗口最多 20 根且剔除最后一根（避免用当日数据污染基准）（Cap lookback at 20 and drop the last bar to avoid polluting the baseline）
 	lookback := int(math.Min(float64(n-1), dbLookbackBars))
+	if lookback <= 0 {
+		return nil
+	}
 	for i := n - lookback - 1; i < n-1; i++ {
-		avgVol += kLines[i].Volume
-		avgClose += kLines[i].Close
+		avgVol += bars[i].Volume
+		avgClose += bars[i].Close
 	}
 	avgVol /= float64(lookback)
 	avgClose /= float64(lookback)
 
-	// 检测第一波放量突破（近5日内）：放量上破 5% 即视为第一波启动（Detect the first breakout within the last 5 bars: close +5% on above-average volume）
+	// 检测第一波放量突破（近5日内）：放量上破 5% 即视为第一波启动
 	firstBreak := false
 	firstBreakIdx := -1
 	firstBreakVol := 0.0
@@ -206,78 +187,161 @@ func (d *DoubleBumpStrategy) EvaluateReal(code string, si *data.StockInfo, kLine
 		if i < 0 || i >= n {
 			continue
 		}
-		if kLines[i].Close > avgClose*dbBreakRatio && kLines[i].Volume > avgVol*dbc.FirstBreakVolumeMultiple {
+		if bars[i].Close > avgClose*dbBreakRatio && bars[i].Volume > avgVol*dbc.FirstBreakVolumeMultiple {
 			firstBreak = true
 			firstBreakIdx = i
-			firstBreakVol = kLines[i].Volume
+			firstBreakVol = bars[i].Volume
 			break
 		}
 	}
-
-	// 无第一波突破 → 不构成双凸（No first wave → not a Double Bump pattern）
 	if !firstBreak {
 		return nil
 	}
+	waveHigh := bars[firstBreakIdx].High
 
-	// 第二波确认（5日窗口）：在第一波之后的近5日内，任一再放量上行（收盘>开盘 且 量>均量×SecondBreakVolumeMultiple）
-	// 即视为第二波确认——不苛求"最后一根"正好放量，兼容盘中未放量但近5日已完成两波放量的形态。
-	// 但仅当日上行时才计量能分（水下放量=出货/放量下跌）（Second-wave confirm within the 5-day window: any up
-	// bar AFTER the first breakout with volume above avg×SecondBreakVolumeMultiple counts as the second wave.
-	// The last bar needn't be the spike itself, so patterns with two completed volume waves in the window still qualify;
-	// volume score still requires today's session to be up (underwater volume = distribution).）
+	// 第二波确认：第一波之后（可受 adjust_max_days 显式窗口限制）某根放量 K；
+	// 开关打开时追加阳线（Close>Open）与 CLV（(C-L)/(H-L)）约束。
 	volScore := 0.0
 	secondBreak := false
+	secondBreakIdx := -1
+	secondNotBull := ""
+	secondVol := 0.0
+	clv := 0.0
 	if upSession && firstBreakVol > 0 {
-		for i := firstBreakIdx + 1; i < n; i++ {
-			if i >= n {
-				break
+		limitEnd := n
+		if dbc.AdjustMaxDays > 0 && firstBreakIdx+1+dbc.AdjustMaxDays < limitEnd {
+			limitEnd = firstBreakIdx + 1 + dbc.AdjustMaxDays
+		}
+		for i := firstBreakIdx + 1; i < limitEnd; i++ {
+			if bars[i].Volume <= avgVol*dbc.SecondBreakVolumeMultiple {
+				continue
 			}
-			if kLines[i].Volume > avgVol*dbc.SecondBreakVolumeMultiple {
-				volScore = dbc.VolumeWeight * strategy.ScoreScale
-				secondBreak = true
-				break
+			bar := bars[i]
+			// 缺 open/high/low 的 bar 不伪造阳线/CLV：开关打开时直接跳过该候选
+			if dbc.SecondWaveRequireBullBody {
+				if bar.Open <= 0 {
+					secondNotBull = "second_not_bull:open_missing"
+					continue
+				}
+				if bar.Close <= bar.Open {
+					secondNotBull = "second_not_bull:close_le_open"
+					continue
+				}
 			}
+			c := 0.0
+			if bar.High > bar.Low {
+				c = (bar.Close - bar.Low) / (bar.High - bar.Low)
+			}
+			if dbc.SecondWaveMinCLV > 0 {
+				if bar.High <= bar.Low {
+					secondNotBull = "second_not_bull:clv_unavailable"
+					continue
+				}
+				if c < dbc.SecondWaveMinCLV {
+					secondNotBull = fmt.Sprintf("second_not_bull:clv=%.2f<%.2f", c, dbc.SecondWaveMinCLV)
+					continue
+				}
+			}
+			volScore = dbc.VolumeWeight * strategy.ScoreScale
+			secondBreak = true
+			secondBreakIdx = i
+			secondVol = bar.Volume
+			clv = c
+			break
 		}
 	}
-
-	// 双凸形态硬闸：必须有第二波放量确认（volScore>0）才构成双凸。
-	// 若最后一根未放量（第二波缺失），即使均线多头+窄幅也仅是第一波后的普通回调，
-	// 不构成双凸信号——否则会像"卧龙电驱(vol=0,total=54)"那样把非双凸当双凸误报。
-	// English: hard gate — a Double Bump REQUIRES the second-wave volume spike (volScore>0).
-	// Without it, MA-alignment + narrow amplitude is just a routine pullback after the first wave,
-	// not a Double Bump. Without this gate non-pattern stocks (e.g. vol=0,total=54) get mislabeled.
 	if !secondBreak {
+		if secondNotBull != "" {
+			return dbBlockedEval(secondNotBull, nil)
+		}
 		return nil
 	}
 
-	// 调整深度评分：振幅 / 均价 < AdjustVolRatioMax×2 说明调整温和
-	// （调整幅度小意味着抛压可控、筹码锁定良好）；仅当日上行时才计调整分（水下窄幅不算确认）（Adjust-depth score: a narrow
-	// amplitude (< AdjustVolRatioMax×2) means gentle consolidation, counted only on up sessions.）
-	high := kLines[n-1].High
-	low := kLines[n-1].Low
-	adjustDepth := (high - low) / avgClose * strategy.ScoreScale
+	// 调整/回调深度与缩量（新开关）：第一波高点 → 第二波前最低点的回撤，以及调整期均量比
+	pullbackLow := bars[secondBreakIdx].Low
+	for i := firstBreakIdx + 1; i < secondBreakIdx; i++ {
+		if bars[i].Low > 0 && bars[i].Low < pullbackLow {
+			pullbackLow = bars[i].Low
+		}
+	}
+	pullbackDepth := 0.0
+	if waveHigh > 0 {
+		pullbackDepth = (waveHigh - pullbackLow) / waveHigh
+	}
+	shrinkRatio := 0.0
+	if secondBreakIdx > firstBreakIdx+1 && avgVol > 0 {
+		adjSum := 0.0
+		cnt := 0
+		for i := firstBreakIdx + 1; i < secondBreakIdx; i++ {
+			adjSum += bars[i].Volume
+			cnt++
+		}
+		if cnt > 0 {
+			shrinkRatio = (adjSum / float64(cnt)) / avgVol
+		}
+	}
+	depthGateOn := dbc.AdjustMinDepthPct > 0 || dbc.AdjustMaxDepthPct > 0
+	if depthGateOn {
+		if dbc.AdjustMinDepthPct > 0 && pullbackDepth < dbc.AdjustMinDepthPct {
+			return dbBlockedEval(fmt.Sprintf("adjust_block:depth=%.1f%%<%.1f%%", pullbackDepth*100, dbc.AdjustMinDepthPct*100), nil)
+		}
+		if dbc.AdjustMaxDepthPct > 0 && pullbackDepth > dbc.AdjustMaxDepthPct {
+			return dbBlockedEval(fmt.Sprintf("adjust_block:depth=%.1f%%>%.1f%%", pullbackDepth*100, dbc.AdjustMaxDepthPct*100), nil)
+		}
+	}
+	if dbc.AdjustVolShrinkMax > 0 && secondBreakIdx > firstBreakIdx+1 {
+		if shrinkRatio <= 0 || shrinkRatio > dbc.AdjustVolShrinkMax {
+			return dbBlockedEval(fmt.Sprintf("adjust_block:shrink=%.2f>%.2f", shrinkRatio, dbc.AdjustVolShrinkMax), nil)
+		}
+	}
+
+	// 过热 / 流动性 / 追高守卫（纯函数 patternlib）
+	gcfg := patternlib.GuardConfig{
+		OverheatMaxGainPct:   dbc.OverheatMaxGainPct,
+		ChaseMaxGapPct:       dbc.ChaseMaxGapPct,
+		FailExitDays:         dbc.FailExitDays,
+		FailExitDrawdownPct:  dbc.FailExitDrawdownPct,
+		MinAmount:            dbc.MinAmount,
+		MaxConsecutiveBoards: dbc.MaxConsecutiveBoards,
+		OverheatWarnPct:      dbc.OverheatWarnPct,
+	}
+	if hit, why := patternlib.Overheated(bars, si, gcfg); hit {
+		return dbBlockedEval(why, nil)
+	}
+	if hit, why := patternlib.LiquidityTooThin(si, gcfg); hit {
+		return dbBlockedEval(why, nil)
+	}
+	signalPrice := bars[secondBreakIdx].Close
+	if hit, why := patternlib.ChaseTooFar(signalPrice, si.Price, gcfg); hit {
+		return dbBlockedEval(why, nil)
+	}
+
+	// 调整深度评分：新开关打开用真实回调深度（已在准入通过）；否则保留旧"当日振幅"路径
+	lastBar := bars[n-1]
+	amplitude := 0.0
+	if avgClose > 0 {
+		amplitude = (lastBar.High - lastBar.Low) / avgClose * strategy.ScoreScale
+	}
 	adjustScore := 0.0
-	if upSession && adjustDepth < dbc.AdjustVolRatioMax*dbAdjustWidthFactor {
+	if depthGateOn {
+		if upSession {
+			adjustScore = dbc.PositionWeight * strategy.ScoreScale
+		}
+	} else if upSession && amplitude < dbc.AdjustVolRatioMax*dbAdjustWidthFactor {
 		adjustScore = dbc.PositionWeight * strategy.ScoreScale
 	}
 
-	// 均线趋势：MA5 > MA10 为多头排列
-	// 多头排列给 80%，收盘再站稳 MA5 才给满 100%（MA trend: bullish alignment MA5>MA10 gives 80%, +100% when close holds above MA5）
+	// 均线趋势（形态窗口用 bars 的收盘）
 	maScore := 0.0
-	ma5 := movingAvg(kLines, n, dbMaShort)
-	ma10 := movingAvg(kLines, n, dbMaMid)
+	ma5 := patternlib.MovingAvg(bars, dbMaShort)
+	ma10 := patternlib.MovingAvg(bars, dbMaMid)
 	if ma5 > ma10 {
 		maScore = dbc.MAWeight * strategy.ScoreScale * dbMaAlignRatio
-		if kLines[n-1].Close > ma5 {
+		if lastBar.Close > ma5 {
 			maScore = dbc.MAWeight * strategy.ScoreScale
 		}
 	}
 
-	log.Printf("[double_bump] %s 今日价=%.2f chg=%.2f%% K线n=%d 最后一根日期=%v 量=%.0f 20日均量=%.0f 二突?volScore=%.0f adjustScore=%.0f maScore=%.0f total=%.0f upSession=%v",
-		code, si.Price, si.ChangePct, n, kLines[n-1].Date, kLines[n-1].Volume, avgVol, volScore, adjustScore, maScore, math.Min(volScore+adjustScore+maScore, strategy.ScoreScale), upSession)
-
-	// 总分封顶 100；≥60 → full_chain（买入，放宽层级统一到60），≥50 → brief（观察）
-	// （Cap total at 100; ≥60 full_chain (buy, relaxed to 60), ≥50 brief (watch)）
 	total := math.Min(volScore+adjustScore+maScore, strategy.ScoreScale)
 	pass := total >= dbBriefMin
 	level := "watch"
@@ -288,37 +352,93 @@ func (d *DoubleBumpStrategy) EvaluateReal(code string, si *data.StockInfo, kLine
 		level = "brief"
 	}
 
-	// 今日量相对均量的倍数：评分用的是"第一波之后任一根"放量，这里报的是**当日**倍数，
-	// 供前端 D1 列解释量能分是满票还是空票；avgVol 为 0（停牌/无成交的历史窗口）时不给假倍数。
-	// English: today's volume vs. the lookback average (0 when the average itself is unavailable).
+	// 排序分（0~100，仅用于同日选股；§4.1.3 算式）
+	volumeStrength := 0.0
+	if avgVol > 0 && dbc.SecondBreakVolumeMultiple > 0 {
+		volumeStrength = math.Min(secondVol/avgVol/dbc.SecondBreakVolumeMultiple, 1.5) / 1.5
+	}
+	pullbackQuality := dbPullbackQuality(pullbackDepth)
+	maStrength := 0.0
+	if ma5 > ma10 {
+		maStrength = dbMaAlignRatio
+		if lastBar.Close > ma5 {
+			maStrength = 1.0
+		}
+	}
+	gain20, _ := patternlib.Gain20(bars)
+	overheatPenalty := patternlib.OverheatPenalty(gain20, dbc.OverheatWarnPct, dbc.OverheatMaxGainPct)
+	rankScore := 35*volumeStrength + 25*pullbackQuality + 20*maStrength + 10*0.0 + 10*(1-overheatPenalty)
+
 	lastVolRatio := 0.0
 	if avgVol > 0 {
-		lastVolRatio = kLines[n-1].Volume / avgVol
+		lastVolRatio = lastBar.Volume / avgVol
 	}
 
-	// 回传评分结果：三个因子分与回调深度原始值放 Details，
-	// Confidence 直接用总分折算，供下游 GenerateSignal 判优先级。
-	// §0929DIM Reasons 与 Details 同键，把每维的判定原值（今日量/均量倍数、当日振幅、
-	// MA5 与 MA10 的相对位置）写成一句话带过信号边界——这些量评分时都已算过。
-	// English: §0929DIM — Reasons mirrors the Details keys and words each factor's raw evidence
-	// (today's volume vs. the 20-day average, intraday amplitude, MA5 vs. MA10 position).
+	log.Printf("[double_bump] %s 今日价=%.2f chg=%.2f%% K线n=%d 完成K=%d 最后一根日期=%v 量=%.0f 20日均量=%.0f 二突?volScore=%.0f adjustScore=%.0f maScore=%.0f total=%.0f upSession=%v",
+		code, si.Price, si.ChangePct, len(kLines), n, lastBar.Date, lastBar.Volume, avgVol, volScore, adjustScore, maScore, total, upSession)
+
+	reasons := map[string]string{
+		"vol_score":    fmt.Sprintf("今量%.1f倍均量(需≥%.1f)", lastVolRatio, dbc.SecondBreakVolumeMultiple),
+		"adjust_score": fmt.Sprintf("振幅%.1f%%(<%.1f%%算窄幅)", amplitude, dbc.AdjustVolRatioMax*dbAdjustWidthFactor),
+		"ma_score":     doubleBumpMaDesc(ma5, ma10, lastBar.Close),
+		"adjust_depth": fmt.Sprintf("当日振幅%.1f%%", amplitude),
+	}
+	if depthGateOn {
+		reasons["adjust_score"] = fmt.Sprintf("回调深度%.1f%%(带%.1f%%~%.1f%%)", pullbackDepth*100, dbc.AdjustMinDepthPct*100, dbc.AdjustMaxDepthPct*100)
+	}
 	return &strategy.Evaluation{
 		TotalScore: total,
 		Details: map[string]float64{
-			"vol_score":    volScore,
-			"adjust_score": adjustScore,
-			"ma_score":     maScore,
-			"adjust_depth": adjustDepth,
+			"vol_score":       volScore,
+			"adjust_score":    adjustScore,
+			"ma_score":        maScore,
+			"adjust_depth":    amplitude,
+			"rank_score":      rankScore,
+			"pullback_depth":  pullbackDepth,
+			"shrink_ratio":    shrinkRatio,
+			"clv":             clv,
+			"gain20":          gain20,
+			"first_wave_high": waveHigh,
 		},
-		Reasons: map[string]string{
-			"vol_score":    fmt.Sprintf("今量%.1f倍均量(需≥%.1f)", lastVolRatio, dbc.SecondBreakVolumeMultiple),
-			"adjust_score": fmt.Sprintf("振幅%.1f%%(<%.1f%%算窄幅)", adjustDepth, dbc.AdjustVolRatioMax*dbAdjustWidthFactor),
-			"ma_score":     doubleBumpMaDesc(ma5, ma10, kLines[n-1].Close),
-			"adjust_depth": fmt.Sprintf("当日振幅%.1f%%", adjustDepth),
-		},
+		Reasons:    reasons,
 		Pass:       pass,
 		Level:      level,
 		Confidence: total / strategy.ScoreScale,
+	}
+}
+
+// dbPullbackQuality 回调深度在最优带（3%~6%）给 1，带外线性衰减到 0（§4.1.3 排序分）。
+func dbPullbackQuality(depth float64) float64 {
+	if depth <= 0 {
+		return 0
+	}
+	lo, hi := 0.03, 0.06
+	if depth >= lo && depth <= hi {
+		return 1
+	}
+	if depth < lo {
+		return patternlib.Clamp01(depth / lo)
+	}
+	span := hi
+	if span <= 0 {
+		return 0
+	}
+	return patternlib.Clamp01(1 - (depth-hi)/span)
+}
+
+// dbBlockedEval 构造被准入闸拦截的评估：Pass=false、Level=watch、Reasons 带阻断原因，
+// 下游 GenerateSignal 因此只出观察/不产生买入意图，同时归因与影子读数可读。
+func dbBlockedEval(reason string, details map[string]float64) *strategy.Evaluation {
+	if details == nil {
+		details = map[string]float64{}
+	}
+	return &strategy.Evaluation{
+		TotalScore: 0,
+		Details:    details,
+		Reasons:    map[string]string{"block": reason},
+		Pass:       false,
+		Level:      "watch",
+		Confidence: 0,
 	}
 }
 

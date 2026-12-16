@@ -110,22 +110,41 @@ func CheckExit(ctx *strategy.ExitContext, cfg *config.DoubleBumpConfig) *strateg
 		return &strategy.ExitResult{Reason: "双凸止盈", Priority: strategy.P2}
 	}
 
-	// 移动止损：从阶段最高点回撤 8% 且已盈利过 → 保护利润退出（Trailing stop: −8% from stage high after profitability → protect gains）
-	trailPct := (price - highest) / highest * 100
-	if trailPct <= -8 && highest > cost {
+	// 移动止损：回撤阈值走策略参数 fail_exit_drawdown_pct（比例，0=旧 8%），
+	// 不再写死 8%（§2.5 / §4.1.5）。
+	trailLimit := 0.08
+	if cfg.FailExitDrawdownPct > 0 {
+		trailLimit = cfg.FailExitDrawdownPct
+	}
+	trailPct := (price - highest) / highest
+	if trailPct <= -trailLimit && highest > cost {
 		return &strategy.ExitResult{Reason: "双凸回撤退出", Priority: strategy.P2}
 	}
 
-	// 调整超期：持仓天数超过 AdjustDaysOverflow（默认 10 天）强制离场（Timeout: held beyond AdjustDaysOverflow days, default 10 → force exit）
-	if ctx.EntryAt != "" {
-		entryDate, err := time.Parse("2006-01-02", ctx.EntryAt)
-		if err == nil {
-			// 用回测上下文时间（ctx.Now）而非 time.Since（真实时间），历史回测时不会立即超期
-			now := ctx.Now
-			if now.IsZero() {
-				now = time.Now()
+	// 形态失效：收盘跌破第一波高点（EntryMeta 记录的 first_wave_high，§4.1.3）
+	if ctx.EntryMeta != nil && len(ctx.DailyK) > 0 {
+		if wf, ok := ctx.EntryMeta["first_wave_high"]; ok && wf > 0 {
+			if last := ctx.DailyK[len(ctx.DailyK)-1]; last.Close > 0 && last.Close < wf {
+				return &strategy.ExitResult{Reason: "双凸跌破第一波高点", Priority: strategy.P2}
 			}
-			days := int(now.Sub(entryDate).Hours() / 24)
+		}
+	}
+
+	// 失败退出时间止损（fail_exit_days，0=off）：优先于旧调整超期；零值 EntryAt 跳过。
+	if cfg.FailExitDays > 0 && ctx.EntryAt != "" && !ctx.Now.IsZero() {
+		if entryDate, err := time.ParseInLocation("2006-01-02", ctx.EntryAt, ctx.Now.Location()); err == nil {
+			days := int(ctx.Now.Sub(entryDate).Hours() / 24)
+			if days >= cfg.FailExitDays {
+				return &strategy.ExitResult{Reason: "双凸失败退出(时间止损)", Priority: strategy.P3}
+			}
+		}
+	}
+
+	// 调整超期：持仓天数超过 AdjustDaysOverflow（默认 10 天）强制离场；统一用 ctx.Now，
+	// 不再回落 time.Now()（UTC/本地时区误差，§TZ-RACE-CI）。
+	if ctx.EntryAt != "" && !ctx.Now.IsZero() {
+		if entryDate, err := time.ParseInLocation("2006-01-02", ctx.EntryAt, ctx.Now.Location()); err == nil {
+			days := int(ctx.Now.Sub(entryDate).Hours() / 24)
 			overflow := cfg.AdjustDaysOverflow
 			if overflow <= 0 {
 				overflow = 10

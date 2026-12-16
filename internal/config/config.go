@@ -3886,6 +3886,21 @@ type MomentumConfig struct {
 	// an improvement (no obvious fall). Default 5.
 	// 动量分回落容忍差
 	MomentumDeltaTol float64 `json:"momentum_delta_tol"`
+	// ── §FIVE-STRATEGIES 2026-12-16：动量优化新键（全部默认 0/false = 旧 40/30/30 路径）──
+	ResidualMomentumEnabled   bool    `json:"residual_momentum_enabled"`
+	MomentumWindow            int     `json:"momentum_window"`
+	SkipRecentDays            int     `json:"skip_recent_days"`
+	TsMomentumEnabled         bool    `json:"ts_momentum_enabled"`
+	TsMomentumWindow          int     `json:"ts_momentum_window"`
+	TurnoverZEnabled          bool    `json:"turnover_z_enabled"`
+	MinVolRatio               float64 `json:"min_vol_ratio"`
+	MaxIntradayGainPct        float64 `json:"max_intraday_gain_pct"`
+	ChaseMaxGapPct            float64 `json:"chase_max_gap_pct"`
+	FailExitDays              int     `json:"fail_exit_days"`
+	ExitScoreDrop             float64 `json:"exit_score_drop"`
+	MinAmount                 float64 `json:"min_amount"`
+	MomentumStandaloneEnabled bool    `json:"momentum_standalone_enabled"`
+	MomentumRegimeGate        bool    `json:"momentum_regime_gate"`
 }
 
 // DragonConfig 龙头战法参数：多因子权重、回撤止盈止损阈值、买入条件等。
@@ -3923,6 +3938,17 @@ type DragonConfig struct {
 	TrailingDrawbackPct float64 `json:"trailing_drawback_pct,omitempty"`
 	// 最长持仓天数
 	MaxHoldDays int `json:"max_hold_days,omitempty"`
+	// ── §FIVE-STRATEGIES 2026-12-16：龙头优化新键（默认 0/false = 旧判据）──
+	ClosedBarsOnly       bool    `json:"closed_bars_only"`
+	SealVolumeMode       int     `json:"seal_volume_mode"`
+	SectorBreadthMode    int     `json:"sector_breadth_mode"`
+	SectorMinLimitup     int     `json:"sector_min_limitup"`
+	RsMode               int     `json:"rs_mode"`
+	MaxConsecutiveBoards int     `json:"max_consecutive_boards"`
+	OverheatMaxGainPct   float64 `json:"overheat_max_gain_pct"`
+	ChaseMaxGapPct       float64 `json:"chase_max_gap_pct"`
+	FailExitBars         int     `json:"fail_exit_bars"`
+	MinAmount            float64 `json:"min_amount"`
 }
 
 // DoubleBumpConfig 双响炮战法参数：一突/二突放量倍数、调整周期、仓位比例等。
@@ -3954,6 +3980,21 @@ type DoubleBumpConfig struct {
 	TrailingDrawbackPct float64 `json:"trailing_drawback_pct,omitempty"`
 	// 最长持仓天数
 	MaxHoldDays int `json:"max_hold_days,omitempty"`
+	// ── §FIVE-STRATEGIES 2026-12-16：双凸优化新键（默认 0/false = 旧路径）──
+	ClosedBarsOnly            bool    `json:"closed_bars_only"`
+	SecondWaveRequireBullBody bool    `json:"second_wave_require_bull_body"`
+	SecondWaveMinCLV          float64 `json:"second_wave_min_clv"`
+	AdjustMinDepthPct         float64 `json:"adjust_min_depth_pct"`
+	AdjustMaxDepthPct         float64 `json:"adjust_max_depth_pct"`
+	AdjustVolShrinkMax        float64 `json:"adjust_vol_shrink_max"`
+	AdjustMaxDays             int     `json:"adjust_max_days"`
+	MaxConsecutiveBoards      int     `json:"max_consecutive_boards"`
+	OverheatMaxGainPct        float64 `json:"overheat_max_gain_pct"`
+	OverheatWarnPct           float64 `json:"overheat_warn_pct"`
+	ChaseMaxGapPct            float64 `json:"chase_max_gap_pct"`
+	FailExitDays              int     `json:"fail_exit_days"`
+	FailExitDrawdownPct       float64 `json:"fail_exit_drawdown_pct"`
+	MinAmount                 float64 `json:"min_amount"`
 }
 
 // NShapeConfig N 形战法参数：D1~D4 评分阈值、旗形整理区间、突破量比等。
@@ -3971,6 +4012,29 @@ type NShapeConfig struct {
 	TrailingDrawbackPct float64 `json:"trailing_drawback_pct,omitempty"`
 	// 最长持仓天数
 	MaxHoldDays int `json:"max_hold_days,omitempty"`
+	// ── §FIVE-STRATEGIES 2026-12-16：N 形优化新键（closed_bars_only 缺省 true=影子期完成 K）──
+	ClosedBarsOnly        *bool   `json:"closed_bars_only,omitempty"`
+	MorphologyGateEnabled bool    `json:"morphology_gate_enabled"`
+	BlockSectorCold       bool    `json:"block_sector_cold"`
+	SectorColdMult        float64 `json:"sector_cold_mult"`
+	BlockPreOverdrawn     bool    `json:"block_pre_overdrawn"`
+	PreOverdrawnPct       float64 `json:"pre_overdrawn_pct"`
+	OverheatMaxGainPct    float64 `json:"overheat_max_gain_pct"`
+	OverheatAtrMult       float64 `json:"overheat_atr_mult"`
+	ChaseMaxGapPct        float64 `json:"chase_max_gap_pct"`
+	FailExitDays          int     `json:"fail_exit_days"`
+	FailExitDrawdownPct   float64 `json:"fail_exit_drawdown_pct"`
+	MinAmount             float64 `json:"min_amount"`
+	D1Calibration         bool    `json:"d1_calibration"`
+}
+
+// ClosedBarsOnlyEnabled N 形形态窗口是否只用完成 K：缺省（nil）= true（影子期默认开），
+// 显式 false 才走旧路径（§3.1 唯一例外）。
+func (c NShapeConfig) ClosedBarsOnlyEnabled() bool {
+	if c.ClosedBarsOnly == nil {
+		return true
+	}
+	return *c.ClosedBarsOnly
 }
 
 // DragonReturnConfig 龙回头战法参数：回调幅度、量缩比、止盈止损、持仓天数等。
@@ -3988,6 +4052,26 @@ type DragonReturnConfig struct {
 	Target2Multiplier float64 `json:"target2_multiplier"`
 	// 移动止盈回撤幅度
 	TrailingDrawback float64 `json:"trailing_drawback"`
+	// ── §FIVE-STRATEGIES 2026-12-16：龙回头优化新键（默认 0/false = 旧路径）──
+	ClosedBarsOnly     bool    `json:"closed_bars_only"`
+	FirstRiseMin       float64 `json:"first_rise_min"`
+	FirstRiseMax       float64 `json:"first_rise_max"`
+	SectorRpsMin       float64 `json:"sector_rps_min"`
+	PullbackMinPct     float64 `json:"pullback_min_pct"`
+	PullbackMaxPct     float64 `json:"pullback_max_pct"`
+	PullbackAtrMult    float64 `json:"pullback_atr_mult"`
+	PullbackDaysMin    int     `json:"pullback_days_min"`
+	PullbackDaysMax    int     `json:"pullback_days_max"`
+	ShrinkMax          float64 `json:"shrink_max"`
+	ConfirmBars        int     `json:"confirm_bars"`
+	ConfirmMinVolRatio float64 `json:"confirm_min_vol_ratio"`
+	DuckSlopeMode      int     `json:"duck_slope_mode"`
+	DuckSlopeMin       float64 `json:"duck_slope_min"`
+	OverheatMaxGainPct float64 `json:"overheat_max_gain_pct"`
+	OverheatAtrMult    float64 `json:"overheat_atr_mult"`
+	ChaseMaxGapPct     float64 `json:"chase_max_gap_pct"`
+	FailExitDays       int     `json:"fail_exit_days"`
+	MinAmount          float64 `json:"min_amount"`
 }
 
 // D1Rule D1 事件匹配规则：模式匹配、方向、评分、是否阻断。

@@ -115,6 +115,21 @@ class GoAdmitWiring20261118(unittest.TestCase):
         finally:
             self.mod.PARAMS["enabled_strategies"] = saved
 
+    # ---- 6b. removed strategies refused even when arm is forced live -------
+    def test_removed_strategy_refused_even_arm_live(self):
+        saved_arm = dict(self.mod.PARAMS.get("rule_arm") or {})
+        try:
+            arm = dict(saved_arm)
+            arm["double_bump"] = "live"
+            arm["dragon_return"] = "live"
+            self.mod.PARAMS["rule_arm"] = arm
+            self.assertFalse(self.mod._go_admitted("double_bump"),
+                             "double_bump 不在白名单，arm=live 也必须被拒")
+            self.assertFalse(self.mod._go_admitted("dragon_return"),
+                             "dragon_return 不在白名单，arm=live 也必须被拒")
+        finally:
+            self.mod.PARAMS["rule_arm"] = saved_arm
+
     # ---- 7. run_round really calls _go_admitted (dead-code stays dead-NO) ----
     def test_run_round_wires_go_admitted(self):
         import inspect

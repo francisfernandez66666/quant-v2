@@ -15,7 +15,9 @@ import (
 	"math"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/strategy_engine"
 )
 
@@ -29,47 +31,169 @@ import (
 //
 // 返回值：
 //   - 四舍五入后的整数动量分（0~100）
-func MomentumScore(md *strategy_engine.StockMarketData, w config.MomentumConfig) float64 {
+func MomentumScore(md *strategy_engine.StockMarketData, w config.MomentumConfig, nowArgs ...time.Time) float64 {
 	// 权重全 0（未配置）→ 回退默认 40/30/30
-	// All-zero weights (unconfigured) -> fall back to the default 40/30/30.
 	if w.VolumePriceWeight == 0 && w.MACDWeight == 0 && w.TrendWeight == 0 {
 		w = config.MomentumConfig{VolumePriceWeight: 40, MACDWeight: 30, TrendWeight: 30, SignalThreshold: 60}
 	}
 	if md == nil {
 		return 0
 	}
-	// 三子项比率加权求和（各子项已保证在 0~1 区间）
-	// Weighted sum of the three sub-item ratios (each is already within [0,1]).
-	s := volumePriceRatio(md)*w.VolumePriceWeight + macdRatio(md)*w.MACDWeight + trendRatio(md)*w.TrendWeight
+	now := cntime.Now()
+	if len(nowArgs) > 0 && !nowArgs[0].IsZero() {
+		now = nowArgs[0]
+	}
+	// §FIVE-STRATEGIES 2026-12-16：残差动量模式（默认关闭=旧 40/30/30 路径）
+	if w.ResidualMomentumEnabled {
+		return math.Round(residualMomentumScore(md, w))
+	}
+	s := volumePriceRatio(md, now)*w.VolumePriceWeight + macdRatio(md)*w.MACDWeight + trendRatio(md)*w.TrendWeight
 	if s > 100 {
 		s = 100
 	}
 	return math.Round(s)
 }
 
+// residualMomentumScore 残差/时序/换手 z 综合动量分（0~100，§4.5.3）。
+// 残差动量 = 跳过最近 skip_recent_days 的窗口累计收益 / 日收益波动（信息比）；
+// 时序动量 = Close[-1]/Close[-window]-1；换手 z 用成交量对 20 日均量的 z 近似。
+func residualMomentumScore(md *strategy_engine.StockMarketData, w config.MomentumConfig) float64 {
+	kl := md.KLines
+	if len(kl) < 10 {
+		return 0
+	}
+	window := w.MomentumWindow
+	if window <= 0 {
+		window = 60
+	}
+	skip := w.SkipRecentDays
+	if skip < 0 {
+		skip = 0
+	}
+	if skip == 0 {
+		skip = 5
+	}
+	score := 0.0
+	weightSum := 0.0
+	// 残差动量（以 0 基准的简化残差：收益/波动）
+	if infoRatio, ok := residualMomentum(kl, window, skip); ok {
+		score += clamp01((infoRatio+2)/4) * 50
+		weightSum += 50
+	}
+	if w.TsMomentumEnabled {
+		tw := w.TsMomentumWindow
+		if tw <= 0 {
+			tw = 120
+		}
+		if ts := tsMomentum(kl, tw); ts > 0 {
+			score += clamp01(ts*4) * 30
+		}
+		weightSum += 30
+	}
+	if w.TurnoverZEnabled {
+		if z := turnoverZ(kl); z > 0 {
+			score += clamp01(z/3) * 20
+		}
+		weightSum += 20
+	}
+	if weightSum > 0 {
+		score = score / weightSum * 100
+	}
+	return math.Min(score, 100)
+}
+
+// residualMomentum 计算窗口内跳过最近 skip 日的累计收益/日收益波动（信息比）。
+func residualMomentum(kl []data.KLine, window, skip int) (float64, bool) {
+	n := len(kl)
+	end := n - 1 - skip
+	start := end - window
+	if start < 0 {
+		start = 0
+	}
+	if end-start < 5 {
+		return 0, false
+	}
+	rets := make([]float64, 0, end-start)
+	cum := 1.0
+	for i := start + 1; i <= end; i++ {
+		prev := kl[i-1].Close
+		if prev <= 0 {
+			continue
+		}
+		r := kl[i].Close/prev - 1
+		rets = append(rets, r)
+		cum *= 1 + r
+	}
+	if len(rets) < 5 {
+		return 0, false
+	}
+	mean := 0.0
+	for _, r := range rets {
+		mean += r
+	}
+	mean /= float64(len(rets))
+	varSum := 0.0
+	for _, r := range rets {
+		d := r - mean
+		varSum += d * d
+	}
+	std := math.Sqrt(varSum / float64(len(rets)))
+	if std <= 0 {
+		return 0, false
+	}
+	return (cum - 1) / std, true
+}
+
+// tsMomentum 时序动量：Close[-1]/Close[-window]-1（不足窗口用首根）。
+func tsMomentum(kl []data.KLine, window int) float64 {
+	n := len(kl)
+	if n < 2 || window <= 0 {
+		return 0
+	}
+	idx := n - 1 - window
+	if idx < 0 {
+		idx = 0
+	}
+	base := kl[idx].Close
+	if base <= 0 {
+		return 0
+	}
+	return kl[n-1].Close/base - 1
+}
+
+// turnoverZ 换手/量能 z 近似：最近一日成交量相对 20 日均量的标准化偏离。
+func turnoverZ(kl []data.KLine) float64 {
+	n := len(kl)
+	if n < 21 {
+		return 0
+	}
+	vols := make([]float64, 0, 20)
+	for i := n - 21; i < n-1; i++ {
+		vols = append(vols, kl[i].Volume)
+	}
+	mean := 0.0
+	for _, v := range vols {
+		mean += v
+	}
+	mean /= float64(len(vols))
+	if mean <= 0 {
+		return 0
+	}
+	varSum := 0.0
+	for _, v := range vols {
+		d := v - mean
+		varSum += d * d
+	}
+	std := math.Sqrt(varSum / float64(len(vols)))
+	if std <= 0 {
+		return 0
+	}
+	return (kl[n-1].Volume - mean) / std
+}
+
 // volumePriceRatio 量价比（0~1）：量比 + 涨幅，量价齐升得分最高；放量下跌时量能分折半。
-// 量能维度：当日实时成交量 / 前20日均量（排除今日）分档打分；
-// 价格维度：按涨跌幅分档打分。二者均值作为结果。
-//
-// 分档规则：
-//   - 量比 >= 2: 1.0
-//   - 量比 >= 1.5: 0.75
-//   - 量比 >= 1.2: 0.5
-//   - 量比 >= 1: 0.25
-//   - 涨幅 >= 5%: 1.0
-//   - 涨幅 >= 3%: 0.75
-//   - 涨幅 >= 1%: 0.5
-//   - 涨幅 >= 0%: 0.25
-//
-// 参数：
-//   - md: 行情数据快照
-//
-// 返回值：
-//   - 量价比（0~1）
-func volumePriceRatio(md *strategy_engine.StockMarketData) float64 {
+func volumePriceRatio(md *strategy_engine.StockMarketData, now time.Time) float64 {
 	q := md.Quote
-	// 无量价数据 → 0 降级
-	// No volume-price data -> degrade to 0.
 	if q == nil || q.Price <= 0 || q.Volume <= 0 {
 		return 0
 	}
@@ -77,20 +201,10 @@ func volumePriceRatio(md *strategy_engine.StockMarketData) float64 {
 	if len(kl) == 0 {
 		return 0
 	}
-	// 前 20 日均量（去掉当日那根K，近似此前量能基准）
-	// Prior 20-day average volume (excluding today's bar, approximating the volume baseline).
 	avgV := avgVol(kl[:len(kl)-1], 20)
-
-	// 量比分档：放量程度越高得分越高。
-	// §修复 P2#26：今日实时累计量按已流逝交易分钟折算全天等值后与日均量比较——
-	// 否则上午累计量天然偏小、量比被稀释（同一放量 09:40 只显示 1/4 强度），早盘动量
-	// 信号常被"量能不足"误压；归一后任意时刻与收盘口径一致。
-	// English: P2#26 — normalize today's cumulative volume to a full-day equivalent by elapsed trading
-	// minutes before bucketing; otherwise a morning burst reads ~1/4 strength and momentum signals are
-	// wrongly throttled early in the session.
 	volScore := 0.0
 	if avgV > 0 {
-		ratio := IntradayVolumeRatio(time.Now(), q.Volume, avgV)
+		ratio := IntradayVolumeRatio(now, q.Volume, avgV)
 		switch {
 		case ratio >= 2:
 			volScore = 1.0
@@ -102,9 +216,6 @@ func volumePriceRatio(md *strategy_engine.StockMarketData) float64 {
 			volScore = 0.25
 		}
 	}
-
-	// 涨幅分档：涨幅越大价格维度得分越高
-	// Change-% buckets: the higher the gain, the higher the price-dimension score.
 	chg := md.ChangePct
 	priceScore := 0.0
 	switch {
@@ -117,9 +228,6 @@ func volumePriceRatio(md *strategy_engine.StockMarketData) float64 {
 	case chg >= 0:
 		priceScore = 0.25
 	}
-
-	// 放量下跌：量能分折半（下跌时放量是风险信号，不奖励量能）
-	// Falling on expanding volume: halve the volume score (expansion on a drop is a risk, not rewarded).
 	if chg < 0 {
 		volScore *= 0.5
 	}
@@ -127,50 +235,25 @@ func volumePriceRatio(md *strategy_engine.StockMarketData) float64 {
 }
 
 // macdRatio MACD 比（0~1）：金叉 + 水上 + 红柱，来自分钟级 MACD，三项各占 1/3。
-// DIF/DEA 均为 0（无 MACD 数据）时返回 0 降级。
-//
-// 三项指标：
-//   - 金叉：DIF > DEA（多头）
-//   - 水上：DIF > 0（在零轴上方）
-//   - 红柱：Bar > 0（多头动能）
-//
-// 参数：
-//   - md: 行情数据快照
-//
-// 返回值：
-//   - MACD比（0~1）
 func macdRatio(md *strategy_engine.StockMarketData) float64 {
 	m := md.MinuteMACD
 	if m.DIF == 0 && m.DEA == 0 {
 		return 0
 	}
 	s := 0.0
-	if m.DIF > m.DEA { // 金叉/多头
+	if m.DIF > m.DEA {
 		s += 1
 	}
-	if m.DIF > 0 { // 水上（DIF 在零轴上方）
+	if m.DIF > 0 {
 		s += 1
 	}
-	if m.Bar > 0 { // 红柱（柱体为正，多头动能）
+	if m.Bar > 0 {
 		s += 1
 	}
 	return s / 3
 }
 
 // trendRatio 走势比（0~1）：站上均线 + 多头排列 + 5日上行，来自日K，四项各占 1/4。
-// K线不足 5 根时返回 0 降级。
-//
-// 四项指标：
-//   - 收盘站上 MA5
-//   - 收盘站上 MA10
-//   - 均线多头排列（MA5 > MA10）
-//   - 5日上行（现价相对5日前收盘上涨）
-//
-// 参数：
-//   - md: 行情数据快照
-//
-// 返回值：
-//   - 走势比（0~1）
 func trendRatio(md *strategy_engine.StockMarketData) float64 {
 	kl := md.KLines
 	if len(kl) < 5 {
@@ -180,18 +263,16 @@ func trendRatio(md *strategy_engine.StockMarketData) float64 {
 	ma5 := ma(kl, 5)
 	ma10 := ma(kl, 10)
 	s := 0.0
-	if last.Close > ma5 { // 收盘站上 MA5
+	if last.Close > ma5 {
 		s += 1
 	}
-	if last.Close > ma10 { // 收盘站上 MA10
+	if last.Close > ma10 {
 		s += 1
 	}
-	if ma5 > ma10 { // 均线多头排列
+	if ma5 > ma10 {
 		s += 1
 	}
 	if len(kl) >= 6 {
-		// 5 日前收盘价为正且现价相对其上涨 → 中期上行
-		// The close 5 days ago is positive and the current price is above it -> medium-term uptrend.
 		prev5 := kl[len(kl)-6].Close
 		if prev5 > 0 && (last.Close-prev5)/prev5*100 > 0 {
 			s += 1

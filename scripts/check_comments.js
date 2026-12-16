@@ -72,6 +72,8 @@ const ASCII_ONLY = new Set([
   // §CLOUD-BOX-UNIFY ITEM-10: the sixth ported module is inlined into the same
   // ASCII-only carrier artifact, so English comments are the rule here too.
   'qmt_gateway/rules_nshape.py',
+  // 2026-12-16 五战法共用守卫模块：内联进同一 ASCII 载体产物，注释英文
+  'qmt_gateway/rules_guards.py',
   'qmt_gateway/tests/test_update_qmt_strategy.py',
 ])
 

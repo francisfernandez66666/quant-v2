@@ -48,6 +48,11 @@ double-bump / leader-decay scoring cores for the post-1105 sandbox.)
 """
 
 
+from rules_guards import (
+    pg_complete_bars, pg_overheated, pg_chase_too_far, pg_liquidity_too_thin,
+    pg_gain20, pg_moving_avg, pg_atr, pg_overheat_penalty,
+)
+
 # ---------------------------------------------------------------------------
 # helpers (pure computation only; no reading, no pull, no clock)
 # ---------------------------------------------------------------------------
@@ -222,26 +227,77 @@ def rule_dragon(params, ctx, side_hint=""):
         return None
     if not isinstance(bars, list) or len(bars) < min_bars:
         return None                                  # from dragon.go:142 (fewer than 5 bars -> nil)
+    # FIVE-STRATEGIES 2026-12-16: closed-bars switch (default 0 = old path)
+    closed = pg_complete_bars(bars, bool(ctx.get("last_bar_is_today")) and bool(params["dragon_closed_bars_only"]))
+    if len(closed) < min_bars:
+        return None
 
     change_pct = (price - prev_close) / prev_close * scale
 
     # F1 seal quality: dragon.go:152-160. Go used the board table
     # LimitUpPct; the sandbox computes the exact board limit from UpStopPrice.
     limit_pct = (up_stop - prev_close) / prev_close * scale
+    seal_mode = int(params["dragon_seal_volume_mode"] or 0)
+    rs_mode = int(params["dragon_rs_mode"] or 0)
+    # guards (all 0=off)
+    gcfg = {
+        "overheat_max_gain_pct": float(params["dragon_overheat_max_pct"] or 0.0) / scale,
+        "chase_max_gap_pct": float(params["dragon_chase_max_pct"] or 0.0) / scale,
+        "min_amount": float(params["dragon_min_amount"] or 0.0),
+        "max_consecutive_boards": int(params["dragon_max_boards"] or 0),
+    }
+    if pg_overheated(closed, None, gcfg, limit_pct)[0]:
+        return None
+    amount_now = _num(ctx.get("amount"))
+    if pg_liquidity_too_thin(amount_now, gcfg)[0]:
+        return None
+    if pg_chase_too_far(_bar_field(closed, len(closed) - 1, "close"), price, gcfg)[0]:
+        return None
     f1 = 0.0
-    if change_pct > limit_pct - seal_tol:            # from dragon.go:154
+    sealed = change_pct > limit_pct - seal_tol
+    if sealed and seal_mode > 0 and price < up_stop * 0.995:
+        sealed = False
+    if sealed:                                       # from dragon.go:154
         f1 = f1_weight * scale * f1_base_ratio       # from dragon.go:156
-        # Go reads si.Volume / si.Amount (dragon.go:158); the Go adapter
-        # fills both from the last daily bar (adapter.go:54-60), so the
-        # last bar is the faithful sandbox source, not an approximation.
         bar_volume = _bar_field(bars, len(bars) - 1, "volume")
         bar_amount = _bar_field(bars, len(bars) - 1, "amount")
-        if bar_volume is not None and bar_amount is not None and bar_amount > 0:
+        if seal_mode == 1:
+            # Amount / avgAmount20 of closed bars excluding the last one
+            hist = closed[:-1] if len(closed) > 1 else closed
+            avg_amt = 0.0
+            for i in range(max(0, len(hist) - 20), len(hist)):
+                v = _bar_field(hist, i, "amount")
+                if v is not None:
+                    avg_amt += v
+            avg_amt = avg_amt / float(min(20, len(hist))) if hist else 0.0
+            if avg_amt > 0 and bar_amount is not None and bar_amount > 0:
+                strength = min(bar_amount / avg_amt, 1.5)
+                f1 += (strength / 1.5) * f1_vol_ratio * f1_weight * scale
+        elif seal_mode == 2:
+            avg_vol = 0.0
+            hist = closed[:-1] if len(closed) > 1 else closed
+            for i in range(max(0, len(hist) - 20), len(hist)):
+                v = _bar_field(hist, i, "volume")
+                if v is not None:
+                    avg_vol += v
+            avg_vol = avg_vol / float(min(20, len(hist))) if hist else 0.0
+            if avg_vol > 0 and bar_volume is not None and bar_volume > 0:
+                strength = min(bar_volume / avg_vol, 1.5)
+                f1 += (strength / 1.5) * f1_vol_ratio * f1_weight * scale
+        elif bar_volume is not None and bar_amount is not None and bar_amount > 0:
             f1 += (bar_volume / bar_amount) * f1_vol_ratio * f1_weight * scale  # from dragon.go:158
 
     # F2 sector resonance: dragon.go:162-175. sector list ABSENT in the
     # sandbox; missing reading = Go's empty-sectors leg (bestSector stays 0).
+    if int(params["dragon_sector_min_limitup"] or 0) > 0:
+        luc = _num(ctx.get("sector_limitup_count"))
+        if luc is not None and luc < params["dragon_sector_min_limitup"]:
+            return None
     best_sector = _num(ctx.get("sector_best_change_pct"))
+    if int(params["dragon_sector_breadth_mode"] or 0) > 0:
+        breadth = _num(ctx.get("sector_breadth"))
+        if breadth is not None and breadth <= 0:
+            best_sector = None
     f2 = 0.0
     if best_sector is not None:
         if best_sector > f2_full_pct:                # from dragon.go:171
@@ -256,11 +312,27 @@ def rule_dragon(params, ctx, side_hint=""):
     elif change_pct > f3_own_gain_pct:               # from dragon.go:182
         f3 = f3_weight * scale * f3_half_ratio
 
-    # F4 five-day RS: dragon.go:186-199 (kLines[-1] vs kLines[-5]).
+    # F4 relative strength: old 5-day trend; rs_mode=1 uses 20-day return on closed bars.
     f4 = 0.0
-    if len(bars) >= rs_window:                         # from dragon.go:191 (len(kLines) >= 5 to score the trend leg)
-        trend_base = _bar_field(bars, len(bars) - rs_window, "close")
-        trend_last = _bar_field(bars, len(bars) - 1, "close")
+    if rs_mode > 0:
+        trend5 = 0.0
+        if len(closed) >= 21:
+            base = _bar_field(closed, len(closed) - 21, "close")
+            lastc = _bar_field(closed, len(closed) - 1, "close")
+            if base is not None and lastc is not None and base > 0:
+                trend5 = (lastc - base) / base * scale
+        elif len(closed) >= 2:
+            base = _bar_field(closed, 0, "close")
+            lastc = _bar_field(closed, len(closed) - 1, "close")
+            if base is not None and lastc is not None and base > 0:
+                trend5 = (lastc - base) / base * scale
+        if trend5 > f4_full_pct:
+            f4 = f4_weight * scale
+        elif trend5 > f4_half_pct:
+            f4 = f4_weight * scale * f4_half_ratio
+    elif len(closed) >= rs_window:                     # from dragon.go:191 (len(kLines) >= 5 to score the trend leg)
+        trend_base = _bar_field(closed, len(closed) - rs_window, "close")
+        trend_last = _bar_field(closed, len(closed) - 1, "close")
         if trend_base is not None and trend_last is not None and trend_base > 0:
             trend5 = (trend_last - trend_base) / trend_base * scale   # from dragon.go:192
             if trend5 > f4_full_pct:                     # from dragon.go:194
@@ -296,6 +368,7 @@ def rule_dragon_return(params, ctx, side_hint=""):
     shrink_ratio / ma5 / ma10 / ma20) may arrive pre-aggregated in ctx;
     otherwise they are computed from ctx["bars"] with adapter.go:151-192.
     """
+    scale = params["pct_scale"]                      # percent scale (shared by all ladder rules)
     min_bars = params["dr_min_bars"]                 # from adapter.go:147 (fewer than 30 bars -> zero struct)
     ma_short = params["dr_ma_short"]                 # from adapter.go:153 (MA5)
     ma_mid = params["dr_ma_mid"]                     # from adapter.go:154 (MA10)
@@ -427,6 +500,66 @@ def rule_dragon_return(params, ctx, side_hint=""):
             or shrink is None or ma5 is None or ma10 is None or ma20 is None):
         return None
 
+    # FIVE-STRATEGIES 2026-12-16: closed bars + new gates (all default 0=off)
+    if bool(params["dr_closed_bars_only"]):
+        bars = pg_complete_bars(bars, bool(ctx.get("last_bar_is_today")))
+    pb_min = float(params["dr_pullback_min_pct"] or 0.0) / scale
+    pb_max = float(params["dr_pullback_max_pct"] or 0.0) / scale
+    if pb_min > 0 and pullback < pb_min:
+        return None
+    if pb_max > 0 and pullback > pb_max:
+        return None
+    pb_days_min = int(params["dr_pullback_days_min"] or 0)
+    pb_days_max = int(params["dr_pullback_days_max"] or 0)
+    if pb_days_min > 0 and pullback_days < pb_days_min:
+        return None
+    if pb_days_max > 0 and pullback_days > pb_days_max:
+        return None
+    pb_shrink_max = float(params["dr_pullback_shrink_max"] or 0.0)
+    if pb_shrink_max > 0 and shrink > pb_shrink_max:
+        return None
+    confirm_bars = int(params["dr_confirm_bars"] or 0)
+    if confirm_bars > 0:
+        above = _num(ctx.get("consecutive_above_ma5"))
+        if above is None or above < confirm_bars:
+            return None
+    confirm_vr = float(params["dr_confirm_vol_ratio"] or 0.0)
+    if confirm_vr > 0:
+        cvr = _num(ctx.get("confirm_vol_ratio"))
+        if cvr is None or cvr < confirm_vr:
+            return None
+    atr20 = _num(ctx.get("atr20"))
+    if float(params["dr_pullback_atr_mult"] or 0.0) > 0:
+        if atr20 is None or atr20 <= 0:
+            return None
+        peak = _num(ctx.get("highest_price"))
+        if peak is None:
+            peak = price / (1.0 - pullback) if pullback < 1 else price
+        if peak * pullback / atr20 > float(params["dr_pullback_atr_mult"]):
+            return None
+    if int(params["dr_duck_slope_mode"] or 0) > 0:
+        if atr20 is None or atr20 <= 0:
+            return None
+        slope_val = _num(ctx.get("ma10_slope"))
+        if slope_val is None or slope_val < float(params["dr_duck_slope_min"] or 0.0):
+            return None
+    overheat_gain = float(params["dr_overheat_max_pct"] or 0.0) / scale
+    if overheat_gain > 0 and (1.0 + first_rise) * (1.0 - pullback) - 1.0 > overheat_gain:
+        return None
+    overheat_atr = float(params["dr_overheat_atr"] or 0.0)
+    if overheat_atr > 0:
+        if atr20 is None or atr20 <= 0:
+            return None
+        if ma20 > 0 and (price - ma20) / atr20 > overheat_atr:
+            return None
+    min_amount = float(params["dr_min_amount"] or 0.0)
+    if min_amount > 0:
+        amt = _num(ctx.get("amount"))
+        if amt is not None and amt < min_amount:
+            return None
+    if pg_chase_too_far(_bar_field(bars, len(bars) - 1, "close") if bars else price, price,
+                        {"chase_max_gap_pct": float(params["dr_chase_max_pct"] or 0.0) / scale})[0]:
+        return None
     # dragonIdentity hard precondition: dragon_return.go:292-303. Any unmet
     # leg zeroes the whole score (Go returns early, score:260-261) -> no buy.
     if not is_leader:
@@ -567,6 +700,20 @@ def rule_double_bump(params, ctx, side_hint=""):
         return None
     if not isinstance(bars, list) or len(bars) < min_bars:
         return None                                    # from double_bump.go:142
+    # FIVE-STRATEGIES 2026-12-16: closed-bars switch + new admission gates
+    bars = pg_complete_bars(bars, bool(ctx.get("last_bar_is_today")) and bool(params["db_closed_bars_only"]))
+    if len(bars) < min_bars:
+        return None
+    gcfg = {
+        "overheat_max_gain_pct": float(params["db_overheat_max_pct"] or 0.0) / scale,
+        "chase_max_gap_pct": float(params["db_chase_max_pct"] or 0.0) / scale,
+        "min_amount": float(params["db_min_amount"] or 0.0),
+        "max_consecutive_boards": int(params["db_max_boards"] or 0),
+    }
+    if pg_overheated(bars, None, gcfg)[0]:
+        return None
+    if pg_liquidity_too_thin(_num(ctx.get("amount")), gcfg)[0]:
+        return None
 
     change_pct = (price - prev_close) / prev_close * scale
     if change_pct <= weak_day_pct:                     # from double_bump.go:148-155 (watch leg -> no order)
@@ -607,26 +754,79 @@ def rule_double_bump(params, ctx, side_hint=""):
         return None
 
     vol_score = 0.0                                    # from double_bump.go:204-217 (second wave after the first)
+    # 2026-12-16: second-wave loop tracks second_idx for pullback depth / CLV gates.
     second_break = False
+    second_idx = -1
     if up_session:
-        for i in range(first_idx + 1, n):
+        adjust_max_days = int(params["db_adjust_max_days"] or 0)
+        limit_end = n if adjust_max_days <= 0 else min(n, first_idx + 1 + adjust_max_days)
+        require_bull = bool(params["db_second_bull"])
+        min_clv = float(params["db_second_min_clv"] or 0.0)
+        for i in range(first_idx + 1, limit_end):
             value_v = _bar_field(bars, i, "volume")
             if value_v is None:
                 continue
             if value_v > avg_vol * second_multiple:
+                if require_bull or min_clv > 0:
+                    o = _bar_field(bars, i, "open")
+                    h = _bar_field(bars, i, "high")
+                    l = _bar_field(bars, i, "low")
+                    c = _bar_field(bars, i, "close")
+                    if o is None or h is None or l is None or c is None:
+                        continue  # abstain, never fabricate
+                    if require_bull and c <= o:
+                        continue
+                    if min_clv > 0 and (h <= l or (c - l) / (h - l) < min_clv):
+                        continue
                 vol_score = volume_weight * scale
                 second_break = True
+                second_idx = i
                 break
     if not second_break:                               # from double_bump.go:219-227 (hard gate: no second wave -> nil)
         return None
+    # pullback depth + shrink gates (0=off)
+    depth_min = float(params["db_adjust_depth_min_pct"] or 0.0) / scale
+    depth_max = float(params["db_adjust_depth_max_pct"] or 0.0) / scale
+    shrink_max_p = float(params["db_adjust_shrink_max"] or 0.0)
+    if depth_min > 0 or depth_max > 0 or shrink_max_p > 0:
+        wave_high = _bar_field(bars, first_idx, "high")
+        pull_low = _bar_field(bars, second_idx, "low")
+        for i in range(first_idx + 1, second_idx):
+            lv = _bar_field(bars, i, "low")
+            if lv is not None and (pull_low is None or lv < pull_low):
+                pull_low = lv
+        if wave_high is not None and pull_low is not None and wave_high > 0:
+            depth_ratio = (wave_high - pull_low) / wave_high
+            if depth_min > 0 and depth_ratio < depth_min:
+                return None
+            if depth_max > 0 and depth_ratio > depth_max:
+                return None
+        if shrink_max_p > 0 and second_idx > first_idx + 1 and avg_vol > 0:
+            adj_sum = 0.0
+            cnt = 0
+            for i in range(first_idx + 1, second_idx):
+                vv = _bar_field(bars, i, "volume")
+                if vv is not None:
+                    adj_sum += vv
+                    cnt += 1
+            if cnt == 0 or (adj_sum / float(cnt)) / avg_vol > shrink_max_p:
+                return None
 
     adjust_score = 0.0                                 # from double_bump.go:229-238 (amplitude vs the baseline mean)
-    high = _bar_field(bars, n - 1, "high")
-    low = _bar_field(bars, n - 1, "low")
-    if high is not None and low is not None:
-        depth = (high - low) / avg_close * scale
-        if up_session and depth < adjust_max_pct:
+    depth_min = float(params["db_adjust_depth_min_pct"] or 0.0) / scale
+    depth_max = float(params["db_adjust_depth_max_pct"] or 0.0) / scale
+    if depth_min > 0 or depth_max > 0:
+        if up_session:
             adjust_score = position_weight * scale
+    else:
+        high = _bar_field(bars, n - 1, "high")
+        low = _bar_field(bars, n - 1, "low")
+        if high is not None and low is not None:
+            depth = (high - low) / avg_close * scale
+            if up_session and depth < adjust_max_pct:
+                adjust_score = position_weight * scale
+    if pg_chase_too_far(_bar_field(bars, second_idx, "close"), price, gcfg)[0]:
+        return None
 
     ma_score = 0.0                                     # from double_bump.go:240-250
     ma5 = _ma_field(bars, ma_short, "close")
@@ -911,7 +1111,18 @@ LADDER_PARAM_KEYS = [
     "ld_retreat_cap",                       # from leader_decay.go:182
     "ld_retreat_tokens",                    # from leader_decay.go:179 (baked phase tokens)
     "ld_min_score",                         # from leader_decay.go:60
-]
+    # FIVE-STRATEGIES 2026-12-16 new keys
+    "db_closed_bars_only", "db_second_bull", "db_second_min_clv",
+    "db_adjust_depth_min_pct", "db_adjust_depth_max_pct", "db_adjust_shrink_max",
+    "db_adjust_max_days", "db_max_boards", "db_overheat_max_pct",
+    "db_chase_max_pct", "db_min_amount",
+    "dragon_closed_bars_only", "dragon_seal_volume_mode", "dragon_sector_breadth_mode",
+    "dragon_sector_min_limitup", "dragon_rs_mode", "dragon_max_boards",
+    "dragon_overheat_max_pct", "dragon_chase_max_pct", "dragon_min_amount",
+    "dr_closed_bars_only", "dr_pullback_min_pct", "dr_pullback_max_pct", "dr_pullback_shrink_max",
+    "dr_pullback_atr_mult", "dr_pullback_days_min", "dr_pullback_days_max",
+    "dr_confirm_bars", "dr_confirm_vol_ratio", "dr_duck_slope_mode", "dr_duck_slope_min",
+    "dr_overheat_max_pct", "dr_overheat_atr", "dr_chase_max_pct", "dr_min_amount",]
 
 # Registration table read by scripts/build_local_executor.py (it inlines this
 # module into both carriers and refuses a kind without a short code).

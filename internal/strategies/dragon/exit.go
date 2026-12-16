@@ -85,9 +85,11 @@ func CheckExit(ctx *strategy.ExitContext, cfg *config.DragonConfig) *strategy.Ex
 	}
 
 	// 尾盘检查（14:55~15:00）：买入日收盘浮亏超过 BuyDayCloseBelow 则离场（Late-session check 14:55–15:00: exit if entry-day close loss ≤ BuyDayCloseBelow）
+	// 统一用 ctx.Now（不回落 time.Now()，避免 UTC/本地时区误差，§TZ-RACE-CI）；
+	// 零值时跳过尾盘/次日类判据（历史回放不注入时钟时只走价位类退出）。
 	now := ctx.Now
 	if now.IsZero() {
-		now = time.Now()
+		return nil
 	}
 	todayClose := time.Date(now.Year(), now.Month(), now.Day(), 15, 0, 0, 0, now.Location())
 	if now.After(todayClose.Add(-5*time.Minute)) && now.Before(todayClose) {
@@ -96,9 +98,18 @@ func CheckExit(ctx *strategy.ExitContext, cfg *config.DragonConfig) *strategy.Ex
 		}
 	}
 
+	// 失败退出时间止损（fail_exit_bars，0=off）：持仓自然日达上限即离场
+	if cfg.FailExitBars > 0 && ctx.EntryAt != "" {
+		if entryDate, err := time.ParseInLocation("2006-01-02", ctx.EntryAt, now.Location()); err == nil {
+			if int(now.Sub(entryDate).Hours()/24) >= cfg.FailExitBars {
+				return &strategy.ExitResult{Reason: "破局龙失败退出(时间止损)", Priority: strategy.P3}
+			}
+		}
+	}
+
 	// 次日及以后：按入场日期计算持仓天数（From the next day on: compute holding days from the entry date）
 	if ctx.EntryAt != "" {
-		entryDate, err := time.Parse("2006-01-02", ctx.EntryAt)
+		entryDate, err := time.ParseInLocation("2006-01-02", ctx.EntryAt, now.Location())
 		if err == nil {
 			days := int(now.Sub(entryDate).Hours() / 24)
 			today := now.Format("2006-01-02")

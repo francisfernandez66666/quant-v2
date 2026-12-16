@@ -28,6 +28,7 @@ import (
 	"quant-trading-v2/internal/strategies/high_churn"
 	"quant-trading-v2/internal/strategies/leader_decay"
 	"quant-trading-v2/internal/strategies/n_shape"
+	"quant-trading-v2/internal/strategies/patternlib"
 	"quant-trading-v2/internal/strategies/shortbase"
 	"quant-trading-v2/internal/strategy"
 	"quant-trading-v2/internal/strategy_engine"
@@ -198,6 +199,46 @@ func dragonReturnDataFromMarketData(code string, md *strategy_engine.StockMarket
 		sd.SectorRPS20 = sector.RPS20
 		sd.SectorRPS60 = sector.RPS60 // §P1-19 修正：取板块 60 日 RPS（此前误用 RPS20）
 	}
+	// §FIVE-STRATEGIES 2026-12-16：补 ATR/斜率/连续站上 MA5/回调低点/确认量比等优化输入
+	sd.LiveBarIncomplete = md.LiveBarIncomplete
+	sd.ATR20 = patternlib.ATR(kl, 20)
+	if sd.ATR20 > 0 && len(kl) >= 10 {
+		prevIdx := len(kl) - 5
+		if prevIdx >= 0 {
+			ma10Now := ma(kl, shortMA10Period)
+			ma10Prev := ma(kl[:prevIdx+1], shortMA10Period)
+			sd.MA10Slope = (ma10Now - ma10Prev) / 5 / sd.ATR20
+		}
+	}
+	// 连续收盘站上 MA5 天数（从最后一根向前数）
+	for i := len(kl) - 1; i >= 4; i-- {
+		m5 := (kl[i].Close + kl[i-1].Close + kl[i-2].Close + kl[i-3].Close + kl[i-4].Close) / 5
+		if m5 > 0 && kl[i].Close >= m5 {
+			sd.ConsecutiveAboveMA5++
+		} else {
+			break
+		}
+	}
+	// 回调低点（主升高点之后的最低 low）
+	pbLow := kl[hiIdx].Low
+	for i := hiIdx; i < len(kl); i++ {
+		if kl[i].Low > 0 && kl[i].Low < pbLow {
+			pbLow = kl[i].Low
+		}
+	}
+	sd.PullbackLow = pbLow
+	last := kl[len(kl)-1]
+	sd.ConfirmClose = last.Close
+	sd.Amount = last.Amount
+	if n := len(kl); n > 1 {
+		vol20 := avgVol(kl[:n-1], shortVol20Period)
+		if vol20 > 0 {
+			sd.ConfirmVolRatio = last.Volume / vol20
+		}
+	}
+	if g, ok := patternlib.Gain20(kl); ok {
+		sd.Gain20 = g
+	}
 	return sd
 }
 
@@ -249,11 +290,11 @@ func evalFor(runner StrategyRunner, code string, md *strategy_engine.StockMarket
 		if sector != nil {
 			sectors = []data.SectorInfo{{Name: sector.Name, ChangePct: sector.ChangePct}}
 		}
-		return st.EvaluateReal(code, stockInfoFromMarketData(md), md.KLines, sectors), nil
+		return st.EvaluateReal(code, stockInfoFromMarketData(md), md.KLines, sectors, md.LiveBarIncomplete), nil
 	case *double_bump.DoubleBumpStrategy:
 		// 双响炮：实时信息 + K线
 		// English: double-bump — realtime info + K-lines.
-		return st.EvaluateReal(code, stockInfoFromMarketData(md), md.KLines), nil
+		return st.EvaluateReal(code, stockInfoFromMarketData(md), md.KLines, md.LiveBarIncomplete), nil
 	case *dragon_return.DragonReturnStrategy:
 		// 龙回头：从日K派生首轮涨幅/回调/缩量输入
 		// English: dragon-return — derive first-rise/pullback/shrink inputs from daily K-lines.

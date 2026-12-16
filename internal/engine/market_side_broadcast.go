@@ -279,3 +279,86 @@ func (e *Engine) markCarrierUrgent(now time.Time, kind string, market bool) {
 		fmt.Printf("CARRIER_URGENT_WRITE_FAIL %v\n", werr)
 	}
 }
+
+// MergeCarrierUrgent 把账号级/市场级"需要重烘"意图合并进 <DATA_DIR>/carrier_urgent.json
+// （2026-12-16 §7.5.2：量化 tab 保存后只给目标账号排队，与 markCarrierUrgent 共用同一份
+// 合并写语义：seq+1、accounts 去重追加、kinds 追加、market 只升不降、原子写）。
+// 返回写入后的 seq。
+func MergeCarrierUrgent(dataDir string, accountsIn []string, kind string, market bool) (int64, error) {
+	if dataDir == "" {
+		return 0, nil
+	}
+	clean := filepath.Clean(dataDir)
+	root := clean
+	if parent := filepath.Dir(clean); filepath.Base(parent) == "accounts" {
+		root = filepath.Dir(parent)
+	}
+	path := filepath.Join(root, "carrier_urgent.json")
+	doc := map[string]interface{}{}
+	if raw, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(raw, &doc)
+	}
+	seq := int64(0)
+	switch v := doc["seq"].(type) {
+	case float64:
+		seq = int64(v)
+	case int64:
+		seq = v
+	}
+	kinds := []string{}
+	if cur, ok := doc["kinds"].([]interface{}); ok {
+		for _, k := range cur {
+			if sk, ok2 := k.(string); ok2 {
+				kinds = append(kinds, sk)
+			}
+		}
+	}
+	haveKind := false
+	for _, k := range kinds {
+		if k == kind {
+			haveKind = true
+			break
+		}
+	}
+	if !haveKind && kind != "" {
+		kinds = append(kinds, kind)
+	}
+	marketFlag := market
+	if cur, ok := doc["market"].(bool); ok && cur {
+		marketFlag = true
+	}
+	accounts := []interface{}{}
+	if cur, ok := doc["accounts"].([]interface{}); ok {
+		accounts = cur
+	}
+	for _, uid := range accountsIn {
+		if uid == "" {
+			continue
+		}
+		found := false
+		for _, a := range accounts {
+			if sa, ok := a.(string); ok && sa == uid {
+				found = true
+				break
+			}
+		}
+		if !found {
+			accounts = append(accounts, uid)
+		}
+	}
+	out := map[string]interface{}{
+		"seq":      seq + 1,
+		"at":       cntime.Now().Format(time.RFC3339),
+		"market":   marketFlag,
+		"accounts": accounts,
+		"kinds":    kinds,
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		return 0, err
+	}
+	if werr := data.AtomicWrite(path, body, 0o644); werr != nil {
+		return 0, werr
+	}
+	return seq + 1, nil
+}

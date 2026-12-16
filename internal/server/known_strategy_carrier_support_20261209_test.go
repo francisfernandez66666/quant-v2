@@ -23,7 +23,12 @@ func TestKnownStrategyCarrierSupport(t *testing.T) {
 	if carrierUnsupportedStrategies["n_shape"] {
 		t.Fatal("n_shape 不得再登记在 carrierUnsupportedStrategies（两侧同源会与烘参 unmapped_strategies 打架）")
 	}
-	for _, id := range []string{"dragon", "double_bump", "dragon_return", "momentum"} {
+	// 2026-12-16 §7.5.1：载体没有动量规则（FORM_KIND_IDS 不含 momentum），
+	// 按「CarrierSupported==true ⇔ derive 接受该 ID」必须为 false。
+	if got := byID["momentum"]; got.CarrierSupported {
+		t.Fatal("momentum 载体无规则（derive 会报 unmapped_form），CarrierSupported 必须为 false")
+	}
+	for _, id := range []string{"dragon", "double_bump", "dragon_return"} {
 		info, ok := byID[id]
 		if !ok {
 			t.Fatalf("内置战法 %s 未出现在白名单", id)
