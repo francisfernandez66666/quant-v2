@@ -1736,6 +1736,7 @@ func (s *Server) handleGetQMTConfig(w http.ResponseWriter, r *http.Request) {
 		// 未接实盘的账号没有控制器，落库值就是唯一读数，保持不覆盖。
 		applied := ctrl.Config()
 		view["signal_gone_cancel_sec"] = applied.SignalGoneCancelSec
+		view["sell_signal_gone_cancel_sec"] = applied.SellSignalGoneCancelSec
 		view["vwap_reprice_pct"] = applied.VWAPRepricePct
 		for k, v := range ctrl.SessionWindowsSnapshot() {
 			view[k] = v
@@ -1812,6 +1813,9 @@ func qmtConfigView(cfg *config.QMTConfig, known []knownStrategyInfo) map[string]
 		// 读面必须点名生效值：这条腿关掉与"今天没有任何信号消失"在屏上是同一种安静，
 		// 没有这个键就分不清是没开还是没发生。
 		"signal_gone_cancel_sec": cfg.SignalGoneCancelSec,
+		// §SIGNAL-WATCH（2026-12-16）卖出挂单"信号消失即撤"的宽限秒数（0=关，缺省关）。
+		// 读面必须点名生效值：卖侧关着与"今天没有卖单信号消失"在屏上是同一种安静。
+		"sell_signal_gone_cancel_sec": cfg.SellSignalGoneCancelSec,
 		// §BUY-REPRICE（2026-11-05）买入挂单跟 VWAP 改价的偏离阈值（%，0＝关）。
 		// 读面必须点名生效值：这条腿关着与"今天所有挂单都贴得住参考价"在屏上是同一种安静。
 		"vwap_reprice_pct": cfg.VWAPRepricePct,
@@ -1852,6 +1856,9 @@ type setQMTConfigReq struct {
 	// 指针语义在这条键上格外要紧：非指针的 0 会让"没带这个字段"被读成"显式关掉"，
 	// 一次无关的保存就把 owner 按下过的开关悄悄摘掉。
 	SignalGoneCancelSec *int `json:"signal_gone_cancel_sec"`
+	// §SIGNAL-WATCH（2026-12-16）：卖出挂单"信号消失即撤"宽限秒数（nil=本次不改；0=关；30-3600=开）。
+	// 指针语义同 SignalGoneCancelSec：非指针 0 会让无关保存把卖侧开关悄悄关掉。
+	SellSignalGoneCancelSec *int `json:"sell_signal_gone_cancel_sec"`
 	// §BUY-REPRICE：买入挂单跟 VWAP 改价的偏离阈值（百分比）。同样必须是指针——
 	// 非指针的 0 会让"这次没带这个字段"被读成"显式关掉"，一次无关保存就把 owner 按下的阈值摘成 0。
 	VWAPRepricePct *float64 `json:"vwap_reprice_pct"`
@@ -2206,6 +2213,15 @@ func (s *Server) applySetQMTConfig(w http.ResponseWriter, actor, target string, 
 		}
 		cfg.SignalGoneCancelSec = v
 	}
+	if req.SellSignalGoneCancelSec != nil {
+		v := *req.SellSignalGoneCancelSec
+		// 范围与 signal_gone_cancel_sec 同档：0=关，30-3600 秒；短线口径之外一律 400 不落盘。
+		if v != 0 && (v < 30 || v > 3600) {
+			writeError(w, 400, "sell_signal_gone_cancel_sec 仅允许 0(关闭)/30-3600")
+			return
+		}
+		cfg.SellSignalGoneCancelSec = v
+	}
 	if req.VWAPRepricePct != nil {
 		v := *req.VWAPRepricePct
 		// 下限 0.2%：比这更小的偏离天天都会发生，撤单次数会被行情噪声吃光；
@@ -2347,7 +2363,7 @@ func (s *Server) applySetQMTConfig(w http.ResponseWriter, actor, target string, 
 	// 因此与 halted / 金额帽同列即时生效；判据只看本次是否显式携带这两枚键，其余字段
 	// 照旧走 §QMT-PENDING 开关队列，不扩大即时生效面。UpdateConfig 只换 c.cfg 不动
 	// executor，引擎热同步下一轮仍会以 QueueConfigUpdate 对齐（同值幂等，无竞争）。
-	if req.MaxOrderAmount != nil || req.SignalGoneCancelSec != nil || req.VWAPRepricePct != nil {
+	if req.MaxOrderAmount != nil || req.SignalGoneCancelSec != nil || req.SellSignalGoneCancelSec != nil || req.VWAPRepricePct != nil {
 		if ctrl := s.qmtCtrlFor(target); ctrl != nil {
 			ctrl.UpdateConfig(cfg)
 		}

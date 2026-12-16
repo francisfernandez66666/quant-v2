@@ -504,6 +504,7 @@ PARAMS = {
     'sell_confirm_window_min_stop_loss': 5,
     'sell_confirm_window_min_take_profit_clear': 30,
     'sell_hit_buffer_ticks': 1,
+    'sell_signal_gone_cancel_sec': 0,
     'sell_signal_max_age_sec': 300,
     'session_gate_enabled': True,
     'session_windows': [['09:30', '11:30'], ['13:00', '14:52']],
@@ -1967,6 +1968,42 @@ def rule_strategy_admit(params, go_id):
             return True
         return False
     return go_id in allow
+
+
+_SELL_KINDS = ("reduce_position", "stop_loss", "take_profit",
+               "take_profit_clear", "take_profit_requote")
+
+
+def rule_signal_scope(params, short_code):
+    """'buy' / 'sell' / '' from a counter remark short code.
+
+    Exact match only: <kind code><symbol_head_len digits>. The old
+    _kind_of_short() prefix test reads DR600000 as "dragon" (true kind:
+    dragon_return) and LD1600000 as leader_decay (true: leader_decay_v2),
+    because it takes the first startswith hit in dict order. That was
+    harmless only while buy_signals held one kind, and stops being harmless
+    the moment the sell leg asks for a scope.
+    '' means UNKNOWN -> the caller must not cancel on this reading.
+    """
+    codes = params.get("signal_codes") or {}
+    head = int(params["symbol_head_len"])
+    by_code = {}
+    for kind, code in codes.items():
+        code = str(code or "")
+        if code:
+            by_code[code] = kind
+    for code in sorted(by_code, key=len, reverse=True):
+        if short_code.startswith(code) and len(short_code) == len(code) + head:
+            return "sell" if by_code[code] in _SELL_KINDS else "buy"
+    return ""
+
+
+def rule_signal_is_t_leg(params, short_code):
+    """T legs keep their own pacing; they are never signal-watched."""
+    for code in (params.get("t_signal_codes") or {}).values():
+        if str(code or "") and short_code.startswith(str(code)):
+            return True
+    return False
 # ==== RULE LAYER END ====
 
 
@@ -2458,6 +2495,17 @@ class LocalState(object):
         finally:
             conn.close()
         return float(rows[0][0]) if rows else None
+
+    def sent_side(self, day, short_code):
+        """Side this short code was actually SENT with today ('' = unknown)."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT side FROM sent_orders WHERE day = ? AND short_code = ?",
+                (day, short_code)).fetchone()
+        finally:
+            conn.close()
+        return str(row[0] or "") if row else ""
 
     def freshest_signal(self, day):
         """Newest computation timestamp today (None when the chain never ran)."""
@@ -3287,6 +3335,8 @@ class Executor(object):
         # same fact as "an order was sent". Keep it day-keyed in the journal
         # so a restart cannot turn a live signal into a vanished one.
         live_shorts = set()
+        live_sides = {}
+        sell_syms = set()
         now_ts = time.time()
 
         for symbol in self.params.get("symbols", []):
@@ -3300,6 +3350,9 @@ class Executor(object):
                 # decision table, and treats "no rows today" as idle.
                 self.state.record_signal_seen(day, signal["short_code"], now_ts)
                 live_shorts.add(signal["short_code"])
+                live_sides[signal["short_code"]] = str(signal.get("side") or "")
+                if str(signal.get("side") or "") == "sell":
+                    sell_syms.add(symbol_head(symbol, self.params["symbol_head_len"]))
                 if mode == "shadow":
                     # Shadow leg: compute and record, never spend. The whole
                     # point of the 5-day shadow window is that the judgement can
@@ -3348,7 +3401,8 @@ class Executor(object):
         summary["cancels"] = self.cancel_leg(
             day, broker_rows, moment, closed_days,
             live_shorts=live_shorts, now_ts=now_ts,
-            freshest=self.state.freshest_signal(day))
+            freshest=self.state.freshest_signal(day),
+            live_sell_syms=sell_syms, live_sides=live_sides)
         return summary
 
     def _maybe_send(self, ctx, signal, done, day, budget=None):
@@ -3413,7 +3467,8 @@ class Executor(object):
         return {"sent": True, "reason": "sent", "order_id": order_id, "remark": remark}
 
     def cancel_leg(self, day, broker_rows, moment, closed_days,
-                   live_shorts=None, now_ts=None, freshest=None):
+                   live_shorts=None, now_ts=None, freshest=None,
+                   live_sell_syms=None, live_sides=None):
         """P0 execution leg number two: stale-order cancel + close sweep (11-04).
 
         Why it must exist here: while the bridge lived, CANCEL-STATE and
@@ -3457,15 +3512,18 @@ class Executor(object):
         # A second cancel path racing the first is how "cancelled then replaced"
         # incidents happen, so they only add triggers -- never a second broker
         # call, a second frequency debit or a second cancellation trail.
-        grace = rule_leg_seconds(self.params, "signal_gone_cancel_sec")
+        grace_buy = rule_leg_seconds(self.params, "signal_gone_cancel_sec")
+        grace_sell = rule_leg_seconds(self.params, "sell_signal_gone_cancel_sec")
         threshold = rule_leg_seconds(self.params, "vwap_reprice_pct")
         live_shorts = live_shorts or set()
+        live_sides = live_sides or {}
         gone_idle = False
-        if grace is not None:
+        max_grace = max(grace_buy or 0.0, grace_sell or 0.0)
+        if max_grace > 0:
             # "No decision at all today" or "the chain stopped longer ago than
             # the grace" means the decision chain is idle, NOT that every
             # resting signal vanished. Go refuses the whole leg in that case.
-            gone_idle = freshest is None or (now_ts - float(freshest)) > grace
+            gone_idle = freshest is None or (now_ts - float(freshest)) > max_grace
         for row in broker_rows or []:
             short = short_code_from_remark(row.get("remark"))
             if not short:
@@ -3485,21 +3543,45 @@ class Executor(object):
                 age = None
             stale = age is not None and age >= stale_sec
             sweep = bool(sweep_from) and hhmm >= sweep_from
-            # Only strategic BUYS are ours to cancel. Manual orders carry no
-            # short code and were already skipped; T legs have their own kind
-            # and must keep their own pacing.
-            strategic_buy = rule_is_strategic_buy(self.params, self._kind_of_short(short))
+            # Signal watch is strictly off when both grace knobs are 0:
+            # not a single "sent_side" read happens (today's byte behaviour).
             gone = False
+            reversed_ = False
+            if grace_buy is not None or grace_sell is not None:
+                # Direction comes from the order fact (recorded side), never
+                # from the short-code kind. The exact scope helper only
+                # excludes T legs and unknown shapes from the signal legs.
+                name_scope = rule_signal_scope(self.params, short)
+                t_leg = rule_signal_is_t_leg(self.params, short)
+                own = live_sides.get(short) or self.state.sent_side(day, short)
+                if own in ("buy", "sell") and name_scope and name_scope != own:
+                    # Kind scope and sent direction disagree: evidence only,
+                    # never a judgement (kind -> side has no single source).
+                    LOG.warning("[executor] scope mismatch %s name=%s sent=%s",
+                                short, name_scope, own)
+                scope = own if (own in ("buy", "sell") and name_scope
+                                and not t_leg) else ""
+                grace = (grace_sell if scope == "sell"
+                         else (grace_buy if scope == "buy" else None))
+                if (scope in ("buy", "sell") and grace is not None
+                        and not gone_idle):
+                    head = symbol_head(
+                        row.get("symbol") or "",
+                        self.params["symbol_head_len"])
+                    reversed_ = (scope == "buy"
+                                 and head in (live_sell_syms or set()))
+                    if not reversed_ and short not in live_shorts:
+                        last = self.state.signal_last_seen(day, short)
+                        # missing != zero: a code we have never seen computed
+                        # is UNKNOWN, never "gone". Only a seen code past its
+                        # grace can be cancelled for this reason.
+                        if last is not None and (now_ts - last) > grace:
+                            gone = True
             reprice = False
             reprice_code = str(row.get("symbol") or short)
-            if strategic_buy and grace is not None and not gone_idle:
-                if short not in live_shorts:
-                    last = self.state.signal_last_seen(day, short)
-                    # missing != zero: a code we have never seen computed is
-                    # UNKNOWN, never "gone". Only a seen code past its grace
-                    # can be cancelled for this reason.
-                    if last is not None and (now_ts - last) > grace:
-                        gone = True
+            # VWAP repricing keeps its own narrow scope (pullback_buy only).
+            strategic_buy = rule_is_strategic_buy(
+                self.params, self._kind_of_short(short))
             # Partial fills are never repriced: cancelling the remainder would
             # also close the same-key replay for the filled part, turning a
             # price correction into a missing position. No VWAP reference is
@@ -3515,7 +3597,7 @@ class Executor(object):
                         and self.state.reprice_count(day, reprice_code)
                         < self.params["reprice_max_per_day"]):
                     reprice = True
-            if not (gone or reprice or stale or sweep):
+            if not (reversed_ or gone or reprice or stale or sweep):
                 continue
             if not rule_ops_frequency_ok(self.params, base):
                 out["skipped_reason"] = "ops_frequency_exceeded"
@@ -3530,7 +3612,9 @@ class Executor(object):
                 # vwap_reprice > stale > close_sweep. The reason is what the
                 # next-day operator reads, so it must name the trigger that
                 # actually made us spend a counter cancellation.
-                if gone:
+                if reversed_:
+                    cancel_why = "signal_reversed"
+                elif gone:
                     cancel_why = "signal_gone"
                 elif reprice:
                     # Count only REAL cancellations, from the journal, so a

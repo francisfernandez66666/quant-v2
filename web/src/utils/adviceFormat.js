@@ -106,6 +106,7 @@ const CANCEL_KIND_TEXT = {
 const CANCEL_SOURCE_TEXT = {
   sweep: '超时撤单',
   signal_gone: '信号消失',
+  signal_reversed: '信号反转',
   close_sweep: '收盘清单',
   // §BUY-REPRICE（2026-11-05）：撤它是为了按新的市场参考价重挂，不是不想要这笔仓。
   vwap_reprice: 'VWAP 改价',

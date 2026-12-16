@@ -1693,7 +1693,7 @@ export default function Quant() {
     if (!at && !src) return ''
     // §BUY-REPRICE（2026-11-05）加 vwap_reprice 一档：撤它是为了按新的市场参考价重挂，
     // 不是"不想要这笔仓"。缺这档时新来源会以英文原值顶到屏上，运维得自己去猜。
-    const who = { manual: '手动', sweep: '例行超时撤单', halt: '紧急停止', gateway: '网关回报', signal_gone: '信号消失即撤', close_sweep: '收盘清单', vwap_reprice: 'VWAP 改价重挂' }[src] || src
+    const who = { manual: '手动', sweep: '例行超时撤单', halt: '紧急停止', gateway: '网关回报', signal_gone: '信号消失即撤', signal_reversed: '信号反转即撤', close_sweep: '收盘清单', vwap_reprice: 'VWAP 改价重挂' }[src] || src
     return `撤单请求：${at}${who ? '（来源：' + who + '）' : ''}${row.cancel_reason ? ' 原因：' + row.cancel_reason : ''}`
   }
 

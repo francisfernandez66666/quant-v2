@@ -40,8 +40,8 @@ func knobCtrl(t *testing.T, s *Server, adminID string) *trading.Controller {
 	return ctrl
 }
 
-// knobView GET /api/config/qmt 并取两枚生效值（缺键即 fatal——读面点名是契约的一部分）。
-func knobView(t *testing.T, s *Server, admin *auth.User) (int, float64) {
+// knobView GET /api/config/qmt 并取三枚生效值（缺键即 fatal——读面点名是契约的一部分）。
+func knobView(t *testing.T, s *Server, admin *auth.User) (int, int, float64) {
 	t.Helper()
 	rr := adminDo(s, adminReq(s, admin, http.MethodGet, "/api/config/qmt", ""))
 	if rr.Code != 200 {
@@ -52,14 +52,16 @@ func knobView(t *testing.T, s *Server, admin *auth.User) (int, float64) {
 		t.Fatalf("GET decode: %v", err)
 	}
 	sg, ok1 := view["signal_gone_cancel_sec"]
+	ssg, ok3 := view["sell_signal_gone_cancel_sec"]
 	vp, ok2 := view["vwap_reprice_pct"]
-	if !ok1 || !ok2 {
-		t.Fatalf("读面必须点名两枚生效值, got keys=%v", view["rules"])
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("读面必须点名三枚生效值, got keys=%v", view["rules"])
 	}
 	// 生效值必须与控制器里那份**同一个数**（读面不能展示配置文件的愿望而不是实际闸的读数）
 	sgNum, _ := sg.(float64)
+	ssgNum, _ := ssg.(float64)
 	vpNum, _ := vp.(float64)
-	return int(sgNum), vpNum
+	return int(sgNum), int(ssgNum), vpNum
 }
 
 // TestTradeKnobInvalidValuesRejected 非法值整批 400 且一个字段都不落（控制器保持原读数）。
@@ -68,9 +70,12 @@ func TestTradeKnobInvalidValuesRejected(t *testing.T) {
 	ctrl := knobCtrl(t, s, admin.ID)
 	before := ctrl.Config()
 	for _, body := range []string{
-		`{"signal_gone_cancel_sec":-5}`,     // 负数不是"关"（0 才是关），挡下来免得读成"倒着宽限"
-		`{"signal_gone_cancel_sec":5}`,      // 低于一轮打分+回报的量级，等于拿抖动撤单
-		`{"signal_gone_cancel_sec":999999}`, // 超出一小时就不是宽限而是"永不过期"
+		`{"signal_gone_cancel_sec":-5}`,          // 负数不是"关"（0 才是关），挡下来免得读成"倒着宽限"
+		`{"signal_gone_cancel_sec":5}`,           // 低于一轮打分+回报的量级，等于拿抖动撤单
+		`{"signal_gone_cancel_sec":999999}`,      // 超出一小时就不是宽限而是"永不过期"
+		`{"sell_signal_gone_cancel_sec":-5}`,     // 卖侧同档：负数不是关
+		`{"sell_signal_gone_cancel_sec":5}`,      // 卖侧下限 30s 同买侧
+		`{"sell_signal_gone_cancel_sec":999999}`, // 卖侧上限 3600s
 		`{"vwap_reprice_pct":-1}`,
 		`{"vwap_reprice_pct":0.05}`, // 小于 0.2% 的偏离天天发生，撤单额度会被噪声吃光
 		`{"vwap_reprice_pct":50}`,
@@ -81,7 +86,7 @@ func TestTradeKnobInvalidValuesRejected(t *testing.T) {
 		}
 	}
 	after := ctrl.Config()
-	if after.SignalGoneCancelSec != before.SignalGoneCancelSec || after.VWAPRepricePct != before.VWAPRepricePct {
+	if after.SignalGoneCancelSec != before.SignalGoneCancelSec || after.SellSignalGoneCancelSec != before.SellSignalGoneCancelSec || after.VWAPRepricePct != before.VWAPRepricePct {
 		t.Fatalf("非法请求必须一个字段都不改: before=%+v after=%+v", before, after)
 	}
 }
@@ -92,7 +97,7 @@ func TestTradeKnobPointerSemantics(t *testing.T) {
 	s, admin := newAdminTestServer(t)
 	ctrl := knobCtrl(t, s, admin.ID)
 	if rr := adminDo(s, adminReq(s, admin, http.MethodPost, "/api/config/qmt",
-		`{"signal_gone_cancel_sec":300,"vwap_reprice_pct":1.5}`)); rr.Code != 200 {
+		`{"signal_gone_cancel_sec":300,"sell_signal_gone_cancel_sec":60,"vwap_reprice_pct":1.5}`)); rr.Code != 200 {
 		t.Fatalf("合法按下期望 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
 	if rr := adminDo(s, adminReq(s, admin, http.MethodPost, "/api/config/qmt",
@@ -100,19 +105,19 @@ func TestTradeKnobPointerSemantics(t *testing.T) {
 		t.Fatalf("无关保存期望 200, got %d", rr.Code)
 	}
 	cfg := ctrl.Config()
-	if cfg.SignalGoneCancelSec != 300 || cfg.VWAPRepricePct != 1.5 {
-		t.Fatalf("没带这两个键的保存把它们改了（必须是指针语义）: %+v", cfg)
+	if cfg.SignalGoneCancelSec != 300 || cfg.SellSignalGoneCancelSec != 60 || cfg.VWAPRepricePct != 1.5 {
+		t.Fatalf("没带这三个键的保存把它们改了（必须是指针语义）: %+v", cfg)
 	}
-	sg, vp := knobView(t, s, admin)
-	if sg != 300 || vp != 1.5 {
-		t.Fatalf("读面生效值应与控制器一致, got (%d,%.2f)", sg, vp)
+	sg, ssg, vp := knobView(t, s, admin)
+	if sg != 300 || ssg != 60 || vp != 1.5 {
+		t.Fatalf("读面生效值应与控制器一致, got (%d,%d,%.2f)", sg, ssg, vp)
 	}
 	// 0 是显式关闭，必须能写进去（关与"没带"是两件事）
 	if rr := adminDo(s, adminReq(s, admin, http.MethodPost, "/api/config/qmt",
-		`{"signal_gone_cancel_sec":0,"vwap_reprice_pct":0}`)); rr.Code != 200 {
+		`{"signal_gone_cancel_sec":0,"sell_signal_gone_cancel_sec":0,"vwap_reprice_pct":0}`)); rr.Code != 200 {
 		t.Fatalf("显式关闭期望 200, got %d", rr.Code)
 	}
-	if sg, vp = knobView(t, s, admin); sg != 0 || vp != 0 {
-		t.Fatalf("显式 0 必须落进生效值, got (%d,%.2f)", sg, vp)
+	if sg, ssg, vp = knobView(t, s, admin); sg != 0 || ssg != 0 || vp != 0 {
+		t.Fatalf("显式 0 必须落进生效值, got (%d,%d,%.2f)", sg, ssg, vp)
 	}
 }

@@ -58,6 +58,9 @@ const (
 	// 所以它必须与"到期撤""消失撤"在账上分得开：改价被限次挡下与"根本没必要撤"在卡上
 	// 若是同一句"没撤单"，就把真正的原因藏掉了。
 	SweepSourceVWAPReprice = "vwap_reprice"
+	// SweepSourceSignalReversed §SIGNAL-WATCH（2026-12-16）：买入挂单的股票本轮出现卖出方向
+	// 活跃信号（反转）而撤；与 signal_gone（信号没了）必须分档，否则"信号改了"与"信号没了"分不开。
+	SweepSourceSignalReversed = "signal_reversed"
 )
 
 // sweepActionLimit 当日快照的条数帽：撤单一天最多几十笔，200 足够容纳收盘清场那种成片撤单，

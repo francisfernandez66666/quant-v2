@@ -376,7 +376,24 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 	// English: live position advice (AUTO_TRADING_PLAN M1) — when qmt.enabled, generates 加仓/减仓/止盈/
 	// 止损/格局 advice for the real book (real_positions) and pushes it to the frontend live tab via SSE.
 	// Trading-hours only; no cost when disabled or no holdings. Never touches the paper book.
-	e.pushRealAdvice(md, scores, d1Scores, emotionPhase, quotes, bearReasons, roundSellMode)
+	// §SIGNAL-WATCH（2026-12-16）：本轮原始算出集合（sigs 未经 NEWS-GATE/翻转去重/资产闸）
+	// + 三路持仓保护读数一并喂给活性登记。sigs 的卖出方向必须并进 Bears 补盲：长仓模式下
+	// 未持仓但有挂单的票不在 sellSigs 里，只靠前三路会让它的"反转"没有读数。
+	bears := make([]combat_agent.Signal, 0, len(exitSigs)+len(alertSigs)+len(sellSigs)+len(sigs))
+	bears = append(bears, exitSigs...)
+	bears = append(bears, alertSigs...)
+	bears = append(bears, sellSigs...)
+	buys := make([]combat_agent.Signal, 0, len(sigs))
+	for _, s := range sigs {
+		switch s.Action {
+		case "卖出":
+			bears = append(bears, s)
+		case "买入":
+			buys = append(buys, s)
+		}
+	}
+	feed := liveSignalFeed{Buys: buys, Bears: bears, At: time.Now()}
+	e.pushRealAdvice(md, scores, d1Scores, emotionPhase, quotes, bearReasons, roundSellMode, feed)
 
 	// 开市(9:30)前及午休(11:30-13:00)只更新评分数字，不发布任何战法信号：
 	// 盘前无实盘成交量，双响炮/龙头等易基于存量历史数据误报（如整池双响炮全 70、9:11 龙头）；
@@ -756,7 +773,7 @@ func filterTransitionSignals(sigs []combat_agent.Signal, prev map[string]map[str
 // English: live position advice — sellMode is the round-start sell_unified_mode snapshot (§M9);
 // every consumer inside this round reads the snapshot, never the live config, so a mid-round flip
 // can no longer produce a round with neither the legacy path nor the unified projection.
-func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, scores map[string]combat_agent.StockScores, d1Scores map[string]combat_agent.D1Score, emotionPhase string, quotes map[string]*data.StockInfo, bearReasons map[string]string, sellMode string) {
+func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, scores map[string]combat_agent.StockScores, d1Scores map[string]combat_agent.D1Score, emotionPhase string, quotes map[string]*data.StockInfo, bearReasons map[string]string, sellMode string, feed liveSignalFeed) {
 	e.mu.RLock()
 	ctrl := e.qmtCtrl
 	realStore := e.realStore
@@ -785,6 +802,10 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 	if !data.IsActiveSession(time.Now()) {
 		return
 	}
+	// §SIGNAL-WATCH（2026-12-16）：活性登记放在 IsActiveSession 早退之后、liveExec 之前——
+	// 午休/盘后快照冻结时不写心跳（否则 13:00 开盘会拿午休的陈旧活性撤单）；
+	// 同一轮里写入在前、SweepOrders 判读在后（零延迟）。两把开关都关着时零查询。
+	e.publishSignalLive(feed)
 	liveExec := ctrl.Enabled()
 
 	// 网关相关的执行辅助（健康探测/对账/撤单闭环/改价/交割对账）只在 Enabled 时跑——
@@ -1051,6 +1072,10 @@ func (e *Engine) pushRealAdviceForUser(uid, owner string,
 		trading.AttachSuggestedSellSizing(extra)
 		advices = append(advices, extra...)
 	}
+	// §SIGNAL-WATCH（2026-12-16）：卖侧活性 = 有委托键的三个卖出类别（止损/止盈/减仓），
+	// 键用 realSellSignalID 同源构造、类别取 PositionAdvice.Action 原样（与自动执行同源）。
+	// 必须在 shortTacticCloseAdvices 追加之后写（它的 Action 也是"止损"）。
+	e.publishSellSignalLive(ctrl, realStore, uid, advices)
 
 	// §GAP1.2 M8 组合回撤熔断（risk.M8Check 口径接线）：实盘组合市值自峰值回撤超阈值 → 全部自动卖出。
 	// 此前 M8Check 是死代码；现接入实盘链路（峰值随进程内存续，平仓后基线归零）。

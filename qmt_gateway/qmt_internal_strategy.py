@@ -152,6 +152,13 @@ _STATE = {
     # SIDE-POLICY: {(day, symbol, rule_id): [(epoch, score)]}; only scored left rules qualify.
     "side_left_seen": {},
     "side_policy_last": {},
+    # SIGNAL-WATCH 2026-12-16: this round's liveness. shorts/sides/sell_syms are
+    # the round snapshot, sig_last is "last computed" (the gone criterion needs
+    # it). Day change resets the whole block.
+    "live": {"day": "", "at": 0.0, "shorts": set(), "sides": {},
+             "sell_syms": set(), "priced": 0},
+    "sig_last": {},       # {(day, short_code): epoch}
+    "short_side": {},     # {(day, short_code): "buy"/"sell"} -- direction at send time
 }
 
 
@@ -1297,6 +1304,52 @@ def _asset_guard_ok(total, cash, positions):
 def _bare(code):
     """Bare 6-digit head of a code ("002093.SZ" -> "002093")."""
     return str(code or "").split(".")[0]
+
+
+def _state_live_roll(day):
+    """Return today's live dict, resetting the whole block on day change."""
+    live = _STATE.setdefault("live", {})
+    if str(live.get("day") or "") != str(day):
+        live.clear()
+        live.update({"day": day, "at": 0.0, "shorts": set(), "sides": {},
+                     "sell_syms": set(), "priced": 0})
+        _STATE["sig_last"] = {}
+        _STATE["short_side"] = {}
+    return live
+
+
+def _state_live_add(day, now_ts, hit):
+    """Record one COMPUTED signal. Arm mode is irrelevant: computed == alive."""
+    live = _state_live_roll(day)
+    short = str((hit or {}).get("short_code") or "")
+    if not short:
+        return
+    side = str((hit or {}).get("side") or "")
+    live["shorts"].add(short)
+    live["sides"][short] = side
+    if side == "sell":
+        live["sell_syms"].add(_bare((hit or {}).get("symbol")))
+    elif side == "buy":
+        live["sell_syms"].discard(_bare((hit or {}).get("symbol")))
+    live["at"] = now_ts
+    _STATE.setdefault("sig_last", {})[(day, short)] = now_ts
+    # setdefault: a short code's direction defaults to the first computed
+    # side; the real place fact overwrites in _place().
+    _STATE.setdefault("short_side", {}).setdefault((day, short), side)
+
+
+def _state_chain_idle(now, grace):
+    """True when the round heartbeat is absent or older than grace."""
+    live = _STATE.get("live") or {}
+    return (not live) or ((now - float(live.get("at") or 0.0)) > grace)
+
+
+def _is_t_signal_short(short):
+    """T legs keep their own pacing; they are never signal-watched."""
+    for code in (PARAMS.get("t_signal_codes") or {}).values():
+        if str(code or "") and str(short or "").startswith(str(code)):
+            return True
+    return False
 
 
 def _bucket_view(symbol, positions, tick, session_buy_amount, pending_buy_amount=0.0):
@@ -5238,6 +5291,8 @@ def _place(ContextInfo, signal):
         _STATE["ops"].append(_now_ts())
         _log("placed side=%s %s qty=%s remark=%s" % (
             signal["side"], ascii(code), signal["qty"], ascii(remark)))
+        _pday = (_STATE.get("live") or {}).get("day") or day_key(now_cn())
+        _STATE.setdefault("short_side", {})[(_pday, signal["short_code"])] = signal["side"]
         return True, "ok"
     return False, "passorder arity fail: %s" % repr(last)[:120]
 
@@ -6238,6 +6293,10 @@ def run_round(ContextInfo, moment):
         # lines (shift), it never suppresses an evaluation. Sells are therefore
         # computed FIRST and a live/pending sell blocks the same-round buy.
         now_ts = _now_ts()
+        _live = _state_live_roll(day)
+        if ctx.get("last_price") is not None:
+            _live["priced"] += 1
+            _live["at"] = now_ts
         bull = rule_pullback_buy(PARAMS, ctx)
         # Feed the pure shift function its two carrier-side verdicts. The box
         # has no Go-style `Bear.Verified` tri-state: a baked risk-list hit or a
@@ -6251,6 +6310,7 @@ def run_round(ContextInfo, moment):
             _bull_at_book[_bull_key] = now_ts
             ctx["_sell_bull_active"] = True
             ctx["_sell_bull_at"] = now_ts
+            _state_live_add(day, now_ts, bull)
         else:
             ctx["_sell_bull_active"] = False
             ctx["_sell_bull_at"] = None
@@ -6287,6 +6347,7 @@ def run_round(ContextInfo, moment):
                     summary["below_cost"].append({"short": "", "reason": gate_why})
                 continue
             sell_hit = True
+            _state_live_add(day, now_ts, hit)
             # ITEM-9 2026-12-10 (owner ruling): the manual hold_only lock no longer
             # blocks BUILTIN sells on the box. The cloud is the single place that
             # decides a position is held (W0 flag write); the box used to mirror it
@@ -6385,6 +6446,7 @@ def run_round(ContextInfo, moment):
                     _key = "%s:%s" % (kind, _why)
                     _agg[_key] = int(_agg.get(_key) or 0) + 1
                 continue
+            _state_live_add(day, now_ts, hit)
             _mode = rule_arm_mode(PARAMS, kind)
             _side = str(hit.get("side") or "")
             if _mode == "live" and _side == "buy":
@@ -6993,6 +7055,14 @@ def cancel_leg(ContextInfo, orders, moment):
     done = []
     now = _now_ts()
     day = day_key(moment)
+    live = _STATE.get("live") or {}
+    if str(live.get("day") or "") != day:
+        live = {}
+    grace_buy = float(PARAMS.get("signal_gone_cancel_sec") or 0) or None
+    grace_sell = float(PARAMS.get("sell_signal_gone_cancel_sec") or 0) or None
+    if (not grace_buy and not grace_sell) or (not live) or \
+            _state_chain_idle(now, max(grace_buy or 0.0, grace_sell or 0.0)):
+        grace_buy = grace_sell = None
     # CANCEL-WATCH (owner report 2026-11-19 "orders never cancel themselves"):
     # one line per hour naming how many live rows exist, the oldest age and the
     # threshold actually baked. The absence of such a line is why a whole
@@ -7012,8 +7082,11 @@ def cancel_leg(ContextInfo, orders, moment):
                     ages.append(max(0.0, now - float(row.get("order_time"))))
             except (TypeError, ValueError):
                 pass
-        _log("cancel_watch open=%d oldest_age=%.0f threshold=%.0f sweep_from=%s" % (
-            open_rows, max(ages) if ages else -1.0, stale_sec, str(sweep_from or "-")))
+        _log("cancel_watch open=%d oldest_age=%.0f threshold=%.0f sweep_from=%s"
+             " live_shorts=%d sell_syms=%d" % (
+                 open_rows, max(ages) if ages else -1.0, stale_sec,
+                 str(sweep_from or "-"), len(live.get("shorts") or ()),
+                 len(live.get("sell_syms") or ())))
     for row in orders:
         oid = row.get("order_id") or ""
         if not oid or oid in _STATE["cancel_tried"]:
@@ -7029,7 +7102,20 @@ def cancel_leg(ContextInfo, orders, moment):
             age = None
         stale = age is not None and age >= stale_sec
         sweep = bool(sweep_from) and hhmm >= sweep_from
-        if not (stale or sweep):
+        short = str(row.get("short_code") or "")
+        scope = _STATE.get("short_side", {}).get((day, short)) or ""
+        grace = grace_sell if scope == "sell" else grace_buy
+        reversed_ = False
+        gone = False
+        if (scope in ("buy", "sell") and not _is_t_signal_short(short)
+                and grace is not None):
+            reversed_ = (scope == "buy"
+                         and _bare(row.get("symbol")) in (live.get("sell_syms") or set()))
+            if not reversed_ and short not in (live.get("shorts") or set()):
+                last = _STATE.get("sig_last", {}).get((day, short))
+                if last is not None and (now - float(last)) > grace:
+                    gone = True
+        if not (reversed_ or gone or stale or sweep):
             continue
         if _ops_budget_used() >= int(PARAMS.get("max_ops_per_min")):
             _warn_once("cancel_budget", "cancel leg out of frequency budget")
@@ -7038,6 +7124,16 @@ def cancel_leg(ContextInfo, orders, moment):
         if ok:
             _STATE["cancel_tried"].append(oid)
             done.append(oid)
+            if reversed_:
+                cancel_why = "signal_reversed"
+            elif gone:
+                cancel_why = "signal_gone"
+            elif stale:
+                cancel_why = "stale"
+            else:
+                cancel_why = "close_sweep"
+            _STATE.setdefault("cancel_whys", {})[oid] = cancel_why
+            _log("cancel_done id=%s why=%s" % (ascii(oid), cancel_why))
             # owner ruling (2026-11-17) "re-place allowed after a cancel": drop
             # this order's same-day "sent" journal entry so the next round's
             # signal for the same code may re-place. The cancel leg only touches

@@ -2988,6 +2988,7 @@
     "sell_confirm_rebound_pct": 0.7,
     "sell_confirm_rounds": 2,
     "sell_confirm_sec": 60,
+    "sell_signal_gone_cancel_sec": 0,
     "sell_signal_max_age_sec": 300,
     "session_gate_enabled": true,
     "session_windows": [

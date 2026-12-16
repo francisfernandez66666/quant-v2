@@ -203,21 +203,111 @@ class TestSameRoundBudget(Base):
 # (3) 信号消失即撤 / 整链停摆不撤 / VWAP 改价（走真的 cancel_leg）
 # ---------------------------------------------------------------------------
 class TestCancelReasons(Base):
-    def _cancel(self, p, rows, broker, data=None, live=None, freshest_shift=0.0):
+    def _cancel(self, p, rows, broker, data=None, live=None, freshest_shift=0.0,
+                live_sides=None, live_sell_syms=None):
         now = time.time()
         ex = self.executor(p, broker, data)
         return ex.cancel_leg(
             self.day, rows, self.moment, set(),
             live_shorts=live if live is not None else set(),
-            now_ts=now, freshest=now - freshest_shift)
+            now_ts=now, freshest=now - freshest_shift,
+            live_sides=live_sides, live_sell_syms=live_sell_syms)
+
+    def _record(self, short, side="buy", kind="pullback_buy", symbol="600000.SH"):
+        self.state.record_order(
+            self.day,
+            {"short_code": short, "symbol": symbol, "kind": kind, "side": side,
+             "qty": 1000, "price": 10.0},
+            lex.build_remark(short), "ord-" + short)
+
+    def _row(self, short, side="buy", **overrides):
+        remark = lex.build_remark(short)
+        row = resting_buy(remark=remark, **overrides)
+        return row
 
     def test_signal_gone_cancels_a_resting_buy(self):
         p = P(signal_gone_cancel_sec=30, vwap_reprice_pct=0)
         self.state.record_signal_seen(self.day, "PB600000", time.time() - 120)
+        self._record("PB600000", side="buy")
         broker = Broker([resting_buy()])
         out = self._cancel(p, [resting_buy()], broker)
         self.assertEqual(broker.cancelled, ["77"])
         self.assertEqual(out["cancelled"][0]["why"], "signal_gone")
+
+    def test_signal_reversed_cancels_a_resting_buy(self):
+        p = P(signal_gone_cancel_sec=30, vwap_reprice_pct=0)
+        self._record("PB600000", side="buy")
+        self.state.record_signal_seen(self.day, "PB600000", time.time() - 5)
+        row = resting_buy()
+        broker = Broker([row])
+        out = self._cancel(p, [row], broker, live={"PB600000"},
+                           live_sell_syms={"600000"})
+        self.assertEqual(broker.cancelled, ["77"])
+        self.assertEqual(out["cancelled"][0]["why"], "signal_reversed")
+
+    def test_reversed_beats_gone(self):
+        p = P(signal_gone_cancel_sec=30, vwap_reprice_pct=0)
+        self._record("PB600000", side="buy")
+        self.state.record_signal_seen(self.day, "PB600000", time.time() - 300)
+        stale = time.time() - 9999.0
+        row = resting_buy(order_time=stale)
+        broker = Broker([row])
+        out = self._cancel(p, [row], broker, live_sell_syms={"600000"})
+        self.assertEqual(broker.cancelled, ["77"])
+        self.assertEqual(out["cancelled"][0]["why"], "signal_reversed")
+
+    def test_sell_order_gone_cancels_with_its_own_knob(self):
+        p = P(signal_gone_cancel_sec=0, sell_signal_gone_cancel_sec=60,
+              vwap_reprice_pct=0)
+        self._record("SL600000", side="sell", kind="stop_loss")
+        self.state.record_signal_seen(self.day, "SL600000", time.time() - 200)
+        row = self._row("SL600000", side="sell")
+        broker = Broker([row])
+        out = self._cancel(p, [row], broker)
+        self.assertEqual(broker.cancelled, ["77"])
+        self.assertEqual(out["cancelled"][0]["why"], "signal_gone")
+
+    def test_sell_order_untouched_when_sell_knob_off(self):
+        p = P(signal_gone_cancel_sec=300, sell_signal_gone_cancel_sec=0,
+              vwap_reprice_pct=0)
+        self._record("SL600000", side="sell", kind="stop_loss")
+        self.state.record_signal_seen(self.day, "SL600000", time.time() - 999)
+        row = self._row("SL600000", side="sell")
+        broker = Broker([row])
+        out = self._cancel(p, [row], broker)
+        self.assertEqual(broker.cancelled, [])
+        self.assertEqual(out["cancelled"], [])
+
+    def test_t_leg_is_never_signal_watched(self):
+        p = P(signal_gone_cancel_sec=30, sell_signal_gone_cancel_sec=30,
+              vwap_reprice_pct=0)
+        self._record("TB600000", side="buy", kind="t_buy_first")
+        self.state.record_signal_seen(self.day, "TB600000", time.time() - 500)
+        row = self._row("TB600000", side="buy")
+        broker = Broker([row])
+        out = self._cancel(p, [row], broker)
+        self.assertEqual(broker.cancelled, [])
+        self.assertEqual(out["cancelled"], [])
+
+    def test_scope_comes_from_recorded_side_not_prefix(self):
+        p = P(signal_gone_cancel_sec=30, sell_signal_gone_cancel_sec=0,
+              vwap_reprice_pct=0)
+        self._record("DR600000", side="buy")
+        self.state.record_signal_seen(self.day, "DR600000", time.time() - 200)
+        row = self._row("DR600000", side="buy")
+        broker = Broker([row])
+        out = self._cancel(p, [row], broker)
+        self.assertEqual(broker.cancelled, ["77"])
+        self.assertEqual(out["cancelled"][0]["why"], "signal_gone")
+
+    def test_restart_without_seen_rows_never_cancels(self):
+        p = P(signal_gone_cancel_sec=30, vwap_reprice_pct=0)
+        self._record("PB600000", side="buy")
+        row = resting_buy()
+        broker = Broker([row])
+        out = self._cancel(p, [row], broker)
+        self.assertEqual(broker.cancelled, [])
+        self.assertEqual(out["cancelled"], [])
 
     def test_stalled_chain_is_not_read_as_every_signal_vanished(self):
         p = P(signal_gone_cancel_sec=30, vwap_reprice_pct=0)

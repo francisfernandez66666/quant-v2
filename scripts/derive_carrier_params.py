@@ -195,6 +195,7 @@ MAPPING = [
     ("min_order_amount", ("min_order_amount",), None),
     # §CARRIER-PARITY-1105：载体三行为的出厂值，同名直搬（Go 侧真身见 main.go collectQMT）。
     ("signal_gone_cancel_sec", ("signal_gone_cancel_sec",), None),
+    ("sell_signal_gone_cancel_sec", ("sell_signal_gone_cancel_sec",), None),
     ("vwap_reprice_pct", ("vwap_reprice_pct",), None),
     ("buy_room_guard", ("buy_room_guard",), None),
     ("reprice_max_per_day", ("reprice_max_per_day",), None),

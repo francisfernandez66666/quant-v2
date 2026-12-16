@@ -21851,36 +21851,59 @@ if grep -qE '(^|[^_[:alnum:]])t_readout[[:space:]]*\(' qmt_gateway/qmt_internal_
 	fail173 "沙箱里出现了 t_readout 调用：那台机器不跑 T 轮，接上去只会得到一个从不被验证的读数"
 fi
 
-# ㉑ §SIGNAL-GONE（11-05，owner 四条裁决的第 4 条「信号消失后就撤下来」）
-# 钉四件事：缺省必须是关（关着＝今天逐字节行为）、活跃度真源只有当日决策快照一处、
-# "不知道"三种形态各归各位（Idle/Unknown/缺席），以及展示层不许长出第二个判据。
+# ㉑ §SIGNAL-WATCH（11-05 起，2026-12-16 换真源）
+# 钉五件事：缺省全关（关着＝零查询）、活性真源只有 signal_live 一处、
+# "不知道"三态各归各位（无心跳/键缺席/查库失败）、反转不需要宽限而消失需要、
+# 卖侧独立开关且 m8 永不因信号撤。
 CNT173=$((CNT173 + 1))
 SGCFG=$(cat internal/config/config.go || true)
-grep_q 'SignalGoneCancelSec int `json:"signal_gone_cancel_sec"`' SGCFG F || fail173 "宽限秒数不再是不带 omitempty 的裸键（缺省 0＝关；键名一进 golden 契约就得多处同步）"
+grep_q 'SignalGoneCancelSec int `json:"signal_gone_cancel_sec"`' SGCFG F || fail173 "买入侧宽限不再是不带 omitempty 的裸键"
+grep_q 'SellSignalGoneCancelSec int `json:"sell_signal_gone_cancel_sec"`' SGCFG F || fail173 "卖出侧宽限缺键（卖单从此没有任何信号判据）"
+SGLIVE=$(cat internal/store/signal_live.go || true)
+grep_q 'CREATE TABLE IF NOT EXISTS signal_live' SGLIVE F || fail173 "活性登记表不存在（判据会退回 signal_decisions 的老洞）"
+grep_q 'func (d *DB) TouchSignalLive' SGLIVE F || fail173 "活性写入口不见了"
+grep_q 'func (d *DB) SignalLiveForDay' SGLIVE F || fail173 "活性读取口不见了"
+grep_q 'PruneSignalLive' SGLIVE F || fail173 "活性表没有保留期（库里会长出永不过期的日键）"
+SKEY=$(cat internal/trading/signal_live_20261216.go || true)
+grep_q 'func NormalizeOrderSignalID' SKEY F || fail173 "委托键归一函数不见了（`:r<n>` 重试后缀会让活信号查不到）"
+grep_q 'SignalLiveChainKey' SKEY F || fail173 "心跳键不见了（freshest 会退回'全信号消失=链停摆'）"
+grep_q 'SignalScopeSell' SKEY F || fail173 "卖侧作用域常量不见了"
 SGC=$(cat internal/trading/controller.go || true)
-grep_q 'signalGoneOn := cfg.SignalGoneCancelSec > 0' SGC F || fail173 "开关的判据点不见了（>0 是唯一入口，改成 >=0 就把 0=关 变成 0=每轮都撤）"
-grep_q 'signalGoneActive := signalGoneOn && !res.SignalGoneIdle' SGC F || fail173 "读数不可用（Idle）时不再整条腿闭嘴——Idle 是这条腿最贵的护栏"
-grep_q 'lastAt, seen = live.lastAt[key]' SGC F || fail173 "决策表缺键改回直接取值：map 缺键返回零值时刻，\"从没被算过\"会被判成\"消失了\""
-grep_q 'case !known || !seen:' SGC F || fail173 "缺键不再归 Unknown（不知道与消失必须分开，前者不动钱）"
-grep_q 'x.Channel != "" && x.Channel != "live"' SGC F || fail173 "活跃度不再按 live 通道取：纸面那条链也在每轮写快照，拿它撤实盘的挂单是拿错读数动钱"
-grep_q 'const buyPrefix = "buy:"' SGC F || fail173 "信号键还原不再只认 buy: 幂等形（T 腿/卖单/手动单都在这把尺子外面）"
-grep_q 'func signalGoneBuyKey(signalID, day string) (string, bool)' SGC F || fail173 "键解析函数不见了"
-for k in SignalGoneCancelled SignalGoneUnknown; do
-	grep_q "${k} int" SGC F || fail173 "撤单摘要少了一个计数：${k}（撤/不知道 必须分开数）"
-done
-grep_q 'SignalGoneIdle bool' SGC F || fail173 "撤单摘要少了 Idle 读数"
-SGSRV=$(cat internal/server/qmt.go || true)
-grep_q 'SignalGoneCancelSec *int `json:"signal_gone_cancel_sec"`' SGSRV F || fail173 "写面退回非指针：那会让\"这次请求没带这个键\"被读成\"显式关掉\"，一次无关保存就把 owner 按下的开关摘了"
-grep_q 'signal_gone_cancel_sec 仅允许 0(关闭)/30-3600' SGSRV F || fail173 "写面不再校验宽限范围（负数会被当成关，秒级抖动会被当成消失）"
-if grep -q "SignalGoneCancelSec" internal/trading/advice.go; then
-	fail173 "展示层出现了 SignalGoneCancelSec：判据只能住在 SweepOrders 一处，卡再判一次就是两本账"
+grep_q 'signalGoneOn := cfg.SignalGoneCancelSec > 0' SGC F || fail173 "开关的判据点不见了（>0 是唯一入口）"
+grep_q 'sellGoneOn := cfg.SellSignalGoneCancelSec > 0' SGC F || fail173 "卖侧开关的判据点不见了"
+grep_q 'lastAt, seen = live.lastAt[key]' SGC F || fail173 "缺键改回直接取值：零值时刻会被判成'消失了'"
+grep_q 'case !known || !seen:' SGC F || fail173 "缺键不再归 Unknown（不知道与消失必须分开）"
+grep_q 'func signalWatchVerdict' SGC F || fail173 "信号腿的判定不再是单一函数（散进主循环＝每条腿各判各的）"
+grep_q 'now.Sub(live.freshest) > maxGrace' SGC F || fail173 "Idle 判据不再取最大宽限：买侧长宽限会把卖侧哑掉"
+grep_q 'SignalGoneIdle bool' SGC F || fail173 "撤单摘要少了 Idle 读数（'没有读数'与'全消失'又分不开了）"
+if grep -q 'SignalDecisionsForDay' internal/trading/controller.go; then
+	fail173 "活跃度又读回 signal_decisions：那张表只记'走到定权链'，价格缺失/硬过滤/拒单都不刷行——会把活信号判成消失"
 fi
-SGT=$(cat internal/trading/signal_gone_20261105_test.go || true)
-for name in TestSignalGoneOffIsByteIdentical TestSignalGoneCancelsStaleSignal TestSignalGoneKeepsFreshSignal \
-	    TestSignalGoneIdleWhenPipelineDead TestSignalGoneNoDecisionsToday TestSignalGoneUnknownKey \
-	    TestSignalGoneNeverCancelsSells TestSignalGoneRespectsNoCancelWindow TestSignalGoneMissingRowIsUnknown \
-	    TestSignalGonePaperChannelIgnored; do
-	grep_q "func $name" SGT F || fail173 "§SIGNAL-GONE 用例缺失：$name"
+for k in SignalGoneCancelled SignalGoneUnknown SignalReversedCancelled SellSignalGoneCancelled SellSignalGoneUnknown; do
+	grep_q "${k}[[:space:]]*int" SGC || fail173 "撤单摘要少了一个计数：${k}（撤/不知道 必须分开数，且买卖两侧不许挤进一个桶）"
+done
+SGSRV=$(cat internal/server/qmt.go || true)
+grep_q 'SellSignalGoneCancelSec *int `json:"sell_signal_gone_cancel_sec"`' SGSRV F || fail173 "写面非指针：一次无关保存会把 owner 按下的卖出宽限摘掉"
+grep_q 'sell_signal_gone_cancel_sec 仅允许 0(关闭)/30-3600' SGSRV F || fail173 "卖侧宽限没有范围校验"
+grep_q 'req.SellSignalGoneCancelSec != nil' SGSRV F || fail173 "卖侧宽限不在'保存即生效'白名单（盘后按下当天不动）"
+if grep -q "SignalGoneCancelSec" internal/trading/advice.go; then
+	fail173 "展示层出现了信号判据：判据只能住在 SweepOrders 一处"
+fi
+SGENG=$(cat internal/engine/signal_live_20261216.go || true)
+grep_q 'func (e *Engine) publishSignalLive' SGENG F || fail173 "活性登记没有写入方（表永远是空的＝这条腿永远 Idle）"
+grep_q 'SignalLiveChainKey' SGENG F || fail173 "写入方不写心跳（全信号消失时会被判成链停摆）"
+grep_q 'SellLevel' SGENG F || fail173 "反向读数不再过滤'提示'级"
+SGSL=$(cat internal/engine/scoring_loop.go || true)
+grep_q 'e.publishSignalLive(' SGSL F || fail173 "写入方没有接进轮内（写了函数不调用＝声称已做）"
+SGT=$(cat internal/trading/signal_watch_20261216_test.go || true)
+for name in TestSignalWatchOffIsByteIdentical TestSignalWatchBuyGoneCancels TestSignalWatchBuyFreshKeeps \
+	    TestSignalWatchBuyReversedCancels TestSignalWatchBearIsPerCode TestSignalWatchReversedBeatsGone \
+	    TestSignalWatchSellGoneCancels TestSignalWatchSellScopeOffLeavesSellOrders TestSignalWatchNeverCancelsM8 \
+	    TestSignalWatchNeverCancelsTAndManual TestSignalWatchKeySideMismatchIsUnknown \
+	    TestSignalWatchHeartbeatKeepsChainAlive TestSignalWatchNoHeartbeatIsIdle \
+	    TestSignalWatchStalledChainIsIdle TestSignalWatchIdleUsesMaxGrace \
+	    TestSignalWatchRespectsNoCancelWindow TestSignalWatchKeyParseDayMismatch; do
+	grep_q "func $name" SGT F || fail173 "§SIGNAL-WATCH 用例缺失：$name"
 done
 
 # ㉒ §TRADE-CARD 撤单动作快照（11-05）：卡上的"撤"只可能来自真正撤单的那条腿
@@ -21893,8 +21916,8 @@ grep_q 'func cancelAdvices(actions []SweepAction) []PositionAdvice' TACT F || fa
 for k in SweepActionRequested SweepActionWindow SweepActionRefused; do
 	grep_q "${k}[[:space:]]*=" TACT || fail173 "撤单动作少了一态：${k}"
 done
-for k in SweepSourceSweep SweepSourceSignalGone SweepSourceClose; do
-	grep_q "${k}[[:space:]]*=" TACT || fail173 "撤单理由少了一档：${k}（三档折两档就分不清到期与收盘清场）"
+for k in SweepSourceSweep SweepSourceSignalGone SweepSourceClose SweepSourceSignalReversed; do
+	grep_q "${k}[[:space:]]*=" TACT || fail173 "撤单理由少了一档：${k}（反转与消失折成一档就分不清'信号改了'与'信号没了'）"
 done
 CALLS=$(( $(grep -c "act.Kind = SweepAction" internal/trading/trade_actions_20261105.go || true) ))
 [ "${CALLS:-0}" -ge 3 ] || fail173 "撤单出口里的动作留痕少于 3 态（requested/window/refused），实得 ${CALLS}——\
@@ -22061,12 +22084,30 @@ SWT=$(cat deploy/qmt-friend/switch_execution_mode.ps1 || true)
 ILET=$(cat deploy/qmt-friend/install_local_executor.ps1 || true)
 ULET=$(cat "$ULE" || true)
 BFPT=$(cat scripts/build_friend_package.sh || true)
-for k in "signal_gone_cancel_sec" "vwap_reprice_pct" "buy_room_guard" "reprice_max_per_day"; do
+for k in "signal_gone_cancel_sec" "sell_signal_gone_cancel_sec" "vwap_reprice_pct" \
+	 "buy_room_guard" "reprice_max_per_day"; do
 	grep_q "c.put(\"$k\"" DCP F || fail173 "载体旋钮 $k 没有 Go 真源（在 Python 里造数＝第二本账）"
 	grep_q "\"$k\"" PJT F || fail173 "载体参数表缺 ${k}（没烘进包里，装到物理机上就是旧行为）"
 done
+# 沙箱产物里也必须真有这条腿。LEXT 是执行器，IST 是内置策略——
+# 2026-11-05 起真正下单的是后者，只钉前者是"断言了一个不再承重的文件"（P0 假绿）。
+IST=$(cat qmt_gateway/qmt_internal_strategy.py || true)
+for k in 'signal_reversed' 'signal_gone'; do
+	grep_q "\"$k\"" IST F || fail173 "内置策略缺少信号撤单理由 ${k}（现网唯一下单腿没有这条腿＝这条腿在生产上不存在）"
+done
+# 撤单调用点：判据只钉"信号腿不许自己开第二个出口"，所以取 cancel_leg 函数体来数。
+python3 - <<'PY' || fail173 "cancel_leg 里的 _cancel 调用点不是恰好 1 处（第二个出口＝撤单竞态与预算双扣）"
+import re
+src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+m = re.search(r"^def cancel_leg\(.*?(?=^def )", src, re.S | re.M)
+body = m.group(0) if m else ""
+raise SystemExit(0 if body.count("_cancel(ContextInfo") == 1 else 1)
+PY
 grep_q 'return max(room - others, zero), True' LEXT F || fail173 "载体的预算算术又把他人预占加回上限了"
 grep_q 'cancel_why = "signal_gone"' LEXT F || fail173 "载体没有信号消失撤单（桥断了这笔单会一直挂着）"
+grep_q 'cancel_why = "signal_reversed"' LEXT F || fail173 "载体没有信号反转撤单"
+grep_q 'sell_signal_gone_cancel_sec' LEXT F || fail173 "载体不认卖出侧宽限（卖单永远不在射程）"
+grep_q 'def rule_signal_scope' LEXT F || fail173 "载体没有精确短码作用域判据（startswith 会把 DR/LD1 读成 D/LD）"
 grep_q 'cancel_why = "vwap_reprice"' LEXT F || fail173 "载体没有 VWAP 改价撤单"
 grep_q 'record_reprice(day, reprice_code)' LEXT F || fail173 "改价限次没落 journal（重启会重新发两次额度）"
 grep_q 'reason": "buy_room_guard"' LEXT F || fail173 "同轮预算闸的拒单理由不见了"
@@ -22167,7 +22208,7 @@ rm -rf "$MBU_WORK"
 echo "   [§173 ⑱] 实仓单一出入口反证：塞回面板挂载必红、主仓 cmp -s 逐字节一致"
 
 [ "$B173_FAILED" = "0" ] || exit 1
-echo "ok - §173 §QMT-INTERNAL-LOOP 锁通过（外脑档契约与只读 1 + 桥心跳接线 1 + 静默域 1 + 买入闸单点 1 + 回执与回报腿 1 + 四源窗口 1 + 构建闸 1 + 撤单与投递腿 1 + 移植内联 1 + 用例在册 1 + 单点导出 2 + 更新载体等四组 4 + 判断腿接线 1 + 影子对照腿 1 + 冷备腿 1 + 今日用例在册 1 + 常驻反证 1 + 建议×战法开关与建议股数 1 + BAN_IO 禁令自证 1 + 终端版本巡检 1 + 做 T 判断腿接线 1 + 信号消失即撤 1 + 撤单动作快照 1 + 交易级提醒与做T标注 1 + 沙箱固定时刻 1 + 发送前预算复核算术 1 + VWAP 改价腿与撤单唯一出口 1 + 载体同款三行为与桥/物理机切换互锁 1 + tab 战法开关同源与部成成交表 1 + 实仓单一出入口与两态分流 1，累计判定点 ${CNT173}）"
+echo "ok - §173 §QMT-INTERNAL-LOOP 锁通过（外脑档契约与只读 1 + 桥心跳接线 1 + 静默域 1 + 买入闸单点 1 + 回执与回报腿 1 + 四源窗口 1 + 构建闸 1 + 撤单与投递腿 1 + 移植内联 1 + 用例在册 1 + 单点导出 2 + 更新载体等四组 4 + 判断腿接线 1 + 影子对照腿 1 + 冷备腿 1 + 今日用例在册 1 + 常驻反证 1 + 建议×战法开关与建议股数 1 + BAN_IO 禁令自证 1 + 终端版本巡检 1 + 做 T 判断腿接线 1 + 信号活性监测（反转/消失/卖侧）2 + 撤单动作快照 1 + 交易级提醒与做T标注 1 + 沙箱固定时刻 1 + 发送前预算复核算术 1 + VWAP 改价腿与撤单唯一出口 1 + 载体同款三行为与桥/物理机切换互锁 1 + tab 战法开关同源与部成成交表 1 + 载体信号腿改钉内置策略 1 + 实仓单一出入口与两态分流 1，累计判定点 ${CNT173}）"
 
 echo "==> 174 §CONSULT-DATARICH（审计放宽双向锁 / 数据块新字段与量比单尺 / A 轮 fail-open 与预算留位 / 开关接线与卡面代价同屏）..."
 B174_FAILED=0
@@ -41095,6 +41136,62 @@ PY
 [ "${B341_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §341 §ORDER-STAMP / §ORDER-QTY 锁通过（导出日期+委托量、未来戳拒收回2xx、qty只补空、三道钱闸统一成交关联、审计作用域分组、白名单自检/fanout/心跳身份/战法列，累计判定点 ${CNT341}）"
 echo ""
+
+# ============================================================================
+# §342 §SIGNAL-WATCH 数据面（2026-12-16）：活性登记表 + 键空间 + 契约用例。
+# 为什么单开一节：#173 已经是 1,000 行的"跑轮内"锁，信号活性是**跨面**的
+# （store/trading/engine/载体/前端各一处），堆进去会让下一个人误以为只在引擎里。
+# ============================================================================
+echo "==> 342 §SIGNAL-WATCH 数据面"
+B342_FAILED=0
+fail342() {
+	echo "  FAIL §342: $*"
+	B342_FAILED=1
+}
+CNT342=0
+CNT342=$((CNT342 + 1))
+SLSTORE=$(cat internal/store/signal_live.go || true)
+grep_q 'PRIMARY KEY (user_id, day, key)' SLSTORE F || fail342 "活性表主键不是 (user,day,key)：同键多行会让'最后一次算出'读成任意一行"
+grep_q 'ON CONFLICT(user_id, day, key) DO UPDATE SET at=excluded.at' SLSTORE F || fail342 "写入不是覆盖式 upsert（会堆出一天几百行）"
+SLT=$(cat internal/store/signal_live_test.go || true)
+for name in TestSignalLiveUpsertIsIdempotent TestSignalLiveBatchIsOneTx \
+	    TestSignalLiveIsPerUser TestSignalLivePruneByDay; do
+	grep_q "func $name" SLT F || fail342 "活性表用例缺失：$name"
+done
+CNT342=$((CNT342 + 1))
+SKT=$(cat internal/trading/signal_live_20261216_test.go || true)
+for name in TestSignalKeyRoundTripMatchesOrderID TestSignalKeyStripsRetrySuffix \
+	    TestSignalKeyRejectsDayMismatch TestSignalKeyHandlesColonInLabel \
+	    TestSignalKeyScopesAreDistinct; do
+	grep_q "func $name" SKT F || fail342 "键空间用例缺失：$name"
+done
+CNT342=$((CNT342 + 1))
+# 负锁：活性表只有一个写入方。第二个写入方＝第二条判据来源，正是本批要根除的形态。
+# 用 `.TouchSignalLive(` 数**调用点**（定义行是 `func (d *DB) TouchSignalLive(`，不含点号）。
+WRITERS=$(( $(grep -rn '\.TouchSignalLive(' --include=*.go internal | grep -v _test | wc -l | tr -d ' ' || true) ))
+[ "${WRITERS:-0}" = "1" ] || fail342 "TouchSignalLive 的写入方应为 1（实得 ${WRITERS}）——多一处就是第二个活性真源"
+CNT342=$((CNT342 + 1))
+IST=$(cat qmt_gateway/qmt_internal_strategy.py || true)
+for k in 'signal_reversed' 'sell_signal_gone_cancel_sec'; do
+	grep_q "$k" IST F || fail342 "内置策略缺 ${k}"
+done
+# 负锁：内置策略不得引入文件/网络（沙箱铁律），新代码只能是内存 + 既有 _cancel
+if grep -qE '(^|[^_[:alnum:]])(open|socket|urllib|requests)[[:space:]]*\(' <(sed -n '/^def cancel_leg/,/^def init/p' qmt_gateway/qmt_internal_strategy.py); then
+	fail342 "cancel_leg 段里出现了文件/网络调用（沙箱 11-05 起禁）"
+fi
+CNT342=$((CNT342 + 1))
+SWT=$(cat qmt_gateway/tests/test_internal_strategy_signal_watch_20261216.py || true)
+for name in TestSignalWatchCancelsGoneBuy TestSignalWatchCancelsReversedBuy \
+	    TestSignalWatchSellScope TestSignalWatchTAndManualUntouched \
+	    TestSignalWatchSingleCancelExit; do
+	grep_q "class $name" SWT F || fail342 "内置策略用例缺失：$name"
+done
+FMT=$(cat web/src/utils/adviceFormat.js || true)
+QJS=$(cat web/src/pages/Quant.jsx || true)
+grep_q 'signal_reversed' FMT F || fail342 "撤单来源文案表缺 signal_reversed（屏上会出现英文原值）"
+grep_q 'signal_reversed' QJS F || fail342 "委托卡撤单来源表缺 signal_reversed（两处必须同改）"
+echo "ok - §342 §SIGNAL-WATCH 数据面（判定点 ${CNT342}）"
+[ "${B342_FAILED:-0}" = "0" ] || exit 1
 
 echo "==> 全部通过"
 echo ""

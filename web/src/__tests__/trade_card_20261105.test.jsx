@@ -73,6 +73,7 @@ describe('§TRADE-CARD 文案单点 adviceFormat', () => {
   it('C3 撤单理由三档都有人话（缺 close_sweep 那档就会把英文原值顶到屏上）', () => {
     expect(cancelSourceText('sweep')).toBe('超时撤单')
     expect(cancelSourceText('signal_gone')).toBe('信号消失')
+    expect(cancelSourceText('signal_reversed')).toBe('信号反转')
     expect(cancelSourceText('close_sweep')).toBe('收盘清单')
     expect(cancelSourceText('')).toBe('来源未标注')
   })
@@ -90,6 +91,10 @@ describe('§TRADE-CARD 文案单点 adviceFormat', () => {
     expect(t).toContain('另有 1 笔仍未撤成')
     expect(t).toContain('信号消失 1')
     expect(t).toContain('超时撤单 2')
+    const r = tradeLevelSummaryText([
+      { action: '撤单', cancel_kind: 'requested', cancel_source: 'signal_reversed' },
+    ])
+    expect(r).toContain('信号反转 1')
   })
 })
 

@@ -1404,6 +1404,12 @@ type SweepResult struct {
 	// 或当日决策表里没有这一行）。不并进 Skipped：Skipped 是"这单不需要撤"，这里是"这单说不清
 	// 信号还在不在"。它持续不为 0 就是键空间漂移的现场证据（§C6 那把尺子又分叉了）。
 	SignalGoneUnknown int
+	// SignalReversedCancelled §SIGNAL-WATCH（2026-12-16）：只因"信号反转"撤的笔数。
+	SignalReversedCancelled int
+	// SellSignalGoneCancelled §SIGNAL-WATCH：只因"卖出判据消失"撤的笔数（并进 Cancelled，单列只为读数）。
+	SellSignalGoneCancelled int
+	// SellSignalGoneUnknown §SIGNAL-WATCH：卖单认不出自己键/方向不明的笔数。
+	SellSignalGoneUnknown int
 	// SignalGoneIdle §SIGNAL-GONE：开关开着，但当日决策表给不出"打分链还在跑"的读数
 	// （今天零行／查库失败／全链停摆超过宽限）⇒ 一条都不撤。
 	// 这就是 missing ≠ empty：没读数和"信号都消失了"是两种完全不同的现象，后者才该撤单。
@@ -1775,77 +1781,124 @@ func (c *Controller) reconcileMissingOrders(day string, states *GatewayOrderStat
 //   - freshest 老过宽限：整条打分链停摆（崩了/熔断/休市），此时所有行的 at 一起变老，
 //     "信号消失"和"没人算了"根本分不开 —— 一律不撤（撤错的方向是少买，但当日幂等键下
 //     撤掉的单不会补挂，见 config.SignalGoneCancelSec 的缺省关理由）。
+//
+// §SIGNAL-WATCH（2026-12-16）：真源改成 signal_live（引擎每轮写、SweepOrders 每轮读一次）。
 type signalGoneLiveness struct {
-	// lastAt 是 "<code>|<strategyKey>" → 该信号当日最后一次被算出的时刻。
-	// 键形状与 store.UpsertSignalDecision 无 signal_id 时的兜底主键逐字一致（同一把尺子）。
+	// lastAt 是 委托幂等键 → 该信号当日最后一次被算出的时刻（buy:/sell: 共用同一张 map）。
 	lastAt map[string]time.Time
-	// freshest 当日所有行里最大的 at；零值＝这个账号今天一行决策都没有。
+	// bearByCode 纯码 → 最后一次出现卖出方向读数的时刻（反转判据）。
+	bearByCode map[string]time.Time
+	// freshest 心跳 @chain 的时刻；零值＝今天没有心跳（不是"链停了"，是"没有读数"）。
 	freshest time.Time
 	// loaded 读数是否真的拿到（与"拿到了但是空的"分开）。
 	loaded bool
 }
 
-// signalGoneLivenessFor 读当日快照并折叠成视图。只在开关打开时调用（关着＝零次查询＝今天的原样行为）。
+// signalGoneLivenessFor 读当日活性表并折叠成视图。只在两把开关至少一把开着时调用
+// （全关＝零次查询＝今天的原样行为）。
 func (c *Controller) signalGoneLivenessFor(day string) signalGoneLiveness {
-	view := signalGoneLiveness{lastAt: map[string]time.Time{}}
+	view := signalGoneLiveness{lastAt: map[string]time.Time{}, bearByCode: map[string]time.Time{}}
 	if c.store == nil || day == "" {
 		return view
 	}
-	rows, err := c.store.SignalDecisionsForDay(c.userID, day)
+	rows, err := c.store.SignalLiveForDay(c.userID, day)
 	if err != nil {
-		log.Printf("[trading] §SIGNAL-GONE 读当日决策快照失败（当作不知道，一条都不撤）day=%s: %v", day, err)
+		log.Printf("[trading] §SIGNAL-WATCH 读当日活性表失败（当作不知道，一条都不撤）day=%s: %v", day, err)
 		return view
 	}
 	view.loaded = true
 	for _, x := range rows {
-		// 只有 live 通道算数：纸面那条链自己也在每轮写快照，它新不新与实盘挂单无关。
-		// 这一条必须挡在 freshest 之前——否则"实盘链停了、纸面还在跑"会把 freshest 顶新，
-		// 于是拿着纸面的活跃度去撤实盘的挂单（方向是动钱，两本账的错法）。
-		if x.Channel != "" && x.Channel != "live" {
-			continue
-		}
 		at, perr := time.Parse(time.RFC3339, x.At)
 		if perr != nil {
 			continue
 		}
-		if at.After(view.freshest) {
-			view.freshest = at
+		if x.Key == SignalLiveChainKey {
+			// 心跳：只推进 freshest，不进 lastAt（@chain 不是委托键）。
+			if at.After(view.freshest) {
+				view.freshest = at
+			}
+			continue
 		}
-		key := x.Code + "|" + x.Strategy
-		if prev, ok := view.lastAt[key]; !ok || at.After(prev) {
-			view.lastAt[key] = at
+		if strings.HasPrefix(x.Key, signalLiveBearPfx) {
+			code := strings.TrimPrefix(x.Key, signalLiveBearPfx)
+			if prev, ok := view.bearByCode[code]; !ok || at.After(prev) {
+				view.bearByCode[code] = at
+			}
+			continue
+		}
+		if prev, ok := view.lastAt[x.Key]; !ok || at.After(prev) {
+			view.lastAt[x.Key] = at
 		}
 	}
 	return view
 }
 
-// signalGoneBuyKey 把买入委托的幂等键 buy:<code>:<strategy>:<day> 还原成决策表的键
-// "<code>|<strategy>"。
+// signalWatchVerdict 返回 (reversed, gone, unknown)。三个都不成立 ⇒ 这一单不因信号动它。
 //
-// 为什么只认这一种形状并且要求日键与本轮同日：这条腿撤的是"战略建仓买单"，它的键就是
-// engine.go 里那个 id（与准入探针同源，§C6）。T 腿（t0:…）、卖单（sell:…）、手动单（ext:…）
-// 压根不在这个键空间里，跨日僵尸行也不归这里管（§C1b 那条无条件清扫才是它们的去处）。
-// 认不出来一律 ok=false ⇒ 调用方记成"不知道"，绝不许拿别的键凑一个"消失"出来。
-func signalGoneBuyKey(signalID, day string) (string, bool) {
-	const buyPrefix = "buy:"
-	if !strings.HasPrefix(signalID, buyPrefix) {
-		return "", false
+// 不变量：I-1 反转不需要宽限，消失需要宽限；I-2 缺失 ≠ 为零（键不在表里 ⇒ 不知道）；
+// I-3 卖单绝不因多头信号撤（卖侧的"反转"= 判据线回穿 ⇒ 不再产出 ⇒ 走消失那条腿）。
+func signalWatchVerdict(live signalGoneLiveness, o store.RealOrder, now time.Time,
+	day string, buyGrace, sellGrace time.Duration) (bool, bool, bool) {
+	key, scope, known := NormalizeOrderSignalID(o.SignalID, day)
+	// 做 T 腿（t0:）不在本腿射程：不撤，也不计 Unknown（它不是"认不出的信号键"）。
+	if !known && strings.HasPrefix(strings.TrimSpace(o.SignalID), "t0:") {
+		return false, false, false
 	}
-	parts := strings.Split(strings.TrimPrefix(signalID, buyPrefix), ":")
-	if len(parts) < 3 {
-		return "", false
+	// 该方向的开关关着 ⇒ 这一单根本不在射程（既不算 Unknown，也不撤）。
+	// 少了这一条，只开卖侧时 buyGrace=0 会把所有买单判成"一过就消失"。
+	if o.Side == SideBuy && buyGrace <= 0 {
+		return false, false, false
 	}
-	if parts[len(parts)-1] != day {
-		return "", false
+	if o.Side == SideSell && sellGrace <= 0 {
+		return false, false, false
 	}
-	// 战法键理论上可能含冒号（内置战法显示名不会），按"首=代码、末=日、中间全归战法"还原，
-	// 这样即使键形变化也不会把一笔买单错认成另一条信号。
-	code := parts[0]
-	strategy := strings.Join(parts[1:len(parts)-1], ":")
-	if code == "" || strategy == "" {
-		return "", false
+	// 方向必须与键空间一致：sell: 键挂在买单上说明键空间漂移了 ⇒ 不知道（绝不猜）
+	if known && (scope == SignalScopeBuy) != (o.Side == SideBuy) {
+		known = false
 	}
-	return code + "|" + strategy, true
+	grace := buyGrace
+	if known && scope == SignalScopeSell {
+		if sellGrace <= 0 {
+			return false, false, false // 卖侧开关关着：这一单不在射程，也不是"不知道"
+		}
+		grace = sellGrace
+	}
+	// 反转只对买单成立：卖单方向见 §1 I-3（多头信号绝不撤卖单）。
+	reversedNow := func() bool {
+		if !known || scope != SignalScopeBuy {
+			return false
+		}
+		at, ok := live.bearByCode[pureCodeOfKey(key)]
+		return ok && now.Sub(at) <= grace
+	}
+	var lastAt time.Time
+	var seen bool
+	if known {
+		lastAt, seen = live.lastAt[key]
+	}
+	switch {
+	case !known || !seen:
+		// 键从没被算过 = 不知道。但已经转向的票，买键不再产出是正常的：
+		// 那是"反转"，不是 Unknown 噪声（理由优先级也要它赢过 gone）。
+		if reversedNow() {
+			return true, false, false
+		}
+		return false, false, true
+	case reversedNow():
+		return true, false, false // 买键仍活，但本票反向读数新鲜 ⇒ 反转
+	case now.Sub(lastAt) > grace:
+		return false, true, false // 消失
+	}
+	return false, false, false // 活着
+}
+
+// pureCodeOfKey：key 形如 <ns>:<纯码>:...，第 2 段就是纯码（买入裸码、卖出纯码，两者同形）。
+func pureCodeOfKey(key string) string {
+	parts := strings.SplitN(key, ":", 3)
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[1]
 }
 
 // SweepOrders §R4-1 撤单闭环主入口（30s 节流，由引擎 5s 循环调用）：
@@ -1935,8 +1988,10 @@ func (c *Controller) SweepOrders(now time.Time) *SweepResult {
 	// "信号消失即撤"——那是运维关掉超时撤单、但仍希望挂单跟着信号走时唯一能表达的形状。
 	// 开关关着时这里一个字节都不变（与今天的早退完全同条件）。
 	signalGoneOn := cfg.SignalGoneCancelSec > 0
-	if staleSec < 0 && !closeSweep && !signalGoneOn {
-		return nil // 自动撤单已关闭、未到收盘清单时刻，且没有"信号消失即撤"这条腿
+	sellGoneOn := cfg.SellSignalGoneCancelSec > 0
+	signalWatchOn := signalGoneOn || sellGoneOn
+	if staleSec < 0 && !closeSweep && !signalWatchOn {
+		return nil // 自动撤单已关闭、未到收盘清单时刻，且没有信号监测这条腿
 	}
 
 	orders, err := c.store.RealOrdersForUser(c.userID)
@@ -1945,23 +2000,27 @@ func (c *Controller) SweepOrders(now time.Time) *SweepResult {
 		return nil
 	}
 	res := &SweepResult{CloseSweep: closeSweep}
-	// §SIGNAL-GONE（2026-11-05）：把"今天这一轮打分链还在不在跑、每条信号最后一次算出是什么时候"
-	// 读一次（整轮只读一次，不按单反复查库）。开关关着时连查库都不发生 ⇒ 与今天逐字节同形。
+	// §SIGNAL-WATCH（2026-12-16）：把"今天这一轮打分链还在不在跑、每条信号最后一次算出是什么时候"
+	// 读一次（整轮只读一次，不按单反复查库）。两把开关都关着时连查库都不发生 ⇒ 与今天逐字节同形。
 	live := signalGoneLiveness{}
-	grace := time.Duration(cfg.SignalGoneCancelSec) * time.Second
-	if signalGoneOn {
+	buyGrace := time.Duration(cfg.SignalGoneCancelSec) * time.Second
+	sellGrace := time.Duration(cfg.SellSignalGoneCancelSec) * time.Second
+	if signalWatchOn {
 		live = c.signalGoneLivenessFor(day)
-		if !live.loaded {
-			res.SignalGoneIdle = true // 查库失败：不知道，不撤
-		} else if live.freshest.IsZero() {
-			res.SignalGoneIdle = true // 今天零行：这是"没有读数"，不是"信号全消失"
-		} else if now.Sub(live.freshest) > grace {
-			res.SignalGoneIdle = true // 整链停摆超过宽限：撤单理由站不住，一条都不撤
-			log.Printf("[trading] §SIGNAL-GONE 未启用本轮：当日最新决策在 %s 前（宽限 %s），"+
-				"判为打分链停摆而非信号消失，本轮不因消失撤单", live.freshest.Format(time.RFC3339), grace)
+		maxGrace := buyGrace
+		if sellGrace > maxGrace {
+			maxGrace = sellGrace
+		}
+		if !live.loaded || live.freshest.IsZero() {
+			res.SignalGoneIdle = true // 查库失败 / 今天没有心跳：不是"全消失"，是"没有读数"
+		}
+		if maxGrace > 0 && !live.freshest.IsZero() && now.Sub(live.freshest) > maxGrace {
+			res.SignalGoneIdle = true // 心跳自己停了：整条腿闭嘴，交给 stale/sweep
+			log.Printf("[trading] §SIGNAL-WATCH 未启用本轮：当日心跳停在 %s 前（最宽宽限 %s），"+
+				"判为打分链停摆而非信号消失，本轮不因信号撤单", live.freshest.Format(time.RFC3339), maxGrace)
 		}
 	}
-	signalGoneActive := signalGoneOn && !res.SignalGoneIdle
+	signalWatchActive := signalWatchOn && !res.SignalGoneIdle
 	for _, o := range orders {
 		// §P1-7 超时撤单范围扩展到部成：已报/部成 均可能剩余未成交，需自动撤销。
 		// §CANCEL-STATE（2026-10-28）：「撤单中」不重复发撤单请求——它已经有一笔在途的撤单请求，
@@ -2008,43 +2067,44 @@ func (c *Controller) SweepOrders(now time.Time) *SweepResult {
 			}
 			continue
 		}
-		// §SIGNAL-GONE（2026-11-05）第二个撤单理由：这笔买单的信号不再被算出来了。
-		// 只加"触发条件"，不加第二条撤单路——下面仍是同一次 Cancel()、同一处留痕、同一个状态迁移，
-		// 因为两条撤单路对同一笔单赛跑才是 10-30 那类"撤了又报、报了又撤"的成因。
-		// 每一处都判"不知道就不动"：认不出键（不是 buy: 幂等形／当日没有这一行）记 Unknown 而不是 Skipped。
-		signalGone := false
-		if signalGoneActive && o.Side == SideBuy {
-			key, known := signalGoneBuyKey(o.SignalID, day)
-			// 查表必须是"取到才判"：map 里缺这个键时 lastAt[key] 返回**零值时刻**，
-			// 拿它去比 now.Sub(...) > grace 恒真 ⇒ 一笔从没被算过的信号会被当成"消失了"撤掉。
-			// 这正是本仓反复的 missing≠empty 形状，缺键一律归 Unknown（不知道，不动钱）。
-			var lastAt time.Time
-			seen := false
-			if known {
-				lastAt, seen = live.lastAt[key]
-			}
-			switch {
-			case !known || !seen:
-				res.SignalGoneUnknown++
-			case now.Sub(lastAt) > grace:
-				signalGone = true
+		// §SIGNAL-WATCH（2026-12-16）信号腿：反转（买单）/ 消失（买卖两侧）/ 未知三态。
+		// 逐单不再有 o.Side == SideBuy 外闸——方向由 verdict 自证（外闸会让卖单永远进不了这条腿）。
+		// 触发条件只是多一个，撤单仍然只走下面同一次 RequestCancel。
+		reversed, gone, unknown := false, false, false
+		if signalWatchActive {
+			reversed, gone, unknown = signalWatchVerdict(live, o, now, day, buyGrace, sellGrace)
+			if unknown {
+				if o.Side == SideSell {
+					res.SellSignalGoneUnknown++
+				} else {
+					res.SignalGoneUnknown++
+				}
 			}
 		}
 		staleHit := orderStale > 0 && age > orderStaleAfter
-		if !(staleHit || closeSweep || signalGone) {
+		if !(staleHit || closeSweep || gone || reversed) {
 			continue
 		}
 		// §TRADE-CARD（2026-11-05）：撤单理由在这里一次算定，后面**留痕、动作快照、提醒文案**
 		// 三处都吃同一个变量——三个触发条件在次日的含义完全不同（"到期了"要查 cancel_stale_sec、
 		// "信号消失了"要查打分链、"收盘清场"每天都发生），折成一句就把三条排障线索抹成一条。
-		// 优先级 signal_gone > close_sweep > sweep：一笔单同时满足多条时，报"最早成立的那个理由"
-		// 没有意义，报"系统本轮据以下单的理由"才有意义——信号刚消失是最新事实。
+		// 优先级 signal_reversed > signal_gone > close_sweep > sweep。
 		traceSource, traceReason := SweepSourceSweep, "例行超时撤单：挂单超过 cancel_stale_sec 未成交，撤单请求已发出，等待交易所确认"
 		switch {
-		case signalGone && !staleHit && !closeSweep:
+		case reversed && !staleHit && !closeSweep:
+			traceSource = SweepSourceSignalReversed
+			traceReason = fmt.Sprintf(
+				"买入信号反转即撤：该股本轮出现卖出方向活跃信号（%d 秒内），撤单请求已发出，等待交易所确认",
+				int(buyGrace.Seconds()))
+		case gone && !staleHit && !closeSweep:
 			traceSource = SweepSourceSignalGone
-			traceReason = fmt.Sprintf("信号消失即撤：该买入信号超过 %d 秒未再被算出，撤单请求已发出，等待交易所确认",
-				cfg.SignalGoneCancelSec)
+			if o.Side == SideBuy {
+				traceReason = fmt.Sprintf("信号消失即撤：该买入信号超过 %d 秒未再被算出，撤单请求已发出，等待交易所确认",
+					cfg.SignalGoneCancelSec)
+			} else {
+				traceReason = fmt.Sprintf("卖出判据已不成立：该卖出信号超过 %d 秒未再被算出，撤单请求已发出，等待交易所确认",
+					cfg.SellSignalGoneCancelSec)
+			}
 		case closeSweep && !staleHit:
 			traceSource = SweepSourceClose
 			traceReason = "收盘清单撤单请求已发出，等待交易所确认"
@@ -2062,8 +2122,14 @@ func (c *Controller) SweepOrders(now time.Time) *SweepResult {
 				o.OrderID, o.Code, o.Side, o.Qty, age.Round(time.Second))
 		case CancelRequested:
 			res.Cancelled++
-			if traceSource == SweepSourceSignalGone {
+			switch traceSource {
+			case SweepSourceSignalGone:
 				res.SignalGoneCancelled++
+				if o.Side == SideSell {
+					res.SellSignalGoneCancelled++
+				}
+			case SweepSourceSignalReversed:
+				res.SignalReversedCancelled++
 			}
 			metrics.OrdersCancelled() // §R4-9 撤单计数
 			log.Printf("[trading] 自动撤单请求已发出 %s %s %s qty=%d (滞留%s, 收盘清单=%v, 撤单来源=%s, 状态=撤单中)",
@@ -2073,8 +2139,15 @@ func (c *Controller) SweepOrders(now time.Time) *SweepResult {
 	if signalGoneOn {
 		// 三个读数一条不落全打：撤了几笔（SignalGoneCancelled）、几笔说不清（Unknown）、
 		// 整链是否停摆（Idle）。少了任何一项，"这条腿今天到底在不在工作"就只能靠猜。
+		// 保留旧行（历史日志对账锚点），新增 §SIGNAL-WATCH 行补卖侧/反转读数。
 		log.Printf("[trading] §SIGNAL-GONE 本轮宽限=%s 因消失撤单=%d 键未知=%d 读数不可用=%v",
-			grace, res.SignalGoneCancelled, res.SignalGoneUnknown, res.SignalGoneIdle)
+			buyGrace, res.SignalGoneCancelled-res.SellSignalGoneCancelled, res.SignalGoneUnknown, res.SignalGoneIdle)
+	}
+	if signalWatchOn {
+		log.Printf("[trading] §SIGNAL-WATCH 本轮买宽限=%s 卖宽限=%s 反转撤单=%d 消失撤单(买)=%d 消失撤单(卖)=%d 键未知(买)=%d 键未知(卖)=%d 读数不可用=%v",
+			buyGrace, sellGrace, res.SignalReversedCancelled,
+			res.SignalGoneCancelled-res.SellSignalGoneCancelled, res.SellSignalGoneCancelled,
+			res.SignalGoneUnknown, res.SellSignalGoneUnknown, res.SignalGoneIdle)
 	}
 	if windowBlocked {
 		// 窗口内不发撤单请求，但整轮节流/占位降级等仍照常；留痕让运维能看到"这段时间没撤单"。

@@ -1019,6 +1019,10 @@ type QMTConfig struct {
 	// cancelled because its signal stopped being recomputed -- seconds, not round counts, because
 	// the round length is itself a tunable knob.
 	SignalGoneCancelSec int `json:"signal_gone_cancel_sec"`
+	// SellSignalGoneCancelSec §SIGNAL-WATCH（2026-12-16）：卖出挂单的"信号消失即撤"宽限秒数。
+	// 0＝关（＝今天的行为，卖单不因信号消失被撤）；>0＝该卖出委托的判据超过 N 秒未再被算出即撤。
+	// 反转口径见 §1 I-3：卖单方向绝不因多头信号撤（判据线回穿 ⇒ 不再产出 ⇒ 走消失这条腿）。
+	SellSignalGoneCancelSec int `json:"sell_signal_gone_cancel_sec"`
 	// VWAPRepricePct §BUY-REPRICE（2026-11-05，owner 令「根据 VWAP 动态更新买入价格，
 	// 信号消失后就撤下来」）：买入挂单的限价相对**市场 VWAP** 偏离超过该百分比时，撤掉这一笔，
 	// 让买入信号按新价重挂。0＝关（＝今天的行为，一笔都不因改价被撤）。

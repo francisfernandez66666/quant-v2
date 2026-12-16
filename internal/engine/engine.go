@@ -2793,6 +2793,10 @@ func (e *Engine) persistDynBuyDecision(sig combat_agent.Signal, d *dynBuyReadout
 			if _, perr := st.PruneSignalDecisions(cutoff.AddDate(0, 0, -45).Format("20060102")); perr != nil {
 				log.Printf("[qmt] §DECISION-TODAY 保留期清理失败（下次日切再试）：%v", perr)
 			}
+			// §SIGNAL-WATCH（2026-12-16）：活性表同 45 天保留期，挂在同一个日切钩子（不新开定时器）。
+			if _, perr := st.PruneSignalLive(cutoff.AddDate(0, 0, -45).Format("20060102")); perr != nil {
+				log.Printf("[qmt] §SIGNAL-WATCH 活性表保留期清理失败（下次日切再试）：%v", perr)
+			}
 		}
 	})
 }
