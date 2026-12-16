@@ -396,7 +396,10 @@ CRIT_PREFIXES = ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE",
                  "HOTRELOAD_PARAMS_DIFF",
                  # 同一批的保留策略读数（keep/versions/pruned/freed_bytes）：快照目录涨到多大
                  # 只有这一行说得出口，不进这里就永远看不见（实测单份 ~20MB，不是"可忽略"）。
-                 "HOTRELOAD_PARAMS_SNAPSHOT")
+                 "HOTRELOAD_PARAMS_SNAPSHOT",
+                 # §WL-SELFCHECK（2026-12-16）：产物白名单自检读数打在中段，不进这里会被
+                 # tail-8 截掉，journal 验收（§8 ④）读不到 n/db/sha。
+                 "HOTRELOAD_WL_SELFCHECK")
 CRIT_PER_PREFIX = 3
 
 

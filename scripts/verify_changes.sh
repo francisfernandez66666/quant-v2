@@ -41063,6 +41063,11 @@ fan, i_mis = idx("scripts/carrier_bake_fanout_gz.py", "FANOUT_WL_MISMATCH")
 assert "want_set" in fan and "extra" in fan, "fanout 白名单断言应只判 extra，不做整表等比"
 assert "extra = [x for x in got_wl if x not in want_set]" in fan, "fanout 判据必须是 stage ⊄ auth 的 extra 差集"
 assert "got_wl == " not in fan and "set(got_wl) == " not in fan, "fanout 白名单断言做成了整表等比（少条目合法，停用项会被滤掉）"
+# §WL-SELFCHECK 自检读数打在中段，必须进 CRIT_PREFIXES 才会越过 tail-8 进 journal（§8 ④ 验收）。
+_crit = fan[fan.index("CRIT_PREFIXES = ("):]
+_crit = _crit[:_crit.index(")")]
+assert '"HOTRELOAD_WL_SELFCHECK"' in _crit, \
+    "HOTRELOAD_WL_SELFCHECK 未进 CRIT_PREFIXES（会被 tail-8 截掉，journal 验收读不到）"
 # 针必须带 4 空格缩进：裸 "persist_account_state(uid, work)" 会先命中 `def persist_account_state(uid, work):`
 # （:259 的定义），位置比较立刻变成"断言在定义之后"⇒ 恒假红。
 _, i_persist = idx("scripts/carrier_bake_fanout_gz.py", "\n    persist_account_state(uid, work)")
