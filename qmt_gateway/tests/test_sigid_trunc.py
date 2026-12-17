@@ -28,6 +28,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -38,6 +39,12 @@ from gateway import Gateway  # noqa: E402
 # 本仓真实形态的 signal_id：25 字符，截到 24 恰好削掉日期末位
 FULL_SID = "buy:603468:fac_1:20260922"
 WIRE_SID = FULL_SID[:24]
+CN_TZ = timezone(timedelta(hours=8))
+
+
+def _today_cn():
+    """固定 UTC+8 的北京日期，避免 TZ=UTC 主机跨日时把测试夹具日期对错。"""
+    return datetime.datetime.now(CN_TZ).strftime("%Y-%m-%d")
 
 
 class TestWireRef(unittest.TestCase):
@@ -127,7 +134,7 @@ class TestStorePrefixLookup(unittest.TestCase):
                            "account": "M", "db": self.path, "report_url": "",
                            "report_token": "", "user_id": ""})
         self.store = self.gw.store
-        self.today = datetime.date.today().strftime("%Y-%m-%d")
+        self.today = _today_cn()
 
     def tearDown(self):
         try:
@@ -214,7 +221,7 @@ class TestGatewayRepairsAndVouches(unittest.TestCase):
 
     def test_truncated_report_is_repaired_and_moves_book(self):
         gw, pushed = self._new_gw()
-        today = datetime.date.today().strftime("%Y-%m-%d")
+        today = _today_cn()
         # 底仓：已证买入（走 seq 精确归因，与本批无关，只为建仓）
         seq0 = gw.store.dispatch_enqueue_order(
             {"signal_id": "TR-BUY", "code": "603468.SH", "side": "买入",
@@ -254,7 +261,7 @@ class TestGatewayRepairsAndVouches(unittest.TestCase):
     def test_ambiguous_prefix_stays_unverified(self):
         """歧义不猜：还原不了就照 §SIDE-AUTH-2 走待核对，且账本保留柜台原始编号（不改写）。"""
         gw, pushed = self._new_gw()
-        today = datetime.date.today().strftime("%Y-%m-%d")
+        today = _today_cn()
         d0 = "buy:603468:fac_1:" + today.replace("-", "")
         d1 = "buy:603468:fac_1:" + today.replace("-", "") + "x"  # 同前 24 位，尾字符不同
         self.assertEqual(d0[:24], d1[:24])

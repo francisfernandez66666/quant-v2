@@ -324,6 +324,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    "signal_pool": [], "precalc": {}, "sector_map": {}, "buy_codes": [],
                    "t_bake": self._t_bake_digest(),
                    "tp_plan": self.mod.tp_plan_digest({}),
+                   # §LEGACY-POSITION-TRANSITION：载荷新增老仓绑定列表（夹具固定空表）。
+                   "legacy_position_codes": [],
                    "flow_snapshot": self.mod.flow_snapshot_digest({}),
                    "side_policy": self.mod.side_policy_digest(merged), "side_policy_enabled": True,
                    # §SECTOR-FACTOR：象限整表指纹（本夹具为空的 states）+ 开关/幅度生效值。
@@ -350,6 +352,9 @@ class HotReloadSidePolicyTest(unittest.TestCase):
             # §SECTOR-FACTOR：夹具里象限表为空（等价于当日 precalc/库补都没读数）。
             "bake_sector_trend": mock.Mock(return_value=("", {})),
             "static_base_digest": mock.Mock(return_value="base"), "extract_buy_codes": mock.Mock(return_value=[]),
+            # §LEGACY-POSITION-TRANSITION：早退夹具固定空绑定表，避免读写
+            # 本机生产状态文件；载荷里的 legacy_position_codes 同步为空。
+            "update_legacy_bindings": mock.Mock(return_value=[]),
             "apply_static_params_base": mock.Mock(side_effect=RuntimeError("bake reached")),
         }
         for name, value in patches.items():

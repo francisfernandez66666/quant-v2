@@ -75,6 +75,16 @@ const (
 	carrierSellConfirmWindowMinTrail    = 30.0
 	carrierSellConfirmWindowCapMin      = 30.0
 
+	// TP-RISK-20261217: closing-budget reserve (minutes) for the sell observation
+	// window. 0 = off (legacy). Within this many minutes of the containing
+	// session_windows end the window is compressed to the remaining budget and
+	// fires immediately once inside the reserve (prevents pending sells from
+	// dying at the session gate).
+	// 中文说明：卖出观察窗的收盘保留分钟数。0 = 关闭（沿用旧行为）。
+	// 距当前交易时段结束不足该分钟数时，确认窗自动压缩到剩余预算，进入保留窗即放行，
+	// 避免已触发的卖单拖到时段闸门（14:52 等）被整轮拒掉。
+	carrierSellConfirmCloseReserveMin = 5.0
+
 	// §SELL-EXIT-20261208：保护性腿"触发即成交"报价模式。hit 分支跳过成本地板，
 	// 否则跌破成本后挂单仍被抬到成本之上（2026-12-08 皇台酒业实证）。
 	carrierTPSellPriceModeHit = "hit"
@@ -192,6 +202,16 @@ const (
 	// 裁决 9 + owner 2026-11-24 追加：龙头今日封过板、开板这么久仍不回封就清仓。
 	// **不要求已过 30%**——「龙头很可能买入的时候已经是龙尾巴了，买入第二天可能就断板」。
 	carrierTPDragonOpenNoResealSec = 900.0
+
+	// TP-RISK-20261217: profit protection constraints (Stage 0 half-sale and the
+	// Stage 1 hard profit floor). All values are percentages/points as named;
+	// 0 disables the individual term. Master switch false restores legacy.
+	// 中文说明：浮盈保护约束（Stage 0 卖半附加触发 + Stage 1 保盈锁利地板）。
+	// 数值单位按命名：百分比/百分点；单个项置 0 即关闭该项；总闸 false 完全回旧档。
+	carrierTPProfitProtectEnabled  = true
+	carrierTPProfitGivebackFracPct = 35.0
+	carrierTPProfitGivebackCapPP   = 3.0
+	carrierTPProfitLockPP          = 1.5
 )
 
 // §HUANGTAI-TP-AUDIT-20261207（owner 裁决 #1/#2/#5）：Stage-0 止盈的成本闸与卖单限价。
@@ -222,6 +242,42 @@ const (
 	carrierTPRequoteCode = "TPR"
 )
 
+// STOP-LOSS-RISK-ADAPTIVE 2026-12-17：止损自适应缓冲 / 压力否决 / probe guard / 回补闸。
+// 所有键由 internal/config/carrier_knobs.go 统一定义默认值，经 derive 链烘入载体；
+// Python 规则层零裸数字，阈值只从 PARAMS 读取。
+const (
+	// 止损自适应总开关；false = 完整旧行为（直接返回 _shifted_lines 原值，不做 probe 抑制）。
+	carrierStopLossAdaptiveEnabled = true
+	// 波动率缓冲倍率：buffer_pp = mult * vol_pct（百分点/倍）；<=0 表示缓冲为 0。
+	carrierStopLossAdaptiveAtrMult = 0.5
+	// ATR 计算使用 bars_closed 末尾多少根日 K；<=0 跳过 ATR，走当日振幅兜底。
+	carrierStopLossAdaptiveAtrBars = 5
+	// 缓冲绝对上限（百分点），最多外移 1.5pp；<=0 表示不放宽。
+	carrierStopLossAdaptiveCapPP = 1.5
+	// 压力信号 quorum：已知信号数 < 该值不放宽；命中数 >= 该值取消放宽与 probe guard。
+	carrierStopLossStressMinSignals = 2
+	// 量能压力阈值：volume_ratio >= 该值且当日跌幅 <= day_pct 记命中。
+	carrierStopLossStressVolRatio = 2.0
+	// 当日跌幅压力阈值（相对 prev_close 的百分比，负数为跌）。
+	carrierStopLossStressDayPct = -1.0
+	// 主力资金压力阈值（百分比；优先 flow_today_pct，缺失回退 flow_cap_today_pct）。
+	carrierStopLossStressFlowPct = -1.0
+	// 相对 VWAP 乖离压力阈值（vwap_dev <= 该值记命中）。
+	carrierStopLossStressVwapPct = -1.0
+	// 结构 probe guard 子开关；false 表示不做规则层清仓抑制。
+	carrierStopLossProbeGuardEnabled = true
+	// 相对当日低点回升幅度阈值（百分比），达到即判"下探回升"。
+	carrierStopLossProbeReboundPct = 1.0
+	// 早盘窗口内允许抑制清仓的超出清仓线深度上限（百分点）；跌深于此仍放行。
+	carrierStopLossProbeOpenExtraPP = 1.0
+	// 止损/减仓成交（含当日已发单）后当日禁止 new/add 回补；false = 旧行为。
+	carrierStopLossRebuyBlock = true
+)
+
+// 早盘插针保护窗口（半开区间 [start,end)，HH:MM，复用 rule_window_hit）。
+// 空列表表示关闭早盘 probe 条件。使用 [][]string 形态，访问器返回拷贝防止改坏真源。
+var carrierStopLossProbeOpenWindows = [][]string{{"09:30", "09:45"}}
+
 // CarrierTPCostGateEnabled 返回 Stage-0 止盈成本闸总闸。
 // English: master switch for the take-profit cost gate.
 func CarrierTPCostGateEnabled() bool { return carrierTPCostGateEnabled }
@@ -245,6 +301,69 @@ func CarrierTPOrderTimeoutSec() float64 { return carrierTPOrderTimeoutSec }
 // CarrierTPRequoteCode 返回止盈重挂短码前缀。
 // English: short-code prefix used for take-profit re-quotes.
 func CarrierTPRequoteCode() string { return carrierTPRequoteCode }
+
+// CarrierTPProfitProtectEnabled 返回浮盈保护总闸（回吐预算 + 锁利地板）。
+// 中文：false 时两条止盈腿完全回到旧 4%/7% 与 tp_giveback_pp 行为。
+func CarrierTPProfitProtectEnabled() bool { return carrierTPProfitProtectEnabled }
+
+// CarrierTPProfitGivebackFracPct 返回浮盈回吐预算的比例项（百分比，35.0 = 35%）。
+func CarrierTPProfitGivebackFracPct() float64 { return carrierTPProfitGivebackFracPct }
+
+// CarrierTPProfitGivebackCapPP 返回浮盈回吐预算的绝对上限（百分点）。
+func CarrierTPProfitGivebackCapPP() float64 { return carrierTPProfitGivebackCapPP }
+
+// CarrierTPProfitLockPP 返回保盈锁利地板（百分点，0 = 关闭锁利线）。
+func CarrierTPProfitLockPP() float64 { return carrierTPProfitLockPP }
+
+// CarrierStopLossAdaptiveEnabled 返回止损自适应总开关。
+func CarrierStopLossAdaptiveEnabled() bool { return carrierStopLossAdaptiveEnabled }
+
+// CarrierStopLossAdaptiveAtrMult 返回波动率缓冲倍率（百分点/倍）。
+func CarrierStopLossAdaptiveAtrMult() float64 { return carrierStopLossAdaptiveAtrMult }
+
+// CarrierStopLossAdaptiveAtrBars 返回 ATR 计算窗口的日 K 根数。
+func CarrierStopLossAdaptiveAtrBars() int { return carrierStopLossAdaptiveAtrBars }
+
+// CarrierStopLossAdaptiveCapPP 返回缓冲绝对上限（百分点）。
+func CarrierStopLossAdaptiveCapPP() float64 { return carrierStopLossAdaptiveCapPP }
+
+// CarrierStopLossStressMinSignals 返回压力信号 quorum 阈值。
+func CarrierStopLossStressMinSignals() int { return carrierStopLossStressMinSignals }
+
+// CarrierStopLossStressVolRatio 返回量能压力阈值。
+func CarrierStopLossStressVolRatio() float64 { return carrierStopLossStressVolRatio }
+
+// CarrierStopLossStressDayPct 返回当日跌幅压力阈值（百分比）。
+func CarrierStopLossStressDayPct() float64 { return carrierStopLossStressDayPct }
+
+// CarrierStopLossStressFlowPct 返回主力资金压力阈值（百分比）。
+func CarrierStopLossStressFlowPct() float64 { return carrierStopLossStressFlowPct }
+
+// CarrierStopLossStressVwapPct 返回 VWAP 乖离压力阈值（百分比）。
+func CarrierStopLossStressVwapPct() float64 { return carrierStopLossStressVwapPct }
+
+// CarrierStopLossProbeGuardEnabled 返回结构 probe guard 子开关。
+func CarrierStopLossProbeGuardEnabled() bool { return carrierStopLossProbeGuardEnabled }
+
+// CarrierStopLossProbeReboundPct 返回相对当日低点回升幅度阈值（百分比）。
+func CarrierStopLossProbeReboundPct() float64 { return carrierStopLossProbeReboundPct }
+
+// CarrierStopLossProbeOpenWindows 返回早盘 probe 保护窗口的拷贝（防调用方改坏真源）。
+func CarrierStopLossProbeOpenWindows() [][]string {
+	out := make([][]string, 0, len(carrierStopLossProbeOpenWindows))
+	for _, window := range carrierStopLossProbeOpenWindows {
+		row := make([]string, len(window))
+		copy(row, window)
+		out = append(out, row)
+	}
+	return out
+}
+
+// CarrierStopLossProbeOpenExtraPP 返回早盘窗口超额崩跌阈值（百分点）。
+func CarrierStopLossProbeOpenExtraPP() float64 { return carrierStopLossProbeOpenExtraPP }
+
+// CarrierStopLossRebuyBlock 返回止损后当日禁止回补的开关。
+func CarrierStopLossRebuyBlock() bool { return carrierStopLossRebuyBlock }
 
 // CarrierTPLadderEnabled 返回止盈阶梯总闸（异常止血用）。
 // English: master switch for the two-stage take-profit ladder.
@@ -782,6 +901,9 @@ func CarrierSellConfirmWindowMinTrail() float64 { return carrierSellConfirmWindo
 // CarrierSellConfirmWindowCapMin 抗插针硬上限（分钟）：首次命中起最多等这么久，期间不论反弹都放行。
 // English: hard anti-spike cap (minutes) on the sell observation window.
 func CarrierSellConfirmWindowCapMin() float64 { return carrierSellConfirmWindowCapMin }
+
+// CarrierSellConfirmCloseReserveMin 收盘确认窗时间预算的保留分钟数（0 = 关闭）。
+func CarrierSellConfirmCloseReserveMin() float64 { return carrierSellConfirmCloseReserveMin }
 
 // CarrierTPSellPriceModeHit 保护腿"对手价"模式的字面量（导出给烘参，判定用字面量比较）。
 func CarrierTPSellPriceModeHit() string { return carrierTPSellPriceModeHit }

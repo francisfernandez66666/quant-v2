@@ -163,6 +163,18 @@ class TestRuleLayerHasNoBareNumbers(unittest.TestCase):
             "tp_dragon_open_no_reseal_sec", "tp_rebuy_block",
             # 2026-11-27：反弹闸阈值必须烘进 PARAMS，否则观察窗只剩轮数+秒数。
             "sell_confirm_rebound_pct",
+            # TP-RISK-20261217：Stage-0 回吐预算 / 锁利线（老仓列表是运行态可选键，不在此锁）。
+            "tp_profit_protect_enabled", "tp_profit_giveback_frac_pct",
+            "tp_profit_giveback_cap_pp", "tp_profit_lock_pp",
+            # STOP-LOSS-RISK-ADAPTIVE 2026-12-17：自适应缓冲 / 压力否决 / probe guard
+            # （stop_loss_rebuy_block 只由策略层读；legacy_position_codes 为运行态可选键）。
+            "stop_loss_adaptive_enabled", "stop_loss_adaptive_atr_mult",
+            "stop_loss_adaptive_atr_bars", "stop_loss_adaptive_cap_pp",
+            "stop_loss_stress_min_signals", "stop_loss_stress_vol_ratio",
+            "stop_loss_stress_day_pct", "stop_loss_stress_flow_pct",
+            "stop_loss_stress_vwap_pct", "stop_loss_probe_guard_enabled",
+            "stop_loss_probe_rebound_pct", "stop_loss_probe_open_windows",
+            "stop_loss_probe_open_extra_pp",
             "t_bse_board_prefixes", "t_wide_board_prefixes",
         ]
         for key in needed:

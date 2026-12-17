@@ -41975,5 +41975,678 @@ PY
 echo "ok - §358 §DRAGON-UPSTOP-FIX 锁通过（龙头识别归一 / ST 板宽同档 / 当日权威板价 / pregen 当日过滤 / 限价钳制 / 负锁，累计判定点 ${CNT358}）"
 echo ""
 
+
+# ============================================================================
+# §359 §TP-RISK-CONSTRAINTS（2026-12-17 浮盈回吐上限 / 保盈锁利线 / 收盘确认窗时间预算）
+# ============================================================================
+echo "==> 359 §TP-RISK-CONSTRAINTS（回吐上限 / 锁利线 / 收盘确认窗预算）"
+B359_FAILED=0
+fail359() {
+	echo "  FAIL §359: $*"
+	B359_FAILED=1
+}
+CNT359=0
+
+# ① Go 真源常量与访问器（§359 ①）
+CNT359=$((CNT359 + 1))
+python3 - <<'PY' || fail359 "Go 真源缺 §359 常量/访问器或 tp_peak_arm_pct 锚丢失（§359 ①）"
+import re
+
+src = open("internal/config/carrier_knobs.go", encoding="utf-8").read()
+for name, val in (("carrierSellConfirmCloseReserveMin", r"5\.0"),
+                  ("carrierTPProfitProtectEnabled", r"true"),
+                  ("carrierTPProfitGivebackFracPct", r"35\.0"),
+                  ("carrierTPProfitGivebackCapPP", r"3\.0"),
+                  ("carrierTPProfitLockPP", r"1\.5"),
+                  ("carrierTPPeakArmPct", r"3\.0")):
+    assert re.search(r"\b%s\s*=\s*%s\b" % (name, val), src), "缺常量 " + name
+for fn, const, typ in (
+        ("CarrierSellConfirmCloseReserveMin", "carrierSellConfirmCloseReserveMin", "float64"),
+        ("CarrierTPProfitProtectEnabled", "carrierTPProfitProtectEnabled", "bool"),
+        ("CarrierTPProfitGivebackFracPct", "carrierTPProfitGivebackFracPct", "float64"),
+        ("CarrierTPProfitGivebackCapPP", "carrierTPProfitGivebackCapPP", "float64"),
+        ("CarrierTPProfitLockPP", "carrierTPProfitLockPP", "float64")):
+    pat = r"func %s\(\) %s\s*\{\s*return %s\s*\}" % (fn, typ, const)
+    assert re.search(pat, src), "访问器缺/错 " + fn
+PY
+
+# ② derive 导出映射 + baked PARAMS 同源 + derive --check 读数（§359 ②）
+CNT359=$((CNT359 + 1))
+python3 - <<'PY' || fail359 "derive 映射或 baked PARAMS 缺 §359 五键（§359 ②）"
+import ast
+import re
+
+keys = ("sell_confirm_close_reserve_min", "tp_profit_protect_enabled",
+        "tp_profit_giveback_frac_pct", "tp_profit_giveback_cap_pp",
+        "tp_profit_lock_pp")
+cmd_src = open("cmd/derive_carrier_params/main.go", encoding="utf-8").read()
+m = re.search(r"func collectCarrierShape\(c \*collector\) \{.*?\n\}\n", cmd_src, re.S)
+assert m, "缺 collectCarrierShape"
+for key in keys:
+    assert re.search(r'c\.put\("%s",' % key, m.group(0)), "collectCarrierShape 缺 " + key
+derive_src = open("scripts/derive_carrier_params.py", encoding="utf-8").read()
+for key in keys:
+    assert '("%s", ("%s",), None)' % (key, key) in derive_src, "MAPPING 缺 " + key
+lex_src = open("qmt_gateway/local_executor.py", encoding="utf-8").read()
+assert "PARAMS_DEFAULT" not in lex_src, "baked PARAMS 名字回潮为 PARAMS_DEFAULT"
+m2 = re.search(r"PARAMS = (\{.*?\n\})\n# ==== BAKED PARAMS END ====", lex_src, re.S)
+assert m2, "缺 baked PARAMS 块"
+baked = ast.literal_eval(m2.group(1))
+for key in keys:
+    assert key in baked, "baked PARAMS 缺 " + key
+PY
+if ! DERIVE359_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1); then
+	fail359 "derive_carrier_params.py --check 非零退出（§359 ②）：$(printf '%s' "$DERIVE359_OUT" | tail -3 | tr '\n' ' ')"
+fi
+grep_q 'DERIVE_RESULT=OK' DERIVE359_OUT F || fail359 "derive --check 缺 DERIVE_RESULT=OK（§359 ②）"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE359_OUT F || fail359 "derive --check CHANGED_TOTAL 非 0（§359 ②）"
+grep_q 'DERIVE_UNHOUSED=0 none' DERIVE359_OUT F || fail359 "derive --check UNHOUSED 非 0 none（§359 ②）"
+grep_q 'DERIVE_DEFAULTS_TABLE_CHECKED=0' DERIVE359_OUT F || fail359 "derive --check DEFAULTS_TABLE_CHECKED 非 0（§359 ②）"
+grep_q 'DERIVE_NOT_IN_FILE=0' DERIVE359_OUT F || fail359 "derive --check NOT_IN_FILE 非 0（§359 ②）"
+grep_q 'DERIVE_SUMMARY.*orphan=0' DERIVE359_OUT || fail359 "derive --check SUMMARY 缺 orphan=0（§359 ②）"
+if grep_q 'DERIVE_KNOBS_SHORT' DERIVE359_OUT F; then
+	fail359 "derive --check 出现 DERIVE_KNOBS_SHORT（§359 ②）"
+fi
+
+# ③ 参数文件落盘值与规则层/策略层 helper 锚（§359 ③）
+CNT359=$((CNT359 + 1))
+python3 - <<'PY' || fail359 "§359 参数值或规则层/策略层 helper 锚缺失（§359 ③）"
+import json
+import re
+
+params = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+assert params.get("tp_profit_protect_enabled") is True, "tp_profit_protect_enabled 非 true"
+for key, want in (("tp_profit_giveback_frac_pct", 35.0),
+                  ("tp_profit_giveback_cap_pp", 3.0),
+                  ("tp_profit_lock_pp", 1.5),
+                  ("sell_confirm_close_reserve_min", 5.0)):
+    val = params.get(key)
+    assert isinstance(val, (int, float)) and not isinstance(val, bool), key + " 类型错"
+    assert abs(float(val) - want) < 1e-9, key + " 值错"
+    assert key in params, key + " 缺"
+assert isinstance(params.get("session_windows"), list) and params["session_windows"], \
+    "session_windows 缺失/空"
+lex_src = open("qmt_gateway/local_executor.py", encoding="utf-8").read()
+m = re.search(r"def _tp_profit_protect_line\(params, ctx, cost, peak_pnl, pnl_now\):.*?\n\n\ndef rule_take_profit\(",
+              lex_src, re.S)
+assert m, "缺 _tp_profit_protect_line"
+body = m.group(0)
+for key in ("tp_profit_protect_enabled", "tp_profit_giveback_frac_pct",
+            "tp_profit_giveback_cap_pp", "tp_profit_lock_pp"):
+    assert 'params["%s"]' % key in body, "_tp_profit_protect_line 未读取 " + key
+m2 = re.search(r"def rule_take_profit\(params, ctx\):.*?\n\n\ndef rule_take_profit_clear\(",
+               lex_src, re.S)
+assert m2 and "_tp_profit_protect_line(" in m2.group(0), "rule_take_profit 未调用保护 helper"
+m3 = re.search(r"def rule_take_profit_clear\(params, ctx\):.*?(?=\n\ndef |\Z)",
+               lex_src, re.S)
+assert m3, "缺 rule_take_profit_clear"
+clear_body = m3.group(0)
+for token in ('params["tp_profit_protect_enabled"]', 'params["tp_profit_lock_pp"]'):
+    assert token in clear_body, "rule_take_profit_clear 缺 " + token
+strat_src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+for token in ('PARAMS.get("sell_confirm_close_reserve_min")', "_sell_window_remaining_sec("):
+    assert token in strat_src, "策略层缺 " + token
+PY
+
+# ④ 观察窗兼容锁（§359 ④）
+CNT359=$((CNT359 + 1))
+python3 - <<'PY' || fail359 "观察窗六参/函数体锚/首轮 close_forced/老仓不豁免失效（§359 ④）"
+import re
+
+strat_src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+sig = "def _confirm_sell(day, symbol, kind, now, last, rebound=True):"
+assert sig in strat_src, "缺六参签名"
+assert strat_src.index("def _sell_window_remaining_sec(") < strat_src.index(sig), \
+    "_sell_window_remaining_sec 必须在 _confirm_sell 之前"
+assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5, "调用数不是 5"
+assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1, \
+    "rebound=False 调用不是 1"
+m = re.search(r"def _confirm_sell\(day, symbol, kind, now, last, rebound=True\):.*?\n\n\ndef _sell_pending_reason\(",
+              strat_src, re.S)
+assert m, "缺 _confirm_sell 函数体切片"
+body = m.group(0)
+for token in ('entry["low"] = low', 'entry["why"] = "rebound"', 'float(reb) > 0',
+              ('close_forced', "新增收盘预算变量缺失"),
+              ('_sell_window_remaining_sec(', "缺剩余秒 helper 调用"),
+              ('if capped or close_forced:', "缺 capped/close_forced 放行分支"),
+              ('if close_forced:', "缺首轮 close_forced 立即放行分支")):
+    if isinstance(token, tuple):
+        assert token[0] in body, token[1]
+    else:
+        assert token in body, token
+assert body.count('entry["low"] = low') == 1, "entry low 写点不止一处"
+assert body.count('entry["why"] = "rebound"') == 1, "entry rebound 写点不止一处"
+assert body.count('float(reb) > 0') == 1, "float(reb) > 0 锚不止一处"
+assert "_legacy_position" not in body, "收盘预算不得对老仓豁免"
+for token in ("def _trade_session_ok(moment=None):", "outside_trading_session", "session_windows_missing"):
+    assert token in strat_src, "时段闸锚缺失 " + token
+PY
+
+# ⑤ 行为腿（§359 ⑤）
+CNT359=$((CNT359 + 1))
+python3 -m pytest qmt_gateway/tests/test_tp_risk_constraints_20261217.py -q >/dev/null 2>&1 \
+	|| fail359 "test_tp_risk_constraints_20261217.py 行为腿红（§359 ⑤）"
+
+# ⑥ 既有回归腿（§359 ⑥）
+CNT359=$((CNT359 + 1))
+python3 -m pytest qmt_gateway/tests/test_tp_ladder_20261124.py qmt_gateway/tests/test_tp_cost_gate_20261207.py \
+	qmt_gateway/tests/test_tp_limit_price_20261207.py qmt_gateway/tests/test_sell_line_shift_20261201.py \
+	qmt_gateway/tests/test_sell_exit_20261208.py qmt_gateway/tests/test_sell_confirm_rebound_20261127.py \
+	qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py qmt_gateway/tests/test_local_executor.py \
+	qmt_gateway/tests/test_derive_carrier_params.py qmt_gateway/tests/test_hotreload_tp_plan.py \
+	qmt_gateway/tests/test_hotreload_static_params.py -q >/dev/null 2>&1 \
+	|| fail359 "既有回归腿红（§359 ⑥）"
+
+# ⑦ 本段不写 go test（§359 ⑦；Go 编译与测试由 §360 ⑧ 成对命令与全量门禁覆盖）
+
+# ⑧ 文档锚点与自指（§359 ⑧）
+CNT359=$((CNT359 + 1))
+python3 - <<'PY' || fail359 "文档锚点缺失（§359 ⑧）"
+agents_src = open("AGENTS.md", encoding="utf-8").read()
+for token in ("§TP-RISK-CONSTRAINTS", "sell_confirm_close_reserve_min",
+              "tp_profit_giveback_cap_pp", "max_order_amount", "§ADAPTIVE-THROTTLE"):
+    assert token in agents_src, "AGENTS.md 缺锚点 " + token
+progress_src = open("docs/PROGRESS.md", encoding="utf-8").read()
+assert "TP-RISK-CONSTRAINTS" in progress_src, "PROGRESS 缺 TP-RISK-CONSTRAINTS"
+plan_src = open("docs/PLAN_TP_RISK_CONSTRAINTS_20261217.md", encoding="utf-8").read()
+for token in ("## 6. 门禁新增 §359", "301600", "sell_confirm_close_reserve_min"):
+    assert token in plan_src, "方案文档缺 " + token
+PY
+
+# ⑨ 收口（§359 ⑨）
+[ "${B359_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §359 §TP-RISK-CONSTRAINTS 锁通过（回吐上限 / 锁利线 / 收盘确认窗预算，累计判定点 ${CNT359}）"
+echo ""
+
+# ============================================================================
+# §360 §STOP-LOSS-RISK-ADAPTIVE（2026-12-17 止损自适应缓冲 / 压力否决 / probe guard / 回补闸）
+# ============================================================================
+echo "==> 360 §STOP-LOSS-RISK-ADAPTIVE（止损自适应 / 压力否决 / probe guard / 回补闸）"
+B360_FAILED=0
+fail360() {
+	echo "  FAIL §360: $*"
+	B360_FAILED=1
+}
+CNT360=0
+
+# ① Go 真源 14 键 + 访问器 + 默认值 + 负锁（§360 ①）
+CNT360=$((CNT360 + 1))
+python3 - <<'PY' || fail360 "Go 真源缺 §360 14 键/访问器/默认值或止损线比率双源回潮（§360 ①）"
+import re
+
+src = open("internal/config/carrier_knobs.go", encoding="utf-8").read()
+consts = (("carrierStopLossAdaptiveEnabled", r"true"),
+          ("carrierStopLossAdaptiveAtrMult", r"0\.5"),
+          ("carrierStopLossAdaptiveAtrBars", r"5"),
+          ("carrierStopLossAdaptiveCapPP", r"1\.5"),
+          ("carrierStopLossStressMinSignals", r"2"),
+          ("carrierStopLossStressVolRatio", r"2\.0"),
+          ("carrierStopLossStressDayPct", r"-1\.0"),
+          ("carrierStopLossStressFlowPct", r"-1\.0"),
+          ("carrierStopLossStressVwapPct", r"-1\.0"),
+          ("carrierStopLossProbeGuardEnabled", r"true"),
+          ("carrierStopLossProbeReboundPct", r"1\.0"),
+          ("carrierStopLossProbeOpenExtraPP", r"1\.0"),
+          ("carrierStopLossRebuyBlock", r"true"))
+for name, val in consts:
+    assert re.search(r"\b%s\s*=\s*%s\b" % (name, val), src), "缺常量/默认错 " + name
+assert re.search(r'var carrierStopLossProbeOpenWindows = \[\]\[\]string\{\{"09:30", "09:45"\}\}', src), \
+    "早盘窗口真源不是 [[09:30,09:45]]"
+for fn, const, typ in (
+        ("CarrierStopLossAdaptiveEnabled", "carrierStopLossAdaptiveEnabled", "bool"),
+        ("CarrierStopLossAdaptiveAtrMult", "carrierStopLossAdaptiveAtrMult", "float64"),
+        ("CarrierStopLossAdaptiveAtrBars", "carrierStopLossAdaptiveAtrBars", "int"),
+        ("CarrierStopLossAdaptiveCapPP", "carrierStopLossAdaptiveCapPP", "float64"),
+        ("CarrierStopLossStressMinSignals", "carrierStopLossStressMinSignals", "int"),
+        ("CarrierStopLossStressVolRatio", "carrierStopLossStressVolRatio", "float64"),
+        ("CarrierStopLossStressDayPct", "carrierStopLossStressDayPct", "float64"),
+        ("CarrierStopLossStressFlowPct", "carrierStopLossStressFlowPct", "float64"),
+        ("CarrierStopLossStressVwapPct", "carrierStopLossStressVwapPct", "float64"),
+        ("CarrierStopLossProbeGuardEnabled", "carrierStopLossProbeGuardEnabled", "bool"),
+        ("CarrierStopLossProbeReboundPct", "carrierStopLossProbeReboundPct", "float64"),
+        ("CarrierStopLossProbeOpenExtraPP", "carrierStopLossProbeOpenExtraPP", "float64"),
+        ("CarrierStopLossRebuyBlock", "carrierStopLossRebuyBlock", "bool")):
+    pat = r"func %s\(\) %s\s*\{\s*return %s\s*\}" % (fn, typ, const)
+    assert re.search(pat, src), "访问器缺/错 " + fn
+m = re.search(r"func CarrierStopLossProbeOpenWindows\(\) \[\]\[\]string \{.*?\n\}\n", src, re.S)
+assert m, "缺 CarrierStopLossProbeOpenWindows"
+win_body = m.group(0)
+assert "make([][]string" in win_body and "copy(" in win_body, "窗口访问器未返回拷贝"
+assert "return carrierStopLossProbeOpenWindows" not in win_body, "窗口访问器直接暴露真源"
+for fn, field in (("CarrierStopLossRatio", "StopLossPct"), ("CarrierReduceRatio", "ReducePct")):
+    m2 = re.search(r"func %s\(\) float64 \{.*?\n\}\n" % fn, src, re.S)
+    assert m2, "缺 " + fn
+    body = m2.group(0)
+    assert "DefaultDisciplineConfig()." + field in body, fn + " 不再由 DefaultDisciplineConfig 导出"
+    assert "0.93" not in body and "0.96" not in body, fn + " 出现独立字面量真源"
+PY
+
+# ② derive 三处同步 + 参数/baked 默认值（§360 ②）
+CNT360=$((CNT360 + 1))
+python3 - <<'PY' || fail360 "derive 三处同步或参数/baked 默认值不一致（§360 ②）"
+import ast
+import json
+import re
+
+keys = ("stop_loss_adaptive_enabled", "stop_loss_adaptive_atr_mult",
+        "stop_loss_adaptive_atr_bars", "stop_loss_adaptive_cap_pp",
+        "stop_loss_stress_min_signals", "stop_loss_stress_vol_ratio",
+        "stop_loss_stress_day_pct", "stop_loss_stress_flow_pct",
+        "stop_loss_stress_vwap_pct", "stop_loss_probe_guard_enabled",
+        "stop_loss_probe_rebound_pct", "stop_loss_probe_open_windows",
+        "stop_loss_probe_open_extra_pp", "stop_loss_rebuy_block")
+cmd_src = open("cmd/derive_carrier_params/main.go", encoding="utf-8").read()
+m = re.search(r"func collectCarrierShape\(c \*collector\) \{.*?\n\}\n", cmd_src, re.S)
+assert m, "缺 collectCarrierShape"
+body = m.group(0)
+assert "stopSrc" in body, "collectCarrierShape 缺 stopSrc"
+for key in keys:
+    assert re.search(r'c\.put\("%s",' % key, body), "collectCarrierShape 缺 " + key
+derive_src = open("scripts/derive_carrier_params.py", encoding="utf-8").read()
+for key in keys:
+    assert '("%s", ("%s",), None)' % (key, key) in derive_src, "MAPPING 缺 " + key
+params = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+lex_src = open("qmt_gateway/local_executor.py", encoding="utf-8").read()
+m2 = re.search(r"PARAMS = (\{.*?\n\})\n# ==== BAKED PARAMS END ====", lex_src, re.S)
+assert m2, "缺 baked PARAMS 块"
+baked = ast.literal_eval(m2.group(1))
+bools = ("stop_loss_adaptive_enabled", "stop_loss_probe_guard_enabled", "stop_loss_rebuy_block")
+nums = {"stop_loss_adaptive_atr_mult": 0.5, "stop_loss_adaptive_atr_bars": 5,
+        "stop_loss_adaptive_cap_pp": 1.5, "stop_loss_stress_min_signals": 2,
+        "stop_loss_stress_vol_ratio": 2.0, "stop_loss_stress_day_pct": -1.0,
+        "stop_loss_stress_flow_pct": -1.0, "stop_loss_stress_vwap_pct": -1.0,
+        "stop_loss_probe_rebound_pct": 1.0, "stop_loss_probe_open_extra_pp": 1.0}
+for label, doc in (("params", params), ("baked", baked)):
+    for key in keys:
+        assert key in doc, label + " 缺 " + key
+    for key in bools:
+        assert doc.get(key) is True, label + " " + key + " 非 true"
+    for key, want in nums.items():
+        val = doc.get(key)
+        assert isinstance(val, (int, float)) and not isinstance(val, bool), \
+            label + " " + key + " 类型错"
+        assert abs(float(val) - want) < 1e-9, label + " " + key + " 值错"
+    assert doc.get("stop_loss_probe_open_windows") == [["09:30", "09:45"]], \
+        label + " stop_loss_probe_open_windows 错"
+PY
+
+# ③ derive --check 读数（§360 ③）
+CNT360=$((CNT360 + 1))
+if ! DERIVE360_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1); then
+	fail360 "derive_carrier_params.py --check 非零退出（§360 ③）：$(printf '%s' "$DERIVE360_OUT" | tail -3 | tr '\n' ' ')"
+fi
+grep_q 'DERIVE_RESULT=OK' DERIVE360_OUT F || fail360 "derive --check 缺 DERIVE_RESULT=OK（§360 ③）"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE360_OUT F || fail360 "derive --check CHANGED_TOTAL 非 0（§360 ③）"
+grep_q 'DERIVE_UNHOUSED=0 none' DERIVE360_OUT F || fail360 "derive --check UNHOUSED 非 0 none（§360 ③）"
+grep_q 'DERIVE_DEFAULTS_TABLE_CHECKED=0' DERIVE360_OUT F || fail360 "derive --check DEFAULTS_TABLE_CHECKED 非 0（§360 ③）"
+grep_q 'DERIVE_NOT_IN_FILE=0' DERIVE360_OUT F || fail360 "derive --check NOT_IN_FILE 非 0（§360 ③）"
+grep_q 'DERIVE_SUMMARY.*orphan=0' DERIVE360_OUT || fail360 "derive --check SUMMARY 缺 orphan=0（§360 ③）"
+if grep_q 'DERIVE_KNOBS_SHORT' DERIVE360_OUT F; then
+	fail360 "derive --check 出现 DERIVE_KNOBS_SHORT（§360 ③）"
+fi
+
+# ④ 规则层 helper 锚 + G5 构建闸（§360 ④）
+CNT360=$((CNT360 + 1))
+python3 - <<'PY' || fail360 "规则层 helper/早退锚或 _shifted_lines 原值锚缺失（§360 ④）"
+import re
+
+lex_src = open("qmt_gateway/local_executor.py", encoding="utf-8").read()
+
+def fn_body(src, name):
+    m = re.search(r"def %s\(.*?(?=\n\ndef |\Z)" % re.escape(name), src, re.S)
+    assert m, "缺函数 " + name
+    return m.group(0)
+
+for name in ("_stop_num", "_stop_vol_pct", "_stop_stress_of", "_stop_loss_lines",
+             "_stop_probe_guard", "_shifted_lines"):
+    fn_body(lex_src, name)
+sl_body = fn_body(lex_src, "rule_stop_loss")
+assert "_stop_loss_lines(" in sl_body, "rule_stop_loss 未调用 _stop_loss_lines"
+assert "_stop_probe_guard(" in sl_body, "rule_stop_loss 未调用 _stop_probe_guard"
+red_body = fn_body(lex_src, "rule_reduce_position")
+assert "_stop_loss_lines(" in red_body, "rule_reduce_position 未调用 _stop_loss_lines"
+guard_body = fn_body(lex_src, "_stop_probe_guard")
+assert 'lines.get("known")' in guard_body, "_stop_probe_guard 缺 known quorum"
+assert "sig_shift_dir_short" in guard_body, "_stop_probe_guard 缺 bear 早退"
+shift_body = fn_body(lex_src, "_shifted_lines")
+assert "dir_none = params[\"sig_shift_dir_none\"]" in shift_body, "_shifted_lines 缺 dir_none 取值"
+assert "if direction == dir_none:\n        return out" in shift_body, "_shifted_lines 缺原值直返"
+PY
+BUILD360_DIR=$(mktemp -d /tmp/gate360-build-XXXXXX)
+if ! BUILD360_OUT=$(python3 scripts/build_local_executor.py --target sandbox --out-dir "$BUILD360_DIR" 2>&1); then
+	rm -rf "$BUILD360_DIR"
+	fail360 "规则层 G5/ASCII 构建失败（§360 ④）：$(printf '%s' "$BUILD360_OUT" | tail -3 | tr '\n' ' ')"
+fi
+rm -rf "$BUILD360_DIR"
+
+# ⑤ 策略层锚（§360 ⑤）
+CNT360=$((CNT360 + 1))
+python3 - <<'PY' || fail360 "策略层 stop_fired/回补闸/观察窗锚缺失或 tp_rebuy_block 顺序被移动（§360 ⑤）"
+import json
+import re
+
+strat_src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+for token in ('"stop_fired"', "def _stop_fired(", "def _stop_note_placed(",
+              '"trend_stock"', '"stop_loss_rebuy_block"', '"reason": "stop_loss_rebuy_block"',
+              '"reason": "tp_rebuy_block"'):
+    assert token in strat_src, "策略层缺 " + token
+assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5, "调用数不是 5"
+assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1, \
+    "rebound=False 调用不是 1"
+assert "def _sell_obs_clear(day, symbol, kind, last=None):" in strat_src, "缺 _sell_obs_clear"
+assert "def _trade_session_ok(moment=None):" in strat_src, "缺 _trade_session_ok"
+m = re.search(r"def _sell_obs_clear\(day, symbol, kind, last=None\):.*?(?=\n\ndef |\Z)",
+              strat_src, re.S)
+assert m and "close_forced" not in m.group(0), "_sell_obs_clear 被改"
+m2 = re.search(r"def _trade_session_ok\(moment=None\):.*?(?=\n\ndef |\Z)",
+               strat_src, re.S)
+assert m2, "缺 _trade_session_ok 函数体"
+ts_body = m2.group(0)
+assert "outside_trading_session" in ts_body and "session_windows" in ts_body, \
+    "时段闸边界锚丢失"
+assert "close_reserve" not in ts_body, "时段闸混入收盘预算"
+params = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+assert params.get("session_windows") == [["09:30", "11:30"], ["13:00", "14:52"]], \
+    "session_windows 14:52 边界被改"
+i_side = strat_src.index("side_buy_allowed(")
+# 两枚回补闸必须同在包含 side_buy_allowed 的那一段买入闸上下文里，
+# 且 tp_rebuy_block 先于 stop_loss_rebuy_block、两者都在 side_buy_allowed 之前。
+i_buy = strat_src.rfind('if signal["side"] == "buy":', 0, i_side)
+assert i_buy > 0, "找不到 side_buy_allowed 所属的买入闸分支"
+buy_window = strat_src[i_buy:i_side]
+assert "def " not in buy_window, "买入闸上下文跨函数，无法证明顺序"
+i_tp = buy_window.index('PARAMS.get("tp_rebuy_block")')
+i_stop = buy_window.index('PARAMS.get("stop_loss_rebuy_block")')
+assert i_tp < i_stop < len(buy_window), \
+    "回补闸顺序被改：要求 tp_rebuy_block < stop_loss_rebuy_block < side_buy_allowed"
+assert 'summary["skipped"].append({"short": short, "reason": "tp_rebuy_block"})' in buy_window[:i_stop]
+assert '"reason": "stop_loss_rebuy_block"' in buy_window[i_stop:]
+PY
+
+# ⑥ P0 不碰 LHB 的负锁（§360 ⑥）
+CNT360=$((CNT360 + 1))
+python3 - <<'PY' || fail360 "P0 出现 LHB 消费或 limitup.go 龙虎榜被生产代码导入（§360 ⑥）"
+import os
+
+for path in ("qmt_gateway/local_executor.py", "qmt_gateway/qmt_internal_strategy.py",
+             "qmt_gateway/local_executor_params.json"):
+    src = open(path, encoding="utf-8").read()
+    for token in ("lhb_net_institution", "lhb_retail_sell", "lhb_day"):
+        assert token not in src, path + " 出现 " + token
+skip = {"internal/data/limitup.go", "cmd/fixturecapture/main.go"}
+for base, dirs, files in os.walk("."):
+    dirs[:] = [d for d in dirs if d not in (".git", ".qoder", "node_modules", "web")]
+    for name in files:
+        if not name.endswith(".go") or name.endswith("_test.go"):
+            continue
+        path = os.path.normpath(os.path.join(base, name))
+        if path in skip:
+            continue
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError:
+            continue
+        assert "GetLHBData(" not in text, path + " 生产代码导入了 limitup.go 的龙虎榜查询"
+PY
+
+# ⑦ 新 pytest 行为腿 + 既有回归（§360 ⑦）
+CNT360=$((CNT360 + 1))
+python3 -m pytest qmt_gateway/tests/test_stop_loss_risk_20261217.py -q >/dev/null 2>&1 \
+	|| fail360 "test_stop_loss_risk_20261217.py 行为腿红（§360 ⑦）"
+python3 -m pytest qmt_gateway/tests/test_local_executor.py qmt_gateway/tests/test_sell_line_shift_20261201.py \
+	qmt_gateway/tests/test_sell_exit_20261208.py qmt_gateway/tests/test_sell_confirm_rebound_20261127.py \
+	qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py qmt_gateway/tests/test_tp_ladder_20261124.py \
+	qmt_gateway/tests/test_tp_cost_gate_20261207.py qmt_gateway/tests/test_tp_limit_price_20261207.py \
+	qmt_gateway/tests/test_rules_sizing.py qmt_gateway/tests/test_derive_carrier_params.py \
+	qmt_gateway/tests/test_hotreload_tp_plan.py qmt_gateway/tests/test_hotreload_static_params.py -q \
+	>/dev/null 2>&1 || fail360 "既有回归腿红（§360 ⑦）"
+
+# ⑧ Go 行为腿（成对 -list + grep -c 过 SH001）（§360 ⑧）
+CNT360=$((CNT360 + 1))
+G360_TESTS=$(go test ./internal/config ./cmd/derive_carrier_params -list '^TestStopLoss|^TestDeriveStopLoss' -count=1 2>/dev/null | grep -c '^Test' || true)
+[ "${G360_TESTS:-0}" -gt 0 ] || fail360 "Go 行为腿不在册（§360 ⑧）"
+go test ./internal/config ./cmd/derive_carrier_params -run '^TestStopLoss|^TestDeriveStopLoss' -count=1 >/dev/null 2>&1 \
+	|| fail360 "Go 行为腿红（§360 ⑧）"
+
+# ⑨ 文档/锚点与自指（§360 ⑨）
+CNT360=$((CNT360 + 1))
+python3 - <<'PY' || fail360 "文档锚点或 §360 收口自指缺失（§360 ⑨）"
+agents_src = open("AGENTS.md", encoding="utf-8").read()
+for token in ("§STOP-LOSS-RISK-ADAPTIVE", "§DRAGON-UPSTOP-FIX", "max_order_amount",
+              "§ADAPTIVE-THROTTLE"):
+    assert token in agents_src, "AGENTS.md 缺锚点 " + token
+progress_src = open("docs/PROGRESS.md", encoding="utf-8").read()
+assert "STOP-LOSS-RISK-ADAPTIVE" in progress_src, "PROGRESS 缺 STOP-LOSS-RISK-ADAPTIVE"
+plan_src = open("docs/PLAN_TP_RISK_CONSTRAINTS_20261217.md", encoding="utf-8").read()
+for token in ("## 14. P0 参数定稿", "## 18. 门禁新增 §360",
+              "STOP-LOSS-RISK-ADAPTIVE", "max_order_amount"):
+    assert token in plan_src, "方案文档缺 " + token
+gate_src = open("scripts/verify_changes.sh", encoding="utf-8").read()
+assert "B360_FAILED" in gate_src, "门禁缺 B360_FAILED"
+assert '[ "${B360_FAILED:-0}" = "0" ] || exit 1' in gate_src, "门禁缺 §360 收口退出码"
+PY
+
+# ⑩ 收口（§360 ⑩）
+[ "${B360_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §360 §STOP-LOSS-RISK-ADAPTIVE 锁通过（自适应缓冲/压力否决/probe guard/回补闸，累计判定点 ${CNT360}）"
+echo ""
+
+# ============================================================================
+# §361 §LEGACY-POSITION-TRANSITION（2026-12-17 老/新持仓过渡：绑定/旧档/自动退役）
+# ============================================================================
+echo "==> 361 §LEGACY-POSITION-TRANSITION（老仓旧档 / 新仓新规 / 清仓自动退役）"
+B361_FAILED=0
+fail361() {
+	echo "  FAIL §361: $*"
+	B361_FAILED=1
+}
+CNT361=0
+
+# ① 云端常量/状态/锁锚（§361 ①）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "云端绑定常量/状态/锁/局部 sqlite3 锚缺失（§361 ①）"
+import re
+
+hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+for token in ('LEGACY_BINDING_UIDS = ("u_1785377969825355000", "u_1788408282454044500")',
+              'LEGACY_BINDINGS_PATH = os.path.join(DATA_DIR, "legacy_position_bindings.json")',
+              'LEGACY_BINDINGS_LOCK = os.path.join(DATA_DIR, "legacy_position_bindings.lock")',
+              "LEGACY_MISS_CONFIRM = 2", "class LegacyBindingsError(Exception)",
+              "def update_legacy_bindings(", "def _legacy_ts_norm(", "base_qty",
+              "created_at", "cleared", "reopened", "reason=reopened"):
+    assert token in hr_src, "carrier_hot_reload_gz.py 缺 " + token
+m = re.search(r"RUNTIME_PARAM_KEYS = frozenset\((.*?)\n\)\)", hr_src, re.S)
+assert m and '"legacy_position_codes"' in m.group(1), "RUNTIME_PARAM_KEYS 缺 legacy_position_codes"
+assert not re.search(r"(?m)^(?:import|from) sqlite3\b", hr_src), "顶部出现全局 sqlite3 import"
+for fn in ("_legacy_bootstrap", "_legacy_read_db"):
+    m2 = re.search(r"def %s\(.*?(?=\n\ndef |\Z)" % fn, hr_src, re.S)
+    assert m2 and "import sqlite3" in m2.group(0), fn + " 缺局部 import sqlite3"
+m3 = re.search(r"def update_legacy_bindings\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
+assert m3, "缺 update_legacy_bindings"
+ub = m3.group(0)
+assert "fcntl.flock(lock_fh, fcntl.LOCK_EX)" in ub, "缺 flock 锁"
+assert "fcntl.flock(lock_fh, fcntl.LOCK_UN)" in ub, "缺 flock 释放"
+ma = re.search(r"def _atomic_json\(path, value\):.*?(?=\n\ndef |\Z)", hr_src, re.S)
+assert ma and "os.replace(tmp, path)" in ma.group(0), "缺原子写 os.replace"
+assert "_atomic_json(LEGACY_BINDINGS_PATH, state)" in ub, "更新绑定未走原子写"
+PY
+
+# ② bootstrap/退役/冻结/失败/重开行为锚（§361 ②）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "云端 bootstrap/退役/冻结/重开锚缺失（§361 ②）"
+import re
+
+hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+for token in ("LEGACY_BINDINGS_BOOTSTRAP", "LEGACY_BINDINGS_BOOTSTRAP_FAIL",
+              "LEGACY_BINDINGS_CORRUPT", "LEGACY_BINDINGS_DB_FREEZE",
+              "LEGACY_BINDINGS_RETIRE", "LEGACY_BINDINGS_RETIRED",
+              "user_id IN (?, ?)", "COALESCE(qty,0)>0",
+              "SELECT user_id, ts_code, COALESCE(qty,0)", "all_retired_day",
+              "if new_misses < LEGACY_MISS_CONFIRM:",
+              'if (len(bindings) == 0) != (all_retired_day != ""):'):
+    assert token in hr_src, "缺锚 " + token
+mb = re.search(r"def _legacy_bootstrap\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
+assert mb and "real_positions" in mb.group(0), "bootstrap 未查 real_positions"
+mf = re.search(r"except Exception as exc:  # noqa: BLE001 - 读失败冻结绑定.*?return _legacy_active_codes\(state, uid\)",
+               hr_src, re.S)
+assert mf, "缺 DB 读失败冻结分支"
+assert "_atomic_json" not in mf.group(0), "DB 失败分支不得写状态"
+mu = re.search(r"def update_legacy_bindings\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
+assert mu, "缺 update_legacy_bindings"
+ub = mu.group(0)
+assert "if reopened:" in ub, "缺清仓后重开识别"
+i_reopen = ub.index("if reopened:")
+i_miss = ub.index("new_misses = int(binding[\"misses\"]) + 1")
+assert i_reopen < i_miss, "reopened 必须立即退役，不能先走 misses 轮询"
+assert "reason=reopened" in ub, "缺 reason=reopened 退役日志"
+assert "_atomic_json(LEGACY_BINDINGS_PATH, state)" in ub, "缺状态原子落盘"
+PY
+
+# ③ sha/注入锚（§361 ③）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "sha/payload/doc2 注入顺序或 legacy_day/异常分支缺失（§361 ③）"
+import re
+
+hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+m = re.search(r"def _main_impl\(\).*?(?=\n\ndef |\Z)", hr_src, re.S)
+assert m, "缺 _main_impl"
+main_body = m.group(0)
+for token in ("datetime.timedelta(hours=8)", '.strftime("%Y%m%d")',
+              "update_legacy_bindings(ACCOUNT_UID, legacy_day)",
+              "except LegacyBindingsError as exc:", "die(exc.reason)",
+              '"legacy_position_codes": legacy_codes,',
+              'doc2["params"]["legacy_position_codes"] = list(legacy_codes)'):
+    assert token in main_body, "_main_impl 缺 " + token
+i_bind = main_body.index("update_legacy_bindings(ACCOUNT_UID, legacy_day)")
+i_payload = main_body.index("payload = json.dumps(")
+assert i_bind < i_payload, "legacy 绑定必须早于 payload sha"
+i_inject = main_body.index('doc2["params"]["legacy_position_codes"] = list(legacy_codes)')
+i_dump = hr_src.index("json.dump(doc2", hr_src.index("def _main_impl("))
+assert i_inject < i_dump, "doc2 legacy 注入必须早于 json.dump(doc2"
+m2 = re.search(r"def tp_intraday_snapshot\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
+assert m2 and '"legacy_codes"' in m2.group(0), "tp_intraday_snapshot 缺 legacy_codes"
+m3 = re.search(r"def tp_intraday_changed\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
+assert m3 and 'prev.get("legacy_codes")' in m3.group(0), "tp_intraday_changed 未比较 legacy_codes"
+PY
+
+# ④ 规则层 helper 与旧档分流锚（§361 ④）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "规则层老仓旧档分流锚缺失或老仓被错误套用新规（§361 ④）"
+import re
+
+lex_src = open("qmt_gateway/local_executor.py", encoding="utf-8").read()
+
+def fn_body(src, name):
+    m = re.search(r"def %s\(.*?(?=\n\ndef |\Z)" % re.escape(name), src, re.S)
+    assert m, "缺函数 " + name
+    return m.group(0)
+
+assert "def _legacy_bare(" in lex_src and "def _legacy_position(" in lex_src, \
+    "缺 _legacy_bare/_legacy_position"
+protect = fn_body(lex_src, "_tp_profit_protect_line")
+assert "if _legacy_position(params, ctx):\n        return None" in protect, \
+    "_tp_profit_protect_line 老仓早退缺失"
+tp = fn_body(lex_src, "rule_take_profit")
+assert "_legacy_position" not in tp, "rule_take_profit 不应直接判断老仓"
+assert "_tp_profit_protect_line(" in tp, "rule_take_profit 未接保护 helper"
+clear = fn_body(lex_src, "rule_take_profit_clear")
+assert "and not _legacy_position(params, ctx)" in clear, "clear 锁利线老仓早退缺失"
+sl_lines = fn_body(lex_src, "_stop_loss_lines")
+assert "base = _shifted_lines(params, ctx)" in sl_lines, "_stop_loss_lines 缺旧档基线"
+assert 'if _legacy_position(params, ctx):\n        return out' in sl_lines, \
+    "_stop_loss_lines 老仓早退缺失"
+guard = fn_body(lex_src, "_stop_probe_guard")
+assert "if _legacy_position(params, ctx):\n        return False" in guard, \
+    "_stop_probe_guard 老仓早退缺失"
+strat_src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+m = re.search(r"def _confirm_sell\(day, symbol, kind, now, last, rebound=True\):.*?(?=\n\ndef |\Z)",
+              strat_src, re.S)
+assert m, "缺 _confirm_sell"
+assert "_legacy_position" not in m.group(0), "_confirm_sell 不得对老仓豁免"
+PY
+
+# ⑤ 策略层/回补闸不改老仓语义（§361 ⑤）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "策略层回补闸混入老仓条件或 _confirm_sell 兼容锁受损（§361 ⑤）"
+import re
+
+strat_src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+assert "_legacy_position" not in strat_src, "策略层不应出现 _legacy_position"
+assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5, "调用数不是 5"
+assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1, \
+    "rebound=False 调用不是 1"
+m = re.search(r"def _confirm_sell\(day, symbol, kind, now, last, rebound=True\):.*?(?=\n\ndef |\Z)",
+              strat_src, re.S)
+assert m, "缺 _confirm_sell"
+body = m.group(0)
+assert body.count('entry["low"] = low') == 1, "低点写点不止一处"
+assert body.count('entry["why"] = "rebound"') == 1, "反弹写点不止一处"
+assert body.count('float(reb) > 0') == 1, "反弹闸锚不止一处"
+for token in ("def _stop_fired(", "def _stop_note_placed("):
+    fm = re.search(r"%s.*?(?=\n\ndef |\Z)" % re.escape(token[:-1]), strat_src, re.S)
+    assert fm, "缺 " + token
+    assert "_legacy_position" not in fm.group(0), token + " 不得带老仓豁免"
+PY
+
+# ⑥ 参数静态面负锁（§361 ⑥）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "legacy_position_codes 被写进静态 base/baked/真源（§361 ⑥）"
+import re
+
+for path in ("qmt_gateway/local_executor_params.json", "internal/config/carrier_knobs.go"):
+    src = open(path, encoding="utf-8").read()
+    assert "legacy_position_codes" not in src, path + " 不得含运行态键"
+lex_src = open("qmt_gateway/local_executor.py", encoding="utf-8").read()
+m = re.search(r"PARAMS = \{.*?\n\}\n# ==== BAKED PARAMS END ====", lex_src, re.S)
+assert m, "缺 baked PARAMS 块"
+assert "legacy_position_codes" not in m.group(0), "baked PARAMS 不得含 legacy_position_codes"
+hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+mr = re.search(r"RETIRED_PARAM_KEYS = frozenset\((.*?)\n\)\)", hr_src, re.S)
+assert mr and "legacy_position_codes" not in mr.group(1), "legacy_position_codes 不得进 RETIRED_PARAM_KEYS"
+m2 = re.search(r"RUNTIME_PARAM_KEYS = frozenset\((.*?)\n\)\)", hr_src, re.S)
+assert m2 and '"legacy_position_codes"' in m2.group(1), "RUNTIME_PARAM_KEYS 缺 legacy_position_codes"
+PY
+
+# ⑦ 新 pytest 行为腿 + 既有回归（§361 ⑦）
+CNT361=$((CNT361 + 1))
+python3 -m pytest qmt_gateway/tests/test_legacy_position_transition_20261217.py -q >/dev/null 2>&1 \
+	|| fail361 "test_legacy_position_transition_20261217.py 行为腿红（§361 ⑦）"
+python3 -m pytest qmt_gateway/tests/test_tp_ladder_20261124.py qmt_gateway/tests/test_tp_cost_gate_20261207.py \
+	qmt_gateway/tests/test_tp_limit_price_20261207.py qmt_gateway/tests/test_sell_line_shift_20261201.py \
+	qmt_gateway/tests/test_sell_exit_20261208.py qmt_gateway/tests/test_sell_confirm_rebound_20261127.py \
+	qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py qmt_gateway/tests/test_local_executor.py \
+	qmt_gateway/tests/test_derive_carrier_params.py qmt_gateway/tests/test_hotreload_tp_plan.py \
+	qmt_gateway/tests/test_hotreload_static_params.py -q >/dev/null 2>&1 \
+	|| fail361 "既有回归腿红（§361 ⑦）"
+
+# ⑧ 301600 老仓回放对照锚（§361 ⑧）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "301600 老仓回放对照或文档锚缺失（§361 ⑧）"
+plan_src = open("docs/PLAN_TP_RISK_CONSTRAINTS_20261217.md", encoding="utf-8").read()
+for token in ("## 23. 用户口径与硬不变量", "## 28. 门禁 §361",
+              "legacy_position_codes", "LEGACY_MISS_CONFIRM", "301600", "82.68", "81.59"):
+    assert token in plan_src, "方案文档缺 " + token
+progress_src = open("docs/PROGRESS.md", encoding="utf-8").read()
+assert "LEGACY-POSITION-TRANSITION" in progress_src, "PROGRESS 缺 LEGACY-POSITION-TRANSITION"
+agents_src = open("AGENTS.md", encoding="utf-8").read()
+for token in ("§LEGACY-POSITION-TRANSITION", "max_order_amount", "§ADAPTIVE-THROTTLE"):
+    assert token in agents_src, "AGENTS.md 缺锚点 " + token
+PY
+
+# ⑨ 文档/门禁自指（§361 ⑨）
+CNT361=$((CNT361 + 1))
+python3 - <<'PY' || fail361 "§361 门禁自指锚缺失（§361 ⑨）"
+gate_src = open("scripts/verify_changes.sh", encoding="utf-8").read()
+for token in ("B361_FAILED", "CNT361",
+              '[ "${B361_FAILED:-0}" = "0" ] || exit 1',
+              "ok - §361 §LEGACY-POSITION-TRANSITION"):
+    assert token in gate_src, "门禁缺 " + token
+PY
+
+# ⑩ 收口（§361 ⑩）
+[ "${B361_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §361 §LEGACY-POSITION-TRANSITION 锁通过（老仓旧档 / 新仓新规 / 清仓自动退役，累计判定点 ${CNT361}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

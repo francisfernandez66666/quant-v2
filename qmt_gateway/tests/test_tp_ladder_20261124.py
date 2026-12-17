@@ -146,7 +146,8 @@ class TakeProfitLadderTest(unittest.TestCase):
 
     # ---- ③ 没有止盈点的票：按峰值回撤 -------------------------------------
     def test_no_point_uses_peak_retrace(self):
-        params = self.mod.PARAMS
+        # 隔离 §359：本用例只锁旧 4% 峰值回撤，显式关闭新回吐/锁利约束。
+        params = dict(self.mod.PARAMS, tp_profit_protect_enabled=False)
         base = dict(tp_pct=None, position_cost=10.0, tp_peak=10.5)
         # (10.5-10.21)/10.5 = 2.76% < 4% -> hold
         self.assertIsNone(self.mod.rule_take_profit(

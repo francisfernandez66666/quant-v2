@@ -131,7 +131,8 @@ class TestSellLegsReadShiftedLines(unittest.TestCase):
         c = C(tp_known=True, tp_pct=15, tp_peak=12.0, last_price=11.0,
               tp_stage=0, tp_manual=False,
               _sell_bull_active=True, _sell_bull_at=1000.0)
-        p = P()
+        # 隔离 §359 profit-protect：本用例只锁多头部移位后的止盈目标。
+        p = P(tp_profit_protect_enabled=False)
         c["position_cost"] = 10.0
         self.assertIsNone(lex.rule_take_profit(p, c))     # +10% < shifted +18
         c["last_price"] = 11.9

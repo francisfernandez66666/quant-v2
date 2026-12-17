@@ -3573,7 +3573,31 @@
     "n_shape_overdrawn_pct": 0,
     "n_shape_overheat_atr": 0,
     "n_shape_overheat_max_pct": 0,
-    "dr_pullback_shrink_max": 0
+    "dr_pullback_shrink_max": 0,
+    "sell_confirm_close_reserve_min": 5,
+    "stop_loss_adaptive_atr_bars": 5,
+    "stop_loss_adaptive_atr_mult": 0.5,
+    "stop_loss_adaptive_cap_pp": 1.5,
+    "stop_loss_adaptive_enabled": true,
+    "stop_loss_probe_guard_enabled": true,
+    "stop_loss_probe_open_extra_pp": 1,
+    "stop_loss_probe_open_windows": [
+      [
+        "09:30",
+        "09:45"
+      ]
+    ],
+    "stop_loss_probe_rebound_pct": 1,
+    "stop_loss_rebuy_block": true,
+    "stop_loss_stress_day_pct": -1,
+    "stop_loss_stress_flow_pct": -1,
+    "stop_loss_stress_min_signals": 2,
+    "stop_loss_stress_vol_ratio": 2,
+    "stop_loss_stress_vwap_pct": -1,
+    "tp_profit_giveback_cap_pp": 3,
+    "tp_profit_giveback_frac_pct": 35,
+    "tp_profit_lock_pp": 1.5,
+    "tp_profit_protect_enabled": true
   },
   "strategy_version": "v16-20261111"
 }

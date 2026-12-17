@@ -331,3 +331,16 @@ class TpIntradayDiffTest(unittest.TestCase):
         p2, _ = self._snap(peak=99.0, prev_close=1.0, limit_pct=4.9)
         self.assertFalse(hr.tp_intraday_changed(p2, params, snap)[0],
                          "daily-moving keys must not force an intraday client restart")
+
+    def test_legacy_codes_snapshot_and_old_snapshot_compat(self):
+        plan, params = self._snap()
+        _, snap = hr.tp_intraday_changed(plan, params, {})
+        self.assertIn("legacy_codes", snap)
+        self.assertEqual(snap["legacy_codes"], [])
+        params_legacy = dict(params, legacy_position_codes=["301600"])
+        self.assertTrue(hr.tp_intraday_changed(plan, params_legacy, snap)[0],
+                        "legacy binding change must force intraday priority")
+        # 旧快照缺 legacy_codes 键按 [] 处理：同一列表不误报变化。
+        snap.pop("legacy_codes")
+        self.assertFalse(hr.tp_intraday_changed(plan, params, snap)[0])
+        self.assertTrue(hr.tp_intraday_changed(plan, params_legacy, snap)[0])

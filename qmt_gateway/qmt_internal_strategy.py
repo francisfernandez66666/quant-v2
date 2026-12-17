@@ -159,6 +159,10 @@ _STATE = {
              "sell_syms": set(), "priced": 0},
     "sig_last": {},       # {(day, short_code): epoch}
     "short_side": {},     # {(day, short_code): "buy"/"sell"} -- direction at send time
+    # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: same-day stop/trim placement memory
+    # {(day, bare_symbol), ...}. Written only after a successful SL/RD placement;
+    # blocks same-day new/add re-entry (t_leg exempt), cleared naturally by day key.
+    "stop_fired": set(),
     # DRAGON-UPSTOP-FIX 2026-12-17: per-day instrument board cache. board_meta
     # maps symbol -> {"up": float|None, "down": float|None, "name": str}; a
     # failed read is cached as that empty shape (negative cache) so the API is
@@ -997,6 +1001,46 @@ clears it, so oscillation around the line no longer restarts the countdown.
         obs.pop(key, None)
 
 
+def _sell_window_remaining_sec(now):
+    """Seconds left in the session_windows window containing `now`, or None.
+
+    `now` is epoch seconds; China has no DST, so +28800 gives the CN wall
+    clock (same arithmetic as `_epoch_hhmmss_cn`). Windows use the half-open
+    [start, end) convention of `rule_window_hit`; a wrapped window is handled
+    the same way. Missing/malformed windows or outside any window -> None
+    (caller falls back to legacy behaviour).
+    """
+    windows = PARAMS.get("session_windows")
+    if not isinstance(windows, (list, tuple)) or not windows:
+        return None
+    try:
+        sod = (int(float(now)) + 28800) % 86400
+    except (TypeError, ValueError):
+        return None
+    best = None
+    for window in windows:
+        try:
+            start, end = window
+        except (TypeError, ValueError):
+            continue
+        try:
+            sp = str(start).split(":")
+            ep = str(end).split(":")
+            s = (int(sp[0]) * 60 + int(sp[1])) * 60
+            e = (int(ep[0]) * 60 + int(ep[1])) * 60
+        except (ValueError, IndexError):
+            continue
+        if s <= e:
+            inside = s <= sod < e
+            rem = e - sod
+        else:
+            inside = sod >= s or sod < e
+            rem = (e + 86400 - sod) if sod >= s else (e - sod)
+        if inside and rem >= 0 and (best is None or rem < best):
+            best = rem
+    return best
+
+
 def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     """In-box sell observation window: a trigger must HOLD before it fires.
 
@@ -1068,6 +1112,24 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         # 0 minutes == fire on the first hit (the stop_loss leg is baked as 5
         # precisely to avoid falling back to this, owner ruling 2026-12-10).
         return True
+    # TP-RISK-20261217: closing-budget reserve. Only the minute-window path is
+    # affected; the legacy rounds/sec rollback path below stays byte-for-byte.
+    req_window_sec = None if window_min is None else window_min * 60.0
+    close_forced = False
+    reserve_cfg = PARAMS.get("sell_confirm_close_reserve_min")
+    if reserve_cfg is None:
+        if window_min is not None:
+            _warn_once("sell_confirm_close_reserve_cfg",
+                       "sell_confirm_close_reserve_min missing: close budget off")
+    elif window_min is not None and float(reserve_cfg) > 0:
+        close_remaining = _sell_window_remaining_sec(now)
+        if close_remaining is not None:
+            reserve_sec = float(reserve_cfg) * 60.0
+            if close_remaining <= reserve_sec:
+                close_forced = True
+                req_window_sec = 0.0
+            elif close_remaining - reserve_sec < req_window_sec:
+                req_window_sec = close_remaining - reserve_sec
     if _STATE.get("sell_obs_day") != day:
         _STATE["sell_obs_day"] = day
         _STATE["sell_obs"] = {}
@@ -1087,6 +1149,9 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         # "one hit is enough" -- only on the rollback path, otherwise a baked
         # stop_loss=1/0 would silently nullify the new 5-minute window.
         if window_min is None and float(rounds) <= 1.0 and float(secs) <= 0.0:
+            return True
+        if close_forced:
+            entry["why"] = ""
             return True
         return False
     low = entry.get("low")
@@ -1118,9 +1183,10 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
             entry["since"] = now
             entry["rounds"] = 1
             entry["why"] = "rebound"
-            if capped:
+            if capped or close_forced:
                 # Anti-spike ceiling: bouncing around the line cannot dodge an
-                # exit past the cap (plan section 2.3 B.3).
+                # exit past the cap (plan section 2.3 B.3). The closing-budget
+                # reserve also forces the confirmed exit once inside it.
                 entry["why"] = ""
                 return True
             return False
@@ -1129,8 +1195,8 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         confirmed = (entry["rounds"] >= int(rounds)
                      and (now - float(entry.get("since", now))) >= float(secs))
     else:
-        held = (now - float(entry.get("since", now))) >= window_min * 60.0
-        confirmed = held or capped
+        held = (now - float(entry.get("since", now))) >= req_window_sec
+        confirmed = held or capped or close_forced
     entry["why"] = "pending" if not confirmed else ""
     return confirmed
 
@@ -3299,6 +3365,48 @@ def _tp_fired(day, symbol, orders):
     return False
 
 
+def _stop_fired(day, symbol, orders):
+    """Did a stop_loss/reduce_position order fire for this code today?
+
+    Memory leg: successful placements recorded this session. Counter leg: today's
+    order rows carrying an SL/RD short code (any status, same conservative
+    direction as _tp_fired). Day-keyed, no cross-day carry-over.
+    """
+    fired = _STATE.get("stop_fired")
+    if isinstance(fired, set) and (day, _bare(symbol)) in fired:
+        return True
+    codes = PARAMS.get("signal_codes") or {}
+    wanted = [str(codes.get(n) or "") for n in ("stop_loss", "reduce_position")]
+    wanted = [c for c in wanted if c]
+    if not wanted:
+        return False
+    for row in orders or []:
+        if _bare(row.get("symbol")) != _bare(symbol):
+            continue
+        for code in wanted:
+            if _short_is(row.get("short_code"), code):
+                return True
+    return False
+
+
+def _stop_note_placed(day, symbol, short):
+    """Record a confirmed SL/RD placement in the same-day stop_fired memory.
+
+    Only called after a successful order placement (mirrors _tp_note_placed);
+    the day key makes the block expire automatically on the next session.
+    """
+    codes = PARAMS.get("signal_codes") or {}
+    wanted = [str(codes.get(n) or "") for n in ("stop_loss", "reduce_position")]
+    for code in wanted:
+        if code and _short_is(short, code):
+            fired = _STATE.get("stop_fired")
+            if not isinstance(fired, set):
+                fired = set()
+                _STATE["stop_fired"] = fired
+            fired.add((day, _bare(symbol)))
+            return
+
+
 def _tp_filled(day, symbol, orders):
     """Did a take-profit order for this code actually FILL today (traded > 0)?
 
@@ -4736,6 +4844,10 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
                          or (PARAMS.get("sector_state") or {}).get(_sector_of(symbol) or "")),
         "pool": ((tp_plan or {}).get("trend") or {}).get("pool"),
         "pool_action": ((tp_plan or {}).get("trend") or {}).get("pool_action"),
+        # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: read-only pass-through for stress
+        # detection and transition audit; missing stays None, never guessed.
+        "trend_stock": ((tp_plan or {}).get("trend") or {}).get("trend_stock"),
+        "tp_open_date": (tp_plan or {}).get("open_date"),
         "tp_dragon_open_no_reseal": tp_dragon_open,
         # D2 2026-11-25: the baked open price of the CURRENT accumulation segment.
         # Only the two take-profit legs measure against it (local_executor
@@ -6442,12 +6554,18 @@ def run_round(ContextInfo, moment):
             # verdict on the context. Pop it here and name it: a suppression
             # that is not named reads as "nothing to sell" on the box log.
             gate_why = ctx.pop("_tp_gate_reason", None)
+            # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: probe-guard suppression is a
+            # diagnostic only; it must not pollute below_cost or override gate_why.
+            _stop_guard = ctx.pop("_stop_guard_reason", None)
             # SELL-EXIT-20261208: the CRITERION line (not the quote) is what the reset
             # buffer must compare against. Protective legs leave it on ctx.
             line_now = ctx.pop("_tp_line_price", None)
             if not hit:
                 if gate_why:
                     summary["below_cost"].append({"short": "", "reason": gate_why})
+                if _stop_guard:
+                    summary["skipped"].append({"short": "", "code": symbol,
+                                               "reason": _stop_guard})
                 continue
             sell_hit = True
             _state_live_add(day, now_ts, hit)
@@ -6681,6 +6799,15 @@ def run_round(ContextInfo, moment):
                     _tp_tally_bucket("blocked").add(symbol)
                     summary["skipped"].append({"short": short, "reason": "tp_rebuy_block"})
                     continue
+                # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: same-day re-entry block after a
+                # confirmed stop/trim placement (new/add only; t_leg is exempt).
+                _stop_fired_today = bool(PARAMS.get("stop_loss_rebuy_block")
+                                         and intent in ("new", "add")
+                                         and _stop_fired(day, symbol, orders))
+                if _stop_fired_today:
+                    summary["skipped"].append({"short": short,
+                                               "reason": "stop_loss_rebuy_block"})
+                    continue
                 # FLOW-QUADRANT 2026-11-20: the ONLY hard veto this carrier takes
                 # from the four-quadrant reading is "do not fish the bottom"
                 # (bear market + volume surge + account already at/above its
@@ -6846,6 +6973,7 @@ def run_round(ContextInfo, moment):
                     # LADDER stage itself is advanced only on a confirmed fill
                     # (`_tp_stage_of`), never by an accepted-but-unfilled order.
                     _tp_note_placed(day, symbol, short)
+                    _stop_note_placed(day, symbol, short)
                     summary["placed"].append(short)
                 else:
                     summary["skipped"].append({"short": short, "reason": why})

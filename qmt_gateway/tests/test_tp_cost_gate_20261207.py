@@ -98,7 +98,9 @@ class TPAccidentTest(unittest.TestCase):
         # 无战法止盈点：线价 = 峰值 10.5 × (1−4%) = 10.08；tick 10.05 只负责触发。
         c = ctx(last_price=10.05, tp_plan_cost=10.0, position_cost=10.0,
                 tp_peak=10.5, position_qty=1000)
-        hit = self.mod.rule_take_profit(self.mod.PARAMS, c)
+        # 隔离 §359 profit-protect：本用例只锁旧 4% 线价 = 10.08。
+        params = dict(self.mod.PARAMS, tp_profit_protect_enabled=False)
+        hit = self.mod.rule_take_profit(params, c)
         self.assertIsNotNone(hit)
         self.assertAlmostEqual(hit["price"], 10.08, places=2)
         self.assertNotAlmostEqual(hit["price"], 10.05, places=2,

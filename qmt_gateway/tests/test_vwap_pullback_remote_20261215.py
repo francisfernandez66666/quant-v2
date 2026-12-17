@@ -130,6 +130,9 @@ class HotReloadVwapPullbackTest(unittest.TestCase):
             "restore_params_version": mock.Mock(return_value=None),
             "bake_sector_trend": mock.Mock(return_value=("20261215", {})),
             "_load_sector_map": mock.Mock(return_value={}),
+            # §LEGACY-POSITION-TRANSITION：本文件只测 VWAP 覆盖与参数派生，
+            # 老仓绑定状态机另有专项测试；这里固定返回空表避免读写生产状态文件。
+            "update_legacy_bindings": mock.Mock(return_value=[]),
         }
         if abort == "sha":
             patches["apply_static_params_base"] = mock.Mock(

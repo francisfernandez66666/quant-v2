@@ -46,6 +46,14 @@ BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
 DEFAULT_ACCOUNT_UID = "u_1785377969825355000"
 
+# §LEGACY-POSITION-TRANSITION（2026-12-17）：两枚上线账号的老仓绑定。
+# 状态全局一份（两账号共用）；每账号烘焙只把自己的 active codes 注入运行态
+# `legacy_position_codes`，绝不合并另一账号的列表。
+LEGACY_BINDING_UIDS = ("u_1785377969825355000", "u_1788408282454044500")
+LEGACY_BINDINGS_PATH = os.path.join(DATA_DIR, "legacy_position_bindings.json")
+LEGACY_BINDINGS_LOCK = os.path.join(DATA_DIR, "legacy_position_bindings.lock")
+LEGACY_MISS_CONFIRM = 2
+
 
 def _early_account_uid(argv):
     """§POSITION-LAYER A1-1（2026-12-02）：本进程服务的账号。
@@ -229,6 +237,9 @@ RUNTIME_PARAM_KEYS = frozenset((
     # §TP-LADDER-20261124：每只持仓的止盈梯子起点（战法/开仓日/Stage/峰值/止盈点），
     # 每轮由 bake_tp_plan 从 live.db 的成交重建——运行态，永远以本轮算出来的为准。
     "tp_plan",
+    # §LEGACY-POSITION-TRANSITION（2026-12-17）：每账号老仓绑定码列表（云端状态
+    # 文件每轮重算写入；不是静态阈值，不得进 base/baked PARAMS）。
+    "legacy_position_codes",
     "concept_map", "industry_map", "live_rules", "risk_list_dynamic",
     # §FLOW-SNAPSHOT：30 分钟重算的资金流快照（大盘/板块 delta + 市场状态/仓位档），
     # 由 bake_flow_snapshot 每轮重算写入，永远是运行态而非静态旋钮。
@@ -680,6 +691,292 @@ def die(reason):
     （快照漂移/同步失败/闸门红）都必须走这里点名成因，绝不带病继续发布。"""
     print("HOTRELOAD_GZ_ABORT reason=%s" % reason)
     sys.exit(1)
+
+
+class LegacyBindingsError(Exception):
+    """§LEGACY-POSITION-TRANSITION：绑定状态损坏/初始化失败时必须中止本轮烘焙。
+
+    调用方 `_main_impl` 捕获后走 `die(exc.reason)`，旧发布产物保持原样，绝不拿
+    空快照或新规则误伤老仓。
+    """
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _legacy_bj_now():
+    """北京墙钟（China 无夏令时）：created_at/created_day 与 Go cntime 同源。"""
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+
+
+def _legacy_ts_norm(text):
+    """归一化 fills.traded_at 到 `YYYY-MM-DD HH:MM:SS`；非日期前缀返回空串。
+
+    旧账本里存在只有 `HH:MM:SS` 的残行：不能拿 8 位时间串与 19 位 created_at
+    做字典序比较，否则 `20:00:00` 会因 `':' > '2'` 被误判为晚于绑定。
+    """
+    raw = str(text or "").strip()
+    if len(raw) < 10:
+        return ""
+    if raw[4] != "-" or raw[7] != "-":
+        return ""
+    if not (raw[:4].isdigit() and raw[5:7].isdigit() and raw[8:10].isdigit()):
+        return ""
+    if "T" in raw:
+        raw = raw.replace("T", " ", 1)
+    return raw[:19]
+
+
+def _legacy_read_state():
+    """读取并严格校验绑定状态文件；任一字段非法都抛 LegacyBindingsError。
+
+    不静默修复/重建损坏状态（否则会把新仓误当老仓重新 bootstrap）。
+    """
+    try:
+        with open(LEGACY_BINDINGS_PATH, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print("LEGACY_BINDINGS_CORRUPT detail=read:%s" % type(exc).__name__)
+        raise LegacyBindingsError("legacy_bindings_corrupt")
+    if not isinstance(doc, dict):
+        print("LEGACY_BINDINGS_CORRUPT detail=not_dict")
+        raise LegacyBindingsError("legacy_bindings_corrupt")
+    if doc.get("version") != 1:
+        print("LEGACY_BINDINGS_CORRUPT detail=version")
+        raise LegacyBindingsError("legacy_bindings_corrupt")
+    if not isinstance(doc.get("created_day"), str):
+        print("LEGACY_BINDINGS_CORRUPT detail=created_day")
+        raise LegacyBindingsError("legacy_bindings_corrupt")
+    bindings = doc.get("bindings")
+    retired = doc.get("retired")
+    all_retired_day = doc.get("all_retired_day")
+    if not isinstance(bindings, list) or not isinstance(retired, list):
+        print("LEGACY_BINDINGS_CORRUPT detail=list")
+        raise LegacyBindingsError("legacy_bindings_corrupt")
+    if not isinstance(all_retired_day, str):
+        print("LEGACY_BINDINGS_CORRUPT detail=all_retired_day")
+        raise LegacyBindingsError("legacy_bindings_corrupt")
+    seen = set()
+    for item in bindings:
+        if not isinstance(item, dict):
+            print("LEGACY_BINDINGS_CORRUPT detail=binding_not_dict")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        uid = item.get("user_id")
+        code = item.get("code")
+        misses = item.get("misses")
+        created_at = item.get("created_at")
+        base_qty = item.get("base_qty")
+        if uid not in LEGACY_BINDING_UIDS:
+            print("LEGACY_BINDINGS_CORRUPT detail=binding_uid")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        if not isinstance(code, str) or not norm(code):
+            print("LEGACY_BINDINGS_CORRUPT detail=binding_code")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        if isinstance(misses, bool) or not isinstance(misses, int) or misses < 0:
+            print("LEGACY_BINDINGS_CORRUPT detail=binding_misses")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        if not isinstance(created_at, str) or not created_at.strip():
+            print("LEGACY_BINDINGS_CORRUPT detail=binding_created_at")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        if (isinstance(base_qty, bool) or not isinstance(base_qty, (int, float))
+                or float(base_qty) <= 0):
+            print("LEGACY_BINDINGS_CORRUPT detail=binding_base_qty")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        key = (uid, code)
+        if key in seen:
+            print("LEGACY_BINDINGS_CORRUPT detail=binding_duplicate")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        seen.add(key)
+    for item in retired:
+        if not isinstance(item, dict):
+            print("LEGACY_BINDINGS_CORRUPT detail=retired_not_dict")
+            raise LegacyBindingsError("legacy_bindings_corrupt")
+        for field in ("user_id", "code", "retired_day"):
+            if not isinstance(item.get(field), str):
+                print("LEGACY_BINDINGS_CORRUPT detail=retired_%s" % field)
+                raise LegacyBindingsError("legacy_bindings_corrupt")
+    if (len(bindings) == 0) != (all_retired_day != ""):
+        print("LEGACY_BINDINGS_CORRUPT detail=terminal_consistency")
+        raise LegacyBindingsError("legacy_bindings_corrupt")
+    return doc
+
+
+def _legacy_active_codes(state, uid):
+    """本账号 active 绑定码（排序去重）；绝不返回另一账号的码。"""
+    return sorted({str(item["code"]) for item in (state.get("bindings") or [])
+                   if item.get("user_id") == uid})
+
+
+def _legacy_bootstrap(day):
+    """首次建快照：仅状态文件不存在时查询两账号现存正持仓。
+
+    DB 读取/解析失败时不写空快照、不创建状态文件，抛错中止本轮烘焙。
+    """
+    created_at = _legacy_bj_now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT user_id, ts_code, COALESCE(qty,0) FROM real_positions "
+                "WHERE user_id IN (?, ?) AND COALESCE(qty,0)>0",
+                tuple(LEGACY_BINDING_UIDS)).fetchall()
+        finally:
+            conn.close()
+        grouped = {}
+        for uid, ts_code, qty in rows:
+            if uid not in LEGACY_BINDING_UIDS:
+                continue
+            code = norm(ts_code)
+            qty_f = float(qty)
+            if not code or qty_f <= 0:
+                continue
+            grouped[(uid, code)] = grouped.get((uid, code), 0.0) + qty_f
+    except Exception as exc:  # noqa: BLE001 - DB/解析异常必须中止本轮，绝不写空快照
+        print("LEGACY_BINDINGS_BOOTSTRAP_FAIL detail=%s" % type(exc).__name__)
+        raise LegacyBindingsError("legacy_bindings_bootstrap_fail")
+    bindings = []
+    for (uid, code) in sorted(grouped):
+        bindings.append({
+            "user_id": uid,
+            "code": code,
+            "misses": 0,
+            "created_at": created_at,
+            "base_qty": float(grouped[(uid, code)]),
+        })
+    state = {
+        "version": 1,
+        "created_day": day,
+        "bindings": bindings,
+        "retired": [],
+        "all_retired_day": "" if bindings else day,
+    }
+    _atomic_json(LEGACY_BINDINGS_PATH, state)
+    admin_n = sum(1 for b in bindings if b["user_id"] == LEGACY_BINDING_UIDS[0])
+    facai_n = sum(1 for b in bindings if b["user_id"] == LEGACY_BINDING_UIDS[1])
+    print("LEGACY_BINDINGS_BOOTSTRAP day=%s bindings=%d admin=%d facai=%d" % (
+        day, len(bindings), admin_n, facai_n))
+    if not bindings:
+        print("LEGACY_BINDINGS_RETIRED day=%s retired=0" % day)
+    return state
+
+
+def _legacy_read_db(uid):
+    """读本账号当前持仓与 fills；任一查询/数值解析异常向上抛出供冻结分支处理。"""
+    import sqlite3
+    conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
+    try:
+        held = {}
+        for ts_code, qty in conn.execute(
+                "SELECT ts_code, COALESCE(qty,0) FROM real_positions WHERE user_id=?",
+                (uid,)).fetchall():
+            code = norm(ts_code)
+            qty_f = float(qty)
+            if code and qty_f > 0:
+                held[code] = held.get(code, 0.0) + qty_f
+        fills = {}
+        for code, side, qty, traded_at in conn.execute(
+                "SELECT code, side, qty, traded_at FROM fills WHERE user_id=? "
+                "ORDER BY traded_at, id", (uid,)).fetchall():
+            code_n = norm(code)
+            if not code_n:
+                continue
+            qty_f = float(qty)
+            ts = _legacy_ts_norm(traded_at)
+            fills.setdefault(code_n, []).append((ts, str(side), qty_f))
+    finally:
+        conn.close()
+    return held, fills
+
+
+def update_legacy_bindings(uid, day):
+    """维护本账号老仓绑定并返回 active codes（排序去重）。
+
+    非两枚上线账号直接返回 `[]`（不读写状态、不查 DB）。
+    锁内完成 bootstrap / 严格校验 / fills 重放清仓重开退役 / misses 确认 /
+    全清终态；DB 失败冻结不写状态；任何状态损坏中止本轮烘焙。
+    """
+    if uid not in LEGACY_BINDING_UIDS:
+        return []
+    lock_dir = os.path.dirname(LEGACY_BINDINGS_LOCK)
+    if lock_dir and not os.path.isdir(lock_dir):
+        os.makedirs(lock_dir, exist_ok=True)
+    with open(LEGACY_BINDINGS_LOCK, "a", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        try:
+            if not os.path.exists(LEGACY_BINDINGS_PATH):
+                state = _legacy_bootstrap(day)
+                return _legacy_active_codes(state, uid)
+            state = _legacy_read_state()
+            bindings = state["bindings"]
+            if not bindings:
+                return []
+            try:
+                held, fills_by_code = _legacy_read_db(uid)
+            except Exception as exc:  # noqa: BLE001 - 读失败冻结绑定，不增 miss 不退役
+                print("LEGACY_BINDINGS_DB_FREEZE uid=%s detail=%s" % (
+                    uid, type(exc).__name__))
+                return _legacy_active_codes(state, uid)
+
+            changed = False
+            kept = []
+            retired_now = []
+            for binding in bindings:
+                if binding["user_id"] != uid:
+                    kept.append(binding)
+                    continue
+                code = binding["code"]
+                net = float(binding["base_qty"])
+                cleared = False
+                reopened = False
+                for ts, side, qty in fills_by_code.get(code, []):
+                    if not ts or ts <= binding["created_at"]:
+                        continue
+                    if side == "买入":
+                        if cleared or net <= 0:
+                            reopened = True
+                        net += qty
+                    elif side == "卖出":
+                        net -= qty
+                        if net <= 0:
+                            net = 0.0
+                            cleared = True
+                if reopened:
+                    print("LEGACY_BINDINGS_RETIRE uid=%s code=%s misses=%d reason=reopened" % (
+                        uid, code, int(binding["misses"])))
+                    retired_now.append({"user_id": uid, "code": code,
+                                        "retired_day": day})
+                    changed = True
+                    continue
+                if code in held:
+                    if binding["misses"] != 0:
+                        binding["misses"] = 0
+                        changed = True
+                    kept.append(binding)
+                    continue
+                new_misses = int(binding["misses"]) + 1
+                if new_misses < LEGACY_MISS_CONFIRM:
+                    binding["misses"] = new_misses
+                    changed = True
+                    kept.append(binding)
+                    continue
+                print("LEGACY_BINDINGS_RETIRE uid=%s code=%s misses=%d reason=misses" % (
+                    uid, code, new_misses))
+                retired_now.append({"user_id": uid, "code": code,
+                                    "retired_day": day})
+                changed = True
+            state["bindings"] = kept
+            state["retired"].extend(retired_now)
+            if not state["bindings"] and not state["all_retired_day"]:
+                state["all_retired_day"] = day
+                changed = True
+                print("LEGACY_BINDINGS_RETIRED day=%s retired=%d" % (
+                    day, len(state["retired"])))
+            if changed:
+                _atomic_json(LEGACY_BINDINGS_PATH, state)
+            return _legacy_active_codes(state, uid)
+        finally:
+            fcntl.flock(lock_fh, fcntl.LOCK_UN)
 
 
 # §BUCKETS-MULTITENANT（2026-12-14）：行业/概念桶是**市场级共享产物**，与
@@ -2397,7 +2694,10 @@ def tp_intraday_snapshot(tp_plan, tp_params):
         if isinstance(row, dict):
             snap[str(code)] = {k: row.get(k) for k in TP_INTRADAY_ROW_KEYS}
     window = {k: (tp_params or {}).get(k) for k in TP_INTRADAY_WINDOW_KEYS}
-    return {"rows": snap, "window": window}
+    # §LEGACY-POSITION-TRANSITION（2026-12-17）：老仓绑定列表变化也属持仓决策参数
+    # 变化；旧快照无该键按 [] 处理。
+    legacy_codes = sorted((tp_params or {}).get("legacy_position_codes") or [])
+    return {"rows": snap, "window": window, "legacy_codes": legacy_codes}
 
 
 def tp_intraday_changed(tp_plan, tp_params, prev):
@@ -2405,7 +2705,9 @@ def tp_intraday_changed(tp_plan, tp_params, prev):
     cur = tp_intraday_snapshot(tp_plan, tp_params)
     if not isinstance(prev, dict) or not prev:
         return False, cur
-    return (prev.get("rows") != cur["rows"] or prev.get("window") != cur["window"]), cur
+    return (prev.get("rows") != cur["rows"]
+            or prev.get("window") != cur["window"]
+            or sorted(prev.get("legacy_codes") or []) != cur["legacy_codes"]), cur
 
 
 def tp_plan_digest(tp_plan):
@@ -3737,6 +4039,14 @@ def _main_impl():
     _vwap_pullback_gap_eff = _norm_gap(
         _pct_eff(_qmt_acct, "entry_pullback_max_gap_pct",
                  _base_param("vwap_pullback_max_gap_pct", 1.0)))
+    # §LEGACY-POSITION-TRANSITION（2026-12-17）：绑定维护必须早于 sha 与
+    # NOTHING_TO_DO；状态损坏/初始化失败走 die 中止本轮烘焙，旧产物保持原样。
+    legacy_day = datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
+    try:
+        legacy_codes = update_legacy_bindings(ACCOUNT_UID, legacy_day)
+    except LegacyBindingsError as exc:
+        die(exc.reason)
     payload = json.dumps({"wl": wl, "rules": [r.get("id") for r in rules],
                           "effective_hash": eff_hash,
                           "bearish": bearish, "bullish": bullish,
@@ -3752,6 +4062,9 @@ def _main_impl():
                           "t_bake": t_bake_digest,
                           # §TP-LADDER-20261124：阶梯阶段指纹（不含峰值，见上）。
                           "tp_plan": tp_digest,
+                          # §LEGACY-POSITION-TRANSITION：本账号老仓绑定列表进 sha；
+                          # 退役/清空改变列表即触发重烘投递，不共享另一账号列表。
+                          "legacy_position_codes": legacy_codes,
                           # §FLOW-SNAPSHOT：资金流快照（量化后的可比指纹）纳入 sha——
                           # 内容不变时 NOTHING_TO_DO（不重启客户端），变了就必须重烘投递。
                           "flow_snapshot": flow_digest,
@@ -3942,6 +4255,9 @@ def _main_impl():
         (doc2["params"].get("t_intraday_cap_pct") or 30))
     doc2["params"]["tp_plan"] = tp_plan
     doc2["params"]["t_signal_codes"] = dict(T_SIGNAL_CODES)
+    # §LEGACY-POSITION-TRANSITION（2026-12-17）：每账号运行态老仓绑定码列表；
+    # 只注入本账号 active codes，必须早于 json.dump 落盘。
+    doc2["params"]["legacy_position_codes"] = list(legacy_codes)
     # §FLOW-SNAPSHOT：写资金流快照（含 baked_at，供载体判 TTL）。没有可用快照时
     # **不写空壳**——跨日的旧键由载体自己按 day 弃权，写一个空 dict 反而会抹掉
     # 昨天那份仍可能被读的证据（跨日弃权已经够了）。

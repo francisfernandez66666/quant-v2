@@ -540,6 +540,7 @@ PARAMS = {
     'seesaw_enabled': True,
     'seesaw_slope_band_pct': 1,
     'sell_boost_level': 'L2',
+    'sell_confirm_close_reserve_min': 5,
     'sell_confirm_rebound_clear': 0,
     'sell_confirm_rebound_pct': 0.7,
     'sell_confirm_reset_buffer_pct': 0.5,
@@ -622,7 +623,21 @@ PARAMS = {
     'sl_offset_risk_budget_keep': True,
     'stale_order_sec': 600,
     'state_scales': {'bear': 0.4, 'bull': 1, 'range': 0.7},
+    'stop_loss_adaptive_atr_bars': 5,
+    'stop_loss_adaptive_atr_mult': 0.5,
+    'stop_loss_adaptive_cap_pp': 1.5,
+    'stop_loss_adaptive_enabled': True,
+    'stop_loss_probe_guard_enabled': True,
+    'stop_loss_probe_open_extra_pp': 1,
+    'stop_loss_probe_open_windows': [['09:30', '09:45']],
+    'stop_loss_probe_rebound_pct': 1,
     'stop_loss_ratio': 0.93,
+    'stop_loss_rebuy_block': True,
+    'stop_loss_stress_day_pct': -1,
+    'stop_loss_stress_flow_pct': -1,
+    'stop_loss_stress_min_signals': 2,
+    'stop_loss_stress_vol_ratio': 2,
+    'stop_loss_stress_vwap_pct': -1,
     'stoploss_guard_count': 4,
     'strategy_kind_to_go': {'dragon': 'dragon', 'double_bump': 'double_bump', 'dragon_return': 'dragon_return', 'n_shape': 'n_shape'},
     'symbol_head_len': 6,
@@ -714,6 +729,10 @@ PARAMS = {
     'tp_order_timeout_sec': 60,
     'tp_pct_base': 100.0,
     'tp_peak_arm_pct': 3,
+    'tp_profit_giveback_cap_pp': 3,
+    'tp_profit_giveback_frac_pct': 35,
+    'tp_profit_lock_pp': 1.5,
+    'tp_profit_protect_enabled': True,
     'tp_rebuy_block': True,
     'tp_requote_code': 'TPR',
     'tp_requote_max': 2,
@@ -1659,6 +1678,68 @@ def _tp_half_qty(params, qty, can_use=None):
     return half
 
 
+def _legacy_bare(code):
+    """Six-digit head of a symbol or code; ASCII, no numeric literals."""
+    text = str(code or "").strip().upper()
+    head, _sep, _tail = text.partition(".")
+    return head
+
+
+def _legacy_position(params, ctx):
+    """True only when this account's symbol is a baked legacy binding."""
+    codes = params.get("legacy_position_codes")
+    if not isinstance(codes, (list, tuple)) or not codes:
+        return False
+    symbol = ctx.get("symbol") if isinstance(ctx, dict) else None
+    if not symbol:
+        return False
+    bare = _legacy_bare(symbol)
+    if not bare:
+        return False
+    for code in codes:
+        if _legacy_bare(code) == bare:
+            return True
+    return False
+
+
+def _tp_profit_protect_line(params, ctx, cost, peak_pnl, pnl_now):
+    """Highest profit-protection line price currently breached, or None.
+
+    Give-back budget: min(frac_pct of peak P&L, absolute cap points).
+    Profit lock: a hard P&L floor once the peak cleared the arm threshold.
+    All units are P&L points (percentage points on cost); 0 disables a term.
+    Legacy-bound positions (legacy_position_codes) keep the old ladder.
+    """
+    zero = params["zero_amount"]
+    if not params["tp_profit_protect_enabled"]:
+        return None
+    if _legacy_position(params, ctx):
+        return None
+    if cost is None or peak_pnl is None or pnl_now is None:
+        return None
+    if float(peak_pnl) < params["tp_peak_arm_pct"]:
+        return None
+    scale = params["pct_scale"]
+    budget = None
+    frac = params["tp_profit_giveback_frac_pct"]
+    if frac is not None and float(frac) > zero:
+        budget = float(peak_pnl) * float(frac) / scale
+    cap = params["tp_profit_giveback_cap_pp"]
+    if cap is not None and float(cap) > zero:
+        cap_val = float(cap)
+        if budget is None or cap_val < budget:
+            budget = cap_val
+    line = None
+    if budget is not None and budget > zero and float(pnl_now) <= float(peak_pnl) - budget:
+        line = float(cost) * (scale + float(peak_pnl) - budget) / scale
+    lock = params["tp_profit_lock_pp"]
+    if lock is not None and float(lock) > zero and float(pnl_now) <= float(lock):
+        lock_line = float(cost) * (scale + float(lock)) / scale
+        if line is None or lock_line > line:
+            line = lock_line
+    return line
+
+
 def rule_take_profit(params, ctx):
     """Stage 0 of the take-profit ladder: sell HALF, never the whole position.
 
@@ -1714,22 +1795,32 @@ def rule_take_profit(params, ctx):
     # long signal raises the target and widens the peak-retrace band; a bearish
     # one does the opposite. With dir=0 these are the untouched baked values.
     lines = _shifted_lines(params, ctx)
+    peak_pnl = _tp_pnl_pct(params, cost, peak)
+    protect_line = _tp_profit_protect_line(params, ctx, cost, peak_pnl, pnl_now)
+    line_price = protect_line
     tp_pct = lines["tp_pct"]
     if tp_pct is not None:
         if pnl_now < float(tp_pct):
-            return None
-        line_price = float(cost) * (params["pct_scale"] + float(tp_pct)) / params["pct_scale"]
+            if line_price is None:
+                return None
+        else:
+            tp_line = float(cost) * (params["pct_scale"] + float(tp_pct)) / params["pct_scale"]
+            if line_price is None or tp_line > line_price:
+                line_price = tp_line
     else:
-        peak_pnl = _tp_pnl_pct(params, cost, peak)
         retr = _tp_retr_pct(params, peak, last)
         half_retr = lines["half_retr"]
         if peak_pnl is None or retr is None:
+            if line_price is None:
+                return None
+        elif peak_pnl >= params["tp_peak_arm_pct"] and retr >= half_retr:
+            retr_line = float(peak) * (params["pct_scale"] - half_retr) / params["pct_scale"]
+            if line_price is None or retr_line > line_price:
+                line_price = retr_line
+        elif line_price is None:
             return None
-        if peak_pnl < params["tp_peak_arm_pct"]:
-            return None
-        if retr < half_retr:
-            return None
-        line_price = float(peak) * (params["pct_scale"] - half_retr) / params["pct_scale"]
+    if line_price is None:
+        return None
     # section HIGH-CHURN-FIX 13.1: pass sellable qty (context_for injects can_use_qty; None=unknown).
     half = _tp_half_qty(params, qty, ctx.get("can_use_qty"))
     if half is None:
@@ -1787,20 +1878,31 @@ def rule_take_profit_clear(params, ctx):
     if ctx.get("tp_stage") != params["tp_stage_half"]:
         return None
     lines = _shifted_lines(params, ctx)
+    peak_pnl = _tp_pnl_pct(params, cost, peak)
     tp_pct = lines["tp_pct"]
+    line_price = None
     if tp_pct is not None:
-        peak_pnl = _tp_pnl_pct(params, cost, peak)
-        if peak_pnl is None:
-            return None
-        if peak_pnl - pnl_now < lines["tp_giveback_pp"]:
-            return None
-        line_price = (float(peak) - float(cost) * lines["tp_giveback_pp"] / params["pct_scale"])
+        if peak_pnl is not None and peak_pnl - pnl_now >= lines["tp_giveback_pp"]:
+            line_price = (float(peak) - float(cost) * lines["tp_giveback_pp"] / params["pct_scale"])
     else:
         retr = _tp_retr_pct(params, peak, last)
         clear_retr = lines["clear_retr"]
-        if retr is None or retr < clear_retr:
-            return None
-        line_price = float(peak) * (params["pct_scale"] - clear_retr) / params["pct_scale"]
+        if retr is not None and retr >= clear_retr:
+            line_price = float(peak) * (params["pct_scale"] - clear_retr) / params["pct_scale"]
+    # Profit-lock floor: legacy-bound positions skip it; an existing trail
+    # criterion line is never overwritten when the trail already fired.
+    lock_line = None
+    if params["tp_profit_protect_enabled"] and not _legacy_position(params, ctx):
+        lock = params["tp_profit_lock_pp"]
+        if (lock is not None and float(lock) > params["zero_amount"]
+                and peak_pnl is not None
+                and peak_pnl >= params["tp_peak_arm_pct"]
+                and pnl_now <= float(lock)):
+            lock_line = float(cost) * (params["pct_scale"] + float(lock)) / params["pct_scale"]
+    if line_price is None:
+        line_price = lock_line
+    if line_price is None:
+        return None
     # Protective leg quotes at the counterparty price, never with the cost floor.
     # The CRITERION line travels on ctx for the observation-window reset buffer:
     # feeding the quote back in would let a 17.32 line reset at ~16.87.
@@ -1813,6 +1915,196 @@ def rule_take_profit_clear(params, ctx):
     if price is None:
         return None
     return make_signal(params, ctx, "take_profit_clear", "sell", None, price, qty=int(qty))
+
+
+def _stop_num(value):
+    """Parse a numeric context/PARAMS reading; None or invalid -> None.
+
+    Missing readings stay missing (never coerced to zero) so stress quorum and
+    probe-guard fail-closed logic can distinguish absent data from a zero.
+    """
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _stop_vol_pct(params, ctx):
+    """ATR% from closed daily bars, else today's high-low range%; None if missing."""
+    scale = params["pct_scale"]
+    zero = params["zero_amount"]
+    one = scale / scale
+    zero_i = int(zero)
+    bars = ctx.get("bars_closed") or []
+    n_raw = params.get("stop_loss_adaptive_atr_bars")
+    n = int(n_raw) if n_raw is not None else zero_i
+    if n > zero_i and len(bars) > n:
+        rows = bars[-int(n + one):]
+        trs = []
+        for i in range(int(zero + one), len(rows)):
+            hi = _stop_num(rows[i].get("high"))
+            lo = _stop_num(rows[i].get("low"))
+            pc = _stop_num(rows[i - int(zero + one)].get("close"))
+            if hi is None or lo is None or pc is None or hi < lo or pc <= zero:
+                trs = []
+                break
+            tr = max(hi - lo, abs(hi - pc), abs(lo - pc))
+            trs.append(tr)
+        last_close = _stop_num(rows[-int(one)].get("close"))
+        if trs and last_close is not None and last_close > zero:
+            avg_tr = sum(trs) / len(trs)
+            return avg_tr / last_close * scale
+    hi = _stop_num(ctx.get("day_high"))
+    lo = _stop_num(ctx.get("day_low"))
+    prev = _stop_num(ctx.get("prev_close"))
+    if hi is not None and lo is not None and prev is not None and prev > zero and hi >= lo:
+        return (hi - lo) / prev * scale
+    return None
+
+
+def _stop_stress_of(params, ctx):
+    """(known, hits) over four independent in-box stress signals.
+
+    Missing readings are NOT counted as known and never as stress.
+    Returns (known_count, hit_count); caller applies quorum/veto thresholds.
+    """
+    zero = params["zero_amount"]
+    scale = params["pct_scale"]
+    zero_i = int(zero)
+    one_i = int(scale / scale)
+    known = zero_i
+    hits = zero_i
+    last = _stop_num(ctx.get("last_price"))
+    prev = _stop_num(ctx.get("prev_close"))
+    vr = _stop_num(ctx.get("volume_ratio"))
+    if vr is not None and vr > zero and last is not None and prev is not None and prev > zero:
+        day_pct = (last - prev) / prev * scale
+        known += one_i
+        if (vr >= float(params["stop_loss_stress_vol_ratio"])
+                and day_pct <= float(params["stop_loss_stress_day_pct"])):
+            hits += one_i
+    flow = ctx.get("flow_today_pct")
+    if flow is None:
+        flow = ctx.get("flow_cap_today_pct")
+    flow = _stop_num(flow)
+    if flow is not None:
+        known += one_i
+        if flow <= float(params["stop_loss_stress_flow_pct"]):
+            hits += one_i
+    sector = str(ctx.get("sector_state") or "")
+    trend = str(ctx.get("trend_stock") or "")
+    action = str(ctx.get("pool_action") or "")
+    if sector or trend or action:
+        known += one_i
+        if (sector == "retreat" or trend == "down" or action == "reduce_only"):
+            hits += one_i
+    vd = _stop_num(ctx.get("vwap_dev"))
+    if vd is not None:
+        known += one_i
+        if vd <= float(params["stop_loss_stress_vwap_pct"]):
+            hits += one_i
+    return known, hits
+
+
+def _stop_loss_lines(params, ctx, base=None):
+    """Widened stop/trim ratios for one round; never tightens, falls back old band."""
+    if base is None:
+        base = _shifted_lines(params, ctx)
+    zero = params["zero_amount"]
+    scale = params["pct_scale"]
+    one = scale / scale
+    out = {"sl_ratio": base["sl_ratio"], "reduce_ratio": base["reduce_ratio"],
+           "buffer_pp": zero, "loss_pp": zero,
+           "stress": False, "known": int(zero), "dir": base["dir"]}
+    if _legacy_position(params, ctx):
+        return out
+    if not params.get("stop_loss_adaptive_enabled"):
+        return out
+    known, hits = _stop_stress_of(params, ctx)
+    need_raw = params.get("stop_loss_stress_min_signals")
+    need = int(need_raw) if need_raw is not None else int(zero)
+    stress = need > int(zero) and hits >= need
+    out["known"] = known
+    out["stress"] = stress
+    if need <= int(zero) or known < need or stress:
+        return out
+    if base["dir"] == params["sig_shift_dir_short"]:
+        return out
+    mult = float(params.get("stop_loss_adaptive_atr_mult") or zero)
+    cap = float(params.get("stop_loss_adaptive_cap_pp") or zero)
+    vol = _stop_vol_pct(params, ctx)
+    if mult <= zero or cap <= zero or vol is None or vol <= zero:
+        return out
+    buf = min(cap, mult * vol)
+    if buf <= zero:
+        return out
+    base_sl_loss = scale * (one - float(base["sl_ratio"]))
+    base_red_loss = scale * (one - float(base["reduce_ratio"]))
+    sl_loss = base_sl_loss + buf
+    red_loss = base_red_loss + buf
+    sl_ratio = one - sl_loss / scale
+    red_ratio = one - red_loss / scale
+    if sl_ratio > float(base["sl_ratio"]):
+        sl_ratio = base["sl_ratio"]
+    if red_ratio > float(base["reduce_ratio"]):
+        red_ratio = base["reduce_ratio"]
+    if red_ratio <= sl_ratio:
+        red_ratio = base["reduce_ratio"]
+    out["sl_ratio"] = sl_ratio
+    out["reduce_ratio"] = red_ratio
+    out["buffer_pp"] = buf
+    out["loss_pp"] = sl_loss
+    return out
+
+
+def _stop_probe_guard(params, ctx, lines, cost, last):
+    """Return True => this round must NOT emit the full stop_loss signal.
+
+    Missing readings / insufficient stress quorum disable the guard (old
+    behaviour, fail-closed to selling). Stress confirmed disables it too.
+    A bearish shifted direction also disables it: risk evidence must never
+    be delayed by the probe guard.
+    """
+    if _legacy_position(params, ctx):
+        return False
+    if not params.get("stop_loss_adaptive_enabled"):
+        return False
+    if not params.get("stop_loss_probe_guard_enabled"):
+        return False
+    if lines.get("stress"):
+        return False
+    zero = params["zero_amount"]
+    scale = params["pct_scale"]
+    need_raw = params.get("stop_loss_stress_min_signals")
+    need = int(need_raw) if need_raw is not None else int(zero)
+    if need <= int(zero):
+        return False
+    if int(lines.get("known") or zero) < need:
+        return False
+    if lines.get("dir") == params["sig_shift_dir_short"]:
+        return False
+    if cost is None or float(cost) <= zero or last is None:
+        return False
+    last = float(last)
+    loss_pp = (float(cost) - last) / float(cost) * scale
+    windows = params.get("stop_loss_probe_open_windows") or []
+    hhmm = ctx.get("hhmm")
+    if hhmm and rule_window_hit(params, windows, str(hhmm)):
+        sl_loss = float(lines.get("loss_pp") or zero)
+        if sl_loss <= zero:
+            sl_loss = scale * (scale / scale - float(lines["sl_ratio"]))
+        extra = float(params.get("stop_loss_probe_open_extra_pp") or zero)
+        if extra > zero and loss_pp < sl_loss + extra:
+            return True
+    low = _stop_num(ctx.get("day_low"))
+    rb = float(params.get("stop_loss_probe_rebound_pct") or zero)
+    if low is not None and low > zero and rb > zero and last > low:
+        rebound_pct = (last - low) / low * scale
+        if rebound_pct >= rb:
+            return True
+    return False
 
 
 def rule_stop_loss(params, ctx):
@@ -1831,11 +2123,19 @@ def rule_stop_loss(params, ctx):
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
-    if last > cost * _shifted_lines(params, ctx)["sl_ratio"]:
+    base_lines = _shifted_lines(params, ctx)
+    lines = _stop_loss_lines(params, ctx, base_lines)
+    line_ratio = lines["sl_ratio"]
+    if last > cost * line_ratio:
+        return None
+    # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: the probe guard may suppress this
+    # round's clear signal; missing data / bear shift / stress never suppress.
+    if _stop_probe_guard(params, ctx, lines, cost, last):
+        ctx["_stop_guard_reason"] = "stop_loss_probe"
         return None
     # SELL-EXIT-20261208: protective leg quotes hit; resting at the line waits for a
     # pullback that may never come.
-    ctx["_tp_line_price"] = cost * _shifted_lines(params, ctx)["sl_ratio"]
+    ctx["_tp_line_price"] = cost * line_ratio
     hit_mode = _protective_mode(params)
     if hit_mode:
         price = _tp_order_price(params, ctx, last, None, mode=hit_mode)
@@ -1867,7 +2167,10 @@ def rule_reduce_position(params, ctx):
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
-    if last > cost * _shifted_lines(params, ctx)["reduce_ratio"]:
+    base_lines = _shifted_lines(params, ctx)
+    lines = _stop_loss_lines(params, ctx, base_lines)
+    ratio = lines["reduce_ratio"]
+    if last > cost * ratio:
         return None
     lot = params["lot_size"]
     # section HIGH-CHURN-FIX 13.1 (owner 2026-12-03): base = sellable, not held qty.
@@ -1886,7 +2189,7 @@ def rule_reduce_position(params, ctx):
     if not trimmed:
         trimmed = lot  # top up to one lot when half is sub-lot (supersedes old "leave to clear leg")
     # SELL-EXIT-20261208: the trim leg uses the same quote rule as the other three.
-    ctx["_tp_line_price"] = cost * _shifted_lines(params, ctx)["reduce_ratio"]
+    ctx["_tp_line_price"] = cost * ratio
     hit_mode = _protective_mode(params)
     if hit_mode:
         price = _tp_order_price(params, ctx, last, None, mode=hit_mode)

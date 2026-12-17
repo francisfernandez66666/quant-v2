@@ -546,6 +546,8 @@ func collectCarrierShape(c *collector) {
 	c.put("sell_confirm_window_min_stop_loss", src, config.CarrierSellConfirmWindowMinStopLoss())
 	c.put("sell_confirm_window_min_take_profit_clear", src, config.CarrierSellConfirmWindowMinTrail())
 	c.put("sell_confirm_window_cap_min", src, config.CarrierSellConfirmWindowCapMin())
+	// 中文：卖出观察窗的收盘保留分钟预算（0 = 关闭）。
+	c.put("sell_confirm_close_reserve_min", src, config.CarrierSellConfirmCloseReserveMin())
 	// 保护性腿"触发即成交"模式与 clear 腿浮盈闸回退开关。
 	c.put("tp_sell_price_mode_hit", src, config.CarrierTPSellPriceModeHit())
 	c.put("tp_sell_hit_enabled", src, config.CarrierTPSellHitEnabled())
@@ -663,6 +665,11 @@ func collectCarrierShape(c *collector) {
 	c.put("tp_trail_clear_retr_pct_20cm", tpSrc, config.CarrierTPTrailClearRetrPct20())
 	c.put("tp_trail_half_retr_pct_30cm", tpSrc, config.CarrierTPTrailHalfRetrPct30())
 	c.put("tp_trail_clear_retr_pct_30cm", tpSrc, config.CarrierTPTrailClearRetrPct30())
+	// 中文：浮盈保护约束（回吐预算 + 锁利地板），默认总闸开启。
+	c.put("tp_profit_protect_enabled", tpSrc, config.CarrierTPProfitProtectEnabled())
+	c.put("tp_profit_giveback_frac_pct", tpSrc, config.CarrierTPProfitGivebackFracPct())
+	c.put("tp_profit_giveback_cap_pp", tpSrc, config.CarrierTPProfitGivebackCapPP())
+	c.put("tp_profit_lock_pp", tpSrc, config.CarrierTPProfitLockPP())
 	c.put("tp_giveback_pp", tpSrc, config.CarrierTPGivebackPP())
 	c.put("tp_rebuy_block", tpSrc, config.CarrierTPRebuyBlock())
 	c.put("tp_dragon_take_profit_pct", tpSrc, config.CarrierTPDragonTakeProfitPct())
@@ -683,6 +690,23 @@ func collectCarrierShape(c *collector) {
 	c.put("tp_dragon_return_take_profit_pct",
 		"internal/config/config.go:DefaultStrategyConfig().DragonReturn.TakeProfitPct*100",
 		config.CarrierTPDragonReturnTakeProfitPct())
+	// STOP-LOSS-RISK-ADAPTIVE 2026-12-17：止损自适应缓冲 / 压力否决 / probe guard / 回补闸。
+	// 中文：14 枚旋钮全部转调 internal/config 只读访问器，本函数不产生任何数字。
+	const stopSrc = "internal/config/carrier_knobs.go:CarrierStopLoss*"
+	c.put("stop_loss_adaptive_enabled", stopSrc, config.CarrierStopLossAdaptiveEnabled())
+	c.put("stop_loss_adaptive_atr_mult", stopSrc, config.CarrierStopLossAdaptiveAtrMult())
+	c.put("stop_loss_adaptive_atr_bars", stopSrc, config.CarrierStopLossAdaptiveAtrBars())
+	c.put("stop_loss_adaptive_cap_pp", stopSrc, config.CarrierStopLossAdaptiveCapPP())
+	c.put("stop_loss_stress_min_signals", stopSrc, config.CarrierStopLossStressMinSignals())
+	c.put("stop_loss_stress_vol_ratio", stopSrc, config.CarrierStopLossStressVolRatio())
+	c.put("stop_loss_stress_day_pct", stopSrc, config.CarrierStopLossStressDayPct())
+	c.put("stop_loss_stress_flow_pct", stopSrc, config.CarrierStopLossStressFlowPct())
+	c.put("stop_loss_stress_vwap_pct", stopSrc, config.CarrierStopLossStressVwapPct())
+	c.put("stop_loss_probe_guard_enabled", stopSrc, config.CarrierStopLossProbeGuardEnabled())
+	c.put("stop_loss_probe_rebound_pct", stopSrc, config.CarrierStopLossProbeReboundPct())
+	c.put("stop_loss_probe_open_windows", stopSrc, config.CarrierStopLossProbeOpenWindows())
+	c.put("stop_loss_probe_open_extra_pp", stopSrc, config.CarrierStopLossProbeOpenExtraPP())
+	c.put("stop_loss_rebuy_block", stopSrc, config.CarrierStopLossRebuyBlock())
 }
 
 // sortedInterfaceKeys 把 map 的键排序后返回：导出顺序必须稳定，

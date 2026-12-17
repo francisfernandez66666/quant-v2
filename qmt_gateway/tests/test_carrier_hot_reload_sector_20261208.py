@@ -158,6 +158,9 @@ class HotReloadSectorBakeTest(unittest.TestCase):
             "bake_sector_trend": mock.Mock(return_value=(day, trend)),
             # §GAP-B-20261209：连接键的库里读取口（与 `load_sector_map` 是两个函数）。
             "_load_sector_map": mock.Mock(return_value=dict(state_map or {})),
+            # §LEGACY-POSITION-TRANSITION：老仓绑定状态机由专项用例覆盖，
+            # 本文件只验证板块象限烘焙，固定返回空表不触碰生产状态文件。
+            "update_legacy_bindings": mock.Mock(return_value=[]),
         }
         if abort == "sha":
             # 在 sha 打印之后、静态 base 合并之前短路：只验证指纹，不写参。

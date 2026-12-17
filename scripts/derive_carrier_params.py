@@ -315,6 +315,8 @@ MAPPING = [
     ("sell_confirm_window_min_take_profit_clear",
      ("sell_confirm_window_min_take_profit_clear",), None),
     ("sell_confirm_window_cap_min", ("sell_confirm_window_cap_min",), None),
+    # TP-RISK-20261217：卖出观察窗收盘保留分钟预算（0 = 关闭）。
+    ("sell_confirm_close_reserve_min", ("sell_confirm_close_reserve_min",), None),
     ("tp_sell_price_mode_hit", ("tp_sell_price_mode_hit",), None),
     ("tp_sell_hit_enabled", ("tp_sell_hit_enabled",), None),
     ("sell_hit_buffer_ticks", ("sell_hit_buffer_ticks",), None),
@@ -403,6 +405,11 @@ MAPPING = [
     ("tp_trail_clear_retr_pct_20cm", ("tp_trail_clear_retr_pct_20cm",), None),
     ("tp_trail_half_retr_pct_30cm", ("tp_trail_half_retr_pct_30cm",), None),
     ("tp_trail_clear_retr_pct_30cm", ("tp_trail_clear_retr_pct_30cm",), None),
+    # TP-RISK-20261217：浮盈保护约束（回吐预算 / 锁利地板，真源 carrier_knobs.go）。
+    ("tp_profit_protect_enabled", ("tp_profit_protect_enabled",), None),
+    ("tp_profit_giveback_frac_pct", ("tp_profit_giveback_frac_pct",), None),
+    ("tp_profit_giveback_cap_pp", ("tp_profit_giveback_cap_pp",), None),
+    ("tp_profit_lock_pp", ("tp_profit_lock_pp",), None),
     ("tp_giveback_pp", ("tp_giveback_pp",), None),
     # §HIGH-CHURN-FIX §13.3（owner 2026-12-03）：建仓不低于两手。
     ("min_open_lots", ("min_open_lots",), None),
@@ -411,6 +418,21 @@ MAPPING = [
     ("tp_double_bump_take_profit_pct", ("tp_double_bump_take_profit_pct",), None),
     ("tp_dragon_return_take_profit_pct", ("tp_dragon_return_take_profit_pct",), None),
     ("tp_dragon_open_no_reseal_sec", ("tp_dragon_open_no_reseal_sec",), None),
+    # STOP-LOSS-RISK-ADAPTIVE 2026-12-17：止损自适应（14 枚，真源 carrier_knobs.go）。
+    ("stop_loss_adaptive_enabled", ("stop_loss_adaptive_enabled",), None),
+    ("stop_loss_adaptive_atr_mult", ("stop_loss_adaptive_atr_mult",), None),
+    ("stop_loss_adaptive_atr_bars", ("stop_loss_adaptive_atr_bars",), None),
+    ("stop_loss_adaptive_cap_pp", ("stop_loss_adaptive_cap_pp",), None),
+    ("stop_loss_stress_min_signals", ("stop_loss_stress_min_signals",), None),
+    ("stop_loss_stress_vol_ratio", ("stop_loss_stress_vol_ratio",), None),
+    ("stop_loss_stress_day_pct", ("stop_loss_stress_day_pct",), None),
+    ("stop_loss_stress_flow_pct", ("stop_loss_stress_flow_pct",), None),
+    ("stop_loss_stress_vwap_pct", ("stop_loss_stress_vwap_pct",), None),
+    ("stop_loss_probe_guard_enabled", ("stop_loss_probe_guard_enabled",), None),
+    ("stop_loss_probe_rebound_pct", ("stop_loss_probe_rebound_pct",), None),
+    ("stop_loss_probe_open_windows", ("stop_loss_probe_open_windows",), None),
+    ("stop_loss_probe_open_extra_pp", ("stop_loss_probe_open_extra_pp",), None),
+    ("stop_loss_rebuy_block", ("stop_loss_rebuy_block",), None),
     # §HUANGTAI-TP-AUDIT-20261207（owner 裁决 #1/#2/#5）：成本闸与卖单限价。
     # 成本真值＝按 fills 重放的加权成本；Python 侧不写这几枚数。
     ("tp_cost_gate_enabled", ("tp_cost_gate_enabled",), None),
