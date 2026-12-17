@@ -266,6 +266,9 @@ RETIRED_PARAM_KEYS = frozenset((
     # §HIGH-CHURN-FIX-20261203：单边背离不再给分，这枚"减半分"旋钮随之退役。
     # gz 的运行态参数文件里还留着 20，不 pop 就会让盒子上躺着一个没人读的阈值。
     "hc_div_half_score",
+    # §DRAGON-UPSTOP-FIX：ST 与同板块普通股同板宽，旧 4.9% 兜底旋钮退役。
+    # gz 的运行态参数文件里还留着 4.9，不 pop 就会残留在盒子产物的 PARAMS 里。
+    "t_limit_pct_st",
 ))
 
 

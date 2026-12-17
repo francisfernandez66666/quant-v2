@@ -80,6 +80,14 @@ class TestMergeStaticParams(unittest.TestCase):
         self.assertNotIn("tp_breakdown_trim_on_profit", params)
         self.assertNotIn("breakdown_sell", params["builtin_rules"])
         self.assertNotIn("breakdown_sell", params["signal_codes"])
+        # §DRAGON-UPSTOP-FIX：旧 ST 4.9% 兜底旋钮退役，运行态残留也要清掉。
+        runtime2 = _doc({"stale_order_sec": 600, "t_limit_pct_st": 4.9,
+                         "t_limit_pct_star": 19.9})
+        merged2, _ = hr.merge_static_params(runtime2,
+                                            _doc({"stale_order_sec": 600,
+                                                  "t_limit_pct_star": 19.9}))
+        self.assertNotIn("t_limit_pct_st", merged2["params"])
+        self.assertEqual(merged2["params"]["t_limit_pct_star"], 19.9)
 
     def test_m4_base_digest_changes_when_file_changes(self):
         # sha 载荷要能感知"只改了静态旋钮"：base 内容变 -> digest 变。

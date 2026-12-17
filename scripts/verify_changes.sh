@@ -41938,6 +41938,14 @@ for path in ("qmt_gateway/rules_t.py", "scripts/carrier_hot_reload_gz.py",
              "scripts/derive_carrier_params.py", "cmd/derive_carrier_params/main.go",
              "internal/assetclass/asset_spec.go", "internal/data/derive_carrier.go"):
     src = open(path, encoding="utf-8").read()
+    if path.endswith("carrier_hot_reload_gz.py"):
+        # 热更脚本唯一合法的出现处是 RETIRED_PARAM_KEYS 退役声明：它负责把 gz 运行态
+        # 里残留的旧 4.9 键 pop 掉；除这一处外再出现就是旧装配回潮。
+        assert len(re.findall(r"\bt_limit_pct_st\b", src)) == 1, path + " 多处残留旧 t_limit_pct_st"
+        retired = re.search(r"RETIRED_PARAM_KEYS = frozenset\((.*?)\n\)", src, re.S)
+        assert retired and "t_limit_pct_st" in retired.group(1), \
+            path + " t_limit_pct_st 不在 RETIRED_PARAM_KEYS 退役声明内"
+        continue
     assert not re.search(r"\bt_limit_pct_st\b", src), path + " 仍残留旧 t_limit_pct_st"
 pregen_src = open("scripts/pregen_carrier_factors_gz.py", encoding="utf-8").read()
 assert "SELECT up_limit FROM stk_limit WHERE ts_code=? ORDER BY trade_date DESC LIMIT 1" not in pregen_src, \
