@@ -10,10 +10,12 @@ import { render, screen, cleanup, fireEvent, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const { state } = vi.hoisted(() => ({ state: {} }))
 
-const HERE = path.dirname(new URL(import.meta.url).pathname)
+// 用 fileURLToPath 解码路径，仓库目录含中文/空格时也不被百分号编码打挂。
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 function okPayloads() {
   return {
