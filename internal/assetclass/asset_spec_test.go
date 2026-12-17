@@ -3,7 +3,9 @@
 // 三件事必须同时成立（§288 ② ⑤）：
 //  1. 20 只内置黄金 ETF 全部是 gold_etf，且**分两个子类**：实物金 14 只 T+0、黄金股 6 只 T+1
 //     （整类一刀切成 T+0 会被券商拒单，这是 §290 ⑤ 的负锁）；
-//  2. A 股四档（主板 9.9 / 双创 19.9 / 北交所 29.9 / ST 4.9）与手数、最小价位、T+N 与改前逐位相同；
+//  2. A 股三档（主板 9.9 / 双创 19.9 / 北交所 29.9）与手数、最小价位、T+N 与改前逐位相同；
+//     2026-07-06 起沪深主板 ST 涨跌幅 10%（双创 ST 20%、北交 ST 30%），ST 与同板块普通股同档，
+//     不按名称返回 0/4.9；
 //  3. 单点化之后 `data.LimitUpPct` 与 `assetclass.LimitPct` 不许各写一份（漂移即红），
 //     `ordbudget.DefaultLot` 与 `assetclass.AShareLot` 必须同一个数。
 //
@@ -63,8 +65,8 @@ func TestAssetSpecAShareGolden(t *testing.T) {
 		{"830799.BJ", "艾融软件", assetclass.BoardBSE, 29.9},
 		{"920001.BJ", "北交所新股", assetclass.BoardBSE, 29.9},
 		{"430047.BJ", "诺思兰德", assetclass.BoardBSE, 29.9},
-		{"600001.SH", "ST某某", assetclass.BoardMain, 4.9},
-		{"300001.SZ", "*ST创业", assetclass.BoardWide, 4.9},
+		{"600001.SH", "ST某某", assetclass.BoardMain, 9.9},
+		{"300001.SZ", "*ST创业", assetclass.BoardWide, 19.9},
 	}
 	for _, c := range cases {
 		spec := assetclass.SpecOf(c.code, c.name)
@@ -98,8 +100,26 @@ func TestLimitUpPctSingleSource(t *testing.T) {
 	}
 	// derive 链读的三张写法表也必须仍是同一份（载体侧靠它分档）。
 	if bands := data.LimitUpPctBands(); bands["wide"] != 19.9 || bands["bse"] != 29.9 ||
-		bands["main"] != 9.9 || bands["st"] != 4.9 {
+		bands["main"] != 9.9 || bands["star"] != 19.9 {
 		t.Fatalf("LimitUpPctBands 档位漂移: %+v", bands)
+	}
+	if _, ok := data.LimitUpPctBands()["st"]; ok {
+		t.Fatal("LimitUpPctBands 不得再有 st 档位（ST 与同板块普通股同档）")
+	}
+	if _, ok := data.LimitUpPctProbeCodes()["st"]; ok {
+		t.Fatal("LimitUpPctProbeCodes 不得再有 st 项")
+	}
+	if st, ok := data.LimitUpBoardTables()["st"].([]string); !ok || len(st) != 1 || st[0] != "ST" {
+		t.Fatalf("LimitUpBoardTables 的 st 名称标记表必须保留: %v", data.LimitUpBoardTables()["st"])
+	}
+	if assetclass.LimitPct("600001.SH", "ST某") != 9.9 || data.LimitUpPct("600001.SH", "ST某") != 9.9 {
+		t.Fatal("主板 ST 应与普通主板同档 9.9（2026-07-06 起 ST 涨停 10%）")
+	}
+	if assetclass.LimitPct("300001.SZ", "*ST创业") != 19.9 || data.LimitUpPct("300001.SZ", "*ST创业") != 19.9 {
+		t.Fatal("创业板 ST 应与同板块同档 19.9（20%）")
+	}
+	if assetclass.LimitPct("830000.BJ", "*ST北交") != 29.9 || data.LimitUpPct("830000.BJ", "*ST北交") != 29.9 {
+		t.Fatal("北交所 ST 应与同板块同档 29.9（30%）")
 	}
 	want := assetclass.WideBoardPrefixes()
 	got, _ := data.LimitUpBoardTables()["wide"].([]string)

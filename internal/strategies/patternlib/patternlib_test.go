@@ -107,7 +107,7 @@ func TestRankAndZScore(t *testing.T) {
 		t.Fatalf("rank=%v", r)
 	}
 	r = CrossSectionalRank([]float64{5, 5, 5})
-	if r[0] != 0 || r[1] != 0 || r[2] != 0 {
+	if r[0] != 1 || r[1] != 1 || r[2] != 1 {
 		t.Fatalf("ties rank=%v", r)
 	}
 	if r := CrossSectionalRank([]float64{7}); r[0] != 1.0 {
@@ -120,4 +120,66 @@ func TestRankAndZScore(t *testing.T) {
 	if zz := ZScore([]float64{2, 2, 2}); zz[0] != 0 {
 		t.Fatalf("zero mad z=%v", zz)
 	}
+}
+
+// TestCrossSectionalRankTieFriendly 上界秩分位 golden：空/单输入/无并列乱序/全并列/
+// 最高并列/混合并列/次高并列，与 Python 镜像 test_pg_cross_sectional_rank_tie_friendly 一一对应。
+func TestCrossSectionalRankTieFriendly(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []float64
+		want []float64
+	}{
+		{"empty", []float64{}, []float64{}},
+		{"single", []float64{7}, []float64{1.0}},
+		{"no_tie_unsorted", []float64{30, 10, 20}, []float64{1.0, 0.0, 0.5}},
+		{"all_tie", []float64{5, 5, 5}, []float64{1.0, 1.0, 1.0}},
+		{"top_tie", []float64{30, 10, 30}, []float64{1.0, 0.0, 1.0}},
+		{"mixed_tie", []float64{10, 10, 20, 30}, []float64{1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 1.0}},
+		{"second_tie", []float64{10, 20, 20, 30}, []float64{0.0, 2.0 / 3.0, 2.0 / 3.0, 1.0}},
+	}
+	for _, tc := range cases {
+		got := CrossSectionalRank(tc.in)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: len=%d want %d (%v)", tc.name, len(got), len(tc.want), got)
+		}
+		for i := range tc.want {
+			if math.Abs(got[i]-tc.want[i]) > 1e-9 {
+				t.Fatalf("%s: got[%d]=%v want %v (all=%v)", tc.name, i, got[i], tc.want[i], got)
+			}
+		}
+	}
+}
+
+// TestConsecutiveBoardsSTSameBand §DRAGON-UPSTOP-FIX：ConsecutiveBoards 返回 (int,bool)，
+// 2026-07-06 起 ST 与同板块普通股同档（主板 9.9%）；Overheated 按真实连板数判过热门槛。
+func TestConsecutiveBoardsSTSameBand(t *testing.T) {
+	bars := []data.KLine{{Close: 10}, {Close: 11}, {Close: 12.1}}
+	if n, ok := ConsecutiveBoards(bars, "600000", "浦发银行"); !ok || n != 2 {
+		t.Fatalf("非 ST 连板应 (2,true), got (%d,%v)", n, ok)
+	}
+	if n, ok := ConsecutiveBoards(bars, "600000", "*ST测试"); !ok || n != 2 {
+		t.Fatalf("主板 ST 连板应与非 ST 同档 (2,true), got (%d,%v)", n, ok)
+	}
+	si := &data.StockInfo{Code: "600000", Name: "*ST测试"}
+	hit, why := Overheated(bars, si, GuardConfig{MaxConsecutiveBoards: 1})
+	if !hit || !contains(why, "连板2>1") {
+		t.Fatalf("连板数超过上限应拦, got hit=%v why=%q", hit, why)
+	}
+	if hit, why := Overheated(bars, si, GuardConfig{MaxConsecutiveBoards: 3}); hit {
+		t.Fatalf("连板 2 未超上限 3 不应拦, got %q", why)
+	}
+	if hit, why := Overheated(bars, si, GuardConfig{}); hit {
+		t.Fatalf("连板子闸关闭不应拦, got %q", why)
+	}
+}
+
+// contains 小工具：子串判读。
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

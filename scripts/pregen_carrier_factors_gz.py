@@ -702,11 +702,40 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
                 "ladder_height_history", "broken_board_count_history"):
         if _mk in market:
             out[_mk] = market[_mk]
-    # 涨停价（leader_decay 的 up_stop = 今日板价）：stk_limit 最新一行的 up_limit。
-    up = _q("SELECT up_limit FROM stk_limit WHERE ts_code=? ORDER BY trade_date DESC LIMIT 1",
-            (ts,))
+    # §DRAGON-UPSTOP-FIX 2026-12-17：今日板价必须以当日 stk_limit 行为准，绝不拿最新历史行
+    # 冒充今日。拆成两条单列查询（缺列/报错不连累另一价），各自校验有限正数；
+    # 无今日行/非法值不写对应键，绝不拿昨日顶替。
+    # English: today's board limits only, two independent single-column queries,
+    # finite positive values only; missing/invalid -> key absent (never yesterday's row).
+    _names = market.get("stock_names")
+    if isinstance(_names, dict):
+        _nm = _names.get(ts)
+        if _nm:
+            _nm_text = str(_nm).strip()
+            if _nm_text:
+                out["name"] = _nm_text
+    up = _q("SELECT up_limit FROM stk_limit WHERE ts_code=? AND trade_date=? LIMIT 1",
+            (ts, bake_day))
     if up and up[0] and up[0][0] is not None:
-        out["up_stop"] = float(up[0][0])
+        try:
+            up_val = float(up[0][0])
+        except (TypeError, ValueError):
+            up_val = None
+        if up_val is not None and math.isfinite(up_val) and up_val > 0:
+            out["up_stop"] = up_val
+            out["up_stop_day"] = bake_day
+            out["up_stop_src"] = "stk_limit"
+    down = _q("SELECT down_limit FROM stk_limit WHERE ts_code=? AND trade_date=? LIMIT 1",
+              (ts, bake_day))
+    if down and down[0] and down[0][0] is not None:
+        try:
+            down_val = float(down[0][0])
+        except (TypeError, ValueError):
+            down_val = None
+        if down_val is not None and math.isfinite(down_val) and down_val > 0:
+            out["down_stop"] = down_val
+            out["down_stop_day"] = bake_day
+            out["down_stop_src"] = "stk_limit"
     # §CONSEC-BOARDS 2026-11-17（leader_decay_v2 的否决项）：今日之前的连续涨停
     # 天数，从 daily+stk_limit 逐日算（不能用 pool 的 ladder_height 代替）。
     # 盘前跑 ⇒ 最新日K即昨日 ⇒ 正好等于盘中规则要的"今日之前连板数"。
@@ -1289,6 +1318,22 @@ def main():
     # §WIRING-B 2026-11-17：全市场情绪/龙头标量算一次传入每票（从已拉的 lu_boards +
     # sector_history 派生，绝不另起多日扫描）。缺源时键不放进 market，消费侧 None 诚实弃权。
     market = {}
+    # §DRAGON-UPSTOP-FIX 2026-12-17：stocks 名称映射一次预加载（同 fetch_industry_map 模式），
+    # 供 bake 写 out["name"] 与 ST 判定；缺表/失败得到空映射，不崩、不阻断主链。
+    try:
+        _name_rows = _q("SELECT ts_code, name FROM stocks", ()) or []
+        _stock_names = {}
+        for _ts, _nm in _name_rows:
+            if _ts is None or _nm is None:
+                continue
+            _nm_s = str(_nm).strip()
+            if _nm_s:
+                _stock_names[str(_ts)] = _nm_s
+        if _stock_names:
+            market["stock_names"] = _stock_names
+        print("PREGEN_STOCK_NAMES n=%s" % len(_stock_names))
+    except Exception as exc:  # noqa: BLE001
+        print("PREGEN_STOCK_NAMES_FAIL %s" % type(exc).__name__)
     if lu_boards:
         market["limit_up_count"] = float(len(lu_boards))
         boards_vals = [v for v in lu_boards.values() if isinstance(v, (int, float))]

@@ -552,13 +552,14 @@ export default function Admin() {
   // 不接守卫；但它是数据读取腿，读取失败须进台账（区别于下面的写操作）。
   async function openStrategy(u) {
     setActiveUser(u)
-    setActiveStrategy({ dragon: {}, double_bump: {}, n_shape: {}, dragon_return: {}, momentum: {} })
+    setActiveStrategy({ rank_min_pct: 0, dragon: {}, double_bump: {}, n_shape: {}, dragon_return: {}, momentum: {} })
     setStrategyMsg('')
     try {
       // 请求该用户在后端的战法参数专属配置
       const sc = await api.fetchAdminStrategyConfig(u.id)
       if (sc) {
-        const next = { dragon: {}, double_bump: {}, n_shape: {}, dragon_return: {}, momentum: {} }
+        const next = { rank_min_pct: 0, dragon: {}, double_bump: {}, n_shape: {}, dragon_return: {}, momentum: {} }
+        next.rank_min_pct = sc.rank_min_pct ?? 0
         // 按分组把后端返回归并到五大战法占位对象中
         for (const group of strategyGroups) {
           const src = sc[group.key]
@@ -1078,6 +1079,17 @@ export default function Admin() {
         width={560}
         footer={strategySaving ? null : undefined}
       >
+        <Card title="组合层横截面分位（全局设置，影响全体账号）" style={{ marginBottom: 10 }}>
+          <Form.FormItem label="横截面分位下限（0=关；0.8≈前20%，阈值并列保留）" style={{ marginBottom: 8 }}>
+            <InputNumber
+              step="0.05"
+              value={activeStrategy.rank_min_pct ?? ''}
+              onChange={(v) => setActiveStrategy({ ...activeStrategy, rank_min_pct: v })}
+              placeholder="0"
+              style={{ width: 200 }}
+            />
+          </Form.FormItem>
+        </Card>
         {strategyGroups.map((group) => (
           // 遍历五大战法分组，每组渲染一张参数卡片
           <Card key={group.key} title={group.title} style={{ marginBottom: 10 }}>

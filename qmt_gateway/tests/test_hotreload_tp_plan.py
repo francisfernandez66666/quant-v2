@@ -111,7 +111,7 @@ class TestBakeTPPlan(unittest.TestCase):
                                   # production params file).
                                   "t_limit_pct_main": 9.9, "t_limit_pct_wide": 19.9,
                                   "t_limit_pct_star": 19.9, "t_limit_pct_bse": 29.9,
-                                  "t_limit_pct_st": 4.9, "t_st_markers": ["ST"],
+                                  "t_st_markers": ["ST"],
                                   "t_wide_board_prefixes": ["30", "68"],
                                   "t_bse_board_prefixes": ["4", "8", "92"]}}, fh)
         self.db = os.path.join(self.dir, "live.db")
@@ -173,6 +173,25 @@ class TestBakeTPPlan(unittest.TestCase):
                                msg="today's close must NOT be used as prev_close")
         self.assertAlmostEqual(per[DRAGON]["limit_pct"], 9.9, places=4,
                                msg="600519 is a 10cm main-board name")
+
+    def test_baked_limit_pct_uses_board_band_for_st_and_blank_names(self):
+        """§DRAGON-UPSTOP-FIX：2026-07-06 起 ST 与同板块普通股同档（主板 9.9/双创 19.9/北交 29.9）；
+        名称不参与板宽，空名/缺 stocks 行同样按代码前缀返回。"""
+        with open(self.params_path, "r", encoding="utf-8") as fh:
+            prm = json.load(fh)["params"]
+        self.assertEqual(hr._baked_limit_pct(prm, "600519", "*ST某某"), 9.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "300001", "*ST某某"), 19.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "830000", "*ST北交"), 29.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "600519", ""), 9.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "600519", "   "), 9.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "300001", None), 19.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "600519", "贵州茅台"), 9.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "300001", "宁德时代"), 19.9)
+        self.assertEqual(hr._baked_limit_pct(prm, "830000", "北交所"), 29.9)
+        # 全量计划每行（含手动仓）恒有 limit_pct 键（值可 None）。
+        per = self._plan()
+        for code, row in per.items():
+            self.assertIn("limit_pct", row, code)
 
     # ---- ② 战法 → 止盈点（§14.1 起全部关闭）--------------------------------
     def test_strategy_points_disabled(self):

@@ -8,7 +8,9 @@ import "quant-trading-v2/internal/assetclass"
 // 现统一收敛到 data：模拟盘封板拒买（paper）、实盘 autoPlace 封板拒买（engine）、回测开盘即封板
 // 判定（btreplay costOpenAtLimitUp）、龙头 F1 封板判定（dragon）均消费同一口径。
 //
-// 返回：ST/*ST→4.9、双创（30/68 开头）→19.9、北交所（4/8/92 开头）→29.9、主板→9.9。
+// 返回：双创（30/68 开头）→19.9、北交所（4/8/92 开头）→29.9、主板→9.9；
+// 2026-07-06 起沪深主板 ST/*ST 涨跌幅限制为 10%（双创 ST 20%、北交 ST 30%），
+// ST 与同板块普通股同值，不再按名称返回 0/4.9；权威 stk_limit/instrument 仍优先供精确板价。
 // （English: authoritative board-aware limit-up threshold (%). Unified here so the paper/auto-place/
 // backtest seal guards and the dragon F1 seal check share one semantic — fixing the old hardcoded 9.5
 // that misread a 30% BJ board.）
@@ -31,8 +33,8 @@ var limitUpWidePrefixes = assetclass.WideBoardPrefixes()
 
 var limitUpBsePrefixes = assetclass.BSEBoardPrefixes()
 
-// LimitUpPct 返回该代码对应的涨停幅度（%）：主板 10%、创业板/科创板 20%、北交所 30%，
-// ST 按 5%——全系统涨跌停判定的唯一口径，判定依据是代码前缀与名称里的 ST 字样。
+// LimitUpPct 返回该代码对应的默认涨停幅度（%）：主板 10%、创业板/科创板 20%、北交所 30%；
+// ST/*ST 与同板块普通股同档（2026-07-06 起沪深主板 ST 为 10%），不再宣称 ST 5%/4.9%。
 // 实现已上收到 assetclass.LimitPct（B1 单点化），本函数保留名字与全部调用点。
 func LimitUpPct(code, name string) float64 {
 	return assetclass.LimitPct(code, name)

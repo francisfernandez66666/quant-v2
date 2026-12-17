@@ -338,7 +338,7 @@ func bsLoadStockTables(db *store.DB, c *data.BaostockClient, code, start, end st
 		// 取向说明：这里不因为"不知道是不是 ST"就整行不落停板价——缺停板价会让回测护栏
 		// 直接失效（无从判涨跌停），而 ±10% 对非 ST 主板是正确值、对 ST 偏松；
 		// 偏松方向是"少拦一点"，与 §P2-F 的"不得伪造读数"不冲突（读数本身已是 NULL）。
-		up, down := limitUpDown(preClose, int(r.F("isst")), code)
+		up, down := limitUpDown(preClose, int(r.F("isst")), code, date)
 		if up > 0 {
 			limits = append(limits, map[string]any{"ts_code": code, "trade_date": date, "up_limit": up, "down_limit": down})
 		}
@@ -405,11 +405,17 @@ func dailySourceOf(r data.TushareRow) string {
 	return s
 }
 
+// stMainBoardBandChangedDay 沪深主板 ST 涨跌幅由 5% 调为 10% 的实施日（2026-07-06）。
+// 公告口径：沪深主板风险警示股票涨跌幅自 2026-07-06 起与主板普通股一致（10%）；
+// 创业板/科创板 ST 20%、北交所 ST 30% 不变。
+const stMainBoardBandChangedDay = "20260706"
+
 // limitUpDown 按板块/ST 规则计算当日涨跌停价（回测护栏用）。
-// 主板 ±10%（ST ±5%）；创业板(300/301)/科创板(688/689) ±20%；北交所(4/8/920) ±30%。
+// 主板 ±10%；创业板(300/301)/科创板(688/689) ±20%；北交所(4/8/920) ±30%；
+// 2026-07-06 起沪深主板 ST 也与普通股同档 ±10%，仅该日之前的主板 ST 历史行仍按 ±5%。
 // 精确到分（四舍五入）；上市初期无涨跌停的近似由 pre_close=0 时返回 0 兜底。
 // （limitUpDown computes limit-up/down prices from board/ST rules as a backtest guard rail.）
-func limitUpDown(preClose float64, isST int, code string) (up, down float64) {
+func limitUpDown(preClose float64, isST int, code, date string) (up, down float64) {
 	if preClose <= 0 {
 		return 0, 0
 	}
@@ -421,7 +427,7 @@ func limitUpDown(preClose float64, isST int, code string) (up, down float64) {
 	case strings.HasPrefix(code, "4"), strings.HasPrefix(code, "8"),
 		strings.HasPrefix(code, "920"):
 		ratio = 0.30
-	case isST == 1:
+	case isST == 1 && date < stMainBoardBandChangedDay:
 		ratio = 0.05
 	}
 	round := func(v float64) float64 { return math.Round(v*100) / 100 }

@@ -670,6 +670,10 @@ func (a *momentumAdapter) scoreDay(klines []data.KLine, prevClose float64) (map[
 			macd = data.CalcMACD(klines)
 		}
 	}
+	dayNow := last.Date
+	if dayNow.IsZero() {
+		dayNow = cntime.Now()
+	}
 	md := &strategy_engine.StockMarketData{
 		Price:     last.Close,
 		ChangePct: chg,
@@ -682,19 +686,22 @@ func (a *momentumAdapter) scoreDay(klines []data.KLine, prevClose float64) (map[
 			High:   last.High,
 			Low:    last.Low,
 			Close:  last.Close,
-			Volume: momentumQuoteVolume(time.Now(), last.Volume),
+			Volume: momentumQuoteVolume(dayNow, last.Volume),
 			Amount: last.Amount,
 
 			ChangePct: chg,
 		},
 		MinuteMACD: macd,
 	}
+	if !combat_agent.MomentumAdmissionOK(md, a.cfg, dayNow) {
+		return nil, false
+	}
 	// 与实盘 momentumDataValid 同一有效性判定（无有效量价/MACD 时不出信号，避免拿全零序列
 	// 凑出一个"0 分但可交易"的假信号）；这条路径里唯一会挂的是 MACD 预热不足。
 	if last.Close <= 0 || last.Volume <= 0 || (macd.DIF == 0 && macd.DEA == 0 && macd.Bar == 0) {
 		return nil, false
 	}
-	score := combat_agent.MomentumScore(md, a.cfg)
+	score := combat_agent.MomentumScore(md, a.cfg, dayNow)
 	meta := map[string]float64{
 		"highest_price": last.Close, // 移动止盈基准（Exit 逐日抬高）
 		"score":         score,
@@ -706,6 +713,26 @@ func (a *momentumAdapter) scoreDay(klines []data.KLine, prevClose float64) (map[
 // position_exits.go），回放同口径：8% 移动止盈 + 15 日超期，缺省值与扫参覆盖都由
 // genericReplayExit 统一实现，绝不在这里另写一套出场。
 func (a *momentumAdapter) Exit(ctx *strategy.ExitContext, dailyK []strategy.KLine) (*strategy.ExitResult, bool) {
+	// §4.5.3 动量失败退出：时间止损（fail_exit_days，0=off）——与实盘 momentumExit 同口径。
+	if a.cfg.FailExitDays > 0 && ctx != nil && ctx.EntryAt != "" && !ctx.Now.IsZero() {
+		if entryDate, err := time.ParseInLocation("2006-01-02", ctx.EntryAt, ctx.Now.Location()); err == nil {
+			days := int(ctx.Now.Sub(entryDate).Hours() / 24)
+			if days >= a.cfg.FailExitDays {
+				return &strategy.ExitResult{Reason: "动量失败退出(时间止损)", Priority: strategy.P3}, true
+			}
+		}
+	}
+	// 收盘跌破 MA10 清仓（exit_score_drop 开启时启用，§4.5.3）
+	if a.cfg.ExitScoreDrop > 0 && ctx != nil && len(dailyK) >= 10 {
+		sum := 0.0
+		for i := len(dailyK) - 10; i < len(dailyK); i++ {
+			sum += dailyK[i].Close
+		}
+		ma10 := sum / 10
+		if ma10 > 0 && ctx.CurPrice > 0 && ctx.CurPrice < ma10 {
+			return &strategy.ExitResult{Reason: "动量跌破MA10", Priority: strategy.P2}, true
+		}
+	}
 	trailLimit, holdLimit := -8.0, 15
 	if a.trailOverride != nil && *a.trailOverride > 0 {
 		trailLimit = -*a.trailOverride

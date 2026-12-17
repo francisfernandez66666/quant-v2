@@ -190,6 +190,15 @@ func TestStrategyDisplayNameShortTactics(t *testing.T) {
 			t.Fatalf("NormalizeStrategyName(%s)=%s want %s", k, got, v)
 		}
 	}
+	// §DRAGON-UPSTOP-FIX：dragon 历史显示别名「龙头识别」必须归到龙头。
+	for k, v := range map[string]string{"dragon": "龙头", "龙头": "龙头", "龙头识别": "龙头"} {
+		if got := NormalizeStrategyName(k); got != v {
+			t.Fatalf("NormalizeStrategyName(%s)=%s want %s", k, got, v)
+		}
+	}
+	if got := StrategyDisplayName("dragon"); got != "龙头" {
+		t.Fatalf("StrategyDisplayName(dragon)=%s want 龙头", got)
+	}
 }
 
 // shortbase 使用占位（避免未使用 import 在重构时漂移）。

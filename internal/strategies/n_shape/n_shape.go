@@ -120,6 +120,19 @@ func (n *NShapeStrategy) EvaluateWave(wa *WaveA, ib *IntradayB, ctx *Ctx) (*stra
 		level = "full_chain"
 	}
 
+	// 量比（供退出 leg 的 EntryMeta 记入：n_shape/exit.go 量能衰竭判据）
+	volRatio := 0.0
+	if ib != nil && ctx.AvgDailyVol > 0 && ib.CumVol > 0 {
+		mins := float64(ib.TTime/100*60+ib.TTime%100) - nsSessionOpenHHMM
+		if mins < 0 {
+			mins = 0
+		}
+		timeRatio := mins / nsSessionMinutes
+		if timeRatio < nsTimeFloorRatio {
+			timeRatio = nsTimeFloorRatio
+		}
+		volRatio = ib.CumVol / ((ctx.AvgDailyVol / nsSharesPerLot) * timeRatio)
+	}
 	// 组装 D1~D4 分值与信号标志（供前端各维度展示）（Assemble D1~D4 scores and signal flags for the frontend）
 	return &strategy.Evaluation{
 		TotalScore: sr.Total,
@@ -132,6 +145,7 @@ func (n *NShapeStrategy) EvaluateWave(wa *WaveA, ib *IntradayB, ctx *Ctx) (*stra
 			"remind":      float64(remindToInt(sr.RemindLevel)),
 			"canopen":     boolToFloat(sr.CanOpen),
 			"left_signal": boolToFloat(sr.LeftSignal),
+			"vol_ratio":   volRatio,
 			"rank_score":  40*(sr.D1Event/MaxD1) + 25*(sr.D2RS/MaxD2) + 15*(sr.D3Pullback/MaxD3) + 10*(sr.D4Accept/MaxD4),
 		},
 		Reasons: map[string]string{

@@ -383,11 +383,15 @@ def _sellable_qty(ctx, symbol):
 
 
 def _limit_pct(params, symbol, name):
-    """Price-limit band of the board (mirrors data/limitup_pct.go:15-27, values from params)."""
-    text = str(name or _EMPTY).upper()
-    for marker in (_param(params, "t_st_markers") or []):
-        if str(marker).upper() in text:
-            return _param(params, "t_limit_pct_st")
+    """Board price-limit percent from the code prefix -> float or None.
+
+    DRAGON-UPSTOP-FIX 2026-12-17: since 2026-07-06 the Shanghai/Shenzhen main
+    board ST band is 10% (same as ordinary main board), ChiNext/STAR ST 20%,
+    BSE ST 30% -- ST no longer has its own band, so the name is not consulted.
+    Authoritative ctx["up_stop"]/["down_stop"] still win in t_intraday_gate;
+    this prefix fallback applies to every name. None only when params lack a
+    usable value.
+    """
     head = str(symbol or _EMPTY).split(".")[_FIRST_INDEX]
     for prefix in (_param(params, "t_bse_board_prefixes") or []):
         if head.startswith(str(prefix)):
@@ -1072,9 +1076,25 @@ def t_intraday_gate(params, ctx, vwap, sell_first=None):
     # unsellable buy leg is a money risk, not an entry-timing preference.
     distance = _param(params, "t_limit_distance_pct")
     if distance > _ZERO_F:
-        pct = _limit_pct(params, ctx.get("symbol"), ctx.get("name"))
-        up = base * (_ONE_F + pct / _PERCENT)
-        down = base * (_ONE_F - pct / _PERCENT)
+        # DRAGON-UPSTOP-FIX 2026-12-17: authoritative board prices from the
+        # instrument (ctx up_stop/down_stop) win for every name. Only when both
+        # sides are absent do we fall back to the code-prefix board percent
+        # (ST shares its board band: main 10%, wide 20%, BSE 30% since
+        # 2026-07-06); a missing/non-positive band fails closed before arithmetic.
+        up = None
+        down = None
+        auth_up = _t__num(ctx.get("up_stop"))
+        auth_down = _t__num(ctx.get("down_stop"))
+        if auth_up is not None and auth_down is not None:
+            if auth_up > _ZERO_F and auth_down > _ZERO_F and auth_up >= auth_down:
+                up = auth_up
+                down = auth_down
+        if up is None or down is None:
+            pct = _limit_pct(params, ctx.get("symbol"), ctx.get("name"))
+            if pct is None or pct <= _ZERO_F:
+                return True, "limit_band_unavailable: board band unknown"
+            up = base * (_ONE_F + pct / _PERCENT)
+            down = base * (_ONE_F - pct / _PERCENT)
         if up > _ZERO_F and price >= up * (_ONE_F - distance / _PERCENT):
             return True, "near_limit_up: the sell leg could be sealed and the buy leg unfillable"
         if down > _ZERO_F and price <= down * (_ONE_F + distance / _PERCENT):
@@ -2142,7 +2162,7 @@ T_PARAM_KEYS = [
     "t_vwap_dev_pct", "t_min_amplitude_pct", "t_near_extreme_pct", "t_limit_distance_pct",
     # SELL-LEG-GUARD D-3: float-cap ladders for the two basis gates above.
     "t_vwap_dev_tiers", "t_min_amplitude_tiers",
-    "t_vwap_check_tol_pct", "t_limit_pct_main", "t_limit_pct_wide", "t_limit_pct_st",
+    "t_vwap_check_tol_pct", "t_limit_pct_main", "t_limit_pct_wide",
     "t_limit_pct_bse", "t_wide_board_prefixes", "t_bse_board_prefixes",
     # veto / risk references
     "t_stop_guard_pct", "t_round_stop_pct", "t_anchor_ok_sources",

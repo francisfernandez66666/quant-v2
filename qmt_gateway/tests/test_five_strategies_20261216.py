@@ -114,3 +114,70 @@ def test_precalc_bars_closed_filters_today():
     bars = _bars(3)
     closed = list(bars[:-1]) if True else list(bars)
     assert len(closed) == 2
+
+
+def test_dragon_return_closed_bars_before_derived_inputs():
+    p = dict(PARAMS)
+    p["dr_level_first"] = 0  # 只看硬闸，便于观察 derived 输入差异
+    def bar(o, h, l, c, v=1000.0):
+        return {"open": o, "high": h, "low": l, "close": c, "volume": v, "amount": 100000.0}
+    bars = []
+    for i in range(35):
+        c = 8.0
+        if i == 27:
+            c = 12.0
+        elif i > 27:
+            c = 12.0 - (i - 27) * 0.36
+        bars.append(bar(c - 0.1, c + 0.1, c - 0.2, c, 2000.0 if i >= 29 else 10000.0))
+    raw = bars + [bar(10, 30, 10, 29.0)]
+    ctx = {"symbol": "600000.SH", "last_price": 9.84, "is_leader": True,
+           "sector_rps20": 85.0, "bars": raw, "last_bar_is_today": True}
+    p["dr_closed_bars_only"] = 1
+    assert rl.rule_dragon_return(p, ctx) is not None
+    p["dr_closed_bars_only"] = 0
+    assert rl.rule_dragon_return(p, ctx) is None  # 未过滤的今日毒 bar 污染首轮涨幅
+
+
+def test_missing_amount_fails_closed_when_gate_on():
+    p = dict(PARAMS)
+    p["dr_min_amount"] = 1e12
+    ctx = {"symbol": "600000.SH", "last_price": 11.0, "is_leader": True,
+           "sector_rps20": 85.0, "first_rise_pct": 0.55, "pullback_pct": 0.18,
+           "pullback_days": 6.0, "shrink_ratio": 0.35, "ma5": 9.9, "ma10": 10.1,
+           "ma20": 10.0, "bars": _bars(35)}
+    assert rl.rule_dragon_return(p, ctx) is None  # amount 缺失 → abstain
+    assert rl.rule_dragon_return(p, dict(ctx, amount=2e12)) is not None
+
+
+def test_nshape_closed_bars_ctx_used_for_scoring():
+    """n_shape closed_bars_only 打开时评分窗口读 ctx bars_closed。"""
+    p = dict(PARAMS)
+    p["n_shape_morph_gate"] = 0
+    p["n_shape_closed_bars_only"] = 1
+    def bar(o, h, l, c, v=1000.0):
+        return {"open": o, "high": h, "low": l, "close": c, "volume": v, "amount": 100000.0}
+    bars_closed = [bar(10, 10.5, 9.9, 10.0), bar(10, 10.8, 9.9, 10.1)]
+    raw = bars_closed + [bar(10, 20.0, 9.8, 10.1)]
+    ctx = {"symbol": "000001.SZ", "last_price": 11.2, "prev_close": 10.5,
+           "bars": raw, "bars_closed": bars_closed, "last_bar_is_today": True,
+           "hhmm": "09:50", "news_event_score": 40.0, "emotion_phase": "",
+           "day_open": 10.7, "volume": 15000.0, "index_change_pct": -2.0}
+    ref = rn.rule_n_shape(p, dict(ctx, bars=bars_closed, last_bar_is_today=False))
+    got = rn.rule_n_shape(p, ctx)
+    assert got is not None and ref is not None
+    assert got["score"] == ref["score"]
+
+
+def test_pg_cross_sectional_rank_tie_friendly():
+    """§RANK-TIES：上界秩分位与 Go CrossSectionalRank golden 一一对应。"""
+    assert pg.pg_cross_sectional_rank([]) == []
+    assert pg.pg_cross_sectional_rank([7]) == [1.0]
+    assert pg.pg_cross_sectional_rank([30, 10, 20]) == [1.0, 0.0, 0.5]
+    assert pg.pg_cross_sectional_rank([5, 5, 5]) == [1.0, 1.0, 1.0]
+    assert pg.pg_cross_sectional_rank([30, 10, 30]) == [1.0, 0.0, 1.0]
+    assert pg.pg_cross_sectional_rank([10, 10, 20, 30]) == pytest.approx(
+        [1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], abs=1e-9
+    )
+    assert pg.pg_cross_sectional_rank([10, 20, 20, 30]) == pytest.approx(
+        [0.0, 2.0 / 3.0, 2.0 / 3.0, 1.0], abs=1e-9
+    )

@@ -51,8 +51,17 @@ class PregenWiringB(unittest.TestCase):
             if "FROM d1_scores" in s:
                 # §D1-LEVEL：带 level（个股级），测 news_propagation=False 烘值。
                 return [(35.0, "2026-11-16", "个股")]  # score, date, level
+            if "SELECT up_limit FROM stk_limit WHERE" in s:
+                # §DRAGON-UPSTOP-FIX：仅当日行；参数 (ts, day)
+                if "trade_date=?" in s and args and len(args) > 1 and args[1] == "20261117":
+                    return [(11.0,)]
+                return []
+            if "SELECT down_limit FROM stk_limit WHERE" in s:
+                if "trade_date=?" in s and args and len(args) > 1 and args[1] == "20261117":
+                    return [(9.0,)]
+                return []
             if "FROM stk_limit" in s:
-                return [(11.0,)]
+                return []
             if "FROM ths_limit_up_daily" in s:
                 # (continue_cnt, first_seal_time, max_seal_money) —— 涨停事件日
                 return [(2, "09:41", 3e7)]
@@ -70,7 +79,9 @@ class PregenWiringB(unittest.TestCase):
                 "600206", {"hot_pool": {"bullish": {}}},
                 lu_boards={"600206": 3, "000001": 1},
                 market={"limit_up_count": 33.0, "ladder_height": 5.0,
-                        "leader_set": {"600206"}})
+                        "leader_set": {"600206"},
+                        "stock_names": {"600206.SH": "测试名称"}},
+                day="20261117")
         finally:
             m._q = orig_q
         val = out.get("valuation_series", {})
@@ -78,6 +89,12 @@ class PregenWiringB(unittest.TestCase):
         self.assertIn("dv_ttm", val, "dv_ttm missing -> DP factor stays declined")
         self.assertIn("total_share_series", out)
         self.assertEqual(out.get("up_stop"), 11.0)
+        self.assertEqual(out.get("down_stop"), 9.0)
+        self.assertEqual(out.get("up_stop_day"), "20261117")
+        self.assertEqual(out.get("down_stop_day"), "20261117")
+        self.assertEqual(out.get("up_stop_src"), "stk_limit")
+        self.assertEqual(out.get("down_stop_src"), "stk_limit")
+        self.assertEqual(out.get("name"), "测试名称")
         self.assertEqual(out.get("news_day"), "20261116")
         self.assertEqual(out.get("limit_up_count"), 33.0)
         self.assertEqual(out.get("ladder_height"), 5.0)
@@ -88,6 +105,50 @@ class PregenWiringB(unittest.TestCase):
         self.assertAlmostEqual(out.get("seal_amount_ratio"), 0.6, places=6,
                                msg="seal_amount_ratio 必须用峰值 max_seal_money/circ_mv，非东财当前 fund")
         self.assertEqual(out.get("first_seal_minute"), 581.0)
+
+    def test_stk_limit_today_only_negative_locks(self):
+        """§DRAGON-UPSTOP-FIX：只烘当日行；缺当日行/非法值不写对应键；缺名不写 name。"""
+        m = self.mod
+        orig_q = m._q
+
+        def q(sql, args):
+            s = " ".join(sql.split())
+            if "SELECT up_limit FROM stk_limit WHERE" in s:
+                return [("bogus",)]  # 非数值 -> 不写 up_stop
+            if "SELECT down_limit FROM stk_limit WHERE" in s:
+                return [(0.0,)]  # 非正 -> 不写 down_stop
+            return None
+
+        m._q = q
+        try:
+            out = m.bake_bakeables("600206", {"hot_pool": {"bullish": {}}},
+                                   lu_boards={}, market={"stock_names": {"600206.SH": "  "}},
+                                   day="20261117")
+        finally:
+            m._q = orig_q
+        for key in ("up_stop", "up_stop_day", "up_stop_src",
+                    "down_stop", "down_stop_day", "down_stop_src", "name"):
+            self.assertNotIn(key, out, key)
+
+        # 更早历史行存在但今日无行：绝不拿昨日顶替；up/down 两条互不连累。
+        def q2(sql, args):
+            s = " ".join(sql.split())
+            if "SELECT up_limit FROM stk_limit WHERE" in s:
+                return []  # 今日无 up 行
+            if "SELECT down_limit FROM stk_limit WHERE" in s:
+                return [(6.27,)]
+            return None
+
+        m._q = q2
+        try:
+            out = m.bake_bakeables("600206", {"hot_pool": {"bullish": {}}},
+                                   lu_boards={}, market={}, day="20261117")
+        finally:
+            m._q = orig_q
+        self.assertNotIn("up_stop", out)
+        self.assertNotIn("up_stop_day", out)
+        self.assertEqual(out.get("down_stop"), 6.27)
+        self.assertEqual(out.get("down_stop_day"), "20261117")
 
     def test_no_ths_event_row_does_not_fabricate_seal(self):
         # 池里没有该票涨停事件行（非涨停日 / ths 停摆缺行）时绝不烘 ratio=0——
@@ -102,7 +163,8 @@ class PregenWiringB(unittest.TestCase):
             return self._fake_q()(sql, args)
         m._q = q_none
         try:
-            out = m.bake_bakeables("600206", {"hot_pool": {"bullish": {}}}, lu_boards={}, market={})
+            out = m.bake_bakeables("600206", {"hot_pool": {"bullish": {}}}, lu_boards={},
+                                   market={}, day="20261117")
         finally:
             m._q = orig_q
         self.assertNotIn("seal_amount_ratio", out)
@@ -114,7 +176,8 @@ class PregenWiringB(unittest.TestCase):
         m._q = self._fake_q()
         try:
             out = m.bake_bakeables("300394", {"hot_pool": {"bullish": {}}},
-                                   lu_boards={}, market={"leader_set": {"600206"}})
+                                   lu_boards={}, market={"leader_set": {"600206"}},
+                                   day="20261117")
         finally:
             m._q = orig_q
         # a non-leader must be explicit False (not None), else leader_decay's ctx read
@@ -139,7 +202,8 @@ class PregenWiringB(unittest.TestCase):
                 return self._fake_q()(sql, args)
             m._q = q
             try:
-                out = m.bake_bakeables("600206", {"hot_pool": {"bullish": {}}}, lu_boards={}, market={})
+                out = m.bake_bakeables("600206", {"hot_pool": {"bullish": {}}}, lu_boards={},
+                                   market={}, day="20261117")
             finally:
                 pass
             if present:
@@ -250,7 +314,8 @@ class PregenWiringB(unittest.TestCase):
                 market={"limit_up_count_history": [10.0, 20.0],
                         "broken_board_ratio_history": [0.1, 0.2],
                         "broken_board_count": 4.0, "broken_board_ratio": 0.2,
-                        "emotion_day": "20261116"})
+                        "emotion_day": "20261116"},
+                day="20261117")
         finally:
             m._q = orig_q
         self.assertEqual(out.get("limit_up_count_history"), [10.0, 20.0])

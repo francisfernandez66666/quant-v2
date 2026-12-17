@@ -59,6 +59,8 @@ type StockInfo struct {
 	// 真 0 误报成"数据源未返回"，诱导模型说"没有数据"。缺数=false、有数=true（含 0）。
 	HasFlow bool   `json:"has_flow"`
 	Sector  string `json:"sector"` // 所属板块名称
+	// RelativeStrength 20 日收益横截面分位（0~100，由组合层/combat_agent 注入；0=未注入）
+	RelativeStrength float64 `json:"relative_strength,omitempty"`
 }
 
 // VWAPOf §C2 由快照的累计成交额/成交量算当日 VWAP（元/股）。

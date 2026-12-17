@@ -8,7 +8,6 @@ package trading
 import (
 	"fmt"
 	"math"
-	"time"
 
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
@@ -32,7 +31,7 @@ func (c *Controller) clampToLimitPrice(req *OrderRequest) (float64, string, bool
 	if req.PriceType != "limit" || req.Price <= 0 {
 		return req.Price, "", true
 	}
-	day := time.Now().In(cntime.Loc).Format("20060102")
+	day := cntime.Now().Format("20060102")
 	up, down := 0.0, 0.0
 	if c.store != nil {
 		rows, err := c.store.LimitRange(req.Code, day, day)
@@ -51,6 +50,11 @@ func (c *Controller) clampToLimitPrice(req *OrderRequest) (float64, string, bool
 			return 0, "limit_price_unavailable", false
 		}
 		pct := data.LimitUpPct(req.Code, req.Name)
+		// §DRAGON-UPSTOP-FIX：ST 与同板块普通股同档（2026-07-06 起主板 ST 10%），不猜 4.9%；
+		// 仅板宽异常（pct<=0）时不允许 up=down=prev 静默钳死，直接 fail-closed 交调用方拒单。
+		if pct <= 0 {
+			return 0, "limit_price_unavailable", false
+		}
 		up = prev * (1 + pct/100)
 		down = prev * (1 - pct/100)
 	}

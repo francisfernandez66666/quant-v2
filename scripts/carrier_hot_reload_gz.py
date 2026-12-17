@@ -27,6 +27,7 @@ import datetime
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -768,19 +769,262 @@ def norm(code):
     return c
 
 
+def _qmt_strategies_of(doc):
+    doc = doc if isinstance(doc, dict) else {}
+    q = doc.get("qmt")
+    if not isinstance(q, dict):
+        r = doc.get("rules")
+        if isinstance(r, dict):
+            q = r.get("qmt")
+    if not isinstance(q, dict):
+        return []
+    v = q.get("strategies")
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
+def _auth_qc_for(uid, configs):
+    for c in configs:
+        if c.get("key") == "quant_config_json_v1" and c.get("user_id") == uid:
+            try:
+                return json.loads(c["value"]) if isinstance(c.get("value"), str) else c.get("value")
+            except ValueError:
+                return None
+    return None
+
+
+def _set_qc_strategies(qc, wl):
+    """把有效白名单写回账号配置文档（兼容顶层平铺与 rules 包裹两种形态）。"""
+    if isinstance(qc.get("qmt"), dict):
+        qc["qmt"]["strategies"] = list(wl)
+    elif isinstance(qc.get("rules"), dict) and isinstance(qc["rules"].get("qmt"), dict):
+        qc["rules"]["qmt"]["strategies"] = list(wl)
+    elif isinstance(qc.get("rules"), dict):
+        qc["rules"]["qmt"] = {"strategies": list(wl)}
+    else:
+        qc.setdefault("qmt", {})["strategies"] = list(wl)
+
+
+def _global_qmt_strategies():
+    """config.json 的全局 rules.qmt.strategies（admin 也缺失时的最后一级，与 Go 同口径）。"""
+    try:
+        with open(os.path.join(DATA_DIR, "config.json"), "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+        r = (doc or {}).get("rules") or {}
+        q = r.get("qmt") if isinstance(r, dict) else None
+        v = q.get("strategies") if isinstance(q, dict) else None
+        return [str(x) for x in v] if isinstance(v, list) else []
+    except (OSError, ValueError):
+        return []
+
+
 def load_live():
-    """auth.json 的 quant_config_json_v1（OWNER 账号）+ 审批因子；只读。"""
+    """auth.json 的 quant_config_json_v1（目标账号）+ 审批因子；只读。
+
+    §7.5.1/§7.5.2（2026-12-16 owner 补充）：账号级配置缺省/空白名单统一对齐 admin 当前生效值
+    （本账号配置缺失 → 沿用 admin 账号级快照；白名单空 → 取 admin 有效量化白名单）。
+    """
     with open(AUTH, "r", encoding="utf-8") as fh:
         d = json.load(fh)
-    cfg = [c for c in d.get("configs", [])
-           if c.get("key") == "quant_config_json_v1" and c.get("user_id") == ACCOUNT_UID]
-    if not cfg:
-        die("owner_config_missing")
-    qc = json.loads(cfg[0]["value"]) if isinstance(cfg[0]["value"], str) else cfg[0]["value"]
+    configs = d.get("configs", []) or []
+    qc = _auth_qc_for(ACCOUNT_UID, configs)
+    admin_qc = _auth_qc_for(DEFAULT_ACCOUNT_UID, configs)
+    if not isinstance(qc, dict):
+        if not isinstance(admin_qc, dict):
+            die("owner_config_missing")
+        qc = json.loads(json.dumps(admin_qc))
+    # 空白名单对齐 admin 有效量化白名单（仅替换 strategies，不动本账号其它账号级字段）。
+    if not _qmt_strategies_of(qc):
+        astr = _qmt_strategies_of(admin_qc) if isinstance(admin_qc, dict) else []
+        if not astr:
+            astr = _global_qmt_strategies()
+        if astr:
+            _set_qc_strategies(qc, astr)
     with open(APPLIED, "r", encoding="utf-8") as fh:
         af = json.load(fh)
     rules = af if isinstance(af, list) else af.get("rules", [])
     return qc, rules
+
+
+# ---------------------------------------------------------------------------
+# §7.5.4 carrier_effective_hash（server internal/server/carrier_dirty.go 同式）：
+# canonical JSON（键排序、无空白、ASCII，ensure_ascii=True）sha256；覆盖有效白名单、
+# 过滤后 factor_rules 显示收敛体、账号载体段（scrub 凭据，剔全局 strategy 与 qmt.mode/auto_sell）、
+# strategy_amounts/strategy_allocs、派生后的有效 rule_arm。
+# ---------------------------------------------------------------------------
+CARRIER_HASH_SECTIONS = (
+    "qmt", "sizing", "paper", "risk_ctrl", "runtime", "position",
+    "enhance", "signal_ctl", "emotion_cycle", "concept", "main_sector", "theme",
+)
+CARRIER_FORM_KIND_IDS = ("dragon", "double_bump", "dragon_return", "n_shape")
+CARRIER_PRODUCTION_DISABLED = ("double_bump", "dragon_return")
+# 必须与 qmt_gateway/local_executor_params.json::params.rule_arm 及 Go carrierBaseRuleArm 一致。
+CARRIER_BASE_RULE_ARM = {
+    "break_down": "live",
+    "double_bump": "off",
+    "dragon": "live",
+    "dragon_return": "off",
+    "factor_composite": "live",
+    "good_news_fade": "live",
+    "high_churn": "live",
+    "leader_decay": "live",
+    "leader_decay_v2": "live",
+    "n_shape": "shadow",
+    "pattern_template": "shadow",
+}
+
+
+def _norm_rules_doc(doc):
+    doc = doc if isinstance(doc, dict) else {}
+    if "qmt" not in doc and isinstance(doc.get("rules"), dict):
+        return doc["rules"]
+    return doc
+
+
+def _hash_scrub(o):
+    if isinstance(o, dict):
+        out = {}
+        for k, v in o.items():
+            lk = str(k).lower()
+            if any(t in lk for t in ("token", "password", "secret", "api_key")):
+                continue
+            out[k] = _hash_scrub(v)
+        return out
+    if isinstance(o, list):
+        return [_hash_scrub(v) for v in o]
+    return o
+
+
+def _canon_norm(v):
+    if isinstance(v, dict):
+        return {str(k): _canon_norm(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_canon_norm(x) for x in v]
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return None
+        if v == 0:
+            return 0
+        if v.is_integer():
+            return int(v)
+    return v
+
+
+def canonical_carrier_json(payload):
+    return json.dumps(_canon_norm(payload), ensure_ascii=True, sort_keys=True,
+                      separators=(",", ":"))
+
+
+def carrier_effective_hash_from(qc, rules, wl):
+    doc = _norm_rules_doc(qc)
+    if "qmt" not in doc or not isinstance(doc.get("qmt"), dict):
+        doc = dict(doc)
+        doc["qmt"] = {}
+    disabled = set()
+    by_id = {}
+    for r in rules or []:
+        if not isinstance(r, dict):
+            continue
+        rid = r.get("id")
+        if not rid:
+            continue
+        if r.get("enabled", True) is False:
+            disabled.add(rid)
+        by_id.setdefault(rid, r)
+    wl_eff = [str(x) for x in (wl or []) if str(x) not in disabled]
+    sel = []
+    for rid in wl_eff:
+        r = by_id.get(rid)
+        if not isinstance(r, dict):
+            continue
+        item = {}
+        for k in ("factors", "weights", "directions", "buy_threshold", "entry_style"):
+            if k in r:
+                item[k] = r[k]
+        if "entry_style" not in item:
+            item["entry_style"] = "left" if rid == "fac_118" else "unclassified"
+        item["id"] = rid
+        item["name"] = rid
+        sel.append(item)
+    live = {}
+    for sec in CARRIER_HASH_SECTIONS:
+        if sec not in doc:
+            continue
+        sv = _hash_scrub(doc[sec])
+        if sec == "qmt" and isinstance(sv, dict):
+            # 与 Go 侧一致：live_rules.qmt.strategies 统一为解析空值后的有效白名单。
+            sv["strategies"] = [str(x) for x in (wl or [])]
+            sv.pop("mode", None)
+            sv.pop("auto_sell", None)
+        live[sec] = sv
+    qmt = doc.get("qmt") if isinstance(doc.get("qmt"), dict) else {}
+    amounts = qmt.get("strategy_amounts") if isinstance(qmt.get("strategy_amounts"), dict) else {}
+    allocs = qmt.get("strategy_allocs") if isinstance(qmt.get("strategy_allocs"), dict) else {}
+    arm = dict(CARRIER_BASE_RULE_ARM)
+    for sid in CARRIER_FORM_KIND_IDS:
+        if sid in CARRIER_PRODUCTION_DISABLED or sid not in wl_eff:
+            arm[sid] = "off"
+        elif arm.get(sid) not in ("live", "shadow", "off"):
+            arm[sid] = "shadow"
+    payload = {
+        "enabled_strategies": wl_eff,
+        "factor_rules": sel,
+        "live_rules": live,
+        "strategy_amounts": amounts,
+        "strategy_allocs": allocs,
+        "rule_arm": arm,
+    }
+    return hashlib.sha256(canonical_carrier_json(payload).encode("ascii")).hexdigest()
+
+
+def carrier_effective_hash_now():
+    qc, rules = load_live()
+    return carrier_effective_hash_from(qc, rules, _qmt_strategies_of(qc))
+
+
+def _carrier_pending_direction(expected_hash=""):
+    p = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "carrier_pending_direction.json")
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            doc = json.load(fh) or {}
+        want_h = str(doc.get("hash") or "")
+        if expected_hash and want_h and want_h != expected_hash:
+            return ""
+        return str(doc.get("direction") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def _clear_carrier_pending_markers(published_hash=""):
+    if published_hash:
+        p = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "carrier_pending_hash")
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                cur = fh.read().strip()
+            if cur and cur != published_hash:
+                return
+        except OSError:
+            pass
+    for name in ("carrier_pending_hash", "carrier_pending_direction.json"):
+        try:
+            os.remove(os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, name))
+        except OSError:
+            pass
+
+
+def _write_carrier_effective_hash(value):
+    if not value:
+        return
+    acct = os.path.join(DATA_DIR, "accounts", ACCOUNT_UID)
+    try:
+        os.makedirs(acct, exist_ok=True)
+        tmp = os.path.join(acct, "carrier_effective_hash.tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(value)
+        os.replace(tmp, os.path.join(acct, "carrier_effective_hash"))
+    except OSError as exc:
+        print("HOTRELOAD_EFFECTIVE_HASH_FAIL %s" % exc.__class__.__name__)
 
 
 # §A6-8（2026-12-02）：黄金资产规格与 internal/assetclass 同源的两张清单。
@@ -1204,19 +1448,18 @@ def _float_or_none(value):
 
 
 def _baked_limit_pct(params, code, name):
-    """Board band percent for this name, mirroring `assetclass.LimitPct` order.
+    """Board band percent from the code prefix, or None when params lack it.
 
     §HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): the box must never grow a
     second prefix table, so the cloud resolves the percent here and bakes ONE
-    number into `tp_plan[code].limit_pct`. Order matters: an ST ChiNext name is
-    a 5% band, so ST is checked BEFORE the board prefixes. The numeric source is
-    `assetclass.LimitPct` -> `data.LimitUpPctBands`; this function only reads the
-    already-baked `t_limit_pct_*` values (9.9/19.9/29.9/4.9).
+    number into `tp_plan[code].limit_pct`. §DRAGON-UPSTOP-FIX 2026-12-17:
+    since 2026-07-06 the Shanghai/Shenzhen main-board ST/*ST band is 10% (same
+    as ordinary main board), ChiNext/STAR ST 20%, BSE ST 30%; ST therefore has
+    no separate band or name check. The code prefix decides: bse ->
+    t_limit_pct_bse, wide -> t_limit_pct_wide, default t_limit_pct_main.
+    The old separate ST percent key was removed from params; this function
+    never reads it and never inspects the name.
     """
-    text = str(name or "").upper()
-    for marker in (params.get("t_st_markers") or []):
-        if str(marker).upper() in text:
-            return _float_or_none(params.get("t_limit_pct_st"))
     head = str(code or "")
     for prefix in (params.get("t_bse_board_prefixes") or []):
         if head.startswith(str(prefix)):
@@ -2759,6 +3002,20 @@ def publish_gateway_files():
         print("HOTRELOAD_GATEWAY_SYNC manifest_fail=%s" % exc.__class__.__name__)
     return out
 
+def _opslog(tag, message):
+    """追加一行 opslog-YYYYMMDD.log（与 Go opslog.Logf 同文件同形；best-effort 不阻断）。"""
+    try:
+        d = os.path.join(DATA_DIR, "opslog")
+        os.makedirs(d, exist_ok=True)
+        now = datetime.datetime.now().astimezone()
+        line = "%s [%s] %s\n" % (now.strftime("%Y-%m-%d %H:%M:%S"), tag, message)
+        path = os.path.join(d, "opslog-%s.log" % now.strftime("%Y%m%d"))
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def _read_json(path, default=None):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -3070,7 +3327,7 @@ def early_retry_side_policy(request, now):
     return retry_pending_side_policy()
 
 
-def publish_carrier(art_path, ver, sha_art, intraday_priority):
+def publish_carrier(art_path, ver, sha_art, intraday_priority, effective_hash=None):
     """§POSITION-LAYER A1-6/A1-7：产物 + manifest 落到**本账号**的命名空间。
 
     - 产物：`CARRIER_DIR/<uid>/qmt_internal_strategy_<ver>.py`
@@ -3115,6 +3372,18 @@ def publish_carrier(art_path, ver, sha_art, intraday_priority):
         with open(tmp_manifest, "w", encoding="utf-8") as fh:
             json.dump(manifest, fh, ensure_ascii=True, indent=2)
         os.replace(tmp_manifest, os.path.join(manifest_dir, "carrier_manifest.json"))
+        _opslog("carrier", "carrier_publish uid=%s version=%s hash=%s" % (
+            ACCOUNT_UID, ver, str(sha_art)[:16]))
+        # §7.5.4：发布成功后才落 carrier_effective_hash（失败保留旧值以便重试）；
+        # 同时清掉本次待处理标记（pending hash / direction）。
+        if effective_hash is None:
+            try:
+                effective_hash = carrier_effective_hash_now()
+            except Exception as exc:  # noqa: BLE001 - 无 auth 的离线发布测试不阻断
+                print("HOTRELOAD_EFFECTIVE_HASH_SKIP %s" % exc.__class__.__name__)
+                effective_hash = ""
+        _write_carrier_effective_hash(str(effective_hash or ""))
+        _clear_carrier_pending_markers(str(effective_hash or ""))
     finally:
         try:
             fcntl.flock(plock.fileno(), fcntl.LOCK_UN)
@@ -3140,7 +3409,8 @@ def publish_pending():
     sha_art = str(pending.get("sha") or "")
     if not ver or not sha_art:
         die("publish_pending_bad_shape")
-    publish_carrier(art, ver, sha_art, bool(pending.get("intraday")))
+    publish_carrier(art, ver, sha_art, bool(pending.get("intraday")),
+                    effective_hash=pending.get("effective_hash"))
     if pending.get("buys") is not None:
         try:
             json.dump(pending["buys"], open(BUY_STATE_PATH, "w", encoding="utf-8"))
@@ -3294,9 +3564,15 @@ def _main_impl():
             print("HOTRELOAD_SECTOR_MAP_FAIL %s" % repr(exc)[:100])
 
     qc, rules = load_live()
-    wl = (qc.get("qmt", {}) or {}).get("strategies") or []
+    wl = _qmt_strategies_of(qc)
     if not wl:
         die("whitelist_empty")
+    # §7.5.4：账号级有效输入哈希与 server 侧同式；进 sha 载荷保证哈希变⇒产物必重烘。
+    try:
+        eff_hash = carrier_effective_hash_from(qc, rules, wl)
+    except Exception as exc:  # noqa: BLE001
+        die("effective_hash_failed:%s" % exc.__class__.__name__)
+    narrow_pending = _carrier_pending_direction(eff_hash) == "narrow"
     # sha 载荷必须包含当日利空归因（owner 17:35 每半小时一烘的配套）：否则
     # 「归因变了但白名单没变」会被 sha 闸拦成 NOTHING_TO_DO，利空清单永远烘不进载体。
     # §NEWS-GATE 2026-11-12（R12）：真源换为资讯闸快照（负分个股+板块负分+正分 D1 +
@@ -3459,6 +3735,7 @@ def _main_impl():
         _pct_eff(_qmt_acct, "entry_pullback_max_gap_pct",
                  _base_param("vwap_pullback_max_gap_pct", 1.0)))
     payload = json.dumps({"wl": wl, "rules": [r.get("id") for r in rules],
+                          "effective_hash": eff_hash,
                           "bearish": bearish, "bullish": bullish,
                           "force_sell": force_sell,
                           "reversal": hashlib.sha256(json.dumps(
@@ -3534,6 +3811,10 @@ def _main_impl():
             # Manifest advanced but its artifact does not carry this exact latch.
             # Fall through to the normal bake; never supersede pending on version alone.
         else:
+            # 产物已与此有效输入哈希对上：补落 hash 文件/清本次待处理标记（升级或上次落盘失败时可自愈），
+            # 不重写 manifest、不重启盒子。
+            _write_carrier_effective_hash(eff_hash)
+            _clear_carrier_pending_markers(eff_hash)
             print("HOTRELOAD_GZ_NOTHING_TO_DO uid=%s sha=%s" % (ACCOUNT_UID, sha))
             return 0
     print("HOTRELOAD_GZ payload uid=%s sha=%s wl=%d bearish=%d bullish=%d" % (
@@ -3782,9 +4063,10 @@ def _main_impl():
         _atomic_json(_publish_pending_path(), {
             "version": ver, "sha": sha_art, "art_path": art_path,
             "state_sha": sha, "buys": sorted(buys_now),
+            "effective_hash": eff_hash,
             "intraday": bool(reversal_events) or bool(new_buys)
             or bool(flow_changed) or bool(side_changed)
-            or bool(tp_changed) or bool(force_intraday),
+            or bool(tp_changed) or bool(force_intraday) or narrow_pending,
             "reversal": bool(reversal_events), "side_request": side_request,
         })
         print("HOTRELOAD_GZ_BAKED_ONLY version=%s sha=%s pending=%s" % (
@@ -3793,7 +4075,8 @@ def _main_impl():
     publish_carrier(art_path, ver, sha_art,
                     bool(reversal_events) or bool(new_buys)
                     or bool(flow_changed) or bool(side_changed)
-                    or bool(tp_changed) or bool(force_intraday))
+                    or bool(tp_changed) or bool(force_intraday) or narrow_pending,
+                    effective_hash=eff_hash)
     # 发布成功才推进持仓参数快照（bake-only / 失败轮不推进，下一轮仍能识别 diff）。
     try:
         _atomic_json(TP_INTRADAY_STATE, tp_state_now)

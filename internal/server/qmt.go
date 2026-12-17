@@ -1713,7 +1713,12 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 // English: GET /api/config/qmt returns the account's live-trading config with the token masked.
 func (s *Server) handleGetQMTConfig(w http.ResponseWriter, r *http.Request) {
 	t0 := time.Now()
-	cfg := s.cfg.GetQMTConfigFor(userIDFor(r))
+	cfgVal := *s.cfg.GetQMTConfigFor(userIDFor(r))
+	// §7.5.1 owner 2026-12-16：缺省/空白名单回显 admin 的有效量化白名单（不再显示空/旧硬编码全集）。
+	if len(cfgVal.Strategies) == 0 {
+		cfgVal.Strategies = s.effectiveQMTStrategies(userIDFor(r))
+	}
+	cfg := &cfgVal
 	// 诊断日志：排查「开关刷新后变回关闭」——记录每次读取的真实账号与 enabled 值。
 	log.Printf("[diag-qmt] GET /api/config/qmt user=%s operator=%s enabled=%v", userIDFor(r), s.operatorID(), cfg.Enabled)
 	view := qmtConfigView(cfg, s.knownStrategyList())
@@ -2242,7 +2247,9 @@ func (s *Server) applySetQMTConfig(w http.ResponseWriter, actor, target string, 
 	}
 	if req.Strategies != nil {
 		// 战法白名单：逐项去空格、去重、校验必须在已知战法集合内（未知战法 400 拒绝）。
-		// out 允许为空数组——空数组语义 = 不设白名单（全部允许），与引擎口径一致。
+		// §7.5.1/§7.5.2（2026-12-16）：空数组缺省按"账号级默认对齐 admin"取 admin 的有效
+		// 量化白名单（前端全选发显式全集、至少保留一项）；admin 默认也为空时拒绝，不再落
+		// 空数组让载体 derive 撞 snapshot_strategies_empty_or_broken。
 		seen := map[string]bool{}
 		out := make([]string, 0, len(*req.Strategies))
 		knownSet := s.knownStrategyIDSet()
@@ -2258,7 +2265,14 @@ func (s *Server) applySetQMTConfig(w http.ResponseWriter, actor, target string, 
 			seen[v] = true
 			out = append(out, v)
 		}
-		cfg.Strategies = out // 空数组 = 不设白名单（全部允许）
+		if len(out) == 0 {
+			out = s.defaultQMTStrategiesFor(target, cfg.Strategies)
+			if len(out) == 0 {
+				writeError(w, 400, "策略白名单至少保留一项")
+				return
+			}
+		}
+		cfg.Strategies = out
 	}
 	if req.StrategyAmounts != nil {
 		// 各战法资金覆盖：key 同样必须在白名单集合内；金额范围 0-1000000。

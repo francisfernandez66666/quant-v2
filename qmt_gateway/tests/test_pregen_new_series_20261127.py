@@ -49,7 +49,7 @@ CREATE TABLE sector_flow_daily (
     sector TEXT, trade_date TEXT, net_inflow REAL, amount REAL);
 CREATE TABLE d1_scores (
     code TEXT, score REAL, date TEXT, level TEXT, created_at TEXT);
-CREATE TABLE stk_limit (ts_code TEXT, trade_date TEXT, up_limit REAL);
+CREATE TABLE stk_limit (ts_code TEXT, trade_date TEXT, up_limit REAL, down_limit REAL);
 CREATE TABLE ths_limit_up_daily (
     ts_code TEXT, trade_date TEXT, continue_cnt INTEGER,
     first_seal_time TEXT, max_seal_money REAL);

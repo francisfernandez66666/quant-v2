@@ -49,9 +49,10 @@ package dragon_return
 
 import (
 	"fmt"
-	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/strategies/patternlib"
 	"quant-trading-v2/internal/strategy"
 )
@@ -202,6 +203,15 @@ func DefaultParams() Params {
 // （New creates a Dragon Return strategy instance.）
 func New(cfg *config.Manager) *DragonReturnStrategy {
 	return &DragonReturnStrategy{cfg: cfg}
+}
+
+// CompleteBars 按账号配置的 closed_bars_only 过滤当日未完成 bar（§4.4.5）。
+// 开关关闭时原样返回（逐字节旧行为）。
+func (d *DragonReturnStrategy) CompleteBars(kLines []data.KLine, liveIncomplete bool) []data.KLine {
+	if d == nil {
+		return patternlib.CompleteBars(kLines, false)
+	}
+	return patternlib.CompleteBars(kLines, liveIncomplete && d.strategyCfg().ClosedBarsOnly)
 }
 
 // Name 返回策略标识名称"dragon_return"。
@@ -380,7 +390,7 @@ func (d *DragonReturnStrategy) Evaluate(code string, data interface{}) (*strateg
 			return blocked(fmt.Sprintf("overheat_block:ma20_atr=%.1f>%.1f", dist, cfg.OverheatAtrMult))
 		}
 	}
-	if cfg.MinAmount > 0 && sd.Amount > 0 && sd.Amount < cfg.MinAmount {
+	if cfg.MinAmount > 0 && (sd.Amount <= 0 || sd.Amount < cfg.MinAmount) {
 		return blocked(fmt.Sprintf("liquidity_block:amount=%.0f<%.0f", sd.Amount, cfg.MinAmount))
 	}
 	if cfg.ChaseMaxGapPct > 0 {
@@ -412,24 +422,28 @@ func (d *DragonReturnStrategy) Evaluate(code string, data interface{}) (*strateg
 		Level:      level,
 		Confidence: confidence,
 		Details: map[string]float64{
-			"dragon_score":    sr.DragonID,
-			"pullback_score":  sr.PullbackHealth,
-			"duck_score":      sr.DuckHead,
-			"confirm_score":   sr.Confirm,
-			"first_rise":      sd.FirstRisePct,
-			"pullback_pct":    sd.PullbackPct,
-			"pullback_days":   float64(sd.PullbackDays),
-			"volume_ratio":    sd.VolumeRatio,
-			"ma5":             sd.MA5,
-			"ma10":            sd.MA10,
-			"ma20":            sd.MA20,
-			"dragon_identity": sr.DragonID,
-			"pullback_health": sr.PullbackHealth,
-			"duck_head":       sr.DuckHead,
-			"confirm":         sr.Confirm,
-			"atr20":           sd.ATR20,
-			"slope":           sd.MA10Slope,
-			"rank_score":      rankScore,
+			"dragon_score":          sr.DragonID,
+			"pullback_score":        sr.PullbackHealth,
+			"duck_score":            sr.DuckHead,
+			"confirm_score":         sr.Confirm,
+			"first_rise":            sd.FirstRisePct,
+			"pullback_pct":          sd.PullbackPct,
+			"pullback_days":         float64(sd.PullbackDays),
+			"volume_ratio":          sd.VolumeRatio,
+			"ma5":                   sd.MA5,
+			"ma10":                  sd.MA10,
+			"ma20":                  sd.MA20,
+			"dragon_identity":       sr.DragonID,
+			"pullback_health":       sr.PullbackHealth,
+			"duck_head":             sr.DuckHead,
+			"confirm":               sr.Confirm,
+			"atr20":                 sd.ATR20,
+			"slope":                 sd.MA10Slope,
+			"pullback_low":          sd.PullbackLow,
+			"confirm_vol_ratio":     sd.ConfirmVolRatio,
+			"consecutive_above_ma5": float64(sd.ConsecutiveAboveMA5),
+			"amount":                sd.Amount,
+			"rank_score":            rankScore,
 		},
 		Reasons: map[string]string{
 			"dragon_score":   fmt.Sprintf("板块Top2=%v 首涨%.0f%% RPS20=%.0f", sd.IsSectorTop2, sd.FirstRisePct*100, sd.SectorRPS20),
@@ -742,7 +756,7 @@ func (d *DragonReturnStrategy) GenerateSignal(code string, eval *strategy.Evalua
 		Action:     action,
 		Priority:   priority,
 		Confidence: eval.Confidence,
-		Timestamp:  time.Now().Unix(),
+		Timestamp:  cntime.Now().Unix(),
 		Meta:       eval.Details,
 		Reasons:    strategy.CopyReasons(eval.Reasons),
 	}, nil

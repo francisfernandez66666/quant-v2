@@ -127,3 +127,18 @@ func TestEvaluateStubLevel(t *testing.T) {
 		t.Errorf("占位 Evaluate 应 Level=stub，实际 %q", ev.Level)
 	}
 }
+
+// TestEvaluateSTUsesBoardBand §DRAGON-UPSTOP-FIX：2026-07-06 起沪深主板 ST 涨跌幅 10%，
+// ST 与同板块普通股同档（9.9%）正常评分，不再因名称弃权。
+func TestEvaluateSTUsesBoardBand(t *testing.T) {
+	d := New(newCfg())
+	si := strongSI()
+	si.Name = "*ST测试"
+	ev := d.EvaluateReal("600000", si, klines(10, 12), []data.SectorInfo{{ChangePct: 10}})
+	if ev == nil {
+		t.Fatal("ST 主板应按 9.9% 板宽正常评分，不应返回 nil")
+	}
+	if !ev.Pass || ev.Level != "full_chain" {
+		t.Errorf("ST 强封板应 full_chain/pass, got %s/%v", ev.Level, ev.Pass)
+	}
+}

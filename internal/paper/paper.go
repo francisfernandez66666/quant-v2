@@ -31,9 +31,10 @@ import (
 
 // LimitUpPct §R6 分板块涨停封板近似阈值（实时涨幅 ≥ 该值视为封板拒买）。
 // 主板 10%（9.9 容差）、创业板/科创板 20cm（19.9）、北交所 30%（29.9）；
-// 名称含 ST（含 *ST，大小写不敏感）按 5% 档（4.9）。code 形如 "600519.SH" 或裸码均可。
+// 2026-07-06 起 ST/*ST 与同板块普通股同档（沪深主板 ST 10%、双创 ST 20%、北交 ST 30%），
+// 不按名称猜 4.9；当日权威 stk_limit/instrument 价仍优先。code 形如 "600519.SH" 或裸码均可。
 // English: board-aware limit-up threshold for the sealed-board buy guard — main board ~10%,
-// ChiNext/STAR 20%, BSE 30%, ST (name contains "ST") 5%.
+// ChiNext/STAR 20%, BSE 30%; ST shares its board band (main-board ST 10% since 2026-07-06).
 // vwapPremiumPct §C2 成交价相对市场 VWAP 的偏差（%）；缺 VWAP 返回 0（未采集）。
 // English: §C2 fill-vs-VWAP premium; zero when VWAP is absent.
 func vwapPremiumPct(fill, vwap float64) float64 {
@@ -44,7 +45,8 @@ func vwapPremiumPct(fill, vwap float64) float64 {
 }
 
 // LimitUpPct 是 data.LimitUpPct 的薄委托（§R6 P1-4：全系统唯一口径）：paper 包内的
-// 调用点保持局部可读，实现绝不在此复制第二份。
+// 调用点保持局部可读，实现绝不在此复制第二份。2026-07-06 起 ST 与同板块普通股同档
+// （主板 9.9/双创 19.9/北交 29.9），不按名称返回 0；<=0 仅作防御性“板宽不可得”fail-closed。
 func LimitUpPct(code, name string) float64 {
 	// §R6 P1-4 收敛到 data.LimitUpPct（全系统唯一口径，含北交所 30% 板）。
 	// English: delegated to data.LimitUpPct — single authoritative board-aware threshold.
@@ -224,6 +226,9 @@ type Position struct {
 	// Recomputed from the lot ledger on the open/add/trim paths; never feeds an execution decision. The
 	// fully-locked case is intentionally unlabelled because sellable_qty=0 already says it.
 	Status string `json:"status,omitempty"`
+	// EntryMeta 入场评分快照（从信号 Meta 透传；供 report 镜像建仓与策略退出的
+	// first_wave_high/pullback_low/entry_nphase/vol_ratio 等判据使用）。
+	EntryMeta map[string]float64 `json:"entry_meta,omitempty"`
 }
 
 // statusPartSellable §T1-PARTIAL 的展示态文案（唯一写入点，避免各处手打字符串漂移）。
@@ -1615,8 +1620,19 @@ func (e *Engine) OnSignals(sigs []combat_agent.Signal, quotes map[string]*data.S
 		// §R0.4b 涨停封板拒买（自动信号路径，与手动 Buy 同守卫）：
 		// 封板股买单在现实中几乎无法排队成交——002412 实录：4 连板 09:30 首封，
 		// 龙头识别 10:15 发信号被瞬间以涨停价撮合，制造"买后必涨"的虚假胜率。
-		// 以实时涨幅近似封板判定；§R6 分板块幅度：主板/ST≈10%/5%、创业科创 20cm、北交 30%。
-		if q := quotes[s.Code]; q != nil && q.ChangePct >= LimitUpPct(s.Code, s.Name) {
+		// 以实时涨幅近似封板判定；§R6 分板块幅度：主板 10%、创业科创 20cm、北交 30%。
+		// §DRAGON-UPSTOP-FIX：ST 与同板块普通股同档（2026-07-06 起主板 ST 10%），不按名称判 0；
+		// 仅当板宽异常（lp<=0）时防御性拒买并留痕，不得用 0 参与涨幅比较。
+		lp := LimitUpPct(s.Code, s.Name)
+		if lp <= 0 {
+			e.recordBuyRejectLocked(Order{Code: s.Code, Name: s.Name, Strategy: s.Strategy,
+				StrategyType: poolKey, Side: "buy", Kind: "自动撮合",
+				SignalPrice: s.Price, Status: "rejected", CreatedAt: now},
+				"板宽不可得，拒买")
+			log.Printf("[paper] 板宽不可得拒买(自动) %s(%s)——板宽参数异常", s.Code, s.Name)
+			continue
+		}
+		if q := quotes[s.Code]; q != nil && q.ChangePct >= lp {
 			e.recordBuyRejectLocked(Order{Code: s.Code, Name: s.Name, Strategy: s.Strategy,
 				StrategyType: poolKey, Side: "buy", Kind: "自动撮合",
 				SignalPrice: s.Price, Status: "rejected", CreatedAt: now},
@@ -1671,6 +1687,12 @@ func (e *Engine) OnSignals(sigs []combat_agent.Signal, quotes map[string]*data.S
 		}
 		// B5：策略信号买入是"非 T 成交"的主力，影子账按成交价/股数逐笔镜像（显式调用点）。
 		if p := e.positions[s.Code]; p != nil {
+			if len(s.Meta) > 0 && p.EntryMeta == nil {
+				p.EntryMeta = make(map[string]float64, len(s.Meta))
+				for k, v := range s.Meta {
+					p.EntryMeta[k] = v
+				}
+			}
 			e.tShadowMirrorBuyLocked(s.Code, e.applyBuyPriceLocked(price), p.Qty, now)
 		}
 		// 买入拒绝去重表同步清除：该码已成交，后续同码不再按旧原因去重。
@@ -2447,9 +2469,18 @@ func (e *Engine) Buy(code, name, strategy string, signalPrice float64, quotes ma
 func (e *Engine) BuyInPool(code, name, strategy, poolKey string, signalPrice float64, quotes map[string]*data.StockInfo) error {
 	// §R0.4 涨跌停拒成交：涨停封板的股票买单拒绝。§R5/R6 修复：改按 code 直接取键
 	// （此前遍历比对 q.Code==code，调用方未填 Code 字段时守卫静默失效）+ 分板块幅度。
-	if q := quotes[code]; q != nil && q.ChangePct >= LimitUpPct(code, name) {
-		log.Printf("[paper] 涨停拒买 %s(%.1f%%)", code, q.ChangePct)
-		return fmt.Errorf("涨停封板无法买入")
+	// §DRAGON-UPSTOP-FIX：有行情时按板块板宽判封板（ST 与同板块普通股同档）；
+	// 仅板宽异常（lp<=0）时防御性 fail-closed 拒买。
+	if q := quotes[code]; q != nil {
+		lp := LimitUpPct(code, name)
+		if lp <= 0 {
+			log.Printf("[paper] 板宽不可得拒买 %s(%s)——板宽参数异常", code, name)
+			return fmt.Errorf("板宽不可得，拒买")
+		}
+		if q.ChangePct >= lp {
+			log.Printf("[paper] 涨停拒买 %s(%.1f%%)", code, q.ChangePct)
+			return fmt.Errorf("涨停封板无法买入")
+		}
 	}
 	if !e.cfg.Enabled {
 		return errDisabled
@@ -2548,9 +2579,17 @@ func (e *Engine) BuyEx(code, name, strategy string, signalPrice, price float64, 
 func (e *Engine) BuyExInPool(code, name, strategy, poolKey string, signalPrice, price float64, qty int, quotes map[string]*data.StockInfo) error {
 	// §R5 修复：BuyEx 此前完全无涨停检查，可用任意价格买入封板股（与自动/手动口径不一致）。
 	// 行情快照可用时按 §R6 分板块幅度守卫；纯手输价（无行情）不拦——用户可能补记一笔真实世界的委托。
-	if q := quotes[code]; q != nil && q.ChangePct >= LimitUpPct(code, name) {
-		log.Printf("[paper] 涨停拒买(手输价) %s(%.1f%%)", code, q.ChangePct)
-		return fmt.Errorf("涨停封板无法买入")
+	// §DRAGON-UPSTOP-FIX：板宽按板块前缀（ST 与同板块普通股同档）；仅 lp<=0 异常时防御性拒买。
+	if q := quotes[code]; q != nil {
+		lp := LimitUpPct(code, name)
+		if lp <= 0 {
+			log.Printf("[paper] 板宽不可得拒买(手输价) %s(%s)——板宽参数异常", code, name)
+			return fmt.Errorf("板宽不可得，拒买")
+		}
+		if q.ChangePct >= lp {
+			log.Printf("[paper] 涨停拒买(手输价) %s(%.1f%%)", code, q.ChangePct)
+			return fmt.Errorf("涨停封板无法买入")
+		}
 	}
 	if !e.cfg.Enabled {
 		return errDisabled

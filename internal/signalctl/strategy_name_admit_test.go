@@ -155,3 +155,31 @@ func TestStrategyKeyByDisplayLibraryRuleNames(t *testing.T) {
 		}
 	}
 }
+
+// TestDragonAliasAdmit §DRAGON-UPSTOP-FIX：龙头识别（dragon 历史显示别名）四处归一一致，
+// 白名单按 dragon 判定，其他战法白名单仍拒绝。
+func TestDragonAliasAdmit(t *testing.T) {
+	if got := StrategyKeyByDisplay("龙头识别"); got != "dragon" {
+		t.Fatalf("StrategyKeyByDisplay(龙头识别)=%q want dragon", got)
+	}
+	if got := StrategyKeyOf(combat_agent.Signal{Strategy: "龙头识别"}); got != "dragon" {
+		t.Fatalf("StrategyKeyOf(龙头识别)=%q want dragon", got)
+	}
+	pol := Policy{Strategies: []string{"dragon"}}
+	if ok, why := AdmitStrategyName(pol, "龙头识别"); !ok {
+		t.Fatalf("龙头白名单应放行龙头识别，实得 %s", why)
+	}
+	sig := combat_agent.Signal{Code: "600000", Action: "buy", Strategy: "龙头识别"}
+	if ok, why := AdmitStrategy(pol, sig); !ok {
+		t.Fatalf("AdmitStrategy 应放行龙头识别，实得 %s", why)
+	}
+	deny := Policy{Strategies: []string{"double_bump"}}
+	if ok, _ := AdmitStrategyName(deny, "龙头识别"); ok {
+		t.Fatal("double_bump 白名单不应放行龙头识别")
+	}
+	okSig, _ := AdmitStrategy(deny, sig)
+	okName, _ := AdmitStrategyName(deny, "龙头识别")
+	if okSig != okName || okSig {
+		t.Fatalf("两条入口对龙头识别同判失效：signal=%v name=%v", okSig, okName)
+	}
+}

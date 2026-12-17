@@ -39,6 +39,8 @@ type VerifiedSector struct {
 	ChangePct float64 `json:"change_pct,omitempty"`
 	// 板块内涨停家数
 	LimitupCnt int `json:"limitup_cnt,omitempty"`
+	// 板块当日成交额（供 N 形冷板块闸等消费；0=缺源）
+	Turnover float64 `json:"turnover,omitempty"`
 	// 评分靠前的可操作成分股代码
 	Stocks []string `json:"stocks,omitempty"`
 	// 验证结论/理由
@@ -133,6 +135,7 @@ func (a *Agent) Verify(sectors []strategy_engine.SectorHot) []VerifiedSector {
 			ChangePct:  s.ChangePct,
 			Flow:       s.NetInflow,
 			LimitupCnt: s.LimitupCnt,
+			Turnover:   s.Turnover,
 			Phase:      classifyPhase(s.ChangePct, s.NetInflow, s.QuoteLegFailed),
 			// §0925EVE-W3-J（B5）失败标记透传到产出结构，看板/归因侧可见「这是降级不是没算」
 			QuoteLegFailed: s.QuoteLegFailed,

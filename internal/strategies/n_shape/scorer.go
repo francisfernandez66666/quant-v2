@@ -300,6 +300,12 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 		})()
 		return res
 	}
+	// D1 概率校准开关（默认 false=原始分；true 时把 0~40 原始分线性映射为胜率×40，
+	// 样本不足时线性——见 §4.2.3 d1_calibrated）。0 关闭时逐字节不变。
+	if ctx.Cfg.D1Calibration && d1 > 0 {
+		prob := 0.2 + (d1/MaxD1)*0.4
+		d1 = prob * MaxD1
+	}
 	res.D1Event = d1
 	cfg := ctx.Cfg
 
@@ -353,7 +359,7 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 			blockedReason = why
 		}
 	}
-	if blockedReason == "" && cfg.MinAmount > 0 && ctx.Amount > 0 && ctx.Amount < cfg.MinAmount {
+	if blockedReason == "" && cfg.MinAmount > 0 && (ctx.Amount <= 0 || ctx.Amount < cfg.MinAmount) {
 		blockedReason = "liquidity_block:amount_below_min"
 	}
 	if blockedReason == "" && cfg.ChaseMaxGapPct > 0 && ctx.SignalPrice > 0 {
@@ -662,7 +668,8 @@ func morphologyGate(wa *WaveA, ib *IntradayB) string {
 	if ib.CurPrice < wa.ALow {
 		return "broke_a_low" // 当前价跌破 A 波低点，形态破坏（Price broke below the A-wave low, formation broken）
 	}
-	if wa.AChgPct < 0.05 {
+	// AChgPct 是百分点口径（nshape_input: *100），阈值同口径用 5.0（§4.3.3 单位一致）。
+	if wa.AChgPct < 5.0 {
 		return "weak_wave_a" // A 波涨幅不足 5%，不够强势（A wave gained <5%, not strong enough）
 	}
 	if !wa.AAboveMA60 {

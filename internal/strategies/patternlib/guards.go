@@ -110,10 +110,16 @@ func Gain20(bars []data.KLine) (float64, bool) {
 
 // ConsecutiveBoards 统计末尾连续涨停（连板）数。涨停阈值按代码/名称板感知
 // （data.LimitUpPct），容忍 0.2 个百分点四舍五入误差；bars 为已完成 K 线。
-func ConsecutiveBoards(bars []data.KLine, code, name string) int {
+// 第二个返回值 ok 表示板宽是否可得：ST 与同板块普通股同档（2026-07-06 起主板 ST 10%），
+// 仅板宽异常（limit<=0）返回 (0,false)，调用方必须 fail-closed，
+// 不得把 0 当阈值或把 0 当“没有连板”（§DRAGON-UPSTOP-FIX）。
+func ConsecutiveBoards(bars []data.KLine, code, name string) (int, bool) {
 	limit := data.LimitUpPct(code, name)
-	if limit <= 0 || len(bars) < 2 {
-		return 0
+	if limit <= 0 {
+		return 0, false
+	}
+	if len(bars) < 2 {
+		return 0, true
 	}
 	threshold := (limit - 0.2) / 100.0
 	count := 0
@@ -128,7 +134,7 @@ func ConsecutiveBoards(bars []data.KLine, code, name string) int {
 			break
 		}
 	}
-	return count
+	return count, true
 }
 
 // Overheated 过热闸：20 日涨幅上限 / 连板上限 / 距 MA20 的 ATR 倍数上限，任一触发返回
@@ -143,7 +149,11 @@ func Overheated(bars []data.KLine, si *data.StockInfo, cfg GuardConfig) (bool, s
 		}
 	}
 	if cfg.MaxConsecutiveBoards > 0 && si != nil {
-		boards := ConsecutiveBoards(bars, si.Code, si.Name)
+		boards, ok := ConsecutiveBoards(bars, si.Code, si.Name)
+		if !ok {
+			// §DRAGON-UPSTOP-FIX：连板子闸启用但板宽不可得 ⇒ fail-closed 拦下。
+			return true, "板宽不可得：连板过热闸无法判定"
+		}
 		if boards > cfg.MaxConsecutiveBoards {
 			return true, fmt.Sprintf("overheat_block:连板%d>%d", boards, cfg.MaxConsecutiveBoards)
 		}

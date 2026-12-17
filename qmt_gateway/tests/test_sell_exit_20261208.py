@@ -149,14 +149,15 @@ class IntradayGateOrderTest(unittest.TestCase):
         p.update({
             "t_min_amplitude_pct": 2.0, "t_min_amplitude_tiers": [],
             "t_near_extreme_pct": 0.3, "t_limit_distance_pct": 1.0,
-            "t_vwap_dev_pct": 0.8, "t_limit_pct_main": 10.0, "t_limit_pct_st": 10.0,
+            "t_vwap_dev_pct": 0.8, "t_limit_pct_main": 10.0,
         })
         p.update(over)
         return p
 
     def _ctx(self, last, prev=10.0, high=11.0, low=10.0):
         # 键名必须是 high/low（_intraday_high_low 的直读键），不是 day_high/day_low。
-        return {"symbol": "000995.SZ", "name": "TEST", "last_price": last,
+        # name 必须不含 ST 子串（"TEST" 会命中 t_st_markers["ST"]，ST 无权威板价即 fail-closed）
+        return {"symbol": "000995.SZ", "name": "MAIN", "last_price": last,
                 "prev_close": prev, "high": high, "low": low}
 
     def test_near_limit_up_still_blocks_a_sell_first_leg(self):

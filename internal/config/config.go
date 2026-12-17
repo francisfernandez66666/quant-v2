@@ -4357,6 +4357,13 @@ func (m *Manager) userRules(userID string) *Rules {
 	if r, ok := m.storedUserRules(userID); ok {
 		return r
 	}
+	// §7.5.1 owner 2026-12-16 补充：账号级配置缺省统一对齐 admin（运营账号）当前生效值。
+	// 本账号未落过账号级配置时，先取 admin stored 作为模板基线，再退历史系统级/全局。
+	if oid := m.ownerOf(userID); oid != "" && oid != userID {
+		if r, ok := m.storedUserRules(oid); ok {
+			return r
+		}
+	}
 	// §回退系统级覆盖：历史版本曾把账号级配置写到 userID="" 的键下。
 	// 若本账号无独立覆盖，则回退到系统级键，避免配置在重启/重载后“丢失”
 	// （表现为开关被自动关闭）。这属于兼容回退，不影响正常账号级覆盖优先级。
@@ -5138,6 +5145,16 @@ func (m *Manager) sizingBaseRaw(userID string) (sc SizingConfig, acct *Rules, de
 	}
 	if a := m.accountRulesSnapshot(userID); a != nil {
 		return a.Sizing, a, false
+	}
+	// §7.5.1 补充：账号未存 sizing 时默认对齐 admin（ownerOf）当前生效账号级 sizing。
+	// dedicated 仍为 false：admin 继承来的值不是本账号的专用覆盖。
+	if oid := m.ownerOf(userID); oid != "" && oid != userID {
+		if v, ok := m.storedSizing(oid); ok {
+			return v, m.accountRulesSnapshot(oid), false
+		}
+		if a := m.accountRulesSnapshot(oid); a != nil {
+			return a.Sizing, a, false
+		}
 	}
 	m.mu.RLock()
 	sc = m.rules.Sizing

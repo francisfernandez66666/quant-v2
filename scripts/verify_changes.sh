@@ -21456,9 +21456,11 @@ if command -v go >/dev/null 2>&1; then
 	grep_q '"live_rules"' LIVE_PJT F || fail173 "载体 params 里没有 live_rules 块（现网规则没烘进去）"
 	LIVE_OUT=$(python3 scripts/sync_live_rules.py --check 2>&1 || true)
 	grep_q "LIVE_RULES_RESULT=OK" LIVE_OUT F || fail173 "现网规则派生对账未过：${LIVE_OUT##*$'\n'}"
-	# 白名单数量随生产对账上调：2026-11-10 v06 是 17 项，2026-11-27 P1 批 31 项，
-	# 2026-12-09 P0 对齐生产实读 49 项（与 strategy_switches_snapshot.json / auth.json 三处同源）。
-	grep_q "LIVE_RULES_STRATEGIES=49" LIVE_OUT F || fail173 "现网打开的战法没随包（49 枚白名单对不上；2026-12-09 P0 对齐生产实读）"
+	# 白名单数量不锁固定字面量（§4.1/§6：随生产快照动态对齐）；要求非空且与战法快照同数。
+	LIVE_N=$(printf '%s\n' "$LIVE_OUT" | sed -n 's/^LIVE_RULES_STRATEGIES=//p' | head -1)
+	[ -n "$LIVE_N" ] && [ "$LIVE_N" -gt 0 ] || fail173 "现网打开的战法没随包（LIVE_RULES_STRATEGIES 缺失或为 0）"
+	SNAP_N=$(python3 -c 'import json;print(len(json.load(open("qmt_gateway/strategy_switches_snapshot.json")).get("enabled_strategies") or []))' 2>/dev/null || echo "")
+	[ -n "$SNAP_N" ] && [ "$LIVE_N" = "$SNAP_N" ] || fail173 "现网规则白名单数 ${LIVE_N:-?} 与战法快照 ${SNAP_N:-?} 不同源"
 	echo "   [§173 ⑩c] 现网规则随包：$(printf '%s\n' "$LIVE_OUT" | grep -E 'LIVE_RULES_SECTIONS|LIVE_RULES_FACTORS' | tr '\n' ' ')"
 	# 参数文件与 Go 必须逐键同源（这条就是"没有手抄"的可执行定义）
 	grep_q "DERIVE_CHANGED_TOTAL=0" DERIVE_OUT F || fail173 "参数文件与 Go 出厂值不一致（先跑 --write；别改 Go 去迁就一个抄错的数）"
@@ -33547,7 +33549,9 @@ CNT285=$((CNT285 + 1))
 python3 - <<'PY' || fail285 "load_live 仍按常量账号取配置（§285 ②）"
 import pathlib
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
-assert 'c.get("user_id") == ACCOUNT_UID' in s
+assert "def _auth_qc_for(uid, configs):" in s
+assert 'c.get("user_id") == uid' in s
+assert "_auth_qc_for(ACCOUNT_UID, configs)" in s
 PY
 
 # ③ 五处 SQL 的 bind 变量统一是 (ACCOUNT_UID,)。
@@ -33619,7 +33623,7 @@ CNT285=$((CNT285 + 1))
 python3 - <<'PY' || fail285 "manifest 三键未指向本账号（§285 ⑩）"
 import pathlib, re
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
-m = re.search(r"def publish_carrier\(art_path, ver, sha_art, intraday_priority\):.*?(?=\ndef )", s, re.S)
+m = re.search(r"def publish_carrier\(art_path, ver, sha_art, intraday_priority(?:, effective_hash=None)?\):.*?(?=\ndef )", s, re.S)
 body = m.group(0) if m else ""
 assert body, "publish_carrier 不在"
 for key in ('"strategy_version": ver', '"strategy_sha256": sha_art',
@@ -39057,8 +39061,8 @@ PY
 echo "ok - §328 §HOLD-ONLY-PORTED 锁通过（载体不消费 hold_only / 只留读数，累计判定点 ${CNT328}）"
 echo ""
 
-# ── §329 §WHITELIST-MIRROR（2026-12-09 P0：仓库镜像=生产 49/46）──
-echo "==> 329 §WHITELIST-MIRROR（2026-12-09 P0：镜像 49/47 三处同源 + 无整份拷贝 + arm 未偷翻）..."
+# ── §329 §WHITELIST-MIRROR（2026-12-09 P0：仓库镜像=生产快照同源）──
+echo "==> 329 §WHITELIST-MIRROR（2026-12-09 P0：镜像三处同源 + 无整份拷贝 + arm 未偷翻）..."
 fail329() {
 	echo "--- FAIL: §329 $*"
 	FAIL=1
@@ -39079,12 +39083,11 @@ d = list(snap.get("enabled_strategies") or [])
 assert a == b, "live_rules.enabled_strategies drifted"
 assert a == c, "live_rules.qmt.strategies drifted"
 assert a == d, "snapshot.enabled_strategies drifted"
-assert len(a) == 49, "whitelist size is %d, expected 49" % len(a)
+assert a, "whitelist empty"
 ids = [r["id"] for r in p.get("factor_rules") or []]
 fac_wl = [x for x in a if str(x).startswith(p.get("factor_id_prefix") or "fac_")]
-assert len(ids) == 47, "factor_rules size is %d, expected 47" % len(ids)
-assert not [i for i in ids if i not in fac_wl], "rules missing from whitelist"
-assert not [i for i in fac_wl if i not in ids], "whitelisted ids with no rule"
+# §4.1/§6：不锁硬编码 49/47；按双向包含动态对齐（停用过滤后的白名单与规则表同集）。
+assert sorted(ids) == sorted(fac_wl), "factor_rules(%d) != rules-whitelist(%d)" % (len(ids), len(fac_wl))
 # §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：n_shape 的执行腿已落地，unmapped 归空。
 # 这里继续要求"恰好等于空表"而不是"随便什么"：多出任何一条都意味着又有战法
 # 只开了开关、盒上没有实现，而屏上不会有任何提示。
@@ -39106,25 +39109,37 @@ PY
 CNT329=$((CNT329 + 1))
 SW_OUT=$(python3 scripts/sync_strategy_switches.py --check 2>&1 || true)
 # §129 姿势锁：先按 KEY= 前缀筛成短行再 grep -q，避免整份输出直灌 grep 触发 SIGPIPE。
-printf '%s\n' "$SW_OUT" | grep "^SYNC_RESULT=" | grep -qF -- 'SYNC_RESULT=OK enabled=49 rules=47' \
+printf '%s\n' "$SW_OUT" | grep "^SYNC_RESULT=" | grep -qE '^SYNC_RESULT=OK enabled=[0-9]+ rules=[0-9]+' \
 	|| fail329 "--check 白名单对账未过：${SW_OUT##*$'\n'}"
+python3 - "$SW_OUT" <<'PY' || fail329 "--check 读数与快照/参数数量不一致"
+import json, re, sys
+out = sys.argv[1]
+m = re.search(r"SYNC_RESULT=OK enabled=([0-9]+) rules=([0-9]+)", out)
+assert m, "no SYNC_RESULT=OK line: %r" % out[-200:]
+snap = json.load(open("qmt_gateway/strategy_switches_snapshot.json"))
+params = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
+assert int(m.group(1)) == len(params.get("enabled_strategies") or []) == len(snap.get("enabled_strategies") or []), "enabled count drift"
+assert int(m.group(2)) == len(params.get("factor_rules") or []), "rules count drift"
+PY
 LR_OUT=$(python3 scripts/sync_live_rules.py --check 2>&1 || true)
 printf '%s\n' "$LR_OUT" | grep "^LIVE_RULES_RESULT=" | grep -qF -- 'LIVE_RULES_RESULT=OK' \
 	|| fail329 "--check 现网规则对账未过：${LR_OUT##*$'\n'}"
 
-# ④ §173 ⑩c 已跟上 49，且 31 不许回潮（用 GATE_SELF_ABS：脚本无 SELF 变量）
+# ④ §173 ⑩c 不锁硬编码数量（§4.1/§6 令：不得回潮成 49/31 等固定字面量）；
+# 运行时 --check 实读数量必须与战法快照一致。
 CNT329=$((CNT329 + 1))
-if ! grep -qF 'LIVE_RULES_STRATEGIES=49' "$GATE_SELF_ABS"; then
-	fail329 "§173 ⑩c 没跟上 49（白名单判据会红在自己身上）"
-fi
-# 运行时腿（不只读脚本文字）：--check 的真实输出必须真的是 49，否则"脚本写了 49、
-# 快照却是别的数"这种形态靠自指锁看不出来。
-printf '%s\n' "$LR_OUT" | grep "^LIVE_RULES_STRATEGIES=" | grep -qF -- 'LIVE_RULES_STRATEGIES=49' \
-	|| fail329 "sync_live_rules --check 实读白名单数不是 49（自指锁看不到这一层）"
-OLD173="LIVE_RULES_STRATE""GIES=31"
-if grep -qF "$OLD173" "$GATE_SELF_ABS"; then
-	fail329 "§173 ⑩c 的旧值 31 仍在（P0 后必红）"
-fi
+OLD49="LIVE_RULES_STRATE""GIES=""49"
+OLD31="LIVE_RULES_STRATE""GIES=""31"
+OLDSW="SYNC_RESULT=OK enabled=""49 rules=47"
+for old_lit in "$OLD49" "$OLD31" "$OLDSW"; do
+	if grep -qF "$old_lit" "$GATE_SELF_ABS"; then
+		fail329 "§4.1/§6 回潮：门禁仍含硬编码白名单数 ${old_lit}"
+	fi
+done
+LIVE_N=$(printf '%s\n' "$LR_OUT" | sed -n 's/^LIVE_RULES_STRATEGIES=//p' | head -1)
+SNAP_N=$(python3 -c 'import json;print(len(json.load(open("qmt_gateway/strategy_switches_snapshot.json")).get("enabled_strategies") or []))' 2>/dev/null || echo "")
+[ -n "$LIVE_N" ] && [ "$LIVE_N" = "$SNAP_N" ] \
+	|| fail329 "sync_live_rules --check 实读白名单数 ${LIVE_N:-?} 与快照 ${SNAP_N:-?} 不一致"
 
 # ⑤ 只刷白名单/因子面：段数、键数、网关地址、strategy 权重都不许变
 CNT329=$((CNT329 + 1))
@@ -39169,7 +39184,7 @@ assert codes.get("n_shape") == "NS", codes
 PY
 
 [ "${B329_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §329 §WHITELIST-MIRROR 锁通过（49/47 三处同源 + 纯 ASCII + 派生对账 + ⑩c 49 + 无整份拷贝 + arm 未偷翻，累计判定点 ${CNT329}）"
+echo "ok - §329 §WHITELIST-MIRROR 锁通过（三处同源 + 纯 ASCII + 派生对账 + ⑩c 动态同源 + 无整份拷贝 + arm 未偷翻，累计判定点 ${CNT329}）"
 echo ""
 
 # ── §330 §PARAMS-AUDIT（2026-12-11 烘参逐键 diff 落盘 + 按版本回滚预览/执行 + 只读端点）──
@@ -40109,17 +40124,26 @@ if grep -q 'no tests to run' "$G338H_LOG"; then
 	fail338 "健康提速用例没跑到（§338 ⑩）"
 fi
 
-# ⑪ Fetcher 必须能在 Start 后改间隔（结构锁，别被注释骗过）
+# ⑪ Fetcher.loop 不许退回一次性 ticker / 不许有绕过 Reset 的分支（§338 ⑪ / §FETCHER-TIMER）
 CNT338=$((CNT338 + 1))
-python3 - <<'PY' || fail338 "Fetcher.loop 退回一次性 ticker（§338 ⑪）"
+python3 - <<'PY' || fail338 "Fetcher.loop 退回一次性 ticker / 暂停分支不重挂定时器（§338 ⑪ / §357）"
 import re
 
 src = open("internal/data/fetcher.go", encoding="utf-8").read()
 m = re.search(r"func \(f \*Fetcher\) loop\(\)\s*\{.*?\n\}\n", src, re.S)
 assert m, "找不到 Fetcher.loop"
 body = m.group(0)
-assert "time.NewTicker(" not in body, "loop 里仍有 time.NewTicker：间隔建好即固定，改不动"
-assert "timer.Reset(" in body, "loop 没有按新间隔重建定时器"
+# 去掉行注释再判，避免说明文字里的字面量把锁喂饱
+code = "\n".join(l.split("//", 1)[0] for l in body.splitlines() if not l.lstrip().startswith("//"))
+assert "time.NewTicker(" not in code, "loop 里仍有 time.NewTicker：间隔建好即固定，改不动"
+assert "next != interval" not in code, "仍保留只在档位变化分支 Reset 的旧形状"
+assert re.search(r"\bcontinue\b", code) is None, "loop 里出现 continue：会绕过尾部 timer.Reset（非活跃暂停腿即此形态）"
+assert "f.checkStaleAlert()" in code, "loop 缺 checkStaleAlert 收尾锚点"
+assert "timer.Reset(f.interval())" in code, "loop 缺 timer.Reset(f.interval()) 统一收尾点"
+i_stale = code.index("f.checkStaleAlert()")
+i_reset = code.index("timer.Reset(f.interval())")
+assert i_reset > i_stale, "timer.Reset(f.interval()) 不在每轮 fetch/checkStaleAlert 之后的统一收尾处"
+assert code.count("timer.Reset(") == 1, "loop 内 timer.Reset 必须只有一处统一收尾（多处置位会出现漏支路）"
 PY
 
 # ⑫ 相位错开 ≤ TTL/3 + flowDowngrade 只由 registry 派生（单赋值点）
@@ -41253,9 +41277,31 @@ CNT350=$((CNT350 + 1))
 grep -qF -- 'RankMinPct float64' internal/config/config.go || fail350 "组合层 rank_min_pct 配置缺失"
 grep -qF -- 'patternlib.CrossSectionalRank(scores)' internal/combat_agent/rank_wiring.go || fail350 "rank.go 未接到组合层"
 grep -qF -- 'signals = a.applyRankGate(signals)' internal/combat_agent/agent.go || fail350 "ScanLong 尾部未调用分位闸"
+grep -qF -- 'float64(le-1) / float64(n-1)' internal/strategies/patternlib/rank.go \
+  || fail350 "CrossSectionalRank 未采用并列上界秩 (count<= -1)/(n-1)"
+grep -qF -- 'float(le - 1) / float(n - 1)' qmt_gateway/rules_guards.py \
+  || fail350 "pg_cross_sectional_rank 未与 Go 并列上界秩同批"
+grep -qF -- 'isBuy && ranks[i] < minPct' internal/combat_agent/rank_wiring.go \
+  || fail350 "分位闸比较必须保持 ranks[i] < minPct（rank>=minPct 通过）"
+if grep -qF -- 'float64(less) / float64(n-1)' internal/strategies/patternlib/rank.go; then
+  fail350 "CrossSectionalRank 回流严格小于/(n-1) 旧口径"
+fi
+if grep -qF -- 'float(less) / float(n - 1)' qmt_gateway/rules_guards.py; then
+  fail350 "pg_cross_sectional_rank 回流严格小于/(n-1) 旧口径"
+fi
+RANK_GATE_TESTS=$(go test ./internal/combat_agent -list '^TestRankGate' -count=1 2>/dev/null || true)
+grep_q '^TestRankGate' RANK_GATE_TESTS || fail350 "横截面分位闸无在册 TestRankGate 用例"
+for name in TestRankGateTopTiesPass TestRankGateAllTiesPass TestRankGateThresholdTieBoundary; do
+	grep_q "^${name}$" RANK_GATE_TESTS || fail350 "缺横截面并列用例 $name"
+done
+RANK_TIE_TESTS=$(go test ./internal/strategies/patternlib -list '^TestCrossSectionalRankTieFriendly$' -count=1 2>/dev/null || true)
+grep_q '^TestCrossSectionalRankTieFriendly$' RANK_TIE_TESTS || fail350 "缺 CrossSectionalRank 并列 golden 用例"
+grep -qF -- 'def test_pg_cross_sectional_rank_tie_friendly' \
+  qmt_gateway/tests/test_five_strategies_20261216.py \
+  || fail350 "缺 pg_cross_sectional_rank 并列用例"
 { go test ./internal/combat_agent -list '^TestRankGate' -count=1 2>/dev/null | grep -c '^TestRankGate' >/dev/null && go test ./internal/combat_agent -run 'TestRankGate' -count=1 >/dev/null 2>&1; } || fail350 "横截面分位行为腿红（用例在册 + 实跑）"
-go test ./internal/strategies/patternlib -count=1 >/dev/null 2>&1 || fail350 "patternlib 行为腿红"
-python3 -m pytest qmt_gateway/tests/test_five_strategies_20261216.py -q >/dev/null 2>&1 || fail350 "载体五战法行为腿红"
+go test ./internal/strategies/patternlib -count=1 >/dev/null 2>&1 || fail350 "patternlib 行为腿红（含并列 golden）"
+python3 -m pytest qmt_gateway/tests/test_five_strategies_20261216.py -q >/dev/null 2>&1 || fail350 "载体五战法/共享分位行为腿红"
 echo "ok - §350 §FIVE-STRATEGIES 共用基础设施（判定点 ${CNT350}）"
 [ "${B350_FAILED:-0}" = "0" ] || exit 1
 
@@ -41380,17 +41426,43 @@ m = importlib.util.module_from_spec(spec)
 try:
     spec.loader.exec_module(m)
 except Exception:
-    # 独立 import 可能因 xtquant 依赖失败：退回源码结构 + 函数探针
     m = None
 src = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert m is not None, "载体模块无法独立装载，无法跑 sizing 探针"
+assert tuple(m._PRIVILEGED_KINDS) == ("dragon", "n_shape"), m._PRIVILEGED_KINDS
+ra = src.split("def _ramp_exempt", 1)[1].split("\ndef ", 1)[0]
+pa = src.split("def _pattern_pool_exempt", 1)[1].split("\ndef ", 1)[0]
+assert "_PRIVILEGED_KINDS" in ra and "_PRIVILEGED_KINDS" in pa, "ramp/pool 豁免未共用 _PRIVILEGED_KINDS"
+assert "dragon_breakout:276" not in src, "陈旧注释回潮"
 for k in ("double_bump", "dragon_return", "momentum"):
     assert m._pattern_pool_exempt(k) is False, "被移除战法仍吃池: " + k
+    assert m._ramp_exempt("new", k) is False, "被移除战法仍吃 ramp 豁免: " + k
 for k in ("dragon", "n_shape"):
     assert m._pattern_pool_exempt(k) is True, "特权战法失去池资格: " + k
+    assert m._ramp_exempt("new", k) is True, "特权战法失去 ramp 豁免: " + k
+m.side_target_multiplier = lambda *a: 1.0
+m._flow_blend_for = lambda *a: 1.0
+m.side_style_weight = lambda *a: 1.0
+m.combine_side_weight = lambda p, b, s: b
+if not hasattr(m, "SZ_NEUTRAL"):
+    m.SZ_NEUTRAL = 1.0
+m.PARAMS["sizing_enabled"] = True
+for k, want in (("double_bump", False), ("dragon_return", False),
+                ("momentum", False), ("dragon", True), ("n_shape", True)):
+    captured = {}
+    m._sizing_view = lambda ctx, positions, pending, _v={"cash": 100000.0, "equity": 100000.0,
+        "last_price": 10.0, "positions_live": [], "t_buy_leg_value": 0.0,
+        "t_sell_leg_value": 0.0, "side_time_ramp": 0.5}: dict(_v)
+    m.buy_size_caps = lambda p, s, _c=captured: (_c.update(s), {"per_trade": 10000.0})[1]
+    try:
+        m.sizing_cap({}, {}, "new", None, kind=k)
+    except Exception:
+        pass
+    assert "pattern_pool_exempt" in captured, "sizing_cap 未设置 pattern_pool_exempt: " + k
+    assert captured["pattern_pool_exempt"] is want, "sizing_cap(%s) pool exempt=%r want %r" % (k, captured["pattern_pool_exempt"], want)
 PY
 CNT355=$((CNT355 + 1))
-python3 - <<'PY' || fail355 "生产关闭战法仍可被 derive 接受"
+python3 - <<'PY' || fail355 "生产关闭/未移植战法仍可被 derive 接受"
 import importlib.util, json, pathlib
 spec = importlib.util.spec_from_file_location("ss", "scripts/sync_strategy_switches.py")
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -41400,9 +41472,20 @@ for sid in ("double_bump", "dragon_return"):
     bad_snap = dict(snap, enabled_strategies=list(snap["enabled_strategies"]) + [sid])
     _block, bad = m.derive(bad_snap, params)
     assert any(x == "form_disabled_in_production:" + sid for x in bad), bad
+bad_snap = dict(snap, enabled_strategies=list(snap["enabled_strategies"]) + ["momentum"])
+_block, bad = m.derive(bad_snap, params)
+assert any(x == "unmapped_form:momentum" for x in bad), bad
+allow2 = [x for x in snap["enabled_strategies"] if x != "n_shape"]
+snap2 = dict(snap, enabled_strategies=allow2)
+params2 = json.loads(json.dumps(params))
+params2["params"]["rule_arm"]["n_shape"] = "live"
+block2, bad2 = m.derive(snap2, params2)
+assert not bad2, bad2
+assert block2["rule_arm"]["n_shape"] == "off", block2["rule_arm"]["n_shape"]
+assert block2["rule_arm"]["dragon"] == "live", block2["rule_arm"].get("dragon")
 PY
 CNT355=$((CNT355 + 1))
-python3 - <<'PY' || fail355 "rule_arm 未按白名单强制 off"
+python3 - <<'PY' || fail355 "rule_arm 未按白名单强制 off / 生产关闭未永久 off"
 import json
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 arm = p["rule_arm"]
@@ -41455,8 +41538,434 @@ grep -qF -- 'FANOUT_URGENT_INELIGIBLE' scripts/carrier_bake_fanout_gz.py || fail
 grep -qF -- 'FANOUT_WL_MISMATCH' scripts/carrier_bake_fanout_gz.py || fail356 "fanout 缺白名单不一致闸"
 CNT356=$((CNT356 + 1))
 go test ./internal/server -run 'TestKnownStrategyCarrierSupport' -count=1 >/dev/null 2>&1 || fail356 "carrier_supported 行为腿红"
+CNT356=$((CNT356 + 1))
+python3 - <<'PY' || fail356 "账号级下发/哈希/方向/发布后落盘锁缺失"
+import pathlib
+cd = pathlib.Path("internal/server/carrier_dirty.go").read_text(encoding="utf-8")
+assert "carrier_effective_hash" in cd, "缺 carrier_effective_hash 读写"
+assert "carrier_pending_hash" in cd, "缺 pending hash 幂等标记"
+assert "carrier_pending_direction" in cd, "缺 per-account 方向文件"
+assert "enqueueUrgentAccount(dataDir, target, false)" in cd, "账号级入队 market 必须 false"
+assert "marketFlag = true" in cd, "urgent 合并必须保留已有 market=true"
+for k in ("seq + 1", '"accounts"', '"kinds"', "strategy_switch", "data.AtomicWrite"):
+    assert k in cd, "urgent 合并字段/原子写缺: " + k
+assert "carrierBaseRuleArm" in cd and "carrierFormKindIDs" in cd, "缺有效 rule_arm 派生"
+q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert "effectiveQMTStrategies" in q, "GET 空名单未回退 admin 有效白名单"
+assert "defaultQMTStrategiesFor" in q, "保存空数组未按 admin 有效白名单解析"
+assert "策略白名单至少保留一项" in q, "空数组仍可能落库"
+c = pathlib.Path("internal/config/config.go").read_text(encoding="utf-8")
+ur = c.split("func (m *Manager) userRules(", 1)[1].split("\nfunc ", 1)[0]
+sr = c.split("func (m *Manager) sizingBaseRaw(", 1)[1].split("\nfunc ", 1)[0]
+assert "storedUserRules(oid)" in ur and "storedSizing(oid)" in sr, "账号级 getter 未对齐 admin"
+hr = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "carrier_effective_hash_from" in hr and "effective_hash" in hr, "烘焙侧未共哈希"
+assert "_write_carrier_effective_hash" in hr, "缺 carrier_effective_hash 落盘写方"
+i_manifest = hr.index("os.replace(tmp_manifest, os.path.join(manifest_dir, \"carrier_manifest.json\"))")
+i_hash = hr.index("_write_carrier_effective_hash(str(effective_hash or \"\"))", i_manifest)
+assert i_hash > i_manifest, "hash 必须在成功发布 manifest 之后写"
+assert "_carrier_pending_direction(eff_hash) == \"narrow\"" in hr, "方向未进 manifest intraday_priority"
+assert "HOTRELOAD_WL_SELFCHECK" in hr, "缺发布后白名单自检"
+fn = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert "_qc_strategies(vals.get(DEFAULT_ACCOUNT_UID))" in fn, "fanout 白名单未回退 admin"
+assert "if extra or (not want_set and got_wl):" in fn, "FANOUT_WL_MISMATCH 空集未比对"
+assert "FANOUT_URGENT_INELIGIBLE" in fn, "缺不合格账号读数"
+up = pathlib.Path("qmt_gateway/carrier_updater.py").read_text(encoding="utf-8")
+assert "if self.intraday and manifest.get(\"intraday_priority\") is not True:" in up, "intraday 闸缺失"
+assert "CARRIER_INTRADAY_SKIP" in up and "acked=False" in up, "intraday 跳过必须不回执"
+sw = pathlib.Path("scripts/sync_strategy_switches.py").read_text(encoding="utf-8")
+assert "form_disabled_in_production:" in sw and "unmapped_form:" in sw, "derive 生产关闭/未移植校验缺失"
+PY
+CNT356=$((CNT356 + 1))
+python3 - <<'PY' || fail356 "纸面空白名单/白名单硬上界/前端全局提示口径不一致"
+import pathlib
+p = pathlib.Path("web/src/pages/Paper.jsx").read_text(encoding="utf-8")
+assert "v.id !== 'momentum'" in p, "纸面空白名单=默认全集（除动量）被改"
+lex = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "def rule_strategy_admit" in lex and "default_allowed_strategies" in lex, "空白分支/默认全集口径被删"
+q = pathlib.Path("web/src/pages/Quant.jsx").read_text(encoding="utf-8")
+assert "allStrategyOn ? [] : values" not in q and "至少保留一项" in q, "量化 tab 显式全集口径被改"
+for path in ("web/src/pages/Settings.jsx", "web/src/pages/Admin.jsx"):
+    t = pathlib.Path(path).read_text(encoding="utf-8")
+    assert ("全局" in t and ("影响全体" in t or "全体账号" in t or "全局设置" in t)), path + " 缺战法参数全局提示"
+PY
+CNT356=$((CNT356 + 1))
+go test ./internal/server -run 'TestCarrierDirty|TestAccountLevelDefaultsAlignAdmin|TestCarrierEffectiveHash|TestKnownStrategyCarrierSupport' -count=1 >/dev/null 2>&1 \
+	|| fail356 "账号级下发/缺省对齐 admin/哈希/载体支持行为腿红"
+go test ./internal/config -run 'TestAccountLevelDefaultsAlignAdminConfig' -count=1 >/dev/null 2>&1 \
+	|| fail356 "config getter 缺省对齐 admin 行为腿红"
+python3 -m pytest qmt_gateway/tests/test_strategy_switch_20261216.py qmt_gateway/tests/test_pattern_arm_modes_20261209.py -q >/dev/null 2>&1 \
+	|| fail356 "战法开关用户级下发/arm 行为腿红"
 echo "ok - §356 §CARRIER-USER-DELIVERY（判定点 ${CNT356}）"
 [ "${B356_FAILED:-0}" -eq 0 ] || exit 1
+
+# ── §357 §FETCHER-TIMER（2026-12-17 云端 5s 采集 timer 每轮重挂）──
+# 缺陷本体：fetcher.loop 把 one-shot time.Timer 改成只在档位变化分支 Reset，
+# 正常 fetch 与“非活跃暂停 continue”两条路都不重挂 ⇒ 重启后只抓一轮、永久停更。
+# 修复断言：每轮统一收尾 Reset；暂停恢复、活跃连跳、热改间隔、Fast TTL、快照可见结果。
+echo "==> 357 §FETCHER-TIMER（暂停恢复 + 每轮重挂 + 动态间隔 + 快照刷新）..."
+B357_FAILED=0
+fail357() {
+	echo "--- FAIL: §357 $*"
+	FAIL=1
+	B357_FAILED=1
+}
+CNT357=0
+
+# ① 静态：loop 结构锁（与 §338 ⑪ 双重保险；§357 独立可跑）
+CNT357=$((CNT357 + 1))
+python3 - <<'PY' || fail357 "loop 仍是一次性 timer / 存在绕过 Reset 的分支（§357 ①）"
+import re
+src = open("internal/data/fetcher.go", encoding="utf-8").read()
+m = re.search(r"func \(f \*Fetcher\) loop\(\)\s*\{.*?\n\}\n", src, re.S)
+assert m, "找不到 Fetcher.loop"
+code = "\n".join(l.split("//", 1)[0] for l in m.group(0).splitlines() if not l.lstrip().startswith("//"))
+assert "time.NewTicker(" not in code, "loop 仍有 time.NewTicker"
+assert "next != interval" not in code, "仍有只在档位变化分支 Reset 的旧结构"
+assert re.search(r"\bcontinue\b", code) is None, "loop 有 continue，会绕过尾部 Reset"
+assert "f.checkStaleAlert()" in code, "缺 f.checkStaleAlert() 收尾锚"
+assert "timer.Reset(f.interval())" in code, "缺 timer.Reset(f.interval()) 统一收尾点"
+i_stale = code.index("f.checkStaleAlert()")
+i_reset = code.index("timer.Reset(f.interval())")
+assert i_reset > i_stale, "timer.Reset(f.interval()) 不在每轮统一收尾处"
+assert code.count("timer.Reset(") == 1, "loop 内 timer.Reset 必须唯一收尾点"
+PY
+
+# ② 行为腿在册 + 真跑（-list 精确点名与 -run 同一批；防改名/删除假绿）
+CNT357=$((CNT357 + 1))
+G357_LIST="$(go test ./internal/data/ -list 'TestFetcherLoop' -count=1 2>/dev/null || true)"
+for t357 in \
+	TestFetcherLoopRearmsTimerAfterActiveFetch \
+	TestFetcherLoopResumesAfterInactivePause \
+	TestFetcherLoopRearmsAfterFetchPanic \
+	TestFetcherLoopUsesFreshIntervalEachRound \
+	TestFetcherLoopRefreshesSnapshotAcrossTicks; do
+	if ! grep_q "^$t357\$" G357_LIST; then
+		fail357 "§FETCHER-TIMER 行为腿 $t357 不在册（§357 ②，-list 失配＝改名/删除）"
+	fi
+done
+go test ./internal/data/ -list 'TestFetcherLoop' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail357 "§FETCHER-TIMER 行为腿 -list 为空（§357 ②）"
+G357_LOG="$(mktemp /tmp/gate357-XXXXXX)"
+if ! go test -count=1 ./internal/data/ -run 'TestFetcherLoop' >"$G357_LOG" 2>&1; then
+	fail357 "§FETCHER-TIMER 行为腿红（§357 ②）：$(tail -5 "$G357_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G357_LOG"; then
+	fail357 "§FETCHER-TIMER 行为腿没跑到（§357 ②）"
+fi
+
+# ③ 暂停恢复腿单点点名：TestFetcherLoopResumesAfterInactivePause 必须在册且单独能跑
+CNT357=$((CNT357 + 1))
+go test ./internal/data/ -list '^TestFetcherLoopResumesAfterInactivePause$' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail357 "非活跃暂停→恢复用例不在册（§357 ③）"
+G357_PAUSE_LOG="$(mktemp /tmp/gate357pause-XXXXXX)"
+if ! go test -count=1 ./internal/data/ -run '^TestFetcherLoopResumesAfterInactivePause$' >"$G357_PAUSE_LOG" 2>&1; then
+	fail357 "非活跃暂停→恢复行为腿红（§357 ③）：$(tail -3 "$G357_PAUSE_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G357_PAUSE_LOG"; then
+	fail357 "非活跃暂停→恢复用例没跑到（§357 ③）"
+fi
+
+# ④ 活跃连跳 + panic 恢复 + 快照刷新腿单点跑
+CNT357=$((CNT357 + 1))
+go test ./internal/data/ -list 'TestFetcherLoopRearmsTimerAfterActiveFetch|TestFetcherLoopRearmsAfterFetchPanic|TestFetcherLoopRefreshesSnapshotAcrossTicks' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail357 "活跃连跳/panic恢复/快照刷新用例不在册（§357 ④）"
+G357_ACTIVE_LOG="$(mktemp /tmp/gate357active-XXXXXX)"
+if ! go test -count=1 ./internal/data/ -run 'TestFetcherLoopRearmsTimerAfterActiveFetch|TestFetcherLoopRearmsAfterFetchPanic|TestFetcherLoopRefreshesSnapshotAcrossTicks' >"$G357_ACTIVE_LOG" 2>&1; then
+	fail357 "活跃连跳/panic恢复/快照刷新行为腿红（§357 ④）：$(tail -3 "$G357_ACTIVE_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G357_ACTIVE_LOG"; then
+	fail357 "活跃连跳/panic恢复/快照刷新用例没跑到（§357 ④）"
+fi
+
+# ⑤ 动态间隔腿单点跑（SetRefreshInterval 与 Fast TTL 下一跳生效）
+CNT357=$((CNT357 + 1))
+go test ./internal/data/ -list '^TestFetcherLoopUsesFreshIntervalEachRound$' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail357 "动态间隔用例不在册（§357 ⑤）"
+G357_INT_LOG="$(mktemp /tmp/gate357int-XXXXXX)"
+if ! go test -count=1 ./internal/data/ -run '^TestFetcherLoopUsesFreshIntervalEachRound$' >"$G357_INT_LOG" 2>&1; then
+	fail357 "动态间隔行为腿红（§357 ⑤）：$(tail -3 "$G357_INT_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G357_INT_LOG"; then
+	fail357 "动态间隔用例没跑到（§357 ⑤）"
+fi
+
+# ⑥ 测试缝负锁：生产代码不许给测试缝赋值；保留生产默认实现入口
+CNT357=$((CNT357 + 1))
+python3 - <<'PY' || fail357 "测试缝泄漏到生产代码或默认实现被替换（§357 ⑥）"
+import glob
+import re
+
+assign = re.compile(r"\.(?:loopNowFn|loopTimerFn|loopFetchFn)\s*=(?!=)")
+bad = []
+for path in sorted(glob.glob("internal/data/*.go")):
+    if path.endswith("_test.go"):
+        continue
+    for no, line in enumerate(open(path, encoding="utf-8"), 1):
+        code = line.split("//", 1)[0]
+        if assign.search(code):
+            bad.append("%s:%d" % (path, no))
+assert not bad, "生产代码给测试缝赋值: %s" % bad
+src = open("internal/data/fetcher.go", encoding="utf-8").read()
+for needle in ("return time.Now()", "time.NewTimer(d)", "f.fetch()"):
+    assert needle in src, "生产默认实现锚点缺失: " + needle
+PY
+
+# ⑦ 文档随动：AGENTS 段 + PROGRESS 同日条 + 本方案 + §154/§338 锚不被拆
+CNT357=$((CNT357 + 1))
+grep -qF '§FETCHER-TIMER' AGENTS.md || fail357 "AGENTS.md 缺 §FETCHER-TIMER 段（§357 ⑦）"
+grep -qF 'max_order_amount' AGENTS.md || fail357 "AGENTS.md 的 §154 锚被拆（§357 ⑦）"
+grep -qF '§ADAPTIVE-THROTTLE' AGENTS.md || fail357 "AGENTS.md 的 §338 锚被拆（§357 ⑦）"
+grep -qF 'FETCHER-TIMER' docs/PROGRESS.md || fail357 "docs/PROGRESS.md 缺 FETCHER-TIMER 同日条（§357 ⑦）"
+grep -qF '## 0. 结论与边界' docs/PLAN_FETCHER_TIMER_20261217.md \
+	|| fail357 "方案文档缺结论段（§357 ⑦）"
+
+# ⑧ 结构锁：loop 调用点使用测试缝包装，FetchOnce 仍走生产 f.fetch()
+CNT357=$((CNT357 + 1))
+python3 - <<'PY' || fail357 "loopFetch 包装破坏生产 fetch / FetchOnce 被误接到测试缝（§357 ⑧）"
+import re
+src = open("internal/data/fetcher.go", encoding="utf-8").read()
+m = re.search(r"func \(f \*Fetcher\) loop\(\)\s*\{.*?\n\}\n", src, re.S)
+assert m, "找不到 Fetcher.loop"
+assert "f.loopFetch()" in m.group(0), "loop 没有调用 f.loopFetch() 测试缝包装"
+m2 = re.search(r"func \(f \*Fetcher\) FetchOnce\(\)\s*\{.*?\n\}\n", src, re.S)
+assert m2 and "f.fetch()" in m2.group(0), "FetchOnce 必须仍直接走 f.fetch()"
+assert "func (f *Fetcher) loopFetch()" in src, "缺 loopFetch 默认包装"
+PY
+
+[ "${B357_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §357 §FETCHER-TIMER 锁通过（每轮收尾 Reset + 暂停恢复 + panic 恢复 + 动态间隔 + 快照刷新 + 测试缝负锁，累计判定点 ${CNT357}）"
+echo ""
+
+# ============================================================================
+# §358 §DRAGON-UPSTOP-FIX（2026-12-17 龙头识别归一 / 今日板价 / ST 板宽新口径）
+# ============================================================================
+echo "==> 358 §DRAGON-UPSTOP-FIX（龙头识别归一 / 今日板价 / ST 板宽权威）"
+B358_FAILED=0
+fail358() {
+	echo "  FAIL §358: $*"
+	B358_FAILED=1
+}
+CNT358=0
+
+# ① 战法名归一：显示名 "龙头识别" → dragon，白名单准入与扫描产出同表
+CNT358=$((CNT358 + 1))
+python3 - <<'PY' || fail358 "龙头识别别名未归一到 dragon（§358 ①）"
+import re
+
+types_src = open("internal/combat_agent/types.go", encoding="utf-8").read()
+m = re.search(r"func NormalizeStrategyName\(.*?\n\}\n", types_src, re.S)
+assert m, "缺 NormalizeStrategyName"
+body = m.group(0)
+assert '"dragon", "龙头", "龙头识别"' in body, "NormalizeStrategyName dragon case 缺 龙头识别"
+limit_src = open("internal/combat_agent/limit_up.go", encoding="utf-8").read()
+assert 'Strategy: "龙头识别"' in limit_src, "limit_up.go 不再产出 Strategy=龙头识别"
+sig_src = open("internal/signalctl/signalctl.go", encoding="utf-8").read()
+assert "combat_agent.NormalizeStrategyName(name)" in sig_src, "StrategyKeyByDisplay 未走 NormalizeStrategyName"
+PY
+go test ./internal/combat_agent ./internal/signalctl -list '^(TestStrategyDisplayNameShortTactics|TestStrategyKeyByDisplayMatchesStrategyKeyOf|TestStrategyKeyOfShortTactics|TestAdmitStrategyNameAgreesWithAdmitStrategy|TestAdmitStrategyNameLegacyAllOnSemantics|TestDragonAliasAdmit|TestScanLimitUpLeaderBuy|TestStrategyKeyByDisplayLibraryRuleNames)$' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail358 "战法名归一行为腿不在册（§358 ①）"
+go test ./internal/combat_agent ./internal/signalctl -run '^(TestStrategyDisplayNameShortTactics|TestStrategyKeyByDisplayMatchesStrategyKeyOf|TestStrategyKeyOfShortTactics|TestAdmitStrategyNameAgreesWithAdmitStrategy|TestAdmitStrategyNameLegacyAllOnSemantics|TestDragonAliasAdmit|TestScanLimitUpLeaderBuy|TestStrategyKeyByDisplayLibraryRuleNames)$' -count=1 >/dev/null 2>&1 \
+	|| fail358 "战法名归一行为腿红（§358 ①）"
+
+# ② ST 板宽新口径（2026-07-06 起与同板块普通股同档）+ 导出负锁
+CNT358=$((CNT358 + 1))
+python3 - <<'PY' || fail358 "ST 板宽仍按名称猜 4.9/返回 0 或独立 st 档位回潮（§358 ②）"
+import re
+
+spec_src = open("internal/assetclass/asset_spec.go", encoding="utf-8").read()
+assert "LimitPctST" not in spec_src, "assetclass 仍残留 LimitPctST"
+m = re.search(r"func LimitPct\(code, name string\) float64 \{.*?\n\}\n", spec_src, re.S)
+assert m, "缺 assetclass.LimitPct"
+body = m.group(0)
+assert "STMarker" not in body, "LimitPct 仍按 STMarker 分支"
+assert "return 0" not in body, "LimitPct 仍返回 0=未知（ST 与同板块同档）"
+assert "LimitPctMain = 9.9" in spec_src, "LimitPctMain 常量缺失"
+assert "LimitPctWide = 19.9" in spec_src, "LimitPctWide 常量缺失"
+assert "LimitPctBSE = 29.9" in spec_src, "LimitPctBSE 常量缺失"
+data_src = open("internal/data/derive_carrier.go", encoding="utf-8").read()
+mb = re.search(r"func LimitUpPctBands\(\) map\[string\]float64 \{.*?\n\}\n", data_src, re.S)
+assert mb, "缺 LimitUpPctBands"
+assert '"st"' not in mb.group(0), "LimitUpPctBands 仍有独立 st 档"
+assert '"st":   []string{limitUpMarkerST}' in data_src, "LimitUpBoardTables st 标记表缺失"
+cmd_src = open("cmd/derive_carrier_params/main.go", encoding="utf-8").read()
+assert not re.search(r"\bt_limit_pct_st\b", cmd_src), "cmd derive 仍导出 t_limit_pct_st"
+assert "t_st_markers" in cmd_src, "cmd derive 缺 t_st_markers"
+PY
+
+# ③ 参数六处同步 + derive --check 精确读数
+CNT358=$((CNT358 + 1))
+python3 - <<'PY' || fail358 "参数六处未同步删除 t_limit_pct_st 或误删 t_limit_pct_star/t_st_markers（§358 ③）"
+import json
+import re
+
+files = [
+    "scripts/derive_carrier_params.py",
+    "cmd/derive_carrier_params/main.go",
+    "qmt_gateway/local_executor.py",
+    "qmt_gateway/local_executor_params.json",
+    "qmt_gateway/qmt_internal_strategy.py",
+    "qmt_gateway/rules_t.py",
+]
+for path in files:
+    src = open(path, encoding="utf-8").read()
+    assert not re.search(r"\bt_limit_pct_st\b", src), path + " 仍残留 t_limit_pct_st"
+params = json.loads(open("qmt_gateway/local_executor_params.json", encoding="utf-8").read())["params"]
+assert "t_limit_pct_st" not in params, "local_executor_params.json 运行态仍含 t_limit_pct_st"
+assert "t_st_markers" in params, "local_executor_params.json 缺 t_st_markers"
+assert params.get("t_limit_pct_star") == 19.9, "t_limit_pct_star 被误删/改坏"
+derive_src = open("scripts/derive_carrier_params.py", encoding="utf-8").read()
+assert '"t_limit_pct_star"' in derive_src, "derive MAPPING 缺 t_limit_pct_star"
+assert '"t_st_markers"' in derive_src, "derive MAPPING 缺 t_st_markers"
+rt_src = open("qmt_gateway/rules_t.py", encoding="utf-8").read()
+assert '"t_st_markers"' in rt_src, "rules_t T_PARAM_KEYS 缺 t_st_markers"
+PY
+if ! DERIVE358_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1); then
+	fail358 "derive_carrier_params.py --check 非零退出（§358 ③）：$(printf '%s' "$DERIVE358_OUT" | tail -3 | tr '\n' ' ')"
+fi
+grep_q 'DERIVE_RESULT=OK' DERIVE358_OUT F || fail358 "derive --check 缺 DERIVE_RESULT=OK（§358 ③）"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE358_OUT F || fail358 "derive --check CHANGED_TOTAL 非 0（§358 ③）"
+grep_q 'DERIVE_UNHOUSED=0 none' DERIVE358_OUT F || fail358 "derive --check UNHOUSED 非 0 none（§358 ③）"
+grep_q 'DERIVE_DEFAULTS_TABLE_CHECKED=0' DERIVE358_OUT F || fail358 "derive --check DEFAULTS_TABLE_CHECKED 非 0（§358 ③）"
+grep_q 'DERIVE_NOT_IN_FILE=0' DERIVE358_OUT F || fail358 "derive --check NOT_IN_FILE 非 0（§358 ③）"
+grep_q 'DERIVE_SUMMARY.*orphan=0' DERIVE358_OUT || fail358 "derive --check SUMMARY 缺 orphan=0（§358 ③）"
+if grep_q 'DERIVE_KNOBS_SHORT' DERIVE358_OUT F; then
+	fail358 "derive --check 出现 DERIVE_KNOBS_SHORT（§358 ③）"
+fi
+
+# ④ pregen 只烘当日 stk_limit 行（trade_date=? + bake_day）+ 行为腿
+CNT358=$((CNT358 + 1))
+python3 - <<'PY' || fail358 "pregen stk_limit 查询回潮 ORDER BY DESC 或未写当日键（§358 ④）"
+import re
+
+src = open("scripts/pregen_carrier_factors_gz.py", encoding="utf-8").read()
+assert "SELECT up_limit FROM stk_limit WHERE ts_code=? AND trade_date=? LIMIT 1" in src, "缺 up_limit 当日过滤查询"
+assert "SELECT down_limit FROM stk_limit WHERE ts_code=? AND trade_date=? LIMIT 1" in src, "缺 down_limit 当日过滤查询"
+old = "SELECT up_limit FROM stk_limit WHERE ts_code=? ORDER BY trade_date DESC LIMIT 1"
+assert old not in src, "pregen 仍用 ORDER BY trade_date DESC LIMIT 1 取旧 up_limit"
+for key in ("up_stop_day", "down_stop_day", "up_stop_src", "down_stop_src"):
+    assert key in src, "pregen 缺当日/来源键 " + key
+assert 'market.get("stock_names")' in src, "pregen 未读 stock_names 名称映射"
+assert len(re.findall(r"\(ts, bake_day\)", src)) >= 2, "stk_limit 两查询未传 bake_day"
+assert not re.search(r"SELECT\s+(?:up|down)_limit\s+FROM\s+stk_limit[^\"']*ORDER BY trade_date DESC", src), \
+    "pregen stk_limit 仍跨日取最新行"
+PY
+python3 -m pytest qmt_gateway/tests/test_pregen_wiring_b_20261117.py qmt_gateway/tests/test_consec_boards_20261117.py qmt_gateway/tests/test_precalc_v2_20261111.py qmt_gateway/tests/test_pregen_new_series_20261127.py qmt_gateway/tests/test_sector_drop_20261117.py qmt_gateway/tests/test_pregen_stock_flow_20261128.py -q >/dev/null 2>&1 \
+	|| fail358 "pregen 行为腿红（§358 ④）"
+
+# ⑤ 盒内权威板价/缓存/上下文/规则锁 + 行为腿
+CNT358=$((CNT358 + 1))
+python3 - <<'PY' || fail358 "盒内权威板价/缓存/ctx/rules_t 契约缺失或 ST 口径回潮（§358 ⑤）"
+import re
+
+src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
+for key in ("up_stop_day", "down_stop_day", "\"board_day\"", "\"board_meta\"",
+            "def _resolve_board_limits(", "def _board_meta_of(", "\"up_stop\": up_stop",
+            "\"down_stop\": down_stop", "\"name\": name"):
+    assert key in src, "qmt_internal_strategy 缺 " + key
+assert 'pre.get("up_stop")' in src and 'pre.get("down_stop")' in src, "按侧当日兜底缺失"
+assert 'up_stop = pre.get("up_stop")' not in src, "build_context 仍直接把旧 pre.up_stop 当今日板价"
+m = re.search(r"def _limit_pct_of\(plan\):.*?\n\n\n", src, re.S)
+assert m, "缺 _limit_pct_of"
+assert "t_limit_pct_st" not in m.group(0), "_limit_pct_of 仍回退旧 ST 板宽"
+rt_src = open("qmt_gateway/rules_t.py", encoding="utf-8").read()
+assert 'ctx.get("up_stop")' in rt_src and 'ctx.get("down_stop")' in rt_src, "t_intraday_gate 未优先读权威板价"
+assert "limit_band_unavailable" in rt_src, "t_intraday_gate 缺 limit_band_unavailable fail-closed"
+mt = re.search(r"def _limit_pct\(params, symbol, name\):.*?\n\n\n", rt_src, re.S)
+assert mt, "缺 rules_t._limit_pct"
+assert "t_limit_pct_st" not in mt.group(0), "_limit_pct 仍按 ST 名称特判"
+assert '"t_st_markers"' in rt_src, "rules_t 缺 t_st_markers（ST 禁 T 政策）"
+hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+mh = re.search(r"def _baked_limit_pct\(params, code, name\):.*?\n\n\n", hr_src, re.S)
+assert mh, "缺 carrier_hot_reload_gz._baked_limit_pct"
+assert "t_limit_pct_st" not in mh.group(0), "_baked_limit_pct 仍读旧 ST 板宽"
+assert "t_limit_pct_wide" in mh.group(0) and "t_limit_pct_main" in mh.group(0), "_baked_limit_pct 前缀分支缺失"
+PY
+python3 -m pytest qmt_gateway/tests/test_board_authority_20261217.py qmt_gateway/tests/test_rules_t.py qmt_gateway/tests/test_tp_limit_price_20261207.py qmt_gateway/tests/test_hotreload_tp_plan.py qmt_gateway/tests/test_sell_exit_20261208.py qmt_gateway/tests/test_afternoon_reseal_20261117.py qmt_gateway/tests/test_budget_release_zero_fill_20261201.py qmt_gateway/tests/test_wiring_completeness_20261117.py qmt_gateway/tests/test_wiring_selfcontained_20261117.py qmt_gateway/tests/test_price_code_suffix_20261118.py qmt_gateway/tests/test_rules_ladder.py qmt_gateway/tests/test_rules_form.py -q >/dev/null 2>&1 \
+	|| fail358 "盒内权威板价/规则行为腿红（§358 ⑤）"
+
+# ⑥ Go 调用点防御性 fail-closed 锁（ST 按板块前缀，<=0 仅防异常参数）
+CNT358=$((CNT358 + 1))
+python3 - <<'PY' || fail358 "Go 调用点 fail-closed 守卫/权威板价锚缺失（§358 ⑥）"
+import re
+
+for path in ("internal/paper/paper.go", "internal/paper/short.go", "internal/paper/t_rounds.go",
+             "internal/engine/engine.go", "internal/engine/intraday_t_live.go",
+             "internal/strategies/patternlib/guards.go", "internal/risk/gate.go"):
+    src = open(path, encoding="utf-8").read()
+    assert "板宽不可得" in src, path + " 缺固定 fail-closed 原因串"
+dragon_src = open("internal/strategies/dragon/dragon.go", encoding="utf-8").read()
+assert "if limitPct <= 0 {" in dragon_src, "dragon 缺 limitPct<=0 防御弃权"
+assert "func dragonSealDesc(" in dragon_src, "dragonSealDesc 缺失"
+gate_src = open("internal/risk/gate.go", encoding="utf-8").read()
+for key in ("LimitRange(", "cntime.In(g.now())", "LimitUpBlockBuy", "LimitDownBlockSellEnabled"):
+    assert key in gate_src, "risk/gate.go 缺 " + key
+clamp_src = open("internal/trading/limit_clamp_20261201.go", encoding="utf-8").read()
+for key in ("cntime.Now()", "pct <= 0", "limit_price_unavailable"):
+    assert key in clamp_src, "limit_clamp_20261201.go 缺 " + key
+guards_src = open("internal/strategies/patternlib/guards.go", encoding="utf-8").read()
+assert "func ConsecutiveBoards(bars []data.KLine, code, name string) (int, bool)" in guards_src, \
+    "ConsecutiveBoards 签名未改为 (int,bool)"
+assert "if !ok {" in guards_src, "Overheated 未处理 !ok"
+PY
+
+# ⑦ Go 行为腿（-list 存在性校验 + 实跑；覆盖 ST 新口径/权威行/钳制/fetcher-timer）
+CNT358=$((CNT358 + 1))
+G358_PAT='^(TestAssetSpecAShareGolden|TestLimitUpPctSingleSource|TestLimitUpByBoard|TestLimitUpSTSameAsBoard|TestGateLimitPriceUsesTodayLimitRow|TestGateLimitPriceSTWithoutTodayRowUsesBoardPrefix|TestClampToLimitPriceSTAndRowAuthority|TestEvaluateSTUsesBoardBand|TestConsecutiveBoardsSTSameBand|TestCrossSectionalRankTieFriendly|TestBuildShortDataSTUsesBoardBand|TestAutoPlaceSTUsesBoardBand|TestAutoPlaceSkipsST|TestAutoPlaceSkipsSealedLimitUp|TestIntradayBlockSTUsesBoardBand|TestFetcherLoopUsesFreshIntervalEachRound|TestLimitUpDownSTBandByDate)$'
+G358_PKGS="./internal/assetclass ./internal/data ./internal/paper ./internal/risk ./internal/trading ./internal/strategies/dragon ./internal/strategies/patternlib ./internal/combat_agent ./internal/engine ./cmd/dataload"
+go test $G358_PKGS -list "$G358_PAT" -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
+	|| fail358 "Go 行为腿不在册（§358 ⑦）"
+G358_LOG="$(mktemp /tmp/gate358-XXXXXX)"
+if ! go test $G358_PKGS -run "$G358_PAT" -count=1 >"$G358_LOG" 2>&1; then
+	fail358 "Go 行为腿红（§358 ⑦）：$(tail -5 "$G358_LOG" | tr '\n' ' ')"
+fi
+if grep -q 'no tests to run' "$G358_LOG"; then
+	fail358 "Go 行为腿有包没跑到（§358 ⑦）"
+fi
+
+# ⑧ 负锁与总收口（旧装配不回潮 + 文档锚不被拆）
+CNT358=$((CNT358 + 1))
+python3 - <<'PY' || fail358 "旧装配回潮或文档锚缺失（§358 ⑧）"
+import re
+
+spec_src = open("internal/assetclass/asset_spec.go", encoding="utf-8").read()
+assert "LimitPctST" not in spec_src, "assetclass LimitPctST 回潮"
+assert not re.search(r"4\.9", spec_src), "assetclass 仍出现旧 4.9 板宽"
+bands_src = open("internal/data/derive_carrier.go", encoding="utf-8").read()
+mb = re.search(r"func LimitUpPctBands\(\) map\[string\]float64 \{.*?\n\}\n", bands_src, re.S)
+assert mb and '"st"' not in mb.group(0), "LimitUpPctBands 独立 st 档回潮"
+for path in ("qmt_gateway/rules_t.py", "scripts/carrier_hot_reload_gz.py",
+             "scripts/derive_carrier_params.py", "cmd/derive_carrier_params/main.go",
+             "internal/assetclass/asset_spec.go", "internal/data/derive_carrier.go"):
+    src = open(path, encoding="utf-8").read()
+    assert not re.search(r"\bt_limit_pct_st\b", src), path + " 仍残留旧 t_limit_pct_st"
+pregen_src = open("scripts/pregen_carrier_factors_gz.py", encoding="utf-8").read()
+assert "SELECT up_limit FROM stk_limit WHERE ts_code=? ORDER BY trade_date DESC LIMIT 1" not in pregen_src, \
+    "pregen stk_limit DESC 旧查询回潮"
+hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
+mh = re.search(r"def _baked_limit_pct\(params, code, name\):.*?\n\n\n", hr_src, re.S)
+assert mh and "t_limit_pct_st" not in mh.group(0), "_baked_limit_pct 旧 ST 分支回潮"
+rt_src = open("qmt_gateway/rules_t.py", encoding="utf-8").read()
+mt = re.search(r"def t_intraday_gate\(params, ctx, vwap, sell_first=None\):.*?\n\n\n", rt_src, re.S)
+assert mt, "缺 t_intraday_gate"
+tg = mt.group(0)
+assert "limit_band_unavailable" in tg, "t_intraday_gate 缺 limit_band_unavailable"
+ordered = re.search(r"if pct is None or pct <= _ZERO_F:.*?up = base \* \(_ONE_F \+ pct / _PERCENT\)", tg, re.S)
+assert ordered, "pct/_PERCENT 无前置 fail-closed 保护"
+agents_src = open("AGENTS.md", encoding="utf-8").read()
+for key in ("§DRAGON-UPSTOP-FIX", "§FETCHER-TIMER", "max_order_amount", "§ADAPTIVE-THROTTLE"):
+    assert key in agents_src, "AGENTS.md 缺锚点 " + key
+progress_src = open("docs/PROGRESS.md", encoding="utf-8").read()
+for key in ("DRAGON-UPSTOP-FIX", "FETCHER-TIMER", "RANK-TIES"):
+    assert key in progress_src, "docs/PROGRESS.md 缺同日条 " + key
+plan_src = open("docs/AUDIT_DRAGON_UPSTOP_FIX_PLAN_20261217.md", encoding="utf-8").read()
+assert "## 5. 门禁新增 §358" in plan_src, "方案文档缺 §5 段"
+assert "2026-07-06" in plan_src, "方案文档缺 2026-07-06 ST 新口径"
+PY
+
+[ "${B358_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §358 §DRAGON-UPSTOP-FIX 锁通过（龙头识别归一 / ST 板宽同档 / 当日权威板价 / pregen 当日过滤 / 限价钳制 / 负锁，累计判定点 ${CNT358}）"
+echo ""
 
 echo "==> 全部通过"
 echo ""

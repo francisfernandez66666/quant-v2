@@ -832,10 +832,31 @@ func (g *Gate) checkLimitPrice(cfg config.QMTConfig, o LiveOrder) string {
 	if o.PrevClose <= 0 || o.Price <= 0 {
 		return ""
 	}
+	// §DRAGON-UPSTOP-FIX：优先用当日 stk_limit 权威行（同一北京交易日内），
+	// ST 等板宽不按名称猜；无当日行/行非法才回退前缀默认板宽并按闸语义 fail-closed/fail-open。
+	if g.st != nil {
+		day := cntime.In(g.now()).Format("20060102")
+		if rows, err := g.st.LimitRange(o.Code, day, day); err == nil {
+			for _, row := range rows {
+				if row.Date == day && row.Up > 0 && row.Down > 0 {
+					if o.Side == SideBuy && cfg.RiskGate.LimitUpBlockBuy && o.Price >= row.Up {
+						return fmt.Sprintf("涨停不可追买: 参考价 %.2f ≥ 涨停价 %.2f（当日板价）", o.Price, row.Up)
+					}
+					if o.Side == SideSell && cfg.RiskGate.LimitDownBlockSellEnabled() && o.Price <= row.Down {
+						return fmt.Sprintf("跌停不可追卖: 参考价 %.2f ≤ 跌停价 %.2f（当日板价）", o.Price, row.Down)
+					}
+					return ""
+				}
+			}
+		}
+	}
 	// 板感知涨停幅度（主板/创业板/科创板差异）取 data.LimitUpPct 唯一权威实现。
 	pct := data.LimitUpPct(o.Code, o.Name)
 	// 买入方向：参考价达到昨收×(1+涨幅) 即视为涨停，拒追买。
 	if o.Side == SideBuy && cfg.RiskGate.LimitUpBlockBuy {
+		if pct <= 0 {
+			return "板宽不可得，涨停不可追买闸无法判定"
+		}
 		limitUp := o.PrevClose * (1 + pct/100)
 		if o.Price >= limitUp {
 			return fmt.Sprintf("涨停不可追买: 参考价 %.2f ≥ 涨停价 %.2f（昨收 %.2f +%.1f%%）", o.Price, limitUp, o.PrevClose, pct)
@@ -843,7 +864,12 @@ func (g *Gate) checkLimitPrice(cfg config.QMTConfig, o LiveOrder) string {
 	}
 	// 卖出方向：参考价跌至昨收×(1−跌幅) 即视为跌停，拒追卖（防止底部割在跌停板上）。
 	// §A5-常开（owner 裁决 2026-09-26）：本闸未配置即生效，仅显式 limit_down_block_sell=false 关闭。
+	// §DRAGON-UPSTOP-FIX：卖侧板宽不可得时保持放行（与 PrevClose<=0 fail-open 同向），
+	// 不给数据缺口误封退出。
 	if o.Side == SideSell && cfg.RiskGate.LimitDownBlockSellEnabled() {
+		if pct <= 0 {
+			return ""
+		}
 		limitDown := o.PrevClose * (1 - pct/100)
 		if o.Price <= limitDown {
 			return fmt.Sprintf("跌停不可追卖: 参考价 %.2f ≤ 跌停价 %.2f（昨收 %.2f −%.1f%%）", o.Price, limitDown, o.PrevClose, pct)

@@ -1333,7 +1333,8 @@ func (a *Agent) evalAll(input *ScanInput, runners []StrategyRunner, code string,
 			Sector:       sectorName,
 			GeneratedAt:  now,
 			// §4.5.5 组合层分位与失败退出读同一份动量分（standalone 关闭时不发信号，零行为变更）。
-			Meta:    map[string]float64{"rank_score": sc.MomentumScore, "momentum_score": sc.MomentumScore},
+			// rank_score 只由组合层横截面分位写入（0~1）；这里保留绝对分与诊断读数。
+			Meta:    momentMeta(md, momCfg, sc.MomentumScore),
 			Reasons: map[string]string{},
 		}
 		freezeMarketQuote(&mSig, md)
@@ -1466,6 +1467,14 @@ func (a *Agent) ScorePool(codes []string, md map[string]*strategy_engine.StockMa
 }
 
 // momentumWeights 读取动量分权重配置（nil 防护，缺省回退 40/30/30）。
+// momentMeta 组装动量信号 Meta：绝对分 + §4.5.3 诊断读数（rank_score 留给组合层分位）。
+func momentMeta(md *strategy_engine.StockMarketData, w config.MomentumConfig, score float64) map[string]float64 {
+	meta := MomentumReadout(md, w)
+	meta["momentum_score"] = score
+	meta["absolute_rank_score"] = score
+	return meta
+}
+
 // 返回量价/MACD/走势三者的权重配置，供 MomentumScore 使用。
 // 返回值：
 //   - 动量分权重配置，包含量价权重、MACD权重、走势权重等

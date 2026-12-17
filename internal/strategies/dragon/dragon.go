@@ -179,6 +179,11 @@ func (d *DragonStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []
 	}
 	n := len(bars)
 	limitPct := data.LimitUpPct(code, si.Name)
+	// §DRAGON-UPSTOP-FIX：板宽按板块前缀（ST 与同板块普通股同档）；仅 lp<=0 异常时整段弃权，
+	// 不得用 0 参与封板阈值/连板判定。
+	if limitPct <= 0 {
+		return nil
+	}
 
 	// 准入守卫（过热/连板/流动性/追高），默认全关
 	gcfg := patternlib.GuardConfig{
@@ -307,20 +312,31 @@ func (d *DragonStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []
 	trend5 := 0.0
 	rsRaw := 0.0
 	if dc.RsMode > 0 {
-		if n >= 21 {
-			base := bars[n-21].Close
-			if base > 0 {
-				rsRaw = (bars[n-1].Close - base) / base * strategy.ScoreScale
+		// 新式：组合层注入的 20 日横截面分位（0~100）优先；未注入时回退原始 20 日收益刻度。
+		if si.RelativeStrength > 0 {
+			rsRaw = si.RelativeStrength
+			if rsRaw >= 80 {
+				f4 = dc.F4RsWeight * strategy.ScoreScale
+			} else if rsRaw >= 60 {
+				f4 = dc.F4RsWeight * strategy.ScoreScale * dgWeightHalf
 			}
-		} else if n >= 2 && bars[0].Close > 0 {
-			rsRaw = (bars[n-1].Close - bars[0].Close) / bars[0].Close * strategy.ScoreScale
+			trend5 = rsRaw
+		} else {
+			if n >= 21 {
+				base := bars[n-21].Close
+				if base > 0 {
+					rsRaw = (bars[n-1].Close - base) / base * strategy.ScoreScale
+				}
+			} else if n >= 2 && bars[0].Close > 0 {
+				rsRaw = (bars[n-1].Close - bars[0].Close) / bars[0].Close * strategy.ScoreScale
+			}
+			if rsRaw > dgRsFullPct {
+				f4 = dc.F4RsWeight * strategy.ScoreScale
+			} else if rsRaw > dgRsHalfPct {
+				f4 = dc.F4RsWeight * strategy.ScoreScale * dgWeightHalf
+			}
+			trend5 = rsRaw
 		}
-		if rsRaw > dgRsFullPct {
-			f4 = dc.F4RsWeight * strategy.ScoreScale
-		} else if rsRaw > dgRsHalfPct {
-			f4 = dc.F4RsWeight * strategy.ScoreScale * dgWeightHalf
-		}
-		trend5 = rsRaw
 	} else if n >= dgRsWindow {
 		base := bars[n-dgRsWindow].Close
 		if base > 0 {
@@ -344,7 +360,10 @@ func (d *DragonStrategy) EvaluateReal(code string, si *data.StockInfo, kLines []
 		level = "brief"
 	}
 	gain20, _ := patternlib.Gain20(bars)
-	boards := patternlib.ConsecutiveBoards(bars, code, si.Name)
+	boards, ok := patternlib.ConsecutiveBoards(bars, code, si.Name)
+	if !ok {
+		return nil
+	}
 	rsRank := patternlib.Clamp01(rsRaw / dgRsFullPct)
 	return &strategy.Evaluation{
 		TotalScore: total,

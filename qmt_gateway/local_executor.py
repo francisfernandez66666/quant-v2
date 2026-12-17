@@ -647,7 +647,6 @@ PARAMS = {
     't_limit_distance_pct': 1,
     't_limit_pct_bse': 29.9,
     't_limit_pct_main': 9.9,
-    't_limit_pct_st': 4.9,
     't_limit_pct_star': 19.9,
     't_limit_pct_wide': 19.9,
     't_listed_days_auto': True,

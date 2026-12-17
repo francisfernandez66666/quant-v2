@@ -149,7 +149,7 @@ func buildIntradayB(md *strategy_engine.StockMarketData) *n_shape.IntradayB {
 //
 // 返回值：
 //   - N 形评分上下文指针
-func buildCtx(md *strategy_engine.StockMarketData, emotionPhase string, d1 *D1Score, eventDesc string, pe float64) *n_shape.Ctx {
+func buildCtx(md *strategy_engine.StockMarketData, emotionPhase string, d1 *D1Score, eventDesc string, pe float64, sector ...*sector_agent.VerifiedSector) *n_shape.Ctx {
 	ctx := &n_shape.Ctx{EmotionPhase: emotionPhase, EventDesc: eventDesc, StockPE: pe}
 	if d1 != nil {
 		// §NEWS-GATE 2026-11-12：带符号 D1（−40~+40）原样透传——负分=明确利空，
@@ -171,6 +171,15 @@ func buildCtx(md *strategy_engine.StockMarketData, emotionPhase string, d1 *D1Sc
 		if n := len(md.KLines); n > 0 {
 			ctx.Amount = md.KLines[n-1].Amount
 			ctx.SignalPrice = md.KLines[n-1].High
+			// 事件预支 5 日涨幅：用近 5 日收盘相对 5 日前收盘（数据可得时才填）
+			if n >= 6 && md.KLines[n-6].Close > 0 {
+				ctx.PreEventReturn5d = (md.KLines[n-1].Close - md.KLines[n-6].Close) / md.KLines[n-6].Close
+			}
+		}
+		if len(sector) > 0 && sector[0] != nil {
+			if s := sector[0]; s != nil && s.Turnover > 0 {
+				ctx.SectorTurnover = s.Turnover
+			}
 		}
 	}
 	return ctx

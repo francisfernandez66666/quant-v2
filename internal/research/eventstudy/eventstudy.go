@@ -4,9 +4,14 @@
 package eventstudy
 
 import (
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
+
+	"quant-trading-v2/internal/data"
 )
 
 // Event 一条事件记录（信号日 + 分数 + 板块，用于前瞻收益标签）。
@@ -248,4 +253,44 @@ func WalkForward(events []Event, labels map[string]Label, f Fold, embargoDays in
 
 func eventKey(e Event) string {
 	return e.Strategy + "|" + e.Code + "|" + e.Day.Format("2006-01-02")
+}
+
+// BuildLabels 对一批事件按代码/板块日K装配前瞻标签（纯函数，不读库不写库；数据由调用方从
+// signal_live/fills_effective/daybars 只读装配，调用方再 WriteArtifact 落报告）。
+func BuildLabels(events []Event, stockBars map[string][]Bar, sectorBars map[string][]Bar) []Label {
+	out := make([]Label, 0, len(events))
+	for _, ev := range events {
+		sb := stockBars[ev.Code]
+		sec := sectorBars[ev.Sector]
+		out = append(out, ForwardExcess(ev, sb, sec))
+	}
+	return out
+}
+
+// Report 一份事件研究报告（可直接 JSON 落 artifacts/research/<strategy>_<date>.json）。
+type Report struct {
+	Strategy    string                 `json:"strategy"`
+	Date        string                 `json:"date"`
+	CapturedAt  string                 `json:"captured_at,omitempty"`
+	N           int                    `json:"n"`
+	Labels      []Label                `json:"labels"`
+	Deciles     []DecileBin            `json:"deciles"`
+	WalkForward map[string]interface{} `json:"walk_forward,omitempty"`
+}
+
+// WriteArtifact 把报告落离线研究产物目录（artifacts/research），绝不写生产库。
+func WriteArtifact(rootDir, strategy, date string, report Report) (string, error) {
+	dir := filepath.Join(rootDir, "artifacts", "research")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(report)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, strategy+"_"+date+".json")
+	if err := data.AtomicWrite(path, body, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
 }

@@ -296,6 +296,9 @@ func (r *Registry) paperMirror(userID string) (func(paper.Position), func(string
 			}
 		}
 		meta := map[string]float64{}
+		for k, v := range pos.EntryMeta {
+			meta[k] = v
+		}
 		if pos.StrategyType == "dragon" && pos.SignalPrice > 0 {
 			meta["limit_price"] = pos.SignalPrice // 炸板回落基准=买入触发价
 		}

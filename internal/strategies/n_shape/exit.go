@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/strategies/patternlib"
 	"quant-trading-v2/internal/strategy"
 )
 
@@ -39,6 +40,27 @@ func CheckExit(ctx *strategy.ExitContext, cfg *config.NShapeConfig) *strategy.Ex
 	// 成本或现价非法时无法评估，视为不退出（Cannot evaluate with invalid cost/price; hold）
 	if cost <= 0 || price <= 0 {
 		return nil
+	}
+
+	// 失败退出（§4.2.3 / §3.2）：复用 patternlib.FailExit（时间止损 + 阶段高点回撤）。
+	// 配置全 0 时该调用恒返回 nil，旧行为零变更。
+	if cfg.FailExitDays > 0 || cfg.FailExitDrawdownPct > 0 {
+		highest := cost
+		if ctx.EntryMeta != nil {
+			if h, ok := ctx.EntryMeta["highest_price"]; ok && h > highest {
+				highest = h
+			}
+		}
+		if price > highest {
+			highest = price
+		}
+		if res := patternlib.FailExit(patternlib.Entry{
+			EntryAt: ctx.EntryAt, EntryPrice: cost, HighestPrice: highest, Now: ctx.Now,
+		}, ctx.DailyK, patternlib.GuardConfig{
+			FailExitDays: cfg.FailExitDays, FailExitDrawdownPct: cfg.FailExitDrawdownPct,
+		}); res != nil {
+			return res
+		}
 	}
 
 	// 硬止损：现价跌破 成本×(1−hardStop) 立即退出（hardStop 为止损比例，默认 0.045 即 -4.5%）

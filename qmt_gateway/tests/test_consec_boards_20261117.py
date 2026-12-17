@@ -36,6 +36,16 @@ class TestConsecBoards(unittest.TestCase):
             s = " ".join(sql.split())
             if "FROM daily WHERE" in s:
                 return daily_rows
+            # §DRAGON-UPSTOP-FIX：bake 的今日板价两条单列查询与旧的两列查询
+            # 都走 stk_limit，必须按 SQL 形状区分，否则会把日期当价格。
+            if "SELECT up_limit FROM stk_limit WHERE" in s:
+                if args and len(args) > 1 and str(args[1]) == "20261116":
+                    return [(11.0,)]
+                return []
+            if "SELECT down_limit FROM stk_limit WHERE" in s:
+                if args and len(args) > 1 and str(args[1]) == "20261116":
+                    return [(9.0,)]
+                return []
             if "FROM stk_limit WHERE" in s:
                 return limit_rows
             return None
@@ -76,8 +86,12 @@ class TestConsecBoards(unittest.TestCase):
     def test_bake_writes_consec_boards(self):
         self._patch([("20261116", 11.0), ("20261115", 10.0)],
                     [("20261116", 11.0), ("20261115", 10.0)])
-        out = self.mod.bake_bakeables("001234.SZ", {"precalc": {}, "hot_pool": {}})
+        out = self.mod.bake_bakeables("001234.SZ", {"precalc": {}, "hot_pool": {}},
+                                      day="20261116")
         self.assertEqual(out.get("consec_boards"), 2.0)
+        self.assertEqual(out.get("up_stop"), 11.0)
+        self.assertEqual(out.get("down_stop"), 9.0)
+        self.assertEqual(out.get("up_stop_day"), "20261116")
 
 
 if __name__ == "__main__":

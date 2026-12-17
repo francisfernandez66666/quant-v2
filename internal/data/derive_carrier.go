@@ -4,7 +4,8 @@ package data
 //
 // 为什么加这一处（2026-11-04）
 //   QMT 内置策略与本地执行器要判"距涨/跌停还有多少"，需要主板 10%、创业/科创 20%、
-//   北交所 30%、ST 5% 这几档。全系统唯一口径就是本文件的 LimitUpPct（§R6 P1-4 收敛过一次），
+//   北交所 30% 这几档；2026-07-06 起 ST 与同板块普通股同档（主板 ST 10%、双创 ST 20%、北交 ST 30%），
+//   板宽不看名称，权威当日板价仍优先。全系统唯一口径就是本文件的 LimitUpPct（§R6 P1-4 收敛过一次），
 //   但它是函数、不是表——外部进程要么调它、要么自己抄一份数。抄的那份没有主人：
 //   哪天主板规则变了，Go 侧改了这里，载体侧不会有任何东西响。
 //
@@ -15,7 +16,7 @@ package data
 
 import "time"
 
-// LimitUpPctBands 返回四个板块档位的生效值。
+// LimitUpPctBands 返回主板/双创/科创/北交所四档的生效值（ST 与同板块同档，无独立 st 档位）。
 // 键名与载体参数名同形，导出工具因此不需要再翻译一遍。
 func LimitUpPctBands() map[string]float64 {
 	return map[string]float64{
@@ -23,7 +24,6 @@ func LimitUpPctBands() map[string]float64 {
 		"wide": LimitUpPct("300000.SZ", "测试创业板"),
 		"star": LimitUpPct("688000.SH", "测试科创板"),
 		"bse":  LimitUpPct("830000.BJ", "测试北交所"),
-		"st":   LimitUpPct("600000.SH", "ST测试"),
 	}
 }
 
@@ -35,11 +35,11 @@ func LimitUpPctProbeCodes() map[string]string {
 		"wide": "300000.SZ",
 		"star": "688000.SH",
 		"bse":  "830000.BJ",
-		"st":   "600000.SH + name contains ST",
 	}
 }
 
-// LimitUpBoardTables 导出**板块归属的写法表**本身（前缀与名称标记）。
+// LimitUpBoardTables 导出**板块归属的写法表**本身（前缀与 ST 名称标记表）。
+// `st` 仅用于 ST 名称标记（t_st_markers / ST 禁 T 等非板宽政策），不是板宽档位。
 //
 // 为什么四档百分比不够：载体移植同一条判据时是先按前缀/名称**分档**、再取该档的幅度，
 // 所以它需要的是"哪些前缀算宽幅板、哪些算北交所、ST 用什么字样认"这三张表。

@@ -6,7 +6,9 @@
 #   ② 否则 tick.prev_close × 已烘板宽；
 #   ③ 再否则 tp_plan.prev_close × 已烘板宽；
 #   ④ 三级都不可知才拒单（sell_limit_unknown）——**只有**这一种情形拒单。
-# 越界一律**夹到边界**，不拒单；ST 先于板宽前缀判断。
+# 越界一律**夹到边界**，不拒单。§DRAGON-UPSTOP-FIX 2026-12-17：ST 板宽不再用
+# 4.9% 常量假设（ST 实际有 5/10/20/30%），必须由 plan 的 limit_pct 或盒内
+# instrument 权威价给出；二者皆无时 fail-closed 返回 (None, "none")。
 import importlib.util
 import os
 import shutil
@@ -79,29 +81,41 @@ class TPLimitPriceTest(unittest.TestCase):
         got, src = self.mod._clamp_sell_price(ctxinfo, SYM, 10.2, self._ctx(prev=10.0))
         self.assertEqual((got, src), (10.2, "instrument"), "inside the band must pass untouched")
 
-    def test_tick_prev_falls_back_to_the_baked_board_band(self):
+    def test_tick_prev_uses_plan_limit_pct_when_no_instrument(self):
         prev = 10.0
-        # main-board 10cm -> 9.9%: [9.51, 10.49]
-        got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 10.8, self._ctx(prev=prev))
-        self.assertEqual((got, src), (10.49, "tick_prev"))
-        got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 9.2, self._ctx(prev=prev))
-        self.assertEqual((got, src), (9.51, "tick_prev"))
+        # §DRAGON-UPSTOP-FIX：plan 里权威给出的正数板宽才可用；9.9% -> [9.01, 10.99]
+        self.mod.PARAMS["tp_plan"] = {DAY: {"002771": {"limit_pct": 9.9}}}
+        got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 11.5, self._ctx(prev=prev))
+        self.assertEqual((got, src), (10.99, "tick_prev"))
+        got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 8.8, self._ctx(prev=prev))
+        self.assertEqual((got, src), (9.01, "tick_prev"))
+        got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 10.2, self._ctx(prev=prev))
+        self.assertEqual((got, src), (10.2, "tick_prev"))
 
     def test_baked_prev_close_is_the_last_resort(self):
         self.mod.PARAMS["tp_plan"] = {DAY: {"002771": {"prev_close": 10.0, "limit_pct": 4.9}}}
         got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 11.5, self._ctx(prev=None))
-        # ST band 4.9% -> [9.51, 10.49]
+        # plan-supplied 4.9% band -> [9.51, 10.49]
         self.assertEqual((got, src), (10.49, "baked_prev"))
 
     def test_unknown_band_refuses(self):
         got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 10.0, self._ctx(prev=None))
         self.assertEqual((got, src), (None, "none"))
 
-    def test_st_band_is_chosen_before_the_board_prefix(self):
-        # 创业板 300 前缀本来是 20cm，但名字带 ST ⇒ 5% 档。
-        self.mod.PARAMS["tp_plan"] = {DAY: {"300001": {"prev_close": 10.0, "limit_pct": 4.9}}}
-        got, src = self.mod._clamp_sell_price(_Ctx(), "300001.SZ", 10.8, self._ctx(prev=None))
-        self.assertEqual((got, src), (10.49, "baked_prev"))
+    def test_no_plan_and_no_instrument_refuses_without_st_fallback(self):
+        # §DRAGON-UPSTOP-FIX：旧 `t_limit_pct_st` 兜底已删；有 prev_close 但无
+        # plan 板宽、无 instrument 时必须拒单，不得偷偷按 4.9% 夹价。
+        self.assertNotIn("t_limit_pct_st", self.mod.PARAMS)
+        got, src = self.mod._clamp_sell_price(_Ctx(), SYM, 10.8, self._ctx(prev=10.0))
+        self.assertEqual((got, src), (None, "none"))
+
+    def test_st_name_without_plan_band_refuses(self):
+        # 创业板 300 前缀是 20cm，ST 票不能再按固定 4.9% 假设；plan limit_pct=None ⇒ 拒单。
+        self.mod.PARAMS["tp_plan"] = {DAY: {"300001": {
+            "prev_close": 10.0, "limit_pct": None}}}
+        got, src = self.mod._clamp_sell_price(_Ctx(), "300001.SZ", 10.8,
+                                              self._ctx(prev=10.0))
+        self.assertEqual((got, src), (None, "none"))
 
     def test_zero_or_negative_price_is_unknown(self):
         got, src = self.mod._clamp_sell_price(_Ctx({"UpStopPrice": 11.0, "DownStopPrice": 9.0}),

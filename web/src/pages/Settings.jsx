@@ -163,7 +163,7 @@ const strategyGroups = [
 ]
 
 // 生成空的战法参数字典（五大战法占位空对象），用于初始化/合并后端配置
-const emptyStrategy = () => ({ dragon: {}, double_bump: {}, n_shape: {}, dragon_return: {}, momentum: {} })
+const emptyStrategy = () => ({ rank_min_pct: 0, dragon: {}, double_bump: {}, n_shape: {}, dragon_return: {}, momentum: {} })
 
 // §N6-MOBILE：窄屏行内放不下 label+input（约 500px），必须允许换行，否则整页横向滚动。
 const rowStyle = { display: 'flex', alignItems: 'center', gap: 12, padding: '6px 0', flexWrap: 'wrap' } // 设置项行布局
@@ -299,6 +299,7 @@ export default function Settings() {
       const sc = await api.fetchStrategyConfig()
       if (!sc || typeof sc !== 'object') throw new Error('返回载荷为空/非对象')
       const next = emptyStrategy()
+      next.rank_min_pct = sc.rank_min_pct ?? 0
       for (const group of strategyGroups) {
         const src = sc[group.key]
         if (src) Object.assign(next[group.key], src)
@@ -321,6 +322,9 @@ export default function Settings() {
   async function saveStrategy() {
     if (strategyLoadState !== 'loaded') return
     const missing = []
+    if (strategyCfg.rank_min_pct === undefined || strategyCfg.rank_min_pct === null || strategyCfg.rank_min_pct === '' || !Number.isFinite(Number(strategyCfg.rank_min_pct))) {
+      missing.push('横截面分位下限')
+    }
     for (const group of strategyGroups) {
       for (const f of group.fields) {
         if (f.type === 'switch') continue // 布尔开关无「缺失=0」歧义，缺省即 false 明示
@@ -815,6 +819,20 @@ export default function Settings() {
             ))}
           </div>
         )}
+      </Card>
+
+      {/* §3.3 组合层横截面分位（全局参数，影响全体账号；0=off，0.8≈Top20%，阈值并列保留） */}
+      <Card title="组合层横截面分位（全局设置，影响全体账号）" style={{ marginBottom: 16 }}>
+        <div style={rowStyle}>
+          <span style={{ ...labelStyle, width: 200 }} title="当日候选池 rank_score 分位下限（0=关；0.8≈前20%，阈值并列保留）">横截面分位下限</span>
+          <InputNumber
+            step="0.05"
+            value={strategyCfg.rank_min_pct ?? ''}
+            onChange={(v) => setStrategyCfg({ ...strategyCfg, rank_min_pct: v })}
+            placeholder="0"
+            style={{ width: 200 }}
+          />
+        </div>
       </Card>
 
       {/* 各战法参数按分组（dragon/双凸/N 形/回头/动量）各自渲染一张卡，卡内逐字段走 renderField 编辑器 */}

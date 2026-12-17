@@ -366,9 +366,19 @@ def rule_n_shape(params, ctx, side_hint=""):
         # Unreadable time axis: the A-wave bar cannot be identified, and picking one
         # anyway would score yesterday's numbers as if they were today's.
         return _ns_decline(ctx, "bar_axis_unknown")
-    tail = len(bars) - 1
-    if last_is_today:
-        tail = tail - 1
+    closed_mode = int(params["n_shape_closed_bars_only"] or 0) > 0
+    if closed_mode:
+        work_bars = ctx.get("bars_closed")
+        if not isinstance(work_bars, list) or len(work_bars) < 2:
+            work_bars = pg_complete_bars(bars, bool(last_is_today))
+        if not isinstance(work_bars, list) or len(work_bars) < 2:
+            return _ns_decline(ctx, "bars_absent")
+        tail = len(work_bars) - 1
+    else:
+        work_bars = bars
+        tail = len(bars) - 1
+        if last_is_today:
+            tail = tail - 1
     if tail < 1:
         return _ns_decline(ctx, "bars_absent")
 
@@ -381,12 +391,12 @@ def rule_n_shape(params, ctx, side_hint=""):
         return _ns_decline(ctx, "clock_absent")
 
     # ---- WaveA: yesterday's bar (Go buildWaveA takes kl[len-2]) ---------------
-    a_open = _ns_bar(bars, tail, "open")
-    a_high = _ns_bar(bars, tail, "high")
-    a_low = _ns_bar(bars, tail, "low")
-    a_close = _ns_bar(bars, tail, "close")
-    d2_close = _ns_bar(bars, tail - 1, "close")
-    d2_open = _ns_bar(bars, tail - 1, "open")
+    a_open = _ns_bar(work_bars, tail, "open")
+    a_high = _ns_bar(work_bars, tail, "high")
+    a_low = _ns_bar(work_bars, tail, "low")
+    a_close = _ns_bar(work_bars, tail, "close")
+    d2_close = _ns_bar(work_bars, tail - 1, "close")
+    d2_open = _ns_bar(work_bars, tail - 1, "open")
     if a_high is None or a_low is None or a_close is None or a_close <= zero:
         return _ns_decline(ctx, "bars_absent")
 
@@ -424,9 +434,7 @@ def rule_n_shape(params, ctx, side_hint=""):
         od = float(params["n_shape_overdrawn_pct"] or 0.0) or 40.0
         if pe5 is not None and pe5 * scale > od:
             return _ns_decline(ctx, "pre_overdrawn")
-    closed_bars = ctx.get("bars_closed") if int(params["n_shape_closed_bars_only"] or 0) else bars
-    if not isinstance(closed_bars, list) or not closed_bars:
-        closed_bars = bars
+    closed_bars = work_bars
     gcfg = {
         "overheat_max_gain_pct": float(params["n_shape_overheat_max_pct"] or 0.0) / scale,
         "overheat_atr_mult": float(params["n_shape_overheat_atr"] or 0.0),
@@ -438,13 +446,13 @@ def rule_n_shape(params, ctx, side_hint=""):
     min_amt = gcfg["min_amount"]
     if min_amt > zero:
         amt = _ns_num(ctx.get("amount"))
-        if amt is not None and amt < min_amt:
+        if amt is None or amt < min_amt:
             return _ns_decline(ctx, "liquidity_block")
     if pg_chase_too_far(a_high, cur_price, gcfg)[0]:
         return _ns_decline(ctx, "chase_block")
 
     # ---- D2/D3/D4 ------------------------------------------------------------
-    avg_vol = _ns_tail_mean([_ns_bar(bars, i, "volume") for i in range(tail + 1)],
+    avg_vol = _ns_tail_mean([_ns_bar(work_bars, i, "volume") for i in range(tail + 1)],
                             params["n_shape_avg_vol_window"])
     # Go's KLine volume is in shares while the tick volume is in lots; convert so
     # the volume-ratio legs reproduce the cloud's arithmetic exactly (see docstring).

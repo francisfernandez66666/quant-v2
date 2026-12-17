@@ -79,6 +79,57 @@ type Fetcher struct {
 	// in quote_feed_hub.go so this struct only holds the pointer.
 	hubOnce sync.Once     // 懒建 hub（不能借 f.mu：UpdateHotStocks/StalenessMs 等都在持 f.mu 时取档）
 	hubRef  *feedHubState // 券商 feed 的装配状态（overlay / 覆盖率 / 池分档 / 迟滞）
+
+	// §FETCHER-TIMER（2026-12-17）测试缝：nil ⇒ 生产默认。只允许包内测试写入。
+	loopNowFn   func() time.Time
+	loopTimerFn func(time.Duration) fetcherTimer
+	loopFetchFn func()
+}
+
+// fetcherTimer 只收口 loop 需要的三个动作，生产用 *time.Timer 适配，测试用可控假 timer。
+// English: minimal timer surface used by loop; production wraps *time.Timer, tests inject a fake.
+type fetcherTimer interface {
+	C() <-chan time.Time
+	Reset(time.Duration)
+	Stop()
+}
+
+// realFetcherTimer 把 *time.Timer 适配成 fetcherTimer。
+// English: adapts *time.Timer to fetcherTimer.
+type realFetcherTimer struct{ t *time.Timer }
+
+// C 返回底层 time.Timer 的触发通道。
+func (rt realFetcherTimer) C() <-chan time.Time { return rt.t.C }
+
+// Reset 重挂底层 time.Timer。
+func (rt realFetcherTimer) Reset(d time.Duration) { rt.t.Reset(d) }
+
+// Stop 停止底层 time.Timer。
+func (rt realFetcherTimer) Stop() { rt.t.Stop() }
+
+// loopNow 返回 loop 当前时钟；测试缝为 nil 时回退生产 time.Now()。
+func (f *Fetcher) loopNow() time.Time {
+	if f.loopNowFn != nil {
+		return f.loopNowFn()
+	}
+	return time.Now()
+}
+
+// loopTimer 创建 loop 定时器；测试缝为 nil 时回退生产 time.NewTimer(d)。
+func (f *Fetcher) loopTimer(d time.Duration) fetcherTimer {
+	if f.loopTimerFn != nil {
+		return f.loopTimerFn(d)
+	}
+	return realFetcherTimer{t: time.NewTimer(d)}
+}
+
+// loopFetch 执行一轮采集；测试缝为 nil 时回退生产 f.fetch()。
+func (f *Fetcher) loopFetch() {
+	if f.loopFetchFn != nil {
+		f.loopFetchFn()
+		return
+	}
+	f.fetch()
 }
 
 // allStocks 返回去重合并后的完整监控列表（base + hot）。
@@ -434,9 +485,10 @@ func (f *Fetcher) loop() {
 	baseN, hotN := f.watchCounts()
 	log.Printf("数据采集开始, 监控 %d 只股票(自选+持仓%d 热点%d), 来源 %s", len(all), baseN, hotN, f.dc.SourceName())
 	// §ADAPTIVE-THROTTLE：不再启动建 ticker（建好间隔就定死）。每跳重读档位，
-	// 变了就重建定时器——Fast 档 2.5s / Slow 档 10s 都能在下一跳生效。
-	interval := f.interval()
-	timer := time.NewTimer(interval)
+	// 重挂时按当前 interval 设置——Fast / Slow / Floor 在下一跳生效。
+	// §FETCHER-TIMER（2026-12-17）：time.Timer 是一次性的；每轮（含非活跃暂停）收尾必须 Reset，
+	// 否则第一次 <-timer.C 后循环永久阻塞（尤其服务在非活跃时段重启时，第一次 tick 就 continue）。
+	timer := f.loopTimer(f.interval())
 	defer timer.Stop()
 
 	// 非活跃时段门控：盘后/休市停止抓行情（保留上一份快照供 HTTP/SSE 读旧值），
@@ -450,41 +502,34 @@ func (f *Fetcher) loop() {
 		case <-f.stopCh:
 			log.Println("数据采集停止")
 			return
-		case <-timer.C:
-			// §ADAPTIVE-THROTTLE：每轮重读间隔；档位/配置变了就地重建定时器（不重置计时会漏掉提速）。
-			if next := f.interval(); next != interval {
-				interval = next
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(interval)
-			}
-			active := IsActiveSession(time.Now())
+		case <-timer.C():
+			now := f.loopNow()
+			active := IsActiveSession(now)
 			if !active {
 				if !paused {
-					log.Printf("数据采集暂停: 非活跃时段 (保留上一份快照 %s)", time.Now().Format("15:04:05"))
+					log.Printf("数据采集暂停: 非活跃时段 (保留上一份快照 %s)", now.Format("15:04:05"))
 					paused = true
 				}
-				continue
-			}
-			if paused {
-				log.Printf("数据采集恢复: 进入活跃时段")
-				paused = false
-			}
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						log.Printf("fetch panic: %v", r)
-					}
+			} else {
+				if paused {
+					log.Printf("数据采集恢复: 进入活跃时段")
+					paused = false
+				}
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							log.Printf("fetch panic: %v", r)
+						}
+					}()
+					f.loopFetch()
 				}()
-				f.fetch()
-			}()
-			// §GAP3.3 盘中延迟告警（§M2 起统一走 checkStaleAlert 出口）：快照陈旧超 60s
-			// 说明上游源整体异常（全失败轮 fetch 不刷 lastOK，陈旧度得以持续累加到这里）。
-			f.checkStaleAlert()
+				// §GAP3.3 盘中延迟告警（§M2 起统一走 checkStaleAlert 出口）：快照陈旧超 60s
+				// 说明上游源整体异常（全失败轮 fetch 不刷 lastOK，陈旧度得以持续累加到这里）。
+				f.checkStaleAlert()
+			}
+			// §FETCHER-TIMER：唯一收尾点。活跃/暂停都必须走到这里；
+			// 用 f.interval() 重新取档位，fetch() 刚喂的 Observe/TTL 在下一跳立即生效。
+			timer.Reset(f.interval())
 		}
 	}
 }

@@ -1420,7 +1420,7 @@ func (r *tLiveRound) liquidityBlock(code string, q *data.StockInfo) string {
 		}
 	}
 	if strings.Contains(strings.ToUpper(q.Name), "ST") {
-		return "ST/退市整理股不做日内回转（±5% 限制 + 停牌风险，止损通道随时关门）"
+		return "ST/退市整理股不做日内回转（风险警示/退市整理 + 停牌风险，止损通道随时关门）"
 	}
 	if p.MinListedDays > 0 {
 		if r.readers.stockMeta == nil {
@@ -1461,8 +1461,14 @@ func (r *tLiveRound) intradayBlock(code string, q *data.StockInfo, v float64) st
 		return "反T位置门：涨过又回落过半，不在近高点区，不做半山腰卖"
 	}
 	if p.LimitDistancePct > 0 {
-		up := tLRound2(base * (1 + paper.LimitUpPct(code, q.Name)/100))
-		down := tLRound2(base * (1 - paper.LimitUpPct(code, q.Name)/100))
+		lp := paper.LimitUpPct(code, q.Name)
+		if lp <= 0 {
+			// §DRAGON-UPSTOP-FIX：ST 与同板块普通股同档（2026-07-06 起主板 ST 10%）；
+			// 仅板宽异常（lp<=0）时防御性 fail-closed，本轮不做 T。
+			return "板宽不可得：距涨跌停门无法判定，本轮不做 T"
+		}
+		up := tLRound2(base * (1 + lp/100))
+		down := tLRound2(base * (1 - lp/100))
 		if up > 0 && q.Price >= up*(1-p.LimitDistancePct/100) {
 			return "逼近涨停：反T卖腿可能封板、正T也买不进，本票本轮不做"
 		}

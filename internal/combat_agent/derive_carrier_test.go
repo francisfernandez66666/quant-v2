@@ -221,3 +221,20 @@ func TestEventWindowDayDrivesTheVerdict(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildShortDataSTUsesBoardBand §DRAGON-UPSTOP-FIX：2026-07-06 起沪深主板 ST 涨跌幅 10%，
+// ST 与同板块普通股同档（9.9%），触板/封板/连板/午后回封按真实板宽正常派生。
+func TestBuildShortDataSTUsesBoardBand(t *testing.T) {
+	n := 30
+	kl := shortBars(n, 999, 999, 110)
+	md := stubMarketData(kl, 999)
+	md.Name = "*ST测试"
+	sd := buildShortData("600001.SH", md, nil, &ScanInput{}, "", false, 0)
+	if sd.LimitUpPct != 9.9 {
+		t.Fatalf("ST LimitUpPct=%v want 9.9", sd.LimitUpPct)
+	}
+	if !sd.TouchedBoardToday || !sd.SealedToday {
+		t.Fatalf("ST 主板应按 9.9%% 板宽派生触板/封板: touched=%v sealed=%v",
+			sd.TouchedBoardToday, sd.SealedToday)
+	}
+}

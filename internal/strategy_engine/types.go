@@ -34,6 +34,8 @@ type SectorHot struct {
 	// English: passthrough of the failed EastMoney quote leg; when true the change%/net-inflow
 	// are unbackfilled zeros and downstream phase classification must say "unknown".
 	QuoteLegFailed bool `json:"quote_leg_failed,omitempty"`
+	// Turnover 板块当日成交额（元，东财 f6；供 N 形冷板块闸消费）
+	Turnover float64 `json:"turnover,omitempty"`
 }
 
 // IndividualStock 个股事件信息，包含方向（利好/利空）。

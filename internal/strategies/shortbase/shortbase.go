@@ -6,7 +6,7 @@
 //
 // 设计口径（见 docs/SHORT_STRATEGIES_PLAN_20260912.md）：
 //   - 做空信号定位 = 卖出侧决策：持多个股 sell（开关开时走自动卖出通道）、非持仓 watch；
-//   - 涨停口径板感知（data.LimitUpPct：ST4.9/双创19.9/北交29.9/主板9.9）；
+//   - 涨停口径板感知（data.LimitUpPct：双创19.9/北交29.9/主板9.9；2026-07-06 起 ST 与同板块同档）；
 //   - 日K 尾部已由引擎 attachLiveBar 合成当日实时 bar，盘中即可评分。
 //
 // （Package shortbase holds the shared scoring input for the four bear-side (short) tactics.

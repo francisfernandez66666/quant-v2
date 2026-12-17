@@ -1204,3 +1204,24 @@ func TestTLiveTPoolIdentitySwitch(t *testing.T) {
 		t.Fatalf("单票额度缩放必须落在 (0,1]：%v", rOn.tQuotaScale)
 	}
 }
+
+// TestIntradayBlockSTUsesBoardBand §DRAGON-UPSTOP-FIX：2026-07-06 起沪深主板 ST 涨跌幅 10%，
+// T 近板门按 9.9% 板宽判（近板拦、不近放行），不再因 ST 名称报板宽不可得。
+func TestIntradayBlockSTUsesBoardBand(t *testing.T) {
+	f := newTLiveFix(t, 10, 30, nil)
+	r := &tLiveRound{p: f.params(nil)}
+	// 10.98 距主板 ST 涨停 10.99 仅 0.09%，在 1% 近板带内 → 拦 T
+	stNear := f.quote("600001", "*ST测试", 10.98, 10.0, 10.99, 9.5, 10.0)
+	if why := r.intradayBlock("600001", stNear, 10.0); !strings.Contains(why, "逼近涨停") {
+		t.Fatalf("ST 近 9.9%% 板应拦 T, got %q", why)
+	}
+	// ST 涨 5% 远离涨停 → 不因板宽拦 T
+	stFar := f.quote("600001", "*ST测试", 10.5, 10.0, 10.5, 9.5, 10.0)
+	if why := r.intradayBlock("600001", stFar, 10.0); why != "" {
+		t.Fatalf("ST 涨 5%% 不应因板宽拦 T, got %q", why)
+	}
+	okQ := f.quote("600000", "浦发", 10.5, 10.0, 10.5, 9.5, 10.0)
+	if why := r.intradayBlock("600000", okQ, 10.0); why != "" {
+		t.Fatalf("非 ST 同读数不应拦, got %q", why)
+	}
+}

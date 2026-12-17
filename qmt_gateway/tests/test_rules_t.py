@@ -82,7 +82,6 @@ BASE_PARAMS = {
     "t_vwap_check_tol_pct": 0.1,
     "t_limit_pct_main": 9.9,
     "t_limit_pct_wide": 19.9,
-    "t_limit_pct_st": 4.9,
     "t_limit_pct_bse": 29.9,
     "t_wide_board_prefixes": ["30", "68"],
     "t_bse_board_prefixes": ["4", "8", "92"],
@@ -1036,6 +1035,76 @@ class MoneyMeasureTests(unittest.TestCase):
         self.assertEqual(totals["done"], 1)
         self.assertEqual(totals["orders_placed"], 2)
         self.assertEqual(totals["orders_canceled"], 1)
+
+
+class BoardAuthorityTests(unittest.TestCase):
+    """§DRAGON-UPSTOP-FIX（2026-12-17）：ST 与同板块普通股同档（2026-07-06 起），权威价优先。"""
+
+    def test_limit_pct_st_shares_board_band(self):
+        # 2026-07-06 起沪深主板 ST 10%、双创 ST 20%、北交 ST 30%，不再按名称特判 None。
+        self.assertEqual(rt._limit_pct(params(), "600000.SH", "*ST某某"), 9.9)
+        self.assertEqual(rt._limit_pct(params(), "300001.SZ", "*ST某某"), 19.9)
+        self.assertEqual(rt._limit_pct(params(), "830000.BJ", "*ST某某"), 29.9)
+        self.assertEqual(rt._limit_pct(params(), "600000.SH", "SP BANK"), 9.9)
+        self.assertEqual(rt._limit_pct(params(), "300001.SZ", "SP BANK"), 19.9)
+        self.assertEqual(rt._limit_pct(params(), "830000.BJ", "SP BANK"), 29.9)
+        self.assertNotIn("t_limit_pct_st", rt.T_PARAM_KEYS)
+        self.assertIn("t_st_markers", rt.T_PARAM_KEYS)
+
+    def test_intraday_gate_st_without_authority_uses_board_prefix(self):
+        # ST 无权威两价 ⇒ 按主板 9.9% 前缀判近板（10.95 距 10.99 在 1% 内拦 near_limit_up）
+        c = ctx(name="*ST某某", symbol="600000.SH", prev_close=10.0, high=10.99,
+                low=9.5, last_price=10.95, vwap_minute_chain=10.0)
+        blocked, why = rt.t_intraday_gate(params(), c, 10.0)
+        self.assertTrue(blocked)
+        self.assertIn("near_limit_up", why)
+        # sell_first=True 同样受限价带约束（位于 VWAP 捷径之前）
+        blocked, why = rt.t_intraday_gate(params(), c, 10.0, True)
+        self.assertTrue(blocked)
+        self.assertIn("near_limit_up", why)
+        # 不近板且不触及他门时放行，不因 ST 名称报板宽不可得
+        far = dict(c)
+        far.update({"last_price": 10.5, "high": 10.5, "low": 9.5})
+        blocked, why = rt.t_intraday_gate(params(), far, 10.0)
+        self.assertFalse(blocked, why)
+
+    def test_intraday_gate_fails_closed_only_when_pct_unavailable(self):
+        # 参数缺失/非法（真正未知板宽）才 fail-closed，且无 TypeError。
+        bad = params(t_limit_pct_main=0.0, t_limit_pct_wide=0.0,
+                     t_limit_pct_bse=0.0, t_limit_pct_star=0.0)
+        blocked, why = rt.t_intraday_gate(bad, ctx(name="*ST某某"), 10.0)
+        self.assertTrue(blocked)
+        self.assertIn("limit_band_unavailable", why)
+        blocked, why = rt.t_intraday_gate(bad, ctx(name="*ST某某"), 10.0, True)
+        self.assertTrue(blocked)
+        self.assertIn("limit_band_unavailable", why)
+
+    def test_intraday_gate_prefers_authoritative_up_down_for_st(self):
+        c = ctx(name="*ST某某", symbol="002212.SZ", prev_close=6.97,
+                high=7.5, low=6.9, last_price=7.6)
+        c["up_stop"] = 7.67
+        c["down_stop"] = 6.27
+        blocked, why = rt.t_intraday_gate(params(), c, 7.0)
+        self.assertTrue(blocked)
+        self.assertIn("near_limit_up", why)
+        # 跌停侧同样按权威 down_stop 判定（6.27*1.01=6.3327）
+        c_down = dict(c)
+        c_down.update({"last_price": 6.32, "high": 7.0, "low": 6.3, "vwap_minute_chain": 6.35})
+        blocked, why = rt.t_intraday_gate(params(), c_down, 6.35)
+        self.assertTrue(blocked)
+        self.assertIn("near_limit_down", why)
+        # 两价都不近限且不触及其它门时放行
+        c2 = dict(c)
+        c2.update({"last_price": 6.5, "high": 7.0, "low": 6.3})
+        blocked, why = rt.t_intraday_gate(params(), c2, 6.6)
+        self.assertFalse(blocked, why)
+
+    def test_non_st_without_authority_keeps_prefix_fallback(self):
+        c = ctx(name="SP BANK", symbol="600000.SH", prev_close=10.0,
+                high=11.0, low=9.8, last_price=10.98)
+        blocked, why = rt.t_intraday_gate(params(), c, 10.0)
+        self.assertTrue(blocked)
+        self.assertIn("near_limit_up", why)
 
 
 class ShapeLockTests(unittest.TestCase):

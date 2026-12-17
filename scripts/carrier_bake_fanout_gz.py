@@ -73,6 +73,19 @@ def read_json(path, default=None):
         return default
 
 
+def _opslog(tag, message):
+    try:
+        d = os.path.join(DATA_DIR, "opslog")
+        os.makedirs(d, exist_ok=True)
+        now = datetime.datetime.now().astimezone()
+        line = "%s [%s] %s\n" % (now.strftime("%Y-%m-%d %H:%M:%S"), tag, message)
+        path = os.path.join(d, "opslog-%s.log" % now.strftime("%Y%m%d"))
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def atomic_json(path, value):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -432,17 +445,48 @@ def relay_critical(uid, text):
             break
 
 
+def _qc_strategies(qc):
+    qc = qc if isinstance(qc, dict) else {}
+    q = qc.get("qmt")
+    if not isinstance(q, dict):
+        r = qc.get("rules")
+        if isinstance(r, dict):
+            q = r.get("qmt")
+    v = q.get("strategies") if isinstance(q, dict) else None
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
 def _account_whitelist(uid):
-    """auth.json 里该账号 tab 上的白名单（只读；缺账号返回空表，调用方按"无判据"处理）。
+    """auth.json 里该账号生效的实盘白名单（只读；空/缺省按 §7.5.1 对齐 admin）。
 
     §WL-SELFCHECK（2026-12-16 / F-4）：json.loads 故意不吞异常——auth 值坏了就让它炸
     （fail-closed）；吞成 [] 会让 want_set 变空、整道判据静默失效。
     """
     doc = read_json(AUTH) or {}
-    for c in doc.get("configs") or []:
-        if c.get("key") == "quant_config_json_v1" and c.get("user_id") == uid:
-            qc = json.loads(c["value"]) if isinstance(c.get("value"), str) else c["value"]
-            return [str(x) for x in ((qc.get("qmt") or {}).get("strategies") or [])]
+    configs = doc.get("configs") or []
+    vals = {}
+    for c in configs:
+        if c.get("key") == "quant_config_json_v1":
+            u = str(c.get("user_id") or "")
+            if u in (uid, DEFAULT_ACCOUNT_UID) and u not in vals:
+                vals[u] = json.loads(c["value"]) if isinstance(c.get("value"), str) else c["value"]
+    own = _qc_strategies(vals.get(uid))
+    if own:
+        return own
+    if uid != DEFAULT_ACCOUNT_UID:
+        admin = _qc_strategies(vals.get(DEFAULT_ACCOUNT_UID))
+        if admin:
+            return admin
+    # 最后一级：与 Go 一致的 config.json 全局 rules.qmt.strategies
+    try:
+        gdoc = read_json(os.path.join(DATA_DIR, "config.json")) or {}
+        gr = gdoc.get("rules") or {}
+        gq = gr.get("qmt") if isinstance(gr, dict) else None
+        gv = gq.get("strategies") if isinstance(gq, dict) else None
+        if isinstance(gv, list) and gv:
+            return [str(x) for x in gv]
+    except Exception:  # noqa: BLE001
+        pass
     return []
 
 
@@ -480,14 +524,18 @@ def bake_one(uid, timeout_sec, extra_args):
     extra = [x for x in got_wl if x not in want_set]
     # 2026-12-16 §7.5.5：want_set 为空也比对（空名单账号的 stage 也必须为空，不得混进别账号白名单）
     if extra or (not want_set and got_wl):
+        _opslog("carrier", "carrier_bake_result uid=%s ok=0 reason=wl_mismatch stage=%d auth=%d"
+                % (uid, len(got_wl), len(want_set)))
         print("FANOUT_WL_MISMATCH uid=%s stage=%d auth=%d extra=%s"
               % (uid, len(got_wl), len(want_set), ",".join(extra[:5])))
         return 1
     # 即使 bake 返回 NOTHING_TO_DO（0）也要回存：这一轮的 staging 是权威的一手状态。
     persist_account_state(uid, work)
     if r.returncode != 0:
+        _opslog("carrier", "carrier_bake_result uid=%s ok=0 rc=%d" % (uid, r.returncode))
         print("FANOUT_ACCOUNT_FAIL uid=%s rc=%d" % (uid, r.returncode))
         return r.returncode
+    _opslog("carrier", "carrier_bake_result uid=%s ok=1 rc=0" % uid)
     return 0
 
 

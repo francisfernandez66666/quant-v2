@@ -108,7 +108,8 @@ func CheckExit(ctx *strategy.ExitContext, cfg *config.DragonReturnConfig) *strat
 	if ctx.EntryAt != "" && !ctx.Now.IsZero() {
 		if entryDate, err := time.ParseInLocation("2006-01-02", ctx.EntryAt, ctx.Now.Location()); err == nil {
 			days := int(ctx.Now.Sub(entryDate).Hours() / 24)
-			if cfg.FailExitDays > 0 && days >= cfg.FailExitDays {
+			// 失败退出：确认后 fail_exit_days 内未创新高（阶段最高价始终未超过成本价）→ 清（§4.4.3）。
+			if cfg.FailExitDays > 0 && days >= cfg.FailExitDays && highest <= cost {
 				return &strategy.ExitResult{Reason: "龙回头失败退出(时间止损)", Priority: strategy.P3}
 			}
 			if days >= cfg.MaxHoldDays {

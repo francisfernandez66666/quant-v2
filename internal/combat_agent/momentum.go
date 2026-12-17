@@ -106,13 +106,11 @@ func momentumAdmissionOK(md *strategy_engine.StockMarketData, w config.MomentumC
 	return true
 }
 
-// residualMomentumScore 残差/时序/换手 z 综合动量分（0~100，§4.5.3）。
-// 残差动量 = 跳过最近 skip_recent_days 的窗口累计收益 / 日收益波动（信息比）；
-// 时序动量 = Close[-1]/Close[-window]-1；换手 z 用成交量对 20 日均量的 z 近似。
-func residualMomentumScore(md *strategy_engine.StockMarketData, w config.MomentumConfig) float64 {
+// momentumComponents 计算残差模式下三个分量的原值（供分数与 Details 共用同一份读数）。
+func momentumComponents(md *strategy_engine.StockMarketData, w config.MomentumConfig) (resid, ts, tz float64) {
 	kl := md.KLines
 	if len(kl) < 10 {
-		return 0
+		return 0, 0, 0
 	}
 	window := w.MomentumWindow
 	if window <= 0 {
@@ -125,36 +123,83 @@ func residualMomentumScore(md *strategy_engine.StockMarketData, w config.Momentu
 	if skip == 0 {
 		skip = 5
 	}
-	score := 0.0
-	weightSum := 0.0
-	// 残差动量（以 0 基准的简化残差：收益/波动）
 	if infoRatio, ok := residualMomentum(kl, window, skip); ok {
-		score += clamp01((infoRatio+2)/4) * 50
-		weightSum += 50
+		resid = infoRatio
 	}
 	if w.TsMomentumEnabled {
 		tw := w.TsMomentumWindow
 		if tw <= 0 {
 			tw = 120
 		}
-		if ts := tsMomentum(kl, tw); ts > 0 {
+		ts = tsMomentum(kl, tw)
+	}
+	if w.TurnoverZEnabled {
+		tz = turnoverZQuote(md)
+	}
+	return resid, ts, tz
+}
+
+// residualMomentumScore 残差/时序/换手 z 综合动量分（0~100，§4.5.3）。
+func residualMomentumScore(md *strategy_engine.StockMarketData, w config.MomentumConfig) float64 {
+	resid, ts, tz := momentumComponents(md, w)
+	score := 0.0
+	weightSum := 0.0
+	if resid != 0 {
+		score += clamp01((resid+2)/4) * 50
+		weightSum += 50
+	}
+	if w.TsMomentumEnabled {
+		if ts > 0 {
 			score += clamp01(ts*4) * 30
 		}
 		weightSum += 30
 	}
 	if w.TurnoverZEnabled {
-		if z := turnoverZ(kl); z > 0 {
-			score += clamp01(z/3) * 20
+		if tz > 0 {
+			score += clamp01(tz/3) * 20
 		}
 		weightSum += 20
 	}
 	if weightSum > 0 {
 		score = score / weightSum * 100
 	}
+	// 日线 MACD 作为辅助确认（分钟 MACD 只进 Details，不进残差分；见 §4.5.3）。
+	if len(md.KLines) >= 35 {
+		m := data.CalcMACD(md.KLines)
+		if m.DIF > m.DEA && m.DIF > 0 {
+			score = math.Min(100, score*1.03)
+		}
+	}
 	return math.Min(score, 100)
 }
 
+// MomentumReadout 返回动量诊断读数（供信号 Details：mom_resid / mom_ts / mom_turnover_z /
+// momentum_daily_macd；分钟 MACD 只做展示不进残差分）。
+func MomentumReadout(md *strategy_engine.StockMarketData, w config.MomentumConfig) map[string]float64 {
+	out := map[string]float64{"mom_resid": 0, "mom_ts": 0, "mom_turnover_z": 0, "momentum_daily_macd": 0}
+	if md == nil {
+		return out
+	}
+	resid, ts, tz := momentumComponents(md, w)
+	out["mom_resid"] = resid
+	out["mom_ts"] = ts
+	out["mom_turnover_z"] = tz
+	if len(md.KLines) >= 35 {
+		m := data.CalcMACD(md.KLines)
+		if m.DIF > m.DEA && m.DIF > 0 {
+			out["momentum_daily_macd"] = 1
+		}
+	}
+	return out
+}
+
+// MomentumAdmissionOK 导出动量准入四闸（供回放 scoreDay 与实盘同一口径）。
+func MomentumAdmissionOK(md *strategy_engine.StockMarketData, w config.MomentumConfig, now time.Time) bool {
+	return momentumAdmissionOK(md, w, now)
+}
+
 // residualMomentum 计算窗口内跳过最近 skip 日的累计收益/日收益波动（信息比）。
+// 无板块/指数历史序列时等价于 beta=0 的残差（只有个股收益）；有基准序列可在后续扩展。
 func residualMomentum(kl []data.KLine, window, skip int) (float64, bool) {
 	n := len(kl)
 	end := n - 1 - skip
@@ -213,7 +258,41 @@ func tsMomentum(kl []data.KLine, window int) float64 {
 	return kl[n-1].Close/base - 1
 }
 
-// turnoverZ 换手/量能 z 近似：最近一日成交量相对 20 日均量的标准化偏离。
+// turnoverZQuote 换手率 z-score（Turnover 对历史隐含换手率）；无换手率读数时回退成交量 z。
+func turnoverZQuote(md *strategy_engine.StockMarketData) float64 {
+	kl := md.KLines
+	q := md.Quote
+	if len(kl) >= 21 && q != nil && q.Turnover > 0 && q.Volume > 0 {
+		shares := q.Volume / (q.Turnover / 100)
+		if shares > 0 {
+			vals := make([]float64, 0, 20)
+			for i := len(kl) - 21; i < len(kl)-1; i++ {
+				if kl[i].Volume > 0 {
+					vals = append(vals, kl[i].Volume/shares*100)
+				}
+			}
+			if len(vals) >= 5 {
+				mean := 0.0
+				for _, v := range vals {
+					mean += v
+				}
+				mean /= float64(len(vals))
+				varSum := 0.0
+				for _, v := range vals {
+					d := v - mean
+					varSum += d * d
+				}
+				std := math.Sqrt(varSum / float64(len(vals)))
+				if std > 0 {
+					return (q.Turnover - mean) / std
+				}
+			}
+		}
+	}
+	return turnoverZ(kl)
+}
+
+// turnoverZ 换手/量能 z 近似：最近一日成交量相对 20 日均量的标准化偏离（无换手率时兜底）。
 func turnoverZ(kl []data.KLine) float64 {
 	n := len(kl)
 	if n < 21 {

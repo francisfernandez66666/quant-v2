@@ -774,3 +774,33 @@ func TestVWAPPlanCOrderPrice(t *testing.T) {
 		}
 	})
 }
+
+// TestAutoPlaceSTUsesBoardBand §DRAGON-UPSTOP-FIX：2026-07-06 起沪深主板 ST 涨跌幅 10%
+// （与主板普通股同档 9.9%）：封板判定走真实板宽（不是“板宽不可得”），低位不误报板宽失败；
+// ST 买入仍由 Controller 的独立 ST 禁买门兜底（非板宽政策，不变）。
+func TestAutoPlaceSTUsesBoardBand(t *testing.T) {
+	e, _, _, orders := newQMTEngine(t, nil)
+	sig := combat_agent.Signal{ID: "S-ST-BAND", Code: "600001", Name: "*ST测试", Strategy: "龙头", Direction: "做多", Price: 10}
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+	// ST 涨 9.95% ≥ 9.9% → 在 autoPlace 封板守卫按真实板宽拒买
+	e.autoPlace(sig, map[string]*data.StockInfo{"600001": {Code: "600001", Name: "*ST测试", Price: 10, ChangePct: 9.95}})
+	if len(*orders) != 0 {
+		t.Fatalf("ST 封板应拒买跳过, got %d orders", len(*orders))
+	}
+	if !strings.Contains(buf.String(), "涨停封板") || strings.Contains(buf.String(), "板宽不可得") {
+		t.Fatalf("ST 封板应按 9.9%% 板宽拒买而非板宽不可得, log=%s", buf.String())
+	}
+	// ST 低位（-1.5%）不触板宽失败；ST 禁买门仍兜底拒单
+	buf.Reset()
+	sig.ID = "S-ST-BAND-LOW"
+	e.autoPlace(sig, map[string]*data.StockInfo{"600001": {Code: "600001", Name: "*ST测试", Price: 10, ChangePct: -1.5}})
+	if len(*orders) != 0 {
+		t.Fatalf("ST 股仍应被 ST 禁买门拦截, got %d orders", len(*orders))
+	}
+	if strings.Contains(buf.String(), "板宽不可得") {
+		t.Fatalf("ST 不应再报板宽不可得, log=%s", buf.String())
+	}
+}

@@ -157,6 +157,10 @@ class ReboundRoundTest(unittest.TestCase):
         self.saved_params = dict(m.PARAMS)
         m.PARAMS["symbols"] = [self.symbol]
         m.PARAMS["hot_pool"] = {}
+        # DRAGON-UPSTOP-FIX：旧 ST 4.9% 兜底已删除，云烘焙的 tp_plan 必须带板宽
+        # （000001.SZ 主板 9.9 → 涨跌停 10.99/9.01），否则 _clamp_sell_price 诚实地拒单。
+        m.PARAMS["tp_plan"] = {"20261127": {"000001": {
+            "limit_pct": 9.9, "prev_close": 10.0}}}
         m.PARAMS["sell_confirm_rounds"] = 2
         m.PARAMS["sell_confirm_sec"] = 60
         m.PARAMS["sell_confirm_rebound_pct"] = 0.7

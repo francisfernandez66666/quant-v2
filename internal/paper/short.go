@@ -174,7 +174,16 @@ func (e *Engine) shortOpenLocked(code, name, strategy, strategyType string, sign
 		return 0, errNoQuote // 复用「不伪造成交」：无实时价不开仓
 	}
 	// 跌停封板无法融券卖出（对称于买入侧涨停封板守卫）。
-	if q.ChangePct <= -LimitUpPct(code, name) { // 分板块跌停幅（与买入侧涨停守卫对称）
+	// §DRAGON-UPSTOP-FIX：ST 与同板块普通股同档（2026-07-06 起主板 ST 10%），按 lp 判跌停；
+	// 仅 lp<=0 异常时防御性 fail-closed，不拿 0 当跌停阈值。
+	lp := LimitUpPct(code, name)
+	if lp <= 0 {
+		e.recordBuyRejectLocked(Order{Code: code, Name: name, Strategy: strategy, StrategyType: strategyType,
+			Side: "short", Kind: kind, SignalPrice: signalPrice, Status: "rejected", CreatedAt: now},
+			"板宽不可得，拒绝融券开仓")
+		return 0, errors.New("板宽不可得，拒绝融券开仓")
+	}
+	if q.ChangePct <= -lp { // 分板块跌停幅（与买入侧涨停守卫对称）
 		e.recordBuyRejectLocked(Order{Code: code, Name: name, Strategy: strategy, StrategyType: strategyType,
 			Side: "short", Kind: kind, SignalPrice: signalPrice, Status: "rejected", CreatedAt: now},
 			fmt.Sprintf("跌停封板无法融券卖出(%.1f%%)", q.ChangePct))

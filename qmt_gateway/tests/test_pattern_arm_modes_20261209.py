@@ -16,14 +16,16 @@ from test_carrier_replay_20261110 import (
 KIND = "double_bump"
 
 
-def _bump_hit():
+def _bump_hit(kind=KIND):
     hit = dict(_buy_signal(short="DB600000"))
-    hit["kind"] = KIND
+    hit["kind"] = kind
     return hit
 
 
 class DoubleBumpArmTest(unittest.TestCase):
     """只借 ReplayTest 的沙箱与 _reset，不继承它的基线用例。"""
+
+    KINDS = KIND
 
     @classmethod
     def setUpClass(cls):
@@ -44,18 +46,18 @@ class DoubleBumpArmTest(unittest.TestCase):
         self.addCleanup(mod.PARAMS.__setitem__, "rule_arm", dict(self._baked_arm))
         self.addCleanup(mod.PARAMS.__setitem__, "enabled_strategies",
                         list(self._baked_allow))
-        self.assertNotIn(KIND, mod.PARAMS["enabled_strategies"],
+        self.assertNotIn(self.KINDS, mod.PARAMS["enabled_strategies"],
                          "产物白名单仍含 double_bump（§1.5 生产关闭未收口）")
         self.assertGreaterEqual(len(mod.PARAMS["enabled_strategies"]), 40,
                                 "白名单长度异常（疑似被换成夹具短名单）")
         self.assertIn("dragon", mod.PARAMS["enabled_strategies"],
                       "白名单疑似夹具")
-        self.assertEqual(mod.PARAMS["rule_arm"].get(KIND), "off",
+        self.assertEqual(mod.PARAMS["rule_arm"].get(self.KINDS), "off",
                          "产物 rule_arm 里 double_bump 不是 off")
-        orig = self._baked_ported.get(KIND)
+        orig = self._baked_ported.get(self.KINDS)
         self.assertIsNotNone(orig, "rules_ladder 没注册 double_bump")
-        self.addCleanup(mod._PORTED_RULES.__setitem__, KIND, orig)
-        mod._PORTED_RULES[KIND] = (lambda p, c: dict(_bump_hit()), "rules_ladder")
+        self.addCleanup(mod._PORTED_RULES.__setitem__, self.KINDS, orig)
+        mod._PORTED_RULES[self.KINDS] = (lambda p, c: dict(_bump_hit(self.KINDS)), "rules_ladder")
         mod.rule_pullback_buy = lambda p, c: None
         return mod
 
@@ -79,7 +81,7 @@ class DoubleBumpArmTest(unittest.TestCase):
         """被移除战法即使 arm=live 也被白名单硬上界拦成 switch_off（负锁）。"""
         mod = self._prepare()
         arm = dict(self._baked_arm)
-        arm[KIND] = "live"
+        arm[self.KINDS] = "live"
         mod.PARAMS["rule_arm"] = arm
         summary = self._run_two()
         self.assertEqual(self.placed, [], "白名单外 + arm=live 仍发单（绕过白名单）")
@@ -90,9 +92,9 @@ class DoubleBumpArmTest(unittest.TestCase):
     def test_double_bump_shadow_still_silent(self):
         mod = self._prepare()
         arm = dict(self._baked_arm)
-        arm[KIND] = "shadow"
+        arm[self.KINDS] = "shadow"
         mod.PARAMS["rule_arm"] = arm
-        mod.PARAMS["enabled_strategies"] = list(self._baked_allow) + [KIND]
+        mod.PARAMS["enabled_strategies"] = list(self._baked_allow) + [self.KINDS]
         summary = self._run_two()
         self.assertEqual(self.placed, [], "arm=shadow 却发单了")
         reasons = [s.get("reason") for s in summary.get("skipped") or []]
@@ -100,6 +102,12 @@ class DoubleBumpArmTest(unittest.TestCase):
                       "arm=shadow 的拒绝原因应是 rule_shadow，实为 %r" % (reasons,))
         self.assertTrue(self.mod._STATE.get("shadow_hits"),
                         "shadow 态应记影子命中")
+
+
+class DragonReturnArmTest(DoubleBumpArmTest):
+    """龙回头与双凸对称：同样受生产关闭/白名单硬上界锁。"""
+
+    KINDS = "dragon_return"
 
 
 if __name__ == "__main__":

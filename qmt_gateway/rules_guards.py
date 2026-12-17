@@ -204,7 +204,7 @@ def pg_overheat_penalty(gain20, warn, cap):
 
 
 def pg_cross_sectional_rank(scores):
-    """Percentile rank in [0,1] (strictly-less / (n-1)); single input -> 1.0."""
+    """Upper-rank percentile in [0,1]: (count(x <= v) - 1) / (n - 1); n=1 -> 1.0."""
     n = len(scores) if scores else 0
     if n == 0:
         return []
@@ -213,11 +213,11 @@ def pg_cross_sectional_rank(scores):
     srt = sorted(scores)
     out = []
     for v in scores:
-        less = 0
+        le = 0
         for x in srt:
-            if x < v:
-                less += 1
+            if x <= v:
+                le += 1
             else:
                 break
-        out.append(float(less) / float(n - 1))
+        out.append(float(le - 1) / float(n - 1))
     return out

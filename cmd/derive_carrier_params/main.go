@@ -350,7 +350,6 @@ func collectBoards(c *collector) {
 	c.put("t_limit_pct_wide", src, bands["wide"])
 	c.put("t_limit_pct_star", src, bands["star"])
 	c.put("t_limit_pct_bse", src, bands["bse"])
-	c.put("t_limit_pct_st", src, bands["st"])
 	c.put("t_limit_pct_probe_codes", "internal/data/derive_carrier.go:LimitUpPctProbeCodes",
 		data.LimitUpPctProbeCodes())
 }

@@ -364,17 +364,17 @@ func IsShortTactic(strategyType string) bool {
 //
 // 返回值：
 //   - 规范中文展示名（龙头/双响炮/N形/龙回头/动量）
-//   - 无法识别时原样返回（因子/形态规则名、龙头识别等特例不受影响）
+//   - 无法识别时原样返回（因子/形态规则名等不受影响）
 //
 // 支持的别名映射：
-//   - dragon / 龙头 → 龙头
+//   - dragon / 龙头 / 龙头识别（dragon 的历史显示别名）→ 龙头
 //   - double_bump / DoubleBump / 双响炮 / 双突破 / 双凸 → 双响炮
 //   - n_shape / NShape / N形超短 / N字型 / N字 → N形
 //   - dragon_return / DragonReturn / 龙回头 → 龙回头
 //   - momentum / Momentum / 动量 → 动量
 func NormalizeStrategyName(name string) string {
 	switch name {
-	case "dragon", "龙头":
+	case "dragon", "龙头", "龙头识别":
 		return "龙头"
 	case "double_bump", "DoubleBump", "双响炮", "双突破", "双凸":
 		return "双响炮"

@@ -36,8 +36,19 @@ def main():
         print("usage: eventstudy_report.py <labels.json> [out.json]")
         return 2
     with open(sys.argv[1], "r", encoding="utf-8") as fh:
-        labels = json.load(fh)
-    report = {"n": len(labels), "deciles": decile_table(labels)}
+        raw = json.load(fh)
+    labels = raw.get("labels", []) if isinstance(raw, dict) else (raw or [])
+    deciles = decile_table(labels)
+    top = deciles[-1] if deciles else {"mean_fwd5_excess": 0.0, "hit_rate": 0.0, "n": 0}
+    n_pos = 0
+    for d in deciles:
+        if float(d.get("mean_fwd5_excess") or 0.0) > 0:
+            n_pos += 1
+    report = {"n": len(labels), "deciles": deciles,
+              "summary": {"top_decile_mean_fwd5_excess": top.get("mean_fwd5_excess", 0.0),
+                          "top_decile_hit_rate": top.get("hit_rate", 0.0),
+                          "top_decile_n": top.get("n", 0),
+                          "positive_deciles": n_pos}}
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if len(sys.argv) > 2:
         with open(sys.argv[2], "w", encoding="utf-8") as fh:

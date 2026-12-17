@@ -36,10 +36,11 @@ const (
 	BoardBSE = "bse"
 )
 
-// STMarker ST/*ST 的认法（名称含该字样）。载体侧同名常量由此派生。
+// STMarker ST/*ST 的认法（名称含该字样）。仅用于 ST 禁 T / 禁买等非板宽政策；
+// 2026-07-06 起 ST 板宽与同板块普通股一致，不参与板宽计算。载体侧同名常量由此派生。
 const STMarker = "ST"
 
-// 规格常量：手数、最小价变动、四档涨跌停幅度。
+// 规格常量：手数、最小价变动、三档涨跌停幅度（ST 与同板块普通股同档）。
 //
 // 为什么幅度也放在这里而不是留在 `data.LimitUpPct`：B1 要求"单点化"，
 // 而涨跌停幅度是**资产描述**（同一只票在任何策略里都是 20%），不是某条策略的参数。
@@ -58,8 +59,6 @@ const (
 	LimitPctWide = 19.9
 	// LimitPctBSE 北交所涨停幅度（%）。
 	LimitPctBSE = 29.9
-	// LimitPctST ST/*ST 涨停幅度（%）。
-	LimitPctST = 4.9
 )
 
 // wideBoardPrefixes 双创前缀（20% 档）。**全系统唯一一份写法表**。
@@ -97,14 +96,13 @@ func BoardKindOf(code string) string {
 	return BoardMain
 }
 
-// LimitPct 返回该代码对应的涨停幅度（%）：ST→4.9、双创→19.9、北交所→29.9、主板→9.9。
+// LimitPct 返回该代码对应的默认涨停幅度（%）：双创→19.9、北交所→29.9、主板→9.9。
+// 2026-07-06 起沪深主板 ST/*ST 涨跌幅限制由 5% 调为 10%（与主板普通股一致），
+// 双创 ST 20%、北交 ST 30%，所以 ST 不再有独立板宽档，也不看名称（name 保留签名兼容）。
+// 当日权威 `stk_limit`/盒内 instrument 价仍可提供更精确板价；调用方对 <=0 保持防御性 fail-closed。
 //
-// 这是 `data.LimitUpPct` 的**唯一实现**（那边转调本函数）。为什么顺序是 ST 先：
-// 一只 ST 的创业板票（30 开头）是 5% 档，先判板宽会读成 20%。
+// 这是 `data.LimitUpPct` 的**唯一实现**（那边转调本函数）。
 func LimitPct(code, name string) float64 {
-	if strings.Contains(strings.ToUpper(name), STMarker) {
-		return LimitPctST
-	}
 	switch BoardKindOf(code) {
 	case BoardWide:
 		return LimitPctWide
@@ -122,7 +120,7 @@ func LimitPct(code, name string) float64 {
 //   - LotSize    一手股数（下单整手截断用）
 //   - PriceTick  最小价变动（改价/夹价用）
 //   - TPlusN     买入后第 N 个交易日才可卖（A 股 1；实物金 ETF 0）
-//   - LimitPct   涨停幅度（%）
+//   - LimitPct   默认涨停幅度（%；ST 与同板块普通股同档，2026-07-06 公告口径）
 //   - TradableLive 该资产**当前**允许实盘下单（黄金默认关；B9/A6 起按账号键放开）
 type AssetSpec struct {
 	Class        string

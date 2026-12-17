@@ -249,6 +249,8 @@ def rule_dragon(params, ctx, side_hint=""):
     if pg_overheated(closed, None, gcfg, limit_pct)[0]:
         return None
     amount_now = _num(ctx.get("amount"))
+    if gcfg["min_amount"] > 0 and amount_now is None:
+        return None
     if pg_liquidity_too_thin(amount_now, gcfg)[0]:
         return None
     if pg_chase_too_far(_bar_field(closed, len(closed) - 1, "close"), price, gcfg)[0]:
@@ -444,6 +446,11 @@ def rule_dragon_return(params, ctx, side_hint=""):
 
     price = _num(ctx.get("last_price"))              # Go: md.Price (adapter.go:142)
     bars = ctx.get("bars")
+    # FIVE-STRATEGIES 2026-12-16: closed-bars switch MUST affect derived shape inputs
+    # too (not only the later gates). Applied here, before any bar-derived value.
+    dr_closed = bool(params["dr_closed_bars_only"])
+    if dr_closed and isinstance(bars, list):
+        bars = pg_complete_bars(bars, bool(ctx.get("last_bar_is_today")))
     if price is None and isinstance(bars, list) and bars:
         price = _bar_field(bars, len(bars) - 1, "close")
     if price is None:
@@ -459,6 +466,11 @@ def rule_dragon_return(params, ctx, side_hint=""):
     ma5 = _num(ctx.get("ma5"))
     ma10 = _num(ctx.get("ma10"))
     ma20 = _num(ctx.get("ma20"))
+    if dr_closed and isinstance(bars, list) and bars:
+        # ctx ma5/ma20 are precomputed over raw bars (including today's live bar);
+        # closed-bars mode must derive them from the completed bars instead.
+        ma5 = _ma_field(bars, ma_short, "close")
+        ma20 = _ma_field(bars, ma_long, "close")
     if (first_rise is None or pullback is None or pullback_days is None
             or shrink is None or ma5 is None or ma10 is None or ma20 is None):
         if not isinstance(bars, list) or len(bars) < min_bars:
@@ -500,9 +512,8 @@ def rule_dragon_return(params, ctx, side_hint=""):
             or shrink is None or ma5 is None or ma10 is None or ma20 is None):
         return None
 
-    # FIVE-STRATEGIES 2026-12-16: closed bars + new gates (all default 0=off)
-    if bool(params["dr_closed_bars_only"]):
-        bars = pg_complete_bars(bars, bool(ctx.get("last_bar_is_today")))
+    # FIVE-STRATEGIES 2026-12-16: new gates (all default 0=off); bars already
+    # filtered to completed bars above when dr_closed_bars_only is on.
     pb_min = float(params["dr_pullback_min_pct"] or 0.0) / scale
     pb_max = float(params["dr_pullback_max_pct"] or 0.0) / scale
     if pb_min > 0 and pullback < pb_min:
@@ -555,7 +566,7 @@ def rule_dragon_return(params, ctx, side_hint=""):
     min_amount = float(params["dr_min_amount"] or 0.0)
     if min_amount > 0:
         amt = _num(ctx.get("amount"))
-        if amt is not None and amt < min_amount:
+        if amt is None or amt < min_amount:
             return None
     if pg_chase_too_far(_bar_field(bars, len(bars) - 1, "close") if bars else price, price,
                         {"chase_max_gap_pct": float(params["dr_chase_max_pct"] or 0.0) / scale})[0]:

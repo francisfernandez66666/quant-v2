@@ -159,6 +159,12 @@ _STATE = {
              "sell_syms": set(), "priced": 0},
     "sig_last": {},       # {(day, short_code): epoch}
     "short_side": {},     # {(day, short_code): "buy"/"sell"} -- direction at send time
+    # DRAGON-UPSTOP-FIX 2026-12-17: per-day instrument board cache. board_meta
+    # maps symbol -> {"up": float|None, "down": float|None, "name": str}; a
+    # failed read is cached as that empty shape (negative cache) so the API is
+    # not retried every round. A new trade day clears the whole cache.
+    "board_day": "",
+    "board_meta": {},
 }
 
 
@@ -1855,6 +1861,87 @@ def _float_mcap_yi_of(tick, pre):
     return cap / 1e8
 
 
+def _instrument_meta(ContextInfo, symbol):
+    """One instrument-detail read -> per-side board prices and display name.
+
+    DRAGON-UPSTOP-FIX 2026-12-17: ST board bands vary (5/10/20/30%) and are
+    authoritative only from the client. Parses each side independently (finite
+    and positive else None) and the name from InstrumentName/AbbrevName; any
+    exception is swallowed into an empty result (the caller caches negative
+    results too so a missing API is not retried every round). Literal getattr
+    and literal keys only (g2).
+    """
+    empty = {"up": None, "down": None, "name": ""}
+    getter = getattr(ContextInfo, "get_instrument_detail", None)
+    if not callable(getter):
+        return empty
+    try:
+        detail = getter(_qmt_code(symbol))
+    except Exception:
+        return empty
+    if not isinstance(detail, dict):
+        return empty
+    out = {"up": None, "down": None, "name": ""}
+    for key in ("UpStopPrice", "DownStopPrice"):
+        value = _finite_pos(detail.get(key))
+        if value is None:
+            continue
+        if key == "UpStopPrice":
+            out["up"] = value
+        else:
+            out["down"] = value
+    for key in ("InstrumentName", "AbbrevName"):
+        raw = detail.get(key)
+        if isinstance(raw, str) and raw.strip():
+            out["name"] = raw.strip()
+            break
+    return out
+
+
+def _board_meta_of(ContextInfo, symbol, day):
+    """Per-(day, symbol) instrument meta cache, including negative results."""
+    if _STATE.get("board_day") != day:
+        _STATE["board_day"] = day
+        _STATE["board_meta"] = {}
+    cache = _STATE.get("board_meta")
+    if not isinstance(cache, dict):
+        cache = {}
+        _STATE["board_meta"] = cache
+    cached = cache.get(symbol)
+    if isinstance(cached, dict):
+        return cached
+    meta = _instrument_meta(ContextInfo, symbol)
+    cache[symbol] = meta
+    return meta
+
+
+def _resolve_board_limits(ContextInfo, symbol, day, pre):
+    """Resolve today's (up_stop, down_stop, name) for one symbol.
+
+    DRAGON-UPSTOP-FIX 2026-12-17: instrument is authoritative per side; a side
+    missing from the instrument may only fall back to a precalc value whose
+    *_day equals today's day (and is finite positive). Yesterday's baked row is
+    never reused. Name prefers the instrument name, else the baked stocks name.
+    """
+    pre = pre if isinstance(pre, dict) else {}
+    meta = _board_meta_of(ContextInfo, symbol, day)
+    up = _finite_pos(meta.get("up"))
+    down = _finite_pos(meta.get("down"))
+    name = ""
+    raw_name = meta.get("name")
+    if isinstance(raw_name, str) and raw_name.strip():
+        name = raw_name.strip()
+    if up is None and pre.get("up_stop_day") == day:
+        up = _finite_pos(pre.get("up_stop"))
+    if down is None and pre.get("down_stop_day") == day:
+        down = _finite_pos(pre.get("down_stop"))
+    if not name:
+        pre_name = pre.get("name")
+        if isinstance(pre_name, str) and pre_name.strip():
+            name = pre_name.strip()
+    return up, down, name
+
+
 def _instrument_limit_prices(ContextInfo, symbol):
     """Exact (limit_up, limit_down) prices from the instrument detail.
 
@@ -1888,20 +1975,19 @@ def _limit_pct_of(plan):
     """Baked board band percent for this name, or None when it cannot be known.
 
     HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): the percent is NOT recomputed
-    on the box. The cloud bakes `tp_plan[code].limit_pct` (ST-first, picked from
-    the already-baked `t_limit_pct_*` table, whose numeric source is
-    `assetclass.LimitPct`) so this file only ever reads ONE number and never
-    grows a second prefix table. When the plan carries none, fall back to the
-    NARROWEST band (`t_limit_pct_st`, 4.9%): refusing to rest a wide-band order
-    is far cheaper than sending a board-invalid one (the 002771 direction).
+    on the box. The cloud bakes `tp_plan[code].limit_pct` (numeric source is
+    `assetclass.LimitPct` / today's stk_limit) so this file only ever reads ONE
+    number and never grows a second prefix table. DRAGON-UPSTOP-FIX 2026-12-17:
+    the old narrowest-band fallback (ST 4.9%) is removed; since 2026-07-06
+    main-board ST is 10% (same as ordinary main board, ChiNext/STAR ST 20%,
+    BSE ST 30%), so the cloud bakes the board band for ST as well and
+    authoritative instrument prices still win in _clamp_sell_price. A missing
+    or non-positive baked value returns None and the caller stays fail-closed.
     """
     if isinstance(plan, dict):
         baked = _to_float(plan.get("limit_pct"), None)
         if baked is not None and baked > 0.0:
             return baked
-    narrow = _to_float(PARAMS.get("t_limit_pct_st"), None)
-    if narrow is not None and narrow > 0.0:
-        return narrow
     return None
 
 
@@ -4537,6 +4623,12 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
     today_vol_vs_5d = (tick_volume / vol5) if (tick_volume and vol5) else None
     _STATE.setdefault("bars_cov", {})[symbol] = 1 if bars else 0
     pre = (PARAMS.get("precalc") or {}).get(symbol) or {}
+    # DRAGON-UPSTOP-FIX 2026-12-17: resolve today's authoritative board prices
+    # and display name ONCE per symbol for the whole pool (not just held names).
+    # First round of a new day calls get_instrument_detail about once per pooled
+    # symbol (~1000); the cache (including negative results) makes the 5s poll
+    # reuse them, and rules_form/rules_t both consume up_stop/down_stop/name.
+    up_stop, down_stop, name = _resolve_board_limits(ContextInfo, symbol, day, pre)
     # P2 2026-11-27: vwap_dev -- today's price versus the session VWAP, in
     # PERCENT. The baked band is in percent too (-3.0 == 3% below VWAP), so the
     # unit must not drift to a ratio. A missing or suspect VWAP (the same
@@ -4563,7 +4655,6 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
     if held.get("qty"):
         tp_bars = _minute_bars_payload(ContextInfo, symbol,
                                        PARAMS.get("bars_count", 80))
-        up_stop = _instrument_up_stop(ContextInfo, symbol)
         if reseal is None:
             reseal = _afternoon_reseal_from(tp_bars, symbol, up_stop,
                                             PARAMS.get("ld_seal_tolerance", 0.995))
@@ -4752,7 +4843,13 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         # (pool ladder_height is NOT a substitute). Absent = honest decline.
         "consec_boards": pre.get("consec_boards"),
         "afternoon_reseal": reseal,
-        "up_stop": pre.get("up_stop"),
+        # DRAGON-UPSTOP-FIX 2026-12-17: resolved board prices (instrument
+        # authoritative, same-day precalc fallback only) and the display name
+        # (instrument name, else baked stocks name). rules_t ST gate and
+        # rules_ladder/rules_form both read these keys.
+        "up_stop": up_stop,
+        "down_stop": down_stop,
+        "name": name,
         # BOX-SIZING-MARKET 2026-11-23: prefer the baked reading; when precalc
         # has none (today's case) fall back to the in-box daily-bar reading so
         # the sizing chain stops landing in the blind spot every single round.

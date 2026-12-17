@@ -271,6 +271,10 @@ class SellWindowBehaviorTest(unittest.TestCase):
         self.saved_params = dict(m.PARAMS)
         m.PARAMS["symbols"] = [self.symbol]
         m.PARAMS["hot_pool"] = {}
+        # DRAGON-UPSTOP-FIX：旧 ST 4.9% 兜底已删除，云烘焙的 tp_plan 必须带板宽
+        # （000001.SZ 主板 9.9 → 涨跌停 10.99/9.01），否则 _clamp_sell_price 诚实地拒单。
+        m.PARAMS["tp_plan"] = {"20261123": {"000001": {
+            "limit_pct": 9.9, "prev_close": 10.0}}}
         m.PARAMS["sell_confirm_rounds"] = 2
         m.PARAMS["sell_confirm_sec"] = 60
         # 2026-12-08：生产默认改成按腿窗口（stop_loss 首轮即出）+ 回差复位。
@@ -334,8 +338,8 @@ class SellWindowBehaviorTest(unittest.TestCase):
         # Counter tick keys (normalize_tick reads lastPrice/lastClose): the sell
         # dispatch now needs prev_close to clamp the limit into the board band,
         # so a fixture with our own field names would silently read None and
-        # land on sell_limit_unknown. Quote 9.00 vs prev 10.00 -> the band is
-        # [9.51, 10.49], so the placed price is clamped up to 9.51.
+        # land on sell_limit_unknown. Quote 9.00 vs prev 10.00 with baked 9.9%
+        # -> the band is [9.01, 10.99], so the placed price is clamped up to 9.01.
         ctx = _FakeContext({self.symbol: {"lastPrice": 9.0, "lastClose": 10.0,
                                           "volume": 100000, "ask1": 9.01, "bid1": 9.0}})
         return self.mod.run_round(ctx, _MID_SESSION)

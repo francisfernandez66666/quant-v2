@@ -1002,7 +1002,7 @@ func (e *Engine) tLiquidityBlock(code string, q *data.StockInfo, p TParams) stri
 		}
 	}
 	if strings.Contains(strings.ToUpper(q.Name), "ST") {
-		return "ST/退市整理股不做日内回转（±5% 限制 + 停牌风险，止损通道随时关门）"
+		return "ST/退市整理股不做日内回转（风险警示/退市整理 + 停牌风险，止损通道随时关门）"
 	}
 	if p.MinListedDays > 0 {
 		if p.StockMeta == nil {
@@ -1046,10 +1046,13 @@ func tIntradayBlock(q *data.StockInfo, v float64, p TParams) string {
 	}
 	if p.LimitDistancePct > 0 {
 		up, down := tLimitPrices(q.Code, q.Name, base)
-		if up > 0 && q.Price >= up*(1-p.LimitDistancePct/100) {
+		if up <= 0 || down <= 0 {
+			return "板宽不可得：距涨跌停门无法判定，本轮不做 T"
+		}
+		if q.Price >= up*(1-p.LimitDistancePct/100) {
 			return "逼近涨停：反T卖腿可能封板、正T也买不进，本票本轮不做"
 		}
-		if down > 0 && q.Price <= down*(1+p.LimitDistancePct/100) {
+		if q.Price <= down*(1+p.LimitDistancePct/100) {
 			return "逼近跌停：正T买腿买得到也卖不掉，本票本轮不做"
 		}
 	}
@@ -1404,6 +1407,9 @@ func tLimitPrices(code, name string, prevClose float64) (up, down float64) {
 		return 0, 0
 	}
 	pct := LimitUpPct(code, name)
+	if pct <= 0 {
+		return 0, 0
+	}
 	return round2(prevClose * (1 + pct/100)), round2(prevClose * (1 - pct/100))
 }
 

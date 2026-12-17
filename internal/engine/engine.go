@@ -3064,14 +3064,26 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 	// 封板股买单现实中几乎无法排队成交，auto 模式直接报单只会买在炸板瞬间或制造虚假成交。
 	// English: §GAP1.5 sealed-board buy guard (same board-aware rule as the paper book) — a buy order
 	// against a sealed limit-up board is practically unfillable; skip instead of firing at the blast.
-	if si := live[sig.Code]; si != nil && si.ChangePct >= paper.LimitUpPct(sig.Code, sig.Name) {
-		log.Printf("[qmt] %s(%s) 涨停封板 %.1f%%≥%.1f%% 拒买跳过", sig.Code, sig.Name,
-			si.ChangePct, paper.LimitUpPct(sig.Code, sig.Name))
-		// §DAILY_OPSLOG 按天/按股去重（同一封板股每 5s 循环都会触达，全记会刷屏）
-		opslog.DayOnce("limitup:"+sig.Code, func() {
-			opslog.Logf("quant", "涨停封板拒买 %s(%s) 涨幅=%.1f%% 策略=%s/%s", sig.Code, sig.Name, si.ChangePct, sig.StrategyID, sig.Strategy)
-		})
-		return
+	if si := live[sig.Code]; si != nil {
+		// §DRAGON-UPSTOP-FIX：ST 与同板块普通股同档（2026-07-06 起主板 ST 10%），按真实板宽判封板；
+		// 仅板宽异常（lp<=0）时防御性拒买跳过，不得用 0 比涨幅。
+		lp := paper.LimitUpPct(sig.Code, sig.Name)
+		if lp <= 0 {
+			log.Printf("[qmt] %s(%s) 板宽参数异常拒买跳过", sig.Code, sig.Name)
+			opslog.DayOnce("limitup:"+sig.Code, func() {
+				opslog.Logf("quant", "板宽不可得拒买 %s(%s) 策略=%s/%s", sig.Code, sig.Name, sig.StrategyID, sig.Strategy)
+			})
+			return
+		}
+		if si.ChangePct >= lp {
+			log.Printf("[qmt] %s(%s) 涨停封板 %.1f%%≥%.1f%% 拒买跳过", sig.Code, sig.Name,
+				si.ChangePct, lp)
+			// §DAILY_OPSLOG 按天/按股去重（同一封板股每 5s 循环都会触达，全记会刷屏）
+			opslog.DayOnce("limitup:"+sig.Code, func() {
+				opslog.Logf("quant", "涨停封板拒买 %s(%s) 涨幅=%.1f%% 策略=%s/%s", sig.Code, sig.Name, si.ChangePct, sig.StrategyID, sig.Strategy)
+			})
+			return
+		}
 	}
 	// 最低买入价闸（owner 2026-10-12 裁决）：现价低于阈值的"杂毛股"不做自动买入。
 	// 阈值出厂默认 5 元（EffectiveMinBuyPrice 内 0 兜默认、负数=显式关闭，存量账号快照缺键

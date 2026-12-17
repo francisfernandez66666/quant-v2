@@ -316,7 +316,10 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         merged = self.mod.merge_side_policy(snap, snap, req, datetime.datetime.now().astimezone())
         merged["enabled"] = True
         import hashlib
-        payload = {"wl": ["dragon"], "rules": [], "bearish": [], "bullish": {},
+        payload = {"wl": ["dragon"], "rules": [],
+                   "effective_hash": self.mod.carrier_effective_hash_from(
+                       {"qmt": {"strategies": ["dragon"]}}, [], ["dragon"]),
+                   "bearish": [], "bullish": {},
                    "force_sell": [], "reversal": hashlib.sha256(b"[]").hexdigest()[:16],
                    "signal_pool": [], "precalc": {}, "sector_map": {}, "buy_codes": [],
                    "t_bake": self._t_bake_digest(),

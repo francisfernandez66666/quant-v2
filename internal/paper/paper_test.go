@@ -909,8 +909,9 @@ func TestMaxPositionsContinueProcessing(t *testing.T) {
 	}
 }
 
-// TestLimitUpByBoard §R6 分板块封板幅度：主板10%、创业科创20cm、ST 5%。
-// English: board-aware sealed-board thresholds — main 10%, ChiNext/STAR 20%, ST 5%.
+// TestLimitUpByBoard §R6 分板块封板幅度：主板10%、创业科创20% 等；2026-07-06 起 ST 与
+// 同板块普通股同档（沪深主板 ST 10% → 9.9，双创 ST 20% → 19.9），不再按名称猜 4.9 或判未知。
+// English: board-aware sealed-board thresholds — main 10%, ChiNext/STAR 20%; ST shares its board band.
 func TestLimitUpByBoard(t *testing.T) {
 	if LimitUpPct("600000.SH", "浦发银行") != 9.9 {
 		t.Fatal("主板应为 9.9")
@@ -921,8 +922,11 @@ func TestLimitUpByBoard(t *testing.T) {
 	if LimitUpPct("688160.SH", "") != 19.9 {
 		t.Fatal("科创板应为 19.9")
 	}
-	if LimitUpPct("002084.SH", "*ST海工") != 4.9 {
-		t.Fatal("ST 应为 4.9")
+	if LimitUpPct("002084.SH", "*ST海工") != 9.9 {
+		t.Fatal("主板 ST 应与普通主板同档 9.9（2026-07-06 起 ST 涨跌幅 10%）")
+	}
+	if LimitUpPct("300001.SZ", "*ST创业") != 19.9 {
+		t.Fatal("创业板 ST 应与同板块同档 19.9（20%）")
 	}
 	if LimitUpPct("920001.BJ", "北交所") != 29.9 {
 		t.Fatal("北交所应为 29.9")
@@ -1047,5 +1051,78 @@ func TestPoolMinScoreNotBypassedByFullConfidence(t *testing.T) {
 	e.OnSignals([]combat_agent.Signal{sig}, map[string]*data.StockInfo{"600000.SH": {Price: 10}})
 	if len(e.positions) != 0 {
 		t.Fatalf("confidence=1.0 的真实信号仍应受 MinScore=110 拦截, got %d positions", len(e.positions))
+	}
+}
+
+// TestLimitUpSTSameAsBoard §DRAGON-UPSTOP-FIX：2026-07-06 起沪深主板 ST 涨跌幅 10%
+// （双创 ST 20%、北交 ST 30%），ST 与同板块普通股同档：自动撮合/手动买入/融券开仓/
+// T 近板/涨跌停价均按 9.9% 判定，不再按名称判 0 或 fail-closed。
+func TestLimitUpSTSameAsBoard(t *testing.T) {
+	name := "*ST海工"
+	code := "002084.SH"
+	if got := LimitUpPct(code, name); got != 9.9 {
+		t.Fatalf("ST LimitUpPct=%v want 9.9", got)
+	}
+	now := time.Now()
+	// 自动撮合：ST 涨 9.95% 按封板拒买并留痕；涨 5% 未封板正常建仓
+	e := New(testCfg(), "")
+	e.SetStrategyPools([]string{"dragon"})
+	e.OnSignals([]combat_agent.Signal{
+		{Code: code, Name: name, Strategy: "龙头", StrategyType: "dragon", Direction: "做多", Action: "buy", Price: 10, GeneratedAt: now},
+	}, map[string]*data.StockInfo{code: {Code: code, Name: name, Price: 10.5, ChangePct: 9.95}})
+	if len(e.positions) != 0 {
+		t.Fatal("ST 涨 9.95% 已封板不应建仓")
+	}
+	found := false
+	for _, o := range e.Orders() {
+		if o.Code == code && o.Status == "rejected" && strings.Contains(o.Reason, "涨停封板") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ST 封板拒买应有 rejected 审计留痕")
+	}
+	eOK := New(testCfg(), "")
+	eOK.SetStrategyPools([]string{"dragon"})
+	qOK := map[string]*data.StockInfo{code: {Code: code, Name: name, Price: 10, ChangePct: 5}}
+	eOK.OnSignals([]combat_agent.Signal{
+		{Code: code, Name: name, Strategy: "龙头", StrategyType: "dragon", Direction: "做多", Action: "buy", Price: 10, GeneratedAt: now},
+	}, qOK)
+	if len(eOK.positions) != 1 {
+		t.Fatalf("ST 涨 5%% 未封板应建仓, got %d", len(eOK.positions))
+	}
+	// 手动买入两入口：封板拒、非封板放行
+	qUp := map[string]*data.StockInfo{code: {Code: code, Name: name, Price: 10.5, ChangePct: 9.95}}
+	eM := New(testCfg(), "")
+	if err := eM.BuyInPool(code, name, "龙头", "", 10, qUp); err == nil || !strings.Contains(err.Error(), "涨停封板") {
+		t.Fatalf("BuyInPool ST 封板应拒买, got %v", err)
+	}
+	if err := eM.BuyExInPool(code, name, "龙头", "", 10, 10.5, 100, qUp); err == nil || !strings.Contains(err.Error(), "涨停封板") {
+		t.Fatalf("BuyExInPool ST 封板应拒买, got %v", err)
+	}
+	if err := eM.BuyInPool(code, name, "龙头", "", 10, qOK); err != nil {
+		t.Fatalf("BuyInPool ST 非封板应放行, got %v", err)
+	}
+	// 融券开仓：ST 跌 9.95% 按跌停拒开
+	se := New(shortCfg(), "")
+	qDown := map[string]*data.StockInfo{code: {Code: code, Name: name, Price: 9.0, ChangePct: -9.95}}
+	if _, err := se.ShortOpenManual(code, name, "放量破位", "break_down", 10, qDown); err == nil {
+		t.Fatal("融券开仓 ST 跌停应拒绝")
+	}
+	if len(se.shorts) != 0 {
+		t.Fatal("融券拒单不应建仓")
+	}
+	// T 涨跌停价与日内近板门：主板 ST 按 9.9% → 10.99/9.01；近板拦、不近放行
+	if up, down := tLimitPrices(code, name, 10); up != 10.99 || down != 9.01 {
+		t.Fatalf("ST tLimitPrices=(%v,%v) want (10.99,9.01)", up, down)
+	}
+	p := TParams{MinAmplitudePct: 1, VWAPDevPct: 0.5, NearExtremePct: 0.3, LimitDistancePct: 1}
+	near := &data.StockInfo{Code: code, Name: name, PrevClose: 10, Close: 10.95, High: 10.95, Low: 9.5, Price: 10.95}
+	if why := tIntradayBlock(near, 10.0, p); !strings.Contains(why, "逼近涨停") {
+		t.Fatalf("ST 近 9.9%% 板应拦 T, got %q", why)
+	}
+	far := &data.StockInfo{Code: code, Name: name, PrevClose: 10, Close: 10.5, High: 10.5, Low: 9.5, Price: 10.5}
+	if why := tIntradayBlock(far, 10.0, p); why != "" {
+		t.Fatalf("ST 涨 5%% 不应因板宽拦 T, got %q", why)
 	}
 }

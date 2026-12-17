@@ -51,7 +51,7 @@ func costRoundTripPnlEx(rawEntry, rawExit, buySlip, sellSlip float64) float64 {
 
 // costOpenAtLimitUp 开盘即封板不可成交判定（§GAP4.2）：开盘价 ≥ 前收×(1+板块涨停幅) − 容差。
 // 一字板/秒板买单现实中几乎排队无望；容差 0.001 吸收复权价缩放后的舍入误差。
-// 局限：bars 不带名称，ST 档（5%）不在此判定，按代码板块幅度近似。
+// 局限：bars 不带名称；2026-07-06 起 ST 与同板块普通股同档，按代码板块幅度近似（历史旧 ST 5% 不回溯重算）。
 // English: unfillable-at-open check — an open already at the board limit cannot realistically be filled.
 func costOpenAtLimitUp(code string, prevClose, open float64) bool {
 	if prevClose <= 0 || open <= 0 {

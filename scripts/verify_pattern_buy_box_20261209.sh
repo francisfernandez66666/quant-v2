@@ -36,6 +36,10 @@ case "$SRC" in
         | grep -qF -- "'double_bump'"; then
       bad reason=double_bump_in_whitelist "生产关闭战法仍在 enabled_strategies 白名单里"
     fi
+    if printf '%s\n' "$SRC" | grep -E "^[[:space:]]*'enabled_strategies':" \
+        | grep -qF -- "'dragon_return'"; then
+      bad reason=dragon_return_in_whitelist "龙回头生产关闭期仍在 enabled_strategies 白名单里"
+    fi
     if printf '%s\n' "$SRC" | grep -qF -- "'double_bump': 'live'"; then
       bad reason=double_bump_armed "双凸生产关闭期不得为 live"
     fi

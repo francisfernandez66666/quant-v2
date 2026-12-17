@@ -274,7 +274,6 @@ MAPPING = [
     ("t_limit_pct_wide", ("t_limit_pct_wide",), None),
     ("t_limit_pct_star", ("t_limit_pct_star",), None),
     ("t_limit_pct_bse", ("t_limit_pct_bse",), None),
-    ("t_limit_pct_st", ("t_limit_pct_st",), None),
     ("t_ghost_grace_sec", ("t_ghost_grace_sec",), None),
     ("t_premise_grace_sec", ("t_premise_grace_sec",), None),
     ("t_regime_stale_sec", ("t_regime_stale_sec",), None),

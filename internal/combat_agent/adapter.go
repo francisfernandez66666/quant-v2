@@ -136,13 +136,16 @@ func avgVol(kl []data.KLine, n int) float64 {
 //
 // 返回值：
 //   - 龙回头战法输入数据指针
-func dragonReturnDataFromMarketData(code string, md *strategy_engine.StockMarketData, sector *sector_agent.VerifiedSector) *dragon_return.StockData {
+func dragonReturnDataFromMarketData(code string, md *strategy_engine.StockMarketData, sector *sector_agent.VerifiedSector, klOverride ...[]data.KLine) *dragon_return.StockData {
 	sd := &dragon_return.StockData{
 		Code:         code,
 		Name:         md.Name,
 		CurrentPrice: md.Price,
 	}
 	kl := md.KLines
+	if len(klOverride) > 0 {
+		kl = klOverride[0]
+	}
 	// 历史K线不足30根时缺少均线/主升段数据，返回零值安全降级（0分）
 	// English: fewer than 30 K-lines → no MA/main-rally data, return zero struct as a safe 0-score degrade.
 	if len(kl) < drMinBars {
@@ -288,7 +291,7 @@ func evalFor(runner StrategyRunner, code string, md *strategy_engine.StockMarket
 		// English: dragon — K-lines + sector resonance (verified sector folded into a SectorInfo list).
 		var sectors []data.SectorInfo
 		if sector != nil {
-			sectors = []data.SectorInfo{{Name: sector.Name, ChangePct: sector.ChangePct}}
+			sectors = []data.SectorInfo{{Name: sector.Name, ChangePct: sector.ChangePct, LimitupCnt: sector.LimitupCnt}}
 		}
 		return st.EvaluateReal(code, stockInfoFromMarketData(md), md.KLines, sectors, md.LiveBarIncomplete), nil
 	case *double_bump.DoubleBumpStrategy:
@@ -296,13 +299,15 @@ func evalFor(runner StrategyRunner, code string, md *strategy_engine.StockMarket
 		// English: double-bump — realtime info + K-lines.
 		return st.EvaluateReal(code, stockInfoFromMarketData(md), md.KLines, md.LiveBarIncomplete), nil
 	case *dragon_return.DragonReturnStrategy:
-		// 龙回头：从日K派生首轮涨幅/回调/缩量输入
-		// English: dragon-return — derive first-rise/pullback/shrink inputs from daily K-lines.
-		return st.Evaluate(code, dragonReturnDataFromMarketData(code, md, sector))
+		// 龙回头：从日K派生首轮涨幅/回调/缩量输入（closed_bars_only 由策略自身过滤未完成 bar）
+		// English: dragon-return — derive first-rise/pullback/shrink inputs from daily K-lines;
+		// closed_bars_only filtering happens in the strategy's CompleteBars before derivation.
+		kl := st.CompleteBars(md.KLines, md.LiveBarIncomplete)
+		return st.Evaluate(code, dragonReturnDataFromMarketData(code, md, sector, kl))
 	case *n_shape.NShapeStrategy:
 		// N形：日K A波 + 日内快照 B段 + 上下文（含情绪硬闸 + D1 事件 + PE）
 		// English: N-shape — daily A-wave + intraday B-snapshot + context (emotion gate, D1 event, PE).
-		return st.EvaluateWave(buildWaveA(md, sector), buildIntradayB(md), buildCtx(md, emotionPhase, d1, eventDesc, pe))
+		return st.EvaluateWave(buildWaveA(md, sector), buildIntradayB(md), buildCtx(md, emotionPhase, d1, eventDesc, pe, sector))
 	case *high_churn.Strategy, *break_down.Strategy, *leader_decay.Strategy, *good_news_fade.Strategy:
 		// §SHORT-1 做空四战法：统一消费适配层派生的 shortbase.Data（一次派生四战法共享）。
 		// 常规路径由 ScanShort→evalShort 直接注入预派生 sd；此分支兜底任何走 evalFor 的调用方。

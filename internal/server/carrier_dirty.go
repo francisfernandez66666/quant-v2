@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"time"
@@ -15,12 +17,97 @@ import (
 	"quant-trading-v2/internal/data"
 )
 
+// §7.5 账号级载体输入哈希口径（server ↔ bake 同一规范化函数）：
+// 覆盖该账号载体实际消费的账号级输入（白名单过滤停用后的 enabled_strategies +
+// factor_rules 显示收敛体 + 账号 rules 的载体段 scrub 凭据后 + strategy_amounts/allocs +
+// 派生后的有效 rule_arm），排除全局 rules.strategy.* 与 mode/auto_sell 等载体不消费字段。
+// canonical JSON：键排序、无空白、纯 ASCII（与 scripts/carrier_hot_reload_gz.py 同式）。
+var carrierHashSections = []string{
+	"qmt", "sizing", "paper", "risk_ctrl", "runtime", "position",
+	"enhance", "signal_ctl", "emotion_cycle", "concept", "main_sector", "theme",
+}
+
+var carrierFormKindIDs = []string{"dragon", "double_bump", "dragon_return", "n_shape"}
+var carrierProductionDisabled = []string{"double_bump", "dragon_return"}
+
+// carrierBaseRuleArm 必须与仓库 qmt_gateway/local_executor_params.json 的 params.rule_arm
+// 逐键一致（§356 门禁锁）；派生有效表时只对 FORM_KIND_IDS 做白名单/生产关闭压制。
+var carrierBaseRuleArm = map[string]string{
+	"break_down":       "live",
+	"double_bump":      "off",
+	"dragon":           "live",
+	"dragon_return":    "off",
+	"factor_composite": "live",
+	"good_news_fade":   "live",
+	"high_churn":       "live",
+	"leader_decay":     "live",
+	"leader_decay_v2":  "live",
+	"n_shape":          "shadow",
+	"pattern_template": "shadow",
+}
+
+func (s *Server) carrierOwnerID() string {
+	if s == nil || s.cfg == nil {
+		return ""
+	}
+	if oid := s.cfg.OperatorID(); oid != "" {
+		return oid
+	}
+	return s.operatorID()
+}
+
+// effectiveQMTStrategies 返回该账号有效实盘白名单：本账号 stored → admin 有效 → 全局。
+// 空数组/缺省按 §7.5.1 "账号级默认对齐 admin" 回退，不再保留"空=全部允许"旧口径。
+func (s *Server) effectiveQMTStrategies(uid string) []string {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	if cfg := s.cfg.GetQMTConfigFor(uid); cfg != nil && len(cfg.Strategies) > 0 {
+		return append([]string{}, cfg.Strategies...)
+	}
+	if oid := s.carrierOwnerID(); oid != "" && oid != uid {
+		if a := s.cfg.GetQMTConfigFor(oid); a != nil && len(a.Strategies) > 0 {
+			return append([]string{}, a.Strategies...)
+		}
+	}
+	if g := s.cfg.Get(); g != nil && len(g.QMT.Strategies) > 0 {
+		return append([]string{}, g.QMT.Strategies...)
+	}
+	return nil
+}
+
+// defaultQMTStrategiesFor 用于 applySetQMTConfig 收到空数组时的缺省解析：
+// 目标非 admin 取 admin 有效白名单；目标就是 admin 取本次保存前有效值/全局，仍空则拒绝。
+func (s *Server) defaultQMTStrategiesFor(target string, current []string) []string {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	oid := s.carrierOwnerID()
+	if oid != "" && target != oid {
+		if a := s.cfg.GetQMTConfigFor(oid); a != nil && len(a.Strategies) > 0 {
+			return append([]string{}, a.Strategies...)
+		}
+		if g := s.cfg.Get(); g != nil && len(g.QMT.Strategies) > 0 {
+			return append([]string{}, g.QMT.Strategies...)
+		}
+		return nil
+	}
+	if len(current) > 0 {
+		return append([]string{}, current...)
+	}
+	if g := s.cfg.Get(); g != nil && len(g.QMT.Strategies) > 0 {
+		return append([]string{}, g.QMT.Strategies...)
+	}
+	return nil
+}
+
 // carrierDirtyForAccount 2026-12-16 §7.5.2：账号级配置保存后，只给目标账号排一次重烘。
 //
 // 资格前检与 fanout::accounts_with_carrier 同源（accounts/<uid>/box_key.json 存在 &&
 // qmt.enabled=true）；不合格不入队并如实回 reason。哈希覆盖该账号载体实际消费的
-// 账号级输入（白名单/额度/预算/回踩/账号规则 scrub 凭据），全局 rules.strategy.*
-// 不进单账号哈希（§7.5.4）。哈希不变不排队；返回 carrier_delivery 事实，不承诺已生效。
+// 账号级输入（有效白名单/停用过滤/规则收敛体/账号规则载体段 scrub/额度覆盖/有效 rule_arm），
+// 全局 rules.strategy.* 不进单账号哈希（§7.5.4）。哈希不变不排队；同哈希 pending 返回
+// already_pending；返回 carrier_delivery 事实，不承诺已生效。
 func (s *Server) carrierDirtyForAccount(target, reason string) map[string]interface{} {
 	out := map[string]interface{}{"queued": false, "hash": "", "prev_hash": "", "direction": "", "reason": reason}
 	if s == nil || s.auth == nil || s.cfg == nil || target == "" {
@@ -33,12 +120,14 @@ func (s *Server) carrierDirtyForAccount(target, reason string) map[string]interf
 		out["reason"] = "no_box_key"
 		return out
 	}
-	cfg := s.cfg.GetQMTConfigFor(target)
-	if cfg == nil || !cfg.Enabled {
+	// 资格前检与 fanout::accounts_with_carrier 同源：该账号自己存有 quant_config_json_v1
+	// 且其中 qmt.enabled=true（不允许靠继承 admin 的 enabled 混入）。
+	ownQMT, ownStored := s.cfg.StoredQMTConfigFor(target)
+	if !ownStored || !ownQMT.Enabled {
 		out["reason"] = "qmt_disabled"
 		return out
 	}
-	hash := carrierEffectiveHashOf(*cfg)
+	hash, _, rawWL := s.carrierEffectiveHashAndWL(target)
 	out["hash"] = hash
 	hashPath := filepath.Join(dataDir, "accounts", target, "carrier_effective_hash")
 	prev := ""
@@ -50,7 +139,34 @@ func (s *Server) carrierDirtyForAccount(target, reason string) map[string]interf
 		out["reason"] = "unchanged"
 		return out
 	}
-	// 方向分流：新白名单是旧白名单的真子集 → 收窄类（intraday_priority=true），否则放宽类。
+	// 同哈希 pending：urgent 已含该账号（或 market 广播）且 pending 记录的哈希就是本次值。
+	pendingHashPath := filepath.Join(dataDir, "accounts", target, "carrier_pending_hash")
+	pendHash := ""
+	if raw, err := os.ReadFile(pendingHashPath); err == nil {
+		pendHash = strings.TrimSpace(string(raw))
+	}
+	urgentPath := filepath.Join(dataDir, "carrier_urgent.json")
+	if pendHash == hash {
+		if raw, err := os.ReadFile(urgentPath); err == nil {
+			var doc struct {
+				Accounts []string `json:"accounts"`
+				Market   bool     `json:"market"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				pending := doc.Market
+				for _, u := range doc.Accounts {
+					if u == target {
+						pending = true
+					}
+				}
+				if pending {
+					out["reason"] = "already_pending"
+					return out
+				}
+			}
+		}
+	}
+	// 方向分流：新有效白名单是旧白名单的真子集 → 收窄类（intraday_priority=true），否则放宽类。
 	direction := "widen"
 	wlPath := filepath.Join(dataDir, "accounts", target, "carrier_last_whitelist.json")
 	if raw, err := os.ReadFile(wlPath); err == nil {
@@ -61,7 +177,7 @@ func (s *Server) carrierDirtyForAccount(target, reason string) map[string]interf
 				oldSet[x] = true
 			}
 			newSet := map[string]bool{}
-			for _, x := range cfg.Strategies {
+			for _, x := range rawWL {
 				newSet[x] = true
 			}
 			subset := true
@@ -77,51 +193,261 @@ func (s *Server) carrierDirtyForAccount(target, reason string) map[string]interf
 		}
 	}
 	out["direction"] = direction
-	// 已有同哈希 pending：查 urgent 文件是否已含该账号且带 strategy_switch 类
-	urgentPath := filepath.Join(dataDir, "carrier_urgent.json")
-	if raw, err := os.ReadFile(urgentPath); err == nil {
-		var doc struct {
-			Accounts []string `json:"accounts"`
-			Market   bool     `json:"market"`
-		}
-		if json.Unmarshal(raw, &doc) == nil && !doc.Market {
-			for _, u := range doc.Accounts {
-				if u == target {
-					out["reason"] = "already_pending"
-					return out
-				}
-			}
-		}
-	}
-	if err := enqueueUrgentAccount(dataDir, target, direction == "narrow"); err != nil {
+	// 账号级入队永远 market=false（market 是全局广播位，不能被单账号保存抬高）。
+	if err := enqueueUrgentAccount(dataDir, target, false); err != nil {
 		out["reason"] = "enqueue_failed"
 		return out
 	}
-	// 记录本次白名单（供下次方向判定）；哈希只在发布成功后由烘焙侧写入，不在这里写。
-	_ = os.WriteFile(wlPath, []byte(mustJSON(cfg.Strategies)), 0o644)
+	// 服务端记录本次白名单/待处理哈希/方向（供幂等、方向判定与烘焙侧 manifest 位）。
+	_ = os.WriteFile(wlPath, []byte(mustJSON(rawWL)), 0o644)
+	_ = os.WriteFile(pendingHashPath, []byte(hash), 0o644)
+	_ = os.WriteFile(filepath.Join(dataDir, "accounts", target, "carrier_pending_direction.json"),
+		[]byte(mustJSON(map[string]interface{}{"direction": direction, "hash": hash})), 0o644)
 	out["queued"] = true
 	out["reason"] = "queued"
 	return out
 }
 
-// carrierEffectiveHashOf 账号级载体输入规范化 JSON 的 sha256（键排序、ASCII、scrub token）。
-func carrierEffectiveHashOf(cfg interface{}) string {
-	b, _ := json.Marshal(cfg)
-	var m map[string]interface{}
-	_ = json.Unmarshal(b, &m)
-	if m != nil {
-		for _, k := range []string{"token", "report_token"} {
-			if _, ok := m[k]; ok {
-				m[k] = "***"
-			}
+// carrierEffectiveHashAndWL 计算目标账号有效白名单与 §7.5.4 规范化哈希（server 侧）。
+// 与烘焙侧 scripts/carrier_hot_reload_gz.py::carrier_effective_hash 同输入同口径。
+// 返回 (hash, 过滤停用后的有效白名单, 解析空值后的原始有效白名单)。
+func (s *Server) carrierEffectiveHashAndWL(target string) (string, []string, []string) {
+	doc := s.carrierEffectiveRulesDoc(target)
+	rawWL := s.effectiveQMTStrategies(target)
+	// 两侧统一：live_rules.qmt.strategies = 解析空值后的账号有效白名单（与 load_live 一致）。
+	if _, ok := doc["qmt"].(map[string]interface{}); !ok {
+		doc["qmt"] = map[string]interface{}{}
+	}
+	qmtMap := doc["qmt"].(map[string]interface{})
+	qmtList := make([]interface{}, 0, len(rawWL))
+	for _, x := range rawWL {
+		qmtList = append(qmtList, x)
+	}
+	qmtMap["strategies"] = qmtList
+	f := s.readAppliedFactorRulesForHash()
+	disabled := map[string]bool{}
+	byID := map[string]map[string]interface{}{}
+	for _, r := range f {
+		id, _ := r["id"].(string)
+		if id == "" {
+			continue
+		}
+		if en, ok := r["enabled"].(bool); ok && !en {
+			disabled[id] = true
+		}
+		if _, exists := byID[id]; !exists {
+			byID[id] = r
 		}
 	}
-	canonical := canonicalJSON(m)
+	wlEff := make([]string, 0, len(rawWL))
+	for _, id := range rawWL {
+		if !disabled[id] {
+			wlEff = append(wlEff, id)
+		}
+	}
+	// factor_rules 显示收敛体（与 rebuild_snapshots + sync_strategy_switches 一致，按白名单顺序）。
+	sel := make([]interface{}, 0)
+	for _, id := range wlEff {
+		r, ok := byID[id]
+		if !ok {
+			continue
+		}
+		item := map[string]interface{}{"id": id, "name": id}
+		for _, k := range []string{"factors", "weights", "directions", "buy_threshold", "entry_style"} {
+			if v, ok := r[k]; ok {
+				item[k] = v
+			}
+		}
+		if _, ok := item["entry_style"]; !ok {
+			if id == "fac_118" {
+				item["entry_style"] = "left"
+			} else {
+				item["entry_style"] = "unclassified"
+			}
+		}
+		sel = append(sel, item)
+	}
+	// 账号载体段（scrub 凭据；剔除全局 strategy 与 qmt.mode/auto_sell）。
+	live := map[string]interface{}{}
+	normDoc := normalizeRulesDoc(doc)
+	for _, sec := range carrierHashSections {
+		v, ok := normDoc[sec]
+		if !ok {
+			continue
+		}
+		sv := scrubHashValue(v)
+		if sec == "qmt" {
+			if m, ok := sv.(map[string]interface{}); ok {
+				delete(m, "mode")
+				delete(m, "auto_sell")
+			}
+		}
+		live[sec] = sv
+	}
+	amounts := map[string]interface{}{}
+	allocs := map[string]interface{}{}
+	if m, ok := normDoc["qmt"].(map[string]interface{}); ok {
+		if x, ok := m["strategy_amounts"].(map[string]interface{}); ok {
+			amounts = x
+		}
+		if x, ok := m["strategy_allocs"].(map[string]interface{}); ok {
+			allocs = x
+		}
+	}
+	// 派生后的有效 rule_arm（白名单外强制 off / 生产关闭永久 off）。
+	arm := map[string]interface{}{}
+	for k, v := range carrierBaseRuleArm {
+		arm[k] = v
+	}
+	prodOff := map[string]bool{}
+	for _, id := range carrierProductionDisabled {
+		prodOff[id] = true
+	}
+	inWL := map[string]bool{}
+	for _, id := range wlEff {
+		inWL[id] = true
+	}
+	for _, sid := range carrierFormKindIDs {
+		if prodOff[sid] || !inWL[sid] {
+			arm[sid] = "off"
+			continue
+		}
+		if mode, _ := arm[sid].(string); mode != "live" && mode != "shadow" && mode != "off" {
+			arm[sid] = "shadow"
+		}
+	}
+	payload := map[string]interface{}{
+		"enabled_strategies": wlEff,
+		"factor_rules":       sel,
+		"live_rules":         live,
+		"strategy_amounts":   amounts,
+		"strategy_allocs":    allocs,
+		"rule_arm":           arm,
+	}
+	canonical := canonicalJSON(payload)
 	sum := sha256.Sum256([]byte(canonical))
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), wlEff, rawWL
 }
 
-// canonicalJSON 稳定序列化：map 键按字典序排序（与烘焙侧 canonical 口径一致）。
+func normalizeRulesDoc(doc map[string]interface{}) map[string]interface{} {
+	if doc == nil {
+		return map[string]interface{}{}
+	}
+	if _, hasQMT := doc["qmt"]; !hasQMT {
+		if r, ok := doc["rules"].(map[string]interface{}); ok {
+			return r
+		}
+	}
+	return doc
+}
+
+// carrierEffectiveRulesDoc 取目标账号生效的账号级规则文档（stored → admin stored →
+// 历史系统级 → 全局默认 marshal），保持与 auth.json 中原始 JSON 同形以便与烘焙侧对齐。
+func (s *Server) carrierEffectiveRulesDoc(uid string) map[string]interface{} {
+	dataDir := ""
+	if s.auth != nil {
+		dataDir = s.auth.DataDir()
+	}
+	_ = dataDir
+	tryRaw := func(u string) map[string]interface{} {
+		if s.cfg == nil || u == "" {
+			return nil
+		}
+		raw, ok := s.cfg.AccountKVRaw(u, "quant_config_json_v1")
+		if !ok || len(raw) == 0 {
+			return nil
+		}
+		var m map[string]interface{}
+		if json.Unmarshal(raw, &m) != nil || m == nil {
+			return nil
+		}
+		return normalizeRulesDoc(m)
+	}
+	if m := tryRaw(uid); m != nil {
+		return m
+	}
+	if oid := s.carrierOwnerID(); oid != "" && oid != uid {
+		if m := tryRaw(oid); m != nil {
+			return m
+		}
+	}
+	if m := tryRaw(""); m != nil {
+		return m
+	}
+	var m map[string]interface{}
+	if s.cfg != nil {
+		if b, err := json.Marshal(s.cfg.GetRulesFor(uid)); err == nil {
+			_ = json.Unmarshal(b, &m)
+		}
+	}
+	if m == nil {
+		m = map[string]interface{}{}
+	}
+	return normalizeRulesDoc(m)
+}
+
+// readAppliedFactorRulesForHash 读 applied_factors.json（list 或 {rules:[...]}；不含凭据）。
+func (s *Server) readAppliedFactorRulesForHash() []map[string]interface{} {
+	dir := s.researchDir
+	if dir == "" && s.auth != nil {
+		dir = s.auth.DataDir()
+	}
+	if dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "applied_factors.json"))
+	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	var v interface{}
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	var list []interface{}
+	switch t := v.(type) {
+	case []interface{}:
+		list = t
+	case map[string]interface{}:
+		if rs, ok := t["rules"].([]interface{}); ok {
+			list = rs
+		}
+	}
+	out := make([]map[string]interface{}, 0, len(list))
+	for _, x := range list {
+		if m, ok := x.(map[string]interface{}); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// scrubHashValue 递归剔除凭据键（与烘焙侧 _hash_scrub 同口径）。
+func scrubHashValue(v interface{}) interface{} {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		out := map[string]interface{}{}
+		for k, val := range t {
+			lk := strings.ToLower(k)
+			if strings.Contains(lk, "token") || strings.Contains(lk, "password") ||
+				strings.Contains(lk, "secret") || strings.Contains(lk, "api_key") {
+				continue
+			}
+			out[k] = scrubHashValue(val)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(t))
+		for i, x := range t {
+			out[i] = scrubHashValue(x)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// canonicalJSON 稳定序列化：map 键按字典序排序、无空白、ASCII 转义（与 Python
+// json.dumps(..., sort_keys=True, separators=(",",":"), ensure_ascii=True) 对齐）。
 func canonicalJSON(v interface{}) string {
 	switch t := v.(type) {
 	case map[string]interface{}:
@@ -136,8 +462,7 @@ func canonicalJSON(v interface{}) string {
 			if i > 0 {
 				sb.WriteByte(',')
 			}
-			kb, _ := json.Marshal(k)
-			sb.Write(kb)
+			sb.WriteString(jsonQuoteASCII(k))
 			sb.WriteByte(':')
 			sb.WriteString(canonicalJSON(t[k]))
 		}
@@ -154,10 +479,115 @@ func canonicalJSON(v interface{}) string {
 		}
 		sb.WriteByte(']')
 		return sb.String()
+	case []string:
+		var sb strings.Builder
+		sb.WriteByte('[')
+		for i, x := range t {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString(jsonQuoteASCII(x))
+		}
+		sb.WriteByte(']')
+		return sb.String()
+	case map[string]string:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var sb strings.Builder
+		sb.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString(jsonQuoteASCII(k))
+			sb.WriteByte(':')
+			sb.WriteString(jsonQuoteASCII(t[k]))
+		}
+		sb.WriteByte('}')
+		return sb.String()
+	case string:
+		return jsonQuoteASCII(t)
+	case float64:
+		if math.IsNaN(t) || math.IsInf(t, 0) {
+			return "null"
+		}
+		if t == 0 {
+			return "0"
+		}
+		if math.Trunc(t) == t && math.Abs(t) < 1e15 {
+			return strconv.FormatInt(int64(t), 10)
+		}
+		b, _ := json.Marshal(t)
+		return string(b)
+	case int:
+		return strconv.Itoa(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	case bool:
+		if t {
+			return "true"
+		}
+		return "false"
+	case nil:
+		return "null"
 	default:
 		b, _ := json.Marshal(v)
 		return string(b)
 	}
+}
+
+// jsonQuoteASCII 把字符串序列化为纯 ASCII JSON 字面量（与 Python ensure_ascii 对齐）。
+func jsonQuoteASCII(s string) string {
+	var sb strings.Builder
+	sb.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			sb.WriteString("\\\"")
+		case '\\':
+			sb.WriteString("\\\\")
+		case '\b':
+			sb.WriteString("\\b")
+		case '\f':
+			sb.WriteString("\\f")
+		case '\n':
+			sb.WriteString("\\n")
+		case '\r':
+			sb.WriteString("\\r")
+		case '\t':
+			sb.WriteString("\\t")
+		default:
+			if r < 0x20 {
+				sb.WriteString("\\u")
+				sb.WriteString(hex4(uint16(r)))
+			} else if r < 0x7f {
+				sb.WriteByte(byte(r))
+			} else if r <= 0xffff {
+				sb.WriteString("\\u")
+				sb.WriteString(hex4(uint16(r)))
+			} else {
+				r2 := r - 0x10000
+				hi := uint16(0xd800 + (r2 >> 10))
+				lo := uint16(0xdc00 + (r2 & 0x3ff))
+				sb.WriteString("\\u")
+				sb.WriteString(hex4(hi))
+				sb.WriteString("\\u")
+				sb.WriteString(hex4(lo))
+			}
+		}
+	}
+	sb.WriteByte('"')
+	return sb.String()
+}
+
+func hex4(v uint16) string {
+	const digits = "0123456789abcdef"
+	return string([]byte{
+		digits[(v>>12)&0xf], digits[(v>>8)&0xf], digits[(v>>4)&0xf], digits[v&0xf],
+	})
 }
 
 func mustJSON(v interface{}) string {
@@ -166,7 +596,8 @@ func mustJSON(v interface{}) string {
 }
 
 // enqueueUrgentAccount 账号级合并写入 <DATA_DIR>/carrier_urgent.json（与引擎侧同形：
-// seq+1、accounts 去重追加、kinds 追加 strategy_switch、market 只升不降、原子写）。
+// seq+1、accounts 去重追加、kinds 追加 strategy_switch、market 只升不降（本次传 false 不会抬高）、
+// 原子写）。
 func enqueueUrgentAccount(dataDir, uid string, market bool) error {
 	path := filepath.Join(dataDir, "carrier_urgent.json")
 	doc := map[string]interface{}{}
