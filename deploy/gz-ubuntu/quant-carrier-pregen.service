@@ -1,0 +1,18 @@
+# quant-carrier-pregen.service — 共享 pregen 因子预计算（§FACAI-BOX-SIGNALS，2026-12-18）。
+# ExecStart 默认 --all-accounts：union 全合格账号 symbols ∪ 持仓，产出唯一 local_executor_precalc.json + precalc_status.json。
+[Unit]
+Description=Quant carrier shared pregen (union of all qualified accounts)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/pregen_carrier_factors_gz.py --all-accounts
+Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=OWNER_UID=u_1785377969825355000
+User=quant
+Group=quant
+TimeoutStartSec=1800
+Restart=on-failure
+RestartSec=120

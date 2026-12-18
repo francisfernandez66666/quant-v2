@@ -79,6 +79,13 @@ type DiscoverOpts struct {
 	FSAMaxFreq float64
 	// VagLLM VaG 语义闸门是否调用 LLM（§VAG-GATE，默认关）。
 	VagLLM bool
+	// §RESEARCH-ZERO-OUTPUT（2026-12-18）：LiveCombos 历史占用组合（proposed/approved/applied/grayscale）。
+	// 同时并入贪心排除集（exact 命中跳过）与"近似重复逃逸"判据（仅 legacy 跨批次近似去重口径）。
+	LiveCombos [][]string
+	// DedupJaccard / DedupCrossBatchExact 与 CLI --dedup-jaccard / --dedup-crossbatch-exact 同源，
+	// 供搜索阶段预判"结果是否会被 §S2 丢弃"；缺省 0 / false 时保持施工前行为。
+	DedupJaccard         float64
+	DedupCrossBatchExact bool
 }
 
 // DiscoverResult 因子发现结果。
@@ -131,6 +138,8 @@ type DiscoverResult struct {
 	WFTotal     int
 	// §VAG-GATE 三道闸门结论（只降档不翻盘）。
 	VaG VaGVerdict
+	// §RESEARCH-ZERO-OUTPUT：本轮结果在 legacy 口径下仍近历史占用组合（逃逸失败）。
+	NearLive bool
 }
 
 // DiscoverFactors 执行因子子集选择 + 分段/反推验证。

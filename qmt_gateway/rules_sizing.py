@@ -346,6 +346,9 @@ SIZING_DEFAULTS = {
     # Go side actually owns them (see the plan, section 5.4).
     "sector_factor_enabled": True,    # factory ON since 2026-12-09 (owner ruling); same as Go
     "sector_factor_amp": 0.30,        # same as config.CarrierSectorFactorAmp()
+    # -- B2 ADD-LOSS-GUARD (2026-12-18): default off = old behaviour --------
+    "add_loss_guard_enabled": False,
+    "add_loss_guard_loss_pct": 0.0,
 }
 
 SIZING_PARAM_KEYS = sorted(SIZING_DEFAULTS)
@@ -393,6 +396,8 @@ SIZING_CTX_KEYS = [
     # per-stock readings
     "quality_weight", "confidence", "atr", "price", "last_price", "d1_blocked",
     "flow_ratio_5d", "flow_ratio_today",
+    # B2 ADD-LOSS-GUARD (2026-12-18): cost basis + per-round switch
+    "position_cost", "add_loss_guard_enabled",
     # SECTOR-FACTOR 2026-12-08: the per-stock quadrant state (offense/overheat/
     # latent/retreat). Declared so a forgotten build_context wiring is visible
     # instead of silently abstaining forever.
@@ -1512,6 +1517,18 @@ def side_buy_allowed(params, ctx, signal, intent, held_qty, tp_fired, same_symbo
         # already has its own left-side exception).
         if intent != "new" or not _strong_right_rebuy(params, signal):
             return False, "tp_rebuy_block"
+    if intent == "add" and _sz_flag(params, ctx, "add_loss_guard_enabled",
+                                    "add_loss_guard_enabled"):
+        loss_lim = _sz_p(params, "add_loss_guard_loss_pct")
+        cost = _sz_read(ctx, "position_cost")
+        last = _sz_read(ctx, "last_price")
+        if last is None:
+            last = _sz_read(ctx, "price")
+        if (loss_lim is not None and loss_lim > SZ_ABSTAIN
+                and cost is not None and cost > SZ_ABSTAIN
+                and last is not None and last > SZ_ABSTAIN):
+            if last <= cost * (SZ_NEUTRAL - loss_lim / SZ_PERCENT):
+                return False, "add_loss_guard"
     clock = hhmm if hhmm is not None else (ctx or {}).get("hhmm")
     if side_buy_full_release(params, clock):
         return True, ""

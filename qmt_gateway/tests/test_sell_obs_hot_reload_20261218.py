@@ -1,0 +1,153 @@
+# test_sell_obs_hot_reload_20261218.py — §SELL-OBS-HOTRELOAD 策略/协议层行为腿。
+#
+# 只验证载体自身的快照编解码、同日恢复与 fail-closed；不碰云端、不写生产。
+#  helper 位于策略模板中，不需要构建产物（R3/R4 的 hit 报价测试才需要产物）。
+import importlib.util
+import io
+import os
+import sys
+import unittest
+from contextlib import redirect_stdout
+
+GW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, GW_DIR)
+_SPEC = importlib.util.spec_from_file_location(
+    "qmt_strategy_sell_obs_hotreload", os.path.join(GW_DIR, "qmt_internal_strategy.py"))
+mod = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(mod)
+
+
+class SellObsSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        self.day = "20261218"
+        self.t0 = 1766023800.0
+        self.saved = dict(mod._STATE)
+        mod._STATE.clear()
+        mod._STATE.update({"sell_obs": {}, "sell_obs_day": "", "warned": {},
+                           "sell_obs_restore_day": "", "sell_obs_snap_body": "",
+                           "sell_obs_snap_at": 0.0})
+        self.params = dict(mod.PARAMS)
+        mod.PARAMS.clear()
+        mod.PARAMS.update({"sell_obs_restore_max_age_sec": 300,
+                           "sell_confirm_reset_buffer_pct": 0.5})
+
+    def tearDown(self):
+        mod._STATE.clear()
+        mod._STATE.update(self.saved)
+        mod.PARAMS.clear()
+        mod.PARAMS.update(self.params)
+
+    def _entry(self, why="pending", line=6.9378):
+        return {"since": self.t0, "rounds": 2, "low": 6.87, "why": why,
+                "line": line, "first_hit_at": self.t0}
+
+    def test_roundtrip_ascii_sorted_and_ported_line_none(self):
+        # 中文：sell_obs 快照协议/恢复/发射行为断言。
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "stop_loss"): self._entry(),
+            (self.day, "600519.SH", "reduce"): self._entry("rebound", None),
+        }
+        line = mod._sell_obs_snapshot_encode(self.day, self.t0 + 60)
+        self.assertTrue(all(ord(c) < 128 for c in line))
+        self.assertIn("e=reduce|600519.SH|", line)
+        self.assertLess(line.index("e=reduce|"), line.index("e=stop_loss|"))
+        doc, why = mod._sell_obs_snapshot_parse(line)
+        self.assertEqual(why, "ok")
+        self.assertEqual(doc["day"], self.day)
+        self.assertEqual(len(doc["entries"]), 2)
+        self.assertIsNone(doc["entries"][("600519.SH", "reduce")]["line"])
+        self.assertEqual(doc["entries"][("002212.SZ", "stop_loss")]["why"], "pending")
+
+    def test_empty_state_and_malformed_rejected(self):
+        self.assertEqual(mod._sell_obs_snapshot_encode(self.day, self.t0),
+                         "SELL_OBS_SNAP v=1 day=%s at=%d n=0" % (self.day, self.t0))
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {(self.day, "002212.SZ", "stop_loss"):
+                                  self._entry("unknown_reason")}
+        self.assertIn("ok=0 reason=invalid", mod._sell_obs_snapshot_encode(self.day, self.t0))
+        bad = "SELL_OBS_SNAP v=1 day=%s at=%s n=1 e=stop_loss|002212.SZ|x" % (
+            self.day, int(self.t0))
+        self.assertIsNone(mod._sell_obs_snapshot_parse(bad)[0])
+        self.assertIsNone(mod._sell_obs_snapshot_parse("[local_strategy] " + bad)[0])
+        ok0 = "SELL_OBS_SNAP v=1 day=%s at=%s ok=0 reason=overflow" % (self.day, int(self.t0))
+        self.assertIsNone(mod._sell_obs_snapshot_parse(ok0)[0])
+
+    def test_same_day_fresh_restore_and_once_only(self):
+        # 中文：sell_obs 快照协议/恢复/发射行为断言。
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {(self.day, "002212.SZ", "stop_loss"): self._entry()}
+        text = mod._sell_obs_snapshot_encode(self.day, self.t0)
+        mod.PARAMS["sell_obs_snapshot"] = text
+        mod._STATE["sell_obs"] = {}
+        mod._STATE["sell_obs_day"] = ""
+        positions = {"002212.SZ": {"qty": 2600.0}, "600519.SH": {"qty": 0.0}}
+        mod._sell_obs_restore(self.day, self.t0 + 30, positions)
+        self.assertEqual(len(mod._STATE["sell_obs"]), 1)
+        self.assertEqual(mod._STATE["sell_obs_day"], self.day)
+        entry = mod._STATE["sell_obs"][(self.day, "002212.SZ", "stop_loss")]
+        self.assertEqual(entry["first_hit_at"], self.t0)
+        mod._STATE["sell_obs"] = {}
+        mod._sell_obs_restore(self.day, self.t0 + 40, positions)
+        self.assertEqual(mod._STATE["sell_obs"], {})
+
+    def test_cross_day_stale_future_knob_and_missing_fail_closed(self):
+        # 中文：sell_obs 快照协议/恢复/发射行为断言。
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {(self.day, "002212.SZ", "stop_loss"): self._entry()}
+        text = mod._sell_obs_snapshot_encode(self.day, self.t0)
+        mod.PARAMS["sell_obs_snapshot"] = text
+        positions = {"002212.SZ": {"qty": 2600.0}}
+        for _day, _now, _knob in [
+            ("20261219", self.t0 + 30, 300),
+            (self.day, self.t0 + 301, 300),
+            (self.day, self.t0 - 1, 300),
+            (self.day, self.t0 + 30, 0),
+            (self.day, self.t0 + 30, None),
+        ]:
+            mod._STATE.clear()
+            mod._STATE.update({"sell_obs": {}, "sell_obs_day": "",
+                               "sell_obs_restore_day": ""})
+            mod.PARAMS["sell_obs_restore_max_age_sec"] = _knob
+            mod._sell_obs_restore(_day, _now, positions)
+            self.assertEqual(mod._STATE["sell_obs"], {})
+        mod._STATE.clear()
+        mod._STATE.update({"sell_obs": {}, "sell_obs_day": "", "sell_obs_restore_day": ""})
+        mod.PARAMS.pop("sell_obs_snapshot", None)
+        mod._sell_obs_restore(self.day, self.t0 + 30, positions)
+        self.assertEqual(mod._STATE["sell_obs"], {})
+
+    def test_positions_none_does_not_consume_attempt(self):
+        mod.PARAMS["sell_obs_snapshot"] = mod._sell_obs_snapshot_encode(
+            self.day, self.t0)
+        mod._sell_obs_restore(self.day, self.t0 + 30, None)
+        self.assertEqual(mod._STATE.get("sell_obs_restore_day"), "")
+        mod._sell_obs_restore(self.day, self.t0 + 30, {"002212.SZ": {"qty": 2600.0}})
+        self.assertEqual(mod._STATE.get("sell_obs_restore_day"), self.day)
+
+    def test_emit_on_change_and_periodic_refresh(self):
+        # 中文：sell_obs 快照协议/恢复/发射行为断言。
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {(self.day, "002212.SZ", "stop_loss"): self._entry()}
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0)
+        first = buf.getvalue()
+        self.assertIn("SELL_OBS_SNAP", first)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 10)
+        self.assertEqual(buf.getvalue(), "")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 150)
+        self.assertIn("SELL_OBS_SNAP", buf.getvalue())
+        mod._STATE["sell_obs"] = {}
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 160)
+        self.assertIn(" n=0", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

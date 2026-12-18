@@ -42,7 +42,7 @@ var carrierBaseRuleArm = map[string]string{
 	"high_churn":       "live",
 	"leader_decay":     "live",
 	"leader_decay_v2":  "live",
-	"n_shape":          "shadow",
+	"n_shape":          "live",
 	"pattern_template": "shadow",
 }
 

@@ -85,6 +85,10 @@ const (
 	// 避免已触发的卖单拖到时段闸门（14:52 等）被整轮拒掉。
 	carrierSellConfirmCloseReserveMin = 5.0
 
+	// §SELL-OBS-HOTRELOAD（2026-12-18）：同日 sell_obs 快照的最大年龄（秒）。
+	// 0/负数 = 关闭恢复（fail-closed），载体与云端热更 loader 共用同一静态真源。
+	carrierSellObsRestoreMaxAgeSec = 300
+
 	// §SELL-EXIT-20261208：保护性腿"触发即成交"报价模式。hit 分支跳过成本地板，
 	// 否则跌破成本后挂单仍被抬到成本之上（2026-12-08 皇台酒业实证）。
 	carrierTPSellPriceModeHit = "hit"
@@ -905,6 +909,10 @@ func CarrierSellConfirmWindowCapMin() float64 { return carrierSellConfirmWindowC
 // CarrierSellConfirmCloseReserveMin 收盘确认窗时间预算的保留分钟数（0 = 关闭）。
 func CarrierSellConfirmCloseReserveMin() float64 { return carrierSellConfirmCloseReserveMin }
 
+// CarrierSellObsRestoreMaxAgeSec 同日 sell_obs 快照恢复的最大年龄（秒，0 = 关闭）。
+// English: max age (seconds) of a same-day sell_obs snapshot; zero disables restore.
+func CarrierSellObsRestoreMaxAgeSec() int { return carrierSellObsRestoreMaxAgeSec }
+
 // CarrierTPSellPriceModeHit 保护腿"对手价"模式的字面量（导出给烘参，判定用字面量比较）。
 func CarrierTPSellPriceModeHit() string { return carrierTPSellPriceModeHit }
 
@@ -963,3 +971,129 @@ func CarrierSectorBreadthLine() float64 { return carrierSectorBreadthLine }
 func CarrierSectorFactorAmp() float64 {
 	return DefaultSizingConfig().SectorFactorAmpOf()
 }
+
+// §301600-NSHAPE-RISK-T（2026-12-18）：机构级止盈止损 / 加减仓 / 正反 T 的 28 枚旋钮。
+// 全部静态阈值，默认关闭（false / 0 / 0.0），关闭态逐字节等价旧行为；唯一真源在此，
+// 经 cmd/derive_carrier_params → scripts/derive_carrier_params.py 烘入载体 params。
+const (
+	// A1 保本锁利：峰值浮盈达到 arm 后，止损线抬到成本 x (1 + extra/100)。
+	carrierStopBreakevenEnabled = false
+	carrierStopBreakevenArmPct  = 0.0
+	carrierStopBreakevenExtraPP = 0.0
+	// A2 ATR 自适应回吐带：band = max(floor, mult x vol%)。
+	carrierTPTrailAtrEnabled  = false
+	carrierTPTrailAtrBars     = 0
+	carrierTPTrailAtrMult     = 0.0
+	carrierTPTrailAtrFloorPct = 0.0
+	carrierTPTrailAtrArmPct   = 0.0
+	// A3 放量冲高止盈：量比 / 峰值回撤 / 最低浮盈三条件齐触发半仓止盈。
+	carrierTPBlowoffEnabled      = false
+	carrierTPBlowoffVolRatio     = 0.0
+	carrierTPBlowoffRetrPct      = 0.0
+	carrierTPBlowoffMinProfitPct = 0.0
+	// B1 盈利加仓（金字塔）。
+	carrierAddPyramidEnabled  = false
+	carrierAddPyramidArmPct   = 0.0
+	carrierAddPyramidMaxTimes = 0
+	carrierAddPyramidSizePct  = 0.0
+	// B2 亏损禁止加仓。
+	carrierAddLossGuardEnabled = false
+	carrierAddLossGuardLossPct = 0.0
+	// B3 波动自适应早减。
+	carrierReduceVolEnabled = false
+	carrierReduceVolBars    = 0
+	carrierReduceVolMult    = 0.0
+	carrierReduceVolFloorPP = 0.0
+	carrierReduceVolCapPP   = 0.0
+	// C1 T 腿单轮止损。
+	carrierTLegStopEnabled = false
+	carrierTLegStopPct     = 0.0
+	// C2 T 波动自适应点差门槛。
+	carrierTSpreadVolEnabled = false
+	carrierTSpreadVolMult    = 0.0
+	carrierTSpreadVolMaxPct  = 0.0
+)
+
+// CarrierStopBreakevenEnabled 返回 A1 保本锁利总闸。
+func CarrierStopBreakevenEnabled() bool { return carrierStopBreakevenEnabled }
+
+// CarrierStopBreakevenArmPct 返回 A1 保本武装的峰值浮盈阈值（百分点）。
+func CarrierStopBreakevenArmPct() float64 { return carrierStopBreakevenArmPct }
+
+// CarrierStopBreakevenExtraPP 返回 A1 保本线在成本上方多少百分点。
+func CarrierStopBreakevenExtraPP() float64 { return carrierStopBreakevenExtraPP }
+
+// CarrierTPTrailAtrEnabled 返回 A2 ATR 回吐带总闸。
+func CarrierTPTrailAtrEnabled() bool { return carrierTPTrailAtrEnabled }
+
+// CarrierTPTrailAtrBars 返回 A2 ATR 回吐带日线根数。
+func CarrierTPTrailAtrBars() int { return carrierTPTrailAtrBars }
+
+// CarrierTPTrailAtrMult 返回 A2 ATR 倍率。
+func CarrierTPTrailAtrMult() float64 { return carrierTPTrailAtrMult }
+
+// CarrierTPTrailAtrFloorPct 返回 A2 回吐带下限（百分点）。
+func CarrierTPTrailAtrFloorPct() float64 { return carrierTPTrailAtrFloorPct }
+
+// CarrierTPTrailAtrArmPct 返回 A2 武装阈值（峰值浮盈百分点）。
+func CarrierTPTrailAtrArmPct() float64 { return carrierTPTrailAtrArmPct }
+
+// CarrierTPBlowoffEnabled 返回 A3 放量冲高止盈总闸。
+func CarrierTPBlowoffEnabled() bool { return carrierTPBlowoffEnabled }
+
+// CarrierTPBlowoffVolRatio 返回 A3 放量量比阈值。
+func CarrierTPBlowoffVolRatio() float64 { return carrierTPBlowoffVolRatio }
+
+// CarrierTPBlowoffRetrPct 返回 A3 峰值回撤阈值（百分点）。
+func CarrierTPBlowoffRetrPct() float64 { return carrierTPBlowoffRetrPct }
+
+// CarrierTPBlowoffMinProfitPct 返回 A3 触发所需最低浮盈（百分点）。
+func CarrierTPBlowoffMinProfitPct() float64 { return carrierTPBlowoffMinProfitPct }
+
+// CarrierAddPyramidEnabled 返回 B1 盈利加仓总闸。
+func CarrierAddPyramidEnabled() bool { return carrierAddPyramidEnabled }
+
+// CarrierAddPyramidArmPct 返回 B1 浮盈武装阈值（百分点）。
+func CarrierAddPyramidArmPct() float64 { return carrierAddPyramidArmPct }
+
+// CarrierAddPyramidMaxTimes 返回 B1 当日加仓次数上限。
+func CarrierAddPyramidMaxTimes() int { return carrierAddPyramidMaxTimes }
+
+// CarrierAddPyramidSizePct 返回 B1 单次加仓占持仓市值百分比。
+func CarrierAddPyramidSizePct() float64 { return carrierAddPyramidSizePct }
+
+// CarrierAddLossGuardEnabled 返回 B2 亏损禁止加仓总闸。
+func CarrierAddLossGuardEnabled() bool { return carrierAddLossGuardEnabled }
+
+// CarrierAddLossGuardLossPct 返回 B2 禁止加仓的浮亏阈值（百分点）。
+func CarrierAddLossGuardLossPct() float64 { return carrierAddLossGuardLossPct }
+
+// CarrierReduceVolEnabled 返回 B3 波动自适应早减总闸。
+func CarrierReduceVolEnabled() bool { return carrierReduceVolEnabled }
+
+// CarrierReduceVolBars 返回 B3 波动率日线根数。
+func CarrierReduceVolBars() int { return carrierReduceVolBars }
+
+// CarrierReduceVolMult 返回 B3 带宽倍率。
+func CarrierReduceVolMult() float64 { return carrierReduceVolMult }
+
+// CarrierReduceVolFloorPP 返回 B3 带宽下限（百分点）。
+func CarrierReduceVolFloorPP() float64 { return carrierReduceVolFloorPP }
+
+// CarrierReduceVolCapPP 返回 B3 带宽上限（百分点）。
+func CarrierReduceVolCapPP() float64 { return carrierReduceVolCapPP }
+
+// CarrierTLegStopEnabled 返回 C1 T 腿单轮止损总闸。
+func CarrierTLegStopEnabled() bool { return carrierTLegStopEnabled }
+
+// CarrierTLegStopPct 返回 C1 T 腿不利变动阈值（百分点）。
+func CarrierTLegStopPct() float64 { return carrierTLegStopPct }
+
+// CarrierTSpreadVolEnabled 返回 C2 波动自适应点差门槛总闸。
+func CarrierTSpreadVolEnabled() bool { return carrierTSpreadVolEnabled }
+
+// CarrierTSpreadVolMult 返回 C2 波动带宽倍率。
+func CarrierTSpreadVolMult() float64 { return carrierTSpreadVolMult }
+
+// CarrierTSpreadVolMaxPct 返回 C2 点差门槛封顶（百分点）。
+func CarrierTSpreadVolMaxPct() float64 { return carrierTSpreadVolMaxPct }

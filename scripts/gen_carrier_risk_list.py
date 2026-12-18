@@ -55,12 +55,30 @@ def load_llm_bearish():
     return [_norm(c) for c in data if _norm(c)]
 
 
-def merge(prev, incoming):
-    """合并去重；incoming None 表示"今天没有新清单"，沿用 prev（绝不静默清空）。"""
-    kept = [_norm(c) for c in (prev or []) if _norm(c)]
+def _today_cn():
+    """北京墙钟日期（YYYY-MM-DD），固定 UTC+8，不依赖宿主机时区。"""
+    import datetime
+    bj = datetime.timezone(datetime.timedelta(hours=8))
+    return datetime.datetime.now(bj).strftime("%Y-%m-%d")
+
+
+def merge(prev, incoming, prev_day="", today=""):
+    """当日口径合并：跨日 prev 视为空；同日 incoming None 保留上一版。
+
+    - prev_day != today：昨日清单不继承（跨日自动清空）；
+      若 incoming 也为 None（所有账号 news_gate 都缺失/跨日），返回空集并标记 changed，
+      以便写入当日空集与新的 risk_list_dynamic_day；
+    - 同日 incoming is None：保留上一版；
+    - 否则并集去重。
+    """
+    same_day = bool(today) and str(prev_day or "") == str(today)
+    kept = [_norm(c) for c in (prev or []) if _norm(c)] if same_day else []
     if incoming is None:
-        return sorted(set(kept)), False
-    return sorted(set(kept) | set(incoming)), True
+        if same_day:
+            return sorted(set(kept)), False
+        return [], True
+    inc = [_norm(c) for c in incoming if _norm(c)]
+    return sorted(set(kept) | set(inc)), True
 
 
 def main():
@@ -73,30 +91,35 @@ def main():
     prev = params.get("risk_list_dynamic") or []
     static_floor = params.get("risk_list_static") or []
     incoming = load_llm_bearish()
-    merged, changed = merge(prev, incoming)
+    today = _today_cn()
+    prev_day = str(params.get("risk_list_dynamic_day") or "")
+    merged, changed = merge(prev, incoming, prev_day, today)
     # 静态兜底不允许被动态清单吞并——它由 owner 烘参维护，这里只做重叠告警。
     overlap = sorted(set(merged) & {_norm(c) for c in static_floor})
 
     if args.check:
-        print("RISKLIST_STATIC=%d DYNAMIC_PREV=%d INCOMING=%s MERGED=%d CHANGED=%d OVERLAP=%s" % (
-            len(static_floor), len(prev),
+        print("RISKLIST_STATIC=%d DYNAMIC_PREV=%d DAY=%s INCOMING=%s MERGED=%d CHANGED=%d OVERLAP=%s" % (
+            len(static_floor), len(prev), prev_day or "none",
             "none" if incoming is None else len(incoming),
             len(merged), 1 if changed else 0, overlap or "-"))
         return 0
 
-    if not changed and merged == [_norm(c) for c in prev]:
-        print("RISKLIST_RESULT=OK unchanged=1 total=%d" % len(merged))
+    if (not changed and prev_day == today
+            and merged == [_norm(c) for c in prev]):
+        print("RISKLIST_RESULT=OK unchanged=1 total=%d day=%s" % (len(merged), today))
         return 0
     params["risk_list_dynamic"] = merged
+    params["risk_list_dynamic_day"] = today
     payload = json.dumps(doc, ensure_ascii=True, indent=2) + "\n"
     with open(PARAMS, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(payload)
     back = json.load(open(PARAMS, encoding="utf-8"))
-    if back["params"]["risk_list_dynamic"] != merged:
+    if (back["params"]["risk_list_dynamic"] != merged
+            or back["params"].get("risk_list_dynamic_day") != today):
         print("RISKLIST_RESULT=ABORT reason=readback_mismatch")
         return 1
-    print("RISKLIST_RESULT=OK written=1 total=%d incoming=%s" % (
-        len(merged), "none" if incoming is None else len(incoming)))
+    print("RISKLIST_RESULT=OK written=1 total=%d incoming=%s day=%s" % (
+        len(merged), "none" if incoming is None else len(incoming), today))
     return 0
 
 

@@ -265,7 +265,7 @@ func TestCarrierEffectiveHashCanonicalParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, eff, raw := s.carrierEffectiveHashAndWL("u_sub")
-	const want = "4fc6a3664a2974fb3a6d18d2e14bf7f65b1b7088b437f8b4414432fb3afff048"
+	const want = "0e05ce52655fc43ad9b79d177ce39160b660f5dec05c33c1ff5527fbed8c3f45"
 	if h != want {
 		t.Fatalf("hash 与烘焙侧夹具期望不一致: got %s want %s", h, want)
 	}

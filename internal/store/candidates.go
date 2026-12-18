@@ -88,6 +88,35 @@ func (d *DB) RejectedFactorCombos() ([]string, error) {
 	return out, rows.Err()
 }
 
+// LiveFactorCombos 取"已占用"因子候选（proposed/approved/applied/grayscale）的因子集合原始 JSON。
+// §RESEARCH-ZERO-OUTPUT：这些组合已占审批/实盘面，搜索阶段就应排除，不能只在结果层被 §S2 丢掉。
+// English: factor combos already live (proposed/approved/applied/grayscale) for search-time exclusion.
+func (d *DB) LiveFactorCombos(statuses ...string) ([]string, error) {
+	if len(statuses) == 0 {
+		statuses = []string{CandProposed, CandApproved, CandApplied, CandGrayscale}
+	}
+	q := `SELECT factors FROM research_candidates WHERE kind='factor' AND factors<>'' AND status IN (` +
+		placeholders(len(statuses)) + `) ORDER BY id`
+	args := make([]any, 0, len(statuses))
+	for _, s := range statuses {
+		args = append(args, s)
+	}
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // SaveCandidate 写入一条候选。
 // （SaveCandidate inserts a candidate.）
 func (d *DB) SaveCandidate(c *Candidate) (int64, error) {

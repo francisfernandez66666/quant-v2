@@ -39,6 +39,9 @@ import urllib.request
 from datetime import datetime, timedelta
 
 BUILD_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # /opt/quant/carrier_build
+# §FACAI-BOX-SIGNALS（2026-12-18）：共享 pregen 的数据目录与账号并集开关。
+DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
+ALL_ACCOUNTS = True
 PARAMS_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json")
 OUT_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_precalc.json")
 MA_WINDOW = 5      # ma_ref：昨收起往前 5 日收盘均值（与载体 ma_window 语义对齐）
@@ -1210,21 +1213,79 @@ def _notify(title, body):
         print("PREGEN_NOTIFY_FAIL %s" % type(exc).__name__)
 
 
-def _held_codes_from_live_db():
-    """Read-only held-code set; empty (with a warning) on any problem."""
+def _all_account_uids():
+    """合格账号清单：qmt.enabled + 已分配盒子 key（与 fanout accounts_with_carrier 同判据）。"""
+    auth = os.path.join(DATA_DIR, "auth.json")
+    try:
+        with open(auth, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    try:
+        import carrier_box_key
+    except Exception:  # noqa: BLE001
+        carrier_box_key = None
+    out = set()
+    for entry in (doc.get("configs") or []):
+        if not isinstance(entry, dict) or entry.get("key") != "quant_config_json_v1":
+            continue
+        uid = str(entry.get("user_id") or "").strip()
+        if not uid:
+            continue
+        value = entry.get("value")
+        try:
+            cfg = json.loads(value) if isinstance(value, str) else (value or {})
+        except ValueError:
+            continue
+        if not bool(((cfg.get("qmt") or {}).get("enabled"))):
+            continue
+        if carrier_box_key is not None and not carrier_box_key.box_allocated(uid, DATA_DIR):
+            continue
+        out.add(uid)
+    return sorted(out)
+
+
+def _held_codes_from_live_db(owner_uids=None):
+    """Read-only held-code set; empty (with a warning) on any problem.
+
+    owner_uids None/empty => single OWNER_UID (legacy manual path);
+    otherwise UNION of real_positions WHERE qty>0 AND user_id IN (...).
+    """
     try:
         uri = "file:%s?mode=ro" % LIVE_DB.replace("?", "%3f")
         conn = sqlite3.connect(uri, uri=True, timeout=3)
         try:
+            uids = [str(u) for u in (owner_uids or [OWNER_UID]) if str(u or "").strip()]
+            if not uids:
+                uids = [OWNER_UID]
+            marks = ",".join("?" for _ in uids)
             rows = conn.execute(
-                "SELECT ts_code FROM real_positions WHERE qty>0 AND user_id=?",
-                (OWNER_UID,)).fetchall()
+                "SELECT DISTINCT ts_code FROM real_positions WHERE qty>0 "
+                "AND user_id IN (%s)" % marks, tuple(uids)).fetchall()
         finally:
             conn.close()
         return sorted({str(r[0]) for r in rows if r and r[0]})
     except Exception as exc:  # noqa: BLE001 - the bake must not die for a read-only miss
         print("PREGEN_LIVE_DB_UNAVAILABLE %s" % type(exc).__name__)
         return []
+
+
+def _union_symbols(params, uids):
+    """Union every account's runtime symbols (missing -> main seed) then MAX_CODES."""
+    pool = set(str(s) for s in (params.get("symbols") or []) if s)
+    for uid in uids:
+        path = os.path.join(DATA_DIR, "accounts", uid, "carrier_params_runtime.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            syms = ((doc or {}).get("params") or {}).get("symbols") or []
+        except (OSError, ValueError):
+            syms = []
+        pool.update(str(s) for s in syms if s)
+    ordered = sorted(pool)
+    if MAX_CODES > 0:
+        ordered = ordered[:MAX_CODES]
+    return ordered
 
 
 def _write_status(day, symbols_n, ok, fail_n, consec_fail, recovered,
@@ -1252,10 +1313,14 @@ def _apply_cli(argv):
     否则朋友的预计算里会混进运营账号的持仓，而运营账号的持仓不该出现在别人家里。
     不改环境变量语义：`CARRIER_BUILD_DIR` / `PREGEN_OWNER_UID` 仍是被覆盖的兜底。
     """
-    global BUILD_DIR, PARAMS_PATH, OUT_PATH, OWNER_UID
+    global BUILD_DIR, PARAMS_PATH, OUT_PATH, OWNER_UID, ALL_ACCOUNTS
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", default=BUILD_DIR)
-    ap.add_argument("--owner-uid", default=OWNER_UID)
+    ap.add_argument("--owner-uid", default="")
+    ap.add_argument("--all-accounts", action="store_true",
+                    help="shared union pregen across all qualified accounts (default)")
+    ap.add_argument("--single-account", action="store_true",
+                    help="legacy single-account path (kept for manual troubleshooting)")
     args = ap.parse_args(argv)
     if args.build_dir and os.path.abspath(args.build_dir) != os.path.abspath(BUILD_DIR):
         BUILD_DIR = os.path.abspath(args.build_dir)
@@ -1263,7 +1328,10 @@ def _apply_cli(argv):
         OUT_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_precalc.json")
     if args.owner_uid:
         OWNER_UID = str(args.owner_uid).strip() or OWNER_UID
-    print("PREGEN_TARGET build_dir=%s owner_uid=%s" % (BUILD_DIR, OWNER_UID))
+    if args.single_account or (args.owner_uid and not args.all_accounts):
+        ALL_ACCOUNTS = False
+    print("PREGEN_TARGET build_dir=%s owner_uid=%s all_accounts=%s" % (
+        BUILD_DIR, OWNER_UID, int(ALL_ACCOUNTS)))
 
 
 def main():
@@ -1288,15 +1356,26 @@ def main():
         print("BUCKETS_STEP rc=exc %r" % (exc,))
     with open(PARAMS_PATH, "r", encoding="utf-8") as fh:
         params = json.load(fh).get("params") or {}
-    symbols = list(params.get("symbols") or [])
-    if MAX_CODES > 0:
-        symbols = symbols[:MAX_CODES]
-    # §SELL-LEG-GUARD D-3 (2026-12-01): the held codes join the bake universe
-    # AFTER the MAX_CODES cut on `symbols`, so "more holdings" can never push a
-    # holding out of its own precalc. No new baked key, no sha change: only the
-    # old precalc refresh cadence (1/hour) touches this file.
-    held_codes = _held_codes_from_live_db()
+    # §FACAI-BOX-SIGNALS（2026-12-18）：共享 pregen 一次算出全账号 union：
+    # symbols 并集(按码序稳定排序 + MAX_CODES) ∪ 全部合格账号持仓 union（持仓不截断）。
+    if ALL_ACCOUNTS:
+        acct_uids = _all_account_uids()
+    else:
+        acct_uids = []
+    if ALL_ACCOUNTS:
+        symbols = _union_symbols(params, acct_uids)
+    else:
+        symbols = list(params.get("symbols") or [])
+        if MAX_CODES > 0:
+            symbols = symbols[:MAX_CODES]
+    held_codes = _held_codes_from_live_db(acct_uids if ALL_ACCOUNTS else None)
     not_in_symbols = [c for c in held_codes if c not in symbols]
+    if ALL_ACCOUNTS:
+        print("PREGEN_ACCOUNTS n=%d symbols=%d held_union=%d" % (
+            len(acct_uids), len(symbols), len(held_codes)))
+    else:
+        print("PREGEN_ACCOUNTS n=1 symbols=%d held_union=%d" % (
+            len(symbols), len(held_codes)))
     held_pre = set((params.get("precalc") or {}).keys())
     missing_held = [c for c in held_codes if c not in held_pre]
     if missing_held:

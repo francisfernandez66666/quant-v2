@@ -820,6 +820,18 @@ func (c *Controller) captureQueuedConnected() {
 	c.mu.Unlock()
 }
 
+// StrategySelfLoop 返回执行器报告的盒内策略自闭环状态（未知/不支持=false）。
+// §FACAI-BOX-SIGNALS（2026-12-18）：烘焙时代盒内策略是唯一交易腿，云端只出建议不发单。
+func (c *Controller) StrategySelfLoop() bool {
+	if r, ok := c.execRef().(interface {
+		StrategySelfLoop() (value bool, known bool)
+	}); ok {
+		v, known := r.StrategySelfLoop()
+		return known && v
+	}
+	return false
+}
+
 // fireOnAlert 触发上层告警回调（可空安全）。
 // （fireOnAlert invokes the injected alert callback if present.）
 func (c *Controller) fireOnAlert(level, title, content string) {

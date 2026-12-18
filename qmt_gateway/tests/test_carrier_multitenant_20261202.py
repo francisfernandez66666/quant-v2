@@ -232,8 +232,9 @@ class CarrierFanoutWorkspaceTest(unittest.TestCase):
         self.assertIn("local_executor_params.json", staged)
         self.assertNotIn("live.db", staged)
         self.assertNotIn("__pycache__", staged)
-        # 预计算是账号级数据：朋友账号没有自己的快照时必须**缺席**（不是借运营账号那份）。
-        self.assertNotIn("local_executor_precalc.json", staged)
+        # §FACAI-BOX-SIGNALS（2026-12-18）：共享 precalc 全账号同源（主仓一份），
+        # 朋友账号 staging 也拿到同一份共享文件，不再按账号各存一份。
+        self.assertIn("local_executor_precalc.json", staged)
         # 派生脚本必须随 staging 一起过去（否则它们按自己的 __file__ 回头读写主仓）。
         self.assertTrue(os.path.exists(os.path.join(
             work, "scripts", "build_local_executor.py")))
@@ -266,10 +267,11 @@ class CarrierFanoutWorkspaceTest(unittest.TestCase):
             json.dump({"day": "20260101", "precalc": {}}, fh)
         work = self.mod.rebuild_stage(ADMIN)
         with open(os.path.join(work, "qmt_gateway", "local_executor_params.json")) as fh:
-            self.assertEqual(json.load(fh)["params"]["keep"], "admin")
+            # §FACAI-BOX-SIGNALS：所有账号统一读 accounts/<uid>/carrier_params_runtime.json
+            self.assertEqual(json.load(fh)["params"]["keep"], "stale")
         with open(os.path.join(work, "qmt_gateway", "local_executor_precalc.json")) as fh:
             self.assertEqual(json.load(fh)["day"], "20261202",
-                             "运营账号的预计算必须取主仓当日那份，不是旧快照")
+                             "共享预计算取主仓当日那份，不按账号复制")
 
     def test_stage_rebuild_leaves_main_tree_byte_identical(self):
         self._write("local_executor_params.base.json", json.dumps({"params": {"a": 0}}))

@@ -222,7 +222,7 @@ Write-Host "WROTE report_run.ps1"
 $reportRunHot = Join-Path $GatewayDir "report_run_hot.ps1"
 $reportRunHotSrc = @'
 # report_run_hot.ps1 - 10s 观测证据上行；python path comes from friend.env (261-char /TR limit)
-# §HUANGTAI P4 2026-12-07: T10 只发 holdings_watch,carrier_shadow，fills 仍走 T8。
+# §HUANGTAI P4 2026-12-07 / §SELL-OBS-HOTRELOAD 2026-12-18: T10 只发 holdings_watch,carrier_shadow,sell_obs_snapshot，fills 仍走 T8。
 param([string]$GatewayDir = "C:\qmt\quant-trading-v2\qmt_gateway")
 $envFile = Join-Path $GatewayDir "friend.env"
 $py = "python"
@@ -236,7 +236,7 @@ $cfg = Join-Path $GatewayDir "config.xt.json"
 if (-not (Test-Path $ru)) { Write-Host "REPORT_UPLINK result=missing_script"; exit 2 }
 $eap = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-$out = & $py $ru --config $cfg --once --types holdings_watch,carrier_shadow 2>&1
+$out = & $py $ru --config $cfg --once --types holdings_watch,carrier_shadow,sell_obs_snapshot 2>&1
 $ErrorActionPreference = $eap
 $out | ForEach-Object { Write-Host $_ }
 exit $LASTEXITCODE

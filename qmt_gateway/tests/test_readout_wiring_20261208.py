@@ -68,7 +68,7 @@ class ReadoutWiringTest(unittest.TestCase):
         src = open(os.path.join(GATEWAY, "qmt_internal_strategy.py"),
                    encoding="utf-8").read()
         self.assertIn('summary.setdefault("sell_price_below_line_pct", [])', src)
-        self.assertIn('_tp_leg in ("take_profit_clear", "stop_loss", "reduce")', src)
+        self.assertIn('_tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")', src)
         self.assertIn("_quote_px < _line_px", src)
         self.assertIn("round_sell_below_line", src)
 

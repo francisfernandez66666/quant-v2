@@ -1078,7 +1078,11 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	// English: search memory + FSA skeleton gate + protect-new seeds + sampler. Only ordering/seeds
 	// change; grid stays byte-identical.
 	failExclude, _ := LoadFailures(db, failureMemoryDays)
-	exclude := mergeExcludes(opts.ExcludeCombos, failExclude)
+	// §RESEARCH-ZERO-OUTPUT：历史占用组合并入排除集（不就地 append，避免改写调用方切片）。
+	excludeBase := make([][]string, 0, len(opts.ExcludeCombos)+len(opts.LiveCombos))
+	excludeBase = append(excludeBase, opts.ExcludeCombos...)
+	excludeBase = append(excludeBase, opts.LiveCombos...)
+	exclude := mergeExcludes(excludeBase, failExclude)
 	skelCounts, skelTotal, _ := db.SkeletonCounts()
 	fsaMaxFreq := opts.FSAMaxFreq
 	fsaBlock := func(combo []string) bool { return FSABlocked(combo, skelCounts, skelTotal, fsaMaxFreq) }
@@ -1125,6 +1129,9 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 			log.Printf("[discover] §protect-new 第%d轮强制注入新因子 %s", r+1, seed)
 		}
 		bestIR := -1e9
+		// §RESEARCH-ZERO-OUTPUT：近 live 组合 → 强制外扩逃逸状态（仅 legacy 跨批次近似口径生效）。
+		forced := false
+		roundExtends := 0
 		for len(selected) < opts.MaxFactors {
 			var cands []string
 			for _, fid := range pre {
@@ -1166,14 +1173,35 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 			bestFid := ranked[0]
 			bestCandIR := irMap[bestFid]
 			if bestCandIR <= bestIR {
-				break
+				// §RESEARCH-ZERO-OUTPUT：常规应停；但若当前组合会被 legacy 跨批次近似重复
+				// 丢弃且最佳候选仍有正 IR，强制再扩一个因子以逃逸近似重复。
+				if bestCandIR <= 0 || !historyWouldDropNear(selected, opts.LiveCombos,
+					opts.DedupJaccard, opts.DedupCrossBatchExact) {
+					break
+				}
+				forced = true
 			}
 			selected = append(selected, bestFid)
 			selectedSet[bestFid] = true
-			bestIR = bestCandIR
+			if bestCandIR > bestIR {
+				bestIR = bestCandIR
+			}
+			if forced {
+				roundExtends++
+				if !historyWouldDropNear(selected, opts.LiveCombos,
+					opts.DedupJaccard, opts.DedupCrossBatchExact) {
+					forced = false
+				}
+			}
 		}
 		if len(selected) == 0 {
 			break
+		}
+		nearLive := historyWouldDropNear(selected, opts.LiveCombos,
+			opts.DedupJaccard, opts.DedupCrossBatchExact)
+		if roundExtends > 0 {
+			log.Printf("[discover] §NOVELTY 近历史占用→强制外扩 %d 因子（最终 %d 因子，near_live=%v）",
+				roundExtends, len(selected), nearLive)
 		}
 		// per-rerun 断点 key（含排除集 → gen 缓存与最终组合绑定）
 		rk := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, exclude, alignTag, wfTag, samplerTag)
@@ -1287,6 +1315,7 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 		trialOOS[strings.Join(comboKeyTrial, "+")] = outRows
 
 		res.Factors = selected
+		res.NearLive = nearLive
 		res.Directions = dirs
 		res.Weights = opt.Weights
 		res.ICMean = opt.ICMean * fitSign

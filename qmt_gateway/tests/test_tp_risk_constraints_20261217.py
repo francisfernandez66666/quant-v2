@@ -87,9 +87,10 @@ class TpRiskRuleTest(unittest.TestCase):
         shutil.rmtree(cls.dir, ignore_errors=True)
 
     def setUp(self):
-        self.p = dict(self.baked)
+        # 隔离 §363 hit 报价：本文件只锁回吐预算/锁利线的判据线语义（line 价）。
+        self.p = dict(self.baked, tp_sell_hit_enabled=False)
         self.mod.PARAMS.clear()
-        self.mod.PARAMS.update(self.baked)
+        self.mod.PARAMS.update(self.p)
 
     # ---- 1. 参数真源/派生 -------------------------------------------------
     def test_baked_param_defaults(self):

@@ -123,3 +123,10 @@ func (d *DB) CheckDataFreshness(today string, maxLag int) (DataFreshness, error)
 	}
 	return f, nil
 }
+
+// MaxCalDate 返回 trade_cal 末行（不加 is_open、不加 ≤今日 过滤；与 DataFreshness.CalMax 同口径）。
+func (d *DB) MaxCalDate() (string, error) {
+	var v string
+	err := d.db.QueryRow(`SELECT COALESCE(MAX(cal_date),'') FROM trade_cal`).Scan(&v)
+	return v, err
+}

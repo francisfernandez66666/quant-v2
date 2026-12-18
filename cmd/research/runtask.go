@@ -231,7 +231,9 @@ func payloadArgs(p map[string]any, keys ...string) []string {
 			}
 			out = append(out, "--"+k, tv)
 		case bool:
-			out = append(out, "--"+k, strconv.FormatBool(tv))
+			// §RESEARCH-ZERO-OUTPUT A：Go flag 只认 --key=true|false 单 token；
+			// 拆成 "--key false" 会把 false 当首个 positional 并停止后续解析。
+			out = append(out, "--"+k+"="+strconv.FormatBool(tv))
 		default:
 			out = append(out, "--"+k, fmt.Sprint(tv))
 		}

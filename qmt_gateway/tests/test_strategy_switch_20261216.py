@@ -112,7 +112,7 @@ class CarrierHashAndFallbackTest(unittest.TestCase):
         sub = json.loads('{"qmt":{"strategies":["dragon","n_shape","fac_1"],"mode":"manual","auto_sell":false,"token":"SECRET2","entry_pullback_pct":0.6,"strategy_amounts":{"dragon":10000},"strategy_allocs":{"dragon":20000}},"sizing":{"enabled":false,"max_total_position_pct":0.8},"paper":{"strategies":[]},"strategy":{"chase_max_gap_pct":0.03}}')
         applied = json.loads('[{"id":"fac_1","name":"factor#1","factors":["A","B"],"weights":[1,2],"directions":[1,1],"buy_threshold":0.5},{"id":"fac_2","factors":["A"],"enabled":false}]')
         got = mod.carrier_effective_hash_from(sub, applied, ["dragon", "n_shape", "fac_1"])
-        self.assertEqual(got, "4fc6a3664a2974fb3a6d18d2e14bf7f65b1b7088b437f8b4414432fb3afff048")
+        self.assertEqual(got, "0e05ce52655fc43ad9b79d177ce39160b660f5dec05c33c1ff5527fbed8c3f45")
 
     def test_load_live_empty_whitelist_falls_back_to_admin(self):
         target_doc = {"qmt": {"strategies": [], "enabled": True},

@@ -74,6 +74,12 @@ _CUTOVER_WARN_HOUR = -1
 STRATEGY_VERSION = "v16-20261111"
 PARAMS = {
     'account': '2069008957',
+    'add_loss_guard_enabled': False,
+    'add_loss_guard_loss_pct': 0,
+    'add_pyramid_arm_pct': 0,
+    'add_pyramid_enabled': False,
+    'add_pyramid_max_times': 0,
+    'add_pyramid_size_pct': 0,
     'asset_guard_factor': 10.0,
     'asset_specs': {},
     'bd_depth_full_pct': 3,
@@ -519,12 +525,17 @@ PARAMS = {
     'red_block_new_buy': False,
     'reduce_position_fraction': 0.5,
     'reduce_position_ratio': 0.96,
+    'reduce_vol_bars': 0,
+    'reduce_vol_cap_pp': 0,
+    'reduce_vol_enabled': False,
+    'reduce_vol_floor_pp': 0,
+    'reduce_vol_mult': 0,
     'remark_probe_enabled': False,
     'reprice_max_per_day': 2,
     'require_trading_day': True,
     'risk_list_dynamic': [],
     'risk_list_static': ['000520.SZ'],
-    'rule_arm': {'break_down': 'live', 'double_bump': 'off', 'dragon': 'live', 'dragon_return': 'off', 'factor_composite': 'live', 'good_news_fade': 'live', 'high_churn': 'live', 'leader_decay': 'live', 'leader_decay_v2': 'live', 'pattern_template': 'shadow', 'n_shape': 'shadow'},
+    'rule_arm': {'break_down': 'live', 'double_bump': 'off', 'dragon': 'live', 'dragon_return': 'off', 'factor_composite': 'live', 'good_news_fade': 'live', 'high_churn': 'live', 'leader_decay': 'live', 'leader_decay_v2': 'live', 'pattern_template': 'shadow', 'n_shape': 'live'},
     'rule_side': 'sell',
     'scalar_bands': {'ConceptHeat': {'max': 100, 'min': 0, 'mode': 'linear'}, 'Flow5d': {'max': 2.0, 'min': -1.0, 'mode': 'linear'}, 'FlowCap5d': {'max': 0.0008, 'min': -0.0006, 'mode': 'linear'}, 'FlowCapToday': {'max': 0.0005, 'min': -0.0005, 'mode': 'linear'}, 'FlowToday': {'max': 1.2, 'min': -0.5, 'mode': 'linear'}, 'IndexChange': {'max': 1.5, 'min': -2.0, 'mode': 'linear'}, 'IsLeader': {'max': 1, 'min': 0}, 'NewsEvent': {'max': 40, 'min': 0, 'mode': 'linear'}, 'cmra': {'max': 1.38, 'min': 0.36, 'mode': 'linear'}, 'flow_resid': {'max': 2.0, 'min': -2.6, 'mode': 'linear'}, 'lu_board': {'max': 100, 'min': 2}, 'lu_board3': {'max': 100, 'min': 3}, 'lu_early_seal': {'max': 600, 'min': 0}, 'stom_21': {'max': 1.79, 'min': 0.11, 'mode': 'linear'}, 'vwap_dev': {'max': 3.0, 'min': -3.0, 'mode': 'linear'}},
     'scale_cap': 1.15,
@@ -557,6 +568,7 @@ PARAMS = {
     'sell_confirm_window_min_stop_loss': 5,
     'sell_confirm_window_min_take_profit_clear': 30,
     'sell_hit_buffer_ticks': 1,
+    'sell_obs_restore_max_age_sec': 300,
     'sell_signal_gone_cancel_sec': 0,
     'sell_signal_max_age_sec': 300,
     'session_gate_enabled': True,
@@ -623,6 +635,9 @@ PARAMS = {
     'sl_offset_risk_budget_keep': True,
     'stale_order_sec': 600,
     'state_scales': {'bear': 0.4, 'bull': 1, 'range': 0.7},
+    'stop_breakeven_arm_pct': 0,
+    'stop_breakeven_enabled': False,
+    'stop_breakeven_extra_pp': 0,
     'stop_loss_adaptive_atr_bars': 5,
     'stop_loss_adaptive_atr_mult': 0.5,
     'stop_loss_adaptive_cap_pp': 1.5,
@@ -659,6 +674,8 @@ PARAMS = {
     't_intraday_cap_pct': 30,
     't_intraday_sell_cap_total_pct': 20,
     't_last_open_at': '1400',
+    't_leg_stop_enabled': False,
+    't_leg_stop_pct': 0,
     't_limit_distance_pct': 1,
     't_limit_pct_bse': 29.9,
     't_limit_pct_main': 9.9,
@@ -704,6 +721,9 @@ PARAMS = {
     't_shadow': False,
     't_signal_codes': {'t_buy_first': 'TB', 't_buy_first_pair': 'TS', 't_close_out': 'TC', 't_sell_first': 'XB', 't_sell_pair': 'XS'},
     't_slippage_bps': 5,
+    't_spread_vol_enabled': False,
+    't_spread_vol_max_pct': 0,
+    't_spread_vol_mult': 0,
     't_st_markers': ['ST'],
     't_stale_order_sec': 600,
     't_stamp_tax_rate': 0.0005,
@@ -716,6 +736,10 @@ PARAMS = {
     't_wide_board_prefixes': ['30', '68'],
     'tier_red_default': 0.3,
     'tier_scales': {'Red': 0.3, 'Yellow': 0.6},
+    'tp_blowoff_enabled': False,
+    'tp_blowoff_min_profit_pct': 0,
+    'tp_blowoff_retr_pct': 0,
+    'tp_blowoff_vol_ratio': 0,
     'tp_clear_require_profit': False,
     'tp_cost_gate_enabled': True,
     'tp_double_bump_take_profit_pct': 15,
@@ -741,6 +765,11 @@ PARAMS = {
     'tp_sell_price_mode': 'line',
     'tp_sell_price_mode_hit': 'hit',
     'tp_stage_half': 1,
+    'tp_trail_atr_arm_pct': 0,
+    'tp_trail_atr_bars': 0,
+    'tp_trail_atr_enabled': False,
+    'tp_trail_atr_floor_pct': 0,
+    'tp_trail_atr_mult': 0,
     'tp_trail_clear_retr_pct': 7,
     'tp_trail_clear_retr_pct_20cm': 7,
     'tp_trail_clear_retr_pct_30cm': 7,
@@ -1740,6 +1769,115 @@ def _tp_profit_protect_line(params, ctx, cost, peak_pnl, pnl_now):
     return line
 
 
+def _tp_trail_band(params, ctx, cost, peak, default_band):
+    """A2: ATR-adaptive peak-retrace band (%) once peak profit clears arm gate."""
+    if not params.get("tp_trail_atr_enabled"):
+        return default_band
+    if _legacy_position(params, ctx):
+        return default_band
+    zero = _ZERO_F
+    arm = float(params.get("tp_trail_atr_arm_pct") or zero)
+    mult = float(params.get("tp_trail_atr_mult") or zero)
+    floor = float(params.get("tp_trail_atr_floor_pct") or zero)
+    if arm <= zero or (mult <= zero and floor <= zero):
+        return default_band
+    peak_pnl = _tp_pnl_pct(params, cost, peak)
+    if peak_pnl is None or peak_pnl < arm:
+        return default_band
+    vol = _stop_vol_pct(params, ctx, bars_key="tp_trail_atr_bars")
+    if vol is None or vol <= zero:
+        return default_band
+    band = mult * vol if mult > zero else zero
+    if band < floor:
+        band = floor
+    if band <= zero:
+        return default_band
+    return band
+
+
+def _tp_blowoff_line(params, ctx, peak, cost, pnl_now):
+    """A3: blow-off line (volume spike + peak retrace + minimum profit)."""
+    if not params.get("tp_blowoff_enabled"):
+        return None
+    if _legacy_position(params, ctx):
+        return None
+    zero = _ZERO_F
+    vol_ratio = _stop_num(ctx.get("volume_ratio"))
+    vol_th = float(params.get("tp_blowoff_vol_ratio") or zero)
+    retr_th = float(params.get("tp_blowoff_retr_pct") or zero)
+    min_profit = float(params.get("tp_blowoff_min_profit_pct") or zero)
+    if vol_ratio is None or vol_th <= zero or retr_th <= zero:
+        return None
+    if vol_ratio < vol_th:
+        return None
+    if pnl_now is None or pnl_now < min_profit:
+        return None
+    retr = _tp_retr_pct(params, peak, ctx.get("last_price"))
+    if retr is None or retr < retr_th:
+        return None
+    scale = params["pct_scale"]
+    return float(peak) * (scale - retr_th) / scale
+
+
+def _stop_breakeven_ratio(params, ctx, cost, base_ratio):
+    """A1: breakeven-lock ratio when armed, else None (old stop line wins)."""
+    if not params.get("stop_breakeven_enabled"):
+        return None
+    if _legacy_position(params, ctx):
+        return None
+    zero = _ZERO_F
+    arm = float(params.get("stop_breakeven_arm_pct") or zero)
+    if arm <= zero:
+        return None
+    if cost is None or float(cost) <= zero:
+        return None
+    peak = ctx.get("tp_peak")
+    peak_pnl = _tp_pnl_pct(params, cost, peak)
+    if peak_pnl is None or peak_pnl < arm:
+        return None
+    extra = float(params.get("stop_breakeven_extra_pp") or zero)
+    if extra < zero:
+        extra = zero
+    scale = params["pct_scale"]
+    one = scale / scale
+    ratio = one + extra / scale
+    if ratio <= float(base_ratio):
+        return None
+    return ratio
+
+
+def _reduce_vol_ratio(params, ctx, base_ratio):
+    """B3: earlier trim ratio under high volatility; None when disabled/unreadable."""
+    if not params.get("reduce_vol_enabled"):
+        return None
+    if _legacy_position(params, ctx):
+        return None
+    zero = _ZERO_F
+    mult = float(params.get("reduce_vol_mult") or zero)
+    floor = float(params.get("reduce_vol_floor_pp") or zero)
+    cap = float(params.get("reduce_vol_cap_pp") or zero)
+    if mult <= zero or (floor <= zero and cap <= zero):
+        return None
+    vol = _stop_vol_pct(params, ctx, bars_key="reduce_vol_bars")
+    if vol is None or vol <= zero:
+        return None
+    band = mult * vol
+    if floor > zero and band < floor:
+        band = floor
+    if cap > zero and band > cap:
+        band = cap
+    if band <= zero:
+        return None
+    scale = params["pct_scale"]
+    one = scale / scale
+    ratio = float(base_ratio) + band / scale
+    if ratio > one:
+        ratio = one
+    if ratio <= float(base_ratio):
+        return None
+    return ratio
+
+
 def rule_take_profit(params, ctx):
     """Stage 0 of the take-profit ladder: sell HALF, never the whole position.
 
@@ -1798,6 +1936,9 @@ def rule_take_profit(params, ctx):
     peak_pnl = _tp_pnl_pct(params, cost, peak)
     protect_line = _tp_profit_protect_line(params, ctx, cost, peak_pnl, pnl_now)
     line_price = protect_line
+    blowoff_line = _tp_blowoff_line(params, ctx, peak, cost, pnl_now)
+    if blowoff_line is not None and (line_price is None or blowoff_line > line_price):
+        line_price = blowoff_line
     tp_pct = lines["tp_pct"]
     if tp_pct is not None:
         if pnl_now < float(tp_pct):
@@ -1809,7 +1950,7 @@ def rule_take_profit(params, ctx):
                 line_price = tp_line
     else:
         retr = _tp_retr_pct(params, peak, last)
-        half_retr = lines["half_retr"]
+        half_retr = _tp_trail_band(params, ctx, cost, peak, lines["half_retr"])
         if peak_pnl is None or retr is None:
             if line_price is None:
                 return None
@@ -1825,7 +1966,14 @@ def rule_take_profit(params, ctx):
     half = _tp_half_qty(params, qty, ctx.get("can_use_qty"))
     if half is None:
         return None
-    price = _tp_order_price(params, ctx, line_price, cost)
+    # 301600-TP-HIT 2026-12-18: the criterion line travels on ctx for
+    # observation/sell_lines; the quote below may sit under it in hit mode.
+    ctx["_tp_line_price"] = line_price
+    hit_mode = _protective_mode(params)
+    if hit_mode:
+        price = _tp_order_price(params, ctx, line_price, None, mode=hit_mode)
+    else:
+        price = _tp_order_price(params, ctx, line_price, cost)
     if price is None:
         return None
     return make_signal(params, ctx, "take_profit", "sell", None, price, qty=half)
@@ -1886,7 +2034,7 @@ def rule_take_profit_clear(params, ctx):
             line_price = (float(peak) - float(cost) * lines["tp_giveback_pp"] / params["pct_scale"])
     else:
         retr = _tp_retr_pct(params, peak, last)
-        clear_retr = lines["clear_retr"]
+        clear_retr = _tp_trail_band(params, ctx, cost, peak, lines["clear_retr"])
         if retr is not None and retr >= clear_retr:
             line_price = float(peak) * (params["pct_scale"] - clear_retr) / params["pct_scale"]
     # Profit-lock floor: legacy-bound positions skip it; an existing trail
@@ -1931,14 +2079,14 @@ def _stop_num(value):
         return None
 
 
-def _stop_vol_pct(params, ctx):
+def _stop_vol_pct(params, ctx, bars_key=None):
     """ATR% from closed daily bars, else today's high-low range%; None if missing."""
     scale = params["pct_scale"]
     zero = params["zero_amount"]
     one = scale / scale
     zero_i = int(zero)
     bars = ctx.get("bars_closed") or []
-    n_raw = params.get("stop_loss_adaptive_atr_bars")
+    n_raw = params.get(bars_key or "stop_loss_adaptive_atr_bars")
     n = int(n_raw) if n_raw is not None else zero_i
     if n > zero_i and len(bars) > n:
         rows = bars[-int(n + one):]
@@ -2008,10 +2156,9 @@ def _stop_stress_of(params, ctx):
     return known, hits
 
 
-def _stop_loss_lines(params, ctx, base=None):
+def _stop_loss_lines(params, ctx):
     """Widened stop/trim ratios for one round; never tightens, falls back old band."""
-    if base is None:
-        base = _shifted_lines(params, ctx)
+    base = _shifted_lines(params, ctx)
     zero = params["zero_amount"]
     scale = params["pct_scale"]
     one = scale / scale
@@ -2123,8 +2270,14 @@ def rule_stop_loss(params, ctx):
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
-    base_lines = _shifted_lines(params, ctx)
-    lines = _stop_loss_lines(params, ctx, base_lines)
+    lines = _stop_loss_lines(params, ctx)
+    be_ratio = _stop_breakeven_ratio(params, ctx, cost, lines["sl_ratio"])
+    if be_ratio is not None:
+        lines = dict(lines)
+        lines["sl_ratio"] = be_ratio
+        scale = params["pct_scale"]
+        one = scale / scale
+        lines["loss_pp"] = scale * (one - be_ratio)
     line_ratio = lines["sl_ratio"]
     if last > cost * line_ratio:
         return None
@@ -2167,9 +2320,11 @@ def rule_reduce_position(params, ctx):
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
-    base_lines = _shifted_lines(params, ctx)
-    lines = _stop_loss_lines(params, ctx, base_lines)
+    lines = _stop_loss_lines(params, ctx)
     ratio = lines["reduce_ratio"]
+    vol_ratio_line = _reduce_vol_ratio(params, ctx, ratio)
+    if vol_ratio_line is not None:
+        ratio = vol_ratio_line
     if last > cost * ratio:
         return None
     lot = params["lot_size"]

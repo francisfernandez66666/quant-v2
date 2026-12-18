@@ -548,6 +548,8 @@ func collectCarrierShape(c *collector) {
 	c.put("sell_confirm_window_cap_min", src, config.CarrierSellConfirmWindowCapMin())
 	// 中文：卖出观察窗的收盘保留分钟预算（0 = 关闭）。
 	c.put("sell_confirm_close_reserve_min", src, config.CarrierSellConfirmCloseReserveMin())
+	// §SELL-OBS-HOTRELOAD：快照恢复最大年龄，静态真源唯一出处。
+	c.put("sell_obs_restore_max_age_sec", src, config.CarrierSellObsRestoreMaxAgeSec())
 	// 保护性腿"触发即成交"模式与 clear 腿浮盈闸回退开关。
 	c.put("tp_sell_price_mode_hit", src, config.CarrierTPSellPriceModeHit())
 	c.put("tp_sell_hit_enabled", src, config.CarrierTPSellHitEnabled())
@@ -707,6 +709,36 @@ func collectCarrierShape(c *collector) {
 	c.put("stop_loss_probe_open_windows", stopSrc, config.CarrierStopLossProbeOpenWindows())
 	c.put("stop_loss_probe_open_extra_pp", stopSrc, config.CarrierStopLossProbeOpenExtraPP())
 	c.put("stop_loss_rebuy_block", stopSrc, config.CarrierStopLossRebuyBlock())
+	// §301600-NSHAPE-RISK-T（2026-12-18）：28 枚机构级旋钮，默认全关。
+	const instSrc = "internal/config/carrier_knobs.go:CarrierStopBreakeven/TPTrailAtr/TPBlowoff/AddPyramid/AddLossGuard/ReduceVol/TLegStop/TSpreadVol"
+	c.put("stop_breakeven_enabled", instSrc, config.CarrierStopBreakevenEnabled())
+	c.put("stop_breakeven_arm_pct", instSrc, config.CarrierStopBreakevenArmPct())
+	c.put("stop_breakeven_extra_pp", instSrc, config.CarrierStopBreakevenExtraPP())
+	c.put("tp_trail_atr_enabled", instSrc, config.CarrierTPTrailAtrEnabled())
+	c.put("tp_trail_atr_bars", instSrc, config.CarrierTPTrailAtrBars())
+	c.put("tp_trail_atr_mult", instSrc, config.CarrierTPTrailAtrMult())
+	c.put("tp_trail_atr_floor_pct", instSrc, config.CarrierTPTrailAtrFloorPct())
+	c.put("tp_trail_atr_arm_pct", instSrc, config.CarrierTPTrailAtrArmPct())
+	c.put("tp_blowoff_enabled", instSrc, config.CarrierTPBlowoffEnabled())
+	c.put("tp_blowoff_vol_ratio", instSrc, config.CarrierTPBlowoffVolRatio())
+	c.put("tp_blowoff_retr_pct", instSrc, config.CarrierTPBlowoffRetrPct())
+	c.put("tp_blowoff_min_profit_pct", instSrc, config.CarrierTPBlowoffMinProfitPct())
+	c.put("add_pyramid_enabled", instSrc, config.CarrierAddPyramidEnabled())
+	c.put("add_pyramid_arm_pct", instSrc, config.CarrierAddPyramidArmPct())
+	c.put("add_pyramid_max_times", instSrc, config.CarrierAddPyramidMaxTimes())
+	c.put("add_pyramid_size_pct", instSrc, config.CarrierAddPyramidSizePct())
+	c.put("add_loss_guard_enabled", instSrc, config.CarrierAddLossGuardEnabled())
+	c.put("add_loss_guard_loss_pct", instSrc, config.CarrierAddLossGuardLossPct())
+	c.put("reduce_vol_enabled", instSrc, config.CarrierReduceVolEnabled())
+	c.put("reduce_vol_bars", instSrc, config.CarrierReduceVolBars())
+	c.put("reduce_vol_mult", instSrc, config.CarrierReduceVolMult())
+	c.put("reduce_vol_floor_pp", instSrc, config.CarrierReduceVolFloorPP())
+	c.put("reduce_vol_cap_pp", instSrc, config.CarrierReduceVolCapPP())
+	c.put("t_leg_stop_enabled", instSrc, config.CarrierTLegStopEnabled())
+	c.put("t_leg_stop_pct", instSrc, config.CarrierTLegStopPct())
+	c.put("t_spread_vol_enabled", instSrc, config.CarrierTSpreadVolEnabled())
+	c.put("t_spread_vol_mult", instSrc, config.CarrierTSpreadVolMult())
+	c.put("t_spread_vol_max_pct", instSrc, config.CarrierTSpreadVolMaxPct())
 }
 
 // sortedInterfaceKeys 把 map 的键排序后返回：导出顺序必须稳定，

@@ -40,6 +40,9 @@ type QMTClient struct {
 	// English: cached queued_connected with a real unknown state; only healthOnce writes it.
 	mu     sync.RWMutex
 	queued *bool
+	// §FACAI-BOX-SIGNALS（2026-12-18）：盒内自闭环读数（strategy_connected，三态）。
+	// 指针 nil＝老网关不发该字段/尚未探测；true 表示盒内策略存活、云端只出建议不发单。
+	strategy *bool
 }
 
 // NewQMTClient 创建网关客户端。
@@ -390,8 +393,10 @@ func (c *QMTClient) healthOnce() (bool, error) {
 		// 11-05 券商断的是内置策略的文件读写 ⇒ 网关进程照常活、/health 仍 200、
 		// broker_connected 仍可能为真，**只有这个字段会掉假**，所以它是"桥还在不在"的唯一读数。
 		// 指针三态：老版网关不带这个键＝nil＝读数未知，绝不当成"桥已断"。
-		QueuedConnected *bool  `json:"queued_connected"`
-		TS              string `json:"ts"`
+		QueuedConnected *bool `json:"queued_connected"`
+		// §FACAI-BOX-SIGNALS（2026-12-18）：烘焙时代健康读数（三态；老网关无键=nil）。
+		StrategyConnected *bool  `json:"strategy_connected"`
+		TS                string `json:"ts"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/health", nil, &out); err != nil {
 		return false, err
@@ -403,7 +408,29 @@ func (c *QMTClient) healthOnce() (bool, error) {
 		c.queued = &v
 		c.mu.Unlock()
 	}
-	return out.OK && out.BrokerConnected, nil
+	if out.StrategyConnected != nil {
+		v := *out.StrategyConnected
+		c.mu.Lock()
+		c.strategy = &v
+		if v {
+			// 策略自闭环时代旧文件桥读数不适用：显式置未知，避免误判档3。
+			c.queued = nil
+		}
+		c.mu.Unlock()
+	}
+	return out.OK && (out.BrokerConnected ||
+		(out.StrategyConnected != nil && *out.StrategyConnected)), nil
+}
+
+// StrategySelfLoop 返回最近一次 /health 的 strategy_connected（值, 是否已知）。
+// 未知（老网关无键/尚未探测）时返回 false,false，调用方按旧行为放行。
+func (c *QMTClient) StrategySelfLoop() (value bool, known bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.strategy == nil {
+		return false, false
+	}
+	return *c.strategy, true
 }
 
 // QueuedConnected 返回最近一次 /health 探测里的桥心跳读数（值, 是否已知）。

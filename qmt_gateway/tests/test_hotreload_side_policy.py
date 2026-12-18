@@ -327,6 +327,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    # §LEGACY-POSITION-TRANSITION：载荷新增老仓绑定列表（夹具固定空表）。
                    "legacy_position_codes": [],
                    "flow_snapshot": self.mod.flow_snapshot_digest({}),
+                   # §FACAI-BOX-SIGNALS B（2026-12-18）：轮转字段进 payload（夹具空快照=0）。
+                   "flow_baked_at_bucket": 0,
                    "side_policy": self.mod.side_policy_digest(merged), "side_policy_enabled": True,
                    # §SECTOR-FACTOR：象限整表指纹（本夹具为空的 states）+ 开关/幅度生效值。
                    # 空象限表 ⇒ sha256("{}")[:16]；无静态 base ⇒ 出厂开/0.30。

@@ -54,6 +54,12 @@ BASE_PARAMS = {
     "t_max_rounds": 1,
     "t_intraday_cap_pct": 50.0,
     "t_min_spread_pct": 2.0,
+    # C1/C2 (2026-12-18)：默认关闭；缺键 _flag/_param 会 KeyError，五键必须同源登记。
+    "t_leg_stop_enabled": False,
+    "t_leg_stop_pct": 0.0,
+    "t_spread_vol_enabled": False,
+    "t_spread_vol_mult": 0.0,
+    "t_spread_vol_max_pct": 0.0,
     "t_force_unwind_at": "14:50",
     "t_last_open_at": "14:00",
     "t_session_open_hhmm": "09:30",

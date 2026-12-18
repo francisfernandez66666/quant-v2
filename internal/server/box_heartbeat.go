@@ -79,11 +79,26 @@ func (s *Server) recordBoxHeartbeat(uid string, ev qmtReportEvent, now time.Time
 		// 账号目录不可用＝这本账没地方记；不报错（心跳不是资金动作）。
 		return
 	}
-	doc := &boxHeartbeat{
-		At:              now.In(cntime.Loc).Format(time.RFC3339),
-		BoxAt:           strings.TrimSpace(ev.At),
-		ClientProc:      normalizeClientProc(ev.ClientProc),
-		StrategyVersion: strings.TrimSpace(ev.StrategyVersion),
+	// §FACAI-BOX-SIGNALS（2026-12-18）：素心跳（只带 at+client_proc=unknown）与富心跳
+	// 共用同一分支，按字段级合并：At/BoxAt 总刷新；ClientProc 仅 known(running/stopped)
+	// 才覆盖；StrategyVersion/StrategyLogAt/StrategyLogAgeSec 仅非空/非 nil 才覆盖。
+	doc := &boxHeartbeat{}
+	if oldRaw, rerr := os.ReadFile(path); rerr == nil {
+		var old boxHeartbeat
+		if json.Unmarshal(oldRaw, &old) == nil {
+			doc = &old
+		}
+	}
+	doc.At = now.In(cntime.Loc).Format(time.RFC3339)
+	doc.BoxAt = strings.TrimSpace(ev.At)
+	proc := normalizeClientProc(ev.ClientProc)
+	if proc == "running" || proc == "stopped" {
+		doc.ClientProc = proc
+	} else if doc.ClientProc == "" {
+		doc.ClientProc = "unknown"
+	}
+	if sv := strings.TrimSpace(ev.StrategyVersion); sv != "" {
+		doc.StrategyVersion = sv
 	}
 	if raw := strings.TrimSpace(ev.StrategyLogAt); raw != "" {
 		if _, err := time.Parse(time.RFC3339, raw); err == nil {

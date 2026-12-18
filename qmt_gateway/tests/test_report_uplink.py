@@ -472,13 +472,16 @@ class TestEnvelopeShape(unittest.TestCase):
         for t, keys in want.items():
             # diagnostic 只在发生 skip 的轮次发；holdings_watch 只在 T10 显式 --types 时发
             # （两者都由各自行为腿单独钉住，主夹具的“四类齐全”不要求它们出现）。
-            if t in ("diagnostic", "holdings_watch"):
+            # SELL-OBS-HOTRELOAD（2026-12-18）: 主夹具没有策略日志，因而不产生快照事件；
+            # 精确键集由新增的 sell_obs 行为腿单独钉住。
+            if t in ("diagnostic", "holdings_watch", "sell_obs_snapshot"):
                 continue
             for e in self._by_type(t):
                 seen_types.add(t)
                 self.assertEqual(set(e.keys()), set(keys),
                                  "事件 %s 发出键集与 golden.report_uplink_emitted_fields 不一致" % t)
-        self.assertEqual(seen_types, set(want.keys()) - {"diagnostic", "holdings_watch"},
+        self.assertEqual(seen_types,
+                         set(want.keys()) - {"diagnostic", "holdings_watch", "sell_obs_snapshot"},
                          "夹具应逐类各至少发出一条（diagnostic 除外），都要被钉到")
 
     def test_diagnostic_event_on_missing_exports(self):

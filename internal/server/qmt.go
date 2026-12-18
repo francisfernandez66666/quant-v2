@@ -16,6 +16,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1060,6 +1061,10 @@ type qmtReportEvent struct {
 	LineSL       float64 `json:"line_sl,omitempty"`
 	ConfirmState string  `json:"confirm_state,omitempty"`
 	PriceSource  string  `json:"price_source,omitempty"`
+	// §SELL-OBS-HOTRELOAD（2026-12-18）：同日 sell_obs 观察窗快照。只进账号目录
+	// 的观测文件，不碰账本/持仓/委托/SSE；归属只按盒子 key，不信回报体 user_id。
+	Day      string `json:"day,omitempty"`
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // qmtSnapshotMaxAge 已于 2026-11-13 停用（owner 裁决 A7）：柜台帧是稀疏上报，
@@ -1656,6 +1661,32 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]interface{}{"ok": true, "written": written})
+		return
+	case "sell_obs_snapshot":
+		// §SELL-OBS-HOTRELOAD（2026-12-18）：同日卖出观察窗快照只落观测文件。
+		// 与 carrier_shadow/holdings_watch 同一把盒子 key 判据；未分配 key 返回
+		// 200 discarded（不 400，避免盒子重试风暴）。每条出口显式 return，
+		// 绝不落入下方 SSE 广播。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=sell_obs_snapshot dropped", uid)
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
+		if s.cacheDir == "" || uid == "" || filepath.Base(uid) != uid {
+			writeError(w, 500, "sell_obs_snapshot account dir unavailable")
+			return
+		}
+		saved, reason, err := saveSellObsSnapshot(s.cacheDir, uid, ev, cntime.Now())
+		if err != nil {
+			log.Printf("[server] sell_obs_snapshot store failed uid=%s: %v", uid, err)
+			writeError(w, 500, "sell_obs_snapshot store")
+			return
+		}
+		if !saved {
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": reason})
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "saved": 1})
 		return
 	case "diagnostic":
 		// §C3（2026-11-13）：上行观测诊断——uplink 本轮哪些读数类为什么一个事件都没发

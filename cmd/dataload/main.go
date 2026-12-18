@@ -86,11 +86,11 @@ func main() {
 	if len(args) < 1 {
 		// 子命令清单必须与下面的 switch 同面：旧文案只列到 amount-check，
 		// 让人以为 hithink-sync/ths-backfill 不存在只能去读源码——文案过时比缺失更难查。
-		log.Fatalf("用法: dataload [flags] <full|daily|dailybasic|meta-dates|finance|bars ts_code|verify|amount-check|hithink-sync|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank>")
+		log.Fatalf("用法: dataload [flags] <full|daily|dailybasic|meta-dates|finance|bars ts_code|verify|amount-check|hithink-sync|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank|calendar>")
 	}
 	cmd := args[0]
 
-	if (cmd == "full" || cmd == "daily" || cmd == "index") && *provider == "tushare" && *token == "" {
+	if (cmd == "full" || cmd == "daily" || cmd == "index" || cmd == "calendar") && *provider == "tushare" && *token == "" {
 		log.Fatalf("--provider tushare 需要 --token")
 	}
 
@@ -150,6 +150,11 @@ func main() {
 		}
 		if err != nil {
 			log.Fatalf("daily 失败: %v", err)
+		}
+	case "calendar":
+		// §CAL-REFRESH：独立刷新交易日历并严格自证覆盖今日；不跑行情，不依赖 --start/--end。
+		if err := runCalendar(db, *provider, *token, bsClient); err != nil {
+			log.Fatalf("calendar 失败: %v", err)
 		}
 	case "dailybasic":
 		// §C（2026-11-29）：tushare daily_basic 逐列补空（只 UPDATE 空列，不覆盖 baostock
@@ -375,6 +380,12 @@ func loadMeta(db *store.DB, token string, withDelisted bool) error {
 	// 交易日历拉 2015-至今**再向未来 45 天**（含 2020 前的校准区间，供热手/校准回测使用）。
 	// §CAL-COVER-GO：右边界写"今日"就是盲窗本体——明天这张表末行即落在昨天，行情新鲜度自检
 	// 与全部按「≤今日最近开市日」倒推的判据一起失明。尺度必须与 Python 保活侧同源（cntime 常量）。
+	// 交易日历刷新（§RESEARCH-ZERO-OUTPUT：抽成 loadTradeCalTushare 共用）。
+	return loadTradeCalTushare(db, c)
+}
+
+// loadTradeCalTushare 刷新 trade_cal（tushare：20150101 ～ today+45 天，与 cntime.CalendarEndDay 同源）。
+func loadTradeCalTushare(db *store.DB, c *data.TushareClient) error {
 	cal, err := c.TradeCal("20150101", cntime.CalendarEndDayCompact(time.Now()))
 	if err != nil {
 		return err
@@ -417,6 +428,10 @@ func loadIndex(db *store.DB, token, start, end string) error {
 func runDaily(db *store.DB, token, start, end string) error {
 	c := data.NewTushareClient(token)
 
+	// §CAL-REFRESH：tushare provider 同样先刷新交易日历，否则会被旧日历截断。
+	if err := loadTradeCalTushare(db, c); err != nil {
+		log.Printf("[dataload] §CAL-REFRESH tushare 交易日历刷新失败（继续行情装载）: %v", err)
+	}
 	// 交易日历必须在库（loadMeta 先行，或全量之外单独先跑过）
 	dates, err := db.TradeDates(start, end)
 	if err != nil {
@@ -458,6 +473,9 @@ func runDaily(db *store.DB, token, start, end string) error {
 	}
 	// §0929SCALE-⑩ 收尾量纲自检（写侧归一之后的机器自证；判红只 WARN，见 amount_check.go）。
 	checkLoadedAmountScale(db)
+	if err := ensureIndexTail(db, nil, "tushare", token, "", start, clampEndToLastClosedDay(end)); err != nil {
+		log.Printf("[dataload] §IDX-NIGHTLY 指数尾段刷新失败（不回滚行情类）: %v", err)
+	}
 	return nil
 }
 

@@ -1,0 +1,175 @@
+# test_precalc_shared_20261218.py — §FACAI-BOX-SIGNALS 共享 pregen/共享烘焙（2026-12-18）。
+import importlib.util
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+SCRIPTS = os.path.join(REPO, "scripts")
+
+
+def _load(name, file):
+    spec = importlib.util.spec_from_file_location(name, file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class PrecalcSharedTest(unittest.TestCase):
+    def setUp(self):
+        self.pre = _load("pregen_shared_t", os.path.join(SCRIPTS, "pregen_carrier_factors_gz.py"))
+        self.hr = _load("hr_shared_t", os.path.join(SCRIPTS, "carrier_hot_reload_gz.py"))
+        self.fan = _load("fanout_shared_t", os.path.join(SCRIPTS, "carrier_bake_fanout_gz.py"))
+
+    def test_load_precalc_yesterday_returns_none(self):
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "qmt_gateway"))
+        yday = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=1)).strftime("%Y%m%d")
+        with open(os.path.join(d, "qmt_gateway", "local_executor_precalc.json"), "w") as fh:
+            json.dump({"day": yday, "precalc": {"600000.SH": {"a": 1}}}, fh)
+        cwd = os.getcwd()
+        try:
+            os.chdir(d)
+            meta, data = self.hr.load_precalc()
+            self.assertEqual(meta.get("day"), yday)
+            self.assertIsNone(data)
+        finally:
+            os.chdir(cwd)
+
+    def test_union_symbols_and_max_codes_keeps_holdings(self):
+        d = tempfile.mkdtemp()
+        self.pre.DATA_DIR = d
+        self.pre.MAX_CODES = 2
+        for uid, syms in (("u_a", ["C", "A"]), ("u_b", ["B", "C"])):
+            acct = os.path.join(d, "accounts", uid)
+            os.makedirs(acct)
+            with open(os.path.join(acct, "carrier_params_runtime.json"), "w") as fh:
+                json.dump({"params": {"symbols": syms}}, fh)
+        syms = self.pre._union_symbols({"symbols": ["D"]}, ["u_a", "u_b"])
+        self.assertEqual(syms, ["A", "B"])  # sorted then MAX_CODES
+        # 持仓 union 单独取，不被 MAX_CODES 截断
+        db = os.path.join(d, "live.db")
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE real_positions (ts_code TEXT, qty REAL, user_id TEXT)")
+        conn.executemany("INSERT INTO real_positions VALUES (?,?,?)",
+                         [("E.SH", 100, "u_a"), ("F.SZ", 200, "u_b"),
+                          ("G.SH", 0, "u_b"), ("H.SH", 100, "u_other")])
+        conn.commit()
+        conn.close()
+        self.pre.LIVE_DB = db
+        held = self.pre._held_codes_from_live_db(["u_a", "u_b"])
+        self.assertEqual(held, ["E.SH", "F.SZ"])
+
+    def test_rebuild_stage_shares_precalc_and_persist_skips_old_copy(self):
+        # 中文：两账号 staging 共享同一份 precalc，persist 不再写旧 carrier_precalc.json。
+        d = tempfile.mkdtemp()
+        main = os.path.join(d, "carrier_build")
+        qg = os.path.join(main, "qmt_gateway")
+        os.makedirs(os.path.join(main, "scripts"))
+        os.makedirs(qg)
+        with open(os.path.join(qg, "local_executor_precalc.json"), "w") as fh:
+            fh.write('{"day":"20261218","precalc":{"600000.SH":{"x":1}}}')
+        with open(os.path.join(qg, "local_executor_params.base.json"), "w") as fh:
+            fh.write("{}")
+        self.fan.MAIN_BUILD_DIR = main
+        self.fan.DATA_DIR = d
+        self.fan.WORK_ROOT = os.path.join(d, "carrier_work")
+        for uid in ("u_a", "u_b"):
+            acct = os.path.join(d, "accounts", uid)
+            os.makedirs(acct)
+            with open(os.path.join(acct, "carrier_params_runtime.json"), "w") as fh:
+                json.dump({"params": {"symbols": [uid]}}, fh)
+            work = self.fan.rebuild_stage(uid)
+            staged = os.path.join(work, "qmt_gateway", "local_executor_precalc.json")
+            self.assertEqual(open(staged, "rb").read(),
+                             open(os.path.join(qg, "local_executor_precalc.json"), "rb").read())
+        # persist 不再写 accounts/<uid>/carrier_precalc.json
+        acct = os.path.join(d, "accounts", "u_a")
+        with open(os.path.join(acct, "carrier_precalc.json"), "w") as fh:
+            fh.write('{"day":"20260101"}')
+        os.remove(os.path.join(acct, "carrier_precalc.json"))
+        work_a = self.fan.rebuild_stage("u_a")
+        with open(os.path.join(work_a, "qmt_gateway", "local_executor_params.json"), "w") as fh:
+            json.dump({"params": {"x": 1}}, fh)
+        self.fan.persist_account_state("u_a", work_a)
+        self.assertFalse(os.path.exists(os.path.join(acct, "carrier_precalc.json")))
+        self.assertTrue(os.path.exists(os.path.join(acct, "carrier_params_runtime.json")))
+
+    def test_merge_static_params_shared_order_and_t_macro_fields(self):
+        # 中文：base→shared→account 合成顺序与 t_macro 字段级合并。
+        base = {"params": {"t_macro": {"total_asset": 1, "market_scale": 0.5}}}
+        shared = {"params": {
+            "precalc": {"600000.SH": {"x": 1}},
+            "flow_snapshot": {"day": "20261218", "baked_at": 1.0},
+            "risk_list_dynamic": ["000001"],
+            "t_macro_market": {"market_scale": 0.9, "index_change_pct": 0.2},
+        }}
+        runtime = {"params": {
+            "precalc": {"OLD": {}},
+            "flow_snapshot": {"day": "old"},
+            "t_macro": {"total_asset": 123, "market_scale": 0.1,
+                        "t_pool_room": 50},
+            "tp_plan": {"600000": {}},
+        }}
+        merged, _ = self.hr.merge_static_params(runtime, base, shared_doc=shared)
+        p = merged["params"]
+        self.assertEqual(p["precalc"], {"600000.SH": {"x": 1}})
+        self.assertEqual(p["flow_snapshot"]["day"], "20261218")
+        self.assertEqual(p["t_macro"]["total_asset"], 123)
+        self.assertEqual(p["t_macro"]["t_pool_room"], 50)
+        self.assertEqual(p["t_macro"]["market_scale"], 0.9)
+        self.assertEqual(p["t_macro"]["index_change_pct"], 0.2)
+        self.assertEqual(p["tp_plan"], {"600000": {}})
+
+    def test_shared_account_keys_disjoint(self):
+        self.assertEqual(set(self.hr.SHARED_RUNTIME_KEYS) &
+                         set(self.hr.ACCOUNT_RUNTIME_KEYS), set())
+        self.assertIn("sell_obs_snapshot", self.hr.ACCOUNT_RUNTIME_KEYS)
+        self.assertIn("precalc", self.hr.SHARED_RUNTIME_KEYS)
+
+    def test_bake_shared_writes_doc_and_blocks_stale(self):
+        # 中文：共享烘焙写出 carrier_shared.json（含 shared_day/shared_hash）。
+        d = tempfile.mkdtemp()
+        build = os.path.join(d, "build")
+        os.makedirs(os.path.join(build, "qmt_gateway"))
+        os.makedirs(os.path.join(d, "accounts", "u_1"))
+        os.makedirs(os.path.join(d, "carrier_shared"))
+        self.hr.DATA_DIR = d
+        self.hr.BUILD_DIR = build
+        self.hr.SHARED_DIR = os.path.join(d, "carrier_shared")
+        self.hr.SHARED_DOC_PATH = os.path.join(self.hr.SHARED_DIR, "carrier_shared.json")
+        self.hr.SHARED_LOCK_PATH = os.path.join(self.hr.SHARED_DIR, "carrier_hot_reload_shared.lock")
+        self.hr._read_json = lambda p, default=None: (
+            json.load(open(p)) if os.path.exists(p) else default)
+        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
+        self.hr.load_precalc = lambda: ({"day": today, "count": 1},
+                                        {"600000.SH": {"x": 1}})
+        self.hr.load_sector_map = lambda: ({"day": today, "count": 1},
+                                           {"600000": "bank"})
+        self.hr.bake_sector_trend = lambda: (today, {"bank": {"state": "offense"}})
+        self.hr.bake_flow_snapshot = lambda current=None: (
+            {"day": today, "baked_at": 100.0}, True)
+        self.hr._shared_risk_list = lambda day, prev: (["000001"], "2026-12-18", True)
+        self.hr.merge_side_policy = lambda cur, latest, req, now: {"enabled": True}
+        self.hr._shared_t_macro_market = lambda day: {"market_scale": 0.8}
+        self.hr.SIDE_POLICY_LATEST = os.path.join(d, "market_side_policy.json")
+        self.hr.SIDE_POLICY_REQ = os.path.join(d, "req.json")
+        rc = self.hr.bake_shared()
+        self.assertEqual(rc, 0)
+        doc = json.load(open(self.hr.SHARED_DOC_PATH))
+        self.assertEqual(doc["shared_day"], today)
+        self.assertIn("shared_hash", doc)
+        self.assertEqual(doc["params"]["precalc"], {"600000.SH": {"x": 1}})
+        self.assertEqual(doc["params"]["sector_state"], {"bank": "offense"})
+        self.assertEqual(doc["params"]["risk_list_dynamic"], ["000001"])
+        self.assertTrue(os.path.exists(os.path.join(build, "qmt_gateway",
+                                                    "carrier_shared.json")))
+
+
+if __name__ == "__main__":
+    unittest.main()

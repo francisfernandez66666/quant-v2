@@ -3217,6 +3217,21 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 		})
 		return
 	}
+	// §FACAI-BOX-SIGNALS（2026-12-18）：盒内策略自闭环（烘焙时代唯一交易腿）时，
+	// 云端只落建议决策行、不往已退役的队列发幽灵单。
+	if ctrl.StrategySelfLoop() {
+		if dec != nil {
+			note := "盒内自闭环（QMT 内置策略执行）：云端仅出建议、不发单"
+			if strings.TrimSpace(dec.SkipReason) != "" {
+				dec.SkipReason += "；" + note
+			} else {
+				dec.SkipReason = note
+			}
+		}
+		e.persistDynBuyDecision(sig, dec)
+		log.Printf("[qmt-gate] %s(%s) 盒内自闭环：仅落决策建议、不发单", sig.Code, sig.Name)
+		return
+	}
 	e.persistDynBuyDecision(sig, dec)
 	if dynamicBudget && qty <= 0 {
 		// 具体原因在 dynamicBuyQty 内已按 DayOnce 留痕；这里只结束本单。

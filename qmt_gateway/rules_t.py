@@ -1462,6 +1462,29 @@ def t_allow_buy_back(params, ctx, legs, need, price):
     return True, _EMPTY, _EMPTY
 
 
+def _t_effective_spread(params, ctx):
+    """C2: T spread gate = max(t_min_spread_pct, mult * range%) capped by max_pct."""
+    base = _param(params, "t_min_spread_pct")
+    if not _flag(params, "t_spread_vol_enabled"):
+        return base
+    mult = _param(params, "t_spread_vol_mult")
+    cap = _param(params, "t_spread_vol_max_pct")
+    if mult <= _ZERO_F or cap <= _ZERO_F:
+        return base
+    high = _t__num((ctx or {}).get("high"))
+    low = _t__num((ctx or {}).get("low"))
+    prev = _t__num((ctx or {}).get("prev_close"))
+    if high is None or low is None or prev is None or prev <= _ZERO_F or high < low:
+        return base
+    vol_pct = (high - low) / prev * _PERCENT
+    target = mult * vol_pct
+    if target < base:
+        target = base
+    if target > cap:
+        target = cap
+    return target
+
+
 def t_round_state(params, ctx, existing_round):
     """Next action for the round -> dict(action/reason/qty/side/short_code/terminal).
 
@@ -1586,7 +1609,17 @@ def t_round_state(params, ctx, existing_round):
     accel = t_accel_reason(params, ctx, existing_round, legs, price)
     fav = (_pct(price - first_price, first_price) if direction == T_DIR_BUY_FIRST
            else _pct(first_price - price, first_price))
-    spread_gate = _param(params, "t_min_spread_pct")
+    # C1 T-leg stop: adverse move after the first leg filled stops the round.
+    if (_flag(params, "t_leg_stop_enabled")
+            and not force
+            and first_filled > _ZERO
+            and fav is not None):
+        stop_pct = _param(params, "t_leg_stop_pct")
+        if stop_pct > _ZERO_F and fav <= -stop_pct:
+            return _result(ACTION_CLOSE,
+                           "t_leg_stop: fav %.2f%% <= -%.2f%%" % (fav, stop_pct),
+                           terminal=T_STATE_UNWOUND)
+    spread_gate = _t_effective_spread(params, ctx)
 
     # Buy-first and sell-first rounds are mirror images, not one formula with a flipped sign:
 # T+1 only lets a sell leg close what is already held, so the price gates stay in
@@ -2145,6 +2178,8 @@ T_PARAM_KEYS = [
     # switches, directions, blind zone
     "t_enabled", "t_mode", "t_shadow", "t_missing_key_input",
     "t_max_rounds", "t_intraday_cap_pct", "t_carrier_cap_pct", "t_min_spread_pct",
+    "t_leg_stop_enabled", "t_leg_stop_pct",
+    "t_spread_vol_enabled", "t_spread_vol_mult", "t_spread_vol_max_pct",
     # account-level T pool readout baked with t_macro (A6-11c)
     "t_macro",
     "t_force_unwind_at", "t_last_open_at", "t_session_open_hhmm", "t_open_cooling_min",

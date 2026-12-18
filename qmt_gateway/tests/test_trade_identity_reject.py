@@ -160,10 +160,10 @@ class TestReportFieldsContractIntact(unittest.TestCase):
         self.assertEqual(
             sorted(c["report_event_fields"]),
             sorted(["amount", "asset", "at", "broker", "client_proc", "code", "confirm_state",
-                    "cost", "created_at", "data_ts", "day_high", "day_low", "fee", "from",
+                    "cost", "created_at", "data_ts", "day", "day_high", "day_low", "fee", "from",
                     "last", "line_sl", "line_tp", "name", "order_id", "positions", "price",
                     "price_source", "qty", "reason", "remark", "shadow", "side",
-                    "side_unverified", "signal_id", "signal_price", "skips",
+                    "side_unverified", "signal_id", "signal_price", "skips", "snapshot",
                     "stamp_tax", "status", "strategy_log_age_sec", "strategy_log_at",
                     "strategy_version", "synced", "trade_id", "traded_at", "ts", "type",
                     "user_id", "vwap"]))

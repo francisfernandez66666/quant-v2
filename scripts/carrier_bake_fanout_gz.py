@@ -57,7 +57,16 @@ DEFAULT_ACCOUNT_UID = "u_1785377969825355000"  # admin，物理机账号（单�
 #                                第一轮把"别人的上次集合"当自己的基线，新买信号永远吃不到
 #   local_executor_precalc.json —— 预计算里含**持仓票的 D1/流通股本**，是账号级数据
 STAGE_DENY_JSON = frozenset(("local_executor_params.json", "buy_signals_state.json",
-                             "local_executor_precalc.json"))
+                             "local_executor_precalc.json", "precalc_status.json",
+                             "flow_snapshot_attempt.json", "sector_map_retry_ts",
+                             "risk_list_llm.json", "carrier_params_runtime.json"))
+# §FACAI-BOX-SIGNALS（2026-12-18）：共享产物反向白名单——账号 staging 只允许带这些共享文件，
+# 主仓任何账号状态/临时文件不得整目录拷进盒子构建树。
+STAGE_SHARED_JSON = frozenset((
+    "local_executor_params.base.json", "local_executor_precalc.json",
+    "local_executor_buckets.json", "local_executor_sector_map.json",
+    "carrier_shared.json", "carrier_shared_meta.json",
+))
 
 
 def die(reason):
@@ -228,7 +237,7 @@ def rebuild_stage(uid):
         if name.endswith(".py"):
             _copy_file(src, os.path.join(dst_qg, name))
             copied += 1
-        elif name.endswith(".json") and name not in STAGE_DENY_JSON:
+        elif name.endswith(".json") and name in STAGE_SHARED_JSON and name not in STAGE_DENY_JSON:
             _copy_file(src, os.path.join(dst_qg, name))
             copied += 1
     src_scripts = os.path.join(MAIN_BUILD_DIR, "scripts")
@@ -248,17 +257,18 @@ def rebuild_stage(uid):
     # 读快照会让"上一轮 staging 的副本"盖掉今天刚算出来的池——上线第一天看不出来，
     # 第二天池就冻住了。朋友账号没有主仓份（也不该有），读自己的快照，缺失时用静态底
     # + 空预计算（预计算是账号级数据，绝不能借运营账号那份）。
-    if uid == DEFAULT_ACCOUNT_UID:
+    # §FACAI-BOX-SIGNALS（2026-12-18）：所有账号统一读 accounts/<uid>/carrier_params_runtime.json；
+    # 缺失时默认账号回退主仓运行态种子，其余回退静态底。precalc 共享一份（主仓构建目录），
+    # 不再按账号复制 accounts/<uid>/carrier_precalc.json。
+    runtime_src = os.path.join(DATA_DIR, "accounts", uid, "carrier_params_runtime.json")
+    if not os.path.exists(runtime_src) and uid == DEFAULT_ACCOUNT_UID:
         runtime_src = os.path.join(src_qg, "local_executor_params.json")
-        precalc_src = os.path.join(src_qg, "local_executor_precalc.json")
-    else:
-        runtime_src = os.path.join(DATA_DIR, "accounts", uid, "carrier_params_runtime.json")
-        if not os.path.exists(runtime_src):
-            runtime_src = os.path.join(dst_qg, "local_executor_params.base.json")
-        precalc_src = os.path.join(DATA_DIR, "accounts", uid, "carrier_precalc.json")
+    if not os.path.exists(runtime_src):
+        runtime_src = os.path.join(dst_qg, "local_executor_params.base.json")
     if not os.path.exists(runtime_src):
         die("runtime_params_missing:" + runtime_src)
     _copy_file(runtime_src, os.path.join(dst_qg, "local_executor_params.json"))
+    precalc_src = os.path.join(src_qg, "local_executor_precalc.json")
     if os.path.exists(precalc_src):
         _copy_file(precalc_src, os.path.join(dst_qg, "local_executor_precalc.json"))
     # 差分基准按账号（缺失就是"今天还没发过"，绝不能借用别人的集合）。
@@ -269,19 +279,48 @@ def rebuild_stage(uid):
     return work
 
 
+def bake_shared_once(timeout_sec=300):
+    """§FACAI-BOX-SIGNALS U：每轮 fanout 开头在主构建目录烘一次共享层。
+
+    共享层失败即整轮 fail-fast（不以半旧共享文件下发）。
+    """
+    env = dict(os.environ)
+    env.update({"CARRIER_BUILD_DIR": MAIN_BUILD_DIR, "QUANT_DATA_DIR": DATA_DIR})
+    cmd = [sys.executable, BAKE_SCRIPT, "--bake-shared"]
+    print("FANOUT_SHARED_BAKE start=1")
+    try:
+        r = subprocess.run(cmd, env=env, cwd=MAIN_BUILD_DIR,
+                           capture_output=True, text=True, timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        print("FANOUT_SHARED_BAKE_TIMEOUT")
+        return 1
+    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-4:]:
+        print("  [shared] %s" % line)
+    return r.returncode
+
+
 def persist_account_state(uid, work):
     """把本轮 staging 里的账号私有状态回存到 accounts/<uid>/（下一轮的恢复源）。"""
     qg = os.path.join(work, "qmt_gateway")
     acct = os.path.join(DATA_DIR, "accounts", uid)
     os.makedirs(acct, exist_ok=True)
-    for name, dest in (("local_executor_params.json", "carrier_params_runtime.json"),
-                       ("local_executor_precalc.json", "carrier_precalc.json")):
-        doc = read_json(os.path.join(qg, name))
-        if isinstance(doc, dict):
-            atomic_json(os.path.join(acct, dest), doc)
+    # §FACAI-BOX-SIGNALS（2026-12-18）：只回存账号层 params/buy_state；
+    # 不再把共享 precalc 复制回 accounts/<uid>/carrier_precalc.json（旧陈旧自复制源）。
+    doc = read_json(os.path.join(qg, "local_executor_params.json"))
+    if isinstance(doc, dict):
+        atomic_json(os.path.join(acct, "carrier_params_runtime.json"), doc)
     buy = read_json(os.path.join(qg, "buy_signals_state.json"), default=None)
     if isinstance(buy, list):
         atomic_json(os.path.join(acct, "buy_signals_state.json"), buy)
+    # 只读告警：账号目录下历史备份份数（不删，读取面可见）。
+    try:
+        backups = [n for n in os.listdir(acct)
+                   if n.startswith("carrier_params_runtime.json.pre-")
+                   or n.startswith("carrier_precalc.json.pre-")]
+        if backups:
+            print("FANOUT_ACCOUNT_BACKUPS uid=%s n=%d" % (uid, len(backups)))
+    except OSError:
+        pass
 
 
 # ── §POSITION-LAYER A7-12（2026-12-02）：根级加急脏表的消费方 ────────────────────
@@ -609,6 +648,10 @@ def main():
             return 1
         print("FANOUT_RESULT OK publish_only=1 accounts=%d stagger=%.1fs" % (len(accounts), gap))
         return 0
+
+    rc_shared = bake_shared_once(timeout_sec=max(120, args.timeout))
+    if rc_shared != 0:
+        die("shared_bake_failed:rc=%d" % rc_shared)
 
     extra = []
     if args.force:

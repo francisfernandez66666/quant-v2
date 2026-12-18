@@ -90,6 +90,34 @@ func runIndexGap(db *store.DB, bs *data.BaostockClient, provider, token, indexSt
 }
 
 // minCoverageDate 各指数末行日里最早的一只（就是最该补的位置）；一个都没有则返回空串。
+// indexCoverageReached §IDX-NIGHTLY：四只指数在 index_daily 的末行日是否都已到 target。
+func indexCoverageReached(cov map[string][2]any, target string) bool {
+	if target == "" || len(cov) == 0 {
+		return false
+	}
+	for _, code := range indexGapCodes {
+		last, ok := cov[code]
+		if !ok || asString(last[1]) < target {
+			return false
+		}
+	}
+	return true
+}
+
+// ensureIndexTail §IDX-NIGHTLY：已覆盖目标日时零网络请求；缺尾段才复用 runIndexGap 拉取并写后自证。
+func ensureIndexTail(db *store.DB, bs *data.BaostockClient, provider, token, indexStart, start, end string) error {
+	target := data.TradingDayDate(mustParseCompactDate(end))
+	cov, err := db.IndexDailyCoverage()
+	if err != nil {
+		return fmt.Errorf("读 index_daily 覆盖率失败: %w", err)
+	}
+	if indexCoverageReached(cov, target) {
+		return nil
+	}
+	return runIndexGap(db, bs, provider, token, indexStart, start, end)
+}
+
+// 中文：取各指数末行日中最早的那天，作为尾段补洞起点。
 func minCoverageDate(cov map[string][2]any) string {
 	var min string
 	for _, code := range indexGapCodes {

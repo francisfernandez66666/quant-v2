@@ -1216,6 +1216,16 @@ func (e *Engine) sellRealPosition(ctrl *trading.Controller, p store.RealPosition
 		}
 		return 0, nil
 	}
+	// §FACAI-BOX-SIGNALS（2026-12-18）：盒内策略自闭环时云端不往僵尸队列发幽灵卖单。
+	if ctrl.StrategySelfLoop() {
+		e.recordTradeAction(tradeAction{
+			Kind: tradeActionSell, Code: p.TsCode, Class: class, Placed: false,
+			Reason:    "盒内自闭环（QMT 内置策略执行）：云端仅出建议、不发单",
+			At:        time.Now(),
+			IntradayT: len(intradayT) > 0 && intradayT[0],
+		})
+		return 0, nil
+	}
 	req := trading.OrderRequest{
 		SignalID:    signalID,
 		Code:        p.TsCode,

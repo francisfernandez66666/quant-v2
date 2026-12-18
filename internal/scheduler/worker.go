@@ -50,6 +50,27 @@ func lastAvgExcess(out string) float64 {
 	return v
 }
 
+// parseDiscoverSummary 从 discover_factors 子进程输出解析最后一行 DISCOVER_SUMMARY:{...}。
+// 返回 saved（写入 result_num）与原始 JSON（写入 result_text）；缺行返回 0/""（老行为）。
+func parseDiscoverSummary(out string) (float64, string) {
+	const prefix = "DISCOVER_SUMMARY:"
+	idx := strings.LastIndex(out, prefix)
+	if idx < 0 {
+		return 0, ""
+	}
+	line := out[idx+len(prefix):]
+	if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+		line = line[:nl]
+	}
+	line = strings.TrimSpace(line)
+	var m map[string]any
+	if json.Unmarshal([]byte(line), &m) != nil {
+		return 0, ""
+	}
+	saved, _ := m["saved"].(float64)
+	return saved, line
+}
+
 // btNameZh 内置战法适配器英文名 → 中文显示名（与前端 builtinPatterns/序号映射一致）。
 var btNameZh = map[string]string{
 	"DoubleBump": "双响炮", "Dragon": "龙头", "DragonReturn": "龙回头", "NShape": "N形",
@@ -1839,6 +1860,9 @@ func (s *Scheduler) runTask(db *store.DB, cfg config.SchedulerConfig, tk store.R
 			if tk.Type == store.TaskBacktestNightly && strings.Contains(fullOut, "无可回测的因子候选") {
 				resultText = "无待验候选，跳过"
 			}
+		case store.TaskDiscoverFactors:
+			// §RESEARCH-ZERO-OUTPUT E：零产出任务结果也落可读读数（不升级为任务失败）。
+			resultNum, resultText = parseDiscoverSummary(fullOut)
 		case store.TaskBacktestStrategy:
 			if strings.Contains(fullOut, "SWEEP_JSON:") {
 				// §P2 扫参任务：SWEEP_JSON 解析后 TOP-N 落 optimization_results，

@@ -130,7 +130,8 @@ class StructureLocks(unittest.TestCase):
 
     def test_expected_spread_comes_from_the_param(self):
         # F4：设计价差只许来自 PARAMS，不许就地用 |price-vwap| 造一个（那是入场门）。
-        self.assertIn('"expected_spread_pct": PARAMS.get("t_min_spread_pct")', self.run_t)
+        # §FACAI-BOX-SIGNALS C2：expected_spread 改由 _t_effective_spread 统一计算
+        self.assertIn('"expected_spread_pct": _t_effective_spread(PARAMS, _t_spread_ctx)', self.run_t)
         cost_gate = _func_body(_read(os.path.join(GW_DIR, "rules_t.py")), "t_cost_gate")
         self.assertNotIn('abs(', cost_gate, "t_cost_gate 自己算价差＝第二本账")
 

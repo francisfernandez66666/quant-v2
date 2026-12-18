@@ -65,7 +65,7 @@ LOG = logging.getLogger("qmt_gateway.report_uplink")
 # 本模块自身版本（进心跳 reason，与执行器版本分开——排查时要知道断的是哪一段）。
 # §ORDER-STAMP（2026-12-16）：日期/委托量修复批升级到 v02；push 后 leg_status 的
 # uplink_version 必须变化，这是"改过的上行腿真的到达盒子"的唯一到达证明。
-UPLINK_VERSION = "uplink-v02-20261216"
+UPLINK_VERSION = "uplink-v02-20261218"
 
 # 北京时间轴（回报时间串一律 +08:00，与 handler._now_cn / Go cntime 同源，不自造第三种）。
 _BJ = timezone(timedelta(hours=8))
@@ -104,7 +104,13 @@ DEFAULT_SHADOW_BATCH_ROWS = 200
 SHADOW_MODE_RECONSTRUCT = "reconstruct"
 SHADOW_MODE_LEGACY = "legacy_sqlite"
 # T10 只发这两类；T8 仍发全量（含 fills，fills 仍走 T8 的唯一口径不变）。
-HOT_TYPES = ("holdings_watch", "carrier_shadow")
+HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot")
+# SELL-OBS-HOTRELOAD（2026-12-18）：只扫日志尾部有界窗口，cursor 单独落盘，
+# 绝不放进 uplink_state.json（既有状态契约测试逐键钉死）。
+SELL_OBS_SNAPSHOT_TYPE = "sell_obs_snapshot"
+SELL_OBS_SNAP_MARK = "SELL_OBS_SNAP "
+SELL_OBS_TAIL_WINDOW = 256 * 1024
+SELL_OBS_CURSOR_NAME = "sell_obs_log_state.json"
 # 观测价的来源词（缺价不许编造：没有 fill/quote 就不发这条）。
 WATCH_PRICE_FILL = "fill"
 WATCH_PRICE_CLOUD = "cloud_quote"
@@ -394,56 +400,9 @@ def _event_hash(event):
 # 心跳除了版本，再带两枚**只读**读数——XtItClient 进程三态 + 最近一份策略日志的 mtime。
 # 它们回答的是"盒子这台机器上交易终端还在不在、策略多久没说话了"；云端落一份
 # accounts/<uid>/box_heartbeat.json，前端只渲染，不参与任何判定。
-DEFAULT_CLIENT_PROCESS = "XtItClient.exe"
-STRATEGY_LOG_PREFIX = "XtClient_FormulaOutput_"
-
-
-def client_process_state(name=DEFAULT_CLIENT_PROCESS, runner=None):
-    """XtItClient 进程三态：running / stopped / unknown。
-
-    unknown 只给两种情形：非 Windows，或 tasklist 本身跑不起来。区分 stopped 与
-    unknown 很重要——"进程没了"要去拉起，"探测不了"要去查任务身份，两者不是同一步。
-    """
-    if sys.platform != "win32":
-        return "unknown"
-    run = runner or subprocess.run
-    try:
-        proc = run(["tasklist", "/FI", "IMAGENAME eq " + name, "/NH"],
-                   capture_output=True, timeout=20)
-    except Exception:  # noqa: BLE001 - 探测腿不许把心跳整条带走
-        return "unknown"
-    text = (proc.stdout or b"").decode("utf-8", "replace") + \
-        (proc.stderr or b"").decode("utf-8", "replace")
-    return "running" if name.lower() in text.lower() else "stopped"
-
-
-def strategy_log_snapshot(strategy_file):
-    """最近一份策略日志的 (path, mtime)，读不到返回 None。
-
-    路径从**已安装策略文件**推：`<QMT_ROOT>/python/<策略>.py` 的同级 `userdata/log/`。
-    不把安装目录写死在这里——同一套代码可能装在别的机器/别的盘符。
-    """
-    if not strategy_file:
-        return None
-    root = os.path.dirname(os.path.dirname(os.path.abspath(strategy_file)))
-    log_dir = os.path.join(root, "userdata", "log")
-    try:
-        names = os.listdir(log_dir)
-    except OSError:
-        return None
-    best = None
-    for name in names:
-        if not (name.startswith(STRATEGY_LOG_PREFIX) and name.endswith(".log")):
-            continue
-        path = os.path.join(log_dir, name)
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
-        if best is None or mtime > best[1]:
-            best = (path, mtime)
-    return best
-
+import box_liveness
+from box_liveness import (DEFAULT_CLIENT_PROCESS, STRATEGY_LOG_PREFIX,  # noqa: F401
+                          client_process_state, strategy_log_snapshot)
 
 class ReportUplink:
     """上行客户端：读导出 → 组事件 → 去重 → POST → 只有 2xx 才推进"已报"账。
@@ -490,6 +449,10 @@ class ReportUplink:
         self._proc_runner = None
         state_dir = str(cfg.get("uplink_state_dir") or os.path.dirname(self.config_path))
         self.state_path = os.path.join(state_dir, "uplink_state.json")
+        # SELL-OBS-HOTRELOAD: 独立 cursor 文件，只存日志 path/offset/mtime，不含 token。
+        self.sell_obs_cursor_path = os.path.join(state_dir, SELL_OBS_CURSOR_NAME)
+        self._sell_obs_target = None
+        self._load_sell_obs_cursor()
         # §CARRIER-SHADOW：执行器那本影子账的位置。三级兜底，全部指向**同一个**执行器写下的库：
         #   1) 配置里显式登记（运维改了 --state-db 就必须在这里同步，改一处不够）；
         #   2) 环境变量 LOCAL_EXECUTOR_DB（执行器自己的缺省来源，同一台机器上不必登记两次）；
@@ -579,6 +542,94 @@ class ReportUplink:
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=True, indent=1, sort_keys=True)
         os.replace(tmp, self.state_path)
+
+    # ---------------- SELL-OBS-HOTRELOAD: 策略日志增量 cursor（不含任何凭证） ----------------
+    def _load_sell_obs_cursor(self):
+        """读回日志路径/offset/mtime；文件坏/缺失按空态起步，绝不 die。"""
+        self.sell_obs_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0,
+                                "updated_at": 0.0}
+        try:
+            with open(self.sell_obs_cursor_path, "rb") as fh:
+                doc = json.loads(fh.read().decode("utf-8", "replace"))
+            if isinstance(doc, dict):
+                self.sell_obs_cursor["log_path"] = str(doc.get("log_path") or "")
+                self.sell_obs_cursor["log_mtime_ns"] = int(doc.get("log_mtime_ns") or 0)
+                self.sell_obs_cursor["offset"] = int(doc.get("offset") or 0)
+                self.sell_obs_cursor["updated_at"] = float(doc.get("updated_at") or 0.0)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_sell_obs_cursor(self):
+        """原子写 cursor；只在事件 sent/dead/seen 后调用，retry 不推进。"""
+        tmp = self.sell_obs_cursor_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.sell_obs_cursor, fh, ensure_ascii=True, indent=1, sort_keys=True)
+        os.replace(tmp, self.sell_obs_cursor_path)
+
+    def _build_sell_obs_snapshot_events(self):
+        """扫最新策略日志尾部，取最后一条完整 SELL_OBS_SNAP 作为上行事件。
+
+        失败/重试语义由 cursor 保证：本方法只记录候选 target_offset，真正推进
+        发生在 run_once 里事件有了 sent/dead/seen 定论之后。
+        """
+        self._sell_obs_target = None
+        snap = strategy_log_snapshot(self.strategy_file)
+        if not snap:
+            return []
+        path, mtime = snap
+        cursor = self.sell_obs_cursor
+        try:
+            with open(path, "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                mtime_ns = os.fstat(fh.fileno()).st_mtime_ns
+                start = int(cursor.get("offset") or 0)
+                if cursor.get("log_path") != path or mtime_ns < int(cursor.get("log_mtime_ns") or 0) \
+                        or size < start:
+                    start = max(0, size - SELL_OBS_TAIL_WINDOW)
+                fh.seek(start)
+                raw = fh.read()
+        except OSError:
+            return []
+        cut = raw.rfind(b"\n")
+        if cut < 0:
+            return []
+        window = raw[:cut + 1]
+        target = start + cut + 1
+        text = window.decode("latin-1")
+        marker = text.rfind(SELL_OBS_SNAP_MARK)
+        if marker < 0:
+            self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                     "offset": target, "updated_at": self._now_fn()}
+            return []
+        line = text[marker:].rstrip("\r\n")
+        tokens = line.split(" ")
+        day = ""
+        at = ""
+        for token in tokens:
+            if token.startswith("day=") and len(token) == 12 and token[4:].isdigit():
+                day = token[4:]
+            elif token.startswith("at="):
+                value = token[3:]
+                if value.isdigit():
+                    at = value
+        if not day or not at:
+            self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                     "offset": target, "updated_at": self._now_fn()}
+            return []
+        try:
+            stamp = _iso_beijing(int(at))
+        except (ValueError, OverflowError, OSError):
+            return []
+        self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                 "offset": target, "updated_at": self._now_fn()}
+        return [{
+            "type": SELL_OBS_SNAPSHOT_TYPE,
+            "user_id": self.user_id,
+            "day": day,
+            "at": stamp,
+            "strategy_version": read_version_constant(self.strategy_file) if self.strategy_file else "",
+            "snapshot": line,
+        }]
 
     def _note_skip(self, kind, reason):
         """把"这一类为什么一个都没发"记进本地状态——missing≠empty 的可取证半边。
@@ -693,6 +744,9 @@ class ReportUplink:
         hb = self._build_heartbeat()
         if hb is not None:
             events.append(hb)
+        # SELL-OBS-HOTRELOAD: T8 不带 --types 时自动包含；T10 显式点名才发。
+        if not types or SELL_OBS_SNAPSHOT_TYPE in types:
+            events.extend(self._build_sell_obs_snapshot_events())
         if types:
             wanted = set(str(t) for t in types)
             events = [e for e in events if e.get("type") in wanted]
@@ -1388,6 +1442,9 @@ class ReportUplink:
             pending.append(self._retry.popleft())
         for event in self.build_events(types=types):
             pending.append(event)
+        sell_obs_target = self._sell_obs_target
+        self._sell_obs_target = None
+        cursor_dirty = False
         for event in pending:
             h = _event_hash(event)
             # §UPLINK-NOISE：所有类型都走去重（含 diagnostic）；force 只放宽三类。
@@ -1416,6 +1473,17 @@ class ReportUplink:
                     self._retry.popleft()
                     self.stats["dropped_queue_overflow"] += 1
                 report["retry"] += 1
+            # SELL-OBS-HOTRELOAD: 只有 sent/dead/seen 才推进日志 cursor；
+            # retry 留在旧 offset，下一进程重读同一完整行并重发同一哈希。
+            if event.get("type") == SELL_OBS_SNAPSHOT_TYPE and sell_obs_target and \
+                    (seen or outcome in ("sent", "dead")):
+                self.sell_obs_cursor = dict(sell_obs_target)
+                cursor_dirty = True
+        if cursor_dirty:
+            try:
+                self._save_sell_obs_cursor()
+            except OSError:
+                LOG.warning("[uplink] sell_obs cursor write failed; next run will rescan")
         self._save_state()
         return report
 

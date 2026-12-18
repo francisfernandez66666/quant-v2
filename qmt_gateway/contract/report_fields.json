@@ -61,6 +61,12 @@
       "synced",
       "data_ts"
     ],
+    "sell_obs_snapshot": [
+      "at",
+      "day",
+      "snapshot",
+      "strategy_version"
+    ],
     "trade": [
       "amount",
       "code",
@@ -185,6 +191,7 @@
     "cost",
     "created_at",
     "data_ts",
+    "day",
     "day_high",
     "day_low",
     "fee",
@@ -206,6 +213,7 @@
     "signal_id",
     "signal_price",
     "skips",
+    "snapshot",
     "stamp_tax",
     "status",
     "strategy_log_age_sec",
@@ -287,6 +295,14 @@
       "synced",
       "type",
       "user_id"
+    ],
+    "sell_obs_snapshot": [
+      "type",
+      "user_id",
+      "day",
+      "at",
+      "strategy_version",
+      "snapshot"
     ],
     "trade": [
       "amount",

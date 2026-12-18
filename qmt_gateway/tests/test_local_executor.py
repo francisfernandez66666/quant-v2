@@ -175,6 +175,16 @@ class TestRuleLayerHasNoBareNumbers(unittest.TestCase):
             "stop_loss_stress_vwap_pct", "stop_loss_probe_guard_enabled",
             "stop_loss_probe_rebound_pct", "stop_loss_probe_open_windows",
             "stop_loss_probe_open_extra_pp",
+            # §301600-NSHAPE-RISK-T（2026-12-18）：规则层新增 17 键（A1/A2/A3/B3），
+            # 默认全关；缺键必须在这里就红。
+            "stop_breakeven_enabled", "stop_breakeven_arm_pct",
+            "stop_breakeven_extra_pp",
+            "tp_trail_atr_enabled", "tp_trail_atr_bars", "tp_trail_atr_mult",
+            "tp_trail_atr_floor_pct", "tp_trail_atr_arm_pct",
+            "tp_blowoff_enabled", "tp_blowoff_vol_ratio",
+            "tp_blowoff_retr_pct", "tp_blowoff_min_profit_pct",
+            "reduce_vol_enabled", "reduce_vol_bars", "reduce_vol_mult",
+            "reduce_vol_floor_pp", "reduce_vol_cap_pp",
             "t_bse_board_prefixes", "t_wide_board_prefixes",
         ]
         for key in needed:

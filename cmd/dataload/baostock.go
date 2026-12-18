@@ -125,10 +125,12 @@ func bsLoadMeta(db *store.DB, c *data.BaostockClient) error {
 		log.Printf("[dataload] §B4-META 元数据回填失败（时点池将按降级口径运行）: %v", err)
 	}
 
-	// 交易日历自 2015 年起全量落库：交易时段判定、回测区间对齐都依赖 trade_cal，
-	// 缺它就只能按自然日推进（周末/节假日会产出空行情周期）。
-	// §CAL-COVER-GO：右边界必须是 today+45 而不是 today（baostock 日历本来就含全年未来日期，
-	// 截在今日等于自己把末行钉在昨天——与 tushare 那条写入口共用 cntime 同一个常量）。
+	// 交易日历自 2015 年起全量落库（§RESEARCH-ZERO-OUTPUT：抽成 bsLoadCalendar 共用）。
+	return bsLoadCalendar(db, c)
+}
+
+// bsLoadCalendar 刷新 trade_cal（baostock：2015-01-01 ～ today+45 天，与 cntime.CalendarEndDay 同源）。
+func bsLoadCalendar(db *store.DB, c *data.BaostockClient) error {
 	cal, err := c.TradeDays("2015-01-01", cntime.CalendarEndDay(time.Now()))
 	if err != nil {
 		return err
@@ -193,6 +195,13 @@ func bsLoadIndex(db *store.DB, c *data.BaostockClient, start, end string) error 
 // English: bsRunDaily — optional codes filter + no-resume force pull; the resume point being
 // pushed past the gap made mid-span holes permanently unreachable by the normal daily pass.
 func bsRunDaily(db *store.DB, c *data.BaostockClient, start, end string, onlyCodes []string, noResume bool) error {
+	// §CAL-REFRESH：夜间链与 quant-dataload-delta 都只走 `dataload daily`，日历必须在这里刷新；
+	// 失败不阻断行情装载（行情断点用 MAX(daily)），但必须留痕；发现入口 §CAL-STALE 会兜底判红。
+	if err := bsLoadCalendar(db, c); err != nil {
+		log.Printf("[dataload] §CAL-REFRESH 交易日历刷新失败（继续行情装载）: %v", err)
+	} else if max, err := db.MaxCalDate(); err == nil && max != "" {
+		log.Printf("[dataload] §CAL-REFRESH trade_cal max=%s", max)
+	}
 	codes := onlyCodes
 	if codes == nil {
 		var err error
@@ -232,6 +241,13 @@ func bsRunDaily(db *store.DB, c *data.BaostockClient, start, end string, onlyCod
 	// §0929SCALE-⑩ baostock 腿原样落"元"，不做换算；但收尾同样要抽检自证——
 	// 判据读的是库，与来源无关，这条腿同样会被历史混源污染。只 WARN 不改判装载结果。
 	checkLoadedAmountScale(db)
+	// §IDX-NIGHTLY（owner 2026-12-18 裁决：指数纳入日更）：行情类收尾确保 index_daily 尾段覆盖到
+	// 最近已收盘交易日；已覆盖时零网络请求，缺尾段才复用 runIndexGap 拉取并写后自证覆盖。
+	// 失败只留痕、不回滚已落库行情类（次日重试或人工 `dataload index` 可补）。
+	idxEnd := clampEndToLastClosedDay(end)
+	if err := ensureIndexTail(db, c, "baostock", "", "", start, idxEnd); err != nil {
+		log.Printf("[dataload] §IDX-NIGHTLY 指数尾段刷新失败（不回滚行情类）: %v", err)
+	}
 	return nil
 }
 

@@ -843,6 +843,22 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 	if len(codes) == 0 {
 		log.Fatalf("研究池为空")
 	}
+	// §CAL-STALE：交易日历停更时 TradeDates 右界会把最近数周切掉（窗口静默缩水）。
+	if f, err := db.CheckDataFreshness(cntime.DayCompactOf(time.Now()), 1); err == nil && f.TradeCalOK {
+		if !f.CoversToday || (f.Latest != "" && f.CalMax < f.Latest) {
+			log.Fatalf("§CAL-STALE cal_max=%s covers_today=%v data_max=%s（交易日历停更/落后行情，研究窗口右界失真；先跑 dataload calendar 刷新）",
+				f.CalMax, f.CoversToday, f.Latest)
+		}
+		log.Printf("[discover] §CAL-CHECK cal_max=%s covers_today=%v data_max=%s", f.CalMax, f.CoversToday, f.Latest)
+	}
+	// §RESEARCH-ZERO-OUTPUT：全退出路径可观测计数 + 固定 10 键 DISCOVER_SUMMARY。
+	saved, dropExact, dropNearBatch, dropNearHistory, guardRejectN := 0, 0, 0, 0, 0
+	skipGate, skipHyst, nearLiveN, resultsN := 0, 0, 0, 0
+	summary := func(reason string) {
+		fmt.Printf("DISCOVER_SUMMARY:%s\n", discoverSummaryJSON(
+			saved, resultsN, dropExact, dropNearBatch, dropNearHistory,
+			guardRejectN, skipGate, skipHyst, nearLiveN, reason))
+	}
 	poolFactors := resolveFactorPool(*factors, *pool)
 	// purge 缺省取前瞻天数 h：训练尾与测试头之间隔开 h 日，消除 horizon 前瞻重叠（隔离未来信息）。
 	// English: purge defaults to the horizon h so the training tail and the test head never share
@@ -876,6 +892,15 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 		}
 		log.Printf("§F4 已驳回组合 %d 组将跳过", len(opts.ExcludeCombos))
 	}
+	// §RESEARCH-ZERO-OUTPUT B：历史占用组合（proposed/approved/applied/grayscale）并入搜索排除。
+	if rows, err := db.LiveFactorCombos(store.CandProposed, store.CandApproved, store.CandApplied, store.CandGrayscale); err != nil {
+		log.Printf("§S2 读取历史占用组合失败（忽略）: %v", err)
+	} else if combos := parseComboRows(rows); len(combos) > 0 {
+		opts.LiveCombos = append(opts.LiveCombos, combos...)
+		log.Printf("§S2 历史占用组合 %d 组纳入搜索排除（proposed/approved/applied/grayscale）", len(combos))
+	}
+	opts.DedupJaccard = *dedupJaccard
+	opts.DedupCrossBatchExact = *dedupCrossExact
 	// 内存可控的窗口分块发现：不再一次性 BuildPanels 全量加载（全市场近3年约 2.8GB），
 	// 而是按交易日窗口逐窗装配、算完即释放，峰值内存压到单窗口（900M 内），代价是更慢。
 	// English: memory-bounded windowed discovery — no longer loads the full panel set at once
@@ -884,8 +909,17 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 	log.Printf("因子发现（窗口分块）：%d 只股票 目标=%s 组合上限=%d 样本内=%.0f%% 排他topN=%d 子池=%q…",
 		len(codes), *metric, *maxFactors, *split*100, *topN, *pool)
 	results := research.DiscoverFactorsWindowedN(db, codes, *start, *end, opts, *topN)
-	if len(results) == 0 {
-		log.Printf("未发现任何候选")
+	resultsN = len(results)
+	if len(results) == 0 || (len(results) == 1 && len(results[0].Factors) == 0) {
+		reason := "no_result"
+		if len(results) == 1 {
+			reason = results[0].Reason
+			if reason == "" {
+				reason = "empty_result"
+			}
+		}
+		log.Printf("§ZERO-OUTPUT reason=%s（saved=0 results=%d）", reason, resultsN)
+		summary("empty:" + reason)
 		return
 	}
 	// §P1.3 因子相关度去重（结果集层面：结果内 + 结果间）。
@@ -930,6 +964,7 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 			results = deduped
 		}
 	}
+	resultsN = len(results)
 	// S2 去重的状态集合：已提出/已审批/已应用/灰度中 都算占用，杜绝重复副本堆进审批面。
 	live := []string{store.CandProposed, store.CandApproved, store.CandApplied, store.CandGrayscale}
 	// §COMBO-SEARCH 去重门改造：同批次内仍按 Jaccard 拦近似重复；跨批次在
@@ -943,6 +978,9 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 		if len(res.Factors) == 0 {
 			continue
 		}
+		if res.NearLive {
+			nearLiveN++
+		}
 		// S2 落库前全状态去重：精确重复或 Jaccard 近似重复 → 跳过（任务仍 Done，不落 error）。
 		exactHit, _ := db.ComboExistsLike(res.Factors, live...)
 		nearHit := false
@@ -952,10 +990,13 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 		if drop, why := research.DedupVerdict(res.Factors, kept, *dedupJaccard, *dedupCrossExact, exactHit, nearHit); drop {
 			switch why {
 			case "exact_history":
+				dropExact++
 				log.Printf("§S2 组合已存在（proposed/approved/applied/grayscale），跳过：因子=%v", res.Factors)
 			case "near_batch":
+				dropNearBatch++
 				log.Printf("§S2 组合与本批次内候选近似重复（Jaccard≥%.2f），跳过：因子=%v", *dedupJaccard, res.Factors)
 			default:
+				dropNearHistory++
 				log.Printf("§S2 组合近似重复（Jaccard≥%.2f），跳过：因子=%v", *dedupJaccard, res.Factors)
 			}
 			continue
@@ -965,6 +1006,7 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 			if last, err := db.LatestCandidate("factor", store.CandProposed); err == nil && last != nil && comboEqual(res.Factors, last.Factors) {
 				ageDays := int(candidateAgeDays(last.CreatedAt))
 				if ageDays < *stalenessDays {
+					skipGate++
 					log.Printf("§S3 变化门：组合与最新 proposed 相同且仍在冷却期(%d天<%d天)，跳过", ageDays, *stalenessDays)
 					continue
 				}
@@ -975,6 +1017,7 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 		if *hysteresis > 0 {
 			if app, err := db.LatestCandidate("factor", store.CandApplied); err == nil && app != nil && comboEqual(res.Factors, app.Factors) {
 				if math.Abs(res.InsampleIR-app.IR) < *hysteresis {
+					skipHyst++
 					log.Printf("§C4 滞回：组合与最新 applied 相同且 |ΔIR|=%.3f<%.3f，跳过", math.Abs(res.InsampleIR-app.IR), *hysteresis)
 					continue
 				}
@@ -983,6 +1026,7 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 		// C2 护栏分级（基于样本外 IR）：strong/standard/weak → 落库；reject → 不落库。
 		tier := factorGuardTier(res.OutsampleIR, *guardStrong, *minIR, *guardWeak)
 		if tier == "reject" {
+			guardRejectN++
 			log.Printf("§C2 护栏不够（样本外IR=%.3f<%.3f），不落库：因子=%v", res.OutsampleIR, *guardWeak, res.Factors)
 			// §COMBO-SEARCH 搜索记忆：护栏拒掉的组合也要留痕，否则下一晚从同一贪心起点
 			// 重跑还会把它算出来（"失败不留痕"正是零产出的头号成因）。
@@ -1112,6 +1156,7 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 		if err != nil {
 			log.Fatalf("保存候选失败: %v", err)
 		}
+		saved++
 		log.Printf("因子候选[%s] #%d（%s）：因子=%v IR=%.3f 样本内=%.3f 样本外=%.3f 反推=%.4f 反推t=%.2f",
 			rank, id, tier, res.Factors, res.IR, res.InsampleIR, res.OutsampleIR, res.GenExcess, res.GenT)
 		_ = rank
@@ -1133,6 +1178,52 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 			log.Printf("  %s%s %.3f", dir, f, res.Weights[f])
 		}
 	}
+
+	// §RESEARCH-ZERO-OUTPUT：零产出路径给出可判读的 reason 并落固定 10 键汇总。
+	finalReason := ""
+	if saved == 0 {
+		finalReason = "all_dropped"
+		switch {
+		case dropExact > 0 && dropNearBatch == 0 && dropNearHistory == 0:
+			finalReason = "s2_exact_only"
+		case dropNearHistory > 0:
+			finalReason = "s2_near_history"
+		case dropNearBatch > 0:
+			finalReason = "s2_near_batch"
+		case guardRejectN > 0:
+			finalReason = "guard_reject"
+		case skipGate > 0:
+			finalReason = "s3_change_gate"
+		case skipHyst > 0:
+			finalReason = "c4_hysteresis"
+		}
+		log.Printf("§ZERO-OUTPUT reason=%s（results=%d exact=%d near_batch=%d near_history=%d guard_reject=%d）",
+			finalReason, resultsN, dropExact, dropNearBatch, dropNearHistory, guardRejectN)
+	}
+	summary(finalReason)
+}
+
+// parseComboRows 把 LiveFactorCombos 返回的原始 JSON 行解析为组合切片（坏行跳过）。
+func parseComboRows(rows []string) [][]string {
+	out := make([][]string, 0, len(rows))
+	for _, raw := range rows {
+		var combo []string
+		if json.Unmarshal([]byte(raw), &combo) == nil && len(combo) > 0 {
+			out = append(out, combo)
+		}
+	}
+	return out
+}
+
+// discoverSummaryJSON §RESEARCH-ZERO-OUTPUT：零产出/产出汇总的机读 JSON（10 键固定）。
+func discoverSummaryJSON(saved, results, exact, nearBatch, nearHistory, guardReject, skipGate, skipHyst, nearLive int, reason string) string {
+	b, _ := json.Marshal(map[string]any{
+		"saved": saved, "results": results, "reason": reason,
+		"s2_exact": exact, "s2_near_batch": nearBatch, "s2_near_history": nearHistory,
+		"guard_reject": guardReject, "s3_change_gate": skipGate,
+		"c4_hysteresis": skipHyst, "near_live": nearLive,
+	})
+	return string(b)
 }
 
 // failureReasonOf §COMBO-SEARCH 失败原因归类（落 research_failures.reason）。

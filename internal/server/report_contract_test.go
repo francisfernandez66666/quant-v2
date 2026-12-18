@@ -136,6 +136,26 @@ func TestReportContractGolden(t *testing.T) {
 		}
 	}
 
+	// ③c §SELL-OBS-HOTRELOAD 接线锁：golden 声明 sell_obs_snapshot 事件后，
+	// 实现一侧必须真的接它（case + 盒子 key 准入 + 原子落盘文件），否则上行腿
+	// 会被 default 400 拒收或静默丢弃。
+	for _, want := range []struct{ file, anchor string }{
+		{"qmt.go", `case "sell_obs_snapshot":`},
+		{"qmt.go", "saveSellObsSnapshot(s.cacheDir, uid, ev"},
+		{"sell_obs_snapshot.go", "ev.Snapshot"},
+		{"sell_obs_snapshot.go", "ev.Day"},
+		{"sell_obs_snapshot.go", "sell_obs_snapshot.json"},
+		{"sell_obs_snapshot.go", "os.Rename"},
+	} {
+		body, rerr := os.ReadFile(want.file)
+		if rerr != nil {
+			t.Fatalf("读取 %s 失败: %v", want.file, rerr)
+		}
+		if !strings.Contains(string(body), want.anchor) {
+			t.Errorf("§SELL-OBS-HOTRELOAD 接线断裂：%s 里找不到 %q", want.file, want.anchor)
+		}
+	}
+
 	// ④ 各事件消费字段集必须是信封集子集（防止 golden 文档面写出实现里不存在的字段）。
 	envSet := map[string]bool{}
 	for _, f := range envFields {

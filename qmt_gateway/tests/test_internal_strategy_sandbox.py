@@ -301,6 +301,9 @@ class SandboxGatesBiteTest(unittest.TestCase):
         # 因为"词表源不可用"而红在同一处——那种红证明不了任何一把锁有牙。
         os.makedirs(os.path.join(work, "qmt_gateway"), exist_ok=True)
         for src in glob.glob(os.path.join(REPO, "qmt_gateway", "*.py")):
+            # 中文：gateway.py 不参与沙箱构建夹具（且含鉴权样例，避免无谓复制）。
+            if os.path.basename(src) == "gateway.py":
+                continue
             shutil.copyfile(src, os.path.join(work, "qmt_gateway", os.path.basename(src)))
         shutil.copyfile(os.path.join(REPO, "qmt_gateway", "local_executor_params.json"),
                         os.path.join(work, "qmt_gateway", "local_executor_params.json"))

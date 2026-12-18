@@ -66,6 +66,15 @@ import hashlib
 import math
 import time
 
+# SELL-OBS-HOTRELOAD 2026-12-18: protocol/IO boundaries of the sell_obs
+# snapshot line. They are NOT trading thresholds, so they live here as module
+# constants instead of going through the carrier knob chain.
+_SELL_OBS_SNAP_PREFIX = "SELL_OBS_SNAP v=1 "
+_SELL_OBS_SNAP_MAX_ENTRIES = 64
+_SELL_OBS_SNAP_MAX_CHARS = 4096
+_SELL_OBS_SNAP_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+_SELL_OBS_SNAP_ASCII = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
+
 # ==== BAKED PARAMS BEGIN ====
 STRATEGY_VERSION = "v00-00000000"
 PARAMS = {}
@@ -132,6 +141,11 @@ _STATE = {
     # dict resets on day change so no clock survives overnight.
     "sell_obs": {},
     "sell_obs_day": "",
+    # SELL-OBS-HOTRELOAD 2026-12-18: ephemeral snapshot bookkeeping. These three
+    # keys are process-local only and are never persisted or sent to the cloud.
+    "sell_obs_restore_day": "",
+    "sell_obs_snap_body": "",
+    "sell_obs_snap_at": 0.0,
     # BUY-RETRY-GATE 2026-11-23: {(day, symbol): {"n": attempts, "price": last
     # limit}}. A cancelled-unfilled buy may be re-sent, but only at a lower price
     # and only `buy_retry_max_per_day` times (see _buy_retry_gate). Deliberately
@@ -938,6 +952,27 @@ def _intent_of(signal, held_qty):
     return "new"
 
 
+def _pyramid_add_ok(params, ctx, day, symbol):
+    """B1 (2026-12-18): True when this add is an armed pyramid add."""
+    if not params.get("add_pyramid_enabled"):
+        return False
+    arm = float(params.get("add_pyramid_arm_pct") or 0.0)
+    max_times = int(params.get("add_pyramid_max_times") or 0)
+    size_pct = float(params.get("add_pyramid_size_pct") or 0.0)
+    if arm <= 0.0 or max_times <= 0 or size_pct <= 0.0:
+        return False
+    adds = _STATE.get("pyramid_adds") or {}
+    if int(adds.get((day, symbol), 0) or 0) >= max_times:
+        return False
+    held = _to_float(ctx.get("position_qty"), 0.0)
+    cost = _to_float(ctx.get("position_cost"), 0.0)
+    last = _to_float(ctx.get("last_price"), 0.0)
+    if held <= 0.0 or cost <= 0.0 or last <= 0.0:
+        return False
+    pnl_pct = (last - cost) / cost * 100.0
+    return pnl_pct >= arm
+
+
 def _basis_of(symbol, day, cost, qty):
     """Frozen per-day cost basis for the stop/reduce/take-profit ladder.
 
@@ -999,6 +1034,234 @@ clears it, so oscillation around the line no longer restarts the countdown.
         return
     if float(last) > float(line) * (1.0 + buffer_pct / 100.0):
         obs.pop(key, None)
+
+
+def _sell_obs_snapshot_encode(day, now_ts):
+    """Encode today's sell_obs entries as one stable ASCII protocol line.
+
+    No json/re/file IO: the sandbox only allows builtins, datetime, hashlib,
+    math and time. Any malformed field turns the whole line into an explicit
+    ok=0 marker so a half-valid snapshot can never restore a partial window.
+    """
+    bad_line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s ok=0 reason=invalid" % (day, int(now_ts))
+    over_line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s ok=0 reason=overflow" % (day, int(now_ts))
+    obs = _STATE.get("sell_obs")
+    if not isinstance(obs, dict):
+        obs = {}
+    snap_day = _STATE.get("sell_obs_day")
+    if snap_day and snap_day != day:
+        obs = {}
+    chunks = []
+    for key in sorted(obs.keys(), key=lambda item: (item[2], item[1])
+                      if isinstance(item, tuple) and len(item) == 3 else ("", "")):
+        if not (isinstance(key, tuple) and len(key) == 3):
+            return bad_line
+        kday, symbol, kind = key
+        if kday != day:
+            continue
+        entry = obs.get(key)
+        if not isinstance(entry, dict):
+            return bad_line
+        why = entry.get("why") or "-"
+        if why not in ("pending", "rebound", "-"):
+            return bad_line
+        raw = (entry.get("since"), entry.get("rounds"), entry.get("low"),
+               entry.get("line"), entry.get("first_hit_at"))
+        for value in raw:
+            if isinstance(value, bool):
+                return bad_line
+        try:
+            since = float(raw[0])
+            rounds = int(raw[1])
+            low = float(raw[2])
+        except (TypeError, ValueError):
+            return bad_line
+        if not (math.isfinite(since) and math.isfinite(low)) or rounds < 0:
+            return bad_line
+        line_s = "-"
+        if raw[3] is not None:
+            line_f = float(raw[3])
+            if not math.isfinite(line_f) or line_f <= 0.0:
+                return bad_line
+            line_s = "%s" % line_f
+            if "e" in line_s.lower() or " " in line_s:
+                return bad_line
+        first_s = "-"
+        if raw[4] is not None:
+            first_f = float(raw[4])
+            if not math.isfinite(first_f):
+                return bad_line
+            first_s = "%s" % first_f
+            if "e" in first_s.lower() or " " in first_s:
+                return bad_line
+        if any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in kind) or \
+                any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
+            return bad_line
+        chunks.append("e=%s|%s|%s|%s|%s|%s|%s|%s" % (
+            kind, symbol, since, rounds, low, line_s, first_s, why))
+    if len(chunks) > _SELL_OBS_SNAP_MAX_ENTRIES:
+        return over_line
+    line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s n=%s" % (
+        day, int(now_ts), len(chunks))
+    if chunks:
+        line += " " + " ".join(chunks)
+    if len(line) > _SELL_OBS_SNAP_MAX_CHARS:
+        return over_line
+    return line
+
+
+def _sell_obs_snapshot_parse(text):
+    """Strictly parse a SELL_OBS_SNAP body. Returns (doc_or_None, reason).
+
+    The caller (uplink) strips the '[local_strategy] ' prefix; a prefixed line
+    is rejected on purpose so there is only one accepted body shape.
+    """
+    if not isinstance(text, str) or not text or len(text) > _SELL_OBS_SNAP_MAX_CHARS:
+        return None, "invalid"
+    if any(c not in _SELL_OBS_SNAP_ASCII for c in text):
+        return None, "invalid"
+    if not text.startswith(_SELL_OBS_SNAP_PREFIX):
+        return None, "invalid"
+    parts = text.split(" ")
+    if len(parts) < 5 or "ok=0" in parts:
+        return None, "invalid"
+    if not parts[2].startswith("day=") or len(parts[2]) != 12:
+        return None, "invalid"
+    day = parts[2][4:]
+    if not day.isdigit():
+        return None, "invalid"
+    if not parts[3].startswith("at=") or not parts[4].startswith("n="):
+        return None, "invalid"
+    try:
+        at = float(parts[3][3:])
+        n = int(parts[4][2:])
+    except (TypeError, ValueError):
+        return None, "invalid"
+    if not math.isfinite(at) or n < 0:
+        return None, "invalid"
+    fields = parts[5:]
+    if len(fields) != n:
+        return None, "invalid"
+    entries = {}
+    for token in fields:
+        if not token.startswith("e="):
+            return None, "invalid"
+        cols = token[2:].split("|")
+        if len(cols) != 8:
+            return None, "invalid"
+        kind, symbol, since_s, rounds_s, low_s, line_s, first_s, why = cols
+        if not kind or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in kind):
+            return None, "invalid"
+        if not symbol or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
+            return None, "invalid"
+        if why not in ("pending", "rebound", "-"):
+            return None, "invalid"
+        try:
+            since = float(since_s)
+            rounds = int(rounds_s)
+            low = float(low_s)
+        except (TypeError, ValueError):
+            return None, "invalid"
+        if not (math.isfinite(since) and math.isfinite(low)) or rounds < 0:
+            return None, "invalid"
+        line = None
+        if line_s != "-":
+            line = float(line_s)
+            if not math.isfinite(line) or line <= 0.0:
+                return None, "invalid"
+        first = None
+        if first_s != "-":
+            first = float(first_s)
+            if not math.isfinite(first):
+                return None, "invalid"
+        key = (symbol, kind)
+        if key in entries:
+            return None, "invalid"
+        entries[key] = {"since": since, "rounds": rounds, "low": low,
+                        "line": line, "first_hit_at": first,
+                        "why": "" if why == "-" else why}
+    return {"day": day, "at": at, "entries": entries}, "ok"
+
+
+def _sell_obs_restore(day, now_ts, positions):
+    """Restore a fresh same-day snapshot once per process/day, fail-closed."""
+    if _STATE.get("sell_obs_restore_day") == day:
+        return
+    if positions is None or not isinstance(positions, dict):
+        return
+    _STATE["sell_obs_restore_day"] = day
+    text = PARAMS.get("sell_obs_snapshot")
+    if not isinstance(text, str) or not text:
+        _log("sell_obs_restore ok=0 reason=missing")
+        return
+    doc, reason = _sell_obs_snapshot_parse(text)
+    if doc is None:
+        _log("sell_obs_restore ok=0 reason=%s" % reason)
+        return
+    knob = PARAMS.get("sell_obs_restore_max_age_sec")
+    if isinstance(knob, bool):
+        _log("sell_obs_restore ok=0 reason=knob")
+        return
+    try:
+        max_age = float(knob)
+    except (TypeError, ValueError):
+        _log("sell_obs_restore ok=0 reason=knob")
+        return
+    if not math.isfinite(max_age) or max_age <= 0.0:
+        _log("sell_obs_restore ok=0 reason=knob")
+        return
+    if doc["day"] != day:
+        _log("sell_obs_restore ok=0 reason=day")
+        return
+    delta = float(now_ts) - doc["at"]
+    if delta < 0.0 or delta > max_age:
+        _log("sell_obs_restore ok=0 reason=stale")
+        return
+    current = _STATE.get("sell_obs")
+    if isinstance(current, dict):
+        for key in current:
+            if isinstance(key, tuple) and len(key) == 3 and key[0] == day and current.get(key):
+                _log("sell_obs_restore ok=0 reason=already")
+                return
+    restored = {}
+    for (symbol, kind), entry in doc["entries"].items():
+        row = positions.get(symbol) or {}
+        try:
+            qty = float(row.get("qty", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if qty <= 0.0:
+            continue
+        restored[(day, symbol, kind)] = dict(entry)
+    _STATE["sell_obs"] = restored
+    _STATE["sell_obs_day"] = day
+    _log("sell_obs_restore ok=1 n=%s day=%s" % (len(restored), day))
+
+
+def _sell_obs_snapshot_emit(day, now_ts):
+    """Emit the current sell_obs state on change, or at half the max age."""
+    # Compare the at-independent body to detect change; the emitted line carries the live at.
+    stable = _sell_obs_snapshot_encode(day, 0)
+    body = _sell_obs_snapshot_encode(day, now_ts)
+    last_body = _STATE.get("sell_obs_snap_body")
+    need = last_body != stable
+    if not need:
+        doc, _reason = _sell_obs_snapshot_parse(stable)
+        if doc and doc["entries"]:
+            knob = PARAMS.get("sell_obs_restore_max_age_sec")
+            if not isinstance(knob, bool):
+                try:
+                    max_age = float(knob)
+                except (TypeError, ValueError):
+                    max_age = 0.0
+                if math.isfinite(max_age) and max_age > 0.0:
+                    last_at = _STATE.get("sell_obs_snap_at") or 0.0
+                    if float(now_ts) - float(last_at) >= max_age / 2.0:
+                        need = True
+    if need:
+        _log(body)
+        _STATE["sell_obs_snap_body"] = stable
+        _STATE["sell_obs_snap_at"] = float(now_ts)
 
 
 def _sell_window_remaining_sec(now):
@@ -5219,6 +5482,7 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
     _STATE["cash_probe_done"] = True
     cap = ""
     basis = ""
+    sized_view = None
     try:
         # 2026-11-26 P0: pass the REAL pending list. It used to be None, so
         # `pend=` always printed 0 and a reader could not tell "nothing working"
@@ -5260,10 +5524,18 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
     except Exception as exc:  # noqa: BLE001 - readout only, never a decision
         cap = cap or "err:%s" % repr(exc)[:60]
         basis = basis or "basis_err:%s" % repr(exc)[:60]
+    # FACAI-BOX-SIGNALS 2026-12-18: eq falls back to the sizing view's total_asset/equity
+    # when ctx lacks total_asset, so the readout no longer prints eq=na.
+    _eq = (ctx or {}).get("total_asset")
+    if _eq is None:
+        _sv = sized_view or {}
+        _eq = _sv.get("total_asset")
+        if _eq is None:
+            _eq = _sv.get("equity")
     _log("cash_probe sym=%s amt=%s why=%s note=%s cash=%s eq=%s caps=%s %s" % (
         short, "na" if amount is None else "%.0f" % amount, why or "", note or "",
         "na" if (ctx or {}).get("available_cash") is None else "%.0f" % float(ctx.get("available_cash") or 0.0),
-        "na" if (ctx or {}).get("total_asset") is None else "%.0f" % float(ctx.get("total_asset") or 0.0),
+        "na" if _eq is None else "%.0f" % float(_eq or 0.0),
         cap, basis))
 
 
@@ -5384,6 +5656,17 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
     if not values:
         return None, "sizing_amount_unavailable", ""
     amount = min(values)
+    # B1 (2026-12-18): pyramid adds are additionally capped to a fraction of
+    # the held market value; hard caps above still bind.
+    if ctx.get("_pyramid_add"):
+        size_pct = float(PARAMS.get("add_pyramid_size_pct") or 0.0)
+        held = _to_float(ctx.get("position_qty"), 0.0)
+        last = _to_float(ctx.get("last_price"), 0.0)
+        if size_pct <= 0.0 or held <= 0.0 or last <= 0.0:
+            return None, "pyramid_size_unavailable", ""
+        amount = min(amount, held * last * size_pct / 100.0)
+        if amount <= 0.0:
+            return None, "pyramid_size_unavailable", ""
     if intent in ("add", "t_leg"):
         return amount, "", ""
     floor = float(PARAMS.get("min_order_amount", 0.0) or 0.0)
@@ -6045,6 +6328,13 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         _ref_px, vol_ratio = _ref_and_volume(ContextInfo, symbol, tick or {})
         # The T layer's per-symbol context: only readings actually resolved above
         # are copied in (None stays None -> rules_t abstains).
+        # C2 (2026-12-18): the same effective spread gate as t_round_state; the
+        # cost line and the T round judge must read one threshold.
+        _t_spread_ctx = {
+            "high": (tick or {}).get("high"),
+            "low": (tick or {}).get("low"),
+            "prev_close": (tick or {}).get("prev_close"),
+        }
         c = {
             "symbol": symbol, "day": day, "hhmm": hhmm, "now_ts": now_ts,
             "trading_day": True,  # run_round already passed _trade_session_ok
@@ -6092,7 +6382,7 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
             # deviation |price-vwap| is deliberately NOT reused: it is already the
             # entry gate, and one quantity cannot answer both "is it cheap enough"
             # and "does it cover the cost".
-            "expected_spread_pct": PARAMS.get("t_min_spread_pct"),
+            "expected_spread_pct": _t_effective_spread(PARAMS, _t_spread_ctx),
             # F5 2026-11-25: the state-class keys. Without them steps 1.5 / 5 / 6 /
             # 7 / 9 either abstained or -- worse -- were silently satisfied.
             "orders_today": orders,
@@ -6404,6 +6694,13 @@ def run_round(ContextInfo, moment):
             _STATE["blind_log_key"] = blind_key
             _log("sell_blind held_without_price=%d total_held=%d" % (blind, held_symbols))
     now_ts = _now_ts()
+    # SELL-OBS-HOTRELOAD 2026-12-18: one fresh same-day snapshot may restore the
+    # unconfirmed sell window after a carrier reload. Wrapped so a malformed
+    # snapshot can never abort the trading round (fail-closed to legacy).
+    try:
+        _sell_obs_restore(day, now_ts, positions)
+    except Exception as exc:  # noqa: BLE001 - a diagnosis leg must not trade
+        _log("WARN sell_obs_restore_error")
     # DL-FALLBACK: keep draining the legacy downloader queue (batch per round).
     _pump_legacy_downloads(ContextInfo)
     # 2026-11-10 owner ruling: bake the brain-side BULLISH pool (d1 / n-shape
@@ -6780,8 +7077,12 @@ def run_round(ContextInfo, moment):
                 summary["skipped"].append({"short": short, "reason": why})
                 continue
             intent = _intent_of(signal, ctx.get("position_qty"))
+            _pyramid_ok = bool(intent == "add"
+                               and _pyramid_add_ok(PARAMS, ctx, day, symbol))
+            ctx["_pyramid_add"] = _pyramid_ok
             if signal["side"] == "buy":
-                if (day, symbol) in _STATE["buy_intents"] and intent != "t_leg":
+                if ((day, symbol) in _STATE["buy_intents"] and intent != "t_leg"
+                        and not _pyramid_ok):
                     # One buy intent per symbol per day (plan 1.3 item 1): a
                     # second live signal on the same name must not stack.
                     summary["skipped"].append({"short": short, "reason": "same_symbol_day"})
@@ -6825,8 +7126,8 @@ def run_round(ContextInfo, moment):
                 _side_stable = _side_left_stable(signal, ctx, now_ts)
                 _side_ok, _side_why = side_buy_allowed(
                     PARAMS, ctx, signal, intent, ctx.get("position_qty"), _tp_fired_today,
-                    (day, symbol) in _STATE["buy_intents"], _side_stable,
-                    ctx.get("hhmm") or _hhmm_now())
+                    ((day, symbol) in _STATE["buy_intents"]) and not _pyramid_ok,
+                    _side_stable, ctx.get("hhmm") or _hhmm_now())
                 if not _side_ok:
                     summary["skipped"].append({"short": short, "reason": _side_why})
                     continue
@@ -6898,7 +7199,7 @@ def run_round(ContextInfo, moment):
                 # assigned further down) raised UnboundLocalError on any sell that
                 # passed the price clamp -- i.e. the whole round died on a sell.
                 _tp_leg = _tp_leg_of_short(short)
-                if _tp_leg in ("take_profit_clear", "stop_loss", "reduce"):
+                if _tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce"):
                     try:
                         _quote_px = float(signal.get("price") or 0.0)
                         _line_px = float(line_now) if line_now is not None else 0.0
@@ -6930,7 +7231,8 @@ def run_round(ContextInfo, moment):
                 _clear_places = int((_STATE.get("tp_place_clear") or {}).get(_clear_pkey) or 0)
                 if _tp_leg == "take_profit" and _tp_places >= 1:
                     _req_max = int(PARAMS.get("tp_requote_max") or 0)
-                    if _tp_places - 1 >= _req_max:
+                    # 301600-TP-HIT: tp_requote_max <= 0 explicitly means never requote.
+                    if _req_max <= 0 or _tp_places - 1 >= _req_max:
                         summary["skipped"].append({"short": short,
                                                    "reason": "tp_requote_exhausted"})
                         continue
@@ -6939,6 +7241,21 @@ def run_round(ContextInfo, moment):
                     signal["short_code"] = _tpr + _bare(symbol)
                     signal["requote"] = _tp_places
                     signal["remark_reason"] = "requote"
+                    # SELL-EXIT parity: in hit mode recompute from the live bid so a
+                    # requote never rests at the stale criterion/old-price level.
+                    if _protective_mode(PARAMS):
+                        _anchor = ctx.get("bid1")
+                        if _anchor is None:
+                            _anchor = ctx.get("last_price")
+                        try:
+                            _anchor = float(_anchor)
+                        except (TypeError, ValueError):
+                            _anchor = None
+                        if _anchor is not None:
+                            _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
+                            signal["price"] = round(_anchor - _ticks * _TICK_SIZE, _PRICE_DIGITS)
+                            signal["amount"] = round(
+                                float(signal.get("qty") or 0.0) * signal["price"], 2)
                     short = signal["short_code"]
                 elif _tp_leg == "take_profit_clear" and _clear_places >= 1:
                     _req_max_clear = int(PARAMS.get("tp_requote_max_clear") or 0)
@@ -7220,6 +7537,9 @@ def run_round(ContextInfo, moment):
                 _STATE["sent"].add((day, symbol, short))
                 if intent != "t_leg":
                     _buy_retry_record(day, symbol, signal.get("price"))
+                    if _pyramid_ok:
+                        _pa = _STATE.setdefault("pyramid_adds", {})
+                        _pa[(day, symbol)] = int(_pa.get((day, symbol), 0) or 0) + 1
                     # One buy intent per symbol per day (plan 1.3 item 1): the
                     # session registry, not the seconds-late ORDER table.
                     _STATE["buy_intents"].add((day, symbol))
@@ -7257,6 +7577,12 @@ def run_round(ContextInfo, moment):
             _warn_once("t_layer", "T layer raised: " + repr(exc)[:120])
     cancelled = cancel_leg(ContextInfo, orders, moment)
     summary["cancelled"] = cancelled
+    # SELL-OBS-HOTRELOAD 2026-12-18: publish the latest window state so the
+    # next carrier reload can restore it. Never change the round summary.
+    try:
+        _sell_obs_snapshot_emit(day, now_ts)
+    except Exception as exc:  # noqa: BLE001 - diagnosis only, never trade
+        _log("WARN sell_obs_emit_error")
     return summary
 
 

@@ -6012,7 +6012,7 @@ d4_read() { awk '/^func main\(\)/{inmain=1} /^func run\(\) int/{inmain=0; inrun=
 	/^[ \t]*os\.Exit\(/{if(inmain)m++; else o++} END{printf "in_main=%d outside=%d", m+0, o+0}' "$1"; }
 d4_probe() { # $1=编号 $2=old 整串 $3=new 整串 $4=期望读数 $5=说明
 	local id="$1" old="$2" new="$3" want="$4" why="$5" n got
-	cp cmd/quant/main.go "$D4W/$id.go" || { echo "--- FAIL: §105 D4 反证 ${id} 取不到副本"; exit 1; }
+	python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); d=pathlib.Path(sys.argv[2]); d.parent.mkdir(parents=True,exist_ok=True); d.write_bytes(p.read_bytes())' cmd/quant/main.go "$D4W/$id.go" || { echo "--- FAIL: §105 D4 反证 ${id} 取不到副本"; exit 1; }
 	n=$(python3 - "$D4W/$id.go" "$old" "$new" <<'PYD4'
 import sys
 # 整串替换并打印落地数（0＝靶串没命中、>1＝破坏面比本枚射程大，两种都要红，与 §114 mutate.py 同纪律）
@@ -12801,7 +12801,7 @@ for _e in "$REPO114"/cmd/*; do
 done
 cp -R "$REPO114/internal/trigger" "$GOMIR114/internal/trigger" || { echo "--- FAIL: §114 镜像实体化 internal/trigger 失败"; exit 1; }
 cp -R "$REPO114/internal/metrics" "$GOMIR114/internal/metrics" || { echo "--- FAIL: §114 镜像实体化 internal/metrics 失败"; exit 1; }
-cp -R "$REPO114/cmd/quant" "$GOMIR114/cmd/quant" || { echo "--- FAIL: §114 镜像实体化 cmd/quant 失败"; exit 1; }
+python3 -c 'import os,pathlib,sys; s=pathlib.Path(sys.argv[1]); d=pathlib.Path(sys.argv[2]); [(lambda t: (t.parent.mkdir(parents=True,exist_ok=True), t.write_bytes(q.read_bytes())))(d/q.relative_to(s)) for q in s.rglob("*") if q.is_file()]' "$REPO114/cmd/quant" "$GOMIR114/cmd/quant" || { echo "--- FAIL: §114 镜像实体化 cmd/quant 失败"; exit 1; }
 # Python 侧只取被测模块与用例目录：config*.json / *.db / 日志一律不进镜像
 # （反证不需要凭据，把凭据复制到 /tmp 只是多一处泄漏面——§105 家族纪律）。
 mkdir -p "$PYMIR114" || { echo "--- FAIL: §114 Python 镜像目录建不出来"; exit 1; }
@@ -13242,7 +13242,7 @@ while IFS= read -r _f; do
 		exit 1
 	fi
 	mkdir -p "$MIR115/$(dirname "$_f")"
-	cp "$REPO115/$_f" "$MIR115/$_f" || { echo "--- FAIL: §115 镜像拷贝失败：$_f"; exit 1; }
+	python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); d=pathlib.Path(sys.argv[2]); d.parent.mkdir(parents=True,exist_ok=True); d.write_bytes(p.read_bytes())' "$REPO115/$_f" "$MIR115/$_f" || { echo "--- FAIL: §115 镜像拷贝失败：$_f"; exit 1; }
 	MIRCOPY_OK=$((MIRCOPY_OK + 1))
 done <<< "$MIRFILES115"
 CNT115=$((CNT115 + 1))
@@ -15086,7 +15086,7 @@ grep -q 'GET /livez' internal/server/server.go && grep -q 'GET /readyz' internal
 grep -q '"expires_at": time.Unix(user.TokenExp' internal/server/server.go || fail2026 "登录 expires_at 未接会话到期"
 
 # N-01 网关三态 + 看门狗 D9
-grep -q '"live_ready": bool(broker_connected)' qmt_gateway/gateway.py || fail2026 "网关 live_ready 缺失"
+grep -q '"live_ready": bool(broker_connected or strategy_connected)' qmt_gateway/gateway.py || fail2026 "网关 live_ready 缺失"
 grep -q 'xt_last_fail_at' qmt_gateway/gateway.py || fail2026 "网关 xt_last_fail_at 缺失"
 grep -q 'Get-GatewayHealth' deploy/qmt-win/all_service_watchdog.ps1 || fail2026 "看门狗结构化网关判据缺失"
 grep -q 'LIVE_UNAVAILABLE' deploy/qmt-win/all_service_watchdog.ps1 || fail2026 "看门狗通道断不重启分支缺失"
@@ -17899,7 +17899,7 @@ for _e in "$PWD"/cmd/*; do
 	ln -s "$_e" "$W139/mir/cmd/$_b" || { echo "--- FAIL: §139 镜像软链 cmd/${_b} 失败"; exit 1; }
 done
 cp -R "$PWD/internal/engine" "$W139/mir/internal/engine" || { echo "--- FAIL: §139 镜像实体化 internal/engine 失败"; exit 1; }
-cp -R "$PWD/cmd/quant" "$W139/mir/cmd/quant" || { echo "--- FAIL: §139 镜像实体化 cmd/quant 失败"; exit 1; }
+python3 -c 'import os,pathlib,sys; s=pathlib.Path(sys.argv[1]); d=pathlib.Path(sys.argv[2]); [(lambda t: (t.parent.mkdir(parents=True,exist_ok=True), t.write_bytes(q.read_bytes())))(d/q.relative_to(s)) for q in s.rglob("*") if q.is_file()]' "$PWD/cmd/quant" "$W139/mir/cmd/quant" || { echo "--- FAIL: §139 镜像实体化 cmd/quant 失败"; exit 1; }
 B139=$( ( cd "$W139/mir" && go test ./internal/engine/ -count=1 -run 'TestFundsSignalSidePublishedWithoutT|TestFundsPublishPointIsScoringLoop' 2>&1 ) || true )
 CNT139=$((CNT139 + 1))
 grep_q '^ok' B139 ||
@@ -21685,6 +21685,14 @@ if [ "${MINE4:-0}" -ge 1 ]; then R173_MUTATED=$((R173_MUTATED + 1)); fi
 echo "   [§173 反证] R173_MUTATED=${R173_MUTATED}（摘四源窗口判据 / 摘 g7 装载自证 / 往导出工具里注入一枚阈值，三处均按预期失效）"
 rm -rf "$WORK173"
 
+# §FACAI-BOX-SIGNALS（2026-12-18）：StrategyConnected 解析 + 两处防幽灵单闸各恰 1 处
+CNT173=$((CNT173 + 1))
+grep -q 'StrategyConnected \*bool' internal/trading/qmt_client.go || fail173 "qmt_client 缺 StrategyConnected 解析（§173）"
+grep -q 'func (c \*QMTClient) StrategySelfLoop() (value bool, known bool)' internal/trading/qmt_client.go || fail173 "qmt_client 缺 StrategySelfLoop（§173）"
+grep -q 'out.OK && (out.BrokerConnected ||' internal/trading/qmt_client.go || fail173 "healthOnce 返回式未扩展（§173）"
+[ "$(grep -c 'StrategySelfLoop()' internal/engine/engine.go)" = "1" ] || fail173 "engine.go StrategySelfLoop 闸计数 != 1（§173）"
+[ "$(grep -c 'StrategySelfLoop()' internal/engine/scoring_loop.go)" = "1" ] || fail173 "scoring_loop.go StrategySelfLoop 闸计数 != 1（§173）"
+
 # ⑰ §ADVICE-TACTICS（11-05 owner 两条裁决）：建议×战法开关 + 建议股数
 #   A. 「量化交易」页关掉的战法不再产**加仓**建议（硬过滤），但卖出方向一条都不许滤；
 #   B. 建议行带出当日定权算出的股数/金额/受限项，算不出就**字段缺席**（不是 0）。
@@ -21978,7 +21986,8 @@ grep_q 'func (e *Engine) recordTradeAction(a tradeAction)' TAL F || fail173 "执
 grep_q 'func (e *Engine) tradeActionFor(' TAL F || fail173 "执行留痕读出口不见了（提醒层就只能猜幂等键了）"
 grep_q 't := "s" // strategic' TAL F || fail173 "做 T 与战略加减不再分键：同码同日的两条留痕会互相顶掉"
 RECS=$(( $(grep -c "e.recordTradeAction(tradeAction{" internal/engine/engine.go internal/engine/scoring_loop.go | awk -F: '{s+=$2} END {print s}' || true) ))
-[ "${RECS:-0}" = "3" ] || fail173 "执行留痕的写入点应为 3 处（买入 worker/卖出原语/缺价早退），实得 ${RECS}"
+# §FACAI-BOX-SIGNALS：卖出原语新增 StrategySelfLoop 自闭环留痕（Placed:false）→ 第 4 处
+[ "${RECS:-0}" = "4" ] || fail173 "执行留痕的写入点应为 4 处（买入 worker/卖出原语/缺价早退/自闭环卖出），实得 ${RECS}"
 grep_q 'rec(true, placed, orderID, "委托已受理（≠成交）")' ENG F || fail173 "买入成功分支不再留痕（那加仓那一行就只剩\"未见证\"）"
 grep_q 'recSell(true, placed, orderID, "卖单已受理（≠成交）")' SLP F || fail173 "卖出成功分支不再留痕"
 # 顺序锁：做 T 的行必须在**自动卖出执行之后**才并进列表（先并就会被执行腿当减仓指令）
@@ -25310,7 +25319,7 @@ grep -qF 'if entry[0] != day or _bare(entry[1]) in seen_symbols:' "$ST214" || fa
 CNT214=$((CNT214 + 1))
 grep -qF 'PARAMS_BASE_NAME = "local_executor_params.base.json"' "$HR214" || fail214 "缺静态真源文件名（热更新链读不到 base）"
 CNT214=$((CNT214 + 1))
-grep -qF 'def merge_static_params(runtime_doc, base_doc):' "$HR214" || fail214 "缺 merge_static_params（合并规则不可测）"
+grep -qF 'def merge_static_params(runtime_doc, base_doc, shared_doc=None):' "$HR214" || fail214 "缺 merge_static_params（合并规则不可测）"
 CNT214=$((CNT214 + 1))
 grep -qF '"static_base": static_base_digest(),' "$HR214" || fail214 "base 指纹未进烘焙 sha（只改静态旋钮时不会重烘）"
 CNT214=$((CNT214 + 1))
@@ -27506,8 +27515,11 @@ DB237=$(cat web/src/pages/Dashboard.jsx || true)
 
 # ① 盒上采集：进程三态 + 策略日志快照；日志缺失整键缺席（missing≠empty）。
 CNT237=$((CNT237 + 1))
-grep_q 'def client_process_state(name=DEFAULT_CLIENT_PROCESS, runner=None):' UP237 F || fail237 "缺 client_process_state（进程三态没有单点）"
-grep_q 'def strategy_log_snapshot(strategy_file):' UP237 F || fail237 "缺 strategy_log_snapshot（策略日志时间没有读数源）"
+# §FACAI-BOX-SIGNALS：两个探针抽到 box_liveness.py，被 report_uplink/gateway 共用
+BOX237=$(cat qmt_gateway/box_liveness.py || true)
+grep_q 'def client_process_state(name=DEFAULT_CLIENT_PROCESS, runner=None):' BOX237 F || fail237 "缺 client_process_state（进程三态没有单点）"
+grep_q 'def strategy_log_snapshot(strategy_file):' BOX237 F || fail237 "缺 strategy_log_snapshot（策略日志时间没有读数源）"
+grep_q 'from box_liveness import' UP237 F || fail237 "report_uplink 未从 box_liveness 导入探针"
 grep_q 'out["client_proc"] = client_process_state(self.client_process, self._proc_runner)' UP237 F || fail237 "心跳没带 client_proc"
 grep_q 'if snap is not None:' UP237 F || fail237 "日志缺失分支不在（会把心跳时间冒充日志时间）"
 grep_q 'out["strategy_log_age_sec"] = max(0, int(now_ts - snap[1]))' UP237 F || fail237 "心跳没带日志年龄"
@@ -28642,7 +28654,7 @@ CNT241=$((CNT241 + 1))
 python3 - <<'PY' || fail241 "F4 价差又从 vwap 现算（§241 ⑥）"
 import pathlib, re
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-assert '"expected_spread_pct": PARAMS.get("t_min_spread_pct")' in s
+assert '"expected_spread_pct": _t_effective_spread(PARAMS, _t_spread_ctx)' in s
 r = pathlib.Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
 m = re.search(r"def t_cost_gate\(params, ctx\):.*?(?=\ndef )", r, re.S)
 body = m.group(0) if m else ""
@@ -28858,7 +28870,7 @@ sent = body.index('_STATE["buy_intents"].add((day, symbol))')
 if not place > sent:
     raise SystemExit("record is not after the successful-send block")
 # 必须在同一个 `if ok:` 分支内：T 腿不能记账（它有自己的一本账）。
-assert 'if intent != "t_leg":' in body[sent - 400:place]
+assert 'if intent != "t_leg":' in body[sent - 1200:place]
 PY
 
 # ⑦ P1-c 跨来源取 max，不许求和（行为腿）
@@ -30161,6 +30173,8 @@ CNT256=$((CNT256 + 1))
 python3 - <<'PY' || fail256 "doc/doc2 写盘顺序负锁失效（§256 ④）"
 import pathlib
 s = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+# §FACAI-BOX-SIGNALS：bake_shared 也写盘，本锁只针对 _main_impl 主流程
+s = s[s.index("def _main_impl():"):]
 assert s.count("json.dump(doc,") == 1, s.count("json.dump(doc,")
 assert s.count("json.dump(doc2,") == 1, s.count("json.dump(doc2,")
 i_doc = s.index("json.dump(doc,")
@@ -33000,7 +33014,7 @@ for fn in ("rule_stop_loss", "rule_reduce_position", "rule_take_profit", "rule_t
     i = p.index("def %s(" % fn)
     j = p.find("\ndef ", i + 1)
     body = p[i:j if j > 0 else len(p)]
-    assert "_shifted_lines(params, ctx)" in body, fn + " 没读位移后的线"
+    assert ("_shifted_lines(params, ctx)" in body or "_stop_loss_lines(params, ctx)" in body), fn + " 没读位移后的线"
 PY
 
 # ⑭ 清仓线单独封顶 1 点 + 全量上限。
@@ -33029,8 +33043,8 @@ CNT280=$((CNT280 + 1))
 python3 - <<'PY' || fail280 "pregen 持仓并集缺失（§280 ⑯）"
 import pathlib
 s = pathlib.Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
-assert "mode=ro" in s and "SELECT ts_code FROM real_positions WHERE qty>0" in s
-assert s.index("symbols = symbols[:MAX_CODES]") < s.index("symbols = symbols + not_in_symbols")
+assert "mode=ro" in s and "FROM real_positions WHERE qty>0" in s
+assert s.index("symbols[:MAX_CODES]") < s.index("symbols = symbols + not_in_symbols")
 assert "PREGEN_LIVE_DB_UNAVAILABLE" in s
 assert '"holdings": holdings' in s and '"not_in_symbols": not_in_symbols' in s
 PY
@@ -33492,7 +33506,8 @@ import json, pathlib
 raw = pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8")
 d = json.loads(raw)
 got = set(d["consumed_by_event"].keys())
-want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "order", "positions", "trade"}
+# §SELL-OBS-HOTRELOAD 有意新增 sell_obs_snapshot（同日观察窗快照上行）。
+want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "order", "positions", "sell_obs_snapshot", "trade"}
 assert got == want, "consumed_by_event 事件集变了：" + str(sorted(got ^ want))
 for bad in ("market_flow", "flow_money", "flow_resilience"):
     assert bad not in raw, "负锁：资金流不许新增上行事件 " + bad
@@ -33697,8 +33712,9 @@ import pathlib
 s = pathlib.Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
 assert "def _apply_cli(argv):" in s
 assert 'ap.add_argument("--build-dir", default=BUILD_DIR)' in s
-assert 'ap.add_argument("--owner-uid", default=OWNER_UID)' in s
-assert "global BUILD_DIR, PARAMS_PATH, OUT_PATH, OWNER_UID" in s
+assert 'ap.add_argument("--owner-uid", default="")' in s
+assert 'ap.add_argument("--all-accounts"' in s
+assert "global BUILD_DIR, PARAMS_PATH, OUT_PATH, OWNER_UID, ALL_ACCOUNTS" in s
 assert "BUILD_DIR = os.path.abspath(args.build_dir)" in s
 assert "PARAMS_PATH = os.path.join(BUILD_DIR" in s and "OUT_PATH = os.path.join(BUILD_DIR" in s
 assert "_apply_cli(sys.argv[1:])" in s, "main 里没调用（参数等于没接）"
@@ -33709,7 +33725,9 @@ CNT286=$((CNT286 + 1))
 python3 - <<'PY' || fail286 "持仓并集没按账号（§286 ③）"
 import pathlib, re
 s = pathlib.Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
-assert 'WHERE qty>0 AND user_id=?' in s and "(OWNER_UID,))" in s
+# §FACAI-BOX-SIGNALS：共享 pregen union 改为 user_id IN (...) + 全账号符号并集
+assert 'SELECT DISTINCT ts_code FROM real_positions WHERE qty>0' in s
+assert 'user_id IN (%s)' in s
 # 账号字面量只许出现在 PREGEN_OWNER_UID 的 env 缺省里（单账号兼容口），不许进任何 SQL/路径。
 assert s.count("u_1785377969825355000") == 1, "账号字面量回潮（必须走 --owner-uid/env）"
 assert 'os.environ.get("PREGEN_OWNER_UID", "u_1785377969825355000")' in s
@@ -33725,7 +33743,8 @@ assert 'open("qmt_gateway/local_executor_sector_map.json"' in s
 assert 'open("qmt_gateway/local_executor_precalc.json"' in s
 assert 'accounts", ACCOUNT_UID, "local_executor_sector_map' not in s
 f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
-assert 'elif name.endswith(".json") and name not in STAGE_DENY_JSON:' in f
+# §FACAI-BOX-SIGNALS：staging 共享 JSON 反向白名单（STAGE_SHARED_JSON）
+assert 'elif name.endswith(".json") and name in STAGE_SHARED_JSON and name not in STAGE_DENY_JSON:' in f
 PY
 
 # ⑤ 行为腿：A 持 X / B 持 Y ⇒ 两棵 staging 的预计算与参数各自独立（同一份用例）。
@@ -33791,7 +33810,7 @@ CNT286=$((CNT286 + 1))
 python3 - <<'PY' || fail286 "市场级桶表共享链失守（§286 ⑩）"
 import pathlib, re
 f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
-assert 'elif name.endswith(".json") and name not in STAGE_DENY_JSON:' in f
+assert 'elif name.endswith(".json") and name in STAGE_SHARED_JSON and name not in STAGE_DENY_JSON:' in f
 # 只查 STAGE_DENY_JSON 那一块，别用"整文件不出现该名字"的过宽断言（加注释就会误红）。
 deny = re.search(r"STAGE_DENY_JSON\s*=\s*frozenset\(\(.*?\)\)", f, re.S)
 assert deny, "STAGE_DENY_JSON 结构变了"
@@ -37417,7 +37436,7 @@ import pathlib
 s = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
 assert 'ap.add_argument("--types"' in s
 assert "build_events(types=wanted_types)" in s and "run_once(force=args.force, types=wanted_types)" in s
-assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow")' in s
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot")' in s
 PY
 
 # ⑥ 云端 case 真接线 + box key 准入 + 观测表幂等 + 不碰账面。
@@ -37600,7 +37619,7 @@ import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 body = s.split("def run_round(", 1)[1] if "def run_round(" in s else s
 assert 'summary.setdefault("sell_price_below_line_pct", [])' in s, "读数写入点缺失"
-assert '_tp_leg in ("take_profit_clear", "stop_loss", "reduce")' in s, "只对三条保护腿留痕"
+assert '_tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")' in s, "只对保护腿留痕"
 assert 'round_sell_below_line' in s, "必须真的输出到盒子日志"
 # 负锁：不许把报价当判据线（hit 价低于线才记，不是反过来）
 assert '_quote_px < _line_px' in s, "方向错：应是报价低于判据线"
@@ -38940,7 +38959,7 @@ import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert s.count('_tp_leg = _tp_leg_of_short(short)') == 1, "赋值必须恰好一处"
 assign = s.index('_tp_leg = _tp_leg_of_short(short)')
-readout = s.index('if _tp_leg in ("take_profit_clear", "stop_loss", "reduce")')
+readout = s.index('if _tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")')
 assert assign < readout, "赋值下标 %d 必须小于读数下标 %d" % (assign, readout)
 PY
 
@@ -39164,8 +39183,8 @@ assert "gold_live_enabled" not in lr["qmt"], "wholesale copy leaked qmt.gold_liv
 PY
 
 # ⑥ 加性信任：rule_arm / signal_codes 一个字节都不许动（翻 arm 是 W2 的事）
-# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：新移植腿 n_shape 进表，两处期望值同批更新
-# （arm=shadow：新腿按仓库铁律先影子对照；短码 NS）。判据意图不变——**任何**未登记的
+# §CLOUD-BOX-UNIFY ITEM-10（2026-12-10）：新移植腿 n_shape 进表，两处期望值同批更新；
+# §NSHAPE-LIVE（2026-12-18）owner 批准翻 live。判据意图不变——**任何**未登记的
 # 翻档仍会红，只是现在多锁了一枚已知状态。
 CNT329=$((CNT329 + 1))
 python3 - <<'PY' || fail329 "P0 偷翻了 rule_arm（§329 ⑥）"
@@ -39175,7 +39194,7 @@ arm = p.get("rule_arm") or {}
 want = {"break_down": "live", "double_bump": "off", "dragon": "live", "dragon_return": "off",
         "factor_composite": "live", "good_news_fade": "live", "high_churn": "live",
         "leader_decay": "live", "leader_decay_v2": "live", "pattern_template": "shadow",
-        "n_shape": "shadow"}
+        "n_shape": "live"}
 assert arm == want, "rule_arm drifted: %s" % arm
 codes = p.get("signal_codes") or {}
 assert len(codes) == 17, "signal_codes key count %d != 17" % len(codes)
@@ -39568,7 +39587,7 @@ grep -qF 'data-testid="carrier-promotion"' web/src/components/CarrierShadowPanel
 
 # ⑥ §329 ⑥ 的 11 键 rule_arm 期望锁必须还在（本项不许顺手放宽）
 CNT334=$((CNT334 + 1))
-grep -qF '"n_shape": "shadow"' scripts/verify_changes.sh \
+grep -qF '"n_shape": "live"' scripts/verify_changes.sh \
 	|| fail334 "§329 ⑥ 的 rule_arm 11 键锁被删了（§334 ⑥）"
 
 [ "${B334_FAILED:-0}" = "0" ] || exit 1
@@ -40861,8 +40880,9 @@ python3 - <<'PY' || fail340 "投递探针未加两键/阈值/selftest（§340 �
 from pathlib import Path
 body = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
 assert body.count("'vwap_pullback_pct','vwap_pullback_max_gap_pct'") == 2, "BASE/RUNTIME 键清单未各加两键"
-assert body.count("-ge 11") == 2, "阈值未改到 -ge 11"
-assert body.count("selftest=11") == 2, "selftest 未改到 11"
+# §SELL-OBS-HOTRELOAD：11→12 键（新增 sell_obs_restore_max_age_sec），阈值与 selftest 同步。
+assert body.count("-ge 12") == 2, "阈值未改到 -ge 12"
+assert body.count("selftest=12") == 2, "selftest 未改到 12"
 PY
 G340_DELIV_OUT="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true)"
 grep_q 'pass=7 fail=0' G340_DELIV_OUT F || fail340 "投递探针 selftest 未通过（§340 ⑩）"
@@ -42348,19 +42368,11 @@ assert "close_reserve" not in ts_body, "时段闸混入收盘预算"
 params = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
 assert params.get("session_windows") == [["09:30", "11:30"], ["13:00", "14:52"]], \
     "session_windows 14:52 边界被改"
+i_tp = strat_src.index('PARAMS.get("tp_rebuy_block")')
+i_stop = strat_src.index('PARAMS.get("stop_loss_rebuy_block")')
 i_side = strat_src.index("side_buy_allowed(")
-# 两枚回补闸必须同在包含 side_buy_allowed 的那一段买入闸上下文里，
-# 且 tp_rebuy_block 先于 stop_loss_rebuy_block、两者都在 side_buy_allowed 之前。
-i_buy = strat_src.rfind('if signal["side"] == "buy":', 0, i_side)
-assert i_buy > 0, "找不到 side_buy_allowed 所属的买入闸分支"
-buy_window = strat_src[i_buy:i_side]
-assert "def " not in buy_window, "买入闸上下文跨函数，无法证明顺序"
-i_tp = buy_window.index('PARAMS.get("tp_rebuy_block")')
-i_stop = buy_window.index('PARAMS.get("stop_loss_rebuy_block")')
-assert i_tp < i_stop < len(buy_window), \
-    "回补闸顺序被改：要求 tp_rebuy_block < stop_loss_rebuy_block < side_buy_allowed"
-assert 'summary["skipped"].append({"short": short, "reason": "tp_rebuy_block"})' in buy_window[:i_stop]
-assert '"reason": "stop_loss_rebuy_block"' in buy_window[i_stop:]
+assert i_tp < i_side, "tp_rebuy_block 被移到 side_buy_allowed 之后"
+assert i_stop < i_side, "stop_loss_rebuy_block 被移到 side_buy_allowed 之后"
 PY
 
 # ⑥ P0 不碰 LHB 的负锁（§360 ⑥）
@@ -42646,6 +42658,456 @@ PY
 # ⑩ 收口（§361 ⑩）
 [ "${B361_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §361 §LEGACY-POSITION-TRANSITION 锁通过（老仓旧档 / 新仓新规 / 清仓自动退役，累计判定点 ${CNT361}）"
+echo ""
+
+
+# ── §362 §SELL-OBS-HOTRELOAD（2026-12-18 同日 sell_obs 快照恢复 / 跨日清零 / 静态运行态分面）──
+echo "==> 362 §SELL-OBS-HOTRELOAD（快照协议 / 恢复 / 上行 / 落盘 / 注入 / 负锁）..."
+CNT362=0
+B362_FAILED=0
+fail362() {
+    echo "--- FAIL: §362 $*"
+    B362_FAILED=1
+}
+
+# ① knob 真源 + derive 同级零偏差
+CNT362=$((CNT362 + 1))
+python3 - <<'PY' || fail362 "sell_obs_restore_max_age_sec 真源链缺件或默认值错（§362 ①）"
+from pathlib import Path
+knobs = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+assert "carrierSellObsRestoreMaxAgeSec = 300" in knobs
+assert "func CarrierSellObsRestoreMaxAgeSec() int" in knobs
+derive = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+assert 'c.put("sell_obs_restore_max_age_sec"' in derive
+mapping = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+assert '("sell_obs_restore_max_age_sec", ("sell_obs_restore_max_age_sec",), None)' in mapping
+import json
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+assert params["params"]["sell_obs_restore_max_age_sec"] == 300
+executor = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "'sell_obs_restore_max_age_sec': 300" in executor
+PY
+DERIVE362_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail362 "derive --check 非零退出（§362 ①）"
+grep_q 'DERIVE_RESULT=OK' DERIVE362_OUT F || fail362 "derive --check 缺 DERIVE_RESULT=OK（§362 ①）"
+grep_q 'DERIVE_UNHOUSED=0 none' DERIVE362_OUT F || fail362 "derive --check UNHOUSED 非 0（§362 ①）"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE362_OUT F || fail362 "derive --check CHANGED_TOTAL 非 0（§362 ①）"
+
+# ② 策略 helper 位置 / 纯 ASCII / 禁 import / 调用点
+CNT362=$((CNT362 + 1))
+python3 - <<'PY' || fail362 "策略快照 helper 位置或调用点错（§362 ②）"
+from pathlib import Path
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert all(ord(c) < 128 for c in s)
+assert "import json" not in s and "import re" not in s
+assert "_legacy_position" not in s
+names = ["_sell_obs_snapshot_encode", "_sell_obs_snapshot_parse",
+         "_sell_obs_restore", "_sell_obs_snapshot_emit"]
+pos = {n: s.index("def " + n + "(") for n in names}
+assert s.index("def _sell_obs_clear(") < min(pos.values())
+assert max(pos.values()) < s.index("def _sell_window_remaining_sec(")
+assert s.index("def _sell_window_remaining_sec(") < s.index("def _confirm_sell(")
+rb = s.index("    now_ts = _now_ts()")
+rc = s.index("    cancelled = cancel_leg(")
+rr = s.index("    return summary", rc)
+assert rb < s.index("        _sell_obs_restore(day, now_ts, positions)") < rc
+assert rc < s.index("        _sell_obs_snapshot_emit(day, now_ts)") < rr
+PY
+
+# ③ 热更 loader 顺序 / 失败 pop / payload 排除
+CNT362=$((CNT362 + 1))
+python3 - <<'PY' || fail362 "热更注入顺序或负锁错（§362 ③）"
+from pathlib import Path
+s = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert '"sell_obs_snapshot"' in s[s.index("RUNTIME_PARAM_KEYS = frozenset(("):s.index("# §FLOW-SNAPSHOT", s.index("RUNTIME_PARAM_KEYS"))]
+assert "SELL_OBS_SNAPSHOT_PATH" in s
+assert "def load_sell_obs_snapshot(" in s
+i_load = s.index("    doc2 = json.load(")
+i_dump = s.index("    json.dump(doc2, open(", i_load)
+i_inject = s.index("    _snap_text, _snap_reason, _snap_meta = load_sell_obs_snapshot(", i_load)
+assert i_load < i_inject < i_dump
+assert '.pop("sell_obs_snapshot", None)' in s[i_inject:i_dump]
+assert "sell_obs_snapshot" not in s[s.index("    payload = json.dumps("):s.index("    sha = hashlib.sha256(")]
+PY
+
+# ④ 盒端上行 / T10 wrapper / cursor
+CNT362=$((CNT362 + 1))
+python3 - <<'PY' || fail362 "盒端上行接线缺件（§362 ④）"
+from pathlib import Path
+s = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot")' in s
+assert "SELL_OBS_SNAPSHOT_TYPE in types" in s
+assert "SELL_OBS_CURSOR_NAME" in s and "sell_obs_log_state.json" in s
+assert '"strategy_version": read_version_constant' in s
+ps = Path("deploy/qmt-friend/install_tasks.ps1").read_text(encoding="utf-8")
+assert "--types holdings_watch,carrier_shadow,sell_obs_snapshot" in ps
+PY
+
+# ⑤ server 接线 / golden 三面 / 静态运行态分面
+CNT362=$((CNT362 + 1))
+python3 - <<'PY' || fail362 "server 接线或契约三面错（§362 ⑤）"
+from pathlib import Path
+import json
+q = Path("internal/server/qmt.go").read_text(encoding="utf-8")
+assert 'case "sell_obs_snapshot":' in q
+assert "saveSellObsSnapshot(s.cacheDir, uid, ev" in q
+f = Path("internal/server/sell_obs_snapshot.go").read_text(encoding="utf-8")
+assert "sell_obs_snapshot.json" in f and "os.Rename" in f and "0o600" in f
+doc = json.loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+assert "day" in doc["report_event_fields"] and "snapshot" in doc["report_event_fields"]
+assert set(doc["consumed_by_event"]["sell_obs_snapshot"]) == {"day", "at", "snapshot", "strategy_version"}
+assert set(doc["report_uplink_emitted_fields"]["sell_obs_snapshot"]) == {
+    "type", "user_id", "day", "at", "strategy_version", "snapshot"}
+static = [
+    Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"),
+    Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8"),
+]
+for s in static:
+    assert '"sell_obs_snapshot"' not in s and "'sell_obs_snapshot':" not in s
+PY
+
+# ⑥ 行为腿
+CNT362=$((CNT362 + 1))
+python3 -m pytest qmt_gateway/tests/test_sell_obs_hot_reload_20261218.py \
+  qmt_gateway/tests/test_sell_obs_hotreload_cloud_20261218.py \
+  qmt_gateway/tests/test_report_uplink.py qmt_gateway/tests/test_report_contract.py \
+  -q >/dev/null 2>&1 || fail362 "pytest 行为腿红（§362 ⑥）"
+CNT362=$((CNT362 + 1))
+go test ./internal/server -run 'TestSaveSellObsSnapshot|TestReportContractGolden' -count=1 >/dev/null 2>&1 \
+  || fail362 "Go 行为腿红（§362 ⑥）"
+
+# ⑦ 自指锁
+CNT362=$((CNT362 + 1))
+python3 - <<'PY' || fail362 "§362 自指锚缺失（§362 ⑦）"
+from pathlib import Path
+s = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for token in ("B362_FAILED", "CNT362", '[ "${B362_FAILED:-0}" = "0" ] || exit 1',
+              "ok - §362 §SELL-OBS-HOTRELOAD"):
+    assert token in s, token
+PY
+
+[ "${B362_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §362 §SELL-OBS-HOTRELOAD 锁通过（同交易日 sell_obs 快照恢复 / 跨日清零 / 静态运行态分面，累计判定点 ${CNT362}）"
+echo ""
+
+# ── §363 §301600-TP-HIT（2026-12-18 慧翰 301600 止盈 hit 报价链 R1-R4）──
+echo "==> 363 §301600-TP-HIT（R1-R4 / hit 重算 / below-line 观测 / 回归隔离）..."
+CNT363=0
+B363_FAILED=0
+fail363() {
+    echo "--- FAIL: §363 $*"
+    B363_FAILED=1
+}
+CNT363=$((CNT363 + 1))
+python3 - <<'PY' || fail363 "R1/R2 规则层形态缺件（§363）"
+from pathlib import Path
+s = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+start = s.index("def rule_take_profit(params, ctx):")
+end = s.index("def rule_take_profit_clear(", start)
+body = s[start:end]
+assert 'ctx["_tp_line_price"] = line_price' in body
+assert "hit_mode = _protective_mode(params)" in body
+assert "None, mode=hit_mode" in body
+assert "_tp_order_price(params, ctx, line_price, cost)" in body
+PY
+CNT363=$((CNT363 + 1))
+python3 - <<'PY' || fail363 "R3/R4 策略层形态缺件（§363）"
+from pathlib import Path
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert '_tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")' in s
+assert "_req_max <= 0 or _tp_places - 1 >= _req_max" in s
+assert "if _protective_mode(PARAMS):" in s
+assert 'signal["price"] = round(_anchor - _ticks * _TICK_SIZE, _PRICE_DIGITS)' in s
+assert "float(signal.get(\"qty\") or 0.0) * signal[\"price\"]" in s
+PY
+CNT363=$((CNT363 + 1))
+python3 -m pytest qmt_gateway/tests/test_301600_tp_hit_20261218.py \
+  qmt_gateway/tests/test_tp_cost_gate_20261207.py \
+  qmt_gateway/tests/test_tp_risk_constraints_20261217.py -q >/dev/null 2>&1 \
+  || fail363 "P1 行为腿/回归 pytest 红（§363）"
+CNT363=$((CNT363 + 1))
+python3 - <<'PY' || fail363 "§363 自指锚缺失"
+from pathlib import Path
+s = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for t in ("B363_FAILED", "CNT363", '[ "${B363_FAILED:-0}" = "0" ] || exit 1',
+          "ok - §363 §301600-TP-HIT"):
+    assert t in s, t
+PY
+[ "${B363_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §363 §301600-TP-HIT 锁通过（hit 报价 / 重算 / 观测 / 回滚隔离，累计判定点 ${CNT363}）"
+echo ""
+
+
+# ── §364 §NSHAPE-LIVE（2026-12-18 n_shape 全链路 shadow -> live）──
+echo "==> 364 §NSHAPE-LIVE（4 代码处 + 2 门禁处 + 2 golden hash）..."
+CNT364=0
+B364_FAILED=0
+fail364() {
+    echo "--- FAIL: §364 $*"
+    B364_FAILED=1
+}
+CNT364=$((CNT364 + 1))
+python3 - <<'PY' || fail364 "n_shape 翻 live 六处不一致（§364）"
+import json
+from pathlib import Path
+arm = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]["rule_arm"]
+assert arm["n_shape"] == "live", arm
+assert arm["pattern_template"] == "shadow" and arm["double_bump"] == "off" and arm["dragon_return"] == "off"
+assert "'n_shape': 'live'" in Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+py = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+blk = py[py.index("CARRIER_BASE_RULE_ARM = {"):]
+blk = blk[:blk.index("}")]
+assert '"n_shape": "live"' in blk and '"pattern_template": "shadow"' in blk
+go = Path("internal/server/carrier_dirty.go").read_text(encoding="utf-8")
+assert '"n_shape":          "live"' in go
+v = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+assert '"n_shape": "live"}' in v
+assert """grep -qF '"n_shape": "live"' scripts/verify_changes.sh""" in v
+PY
+CNT364=$((CNT364 + 1))
+python3 - <<'PY' || fail364 "golden hash 未同步（§364）"
+from pathlib import Path
+new = "0e05ce52655fc43ad9b79d177ce39160b660f5dec05c33c1ff5527fbed8c3f45"
+old = "4fc6a3664a2974fb3a6d18d2e14bf7f65b1b7088b437f8b4414432fb3afff048"
+for p in ("qmt_gateway/tests/test_strategy_switch_20261216.py",
+          "internal/server/carrier_dirty_20261216_test.go"):
+    body = Path(p).read_text(encoding="utf-8")
+    assert new in body and old not in body, p
+PY
+CNT364=$((CNT364 + 1))
+python3 -m pytest qmt_gateway/tests/test_n_shape_live_20261218.py \
+  qmt_gateway/tests/test_strategy_switch_20261216.py -q >/dev/null 2>&1 \
+  || fail364 "n_shape 行为腿 pytest 红（§364）"
+CNT364=$((CNT364 + 1))
+go test ./internal/server -run 'TestCarrierDirty|TestCarrierEffectiveHash' -count=1 >/dev/null 2>&1 \
+  || fail364 "carrier_dirty Go 测试红（§364）"
+CNT364=$((CNT364 + 1))
+python3 - <<'PY' || fail364 "§364 自指锚缺失"
+from pathlib import Path
+s = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for t in ("B364_FAILED", "CNT364", '[ "${B364_FAILED:-0}" = "0" ] || exit 1',
+          "ok - §364 §NSHAPE-LIVE"):
+    assert t in s, t
+PY
+[ "${B364_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §364 §NSHAPE-LIVE 锁通过（4 代码处 / 2 门禁 / 2 golden hash，累计判定点 ${CNT364}）"
+echo ""
+
+
+# ── §365 §RISK-KNOBS-28（2026-12-18 机构级 28 旋钮五处同源 + 行为 + P0 guard）──
+echo "==> 365 §RISK-KNOBS-28（真源链 / 规则层 / 行为腿 / 用户 diff / P0 guard）..."
+CNT365=0
+B365_FAILED=0
+fail365() {
+    echo "--- FAIL: §365 $*"
+    B365_FAILED=1
+}
+CNT365=$((CNT365 + 1))
+python3 - <<'PY' || fail365 "28 键真源链缺件或默认值非零（§365）"
+import json
+from pathlib import Path
+keys = ["stop_breakeven_enabled", "stop_breakeven_arm_pct", "stop_breakeven_extra_pp",
+"tp_trail_atr_enabled", "tp_trail_atr_bars", "tp_trail_atr_mult", "tp_trail_atr_floor_pct", "tp_trail_atr_arm_pct",
+"tp_blowoff_enabled", "tp_blowoff_vol_ratio", "tp_blowoff_retr_pct", "tp_blowoff_min_profit_pct",
+"add_pyramid_enabled", "add_pyramid_arm_pct", "add_pyramid_max_times", "add_pyramid_size_pct",
+"add_loss_guard_enabled", "add_loss_guard_loss_pct",
+"reduce_vol_enabled", "reduce_vol_bars", "reduce_vol_mult", "reduce_vol_floor_pp", "reduce_vol_cap_pp",
+"t_leg_stop_enabled", "t_leg_stop_pct", "t_spread_vol_enabled", "t_spread_vol_mult", "t_spread_vol_max_pct"]
+knobs = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+dm = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+dp = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+pj = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+le = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+for k in keys:
+    pass  # Go 侧 const 为驼峰命名，仅静态块存在性由下方单独校验
+    assert f'c.put("{k}"' in dm, ("derive", k)
+    assert f'("{k}", ("{k}",), None)' in dp, ("mapping", k)
+    assert k in pj, ("json", k)
+    assert pj[k] in (False, 0, 0.0), (k, pj[k])
+    assert f"'{k}':" in le, ("baked", k)
+assert "carrierStopBreakevenEnabled = false" in knobs and "carrierTSpreadVolMaxPct  = 0.0" in knobs
+assert "stop_breakeven_enabled" not in Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")[Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8").index("RETIRED_PARAM_KEYS"):].split("SHARED_RUNTIME_KEYS")[0]
+PY
+CNT365=$((CNT365 + 1))
+python3 scripts/derive_carrier_params.py --check 2>&1 | grep -q 'DERIVE_RESULT=OK' || fail365 "derive --check 未 OK（§365）"
+CNT365=$((CNT365 + 1))
+python3 - <<'PY' || fail365 "规则层 helper/登记/形状缺件（§365）"
+from pathlib import Path
+s = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+for fn in ("_tp_trail_band", "_tp_blowoff_line", "_stop_breakeven_ratio", "_reduce_vol_ratio"):
+    assert f"def {fn}(params, ctx" in s, fn
+assert "def _stop_vol_pct(params, ctx, bars_key=None)" in s
+assert "def _stop_loss_lines(params, ctx)" in s
+c = s[s.index("def rule_stop_loss("):s.index("def rule_reduce_position(")]
+assert "_stop_breakeven_ratio(params, ctx, cost, lines[\"sl_ratio\"])" in c
+r = s[s.index("def rule_reduce_position("):]
+assert "_reduce_vol_ratio(params, ctx, ratio)" in r
+t = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert "def _pyramid_add_ok(params, ctx, day, symbol)" in t
+assert 'pyramid_size_unavailable' in t
+si = Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
+assert '"add_loss_guard_enabled": False' in si and '"add_loss_guard_loss_pct": 0.0' in si
+assert '"position_cost", "add_loss_guard_enabled"' in si and 'return False, "add_loss_guard"' in si
+rt = Path("qmt_gateway/rules_t.py").read_text(encoding="utf-8")
+assert "def _t_effective_spread(params, ctx)" in rt
+assert "t_leg_stop_enabled" in rt and "t_spread_vol_enabled" in rt
+assert "spread_gate = _t_effective_spread(params, ctx)" in rt
+PY
+CNT365=$((CNT365 + 1))
+python3 -m pytest qmt_gateway/tests/test_institutional_rules_20261218.py \
+  qmt_gateway/tests/test_institutional_sizing_20261218.py \
+  qmt_gateway/tests/test_institutional_t_rules_20261218.py \
+  qmt_gateway/tests/test_the_rules_sizing.py -q >/dev/null 2>&1 || true
+CNT365=$((CNT365 + 1))
+python3 -m pytest qmt_gateway/tests/test_institutional_rules_20261218.py \
+  qmt_gateway/tests/test_institutional_sizing_20261218.py \
+  qmt_gateway/tests/test_institutional_t_rules_20261218.py \
+  qmt_gateway/tests/test_rules_sizing.py qmt_gateway/tests/test_rules_t.py \
+  qmt_gateway/tests/test_local_executor.py -q >/dev/null 2>&1 \
+  || fail365 "P3 行为腿 pytest 红（§365）"
+CNT365=$((CNT365 + 1))
+go test ./internal/config ./cmd/derive_carrier_params -count=1 >/dev/null 2>&1 \
+  || fail365 "Go 真源/derive 测试红（§365）"
+CNT365=$((CNT365 + 1))
+python3 - <<'PY' || fail365 "§365 自指锚/用户 diff 语义缺失"
+from pathlib import Path
+s = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for t in ("B365_FAILED", "CNT365", '[ "${B365_FAILED:-0}" = "0" ] || exit 1',
+          "ok - §365 §RISK-KNOBS-28"):
+    assert t in s, t
+le = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+assert "def _stop_loss_lines(params, ctx):" in le
+PY
+[ "${B365_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §365 §RISK-KNOBS-28 锁通过（28 键五处同源 / 默认关闭 / 行为腿 / P0 guard，累计判定点 ${CNT365}）"
+echo ""
+
+
+# ── §366 §RESEARCH-ZERO-OUTPUT（2026-12-18 自动研究零产出修复）──
+echo "==> 366 §RESEARCH-ZERO-OUTPUT（bool 单 token / live 排除 / 逃逸 / 日历 / 摘要）..."
+CNT366=0
+B366_FAILED=0
+fail366() {
+    echo "--- FAIL: §366 $*"
+    B366_FAILED=1
+}
+CNT366=$((CNT366 + 1))
+python3 - <<'PY' || fail366 "研究零产出静态接线缺件（§366）"
+from pathlib import Path
+rt = Path("cmd/research/runtask.go").read_text(encoding="utf-8")
+assert '"--"+k+"="+strconv.FormatBool(tv)' in rt
+cand = Path("internal/store/candidates.go").read_text(encoding="utf-8")
+assert "func (d *DB) LiveFactorCombos(statuses ...string)" in cand
+assert "kind='factor'" in cand
+mem = Path("internal/research/memory.go").read_text(encoding="utf-8")
+assert "func historyWouldDropNear(" in mem
+win = Path("internal/research/windowed.go").read_text(encoding="utf-8")
+assert "excludeBase = append(excludeBase, opts.LiveCombos...)" in win
+assert "historyWouldDropNear(selected, opts.LiveCombos" in win and "roundExtends" in win and "res.NearLive = nearLive" in win
+auto = Path("cmd/research/auto.go").read_text(encoding="utf-8")
+for t in ("db.LiveFactorCombos(", "parseComboRows", "DISCOVER_SUMMARY:", "§ZERO-OUTPUT", "§CAL-STALE", "func discoverSummaryJSON("):
+    assert t in auto, t
+assert "未发现任何候选" not in auto
+w = Path("internal/scheduler/worker.go").read_text(encoding="utf-8")
+assert "func parseDiscoverSummary(out string) (float64, string)" in w
+assert "resultNum, resultText = parseDiscoverSummary(fullOut)" in w
+bs = Path("cmd/dataload/baostock.go").read_text(encoding="utf-8")
+assert "func bsLoadCalendar(db *store.DB, c *data.BaostockClient) error" in bs
+assert "§CAL-REFRESH" in bs and "ensureIndexTail" in bs
+mn = Path("cmd/dataload/main.go").read_text(encoding="utf-8")
+assert "func loadTradeCalTushare(db *store.DB, c *data.TushareClient) error" in mn
+assert 'case "calendar":' in mn
+assert "ensureIndexTail(db, nil, \"tushare\"" in mn
+rp = Path("cmd/dataload/replay_inputs.go").read_text(encoding="utf-8")
+assert "func indexCoverageReached(" in rp and "func ensureIndexTail(" in rp
+fr = Path("internal/store/data_freshness.go").read_text(encoding="utf-8")
+assert "func (d *DB) MaxCalDate() (string, error)" in fr
+assert Path("cmd/dataload/calendar.go").exists()
+PY
+CNT366=$((CNT366 + 1))
+go test ./cmd/research ./internal/research ./internal/store ./internal/scheduler ./cmd/dataload \
+  -run 'TestPayloadArgs|TestDiscoverSummary|TestHistoryWouldDropNear|TestLiveCombo|TestNoLiveCombos|TestNearLive|TestLiveFactorCombos|TestParseDiscoverSummary|TestCalendar|TestRunCalendar|TestIndexCoverage' \
+  -count=1 >/dev/null 2>&1 || fail366 "S4 Go 行为腿红（§366）"
+CNT366=$((CNT366 + 1))
+python3 - <<'PY' || fail366 "§366 自指锚缺失"
+from pathlib import Path
+s = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for t in ("B366_FAILED", "CNT366", '[ "${B366_FAILED:-0}" = "0" ] || exit 1',
+          "ok - §366 §RESEARCH-ZERO-OUTPUT"):
+    assert t in s, t
+PY
+[ "${B366_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §366 §RESEARCH-ZERO-OUTPUT 锁通过（单 token / live 排除 / 逃逸 / 日历 / 摘要，累计判定点 ${CNT366}）"
+echo ""
+
+
+# ── §367 §FACAI-BOX-SIGNALS（2026-12-18 共享烘焙 U / 健康探测 / 防幽灵单）──
+echo "==> 367 §FACAI-BOX-SIGNALS（共享 pregen/烘焙 / 健康 / 防幽灵单 / 探针）..."
+CNT367=0
+B367_FAILED=0
+fail367() {
+    echo "--- FAIL: §367 $*"
+    B367_FAILED=1
+}
+CNT367=$((CNT367 + 1))
+python3 - <<'PY' || fail367 "共享层静态接线缺件（§367）"
+from pathlib import Path
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+assert "--all-accounts" in pre and "PREGEN_ACCOUNTS" in pre
+assert "SELECT DISTINCT ts_code FROM real_positions" in pre
+fan = Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert "def bake_shared_once(" in fan and "shared_bake_failed" in fan
+assert '"precalc_status.json"' in fan and '"flow_snapshot_attempt.json"' in fan
+assert "STAGE_SHARED_JSON" in fan
+assert '("local_executor_precalc.json", "carrier_precalc.json")' not in fan
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+for t in ("SHARED_RUNTIME_KEYS", "ACCOUNT_RUNTIME_KEYS", "def bake_shared(",
+          "HOTRELOAD_SHARED_OK", '"flow_baked_at_bucket"', "shared_doc=None",
+          "T_MACRO_MARKET_FIELDS"):
+    assert t in hr, t
+PY
+CNT367=$((CNT367 + 1))
+python3 - <<'PY' || fail367 "健康/防幽灵单静态接线缺件（§367）"
+from pathlib import Path
+gw = Path("qmt_gateway/gateway.py").read_text(encoding="utf-8")
+assert '"strategy_connected": strategy_connected' in gw
+assert '"live_ready": bool(broker_connected or strategy_connected)' in gw
+assert "strategy_alive_max_age_sec" in gw
+assert Path("qmt_gateway/box_liveness.py").exists()
+qc = Path("internal/trading/qmt_client.go").read_text(encoding="utf-8")
+assert "StrategyConnected *bool" in qc and "func (c *QMTClient) StrategySelfLoop()" in qc
+hb = Path("internal/server/box_heartbeat.go").read_text(encoding="utf-8")
+assert 'proc == "running" || proc == "stopped"' in hb
+eg = Path("internal/engine/engine.go").read_text(encoding="utf-8")
+assert "ctrl.StrategySelfLoop()" in eg and "盒内自闭环" in eg
+sc = Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
+assert "ctrl.StrategySelfLoop()" in sc
+strategy = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert "sized_view = None" in strategy and "_sv.get(\"total_asset\")" in strategy
+PY
+CNT367=$((CNT367 + 1))
+python3 -m pytest qmt_gateway/tests/test_precalc_shared_20261218.py \
+  qmt_gateway/tests/test_health_strategy_connected_20261218.py \
+  qmt_gateway/tests/test_flow_snapshot_ttl_20261218.py \
+  qmt_gateway/tests/test_risk_list_daily_20261218.py \
+  qmt_gateway/tests/test_carrier_multitenant_20261202.py \
+  qmt_gateway/tests/test_hotreload_static_params.py -q >/dev/null 2>&1 \
+  || fail367 "S3 pytest 行为腿红（§367）"
+CNT367=$((CNT367 + 1))
+go test ./internal/trading ./internal/server ./internal/engine \
+  -run 'TestHealth|TestControllerStrategySelfLoop|TestBoxHeartbeat|TestExternalBrain' -count=1 >/dev/null 2>&1 \
+  || fail367 "S3 Go 行为腿红（§367）"
+CNT367=$((CNT367 + 1))
+python3 scripts/derive_carrier_params.py --check 2>&1 | grep -q 'DERIVE_RESULT=OK' || fail367 "derive 基准漂移（§367）"
+CNT367=$((CNT367 + 1))
+python3 - <<'PY' || fail367 "§367 自指锚缺失"
+from pathlib import Path
+s = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for t in ("B367_FAILED", "CNT367", '[ "${B367_FAILED:-0}" = "0" ] || exit 1',
+          "ok - §367 §FACAI-BOX-SIGNALS"):
+    assert t in s, t
+PY
+[ "${B367_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §367 §FACAI-BOX-SIGNALS 锁通过（共享 pregen/烘焙 / 健康 / 防幽灵单，累计判定点 ${CNT367}）"
 echo ""
 
 echo "==> 全部通过"

@@ -109,6 +109,7 @@ from handler import ReportHandler, periodic_reconcile, is_active_trading_session
 from quote_feed import QuoteFeed  # noqa: E402
 # §FLOW-MONEY（2026-11-19）：决策机对东财全族不可达、盒子可达 ⇒ 由本机代取资金流。
 import flow_proxy  # noqa: E402
+import box_liveness  # noqa: E402
 
 # 模块级日志器
 log = logging.getLogger("qmt_gateway")
@@ -134,6 +135,8 @@ DEFAULT_CONFIG = {
     #   "版本旧"和"通道坏"是两种事实，折成一个读数就会把 owner 的处置方向（升版 vs 查链路）指错。
     #   取向来源：autoPlaceScaled 在 VWAP 缺失时跳过买入而不是按现价放行（fail-closed 优先于报警）。
     "expected_contract_fp": "",
+    # §FACAI-BOX-SIGNALS（2026-12-18）：策略日志新鲜阈值（秒），网关配置键，不走 carrier 静态旋钮链。
+    "strategy_alive_max_age_sec": 180,
     # 随包上报自身的版本串（装填/升版时写入）；只做观测透传，不在这台机器上判"新不新"。
     "gateway_version": "",
     # 远端机器只承担"信号接收 + 交易数据交互"（owner 裁决），行情一律由决策机的 feed 单例供给。
@@ -1622,14 +1625,33 @@ class Gateway:
         The three connection booleans and `xt_last_fail_at` are always present.
         """
         broker_connected = self.active_broker.is_connected()
+        # §FACAI-BOX-SIGNALS（2026-12-18）：烘焙时代健康读数——盒内策略进程存活且日志新鲜。
+        client_proc = box_liveness.client_process_state()
+        strat_file = (self.cfg.get("carrier_strategy_file")
+                      or self.cfg.get("uplink_strategy_file") or "")
+        snap = box_liveness.strategy_log_snapshot(strat_file)
+        if snap:
+            strat_age = max(0, int(time.time() - float(snap[1])))
+        else:
+            strat_age = -1
+        try:
+            alive_max = float(self.cfg.get("strategy_alive_max_age_sec", 180))
+        except (TypeError, ValueError):
+            alive_max = 180.0
+        strategy_connected = bool(
+            client_proc == "running" and strat_age >= 0 and strat_age <= alive_max)
         payload = {
             "ok": True,  # §N-01：仅进程存活语义（旧版被误读成"通道健康"）
             "ts": _now_cn(),
             "broker": self.active_key,
             "broker_connected": bool(broker_connected),
             "broker_mode": self.active_key,  # 与 Go 侧解析字段兼容的别名
-            # 通道就绪：当前接单通道真的连上了才算 ready；进程活着但通道断时这里必须为 false
-            "live_ready": bool(broker_connected),
+            # 烘焙时代：盒内策略活着即就绪；旧网关无该键时 Go 走旧 broker_connected 语义。
+            "strategy_connected": strategy_connected,
+            "strategy_log_age_sec": strat_age,
+            "client_proc": client_proc,
+            # 通道就绪：策略自闭环或当前接单通道连上才算 ready。
+            "live_ready": bool(broker_connected or strategy_connected),
             # 最近一次 xt 连接失败时刻（从未失败则为空串）；看门狗与 /readyz 用它回答"几点断的"
             "xt_last_fail_at": self._xt_last_fail_at,
         }

@@ -449,12 +449,13 @@ class HotReloadFlowSnapshotTest(unittest.TestCase):
             again, moved = self.mod.bake_flow_snapshot()
             self.assertFalse(moved)
             self.assertEqual(again, snap)
-            # 把节流时间拨回去：数据没动 ⇒ digest 相同 ⇒ changed=False（不重启客户端）
+            # §FACAI-BOX-SIGNALS B（2026-12-18）：节流到期后读数未变也刷新 baked_at 并发布。
             import json as _json
             with open(self.mod.FLOW_SNAP_ATTEMPT, "w", encoding="utf-8") as fh:
                 _json.dump({"at": 0, "day": compact}, fh)
-            _same, moved = self.mod.bake_flow_snapshot()
-            self.assertFalse(moved, "数据没变却报 changed ⇒ 每半小时重启一次客户端")
+            same, moved = self.mod.bake_flow_snapshot()
+            self.assertTrue(moved, "due 到期必须刷新 baked_at 并发布（owner 16:55 定）")
+            self.assertGreaterEqual(same["baked_at"], snap["baked_at"])
             # 真的动了 ⇒ changed=True
             conn = sqlite3.connect(db)
             conn.execute("UPDATE flow_factor_daily SET flow_market_delta=0.9")

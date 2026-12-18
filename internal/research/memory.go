@@ -200,6 +200,21 @@ func DedupVerdict(combo []string, batch [][]string, threshold float64, crossBatc
 	return false, ""
 }
 
+// historyWouldDropNear 判断组合在 §S2 legacy 口径下是否会因"跨批次近似重复"被丢弃。
+// crossBatchExact=true 或 threshold<=0 或 live/combo 为空时恒 false（与 DedupVerdict 同口径）。
+// English: whether §S2 legacy cross-batch near-dup would drop this combo.
+func historyWouldDropNear(combo []string, live [][]string, threshold float64, crossBatchExact bool) bool {
+	if crossBatchExact || threshold <= 0 || len(live) == 0 || len(combo) == 0 {
+		return false
+	}
+	for _, prev := range live {
+		if jaccardOf(combo, prev) >= threshold {
+			return true
+		}
+	}
+	return false
+}
+
 // protectNewCutoff 计算 `--protect-new N` 的"历史"截止日：N<=0 返回空串（等于关闭保护位）。
 // 语义：以 N 个自然日前的日期为界，界后被历史候选使用过的因子不算"新"。返回 YYYYMMDD 形态，
 // 与 research_candidates.created_at（"2006-01-02 15:04:05"）比较时由 SQL 侧做前缀比较。
