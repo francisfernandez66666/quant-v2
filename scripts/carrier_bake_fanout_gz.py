@@ -66,6 +66,10 @@ STAGE_SHARED_JSON = frozenset((
     "local_executor_params.base.json", "local_executor_precalc.json",
     "local_executor_buckets.json", "local_executor_sector_map.json",
     "carrier_shared.json", "carrier_shared_meta.json",
+    # 快照重建模板：rebuild_snapshots() 在账号 staging 里读取这两份再按本账号重写
+    # （白名单/规则/owner_user_id 都按账号覆写），缺了它们每轮 fanout 都会
+    # FileNotFoundError（反向白名单漏项的现网形态；两份都是共享模板不是账号状态）。
+    "strategy_switches_snapshot.json", "live_rules_snapshot.json",
 ))
 
 

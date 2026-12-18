@@ -76,6 +76,9 @@ class PrecalcSharedTest(unittest.TestCase):
             fh.write('{"day":"20261218","precalc":{"600000.SH":{"x":1}}}')
         with open(os.path.join(qg, "local_executor_params.base.json"), "w") as fh:
             fh.write("{}")
+        for snap in ("strategy_switches_snapshot.json", "live_rules_snapshot.json"):
+            with open(os.path.join(qg, snap), "w") as fh:
+                fh.write('{"stub": 1}')
         self.fan.MAIN_BUILD_DIR = main
         self.fan.DATA_DIR = d
         self.fan.WORK_ROOT = os.path.join(d, "carrier_work")
@@ -88,6 +91,9 @@ class PrecalcSharedTest(unittest.TestCase):
             staged = os.path.join(work, "qmt_gateway", "local_executor_precalc.json")
             self.assertEqual(open(staged, "rb").read(),
                              open(os.path.join(qg, "local_executor_precalc.json"), "rb").read())
+            # 快照重建模板必须在 staging 里：rebuild_snapshots() 会读它们（漏拷 ⇒ FileNotFoundError）
+            for snap in ("strategy_switches_snapshot.json", "live_rules_snapshot.json"):
+                self.assertTrue(os.path.exists(os.path.join(work, "qmt_gateway", snap)), snap)
         # persist 不再写 accounts/<uid>/carrier_precalc.json
         acct = os.path.join(d, "accounts", "u_a")
         with open(os.path.join(acct, "carrier_precalc.json"), "w") as fh:

@@ -43058,6 +43058,7 @@ fan = Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
 assert "def bake_shared_once(" in fan and "shared_bake_failed" in fan
 assert '"precalc_status.json"' in fan and '"flow_snapshot_attempt.json"' in fan
 assert "STAGE_SHARED_JSON" in fan
+assert '"strategy_switches_snapshot.json"' in fan and '"live_rules_snapshot.json"' in fan
 assert '("local_executor_precalc.json", "carrier_precalc.json")' not in fan
 hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 for t in ("SHARED_RUNTIME_KEYS", "ACCOUNT_RUNTIME_KEYS", "def bake_shared(",
