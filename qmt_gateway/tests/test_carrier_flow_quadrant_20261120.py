@@ -26,7 +26,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "qmt_gateway"))
@@ -416,7 +416,7 @@ class HotReloadFlowSnapshotTest(unittest.TestCase):
                   encoding="utf-8") as fh:
             json.dump({"params": {}}, fh)
         db = os.path.join(d, "trading.db")
-        now = datetime.now().astimezone()
+        now = datetime.now(timezone(timedelta(hours=8)))
         compact, dashed = now.strftime("%Y%m%d"), now.strftime("%Y-%m-%d")
         conn = sqlite3.connect(db)
         conn.execute("CREATE TABLE flow_factor_daily (trade_date TEXT, market_flow_pct REAL,"
@@ -428,17 +428,23 @@ class HotReloadFlowSnapshotTest(unittest.TestCase):
         conn.execute("INSERT INTO market_risk_daily VALUES (?,?,?)", (compact, "bear", 0.35))
         conn.commit()
         conn.close()
-        keep = (self.mod.BUILD_DIR, self.mod.HOTRELOAD_DB, self.mod.FLOW_SNAP_ATTEMPT)
+        shared_doc_path = os.path.join(d, "carrier_shared.json")
+        with open(shared_doc_path, "w", encoding="utf-8") as fh:
+            json.dump({"shared_day": compact, "params": {"flow_snapshot": {}}}, fh)
+        keep = (self.mod.BUILD_DIR, self.mod.HOTRELOAD_DB, self.mod.FLOW_SNAP_ATTEMPT,
+                self.mod.SHARED_DOC_PATH)
         self.mod.BUILD_DIR = d
         self.mod.HOTRELOAD_DB = db
         self.mod.FLOW_SNAP_ATTEMPT = os.path.join(d, "attempt.json")
+        self.mod.SHARED_DOC_PATH = shared_doc_path
         try:
             params_path = os.path.join(d, "qmt_gateway", "local_executor_params.json")
 
             def _land(snapshot):
-                """模拟主流程把快照写进参数文件（bake 只负责算与比，不负责落盘）。"""
-                with open(params_path, "w", encoding="utf-8") as fh:
-                    json.dump({"params": {"flow_snapshot": snapshot}}, fh)
+                """模拟共享层把快照写进 carrier_shared.json（bake 只负责算与比）。"""
+                with open(shared_doc_path, "w", encoding="utf-8") as fh:
+                    json.dump({"shared_day": compact,
+                               "params": {"flow_snapshot": snapshot}}, fh)
 
             snap, changed = self.mod.bake_flow_snapshot()
             self.assertTrue(changed, "第一次烘入必须算变化（否则盒子永远拿不到快照）")
@@ -467,7 +473,8 @@ class HotReloadFlowSnapshotTest(unittest.TestCase):
             self.assertTrue(moved, "delta 实质变化没被识别 = 盒子永远停在旧读数")
             self.assertAlmostEqual(moved_snap["market_delta"], 0.9)
         finally:
-            (self.mod.BUILD_DIR, self.mod.HOTRELOAD_DB, self.mod.FLOW_SNAP_ATTEMPT) = keep
+            (self.mod.BUILD_DIR, self.mod.HOTRELOAD_DB, self.mod.FLOW_SNAP_ATTEMPT,
+             self.mod.SHARED_DOC_PATH) = keep
 
 
 class _CounterRow(object):

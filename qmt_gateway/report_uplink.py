@@ -562,8 +562,13 @@ class ReportUplink:
     def _save_sell_obs_cursor(self):
         """原子写 cursor；只在事件 sent/dead/seen 后调用，retry 不推进。"""
         tmp = self.sell_obs_cursor_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(self.sell_obs_cursor, fh, ensure_ascii=True, indent=1, sort_keys=True)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, self.sell_obs_cursor_path)
 
     def _build_sell_obs_snapshot_events(self):
@@ -601,7 +606,7 @@ class ReportUplink:
             self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
                                      "offset": target, "updated_at": self._now_fn()}
             return []
-        line = text[marker:].rstrip("\r\n")
+        line = text[marker:].split("\n", 1)[0].rstrip("\r")
         tokens = line.split(" ")
         day = ""
         at = ""

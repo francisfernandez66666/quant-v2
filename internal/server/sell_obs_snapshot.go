@@ -34,7 +34,7 @@ var sellObsSnapshotLocks sync.Map
 const sellObsSnapshotMaxBytes = 8192
 
 // saveSellObsSnapshot 校验并原子落盘。返回 (saved, reason, err)：
-// reason=invalid 对应 400；stale_day/stale_at 对应 200 discarded；err 对应 500。
+// reason=invalid 与 stale_day/stale_at 均返回 200 discarded（与 qmt.go 实现一致）；err 对应 500。
 func saveSellObsSnapshot(cacheDir, uid string, ev qmtReportEvent, now time.Time) (bool, string, error) {
 	day := strings.TrimSpace(ev.Day)
 	snap := ev.Snapshot

@@ -368,6 +368,25 @@ func (e *Engine) runFundsTickGuarded() {
 	e.publishTFundsHeartbeat(e.liveOwner())
 }
 
+// tRegimeFundsFields 返回写进资金帧的市场状态与年龄秒（T 行情门读数，与 t_gate_open 同源）。
+//
+// 缺状态或未写过时刻（零值）时返回空串/0，配合 JSON omitempty 就是"缺键"而不是假 0；
+// 年龄钳到非负，避免注入时钟或时钟回拨把未来时刻算成负数。
+func (e *Engine) tRegimeFundsFields(now time.Time) (string, float64) {
+	if e == nil {
+		return "", 0
+	}
+	state, at, _, _ := e.tRegimeNow()
+	if state == "" || at.IsZero() {
+		return "", 0
+	}
+	age := now.Sub(at).Seconds()
+	if age < 0 {
+		age = 0
+	}
+	return state, age
+}
+
 // publishSignalFunds 发布当日资金帧的**信号仓侧**。
 //
 // 谁在写：打分循环（每轮调用，去重 10s）。为什么不是 T 循环：信号仓的定权与做 T 开不开无关——
@@ -496,6 +515,8 @@ func (e *Engine) publishSignalFunds(uid string, quotes map[string]*data.StockInf
 		f.MissingKeyDims = append([]string(nil), ctx.MissingDims...)
 		f.IndexSource = ctx.IndexSource
 		f.IndexStale = ctx.IndexStale
+		// §T-REGIME (2026-12-19): market state + age for the carrier's t_macro bake.
+		f.MarketState, f.MarketStateAgeSec = e.tRegimeFundsFields(now)
 		f.PendingBuyAmount = pendAmt
 		f.PendingBuyN = pendN
 		f.PendingBuyNote = pendNote

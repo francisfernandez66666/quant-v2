@@ -285,6 +285,7 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         build = tempfile.mkdtemp()
         os.makedirs(os.path.join(build, "qmt_gateway"))
         self.mod.BUILD_DIR = build
+        self.mod.MAIN_BUILD_DIR = build
         self.mod.CARRIER_DIR = tempfile.mkdtemp()
         # §POSITION-LAYER A1-7：产物按账号命名空间 CARRIER_DIR/<uid>/ 落盘，
         # 夹具必须写进同一个目录（清单里的 artifact_url 也指向那里）。
@@ -292,7 +293,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         os.makedirs(self.mod.PUB_DIR, exist_ok=True)
         self.mod.STATE = os.path.join(self.dir, "hotreload.sha")
         self.mod.BUY_STATE_PATH = os.path.join(build, "qmt_gateway", "buy_signals_state.json")
-        today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+        today = datetime.datetime.now(
+            datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
         req = {"request_id": "r1", "day": today, "kind": "no_new", "until": "23:59",
                "reason": "pm1300_index_drop"}
         self.mod._atomic_json(self.mod.SIDE_POLICY_REQ, req)
@@ -315,6 +317,20 @@ class HotReloadSidePolicyTest(unittest.TestCase):
         # 中文说明：候选状态含 latch，旧发布载荷未必含同一 latch。
         merged = self.mod.merge_side_policy(snap, snap, req, datetime.datetime.now().astimezone())
         merged["enabled"] = True
+        # §FACAI-BOX-SIGNALS S3：_main_impl 只消费当日共享产物 carrier_shared.json；
+        # 夹具写一份与 sha 载荷逐字段对齐的共享 doc（否则 load_shared_doc 直接 die）。
+        self.mod._atomic_json(
+            os.path.join(build, "qmt_gateway", "carrier_shared.json"),
+            {"shared_day": today, "shared_hash": "test",
+             "precalc_meta": {}, "sector_map_meta": {},
+             "params": {"precalc": {}, "sector_map": {},
+                        "sector_state": {}, "sector_state_map": {},
+                        "sector_state_day": today,
+                        "flow_snapshot": {},
+                        "side_policy": merged,
+                        "risk_list_dynamic": [],
+                        "risk_list_dynamic_day": today,
+                        "t_macro_market": {}}})
         import hashlib
         payload = {"wl": ["dragon"], "rules": [],
                    "effective_hash": self.mod.carrier_effective_hash_from(
@@ -459,6 +475,7 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                     self.mod._main_impl()
         self.assertFalse(run.called)
 
+    # 中文：常规班次 pregen 节流与 sector 30 分钟窗口保持旧口径不变。
     def test_regular_pregen_throttle_and_sector_30min_unchanged(self):
         self._early_fixture(latch=False)
         os.makedirs(os.path.join(self.mod.BUILD_DIR, "scripts"))
@@ -470,6 +487,9 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                     self.mod._main_impl()
         self.assertEqual([c.args[0][1] for c in run.call_args_list],
                          ["scripts/pregen_carrier_factors_gz.py", "scripts/pregen_sector_map_gz.py"])
+        self.assertEqual(run.call_args_list[0].args[0],
+                         ["python3", "scripts/pregen_carrier_factors_gz.py", "--all-accounts"])
+        self.assertEqual(run.call_args_list[0].kwargs["cwd"], self.mod.MAIN_BUILD_DIR)
         self.assertEqual(run.call_args_list[1].kwargs["timeout"], 600)
 
     def test_urgent_units_exist(self):

@@ -30,3 +30,26 @@ func TestDiscoverSummaryLineFormat(t *testing.T) {
 		t.Fatalf("reason mismatch: %v %v", err, m)
 	}
 }
+
+// 中文：parseComboRows fail-open —— 坏 JSON / 空组合跳过，合法非空组合保留，不 panic。
+func TestParseComboRowsFailOpen(t *testing.T) {
+	rows := []string{
+		`["a","b"]`,
+		`not-json`,
+		`[]`,
+		`["c"]`,
+		``,
+		`{"not":"array"}`,
+		`["a","b"]`,
+	}
+	got := parseComboRows(rows)
+	if len(got) != 3 {
+		t.Fatalf("want 3 valid combos, got %d: %v", len(got), got)
+	}
+	if len(got[0]) != 2 || got[0][0] != "a" || len(got[1]) != 1 || got[1][0] != "c" {
+		t.Fatalf("unexpected parse result: %v", got)
+	}
+	if empty := parseComboRows(nil); len(empty) != 0 {
+		t.Fatalf("nil rows should yield empty slice, got %v", empty)
+	}
+}

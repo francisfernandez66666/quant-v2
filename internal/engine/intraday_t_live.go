@@ -459,6 +459,8 @@ func (r *tLiveRound) publishTFunds() {
 		f.DoneRounds = done
 		f.PnlNet = pnlNet
 		f.PnlGross = pnlGross
+		// §T-REGIME (2026-12-19): market state + age for the carrier's t_macro bake.
+		f.MarketState, f.MarketStateAgeSec = r.e.tRegimeFundsFields(r.now)
 	})
 }
 

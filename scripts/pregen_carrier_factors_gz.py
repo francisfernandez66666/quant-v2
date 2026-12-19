@@ -63,6 +63,10 @@ LIVE_DB = os.environ.get("PREGEN_LIVE_DB", os.path.join(os.path.dirname(LOCAL_DB
 # live.db 是多用户库（孤儿/只读账号也有持仓行），全量并集会把别人的持仓烘进 owner 的
 # 载体投递里。默认取 owner 物理机账号，PREGEN_OWNER_UID 可覆盖（换宿主时别忘改）。
 OWNER_UID = os.environ.get("PREGEN_OWNER_UID", "u_1785377969825355000")
+# §FACAI-BOX-SIGNALS A（2026-12-19）：默认账号运行态种子同步目标（复用 OWNER_UID，
+# 不新增账号字面量）。pregen 盘前把当日 symbols/池/桶种子同步到该账号快照，
+# 保留旧运行态键，避免 fanout 读回陈旧种子。
+DEFAULT_ACCOUNT_UID = OWNER_UID
 LOCAL_VOL_MULT = float(os.environ.get("PREGEN_LOCAL_VOL_MULT", "100"))
 FLOW_DIR = os.environ.get("PREGEN_FLOW_DIR", "/var/lib/quant-trading-v2/moneyflow_history")
 BAKE_SERIES_N = int(os.environ.get("PREGEN_SERIES_N", "20"))
@@ -1305,13 +1309,56 @@ def _write_status(day, symbols_n, ok, fail_n, consec_fail, recovered,
     return status, coverage
 
 
-def _apply_cli(argv):
-    """§POSITION-LAYER A2-3（§286 ②）：每账号的 staging 树。
+def _sync_default_account_runtime(main_params, symbols):
+    """§FACAI-BOX-SIGNALS A：把 pregen 当日种子同步到默认账号运行态快照。
 
-    `carrier_bake_fanout_gz.py` 为每个账号建一棵 staging 树，precalc 必须落在**该账号
-    自己那棵树**里（`--build-dir`），持仓并集也必须按该账号（`--owner-uid`）——
-    否则朋友的预计算里会混进运营账号的持仓，而运营账号的持仓不该出现在别人家里。
-    不改环境变量语义：`CARRIER_BUILD_DIR` / `PREGEN_OWNER_UID` 仍是被覆盖的兜底。
+    目标 accounts/<DEFAULT_ACCOUNT_UID>/carrier_params_runtime.json：保留旧运行态键，
+    覆盖当日 seeds（symbols / hot_pool / industry_map / concept_map / precalc，后者仅当
+    主仓 params 带该键时）。原子写（tmp+replace），失败只留读数不拖垮 pregen。
+    """
+    uid = DEFAULT_ACCOUNT_UID
+    acct_path = os.path.join(DATA_DIR, "accounts", uid,
+                             "carrier_params_runtime.json")
+    try:
+        doc = {}
+        if os.path.exists(acct_path):
+            with open(acct_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                doc = loaded
+        params = doc.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        updated = ["symbols"]
+        params["symbols"] = list(symbols or [])
+        for key in ("hot_pool", "industry_map", "concept_map", "precalc"):
+            if isinstance(main_params, dict) and key in main_params \
+                    and main_params.get(key) is not None:
+                params[key] = main_params[key]
+                updated.append(key)
+        doc["params"] = params
+        os.makedirs(os.path.dirname(acct_path), exist_ok=True)
+        tmp = acct_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=True, indent=2)
+        os.replace(tmp, acct_path)
+        print("PREGEN_SYNC_ACCOUNT_RUNTIME uid=%s keys=%s symbols=%d path=%s" % (
+            uid, ",".join(updated), len(params["symbols"]), acct_path))
+        return True
+    except Exception as exc:  # noqa: BLE001 - 同步失败留痕，不拖垮主流程
+        print("PREGEN_SYNC_ACCOUNT_RUNTIME_FAIL uid=%s err=%s" % (
+            uid, type(exc).__name__))
+        return False
+
+
+def _apply_cli(argv):
+    """§FACAI-BOX-SIGNALS（2026-12-19）：共享 pregen 为主（默认 --all-accounts）。
+
+    共享 pregen 只在主仓构建目录跑一次：`symbols` = 全合格账号运行态并集（码序 +
+    MAX_CODES），持仓并集不截断；产出唯一 local_executor_precalc.json /
+    precalc_status.json，并把当日种子同步到默认账号 carrier_params_runtime.json。
+    `--build-dir` / `--owner-uid` / `--single-account` 仅保留作手工排障的兼容出口，
+    fanout 正常路径不得再按账号重跑单账号 pregen。
     """
     global BUILD_DIR, PARAMS_PATH, OUT_PATH, OWNER_UID, ALL_ACCOUNTS
     ap = argparse.ArgumentParser()
@@ -1567,6 +1614,8 @@ def main():
     status, coverage = _write_status(day, len(symbols), ok, len(failed), consec_fail, recovered,
                                      holdings=len(held_codes),
                                      not_in_symbols=len(not_in_symbols))
+    if ALL_ACCOUNTS:
+        _sync_default_account_runtime(params, symbols)
     if consec_fail >= 2:
         _notify("Quant预计算连续失败x%d" % consec_fail,
                 "day=%s ok=%d fail=%d coverage=%d%% 上游恢复前盒内相关战法维持保守弃权"

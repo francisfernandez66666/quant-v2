@@ -43,6 +43,7 @@ if _HERE_DIR not in sys.path:
 from carrier_box_key import box_allocated as box_key_allocated
 
 BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
+MAIN_BUILD_DIR = os.environ.get("CARRIER_MAIN_BUILD_DIR", "/opt/quant/carrier_build")
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
 DEFAULT_ACCOUNT_UID = "u_1785377969825355000"
 
@@ -282,7 +283,7 @@ _IN_SHARED_BAKE = False
 # 0.05 的量化步长≈净流入/成交额 0.15 个百分点，低于它的抖动不值得重启一次客户端。
 FLOW_SNAP_MIN_INTERVAL_SEC = float(os.environ.get("FLOW_SNAP_MIN_INTERVAL_SEC", "1800"))
 FLOW_SNAP_TOL = float(os.environ.get("FLOW_SNAP_TOL", "0.05"))
-FLOW_SNAP_ATTEMPT = os.path.join(BUILD_DIR, "qmt_gateway", "flow_snapshot_attempt.json")
+FLOW_SNAP_ATTEMPT = os.path.join(SHARED_DIR, "flow_snapshot_attempt.json")
 # 顶层（不在 params 内）的运行态键：版本号必须单调，不能被 base 里的旧值盖回去。
 RUNTIME_DOC_KEYS = frozenset(("strategy_version",))
 
@@ -1660,6 +1661,7 @@ def load_precalc():
         return {"day": "", "count": 0}, None
     today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
     if doc.get("day") != today:
+        print("HOTRELOAD_PRECALC_STALE day=%s want=%s" % (doc.get("day") or "-", today))
         return {"day": str(doc.get("day") or ""), "count": 0}, None
     precalc = doc.get("precalc") or {}
     return {"day": doc.get("day"), "count": len(precalc)}, precalc
@@ -2961,18 +2963,24 @@ def bake_t_macro():
             except (TypeError, ValueError):
                 pass
         if not out.get("market_state"):
-            # 回落：从上一份烘参的 flow_snapshot 取（bake_flow_snapshot 已每 30 分钟算好）。
-            # 这是刻意的顺序解耦：t_macro 在 flow_snapshot 之前烘，不能依赖本轮结果。
+            # 回落：共享层上一份 flow_snapshot（carrier_shared.json，不读账号 staging 运行态）。
+            # 回落值必须带 3600s 上限：超限不写 age 并留痕（避免把过期状态读成新鲜）。
             try:
-                with open(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"),
-                          encoding="utf-8") as fh:
-                    snap = ((json.load(fh) or {}).get("params") or {}).get("flow_snapshot") or {}
-                state = snap.get("market_state")
-                if state:
-                    out["market_state"] = state
-                    baked_at = float(snap.get("baked_at") or 0.0)
-                    if baked_at > 0:
-                        out["market_state_age_sec"] = max(0.0, __import__('time').time() - baked_at)
+                shared_doc = _read_json(SHARED_DOC_PATH, {}) or {}
+                snap = {}
+                if str(shared_doc.get("shared_day") or "") == _shared_day():
+                    snap = ((shared_doc.get("params") or {}).get("flow_snapshot") or {})
+                if isinstance(snap, dict) and str(snap.get("day") or _shared_day()) == _shared_day():
+                    state = snap.get("market_state")
+                    if state:
+                        out["market_state"] = state
+                        baked_at = float(snap.get("baked_at") or 0.0)
+                        if baked_at > 0:
+                            age = max(0.0, time.time() - baked_at)
+                            if age <= 3600.0:
+                                out["market_state_age_sec"] = age
+                            else:
+                                print("HOTRELOAD_T_MACRO_FALLBACK_STALE age=%.0f>3600" % age)
             except (OSError, ValueError, TypeError):
                 pass
     except Exception as exc:  # noqa: BLE001 — 账本缺失 → 空表，沙箱停开 T
@@ -3101,24 +3109,16 @@ def bake_flow_snapshot(current=None):
     moved). `changed` drives manifest.intraday_priority.
     """
     now = time.time()
-    day_compact = datetime.datetime.now().astimezone().strftime("%Y%m%d")
-    if current is None and not _IN_SHARED_BAKE:
-        # §FACAI-BOX-SIGNALS：账号烘焙直接用共享层本轮刷新的 flow_snapshot，
-        # 不再各自按账号时钟重算（两盒 baked_at 相同）。
-        local_shared = _read_json(
-            os.path.join(BUILD_DIR, "qmt_gateway", SHARED_DOC_NAME), None)
-        if isinstance(local_shared, dict) and \
-                str(local_shared.get("shared_day") or "") == day_compact:
-            shared_flow = ((local_shared.get("params") or {}).get("flow_snapshot"))
-            if isinstance(shared_flow, dict):
-                return shared_flow, False
+    day_compact = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
     if current is None:
-        try:
-            with open(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"),
-                      encoding="utf-8") as fh:
-                current = ((json.load(fh) or {}).get("params") or {}).get("flow_snapshot")
-        except (OSError, ValueError):
-            current = None
+        # §FACAI-BOX-SIGNALS：共享层「上一份」一律读 carrier_shared.json；
+        # 绝不读账号 staging params，也不读主仓冻结 runtime。
+        shared_doc = _read_json(SHARED_DOC_PATH, {}) or {}
+        if isinstance(shared_doc, dict) and \
+                str(shared_doc.get("shared_day") or "") == day_compact:
+            shared_flow = ((shared_doc.get("params") or {}).get("flow_snapshot"))
+            if isinstance(shared_flow, dict):
+                current = shared_flow
     state = _flow_snap_read_json(FLOW_SNAP_ATTEMPT, {})
     last_attempt = float(state.get("at") or 0.0)
     due = (not isinstance(current, dict)
@@ -3171,6 +3171,28 @@ def bake_flow_snapshot(current=None):
 def _shared_day():
     return datetime.datetime.now(
         datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
+
+
+def load_shared_doc():
+    """§FACAI-BOX-SIGNALS S3：账号消费侧只读当日共享产物；缺失/跨日/畸形直接 die。"""
+    day = _shared_day()
+    path = os.path.join(BUILD_DIR, "qmt_gateway", SHARED_DOC_NAME)
+    doc = _read_json(path, None)
+    if not isinstance(doc, dict):
+        die("shared_doc_missing:path=%s" % path)
+    if str(doc.get("shared_day") or "") != day:
+        print("HOTRELOAD_SHARED_STALE day=%s want=%s" % (
+            doc.get("shared_day") or "-", day))
+        die("shared_doc_stale:day=%s" % (doc.get("shared_day") or "-"))
+    params = doc.get("params")
+    if not isinstance(params, dict):
+        die("shared_doc_malformed")
+    for key in ("precalc", "sector_map", "sector_state", "sector_state_map",
+                "flow_snapshot", "side_policy", "risk_list_dynamic",
+                "risk_list_dynamic_day", "t_macro_market"):
+        if key not in params:
+            die("shared_doc_field_missing:%s" % key)
+    return doc
 
 
 def _shared_risk_list(day, prev_doc):
@@ -3230,51 +3252,63 @@ def _shared_risk_list(day, prev_doc):
     return merged, day_iso, True
 
 
-def _shared_t_macro_market(day):
-    """Market fields from the shared authoritative funds snapshot (default acct first)."""
-    acct_root = os.path.join(DATA_DIR, "accounts")
+def _shared_t_macro_market(day, flow_snapshot=None):
+    """Market fields from DEFAULT account's funds snapshot (single authoritative source).
+
+    asof comes from funds.t_at or funds.at; when market_state is missing, fall back
+    to the shared flow_snapshot but only carry an age <= 3600s (stale -> omit age
+    and trace; never fabricate freshness).
+    """
+    default_uid = DEFAULT_ACCOUNT_UID
+    path = os.path.join(DATA_DIR, "accounts", default_uid, "t_rounds_live.json")
+    out = {}
     try:
-        uids = os.listdir(acct_root)
-    except OSError:
-        uids = []
-    default_uid = "u_1785377969825355000"
-    ordered = ([default_uid] if default_uid in uids else []) + sorted(
-        u for u in uids if u != default_uid)
-    now = datetime.datetime.now(datetime.timezone.utc)
-    for uid in ordered:
-        path = os.path.join(acct_root, uid, "t_rounds_live.json")
-        try:
-            with open(path, encoding="utf-8") as fh:
-                doc = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        funds = (doc or {}).get("funds") or {}
-        if not isinstance(funds, dict) or not funds:
-            continue
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        doc = None
+    funds = (doc or {}).get("funds") or {}
+    if isinstance(doc, dict) and isinstance(funds, dict) and funds:
         dkey = str(doc.get("day") or funds.get("day") or "").replace("-", "")
-        if dkey and dkey != day:
-            continue
-        out = {}
-        for k in ("market_scale", "index_change_pct", "index_source",
-                  "market_state", "market_state_age_sec", "asof"):
-            if funds.get(k) is not None:
-                out[k] = funds[k]
-        try:
-            asof = datetime.datetime.fromisoformat(str(out.get("asof") or ""))
-            if asof.tzinfo is None:
-                asof = asof.replace(tzinfo=datetime.timezone.utc)
-            out["asof_age_sec"] = max(0.0, (now - asof).total_seconds())
-        except (TypeError, ValueError):
-            pass
-        if out:
-            return out
-    return {}
+        if not dkey or dkey == day:
+            for k in ("market_scale", "index_change_pct", "index_source",
+                      "market_state", "market_state_age_sec"):
+                v = funds.get(k)
+                if v is not None and not (isinstance(v, str) and not v):
+                    out[k] = v
+            asof_raw = funds.get("t_at") or funds.get("at") or ""
+            if asof_raw:
+                out["asof"] = str(asof_raw)
+                try:
+                    asof = datetime.datetime.fromisoformat(str(asof_raw))
+                    if asof.tzinfo is None:
+                        asof = asof.replace(tzinfo=datetime.timezone.utc)
+                    now = datetime.datetime.now(datetime.timezone.utc)
+                    out["asof_age_sec"] = max(0.0, (now - asof).total_seconds())
+                except (TypeError, ValueError):
+                    pass
+    if not out.get("market_state") and isinstance(flow_snapshot, dict):
+        state = flow_snapshot.get("market_state")
+        if state and str(flow_snapshot.get("day") or day) == day:
+            out["market_state"] = state
+            try:
+                baked_at = float(flow_snapshot.get("baked_at") or 0.0)
+            except (TypeError, ValueError):
+                baked_at = 0.0
+            if baked_at > 0:
+                age = max(0.0, time.time() - baked_at)
+                if age <= 3600.0:
+                    out["market_state_age_sec"] = age
+                else:
+                    print("HOTRELOAD_SHARED_TMACRO_FALLBACK_STALE age=%.0f>3600" % age)
+    return out
 
 
 def bake_shared(now=None):
     """§FACAI-BOX-SIGNALS U：每轮 fanout 开头烘一次共享层 -> carrier_shared.json。
 
-    锁 carrier_hot_reload_shared.lock 单飞；失败非零退出（fanout 整轮 fail-fast）。
+    锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → side；
+    任一共享段失败/跨日直接 die（非零退出、fanout 整轮 fail-fast），只有全段成功才原子落盘。
     """
     global _IN_SHARED_BAKE
     try:
@@ -3282,6 +3316,7 @@ def bake_shared(now=None):
     except ImportError:
         fcntl = None
     os.makedirs(SHARED_DIR, exist_ok=True)
+    os.makedirs(BUILD_DIR, exist_ok=True)
     lock_fh = open(SHARED_LOCK_PATH, "w", encoding="utf-8")
     if fcntl is not None:
         try:
@@ -3295,29 +3330,44 @@ def bake_shared(now=None):
         prev_doc = _read_json(SHARED_DOC_PATH, {}) or {}
         prev_params = prev_doc.get("params") or {}
         params = {}
+
+        # 1) 共享 precalc（当日新鲜、非空）
         try:
             precalc_meta, precalc_map = load_precalc()
-        except Exception:  # noqa: BLE001
-            precalc_meta, precalc_map = {"day": "", "count": 0}, None
-        if precalc_map is not None and str(precalc_meta.get("day") or "") == day:
-            params["precalc"] = precalc_map
+        except Exception as exc:  # noqa: BLE001
+            die("shared_precalc_failed:%s" % type(exc).__name__)
+        if (not isinstance(precalc_map, dict) or not precalc_map
+                or str((precalc_meta or {}).get("day") or "") != day):
+            die("shared_precalc_stale:day=%s" % ((precalc_meta or {}).get("day") or "-"))
+        params["precalc"] = precalc_map
+        precalc_meta = {"day": day, "count": len(precalc_map)}
+
+        # 2) 共享板块映射（当日新鲜、非空）
         try:
             smap_meta, smap = load_sector_map()
-        except Exception:  # noqa: BLE001
-            smap_meta, smap = {"day": "", "count": 0}, None
-        if smap:
-            params["sector_map"] = smap
+        except Exception as exc:  # noqa: BLE001
+            die("shared_sector_map_failed:%s" % type(exc).__name__)
+        if (not isinstance(smap, dict) or not smap
+                or str((smap_meta or {}).get("day") or "") != day):
+            die("shared_sector_map_stale:day=%s" % ((smap_meta or {}).get("day") or "-"))
+        params["sector_map"] = smap
+        smap_meta = {"day": day, "count": len(smap)}
+
+        # 3) 共享板块象限（无状态或跨日 fail-fast）
         try:
             sday, trend = bake_sector_trend()
-            states = {name: str((item or {}).get("state") or "")
-                      for name, item in (trend or {}).items()
-                      if str((item or {}).get("state") or "")}
-            if states:
-                params["sector_state"] = states
-                params["sector_state_map"] = smap or {}
-                params["sector_state_day"] = sday or day
         except Exception as exc:  # noqa: BLE001
-            print("HOTRELOAD_SHARED_SECTOR_FAIL %s" % type(exc).__name__)
+            die("shared_sector_failed:%s" % type(exc).__name__)
+        states = {name: str((item or {}).get("state") or "")
+                  for name, item in (trend or {}).items()
+                  if str((item or {}).get("state") or "")}
+        if not states or str(sday or "") != day:
+            die("shared_sector_stale:day=%s" % (sday or "-"))
+        params["sector_state"] = states
+        params["sector_state_map"] = smap
+        params["sector_state_day"] = sday
+
+        # 4) 共享桶表（缺新表时沿用共享上一份）
         buckets_path = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_buckets.json")
         buckets = _read_json(buckets_path, {}) or {}
         pub = buckets.get("params") if isinstance(buckets.get("params"), dict) else buckets
@@ -3326,39 +3376,63 @@ def bake_shared(now=None):
                 params[key] = pub[key]
             elif isinstance(prev_params.get(key), dict) and prev_params.get(key):
                 params[key] = prev_params[key]
+
+        # 5) flow 快照（共享层上一份来自 carrier_shared.json；cross-day/no-readings die）
         try:
             flow_snapshot, _flow_changed = bake_flow_snapshot(
                 current=prev_params.get("flow_snapshot"))
-            params["flow_snapshot"] = flow_snapshot
         except Exception as exc:  # noqa: BLE001
-            print("HOTRELOAD_SHARED_FLOW_FAIL %s" % type(exc).__name__)
-        risk_list, risk_day, _rc = _shared_risk_list(day, prev_doc)
+            die("shared_flow_failed:%s" % type(exc).__name__)
+        if not isinstance(flow_snapshot, dict) or not flow_snapshot \
+                or str(flow_snapshot.get("day") or "") != day:
+            die("shared_flow_stale:day=%s" % ((flow_snapshot or {}).get("day")
+                                             if isinstance(flow_snapshot, dict) else "-"))
+        params["flow_snapshot"] = flow_snapshot
+
+        # 6) risk_list 当日全账号并集（异常/空读失败 fail-fast）
+        try:
+            risk_list, risk_day, _rc = _shared_risk_list(day, prev_doc)
+        except Exception as exc:  # noqa: BLE001
+            die("shared_risklist_failed:%s" % type(exc).__name__)
+        if not isinstance(risk_list, list) or not str(risk_day or ""):
+            die("shared_risklist_stale")
         params["risk_list_dynamic"] = risk_list
         params["risk_list_dynamic_day"] = risk_day
+
+        # 7) t_macro 市场字段（权威源 DEFAULT 账号单源；异常/跨日 die）
+        try:
+            _flow_for_macro = params.get("flow_snapshot") or prev_params.get("flow_snapshot")
+            t_macro_market = _shared_t_macro_market(day, _flow_for_macro)
+        except Exception as exc:  # noqa: BLE001
+            die("shared_tmacro_failed:%s" % type(exc).__name__)
+        if t_macro_market is None:
+            die("shared_tmacro_missing")
+        params["t_macro_market"] = t_macro_market
+
+        # 8) side_policy 单飞合并（最新 + 广播 urgent req；异常 die）
         try:
             latest_side = _read_json(SIDE_POLICY_LATEST, {}) or {}
-            before_side = _read_json(SIDE_POLICY_LATEST, {}) or {}
-            side_params = _read_json(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"), {}) or {}
-            runtime_enabled = bool(((side_params.get("params") or {}).get("side_policy_enabled")))
+            runtime_enabled = runtime_side_policy_enabled()
             side_req = _read_json(SIDE_POLICY_REQ, {}) or {}
             if side_req and not runtime_enabled:
                 side_req = {}
             side_policy = merge_side_policy(
-                prev_params.get("side_policy") or before_side, latest_side,
+                prev_params.get("side_policy") or {}, latest_side,
                 side_req, datetime.datetime.now().astimezone())
             side_policy["enabled"] = runtime_enabled
-            params["side_policy"] = side_policy
         except Exception as exc:  # noqa: BLE001
-            print("HOTRELOAD_SHARED_SIDE_FAIL %s" % type(exc).__name__)
-        try:
-            params["t_macro_market"] = _shared_t_macro_market(day)
-        except Exception as exc:  # noqa: BLE001
-            print("HOTRELOAD_SHARED_TMACRO_FAIL %s" % type(exc).__name__)
+            die("shared_side_failed:%s" % type(exc).__name__)
+        if not isinstance(side_policy, dict) or not side_policy:
+            die("shared_side_missing")
+        params["side_policy"] = side_policy
+
         shared_hash = hashlib.sha256(json.dumps(
             params, ensure_ascii=True, sort_keys=True).encode("utf-8")).hexdigest()[:16]
         doc = {"shared_day": day, "shared_hash": shared_hash,
                "built_at": datetime.datetime.now(datetime.timezone.utc)
                .isoformat(timespec="seconds"),
+               "precalc_meta": precalc_meta,
+               "sector_map_meta": smap_meta,
                "params": params}
         os.makedirs(SHARED_DIR, exist_ok=True)
         tmp = SHARED_DOC_PATH + ".tmp"
@@ -3370,6 +3444,7 @@ def bake_shared(now=None):
         except OSError:
             pass
         qg_copy = os.path.join(BUILD_DIR, "qmt_gateway", SHARED_DOC_NAME)
+        os.makedirs(os.path.dirname(qg_copy), exist_ok=True)
         tmp2 = qg_copy + ".tmp"
         with open(tmp2, "w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=True, sort_keys=True, indent=1)
@@ -3385,7 +3460,6 @@ def bake_shared(now=None):
             lock_fh.close()
         except OSError:
             pass
-
 
 def extract_news_gate():
     """§NEWS-GATE（R10/R11/R12）：读当日资讯闸快照，返回 None=不可用作真源（回退旧规则）。
@@ -4190,22 +4264,26 @@ def _main_impl():
         # pregen（限频：每小时最多一次，重试时间戳落 precalc_retry_ts），失败不阻断热更
         # （pregen 自带 ntfy 通知与连续失败计数）。
         try:
-            st_path = "qmt_gateway/precalc_status.json"
+            # §FACAI-BOX-SIGNALS S3：自动补推走共享入口（主仓构建目录 + --all-accounts），
+            # 绝不在账号 staging 里重跑单账号 pregen。
+            st_path = os.path.join(MAIN_BUILD_DIR, "qmt_gateway", "precalc_status.json")
             st = {}
             if os.path.exists(st_path):
                 with open(st_path, "r", encoding="utf-8") as fh:
                     st = json.load(fh)
-            today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+            today = _shared_day()
             stale = st.get("day") != today or int(st.get("coverage") or 0) < 80
-            retry_ts_path = "qmt_gateway/precalc_retry_ts"
+            retry_ts_path = os.path.join(MAIN_BUILD_DIR, "qmt_gateway", "precalc_retry_ts")
             last_retry = 0.0
             if os.path.exists(retry_ts_path):
                 with open(retry_ts_path, "r", encoding="utf-8") as fh:
                     last_retry = float(fh.read().strip() or 0)
             now_ts = datetime.datetime.now().astimezone().timestamp()
             if stale and now_ts - last_retry > 3600:
-                r = subprocess.run(["python3", "scripts/pregen_carrier_factors_gz.py"],
-                                   cwd=BUILD_DIR, capture_output=True, text=True, timeout=900)
+                r = subprocess.run(["python3", "scripts/pregen_carrier_factors_gz.py",
+                                    "--all-accounts"],
+                                   cwd=MAIN_BUILD_DIR, capture_output=True, text=True, timeout=900)
+                os.makedirs(os.path.dirname(retry_ts_path), exist_ok=True)
                 with open(retry_ts_path, "w", encoding="utf-8") as fh:
                     fh.write(str(now_ts))
                 tail = (r.stdout + r.stderr).strip().splitlines()
@@ -4219,7 +4297,7 @@ def _main_impl():
         try:
             _meta, _mapping = load_sector_map()
             if not _mapping:
-                _retry_path = os.path.join(BUILD_DIR, "qmt_gateway", "sector_map_retry_ts")
+                _retry_path = os.path.join(MAIN_BUILD_DIR, "qmt_gateway", "sector_map_retry_ts")
                 _last = 0.0
                 if os.path.exists(_retry_path):
                     try:
@@ -4230,7 +4308,8 @@ def _main_impl():
                 _now = datetime.datetime.now().astimezone().timestamp()
                 if _now - _last > 1800:
                     r = subprocess.run(["python3", "scripts/pregen_sector_map_gz.py"],
-                                       cwd=BUILD_DIR, capture_output=True, text=True, timeout=600)
+                                       cwd=MAIN_BUILD_DIR, capture_output=True, text=True, timeout=600)
+                    os.makedirs(os.path.dirname(_retry_path), exist_ok=True)
                     with open(_retry_path, "w", encoding="utf-8") as fh:
                         fh.write(str(_now))
                     tail = (r.stdout + r.stderr).strip().splitlines()
@@ -4238,6 +4317,11 @@ def _main_impl():
                         r.returncode, tail[-1] if tail else ""))
         except Exception as exc:  # noqa: BLE001 - 取不到成分表不阻断热更
             print("HOTRELOAD_SECTOR_MAP_FAIL %s" % repr(exc)[:100])
+
+    # §FACAI-BOX-SIGNALS S3：账号子进程只消费共享层产物（缺失/跨日 fail-fast）。
+    shared_doc = load_shared_doc()
+    shared_day = str(shared_doc.get("shared_day") or "")
+    shared_params = shared_doc.get("params") or {}
 
     qc, rules = load_live()
     wl = _qmt_strategies_of(qc)
@@ -4269,34 +4353,60 @@ def _main_impl():
         reversal_events = []
         print("HOTRELOAD_NEWS_GATE_FALLBACK signals_filter neg=%d bullish=%d" % (len(bearish), len(bullish)))
     signal_pool = extract_signal_codes()
-    precalc_meta, _precalc = load_precalc()
-    # §FLOW-SECTOR-JOIN：板块逐票连接键（当日文件；缺失 ⇒ 载体弃权并把命中率打进小时读数）。
-    # 在 sha 之前算：表变了必须触发重烘投递（与 precalc/锚点/资金流同一条纪律）。
-    sector_map_meta, sector_map = load_sector_map()
+    # §FACAI-BOX-SIGNALS S3：共享 precalc / 板块连接键摘要一律取共享层（不再重读账号 staging）。
+    precalc = shared_params.get("precalc") or {}
+    if not isinstance(precalc, dict):
+        die("shared_precalc_malformed")
+    precalc_meta = shared_doc.get("precalc_meta")
+    if not isinstance(precalc_meta, dict):
+        precalc_meta = {"day": shared_day, "count": len(precalc)}
+    sector_map = shared_params.get("sector_map") or {}
+    if not isinstance(sector_map, dict):
+        die("shared_sector_map_malformed")
+    sector_map_meta = shared_doc.get("sector_map_meta")
+    if not isinstance(sector_map_meta, dict):
+        sector_map_meta = {"day": shared_day, "count": len(sector_map)}
     # §LIVE-T-20261116：做 T 的首买锚点与宏观读数（外脑烘参，只读，不碰下单）。
     # 在 sha 之前算，确保任一变化都会触发重烘投递——否则盒子上永远拿不到新锚点/新宏观。
     t_anchor_book = bake_t_anchor_book()
-    t_macro = bake_t_macro()
+    t_macro_local = bake_t_macro()
+    t_macro_market = shared_params.get("t_macro_market") or {}
+    if not isinstance(t_macro_market, dict):
+        die("shared_t_macro_market_malformed")
+    # §FACAI-BOX-SIGNALS：t_macro 字段级合并——资金字段取本账号，市场字段以共享层为准。
+    t_macro = dict(t_macro_local) if isinstance(t_macro_local, dict) else {}
+    for _mk in T_MACRO_MARKET_FIELDS:
+        if _mk in t_macro_market:
+            t_macro[_mk] = t_macro_market[_mk]
     asset_specs, live_tradable_codes = bake_asset_specs()
     t_bake_digest = hashlib.sha256(json.dumps(
         {"a": t_anchor_book, "m": t_macro, "c": T_SIGNAL_CODES,
          "s": asset_specs, "t": live_tradable_codes}, ensure_ascii=True,
         sort_keys=True).encode()).hexdigest()[:16]
-    # §FLOW-SNAPSHOT：资金流快照（30 分钟节流重算；只有实质变化才换 digest）。
-    # 必须在 sha 之前算：否则"资金流变了但白名单没变"会被 sha 闸拦成 NOTHING_TO_DO，
-    # 盒子上永远拿不到新的 delta（与当日利空归因、T 锚点同一条纪律）。
-    flow_snapshot, flow_changed = bake_flow_snapshot()
+    try:
+        with open(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"),
+                  encoding="utf-8") as _pfh:
+            _prev_params_doc = (json.load(_pfh) or {}).get("params") or {}
+    except (OSError, ValueError):
+        _prev_params_doc = {}
+    # §FLOW-SNAPSHOT：账号只消费共享层 flow_snapshot；sha 轮转字段随共享 baked_at 走。
+    flow_snapshot = shared_params.get("flow_snapshot")
+    if not isinstance(flow_snapshot, dict):
+        die("shared_flow_malformed")
     flow_digest = flow_snapshot_digest(flow_snapshot)
-    # §SIDE-POLICY：常规轮读 latest；13:00 req 把 no-new latch 粘到 14:00。
+    flow_changed = flow_snapshot != (_prev_params_doc.get("flow_snapshot") or {})
+    # §SIDE-POLICY：单飞合并归 bake_shared；账号只消费共享产物（不重新 merge/广播）。
     runtime_side_enabled = runtime_side_policy_enabled()
-    current_side = (_read_json(os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_params.json"), {}) or {}).get("params", {}).get("side_policy") or {}
-    latest_side = _read_json(SIDE_POLICY_LATEST, {}) or {}
-    side_request = _read_json(SIDE_POLICY_REQ, {}) or {}
-    side_policy = merge_side_policy(current_side, latest_side, side_request, datetime.datetime.now().astimezone())
+    current_side = _prev_params_doc.get("side_policy") or {}
+    _shared_side = shared_params.get("side_policy") or {}
+    if not isinstance(_shared_side, dict) or not _shared_side.get("day"):
+        die("shared_side_policy_missing")
+    side_policy = dict(_shared_side)
     side_policy["enabled"] = runtime_side_enabled
     side_digest = side_policy_digest(side_policy)
     current_side_digest = side_policy_digest(current_side)
     side_changed = side_digest != current_side_digest or bool(current_side.get("enabled")) != runtime_side_enabled
+    side_request = _read_json(SIDE_POLICY_REQ, {}) or {}
     if side_request and not runtime_side_enabled:
         try:
             os.remove(SIDE_POLICY_REQ)
@@ -4312,20 +4422,23 @@ def _main_impl():
     # 否则会出现"持仓看到 offense、新开仓看到 retreat"。必须在 sha 之前算（位置 B 要用
     # 它的指纹），也必须在这里就把 `sector_states` 建好——放到写参那一步才建会让 B 处 NameError
     # 或（更糟）引用到上一轮遗留的旧变量。
-    sector_state_day, sector_trend = bake_sector_trend(qc)
-    sector_states = {name: str((item or {}).get("state") or "")
-                     for name, item in (sector_trend or {}).items()
-                     if str((item or {}).get("state") or "")}
-    # §SECTOR-FACTOR §GAP-B-20261209：象限腿的连接键必须与 `sector_state` 的键**同源**。
-    # `sector_members` 在 csrc 回落态下给的是证监会门类名（C15酒、饮料和精制茶制造业），
-    # 而 `sector_map`（东财生产者）是东财板块名 —— 两侧不同源时 `_sector_of` 查不到，
-    # 第 7 因子对**买入侧**全票弃权且读面只有安静的"弃权"（方案 §14.7 缺口 B）。
-    # 所以单独烘一份同源映射；资金流腿 `_sector_delta_for` 继续用东财 `sector_map`，
-    # 那一条必须 join `sector_flow_daily.sector`，一个字都不许动。
-    # join_hit 是"有多少只票能落到一个真有象限的板块"——缺口 B 是否真接通就看这个数。
-    # English: bake a join key that shares `sector_state`'s source; the flow leg keeps
-    # the EastMoney `sector_map` untouched. join_hit is the visible proof of the wiring.
-    sector_state_map = _load_sector_map() or {}
+    # §FACAI-BOX-SIGNALS S3：象限整表与连接键只消费共享层（bake_sector_trend 归 bake_shared）。
+    # 共享层交出的可能是 {name: state} 也可能旧形态 {name: {"state": state}}，这里统一成前者。
+    sector_states = {}
+    _raw_states = shared_params.get("sector_state") or {}
+    if isinstance(_raw_states, dict):
+        for _name, _item in _raw_states.items():
+            if isinstance(_item, dict):
+                _st = str(_item.get("state") or "")
+            else:
+                _st = str(_item or "")
+            if _st:
+                sector_states[str(_name)] = _st
+    sector_state_day = str(shared_params.get("sector_state_day") or shared_day)
+    sector_state_map = shared_params.get("sector_state_map") or {}
+    if not isinstance(sector_state_map, dict):
+        die("shared_sector_state_map_malformed")
+    sector_trend = {name: {"state": st} for name, st in sector_states.items()}
     _join_hit = sum(1 for _s in sector_state_map.values() if _s in sector_states)
     print("HOTRELOAD_SECTOR_MAP_JOIN mapped=%d boards=%d hit=%d"
           % (len(sector_state_map), len(set(sector_state_map.values())), _join_hit))
@@ -4410,6 +4523,11 @@ def _main_impl():
     _vwap_pullback_gap_eff = _norm_gap(
         _pct_eff(_qmt_acct, "entry_pullback_max_gap_pct",
                  _base_param("vwap_pullback_max_gap_pct", 1.0)))
+    # §FACAI-BOX-SIGNALS C：当日全局利空清单由共享层并集产出；账号只消费。
+    risk_list_dynamic = shared_params.get("risk_list_dynamic")
+    if not isinstance(risk_list_dynamic, list):
+        die("shared_risk_list_malformed")
+    risk_list_dynamic_day = str(shared_params.get("risk_list_dynamic_day") or shared_day)
     # §LEGACY-POSITION-TRANSITION（2026-12-17）：绑定维护必须早于 sha 与
     # NOTHING_TO_DO；状态损坏/初始化失败走 die 中止本轮烘焙，旧产物保持原样。
     legacy_day = datetime.datetime.now(
@@ -4541,12 +4659,8 @@ def _main_impl():
     print("HOTRELOAD_WL_SELFCHECK n=%d db=%d sha=%s" % (len(got), int("double_bump" in got), wl_sha))
     _warn_identical_whitelists(wl_eff, wl_sha)
 
-    # 2) Q3 利空归因：候选已在 sha 前提取，这里落盘合并（空=保留上一版）
-    with open("qmt_gateway/risk_list_llm.json", "w", encoding="utf-8") as fh:
-        json.dump(bearish, fh, ensure_ascii=True)
-    r = run(["python3", "scripts/gen_carrier_risk_list.py"])
-    if r.returncode != 0:
-        die("risklist_failed")
+    # 2) Q3 利空归因：当日全局并集已在共享层生成（bake_shared），账号不再写
+    # risk_list_llm.json / 不再调 gen_carrier_risk_list.py；下方 doc2 消费共享值。
 
     # 2b) 利好机会池烘参：top-N 高分票进 hot_pool（ASCII 键值，进产物前过 scrub 同规）。
     top = sorted(bullish.items(), key=lambda kv: -kv[1]["score"])[:HOT_POOL_MAX]
@@ -4580,13 +4694,12 @@ def _main_impl():
     # §NEWS-GATE（R5）：资讯因子加权系数（rules_factor 的 NewsEvent 贡献乘子），旋钮经环境变量。
     doc2["params"]["news_weight_boost"] = float(os.environ.get("NEWS_WEIGHT_BOOST", "2.0"))
     # §PRECALC（2026-11-11 owner 拍板）：盘前预计算因子并入 params——载体在缺历史序列的
-    # 构建上用 precalc 替代 get_market_data_ex（均线参考/量比基线/近高近低），只有当日新鲜
-    # 的文件才并入；并入与否都计入 sha（因子日变即重烘）。
-    precalc_meta, precalc = load_precalc()
+    # 构建上用 precalc 替代 get_market_data_ex（均线参考/量比基线/近高近低）。S3 起
+    # 一律取共享层当日已校验的 precalc，不再从账号 staging 重读。
     if precalc:
         doc2["params"]["precalc"] = precalc
     else:
-        doc2["params"].pop("precalc", None)  # 过期因子绝不留宿：宁可弃权也不拿昨天的量比当今天的
+        doc2["params"].pop("precalc", None)
     # §FLOW-SECTOR-JOIN：板块逐票连接键（code -> 东财板块名）。**不是 industry_map**：
     # 后者是证监会门类，与 sector_delta 的键交集为空（会用成一条恒 0% 的腿）。
     if sector_map:
@@ -4637,8 +4750,13 @@ def _main_impl():
     # 昨天那份仍可能被读的证据（跨日弃权已经够了）。
     if isinstance(flow_snapshot, dict) and flow_snapshot.get("day"):
         doc2["params"]["flow_snapshot"] = flow_snapshot
+    else:
+        doc2["params"].pop("flow_snapshot", None)
     doc2["params"]["side_policy_enabled"] = runtime_side_enabled
     doc2["params"]["side_policy"] = side_policy
+    # §FACAI-BOX-SIGNALS C：利空动态清单取共享层当日并集（跨日自动清空）。
+    doc2["params"]["risk_list_dynamic"] = list(risk_list_dynamic)
+    doc2["params"]["risk_list_dynamic_day"] = risk_list_dynamic_day
     # 市场级共享表注入：与 sector_state_map 同位置同语义，晚于静态合并、早于版本 bump。
     # 注入的是上面 sha 里那一份生效值，保证"算过指纹的字节"就是产物里的字节。
     for _k in GLOBAL_BUCKET_KEYS:

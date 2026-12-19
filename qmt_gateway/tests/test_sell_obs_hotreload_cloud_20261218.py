@@ -32,7 +32,7 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = os.path.join(self.tmp.name, "sell_obs_snapshot.json")
         self.now = datetime.fromtimestamp(FIXED, tz=timezone.utc)
-        self.params = {"sell_obs_restore_max_age_sec": 300}
+        self.params = {"sell_obs_restore_max_age_sec": 600}
 
     def _write(self, day=DAY, received=None, snapshot=SNAP):
         doc = {"day": day, "at": datetime.fromtimestamp(FIXED, BJ).isoformat(),
@@ -47,7 +47,7 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         src = open(os.path.join(REPO, "qmt_gateway", "local_executor_params.json"),
                    encoding="utf-8").read()
         self.assertNotIn('"sell_obs_snapshot"', src)
-        self.assertIn('"sell_obs_restore_max_age_sec": 300', src)
+        self.assertIn('"sell_obs_restore_max_age_sec": 600', src)
 
     def test_loader_fresh_and_fail_closed(self):
         # 中文：热更 loader 与盒端上行事件/游标行为断言。
@@ -58,7 +58,7 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         self.assertEqual(meta["day"], DAY)
         for mutate in [
             lambda: self._write(day="20261219"),
-            lambda: self._write(received=self.now - timedelta(seconds=301)),
+            lambda: self._write(received=self.now - timedelta(seconds=601)),
             lambda: self._write(snapshot=SNAP.replace("n=0", "ok=0 reason=overflow")),
         ]:
             mutate()
@@ -85,7 +85,8 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
             fh.write('STRATEGY_VERSION = "vtest"\n')
         log = os.path.join(log_dir, "XtClient_FormulaOutput_20261218.log")
         with open(log, "w", encoding="utf-8") as fh:
-            fh.write("garbage\n[local_strategy] " + SNAP + "\n")
+            # 快照行后必须还有后续日志行：单行截断回归（旧实现会拼入后续文本被云端判 invalid）。
+            fh.write("garbage\n[local_strategy] " + SNAP + "\nnext log line\ntrailing\n")
         cfg = os.path.join(root, "config.xt.json")
         with open(cfg, "w", encoding="utf-8") as fh:
             json.dump({"token": "fake", "user_id": "u_leg01",
@@ -109,6 +110,8 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         self.assertEqual(state["log_path"], log)
         self.assertGreater(state["offset"], 0)
         self.assertNotIn("token", json.dumps(state))
+        if os.name != "nt":
+            self.assertEqual(os.stat(cursor).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

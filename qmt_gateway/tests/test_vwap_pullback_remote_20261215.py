@@ -72,6 +72,20 @@ class HotReloadVwapPullbackTest(unittest.TestCase):
         # 基座真源（载体名）：0.6 / 1.0。
         self._write_base({"params": {"vwap_pullback_pct": 0.6,
                                      "vwap_pullback_max_gap_pct": 1.0}})
+        today = datetime.datetime.now(
+            datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
+        with open(os.path.join(self.build, "qmt_gateway", "carrier_shared.json"),
+                  "w", encoding="utf-8") as fh:
+            json.dump({"shared_day": today, "shared_hash": "test",
+                       "precalc_meta": {}, "sector_map_meta": {},
+                       "params": {"precalc": {}, "sector_map": {},
+                                  "sector_state": {}, "sector_state_map": {},
+                                  "sector_state_day": today,
+                                  "flow_snapshot": {},
+                                  "side_policy": {"enabled": False, "day": today},
+                                  "risk_list_dynamic": [],
+                                  "risk_list_dynamic_day": today,
+                                  "t_macro_market": {}}}, fh, ensure_ascii=True)
         self.old_cwd = os.getcwd() if os.path.isdir(".") else REPO
         os.chdir(self.build)
         self.addCleanup(os.chdir, self.old_cwd)

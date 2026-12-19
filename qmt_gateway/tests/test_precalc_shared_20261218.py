@@ -162,7 +162,7 @@ class PrecalcSharedTest(unittest.TestCase):
             {"day": today, "baked_at": 100.0}, True)
         self.hr._shared_risk_list = lambda day, prev: (["000001"], "2026-12-18", True)
         self.hr.merge_side_policy = lambda cur, latest, req, now: {"enabled": True}
-        self.hr._shared_t_macro_market = lambda day: {"market_scale": 0.8}
+        self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"market_scale": 0.8}
         self.hr.SIDE_POLICY_LATEST = os.path.join(d, "market_side_policy.json")
         self.hr.SIDE_POLICY_REQ = os.path.join(d, "req.json")
         rc = self.hr.bake_shared()
@@ -175,6 +175,199 @@ class PrecalcSharedTest(unittest.TestCase):
         self.assertEqual(doc["params"]["risk_list_dynamic"], ["000001"])
         self.assertTrue(os.path.exists(os.path.join(build, "qmt_gateway",
                                                     "carrier_shared.json")))
+
+    def test_bake_shared_order_and_fail_fast_no_write(self):
+        """共享烘焙顺序固定 flow→risk→t_macro→side；任一段失败 die 且不覆盖旧产物。"""
+        import contextlib
+        import io
+        d = tempfile.mkdtemp()
+        build = os.path.join(d, "build")
+        os.makedirs(os.path.join(build, "qmt_gateway"))
+        os.makedirs(os.path.join(d, "carrier_shared"))
+        self.hr.DATA_DIR = d
+        self.hr.BUILD_DIR = build
+        self.hr.MAIN_BUILD_DIR = build
+        self.hr.SHARED_DIR = os.path.join(d, "carrier_shared")
+        self.hr.SHARED_DOC_PATH = os.path.join(self.hr.SHARED_DIR, "carrier_shared.json")
+        self.hr.SHARED_LOCK_PATH = os.path.join(self.hr.SHARED_DIR, "shared.lock")
+        self.hr.SIDE_POLICY_LATEST = os.path.join(d, "latest.json")
+        self.hr.SIDE_POLICY_REQ = os.path.join(d, "req.json")
+        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
+        order = []
+        self.hr.load_precalc = lambda: ({"day": today, "count": 1}, {"600000.SH": {}})
+        self.hr.load_sector_map = lambda: ({"day": today, "count": 1}, {"600000": "bank"})
+        self.hr.bake_sector_trend = lambda: (today, {"bank": {"state": "offense"}})
+        def _flow(current=None):
+            order.append("flow")
+            return {"day": today, "baked_at": 100.0}, True
+        self.hr.bake_flow_snapshot = _flow
+        self.hr._shared_risk_list = lambda day, prev: (
+            order.append("risk") or (["000001"], "%s-%s-%s" % (today[:4], today[4:6], today[6:8]), True))
+        self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: (
+            order.append("t_macro") or {"market_scale": 0.8})
+        self.hr.merge_side_policy = lambda cur, latest, req, now: (
+            order.append("side") or {"enabled": True, "day": today})
+        self.hr.runtime_side_policy_enabled = lambda: True
+        rc = self.hr.bake_shared()
+        self.assertEqual(rc, 0)
+        self.assertEqual(order, ["flow", "risk", "t_macro", "side"])
+        # 失败段：写入哨兵后让 t_macro 抛错，旧文件必须原样保留（不半旧下发）。
+        old_doc = json.load(open(self.hr.SHARED_DOC_PATH, encoding="utf-8"))
+        order.clear()
+
+        def _boom(day, flow_snapshot=None):
+            order.append("t_macro")
+            raise RuntimeError("boom")
+        self.hr._shared_t_macro_market = _boom
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                self.hr.bake_shared()
+        self.assertIn("shared_tmacro_failed", buf.getvalue())
+        after = json.load(open(self.hr.SHARED_DOC_PATH, encoding="utf-8"))
+        self.assertEqual(after["shared_hash"], old_doc["shared_hash"])
+        self.assertEqual(after["shared_day"], old_doc["shared_day"])
+
+    def test_shared_t_macro_market_default_only_and_fallback(self):
+        """t_macro 市场字段只认 DEFAULT 账号；asof=t_at or at；market_state 缺失回落 flow。"""
+        d = tempfile.mkdtemp()
+        self.hr.DATA_DIR = d
+        self.hr.DEFAULT_ACCOUNT_UID = "u_default"
+        acct = os.path.join(d, "accounts", "u_default")
+        other = os.path.join(d, "accounts", "u_other")
+        os.makedirs(acct)
+        os.makedirs(other)
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with open(os.path.join(acct, "t_rounds_live.json"), "w", encoding="utf-8") as fh:
+            json.dump({"day": "20261219",
+                       "funds": {"market_scale": 0.8, "index_change_pct": 0.3,
+                                 "index_source": "sina", "t_at": now_iso,
+                                 "at": "1999-01-01T00:00:00+00:00"}}, fh)
+        with open(os.path.join(other, "t_rounds_live.json"), "w", encoding="utf-8") as fh:
+            json.dump({"day": "20261219",
+                       "funds": {"market_state": "bull", "t_at": now_iso}}, fh)
+        import time as _time
+        flow = {"day": "20261219", "baked_at": _time.time() - 100,
+                "market_state": "range"}
+        out = self.hr._shared_t_macro_market("20261219", flow)
+        self.assertEqual(out["market_scale"], 0.8)
+        self.assertEqual(out["index_change_pct"], 0.3)
+        self.assertEqual(out["index_source"], "sina")
+        self.assertEqual(out["asof"], now_iso)  # t_at 优先于 at
+        self.assertIn("asof_age_sec", out)
+        self.assertEqual(out["market_state"], "range")  # 回落共享 flow，不读 other
+        self.assertLessEqual(out["market_state_age_sec"], 3600.0)
+        # 回落年龄 > 3600s：不写 age（不伪造新鲜度），但保留 state；留痕。
+        flow_stale = {"day": "20261219", "baked_at": _time.time() - 4000,
+                      "market_state": "range"}
+        out2 = self.hr._shared_t_macro_market("20261219", flow_stale)
+        self.assertEqual(out2.get("market_state"), "range")
+        self.assertNotIn("market_state_age_sec", out2)
+        # DEFAULT 缺失：不回退其它账号（字段缺席）。
+        os.remove(os.path.join(acct, "t_rounds_live.json"))
+        out3 = self.hr._shared_t_macro_market("20261219", None)
+        self.assertEqual(out3, {})
+
+    # 中文：共享产物缺失/跨日时 load_shared_doc 必须 fail-fast（die 非零）。
+    def test_load_shared_doc_stale_and_missing_fail_fast(self):
+        import contextlib
+        import io
+        d = tempfile.mkdtemp()
+        build = os.path.join(d, "build")
+        os.makedirs(os.path.join(build, "qmt_gateway"))
+        self.hr.BUILD_DIR = build
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                self.hr.load_shared_doc()
+        self.assertIn("shared_doc_missing", buf.getvalue())
+        with open(os.path.join(build, "qmt_gateway", "carrier_shared.json"),
+                  "w", encoding="utf-8") as fh:
+            json.dump({"shared_day": "20000101", "params": {}}, fh)
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            with self.assertRaises(SystemExit):
+                self.hr.load_shared_doc()
+        self.assertIn("shared_doc_stale", buf2.getvalue())
+
+    # 中文：昨日 precalc 必须留 WARN 读数（HOTRELOAD_PRECALC_STALE）并降级。
+    def test_load_precalc_yesterday_warns(self):
+        import contextlib
+        import io
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "qmt_gateway"))
+        yday = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=1)).strftime("%Y%m%d")
+        with open(os.path.join(d, "qmt_gateway", "local_executor_precalc.json"), "w") as fh:
+            json.dump({"day": yday, "precalc": {"600000.SH": {"a": 1}}}, fh)
+        cwd = os.getcwd()
+        buf = io.StringIO()
+        try:
+            os.chdir(d)
+            with contextlib.redirect_stdout(buf):
+                self.hr.load_precalc()
+        finally:
+            os.chdir(cwd)
+        self.assertIn("HOTRELOAD_PRECALC_STALE day=%s" % yday, buf.getvalue())
+
+    # 中文：盘前共享 pregen 同步默认账号运行态种子并打 PREGEN_SYNC_ACCOUNT_RUNTIME 读数。
+    def test_pregen_sync_default_account_runtime(self):
+        import contextlib
+        import io
+        d = tempfile.mkdtemp()
+        self.pre.DATA_DIR = d
+        self.pre.DEFAULT_ACCOUNT_UID = "u_default"
+        acct = os.path.join(d, "accounts", "u_default")
+        os.makedirs(acct)
+        target = os.path.join(acct, "carrier_params_runtime.json")
+        with open(target, "w", encoding="utf-8") as fh:
+            json.dump({"strategy_version": "v1",
+                       "params": {"tp_plan": {"600000": {}},
+                                  "symbols": ["OLD"]}}, fh)
+        main_params = {"hot_pool": {"bullish": {}},
+                       "industry_map": {"600000": "bank"},
+                       "concept_map": {"600000": "bank"},
+                       "precalc": {"600000.SH": {"x": 1}},
+                       "account": "should_not_copy"}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = self.pre._sync_default_account_runtime(
+                main_params, ["000001.SZ", "600000.SH"])
+        self.assertTrue(ok)
+        self.assertIn("PREGEN_SYNC_ACCOUNT_RUNTIME uid=u_default", buf.getvalue())
+        doc = json.load(open(target, encoding="utf-8"))
+        p = doc["params"]
+        self.assertEqual(p["symbols"], ["000001.SZ", "600000.SH"])
+        self.assertEqual(p["tp_plan"], {"600000": {}})  # 旧运行态键保留
+        self.assertEqual(p["industry_map"], {"600000": "bank"})
+        self.assertEqual(p["concept_map"], {"600000": "bank"})
+        self.assertEqual(p["precalc"], {"600000.SH": {"x": 1}})
+        self.assertNotIn("account", p)  # 只同步种子，不搬账号私有键
+        self.assertFalse(os.path.exists(target + ".tmp"))
+
+    def test_install_ps1_keeps_one_pre_pkginstall_backup(self):
+        path = os.path.join(REPO, "deploy", "qmt-friend", "install.ps1")
+        with open(path, encoding="utf-8-sig") as fh:
+            src = fh.read()
+        self.assertIn("STEP4_BACKUP_PRUNE", src)
+        self.assertIn('backups\\pre-pkginstall', src)
+        self.assertIn("Move-Item $bk.FullName", src)
+        # BOM 必须保留（PS5.1 中文注释/真实文件名）
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(3), b"\xef\xbb\xbf")
+
+    def test_account_bake_no_longer_writes_risk_list_llm(self):
+        path = os.path.join(SCRIPTS, "carrier_hot_reload_gz.py")
+        src = open(path, encoding="utf-8").read()
+        start = src.index("def _main_impl(")
+        end = src.index("\ndef ", start + 10)
+        body = src[start:end]
+        # 写盘与调用 gen_carrier_risk_list 的旧代码都在注释里提到，判据用代码行形态。
+        off_lines = [ln for ln in body.splitlines()
+                     if "risk_list_llm.json" in ln and "open(" in ln]
+        self.assertEqual(off_lines, [])
+        call_lines = [ln for ln in body.splitlines()
+                      if "gen_carrier_risk_list.py" in ln and "subprocess" in ln]
+        self.assertEqual(call_lines, [])
 
 
 if __name__ == "__main__":

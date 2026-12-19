@@ -177,6 +177,25 @@ if (-not $Apply) {
         Copy-Item $f.FullName $dst -Force
         $copied = $copied + 1
     }
+    # 2026-12-19 owner 裁定：pre-pkginstall-* 备份目录只保留最近 1 份；其余移到归档
+    # （不删除、不动 config.xt.json / data.db 真源），避免旧备份无限堆积。
+    $allBk = @(Get-ChildItem ($gwDst + ".pre-pkginstall-*") -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+    if ($allBk.Count -gt 0) {
+        $keepBk = $null
+        if ($backup -ne "" -and (Test-Path $backup)) { $keepBk = $backup }
+        elseif ($allBk.Count -gt 0) { $keepBk = $allBk[-1].FullName }
+        $archDir = Join-Path $Root "backups\pre-pkginstall"
+        $archived = 0
+        foreach ($bk in $allBk) {
+            if ((Split-Path -Leaf $bk.FullName) -eq (Split-Path -Leaf $keepBk)) { continue }
+            if (-not (Test-Path $archDir)) { New-Item -ItemType Directory -Path $archDir -Force | Out-Null }
+            Move-Item $bk.FullName (Join-Path $archDir $bk.Name) -Force
+            $archived = $archived + 1
+        }
+        if ($archived -gt 0) {
+            Log ("STEP4_BACKUP_PRUNE archived=" + $archived + " keep=" + (Split-Path -Leaf $keepBk) + " dir=" + $archDir)
+        }
+    }
 	Log ("STEP4_LAYOUT copied=" + $copied + " mirrored=" + $mirrored + " identity_files_in_payload=0 backup=" + $backup)
 }
 

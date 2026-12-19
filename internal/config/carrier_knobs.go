@@ -87,7 +87,7 @@ const (
 
 	// §SELL-OBS-HOTRELOAD（2026-12-18）：同日 sell_obs 快照的最大年龄（秒）。
 	// 0/负数 = 关闭恢复（fail-closed），载体与云端热更 loader 共用同一静态真源。
-	carrierSellObsRestoreMaxAgeSec = 300
+	carrierSellObsRestoreMaxAgeSec = 600
 
 	// §SELL-EXIT-20261208：保护性腿"触发即成交"报价模式。hit 分支跳过成本地板，
 	// 否则跌破成本后挂单仍被抬到成本之上（2026-12-08 皇台酒业实证）。

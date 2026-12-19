@@ -171,6 +171,11 @@ _STATE = {
     # it). Day change resets the whole block.
     "live": {"day": "", "at": 0.0, "shorts": set(), "sides": {},
              "sell_syms": set(), "priced": 0},
+    # T P0 (2026-12-19): same-day terminal states for T rounds, process-local.
+    # {round_id: {"terminal": ..., "reason": ..., "day": ...}}; cleared on the
+    # day rollover so no terminal state can survive overnight. Never persisted.
+    "t_sealed": {},
+    "t_sealed_day": "",
     "sig_last": {},       # {(day, short_code): epoch}
     "short_side": {},     # {(day, short_code): "buy"/"sell"} -- direction at send time
     # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: same-day stop/trim placement memory
@@ -6168,6 +6173,11 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
     # --- double gate: t_enabled AND owner-loaded short codes must both be on ---
     if not (PARAMS.get("t_enabled") and PARAMS.get("t_signal_codes")):
         return
+    # T P0 (2026-12-19): sealed terminal states live only for the same day; a
+    # new day drops the whole map before the book is rebuilt.
+    if _STATE.get("t_sealed_day") != day:
+        _STATE["t_sealed_day"] = day
+        _STATE["t_sealed"] = {}
     # The T state machine symbols are inlined by the builder; the build gate
     # refuses to publish when a module named in params is missing, so they are
     # guaranteed present here. The caller wraps this whole function in try/except.
@@ -6235,7 +6245,8 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
 
     book = TRoundBook(PARAMS)
     try:
-        rebuilt, unknown = book.rebuild_from(orders, deals, day)
+        rebuilt, unknown = book.rebuild_from(
+            orders, deals, day, sealed=_STATE.get("t_sealed"))
     except Exception as exc:  # noqa: BLE001 -- rebuild must not take the round down
         _warn_once("t_rebuild", "T rebuild failed: " + repr(exc)[:100])
         return
@@ -6419,7 +6430,8 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         except Exception as exc:  # noqa: BLE001
             _warn_once("t_round_state", "round decision failed: " + repr(exc)[:100])
             continue
-        _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions, t_skips)
+        _apply_t_action(ContextInfo, act, rnd, symbol, day, summary,
+                        t_actions, t_skips, book=book)
 
     # (b) then new legs on holdings with no round in flight
     for symbol, row in pos_view.items():
@@ -6438,7 +6450,7 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         except Exception as exc:  # noqa: BLE001
             _warn_once("t_round_state_open", "open decision failed: " + repr(exc)[:100])
             continue
-        if act.get("action") == "hold":
+        if _t_action_kind(act.get("action")) == "hold":
             t_actions["hold"] += 1
             why = str(act.get("reason") or "hold")
             t_skips[why] = t_skips.get(why, 0) + 1
@@ -6450,7 +6462,8 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         # wired" must not look the same in the log. t_cost_gate is pure, so
         # re-running it here on the same ctx + the chosen qty adds no state.
         _log_t_cost(symbol, ctx, act.get("qty"))
-        _apply_t_action(ContextInfo, act, None, symbol, day, summary, t_actions, t_skips)
+        _apply_t_action(ContextInfo, act, None, symbol, day, summary,
+                        t_actions, t_skips, book=book)
 
     # one bounded log line per round, ASCII only (GBK console safety)
     # F6 2026-11-25: `anchored/missing` -- how many holdings carried a provable
@@ -6464,35 +6477,149 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         len(rebuilt), len(unknown)))
 
 
-def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions, t_skips):
-    """Translate one t_round_state decision into the shared place/cancel exit."""
+def _t_action_kind(action):
+    """Map rules_t ACTION_* vocabulary and short aliases to one kind (T P0).
+
+    Pure and IO-free: hold/None -> hold, open_leg/open -> open,
+    balance_leg/balance -> balance, close_out/close -> close,
+    cancel_stale/cancel -> cancel; anything else -> None (unknown_action).
+    """
+    name = str(action or "")
+    if name in ("", "hold"):
+        return "hold"
+    if name in ("open_leg", "open"):
+        return "open"
+    if name in ("balance_leg", "balance"):
+        return "balance"
+    if name in ("close_out", "close"):
+        return "close"
+    if name in ("cancel_stale", "cancel"):
+        return "cancel"
+    return None
+
+
+def _t_seal_round(book, rnd, terminal, reason, t_skips):
+    """Seal one T round in the book and remember it for same-day rebuilds."""
+    if book is None or not isinstance(rnd, dict):
+        return False
+    rid = str(rnd.get("id") or "")
+    if not rid:
+        return False
+    try:
+        ok, why = book.seal(rid, terminal, reason)
+    except Exception as exc:  # noqa: BLE001 -- a seal failure must never raise
+        t_skips["seal_failed"] = t_skips.get("seal_failed", 0) + 1
+        return False
+    if not ok:
+        if why:
+            t_skips[why] = t_skips.get(why, 0) + 1
+        return False
+    sealed = _STATE.setdefault("t_sealed", {})
+    sealed[rid] = {"terminal": terminal, "reason": reason,
+                   "day": str(rnd.get("day") or "")}
+    return True
+
+
+def _t_cancel_order_id(detail):
+    """Extract the order id from every cancel detail shape the rules emit."""
+    if not isinstance(detail, dict):
+        return ""
+    order = detail.get("order")
+    if isinstance(order, dict):
+        oid = order.get("order_id")
+        if oid:
+            return str(oid)
+    oid = detail.get("order_id")
+    if oid:
+        return str(oid)
+    orders = detail.get("orders")
+    if isinstance(orders, (list, tuple)) and orders and isinstance(orders[0], dict):
+        oid = orders[0].get("order_id")
+        if oid:
+            return str(oid)
+    return ""
+
+
+def _t_close_resend_allowed(symbol, short):
+    """Whether a close order may be re-sent after a cancelled prior ticket.
+
+    Allowed only when the counter proves every row of this short code is
+    terminal with zero fill; a live row, any fill, or an unreadable table
+    refuses (fail-closed).
+    """
+    rows, ok = _live_orders()
+    if not ok:
+        return False
+    matched = [row for row in (rows or [])
+               if isinstance(row, dict) and str(row.get("short_code") or "") == short]
+    if not matched:
+        return False
+    traded_total = 0.0
+    for row in matched:
+        traded_total += _to_float(row.get("traded"), 0.0) or 0.0
+        if row.get("terminal") is False and not bool(row.get("cancel_like")):
+            return False
+    if traded_total > 0.0:
+        return False
+    return any(bool(row.get("cancel_like")) for row in matched)
+
+
+def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
+                    t_skips, book=None):
+    """Translate one t_round_state decision into the shared place/cancel exit.
+
+    T P0 (2026-12-19): actions arrive in rules_t's long vocabulary; close_out
+    is either a real order (detail.close_order=True) or seal-only; hold with a
+    terminal seals the round first. `book` is optional so old callers and unit
+    tests without a ledger keep working.
+    """
     action = act.get("action")
-    if action in ("hold", None):
+    kind = _t_action_kind(action)
+    if kind == "hold":
+        if act.get("terminal") and rnd is not None:
+            _t_seal_round(book, rnd, str(act.get("terminal")),
+                          str(act.get("reason") or "hold"), t_skips)
         t_actions["hold"] += 1
         why = str(act.get("reason") or "hold")
         t_skips[why] = t_skips.get(why, 0) + 1
         return
-    if action == "cancel":
+    if kind == "cancel":
         detail = act.get("detail") or {}
-        oid = detail.get("order_id") or (detail.get("orders") or [{}])[0].get("order_id")
-        if oid:
-            ok, why = _cancel(ContextInfo, oid)
-            if ok:
-                t_actions["cancel"] += 1
-                summary["cancelled"].append(str(oid))
-            else:
-                t_skips[why] = t_skips.get(why, 0) + 1
+        oid = _t_cancel_order_id(detail)
+        if not oid:
+            t_skips["cancel_no_order_id"] = t_skips.get("cancel_no_order_id", 0) + 1
+            return
+        ok, why = _cancel(ContextInfo, oid)
+        if ok:
+            t_actions["cancel"] += 1
+            summary["cancelled"].append(str(oid))
+        else:
+            t_skips[why] = t_skips.get(why, 0) + 1
         return
-    if action in ("open", "balance", "close"):
-        side = act.get("side")
-        qty = int(act.get("qty") or 0)
-        short = act.get("short_code") or ""
+    if kind in ("open", "balance", "close"):
+        detail = act.get("detail") or {}
+        if not isinstance(detail, dict):
+            detail = {}
+        if kind == "close" and not bool(detail.get("close_order")):
+            terminal = str(act.get("terminal") or T_STATE_UNWOUND)
+            reason = str(act.get("reason") or "close_out")
+            if rnd is not None:
+                _t_seal_round(book, rnd, terminal, reason, t_skips)
+            t_actions["close"] += 1
+            return
+        side = act.get("side") or detail.get("side")
+        qty = int(act.get("qty") or detail.get("qty") or 0)
+        short = act.get("short_code") or detail.get("short_code") or ""
         if not side or qty <= 0 or not short:
             t_skips["incomplete_action"] = t_skips.get("incomplete_action", 0) + 1
             return
         if (day, symbol, short) in _STATE["sent"]:
-            t_skips["already_sent"] = t_skips.get("already_sent", 0) + 1
-            return
+            resend = False
+            if kind == "close":
+                resend = _t_close_resend_allowed(symbol, short)
+            if not resend:
+                t_skips["already_sent"] = t_skips.get("already_sent", 0) + 1
+                return
         tick = _tick_of(ContextInfo, symbol)
         px = (tick or {}).get("last_price")
         if px is None or px <= 0:
@@ -6502,14 +6629,13 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions, t_sk
                "price": float(px), "amount": float(px) * qty, "short_code": short}
         ok, why = _place(ContextInfo, sig)
         if ok:
-            t_actions[{"open": "open", "balance": "balance", "close": "close"}[action]] += 1
+            t_actions[kind] += 1
             _STATE["sent"].add((day, symbol, short))
             summary["placed"].append(short)
         else:
             t_skips[why] = t_skips.get(why, 0) + 1
         return
     t_skips["unknown_action"] = t_skips.get("unknown_action", 0) + 1
-
 
 def run_round(ContextInfo, moment):
     """One round: rebuild from the counter, decide, then act. Returns a summary.

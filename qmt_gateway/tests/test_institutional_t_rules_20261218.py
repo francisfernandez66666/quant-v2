@@ -120,38 +120,68 @@ class C2SpreadVolTest(unittest.TestCase):
 
 
 class P0GuardTest(unittest.TestCase):
-    """P0 未修：T 层动作词表/字段/seal 现状如实锁定，交付不得宣称 T live 生效。"""
+    """P0 已修（2026-12-19）：别名/close 字段/seal/重建/激活字段链已接线，C1/C2 默认仍关。"""
 
     def _strategy_src(self):
         with open(os.path.join(GATEWAY, "qmt_internal_strategy.py"),
                   encoding="utf-8") as fh:
             return fh.read()
 
-    def test_action_vocab_mismatch_still_present(self):
-        src = self._strategy_src()
-        start = src.index("def _apply_t_action(")
-        end = src.index("\ndef ", start + 10)
-        body = src[start:end]
-        # P0-1：_apply_t_action 仍只认短名，不认 rules_t 的 open_leg/close_out 等
-        self.assertIn('"open"', body)
-        self.assertNotIn('"open_leg"', body)
-        self.assertNotIn('"close_out"', body)
-
-    def test_close_out_missing_fields_and_seal_never_called(self):
+    def _rules_src(self):
         with open(os.path.join(GATEWAY, "rules_t.py"), encoding="utf-8") as fh:
-            src = fh.read()
-        # 至少存在只带 terminal 的 ACTION_CLOSE 返回
-        self.assertIn('"t_leg_stop:', src)
-        strat = self._strategy_src()
-        self.assertNotIn(".seal()", strat)
-        self.assertIn("no_provable_anchor", strat)
+            return fh.read()
 
-    def test_static_params_have_no_anchor_book(self):
+    # 中文：T P0 新契约——动作别名五类映射与 _apply_t_action/_run_t 接线。
+    def test_action_vocabulary_aliases_wired(self):
+        src = self._strategy_src()
+        start = src.index("def _t_action_kind(")
+        end = src.index("\ndef ", start + 10)
+        alias_body = src[start:end]
+        for token in ('"open_leg"', '"balance_leg"', '"close_out"',
+                      '"cancel_stale"', '"hold"', '"open"', '"balance"',
+                      '"close"', '"cancel"'):
+            self.assertIn(token, alias_body)
+        apply_start = src.index("def _apply_t_action(")
+        apply_end = src.index("\ndef ", apply_start + 10)
+        apply_body = src[apply_start:apply_end]
+        self.assertIn("_t_action_kind(", apply_body)
+        run_t = src[src.index("def _run_t("):]
+        self.assertIn("_t_action_kind(act.get(\"action\")) == \"hold\"", run_t)
+
+    def test_close_order_fields_and_seal_wired(self):
+        rules_src = self._rules_src()
+        self.assertIn('"close_order": True', rules_src)
+        self.assertIn('KIND_CLOSE_OUT', rules_src)
+        self.assertIn("sealed=None", rules_src)
+        strat = self._strategy_src()
+        self.assertIn("book.seal(", strat)
+        self.assertIn('"t_sealed"', strat)
+        self.assertIn("_t_close_resend_allowed(", strat)
+
+    def test_activation_fields_wired(self):
+        strat = self._strategy_src()
+        self.assertIn("no_provable_anchor", strat)
+        self.assertIn("t_macro_age", strat)
+        self.assertIn("market_state_age_sec", strat)
+        with open(os.path.join(REPO, "internal", "engine", "funds_today.go"),
+                  encoding="utf-8") as fh:
+            funds = fh.read()
+        self.assertIn("tRegimeFundsFields", funds)
+        self.assertIn("f.MarketState, f.MarketStateAgeSec", funds)
+        with open(os.path.join(REPO, "scripts", "carrier_hot_reload_gz.py"),
+                  encoding="utf-8") as fh:
+            hr = fh.read()
+        self.assertIn("3600.0", hr)
+
+    def test_static_params_keep_anchor_runtime_and_c1c2_off(self):
         import json
         with open(os.path.join(GATEWAY, "local_executor_params.json"),
                   encoding="utf-8") as fh:
             p = json.load(fh)["params"]
         self.assertNotIn("t_anchor_book", p)
+        self.assertEqual(p["t_macro"], {})
+        self.assertIs(p["t_leg_stop_enabled"], False)
+        self.assertIs(p["t_spread_vol_enabled"], False)
 
 
 if __name__ == "__main__":

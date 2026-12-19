@@ -568,7 +568,7 @@ PARAMS = {
     'sell_confirm_window_min_stop_loss': 5,
     'sell_confirm_window_min_take_profit_clear': 30,
     'sell_hit_buffer_ticks': 1,
-    'sell_obs_restore_max_age_sec': 300,
+    'sell_obs_restore_max_age_sec': 600,
     'sell_signal_gone_cancel_sec': 0,
     'sell_signal_max_age_sec': 300,
     'session_gate_enabled': True,

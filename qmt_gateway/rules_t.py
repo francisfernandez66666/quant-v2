@@ -1376,19 +1376,26 @@ def _legs_of(params, ctx, existing_round):
     head = _symbol_head(symbol, params)
     first = _leg_aggregate(ctx, _first_leg_kind(existing_round.get("direction")), head, params)
     pair = _leg_aggregate(ctx, _pair_leg_kind(existing_round.get("direction")), head, params)
+    close = _leg_aggregate(ctx, KIND_CLOSE_OUT, head, params)
     if existing_round.get("direction") == T_DIR_SELL_FIRST:
         return {"sell_filled": first["filled"], "sell_price": first["avg_price"],
                 "buy_filled": pair["filled"], "buy_price": pair["avg_price"],
                 "first_filled": first["filled"], "first_price": first["avg_price"],
                 "pair_filled": pair["filled"], "pair_price": pair["avg_price"],
                 "first_live": first["live_orders"], "pair_live": pair["live_orders"],
-                "first_seen": first["seen"], "pair_seen": pair["seen"], "symbol": symbol}
+                "first_seen": first["seen"], "pair_seen": pair["seen"],
+                "close_filled": close["filled"], "close_price": close["avg_price"],
+                "close_live": close["live_orders"], "close_seen": close["seen"],
+                "symbol": symbol}
     return {"buy_filled": first["filled"], "buy_price": first["avg_price"],
             "sell_filled": pair["filled"], "sell_price": pair["avg_price"],
             "first_filled": first["filled"], "first_price": first["avg_price"],
             "pair_filled": pair["filled"], "pair_price": pair["avg_price"],
             "first_live": first["live_orders"], "pair_live": pair["live_orders"],
-            "first_seen": first["seen"], "pair_seen": pair["seen"], "symbol": symbol}
+            "first_seen": first["seen"], "pair_seen": pair["seen"],
+            "close_filled": close["filled"], "close_price": close["avg_price"],
+            "close_live": close["live_orders"], "close_seen": close["seen"],
+            "symbol": symbol}
 
 
 def _force_reached(params, ctx):
@@ -1559,6 +1566,12 @@ def t_round_state(params, ctx, existing_round):
         return _result(ACTION_HOLD, "no_realtime_price: no conclusion and no state change")
 
     need = first_filled - pair_filled
+    lot = _param(params, "lot_size")
+    close_filled = legs["close_filled"]
+    if need > _ZERO and legs["close_live"]:
+        return _result(ACTION_HOLD, "close_out_in_flight: never stack a second order on one leg")
+    if need > _ZERO and close_filled >= need:
+        return _result(ACTION_HOLD, "close_out_filled: wait for reconciliation")
 
     if need <= _ZERO:
         # Nothing filled yet on either side: the first leg is still pending or never sent.
@@ -1597,7 +1610,6 @@ def t_round_state(params, ctx, existing_round):
         # Serialized legs means at most one live order per round at any instant.
         return _result(ACTION_HOLD, "pair_leg_in_flight: never stack a second order on one leg")
 
-    lot = _param(params, "lot_size")
     balance_qty = _lot_floor(need, lot)
     if balance_qty < _param(params, "t_min_base_keep_qty"):
         return _result(ACTION_HOLD, "balance_gap_below_one_lot (%d): a later report will close it"
@@ -1616,9 +1628,17 @@ def t_round_state(params, ctx, existing_round):
             and fav is not None):
         stop_pct = _param(params, "t_leg_stop_pct")
         if stop_pct > _ZERO_F and fav <= -stop_pct:
-            return _result(ACTION_CLOSE,
-                           "t_leg_stop: fav %.2f%% <= -%.2f%%" % (fav, stop_pct),
-                           terminal=T_STATE_UNWOUND)
+            stop_reason = "t_leg_stop: fav %.2f%% <= -%.2f%%" % (fav, stop_pct)
+            close_qty = _lot_floor(need - close_filled, lot)
+            if close_qty > _ZERO:
+                close_side = "sell" if direction == T_DIR_BUY_FIRST else "buy"
+                close_short = _t_short(params, KIND_CLOSE_OUT, legs["symbol"])
+                close_detail = {"close_order": True, "qty": close_qty,
+                                "side": close_side, "short_code": close_short}
+                return _result(ACTION_CLOSE, stop_reason, qty=close_qty,
+                               side=close_side, short=close_short,
+                               terminal=T_STATE_UNWOUND, detail=close_detail)
+            return _result(ACTION_CLOSE, stop_reason, terminal=T_STATE_UNWOUND)
     spread_gate = _t_effective_spread(params, ctx)
 
     # Buy-first and sell-first rounds are mirror images, not one formula with a flipped sign:
@@ -1654,6 +1674,14 @@ def t_round_state(params, ctx, existing_round):
     if force:
         ok, why, terminal = t_allow_buy_back(params, ctx, legs, balance_qty, price)
         if not ok:
+            if terminal == T_STATE_CHASED:
+                chase_qty = _lot_floor(need, lot)
+                chase_short = _t_short(params, KIND_SELL_PAIR, legs["symbol"])
+                chase_detail = {"close_order": True, "qty": chase_qty,
+                                "side": "buy", "short_code": chase_short}
+                return _result(ACTION_CLOSE, why, qty=chase_qty, side="buy",
+                               short=chase_short, terminal=terminal,
+                               detail=chase_detail)
             return _result(ACTION_CLOSE, why, terminal=terminal)
     cash = _t__num(ctx.get("available_cash"))
     if cash is None:
@@ -1795,7 +1823,7 @@ class TRoundBook(object):
         return merged
 
     # -- rebuild ---------------------------------------------------------
-    def rebuild_from(self, orders, fills, day=_EMPTY):
+    def rebuild_from(self, orders, fills, day=_EMPTY, sealed=None):
         """Rebuild the day's rounds from the counter's order and fill rows.
 
         Returns (rebuilt, unknown). What makes this possible at all: one short code per leg per
@@ -1836,6 +1864,8 @@ class TRoundBook(object):
                 groups.get((head, KIND_BUY_FIRST_PAIR), []))
             pair_buy_rows, pair_buy_fills = _split_rows(
                 groups.get((head, KIND_SELL_PAIR), []))
+            close_rows, close_fills = _split_rows(
+                groups.get((head, KIND_CLOSE_OUT), []))
             if (buy_rows or buy_fills) and (sell_rows or sell_fills):
                 unknown.append({"symbol_head": head, "status": T_STATE_UNKNOWN,
                                 "why": "both_directions_same_day: the remark cannot tell the "
@@ -1853,7 +1883,8 @@ class TRoundBook(object):
                 unknown.append({"symbol_head": head, "status": T_STATE_UNKNOWN,
                                 "why": "pair_leg_without_first_leg"})
                 continue
-            all_rows = first_rows + first_fills + pair_rows + pair_fills
+            all_rows = (first_rows + first_fills + pair_rows + pair_fills
+                        + close_rows + close_fills)
             days = set(str(row.get("day")) for row in all_rows if row.get("day"))
             if len(days) > _ONE:
                 unknown.append({"symbol_head": head, "status": T_STATE_UNKNOWN,
@@ -1861,6 +1892,7 @@ class TRoundBook(object):
                 continue
             first_filled, first_price = _leg_fill_totals(first_rows, first_fills)
             pair_filled, pair_price = _leg_fill_totals(pair_rows, pair_fills)
+            close_filled, close_price = _leg_fill_totals(close_rows, close_fills)
             symbol = _symbol_for_head(head, orders, fills, self.params) or head
             seq = self.next_seq(symbol, day)
             status = T_STATE_OPEN
@@ -1868,17 +1900,29 @@ class TRoundBook(object):
             if first_filled > _ZERO and pair_filled >= first_filled:
                 status = T_STATE_DONE
                 terminal = T_STATE_DONE
+            elif first_filled > _ZERO and close_filled >= (first_filled - pair_filled):
+                status = T_STATE_UNWOUND
+                terminal = T_STATE_UNWOUND
             rnd = {"id": t_round_id(symbol, direction, day, seq), "symbol": symbol, "day": day,
                    "direction": direction, "status": status, "terminal": terminal,
                    "qty": int(first_filled), "first_filled": int(first_filled),
                    "first_price": first_price, "pair_filled": int(pair_filled),
-                   "pair_price": pair_price, "rebuilt": True, "frozen_cash": _ZERO_F}
+                   "pair_price": pair_price, "close_filled": int(close_filled),
+                   "close_price": close_price, "rebuilt": True, "frozen_cash": _ZERO_F}
             if direction == T_DIR_BUY_FIRST:
                 rnd["buy_filled"], rnd["buy_price"] = int(first_filled), first_price
                 rnd["sell_filled"], rnd["sell_price"] = int(pair_filled), pair_price
             else:
                 rnd["sell_filled"], rnd["sell_price"] = int(first_filled), first_price
                 rnd["buy_filled"], rnd["buy_price"] = int(pair_filled), pair_price
+            seal_info = None
+            if isinstance(sealed, dict):
+                seal_info = sealed.get(rnd["id"])
+            if isinstance(seal_info, dict) and str(seal_info.get("day") or _EMPTY) == str(day or _EMPTY):
+                rnd["status"] = str(seal_info.get("terminal") or rnd["status"])
+                rnd["terminal"] = rnd["status"]
+                rnd["unwind_reason"] = str(seal_info.get("reason") or _EMPTY)
+                rnd["frozen_cash"] = _ZERO_F
             self.rounds[rnd["id"]] = rnd
             rebuilt.append(rnd)
 

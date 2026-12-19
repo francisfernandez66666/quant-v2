@@ -28,7 +28,7 @@ class SellObsSnapshotTest(unittest.TestCase):
                            "sell_obs_snap_at": 0.0})
         self.params = dict(mod.PARAMS)
         mod.PARAMS.clear()
-        mod.PARAMS.update({"sell_obs_restore_max_age_sec": 300,
+        mod.PARAMS.update({"sell_obs_restore_max_age_sec": 600,
                            "sell_confirm_reset_buffer_pct": 0.5})
 
     def tearDown(self):
@@ -99,9 +99,9 @@ class SellObsSnapshotTest(unittest.TestCase):
         mod.PARAMS["sell_obs_snapshot"] = text
         positions = {"002212.SZ": {"qty": 2600.0}}
         for _day, _now, _knob in [
-            ("20261219", self.t0 + 30, 300),
-            (self.day, self.t0 + 301, 300),
-            (self.day, self.t0 - 1, 300),
+            ("20261219", self.t0 + 30, 600),
+            (self.day, self.t0 + 601, 600),
+            (self.day, self.t0 - 1, 600),
             (self.day, self.t0 + 30, 0),
             (self.day, self.t0 + 30, None),
         ]:
@@ -140,12 +140,12 @@ class SellObsSnapshotTest(unittest.TestCase):
         self.assertEqual(buf.getvalue(), "")
         buf = io.StringIO()
         with redirect_stdout(buf):
-            mod._sell_obs_snapshot_emit(self.day, self.t0 + 150)
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 300)
         self.assertIn("SELL_OBS_SNAP", buf.getvalue())
         mod._STATE["sell_obs"] = {}
         buf = io.StringIO()
         with redirect_stdout(buf):
-            mod._sell_obs_snapshot_emit(self.day, self.t0 + 160)
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 310)
         self.assertIn(" n=0", buf.getvalue())
 
 

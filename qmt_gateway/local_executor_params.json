@@ -3598,7 +3598,7 @@
     "tp_profit_giveback_frac_pct": 35,
     "tp_profit_lock_pp": 1.5,
     "tp_profit_protect_enabled": true,
-    "sell_obs_restore_max_age_sec": 300,
+    "sell_obs_restore_max_age_sec": 600,
     "add_loss_guard_enabled": false,
     "add_loss_guard_loss_pct": 0,
     "add_pyramid_arm_pct": 0,

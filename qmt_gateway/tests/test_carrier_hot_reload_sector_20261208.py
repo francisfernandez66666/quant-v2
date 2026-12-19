@@ -171,7 +171,39 @@ class HotReloadSectorBakeTest(unittest.TestCase):
             patches["run"] = mock.Mock(side_effect=_run_side_effect)
         return patches
 
+    def _shared_today(self):
+        return datetime.datetime.now(
+            datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
+
+    # 中文：写当日共享产物 carrier_shared.json（含 sector_state / sector_state_map）。
+    def _write_shared(self, trend, day, state_map=None):
+        states = {}
+        for name, item in (trend or {}).items():
+            st = (item or {}).get("state") if isinstance(item, dict) else item
+            if st:
+                states[name] = str(st)
+        today = self._shared_today()
+        shared = {
+            "shared_day": today, "shared_hash": "test",
+            "precalc_meta": {}, "sector_map_meta": {},
+            "params": {
+                "precalc": {}, "sector_map": {},
+                "sector_state": states,
+                "sector_state_map": dict(state_map or {}),
+                "sector_state_day": day,
+                "flow_snapshot": {},
+                "side_policy": {"enabled": False, "day": today},
+                "risk_list_dynamic": [],
+                "risk_list_dynamic_day": today,
+                "t_macro_market": {},
+            },
+        }
+        with open(os.path.join(self.build, "qmt_gateway", "carrier_shared.json"),
+                  "w", encoding="utf-8") as fh:
+            json.dump(shared, fh, ensure_ascii=True)
+
     def _run(self, qc, trend, day="20261209", abort="build", state_map=None):
+        self._write_shared(trend, day, state_map=state_map)
         patches = self._patches(qc, trend, day, abort, state_map=state_map)
         buf = io.StringIO()
         with contextlib.ExitStack() as stack:
