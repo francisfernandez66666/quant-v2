@@ -78,6 +78,11 @@ class TestDefaultProfileIsByteToday(unittest.TestCase):
     def test_canonical_friend_cfg_passes(self):
         self.assertEqual(gw_mod.validate_friend_profile(friend_cfg(), **enforce_kwargs()), [])
 
+    def test_friend_cfg_flow_relay_false_still_passes(self):
+        # Stage 3：admin 盒把 flow_relay_enabled 显式关 false 后仍必须过出厂档自证
+        self.assertEqual(
+            gw_mod.validate_friend_profile(friend_cfg(flow_relay_enabled=False), **enforce_kwargs()), [])
+
 
 class TestAttributionLocks(unittest.TestCase):
     """归属四项：一把钥匙、一个主人、两个 user_id 口径同值、不许两把不同钥匙。"""

@@ -2,10 +2,10 @@
 #
 # 为什么独立 unit 而不是混进夜间链：daily_basic 的股本/市值/股息率是 LnMktCap/DP/STO20
 # 与 FlowCap 分母的历史面，缺一天就少一天的历史；而夜间链在 11-28 后长期 enabled=false，
-# 挂在链里等于这几天根本没补。与 quant-moneyflow.timer 同一取向：数据腿比研究活得久。
+# 挂在链里等于这几天根本没补。独立数据腿比研究活得久，不依赖夜间链启停。
 #
-# 15:45 的取法：资金流 append 腿 15:35 起跑（约 20 分钟），本腿排其后；
-# 两者读同一份 trading.db（WAL 模式），用**同一把** flock 串行，避免同库两写者抢锁。
+# 15:45 的取法：云端资金流已改由采集点直取并经 /api/flow/ingest 落库（旧 15:35 timer 已退役），
+# 本腿继续独立运行；读同一份 trading.db（WAL 模式），以 quant-dataload.lock 与回填/日线腿串行。
 # flock -w 180 而非 -n：日更腿只有 1 天的数据（1673 次里的 1 次），等得住；
 # 首采/回填工单持锁 14 分钟时被拒会白丢一天。回填期间禁止跑夜间链（方案 §C.3）。
 #
@@ -14,7 +14,7 @@
 # 0640 root:quant 属主（与 moneyflow 的 relay token 同口径）。
 [Unit]
 Description=Quant tushare daily_basic column backfill (daily leg, fills only NULL columns)
-After=network-online.target quant-moneyflow.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]

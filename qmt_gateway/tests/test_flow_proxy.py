@@ -12,8 +12,10 @@
   4. 路由映射：参数非法→400、上游不可用→502、正常→200，且该路由排在 broker 连接闸之前。
 """
 import io
+import json
 import os
 import sys
+import tempfile
 import unittest
 import urllib.error
 from types import SimpleNamespace
@@ -45,9 +47,11 @@ class _Handler:
         self.path = path
 
 
-def _route(query, method="GET"):
-    """以桩 self 调 Gateway._do_flow_money —— 该函数不引用任何 self 属性，可安全解绑调用。"""
+def _route(query, method="GET", cfg=None):
+    """以桩 self 调 Gateway._do_flow_money —— 该函数只读 self.cfg（flow_relay_enabled）。"""
     stub = SimpleNamespace()
+    if cfg is not None:
+        stub.cfg = cfg
     return gateway.Gateway._do_flow_money(stub, _Handler("/flow/money?" + query))
 
 
@@ -234,6 +238,53 @@ class TestRouteMapping(unittest.TestCase):
             status, payload = _route("kind=fflow&secid=1.000001&klt=1&lmt=0")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
+
+    def test_flow_relay_enabled_default_true(self):
+        self.assertIs(gateway.DEFAULT_CONFIG.get("flow_relay_enabled"), True)
+        with mock.patch.object(flow_proxy, "fetch_upstream", return_value=(200, _FFLOW_BODY)) as up:
+            status, payload = _route("kind=fflow&secid=1.000001&klt=1&lmt=0", cfg={})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(up.call_count, 1)
+
+    def test_load_config_flow_relay_disabled_explicit(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump({"flow_relay_enabled": False}, f)
+            path = f.name
+        try:
+            cfg = gateway.load_config(path)
+        finally:
+            os.unlink(path)
+        self.assertIs(cfg.get("flow_relay_enabled"), False)
+
+    def test_flow_relay_disabled_403_without_calling_proxy(self):
+        for q in ("kind=fflow&secid=1.000001&klt=1&lmt=0",
+                  "kind=clist&fs=m:90+t:2&fields=f12,f14&pn=1&pz=100"):
+            with mock.patch.object(flow_proxy, "relay_fflow") as relay_f, \
+                    mock.patch.object(flow_proxy, "relay_clist") as relay_c, \
+                    mock.patch.object(flow_proxy, "fetch_upstream") as up:
+                status, payload = _route(q, cfg={"flow_relay_enabled": False})
+            self.assertEqual(status, 403, q)
+            self.assertFalse(payload["ok"], q)
+            self.assertEqual(payload.get("err"), "flow_relay_disabled", q)
+            relay_f.assert_not_called()
+            relay_c.assert_not_called()
+            up.assert_not_called()
+
+    def test_route_flow_relay_disabled_via_handle(self):
+        class _GatewayStub:
+            _do_flow_money = gateway.Gateway._do_flow_money
+            cfg = {"flow_relay_enabled": False}
+
+        with mock.patch.object(flow_proxy, "relay_fflow") as relay_f, \
+                mock.patch.object(flow_proxy, "fetch_upstream") as up:
+            status, payload = gateway.Gateway.handle(
+                _GatewayStub(), "GET", "/flow/money", None,
+                _Handler("/flow/money?kind=fflow&secid=1.000001&klt=1&lmt=0"))
+        self.assertEqual(status, 403)
+        self.assertFalse(payload["ok"])
+        relay_f.assert_not_called()
+        up.assert_not_called()
 
     def test_bad_params_400(self):
         for query in ("kind=fflow&secid=000001",           # secid 缺市场前缀

@@ -42,7 +42,7 @@ func TestStockFlowStaleRuleRegisteredAndKeyAligned(t *testing.T) {
 	if rule.Level != "p1" {
 		t.Fatalf("Level 应为 p1（打分腿在拿陈旧读数），got %q", rule.Level)
 	}
-	for _, needle := range []string{"/api/status.flow", "quant-moneyflow.timer"} {
+	for _, needle := range []string{"/api/status.flow", "flow_collector"} {
 		if !strings.Contains(rule.Message, needle) {
 			t.Fatalf("文案缺处置方向 %q：%s", needle, rule.Message)
 		}

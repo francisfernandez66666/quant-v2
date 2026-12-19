@@ -185,7 +185,7 @@ func DefaultAlertRules() []AlertRule {
 		// /api/status.flow 六键是唯一真相源（stock_flow_day/codes/total/coverage/known），
 		// 本条只把库里的日期事实搬到量规，不在这里判采集链哪一段坏了。
 		// English: p1 push when stock moneyflow lags >=3 trading days (timer runs weekdays 15:35).
-		{Name: "stock_flow_stale", Metric: "stock_flow_stale_trading_days", Op: "gt", Threshold: 2, For: "0s", Level: "p1", Message: "个股资金流停更（落后 ≥3 个交易日）：FlowToday/Flow5d/flow_resid 三条腿开始拿陈旧读数打分，查 quant-moneyflow.timer / 盒子中继 / 东财侧（/api/status.flow 六键是唯一真相源）"},
+		{Name: "stock_flow_stale", Metric: "stock_flow_stale_trading_days", Op: "gt", Threshold: 2, For: "0s", Level: "p1", Message: "个股资金流停更（落后 ≥3 个交易日）：FlowToday/Flow5d/flow_resid 三条腿开始拿陈旧读数打分，查 flow_collector 采集点 enabled/control_revision / 盒子采集计划任务 / 云端 flow ingest / 东财侧（/api/status.flow 六键是唯一真相源）"},
 		// §292 A8-3/A8-6（2026-12-02，第 27 条）：资金流腿长期降频到兜底档。
 		// 为什么单独立一条而不是把 market_data_stale 的阈值挪过来：这两条腿的处置方向完全不同
 		// （指数是"点位在退"，资金流是"乘子少一项"），折成一句就会天天混着响。

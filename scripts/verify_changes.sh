@@ -20318,7 +20318,7 @@ done
 # ⑨ 用例在册且条数等值（增删用例必须同批改这里——否则"用例数"这条读数会变瞎）
 CNT166=$((CNT166 + 1))
 N166=$(grep -c 'def test_' "$TST166" || true)
-[ "${N166:-0}" -eq 21 ] || fail166 "test_friend_profile.py 用例数是 ${N166}（应为 21：缺省即今天 3 + 归属 5 + 通道主机目录监听行情 6 + 致命性 2 + CLI 2 + 行情行为 2 + 合法通过 1）"
+[ "${N166:-0}" -eq 22 ] || fail166 "test_friend_profile.py 用例数是 ${N166}（应为 22：缺省即今天 3 + 归属 5 + 通道主机目录监听行情 6 + 致命性 2 + CLI 2 + 行情行为 2 + 合法通过 1 + Stage 3 flow_relay 关 1）"
 CNT166=$((CNT166 + 1))
 for tc in test_absent_profile_key_does_nothing test_rejects_two_tokens test_rejects_broker_xt test_enforce_exits_with_code_2 test_disabled_returns_403 test_enabled_keeps_today_shape_empty_ticks_200; do
 	grep -qF "def ${tc}(" "$TST166" || fail166 "关键用例 ${tc} 不在册"
@@ -30870,96 +30870,97 @@ PY
 echo "ok - §260 §STOCK-FLOW-COLLECT 锁通过（两表/主键/Go 采集/两模式/只走中继/full 拒/BSE 跳过/幂等/只存原子量/f57 兼容/双分母/跨语言等值/行为腿绿，累计判定点 ${CNT260}）"
 echo ""
 
-# ── §261 §MONEYFLOW-SCHEDULE（2026-11-28 档 3b：独立 timer + 完成标记 + 夜间链等待闸）──
-# owner 两条裁决：①调度走独立 systemd timer（15:35 起，比夜间链早收工）；
-# ②采集打标记、夜间链**等它**（或等到兜底时限）。
+# ── §261 §MONEYFLOW-SCHEDULE（2026-11-28 档 3b；2026-12-19 Stage 3 旧 systemd unit 退役，改锁云端 ingest + Windows 采集端部署面）──
+# owner 两条裁决仍然成立：①采集腿独立于夜间链；②采集打标记、夜间链**等它**（或等到兜底时限）。
 # 取向：这条长期数据必须比"自动研究"活得久——现网 rules.scheduler.enabled=false 已持续几天，
 # 挂进夜间链等于这几天根本没人采（ths_* 静默停更一年多的同族形状）。
-echo "==> 261 §MONEYFLOW-SCHEDULE（unit 五件 / 标记与 flock / 夜间闸四态 / 第 17 探针 / 读面与前端）..."
+echo "==> 261 §MONEYFLOW-SCHEDULE（旧 unit 退役 / 采集端部署面 / 标记与夜间闸四态 / 第 17 探针 / 读面与前端）..."
 fail261() {
 	echo "--- FAIL: §261 $*"
 	FAIL=1
 	B261_FAILED=1
 }
 CNT261=0
-U261=$(cat deploy/gz-ubuntu/quant-moneyflow.service || true)
-T261=$(cat deploy/gz-ubuntu/quant-moneyflow.timer || true)
 G261=$(cat internal/scheduler/moneyflow_gate.go || true)
 W261=$(cat internal/scheduler/worker.go || true)
 CFG261=$(cat internal/config/config.go || true)
 FS261=$(cat internal/server/flow_status.go || true)
 
-# ① unit 三件在位（append + seed 分两个 unit：误 start 一次就重打 5100 次上游）。
+# ① 旧 unit 三件已从仓库退役；新采集端文件/契约/部署脚本在位；dailybasic 不再依赖旧 unit。
 CNT261=$((CNT261 + 1))
-python3 - <<'PY' || fail261 "unit 文件不齐（§261 ①）"
-import os
+python3 - <<'PY' || fail261 "旧 unit 未退役或新采集端部署面缺件（§261 ①）"
+import os, pathlib
 for f in ("deploy/gz-ubuntu/quant-moneyflow.service",
           "deploy/gz-ubuntu/quant-moneyflow.timer",
-          "deploy/gz-ubuntu/quant-moneyflow-seed.service"):
-    assert os.path.exists(f), f
-assert not os.path.exists("deploy/gz-ubuntu/quant-moneyflow-seed.timer"), \
-    "seed 不该有 timer（首采是一次性动作，只能人工 start）"
+          "deploy/gz-ubuntu/quant-moneyflow-seed.service",
+          "deploy/gz-ubuntu/quant-moneyflow-seed.timer"):
+    assert not os.path.exists(f), "旧 unit 仍在仓库: %s" % f
+for f in ("qmt_gateway/flow_collector.py",
+          "qmt_gateway/contract/flow_ingest.json",
+          "deploy/qmt-friend/flow_collector.template.json",
+          "deploy/qmt-friend/setup_flow_collector.ps1",
+          "deploy/qmt-friend/start_flow_collector.ps1",
+          "deploy/qmt-friend/install_flow_collector_tasks.ps1"):
+    assert os.path.exists(f), "新采集端部署面缺件: %s" % f
+u = pathlib.Path("deploy/gz-ubuntu/quant-dataload-dailybasic.service").read_text(encoding="utf-8")
+assert "quant-moneyflow" not in u, "dailybasic.service 仍引用旧 unit"
 PY
 
-# ② 节奏与幂等四键：Mon..Fri 15:35 + Persistent + TimeoutStartSec + Restart=no。
+# ② 节奏/契约：三窗口 + max_body_bytes=49152 + Mon..Fri 三任务（09:25/12:55/15:35）。
 CNT261=$((CNT261 + 1))
-python3 - <<'PY' || fail261 "timer/service 四个关键键缺失（§261 ②）"
+python3 - <<'PY' || fail261 "采集端窗口/契约或计划任务定义缺失（§261 ②）"
+import json, pathlib
+tpl = json.loads(pathlib.Path("deploy/qmt-friend/flow_collector.template.json").read_text(encoding="utf-8"))
+assert tpl["run_windows"] == ["09:25-11:35", "12:55-15:05", "15:35-16:30"], tpl.get("run_windows")
+assert tpl["max_body_bytes"] == 49152 and tpl["control_poll_sec"] == 30 and tpl["intraday_interval_sec"] == 60
+assert tpl["token_file"].endswith("flow_collector_token")
+inst = pathlib.Path("deploy/qmt-friend/install_flow_collector_tasks.ps1").read_text(encoding="utf-8")
+for name in ("QMTF-Flow-Collector-Start-0925", "QMTF-Flow-Collector-Start-1255", "QMTF-Flow-Collector-Start-1535"):
+    assert name in inst, name
+assert '"/SC", "WEEKLY"' in inst and '"/D", "MON,TUE,WED,THU,FRI"' in inst and '"/RI"' in inst and '"/DU"' in inst
+start = pathlib.Path("deploy/qmt-friend/start_flow_collector.ps1").read_text(encoding="utf-8")
+for w in ("09:25", "11:35", "12:55", "15:05", "15:35", "16:30"):
+    assert w in start, w
+PY
+
+# ③ 钥匙通道：token 只从 token_file 读、不进命令行；Windows 采集端配置/ACL 收敛。
+CNT261=$((CNT261 + 1))
+python3 - <<'PY' || fail261 "token 通道或 ACL 收敛不合规（§261 ③）"
 import pathlib
-t = pathlib.Path("deploy/gz-ubuntu/quant-moneyflow.timer").read_text(encoding="utf-8")
-s = pathlib.Path("deploy/gz-ubuntu/quant-moneyflow.service").read_text(encoding="utf-8")
-assert "OnCalendar=Mon..Fri *-*-* 15:35:00" in t, t
-assert "Persistent=true" in t, "漏跑不补＝长期数据永久缺天"
-assert "TimeoutStartSec=3000" in s
-assert "Restart=no" in s, "失败就重打上游只会更糟"
-assert "--mode=append" in s and "--mode=seed" not in s
-# trading.db 是 WAL 模式：以 root 打开写会在同目录留下 root 属主的 -wal/-shm，
-# 之后 quant/quant-research（都跑 quant 身份）再写同一份库就 EACCES。
-# 2026-11-28 部署实读补上；锁文件因此也不能放 /run（非 root 不可建）。
-assert "User=quant" in s and "Group=quant" in s, "moneyflow.service 没跑 quant 身份（WAL 库会被 root 写坏属主）"
-assert "/var/lib/quant-trading-v2/quant-moneyflow.lock" in s, "锁文件放 /run 时非 root 无法创建"
-seed = pathlib.Path("deploy/gz-ubuntu/quant-moneyflow-seed.service").read_text(encoding="utf-8")
-assert "--mode=seed" in seed
-assert "User=quant" in seed and "Group=quant" in seed, "seed.service 同样必须跑 quant 身份"
-assert "/var/lib/quant-trading-v2/quant-moneyflow.lock" in seed, "seed 与 append 必须共用同一把锁"
+start = pathlib.Path("deploy/qmt-friend/start_flow_collector.ps1").read_text(encoding="utf-8")
+assert "max_body_bytes -ne 49152" in start and "token_file" in start and "token_present=1" in start
+setup = pathlib.Path("deploy/qmt-friend/setup_flow_collector.ps1").read_text(encoding="utf-8")
+assert "icacls" in setup and "/inheritance:r" in setup and "flow_collector_token" in setup
+fc = pathlib.Path("qmt_gateway/flow_collector.py").read_text(encoding="utf-8")
+assert "--token is not allowed" in fc and "token_file" in fc
+assert "Authorization" in fc and "Bearer " in fc
 PY
 
-# ③ 配额三键 + 钥匙只从文件读（不经命令行、不经对话、不进日志）。
+# ④ 单进程互斥锁：启动器 + 采集端共用 state_dir/flow_collector.lock，存活即 SKIP busy=1。
 CNT261=$((CNT261 + 1))
-python3 - <<'PY' || fail261 "配额或钥匙通道不合规（§261 ③）"
+python3 - <<'PY' || fail261 "采集端单进程锁缺件（§261 ④）"
 import pathlib
-s = pathlib.Path("deploy/gz-ubuntu/quant-moneyflow.service").read_text(encoding="utf-8")
-for k in ("CPUQuota=30%", "MemoryHigh=300M", "MemoryMax=400M"):
-    assert k in s, k
-assert "--token-file " in s and "--token " not in s, "钥匙不许上命令行"
-seed = pathlib.Path("deploy/gz-ubuntu/quant-moneyflow-seed.service").read_text(encoding="utf-8")
-assert "--token-file " in seed and "--token " not in seed
+start = pathlib.Path("deploy/qmt-friend/start_flow_collector.ps1").read_text(encoding="utf-8")
+fc = pathlib.Path("qmt_gateway/flow_collector.py").read_text(encoding="utf-8")
+assert "flow_collector.lock" in start and 'Anchor "SKIP" "busy"' in start
+assert "flow_collector.lock" in fc and "O_EXCL" in fc and "acquire_lock" in fc
+assert "def release_lock" in fc
 PY
 
-# ④ 互斥锁：两条 unit 共用同一把 flock（-n，拿不到就失败，不排队）。
+# ⑤ 第 17 发版探针：旧链退役三判据（unit 文件数=0 / 二进制不在原位 / timer 不 active）
+#    + 新采集点 enabled>=1；selftest 固定读数同步为退役态。
 CNT261=$((CNT261 + 1))
-python3 - <<'PY' || fail261 "两个 unit 没共用同一把 flock（§261 ④）"
-import pathlib
-a = pathlib.Path("deploy/gz-ubuntu/quant-moneyflow.service").read_text(encoding="utf-8")
-b = pathlib.Path("deploy/gz-ubuntu/quant-moneyflow-seed.service").read_text(encoding="utf-8")
-# 锁路径必须在**数据目录**（`/var/lib/...`，quant 可写），不能放 `/run`：
-# 2026-11-28 部署实读，service 以 quant 身份跑，`/run` 下非 root 建不了锁文件。
-assert "flock -n /var/lib/quant-trading-v2/quant-moneyflow.lock" in a and \
-    "flock -n /var/lib/quant-trading-v2/quant-moneyflow.lock" in b, "两腿锁路径必须同一把且在数据目录"
-assert a.count("ExecStart=") == 1 and b.count("ExecStart=") == 1
-PY
-
-# ⑤ 第 17 发版探针在位，且判据是**两条**（timer active + 产物在位）——"有 unit 无产物"的形态
-#    在现网是 203/EXIT 静默失败，timer 读数看不见。
-CNT261=$((CNT261 + 1))
-python3 - <<'PY' || fail261 "第 17 探针缺件或只判 timer（§261 ⑤）"
+python3 - <<'PY' || fail261 "第 17 探针退役判据缺件（§261 ⑤）"
 import pathlib
 s = pathlib.Path("scripts/verify_deploy_guangzhou_linux.sh").read_text(encoding="utf-8")
-assert 'probe "moneyflow_timer"' in s
-assert "MONEYFLOW_BIN" in s, "只判 timer 会把 203/EXEC 读成通过"
-assert "emit MONEYFLOW_BIN" in s
-assert s.count('probe "moneyflow_timer"') == 3, \
-    "moneyflow_timer 应有三条出门（PASS / 产物不在位 / timer 不在位），实际 %d 条" \
-    % s.count('probe "moneyflow_timer"')
+assert 'probe "moneyflow_retired"' in s and 'probe "moneyflow_timer"' not in s
+for tok in ("MONEYFLOW_UNITS", "FLOW_COLLECTORS_ENABLED", "emit MONEYFLOW_BIN",
+            "emit MONEYFLOW_UNITS", "emit FLOW_COLLECTORS_ENABLED",
+            "MONEYFLOW_BIN=no", "MONEYFLOW_UNITS=0", "FLOW_COLLECTORS_ENABLED=1"):
+    assert tok in s, tok
+assert s.count('probe "moneyflow_retired"') == 4, \
+    "moneyflow_retired 应有四条出门（unit/二进制残留 / timer active / 无启用采集点 / PASS），实际 %d 条" \
+    % s.count('probe "moneyflow_retired"')
 PY
 
 # ⑥ 标记写入口：原子写（tmp+rename）+ status 六态齐全 + 读侧键名逐字对齐。
@@ -31026,6 +31027,8 @@ PY
 # ⑨ 行为腿：四态（非交易日/标记缺失/标记当日/超兜底时限）+ 豁免集显式 + 读标记 fail-closed。
 CNT261=$((CNT261 + 1))
 GO261_RC=0
+NFLOW261=$(go test ./internal/scheduler -list 'TestFlowGate' 2>/dev/null | grep -c '^TestFlowGate' || true)
+[ "${NFLOW261:-0}" -ge 1 ] || fail261 "夜间闸行为用例不在册（TestFlowGate 未列出，§261 ⑨）"
 go test ./internal/scheduler -run 'TestFlowGate' -count=1 >/dev/null 2>&1 || GO261_RC=$?
 [ "$GO261_RC" = "0" ] || fail261 "夜间闸四态行为腿未过（§261 ⑨）"
 
@@ -31033,6 +31036,7 @@ go test ./internal/scheduler -run 'TestFlowGate' -count=1 >/dev/null 2>&1 || GO2
 CNT261=$((CNT261 + 1))
 python3 - <<'PY' || fail261 "资金流采集读面或前端行缺件（§261 ⑩）"
 import pathlib
+import re
 fs = pathlib.Path("internal/server/flow_status.go").read_text(encoding="utf-8")
 for k in ("stock_flow_known", "stock_flow_day", "stock_flow_codes", "stock_flow_coverage_pct",
           "stock_flow_run_age_sec", "stock_flow_run_status"):
@@ -31051,7 +31055,8 @@ rs = pathlib.Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
 assert 'data-testid="moneyflow-gate"' in rs, "研究页没有资金流采集闸这一行"
 assert "'moneyflow_gate_on' in schedStatus" in rs, "渲染判据用的是 in（键缺席必须整行不渲染，不拿 undefined 冒充关）"
 bt = pathlib.Path("web/src/__tests__/research_moneyflow_gate_banner_20261128.test.jsx").read_text(encoding="utf-8")
-assert bt.count("it(") >= 3, "横幅用例不足三态（齐全/键缺席/显式关）"
+_it_lines = [l for l in bt.splitlines() if not l.lstrip().startswith("//") and re.search(r'\bit\s*\(', l)]
+assert len(_it_lines) >= 3, "横幅用例不足三态（齐全/键缺席/显式关）"
 PY
 
 # ⑪ 开关联动读数两处出门：researchd 启动清单点名生效值 + SchedulerStatus 三键。
@@ -31074,7 +31079,7 @@ assert "func (c SchedulerConfig) MoneyflowGateOn()" in cfg or "MoneyflowGateOn()
 PY
 
 [ "${B261_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §261 §MONEYFLOW-SCHEDULE 锁通过（unit 三件/节奏四键/配额与钥匙/flock 互斥/第 17 探针两判据/标记原子写六态/夜间闸分支与负锁/开关单点/四态行为腿/读面六键与前端行/生效值两处出门，累计判定点 ${CNT261}）"
+echo "ok - §261 §MONEYFLOW-SCHEDULE 锁通过（旧 unit 退役 / 采集端部署面与窗口 / 单进程锁 / 第 17 探针退役三判据 / 标记原子写六态 / 夜间闸分支与负锁 / 开关单点 / 四态行为腿 / 读面六键与前端行 / 生效值两处出门，累计判定点 ${CNT261}）"
 echo ""
 
 # ── §262 §REPLAY-INTEGRATION（2026-11-28 收口：整树编译 + 改动面包 + 双闸 + 三派生链 + 两载体）──

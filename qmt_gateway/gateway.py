@@ -142,6 +142,9 @@ DEFAULT_CONFIG = {
     # 远端机器只承担"信号接收 + 交易数据交互"（owner 裁决），行情一律由决策机的 feed 单例供给。
     # 缺省 True＝今天（/quotes 照常应答）；friend 档必须显式 False（校验项 9）。
     "quotes_enabled": True,
+    # §FLOW-INGEST-PUSH Stage 3（2026-12-19）：GET /flow/money 资金流只读中继开关。
+    # 缺省 True 兼容旧配置；admin 盒显式 False ⇒ /flow/money 返回 403 且不调 flow_proxy。
+    "flow_relay_enabled": True,
     # friend 档下 `db` / `bridge_report_dir` 必须落在这些**本地盘前缀**之内（校验项 7）。
     # 取向是"正向白名单"而不是"反向排除 UNC/映射盘"：Windows 下映射盘符与本地盘符同形，
     # 反排根本判不准；而文件桥在共享盘上会**静默坏在下行**（os.replace 冲突、轮转删不掉、
@@ -1484,6 +1487,12 @@ class Gateway:
         参数非法 → 400；上游不可用 → 502。绝不返回半截数据，也绝不把 0 当读数。
         English: read-only fund-flow relay; the upstream body is passed through verbatim.
         """
+        # §FLOW-INGEST-PUSH Stage 3：默认开启（兼容旧配置）；显式 false 时直接关门，
+        # 不解析参数、不碰 flow_proxy、不打上游（admin 盒退出中继，防止旧节点链继续分流）。
+        cfg = getattr(self, "cfg", None)
+        if cfg is not None and not bool(cfg.get("flow_relay_enabled", True)):
+            return 403, {"ok": False, "err": "flow_relay_disabled",
+                         "hint": "资金流中继已关闭（flow_relay_enabled=false）"}
         query = ""
         if request_handler is not None:
             query = urlparse(getattr(request_handler, "path", "") or "").query

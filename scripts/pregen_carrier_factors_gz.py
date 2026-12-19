@@ -500,14 +500,14 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
     # §REPLAY-INPUTS 2026-11-28（档 3/档 4）：资金流输入**优先读库**。
     # 原来只读 `<DataDir>/moneyflow_history/<code>.json`——那是引擎"偶然碰到某只票才缓存"的副产品
     # （现网实测 2870 个文件里 68.1% 的末根已超过 5 天），既不是采集也没有覆盖率。
-    # 现在唯一写口是 `quant-moneyflow.service`（15:35 timer，上游 120 根滚动窗口），
+    # 现在写口是云端 flow ingest（交易日结束提交 stock final 快照事务，采集端受 120 根滚动窗口约束），
     # json 只作**旧库尚未回填时的兜底**：它没有 f57 净占比，因此只能支撑"占流通市值"那一条腿，
     # 绝不能拿它去填 flow_today_pct——那会把"占成交额"的键写成另一种量纲（本批要消灭的缺陷）。
     # 先落一个 False：库路径命中后置 True，下面的 json 兜底与板块兜底都**只在还没数时**才写。
     # 这个顺序不能颠倒——被后面的 `stock_flow_done = False` 抹掉的话，
     # 板块腿会覆盖刚拿到的个股读数，而两边代码各自看起来都完全正确。
     stock_flow_done = False
-    # ── 库路径（首选）：stock_moneyflow_daily 由 15:35 的 systemd timer 天天追加 ──
+    # ── 库路径（首选）：stock_moneyflow_daily 由云端 flow ingest 交易日提交后天天落库 ──
     # 判据分两层，各管各的，不许互相顶班：
     #   当日档：取"不晚于烘参日的最后一行"，再按 FLOW_FRESH_DAYS 判新鲜——
     #     与 json 路径同语义（盘前跑时"今日"结构上不存在，判据只能是末根账龄而不是必须今天）。

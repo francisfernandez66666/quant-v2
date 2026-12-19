@@ -150,25 +150,25 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     probe "watchdog_timer" 1 "state=${v:-missing}（假活无人兜底：/livez 卡死只能人工重启）"
   fi
 
-  # 第 17 条探针（2026-11-28 §REPLAY-INPUTS 档 3b）：个股资金流采集 timer 必须在位且在走。
-  # 这张表是**长期数据**且上游只给 120 根滚动窗口——漏一天就永久少一天，
-  # 而它的失效形态不是报错，是"fac_175/179 用旧数据算出看着正常的分"
-  # （ths_* 静默停更一年多就是这个形状）。所以"装没装 timer"必须进发版判据，
-  # 而不是等三个月后有人问"资金流历史怎么只有两周"。
-  #
-  # ★ 判据是**两条**而不是一条：timer active **且** unit 里 ExecStart 指的那个二进制真的在位。
-  #   本仓吃过三次"有 unit 无产物"（AGENTS「有脚本无调度」同族）：unit enable 了、
-  #   `is-active` 绿着，但 systemd 每次触发都 203/EXEC，journal 里安静地躺着失败。
-  #   timer 读数看不见这件事，只有把产物在位性并进同一条判据，才看得见这种漏装。
+  # 第 17 条探针（2026-12-19 §FLOW-INGEST-PUSH Stage 3）：旧个股资金流 systemd 采集链已退役
+  # 且有启用中的云端采集点。三层判据缺一不可：
+  #   ① 旧 unit 文件与 /opt/quant/stockmoneyflow 不在原位（防与云端 ingest 双写）；
+  #   ② 旧 timer 非 active/activating；
+  #   ③ flow_collector 至少 1 个 enabled 且未吊销（防退役后长期数据无人写）。
   v="$(get MONEYFLOW_TIMER)"
   bin="$(get MONEYFLOW_BIN)"
-  if [ "$bin" != "yes" ]; then
-    probe "moneyflow_timer" 1 "state=${v:-missing} binary=no（/opt/quant/stockmoneyflow 不在位：timer 每天 203/EXEC，长期数据一条都不落库）"
+  units="$(get MONEYFLOW_UNITS)"
+  coll="$(get FLOW_COLLECTORS_ENABLED)"
+  case "${units:-}" in ''|*[!0-9]*) units="missing" ;; esac
+  case "${coll:-}" in ''|*[!0-9]*) coll="0" ;; esac
+  if [ "$bin" != "no" ] || [ "$units" != "0" ]; then
+    probe "moneyflow_retired" 1 "state=${v:-missing} units=$units binary=${bin:-missing}（旧资金流 unit/二进制仍在原位：与云端 ingest 双写风险，必须归档退役）"
   elif [ "$v" = "active" ] || [ "$v" = "activating" ]; then
-    nm="$(get MONEYFLOW_NEXT)"
-    probe "moneyflow_timer" 0 "state=$v binary=yes next=${nm:-unknown}"
+    probe "moneyflow_retired" 1 "state=${v} units=${units} binary=${bin}（旧资金流 timer 仍运行：与云端 ingest 双写）"
+  elif [ "$coll" -lt 1 ]; then
+    probe "moneyflow_retired" 1 "state=${v:-missing} units=${units} binary=${bin} collectors_enabled=${coll}（旧链已退役但无启用采集点：长期数据无写者）"
   else
-    probe "moneyflow_timer" 1 "state=${v:-missing} binary=${bin}（个股资金流采集器未挂载：长期数据从今天起就在缺天）"
+    probe "moneyflow_retired" 0 "state=${v:-missing} units=$units binary=$bin collectors_enabled=$coll"
   fi
 
   # 第 18 条探针（2026-11-29 §C）：daily_basic 补空列腿部署面。四条判据缺一不可：
@@ -292,9 +292,11 @@ READYZ_CODE=503
 READYZ_IS_JSON=yes
 READYZ_OK=false
 WATCHDOG_TIMER=active
-MONEYFLOW_TIMER=active
+MONEYFLOW_TIMER=inactive
 MONEYFLOW_NEXT=n/a
-MONEYFLOW_BIN=yes
+MONEYFLOW_BIN=no
+MONEYFLOW_UNITS=0
+FLOW_COLLECTORS_ENABLED=1
 DAILYBASIC_TIMER=active
 DAILYBASIC_NEXT=n/a
 DAILYBASIC_BIN=yes
@@ -359,13 +361,17 @@ emit HTTPS_HOME_CODE "$(curl -ksS -o /dev/null -w '%{http_code}' --max-time 15 h
 # 判据只消费布尔位与状态码，不回显 body（响应只含 5 个布尔 + build，无敏感字段）。
 WATCHDOG_TIMER="$(systemctl is-active quant-watchdog.timer 2>/dev/null || echo missing)"
 emit WATCHDOG_TIMER "$WATCHDOG_TIMER"
-# §REPLAY-INPUTS 档 3b：采集 timer 在位性 + 下一次触发时刻（只读，不改任何东西）。
-MONEYFLOW_TIMER="$(systemctl is-active quant-moneyflow.timer 2>/dev/null || echo missing)"
-emit MONEYFLOW_TIMER "$MONEYFLOW_TIMER"
+# §FLOW-INGEST-PUSH Stage 3：旧采集链退役读数（非 active + 原路径无 unit/二进制）
+# + 云端启用中的 flow_collector 数量（第 17 探针判据）。
+MONEYFLOW_TIMER="$(systemctl is-active quant-moneyflow.timer 2>/dev/null | head -1 || true)"
+emit MONEYFLOW_TIMER "${MONEYFLOW_TIMER:-missing}"
 MONEYFLOW_NEXT="$(systemctl list-timers quant-moneyflow.timer --no-pager --no-legend 2>/dev/null | head -1 | awk '{print $6}')"
 emit MONEYFLOW_NEXT "${MONEYFLOW_NEXT:-none}"
-# 产物在位性（第 17 探针的第二条判据）：只判 -x，不执行它（执行会真打上游）。
 if [ -x /opt/quant/stockmoneyflow ]; then emit MONEYFLOW_BIN yes; else emit MONEYFLOW_BIN no; fi
+MONEYFLOW_UNITS="$(systemctl list-unit-files --all --no-legend 2>/dev/null | awk '$1 ~ /^quant-moneyflow/{n++} END{print n+0}')"
+emit MONEYFLOW_UNITS "${MONEYFLOW_UNITS:-0}"
+FLOW_COLLECTORS_ENABLED="$(sudo -n python3 -c "import sqlite3;c=sqlite3.connect('file:/var/lib/quant-trading-v2/trading.db?mode=ro',uri=True);print(c.execute('SELECT COUNT(*) FROM flow_collector WHERE enabled=1 AND length(revoked_at)=0').fetchone()[0])" 2>/dev/null || echo 0)"
+emit FLOW_COLLECTORS_ENABLED "${FLOW_COLLECTORS_ENABLED:-0}"
 # 第 18 探针（2026-11-29 §C）：daily_basic 补空列腿的部署面——timer 在位、二进制在位、
 # auth.json 可读、目标列已有非空行。auth.json 路径是 2026-11-29 云端实读更正过的
 # （/etc/quant 下没有 auth.json，写错路径 timer 首跑必败），所以"可读"必须进判据；
