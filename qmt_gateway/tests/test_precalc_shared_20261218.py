@@ -176,6 +176,44 @@ class PrecalcSharedTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(build, "qmt_gateway",
                                                     "carrier_shared.json")))
 
+    def test_bake_shared_stale_sector_map_bakes_empty_not_stale(self):
+        # 中文：板块连接键过期时烘空表弃权（打 STALE 读数），绝不拿昨日表冒充今日、也不阻断整轮。
+        import contextlib
+        import io
+        d = tempfile.mkdtemp()
+        build = os.path.join(d, "build")
+        os.makedirs(os.path.join(build, "qmt_gateway"))
+        os.makedirs(os.path.join(d, "carrier_shared"))
+        self.hr.DATA_DIR = d
+        self.hr.BUILD_DIR = build
+        self.hr.SHARED_DIR = os.path.join(d, "carrier_shared")
+        self.hr.SHARED_DOC_PATH = os.path.join(self.hr.SHARED_DIR, "carrier_shared.json")
+        self.hr.SHARED_LOCK_PATH = os.path.join(self.hr.SHARED_DIR, "shared.lock")
+        self.hr.SIDE_POLICY_LATEST = os.path.join(d, "latest.json")
+        self.hr.SIDE_POLICY_REQ = os.path.join(d, "req.json")
+        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
+        self.hr._read_json = lambda p, default=None: (
+            json.load(open(p)) if os.path.exists(p) else default)
+        self.hr.load_precalc = lambda: ({"day": today, "count": 1}, {"600000.SH": {}})
+        self.hr.load_sector_map = lambda: ({"day": "20261211", "count": 1},
+                                           {"600000": "bank"})
+        self.hr.bake_sector_trend = lambda: (today, {"bank": {"state": "offense"}})
+        self.hr.bake_flow_snapshot = lambda current=None: ({"day": "20261217", "baked_at": 100.0}, True)
+        self.hr._shared_risk_list = lambda day, prev: (["000001"], "2026-12-19", True)
+        self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"market_scale": 0.8}
+        self.hr.merge_side_policy = lambda cur, latest, req, now: {"enabled": True, "day": today}
+        self.hr.runtime_side_policy_enabled = lambda: True
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = self.hr.bake_shared()
+        self.assertEqual(rc, 0)
+        self.assertIn("HOTRELOAD_SHARED_SECTOR_MAP_STALE", buf.getvalue())
+        self.assertIn("HOTRELOAD_SHARED_FLOW_STALE", buf.getvalue())
+        doc = json.load(open(self.hr.SHARED_DOC_PATH, encoding="utf-8"))
+        self.assertEqual(doc["params"]["sector_map"], {})
+        self.assertEqual(doc["params"]["sector_state_map"], {})
+        self.assertEqual(doc["params"]["flow_snapshot"]["day"], "20261217")
+
     def test_bake_shared_order_and_fail_fast_no_write(self):
         """共享烘焙顺序固定 flow→risk→t_macro→side；任一段失败 die 且不覆盖旧产物。"""
         import contextlib

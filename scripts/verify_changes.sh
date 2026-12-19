@@ -38561,7 +38561,7 @@ import ast
 import pathlib
 h = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 assert 'sector_state_map = shared_params.get("sector_state_map") or {}' in h, "账号侧没消费共享同源连接键（sector_state_map）"
-assert 'params["sector_state_map"] = smap' in h, "共享烘焙没写同源连接键（sector_state_map）"
+assert 'params["sector_state_map"] = params["sector_map"]' in h, "共享烘焙没写同源连接键（sector_state_map）"
 assert h.index('sector_state_map = shared_params.get("sector_state_map") or {}') < h.index('payload = json.dumps({"wl": wl'), \
     "连接键算在 sha 之后（改了它 sha 不变 -> NOTHING_TO_DO，盒子永远拿不到新键）"
 assert '"sector_state_map": hashlib.sha256(' in h, "连接键没进 sha 载荷"
@@ -43305,6 +43305,10 @@ for tok in ('die("shared_bake_busy")', 'die("shared_precalc_failed:', 'die("shar
             'die("shared_sector_failed:', 'die("shared_flow_failed:', 'die("shared_risklist_failed:',
             'die("shared_tmacro_failed:', 'die("shared_side_failed:'):
     assert tok in bs, ("bake_shared fail-fast 缺", tok)
+# sector_map 是逐票连接键（过期即弃权），不是安全闸：过期烘空表 + 读数，不用昨日冒充今日。
+assert "HOTRELOAD_SHARED_SECTOR_MAP_STALE" in bs and 'params["sector_map"] = {}' in bs
+# flow 快照同理：休市日保旧 + 盒内 day/TTL 弃权，不阻断 fanout（生成器异常/空产物仍 fail-fast）。
+assert "HOTRELOAD_SHARED_FLOW_STALE" in bs and 'die("shared_flow_missing")' in bs
 # 共享/账号运行态键不相交 + 合成顺序 base -> shared -> account
 assert "SHARED_RUNTIME_KEYS = frozenset((" in hr and "ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS" in hr
 assert "if k not in SHARED_RUNTIME_KEYS" in hr

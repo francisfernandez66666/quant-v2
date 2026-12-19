@@ -171,6 +171,14 @@ class TestRelayAndCache(unittest.TestCase):
         self.assertEqual(diff[0]["f6"], 12345678900.0)
         self.assertEqual(diff[0]["f62"], -987654321.0)
 
+    def test_clist_retry_after_sink_is_keyword(self):
+        # 中文：ra_sink 必须按关键字传给 fetch_upstream；位置传参会被当成 timeout(dict)，
+        # 2026-12-11 起 sector_map 因此 502 停更八天（clist 专用，fflow 写法本来就是关键字）。
+        with mock.patch.object(flow_proxy, "fetch_upstream", return_value=(200, _CLIST_BODY)) as up:
+            flow_proxy.relay_clist("m:90+t:2", "f12,f14", 1, 100)
+        self.assertEqual(len(up.call_args.args), 1)
+        self.assertIn("ra_sink", up.call_args.kwargs)
+
 
 class TestSectorConstituentWhitelist(unittest.TestCase):
     """§FLOW-SECTOR-JOIN（owner 2026-11-20 裁决 A）：白名单唯一新增面 `b:BKxxxx`。

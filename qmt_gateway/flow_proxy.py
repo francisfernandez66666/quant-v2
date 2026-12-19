@@ -425,7 +425,7 @@ def relay_clist(fs, fields, pn, pz):
 
     def produce():
         ra_sink = {}
-        status, body = fetch_upstream(url, ra_sink)
+        status, body = fetch_upstream(url, ra_sink=ra_sink)
         ok = status == 200 and body.strip() not in ("", "null")
         if not ok:
             log.warning("[flow_proxy] clist 上游异常 status=%s fs=%s pn=%s", status, fs, pn)

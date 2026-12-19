@@ -3342,16 +3342,23 @@ def bake_shared(now=None):
         params["precalc"] = precalc_map
         precalc_meta = {"day": day, "count": len(precalc_map)}
 
-        # 2) 共享板块映射（当日新鲜、非空）
+        # 2) 共享板块映射（当日新鲜才用；过期/缺失一律空表弃权，绝不拿昨日冒充今日）
+        # 2026-12-19：上游 clist 中继故障会让这张日表停更（实测 20261211 一天卡住八天）。
+        # 它是"逐票板块 delta 的连接键"，缺表时设计语义就是弃权（blend 回落大盘+量能），
+        # 不是安全闸——因此过期只打读数并烘空表，不阻断整轮 fanout；真正读失败仍 fail-fast。
         try:
             smap_meta, smap = load_sector_map()
         except Exception as exc:  # noqa: BLE001
             die("shared_sector_map_failed:%s" % type(exc).__name__)
         if (not isinstance(smap, dict) or not smap
                 or str((smap_meta or {}).get("day") or "") != day):
-            die("shared_sector_map_stale:day=%s" % ((smap_meta or {}).get("day") or "-"))
-        params["sector_map"] = smap
-        smap_meta = {"day": day, "count": len(smap)}
+            print("HOTRELOAD_SHARED_SECTOR_MAP_STALE day=%s want=%s" % (
+                (smap_meta or {}).get("day") or "-", day))
+            params["sector_map"] = {}
+            smap_meta = {"day": day, "count": 0, "stale": True}
+        else:
+            params["sector_map"] = smap
+            smap_meta = {"day": day, "count": len(smap)}
 
         # 3) 共享板块象限（无状态或跨日 fail-fast）
         try:
@@ -3364,7 +3371,7 @@ def bake_shared(now=None):
         if not states or str(sday or "") != day:
             die("shared_sector_stale:day=%s" % (sday or "-"))
         params["sector_state"] = states
-        params["sector_state_map"] = smap
+        params["sector_state_map"] = params["sector_map"]
         params["sector_state_day"] = sday
 
         # 4) 共享桶表（缺新表时沿用共享上一份）
@@ -3377,16 +3384,20 @@ def bake_shared(now=None):
             elif isinstance(prev_params.get(key), dict) and prev_params.get(key):
                 params[key] = prev_params[key]
 
-        # 5) flow 快照（共享层上一份来自 carrier_shared.json；cross-day/no-readings die）
+        # 5) flow 快照（共享层上一份来自 carrier_shared.json）
+        # 2026-12-19：休市日/上游中继断流时 flow 读数会停在旧交易日。设计语义本就是
+        # "no_readings 保旧 + 盒内 day/TTL 弃权"，不是安全闸——因此保留旧快照并打读数，
+        # 不阻断整轮 fanout；生成器自身异常/空产物仍 fail-fast。
         try:
             flow_snapshot, _flow_changed = bake_flow_snapshot(
                 current=prev_params.get("flow_snapshot"))
         except Exception as exc:  # noqa: BLE001
             die("shared_flow_failed:%s" % type(exc).__name__)
-        if not isinstance(flow_snapshot, dict) or not flow_snapshot \
-                or str(flow_snapshot.get("day") or "") != day:
-            die("shared_flow_stale:day=%s" % ((flow_snapshot or {}).get("day")
-                                             if isinstance(flow_snapshot, dict) else "-"))
+        if not isinstance(flow_snapshot, dict) or not flow_snapshot:
+            die("shared_flow_missing")
+        if str(flow_snapshot.get("day") or "") != day:
+            print("HOTRELOAD_SHARED_FLOW_STALE day=%s want=%s" % (
+                flow_snapshot.get("day") or "-", day))
         params["flow_snapshot"] = flow_snapshot
 
         # 6) risk_list 当日全账号并集（异常/空读失败 fail-fast）
