@@ -121,13 +121,18 @@ describe('§HUANGTAI P5 卖出单独一行', () => {
     await screen.findByText('交易台账', { exact: false })
     const { sells } = await ledgerRows()
     // 本腿分摊量 200（不是整笔卖出 400，也不是买入行 qty 1000）＋成交价 16.53。
-    expect(sells[0].textContent).toContain('200')
+    // §TRADE-LEDGER-DESC：数量按单元格精确断言，不用整行 textContent 裸匹配——
+    // 新增成交时间列后 09:36:10 与代码 000995.SZ 相邻会拼出 "1000"，整行匹配会误报。
+    const sellCells = Array.from(sells[0].querySelectorAll('td')).map((td) => td.textContent.trim())
+    expect(sellCells).toContain('200')
     expect(sells[0].textContent).toContain('16.53')
-    expect(sells[0].textContent).not.toContain('1000')
-    // 止盈腿的 close_type 中文标签；盈亏直接是 leg 的 −38.56。
+    expect(sellCells).not.toContain('1000')
+    // 止盈腿的 close_type 中文标签；盈亏直接是 leg 的 −38.56 / −25.44。
+    // §TRADE-LEDGER-DESC：倒序后两腿行位反转（09:36:10 在前），故按集合断言、不绑固定行位。
     expect(sells[0].textContent).toContain('止盈')
-    expect(sells[0].textContent).toContain('-38.56')
-    expect(sells[1].textContent).toContain('-25.44')
+    const sellText = sells.map((s) => s.textContent).join(' ')
+    expect(sellText).toContain('-38.56')
+    expect(sellText).toContain('-25.44')
     // 卖出腿的「已卖/卖出均价」两列留空（否则同一笔卖出在屏上出现两次）。
     expect(sells[0].textContent).not.toContain('¥16.53'.repeat(2))
   })

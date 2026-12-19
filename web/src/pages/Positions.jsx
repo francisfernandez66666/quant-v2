@@ -1020,10 +1020,34 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   // 纪律：卖出行的一切（价/量/成本基准/已实现盈亏）**只读后端 leg**，前端不做反算——
   // 一笔卖出可摊到多条买入行，从买入行的 sell_qty 反算只能得到「买入行少赚了多少」，
   // 正是皇台事故里「亏损卖出看起来像少赚」的那个形状。
+  // §TRADE-LEDGER-DESC（2026-12-19）：买卖混排后按成交时间倒序（新→旧）。
+  // 时间源三级兜底：traded_at → day 补零点（旧数据/夹具只有日级）→ 空值沉底。
+  // traded_at 可能是空格格式 'YYYY-MM-DD HH:mm:ss'，也可能是实时回报的 RFC3339
+  // 'YYYY-MM-DDTHH:mm:ss+08:00'（qmt_gateway store._now_cn），不能直接字符串比大小——
+  // 'T'(0x54) > ' '(0x20) 会把同日 ISO 行恒定当成更新。统一解析成毫秒时间戳（北京墙钟，
+  // 缺时区补 +08:00）再比。
+  function ledgerSortTime(r) {
+    const raw = r.traded_at ? String(r.traded_at).trim() : ''
+    const day = r.day ? String(r.day).trim() : ''
+    const src = raw || (day ? `${day}T00:00:00` : '')
+    if (!src) return -Infinity
+    const iso = /^\d{4}-\d{2}-\d{2} /.test(src) ? src.replace(' ', 'T') : src
+    const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}+08:00`
+    const t = Date.parse(zoned)
+    return Number.isFinite(t) ? t : -Infinity
+  }
   function ledgerDisplayRows() {
     const buys = (realLedger.rows || []).map((r) => ({ ...r, row_kind: 'buy' }))
     const sells = (realLedger.sellRows || []).map((l) => ({ ...l, row_kind: 'sell' }))
-    return [...buys, ...sells]
+    return [...buys, ...sells].sort((a, b) => {
+      const ta = ledgerSortTime(a)
+      const tb = ledgerSortTime(b)
+      if (ta !== tb) return tb - ta // 新 → 旧（倒序）；空值 -Infinity 自然沉底
+      // 同刻行用行键 tie-break，保证轮询刷新后顺序稳定不跳。
+      const ka = ledgerRowKey(a)
+      const kb = ledgerRowKey(b)
+      return ka < kb ? -1 : (ka > kb ? 1 : 0)
+    })
   }
   // 行键：买入行用 fill_id；卖出行用「卖成交号 + 买入成交号」两半（同一笔卖出摊到多行时唯一）。
   function ledgerRowKey(r) {
@@ -2003,6 +2027,12 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
               columns={[
                 { colKey: 'row_kind', title: '方向', width: 70, cell: ({ row }) => (row.row_kind === 'sell' ? '卖出' : '买入') },
                 { colKey: 'day', title: '交易日', width: 100 },
+                // §TRADE-LEDGER-DESC：成交时间让秒级倒序可见（交易日列只有日级，同日看不出先后）。
+                // 定宽 'YYYY-MM-DD HH:mm:ss' 取空格后的 HH:mm:ss；没有 traded_at 的历史行显示 '—'。
+                { colKey: 'traded_at', title: '成交时间', width: 95, align: 'right', cell: ({ row }) => {
+                    const t = row.traded_at ? String(row.traded_at) : ''
+                    return t ? (t.split(' ')[1] || t) : '—'
+                  } },
                 { colKey: 'code', title: '代码', width: 100 },
                 { colKey: 'name', title: '名称', width: 110 },
                 { colKey: 'strategy', title: '战法', width: 110 },
