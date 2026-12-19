@@ -319,6 +319,27 @@ def parse_fflow_row(payload, today):
     return row if status == "ok" else None
 
 
+def derive_stock_amount(main_net, main_pct):
+    """Derive turnover from main_net/main_pct (same formula as backfill flowRow).
+
+    A missing or zero pct yields None (never fabricate 0); invalid/negative
+    results also fall back to None so the server nullable-column contract holds.
+    """
+    if main_pct is None:
+        return None
+    try:
+        pct = float(main_pct)
+        net = float(main_net)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(pct) or not math.isfinite(net) or pct == 0.0:
+        return None
+    amount = net / (pct / 100.0)
+    if not math.isfinite(amount) or amount < 0:
+        return None
+    return amount
+
+
 def parse_sector_rows(payload):
     """Parse clist pages into (rows, total). Bad rows are skipped."""
     body = _payload_body(payload)
@@ -794,7 +815,8 @@ class Collector:
                     row = {
                         "ts_code": code, "trade_date": today,
                         "main_net": flow["main_net"], "main_pct": flow["main_pct"],
-                        "amount": None, "small_net": flow["small_net"],
+                        "amount": derive_stock_amount(flow["main_net"], flow["main_pct"]),
+                        "small_net": flow["small_net"],
                         "medium_net": flow["medium_net"], "large_net": flow["large_net"],
                         "super_large_net": flow["super_large_net"],
                     }

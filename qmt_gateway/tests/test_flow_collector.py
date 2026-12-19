@@ -262,6 +262,12 @@ class TestParsersAndBuilders(_Base):
         self.assertEqual(st2, "ok")
         self.assertIsNone(row2["main_pct"])
         self.assertIsNone(fc.parse_fflow_row(_FFLOW_OLD, _TODAY))
+        # Same derivation as backfill flowRow: amount = net/(pct/100); missing/zero pct -> None.
+        self.assertAlmostEqual(
+            fc.derive_stock_amount(row["main_net"], row["main_pct"]), 81300.81300813008, places=4)
+        self.assertIsNone(fc.derive_stock_amount(-1000.0, None))
+        self.assertIsNone(fc.derive_stock_amount(-1000.0, 0.0))
+        self.assertIsNone(fc.derive_stock_amount(1000.0, -1.23))
 
     def test_parse_sector_rows_filters_bad_and_dedupes(self):
         rows = [
@@ -357,6 +363,11 @@ class TestParsersAndBuilders(_Base):
                                           "super_large_net"})
                 self.assertEqual(r["trade_date"], _TODAY)
                 self.assertTrue(r["ts_code"].endswith((".SH", ".SZ")))
+                if r["main_pct"] is None:
+                    self.assertIsNone(r["amount"])
+                else:
+                    self.assertIsNotNone(r["amount"])
+                    self.assertGreaterEqual(r["amount"], 0.0)
         self.assertEqual(len(all_rows), len(set(all_rows)))
         self.assertEqual(len(all_rows), progress["codes_total"] - progress["codes_error"] - progress["codes_no_data"])
 

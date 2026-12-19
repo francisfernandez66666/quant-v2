@@ -733,7 +733,15 @@ func (d *DB) completeFlowSnapshotTx(tx *sql.Tx, collectorID string, snap *FlowSn
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	if len(batches) == 0 || batches[len(batches)-1].Seq != len(batches)-1 || !batches[len(batches)-1].IsLast {
+	if len(batches) == 0 || len(batches) != snap.BatchCount+1 || len(batches) != env.Seq+1 {
+		return "", errors.New("payload_invalid")
+	}
+	for i, b := range batches {
+		if b.Seq != i {
+			return "", errors.New("seq_gap")
+		}
+	}
+	if !batches[len(batches)-1].IsLast {
 		return "", errors.New("seq_gap")
 	}
 	for _, b := range batches {

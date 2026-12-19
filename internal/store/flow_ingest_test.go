@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -195,6 +196,34 @@ func TestFlowIngestStockFinalBatchWritesAndReconcilesMarker(t *testing.T) {
 	}
 	if n, _ := db.CountStockFlowCodes(day); n != 2 {
 		t.Fatalf("重放不得重复写行, got %d", n)
+	}
+}
+
+// TestFlowIngestRejectsBatchCountMismatch 末批完成事务必须核对快照 batch_count 与实际批次数一致。
+func TestFlowIngestRejectsBatchCountMismatch(t *testing.T) {
+	db := testDB(t)
+	cid := mustCollector(t, db)
+	day := "20261219"
+	prog := &FlowIngestProgress{CodesTotal: 2, SkippedBSE: 0, ElapsedSec: 1.0}
+	p1 := `{"rows":[{"ts_code":"000001.SZ","trade_date":"20261219","main_net":1e7,"main_pct":null,"amount":null,"small_net":1e6,"medium_net":2e6,"large_net":3e6,"super_large_net":4e6}]}`
+	if _, err := flowTestIngest(t, db, cid, "batch_bc_0001", "snap_bc_0001", FlowIngestEnvelope{
+		Kind: "stock", Phase: "final", TradeDate: day, Seq: 0, IsLast: false,
+		Payload: json.RawMessage(p1), Progress: prog,
+	}); err != nil {
+		t.Fatalf("首批入库失败: %v", err)
+	}
+	if _, err := db.db.Exec(`UPDATE flow_snapshot SET batch_count=99 WHERE snapshot_id='snap_bc_0001'`); err != nil {
+		t.Fatal(err)
+	}
+	p2 := `{"rows":[{"ts_code":"600000.SH","trade_date":"20261219","main_net":2e7,"main_pct":2.5,"amount":8e8,"small_net":1e6,"medium_net":2e6,"large_net":3e6,"super_large_net":4e6}]}`
+	if _, err := flowTestIngest(t, db, cid, "batch_bc_0002", "snap_bc_0001", FlowIngestEnvelope{
+		Kind: "stock", Phase: "final", TradeDate: day, Seq: 1, IsLast: true,
+		Payload: json.RawMessage(p2), Progress: prog,
+	}); err == nil || !strings.Contains(err.Error(), "payload_invalid") {
+		t.Fatalf("batch_count 不一致必须 payload_invalid, got %v", err)
+	}
+	if n, _ := db.CountStockFlowCodes(day); n != 0 {
+		t.Fatalf("失败完成事务不得写正式表, got %d", n)
 	}
 }
 
