@@ -588,7 +588,7 @@ func run() int {
 	}
 	// §292 A8-7：多节点取数链优先（盒子先取、广州直连兜底）。
 	// 装配顺序在 flowProxy 之后：节点链为空时仍用上面那份单台中继，行为与今天一致。
-	flowNodes := flowNodesFor(cfgMgr, authMgr)
+	flowNodes := flowNodesFor(cfgMgr, authMgr, researchDB)
 	// §3.5 追加裁决 15：开关关着也要留痕——启动时打一份逐键状态清单，
 	// 让"这里有个功能、它没开"在日志里当场可见，而不是靠人记住这批上了哪些键。
 	logRuntimeSwitches(cfgMgr)

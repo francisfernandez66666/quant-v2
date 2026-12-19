@@ -1,0 +1,40 @@
+{
+  "schema": "flow_ingest_v1",
+  "max_body_bytes": 49152,
+  "endpoint": "/api/flow/ingest",
+  "control_endpoint": "/api/flow/collector/control",
+  "auth": "Authorization: Bearer <flow collector token>",
+  "envelope_required": ["batch_id", "snapshot_id", "kind", "phase", "trade_date", "seq", "is_last", "payload"],
+  "envelope_progress_required_for": ["stock"],
+  "envelope_progress_forbidden_for": ["market", "sector"],
+  "forbidden_fields": ["collector_id", "token", "user_id", "authorization"],
+  "payload_fields": {
+    "market": ["flow"],
+    "sector": ["expected_total", "sectors"],
+    "stock": ["rows"]
+  },
+  "phases": {
+    "market": ["intraday", "final"],
+    "sector": ["intraday", "final"],
+    "stock": ["final"]
+  },
+  "batch_rules": {
+    "market": "seq=0 && is_last=true (single batch)",
+    "sector": "seq contiguous from 0; expected_total identical in every batch",
+    "stock": "seq contiguous from 0; progress is cumulative and monotone"
+  },
+  "error_codes": [
+    "bad_request",
+    "unauthorized",
+    "collector_disabled",
+    "batch_conflict",
+    "seq_conflict",
+    "seq_gap",
+    "snapshot_mismatch",
+    "snapshot_complete",
+    "payload_too_large",
+    "payload_invalid",
+    "trade_date_not_today"
+  ],
+  "status_enum": ["ok", "partial", "failed", "relay_unavailable", "not_trading_day"]
+}

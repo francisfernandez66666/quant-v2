@@ -13181,13 +13181,13 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 228 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）'
-eqkey115 CALLPATH_DERIVED 186 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）'
-eqkey115 CALLSITES_DERIVED 191 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）'
+eqkey115 ROUTES_DERIVED 232 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）'
+eqkey115 CALLPATH_DERIVED 188 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）'
+eqkey115 CALLSITES_DERIVED 193 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 228 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）'
-eqkey115 COVERED_BY_WEB 186 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）'
-eqkey115 UNCALLED 42 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】'
+eqkey115 LEDGER_ROWS 232 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）'
+eqkey115 COVERED_BY_WEB 188 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）'
+eqkey115 UNCALLED 44 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
 eqkey115 NO_BASIS 0 '「无依据」档必须为空：说不清为什么还留着＝待决策，不许混进台账假装闭合'
@@ -13258,8 +13258,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 228 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）'
-eqkey115 LEDGER_ROWS 228 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）'
+eqkey115 ROUTES_DERIVED 232 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）'
+eqkey115 LEDGER_ROWS 232 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -30735,10 +30735,16 @@ import pathlib
 st = pathlib.Path("internal/store/replay_inputs.go").read_text(encoding="utf-8")
 seg = st[st.index("func (d *DB) UpsertStockMoneyFlow("):]
 seg = seg[:seg.index("\nfunc ")]
-assert 'd.InsertRows("stock_moneyflow_daily", cols, out)' in seg, \
-    "没走 store.InsertRows 那唯一一条落库口（自己写 SQL = 绕过 §INSERTLOCK 白名单校验）"
-assert "TableColumns(\"stock_moneyflow_daily\")" in seg, "列没取白名单真源"
-assert "cntime.CompactDay(r.TradeDate)" in seg, "日形没有唯一归一点（两种拼法混进主键 = 同一票两天两行）"
+txseg = st[st.index("func (d *DB) upsertStockMoneyFlowTx("):]
+txseg = txseg[:txseg.index("\nfunc ")]
+# §FLOW-INGEST-PUSH：原函数只保留「开事务→调 Tx 版→提交」，写形移进同一事务助手；
+# 仍须走 store 内部共享写口 insertRowsTx 与 TableColumns 白名单，不许自写裸 SQL。
+assert "d.upsertStockMoneyFlowTx(tx, rows)" in seg, "UpsertStockMoneyFlow 未复用事务版助手"
+assert "insertRowsTx(tx, query, out, cols)" in txseg, \
+    "没走 store 唯一落库口 insertRowsTx/InsertRows（自己写 SQL = 绕过 §INSERTLOCK 白名单校验）"
+assert "TableColumns(\"stock_moneyflow_daily\")" in txseg, "列没取白名单真源"
+assert "INSERT OR REPLACE INTO stock_moneyflow_daily" in txseg, "表名不是唯一硬编码目标"
+assert "cntime.CompactDay(r.TradeDate)" in txseg, "日形没有唯一归一点（两种拼法混进主键 = 同一票两天两行）"
 cm = pathlib.Path("cmd/backfill_stock_moneyflow/backfill_stock_moneyflow_gz.go").read_text(encoding="utf-8")
 assert "cntime.CompactDay" in cm or "today" in cm, "append 没有当日判据"
 PY
@@ -43392,6 +43398,204 @@ for tok in "B367_FAILED" "CNT367" '[ "${B367_FAILED:-0}" = "0" ] || exit 1' "ok 
 done
 [ "${B367_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §367 §FACAI-BOX-SIGNALS 锁通过（共享 pregen/烘焙 / 健康 / 防幽灵单，累计判定点 ${CNT367}）"
+echo ""
+
+# ── §368 §FLOW-INGEST-PUSH（2026-12-19 S5 Stage 1：采集点上云 / 4 路由 / 5 表 / 严格解码 / 读侧 cloud-first）──
+echo "==> 368 §FLOW-INGEST-PUSH（4 路由 / 5 表 / 幂等批次 / 完成可见 / 采集端 / 台账）..."
+CNT368=0
+B368_FAILED=0
+fail368() {
+    echo "--- FAIL: §368 $*"
+    B368_FAILED=1
+}
+
+# ① 4 路由注册面（两条 authMiddleware + handler requirePlatform，两条 flowCollectorMiddleware）
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ① 4 路由注册面缺件"
+from pathlib import Path
+src = Path("internal/server/server.go").read_text(encoding="utf-8")
+for tok in ('"GET /api/flow/collectors", s.authMiddleware(s.handleGetFlowCollectors)',
+            '"POST /api/flow/collectors", s.authMiddleware(s.handlePostFlowCollectors)',
+            '"GET /api/flow/collector/control", s.flowCollectorMiddleware(s.handleGetFlowCollectorControl)',
+            '"POST /api/flow/ingest", s.flowCollectorMiddleware(s.handlePostFlowIngest)'):
+    assert tok in src, tok
+srv = Path("internal/server/flow_ingest.go").read_text(encoding="utf-8")
+assert "requirePlatform(w, r)" in srv
+assert "strictPermMiddleware" not in srv and "strictAllPermsMiddleware" not in srv
+PY
+
+# ② 采集 token：fcol_<id>.<secret> / SHA-256 hex / 常量时间比较 / dummy / 只注入 collector_id
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ② 采集 token 鉴权缺件"
+from pathlib import Path
+src = Path("internal/server/flow_ingest.go").read_text(encoding="utf-8")
+for tok in ('"fcol_"', 'sha256.Sum256', 'subtle.ConstantTimeCompare',
+            'dummyFlowTokenHash', 'flowCollectorIDKey{}', 'c.Revoked()'):
+    assert tok in src, tok
+assert "FlowHashToken" in Path("internal/store/flow_ingest.go").read_text()
+PY
+
+# ③ 严格解码：48KB 单一常量 / ContentLength -> MaxBytesReader -> len(raw) / DisallowUnknownFields / 尾随字节
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ③ 严格解码/48KB 顺序缺件"
+from pathlib import Path
+src = Path("internal/server/flow_ingest.go").read_text(encoding="utf-8")
+assert "const flowIngestMaxBytes = 48 << 10" in src
+assert "r.ContentLength > flowIngestMaxBytes" in src
+assert "http.MaxBytesReader(w, r.Body, flowIngestMaxBytes)" in src
+assert "len(raw) > flowIngestMaxBytes" in src
+assert "dec.DisallowUnknownFields()" in src
+assert "errors.Is(err, io.EOF)" in src
+for bad in ("decodeStrictJSON", "withIgnoredKeys", "reportIgnoredKeys"):
+    assert bad not in src, bad
+PY
+
+# ④ 批次幂等/seq/快照状态/完成校验
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ④ 批次幂等与快照状态机缺件"
+from pathlib import Path
+src = Path("internal/store/flow_ingest.go").read_text(encoding="utf-8")
+for tok in ("request_sha256", "batch_conflict", "duplicate", "seq_gap", "seq_conflict",
+            "snapshot_mismatch", "snapshot_complete", "is_last",
+            "turnover_positive", "codes_ok", "rows_written", "coverage_pct"):
+    assert tok in src, tok
+assert "PRIMARY KEY (collector_id, batch_id)" in src
+assert "UNIQUE (collector_id, snapshot_id, seq)" in src
+PY
+
+# ⑤ 完成态可见 + 同事务写正式表（不得自行 Begin）
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑤ 完成可见/事务写缺件"
+from pathlib import Path
+src = Path("internal/store/flow_ingest.go").read_text(encoding="utf-8")
+for tok in ("GetCompleteFlowMarketSnapshot", "GetCompleteFlowSectorSnapshot",
+            "status='complete'", "upsertStockMoneyFlowTx", "stats_json",
+            "eastmoney_fflow_relay_live"):
+    assert tok in src, tok
+rp = Path("internal/store/replay_inputs.go").read_text(encoding="utf-8")
+assert "func (d *DB) upsertStockMoneyFlowTx(tx *sql.Tx" in rp
+PY
+
+# ⑥ marker 原子写 + 启动对账 + status 三态
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑥ marker/对账缺件"
+from pathlib import Path
+src = Path("internal/store/flow_ingest.go").read_text(encoding="utf-8")
+for tok in ("WriteMoneyflowRunMarker", "os.Rename", "fsync", "ReconcileFlowMarker",
+            '"flow-ingest"', '"failed"', '"partial"', '"ok"', "RFC3339"):
+    assert tok in src, tok
+srv = Path("internal/server/server.go").read_text(encoding="utf-8")
+assert "ReconcileFlowMarker(dataDir)" in srv
+PY
+
+# ⑦ 5 表惰性 DDL / schemaVersion 不变 / 无明文 token 列
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑦ 惰性建表/schema 缺件"
+from pathlib import Path
+src = Path("internal/store/flow_ingest.go").read_text(encoding="utf-8")
+for table in ("flow_collector", "flow_snapshot", "flow_ingest_batch",
+              "flow_market_snapshot", "flow_sector_snapshot"):
+    assert "CREATE TABLE IF NOT EXISTS " + table in src, table
+assert "ensureFlowIngestSchema" in src and "token_sha256" in src
+assert "token TEXT" not in src
+st = Path("internal/store/store.go").read_text(encoding="utf-8")
+assert "const schemaVersion = 2" in st
+PY
+
+# ⑧ 节点排除：FlowRelayExclusionURLs + §FLOW-NODES 排除 + 无地址字面量 + BaseURL 保留
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑧ 节点排除缺件"
+from pathlib import Path
+src = Path("cmd/quant/flow_nodes_assembly.go").read_text(encoding="utf-8")
+assert "FlowRelayExclusionURLs()" in src and "§FLOW-NODES 排除=" in src
+assert "10.77.0.2" not in src and "127.0.0.1" not in src
+nodes = Path("internal/data/flow_nodes.go").read_text(encoding="utf-8")
+assert "BaseURL: base" in nodes
+PY
+
+# ⑨ 读侧 cloud-first + markFlowMktFreshSrc + Source 固定
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑨ 读侧 cloud-first 缺件"
+from pathlib import Path
+eng = Path("internal/engine/engine.go").read_text(encoding="utf-8")
+for tok in ("cloudFlowSourceAvailable()", "cloudMarketFlow(now, today)",
+            "cloudSectorFlow(now, today)", "markFlowMktFreshSrc(\"cloud\")"):
+    assert tok in eng, tok
+res = Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
+assert "func (e *Engine) markFlowMktFreshSrc(src string)" in res
+cl = Path("internal/engine/flow_cloud.go").read_text(encoding="utf-8")
+assert "GetCompleteFlowMarketSnapshot" in cl and "GetCompleteFlowSectorSnapshot" in cl
+PY
+
+# ⑩ 独立契约 JSON（不扩 report_fields.json）
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑩ 契约 JSON 缺件/漂移"
+import json
+from pathlib import Path
+doc = json.loads(Path("qmt_gateway/contract/flow_ingest.json").read_text(encoding="utf-8"))
+assert doc["schema"] == "flow_ingest_v1" and doc["max_body_bytes"] == 49152
+assert doc["payload_fields"]["stock"] == ["rows"]
+assert doc["envelope_progress_required_for"] == ["stock"]
+assert doc["envelope_progress_forbidden_for"] == ["market", "sector"]
+assert doc["phases"]["stock"] == ["final"]
+assert len(doc["error_codes"]) == 11 and len(doc["status_enum"]) == 5
+rf = Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8")
+for tok in ("market_flow", "flow_money", "flow_resilience"):
+    assert tok not in rf, tok
+PY
+
+# ⑪ 采集端：常量/无缓存/token 文件/窗口/不写生产表
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑪ 采集端接线缺件"
+from pathlib import Path
+src = Path("qmt_gateway/flow_collector.py").read_text(encoding="utf-8")
+for tok in ('FLOW_CONTROL_PATH = "/api/flow/collector/control"',
+            'FLOW_INGEST_PATH = "/api/flow/ingest"', "MAX_BODY_BYTES = 49152",
+            "STOCK_BATCH_TARGET_BYTES = 45000", "fetch_fflow_now", "fetch_clist_now",
+            "--token is not allowed", "non_trading_skip_date", "window_key",
+            "09:25-11:35", "12:55-15:05", "15:35-16:30"):
+    assert tok in src, tok
+for bad in ("relay_fflow(", "relay_clist(", "moneyflow_run.json", "stock_moneyflow_daily"):
+    assert bad not in src, bad
+fp = Path("qmt_gateway/flow_proxy.py").read_text(encoding="utf-8")
+assert "def fetch_fflow_now(" in fp and "def fetch_clist_now(" in fp
+PY
+
+# ⑫ 前端只加两个调用点 + Card 在 platform 内 + token 不落 localStorage
+CNT368=$((CNT368 + 1))
+python3 - <<'PY' || fail368 "§368 ⑫ 前端接线缺件"
+from pathlib import Path
+api = Path("web/src/api/index.js").read_text(encoding="utf-8")
+assert "export async function fetchFlowCollectors()" in api
+assert "export async function updateFlowCollector(payload)" in api
+assert api.count("'/api/flow/collectors'") == 2
+adm = Path("web/src/pages/Admin.jsx").read_text(encoding="utf-8")
+assert "title=\"资金流采集点\"" in adm and "flowToken" in adm
+assert "localStorage.setItem" not in adm and "token_sha256" not in adm
+PY
+
+# ⑬ 台账一致性（主仓读数）
+CNT368=$((CNT368 + 1))
+OUT368=$(python3 scripts/contract_ledger_check.py 2>&1) || fail368 "§368 ⑬ 台账核对器非零"
+for kv in 'ROUTES_DERIVED=232' 'CALLSITES_DERIVED=193' 'CALLPATH_DERIVED=188' \
+          'LEDGER_ROWS=232' 'COVERED_BY_WEB=188' 'UNCALLED=44' 'STALE_LINENO=0' \
+          'BROKEN_EVIDENCE=0' 'LEDGER_CHECK=GREEN'; do
+    grep_q "$kv" OUT368 F || fail368 "§368 ⑬ 台账缺 $kv"
+done
+
+# ⑭ 自指锁（shell 侧读自身，避免 PY007；go test 存在性校验在前 8 行窗口）
+CNT368=$((CNT368 + 1))
+GS368="scripts/verify_changes.sh"
+for tok in "§368 §FLOW-INGEST-PUSH" "fail368" "B368_FAILED" "CNT368" "ok - §368 §FLOW-INGEST-PUSH"; do
+    grep -qF "$tok" "$GS368" || fail368 "§368 ⑭ 自指锚缺失：$tok"
+done
+go test ./internal/store ./internal/server ./internal/engine -list 'TestFlowIngest|TestFlowRelayExclusion' 2>/dev/null | grep -c '^Test' >/dev/null \
+  || fail368 "§368 行为腿用例缺失"
+go test ./internal/store ./internal/server ./internal/engine -run 'TestFlowIngest|TestFlowRelayExclusion' -count=1 >/dev/null 2>&1 \
+  || fail368 "§368 Go 行为腿红"
+
+[ "${B368_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §368 §FLOW-INGEST-PUSH 锁通过（4 路由 / 5 表 / 幂等批次 / 完成可见 / 采集端 / 读侧 cloud-first，累计判定点 ${CNT368}）"
 echo ""
 
 echo "==> 全部通过"

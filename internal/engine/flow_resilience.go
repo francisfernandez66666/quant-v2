@@ -307,9 +307,12 @@ func (e *Engine) FlowDowngradeLevel() int {
 }
 
 // markFlowMktFresh 记录本轮大盘读数是新鲜的（清掉陈旧标记）。
-func (e *Engine) markFlowMktFresh() {
+func (e *Engine) markFlowMktFresh() { e.markFlowMktFreshSrc("fflow") }
+
+// markFlowMktFreshSrc §FLOW-INGEST-PUSH：云端命中标 source=cloud，legacy 仍标 fflow。
+func (e *Engine) markFlowMktFreshSrc(src string) {
 	e.flowMoneyMu.Lock()
-	e.flowMktStale, e.flowMktAge, e.flowMktSrc = false, 0, "fflow"
+	e.flowMktStale, e.flowMktAge, e.flowMktSrc = false, 0, src
 	e.flowMoneyMu.Unlock()
 }
 

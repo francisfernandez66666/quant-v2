@@ -1,7 +1,7 @@
 // flow_nodes.go — §292 A8-7/A8-8 多节点资金流取数链（2026-12-02，owner 追加裁决）。
 //
 // 背景：东财 WAF 对广州这枚 IP 间歇切断（约一半请求失败），而 owner 的物理 Windows 盒子
-// 实测可达（WG 10.77.0.2:8789）。owner 裁决：**让盒子也参与取数**，广州直连降为兜底；
+// 实测可达。owner 裁决：**让盒子也参与取数**，广州直连降为兜底；
 // 朋友们的盒子纳管 WG 后**零代码自动纳入**。
 //
 // 四条纪律（改动前必读）：
@@ -41,7 +41,7 @@ const (
 type FlowNode struct {
 	UID     string // 账号 ID（读数 market_src=box:<uid> 用它）
 	Name    string // 展示名（日志用；空则用 UID）
-	BaseURL string // 网关地址（如 http://10.77.0.2:8789）
+	BaseURL string // 网关地址（由账号配置/注册表提供，不写死）
 	Token   string // 该账号自己的网关钥匙
 }
 
@@ -58,10 +58,17 @@ type FlowNodeChain struct {
 	sem      chan struct{}
 }
 
+// normalizeFlowNode 统一节点地址（去首尾空白与尾斜杠），显式构造保留 BaseURL 字段。
+func normalizeFlowNode(n FlowNode) FlowNode {
+	base := strings.TrimRight(strings.TrimSpace(n.BaseURL), "/")
+	return FlowNode{UID: n.UID, Name: n.Name, BaseURL: base, Token: n.Token}
+}
+
 // NewFlowNodeChain 构造节点链；地址或钥匙为空的节点直接丢弃（它们本来也取不到数）。
 func NewFlowNodeChain(nodes []FlowNode) *FlowNodeChain {
 	c := &FlowNodeChain{sem: make(chan struct{}, flowNodeMaxConcurrent)}
-	for _, n := range nodes {
+	for _, raw := range nodes {
+		n := normalizeFlowNode(raw)
 		p := NewFlowProxyWithTimeout(n.BaseURL, n.Token, flowNodeTimeout)
 		if p == nil {
 			continue

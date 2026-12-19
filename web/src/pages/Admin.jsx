@@ -266,6 +266,37 @@ export default function Admin() {
   // 只有平台运营者可写；写面 /api/config/runtime 的 platformOnly 二次闸会拒绝非平台账号。
   const [goldApproved, setGoldApproved] = useState([])
   const [goldSaving, setGoldSaving] = useState(false)
+  // 中文：§FLOW-INGEST-PUSH 资金流采集点管理状态；token 只在 create/rotate 响应里短暂出现，绝不落 localStorage。
+  const [flowCollectors, setFlowCollectors] = useState([])
+  const [flowSaving, setFlowSaving] = useState(false)
+  const [flowToken, setFlowToken] = useState(null)
+  const [flowForm, setFlowForm] = useState({ name: '', gateway_url: '', relay_enabled: true })
+
+  async function loadFlowCollectors() {
+    try {
+      const doc = await api.fetchFlowCollectors()
+      setFlowCollectors(doc.collectors || [])
+    } catch (e) {
+      showToast(e.message || String(e), 'error')
+    }
+  }
+
+  // 平台管理员资金流采集点动作：create/开关/中继位/轮换/吊销，令牌只在一次性响应中暂存。
+  async function flowAction(payload) {
+    if (flowSaving) return
+    setFlowSaving(true)
+    try {
+      const view = await api.updateFlowCollector(payload)
+      if (view && view.token) setFlowToken(view.token)
+      await loadFlowCollectors()
+      return view
+    } catch (e) {
+      showToast(e.message || String(e), 'error')
+      return null
+    } finally {
+      setFlowSaving(false)
+    }
+  }
 
   const [activeUser, setActiveUser] = useState(null)
   const [activeStrategy, setActiveStrategy] = useState({})
@@ -327,6 +358,7 @@ export default function Admin() {
       clearLoadFail('用户列表') // §P2-J：本轮成功即销案
       if (res.platform) {
         loadTenants()
+        loadFlowCollectors()
         // 黄金白名单是平台级配置：只有平台运营者能读/写，与租户清单一同拉取。
         api.fetchRuntimeConfig().then((rt) => {
           setGoldApproved(Array.isArray(rt.gold_live_approved_uids) ? rt.gold_live_approved_uids : [])
@@ -930,6 +962,63 @@ export default function Admin() {
               ) },
             ]}
           />
+        </Card>
+      )}
+
+      {/* ── §FLOW-INGEST-PUSH 资金流采集点（仅平台运营者可见；后端仍强制 403）── */}
+      {platform && (
+        <Card title="资金流采集点" style={{ marginBottom: 12 }}
+          actions={<Button size="small" variant="outline" onClick={loadFlowCollectors}>刷新</Button>}>
+          <div style={{ fontSize: 12, color: 'var(--app-muted)', marginBottom: 8 }}>
+            采集点本地直取东财并 HTTPS 上传云端；关闭后采集端停止取数，云端 ingest 同时拒绝。
+            token 只在创建/轮换时出现一次，关闭后无法再次查看；绝不写入浏览器本地存储。
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+            <Input placeholder="名称" value={flowForm.name}
+              onChange={(v) => setFlowForm({ ...flowForm, name: v })} style={{ width: 180 }} />
+            <Input placeholder="网关地址（可选）" value={flowForm.gateway_url}
+              onChange={(v) => setFlowForm({ ...flowForm, gateway_url: v })} style={{ width: 260 }} />
+            <Checkbox checked={flowForm.relay_enabled}
+              onChange={(v) => setFlowForm({ ...flowForm, relay_enabled: !!v })}>参与中继回落</Checkbox>
+            <Button size="small" disabled={flowSaving || !flowForm.name}
+              onClick={() => flowAction({ action: 'create', name: flowForm.name,
+                gateway_url: flowForm.gateway_url || undefined, relay_enabled: flowForm.relay_enabled })}>
+              新建
+            </Button>
+          </div>
+          <Table rowKey="collector_id" size="small" data={flowCollectors} columns={[
+            { colKey: 'name', title: '名称', width: 130 },
+            { colKey: 'collector_id', title: 'ID', ellipsis: true },
+            { colKey: 'gateway_url', title: '网关地址', ellipsis: true },
+            { colKey: 'enabled', title: '采集中', width: 90, cell: ({ row }) => (row.enabled ? '是' : '否') },
+            { colKey: 'relay_enabled', title: '中继', width: 70, cell: ({ row }) => (row.relay_enabled ? '是' : '否') },
+            { colKey: 'control_revision', title: '版本', width: 80 },
+            { colKey: 'last_seen_at', title: '最近上报', width: 170,
+              cell: ({ row }) => (row.last_seen_at || '从未上报') },
+            { colKey: 'ops', title: '操作', width: 260, cell: ({ row }) => (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <ToggleSw checked={!!row.enabled} disabled={row.revoked || flowSaving}
+                  onChange={(v) => flowAction({ action: 'set_enabled', collector_id: row.collector_id, enabled: v })} />
+                <Button size="small" variant="outline" disabled={row.revoked || flowSaving}
+                  onClick={() => flowAction({ action: 'set_relay', collector_id: row.collector_id, relay_enabled: !row.relay_enabled })}>
+                  {row.relay_enabled ? '退出中继' : '设为中继'}
+                </Button>
+                <Button size="small" variant="outline" disabled={row.revoked || flowSaving}
+                  onClick={() => confirmDialog('轮换后旧 token 立即失效，确定继续？', '轮换 token').then((ok) => {
+                    if (ok) flowAction({ action: 'rotate_token', collector_id: row.collector_id })
+                  })}>轮换</Button>
+                <Button size="small" variant="outline" disabled={row.revoked || flowSaving}
+                  onClick={() => confirmDialog('吊销后不可恢复，确定继续？', '吊销采集点').then((ok) => {
+                    if (ok) flowAction({ action: 'revoke', collector_id: row.collector_id })
+                  })}>吊销</Button>
+              </div>
+            ) },
+          ]} />
+          <Dialog header="一次性 token" visible={!!flowToken} onClose={() => setFlowToken(null)}
+            footer={<Button onClick={() => setFlowToken(null)}>我已保存</Button>}>
+            <div style={{ wordBreak: 'break-all' }}>{flowToken}</div>
+            <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>关闭后无法再次查看，请立即写入采集盒子 token 文件。</div>
+          </Dialog>
         </Card>
       )}
 

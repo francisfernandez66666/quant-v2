@@ -81,6 +81,26 @@ func (d *DB) UpsertStockMoneyFlow(rows []StockFlowRow) (int64, error) {
 	if len(rows) == 0 {
 		return 0, nil
 	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n, err := d.upsertStockMoneyFlowTx(tx, rows)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// upsertStockMoneyFlowTx 在调用方事务里写个股资金流（§FLOW-INGEST-PUSH：完成事务不可自行 Begin）。
+func (d *DB) upsertStockMoneyFlowTx(tx *sql.Tx, rows []StockFlowRow) (int64, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	cols := TableColumns("stock_moneyflow_daily")
 	out := make([]map[string]any, 0, len(rows))
 	for i, r := range rows {
@@ -113,7 +133,10 @@ func (d *DB) UpsertStockMoneyFlow(rows []StockFlowRow) (int64, error) {
 		}
 		out = append(out, rec)
 	}
-	n, err := d.InsertRows("stock_moneyflow_daily", cols, out)
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",")
+	query := fmt.Sprintf("INSERT OR REPLACE INTO stock_moneyflow_daily (%s) VALUES (%s)",
+		strings.Join(cols, ","), placeholders)
+	n, err := insertRowsTx(tx, query, out, cols)
 	if err != nil {
 		return 0, fmt.Errorf("写入个股资金流失败: %w", err)
 	}

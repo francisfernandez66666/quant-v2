@@ -205,6 +205,8 @@ func (s *Server) flowStatusReadout(now time.Time) map[string]interface{} {
 	// 刻意排在 flow_factor_daily 的早退分支之前：那张表在盘前/非交易日没有行，
 	// 若把采集器读数挂在它后面，停更告警会在"最该看的那几天"整块消失。
 	s.fillStockFlowReadout(out, now)
+	// §FLOW-INGEST-PUSH：云端完成态快照/采集点读数与既有六键并列，缺数不补 0。
+	s.fillCloudFlowReadout(out, now)
 	row, err := s.researchDB.GetFlowFactorDaily(day)
 	if err != nil || row == nil {
 		// 读失败与"今天没有行"在展示上同形（都是无读数），但 known 必须为 false——

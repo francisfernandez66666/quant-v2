@@ -1,0 +1,12 @@
+{
+  "cloud_url": "https://REPLACE_WITH_CLOUD_HOST",
+  "token_file": "C:\\qmt\\quant-trading-v2\\qmt_gateway\\flow_collector_token",
+  "state_dir": "C:\\qmt\\quant-trading-v2\\qmt_gateway\\collector_state",
+  "control_poll_sec": 30,
+  "intraday_interval_sec": 60,
+  "request_timeout_sec": 15,
+  "max_body_bytes": 49152,
+  "stock_batch_target_bytes": 45000,
+  "consecutive_fetch_error_abort": 20,
+  "run_windows": ["09:25-11:35", "12:55-15:05", "15:35-16:30"]
+}

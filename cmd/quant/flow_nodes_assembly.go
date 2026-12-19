@@ -24,19 +24,38 @@ import (
 	"quant-trading-v2/internal/auth"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/store"
 )
 
 // flowNodesFor 按"在册 + 自有钥匙 + 广州可达"三条判据装配节点链。
 //
 // 返回 nil 表示**没有可用节点**（调用方保持今天的中继/直连腿，行为逐字节不变）。
 // 注意这里不建 token 的日志（只打 uid 与地址）——钥匙绝不出现在日志里。
-func flowNodesFor(cfgMgr *config.Manager, authMgr *auth.Manager) *data.FlowNodeChain {
+func flowNodesFor(cfgMgr *config.Manager, authMgr *auth.Manager, db *store.DB) *data.FlowNodeChain {
 	if cfgMgr == nil || authMgr == nil {
 		return nil
+	}
+	// §FLOW-INGEST-PUSH：relay_enabled=0 的采集点（Stage 3 的 admin）从节点链排除。
+	// 读失败或排除后集合为空一律保留原链并告警——绝不因为注册表故障把资金流链断掉。
+	excluded := map[string]bool{}
+	if db != nil {
+		if urls, err := db.FlowRelayExclusionURLs(); err != nil {
+			log.Printf("[main] §FLOW-NODES 排除表读失败，保留原节点链: %v", err)
+		} else {
+			for _, u := range urls {
+				if n := store.NormalizeFlowGatewayURL(u); n != "" {
+					excluded[n] = true
+				}
+			}
+			if len(excluded) > 0 {
+				log.Printf("[main] §FLOW-NODES 排除=%d 个不参与中继的采集点", len(excluded))
+			}
+		}
 	}
 	global := cfgMgr.Get().QMT
 	seen := map[string]bool{}
 	var nodes []data.FlowNode
+	var skipped []data.FlowNode
 	for _, u := range authMgr.ListUsers() {
 		own, stored := cfgMgr.StoredQMTConfigFor(u.ID)
 		if !stored {
@@ -55,6 +74,7 @@ func flowNodesFor(cfgMgr *config.Manager, authMgr *auth.Manager) *data.FlowNodeC
 		if base == "" {
 			continue
 		}
+		base = store.NormalizeFlowGatewayURL(base)
 		// 同一台盒子可能被多个账号登记（同一 gateway_url）：地址+钥匙都相同就只留一份，
 		// 否则同一台机器会被轮转两次、把"节点失败"计数翻倍。
 		key := base + "\x00" + token
@@ -62,7 +82,16 @@ func flowNodesFor(cfgMgr *config.Manager, authMgr *auth.Manager) *data.FlowNodeC
 			continue
 		}
 		seen[key] = true
-		nodes = append(nodes, data.FlowNode{UID: u.ID, Name: u.Username, BaseURL: base, Token: token})
+		node := data.FlowNode{UID: u.ID, Name: u.Username, BaseURL: base, Token: token}
+		if excluded[base] {
+			skipped = append(skipped, node)
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+	if len(nodes) == 0 && len(skipped) > 0 {
+		log.Printf("[main] §FLOW-NODES 排除后节点集合为空，保留原节点链并告警（不得断链）")
+		nodes = skipped
 	}
 	if len(nodes) == 0 {
 		log.Printf("[main] §FLOW-NODES 无自有钥匙的在册节点，资金流保持中继/直连腿（与今天一致）")

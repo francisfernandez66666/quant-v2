@@ -8139,7 +8139,7 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 	nodes := e.flowNodes
 	e.mu.RUnlock()
 	// marketAPI、两条取数缝与中继全空才跳过（测试注入桩时 marketAPI 为 nil 也必须能跑）。
-	if e.marketAPI == nil && e.indexMoneyFlowFn == nil && e.sectorListFn == nil && proxy == nil && nodes == nil {
+	if e.marketAPI == nil && e.indexMoneyFlowFn == nil && e.sectorListFn == nil && proxy == nil && nodes == nil && !e.cloudFlowSourceAvailable() {
 		return
 	}
 	today := cntime.DayOf(now)
@@ -8211,6 +8211,19 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 			moneyFlowFn = direct
 		}
 	}
+	// §FLOW-INGEST-PUSH：测试注入缝仍最先命中；生产路径先查云端完成态快照，miss 才走 legacy。
+	mktSrcCloud := false
+	if e.indexMoneyFlowFn == nil && e.cloudFlowSourceAvailable() {
+		legacyMarketFn := moneyFlowFn
+		moneyFlowFn = func() (*data.FlowDay, error) {
+			if fd, ok := e.cloudMarketFlow(now, today); ok {
+				mktSrcCloud = true
+				return fd, nil
+			}
+			mktSrcCloud = false
+			return legacyMarketFn()
+		}
+	}
 	var mktPct, mktDelta *float64
 	mktSample := sideFlowSample{}
 	mktOK := false
@@ -8251,7 +8264,11 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 		}
 	}
 	if freshMktOK {
-		e.markFlowMktFresh()
+		if mktSrcCloud {
+			e.markFlowMktFreshSrc("cloud")
+		} else {
+			e.markFlowMktFresh()
+		}
 	}
 
 	// ② 板块腿：全市场行业板块净流入/成交额 → delta；单次遍历同时进内存缓存与留痕。
@@ -8295,6 +8312,15 @@ func (e *Engine) fillFlowMoney(now time.Time) {
 			sectorFn = func() ([]data.SectorInfo, error) { return proxy.SectorList("") }
 		default:
 			sectorFn = directSectors
+		}
+	}
+	if e.sectorListFn == nil && e.cloudFlowSourceAvailable() {
+		legacySectorFn := sectorFn
+		sectorFn = func() ([]data.SectorInfo, error) {
+			if list, ok := e.cloudSectorFlow(now, today); ok {
+				return list, nil
+			}
+			return legacySectorFn()
 		}
 	}
 	secMap := map[string]float64{}

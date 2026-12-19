@@ -44,6 +44,9 @@ type DB struct {
 	eventBasisWarnRead   sync.Once
 	eventBasisWarnWrite  sync.Once
 	eventBasisWarnMatrix sync.Once
+	// §FLOW-INGEST-PUSH：惰性建 5 表（按 DB 实例，不跨库共享；失败不永久缓存，可重试）。
+	flowIngestMu    sync.Mutex
+	flowIngestReady bool
 }
 
 // Open 打开（必要时创建）研究数据库并初始化表结构。
@@ -56,7 +59,7 @@ func Open(dbPath string) (*DB, error) {
 	// WAL 提升并发读写吞吐。English: busy_timeout avoids "database is locked" across the
 	// dataload/backtest processes; WAL boosts concurrent read/write throughput.
 	// §W4-c journal_size_limit：WAL 收尾后自动截断到 64MB，防夜间大批量装载后 -wal 滞留膨胀
-	dsn := dbPath + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(67108864)"
+	dsn := dbPath + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(67108864)&_txlock=immediate"
 	// §TEST-JOURNAL（2026-10-24 本机实录，测试缝）：沙箱/安全中心策略把**一切 file-delete** 拦掉时，
 	// WAL 的 -wal/-shm 文件删不掉 ⇒ 任何 SQLite 写操作都报 `disk I/O error`（10 / 扩展码 2570），
 	// 连系统 `sqlite3` CLI 执行 `create table` 都同样失败——是文件系统策略问题，不是 Go 侧缺陷。
@@ -73,7 +76,9 @@ func Open(dbPath string) (*DB, error) {
 	// values are honoured; unset (production) keeps WAL byte-for-byte. MEMORY/OFF trades away
 	// crash-atomicity — test/one-shot use only.
 	if jm := strings.ToLower(strings.TrimSpace(os.Getenv("QT_SQLITE_JOURNAL_MODE"))); jm == "memory" || jm == "off" {
-		dsn = dbPath + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(" + strings.ToUpper(jm) + ")"
+		// 事务起点统一 immediate（§FLOW-INGEST-PUSH：ingest 必须先取写锁再读状态/写批次），
+		// 避免 deferred 事务读升级写时在 WAL 下互相撞 SQLITE_BUSY。
+		dsn = dbPath + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(" + strings.ToUpper(jm) + ")&_txlock=immediate"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -1929,6 +1934,18 @@ func (d *DB) InsertRows(table string, cols []string, rows []map[string]any) (int
 		return 0, err
 	}
 	defer tx.Rollback()
+	n, err := insertRowsTx(tx, query, rows, cols)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// insertRowsTx 在调用方已有事务里批量写（§FLOW-INGEST-PUSH 完成事务要求同 Tx 写正式表）。
+func insertRowsTx(tx *sql.Tx, query string, rows []map[string]any, cols []string) (int64, error) {
 	stmt, err := tx.Prepare(query)
 	if err != nil {
 		return 0, err
@@ -1945,11 +1962,8 @@ func (d *DB) InsertRows(table string, cols []string, rows []map[string]any) (int
 			}
 		}
 		if _, err := stmt.Exec(args...); err != nil {
-			return 0, fmt.Errorf("store insert %s: %w", table, err)
+			return 0, fmt.Errorf("store insert: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
 	}
 	return int64(len(rows)), nil
 }

@@ -579,6 +579,13 @@ func New(authMgr *auth.Manager, agg *display.Aggregator, cfg *config.Manager, rp
 func (s *Server) SetResearch(db *store.DB, dataDir string) {
 	s.researchDB = db
 	s.researchDir = dataDir
+	// §FLOW-INGEST-PUSH：启动对账只按最新完整 stock/final 快照补写 marker，
+	// 缺失/落后/不一致才写；晚于快照的 marker 一律不动（不覆盖更新日）。
+	if db != nil {
+		if err := db.ReconcileFlowMarker(dataDir); err != nil {
+			opslog.Logf("quant", "§FLOW-INGEST marker 启动对账失败 %s", err.Error())
+		}
+	}
 }
 
 // SetLiveDB 接入隔离的实盘账本库（live.db）。§OPT-3：实盘持仓/委托/成交与夜间研究库拆分，
@@ -816,6 +823,12 @@ func (s *Server) registerRoutes() {
 	// §TRADE-LIST（2026-11-11）：交易列表 = 全套脑侧规则跑完后的下单信号（stage=placed）。
 	s.mux.HandleFunc("GET /api/signals/trades", s.strictAnyPermsMiddleware(auth.PermTradingAdmin, auth.PermQuantTrade)(s.handleSignalTrades))
 	s.mux.HandleFunc("GET /api/status", s.authMiddleware(s.handleFixStatus))
+	// §FLOW-INGEST-PUSH（S5）：4 条新路由，两套 token 域互不串门。管理面走 authMiddleware +
+	// handler 内 requirePlatform（不挂 strict*，§144 五组计数不变）；采集面走独立 token。
+	s.mux.HandleFunc("GET /api/flow/collectors", s.authMiddleware(s.handleGetFlowCollectors))
+	s.mux.HandleFunc("POST /api/flow/collectors", s.authMiddleware(s.handlePostFlowCollectors))
+	s.mux.HandleFunc("GET /api/flow/collector/control", s.flowCollectorMiddleware(s.handleGetFlowCollectorControl))
+	s.mux.HandleFunc("POST /api/flow/ingest", s.flowCollectorMiddleware(s.handlePostFlowIngest))
 	s.mux.HandleFunc("GET /api/engine_health", s.authMiddleware(s.handleFixEngineHealth))
 	// 消息中心：列表对所有登录用户可读（运营数据系统级共享）；清空/删除为写操作，仅管理员可操作。
 	s.mux.HandleFunc("GET /api/alerts", s.authMiddleware(s.handleFixAlerts))

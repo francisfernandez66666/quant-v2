@@ -75,6 +75,9 @@ const ASCII_ONLY = new Set([
   // 2026-12-16 五战法共用守卫模块：内联进同一 ASCII 载体产物，注释英文
   'qmt_gateway/rules_guards.py',
   'qmt_gateway/tests/test_update_qmt_strategy.py',
+  // §FLOW-INGEST-PUSH（2026-12-19）：盒子端 Windows 资金流采集器，载体 Python 必须纯 ASCII
+  //（GBK 终端会吃中文），注释一律英文；仍要求有注释覆盖。
+  'qmt_gateway/flow_collector.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。

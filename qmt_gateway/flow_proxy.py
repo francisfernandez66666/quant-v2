@@ -447,6 +447,26 @@ def relay_clist(fs, fields, pn, pz):
     return out
 
 
+def fetch_fflow_now(secid, klt, lmt):
+    """§FLOW-INGEST-PUSH：无缓存取一次 fflow（不碰 _cache，失败不被 TTL 复用）。
+
+    与 relay_fflow 的区别只有外层：这里直接调用 _fetch_fflow（它本身不缓存），
+    不经过 _cached，因此首次失败后二次成功立刻可见。
+    """
+    return _fetch_fflow(build_fflow_url(secid, klt, lmt))
+
+
+def fetch_clist_now(fs, fields, pn, pz):
+    """§FLOW-INGEST-PUSH：无缓存取一次 clist（不碰 _cache，形状与 relay_clist 相同）。"""
+    url = build_clist_url(fs, fields, pn, pz)
+    status, body = fetch_upstream(url)
+    ok = status == 200 and body.strip() not in ("", "null")
+    if not ok:
+        log.warning("[flow_proxy] clist 上游异常 status=%s fs=%s pn=%s", status, fs, pn)
+    return {"ok": ok, "upstream_status": status, "upstream_body": body,
+            "src": "eastmoney_clist", "upstream_url": url}
+
+
 def parse_body(payload):
     """把 upstream_body 解析成 dict（测试与调用方共用；解析失败返回 None）。"""
     try:

@@ -925,6 +925,16 @@ export async function fetchStatus() {
   return request('/api/status')
 }
 
+// 中文：§FLOW-INGEST-PUSH 资金流采集点管理（仅平台运营者可见；后端仍强制 403）。
+// 注意 requestInner 只序列化 opts.data，写操作必须用 data 而不是 body。
+export async function fetchFlowCollectors() {
+  return request('/api/flow/collectors')
+}
+
+export async function updateFlowCollector(payload) {
+  return request('/api/flow/collectors', { method: 'POST', data: payload })
+}
+
 // 获取仪表盘汇总数据（含按战法分组的胜率统计）
 // 对应 GET /api/dashboard，返回 { report_stats: { by_strategy: {...} }, ... }；
 // by_strategy 按战法聚合胜率/平均盈亏/盈亏比，用于绩效归因展示。
