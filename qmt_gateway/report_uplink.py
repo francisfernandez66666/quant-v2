@@ -1678,7 +1678,7 @@ def main(argv=None):
                     help="cloud manual refresh: re-post current positions/account/order this "
                          "round even if unchanged (same POST/attribution path, dedup bypassed only)")
     ap.add_argument("--types", default="",
-                    help="comma-separated event types for this round (T10=holdings_watch,carrier_shadow; "
+                    help="comma-separated event types for this round (T10=holdings_watch,carrier_shadow,sell_obs_snapshot; "
                          "empty keeps the legacy full set including fills)")
     args = ap.parse_args(argv)
     wanted_types = [t.strip() for t in str(args.types or "").split(",") if t.strip()] or None

@@ -3308,7 +3308,7 @@ def bake_shared(now=None):
     """§FACAI-BOX-SIGNALS U：每轮 fanout 开头烘一次共享层 -> carrier_shared.json。
 
     锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → side；
-    任一共享段失败/跨日直接 die（非零退出、fanout 整轮 fail-fast），只有全段成功才原子落盘。
+    sector_map 跨日/过期烘空表、flow 跨日保旧只打读数不阻断 fanout（生成器真实异常/空产物仍 die）；其余关键段缺失/跨日/真实异常/空产物直接 die 整轮 fail-fast，只有全段成功才原子落盘。
     """
     global _IN_SHARED_BAKE
     try:
