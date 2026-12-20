@@ -34,7 +34,7 @@ func TestKillSwitchRejectsAllOrders(t *testing.T) {
 	}
 	// 置位：卖出同样拒绝（紧急停止语义下柜台动作全停）
 	if _, err := ctrl.PlaceOrder(OrderRequest{SignalID: "SIG-HALT-SELL", Code: "600000.SH", Name: "浦发",
-		Side: SideSell, Price: 10, Qty: 100, Amount: 1000, CreatedAt: time.Now().Format(time.RFC3339)}); err == nil || !strings.Contains(err.Error(), "kill-switch") {
+		Side: SideSell, Price: 10, Qty: 100, Amount: 1000, CreatedAt: cntime.Now().Format(time.RFC3339)}); err == nil || !strings.Contains(err.Error(), "kill-switch") {
 		t.Fatalf("置位后卖出应被 kill-switch 拒绝, got %v", err)
 	}
 
@@ -52,7 +52,7 @@ func TestAdvanceRealOrderStatusMonotonic(t *testing.T) {
 	db := testDB(t)
 	if _, err := db.UpsertRealOrder(store.RealOrder{OrderID: "GW-M1", SignalID: "SIG-M1",
 		Code: "600000.SH", Side: SideBuy, Status: "已报", Price: 10, Qty: 100,
-		CreatedAt: time.Now().Format(time.RFC3339), UserID: "u_m"}); err != nil {
+		CreatedAt: cntime.Now().Format(time.RFC3339), UserID: "u_m"}); err != nil {
 		t.Fatalf("seed order: %v", err)
 	}
 	// 正向推进：已报 → 部成 → 已成
@@ -97,8 +97,8 @@ func TestSweepOrdersStaleCancel(t *testing.T) {
 	cfg.CloseSweepAt = -1 // 隔离收盘清单，单测只验超时撤
 	ctrl := newPinnedController(guardServer(), db, "u_g", cfg, nil)
 
-	old := time.Now().Add(-10 * time.Minute).Format(time.RFC3339)
-	fresh := time.Now().Format(time.RFC3339)
+	old := cntime.Now().Add(-10 * time.Minute).Format(time.RFC3339)
+	fresh := cntime.Now().Format(time.RFC3339)
 	seed := []store.RealOrder{
 		{OrderID: "GW-1", SignalID: "SIG-SW-A", Code: "600000.SH", Side: SideBuy, Status: "已报", Price: 10, Qty: 100, CreatedAt: old, UserID: "u_g"},
 		{OrderID: "GW-2", SignalID: "SIG-SW-B", Code: "600000.SH", Side: SideBuy, Status: "已报", Price: 10, Qty: 100, CreatedAt: fresh, UserID: "u_g"},
@@ -110,7 +110,7 @@ func TestSweepOrdersStaleCancel(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	res := ctrl.SweepOrders(time.Now())
+	res := ctrl.SweepOrders(cntime.Now())
 	if res == nil {
 		t.Fatal("SweepOrders 应执行")
 	}
@@ -149,7 +149,7 @@ func TestRealCashGate(t *testing.T) {
 	// 新鲜回报：可用 500 元。§CI 2026-09-11：账户新鲜度按 cntime.Loc（北京）判定，
 	// 播种须与之一致，否则 CI（UTC）上 8h 偏移被误判"陈旧"→保守折算50% 误拒（曾偶发 FAIL）。
 	if err := db.UpsertRealAccount(store.RealAccount{UserID: "u_g", AvailableCash: 500,
-		UpdatedAt: time.Now().In(cntime.Loc).Format("2006-01-02 15:04:05")}); err != nil {
+		UpdatedAt: cntime.Now().In(cntime.Loc).Format("2006-01-02 15:04:05")}); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
 	if _, err := ctrl.PlaceOrder(buyReq("SIG-CASH-BIG", 1000)); err == nil || !strings.Contains(err.Error(), "券商口径") {
@@ -161,7 +161,7 @@ func TestRealCashGate(t *testing.T) {
 	}
 	// 过期回报（20 分钟前）：不再约束
 	if err := db.UpsertRealAccount(store.RealAccount{UserID: "u_g", AvailableCash: 0,
-		UpdatedAt: time.Now().In(cntime.Loc).Add(-20 * time.Minute).Format("2006-01-02 15:04:05")}); err != nil {
+		UpdatedAt: cntime.Now().In(cntime.Loc).Add(-20 * time.Minute).Format("2006-01-02 15:04:05")}); err != nil {
 		t.Fatalf("seed stale account: %v", err)
 	}
 	if _, err := ctrl.PlaceOrder(buyReq("SIG-CASH-STALE", 1000)); err != nil {
@@ -182,7 +182,7 @@ func TestCancelPathMonotonic(t *testing.T) {
 	seed := func(orderID, signalID, status string) {
 		if _, err := db.UpsertRealOrder(store.RealOrder{
 			OrderID: orderID, SignalID: signalID, Code: "600000.SH", Side: SideBuy,
-			Status: status, Price: 10, Qty: 100, CreatedAt: time.Now().Format(time.RFC3339),
+			Status: status, Price: 10, Qty: 100, CreatedAt: cntime.Now().Format(time.RFC3339),
 			UserID: "u_cancel",
 		}); err != nil {
 			t.Fatalf("seed %s: %v", status, err)
@@ -240,7 +240,7 @@ func TestSweepOrdersStaleBuyUnconditional(t *testing.T) {
 
 	// 播种按北京时区取日期前缀，与 beforeDay 的 cntime 口径一致——
 	// CI(UTC) 机器在 16:00~24:00 窗口自然日与北京日不同，用裸 time.Now 会误伤当日单。
-	now := time.Now()
+	now := cntime.Now()
 	prevDay := cntime.In(now).AddDate(0, 0, -1).Format(time.RFC3339)
 	sameDay := cntime.In(now).Format(time.RFC3339)
 	seed := []store.RealOrder{

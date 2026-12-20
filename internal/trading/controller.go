@@ -222,7 +222,7 @@ func (c *Controller) now() time.Time {
 	fn := c.nowFn
 	c.mu.RUnlock()
 	if fn == nil {
-		return time.Now()
+		return cntime.Now()
 	}
 	return fn()
 }

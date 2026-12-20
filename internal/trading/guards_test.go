@@ -56,19 +56,19 @@ func buyReq(id string, amount float64) OrderRequest {
 		Side: SideBuy, PriceType: "market", Price: 10,
 		Qty:       int(amount / 10),
 		Amount:    amount,
-		CreatedAt: time.Now().Format(time.RFC3339),
+		CreatedAt: cntime.Now().Format(time.RFC3339),
 	}
 }
 
 // fixedSessionNow 给本包用例注入 Controller.SetNow 的固定时刻：当日北京时 10:15（连续竞价中段）。
-// 为什么必须固定：Controller.PlaceOrder 的禁挂时段闸吃 c.now()，默认 time.Now() 真实钟；出厂禁挂窗
+// 为什么必须固定：Controller.PlaceOrder 的禁挂时段闸吃 c.now()，默认 cntime.Now() 真实钟；出厂禁挂窗
 // 14:52–15:00（与「到 close_sweep_from 默认 14:52 就撤在途单」是同一条收摊腿）会让 14:52 之后跑的
 // 用例每一笔期望放行的新委托都被真实拒掉 ⇒ 断言全红，且红的是真在工作的腿、不是判据错。
 // 只固定时分、保留当日日期（按北京时取）：day-keyed 幂等键与当日结算口径一字不变；
 // 固定时刻不是放松断言，判的还是原来那件事。
 // English: pin the controller clock to 10:15 Beijing so the time-of-day no-new-order guard is deterministic.
 func fixedSessionNow() time.Time {
-	n := time.Now().In(cntime.Loc)
+	n := cntime.Now().In(cntime.Loc)
 	return time.Date(n.Year(), n.Month(), n.Day(), 10, 15, 0, 0, cntime.Loc)
 }
 
@@ -82,7 +82,7 @@ func TestGuardSTRejected(t *testing.T) {
 	for i, name := range []string{"*ST海工", "ST板块", "S*ST前沿", "退市锐电"} {
 		id := "SIG-ST-" + string(rune('A'+i)) // 每例独立幂等键：重复键会先命中 duplicate 短路而测不到守卫
 		_, err := ctrl.PlaceOrder(OrderRequest{SignalID: id, Code: "600000.SH", Name: name,
-			Side: SideBuy, Price: 10, Qty: 100, Amount: 1000, CreatedAt: time.Now().Format(time.RFC3339)})
+			Side: SideBuy, Price: 10, Qty: 100, Amount: 1000, CreatedAt: cntime.Now().Format(time.RFC3339)})
 		if err == nil || !strings.Contains(err.Error(), "ST") && !strings.Contains(err.Error(), "退") {
 			t.Fatalf("%s 应被拒绝, got %v", name, err)
 		}
@@ -129,7 +129,7 @@ func TestGuardDailyBuysCap(t *testing.T) {
 	}
 	// 卖出不受限
 	if _, err := ctrl.PlaceOrder(OrderRequest{SignalID: "SIG-S", Code: "600000.SH", Name: "浦发",
-		Side: SideSell, Price: 10, Qty: 100, Amount: 1000, CreatedAt: time.Now().Format(time.RFC3339)}); err != nil {
+		Side: SideSell, Price: 10, Qty: 100, Amount: 1000, CreatedAt: cntime.Now().Format(time.RFC3339)}); err != nil {
 		t.Fatalf("卖出不受买入纪律限制: %v", err)
 	}
 }
@@ -179,7 +179,7 @@ func TestGuardBudgetFreezeLedger(t *testing.T) {
 	// 占用从「在途冻结」转为「已成交」，总额度约束不因成交而松动。
 	if err := db.ApplyRealFill(store.RealFill{OrderID: "GW-X", Code: "600000.SH", Side: "买入",
 		Price: 10, Qty: 60, Amount: 600, SignalID: "FL-B2", UserID: "u_g",
-		TradedAt: time.Now().Format("2006-01-02 15:04:05")}); err != nil {
+		TradedAt: cntime.Now().Format("2006-01-02 15:04:05")}); err != nil {
 		t.Fatalf("落成交: %v", err)
 	}
 	if _, err := db.AdvanceRealOrderStatus("u_g", "FL-B2", "已成"); err != nil {
@@ -192,7 +192,7 @@ func TestGuardBudgetFreezeLedger(t *testing.T) {
 	// 预算闸是活的：额度不够时卖一笔，回款实时释放额度——这是买入除笔数上限外唯一的「解锁」路径。
 	if err := db.ApplyRealFill(store.RealFill{OrderID: "GW-S1", Code: "600000.SH", Side: "卖出",
 		Price: 10, Qty: 30, Amount: 300, SignalID: "FL-SELL1", UserID: "u_g",
-		TradedAt: time.Now().Format("2006-01-02 15:04:05")}); err != nil {
+		TradedAt: cntime.Now().Format("2006-01-02 15:04:05")}); err != nil {
 		t.Fatalf("落卖出成交: %v", err)
 	}
 	if _, err := ctrl.PlaceOrder(buyReq("FL-B3", 1000)); err != nil {
@@ -212,7 +212,7 @@ func TestGuardCashDynamicSell(t *testing.T) {
 	cfg.DailyBudgetAmount = 0 // 关预算闸，隔离闸3 行为
 	db := testDB(t)
 	ctrl := newPinnedController(guardServer(), db, "u_cd", cfg, nil)
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 
 	// A1 6000 报出并全额成交 → 持仓成本 6000 落账（fills 与 real_positions 同事务更新）
 	if _, err := ctrl.PlaceOrder(buyReq("CD-A1", 6000)); err != nil {
@@ -273,14 +273,14 @@ func TestGuardBlacklist(t *testing.T) {
 	ctrl := newPinnedController(guardServer(), testDB(t), "u_g", cfg, nil)
 	for _, code := range []string{"600519", "600519.SH", "000001.SZ"} {
 		_, err := ctrl.PlaceOrder(OrderRequest{SignalID: "BL-" + code, Code: code, Name: "普通名",
-			Side: SideBuy, Price: 10, Qty: 100, Amount: 1000, CreatedAt: time.Now().Format(time.RFC3339)})
+			Side: SideBuy, Price: 10, Qty: 100, Amount: 1000, CreatedAt: cntime.Now().Format(time.RFC3339)})
 		if err == nil || !strings.Contains(err.Error(), "黑名单") {
 			t.Fatalf("%s 应被黑名单拦截, got %v", code, err)
 		}
 	}
 	// 非黑名单放行
 	if _, err := ctrl.PlaceOrder(OrderRequest{SignalID: "BL-OK", Code: "600000.SH", Name: "浦发",
-		Side: SideBuy, Price: 10, Qty: 100, Amount: 1000, CreatedAt: time.Now().Format(time.RFC3339)}); err != nil {
+		Side: SideBuy, Price: 10, Qty: 100, Amount: 1000, CreatedAt: cntime.Now().Format(time.RFC3339)}); err != nil {
 		t.Fatalf("非黑名单不应被拒: %v", err)
 	}
 }
@@ -319,7 +319,7 @@ func TestSendFailedRetryAndBudgetExclusion(t *testing.T) {
 	mk := func(id string) OrderRequest {
 		return OrderRequest{SignalID: id, Code: "600000.SH", Name: "浦发", Strategy: "龙头",
 			Side: SideBuy, PriceType: "market", Price: 10, Qty: 100, Amount: 1000,
-			CreatedAt: time.Now().Format(time.RFC3339)}
+			CreatedAt: cntime.Now().Format(time.RFC3339)}
 	}
 
 	// ① 首次发送失败：返回 err 且占位行降级为"发送失败"
@@ -407,7 +407,7 @@ func TestBusinessRejectDemotesPlaceholder(t *testing.T) {
 	mk := func(id string) OrderRequest {
 		return OrderRequest{SignalID: id, Code: "600000.SH", Name: "浦发", Strategy: "龙头",
 			Side: SideBuy, PriceType: "market", Price: 10, Qty: 100, Amount: 1000,
-			CreatedAt: time.Now().Format(time.RFC3339)}
+			CreatedAt: cntime.Now().Format(time.RFC3339)}
 	}
 
 	// ① 首次业务拒单：无 err、res.OK=false、占位行降级发送失败
@@ -479,7 +479,7 @@ func TestPlaceOrderSerialized(t *testing.T) {
 	mk := func(id string) OrderRequest {
 		return OrderRequest{SignalID: id, Code: "600000.SH", Name: "浦发", Strategy: "龙头",
 			Side: SideBuy, PriceType: "market", Price: 10, Qty: 100, Amount: 1000,
-			CreatedAt: time.Now().Format(time.RFC3339)}
+			CreatedAt: cntime.Now().Format(time.RFC3339)}
 	}
 
 	done := make(chan struct{}, 2)
@@ -536,12 +536,12 @@ func TestGuardSellExemptsSTAndBlacklist(t *testing.T) {
 	sellReq := func(name, code string) OrderRequest {
 		return OrderRequest{SignalID: "SELL-" + code, Code: code, Name: name, Strategy: "龙头",
 			Side: SideSell, PriceType: "market", Price: 10, Qty: 100, Amount: 1000,
-			CreatedAt: time.Now().Format(time.RFC3339)}
+			CreatedAt: cntime.Now().Format(time.RFC3339)}
 	}
 	buyReqNamed := func(name, code, id string) OrderRequest {
 		return OrderRequest{SignalID: id, Code: code, Name: name, Strategy: "龙头",
 			Side: SideBuy, PriceType: "market", Price: 10, Qty: 100, Amount: 1000,
-			CreatedAt: time.Now().Format(time.RFC3339)}
+			CreatedAt: cntime.Now().Format(time.RFC3339)}
 	}
 
 	// ST 股：买拒 / 卖放行
@@ -572,9 +572,9 @@ func TestGuardT1SellLocked(t *testing.T) {
 	ctrl := newPinnedController(guardServer(), db, "u_t1", cfg, nil)
 
 	// 今日建仓 100 股（fills 记录今日买入）。§CI 2026-09-11：必须按北京时间播种——
-	// 风控闸 g.today() 用 cntime.Loc 判定"当日"，CI 跑在 UTC 上若用 time.Now()
+	// 风控闸 g.today() 用 cntime.Loc 判定"当日"，CI 跑在 UTC 上若用裸 time.Now()
 	// 会与北京日跨天，T+1 锁定查不到当日买入（之前 CI 偶发 FAIL 根因）。
-	today := time.Now().In(cntime.Loc).Format("2006-01-02")
+	today := cntime.Now().In(cntime.Loc).Format("2006-01-02")
 	if err := db.ApplyRealFill(store.RealFill{OrderID: "T1-B", Code: "600000.SH", Side: "买入",
 		Price: 10, Qty: 100, Amount: 1000, TradedAt: today + " 09:35:00", SignalID: "T1-BSIG", UserID: "u_t1"}); err != nil {
 		t.Fatalf("open: %v", err)
@@ -583,7 +583,7 @@ func TestGuardT1SellLocked(t *testing.T) {
 	sell := func(qty int) error {
 		_, err := ctrl.PlaceOrder(OrderRequest{SignalID: "T1-SELL", Code: "600000.SH", Name: "浦发",
 			Side: SideSell, Price: 10, Qty: qty, Amount: float64(qty) * 10,
-			CreatedAt: time.Now().Format(time.RFC3339)})
+			CreatedAt: cntime.Now().Format(time.RFC3339)})
 		return err
 	}
 	// 全卖 100 → 全部当日买入锁定，应拒
@@ -600,7 +600,7 @@ func TestGuardT1SellLocked(t *testing.T) {
 func sellOtherQty(t *testing.T, ctrl *Controller) error {
 	_, err := ctrl.PlaceOrder(OrderRequest{SignalID: "T1-SELL-OTHER", Code: "000002.SZ", Name: "万科",
 		Side: SideSell, Price: 10, Qty: 100, Amount: 1000,
-		CreatedAt: time.Now().Format(time.RFC3339)})
+		CreatedAt: cntime.Now().Format(time.RFC3339)})
 	return err
 }
 

@@ -3394,7 +3394,7 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 		Price:        entryPrice, // 方案 C：现价 + 1 个最小变动价位（保成交优先）
 		Qty:          qty,
 		Amount:       float64(qty) * entryPrice,
-		CreatedAt:    time.Now().Format(time.RFC3339),
+		CreatedAt:    cntime.Now().Format(time.RFC3339),
 		StalenessMs:  e.quoteStalenessMs(sig.Code),
 		// §C2 下单时点 VWAP 与信号价偏差（缺失保持 0/空）。
 		MarketVWAP:           vwap,

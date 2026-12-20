@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/store"
 )
@@ -66,7 +67,7 @@ func TestReconcileOrderStatesAppliesTerminalOnly(t *testing.T) {
 	seed := func(sid, status string) {
 		if _, err := db.UpsertRealOrder(store.RealOrder{
 			OrderID: "pend:" + sid, SignalID: sid, Code: "600000.SH", Side: SideBuy,
-			Status: status, Price: 10, Qty: 100, CreatedAt: time.Now().Format(time.RFC3339), UserID: uid,
+			Status: status, Price: 10, Qty: 100, CreatedAt: cntime.Now().Format(time.RFC3339), UserID: uid,
 		}); err != nil {
 			t.Fatalf("seed %s: %v", sid, err)
 		}
@@ -81,7 +82,7 @@ func TestReconcileOrderStatesAppliesTerminalOnly(t *testing.T) {
 	cfg.Token = "tk"
 	ctrl := newPinnedController(guardServer(), db, uid, cfg, nil)
 
-	ctrl.ReconcileOrderStates(time.Now())
+	ctrl.ReconcileOrderStates(cntime.Now())
 
 	if st, _ := db.RealOrderStatusForUser(uid, "SIG-A"); st != "已撤" {
 		t.Fatalf("停滞的撤单中应被收敛为已撤, got %q", st)
@@ -165,7 +166,7 @@ func seedStuckBuy(t *testing.T, db interface {
 	if _, err := db.UpsertRealOrder(store.RealOrder{
 		OrderID: oid, SignalID: sid, Code: "300502.SZ", Side: SideBuy,
 		Status: "撤单中", Price: 195.01, Qty: 100,
-		CreatedAt: time.Now().Format("2006-01-02 15:04:05"), UserID: uid,
+		CreatedAt: cntime.Now().Format("2006-01-02 15:04:05"), UserID: uid,
 	}); err != nil {
 		t.Fatalf("seed %s: %v", sid, err)
 	}
@@ -173,7 +174,7 @@ func seedStuckBuy(t *testing.T, db interface {
 
 // pullSixRounds 跑满 6 轮拉取（每轮间隔超过 30s 节流）。
 func pullSixRounds(ctrl *Controller) {
-	base := time.Now().Add(10 * time.Minute)
+	base := cntime.Now().Add(10 * time.Minute)
 	for i := 0; i < 6; i++ {
 		ctrl.ReconcileOrderStates(base.Add(time.Duration(i) * 31 * time.Second))
 	}

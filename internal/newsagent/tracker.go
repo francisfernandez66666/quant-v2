@@ -56,6 +56,8 @@ const maxPendingItems = 300
 // 15:00 and today's 15:00 belongs to the same trading day (Friday 15:00 → Monday window, skipping weekends).）
 // English: tradingDayStart returns the start of the current trading-day window: from a trading day's 15:00 until the next 15:00 belongs to the same trading day (after Friday 15:00 it counts as the start of Monday's window, skipping weekends). Used to prune the pending queue so only unattributed news within the current trading-day window is retried.
 func tradingDayStart(now time.Time) time.Time {
+	// 墙钟日界一律按北京时判定（宿主时区不参与）：15:00 窗口起点与 parsePendingTime 同一时区源
+	now = cntime.In(now)
 	// 向前找最近一个 15:00（含今天），作为窗口起点
 	// English: walk backwards to the most recent 15:00 (including today) as the window start
 	start := time.Date(now.Year(), now.Month(), now.Day(), 15, 0, 0, 0, now.Location())
@@ -186,7 +188,7 @@ func (t *tracker) SetLastSync(source, datetime string) {
 func (t *tracker) Pending() []data.NewsItem {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.prunePendingLocked(time.Now())
+	t.prunePendingLocked(cntime.Now())
 	out := make([]data.NewsItem, len(t.data.PendingItems))
 	copy(out, t.data.PendingItems)
 	return out
@@ -222,7 +224,7 @@ func (t *tracker) pendingIndexLocked(title string) int {
 func (t *tracker) AddPending(items []data.NewsItem) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now := time.Now()
+	now := cntime.Now()
 	t.prunePendingLocked(now)
 	for _, it := range items {
 		if it.Title == "" {
@@ -257,7 +259,7 @@ func (t *tracker) RemovePending(items []data.NewsItem) {
 		}
 		dt := it.Datetime
 		if dt == "" {
-			dt = time.Now().Format("2006-01-02 15:04:05") // 缺时间戳用当前时间兜底
+			dt = cntime.Now().Format("2006-01-02 15:04:05") // 缺时间戳用当前时间兜底
 		}
 		t.data.PendingItems = append(t.data.PendingItems[:idx], t.data.PendingItems[idx+1:]...)
 		t.data.SeenTitles[titleHash(it.Title)] = dt // 标记已处理，避免重启后重试

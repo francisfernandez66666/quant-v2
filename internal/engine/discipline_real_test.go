@@ -29,7 +29,7 @@ import (
 // at-window passes and clears; high-confidence takes the 30s fast lane.
 // liveTestNow 把 dispatchLive 与 Controller 的时钟统一钉到**当日北京时 10:15**（连续竞价中段，
 // §FIX-20261031 / §五枚老用例固定时刻），是 qmt_auto_test.go 的 newQMTEngine 与三枚 live 用例共用的注入源。
-// 为什么必须固定：Controller.PlaceOrder 的禁挂时段闸吃 c.now()，默认 time.Now() 真实钟；出厂禁挂窗
+// 为什么必须固定：Controller.PlaceOrder 的禁挂时段闸吃 c.now()，默认 cntime.Now() 真实钟；出厂禁挂窗
 // 14:52–15:00（与「到 close_sweep_from 默认 14:52 就撤在途单」是同一条收摊腿）会让 14:52 之后跑的
 // 用例所有「首探针 hold / 满窗放行 / 列名后放行」期望下的单都被真实拒掉 ⇒ 假红，且红的是真在工作的腿、
 // 不是判据错。固定时刻不是放松断言，判的还是同一件事。
@@ -155,7 +155,7 @@ func TestRealSoldOrOpenQtyInflight(t *testing.T) {
 	userID := e.UserID()
 	// 场景 A：止损单在途（已报未回报）→ 全平类不可再卖量 = 500
 	if _, err := db.UpsertRealOrder(store.RealOrder{OrderID: "GW-OPEN", SignalID: realSellSignalID("600000.SH", "止损"),
-		Code: "600000.SH", Side: "卖出", Status: "已报", Price: 9, Qty: 500, CreatedAt: time.Now().Format(time.RFC3339), UserID: userID}); err != nil {
+		Code: "600000.SH", Side: "卖出", Status: "已报", Price: 9, Qty: 500, CreatedAt: cntime.Now().Format(time.RFC3339), UserID: userID}); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.realSoldOrOpenQtyToday(db, userID, "600000.SH"); got != 500 {
@@ -169,7 +169,7 @@ func TestRealSoldOrOpenQtyInflight(t *testing.T) {
 		o := store.RealOrder{
 			OrderID: fmt.Sprintf("GW-T%d", i), SignalID: realSellSignalID("600000.SH", st.class),
 			Code: "600000.SH", Side: "卖出", Status: st.status, Price: 9, Qty: st.qty,
-			CreatedAt: time.Now().Format(time.RFC3339), UserID: userID,
+			CreatedAt: cntime.Now().Format(time.RFC3339), UserID: userID,
 		}
 		if _, err := db.UpsertRealOrder(o); err != nil {
 			t.Fatal(err)
@@ -180,7 +180,7 @@ func TestRealSoldOrOpenQtyInflight(t *testing.T) {
 	}
 	// 场景 C：止盈类已成交量计入（§P0-3 fullCloseClasses 补止盈）
 	if err := db.ApplyRealFill(store.RealFill{OrderID: "GW-TP", Code: "600000.SH", Side: "卖出",
-		Price: 12, Qty: 100, Amount: 1200, TradedAt: time.Now().Format(time.RFC3339),
+		Price: 12, Qty: 100, Amount: 1200, TradedAt: cntime.Now().Format(time.RFC3339),
 		SignalID: realSellSignalID("600000.SH", "止盈") + ":r100", UserID: userID}); err != nil {
 		t.Fatal(err)
 	}

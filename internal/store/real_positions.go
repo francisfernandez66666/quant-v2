@@ -430,7 +430,7 @@ func (d *DB) UpsertRealPositions(pos []RealPosition) (int, error) {
 	defer tx.Rollback()
 	for _, p := range pos {
 		if p.UpdatedAt == "" {
-			p.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+			p.UpdatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 		}
 		// 2026-11-13 owner ruling (mirror of ReconcilePositionsForUser): a counter
 		// snapshot MAY back-fill a missing first-buy anchor, but only with a
@@ -701,7 +701,7 @@ func (d *DB) ArchiveLegacyGlobalPositions() (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	stamp := time.Now().Format("2006-01-02 15:04:05")
+	stamp := cntime.Now().Format("2006-01-02 15:04:05")
 	if _, err := tx.Exec(`INSERT INTO real_positions_global_archive (`+colList+`, archived_at)
 		SELECT `+colList+`, ? FROM real_positions WHERE user_id=''`, stamp); err != nil {
 		return 0, fmt.Errorf("archive legacy global rows: %w", err)
@@ -763,7 +763,7 @@ func (d *DB) ReconcilePositionsForUser(userID string, pos []RealPosition, strict
 	defer tx.Rollback()
 	for _, p := range pos {
 		if p.UpdatedAt == "" {
-			p.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+			p.UpdatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 		}
 		if userID != "" {
 			p.UserID = userID
@@ -1185,11 +1185,11 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 				(ts_code, name, qty, cost_price, amount, highest_price, strategy, signal_id, updated_at, user_id, buy_date, anchor_price, anchor_source)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				f.Code, f.Name, f.Qty, buyCostPerShare, amountWithFee, f.Price, "", f.SignalID,
-				time.Now().Format("2006-01-02 15:04:05"), f.UserID, buyDate, anchorPrice,
+				cntime.Now().Format("2006-01-02 15:04:05"), f.UserID, buyDate, anchorPrice,
 				anchorSource)
 		}
 	case err == nil:
-		now := time.Now().Format("2006-01-02 15:04:05")
+		now := cntime.Now().Format("2006-01-02 15:04:05")
 		// 统一归属到本次成交账号（遗留空行被声明后 p.UserID 已等于 f.UserID）。
 		ownerID := f.UserID
 		if ownerID == "" {
@@ -1440,7 +1440,7 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	// §TRADE-LEDGER：成交行落库成功后，同事务写台账——买入插行；卖出 FIFO 匹配摊分。
 	// 台账失败与 fills 同回滚（同一事务），绝无半态。
 	if fillID, idErr := res.LastInsertId(); idErr == nil {
-		nowTs := time.Now().Format("2006-01-02 15:04:05")
+		nowTs := cntime.Now().Format("2006-01-02 15:04:05")
 		if f.Side == "买入" {
 			if err := writeTradeResultBuyTx(tx, f, fillID, nowTs); err != nil {
 				return err
@@ -1969,7 +1969,7 @@ func (d *DB) RaiseRealPositionHigh(userID, tsCode string, high float64) (bool, e
 	res, err := d.db.Exec(`UPDATE real_positions
 		SET highest_price = CASE WHEN highest_price < ? THEN ? ELSE highest_price END, updated_at = ?
 		WHERE ts_code = ? AND (user_id = '' OR user_id = ?) AND highest_price < ?`,
-		high, high, time.Now().Format("2006-01-02 15:04:05"), tsCode, userID, high)
+		high, high, cntime.Now().Format("2006-01-02 15:04:05"), tsCode, userID, high)
 	if err != nil {
 		return false, fmt.Errorf("raise real position high %s: %w", tsCode, err)
 	}
@@ -2516,7 +2516,7 @@ func (d *DB) MarkRealOrderCancelRequested(userID, orderID, source, reason string
 	if orderID == "" {
 		return false, nil
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	res, err := d.db.Exec(`UPDATE orders SET status='撤单中', cancel_requested_at=?, cancel_source=?, cancel_reason=?
 		WHERE order_id=? AND (user_id='' OR user_id=?) AND status IN ('已报','部成','已报待撤','部成待撤','撤单中')`,
 		now, source, reason, orderID, userID)
@@ -2544,7 +2544,7 @@ func (d *DB) SetCancelTrace(userID, orderID, source, reason string) (bool, error
 	if orderID == "" {
 		return false, nil
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	res, err := d.db.Exec(`UPDATE orders SET
 		cancel_requested_at = CASE WHEN cancel_requested_at = '' OR cancel_requested_at IS NULL THEN ? ELSE cancel_requested_at END,
 		cancel_source       = CASE WHEN cancel_source = ''       OR cancel_source IS NULL       THEN ? ELSE cancel_source END,

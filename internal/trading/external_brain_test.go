@@ -92,7 +92,7 @@ func ebSeedCash(t *testing.T, db *store.DB, uid, updatedAt string) {
 func TestExternalBrainShadowBeatsAutoJudgement(t *testing.T) {
 	db := ebDB(t)
 	uid := "u_eb4"
-	ebSeedCash(t, db, uid, time.Now().Add(-3*time.Hour).Format("2006-01-02 15:04:05"))
+	ebSeedCash(t, db, uid, cntime.Now().Add(-3*time.Hour).Format("2006-01-02 15:04:05"))
 	exec := &ebExec{healthOK: true, queued: boolPtr(false)}
 	c := ebCtrl(t, exec, db, uid)
 	c.mu.Lock()
@@ -124,7 +124,7 @@ func TestExternalBrainNoGatewayIsNotApplicable(t *testing.T) {
 func TestExternalBrainProbeFailureIsThree(t *testing.T) {
 	db := ebDB(t)
 	uid := "u_eb3"
-	ebSeedCash(t, db, uid, time.Now().Format("2006-01-02 15:04:05"))
+	ebSeedCash(t, db, uid, cntime.Now().Format("2006-01-02 15:04:05"))
 	exec := &ebExec{healthOK: false, healthErr: errFakeDown}
 	c := ebCtrl(t, exec, db, uid)
 	c.HealthCheck()
@@ -143,7 +143,7 @@ func TestExternalBrainProbeFailureIsThree(t *testing.T) {
 func TestExternalBrainBridgeHeartbeatDownIsThree(t *testing.T) {
 	db := ebDB(t)
 	uid := "u_ebhb"
-	ebSeedCash(t, db, uid, time.Now().Format("2006-01-02 15:04:05"))
+	ebSeedCash(t, db, uid, cntime.Now().Format("2006-01-02 15:04:05"))
 	for _, tc := range []struct {
 		name   string
 		queued *bool
@@ -286,7 +286,7 @@ func TestExternalBrainReadStaleNotTriggeredByHostTimezone(t *testing.T) {
 func TestExternalBrainJudgementIsReadOnly(t *testing.T) {
 	db := ebDB(t)
 	uid := "u_ebro"
-	updatedAt := time.Now().Add(-90 * time.Minute).Format("2006-01-02 15:04:05")
+	updatedAt := cntime.Now().Add(-90 * time.Minute).Format("2006-01-02 15:04:05")
 	ebSeedCash(t, db, uid, updatedAt)
 	c := ebCtrl(t, &ebExec{healthOK: true, queued: boolPtr(true)}, db, uid)
 	c.HealthCheck()
@@ -315,7 +315,7 @@ func TestExternalBrainJudgementIsReadOnly(t *testing.T) {
 func TestCaptureQueuedConnectedIsSingleWriterAndNoDowngrade(t *testing.T) {
 	db := ebDB(t)
 	uid := "u_ebw"
-	ebSeedCash(t, db, uid, time.Now().Format("2006-01-02 15:04:05"))
+	ebSeedCash(t, db, uid, cntime.Now().Format("2006-01-02 15:04:05"))
 	exec := &ebExec{healthOK: true, queued: boolPtr(true)}
 	c := ebCtrl(t, exec, db, uid)
 	// 第一次走整条 HealthCheck（证明接线：探测腿里确实调了采集）。

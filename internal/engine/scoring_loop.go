@@ -1236,7 +1236,7 @@ func (e *Engine) sellRealPosition(ctrl *trading.Controller, p store.RealPosition
 		Price:       price,
 		Qty:         qty,
 		Amount:      price * float64(qty),
-		CreatedAt:   time.Now().Format(time.RFC3339),
+		CreatedAt:   cntime.Now().Format(time.RFC3339),
 		StalenessMs: e.quoteStalenessMs(p.TsCode),
 	}
 	// §DYN-T 批 8：日内回转的卖腿带留痕标志（可选位参不传＝战略/纪律卖出，保持 false）。

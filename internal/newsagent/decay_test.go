@@ -3,6 +3,8 @@ package newsagent
 import (
 	"testing"
 	"time"
+
+	"quant-trading-v2/internal/cntime"
 )
 
 // tEvent 构造带时间与分数的测试事件。
@@ -25,7 +27,7 @@ func TestEffectiveScore(t *testing.T) {
 		{name: "3halfLife", age: 180 * time.Minute, want: 0.1},
 		{name: "expiredBeyond3", age: 200 * time.Minute, want: 0},
 	}
-	now := time.Date(2026, 9, 9, 9, 30, 0, 0, time.Local)
+	now := time.Date(2026, 9, 9, 9, 30, 0, 0, cntime.Loc)
 	for _, tc := range cases {
 		ev := tEvent(t, base, 0.8)
 		got := ev.EffectiveScore(now.Add(tc.age))
@@ -38,7 +40,7 @@ func TestEffectiveScore(t *testing.T) {
 // 政策类新闻取更长半衰期、衰减更慢。
 func TestEffectiveScore_PolicySlowHalfLife(t *testing.T) {
 	ev := &NewsEvent{Title: "P", Datetime: "2026-09-09 09:30:00", Score: 1.0, EventType: "政策"}
-	now := time.Date(2026, 9, 9, 9, 30, 0, 0, time.Local).Add(60 * time.Minute)
+	now := time.Date(2026, 9, 9, 9, 30, 0, 0, cntime.Loc).Add(60 * time.Minute)
 	// 政策半衰期 120min：age=60min → 0.5^0.5 ≈ 0.7071
 	got := ev.EffectiveScore(now)
 	if got < 0.70 || got > 0.71 {
@@ -57,7 +59,7 @@ func TestEffectiveScore_BadDatetimeKeepsOriginal(t *testing.T) {
 // 时间在未来时保留原分（不做负时间衰减）。
 func TestEffectiveScore_FutureKeepsOriginal(t *testing.T) {
 	ev := &NewsEvent{Title: "F", Datetime: "2026-09-09 15:00:00", Score: 0.7}
-	now := time.Date(2026, 9, 9, 9, 30, 0, 0, time.Local)
+	now := time.Date(2026, 9, 9, 9, 30, 0, 0, cntime.Loc)
 	if got := ev.EffectiveScore(now); got != 0.7 {
 		t.Errorf("future event: want 0.7 got %v", got)
 	}

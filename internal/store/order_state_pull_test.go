@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"quant-trading-v2/internal/cntime"
 )
 
 func openTestDB(t *testing.T) *DB {
@@ -29,7 +31,7 @@ func TestFinalizeTerminalSignalBlocksResend(t *testing.T) {
 	if _, err := db.UpsertRealOrder(RealOrder{
 		OrderID: "pend:" + sid, SignalID: sid, Code: "300502.SZ", Side: "买入",
 		Status: "撤单中", Price: 195.01, Qty: 100,
-		CreatedAt: time.Now().Format(time.RFC3339), UserID: uid,
+		CreatedAt: cntime.Now().Format(time.RFC3339), UserID: uid,
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -61,7 +63,7 @@ func TestFinalizeTerminalSignalKeepsLocalTerminal(t *testing.T) {
 	if _, err := db.UpsertRealOrder(RealOrder{
 		OrderID: "pend:" + sid, SignalID: sid, Code: "600000.SH", Side: "买入",
 		Status: "已成", Price: 10, Qty: 100,
-		CreatedAt: time.Now().Format(time.RFC3339), UserID: uid,
+		CreatedAt: cntime.Now().Format(time.RFC3339), UserID: uid,
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -81,7 +83,7 @@ func TestUpdateRealOrderBackfillKeepsStatusOnIDCollision(t *testing.T) {
 	if _, err := db.UpsertRealOrder(RealOrder{
 		OrderID: "pend:" + sid, SignalID: sid, Code: "600000.SH", Side: "买入",
 		Status: "已报", Price: 10, Qty: 100,
-		CreatedAt: time.Now().Format(time.RFC3339), UserID: uid,
+		CreatedAt: cntime.Now().Format(time.RFC3339), UserID: uid,
 	}); err != nil {
 		t.Fatalf("seed target: %v", err)
 	}
@@ -116,13 +118,13 @@ func TestUpdateRealOrderBackfillKeepsStatusOnIDCollision(t *testing.T) {
 func TestPendingBuysExposeCancelAge(t *testing.T) {
 	db := openTestDB(t)
 	uid := "u_p1"
-	now := time.Now()
+	now := cntime.Now()
 	day := now.Format("2006-01-02")
 	created := now.Add(-120 * time.Second)
 	cancelAt := now.Add(-60 * time.Second)
 	if created.Format("2006-01-02") != day {
 		// 跨零点的极小窗口：退回今日 0 点之后，保证 substr(created_at,1,10) 仍命中本日的 day
-		created = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 1, 0, time.Local)
+		created = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 1, 0, cntime.Loc)
 		cancelAt = now
 	}
 	createdStr := created.Format("2006-01-02 15:04:05")
@@ -164,7 +166,7 @@ func TestUpdateRealOrderWritesBrokerID(t *testing.T) {
 	if _, err := db.UpsertRealOrder(RealOrder{
 		OrderID: "pend:" + sid, SignalID: sid, Code: "600000.SH", Side: "买入",
 		Status: "已报", Price: 10, Qty: 100,
-		CreatedAt: time.Now().Format(time.RFC3339), UserID: uid,
+		CreatedAt: cntime.Now().Format(time.RFC3339), UserID: uid,
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -183,7 +185,7 @@ func TestUpdateRealOrderWritesBrokerID(t *testing.T) {
 	if _, err := db.UpsertRealOrder(RealOrder{
 		OrderID: "pend:" + sid2, SignalID: sid2, Code: "600001.SH", Side: "买入",
 		Status: "已报", Price: 10, Qty: 100,
-		CreatedAt: time.Now().Format(time.RFC3339), UserID: uid,
+		CreatedAt: cntime.Now().Format(time.RFC3339), UserID: uid,
 	}); err != nil {
 		t.Fatalf("seed2: %v", err)
 	}

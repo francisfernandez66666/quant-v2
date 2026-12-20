@@ -25,7 +25,6 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
-	"time"
 
 	"quant-trading-v2/internal/cntime"
 )
@@ -111,7 +110,7 @@ func freezeAnchorTx(tx *sql.Tx, e AnchorBookEntry) error {
 		return err
 	}
 	if e.UpdatedAt == "" {
-		e.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+		e.UpdatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
 	// T+1 清理：比本行更早的日子已经被判过期（对不上 anchor_day 就用不上），顺手收掉，
 	// 免得多账号长期运行后这张表只增不减。**只收本账号的行**：跨账号删别人的锚点是

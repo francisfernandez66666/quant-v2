@@ -40,8 +40,8 @@ func TestAnchorBookSameDayRebuyKeepsFirstAnchor(t *testing.T) {
 	// 跑成跨日（锚点理应重冻），于是同一条用例白天绿、深夜红。同类钉法见 paper_test.go 的固定锚点。
 	// English: pinned to 10:30 today — `time.Now()` + 1h crosses midnight after 23:00 and turns this
 	// same-day rebuy into a cross-day one, which would legitimately re-freeze the anchor.
-	now := time.Now()
-	now = time.Date(now.Year(), now.Month(), now.Day(), 10, 30, 0, 0, now.Location())
+	now := cntime.Now()
+	now = time.Date(now.Year(), now.Month(), now.Day(), 10, 30, 0, 0, cntime.Loc)
 	p := openAnchorForTest(t, e, 10, 1000, now)
 	firstAnchor := p.AnchorPrice
 	if firstAnchor <= 0 || firstAnchor != p.CostPrice {
@@ -76,14 +76,14 @@ func TestAnchorBookSameDayRebuyKeepsFirstAnchor(t *testing.T) {
 // 与实盘 real_anchor_book 同口径：清仓那一笔把簿行按今天重登记（价不动），日键才不会误判过期。
 func TestAnchorBookCrossDayHoldClearedTodayKeepsAnchor(t *testing.T) {
 	e := partialTestEngine(t)
-	openedAt := time.Now().AddDate(0, 0, -2)
+	openedAt := cntime.Now().AddDate(0, 0, -2)
 	p := openAnchorForTest(t, e, 8, 1000, openedAt)
 	firstAnchor := p.AnchorPrice
 	t1Ready(e)
 	if _, err := e.sellAllLocked(p, 9, "anchor-book-test"); err != nil {
 		t.Fatalf("清仓: %v", err)
 	}
-	today := time.Now()
+	today := cntime.Now()
 	if b := e.anchorBook["300001"]; b.Day != cntime.DayOf(today) || b.Price != firstAnchor {
 		t.Fatalf("清仓应把锚点按今天重登记且价保持 %v, got %+v", firstAnchor, b)
 	}
@@ -96,7 +96,7 @@ func TestAnchorBookCrossDayHoldClearedTodayKeepsAnchor(t *testing.T) {
 // TestAnchorBookNextTradingDayRefreezes P2：跨交易日回买 ⇒ 重新冻结（T+1 清除）。
 func TestAnchorBookNextTradingDayRefreezes(t *testing.T) {
 	e := partialTestEngine(t)
-	now := time.Now()
+	now := cntime.Now()
 	p := openAnchorForTest(t, e, 10, 1000, now)
 	t1Ready(e)
 	if _, err := e.sellAllLocked(p, 11, "anchor-book-test"); err != nil {
@@ -117,7 +117,7 @@ func TestAnchorBookPersistsAcrossReload(t *testing.T) {
 	dir := t.TempDir()
 	e := New(Config{Enabled: true, FixedAmount: 10000, InitialCapital: 100000}, dir+"/book.json")
 	e.SetStrategyPools([]string{"dragon"})
-	now := time.Now()
+	now := cntime.Now()
 	openAnchorForTest(t, e, 10, 1000, now)
 	want := e.positions["300001"].AnchorPrice
 	e.mu.Lock()
@@ -135,7 +135,7 @@ func TestAnchorBookPersistsAcrossReload(t *testing.T) {
 // TestAnchorBookClearedByReset P3b：清盘是账本重开，锚点簿一并清空。
 func TestAnchorBookClearedByReset(t *testing.T) {
 	e := partialTestEngine(t)
-	openAnchorForTest(t, e, 10, 1000, time.Now())
+	openAnchorForTest(t, e, 10, 1000, cntime.Now())
 	if len(e.anchorBook) == 0 {
 		t.Fatalf("建仓后锚点簿应有行")
 	}

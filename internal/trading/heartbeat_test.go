@@ -23,15 +23,15 @@ package trading
 import (
 	"path/filepath"
 	"testing"
-	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/metrics"
 	"quant-trading-v2/internal/store"
 )
 
 // hbNow 用例时钟：与夹具成交时间同日（心跳按"当日"判定，两侧必须落在同一个日界里）。
-var hbNow = time.Now()
+var hbNow = cntime.Now()
 
 // hbSeedDB 开一个临时账本库。
 func hbSeedDB(t *testing.T) *store.DB {

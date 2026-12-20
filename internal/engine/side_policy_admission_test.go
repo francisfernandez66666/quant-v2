@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
@@ -43,9 +44,9 @@ func sideAdmissionState(level int) signalctl.SidePolicyState {
 // 14:00 后的准入放开把既有 L1/L2 用例判成假红。
 func pinMorningClockForTest(t *testing.T) {
 	prev := sideAdmissionClock
-	base := time.Now()
+	base := cntime.Now()
 	sideAdmissionClock = func() time.Time {
-		return time.Date(base.Year(), base.Month(), base.Day(), 10, 0, 0, 0, base.Location())
+		return time.Date(base.Year(), base.Month(), base.Day(), 10, 0, 0, 0, cntime.Loc)
 	}
 	t.Cleanup(func() { sideAdmissionClock = prev })
 }

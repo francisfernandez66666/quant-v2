@@ -20,7 +20,7 @@ func newTestTracker(t *testing.T) *tracker {
 
 // nowStr 返回当前时刻的 Datetime 字符串（保证 >= 当前交易日窗口起点，避免被裁剪）。
 func nowStr() string {
-	return time.Now().Format("2006-01-02 15:04:05")
+	return cntime.Now().Format("2006-01-02 15:04:05")
 }
 
 // TestTrackerPendingAddRemove pending 队列基础语义：添加→查询→移除并标记 seen。
@@ -82,7 +82,7 @@ func TestTrackerPendingDedup(t *testing.T) {
 // TestTrackerPendingCap 超上限淘汰最旧（保新弃旧）。
 func TestTrackerPendingCap(t *testing.T) {
 	tr := newTestTracker(t)
-	base := time.Now() // 全部落在当前交易日窗口内
+	base := cntime.Now() // 全部落在当前交易日窗口内
 	for i := 0; i < maxPendingItems+20; i++ {
 		tr.AddPending([]data.NewsItem{
 			{Title: "新闻" + itoa(i), Datetime: base.Add(time.Duration(i) * time.Second).Format("2006-01-02 15:04:05")},
@@ -122,17 +122,17 @@ func TestTrackerPendingPersist(t *testing.T) {
 // TestTradingDayStart 交易日窗口起点：15:00 后归属下一交易日窗口（跳过周末）。
 func TestTradingDayStart(t *testing.T) {
 	// 周五 16:00：已过当日 15:00，窗口起点为周五 15:00（下一个交易日窗口开头）
-	friday := time.Date(2026, 1, 9, 16, 0, 0, 0, time.Local)
+	friday := time.Date(2026, 1, 9, 16, 0, 0, 0, cntime.Loc)
 	start := tradingDayStart(friday)
-	want := time.Date(2026, 1, 9, 15, 0, 0, 0, time.Local)
+	want := time.Date(2026, 1, 9, 15, 0, 0, 0, cntime.Loc)
 	if !start.Equal(want) {
 		t.Fatalf("期望窗口起点 %v, 实际 %v", want, start)
 	}
 
 	// 周一 10:00：未到 15:00，窗口起点回退到上周五 15:00
-	monday := time.Date(2026, 1, 12, 10, 0, 0, 0, time.Local)
+	monday := time.Date(2026, 1, 12, 10, 0, 0, 0, cntime.Loc)
 	start = tradingDayStart(monday)
-	want = time.Date(2026, 1, 9, 15, 0, 0, 0, time.Local)
+	want = time.Date(2026, 1, 9, 15, 0, 0, 0, cntime.Loc)
 	if !start.Equal(want) {
 		t.Fatalf("期望周一窗口起点 %v, 实际 %v", want, start)
 	}
@@ -154,7 +154,7 @@ func TestTradingDayStart(t *testing.T) {
 // 直接设置队列并调用底层方法，注入固定"当前时刻"，避免真实时钟的边界抖动。
 func TestPrunePendingWindow(t *testing.T) {
 	tr := newTestTracker(t)
-	now := time.Date(2026, 1, 12, 10, 0, 0, 0, time.Local) // 周一 10:00
+	now := time.Date(2026, 1, 12, 10, 0, 0, 0, cntime.Loc) // 周一 10:00
 	items := []data.NewsItem{
 		{Title: "上周四新闻", Datetime: "2026-01-08 10:00:00"},  // 早于窗口起点(周五15:00) → 裁剪
 		{Title: "周五盘后新闻", Datetime: "2026-01-09 16:00:00"}, // 周五15:00后 → 保留

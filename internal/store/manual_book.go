@@ -781,7 +781,7 @@ func (d *DB) SnapshotManualPositions(userID, day string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	tx, err := d.db.Begin()
 	if err != nil {
 		return 0, err
@@ -841,7 +841,7 @@ func (d *DB) RestoreManualPositionsFromSnapshot(userID, day, asof string) (int, 
 	if len(rows) == 0 {
 		return 0, fmt.Errorf("no snapshot for user=%s day=%s", userID, day)
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	tx, err := d.db.Begin()
 	if err != nil {
 		return 0, err

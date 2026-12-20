@@ -174,10 +174,10 @@ func TestFinaCacheUnknownDatesPass(t *testing.T) {
 // missing, and an unknown ann_date passes (unknowable is never over-ruled).
 
 func TestFinaCachePitFallsBackFuturePeriod(t *testing.T) {
-	today := cntime.DayCompactOf(time.Now())
+	today := cntime.DayCompactOf(cntime.Now())
 	// 手工造一天前刚披露的"当期" + 一天后才会披露的"下期"（后者是提前入库的未来函数）。
-	yesterday := time.Now().AddDate(0, 0, -1).Format("20060102")
-	tomorrow := time.Now().AddDate(0, 0, 1).Format("20060102")
+	yesterday := cntime.Now().AddDate(0, 0, -1).Format("20060102")
+	tomorrow := cntime.Now().AddDate(0, 0, 1).Format("20060102")
 	db := openFinaDB(t, []map[string]any{
 		{"ts_code": "600000.SH", "end_date": "20260630", "ann_date": yesterday, "roe": 4.4},
 		{"ts_code": "600000.SH", "end_date": "20260930", "ann_date": tomorrow, "roe": 9.9},
@@ -194,8 +194,8 @@ func TestFinaCachePitFallsBackFuturePeriod(t *testing.T) {
 
 func TestFinaCachePitAllFutureScoresMissing(t *testing.T) {
 	// 整只票的期全部"尚未披露"→ 按缺失计入（nil），绝不把未来财报喂进打分。
-	week := time.Now().AddDate(0, 0, 7).Format("20060102")
-	week2 := time.Now().AddDate(0, 0, 14).Format("20060102")
+	week := cntime.Now().AddDate(0, 0, 7).Format("20060102")
+	week2 := cntime.Now().AddDate(0, 0, 14).Format("20060102")
 	db := openFinaDB(t, []map[string]any{
 		{"ts_code": "000001.SZ", "end_date": "20260630", "ann_date": week, "roe": 3.3},
 		{"ts_code": "000001.SZ", "end_date": "20260930", "ann_date": week2, "roe": 5.5},

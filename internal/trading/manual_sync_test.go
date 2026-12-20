@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/store"
 )
@@ -23,7 +24,7 @@ func TestSweepOrdersSkipsManualOrders(t *testing.T) {
 	cfg.CloseSweepAt = -1 // 隔离收盘清单，只验超时撤单
 	ctrl := newPinnedController(guardServer(), db, "u_ms", cfg, nil)
 
-	old := time.Now().Add(-10 * time.Minute).Format(time.RFC3339)
+	old := cntime.Now().Add(-10 * time.Minute).Format(time.RFC3339)
 	seed := []store.RealOrder{
 		{OrderID: "GW-MS-1", SignalID: "buy:600000:fac_1:20261028", Code: "600000.SH",
 			Side: SideBuy, Status: "已报", Price: 10, Qty: 100, CreatedAt: old, UserID: "u_ms"},
@@ -35,7 +36,7 @@ func TestSweepOrdersSkipsManualOrders(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	res := ctrl.SweepOrders(time.Now())
+	res := ctrl.SweepOrders(cntime.Now())
 	if res == nil {
 		t.Fatal("SweepOrders 应执行")
 	}
