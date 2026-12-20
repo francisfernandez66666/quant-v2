@@ -25,11 +25,11 @@ import (
 // English: member 403 / admin 200 on the expvar-backed metrics endpoint.
 func TestExpvarMetricsAdminOnly(t *testing.T) {
 	s, _, _ := newR7TestServer(t)
-	admin, err := s.auth.CreateUser("expvaradmin", "pw", "admin", nil, 0)
+	admin, err := s.auth.CreateUser("expvaradmin", testServerPW, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	member, err := s.auth.CreateUser("expvarmember", "pw", "user", nil, 0)
+	member, err := s.auth.CreateUser("expvarmember", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
@@ -55,11 +55,11 @@ func TestExpvarMetricsAdminOnly(t *testing.T) {
 // English: /debug/vars is not served by this server at all; keep it that way (or guard it as admin).
 func TestDebugVarsNotMounted(t *testing.T) {
 	s, _, _ := newR7TestServer(t)
-	admin, err := s.auth.CreateUser("dbgvarsadmin", "pw", "admin", nil, 0)
+	admin, err := s.auth.CreateUser("dbgvarsadmin", testServerPW, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	member, err := s.auth.CreateUser("dbgvarsmember", "pw", "user", nil, 0)
+	member, err := s.auth.CreateUser("dbgvarsmember", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}

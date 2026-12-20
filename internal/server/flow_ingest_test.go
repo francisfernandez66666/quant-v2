@@ -183,7 +183,7 @@ func TestFlowIngestTokenDomainAndControl(t *testing.T) {
 // TestFlowIngestCollectorAdminAPIAndRevoke 平台管理员采集点 CRUD/轮换/吊销与旧 token 立即失效。
 func TestFlowIngestCollectorAdminAPIAndRevoke(t *testing.T) {
 	s, db, dir := newFlowTestServer(t)
-	admin, err := s.auth.CreateUser("rootflow", "pw", auth.RoleAdmin, nil, 0)
+	admin, err := s.auth.CreateUser("rootflow", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

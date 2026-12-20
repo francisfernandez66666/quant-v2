@@ -55,7 +55,7 @@ func TestAllPermsIncludesQuantTrade(t *testing.T) {
 // A2：SetPerms 白名单——quant_trade 存得下去、读得回来；未知位仍然整批拒绝。
 func TestSetPermsAcceptsQuantTradeRejectsUnknown(t *testing.T) {
 	m := newTestMgr(t)
-	u, err := m.CreateUser("friend", "pw", RoleUser, nil, 0)
+	u, err := m.CreateUser("friend", testPW, RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
@@ -85,15 +85,15 @@ func TestNoAutoGrantQuantTradeOnCreate(t *testing.T) {
 	if err := m.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	first, err := m.SetupInitialAdmin("admin", "pw")
+	first, err := m.SetupInitialAdmin("admin", testPW)
 	if err != nil {
 		t.Fatalf("SetupInitialAdmin: %v", err)
 	}
-	second, err := m.CreateUser("second", "pw", RoleAdmin, []string{PermResearchApprove}, 0)
+	second, err := m.CreateUser("second", testPW, RoleAdmin, []string{PermResearchApprove}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(second): %v", err)
 	}
-	member, err := m.CreateUser("member", "pw", RoleUser, []string{PermFundsAdmin}, 0)
+	member, err := m.CreateUser("member", testPW, RoleUser, []string{PermFundsAdmin}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(member): %v", err)
 	}
@@ -115,11 +115,11 @@ func TestMigrationDoesNotGrantQuantTrade(t *testing.T) {
 	if err := m.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	owner, err := m.CreateUser("admin", "pw", RoleAdmin, nil, 0)
+	owner, err := m.CreateUser("admin", testPW, RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(owner): %v", err)
 	}
-	second, err := m.CreateUser("test01", "pw", RoleAdmin, []string{PermResearchApprove}, 0)
+	second, err := m.CreateUser("test01", testPW, RoleAdmin, []string{PermResearchApprove}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(second): %v", err)
 	}

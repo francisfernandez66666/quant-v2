@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"quant-trading-v2/internal/cntime"
 )
 
 // fixtureTransport 实现 http.RoundTripper，按 host+path 路由到 fixture 数据，
@@ -430,8 +431,8 @@ func (t *fixtureTransport) thsNews(req *http.Request) (*http.Response, error) {
 func (t *fixtureTransport) clsNews(req *http.Request) (*http.Response, error) {
 	roll := make([]map[string]interface{}, 0, len(t.fix.News["cls"]))
 	for _, n := range t.fix.News["cls"] {
-		ct := time.Date(2026, 7, 31, 13, 10, 0, 0, time.Local).Unix()
-		if ts, err := time.ParseInLocation("2006-01-02 15:04:05", n.Datetime, time.Local); err == nil {
+		ct := time.Date(2026, 7, 31, 13, 10, 0, 0, cntime.Loc).Unix()
+		if ts, err := time.ParseInLocation("2006-01-02 15:04:05", n.Datetime, cntime.Loc); err == nil {
 			ct = ts.Unix()
 		}
 		roll = append(roll, map[string]interface{}{

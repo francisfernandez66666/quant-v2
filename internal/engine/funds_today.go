@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/metrics"
@@ -47,7 +48,7 @@ func pendingAgeSec(now time.Time, pb store.PendingBuy) float64 {
 		return 0
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05"} {
-		if t, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
+		if t, err := time.ParseInLocation(layout, raw, cntime.Loc); err == nil {
 			if sec := now.Sub(t).Seconds(); sec > 0 {
 				return sec
 			}

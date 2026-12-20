@@ -47,6 +47,7 @@ import (
 	"log"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/metrics"
@@ -208,7 +209,7 @@ func stockFlowStaleTradingDays(now time.Time, lastDay string, tradingDay bool) i
 // 递归深度上限由调用方的 64 次循环兜住，日历未加载时 IsTradingDay 走缺省口径（fail-open 只认周末）。
 // English: previous trading day of a compact YYYYMMDD date.
 func shiftTradingDayBack(day string) string {
-	t, err := time.ParseInLocation("20060102", day, time.Local)
+	t, err := time.ParseInLocation("20060102", day, cntime.Loc)
 	if err != nil {
 		return ""
 	}

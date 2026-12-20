@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/opslog"
 	"quant-trading-v2/internal/store"
@@ -101,7 +102,7 @@ func (l *DayBarsLookup) Lookup(code string, count int) ([]data.KLine, bool) {
 	}
 	bars := make([]data.KLine, 0, len(rows))
 	for _, b := range rows {
-		t, perr := time.ParseInLocation("20060102", b.Date, time.Local)
+		t, perr := time.ParseInLocation("20060102", b.Date, cntime.Loc)
 		if perr != nil {
 			continue // 日期非法的行直接丢弃：宁可少一根，也不给下游一根不知何日的K
 		}

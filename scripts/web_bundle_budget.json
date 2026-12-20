@@ -1,0 +1,13 @@
+{
+  "schema": "web_bundle_budget_v1",
+  "note": "§B08-20261220 前端产物预算冻结：只许下降或持平；hash 名变化带来的 gzip 抖动已含窄余量。",
+  "max_files": 32,
+  "max_raw_bytes": 2101248,
+  "max_gzip_bytes": 580608,
+  "max_js_raw_bytes": 1495552,
+  "max_largest_js_raw_bytes": 497664,
+  "dangerous_api_lock": {
+    "paths": ["web/src"],
+    "patterns": ["dangerouslySetInnerHTML", "new Function(", "eval(", ".innerHTML", ".outerHTML", "document.write("]
+  }
+}

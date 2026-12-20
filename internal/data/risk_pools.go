@@ -17,6 +17,7 @@ package data
 import (
 	"fmt"
 	"log"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"time"
 )
@@ -251,7 +252,7 @@ func poolDateMillis(date string) int64 {
 	if date == "" {
 		return 0
 	}
-	t, err := time.ParseInLocation("2006-01-02", date, time.Local)
+	t, err := time.ParseInLocation("2006-01-02", date, cntime.Loc)
 	if err != nil {
 		return 0
 	}

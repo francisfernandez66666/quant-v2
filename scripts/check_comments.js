@@ -78,6 +78,8 @@ const ASCII_ONLY = new Set([
   // §FLOW-INGEST-PUSH（2026-12-19）：盒子端 Windows 资金流采集器，载体 Python 必须纯 ASCII
   //（GBK 终端会吃中文），注释一律英文；仍要求有注释覆盖。
   'qmt_gateway/flow_collector.py',
+  // §B06-20261220 规则矩阵测试与载体同属纯 ASCII 纪律（英文注释覆盖，不写中文）。
+  'qmt_gateway/tests/test_rule_matrix_default_off.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。

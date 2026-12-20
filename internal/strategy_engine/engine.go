@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/newsagent"
 	"quant-trading-v2/internal/opslog"
@@ -737,7 +738,7 @@ func (e *Engine) noteStoreBarsRejected(code, reason string) {
 // 新鲜度闸形同虚设。这里逐日回退并用 data.IsTradingDay 跳过周末与已加载的休市日。
 // English: nth trading day before td (AddTradingDays cannot go backwards, hence this helper).
 func tradingDaysBefore(td string, n int) string {
-	t, err := time.ParseInLocation("20060102", td, time.Local)
+	t, err := time.ParseInLocation("20060102", td, cntime.Loc)
 	if err != nil {
 		return td
 	}

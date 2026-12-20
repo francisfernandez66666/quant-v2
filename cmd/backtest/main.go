@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/auth"
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
@@ -165,7 +166,7 @@ func parseFlags() (*backtestOptions, error) {
 
 	var since time.Time
 	if *sinceRaw != "" {
-		t, err := time.ParseInLocation("2006-01-02 15:04:05", *sinceRaw, time.Local)
+		t, err := time.ParseInLocation("2006-01-02 15:04:05", *sinceRaw, cntime.Loc)
 		if err != nil {
 			return nil, fmt.Errorf("since 格式错误: %v", err)
 		}

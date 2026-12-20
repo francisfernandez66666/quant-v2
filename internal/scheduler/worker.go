@@ -1880,7 +1880,7 @@ func (s *Scheduler) runTask(db *store.DB, cfg config.SchedulerConfig, tk store.R
 	// 北京日键下（跨零点的运行也整段记起跑夜，隔日自动翻页）。所有终态（成功/失败/抢占/
 	// 让位）都要入账——占用就是占用，与结局无关。起跑时刻取认领时落库的 started_at；
 	// 解析失败不阻塞终态链路（少记一次账可容忍，卡死终态落库不可容忍）。
-	if startAt, perr := time.ParseInLocation("2006-01-02 15:04:05", tk.StartedAt, time.Local); perr == nil {
+	if startAt, perr := time.ParseInLocation("2006-01-02 15:04:05", tk.StartedAt, cntime.Loc); perr == nil {
 		used := int(s.nowTime().Sub(startAt).Minutes())
 		if used < 0 {
 			used = 0

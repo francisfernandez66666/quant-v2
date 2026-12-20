@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/indicator"
 	"quant-trading-v2/internal/sector_agent"
@@ -518,7 +519,7 @@ func buildShortData(code string, md *strategy_engine.StockMarketData, sector *se
 			if !b.Positive {
 				continue
 			}
-			t, err := time.ParseInLocation("2006-01-02 15:04:05", b.Time, time.Local)
+			t, err := time.ParseInLocation("2006-01-02 15:04:05", b.Time, cntime.Loc)
 			if err != nil {
 				continue
 			}

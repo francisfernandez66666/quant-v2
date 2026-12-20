@@ -1,0 +1,39 @@
+# §EVAL01-20261220 Guangzhou external observability — Prometheus scrape config.
+# Token is NOT stored here: /etc/quant/prometheus.token is 0600 and holds a dedicated
+# ops/read-only account bearer token. Never commit real credentials.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: quant
+    metrics_path: /api/metrics/prometheus
+    authorization:
+      type: Bearer
+      credentials_file: /etc/quant/prometheus.token
+    static_configs:
+      - targets: ['127.0.0.1:8081']
+
+  # Optional node_exporter (127.0.0.1:9100) for disk/memory headroom alerts.
+  - job_name: node
+    static_configs:
+      - targets: ['127.0.0.1:9100']
+
+  # Optional blackbox_exporter for /readyz probe.
+  - job_name: blackbox
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ['https://quant-trading.top/readyz']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 127.0.0.1:9115

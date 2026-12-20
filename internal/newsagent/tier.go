@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/notify"
 )
@@ -934,10 +935,10 @@ func firstName(codes []string, title string) string {
 // parseEventTime 解析事件时间串，失败退回本轮时刻（不许拿零值时间去格式化成一串 0001）。
 // English: parseEventTime falls back to the round time so a bad timestamp never prints year 1.
 func parseEventTime(dt string, fallback time.Time) time.Time {
-	if t, err := time.ParseInLocation("2006-01-02 15:04:05", dt, time.Local); err == nil {
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", dt, cntime.Loc); err == nil {
 		return t
 	}
-	if t, err := time.ParseInLocation("2006-01-02", dt, time.Local); err == nil {
+	if t, err := time.ParseInLocation("2006-01-02", dt, cntime.Loc); err == nil {
 		return t
 	}
 	return fallback

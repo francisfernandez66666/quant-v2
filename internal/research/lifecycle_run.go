@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strconv"
 	"time"
@@ -230,10 +231,10 @@ func DemoteAppliedRules(dataDir, paperPath string, opts DemoteOpts, dryRun bool)
 // daysSince 解析 "2006-01-02 15:04:05" 应用时间，返回距今天数（解析失败/未来时间=0）。
 // English: whole days elapsed since an "applied_at" timestamp; unparsable or future = 0.
 func daysSince(appliedAt string) int {
-	t, err := time.ParseInLocation("2006-01-02 15:04:05", appliedAt, time.Local)
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", appliedAt, cntime.Loc)
 	if err != nil {
 		// 兼容仅日期形态（旧数据/手工编辑）
-		t, err = time.ParseInLocation("2006-01-02", appliedAt, time.Local)
+		t, err = time.ParseInLocation("2006-01-02", appliedAt, cntime.Loc)
 		if err != nil {
 			return 0
 		}

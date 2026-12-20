@@ -144,7 +144,7 @@ func TestOrderReceiptRouteNotStrictlyMounted(t *testing.T) {
 // TestOrderReceiptScopedToRequester 判据 2：越权 403 且他人行一字不改；查无 404 且不补插。
 func TestOrderReceiptScopedToRequester(t *testing.T) {
 	s, member, db := newManualTestServer(t)
-	other, err := s.auth.CreateUser("member2", "pw", auth.RoleUser, nil, 0)
+	other, err := s.auth.CreateUser("member2", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create member2: %v", err)
 	}

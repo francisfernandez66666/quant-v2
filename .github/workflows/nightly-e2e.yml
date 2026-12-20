@@ -6,6 +6,9 @@
 # English: nightly full-stack e2e — builds mock+engine+frontend, seeds accounts/config/sentiment,
 # then runs the Playwright suite that previously only existed as a manual drill.
 name: nightly-e2e
+# §B03-20261220：固定 CI 宿主机时区 UTC（业务北京墙钟一律走 cntime，不依赖 runner 时区）。
+env:
+  TZ: UTC
 
 on:
   schedule:

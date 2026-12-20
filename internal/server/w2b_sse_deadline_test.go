@@ -126,7 +126,7 @@ func TestW2bShippedDeadlineIsLocked(t *testing.T) {
 func TestW2bLoginCarriesRetirementHint(t *testing.T) {
 	s, _ := newAdminTestServer(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login",
-		strings.NewReader(`{"username":"admin","password":"adminpw"}`))
+		strings.NewReader(`{"username":"admin","password":"test-only-pw"}`))
 	rec := httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

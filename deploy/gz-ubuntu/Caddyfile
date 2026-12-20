@@ -32,6 +32,11 @@ quant-trading.top {
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "same-origin"
 		X-Frame-Options "DENY"
+		# §S04-20261220 CSP/Permissions-Policy：站点级强制缓解（token 仍 localStorage，httpOnly 另立项 EVAL-07）。
+		# style-src 保留 'unsafe-inline' 兼容 TDesign/React 内联样式；script-src 严禁 unsafe-inline/unsafe-eval。
+		# img-src 放行 data: 与 https: 兼容新闻/外部图片；connect-src 保留自身域名兼容旧客户端/APK。
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://quant-trading.top; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 		-Server
 	}
 

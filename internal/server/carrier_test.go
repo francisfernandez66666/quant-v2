@@ -49,7 +49,7 @@ func newCarrierServer(t *testing.T) *Server {
 // createCarrierUser 建一个指定权限位的普通用户账号（role=user：本批判据只认显式权限位）。
 func createCarrierUser(t *testing.T, s *Server, name string, perms []string) *auth.User {
 	t.Helper()
-	u, err := s.auth.CreateUser(name, "pw-"+name, auth.RoleUser, perms, 0)
+	u, err := s.auth.CreateUser(name, testServerPW+name, auth.RoleUser, perms, 0)
 	if err != nil {
 		t.Fatalf("建账号 %s 失败: %v", name, err)
 	}
@@ -606,7 +606,7 @@ func TestCarrierUpdateNeedsTradingAdmin(t *testing.T) {
 		t.Fatalf("零权限位应 403，实得 %d", code)
 	}
 	// role=admin 但零显式位：本仓的权限模型里角色不授予任何能力（§F-6），所以仍 403。
-	quietAdmin, err := s.auth.CreateUser("carrier-quiet-admin", "pw", auth.RoleAdmin, nil, 0)
+	quietAdmin, err := s.auth.CreateUser("carrier-quiet-admin", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("建 admin 失败: %v", err)
 	}

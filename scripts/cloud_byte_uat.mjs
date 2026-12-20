@@ -109,13 +109,24 @@ async function login() {
 }
 
 const REQ_TIMEOUT_MS = 8000
+// §T05-20261220：慢聚合端点分级超时（默认 8s 保持不变；仅下列只读聚合路由放宽）。
+const SLOW_ENDPOINTS = [
+  { re: /\/api\/research\/emotion-strategy-matrix(\?|$)/, ms: 20000 },
+  { re: /\/api\/research\/backtest\//, ms: 20000 },
+  { re: /\/api\/research\/progress(\?|$)/, ms: 15000 },
+]
+function timeoutFor(path) {
+  const hit = SLOW_ENDPOINTS.find((x) => x.re.test(path))
+  return hit ? hit.ms : Number(process.env.UAT_REQ_TIMEOUT_MS || REQ_TIMEOUT_MS)
+}
 
-async function probe(method, rawPath, token) {
+async function probe(method, rawPath, token, opts = {}) {
   const url = BASE + subst(rawPath)
   const isRead = method === 'GET'
   const isSSE = rawPath === '/api/events' || rawPath === '/api/events/ticket'
+  const timeoutMs = opts.timeoutMs || timeoutFor(rawPath)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQ_TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   const init = {
     method,
     headers: { Authorization: `Bearer ${token}` },
@@ -171,6 +182,7 @@ async function probe(method, rawPath, token) {
     bodyHead: err ? '' : clip(body),
     isJson,
     ms,
+    timeoutMs,
     err,
   }
 }
@@ -181,6 +193,8 @@ async function main() {
   const rows = loadLedger()
   console.error(`[ledger] 前端调用端点 ${rows.length} 条`)
 
+  const cliTimeoutArg = process.argv.find((a) => a.startsWith('--timeout='))
+  const cliTimeoutMs = cliTimeoutArg ? Number(cliTimeoutArg.split('=')[1]) : 0
   const results = []
   let i = 0
   for (const row of rows) {
@@ -191,7 +205,7 @@ async function main() {
       continue
     }
     i++
-    const r = await probe(row.method, row.path, token)
+    const r = await probe(row.method, row.path, token, cliTimeoutMs > 0 ? { timeoutMs: cliTimeoutMs } : {})
     const klass = r.err ? 'ERR' : r.status >= 500 ? '5xx' : r.status >= 400 ? '4xx' : r.status >= 200 && r.status < 300 ? '2xx' : '?'
     console.error(`[${String(i).padStart(3)}/${rows.length}] ${row.method.padEnd(6)} ${row.path.padEnd(42)} -> ${String(r.status).padStart(3)} ${klass} ${r.contentType.split(';')[0]} ${r.contentLength}B sha=${r.bodySha256.slice(0, 12) || 'ERR'}`)
     results.push({ ...r, call: row.call, klass })

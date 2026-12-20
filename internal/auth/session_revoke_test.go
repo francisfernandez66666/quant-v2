@@ -18,13 +18,13 @@ import (
 func TestPublicUserStripsSessionCredentials(t *testing.T) {
 	m := newTestMgr(t)
 	code, _ := m.CreateInvite()
-	if _, err := m.Register("d1user", "pw", code); err != nil {
+	if _, err := m.Register("d1user", testPW, code); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Login("d1user", "pw"); err != nil {
+	if _, err := m.Login("d1user", testPW); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Login("d1user", "pw"); err != nil {
+	if _, err := m.Login("d1user", testPW); err != nil {
 		t.Fatal(err) // 两设备登录，Sessions 至少 2 条
 	}
 	var raw *User
@@ -65,7 +65,7 @@ func TestPublicUserStripsSessionCredentials(t *testing.T) {
 func TestEnabledSerializesWhenFalse(t *testing.T) {
 	m := newTestMgr(t)
 	code, _ := m.CreateInvite()
-	u, err := m.Register("d3user", "pw", code)
+	u, err := m.Register("d3user", testPW, code)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,15 +97,15 @@ func TestEnabledSerializesWhenFalse(t *testing.T) {
 func TestRevokeSessionSelfLogout(t *testing.T) {
 	m := newTestMgr(t)
 	code, _ := m.CreateInvite()
-	ru, err := m.Register("d7user", "pw", code)
+	ru, err := m.Register("d7user", testPW, code)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lu1, err := m.Login("d7user", "pw")
+	lu1, err := m.Login("d7user", testPW)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lu2, err := m.Login("d7user", "pw")
+	lu2, err := m.Login("d7user", testPW)
 	if err != nil {
 		t.Fatal(err)
 	}

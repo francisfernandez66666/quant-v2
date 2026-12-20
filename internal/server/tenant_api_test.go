@@ -24,15 +24,15 @@ func newTenantTestServer(t *testing.T) (s *Server, platform, tenantBAdmin, tenan
 	if _, err := s.auth.CreateTenant("A租户", auth.TenantQuota{}); err != nil {
 		t.Fatal(err)
 	}
-	tenantBAdmin, err = s.auth.CreateUserInTenant(tb.ID, "tb", "pw", auth.RoleAdmin, nil, 0)
+	tenantBAdmin, err = s.auth.CreateUserInTenant(tb.ID, "tb", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tenantBUser, err = s.auth.CreateUserInTenant(tb.ID, "ub", "pw", "", nil, 0)
+	tenantBUser, err = s.auth.CreateUserInTenant(tb.ID, "ub", testServerPW, "", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tenantAUser, err = s.auth.CreateUser("ua", "pw", "", nil, 0)
+	tenantAUser, err = s.auth.CreateUser("ua", testServerPW, "", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,22 +86,22 @@ func TestTenantScopedList(t *testing.T) {
 func TestTenantScopedCreate(t *testing.T) {
 	s, platform, tbAdmin, _, _ := newTenantTestServer(t)
 
-	rr := adminDo(s, adminReq(s, tbAdmin, http.MethodPost, "/api/admin/users", `{"username":"ub2","password":"pw"}`))
+	rr := adminDo(s, adminReq(s, tbAdmin, http.MethodPost, "/api/admin/users", `{"username":"ub2","password":"test-only-pw"}`))
 	if rr.Code != 201 {
 		t.Fatalf("本租户建号应 201: %d %s", rr.Code, rr.Body.String())
 	}
 	// B 租户配额 3（tb+ub+ub2），再加一人应满额 409
-	rr = adminDo(s, adminReq(s, tbAdmin, http.MethodPost, "/api/admin/users", `{"username":"ub3","password":"pw"}`))
+	rr = adminDo(s, adminReq(s, tbAdmin, http.MethodPost, "/api/admin/users", `{"username":"ub3","password":"test-only-pw"}`))
 	if rr.Code != 409 {
 		t.Fatalf("超配额应 409: %d %s", rr.Code, rr.Body.String())
 	}
 	// 指定他租户（未超平台配额）→ 403
-	rr = adminDo(s, adminReq(s, tbAdmin, http.MethodPost, "/api/admin/users", `{"username":"x","password":"pw","tenant_id":"t_default"}`))
+	rr = adminDo(s, adminReq(s, tbAdmin, http.MethodPost, "/api/admin/users", `{"username":"x","password":"test-only-pw","tenant_id":"t_default"}`))
 	if rr.Code != 403 {
 		t.Fatalf("租户 admin 指定他租户应 403: %d", rr.Code)
 	}
 	// 平台运营者可显式落 t_default
-	rr = adminDo(s, adminReq(s, platform, http.MethodPost, "/api/admin/users", `{"username":"p1","password":"pw","tenant_id":"t_default"}`))
+	rr = adminDo(s, adminReq(s, platform, http.MethodPost, "/api/admin/users", `{"username":"p1","password":"test-only-pw","tenant_id":"t_default"}`))
 	if rr.Code != 201 {
 		t.Fatalf("平台运营者显式租户应 201: %d %s", rr.Code, rr.Body.String())
 	}
@@ -151,7 +151,7 @@ func TestTenantCRUD(t *testing.T) {
 	s, platform, _, _, _ := newTenantTestServer(t)
 
 	rr := adminDo(s, adminReq(s, platform, http.MethodPost, "/api/tenants",
-		`{"name":"C租户","quota":{"max_users":3,"api_rate_per_min":30},"admin":{"username":"tc","password":"pw"}}`))
+		`{"name":"C租户","quota":{"max_users":3,"api_rate_per_min":30},"admin":{"username":"tc","password":"test-only-pw"}}`))
 	if rr.Code != 201 {
 		t.Fatalf("创建租户应 201: %d %s", rr.Code, rr.Body.String())
 	}
@@ -200,11 +200,11 @@ func TestMoveUserTenantEndpoint(t *testing.T) {
 	}
 	// 填满 B 租户（配额 3）后迁入应 409
 	for _, n := range []string{"ub2"} {
-		if _, err := s.auth.CreateUserInTenant(tbAdmin.TenantID, n, "pw", "", nil, 0); err != nil {
+		if _, err := s.auth.CreateUserInTenant(tbAdmin.TenantID, n, testServerPW, "", nil, 0); err != nil {
 			t.Fatalf("fill B: %v", err)
 		}
 	}
-	u2, _ := s.auth.CreateUser("mvme", "pw", "", nil, 0)
+	u2, _ := s.auth.CreateUser("mvme", testServerPW, "", nil, 0)
 	// 找出 B 租户 ID
 	var tbID string
 	for _, tn := range s.auth.ListTenants() {
@@ -225,7 +225,7 @@ func TestTenantRateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	du, err := s.auth.CreateUserInTenant(d.ID, "ud", "pw", "", nil, 0)
+	du, err := s.auth.CreateUserInTenant(d.ID, "ud", testServerPW, "", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

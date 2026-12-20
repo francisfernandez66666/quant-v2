@@ -65,11 +65,11 @@ func TestConfigHistoryAndRollbackEndpoints(t *testing.T) {
 	writeTestConfig(t, s.cfg, cfgPath, `{"qmt":{"enabled":false,"price_type":"market"}}`)
 
 	// 造两个账号：admin 走正常的列表/diff/回滚流程，member 专门用来验证权限闸返回 403。
-	admin, err := s.auth.CreateUser("histadmin", "pw", "admin", nil, 0)
+	admin, err := s.auth.CreateUser("histadmin", testServerPW, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	member, err := s.auth.CreateUser("histmember", "pw", "user", nil, 0)
+	member, err := s.auth.CreateUser("histmember", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
@@ -170,11 +170,11 @@ func TestConfigHistoryAndRollbackEndpoints(t *testing.T) {
 // present; alert rules return the 5 defaults; non-admin 403.
 func TestMetricsEndpoints(t *testing.T) {
 	s, _, _ := newR7TestServer(t)
-	admin, err := s.auth.CreateUser("metricsadmin", "pw", "admin", nil, 0)
+	admin, err := s.auth.CreateUser("metricsadmin", testServerPW, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	member, err := s.auth.CreateUser("metricsmember", "pw", "user", nil, 0)
+	member, err := s.auth.CreateUser("metricsmember", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
@@ -229,11 +229,11 @@ func TestMetricsEndpoints(t *testing.T) {
 // input, 503 when the research dir isn't wired, 403 for non-admins.
 func TestResearchSnapshotRollbackEndpoints(t *testing.T) {
 	s, _, _ := newR7TestServer(t)
-	admin, err := s.auth.CreateUser("r7admin", "pw", "admin", nil, 0)
+	admin, err := s.auth.CreateUser("r7admin", testServerPW, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	member, err := s.auth.CreateUser("r7member", "pw", "user", nil, 0)
+	member, err := s.auth.CreateUser("r7member", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestResearchSnapshotRollbackEndpoints(t *testing.T) {
 	// 1) 未接入研究目录 → 503
 	s2, _, _ := newR7TestServer(t)
 	s2.researchDir = ""
-	admin2, err := s2.auth.CreateUser("r7admin2", "pw", "admin", nil, 0)
+	admin2, err := s2.auth.CreateUser("r7admin2", testServerPW, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("create admin on s2: %v", err)
 	}

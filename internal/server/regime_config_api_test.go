@@ -38,7 +38,7 @@ func newRegimeTestServer(t *testing.T) (*Server, *auth.User, string) {
 	if err := mgr.Init(); err != nil {
 		t.Fatalf("auth init: %v", err)
 	}
-	admin, err := mgr.CreateUser("admin", "adminpw", auth.RoleAdmin, nil, 0)
+	admin, err := mgr.CreateUser("admin", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
@@ -369,11 +369,11 @@ func TestRegimeConfigMacroGateRoundTrip(t *testing.T) {
 // accounts are 403; the system-level enhance/macro_gate sections stay admin-only.
 func TestRegimeConfigAccountPermissions(t *testing.T) {
 	s, admin, _ := newRegimeTestServer(t)
-	member, err := s.auth.CreateUser("member-regime", "pw", auth.RoleUser, nil, 0)
+	member, err := s.auth.CreateUser("member-regime", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
-	other, err := s.auth.CreateUser("other-regime", "pw", auth.RoleUser, nil, 0)
+	other, err := s.auth.CreateUser("other-regime", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create other: %v", err)
 	}

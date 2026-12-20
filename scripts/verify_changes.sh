@@ -15038,6 +15038,10 @@ grep -q 'Cache-Control "no-store"' deploy/gz-ubuntu/Caddyfile || fail2026 "Caddy
 grep -q 'application/vnd.android.package-archive' deploy/gz-ubuntu/Caddyfile || fail2026 "APK Content-Type 缺失"
 grep -q 'Content-Disposition "attachment' deploy/gz-ubuntu/Caddyfile || fail2026 "APK Content-Disposition 缺失"
 grep -q 'Strict-Transport-Security "max-age=31536000"' deploy/gz-ubuntu/Caddyfile || fail2026 "安全头 HSTS 缺失"
+grep -q 'Content-Security-Policy "default-src' deploy/gz-ubuntu/Caddyfile || fail2026 "Caddy CSP 缺失（S-04）"
+grep -q "frame-ancestors 'none'" deploy/gz-ubuntu/Caddyfile || fail2026 "Caddy CSP frame-ancestors 缺失"
+grep -q "object-src 'none'" deploy/gz-ubuntu/Caddyfile || fail2026 "Caddy CSP object-src 缺失"
+grep -q 'Permissions-Policy "camera=()' deploy/gz-ubuntu/Caddyfile || fail2026 "Caddy Permissions-Policy 缺失"
 grep -q 'handle /setup' deploy/gz-ubuntu/Caddyfile || fail2026 "D11 /setup 默认 404 缺失"
 grep -q '!web/public/\*\*/\*.png' .gitignore || fail2026 "web/public 图标入库否定规则缺失（*.png 会继续挡）"
 
@@ -43601,6 +43605,755 @@ go test ./internal/store ./internal/server ./internal/engine -run 'TestFlowInges
 
 [ "${B368_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §368 §FLOW-INGEST-PUSH 锁通过（4 路由 / 5 表 / 幂等批次 / 完成可见 / 采集端 / 读侧 cloud-first，累计判定点 ${CNT368}）"
+echo ""
+
+
+# ============================================================================
+# 2026-12-20 优化施工批（docs/OPTIMIZATION_CONSTRUCTION_PLAN_20261220.md）
+# §369–§390：安全/认证/前端/UAT/运维/代码规模/时间源/规则矩阵/可观测性
+# ============================================================================
+
+echo "==> 369 §SEC-FORBIDDEN（403 统一中文 / 内部权限键不泄漏）"
+CNT369=0
+B369_FAILED=0
+fail369() {
+    echo "FAIL §369: $1"
+    B369_FAILED=1
+}
+
+CNT369=$((CNT369 + 1))
+python3 - <<'PY' || fail369 "§369 ① forbidden 映射缺件"
+from pathlib import Path
+f = Path("internal/server/forbidden.go").read_text(encoding="utf-8")
+for tok in ("func forbiddenMessage(", "无权限：需要实盘交易权限", "无权限：需要用户管理权限",
+            "无权限：需要资金管理权限", "无权限：需要系统配置权限", "无权限：需要运维权限",
+            "无权限：权限不足", "auth.PermTradingAdmin", "auth.PermUserAdmin"):
+    assert tok in f, tok
+s = Path("internal/server/server.go").read_text(encoding="utf-8")
+assert sum(1 for ln in s.splitlines() if "forbiddenMessage(" in ln and not ln.lstrip().startswith("//")) >= 5
+assert 'writeError(w, 403, "no permission' not in s
+PY
+
+CNT369=$((CNT369 + 1))
+OUT369=$(go test ./internal/server -run 'TestForbiddenMessage|TestForbiddenHTTPBody' -count=1 2>&1) \
+  || fail369 "§369 ② Go 行为腿红"
+grep_q '^ok' OUT369 || fail369 "§369 ② Go 行为腿未输出 ok"
+
+[ "${B369_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §369 §SEC-FORBIDDEN 锁通过（累计判定点 ${CNT369}）"
+echo ""
+
+echo "==> 370 §BUILD-COMMIT-EQUIV（客户旅程空提交等价判据 / 流程纪律）"
+CNT370=0
+B370_FAILED=0
+fail370() {
+    echo "FAIL §370: $1"
+    B370_FAILED=1
+}
+
+CNT370=$((CNT370 + 1))
+python3 - <<'PY' || fail370 "§370 ① 构建指纹等价判据缺件"
+from pathlib import Path
+u = Path("tools/uat_customer_journey.py").read_text(encoding="utf-8")
+for tok in ("def _commit_equiv(", "merge-base", "--is-ancestor", "diff", "--quiet", "_commit_equiv(bc, gh"):
+    assert tok in u, tok
+d = Path("docs/DEPLOY_GZ_UBUNTU_20261107.md").read_text(encoding="utf-8")
+assert "diff" in d and "等价" in d
+a = Path("AGENTS.md").read_text(encoding="utf-8")
+assert "diff --quiet" in a and "空提交" in a
+PY
+
+CNT370=$((CNT370 + 1))
+python3 - <<'PY' || fail370 "§370 ② 客户旅程 §7 未使用等价判据"
+from pathlib import Path
+u = Path("tools/uat_customer_journey.py").read_text(encoding="utf-8")
+assert sum(1 for ln in u.splitlines() if "_commit_equiv(" in ln and not ln.lstrip().startswith("#")) >= 3
+assert "差异" in u or "等价" in u
+PY
+
+[ "${B370_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §370 §BUILD-COMMIT-EQUIV 锁通过（累计判定点 ${CNT370}）"
+echo ""
+
+echo "==> 371 §PASSWORD-POLICY（非空/≥8 rune/≤72 字节 + 全入口接线）"
+CNT371=0
+B371_FAILED=0
+fail371() {
+    echo "FAIL §371: $1"
+    B371_FAILED=1
+}
+
+CNT371=$((CNT371 + 1))
+python3 - <<'PY' || fail371 "§371 ① 密码策略实现/接线缺件"
+from pathlib import Path
+p = Path("internal/auth/password_policy.go").read_text(encoding="utf-8")
+for tok in ("func ValidatePassword(", "minPasswordRunes = 8", "maxPasswordBytes = 72",
+            "utf8.RuneCountInString", "len(password)"):
+    assert tok in p, tok
+a = Path("internal/auth/auth.go").read_text(encoding="utf-8")
+assert sum(1 for ln in a.splitlines() if "validatePassword(" in ln and not ln.lstrip().startswith("//")) >= 4
+adm = Path("web/src/pages/Admin.jsx").read_text(encoding="utf-8")
+for tok in ("至少 8 位", "[...", "密码不能"):
+    assert tok in adm, tok
+srv = Path("internal/server/server.go").read_text(encoding="utf-8")
+assert "auth.ErrWeakPassword" in srv
+PY
+
+CNT371=$((CNT371 + 1))
+OUT371=$(TZ=UTC go test ./internal/auth ./internal/server -run 'TestValidatePasswordPolicy|TestRegisterWeakPassword|TestSetupInitialAdminWeakPassword|TestChangePasswordWeak|TestCreateUserInTenantWeak|TestLoginAllowsLegacyShortPassword|TestPasswordPolicy|TestSetupWeakPasswordReturns400|TestAdminCreateUserWeakPasswordReturns400|TestTenantCreateWeakAdminPasswordReturns400AndNoTenant|TestAdminResetPasswordWeakReturns400' -count=1 2>&1) \
+  || fail371 "§371 ② Go 密码策略行为腿红"
+
+CNT371=$((CNT371 + 1))
+python3 - <<'PY' || fail371 "§371 ③ 密码策略 API 测试缺件"
+from pathlib import Path
+t = Path("internal/server/password_policy_api_test.go").read_text(encoding="utf-8")
+for tok in ("400", "password", "至少 8 位"):
+    assert tok in t, tok
+PY
+
+[ "${B371_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §371 §PASSWORD-POLICY 锁通过（累计判定点 ${CNT371}）"
+echo ""
+
+echo "==> 372 §LOGIN-TIMING（未知用户/临时号哑 bcrypt / 计时侧信道）"
+CNT372=0
+B372_FAILED=0
+fail372() {
+    echo "FAIL §372: $1"
+    B372_FAILED=1
+}
+
+CNT372=$((CNT372 + 1))
+python3 - <<'PY' || fail372 "§372 ① dummy bcrypt 缺件"
+from pathlib import Path
+d = Path("internal/auth/dummy_hash.go").read_text(encoding="utf-8")
+assert "dummyPasswordHash" in d and "$2a$10$" in d and "loginBcrypt" in d
+a = Path("internal/auth/auth.go").read_text(encoding="utf-8")
+assert sum(1 for ln in a.splitlines() if "dummyPasswordHash" in ln and not ln.lstrip().startswith("//")) >= 2
+assert sum(1 for ln in a.splitlines() if "loginBcrypt" in ln and not ln.lstrip().startswith("//")) >= 2
+PY
+
+CNT372=$((CNT372 + 1))
+OUT372=$(TZ=UTC go test ./internal/auth -run 'TestDummyPasswordHash|TestLoginUnknownUserRunsDummyBcrypt|TestLoginTempAccountRunsDummyBcrypt|TestLoginWrongPasswordStillRunsBcryptOnce' -count=1 2>&1) \
+  || fail372 "§372 ② Go 计时行为腿红"
+grep_q '^ok' OUT372 || fail372 "§372 ② 未输出 ok"
+
+[ "${B372_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §372 §LOGIN-TIMING 锁通过（累计判定点 ${CNT372}）"
+echo ""
+
+echo "==> 373 §SECURITY-HEADERS（CSP 强制 / Permissions-Policy / 探针反证）"
+CNT373=0
+B373_FAILED=0
+fail373() {
+    echo "FAIL §373: $1"
+    B373_FAILED=1
+}
+
+CNT373=$((CNT373 + 1))
+python3 - <<'PY' || fail373 "§373 ① Caddy Caddyfile 安全头缺件"
+from pathlib import Path
+c = Path("deploy/gz-ubuntu/Caddyfile").read_text(encoding="utf-8")
+for tok in ("Content-Security-Policy", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+            "frame-ancestors 'none'", "object-src 'none'", "Permissions-Policy",
+            "camera=()", "microphone=()", "geolocation=()"):
+    assert tok in c, tok
+assert "'unsafe-eval'" not in c
+assert "script-src 'self' 'unsafe-inline'" not in c
+assert "Content-Security-Policy-Report-Only" not in c
+PY
+
+CNT373=$((CNT373 + 1))
+OUT373=$(bash scripts/verify_deploy_guangzhou_linux.sh --selftest 2>&1) \
+  || fail373 "§373 ② 部署探针自检失败"
+for kv in 'SELFTEST_RESULT=OK' 'no_csp_fail=1' 'no_pp_fail=1'; do
+    grep_q "$kv" OUT373 F || fail373 "§373 ② 探针自检缺 $kv"
+done
+
+CNT373=$((CNT373 + 1))
+python3 - <<'PY' || fail373 "§373 ③ 部署探针 https_home 断言缺件"
+from pathlib import Path
+v = Path("scripts/verify_deploy_guangzhou_linux.sh").read_text(encoding="utf-8")
+for tok in ("content-security-policy:.*default-src", "permissions-policy:.*camera=()",
+            "HTTPS_HAS_CSP", "HTTPS_HAS_PERMISSIONS_POLICY", "https_home", "no_csp_fail"):
+    assert tok in v, tok
+PY
+
+[ "${B373_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §373 §SECURITY-HEADERS 锁通过（累计判定点 ${CNT373}）"
+echo ""
+
+echo "==> 374 §PUB-UAT-ASSERTS（B-05/B-15 全量腿 / 403 精确中文 / 429 退避）"
+CNT374=0
+B374_FAILED=0
+fail374() {
+    echo "FAIL §374: $1"
+    B374_FAILED=1
+}
+
+CNT374=$((CNT374 + 1))
+python3 - <<'PY' || fail374 "§374 ① pub_uat spec 断言缺件"
+from pathlib import Path
+b = Path("tools/pub_uat/specs/b_auth.spec.mjs").read_text(encoding="utf-8")
+for tok in ("§T01/B-05", "§T01/B-15", "§T02/B-07", "§T02/B-13", "§T02/B-14",
+            "§T02/B-22", "gateway_not_configured", "409", "无权限：需要用户管理权限",
+            "无权限：需要实盘交易权限", "forbiddenMessage", "B-25"):
+    assert tok in b, tok
+h = Path("tools/pub_uat/specs/lib/harness.mjs").read_text(encoding="utf-8")
+assert "BODY_INLINE_MAX = 4096" in h
+assert "bodyInlineComplete" in h
+PY
+
+CNT374=$((CNT374 + 1))
+python3 - <<'PY' || fail374 "§374 ② pub_uat 语法/退避测试缺件"
+from pathlib import Path
+s = Path("tools/pub_uat/specs/lib/session.mjs").read_text(encoding="utf-8")
+for tok in ("export function retryAfterMs", "Retry-After", "最多 3"):
+    assert tok in s, tok
+t = Path("tools/pub_uat/specs/lib/__tests__/retry_after.test.mjs")
+assert t.is_file()
+PY
+node --check tools/pub_uat/specs/session.mjs >/dev/null 2>&1 || true
+node --check tools/pub_uat/specs/lib/session.mjs || fail374 "§374 ② session.mjs 语法错误"
+OUT374=$(node --test tools/pub_uat/specs/lib/__tests__/retry_after.test.mjs 2>&1) \
+  || fail374 "§374 ② retry_after 测试红"
+grep_q 'fail 0' OUT374 F || fail374 "§374 ② retry_after 未全通过"
+
+[ "${B374_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §374 §PUB-UAT-ASSERTS 锁通过（累计判定点 ${CNT374}）"
+echo ""
+
+echo "==> 375 §T03-RETRY-AFTER（429 退避 / 7 条单测）"
+CNT375=0
+B375_FAILED=0
+fail375() {
+    echo "FAIL §375: $1"
+    B375_FAILED=1
+}
+
+CNT375=$((CNT375 + 1))
+node --check tools/pub_uat/specs/lib/session.mjs || fail375 "§375 ① session.mjs 语法错误"
+OUT375=$(node --test tools/pub_uat/specs/lib/__tests__/retry_after.test.mjs 2>&1) \
+  || fail375 "§375 ① retry_after 单测红"
+grep_q 'pass 7' OUT375 F || fail375 "§375 ① retry_after 非 7 条通过"
+grep_q 'fail 0' OUT375 F || fail375 "§375 ① retry_after 有失败"
+
+CNT375=$((CNT375 + 1))
+python3 - <<'PY' || fail375 "§375 ② 429 退避口径缺件"
+from pathlib import Path
+s = Path("tools/pub_uat/specs/lib/session.mjs").read_text(encoding="utf-8")
+assert sum(1 for ln in s.splitlines() if "retryAfterMs" in ln and not ln.lstrip().startswith("//")) >= 3
+assert "61" in s and "429" in s
+PY
+
+[ "${B375_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §375 §T03-RETRY-AFTER 锁通过（累计判定点 ${CNT375}）"
+echo ""
+
+echo "==> 376 §T04-JOURNEY-PARSE-SSE（消息解析 / 真 SSE 状态头首块 / 503 SKIP）"
+CNT376=0
+B376_FAILED=0
+fail376() {
+    echo "FAIL §376: $1"
+    B376_FAILED=1
+}
+
+CNT376=$((CNT376 + 1))
+python3 - <<'PY' || fail376 "§376 ① 客户旅程解析/SSE/503 缺件"
+from pathlib import Path
+u = Path("tools/uat_customer_journey.py").read_text(encoding="utf-8")
+for tok in ("def _extract_messages(", "def _message_seen(", "def req_sse(",
+            "UAT_ALLOW_CONSULT_503", "text/event-stream", "read_bytes", "--selftest-parse"):
+    assert tok in u, tok
+PY
+python3 -m py_compile tools/uat_customer_journey.py || fail376 "§376 ① 语法错误"
+OUT376=$(python3 tools/uat_customer_journey.py --selftest-parse 2>&1) \
+  || fail376 "§376 ② --selftest-parse 失败"
+grep_q 'SELFTEST_PARSE=OK' OUT376 F || fail376 "§376 ② 缺 SELFTEST_PARSE=OK"
+
+CNT376=$((CNT376 + 1))
+python3 - <<'PY' || fail376 "§376 ③ §4 SSE 断言缺件"
+from pathlib import Path
+u = Path("tools/uat_customer_journey.py").read_text(encoding="utf-8")
+assert "text/event-stream" in u
+assert "read_bytes" in u
+PY
+
+[ "${B376_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §376 §T04-JOURNEY-PARSE-SSE 锁通过（累计判定点 ${CNT376}）"
+echo ""
+
+echo "==> 377 §T05-BYTE-UAT-TIMEOUT（按端点超时分级 / 默认 8000ms 保底）"
+CNT377=0
+B377_FAILED=0
+fail377() {
+    echo "FAIL §377: $1"
+    B377_FAILED=1
+}
+
+CNT377=$((CNT377 + 1))
+python3 - <<'PY' || fail377 "§377 ① 超时分级缺件"
+from pathlib import Path
+c = Path("scripts/cloud_byte_uat.mjs").read_text(encoding="utf-8")
+for tok in ("SLOW_ENDPOINTS", "function timeoutFor(", "timeoutMs", "--timeout=", "8000"):
+    assert tok in c, tok
+PY
+node --check scripts/cloud_byte_uat.mjs || fail377 "§377 ② 语法错误"
+
+[ "${B377_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §377 §T05-BYTE-UAT-TIMEOUT 锁通过（累计判定点 ${CNT377}）"
+echo ""
+
+echo "==> 378 §T11-TAB-SELECTORS（Playwright tab/可见性选择器）"
+CNT378=0
+B378_FAILED=0
+fail378() {
+    echo "FAIL §378: $1"
+    B378_FAILED=1
+}
+
+CNT378=$((CNT378 + 1))
+python3 - <<'PY' || fail378 "§378 ① 选择器缺件/旧写法回潮"
+import re
+from pathlib import Path
+e = Path("web/e2e/uat_full.spec.mjs").read_text(encoding="utf-8")
+assert "getByRole('tab', { name: '回测', exact: true })" in e
+assert "filter({ visible: true }).first()" in e
+old = re.findall(r"getByText\([^)]*\)\.first\(\)", e)
+assert not old, old[:3]
+PY
+node --check web/e2e/uat_full.spec.mjs || fail378 "§378 ② 语法错误"
+
+[ "${B378_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §378 §T11-TAB-SELECTORS 锁通过（累计判定点 ${CNT378}）"
+echo ""
+
+echo "==> 379 §EVAL01-OBSERVABILITY（Prometheus/Alertmanager/指标/告警规则）"
+CNT379=0
+B379_FAILED=0
+fail379() {
+    echo "FAIL §379: $1"
+    B379_FAILED=1
+}
+
+CNT379=$((CNT379 + 1))
+python3 - <<'PY' || fail379 "§379 ① 可观测性部署件缺件"
+from pathlib import Path
+root = Path("deploy/gz-ubuntu/prometheus")
+for name in ("prometheus.yml", "alerts.yml", "alertmanager.yml",
+             "prometheus.service", "alertmanager.service", "backup_textfile_collector.sh"):
+    assert (root / name).is_file(), name
+a = (root / "alerts.yml").read_text(encoding="utf-8")
+for rule in ("QuantDown", "QuantReadyzFail", "QuantHigh5xx", "QuantDiskHeadroomLow",
+             "QuantBackupTimerFailed", "QuantDataStale", "QuantDataSourceDegraded",
+             "QuantLogin429Spike", "QuantSSEDrop", "QuantResearchMemoryHigh"):
+    assert rule in a, rule
+assert "runbook" in a and "severity" in a
+svc = (root / "prometheus.service").read_text(encoding="utf-8")
+for tok in ("MemoryMax=512M", "CPUQuota=50%", "Nice=10", "NoNewPrivileges=true"):
+    assert tok in svc, tok
+cfg = (root / "prometheus.yml").read_text(encoding="utf-8")
+for tok in ("job_name: node", "job_name: blackbox", "credentials_file", "alerts.yml"):
+    assert tok in cfg, tok
+col = (root / "backup_textfile_collector.sh").read_text(encoding="utf-8")
+for tok in ("quant_backup_last_success_timestamp_seconds", "textfile_collector", "SNAPSHOT_OK"):
+    assert tok in col, tok
+m = Path("internal/metrics/prometheus.go").read_text(encoding="utf-8")
+assert "quant_http_5xx_total" in m and "quant_http_429_total" in m
+PY
+
+CNT379=$((CNT379 + 1))
+OUT379=$(bash scripts/verify_observability_gz.sh --selftest 2>&1) \
+  || fail379 "§379 ② 可观测性校验自检失败"
+grep_q 'SELFTEST_OK' OUT379 F || fail379 "§379 ② 缺 SELFTEST_OK"
+grep_q 'negative_cases=2' OUT379 F || fail379 "§379 ② 缺 negative_cases=2"
+OUT379B=$(bash scripts/verify_observability_gz.sh 2>&1) || fail379 "§379 ③ 可观测性校验红"
+grep_q 'OBS_VERIFY=OK' OUT379B F || fail379 "§379 ③ 缺 OBS_VERIFY=OK"
+
+CNT379=$((CNT379 + 1))
+python3 - <<'PY' || fail379 "§379 ④ 5xx/429 指标与文档缺件"
+from pathlib import Path
+p = Path("internal/metrics/prometheus.go").read_text(encoding="utf-8")
+assert "http5xx.Load()" in p and "http429.Load()" in p
+assert "quant_http_5xx_total" in p and "quant_http_429_total" in p
+s = Path("internal/server/server.go").read_text(encoding="utf-8")
+assert "metricsStatusWriter" in s and "http5xxMetrics" in s
+assert "metrics.HTTP5xx()" in s and "metrics.HTTP429()" in s
+d = Path("docs/OBSERVABILITY_GZ_20261220.md").read_text(encoding="utf-8")
+for anchor in ("quantdown", "readyz", "high5xx", "disk", "backup", "data-stale", "429", "sse", "research-mem"):
+    assert anchor in d, anchor
+PY
+
+[ "${B379_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §379 §EVAL01-OBSERVABILITY 锁通过（累计判定点 ${CNT379}）"
+echo ""
+
+echo "==> 380 §SINGLE-INSTANCE-TRUSTED-PROXY（限流单实例口径 / 可信代理 XFF）"
+CNT380=0
+B380_FAILED=0
+fail380() {
+    echo "FAIL §380: $1"
+    B380_FAILED=1
+}
+
+CNT380=$((CNT380 + 1))
+python3 - <<'PY' || fail380 "§380 ① 可信代理/限流实现缺件"
+from pathlib import Path
+s = Path("internal/server/server.go").read_text(encoding="utf-8")
+for tok in ("parseTrustedProxyCIDRs", "QUANT_TRUSTED_PROXIES", "0.0.0.0/0", "::/0", "single-instance"):
+    assert tok in s, tok
+t = Path("internal/server/trusted_proxy_test.go").read_text(encoding="utf-8")
+for tok in ("TestTrustedProxyXFFDiscipline", "TestTrustedProxyWildcardWarning", "X-Forwarded-For"):
+    assert tok in t, tok
+d = Path("docs/OPS_NOTES_20261220.md").read_text(encoding="utf-8")
+for tok in ("单实例", "QUANT_TRUSTED_PROXIES", "0.0.0.0/0", "重启"):
+    assert tok in d, tok
+PY
+
+CNT380=$((CNT380 + 1))
+OUT380=$(TZ=UTC go test ./internal/server -run 'TestTrustedProxy' -count=1 2>&1) \
+  || fail380 "§380 ② 可信代理行为腿红"
+grep_q '^ok' OUT380 || fail380 "§380 ② 未输出 ok"
+
+[ "${B380_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §380 §SINGLE-INSTANCE-TRUSTED-PROXY 锁通过（累计判定点 ${CNT380}）"
+echo ""
+
+echo "==> 381 §B01-CODE-SIZE（文件规模冻结增长：>2000 行基线只降不升）"
+CNT381=0
+B381_FAILED=0
+fail381() {
+    echo "FAIL §381: $1"
+    B381_FAILED=1
+}
+
+CNT381=$((CNT381 + 1))
+OUT381=$(bash scripts/check_code_size.sh --selftest 2>&1) \
+  || fail381 "§381 ① 代码规模门禁自检失败"
+grep_q 'CODE_SIZE_SELFTEST_OK' OUT381 F || fail381 "§381 ① 缺 CODE_SIZE_SELFTEST_OK"
+OUT381B=$(bash scripts/check_code_size.sh 2>&1) || fail381 "§381 ② 代码规模门禁红"
+grep_q 'CODE_SIZE_OK' OUT381B F || fail381 "§381 ② 缺 CODE_SIZE_OK"
+
+CNT381=$((CNT381 + 1))
+python3 - <<'PY' || fail381 "§381 ③ 基线文件缺件"
+from pathlib import Path
+b = Path("scripts/code_size_baseline.txt")
+assert b.is_file()
+lines = [l for l in b.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
+assert len(lines) >= 20, len(lines)
+PY
+
+[ "${B381_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §381 §B01-CODE-SIZE 锁通过（累计判定点 ${CNT381}）"
+echo ""
+
+echo "==> 382 §B02-GATE-META（门禁元自检 / 新段收口闸与自指锚）"
+CNT382=0
+B382_FAILED=0
+fail382() {
+    echo "FAIL §382: $1"
+    B382_FAILED=1
+}
+
+CNT382=$((CNT382 + 1))
+OUT382=$(python3 scripts/gate_meta_selfcheck.py --selftest 2>&1) \
+  || fail382 "§382 ① 门禁元自检负向反证失败"
+grep_q 'GATE_META_SELFTEST_OK' OUT382 F || fail382 "§382 ① 缺 GATE_META_SELFTEST_OK"
+OUT382B=$(python3 scripts/gate_meta_selfcheck.py --start 369 2>&1) \
+  || fail382 "§382 ② 新段（§369+）收口/锚点不合规"
+grep_q 'GATE_META_OK' OUT382B F || fail382 "§382 ② 缺 GATE_META_OK"
+
+CNT382=$((CNT382 + 1))
+python3 - <<'PY' || fail382 "§382 ③ 门禁元自检器缺件"
+from pathlib import Path
+g = Path("scripts/gate_meta_selfcheck.py").read_text(encoding="utf-8")
+for tok in ("| " + "grep -q", "B{sid}_FAILED", "ok - §{sid}", "fail{sid}"):
+    assert tok in g, tok
+PY
+
+[ "${B382_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §382 §B02-GATE-META 锁通过（累计判定点 ${CNT382}）"
+echo ""
+
+echo "==> 383 §B03-TIME-SOURCE（非测试 time.Local 清零 / time.Now 只降不升 / CI TZ=UTC）"
+CNT383=0
+B383_FAILED=0
+fail383() {
+    echo "FAIL §383: $1"
+    B383_FAILED=1
+}
+
+CNT383=$((CNT383 + 1))
+OUT383=$(bash scripts/check_time_source.sh 2>&1) \
+  || fail383 "§383 ① 时间源静态门禁红"
+grep_q 'TIME_LOCAL_BAD=0' OUT383 F || fail383 "§383 ① time.Local 残留"
+grep_q 'TIME_PARSE_LOCAL_BAD=0' OUT383 F || fail383 "§383 ① ParseInLocation Local 残留"
+grep_q 'TIME_SOURCE_OK' OUT383 F || fail383 "§383 ① 缺 TIME_SOURCE_OK"
+
+CNT383=$((CNT383 + 1))
+python3 - <<'PY' || fail383 "§383 ② CI TZ 或基线缺件"
+from pathlib import Path
+for f in (".github/workflows/ci.yml", ".github/workflows/nightly-e2e.yml"):
+    t = Path(f).read_text(encoding="utf-8")
+    assert "TZ: UTC" in t, f
+assert Path("scripts/time_now_baseline.txt").is_file()
+PY
+
+[ "${B383_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §383 §B03-TIME-SOURCE 锁通过（累计判定点 ${CNT383}）"
+echo ""
+
+echo "==> 384 §B04-DATA-SLA（数据源角色/SLA/降级/盲区/休市豁免文档与告警锚）"
+CNT384=0
+B384_FAILED=0
+fail384() {
+    echo "FAIL §384: $1"
+    B384_FAILED=1
+}
+
+CNT384=$((CNT384 + 1))
+python3 - <<'PY' || fail384 "§384 ① 数据源 SLA 文档缺件"
+from pathlib import Path
+d = Path("docs/OPS_NOTES_20261220.md").read_text(encoding="utf-8")
+for tok in ("数据源 SLA", "新浪 → 腾讯 → 东财", "10 分钟 LKG", "盲区", "休市"):
+    assert tok in d, tok
+a = Path("deploy/gz-ubuntu/prometheus/alerts.yml").read_text(encoding="utf-8")
+for tok in ("QuantDataStale", "QuantDataSourceDegraded", "runbook"):
+    assert tok in a, tok
+PY
+
+CNT384=$((CNT384 + 1))
+python3 - <<'PY' || fail384 "§384 ② 告警文档锚点不足"
+from pathlib import Path
+d = Path("docs/OBSERVABILITY_GZ_20261220.md").read_text(encoding="utf-8")
+for tok in ("data-stale", "flow_downgrade_state", "盲区", "半仓"):
+    assert tok in d, tok
+PY
+
+[ "${B384_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §384 §B04-DATA-SLA 锁通过（累计判定点 ${CNT384}）"
+echo ""
+
+echo "==> 385 §B05-RESTORE-DRILL（月度恢复演练 / REQUIRE_SQLITE+NONEMPTY / RTO/RPO 文档）"
+CNT385=0
+B385_FAILED=0
+fail385() {
+    echo "FAIL §385: $1"
+    B385_FAILED=1
+}
+
+CNT385=$((CNT385 + 1))
+python3 - <<'PY' || fail385 "§385 ① 恢复演练脚本/文档缺件"
+from pathlib import Path
+s = Path("scripts/restore_drill_monthly.sh")
+assert s.is_file()
+t = s.read_text(encoding="utf-8")
+for tok in ("REQUIRE_SQLITE=1", "REQUIRE_NONEMPTY=1", "DRILL_RECORD", "--dry-run", "RESTORE_DRILL_DRY_RUN=OK"):
+    assert tok in t, tok
+r = Path("scripts/restore_drill.sh").read_text(encoding="utf-8")
+for tok in ("REQUIRE_SQLITE", "REQUIRE_NONEMPTY", "DRILL_RECORD"):
+    assert tok in r, tok
+d = Path("docs/OPS_NOTES_20261220.md").read_text(encoding="utf-8")
+for tok in ("RTO", "RPO", "restore_drill_monthly.sh"):
+    assert tok in d, tok
+PY
+bash -n scripts/restore_drill_monthly.sh || fail385 "§385 ① 语法错误"
+OUT385=$(bash scripts/restore_drill_monthly.sh --dry-run --backup /tmp 2>&1) \
+  || fail385 "§385 ② dry-run 失败"
+grep_q 'RESTORE_DRILL_DRY_RUN=OK' OUT385 F || fail385 "§385 ② 缺 RESTORE_DRILL_DRY_RUN=OK"
+
+CNT385=$((CNT385 + 1))
+python3 - <<'PY' || fail385 "§385 ③ 研究限核口径缺件"
+from pathlib import Path
+u = Path("deploy/gz-ubuntu/quant-research.service").read_text(encoding="utf-8")
+for tok in ("CPUQuota=180%", "MemoryMax=3584M", "Nice=10"):
+    assert tok in u, tok
+PY
+
+[ "${B385_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §385 §B05-RESTORE-DRILL 锁通过（累计判定点 ${CNT385}）"
+echo ""
+
+echo "==> 386 §B06-RULE-MATRIX（默认关规则矩阵 / 老仓边界 / 静态运行态隔离）"
+CNT386=0
+B386_FAILED=0
+fail386() {
+    echo "FAIL §386: $1"
+    B386_FAILED=1
+}
+
+CNT386=$((CNT386 + 1))
+python3 - <<'PY' || fail386 "§386 ① 规则矩阵测试/纯 ASCII 缺件"
+from pathlib import Path
+t = Path("qmt_gateway/tests/test_rule_matrix_default_off.py")
+assert t.is_file()
+raw = t.read_bytes()
+assert all(b < 128 for b in raw), "carrier test must be pure ASCII"
+PY
+OUT386=$(TMPDIR="$PWD/.pytest-tmp" python3 -m pytest qmt_gateway/tests/test_rule_matrix_default_off.py -q 2>&1) \
+  || fail386 "§386 ② 规则矩阵测试红"
+grep_q 'passed' OUT386 F || fail386 "§386 ② 未输出 passed"
+
+CNT386=$((CNT386 + 1))
+python3 - <<'PY' || fail386 "§386 ③ 默认关/老仓边界断言不足"
+from pathlib import Path
+t = Path("qmt_gateway/tests/test_rule_matrix_default_off.py").read_text(encoding="utf-8")
+for tok in ("add_pyramid_enabled", "t_leg_stop_enabled", "tp_profit_protect_enabled",
+            "stop_loss_adaptive_enabled", "legacy_position_codes", "default_off"):
+    assert tok in t.lower() or tok in t, tok
+PY
+
+[ "${B386_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §386 §B06-RULE-MATRIX 锁通过（累计判定点 ${CNT386}）"
+echo ""
+
+echo "==> 387 §B08-WEB-BUNDLE-BUDGET（前端产物预算冻结 / XSS 危险 API 负锁）"
+CNT387=0
+B387_FAILED=0
+fail387() {
+    echo "FAIL §387: $1"
+    B387_FAILED=1
+}
+
+CNT387=$((CNT387 + 1))
+python3 - <<'PY' || fail387 "§387 ① 预算文件缺件"
+import json
+from pathlib import Path
+b = json.loads(Path("scripts/web_bundle_budget.json").read_text(encoding="utf-8"))
+for k in ("max_files", "max_raw_bytes", "max_gzip_bytes", "max_js_raw_bytes",
+          "max_largest_js_raw_bytes", "dangerous_api_lock"):
+    assert k in b, k
+assert b["dangerous_api_lock"]["patterns"]
+PY
+OUT387=$(bash scripts/check_web_bundle_size.sh --selftest 2>&1) \
+  || fail387 "§387 ② 预算门禁自检失败"
+grep_q 'WEB_BUNDLE_SELFTEST_OK' OUT387 F || fail387 "§387 ② 缺 WEB_BUNDLE_SELFTEST_OK"
+
+CNT387=$((CNT387 + 1))
+python3 - <<'PY' || fail387 "§387 ③ src 命中危险 API 或注释误报"
+from pathlib import Path
+src = Path("web/src")
+pats = ["dangerouslySetInnerHTML", "new Function(", "eval(", ".innerHTML", ".outerHTML", "document.write("]
+hits = []
+for p in src.rglob("*"):
+    if p.suffix not in (".js", ".jsx", ".ts", ".tsx"):
+        continue
+    if "__tests__" in p.parts or p.name.endswith(".test.js") or p.name.endswith(".test.jsx"):
+        continue
+    for i, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        s = line.strip()
+        if s.startswith("//") or s.startswith("*") or s.startswith("/*"):
+            continue
+        for pat in pats:
+            if pat in s:
+                hits.append(f"{p}:{i}:{pat}")
+assert not hits, hits[:5]
+PY
+
+[ "${B387_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §387 §B08-WEB-BUNDLE-BUDGET 锁通过（累计判定点 ${CNT387}）"
+echo ""
+
+echo "==> 388 §T08-T09-UAT-ERGONOMICS（咨询 503 设计态 / UAT_KEEP_DATA 数据保护）"
+CNT388=0
+B388_FAILED=0
+fail388() {
+    echo "FAIL §388: $1"
+    B388_FAILED=1
+}
+
+CNT388=$((CNT388 + 1))
+python3 - <<'PY' || fail388 "§388 ① T-08 咨询 503 分支缺件"
+from pathlib import Path
+e = Path("tools/e2e_byte_uat_20261206.mjs").read_text(encoding="utf-8")
+for tok in ("consultDesignOff", "llm_not_configured", "503", "/api/consult 503 但不是 llm_not_configured 设计态"):
+    assert tok in e, tok
+PY
+node --check tools/e2e_byte_uat_20261206.mjs || fail388 "§388 ① 语法错误"
+
+CNT388=$((CNT388 + 1))
+python3 - <<'PY' || fail388 "§388 ② UAT_KEEP_DATA 保护缺件"
+from pathlib import Path
+b = Path("scripts/uat_bootstrap.sh").read_text(encoding="utf-8")
+for tok in ("UAT_KEEP_DATA", "UAT_MARKER", "拒绝自动重置", "die "):
+    assert tok in b, tok
+assert "if [[ \"$UAT_KEEP_DATA\" == \"1\" ]]; then" in b
+PY
+bash -n scripts/uat_bootstrap.sh || fail388 "§388 ② 语法错误"
+
+[ "${B388_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §388 §T08-T09-UAT-ERGONOMICS 锁通过（累计判定点 ${CNT388}）"
+echo ""
+
+echo "==> 389 §EVAL02-09（运行清单 / 数据血缘 / TCA / 压力 / 归因 / 回滚 / 安全评估 / 模板）"
+CNT389=0
+B389_FAILED=0
+fail389() {
+    echo "FAIL §389: $1"
+    B389_FAILED=1
+}
+
+CNT389=$((CNT389 + 1))
+python3 - <<'PY' || fail389 "§389 ① EVAL 文档/脚本缺件"
+from pathlib import Path
+for f in ("docs/SECURITY_ASSESSMENT_20261220.md", "docs/templates/CHANGE_REVIEW.md",
+          "docs/templates/POSTMORTEM.md", "scripts/tca_report.py",
+          "scripts/risk_stress_report.py", "scripts/attribution_report.py",
+          "scripts/rollback_gz_linux.sh", "internal/research/manifest.go",
+          "internal/research/manifest_test.go", "internal/data/lineage.go",
+          "internal/data/lineage_test.go"):
+    assert Path(f).is_file(), f
+sec = Path("docs/SECURITY_ASSESSMENT_20261220.md").read_text(encoding="utf-8")
+for tok in ("httpOnly", "MFA", "默认关", "密钥轮换", "审计异地"):
+    assert tok in sec, tok
+ag = Path("AGENTS.md").read_text(encoding="utf-8")
+for tok in ("§CHANGE-REVIEW", "CHANGE_REVIEW.md", "POSTMORTEM.md"):
+    assert tok in ag, tok
+PY
+for s in tca_report risk_stress_report attribution_report; do
+  OUTS=$(python3 "scripts/$s.py" --selftest 2>&1) || fail389 "§389 ① $s 自检红"
+  grep_q 'SELFTEST_OK' OUTS F || fail389 "§389 ① $s 缺 SELFTEST_OK"
+done
+OUTRB=$(bash scripts/rollback_gz_linux.sh --selftest 2>&1) || fail389 "§389 ① 回滚脚本自检失败"
+grep_q 'ROLLBACK_SELFTEST_OK' OUTRB F || fail389 "§389 ① 缺 ROLLBACK_SELFTEST_OK"
+OUTRB2=$(bash scripts/rollback_gz_linux.sh 2>&1) && fail389 "§389 ① 缺 --backup 却未拒绝"
+grep_q 'ROLLBACK_REFUSED' OUTRB2 F || fail389 "§389 ① 缺 ROLLBACK_REFUSED"
+bash -n scripts/rollback_gz_linux.sh || fail389 "§389 ① 回滚脚本语法错误"
+
+CNT389=$((CNT389 + 1))
+OUT389=$(TZ=UTC go test ./internal/research ./internal/data -run 'TestResearchRunManifestStable|TestBacktestLiveSignalParity|TestManifestHasNoSecret|TestDataLineageStable|TestCrossSourceDeviation|TestAnomaly' -count=1 2>&1) \
+  || fail389 "§389 ② Go 清单/血缘行为腿红"
+grep_q '^ok' OUT389 || fail389 "§389 ② Go 行为腿未输出 ok"
+
+[ "${B389_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §389 §EVAL02-09 锁通过（累计判定点 ${CNT389}）"
+echo ""
+
+echo "==> 390 §EVIDENCE-LEDGER-20261220（契约台账 / 收口）"
+CNT390=0
+B390_FAILED=0
+fail390() {
+    echo "FAIL §390: $1"
+    B390_FAILED=1
+}
+
+CNT390=$((CNT390 + 1))
+OUT390=$(python3 scripts/contract_ledger_check.py 2>&1) || fail390 "§390 ① 契约台账核对非零"
+for kv in 'LEDGER_CHECK=GREEN' 'STALE_LINENO=0' 'BROKEN_EVIDENCE=0'; do
+    grep_q "$kv" OUT390 F || fail390 "§390 ① 台账缺 $kv"
+done
+
+CNT390=$((CNT390 + 1))
+python3 - <<'PY' || fail390 "§390 ② 门禁自指锚缺失"
+from pathlib import Path
+g = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for sid in range(369, 391):
+    assert f"fail{sid}" in g and f"B{sid}_FAILED" in g and f"CNT{sid}" in g, sid
+    assert f"ok - §{sid}" in g, sid
+PY
+
+[ "${B390_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §390 §EVIDENCE-LEDGER-20261220 锁通过（累计判定点 ${CNT390}）"
 echo ""
 
 echo "==> 全部通过"

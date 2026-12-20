@@ -261,7 +261,7 @@ func (e *Engine) tStockMetaOf(code string) (days int, isST bool, ok bool) {
 	if err != nil || strings.TrimSpace(listDate) == "" {
 		return 0, isST, false
 	}
-	t, perr := time.ParseInLocation("20060102", listDate, time.Local)
+	t, perr := time.ParseInLocation("20060102", listDate, cntime.Loc)
 	if perr != nil {
 		return 0, isST, false
 	}

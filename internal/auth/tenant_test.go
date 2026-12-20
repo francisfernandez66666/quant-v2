@@ -80,13 +80,13 @@ func TestTenantQuotaEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tenant: %v", err)
 	}
-	if _, err := m.CreateUserInTenant(tt.ID, "a1", "pw", "", nil, 0); err != nil {
+	if _, err := m.CreateUserInTenant(tt.ID, "a1", testPW, "", nil, 0); err != nil {
 		t.Fatalf("member1: %v", err)
 	}
-	if _, err := m.CreateUserInTenant(tt.ID, "a2", "pw", "", nil, 0); err != nil {
+	if _, err := m.CreateUserInTenant(tt.ID, "a2", testPW, "", nil, 0); err != nil {
 		t.Fatalf("member2: %v", err)
 	}
-	_, err = m.CreateUserInTenant(tt.ID, "a3", "pw", "", nil, 0)
+	_, err = m.CreateUserInTenant(tt.ID, "a3", testPW, "", nil, 0)
 	if !errors.Is(err, ErrTenantQuota) {
 		t.Fatalf("满额开户应 ErrTenantQuota, got %v", err)
 	}
@@ -95,7 +95,7 @@ func TestTenantQuotaEnforcement(t *testing.T) {
 		t.Errorf("成员数应为 2, got %d", m.TenantMemberCount(tt.ID))
 	}
 	// 配额独立于 t_default：默认租户开户不受甲租户配额影响
-	if _, err := m.CreateUser("free", "pw", "", nil, 0); err != nil {
+	if _, err := m.CreateUser("free", testPW, "", nil, 0); err != nil {
 		t.Errorf("默认租户开户应成功: %v", err)
 	}
 }
@@ -111,7 +111,7 @@ func TestInviteTenantBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("invite: %v", err)
 	}
-	u, err := m.Register("bob", "pw", code)
+	u, err := m.Register("bob", testPW, code)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestInviteTenantBinding(t *testing.T) {
 	}
 	inv := &Invite{Code: "QTman1", CreatedAt: 1, TenantID: tt.ID}
 	m.db.Invites["QTman1"] = inv // 测试内直接种一张存量票
-	if _, err := m.Register("carol", "pw", "QTman1"); !errors.Is(err, ErrTenantDisabled) {
+	if _, err := m.Register("carol", testPW, "QTman1"); !errors.Is(err, ErrTenantDisabled) {
 		t.Errorf("停用租户注册应 ErrTenantDisabled, got %v", err)
 	}
 	// 默认邀请码仍可用且落 t_default
@@ -137,7 +137,7 @@ func TestInviteTenantBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u2, err := m.Register("dave", "pw", c2)
+	u2, err := m.Register("dave", testPW, c2)
 	if err != nil || u2.TenantID != DefaultTenantID {
 		t.Fatalf("默认邀请应落 t_default: %v %+v", err, u2)
 	}
@@ -146,12 +146,12 @@ func TestInviteTenantBinding(t *testing.T) {
 // TestPlatformAdminSemantics 平台运营者判定与"最后一名平台 admin 禁止降级"。
 func TestPlatformAdminSemantics(t *testing.T) {
 	m := newTenantMgr(t)
-	pa, _ := m.CreateUser("root", "pw", RoleAdmin, nil, 0)
+	pa, _ := m.CreateUser("root", testPW, RoleAdmin, nil, 0)
 	if !m.IsPlatformAdmin(pa.ID) {
 		t.Fatal("t_default 的 admin 应为平台运营者")
 	}
 	tt, _ := m.CreateTenant("丙租户", TenantQuota{})
-	ta, _ := m.CreateUserInTenant(tt.ID, "tadmin", "pw", RoleAdmin, nil, 0)
+	ta, _ := m.CreateUserInTenant(tt.ID, "tadmin", testPW, RoleAdmin, nil, 0)
 	if m.IsPlatformAdmin(ta.ID) {
 		t.Error("租户 admin 不是平台运营者")
 	}
@@ -160,7 +160,7 @@ func TestPlatformAdminSemantics(t *testing.T) {
 		t.Error("最后一名平台 admin 不应可降级")
 	}
 	// 新增第二名平台 admin 后可降级
-	pa2, _ := m.CreateUser("root2", "pw", RoleAdmin, nil, 0)
+	pa2, _ := m.CreateUser("root2", testPW, RoleAdmin, nil, 0)
 	if err := m.SetRole(pa.ID, RoleUser); err != nil {
 		t.Errorf("存在第二名平台 admin 时应可降级: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestMoveUserTenant(t *testing.T) {
 	m := newTenantMgr(t)
 	a, _ := m.CreateTenant("A", TenantQuota{MaxUsers: 5})
 	b, _ := m.CreateTenant("B", TenantQuota{MaxUsers: 1})
-	u, _ := m.CreateUserInTenant(a.ID, "mv", "pw", "", nil, 0)
+	u, _ := m.CreateUserInTenant(a.ID, "mv", testPW, "", nil, 0)
 	if err := m.MoveUser(u.ID, b.ID); err != nil {
 		t.Fatalf("move: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestMoveUserTenant(t *testing.T) {
 		t.Error("迁往不存在租户应报错")
 	}
 	// B 已被 u 占满，再迁一人进 B 触发配额
-	u2, _ := m.CreateUserInTenant(a.ID, "mv2", "pw", "", nil, 0)
+	u2, _ := m.CreateUserInTenant(a.ID, "mv2", testPW, "", nil, 0)
 	if err := m.MoveUser(u2.ID, b.ID); !errors.Is(err, ErrTenantQuota) {
 		t.Errorf("迁入满额租户应 ErrTenantQuota, got %v", err)
 	}

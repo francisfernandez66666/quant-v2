@@ -18,11 +18,11 @@ func TestInviteCodeFlow(t *testing.T) {
 	}
 
 	// ① 无码注册拒绝
-	if _, err := m.Register("noinvite", "pw", ""); err == nil {
+	if _, err := m.Register("noinvite", testPW, ""); err == nil {
 		t.Fatal("无邀请码注册应被拒")
 	}
 	// ② 错码拒绝
-	if _, err := m.Register("badcode", "pw", "QTdeadbeef"); err == nil {
+	if _, err := m.Register("badcode", testPW, "QTdeadbeef"); err == nil {
 		t.Fatal("无效邀请码应被拒")
 	}
 	// ③ 有效码成功，且一次性
@@ -30,11 +30,11 @@ func TestInviteCodeFlow(t *testing.T) {
 	if err != nil || !strings.HasPrefix(code, "QT") {
 		t.Fatalf("签发邀请码: %q err=%v", code, err)
 	}
-	u, err := m.Register("alice", "pw", code)
+	u, err := m.Register("alice", testPW, code)
 	if err != nil {
 		t.Fatalf("有效码注册失败: %v", err)
 	}
-	if _, err := m.Register("bob", "pw", code); err == nil {
+	if _, err := m.Register("bob", testPW, code); err == nil {
 		t.Fatal("同一邀请码第二次使用应被拒（一次性）")
 	}
 	// 审计字段

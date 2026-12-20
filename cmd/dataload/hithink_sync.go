@@ -294,7 +294,7 @@ func prevDayBefore(firstDate, firstEvent string) string {
 
 // prevStr yyyyMMdd 字符串减一天（用 time 标准换算，跨月安全）。
 func prevStr(d string) string {
-	t, err := time.ParseInLocation("20060102", d, time.Local)
+	t, err := time.ParseInLocation("20060102", d, cntime.Loc)
 	if err != nil {
 		return d
 	}
@@ -436,7 +436,7 @@ func syncPoolsForDate(client *data.HithinkClient, db *store.DB, dateFlag string,
 		tradeDate = cntime.DayCompactOf(time.Now())
 	}
 	var dateMs int64
-	if t, err := time.ParseInLocation("20060102", tradeDate, time.Local); err == nil {
+	if t, err := time.ParseInLocation("20060102", tradeDate, cntime.Loc); err == nil {
 		dateMs = t.UnixMilli()
 	}
 

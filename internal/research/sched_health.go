@@ -14,7 +14,11 @@
 // anchors on finished_at (not updated_at) so a perpetually requeued task cannot masquerade as fresh.
 package research
 
-import "time"
+import (
+	"time"
+
+	"quant-trading-v2/internal/cntime"
+)
 
 // SchedHealth 调度健康读数（三态 + detail，直接给运维与门禁读）。
 // English: scheduler health readout.
@@ -48,7 +52,7 @@ func EvaluateSchedulerHealth(lastRun string, enabled, hasStep bool, now time.Tim
 
 	// 有记录且能解析才算出天数；解析失败保持 -1（"读数不可用"不是"今天刚跑过"）。
 	if lastRun != "" {
-		if t, err := time.ParseInLocation(schedTSLayout, lastRun, time.Local); err == nil {
+		if t, err := time.ParseInLocation(schedTSLayout, lastRun, cntime.Loc); err == nil {
 			out.DaysSince = int(now.Sub(t).Hours() / 24)
 			if out.DaysSince < 0 {
 				// 未来时间戳（钟差/手改）按 0 处理：不因为一条脏记录就报 stale。

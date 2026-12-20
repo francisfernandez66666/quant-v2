@@ -2,6 +2,9 @@
 # 此前仓库无任何 CI：gofmt/vet/test/-race/pytest 无强制门禁，flaky 测试无兜底捕获。
 # English: CI gates — gofmt/vet/build + full go test (-race on this runner) + Python gateway pytest.
 name: ci
+# §B03-20261220：固定 CI 宿主机时区 UTC（业务北京墙钟一律走 cntime，不依赖 runner 时区）。
+env:
+  TZ: UTC
 
 on:
   push:

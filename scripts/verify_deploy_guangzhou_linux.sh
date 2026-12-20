@@ -96,7 +96,14 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
   if is_yes "$v"; then probe "web_bundle_fingerprint" 0 "expect=$EXPECT_COMMIT"; else probe "web_bundle_fingerprint" 1 "expect=$EXPECT_COMMIT got=${v:-missing}"; fi
 
   v="$(get HTTPS_HOME_CODE)"
-  if [ "$v" = "200" ]; then probe "https_home" 0 "code=$v"; else probe "https_home" 1 "code=${v:-missing}"; fi
+  local has_csp has_pp
+  has_csp="$(get HTTPS_HAS_CSP)"
+  has_pp="$(get HTTPS_HAS_PERMISSIONS_POLICY)"
+  if [ "$v" = "200" ] && [ "$has_csp" = "yes" ] && [ "$has_pp" = "yes" ]; then
+    probe "https_home" 0 "code=$v csp=$has_csp permissions_policy=$has_pp"
+  else
+    probe "https_home" 1 "code=${v:-missing} csp=${has_csp:-missing} permissions_policy=${has_pp:-missing}"
+  fi
 
   v="$(get SETUP_CODE)"
   if [ "$v" = "404" ]; then probe "setup_404" 0 "code=$v"; else probe "setup_404" 1 "code=${v:-missing}"; fi
@@ -284,6 +291,8 @@ TZ=CST
 BIN_HAS_COMMIT=yes
 WEB_HAS_COMMIT=yes
 HTTPS_HOME_CODE=200
+HTTPS_HAS_CSP=yes
+HTTPS_HAS_PERMISSIONS_POLICY=yes
 SETUP_CODE=404
 ANON_API_CODE=401
 U3_QMT_ENABLED=false
@@ -326,11 +335,19 @@ CARRIER_OWNER_HOST=10.77.0.2"
   MUTATE="none"
   run_probes "$(printf '%s\n' "$GREEN" | sed 's/^SIDEPOLICY_PATH_MODE=.*/SIDEPOLICY_PATH_MODE=PathExists/')"
   LEVEL_TRIGGER_FAIL="$FAIL"
-  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ] && [ "$LEVEL_TRIGGER_FAIL" -eq 1 ]; then
-    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s level_trigger_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL"
+  # 第三枚反证（2026-12-20 §S04）：缺 CSP 响应头时 https_home 探针必须红（防恒绿）。
+  PASS=0; FAIL=0; FAILED_IDS=""
+  run_probes "$(printf '%s\n' "$GREEN" | sed 's/^HTTPS_HAS_CSP=.*/HTTPS_HAS_CSP=no/')"
+  NO_CSP_FAIL="$FAIL"
+  # 第四枚反证：缺 Permissions-Policy 响应头时同一探针也要红。
+  PASS=0; FAIL=0; FAILED_IDS=""
+  run_probes "$(printf '%s\n' "$GREEN" | sed 's/^HTTPS_HAS_PERMISSIONS_POLICY=.*/HTTPS_HAS_PERMISSIONS_POLICY=no/')"
+  NO_PP_FAIL="$FAIL"
+  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ] && [ "$LEVEL_TRIGGER_FAIL" -eq 1 ] && [ "$NO_CSP_FAIL" -eq 1 ] && [ "$NO_PP_FAIL" -eq 1 ]; then
+    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL"
     exit 0
   fi
-  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s level_trigger_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL"
+  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL"
   exit 1
 fi
 
@@ -357,6 +374,10 @@ else
   emit WEB_HAS_COMMIT no
 fi
 emit HTTPS_HOME_CODE "$(curl -ksS -o /dev/null -w '%{http_code}' --max-time 15 https://quant-trading.top/ 2>/dev/null)"
+# §S04-20261220：首页 GET 响应头抓 CSP/Permissions-Policy 布尔读数（-D - 取头 + -o /dev/null 弃 body）。
+HOME_HEADERS="$(curl -ksS -D - -o /dev/null --max-time 15 https://quant-trading.top/ 2>/dev/null | tr -d '\r')"
+if printf '%s' "$HOME_HEADERS" | grep -qi '^content-security-policy:.*default-src'; then emit HTTPS_HAS_CSP yes; else emit HTTPS_HAS_CSP no; fi
+if printf '%s' "$HOME_HEADERS" | grep -qi '^permissions-policy:.*camera=()'; then emit HTTPS_HAS_PERMISSIONS_POLICY yes; else emit HTTPS_HAS_PERMISSIONS_POLICY no; fi
 # §F3-20261114 /readyz 读数：状态码 + content-type 是否 JSON + body 的 ok 布尔。
 # 判据只消费布尔位与状态码，不回显 body（响应只含 5 个布尔 + build，无敏感字段）。
 WATCHDOG_TIMER="$(systemctl is-active quant-watchdog.timer 2>/dev/null || echo missing)"

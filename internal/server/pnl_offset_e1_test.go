@@ -114,7 +114,7 @@ func TestPnlOffsetE1SingleTrack(t *testing.T) {
 // TestPnlOffsetE1AdminOnly 成员（非 admin）访问校准端点必 403——写口径与 balance 端点同款守卫。
 func TestPnlOffsetE1AdminOnly(t *testing.T) {
 	s, _, _, _ := e1Server(t)
-	member, err := s.auth.CreateUser("member_e1", "pw", "", nil, 0)
+	member, err := s.auth.CreateUser("member_e1", testServerPW, "", nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}

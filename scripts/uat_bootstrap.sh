@@ -40,6 +40,9 @@ MODE="${1:-up}"
 
 # ── 可覆盖配置 ──────────────────────────────────────────────────────────────
 DATA_DIR="${QUANT_DATA_DIR:-$ROOT/.uat-data}"     # 引擎数据目录（与 CI 同默认值）
+# §T09-20261220：UAT_KEEP_DATA=1 时，若目标目录已存在则拒绝自动重置（先人工归档），
+# 默认行为保持不变（默认盘/带 marker 仍自动清空重建），避免复跑误清上一轮证据。
+UAT_KEEP_DATA="${UAT_KEEP_DATA:-0}"
 BACKEND_PORT="${UAT_BACKEND_PORT:-18080}"         # quant 引擎端口
 FRONT_PORT="${UAT_FRONT_PORT:-5173}"              # vite dev 端口（与 playwright baseURL 一致）
 MOCK_PORT="${UAT_MOCK_PORT:-18789}"               # qmt-mock 假柜台端口
@@ -151,6 +154,9 @@ if [[ -d "$PIDDIR" ]]; then
   done
 fi
 if [[ -d "$DATA_DIR" ]]; then
+  if [[ "$UAT_KEEP_DATA" == "1" ]]; then
+    die "UAT_KEEP_DATA=1：目标数据目录已存在（${DATA_DIR}），按保留口径拒绝自动重置。请先归档到 runs/ 后手工移走，或不设 UAT_KEEP_DATA 重跑。"
+  fi
   if [[ "$DATA_DIR" == "$DEFAULT_DATA_DIR" || -f "$DATA_DIR/$UAT_MARKER" ]]; then
     # 默认路径或带本脚本所有权标记：确认是 UAT 一次性盘，直接清空重建（幂等，上一轮残留
     # 不再需要人工处理——旧版"目录还在但 pid 记录已死"就卡在这炸 409）。

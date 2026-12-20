@@ -389,6 +389,13 @@ export default function Admin() {
   // §MT 创建租户（可选随建租户管理员）
   async function createTenant() {
     if (!tenantForm.name.trim()) { showToast('租户名称必填', 'error'); return }
+    // §S01：租户管理员口令前置校验（至少 8 位且非全空白），避免先建租户后建号失败留半成品。
+    if (tenantForm.adminUser && [...tenantForm.adminPass].length < 8) {
+      showToast('租户管理员密码至少 8 位', 'error'); return
+    }
+    if (tenantForm.adminUser && !tenantForm.adminPass.trim()) {
+      showToast('租户管理员密码不能全为空白', 'error'); return
+    }
     setTenantSaving(true)
     try {
       const body = {
@@ -470,7 +477,8 @@ export default function Admin() {
       setCreateMsg('用户名需 3-20 位，首字符为字母，仅允许字母/数字/下划线')
       setCreateMsgType('err'); return
     }
-    if (newUser.password.length < 8) {
+    // §S01：按码点计长度，与后端 utf8.RuneCountInString 口径一致（8 个汉字=8 位）。
+    if ([...newUser.password].length < 8) {
       setCreateMsg('初始密码至少 8 位')
       setCreateMsgType('err'); return
     }
@@ -528,6 +536,9 @@ export default function Admin() {
   // 提交重置密码
   function doResetPassword() {
     if (!pwValue) { showToast('密码不能为空', 'warning'); return }
+    // §S01：重置密码与建号同口径（非全空白 + 至少 8 位，按码点计）；后端 ValidatePassword 仍兜底。
+    if (!pwValue.trim()) { showToast('密码不能全为空白', 'warning'); return }
+    if ([...pwValue].length < 8) { showToast('新密码至少 8 位', 'warning'); return }
     api.setAdminUserPassword(pwUser.id, pwValue)
       .then(() => { showToast(pwUser.username + ' 密码已重置', 'success'); setPwUser(null) })
       // §P2-J 可吞：重置密码是写操作，失败即时 Toast 反馈发起人，非周期读数腿。
@@ -1141,7 +1152,7 @@ export default function Admin() {
         onConfirm={doResetPassword}
         confirmBtn="确定重置"
       >
-        <Input type="password" value={pwValue} onChange={(v) => setPwValue(v)} placeholder="输入新密码（留空取消）" />
+        <Input type="password" value={pwValue} onChange={(v) => setPwValue(v)} placeholder="输入新密码（至少 8 位，留空取消）" />
       </Dialog>
 
       {/* 设置有效期弹窗 */}

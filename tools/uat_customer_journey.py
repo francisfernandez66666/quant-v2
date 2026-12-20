@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-量仔量化 — 客户级 E2E 字节级 UAT（现网站点，test01 账号）
+量仔量化 — 客户级 E2E 字节级 UAT（现网站点，云端管理员账号 admin，可用 UAT_USER 覆盖）
 ==========================================================
 不放任任何项目自带断言：纯 urllib 从零实现。每步 UI 操作 → 镜像端点，
 逐字节捕获 请求(method+path+headers 脱敏+body-sha) / 响应(status+bytes-sha+关键字段)，
@@ -13,6 +13,8 @@ FE↔BE 构建指纹、账户隔离(建临时 guest→403→本人数据→删�
 import json, sys, os, time, hashlib, urllib.request, urllib.error, ssl, uuid
 
 BASE = os.environ.get("UAT_BASE", "https://quant-trading.top")
+# 云端管理员账号名：owner 2026-12-20 拍板实际为 `admin`；可用 UAT_USER 覆盖，禁止硬编码口令。
+ADMIN_USER = os.environ.get("UAT_USER", "admin")
 ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
 
 # ---------- 字节工具 ----------
@@ -28,21 +30,100 @@ def record(tag, http, expect, detail=""):
     print(f"[{mark}] {tag:42} http={http} expect={expect} {detail}")
     return ok
 
+def _extract_messages(d):
+    """兼容顶层 list 与 dict 包裹（history/items/records/messages）；其它形态返回 []。
+
+    为什么要有它：/api/consult/history 实际返回**顶层 JSON 数组**（server.go handleConsultHistory
+    直接 writeJSON([]data.ConsultMessage)）。旧脚本写 `d.get(...)`，顶层 list 直接 AttributeError
+    被外层 except 吞掉，造成 message_seen=False 却仍 PASS（§T04/O-01）。
+    """
+    if isinstance(d, list):
+        return d
+    if isinstance(d, dict):
+        for k in ("history", "items", "records", "messages"):
+            v = d.get(k)
+            if isinstance(v, list):
+                return v
+    return []
+
+
+def _message_seen(messages, keyword):
+    """在消息列表里找本次提问关键字；只检查 content 字段（ConsultMessage: role/content/time）。"""
+    for m in messages or []:
+        if isinstance(m, str):
+            if keyword in m:
+                return True
+        elif isinstance(m, dict):
+            v = m.get("content")
+            if isinstance(v, str) and keyword in v:
+                return True
+    return False
+
+
+def _git(repo, *args):
+    """在本地仓库执行只读 git 命令，返回 CompletedProcess（不抛异常，由调用方判 returncode）。"""
+    import subprocess
+    return subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+
+
+def _commit_equiv(bc, head, repo):
+    """§T06/F-01 构建指纹等价判据：相同、或 bc 是 HEAD 的祖先且树内容无差异（允许构建后空提交/纯文档提交）。
+
+    返回 (equiv, why)。为什么不能直接放宽成“7 位 hex”了事：只能抓“同源”，抓不住真实代码漂移；
+    git merge-base --is-ancestor + git diff --quiet 仍能抓住真正的树差异，只豁免空提交这一种情况。
+    """
+    if not bc or not head:
+        return False, "missing"
+    if bc == head:
+        return True, "exact"
+    anc = _git(repo, "merge-base", "--is-ancestor", bc, "HEAD")
+    if anc.returncode != 0:
+        return False, "not-ancestor"
+    diff = _git(repo, "diff", "--quiet", bc, "HEAD")
+    if diff.returncode == 0:
+        return True, "empty-commit-equivalent"
+    return False, "tree-differs"
+
+
 def req_sse(path, token, timeout=6):
-    """SSE 流式：连接建立(200)后等数据会阻塞，超时≠失败。
-    若 401/404 等会立即抛 HTTPError（返回真实码）；超时说明连接已 200 在等待事件。"""
+    """SSE 流式：连接建立(200)后等数据会阻塞，读首块即返回真实 status/headers/body。
+
+    修复 §T04/O-02：旧版超时兜底 `return 200, {}, b""` 会把超时伪装成成功；
+    现在异常返回 status=0 交由调用方判 FAIL，且判据同时要求 text/event-stream 与首帧字节。
+    """
+    import urllib.error as _urlerr
     url = BASE + path
     headers = {"Authorization": "Bearer " + token} if token else {}
     r = urllib.request.Request(url, method="GET", headers=headers)
     try:
         resp = urllib.request.urlopen(r, timeout=timeout, context=ctx)
-        try: chunk = resp.read(2048)
-        except Exception: chunk = b""
+        try:
+            chunk = resp.read(256)
+        except Exception:
+            chunk = b""
         return resp.status, dict(resp.headers), chunk
-    except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers), b""
-    except Exception:
-        return 200, {}, b""   # 连接已建立、等待事件超时
+    except _urlerr.HTTPError as e:
+        try:
+            hdr = dict(e.headers or {})
+        except Exception:
+            hdr = {}
+        return e.code, hdr, b""
+    except Exception as e:
+        return 0, {"X-Error": type(e).__name__}, b""
+
+
+def self_test_parse():
+    """--selftest-parse：不连网，验证 _extract_messages/_message_seen 对 list/dict/其它形态的语义。"""
+    assert _extract_messages([{"role": "user", "content": "hi"}]) == [{"role": "user", "content": "hi"}]
+    assert _extract_messages({"history": [{"content": "a"}]}) == [{"content": "a"}]
+    assert _extract_messages({"items": []}) == []
+    assert _extract_messages(None) == []
+    assert _extract_messages("oops") == []
+    assert _message_seen([{"content": "x probe"}], "probe") is True
+    assert _message_seen(["probe"], "probe") is True
+    assert _message_seen([{"content": "nope"}], "probe") is False
+    assert _message_seen(None, "probe") is False
+    print("SELFTEST_PARSE=OK")
 
 def req(method, path, token=None, data=None, ctype="application/json", raw=False, timeout=20, stream=False):
     url = BASE + path
@@ -78,7 +159,7 @@ def login():
     pw = os.environ.get("UAT_PW")
     if not pw:
         return None
-    st, hd, bd, ms = req("POST", "/api/auth/login", data={"username":"test01","password":pw})
+    st, hd, bd, ms = req("POST", "/api/auth/login", data={"username":ADMIN_USER,"password":pw})
     try: j = json.loads(bd)
     except Exception: j = {}
     tok = j.get("token")
@@ -102,17 +183,17 @@ def main():
     print("="*78)
     TOK = authtoken() or login()
     if not TOK:
-        print("FATAL: 无法取得 token（请设 UAT_PW=test1234 重新登录）"); sys.exit(3)
-    print("token_len=", len(TOK), " account=test01 role=admin\n")
+        print("FATAL: 无法取得 token（请设环境变量 UAT_PW=<from-env> 重新登录）"); sys.exit(3)
+    print("token_len=", len(TOK), " account=", ADMIN_USER, " role=admin\n")
 
     # ── §0 登录回放（镜像前端登录点击） ──
     print("\n──── §0 登录（前端登录按钮） ────")
-    st, hd, bd, ms = req("POST", "/api/auth/login", data={"username":"test01","password":os.environ.get("UAT_PW","x")})
+    st, hd, bd, ms = req("POST", "/api/auth/login", data={"username":ADMIN_USER,"password":os.environ.get("UAT_PW","x")})
     try: jl = json.loads(bd)
     except Exception: jl = {}
     record("登录 POST /api/auth/login", st, 200, f"token_len={len(jl.get('token',''))} perms_n={len(jl.get('perms',[]))} body_sha16={sha16(bd)}")
     # 重放失败口令 → 401 统一文案（不区分用户/密码）
-    st,_,bd,_ = req("POST", "/api/auth/login", data={"username":"test01","password":"__WRONG__"})
+    st,_,bd,_ = req("POST", "/api/auth/login", data={"username":ADMIN_USER,"password":"__WRONG__"})
     msg = ""
     try: msg = json.loads(bd).get("error","")
     except Exception: pass
@@ -180,40 +261,54 @@ def main():
     # ── §3 股票咨询 提问→历史出现（状态变更，本人隔离） ──
     print("\n──── §3 股票咨询 提问→历史可见（状态变更链路） ────")
     q = f"UAT探针 自动提问 {uuid.uuid4().hex[:8]}"
+    allow_consult_503 = os.environ.get("UAT_ALLOW_CONSULT_503", "") == "1"
     st, hd, bd, ms = req("POST", "/api/consult", token=TOK, data={"message": q}, timeout=45)
-    record("咨询 提问 POST /api/consult", st, 200, f"bytes={len(bd)} ms={ms} sha16={sha16(bd)}")
-    time.sleep(0.6)
-    st, hd, bd, ms = req("GET", "/api/consult/history", token=TOK)
-    seen = False
-    try:
-        d = json.loads(bd)
-        arr = d.get("history") or d.get("items") or d.get("records") or (d if isinstance(d, list) else [])
-        def flat(o):
-            if isinstance(o, dict):
-                for v in o.values(): yield from flat(v)
-            elif isinstance(o, list):
-                for v in o: yield from flat(v)
-            elif isinstance(o, str):
-                yield o
-        seen = any(q in s for s in flat(arr))
-    except Exception: pass
-    record("咨询 历史含本次提问", st, 200, f"message_seen={seen}")
+    consult_skip = False
+    if st == 503 and allow_consult_503:
+        try:
+            consult_skip = json.loads(bd).get("error") == "llm_not_configured"
+        except Exception:
+            consult_skip = False
+    if consult_skip:
+        # §T08 设计态：本地 UAT 未配 LLM 时 /api/consult 返回 503 llm_not_configured；
+        # 只有显式 UAT_ALLOW_CONSULT_503=1 才把此步记 SKIP（不计 FAIL），云端默认严格。
+        print(f"[SKIP] 咨询 提问 POST /api/consult  503 llm_not_configured（本地未配 LLM 设计态，UAT_ALLOW_CONSULT_503=1）")
+    else:
+        record("咨询 提问 POST /api/consult", st, 200, f"bytes={len(bd)} ms={ms} sha16={sha16(bd)}")
+    if not consult_skip:
+        time.sleep(0.6)
+        st, hd, bd, ms = req("GET", "/api/consult/history", token=TOK)
+        seen = False
+        arr = []
+        try:
+            arr = _extract_messages(json.loads(bd))
+            seen = _message_seen(arr, q)
+        except Exception:
+            pass
+        # §T04/O-01：原脚本只打印 message_seen 却恒按 200 记 PASS；改为真判据。
+        record("咨询 历史含本次提问", st if seen else 201, 200, f"message_seen={seen} messages={len(arr)}")
 
     # ── §4 SSE 实时流（票据通道，镜像前端 connectSSE） ──
     print("\n──── §4 SSE 实时事件流（票据通道） ────")
-    st, hd, bd, ms = req("POST", "/api/events/ticket", token=TOK)
-    ticket = ""
-    try: ticket = json.loads(bd).get("ticket","")
-    except Exception: pass
-    record("SSE 取票据 POST /api/events/ticket", st, 200, f"ticket_len={len(ticket)}")
-    if ticket:
-        st, hd, bd = req_sse(f"/api/events?ticket={ticket}", TOK)
-        cte = H(hd,"content-type")
-        is_sse = "text/event-stream" in cte
-        record("SSE 建链 GET /api/events?ticket=", st, 200, f"content-type={cte} sse_ok={is_sse} read_bytes={len(bd)}")
-        # 无票据建链必须 401（遗留 ?token 通道已退役）
-        st2, _, _ = req_sse("/api/events", TOK)
-        record("SSE 无票据建链→401", st2, 401, "")
+    if consult_skip:
+        print("[SKIP] SSE 实时流（consult 503 设计态跳过后续 SSE 步骤）")
+    else:
+        st, hd, bd, ms = req("POST", "/api/events/ticket", token=TOK)
+        ticket = ""
+        try: ticket = json.loads(bd).get("ticket","")
+        except Exception: pass
+        record("SSE 取票据 POST /api/events/ticket", st, 200, f"ticket_len={len(ticket)}")
+        if ticket:
+            st, hd, bd = req_sse(f"/api/events?ticket={ticket}", TOK)
+            cte = H(hd,"content-type")
+            is_sse = "text/event-stream" in cte.lower()
+            # §T04/O-02：同时断言 200、Content-Type=text/event-stream 且确实读到首帧字节，缺一即 201。
+            sse_ok = (st == 200 and is_sse and len(bd) > 0)
+            record("SSE 建链 GET /api/events?ticket=", 200 if sse_ok else 201, 200,
+                   f"status={st} content-type={cte} sse_ok={is_sse} read_bytes={len(bd)}")
+            # 无票据建链必须 401（遗留 ?token 通道已退役）
+            st2, _, _ = req_sse("/api/events", TOK)
+            record("SSE 无票据建链→401", st2, 401, "")
 
     # ── §5 分支异常矩阵（字节级信封） ──
     print("\n──── §5 分支异常矩阵 ────")
@@ -250,18 +345,27 @@ def main():
     bc = ""
     try: bc = json.loads(bd).get("build_commit","")
     except Exception: pass
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     print(f"    后端 /api/status build_commit = {bc!r}")
-    try: gh = os.popen("cd %s && git rev-parse --short HEAD 2>/dev/null" % os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).read().strip()
+    try: gh = os.popen("cd %s && git rev-parse --short HEAD 2>/dev/null" % repo_root).read().strip()
     except Exception: gh = ""
     print(f"    本地 git HEAD                 = {gh!r}")
-    record("FE↔BE 后端构建指纹=git HEAD", 200 if bc==gh else 201, 200, f"BC={bc} HEAD={gh} match={bc==gh}")
+    # §T06/F-01：允许“构建后空提交/纯文档提交”等价（祖先且树内容一致），但真实代码漂移仍 FAIL。
+    eq_be, why_be = _commit_equiv(bc, gh, repo_root)
+    record("FE↔BE 后端构建指纹≡git HEAD（允许空提交等价）", 200 if eq_be else 201, 200,
+           f"BC={bc} HEAD={gh} match={bc==gh} equiv={eq_be} why={why_be}")
     # 前端 dist BUILD_COMMIT
     dist_commit = ""
-    dist_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web","dist","BUILD_COMMIT")
+    dist_dir = os.path.join(repo_root, "web","dist","BUILD_COMMIT")
     if os.path.exists(dist_dir):
         dist_commit = open(dist_dir).read().strip()
     print(f"    前端 dist/BUILD_COMMIT        = {dist_commit!r}")
-    record("FE↔BE 前端dist指纹=git HEAD", 200 if (dist_commit and dist_commit==gh) else 201, 200, f"dist={dist_commit} HEAD={gh} match={dist_commit==gh}")
+    eq_fe, why_fe = _commit_equiv(dist_commit, gh, repo_root)
+    record("FE↔BE 前端dist指纹≡git HEAD（允许空提交等价）", 200 if eq_fe else 201, 200,
+           f"dist={dist_commit} HEAD={gh} match={dist_commit==gh} equiv={eq_fe} why={why_fe}")
+    # 硬判据：前后端部署产物内部必须严格同指纹（不能被等价规则掩盖）。
+    record("FE↔BE 前后端指纹严格相等", 200 if (bc and bc == dist_commit) else 201, 200,
+           f"BC={bc} dist={dist_commit} equal={bc==dist_commit}")
 
     # ── §8 账户隔离（临时 guest → 403 + 本人数据隔离 → 删除） ──
     print("\n──── §8 账户隔离（创建临时 guest → 越权403 → 本人数据隔离 → 清理） ────")
@@ -283,18 +387,19 @@ def main():
         # guest 访问 admin 端点 → 必须 403
         st,_,_,_ = req("GET", "/api/admin/users", token=gtok)
         record("guest 越权访问 /api/admin/users→403", st, 403, "")
-        # guest 访问本人实盘持仓（应为空，且不能见 test01 的）
+        # guest 访问本人实盘持仓（应为空，且不能见管理员的）
         st, hd, bd, ms = req("GET", "/api/positions", token=gtok)
         record("guest 实盘持仓仅本人(空)", st, 200, f"bytes={len(bd)}")
         # guest 访问本人咨询历史（应为空）
         st, hd, bd, ms = req("GET", "/api/consult/history", token=gtok)
-        rec_guest_empty = True
+        rec_guest_empty = False
         try:
             d = json.loads(bd)
-            arr = d.get("history") or d.get("items") or (d if isinstance(d,list) else [])
+            arr = _extract_messages(d)
             rec_guest_empty = (len(arr)==0)
         except Exception: pass
-        record("guest 咨询历史为空(未泄露他人)", st, 200, f"empty={rec_guest_empty}")
+        # §T04：同样走 _extract_messages，并按真判据记 FAIL（旧版异常时 rec_guest_empty 仍为 True）。
+        record("guest 咨询历史为空(未泄露他人)", 200 if rec_guest_empty else 201, 200, f"empty={rec_guest_empty}")
         # 清理：删除 guest
         if guest_id:
             st,_,_,_ = req("DELETE", f"/api/admin/users/{guest_id}", token=TOK)
@@ -311,4 +416,7 @@ def main():
     sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":
+    if "--selftest-parse" in sys.argv:
+        self_test_parse()
+        sys.exit(0)
     main()

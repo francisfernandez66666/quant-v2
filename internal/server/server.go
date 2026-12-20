@@ -71,6 +71,7 @@ import (
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/display"
 	"quant-trading-v2/internal/llm"
+	"quant-trading-v2/internal/metrics"
 	"quant-trading-v2/internal/newsagent"
 	"quant-trading-v2/internal/notify"
 	"quant-trading-v2/internal/opslog"
@@ -1335,8 +1336,47 @@ func originMatchesHost(r *http.Request, origin string) bool {
 // chain 将多个中间件按顺序包装 next（外层 → 内层）。
 // recoverMiddleware 在最外层兜底 panic。
 func (s *Server) chain(next http.Handler) http.Handler {
-	// 中间件链由外到内：recover（兜底 panic）→ CORS → bodyLimit（§FIX-6 全局请求体闸）→ 业务路由
-	return s.recoverMiddleware(s.corsMiddleware(bodyLimit(next)))
+	// 中间件链由外到内：recover（兜底 panic）→ CORS → bodyLimit（§FIX-6 全局请求体闸）→
+	// http5xxMetrics（§EVAL01 Prometheus 5xx 计数）→ 业务路由。
+	return s.recoverMiddleware(s.corsMiddleware(bodyLimit(http5xxMetrics(next))))
+}
+
+// metricsStatusWriter §EVAL01-20261220：只观测状态码，透传 Flusher/Unwrap（SSE 流式不受影响）。
+type metricsStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+// WriteHeader 记录首次响应状态码（后续重复调用不覆盖首个状态）。
+func (w *metricsStatusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Flush 透传 http.Flusher，保证 SSE 流式推送不被观测包装阻断。
+func (w *metricsStatusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap 暴露底层 ResponseWriter，供 http.ResponseController 等按接口探测。
+func (w *metricsStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// http5xxMetrics 统计 HTTP 5xx 响应（≥500 时 metrics.HTTP5xx() 自增）。
+func http5xxMetrics(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mw := &metricsStatusWriter{ResponseWriter: w}
+		next.ServeHTTP(mw, r)
+		if mw.status >= 500 {
+			metrics.HTTP5xx()
+		}
+		if mw.status == http.StatusTooManyRequests {
+			metrics.HTTP429()
+		}
+	})
 }
 
 // bodyLimit §FIX-6(20260919 批四)：全局请求体上限 64KB。此前 170 条路由仅 4 处各自包了
@@ -1581,6 +1621,11 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	// 只有空库未初始化时才允许建首个管理员；已初始化一律 409，防止覆盖既有账号口令。
 	user, err := s.auth.SetupInitialAdmin(req.Username, req.Password)
 	if err != nil {
+		// §S01：弱口令是客户端输入问题，映射 400（旧口径落到 500）。
+		if errors.Is(err, auth.ErrWeakPassword) {
+			writeError(w, 400, err.Error())
+			return
+		}
 		if strings.Contains(err.Error(), "already initialized") {
 			writeError(w, 409, "already initialized")
 			return
@@ -1613,8 +1658,12 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 // ipLimiter 进程内滑动窗口频控器（单实例部署足够；多实例需外置网关）。
 // 用于 register/temp/login/setup 等匿名端点的防刷与防撞库。
 // §WS-F P3 加固：map 增 TTL 清理（超过 maxIPs 时淘汰过期条目，防 IP 放大内存）。
+// §S05-20261220 single-instance: restart resets counters（限流窗口在进程内存，quant 重启后
+//
+//	匿名口 10 次/分窗口清零；单机形态以强口令+HTTPS 兜底，多实例/扩容前必须先外置限流与会话）。
+//
 // English: in-process sliding-window rate limiter for anonymous endpoints; hardened with a TTL sweep so
-// a rotating-IP flood cannot grow the map unboundedly.
+// a rotating-IP flood cannot grow the map unboundedly. single-instance only; restart resets counters.
 type ipLimiter struct {
 	mu       sync.Mutex
 	hits     map[string][]time.Time // key=IP，value=该 IP 近期的请求时间戳序列
@@ -1730,17 +1779,29 @@ var trustedProxyCIDRs = func() []*net.IPNet {
 	if env := os.Getenv("QUANT_TRUSTED_PROXIES"); env != "" {
 		cidrs = strings.Split(env, ",")
 	}
-	var out []*net.IPNet
+	return parseTrustedProxyCIDRs(cidrs)
+}()
+
+// parseTrustedProxyCIDRs 解析可信代理 CIDR 列表（§S06-20261220 抽出便于表驱动测试）。
+// 全通配 0.0.0.0/0 或 ::/0 会打 opslog+stderr 警告：仅同机/内网反代才安全，公网反代必须列真实网段。
+func parseTrustedProxyCIDRs(cidrs []string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(cidrs))
 	for _, c := range cidrs {
 		c = strings.TrimSpace(c)
-		if _, ipnet, err := net.ParseCIDR(c); err == nil {
-			out = append(out, ipnet)
-		} else {
+		_, ipnet, err := net.ParseCIDR(c)
+		if err != nil {
 			log.Printf("[server] QUANT_TRUSTED_PROXIES 条目无效，已忽略: %q (%v)", c, err)
+			continue
 		}
+		if ones, bits := ipnet.Mask.Size(); bits > 0 && ones == 0 {
+			msg := fmt.Sprintf("[server] QUANT_TRUSTED_PROXIES 含全通配网段 %s：XFF 可被任意请求伪造，禁止用于公网反代（只应列真实代理网段）", c)
+			log.Print(msg)
+			opslog.Logf("server", "%s", msg)
+		}
+		out = append(out, ipnet)
 	}
 	return out
-}()
+}
 
 // isTrustedProxy 判断给定 IP 是否属于可信代理网段。
 // English: reports whether the IP falls within a trusted proxy CIDR.
@@ -1897,7 +1958,9 @@ func (s *Server) permMiddleware(perm string, next http.HandlerFunc) http.Handler
 	return s.authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		user := userFromContext(r)
 		if user == nil || !user.HasPerm(perm) {
-			writeError(w, 403, "no permission: "+perm)
+			// §S03-20261220：原先这里只有 403 响应、没有审计行；补一条 opslog，完整权限键只落日志。
+			opslog.Logf("quant", "权限拒绝 uid=%s perm=%s %s %s", userIDFor(r), perm, r.Method, r.URL.Path)
+			writeError(w, 403, forbiddenMessage(perm))
 			return
 		}
 		next(w, r)
@@ -1913,7 +1976,7 @@ func (s *Server) strictPermMiddleware(perm string, next http.HandlerFunc) http.H
 		if user == nil || !user.HasExplicitPerm(perm) {
 			opslog.Logf("quant", "严格权限拒绝 uid=%s perm=%s %s %s",
 				userIDFor(r), perm, r.Method, r.URL.Path)
-			writeError(w, http.StatusForbidden, "no permission: "+perm)
+			writeError(w, http.StatusForbidden, forbiddenMessage(perm))
 			return
 		}
 		next(w, r)
@@ -1927,14 +1990,14 @@ func (s *Server) strictAllPermsMiddleware(perms ...string) func(http.HandlerFunc
 		return s.authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 			user := userFromContext(r)
 			if user == nil {
-				writeError(w, http.StatusForbidden, "no permission")
+				writeError(w, http.StatusForbidden, forbiddenMessage())
 				return
 			}
 			for _, perm := range perms {
 				if !user.HasExplicitPerm(perm) {
 					opslog.Logf("quant", "严格权限拒绝 uid=%s perm=%s %s %s",
 						userIDFor(r), perm, r.Method, r.URL.Path)
-					writeError(w, http.StatusForbidden, "no permission: "+perm)
+					writeError(w, http.StatusForbidden, forbiddenMessage(perm))
 					return
 				}
 			}
@@ -1974,7 +2037,7 @@ func (s *Server) strictAnyPermsMiddleware(perms ...string) func(http.HandlerFunc
 			}
 			opslog.Logf("quant", "严格权限拒绝 uid=%s perms=%s %s %s",
 				userIDFor(r), strings.Join(perms, "|"), r.Method, r.URL.Path)
-			writeError(w, http.StatusForbidden, "no permission: "+strings.Join(perms, "|"))
+			writeError(w, http.StatusForbidden, forbiddenMessage(perms...))
 			return
 		})
 	}

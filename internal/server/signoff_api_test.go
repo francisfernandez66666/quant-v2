@@ -38,7 +38,7 @@ func newSignoffTestServer(t *testing.T) (*Server, *auth.User, string) {
 	if err := mgr.Init(); err != nil {
 		t.Fatalf("auth init: %v", err)
 	}
-	admin, err := mgr.CreateUser("admin_signoff", "adminpw", auth.RoleAdmin, nil, 0)
+	admin, err := mgr.CreateUser("admin_signoff", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}

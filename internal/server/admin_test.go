@@ -23,7 +23,7 @@ func newAdminTestServer(t *testing.T) (*Server, *auth.User) {
 	if err := mgr.Init(); err != nil {
 		t.Fatalf("auth init: %v", err)
 	}
-	admin, err := mgr.CreateUser("admin", "adminpw", auth.RoleAdmin, nil, 0)
+	admin, err := mgr.CreateUser("admin", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
@@ -58,7 +58,7 @@ func adminDo(s *Server, req *http.Request) *httptest.ResponseRecorder {
 // English: TestAdminMiddlewareBlocksNonAdmin non-admin access to admin endpoints should return 403.
 func TestAdminMiddlewareBlocksNonAdmin(t *testing.T) {
 	s, admin := newAdminTestServer(t)
-	normal, _ := s.auth.CreateUser("user1", "pw", "", nil, 0)
+	normal, _ := s.auth.CreateUser("user1", testServerPW, "", nil, 0)
 
 	req := adminReq(s, normal, http.MethodGet, "/api/admin/users", "")
 	rr := adminDo(s, req)
@@ -88,7 +88,7 @@ func TestAdminCreateUserFlow(t *testing.T) {
 
 	// 开户
 	req := adminReq(s, admin, http.MethodPost, "/api/admin/users",
-		`{"username":"newbie","password":"pw1","role":"user","perms":["research_approve"]}`)
+		`{"username":"newbie","password":"test-only-pw","role":"user","perms":["research_approve"]}`)
 	rr := adminDo(s, req)
 	if rr.Code != 201 {
 		t.Fatalf("开户应 201, got %d body=%s", rr.Code, rr.Body.String())
@@ -118,7 +118,7 @@ func TestAdminCreateUserFlow(t *testing.T) {
 	}
 
 	// 改密：旧密码失效
-	req = adminReq(s, admin, http.MethodPost, "/api/admin/users/"+id+"/password", `{"password":"newpw2"}`)
+	req = adminReq(s, admin, http.MethodPost, "/api/admin/users/"+id+"/password", `{"password":"test-only-pw"}`)
 	rr = adminDo(s, req)
 	if rr.Code != 200 {
 		t.Fatalf("改密应 200, got %d", rr.Code)
@@ -126,7 +126,7 @@ func TestAdminCreateUserFlow(t *testing.T) {
 	if _, err := s.auth.Login("newbie", "pw1"); err == nil {
 		t.Error("改密后旧密码应失效")
 	}
-	if _, err := s.auth.Login("newbie", "newpw2"); err != nil {
+	if _, err := s.auth.Login("newbie", "test-only-pw"); err != nil {
 		t.Error("改密后新密码应能登录")
 	}
 
@@ -141,7 +141,7 @@ func TestAdminCreateUserFlow(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("禁用应 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
-	if _, err := s.auth.Login("newbie", "newpw2"); err == nil {
+	if _, err := s.auth.Login("newbie", "test-only-pw"); err == nil {
 		t.Error("禁用账号不应能登录")
 	}
 
@@ -156,7 +156,7 @@ func TestAdminCreateUserFlow(t *testing.T) {
 // TestAdminSetPerms 管理员整体覆盖用户权限位。
 func TestAdminSetPerms(t *testing.T) {
 	s, admin := newAdminTestServer(t)
-	normal, _ := s.auth.CreateUser("u2", "pw", "", nil, 0)
+	normal, _ := s.auth.CreateUser("u2", testServerPW, "", nil, 0)
 
 	req := adminReq(s, admin, http.MethodPost, "/api/admin/users/"+normal.ID+"/perms",
 		`{"perms":["research_approve"]}`)
@@ -182,7 +182,7 @@ func TestAdminSetPerms(t *testing.T) {
 // TestAdminPerUserConfig admin 代配他人账号战法参数 + 读回。
 func TestAdminPerUserConfig(t *testing.T) {
 	s, admin := newAdminTestServer(t)
-	normal, _ := s.auth.CreateUser("u3", "pw", "", nil, 0)
+	normal, _ := s.auth.CreateUser("u3", testServerPW, "", nil, 0)
 
 	// 写他人战法参数
 	req := adminReq(s, admin, http.MethodPost, "/api/admin/users/"+normal.ID+"/config/strategy",
@@ -230,7 +230,7 @@ func TestAuthMe(t *testing.T) {
 // token sentinel keeps the stored value; invalid mode rejected.
 func TestAdminPerUserQMTConfig(t *testing.T) {
 	s, admin := newAdminTestServer(t)
-	normal, _ := s.auth.CreateUser("u_qmt", "pw", "", nil, 0)
+	normal, _ := s.auth.CreateUser("u_qmt", testServerPW, "", nil, 0)
 
 	// 管理员为子账号配置实盘（独立 gateway/token/资金）
 	body := `{"enabled":true,"mode":"auto","gateway_url":"http://127.0.0.1:8790","token":"sub-secret",
@@ -287,7 +287,7 @@ func TestAdminPerUserQMTConfig(t *testing.T) {
 // TestAdminDeleteUser admin 删除普通用户成功、删除 admin 被拒。
 func TestAdminDeleteUser(t *testing.T) {
 	s, admin := newAdminTestServer(t)
-	normal, _ := s.auth.CreateUser("del1", "pw", "", nil, 0)
+	normal, _ := s.auth.CreateUser("del1", testServerPW, "", nil, 0)
 
 	// 删除普通用户
 	req := adminReq(s, admin, http.MethodDelete, "/api/admin/users/"+normal.ID, "")

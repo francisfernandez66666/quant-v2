@@ -12,6 +12,7 @@ package newsagent
 
 import (
 	"math"
+	"quant-trading-v2/internal/cntime"
 	"time"
 )
 
@@ -63,7 +64,7 @@ func (ev *NewsEvent) EffectiveScore(now time.Time) float64 {
 	if ev == nil {
 		return 0
 	}
-	t, err := time.ParseInLocation("2006-01-02 15:04:05", ev.Datetime, time.Local)
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", ev.Datetime, cntime.Loc)
 	if err != nil {
 		// Datetime 异常不误杀，回退原分
 		return ev.Score

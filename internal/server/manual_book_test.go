@@ -44,7 +44,7 @@ func newManualTestServer(t *testing.T) (*Server, *auth.User, *store.DB) {
 	}
 	t.Cleanup(func() { db.Close() })
 	s.SetLiveDB(db)
-	member, err := s.auth.CreateUser("member1", "pw", auth.RoleUser, nil, 0)
+	member, err := s.auth.CreateUser("member1", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}

@@ -1,0 +1,50 @@
+# §EVAL01-20261220 Alertmanager config.
+# Real webhook URL/credential are injected on the server only:
+#   /etc/quant/alert.env (0600) or local relay endpoint; no secret values live in this repo.
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: critical
+      group_wait: 0s
+      repeat_interval: 30m
+      continue: false
+    - matchers:
+        - severity="warning"
+      receiver: default
+      group_wait: 30s
+      repeat_interval: 4h
+      continue: false
+
+receivers:
+  - name: critical
+    webhook_configs:
+      - url: 'http://127.0.0.1:9095/quant-alerts'
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/quant/alert_webhook.token
+  - name: default
+    webhook_configs:
+      - url: 'http://127.0.0.1:9095/quant-alerts'
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/quant/alert_webhook.token
+
+inhibit_rules:
+  - source_matchers:
+      - alertname="QuantDown"
+    target_matchers:
+      - severity=~"warning|critical"
+    equal: [instance]

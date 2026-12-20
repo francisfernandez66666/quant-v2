@@ -19,7 +19,7 @@ import (
 // TestNotifyTestAdminOnlyAndRateLimited 成员 403 → 管理员 200 → 60s 内二击 429+Retry-After。
 func TestNotifyTestAdminOnlyAndRateLimited(t *testing.T) {
 	s, admin := newAdminTestServer(t)
-	member, err := s.auth.CreateUser("member_nt", "pw", "", nil, 0)
+	member, err := s.auth.CreateUser("member_nt", testServerPW, "", nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}

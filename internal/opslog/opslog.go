@@ -34,6 +34,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
 	"sync"
@@ -204,7 +205,7 @@ func sweepLocked(t time.Time) {
 	}
 	sort.Strings(names) // 旧日期在前，可提前退出
 	for _, n := range names {
-		if _, err := time.ParseInLocation(dateLayout, n, time.Local); err != nil {
+		if _, err := time.ParseInLocation(dateLayout, n, cntime.Loc); err != nil {
 			continue // 非本包命名的文件不动
 		}
 		if n >= cutoff {

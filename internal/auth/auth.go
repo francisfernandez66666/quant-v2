@@ -841,6 +841,11 @@ func (m *Manager) Register(username, password, inviteCode string) (*User, error)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// §S01：弱口令必须在消费邀请码之前拒绝，否则一次弱口令尝试就烧掉一枚有效邀请码。
+	if err := validatePassword(password); err != nil {
+		return nil, err
+	}
+
 	// §GAP2-W2 先验邀请码（失败不落任何状态）
 	if err := m.consumeInviteLocked(inviteCode); err != nil {
 		return nil, err
@@ -949,6 +954,8 @@ func (m *Manager) Login(username, password string) (*User, error) {
 		u := &m.db.Users[i]
 		if u.Username == username {
 			if u.PasswordHash == "" {
+				// §S02：临时号分支也做一次 dummy bcrypt，抹平与"存在用户+错口令"的耗时差。
+				_ = loginBcrypt([]byte(dummyPasswordHash), []byte(password))
 				return nil, fmt.Errorf("cannot login with temp account")
 			}
 			if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
@@ -976,6 +983,8 @@ func (m *Manager) Login(username, password string) (*User, error) {
 			return &resp, nil
 		}
 	}
+	// §S02：用户不存在分支也做一次 dummy bcrypt，与"存在用户+错口令"同耗时。
+	_ = loginBcrypt([]byte(dummyPasswordHash), []byte(password))
 	return nil, fmt.Errorf("user not found")
 }
 
@@ -995,6 +1004,10 @@ func (m *Manager) SetupInitialAdmin(username, password string) (*User, error) {
 		if u := &m.db.Users[i]; u.Role == RoleAdmin && !strings.HasPrefix(u.ID, "tmp_") {
 			return nil, fmt.Errorf("already initialized")
 		}
+	}
+	// §S01：已初始化检查优先于口令策略（已初始化站点不应被弱口令探成 400）。
+	if err := validatePassword(password); err != nil {
+		return nil, err
 	}
 	m.ensureTenantsLocked() // §MT 保证 t_default 存在（首个 admin 归属其中=平台运营者）
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -1454,8 +1467,9 @@ func (m *Manager) IsAdmin(userID string) bool {
 
 // ChangePassword 修改用户密码（bcrypt 哈希）并吊销全部会话：所有设备需重新登录。
 func (m *Manager) ChangePassword(userID, newPassword string) error {
-	if newPassword == "" {
-		return fmt.Errorf("password required")
+	// §S01：新口令统一走密码策略（≥8 位、非空白、≤72 字节）；空口令文案变为"密码不符合要求：密码不能为空"。
+	if err := validatePassword(newPassword); err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -1537,6 +1551,10 @@ func (m *Manager) CreateUserInTenant(tenantID, username, password, role string, 
 	}
 	if expiresDays < 0 {
 		return nil, fmt.Errorf("invalid expiry days")
+	}
+	// §S01：开户口令走统一策略（在加锁/租户准入之前，弱口令不消耗租户配额）。
+	if err := validatePassword(password); err != nil {
+		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

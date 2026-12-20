@@ -147,7 +147,7 @@ func TestFillAmendmentEndpointsRequireAuth(t *testing.T) {
 	}
 
 	// 已鉴权的普通成员（非 admin）→ 403（实盘账本族 admin-only，§GAP1.8/1.10 口径）
-	member, err := s.auth.CreateUser("amendmember", "pw", auth.RoleUser, nil, 0)
+	member, err := s.auth.CreateUser("amendmember", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestFillAmendmentScopedToOwner(t *testing.T) {
 	s, db, admin := newAmendHTTPServer(t)
 	fillID := seedWrongSideSell(t, db, admin.ID) // UserID=admin
 
-	other, err := s.auth.CreateUser("otheradmin", "pw", auth.RoleAdmin, nil, 0)
+	other, err := s.auth.CreateUser("otheradmin", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("create other admin: %v", err)
 	}

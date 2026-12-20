@@ -5,6 +5,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -194,6 +195,11 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := s.auth.CreateUserInTenant(tenantID, req.Username, req.Password, req.Role, req.Perms, req.ExpiresDays)
 	if err != nil {
+		// §S01：弱口令是客户端输入问题，映射 400；其余（重名/租户满额/停用）保持 409。
+		if errors.Is(err, auth.ErrWeakPassword) {
+			writeError(w, 400, err.Error())
+			return
+		}
 		// §MT 开户失败统一 409：用户名撞车/租户满额(ErrTenantQuota)/租户停用(ErrTenantDisabled)等
 		writeError(w, 409, err.Error())
 		return

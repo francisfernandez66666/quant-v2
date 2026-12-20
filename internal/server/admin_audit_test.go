@@ -26,7 +26,7 @@ func TestAdminPrivilegeChangesAudited(t *testing.T) {
 	logDir := filepath.Join(t.TempDir(), "opslog")
 	opslog.Init(logDir, 0)
 
-	victim, err := s.auth.CreateUser("audit_me", "pw", "user", nil, 0)
+	victim, err := s.auth.CreateUser("audit_me", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("建被测账号: %v", err)
 	}

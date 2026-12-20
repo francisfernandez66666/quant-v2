@@ -131,6 +131,13 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "quota values must be >= 0")
 		return
 	}
+	// §S01：租户管理员口令必须在建租户**之前**校验，否则弱口令会留下"有租户无管理员"的半成品。
+	if req.Admin != nil && req.Admin.Username != "" {
+		if err := auth.ValidatePassword(req.Admin.Password); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
 	t, err := s.auth.CreateTenant(strings.TrimSpace(req.Name), q)
 	if err != nil {
 		writeError(w, 409, err.Error())

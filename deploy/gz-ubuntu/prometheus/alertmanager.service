@@ -1,0 +1,25 @@
+# §EVAL01-20261220 Guangzhou lightweight Alertmanager unit (2C/4G same-host monitoring).
+[Unit]
+Description=Alertmanager (quant-trading-v2 Guangzhou lightweight)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=prometheus
+Group=prometheus
+ExecStart=/usr/bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/var/lib/alertmanager --web.listen-address=127.0.0.1:9093 --cluster.listen-address=
+Restart=always
+RestartSec=5
+MemoryMax=512M
+CPUQuota=50%
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/alertmanager
+ReadOnlyPaths=/etc/alertmanager /etc/quant
+
+[Install]
+WantedBy=multi-user.target

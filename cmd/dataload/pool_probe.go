@@ -92,7 +92,7 @@ func poolInternalName(kind string) string {
 // probeOnePool 拨一个池子并组成读数；失败上抛（调用方按池继续，坏池不挡其它池的取证）。
 func probeOnePool(client *data.HithinkClient, db *store.DB, kind, tradeDate string) (poolProbeRow, error) {
 	var dateMs int64
-	if t, err := time.ParseInLocation("20060102", tradeDate, time.Local); err == nil {
+	if t, err := time.ParseInLocation("20060102", tradeDate, cntime.Loc); err == nil {
 		dateMs = t.UnixMilli()
 	}
 	pool, err := fetchPoolByKind(client, kind, dateMs)

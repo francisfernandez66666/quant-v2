@@ -160,11 +160,11 @@ func TestExplicitEmptyTokenRevokesCredential(t *testing.T) {
 func TestReportAttributionFollowsTheToken(t *testing.T) {
 	s, admin := newAdminTestServer(t)
 	seedGlobalQMTKey(t, s, "PROD-KEY")
-	u2, err := s.auth.CreateUser("u2", "pw-u2", "user", nil, 0)
+	u2, err := s.auth.CreateUser("u2", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("create u2: %v", err)
 	}
-	u3, err := s.auth.CreateUser("u3", "pw-u3", "user", nil, 0)
+	u3, err := s.auth.CreateUser("u3", testServerPW, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("create u3: %v", err)
 	}

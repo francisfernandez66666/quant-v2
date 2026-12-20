@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/store"
 )
 
@@ -88,7 +89,7 @@ func EvaluateGrayscale(gs *grayscaleFile, poolTrades map[string][]float64, opts 
 		// 精确交易日由调用方用日历裁剪；此处保守用「天数不足=继续观察」）。
 		ageDays := 0
 		for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
-			if t, err := time.ParseInLocation(layout, enteredAt, time.Local); err == nil {
+			if t, err := time.ParseInLocation(layout, enteredAt, cntime.Loc); err == nil {
 				ageDays = int(time.Since(t).Hours() / 24)
 				break
 			}

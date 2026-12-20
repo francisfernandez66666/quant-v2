@@ -64,10 +64,10 @@ func TestRegisterLoginValidate(t *testing.T) {
 func TestRegisterDuplicate(t *testing.T) {
 	m := newTestMgr(t)
 	code, _ := m.CreateInvite()
-	if _, err := m.Register("dup", "p", code); err != nil {
+	if _, err := m.Register("dup", testPW, code); err != nil {
 		t.Fatalf("首次注册: %v", err)
 	}
-	if _, err := m.Register("dup", "p2", code); err == nil {
+	if _, err := m.Register("dup", testPW2, code); err == nil {
 		// 注意：同码第二次会因用户名冲突在消费前被拒？——实现顺序为"先验码后查重名"，
 		// 因此这里若报重名错误，说明第一次已把码消费掉；无论哪种错误都应失败。
 		t.Error("重复用户名注册应失败")
@@ -190,7 +190,7 @@ func TestCorruptDB(t *testing.T) {
 func TestAdminCreateUserAndPerms(t *testing.T) {
 	m := newTestMgr(t)
 
-	u, err := m.CreateUser("alice", "pw1", RoleAdmin, nil, 0)
+	u, err := m.CreateUser("alice", testPW, RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(admin): %v", err)
 	}
@@ -201,7 +201,7 @@ func TestAdminCreateUserAndPerms(t *testing.T) {
 		t.Error("管理员应隐式拥有全部权限位")
 	}
 
-	bob, err := m.CreateUser("bob", "pw2", "", []string{PermResearchApprove}, 0)
+	bob, err := m.CreateUser("bob", testPW, "", []string{PermResearchApprove}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(bob): %v", err)
 	}
@@ -242,7 +242,7 @@ func TestAdminCreateUserAndPerms(t *testing.T) {
 // TestSetRoleChangePasswordEnabled 角色变更/改密/禁用流转。
 func TestSetRoleChangePasswordEnabled(t *testing.T) {
 	m := newTestMgr(t)
-	u, _ := m.CreateUser("carol", "pw", "", nil, 0)
+	u, _ := m.CreateUser("carol", testPW, "", nil, 0)
 
 	// 角色变更
 	if err := m.SetRole(u.ID, RoleAdmin); err != nil {
@@ -256,13 +256,13 @@ func TestSetRoleChangePasswordEnabled(t *testing.T) {
 	}
 
 	// 改密：旧密码登录失败，新密码成功，且旧 token 失效
-	if err := m.ChangePassword(u.ID, "newpw"); err != nil {
+	if err := m.ChangePassword(u.ID, testPW2); err != nil {
 		t.Fatalf("ChangePassword: %v", err)
 	}
-	if _, err := m.Login("carol", "pw"); err == nil {
+	if _, err := m.Login("carol", testPW); err == nil {
 		t.Error("改密后旧密码不应能登录")
 	}
-	nu, err := m.Login("carol", "newpw")
+	nu, err := m.Login("carol", testPW2)
 	if err != nil {
 		t.Fatalf("改密后新密码应能登录: %v", err)
 	}
@@ -275,26 +275,26 @@ func TestSetRoleChangePasswordEnabled(t *testing.T) {
 
 	// 禁用：登录/令牌失效，管理员不可禁用
 	// §MT：先补一名平台 admin（t_default），否则"最后一名平台 admin 禁止降级"护栏会拦截本步
-	if _, err := m.CreateUser("root1", "pw", RoleAdmin, nil, 0); err != nil {
+	if _, err := m.CreateUser("root1", testPW, RoleAdmin, nil, 0); err != nil {
 		t.Fatalf("create second platform admin: %v", err)
 	}
 	if err := m.SetRole(u.ID, RoleUser); err != nil {
 		t.Fatalf("SetRole(user): %v", err)
 	}
-	nu, err = m.Login("carol", "newpw")
+	nu, err = m.Login("carol", testPW2)
 	if err != nil {
 		t.Fatalf("角色改回 user 后新密码应能登录: %v", err)
 	}
 	if err := m.SetEnabled(u.ID, false); err != nil {
 		t.Fatalf("SetEnabled(false): %v", err)
 	}
-	if _, err := m.Login("carol", "newpw"); err == nil {
+	if _, err := m.Login("carol", testPW2); err == nil {
 		t.Error("禁用账号不应能登录")
 	}
 	if m.ValidateToken(nu.Token) != nil {
 		t.Error("禁用账号令牌应失效")
 	}
-	admin, _ := m.CreateUser("root2", "pw", RoleAdmin, nil, 0)
+	admin, _ := m.CreateUser("root2", testPW, RoleAdmin, nil, 0)
 	if err := m.SetEnabled(admin.ID, false); err == nil {
 		t.Error("不应允许禁用管理员账号")
 	}
@@ -329,7 +329,7 @@ func TestInitMigrationPromotesAdmin(t *testing.T) {
 // 重新设置天数可续期，设 0 恢复永久。
 func TestUserExpiry(t *testing.T) {
 	m := newTestMgr(t)
-	u, err := m.CreateUser("alice_exp", "pw1", RoleUser, nil, 30)
+	u, err := m.CreateUser("alice_exp", testPW, RoleUser, nil, 30)
 	if err != nil {
 		t.Fatalf("CreateUser with 30d expiry: %v", err)
 	}
@@ -337,7 +337,7 @@ func TestUserExpiry(t *testing.T) {
 		t.Fatal("有限有效期账号 ExpiresAt 应 >0")
 	}
 	// 未到期：登录与令牌校验均应通过
-	lu, err := m.Login("alice_exp", "pw1")
+	lu, err := m.Login("alice_exp", testPW)
 	if err != nil || lu == nil {
 		t.Fatalf("未到期应可登录: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestUserExpiry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("expire: %v", err)
 	}
-	if _, err := m.Login("alice_exp", "pw1"); err == nil {
+	if _, err := m.Login("alice_exp", testPW); err == nil {
 		t.Fatal("过期账号不应允许登录")
 	}
 	if v := m.ValidateToken(lu.Token); v != nil {
@@ -375,7 +375,7 @@ func TestUserExpiry(t *testing.T) {
 	}
 
 	// 管理员不可设有限有效期
-	adm, err := m.CreateUser("root_exp", "pw", RoleAdmin, nil, 0)
+	adm, err := m.CreateUser("root_exp", testPW, RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser admin: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestDisabledAccountStaysDisabled(t *testing.T) {
 	if err := m.Init(); err != nil {
 		t.Fatal(err)
 	}
-	u, err := m.CreateUser("bob", "pw", RoleUser, nil, 0)
+	u, err := m.CreateUser("bob", testPW, RoleUser, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestDisabledAccountStaysDisabled(t *testing.T) {
 		}
 	}
 	// 禁用用户登录同样拒绝
-	if _, err := m2.Login("bob", "pw"); err == nil {
+	if _, err := m2.Login("bob", testPW); err == nil {
 		t.Fatal("禁用账号登录应失败")
 	}
 }
@@ -424,7 +424,7 @@ func TestTokenExpiryAndSlidingRenewal(t *testing.T) {
 	m := NewManager(dir)
 	_ = m.Init()
 	ccode, _ := m.CreateInvite()
-	u, err := m.Register("carol", "pw", ccode)
+	u, err := m.Register("carol", testPW, ccode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestTokenExpiryAndSlidingRenewal(t *testing.T) {
 	m.mu.Lock()
 	u.TokenExp = time.Now().Add(time.Hour).Unix()
 	m.mu.Unlock()
-	lu, err := m.Login("carol", "pw")
+	lu, err := m.Login("carol", testPW)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,14 +458,14 @@ func TestTokenExpiryAndSlidingRenewal(t *testing.T) {
 func TestMultiSession(t *testing.T) {
 	m := newTestMgr(t)
 	code, _ := m.CreateInvite()
-	if _, err := m.Register("multi", "pw", code); err != nil {
+	if _, err := m.Register("multi", testPW, code); err != nil {
 		t.Fatal(err)
 	}
 	uid := ""
 	// 模拟 3 个设备依次登录，全部令牌应同时有效（互不顶踢）
 	toks := make([]string, 0, 3)
 	for i := 0; i < 3; i++ {
-		lu, err := m.Login("multi", "pw")
+		lu, err := m.Login("multi", testPW)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -481,7 +481,7 @@ func TestMultiSession(t *testing.T) {
 	}
 	// 连续登录至超出上限：最早的令牌被 FIFO 淘汰，最新的有效
 	for i := 0; i < maxSessions; i++ {
-		lu, err := m.Login("multi", "pw")
+		lu, err := m.Login("multi", testPW)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -511,7 +511,7 @@ func TestMultiSession(t *testing.T) {
 			uid = uu.ID
 		}
 	}
-	if err := m.ChangePassword(uid, "newpw"); err != nil {
+	if err := m.ChangePassword(uid, testPW2); err != nil {
 		t.Fatal(err)
 	}
 	for i, tk := range toks {
@@ -519,7 +519,7 @@ func TestMultiSession(t *testing.T) {
 			t.Errorf("改密后设备 %d 令牌应失效", i+1)
 		}
 	}
-	if _, err := m.Login("multi", "newpw"); err != nil {
+	if _, err := m.Login("multi", testPW2); err != nil {
 		t.Errorf("新密码应可登录: %v", err)
 	}
 }
@@ -528,11 +528,11 @@ func TestMultiSession(t *testing.T) {
 // 五个敏感位只认 Perms；research_approve 继续保留 admin 隐式兼容。
 func TestHasExplicitPerm(t *testing.T) {
 	m := newTestMgr(t)
-	owner, err := m.CreateUser("owner", "pw", RoleAdmin, nil, 0)
+	owner, err := m.CreateUser("owner", testPW, RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(owner): %v", err)
 	}
-	second, err := m.CreateUser("second", "pw", RoleAdmin, []string{PermResearchApprove}, 0)
+	second, err := m.CreateUser("second", testPW, RoleAdmin, []string{PermResearchApprove}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(second): %v", err)
 	}
@@ -555,7 +555,7 @@ func TestHasExplicitPerm(t *testing.T) {
 // TestSetPermsWhitelist SetPerms 只接受登记过的权限位，未知字符串必须报错。
 func TestSetPermsWhitelist(t *testing.T) {
 	m := newTestMgr(t)
-	u, err := m.CreateUser("member", "pw", RoleUser, nil, 0)
+	u, err := m.CreateUser("member", testPW, RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
@@ -576,7 +576,7 @@ func TestSetupInitialAdminGetsPerms(t *testing.T) {
 	if err := m.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	u, err := m.SetupInitialAdmin("admin", "pw")
+	u, err := m.SetupInitialAdmin("admin", testPW)
 	if err != nil {
 		t.Fatalf("SetupInitialAdmin: %v", err)
 	}
@@ -585,7 +585,7 @@ func TestSetupInitialAdminGetsPerms(t *testing.T) {
 			t.Errorf("/setup 首个 admin 应有显式权限位 %s", p)
 		}
 	}
-	second, err := m.CreateUser("second", "pw", RoleAdmin, []string{PermResearchApprove}, 0)
+	second, err := m.CreateUser("second", testPW, RoleAdmin, []string{PermResearchApprove}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(second): %v", err)
 	}
@@ -597,7 +597,7 @@ func TestSetupInitialAdminGetsPerms(t *testing.T) {
 // TestCreateFirstAdminGetsPerms 管理端建号路径的首个 admin 同样要授予五个敏感位。
 func TestCreateFirstAdminGetsPerms(t *testing.T) {
 	m := newTestMgr(t)
-	first, err := m.CreateUser("first", "pw", RoleAdmin, nil, 0)
+	first, err := m.CreateUser("first", testPW, RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(first): %v", err)
 	}
@@ -606,7 +606,7 @@ func TestCreateFirstAdminGetsPerms(t *testing.T) {
 			t.Errorf("首个 admin 应有显式权限位 %s", p)
 		}
 	}
-	second, err := m.CreateUser("second", "pw", RoleAdmin, []string{PermResearchApprove}, 0)
+	second, err := m.CreateUser("second", testPW, RoleAdmin, []string{PermResearchApprove}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(second): %v", err)
 	}
@@ -623,11 +623,11 @@ func TestAdminPermsMigration(t *testing.T) {
 	if err := m.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	owner, err := m.CreateUser("admin", "pw", RoleAdmin, nil, 0)
+	owner, err := m.CreateUser("admin", testPW, RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(owner): %v", err)
 	}
-	second, err := m.CreateUser("test01", "pw", RoleAdmin, []string{PermResearchApprove}, 0)
+	second, err := m.CreateUser("test01", testPW, RoleAdmin, []string{PermResearchApprove}, 0)
 	if err != nil {
 		t.Fatalf("CreateUser(second): %v", err)
 	}

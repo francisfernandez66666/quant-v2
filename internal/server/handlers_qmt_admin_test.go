@@ -176,7 +176,7 @@ func TestQMTPendingReviewNotWired(t *testing.T) {
 // English: non-admin gets 403 on both endpoints.
 func TestQMTPendingReviewAdminOnly(t *testing.T) {
 	s, _, _ := newQMTAdminTestServer(t)
-	member, err := s.auth.CreateUser("member-qmt", "pw", auth.RoleUser, nil, 0)
+	member, err := s.auth.CreateUser("member-qmt", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}

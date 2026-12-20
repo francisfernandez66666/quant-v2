@@ -1,0 +1,106 @@
+# §EVAL01-20261220 / §B04-20261220 minimum Prometheus alert rules.
+# Every rule carries severity + runbook (docs/OBSERVABILITY_GZ_20261220.md anchors).
+# Market-closed / holiday stale readings are expected: silence QuantDataStale /
+# QuantDataSourceDegraded by trading calendar or maintenance window when needed.
+groups:
+  - name: quant-core
+    rules:
+      - alert: QuantDown
+        expr: up{job="quant"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#quantdown
+        annotations:
+          summary: "quant API scrape is down"
+          description: "Prometheus cannot scrape /api/metrics/prometheus for 2m; check systemctl status quant/caddy."
+
+      - alert: QuantReadyzFail
+        expr: probe_success{job="blackbox"} == 0 or probe_http_status_code{job="blackbox"} != 200
+        for: 3m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#readyz
+        annotations:
+          summary: "quant /readyz probe failed"
+          description: "External /readyz probe is not 200; market-closed 503 is a designed state and can be silenced outside trading hours."
+
+      - alert: QuantHigh5xx
+        expr: sum(rate(quant_http_5xx_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#high5xx
+        annotations:
+          summary: "quant HTTP 5xx rate elevated"
+          description: "More than 0.05 5xx/sec over 5m; inspect quant/caddy journals and trace ids."
+
+      - alert: QuantDiskHeadroomLow
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}) < 0.10 or node_filesystem_avail_bytes{mountpoint="/"} < 5 * 1024 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: critical
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#disk
+        annotations:
+          summary: "disk free below 10% or 5GB"
+          description: "Run quant disk GC / archive journals and verify backups."
+
+      - alert: QuantBackupTimerFailed
+        expr: time() - quant_backup_last_success_timestamp_seconds > 26 * 3600
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#backup
+        annotations:
+          summary: "daily backup has not succeeded for 26h"
+          description: "Check systemctl status quant-backup.timer/quant-backup.service; populate the textfile metric with backup_textfile_collector.sh."
+
+      - alert: QuantDataStale
+        expr: quant_gauge_quote_staleness_sec > 600
+        for: 3m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#data-stale
+        annotations:
+          summary: "quote staleness over 10m during active session"
+          description: "Check /api/data_source_health and /api/status; market-closed/holiday readings are expected and silenced by calendar."
+
+      - alert: QuantDataSourceDegraded
+        expr: quant_gauge_feed_broker_state >= 2 or quant_gauge_sizing_blind_state >= 2 or quant_gauge_flow_downgrade_state >= 2
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#data-stale
+        annotations:
+          summary: "quote feed/index/flow degraded state"
+          description: "Check feed_broker_state, sizing_blind_state (index blind) and flow_downgrade_state; inspect /api/data_source_health."
+
+      - alert: QuantLogin429Spike
+        expr: sum(rate(quant_http_429_total[5m])) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#429
+        annotations:
+          summary: "HTTP 429 rate elevated (login/IP pacing)"
+          description: "Check login failures and rate-limit opslog; single-instance limiter resets on restart."
+
+      - alert: QuantSSEDrop
+        expr: delta(quant_gauge_sse_dropped_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#sse
+        annotations:
+          summary: "SSE broadcast dropped events"
+          description: "Check slow SSE clients / sse backlog metrics."
+
+      - alert: QuantResearchMemoryHigh
+        expr: systemd_unit_memory_bytes{name="quant-research.service"} > 3400 * 1024 * 1024 or node_memory_MemAvailable_bytes < 400 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#research-mem
+        annotations:
+          summary: "quant-research memory near 3584M limit or host low on memory"
+          description: "Research is near MemoryMax; defer heavy jobs to off-hours and inspect running tasks."

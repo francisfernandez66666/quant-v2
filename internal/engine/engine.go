@@ -9176,7 +9176,7 @@ func (e *Engine) signalQualityTable() *research.SignalQualityTable {
 
 // parseEventTime 解析新闻 Datetime；失败时返回零时间（仅日志展示用）。
 func parseEventTime(dt string) time.Time {
-	t, err := time.ParseInLocation("2006-01-02 15:04:05", dt, time.Local)
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", dt, cntime.Loc)
 	if err != nil {
 		return time.Time{}
 	}

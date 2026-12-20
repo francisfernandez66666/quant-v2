@@ -68,7 +68,7 @@ func TestQMTBrokerSwitchInvalidBody(t *testing.T) {
 // English: non-admin accounts get 403 on both GET and POST /api/qmt/broker (adminMiddleware).
 func TestQMTBrokerAdminOnly(t *testing.T) {
 	s, _ := newAdminTestServer(t)
-	normal, err := s.auth.CreateUser("member", "pw", auth.RoleUser, nil, 0)
+	normal, err := s.auth.CreateUser("member", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}

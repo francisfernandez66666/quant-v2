@@ -17,7 +17,7 @@ import (
 func newPaperReportsTestServer(t *testing.T) (*Server, *auth.User, *auth.User, *store.DB) {
 	t.Helper()
 	s, admin := newAdminTestServer(t)
-	user, err := s.auth.CreateUser("member", "pw", auth.RoleUser, nil, 0)
+	user, err := s.auth.CreateUser("member", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}

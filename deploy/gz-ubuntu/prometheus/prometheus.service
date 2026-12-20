@@ -1,0 +1,25 @@
+# §EVAL01-20261220 Guangzhou lightweight Prometheus unit (2C/4G same-host monitoring).
+[Unit]
+Description=Prometheus (quant-trading-v2 Guangzhou lightweight)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=prometheus
+Group=prometheus
+ExecStart=/usr/bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/prometheus --web.listen-address=127.0.0.1:9090
+Restart=always
+RestartSec=5
+MemoryMax=512M
+CPUQuota=50%
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/prometheus
+ReadOnlyPaths=/etc/prometheus /etc/quant
+
+[Install]
+WantedBy=multi-user.target

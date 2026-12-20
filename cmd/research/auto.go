@@ -1408,12 +1408,12 @@ func comboKey(a []string) string {
 func candidateAgeDays(createdAt string) float64 {
 	now := time.Now()
 	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
-		if t, err := time.ParseInLocation(layout, createdAt, time.Local); err == nil {
+		if t, err := time.ParseInLocation(layout, createdAt, cntime.Loc); err == nil {
 			return now.Sub(t).Hours() / 24
 		}
 	}
 	if len(createdAt) == 8 {
-		if t, err := time.ParseInLocation("20060102", createdAt, time.Local); err == nil {
+		if t, err := time.ParseInLocation("20060102", createdAt, cntime.Loc); err == nil {
 			return now.Sub(t).Hours() / 24
 		}
 	}

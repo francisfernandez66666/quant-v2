@@ -16,7 +16,7 @@ import (
 // memberOf 在既有服务上补建一个普通成员账号。
 func memberOf(t *testing.T, s *Server) *auth.User {
 	t.Helper()
-	m, err := s.auth.CreateUser("h3member", "pw", auth.RoleUser, nil, 0)
+	m, err := s.auth.CreateUser("h3member", testServerPW, auth.RoleUser, nil, 0)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}

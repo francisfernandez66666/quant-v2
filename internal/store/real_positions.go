@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/opslog"
 )
 
@@ -1642,7 +1643,7 @@ func (d *DB) CountStuckCancelBuys(userID, day string) (int, time.Duration, error
 		return n, 0, nil
 	}
 	for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339} {
-		if t, perr := time.ParseInLocation(layout, oldest, time.Local); perr == nil {
+		if t, perr := time.ParseInLocation(layout, oldest, cntime.Loc); perr == nil {
 			if age := time.Since(t); age > 0 {
 				return n, age, nil
 			}

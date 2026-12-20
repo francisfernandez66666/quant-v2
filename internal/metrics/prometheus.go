@@ -78,7 +78,13 @@ func PrometheusExposition() string {
 		"quant_llm_degrades_total " + strconv.FormatInt(llmDegrades.Load(), 10) + "\n" +
 		"# HELP quant_panics_recovered_total 顶层 panic 恢复次数\n" +
 		"# TYPE quant_panics_recovered_total counter\n" +
-		"quant_panics_recovered_total " + strconv.FormatInt(httpPanics.Load(), 10) + "\n"
+		"quant_panics_recovered_total " + strconv.FormatInt(httpPanics.Load(), 10) + "\n" +
+		"# HELP quant_http_5xx_total HTTP 5xx 响应笔数（§EVAL01 QuantHigh5xx）\n" +
+		"# TYPE quant_http_5xx_total counter\n" +
+		"quant_http_5xx_total " + strconv.FormatInt(http5xx.Load(), 10) + "\n" +
+		"# HELP quant_http_429_total HTTP 429 响应笔数（§EVAL01 QuantLogin429Spike）\n" +
+		"# TYPE quant_http_429_total counter\n" +
+		"quant_http_429_total " + strconv.FormatInt(http429.Load(), 10) + "\n"
 	// 量规（gauge）按名排序，输出确定
 	names := make([]string, 0, len(gauges))
 	for k := range gauges {

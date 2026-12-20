@@ -20,7 +20,7 @@ func newCarrierDirtyTestServer(t *testing.T) (*Server, *auth.User, *auth.Manager
 	if err := mgr.Init(); err != nil {
 		t.Fatalf("auth init: %v", err)
 	}
-	admin, err := mgr.CreateUser("admin", "adminpw", auth.RoleAdmin, nil, 0)
+	admin, err := mgr.CreateUser("admin", testServerPW, auth.RoleAdmin, nil, 0)
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
@@ -56,7 +56,7 @@ func seedBoxKey(t *testing.T, dir, uid string) {
 // 收窄（白名单真子集）写 direction=narrow，其它方向 widen；不触碰其它账号文件。
 func TestCarrierDirtyOnlyTargetAndIdempotency(t *testing.T) {
 	s, admin, m, dir := newCarrierDirtyTestServer(t)
-	target, _ := m.CreateUser("u_target", "pw", "", nil, 0)
+	target, _ := m.CreateUser("u_target", testServerPW, "", nil, 0)
 	seedQMT(t, s.cfg, admin.ID, []string{"dragon", "n_shape"}, true)
 	seedQMT(t, s.cfg, target.ID, []string{"dragon", "n_shape"}, true)
 	seedBoxKey(t, dir, admin.ID)
@@ -152,7 +152,7 @@ func TestCarrierDirtyOnlyTargetAndIdempotency(t *testing.T) {
 func TestCarrierDirtyIneligiblePrechecks(t *testing.T) {
 	s, admin, m, dir := newCarrierDirtyTestServer(t)
 	seedQMT(t, s.cfg, admin.ID, []string{"dragon"}, true)
-	noKey, _ := m.CreateUser("u_nokey", "pw", "", nil, 0)
+	noKey, _ := m.CreateUser("u_nokey", testServerPW, "", nil, 0)
 	seedQMT(t, s.cfg, noKey.ID, []string{"dragon"}, true)
 	out := s.carrierDirtyForAccount(noKey.ID, "test")
 	if q, _ := out["queued"].(bool); q {
@@ -161,7 +161,7 @@ func TestCarrierDirtyIneligiblePrechecks(t *testing.T) {
 	if why, _ := out["reason"].(string); why != "no_box_key" {
 		t.Fatalf("无 box_key reason 应为 no_box_key, got %q", why)
 	}
-	offUser, _ := m.CreateUser("u_off", "pw", "", nil, 0)
+	offUser, _ := m.CreateUser("u_off", testServerPW, "", nil, 0)
 	seedQMT(t, s.cfg, offUser.ID, []string{"dragon"}, false)
 	seedBoxKey(t, dir, offUser.ID)
 	out = s.carrierDirtyForAccount(offUser.ID, "test")
@@ -196,7 +196,7 @@ func TestAccountLevelDefaultsAlignAdmin(t *testing.T) {
 	if _, err := s.cfg.MergeSizingConfigFor(admin.ID, patch); err != nil {
 		t.Fatalf("admin sizing: %v", err)
 	}
-	sub, _ := m.CreateUser("u_sub", "pw", "", nil, 0)
+	sub, _ := m.CreateUser("u_sub", testServerPW, "", nil, 0)
 	// 缺省：qmt/paper/sizing 都与 admin 生效值一致
 	if got := strings.Join(s.cfg.GetQMTConfigFor(sub.ID).Strategies, ","); got != "dragon,n_shape" {
 		t.Fatalf("缺省子账号 qmt 白名单未对齐 admin: %q", got)

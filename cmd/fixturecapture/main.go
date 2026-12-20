@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/e2e"
 )
@@ -416,7 +417,7 @@ func sinaQuoteCSV(si *data.StockInfo) string {
 func authoredNews() map[string][]data.NewsItem {
 	now := time.Now()
 	ts := func(h, m int) string {
-		t := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, time.Local)
+		t := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, cntime.Loc)
 		return t.Format("2006-01-02 15:04:05")
 	}
 	ths := []data.NewsItem{

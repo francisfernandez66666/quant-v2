@@ -291,7 +291,7 @@ test.describe('交易相关分支', () => {
   // 全自动切换的二次确认防误触：弹确认框后点取消，服务端仍保持 manual 模式
   test('Quant：全自动切换弹二次确认，取消不生效', async ({ page }) => {
     await page.goto('/#/quant')
-    await page.getByText('全自动', { exact: true }).first().click()
+    await page.getByText('全自动', { exact: true }).filter({ visible: true }).first().click()
     const dialog = page.locator('.t-dialog')
     await expect(dialog).toContainText('确认切换为「全自动」')
     await page.screenshot({ path: `${SHOT}/branch-quant-auto-confirm.png` })
@@ -448,7 +448,7 @@ test.describe('交易相关分支', () => {
       }).toPass({ timeout: 8000 })
       recordApiWarnings('msgcenter-delete-cancel', ['分支=有消息', '卡片数=' + cards, '取消后卡片数=' + (await cardCount())])
     } else {
-      await expect(page.getByText('暂无消息').first(), '零消息须显式空态（不是静默无控件）').toBeVisible({ timeout: 8000 })
+      await expect(page.getByText('暂无消息').filter({ visible: true }).first(), '零消息须显式空态（不是静默无控件）').toBeVisible({ timeout: 8000 })
       recordApiWarnings('msgcenter-delete-cancel', ['分支=零消息(走空态断言，删除腿未走)', '空态文案=暂无消息'])
       test.info().annotations.push({ type: 'msgcenter-empty', description: '本栈消息池为空，删除/取消分支未走；空态分支已断言' })
     }
@@ -569,7 +569,7 @@ test.describe('权限与登录分支', () => {
     await expect(page.getByRole('button', { name: '立即复盘' })).toBeVisible()
     // §PERM-GATE 20260918：持仓页实盘 Tab 对成员显示无权限面板（此前 403 被静默吞成空表）
     await page.goto('/#/positions'); await page.waitForTimeout(1500)
-    await page.getByText('实盘持仓', { exact: true }).first().click(); await page.waitForTimeout(500)
+    await page.getByText('实盘持仓', { exact: true }).filter({ visible: true }).first().click(); await page.waitForTimeout(500)
     await expect(page.locator('.app-main'), '成员实盘 Tab 显示无权限/未启用').toContainText(/实盘未启用|无权限访问实盘持仓/, { timeout: 8000 })
     // 纸面持仓写入口对成员隐藏（读/明细保留）
     // §HIDE-PAPER-TAB（2026-11-16 owner 需求）：纸面持仓 tab 已整体摘除，页面默认落在实盘。
@@ -852,7 +852,7 @@ test.describe('修复回归 · 安全与目标', () => {
     expect(Array.isArray(d.rows), 'rows 数组').toBeTruthy()
     expect(d.min_events, 'min_events=20 样本纪律').toBe(20)
     // 卡片折叠区交互：点击展开 → 出现矩阵区（空态或表格都算渲染成功）
-    const link = page.getByText('看情绪×战法矩阵', { exact: false }).first()
+    const link = page.getByText('看情绪×战法矩阵', { exact: false }).filter({ visible: true }).first()
     await expect(link, '矩阵折叠入口可见').toBeVisible({ timeout: 10000 })
     await link.click()
     await expect(async () => {
@@ -880,7 +880,7 @@ test.describe('修复回归 · 安全与目标', () => {
     await page.getByRole('button', { name: '60日' }).click()
     await expect(card, '切区间后页面仍存活').toBeVisible({ timeout: 8000 })
     // 侧边导航入口存在
-    await expect(page.locator('.app-aside, .t-menu').getByText('情绪回看').first(), '导航项存在').toBeVisible()
+    await expect(page.locator('.app-aside, .t-menu').getByText('情绪回看').filter({ visible: true }).first(), '导航项存在').toBeVisible()
     await page.screenshot({ path: `${SHOT}/emotion-review-page.png`, fullPage: true })
   })
 
@@ -1088,7 +1088,7 @@ test.describe('修复回归 · 20260917 缺陷批', () => {
     const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
     const base = await (await page.request.get('/api/paper/strategies', { headers: hdr })).json()
     await page.getByRole('button', { name: /⚙ 设置/ }).click()
-    await page.getByText('战法开关').first().click()
+    await page.getByText('战法开关').filter({ visible: true }).first().click()
     const allow = page.locator('.t-dialog').getByText('允许')
     const count = await allow.count()
     expect(count, '战法开关列表存在').toBeGreaterThan(0)
@@ -1144,7 +1144,7 @@ test.describe('修复回归 · GAP_VERIFY_20260917 D 批', () => {
       await expect(dlg, 'D-3 取消后弹窗关闭').toBeHidden({ timeout: 8000 })
     } else {
       // 无快照环境（极新部署未触发过配置写）：两列表占位文案即证接线在
-      await expect(card.getByText('暂无快照').first(), 'D-3 空态占位').toBeVisible()
+      await expect(card.getByText('暂无快照').filter({ visible: true }).first(), 'D-3 空态占位').toBeVisible()
     }
     await page.screenshot({ path: `${SHOT}/branch-settings-hist.png`, fullPage: true })
   })
@@ -1192,7 +1192,7 @@ test.describe('修复回归 · WL-FIX 20260917 自选股', () => {
     try {
       await page.goto('/#/watchlist')
       // §WL-FIX 回归点：整表合并不再被 ReferenceError 炸掉（修复前必渲染「暂无自选股」）
-      await expect(page.getByText(code).first(), '后端自选列表应在表格中可见').toBeVisible({ timeout: 15000 })
+      await expect(page.getByText(code).filter({ visible: true }).first(), '后端自选列表应在表格中可见').toBeVisible({ timeout: 15000 })
       const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
       expect(fatal, '无未捕获JS异常: ' + fatal.join('|')).toHaveLength(0)
       await page.screenshot({ path: `${SHOT}/branch-wl-fix.png`, fullPage: true })
@@ -1214,7 +1214,7 @@ test.describe('修复回归 · WL-FIX 20260917 自选股', () => {
     expect(addRes.status(), `新增自选应 200，实得 ${addRes.status()} body=${await addRes.text()}`).toBe(200)
     try {
       await page.goto('/#/watchlist')
-      await expect(page.getByText(code).first(), '添加后可见').toBeVisible({ timeout: 15000 })
+      await expect(page.getByText(code).filter({ visible: true }).first(), '添加后可见').toBeVisible({ timeout: 15000 })
       // 点击该行的删除（操作列 ✕）
       const row = page.locator('tr', { hasText: code }).first()
       await row.getByRole('button').last().click()
@@ -1320,7 +1320,8 @@ test.describe('修复回归 · §ENH-4 事件因子展示', () => {
 
   test('EF-2 研究页回测 tab：事件因子卡渲染 + 未生成指引', async ({ page }) => {
     await page.goto('/#/research')
-    await page.getByText('回测').first().click()
+    // §T11-20261220：精确命中 TDesign tab，避免子串命中「回测队列…」只读提示。
+    await page.getByRole('tab', { name: '回测', exact: true }).click()
     const card = page.locator('.t-card', { hasText: '事件因子检验' })
     await expect(card, '回测 tab 必须含事件因子卡').toBeVisible({ timeout: 10000 })
     // 报告未生成 → 指引文案（诚实空态，禁止假表格/假数字）
@@ -2383,9 +2384,9 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     const errs = watch(page)
     await page.goto('/#/paper')
     await expect(page.locator('.app-main .page').first()).toBeVisible({ timeout: 15000 })
-    const card = page.getByText('日内回转（做 T）', { exact: false }).first()
+    const card = page.getByText('日内回转（做 T）', { exact: false }).filter({ visible: true }).first()
     await expect(card, '做 T 卡必须出现在模拟盘页').toBeVisible({ timeout: 15000 })
-    await expect(page.getByText('收益独立口径', { exact: false }).first(), '必须写明"不计入整仓收益"').toBeVisible()
+    await expect(page.getByText('收益独立口径', { exact: false }).filter({ visible: true }).first(), '必须写明"不计入整仓收益"').toBeVisible()
     await page.waitForTimeout(1500)
     await page.screenshot({ path: `${SHOT}/dyn-t-card.png`, fullPage: false })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
@@ -2398,11 +2399,11 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     await expect(page.locator('.app-main .page').first()).toBeVisible({ timeout: 15000 })
     // 默认页：决策卡不在场（宽表已迁走，信号列表回到首屏）。
     await expect(page.getByText('今日动态仓位（信号仓）', { exact: false })).toHaveCount(0)
-    await page.getByText('动态仓位', { exact: true }).first().click()
-    await expect(page.getByText('今日动态仓位（信号仓）', { exact: false }).first(),
+    await page.getByText('动态仓位', { exact: true }).filter({ visible: true }).first().click()
+    await expect(page.getByText('今日动态仓位（信号仓）', { exact: false }).filter({ visible: true }).first(),
       '切到「动态仓位」子页后决策卡必须可见').toBeVisible({ timeout: 15000 })
     // 表头是 DYN-D1 的落点判据：卡片真的渲染了决策表，而不是只有标题。
-    await expect(page.getByText('定权 MS / SS / 单笔', { exact: false }).first()).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText('定权 MS / SS / 单笔', { exact: false }).filter({ visible: true }).first()).toBeVisible({ timeout: 10000 })
     await page.waitForTimeout(1200)
     await page.screenshot({ path: `${SHOT}/dyn-decisions-tab.png`, fullPage: false })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
@@ -2413,7 +2414,7 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     const errs = watch(page)
     await page.goto('/#/settings')
     await expect(page.locator('.app-main .page').first()).toBeVisible({ timeout: 15000 })
-    const sheet = page.getByText('发版签字单', { exact: false }).first()
+    const sheet = page.getByText('发版签字单', { exact: false }).filter({ visible: true }).first()
     await expect(sheet, '签字单卡必须挂在设置页（admin）').toBeVisible({ timeout: 15000 })
     // 两个应用按钮在没有 token 时必须禁用——一次误触就改资金参数是不可接受的。
     // §UAT-FIXTURE（2026-11-01）：TDesign 的 disabled Button 渲染成
@@ -2430,9 +2431,9 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     expect(await page.locator('.t-message').count(), '禁用按钮点击不得触发任何提示（onClick 已被摘掉）').toBe(msgBefore)
     // T 段阈值表单：展开精细参数后必须能看到"做 T 总开关"与至少三个阈值键（区间与后端 tClamp 同值）。
     await page.getByRole('button', { name: /展开精细参数/ }).click()
-    await expect(page.getByText('做 T 总开关').first()).toBeVisible({ timeout: 10000 })
-    await expect(page.getByText('当日反 T 卖腿市值帽', { exact: false }).first()).toBeVisible()
-    await expect(page.getByText('买回熔断阈值', { exact: false }).first()).toBeVisible()
+    await expect(page.getByText('做 T 总开关').filter({ visible: true }).first()).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText('当日反 T 卖腿市值帽', { exact: false }).filter({ visible: true }).first()).toBeVisible()
+    await expect(page.getByText('买回熔断阈值', { exact: false }).filter({ visible: true }).first()).toBeVisible()
     await page.waitForTimeout(1200)
     await page.screenshot({ path: `${SHOT}/dyn-v4-panel.png`, fullPage: false })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))

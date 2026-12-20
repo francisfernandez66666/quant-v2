@@ -15,6 +15,7 @@ package data
 
 import (
 	"log"
+	"quant-trading-v2/internal/cntime"
 	"sync"
 	"time"
 )
@@ -59,7 +60,7 @@ func CalibratedEvents() []MacroEvent {
 func externalToMacro(ext []ExternalEvent, source string) []MacroEvent {
 	out := make([]MacroEvent, 0, len(ext))
 	for _, e := range ext {
-		d, err := time.ParseInLocation("2006-01-02", e.Date, time.Local)
+		d, err := time.ParseInLocation("2006-01-02", e.Date, cntime.Loc)
 		// 日期解析失败跳过该事件（宁缺毋滥，不用错误日期污染日历）。
 		if err != nil {
 			log.Printf("[macro_calibrate] 跳过非法日期事件 %q date=%q: %v", e.Title, e.Date, err)

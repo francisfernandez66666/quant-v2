@@ -23,6 +23,9 @@ var (
 	// §REPORT-STAMP（2026-12-16）：缺日期且拼出未来时刻（> now+10min）被拒收的回报行数。
 	// 旧盒子仍发 HH:MM:SS 时这是唯一的实时信号；恒涨说明盒子 updater 没把新版推上去。
 	reportStaleRows atomic.Int64
+	// §EVAL01-20261220 HTTP 5xx/429 响应计数（供 Prometheus QuantHigh5xx/QuantLogin429Spike 告警）。
+	http5xx atomic.Int64
+	http429 atomic.Int64
 )
 
 // countersVar expvar 发布用的可序列化快照。
@@ -103,3 +106,9 @@ func FillsSideUnverified() { fillsUnverified.Add(1); publish() }
 // 可被实时看见。
 // English: counts report rows rejected as future-stamped when the raw time lacked a date.
 func ReportStaleRowsSkipped() { reportStaleRows.Add(1); publish() }
+
+// HTTP5xx HTTP 5xx 响应 +1（§EVAL01-20261220 外置告警 QuantHigh5xx 的指标源）。
+func HTTP5xx() { http5xx.Add(1) }
+
+// HTTP429 HTTP 429 响应 +1（§EVAL01-20261220 QuantLogin429Spike 的指标源）。
+func HTTP429() { http429.Add(1) }
