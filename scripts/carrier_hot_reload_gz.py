@@ -1294,11 +1294,12 @@ CARRIER_HASH_SECTIONS = (
     "enhance", "signal_ctl", "emotion_cycle", "concept", "main_sector", "theme",
 )
 CARRIER_FORM_KIND_IDS = ("dragon", "double_bump", "dragon_return", "n_shape")
-CARRIER_PRODUCTION_DISABLED = ("double_bump", "dragon_return")
+# 2026-12-21 owner 裁决重开 double_bump（仅 dragon_return 维持生产关闭）。
+CARRIER_PRODUCTION_DISABLED = ("dragon_return",)
 # 必须与 qmt_gateway/local_executor_params.json::params.rule_arm 及 Go carrierBaseRuleArm 一致。
 CARRIER_BASE_RULE_ARM = {
     "break_down": "live",
-    "double_bump": "off",
+    "double_bump": "live",
     "dragon": "live",
     "dragon_return": "off",
     "factor_composite": "live",

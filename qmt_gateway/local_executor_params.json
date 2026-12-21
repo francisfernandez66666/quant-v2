@@ -217,6 +217,7 @@
     },
     "enabled_strategies": [
       "dragon",
+      "double_bump",
       "n_shape",
       "fac_118",
       "fac_117",
@@ -2310,12 +2311,13 @@
     "ld_weakness_max_score": 40,
     "leader_decay_kind": "leader_decay",
     "live_rules": {
-      "captured_at": "2026-12-16T20:45:00+08:00",
-      "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-12-16 after double_bump production off; other sections keep prior export values)",
+      "captured_at": "2026-12-21T14:45:00+08:00",
+      "source": "gz:/var/lib/quant-trading-v2/auth.json+applied_factors.json (whitelist+factors re-pulled 2026-12-21 after double_bump production reopen; other sections keep prior export values)",
       "account_key": "quant_config_json_v1",
       "account_user_id": "u_1785377969825355000",
       "enabled_strategies": [
         "dragon",
+        "double_bump",
         "n_shape",
         "fac_118",
         "fac_117",
@@ -2442,6 +2444,7 @@
         "initial_capital": 100000,
         "strategies": [
           "dragon",
+          "double_bump",
           "n_shape",
           "fac_118",
           "fac_117",
@@ -2914,7 +2917,7 @@
     ],
     "rule_arm": {
       "break_down": "live",
-      "double_bump": "off",
+      "double_bump": "live",
       "dragon": "live",
       "dragon_return": "off",
       "factor_composite": "live",

@@ -46,10 +46,11 @@ KNOWN_UNMAPPED = {}
 # n_shape 在 2026-12-10 从 KNOWN_UNMAPPED 转到这里（规则代码在 rules_nshape.py）。
 FORM_KIND_IDS = ("dragon", "double_bump", "dragon_return", "n_shape")
 
-# 2026-12-16 §1.5 owner 裁决：双凸 / 龙回头生产关闭（云端白名单移除 + 盒子 rule_arm=off）。
-# 白名单里出现这两枚直接 ABORT（重开必须 owner 单独裁决并留痕）；它们仍保留在
-# FORM_KIND_IDS 中（已移植、不是 unmapped），也保留 strategy_kind_to_go 映射（历史归因）。
-PRODUCTION_DISABLED = ("double_bump", "dragon_return")
+# 2026-12-16 §1.5 owner 裁决：双凸 / 龙回头生产关闭（云端白名单移除 + 盒子 rule_arm=off）；
+# 2026-12-21 owner 裁决重开 double_bump（白名单在册 + rule_arm=live），龙回头继续生产关闭。
+# 白名单里出现 PRODUCTION_DISABLED 的 ID 直接 ABORT（重开必须 owner 单独裁决并留痕）；
+# 它们仍保留在 FORM_KIND_IDS 中（已移植、不是 unmapped），也保留 strategy_kind_to_go 映射（历史归因）。
+PRODUCTION_DISABLED = ("dragon_return",)
 
 
 def _read(path):
@@ -103,7 +104,8 @@ def derive(snapshot, params_doc):
             continue
         bad.append("unmapped_form:" + rid)
 
-    # ④b 2026-12-16 §1.5：生产关闭战法禁止出现在实盘白名单（纸面白名单不烘载体、不受此限）。
+    # ④b 2026-12-16 §1.5 / 2026-12-21：生产关闭战法（现仅 dragon_return）禁止出现在实盘白名单
+    # （纸面白名单不烘载体、不受此限）。
     for rid in allow:
         if rid in PRODUCTION_DISABLED:
             bad.append("form_disabled_in_production:" + rid)

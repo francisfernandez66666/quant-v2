@@ -28,13 +28,15 @@ var carrierHashSections = []string{
 }
 
 var carrierFormKindIDs = []string{"dragon", "double_bump", "dragon_return", "n_shape"}
-var carrierProductionDisabled = []string{"double_bump", "dragon_return"}
+
+// 2026-12-21 owner 裁决重开 double_bump（仅 dragon_return 维持生产关闭）。
+var carrierProductionDisabled = []string{"dragon_return"}
 
 // carrierBaseRuleArm 必须与仓库 qmt_gateway/local_executor_params.json 的 params.rule_arm
 // 逐键一致（§356 门禁锁）；派生有效表时只对 FORM_KIND_IDS 做白名单/生产关闭压制。
 var carrierBaseRuleArm = map[string]string{
 	"break_down":       "live",
-	"double_bump":      "off",
+	"double_bump":      "live",
 	"dragon":           "live",
 	"dragon_return":    "off",
 	"factor_composite": "live",

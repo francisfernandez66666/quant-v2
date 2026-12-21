@@ -1,8 +1,9 @@
 # test_n_shape_live_20261218.py — §NSHAPE-LIVE（2026-12-18）行为锁。
 #
 # n_shape 全链路 shadow -> live：4 处代码（JSON / baked PARAMS / 热更基表 /
-# Go carrierBaseRuleArm）一致；pattern_template 仍 shadow、double_bump 与
-# dragon_return 仍 off（不得顺手放宽）；两处 golden hash 同步为新值。
+# Go carrierBaseRuleArm）一致；pattern_template 仍 shadow、dragon_return 仍
+# off（不得顺手放宽；double_bump 2026-12-21 owner 裁决重开 live）；两处
+# golden hash 同步为新值。
 import json
 import os
 import sys
@@ -26,7 +27,7 @@ class NShapeLiveTest(unittest.TestCase):
             arm = json.load(fh)["params"]["rule_arm"]
         self.assertEqual(arm.get("n_shape"), "live")
         self.assertEqual(arm.get("pattern_template"), "shadow")
-        self.assertEqual(arm.get("double_bump"), "off")
+        self.assertEqual(arm.get("double_bump"), "live")
         self.assertEqual(arm.get("dragon_return"), "off")
         self.assertEqual(lex.PARAMS["rule_arm"], arm)
 

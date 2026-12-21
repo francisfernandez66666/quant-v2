@@ -38786,8 +38786,8 @@ PY
 echo "ok - §324 §PATTERN-EMIT-KIND 锁通过（四条规则 / 装配期闸 / 短码覆盖 / 卖腿边界未动，累计判定点 ${CNT324}）"
 echo ""
 
-# ── §325 §DOUBLEBUMP-OFF（2026-12-16 §1.5：双凸/龙回头生产关闭 / off 态行为腿 / 关闸提交）──
-echo "==> 325 §DOUBLEBUMP-OFF（双凸/龙回头生产关闭 / off 态行为腿 / 关闸提交）..."
+# ── §325 §DOUBLEBUMP-OFF（2026-12-21 重开 double_bump；龙回头继续生产关闭 / 行为腿 / 历史关闸提交）──
+echo "==> 325 §DOUBLEBUMP-OFF（双凸重开 live / 龙回头生产关闭 / 行为腿 / 历史关闸提交）..."
 fail325() {
 	echo "--- FAIL: §325 $*"
 	FAIL=1
@@ -38795,35 +38795,38 @@ fail325() {
 }
 CNT325=0
 
-# ① 武装态就是 off（双凸/龙回头），且 rule_arm 只在一处定义。
+# ① 武装态：double_bump=live 且在册，dragon_return=off 且白名单外，且 rule_arm 只在一处定义。
 CNT325=$((CNT325 + 1))
-python3 - <<'PY' || fail325 "双凸/龙回头武装态不是 off 或 rule_arm 有多处定义（§325 ①）"
+python3 - <<'PY' || fail325 "双凸重开/龙回头关闭武装态不对或 rule_arm 有多处定义（§325 ①）"
 import json, pathlib, re
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 arm = p.get("rule_arm") or {}
-assert arm.get("double_bump") == "off", arm.get("double_bump")
+wl = p.get("enabled_strategies") or []
+assert arm.get("double_bump") == "live", arm.get("double_bump")
 assert arm.get("dragon_return") == "off", arm.get("dragon_return")
 assert arm.get("dragon") == "live", arm.get("dragon")
-assert "double_bump" not in (p.get("enabled_strategies") or []), "白名单仍含 double_bump"
-assert "dragon_return" not in (p.get("enabled_strategies") or []), "白名单仍含 dragon_return"
+assert "double_bump" in wl, "白名单不含 double_bump（重开未收口）"
+assert "dragon_return" not in wl, "白名单仍含 dragon_return"
 s = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
 assert len(re.findall(r"'rule_arm':\s*\{", s)) == 1, "rule_arm 在烘入副本里必须只有一处"
-assert "'double_bump': 'off'" in s, "烘入副本没跟着刷新（--refresh-source）"
+assert "'double_bump': 'live'" in s, "烘入副本没跟着刷新（--refresh-source）"
+assert "'double_bump': 'off'" not in s, "烘入副本仍留 double_bump off"
 assert "'dragon_return': 'off'" in s, "烘入副本没跟着刷新（--refresh-source）"
 PY
 
-# ② off 态行为腿：off 不发、不记 live/shadow 命中；白名单外 arm=live 也 switch_off。
+# ② 行为腿：double_bump live 会发单、shadow 静默；dragon_return off 静默；白名单外 arm=live 也 switch_off。
 CNT325=$((CNT325 + 1))
-{ test -f qmt_gateway/tests/test_pattern_arm_modes_20261209.py; } || fail325 "缺双凸 off 态行为腿（§325 ②）"
+{ test -f qmt_gateway/tests/test_pattern_arm_modes_20261209.py; } || fail325 "缺双凸/龙回头行为腿（§325 ②）"
 py_tests qmt_gateway/tests/test_pattern_arm_modes_20261209.py >/dev/null 2>&1 \
-	|| fail325 "双凸 off 态行为腿红（§325 ②）"
+	|| fail325 "双凸/龙回头行为腿红（§325 ②）"
 
 # ③ 影子读数在册。
 CNT325=$((CNT325 + 1))
 grep -qF 'rule_shadow_hits kind=%s n=%d' qmt_gateway/qmt_internal_strategy.py \
 	|| fail325 "缺影子命中读数（§325 ③）"
 
-# ④ 关闸提交可审计：GATE_CUTOVER_COMMIT 指向的提交必须已把 double_bump 烘成 off。
+# ④ 关闸提交可审计：GATE_CUTOVER_COMMIT 指向的历史提交必须是 off/off/out（历史真实保留），
+#    同时当前工作树已是重开态 live/off/in（只重开 double_bump、dragon_return 仍关闭）。
 CNT325=$((CNT325 + 1))
 : "${GATE_CUTOVER_COMMIT:?关闸提交号必须显式传入（GATE_CUTOVER_COMMIT=<sha>），否则本判据无从验证（§325 ④）}"
 git cat-file -e "$GATE_CUTOVER_COMMIT^{commit}" 2>/dev/null \
@@ -38838,7 +38841,15 @@ arm=p.get("rule_arm") or {}
 wl=p.get("enabled_strategies") or []
 print("%s/%s/%s" % (arm.get("double_bump"), arm.get("dragon_return"), "in" if "double_bump" in wl else "out"))
 ') || CUTOVER_ARM="unreadable"
-[ "$CUTOVER_ARM" = "off/off/out" ] || fail325 "关闸提交的参数不是 off/off/out，实为 ${CUTOVER_ARM}（§325 ④）"
+[ "$CUTOVER_ARM" = "off/off/out" ] || fail325 "历史关闸提交的参数不是 off/off/out，实为 ${CUTOVER_ARM}（§325 ④）"
+CURRENT_ARM=$(python3 -c '
+import json
+p=json.load(open("qmt_gateway/local_executor_params.json"))["params"]
+arm=p.get("rule_arm") or {}
+wl=p.get("enabled_strategies") or []
+print("%s/%s/%s" % (arm.get("double_bump"), arm.get("dragon_return"), "in" if "double_bump" in wl else "out"))
+') || CURRENT_ARM="unreadable"
+[ "$CURRENT_ARM" = "live/off/in" ] || fail325 "当前参数不是重开态 live/off/in，实为 ${CURRENT_ARM}（§325 ④）"
 
 # ⑤ 云端能反解 DB + 盒上验收脚本在册 + Go↔载体短码全等（§12 G5）。
 CNT325=$((CNT325 + 1))
@@ -38851,17 +38862,21 @@ PY
 go test ./internal/server -run 'TestCarrierRemarkShortCode' -count=1 >/dev/null 2>&1 \
 	|| fail325 "remark 反解行为腿红（§325 ⑤）"
 { test -f scripts/verify_pattern_buy_box_20261209.sh; } || fail325 "缺盒上验收脚本（§325 ⑤）"
-grep -qF "'double_bump': 'off'" scripts/verify_pattern_buy_box_20261209.sh \
-	|| fail325 "盒上验收脚本没查关闭态（§325 ⑤）"
+grep -qF "'double_bump': 'live'" scripts/verify_pattern_buy_box_20261209.sh \
+	|| fail325 "盒上验收脚本没查 double_bump live（§325 ⑤）"
+grep -qF "reason=double_bump_still_off" scripts/verify_pattern_buy_box_20261209.sh \
+	|| fail325 "盒上验收脚本没拒绝 double_bump off 回潮（§325 ⑤）"
 grep -qF "'double_bump': 'DB'" scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没查双凸短码（§325 ⑤）"
 grep -qF 'ACKED_STATUS=OK' scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没按同版本 ACK 判据（会把 up_to_date 空跑误判）（§325 ⑤）"
 grep -qF 'ACKED_VERSION=' scripts/verify_pattern_buy_box_20261209.sh \
 	|| fail325 "盒上验收脚本没核对 ACK 版本（§325 ⑤）"
+grep -qF 'PATTERN_BUY_BOX_RESULT=OK double_bump=live short=DB dragon_return=off' scripts/verify_pattern_buy_box_20261209.sh \
+	|| fail325 "盒上验收脚本成功读数不是 double_bump=live/dragon_return=off（§325 ⑤）"
 
 [ "${B325_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §325 §DOUBLEBUMP-OFF 锁通过（off 态 / 行为腿 / 关闸提交可审计，累计判定点 ${CNT325}）"
+echo "ok - §325 §DOUBLEBUMP-OFF 锁通过（double_bump=live / dragon_return=off / 行为腿 / 历史关闸提交可审计，累计判定点 ${CNT325}）"
 echo ""
 
 # ── §326 §CARRIER-UNSUPPORTED（未支持战法如实标注 / 两侧同源 / 盒上读数）──
@@ -39233,7 +39248,7 @@ python3 - <<'PY' || fail329 "P0 偷翻了 rule_arm（§329 ⑥）"
 import json
 p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
 arm = p.get("rule_arm") or {}
-want = {"break_down": "live", "double_bump": "off", "dragon": "live", "dragon_return": "off",
+want = {"break_down": "live", "double_bump": "live", "dragon": "live", "dragon_return": "off",
         "factor_composite": "live", "good_news_fade": "live", "high_churn": "live",
         "leader_decay": "live", "leader_decay_v2": "live", "pattern_template": "shadow",
         "n_shape": "live"}
@@ -41530,10 +41545,13 @@ spec = importlib.util.spec_from_file_location("ss", "scripts/sync_strategy_switc
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 snap = json.load(open("qmt_gateway/strategy_switches_snapshot.json"))
 params = json.load(open("qmt_gateway/local_executor_params.json"))
-for sid in ("double_bump", "dragon_return"):
+for sid in ("dragon_return",):
     bad_snap = dict(snap, enabled_strategies=list(snap["enabled_strategies"]) + [sid])
     _block, bad = m.derive(bad_snap, params)
     assert any(x == "form_disabled_in_production:" + sid for x in bad), bad
+# double_bump 已按 owner 裁决重开：白名单在册不再报生产关闭。
+_block, bad = m.derive(snap, params)
+assert not any("form_disabled_in_production:double_bump" in x for x in bad), bad
 bad_snap = dict(snap, enabled_strategies=list(snap["enabled_strategies"]) + ["momentum"])
 _block, bad = m.derive(bad_snap, params)
 assert any(x == "unmapped_form:momentum" for x in bad), bad
@@ -41552,9 +41570,10 @@ import json
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 arm = p["rule_arm"]
 wl = set(p["enabled_strategies"])
-for sid in ("double_bump", "dragon_return"):
-    assert arm.get(sid) == "off", sid
-    assert sid not in wl, sid
+assert arm.get("double_bump") == "live", arm.get("double_bump")
+assert "double_bump" in wl, "double_bump 重开后应在白名单"
+assert arm.get("dragon_return") == "off", arm.get("dragon_return")
+assert "dragon_return" not in wl, "dragon_return 继续生产关闭"
 assert arm.get("dragon") == "live"
 PY
 echo "ok - §355 §T-POOL-PRIVILEGE（判定点 ${CNT355}）"
@@ -42894,7 +42913,7 @@ import json
 from pathlib import Path
 arm = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]["rule_arm"]
 assert arm["n_shape"] == "live", arm
-assert arm["pattern_template"] == "shadow" and arm["double_bump"] == "off" and arm["dragon_return"] == "off"
+assert arm["pattern_template"] == "shadow" and arm["double_bump"] == "live" and arm["dragon_return"] == "off"
 assert "'n_shape': 'live'" in Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
 py = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 blk = py[py.index("CARRIER_BASE_RULE_ARM = {"):]

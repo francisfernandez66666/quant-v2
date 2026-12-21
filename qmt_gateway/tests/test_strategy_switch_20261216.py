@@ -62,9 +62,8 @@ class StrategySwitchRulesTest(unittest.TestCase):
         return self.mod.derive(snap, params)
 
     def test_derive_rejects_production_disabled_and_unmapped(self):
-        for sid in ("double_bump", "dragon_return"):
-            _b, bad = self._derive(bad_sid=sid)
-            self.assertIn("form_disabled_in_production:" + sid, bad)
+        _b, bad = self._derive(bad_sid="dragon_return")
+        self.assertIn("form_disabled_in_production:dragon_return", bad)
         _b, bad = self._derive(bad_sid="momentum")
         self.assertIn("unmapped_form:momentum", bad)
 
@@ -80,9 +79,17 @@ class StrategySwitchRulesTest(unittest.TestCase):
     def test_derive_production_closed_always_off(self):
         block, bad = self._derive(arm_patch={"double_bump": "live", "dragon_return": "live"})
         self.assertEqual(bad, [])
-        for sid in ("double_bump", "dragon_return"):
-            self.assertEqual(block["rule_arm"][sid], "off")
-            self.assertNotIn(sid, block["enabled_strategies"])
+        self.assertEqual(block["rule_arm"]["double_bump"], "live")
+        self.assertEqual(block["rule_arm"]["dragon_return"], "off")
+        self.assertIn("double_bump", block["enabled_strategies"])
+        self.assertNotIn("dragon_return", block["enabled_strategies"])
+        # double_bump 不在白名单时仍被强制 off（不复用旧 live）
+        allow = [x for x in self.snap["enabled_strategies"] if x != "double_bump"]
+        block2, bad2 = self._derive(allow=allow,
+                                    arm_patch={"double_bump": "live"})
+        self.assertEqual(bad2, [])
+        self.assertEqual(block2["rule_arm"]["double_bump"], "off")
+        self.assertNotIn("double_bump", block2["enabled_strategies"])
 
     def test_derive_keeps_kind_to_go_four_keys(self):
         block, _bad = self._derive()

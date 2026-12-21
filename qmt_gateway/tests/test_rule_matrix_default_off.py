@@ -123,7 +123,7 @@ class StaticDefaults(unittest.TestCase):
 
     def test_production_rule_arm(self):
         arm = lex.PARAMS["rule_arm"]
-        self.assertEqual(arm["double_bump"], "off")
+        self.assertEqual(arm["double_bump"], "live")
         self.assertEqual(arm["dragon_return"], "off")
         self.assertEqual(arm["n_shape"], "live")
         self.assertEqual(arm["dragon"], "live")

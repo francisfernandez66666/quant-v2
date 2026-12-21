@@ -1,9 +1,10 @@
 {
   "_comment": "\u91cf\u5316\u4ea4\u6613 tab \u6218\u6cd5\u5f00\u5173 + \u5df2\u5ba1\u6279\u56e0\u5b50\u89c4\u5219\u7684\u73b0\u7f51\u5feb\u7167\u3002params \u7684 enabled_strategies/factor_rules \u7531\u672c\u6587\u4ef6\u6d3e\u751f\uff1b\u6539\u5f00\u5173\u5fc5\u987b\u91cd\u8dd1 scripts/sync_strategy_switches.py\uff0c\u4e0d\u8981\u5728 params \u91cc\u624b\u6539\u3002",
-  "captured_at": "2026-12-16T20:40:00+08:00",
-  "source": "gz auth.json (facai2026 u_1788408282454044500)+applied_factors.json 2026-12-16 re-pull after double_bump production off",
+  "captured_at": "2026-12-21T14:40:00+08:00",
+  "source": "gz auth.json (facai2026 u_1788408282454044500)+applied_factors.json 2026-12-21 re-pull after double_bump production reopen",
   "enabled_strategies": [
     "dragon",
+    "double_bump",
     "n_shape",
     "fac_118",
     "fac_117",
