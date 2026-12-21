@@ -81,6 +81,46 @@ class StaticDefaults(unittest.TestCase):
         self.assertEqual(float(lex.PARAMS["tp_profit_lock_pp"]), 1.5)
         self.assertEqual(lex.PARAMS["stop_loss_probe_open_windows"], [["09:30", "09:45"]])
 
+    # Verify all 28 institutional knobs default off/zero.
+    def test_all_28_institutional_knobs_default_off(self):
+        expected = {
+            "stop_breakeven_enabled": False, "stop_breakeven_arm_pct": 0,
+            "stop_breakeven_extra_pp": 0, "tp_trail_atr_enabled": False,
+            "tp_trail_atr_bars": 0, "tp_trail_atr_mult": 0,
+            "tp_trail_atr_floor_pct": 0, "tp_trail_atr_arm_pct": 0,
+            "tp_blowoff_enabled": False, "tp_blowoff_vol_ratio": 0,
+            "tp_blowoff_retr_pct": 0, "tp_blowoff_min_profit_pct": 0,
+            "add_pyramid_enabled": False, "add_pyramid_arm_pct": 0,
+            "add_pyramid_max_times": 0, "add_pyramid_size_pct": 0,
+            "add_loss_guard_enabled": False, "add_loss_guard_loss_pct": 0,
+            "reduce_vol_enabled": False, "reduce_vol_bars": 0,
+            "reduce_vol_mult": 0, "reduce_vol_floor_pp": 0,
+            "reduce_vol_cap_pp": 0, "t_leg_stop_enabled": False,
+            "t_leg_stop_pct": 0, "t_spread_vol_enabled": False,
+            "t_spread_vol_mult": 0, "t_spread_vol_max_pct": 0,
+        }
+        self.assertEqual(len(expected), 28)
+        for key, want in expected.items():
+            self.assertIn(key, lex.PARAMS, key)
+            self.assertEqual(lex.PARAMS[key], want, key)
+
+    # Verify P0 take-profit/stop keys match documented defaults.
+    def test_all_p0_keys_documented(self):
+        self.assertTrue(lex.PARAMS["tp_profit_protect_enabled"])
+        self.assertEqual(float(lex.PARAMS["tp_profit_giveback_frac_pct"]), 35.0)
+        self.assertEqual(float(lex.PARAMS["tp_profit_giveback_cap_pp"]), 3.0)
+        self.assertEqual(float(lex.PARAMS["tp_profit_lock_pp"]), 1.5)
+        self.assertTrue(lex.PARAMS["stop_loss_adaptive_enabled"])
+        self.assertEqual(float(lex.PARAMS["stop_loss_adaptive_atr_mult"]), 0.5)
+        self.assertEqual(lex.PARAMS["stop_loss_adaptive_atr_bars"], 5)
+        self.assertEqual(float(lex.PARAMS["stop_loss_adaptive_cap_pp"]), 1.5)
+        self.assertEqual(lex.PARAMS["stop_loss_stress_min_signals"], 2)
+        self.assertEqual(float(lex.PARAMS["stop_loss_stress_vol_ratio"]), 2.0)
+        self.assertEqual(float(lex.PARAMS["stop_loss_stress_day_pct"]), -1.0)
+        self.assertEqual(float(lex.PARAMS["stop_loss_stress_flow_pct"]), -1.0)
+        self.assertEqual(float(lex.PARAMS["stop_loss_stress_vwap_pct"]), -1.0)
+        self.assertTrue(lex.PARAMS["stop_loss_probe_guard_enabled"])
+
     def test_production_rule_arm(self):
         arm = lex.PARAMS["rule_arm"]
         self.assertEqual(arm["double_bump"], "off")
@@ -148,6 +188,114 @@ class DefaultOffEquivalence(unittest.TestCase):
         blob = json.dumps(P())
         self.assertNotIn("Bearer ", blob)
         self.assertNotIn("password", blob.lower())
+
+
+class CombinationInvariants(unittest.TestCase):
+    """Pairwise/single-knob combinations: disabled knobs never change old behavior."""
+
+    def _helpers_off_equal(self, overrides):
+        ctx = C()
+        base = P(**overrides)
+        off = dict(overrides)
+        off["stop_breakeven_enabled"] = False
+        off["tp_trail_atr_enabled"] = False
+        off["tp_blowoff_enabled"] = False
+        off["reduce_vol_enabled"] = False
+        off["tp_profit_protect_enabled"] = False
+        off["stop_loss_adaptive_enabled"] = False
+        off["stop_loss_probe_guard_enabled"] = False
+        all_off = P(**off)
+        self.assertEqual(lex._stop_loss_lines(base, ctx), lex._stop_loss_lines(all_off, ctx))
+        self.assertEqual(
+            lex._tp_profit_protect_line(base, ctx, 10.0, 8.0, 6.0),
+            lex._tp_profit_protect_line(all_off, ctx, 10.0, 8.0, 6.0),
+        )
+        self.assertEqual(
+            lex._tp_trail_band(base, ctx, 10.0, 11.0, 3.0),
+            lex._tp_trail_band(all_off, ctx, 10.0, 11.0, 3.0),
+        )
+        self.assertEqual(
+            lex._tp_blowoff_line(base, ctx, 11.0, 10.0, 8.0),
+            lex._tp_blowoff_line(all_off, ctx, 11.0, 10.0, 8.0),
+        )
+
+    # Enabling a single institutional knob must not change the old stop ladder.
+    def test_single_institutional_knob_off_keeps_old_ladder(self):
+        ctx = C()
+        base = lex._stop_loss_lines(P(), ctx)
+        single_on = [
+            {"stop_breakeven_enabled": True, "stop_breakeven_arm_pct": 2.0,
+             "stop_breakeven_extra_pp": 0.5},
+            {"tp_trail_atr_enabled": True, "tp_trail_atr_bars": 5,
+             "tp_trail_atr_mult": 0.5, "tp_trail_atr_floor_pct": 1.0,
+             "tp_trail_atr_arm_pct": 2.0},
+            {"tp_blowoff_enabled": True, "tp_blowoff_vol_ratio": 2.0,
+             "tp_blowoff_retr_pct": 1.0, "tp_blowoff_min_profit_pct": 1.0},
+            {"add_pyramid_enabled": True, "add_pyramid_arm_pct": 2.0,
+             "add_pyramid_max_times": 1, "add_pyramid_size_pct": 10.0},
+            {"add_loss_guard_enabled": True, "add_loss_guard_loss_pct": -1.0},
+            {"reduce_vol_enabled": True, "reduce_vol_bars": 5,
+             "reduce_vol_mult": 0.5, "reduce_vol_floor_pp": 0.5,
+             "reduce_vol_cap_pp": 1.5},
+            {"t_leg_stop_enabled": True, "t_leg_stop_pct": 1.0},
+            {"t_spread_vol_enabled": True, "t_spread_vol_mult": 0.5,
+             "t_spread_vol_max_pct": 1.0},
+        ]
+        for overrides in single_on:
+            lines = lex._stop_loss_lines(P(**overrides), ctx)
+            self.assertEqual(lines["sl_ratio"], base["sl_ratio"], overrides)
+            self.assertEqual(lines["reduce_ratio"], base["reduce_ratio"], overrides)
+
+    # Enabling pairwise combinations must not crash, and legacy positions keep the old ladder.
+    def test_pairwise_enabled_combinations_do_not_crash_and_legacy_wins(self):
+        ctx = C(tp_peak=11.0, tp_pnl_pct=8.0, atr_pct=2.0,
+                volume_ratio=3.0, last_price=9.0)
+        combos = [
+            {"stop_breakeven_enabled": True, "stop_breakeven_arm_pct": 2.0,
+             "stop_breakeven_extra_pp": 0.5, "tp_trail_atr_enabled": True,
+             "tp_trail_atr_bars": 5, "tp_trail_atr_mult": 0.5,
+             "tp_trail_atr_floor_pct": 1.0, "tp_trail_atr_arm_pct": 2.0},
+            {"tp_blowoff_enabled": True, "tp_blowoff_vol_ratio": 2.0,
+             "tp_blowoff_retr_pct": 1.0, "tp_blowoff_min_profit_pct": 1.0,
+             "reduce_vol_enabled": True, "reduce_vol_bars": 5,
+             "reduce_vol_mult": 0.5, "reduce_vol_floor_pp": 0.5,
+             "reduce_vol_cap_pp": 1.5},
+            {"add_pyramid_enabled": True, "add_pyramid_arm_pct": 2.0,
+             "add_pyramid_max_times": 1, "add_pyramid_size_pct": 10.0,
+             "add_loss_guard_enabled": True, "add_loss_guard_loss_pct": -1.0,
+             "t_leg_stop_enabled": True, "t_leg_stop_pct": 1.0,
+             "t_spread_vol_enabled": True, "t_spread_vol_mult": 0.5,
+             "t_spread_vol_max_pct": 1.0},
+        ]
+        legacy_base = lex._stop_loss_lines(
+            P(**dict(combos[0], legacy_position_codes=["600000.SH"])), ctx)
+        old_base = lex._shifted_lines(P(), ctx)
+        for overrides in combos:
+            p = P(**overrides)
+            lines = lex._stop_loss_lines(p, ctx)
+            self.assertLessEqual(lines["sl_ratio"], 1.0, overrides)
+            self.assertLessEqual(lines["reduce_ratio"], 1.0, overrides)
+            legacy = P(**dict(overrides, legacy_position_codes=["600000.SH"]))
+            ll = lex._stop_loss_lines(legacy, ctx)
+            self.assertEqual(ll["sl_ratio"], legacy_base["sl_ratio"], overrides)
+            self.assertEqual(ll["sl_ratio"], old_base["sl_ratio"], overrides)
+            self.assertIsNone(lex._tp_profit_protect_line(legacy, ctx, 10.0, 8.0, 6.0))
+            self.assertIsNone(lex._tp_blowoff_line(legacy, ctx, 11.0, 10.0, 8.0))
+
+    def test_runtime_keys_absent_from_baked_params(self):
+        for key in ("legacy_position_codes", "sell_obs_snapshot", "t_anchor_book"):
+            self.assertNotIn(key, lex.PARAMS)
+
+    def test_protocol_matrix_doc_exists_and_lists_28_knobs(self):
+        doc = (ROOT / "docs" / "PROTOCOL_RULES_MATRIX_20261220.md")
+        if not doc.is_file():
+            return  # docs is a git-ignored directory; gate checks it separately
+        text = doc.read_text(encoding="utf-8")
+        for key in ("stop_breakeven_enabled", "tp_blowoff_enabled",
+                    "add_pyramid_enabled", "add_loss_guard_enabled",
+                    "reduce_vol_enabled", "t_leg_stop_enabled",
+                    "t_spread_vol_enabled", "legacy_position_codes"):
+            self.assertIn(key, text)
 
 
 if __name__ == "__main__":

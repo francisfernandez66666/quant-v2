@@ -1449,10 +1449,9 @@ test.describe('修复回归 · §3.1-1/§M1 quote_source 契约单源化', () =>
 //
 // 旧覆盖只有「tester 看不到某个卡 / 落到 /403 页」的 UI 断言——UI 隐藏可被伪造角色、
 // 可直接打接口绕过。这里用 tester 的登录态直接 fetch 两类门槛端点，钉住后端本身：
-//   adminMiddleware（server.go 注册面，403 中文「无权限」）
-//   permMiddleware （research 端点，403 英文 "no permission: <perm>"）
-// 顺带把 §M13 的判定口径钉住：两类端点 403 文案语言不同 → 前端只能按状态码判权限，
-// 不得按文案 indexOf('无权限') 匹配（英文 403 会漏判）。
+//   adminMiddleware（server.go 注册面，403 统一中文「无权限：…」）
+//   permMiddleware （research 端点，403 统一中文「无权限：…」，不泄漏内部权限键）
+// 顺带把 §M13 的判定口径钉住：前端仍按状态码判权限，不依赖文案；文案本身由 §SEC-FORBIDDEN 锁成中文。
 // ─────────────────────────────────────────────────────────────────────────────
 const USER2 = { u: USER.u, p: USER.p } // §0926E2E-17c：同一份 env 凭据，不再各自兜底 'tester'/''
 let testerToken = null // 模块级缓存：全 spec 只登录一次，避后端 login 5/min 匿名频控
@@ -1477,6 +1476,9 @@ test.describe('权限硬锁 · §3.1-4 成员直连 API + §M13 轮询止血', (
     expect(denied.status(), '成员直连 admin 端点必须 403，实际 body=' + body.slice(0, 160)).toBe(403)
     // 403 不得泄漏配置内容
     expect(body, '403 响应体不应携带实盘配置字段').not.toContain('gateway_url')
+    // S-03：403 统一中文「无权限：…」，且不得泄漏内部权限键
+    expect(body, '403 响应体应为中文无权限文案，实际=' + body.slice(0, 160)).toMatch(/^无权限：/)
+    expect(body, '403 响应体不得泄漏内部权限键/英文文案').not.toMatch(/no permission|user_admin|research_approve/)
     // 对照：admin 会话（storageState 默认即 admin）同端点 200——防"接口整体挂了也全 403"糊过这条锁
     await page.goto('/#/dashboard')
     const adminTok = await page.evaluate(() => localStorage.getItem('liangzai_token'))
@@ -1485,16 +1487,15 @@ test.describe('权限硬锁 · §3.1-4 成员直连 API + §M13 轮询止血', (
     expect(await ok.json(), 'admin 200 应回实盘配置体').toHaveProperty('gateway_url')
   })
 
-  // MP-2 permMiddleware 端点：成员直连 403，且 403 文案是英文 no permission ——
-  // 这条即 §M13 的反例证据：按中文文案匹配的判定在这里必然漏判。
-  test('MP-2 tester 直连 GET /api/research/progress → 403（英文文案，锁"按状态码判定"）', async ({ page, request }) => {
+  // MP-2 permMiddleware 端点：成员直连 403，S-03 起统一中文「无权限：…」且不泄漏内部权限键。
+  test('MP-2 tester 直连 GET /api/research/progress → 403（中文文案/不泄漏权限键，锁"按状态码判定"）', async ({ page, request }) => {
     const tok = await loginTester(request)
     const denied = await page.request.get('/api/research/progress', { headers: { Authorization: 'Bearer ' + tok } })
     const body = await denied.text()
     test.info().annotations.push({ type: 'mp2', description: 'tester ' + denied.status() + ' body=' + body.slice(0, 160) })
     expect(denied.status(), '成员无 research.approve 权限位直连应 403，body=' + body.slice(0, 160)).toBe(403)
-    // 机读口径：403 判定只能靠状态码（admin 端点回中文「无权限」、perm 端点回英文 no permission）
-    expect(/无权限|no permission/i.test(body), '403 响应体应是权限文案，实际=' + body.slice(0, 160)).toBe(true)
+    expect(body, '403 响应体应以「无权限：」开头，实际=' + body.slice(0, 160)).toMatch(/^无权限：/)
+    expect(body, '403 响应体不得泄漏内部权限键/英文文案').not.toMatch(/no permission|user_admin|research_approve/)
   })
 
   // MP-3 §M13：成员停在 /#/quant 页，403 面板出现后 admin 端点轮询必须彻底停下

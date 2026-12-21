@@ -57,6 +57,8 @@ class TestSignalPriceProbe(unittest.TestCase):
     def test_live_reads_remark_seg(self):
         # 用内存库证明 live 腿会把 remark 的价段反解纳入判据。
         import sqlite3
+        from datetime import datetime, timedelta, timezone
+        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
         db = os.path.join(self.tmp, "live.db")
         conn = sqlite3.connect(db)
         conn.execute("""CREATE TABLE fills (id INTEGER PRIMARY KEY, order_id TEXT, code TEXT,
@@ -64,9 +66,9 @@ class TestSignalPriceProbe(unittest.TestCase):
                         signal_price_source TEXT, signal_remark TEXT)""")
         conn.execute("""CREATE TABLE orders (order_id TEXT, signal_price REAL)""")
         conn.execute("INSERT INTO orders VALUES ('o1', 19.62)")
-        conn.execute("""INSERT INTO fills VALUES (1,'o1','300481.SZ','2026-12-03 10:00:00',
+        conn.execute("""INSERT INTO fills VALUES (1,'o1','300481.SZ',?,
                         19.62,'fac_117','exact',?)""",
-                     (local_executor.build_remark("FC300481", "fac_117", 19.62),))
+                     (today + " 10:00:00", local_executor.build_remark("FC300481", "fac_117", 19.62)))
         conn.commit(); conn.close()
         res = probe.live(db)
         self.assertEqual(res["ok"], 1, res)

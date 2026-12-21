@@ -26,6 +26,7 @@ import (
 
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/httpx"
+	"quant-trading-v2/internal/metrics"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
@@ -947,22 +948,34 @@ func (m *MarketAPI) GetRealtimeQuote(code string) (*StockInfo, error) {
 	sina, serr := m.GetSinaQuote(code)
 	if serr == nil {
 		m.quoteStore(code, sina)
+		metrics.RecordDataSourceEvent("sina", "success")
+		metrics.SetDataSourceLastSuccess("sina", cntime.Now().Unix())
 		return sina, nil
 	}
+	metrics.RecordDataSourceEvent("sina", "failure")
 	// 新浪失败 → 腾讯实时行情（ifzq/qt.gtimg.cn，通常更稳定）。
 	// Fall back to Tencent realtime quotes when Sina fails.
 	ten, terr := m.getTencentQuote(code)
 	if terr == nil {
 		m.quoteStore(code, ten)
+		metrics.RecordDataSourceEvent("tencent", "success")
+		metrics.SetDataSourceLastSuccess("tencent", cntime.Now().Unix())
+		metrics.RecordDataSourceEvent("quote_chain", "degraded")
 		return ten, nil
 	}
+	metrics.RecordDataSourceEvent("tencent", "failure")
 	// 新浪/腾讯都失败 → 东财 push2 末位兜底。错误全部透传，避免上层误标失败源。
 	// Final fallback: EastMoney push2 when both Sina and Tencent fail. All errors are passed through so
 	// callers don't mislabel which source failed.
 	info, emErr := m.getEastMoneyQuote(code)
 	if emErr != nil {
+		metrics.RecordDataSourceEvent("eastmoney", "failure")
+		metrics.RecordDataSourceEvent("quote_chain", "blind")
 		return nil, fmt.Errorf("sina: %v; tencent: %v; eastmoney: %v", serr, terr, emErr)
 	}
+	metrics.RecordDataSourceEvent("eastmoney", "success")
+	metrics.SetDataSourceLastSuccess("eastmoney", cntime.Now().Unix())
+	metrics.RecordDataSourceEvent("quote_chain", "degraded")
 	m.quoteStore(code, info)
 	return info, nil
 }
@@ -2856,6 +2869,11 @@ func (m *MarketAPI) GetIndexLiveQuote(code string) (*IndexLiveQuote, error) {
 			prev := m.idxLiveLastSrc
 			m.idxLiveLastSrc = q.Source
 			m.idxLiveMu.Unlock()
+			metrics.RecordDataSourceEvent("index_"+leg.Name, "success")
+			metrics.SetDataSourceLastSuccess("index_"+leg.Name, cntime.Now().Unix())
+			if len(fails) > 0 {
+				metrics.RecordDataSourceEvent("index_chain", "degraded")
+			}
 			// 只在来源真的换了时出声（每轮都打＝盘中 30s 一条刷屏；从不打＝"现在谁在给点位"没现场答案）。
 			if prev != "" && prev != q.Source {
 				log.Printf("[market] §BUG-INDEX 指数实时来源切换：%s → %s（点位 %.2f %.2f%%）", prev, q.Source, q.Price, q.ChangePct)
@@ -2865,6 +2883,7 @@ func (m *MarketAPI) GetIndexLiveQuote(code string) (*IndexLiveQuote, error) {
 		if err == nil {
 			err = fmt.Errorf("读数不成立（点位 %.2f 昨收 %.2f）", q.Price, q.PrevClose)
 		}
+		metrics.RecordDataSourceEvent("index_"+leg.Name, "failure")
 		fails = append(fails, leg.Name+": "+err.Error())
 	}
 	m.idxLiveMu.Lock()
@@ -2873,10 +2892,12 @@ func (m *MarketAPI) GetIndexLiveQuote(code string) (*IndexLiveQuote, error) {
 	if lkg != nil && time.Since(lkg.at) <= indexLKGMaxAge {
 		stale := lkg.q
 		stale.Stale = true
+		metrics.RecordDataSourceEvent("index_chain", "lkg_hit")
 		log.Printf("[market] §BUG-INDEX 指数实时全段失败，回退 %v 前的 last-known-good（%s 给的，点位 %.2f %.2f%%）：%s",
 			time.Since(lkg.at).Round(time.Second), stale.Source, stale.Price, stale.ChangePct, strings.Join(fails, " | "))
 		return &stale, nil
 	}
+	metrics.RecordDataSourceEvent("index_chain", "blind")
 	// 走到这里就是"三条腿全断且没有可回退的真实旧值"——今天以前这条路径**一行日志都不打**，
 	// 于是现网只看得见"回退中"的尾巴，缺了哪一维只能靠时间线反推（本批补的就是这一行）。
 	log.Printf("[market] §BUG-INDEX 指数实时全段失败且无可用 last-known-good（窗口 %v 已过）：%s",
@@ -3342,34 +3363,6 @@ func (m *MarketAPI) fetchSinaStockPage(page int) ([]sinaStockItemRaw, error) {
 		return nil, fmt.Errorf("sina stock list json: %v", err)
 	}
 	return items, nil
-}
-
-// filterStocksBySector 按板块代码过滤成分股列表。
-// filterStocksBySector filters a constituent list by sector code.
-func filterStocksBySector(stocks []StockInfo, sectorCode string) []StockInfo {
-	var out []StockInfo
-	for _, s := range stocks {
-		if s.Code == sectorCode {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// sortSectorByChange 按涨跌幅降序排列板块。
-// sortSectorByChange sorts sectors by ChangePct descending.
-func sortSectorByChange(sectors []SectorInfo) {
-	sort.Slice(sectors, func(i, j int) bool {
-		return sectors[i].ChangePct > sectors[j].ChangePct
-	})
-}
-
-// sortStockByChange 按涨跌幅降序排列股票。
-// sortStockByChange sorts stocks by ChangePct descending.
-func sortStockByChange(stocks []StockInfo) {
-	sort.Slice(stocks, func(i, j int) bool {
-		return stocks[i].ChangePct > stocks[j].ChangePct
-	})
 }
 
 // init 注册初始化日志。

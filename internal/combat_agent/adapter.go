@@ -528,10 +528,11 @@ func buildShortData(code string, md *strategy_engine.StockMarketData, sector *se
 			}
 		}
 		if best != nil {
-			// 事件日=日K中首个 Date≥事件日 的 bar；年龄=该 bar 距末根的交易日数；超5交易日不在窗
+			// 事件日按北京日历零点对齐，再找日 K 中首个不早于事件日的 bar。
+			eventDay := time.Date(bestT.Year(), bestT.Month(), bestT.Day(), 0, 0, 0, 0, cntime.Loc)
 			idx := -1
 			for i := 0; i < n; i++ {
-				if !kl[i].Date.Before(bestT.Truncate(24 * time.Hour)) {
+				if !kl[i].Date.Before(eventDay) {
 					idx = i
 					break
 				}

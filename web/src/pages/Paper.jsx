@@ -485,8 +485,8 @@ export default function Paper() {
       await loadPaperLeg(token, '净值曲线', api.fetchPaperEquity, setEquity)
     } catch (e) {
       // §M13/§A5：后端 403 时展示「无权限」面板，不再静默兜底。
-      // 判定改为状态码 api.isForbidden(e)——旧写法 e.message.indexOf('无权限') 只认
-      // adminMiddleware 的中文文案，对 permMiddleware 的英文 "no permission: <perm>" 会漏判。
+      // 判定走状态码 api.isForbidden(e)；S-03 起两类 403 文案已统一为中文「无权限：…」，
+      // 但仍不按文案匹配，避免文案调整导致漏判。
       if (api.isForbidden(e)) { setForbidden(true); return }
       // §P2-J 主腿（状态）原先在非 403 时同样什么都不留——外层 catch 走到这里就等于
       // 「整页读数停在上一轮」，必须可见，否则四腿的台账做得再细也挡不住主腿静默失效。

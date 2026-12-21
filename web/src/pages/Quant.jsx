@@ -344,9 +344,9 @@ export default function Quant() {
     if (sseQmtUnsub.current) { sseQmtUnsub.current(); sseQmtUnsub.current = null }
   }
   // noteForbidden §M13/§A5：任一 admin 端点回 403 即认定当前会话无权限——停轮询 + 落无权限面板。
-  // 判定一律走 api.isForbidden(e)（HTTP 状态码），不再用 e.message.indexOf('无权限')：
-  // adminMiddleware 回中文「无权限」、permMiddleware 回英文 "no permission: <perm>"，
-  // 按文案匹配对英文 403 必然漏判（E2E MP-2 用例即锁这组差异）。
+  // 判定一律走 api.isForbidden(e)（HTTP 状态码），不用 e.message.indexOf('无权限')：
+  // S-03 起 adminMiddleware/permMiddleware 的 403 已统一为中文「无权限：…」，
+  // 但权限判定仍以状态码为准，避免未来文案调整导致漏判（E2E MP-1/MP-2 锁文案）。
   // §M-6 补充：非 403（500/503 等）在这里返回 false，调用方照常走各自降级分支——
   // 「服务异常」绝不能被分流成「无权限」（fetchShortStatus/fetchPaperState 挂载拉取同此口径）。
   // English: §M13 — any 403 from the admin endpoints halts all polling and renders the
@@ -529,8 +529,8 @@ export default function Quant() {
       setSyncing(false)
     } catch (e) {
       // §M13/§A5：后端 403（无权限）时展示「无权限」面板并停掉全部轮询；
-      // 判定改为状态码（api.isForbidden），旧写法 e.message.indexOf('无权限') 对
-      // permMiddleware 的英文 "no permission: xxx" 会漏判——这里同时是文案解耦点。
+      // 判定走状态码（api.isForbidden）；S-03 起两类 403 已统一中文「无权限：…」，
+      // 仍不按文案匹配，避免未来文案调整导致漏判——这里同时是文案解耦点。
       if (noteForbidden(e)) {
         setSyncing(false)
         return

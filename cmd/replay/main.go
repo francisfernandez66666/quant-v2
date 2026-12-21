@@ -11,6 +11,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"log"
 	"os"
@@ -21,8 +22,12 @@ import (
 
 	"quant-trading-v2/internal/backtest"
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/research"
 	"quant-trading-v2/internal/store"
 )
+
+// buildCommit 构建期注入的 git 指纹（-ldflags "-X main.buildCommit=..."）。
+var buildCommit = "unknown"
 
 // defaultDB 默认研究 SQLite 库路径（~/.quant-trading-v2/trading.db）。
 var defaultDB = filepath.Join(os.Getenv("HOME"), ".quant-trading-v2", "trading.db")
@@ -31,6 +36,9 @@ var defaultDB = filepath.Join(os.Getenv("HOME"), ".quant-trading-v2", "trading.d
 // 并把结果输出为 report.json + report.html（落盘到 --out 目录）。
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	if buildCommit != "" && buildCommit != "unknown" {
+		_ = os.Setenv("QUANT_BUILD_COMMIT", buildCommit)
+	}
 	dbPath := flag.String("db", defaultDB, "研究 SQLite 库路径")
 	start := flag.String("start", "20200101", "起始日期 YYYYMMDD")
 	end := flag.String("end", cntime.DayCompactOf(time.Now()), "结束日期 YYYYMMDD")
@@ -106,6 +114,16 @@ func main() {
 	}
 	if err := os.WriteFile(filepath.Join(*outDir, "report.html"), html, 0o644); err != nil {
 		log.Fatalf("写 report.html 失败: %v", err)
+	}
+	// §EVAL02：报告附带 manifest，同时写注册表（outDir/research_registry.jsonl）供过滤/对比。
+	if rep.Manifest != nil {
+		if mj, err := json.MarshalIndent(rep.Manifest, "", "  "); err == nil {
+			_ = os.WriteFile(filepath.Join(*outDir, "manifest.json"), mj, 0o644)
+		}
+		if err := research.AppendRunRegistry(*outDir, *rep.Manifest); err != nil {
+			log.Printf("[replay] 写研究注册表失败: %v", err)
+		}
+		log.Printf("[replay] manifest %s", rep.Manifest.Summary())
 	}
 	log.Printf("完成：%s", *outDir)
 }

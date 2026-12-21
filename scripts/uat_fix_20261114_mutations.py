@@ -50,7 +50,7 @@ MUTATIONS = {
     ],
     "187": [
         ("M1", "internal/auth/auth.go", '\t\t\tif err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {\n\t\t\t\treturn nil, fmt.Errorf("wrong password")\n\t\t\t}\n\t\t\tif !u.Enabled {\n\t\t\t\treturn nil, fmt.Errorf("account disabled")\n\t\t\t}\n\t\t\tif u.expired() {\n\t\t\t\treturn nil, fmt.Errorf("account expired")\n\t\t\t}', '\t\t\tif !u.Enabled {\n\t\t\t\treturn nil, fmt.Errorf("account disabled")\n\t\t\t}\n\t\t\tif u.expired() {\n\t\t\t\treturn nil, fmt.Errorf("account expired")\n\t\t\t}\n\t\t\tif err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {\n\t\t\t\treturn nil, fmt.Errorf("wrong password")\n\t\t\t}', "order", ("bcrypt.CompareHashAndPassword", "u.expired()")),
-        ("M2", "internal/server/server.go", "func loginFailureCode(err error) (code, message string) {", "func loginFailureCodeDisabled(err error) (code, message string) {", "has", "loginFailureCode(err error) (code, message string) {"),
+        ("M2", "internal/server/server_helpers.go", "func loginFailureCode(err error) (code, message string) {", "func loginFailureCodeDisabled(err error) (code, message string) {", "has", "loginFailureCode(err error) (code, message string) {"),
     ],
     "188": [
         ("C1", "web/src/api/index.js", "timeout: REVIEW_TIMEOUT_MS", "", "has", "timeout: REVIEW_TIMEOUT_MS"),

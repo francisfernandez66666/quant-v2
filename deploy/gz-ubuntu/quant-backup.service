@@ -1,0 +1,28 @@
+# §B05-20261220 daily full backup unit (Guangzhou).
+[Unit]
+Description=Quant daily backup (SQLite online snapshot + manifest + archive)
+After=network-online.target
+Wants=network-online.target
+Conflicts=quant-disk-gc.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/bin/bash /opt/quant/deploy/gz-ubuntu/backup_daily.sh
+# Refresh the node_exporter textfile metric after every backup attempt.
+ExecStartPost=/bin/bash /opt/quant/deploy/gz-ubuntu/prometheus/backup_textfile_collector.sh
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=BACKUP_OUT_DIR=/var/backups/quant
+Environment=KEEP_DAYS=1
+Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/quant /var/lib/node_exporter/textfile_collector /tmp
+
+[Install]
+WantedBy=multi-user.target

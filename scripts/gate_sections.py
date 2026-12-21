@@ -39,9 +39,13 @@
     解析器读的不是人们以为在看的那份脚本，任何派生读数都不作数）。细节见 read_lines docstring。
 """
 
+import fnmatch
 import glob
+import hashlib
+import json
 import os
 import re
+import subprocess
 import sys
 
 # 段头：顶格 `echo "==> <编号> ...`（收尾的 `echo "==> 全部通过"` 没有编号，天然被排除）。
@@ -638,6 +642,281 @@ def cmd_deps(gate):
     print("DEPS_EDGES\t%d" % len(edges))
 
 
+CACHE_TOOL_VERSION = "20261221-cache-v1"
+MANIFEST_REL = "scripts/gate_sections_manifest.json"
+PATH_TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+\.(?:go|py|js|jsx|mjs|sh|yml|yaml|json|jsonl|txt|tsv|md|csv|ps1|html|css)')
+
+
+def _norm_rel(p):
+    p = p.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def _glob_match(rel, pat):
+    rel = _norm_rel(rel)
+    pat = _norm_rel(pat)
+    if not pat:
+        return False
+    if any(c in pat for c in "*?["):
+        return fnmatch.fnmatchcase(rel, pat)
+    return rel == pat or rel.startswith(pat.rstrip("/") + "/")
+
+
+def _iter_repo_files(root):
+    skip = {".git", "node_modules", ".gate-cache", ".pytest-tmp", ".tmp", ".uat-data", "runs"}
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for fn in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
+            out.append(rel)
+    return out
+
+
+def load_gate_manifest(root):
+    path = os.path.join(root, MANIFEST_REL)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def section_input_patterns(manifest, sid, section_body):
+    if manifest is not None:
+        sections_map = manifest.get("sections") or {}
+        if sid in sections_map:
+            pats = sections_map.get(sid) or []
+            if isinstance(pats, str):
+                pats = [pats]
+            return list(pats)
+        if sid in set(manifest.get("always_sections") or []):
+            return []
+    found = []
+    for tok in PATH_TOKEN_RE.findall(section_body or ""):
+        tok = _norm_rel(tok).rstrip(".,;:)]}\"'")
+        if tok and tok not in found and "/" in tok:
+            found.append(tok)
+    return found
+
+
+def changed_files_since(root, base):
+    files = set()
+    if base:
+        r = subprocess.run(["git", "-C", root, "diff", "--name-only", "%s...HEAD" % base],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if r.returncode != 0:
+            return None
+        files.update(x.strip() for x in r.stdout.splitlines() if x.strip())
+    for args in (["git", "-C", root, "diff", "--name-only"],
+                 ["git", "-C", root, "ls-files", "--others", "--exclude-standard"]):
+        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if r.returncode == 0:
+            files.update(x.strip() for x in r.stdout.splitlines() if x.strip())
+    return files
+
+
+def affected_sections(root, manifest, sections, lines, base):
+    changed = changed_files_since(root, base)
+    if changed is None:
+        changed = set()
+        base_unknown = True
+    else:
+        base_unknown = False
+    if manifest is None:
+        base_unknown = True
+        globals_ = []
+    else:
+        globals_ = list(manifest.get("global_globs") or [])
+    global_hit = base_unknown or any(_glob_match(f, g) for f in changed for g in globals_)
+    affected = set()
+    always = set()
+    for sid, start, end, _title in sections:
+        body = "\n".join(lines[start:end])
+        pats = section_input_patterns(manifest, sid, body)
+        if not pats:
+            affected.add(sid)
+            always.add(sid)
+            continue
+        if global_hit:
+            affected.add(sid)
+            continue
+        if any(_glob_match(f, p) for f in changed for p in pats):
+            affected.add(sid)
+    return affected, always, changed, base_unknown
+
+
+def _file_digest(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            while True:
+                b = fh.read(1 << 20)
+                if not b:
+                    break
+                h.update(b)
+    except OSError:
+        h.update(b"<missing>")
+    return h.hexdigest()
+
+
+def section_cache_key(root, gate, manifest_path, sid, section_body, patterns):
+    h = hashlib.sha256()
+    h.update(CACHE_TOOL_VERSION.encode("utf-8"))
+    h.update(b"\n")
+    h.update(section_body.encode("utf-8", errors="replace"))
+    for p in (os.path.abspath(gate), os.path.abspath(__file__), manifest_path):
+        h.update(p.encode("utf-8"))
+        h.update(_file_digest(p).encode("ascii"))
+    repo_files = None
+    for pat in patterns:
+        h.update(("PAT:" + pat + "\n").encode("utf-8"))
+        if any(c in pat for c in "*?["):
+            if repo_files is None:
+                repo_files = _iter_repo_files(root)
+            matches = [rel for rel in repo_files if _glob_match(rel, pat)]
+        else:
+            matches = [pat] if os.path.exists(os.path.join(root, pat)) else []
+        for rel in sorted(matches):
+            h.update(rel.encode("utf-8"))
+            h.update(_file_digest(os.path.join(root, rel)).encode("ascii"))
+    return h.hexdigest()
+
+
+def cache_read(cache_dir, sid, key):
+    path = os.path.join(cache_dir, "%s.json" % sid)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            obj = json.load(fh)
+        return obj.get("key") == key and obj.get("status") == "PASS"
+    except Exception:
+        return False
+
+
+def cache_write(cache_dir, sid, key):
+    os.makedirs(cache_dir, exist_ok=True)
+    path = os.path.join(cache_dir, "%s.json" % sid)
+    tmp = path + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"sid": sid, "key": key, "status": "PASS"}, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _write_pass_cls(path, sid):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("STARTED\t%s\n" % sid)
+        fh.write("PASS\t%s\n" % sid)
+        fh.write("FAIL\t\nSKIP\t\nSILENT\t\nDONE\t1\nNEXT\t\nEMPTY\t0\n")
+
+
+def cmd_changed(gate, root, base):
+    lines = read_lines(gate)
+    sections, _pe, _funcs = parse(lines)
+    manifest = load_gate_manifest(root)
+    affected, always, changed, base_unknown = affected_sections(root, manifest, sections, lines, base)
+    ids = [s[0] for s in sections]
+    print("ATTACHED_MANIFEST\t%d" % (1 if manifest is not None else 0))
+    print("CHANGED_FILES\t%d" % len(changed))
+    print("CHANGED_BASE_UNKNOWN\t%d" % (1 if base_unknown else 0))
+    print("AFFECTED\t%s" % ",".join(sid for sid in ids if sid in affected))
+    print("UNAFFECTED\t%s" % ",".join(sid for sid in ids if sid not in affected))
+    print("ALWAYS_RUN\t%s" % ",".join(sid for sid in ids if sid in always))
+
+
+def cmd_selftest_cache(gate):
+    import tempfile
+    lines = read_lines(gate)
+    sections, _pe, _funcs = parse(lines)
+    manifest = load_gate_manifest(os.path.dirname(os.path.abspath(gate)) + "/..")
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "scripts"), exist_ok=True)
+        f1 = os.path.join(td, "internal", "a.go")
+        os.makedirs(os.path.dirname(f1), exist_ok=True)
+        with open(f1, "w", encoding="utf-8") as fh:
+            fh.write("package a\n")
+        mpath = os.path.join(td, "scripts", "gate_sections_manifest.json")
+        with open(mpath, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "sections": {"369": ["internal/a.go"]}}, fh)
+        with open(gate, encoding="utf-8") as src:
+            dst = os.path.join(td, "scripts", "verify_changes.sh")
+            with open(dst, "w", encoding="utf-8") as out:
+                out.write(src.read())
+        k1 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"])
+        k2 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"])
+        if k1 != k2:
+            print("GATE_CACHE_SELFTEST_FAIL unstable_key")
+            return 1
+        with open(f1, "a", encoding="utf-8") as fh:
+            fh.write("// changed\n")
+        k3 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"])
+        if k3 == k1:
+            print("GATE_CACHE_SELFTEST_FAIL input_change_not_detected")
+            return 1
+        cdir = os.path.join(td, ".gate-cache")
+        if cache_read(cdir, "369", k1):
+            print("GATE_CACHE_SELFTEST_FAIL empty_cache_hit")
+            return 1
+        cache_write(cdir, "369", k1)
+        if not cache_read(cdir, "369", k1) or cache_read(cdir, "369", k3):
+            print("GATE_CACHE_SELFTEST_FAIL cache_roundtrip")
+            return 1
+        if manifest is None or not manifest.get("sections"):
+            print("GATE_CACHE_SELFTEST_FAIL manifest_missing")
+            return 1
+        # changed-only 筛选腿：临时 git 仓里改一个无关文件，映射到 internal/a.go 的段必须不受影响。
+        if _glob_match("internal/a.go", "internal/**") is not True or _glob_match("web/a.js", "internal/**") is not False:
+            print("GATE_CACHE_SELFTEST_FAIL glob_match")
+            return 1
+        try:
+            subprocess.run(["git", "-C", td, "init", "-q"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", td, "config", "user.email", "selftest@example.com"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", td, "config", "user.name", "selftest"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", td, "add", "-A"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", td, "commit", "-q", "-m", "base"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            doc = os.path.join(td, "docs_note.txt")
+            with open(doc, "w", encoding="utf-8") as fh:
+                fh.write("unrelated\n")
+            man = {"sections": {"369": ["internal/a.go"]}, "always_sections": ["370"], "global_globs": ["scripts/verify_changes.sh"]}
+            fake_sections = [("369", 0, 1, "a"), ("370", 1, 2, "b")]
+            fake_lines = ["body369", "body370"]
+            aff, always, changed, unknown = affected_sections(td, man, fake_sections, fake_lines, "")
+            if unknown or "369" in aff or "370" not in aff or "370" not in always or "docs_note.txt" not in changed:
+                print("GATE_CACHE_SELFTEST_FAIL changed_only_unrelated (%s)" % sorted(aff))
+                return 1
+            with open(f1, "a", encoding="utf-8") as fh:
+                fh.write("// changed again\n")
+            aff2, _a2, _c2, _u2 = affected_sections(td, man, fake_sections, fake_lines, "")
+            if "369" not in aff2:
+                print("GATE_CACHE_SELFTEST_FAIL changed_only_related")
+                return 1
+        except Exception as e:  # noqa: BLE001
+            print("GATE_CACHE_SELFTEST_FAIL git_changed %s" % e)
+            return 1
+        if gate_cache_policy({"CI": "true", "GATE_CHANGED_ONLY": "1"}) != (False, True):
+            print("GATE_CACHE_SELFTEST_FAIL ci_policy")
+            return 1
+        if gate_cache_policy({"GATE_NO_CACHE": "1", "GATE_CHANGED_ONLY": "1"}) != (False, True):
+            print("GATE_CACHE_SELFTEST_FAIL no_cache_policy")
+            return 1
+        if gate_cache_policy({"GATE_CHANGED_ONLY": "1"}) != (True, False):
+            print("GATE_CACHE_SELFTEST_FAIL changed_only_policy")
+            return 1
+    print("GATE_CACHE_SELFTEST_OK")
+    return 0
+
+
+def gate_cache_policy(env):
+    """返回 (changed_only, no_cache)。CI/发版环境或 --no-cache 一律禁用缓存并强制全跑。"""
+    ci = str(env.get("CI", "")).strip().lower()
+    no_cache = (env.get("GATE_NO_CACHE") == "1" or ci in ("1", "true", "yes") or
+                env.get("GATE_RELEASE") == "1")
+    changed_only = env.get("GATE_CHANGED_ONLY") == "1" and not no_cache
+    return changed_only, no_cache
+
+
 def cmd_parallel_units(gate, root, jobs, work, inner_args):
     """预发射全部单段单元 + 按依赖边有界并发执行 + 逐段 classify，产出 cls_*.txt 供汇总。
 
@@ -755,6 +1034,46 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
     if emit_fail:
         print("PARALLEL_EMIT_FAIL\t%d" % len(emit_fail))
 
+    manifest = load_gate_manifest(root)
+    manifest_path = os.path.join(root, MANIFEST_REL)
+    changed_only, no_cache = gate_cache_policy(os.environ)
+    cache_dir = os.environ.get("GATE_CACHE_DIR") or os.path.join(root, ".gate-cache")
+    base_ref = os.environ.get("GATE_DIFF_BASE", "")
+    affected = set(ids)
+    why_unknown = False
+    if changed_only:
+        affected, _always, _changed, why_unknown = affected_sections(root, manifest, sections, lines, base_ref)
+        print("CHANGED_ONLY\t1\tBASE_UNKNOWN\t%d\tAFFECTED\t%d" % (1 if why_unknown else 0, len(affected)))
+    print("GATE_CACHE\t%s" % ("disabled" if no_cache else cache_dir))
+    cache_keys = {}
+    pre_done = set()
+    cached_ids = []
+    unchanged_ids = []
+    for sid, s0, e0, _t in sections:
+        cls = os.path.join(work, "cls_%s.txt" % sid)
+        if changed_only and sid not in affected:
+            _write_pass_cls(cls, sid)
+            with open(os.path.join(work, "unchanged_%s.txt" % sid), "w", encoding="utf-8") as fh:
+                fh.write("unchanged\n")
+            unchanged_ids.append(sid)
+            print("UNCHANGED\t%s" % sid)
+            pre_done.add(sid)
+            continue
+        body = "\n".join(lines[s0:e0])
+        pats = section_input_patterns(manifest, sid, body)
+        wildcard_all = any(p in ("**", "**/*", "*", "**/*.*", "**") for p in pats)
+        if no_cache or not pats or wildcard_all:
+            continue
+        key = section_cache_key(root, gate, manifest_path, sid, body, pats)
+        cache_keys[sid] = key
+        if cache_read(cache_dir, sid, key):
+            _write_pass_cls(cls, sid)
+            with open(os.path.join(work, "cached_%s.txt" % sid), "w", encoding="utf-8") as fh:
+                fh.write("cached\n")
+            cached_ids.append(sid)
+            print("CACHED\t%s" % sid)
+            pre_done.add(sid)
+
     def run_unit(sid):
         out = unit_paths.get(sid)
         if out is None:
@@ -794,9 +1113,9 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
     mutators = {sid for sid in ids
                 if any(t in sec_body[sid] for t in MUTATOR_TOKENS)}
     sys.stderr.write("gate-parallel: mutators=%d jobs=%d\n" % (len(mutators), jobs))
-    done = set()
+    done = set(pre_done)
     running = {}
-    pending = list(ids)
+    pending = [sid for sid in ids if sid not in pre_done]
     with _cf.ThreadPoolExecutor(max_workers=jobs) as ex:
         while pending or running:
             # 独占约束：有变异段在跑时不放新段；放变异段前等在场段清空。
@@ -817,11 +1136,21 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             for f in done_futs:
                 s = running.pop(f)
                 try:
-                    f.result()
+                    _sid, rc, _status = f.result()
+                    if rc == 0 and s in cache_keys:
+                        cls = os.path.join(work, "cls_%s.txt" % s)
+                        try:
+                            with open(cls, encoding="utf-8") as cfh:
+                                txt = cfh.read()
+                            if ("PASS\t" in txt) and (("\nPASS\t" in txt) or txt.startswith("PASS\t")):
+                                cache_write(cache_dir, s, cache_keys[s])
+                        except OSError:
+                            pass
                 except Exception as e:  # noqa: BLE001 - 调度异常必须现形，不能静默少一段
                     sys.stderr.write("gate-parallel: §%s 调度异常：%s\n" % (s, e))
                 done.add(s)
-    print("PARALLEL_DONE\t%d\tEMIT_FAIL\t%d" % (len(done), len(emit_fail)))
+    print("PARALLEL_DONE\t%d\tEMIT_FAIL\t%d\tCACHED\t%d\tUNCHANGED\t%d" % (
+        len(done), len(emit_fail), len(cached_ids), len(unchanged_ids)))
     return 0
 
 
@@ -1017,6 +1346,14 @@ def cmd_summary(gate, work_dir):
     print("SKIP_IDS\t%s" % ",".join(sorted(set(buckets["SKIP"]), key=lambda x: order[x])))
     print("SILENT_IDS\t%s" % ",".join(sorted(set(buckets["SILENT"]), key=lambda x: order[x])))
     print("EMPTY_PASSES\t%s" % ",".join(empties))
+    cached_ids = [os.path.basename(p)[len("cached_"):-4] for p in glob.glob(os.path.join(work_dir, "cached_*.txt"))]
+    unchanged_ids = [os.path.basename(p)[len("unchanged_"):-4] for p in glob.glob(os.path.join(work_dir, "unchanged_*.txt"))]
+    print("CACHED_SECTIONS\t%d" % len(cached_ids))
+    print("UNCHANGED_SECTIONS\t%d" % len(unchanged_ids))
+    if cached_ids:
+        print("CACHED_IDS\t%s" % ",".join(sorted(cached_ids, key=lambda x: order.get(x, 99999))))
+    if unchanged_ids:
+        print("UNCHANGED_IDS\t%s" % ",".join(sorted(unchanged_ids, key=lambda x: order.get(x, 99999))))
     for sid in sorted(skip_reason, key=lambda x: order[x]):
         print("SKIP_REASON\t%s·%s" % (sid, skip_reason[sid]))
 
@@ -1055,6 +1392,52 @@ def cmd_check(gate):
         if raw == "set -euo pipefail" or CD_RE.match(raw):
             continue
         bad.append((i + 1, raw[:70]))
+    # §382 manifest 覆盖校验：每段都要有输入 glob 声明（或显式 always_sections），且键不能重复。
+    # 只在 manifest 存在时校验（仓库主树一定存在；临时夹具的独立小门禁不强制带 manifest）。
+    root = os.path.dirname(os.path.abspath(gate)) + "/.."
+    mpath = os.path.join(root, MANIFEST_REL)
+    manifest_bad = 0
+    if os.path.exists(mpath):
+        class _Pairs(list):
+            pass
+        try:
+            with open(mpath, encoding="utf-8") as fh:
+                raw = json.load(fh, object_pairs_hook=_Pairs)
+            top = {}
+            for k, v in raw:
+                if k in top:
+                    bad.append((0, "manifest duplicate top key %s" % k))
+                    manifest_bad += 1
+                top[k] = v
+            sec_pairs = top.get("sections")
+            declared = {}
+            if isinstance(sec_pairs, _Pairs):
+                for k, v in sec_pairs:
+                    if k in declared:
+                        bad.append((0, "manifest duplicate section key %s" % k))
+                        manifest_bad += 1
+                    declared[k] = v
+            else:
+                bad.append((0, "manifest invalid sections object"))
+                manifest_bad += 1
+            always = set(top.get("always_sections") or [])
+            sec_ids = [s[0] for s in sections]
+            for sid in sec_ids:
+                if sid not in declared and sid not in always:
+                    bad.append((0, "manifest missing section %s" % sid))
+                    manifest_bad += 1
+            known = set(sec_ids)
+            for sid in sorted(set(declared) | always):
+                if sid not in known:
+                    bad.append((0, "manifest unknown section %s" % sid))
+                    manifest_bad += 1
+            if set(declared) & always:
+                bad.append((0, "manifest section in both sections and always_sections"))
+                manifest_bad += 1
+        except Exception as e:  # noqa: BLE001
+            bad.append((0, "manifest invalid: %s" % e))
+            manifest_bad = 1
+    print("CHECK_MANIFEST_BAD\t%d" % manifest_bad)
     print("CHECK_SECTIONS\t%d" % len(sections))
     print("CHECK_PROLOGUE_SIDE_EFFECTS\t%d" % len(bad))
     for ln, raw in bad:
@@ -1093,6 +1476,12 @@ def main(argv):
         cmd_summary(argv[2], argv[3])
     elif cmd == "check":
         return cmd_check(argv[2])
+    elif cmd == "changed":
+        base = argv[3] if len(argv) > 3 else os.environ.get("GATE_DIFF_BASE", "")
+        root = argv[4] if len(argv) > 4 else os.getcwd()
+        cmd_changed(argv[2], root, base)
+    elif cmd == "selftest-cache":
+        return cmd_selftest_cache(argv[2])
     else:
         raise SystemExit("gate_sections: 未知子命令 %r" % cmd)
     return 0

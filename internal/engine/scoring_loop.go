@@ -1708,6 +1708,13 @@ func (e *Engine) saveM8Peak(peak float64) {
 // sampled only during the session; and gateway uplink report age). Unknown/not-applicable writes 0,
 // which never trips a gt rule.
 func (e *Engine) refreshStalenessGauges() {
+	// §B04-20261220 交易时段量规：0 休市/非连续竞价，1 交易中。
+	// 告警规则用它做交易日历/休市抑制，避免收盘后 stale/degraded 噪声。
+	sessionActive := int64(0)
+	if data.IsTradingDay(cntime.Now()) && data.IsContinuousTrade(cntime.Now()) {
+		sessionActive = 1
+	}
+	metrics.SetGauge("trading_session_active", sessionActive)
 	quoteAge := int64(0)
 	if data.IsActiveSession(time.Now()) {
 		e.mu.RLock()
@@ -1727,7 +1734,7 @@ func (e *Engine) refreshStalenessGauges() {
 	// 全天候写值就是每天一条假故障，与 quote_staleness_sec「只在盘中采集」同一条纪律）；
 	// 非盘中/未启用/未装配一律写 0，规则用 ge 2 判，0 与 1（健康）都不触发。
 	feedCode := int64(0)
-	if data.IsTradingDay(time.Now()) && data.IsContinuousTrade(time.Now()) {
+	if data.IsTradingDay(cntime.Now()) && data.IsContinuousTrade(cntime.Now()) {
 		e.mu.RLock()
 		ff := e.fetcher
 		e.mu.RUnlock()
@@ -1742,7 +1749,7 @@ func (e *Engine) refreshStalenessGauges() {
 	// 判档函数是 e.blindAlertCode 单点（规则文案与用例都断同一套档），且本腿只是读数：
 	// **不许**在这里动降级链、健康线或下单判定（owner 边界，§STARVE-STALE 的 J0 同规）。
 	blindCode := int64(0)
-	if data.IsTradingDay(time.Now()) && data.IsContinuousTrade(time.Now()) {
+	if data.IsTradingDay(cntime.Now()) && data.IsContinuousTrade(cntime.Now()) {
 		blindCode = e.blindAlertCode(e.sizingContextFor(""))
 	}
 	metrics.SetGauge("sizing_blind_state", blindCode)
@@ -1753,7 +1760,7 @@ func (e *Engine) refreshStalenessGauges() {
 	// 规则 flow_downgraded 用 ge 2 判（一档降频是主动让路，不打扰人）。
 	// 本腿只报不断：不许在这里动 TTL、重试或下单判定。
 	flowDown := int64(0)
-	if data.IsTradingDay(time.Now()) && data.IsContinuousTrade(time.Now()) {
+	if data.IsTradingDay(cntime.Now()) && data.IsContinuousTrade(cntime.Now()) {
 		flowDown = int64(e.FlowDowngradeLevel())
 	}
 	metrics.SetGauge("flow_downgrade_state", flowDown)
@@ -1771,7 +1778,7 @@ func (e *Engine) refreshStalenessGauges() {
 	// and always the worst code across accounts (the gauge is label-free). 0 means "this machine has
 	// no remote leg at all", so today's single-machine deployment never turns red.
 	friendLeg := int64(0)
-	if data.IsTradingDay(time.Now()) && data.IsContinuousTrade(time.Now()) {
+	if data.IsTradingDay(cntime.Now()) && data.IsContinuousTrade(cntime.Now()) {
 		friendLeg = e.WorstFriendLegState()
 	}
 	metrics.SetGauge("friend_leg_state", friendLeg)

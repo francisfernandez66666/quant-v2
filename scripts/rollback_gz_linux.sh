@@ -32,6 +32,10 @@ done
 
 if [ "$SELFTEST" = "1" ]; then
   if [ -z "$BACKUP" ]; then
+    # §EVAL06：回滚清单必须与 deploy_guangzhou.sh 的 5 枚二进制一致（含 dataload）
+    for b in quant researchd dataload research qmtctl; do
+      grep -q "for bin in .*${b}" "$0" || { echo "ROLLBACK_SELFTEST_FAIL missing_bin=$b"; exit 1; }
+    done
     echo "ROLLBACK_SELFTEST_OK missing_backup_refused"
     exit 0
   fi
@@ -67,7 +71,7 @@ else
 fi
 
 run_remote "systemctl stop quant quant-research pydata"
-for bin in quant researchd research qmtctl; do
+for bin in quant researchd dataload research qmtctl; do
   case "$bin" in
     research) sub="research" ;;
     *) sub="$bin" ;;

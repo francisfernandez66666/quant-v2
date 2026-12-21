@@ -1,0 +1,11 @@
+# §EVAL04-20261220 daily risk stress report timer (Mon-Fri 15:20 Beijing, after close).
+[Unit]
+Description=Quant daily risk stress report timer
+
+[Timer]
+OnCalendar=Mon-Fri 15:20:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

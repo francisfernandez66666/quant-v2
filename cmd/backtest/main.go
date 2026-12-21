@@ -42,6 +42,7 @@ import (
 	"quant-trading-v2/internal/llmcfg"
 	"quant-trading-v2/internal/newsagent"
 	"quant-trading-v2/internal/report"
+	"quant-trading-v2/internal/research"
 	"quant-trading-v2/internal/sector_agent"
 	"quant-trading-v2/internal/server"
 	"quant-trading-v2/internal/store" // §ADJ P0-A：仅用于数据源路由装配（ConfigureSource 唯一写入口）
@@ -487,15 +488,16 @@ func splitCSV(s string) []string {
 
 // jsonReport 回测 JSON 报告结构.
 type jsonReport struct {
-	CapturedAt time.Time              `json:"captured_at"`
-	Since      time.Time              `json:"since"`
-	Cycles     int                    `json:"cycles"`
-	Params     *config.Rules          `json:"params"` // 全参数
-	D1         *config.D1Config       `json:"d1"`
-	Watchlist  []string               `json:"watchlist"`
-	CycleStats []cycleMetrics         `json:"cycles_stats"`
-	Health     [][]healthItem         `json:"health"`
-	Dashboard  *display.DashboardData `json:"dashboard,omitempty"`
+	CapturedAt time.Time                     `json:"captured_at"`
+	Since      time.Time                     `json:"since"`
+	Cycles     int                           `json:"cycles"`
+	Params     *config.Rules                 `json:"params"` // 全参数
+	D1         *config.D1Config              `json:"d1"`
+	Watchlist  []string                      `json:"watchlist"`
+	CycleStats []cycleMetrics                `json:"cycles_stats"`
+	Health     [][]healthItem                `json:"health"`
+	Dashboard  *display.DashboardData        `json:"dashboard,omitempty"`
+	Manifest   *research.ResearchRunManifest `json:"manifest,omitempty"`
 }
 
 // writeJSONReport 输出 report.json（全参数 + 每 cycle 指标 + 健康项 + 最终看板）.
@@ -504,6 +506,24 @@ func writeJSONReport(o *backtestOptions, cycles []cycleMetrics, health [][]healt
 	// 返回两份指针，与 Watch/Load 的指针发布无竞态，也不会取到「半新一旧」的跨版本组合
 	//（旧写法 o.cfgMgr.Rules / o.cfgMgr.D1 是无锁字段裸读，属本缺陷锤实的 race 通道）。
 	rulesSnap, d1Snap := o.cfgMgr.RulesD1Snapshot()
+	// §EVAL02 研究清单：回测报告附带代码/配置/数据/因子版本（哈希，不含密钥）。
+	manifest, merr := research.BuildResearchRunManifest(research.ManifestInput{
+		RunID:      fmt.Sprintf("bt-cycle-%s-%d", o.since.Format("20060102"), o.cycles),
+		CreatedAt:  cntime.Now().UTC(),
+		CodeCommit: research.ResolveCodeCommit(""),
+		Config: map[string]any{
+			"params": rulesSnap, "d1": d1Snap, "watchlist": o.watchlist,
+			"cycles": o.cycles, "since": o.since.Format(time.RFC3339),
+		},
+		Dataset: map[string]any{
+			"as_of": o.since.Format(time.RFC3339), "watchlist": o.watchlist,
+		},
+		FactorSet: map[string]any{"panel_assembly_tag": research.PanelAssemblyTag()},
+		CodePath:  "cmd/backtest",
+		AsOf:      o.since.Format("2006-01-02"),
+		FetchedAt: cntime.Now().UTC().Format(time.RFC3339),
+		Sources:   []string{"realtime_quote", "news", "d1"},
+	})
 	report := jsonReport{
 		CapturedAt: time.Now(),
 		Since:      o.since,
@@ -515,11 +535,25 @@ func writeJSONReport(o *backtestOptions, cycles []cycleMetrics, health [][]healt
 		Health:     health,
 		Dashboard:  dashboard,
 	}
+	if merr == nil {
+		report.Manifest = &manifest
+	}
 	raw, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(o.outDir, "report.json"), raw, 0644)
+	if err := os.WriteFile(filepath.Join(o.outDir, "report.json"), raw, 0644); err != nil {
+		return err
+	}
+	if merr == nil {
+		if mraw, err := json.MarshalIndent(manifest, "", "  "); err == nil {
+			_ = os.WriteFile(filepath.Join(o.outDir, "manifest.json"), mraw, 0644)
+		}
+		if err := research.AppendRunRegistry(o.outDir, manifest); err != nil {
+			log.Printf("[backtest] 写研究注册表失败: %v", err)
+		}
+	}
+	return nil
 }
 
 // writeSignalsCSV 导出最终信号明细 CSV.

@@ -138,7 +138,7 @@ func (n *Notifier) inQuietHours(now time.Time) bool {
 // 且已配置 gateway/ntfy 时投递（nil 门控自然落空，WS/Webhook 不受网关配置影响）。
 // ——去重设计（显式声明）：扇出内聚后，调用方**不得**在 Push 之后再直调 PushGateway，
 // 否则同一条消息双发。生产原 2 个直调点已按此收敛为仅 Push：
-//   - internal/engine/engine.go pushCriticalAlerts（清仓/止损/交易强提醒）
+//   - internal/engine/engine_export.go pushCriticalAlerts（清仓/止损/交易强提醒）
 //   - cmd/quant/main.go 行情覆盖断言告警
 //
 // cmd/researchd 的 SetAlertFunc 不经 Push（只走网关），语义独立、无需去重。

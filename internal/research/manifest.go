@@ -13,6 +13,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
@@ -29,6 +31,10 @@ type ResearchRunManifest struct {
 	FactorVersion string `json:"factor_version"`
 	Seed          int64  `json:"seed"`
 	CodePath      string `json:"code_path"`
+	// §EVAL02 PIT 元数据：数据截止日与来源清单（禁止未来数据泄漏的可审计锚）。
+	AsOf      string   `json:"as_of,omitempty"`
+	FetchedAt string   `json:"fetched_at,omitempty"`
+	Sources   []string `json:"sources,omitempty"`
 }
 
 // ManifestInput 清单输入。Config/Dataset/FactorSet 可以是任意可 JSON 序列化对象，
@@ -42,6 +48,9 @@ type ManifestInput struct {
 	FactorSet  any
 	Seed       int64
 	CodePath   string
+	AsOf       string
+	FetchedAt  string
+	Sources    []string
 }
 
 // BuildResearchRunManifest 构建确定性清单：同一输入（含 CreatedAt/Seed）必须得到同一哈希。
@@ -76,7 +85,46 @@ func BuildResearchRunManifest(in ManifestInput) (ResearchRunManifest, error) {
 		FactorVersion: panelAssemblyTag + ":" + factor,
 		Seed:          in.Seed,
 		CodePath:      path,
+		AsOf:          in.AsOf,
+		FetchedAt:     in.FetchedAt,
+		Sources:       in.Sources,
 	}, nil
+}
+
+// ResolveCodeCommit 解析代码指纹：优先构建期注入的包变量，其次环境变量，缺省 unknown。
+// 回测/实盘共用同一解析口径，清单里不写任何密钥。
+func ResolveCodeCommit(injected string) string {
+	if injected != "" && injected != "unknown" {
+		return injected
+	}
+	if v := os.Getenv("QUANT_BUILD_COMMIT"); v != "" {
+		return v
+	}
+	return "unknown"
+}
+
+// ResolveDataDir 研究数据目录：QUANT_DATA_DIR 优先，否则 ~/.quant-trading-v2。
+func ResolveDataDir() string {
+	if v := os.Getenv("QUANT_DATA_DIR"); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".quant-trading-v2"
+	}
+	return filepath.Join(home, ".quant-trading-v2")
+}
+
+// Summary 一行版本摘要（前端/日志/候选 reason 共用，不含任何敏感值）。
+func (m ResearchRunManifest) Summary() string {
+	short := func(s string) string {
+		if len(s) > 12 {
+			return s[:12]
+		}
+		return s
+	}
+	return fmt.Sprintf("run=%s commit=%s config=%s dataset=%s factor=%s as_of=%s",
+		m.RunID, m.CodeCommit, short(m.ConfigHash), short(m.DatasetHash), m.FactorVersion, m.AsOf)
 }
 
 // stableHash 对任意 JSON 可序列化值做 sha256；map 键由 encoding/json 排序，结果稳定。

@@ -56,7 +56,7 @@ func TestSizingInjectNotBlockedByTGate(t *testing.T) {
 	}
 
 	// 两处估值轮都必须接线
-	for _, f := range []string{"registry.go", "engine.go"} {
+	for _, f := range []string{"registry.go", "engine_order.go"} {
 		s := mustRead(t, f)
 		if !strings.Contains(s, "e.injectPaperSizing(") {
 			t.Fatalf("%s 未调用 injectPaperSizing —— 该路径的定权上下文不会被注入", f)
@@ -69,7 +69,7 @@ func TestSizingInjectNotBlockedByTGate(t *testing.T) {
 // 顺序反了虽然这一轮仍能用（sizingCtx 只影响买入裁定，估值不读它），但"先估值后注入"意味着
 // 本轮 Mark 用的是上一轮的上下文——两处口径会错开一轮，面板与开腿对不上。锁住顺序成本极低。
 func TestSizingInjectBeforeMarkToMarket(t *testing.T) {
-	for _, f := range []string{"registry.go", "engine.go"} {
+	for _, f := range []string{"registry.go", "engine_order.go"} {
 		s := mustRead(t, f)
 		i := strings.Index(s, "e.injectPaperSizing(")
 		j := strings.Index(s, "pe.MarkToMarket(")

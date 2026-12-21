@@ -1,0 +1,30 @@
+# §B05-20261220 heavy research job (off-hours only; replaces ad-hoc intraday runs).
+# Override QUANT_RESEARCH_HEAVY_CMD in /etc/quant.env, e.g. a backtest/optimize CLI invocation.
+[Unit]
+Description=Quant heavy research job (off-hours)
+After=network-online.target quant-research.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=quant
+Group=quant
+WorkingDirectory=/var/lib/quant-trading-v2
+EnvironmentFile=-/etc/quant.env
+Environment=TZ=Asia/Shanghai
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+Environment=QUANT_RESEARCH_HEAVY_CMD=/opt/quant/researchd --once
+ExecStart=/bin/bash -c 'exec /opt/quant/scripts/research_heavy_job.sh $QUANT_RESEARCH_HEAVY_CMD'
+Nice=10
+CPUWeight=8
+CPUQuota=180%
+MemoryMax=3584M
+MemorySwapMax=512M
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/quant-trading-v2 /var/lib/node_exporter/textfile_collector
+PrivateTmp=true

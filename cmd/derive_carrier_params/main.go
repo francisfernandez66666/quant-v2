@@ -318,7 +318,7 @@ func collectFlow(c *collector) {
 // 执行器里的 t_commission_rate / t_min_commission / t_stamp_tax_rate / t_slippage_bps
 // 全部从这一处来。
 func collectPaperCost(c *collector) {
-	const src = "internal/paper/paper.go:DefaultConfig"
+	const src = "internal/paper/paper_config.go:DefaultConfig"
 	p := paper.DefaultConfig()
 	c.put("t_commission_rate", src, p.CommissionRate)
 	c.put("t_min_commission", src, p.MinCommission)

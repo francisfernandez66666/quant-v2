@@ -1,0 +1,11 @@
+# §B05-20261220 heavy research timer: off-hours only (22:30 Beijing, Mon-Fri).
+[Unit]
+Description=Quant heavy research job timer (off-hours)
+
+[Timer]
+OnCalendar=Mon-Fri 22:30:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

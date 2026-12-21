@@ -225,7 +225,7 @@ func TestFilledTLegIsInPositions(t *testing.T) {
 // 目标公式本身不收现金参数（F1 已证），所以"二次扣现金"只可能发生在调用点。
 // 源码级断言两件事：AvailableCash() 只读一次；antiCash 只有"定义 + 传入 ordbudget"两处。
 func TestNoDoubleCountCash(t *testing.T) {
-	body := funcBody(t, "engine.go", "dynamicBuyQty")
+	body := funcBody(t, "engine_order.go", "dynamicBuyQty")
 	if got := strings.Count(body, "AvailableCash()"); got != 1 {
 		t.Fatalf("dynamicBuyQty 只能读一次券商可用现金（多读一次就可能各扣一次），实得 %d", got)
 	}

@@ -390,11 +390,11 @@ export default function Admin() {
   async function createTenant() {
     if (!tenantForm.name.trim()) { showToast('租户名称必填', 'error'); return }
     // §S01：租户管理员口令前置校验（至少 8 位且非全空白），避免先建租户后建号失败留半成品。
-    if (tenantForm.adminUser && [...tenantForm.adminPass].length < 8) {
-      showToast('租户管理员密码至少 8 位', 'error'); return
-    }
     if (tenantForm.adminUser && !tenantForm.adminPass.trim()) {
       showToast('租户管理员密码不能全为空白', 'error'); return
+    }
+    if (tenantForm.adminUser && [...tenantForm.adminPass].length < 8) {
+      showToast('租户管理员密码至少 8 位', 'error'); return
     }
     setTenantSaving(true)
     try {
@@ -478,6 +478,10 @@ export default function Admin() {
       setCreateMsgType('err'); return
     }
     // §S01：按码点计长度，与后端 utf8.RuneCountInString 口径一致（8 个汉字=8 位）。
+    if (!newUser.password.trim()) {
+      setCreateMsg('初始密码不能全为空白')
+      setCreateMsgType('err'); return
+    }
     if ([...newUser.password].length < 8) {
       setCreateMsg('初始密码至少 8 位')
       setCreateMsgType('err'); return

@@ -34,9 +34,9 @@ func TestConfidenceTier(t *testing.T) {
 }
 
 func TestSyncMessagesEntryCardsPassStrategySwitch(t *testing.T) {
-	src, err := os.ReadFile("engine.go")
+	src, err := os.ReadFile("engine_export.go")
 	if err != nil {
-		t.Fatalf("读 engine.go 失败: %v", err)
+		t.Fatalf("读 engine_export.go 失败: %v", err)
 	}
 	body := string(src)
 	start := strings.Index(body, "func (e *Engine) syncMessages(")

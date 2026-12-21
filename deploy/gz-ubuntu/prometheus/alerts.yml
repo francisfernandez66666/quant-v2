@@ -56,24 +56,24 @@ groups:
           description: "Check systemctl status quant-backup.timer/quant-backup.service; populate the textfile metric with backup_textfile_collector.sh."
 
       - alert: QuantDataStale
-        expr: quant_gauge_quote_staleness_sec > 600
+        expr: quant_gauge_trading_session_active == 1 and quant_gauge_quote_staleness_sec > 600
         for: 3m
         labels:
           severity: warning
           runbook: docs/OBSERVABILITY_GZ_20261220.md#data-stale
         annotations:
           summary: "quote staleness over 10m during active session"
-          description: "Check /api/data_source_health and /api/status; market-closed/holiday readings are expected and silenced by calendar."
+          description: "Check /api/data_source_health and /api/status; market-closed/holiday readings are silenced by quant_gauge_trading_session_active==1 (trading calendar)."
 
       - alert: QuantDataSourceDegraded
-        expr: quant_gauge_feed_broker_state >= 2 or quant_gauge_sizing_blind_state >= 2 or quant_gauge_flow_downgrade_state >= 2
+        expr: quant_gauge_trading_session_active == 1 and (quant_gauge_feed_broker_state >= 2 or quant_gauge_sizing_blind_state >= 2 or quant_gauge_flow_downgrade_state >= 2 or increase(quant_data_source_events_total{outcome=~"degraded|lkg_hit|blind"}[10m]) > 0)
         for: 5m
         labels:
           severity: warning
           runbook: docs/OBSERVABILITY_GZ_20261220.md#data-stale
         annotations:
-          summary: "quote feed/index/flow degraded state"
-          description: "Check feed_broker_state, sizing_blind_state (index blind) and flow_downgrade_state; inspect /api/data_source_health."
+          summary: "quote feed/index/flow degraded state or data-source fallback event"
+          description: "Check feed_broker_state, sizing_blind_state (index blind) and flow_downgrade_state; inspect /api/data_source_health and quant_data_source_events_total."
 
       - alert: QuantLogin429Spike
         expr: sum(rate(quant_http_429_total[5m])) > 0.2
@@ -104,3 +104,33 @@ groups:
         annotations:
           summary: "quant-research memory near 3584M limit or host low on memory"
           description: "Research is near MemoryMax; defer heavy jobs to off-hours and inspect running tasks."
+
+      - alert: QuantResearchJobFailed
+        expr: quant_research_job_last_exit_code != 0
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#research-heavy
+        annotations:
+          summary: "off-hours heavy research job failed"
+          description: "Check journalctl -u quant-research-heavy.service and quant_research_job_last_exit_code."
+
+      - alert: QuantResearchJobSlow
+        expr: quant_research_job_duration_seconds > 4 * 3600
+        for: 10m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#research-heavy
+        annotations:
+          summary: "off-hours heavy research job exceeded 4h"
+          description: "Inspect quant_research_job_duration_seconds/cpu_seconds and consider splitting the job or lowering CPUQuota."
+
+      - alert: QuantRiskStressHigh
+        expr: quant_risk_stress_alert == 1 or quant_risk_stress_max_loss_pct > 10
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#risk-stress
+        annotations:
+          summary: "daily read-only risk stress report exceeded threshold"
+          description: "Inspect runs/risk_reports/<date>.json and alerts.jsonl; report is read-only and never trades."

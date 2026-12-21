@@ -176,7 +176,7 @@ export default function Research() {
   // ── 回测状态：各候选的加载/运行/结果/进度与任务列表 ──
   const [backtestLoading, setBacktestLoading] = useState({})
   const [backtestState, setBacktestState] = useState({})
-  const [backtestResult, setBacktestResult] = useState({})
+  const [backtestResult, setBacktestResult] = useState({}); const [backtestManifest, setBacktestManifest] = useState({})
   const [backtestProgress, setBacktestProgress] = useState({})
   const [backtestJobs, setBacktestJobs] = useState([])
   // ── 手动发起全量回测的表单状态：候选选择/开始结束日期/选股数/最小样本 ──
@@ -1264,7 +1264,7 @@ export default function Research() {
           setBacktestLoading((b) => ({ ...b, [id]: false }))
           setBacktestState((b) => ({ ...b, [id]: 'done' }))
           setBacktestProgress((p) => ({ ...p, [id]: null }))
-          setBacktestResult((r) => ({ ...r, [id]: j.avg_excess }))
+          setBacktestResult((r) => ({ ...r, [id]: j.avg_excess })); if (j.manifest_summary) setBacktestManifest((m) => ({ ...m, [id]: j.manifest_summary }))
           c.avg_excess = j.avg_excess
           syncJobIntoList({ status: 'done', candidate_id: id, progress: '100%', avg_excess: j.avg_excess })
           // §P3-FE P6：toast 与任务表/候选卡同走 fmtExcess，缺数不再谎报「0%」而是「-」占位
@@ -1659,7 +1659,7 @@ export default function Research() {
               </div>
             )}
             {/* 已出结果：回填的回测超额局部展示（§P3-FE：与任务表同源 signColor + fmtExcess） */}
-            {backtestResult[c.id] && <span style={{ color: signColor(backtestResult[c.id]) }}>回测超额 {fmtExcess(backtestResult[c.id])}</span>}
+            {backtestResult[c.id] && <span style={{ color: signColor(backtestResult[c.id]) }}>回测超额 {fmtExcess(backtestResult[c.id])}</span>}{backtestManifest[c.id] && <span style={{ color: '#666', fontSize: 12, marginLeft: 8 }} title="研究运行清单（代码/配置/数据/因子版本）">{backtestManifest[c.id]}</span>}
           </div>
         )}
         {!canApprove && c.status === 'proposed' && <div style={{ marginTop: 10, color: 'var(--app-muted)', fontSize: 12 }}>无审批权限（需管理员授予 research_approve）</div>}

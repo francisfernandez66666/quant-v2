@@ -20,6 +20,51 @@ var (
 	gauges  = map[string]*atomic.Int64{}
 )
 
+// §B04-20261220 按源带标签的数据源指标（成功/失败/降级/LKG 命中/盲区 + 最近成功时间戳）。
+// 不引外部依赖：仍手写 Prometheus text 暴露，标签值做安全转义（只允许源名/结果枚举）。
+var (
+	labeledMu      sync.Mutex
+	sourceEvents   = map[string]*atomic.Int64{} // key = source + "\x00" + outcome
+	sourceLastOK   = map[string]*atomic.Int64{} // key = source
+	sourceEventSet = map[string]bool{}
+	sourceOKSet    = map[string]bool{}
+)
+
+// RecordDataSourceEvent 递增某个数据源的结果计数（outcome: success/failure/degraded/lkg_hit/blind）。
+// English: increments a labeled data-source outcome counter.
+func RecordDataSourceEvent(source, outcome string) {
+	if source == "" || outcome == "" {
+		return
+	}
+	key := source + "\x00" + outcome
+	labeledMu.Lock()
+	c, ok := sourceEvents[key]
+	if !ok {
+		c = &atomic.Int64{}
+		sourceEvents[key] = c
+		sourceEventSet[key] = true
+	}
+	labeledMu.Unlock()
+	c.Add(1)
+}
+
+// SetDataSourceLastSuccess 记录某数据源最近一次成功的时间戳（Unix 秒）。
+// English: records the last successful timestamp for a data source.
+func SetDataSourceLastSuccess(source string, ts int64) {
+	if source == "" {
+		return
+	}
+	labeledMu.Lock()
+	g, ok := sourceLastOK[source]
+	if !ok {
+		g = &atomic.Int64{}
+		sourceLastOK[source] = g
+		sourceOKSet[source] = true
+	}
+	labeledMu.Unlock()
+	g.Store(ts)
+}
+
 // SetGauge 设置/创建量规值（整数；需要小数的指标按 1000 倍存，Prometheus 侧除回来）。
 // English: sets a gauge (integer scale; fractional metrics are stored ×1000 and scaled back in
 // exposition comments).
@@ -95,7 +140,64 @@ func PrometheusExposition() string {
 		s += fmt.Sprintf("# TYPE quant_gauge_%s gauge\nquant_gauge_%s %d\n",
 			sanitizeName(name), sanitizeName(name), gauges[name].Load())
 	}
+	// §B04 按源带标签的数据源结果计数与最近成功时间戳（确定性排序）
+	labeledMu.Lock()
+	evKeys := make([]string, 0, len(sourceEvents))
+	for k := range sourceEvents {
+		evKeys = append(evKeys, k)
+	}
+	okKeys := make([]string, 0, len(sourceLastOK))
+	for k := range sourceLastOK {
+		okKeys = append(okKeys, k)
+	}
+	labeledMu.Unlock()
+	sort.Strings(evKeys)
+	if len(evKeys) > 0 {
+		s += "# HELP quant_data_source_events_total 数据源结果计数（按 source/outcome 标签）\n" +
+			"# TYPE quant_data_source_events_total counter\n"
+		for _, k := range evKeys {
+			parts := splitLabelKey(k)
+			s += fmt.Sprintf("quant_data_source_events_total{source=\"%s\",outcome=\"%s\"} %d\n",
+				labelEscape(parts[0]), labelEscape(parts[1]), sourceEvents[k].Load())
+		}
+	}
+	sort.Strings(okKeys)
+	if len(okKeys) > 0 {
+		s += "# HELP quant_data_source_last_success_timestamp_seconds 数据源最近成功时间戳\n" +
+			"# TYPE quant_data_source_last_success_timestamp_seconds gauge\n"
+		for _, src := range okKeys {
+			s += fmt.Sprintf("quant_data_source_last_success_timestamp_seconds{source=\"%s\"} %d\n",
+				labelEscape(src), sourceLastOK[src].Load())
+		}
+	}
 	return s
+}
+
+func splitLabelKey(k string) [2]string {
+	for i := 0; i < len(k); i++ {
+		if k[i] == 0 {
+			return [2]string{k[:i], k[i+1:]}
+		}
+	}
+	return [2]string{k, ""}
+}
+
+// labelEscape 转义 Prometheus 标签值中的反斜杠/引号/换行。
+func labelEscape(s string) string {
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			out = append(out, '\\', '\\')
+		case '"':
+			out = append(out, '\\', '"')
+		case '\n':
+			out = append(out, '\\', 'n')
+		default:
+			out = append(out, s[i])
+		}
+	}
+	return string(out)
 }
 
 // sanitizeName 把指标名里的非字母数字下划线替换为下划线（Prometheus 指标名仅允许 [a-zA-Z0-9_:]）。

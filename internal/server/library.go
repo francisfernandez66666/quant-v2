@@ -903,7 +903,7 @@ func (s *Server) handleBacktestStatus(w http.ResponseWriter, r *http.Request) {
 	if respKind == "candidate" {
 		_, ref = resolveBacktestRef(id)
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"candidate_id": ref,
 		"kind":         respKind,
 		"status":       apiStatusOf(t.Status),
@@ -912,7 +912,17 @@ func (s *Server) handleBacktestStatus(w http.ResponseWriter, r *http.Request) {
 		"error":        t.Error,
 		"started":      started,
 		"task_id":      t.ID,
-	})
+	}
+	// §EVAL02：候选最近一次回测的 manifest 摘要（旧候选无文件则省略字段，不报错）。
+	if respKind == "candidate" {
+		if cid, perr := strconv.ParseInt(fmt.Sprint(ref), 10, 64); perr == nil {
+			if m, merr := research.ReadCandidateManifest(s.researchDir, cid); merr == nil && m != nil {
+				resp["manifest"] = m
+				resp["manifest_summary"] = m.Summary()
+			}
+		}
+	}
+	writeJSON(w, 200, resp)
 }
 
 // handleBacktestRunning 处理 GET /api/research/backtest/running：返回所有未终结的回测任务

@@ -1,0 +1,11 @@
+# §B05-20261220 daily backup timer (after A-share close; Mon-Fri).
+[Unit]
+Description=Quant daily backup timer
+
+[Timer]
+OnCalendar=Mon-Fri 15:35:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

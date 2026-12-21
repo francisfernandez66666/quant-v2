@@ -35,7 +35,7 @@ func readEngineSrc(t *testing.T, name string) string {
 // TestSectorWorkerJobsAreGuardedPerJob 板块并发拉取的 worker：每个任务必须各自包一层 recover，
 // 且守卫必须在 `for nf := range jobs` 体内（在 goroutine 顶部＝worker 带病退出、投喂侧永久阻塞）。
 func TestSectorWorkerJobsAreGuardedPerJob(t *testing.T) {
-	src := readEngineSrc(t, "engine.go")
+	src := readEngineSrc(t, "engine_core.go")
 	at := strings.Index(src, "for nf := range jobs {")
 	if at < 0 {
 		t.Fatalf("找不到板块 worker 的任务循环（形状变了，本锁的对照点失效）")
@@ -59,7 +59,7 @@ func TestSectorWorkerJobsAreGuardedPerJob(t *testing.T) {
 
 // TestConceptSyncGoroutineGuarded 概念库日同步的 goroutine 必须有 recover（今日失败次日再试，不在本 goroutine 重试）。
 func TestConceptSyncGoroutineGuarded(t *testing.T) {
-	src := readEngineSrc(t, "engine.go")
+	src := readEngineSrc(t, "engine_risk.go")
 	at := strings.Index(src, "go func() {\n\t\t// 概念库同步")
 	if at < 0 {
 		// 注释文字可能被 gofmt 之外的改动挪位，退而求其次按调用点定位。

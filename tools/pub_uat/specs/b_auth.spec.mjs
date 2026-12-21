@@ -118,6 +118,8 @@ test.describe('B 段 · 登录后主流程（只读）', () => {
     expect(req.headers.authorization, '登录请求不得带 Authorization').toBeUndefined()
     // 响应字节：键集合恰为六键（server.go:1252-1266 的登录回包）
     expect(req.status, '登录状态码').toBe(200)
+    // §T01：整份 JSON 解析前必须先过内联完整性闸（登录响应体很小，应完整内联）
+    expect(bodyInlineComplete(req), '登录响应体应完整内联').toBe(true)
     const body = JSON.parse(req.bodyFull || '{}')
     // 响应字节：键集合恰为七键（server.go:1274-1287 的登录回包）。
     // §2026-10-23 现网实测修正：旧写法只列六键（漏 expires_at）——现网登录回包**确实**回
@@ -192,6 +194,7 @@ test.describe('B 段 · 登录后主流程（只读）', () => {
     expect(me, '挂载期必须做一次会话对账（api/index.js:498-501）').toBeTruthy()
     expect(me.status, '对账状态码').toBe(200)
     expect(me.headers.authorization, '鉴权头只记长度形态').toMatch(/^Bearer <len=\d+>$/)
+    expect(bodyInlineComplete(me), 'auth/me 响应体应完整内联').toBe(true)
     const body = JSON.parse(me.bodyFull || '{}')
     for (const k of ['id', 'username', 'role', 'perms', 'enabled', 'tenant_id']) {
       expect(Object.keys(body).includes(k), 'auth/me 必含键 ' + k + '，实到键集=' + JSON.stringify(Object.keys(body))).toBe(true)
@@ -221,6 +224,7 @@ test.describe('B 段 · 登录后主流程（只读）', () => {
     expect(tk, '必须先取一次性 SSE 票据（api/index.js:1601）').toBeTruthy()
     expect(tk.method, '票据请求方法').toBe('POST')
     expect(tk.status, '票据状态码').toBe(200)
+    expect(bodyInlineComplete(tk), 'SSE 票据响应体应完整内联').toBe(true)
     const t = JSON.parse(tk.bodyFull || '{}')
     expect(t.ticket, '票据已脱敏为长度形态').toMatch(/^<len=\d+>$/)
     expect(Number(String(t.ticket).match(/len=(\d+)/)[1]), '票据长度（48 位 hex）').toBe(48)
@@ -372,8 +376,9 @@ test.describe('B 段 · 登录后主流程（只读）', () => {
     // 系统卡健康标记与三张健康表读数必须同源：任一源为 false 就不许满屏 ●
     const health = {}
     for (const p of ['/api/data_source_health', '/api/news_source_health', '/api/engine_health']) {
-      const r = w.recs.filter((x) => x.url.includes(p) && x.status).pop()
-      health[p] = r && r.bodyFull ? JSON.parse(r.bodyFull) : null
+      // §T01：整份内容判据走 apiGet 全量腿（页面内联件可能超 4096 截断）
+      const full = await apiGet(page, 'admin', p)
+      health[p] = full.status === 200 ? JSON.parse(full.text) : null
     }
     test.info().annotations.push({ type: 'health-readings', description: JSON.stringify(health).slice(0, 1500) })
     const sysCard = await page.evaluate(() => {
@@ -797,8 +802,9 @@ test.describe('B 段 · 登录后主流程（只读）', () => {
     //   阈值不抬；内联件只验截断形态，整份内容判据走 apiGet 全量腿（harness 三条纪律 ②）。
     expect(cfg.bytes, 'QMT 配置响应字节数').toBeGreaterThan(0)
     if (cfg.inlineTruncated) {
-      expect(cfg.inlineBytes, '截断内联字节数应 > 0 且 ≤ 4096').toBeGreaterThan(0)
-      expect(cfg.inlineBytes, '截断内联字节数应 ≤ 4096').toBeLessThanOrEqual(4096)
+      // §T01/B-15：超线内联件必然是前 4096 字符截断（BODY_INLINE_MAX），且显式带 inlineTruncated
+      expect(cfg.inlineTruncated, '截断标记必须为 true').toBe(true)
+      expect(cfg.inlineBytes, '截断内联字节数应恰为 BODY_INLINE_MAX=4096').toBe(4096)
     } else {
       expect(bodyInlineComplete(cfg), '未超线内联件必须完整').toBe(true)
     }

@@ -29,7 +29,7 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 
 # 编码/解码单点：探针绝不自己重写 p<价> 解析规则（那会让"探针说对、柜台上错"）。
 # 落位形态有三种，按序回退：仓库/朋友包 scripts 旁的 ../qmt_gateway；
@@ -144,7 +144,7 @@ def live(db_path, days=7, sample_pct=1.0):
     ok, why = codec_selfcheck()
     if not ok:
         return {"ok": 0, "mode": "live", "reason": why}
-    since = (date.today() - timedelta(days=days)).strftime("%Y-%m-%d")
+    since = (datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=days)).strftime("%Y-%m-%d")
     conn = _connect_ro(db_path)
     try:
         rows = conn.execute(

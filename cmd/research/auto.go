@@ -113,6 +113,11 @@ func cmdOptimize(db *store.DB, args []string) {
 			if v, ok := rep.AvgExcess[*h]; ok {
 				avgExcess = v
 			}
+			if rep.Manifest != nil {
+				if rerr := research.AppendRunRegistry(research.ResolveDataDir(), *rep.Manifest); rerr != nil {
+					log.Printf("[research] 写研究注册表失败: %v", rerr)
+				}
+			}
 			log.Printf("B4 回测验证: 事件=%d 入选=%d 平均超额=%s",
 				rep.TotalEvents, rep.TotalPicks, fmt.Sprintf("%.4f", avgExcess))
 		} else {
@@ -1675,6 +1680,16 @@ func backtestOneCandidate(db *store.DB, c store.Candidate, p candidateBacktestPa
 		rep.TotalEvents, rep.TotalPicks, avgExcess, avgExcess)
 	if p.minBtEvents > 0 && rep.TotalEvents < p.minBtEvents {
 		reason += fmt.Sprintf(" 事件不足(%d<%d) 统计意义弱", rep.TotalEvents, p.minBtEvents)
+	}
+	if rep.Manifest != nil {
+		dataDir := research.ResolveDataDir()
+		if rerr := research.AppendRunRegistry(dataDir, *rep.Manifest); rerr != nil {
+			log.Printf("[research] 写研究注册表失败: %v", rerr)
+		}
+		if werr := research.WriteCandidateManifest(dataDir, c.ID, *rep.Manifest); werr != nil {
+			log.Printf("[research] 写候选 manifest 失败: %v", werr)
+		}
+		reason += " manifest=" + rep.Manifest.Summary()
 	}
 	if err := db.AppendCandidateReason(c.ID, reason); err != nil {
 		return 0, fmt.Errorf("追加候选 Reason 失败: %w", err)

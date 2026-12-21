@@ -1,0 +1,24 @@
+# §B05-20261220 node_exporter (loopback only) + textfile collector for backup/research metrics.
+[Unit]
+Description=Prometheus node_exporter (loopback, textfile collector)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=node_exporter
+Group=node_exporter
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=127.0.0.1:9100 --collector.textfile.directory=/var/lib/node_exporter/textfile_collector
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/lib/node_exporter/textfile_collector
+MemoryMax=128M
+CPUQuota=10%
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

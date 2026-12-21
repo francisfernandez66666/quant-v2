@@ -1,0 +1,3 @@
+# §B08-20261220 static accessibility baseline (only decrease allowed)
+autoFocus 1
+tabIndex 2

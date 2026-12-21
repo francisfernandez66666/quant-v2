@@ -1,0 +1,16 @@
+# §B05-20261220 backup freshness textfile refresh (paired with quant-backup-metrics.timer).
+[Unit]
+Description=Refresh quant backup textfile metric
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/bin/bash /opt/quant/deploy/gz-ubuntu/prometheus/backup_textfile_collector.sh
+Environment=QUANT_BACKUP_STATE_DIR=/var/backups/quant
+Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/node_exporter/textfile_collector

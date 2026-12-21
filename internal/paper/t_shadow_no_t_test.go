@@ -203,14 +203,20 @@ func TestShadowNoTNotReadByDecisions(t *testing.T) {
 			}
 		}
 	}
-	// engine.go（Room/预算装配层）同样零引用；引擎只在 intraday_t.go 里注入开关。
-	b, err := os.ReadFile(filepath.Join(root, "internal", "engine", "engine.go"))
-	if err != nil {
-		t.Fatalf("读取 engine.go 失败：%v", err)
+	// engine_*.go（Room/预算装配层）同样零引用；引擎只在 intraday_t.go 里注入开关。
+	engFiles, err := filepath.Glob(filepath.Join(root, "internal", "engine", "engine_*.go"))
+	if err != nil || len(engFiles) == 0 {
+		t.Fatalf("列举 engine_*.go 失败：%v (n=%d)", err, len(engFiles))
 	}
-	for _, tok := range tokens {
-		if strings.Contains(string(b), tok) {
-			t.Fatalf("engine.go 引用了影子读数 %q：Room/预算层必须零引用", tok)
+	for _, path := range engFiles {
+		b, rerr := os.ReadFile(path)
+		if rerr != nil {
+			t.Fatalf("读取 %s 失败：%v", filepath.Base(path), rerr)
+		}
+		for _, tok := range tokens {
+			if strings.Contains(string(b), tok) {
+				t.Fatalf("%s 引用了影子读数 %q：Room/预算层必须零引用", filepath.Base(path), tok)
+			}
 		}
 	}
 }

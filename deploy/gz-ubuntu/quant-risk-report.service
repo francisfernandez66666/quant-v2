@@ -1,0 +1,25 @@
+# §EVAL04-20261220 daily read-only portfolio stress report (post-close, never trades).
+[Unit]
+Description=Quant daily risk stress report (read-only)
+After=network-online.target quant.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=quant
+Group=quant
+WorkingDirectory=/var/lib/quant-trading-v2
+EnvironmentFile=-/etc/quant.env
+Environment=TZ=Asia/Shanghai
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=RISK_REPORT_DIR=/var/lib/quant-trading-v2/risk_reports
+Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+ExecStart=/bin/bash -c 'exec /opt/quant/scripts/risk_stress_daily.sh'
+Nice=10
+CPUWeight=10
+MemoryMax=512M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/quant-trading-v2 /var/lib/node_exporter/textfile_collector
+PrivateTmp=true

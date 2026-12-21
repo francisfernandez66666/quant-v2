@@ -852,7 +852,7 @@ Probe "qmt:token fp agree across readable sources" ($tkBad.Count -eq 0) $tkDetai
 #   观测面上是**隐形**的：修没修好同样没人知道。所以修完之后必须把「今天有哪些战法出了信号」变成
 #   一条可复跑的读数，而不是再靠人盯。
 # 读法（只读，不新增凭据）：引擎的当日固化信号落 <DataDir>\signals_today.json
-#   （internal/engine/engine.go:558 + signal_store.go，键 code@strategy，跨重启恢复、交易日自动滚动）。
+#   （internal/engine/engine_export.go + signal_store.go，键 code@strategy，跨重启恢复、交易日自动滚动）。
 #   按 Recurse -Depth 2 收（dataDir 为空时该文件根本不落，属合法 no-file）。
 # 口径（2026-09-24 首跑后收紧，见下"为什么按文件分行"；同日 §88 扩桶后改精确等值）：战法一律取
 #   ASCII 的归一桶——Signal.StrategyType（runner 类型/规则 ID：dragon/double_bump/n_shape/

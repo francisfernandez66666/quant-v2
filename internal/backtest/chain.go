@@ -16,6 +16,7 @@ import (
 	"sort"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/factor"
 	"quant-trading-v2/internal/research"
 	"quant-trading-v2/internal/research/scoring"
@@ -231,11 +232,40 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 	}
 	windows := research.WindowChunks(dates, 0)
 
+	// §EVAL02 研究运行清单：把代码指纹/配置/数据区间/因子口径/面板装配 tag 固化进报告，
+	// 使每次回测都能回答"用了哪份代码、哪份数据、哪套配置、哪版因子"。
+	manifest, merr := research.BuildResearchRunManifest(research.ManifestInput{
+		RunID:      fmt.Sprintf("bt-%s-%s-%s", opts.Start, opts.End, opts.Rule.Fingerprint()),
+		CreatedAt:  cntime.Now().UTC(),
+		CodeCommit: research.ResolveCodeCommit(""),
+		Config: map[string]any{
+			"rule": opts.Rule, "cost": opts.Cost, "benchmark": opts.Benchmark,
+			"horizons": opts.Horizons, "min_limit_ups": opts.MinLimitUps,
+			"max_per_day": opts.MaxPerDay, "lookback": opts.Lookback,
+		},
+		Dataset: map[string]any{
+			"start": opts.Start, "end": opts.End, "trade_dates": len(dates),
+			"first_date": firstOrEmpty(dates), "last_date": lastOrEmpty(dates),
+		},
+		FactorSet: map[string]any{
+			"factors": opts.Rule.Factors, "directions": opts.Rule.Directions,
+			"panel_assembly_tag": research.PanelAssemblyTag(),
+			"adj_basis":          research.AdjBaselineVersion,
+		},
+		Seed:     0,
+		CodePath: "internal/backtest",
+		AsOf:     opts.End,
+		Sources:  []string{"kline", "sector_map", "d1", "index_daily"},
+	})
+
 	// 先立报告骨架（区间/基准/规则/持有期），事件与统计由下面的窗口循环逐段追加，
 	// 即使中途中断也能拿到已完成窗口的部分结果。
 	rep := &ChainReport{
 		Start: opts.Start, End: opts.End, Benchmark: opts.Benchmark,
 		Rule: opts.Rule, Horizons: opts.Horizons,
+	}
+	if merr == nil {
+		rep.Manifest = &manifest
 	}
 	total := len(events)
 	done := 0
@@ -542,4 +572,20 @@ func assembleAll(db *store.DB, codes []string, start, end string, rule SignalRul
 		out[code] = sd
 	}
 	return out, nil
+}
+
+// firstOrEmpty 返回切片首元素（空切片返回空串），用于 manifest 的 PIT 日期区间锚。
+func firstOrEmpty(dates []string) string {
+	if len(dates) == 0 {
+		return ""
+	}
+	return dates[0]
+}
+
+// lastOrEmpty 返回切片末元素（空切片返回空串）。
+func lastOrEmpty(dates []string) string {
+	if len(dates) == 0 {
+		return ""
+	}
+	return dates[len(dates)-1]
 }

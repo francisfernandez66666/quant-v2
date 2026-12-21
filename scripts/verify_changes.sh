@@ -284,6 +284,8 @@ GATE_COLLECT_MAX_PASSES="${GATE_COLLECT_MAX_PASSES:-60}"
 GATE_ARG_COLLECT=0
 GATE_ARG_COLLECT_PAR=0
 GATE_ARG_QUICK=0
+GATE_ARG_CHANGED_ONLY=0
+GATE_ARG_NO_CACHE=0
 GATE_ARG_INNER=""
 for _gate_arg in "$@"; do
 	# 必须用 `if` 而不是 `[ x = y ] && VAR=1`：条件为假时整个赋值语句返回 1，`set -e` 下前言当场
@@ -292,6 +294,8 @@ for _gate_arg in "$@"; do
 	if [ "$_gate_arg" = "-collect-parallel" ]; then GATE_ARG_COLLECT_PAR=1; fi
 	if [ "$_gate_arg" = "-full" ]; then GATE_ARG_INNER="-full"; fi
 	if [ "$_gate_arg" = "-quick" ]; then GATE_ARG_QUICK=1; fi
+	if [ "$_gate_arg" = "--changed-only" ]; then GATE_ARG_CHANGED_ONLY=1; fi
+	if [ "$_gate_arg" = "--no-cache" ]; then GATE_ARG_NO_CACHE=1; fi
 done
 
 # §TEST-QUICK（2026-11-21）-quick 快速回归：只跑派生段清单的**尾部 N 段**（默认 12，
@@ -543,7 +547,7 @@ gate_collect_parallel_main() {
 	grep -q 'SELFTEST' "$work/selftest.txt" || true
 	echo "==> [collect-parallel] selftest：$(grep 'SELFTEST' "$work/selftest.txt" | head -1)"
 	rc=0
-	GATE_COLLECT_INNER=1 python3 "$GATE_SECTIONS_PY" parallel_units "$GATE_SELF_ABS" "$GATE_ROOT_ABS" "$jobs" "$work" $GATE_ARG_INNER > "$work/parallel.log" 2>&1 || rc=$?
+	GATE_COLLECT_INNER=1 GATE_CHANGED_ONLY="$GATE_ARG_CHANGED_ONLY" GATE_NO_CACHE="$GATE_ARG_NO_CACHE" python3 "$GATE_SECTIONS_PY" parallel_units "$GATE_SELF_ABS" "$GATE_ROOT_ABS" "$jobs" "$work" $GATE_ARG_INNER > "$work/parallel.log" 2>&1 || rc=$?
 	if [ "$rc" != "0" ]; then
 		echo "--- FAIL: §P2-LP parallel_units 调度失败（rc=${rc}）：$(tail -5 "$work/parallel.log")"
 		return 1
@@ -576,6 +580,11 @@ gate_collect_parallel_main() {
 	echo "WORK=${work}"
 	return "$final"
 }
+
+if [ "$GATE_ARG_CHANGED_ONLY" = "1" ] && [ "$GATE_ARG_COLLECT_PAR" != "1" ]; then
+	echo "--- FAIL: --changed-only 仅支持 -collect-parallel（其他模式没有增量筛选，拒绝静默全跑）"
+	exit 1
+fi
 
 if [ "$GATE_ARG_COLLECT_PAR" = "1" ]; then
 	gate_collect_parallel_main
@@ -943,10 +952,10 @@ grep -q 'ctrlEnabled' internal/server/qmt.go || { echo "--- FAIL: qmt.go 诊断�
 grep -q 'rejectRateLimit(w, time.Minute)' internal/server/server.go || { echo "--- FAIL: 租户限流未走 rejectRateLimit（FIX-3）"; exit 1; }
 # ③b FIX-3 收口：429 只允许出现在统一出口 rejectRateLimit 内部（全文件恰好 1 处 writeError(w, 429）
 #      ——登录/setup/租户三档若各自裸吐 429，就会缺 Retry-After 头（2026-09-20 实测残留两处，已收口）
-[ "$(grep -c 'writeError(w, 429' internal/server/server.go)" = "1" ] || { echo "--- FAIL: 存在绕过 rejectRateLimit 的裸 429（FIX-3）"; exit 1; }
+[ "$(grep -c 'writeError(w, 429' internal/server/server.go || true)" = "0" ] && [ "$(grep -c 'writeError(w, 429' internal/server/server_helpers.go || true)" = "1" ] || { echo "--- FAIL: 存在绕过 rejectRateLimit 的裸 429（FIX-3）"; exit 1; }
 # ④ FIX-4 panic 可追溯：genTraceID + X-Trace-Id 回写
-grep -q 'func genTraceID' internal/server/server.go || { echo "--- FAIL: 缺 genTraceID（FIX-4）"; exit 1; }
-grep -q 'X-Trace-Id' internal/server/server.go || { echo "--- FAIL: recover 未回写 X-Trace-Id（FIX-4）"; exit 1; }
+grep -q 'func genTraceID' internal/server/server_middleware.go || { echo "--- FAIL: 缺 genTraceID（FIX-4）"; exit 1; }
+grep -q 'X-Trace-Id' internal/server/server_middleware.go || { echo "--- FAIL: recover 未回写 X-Trace-Id（FIX-4）"; exit 1; }
 # ⑤ FIX-6 vitest 并发超时收敛：Testing Library asyncUtilTimeout 放宽
 grep -q 'asyncUtilTimeout' web/src/__tests__/setup.js || { echo "--- FAIL: setup.js 未放宽 asyncUtilTimeout（FIX-6）"; exit 1; }
 # ⑥ FIX-7 python sqlite 关闭：reset_test_row.py 用 contextlib.closing
@@ -1332,7 +1341,7 @@ echo "==> 25 §CONSULT-UX 咨询页体验修复专项（2026-09-21：markdown �
 #   B 结构化  ：前端此前把 AI 回复当纯文本渲染（markdown 不可见），加自写轻量 Markdown 渲染器
 #              （React 节点输出、不 dangerouslySetInnerHTML，杜绝 XSS）+ 提示词要求 2-4 个 ## 小标题。
 #   C 防编造  ：盘前主力净流入等常"数据源未返回"，提示词要求直接说"暂未取到"而非补数字。
-# A 引擎双口径（internal/engine/engine.go）：成交量/近5日量能同时给 股 与 手，断言双口径锁定
+# A 引擎双口径（internal/engine/engine_*.go）：成交量/近5日量能同时给 股 与 手，断言双口径锁定
 go test -count=1 ./internal/engine/ -run 'TestConsultBlockCarriesTurnoverAndIndustryOnPrimaryOutage' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # B 提示词铁律（internal/llm/llm.go → consult_prompt_test.go）：必须含 原样照抄/回答结构/数据源未返回/手/300字
 go test -count=1 ./internal/llm/ -run 'TestConsultSystemPromptConsultUX' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
@@ -1404,7 +1413,7 @@ grep -q 'SellUnifiedMode' internal/config/config.go || { echo "--- FAIL: sell_un
 grep -q 'func (e \*Engine) sellUnifiedModeEngine' internal/engine/sell_shadow.go || { echo "--- FAIL: 统一模式读取口缺失"; exit 1; }
 # I 静态锁④：paper 自动卖出唯一入口 + 主循环每轮裁决钩子
 grep -q 'func (e \*Engine) ApplyUnifiedSell' internal/paper/unified_sell.go || { echo "--- FAIL: paper 统一出口缺失（P3）"; exit 1; }
-grep -q 'judgePaperLedgers' internal/engine/engine.go || { echo "--- FAIL: 主循环 paper/report 每轮裁决未接线（P3）"; exit 1; }
+grep -q 'judgePaperLedgers' internal/engine/engine_core.go || { echo "--- FAIL: 主循环 paper/report 每轮裁决未接线（P3）"; exit 1; }
 # J 静态锁⑤（§C2 2026-09-22 负向）：深破升级判定不得残留 `&& st.Line == SellLineStopLoss` 前置——
 #   残留即止盈/移动止盈锁线砸穿 −12% 绕过边界④（FIX#12 事故形态）；行为锁见
 #   TestSellDeepBreachUpgrades{TakeProfit,Trail} / TestSellDeepBreachUpgradeIsOneWay 三例
@@ -1497,7 +1506,7 @@ if grep -q '_ = e.sellRealPosition' internal/engine/scoring_loop.go; then echo "
 grep -q 'realTrimDone\[p.TsCode\] = trimDay' internal/engine/scoring_loop.go || { echo "--- FAIL: 减仓槽「成功后烧」回写丢失（§H4 回归）"; exit 1; }
 grep -q 'sell %s rejected' internal/engine/scoring_loop.go || { echo "--- FAIL: 网关业务拒单错误上抛丢失（§H4 假成功复活）"; exit 1; }
 grep -q 'at := sc.UpdatedAt' internal/engine/sell_shadow.go || { echo "--- FAIL: 新鲜度主判据回退全局时钟（§H5 回归）"; exit 1; }
-grep -q 'e.scoresAt = time.Now()' internal/engine/engine.go || { echo "--- FAIL: 5min 批量轮未推进兜底打分时钟（§H5 回归）"; exit 1; }
+grep -q 'e.scoresAt = time.Now()' internal/engine/engine_core.go || { echo "--- FAIL: 5min 批量轮未推进兜底打分时钟（§H5 回归）"; exit 1; }
 echo "ok - §H4/§H5 专项守卫通过（行为回归 4 例 + 静态锁 5 道）"
 
 echo "==> 33 §H6/§H7 SSE 续传通道保全 + auth:expired 陈旧闭包（2026-09-22 修复批，代理B）..."
@@ -1540,13 +1549,13 @@ echo "==> 34b §BUY-REJECT-BACKOFF 买入拒单退避（2026-10-12 波 7）..."
 # 行为回归 4 例（含"无分发器直调分支也必须过闸"的旁路反证）+ 静态锁：四个账本函数在位、
 # placeOrderNow 闸接线、duplicate 豁免判据、autoPlace 两条同步路径都改走 placeOrderNow（等值 2）。
 go test -count=1 ./internal/engine/ -run 'TestBuyReject' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-grep -q 'func (e \*Engine) buyRejectAllow(' internal/engine/engine.go || { echo "--- FAIL: 退避拨闸丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
-grep -q 'func buyRejectDelay(' internal/engine/engine.go || { echo "--- FAIL: 退避档位函数丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
-grep -q 'func (e \*Engine) buyRejectRecord(' internal/engine/engine.go || { echo "--- FAIL: 拒单记账腿丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
-grep -q 'func (e \*Engine) buyRejectClear(' internal/engine/engine.go || { echo "--- FAIL: 成功清零腿丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
-grep -q 'if !e.buyRejectAllow(req.Code) {' internal/engine/engine.go || { echo "--- FAIL: placeOrderNow 拨前过闸接线丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
-grep -q 'strings.HasPrefix(res.Err, "duplicate")' internal/engine/engine.go || { echo "--- FAIL: duplicate 幂等拦截豁免判据丢失（§BUY-REJECT-BACKOFF 误封 B 战法同码首拨）"; exit 1; }
-n_sync_dial=$(grep -cF 'e.placeOrderNow(req, sig)' internal/engine/engine.go || true)
+grep -q 'func (e \*Engine) buyRejectAllow(' internal/engine/engine_order.go || { echo "--- FAIL: 退避拨闸丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
+grep -q 'func buyRejectDelay(' internal/engine/engine_order.go || { echo "--- FAIL: 退避档位函数丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
+grep -q 'func (e \*Engine) buyRejectRecord(' internal/engine/engine_order.go || { echo "--- FAIL: 拒单记账腿丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
+grep -q 'func (e \*Engine) buyRejectClear(' internal/engine/engine_order.go || { echo "--- FAIL: 成功清零腿丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
+grep -q 'if !e.buyRejectAllow(req.Code) {' internal/engine/engine_order.go || { echo "--- FAIL: placeOrderNow 拨前过闸接线丢失（§BUY-REJECT-BACKOFF 复活）"; exit 1; }
+grep -q 'strings.HasPrefix(res.Err, "duplicate")' internal/engine/engine_order.go || { echo "--- FAIL: duplicate 幂等拦截豁免判据丢失（§BUY-REJECT-BACKOFF 误封 B 战法同码首拨）"; exit 1; }
+n_sync_dial=$(grep -cF 'e.placeOrderNow(req, sig)' internal/engine/engine_order.go || true)
 if [ "$n_sync_dial" != "2" ]; then echo "--- FAIL: autoPlace 同步路径未全部改走 placeOrderNow（等值 2，现 ${n_sync_dial}，旁路形态）"; exit 1; fi
 echo "ok - §BUY-REJECT-BACKOFF 专项守卫通过（行为锁 4 例 + 静态锁 7 道）"
 
@@ -1601,7 +1610,7 @@ if grep -q 'if ev.OrderID != "" && ev.SignalID != "" {' internal/server/qmt.go; 
 grep -q 'orderSignalID = "ext:" + reportDayKey(orderCreated) + ":" + ev.OrderID' internal/server/qmt.go \
 	|| { echo "--- FAIL: 占位信号键丢失或未带日键（§F5/§REPORT-STAMP 回归）"; exit 1; }
 grep -q 'COALESCE(NULLIF(excluded.strategy' internal/store/real_positions.go || { echo "--- FAIL: 对账洗空保护丢失（§M5 回归）"; exit 1; }
-grep -q 'muxWithJSONErrors' internal/server/server.go || { echo "--- FAIL: 404/405 JSON 信封出口丢失（§F3 回归）"; exit 1; }
+grep -q 'muxWithJSONErrors' internal/server/server_middleware.go || { echo "--- FAIL: 404/405 JSON 信封出口丢失（§F3 回归）"; exit 1; }
 grep -q 'can_use_qty' qmt_gateway/broker.py || { echo "--- FAIL: xt 直连通道 T+1 可卖量字段丢失（§M5 通道字段对齐回归）"; exit 1; }
 echo "ok - §F2 回报接入段专项守卫通过（Go 5 例 + py 1 文件 + 静态锁 7 道）"
 
@@ -1750,7 +1759,7 @@ echo "==> 42 §M9/§M10/§M11 轮首快照 + 卖出锚点落盘 + 买入队列�
 go test -count=1 ./internal/engine/ -run 'TestSellRoundModeShadowToOnFlip|TestSellRoundModeOnToShadowFlip|TestSellRoundModeParamAuthoritative|TestPaperSellAnchorSurvivesRestart|TestPaperSellAnchorAccountIsolation|TestBuyQueueShutdownDrainAndRestore|TestBuyQueueRestoreDedupUnit' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/store/ -run 'TestInsertRowsWhitelist' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 grep -q 'paper_sell_anchors.json' internal/engine/sell_anchor.go || { echo "--- FAIL: M10 锚点文件持久化移除（重启清零复活）"; exit 1; }
-grep -q '轮首快照' internal/engine/engine.go || { echo "--- FAIL: M9 轮首快照语义移除（轮中翻转复活）"; exit 1; }
+grep -q '轮首快照' internal/engine/engine_core.go || { echo "--- FAIL: M9 轮首快照语义移除（轮中翻转复活）"; exit 1; }
 grep -q 'validateInsertSurface' internal/store/store.go || { echo "--- FAIL: M11 InsertRows 表面校验移除"; exit 1; }
 echo "ok - §M9/M10/M11 专项守卫通过（行为锁 7 例 + 静态锁 3 道）"
 
@@ -1961,15 +1970,15 @@ echo "==> 52 §MONEYGATE 资金三态 fail-close + 撤单零成交可重放（20
 go test -count=1 ./internal/engine/ -run 'TestAutoPlaceCashThreeStates' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/trading/ -run 'TestAvailableCashThreeStates' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/store/ -run 'TestResetCancelledZeroFillReplayable|TestResetSendFailedStillReplayable' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-grep -q 'cash, cashFresh := ctrl.AvailableCash()' internal/engine/engine.go || { echo "--- FAIL: 自动买入腿未走三态消费形态（§M12）"; exit 1; }
-grep -q 'if !cashFresh {' internal/engine/engine.go || { echo "--- FAIL: 资金口径不可得的 fail-close 分支丢失（§M12）"; exit 1; }
+grep -q 'cash, cashFresh := ctrl.AvailableCash()' internal/engine/engine_order.go || { echo "--- FAIL: 自动买入腿未走三态消费形态（§M12）"; exit 1; }
+grep -q 'if !cashFresh {' internal/engine/engine_order.go || { echo "--- FAIL: 资金口径不可得的 fail-close 分支丢失（§M12）"; exit 1; }
 grep -q 'json:"cash_stale"' internal/trading/controller.go || { echo "--- FAIL: /api/qmt/state 的 cash_stale 暴露丢失（§M12 前端降级横幅数据源断供）"; exit 1; }
 grep -q 'state.cash_stale' web/src/pages/Quant.jsx || { echo "--- FAIL: 前端资金口径不可得降级横幅丢失（§M12）"; exit 1; }
 # §H1-MG 放行集须同时覆盖「发送失败」与「已撤+零成交」，且成交判定走 fills 相关子查询（与 SumFilledQty 同前缀口径）。
 grep -q "status='发送失败'" internal/store/real_positions.go || { echo "--- FAIL: 发送失败可重放腿丢失（§GAP2-W1 回归）"; exit 1; }
 grep -q "status='已撤' AND NOT EXISTS" internal/store/real_positions.go || { echo "--- FAIL: 已撤零成交可重放腿丢失（§H1-MG 撤单猝死复活）"; exit 1; }
 # 负向锁（滤注释行，只拦真代码形态）：旧两态消费 `if cash := ctrl.AvailableCash(); cash > 0` 不得复活。
-if grep -nE 'if cash := ctrl\.AvailableCash\(\); cash > 0' internal/engine/engine.go | grep -vE '^[0-9]+:[[:space:]]*(//|\*)' | grep -q .; then
+if grep -h -nE 'if cash := ctrl\.AvailableCash\(\); cash > 0' internal/engine/engine_{core,export,order,risk,setup,signal}.go | grep -vE '^[0-9]+:[[:space:]]*(//|\*)' | grep -q .; then
 	echo "--- FAIL: 旧两态资金消费形态复活（真 0 又被当成不设限，§M12 复活）"; exit 1; fi
 echo "ok - §MONEYGATE 专项守卫通过（行为锁 3 组 + 静态锁 6 道 + 两态复活负锁）"
 
@@ -2101,8 +2110,8 @@ grep -E 'test-attribution.*strictPermMiddleware\(auth\.PermOpsAdmin' internal/se
 if grep -qE '"POST /api/news/test-attribution", s\.authMiddleware' internal/server/server.go; then
 	echo "--- FAIL: §M-14 又回退成 authMiddleware（普通成员可越权写全局信号簿）"; exit 1; fi
 # C6 静态锁：买入幂等键战法分量必须由 StrategyKeyOf 单点派生；旧 StrategyID?:Strategy 分叉形态绝迹。
-grep -q 'stratKey := signalctl.StrategyKeyOf(sig)' internal/engine/engine.go || { echo "--- FAIL: §C6 幂等键又绕开 StrategyKeyOf（与准入探针分叉复活）"; exit 1; }
-if grep -nE 'if sig\.StrategyID != "" \{[[:space:]]*stratKey' internal/engine/engine.go | grep -q .; then
+grep -q 'stratKey := signalctl.StrategyKeyOf(sig)' internal/engine/engine_order.go || { echo "--- FAIL: §C6 幂等键又绕开 StrategyKeyOf（与准入探针分叉复活）"; exit 1; }
+if grep -qE 'if sig\.StrategyID != "" \{[[:space:]]*stratKey' internal/engine/engine_{core,export,order,risk,setup,signal}.go; then
 	echo "--- FAIL: §C6 旧键派生（StrategyID 优先回退显示名）复活"; exit 1; fi
 # C9 静态锁：短路三要素在位（哨兵错误 / 阈值常量 / 自监控播报走站内两路）。
 grep -q 'ErrNtfyShortCircuit = ' internal/notify/ntfy.go || { echo "--- FAIL: §C9 短路哨兵错误丢失"; exit 1; }
@@ -6621,10 +6630,10 @@ eq106 internal/signalctl/sell.go 'case cfg.MaxExtends < 0:' 1 '⑪-7 负数=无�
 eq106 internal/signalctl/sell.go 'capped := false' 0 '⑪-7 旧延持上限判据必须绝迹（D-8 退役，回来即旧语义复活）'
 eq106 internal/signalctl/sell.go '延持已达%d次上限，按无信号处置：' 0 '⑪-7 达上限处置理由必须绝迹（D-8 退役）'
 eq106 internal/signalctl/sell.go 'func signalLineShift(dir int, p sellParams) lineShift' 1 '⑪-7 D-8 位移纯函数在位（延持的替代机制）'
-eq106 internal/engine/engine.go 'cfg\.EffectiveMinBuyPrice()' 1 '⑪-7 低价闸接线在位（涨停封板闸之后、金额折算之前）'
-eq106 internal/engine/engine.go 'cfg\.EffectiveMinOrderAmount()' 1 '⑪-7 成交额闸接线在位（现金降档之后、组单之前＝按最终股数核算）'
-eq106 internal/engine/engine.go '"minprice:"+sig.Code' 1 '⑪-7 低价拒买留痕键在位'
-eq106 internal/engine/engine.go '"minamount:"+sig.Code' 1 '⑪-7 碎单拒买留痕键在位'
+eq106 internal/engine/engine_order.go 'cfg\.EffectiveMinBuyPrice()' 1 '⑪-7 低价闸接线在位（涨停封板闸之后、金额折算之前）'
+eq106 internal/engine/engine_order.go 'cfg\.EffectiveMinOrderAmount()' 1 '⑪-7 成交额闸接线在位（现金降档之后、组单之前＝按最终股数核算）'
+eq106 internal/engine/engine_order.go '"minprice:"+sig.Code' 1 '⑪-7 低价拒买留痕键在位'
+eq106 internal/engine/engine_order.go '"minamount:"+sig.Code' 1 '⑪-7 碎单拒买留痕键在位'
 word106 internal/signalctl/sell_line_shift_20261201_test.go 'func TestSellLineShiftDeferralRetired' '⑪-7 延持退役用例在位（-run 正则匹配不到也算 ok，用例名必须逐名钉住）'
 word106 internal/signalctl/sell_line_shift_20261201_test.go 'func TestSellLineShiftDeepBreachOverridesWindow' '⑪-7 深破压过位移用例在位（单向棘轮）'
 word106 internal/engine/qmt_buy_floor_test.go 'func TestBuyFloorMinPriceDefaultRejectsJunk' '⑪-7 低价闸默认开用例在位'
@@ -9686,6 +9695,7 @@ CNT111=0
 GS111=scripts/verify_changes.sh
 GPY111=scripts/gate_sections.py
 SRV111=internal/server/server.go
+SRV111H=internal/server/server_helpers.go
 RPY111="$PWD/$GPY111"
 W111="$(mktemp -d /tmp/p2l-XXXXXX 2>/dev/null || true)"
 [ -n "$W111" ] || { echo "--- FAIL: §111 建不出镜像目录，收集模式的十条镜像行为腿（L1/L2/L4–L11，L3 的三枚等值锁在 L1 里以 H1/H2/H3 落地）全部无法跑（宁可红，不许跳）"; exit 1; }
@@ -9775,7 +9785,7 @@ eq111 "$GPY111" 'def read_lines(path, errors=None):' 1 '读文本的默认口径
 neg111 "$GPY111" 'def read_lines(path):' '旧签名（没有 errors 形参＝日志与源码一个口径，正是打挂整轮那份）不许复活'
 eq111 "$GPY111" 'with open(path, encoding="utf-8", errors=errors) as fh:' 1 'errors 真的透传进了 open（只在 docstring 里讲道理＝零判据；这一串只出现在唯一的读文件处）'
 eq111 "$GPY111" 'log = read_lines(log_path, errors="replace")' 1 '只有**段日志**这一入口容错：日志是别人写的字节（go test/pytest/ssh 回来的 PS 读数），一个坏字节不该把整遍结论抹掉'
-eq111 "$GPY111" 'lines = read_lines(gate)' 11 '十一个入口（sections / helpers / build_inner / prologue_assignments / emit-one / derive_edges / parallel_units / selftest / classify / summary / check；2026-12-03 复核实读）读**门禁源码**一律严格：源文件里有非法字节＝解析器读的不是人们以为在看的那份脚本，派生读数全部作废比假装能读更安全。新增子命令时这个数必须同批改（少一个数＝新入口偷偷退回宽松解码）'
+eq111 "$GPY111" 'lines = read_lines(gate)' 13 '十三个入口（sections / helpers / build_inner / prologue_assignments / emit-one / derive_edges / parallel_units / selftest / classify / summary / check / changed / selftest-cache；2026-12-21 B-02 增量缓存新增两个子命令同批复核）读**门禁源码**一律严格：源文件里有非法字节＝解析器读的不是人们以为在看的那份脚本，派生读数全部作废比假装能读更安全。新增子命令时这个数必须同批改（少一个数＝新入口偷偷退回宽松解码）'
 
 # ── ②c §P2-M：门禁自己的日志面不许按字节截断 ──
 # 三把尺子都是「代码行」锚（`^[[:space:]]*[^#]`）而不是全文计数：本段上面那份说明注释里
@@ -9815,8 +9825,8 @@ fi
 
 # ── ④ P2-K：解析入口只有一处，且默认值就是真实 DNS ──
 eq111 "$SRV111" 'var llmURLResolver = net.LookupIP' 1 '注入点的默认值＝真实解析（"生产语义一字未变"这条的落点）'
-eq111 "$SRV111" 'ips, err := llmURLResolver(host)' 1 '闸口走注入点（改回裸 net.LookupIP 时这条与下面的等值计数一起红）'
-eq111 "$SRV111" 'if len(ips) == 0 {' 1 '零地址也拒的 fail-closed 守卫（旧实现里「解析成功但零条」等于放行）'
+eq111 "$SRV111H" 'ips, err := llmURLResolver(host)' 1 '闸口走注入点（改回裸 net.LookupIP 时这条与下面的等值计数一起红）'
+eq111 "$SRV111H" 'if len(ips) == 0 {' 1 '零地址也拒的 fail-closed 守卫（旧实现里「解析成功但零条」等于放行）'
 CNT111=$((CNT111 + 1))
 LOOKUP_CODE=$(code_hits111 "$SRV111" 'net\.LookupIP')
 if [ "${LOOKUP_CODE:-0}" != "1" ]; then
@@ -10426,16 +10436,17 @@ echo "ok - §111 I1（黑洞代理下解析腿全绿：顶层用例 ${I1PASS} �
 
 CNT111=$((CNT111 + 1))
 mkdir -p "$W111/i2"
-sed -e 's/ips, err := llmURLResolver(host)/ips, err := net.LookupIP(host)/' "$SRV111" > "$W111/i2/server.go"
-BAD_CALL=$(grep -cF 'llmURLResolver(host)' "$W111/i2/server.go" 2>/dev/null || true)
-GOOD_CALL=$(grep -cF 'llmURLResolver(host)' "$SRV111" 2>/dev/null || true)
+sed -e 's/ips, err := llmURLResolver(host)/ips, err := net.LookupIP(host)/' "$SRV111H" > "$W111/i2/server_helpers.go"
+BAD_CALL=$(grep -cF 'llmURLResolver(host)' "$W111/i2/server_helpers.go" 2>/dev/null || true)
+GOOD_CALL=$(grep -cF 'llmURLResolver(host)' "$SRV111H" 2>/dev/null || true)
 if [ "${BAD_CALL:-1}" != "0" ] || [ "${GOOD_CALL:-0}" != "1" ]; then
 	echo "--- FAIL: §111 反证 I2 ${CNT111}（镜像里 llmURLResolver(host)=${BAD_CALL}（应 0）、真文件=${GOOD_CALL}（应 1）：这一对读数是「改回直调必红」的唯一证据，任一不符都说明锁只剩形状）"
 	exit 1
 fi
-BAD_LOOK=$(code_hits111 "$W111/i2/server.go" 'net\.LookupIP')
-if [ "${BAD_LOOK:-0}" != "2" ]; then
-	echo "--- FAIL: §111 反证 I2 ${CNT111}（退回直调后非注释行 net.LookupIP 应为 2 处＝注入点默认值 + 被改坏的调用点，实得 ${BAD_LOOK}：等值锁与这枚反证用的不是同一把尺子）"
+BAD_LOOK=$(code_hits111 "$W111/i2/server_helpers.go" 'net\.LookupIP')
+ORIG_LOOK=$(code_hits111 "$SRV111" 'net\.LookupIP')
+if [ "${BAD_LOOK:-0}" != "1" ] || [ "${ORIG_LOOK:-0}" != "1" ]; then
+	echo "--- FAIL: §111 反证 I2 ${CNT111}（退回直调后非注释行 net.LookupIP 应为 2 处＝server.go 注入点默认值 1 + 镜像被改坏的调用点 1，实得 ${ORIG_LOOK:-0}+${BAD_LOOK:-0}：等值锁与这枚反证用的不是同一把尺子）"
 	exit 1
 fi
 echo "ok - §111 I2（真文件 1 处注入调用 / 镜像退回直调 0 处注入调用且 DNS 直调 2 处：上面那枚等值锁的坏法可复现）"
@@ -10614,7 +10625,7 @@ PY
 CNT294=$((CNT294 + 1))
 python3 - <<'PY' || fail294 "做空战法建议主副位回退（§294 ⑥）"
 import re, pathlib
-b = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+b = pathlib.Path("internal/engine/engine_export.go").read_text(encoding="utf-8")
 # 对齐宽度交给 gofmt，判据只钉字段与取值（写死空格数＝gofmt 一跑就假红）
 assert re.search(r"^\s*Strategy:\s+p\.Strategy,", b, re.M), "主位必须是持仓入场战法"
 assert re.search(r"^\s*TriggerStrategy:\s+mark\.Tactic,", b, re.M), "副位必须是触发战法"
@@ -10759,7 +10770,7 @@ assert "pa.SignalPrice = v.RefPrice" not in a_code, "统一卖出投影拿轮次
 assert "func adviceSignalLineOf(" in a, "缺成本→线价还原"
 assert "config.CarrierStopLossRatio()" in a and "config.CarrierReduceRatio()" in a, "建议线未走 config 真源"
 # 做空战法清仓没有成本比例线：必须标缺数，不许拿 q.Price 顶班
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_export.go").read_text(encoding="utf-8")
 i = e.index("func (e *Engine) shortTacticCloseAdvices")
 j = e.index("\n}\n", i)
 seg = e[i:j]
@@ -15160,8 +15171,8 @@ grep -q 'RedBlockNewBuy bool `json:"red_block_new_buy,omitempty"`' internal/sign
 # （engine.go 同一处还有 combat/agent 两种取名）。锁锚跟着改成**语义判据**：赋值右侧必须是
 # 「非 nil 指针 && 该指针的 RedBlockNewBuyOn()」，这样既不会因为改名假红，也仍然拦得住
 # 退回"无探空地解引用"（那正是 11-16 锁内死锁那族事故的形状）。
-grep -qE 'RedBlockNewBuy = [A-Za-z_][A-Za-z0-9_]* != nil && [A-Za-z_][A-Za-z0-9_]*\.RedBlockNewBuyOn\(\)' internal/engine/engine.go || failrisk "引擎未装配 Red 禁新开仓开关"
-if grep -qE 'RedBlockNewBuy = e\.combatAgent\.RedBlockNewBuyOn\(\)' internal/engine/engine.go; then
+grep -qE 'RedBlockNewBuy = [A-Za-z_][A-Za-z0-9_]* != nil && [A-Za-z_][A-Za-z0-9_]*\.RedBlockNewBuyOn\(\)' internal/engine/engine_risk.go || failrisk "引擎未装配 Red 禁新开仓开关"
+if grep -qE 'RedBlockNewBuy = e\.combatAgent\.RedBlockNewBuyOn\(\)' internal/engine/engine_risk.go; then
 	failrisk "引擎装配 Red 开关时不再做 nil 探空（combatAgent 可能为 nil）"
 fi
 # ⑥ 配置端点 + 前端面板。
@@ -15272,9 +15283,9 @@ grep -q '生成时刻无行情' web/src/components/LogModal.jsx || fail1022 "历
 grep -q 'function sigMatchStrategy' web/src/components/LogModal.jsx || fail1022 "战法匹配函数缺失"
 grep -q "if (!q && activeSigStrategy === 'all') return \[\]" web/src/components/LogModal.jsx \
 	|| fail1022 "战法筛选仍被空关键词短路（选了战法也只在当前批次里搜）"
-grep -q 'GetSignalLogsRange' internal/engine/engine.go || fail1022 "引擎缺跨天读取入口"
+grep -q 'GetSignalLogsRange' internal/engine/engine_export.go || fail1022 "引擎缺跨天读取入口"
 grep -q 'signalarchive.ReadRange' internal/server/server.go || fail1022 "服务端未接按天归档（跨天复盘只能看内存当日）"
-grep -q 'signal_records_archive' internal/engine/engine.go || fail1022 "引擎未装配归档目录"
+grep -q 'signal_records_archive' internal/engine/engine_export.go || fail1022 "引擎未装配归档目录"
 [ -f internal/signalarchive/signalarchive.go ] || fail1022 "按天归档实现缺失"
 grep -q "days=' + d" web/src/api/index.js || fail1022 "前端未把回溯范围传给服务端（fetchSignalLogs 必须把 days 拼进查询串；§PAYLOAD-BOUND 把它从 q 改成带钳制的 d，锚串同批跟着改）"
 # ⑤ 行为腿：冻结语义（nil≠0）、归档读边界（内存空回落当日归档）、days 解析、精细参数读写往返。
@@ -15322,11 +15333,11 @@ CNT122=$((CNT122 + 7))
 grep -q 'func planD1Round' internal/engine/d1_incremental.go || fail122 "planD1Round 缺失"
 grep -q 'if len(valid) == 0 {' internal/engine/d1_incremental.go || fail122 "空事件池分支缺失（零窗会复发）"
 grep -q 'prevSig\[code\] != ""' internal/engine/d1_incremental.go || fail122 "空窗复用缺「上一轮确有事件签名」闸（会沿用跨日旧分）"
-grep -q 'plan := planD1Round(' internal/engine/engine.go || fail122 "引擎未接 planD1Round"
-grep -q 'if plan.sigNow != nil {' internal/engine/engine.go || fail122 "空窗轮会覆写签名（新事件到达时被误判为无变化）"
-grep -q 'e.d1ScoredSig = make(map\[string\]string)' internal/engine/engine.go || fail122 "跨日未清 D1 签名（昨日评分会冒充今日事件分）"
-! grep -q 'e.d1ScoredSig = sigNow' internal/engine/engine.go || fail122 "旧形回流：签名无条件覆写（空窗清空路径复活）"
-! grep -q 'd1Scorer.BatchScore(toScore' internal/engine/engine.go || fail122 "旧内联增量评分回流（空窗归零路径复活）"
+grep -q 'plan := planD1Round(' internal/engine/engine_core.go || fail122 "引擎未接 planD1Round"
+grep -q 'if plan.sigNow != nil {' internal/engine/engine_core.go || fail122 "空窗轮会覆写签名（新事件到达时被误判为无变化）"
+grep -q 'e.d1ScoredSig = make(map\[string\]string)' internal/engine/engine_export.go || fail122 "跨日未清 D1 签名（昨日评分会冒充今日事件分）"
+! grep -q 'e.d1ScoredSig = sigNow' internal/engine/engine_{core,export,order,risk,setup,signal}.go || fail122 "旧形回流：签名无条件覆写（空窗清空路径复活）"
+! grep -q 'd1Scorer.BatchScore(toScore' internal/engine/engine_{core,export,order,risk,setup,signal}.go || fail122 "旧内联增量评分回流（空窗归零路径复活）"
 CNT122=$((CNT122 + 9))
 # ③ 行为腿：脱敏错误串两侧断言（含脱敏占位＝证明真走到脱敏路径）＋ 零窗三段式
 #    （早盘评分 → 空池沿用 → 新事件重评）＋ 待重试保留/板块事件重评/跨日清理。
@@ -15455,9 +15466,9 @@ RP124=internal/store/real_positions.go
 SEL124=internal/signalctl/sell.go
 ASH124=internal/signalctl/anchor_shadow.go
 SHDW124=internal/engine/sell_shadow.go
-ENGG124=internal/engine/engine.go
+ENGG124=internal/engine/engine_export.go
 REG124=internal/engine/registry.go
-PAP124=internal/paper/paper.go
+PAP124=internal/paper/paper_position.go
 RPT124=internal/report/report.go
 WEBP124=web/src/pages/Paper.jsx
 WEBO124=web/src/pages/Positions.jsx
@@ -15718,11 +15729,13 @@ fail125() {
 	exit 1
 }
 CNT125=0
-P125=internal/paper/paper.go
+P125=internal/paper/paper_position.go
+PO125=internal/paper/paper_order.go
+PS125=internal/paper/paper_state.go
 T125=internal/paper/t1_partial.go
 S125=internal/server/paper.go
 R125=internal/engine/registry.go
-E125=internal/engine/engine.go
+E125=internal/engine/engine_order.go
 W125=web/src/pages/Paper.jsx
 
 # —— ① 层账结构在位，整仓二值判据不得回潮 ——
@@ -15739,13 +15752,13 @@ NEG125=$(grep -c 'func (e \*Engine) sellCheckT1Locked' "$P125" || true)
 CNT125=$((CNT125 + 5))
 
 # —— ② 三条写入路径都在维护批次；可卖量只从层账派生 ——
-LOT125=$(grep -c 'Lots: \[\]PositionLot{{' "$P125" || true)
+LOT125=$(grep -c 'Lots: \[\]PositionLot{{' "$PO125" || true)
 [ "${LOT125:-0}" = "1" ] ||
 	fail125 "建仓写批次的点应恰好 1 处（got=${LOT125}）：建仓不写批次＝层账从第一天起就是空的"
-ADD125=$(grep -c 'addBuyLot(' "$P125" || true)
+ADD125=$(grep -c 'addBuyLot(' "$PO125" || true)
 [ "${ADD125:-0}" -ge 1 ] ||
 	fail125 "$P125 的加仓路径没有调 addBuyLot——这正是改前的漏放根因（加仓不刷新成交时间）"
-CON125=$(grep -c 'consumeSellableLots(' "$P125" || true)
+CON125=$(grep -c 'consumeSellableLots(' "$PO125" || true)
 [ "${CON125:-0}" -ge 1 ] ||
 	fail125 "卖出路径没有调 consumeSellableLots：层账只增不减，卖完之后可卖量会虚高"
 # 可卖量的唯一算法：从层账汇总。写成 return p.Qty 就是把缺陷原样搬回来。
@@ -15755,9 +15768,9 @@ SELL125=$(grep -c 'return LayersOfPosition(p, now)\.Sellable' "$T125" || true)
 CNT125=$((CNT125 + 4))
 
 # —— ③ 残量意图：结构、持久化、两个执行钩子、有效期、窗口不被顺延 ——
-grep -q 'PendingExits map\[string\]\*PendingExit' "$P125" ||
+grep -q 'PendingExits map\[string\]\*PendingExit' "$PS125" ||
 	fail125 "$P125 的持久化状态缺 pending_exits（残量意图不落盘 ⇒ 重启即丢，退出裁决被静默吞掉）"
-grep -q 'json:"pending_exits' "$P125" ||
+grep -q 'json:"pending_exits' "$PS125" ||
 	fail125 "$P125 的 pending_exits 缺 JSON 键（不落盘＝跨重启丢失）"
 HOOK125=$(grep -c 'pe\.RunPendingExits(quotes)' "$R125" "$E125" 2>/dev/null | awk -F: '{s+=$2} END{print s+0}' || true)
 [ "${HOOK125:-0}" = "2" ] ||
@@ -15911,7 +15924,7 @@ grep -q 'e.runIntradayT(uid, pe, quotes)' internal/engine/registry.go ||
 # 2026-12-03：owner 归属在 §POSITION-LAYER（3dd037f1）后统一走 liveOwner（与建议推送同一
 # 归属口，专供实盘主账号），旧锚 primaryMember 随该批合法退役——判据跟到新形状，语义不变：
 # 单机回退路径仍必须挂做 T 钩子，且取的账号与实盘推送/持仓读面同源。
-grep -q 'e.runIntradayT(e.liveOwner(), pe, quotes)' internal/engine/engine.go ||
+grep -q 'e.runIntradayT(e.liveOwner(), pe, quotes)' internal/engine/engine_order.go ||
 	fail126 "单机回退路径没挂做 T 钩子（或归属口不再走 liveOwner）：两套部署形态会行为分叉"
 CNT126=$((CNT126 + 3))
 
@@ -16008,7 +16021,7 @@ CNT127=0
 C127=internal/config/config.go
 V127=internal/config/sizing_v4_migration.go
 S127=internal/signalctl/sizing.go
-E127=internal/engine/engine.go
+E127=internal/engine/engine_order.go
 TP127=internal/paper/t_rounds.go
 API127=internal/server/t_rounds_api.go
 SIGN127=internal/server/signoff_api.go
@@ -16555,7 +16568,7 @@ fail130() {
 CNT130=0
 SZ130=internal/signalctl/sizing.go
 PT130=internal/signalctl/per_trade_pct_test.go
-EG130=internal/engine/engine.go
+EG130=internal/engine/engine_order.go
 BT130=internal/engine/dynbudget_b0_test.go
 
 # —— ① 单笔占比：单一实现点 + 调用点在位 + 旧的"基准×缩放"不得复活 ——
@@ -16595,7 +16608,7 @@ CNT130=$((CNT130 + 2))
 # 语义仍是"已有持仓必须计入战略当前仓位"，落点换成喂参那一行。
 grep -q 'posByCode\[code\] = p' "$EG130" ||
 	fail130 "poses 循环里没把持仓喂进统一算式（已有持仓不计入战略当前仓位 ⇒ Room 高估 ⇒ 越满越敢买）"
-grep -q 'func clampCapPct(v float64) float64' "$EG130" ||
+grep -q 'func clampCapPct(v float64) float64' internal/engine/engine_signal.go ||
 	fail130 "仓位帽钳制没抽成函数（写在下单路径里时会被单笔上限遮蔽，永远测不到）"
 CNT130=$((CNT130 + 2))
 
@@ -16642,7 +16655,7 @@ PY130
 # R1：删掉底仓累加 ⇒ "已有持仓计入 CurStrat" 那条必红（缺口正是本批修的那处漏项）。
 # §W-06：靶串从 stratVal 累加换成"喂参那一行"——变异仍是同一件事：拿掉底仓项，
 # "已有持仓计入 CurStrat"那条用例必须转红。
-N130R1=$(mut130 internal/engine/engine.go '		posByCode[code] = p' '		posByCode[code] = store.RealPosition{}' || true)
+N130R1=$(mut130 internal/engine/engine_order.go '		posByCode[code] = p' '		posByCode[code] = store.RealPosition{}' || true)
 CNT130=$((CNT130 + 1))
 [ "${N130R1:-0}" = "1" ] || fail130 "反证 R1 变异落地数=${N130R1:-0}（应 1）：靶串不在位，本枚等于没跑"
 R1OUT130=$(cd "$W130/mirror" && go test ./internal/engine/ -count=1 -run 'TestB0HeldPositionsCountInCurStrat' 2>&1 || true)
@@ -16650,7 +16663,7 @@ CNT130=$((CNT130 + 1))
 grep_q '^--- FAIL: TestB0HeldPositionsCountInCurStrat' R1OUT130 ||
 	{ fail130 "反证 R1 失效：删掉 stratVal 累加后那条用例仍绿（Room 高估这件事没人盯着）：$(printf '%s\n' "$R1OUT130" | tail -3 | tr '\n' ' ')"; }
 # R2：把 !dynamicBudget 条件加回最小成交额闸 ⇒ "dynamic 下闸生效"必红。
-N130R2=$(mut130 internal/engine/engine.go 'if minAmt := cfg.EffectiveMinOrderAmount(); minAmt > 0 &&' 'if minAmt := cfg.EffectiveMinOrderAmount(); !dynamicBudget && minAmt > 0 &&' || true)
+N130R2=$(mut130 internal/engine/engine_order.go 'if minAmt := cfg.EffectiveMinOrderAmount(); minAmt > 0 &&' 'if minAmt := cfg.EffectiveMinOrderAmount(); !dynamicBudget && minAmt > 0 &&' || true)
 CNT130=$((CNT130 + 1))
 [ "${N130R2:-0}" = "1" ] || fail130 "反证 R2 变异落地数=${N130R2:-0}（应 1）：靶串不在位"
 R2OUT130=$(cd "$W130/mirror" && go test ./internal/engine/ -count=1 -run 'TestB0MinOrderBlocksDynamic' 2>&1 || true)
@@ -16681,7 +16694,7 @@ fail131() {
 	B131_FAILED=1
 }
 CNT131=0
-EG131=internal/engine/engine.go
+EG131=internal/engine/engine_order.go
 CF131=internal/config/config.go
 VT131=internal/engine/qmt_auto_test.go
 
@@ -16760,7 +16773,7 @@ print(n)
 PY131
 }
 # R1：把让价上限整个删掉（回到 10-26 的形态）⇒ 委托价会掉到 VWAP 下方 3% 的 97 ⇒ 行为腿必红。
-N131R1=$(mut131 internal/engine/engine.go 'if gap := cfg.EffectiveEntryPullbackMaxGapPct(); gap > 0 {
+N131R1=$(mut131 internal/engine/engine_order.go 'if gap := cfg.EffectiveEntryPullbackMaxGapPct(); gap > 0 {
 			pbFloor = price * (1 - gap/100)
 		}' '' || true)
 CNT131=$((CNT131 + 1))
@@ -16770,7 +16783,7 @@ CNT131=$((CNT131 + 1))
 grep_q '^--- FAIL' R1OUT131 ||
 	{ fail131 "反证 R1 失效：删掉让价上限后行为腿仍绿（这道护栏没人盯着，10-26 事故会原样复现）"; }
 # R2：去掉"只往下让"的条件 ⇒ 现价低于 VWAP 时会把委托价挂到现价之上 ⇒ 对应子用例必红。
-N131R2=$(mut131 internal/engine/engine.go 'if want > 0 && want < orderPrice {' 'if want > 0 {' || true)
+N131R2=$(mut131 internal/engine/engine_order.go 'if want > 0 && want < orderPrice {' 'if want > 0 {' || true)
 CNT131=$((CNT131 + 1))
 [ "${N131R2:-0}" = "1" ] || fail131 "反证 R2 变异落地数=${N131R2:-0}（应 1）：靶串不在位"
 R2OUT131=$(cd "$W131/mirror" && go test ./internal/engine/ -count=1 -run 'TestVWAPPlanCOrderPrice/现价已低于VWAP时不等待，按tick加价' 2>&1 || true)
@@ -16808,7 +16821,7 @@ B132_FAILED=0
 CNT132=0
 MK132=internal/data/market.go
 RS132=internal/research/market_state.go
-EG132=internal/engine/engine.go
+EG132=internal/engine/engine_risk.go
 HF132=internal/server/handlers_fix.go
 FT132=internal/data/fetcher.go
 
@@ -16843,9 +16856,9 @@ grep -q 'sn.IndexChangePct <= t.cfg.PlungePct' "$RS132" ||
 	fail132 "安全阀②（急杀→最多 range）不在 Observe 里"
 grep -q 'func (t \*StateTracker) Quality() (int, int)' "$RS132" ||
 	fail132 "状态机没有 Quality 读数（「研判质量 2/6」就只能靠猜）"
-grep -q 'IndexChangePct: idxPct,' "$EG132" ||
+grep -q 'IndexChangePct: idxPct,' internal/engine/engine_signal.go ||
 	fail132 "引擎没把指数涨跌幅喂进状态机（第六票空转）"
-grep -q '研判质量=%d/%d 票' "$EG132" ||
+grep -q '研判质量=%d/%d 票' internal/engine/engine_signal.go ||
 	fail132 "引擎日志没打研判质量（本次排查最费力的就是这一项不可见）"
 CNT132=$((CNT132 + 9))
 
@@ -17085,7 +17098,7 @@ fail134() {
 }
 CNT134=0
 SH134=internal/paper/t_shadow_no_t.go
-PB134=internal/paper/paper.go
+PB134=internal/paper/paper_order.go
 ST134=internal/paper/t_shadow_no_t_test.go
 
 # —— ① 影子账结构与落盘在位 ——
@@ -17101,7 +17114,7 @@ CNT134=$((CNT134 + 4))
 
 # —— ② 影子只读静态锁：三处判定层零引用 ——
 SHHIT134=$(grep -lE 'shadowNoT|ShadowNoT|shadow_no_t' \
-	internal/ordbudget/ordbudget.go internal/signalctl/sizing.go internal/engine/engine.go 2>/dev/null || true)
+	internal/ordbudget/ordbudget.go internal/signalctl/sizing.go internal/engine/engine_{core,export,order,risk,setup,signal}.go 2>/dev/null || true)
 [ -z "$SHHIT134" ] ||
 	fail134 "影子账被判定层引用了（${SHHIT134}）：影子一旦进入 Room/预算/风控，归因就恒 0 或虚高"
 CNT134=$((CNT134 + 1))
@@ -17222,7 +17235,7 @@ CNT135=0
 CL135=internal/cluster/cluster.go
 OB135=internal/ordbudget/ordbudget.go
 CG135=internal/engine/cluster_gate.go
-EG135=internal/engine/engine.go
+EG135=internal/engine/engine_order.go
 CF135=internal/config/config.go
 CT135=internal/cluster/cluster_test.go
 BT135=internal/engine/t_cost_calib_b3_test.go
@@ -17458,7 +17471,7 @@ fail137() {
 CNT137=0
 TS137=internal/engine/tlive_state.go
 TL137=internal/engine/intraday_t_live.go
-EG137=internal/engine/engine.go
+EG137=internal/engine/engine_order.go
 SD137=internal/store/signal_decisions.go
 STO137=internal/store/store.go
 SVR137=internal/server/server.go
@@ -17557,7 +17570,7 @@ SG138=internal/trading/session_guard.go
 CFG138=internal/config/config.go
 CT138=internal/trading/controller.go
 RP138=internal/store/real_positions.go
-EG138=internal/engine/engine.go
+EG138=internal/engine/engine_order.go
 TL138=internal/engine/intraday_t_live.go
 SV138=internal/server/qmt.go
 ST138=qmt_gateway/store.py
@@ -18004,7 +18017,7 @@ grep -qF 'CLOSE_SNAPSHOT_PARTIAL' qmt_gateway/qmt_bridge_strategy.py ||
 
 # —— ④ 登录分码（前后端两处） ——
 CNT140=$((CNT140 + 1))
-grep -qF '"account_expired"' internal/server/server.go ||
+grep -qF '"account_expired"' internal/server/server_helpers.go ||
 	fail140 "后端 loginFailureCode 未登记 account_expired"
 CNT140=$((CNT140 + 1))
 grep -qF "'account_expired'" web/src/api/index.js ||
@@ -18132,7 +18145,7 @@ fnbody141() {
 		inFn && $0 == "}" { exit }
 	' "$1" 2>/dev/null
 }
-EG141="internal/engine/engine.go"
+EG141="internal/engine/engine_order.go"
 ITL="internal/engine/intraday_t_live.go"
 PTN="internal/paper/t_rounds.go"
 
@@ -18166,7 +18179,7 @@ CNT141=$((CNT141 + 1))
 
 # —— ⑪ 算式只剩一份 ——
 CNT141=$((CNT141 + 1))
-! grep -q 'targetRatio' "$EG141" || fail141 "engine.go 又出现就地重算的目标占比 ⇒ 与资金卡两套算式（§W-06 修的就是这个）"
+! grep -q 'targetRatio' internal/engine/engine_{core,export,order,risk,setup,signal}.go || fail141 "engine.go 又出现就地重算的目标占比 ⇒ 与资金卡两套算式（§W-06 修的就是这个）"
 CNT141=$((CNT141 + 1))
 # D7 2026-11-25：算式仍是单点，但 shape 变成 min(MS×TM, 天花板) × ramp；
 # 注释里也写了 math.Min，所以必须按精确赋值行判（整词 grep -c 会把注释算成第二处）。
@@ -18221,7 +18234,7 @@ done
 
 # —— ㉒㉓ 读数新鲜度与缓存成败分治 ——
 CNT141=$((CNT141 + 1))
-grep -q 'lastTMarketStateAt' "$EG141" || fail141 "T 行情读数没有时间戳 ⇒ 新鲜度门无从判（拿几小时前的状态关今天的 T）"
+grep -q 'lastTMarketStateAt' internal/engine/engine_setup.go || fail141 "T 行情读数没有时间戳 ⇒ 新鲜度门无从判（拿几小时前的状态关今天的 T）"
 fnbody141 "$ITL" 'regimeBlock(' | grep -q 'tRegimeStale' || fail141 "入口没做新鲜度门"
 fnbody141 "$ITL" 'accelReason(' | grep -q 'tRegimeStale' || fail141 "出口没做新鲜度门：出口误触发是真金白银的成交，比入口更严"
 CNT141=$((CNT141 + 1))
@@ -18249,8 +18262,8 @@ fnbody141 "$ITL" 'allowBuyBack(' | grep -q 'roundSpreadPctNow(' || fail141 "尾�
 
 # —— ㉗ T 行情读数与定权读数分字段 ——
 CNT141=$((CNT141 + 1))
-grep -q 'lastTMarketState' "$EG141" || fail141 "T 没有自己的行情读数字段"
-if fnbody141 "$EG141" 'assembleRegime(' | grep -q 'lastTMarketState'; then
+grep -q 'lastTMarketState' internal/engine/engine_setup.go || fail141 "T 没有自己的行情读数字段"
+if fnbody141 internal/engine/engine_risk.go 'assembleRegime(' | grep -q 'lastTMarketState'; then
 	fail141 "T 的行情读数漏进定权 ⇒ state_scales 生效 ⇒ 全账户仓位变七折且无人察觉"
 fi
 if fnbody141 "$ITL" 'regimeBlock(' | grep -q 'lastMarketState'; then
@@ -18336,10 +18349,10 @@ CNT142=$((CNT142 + 1))
 # —— ⑦ P0-5 同轮并发预占（不能用"发送前才复核"代替：预占必须发生在定量处）——
 CNT142=$((CNT142 + 1))
 grep -q 'func (e \*Engine) reserveBuyBudget' internal/engine/buy_reserve.go || fail142 "缺预算预占实现"
-grep -q 'e.reserveBuyBudget(e.budgetUID(), id' internal/engine/engine.go || fail142 "定量后没有预占（并发窗口仍在）"
-grep -q 'e.reservedBuyAmount(uid)' internal/engine/engine.go || fail142 "定量时没扣预占"
-grep -q 'e.sendRoomGuard(uid, req.Amount' internal/engine/engine.go || fail142 "发送前没有剩余空间复核"
-grep -q 'defer e.releaseBuyBudget' internal/engine/engine.go || fail142 "worker 结束时没有释放预占"
+grep -q 'e.reserveBuyBudget(e.budgetUID(), id' internal/engine/engine_order.go || fail142 "定量后没有预占（并发窗口仍在）"
+grep -q 'e.reservedBuyAmount(uid)' internal/engine/engine_order.go || fail142 "定量时没扣预占"
+grep -q 'e.sendRoomGuard(uid, req.Amount' internal/engine/engine_order.go || fail142 "发送前没有剩余空间复核"
+grep -q 'defer e.releaseBuyBudget' internal/engine/engine_order.go || fail142 "worker 结束时没有释放预占"
 
 # —— ⑧ P1-1 卡单可见性 + 收盘终局核对 + 账本拆口径 ——
 CNT142=$((CNT142 + 1))
@@ -18663,7 +18676,7 @@ grep -qF 'strictAllPermsMiddleware(auth.PermUserAdmin, auth.PermTradingAdmin' in
 CNT144=$((CNT144 + 1))
 grep -qF 'strictAllPermsMiddleware(auth.PermUserAdmin, auth.PermConfigAdmin' internal/server/server.go || fail144 "跨账号策略配置未要求 user_admin+config_admin"
 CNT144=$((CNT144 + 1))
-STRICT144=$(awk '/func \(s \*Server\) strictPermMiddleware/,/^}/' internal/server/server.go)
+STRICT144=$(awk '/func \(s \*Server\) strictPermMiddleware/,/^}/' internal/server/server_helpers.go)
 grep_q 'HasExplicitPerm' STRICT144 || fail144 "strictPermMiddleware 未用 HasExplicitPerm"
 if grep_q 'HasPerm\(' STRICT144; then
 	fail144 "strictPermMiddleware 回落到 HasPerm（admin 隐式全部，权限位失效）"
@@ -18755,11 +18768,11 @@ CNT145=0
 
 # —— ① Config 有字段，且默认零值 = 闸关 ——
 CNT145=$((CNT145 + 1))
-grep -qF 'MaxOrderAmount float64 `json:"max_order_amount,omitempty"`' internal/paper/paper.go \
+grep -qF 'MaxOrderAmount float64 `json:"max_order_amount,omitempty"`' internal/paper/paper_config.go \
 	|| fail145 "paper.Config 缺 MaxOrderAmount 字段"
 CNT145=$((CNT145 + 1))
 # 出厂默认必须是 0（闸关）：纸面不该凭空多出一道帽，配置从 risk_gate 来。
-if awk '/^func DefaultConfig\(\) Config \{/,/^\}/' internal/paper/paper.go | grep -qF 'MaxOrderAmount'; then
+if awk '/^func DefaultConfig\(\) Config \{/,/^\}/' internal/paper/paper_config.go | grep -qF 'MaxOrderAmount'; then
 	fail145 "DefaultConfig 里出现了 MaxOrderAmount（出厂帽会掩盖 risk_gate 的真实配置）"
 fi
 
@@ -18862,18 +18875,18 @@ grep -qF '显式股数不足1手' internal/ordbudget/ordbudget.go \
 
 # —— ② dynamic 分支必须把手动股数传下去（旧行为是整段丢掉）——
 CNT147=$((CNT147 + 1))
-grep -qF 'func (e *Engine) dynamicPaperQtyLocked(poolKey, code string, price, sizeScale float64, maxQty int) (int, *BudgetError) {' internal/paper/paper.go \
+grep -qF 'func (e *Engine) dynamicPaperQtyLocked(poolKey, code string, price, sizeScale float64, maxQty int) (int, *BudgetError) {' internal/paper/paper_order.go \
 	|| fail147 "dynamicPaperQtyLocked 没有 maxQty 入参"
-grep -qF 'if manual && qty > 0 {' internal/paper/paper.go \
+grep -qF 'if manual && qty > 0 {' internal/paper/paper_order.go \
 	|| fail147 "fillLocked 没有区分手动/自动通道"
-grep -qF 'maxQty = qty' internal/paper/paper.go \
+grep -qF 'maxQty = qty' internal/paper/paper_order.go \
 	|| fail147 "fillLocked 没把手动股数当上限传下去（100 股会被放大成额度那么多）"
-grep -qF 'MaxQty: maxQty,' internal/paper/paper.go \
+grep -qF 'MaxQty: maxQty,' internal/paper/paper_order.go \
 	|| fail147 "预算输入没接 MaxQty"
 
 # —— ③ 其余三个调用点显式传 0（自动/战略/加仓不许被误当成手动）——
 CNT147=$((CNT147 + 1))
-CNT147_ZERO="$(grep -cE 'dynamicPaperQtyLocked\([^)]*, 0\)' internal/paper/paper.go || true)"
+CNT147_ZERO="$(grep -cE 'dynamicPaperQtyLocked\([^)]*, 0\)' internal/paper/paper_order.go || true)"
 if [ "${CNT147_ZERO:-0}" -lt 2 ]; then
 	fail147 "自动/战略/加仓调用点没有显式传 maxQty=0（实得 ${CNT147_ZERO:-0} 处）"
 fi
@@ -18900,7 +18913,7 @@ grep -qF 'MaxNotional float64' internal/ordbudget/ordbudget.go || fail148 "ordbu
 grep -qF 'if in.MaxNotional > 0 {' internal/ordbudget/ordbudget.go || fail148 "预算层没判绝对帽"
 grep -qF 'res.CappedBy = "max_order_amount"' internal/ordbudget/ordbudget.go \
 	|| fail148 "预算层拒单没有标 capped_by=max_order_amount"
-grep -qF 'MaxNotional: e.cfg.MaxOrderAmount,' internal/paper/paper.go \
+grep -qF 'MaxNotional: e.cfg.MaxOrderAmount,' internal/paper/paper_order.go \
 	|| fail148 "paper 没把 Config.MaxOrderAmount 交给预算层"
 CNT148=$((CNT148 + 1))
 # 语义锁：预算是"超帽即拒"，不许退化成减额（减额＝纸面有仓、实盘没有）。
@@ -18910,21 +18923,21 @@ fi
 
 # —— ② fill 层：新开与加仓两处都要有 ——
 CNT148=$((CNT148 + 1))
-grep -qF 'func (e *Engine) maxOrderAmountErrLocked(qty int, price, cash float64) error {' internal/paper/paper.go \
+grep -qF 'func (e *Engine) maxOrderAmountErrLocked(qty int, price, cash float64) error {' internal/paper/paper_order.go \
 	|| fail148 "缺 maxOrderAmountErrLocked"
-grep -qF 'if err := e.maxOrderAmountErrLocked(qty, price, e.pools[poolKey]); err != nil {' internal/paper/paper.go \
+grep -qF 'if err := e.maxOrderAmountErrLocked(qty, price, e.pools[poolKey]); err != nil {' internal/paper/paper_order.go \
 	|| fail148 "fillLocked 没判绝对帽（legacy 自动单与手动新开都漏）"
-grep -qF 'if err := e.maxOrderAmountErrLocked(qty, price, e.pools[p.StrategyType]); err != nil {' internal/paper/paper.go \
+grep -qF 'if err := e.maxOrderAmountErrLocked(qty, price, e.pools[p.StrategyType]); err != nil {' internal/paper/paper_order.go \
 	|| fail148 "加仓没判绝对帽（先买一笔、再加一笔即可绕过）"
 CNT148=$((CNT148 + 1))
-grep -qF 'if cap <= 0 || qty <= 0 || price <= 0 {' internal/paper/paper.go \
+grep -qF 'if cap <= 0 || qty <= 0 || price <= 0 {' internal/paper/paper_order.go \
 	|| fail148 "帽未配置（0）时没有放行分支（0 会被当成'帽为 0 元'拒光所有单）"
 
 # —— ③ 顺序锁：帽必须在滑点之后、扣款之前 ——
 CNT148=$((CNT148 + 1))
-LN148_CAP=$(awk '/if err := e.maxOrderAmountErrLocked\(qty, price, e.pools\[poolKey\]\)/{print NR; exit}' internal/paper/paper.go)
-LN148_SLIP=$(awk '/§R0.5 滑点模型：SlippageBps > 0 时买入价上浮/{print NR; exit}' internal/paper/paper.go)
-LN148_PAY=$(awk '/e.pools\[poolKey\] = pool - cost - fee/{print NR; exit}' internal/paper/paper.go)
+LN148_CAP=$(awk '/if err := e.maxOrderAmountErrLocked\(qty, price, e.pools\[poolKey\]\)/{print NR; exit}' internal/paper/paper_order.go)
+LN148_SLIP=$(awk '/§R0.5 滑点模型：SlippageBps > 0 时买入价上浮/{print NR; exit}' internal/paper/paper_order.go)
+LN148_PAY=$(awk '/e.pools\[poolKey\] = pool - cost - fee/{print NR; exit}' internal/paper/paper_order.go)
 if [ -z "$LN148_CAP" ] || [ -z "$LN148_SLIP" ] || [ -z "$LN148_PAY" ]; then
 	fail148 "顺序锁取不到行号（CAP=${LN148_CAP:-无} SLIP=${LN148_SLIP:-无} PAY=${LN148_PAY:-无}）"
 elif [ "$LN148_CAP" -le "$LN148_SLIP" ] || [ "$LN148_CAP" -ge "$LN148_PAY" ]; then
@@ -18955,7 +18968,7 @@ grep -qF 'prefix = "动态仓位"' internal/paper/budget_error.go \
 CNT149=$((CNT149 + 1))
 grep -qF 'be.Prefix = "单笔金额超限"' internal/paper/budget_error.go \
 	|| fail149 "预算层拒单没有改写前缀（会套上「动态仓位:」把排障引到动态开关）"
-grep -qF 'Prefix:     "单笔金额超限",' internal/paper/paper.go \
+grep -qF 'Prefix:     "单笔金额超限",' internal/paper/paper_order.go \
 	|| fail149 "fill 层拒单没有改写前缀（两条路文案会漂移）"
 CNT149=$((CNT149 + 1))
 grep -qF '"error":  err.Error(),' internal/server/paper.go || fail149 "写面没保留 error 键"
@@ -19059,20 +19072,20 @@ fail152() {
 CNT152=0
 
 CNT152=$((CNT152 + 1))
-grep -qF 'amount := e.cfg.FixedAmount * e.applyPoolIRLocked(poolKey)' internal/paper/paper.go \
+grep -qF 'amount := e.cfg.FixedAmount * e.applyPoolIRLocked(poolKey)' internal/paper/paper_order.go \
 	|| fail152 "legacy 自动金额口径被改动（固定金额×池 IR 是既有契约）"
-grep -qF 'return errCash // 手动指定手数超出池内资金（含费），不静默缩减' internal/paper/paper.go \
+grep -qF 'return errCash // 手动指定手数超出池内资金（含费），不静默缩减' internal/paper/paper_order.go \
 	|| fail152 "手动显式股数超池时又开始静默缩减了"
 CNT152=$((CNT152 + 1))
 # 加仓价格解析顺序（本轮顺带修的真缺陷）：qty/price 的兜底必须在"已持仓"分支之前，
 # 否则手输价（price=0）的加仓按 0 元成本入账，均价被稀释且不报错。
-LN152_QTY=$(awk '/^func \(e \*Engine\) BuyExInPool\(/{f=1} f&&/return errLotTooSmall/{print NR; exit}' internal/paper/paper.go)
-LN152_HELD=$(awk '/^func \(e \*Engine\) BuyExInPool\(/{f=1} f&&/if p, held := e\.positions\[code\]; held \{/{print NR; exit}' internal/paper/paper.go)
+LN152_QTY=$(awk '/^func \(e \*Engine\) BuyExInPool\(/{f=1} f&&/return errLotTooSmall/{print NR; exit}' internal/paper/paper_order.go)
+LN152_HELD=$(awk '/^func \(e \*Engine\) BuyExInPool\(/{f=1} f&&/if p, held := e\.positions\[code\]; held \{/{print NR; exit}' internal/paper/paper_order.go)
 if [ -z "$LN152_QTY" ] || [ -z "$LN152_HELD" ] || [ "$LN152_QTY" -ge "$LN152_HELD" ]; then
 	fail152 "BuyExInPool 的价格/股数解析不在「已持仓」分支之前（price=0 的加仓会按 0 元记账，QTY=${LN152_QTY:-无} HELD=${LN152_HELD:-无}）"
 fi
 CNT152=$((CNT152 + 1))
-grep -qF '价格解析必须提到' internal/paper/paper.go || fail152 "缺加仓记账缺陷的定点注释（下一个人会把它改回去）"
+grep -qF '价格解析必须提到' internal/paper/paper_order.go || fail152 "缺加仓记账缺陷的定点注释（下一个人会把它改回去）"
 
 [ "$B152_FAILED" = "0" ] || exit 1
 echo "ok - §152 §F4 legacy 口径锁通过（固定金额/不静默缩减/加仓价格顺序，累计判定点 ${CNT152}）"
@@ -19091,19 +19104,19 @@ fail153() {
 CNT153=0
 
 CNT153=$((CNT153 + 1))
-CNT153_REJ="$(grep -cF 'Status: "rejected", Reason: fmt.Sprintf("%v", err)' internal/paper/paper.go || true)"
+CNT153_REJ="$(grep -cF 'Status: "rejected", Reason: fmt.Sprintf("%v", err)' internal/paper/paper_order.go || true)"
 if [ "${CNT153_REJ:-0}" -lt 2 ]; then
 	fail153 "拒单没有落 rejected 记录（实得 ${CNT153_REJ:-0} 处，新开与加仓各需一处）"
 fi
 CNT153=$((CNT153 + 1))
-CNT153_FILL="$(grep -cF 'Price: price, Qty: e.positions[code].Qty,' internal/paper/paper.go || true)"
+CNT153_FILL="$(grep -cF 'Price: price, Qty: e.positions[code].Qty,' internal/paper/paper_order.go || true)"
 if [ "${CNT153_FILL:-0}" -lt 2 ]; then
 	fail153 "成交记录没有用实际持仓数（实得 ${CNT153_FILL:-0} 处；手填股数被帽住时记录必须写实际成交）"
 fi
 CNT153=$((CNT153 + 1))
 # 决策快照的 Qty/Notional 必须来自最终 qty（与成交一致），不能拿请求值另算一份。
-grep -qF 'Qty:             qty,' internal/paper/paper.go || fail153 "决策快照没有透出最终 qty"
-grep -qF 'Notional:        float64(qty) * price,' internal/paper/paper.go || fail153 "决策快照的成交额不是最终 qty×价"
+grep -qF 'Qty:             qty,' internal/paper/paper_order.go || fail153 "决策快照没有透出最终 qty"
+grep -qF 'Notional:        float64(qty) * price,' internal/paper/paper_order.go || fail153 "决策快照的成交额不是最终 qty×价"
 
 [ "$B153_FAILED" = "0" ] || exit 1
 echo "ok - §153 §F4 委托留痕锁通过（rejected×2 / 成交用实际数 / 快照同源，累计判定点 ${CNT153}）"
@@ -19157,7 +19170,7 @@ python3 - <<'PY155' || B155_PY=$?
 import re
 import sys
 
-paper = open('internal/paper/paper.go', encoding='utf-8').read()
+paper = open('internal/paper/paper_order.go', encoding='utf-8').read()
 budget = open('internal/ordbudget/ordbudget.go', encoding='utf-8').read()
 
 # 行为判据（与 §147/§148 的意图一一对应，但判的是"语义还在不在"，不是"某串字在不在"）
@@ -19281,11 +19294,11 @@ fail158() {
 }
 CNT158=0
 CNT158=$((CNT158 + 1))
-grep -qF 'market_scale_not_injected' internal/paper/paper.go || fail158 "缺 market_scale_not_injected（未注入与值为0被混为一谈）"
+grep -qF 'market_scale_not_injected' internal/paper/paper_order.go || fail158 "缺 market_scale_not_injected（未注入与值为0被混为一谈）"
 CNT158=$((CNT158 + 1))
 grep -qF 'injectPaperSizing' internal/engine/registry.go || fail158 "registry 估值轮未注入 sizing（T 关时目标仓位永不执法）"
 CNT158=$((CNT158 + 1))
-grep -qF 'injectPaperSizing' internal/engine/engine.go || fail158 "单机回退账本未注入 sizing"
+grep -qF 'injectPaperSizing' internal/engine/engine_order.go || fail158 "单机回退账本未注入 sizing"
 CNT158=$((CNT158 + 1))
 go test -count=1 ./internal/paper/ -run 'TestSizingContext' > /tmp/gate158.log 2>&1
 grep -qE '^ok' /tmp/gate158.log || fail158 "sizing 缺失原因行为腿未全绿"
@@ -19735,7 +19748,7 @@ CNT163=0
 ITL=internal/engine/intraday_t_live.go
 FT=internal/engine/funds_today.go
 QF=internal/data/qmt_feed.go
-EG=internal/engine/engine.go
+EG=internal/engine/engine_core.go
 
 # ① 心跳装配必带 ctrl（2026-11-02 的成因位）
 # 必须**只看 publishTFundsHeartbeat 的函数体**：真实 T 轮的字面量前缀与它逐字相同
@@ -19782,10 +19795,10 @@ CNT163=$((CNT163 + 1))
 # 取"同步调用点往上 16 行"这段窗口：defer/recover 就写在 goroutine 开头、紧贴调用点。
 # 用 awk 区间从全文第一个 `go func() {` 起算会框进无关 goroutine（恒假红，本次实测踩过），
 # 按行号取窗口与 gofmt 的重排也无关。
-LN163C=$(grep -n 'dc.SyncConcepts(st, 0)' "$EG" | head -1 | cut -d: -f1 || true)
+LN163C=$(grep -n 'dc.SyncConcepts(st, 0)' internal/engine/engine_risk.go | head -1 | cut -d: -f1 || true)
 [ -n "$LN163C" ] || fail163 "概念库日同步调用点找不到了（§C1-V2 搬迁了，本锁需同批更新）"
 if [ -n "$LN163C" ]; then
-	SEG163C=$(sed -n "$((LN163C - 16)),${LN163C}p" "$EG")
+	SEG163C=$(sed -n "$((LN163C - 16)),${LN163C}p" internal/engine/engine_risk.go)
 	grep_q 'recover()' SEG163C B || fail163 "概念库同步 goroutine 缺 recover（今天失败次日再试即可，绝不该打死进程）"
 fi
 
@@ -19936,7 +19949,7 @@ CNT165=0
 
 MI165=internal/data/market_index.go
 MK165=internal/data/market.go
-EG165=internal/engine/engine.go
+EG165=internal/engine/engine_order.go
 FT165=internal/engine/funds_today.go
 TL165=internal/engine/tlive_state.go
 SZ165=internal/signalctl/sizing.go
@@ -20039,7 +20052,7 @@ fi
 
 # ⑥ 引擎侧：盲区出声、只读判定+唯一写入点、档位判据、量规喂数
 CNT165=$((CNT165 + 1))
-grep -qF '§DYN-BLIND' "$EG165" || fail165 "盲区不出声（今天 NaN 这条路径一行日志都没有，只能靠时间线反推）"
+grep -qF '§DYN-BLIND' internal/engine/engine_setup.go || fail165 "盲区不出声（今天 NaN 这条路径一行日志都没有，只能靠时间线反推）"
 CNT165=$((CNT165 + 1))
 grep -qF 'func (e *Engine) blindLogDue(' "$FT165" || fail165 "节流判定函数不在位"
 grep -qF 'func (e *Engine) markBlindLogged(' "$FT165" || fail165 "唯一写入点不在位（判定里顺手推基线＝§FIX-20261028-F02 的老形状）"
@@ -20074,10 +20087,10 @@ for tok in 'missing_key_dims' 'index_source' 'index_stale'; do
 	grep -qF "$tok" "$TL165" || fail165 "资金帧缺字段 ${tok}（前端要显示维度就只能再靠时间线反推）"
 done
 CNT165=$((CNT165 + 1))
-grep -qE 'func \(e \*Engine\) SetSizingContext\(ms, perTradeLo, perTradeHi, ceiling float64, missingKey bool, missingDims \[\]string, flowBlend, targetMultiplier float64\)' internal/paper/paper.go || fail165 "SetSizingContext 没把 dims/flowBlend/targetMultiplier 做成必传参数（可选 setter 或可变参数都允许漏传，而「漏传」正是本批的靶子）"
+grep -qE 'func \(e \*Engine\) SetSizingContext\(ms, perTradeLo, perTradeHi, ceiling float64, missingKey bool, missingDims \[\]string, flowBlend, targetMultiplier float64\)' internal/paper/paper_order.go || fail165 "SetSizingContext 没把 dims/flowBlend/targetMultiplier 做成必传参数（可选 setter 或可变参数都允许漏传，而「漏传」正是本批的靶子）"
 CNT165=$((CNT165 + 1))
 INJECT165=$(grep -rl 'SetSizingContext(' --include='*.go' internal | grep -v _test | sort | tr '\n' ' ' || true)
-[ "$INJECT165" = "internal/engine/intraday_t.go internal/paper/paper.go " ] || fail165 "纸面注入点不再是「调用一处 + 定义一处」（实测：${INJECT165}）——两处各注入一套就是 §F-3 漂移家族"
+[ "$INJECT165" = "internal/engine/intraday_t.go internal/paper/paper_order.go " ] || fail165 "纸面注入点不再是「调用一处 + 定义一处」（实测：${INJECT165}）——两处各注入一套就是 §F-3 漂移家族"
 CNT165=$((CNT165 + 1))
 # 2026-12-11 §ABSTAIN-READOUT 起后缀文案收敛成唯一格式源 `paper.MissingDimsSuffix`
 # （引擎里不再有裸 `关键读数缺失` 字面量，只剩对那个函数的调用）——判据跟着结构走：
@@ -20806,6 +20819,7 @@ CNT170=0
 
 AU170=internal/auth/auth.go
 SV170=internal/server/server.go
+SV170MW=internal/server/server_helpers.go
 QC170=internal/config/config.go
 CTL170=internal/trading/controller.go
 SL170=internal/engine/scoring_loop.go
@@ -20833,7 +20847,7 @@ fi
 
 # ② 并集中间件 + 12 条路由接线等值（11-03 owner 裁：GET /api/qmt/broker 也并进来）
 CNT170=$((CNT170 + 1))
-grep -qF 'func (s *Server) strictAnyPermsMiddleware(perms ...string)' "$SV170" || fail170 "缺 strictAnyPermsMiddleware"
+grep -qF 'func (s *Server) strictAnyPermsMiddleware(perms ...string)' "$SV170MW" || fail170 "缺 strictAnyPermsMiddleware"
 CNT170=$((CNT170 + 1))
 N170R=$(grep -c 'strictAnyPermsMiddleware(auth.PermTradingAdmin, auth.PermQuantTrade)\|strictAnyPermsMiddleware(auth.PermFundsAdmin, auth.PermQuantTrade)' "$SV170" || true)
 # 12 -> 13（§20261113-LEDGER-TOPN：GET /api/signals/trades 与 GET /api/qmt/trade-results 两个台账读面并进 quant_trade；2026-11-14 复核实读）
@@ -20961,7 +20975,7 @@ grep -qF '契约未上报' web/src/pages/Quant.jsx \
 grep -qF 'operatorHint' web/src/pages/Quant.jsx \
 	|| fail170 "通道切换按钮没有 quant_trade 的禁用提示（读放开不等于写放开）"
 CNT170=$((CNT170 + 1))
-SEG170N=$(awk '/^func \(e \*Engine\) pushFriendLegAlert\(/{f=1} f&&/^}/{exit} f' internal/engine/engine.go)
+SEG170N=$(awk '/^func \(e \*Engine\) pushFriendLegAlert\(/{f=1} f&&/^}/{exit} f' internal/engine/engine_export.go)
 grep_q 'Alias: uid' SEG170N F || fail170 "腿不可用没推给该账号本人（B-N10 只做到推运营＝朋友不知道自己在裸奔）"
 grep_q 'Alias: ""' SEG170N F || fail170 "腿不可用没推给平台管理员（默认别名）——没人去修那台机器"
 grep_q 'state == e.friendLegPushed' SEG170N F || fail170 "没做跳变判定（5s 一轮会刷屏，朋友手机被刷爆后就是全部静音）"
@@ -21194,7 +21208,7 @@ EB=internal/trading/external_brain.go
 QC=internal/trading/qmt_client.go
 CT=internal/trading/controller.go
 SL=internal/engine/scoring_loop.go
-EG=internal/engine/engine.go
+EG=internal/engine/engine_order.go
 AR=internal/metrics/alert_routing.go
 SG=internal/trading/session_guard.go
 LEX=qmt_gateway/local_executor.py
@@ -21547,7 +21561,7 @@ grep_q 'signal.get("kind"))' SIZ F || fail173 "sizing_cap 的 kind 实参没接�
 grep_q "sizing_below_lot" SIZ F || fail173 "沙箱压额后不重算股数（沿用原金额＝绕过帽）"
 grep_q "sizing_amount_unavailable" SIZ F || fail173 "额度算不出时不再 fail-closed（把算不出过成一笔真单是最贵的形状）"
 CNT173=$((CNT173 + 1))
-EGT=$(cat internal/engine/engine.go || true)
+EGT=$(cat internal/engine/engine_core.go internal/engine/engine_export.go internal/engine/engine_order.go internal/engine/engine_risk.go internal/engine/engine_setup.go internal/engine/engine_signal.go || true)
 DISPATCH_N=$(printf '%s' "$EGT" | grep -c "e[.]dispatchNewsTier(out)" || true)
 [ "${DISPATCH_N:-0}" = "2" ] || fail173 "分级出站的生产调用点不是 2 处（零摄入那轮也必须发——通道告警只有那里能发）"
 REGT=$(cat internal/engine/registry.go || true)
@@ -21694,7 +21708,7 @@ CNT173=$((CNT173 + 1))
 grep -q 'StrategyConnected \*bool' internal/trading/qmt_client.go || fail173 "qmt_client 缺 StrategyConnected 解析（§173）"
 grep -q 'func (c \*QMTClient) StrategySelfLoop() (value bool, known bool)' internal/trading/qmt_client.go || fail173 "qmt_client 缺 StrategySelfLoop（§173）"
 grep -q 'out.OK && (out.BrokerConnected ||' internal/trading/qmt_client.go || fail173 "healthOnce 返回式未扩展（§173）"
-[ "$(grep -c 'StrategySelfLoop()' internal/engine/engine.go)" = "1" ] || fail173 "engine.go StrategySelfLoop 闸计数 != 1（§173）"
+[ "$(grep -c 'StrategySelfLoop()' internal/engine/engine_order.go)" = "1" ] || fail173 "engine.go StrategySelfLoop 闸计数 != 1（§173）"
 [ "$(grep -c 'StrategySelfLoop()' internal/engine/scoring_loop.go)" = "1" ] || fail173 "scoring_loop.go StrategySelfLoop 闸计数 != 1（§173）"
 
 # ⑰ §ADVICE-TACTICS（11-05 owner 两条裁决）：建议×战法开关 + 建议股数
@@ -21965,7 +21979,7 @@ grep_q 'CancelActions: cancelActions,' SLP F || fail173 "撤单动作没有进�
 
 # ㉓ §TRADE-CARD 交易级提醒（四类全推 + 非交易级静默 + 执行留痕取代开关 + 做T 标注）
 CNT173=$((CNT173 + 1))
-ENG=$(cat internal/engine/engine.go || true)
+ENG=$(cat internal/engine/engine_core.go internal/engine/engine_export.go internal/engine/engine_order.go internal/engine/engine_risk.go internal/engine/engine_setup.go internal/engine/engine_signal.go || true)
 TCA=$(cat internal/engine/trade_card_advice_20261105.go || true)
 grep_q 'var tradeLevelAlertActions = map\[string\]bool\{' TCA || fail173 "交易级词表不见了（白名单＝新增动作默认不推）"
 # 空白类一律 [[:space:]]：ERE 里的 \t 不是 POSIX，shim/toybox grep 会静默零命中，
@@ -21989,7 +22003,7 @@ TAL=$(cat internal/engine/trade_action_ledger.go || true)
 grep_q 'func (e *Engine) recordTradeAction(a tradeAction)' TAL F || fail173 "执行留痕写入口不见了"
 grep_q 'func (e *Engine) tradeActionFor(' TAL F || fail173 "执行留痕读出口不见了（提醒层就只能猜幂等键了）"
 grep_q 't := "s" // strategic' TAL F || fail173 "做 T 与战略加减不再分键：同码同日的两条留痕会互相顶掉"
-RECS=$(( $(grep -c "e.recordTradeAction(tradeAction{" internal/engine/engine.go internal/engine/scoring_loop.go | awk -F: '{s+=$2} END {print s}' || true) ))
+RECS=$(( $(grep -c "e.recordTradeAction(tradeAction{" internal/engine/engine_order.go internal/engine/scoring_loop.go | awk -F: '{s+=$2} END {print s}' || true) ))
 # §FACAI-BOX-SIGNALS：卖出原语新增 StrategySelfLoop 自闭环留痕（Placed:false）→ 第 4 处
 [ "${RECS:-0}" = "4" ] || fail173 "执行留痕的写入点应为 4 处（买入 worker/卖出原语/缺价早退/自闭环卖出），实得 ${RECS}"
 grep_q 'rec(true, placed, orderID, "委托已受理（≠成交）")' ENG F || fail173 "买入成功分支不再留痕（那加仓那一行就只剩\"未见证\"）"
@@ -22520,10 +22534,10 @@ CNT176=$((CNT176 + 1))
 grep -qF 'd1.Score < 0 { // §NEWS-GATE：负分=明确利空' internal/engine/sell_shadow.go \
 	|| fail176 "卖出影子未按负分判定利空"
 CNT176=$((CNT176 + 1))
-grep -qF 'Blocked: d.Score < 0, Reason: d.Reason' internal/engine/engine.go \
+grep -qF 'Blocked: d.Score < 0, Reason: d.Reason' internal/engine/engine_core.go \
 	|| fail176 "d1_scores 落库未按 Score<0 派生 blocked 列（历史兼容语义）"
 CNT176=$((CNT176 + 1))
-grep -qF 's.D1Blocked = d1.Score < 0' internal/engine/engine.go \
+grep -qF 's.D1Blocked = d1.Score < 0' internal/engine/engine_signal.go \
 	|| fail176 "信号 D1Blocked 回填未改 Score<0 派生"
 # —— ③ N 形（R8）：YAML 负面过滤→强制负分顶格；ctx 带符号透传 ——
 CNT176=$((CNT176 + 1))
@@ -22559,16 +22573,16 @@ CNT176=$((CNT176 + 1))
 grep -qF 'newsGateDebounceStrikes = 3' internal/engine/news_gate.go \
 	|| fail176 "反转防抖未钉 3 轮（owner §6 裁决）"
 CNT176=$((CNT176 + 1))
-grep -qF 'news_gate_today.json' internal/engine/engine.go \
+grep -qF 'news_gate_today.json' internal/engine/engine_export.go \
 	|| fail176 "资讯闸快照落盘路径未装配"
 CNT176=$((CNT176 + 1))
-grep -qF 'e.refreshNewsGate(d1Scores, verifiedBear, events)' internal/engine/engine.go \
+grep -qF 'e.refreshNewsGate(d1Scores, verifiedBear, events)' internal/engine/engine_core.go \
 	|| fail176 "主循环未接线资讯闸快照刷新"
 CNT176=$((CNT176 + 1))
 grep -qF 'sigs, gateAlerts = e.applyNewsGate(sigs, d1Scores)' internal/engine/scoring_loop.go \
 	|| fail176 "近实时循环未过资讯闸"
 CNT176=$((CNT176 + 1))
-grep -qF 'bullSignals, gateAlerts = e.applyNewsGate(bullSignals, d1Scores)' internal/engine/engine.go \
+grep -qF 'bullSignals, gateAlerts = e.applyNewsGate(bullSignals, d1Scores)' internal/engine/engine_core.go \
 	|| fail176 "主循环信号流未过资讯闸"
 CNT176=$((CNT176 + 1))
 grep -qF 'func TestNewsGateVetoAndBoost' internal/engine/news_gate_test.go \
@@ -22730,7 +22744,7 @@ fail190() {
 CNT190=0
 # 判定 1：assembleRegime 函数体可提取（函数本体不许被改名/移走）
 CNT190=$((CNT190 + 1))
-ASM190_BODY=$(awk '/^func \(e \*Engine\) assembleRegime\(/{f=1} f{print} f&&/^}/{exit}' internal/engine/engine.go)
+ASM190_BODY=$(awk '/^func \(e \*Engine\) assembleRegime\(/{f=1} f{print} f&&/^}/{exit}' internal/engine/engine_risk.go)
 test -n "$ASM190_BODY" || fail190 "assembleRegime 函数体提取失败（被改名/移走？）"
 # 判定 2~6：RLock↔RUnlock 临界区内禁止任何会再拿 e.mu 的嵌套调用（2026-11-16 09:27
 # 现网死锁实录：锁内 e.enhanceFlag 撞 writer-pending 全引擎停车 53 分钟，见 gz:/tmp/qdump2.txt）
@@ -22743,14 +22757,14 @@ for PAT190 in 'e.emotionConfigured(' 'e.enhanceFlag(' 'e.SignalCtl(' 'e.QMTContr
 done
 # 判定 7：三个开关读数必须在 RUnlock 之后求值（解锁后求值行不许被搬回锁内）
 CNT190=$((CNT190 + 1))
-grep -qF 'r.EmotionEnabled = e.emotionConfigured()' internal/engine/engine.go || fail190 "缺解锁后 EmotionEnabled 求值行"
+grep -qF 'r.EmotionEnabled = e.emotionConfigured()' internal/engine/engine_risk.go || fail190 "缺解锁后 EmotionEnabled 求值行"
 CNT190=$((CNT190 + 1))
-grep -qF 'r.MarketStateEnabled = e.enhanceFlag(' internal/engine/engine.go || fail190 "缺解锁后 MarketStateEnabled 求值行"
+grep -qF 'r.MarketStateEnabled = e.enhanceFlag(' internal/engine/engine_risk.go || fail190 "缺解锁后 MarketStateEnabled 求值行"
 CNT190=$((CNT190 + 1))
-grep -qF 'r.RedBlockNewBuy = combat != nil && combat.RedBlockNewBuyOn()' internal/engine/engine.go || fail190 "缺 combat 指针快照后解锁求值行（RedBlockNewBuy 不许在锁内解引用）"
+grep -qF 'r.RedBlockNewBuy = combat != nil && combat.RedBlockNewBuyOn()' internal/engine/engine_risk.go || fail190 "缺 combat 指针快照后解锁求值行（RedBlockNewBuy 不许在锁内解引用）"
 # 判定 8：§DEADLOCK-20261116 注释锁在位（警示后人别把嵌套调用加回去）
 CNT190=$((CNT190 + 1))
-grep -qF '§DEADLOCK-20261116' internal/engine/engine.go || fail190 "assembleRegime 缺 §DEADLOCK-20261116 注释锁"
+grep -qF '§DEADLOCK-20261116' internal/engine/engine_risk.go || fail190 "assembleRegime 缺 §DEADLOCK-20261116 注释锁"
 # 判定 9~11：qmt_client.do 单请求超时兜底（凡入参 ctx 无 deadline 以 c.timeout 兜底）
 CNT190=$((CNT190 + 1))
 grep -qF 'if _, ok := ctx.Deadline(); !ok {' internal/trading/qmt_client.go || fail190 "qmt_client.do 缺无-deadline 检测兜底"
@@ -22804,7 +22818,7 @@ gw_chk "B机制 hot reload 自动补推（限频每小时）" "$(grep -c 'HOTREL
 gw_chk "B机制 pregen ntfy 手机通知（连续失败/恢复）" "$(grep -c 'def _notify' scripts/pregen_carrier_factors_gz.py || true)" "1"
 gw_chk "B机制 precalc 状态文件（consec_fail/coverage 判定依据）" "$(grep -c 'def _write_status' scripts/pregen_carrier_factors_gz.py || true)" "1"
 gw_chk "隔离 report 过滤视图（成员手动账提醒不再泄进运营流）" "$(grep -c 'func (r \*Report) ViewExcludingForeign' internal/report/report.go || true)" "1"
-gw_chk "隔离 视图接线（引擎提醒生产者用过滤视图）" "$(grep -c 'viewRpt := e.rpt.ViewExcludingForeign' internal/engine/engine.go || true)" "1"
+gw_chk "隔离 视图接线（引擎提醒生产者用过滤视图）" "$(grep -c 'viewRpt := e.rpt.ViewExcludingForeign' internal/engine/engine_core.go || true)" "1"
 gw_chk "交易列表 只认 live placed（纸面碎单不混入）" "$(grep -c 'EqualFold(strings.TrimSpace(it.Channel), "live")' internal/server/signal_trades_api.go || true)" "1"
 gw_chk "hithink key 前台配置端点（研究库主源凭据）" "$(grep -c 'handleAdminSetHithinkKey' internal/server/admin.go || true)" "2"
 gw_chk "调度器 hithink_sync 步（ths_daily 停更根因修复）" "$(grep -c 'case "hithink_sync"' internal/scheduler/worker.go || true)" "1"
@@ -22821,7 +22835,7 @@ gw_chk "严格对账变参入口（既有调用方行为不变）" "$(grep -cF '
 gw_chk "严格模式不删遗留全局桶" "$(grep -cF 'WHERE user_id = ? AND ts_code NOT IN (' internal/store/real_positions.go || true)" "1"
 gw_chk "回报体 user_id 与 token 不一致留痕告警" "$(grep -cF 'report-uid-mismatch' internal/server/qmt.go || true)" "1"
 gw_chk "交易信号判据放行 evaluated（实盘恒空修复）" "$(grep -cF 'stage != "placed" && stage != "evaluated"' internal/server/signal_trades_api.go || true)" "1"
-gw_chk "外脑闸拦截点后移到预算落库之后" "$(grep -cF 'if ebBlocked {' internal/engine/engine.go || true)" "1"
+gw_chk "外脑闸拦截点后移到预算落库之后" "$(grep -cF 'if ebBlocked {' internal/engine/engine_order.go || true)" "1"
 gw_chk "外脑资金帧按北京自然日判新鲜（不再按 1 小时窗）" "$(grep -cF 'cntime.DayOf(t) != cntime.DayOf(now)' internal/trading/external_brain.go || true)" "1"
 gw_absent "AllDayResearch 全天放行短路必须已撤销" "$(grep -cF 'if cfg.AllDayResearch {' internal/scheduler/scheduler.go || true)"
 gw_chk "盘中 research 让路给 quant（快照可读原因）" "$(grep -cF '研究按 §MUTUAL-BACKOFF 让路给 quant' internal/scheduler/scheduler.go || true)" "1"
@@ -23386,7 +23400,7 @@ s = open('internal/auth/auth.go', encoding='utf-8').read()
 assert s.index('CompareHashAndPassword') < s.index('u.expired()')
 PY187
 CNT187=$((CNT187 + 1))
-test "$(grep -cF '防枚举底线' internal/server/server.go)" -ge 2 || fail187 "server.go 两处注释未与实现对齐（还在说假话）"
+test "$(grep -cF '防枚举底线' internal/server/server.go)" -ge 1 && test "$(grep -cF '防枚举底线' internal/server/server_helpers.go)" -ge 1 || fail187 "server.go/server_helpers.go 两处注释未与实现对齐（还在说假话）"
 CNT187=$((CNT187 + 1))
 grep -qF 'func TestF6WrongPasswordNeverLeaksState' internal/auth/login_order_f6_test.go || fail187 "缺停用态防枚举用例"
 grep -qF 'func TestF6WrongPasswordNeverLeaksExpiry' internal/auth/login_order_f6_test.go || fail187 "缺过期态防枚举用例"
@@ -24212,7 +24226,7 @@ grep -qE 'Level +string.*新闻级别' internal/store/d1_scores.go || fail199 "D
 CNT199=$((CNT199 + 1))
 grep -qF 'created_at, level)' internal/store/d1_scores.go || fail199 "Upsert 未写 level 列"
 CNT199=$((CNT199 + 1))
-grep -qF 'Reason: d.Reason, Level: d.Level' internal/engine/engine.go || fail199 "engine 落库写入点未带出 Level"
+grep -qF 'Reason: d.Reason, Level: d.Level' internal/engine/engine_core.go || fail199 "engine 落库写入点未带出 Level"
 
 # ④ pregen 烘值：SELECT 带 level + propagation 三态口径（个股 not in → False）。
 CNT199=$((CNT199 + 1))
@@ -24776,10 +24790,10 @@ CNT206=$((CNT206 + 1))
 grep -qF 'func (m *MarketAPI) WarmIndustryCache(codes []string) {' internal/data/market.go \
 	|| fail206 "锁外预热方法 WarmIndustryCache 丢失"
 CNT206=$((CNT206 + 1))
-grep -qF 'e.warmPaperIndustries(emit, exit, pe)' internal/engine/engine.go \
+grep -qF 'e.warmPaperIndustries(emit, exit, pe)' internal/engine/engine_signal.go \
 	|| fail206 "撮合前预热未接线（首轮冷缓存仍会在锁内回源）"
 CNT206=$((CNT206 + 1))
-WARM206=$(sed -n '/func (e \*Engine) warmPaperIndustries/,/^}/p' internal/engine/engine.go)
+WARM206=$(sed -n '/func (e \*Engine) warmPaperIndustries/,/^}/p' internal/engine/engine_core.go)
 if printf '%s' "$WARM206" | grep -qF 'pe.Positions()'; then :; else
 	fail206 "预热集合未含持仓票（dynamicPaperQtyLocked 遍历持仓问行业，冷票仍触网）"
 fi
@@ -25373,13 +25387,13 @@ CNT214=$((CNT214 + 1))
 grep -qF 'if newQty <= 0 && p.AnchorPrice > 0 {' internal/store/real_positions.go \
 	|| fail214 "锚点重登记未按\"清仓且有锚点\"设闸（减仓也刷日键 ⇒ 减仓日回买被当成同日）"
 CNT214=$((CNT214 + 1))
-grep -qF 'anchorBook map[string]anchorBookEntry' internal/paper/paper.go || fail214 "纸面账缺 anchorBook（清仓当天回买锚点会漂）"
+grep -qF 'anchorBook map[string]anchorBookEntry' internal/paper/paper_config.go || fail214 "纸面账缺 anchorBook（清仓当天回买锚点会漂）"
 CNT214=$((CNT214 + 1))
-grep -qF 'AnchorBook: e.anchorBook,' internal/paper/paper.go || fail214 "纸面锚点簿未随状态落盘（中午重启即丢当天首买价）"
+grep -qF 'AnchorBook: e.anchorBook,' internal/paper/paper_state.go || fail214 "纸面锚点簿未随状态落盘（中午重启即丢当天首买价）"
 CNT214=$((CNT214 + 1))
-grep -qF 'e.anchorBook = st.AnchorBook' internal/paper/paper.go || fail214 "纸面锚点簿未从状态恢复"
+grep -qF 'e.anchorBook = st.AnchorBook' internal/paper/paper_state.go || fail214 "纸面锚点簿未从状态恢复"
 CNT214=$((CNT214 + 1))
-grep -qF 'e.clearAnchorBookLocked(clearedCodes)' internal/paper/paper.go || fail214 "单池清盘未清锚点簿（重置后新仓带着上一本账的风险线）"
+grep -qF 'e.clearAnchorBookLocked(clearedCodes)' internal/paper/paper_state.go || fail214 "单池清盘未清锚点簿（重置后新仓带着上一本账的风险线）"
 
 # ⑧ 行为腿：载体（释放/在途/600s/读数行，23 例）+ 静态真源合并（6 例）+ 两本账锚点。
 PY214=$( cd qmt_gateway && /usr/local/bin/python3 -m pytest \
@@ -25520,11 +25534,11 @@ fail216() {
 	B216_FAILED=1
 }
 CNT216=0
-EG216=internal/engine/engine.go
+EG216=internal/engine/engine_risk.go
 
 # ① 字段与函数在册（种子缓存按交易日；没有它就会每 3s 查一次库）。
 CNT216=$((CNT216 + 1))
-grep -qF 'regimeSeedDay     string' "$EG216" || fail216 "缺 regimeSeedDay（种子缓存日键）"
+grep -qF 'regimeSeedDay     string' internal/engine/engine_setup.go || fail216 "缺 regimeSeedDay（种子缓存日键）"
 grep -qF 'func (e *Engine) todayRegimeSeed(now time.Time) (string, string) {' "$EG216" \
 	|| fail216 "缺 todayRegimeSeed（定权读数空窗的种子腿）"
 # ② 只认当天：区间查询带回来的别的日子一律拒收。
@@ -25750,8 +25764,8 @@ CNT220=0
 FB220=internal/signalctl/flow_blend.go
 SZ220=internal/signalctl/sizing.go
 SC220=internal/signalctl/signalctl.go
-EG220=internal/engine/engine.go
-PP220=internal/paper/paper.go
+EG220=internal/engine/engine_order.go
+PP220=internal/paper/paper_order.go
 
 # ① 后置乘子核心：函数存在 + 幅度常量锁到赋值点。
 CNT220=$((CNT220 + 1))
@@ -25810,7 +25824,7 @@ QR221=internal/signalctl/flow_regime.go
 SZ221=internal/signalctl/sizing.go
 SC221=internal/signalctl/signalctl.go
 GT221=internal/risk/gate.go
-EG221=internal/engine/engine.go
+EG221=internal/engine/engine_order.go
 DL221=internal/engine/dispatch_live.go
 TC221=internal/trading/controller.go
 EX221=internal/trading/executor.go
@@ -25951,7 +25965,7 @@ CNT226=0
 IA226=internal/data/market_index.go
 FF226=internal/signalctl/flow_freshness.go
 FFDF226=internal/store/flow_factor_daily.go
-EN226=internal/engine/engine.go
+EN226=internal/engine/engine_risk.go
 
 # ① data 层：三源降级（东财 push2his 供日K → push2delay 镜像 → 新浪指数日 K），每源上证主/沪深300 兜底。
 # 2026-11-20 改判（现场实测）：push2 / push2delay 的 kline 接口**不供日 K**（rc=0 但 data.klines 为空、
@@ -26018,12 +26032,12 @@ fi
 CNT226=$((CNT226 + 1))
 grep -qF 'if last.TradeDate != today {' "$EN226" || fail226 "未校验日 K 末根=北京今日（断更会拿旧额冒充当日）"
 grep -qF 'flowFactorTTL = 30 * time.Second' "$EN226" || fail226 "量比取数无 30s TTL（当日累计量盘中在变）"
-grep -qF 'indexAmountSeriesFn func(n int, today string) ([]data.IndexAmountDay, string, error)' "$EN226" || fail226 "缺可注入取数缝"
+grep -qF 'indexAmountSeriesFn func(n int, today string) ([]data.IndexAmountDay, string, error)' internal/engine/engine_setup.go || fail226 "缺可注入取数缝"
 grep -qF 'if row.RYest == nil && row.FlowMarketDelta == nil' "$EN226" || fail226 "两块无读数未 fail-open（应保持零值）"
 
 # ⑤ 负锁：方案 A（全市场 SUM 聚合）已作废，绝不许回退。
 CNT226=$((CNT226 + 1))
-if grep -qE 'func \(d \*DB\) MarketAmountSeries|daily_sum_seed|SUM\(amount\) FROM daily' "$FFDF226" "$EN226"; then
+if grep -qE 'func \(d \*DB\) MarketAmountSeries|daily_sum_seed|SUM\(amount\) FROM daily' "$FFDF226" internal/engine/engine_{core,export,order,risk,setup,signal}.go; then
 	fail226 "方案 A（全市场 SUM 聚合）残留——已作废，必须走指数日 K"
 fi
 
@@ -26056,7 +26070,7 @@ FF227=internal/signalctl/flow_freshness.go
 SG227=internal/signalctl/signalctl.go
 FFDF227=internal/store/flow_factor_daily.go
 ST227=internal/store/store.go
-EN227=internal/engine/engine.go
+EN227=internal/engine/engine_risk.go
 
 # ① data：大盘/板块 fflow 取数，secid 显式（绝不裸码=平安银行）。
 CNT227=$((CNT227 + 1))
@@ -26102,7 +26116,7 @@ grep -qF 'sig = withMetaDelta(sig, MetaSectorQuadrantDelta, v)' "$SG227" || fail
 CNT227=$((CNT227 + 1))
 grep -qF 'flowMoneyTTL = 60 * time.Second' "$EN227" || fail227 "资金流腿无 60s TTL"
 grep -qF 'fd.Date[:10] != today' "$EN227" || fail227 "大盘 fflow 未校验行日期=今日（盘前/断更弃权）"
-grep -qF 'e.sigCtl.SetSectorDeltaFn(e.sectorDeltaFor)' "$EN227" || fail227 "逐票板块注入未接线到 Controller"
+grep -qF 'e.sigCtl.SetSectorDeltaFn(e.sectorDeltaFor)' internal/engine/engine_export.go || fail227 "逐票板块注入未接线到 Controller"
 # §FLOW-LKG（2026-12-02）把来源标记收进 flowMktSourceTag（新鲜/兜底两态），
 # 判据跟到单点函数：源名仍是 eastmoney_fflow，兜底档另加 _lkg 后缀。
 grep -qF 'Source: flowMktSourceTag(' "$EN227" || fail227 "大盘腿 source 未收进单点函数"
@@ -26155,7 +26169,7 @@ grep -qF '绝不把部分结果当完整列表' "$FX227" || fail227 "板块分�
 
 # ⑨ 装配：中继优先、失败落回直连、两侧都失败弃权；地址与钥匙与 feed 同源。
 CNT227=$((CNT227 + 1))
-grep -qF 'e.sigCtl.SetSectorDeltaFn(e.sectorDeltaFor)' "$EN227" || fail227 "逐票板块注入未接线到 Controller"
+grep -qF 'e.sigCtl.SetSectorDeltaFn(e.sectorDeltaFor)' internal/engine/engine_export.go || fail227 "逐票板块注入未接线到 Controller"
 grep -qF 'moneyFlowFn = proxy.IndexMoneyFlowToday' "$EN227" || fail227 "大盘腿未优先走盒子中继"
 grep -qF 'sectorFn = func() ([]data.SectorInfo, error) { return proxy.SectorList("") }' "$EN227" || fail227 "板块腿未优先走盒子中继"
 grep -qF '盒子中继大盘取数失败（落回直连腿）' "$EN227" || fail227 "中继失败未留痕即落回直连"
@@ -26998,7 +27012,7 @@ grep_q 'maps = PARAMS.get("sector_map") or {}' QS234 F || fail234 "载体没按 
 #     同一份表（`<DataDir>/sector_map.json`），查不到才退回直连（零回归）。
 CNT234=$((CNT234 + 1))
 SMG234=$(cat internal/data/sector_map.go || true)
-ENG234=$(cat internal/engine/engine.go || true)
+ENG234=$(cat internal/engine/engine_core.go internal/engine/engine_export.go internal/engine/engine_order.go internal/engine/engine_risk.go internal/engine/engine_setup.go internal/engine/engine_signal.go || true)
 REG234=$(cat internal/engine/registry.go || true)
 grep_q 'type SectorMapCache struct {' SMG234 F || fail234 "缺云端连接键缓存（SectorMapCache）"
 grep_q 'func (c *SectorMapCache) Lookup(code, today string) (string, bool) {' SMG234 F || fail234 "缺 Lookup（连接键的唯一查询口）"
@@ -28577,7 +28591,7 @@ python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q \
 [ "$GO240_RC" = "0" ] && [ "$PY240_RC" = "0" ] || fail240 "牛市穿透/只抬不压行为腿未过（§240 ⑪）"
 python3 - <<'PY' || fail240 "盲区折回或恒 1.0 中性化回潮（§240 ⑪）"
 import pathlib
-for path in ("internal/engine/engine.go", "internal/engine/funds_today.go"):
+for path in ("internal/engine/engine_order.go", "internal/engine/funds_today.go"):
     body = pathlib.Path(path).read_text(encoding="utf-8")
     assert "math.Min(1.0, c.TimeRamp)" not in body, path + " 盲区折回回潮"
     assert "math.Min(1.0, c.TargetMultiplier)" not in body, path + " 盲区折回回潮"
@@ -29033,7 +29047,7 @@ PY
 CNT244=$((CNT244 + 1))
 python3 - <<'PY' || fail244 "observe 仍绑在大盘腿分支里（§244 ②）"
 import re, pathlib
-s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+s = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8") + "\n" + pathlib.Path("internal/engine/engine_export.go").read_text(encoding="utf-8")
 m = re.search(r"func \(e \*Engine\) fillFlowMoney\(.*?\n\}", s, re.S)
 body = m.group(0) if m else ""
 assert body, "fillFlowMoney not found"
@@ -29085,7 +29099,7 @@ PY
 CNT244=$((CNT244 + 1))
 python3 - <<'PY' || fail244 "替补值被写进 flow_factor_daily（DB 列不再诚实，§244 ⑥）"
 import re, pathlib
-s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+s = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8") + "\n" + pathlib.Path("internal/engine/engine_export.go").read_text(encoding="utf-8")
 m = re.search(r"func \(e \*Engine\) fillFlowMoney\(.*?\n\}", s, re.S)
 body = m.group(0) if m else ""
 i_up = body.find("UpsertFlowMoneyOnly(")
@@ -30203,7 +30217,7 @@ fail257() {
 }
 CNT257=0
 FL257=$(cat internal/engine/side_policy_flow.go || true)
-EG257=$(cat internal/engine/engine.go || true)
+EG257=$(cat internal/engine/engine_core.go internal/engine/engine_export.go internal/engine/engine_order.go internal/engine/engine_risk.go internal/engine/engine_setup.go internal/engine/engine_signal.go || true)
 SP257=$(cat internal/signalctl/side_policy.go || true)
 ST257=$(cat internal/store/flow_factor_daily.go || true)
 KNOB257=$(cat internal/config/carrier_knobs.go || true)
@@ -30217,7 +30231,7 @@ import re, pathlib
 s = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
 for field in ("AggDelta", "AggNet", "AggAmount", "AggAt"):
     assert field in s, field
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8")
 i_agg = e.index("aggregateSectorFlow(netSum, amtSum, deltaSum, nDelta)")
 i_write = e.index("e.sideFlow.AggDelta, e.sideFlow.AggNet, e.sideFlow.AggAmount")
 assert i_write > i_agg
@@ -30246,7 +30260,7 @@ CNT257=$((CNT257 + 1))
 python3 - <<'PY' || fail257 "Source 字面量不同源或缺 em: 前缀（§257 ③）"
 import pathlib
 s = "\n".join(p.read_text(encoding="utf-8") for p in (
-    pathlib.Path("internal/engine/engine.go"),
+    pathlib.Path("internal/engine/engine_risk.go"),
     pathlib.Path("internal/engine/side_policy_flow.go")))
 assert s.count('"em:sector_agg"') >= 2
 assert "em:sector_agg_persisted" not in s
@@ -32329,7 +32343,7 @@ i = b.find("pe.OnSignals(sigs, quotes)")
 j = b.find("ensureGoldQuotes(sigs, quotes, src)")
 assert 0 < j < i, "补价必须排在 OnSignals 之前"
 assert "quotes = map[string]*data.StockInfo{}" in b, "quotes 为 nil 时须兜底新建（赋值 nil map 会 panic）"
-e = pathlib.Path("internal/engine/engine.go").read_text()
+e = pathlib.Path("internal/engine/engine_order.go").read_text()
 assert "func ensureQuotesFor(" in e and "ensureQuotesFor(f, buys, quotes)" in e, \
     "个股 dispatch 须与黄金共用 ensureQuotesFor（取价顺序单点）"
 PY
@@ -32478,7 +32492,7 @@ grep_q '^ok' G277 || { echo "--- FAIL: §277 早释/bull 行为腿未过：$(pri
 CNT277=$((CNT277 + 1))
 python3 - <<'PY' || fail277 "风险档留痕闸门结构漂移（§277 ④）"
 import pathlib
-s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+s = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8") + "\n" + pathlib.Path("internal/engine/engine_export.go").read_text(encoding="utf-8")
 for needle in ("const riskDailyRefreshEvery = 5 * time.Minute",
                "func riskDailyFingerprint(row store.MarketRiskDailyRow) string {",
                "macroDailyGuardFP  string",
@@ -32498,7 +32512,7 @@ PY
 CNT277=$((CNT277 + 1))
 python3 - <<'PY' || fail277 "风险档留痕又变回每日一次（§277 ⑤）"
 import pathlib
-s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+s = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8") + "\n" + pathlib.Path("internal/engine/engine_export.go").read_text(encoding="utf-8")
 old = "if macroDailyGuardDay == row.TradeDate {\n\t\tmacroDailyGuardMu.Unlock()\n\t\treturn\n\t}"
 assert old not in s, "纯日去重回潮：状态翻面后 market_risk_daily 会再次停在上午那行"
 # 写失败必须留重试口（闸门不许把失败当成已写）。
@@ -32591,7 +32605,7 @@ grep_q '^ok' G278 || { echo "--- FAIL: §278 换源/配对/占位行为腿未过
 CNT278=$((CNT278 + 1))
 python3 - <<'PY' || fail278 "持久化口径漂移（§278 ⑤）"
 import pathlib
-eng = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+eng = pathlib.Path("internal/engine/engine_export.go").read_text(encoding="utf-8")
 assert 'filepath.Join(dataDir, "side_flow_state.json")' in eng, "落盘路径不是账号目录"
 flw = pathlib.Path("internal/engine/side_policy_flow.go").read_text(encoding="utf-8")
 m = flw[flw.index("func restoreSideFlowState("):]
@@ -33100,7 +33114,7 @@ fail281() {
 	B281_FAILED=1
 }
 G281GO=internal/signalctl/side_policy.go
-G281ENG=internal/engine/engine.go
+G281ENG=internal/engine/engine_order.go
 G281SIZ=internal/signalctl/sizing.go
 G281CT=internal/trading/controller.go
 P281PY=qmt_gateway/rules_sizing.py
@@ -33121,7 +33135,7 @@ grep -q 'SideBuyFullRelease(c.At)' "$G281ENG" || fail281 "dynBudgetCtx 目标乘
 CNT281=$((CNT281 + 1))
 grep -q 'SideBuyFullRelease(c.At)' internal/engine/funds_today.go || fail281 "sizingCtx 目标乘子未中性化"
 CNT281=$((CNT281 + 1))
-grep -q 'SideBuyFullRelease(now)' "$G281ENG" || fail281 "风格权重未在 full_at 后归中性"
+grep -q 'SideBuyFullRelease(now)' internal/engine/engine_signal.go || fail281 "风格权重未在 full_at 后归中性"
 CNT281=$((CNT281 + 1))
 grep -q 'def side_buy_full_release' "$P281PY" || fail281 "载体侧 full_at 判据缺失"
 CNT281=$((CNT281 + 1))
@@ -33386,7 +33400,7 @@ assert '"eastmoney_fflow"' in tag, "新鲜 source 取值域不许改"
 lkg = re.search(r"func \(e \*Engine\) markFlowMktLKG\(now time\.Time\) \{(.*?)\n\}", e, re.S).group(1)
 assert "e.flowMktStale, e.flowMktAge, e.flowMktSrc = true, age" in lkg, "负锁：陈旧标记必须由实际年龄推出（恒 false 即红）"
 assert '"market_stale"' in e and '"market_age_sec"' in e, "读数缺陈旧两栏"
-eng = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+eng = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8")
 assert "Source: flowMktSourceTag(mktStale || secStale)" in eng, "写库 source 未接 LKG 标记"
 PY
 
@@ -33395,7 +33409,7 @@ CNT292=$((CNT292 + 1))
 [ "${G292_ENG_RC:-1}" = "0" ] || fail292 "LKG 同日/超窗/失败不覆盖行为腿未过（rc=${G292_ENG_RC}，§292 ⑦）"
 python3 - <<'PY' || fail292 "超窗弃权路径缺失（§292 ⑦）"
 import pathlib
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8")
 assert "if !freshMktOK && e.flowLKGWithinAge(now, today) {" in e, "大盘 LKG 未按窗口取用"
 assert "if !freshSecOK && e.sectorMapWithinAge(now, today) {" in e, "板块旧表未按同一把尺"
 PY
@@ -33411,7 +33425,7 @@ assert "ttl / 3" in body and "flowPhaseMaxSec" in body, "相位上界必须 min(
 ph = re.search(r"func flowPhaseOffset\(uid string, ttl time\.Duration\) time\.Duration \{(.*?)\n\}", e, re.S).group(1)
 assert "fnv.New32a()" in ph and "flowPhaseMaxSecFor(ttl)" in ph, "相位必须按 uid 哈希摊开且上界随 TTL 收缩"
 assert 'if uid == "" {' in ph, "空 uid 必须不错开（单账号行为一个字节都不变）"
-eng = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+eng = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8")
 assert "ttlNow := e.flowTTL()" in eng, "TTL 必须走当前档位（registry 优先，未观测回落旧常量）"
 assert "now.Sub(at) < ttlNow" in eng, "TTL 闸未接当前档位"
 assert "now.Sub(at) < flowMoneyTTL" not in eng, "负锁：裸 flowMoneyTTL 当闸回潮即红"
@@ -33445,7 +33459,7 @@ assert '"flow_downgraded": RouteDaily' in r, "降频告警必须走日汇总"
 assert '"flow_downgraded": RoutePush' not in r, "负锁：降频告警不许进必推"
 loop = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
 assert 'metrics.SetGauge("flow_downgrade_state", flowDown)' in loop, "量规写点缺失"
-assert "if data.IsTradingDay(time.Now()) && data.IsContinuousTrade(time.Now()) {" in loop, "量规必须盘中才写（盘后恒 0）"
+assert "if data.IsTradingDay(cntime.Now()) && data.IsContinuousTrade(cntime.Now()) {" in loop, "量规必须盘中才写（盘后恒 0）"
 PY
 [ "${G292_MET_RC:-1}" = "0" ] || fail292 "第 27 条告警行为腿未过（rc=${G292_MET_RC}，§292 ⑩）"
 
@@ -33979,7 +33993,7 @@ go test ./internal/server -run 'TestRuntimeShareSwitchPlatformOnly|TestRuntimeCo
 CNT287=$((CNT287 + 1))
 python3 - <<'PY' || fail287 "A3 归属/判重按账号口径不完整（§287 ⑨）"
 import pathlib
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_setup.go").read_text(encoding="utf-8")
 assert "func (e *Engine) liveOwner() string {" in e
 assert "e.SetLiveOwnerID(userID)" in pathlib.Path("internal/engine/registry.go").read_text(encoding="utf-8")
 for f in ("intraday_t_live.go", "funds_today.go", "buy_reserve.go", "dispatch_live.go", "sell_shadow.go", "scoring_loop.go"):
@@ -34192,7 +34206,7 @@ go test ./internal/risk -run 'TestT1SellableFollowsAssetSpec|TestT0AssetPassesSa
 CNT288=$((CNT288 + 1))
 python3 - <<'PY' || fail288 "幂等键没有单点或形态漂了（§288 ⑩）"
 import pathlib, re
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 assert "book.KeyFor(book.NsBuy, sig.Code, stratKey, time.Now(), 0)" in e
 q = pathlib.Path("internal/server/qmt.go").read_text(encoding="utf-8")
 assert "book.KeyForDay(book.NsSell, code, leg, day, 0)" in q
@@ -34200,7 +34214,7 @@ assert "book.KeyForDay(book.NsBuy, ev.Code, strat," in q
 t = pathlib.Path("internal/paper/t_rounds.go").read_text(encoding="utf-8")
 assert 'book.KeyForDay(book.NsT0, pos.Code, mode, day, seq)' in t
 # 负锁：调用点不许再自己拼这三种键。
-for path, pat in (("internal/engine/engine.go", r'fmt.Sprintf\("buy:'),
+for path, pat in tuple(("internal/engine/engine_%s.go" % _k, r'fmt.Sprintf\("buy:') for _k in ("core", "export", "order", "risk", "setup", "signal")) + (
                   ("internal/server/qmt.go", r'fmt.Sprintf\("sell:'),
                   ("internal/paper/t_rounds.go", r'fmt.Sprintf\("t0:')):
     body = pathlib.Path(path).read_text(encoding="utf-8")
@@ -34236,7 +34250,7 @@ f = pathlib.Path("internal/engine/funds_today.go").read_text(encoding="utf-8")
 assert len(re.findall(r"math\.Min\(ms\*targetMultiplier", f)) == 1
 assert f.count("func fundsTargetCurRoomWithScales(") == 1
 sites = 0
-for path in ("internal/engine/funds_today.go", "internal/engine/engine.go",
+for path in ("internal/engine/funds_today.go", "internal/engine/engine_order.go",
              "internal/engine/buy_reserve.go"):
     body = pathlib.Path(path).read_text(encoding="utf-8")
     sites += len(re.findall(r"fundsTargetCurRoomWithScales\(", body)) - (
@@ -34709,7 +34723,7 @@ PY
 CNT291=$((CNT291 + 1))
 python3 - <<'PY' || fail291 "moneyflow write not gated by lease holder (§291 11)"
 import pathlib
-b = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+b = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8")
 i = b.index("func (e *Engine) fillFlowMoney(")
 j = b.index(chr(10) + "}" + chr(10), i)
 seg = b[i:j]
@@ -34722,7 +34736,7 @@ PY
 CNT291=$((CNT291 + 1))
 python3 - <<'PY' || fail291 "flow lease readouts missing (§291 12)"
 import pathlib
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_setup.go").read_text(encoding="utf-8")
 assert "flowWriterSkipped    atomic.Int64" in e and "flowSnapshotReadFail atomic.Int64" in e, "counters missing"
 f = pathlib.Path("internal/engine/flow_resilience.go").read_text(encoding="utf-8")
 for k in ("flow_writer_skipped", "flow_snapshot_read_fail", "flow_lease_owner_pid", "flow_lease_age_sec"):
@@ -35085,7 +35099,7 @@ import pathlib
 s = pathlib.Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
 assert "sellable := sellableQtyByCode(realStore, userID, positions)" in s
 assert "remaining / 2 / 100 * 100" not in s, "旧实盘半仓写法回潮"
-p = pathlib.Path("internal/paper/paper.go").read_text(encoding="utf-8")
+p = pathlib.Path("internal/paper/paper_order.go").read_text(encoding="utf-8")
 assert "base := e.sellableQtyLocked(p, time.Now())" in p
 assert "baseHalf := p.Qty / 2 / 100 * 100" not in p, "旧纸面半仓写法回潮"
 PY
@@ -35094,7 +35108,7 @@ PY
 CNT298=$((CNT298 + 1))
 python3 - <<'PY' || fail298 "ramp 豁免缺件（§298 ⑮）"
 import pathlib
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 assert "func isRampExemptSignal(" in e and "func effectiveRamp(" in e
 assert "ramp := effectiveRamp(ctx.timeRamp(), ctx.Intent == \"add\" || isRampExemptSignal(sig))" in e
 b = pathlib.Path("internal/engine/buy_reserve.go").read_text(encoding="utf-8")
@@ -35139,7 +35153,7 @@ p = json.loads(pathlib.Path("qmt_gateway/local_executor_params.json").read_text(
 assert p["params"]["min_open_lots"] == 2
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert 'reason": "min_open_lots"' in s
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 assert "config.CarrierMinOpenLots()" in e
 PY
 
@@ -35312,7 +35326,7 @@ python3 - <<'PY' || fail299 "早窗口保险闸缺件（§299 ⑦）"
 import pathlib
 h = pathlib.Path("internal/engine/early_attr.go").read_text(encoding="utf-8")
 assert 'func WithEarlyAttr(ctx context.Context)' in h and 'func EarlyAttrOf(ctx context.Context)' in h, "helper 配对缺失"
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_core.go").read_text(encoding="utf-8")
 assert 'if !EarlyAttrOf(ctx)' in e, "买入块缺早窗口保险闸（同包裸调不加 engine. 前缀）"
 body = e.split('if !EarlyAttrOf(ctx)', 1)[1]
 assert 'e.dispatchLiveSource(' in body[:400], "保险闸未包住 dispatchLiveSource"
@@ -35352,7 +35366,7 @@ fail300() {
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "isRampExemptSignal 形态键缺件（§300 ①）"
 import pathlib
-s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+s = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 body = s.split("func isRampExemptSignal(", 1)[1].split("\n}", 1)[0]
 assert "patternStrategyKey(key)" in body, "规范键归一入口没接上"
 for k in ("dragon", "n_shape"):
@@ -35370,7 +35384,7 @@ PY
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "旧「不含 dragon_return」注释回潮或正向口径缺失（§300 ②）"
 import pathlib
-s = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+s = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 assert "不含 dragon_return" not in s, "旧裁决文案必须随实现一起改"
 assert "只认 dragon/n_shape" in s, "注释必须写明只认 dragon/n_shape"
 PY
@@ -35405,7 +35419,7 @@ import pathlib
 def code_lines(path):
     return "\n".join(l for l in pathlib.Path(path).read_text(encoding="utf-8").splitlines()
                      if not l.lstrip().startswith("//"))
-eg = code_lines("internal/engine/engine.go")
+eg = code_lines("internal/engine/engine_order.go")
 br = code_lines("internal/engine/buy_reserve.go")
 assert "room += patternPoolRoom(" in eg, "engine.go 定量口缺池（注释不算）"
 assert "room += patternPoolRoom(" in br, "buy_reserve.go 发送前复核缺池（注释不算）"
@@ -35417,7 +35431,7 @@ PY
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "加池发生在他人预占扣除之后（§300 ⑥）"
 import pathlib
-for f, anchor in (("internal/engine/engine.go", "reservedBuyAmount("),
+for f, anchor in (("internal/engine/engine_order.go", "reservedBuyAmount("),
                   ("internal/engine/buy_reserve.go", "reservedAmountExcept(uid, signalID)")):
     s = pathlib.Path(f).read_text(encoding="utf-8")
     a = s.find("room += patternPoolRoom(")
@@ -35429,7 +35443,7 @@ PY
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "安全夹缺件（§300 ⑦）"
 import pathlib
-for f in ("internal/engine/engine.go", "internal/engine/buy_reserve.go"):
+for f in ("internal/engine/engine_order.go", "internal/engine/buy_reserve.go"):
     s = pathlib.Path(f).read_text(encoding="utf-8")
     assert "if cap := total - curStrat; room > cap" in s, f + " 缺 total−curStrat 安全夹"
 PY
@@ -35564,7 +35578,7 @@ PY
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "池的 S 项用了已豁免的 ramp（§300 ⑲）"
 import pathlib
-for f in ("internal/engine/engine.go", "internal/engine/buy_reserve.go"):
+for f in ("internal/engine/engine_order.go", "internal/engine/buy_reserve.go"):
     lines = [l for l in pathlib.Path(f).read_text(encoding="utf-8").splitlines()
              if "room += patternPoolRoom(" in l and not l.lstrip().startswith("//")]
     assert lines, f + " 缺加池调用"
@@ -35581,7 +35595,7 @@ import pathlib
 def code(path):
     return "\n".join(l for l in pathlib.Path(path).read_text(encoding="utf-8").splitlines()
                      if not l.lstrip().startswith("//"))
-eg = code("internal/engine/engine.go")
+eg = code("internal/engine/engine_order.go")
 assert 'out.PatternNote = fmt.Sprintf("pattern_pool=%.0f"' in eg, "决策快照缺 pattern_pool=<金额> 读数"
 assert '"pattern_pool=off"' in eg, "开关关时必须记 pattern_pool=off（否则'没生效'不可见）"
 assert "reason += d.PatternNote" in eg, "读数没进决策快照 reason"
@@ -35833,7 +35847,7 @@ def code(path):
 sl = code("internal/engine/scoring_loop.go")
 assert "trading.AttachSuggestedSellSizing(extra)" in sl, "追加卡必须先过建议量收口"
 # 负锁：做空清仓卡自己不许写 SuggestQty（第二本账）
-eg = code("internal/engine/engine.go")
+eg = code("internal/engine/engine_export.go")
 body = eg.split("func (e *Engine) shortTacticCloseAdvices(", 1)[1].split("\n}", 1)[0]
 assert "SuggestQty" not in body, "做空清仓卡不许自己写 SuggestQty（判据只许一处）"
 PY
@@ -38630,7 +38644,7 @@ body = g.split("func (d *DB) SectorCodeMap() (map[string]string, error)", 1)[1].
 assert "ORDER BY CASE level WHEN 'L2' THEN 0 ELSE 1 END" in body, "L2 必须排在 csrc 前面"
 assert "if _, ok := out[c]; !ok {" in body, "必须先到先得（后到覆盖会让 csrc 顶掉 L2）"
 
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_risk.go").read_text(encoding="utf-8")
 assert "func (e *Engine) quadSectorCodeMap() map[string]string" in e, "engine 缺 quadSectorCodeMap"
 qb = e.split("func (e *Engine) quadSectorCodeMap() map[string]string", 1)[1].split("\n}\n", 1)[0]
 assert "time.Since(at) < 5*time.Minute" in qb, "缓存必须是 5 分钟 TTL（按 day 永久缓存＝当天同步不可见）"
@@ -39940,7 +39954,7 @@ grep -qF '数据截止' web/src/__tests__/daily_review.test.jsx \
 CNT337=$((CNT337 + 1))
 python3 - <<'PY' || fail337 "象限连接键日期基准与观测新鲜度分叉（§337 ⑬）"
 import re
-src = open("internal/engine/engine.go", encoding="utf-8").read()
+src = open("internal/engine/engine_risk.go", encoding="utf-8").read()
 m = re.search(r"func \(e \*Engine\) sectorQuadrantDeltaFor\(.*?\n\}\n", src, re.S)
 assert m, "找不到 sectorQuadrantDeltaFor 函数体"
 body = m.group(0)
@@ -40360,9 +40374,9 @@ grep -qF 'sizingCtxTTL = 10 * time.Second' internal/engine/funds_today.go \
 	|| fail338 "冻结常量 sizingCtxTTL 被改（§338 ⑱）"
 grep -qF 'buyReserveTTL = 2 * time.Minute' internal/engine/buy_reserve.go \
 	|| fail338 "冻结常量 buyReserveTTL 被改（§338 ⑱）"
-grep -qF 'riskBreakRateTTL = 60 * time.Second' internal/engine/engine.go \
+grep -qF 'riskBreakRateTTL = 60 * time.Second' internal/engine/engine_risk.go \
 	|| fail338 "冻结常量 riskBreakRateTTL 被改（§338 ⑱）"
-grep -qF 'riskDailyRefreshEvery = 5 * time.Minute' internal/engine/engine.go \
+grep -qF 'riskDailyRefreshEvery = 5 * time.Minute' internal/engine/engine_risk.go \
 	|| fail338 "冻结常量 riskDailyRefreshEvery 被改（§338 ⑱）"
 
 # ⑲ 用例在册且真跑（四个包各一遍；-list 与 -run 同一窗口）
@@ -40586,7 +40600,7 @@ CNT339=0
 
 # ① 真仓腿真存在：池构造链（syncMonitorBase 函数体）里必须真的去取 real_positions。
 CNT339=$((CNT339 + 1))
-P339_SMB="$(awk '/^func \(e \*Engine\) syncMonitorBase\(\)/{f=1} f{print} f && /^}$/{exit}' internal/engine/engine.go)"
+P339_SMB="$(awk '/^func \(e \*Engine\) syncMonitorBase\(\)/{f=1} f{print} f && /^}$/{exit}' internal/engine/engine_order.go)"
 if [ -z "$P339_SMB" ]; then
 	fail339 "抽不出 (*Engine).syncMonitorBase 函数体（§339 ①，锚点漂了）"
 fi
@@ -40634,7 +40648,7 @@ fi
 # ⑥ 失败不能静默（两处日志 + 三型吞错负锁 + 包装体必须自己打日志）。
 #    这条腿曾经静默过一次，代价是一整天的卖出链失效——"不报错的缺数"比报错更难发现。
 CNT339=$((CNT339 + 1))
-if ! grep -qF '[pool] §POOL-REAL' internal/engine/engine.go; then
+if ! grep -qF '[pool] §POOL-REAL' internal/engine/engine_order.go; then
 	fail339 "engine.go 缺 [pool] §POOL-REAL 失败/构成日志（§339 ⑥）"
 fi
 if ! grep -qF '§POOL-REAL' cmd/quant/main.go; then
@@ -40679,7 +40693,7 @@ fi
 #    三份各写一份 mergeCodes 才会漂——所以两边都必须走同一个 heldWithRealPositions() 单点。
 CNT339=$((CNT339 + 1))
 # 计数必须先剥注释行：注释里提一句 `heldWithRealPositions()` 就能把只留一处的回潮喂成"两处都在"。
-N339_ENG="$(grep -v '^[[:space:]]*//' internal/engine/engine.go | grep -c 'heldWithRealPositions()' || true)"
+N339_ENG="$(grep -v '^[[:space:]]*//' internal/engine/engine_core.go | grep -c 'heldWithRealPositions()' || true)"
 N339_SCO="$(grep -v '^[[:space:]]*//' internal/engine/scoring_loop.go | grep -c 'heldWithRealPositions()' || true)"
 if [ "${N339_ENG:-0}" -lt 2 ]; then
 	fail339 "engine.go 的 heldWithRealPositions() 不足 2 处（§339 ⑦：主循环持仓 + long-only sellCodes，实读 ${N339_ENG:-0}）"
@@ -40783,7 +40797,7 @@ PY
 CNT340=$((CNT340 + 1))
 python3 - <<'PY' || fail340 "④ §C2 注释回潮（§340 ④）"
 from pathlib import Path
-body = Path("internal/engine/engine.go").read_text(encoding="utf-8")
+body = Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 start = body.index("§C2-VWAP-PRICE")
 end = body.index("const minTick = 0.01", start)
 block = body[start:end]
@@ -41456,7 +41470,7 @@ CNT355=0
 CNT355=$((CNT355 + 1))
 python3 - <<'PY' || fail355 "Go 特权名单收窄不完整"
 import pathlib
-e = pathlib.Path("internal/engine/engine.go").read_text(encoding="utf-8")
+e = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 pk = e.split("func patternStrategyKey(", 1)[1].split("\n}", 1)[0]
 for k in ("dragon", "n_shape"):
     assert '"%s"' % k in pk
@@ -41935,8 +41949,8 @@ CNT358=$((CNT358 + 1))
 python3 - <<'PY' || fail358 "Go 调用点 fail-closed 守卫/权威板价锚缺失（§358 ⑥）"
 import re
 
-for path in ("internal/paper/paper.go", "internal/paper/short.go", "internal/paper/t_rounds.go",
-             "internal/engine/engine.go", "internal/engine/intraday_t_live.go",
+for path in ("internal/paper/paper_order.go", "internal/paper/short.go", "internal/paper/t_rounds.go",
+             "internal/engine/engine_order.go", "internal/engine/intraday_t_live.go",
              "internal/strategies/patternlib/guards.go", "internal/risk/gate.go"):
     src = open(path, encoding="utf-8").read()
     assert "板宽不可得" in src, path + " 缺固定 fail-closed 原因串"
@@ -43376,7 +43390,7 @@ qc = Path("internal/trading/qmt_client.go").read_text(encoding="utf-8")
 assert "StrategyConnected *bool" in qc and "func (c *QMTClient) StrategySelfLoop()" in qc
 hb = Path("internal/server/box_heartbeat.go").read_text(encoding="utf-8")
 assert 'proc == "running" || proc == "stopped"' in hb
-eg = Path("internal/engine/engine.go").read_text(encoding="utf-8")
+eg = Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 assert "ctrl.StrategySelfLoop()" in eg and "盒内自闭环" in eg
 sc = Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
 assert "ctrl.StrategySelfLoop()" in sc
@@ -43526,7 +43540,7 @@ PY
 CNT368=$((CNT368 + 1))
 python3 - <<'PY' || fail368 "§368 ⑨ 读侧 cloud-first 缺件"
 from pathlib import Path
-eng = Path("internal/engine/engine.go").read_text(encoding="utf-8")
+eng = Path("internal/engine/engine_risk.go").read_text(encoding="utf-8")
 for tok in ("cloudFlowSourceAvailable()", "cloudMarketFlow(now, today)",
             "cloudSectorFlow(now, today)", "markFlowMktFreshSrc(\"cloud\")"):
     assert tok in eng, tok
@@ -43629,9 +43643,23 @@ for tok in ("func forbiddenMessage(", "无权限：需要实盘交易权限", "�
             "无权限：需要资金管理权限", "无权限：需要系统配置权限", "无权限：需要运维权限",
             "无权限：权限不足", "auth.PermTradingAdmin", "auth.PermUserAdmin"):
     assert tok in f, tok
-s = Path("internal/server/server.go").read_text(encoding="utf-8")
+s = Path("internal/server/server_helpers.go").read_text(encoding="utf-8")
 assert sum(1 for ln in s.splitlines() if "forbiddenMessage(" in ln and not ln.lstrip().startswith("//")) >= 5
-assert 'writeError(w, 403, "no permission' not in s
+for p in Path("internal/server").glob("*.go"):
+    if p.name.endswith("_test.go"):
+        continue
+    src = p.read_text(encoding="utf-8")
+    assert 'writeError(w, 403, "no permission' not in src, p.name
+# S-03 负锁：E2E/前端注释不得回潮旧英文 403 口径，MP-1/MP-2 必须精确中文断言
+e = Path("web/e2e/uat_full.spec.mjs").read_text(encoding="utf-8")
+assert "expect(body, '403 响应体应为中文无权限文案" in e
+assert "/^无权限：/" in e
+assert "/无权限|no permission/i" not in e
+assert "403 英文" not in e
+for p in ("web/src/pages/Quant.jsx", "web/src/pages/Paper.jsx"):
+    src = Path(p).read_text(encoding="utf-8")
+    assert "no permission: <perm>" not in src and "no permission: xxx" not in src, p
+    assert "S-03" in src, p
 PY
 
 CNT369=$((CNT369 + 1))
@@ -43802,7 +43830,38 @@ for tok in ("§T01/B-05", "§T01/B-15", "§T02/B-07", "§T02/B-13", "§T02/B-14"
 h = Path("tools/pub_uat/specs/lib/harness.mjs").read_text(encoding="utf-8")
 assert "BODY_INLINE_MAX = 4096" in h
 assert "bodyInlineComplete" in h
+# T-01 负锁：不得再有未过 bodyInlineComplete/全量腿闸的裸 JSON.parse(bodyFull)
+import re
+blines = b.splitlines()
+for idx, ln in enumerate(blines):
+    if ln.lstrip().startswith("//") or ln.lstrip().startswith("*"):
+        continue
+    mm = re.search(r"JSON\.parse\((\w+)\.bodyFull", ln)
+    if mm:
+        var = mm.group(1)
+        ctx = "\n".join(blines[max(0, idx - 6):idx])
+        assert f"bodyInlineComplete({var})" in ctx, f"unguarded JSON.parse({var}.bodyFull) at line {idx+1}"
+for bad in ("JSON.parse(st.bodyFull", "JSON.parse(r.bodyFull"):
+    assert bad not in b, bad
+for tok in ("bodyInlineComplete(req)", "bodyInlineComplete(me)", "bodyInlineComplete(tk)",
+            "bodyInlineComplete(cfg)", "apiGet(page, 'admin', '/api/status')",
+            "apiGet(page, 'admin', '/api/config/qmt')", "toBe(4096)"):
+    assert tok in b, tok
+# T-02 负锁/新断言
+assert "'监控个股'" not in b
+assert "/监控\\s*\\d+/" in b
+assert "/api/alerts?page=1&page_size=5000" in b
+assert "普通用户不得发出实盘数据请求" not in b
+assert "expect(main.text).not.toContain('纸面持仓')" in b
+assert "paper-pnl-summary" in b
+assert "Array.isArray(opts.allow)" in b
+assert "gateway_not_configured" in b
+assert "toBeLessThanOrEqual(1)" in b
+assert "/api/positions/real" in b
+m = Path("web/src/pages/MsgCenter.jsx").read_text(encoding="utf-8")
+assert "const PAGE_SIZE = 50" in m and "page_size: 5000" in m
 PY
+node --check tools/pub_uat/specs/b_auth.spec.mjs || fail374 "§374 ① b_auth.spec.mjs 语法错误"
 
 CNT374=$((CNT374 + 1))
 python3 - <<'PY' || fail374 "§374 ② pub_uat 语法/退避测试缺件"
@@ -43865,6 +43924,11 @@ u = Path("tools/uat_customer_journey.py").read_text(encoding="utf-8")
 for tok in ("def _extract_messages(", "def _message_seen(", "def req_sse(",
             "UAT_ALLOW_CONSULT_503", "text/event-stream", "read_bytes", "--selftest-parse"):
     assert tok in u, tok
+# T-04 负锁：旧超时兜底伪成功不得回潮（代码行计数 0），且 SKIP 必须入 results
+import re
+bad = re.findall(r'^[ \t]+return 200, \{\}, b""', u, re.M)
+assert not bad, bad
+assert 'results.append(("SKIP' in u
 PY
 python3 -m py_compile tools/uat_customer_journey.py || fail376 "§376 ① 语法错误"
 OUT376=$(python3 tools/uat_customer_journey.py --selftest-parse 2>&1) \
@@ -43976,7 +44040,7 @@ from pathlib import Path
 p = Path("internal/metrics/prometheus.go").read_text(encoding="utf-8")
 assert "http5xx.Load()" in p and "http429.Load()" in p
 assert "quant_http_5xx_total" in p and "quant_http_429_total" in p
-s = Path("internal/server/server.go").read_text(encoding="utf-8")
+s = Path("internal/server/server_middleware.go").read_text(encoding="utf-8")
 assert "metricsStatusWriter" in s and "http5xxMetrics" in s
 assert "metrics.HTTP5xx()" in s and "metrics.HTTP429()" in s
 d = Path("docs/OBSERVABILITY_GZ_20261220.md").read_text(encoding="utf-8")
@@ -43999,7 +44063,7 @@ fail380() {
 CNT380=$((CNT380 + 1))
 python3 - <<'PY' || fail380 "§380 ① 可信代理/限流实现缺件"
 from pathlib import Path
-s = Path("internal/server/server.go").read_text(encoding="utf-8")
+s = Path("internal/server/server_helpers.go").read_text(encoding="utf-8")
 for tok in ("parseTrustedProxyCIDRs", "QUANT_TRUSTED_PROXIES", "0.0.0.0/0", "::/0", "single-instance"):
     assert tok in s, tok
 t = Path("internal/server/trusted_proxy_test.go").read_text(encoding="utf-8")
@@ -44071,6 +44135,40 @@ for tok in ("| " + "grep -q", "B{sid}_FAILED", "ok - §{sid}", "fail{sid}"):
     assert tok in g, tok
 PY
 
+CNT382=$((CNT382 + 1))
+OUT382C=$(python3 scripts/gate_sections.py check scripts/verify_changes.sh 2>&1) \
+  || fail382 "§382 ④ gate_sections check 失败"
+grep_q 'CHECK_MANIFEST_BAD[[:space:]]+0' OUT382C || fail382 "§382 ④ manifest 覆盖/重复键校验未过"
+grep_q 'CHECK[[:space:]]+OK' OUT382C || fail382 "§382 ④ 缺 CHECK OK"
+OUT382D=$(python3 scripts/gate_sections.py selftest scripts/verify_changes.sh 2>&1) \
+  || fail382 "§382 ④ gate_sections selftest 失败"
+grep_q 'SELFTEST' OUT382D F || fail382 "§382 ④ selftest 缺读数"
+OUT382E=$(python3 scripts/gate_sections.py selftest-cache scripts/verify_changes.sh 2>&1) \
+  || fail382 "§382 ④ 增量缓存自检失败"
+grep_q 'GATE_CACHE_SELFTEST_OK' OUT382E F || fail382 "§382 ④ 缺 GATE_CACHE_SELFTEST_OK"
+OUT382F=$(python3 scripts/gate_sections.py changed scripts/verify_changes.sh HEAD 2>&1) \
+  || fail382 "§382 ④ changed 子命令失败"
+grep_q 'ATTACHED_MANIFEST' OUT382F F || fail382 "§382 ④ changed 缺 ATTACHED_MANIFEST"
+grep_q 'AFFECTED' OUT382F F || fail382 "§382 ④ changed 缺 AFFECTED"
+grep_q 'UNAFFECTED' OUT382F F || fail382 "§382 ④ changed 缺 UNAFFECTED"
+
+CNT382=$((CNT382 + 1))
+python3 - <<'PY' || fail382 "§382 ⑤ 增量缓存/显式参数缺件"
+from pathlib import Path
+g = Path("scripts/gate_sections.py").read_text(encoding="utf-8")
+for tok in ("def changed_files_since(", "def affected_sections(", "def section_cache_key(",
+            "CACHE_TOOL_VERSION", "GATE_CACHE_SELFTEST_OK", ".gate-cache", "GATE_CHANGED_ONLY",
+            "GATE_NO_CACHE", "CACHED\\t%s", "UNCHANGED\\t%s"):
+    assert tok in g, tok
+v = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for tok in ('= "--changed-only"', '= "--no-cache"', "GATE_CHANGED_ONLY=\"$GATE_ARG_CHANGED_ONLY\"",
+            "GATE_NO_CACHE=\"$GATE_ARG_NO_CACHE\""):
+    assert tok in v, tok
+assert ".gate-cache/" in Path(".gitignore").read_text(encoding="utf-8")
+m = Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8")
+assert '"sections"' in m and '"always_sections"' in m and '"global_globs"' in m
+PY
+
 [ "${B382_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §382 §B02-GATE-META 锁通过（累计判定点 ${CNT382}）"
 echo ""
@@ -44118,17 +44216,62 @@ d = Path("docs/OPS_NOTES_20261220.md").read_text(encoding="utf-8")
 for tok in ("数据源 SLA", "新浪 → 腾讯 → 东财", "10 分钟 LKG", "盲区", "休市"):
     assert tok in d, tok
 a = Path("deploy/gz-ubuntu/prometheus/alerts.yml").read_text(encoding="utf-8")
-for tok in ("QuantDataStale", "QuantDataSourceDegraded", "runbook"):
+for tok in ("QuantDataStale", "QuantDataSourceDegraded", "runbook",
+            "quant_gauge_trading_session_active", "quant_data_source_events_total",
+            "QuantResearchJobFailed", "QuantResearchJobSlow", "QuantRiskStressHigh"):
     assert tok in a, tok
+for f in ("docs/DATA_SOURCE_SLA_20261220.md", "docs/PAID_DATA_SOURCE_EVALUATION_20261220.md"):
+    assert Path(f).is_file() and Path(f).stat().st_size > 200, f
+sla = Path("docs/DATA_SOURCE_SLA_20261220.md").read_text(encoding="utf-8")
+for tok in ("SLA", "降级", "双源", "血缘", "免费源"):
+    assert tok in sla, tok
 PY
 
 CNT384=$((CNT384 + 1))
-python3 - <<'PY' || fail384 "§384 ② 告警文档锚点不足"
+python3 - <<'PY' || fail384 "§384 ② 告警文档/接收端缺件"
 from pathlib import Path
 d = Path("docs/OBSERVABILITY_GZ_20261220.md").read_text(encoding="utf-8")
-for tok in ("data-stale", "flow_downgrade_state", "盲区", "半仓"):
+for tok in ("data-stale", "flow_downgrade_state", "盲区", "半仓", "quant-alert-relay"):
     assert tok in d, tok
+r = Path("scripts/alert_webhook_receiver.py")
+assert r.is_file()
+rt = r.read_text(encoding="utf-8")
+for tok in ("127.0.0.1", "quant-alerts", "Authorization", "selftest", "jsonl"):
+    assert tok in rt, tok
+u = Path("deploy/gz-ubuntu/quant-alert-relay.service")
+assert u.is_file()
+ut = u.read_text(encoding="utf-8")
+for tok in ("ExecStart", "alert_webhook_receiver.py", "NoNewPrivileges", "127.0.0.1:9095"):
+    assert tok in ut, tok
 PY
+OUT384=$(python3 -m py_compile scripts/alert_webhook_receiver.py 2>&1) || fail384 "§384 ② 接收端语法错误"
+OUT384B=$(python3 scripts/alert_webhook_receiver.py --selftest 2>&1) || fail384 "§384 ② 接收端自检红"
+grep_q 'ALERT_WEBHOOK_SELFTEST_OK' OUT384B F || fail384 "§384 ② 缺 ALERT_WEBHOOK_SELFTEST_OK"
+
+CNT384=$((CNT384 + 1))
+python3 - <<'PY' || fail384 "§384 ③ 数据源指标/血缘生产接线缺件"
+from pathlib import Path
+m = Path("internal/metrics/prometheus.go").read_text(encoding="utf-8")
+for tok in ("quant_data_source_events_total", "quant_data_source_last_success_timestamp_seconds",
+            "RecordDataSourceEvent", "SetDataSourceLastSuccess"):
+    assert tok in m, tok
+mk = Path("internal/data/market.go").read_text(encoding="utf-8")
+for tok in ("RecordDataSourceEvent", "SetDataSourceLastSuccess", "lkg_hit", "blind"):
+    assert tok in mk, tok
+sl = Path("internal/engine/scoring_loop.go").read_text(encoding="utf-8")
+assert 'SetGauge("trading_session_active"' in sl
+f = Path("internal/data/fetcher.go").read_text(encoding="utf-8")
+for tok in ("WriteLineage", "SampleCrossSource"):
+    assert tok in f, tok
+l = Path("internal/data/lineage.go").read_text(encoding="utf-8")
+for tok in ("batch_id", "content_hash", "fetched_at", "as_of"):
+    assert tok in l, tok
+PY
+
+CNT384=$((CNT384 + 1))
+OUT384C=$(TZ=UTC go test ./internal/data ./internal/metrics ./internal/engine -run 'TestDataLineageStable|TestCrossSourceDeviation|TestAnomaly|TestPrometheusExposition|TestFetcherLoopRearmsTimerAfterActiveFetch|TestRefreshStalenessGaugesUnknownIsZero' -count=1 2>&1) \
+  || fail384 "§384 ④ 数据源/指标行为腿红"
+grep_q '^ok' OUT384C || fail384 "§384 ④ Go 行为腿未输出 ok"
 
 [ "${B384_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §384 §B04-DATA-SLA 锁通过（累计判定点 ${CNT384}）"
@@ -44154,7 +44297,7 @@ r = Path("scripts/restore_drill.sh").read_text(encoding="utf-8")
 for tok in ("REQUIRE_SQLITE", "REQUIRE_NONEMPTY", "DRILL_RECORD"):
     assert tok in r, tok
 d = Path("docs/OPS_NOTES_20261220.md").read_text(encoding="utf-8")
-for tok in ("RTO", "RPO", "restore_drill_monthly.sh"):
+for tok in ("RTO", "RPO", "restore_drill_monthly.sh", "KEEP_DAYS", "OFFSITE_DIR"):
     assert tok in d, tok
 PY
 bash -n scripts/restore_drill_monthly.sh || fail385 "§385 ① 语法错误"
@@ -44163,12 +44306,57 @@ OUT385=$(bash scripts/restore_drill_monthly.sh --dry-run --backup /tmp 2>&1) \
 grep_q 'RESTORE_DRILL_DRY_RUN=OK' OUT385 F || fail385 "§385 ② 缺 RESTORE_DRILL_DRY_RUN=OK"
 
 CNT385=$((CNT385 + 1))
-python3 - <<'PY' || fail385 "§385 ③ 研究限核口径缺件"
+python3 - <<'PY' || fail385 "§385 ③ 研究限核/备份/错峰 unit 缺件"
 from pathlib import Path
 u = Path("deploy/gz-ubuntu/quant-research.service").read_text(encoding="utf-8")
 for tok in ("CPUQuota=180%", "MemoryMax=3584M", "Nice=10"):
     assert tok in u, tok
+checks = {
+    "deploy/gz-ubuntu/quant-backup.service": ("backup_daily.sh", "backup_textfile_collector.sh", "KEEP_DAYS", "PROM_TEXTFILE_DIR"),
+    "deploy/gz-ubuntu/quant-backup.timer": ("OnCalendar=Mon-Fri 15:35:00", "Persistent=true"),
+    "deploy/gz-ubuntu/quant-backup-metrics.service": ("backup_textfile_collector.sh", "PROM_TEXTFILE_DIR"),
+    "deploy/gz-ubuntu/quant-backup-metrics.timer": ("OnCalendar=*:0/5", "Persistent=true"),
+    "deploy/gz-ubuntu/node_exporter.service": ("127.0.0.1:9100", "collector.textfile.directory"),
+    "deploy/gz-ubuntu/quant-research-heavy.service": ("research_heavy_job.sh", "CPUQuota=180%", "MemoryMax=3584M"),
+    "deploy/gz-ubuntu/quant-research-heavy.timer": ("OnCalendar=Mon-Fri 22:30:00",),
+    "deploy/gz-ubuntu/quant-risk-report.service": ("risk_stress_daily.sh", "ReadWritePaths"),
+    "deploy/gz-ubuntu/quant-risk-report.timer": ("OnCalendar=Mon-Fri 15:20:00",),
+}
+for f, toks in checks.items():
+    p = Path(f)
+    assert p.is_file(), f
+    t = p.read_text(encoding="utf-8")
+    for tok in toks:
+        assert tok in t, (f, tok)
+b = Path("deploy/gz-ubuntu/backup_daily.sh").read_text(encoding="utf-8")
+for tok in ("KEEP_DAYS", "OFFSITE_DIR", "OFFSITE_RESULT", "keep="):
+    assert tok in b, tok
+r = Path("scripts/research_heavy_job.sh").read_text(encoding="utf-8")
+for tok in ("nice -n 10", "ionice -c 3", "quant_research_job_duration_seconds",
+            "quant_research_job_cpu_seconds", "quant_research_job_last_exit_code"):
+    assert tok in r, tok
+w = Path("scripts/risk_stress_daily.sh").read_text(encoding="utf-8")
+for tok in ("risk_stress_report.py", "RISK_STRESS_DAILY_OK", "alerts"):
+    assert tok in w, tok
 PY
+for f in scripts/research_heavy_job.sh scripts/risk_stress_daily.sh deploy/gz-ubuntu/backup_daily.sh deploy/gz-ubuntu/prometheus/backup_textfile_collector.sh; do
+  bash -n "$f" || fail385 "§385 ③ 语法错误 $f"
+done
+
+CNT385=$((CNT385 + 1))
+python3 - <<'PY' || fail385 "§385 ④ 备份/研究/风险告警锚缺件"
+from pathlib import Path
+a = Path("deploy/gz-ubuntu/prometheus/alerts.yml").read_text(encoding="utf-8")
+for tok in ("QuantBackupTimerFailed", "quant_backup_last_success_timestamp_seconds",
+            "QuantResearchJobFailed", "quant_research_job_last_exit_code",
+            "QuantResearchJobSlow", "quant_research_job_duration_seconds",
+            "QuantRiskStressHigh", "quant_risk_stress_alert"):
+    assert tok in a, tok
+c = Path("deploy/gz-ubuntu/prometheus/backup_textfile_collector.sh").read_text(encoding="utf-8")
+assert "quant_backup_last_success_timestamp_seconds" in c
+PY
+OUT385B=$(RISK_STRESS_SELFTEST=1 bash scripts/risk_stress_daily.sh 2>&1) || fail385 "§385 ④ 风险日报 wrapper 自检红"
+grep_q 'RISK_STRESS_SELFTEST_OK' OUT385B F || fail385 "§385 ④ 缺 RISK_STRESS_SELFTEST_OK"
 
 [ "${B385_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §385 §B05-RESTORE-DRILL 锁通过（累计判定点 ${CNT385}）"
@@ -44189,6 +44377,12 @@ t = Path("qmt_gateway/tests/test_rule_matrix_default_off.py")
 assert t.is_file()
 raw = t.read_bytes()
 assert all(b < 128 for b in raw), "carrier test must be pure ASCII"
+doc = Path("docs/PROTOCOL_RULES_MATRIX_20261220.md")
+assert doc.is_file() and doc.stat().st_size > 500
+dt = doc.read_text(encoding="utf-8")
+for tok in ("add_pyramid_enabled", "t_leg_stop_enabled", "tp_profit_protect_enabled",
+            "stop_loss_adaptive_enabled", "legacy_position_codes", "sell_obs_snapshot", "默认关"):
+    assert tok in dt, tok
 PY
 OUT386=$(TMPDIR="$PWD/.pytest-tmp" python3 -m pytest qmt_gateway/tests/test_rule_matrix_default_off.py -q 2>&1) \
   || fail386 "§386 ② 规则矩阵测试红"
@@ -44196,12 +44390,35 @@ grep_q 'passed' OUT386 F || fail386 "§386 ② 未输出 passed"
 
 CNT386=$((CNT386 + 1))
 python3 - <<'PY' || fail386 "§386 ③ 默认关/老仓边界断言不足"
+import re
 from pathlib import Path
 t = Path("qmt_gateway/tests/test_rule_matrix_default_off.py").read_text(encoding="utf-8")
 for tok in ("add_pyramid_enabled", "t_leg_stop_enabled", "tp_profit_protect_enabled",
             "stop_loss_adaptive_enabled", "legacy_position_codes", "default_off"):
     assert tok in t.lower() or tok in t, tok
+n_test = len(re.findall(r"^\s*def test_", t, re.M))
+assert n_test >= 16, n_test
 PY
+
+CNT386=$((CNT386 + 1))
+python3 - <<'PY' || fail386 "§386 ④ 参数真源/运行态隔离缺件"
+import json
+from pathlib import Path
+p = Path("qmt_gateway/local_executor_params.json")
+obj = json.loads(p.read_text(encoding="utf-8"))
+runtime_keys = ("legacy_position_codes", "sell_obs_snapshot", "t_anchor_book")
+for k in runtime_keys:
+    assert k not in obj, f"runtime key leaked into static params: {k}"
+knobs = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+for k in ("legacy_position_codes", "sell_obs_snapshot"):
+    assert k not in knobs, f"runtime key in carrier_knobs.go: {k}"
+for tok in ("CarrierTPProfitProtectEnabled", "CarrierStopLossAdaptiveEnabled", "CarrierSellConfirmCloseReserveMin"):
+    assert tok in knobs, tok
+PY
+OUT386D=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail386 "§386 ④ derive --check 非零"
+for kv in 'DERIVE_RESULT=OK' 'UNHOUSED=0' 'CHANGED_TOTAL=0'; do
+  grep_q "$kv" OUT386D F || fail386 "§386 ④ derive 缺 $kv"
+done
 
 [ "${B386_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §386 §B06-RULE-MATRIX 锁通过（累计判定点 ${CNT386}）"
@@ -44228,6 +44445,9 @@ PY
 OUT387=$(bash scripts/check_web_bundle_size.sh --selftest 2>&1) \
   || fail387 "§387 ② 预算门禁自检失败"
 grep_q 'WEB_BUNDLE_SELFTEST_OK' OUT387 F || fail387 "§387 ② 缺 WEB_BUNDLE_SELFTEST_OK"
+OUT387B=$(bash scripts/check_web_bundle_size.sh 2>&1) \
+  || fail387 "§387 ② 前端产物超预算或危险 API 命中"
+grep_q 'WEB_BUNDLE_GATE=OK' OUT387B F || fail387 "§387 ② 缺 WEB_BUNDLE_GATE=OK"
 
 CNT387=$((CNT387 + 1))
 python3 - <<'PY' || fail387 "§387 ③ src 命中危险 API 或注释误报"
@@ -44249,6 +44469,16 @@ for p in src.rglob("*"):
                 hits.append(f"{p}:{i}:{pat}")
 assert not hits, hits[:5]
 PY
+
+CNT387=$((CNT387 + 1))
+OUT387C=$(bash scripts/check_web_a11y.sh --selftest 2>&1) || fail387 "§387 ④ a11y 自检红"
+grep_q 'WEB_A11Y_SELFTEST_OK' OUT387C F || fail387 "§387 ④ 缺 WEB_A11Y_SELFTEST_OK"
+OUT387D=$(bash scripts/check_web_a11y.sh 2>&1) || fail387 "§387 ④ a11y 正式检查红"
+grep_q 'WEB_A11Y_GATE=OK' OUT387D F || fail387 "§387 ④ 缺 WEB_A11Y_GATE=OK"
+OUT387E=$(bash scripts/check_web_build_commit.sh --selftest 2>&1) || fail387 "§387 ⑤ BUILD_COMMIT 自检红"
+grep_q 'WEB_BUILD_COMMIT_SELFTEST_OK' OUT387E F || fail387 "§387 ⑤ 缺 WEB_BUILD_COMMIT_SELFTEST_OK"
+OUT387F=$(bash scripts/check_web_build_commit.sh 2>&1) || fail387 "§387 ⑤ 前端构建指纹过期/缺失"
+grep_q 'WEB_BUILD_COMMIT=OK' OUT387F F || fail387 "§387 ⑤ 缺 WEB_BUILD_COMMIT=OK"
 
 [ "${B387_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §387 §B08-WEB-BUNDLE-BUDGET 锁通过（累计判定点 ${CNT387}）"
@@ -44301,14 +44531,21 @@ for f in ("docs/SECURITY_ASSESSMENT_20261220.md", "docs/templates/CHANGE_REVIEW.
           "scripts/risk_stress_report.py", "scripts/attribution_report.py",
           "scripts/rollback_gz_linux.sh", "internal/research/manifest.go",
           "internal/research/manifest_test.go", "internal/data/lineage.go",
-          "internal/data/lineage_test.go"):
+          "internal/data/lineage_test.go", "scripts/rotate_secret_gz.sh",
+          "scripts/audit_offsite_check.sh", "scripts/security_baseline_scan.sh",
+          "deploy/gz-ubuntu/rsyslog-offsite.conf"):
     assert Path(f).is_file(), f
 sec = Path("docs/SECURITY_ASSESSMENT_20261220.md").read_text(encoding="utf-8")
-for tok in ("httpOnly", "MFA", "默认关", "密钥轮换", "审计异地"):
+for tok in ("httpOnly", "MFA", "默认关", "密钥轮换", "审计异地", "gateway_token",
+            "invite_code", "llm_api_key", "backup_encryption_key", "security_baseline_scan.sh",
+            "rotate_secret_gz.sh", "audit_offsite_check.sh"):
     assert tok in sec, tok
 ag = Path("AGENTS.md").read_text(encoding="utf-8")
 for tok in ("§CHANGE-REVIEW", "CHANGE_REVIEW.md", "POSTMORTEM.md"):
     assert tok in ag, tok
+for f in ("docs/SECURITY_ASSESSMENT_20261220.md", "docs/OPS_NOTES_20261220.md"):
+    t = Path(f).read_text(encoding="utf-8")
+    assert "BEGIN RSA PRIVATE KEY" not in t and "BEGIN OPENSSH PRIVATE KEY" not in t, f
 PY
 for s in tca_report risk_stress_report attribution_report; do
   OUTS=$(python3 "scripts/$s.py" --selftest 2>&1) || fail389 "§389 ① $s 自检红"
@@ -44321,9 +44558,39 @@ grep_q 'ROLLBACK_REFUSED' OUTRB2 F || fail389 "§389 ① 缺 ROLLBACK_REFUSED"
 bash -n scripts/rollback_gz_linux.sh || fail389 "§389 ① 回滚脚本语法错误"
 
 CNT389=$((CNT389 + 1))
-OUT389=$(TZ=UTC go test ./internal/research ./internal/data -run 'TestResearchRunManifestStable|TestBacktestLiveSignalParity|TestManifestHasNoSecret|TestDataLineageStable|TestCrossSourceDeviation|TestAnomaly' -count=1 2>&1) \
-  || fail389 "§389 ② Go 清单/血缘行为腿红"
+OUT389=$(TZ=UTC go test ./internal/research ./internal/data ./internal/auth -run 'TestResearchRunManifestStable|TestBacktestLiveSignalParity|TestManifestHasNoSecret|TestManifestPITAndSummary|TestRunRegistryAppendQuery|TestCandidateManifestRoundTrip|TestDataLineageStable|TestCrossSourceDeviation|TestAnomaly|TestMFAConfigDefaultOff' -count=1 2>&1) \
+  || fail389 "§389 ② Go 清单/血缘/MFA 行为腿红"
 grep_q '^ok' OUT389 || fail389 "§389 ② Go 行为腿未输出 ok"
+
+CNT389=$((CNT389 + 1))
+OUT389P=$(python3 -m pytest scripts/tests/test_tca_report_20261220.py scripts/tests/test_risk_stress_report_20261220.py scripts/tests/test_attribution_report_20261220.py -q 2>&1) \
+  || fail389 "§389 ③ EVAL 脚本独立测试红"
+grep_q 'passed' OUT389P F || fail389 "§389 ③ pytest 未输出 passed"
+
+CNT389=$((CNT389 + 1))
+OUT389R=$(bash scripts/rotate_secret_gz.sh --selftest 2>&1) || fail389 "§389 ④ 密钥轮换自检红"
+grep_q 'ROTATE_SELFTEST_OK' OUT389R F || fail389 "§389 ④ 缺 ROTATE_SELFTEST_OK"
+OUT389A=$(bash scripts/audit_offsite_check.sh --selftest 2>&1) || fail389 "§389 ④ 异地审计自检红"
+grep_q 'AUDIT_OFFSITE_SELFTEST_OK' OUT389A F || fail389 "§389 ④ 缺 AUDIT_OFFSITE_SELFTEST_OK"
+OUT389A2=$(bash scripts/audit_offsite_check.sh --template 2>&1) || fail389 "§389 ④ 异地模板检查红"
+grep_q 'AUDIT_OFFSITE_TEMPLATE=OK' OUT389A2 F || fail389 "§389 ④ 缺 AUDIT_OFFSITE_TEMPLATE=OK"
+OUT389S=$(bash scripts/security_baseline_scan.sh --selftest 2>&1) || fail389 "§389 ④ 安全基线自检红"
+grep_q 'SEC_BASELINE_SELFTEST_OK' OUT389S F || fail389 "§389 ④ 缺 SEC_BASELINE_SELFTEST_OK"
+OUT389S2=$(bash scripts/security_baseline_scan.sh 2>&1) || fail389 "§389 ④ 安全基线正式检查红"
+grep_q 'SEC_BASELINE_OK' OUT389S2 F || fail389 "§389 ④ 缺 SEC_BASELINE_OK"
+
+CNT389=$((CNT389 + 1))
+python3 - <<'PY' || fail389 "§389 ⑤ CI 分支/部署探针自检锚缺件"
+from pathlib import Path
+ci = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+assert "diversity" in ci and "TZ: UTC" in ci, "CI branch/TZ missing"
+night = Path(".github/workflows/nightly-e2e.yml").read_text(encoding="utf-8")
+assert "cron:" in night and "TZ: UTC" in night, "nightly cron/TZ missing"
+PY
+OUT389D=$(bash scripts/verify_deploy_guangzhou_linux.sh --selftest 2>&1) || fail389 "§389 ⑤ 部署探针自检红"
+grep_q 'SELFTEST_RESULT=OK' OUT389D F || fail389 "§389 ⑤ 部署探针缺 SELFTEST_RESULT=OK"
+grep_q 'green_fail=0' OUT389D F || fail389 "§389 ⑤ 部署探针缺 green_fail=0"
+grep_q 'mutated_fail=1' OUT389D F || fail389 "§389 ⑤ 部署探针缺 mutated_fail=1"
 
 [ "${B389_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §389 §EVAL02-09 锁通过（累计判定点 ${CNT389}）"

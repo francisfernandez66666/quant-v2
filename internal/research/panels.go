@@ -91,6 +91,9 @@ const sectorQuantileMinBoards = 2
 // 不换键就会继续命中那份"没有 IC 行"的旧断点——**这正是本批要修的东西**。
 const panelAssemblyTag = "mp3"
 
+// PanelAssemblyTag 导出面板装配口径位（研究清单/回测报告引用同一真源）。
+func PanelAssemblyTag() string { return panelAssemblyTag }
+
 // LoadPanels 一次性装配市场级面板。任何一块读不到都不返回错误——
 // 面板缺失的后果是对应因子腿 NaN 弃权，而不是整轮回放跑不了。
 func LoadPanels(db *store.DB, start, end string) *Panels {

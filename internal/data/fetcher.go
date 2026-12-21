@@ -68,6 +68,8 @@ type Fetcher struct {
 	lastStaleWarn atomic.Int64
 	// 落盘节拍计数
 	persistTick int
+	// §EVAL05 双源抽检节拍（每 360 拍 ≈30min 抽样一次，低频避免触发免费源限流）
+	crossSampleTick int
 	// §A+B 行情刷新间隔（秒）：默认 0 → 回退 5s。降低可缩短"行情变化→信号检测"感知延迟。
 	// §ADAPTIVE-THROTTLE：改为受 mu 保护（interval()/setInterval()），Start() 之后仍可改——
 	// 循环每轮重读，档位变化在下一次到点时生效（不再"建好 ticker 就定死"）。
@@ -661,6 +663,14 @@ func (f *Fetcher) fetch() {
 	Throttle().Observe(quoteFeedScope, Outcome{OK: true})
 	f.emitSink(snapshot)
 	f.persistSnapshotMaybe(snapshot)
+	// §EVAL05 生产双源抽检：盘中每 30min 抽样一只监控票比对新浪/腾讯，超限写 opslog+指标。
+	f.crossSampleTick++
+	if f.crossSampleTick%360 == 1 && f.api != nil && len(all) > 0 && IsTradingDay(cntime.Now()) && IsContinuousTrade(cntime.Now()) {
+		go func(sym string) {
+			defer func() { _ = recover() }()
+			_, _ = SampleCrossSource(f.api, sym, 60, 100)
+		}(all[0])
+	}
 	// 成功轮 lastOK 刚刷新，Staleness≈0，无需陈旧告警（全败分支才需要）。
 }
 
@@ -744,6 +754,17 @@ func (f *Fetcher) persistSnapshotMaybe(snapshot *MarketSnapshot) {
 	// CreateTemp 唯一名 + 写后 fsync + rename + 目录 fsync，权限集中在 0644 一处声明。
 	if werr := AtomicWrite(path, raw, 0644); werr != nil {
 		log.Printf("[fetcher] 快照落盘失败: %v", werr)
+	}
+	// §EVAL05 数据血缘：随快照落盘写 batch_id/source/fetched_at/as_of/content_hash。
+	src := snapshot.Source
+	if src == "" {
+		src = "unknown"
+	}
+	batch := snapshot.Time.Format("20060102T150405")
+	if lin, lerr := NewLineage("snap-"+batch, src, cntime.Now(), snapshot.Time, raw); lerr == nil {
+		if werr := WriteLineage(dir, lin); werr != nil {
+			log.Printf("[fetcher] 血缘落盘失败: %v", werr)
+		}
 	}
 }
 

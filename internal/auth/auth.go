@@ -263,6 +263,8 @@ type DB struct {
 	SchemaVersion int `json:"schema_version,omitempty"`
 	// §MT 租户表（key=租户 ID）。t_default 恒存在（ensureTenantsLocked 兜底创建）。
 	Tenants map[string]*Tenant `json:"tenants,omitempty"`
+	// §EVAL07-20261220 MFA/TOTP 开关（默认 false，老库缺键按 false 处理）。
+	MFAEnabled bool `json:"mfa_enabled,omitempty"`
 }
 
 // Manager 用户与登录认证管理器。
@@ -966,6 +968,10 @@ func (m *Manager) Login(username, password string) (*User, error) {
 			}
 			if u.expired() {
 				return nil, fmt.Errorf("account expired")
+			}
+			// §EVAL07：MFA 开关显式打开但 TOTP 尚未实装时 fail-closed（缺省 false 不触发）。
+			if m.db.MFAEnabled {
+				return nil, fmt.Errorf("mfa required (totp not implemented)")
 			}
 			// §多会话：登录签发新会话而非轮换覆盖——手机/电脑可同时在线，
 			// 旧令牌继续有效至其自然过期（此前"登录即踢旧端"导致另一端 401，

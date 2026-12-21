@@ -14,6 +14,8 @@ import (
 	"html/template"
 	"math"
 	"sort"
+
+	"quant-trading-v2/internal/research"
 )
 
 // Pick 单只入选股票的前瞻验证结果。
@@ -52,6 +54,8 @@ type ChainReport struct {
 	TotalPicks  int             `json:"total_picks"`  // 入选股票总数
 	AvgExcess   map[int]float64 `json:"avg_excess"`   // horizon → 事件级平均超额
 	OverallHit  map[int]float64 `json:"overall_hit"`  // horizon → 股票级命中率
+	// §EVAL02 研究运行清单（代码/配置/数据/因子版本与 PIT 元数据；旧报告缺字段=unknown）。
+	Manifest *research.ResearchRunManifest `json:"manifest,omitempty"`
 }
 
 // Summarize 汇总全部事件的平均超额与命中率。
@@ -144,6 +148,7 @@ h2{font-size:17px;border-bottom:2px solid #334;padding-bottom:4px}
 <h1>全链路回测报告（板块涨停潮 → 多因子 → 前瞻验证）</h1>
 <p>事件区间 {{.R.Start}} ~ {{.R.End}}，基准 {{.R.Benchmark}}，前瞻 {{range .R.Horizons}}{{.}}日 {{end}}</p>
 <p>事件数 {{.R.TotalEvents}}，入选股票 {{.R.TotalPicks}}</p>
+{{if .R.Manifest}}<p class="ver">版本摘要：run={{.R.Manifest.RunID}} commit={{.R.Manifest.CodeCommit}} config={{.R.Manifest.ConfigHash}} dataset={{.R.Manifest.DatasetHash}} factor={{.R.Manifest.FactorVersion}} as_of={{.R.Manifest.AsOf}}</p>{{end}}
 <h2>汇总（超额收益）</h2>
 <table><tr><th>前瞻</th>{{range .R.Horizons}}<th>{{.}}日</th>{{end}}</tr>
 <tr><td class="l">事件级平均超额</td>{{range .R.Horizons}}<td>{{fv (index $.R.AvgExcess .)}}</td>{{end}}</tr>

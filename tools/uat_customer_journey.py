@@ -272,6 +272,8 @@ def main():
     if consult_skip:
         # §T08 设计态：本地 UAT 未配 LLM 时 /api/consult 返回 503 llm_not_configured；
         # 只有显式 UAT_ALLOW_CONSULT_503=1 才把此步记 SKIP（不计 FAIL），云端默认严格。
+        # §T04：SKIP 也进 results（ok=True 但 tag 标 SKIP），汇总可见跳过项，不再只打印。
+        results.append(("SKIP 咨询 提问 POST /api/consult 503 llm_not_configured", st, 503, True, "SKIP(设计态)"))
         print(f"[SKIP] 咨询 提问 POST /api/consult  503 llm_not_configured（本地未配 LLM 设计态，UAT_ALLOW_CONSULT_503=1）")
     else:
         record("咨询 提问 POST /api/consult", st, 200, f"bytes={len(bd)} ms={ms} sha16={sha16(bd)}")
@@ -291,6 +293,7 @@ def main():
     # ── §4 SSE 实时流（票据通道，镜像前端 connectSSE） ──
     print("\n──── §4 SSE 实时事件流（票据通道） ────")
     if consult_skip:
+        results.append(("SKIP SSE 实时流（consult 503 设计态）", 0, 0, True, "SKIP(设计态)"))
         print("[SKIP] SSE 实时流（consult 503 设计态跳过后续 SSE 步骤）")
     else:
         st, hd, bd, ms = req("POST", "/api/events/ticket", token=TOK)

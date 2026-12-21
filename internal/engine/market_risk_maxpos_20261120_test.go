@@ -43,7 +43,7 @@ func TestPosPctPtrAbstainsOnZeroAndNaN(t *testing.T) {
 
 // TestRiskDailyRowCarriesMaxPosPct 接线锁：写点必须传这一列，且与 MarketState 同锁读。
 func TestRiskDailyRowCarriesMaxPosPct(t *testing.T) {
-	src := mustRead(t, "engine.go")
+	src := mustRead(t, "engine_core.go")
 
 	if !strings.Contains(src, "MaxPosPct:    posPctPtr(maxPosPct)") {
 		t.Fatal("§FLOW-QUADRANT：market_risk_daily 写点没传 MaxPosPct（posRel 恒 0，象限永远 Neutral）")

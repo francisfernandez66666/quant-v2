@@ -7,6 +7,10 @@
 set -uo pipefail
 SRC="${QUANT_DATA_DIR:-/var/lib/quant-trading-v2}"
 OUT="${BACKUP_OUT_DIR:-/var/backups/quant}"
+# §B05-20261220：默认仍只保留 1 份有效全量（2026-11-25 owner 裁决）；
+# 运维可通过 KEEP_DAYS 调大保留份数，通过 OFFSITE_DIR 同步异地只读副本（不写密钥）。
+KEEP_DAYS="${KEEP_DAYS:-1}"
+OFFSITE_DIR="${OFFSITE_DIR:-}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 WORK="$(mktemp -d /tmp/quant-backup.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
@@ -155,9 +159,28 @@ fi
 # 裸 cp 会被 WorkBuddy brokered-bin 文件策略拦截（win 包构建 11-08 实测），用绝对路径。
 /bin/cp "$WORK/SNAPSHOT_OK" "$OUT/SNAPSHOT_OK" 2>/dev/null || true
 /bin/cp "$WORK/MANIFEST.json" "$OUT/MANIFEST.json" 2>/dev/null || true
-# 2026-11-25 owner 裁决：只保留**一份有效全量备份**。新归档通过成员校验之后
-# 才删所有旧 tar；失败时旧档原样保留，绝不出现"新的没落成、旧的先没了"。
+# 2026-11-25 owner 裁决：默认只保留**一份有效全量备份**。新归档通过成员校验之后
+# 才删旧 tar；失败时旧档原样保留，绝不出现"新的没落成、旧的先没了"。
 # 不再按 KEEP_DAYS 留多份——daily 全量每份含 10GB 库快照，留 3 份就吃掉 12GB。
-find "$OUT" -maxdepth 1 -name 'quant-*.tar.gz' ! -name "$(basename "$ARCHIVE")" -delete 2>/dev/null || true
-printf 'BACKUP_RESULT=OK file=%s bytes=%s accounts_files=%s tar_rc=%s live_service_writes=allowed keep=latest_only\n' \
-  "$ARCHIVE" "$(stat -c %s "$ARCHIVE")" "$ACCOUNTS" "$trc"
+# §B05：KEEP_DAYS 可显式调大（默认 1=latest_only）；仍只在新档校验通过后清理旧档。
+if [ "${KEEP_DAYS:-1}" -le 1 ] 2>/dev/null; then
+  find "$OUT" -maxdepth 1 -name 'quant-*.tar.gz' ! -name "$(basename "$ARCHIVE")" -delete 2>/dev/null || true
+else
+  find "$OUT" -maxdepth 1 -name 'quant-*.tar.gz' ! -name "$(basename "$ARCHIVE")" -mtime "+$KEEP_DAYS" -delete 2>/dev/null || true
+fi
+# §B05：可选异地副本（目录需已挂载；不打印任何凭据）
+OFFSITE_RESULT="skipped"
+if [ -n "$OFFSITE_DIR" ]; then
+  if [ -d "$OFFSITE_DIR" ]; then
+    if /bin/cp -f "$ARCHIVE" "$OUT/SNAPSHOT_OK" "$OUT/MANIFEST.json" "$OFFSITE_DIR/" 2>/dev/null; then
+      OFFSITE_RESULT="synced"
+    else
+      OFFSITE_RESULT="failed"
+    fi
+  else
+    OFFSITE_RESULT="missing_dir"
+  fi
+fi
+printf 'BACKUP_RESULT=OK file=%s bytes=%s accounts_files=%s tar_rc=%s live_service_writes=allowed keep=%s ofsite=%s\n' \
+  "$ARCHIVE" "$(stat -c %s "$ARCHIVE")" "$ACCOUNTS" "$trc" \
+  "$([ "${KEEP_DAYS:-1}" -le 1 ] 2>/dev/null && echo latest_only || echo "days_${KEEP_DAYS}")" "$OFFSITE_RESULT"

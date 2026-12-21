@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # (符号名, 所在文件, 最少真实调用数) —— 定义处不计，注释行不计。
 # 只列"必须被别处调用"的接线点；纯函数定义本身在册即可的不列。
 WIRING = [
-    ("patternPoolRoom(", "internal/engine/engine.go", 1),
+    ("patternPoolRoom(", "internal/engine/engine_order.go", 1),
     ("patternPoolRoom(", "internal/engine/buy_reserve.go", 1),
     ("StratNet:", "internal/engine/intraday_t_live.go", 2),
     ("attachAttribution(", "internal/trading/advice.go", 1),

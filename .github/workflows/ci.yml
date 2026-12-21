@@ -154,7 +154,7 @@ jobs:
           fi
           # 锁④ paper 自动卖出唯一出口 + 主循环每轮裁决钩子（P3 双账一口径）
           grep -q 'func (e \*Engine) ApplyUnifiedSell' internal/paper/unified_sell.go || { echo "paper 统一出口缺失"; exit 1; }
-          grep -q 'judgePaperLedgers' internal/engine/engine.go || { echo "主循环 paper/report 裁决未接线"; exit 1; }
+          grep -q 'judgePaperLedgers' internal/engine/engine_core.go || { echo "主循环 paper/report 裁决未接线"; exit 1; }
           # 锁⑤ CI 两套 UAT 栈（nightly / 本机自举）必须显式 pin shadow，防"未配置即随机模式"漂移
           grep -q '"sell_unified_mode": "shadow"' .github/workflows/nightly-e2e.yml || { echo "nightly-e2e 未显式 pin shadow"; exit 1; }
           # 锁⑥ §C2（2026-09-22）深破升级不得回到只认止损线的旧形态：
@@ -205,7 +205,7 @@ jobs:
           grep -q 'errors.Is(err, store.ErrInvalidPositionReport)' internal/server/qmt.go || { echo "§F2 校验失败 400 映射丢失"; exit 1; }
           if grep -q 'if ev.OrderID != "" && ev.SignalID != "" {' internal/server/qmt.go; then echo "缺键回报静默丢弃复活（§F5）"; exit 1; fi
           grep -q 'COALESCE(NULLIF(excluded.strategy' internal/store/real_positions.go || { echo "对账洗空保护丢失（§M5）"; exit 1; }
-          grep -q 'muxWithJSONErrors' internal/server/server.go || { echo "404/405 JSON 信封丢失（§F3）"; exit 1; }
+          grep -q 'muxWithJSONErrors' internal/server/server_middleware.go || { echo "404/405 JSON 信封丢失（§F3）"; exit 1; }
           grep -q 'can_use_qty' qmt_gateway/broker.py || { echo "xt 通道 T+1 可卖量字段丢失（§M5）"; exit 1; }
           # §M14/§M15 队列熔断与夜链自愈
           # §M14 阈值：旧 SameReasonFailLimit 已改名 ConsecutiveFailLimit=6（§NIGHTCAP 归一），
@@ -240,7 +240,7 @@ jobs:
           if grep -rn '\.PushGateway(' internal/engine cmd/quant --include='*.go' | grep -v _test.go | grep -v 'New.*Gateway' >/dev/null; then echo "M8 双发复活——业务侧绕过 Push 直调网关通道"; exit 1; fi
           grep -q 'gatewayMinLevel' internal/notify/notify.go || { echo "M8 网关级别闸丢失"; exit 1; }
           # §M9/M10/M11 快照与落盘批
-          grep -q '轮首快照' internal/engine/engine.go || { echo "M9 轮首快照语义丢失"; exit 1; }
+          grep -q '轮首快照' internal/engine/engine_core.go || { echo "M9 轮首快照语义丢失"; exit 1; }
           grep -q 'paper_sell_anchors.json' internal/engine/sell_anchor.go || { echo "M10 锚点落盘丢失（重启清零复活）"; exit 1; }
           grep -q 'validateInsertSurface' internal/store/store.go || { echo "M11 InsertRows 面校验丢失"; exit 1; }
           # §M7 部署清单收编（web 注册 + 网关配置生成入链，静态锁总闸可跑则跑）

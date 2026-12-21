@@ -1,0 +1,25 @@
+# §B04-20261220 Alertmanager webhook relay (loopback only, no credentials in unit).
+[Unit]
+Description=Quant alert webhook relay (127.0.0.1:9095/quant-alerts)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=quant
+Group=quant
+ExecStart=/usr/bin/python3 /opt/quant/scripts/alert_webhook_receiver.py --bind 127.0.0.1 --port 9095 --path /quant-alerts --token-file /etc/quant/alert_webhook.token --log /var/log/quant/alerts.jsonl
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/quant
+ReadWritePaths=/var/log/quant
+MemoryMax=128M
+CPUQuota=20%
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

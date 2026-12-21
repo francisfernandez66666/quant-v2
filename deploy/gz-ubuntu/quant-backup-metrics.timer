@@ -1,0 +1,10 @@
+# §B05-20261220 backup freshness textfile refresh timer (every 5 min + after backup).
+[Unit]
+Description=Refresh quant backup textfile metric
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+
+[Install]
+WantedBy=timers.target
