@@ -17,7 +17,7 @@
 	# /var/log 是 root:syslog 775（group-writable），没有 su 指令时 logrotate 会
 	# 「error: skipping ... insecure permissions」直接跳过全部日志（实测原配置就是这样，
 	# syslog.1 才长到 934MB）。属主 syslog:adm，按原属主轮转。
-	su syslog adm
+	su root syslog
 	daily
 	rotate 7
 	maxsize 200M

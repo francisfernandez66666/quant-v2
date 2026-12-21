@@ -97,6 +97,7 @@ def load_input(path=None, data_dir=None):
         # 无显式导出时只读扫描各账号 paper.json 持仓（code/qty/mark/cost_price），不改文件。
         if "positions" not in data and os.path.isdir(root):
             merged = []
+            paper_funds = []
             for uid in sorted(os.listdir(root)):
                 pp = os.path.join(root, uid, "paper.json")
                 if not os.path.isfile(pp):
@@ -120,9 +121,29 @@ def load_input(path=None, data_dir=None):
                         "sector": p.get("sector") or "unknown",
                         "account": uid,
                     })
+                # 纸面持仓必须配纸面权益：否则拿实盘资金帧当分母会算出 >100% 的荒谬损失率。
+                eq_hist = obj.get("equity")
+                if isinstance(eq_hist, list) and eq_hist:
+                    last_eq = eq_hist[-1]
+                    if isinstance(last_eq, dict):
+                        try:
+                            eq_val = float(last_eq.get("value") or 0)
+                        except (TypeError, ValueError):
+                            eq_val = 0.0
+                        if eq_val > 0:
+                            paper_funds.append({
+                                "account": uid,
+                                "source": "paper",
+                                "total_asset": eq_val,
+                            })
             if merged:
                 data = dict(data)
                 data["positions"] = merged
+                if paper_funds:
+                    live_funds = data.get("funds")
+                    if isinstance(live_funds, dict):
+                        live_funds = [live_funds]
+                    data["funds"] = list(live_funds or []) + paper_funds
     return data
 
 
@@ -275,6 +296,8 @@ def write_textfile(path, report):
         fh.write(f"quant_risk_stress_alert {alert}\n")
         fh.write("# TYPE quant_risk_stress_last_run_timestamp_seconds gauge\n")
         fh.write(f"quant_risk_stress_last_run_timestamp_seconds {ts}\n")
+    # node_exporter runs as its own user: 0644 so the textfile collector can read it.
+    os.chmod(tmp, 0o644)
     os.replace(tmp, path)
 
 

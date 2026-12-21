@@ -32686,8 +32686,10 @@ assert "OnCalendar=*-*-* 14:50:00" in tmr and "Persistent=true" in tmr, "timer �
 assert "SystemMaxUse=300M" in (r / "journald-quant.conf").read_text(encoding="utf-8")
 lr = (r / "logrotate-rsyslog").read_text(encoding="utf-8")
 assert "daily" in lr and "maxsize 200M" in lr, "rsyslog 轮转口径漂移"
-# /var/log 是 group-writable；没有 su 时 logrotate 实跑会跳过全部日志（934MB syslog.1 的真因）
-assert "su syslog adm" in lr, "logrotate 缺 su 指令，轮转会静默跳过"
+# /var/log 是 group-writable(root:syslog 775)；没有 su 时 logrotate 实跑会跳过全部日志（934MB syslog.1 的真因）。
+# su 的用户必须是 root：`su syslog adm` 会把主组切成 adm（丢了 syslog 组），rename /var/log/syslog
+# 直接 Permission denied（2026-12-21 生产实录），所以口径是 `su root syslog`。
+assert "su root syslog" in lr, "logrotate 缺 su root syslog 指令，轮转会静默跳过/改名失败"
 PY
 
 # ② 静态：日备容量预检 + carrier_build_out 从 manifest/tar 双处排除
@@ -44533,8 +44535,13 @@ for f in ("docs/SECURITY_ASSESSMENT_20261220.md", "docs/templates/CHANGE_REVIEW.
           "internal/research/manifest_test.go", "internal/data/lineage.go",
           "internal/data/lineage_test.go", "scripts/rotate_secret_gz.sh",
           "scripts/audit_offsite_check.sh", "scripts/security_baseline_scan.sh",
-          "deploy/gz-ubuntu/rsyslog-offsite.conf"):
+          "deploy/gz-ubuntu/rsyslog-offsite.conf",
+          "deploy/gz-ubuntu/rsyslog-quant-audit-local.conf"):
     assert Path(f).is_file(), f
+local_rs = Path("deploy/gz-ubuntu/rsyslog-quant-audit-local.conf").read_text(encoding="utf-8")
+for tok in ("imfile", "audit-*.log", "local6.* /var/log/quant/ops-audit-local.log"):
+    assert tok in local_rs, tok
+assert "__OFFSITE_SYSLOG_HOST__" not in local_rs, "local audit conf must not carry offsite placeholder"
 sec = Path("docs/SECURITY_ASSESSMENT_20261220.md").read_text(encoding="utf-8")
 for tok in ("httpOnly", "MFA", "默认关", "密钥轮换", "审计异地", "gateway_token",
             "invite_code", "llm_api_key", "backup_encryption_key", "security_baseline_scan.sh",

@@ -35,6 +35,7 @@ quant_research_job_last_exit_code ${rc}
 # TYPE quant_research_job_last_run_timestamp_seconds gauge
 quant_research_job_last_run_timestamp_seconds ${end}
 METRIC
+chmod 0644 "$tmp"
 mv "$tmp" "$OUT"
 echo "RESEARCH_HEAVY_JOB rc=${rc} duration_sec=${dur} cpu_sec=${cpu_sec}"
 exit "$rc"

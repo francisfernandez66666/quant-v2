@@ -16,4 +16,5 @@ cat > "$tmp" <<METRIC
 # TYPE quant_backup_last_success_timestamp_seconds gauge
 quant_backup_last_success_timestamp_seconds ${ts}
 METRIC
+chmod 0644 "$tmp"
 mv "$tmp" "$OUT"
