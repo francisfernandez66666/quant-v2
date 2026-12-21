@@ -38,8 +38,8 @@ info() { printf 'INFO|%s|%s\n' "$1" "$2"; }
 
 if [ "$SELFTEST" = "1" ]; then
   ok carrier_code_symbols "selftest=8"
-  ok carrier_knobs_base "selftest=12"
-  ok carrier_knobs_runtime "selftest=12"
+  ok carrier_knobs_base "selftest=16"
+  ok carrier_knobs_runtime "selftest=16"
   ok "carrier_manifest_u_a" "ver=v277 sha=aa11"
   ok "carrier_artifact_u_a" "ver=v277 sha=aa11 size=8000000"
   ok "carrier_applied_ack_u_a" "ack=v277 at=2026-12-02T15:40:00+08:00"
@@ -62,13 +62,13 @@ echo "RULES_PM|$(grep -c pm_release "$CB/rules_sizing.py" 2>/dev/null || echo 0)
 echo "BASE_KNOBS|$(sudo -n python3 -c "
 import json
 d=json.load(open('$CB/local_executor_params.base.json')).get('params',{})
-keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','sell_obs_restore_max_age_sec']
+keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec']
 print(sum(1 for k in keys if k in d))
 " 2>/dev/null)"
 echo "RUNTIME_KNOBS|$(sudo -n python3 -c "
 import json
 d=json.load(open('$CB/local_executor_params.json')).get('params',{})
-keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','sell_obs_restore_max_age_sec']
+keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec']
 print(sum(1 for k in keys if k in d))
 " 2>/dev/null)"
 
@@ -165,8 +165,8 @@ RULES_PM="$(get RULES_PM)"
   || bad carrier_code_symbols "missing symbol(s):$SYMS_SHOW rules_pm=$RULES_PM"
 
 BASE="$(get BASE_KNOBS)"; RUNTIME="$(get RUNTIME_KNOBS)"
-[ "${BASE:-0}" -ge 12 ] && ok carrier_knobs_base "count=$BASE" || bad carrier_knobs_base "count=${BASE:-NA} want>=12"
-[ "${RUNTIME:-0}" -ge 12 ] && ok carrier_knobs_runtime "count=$RUNTIME" || bad carrier_knobs_runtime "count=${RUNTIME:-NA} want>=12"
+[ "${BASE:-0}" -ge 16 ] && ok carrier_knobs_base "count=$BASE" || bad carrier_knobs_base "count=${BASE:-NA} want>=16"
+[ "${RUNTIME:-0}" -ge 16 ] && ok carrier_knobs_runtime "count=$RUNTIME" || bad carrier_knobs_runtime "count=${RUNTIME:-NA} want>=16"
 
 # ── 逐账号四判据 ─────────────────────────────────────────────────────────────
 ACCTS="$(printf '%s\n' "$REMOTE" | sed -n 's/^ACCT|\([^|]*\)|.*/\1/p')"

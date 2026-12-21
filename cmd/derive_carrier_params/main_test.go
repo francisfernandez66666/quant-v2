@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	cfg "quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/vwapcalib"
 )
 
 // TestDeriveStopLossKnobs 校验 collectCarrierShape 包含 14 枚止损自适应键且同源。
@@ -83,5 +84,47 @@ func TestDeriveStopLossKnobs(t *testing.T) {
 		if !ok || math.Abs(g-w) > 1e-9 {
 			t.Fatalf("%s = %v (%T), want %v", key, got, got, want)
 		}
+	}
+}
+
+// TestDeriveVwapPullbackDynamicKnobs 校验 §VWAP-PULLBACK-DYNAMIC 的 16 条映射齐全且同源。
+func TestDeriveVwapPullbackDynamicKnobs(t *testing.T) {
+	c := newCollector()
+	collectQMT(c)
+	checks := map[string]interface{}{
+		"vwap_pullback_dynamic_enabled":       cfg.CarrierVwapPullbackDynamicEnabled(),
+		"vwap_pullback_fill_prob":             cfg.CarrierVwapPullbackFillProb(),
+		"vwap_pullback_calib_days":            cfg.CarrierVwapPullbackCalibDays(),
+		"vwap_pullback_min_samples":           cfg.CarrierVwapPullbackMinSamples(),
+		"vwap_pullback_min_bars_per_day":      cfg.CarrierVwapPullbackMinBarsPerDay(),
+		"vwap_pullback_pct_min":               cfg.CarrierVwapPullbackPctMin(),
+		"vwap_pullback_pct_max":               cfg.CarrierVwapPullbackPctMax(),
+		"vwap_pullback_regime_ma_window":      cfg.CarrierVwapPullbackRegimeMaWindow(),
+		"vwap_pullback_regime_slope_lookback": cfg.CarrierVwapPullbackRegimeSlopeLookback(),
+		"vwap_pullback_scale_minutes":         cfg.CarrierVwapPullbackScaleMinutes(),
+		"vwap_pullback_forward_sec":           cfg.CarrierVwapPullbackForwardSec(),
+		"vwap_sanity_lo":                      cfg.CarrierVwapSanityLo(),
+		"vwap_sanity_hi":                      cfg.CarrierVwapSanityHi(),
+		"vwap_unit_candidates":                cfg.CarrierVwapUnitCandidates(),
+		"session_windows":                     cfg.CarrierSessionWindows(),
+		"vwap_pullback_bucket_edges":          vwapcalib.SplitSessionWindows(cfg.CarrierSessionWindows()),
+	}
+	for key, want := range checks {
+		got, ok := c.params[key]
+		if !ok {
+			t.Fatalf("collectQMT missing key %q", key)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s = %v (%T), want %v (%T)", key, got, got, want, want)
+		}
+	}
+	// 原文默认值锁（防止访问器与派生层一起漂移）。
+	params := c.params
+	if params["vwap_pullback_dynamic_enabled"] != true ||
+		params["vwap_pullback_fill_prob"] != 0.65 ||
+		params["vwap_pullback_forward_sec"] != 300 ||
+		!reflect.DeepEqual(params["vwap_pullback_bucket_edges"],
+			[][2]string{{"09:30", "10:30"}, {"10:30", "11:30"}, {"13:00", "13:56"}, {"13:56", "14:52"}}) {
+		t.Fatalf("unexpected vwap pullback defaults: %v", params)
 	}
 }

@@ -1097,3 +1097,100 @@ func CarrierTSpreadVolMult() float64 { return carrierTSpreadVolMult }
 
 // CarrierTSpreadVolMaxPct 返回 C2 点差门槛封顶（百分点）。
 func CarrierTSpreadVolMaxPct() float64 { return carrierTSpreadVolMaxPct }
+
+// §VWAP-PULLBACK-DYNAMIC（2026-12-21）：VWAP 回踩幅度动态化（目标成交率分位校准）。
+//
+// 把软回踩幅度从固定常量升级为"按 时段桶 × 历史市场状态 取历史分钟回撤分布的
+// 1-fill_prob 分位"，阈值唯一真源仍在本文件；cmd/derive_carrier_params 把这些值
+// 烘进载体 params，盒子与云端 Go 镜像读同一份口径（见 internal/vwapcalib）。
+// 默认开：vwap_pullback_dynamic_enabled=false 时逐字节回旧行为（基础值 + 旧 gap）。
+const (
+	// 总开关；false = 完整旧行为。
+	carrierVwapPullbackDynamicEnabled = true
+	// 目标成交率（0~1）：历史上约该比例的时点能在 forward_sec 内触及该回踩幅度。
+	carrierVwapPullbackFillProb = 0.65
+	// 取最近 N 个完整历史交易日（不含当日）。
+	carrierVwapPullbackCalibDays = 20
+	// 单格最小样本数；不足则按 cell -> bucket -> all -> 基础值 逐级回退。
+	carrierVwapPullbackMinSamples = 30
+	// 单日最少分钟根数（5m 整日 48 根）。
+	carrierVwapPullbackMinBarsPerDay = 30
+	// 校准值下限/上限（百分数）。
+	carrierVwapPullbackPctMin = 0.15
+	carrierVwapPullbackPctMax = 3.0
+	// 历史 regime 的均线窗口与斜率回看天数（严格因果，只用 < 当日的指数行）。
+	carrierVwapPullbackRegimeMaWindow      = 20
+	carrierVwapPullbackRegimeSlopeLookback = 5
+	// 校准所用分钟周期（与云端 minute_klines.scale 同口径）。
+	carrierVwapPullbackScaleMinutes = 5
+	// 前向成交窗口（秒）：只统计同日后续 bar 的 t_j - t_i in (0, forward_sec]。
+	carrierVwapPullbackForwardSec = 300
+	// _vwap_of 的 sanity 带倍数（既有 params 键补入真源链，不新增键）。
+	carrierVwapSanityLo = 0.5
+	carrierVwapSanityHi = 2.0
+)
+
+var (
+	// 量纲候选除数（既有 params 键 vwap_unit_candidates 补入真源链，不新增键）。
+	carrierVwapUnitCandidates = []int{100, 10000}
+	// session_windows 的唯一 Go 真源（既有 params 键补入真源链，不新增键）；
+	// 时段桶边界由 internal/vwapcalib.SplitSessionWindows 从这里派生。
+	carrierSessionWindows = [][]string{{"09:30", "11:30"}, {"13:00", "14:52"}}
+)
+
+// CarrierVwapPullbackDynamicEnabled 返回动态回踩总开关。
+func CarrierVwapPullbackDynamicEnabled() bool { return carrierVwapPullbackDynamicEnabled }
+
+// CarrierVwapPullbackFillProb 返回目标成交率（0~1）。
+func CarrierVwapPullbackFillProb() float64 { return carrierVwapPullbackFillProb }
+
+// CarrierVwapPullbackCalibDays 返回历史校准交易日数。
+func CarrierVwapPullbackCalibDays() int { return carrierVwapPullbackCalibDays }
+
+// CarrierVwapPullbackMinSamples 返回单格最小样本数。
+func CarrierVwapPullbackMinSamples() int { return carrierVwapPullbackMinSamples }
+
+// CarrierVwapPullbackMinBarsPerDay 返回单日最少分钟根数。
+func CarrierVwapPullbackMinBarsPerDay() int { return carrierVwapPullbackMinBarsPerDay }
+
+// CarrierVwapPullbackPctMin 返回校准值下限（百分数）。
+func CarrierVwapPullbackPctMin() float64 { return carrierVwapPullbackPctMin }
+
+// CarrierVwapPullbackPctMax 返回校准值上限（百分数）。
+func CarrierVwapPullbackPctMax() float64 { return carrierVwapPullbackPctMax }
+
+// CarrierVwapPullbackRegimeMaWindow 返回历史 regime 的均线窗口。
+func CarrierVwapPullbackRegimeMaWindow() int { return carrierVwapPullbackRegimeMaWindow }
+
+// CarrierVwapPullbackRegimeSlopeLookback 返回均线斜率回看天数。
+func CarrierVwapPullbackRegimeSlopeLookback() int { return carrierVwapPullbackRegimeSlopeLookback }
+
+// CarrierVwapPullbackScaleMinutes 返回校准分钟周期。
+func CarrierVwapPullbackScaleMinutes() int { return carrierVwapPullbackScaleMinutes }
+
+// CarrierVwapPullbackForwardSec 返回前向成交窗口（秒）。
+func CarrierVwapPullbackForwardSec() int { return carrierVwapPullbackForwardSec }
+
+// CarrierVwapSanityLo 返回 _vwap_of sanity 带下界倍数。
+func CarrierVwapSanityLo() float64 { return carrierVwapSanityLo }
+
+// CarrierVwapSanityHi 返回 _vwap_of sanity 带上界倍数。
+func CarrierVwapSanityHi() float64 { return carrierVwapSanityHi }
+
+// CarrierVwapUnitCandidates 返回量纲候选除数（拷贝，改返回值不影响真源）。
+func CarrierVwapUnitCandidates() []int {
+	out := make([]int, len(carrierVwapUnitCandidates))
+	copy(out, carrierVwapUnitCandidates)
+	return out
+}
+
+// CarrierSessionWindows 返回交易时段窗口（深拷贝，改返回值不影响真源）。
+func CarrierSessionWindows() [][]string {
+	out := make([][]string, len(carrierSessionWindows))
+	for i, win := range carrierSessionWindows {
+		cp := make([]string, len(win))
+		copy(cp, win)
+		out[i] = cp
+	}
+	return out
+}

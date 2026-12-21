@@ -3629,7 +3629,36 @@
     "tp_trail_atr_bars": 0,
     "tp_trail_atr_enabled": false,
     "tp_trail_atr_floor_pct": 0,
-    "tp_trail_atr_mult": 0
+    "tp_trail_atr_mult": 0,
+    "vwap_pullback_bucket_edges": [
+      [
+        "09:30",
+        "10:30"
+      ],
+      [
+        "10:30",
+        "11:30"
+      ],
+      [
+        "13:00",
+        "13:56"
+      ],
+      [
+        "13:56",
+        "14:52"
+      ]
+    ],
+    "vwap_pullback_calib_days": 20,
+    "vwap_pullback_dynamic_enabled": true,
+    "vwap_pullback_fill_prob": 0.65,
+    "vwap_pullback_forward_sec": 300,
+    "vwap_pullback_min_bars_per_day": 30,
+    "vwap_pullback_min_samples": 30,
+    "vwap_pullback_pct_max": 3,
+    "vwap_pullback_pct_min": 0.15,
+    "vwap_pullback_regime_ma_window": 20,
+    "vwap_pullback_regime_slope_lookback": 5,
+    "vwap_pullback_scale_minutes": 5
   },
   "strategy_version": "v16-20261111"
 }

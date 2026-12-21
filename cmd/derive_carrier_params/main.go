@@ -52,6 +52,7 @@ import (
 	nshape "quant-trading-v2/internal/strategies/n_shape"
 	"quant-trading-v2/internal/strategy"
 	"quant-trading-v2/internal/tcalib"
+	"quant-trading-v2/internal/vwapcalib"
 )
 
 // collector 攒住"载体键 → 值 + 真源"。重复键直接判红：同一枚数由两处供给正是本仓反复锤过的双账形态。
@@ -264,6 +265,26 @@ func collectQMT(c *collector) {
 	c.put("buy_room_guard", "internal/engine/buy_reserve.go:buyRoomGuardOn", engine.BuyRoomGuardDefaultForCarrier())
 	c.put("reprice_max_per_day", "internal/engine/buy_reprice_20261105.go:repriceMaxPerDay",
 		engine.RepriceMaxPerDayForCarrier())
+	// §VWAP-PULLBACK-DYNAMIC（2026-12-21）：动态回踩幅度 + 既有 sanity/unit 三键补真源，
+	// session_windows 唯一真源与派生桶边界一起入映射链（共 16 条）。
+	const vwapSrc = "internal/config/carrier_knobs.go:CarrierVwap*"
+	c.put("vwap_pullback_dynamic_enabled", vwapSrc, config.CarrierVwapPullbackDynamicEnabled())
+	c.put("vwap_pullback_fill_prob", vwapSrc, config.CarrierVwapPullbackFillProb())
+	c.put("vwap_pullback_calib_days", vwapSrc, config.CarrierVwapPullbackCalibDays())
+	c.put("vwap_pullback_min_samples", vwapSrc, config.CarrierVwapPullbackMinSamples())
+	c.put("vwap_pullback_min_bars_per_day", vwapSrc, config.CarrierVwapPullbackMinBarsPerDay())
+	c.put("vwap_pullback_pct_min", vwapSrc, config.CarrierVwapPullbackPctMin())
+	c.put("vwap_pullback_pct_max", vwapSrc, config.CarrierVwapPullbackPctMax())
+	c.put("vwap_pullback_regime_ma_window", vwapSrc, config.CarrierVwapPullbackRegimeMaWindow())
+	c.put("vwap_pullback_regime_slope_lookback", vwapSrc, config.CarrierVwapPullbackRegimeSlopeLookback())
+	c.put("vwap_pullback_scale_minutes", vwapSrc, config.CarrierVwapPullbackScaleMinutes())
+	c.put("vwap_pullback_forward_sec", vwapSrc, config.CarrierVwapPullbackForwardSec())
+	c.put("vwap_sanity_lo", vwapSrc, config.CarrierVwapSanityLo())
+	c.put("vwap_sanity_hi", vwapSrc, config.CarrierVwapSanityHi())
+	c.put("vwap_unit_candidates", vwapSrc, config.CarrierVwapUnitCandidates())
+	c.put("session_windows", "internal/config/carrier_knobs.go:CarrierSessionWindows", config.CarrierSessionWindows())
+	c.put("vwap_pullback_bucket_edges", "internal/vwapcalib:SplitSessionWindows(config.CarrierSessionWindows)",
+		vwapcalib.SplitSessionWindows(config.CarrierSessionWindows()))
 }
 
 // collectEmotion 取情绪相位判定阈值的出厂值。

@@ -21,6 +21,7 @@ import (
 	"quant-trading-v2/internal/signalctl"
 	"quant-trading-v2/internal/store"
 	"quant-trading-v2/internal/trading"
+	"quant-trading-v2/internal/vwapcalib"
 )
 
 // isContinuousTrade 连续竞价时段门（§B6 软回踩）。做成包级变量是为了让单测能把
@@ -977,9 +978,17 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 	//   ③ 超时撤单：到点未成交就撤，同日同票同战法不重挂（靠既有 buy 幂等键，无需新状态）。
 	pullbackOn := false
 	pbTarget, pbFloor := 0.0, 0.0
-	if pct := cfg.EntryPullbackPct; pct > 0 && vwapOK && isContinuousTrade(time.Now()) {
+	pbTrace := vwapcalib.Trace{
+		Base: cfg.EntryPullbackPct, PctEff: cfg.EntryPullbackPct,
+		GapEff: cfg.EffectiveEntryPullbackMaxGapPct(),
+		Bucket: -1, Regime: "range", Source: "disabled",
+	}
+	if cfg.EntryPullbackPct > 0 && vwapOK && isContinuousTrade(time.Now()) {
+		now := vwapPullbackNow()
+		var pct, gap float64
+		pct, gap, pbTrace = e.vwapPullbackEffective(sig.Code, cfg, now)
 		pbTarget = vwap * (1 - pct/100)
-		if gap := cfg.EffectiveEntryPullbackMaxGapPct(); gap > 0 {
+		if gap > 0 {
 			pbFloor = price * (1 - gap/100)
 		}
 		want := pbTarget
@@ -995,11 +1004,13 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 	entryTimeout := 0
 	if pullbackOn {
 		entryTimeout = cfg.EffectiveEntryTimeoutSec()
-		log.Printf("[qmt] %s(%s) §B6 软回踩 目标=%.2f（VWAP %.3f×(1−%.2f%%)） 让价下限=%.2f（现价 %.2f） 委托=%.2f 超时=%ds",
-			sig.Code, sig.Name, pbTarget, vwap, cfg.EntryPullbackPct, pbFloor, price, orderPrice, entryTimeout)
+		log.Printf("[qmt] %s(%s) §B6 软回踩 目标=%.2f（VWAP %.3f×(1−%.2f%%)） 让价下限=%.2f（现价 %.2f） 委托=%.2f 超时=%ds pct_base=%.2f pct_eff=%.2f gap_eff=%.2f bucket=%d regime=%s source=%s samples=%d",
+			sig.Code, sig.Name, pbTarget, vwap, pbTrace.PctEff, pbFloor, price, orderPrice, entryTimeout,
+			pbTrace.Base, pbTrace.PctEff, pbTrace.GapEff, pbTrace.Bucket, pbTrace.Regime, pbTrace.Source, pbTrace.Samples)
 		opslog.DayOnce("pullback:"+sig.Code, func() {
-			opslog.Logf("quant", "§B6 软回踩 %s(%s) 目标=%.2f 下限=%.2f 委托=%.2f 现价=%.2f VWAP=%.3f pct=%.2f timeout=%ds 策略=%s/%s",
-				sig.Code, sig.Name, pbTarget, pbFloor, orderPrice, price, vwap, cfg.EntryPullbackPct, entryTimeout, sig.StrategyID, sig.Strategy)
+			opslog.Logf("quant", "§B6 软回踩 %s(%s) 目标=%.2f 下限=%.2f 委托=%.2f 现价=%.2f VWAP=%.3f pct=%.2f timeout=%ds 策略=%s/%s pct_base=%.2f pct_eff=%.2f gap_eff=%.2f bucket=%d regime=%s source=%s samples=%d",
+				sig.Code, sig.Name, pbTarget, pbFloor, orderPrice, price, vwap, pbTrace.PctEff, entryTimeout, sig.StrategyID, sig.Strategy,
+				pbTrace.Base, pbTrace.PctEff, pbTrace.GapEff, pbTrace.Bucket, pbTrace.Regime, pbTrace.Source, pbTrace.Samples)
 		})
 	}
 	// 板价钳制（owner 2026-12-01）：在 §C2 偏离判定之前先把委托价钳进当日涨跌停

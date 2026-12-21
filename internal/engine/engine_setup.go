@@ -437,6 +437,12 @@ type Engine struct {
 	lastTMarketStateAt   time.Time // 该读数的时刻；零值=从未写过（老引擎/没跑过 ⇒ 弃权，不许当成"刚更新"）
 	lastTStateVotes      int       // 研判有效票数（只进日志，不做门——见 §W-09「0b」）
 	lastTStateVotesTotal int       // 研判总票数
+	// §VWAP-PULLBACK-DYNAMIC（2026-12-21）：VWAP 回踩校准曲线日级缓存。
+	// 独立锁、只存纯数据；SQL 在锁外读，不占 e.mu（§SIGBATCH 纪律）。
+	// English: per-day cache for the calibrated VWAP pullback curve; own lock, no SQL under e.mu.
+	vwapCalibMu    sync.Mutex
+	vwapCalibDay   string
+	vwapCalibCache map[string]vwapCalibCacheEntry
 	// §MARKET_RISK_GATE P3：最近一轮合成的市场风险档（空/Yellow/Red）+ 触发原因，供 SSE 徽标/自动买谨慎层/持仓预警。
 	// English: the latest synthesized risk tier (empty/Yellow/Red) + reasons, used by the SSE badge, the
 	// auto-buy caution layer, and held-position alerts.

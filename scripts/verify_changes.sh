@@ -16699,17 +16699,20 @@ CF131=internal/config/config.go
 VT131=internal/engine/qmt_auto_test.go
 
 # —— ① 定价公式与三道护栏（静态：形状必须在，且旧的自杀式写法不得复活）——
-grep -q 'pct := cfg.EntryPullbackPct; pct > 0 && vwapOK && isContinuousTrade(time.Now())' "$EG131" ||
+grep -qF 'if cfg.EntryPullbackPct > 0 && vwapOK && isContinuousTrade(time.Now()) {' "$EG131" ||
 	fail131 "回踩定价的入口条件缺时段门或 VWAP 前置（少了任一，回踩就会在集合竞价/无 VWAP 时乱挂价）"
+grep -qF 'pct, gap, pbTrace = e.vwapPullbackEffective(sig.Code, cfg, now)' "$EG131" ||
+	fail131 "回踩定价没走 §VWAP-PULLBACK-DYNAMIC 生效值解析（动态校准未接入）"
 grep -q 'pbTarget = vwap \* (1 - pct/100)' "$EG131" ||
 	fail131 "回踩目标价公式不见（应为 VWAP×(1−pct)）"
-grep -q 'if gap := cfg.EffectiveEntryPullbackMaxGapPct(); gap > 0 {' "$EG131" ||
+if ! { grep -qF 'if gap > 0 {' "$EG131" && grep -qF 'pbFloor = price * (1 - gap/100)' "$EG131"; }; then
 	fail131 "让价上限没接进定价（10-26 那排「已撤」的根因就是没有这个上限）"
+fi
 grep -q 'if want > 0 && want < orderPrice {' "$EG131" ||
 	fail131 "回踩只许往下让的判据不见（缺它会出现「回踩价高于现价+1tick」，等于往上追）"
 grep -q 'var isContinuousTrade = data.IsContinuousTrade' "$EG131" ||
 	fail131 "时段门没有可钉死的接缝（用例会依赖跑测试的时刻：凌晨绿、开盘红）"
-CNT131=$((CNT131 + 5))
+CNT131=$((CNT131 + 6))
 
 # —— ② 超时：回踩单必须带回踩超时，非回踩单必须为 0 ——
 grep -q 'entryTimeout = cfg.EffectiveEntryTimeoutSec()' "$EG131" ||
@@ -16772,10 +16775,10 @@ if n:
 print(n)
 PY131
 }
-# R1：把让价上限整个删掉（回到 10-26 的形态）⇒ 委托价会掉到 VWAP 下方 3% 的 97 ⇒ 行为腿必红。
-N131R1=$(mut131 internal/engine/engine_order.go 'if gap := cfg.EffectiveEntryPullbackMaxGapPct(); gap > 0 {
-			pbFloor = price * (1 - gap/100)
-		}' '' || true)
+# R1：把让价上限分支永久关掉（回到 10-26 的形态）⇒ 委托价会掉到 VWAP 下方 3% 的 97 ⇒ 行为腿必红。
+# 注意：动态校准后 gap 由 vwapPullbackEffective 先声明，不能删分支本体（会 declared and not used 编不过），
+# 改把条件取反为永不成立，保留 gap 引用且让 pbFloor 恒为 0。
+N131R1=$(mut131 internal/engine/engine_order.go 'if gap > 0 {' 'if gap < 0 {' || true)
 CNT131=$((CNT131 + 1))
 [ "${N131R1:-0}" = "1" ] || fail131 "反证 R1 变异落地数=${N131R1:-0}（应 1）：靶串不在位，本枚等于没跑"
 R1OUT131=$(cd "$W131/mirror" && go test ./internal/engine/ -count=1 -run 'TestVWAPPlanCOrderPrice/回踩生效但被让价上限夹住' 2>&1 || true)
@@ -16794,7 +16797,7 @@ rm -rf "$W131"
 
 echo "INFO - §131 覆盖面账：回踩的「本会成交价 vs 实际成交价」只落在日志/opslog（§B6 v1），没有进 orders 表；要做两周后的「1% 是否合适」分析需要按票回捞日志，或用 B1 批统一加的成本分解列（那时一并落库）。另：回踩只在实盘信号买入路径生效，T 腿与纸面不受影响（T 有自己的定价）。"
 [ "$B131_FAILED" = "0" ] || exit 1
-echo "ok - §131 §B6 软回踩 v2 锁通过（静态 13 道 + 行为腿 3 子用例 + 反证 2 枚，累计判定点 ${CNT131}）"
+echo "ok - §131 §B6 软回踩 v2 锁通过（静态 14 道 + 行为腿 3 子用例 + 反证 2 枚，累计判定点 ${CNT131}）"
 # ============================================================================
 # ============================================================================
 # §132 §BUG-INDEX / §BUG-STATE / §BUG-SIGPRICE（2026-10-27 现网三连带）
@@ -33219,7 +33222,7 @@ grep -q 'def _instrument_limit_prices' "$P283STR" || fail283 "盒端板价读取
 CNT283=$((CNT283 + 1))
 grep -q 'for key in ("UpStopPrice", "DownStopPrice"):' "$P283STR" || fail283 "板价字段不是字面双键"
 CNT283=$((CNT283 + 1))
-grep -q 'def _pullback_limit_price(vwap, last_price, up=None, down=None):' "$P283STR" || fail283 "软回踩价未带板价钳制"
+grep -q 'def _pullback_limit_price(vwap, last_price, up=None, down=None, pct=None, gap=None):' "$P283STR" || fail283 "软回踩价未带板价钳制"
 CNT283=$((CNT283 + 1))
 grep -q 'limit_price_unavailable' "$P283STR" || fail283 "板价不可得未按 fail-closed 跳过"
 CNT283=$((CNT283 + 1))
@@ -40938,8 +40941,8 @@ from pathlib import Path
 body = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
 assert body.count("'vwap_pullback_pct','vwap_pullback_max_gap_pct'") == 2, "BASE/RUNTIME 键清单未各加两键"
 # §SELL-OBS-HOTRELOAD：11→12 键（新增 sell_obs_restore_max_age_sec），阈值与 selftest 同步。
-assert body.count("-ge 12") == 2, "阈值未改到 -ge 12"
-assert body.count("selftest=12") == 2, "selftest 未改到 12"
+assert body.count("-ge 16") == 2, "阈值未改到 -ge 16"
+assert body.count("selftest=16") == 2, "selftest 未改到 16"
 PY
 G340_DELIV_OUT="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true)"
 grep_q 'pass=7 fail=0' G340_DELIV_OUT F || fail340 "投递探针 selftest 未通过（§340 ⑩）"
@@ -44647,6 +44650,347 @@ PY
 
 [ "${B390_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §390 §EVIDENCE-LEDGER-20261220 锁通过（累计判定点 ${CNT390}）"
+echo ""
+
+echo "==> 391 §VWAP-PULLBACK-DYNAMIC（回踩幅度目标成交率分位校准 / 默认开 / 双端同式）"
+CNT391=0
+B391_FAILED=0
+fail391() {
+    echo "FAIL §391: $1"
+    B391_FAILED=1
+}
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ① 参数真源/派生链/默认值/残留键缺件"
+import ast
+import json
+from pathlib import Path
+
+knobs = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+assert "§VWAP-PULLBACK-DYNAMIC" in knobs, "missing section marker"
+accessors = (
+    "CarrierVwapPullbackDynamicEnabled",
+    "CarrierVwapPullbackFillProb",
+    "CarrierVwapPullbackCalibDays",
+    "CarrierVwapPullbackMinSamples",
+    "CarrierVwapPullbackMinBarsPerDay",
+    "CarrierVwapPullbackPctMin",
+    "CarrierVwapPullbackPctMax",
+    "CarrierVwapPullbackRegimeMaWindow",
+    "CarrierVwapPullbackRegimeSlopeLookback",
+    "CarrierVwapPullbackScaleMinutes",
+    "CarrierVwapPullbackForwardSec",
+    "CarrierVwapSanityLo",
+    "CarrierVwapSanityHi",
+    "CarrierVwapUnitCandidates",
+    "CarrierSessionWindows",
+)
+for name in accessors:
+    assert "func %s(" % name in knobs, name
+assert "carrierSessionWindows =" in knobs, "missing carrierSessionWindows"
+
+keys = [
+    "session_windows",
+    "vwap_pullback_dynamic_enabled",
+    "vwap_pullback_fill_prob",
+    "vwap_pullback_calib_days",
+    "vwap_pullback_min_samples",
+    "vwap_pullback_min_bars_per_day",
+    "vwap_pullback_pct_min",
+    "vwap_pullback_pct_max",
+    "vwap_pullback_regime_ma_window",
+    "vwap_pullback_regime_slope_lookback",
+    "vwap_pullback_scale_minutes",
+    "vwap_pullback_forward_sec",
+    "vwap_pullback_bucket_edges",
+    "vwap_sanity_lo",
+    "vwap_sanity_hi",
+    "vwap_unit_candidates",
+]
+main_go = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+assert main_go.count('c.put("vwap_pullback_') == 12, "expected 12 vwap_pullback_ c.put calls"
+for key in keys:
+    assert 'c.put("%s"' % key in main_go, key
+
+derive_py = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+for key in keys:
+    assert '("%s", ("%s",), None)' % (key, key) in derive_py, key
+
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+expected = {
+    "session_windows": [["09:30", "11:30"], ["13:00", "14:52"]],
+    "vwap_pullback_dynamic_enabled": True,
+    "vwap_pullback_fill_prob": 0.65,
+    "vwap_pullback_calib_days": 20,
+    "vwap_pullback_min_samples": 30,
+    "vwap_pullback_min_bars_per_day": 30,
+    "vwap_pullback_pct_min": 0.15,
+    "vwap_pullback_pct_max": 3.0,
+    "vwap_pullback_regime_ma_window": 20,
+    "vwap_pullback_regime_slope_lookback": 5,
+    "vwap_pullback_scale_minutes": 5,
+    "vwap_pullback_forward_sec": 300,
+    "vwap_pullback_bucket_edges": [
+        ["09:30", "10:30"], ["10:30", "11:30"],
+        ["13:00", "13:56"], ["13:56", "14:52"]],
+    "vwap_sanity_lo": 0.5,
+    "vwap_sanity_hi": 2.0,
+    "vwap_unit_candidates": [100, 10000],
+}
+for key, want in expected.items():
+    assert key in params, key
+    assert params[key] == want, "%s=%r want %r" % (key, params[key], want)
+
+
+def split_windows(windows):
+    out = []
+    for win in windows:
+        assert len(win) == 2, win
+        start = int(win[0][0:2]) * 60 + int(win[0][3:5])
+        end = int(win[1][0:2]) * 60 + int(win[1][3:5])
+        assert start < end, win
+        mid = (start + end) // 2
+        out.append([win[0], "%02d:%02d" % (mid // 60, mid % 60)])
+        out.append(["%02d:%02d" % (mid // 60, mid % 60), win[1]])
+    return out
+
+
+assert split_windows(params["session_windows"]) == params["vwap_pullback_bucket_edges"], "bucket edges drift"
+expected_pullback_keys = sorted([
+    "vwap_pullback_pct", "vwap_pullback_max_gap_pct",
+    "vwap_pullback_dynamic_enabled", "vwap_pullback_fill_prob",
+    "vwap_pullback_calib_days", "vwap_pullback_min_samples",
+    "vwap_pullback_min_bars_per_day", "vwap_pullback_pct_min",
+    "vwap_pullback_pct_max", "vwap_pullback_regime_ma_window",
+    "vwap_pullback_regime_slope_lookback", "vwap_pullback_scale_minutes",
+    "vwap_pullback_forward_sec", "vwap_pullback_bucket_edges"])
+actual_pullback_keys = sorted(k for k in params if k.startswith("vwap_pullback_"))
+assert actual_pullback_keys == expected_pullback_keys, actual_pullback_keys
+
+tree = ast.parse(Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8"))
+found_sets = {}
+for node in tree.body:
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        name = node.targets[0].id
+        if name in ("RUNTIME_PARAM_KEYS", "SHARED_RUNTIME_KEYS"):
+            found_sets[name] = set(ast.literal_eval(node.value.args[0]))
+assert len(found_sets) == 2, found_sets.keys()
+runtime = found_sets["RUNTIME_PARAM_KEYS"]
+shared = found_sets["SHARED_RUNTIME_KEYS"]
+account = runtime - shared
+for key in keys:
+    assert key not in runtime, "runtime key leak: %s" % key
+    assert key not in shared, "shared runtime leak: %s" % key
+    assert key not in account, "account runtime leak: %s" % key
+PY
+
+CNT391=$((CNT391 + 1))
+OUT391_DERIVE="$(python3 scripts/derive_carrier_params.py --check 2>&1)" || fail391 "§391 ① derive --check 非零"
+for kv in 'DERIVE_RESULT=OK' 'DERIVE_NOT_IN_FILE=0' 'DERIVE_CHANGED_TOTAL=0' 'DERIVE_UNHOUSED=0'; do
+    grep_q "$kv" OUT391_DERIVE F || fail391 "§391 ① derive --check 缺 $kv"
+done
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ② 烘焙锚缺件"
+from pathlib import Path
+
+executor = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+for token in ("'vwap_pullback_dynamic_enabled': True",
+              "'vwap_pullback_fill_prob': 0.65",
+              "'vwap_pullback_forward_sec': 300",
+              "'vwap_pullback_bucket_edges': [['09:30', '10:30'], ['10:30', '11:30'], ['13:00', '13:56'], ['13:56', '14:52']]",
+              "'vwap_pullback_pct': 0.6",
+              "'vwap_pullback_max_gap_pct': 1.0"):
+    assert token in executor, token
+PY
+
+CNT391=$((CNT391 + 1))
+DIR391E="$(mktemp -d /tmp/gate391-exec-XXXXXX)"
+DIR391S="$(mktemp -d /tmp/gate391-sand-XXXXXX)"
+OUT391_BE="$(python3 scripts/build_local_executor.py --target executor --out-dir "$DIR391E" 2>&1)" || fail391 "§391 ② executor 构建非零"
+OUT391_BS="$(python3 scripts/build_local_executor.py --target sandbox --out-dir "$DIR391S" 2>&1)" || fail391 "§391 ② sandbox 构建非零"
+grep_q 'BUILD_RESULT=OK' OUT391_BE F || fail391 "§391 ② executor 构建缺 BUILD_RESULT=OK"
+grep_q 'BUILD_RESULT=OK' OUT391_BS F || fail391 "§391 ② sandbox 构建缺 BUILD_RESULT=OK"
+if grep_q 'GATE_FAIL' OUT391_BE; then fail391 "§391 ② executor 构建出现 GATE_FAIL"; fi
+if grep_q 'GATE_FAIL' OUT391_BS; then fail391 "§391 ② sandbox 构建出现 GATE_FAIL"; fi
+rm -rf "$DIR391E" "$DIR391S"
+
+CNT391=$((CNT391 + 1))
+OUT391_BU="$(python3 -m pytest qmt_gateway/tests/test_local_executor_build_update.py -q 2>&1)" || fail391 "§391 ② build_update 测试红"
+grep_q 'passed' OUT391_BU F || fail391 "§391 ② build_update 缺 passed"
+if grep_q 'failed' OUT391_BU; then fail391 "§391 ② build_update 出现 failed"; fi
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ③ 盒子算法锚缺件"
+from pathlib import Path
+
+strategy_raw = Path("qmt_gateway/qmt_internal_strategy.py").read_bytes()
+executor_raw = Path("qmt_gateway/local_executor.py").read_bytes()
+assert all(b < 128 for b in strategy_raw), "qmt_internal_strategy.py must be pure ASCII"
+assert all(b < 128 for b in executor_raw), "local_executor.py must be pure ASCII"
+strategy = strategy_raw.decode("ascii")
+for token in ("def _vwap_pullback_build_curve", "def _vwap_pullback_effective",
+              "def _vwap_pullback_effective_for", "def _vwap_pullback_series",
+              "def _vwap_pullback_fetch_bars", "def _vwap_pullback_fetch_index",
+              "def _pullback_limit_price(vwap, last_price, up=None, down=None, pct=None, gap=None):",
+              "vwap_pullback_bucket_edges", "vwap_pullback_fill_prob",
+              "get_market_data_ex", "min(target, last_price, up)",
+              "round(price, 2)", "_guard_ref", "_pullback_limit_price(vwap, "):
+    assert token in strategy, token
+assert 'getattr(entry, "low", None)' in strategy, "low column must use literal getattr"
+fetch_bars_body = strategy.split("def _vwap_pullback_fetch_bars", 1)[1].split("\ndef ", 1)[0]
+fetch_index_body = strategy.split("def _vwap_pullback_fetch_index", 1)[1].split("\ndef ", 1)[0]
+assert "download_history_data" not in fetch_bars_body, "fetch_bars must not call download_history_data"
+assert "download_history_data" not in fetch_index_body, "fetch_index must not call download_history_data"
+pos_pct_def = strategy.index('_pb_pct = _to_float(_pb_trace.get("pct"), pct)')
+pos_target = strategy.index("target = vwap * (1.0 - _pb_pct / 100.0)")
+pos_guard = strategy.index('"reason": "vwap_pullback_passed"')
+assert pos_pct_def < pos_target < pos_guard, "chase guard must share the effective pct"
+for field in ("pct_base", "pct_eff", "gap_eff", "bucket", "regime", "source", "samples"):
+    assert '"%s": _pb_trace.get' % field in strategy, field
+PY
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ④ Go 镜像锚缺件"
+from pathlib import Path
+
+calib = Path("internal/vwapcalib/vwapcalib.go").read_text(encoding="utf-8")
+for fn in ("func SplitSessionWindows", "func BucketOf", "func NormalizeDay",
+           "func Quantile", "func UnitDivisor", "func RegimeLabels",
+           "func BuildCurve", "func EffectivePct", "func EffectiveMaxGap"):
+    assert fn in calib, fn
+assert "time.Local" not in calib and "time.Now" not in calib, "vwapcalib must stay clock-free"
+
+eng = Path("internal/engine/engine_order_vwapcalib.go").read_text(encoding="utf-8")
+order = Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
+for token in ("vwapcalib.BuildCurve", "vwapcalib.EffectivePct",
+              "vwapcalib.EffectiveMaxGap", "vwapPullbackEffective",
+              "tRegimeNow()", "TRegimeStaleSeconds()",
+              "config.CarrierSessionWindows()"):
+    assert token in eng, token
+for token in ("pct_eff=", "source=", "不要照本段的旧结论去关开关"):
+    assert token in order, token
+assert "time.Local" not in eng, "engine mirror must not use time.Local"
+assert "var vwapPullbackNow = time.Now" in eng, "missing clock seam"
+assert "cntime." in eng, "engine mirror must read Beijing clock via cntime"
+PY
+
+CNT391=$((CNT391 + 1))
+G391_LIST1=$(go test ./internal/vwapcalib ./internal/config ./cmd/derive_carrier_params -list 'TestSplitSessionWindows|TestSplitParseHHMMAndBucketOf|TestNormalizeDay|TestQuantileLinear|TestUnitDivisor|TestRegimeOfDayCausal|TestBuildCurve|TestEffective|TestParityGoldenFixture|TestCarrierVwapPullbackDynamicDefaults|TestDeriveVwapPullbackDynamicKnobs' 2>/dev/null | grep -c '^Test' || true)
+OUT391_GO1="$(go test ./internal/vwapcalib ./internal/config ./cmd/derive_carrier_params -run 'TestSplitSessionWindows|TestSplitParseHHMMAndBucketOf|TestNormalizeDay|TestQuantileLinear|TestUnitDivisor|TestRegimeOfDayCausal|TestBuildCurve|TestEffective|TestParityGoldenFixture|TestCarrierVwapPullbackDynamicDefaults|TestDeriveVwapPullbackDynamicKnobs' -count=1 2>&1)" || fail391 "§391 ⑤ 纯逻辑/配置/派生 Go 行为腿红"
+[ "${G391_LIST1:-0}" -eq 13 ] || fail391 "§391 ⑤ 新 Go 用例存在性计数=${G391_LIST1:-0}（应为 13）"
+grep_q '^ok' OUT391_GO1 || fail391 "§391 ⑤ 纯逻辑行为腿未输出 ok"
+if grep_q 'no tests to run' OUT391_GO1; then fail391 "§391 ⑤ 纯逻辑行为腿 no tests to run"; fi
+
+CNT391=$((CNT391 + 1))
+G391_LIST2=$(go test ./internal/engine -list 'TestVWAPPullback|TestVWAPPlanCOrderPrice' 2>/dev/null | grep -c '^Test' || true)
+OUT391_GO2="$(go test ./internal/engine -run 'TestVWAPPullback|TestVWAPPlanCOrderPrice' -count=1 2>&1)" || fail391 "§391 ⑤ 引擎行为腿红"
+[ "${G391_LIST2:-0}" -eq 6 ] || fail391 "§391 ⑤ 引擎用例存在性计数=${G391_LIST2:-0}（应为 6）"
+grep_q '^ok' OUT391_GO2 || fail391 "§391 ⑤ 引擎行为腿未输出 ok"
+if grep_q 'no tests to run' OUT391_GO2; then fail391 "§391 ⑤ 引擎行为腿 no tests to run"; fi
+
+CNT391=$((CNT391 + 1))
+G391_LIST3=$(TZ=UTC go test ./internal/engine -list 'TestVWAPPullback|TestVWAPPlanCOrderPrice' 2>/dev/null | grep -c '^Test' || true)
+OUT391_UTC="$(TZ=UTC go test ./internal/vwapcalib ./internal/engine -run 'TestVWAPPullback|TestVWAPPlanC|TestVwap|TestParity' -count=1 2>&1)" || fail391 "§391 ⑤ UTC 行为腿红"
+[ "${G391_LIST3:-0}" -eq 6 ] || fail391 "§391 ⑤ UTC 引擎用例存在性计数=${G391_LIST3:-0}（应为 6）"
+grep_q '^ok' OUT391_UTC || fail391 "§391 ⑤ UTC 行为腿未输出 ok"
+if grep_q 'no tests to run' OUT391_UTC; then fail391 "§391 ⑤ UTC 行为腿 no tests to run"; fi
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ⑥ 新 Python 测试文件/用例名缺件"
+from pathlib import Path
+
+test_path = Path("qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py")
+assert test_path.is_file(), "missing test file"
+raw = test_path.read_bytes()
+assert all(b < 128 for b in raw), "new test file must be pure ASCII"
+body = raw.decode("ascii")
+for name in ("test_parity_golden_fixture", "test_disabled_is_byte_identical",
+             "test_missing_data_falls_back_to_base", "test_insufficient_samples_ladder",
+             "test_bucket_boundaries_and_regime", "test_unit_divisor_parity",
+             "test_dynamic_max_gap_widens_only_on_calibrated_source",
+             "test_cache_once_per_day_and_negative_cache",
+             "test_fetch_shape_is_positional_5m_no_download",
+             "test_today_regime_freshness", "test_stamp_parse_and_tail_alignment",
+             "test_chase_guard_uses_effective_pct", "test_priced_trace_fields",
+             "test_defaults_and_ascii"):
+    assert "def %s(" % name in body, name
+PY
+
+CNT391=$((CNT391 + 1))
+OUT391_PY="$(python3 -m pytest qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py qmt_gateway/tests/test_session_and_pricing_20261113.py qmt_gateway/tests/test_vwap_pullback_remote_20261215.py qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py qmt_gateway/tests/test_rule_matrix_default_off.py -q 2>&1)" || fail391 "§391 ⑥ Python 行为腿红"
+grep_q 'passed' OUT391_PY F || fail391 "§391 ⑥ Python 行为腿未输出 passed"
+if grep_q 'failed' OUT391_PY; then fail391 "§391 ⑥ Python 行为腿出现 failed"; fi
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ⑦ 黄金表/回退/关态等价双端锁缺件"
+from pathlib import Path
+
+fixture = Path("internal/vwapcalib/testdata/parity_20261221.json")
+assert fixture.is_file(), "missing parity fixture"
+go_calib_test = Path("internal/vwapcalib/vwapcalib_test.go").read_text(encoding="utf-8")
+go_cfg_test = Path("internal/config/carrier_knobs_vwap_pullback_dynamic_20261221_test.go").read_text(encoding="utf-8")
+go_engine_test = Path("internal/engine/engine_order_vwapcalib_test.go").read_text(encoding="utf-8")
+py_test = Path("qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py").read_text(encoding="utf-8")
+assert "parity_20261221.json" in go_calib_test and "testdata/parity_20261221.json" in go_calib_test
+assert "parity_20261221.json" in py_test
+for token in ("TestBuildCurveFallbackLadder", "TestParityGoldenFixture",
+              "TestEffectiveMaxGap", "TestEffectivePctClamp"):
+    assert token in go_calib_test, token
+assert "if !cfg.CarrierVwapPullbackDynamicEnabled()" in go_cfg_test
+for token in ("TestVWAPPullbackDynamicUsesMinuteStore",
+              "TestVWAPPullbackDynamicDisabledMatchesLegacy",
+              "TestVWAPPullbackDynamicMissingDataFallback",
+              "TestVWAPPullbackDynamicGapBaseZeroNotReopened",
+              '"fallback_base"', '"disabled"'):
+    assert token in go_engine_test, token
+for token in ("def test_disabled_is_byte_identical",
+              "def test_missing_data_falls_back_to_base",
+              "def test_insufficient_samples_ladder",
+              "def test_dynamic_max_gap_widens_only_on_calibrated_source",
+              "fallback_base", "vwap_pullback_dynamic_enabled"):
+    assert token in py_test, token
+PY
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ⑧ 投递探针键清单/阈值缺件"
+from pathlib import Path
+
+probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+for key in ("vwap_pullback_dynamic_enabled", "vwap_pullback_fill_prob",
+            "vwap_pullback_forward_sec", "vwap_pullback_bucket_edges"):
+    assert probe.count("'%s'" % key) == 2, "%s should appear in BASE and RUNTIME" % key
+assert probe.count("-ge 16") == 2, "-ge 16 count"
+assert probe.count("selftest=16") == 2, "selftest=16 count"
+PY
+
+CNT391=$((CNT391 + 1))
+OUT391_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail391 "§391 ⑧ 投递探针自检红"
+grep_q 'pass=7 fail=0' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=16' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=16"
+grep_q 'PASS|carrier_knobs_runtime|selftest=16' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=16"
+
+CNT391=$((CNT391 + 1))
+python3 - <<'PY' || fail391 "§391 ⑨ 方案/评审文档锚缺件"
+from pathlib import Path
+
+plan = Path("docs/PLAN_VWAP_PULLBACK_DYNAMIC_20261221.md").read_text(encoding="utf-8")
+for token in ("目标成交率", "分位", "§VWAP-PULLBACK-DYNAMIC", "回滚", "门禁",
+              "carrierSessionWindows"):
+    assert token in plan, token
+review = Path("docs/CHANGE_REVIEW_VWAP_PULLBACK_DYNAMIC_20261221.md").read_text(encoding="utf-8")
+for token in ("影响面", "回滚", "验收", "门禁读数"):
+    assert token in review, token
+for text_name, body in (("plan", plan), ("review", review)):
+    assert "BEGIN RSA PRIVATE KEY" not in body and "BEGIN OPENSSH PRIVATE KEY" not in body, text_name
+PY
+
+CNT391=$((CNT391 + 1))
+OUT391_AUDIT="$(python3 scripts/audit_gate_locks.py 391 391 2>&1)" || fail391 "§391 ⑩ 假锁审计未过"
+grep_q 'AUDIT_OK' OUT391_AUDIT F || fail391 "§391 ⑩ 假锁审计缺 AUDIT_OK"
+
+[ "${B391_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §391 §VWAP-PULLBACK-DYNAMIC 锁通过（累计判定点 ${CNT391}）"
 echo ""
 
 echo "==> 全部通过"

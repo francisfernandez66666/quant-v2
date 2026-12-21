@@ -3596,6 +3596,28 @@
    "scripts/contract_ledger.tsv",
    "scripts/contract_ledger_check.py",
    "internal/server/server*.go"
+  ],
+  "391": [
+   "internal/vwapcalib/**",
+   "internal/config/carrier_knobs.go",
+   "internal/config/carrier_knobs_vwap_pullback_dynamic_20261221_test.go",
+   "cmd/derive_carrier_params/**",
+   "scripts/derive_carrier_params.py",
+   "internal/engine/engine_order.go",
+   "internal/engine/engine_setup.go",
+   "internal/engine/engine_order_vwapcalib.go",
+   "internal/engine/engine_order_vwapcalib_test.go",
+   "qmt_gateway/local_executor_params.json",
+   "qmt_gateway/local_executor.py",
+   "qmt_gateway/qmt_internal_strategy.py",
+   "qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py",
+   "scripts/verify_carrier_delivery_gz.sh",
+   "scripts/verify_changes.sh",
+   "scripts/gate_sections_manifest.json",
+   "scripts/check_comments.js",
+   "scripts/code_size_baseline.txt",
+   "docs/PLAN_VWAP_PULLBACK_DYNAMIC_20261221.md",
+   "docs/CHANGE_REVIEW_VWAP_PULLBACK_DYNAMIC_20261221.md"
   ]
  }
 }

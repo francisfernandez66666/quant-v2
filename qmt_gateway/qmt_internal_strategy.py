@@ -188,6 +188,10 @@ _STATE = {
     # not retried every round. A new trade day clears the whole cache.
     "board_day": "",
     "board_meta": {},
+    # VWAP-PULLBACK-DYNAMIC 2026-12-21: curve cache keyed by day|symbol|scale
+    # (negative entries included) and per-day/short/source trace throttle set.
+    "vwap_pullback_curves": {},
+    "vwap_pullback_logged": set(),
 }
 
 
@@ -2389,7 +2393,687 @@ def _tp_leg_of_short(short):
     return ""
 
 
-def _pullback_limit_price(vwap, last_price, up=None, down=None):
+# ---------------------------------------------------------------------------
+# VWAP-PULLBACK-DYNAMIC (2026-12-21): target-fill-rate quantile calibration.
+#
+# Pure helpers placed in the template (not in the ported rule layer). Every
+# threshold is read from PARAMS; missing keys always fall back to the base
+# pullback pct. No file/socket/clock; dates come from the round moment passed
+# by the caller, never from the host local timezone. Mirrors
+# internal/vwapcalib/vwapcalib.go line for line (parity fixture shared).
+# ---------------------------------------------------------------------------
+def _vwap_pullback_normalize_day(text):
+    """Normalize YYYY-MM-DD / YYYYMMDD to compact YYYYMMDD, or '' when invalid."""
+    if not isinstance(text, str):
+        return ""
+    if len(text) == 8:
+        compact = text
+    elif len(text) == 10:
+        if text[4] != "-" or text[7] != "-":
+            return ""
+        compact = text[0:4] + text[5:7] + text[8:10]
+    else:
+        return ""
+    for ch in compact:
+        if not ("0" <= ch <= "9"):
+            return ""
+    year = int(compact[0:4])
+    month = int(compact[4:6])
+    day = int(compact[6:8])
+    if year < 1900 or year > 2999 or month < 1 or month > 12 or day < 1 or day > 31:
+        return ""
+    return compact
+
+
+def _vwap_pullback_parse_hhmm(text):
+    """Strict HH:MM -> minutes since midnight, or None."""
+    if not isinstance(text, str) or len(text) != 5 or text[2] != ":":
+        return None
+    for idx in (0, 1, 3, 4):
+        if not ("0" <= text[idx] <= "9"):
+            return None
+    hour = int(text[0:2])
+    minute = int(text[3:5])
+    if hour > 23 or minute > 59:
+        return None
+    return hour * 60 + minute
+
+
+def _vwap_pullback_stamp_parts(stamp):
+    """QMT bar stamp -> (YYYYMMDD, HHMM) / (YYYYMMDD, None) / None.
+
+    Only ASCII digits plus - : . and whitespace are allowed. Total digit count
+    must be 8 / 12 / 14 (dates, YYYYMMDDHHMM, YYYYMMDDHHMMSS); 10/13-digit unix
+    epoch stamps are rejected on purpose. Years must start with '20'.
+    """
+    text = str(stamp)
+    if not text:
+        return None
+    for ch in text:
+        if not (("0" <= ch <= "9") or ch in "-:. \t\r\n"):
+            return None
+    digits = "".join(ch for ch in text if "0" <= ch <= "9")
+    if len(digits) not in (8, 12, 14):
+        return None
+    if digits[0:2] != "20":
+        return None
+    month = int(digits[4:6])
+    day = int(digits[6:8])
+    if month < 1 or month > 12 or day < 1 or day > 31:
+        return None
+    day_compact = digits[0:8]
+    if len(digits) >= 12:
+        hour = int(digits[8:10])
+        minute = int(digits[10:12])
+        if hour > 23 or minute > 59:
+            return None
+    if len(digits) == 14:
+        second = int(digits[12:14])
+        if second > 59:
+            return None
+    if len(digits) == 8:
+        return (day_compact, None)
+    return (day_compact, digits[8:12])
+
+
+def _vwap_pullback_bucket_of(hhmm, edges):
+    """Bucket index for hhmm in half-open [start, end) edges, or -1."""
+    minute = _vwap_pullback_parse_hhmm(hhmm)
+    if minute is None or not isinstance(edges, (list, tuple)):
+        return -1
+    for idx, edge in enumerate(edges):
+        if not isinstance(edge, (list, tuple)) or len(edge) < 2:
+            continue
+        start = _vwap_pullback_parse_hhmm(edge[0])
+        end = _vwap_pullback_parse_hhmm(edge[1])
+        if start is None or end is None or start >= end:
+            continue
+        if start <= minute < end:
+            return idx
+    return -1
+
+
+def _vwap_pullback_series(payload, field, symbol):
+    """Numeric column out of a market-data payload (close/low/volume/amount)."""
+    if not isinstance(payload, dict):
+        return []
+    entry = payload.get(symbol, payload)
+    if field == "close":
+        data = getattr(entry, "close", None)
+    elif field == "low":
+        data = getattr(entry, "low", None)
+    elif field == "volume":
+        data = getattr(entry, "volume", None)
+    elif field == "amount":
+        data = getattr(entry, "amount", None)
+    else:
+        return []
+    if data is None and isinstance(entry, dict):
+        data = entry.get(field)
+    if data is None:
+        return []
+    try:
+        return [_to_float(item, 0.0) for item in list(data)]
+    except (TypeError, ValueError):
+        return []
+
+
+def _vwap_pullback_unit_divisor(bars, candidates, lo, hi):
+    """Pick the first unit divisor that lands amount/volume inside sanity band."""
+    if not bars or lo is None or hi is None or lo <= 0.0 or hi <= lo:
+        return None
+    tot_amt = 0.0
+    tot_vol = 0.0
+    for bar in bars:
+        amount = _to_float(bar.get("amount"), 0.0)
+        volume = _to_float(bar.get("volume"), 0.0)
+        if amount > 0.0:
+            tot_amt += amount
+        if volume > 0.0:
+            tot_vol += volume
+    if tot_amt <= 0.0 or tot_vol <= 0.0:
+        return None
+    ref = _to_float(bars[-1].get("close"), 0.0)
+    if ref <= 0.0:
+        return None
+    raw = tot_amt / tot_vol
+    divs = []
+    seen = set()
+    raw_cands = [1.0]
+    if isinstance(candidates, (list, tuple)):
+        raw_cands.extend(candidates)
+    for cand in raw_cands:
+        if isinstance(cand, bool):
+            continue
+        div = _to_float(cand, 0.0)
+        if div <= 0.0 or not math.isfinite(div) or div in seen:
+            continue
+        seen.add(div)
+        divs.append(div)
+    for div in divs:
+        value = raw / div
+        if lo * ref <= value <= hi * ref:
+            return div
+    return None
+
+
+def _vwap_pullback_index_pair(item):
+    """Read one (day, close) pair from a dict or a 2-tuple/list."""
+    if isinstance(item, dict):
+        return item.get("day"), item.get("close")
+    if isinstance(item, (list, tuple)) and len(item) >= 2:
+        return item[0], item[1]
+    return None, None
+
+
+def _vwap_pullback_regime_labels(index_bars, ma_window, lookback, today):
+    """Strictly causal bull/range/bear label per index day (< today)."""
+    try:
+        ma_win = int(ma_window)
+        slope = int(lookback)
+    except (TypeError, ValueError):
+        return {}
+    if ma_win <= 0 or slope <= 0:
+        return {}
+    today_compact = _vwap_pullback_normalize_day(today)
+    by_day = {}
+    if isinstance(index_bars, (list, tuple)):
+        for item in index_bars:
+            raw_day, raw_close = _vwap_pullback_index_pair(item)
+            day = _vwap_pullback_normalize_day(raw_day)
+            close = _to_float(raw_close, 0.0)
+            if not day or close <= 0.0:
+                continue
+            if today_compact and day >= today_compact:
+                continue
+            by_day[day] = close
+    rows = sorted(by_day.items(), key=lambda pair: pair[0])
+    labels = {}
+    for idx, (day, _close) in enumerate(rows):
+        pre = rows[:idx]
+        if len(pre) < ma_win + slope:
+            labels[day] = "range"
+            continue
+        ref_idx = len(pre) - 1
+        ma_ref = sum(pre[k][1] for k in range(ref_idx - ma_win + 1, ref_idx + 1)) / float(ma_win)
+        prev_end = ref_idx - slope
+        ma_prev = sum(pre[k][1] for k in range(prev_end - ma_win + 1, prev_end + 1)) / float(ma_win)
+        close_ref = pre[ref_idx][1]
+        if close_ref > ma_ref and ma_ref > ma_prev:
+            labels[day] = "bull"
+        elif close_ref < ma_ref and ma_ref < ma_prev:
+            labels[day] = "bear"
+        else:
+            labels[day] = "range"
+    return labels
+
+
+def _vwap_pullback_quantile(samples, q):
+    """Linear-interpolation quantile (numpy default style); clamps q to [0,1]."""
+    if not samples:
+        return 0.0
+    cp = sorted(float(v) for v in samples)
+    if q < 0.0:
+        q = 0.0
+    if q > 1.0:
+        q = 1.0
+    pos = q * float(len(cp) - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo < 0:
+        lo = 0
+    if hi > len(cp) - 1:
+        hi = len(cp) - 1
+    if lo == hi:
+        return cp[lo]
+    return cp[lo] + (cp[hi] - cp[lo]) * (pos - float(lo))
+
+
+def _vwap_pullback_empty_curve():
+    return {"cells": {}, "cell_samples": {}, "bucket_pooled": {},
+            "bucket_samples": {}, "all": 0.0, "all_samples": 0, "has_all": False}
+
+
+def _vwap_pullback_pos_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _vwap_pullback_cfg_valid(cfg):
+    """Shared config validity gate (invalid -> empty curve / fallback base)."""
+    if not isinstance(cfg, dict):
+        return False
+    fill_prob = _to_float(cfg.get("fill_prob"), 0.0)
+    if not (0.0 < fill_prob < 1.0) or not math.isfinite(fill_prob):
+        return False
+    for key in ("calib_days", "min_samples", "min_bars_per_day",
+                "ma_window", "slope_lookback", "scale_minutes", "forward_sec"):
+        if not _vwap_pullback_pos_int(cfg.get(key)):
+            return False
+    pct_min = _to_float(cfg.get("pct_min"), 0.0)
+    pct_max = _to_float(cfg.get("pct_max"), 0.0)
+    if not math.isfinite(pct_min) or not math.isfinite(pct_max):
+        return False
+    if pct_min <= 0.0 or pct_max < pct_min:
+        return False
+    edges = cfg.get("bucket_edges")
+    if not isinstance(edges, (list, tuple)) or not edges:
+        return False
+    for edge in edges:
+        if not isinstance(edge, (list, tuple)) or len(edge) < 2:
+            return False
+        start = _vwap_pullback_parse_hhmm(edge[0])
+        end = _vwap_pullback_parse_hhmm(edge[1])
+        if start is None or end is None or start >= end:
+            return False
+    cands = cfg.get("unit_candidates")
+    if not isinstance(cands, (list, tuple)) or not cands:
+        return False
+    for cand in cands:
+        if isinstance(cand, bool):
+            return False
+        div = _to_float(cand, 0.0)
+        if div <= 0.0 or not math.isfinite(div):
+            return False
+    lo = _to_float(cfg.get("sanity_lo"), 0.0)
+    hi = _to_float(cfg.get("sanity_hi"), 0.0)
+    if not math.isfinite(lo) or not math.isfinite(hi) or lo <= 0.0 or hi <= lo:
+        return False
+    return True
+
+
+def _vwap_pullback_build_curve(bars_by_day, index_bars, today, cfg):
+    """Build the quantile curve from historical complete days (< today)."""
+    curve = _vwap_pullback_empty_curve()
+    if not _vwap_pullback_cfg_valid(cfg):
+        return curve
+    today_compact = _vwap_pullback_normalize_day(today)
+    if not today_compact:
+        return curve
+    if not isinstance(bars_by_day, dict):
+        return curve
+    min_bars = int(cfg["min_bars_per_day"])
+    by_day = {}
+    for raw_day in sorted(bars_by_day.keys(), key=lambda key: str(key)):
+        bars = bars_by_day.get(raw_day)
+        day = _vwap_pullback_normalize_day(raw_day)
+        if not day or day >= today_compact or not isinstance(bars, (list, tuple)):
+            continue
+        if len(bars) < min_bars:
+            continue
+        cp = [dict(bar) for bar in bars if isinstance(bar, dict)]
+        if len(cp) < min_bars:
+            continue
+        cp.sort(key=lambda bar: str(bar.get("hhmm") or ""))
+        by_day[day] = cp
+    days = sorted(by_day.keys())
+    calib_days = int(cfg["calib_days"])
+    if len(days) > calib_days:
+        days = days[len(days) - calib_days:]
+    if not days:
+        return curve
+    labels = _vwap_pullback_regime_labels(index_bars, cfg["ma_window"],
+                                           cfg["slope_lookback"], today_compact)
+    cell_samples = {}
+    bucket_samples = {}
+    all_samples = []
+    edges = cfg["bucket_edges"]
+    forward_sec = int(cfg["forward_sec"])
+    sanity_lo = _to_float(cfg["sanity_lo"], 0.0)
+    sanity_hi = _to_float(cfg["sanity_hi"], 0.0)
+    unit_cands = cfg["unit_candidates"]
+    for day in days:
+        bars = by_day[day]
+        div = _vwap_pullback_unit_divisor(bars, unit_cands, sanity_lo, sanity_hi)
+        if div is None:
+            continue
+        minutes = []
+        for bar in bars:
+            parsed = _vwap_pullback_parse_hhmm(bar.get("hhmm"))
+            minutes.append(-1 if parsed is None else parsed)
+        regime = labels.get(day, "range")
+        if regime not in ("bull", "bear"):
+            regime = "range"
+        cum_amt = 0.0
+        cum_vol = 0.0
+        for i, bar in enumerate(bars):
+            amount = _to_float(bar.get("amount"), 0.0)
+            volume = _to_float(bar.get("volume"), 0.0)
+            if amount > 0.0:
+                cum_amt += amount
+            if volume > 0.0:
+                cum_vol += volume
+            if minutes[i] < 0:
+                continue
+            close = _to_float(bar.get("close"), 0.0)
+            low = _to_float(bar.get("low"), 0.0)
+            if amount <= 0.0 or volume <= 0.0 or close <= 0.0 or low <= 0.0 or cum_vol <= 0.0:
+                continue
+            vwap = (cum_amt / cum_vol) / div
+            if vwap <= 0.0:
+                continue
+            forward_low = None
+            for j in range(i + 1, len(bars)):
+                if minutes[j] < 0:
+                    continue
+                diff_sec = (minutes[j] - minutes[i]) * 60
+                if diff_sec <= 0:
+                    continue
+                if diff_sec > forward_sec:
+                    break
+                low_j = _to_float(bars[j].get("low"), 0.0)
+                if low_j <= 0.0:
+                    continue
+                if forward_low is None or low_j < forward_low:
+                    forward_low = low_j
+            if forward_low is None:
+                continue
+            dd = (vwap - forward_low) / vwap * 100.0
+            if dd < 0.0:
+                dd = 0.0
+            bucket = _vwap_pullback_bucket_of(bar.get("hhmm"), edges)
+            if bucket < 0:
+                continue
+            key = "%d|%s" % (bucket, regime)
+            cell_samples.setdefault(key, []).append(dd)
+            bucket_samples.setdefault(bucket, []).append(dd)
+            all_samples.append(dd)
+    q = 1.0 - _to_float(cfg["fill_prob"], 0.0)
+    min_samples = int(cfg["min_samples"])
+    for key in sorted(cell_samples.keys()):
+        samples = cell_samples[key]
+        if len(samples) >= min_samples:
+            curve["cells"][key] = _vwap_pullback_quantile(samples, q)
+            curve["cell_samples"][key] = len(samples)
+    for bucket in sorted(bucket_samples.keys()):
+        samples = bucket_samples[bucket]
+        if len(samples) >= min_samples:
+            curve["bucket_pooled"][bucket] = _vwap_pullback_quantile(samples, q)
+            curve["bucket_samples"][bucket] = len(samples)
+    if len(all_samples) >= min_samples:
+        curve["all"] = _vwap_pullback_quantile(all_samples, q)
+        curve["all_samples"] = len(all_samples)
+        curve["has_all"] = True
+    return curve
+
+
+def _vwap_pullback_clamp(value, pct_min, pct_max):
+    if value < pct_min:
+        return pct_min
+    if value > pct_max:
+        return pct_max
+    return value
+
+
+def _vwap_pullback_effective(base, hhmm, regime, curve, cfg):
+    """cell -> bucket -> all -> base fallback ladder with clamping."""
+    base = _to_float(base, 0.0)
+    if base <= 0.0:
+        return {"pct": base, "source": "off", "bucket": -1, "samples": 0}
+    edges = cfg.get("bucket_edges") if isinstance(cfg, dict) else None
+    bucket = _vwap_pullback_bucket_of(hhmm, edges)
+    if bucket < 0:
+        return {"pct": base, "source": "outside_session", "bucket": -1, "samples": 0}
+    reg = regime if regime in ("bull", "bear") else "range"
+    pct_min = _to_float(cfg.get("pct_min"), 0.0)
+    pct_max = _to_float(cfg.get("pct_max"), 0.0)
+    if not isinstance(curve, dict):
+        curve = _vwap_pullback_empty_curve()
+    cells = curve.get("cells") if isinstance(curve.get("cells"), dict) else {}
+    key = "%d|%s" % (bucket, reg)
+    if key in cells:
+        cell_samples = curve.get("cell_samples") if isinstance(curve.get("cell_samples"), dict) else {}
+        samples = _to_float(cell_samples.get(key), 0.0)
+        return {"pct": _vwap_pullback_clamp(_to_float(cells[key], base), pct_min, pct_max),
+                "source": "cell", "bucket": bucket, "samples": int(samples)}
+    pooled = curve.get("bucket_pooled") if isinstance(curve.get("bucket_pooled"), dict) else {}
+    value = None
+    if bucket in pooled:
+        value = pooled[bucket]
+    elif str(bucket) in pooled:
+        value = pooled[str(bucket)]
+    if value is not None:
+        bucket_samples = curve.get("bucket_samples") if isinstance(curve.get("bucket_samples"), dict) else {}
+        samples = bucket_samples.get(bucket, bucket_samples.get(str(bucket), 0))
+        return {"pct": _vwap_pullback_clamp(_to_float(value, base), pct_min, pct_max),
+                "source": "bucket", "bucket": bucket, "samples": int(_to_float(samples, 0.0))}
+    if curve.get("has_all"):
+        samples = _to_float(curve.get("all_samples"), 0.0)
+        return {"pct": _vwap_pullback_clamp(_to_float(curve.get("all"), base), pct_min, pct_max),
+                "source": "all", "bucket": bucket, "samples": int(samples)}
+    return {"pct": base, "source": "fallback_base", "bucket": bucket, "samples": 0}
+
+
+def _vwap_pullback_effective_gap(gap_base, eff_pct, source, dynamic_on):
+    """Widen the max-gap only when calibration hit and gap_base is explicitly > 0."""
+    gap_base = _to_float(gap_base, 0.0)
+    eff_pct = _to_float(eff_pct, 0.0)
+    if gap_base > 0.0 and dynamic_on is True and source in ("cell", "bucket", "all") and eff_pct > gap_base:
+        return eff_pct
+    return gap_base
+
+
+def _vwap_pullback_fetch_bars(ContextInfo, symbol, count, scale_minutes, today=None):
+    """Fetch historical 5m bars via positional get_market_data_ex (no download)."""
+    if not _vwap_pullback_pos_int(scale_minutes):
+        return None
+    getter = getattr(ContextInfo, "get_market_data_ex", None)
+    if not callable(getter):
+        return None
+    period = str(int(scale_minutes)) + "m"
+    try:
+        payload = getter([], [_qmt_code(symbol)], period, "", "", int(count), "front")
+    except Exception:  # noqa: BLE001 - missing data is a valid outcome
+        return None
+    if not isinstance(payload, dict):
+        return None
+    payload = _rekey_payload(payload, symbol)
+    # Payload shape is unknown on old builds: fail open to None instead of raising.
+    if not isinstance(payload, dict):
+        return None
+    entry = payload.get(symbol, payload)
+    times = _bar_times(entry, 1)
+    if not times:
+        return None
+    closes = _vwap_pullback_series(payload, "close", symbol)
+    lows = _vwap_pullback_series(payload, "low", symbol)
+    volumes = _vwap_pullback_series(payload, "volume", symbol)
+    amounts = _vwap_pullback_series(payload, "amount", symbol)
+    n = min(len(times), len(closes), len(lows), len(volumes), len(amounts))
+    if n <= 0:
+        return None
+    times = list(times)[-n:]
+    closes = closes[-n:]
+    lows = lows[-n:]
+    volumes = volumes[-n:]
+    amounts = amounts[-n:]
+    today_compact = _vwap_pullback_normalize_day(today) if today is not None else ""
+    by_day = {}
+    for i in range(n):
+        parts = _vwap_pullback_stamp_parts(times[i])
+        if parts is None:
+            continue
+        day, hhmm = parts
+        if hhmm is None:
+            continue
+        if today_compact and day >= today_compact:
+            continue
+        by_day.setdefault(day, []).append({
+            "hhmm": hhmm[0:2] + ":" + hhmm[2:4],
+            "low": lows[i], "close": closes[i],
+            "volume": volumes[i], "amount": amounts[i]})
+    if not by_day:
+        return None
+    return by_day
+
+
+def _vwap_pullback_fetch_index(ContextInfo, count, today):
+    """Fetch index 000001.SH daily closes and keep days strictly before today."""
+    today_compact = _vwap_pullback_normalize_day(today)
+    if not today_compact:
+        return []
+    payload = _index_amount_payload(ContextInfo, "000001.SH", count)
+    if not isinstance(payload, dict):
+        return []
+    entry = payload.get("000001", payload)
+    times = _bar_times(entry, 1)
+    if not times:
+        return []
+    closes = _series(payload, "close", "000001")
+    n = min(len(times), len(closes))
+    if n <= 0:
+        return []
+    times = list(times)[-n:]
+    closes = closes[-n:]
+    by_day = {}
+    for i in range(n):
+        close = _to_float(closes[i], 0.0)
+        if close <= 0.0:
+            continue
+        parts = _vwap_pullback_stamp_parts(times[i])
+        if parts is None:
+            continue
+        day = parts[0]
+        if not day or day >= today_compact:
+            continue
+        by_day[day] = close
+    return sorted(by_day.items(), key=lambda pair: pair[0])
+
+
+def _vwap_pullback_curve_for(ContextInfo, symbol, moment, cfg):
+    """Per (day, symbol, scale) curve cache including negative cache."""
+    cache = _STATE.setdefault("vwap_pullback_curves", {})
+    scale = cfg.get("scale_minutes")
+    key = "%s|%s|%s" % (day_key(moment), symbol, str(scale))
+    if key in cache:
+        return cache[key]
+    try:
+        today = day_key(moment)
+        calib_days = int(cfg["calib_days"])
+        bars_count = (calib_days + 2) * (240 // int(scale))
+        bars_by_day = _vwap_pullback_fetch_bars(ContextInfo, symbol, bars_count, scale, today)
+        if not bars_by_day:
+            entry = {"curve": None, "reason": "no_bars"}
+            cache[key] = entry
+            return entry
+        index_count = calib_days + int(cfg["ma_window"]) + int(cfg["slope_lookback"]) + 10
+        try:
+            index_bars = _vwap_pullback_fetch_index(ContextInfo, index_count, today)
+        except Exception:  # noqa: BLE001 - index missing -> all range, still build
+            index_bars = []
+        curve = _vwap_pullback_build_curve(bars_by_day, index_bars, today, cfg)
+        entry = {"curve": curve, "reason": ""}
+        cache[key] = entry
+        return entry
+    except Exception:  # noqa: BLE001 - never raise into run_round
+        entry = {"curve": None, "reason": "exception"}
+        cache[key] = entry
+        return entry
+
+
+def _vwap_pullback_today_regime(moment):
+    """Today's regime: fresh t_macro -> fresh flow_snapshot -> range."""
+    t_macro = PARAMS.get("t_macro")
+    if not isinstance(t_macro, dict):
+        t_macro = {}
+    state = t_macro.get("market_state")
+    raw_age = t_macro.get("market_state_age_sec")
+    age = None
+    if raw_age is not None and not isinstance(raw_age, bool):
+        age = _to_float(raw_age, None)
+        if age is not None and not math.isfinite(age):
+            age = None
+    limit = _to_float(PARAMS.get("t_regime_stale_sec"), 900.0)
+    if limit is None or not math.isfinite(limit):
+        limit = 900.0
+    if state in ("bull", "bear", "range") and age is not None and 0.0 <= age <= limit:
+        return "bull" if state == "bull" else ("bear" if state == "bear" else "range")
+    try:
+        flow = _flow_snapshot_state(moment)
+    except Exception:  # noqa: BLE001
+        flow = None
+    if isinstance(flow, dict) and not flow.get("reason") and flow.get("market_state") in ("bull", "bear", "range"):
+        src_state = flow.get("market_state")
+        return "bull" if src_state == "bull" else ("bear" if src_state == "bear" else "range")
+    return "range"
+
+
+def _vwap_pullback_cfg_from_params():
+    """Assemble the calibration config dict from PARAMS (missing keys stay None)."""
+    return {
+        "fill_prob": PARAMS.get("vwap_pullback_fill_prob"),
+        "calib_days": PARAMS.get("vwap_pullback_calib_days"),
+        "min_samples": PARAMS.get("vwap_pullback_min_samples"),
+        "min_bars_per_day": PARAMS.get("vwap_pullback_min_bars_per_day"),
+        "pct_min": PARAMS.get("vwap_pullback_pct_min"),
+        "pct_max": PARAMS.get("vwap_pullback_pct_max"),
+        "ma_window": PARAMS.get("vwap_pullback_regime_ma_window"),
+        "slope_lookback": PARAMS.get("vwap_pullback_regime_slope_lookback"),
+        "scale_minutes": PARAMS.get("vwap_pullback_scale_minutes"),
+        "forward_sec": PARAMS.get("vwap_pullback_forward_sec"),
+        "bucket_edges": PARAMS.get("vwap_pullback_bucket_edges"),
+        "unit_candidates": PARAMS.get("vwap_unit_candidates"),
+        "sanity_lo": PARAMS.get("vwap_sanity_lo"),
+        "sanity_hi": PARAMS.get("vwap_sanity_hi"),
+    }
+
+
+def _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment):
+    """Resolve effective pct/gap for a buy leg; never raises into run_round."""
+    base = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
+    gap_base = _to_float(PARAMS.get("vwap_pullback_max_gap_pct"), 0.0)
+    out = {"pct": base, "gap": gap_base, "base": base, "source": "disabled",
+           "bucket": -1, "regime": "range", "samples": 0, "dynamic_on": False}
+    if base <= 0.0:
+        out["source"] = "off"
+        return out
+    dynamic_on = PARAMS.get("vwap_pullback_dynamic_enabled") is True
+    if not dynamic_on:
+        return out
+    out["dynamic_on"] = True
+    try:
+        cfg = _vwap_pullback_cfg_from_params()
+        if not _vwap_pullback_cfg_valid(cfg):
+            out["source"] = "fallback_base"
+            return out
+        today = day_key(moment)
+        hhmm = hhmm_now(moment)
+        regime = _vwap_pullback_today_regime(moment)
+        wrapped = _vwap_pullback_curve_for(ContextInfo, symbol, moment, cfg)
+        curve = wrapped.get("curve") if isinstance(wrapped, dict) else None
+        if curve is None:
+            curve = _vwap_pullback_empty_curve()
+        eff = _vwap_pullback_effective(base, hhmm, regime, curve, cfg)
+        gap = _vwap_pullback_effective_gap(gap_base, eff["pct"], eff["source"], dynamic_on)
+        out.update({"pct": eff["pct"], "gap": gap, "source": eff["source"],
+                    "bucket": eff["bucket"], "regime": regime,
+                    "samples": eff["samples"]})
+        return out
+    except Exception:  # noqa: BLE001 - fail open to the base value
+        out.update({"pct": base, "gap": gap_base, "source": "fallback_base",
+                    "bucket": -1, "regime": "range", "samples": 0})
+        return out
+
+
+def _vwap_pullback_log_once(day, short, trace):
+    """Print one ASCII trace line per (day, short, source); never spams."""
+    if not isinstance(trace, dict):
+        return
+    source = str(trace.get("source") or "")
+    key = "%s|%s|%s" % (str(day), str(short), source)
+    logged = _STATE.setdefault("vwap_pullback_logged", set())
+    if key in logged:
+        return
+    logged.add(key)
+    _log("vwap_pullback short=%s pct_base=%.2f pct_eff=%.2f gap_eff=%.2f "
+         "bucket=%d regime=%s source=%s samples=%d" % (
+             str(short), _to_float(trace.get("base"), 0.0),
+             _to_float(trace.get("pct"), 0.0), _to_float(trace.get("gap"), 0.0),
+             int(_to_float(trace.get("bucket"), -1.0)),
+             str(trace.get("regime") or "range"), source,
+             int(_to_float(trace.get("samples"), 0.0))))
+
+
+def _pullback_limit_price(vwap, last_price, up=None, down=None, pct=None, gap=None):
     """VWAP minus the baked pullback pct, never above the MARKET last price.
 
     2026-11-13 owner ruling: "VWAP price minus 0.7%". The min() cap matters:
@@ -2409,8 +3093,8 @@ def _pullback_limit_price(vwap, last_price, up=None, down=None):
     the last price. 0 / absent disables the guard (byte-identical to before).
     Returns None when either reading is unusable (caller keeps the old price).
     """
-    pct = float(PARAMS.get("vwap_pullback_pct", 0.0))
-    gap = float(PARAMS.get("vwap_pullback_max_gap_pct", 0.0) or 0.0)
+    pct = float(PARAMS.get("vwap_pullback_pct", 0.0)) if pct is None else float(pct)
+    gap = float(PARAMS.get("vwap_pullback_max_gap_pct", 0.0) or 0.0) if gap is None else float(gap)
     # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback (same as Go:
     # only pct > 0 enables it); the caller keeps its own price and this helper
     # also returns None as a second guard.
@@ -7468,11 +8152,18 @@ def run_round(ContextInfo, moment):
             # order would rest above the market and lift the ask immediately.
             new_price = None
             if str(PARAMS.get("entry_price_mode") or "") == "vwap_pullback":
-                pct = float(PARAMS.get("vwap_pullback_pct", 0.0))
+                pct = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
                 # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback, skip
                 # the whole repricing block (same semantics as the Go side).
                 if pct > 0.0:
-                    target = vwap * (1.0 - pct / 100.0)
+                    # VWAP-PULLBACK-DYNAMIC 2026-12-21: resolve the calibrated
+                    # pullback pct/gap once; the chase guard and the limit price
+                    # MUST share the same effective pct (no split brain).
+                    _pb_trace = _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment)
+                    _pb_pct = _to_float(_pb_trace.get("pct"), pct)
+                    _pb_gap = _to_float(_pb_trace.get("gap"), _to_float(PARAMS.get("vwap_pullback_max_gap_pct"), 0.0))
+                    _vwap_pullback_log_once(day, short, _pb_trace)
+                    target = vwap * (1.0 - _pb_pct / 100.0)
                     # 2026-11-26 P2: min(target, last) turned "wait for a 0.7% dip"
                     # into "buy whatever the falling price is". When the market is
                     # already BELOW the pullback target, the dip has run past us --
@@ -7501,7 +8192,8 @@ def run_round(ContextInfo, moment):
                     # "never above" ceiling and lift the order back up; the caller
                     # only adopts the result below its own limit anyway.
                     _guard_ref = _last if _last is not None else price
-                    new_price = _pullback_limit_price(vwap, _guard_ref, _board[0], _board[1])
+                    new_price = _pullback_limit_price(vwap, _guard_ref, _board[0], _board[1],
+                                                      pct=_pb_pct, gap=_pb_gap)
             if new_price and new_price < price:
                 lot = float(PARAMS.get("lot_size") or 0.0)
                 amount = float(signal.get("amount", 0.0))
@@ -7514,7 +8206,14 @@ def run_round(ContextInfo, moment):
                         signal["amount"] = round(qty * new_price, 2)
                         price = new_price
                         summary.setdefault("priced", []).append(
-                            {"short": short, "price": new_price, "qty": qty})
+                            {"short": short, "price": new_price, "qty": qty,
+                             "pct_base": _pb_trace.get("base"),
+                             "pct_eff": _pb_trace.get("pct"),
+                             "gap_eff": _pb_trace.get("gap"),
+                             "bucket": _pb_trace.get("bucket"),
+                             "regime": _pb_trace.get("regime"),
+                             "source": _pb_trace.get("source"),
+                             "samples": _pb_trace.get("samples")})
             if price and vwap > 0.0:
                 premium_pct = (price - vwap) / vwap * 100.0
                 if premium_pct > float(PARAMS.get("max_signal_vwap_premium_pct", 0.0)):

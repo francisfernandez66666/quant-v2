@@ -1,0 +1,132 @@
+{
+  "description": "VWAP pullback dynamic parity fixture (2026-12-21); Go and Python share this exact file.",
+  "cfg": {
+    "fill_prob": 0.65,
+    "calib_days": 10,
+    "min_samples": 3,
+    "min_bars_per_day": 3,
+    "pct_min": 0.15,
+    "pct_max": 3.0,
+    "ma_window": 2,
+    "slope_lookback": 1,
+    "scale_minutes": 5,
+    "forward_sec": 300,
+    "bucket_edges": [["09:30", "10:30"], ["10:30", "11:30"], ["13:00", "13:56"], ["13:56", "14:52"]],
+    "unit_candidates": [100, 10000],
+    "sanity_lo": 0.5,
+    "sanity_hi": 2.0
+  },
+  "today": "20261221",
+  "empty_cfg_min_samples": 9999,
+  "bars_by_day": {
+    "20261214": [
+      {"hhmm": "09:35", "low": 9.90, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:40", "low": 9.80, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:45", "low": 9.70, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:50", "low": 9.85, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:55", "low": 9.95, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "13:00", "low": 9.90, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "13:05", "low": 9.88, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "13:10", "low": 9.92, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "13:15", "low": 9.97, "close": 10.0, "volume": 1000, "amount": 10000}
+    ],
+    "20261216": [
+      {"hhmm": "09:35", "low": 9.80, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:40", "low": 9.75, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "13:30", "low": 9.80, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "13:35", "low": 9.70, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "13:40", "low": 9.90, "close": 10.0, "volume": 1000, "amount": 10000}
+    ],
+    "20261217": [
+      {"hhmm": "09:35", "low": 9.85, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "09:40", "low": 9.75, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "09:45", "low": 9.90, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "09:50", "low": 9.95, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "09:55", "low": 9.80, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "13:10", "low": 9.70, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "13:15", "low": 9.60, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "13:20", "low": 9.80, "close": 10.0, "volume": 10, "amount": 10000},
+      {"hhmm": "13:25", "low": 9.75, "close": 10.0, "volume": 10, "amount": 10000}
+    ],
+    "20261218": [
+      {"hhmm": "09:35", "low": 9.00, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:40", "low": 9.10, "close": 10.0, "volume": 1000, "amount": 10000}
+    ],
+    "20261221": [
+      {"hhmm": "09:35", "low": 5.00, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:40", "low": 5.00, "close": 10.0, "volume": 1000, "amount": 10000},
+      {"hhmm": "09:45", "low": 5.00, "close": 10.0, "volume": 1000, "amount": 10000}
+    ]
+  },
+  "index_bars": [
+    {"day": "20261208", "close": 100.0},
+    {"day": "2026-12-09", "close": 102.0},
+    {"day": "20261210", "close": 104.0},
+    {"day": "20261211", "close": 106.0},
+    {"day": "2026-12-14", "close": 108.0},
+    {"day": "20261215", "close": 107.0},
+    {"day": "20261216", "close": 105.0},
+    {"day": "20261217", "close": 103.0},
+    {"day": "20261218", "close": 101.0},
+    {"day": "20261218", "close": 101.0},
+    {"day": "20261221", "close": 120.0}
+  ],
+  "expected_regime_labels": {
+    "20261208": "range",
+    "20261209": "range",
+    "20261210": "range",
+    "20261211": "bull",
+    "20261214": "bull",
+    "20261215": "bull",
+    "20261216": "range",
+    "20261217": "bear",
+    "20261218": "bear"
+  },
+  "expected_curve": {
+    "cells": {
+      "0|bull": 1.525,
+      "0|bear": 1.05,
+      "2|bull": 0.65,
+      "2|bear": 2.35
+    },
+    "cell_samples": {
+      "0|bull": 4,
+      "0|bear": 4,
+      "2|bull": 3,
+      "2|bear": 3
+    },
+    "bucket_pooled": {
+      "0": 1.4,
+      "2": 1.09
+    },
+    "bucket_samples": {
+      "0": 9,
+      "2": 8
+    },
+    "all": 1.12,
+    "all_samples": 17,
+    "has_all": true
+  },
+  "queries": [
+    {"hhmm": "09:45", "regime": "bull", "base": 0.6, "gap_base": 1.0, "dynamic_on": true,
+     "expected_pct": 1.525, "expected_source": "cell", "expected_bucket": 0, "expected_samples": 4, "expected_gap": 1.525},
+    {"hhmm": "13:30", "regime": "bear", "base": 0.6, "gap_base": 1.0, "dynamic_on": true,
+     "expected_pct": 2.35, "expected_source": "cell", "expected_bucket": 2, "expected_samples": 3, "expected_gap": 2.35},
+    {"hhmm": "13:30", "regime": "range", "base": 0.6, "gap_base": 1.0, "dynamic_on": true,
+     "expected_pct": 1.09, "expected_source": "bucket", "expected_bucket": 2, "expected_samples": 8, "expected_gap": 1.09},
+    {"hhmm": "11:00", "regime": "bull", "base": 0.6, "gap_base": 1.0, "dynamic_on": true,
+     "expected_pct": 1.12, "expected_source": "all", "expected_bucket": 1, "expected_samples": 17, "expected_gap": 1.12},
+    {"hhmm": "12:00", "regime": "bull", "base": 0.6, "gap_base": 1.0, "dynamic_on": true,
+     "expected_pct": 0.6, "expected_source": "outside_session", "expected_bucket": -1, "expected_samples": 0, "expected_gap": 1.0},
+    {"hhmm": "09:45", "regime": "bull", "base": 0.0, "gap_base": 1.0, "dynamic_on": true,
+     "expected_pct": 0.0, "expected_source": "off", "expected_bucket": -1, "expected_samples": 0, "expected_gap": 1.0},
+    {"hhmm": "09:45", "regime": "bull", "base": 0.6, "gap_base": 0.0, "dynamic_on": true,
+     "expected_pct": 1.525, "expected_source": "cell", "expected_bucket": 0, "expected_samples": 4, "expected_gap": 0.0},
+    {"hhmm": "09:45", "regime": "bull", "base": 0.6, "gap_base": 1.0, "dynamic_on": false,
+     "expected_pct": 1.525, "expected_source": "cell", "expected_bucket": 0, "expected_samples": 4, "expected_gap": 1.0}
+  ],
+  "expected_empty_curve_query": {
+    "hhmm": "09:45", "regime": "bull", "base": 0.6, "gap_base": 1.0,
+    "expected_pct": 0.6, "expected_source": "fallback_base", "expected_bucket": 0, "expected_samples": 0, "expected_gap": 1.0
+  }
+}

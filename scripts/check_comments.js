@@ -80,6 +80,9 @@ const ASCII_ONLY = new Set([
   'qmt_gateway/flow_collector.py',
   // §B06-20261220 规则矩阵测试与载体同属纯 ASCII 纪律（英文注释覆盖，不写中文）。
   'qmt_gateway/tests/test_rule_matrix_default_off.py',
+  // §VWAP-PULLBACK-DYNAMIC（2026-12-21）：新载体动态回踩校准测试与载体同属纯 ASCII 纪律
+  //（英文注释覆盖，不写中文）。
+  'qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。
