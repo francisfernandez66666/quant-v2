@@ -21,11 +21,13 @@ mkdir -p "$OUT" "$WORK/snapshot" || exit 1
 # 与一个"看起来在跑"的 activating 状态。判据取**峰值**：
 #   在线快照 ≈ 两库之和（落 WORK，在 /tmp）
 #   压缩归档 ≈ 库的 0.4 倍（实测 11G 库压出 4.4G）
-# 这里用 1.5 倍库大小 + 1GB 余量：比实测峰值宽，又不至于把正常余量判死。
+# 这里用 1.4 倍库大小 + 512MB 余量：实测峰值 ≈ 在线快照 1.0×DB + 压缩档 0.37×DB
+# ≈ 1.37×DB；2026-12-21 owner 裁决「清理旧备份 + 阔一点阈值」，从 1.5×+1GB 放宽到
+# 1.4×+512MB（仍比实测峰值宽约 1GB，清理旧备份后正常余量不会被误判死）。
 # WORK 与 OUT 可能不同挂载点，取两者余量的较小值（谁先满谁就是瓶颈）。
 DB_KB=$(( ( $(stat -c %s "$SRC/trading.db" 2>/dev/null || echo 0) \
          + $(stat -c %s "$SRC/live.db" 2>/dev/null || echo 0) ) / 1024 ))
-NEED_KB=$(( DB_KB * 15 / 10 + 1048576 ))
+NEED_KB=$(( DB_KB * 14 / 10 + 524288 ))
 WORK_FREE_KB="$(df -kP "$WORK" 2>/dev/null | awk 'NR==2{print $4}')"
 OUT_FREE_KB="$(df -kP "$OUT" 2>/dev/null | awk 'NR==2{print $4}')"
 FREE_KB="${WORK_FREE_KB:-0}"
