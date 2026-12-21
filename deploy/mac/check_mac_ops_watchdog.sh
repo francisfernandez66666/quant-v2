@@ -82,11 +82,13 @@ PULL_MAX_AGE_HOURS="${PULL_MAX_AGE_HOURS:-30}"
 # 拉取腿每天 07:00 与 10:30 两个时点 ⇒ 30h 的界意味着"整整一天两窗皆没跑成"才吵，
 # 机器睡着错过一次不该吵（§MAC-WAKE 实录：唤醒窗口里一秒即败是常态，重试才是修法）。
 
-# 仓库根：漂移探测器要把"仓库源"与"稳定副本"两边都拿到才比得出。稳定副本目录里反推出来的
-# 是本机的镜像根（~/backups/quant/watchdog/../..），拿它当仓库根会得到一片 missing-repo 假红，
-# 所以这里按**安装器写在 plist 之外的同一条路径**给缺省值，并允许 env 覆盖；
-# 前提是这条目录真实存在且里面有那个探测器——不存在就判"读不出"（退 2），绝不判"没有漂移"。
-QUANT_REPO_ROOT="${QUANT_REPO_ROOT:-$HOME_DIR/Desktop/quant-trading-v2}"
+# 仓库根（2026-12-21 #8 L3）：漂移探测器要把"仓库源"与"稳定副本"两边都拿到才比得出。
+# 稳定副本目录里反推出来的是镜像根（~/backups/quant/watchdog/../..），拿它当仓库根会得到
+# 一片 missing-repo 假红；而硬编码 ~/Desktop/quant-trading-v2 在仓库迁出桌面后会让调度
+# 每天静默判 2。现在由安装器把**实际仓库根**注入已安装 plist 的 EnvironmentVariables
+# （QUANT_REPO_ROOT=...），这里**不做任何默认路径兜底**：env 缺失/路径不存在一律
+# repo-root-absent + rc=2（fail-loud，绝不把"读不出"伪装成"没有漂移"）。
+QUANT_REPO_ROOT="${QUANT_REPO_ROOT:-}"
 DRIFT_SCRIPT="${DRIFT_SCRIPT:-$SELF_DIR/check_mac_agent_drift.sh}"
 
 QUIET="${QUIET:-0}"

@@ -1,6 +1,15 @@
 # §EVAL01-20261220 Alertmanager config.
 # Real webhook URL/credential are injected on the server only:
 #   /etc/quant/alert.env (0600) or local relay endpoint; no secret values live in this repo.
+#
+# EVAL01-20261221 owner decision #7: external alert email goes to 575160894@qq.com.
+# This repo default stays a valid relay-only config (no SMTP host/port/credentials/from yet;
+# SMTP prerequisites are NOT stored in the repo). Activate email on the server with:
+#   deploy/gz-ubuntu/prometheus/render_alertmanager_email.sh
+# which reads root-only /etc/quant/alert_smtp.env (0600 root:root; SMTP_SMARTHOST, SMTP_FROM,
+# SMTP_USERNAME, SMTP_PASSWORD), atomically renders /etc/alertmanager/alertmanager.yml with
+# email_configs (to 575160894@qq.com, auth_password_file root-managed 0600, require_tls true,
+# smtp_require_tls true) merged into both existing relay webhook receivers plus inhibit_rules.
 global:
   resolve_timeout: 5m
 

@@ -182,7 +182,10 @@ describe('§0929FILL-NAME 成交流水名称旁证列', () => {
 
   // T5b：静态边界——勘误提交体仍是三键，名称与锚点都不得进入（与 store 侧幂等锚负锁同源）。
   it('T5b 勘误提交体不含 name，锚点仍由服务端读出', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'api', 'index.js'), 'utf8')
+    // 拆分后按域分布在 web/src/api/*.js，静态边界锁聚合扫描全部模块（index.js 只是 re-export 门面）。
+    const apiDir = path.join(HERE, '..', 'api')
+    const src = fs.readdirSync(apiDir).filter((f) => f.endsWith('.js'))
+      .map((f) => fs.readFileSync(path.join(apiDir, f), 'utf8')).join('\n')
     expect(src).toContain('data: { fill_id: fillId, new_side: newSide, reason }')
     expect(/data: \{[^}]*name/.test(src.match(/data: \{ fill_id[\s\S]{0,80}/)[0]), '勘误提交体又长出名称字段').toBe(false)
   })

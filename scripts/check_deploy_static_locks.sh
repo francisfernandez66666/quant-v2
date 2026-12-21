@@ -61,7 +61,7 @@ if m:
         check("L1.根级 = rules(+d1) 段", set(cfg_json) <= {"rules", "d1"}, "got=" + ",".join(cfg_json))
         check("L1.rules.qmt 在位", isinstance(cfg_json.get("rules"), dict) and "qmt" in cfg_json.get("rules", {}))
 
-go = rd("internal/config/config.go")
+go = "\n".join(rd(os.path.join("internal/config", fn)) for fn in sorted(os.listdir(os.path.join(root, "internal/config"))) if fn.endswith(".go") and not fn.endswith("_test.go"))
 rules_tags = set(re.findall(r'`json:"([^",]+)',
                  go[go.index("type Rules struct {"):go.index("\n}", go.index("type Rules struct {"))]))
 qmt_tags = set(re.findall(r'`json:"([^",]+)',

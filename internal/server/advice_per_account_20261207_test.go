@@ -64,9 +64,9 @@ func TestAdviceReadIsPerAccount(t *testing.T) {
 // TestHandleRealAdviceHasNoOperatorFallback 结构锁：读面不许再回落运营账号
 // （回潮后 A 账号的空缓存会拿到 B/admin 的建议，屏上就是别人的票）。
 func TestHandleRealAdviceHasNoOperatorFallback(t *testing.T) {
-	rawBytes, err := os.ReadFile("qmt.go")
+	rawBytes, err := os.ReadFile("qmt_client.go")
 	if err != nil {
-		t.Fatalf("read qmt.go: %v", err)
+		t.Fatalf("read qmt_client.go: %v", err)
 	}
 	raw := string(rawBytes)
 	body := raw[strings.Index(raw, "func (s *Server) handleRealAdvice("):]

@@ -134,3 +134,47 @@ groups:
         annotations:
           summary: "daily read-only risk stress report exceeded threshold"
           description: "Inspect runs/risk_reports/<date>.json and alerts.jsonl; report is read-only and never trades."
+
+      # EVAL01-20261221 prometheus-ops token auto-rotation freshness/expiry.
+      # absent() keeps missing textfile metrics (never rotated / file missing) from staying green.
+      - alert: QuantPromTokenRotateStale
+        expr: time() - quant_prom_token_rotate_last_success_timestamp_seconds > 10 * 86400 or absent(quant_prom_token_rotate_last_success_timestamp_seconds)
+        for: 10m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#prom-token
+        annotations:
+          summary: "prometheus-ops token rotation has not succeeded for 10 days (or metric missing)"
+          description: "Check systemctl status quant-prometheus-token-rotate.timer/.service, journalctl -u quant-prometheus-token-rotate.service, /var/backups/quant/prometheus_token_rotate.state and /etc/quant/prometheus_ops.pass presence/mode; never print token or password values."
+
+      - alert: QuantPromTokenExpiringSoon
+        expr: quant_prom_token_expires_timestamp_seconds - time() < 7 * 86400 or absent(quant_prom_token_expires_timestamp_seconds)
+        for: 10m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#prom-token
+        annotations:
+          summary: "prometheus-ops bearer token expires within 7 days (or metric missing)"
+          description: "Run rotate_prometheus_token.sh manually (root) or inspect rotate state/metric; manual recovery uses POST /api/auth/login with /etc/quant/prometheus_ops.pass, never print secrets or reuse prometheus.token.prev."
+
+      # EVAL01-20261221 offsite Windows backup (default-off until owner provisions key/known_hosts).
+      # Absent metrics when offsite is not configured must not alert; failure/stale only apply once configured/ran.
+      - alert: QuantBackupOffsiteFailed
+        expr: quant_backup_offsite_last_exit_code == 1
+        for: 5m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#backup
+        annotations:
+          summary: "offsite Windows backup upload failed"
+          description: "Check journalctl -u quant-offsite-win-backup.service and /var/backups/quant/quant_backup_offsite.state; old latest/prev stay intact; never print key/known_hosts contents."
+
+      - alert: QuantBackupOffsiteStale
+        expr: quant_backup_offsite_last_success_timestamp_seconds > 0 and time() - quant_backup_offsite_last_success_timestamp_seconds > 48 * 3600
+        for: 10m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#backup
+        annotations:
+          summary: "offsite Windows backup has not succeeded for 48h"
+          description: "Check quant-offsite-win-backup.timer enabled/active and last upload result; offsite stays default-off until owner provisions /etc/quant/win_backup_key and known_hosts_win_backup."

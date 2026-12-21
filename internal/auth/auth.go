@@ -60,6 +60,16 @@ type User struct {
 	// 租户边界=账号管理/配额/用户级配置的隔离域；运营数据归属仍按 AdminID（平台运营者）。
 	// English: §MT tenant membership (empty ⇒ t_default, fully backward compatible).
 	TenantID string `json:"tenant_id,omitempty"`
+	// §EVAL07-20261220 账号级 MFA/TOTP 状态。全部 omitempty：缺省账号的 auth.json 不出现这些键。
+	// MFAEnabled 仅表示该账号已确认绑定 TOTP；种子只以密文保存（AES-256-GCM，见 mfa_crypto.go），
+	// 恢复码只存 SHA-256 哈希；MFALastStep 用于拒绝同一/更早时间步的重放。
+	MFAEnabled          bool     `json:"mfa_enabled,omitempty"`
+	MFASecretEnc        string   `json:"mfa_secret_enc,omitempty"`
+	MFAPendingSecretEnc string   `json:"mfa_pending_secret_enc,omitempty"`
+	MFARecoveryHashes   []string `json:"mfa_recovery_hashes,omitempty"`
+	MFALastStep         int64    `json:"mfa_last_step,omitempty"`
+	// MFAPending 是派生只读位（不落盘），供 /api/auth/me 等接口回报待确认状态。
+	MFAPending bool `json:"-"`
 }
 
 // ── §MT 多租户（Multi-Tenancy, 2026-09-17）──
@@ -703,6 +713,9 @@ func (m *Manager) save() error {
 // ValidateToken never rewrites Exp; a device that stops logging in expires hard at TTL.
 const tokenTTL = 30 * 24 * time.Hour
 
+// SessionTTL 返回会话/令牌有效期（与 issueSession 签发口径一致）。
+func SessionTTL() time.Duration { return tokenTTL }
+
 // newTokenExpiry 返回新的令牌过期时间戳。
 func newTokenExpiry() int64 { return time.Now().Add(tokenTTL).Unix() }
 
@@ -940,11 +953,24 @@ func (m *Manager) CreateTemp(duration time.Duration, inviteCode string) (*User, 
 	return &user, nil
 }
 
-// Login 校验用户名密码并返回对应用户。
+// Login 校验用户名密码并返回对应用户（不含第二因子）。
 // 临时账户无密码哈希，禁止通过密码登录。
-// （Login verifies username+password and returns the matching user. Temp accounts have no password
-// hash, so password login is forbidden for them.）
+// §EVAL07：全局策略或账号已绑定 TOTP 时，Login 返回 ErrMFARequired/ErrMFANotEnrolled
+// 且不签发会话；要求第二因子的登录必须走 LoginWithTOTP。
+// English: Login verifies username+password; when MFA is required it refuses to mint a session
+// and the caller must use LoginWithTOTP.
 func (m *Manager) Login(username, password string) (*User, error) {
+	return m.login(username, password, "")
+}
+
+// LoginWithTOTP 校验用户名+密码+第二因子（TOTP 6 位码或一次性恢复码）。
+// 口令错误/不存在/停用/过期的错误串与 Login 完全一致（bcrypt 在状态与 MFA 判定之前）；
+// 仅在口令、账号状态全部通过后才校验 MFA。MFA 未启用时行为与 Login 相同。
+func (m *Manager) LoginWithTOTP(username, password, code string) (*User, error) {
+	return m.login(username, password, code)
+}
+
+func (m *Manager) login(username, password, code string) (*User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -969,9 +995,18 @@ func (m *Manager) Login(username, password string) (*User, error) {
 			if u.expired() {
 				return nil, fmt.Errorf("account expired")
 			}
-			// §EVAL07：MFA 开关显式打开但 TOTP 尚未实装时 fail-closed（缺省 false 不触发）。
-			if m.db.MFAEnabled {
-				return nil, fmt.Errorf("mfa required (totp not implemented)")
+			// §EVAL07：MFA 必需（全局策略或账号已绑定）时在口令/账号状态之后校验第二因子。
+			if m.db.MFAEnabled || u.MFAEnabled {
+				if !u.MFAEnabled || u.MFASecretEnc == "" {
+					// 全局策略开启但此账号未完成绑定：fail-closed，不签发会话。
+					return nil, ErrMFANotEnrolled
+				}
+				if code == "" {
+					return nil, ErrMFARequired
+				}
+				if err := m.verifyTOTPOrRecoveryLocked(u, code); err != nil {
+					return nil, ErrMFAInvalidCode
+				}
 			}
 			// §多会话：登录签发新会话而非轮换覆盖——手机/电脑可同时在线，
 			// 旧令牌继续有效至其自然过期（此前"登录即踢旧端"导致另一端 401，
@@ -1088,8 +1123,7 @@ func (m *Manager) ValidateToken(token string) *User {
 			if _, ok := m.rawTokens[u.ID]; !ok {
 				m.rawTokens[u.ID] = token
 			}
-			cp := *u
-			cp.Token = ""
+			cp := sanitizeAuthUser(u)
 			return &cp
 		}
 
@@ -1118,8 +1152,7 @@ func (m *Manager) ValidateToken(token string) *User {
 			if _, ok := m.rawTokens[u.ID]; !ok {
 				m.rawTokens[u.ID] = token
 			}
-			cp := *u
-			cp.Token = ""
+			cp := sanitizeAuthUser(u)
 			return &cp
 		}
 	}
@@ -1141,6 +1174,22 @@ func (m *Manager) UserToken(username string) string {
 	return ""
 }
 
+// sanitizeAuthUser 生成给请求上下文/上层使用的用户副本：剥离密码哈希、令牌与 MFA 密文/
+// 恢复码哈希（只保留 mfa_enabled 与派生的 mfa_pending 状态位）。
+// English: strips password hash, tokens, and MFA ciphertext/recovery hashes from the user copy.
+func sanitizeAuthUser(u *User) User {
+	out := *u
+	out.PasswordHash = ""
+	out.Token = ""
+	out.Sessions = nil
+	out.MFAPending = u.MFAPendingSecretEnc != ""
+	out.MFASecretEnc = ""
+	out.MFAPendingSecretEnc = ""
+	out.MFARecoveryHashes = nil
+	out.MFALastStep = 0
+	return out
+}
+
 // PublicUser 返回不包含敏感字段（密码哈希/令牌/会话哈希/过期时间）的用户公开视图。
 // §D1 修复：此前只清 PasswordHash+Token，Sessions 列表（含每设备令牌 SHA-256 哈希与过期时间）
 // 原样序列化到 /api/admin/users → 管理员视图泄露会话凭据；配合 ValidateToken 路径二 matchPlain
@@ -1155,6 +1204,12 @@ func (u *User) PublicUser() User {
 	out.Token = ""
 	out.Sessions = nil
 	out.TokenExp = 0
+	// §EVAL07：公开视图绝不下发 MFA 加密种子/待确认密文/恢复码哈希/重放步长。
+	out.MFAPending = u.MFAPendingSecretEnc != ""
+	out.MFASecretEnc = ""
+	out.MFAPendingSecretEnc = ""
+	out.MFARecoveryHashes = nil
+	out.MFALastStep = 0
 	return out
 }
 

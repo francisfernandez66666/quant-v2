@@ -1,23 +1,18 @@
 #!/bin/bash
 # verify_nightly_guangzhou.sh — §0929OPS-⑪-2（2026-09-29 全量审计批）：广州现网夜间研究的**脚本级验收**。
 #
-# 为什么现在才补这条（缺陷的因果链，照 docs/FIX_PLAN_20260929.md ⑪-2）：
-#   - 仓里唯一的夜间验收脚本 scripts/verify_nightly.sh 打的是**首尔 Ubuntu**（HOST=root@<首尔 IP>，
-#     判据 systemctl is-active quant-research + journalctl + free -m）；
-#   - 而现网 quant-research 是**广州 Windows 上的 NSSM 服务**（deploy/qmt-win/register_engine_services.ps1
-#     的 $SvcNameResearch），首尔只是 08-29 迁移后保留的降级回滚位；
-#   - Meanwhile verify_deploy_guangzhou.sh 只查四个 NSSM 服务"在跑"（服务态），不查夜间作业
-#     到底跑没跑、有没有 OOM、产没产出候选（§0927KA 那次"假日空转 7+ 轮、每轮 1.5h 写 0 行"
-#     就是活在服务态里、死在产出上的实录）⇒ 这三件事现在全靠人盯。
-#   - 本脚本因此**新增**而不是改造 verify_nightly.sh：首尔那套 systemctl/journalctl 腿在回滚位
-#     仍然成立，两条链各自的判据不该互相污染（owner 待裁决项 #11 的落码取向：新建广州专用脚本）。
+# 2026-12-21 迁移（§REMAINING-SPLIT #8 L3）：广州部署形态已从 Windows/NSSM 切换到 Ubuntu 24.04
+#   systemd（quant / quant-research / pydata / caddy），本脚本同步迁 Linux 口径：
+#   默认 GZ_USER=ubuntu / DEPLOY_DIR=/opt/quant / DATA_DIR=/var/lib/quant-trading-v2 / PY_EXE=python3；
+#   所有探针零写入（只读 systemctl/stat/ps、dataload amount-check 纯 SELECT、sqlite URI mode=ro），
+#   远端执行体上传到 /tmp 后删除，不触碰 /opt/quant 与数据目录；退出码语义与七腿判据不变。
 #
-# 判据取向：**按产物侧的数判，不按服务态判**。服务 Running 只说明没崩，说明不了有没有产出。
-# 七条腿（PS 侧 4 条 + Python 只读侧 3 条，全部零写入）：
-#   1) svc      NSSM quant-research / quant 两服务 Running
+# 判据取向：**按产物侧的数判，不按服务态判**。服务 active 只说明没崩，说明不了有没有产出。
+# 七条腿（远端探针 4 条 + Python 只读侧 3 条，全部零写入）：
+#   1) svc      systemd quant-research / quant 两服务 active
 #   2) hb       researchd 文件心跳新鲜（§H8 判法：scheduler_status.json 的 mtime，它无 HTTP 口）
-#   3) mem      researchd 进程 WorkingSet 上限（夜间 OOM 是本脚本原点名的三件事之一）
-#   4) scale    成交额量纲只读抽检（dataload.exe amount-check，⑩ 那条链的现网腿，纯 SELECT）
+#   3) mem      researchd 进程 RSS（Linux 口径工作集）上限（夜间 OOM 是本脚本原点名的三件事之一）
+#   4) scale    成交额量纲只读抽检（dataload amount-check，⑩ 那条链的现网腿，纯 SELECT）
 #   5) queue    research_tasks：活跃任务积压 + 最近终态新鲜度（链停摆的第一现场在队列里）
 #   6) cand     research_candidates：近 N 日新增条数 + 最近一条的 created_at
 #   7) fina     fina_indicator：总行数 + 各报告期 distinct ts_code 分布（§0925EVE-B1 的"整季缺失"
@@ -30,32 +25,32 @@
 #     总数里隐形；缺板当天可见，阈值口径与 cal_coverage 记在同一张账上。
 #
 # 三条现网纪律（照抄本仓已锤过的姿势，不是新发明）：
-#   ① 判据明细/键名一律 ASCII：PowerShell→SSH 回传按 GBK 码页打乱中文，拿中文当判据＝永久性假绿
-#      （verify_deploy_guangzhou.sh 第 19 探针原判例）。人读中文只进 INFO 之外的注释，不进比字符串。
-#   ② 上传的 .py/.ps1 都归一 UTF-8 BOM 同套约定（PS5.1 无 BOM 读中文注释直接 ParserError）。
+#   ① 判据明细/键名一律 ASCII：避免 SSH 回传中文被终端码页打乱后判据失真；
+#      人读中文只进 INFO 之外的注释，不进比字符串。
+#   ② 输出协议 PASS|名 / FAIL|名 / INFO|读数 全 ASCII；任何读法失败按半态判红，绝不猜成功。
 #   ③ 缺省就连现网只读跑；`-Preview` 只打印将要执行的远端命令、一次 SSH 都不发
 #      （门禁可以离线跑这条，§MINUTE-OPS 同姿势）。
 #
 # 用法（本地 macOS）：
 #   GZ_IP=<广州公网 IP，从 docs/RUNBOOK 取值，别写进命令历史> ./scripts/verify_nightly_guangzhou.sh
 #   GZ_IP=... CAND_MAX_AGE_DAYS=14 ./scripts/verify_nightly_guangzhou.sh      # 放宽候选新鲜度
-#   ./scripts/verify_nightly_guangzhou.sh -Preview                            # 离线预览（需 GZ_IP）
+#   GZ_IP=<host> ./scripts/verify_nightly_guangzhou.sh -Preview               # 离线预览（任意占位 host 即可，不连现网）
 # 可选环境变量：GZ_USER / DEPLOY_DIR / DATA_DIR / PY_EXE / RESEARCH_MAX_AGE_MIN /
 #   TASK_MAX_AGE_HOURS / RESEARCH_MEM_LIMIT_MB / CAND_MAX_AGE_DAYS / ACTIVE_QUEUE_MAX / AMOUNT_CHECK_ROWS
 #   PARKED_MAX / REQUEUE_MAX（§QUEUE-REQUEUE 队列熔断两条尺子，见队列腿注释）
 # 退出码：0=七腿全绿；非 0=任一腿判红（含"读数解析失败"这种半态，绝不猜成功）。
 #
-# English: nightly-research acceptance for the Guangzhou (Windows/NSSM) production host, judged by
+# English: nightly-research acceptance for the Guangzhou (Ubuntu/systemd) production host, judged by
 # product-side readings (queue freshness, candidate output, financial-report coverage) rather than
 # service state. Seven read-only legs; -Preview prints the remote commands without connecting.
 set -uo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 GZ_IP="${GZ_IP:?必填：广州公网 IP（与 deploy_guangzhou.sh 同一入口变量，勿写死在本脚本里）}"
-GZ_USER="${GZ_USER:-Administrator}"
-DEPLOY_DIR="${DEPLOY_DIR:-C:/opt/quant}"
-DATA_DIR="${DATA_DIR:-C:/var/lib/quant-trading-v2}"
-PY_EXE="${PY_EXE:-C:/Python312/python.exe}"
+GZ_USER="${GZ_USER:-ubuntu}"
+DEPLOY_DIR="${DEPLOY_DIR:-/opt/quant}"
+DATA_DIR="${DATA_DIR:-/var/lib/quant-trading-v2}"
+PY_EXE="${PY_EXE:-python3}"
 RESEARCH_MAX_AGE_MIN="${RESEARCH_MAX_AGE_MIN:-5}"
 RESEARCH_MEM_LIMIT_MB="${RESEARCH_MEM_LIMIT_MB:-900}"
 TASK_MAX_AGE_HOURS="${TASK_MAX_AGE_HOURS:-48}"
@@ -69,7 +64,7 @@ ACTIVE_QUEUE_MAX="${ACTIVE_QUEUE_MAX:-30}"
 PARKED_MAX="${PARKED_MAX:-0}"
 REQUEUE_MAX="${REQUEUE_MAX:-8}"
 # §QUEUE-BACKLOG（2026-10-15 阈值口径批，owner 10-12 原话「观察一夜再裁」到期落槌）：
-# 积压这把尺子从「活跃条数 > 30 就红」换成**按吞吐判**，两把新闸同源（SH/PS/PY 三处，门禁 §118 钉等值）：
+# 积压这把尺子从「活跃条数 > 30 就红」换成**按吞吐判**，两把新闸同源（bash/remote-probe/PY 三处，门禁 §118 钉等值）：
 #   DRAIN_MIN_DONE＝最近 24h 落终态（done/cancelled/failed_needs_attention）条数下限，
 #     达到它就判「在排水」——积压超上限此时只出 INFO，不再天天抬红；
 #   BACKLOG_RUNAWAY_MAX＝失控线：活跃条数冲破它恒红，**不看吞吐**（每夜排 7 条、每小时新增 10 条
@@ -88,141 +83,193 @@ PREVIEW=0
 SSH="ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes ${GZ_USER}@${GZ_IP}"
 SCP="scp -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
 
-PS_TARGET="${DEPLOY_DIR}/verify_nightly_probes.ps1"
-PY_TARGET="${DEPLOY_DIR}/verify_nightly_readout.py"
+REMOTE_PROBE="/tmp/verify_nightly_probe_$$.py"
+REMOTE_PY="/tmp/verify_nightly_readout_$$.py"
 
-# 远端命令原文（预览模式打印的就是这里，保证"预览"与"实跑"不会各说一套）
-PS_ARGS="-DataDir ${DATA_DIR} -DeployDir ${DEPLOY_DIR} -PythonExe ${PY_EXE} -ReadoutPy ${PY_TARGET} -MaxAgeMin ${RESEARCH_MAX_AGE_MIN} -MemLimitMb ${RESEARCH_MEM_LIMIT_MB} -AmountRows ${AMOUNT_CHECK_ROWS} -ActiveMax ${ACTIVE_QUEUE_MAX} -TaskAgeHours ${TASK_MAX_AGE_HOURS} -CandAgeDays ${CAND_MAX_AGE_DAYS} -ParkedMax ${PARKED_MAX} -RequeueMax ${REQUEUE_MAX} -DrainMinDone ${DRAIN_MIN_DONE} -BacklogRunawayMax ${BACKLOG_RUNAWAY_MAX}"
-RUN_PS="powershell -NoProfile -ExecutionPolicy Bypass -File ${PS_TARGET} ${PS_ARGS}"
-# 队列/候选/财务三条腿由 PS 内部调这条 python 命令（阈值同样经 PS 参数透传，见 PSEOF 里的 pyCmd）
-RUN_PY="${PY_EXE} ${PY_TARGET} --db ${DATA_DIR}/trading.db --active-max ${ACTIVE_QUEUE_MAX} --task-age-hours ${TASK_MAX_AGE_HOURS} --cand-age-days ${CAND_MAX_AGE_DAYS} --parked-max ${PARKED_MAX} --requeue-max ${REQUEUE_MAX} --drain-min-done ${DRAIN_MIN_DONE} --backlog-runaway-max ${BACKLOG_RUNAWAY_MAX}"
+# 远端探针参数（预览打印的就是这一条，保证"预览"与"实跑"不会各说一套）
+PROBE_ARGS="--data-dir ${DATA_DIR} --deploy-dir ${DEPLOY_DIR} --python-exe ${PY_EXE} --readout-py ${REMOTE_PY} --max-age-min ${RESEARCH_MAX_AGE_MIN} --mem-limit-mb ${RESEARCH_MEM_LIMIT_MB} --amount-rows ${AMOUNT_CHECK_ROWS} --active-max ${ACTIVE_QUEUE_MAX} --task-age-hours ${TASK_MAX_AGE_HOURS} --cand-age-days ${CAND_MAX_AGE_DAYS} --parked-max ${PARKED_MAX} --requeue-max ${REQUEUE_MAX} --drain-min-done ${DRAIN_MIN_DONE} --backlog-runaway-max ${BACKLOG_RUNAWAY_MAX}"
+RUN_PROBE="${PY_EXE} ${REMOTE_PROBE} ${PROBE_ARGS}"
 
 if [ "$PREVIEW" -eq 1 ]; then
   echo "== verify_nightly_guangzhou -Preview（不连现网，仅打印将要执行的远端命令）=="
-  echo "  scp -> ${PS_TARGET}"
-  echo "  scp -> ${PY_TARGET}"
-  echo "  ssh ${RUN_PS}   | tr -d '\\r' 后按 PASS|/FAIL|/INFO| 前缀计数"
-  echo "  ssh ${RUN_PY}"
+  echo "  scp -> ${GZ_USER}@${GZ_IP}:${REMOTE_PROBE}"
+  echo "  scp -> ${GZ_USER}@${GZ_IP}:${REMOTE_PY}"
+  echo "  ssh ${RUN_PROBE}"
+  echo "  thresholds: active-max=${ACTIVE_QUEUE_MAX} task-age-hours=${TASK_MAX_AGE_HOURS} cand-age-days=${CAND_MAX_AGE_DAYS} parked-max=${PARKED_MAX} requeue-max=${REQUEUE_MAX} drain-min-done=${DRAIN_MIN_DONE} backlog-runaway-max=${BACKLOG_RUNAWAY_MAX}"
+  echo "  data_dir=${DATA_DIR} deploy_dir=${DEPLOY_DIR} py=${PY_EXE}"
   echo "  判据：七腿（svc/hb/mem/scale/queue/cand/fina），全部零写入"
   exit 0
 fi
 
-TMP_PS="$(mktemp /tmp/vng_probes_XXXXXX).ps1" || { echo "mktemp 失败"; exit 1; }
+TMP_PROBE="$(mktemp /tmp/vng_probe_XXXXXX).py" || { echo "mktemp 失败"; exit 1; }
 TMP_PY="$(mktemp /tmp/vng_readout_XXXXXX).py" || { echo "mktemp 失败"; exit 1; }
+trap 'rm -f "$TMP_PROBE" "$TMP_PY"' EXIT
 
-# ── PS 侧四条腿（服务态 / 文件心跳 / 进程内存 / 量纲抽检）──
-# 输出协议与 verify_deploy_guangzhou.sh 一致：PASS|<名> / FAIL|<名> / INFO|<读数>，明细全 ASCII。
-cat > "$TMP_PS" <<'PSEOF'
-# 队列/候选阈值（ActiveMax / TaskAgeHours / CandAgeDays / ParkedMax / RequeueMax）必须由 bash 侧透传（见 PS_ARGS）。
-# param 默认值只作「单独直跑 PS」的兜底，与 bash/python 同名默认值一致；漏透传不会报错、
-# 只会静默按默认判，因此门禁 §106 用等值锁把这三个名字在两侧同时钉住（防惰性阈值）。
-param(
-    [string]$DataDir = "C:\var\lib\quant-trading-v2",
-    [string]$DeployDir = "C:\opt\quant",
-    [string]$PythonExe = "C:\Python312\python.exe",
-    [string]$ReadoutPy = "C:\opt\quant\verify_nightly_readout.py",
-    [int]$MaxAgeMin = 5,
-    [int]$MemLimitMb = 900,
-    [int]$AmountRows = 800,
-    [int]$ActiveMax = 30,
-    [int]$TaskAgeHours = 48,
-    [int]$CandAgeDays = 7,
-    [int]$ParkedMax = 0,
-    [int]$RequeueMax = 8,
-    # §QUEUE-BACKLOG（2026-10-15）：PS 侧默认值必须与 bash/Python 两处逐字一致（门禁 §118 钉等值）。
-    # 三个阈值都靠命令行透传，任何一处"读默认"都会让环境变量在实跑里失效。
-    [int]$DrainMinDone = 6,
-    [int]$BacklogRunawayMax = 90
-)
-function Probe([string]$name, [bool]$ok, [string]$detail) {
-    $tag = if ($ok) { "PASS" } else { "FAIL" }
-    Write-Output ($tag + "|" + $name + " :: " + $detail)
-}
+# ── 远端只读探针（svc/hb/mem/scale 四条腿 + 调 Python 读数转发 5~7 腿），零写入 ──
+cat > "$TMP_PROBE" <<'PROBEEOF'
+# verify_nightly_probe.py — §0929OPS-⑪-2 夜间研究远端只读探针（Linux/systemd，纯 ASCII）。
+# 输出协议：PASS|<名> :: <明细> / FAIL|<名> :: <明细> / INFO|<读数>。
+import os
+import re
+import subprocess
+import sys
+import time
 
-# 1) svc：夜间研究归属的 NSSM 服务必须 Running（quant-research 本体 + 出信号的 quant 引擎）
-$svcNames = @("quant-research", "quant")
-$svcBad = @()
-$svcRead = @()
-foreach ($n in $svcNames) {
-    $s = Get-Service -Name $n -ErrorAction SilentlyContinue
-    if ($null -eq $s) { $svcBad += ($n + ":absent"); $svcRead += ($n + "=absent"); continue }
-    $svcRead += ($n + "=" + $s.Status)
-    if ($s.Status -ne 'Running') { $svcBad += ($n + ":" + $s.Status) }
-}
-Probe "svc:nightly research + engine services running" ($svcBad.Count -eq 0) ("state[" + ($svcRead -join ",") + "] bad=" + $(if ($svcBad.Count) { ($svcBad -join ";") } else { "none" }))
 
-# 2) hb：researchd 无 HTTP 口，按 §H8 文件心跳判定（scheduler 每 30s 原子落 scheduler_status.json）
-#    这条腿是"服务在跑但调度器没在转"的唯一现形处——服务态绿、心跳 stale 就是那种半死态。
-$hbPath = Join-Path $DataDir "scheduler_status.json"
-try {
-    $hb = Get-Item -LiteralPath $hbPath -ErrorAction Stop
-    $ageMin = [math]::Round(((Get-Date) - $hb.LastWriteTime).TotalMinutes, 1)
-    Probe "hb:researchd scheduler heartbeat fresh" ($ageMin -le $MaxAgeMin) ("age_min=" + $ageMin + " limit=" + $MaxAgeMin)
-} catch {
-    Probe "hb:researchd scheduler heartbeat fresh" $false ("missing@" + $hbPath)
-}
+def parse_args(argv):
+    out = {}
+    i = 0
+    while i < len(argv):
+        k = argv[i]
+        if k.startswith("--") and i + 1 < len(argv):
+            out[k[2:].replace("-", "_")] = argv[i + 1]
+            i += 2
+        else:
+            i += 1
+    return out
 
-# 3) mem：researchd 进程 WorkingSet（夜间 OOM / 内存爬升是本脚本原点名的三件事之一）
-#    无进程不算红？算红——服务态绿而进程查不到，正是 §0927KA 那类"服务在、活体不在"的形态。
-$proc = Get-CimInstance Win32_Process -Filter "name='researchd.exe'" -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($null -eq $proc) {
-    Probe "mem:researchd working set under limit" $false "no-researchd-process"
-} else {
-    $p = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
-    if ($null -eq $p) {
-        Probe "mem:researchd working set under limit" $false "pid-vanished"
-    } else {
-        $ws = [math]::Round($p.WorkingSet64 / 1MB)
-        Write-Output ("INFO|researchd pid=" + $proc.ProcessId + " workingset_mb=" + $ws + " cpu_sec=" + [math]::Round($p.TotalProcessorTime.TotalSeconds))
-        Probe "mem:researchd working set under limit" ($ws -le $MemLimitMb) ("workingset_mb=" + $ws + " limit=" + $MemLimitMb)
-    }
-}
 
-# 4) scale：成交额量纲只读抽检（§0929SCALE-⑩ 的现网腿，纯 SELECT 零写入）
-#    rc=0 绿（ok 或 no-data 都合法——日线表未装由数据新鲜度腿负责，这里重复判红会把
-#    "还没装"冒充成"量纲错了"）；rc=1 千元/双重换算/混源判红；rc=2 读取失败判红。
-#    §W7-D（2026-10-09）：这一腿抽**两张表**（daily + ths_daily）。ths_daily 是同花顺 dump 主源、
-#    amount 直接来自 parquet 的 turnover 列，且它不在写侧换算白名单里（没有任何兜底），
-#    口径只有这条读数在担保；两张表共用一个判定体（store.AmountProbedTables），
-#    所以这里保持"一腿一个 PASS"而不是拆成第 8 腿——半态守卫 `PASS -lt 7` 与
-#    §106 的七腿齐备锁都按七条写，拆腿不改那两处就是把判数撒谎写进夜里。
-$scaleOut = ""; $scaleRc = -1
-$scaleThsOut = ""; $scaleThsRc = -1
-$dl = Join-Path $DeployDir "dataload.exe"
-if (Test-Path -LiteralPath $dl) {
-    try {
-        $raw = & $dl "--db" (Join-Path $DataDir "trading.db") "amount-check" "--rows" "$AmountRows" "--json" 2>&1
-        $scaleRc = $LASTEXITCODE
-        $scaleOut = (($raw | ForEach-Object { [string]$_ }) -join " ")
-    } catch { $scaleRc = 2; $scaleOut = "invoke-failed" }
-    try {
-        $rawThs = & $dl "--db" (Join-Path $DataDir "trading.db") "amount-check" "--table" "ths_daily" "--rows" "$AmountRows" "--json" 2>&1
-        $scaleThsRc = $LASTEXITCODE
-        $scaleThsOut = (($rawThs | ForEach-Object { [string]$_ }) -join " ")
-    } catch { $scaleThsRc = 2; $scaleThsOut = "invoke-failed" }
-} else {
-    # 执行体缺席时两个 rc 都落 2：只落一个，另一条会以 rc=-1（从未执行）的形态进读数
-    $scaleRc = 2; $scaleOut = "dataload.exe-missing"
-    $scaleThsRc = 2; $scaleThsOut = "dataload.exe-missing"
-}
-Write-Output ("INFO|amount_scale daily rc=" + $scaleRc + " out=" + $scaleOut + " || ths_daily rc=" + $scaleThsRc + " out=" + $scaleThsOut)
-$scaleBad = (($scaleRc -ne 0) -or ($scaleThsRc -ne 0))
-Probe "scale:daily+ths_daily amount caliber probe green" (-not $scaleBad) ("daily_rc=" + $scaleRc + " ths_rc=" + $scaleThsRc)
+def probe(name, ok, detail):
+    sys.stdout.write(("PASS" if ok else "FAIL") + "|" + name + " :: " + detail + "\n")
 
-# 5~7) queue/cand/fina 三条走同一份只读 Python 读数脚本（输出已是 PASS|/INFO| 协议，原样转发）
-#      三个阈值必须逐字透传：PS 侧默认值和 python 侧默认值虽然一致，但「靠默认」意味着
-#      环境变量 CAND_MAX_AGE_DAYS / TASK_MAX_AGE_HOURS / ACTIVE_QUEUE_MAX 在实跑里失效
-#      （预览打印的命令行和真正执行的命令行会各说一套，那是本仓锤过的假绿形态）。
-if (Test-Path -LiteralPath $PythonExe) {
-    $pyRaw = & $PythonExe $ReadoutPy "--db" (Join-Path $DataDir "trading.db") "--active-max" "$ActiveMax" "--task-age-hours" "$TaskAgeHours" "--cand-age-days" "$CandAgeDays" "--parked-max" "$ParkedMax" "--requeue-max" "$RequeueMax" "--drain-min-done" "$DrainMinDone" "--backlog-runaway-max" "$BacklogRunawayMax" 2>&1
-    foreach ($l in ($pyRaw | ForEach-Object { [string]$_ })) {
-        if ($l -match '^(PASS|FAIL|INFO)\|') { Write-Output $l }
-        elseif ($l.Trim().Length -gt 0) { Write-Output ("FAIL|py:readout-crashed :: " + $l.Replace("|", "/")) }
-    }
-} else {
-    Probe "py:readout python interpreter present" $false ("missing@" + $PythonExe)
-}
-PSEOF
+
+def main():
+    a = parse_args(sys.argv[1:])
+    data_dir = a.get("data_dir", "/var/lib/quant-trading-v2")
+    deploy_dir = a.get("deploy_dir", "/opt/quant")
+    py_exe = a.get("python_exe", "python3")
+    readout_py = a.get("readout_py", "")
+    max_age_min = float(a.get("max_age_min", "5"))
+    mem_limit_mb = int(a.get("mem_limit_mb", "900"))
+    amount_rows = a.get("amount_rows", "800")
+
+    # 1) svc：夜间研究归属的 systemd 服务必须 active（quant-research 本体 + 出信号的 quant 引擎）
+    svc_names = ["quant-research", "quant"]
+    svc_bad = []
+    svc_read = []
+    for n in svc_names:
+        try:
+            cp = subprocess.run(["systemctl", "is-active", n], capture_output=True, text=True, timeout=10)
+            lines = (cp.stdout or "").strip().splitlines()
+            st = lines[0] if lines else "unknown"
+        except Exception as e:
+            st = "err:" + type(e).__name__
+        svc_read.append(n + "=" + st)
+        if st != "active":
+            svc_bad.append(n + ":" + st)
+    probe("svc:nightly research + engine services running", len(svc_bad) == 0,
+          "state[" + ",".join(svc_read) + "] bad=" + (";".join(svc_bad) if svc_bad else "none"))
+
+    # 2) hb：researchd 无 HTTP 口，按 §H8 文件心跳判定（scheduler 每 30s 原子落 scheduler_status.json）
+    #    这条腿是"服务在跑但调度器没在转"的唯一现形处——服务态绿、心跳 stale 就是那种半死态。
+    hb_path = os.path.join(data_dir, "scheduler_status.json")
+    try:
+        st = os.stat(hb_path)
+        age_min = round((time.time() - st.st_mtime) / 60.0, 1)
+        probe("hb:researchd scheduler heartbeat fresh", age_min <= max_age_min,
+              "age_min=" + str(age_min) + " limit=" + str(a.get("max_age_min", "5")))
+    except FileNotFoundError:
+        probe("hb:researchd scheduler heartbeat fresh", False, "missing@" + hb_path)
+    except Exception as e:
+        probe("hb:researchd scheduler heartbeat fresh", False, "stat-failed=" + type(e).__name__)
+
+    # 3) mem：researchd 进程 RSS（Linux 工作集口径；夜间 OOM / 内存爬升是本脚本原点名的三件事之一）
+    #    无进程不算绿——服务态绿而进程查不到，正是 §0927KA 那类"服务在、活体不在"的形态。
+    proc_pid = ""
+    proc_rss_mb = None
+    proc_cpu = ""
+    try:
+        ps = subprocess.run(["ps", "-eo", "pid=,rss=,time=,comm="], capture_output=True, text=True, timeout=10)
+        for line in (ps.stdout or "").splitlines():
+            parts = line.split(None, 3)
+            if len(parts) == 4 and os.path.basename(parts[3].strip()) == "researchd":
+                proc_pid = parts[0]
+                proc_rss_mb = round(int(parts[1]) / 1024.0)
+                proc_cpu = parts[2]
+                break
+    except Exception:
+        proc_pid = ""
+    if not proc_pid:
+        probe("mem:researchd working set under limit", False, "no-researchd-process")
+    else:
+        sys.stdout.write("INFO|researchd pid=" + proc_pid + " workingset_mb=" + str(proc_rss_mb) +
+                         " cpu_sec_raw=" + proc_cpu + "\n")
+        probe("mem:researchd working set under limit", proc_rss_mb <= mem_limit_mb,
+              "workingset_mb=" + str(proc_rss_mb) + " limit=" + str(mem_limit_mb))
+
+    # 4) scale：成交额量纲只读抽检（§0929SCALE-⑩ 的现网腿，纯 SELECT 零写入）
+    #    rc=0 绿（ok 或 no-data 都合法）；rc=1 千元/双重换算/混源判红；rc=2 读取失败判红。
+    #    §W7-D（2026-10-09）：这一腿抽两张表（daily + ths_daily），两张表共用一个判定体，
+    #    所以保持"一腿一个 PASS"而不是拆成第 8 腿——半态守卫 `PASS -lt 7` 与 §106 的七腿齐备锁
+    #    都按七条写，拆腿不改那两处就是把判数撒谎写进夜里。
+    scale_rc = -1
+    scale_out = ""
+    scale_ths_rc = -1
+    scale_ths_out = ""
+    dl = os.path.join(deploy_dir, "dataload")
+    if os.path.exists(dl):
+        db_path = os.path.join(data_dir, "trading.db")
+        base_cmd = [dl, "--db", db_path, "amount-check", "--rows", str(amount_rows), "--json"]
+        try:
+            cp = subprocess.run(base_cmd, capture_output=True, text=True, timeout=120)
+            scale_rc = cp.returncode
+            scale_out = ((cp.stdout or "") + " " + (cp.stderr or "")).strip().replace("\n", " ")
+        except Exception:
+            scale_rc = 2
+            scale_out = "invoke-failed"
+        try:
+            ths_cmd = [dl, "--db", db_path, "amount-check", "--table", "ths_daily",
+                       "--rows", str(amount_rows), "--json"]
+            cp2 = subprocess.run(ths_cmd, capture_output=True, text=True, timeout=120)
+            scale_ths_rc = cp2.returncode
+            scale_ths_out = ((cp2.stdout or "") + " " + (cp2.stderr or "")).strip().replace("\n", " ")
+        except Exception:
+            scale_ths_rc = 2
+            scale_ths_out = "invoke-failed"
+    else:
+        scale_rc = 2
+        scale_out = "dataload-missing"
+        scale_ths_rc = 2
+        scale_ths_out = "dataload-missing"
+    sys.stdout.write("INFO|amount_scale daily rc=" + str(scale_rc) + " out=" + scale_out +
+                     " || ths_daily rc=" + str(scale_ths_rc) + " out=" + scale_ths_out + "\n")
+    scale_bad = (scale_rc != 0 or scale_ths_rc != 0)
+    probe("scale:daily+ths_daily amount caliber probe green", not scale_bad,
+          "daily_rc=" + str(scale_rc) + " ths_rc=" + str(scale_ths_rc))
+
+    # 5~7) queue/cand/fina 三条走同一份只读 Python 读数脚本（输出已是 PASS|/INFO| 协议，原样转发）
+    #      三个阈值必须逐字透传：探针侧与 python 侧默认值虽一致，但「靠默认」意味着
+    #      环境变量在实跑里失效（预览打印的命令行和真正执行的命令行会各说一套＝本仓锤过的假绿形态）。
+    py_cmd = [py_exe, readout_py,
+              "--db", os.path.join(data_dir, "trading.db"),
+              "--active-max", str(a.get("active_max", "30")),
+              "--task-age-hours", str(a.get("task_age_hours", "48")),
+              "--cand-age-days", str(a.get("cand_age_days", "7")),
+              "--parked-max", str(a.get("parked_max", "0")),
+              "--requeue-max", str(a.get("requeue_max", "8")),
+              "--drain-min-done", str(a.get("drain_min_done", "6")),
+              "--backlog-runaway-max", str(a.get("backlog_runaway_max", "90"))]
+    try:
+        cp = subprocess.run(py_cmd, capture_output=True, text=True, timeout=120)
+        raw = (cp.stdout or "") + "\n" + (cp.stderr or "")
+    except FileNotFoundError:
+        probe("py:readout python interpreter present", False, "missing@" + py_exe)
+        return 0
+    except Exception as e:
+        probe("py:readout python interpreter present", False, "invoke-failed@" + type(e).__name__)
+        return 0
+    for l in raw.splitlines():
+        l = l.rstrip("\r")
+        if re.match(r"^(PASS|FAIL|INFO)\|", l):
+            sys.stdout.write(l + "\n")
+        elif l.strip():
+            sys.stdout.write("FAIL|py:readout-crashed :: " + l.replace("|", "/") + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PROBEEOF
 
 # ── Python 只读侧三条腿（队列 / 候选 / 财务分布），零写入（file:...?mode=ro）──
 cat > "$TMP_PY" <<'PYEOF'
@@ -558,29 +605,17 @@ if __name__ == "__main__":
     sys.exit(main())
 PYEOF
 
-# PS5.1 读无 BOM 的 UTF-8 按 GBK 解析中文注释会撕裂字面量（现网实录）——两份都补恰好一个 BOM。
-bom_once() {
-  python3 - "$1" <<'PY'
-import sys
-p = sys.argv[1]
-d = open(p, 'rb').read()
-while d.startswith(b'\xef\xbb\xbf'):
-    d = d[3:]
-open(p, 'wb').write(b'\xef\xbb\xbf' + d)
-PY
-}
-bom_once "$TMP_PS"
-bom_once "$TMP_PY"
-
 echo "== verify_nightly_guangzhou @ ${GZ_IP}（七腿，全部零写入）=="
 
-# 先传两份执行体，再跑 PS（PS 内部要调那份 .py，顺序反了会把"文件还没上"判成队列停摆）。
-$SCP "$TMP_PS" "${GZ_USER}@${GZ_IP}:${PS_TARGET}" || { echo "FAIL: 探针脚本上传失败"; rm -f "$TMP_PS" "$TMP_PY"; exit 1; }
-$SCP "$TMP_PY" "${GZ_USER}@${GZ_IP}:${PY_TARGET}" || { echo "FAIL: 只读脚本上传失败"; rm -f "$TMP_PS" "$TMP_PY"; exit 1; }
+# 先传两份执行体到 /tmp，再跑探针（探针内部要调那份 .py，顺序反了会把"文件还没上"判成队列停摆）。
+$SCP "$TMP_PROBE" "${GZ_USER}@${GZ_IP}:${REMOTE_PROBE}" || { echo "FAIL: 探针脚本上传失败"; exit 1; }
+$SCP "$TMP_PY" "${GZ_USER}@${GZ_IP}:${REMOTE_PY}" || { echo "FAIL: 只读脚本上传失败"; exit 1; }
 
-out="$($SSH "$RUN_PS" 2>&1 | LC_ALL=C tr -d '\r')"
+out="$($SSH "$RUN_PROBE" 2>&1 | LC_ALL=C tr -d '\r')"
 psrc=$?
-rm -f "$TMP_PS" "$TMP_PY"
+# 清理远端 /tmp 执行体（读取失败不掩盖主判据；清理失败降级为提示）
+$SSH "rm -f ${REMOTE_PROBE} ${REMOTE_PY}" >/dev/null 2>&1 || true
+rm -f "$TMP_PROBE" "$TMP_PY"
 
 # CRLF 尾已由 tr -d 剥掉（`$()` 只剥 \n，行尾最后一个字段留 \r 会让等值比较恒假红——本仓锤实过）。
 PASS=0

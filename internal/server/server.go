@@ -318,227 +318,6 @@ type EngineRegistry interface {
 	OpenPositionStrategyCounts() combat_agent.HeldStrategyKeys
 }
 
-// SetEngineRegistry 设置多账号引擎注册表（懒加载/按配置指纹共享）。
-func (s *Server) SetEngineRegistry(r EngineRegistry) { s.registry = r }
-
-// ctrlFor 返回指定账号的引擎控制面；账号首次访问时懒加载其引擎（登录后立即可用）。
-// 未接入注册表时回退全局 ctrl（旧单引擎模式）。
-// English: returns the engine controller for an account, lazily loading its engine on first access
-// (available right after login). Falls back to the global ctrl in the legacy single-engine mode.
-func (s *Server) ctrlFor(userID string) EngineController {
-	if s.registry != nil {
-		return s.registry.GetController(s.operatorID())
-	}
-	return s.ctrl
-}
-
-// liveCtrlFor §2026-09-07 多账号实盘：返回实盘读取路径归属的引擎控制面——
-// 按调用方账号自身路由（其引擎带独立 QMT 控制器/gateway），运营账号行为与 ctrlFor 一致。
-// 仅用于实盘链路（持仓/资金/网关状态/熔断），看板等运营数据仍走 ctrlFor（系统级共享）。
-// English: engine controller for live-trading read paths — routed to the CALLER's own account so each
-// account sees its own QMT controller/gateway; identical to ctrlFor for the operator account.
-func (s *Server) liveCtrlFor(userID string) EngineController {
-	if s.registry != nil {
-		return s.registry.GetController(userID)
-	}
-	return s.ctrl
-}
-
-// dashFor 返回运营数据归属账号（管理员）的看板快照（运营数据系统级共享）。
-// 未接入注册表时回退全局 agg（旧单引擎模式）。
-// English: returns the operator's dashboard snapshot (operational data is system-scoped).
-// Falls back to the global agg in legacy single-engine mode.
-func (s *Server) dashFor(userID string) *display.DashboardData {
-	var d *display.DashboardData
-	if s.registry != nil {
-		if c := s.registry.GetController(s.operatorID()); c != nil {
-			d = c.DashboardData()
-		}
-	} else if s.agg != nil {
-		// 实时聚合器未初始化（部分初始化 / 测试）时回落缓存快照，不空指针 panic。
-		d = s.agg.Current()
-	}
-	if d == nil {
-		// 实时聚合器空闲（休市/夜间/重启）时，回退到最近一次落盘快照
-		return s.loadCachedDash()
-	}
-	// 有实时数据时刷新落盘缓存，供空闲期回退
-	s.cacheDash(d)
-	return d
-}
-
-// SetCacheDir 设置看板快照落盘目录（缓存最近一次有效看板，解决派生数据不持久化导致休市期前端空白的问题）。
-func (s *Server) SetCacheDir(dir string) { s.cacheDir = dir }
-
-// SetBuildCommit 注入构建期 git 指纹（main.buildCommit），供 /api/status 下发给前端做版本比对（§A7）。
-// English: §A7 — injects the build-time git commit so /api/status can report it to the frontend.
-func (s *Server) SetBuildCommit(c string) { s.buildCommit = c }
-
-// cacheDashPath 返回看板快照落盘路径。
-func (s *Server) cacheDashPath() string {
-	if s.cacheDir == "" {
-		return ""
-	}
-	return filepath.Join(s.cacheDir, "dashboard_latest.json")
-}
-
-// cacheDash 将当前看板快照原子落盘；仅在有实质内容时写入，避免空闲期用空数据覆盖缓存。
-func (s *Server) cacheDash(d *display.DashboardData) {
-	if s.cacheDir == "" || d == nil {
-		return
-	}
-	if len(d.NewsEvents) == 0 && len(d.HotSectors) == 0 && len(d.BearSectors) == 0 &&
-		len(d.BullSignals) == 0 && len(d.FinalSignals) == 0 {
-		return
-	}
-	p := s.cacheDashPath()
-	b, err := json.Marshal(d)
-	if err != nil {
-		return
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, p)
-}
-
-// loadCachedDash 读取落盘的最近看板快照；若不存在则尝试用持久化新闻文件构造仅含新闻的最小快照，保证新闻组件始终有数据。
-func (s *Server) loadCachedDash() *display.DashboardData {
-	if p := s.cacheDashPath(); p != "" {
-		if b, err := os.ReadFile(p); err == nil {
-			var d display.DashboardData
-			if json.Unmarshal(b, &d) == nil &&
-				(len(d.NewsEvents) > 0 || len(d.HotSectors) > 0 || len(d.BearSectors) > 0 ||
-					len(d.BullSignals) > 0 || len(d.FinalSignals) > 0) {
-				return &d
-			}
-		}
-	}
-	if s.cacheDir != "" {
-		np := filepath.Join(s.cacheDir, "news_events.json")
-		if b, err := os.ReadFile(np); err == nil {
-			var wrap struct {
-				TradingDay string                `json:"trading_day"`
-				Events     []newsagent.NewsEvent `json:"events"`
-			}
-			if json.Unmarshal(b, &wrap) == nil && len(wrap.Events) > 0 {
-				return &display.DashboardData{NewsEvents: wrap.Events}
-			}
-		}
-	}
-	return nil
-}
-
-// SetLLMRecreate 设置 LLM 客户端热重建回调。
-func (s *Server) SetLLMRecreate(fn func(apiKeys []string, apiURL, model string, timeoutSec int, streaming bool, batchConcurrency int, classifierModel string)) {
-	s.llmRecreate = fn
-}
-
-// SetLLMUsageFn 注入 LLM 当日用量读取（main 用注册表当前客户端实现；nil=未接入）。
-// English: injects the LLM daily-usage reader (main wires it to the registry's current client).
-func (s *Server) SetLLMUsageFn(fn func() map[string]int64) { s.llmUsageFn = fn }
-
-// SetFetcher 注入 5s 实时行情采集器（报价接口优先读快照，缺失再降级拉取）。
-func (s *Server) SetFetcher(f *data.Fetcher) { s.fetcher = f }
-
-// SetCoordinator 注入行情统一数据源（新浪→同花顺→东财 三级降级链）。
-func (s *Server) SetCoordinator(dc *data.DataCoordinator) { s.dc = dc }
-
-// SetPaper 注入模拟盘引擎（nil 表示未启用）。
-// English: injects the paper-trading engine (nil = disabled).
-func (s *Server) SetPaper(p *paper.Engine) { s.paper = p }
-
-// SetNotifier §C9-UX 注入全局通知器（/api/notify-test 真实探测用；nil 时接口回显 noop）。
-// English: §C9-UX — installs the global notifier so /api/notify-test can probe live channels.
-func (s *Server) SetNotifier(n *notify.Notifier) { s.notifier = n }
-
-// SetEngineController 设置引擎控制器。
-func (s *Server) SetEngineController(c EngineController) { s.ctrl = c }
-
-// SetRuntimeLLM 记录启动时实际生效的 LLM 模型与地址（供 /api/config/llm 返回真实值）。
-func (s *Server) SetRuntimeLLM(url, model string) {
-	s.llmMu.Lock()
-	s.runtimeURL = url
-	s.runtimeLLM = model
-	s.llmMu.Unlock()
-}
-
-// runtimeModel 返回运行时 LLM 模型；未记录时回退配置文件中的 model。
-func (s *Server) runtimeModel() string {
-	s.llmMu.Lock()
-	defer s.llmMu.Unlock()
-	if s.runtimeLLM != "" {
-		return s.runtimeLLM
-	}
-	return s.cfg.GetLLMConfig().Model
-}
-
-// macroEvents 返回当日宏观事件日历（按天缓存，每天首次调用时生成）。
-// §R3-8 P1-J 接线：config.json 的 rules.calendar.events 作为补充事件并入
-// （key=标题，value=日期|impact），此前 supplement 入参恒传 nil 被丢弃。
-func (s *Server) macroEvents(now time.Time) []data.MacroEvent {
-	s.calMu.Lock()
-	defer s.calMu.Unlock()
-	day := now.Format("2006-01-02")
-	if s.macroCacheDay == day && s.macroCache != nil {
-		return s.macroCache
-	}
-	supplement := map[string]string{}
-	if s.cfg != nil {
-		for _, ev := range s.cfg.Get().Calendar.Events {
-			if ev.Date == "" || ev.Title == "" {
-				continue
-			}
-			impact := ev.Impact
-			if impact == "" {
-				impact = "medium"
-			}
-			supplement[ev.Title] = ev.Date + "|" + impact
-		}
-	}
-	s.macroCache = data.GenMacroEvents(now.Year(), supplement)
-	s.macroCacheDay = day
-	return s.macroCache
-}
-
-// ipoCalendar 返回当日 IPO 日历（按天缓存，每天首次调用时远程拉取）。
-func (s *Server) ipoCalendar(now time.Time) ([]data.IPOEvent, error) {
-	s.calMu.Lock()
-	defer s.calMu.Unlock()
-	day := now.Format("2006-01-02")
-	if s.ipoCacheDay == day && s.ipoCache != nil {
-		return s.ipoCache, nil
-	}
-	list, err := s.market.GetEastMoneyIPOCalendar()
-	if err != nil {
-		return nil, err
-	}
-	s.ipoCache = list
-	s.ipoCacheDay = day
-	return list, nil
-}
-
-// longOnFor / shortOnFor 读取指定账号的开关：账号级配置优先，未配置回退全局默认
-// （做多开 / 做空关）。多账号各自独立保存，跨设备同一账号读到的状态一致。
-// English: per-account long/short toggles; account override wins, else the global default
-// (long on / short off). Each account persists its own state; the same account sees the
-// same value on any device.
-func (s *Server) longOnFor(userID string) bool {
-	if s.cfg != nil {
-		return s.cfg.GetLongShortConfigFor(s.operatorID()).LongEnabled
-	}
-	return true
-}
-
-// shortOnFor 返回运营数据归属账号（管理员）的做空开关（运营配置系统级共享）。
-func (s *Server) shortOnFor(userID string) bool {
-	if s.cfg != nil {
-		return s.cfg.GetLongShortConfigFor(s.operatorID()).ShortEnabled
-	}
-	return false
-}
-
 // New 创建 HTTP 服务端实例。
 func New(authMgr *auth.Manager, agg *display.Aggregator, cfg *config.Manager, rpt *report.Report, market *data.MarketAPI, wl *data.WatchlistManager, ths *data.THSClient) *Server {
 	s := &Server{
@@ -627,7 +406,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /setup", s.handleSetupSubmit)
 
 	// 当前登录用户信息（前端据此渲染权限相关的菜单/按钮）
-	s.mux.HandleFunc("GET /api/auth/me", s.authMiddleware(s.handleAuthMe))
+	s.mux.HandleFunc("GET /api/auth/me", s.authMiddleware(s.handleAuthMeMFA))
+	// §EVAL07-20261220：账号级 MFA/TOTP 绑定/确认/停用/状态（全部需登录）
+	s.mux.HandleFunc("GET /api/auth/mfa/status", s.authMiddleware(s.handleMFAStatus))
+	s.mux.HandleFunc("POST /api/auth/mfa/enroll", s.authMiddleware(s.handleMFAEnroll))
+	s.mux.HandleFunc("POST /api/auth/mfa/confirm", s.authMiddleware(s.handleMFAConfirm))
+	s.mux.HandleFunc("POST /api/auth/mfa/disable", s.authMiddleware(s.handleMFADisable))
 
 	// 用户/账号管理（仅 admin）
 	s.mux.HandleFunc("GET /api/admin/users", s.strictPermMiddleware(auth.PermUserAdmin, s.handleListUsers))
@@ -1148,10 +932,11 @@ func (s *Server) handleTemp(w http.ResponseWriter, r *http.Request) {
 	writeError(w, 403, "注册已关闭：临时账号功能已停用，请联系管理员创建正式账号")
 }
 
-// loginReq 登录请求体：用户名 + 密码。
+// loginReq 登录请求体：用户名 + 密码 + 可选第二因子（TOTP 6 位码或恢复码）。
 type loginReq struct {
 	Username string `json:"username"` // 用户名
 	Password string `json:"password"` // 密码
+	Code     string `json:"code"`     // §EVAL07 第二因子（MFA 未启用时可空）
 }
 
 // handleLogin 处理 POST /auth/login（/api/auth/login 同路由）：校验凭据并返回 token/ID/账号名。
@@ -1173,8 +958,30 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.auth.Login(req.Username, req.Password)
+	user, err := s.auth.LoginWithTOTP(req.Username, req.Password, req.Code)
 	if err != nil {
+		// §EVAL07 第二因子分码：仅在口令/账号状态均通过后出现（防枚举底线不变）。
+		if errors.Is(err, auth.ErrMFARequired) {
+			opslog.Audit("login", clientIP(r), req.Username, "fail:mfa_required")
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{
+				"error": "mfa_required", "message": "需要两步验证码", "mfa_required": true,
+			})
+			return
+		}
+		if errors.Is(err, auth.ErrMFANotEnrolled) {
+			opslog.Audit("login", clientIP(r), req.Username, "fail:mfa_not_enrolled")
+			writeJSON(w, http.StatusForbidden, map[string]interface{}{
+				"error": "mfa_not_enrolled", "message": "账号未绑定两步验证器，请联系管理员", "mfa_required": true,
+			})
+			return
+		}
+		if errors.Is(err, auth.ErrMFAInvalidCode) {
+			opslog.Audit("login", clientIP(r), req.Username, "fail:mfa_invalid")
+			writeJSON(w, http.StatusForbidden, map[string]interface{}{
+				"error": "mfa_invalid", "message": "验证码错误或已过期", "mfa_required": true,
+			})
+			return
+		}
 		// §FIX-20261028-F04（2026-10-29）：账号"到期/停用"与"口令错"必须**分码**。
 		// 旧实现把 auth 已经分好的三种失败（Manager.Login 返回 account expired / account disabled /
 		// wrong password，见 auth.go:873-883）整体丢掉，统一写 401 invalid credentials ⇒
@@ -1193,9 +1000,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "invalid credentials")
 		return
 	}
+	// §EVAL07：登录成功同时下发 httpOnly cookie 会话；旧客户端仍拿 JSON token。
+	setSessionCookie(w, r, user.Token, auth.SessionTTL())
+	cookieMode := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Use-Cookie")), "1")
 	opslog.Audit("login", user.ID, req.Username, "ok")
-	writeJSON(w, 200, map[string]interface{}{
-		"token":   user.Token,
+	resp := map[string]interface{}{
 		"id":      user.ID,
 		"account": user.Username,
 		"role":    user.Role,
@@ -1207,17 +1016,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// 截止前留有一个版本周期的升级窗口（web 端自 §WS-F C4a 起已走票据、与此无关）。
 		// 只加字段不改任何既有键，宽松解码的老客户端不受影响。
 		"sse_query_token_expires_at": sseQueryTokenDeadline.Format(time.RFC3339),
-	})
+	}
+	if !cookieMode {
+		resp["token"] = user.Token
+	}
+	writeJSON(w, 200, resp)
 }
 
-// handleLogout 处理 POST /api/auth/logout：吊销当前 Bearer 对应的服务端会话。
+// handleLogout 处理 POST /api/auth/logout：吊销当前 Authorization 头或会话 cookie 对应的服务端会话，
+// 并清除 quant_session cookie（§EVAL07）。
 // §D7 修复：退出必须回收 Sessions 中的哈希条目——只清客户端 localStorage 会让令牌
 // 在服务端一直有效到 TTL，任何拿到旧请求头的路径（浏览器历史/代理日志）都能续命。
 // 幂等：已吊销也返回 200（前端 logout 常因网络重试重复调用）。
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	tok := bearerToken(r)
+	tok, _ := sessionTokenFromRequest(r)
 	uid := requestUserID(r)
 	ok := s.auth.RevokeSession(tok)
+	clearSessionCookie(w, r)
 	opslog.Audit("logout", uid, uid, map[bool]string{true: "ok", false: "noop"}[ok])
 	writeJSON(w, 200, map[string]bool{"revoked": ok})
 }

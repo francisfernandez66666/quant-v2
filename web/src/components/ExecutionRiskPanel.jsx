@@ -30,8 +30,10 @@ function num(v, fallback) {
 // English: safe API accessor — Vitest partial mocks throw on reading an undefined export.
 function getApiFn(name) {
   try {
-    const fn = api[name]
-    return typeof fn === 'function' ? fn : null
+    if (name === 'fetchQMTConfig') return typeof api.fetchQMTConfig === 'function' ? api.fetchQMTConfig : null
+    if (name === 'fetchConceptStatus') return typeof api.fetchConceptStatus === 'function' ? api.fetchConceptStatus : null
+    if (name === 'updateQMTConfig') return typeof api.updateQMTConfig === 'function' ? api.updateQMTConfig : null
+    return null
   } catch {
     return null
   }

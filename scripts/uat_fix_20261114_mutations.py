@@ -27,7 +27,7 @@ MUTATIONS = {
     "184": [
         ("F1-1", "internal/server/paper.go", 'req.Confirm != "RESET_PAPER"', '', "has", 'req.Confirm != "RESET_PAPER"'),
         ("F1-2", "internal/server/admin.go", "if req.DryRun == nil {", "", "has", "if req.DryRun == nil {"),
-        ("F1-3", "internal/server/handlers_fix.go", "AvailableBalance *float64", "AvailableBalance float64", "has", "AvailableBalance *float64"),
+        ("F1-3", "internal/server/handlers_fix_holdings.go", "AvailableBalance *float64", "AvailableBalance float64", "has", "AvailableBalance *float64"),
         ("F1-4", "internal/server/decode_strict.go", "func withIgnoredKeys(", "", "has", "func withIgnoredKeys("),
         ("F1-5", "internal/server/handlers_fix.go", 'CLEAR_ALERTS"', 'CLEAR_NOTHING"', "has", 'CLEAR_ALERTS"'),
         ("F1-6", "internal/server/handlers_fix.go", "\tctrl := s.liveCtrlFor(uid)\n\tif ctrl == nil {", '\tctrl := s.ctrlFor("u-fixed")\n\tif ctrl == nil {', "has", "ctrl := s.liveCtrlFor(uid)"),
@@ -75,11 +75,21 @@ def criterion(kind, arg, text):
     raise ValueError("unknown criterion: %s" % kind)
 
 
+def load_source(rel):
+    # 前端 API 拆分后 index.js 只是门面，判据与 verify_changes 的 gate_src_path 同源：拼接全部模块。
+    if rel == "web/src/api/index.js":
+        parts = []
+        for f in sorted((ROOT / "web/src/api").glob("*.js")):
+            parts.append(f.read_text(encoding="utf-8"))
+        return "\n".join(parts)
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
 def run_section(sid):
     rows = MUTATIONS[sid]
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="mut%s-" % sid))
     for num, rel, old, new, kind, arg, *extra in rows:
-        src = (ROOT / rel).read_text(encoding="utf-8")
+        src = load_source(rel)
         assert criterion(kind, arg, src), "§%s %s 基线判据本应为绿（判据写歪了）" % (sid, num)
         n = src.count(old)
         if extra and extra[0] == "all":

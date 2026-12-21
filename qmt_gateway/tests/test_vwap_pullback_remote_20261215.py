@@ -290,8 +290,12 @@ class DefaultValuesAlignedTest(unittest.TestCase):
     """§340 ③ 取值一致锁：四处出厂值都是 0.6（静态检查，不依赖构建）。"""
 
     def test_four_places_are_06(self):
-        with open(os.path.join(REPO, "internal/config/config.go"), encoding="utf-8") as fh:
-            go = fh.read()
+        cfg_dir = os.path.join(REPO, "internal/config")
+        go = ""
+        for name in sorted(os.listdir(cfg_dir)):
+            if name.startswith("config") and name.endswith(".go"):
+                with open(os.path.join(cfg_dir, name), encoding="utf-8") as fh:
+                    go += fh.read() + "\n"
         self.assertRegex(go, r"EntryPullbackPct:\s+0\.6,")
         with open(os.path.join(REPO, "web/src/components/ExecutionRiskPanel.jsx"), encoding="utf-8") as fh:
             jsx = fh.read()

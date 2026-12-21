@@ -1,0 +1,23 @@
+# EVAL01-20261221 Weekly prometheus-ops token rotation (root, sandboxed).
+# Writes: /etc/quant (atomic token replace), /var/backups/quant (state + optional revoked prev),
+# /var/lib/node_exporter/textfile_collector (metrics). Reads /var/lib/quant-trading-v2/auth.json
+# and /etc/quant/alert_webhook.token. Failure alerts go through quant-alert-relay on 127.0.0.1:9095
+# (POST /quant-alerts), so NO /var/log/quant write path is required.
+[Unit]
+Description=Rotate prometheus-ops bearer token (quant-trading-v2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/bin/bash /opt/quant/deploy/gz-ubuntu/prometheus/rotate_prometheus_token.sh
+TimeoutStartSec=300
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/etc/quant /var/backups/quant /var/lib/node_exporter/textfile_collector
+ReadOnlyPaths=/var/lib/quant-trading-v2

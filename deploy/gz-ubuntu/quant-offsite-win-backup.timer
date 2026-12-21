@@ -1,0 +1,11 @@
+# Offsite push runs after the daily 15:35 backup window; enabled only after owner approval.
+[Unit]
+Description=Quant offsite Windows backup push schedule
+
+[Timer]
+OnCalendar=*-*-* 16:30:00
+Persistent=true
+Unit=quant-offsite-win-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -16,13 +16,17 @@ Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
 Environment=BACKUP_OUT_DIR=/var/backups/quant
 Environment=KEEP_DAYS=1
 Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+# §L1-a（2026-12-21）：restic 增量快照腿（口令只传路径；仓目录须可写且归 quant:quant 可读）
+Environment=RESTIC_REPO=/var/lib/quant-restic-repo
+Environment=RESTIC_PASSWORD_FILE=/etc/quant/restic-repo-pass
+Environment=RESTIC_KEEP_LAST=2
 TimeoutStartSec=3600
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/backups/quant /var/lib/node_exporter/textfile_collector /tmp
+ReadWritePaths=/var/backups/quant /var/lib/node_exporter/textfile_collector /var/lib/quant-restic-repo /tmp
 
 [Install]
 WantedBy=multi-user.target

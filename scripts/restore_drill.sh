@@ -19,7 +19,10 @@
 #   DATA_DIR     生产数据目录（默认 /var/lib/quant-trading-v2）
 #   BACKUP_DIR   备份产物目录（默认 ${DATA_DIR}/backups；验广州产物时把它指到拉回来的快照根）
 #   DRILL_DIR    演练恢复目标目录（默认 /tmp/quant-restore-drill，用后即删）
-#   ARTIFACT     产物布局：auto（默认）| mac | guangzhou —— 自动判定歧义时人工指定
+#   ARTIFACT     产物布局：auto（默认）| mac | guangzhou | ubuntu-archive —— 自动判定歧义时人工指定
+#                ubuntu-archive＝2026-11 新 Ubuntu 备份布局（根 SNAPSHOT_OK/MANIFEST.json +
+#                根 accounts/auth.json/config.json + snapshot/{live.db,trading.db}），
+#                两库从 snapshot/ 取，JSON/配置/accounts 从根取。
 #   SNAP_MAX_AGE_HOURS 广州 SNAPSHOT_OK 新鲜度上限（默认 30，>26h 的 Mac 拉取器守卫留余量）
 #   REQUIRE_SQLITE       缺 sqlite3 时是否判红（默认 1=判红；0 才允许跳过完整性腿）
 #   REQUIRE_NONEMPTY     默认 0：四表只断「可读」（查询报错即红）；置 1 则再断「行数>0」。
@@ -37,10 +40,11 @@
 #      REQUIRE_NONEMPTY 开关，并把口径写回头部，不再留空头承诺。
 #
 # English: §WS-A A1 restore drill — picks the newest backup artifact, restores into an isolated dir,
-# and asserts DB integrity + core book tables + key JSONs + accounts/. Understands BOTH the Mac
-# layout (timestamped dir, JSON at root) and the Guangzhou snapshot layout (state/ subdir +
-# SNAPSHOT_OK marker), because verifying a Guangzhou artifact with Mac-shaped assertions is a false
-# green. Never touches the production dir; non-zero exit on any failure.
+# and asserts DB integrity + core book tables + key JSONs + accounts/. Understands the Mac layout
+# (timestamped dir, JSON at root), the legacy Guangzhou snapshot layout (state/ subdir + root
+# live.db/trading.db + SNAPSHOT_OK), and the new Ubuntu archive layout (root SNAPSHOT_OK/
+# MANIFEST.json/accounts/auth.json/config.json + snapshot/{live.db,trading.db}). Never touches the
+# production dir; non-zero exit on any failure.
 
 set -eu
 
@@ -130,6 +134,13 @@ detect_artifact_layout() {
     if [ "$ARTIFACT" != "auto" ]; then
         echo "$ARTIFACT"; return
     fi
+    # 新 Ubuntu 归档布局必须先判：它同样有根 SNAPSHOT_OK，若被旧 guangzhou 分支先吃走，
+    # 后面会按根级 live.db 查而失败（§L2 2026-12-21）。
+    if [ -f "${LATEST}/MANIFEST.json" ] \
+       && { [ -d "${LATEST}/snapshot" ] || [ -f "${LATEST}/snapshot/live.db" ] \
+            || [ -f "${LATEST}/snapshot/trading.db" ]; }; then
+        echo "ubuntu-archive"; return
+    fi
     if [ -f "${LATEST}/SNAPSHOT_OK" ] || { [ -d "${LATEST}/state" ] && [ ! -f "${LATEST}/auth.json" ]; }; then
         echo "guangzhou"; return
     fi
@@ -139,19 +150,23 @@ detect_artifact_layout() {
     echo ""
 }
 LAYOUT="$(detect_artifact_layout)"
-[ -n "$LAYOUT" ] || fail "无法判定产物布局（既无 SNAPSHOT_OK/state/，也无根级 auth.json）——显式指定 ARTIFACT=mac|guangzhou 后重跑"
-# JSON 落位：Mac 在产物根，广州在 state/ 子目录（backup_snapshot.ps1 的 $stateDir）。
+[ -n "$LAYOUT" ] || fail "无法判定产物布局（既无 SNAPSHOT_OK/state/，也无根级 auth.json）——显式指定 ARTIFACT=mac|guangzhou|ubuntu-archive 后重跑"
+# 落位：Mac 在产物根；旧广州在 state/ 子目录 + 根级库；新 Ubuntu 归档在根级 JSON/accounts
+# 但两库在 snapshot/ 子目录（§L2，2026-12-21）。
 # 必须写 if：`[ ... ] && VAR=...` 在 set -e 下当条件为假时整条列表返回非零，脚本直接退出
 # （§A7-E 同族：Mac 产物分支会在这里静默死掉，比假绿更难查）。
 JSON_DIR="$LATEST"
+DB_DIR="$LATEST"
 if [ "$LAYOUT" = "guangzhou" ]; then
     JSON_DIR="${LATEST}/state"
+elif [ "$LAYOUT" = "ubuntu-archive" ]; then
+    DB_DIR="${LATEST}/snapshot"
 fi
-echo "[restore-drill] 产物布局=${LAYOUT}（JSON 目录=${JSON_DIR}）"
+echo "[restore-drill] 产物布局=${LAYOUT}（JSON 目录=${JSON_DIR}，DB 目录=${DB_DIR}）"
 
-# 0) 广州产物先验"新鲜度"：SNAPSHOT_OK 必须是 ok:true 且 ts 未过期。
+# 0) 快照产物先验"新鲜度"：SNAPSHOT_OK 必须是 ok:true 且 ts 未过期。
 #    少了这一步就会出现"备份文件一直在、内容却是三个月前的"这种假绿（文件存在≠有可用备份）。
-if [ "$LAYOUT" = "guangzhou" ]; then
+if [ "$LAYOUT" = "guangzhou" ] || [ "$LAYOUT" = "ubuntu-archive" ]; then
     [ -f "${LATEST}/SNAPSHOT_OK" ] || fail "广州产物缺 SNAPSHOT_OK 标记（快照根不该没有它——没有就等于没产出）"
     MARK="$(cat "${LATEST}/SNAPSHOT_OK")"
     echo "$MARK" | grep -q '"ok":true' || fail "SNAPSHOT_OK 非 ok:true: $MARK"
@@ -182,10 +197,10 @@ fi
 
 # 1) SQLite 完整性 + 核心表
 for DB in live.db trading.db; do
-    [ -f "${LATEST}/${DB}" ] || fail "${DB} 不存在于备份"
-    stat_put "$DB.bytes" "$(wc -c < "${LATEST}/${DB}" | tr -d ' ')"
+    [ -f "${DB_DIR}/${DB}" ] || fail "${DB} 不存在于备份（找的是 ${DB_DIR}/${DB}）"
+    stat_put "$DB.bytes" "$(wc -c < "${DB_DIR}/${DB}" | tr -d ' ')"
     if [ "$HAS_SQLITE" = "1" ]; then
-        OK=$(sqlite3 "${LATEST}/${DB}" "PRAGMA integrity_check;" | head -1)
+        OK=$(sqlite3 "${DB_DIR}/${DB}" "PRAGMA integrity_check;" | head -1)
         [ "$OK" = "ok" ] || fail "${DB} integrity_check=${OK}"
         stat_put "$DB.integrity" "$OK"
         echo "[restore-drill] ${DB} integrity_check=ok"
@@ -198,7 +213,7 @@ done
 #    表不在了演练还全绿，等于演练只验了文件能打开）。行数按 REQUIRE_NONEMPTY 决定是否再数。
 if [ "$HAS_SQLITE" = "1" ]; then
     for T in real_positions orders fills real_account; do
-        N=$(sqlite3 "${LATEST}/live.db" "SELECT COUNT(*) FROM ${T};" 2>/dev/null || echo "ERR")
+        N=$(sqlite3 "${DB_DIR}/live.db" "SELECT COUNT(*) FROM ${T};" 2>/dev/null || echo "ERR")
         [ "$N" != "ERR" ] || fail "live.db.${T} 查询失败（表不存在或库不可读，布局=${LAYOUT}）"
         echo "[restore-drill] live.db.${T} rows=${N}"
         stat_put "rows.$T" "$N"
@@ -246,7 +261,7 @@ if [ -d "${LATEST}/accounts" ]; then
     #        （不要求"每个账号都有"：那等于要求每个账号都做过纸面交易。）
     #     ④ 每个账号目录逐条打 INFO（含文件数与是否空目录）——空目录不判红，但也不隐身；
     #        哪天主账号的 paper.json 掉了，③当场红、④的读数直接指认掉在哪个账号上。
-    if [ "$LAYOUT" = "guangzhou" ]; then
+    if [ "$LAYOUT" = "guangzhou" ] || [ "$LAYOUT" = "ubuntu-archive" ]; then
         ART_ACCT_FILES=$(find "${LATEST}/accounts" -type f 2>/dev/null | wc -l | tr -d '[:space:]')
         ART_ACCT_FILES="${ART_ACCT_FILES:-0}"
         [ "$ART_ACCT_FILES" -gt 0 ] || fail "产物里 accounts/ 一个文件都没有（生产侧镜像出 0 文件本会抛错，这里却是空＝拷贝链路没跑通）"
@@ -284,14 +299,14 @@ else
     # §P0-B 收紧：广州产物缺 accounts/ 不再"可接受"。backup_snapshot.ps1 现在是
     # "源目录存在则必镜像、镜像出 0 文件即抛错"，产物里没有它 = 拷贝链路没跑通，必须红。
     # Mac 侧保留旧口径（backup.sh 是 `if [ -d accounts ]` 才拷，老备份本来就没这个目录）。
-    if [ "$LAYOUT" = "guangzhou" ]; then
+    if [ "$LAYOUT" = "guangzhou" ] || [ "$LAYOUT" = "ubuntu-archive" ]; then
         fail "广州产物缺 accounts/ 目录（§P0-B 起它是必备备份对象，缺=拷贝链路没跑通）"
     fi
     echo "[restore-drill] 警告: 备份无 accounts/（Mac 旧格式备份，可接受）"
 fi
 
 # 试恢复一个库到演练目录并再查完整性（模拟真实恢复路径）
-cp "${LATEST}/live.db" "${DRILL_DIR}/live.db"
+cp "${DB_DIR}/live.db" "${DRILL_DIR}/live.db"
 if [ "$HAS_SQLITE" = "1" ]; then
     OK=$(sqlite3 "${DRILL_DIR}/live.db" "PRAGMA integrity_check;" | head -1)
     [ "$OK" = "ok" ] || fail "演练恢复后的 live.db integrity_check=${OK}"

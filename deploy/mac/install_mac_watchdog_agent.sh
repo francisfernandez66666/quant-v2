@@ -27,10 +27,10 @@ REPO_MAC_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${REPO_MAC_DIR}/../.." && pwd)"
 WD_HOME="$HOME/backups/quant/watchdog"
 AGENT="$HOME/Library/LaunchAgents/com.quant.watchdog.plist"
-# 被调脚本里那条"仓库根"的缺省值（漂移探测器要拿仓库源与稳定副本两边比字节）。
-# 这里**不把它抄进 plist**，而是在安装期核"安装器自己所在的那份仓库 == 那个缺省路径"：
-# 两处各写一份路径正是本仓反复锤的分叉形态；核不过就拒绝安装并给正确改道（env 覆盖是设计好的口子）。
-WD_DEFAULT_REPO="$HOME/Desktop/quant-trading-v2"
+# 仓库根（2026-12-21 #8 L3）：被调脚本按 QUANT_REPO_ROOT 找仓库源，env 缺失/路径不存在一律
+# fail-loud（repo-root-absent，rc=2），不再提供 ~/Desktop 缺省或其它兜底。
+# 安装器从自身位置推导真实仓库根（../..），并在**装到 LaunchAgents 的 plist 副本**里注入
+# EnvironmentVariables.QUANT_REPO_ROOT（仓库模板保持不动）；推导/写入/读回校验任一失败即拒绝安装。
 APPLY=0; KICK=0
 for a in "$@"; do
   case "$a" in
@@ -47,7 +47,7 @@ say "           ${REPO_MAC_DIR}/ntfy_topic.sh            → ${WD_HOME}/ntfy_top
 say "           ${REPO_MAC_DIR}/check_mac_agent_drift.sh → ${WD_HOME}/check_mac_agent_drift.sh（漂移判决单实现，本壳只调不重写）"
 say "任务 plist : ${REPO_MAC_DIR}/com.quant.watchdog.plist → ${AGENT}（先备份旧份）"
 say "调度       : 每日 11:00（排在 07:00/10:30 拉取、09:20 夜间验收、周日 09:00 演练之后，不与它们抢窗口）"
-say "仓库根     : ${WD_DEFAULT_REPO}（被调脚本的缺省值；核不过就拒绝安装，见上面注释）"
+say "仓库根     : ${REPO_ROOT}（安装器由自身目录 ../.. 推导；注入已安装 plist 的 EnvironmentVariables，仓库模板不改）"
 say "留档       : ~/backups/quant/watchdog_record.jsonl（每次一行 JSON，失败也写；由拉取腿反查新鲜度）"
 say "重载       : launchctl bootout（存在则）→ bootstrap →（-Kick 时）kickstart 立即跑一次"
 [ "$APPLY" = "1" ] || { echo "预览模式：本机一个字节没动。动手请加 -Apply。"; exit 0; }
@@ -56,11 +56,9 @@ say "重载       : launchctl bootout（存在则）→ bootstrap →（-Kick �
 command -v python3 >/dev/null 2>&1 || { echo "X 缺 python3：心跳年龄那条腿按它解析时间戳，缺了只能读出 unparsable（判 2）" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || { echo "X 缺 curl：这条调度的唯一对外出口就是 ntfy 推送" >&2; exit 1; }
 [ -f "${REPO_ROOT}/deploy/mac/check_mac_agent_drift.sh" ] || { echo "X 仓库里找不到 check_mac_agent_drift.sh（探测器与被调脚本是一对）" >&2; exit 1; }
-if [ "$REPO_ROOT" != "$WD_DEFAULT_REPO" ]; then
-  echo "X 本仓库根 $REPO_ROOT 不等于被调脚本里那条缺省仓库根 $WD_DEFAULT_REPO" >&2
-  echo "  ⇒ 11:00 那次会按缺省路径找不到仓库根，漂移那条腿判 2（读不出，不是没有漂移）。" >&2
-  echo "  改道二选一：① 在 ${AGENT} 的 EnvironmentVariables 里加 QUANT_REPO_ROOT=$REPO_ROOT 后重装；" >&2
-  echo "              ② 把检出目录放回缺省路径。本安装器不代你写 plist，避免两处各定一份路径。" >&2
+# 仓库根推导 fail-loud：不写任何默认路径兜底（推导失败＝装上去每天 repo-root-absent）。
+if [ -z "$REPO_ROOT" ] || [ ! -d "$REPO_ROOT" ] || [ ! -f "${REPO_ROOT}/deploy/mac/check_mac_ops_watchdog.sh" ]; then
+  echo "X 无法从安装器位置推导出有效仓库根（REPO_ROOT=${REPO_ROOT:-∅}），拒绝安装" >&2
   exit 1
 fi
 # 告警主题取不到就**拒绝安装**（与备份/演练两个安装器同一条理由）：这条调度的全部价值是
@@ -95,6 +93,34 @@ if ! grep -q "${WD_HOME}/check_mac_ops_watchdog.sh" "${REPO_MAC_DIR}/com.quant.w
 fi
 [ -f "$AGENT" ] && cp "$AGENT" "$AGENT.bak-$(date +%Y%m%d-%H%M%S)"
 cp "${REPO_MAC_DIR}/com.quant.watchdog.plist" "$AGENT"
+# 把实际仓库根注入**已安装** plist 的 EnvironmentVariables（不改仓库模板，不提供显式参数）。
+# python3 写入失败/读回不等值都拒绝重载任务（否则 launchd 每天跑成 repo-root-absent 而无人知晓）。
+if ! python3 - "$AGENT" "$REPO_ROOT" <<'PYINJ'
+import plistlib, sys
+path, root = sys.argv[1], sys.argv[2]
+with open(path, "rb") as f:
+    pl = plistlib.load(f)
+env = pl.setdefault("EnvironmentVariables", {})
+env["QUANT_REPO_ROOT"] = root
+with open(path, "wb") as f:
+    plistlib.dump(pl, f, fmt=plistlib.FMT_XML)
+PYINJ
+then
+  echo "X 写入已安装 plist 的 QUANT_REPO_ROOT 失败（拒绝启动一个每天 repo-root-absent 的任务）" >&2
+  exit 1
+fi
+ACTUAL_REPO_ROOT="$(python3 - "$AGENT" <<'PYCHK'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    pl = plistlib.load(f)
+print((pl.get("EnvironmentVariables") or {}).get("QUANT_REPO_ROOT", ""))
+PYCHK
+)"
+if [ "$ACTUAL_REPO_ROOT" != "$REPO_ROOT" ]; then
+  echo "X 已安装 plist 的 QUANT_REPO_ROOT 读回不等于实际仓库根（实得=${ACTUAL_REPO_ROOT:-∅} 期望=${REPO_ROOT}），拒绝重载" >&2
+  exit 1
+fi
+plutil -lint "$AGENT" >/dev/null || { echo "X 注入后的 plist 语法不过（plutil -lint），拒绝重载" >&2; exit 1; }
 
 launchctl bootout "gui/$(id -u)/com.quant.watchdog" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$AGENT"

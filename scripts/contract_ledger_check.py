@@ -30,6 +30,8 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SERVER_GO = ROOT / "internal/server/server.go"
+API_JS_GLOB = "web/src/api/*.js"
+# API_JS 兼容别名：指向门面文件（实际派生扫描 API_JS_GLOB 全部模块，索引页只做 re-export）
 API_JS = ROOT / "web/src/api/index.js"
 LEDGER = ROOT / "scripts/contract_ledger.tsv"
 
@@ -221,11 +223,16 @@ def enclosing_fn(lines, idx):
     return "?"
 
 
+def api_files():
+    """§B-01 2026-12-21：api/index.js 拆成 api/*.js 模块后，C 全集按全部模块扫描（门面 index.js 无调用点）。"""
+    return sorted(ROOT.glob(API_JS_GLOB))
+
+
 def derive_calls():
     """派生前端调用全集 C：返回 (rows, unresolved)。
 
-    rows = [(方法, 规范化路径, 文件行号, 函数名)]；
-    unresolved = [(行号, 函数名, 首参片段)]——首参展开后**一个路径字面量都读不出来**的调用
+    rows = [(方法, 规范化路径, 相对文件路径, 文件行号, 函数名)]；
+    unresolved = [(相对文件路径, 行号, 函数名, 首参片段)]——首参展开后**一个路径字面量都读不出来**的调用
     （典型形态是 `request(url)` 这种路径整段来自变量的写法）。这类不在射程，但必须现形：
     静默跳过＝「前端拨了而台账没数」，正是本核对器要消灭的形态（判据 Q3 会因此漏计幽灵调用）。
     三元形态 `request(cond ? '/api/x?a=1' : '/api/x')` 是**可读的**：paths_of 会展开成候选集，
@@ -233,29 +240,31 @@ def derive_calls():
     GET /api/news 整条读丢，台账当场撒了一次谎——所以射程判据是「能不能展开出字面路径」，
     不是「长得不长得像字面量」）。
     """
-    src = strip_js_or_go_comments_keep_lines(read(API_JS))
-    lines = src.split("\n")
     rows, unresolved = [], []
-    for m in re.finditer(r"(?<!function )\brequest\(", src):
-        start = m.end()
-        depth, j = 1, start
-        while j < len(src) and depth:
-            if src[j] == "(":
-                depth += 1
-            elif src[j] == ")":
-                depth -= 1
-            j += 1
-        arg = src[start:j - 1]
-        mm = re.search(r"method:\s*['\"]([A-Z]+)['\"]", arg)
-        method = mm.group(1) if mm else "GET"
-        ln = src[:m.start()].count("\n")
-        head = head_of(arg)
-        paths = paths_of(head)
-        if not paths:
-            unresolved.append((ln + 1, enclosing_fn(lines, ln), re.sub(r"\s+", " ", head)[:70]))
-            continue
-        for path in paths:
-            rows.append((method, path, ln + 1, enclosing_fn(lines, ln)))
+    for fp in api_files():
+        rel = fp.relative_to(ROOT).as_posix()
+        src = strip_js_or_go_comments_keep_lines(read(fp))
+        lines = src.split("\n")
+        for m in re.finditer(r"(?<!function )\brequest\(", src):
+            start = m.end()
+            depth, j = 1, start
+            while j < len(src) and depth:
+                if src[j] == "(":
+                    depth += 1
+                elif src[j] == ")":
+                    depth -= 1
+                j += 1
+            arg = src[start:j - 1]
+            mm = re.search(r"method:\s*['\"]([A-Z]+)['\"]", arg)
+            method = mm.group(1) if mm else "GET"
+            ln = src[:m.start()].count("\n")
+            head = head_of(arg)
+            paths = paths_of(head)
+            if not paths:
+                unresolved.append((rel, ln + 1, enclosing_fn(lines, ln), re.sub(r"\s+", " ", head)[:70]))
+                continue
+            for path in paths:
+                rows.append((method, path, rel, ln + 1, enclosing_fn(lines, ln)))
     return rows, unresolved
 
 
@@ -351,7 +360,7 @@ def check():
 
     rset = {(m, norm(p)) for m, p in routes}
     rraw = set(routes)
-    cset = {(m, p) for m, p, _, _ in calls}
+    cset = {(m, p) for m, p, _, _, _ in calls}
     fails = []
 
     def lock(cond, msg):
@@ -366,13 +375,13 @@ def check():
     lock(len(routes) >= ROUTE_FLOOR,
          "派生路由数 %d < 下限 %d（HandleFunc 注册格式与解析模式脱节时最典型的表现是读出很小的数，"
          "那比红更危险：它把「一行都没解析到」报成「全都没调用」）" % (len(routes), ROUTE_FLOOR))
-    lock(len(calls) >= 100, "派生前端调用点 %d < 100（api/index.js 的 request() 形态变了就会静默读空）" % len(calls))
+    lock(len(calls) >= 100, "派生前端调用点 %d < 100（api/*.js 的 request() 形态变了就会静默读空）" % len(calls))
     # 射程账：路径展开不出来的 request() 调用。不锁死的话，Q1/Q3 两根判据对它一律失明——
     # 「台账没这条」和「前端根本没拨」在这里读起来一模一样，而只有后者可以归类。
     lock(not unresolved,
          "有 %d 条 request() 调用展开不出路径（整段来自变量），派生射程看不见它，Q1/Q3 都判不到："
          "%s ⇒ 改写成字面量/三元字面量，或按「前端直连」在台账点名并给真实 fetch 锚串"
-         % (len(unresolved), "; ".join("%s:%d %s()" % (API_JS.name, ln, fn) for ln, fn, _ in unresolved[:6])))
+         % (len(unresolved), "; ".join("%s:%d %s()" % (rel, ln, fn) for rel, ln, fn, _ in unresolved[:6])))
 
     # Q1：台账与 R 逐条双向相等
     lset = {(m, p) for m, p, _, _, _ in ledger}
@@ -467,7 +476,7 @@ def check():
 
 def main():
     if "--list-uncalled" in sys.argv:
-        cset = {(m, p) for m, p, _, _ in derive_calls()[0]}
+        cset = {(m, p) for m, p, _, _, _ in derive_calls()[0]}
         for method, path in sorted(derive_routes()):
             if (method, norm(path)) not in cset:
                 print("%s\t%s" % (method, path))
@@ -479,21 +488,21 @@ def main():
         for method, path in routes:
             raw_by_key.setdefault((method, norm(path)), path)
         best = {}
-        for method, path, ln, fn in derive_calls()[0]:
+        for method, path, rel, ln, fn in derive_calls()[0]:
             key = (method, path)
-            if key not in best or ln < best[key][0]:
-                best[key] = (ln, fn)
+            if key not in best or (rel, ln) < (best[key][0], best[key][1]):
+                best[key] = (rel, ln, fn)
         # 台账里写的必须是**注册原文**（带 {id}），否则 Q1 的双向相等对不上；锚串取路径里第一个
         # 变量段之前的字面量：它一定真实出现在调用行上（'/api/x/' 或整串）。
         emitted = []
-        for (method, path), (ln, fn) in sorted(best.items(), key=lambda x: (x[0][1], x[0][0])):
+        for (method, path), (rel, ln, fn) in sorted(best.items(), key=lambda x: (x[0][1], x[0][0])):
             raw = raw_by_key.get((method, path))
             if raw is None:
                 print("# GHOST %s %s（服务端无此注册，不进台账）" % (method, path), file=sys.stderr)
                 continue
             anchor = path.split("*")[0] or path
-            emitted.append("%s\t%s\t前端调用\tweb/src/api/index.js:%d:%s\t调用点 %s()（本行由核对器派生，勿手改）"
-                           % (method, raw, ln, anchor, fn))
+            emitted.append("%s\t%s\t前端调用\t%s:%d:%s\t调用点 %s()（本行由核对器派生，勿手改）"
+                           % (method, raw, rel, ln, anchor, fn))
         if write_back:
             # --write（F4，2026-11-14）：把派生行**整块写回**台账（缺省仍是 dry-run 打到 stdout）。
             # STALE_CEILING=0 要成立，必须有"一条命令修完 78 行漂移"的入口，否则只是把诊断拆开。

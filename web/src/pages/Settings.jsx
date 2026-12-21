@@ -9,6 +9,7 @@ import D1ConfigPanel from '../components/D1ConfigPanel.jsx' // §P2-H 全局 D1 
 import RegimeConfigPanel from '../components/RegimeConfigPanel.jsx' // §N6-RISK 风控与仓位（信号生成层）
 import MigrationSignoffCard from '../components/MigrationSignoffCard.jsx' // §DYN-SIZE v4 / §ANCHOR-FIRST 发版签字单
 import ExecutionRiskPanel from '../components/ExecutionRiskPanel.jsx' // §C1/C2/C3/C5/C6/B7 执行层风控与执行质量
+import MFAConfigCard from '../components/MFAConfigCard.jsx' // §EVAL07 两步验证（TOTP）管理
 import * as api from '../api/index.js'
 import { canStrict } from '../utils/perm.js'
 import { requestPermission, notify as sendNotify } from '../notify.js'
@@ -696,10 +697,13 @@ export default function Settings() {
         <div style={rowStyle}>
           <span style={labelStyle}>令牌</span>
           <Tag theme="default" variant="light">
-            {token ? token.slice(0, 20) + '...' : '未登录'}
+            {token ? token.slice(0, 20) + '...'
+              : ((() => { try { return api.isCookieSession() ? 'HttpOnly Cookie 会话' : '未登录' } catch (_) { return '未登录' } })())}
           </Tag>
         </div>
       </Card>
+
+      <MFAConfigCard />
 
       <Card title="LLM 配置" style={{ marginBottom: 16 }}>
         <div style={rowStyle}>

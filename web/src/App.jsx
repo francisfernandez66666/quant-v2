@@ -162,6 +162,9 @@ export default function App() {
   const [password, setPassword] = useState('')
   const [logging, setLogging] = useState(false)
   const [loginError, setLoginError] = useState('')
+  // §EVAL07 第二因子登录步骤：后端返回 mfa_required 后才显示验证码输入框
+  const [mfaRequired, setMfaRequired] = useState(false)
+  const [mfaCode, setMfaCode] = useState('')
 
   // §0926E2E-13：fetchStatus 连续失败计数（ref 不进渲染态，避免无谓重渲）；成功一轮即清零。
   const statusFails = useRef(0)
@@ -197,6 +200,35 @@ export default function App() {
   // 初始化时校验本地 token，若有效则恢复登录态并刷新角色
   async function checkAuth() {
     if (api.isLoggedIn()) {
+      // §EVAL07：httpOnly cookie 会话模式本地只有标记没有 token，必须先经 /api/auth/me 验证
+      // 会话仍有效才进入主界面（失效 cookie 由 request() 清标记并广播 auth:expired）。
+      let cookieOnly = false
+      try { cookieOnly = typeof api.isCookieSession === 'function' && api.isCookieSession() } catch (_) {}
+      if (cookieOnly) {
+        try {
+          await api.refreshMe()
+        } catch (_) {
+          if (!api.isLoggedIn()) {
+            setLoggedIn(false)
+            setMeChecked(false)
+            applyRoleGates()
+            return false
+          }
+        }
+        if (api.isLoggedIn()) {
+          setAccount(api.getAccount())
+          api.setStoredServer(serverUrl)
+          setLoggedIn(true)
+          setMeChecked(true)
+          applyRoleGates()
+          if (typeof api.syncPushAccount === 'function') api.syncPushAccount()
+          return true
+        }
+        setLoggedIn(false)
+        setMeChecked(false)
+        applyRoleGates()
+        return false
+      }
       setLoggedIn(true)
       setAccount(api.getAccount())
       api.setStoredServer(serverUrl)
@@ -227,16 +259,21 @@ export default function App() {
     api.setStoredServer(serverUrl)
     try {
       // 调用后端登录：成功后恢复账号与角色，并启动轮询 + 请求通知权限
-      await api.login(username, password)
+      // §EVAL07：第二因子步骤把 mfaCode 一并提交（MFA 未启用时后端忽略空 code）
+      await api.login(username, password, mfaRequired ? mfaCode : undefined)
+      setMfaRequired(false)
+      setMfaCode('')
       setAccount(api.getAccount())
       setLoggedIn(true)
-      // §A5：登录响应本身即服务端权威角色（storeAuth 落盘 role/perms），对账门直接放行
+      // §A5：登录响应本身即服务端权威角色（storeAuth/storeCookieAuth 落盘 role/perms），对账门直接放行
       setMeChecked(true)
       applyRoleGates()
       startPolling()
       MessagePlugin.success('登录成功')
       requestPermission()
     } catch (e) {
+      // §EVAL07：口令正确但账号启用 MFA 时后端返回 mfa_required → 切到第二因子输入
+      if (e && e.mfa_required) setMfaRequired(true)
       setLoginError(e.message || '登录失败')
       MessagePlugin.error(e.message || '登录失败')
     } finally {
@@ -497,6 +534,13 @@ export default function App() {
   }, [loggedIn])
 
   // ── 登录页 ──
+  // §EVAL07 二因子输入块（两种登录布局共用，避免重复打包与行为漂移）。
+  const mfaInputBlock = mfaRequired ? (
+    <div className="form-group">
+      <label>两步验证码</label>
+      <Input name="mfa_code" value={mfaCode} onChange={(v) => setMfaCode(v)} placeholder="6 位动态码或恢复码" onEnter={handleLogin} />
+    </div>
+  ) : null
   if (!loggedIn) {
     return (
       <ConfigProvider>
@@ -521,6 +565,7 @@ export default function App() {
               <Input name="password" type="password" value={password} onChange={(v) => setPassword(v)} placeholder="输入密码"
                 onEnter={handleLogin} />
             </div>
+            {mfaInputBlock}
             {/*
              * 登录按钮：loading 期间防止重复提交；错误内容即时展示 */}
             <Button theme="primary" loading={logging} onClick={handleLogin} block>登录</Button>
@@ -607,6 +652,7 @@ export default function App() {
               <label>密码</label>
               <Input name="password" type="password" value={password} onChange={(v) => setPassword(v)} placeholder="输入密码" onEnter={handleLogin} />
             </div>
+            {mfaInputBlock}
             {/*
              * 登录按钮与错误提示 */}
             <Button theme="primary" loading={logging} onClick={handleLogin} block>登录</Button>

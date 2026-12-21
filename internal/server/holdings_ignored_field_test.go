@@ -118,9 +118,9 @@ func TestHoldingsIgnoredFieldAbsent(t *testing.T) {
 // 一旦发生，T1/T2 可能仍然绿（响应字段还在），但"传了 0"与"没传"重新变得不可区分。
 func TestHoldingsReqShapeNoBalanceField(t *testing.T) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "handlers_fix.go", nil, parser.ParseComments)
+	f, err := parser.ParseFile(fset, "handlers_fix_holdings.go", nil, parser.ParseComments)
 	if err != nil {
-		t.Fatalf("解析 handlers_fix.go 失败: %v", err)
+		t.Fatalf("解析 handlers_fix_holdings.go 失败: %v", err)
 	}
 	var found *ast.StructType
 	ast.Inspect(f, func(n ast.Node) bool {

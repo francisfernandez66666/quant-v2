@@ -87,7 +87,7 @@ export default function TRoundsCard({ defaultTab = 'paper' }) {
       // 而桩函数直接 return 对象（不是 Promise）时 `.catch` 也不存在——
       // 少任何一层都会让整张卡在 render 里崩，而不是退回可读错误态。
       try {
-        const fn = api[name]
+        const fn = name === 'fetchPaperTRounds' ? api.fetchPaperTRounds : name === 'fetchLiveTRounds' ? api.fetchLiveTRounds : null
         if (typeof fn !== 'function') return Promise.resolve(null)
         const p = fn(params)
         return p && typeof p.catch === 'function' ? p.catch(() => null) : Promise.resolve(p ?? null)

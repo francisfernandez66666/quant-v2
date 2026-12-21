@@ -12,14 +12,14 @@ import (
 
 // TestHandleQMTTradesUsesRealTCA 锁住三件事：读实盘当日 TCA / 不读模拟盘标定 / 响应带 tca 键。
 func TestHandleQMTTradesUsesRealTCA(t *testing.T) {
-	rawBytes, err := os.ReadFile("qmt.go")
+	rawBytes, err := os.ReadFile("qmt_orders.go")
 	if err != nil {
-		t.Fatalf("read qmt.go: %v", err)
+		t.Fatalf("read qmt_orders.go: %v", err)
 	}
 	raw := string(rawBytes)
 	idx := strings.Index(raw, "func (s *Server) handleQMTTrades(")
 	if idx < 0 {
-		t.Fatal("handleQMTTrades not found in qmt.go")
+		t.Fatal("handleQMTTrades not found in qmt_orders.go")
 	}
 	body := raw[idx:]
 	body = body[:strings.Index(body, "\nfunc ")]

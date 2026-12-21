@@ -3618,6 +3618,35 @@
    "scripts/code_size_baseline.txt",
    "docs/PLAN_VWAP_PULLBACK_DYNAMIC_20261221.md",
    "docs/CHANGE_REVIEW_VWAP_PULLBACK_DYNAMIC_20261221.md"
+  ],
+  "392": [
+   "internal/auth/**",
+   "internal/server/server_auth_mfa.go",
+   "internal/server/mfa_cookie_test.go",
+   "internal/server/server*.go",
+   "web/src/api/**",
+   "web/src/App.jsx",
+   "web/src/pages/Settings.jsx",
+   "web/src/components/MFAConfigCard.jsx",
+   "web/src/__tests__/mfa_cookie_20261221.test.jsx",
+   "scripts/contract_ledger.tsv",
+   "scripts/contract_ledger_check.py",
+   "docs/CHANGE_REVIEW_20261221_TOTP_COOKIE.md",
+   "docs/SECURITY_ASSESSMENT_20261220.md"
+  ],
+  "393": [
+   "deploy/gz-ubuntu/**",
+   "deploy/win/**",
+   "deploy/mac/**",
+   "scripts/backup_offsite_win.sh",
+   "scripts/restore_drill.sh",
+   "scripts/nightly_readout_fixture.sh",
+   "scripts/verify_nightly_guangzhou.sh",
+   "scripts/verify_observability_gz.sh",
+   "scripts/check_deploy_static_locks.sh",
+   "docs/CHANGE_REVIEW_20261221_OPS_L1.md",
+   "docs/OBSERVABILITY_GZ_20261220.md",
+   "docs/DEPLOY_GZ_UBUNTU_20261107.md"
   ]
  }
 }

@@ -111,6 +111,39 @@ if ! grep -q "${DRILL_HOME}/run_drill_weekly.sh" "${REPO_MAC_DIR}/com.quant.dril
 fi
 [ -f "$AGENT" ] && cp "$AGENT" "$AGENT.bak-$(date +%Y%m%d-%H%M%S)"
 cp "${REPO_MAC_DIR}/com.quant.drill.plist" "$AGENT"
+# 2026-12-21 #8 L3：把实际仓库根注入**已安装** plist 的 EnvironmentVariables（不改仓库模板、
+# 不提供显式参数）；推导/写入/读回任一失败即拒绝重载任务。watchdog 侧按 QUANT_REPO_ROOT
+# 找仓库源（缺 env/路径不存在＝repo-root-absent 退 2，不做任何默认路径兜底）。
+if [ -z "${REPO_ROOT:-}" ] || [ ! -d "$REPO_ROOT" ] || [ ! -f "$REPO_ROOT/deploy/mac/check_mac_ops_watchdog.sh" ]; then
+  echo "X 无法从安装器位置推导出有效仓库根（REPO_ROOT=${REPO_ROOT:-∅}），拒绝注入 QUANT_REPO_ROOT" >&2
+  exit 1
+fi
+if ! python3 - "$AGENT" "$REPO_ROOT" <<'PYINJ'
+import plistlib, sys
+path, root = sys.argv[1], sys.argv[2]
+with open(path, "rb") as f:
+    pl = plistlib.load(f)
+env = pl.setdefault("EnvironmentVariables", {})
+env["QUANT_REPO_ROOT"] = root
+with open(path, "wb") as f:
+    plistlib.dump(pl, f, fmt=plistlib.FMT_XML)
+PYINJ
+then
+  echo "X 写入已安装 plist 的 QUANT_REPO_ROOT 失败（拒绝启动一个拿不到仓库根的任务）" >&2
+  exit 1
+fi
+ACTUAL_REPO_ROOT="$(python3 - "$AGENT" <<'PYCHK'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    pl = plistlib.load(f)
+print((pl.get("EnvironmentVariables") or {}).get("QUANT_REPO_ROOT", ""))
+PYCHK
+)"
+if [ "$ACTUAL_REPO_ROOT" != "$REPO_ROOT" ]; then
+  echo "X 已安装 plist 的 QUANT_REPO_ROOT 读回不等于实际仓库根（实得=${ACTUAL_REPO_ROOT:-∅} 期望=${REPO_ROOT}），拒绝重载" >&2
+  exit 1
+fi
+plutil -lint "$AGENT" >/dev/null || { echo "X 注入后的 plist 语法不过（plutil -lint），拒绝重载" >&2; exit 1; }
 
 launchctl bootout "gui/$(id -u)/com.quant.drill" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$AGENT"

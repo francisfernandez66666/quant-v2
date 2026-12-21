@@ -332,17 +332,30 @@ func userFromContext(r *http.Request) *auth.User {
 // 有效时将用户注入请求上下文（ctxUserKey）后放行，否则 401。
 func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := r.Header.Get("Authorization")
-		if token == "" {
-			writeError(w, 401, "missing authorization token")
-			return
-		}
-		if strings.HasPrefix(token, "Bearer ") {
-			token = strings.TrimPrefix(token, "Bearer ")
+		// §EVAL07：Authorization 头优先；无头时回落 httpOnly 会话 cookie。
+		h := r.Header.Get("Authorization")
+		token := ""
+		fromCookie := false
+		if h == "" {
+			if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+				token = c.Value
+				fromCookie = true
+			}
+			if token == "" {
+				writeError(w, 401, "missing authorization token")
+				return
+			}
+		} else {
+			token = strings.TrimPrefix(h, "Bearer ")
 		}
 		user := s.auth.ValidateToken(token)
 		if user == nil {
 			writeError(w, 401, "invalid or expired token")
+			return
+		}
+		// §EVAL07 CSRF：cookie 鉴权的写方法若携带跨源 Origin 直接 403（无 Origin 的旧客户端/脚本放行）。
+		if fromCookie && isMutatingMethod(r.Method) && !cookieOriginAllowed(r) {
+			writeError(w, 403, "cross-origin request rejected")
 			return
 		}
 		// §MT 租户级频控：同一租户成员业务 API 合计超过配额 → 429（滑动窗口 1 分钟）。

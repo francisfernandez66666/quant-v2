@@ -1,0 +1,33 @@
+# Offsite backup leg: push the verified Guangzhou archive to the admin Windows box.
+# Default-off in the script itself: this unit is only enabled after the owner
+# provisions /etc/quant/win_backup_key and /etc/quant/known_hosts_win_backup.
+[Unit]
+Description=Quant offsite backup push (Windows admin box over WireGuard SSH)
+After=network-online.target quant-backup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/bin/bash /opt/quant/scripts/backup_offsite_win.sh run
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=BACKUP_OUT_DIR=/var/backups/quant
+Environment=OFFSITE_SSH_HOST=57516@10.77.0.2
+Environment=OFFSITE_WIN_ROOT=D:/backups/quant
+Environment=OFFSITE_SSH_KEY=/etc/quant/win_backup_key
+Environment=OFFSITE_KNOWN_HOSTS=/etc/quant/known_hosts_win_backup
+Environment=OFFSITE_PROM_FILE=/var/lib/node_exporter/textfile_collector/quant_backup_offsite.prom
+Environment=OFFSITE_STATE_FILE=/var/backups/quant/quant_backup_offsite.state
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/quant
+ReadWritePaths=/var/backups/quant /var/lib/node_exporter/textfile_collector /tmp
+TimeoutStartSec=1800
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

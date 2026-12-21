@@ -271,7 +271,12 @@ export function catchCoverage(root) {
  */
 export function d1Coverage(root) {
   const base = root || WEB_SRC
-  const api = codeOnly(readSrc(path.join(base, 'api/index.js')))
+  // §B-01：api/index.js 已拆成 core/market/realtime/config/research/admin 六个域模块 + re-export 门面，
+  // 这里必须汇总扫描整个 api/*.js 目录（只看门面会读到 0 个函数＝假红）。
+  const api = listDir(path.join(base, 'api'))
+    .filter((f) => f.endsWith('.js'))
+    .map((f) => codeOnly(readSrc(path.join(base, 'api', f))))
+    .join('\n')
   const panelCode = codeOnly(readSrc(path.join(base, 'components/D1ConfigPanel.jsx')))
   const mountedPages = []
   for (const f of listDir(path.join(base, 'pages'))) {

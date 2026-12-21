@@ -38,7 +38,11 @@ function call(name, ...args) {
   // 而 mock 实现内部抛出的同步 TypeError 也不会变成 rejected promise——
   // 少了后一层，整张卡会在 render 里崩，而不是退回"读不到"的可读错误态。
   try {
-    const fn = api[name]
+    let fn = null
+    if (name === 'fetchSizingV4Plan') fn = api.fetchSizingV4Plan
+    else if (name === 'fetchAnchorBackfillPlan') fn = api.fetchAnchorBackfillPlan
+    else if (name === 'applySizingV4Migration') fn = api.applySizingV4Migration
+    else if (name === 'applyAnchorBackfill') fn = api.applyAnchorBackfill
     if (typeof fn !== 'function') return Promise.resolve(null)
     const p = fn(...args)
     return p && typeof p.catch === 'function' ? p.catch(() => null) : Promise.resolve(p ?? null)

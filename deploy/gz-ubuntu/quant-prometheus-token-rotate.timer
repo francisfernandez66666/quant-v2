@@ -1,0 +1,12 @@
+# EVAL01-20261221 Weekly prometheus-ops token rotation schedule (Sunday 04:30 CST,
+# off-session, away from backup/GC windows). Persistent catches up after downtime.
+[Unit]
+Description=Weekly prometheus-ops token rotation timer
+
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00
+Persistent=true
+Unit=quant-prometheus-token-rotate.service
+
+[Install]
+WantedBy=timers.target

@@ -1073,7 +1073,7 @@ def build_carrier_values(derived, provenance, current_params, sizing_defaults):
     for go_key, targets, transform in MAPPING:
         if go_key == "__t_mode__":
             value = transform(None, derived, current_params, sizing_defaults)
-            source = "internal/config/config.go:TConfig.TBuyFirst/TSellFirst"
+            source = "internal/config/config_types_ext.go:TConfig.TBuyFirst/TSellFirst"
         else:
             if go_key not in derived:
                 raise DeriveError("go_key_absent_in_output:%s" % go_key)

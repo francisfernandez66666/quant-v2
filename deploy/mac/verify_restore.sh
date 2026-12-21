@@ -130,13 +130,42 @@ record_drill() {
 
 fail() { log "失败: $*"; record_drill "fail" "$*"; alert "quant 恢复演练失败" "${1:-}" ; exit 1; }
 
+# 恢复根定位（§L2 2026-12-21）：不能把 dirname(live.db) 当产物根——新 Ubuntu 归档里
+# live.db 在 snapshot/ 下，dirname 只到 snapshot/，会找不到根级 SNAPSHOT_OK/MANIFEST/accounts/
+# auth.json/config.json。判定顺序：live.db 所在目录叫 snapshot ⇒ 取它的父目录；
+# 否则向上找含 SNAPSHOT_OK/MANIFEST.json/accounts 的最近祖先；都找不到退回 dirname(live.db)。
+resolve_restore_root() {
+    local live="$1" d cur parent
+    d="$(dirname "$live")"
+    if [ "$(basename "$d")" = "snapshot" ]; then
+        dirname "$d"
+        return 0
+    fi
+    cur="$d"
+    while [ -n "$cur" ] && [ "$cur" != "/" ]; do
+        if [ -f "$cur/SNAPSHOT_OK" ] || [ -f "$cur/MANIFEST.json" ] || [ -d "$cur/accounts" ]; then
+            printf '%s\n' "$cur"
+            return 0
+        fi
+        parent="$(dirname "$cur")"
+        [ "$parent" = "$cur" ] && break
+        cur="$parent"
+    done
+    printf '%s\n' "$d"
+}
+
 command -v sqlite3 >/dev/null 2>&1 || fail "缺 sqlite3 CLI（完整性/内容断言全靠它，不降级通过）"
 [ -f "$DRILL" ] || fail "缺结构断言脚本 ${DRILL}（本脚本把它当唯一实现来复用，缺了就不该自行另写一套）"
 
 # ── 1) 取得一份"最近的"恢复源 ─────────────────────────────────────────────────
 if [ -n "$RESTORE_DIR" ]; then
     [ -d "$RESTORE_DIR" ] || fail "RESTORE_DIR 不是目录: $RESTORE_DIR"
-    DBROOT="$RESTORE_DIR"
+    DIR_LIVE="$(find "$RESTORE_DIR" -name live.db -type f 2>/dev/null | head -1)"
+    if [ -n "$DIR_LIVE" ]; then
+        DBROOT="$(resolve_restore_root "$DIR_LIVE")"
+    else
+        DBROOT="$RESTORE_DIR"
+    fi
     log "目录模式：直接验 ${DBROOT}（跳过 restic 层）"
 else
     command -v restic >/dev/null 2>&1 || fail "restic 未安装"
@@ -175,7 +204,7 @@ print((datetime.datetime.now() - t).total_seconds() / 86400)
 PY
 )"
     if awk "BEGIN{exit !($AGE_DAYS > $MAX_AGE_DAYS)}"; then
-        fail "最新快照已 ${AGE_DAYS%.*} 天（> ${MAX_AGE_DAYS} 天，ts=${SNAP_TS}）——先修备份链再谈恢复"
+        fail "源链断供（source-chain-stale）：最新快照已 ${AGE_DAYS%.*} 天（> ${MAX_AGE_DAYS} 天，ts=${SNAP_TS}）——先修备份链再谈恢复"
     fi
     log "最新快照 id=$SNAP_ID age=${AGE_DAYS%.*}d（<= ${MAX_AGE_DAYS}d）"
 
@@ -189,12 +218,13 @@ PY
     restic -r "$REPO" restore "$SNAP_ID" --target "$WORK" >/dev/null 2>&1 || fail "restic restore 失败"
     [ -n "$(ls -A "$WORK" 2>/dev/null)" ] || fail "restore 完成但目标目录为空（假成功形态，必须红）"
 
-    # 恢复出来的树带着源机器的绝对路径（Windows 是 C:/var/lib/quant-snapshot，Mac 是 /var/lib/...），
-    # 因此不硬编码层级，按 live.db 定位产物根——找不到 live.db 本身就是 §P0-B 回归。
+    # 恢复出来的树带着源机器的绝对路径（Windows/Linux 是 /var/lib/...，Mac 是 /var/lib/...），
+    # 因此不硬编码层级，按 live.db 定位真正的产物根（含根 SNAPSHOT_OK/MANIFEST/accounts，
+    # 或 snapshot/ 的父目录）——找不到 live.db 本身就是 §P0-B 回归。
     LIVE_FOUND="$(find "$WORK" -name live.db -type f 2>/dev/null | head -1)"
-    [ -n "$LIVE_FOUND" ] || fail "恢复结果里没有 live.db（实盘账本又不在备份对象里了——§P0-B 回归）"
-    DBROOT="$(dirname "$LIVE_FOUND")"
-    log "产物根定位: $DBROOT"
+    [ -n "$LIVE_FOUND" ] || fail "布局不识别（unknown-layout）：恢复结果里没有 live.db（实盘账本又不在备份对象里了——§P0-B 回归）"
+    DBROOT="$(resolve_restore_root "$LIVE_FOUND")"
+    log "产物根定位: ${DBROOT}（live.db=${LIVE_FOUND}）"
 fi
 
 # ── 2) 结构 + 内容断言：交给权威实现 scripts/restore_drill.sh ──────────────────
@@ -204,10 +234,23 @@ log "调用 restore_drill.sh 做结构/内容断言（同一标准，不重写�
 DRILL_OUT="$(BACKUP_DIR="$DBROOT" DRILL_DIR="$WORK/_drill" ARTIFACT="${ARTIFACT:-auto}" SNAP_MAX_AGE_HOURS="$SNAP_MAX_AGE_HOURS" DRILL_RECORD="$DRILL_RECORD" bash "$DRILL" 2>&1)"
 DRILL_RC=$?
 printf '%s\n' "$DRILL_OUT"
-[ "$DRILL_RC" -eq 0 ] || fail "restore_drill.sh 断言未通过（rc=${DRILL_RC}，见上方输出）"
+if [ "$DRILL_RC" -ne 0 ]; then
+    case "$DRILL_OUT" in
+        *"无法判定产物布局"*)
+            fail "布局不识别（unknown-layout）：restore_drill.sh 无法判定产物布局（rc=${DRILL_RC}，见上方输出）" ;;
+        *"快照过期"*)
+            fail "快照陈旧（old-snapshot）：产物内部 SNAPSHOT_OK 超过新鲜度阈值（rc=${DRILL_RC}，见上方输出）" ;;
+        *)
+            fail "restore_drill.sh 断言未通过（rc=${DRILL_RC}，见上方输出）" ;;
+    esac
+fi
 
 # ── 3) 本脚本独有的深一项：真的能读写 + 外键自洽 + 配置层级正确 ────────────────
 LIVE="$DBROOT/live.db"
+if [ ! -f "$LIVE" ] && [ -f "$DBROOT/snapshot/live.db" ]; then
+    LIVE="$DBROOT/snapshot/live.db"
+fi
+[ -f "$LIVE" ] || fail "布局不识别（unknown-layout）：产物根 ${DBROOT} 下既无 live.db 也无 snapshot/live.db"
 
 # 3a) 外键检查：撕裂/半恢复的库常见形态是 integrity_check 仍 ok、但子表指向不存在的父行。
 FK="$(sqlite3 "$LIVE" "PRAGMA foreign_key_check;" 2>/dev/null)"

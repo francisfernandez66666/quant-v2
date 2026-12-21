@@ -102,15 +102,15 @@ func TestReportContractGolden(t *testing.T) {
 	assertSameStringSet(t, "store.CarrierShadowDecision(反射) vs golden.shadow_row_fields",
 		shadowFields, doc.ShadowRowFields)
 
-	// ③ account 事件消费面：golden 声明的每个资产键都必须真实出现在 qmt.go 源码里
+	// ③ account 事件消费面：golden 声明的每个资产键都必须真实出现在 qmt_report.go 源码里
 	// （map[string]float64 无类型可反射，源码串是最低成本的锚；键被改名/删读取点即红）。
-	src, err := os.ReadFile("qmt.go")
+	src, err := os.ReadFile("qmt_report.go")
 	if err != nil {
-		t.Fatalf("读取 qmt.go 源码失败: %v", err)
+		t.Fatalf("读取 qmt_report.go 源码失败: %v", err)
 	}
 	for _, k := range doc.AccountAssetKeys {
 		if !strings.Contains(string(src), fmt.Sprintf(`ev.Asset[%q]`, k)) {
-			t.Errorf("account 资产键 %q 未在 qmt.go 以 ev.Asset[%q] 消费——golden 与实现漂移", k, k)
+			t.Errorf("account 资产键 %q 未在 qmt_report.go 以 ev.Asset[%q] 消费——golden 与实现漂移", k, k)
 		}
 	}
 
@@ -120,7 +120,7 @@ func TestReportContractGolden(t *testing.T) {
 	// 为什么这条要钉：golden 是**契约文档**，文档写了而实现没接＝上行腿一路 400/静默丢弃，
 	// 而"信封里有这个 tag"这种断言看不出来（tag 在、case 不在，正是 §BUG 那族"看着都在"）。
 	for _, want := range []struct{ file, anchor string }{
-		{"qmt.go", "case \"carrier_shadow\":"},
+		{"qmt_report.go", "case \"carrier_shadow\":"},
 		{"carrier_shadow_ingest.go", "ev.Shadow"},
 		{"carrier_shadow_ingest.go", "UpsertCarrierShadowRows"},
 		{"leg_status.go", "carrier_shadow"},
@@ -140,8 +140,8 @@ func TestReportContractGolden(t *testing.T) {
 	// 实现一侧必须真的接它（case + 盒子 key 准入 + 原子落盘文件），否则上行腿
 	// 会被 default 400 拒收或静默丢弃。
 	for _, want := range []struct{ file, anchor string }{
-		{"qmt.go", `case "sell_obs_snapshot":`},
-		{"qmt.go", "saveSellObsSnapshot(s.cacheDir, uid, ev"},
+		{"qmt_report.go", `case "sell_obs_snapshot":`},
+		{"qmt_report.go", "saveSellObsSnapshot(s.cacheDir, uid, ev"},
 		{"sell_obs_snapshot.go", "ev.Snapshot"},
 		{"sell_obs_snapshot.go", "ev.Day"},
 		{"sell_obs_snapshot.go", "sell_obs_snapshot.json"},
@@ -300,7 +300,7 @@ func assertSameStringSet(t *testing.T, what string, a, b []string) {
 
 // docSourceLine / docSourceUpdated / docSourceNotes 在重生成模式下原样保留 golden 元信息。
 func docSourceLine() string {
-	return "internal/server/qmt.go qmtReportEvent + internal/store/real_positions.go RealPosition"
+	return "internal/server/qmt_report.go qmtReportEvent + internal/store/real_positions.go RealPosition"
 }
 func docSourceUpdated() string { return "2026-09-22" }
 func docSourceNotes(raw []byte) string {
