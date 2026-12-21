@@ -2581,6 +2581,19 @@ def _batch_ticks(ContextInfo, symbols, positions):
         _log("batch_ticks got=%d asked=%d" % (len(snap), len(bare)))
 
 
+def _quote_noop(_data=None):
+    """No-op quote push callback: QMT 2.1.39.1 calls the subscribe callback on
+    every push even when None (TypeError flood); the carrier reads snapshots."""
+    return None
+
+
+def _whole_subscribe(whole, arg):
+    try:
+        return whole(arg, _quote_noop)
+    except TypeError:
+        return whole(arg)
+
+
 def _subscribe_fns(ContextInfo):
     """P0-A (2026-11-17): resolve the subscribe callables BY LITERAL NAME.
 
@@ -2625,15 +2638,17 @@ def _subscribe_market(ContextInfo):
         return "absent"
     if callable(whole):
         # W1: pass both markets at once (the common 2.x shape).
+        # 2026-12-21: callback=_quote_noop -- a None callback is invoked by QMT
+        # on every push (TypeError flood); see _quote_noop.
         try:
-            sub_id = whole(["SH", "SZ"])
+            sub_id = _whole_subscribe(whole, ["SH", "SZ"])
             tried.append("W1=%s" % _short_id(sub_id))
         except Exception as exc:  # noqa: BLE001
             tried.append("W1=err:%s" % repr(exc)[:60])
             # W2: one market per call (fallback build).
             for market in ("SH", "SZ"):
                 try:
-                    sub_id = whole(market)
+                    sub_id = _whole_subscribe(whole, market)
                     tried.append("%s=%s" % (market, _short_id(sub_id)))
                 except Exception as exc2:  # noqa: BLE001
                     tried.append("%s=err:%s" % (market, repr(exc2)[:40]))
@@ -2654,13 +2669,9 @@ def _any_ok(tried):
 
 
 def _subscribe_held(ContextInfo, positions):
-    """P0-A per-symbol fallback: subscribe only the HELD symbols, once per day.
-
-    init cannot afford 1000 per-symbol subscribe calls (it would block the first
-    bar). Whole-market covers the pool; this closes the gap for builds where
-    whole-market is unavailable but per-symbol works, by subscribing the handful
-    of positions we must price for the sell legs. Idempotent per day via _STATE.
-    """
+    """P0-A per-symbol fallback: subscribe only the HELD symbols, once per day
+    (whole-market covers the pool; this closes the gap when it is rejected).
+    Idempotent per day via _STATE."""
     _whole, per, api = _subscribe_fns(ContextInfo)
     if not callable(per):
         return
@@ -2677,18 +2688,17 @@ def _subscribe_held(ContextInfo, positions):
             continue
         if symbol in done:
             continue
-        # 2026-11-18: subscribe with the SUFFIXED code and the TICK period --
-        # the probe measured ('000417','tick') -> id 0 (silent no-op) and
-        # ('000417.SZ','tick') -> 186. Bare+1m was the shape that kept every
-        # exit leg blind; the ladder keeps the old shape as a fallback for a
-        # build that rejects "tick".
+        # 2026-11-18: suffixed code + tick ladder (bare code was a silent no-op).
         code = _qmt_code(symbol)
         sub_id = None
         for shape in ((code, "tick", "follow"), (code, "tick"), (code, "1m", "follow")):
             try:
-                sub_id = per(*shape)
+                sub_id = per(*shape, result_type="list", callback=_quote_noop)
             except Exception:  # noqa: BLE001
-                continue
+                try:
+                    sub_id = per(*shape)
+                except Exception:  # noqa: BLE001
+                    continue
             break
         if sub_id is None:
             continue
@@ -2699,24 +2709,8 @@ def _subscribe_held(ContextInfo, positions):
 
 
 def _subscribe_1m_held(ContextInfo, positions):
-    """A-ROUTE 2026-11-18 production wiring: subscribe the MINUTE period for
-    held names so the client bar engine aggregates 1m bars the minute legs read.
-
-    Why a SEPARATE function and not a shape in _subscribe_held: that loop tries
-    ("tick") first and BREAKS on success -- tick always wins here, so its "1m"
-    fallback was unreachable and the 1m store stayed empty. The 11-18 probe
-    (_probe_subscribe_1m) proved the suffixed "1m" subscribe DOES make the client
-    aggregate bars (mde_1m=5 > 0 after sub1m=243). This promotes that proven
-    shape to production, alongside tick (both periods are valid at once on this
-    build -- the probe subscribed tick and 1m on the same code without conflict).
-
-    Only HELD names are subscribed: the two minute-leg consumers (afternoon
-    reseal protection, the T leg) both operate on positions, never on the pool.
-    Idempotent per Beijing day via a dedicated ledger keyed by BARE symbol (the
-    join keys stay bare -- see rule 204). Read-only: a subscribe call places no order
-    and touches no budget; failure is swallowed so a broken subscribe API does
-    not take down the round (the minute legs stay fail-closed on missing bars).
-    """
+    """A-ROUTE 2026-11-18: subscribe 1m for held names (client bar engine reads
+    it); only held names, idempotent per day, read-only, failures swallowed."""
     _whole, per, _api = _subscribe_fns(ContextInfo)
     if not callable(per) or not positions:
         return
@@ -2735,9 +2729,12 @@ def _subscribe_1m_held(ContextInfo, positions):
         sub_id = None
         for shape in ((code, "1m", "follow"), (code, "1m")):
             try:
-                sub_id = per(*shape)
-            except Exception:  # noqa: BLE001 - signature ladder
-                continue
+                sub_id = per(*shape, result_type="list", callback=_quote_noop)
+            except Exception:  # noqa: BLE001
+                try:
+                    sub_id = per(*shape)
+                except Exception:  # noqa: BLE001
+                    continue
             break
         if sub_id is None:
             continue
