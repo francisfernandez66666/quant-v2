@@ -146,6 +146,7 @@ _STATE = {
     "sell_obs_restore_day": "",
     "sell_obs_snap_body": "",
     "sell_obs_snap_at": 0.0,
+    "sell_obs_snap_emitted": False,
     # BUY-RETRY-GATE 2026-11-23: {(day, symbol): {"n": attempts, "price": last
     # limit}}. A cancelled-unfilled buy may be re-sent, but only at a lower price
     # and only `buy_retry_max_per_day` times (see _buy_retry_gate). Deliberately
@@ -1192,6 +1193,39 @@ def _sell_obs_snapshot_parse(text):
     return {"day": day, "at": at, "entries": entries}, "ok"
 
 
+def _sell_obs_merge_entry(snap_entry, cur_entry):
+    """Merge a restored snapshot entry with the live entry; keep the earlier clock."""
+    out = dict(snap_entry)
+    for key in ("since", "first_hit_at"):
+        snap_v = snap_entry.get(key)
+        cur_v = cur_entry.get(key)
+        if cur_v is None:
+            continue
+        try:
+            if snap_v is None or float(cur_v) < float(snap_v):
+                out[key] = cur_v
+        except (TypeError, ValueError):
+            continue
+    snap_low = snap_entry.get("low")
+    cur_low = cur_entry.get("low")
+    if cur_low is not None:
+        try:
+            if snap_low is None or float(cur_low) < float(snap_low):
+                out["low"] = cur_low
+        except (TypeError, ValueError):
+            pass
+    try:
+        out["rounds"] = max(int(snap_entry.get("rounds") or 0),
+                            int(cur_entry.get("rounds") or 0))
+    except (TypeError, ValueError):
+        pass
+    if cur_entry.get("line") is not None:
+        out["line"] = cur_entry.get("line")
+    if cur_entry.get("why") in ("pending", "rebound"):
+        out["why"] = cur_entry.get("why")
+    return out
+
+
 def _sell_obs_restore(day, now_ts, positions):
     """Restore a fresh same-day snapshot once per process/day, fail-closed."""
     if _STATE.get("sell_obs_restore_day") == day:
@@ -1226,12 +1260,6 @@ def _sell_obs_restore(day, now_ts, positions):
     if delta < 0.0 or delta > max_age:
         _log("sell_obs_restore ok=0 reason=stale")
         return
-    current = _STATE.get("sell_obs")
-    if isinstance(current, dict):
-        for key in current:
-            if isinstance(key, tuple) and len(key) == 3 and key[0] == day and current.get(key):
-                _log("sell_obs_restore ok=0 reason=already")
-                return
     restored = {}
     for (symbol, kind), entry in doc["entries"].items():
         row = positions.get(symbol) or {}
@@ -1242,6 +1270,17 @@ def _sell_obs_restore(day, now_ts, positions):
         if qty <= 0.0:
             continue
         restored[(day, symbol, kind)] = dict(entry)
+    current = _STATE.get("sell_obs")
+    if isinstance(current, dict):
+        for key, entry in current.items():
+            if not (isinstance(key, tuple) and len(key) == 3 and key[0] == day):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            if key in restored:
+                restored[key] = _sell_obs_merge_entry(restored[key], entry)
+            else:
+                restored[key] = dict(entry)
     _STATE["sell_obs"] = restored
     _STATE["sell_obs_day"] = day
     _log("sell_obs_restore ok=1 n=%s day=%s" % (len(restored), day))
@@ -1253,7 +1292,7 @@ def _sell_obs_snapshot_emit(day, now_ts):
     stable = _sell_obs_snapshot_encode(day, 0)
     body = _sell_obs_snapshot_encode(day, now_ts)
     last_body = _STATE.get("sell_obs_snap_body")
-    need = last_body != stable
+    need = last_body != stable or not _STATE.get("sell_obs_snap_emitted")
     if not need:
         doc, _reason = _sell_obs_snapshot_parse(stable)
         if doc and doc["entries"]:
@@ -1271,6 +1310,7 @@ def _sell_obs_snapshot_emit(day, now_ts):
         _log(body)
         _STATE["sell_obs_snap_body"] = stable
         _STATE["sell_obs_snap_at"] = float(now_ts)
+        _STATE["sell_obs_snap_emitted"] = True
 
 
 def _sell_window_remaining_sec(now):

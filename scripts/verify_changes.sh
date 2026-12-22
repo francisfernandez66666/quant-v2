@@ -37740,10 +37740,10 @@ for key in keys:
     assert '("%s"' % key in m, "derive 映射缺 %s" % key
     assert "'%s'" % key in p, "Python 兜底表缺 %s" % key
     assert key in j, "参数文件缺 %s" % key
-# 兜底档必须是 owner 裁决的那三个数（15 / 5 / 30 / 30）。
+# 兜底档必须是 owner 裁决的那四个数（15 / 5 / 15 / 30）。
 assert j["sell_confirm_window_min"] == 15
 assert j["sell_confirm_window_min_stop_loss"] == 5
-assert j["sell_confirm_window_min_take_profit_clear"] == 30
+assert j["sell_confirm_window_min_take_profit_clear"] == 15
 assert j["sell_confirm_window_cap_min"] == 30
 # Go 侧常量与访问器在册（阈值只有一个家，Python 不许自己造数）。
 for token in ("carrierSellConfirmWindowMin ", "carrierSellConfirmWindowMinStopLoss ",
@@ -42820,10 +42820,12 @@ assert all(ord(c) < 128 for c in s)
 assert "import json" not in s and "import re" not in s
 assert "_legacy_position" not in s
 names = ["_sell_obs_snapshot_encode", "_sell_obs_snapshot_parse",
-         "_sell_obs_restore", "_sell_obs_snapshot_emit"]
+         "_sell_obs_merge_entry", "_sell_obs_restore", "_sell_obs_snapshot_emit"]
 pos = {n: s.index("def " + n + "(") for n in names}
 assert s.index("def _sell_obs_clear(") < min(pos.values())
 assert max(pos.values()) < s.index("def _sell_window_remaining_sec(")
+assert '"sell_obs_snap_emitted"' in s
+assert "reason=already" not in s
 assert s.index("def _sell_window_remaining_sec(") < s.index("def _confirm_sell(")
 rb = s.index("    now_ts = _now_ts()")
 rc = s.index("    cancelled = cancel_leg(")
@@ -42856,6 +42858,7 @@ src = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
 assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot")' in src
 assert "SELL_OBS_SNAPSHOT_TYPE in types" in src
 assert "SELL_OBS_CURSOR_NAME" in src and "sell_obs_log_state.json" in src
+assert "snapshot_event_seen" in src and "not snapshot_event_seen" in src
 assert '"strategy_version": read_version_constant' in src
 ps = Path("deploy/qmt-friend/install_tasks.ps1").read_text(encoding="utf-8")
 assert "--types holdings_watch,carrier_shadow,sell_obs_snapshot" in ps

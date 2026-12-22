@@ -176,7 +176,7 @@ class ReplayTest(unittest.TestCase):
         mod.PARAMS["_PORTED_RULES_FORCED_OFF"] = True
         # CLOUD-BOX-UNIFY ITEM-1：本文件的场景按 3 分钟两跳推进（s5c 的
         # CAN_USE 裁剪用例就是 09:33 → 09:36），而生产默认的观察窗已换成分钟
-        # （通用 15 / 止损 5 / 移动止盈 30）。这里显式摘掉四个分钟窗键，让这些
+        # （通用 15 / 止损 5 / 移动止盈 15）。这里显式摘掉四个分钟窗键，让这些
         # 场景继续走 legacy「轮数+秒数」路径——它们要测的是裁剪与闸门，不是窗长。
         for _minute_key in ("sell_confirm_window_min",
                             "sell_confirm_window_min_stop_loss",

@@ -3447,7 +3447,7 @@
     "sell_confirm_window_cap_min": 30,
     "sell_confirm_window_min": 15,
     "sell_confirm_window_min_stop_loss": 5,
-    "sell_confirm_window_min_take_profit_clear": 30,
+    "sell_confirm_window_min_take_profit_clear": 15,
     "sell_hit_buffer_ticks": 1,
     "t_carrier_cap_pct_defensive": 40,
     "t_regime_use_trend": true,

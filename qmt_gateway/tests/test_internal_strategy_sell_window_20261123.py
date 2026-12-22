@@ -123,7 +123,7 @@ class MinuteWindowTest(unittest.TestCase):
             "sell_confirm_window_min": 15,
             "sell_confirm_window_cap_min": 30,
             "sell_confirm_window_min_stop_loss": 5,
-            "sell_confirm_window_min_take_profit_clear": 30,
+            "sell_confirm_window_min_take_profit_clear": 15,
             "sell_confirm_rebound_pct": 0,
         }
         mod._STATE.update({"sell_obs": {}, "sell_obs_day": "", "warned": {}})
@@ -147,9 +147,13 @@ class MinuteWindowTest(unittest.TestCase):
         # 保护腿的窗口必须是正数：0 会让止损首跳即出（方案 §2.5 负锁）。
         self.assertGreater(mod.PARAMS["sell_confirm_window_min_stop_loss"], 0)
 
+    def test_take_profit_clear_default_is_fifteen_minutes(self):
+        self.assertEqual(mod.PARAMS["sell_confirm_window_min_take_profit_clear"], 15)
+
     def test_take_profit_clear_reads_the_real_kind_key(self):
-        # kind 名陷阱：真名是 take_profit_clear。若按 `clear` 拼键，
-        # 就会落到通用 15 分钟，这里能分辨出来（30 vs 15）。
+        # kind 名陷阱：真名是 take_profit_clear。用例内临时把该腿设为 30，
+        # 与通用 15 分钟区分开，证明读的是真实 kind 键而不是落到通用窗。
+        mod.PARAMS["sell_confirm_window_min_take_profit_clear"] = 30
         self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
                                            "take_profit_clear", 1000.0, 9.0))
         self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",

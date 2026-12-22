@@ -1450,7 +1450,10 @@ class ReportUplink:
         sell_obs_target = self._sell_obs_target
         self._sell_obs_target = None
         cursor_dirty = False
+        snapshot_event_seen = False
         for event in pending:
+            if event.get("type") == SELL_OBS_SNAPSHOT_TYPE:
+                snapshot_event_seen = True
             h = _event_hash(event)
             # §UPLINK-NOISE：所有类型都走去重（含 diagnostic）；force 只放宽三类。
             forceable = event.get("type") in FORCE_REPOST_TYPES
@@ -1484,6 +1487,12 @@ class ReportUplink:
                     (seen or outcome in ("sent", "dead")):
                 self.sell_obs_cursor = dict(sell_obs_target)
                 cursor_dirty = True
+        # SELL-OBS-HOTRELOAD: no snapshot marker in this scan -> advance past
+        # the scanned bytes so the cursor tracks today's log instead of
+        # staying on yesterday's file. A real marker with retry never advances.
+        if sell_obs_target and not snapshot_event_seen:
+            self.sell_obs_cursor = dict(sell_obs_target)
+            cursor_dirty = True
         if cursor_dirty:
             try:
                 self._save_sell_obs_cursor()
