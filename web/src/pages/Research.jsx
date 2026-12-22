@@ -38,6 +38,69 @@ import {
   renderCandidate, renderLibraryGroup, renderSizingEvo, renderSectorQuadrant,
 } from './ResearchPanels.jsx'
 
+// §PATTERN-CAND-CARD 口径分家（2026-12-22）：以下三个纯函数提到模块作用域并导出，
+// 供 Research.jsx 组件与 ResearchPanels 渲染片段共用，也供单测直接喂数值断言，
+// 不触 §113「signColor / fmtExcess 单出口」锁（未新增任何百分比格式化出口）。
+
+// 解析候选 reason 文本中的键值；缺键一律返回 null，绝不拿 0 冒充缺测。
+export function parseReason(c, key) {
+  const reason = c.reason || ''
+  const pats = {
+    '样本内IR': /样本内IR=(-?\d+\.?\d*)/,
+    '样本外IR': /样本外IR=(-?\d+\.?\d*)/,
+    反推超额: /反推超额=(-?\d+\.?\d*)/,
+    // §PATTERN-CAND-CARD：形态发现期 reason 的四项证据；
+    // 「发现超额」用 (?:^|\s) 锚定前缀，避免误匹配「样本外超额=」或「最新回测超额=」。
+    '触发次数': /触发=(\d+)/,
+    '发现超额': /(?:^|\s)超额=(-?\d+\.?\d*)/,
+    '命中率': /命中率=(-?\d+\.?\d*)/,
+    '样本外超额': /样本外超额=(-?\d+\.?\d*)/,
+  }
+  // §B4-FRESH-EXCESS（2026-11-28 owner）：B4 回测每次回填都会追加一个新的
+  // `最新回测超额=`，reason 是追加式文本，因此必须取**最后一次**；取第一次会永远显示
+  // 首次回测的老数字（现场「战法1 固定 16.4%」就是这么来的）。
+  if (key === '最新回测超额') {
+    const all = reason.match(/最新回测超额=(-?\d+\.?\d*)/g) || []
+    if (!all.length) return null
+    return parseFloat(all[all.length - 1].split('=')[1])
+  }
+  const m = reason.match(pats[key])
+  return m ? parseFloat(m[1]) : null
+}
+
+// 真实回测超额判定：「回测超额」标签只认真实回测证据——因子 B4 权威键
+// `最新回测超额=`，或候选表回测完成且回放产出真数值（backtest_result_num）。
+// 缺测返回 null 而非 0，防止 fmtExcess(0) 冒充「+0.00%」，也防止拿 metric / 发现期超额顶替。
+export function realBacktestExcess(c) {
+  const fresh = parseReason(c, '最新回测超额')       // 因子 B4 权威键
+  if (fresh !== null) return fresh
+  if (c.backtest_done && c.backtest_result_num) return c.backtest_result_num // 真回放数值（选项 B 或未来）
+  return null                                       // 缺测 / 回放只出报告 → 「未测」
+}
+
+// 形态候选证据聚合：发现期前瞻超额取自 metric（优先）/ reason 的「超额=」，
+// 与 avg_excess 彻底分家；缺数一律 null，不许 || 0 把缺测画成 0。
+export function patternEvidence(c) {
+  // 条件区间标签数组：候选 factors 存条件 JSON
+  let conds = []
+  try { conds = JSON.parse(c.factors || '[]') } catch (_) {}
+  // 发现期前瞻超额：优先 metric（数值型），缺则解析 reason 的「发现超额」
+  const metric = Number(c.metric)
+  const excess = Number.isFinite(metric) && metric !== 0 ? metric : parseReason(c, '发现超额')
+  const triggers = parseReason(c, '触发次数')
+  const hitRate = parseReason(c, '命中率')
+  const sampleOut = parseReason(c, '样本外超额')
+  const irVal = Number(c.ir)
+  const icVal = Number(c.ic_mean)
+  // 形态是二值区间触发，无因子 IC/ICIR 口径；仅非零时显示真值，0 表示未计算
+  const ir = Number.isFinite(irVal) && irVal !== 0 ? irVal : null
+  const ic = Number.isFinite(icVal) && icVal !== 0 ? icVal : null
+  // 样本外超额明显高于发现期均值时，提示超额主要来自后段行情（避免把发现期数字当稳健结论）
+  const riskNote = (sampleOut !== null && excess !== null && sampleOut > excess * 2)
+    ? '超额主要来自后段行情，样本外表现与发现期均值差异较大，需谨慎看待。' : null
+  return { conds, triggers, excess, hitRate, sampleOut, ir, ic, riskNote }
+}
+
 /**
  * 自动研究页面组件
  * 管理研究候选审批、战法库、回测任务、参数寻优与研究设置。
@@ -307,28 +370,7 @@ export default function Research() {
       .map(([id, weight]) => ({ id, label: factorName(id), weight, dir: (typeof dirs[id] === 'number' && dirs[id] < 0) ? -1 : 1 }))
       .sort((a, b) => b.weight - a.weight)
   }
-  function parseReason(c, key) {
-  // 解析命中原因字段，拆出模式/方向/阈值等子项
-    const reason = c.reason || ''
-    // 常量 reason：局部定义
-    const pats = {
-    // 常量 pats：局部定义
-      '样本内IR': /样本内IR=(-?\d+\.?\d*)/,
-      '样本外IR': /样本外IR=(-?\d+\.?\d*)/,
-      反推超额: /反推超额=(-?\d+\.?\d*)/,
-    }
-    // §B4-FRESH-EXCESS（2026-11-28 owner）：B4 回测每次回填都会追加一个新的
-    // `最新回测超额=`，reason 是追加式文本，因此必须取**最后一次**；取第一次会永远显示
-    // 首次回测的老数字（现场「战法1 固定 16.4%」就是这么来的）。
-    if (key === '最新回测超额') {
-      const all = reason.match(/最新回测超额=(-?\d+\.?\d*)/g) || []
-      if (!all.length) return null
-      return parseFloat(all[all.length - 1].split('=')[1])
-    }
-    const m = reason.match(pats[key])
-    // 常量 m：局部定义
-    return m ? parseFloat(m[1]) : null
-  }
+  // parseReason 已提到模块作用域（§PATTERN-CAND-CARD），组件内直接复用同一出口
   // 详情条目的「多赚 X%」：B4 真回测有值就用最新回测超额；没有才回退发现阶段的反推超额。
   function latestExcess(c) {
     const fresh = parseReason(c, '最新回测超额')
@@ -1146,12 +1188,23 @@ export default function Research() {
           setBacktestLoading((b) => ({ ...b, [id]: false }))
           setBacktestState((b) => ({ ...b, [id]: 'done' }))
           setBacktestProgress((p) => ({ ...p, [id]: null }))
-          setBacktestResult((r) => ({ ...r, [id]: j.avg_excess })); if (j.manifest_summary) setBacktestManifest((m) => ({ ...m, [id]: j.manifest_summary }))
-          c.avg_excess = j.avg_excess
-          syncJobIntoList({ status: 'done', candidate_id: id, progress: '100%', avg_excess: j.avg_excess })
-          // §P3-FE P6：toast 与任务表/候选卡同走 fmtExcess，缺数不再谎报「0%」而是「-」占位
-          showToast('候选 #' + id + ' 回测完成，回测超额 ' + fmtExcess(j.avg_excess), 'success')
-          loadLibrary()
+          if (c.kind === 'pattern') {
+            // §PATTERN-CAND-CARD：形态回放只产报告、不产超额数值，禁止把 avg_excess 或 0
+            // 冒充回测超额；只同步任务状态/进度，不写 backtestResult / avg_excess。
+            syncJobIntoList({ status: 'done', candidate_id: id, progress: '100%' })
+            showToast('候选 #' + id + ' 回放完成，详见候选卡报告', 'success')
+            loadLibrary()
+            // 回放完成后必须刷新候选列表，否则 c.backtest_done / backtest_result_text 不更新，
+            // 卡片会一直显示「未测」直到用户手动刷新。
+            loadData()
+          } else {
+            setBacktestResult((r) => ({ ...r, [id]: j.avg_excess })); if (j.manifest_summary) setBacktestManifest((m) => ({ ...m, [id]: j.manifest_summary }))
+            c.avg_excess = j.avg_excess
+            syncJobIntoList({ status: 'done', candidate_id: id, progress: '100%', avg_excess: j.avg_excess })
+            // §P3-FE P6：toast 与任务表/候选卡同走 fmtExcess，缺数不再谎报「0%」而是「-」占位
+            showToast('候选 #' + id + ' 回测完成，回测超额 ' + fmtExcess(j.avg_excess), 'success')
+            loadLibrary()
+          }
         } else if (j.status === 'error') {
           // 失败：停止轮询并提示错误
           clearPoll(id)
@@ -1435,7 +1488,7 @@ export default function Research() {
 
   // 渲染片段依赖集合：拆出的 researchPanels.jsx 按原闭包变量逐一注入（不改行为）
   const researchPanelDeps = {
-    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, backtestLoading, backtestManifest, backtestProgress, backtestResult, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, groupQuadrant, guardMeta, kindLabel, latestExcess, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq, nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList,
+    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, backtestLoading, backtestManifest, backtestProgress, backtestResult, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, groupQuadrant, guardMeta, kindLabel, latestExcess, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq,     nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList, patternEvidence, realBacktestExcess,
   }
 
   return (
@@ -1776,7 +1829,7 @@ export default function Research() {
               <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <Select value={btPickId} onChange={(v) => setBtPickId(v)} disabled={btLoading} style={{ width: 260 }} options={[
                   { label: '选择待审批因子候选', value: 0, disabled: true },
-                  ...btCandidates.map((c) => ({ label: `#${c.id} ${c.kind === 'pattern' ? '形态战法' : '因子战法'}（${c.kind === 'pattern' ? ('触发 ' + (c.triggers ?? '规则')) : ('IC ' + fmt(c.ic_mean) + '，IR ' + fmt(c.ir))}）`, value: c.id })),
+                  ...btCandidates.map((c) => ({ label: `#${c.id} ${c.kind === 'pattern' ? '形态战法' : '因子战法'}（${c.kind === 'pattern' ? ('触发 ' + (patternEvidence(c).triggers ?? '规则')) : ('IC ' + fmt(c.ic_mean) + '，IR ' + fmt(c.ir))}）`, value: c.id })),
                 ]} />
                 <Button theme="warning" disabled={btPickId === 0} onClick={() => doBacktestById(btPickId)}>发起全量回测</Button>
                 <Button theme="primary" variant="outline" onClick={doLibraryBacktestAll}>全量重测所有战法</Button>

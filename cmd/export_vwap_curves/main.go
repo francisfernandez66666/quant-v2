@@ -164,8 +164,10 @@ func parseCodesArg(arg string) ([]string, error) {
 	return out, nil
 }
 
-// codesFromShared 读共享产物里的 precalc 键/可选 symbols 列表，并并入 DB 真实持仓 union。
-func codesFromShared(sharedPath string, db *store.DB) []string {
+// codesFromShared 读共享产物里的 precalc 键/可选 symbols 列表，并并入持仓库真实持仓 union。
+// 2026-12-22 复核：minute_klines 在 trading.db（--db），real_positions 在生产被拆到 live.db
+// （--holdings-db）；两者可能不是同一个文件，必须分别查询再 union，不能用 live.db 当分钟库。
+func codesFromShared(sharedPath string, holdingsDBS ...*store.DB) []string {
 	var raw []string
 	if sharedPath != "" {
 		if rawBytes, err := os.ReadFile(sharedPath); err == nil {
@@ -183,8 +185,13 @@ func codesFromShared(sharedPath string, db *store.DB) []string {
 			}
 		}
 	}
-	// 各账号/全局真实持仓（real_positions 是云端 live.db 里的账本表；不存在/空表忽略）。
-	if db != nil {
+	// 各账号/全局真实持仓（real_positions 是账本表；不存在/空表忽略）。
+	seenDB := map[*store.DB]bool{}
+	for _, db := range holdingsDBS {
+		if db == nil || seenDB[db] {
+			continue
+		}
+		seenDB[db] = true
 		if rows, err := queryHoldingCodes(db); err == nil {
 			raw = append(raw, rows...)
 		}
@@ -256,12 +263,14 @@ func writeJSON(path string, doc ExportDoc) error {
 // main 解析导出参数并调用 buildExport 写出共享 VWAP 曲线产物。
 func main() {
 	var dbPath string
+	var holdingsPath string
 	var day string
 	var codesArg string
 	var pool string
 	var sharedPath string
 	var outPath string
-	flag.StringVar(&dbPath, "db", os.Getenv("LIVE_DB"), "sqlite db path (live.db)")
+	flag.StringVar(&dbPath, "db", os.Getenv("HOTRELOAD_DB"), "minute_klines sqlite db path (trading.db)")
+	flag.StringVar(&holdingsPath, "holdings-db", os.Getenv("LIVE_DB"), "ledger db for real_positions union (live.db)")
 	flag.StringVar(&day, "day", "", "trading day YYYYMMDD (default: Beijing today)")
 	flag.StringVar(&codesArg, "codes", "", "codes: comma list, JSON array or file path")
 	flag.StringVar(&pool, "pool", "", "shared -> read carrier_shared.json precalc + holdings union")
@@ -269,7 +278,7 @@ func main() {
 	flag.StringVar(&outPath, "out", "", "output JSON path (default stdout)")
 	flag.Parse()
 	if dbPath == "" {
-		dbPath = "/var/lib/quant-trading-v2/live.db"
+		dbPath = "/var/lib/quant-trading-v2/trading.db"
 	}
 	if day == "" {
 		day = cntime.DayCompactOf(cntime.Now())
@@ -288,6 +297,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "export_vwap_curves: open db: %v\n", err)
 		os.Exit(1)
 	}
+	var holdingsDB *store.DB
+	if holdingsPath != "" && filepath.Clean(holdingsPath) != filepath.Clean(dbPath) {
+		if hdb, herr := store.Open(holdingsPath); herr == nil {
+			holdingsDB = hdb
+		}
+	}
 	if pool == "shared" {
 		if sharedPath == "" {
 			base := os.Getenv("QUANT_DATA_DIR")
@@ -296,7 +311,7 @@ func main() {
 			}
 			sharedPath = filepath.Join(base, "carrier_shared", "carrier_shared.json")
 		}
-		codes = append(codes, codesFromShared(sharedPath, db)...)
+		codes = append(codes, codesFromShared(sharedPath, db, holdingsDB)...)
 	}
 	doc := buildExport(db, day, codes, cntime.NowUTC())
 	if err := writeJSON(outPath, doc); err != nil {

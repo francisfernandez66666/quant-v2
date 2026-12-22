@@ -447,12 +447,14 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, err.Error())
 		return
 	}
-	// 通用回测证据（§8.6-B）：factor 候选看 B4 回填的 avg_excess；pattern 候选的
-	// 回放结果在任务行 result_text——统一按"两类型最新任务是否 done"判定已测，
-	// 并把回放汇总文本附带给前端展示（否则形态候选永远显示"未测"）。
+	// 通用回测证据（§8.6-B / §PATTERN-CAND-CARD）：factor 候选看 B4 回填的 avg_excess；
+	// pattern 候选的回放结果在任务行 result_text/result_num——统一按"两类型最新任务是否 done"
+	// 判定已测，把回放汇总文本与结果数值附带给前端展示；Num 来自 best.ResultNum，
+	// 供前端 realBacktestExcess 判断回放是否产出真超额（0 表示只有报告、无数值）。
 	type btEvidence struct {
-		Done bool   `json:"backtest_done"`
-		Text string `json:"backtest_result_text,omitempty"`
+		Done bool    `json:"backtest_done"`
+		Text string  `json:"backtest_result_text,omitempty"`
+		Num  float64 `json:"result_num"`
 	}
 	evid := map[int64]btEvidence{}
 	for _, c := range cands {
@@ -464,19 +466,23 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 			}
 		}
 		if best != nil && best.Status == store.TaskDone {
-			evid[c.ID] = btEvidence{Done: true, Text: best.ResultText}
+			evid[c.ID] = btEvidence{Done: true, Text: best.ResultText, Num: best.ResultNum}
 		}
 	}
 	out := make([]map[string]any, 0, len(cands))
 	for _, c := range cands {
+		// §PATTERN-CAND-CARD：补 guard/params/fidelity 供形态候选卡渲染证据与输入保真水印；
+		// avg_excess 保持原值透传（不做重算/推断），缺测时它就是 0，与前端「未测」一致。
 		m := map[string]any{
 			"id": c.ID, "kind": c.Kind, "status": c.Status,
 			"factors": c.Factors, "weights": c.Weights, "metric": c.Metric,
 			"ic_mean": c.ICMean, "ir": c.IR, "avg_excess": c.AvgExcess,
 			"horizon": c.Horizon, "reason": c.Reason, "created_at": c.CreatedAt,
+			"guard": c.Guard, "params": c.Params, "fidelity": c.Fidelity,
 		}
 		if ev, ok := evid[c.ID]; ok {
 			m["backtest_done"] = true
+			m["backtest_result_num"] = ev.Num
 			if ev.Text != "" {
 				m["backtest_result_text"] = ev.Text
 			}

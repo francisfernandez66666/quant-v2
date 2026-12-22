@@ -2,7 +2,9 @@
 import React from 'react'
 
 export function renderCandidate(c, p) {
-  const { Button, Card, Tag, backtestLoading, backtestManifest, backtestProgress, backtestResult, btPct, btTested, canApprove, depthSummary, doApprove, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, guardMeta, kindLabel, latestExcess, paramsLines, parseReason, plainLines, signColor, statusLabel, verdict, weightList } = p
+  const { Button, Card, Tag, backtestLoading, backtestManifest, backtestProgress, backtestResult, btPct, btTested, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, guardMeta, kindLabel, latestExcess, paramsLines, parseReason, patternEvidence, plainLines, realBacktestExcess, signColor, statusLabel, verdict, weightList } = p
+  // §PATTERN-CAND-CARD：形态候选的证据聚合（发现期数字与 avg_excess 彻底分家）
+  const ev = c.kind === 'pattern' ? patternEvidence(c) : null
     return (
       // 卡片标题行：候选编号 + 类型/状态/风控标签 + 创建时间
       <Card key={c.id} style={{ marginBottom: 12 }} title={<span>#{c.id} <Tag theme="primary">{kindLabel(c.kind)}</Tag> <Tag theme={c.status === 'proposed' ? 'warning' : 'success'}>{statusLabel(c.status)}</Tag> {c.guard && c.guard !== 'standard' && <Tag theme={guardMeta(c.guard).theme}>{guardMeta(c.guard).label}</Tag>} <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>{c.created_at}</span></span>}>
@@ -71,16 +73,80 @@ export function renderCandidate(c, p) {
               )}
             </details>
           </div>
+        ) : c.kind === 'pattern' ? (
+          // §PATTERN-CAND-CARD：形态候选专属证据卡（与因子口径分家，发现期数字独立命名）
+          <div>
+            {/* 战法玩法说明：AND 条件区间标签 + 次日买入持有 + 基准口径 */}
+            <div style={{ fontWeight: 600, margin: '6px 0', fontSize: 13 }}>这条战法在做什么</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '4px 0' }}>
+              {ev.conds.map((x, i) => <Tag key={i} style={{ margin: '2px 4px' }}>{condLabel(x)}</Tag>)}
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--app-text-2)', lineHeight: 1.7, margin: '4px 0' }}>
+              玩法：同时满足上面 {ev.conds.length} 个条件时标记买入，次日买入并持有 {c.horizon} 个交易日；
+              基准＝全样本同 {c.horizon} 日前瞻均值（发现阶段统计，尚未回测）。
+            </div>
+            {/* 电脑验证结论：触发次数 / 命中率 / 样本外超额 + 后段行情偏重提示 */}
+            <div style={{ fontWeight: 600, margin: '6px 0', fontSize: 13 }}>这条规律靠谱吗？（发现阶段，尚未回测）</div>
+            <div style={{ margin: '6px 0', fontSize: 13, color: 'var(--app-text-2)', lineHeight: 1.7 }}>
+              <div>触发次数：{ev.triggers ?? '-'} · 命中率：{ev.hitRate !== null ? (ev.hitRate * 100).toFixed(0) + '%' : '-'}</div>
+              <div>样本外超额：{ev.sampleOut !== null ? <span style={{ color: signColor(ev.sampleOut) }}>{fmtExcess(ev.sampleOut)}</span> : '-'}</div>
+              {ev.riskNote && <div style={{ color: 'var(--app-muted)' }}>{ev.riskNote}</div>}
+            </div>
+            {/* 关键指标折叠区（默认收起）：发现期数字与回测超额分列 */}
+            <details style={{ border: '1px solid #e7e7e7', borderRadius: 6, padding: 8, marginTop: 6 }}>
+              <summary style={{ cursor: 'pointer' }}>想看具体数字？展开</summary>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>发现期前瞻超额</span>
+                <span style={{ color: ev.excess !== null ? signColor(ev.excess) : 'var(--app-faint)' }}>{ev.excess !== null ? fmtExcess(ev.excess) : '-'}（发现阶段，未回测）</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>样本外超额</span>
+                <span style={{ color: ev.sampleOut !== null ? signColor(ev.sampleOut) : 'var(--app-faint)' }}>{ev.sampleOut !== null ? fmtExcess(ev.sampleOut) : '-'}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>触发次数</span><span>{ev.triggers ?? '-'}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>命中率</span><span>{ev.hitRate !== null ? (ev.hitRate * 100).toFixed(0) + '%' : '-'}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>IR / IC</span>
+                <span style={{ color: 'var(--app-faint)' }}>{ev.ir !== null || ev.ic !== null ? (fmt(ev.ir) + ' / ' + fmt(ev.ic)) + '（形态不适用）' : '—（形态不适用）'}</span>
+              </div>
+              {/* §PATTERN-CAND-CARD：「回测超额」只认真实回测证据，缺测一律「未测」 */}
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>回测超额</span>
+                <span style={{ color: realBacktestExcess(c) === null ? 'var(--app-faint)' : signColor(realBacktestExcess(c)), fontWeight: 600 }}>{realBacktestExcess(c) === null ? '未测' : fmtExcess(realBacktestExcess(c))}</span>
+              </div>
+              {btTested(c) && realBacktestExcess(c) === null && c.backtest_result_text && (
+                <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                  <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>全链路回测</span><span>{c.backtest_result_text}</span>
+                </div>
+              )}
+              {paramsLines(c).length > 0 && (
+                <div style={{ borderTop: '1px dashed #e7e7e7', marginTop: 6, paddingTop: 6 }}>
+                  {/* 参数快照：复现该战法所需参数 */}
+                  <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>参数快照（复现用）：</div>
+                  {paramsLines(c).map((p, i) => (
+                    <div key={i} style={{ display: 'flex', gap: 8, fontSize: 12, margin: '2px 0' }}>
+                      <span style={{ color: 'var(--app-muted)', minWidth: 90 }}>{p.k}</span><span>{p.v}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </details>
+          </div>
         ) : (
-          // 非因子战法分支：仅展示核心指标与权重标签
+          // 非因子非形态战法分支：仅展示核心指标与权重标签
           <div>
             {/* 核心指标：IR / IC / 回测超额 / 前瞻天数 */}
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>IR</span><span style={{ color: signColor(c.ir), fontWeight: 600 }}>{fmt(c.ir)}</span></div>
               <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>IC</span><span style={{ color: signColor(c.ic_mean), fontWeight: 600 }}>{fmt(c.ic_mean)}</span></div>
-              {/* §P3-FE P8/P9 同族：未跑回测时 avg_excess 恒为 0，旧口径会把它染色成「+0.00% 涨红」
-                  冒充一次真实结果；现按页面既有判定 btTested 分缺测/已测两态，缺测走弱化色 + 占位文案 */}
-              <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>回测超额</span><span style={{ color: btTested(c) ? signColor(c.avg_excess) : 'var(--app-faint)', fontWeight: 600 }}>{btTested(c) ? fmtExcess(c.avg_excess) : '未测'}</span></div>
+              {/* §P3-FE P8/P9 / §PATTERN-CAND-CARD 同族：未跑回测时 avg_excess 恒为 0，
+                  旧口径会把它染色成「+0.00% 涨红」冒充真实结果；现统一走 realBacktestExcess
+                  只认真实回测证据，缺测走弱化色 + 「未测」占位 */}
+              <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>回测超额</span><span style={{ color: realBacktestExcess(c) === null ? 'var(--app-faint)' : signColor(realBacktestExcess(c)), fontWeight: 600 }}>{realBacktestExcess(c) === null ? '未测' : fmtExcess(realBacktestExcess(c))}</span></div>
               <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>前瞻天数</span><span style={{ fontWeight: 600 }}>{c.horizon}</span></div>
             </div>
             {
@@ -122,8 +188,9 @@ export function renderCandidate(c, p) {
             <Button theme="primary" size="small" onClick={() => doApprove(c)}>{c.status === 'proposed' ? '审批并应用' : '改通过并应用'}</Button>
             <Button theme="warning" size="small" onClick={() => doGrayscale(c)}>灰度观察</Button>
             <Button theme="danger" size="small" onClick={() => doReject(c)}>{c.status === 'proposed' ? '驳回' : '改驳回'}</Button>
-            {c.kind === 'factor' && (
-              // 因子候选：发起/重跑全链路回测，按钮带 loading
+            {(c.kind === 'factor' || c.kind === 'pattern') && (
+              // §PATTERN-CAND-CARD：因子与形态候选都可发起/重跑回测（形态走 TaskBacktestStrategy
+              // 候选直读回放），按钮带 loading；avg_excess 为 0 时显示「全量回测」
               <Button theme="warning" size="small" loading={!!backtestLoading[c.id]} onClick={() => doBacktest(c)}>
                 {backtestLoading[c.id] ? '回测中...' : (c.avg_excess ? '重新回测' : '全量回测')}
               </Button>

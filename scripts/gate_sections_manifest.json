@@ -3701,8 +3701,12 @@
    "internal/server/minute_bars_ingest_test.go",
    "internal/server/qmt_report.go",
    "internal/server/report_contract_test.go",
+   "internal/server/server.go",
    "internal/store/minute_klines.go",
    "internal/store/minute_klines_test.go",
+   "cmd/export_minute_bars_need/main.go",
+   "cmd/export_minute_bars_need/main_test.go",
+   "cmd/export_vwap_curves/main.go",
    "cmd/dataload/minute_sync.go",
    "cmd/dataload/minute_sync_fallback.go",
    "cmd/dataload/minute_sync_test.go",
@@ -3744,6 +3748,18 @@
    "qmt_gateway/tests/test_box_heartbeat_20261123.py",
    "qmt_gateway/tests/test_health_strategy_connected_20261218.py",
    "qmt_gateway/tests/test_friend_package_carrier.py",
+   "scripts/gate_sections_manifest.json",
+   "scripts/verify_changes.sh"
+  ],
+  "398": [
+   "cmd/research/auto.go",
+   "cmd/research/auto_test.go",
+   "internal/server/research.go",
+   "internal/server/research_test.go",
+   "web/src/pages/Research.jsx",
+   "web/src/pages/ResearchHelpers.jsx",
+   "web/src/pages/ResearchPanels.jsx",
+   "web/src/__tests__/p3fe_pattern_candidate_card.test.jsx",
    "scripts/gate_sections_manifest.json",
    "scripts/verify_changes.sh"
   ]

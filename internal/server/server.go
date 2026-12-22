@@ -365,6 +365,16 @@ func (s *Server) realDB() *store.DB {
 	return s.researchDB
 }
 
+// marketDB 返回全局市场数据（minute_klines 等）所在库：研究库 trading.db 优先，旧部署回落 live.db。
+// §MINUTE-K-BOX（2026-12-22 复核）：盒传 minute_bars 属全局市场表，必须与研究库/引擎/预烘同库，
+// 不能走 realDB()（那会写进 live.db，导致预烘与回放读不到）。
+func (s *Server) marketDB() *store.DB {
+	if s.researchDB != nil {
+		return s.researchDB
+	}
+	return s.liveDB
+}
+
 // GetSSE 返回 SSE 事件推送器。
 func (s *Server) GetSSE() *SSEBroker { return s.sse }
 

@@ -354,6 +354,10 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    "sector_state_map": hashlib.sha256(json.dumps(
                        {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16],
                    "sector_factor": {"enabled": True, "amp": 0.30},
+                   "vwap_pullback_curves": self.mod.shared_runtime_digest(
+                       "vwap_pullback_curves", {}),
+                   "minute_bars_need": self.mod.shared_runtime_digest(
+                       "minute_bars_need", {}),
                    # §VWAP-PULLBACK-REMOTE（§340 起进 sha）：账号未覆盖时取基座出厂值。
                    "vwap_pullback": {"pct": 0.6, "max_gap_pct": 1.0},
                    "static_base": "base", "buckets": {"industry": 0, "concept": 0,

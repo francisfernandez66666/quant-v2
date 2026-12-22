@@ -654,5 +654,149 @@ class MinuteBarsUplinkTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.outbox_path))
 
 
+class HotReloadMinuteBarsWiringTest(unittest.TestCase):
+    """P4 wiring: account switch, minute_bars_need bake, vwap export DB split."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self._env_saved = {k: os.environ.get(k) for k in (
+            "CARRIER_BUILD_DIR", "QUANT_DATA_DIR", "LIVE_DB", "HOTRELOAD_DB",
+            "ACCOUNT_UID", "EXPORT_MINUTE_BARS_NEED_BIN", "EXPORT_VWAP_CURVES_BIN",
+            "HOTRELOAD_STATE", "CARRIER_OUT_DIR", "ARG_LOG")}
+        self.addCleanup(self._restore_env)
+        build = os.path.join(self.tmp, "carrier_build")
+        os.makedirs(os.path.join(build, "qmt_gateway"), exist_ok=True)
+        data = os.path.join(self.tmp, "data")
+        os.makedirs(data, exist_ok=True)
+        self.arg_log = os.path.join(self.tmp, "args.log")
+        fake = os.path.join(self.tmp, "fake_export.py")
+        with open(fake, "w", encoding="utf-8") as fh:
+            # 写假导出脚本：按环境变量 ARG_LOG 记录命令行参数，并按程序名产出对应共享文档。
+            fh.write(
+                # 假脚本正文：记录 argv 并输出 minute_bars_need 或 vwap_pullback_curves 共享文档。
+                "#!/usr/bin/env python3\n"
+                # 假脚本正文（续）：导入依赖并按参数产出共享文档。
+                "import json, os, sys\n"
+                "argv = sys.argv[1:]\n"
+                "with open(os.environ['ARG_LOG'], 'a', encoding='utf-8') as fh:\n"
+                "    fh.write(json.dumps(argv) + '\\n')\n"
+                "def val(name):\n"
+                "    return argv[argv.index(name) + 1] if name in argv else ''\n"
+                "day = val('--day')\n"
+                "out = val('--out')\n"
+                "if 'minute_bars_need' in os.path.basename(sys.argv[0]):\n"
+                "    doc = {'day': day, 'generated_at': '2026-12-22T02:00:00+00:00',\n"
+                "           'max_codes': 200, 'items': [{'code': '600000.SH', 'days': [day]}]}\n"
+                "else:\n"
+                "    doc = {'day': day, 'max_bar_day': day, 'stale': False, 'curves': {'600000.SH': {\n"
+                "        'cells': {}, 'cell_samples': {}, 'bucket_pooled': {},\n"
+                "        'bucket_samples': {}, 'all': 0.6, 'all_samples': 100, 'has_all': True}}}\n"
+                "with open(out, 'w', encoding='utf-8') as fh:\n"
+                "    json.dump(doc, fh)\n")
+        need_bin = os.path.join(self.tmp, "fake_minute_bars_need")
+        vwap_bin = os.path.join(self.tmp, "fake_vwap_export")
+        shutil.copyfile(fake, need_bin)
+        shutil.copyfile(fake, vwap_bin)
+        os.chmod(need_bin, 0o755)
+        os.chmod(vwap_bin, 0o755)
+        os.environ["CARRIER_BUILD_DIR"] = build
+        os.environ["QUANT_DATA_DIR"] = data
+        os.environ["LIVE_DB"] = os.path.join(self.tmp, "live.db")
+        os.environ["HOTRELOAD_DB"] = os.path.join(self.tmp, "trading.db")
+        os.environ["ACCOUNT_UID"] = "u_admin_test"
+        os.environ["EXPORT_MINUTE_BARS_NEED_BIN"] = need_bin
+        os.environ["EXPORT_VWAP_CURVES_BIN"] = vwap_bin
+        os.environ["HOTRELOAD_STATE"] = os.path.join(self.tmp, "state.sha")
+        os.environ["CARRIER_OUT_DIR"] = os.path.join(self.tmp, "out")
+        os.environ["ARG_LOG"] = self.arg_log
+        spec = importlib.util.spec_from_file_location(
+            "hotreload_minute_wiring_%d" % id(self.tmp),
+            os.path.join(REPO, "scripts", "carrier_hot_reload_gz.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.mod = mod
+        # Keep deterministic static paths inside the temp tree.
+        mod.HOTRELOAD_DB = os.environ["HOTRELOAD_DB"]
+        mod.LIVE_DB = os.environ["LIVE_DB"]
+        mod.SHARED_DOC_PATH = os.path.join(self.tmp, "shared.json")
+        with open(mod.SHARED_DOC_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"params": {}}, fh)
+
+    def _restore_env(self):
+        for k, v in self._env_saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _arg_lines(self):
+        if not os.path.exists(self.arg_log):
+            return []
+        with open(self.arg_log, encoding="utf-8") as fh:
+            return [json.loads(x) for x in fh if x.strip()]
+
+    def test_account_switch_owner_only(self):
+        mod = self.mod
+        self.assertTrue(mod.minute_bars_upload_enabled_for_account(
+            mod.DEFAULT_ACCOUNT_UID))
+        self.assertFalse(mod.minute_bars_upload_enabled_for_account("u_facai"))
+        self.assertIn('minute_bars_upload_enabled_for_account(ACCOUNT_UID)',
+                      open(mod.__file__, encoding="utf-8").read())
+
+    def test_minute_bars_need_bake_and_cache_and_args(self):
+        mod = self.mod
+        now = datetime(2026, 12, 22, 2, 0, 0)
+        doc = mod.bake_minute_bars_need(DAY, codes=["600000"], now=now)
+        self.assertEqual(doc["day"], DAY)
+        self.assertEqual(doc["items"][0]["code"], "600000.SH")
+        args = self._arg_lines()
+        self.assertEqual(len(args), 1)
+        argv = args[0]
+        self.assertEqual(argv[argv.index("--db") + 1], mod.HOTRELOAD_DB)
+        self.assertEqual(argv[argv.index("--holdings-db") + 1], mod.LIVE_DB)
+        self.assertEqual(argv[argv.index("--day") + 1], DAY)
+        self.assertIn("600000", argv[argv.index("--codes") + 1])
+        # Cache within 10 minutes: second call must not spawn the binary again.
+        doc2 = mod.bake_minute_bars_need(DAY, codes=["600000"], now=now)
+        self.assertEqual(doc2["items"], doc["items"])
+        self.assertEqual(len(self._arg_lines()), 1)
+
+    def test_vwap_export_reads_research_db_with_holdings_split(self):
+        mod = self.mod
+        doc = mod.bake_vwap_pullback_curves(DAY)
+        self.assertEqual(doc["day"], DAY)
+        argv = self._arg_lines()[-1]
+        self.assertEqual(argv[argv.index("--db") + 1], mod.HOTRELOAD_DB)
+        self.assertEqual(argv[argv.index("--holdings-db") + 1], mod.LIVE_DB)
+
+    # 共享产物稳定摘要必须剔除 built_at/generated_at 等易变时间戳，否则共享产物一变就会被 NOTHING_TO_DO 拦住。
+    def test_shared_runtime_digest_ignores_volatile_timestamps(self):
+        mod = self.mod
+        need_a = {"day": DAY, "generated_at": "2026-12-22T01:00:00+00:00",
+                  "max_codes": 200,
+                  "items": [{"code": "600000.SH", "days": [DAY]}]}
+        need_b = dict(need_a, generated_at="2026-12-22T01:10:00+00:00")
+        need_c = dict(need_a, items=[])
+        self.assertEqual(
+            mod.shared_runtime_digest("minute_bars_need", need_a),
+            mod.shared_runtime_digest("minute_bars_need", need_b))
+        self.assertNotEqual(
+            mod.shared_runtime_digest("minute_bars_need", need_a),
+            mod.shared_runtime_digest("minute_bars_need", need_c))
+        cur_a = {"day": DAY, "max_bar_day": "20261221", "stale": False,
+                 "built_at": "2026-12-22T01:00:00+00:00",
+                 "curve_config_fp": "abc", "curves": {"600000.SH": {"all": 0.6}},
+                 "missing": []}
+        cur_b = dict(cur_a, built_at="2026-12-22T01:05:00+00:00")
+        cur_c = dict(cur_a, curves={})
+        self.assertEqual(
+            mod.shared_runtime_digest("vwap_pullback_curves", cur_a),
+            mod.shared_runtime_digest("vwap_pullback_curves", cur_b))
+        self.assertNotEqual(
+            mod.shared_runtime_digest("vwap_pullback_curves", cur_a),
+            mod.shared_runtime_digest("vwap_pullback_curves", cur_c))
+
+
 if __name__ == "__main__":
     unittest.main()

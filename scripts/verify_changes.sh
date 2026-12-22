@@ -45673,10 +45673,15 @@ case = q[q.index('case "minute_bars":'):]
 case = case[:case.index('case "diagnostic":', case.index('case "minute_bars":'))]
 assert "s.boxKeyAllocated(uid)" in case
 assert "CARRIER_REPORT_NO_KEY" in case
+assert "db = s.marketDB()" in case, "minute_bars 必须写研究库 trading.db（marketDB），不得写 live.db"
 assert "parseMinuteBarsEvent(ev, now)" in case
 assert "db.UpsertMinuteBars(bars)" in case
 assert "updateMinuteIngestState(s.cacheDir, uid, ev, now)" in case
 assert "ev.UserID" not in case and "ev.UserId" not in case, "负锁：不得信 body user_id"
+srv = Path("internal/server/server.go").read_text(encoding="utf-8")
+assert "func (s *Server) marketDB() *store.DB {" in srv
+assert "if s.researchDB != nil {" in srv[srv.index("func (s *Server) marketDB()"):]
+assert "return s.liveDB" in srv[srv.index("func (s *Server) marketDB()"):]
 _returns = [ln for ln in case.splitlines() if ln.strip().startswith("return")]
 assert len(_returns) >= 5, "新 case 每个出口必须显式 return"
 f = Path("internal/server/minute_bars_ingest.go").read_text(encoding="utf-8")
@@ -45719,6 +45724,17 @@ shared = hr[hr.index("SHARED_RUNTIME_KEYS = frozenset(("):hr.index("ACCOUNT_RUNT
 assert '"minute_bars_need"' in shared
 assert '"minute_bars_upload_enabled"' not in shared, "负锁：账号级开关不得进共享层"
 assert "ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS" in hr
+assert "def bake_minute_bars_need(" in hr, "缺 minute_bars_need 导出接线"
+assert "HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE" in hr
+assert 'params["minute_bars_need"] =' in hr, "bake_shared 未把 minute_bars_need 写入共享参数"
+assert "def minute_bars_upload_enabled_for_account(" in hr
+assert 'doc2["params"]["minute_bars_upload_enabled"] =' in hr, "账号烘焙未注入 minute_bars_upload_enabled"
+assert '"--db", HOTRELOAD_DB, "--holdings-db", LIVE_DB' in hr, "VWAP 导出必须读 trading.db 并用 live.db 持仓 union"
+assert "bake_minute_bars_need(day, codes=" in hr, "bake_shared 未调用 minute_bars_need 预烘"
+assert "def shared_runtime_digest(name, doc):" in hr, "缺共享运行态稳定摘要"
+assert '"vwap_pullback_curves": shared_runtime_digest(' in hr, "共享曲线未进账号 sha 载荷"
+assert '"minute_bars_need": shared_runtime_digest(' in hr, "回填清单未进账号 sha 载荷"
+assert '"built_at"' not in hr[hr.index("def shared_runtime_digest"):hr.index("def ", hr.index("def shared_runtime_digest") + 10)], "摘要不得含构建时间"
 for f in ("internal/config/carrier_knobs.go", "qmt_gateway/local_executor_params.json",
           "qmt_gateway/local_executor.py"):
     txt = Path(f).read_text(encoding="utf-8")
@@ -45744,6 +45760,11 @@ go test ./internal/store -list 'TestMinute' 2>/dev/null | grep -c '^TestMinute' 
   || fail396 "store minute_klines Go 用例缺失（§396 ⑤）"
 go test ./internal/store -run 'TestMinute' -count=1 >/dev/null 2>&1 \
   || fail396 "store minute_klines Go 测试红（§396 ⑤）"
+CNT396=$((CNT396 + 1))
+go test ./cmd/export_minute_bars_need -list 'TestBuildNeed|TestNormalizeCodes' 2>/dev/null | grep -c '^Test' >/dev/null \
+  || fail396 "minute_bars_need 导出命令 Go 用例缺失（§396 ⑤）"
+go test ./cmd/export_minute_bars_need -count=1 >/dev/null 2>&1 \
+  || fail396 "minute_bars_need 导出命令 Go 测试红（§396 ⑤）"
 CNT396=$((CNT396 + 1))
 go test ./cmd/dataload -list 'TestMinuteSync|TestParseMinuteFlags' 2>/dev/null | grep -c '^TestMinuteSync\|^TestParseMinuteFlags' >/dev/null \
   || fail396 "dataload minute_sync Go 用例缺失（§396 ⑤）"
@@ -46107,6 +46128,100 @@ done
 
 [ "${B397_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §397 §FACAI-ISOLATION 锁通过（双实例隔离 / 配置回读 / 归档历史同步 / 任务薄 wrapper / 采集器 / 载体与朋友包，累计判定点 ${CNT397}）"
+echo ""
+
+echo "==> 398 §PATTERN-CAND-CARD（回测超额名副其实 / 形态候选卡证据链）..."
+B398_FAILED=0
+fail398() {
+	echo "--- FAIL: §398 $*"
+	B398_FAILED=1
+}
+CNT398=0
+SRC398_AUTO="$(gate_src_path cmd/research/auto.go)"
+SRC398_SRV="$(gate_src_path internal/server/research.go)"
+SRC398_RJS="$(gate_src_path web/src/pages/Research.jsx)"
+SRC398_RPJ="$(gate_src_path web/src/pages/ResearchPanels.jsx)"
+SRC398_ALL="$(gate_src_path web/src/pages/Research.jsx)"
+
+# ① 写端口径锁：发现入库 AvgExcess 恒 0（缺测哨兵），发现期超额只落 Metric/Reason
+CNT398=$((CNT398 + 1))
+F398_BUILD=$(sed -n '/^func buildPatternCandidate/,/^}/p' "$SRC398_AUTO")
+B398_LIT=$(printf '%s\n' "$F398_BUILD" | grep -cF 'Metric: p.Excess, AvgExcess: 0, IR: 0' || true)
+[ "${B398_LIT:-0}" = "1" ] || fail398 "写端口径锁：buildPatternCandidate 应恰 1 处 AvgExcess: 0（实得 ${B398_LIT:-0}）"
+CNT398=$((CNT398 + 1))
+F398_AUTO_ALL=$(cat "$SRC398_AUTO")
+if grep_q 'AvgExcess: p.Excess' F398_AUTO_ALL F; then fail398 "写端口径负锁：auto.go 仍把发现期超额写入 avg_excess"; fi
+
+# ② 后端透出锁：guard/params/fidelity/backtest_result_num + btEvidence.result_num
+F398_SRV=$(cat "$SRC398_SRV")
+for tok in '"fidelity": c.Fidelity' '"guard": c.Guard' '"params": c.Params' 'm["backtest_result_num"] = ev.Num'; do
+    CNT398=$((CNT398 + 1))
+    grep_q "$tok" F398_SRV F || fail398 "后端透出锁缺失：${tok}"
+done
+CNT398=$((CNT398 + 1))
+F398_EVID=$(sed -n '/type btEvidence struct/,/^\t}/p' "$SRC398_SRV")
+grep_q 'Num' F398_EVID F && grep_q 'result_num' F398_EVID F || fail398 "btEvidence 缺 result_num 字段"
+
+# ③ 口径分家锁：Research.jsx 独立函数与 researchPanelDeps / pollBacktest 切片
+F398_RJS=$(cat "$SRC398_RJS")
+for tok in 'function realBacktestExcess(c)' 'function patternEvidence(c)' '最新回测超额' "'样本外超额': /样本外超额=" 'patternEvidence, realBacktestExcess'; do
+    CNT398=$((CNT398 + 1))
+    grep_q "$tok" F398_RJS F || fail398 "Research.jsx 口径分家锁缺失：${tok}"
+done
+CNT398=$((CNT398 + 1))
+F398_POLL=$(sed -n '/function pollBacktest(c)/,/^  }/p' "$SRC398_RJS")
+grep_q "c.kind === 'pattern'" F398_POLL F && grep_q 'loadData()' F398_POLL F || fail398 "pollBacktest 缺 pattern 分家或 loadData() 刷新"
+CNT398=$((CNT398 + 1))
+P398_PAT=$(printf '%s\n' "$F398_POLL" | grep -n "c.kind === 'pattern'" | head -1 | cut -d: -f1 || true)
+P398_LD=$(printf '%s\n' "$F398_POLL" | grep -n 'loadData()' | head -1 | cut -d: -f1 || true)
+[ -n "${P398_PAT:-}" ] && [ -n "${P398_LD:-}" ] && [ "$P398_LD" -gt "$P398_PAT" ] || fail398 "pollBacktest 的 loadData() 必须在 pattern 分家之后"
+F398_RPJ=$(cat "$SRC398_RPJ")
+for tok in "(c.kind === 'factor' || c.kind === 'pattern')" '发现期前瞻超额' '—（形态不适用）'; do
+    CNT398=$((CNT398 + 1))
+    grep_q "$tok" F398_RPJ F || fail398 "ResearchPanels.jsx 形态分支锁缺失：${tok}"
+done
+CNT398=$((CNT398 + 1))
+F398_PATBR=$(sed -n "/^        ) : c.kind === 'pattern' ? (/,/^        ) : (/p" "$SRC398_RPJ")
+if grep_q 'fmtExcess(c.avg_excess)' F398_PATBR F; then fail398 "形态分支负锁：不得把 fmtExcess(c.avg_excess) 与发现期混用"; fi
+
+# ④ 无假回测负锁：非因子分支「回测超额」只来自 realBacktestExcess；因子分支 59 行不动
+CNT398=$((CNT398 + 1))
+B398_REAL=$(printf '%s\n' "$F398_RPJ" | grep -cF 'realBacktestExcess(c)' || true)
+[ "${B398_REAL:-0}" -ge 1 ] || fail398 "无假回测负锁：非因子分支「回测超额」必须来自 realBacktestExcess(c)"
+CNT398=$((CNT398 + 1))
+if grep_q 'btTested(c) ? fmtExcess(c.avg_excess)' F398_RPJ F; then fail398 "无假回测负锁：旧形态 btTested(c) ? fmtExcess(c.avg_excess) 禁止复活"; fi
+CNT398=$((CNT398 + 1))
+B398_FACT=$(printf '%s\n' "$F398_RPJ" | grep -cF 'btTested(c) ? (c.backtest_result_text || fmtExcess(c.avg_excess))' || true)
+[ "${B398_FACT:-0}" = "1" ] || fail398 "因子分支 59 行契约锁须恰 1 处（实得 ${B398_FACT:-0}）"
+
+# ⑤ 百分比单出口负锁（与 §113 同源，双保险）
+F398_ALL=$(cat "$SRC398_ALL")
+CNT398=$((CNT398 + 1))
+B398_PCT=$(printf '%s\n' "$F398_ALL" | grep -cF '* 100).toFixed(2)' || true)
+[ "${B398_PCT:-0}" = "1" ] || fail398 "百分比单出口锁：* 100).toFixed(2) 应恰 1 行（实得 ${B398_PCT:-0}）"
+CNT398=$((CNT398 + 1))
+if grep_q 'avg_excess \* 100' F398_ALL F; then fail398 "百分比单出口负锁：avg_excess * 100 禁止出现"; fi
+
+# ⑥ 行为腿 Go（含存在性校验，防 audit_gate_locks.py SH001 假锁）
+CNT398=$((CNT398 + 1))
+LIST398_N=$(go test ./cmd/research ./internal/server -list 'TestBuildPatternCandidateStoresZeroAvgExcess|TestCandidateListExposesPatternEvidenceKeys|TestCandidateBacktestRouting' 2>&1 | grep -cE '^Test(BuildPatternCandidateStoresZeroAvgExcess|CandidateListExposesPatternEvidenceKeys|CandidateBacktestRouting)$' || true)
+[ "${LIST398_N:-0}" = "3" ] || fail398 "Go 行为腿三用例存在性校验实得 ${LIST398_N:-0}（应为 3）"
+CNT398=$((CNT398 + 1))
+GO398_OUT=$(go test ./cmd/research ./internal/server -count=1 -run 'TestBuildPatternCandidateStoresZeroAvgExcess|TestCandidateListExposesPatternEvidenceKeys|TestCandidateBacktestRouting' 2>&1) || fail398 "Go 行为腿红"
+grep_q '^ok' GO398_OUT || fail398 "Go 行为腿缺 ok 读数"
+
+# ⑦ 行为腿前端
+CNT398=$((CNT398 + 1))
+VIT398_OUT=$(cd web && env -u NODE_OPTIONS npx vitest run src/__tests__/p3fe_pattern_candidate_card.test.jsx 2>&1) || fail398 "前端形态卡行为腿红"
+grep_q 'Test Files.*1 passed' VIT398_OUT || fail398 "前端形态卡行为腿缺通过读数"
+
+# ⑧ 自指锁
+CNT398=$((CNT398 + 1))
+for tok in "B398_FAILED" "CNT398" '[ "${B398_FAILED:-0}" = "0" ] || exit 1' "ok - §398 §PATTERN-CAND-CARD"; do
+    grep -qF "$tok" scripts/verify_changes.sh || fail398 "§398 自指锚缺失：${tok}"
+done
+[ "${B398_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §398 §PATTERN-CAND-CARD 锁通过（累计判定点 ${CNT398}）"
 echo ""
 
 echo "==> 全部通过"

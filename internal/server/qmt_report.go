@@ -805,6 +805,13 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
 			return
 		}
+		// 全局市场表 minute_klines 在研究库（trading.db）：与引擎预烘/回放/研究同库，
+		// 不能沿用外层 realDB() 的 live.db（2026-12-22 复核修）。
+		db = s.marketDB()
+		if db == nil {
+			writeError(w, 500, "market db not available")
+			return
+		}
 		now := cntime.Now()
 		bars, formatReason, discardReason := parseMinuteBarsEvent(ev, now)
 		if formatReason != "" {

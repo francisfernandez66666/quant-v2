@@ -1433,6 +1433,33 @@ func candidateAgeDays(createdAt string) float64 {
 //
 // English: F2 pattern-template search — defines templates from registered morphology operators,
 // grid-searches the parameter space for forward-excess after trigger, saving kind="pattern" candidates.
+// buildPatternCandidate §PATTERN-CAND-CARD（2026-12-22）：形态发现候选的纯构造函数。
+// 口径裁决：「回测超额」必须名副其实——avg_excess 只承载真实回测（B4 回填）的超额，
+// 发现期的前瞻超额存 Metric 与 reason（触发=/超额=/命中率=/样本外超额=），
+// 因此发现入库时 AvgExcess 恒为 0（与因子发现一致，0 是缺测哨兵）。
+// 本函数不碰 DB、不 log.Fatalf，供 §4.2 单测直接验证写端口径。
+// English: pure constructor for a discovered pattern candidate; AvgExcess stays 0 until a real
+// backtest backfills it, while the discovery-period forward excess lives in Metric and Reason.
+func buildPatternCandidate(p research.Pattern, start, end string, h, minTrigger int, minExcess, split float64) *store.Candidate {
+	condsJSON, _ := json.Marshal(p.Conds)
+	reason := fmt.Sprintf("触发=%d 超额=%.4f 命中率=%.2f 样本外超额=%.4f",
+		p.Triggers, p.Excess, p.HitRate, p.SampleOut)
+	params, _ := json.Marshal(map[string]any{
+		"start": start, "end": end, "h": h,
+		"min_trigger": minTrigger, "min_excess": minExcess, "split": split,
+	})
+	// 存候选：Factors=条件JSON，Weights=空，Reason=发现期证据；guard 统一 standard
+	// （形态搜索已过 MinTrigger/MinExcess 护栏），params 落参数快照（C4）。
+	return &store.Candidate{
+		Kind: "pattern", Status: "proposed", Guard: "standard", Params: string(params),
+		Factors: string(condsJSON), Weights: "{}",
+		Metric: p.Excess, AvgExcess: 0, IR: 0,
+		Horizon: h, Reason: reason,
+		// §0926E2E-12A 输入保真水印：形态发现同样吃日K近似（尾盘 14:57 门控在此口径不可触发）。
+		Fidelity: store.FidelityDailyKApprox,
+	}
+}
+
 func cmdDiscoverPatterns(db *store.DB, args []string) {
 	fs := flag.NewFlagSet("discover-patterns", flag.ExitOnError)
 	start := fs.String("start", "20200101", "起始日期 YYYYMMDD")
@@ -1491,7 +1518,6 @@ func cmdDiscoverPatterns(db *store.DB, args []string) {
 	live := []string{store.CandProposed, store.CandApproved, store.CandApplied, store.CandGrayscale}
 	for i := range results {
 		p := &results[i]
-		condsJSON, _ := json.Marshal(p.Conds)
 		// §S2 形态候选去重：以「模板名 + 条件签名」为组合，全状态占用即跳过。
 		sig := make([]string, 0, len(p.Conds)+1)
 		sig = append(sig, p.Name)
@@ -1502,26 +1528,13 @@ func cmdDiscoverPatterns(db *store.DB, args []string) {
 			log.Printf("§S2 形态候选已存在，跳过：[%s]", p.Name)
 			continue
 		}
-		reason := fmt.Sprintf("触发=%d 超额=%.4f 命中率=%.2f 样本外超额=%.4f",
-			p.Triggers, p.Excess, p.HitRate, p.SampleOut)
-		params, _ := json.Marshal(map[string]any{
-			"start": *start, "end": *end, "h": *h,
-			"min_trigger": *minTrigger, "min_excess": *minExcess, "split": *split,
-		})
-		// 存候选：Factors=模板名+条件JSON，Weights=空，Reason=证据；guard 统一 standard
-		// （形态搜索已过 MinTrigger/MinExcess 护栏），params 落参数快照（C4）。
-		id, err := db.SaveCandidate(&store.Candidate{
-			Kind: "pattern", Status: "proposed", Guard: "standard", Params: string(params),
-			Factors: string(condsJSON), Weights: "{}",
-			Metric: p.Excess, AvgExcess: p.Excess, IR: 0,
-			Horizon: *h, Reason: reason,
-			// §0926E2E-12A 输入保真水印：形态发现同样吃日K近似（尾盘 14:57 门控在此口径不可触发）。
-			Fidelity: store.FidelityDailyKApprox,
-		})
+		// §PATTERN-CAND-CARD：候选构造抽成纯函数，AvgExcess 恒 0（发现期超额只留在 Metric/Reason）。
+		cand := buildPatternCandidate(*p, *start, *end, *h, *minTrigger, *minExcess, *split)
+		id, err := db.SaveCandidate(cand)
 		if err != nil {
 			log.Fatalf("保存候选失败: %v", err)
 		}
-		log.Printf("  #%d [%s] %s", id, p.Name, reason)
+		log.Printf("  #%d [%s] %s", id, p.Name, cand.Reason)
 		for _, c := range p.Conds {
 			log.Printf("    %s ∈ [%.3f, %.3f)", c.Factor, c.Min, c.Max)
 		}

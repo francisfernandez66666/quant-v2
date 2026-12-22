@@ -84,6 +84,11 @@ def _early_account_uid(argv):
 
 
 ACCOUNT_UID = _early_account_uid(sys.argv[1:])
+
+
+def minute_bars_upload_enabled_for_account(uid):
+    """§MINUTE-K-BOX：仅 admin（默认账号）账号开启分钟 K 上传，facai 保持 false。"""
+    return str(uid) == DEFAULT_ACCOUNT_UID
 # §SELL-OBS-HOTRELOAD（2026-12-18）：盒端上行的同日快照落在本账号目录；
 # 只作为运行态参数注入，不进 payload/sha，也不进入任何静态 base。
 SELL_OBS_SNAPSHOT_PATH = os.path.join(
@@ -3159,6 +3164,37 @@ def flow_snapshot_digest(snapshot):
                           .encode()).hexdigest()[:16]
 
 
+def shared_runtime_digest(name, doc):
+    """Stable digest of a shared runtime artifact for the account sha payload.
+
+    Excludes volatile timestamps (built_at / generated_at) so cache refreshes
+    with identical content do not churn a new carrier version every cycle.
+    """
+    doc = doc if isinstance(doc, dict) else {}
+    if name == "vwap_pullback_curves":
+        curves = doc.get("curves") if isinstance(doc.get("curves"), dict) else {}
+        missing = doc.get("missing") if isinstance(doc.get("missing"), list) else []
+        stable = {
+            "day": str(doc.get("day") or ""),
+            "max_bar_day": str(doc.get("max_bar_day") or ""),
+            "stale": bool(doc.get("stale")),
+            "curve_config_fp": str(doc.get("curve_config_fp") or ""),
+            "curves": curves,
+            "missing": missing,
+        }
+    elif name == "minute_bars_need":
+        items = doc.get("items") if isinstance(doc.get("items"), list) else []
+        stable = {
+            "day": str(doc.get("day") or ""),
+            "max_codes": int(doc.get("max_codes") or 0),
+            "items": items,
+        }
+    else:
+        stable = doc
+    return hashlib.sha256(json.dumps(stable, ensure_ascii=True, sort_keys=True)
+                          .encode()).hexdigest()[:16]
+
+
 def _read_flow_inputs(day_compact):
     """Read today's money-flow readings from the research DB (read-only).
 
@@ -3432,8 +3468,11 @@ def bake_vwap_pullback_curves(day):
     tmp_path = out_path + ".tmp"
     timeout = float(os.environ.get("VWAP_CURVE_EXPORT_TIMEOUT_SEC", "60"))
     try:
+        # minute_klines/index_daily 在研究库 HOTRELOAD_DB（trading.db）；
+        # real_positions 在生产已隔离到 LIVE_DB（live.db），分别传，不能只读 live.db。
         proc = subprocess.run(
-            [bin_path, "--db", LIVE_DB, "--day", day, "--pool", "shared",
+            [bin_path, "--db", HOTRELOAD_DB, "--holdings-db", LIVE_DB,
+             "--day", day, "--pool", "shared",
              "--shared", SHARED_DOC_PATH, "--out", tmp_path],
             cwd=BUILD_DIR, capture_output=True, text=True, timeout=timeout)
     except Exception as exc:  # noqa: BLE001
@@ -3464,10 +3503,87 @@ def bake_vwap_pullback_curves(day):
     return doc
 
 
+MINUTE_BARS_NEED_CACHE_SEC = 600.0
+
+
+def bake_minute_bars_need(day, codes=None, now=None):
+    """§MINUTE-K-BOX：生成共享 minute_bars_need 回填清单，失败返回 {} 不阻断 fanout。
+
+    缓存 `BUILD_DIR/minute_bars_need.json` 最多复用 10 分钟（同一 day 且 generated_at
+    新鲜）；过期/缺失时调用 Go 命令导出（--db HOTRELOAD_DB 的 minute_klines 与
+    --holdings-db LIVE_DB 的 real_positions union）。启用账号仍由科段开关
+    minute_bars_upload_enabled 决定（仅 admin true）。
+    """
+    cache_path = os.path.join(BUILD_DIR, "minute_bars_need.json")
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    cached = _read_json(cache_path, None)
+    if isinstance(cached, dict) and str(cached.get("day") or "") == str(day) \
+            and isinstance(cached.get("items"), list):
+        try:
+            gen = datetime.datetime.fromisoformat(
+                str(cached.get("generated_at") or ""))
+            if gen.tzinfo is None:
+                gen = gen.replace(tzinfo=datetime.timezone.utc)
+            age = (now - gen).total_seconds()
+            if 0.0 <= age <= MINUTE_BARS_NEED_CACHE_SEC:
+                return cached
+        except (TypeError, ValueError):
+            pass
+    bin_path = os.environ.get(
+        "EXPORT_MINUTE_BARS_NEED_BIN", "/opt/quant/export_minute_bars_need")
+    if not os.path.exists(bin_path):
+        print("HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE reason=binary_absent path=%s"
+              % bin_path)
+        return {}
+    out_path = cache_path + ".tmp"
+    timeout = float(os.environ.get("MINUTE_BARS_NEED_EXPORT_TIMEOUT_SEC", "60"))
+    argv = [bin_path, "--db", HOTRELOAD_DB, "--holdings-db", LIVE_DB,
+            "--day", day, "--pool", "shared",
+            "--shared", SHARED_DOC_PATH, "--out", out_path]
+    if codes:
+        joined = ",".join(str(c) for c in codes if str(c).strip())
+        if joined:
+            argv += ["--codes", joined]
+    try:
+        proc = subprocess.run(argv, cwd=BUILD_DIR, capture_output=True,
+                              text=True, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        print("HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE reason=exec_error detail=%s"
+              % type(exc).__name__)
+        return {}
+    if proc.returncode != 0:
+        print("HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE reason=rc_%s"
+              % proc.returncode)
+        return {}
+    doc = _read_json(out_path, None)
+    try:
+        os.remove(out_path)
+    except OSError:
+        pass
+    if not isinstance(doc, dict):
+        print("HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE reason=invalid_json")
+        return {}
+    if str(doc.get("day") or "") != str(day):
+        print("HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE reason=day_mismatch got=%s want=%s"
+              % (doc.get("day") or "-", day))
+        return {}
+    if not isinstance(doc.get("items"), list):
+        print("HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE reason=items_missing")
+        return {}
+    try:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        _atomic_json(cache_path, doc)
+    except OSError:
+        pass
+    return doc
+
+
 def bake_shared(now=None):
     """§FACAI-BOX-SIGNALS U：每轮 fanout 开头烘一次共享层 -> carrier_shared.json。
 
-    锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → vwap_curves → side；
+    锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → vwap_curves → minute_bars_need → side；
     sector_map 跨日/过期烘空表、flow 跨日保旧只打读数不阻断 fanout（生成器真实异常/空产物仍 die）；其余关键段缺失/跨日/真实异常/空产物直接 die 整轮 fail-fast，只有全段成功才原子落盘。
     """
     global _IN_SHARED_BAKE
@@ -3588,6 +3704,31 @@ def bake_shared(now=None):
                   % type(exc).__name__)
             vwap_curves = {}
         params["vwap_pullback_curves"] = vwap_curves if isinstance(vwap_curves, dict) else {}
+
+        # 8b) 分钟 K 回填请求清单（§MINUTE-K-BOX）：缺失/过期/失败写 {} 不阻断 fanout。
+        try:
+            _need_codes = []
+            try:
+                _acct_root = os.path.join(DATA_DIR, "accounts")
+                for _name in sorted(os.listdir(_acct_root)):
+                    _doc = _read_json(os.path.join(
+                        _acct_root, _name, "carrier_params_runtime.json"), {}) or {}
+                    _ap = _doc.get("params") or {}
+                    _need_codes.extend(_ap.get("symbols") or [])
+                    _hp = _ap.get("hot_pool") or {}
+                    if isinstance(_hp, dict):
+                        _need_codes.extend((_hp.get("bullish") or {}).keys())
+            except OSError:
+                pass
+            for _k in sorted((params.get("precalc") or {}).keys()):
+                _need_codes.append(_k)
+            _need_codes += list(params.get("symbols") or [])
+            minute_need = bake_minute_bars_need(day, codes=_need_codes)
+        except Exception as exc:  # noqa: BLE001
+            print("HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE reason=exception_%s"
+                  % type(exc).__name__)
+            minute_need = {}
+        params["minute_bars_need"] = minute_need if isinstance(minute_need, dict) else {}
 
         # 9) side_policy 单飞合并（最新 + 广播 urgent req；异常 die）
         try:
@@ -4758,6 +4899,15 @@ def _main_impl():
                               sort_keys=True).encode()).hexdigest()[:16],
                           "sector_factor": {"enabled": _sector_enabled_eff,
                                             "amp": _sector_amp_eff},
+                          # §VWAP-PULLBACK-SHARED / §MINUTE-K-BOX（2026-12-22 复核）：
+                          # 共享运行态曲线与回填清单也是盒子产物的一部分，稳定摘要进 sha，
+                          # 否则内容变了会被 NOTHING_TO_DO 拦住、盒子永远停在旧清单。
+                          "vwap_pullback_curves": shared_runtime_digest(
+                              "vwap_pullback_curves",
+                              shared_params.get("vwap_pullback_curves")),
+                          "minute_bars_need": shared_runtime_digest(
+                              "minute_bars_need",
+                              shared_params.get("minute_bars_need")),
                           # §VWAP-PULLBACK-REMOTE：两枚生效值必须进 sha，否则账号改了云端
                           # 配置会被 NOTHING_TO_DO 拦成"没变"，盒子上永远停在旧数。
                           "vwap_pullback": {"pct": _vwap_pullback_eff,
@@ -4847,6 +4997,10 @@ def _main_impl():
     # 2b) 利好机会池烘参：top-N 高分票进 hot_pool（ASCII 键值，进产物前过 scrub 同规）。
     top = sorted(bullish.items(), key=lambda kv: -kv[1]["score"])[:HOT_POOL_MAX]
     doc2 = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))
+    # §MINUTE-K-BOX（2026-12-22 复核接线）：账号级运行态开关，仅 admin=true/facai=false，
+    # 每次烘焙显式落值（不依赖手工改运行态文件；merge_static_params 已按 uid 分面）。
+    doc2["params"]["minute_bars_upload_enabled"] = bool(
+        minute_bars_upload_enabled_for_account(ACCOUNT_UID))
     doc2["params"]["hot_pool"] = {
         "bullish": dict(top),
         "updated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),

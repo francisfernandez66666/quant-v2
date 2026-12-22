@@ -23,6 +23,7 @@ import (
 
 	"quant-trading-v2/internal/auth"
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/store"
 )
 
 // minuteJSONBars 构造 n 根测试用 5m bar 的 JSON 行。
@@ -196,7 +197,16 @@ func minuteBarsPostReport(t *testing.T, s *Server, uid string, body map[string]a
 
 // TestMinuteBarsReportEndpoint 验证 minute_bars 上报落库、幂等与归属校验。
 func TestMinuteBarsReportEndpoint(t *testing.T) {
-	s, db := newCarrierShadowServer(t)
+	s, liveDB := newCarrierShadowServer(t)
+	// §MINUTE-K-BOX（2026-12-22 复核）：minute_klines 必须落研究库（trading.db），
+	// 不得落入 outer realDB() 所用的 live.db；显式分开两库证明路由。
+	researchDB, err := store.Open(filepath.Join(t.TempDir(), "trading.db"))
+	if err != nil {
+		t.Fatalf("open research db: %v", err)
+	}
+	t.Cleanup(func() { researchDB.Close() })
+	s.researchDB = researchDB
+	db := researchDB
 	now := cntime.Now()
 	day := now.In(cntime.Loc).Format("20060102")
 	var bars [][]any
@@ -267,6 +277,9 @@ func TestMinuteBarsReportEndpoint(t *testing.T) {
 	}
 	if got, _ := db.MinuteBarsByDay("000522.SZ", 5, day); len(got) != 0 {
 		t.Fatalf("无 key 不应落库，got %d", len(got))
+	}
+	if got, _ := liveDB.MinuteBarsByDay("000521.SZ", 5, day); len(got) != 0 {
+		t.Fatalf("minute_klines 不得写入 live.db（实盘账本库），got %d", len(got))
 	}
 	if rawNoKey, _ := os.ReadFile(statePath); strings.Contains(string(rawNoKey), "u_nokey") {
 		t.Errorf("无 key 不应写状态: %s", rawNoKey)

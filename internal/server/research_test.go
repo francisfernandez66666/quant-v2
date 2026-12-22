@@ -447,3 +447,75 @@ func TestCandidateStatusToggleApprovedRejected(t *testing.T) {
 		t.Fatalf("驳回再改通过应 applied 且库 1 条, got status=%s count=%d", status(), libraryCount())
 	}
 }
+
+// TestCandidateListExposesPatternEvidenceKeys §PATTERN-CAND-CARD（2026-12-22）：
+// 候选列表透出 guard/params/fidelity 供形态卡渲染证据链与输入保真水印；
+// avg_excess 保持原值透传不重算，回放只出报告（result_num=0）时不把 0 冒充回测超额。
+func TestCandidateListExposesPatternEvidenceKeys(t *testing.T) {
+	s, db, _ := newTestResearchServer(t)
+	cid, err := db.SaveCandidate(&store.Candidate{
+		Kind: "pattern", Status: "proposed", Guard: "standard",
+		Factors: `[{"factor":"Drawdown20","min":0.15,"max":0.30}]`,
+		Params:  `{"start":"20230801","h":5}`, Fidelity: store.FidelityDailyKApprox,
+		Weights: "{}", Metric: 0.039236, AvgExcess: 0, IR: 0, Horizon: 5,
+		Reason: "触发=62 超额=0.0392 命中率=0.50 样本外超额=0.1693",
+	})
+	if err != nil || cid <= 0 {
+		t.Fatalf("SaveCandidate: id=%d err=%v", cid, err)
+	}
+	list := func() map[string]any {
+		rr := httptest.NewRecorder()
+		s.handleResearchCandidates(rr, httptest.NewRequest(http.MethodGet, "/api/research/candidates", nil))
+		if rr.Code != 200 {
+			t.Fatalf("列表状态码=%d", rr.Code)
+		}
+		var body struct {
+			Candidates []map[string]any `json:"candidates"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析列表失败: %v", err)
+		}
+		for _, c := range body.Candidates {
+			if int64(c["id"].(float64)) == cid {
+				return c
+			}
+		}
+		t.Fatalf("列表中未找到候选 #%d", cid)
+		return nil
+	}
+	// 无 done 回测任务：证据字段等值透出，avg_excess 仍为 0，无 backtest_result_num 键
+	c := list()
+	for k, want := range map[string]string{
+		"guard": "standard", "params": `{"start":"20230801","h":5}`,
+		"fidelity": store.FidelityDailyKApprox,
+	} {
+		if c[k] != want {
+			t.Fatalf("列表字段 %s=%v, want %q", k, c[k], want)
+		}
+	}
+	if c["avg_excess"].(float64) != 0 {
+		t.Fatalf("无回测时 avg_excess 应为 0, got %v", c["avg_excess"])
+	}
+	if _, ok := c["backtest_result_num"]; ok {
+		t.Fatalf("无 done 回测任务时不应出现 backtest_result_num 键")
+	}
+
+	// 模拟 TaskBacktestStrategy done + result_num=0 + result_text：列表给证据但不伪造超额
+	tid, err := db.EnqueueResearchTask(&store.ResearchTask{
+		Type: store.TaskBacktestStrategy, RefID: cid, Priority: "high",
+		Status: store.TaskQueued, Payload: `{"candidate_id":` + strconv.FormatInt(cid, 10) + `}`,
+	})
+	if err != nil || tid <= 0 {
+		t.Fatalf("EnqueueResearchTask: id=%d err=%v", tid, err)
+	}
+	if err := db.UpdateTaskRunState(tid, store.TaskDone, "100%", 0, "胜率 55.2%", ""); err != nil {
+		t.Fatalf("UpdateTaskRunState: %v", err)
+	}
+	c = list()
+	if c["backtest_done"] != true || c["backtest_result_text"] != "胜率 55.2%" {
+		t.Fatalf("回放证据缺失: %+v", c)
+	}
+	if c["backtest_result_num"].(float64) != 0 || c["avg_excess"].(float64) != 0 {
+		t.Fatalf("回放无数值时不得伪造超额: num=%v avg_excess=%v", c["backtest_result_num"], c["avg_excess"])
+	}
+}
