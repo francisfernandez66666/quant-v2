@@ -77,6 +77,7 @@ import Quant from '../pages/Quant.jsx'
 import * as api from '../api/index.js'
 import { dispatch, __reset as resetBus } from '../sseBus.js'
 import { MemoryRouter } from 'react-router-dom' // §W-04 子页签读 URL query，测试必须有 Router 上下文
+import { readPageSource } from './pageSource.js'
 
 async function flushMicrotasks() {
   await act(async () => {
@@ -167,7 +168,7 @@ describe('§0929FILL-NAME 成交流水名称旁证列', () => {
 
   // T5a：静态边界——rowKey 仍是 order_id（名称列不得变成行主键：两只股票同名即 React key 冲突）。
   it('T5a 流水表行主键仍是 order_id，未改用名称', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Quant.jsx'), 'utf8')
+    const src = readPageSource('Quant')
     // §F9 后数据源可能是 allFills（当前页+更早页去重），但行主键仍必须是 order_id。
     // 2026-12-11：表格改为受控分页封装 PagedTable（`<Table`/`<PagedTable` 两种标签都认），判据不变。
     const m = src.match(/<(?:PagedTable|Table) data=\{(?:trades\.fills|allFills)\} columns=\{fillsColumns\}[\s\S]{0,120}?rowKey="([^"]+)"/)

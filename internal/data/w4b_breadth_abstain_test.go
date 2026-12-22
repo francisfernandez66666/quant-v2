@@ -91,11 +91,25 @@ func TestW4BGetIndexDataBreadthRealValues(t *testing.T) {
 // T3：静态负锁——getEastMoneyIndexData 函数体内不得再出现字面量 1500（伪造默认防回潮）。
 // 只看真实代码：先剥行注释，避免说明性注释（本批修复注释会引用旧值）造成假红。
 func TestW4BNoFakeBreadthLiteralInSource(t *testing.T) {
-	srcBytes, err := os.ReadFile("market.go") // 测试工作目录＝包目录
+	// 2026-12-22 B-01：market.go 已拆成 market*.go 同包多文件，按包内全量源拼接定位函数体。
+	entries, err := os.ReadDir(".")
 	if err != nil {
-		t.Fatalf("读 market.go 失败: %v", err)
+		t.Fatalf("读包目录失败: %v", err)
 	}
-	src := string(srcBytes)
+	var all strings.Builder
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("读 %s 失败: %v", name, err)
+		}
+		all.Write(b)
+		all.WriteString("\n")
+	}
+	src := all.String()
 	start := strings.Index(src, "func (m *MarketAPI) getEastMoneyIndexData(")
 	end := strings.Index(src[start:], "\nfunc ")
 	if start < 0 || end < 0 {

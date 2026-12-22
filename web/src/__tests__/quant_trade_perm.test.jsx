@@ -60,6 +60,7 @@ import Quant from '../pages/Quant.jsx'
 import FundsOverviewCard from '../components/FundsOverviewCard.jsx'
 import { canStrict, canStrictAny, canLiveTrading, LIVE_TRAADING_PERMS } from '../utils/perm.js'
 import { __reset as resetBus } from '../sseBus.js'
+import { readPageSource } from './pageSource.js'
 
 // 默认推进 120ms 够首轮取数落地；LONG_MS 越过 60s 一轮兜底轮询——
 // 收盘对账那条腿只挂轮询（不在 startAdminReads 里立即打），不推进过 60s 就永远看不到它发没发，
@@ -206,7 +207,7 @@ describe('§MULTI-ACCT-B 批5 quant_trade 权限接线', () => {
   // Q6：静态锁——权限清单渲染必须有「量化交易」中文标签；实盘页路由与侧栏入口都用任一档判据。
   //     这类"文案/接线"锁是防回潮：漏一处就是勾选框显示英文位名、或朋友持位却看不见入口。
   it('Q6 静态锁：标签文案 + 路由守卫 + 判据单点', () => {
-    const read = (rel) => fs.readFileSync(path.join(HERE, '..', rel), 'utf8')
+    const read = (rel) => (/^pages\/(Research|Positions|Quant)\.jsx$/.test(rel) ? readPageSource(rel.slice(6, -4)) : fs.readFileSync(path.join(HERE, '..', rel), 'utf8'))
     const admin = read('pages/Admin.jsx')
     expect(admin, '用户管理页必须把 quant_trade 翻成「量化交易」').toMatch(/quant_trade:\s*'量化交易'/)
     const app = read('App.jsx')

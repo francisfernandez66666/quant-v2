@@ -58,6 +58,7 @@ vi.mock('../api/index.js', async () => {
 import Quant from '../pages/Quant.jsx'
 import { __reset as resetBus } from '../sseBus.js'
 import { MemoryRouter } from 'react-router-dom' // §W-04 子页签读 URL query，测试必须有 Router 上下文
+import { readPageSource } from './pageSource.js'
 
 async function settle(ms = 100) {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
@@ -138,7 +139,7 @@ describe('§0926E2E-17d 成员可见 admin 入口灰化', () => {
   // 成员态下 state 恒 null、DOM 打不到这些控件（真实路由打不到的死支不写 HTTP 断言），
   // 改按源码接线逐枚静态锁定：disabled 表达式必须消费 forbidden。
   it('G1b 成员态（state 未就绪打不到的写入口）：源码逐枚静态禁能锁', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Quant.jsx'), 'utf8')
+    const src = readPageSource('Quant')
     // 下列正则已在落码源码上逐枚验证（JSX 里 onClick={() => ...} 的括号/大括号须逐个转义）
     for (const [label, re] of [
       ['紧急停止', /disabled={forbidden}\s*title={forbidden \? ADMIN_ONLY_HINT : undefined}/],
@@ -186,7 +187,7 @@ describe('§0926E2E-17d 成员可见 admin 入口灰化', () => {
 
   // G3：静态防回潮锁——灰化机制的两枚关键字面量必须还在（注释行除外）
   it('G3 静态锁：Quant.jsx 保留 forbiddenHintProps 与 ADMIN_ONLY_HINT 接线', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Quant.jsx'), 'utf8')
+    const src = readPageSource('Quant')
       .split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
     expect(src).toMatch(/const ADMIN_ONLY_HINT\s*=/)
     expect(src).toMatch(/const forbiddenHintProps\s*=\s*forbidden/)

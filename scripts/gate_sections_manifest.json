@@ -44,7 +44,7 @@
    "qmt_gateway/tests/test_bridge_strategy_adapter.py",
    ".github/workflows/nightly-e2e.yml",
    "data/trade_time.go",
-   "internal/combat_agent/agent.go"
+   "internal/combat_agent/agent*.go"
   ],
   "12": [
    "qmt_gateway/tests/test_deal_direction.py",
@@ -76,9 +76,9 @@
   "22": [
    "server/research.go",
    "cmd/research/auto.go",
-   "internal/btreplay/replay.go",
+   "internal/btreplay/replay*.go",
    "internal/store/candidates.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/server/qmt.go",
    "internal/server/server*.go",
    "web/src/__tests__/setup.js",
@@ -90,7 +90,7 @@
    "scripts/build_apk.sh",
    "scripts/verify_deploy_guangzhou.sh",
    "deploy/qmt-win/service_definitions.ps1",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "S23/defs.sh",
    "S23/face.sh",
    "S23/face_mut1.sh",
@@ -109,11 +109,11 @@
   ],
   "25": [
    "internal/engine/engine*.go",
-   "internal/llm/llm.go",
+   "internal/llm/llm*.go",
    "web/src/components/Markdown.js"
   ],
   "26": [
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/engine/scoring_loop.go",
    "qmt_gateway/qmt_bridge_strategy.py",
    "qmt_gateway/qmt_bridge.py",
@@ -132,14 +132,14 @@
   ],
   "28": [
    "docs/FIX_PLAN_20260922.md",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/risk/gate.go",
-   "internal/trading/controller.go"
+   "internal/trading/controller*.go"
   ],
   "29": [
    "docs/FIX_PLAN_20260922.md",
    "internal/server/qmt.go",
-   "internal/store/real_positions.go"
+   "internal/store/real_positions*.go"
   ],
   "30": [
    "internal/trading/settlement.go",
@@ -170,7 +170,7 @@
   ],
   "34c": [
    "internal/strategies/n_shape/n_shape.go",
-   "internal/combat_agent/agent.go",
+   "internal/combat_agent/agent*.go",
    "internal/combat_agent/risk_tier.go",
    "R34C/risk_tier_mutated.go",
    "s/internal/combat_agent/risk_tier.go",
@@ -179,14 +179,14 @@
   ],
   "35": [
    "qmt_gateway/tests/test_channel_position_fields.py",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/server/qmt.go",
    "internal/server/server*.go",
    "qmt_gateway/broker.py"
   ],
   "36": [
    "internal/store/research_tasks.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "cmd/researchd/main.go"
   ],
   "37": [
@@ -207,7 +207,7 @@
   "39": [
    "internal/data/fetcher.go",
    "internal/data/source.go",
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "web/src/pages/Dashboard.js"
   ],
   "40": [
@@ -226,7 +226,7 @@
    "/paper_sell_anchors.js",
    "internal/engine/sell_anchor.go",
    "internal/engine/engine*.go",
-   "internal/store/store.go"
+   "internal/store/store*.go"
   ],
   "43": [
    "deploy/qmt-win/register_web_service.ps1",
@@ -235,7 +235,7 @@
    "scripts/check_deploy_static_locks.sh"
   ],
   "44": [
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "web/src/pages/Paper.js"
   ],
   "45": [
@@ -270,25 +270,25 @@
    "internal/trading/settlement.go",
    "internal/metrics/alerter.go",
    "internal/server/qmt.go",
-   "internal/trading/controller.go"
+   "internal/trading/controller*.go"
   ],
   "51": [
    "../ui.js",
-   "web/src/pages/Positions.js",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Positions*.js*",
+   "web/src/pages/Quant*.js*",
    "web/e2e/uat_full.spec.mjs"
   ],
   "52": [
    "internal/engine/engine*.go",
-   "internal/trading/controller.go",
-   "web/src/pages/Quant.js",
-   "internal/store/real_positions.go"
+   "internal/trading/controller*.go",
+   "web/src/pages/Quant*.js*",
+   "internal/store/real_positions*.go"
   ],
   "53": [
    "qmt_gateway/tests/test_report_contract.py",
    "internal/server/qmt.go",
-   "internal/store/store.go",
-   "internal/store/real_positions.go",
+   "internal/store/store*.go",
+   "internal/store/real_positions*.go",
    "qmt_gateway/contract/report_fields.js",
    "internal/strategy_engine/types.go",
    "cmd/quant/fina_cache.go",
@@ -325,13 +325,13 @@
    "web/src/utils/staleGuard.js"
   ],
   "57": [
-   "internal/store/store.go"
+   "internal/store/store*.go"
   ],
   "58": [
-   "internal/store/real_positions.go"
+   "internal/store/real_positions*.go"
   ],
   "59": [
-   "internal/store/real_positions.go"
+   "internal/store/real_positions*.go"
   ],
   "60": [
    "internal/signalctl/sell.go",
@@ -379,7 +379,7 @@
   "69": [
    "internal/trading/settlement_gauge_test.go",
    "internal/trading/settlement.go",
-   "internal/llm/llm.go",
+   "internal/llm/llm*.go",
    "internal/engine/scoring_loop.go",
    "internal/metrics/order_rate.go",
    "internal/metrics/alerter.go"
@@ -414,10 +414,10 @@
    "internal/metrics/alert_routing.go",
    "internal/server/library.go",
    "internal/research/windowed.go",
-   "web/src/pages/Research.js"
+   "web/src/pages/Research*.js*"
   ],
   "75": [
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/store/backtest_jobs.go",
    "internal/store/emotion_matrix.go"
   ],
@@ -442,7 +442,7 @@
   ],
   "79": [
    "cmd/research/survey.go",
-   "internal/btreplay/replay.go",
+   "internal/btreplay/replay*.go",
    "internal/server/known_strategy_forms_test.go",
    "scripts/survey_live_rules.sh",
    "scripts/uat_bootstrap.sh",
@@ -464,14 +464,14 @@
    "web/src/api/index.js"
   ],
   "84": [
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/store/fill_amendments.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/settlement.go",
    "internal/server/server*.go",
    "internal/server/fill_amendments.go",
    "internal/store/fill_conservation.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "web/src/api/index.js",
    "web/src/components/FillAmendPanel.js"
   ],
@@ -485,10 +485,10 @@
    "qmt_gateway/qmt_bridge_strategy.py",
    "qmt_gateway/store.py",
    "qmt_gateway/gateway.py",
-   "internal/store/real_positions.go"
+   "internal/store/real_positions*.go"
   ],
   "87": [
-   "internal/btreplay/replay.go",
+   "internal/btreplay/replay*.go",
    "internal/btreplay/sweep.go",
    "internal/btreplay/cost.go",
    "cmd/research/survey.go"
@@ -510,9 +510,9 @@
   "91": [
    "internal/store/minute_klines.go",
    "cmd/dataload/minute_sync.go",
-   "internal/btreplay/replay.go",
-   "internal/scheduler/worker.go",
-   "internal/store/store.go",
+   "internal/btreplay/replay*.go",
+   "internal/scheduler/worker*.go",
+   "internal/store/store*.go",
    "internal/btreplay/sweep.go",
    "internal/store/research_tasks.go",
    "internal/config/config.go"
@@ -536,7 +536,7 @@
    "AM_TMP/stub.py"
   ],
   "95": [
-   "internal/btreplay/replay.go",
+   "internal/btreplay/replay*.go",
    "cmd/research/btstrategy.go",
    "cmd/research/survey.go",
    "cmd/research/runtask.go",
@@ -565,12 +565,12 @@
    "docs/FIX_PLAN_20260925EVE.md"
   ],
   "98": [
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/metrics/alerter.go",
    "internal/metrics/alert_routing.go",
    "internal/server/qmt.go",
    "internal/trading/halt_a2_test.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "web/src/utils.js",
    "scripts/load_finance.py",
    "scripts/verify_nightly.sh",
@@ -583,19 +583,19 @@
    "internal/trading/settlement.go",
    "internal/trading/qmt_client.go",
    "internal/data/fetcher.go",
-   "internal/trading/controller.go",
-   "internal/store/real_positions.go",
+   "internal/trading/controller*.go",
+   "internal/store/real_positions*.go",
    "internal/server/admin.go",
    "internal/server/research_test.go",
    "internal/trading/qmt_admin.go",
    "internal/server/handlers_qmt_admin.go",
    "internal/server/server*.go",
    "web/src/api/index.js",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "scripts/uat_bootstrap.sh",
    "web/src/pages/Signals.js",
    "web/src/App.js",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "internal/sector_agent/agent.go",
    "internal/data/types.go",
    "internal/btreplay/sweep.go"
@@ -603,26 +603,26 @@
   "100": [
    "internal/config/config.go",
    "internal/risk/gate_test.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/risk/gate.go",
    "internal/server/report_contract_test.go",
    "qmt_gateway/tests/test_report_contract.py",
    "qmt_gateway/contract/positions_sample.js",
    "internal/btreplay/fina_input.go",
    "internal/btreplay/sweep.go",
-   "internal/btreplay/replay.go",
+   "internal/btreplay/replay*.go",
    "internal/research/ic.go",
    "internal/research/discover.go",
    "internal/research/scoring/scoring.go",
    "internal/strategies/factor/factor.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/strategy_engine/fina_pit.go",
    "cmd/quant/fina_cache.go",
    "internal/server/server*.go",
    "internal/server/handlers_fix.go",
    "internal/store/pnl_offset.go",
    "web/src/api/index.js",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "internal/server/pnl_offset_e1_test.go",
    "internal/store/pnl_offset_test.go",
    "web/src/__tests__/h2_positions_balance.test.js",
@@ -653,7 +653,7 @@
    "internal/risk/gate.go",
    "internal/config/config.go",
    "internal/server/qmt.go",
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/server/sse.go",
    "internal/server/server*.go",
    "qmt_gateway/gateway.py",
@@ -664,7 +664,7 @@
    "web/e2e/auth.setup.mjs",
    "web/src/pages/Dashboard.js",
    "internal/data/fetcher.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "cmd/qmt-mock/main.go",
    ".github/workflows/nightly-e2e.yml",
    "internal/server/llm_weekly_probe.go",
@@ -723,8 +723,8 @@
    "cmd/dataload/baostock.go",
    "cmd/dataload/degraded_source_load_test.go",
    "internal/store/research_tasks.go",
-   "internal/store/store.go",
-   "internal/scheduler/worker.go",
+   "internal/store/store*.go",
+   "internal/scheduler/worker*.go",
    "internal/scheduler/worker_m14_test.go",
    "internal/store/research_tasks_test.go",
    "../App.js",
@@ -768,11 +768,11 @@
   ],
   "108": [
    "internal/risk/gate.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/risk_gates.go",
    "internal/server/qmt.go",
    "internal/config/config.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "internal/signalctl/signalctl.go",
    "internal/combat_agent/adapter.go",
    "qmt_gateway/store.py",
@@ -834,9 +834,9 @@
    "web/src/pages/Dashboard.js"
   ],
   "294": [
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/store/signal_attr.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/fill_amendments.go",
    "internal/trading/advice.go",
    "internal/engine/engine*.go",
@@ -848,7 +848,7 @@
    "scripts/tests/test_signal_price_probe_20261203.py",
    "qmt_gateway/contract/report_fields.js",
    "qmt_gateway/contract/order_fields.js",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "web/src/utils/adviceFormat.js",
    "internal/server/signal_price_derive.go",
    "internal/config/carrier_knobs.go",
@@ -875,7 +875,7 @@
    "internal/store/daily_source.go",
    "cmd/pydata/tests/test_degraded_source.py",
    "cmd/dataload/degraded_source_load_test.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/data/tushare.go",
    "internal/trading/settlement.go",
    "internal/metrics/alerter.go",
@@ -899,7 +899,7 @@
    "web/src/components/DepthPanel.js",
    "web/src/pages/Watchlist.js",
    "web/src/components/priceFormat.js",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "web/src/styles.css",
    "web/src/api/index.js",
    "web/src/components/D1ConfigPanel.js",
@@ -947,7 +947,7 @@
    "internal/metrics/alert_router_state_test.go",
    "internal/metrics/alert_routing_test.go",
    "scripts/place_qmt_bridge.sh",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "web/src/__tests__/w7g_positions_pnl_fallback.test.js",
    "scripts/verify_changes.sh",
    "internal/metrics/alerter.go",
@@ -998,9 +998,9 @@
   ],
   "117": [
    "internal/store/research_tasks.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/config/config.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "internal/scheduler/worker_m14_test.go",
    "NG117/mutated.go",
    "s/mutated.go",
@@ -1069,7 +1069,7 @@
    "W123/fake_inline_write.go"
   ],
   "124": [
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/signalctl/sell.go",
    "internal/signalctl/anchor_shadow.go",
    "internal/engine/sell_shadow.go",
@@ -1078,7 +1078,7 @@
    "internal/paper/paper*.go",
    "internal/report/report.go",
    "web/src/pages/Paper.js",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "internal/store/anchor_signoff.go",
    "internal/store/manual_adjust.go",
    "W124M/fake_set.go",
@@ -1101,7 +1101,7 @@
    "internal/engine/intraday_t.go",
    "internal/paper/anchor_backfill.go",
    "internal/report/report.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "cmd/quant/main.go",
    "internal/engine/registry.go",
    "internal/engine/engine*.go",
@@ -1130,12 +1130,12 @@
    "W127M/fake_materialize.go"
   ],
   "128": [
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/engine/tlive_state.go",
    "internal/risk/gate.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/trading/executor.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/server/t_rounds_api.go",
    "internal/config/config.go",
    "internal/store/fill_first_buy.go",
@@ -1166,7 +1166,7 @@
    "internal/engine/qmt_auto_test.go"
   ],
   "132": [
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/research/market_state.go",
    "internal/engine/engine*.go",
    "internal/server/handlers_fix.go",
@@ -1176,7 +1176,7 @@
   "133": [
    "internal/paper/t_rounds.go",
    "internal/engine/tlive_state.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/paper/t_cost_calib_b1_test.go",
    "internal/engine/t_cost_calib_b1_test.go"
   ],
@@ -1205,18 +1205,18 @@
    "qmt_gateway/qmt_bridge_strategy.py",
    "qmt_gateway/gateway.py",
    "qmt_gateway/store.py",
-   "internal/store/real_positions.go",
-   "internal/trading/controller.go",
+   "internal/store/real_positions*.go",
+   "internal/trading/controller*.go",
    "qmt_gateway/tests/test_manual_sync.py",
    "qmt_gateway/README.md",
    "W136/qmt_gateway/store.py"
   ],
   "137": [
    "internal/engine/tlive_state.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/engine/engine*.go",
    "internal/store/signal_decisions.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/server/server*.go",
    "internal/server/t_rounds_api.go",
    "internal/server/signal_decisions_api.go",
@@ -1226,14 +1226,14 @@
   "138": [
    "internal/trading/session_guard.go",
    "internal/config/config.go",
-   "internal/trading/controller.go",
-   "internal/store/real_positions.go",
+   "internal/trading/controller*.go",
+   "internal/store/real_positions*.go",
    "internal/engine/engine*.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/server/qmt.go",
    "qmt_gateway/store.py",
    "qmt_gateway/gateway.py",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "internal/server/handlers_fix.go",
    "internal/trading/market_closed_20261031_test.go",
    "qmt_gateway/tests/test_cancel_state.py",
@@ -1246,7 +1246,7 @@
   ],
   "139": [
    "internal/engine/funds_today.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/engine/tlive_state.go",
    "internal/engine/scoring_loop.go",
    "qmt_gateway/broker.py",
@@ -1267,8 +1267,8 @@
    "internal/server/qmt.go",
    "internal/trading/session_guard.go",
    "scripts/contract_ledger.tsv",
-   "internal/store/real_positions.go",
-   "internal/trading/controller.go",
+   "internal/store/real_positions*.go",
+   "internal/trading/controller*.go",
    "internal/trading/trade_actions_20261105.go",
    "internal/server/paper.go",
    "internal/server/admin.go",
@@ -1279,13 +1279,13 @@
   ],
   "141": [
    "internal/engine/engine*.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/paper/t_rounds.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "web/src/pages/Signals.js",
    "web/src/components/TRoundsCard.js",
    "internal/engine/registry.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/engine/tlive_state.go",
    "internal/engine/funds_today.go",
    "scripts/verify_changes.sh",
@@ -1299,9 +1299,9 @@
    "qmt_gateway/handler.py",
    "qmt_gateway/gateway.py",
    "internal/trading/qmt_client.go",
-   "internal/trading/controller.go",
-   "internal/store/real_positions.go",
-   "internal/store/store.go",
+   "internal/trading/controller*.go",
+   "internal/store/real_positions*.go",
+   "internal/store/store*.go",
    "internal/engine/funds_today.go",
    "internal/engine/scoring_loop.go",
    "qmt_gateway/tests/test_order_state_pull.py",
@@ -1315,7 +1315,7 @@
    "web/src/components/FundsOverviewCard.js",
    "web/src/components/SignalDecisionsCard.js",
    "internal/config/config.go",
-   "internal/engine/intraday_t_live.go"
+   "internal/engine/intraday_t_live*.go"
   ],
   "143": [
    "qmt_gateway/gateway.py",
@@ -1339,7 +1339,7 @@
    "internal/server/qmt.go",
    "internal/server/server*.go",
    "internal/server/paper.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/risk/gate.go",
    "internal/engine/cash_scope.go",
    "internal/trading/settlement.go",
@@ -1348,8 +1348,8 @@
    "internal/trading/cash_scope_test.go",
    "web/src/api/index.js",
    "web/src/utils/perm.js",
-   "web/src/pages/Positions.js",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Positions*.js*",
+   "web/src/pages/Quant*.js*",
    "web/src/pages/Admin.js",
    "web/src/components/FundsOverviewCard.js",
    "web/src/components/ExecutionRiskPanel.js",
@@ -1426,7 +1426,7 @@
    "internal/trading/subscription.go",
    "qmt_gateway/gateway.py",
    "internal/server/qmt.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/trading/settlement.go",
    "internal/config/config.go",
    "qmt_gateway/contract/subscription_codes.js",
@@ -1434,7 +1434,7 @@
    "qmt_gateway/tests/test_subscription_codes.py",
    "web/src/__tests__/subscription_orders_ui_20261101.test.js",
    "docs/RUNBOOK_QMT_DAILY.md",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "qmt_gateway/qmt_bridge_strategy.py",
    "qmt_gateway/handler.py"
   ],
@@ -1466,7 +1466,7 @@
    "internal/server/handlers_fix.go"
   ],
   "163": [
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/engine/funds_today.go",
    "internal/data/qmt_feed.go",
    "internal/engine/engine*.go"
@@ -1475,7 +1475,7 @@
    "internal/data/quote_feed_hub.go",
    "internal/data/qmt_feed.go",
    "internal/server/handlers_fix.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/config/config.go",
    "cmd/quant/runtime_switches.go",
    "internal/server/handlers_runtime_config.go",
@@ -1485,7 +1485,7 @@
   ],
   "165": [
    "internal/data/market_index.go",
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/engine/engine*.go",
    "internal/engine/funds_today.go",
    "internal/engine/tlive_state.go",
@@ -1555,7 +1555,7 @@
    "internal/auth/auth.go",
    "internal/server/server*.go",
    "internal/config/config.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/engine/scoring_loop.go",
    "internal/metrics/alerter.go",
    "internal/metrics/alert_routing.go",
@@ -1569,7 +1569,7 @@
    "W170/mirror/internal/auth/auth.go",
    "web/src/pages/Dashboard.js",
    "web/src/__tests__/friend_leg_dashboard_labels_20261103.test.js",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "internal/engine/engine*.go",
    "web/e2e/friend_leg.spec.mjs",
    "scripts/probe_wg_guangzhou.sh",
@@ -1585,7 +1585,7 @@
   "173": [
    "internal/trading/external_brain.go",
    "internal/trading/qmt_client.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/engine/scoring_loop.go",
    "internal/engine/engine*.go",
    "internal/metrics/alert_routing.go",
@@ -1627,7 +1627,7 @@
   "174": [
    "internal/engine/consult.go",
    "internal/engine/consult_data_round.go",
-   "internal/llm/llm.go",
+   "internal/llm/llm*.go",
    "internal/config/config.go",
    "internal/server/handlers_runtime_config.go",
    "web/src/pages/ConsultDataRoundCard.js",
@@ -1640,7 +1640,7 @@
    "internal/server/signal_trades_api.go",
    "internal/server/qmt_test.go",
    "internal/server/qmt.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/trading/external_brain.go",
    "internal/store/research_tasks.go",
    "internal/store/research_tasks_test.go",
@@ -1650,13 +1650,13 @@
    "scripts/gen_industry_buckets_gz.py",
    "scripts/carrier_hot_reload_gz.py",
    "qmt_gateway/qmt_internal_strategy.py",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "docs/PLAN_D1_SIGNED_NEWS_GATE_20261112.md"
   ],
   "176": [
    "internal/combat_agent/d1_scorer.go",
    "internal/combat_agent/sell_side.go",
-   "internal/combat_agent/agent.go",
+   "internal/combat_agent/agent*.go",
    "internal/engine/scoring_loop.go",
    "internal/engine/sell_shadow.go",
    "internal/engine/engine*.go",
@@ -1686,21 +1686,21 @@
    "internal/engine/engine*.go",
    "internal/trading/qmt_client.go",
    "internal/engine/scoring_loop.go",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "qmt_gateway/qmt_internal_strategy.py",
    "scripts/pregen_carrier_factors_gz.py",
    "scripts/carrier_hot_reload_gz.py",
    "internal/report/report.go",
    "internal/server/signal_trades_api.go",
    "internal/server/admin.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "qmt_gateway/tests/test_precalc_v2_20261111.py",
    "internal/server/qmt.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/trading/external_brain.go",
    "internal/scheduler/scheduler.go",
    "internal/store/research_tasks.go",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "deploy/qmt-friend/install_tasks.ps1",
    "deploy/qmt-friend/watchdog.ps1",
    "internal/server/qmt_test.go",
@@ -1717,10 +1717,10 @@
    "internal/server/qmt_freshness_test.go",
    "qmt_gateway/broker_reads.py",
    "qmt_gateway/report_uplink.py",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/real_positions_anchor_test.go",
    "qmt_gateway/contract/report_fields.js",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "internal/store/manual_book.go",
    "internal/store/manual_snapshot_test.go",
    "internal/server/qmt_test.go",
@@ -1732,7 +1732,7 @@
   ],
   "179": [
    "internal/store/trade_results.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/trade_results_test.go",
    "internal/server/qmt.go",
    "qmt_gateway/broker_reads.py",
@@ -1745,7 +1745,7 @@
    "internal/data/sector_scanner.go",
    "internal/data/sector_constituents_merge_test.go",
    "internal/store/trade_result_legs.go",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "web/src/__tests__/sell_separate_row_20261207.test.js",
    "web/e2e/uat_full.spec.mjs",
    "docs/UAT_FIX_PLAN_20261114.md"
@@ -1781,7 +1781,7 @@
   ],
   "186": [
    "scripts/verify_changes.sh",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "scripts/uat_fix_20261114_mutations.py"
   ],
   "187": [
@@ -1798,7 +1798,7 @@
   ],
   "189": [
    "internal/trading/errors.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/trading/qmt_admin.go",
    "internal/server/handlers_qmt_admin.go",
    "internal/server/uat_fix_20261114_test.go",
@@ -1831,7 +1831,7 @@
    "internal/store/anchor_signoff_test.go"
   ],
   "193": [
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "web/e2e/uat_full.spec.mjs",
    "web/src/__tests__/pos_real_new_entry_20261117.test.js",
    "src/__tests__/pos_real_new_entry_20261117.test.js"
@@ -1867,7 +1867,7 @@
    "tests/test_wiring_completeness_20261117.py"
   ],
   "199": [
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/combat_agent/d1_scorer.go",
    "internal/store/d1_scores.go",
    "internal/engine/engine*.go",
@@ -1907,7 +1907,7 @@
    "tests/test_price_probe_20261118.py"
   ],
   "205": [
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/paper/anchor_backfill.go",
    "internal/store/t_live_readmodel_test.go",
    "qmt_gateway/local_executor_params.js",
@@ -1918,12 +1918,12 @@
    "internal/engine/intraday_t_live_test.go"
   ],
   "206": [
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/engine/engine*.go",
    "internal/server/t_rounds_api.go",
    "web/src/api/index.js",
    "web/src/components/FundsOverviewCard.js",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "src/__tests__/funds_publish_20261028.test.js"
   ],
   "207": [
@@ -1965,7 +1965,7 @@
    "qmt_gateway/local_executor.py",
    "STAGE/qmt_gateway/local_executor_params.js",
    "internal/store/anchor_book.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/paper/paper*.go",
    "tests/test_carrier_budget_release_20261119.py",
    "tests/test_hotreload_static_params.py"
@@ -2023,7 +2023,7 @@
    "internal/risk/gate.go",
    "internal/engine/engine*.go",
    "internal/engine/dispatch_live.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "internal/trading/executor.go",
    "qmt_gateway/contract/order_fields.js",
    "internal/signalctl/flow_freshness_test.go"
@@ -2035,7 +2035,7 @@
   "223": [
    "internal/signalctl/flow_freshness.go",
    "internal/signalctl/regime.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/store/flow_factor_daily.go",
    "internal/store/flow_factor_daily_test.go"
   ],
@@ -2044,16 +2044,16 @@
    "internal/signalctl/flow_freshness.go",
    "internal/store/flow_factor_daily.go",
    "internal/engine/engine*.go",
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/data/index_amount_series_test.go"
   ],
   "227": [
    "internal/data/flow_money.go",
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/signalctl/flow_freshness.go",
    "internal/signalctl/signalctl.go",
    "internal/store/flow_factor_daily.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/engine/engine*.go",
    "internal/data/types.go",
    "internal/engine/flow_resilience.go",
@@ -2101,18 +2101,18 @@
    "qmt_gateway/tests/test_local_executor.py"
   ],
   "233": [
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/data/market_index.go",
    "internal/server/qmt.go",
    "internal/server/signal_card.go",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "web/src/utils/signalCard.js",
    "web/src/components/SignalCardModal.js"
   ],
   "234": [
    "internal/config/config.go",
    "internal/paper/t_rounds.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "qmt_gateway/rules_t.py",
    "qmt_gateway/qmt_internal_strategy.py",
    "qmt_gateway/flow_proxy.py",
@@ -2219,9 +2219,9 @@
    "internal/server/carrier.go",
    "qmt_gateway/rules_factor.py",
    "internal/research/apply.go",
-   "internal/combat_agent/agent.go",
+   "internal/combat_agent/agent*.go",
    "internal/engine/funds_today.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/engine/derive_carrier.go",
    "internal/paper/t_rounds.go",
    "qmt_gateway/rules_t.py",
@@ -2244,7 +2244,7 @@
   "240": [
    "internal/signalctl/side_policy.go",
    "qmt_gateway/tests/test_rules_sizing.py",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "qmt_gateway/local_executor_params.js",
    "internal/config/carrier_knobs.go",
    "internal/engine/engine*.go",
@@ -2333,14 +2333,14 @@
   ],
   "253": [
    "internal/server/library.go",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "src/__tests__/library_backtest_all.test.js"
   ],
   "254": [
    "scripts/carrier_hot_reload_gz.py",
    "scripts/carrier_hot_reload.sh",
    "scripts/sync_strategy_switches.py",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "qmt_gateway/tests/test_carrier_enabled_filter_20261127.py"
   ],
   "255": [
@@ -2373,7 +2373,7 @@
    "internal/strategies/factor/evaluate_series.go",
    "internal/factor/factor.go",
    "internal/btreplay/series_input.go",
-   "internal/btreplay/replay.go",
+   "internal/btreplay/replay*.go",
    "internal/research/assemble.go",
    "internal/research/panels.go",
    "internal/store/replay_inputs.go",
@@ -2389,7 +2389,7 @@
    "qmt_gateway/rules_factor.py",
    "qmt_gateway/qmt_internal_strategy.py",
    "qmt_gateway/local_executor_params.js",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "cmd/dataload/replay_inputs.go",
    "internal/research/panels.go",
    "internal/research/market_legs.go",
@@ -2397,7 +2397,7 @@
    "internal/research/assemble.go"
   ],
   "260": [
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/store/replay_inputs.go",
    "cmd/backfill_stock_moneyflow/backfill_stock_moneyflow_gz.go",
    "internal/research/market_legs.go",
@@ -2411,7 +2411,7 @@
   ],
   "261": [
    "internal/scheduler/moneyflow_gate.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "internal/config/config.go",
    "internal/server/flow_status.go",
    "qmt_gateway/flow_collector.py",
@@ -2425,7 +2425,7 @@
    "internal/scheduler/scheduler.go",
    "web/src/components/FlowFactorCard.js",
    "web/src/__tests__/flow_factor_card_stock_20261128.test.js",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "web/src/__tests__/research_moneyflow_gate_banner_20261128.test.js",
    "cmd/researchd/main.go"
   ],
@@ -2451,13 +2451,13 @@
    "cmd/dataload/replay_inputs.go"
   ],
   "264": [
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "internal/scheduler/scheduler.go",
    "internal/config/config.go"
   ],
   "265": [
    "cmd/research/auto.go",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "internal/server/research.go",
    "src/__tests__/status_toggle_contract.test.js"
   ],
@@ -2476,11 +2476,11 @@
   ],
   "269": [
    "internal/config/config.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "cmd/research/runtask.go",
    "cmd/research/auto.go",
    "internal/scheduler/scheduler.go",
-   "internal/btreplay/replay.go"
+   "internal/btreplay/replay*.go"
   ],
   "270": [
    "internal/metrics/alerter.go",
@@ -2521,7 +2521,7 @@
    "internal/risk/gate.go",
    "risk/gate.go",
    "internal/newsagent/classifier.go",
-   "internal/llm/llm.go",
+   "internal/llm/llm*.go",
    "internal/engine/gold_paper_bridge.go",
    "internal/engine/registry.go",
    "internal/signalctl/signalctl.go"
@@ -2565,7 +2565,7 @@
   "280": [
    "qmt_gateway/qmt_internal_strategy.py",
    "qmt_gateway/local_executor.py",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/trade_results.go",
    "internal/store/trade_results_test.go",
    "scripts/derive_carrier_params.py",
@@ -2575,7 +2575,7 @@
    "internal/signalctl/sell.go",
    "internal/config/carrier_knobs.go",
    "scripts/pregen_carrier_factors_gz.py",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "qmt_gateway/tests/test_sell_line_shift_20261201.py",
    "qmt_gateway/tests/test_t_leg_reachability_20261201.py"
   ],
@@ -2583,7 +2583,7 @@
    "internal/signalctl/side_policy.go",
    "internal/engine/engine*.go",
    "internal/signalctl/sizing.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "qmt_gateway/rules_sizing.py",
    "qmt_gateway/qmt_internal_strategy.py",
    "internal/engine/funds_today.go",
@@ -2598,7 +2598,7 @@
   "283": [
    "qmt_gateway/qmt_internal_strategy.py",
    "internal/trading/limit_clamp_20261201.go",
-   "internal/trading/controller.go",
+   "internal/trading/controller*.go",
    "qmt_gateway/tests/test_budget_release_zero_fill_20261201.py"
   ],
   "284": [
@@ -2610,7 +2610,7 @@
   "292": [
    "internal/data/flow_resilience.go",
    "internal/data/flow_money.go",
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/engine/flow_resilience.go",
    "internal/data/throttle.go",
    "internal/engine/engine*.go",
@@ -2652,7 +2652,7 @@
    "internal/server/handlers_runtime_config.go",
    "internal/engine/registry.go",
    "internal/engine/engine*.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/engine/scoring_loop.go",
    "internal/server/qmt.go",
    "docs/PLAN_MULTITENANT_POSITION_LAYER_20261202.md"
@@ -2662,8 +2662,8 @@
    "internal/book/book_test.go",
    "internal/ordbudget/ordbudget.go",
    "internal/data/limitup_pct.go",
-   "internal/store/store.go",
-   "internal/store/real_positions.go",
+   "internal/store/store*.go",
+   "internal/store/real_positions*.go",
    "qmt_gateway/contract/report_fields.js",
    "scripts/verify_changes.sh",
    "internal/assetclass/assetclass.go",
@@ -2678,7 +2678,7 @@
    "internal/engine/funds_today.go",
    "internal/engine/buy_reserve.go",
    "internal/config/config.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "scripts/carrier_hot_reload_gz.py",
    "qmt_gateway/rules_t.py",
    "scripts/derive_carrier_params.py",
@@ -2717,7 +2717,7 @@
    "internal/engine/dispatch_live.go",
    "internal/risk/gate.go",
    "internal/assetclass/asset_spec.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "web/src/pages/Admin.js"
   ],
   "298": [
@@ -2753,7 +2753,7 @@
   "300": [
    "internal/engine/engine*.go",
    "internal/book/book.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/engine/buy_reserve.go",
    "internal/engine/funds_today.go",
    "internal/engine/pattern_pool.go",
@@ -2765,7 +2765,7 @@
    "internal/server/handlers_fix.go"
   ],
   "301": [
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "internal/trading/advice.go",
    "internal/engine/scoring_loop.go",
    "internal/trading/discipline_tracker.go",
@@ -2792,13 +2792,13 @@
    "internal/store/manual_adjust.go",
    "internal/server/manual_book.go",
    "internal/engine/manual_high_water.go",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "internal/engine/manual_book_source.go",
    "web/src/api/index.js",
    "internal/config/config.go"
   ],
   "304": [
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/cost_basis.go",
    "internal/trading/advice.go",
    "internal/server/handlers_fix.go",
@@ -2826,7 +2826,7 @@
    "web/e2e/x_account_scope.spec.mjs",
    "web/playwright.config.mjs",
    "internal/server/server*.go",
-   "web/src/pages/Positions.js",
+   "web/src/pages/Positions*.js*",
    "qmt_gateway/tests/test_internal_strategy_sandbox.py",
    "qmt_gateway/tests/test_queued_broker.py",
    ".github/workflows/ci.yml",
@@ -2858,15 +2858,15 @@
    "internal/research/sampler.go",
    "cmd/research/auto.go",
    "internal/research/windowed.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "internal/config/config.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "cmd/research/runtask.go"
   ],
   "311": [
    "internal/research/factor_health.go",
    "cmd/research/auto.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "web/e2e/friend_leg.spec.mjs"
   ],
   "312": [
@@ -2924,15 +2924,15 @@
    "internal/config/config.go"
   ],
   "319": [
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "scripts/carrier_hot_reload_gz.py",
    "internal/store/research_tasks.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "cmd/research/runtask.go",
    "internal/server/research.go",
    "internal/research/sector_quadrant.go",
    "internal/server/server*.go",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "internal/server/sector_quadrant.go",
    "web/src/utils/sectorQuadrant.js",
    "web/src/__tests__/sector_quadrant_shadow_20261208.test.js",
@@ -2954,7 +2954,7 @@
    "internal/research/sector_quadrant.go",
    "cmd/research/runtask.go",
    "internal/server/sector_quadrant.go",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "web/src/utils/sectorQuadrant.js",
    "web/src/__tests__/sector_quadrant_matrix_20261208.test.js",
    "web/src/__tests__/sector_quadrant_chart_20261208.test.js"
@@ -2962,7 +2962,7 @@
   "322": [
    "web/src/components/SectorQuadrantChart.js",
    "web/src/utils/sectorQuadrant.js",
-   "web/src/pages/Research.js",
+   "web/src/pages/Research*.js*",
    "web/src/__tests__/sector_quadrant_chart_20261208.test.js",
    "src/__tests__/sector_quadrant_chart_20261208.test.js",
    "docs/PLAN_SECTOR_FACTOR_20261208.md"
@@ -3006,7 +3006,7 @@
   "326": [
    "internal/server/qmt.go",
    "qmt_gateway/local_executor_params.js",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "qmt_gateway/qmt_internal_strategy.py",
    "web/src/__tests__/quant_strategy_carrier_support_20261209.test.js",
    "scripts/build_local_executor.py",
@@ -3046,12 +3046,12 @@
    "internal/risk/gate.go",
    "cmd/quant/main.go",
    "internal/server/risk_gates.go",
-   "web/src/pages/Quant.js"
+   "web/src/pages/Quant*.js*"
   ],
   "332": [
    "internal/store/tca_real.go",
    "internal/server/qmt.go",
-   "web/src/pages/Quant.js"
+   "web/src/pages/Quant*.js*"
   ],
   "333": [
    "internal/config/config.go",
@@ -3062,7 +3062,7 @@
    "internal/metrics/alerter.go",
    "internal/metrics/alert_routing.go",
    "internal/store/settlement.go",
-   "web/src/pages/Quant.js"
+   "web/src/pages/Quant*.js*"
   ],
   "334": [
    "internal/server/carrier_shadow.go",
@@ -3076,13 +3076,13 @@
    "internal/server/abstain_status.go",
    "web/src/components/AbstainCodesCard.js",
    "qmt_gateway/qmt_internal_strategy.py",
-   "internal/store/store.go"
+   "internal/store/store*.go"
   ],
   "336": [
    "internal/config/cap_consistency.go",
    "internal/server/server*.go",
    "web/src/components/CapConsistencyCard.js",
-   "web/src/pages/Quant.js"
+   "web/src/pages/Quant*.js*"
   ],
   "337": [
    "internal/data/kline_freshness.go",
@@ -3091,14 +3091,14 @@
    "internal/engine/position_review.go",
    "internal/server/handlers_fix.go",
    "internal/engine/kline_asof_readout.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "web/src/__tests__/daily_review.test.js",
    "internal/engine/engine*.go"
   ],
   "338": [
    "internal/data/throttle.go",
    "/throttle.go",
-   "internal/data/market.go",
+   "internal/data/market*.go",
    "internal/data/market_index.go",
    "internal/data/rate.go",
    "internal/engine/flow_resilience.go",
@@ -3137,7 +3137,7 @@
    "internal/engine/engine*.go",
    "qmt_gateway/report_uplink.py",
    "internal/server/qmt.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/store/vwap_persist_test.go",
    "scripts/verify_carrier_delivery_gz.sh",
    "qmt_gateway/tests/test_vwap_pullback_remote_20261215.py",
@@ -3147,13 +3147,13 @@
    "qmt_gateway/broker_reads.py",
    "qmt_gateway/report_uplink.py",
    "internal/server/qmt.go",
-   "internal/store/real_positions.go",
+   "internal/store/real_positions*.go",
    "internal/metrics/metrics.go",
    "internal/config/history.go",
    "scripts/carrier_hot_reload_gz.py",
    "scripts/carrier_bake_fanout_gz.py",
    "internal/server/leg_status.go",
-   "web/src/pages/Quant.js"
+   "web/src/pages/Quant*.js*"
   ],
   "342": [
    "internal/store/signal_live.go",
@@ -3162,7 +3162,7 @@
    "qmt_gateway/qmt_internal_strategy.py",
    "qmt_gateway/tests/test_internal_strategy_signal_watch_20261216.py",
    "web/src/utils/adviceFormat.js",
-   "web/src/pages/Quant.js"
+   "web/src/pages/Quant*.js*"
   ],
   "350": [
    "internal/strategies/patternlib/bars.go",
@@ -3175,7 +3175,7 @@
    "qmt_gateway/qmt_internal_strategy.py",
    "internal/config/config.go",
    "internal/combat_agent/rank_wiring.go",
-   "internal/combat_agent/agent.go",
+   "internal/combat_agent/agent*.go",
    "qmt_gateway/tests/test_five_strategies_20261216.py"
   ],
   "351": [
@@ -3196,7 +3196,7 @@
   ],
   "354": [
    "internal/combat_agent/momentum.go",
-   "internal/combat_agent/agent.go",
+   "internal/combat_agent/agent*.go",
    "internal/config/config.go",
    "internal/combat_agent/position_exits.go"
   ],
@@ -3210,7 +3210,7 @@
   "356": [
    "internal/server/qmt.go",
    "internal/server/carrier_dirty.go",
-   "web/src/pages/Quant.js",
+   "web/src/pages/Quant*.js*",
    "web/src/pages/Paper.js",
    "scripts/carrier_bake_fanout_gz.py",
    "internal/config/config.go",
@@ -3264,7 +3264,7 @@
    "internal/paper/short.go",
    "internal/paper/t_rounds.go",
    "internal/engine/engine*.go",
-   "internal/engine/intraday_t_live.go",
+   "internal/engine/intraday_t_live*.go",
    "internal/strategies/patternlib/guards.go",
    "internal/risk/gate.go",
    "internal/strategies/dragon/dragon.go",
@@ -3407,7 +3407,7 @@
    "internal/research/memory.go",
    "internal/research/discover.go",
    "internal/research/live_exclude_20261218_test.go",
-   "internal/scheduler/worker.go",
+   "internal/scheduler/worker*.go",
    "cmd/research/discover_summary_20261218_test.go",
    "internal/scheduler/discover_summary_20261218_test.go",
    "cmd/dataload/baostock.go",
@@ -3445,7 +3445,7 @@
    "internal/server/flow_ingest.go",
    "internal/store/flow_ingest.go",
    "internal/store/replay_inputs.go",
-   "internal/store/store.go",
+   "internal/store/store*.go",
    "cmd/quant/flow_nodes_assembly.go",
    "internal/data/flow_nodes.go",
    "internal/engine/engine*.go",

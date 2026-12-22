@@ -5624,8 +5624,8 @@ def _spent_buy_amount(orders, buy_prefixes, day):
     return spent
 
 
-def build_context(ContextInfo, symbol, moment, orders, positions, cash):
-    """Assemble the flat decision context for one symbol (counter truth only)."""
+def _build_context_prepare(ContextInfo, symbol, moment, orders, positions):
+    """Gather per-symbol readings for build_context (same globals/order)."""
     tick = _tick_of(ContextInfo, symbol)
     ref, ratio = _ref_and_volume(ContextInfo, symbol, tick)
     day = day_key(moment)
@@ -5739,6 +5739,46 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         except (TypeError, ValueError):
             pass
     return {
+        "tick": tick, "day": day, "held": held, "spent": spent,
+        "ctx_bars": bars, "ctx_bars_closed": bars_closed,
+        "last_bar_is_today": last_bar_is_today,
+        "ma5": ma5, "ma20": ma20, "today_vol_vs_5d": today_vol_vs_5d,
+        "pre": pre, "up_stop": up_stop, "down_stop": down_stop, "name": name,
+        "reseal": reseal, "tp_plan": tp_plan, "tp_peak": tp_peak,
+        "tp_stage": tp_stage, "tp_dragon_open": tp_dragon_open,
+        "ref": ref, "ratio": ratio,
+    }
+
+
+def build_context(ContextInfo, symbol, moment, orders, positions, cash):
+    """Assemble the flat decision context for one symbol (counter truth only)."""
+    _p = _build_context_prepare(ContextInfo, symbol, moment, orders, positions)
+    tick = _p["tick"]
+    day = _p["day"]
+    held = _p["held"]
+    spent = _p["spent"]
+    bars = _p["ctx_bars"]
+    bars_closed = _p["ctx_bars_closed"]
+    last_bar_is_today = _p["last_bar_is_today"]
+    ma5 = _p["ma5"]
+    ma20 = _p["ma20"]
+    today_vol_vs_5d = _p["today_vol_vs_5d"]
+    pre = _p["pre"]
+    up_stop = _p["up_stop"]
+    down_stop = _p["down_stop"]
+    name = _p["name"]
+    reseal = _p["reseal"]
+    tp_plan = _p["tp_plan"]
+    tp_peak = _p["tp_peak"]
+    tp_stage = _p["tp_stage"]
+    tp_dragon_open = _p["tp_dragon_open"]
+    ref = _p["ref"]
+    ratio = _p["ratio"]
+    _vwap_now, _vwap_note = _vwap_of(tick)
+    vwap_dev = None
+    if _vwap_now and _vwap_now > 0.0 and tick.get("last_price"):
+        vwap_dev = (float(tick.get("last_price")) / float(_vwap_now) - 1.0) * 100.0
+    return {
         "symbol": symbol,
         "day": day,
         "now_ts": _now_ts(),
@@ -5753,11 +5793,6 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "volume": tick.get("volume"),
         "amount": tick.get("amount"),
         # PORT-SELL-GUARD 2026-12-01: the day's three prices, straight from the
-        # tick. Only the position gate (`_port_sell_guard`) reads `day_low`, and
-        # a missing value must stay None: writing 0 would make "price is near
-        # the low" permanently true (every round deferred), while substituting
-        # `last_price` would make it permanently false (the gate disappears).
-        # `normalize_tick` already produces these three keys -- zero new fetches.
         "day_open": tick.get("open"),
         "day_high": tick.get("high"),
         "day_low": tick.get("low"),
@@ -5767,48 +5802,28 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "volume_ratio": ratio,
         "position_qty": held.get("qty"),
         # SELL-BASIS-FREEZE 2026-11-23: the ladder measures against the frozen
-        # basis, not the counter's post-sell re-cost (a trim used to move the
-        # clear line and clear the rest 58 seconds later). `position_cost_raw`
-        # is the counter's number, kept read-only so a log can reconcile them.
         "position_cost": _basis_of(symbol, day, held.get("cost"), held.get("qty")),
         "position_cost_raw": held.get("cost"),
         # TP-LADDER 2026-11-24: the baked per-position plan and what the box
-        # itself could add (today's peak, stage, dragon board). `tp_known` is
-        # false whenever the cloud baked no plan -- both TP legs then abstain
-        # whole instead of guessing "no take-profit point" from a missing key.
         "tp_known": isinstance(tp_plan, dict),
         "tp_pct": (tp_plan or {}).get("tp_pct") if isinstance(tp_plan, dict) else None,
         "tp_peak": tp_peak,
         "tp_stage": tp_stage,
         "tp_manual": bool((tp_plan or {}).get("manual")) if isinstance(tp_plan, dict) else False,
         # SELL-EXIT-20261208: position health and pool readings (cloud precomputed,
-        # the box only reads them).
         "sector": ((tp_plan or {}).get("trend") or {}).get("sector"),
         # SECTOR-FACTOR 2026-12-08: a held name has a cloud-baked position trend;
-        # a buy candidate has neither position nor plan, so it falls back to the
-        # account-wide `sector_state` table joined through `sector_map`. Without
-        # this second leg the 7th stock factor would only ever score names we
-        # already hold -- i.e. it would never affect a buy, which is its whole job.
         "sector_state": (((tp_plan or {}).get("trend") or {}).get("sector_state")
                          or (PARAMS.get("sector_state") or {}).get(_sector_of(symbol) or "")),
         "pool": ((tp_plan or {}).get("trend") or {}).get("pool"),
         "pool_action": ((tp_plan or {}).get("trend") or {}).get("pool_action"),
         # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: read-only pass-through for stress
-        # detection and transition audit; missing stays None, never guessed.
         "trend_stock": ((tp_plan or {}).get("trend") or {}).get("trend_stock"),
         "tp_open_date": (tp_plan or {}).get("open_date"),
         "tp_dragon_open_no_reseal": tp_dragon_open,
         # D2 2026-11-25: the baked open price of the CURRENT accumulation segment.
-        # Only the two take-profit legs measure against it (local_executor
-        # `_tp_cost_of`); position_cost above stays the counter's frozen basis for
-        # stop_loss / reduce_position -- the two chains must keep separate
-        # denominators, never overwrite one with the other.
         "tp_open_price": (tp_plan or {}).get("open_price") if isinstance(tp_plan, dict) else None,
         # HUANGTAI-TP-AUDIT-20261207 (owner ruling #2): the replayed weighted
-        # cost baked into the plan is the PRIMARY take-profit denominator. The
-        # rule layer (`_tp_cost_of`) reads it first, then the counter's basis
-        # (only when HIGHER), then `tp_open_price` as a reference. No baked cost
-        # -> None, and the leg abstains instead of inventing a basis.
         "tp_plan_cost": (tp_plan or {}).get("cost") if isinstance(tp_plan, dict) else None,
         "can_use_qty": held.get("can_use"),
         "available_cash": cash,
@@ -5817,8 +5832,6 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "bars": bars,
         "bars_closed": bars_closed,
         # section HIGH-CHURN-FIX 2026-12-03: True = tail bar is today in-progress bar;
-        # False = finished daily K; None = time axis unreadable (rules treat as incomplete).
-        # Deliberately no time key in bar dicts -- that would revive _f_event_bar_index.
         "last_bar_is_today": last_bar_is_today,
         "ma5": ma5,
         "ma20": ma20,
@@ -5828,92 +5841,40 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "total_share_series": pre.get("total_share_series"),
         "fin_pit": pre.get("fin_pit"),
         # REPLAY-INPUTS 2026-11-28 (owner ruling Q3): the flow keys are SPLIT by
-        # denominator instead of one key carrying two units.
-        #   flow_today_pct / flow_5d_pct        = net inflow / TURNOVER AMOUNT * 100
-        #   flow_cap_today_pct / flow_cap_5d_pct = net inflow / FLOAT MARKET CAP * 100
-        # Before this batch the stock leg baked the MARKET-CAP unit while the sector
-        # fallback baked the TURNOVER unit into the SAME key (pregen lines 502-527),
-        # and one band scored both. The split removes that; the pre-split formula
-        # survives under the *_cap_* names so it stays usable later.
         "flow_today_pct": pre.get("flow_today_pct"),
         "flow_5d_pct": pre.get("flow_5d_pct"),
         "flow_cap_today_pct": pre.get("flow_cap_today_pct"),
         "flow_cap_5d_pct": pre.get("flow_cap_5d_pct"),
         # SIZING-FLOW-ALIAS 2026-11-20: rules_sizing.SIZING_CTX_KEYS declares
-        # flow_ratio_today / flow_ratio_5d (the two names both Go sizing factors
-        # read), while this builder only ever wrote flow_today_pct / flow_5d_pct
-        # -- so the whole net-inflow factor leg was structurally abstaining on the
-        # box. These are ALIASES, not conversions (same unit, same number).
-        # WHICH unit they now alias matters: after the split above they follow
-        # flow_today_pct = net / TURNOVER * 100. That is the unit the sizing bands
-        # mostly saw in practice anyway -- on the live box 68.1% of the per-stock
-        # flow caches were stale (>5 days, measured 2026-11-28), so the sector
-        # fallback (already turnover-based) was the dominant supplier. Keeping the
-        # alias on the turnover unit therefore does NOT move the sizing scale for
-        # the names that actually had readings; a market-cap unit would have.
         "flow_ratio_today": pre.get("flow_today_pct"),
         "flow_ratio_5d": pre.get("flow_5d_pct"),
         # P3 2026-11-27: board-level net-inflow z-score (cloud bake). A DIFFERENT
-        # leg from the two per-stock keys above: flow_resid ranks the board, they
-        # rank the name. Absent stays None = honest abstain.
         "flow_resid": pre.get("flow_resid"),
         # P3 2026-11-27: 21-session turnover log-sum and the 252-day cumulative
-        # log-return span. Both are scalars baked from panels the sandbox has no
-        # access to (daily_basic / daily history beyond the 80 baked bars).
         "stom_21": pre.get("stom_21"),
         "cmra": pre.get("cmra"),
         # P3 2026-11-27: last six DISCLOSED ROE prints (oldest-last). The pregen
-        # applies the ann_date look-ahead guard before choosing them, so a report
-        # announced after the bake day can never leak into "today".
         "fin_series": pre.get("fin_series"),
         # C1 (2026-11-17): good_news_fade reads ctx["news_event"] as a DICT
-        # {score, positive, propagation, day}; the R9 bearish gate at ~:1958 reads
-        # the PRECALC news_event float directly (pre.get("news_event")), so the two
-        # consumers must not collide. We keep precalc.news_event a signed float and
-        # build the dict here from it + the baked news_day/news_propagation. Absent
-        # extras -> the dict still has score, and the rule declines on missing
-        # propagation/day (honest), never on a fabricated value.
         "news_event": _news_event_obj(pre),
         # NEWS-EVENT-LINEAR (owner 2026-11-20): the factor family needs the SIGNED D1 score as
-        # a float (-40..+40; positive=bullish, negative=bearish, absent=no event). The dict above
-        # stays for good_news_fade; the two must not share one key -- the scalar proxy would get a
-        # dict, fail _as_number and abstain forever, invisibly (which is how this factor never
-        # took part in scoring).
         "news_event_score": pre.get("news_event"),
         "concept_heat": pre.get("concept_heat"),
         # LIMIT-BOARD (2026-11-16 owner): lu_board3/lu_board scalar proxies read
-        # ctx["limit_board_count"] by input_key -- baked by pregen from the EM
-        # limit-up pool. Absent = declined (honest), same as the engine side.
         "limit_board_count": pre.get("limit_board_count"),
         # C1-LEADER 2026-11-17: leader_decay/leader_decay_v2 and the emotion/limit-up
-        # scalar proxies consumed ctx keys that build_context NEVER wrote, so those
-        # LIVE rules were structurally dead on the box. Each name mirrors the factor's
-        # input_key; pregen bakes it from fresh daily tables (limit-up count, ladder,
-        # broken board, sector top stocks, index change, seal microstructure). Absent
-        # = None = honest decline -- never coerce to 0/False, that reopens the
-        # "abstain=allow" defect that filled the account at 98.9%.
         "is_leader": pre.get("is_leader"),
         "ladder_height": pre.get("ladder_height"),
         # F1 fix 2026-11-27: pregen already bakes ladder_height_history (see the
-        # section-200 double-write lock) but this dict literal never carried it, so
-        # emo_max_board saw input=None and the whole rule was declined. Pass-through
-        # only: still None when precalc is missing (honest abstention).
         "ladder_height_history": pre.get("ladder_height_history"),
         # CONSEC-BOARDS 2026-11-17: leader_decay_v2's OTHER protective reading --
-        # per-stock consecutive limit-ups before today, baked from daily+stk_limit
-        # (pool ladder_height is NOT a substitute). Absent = honest decline.
         "consec_boards": pre.get("consec_boards"),
         "afternoon_reseal": reseal,
         # DRAGON-UPSTOP-FIX 2026-12-17: resolved board prices (instrument
-        # authoritative, same-day precalc fallback only) and the display name
-        # (instrument name, else baked stocks name). rules_t ST gate and
-        # rules_ladder/rules_form both read these keys.
         "up_stop": up_stop,
         "down_stop": down_stop,
         "name": name,
         # BOX-SIZING-MARKET 2026-11-23: prefer the baked reading; when precalc
-        # has none (today's case) fall back to the in-box daily-bar reading so
-        # the sizing chain stops landing in the blind spot every single round.
         "index_change_pct": (
             pre.get("index_change_pct")
             if pre.get("index_change_pct") is not None
@@ -5926,22 +5887,16 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "broken_board_count": pre.get("broken_board_count"),
         "broken_board_ratio_history": pre.get("broken_board_ratio_history"),
         # F1 fix 2026-11-27: same as ladder_height_history -- emo_blast_cnt saw
-        # input=None because this key was never wired. Pass-through only.
         "broken_board_count_history": pre.get("broken_board_count_history"),
         "seal_amount_ratio": pre.get("seal_amount_ratio"),
         "first_seal_minute": pre.get("first_seal_minute"),
         "sector_limit_up_drop_pct": pre.get("sector_limit_up_drop_pct"),
         "emotion_phase": pre.get("emotion_phase"),
         # as-of stamp of the authoritative emotion snapshot (the ths pool session it
-        # was aggregated from); carried so a reader can see the emotion scalar is a
-        # prior-session baseline, not a live intraday count.
         "emotion_day": pre.get("emotion_day"),
         # P2 2026-11-27: live tick-derived VWAP deviation in PERCENT (see the
-        # computation above). None whenever no trustworthy VWAP exists.
         "vwap_dev": vwap_dev,
     }
-
-
 def _news_event_obj(pre):
     """Build the good_news_fade dict shape from a flat precalc entry.
 
@@ -6827,42 +6782,65 @@ def _log_t_cost(symbol, ctx, qty):
         float(required), float(expected)))
 
 
-def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summary):
-    """LIVE-T-20261116: drive the intraday round-trip (zuo T) layer from the counter.
+def _t_base_ctx_inputs(ContextInfo, symbol, day, tick, summary):
+    """Per-symbol T readings (same warnings/side effects as old base_ctx)."""
+    px = (tick or {}).get("last_price")
+    plan_now = _tp_plan_of(day, symbol) or {}
+    pre_row = (PARAMS.get("precalc") or {}).get(str(symbol).split(".")[0]) or {}
+    # T-TREND-20261208 D3 (8.1 / 7.4 S6): "unknown" never vetoes a T leg
+    # (new listings have <20 bars, a missing sector must not freeze T), but a
+    # silent pass is worse than a misjudgement -- the whole trend layer can
+    # no-op for a day without a single line on the box log. Count every
+    # candidate name whose trend or sector reading is unknown/empty and name
+    # it in the round summary, so "0 T because the readings never arrived"
+    # is distinguishable from "0 T because no setup fired". This is a pure
+    # observation write: it cannot change any gate verdict or quantity.
+    _trend_reading = (plan_now.get("trend") or {}).get("trend_stock")
+    _sector_reading = (plan_now.get("trend") or {}).get("sector_state")
+    if _trend_reading in (None, "", "unknown") or _sector_reading in (None, "", "unknown"):
+        summary.setdefault("sector_unknown", []).append({
+            "code": symbol, "trend": _trend_reading or "none",
+            "sector": _sector_reading or "none"})
+    # SELL-LEG-GUARD D-3 (2a): "never baked" and "baked but no upstream
+    # value" are different defects. Keep fail-closed, but split the reason
+    # so the hourly line can tell a missing pregen row from a stale source.
+    no_precalc = not pre_row or not (pre_row or {}).get("float_shares")
+    turnover_pct = _turnover_pct_of(tick, pre_row)
+    if turnover_pct is None:
+        if no_precalc:
+            _STATE["t_precalc_miss"] = int(_STATE.get("t_precalc_miss") or 0) + 1
+        _warn_once("t_turnover:%s" % symbol,
+                   "t_turnover_%s sym=%s float_shares=%s amount=%s prev=%s" % (
+                       "no_precalc" if no_precalc else "unavailable", symbol,
+                       (pre_row or {}).get("float_shares"),
+                       (tick or {}).get("amount"), (tick or {}).get("prev_close")))
+    vwap_value, vwap_why = (None, "no_tick") if not tick else _vwap_of(tick)
+    if vwap_value is None:
+        _warn_once("t_vwap:%s" % symbol,
+                   "t_vwap_untrusted sym=%s why=%s volume=%s amount=%s last=%s" % (
+                       symbol, vwap_why or "-", (tick or {}).get("volume"),
+                       (tick or {}).get("amount"), px))
+    # F2 2026-11-25: the volume ratio MUST come from the strategic leg's own
+    # function -- a second formula would answer a different question than the
+    # one the strategic gate already answers, and the two would drift the
+    # first time either threshold moves. _ref_and_volume is that function
+    # (rules_sizing's pullback + volume gates read the same ratio).
+    _ref_px, vol_ratio = _ref_and_volume(ContextInfo, symbol, tick or {})
+    # The T layer's per-symbol context: only readings actually resolved above
+    # are copied in (None stays None -> rules_t abstains).
+    # C2 (2026-12-18): the same effective spread gate as t_round_state; the
+    # cost line and the T round judge must read one threshold.
+    _t_spread_ctx = {
+        "high": (tick or {}).get("high"),
+        "low": (tick or {}).get("low"),
+        "prev_close": (tick or {}).get("prev_close"),
+    }
+    return {"plan_now": plan_now, "pre_row": pre_row, "no_precalc": no_precalc,
+            "turnover_pct": turnover_pct, "vwap_value": vwap_value, "vol_ratio": vol_ratio, "spread_ctx": _t_spread_ctx}
 
-    The T state machine (t_round_state / TRoundBook / t_gate_open ...) is inlined
-    into this artifact from rules_t.py by the builder; the template source does
-    not name them, so we resolve them defensively and no-op if a build lacks them.
 
-    Data the T gates need arrives BAKED (this carrier has zero external I/O):
-      * params.t_anchor_book  -- first-buy anchors, baked by the Go outer brain
-                                 from live.db (signed backfill). The counter's
-                                 POSITION row has NO anchor columns, so this is
-                                 the only provable source for the step0 anchor gate.
-      * params.t_macro        -- market_scale / index_change_pct / market_state,
-                                 baked from the engine's t_rounds_live.json.
-                                 total_asset here is a freshness-gated fallback
-                                 for the T cap base when the counter ACCOUNT
-                                 table gives no equity (T-EQUITY-FALLBACK).
-      * params.t_signal_codes -- T leg remark short codes (owner-loaded).
-
-    Every gate is fail-closed: a missing reading makes the T layer do nothing,
-    never invent a value and place an order. Actions go through the SAME _place /
-    _cancel convergence points as the strategic legs (one session gate, one
-    idempotency source: the counter ORDER table via short code in remark).
-    """
-    # --- double gate: t_enabled AND owner-loaded short codes must both be on ---
-    if not (PARAMS.get("t_enabled") and PARAMS.get("t_signal_codes")):
-        return
-    # T P0 (2026-12-19): sealed terminal states live only for the same day; a
-    # new day drops the whole map before the book is rebuilt.
-    if _STATE.get("t_sealed_day") != day:
-        _STATE["t_sealed_day"] = day
-        _STATE["t_sealed"] = {}
-    # The T state machine symbols are inlined by the builder; the build gate
-    # refuses to publish when a module named in params is missing, so they are
-    # guaranteed present here. The caller wraps this whole function in try/except.
-
+def _run_t_prepare(ContextInfo, positions, day, moment, orders, deals):
+    """Build the T round readings; returns (status, data) with fail-closed early exits."""
     anchor_book = PARAMS.get("t_anchor_book") or {}
     macro = PARAMS.get("t_macro") or {}
     # macro freshness: the outer brain bakes asof_age_sec (it can parse ISO;
@@ -6902,13 +6880,7 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         entry["symbol"] = symbol
         pos_view[symbol] = entry
     if not pos_view:
-        # F6 2026-11-25: this used to return WITHOUT printing anything, so a
-        # round in which no holding carried a baked anchor looked exactly like a
-        # round that never ran ("the T leg looks dead"). Name both counts and the
-        # reason; the anchored/missing pair is also printed on the final line.
-        _log("t_round anchored=0/missing=%d reason=no_provable_anchor" % len(positions or {}))
-        return  # no provable anchor on any holding -> nothing may open a T leg
-
+        return "empty", None
     now_ts = _now_ts()
     hhmm = hhmm_now(moment)
     # T1-B 2026-11-17: holdings_value uses the counter's `market_value` (taken from
@@ -6930,164 +6902,115 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
             orders, deals, day, sealed=_STATE.get("t_sealed"))
     except Exception as exc:  # noqa: BLE001 -- rebuild must not take the round down
         _warn_once("t_rebuild", "T rebuild failed: " + repr(exc)[:100])
-        return
+        return "rebuild_failed", None
     # F5 2026-11-25: publish today's OPEN T legs as money, for the strategic
     # sizing chain (`_t_leg_value`). Written every round -- including the rounds
     # where no leg is open, as explicit zeros -- so a snapshot can never outlive
     # its day: the reader compares the day key and reads a stale one as zero.
     _STATE["t_leg_snapshot"] = _t_leg_values(
         book, day, lambda sym: (_tick_of(ContextInfo, sym) or {}).get("last_price"))
+    pending_rows = _pending_buy_rows(orders)
+    listed_cov = _listed_days_coverage()
+    stop_pct = _discipline_stop_loss_pct()
+    return "ok", {
+        "macro": macro, "stale_sec": stale_sec, "pos_view": pos_view,
+        "now_ts": now_ts, "hhmm": hhmm,
+        "holdings_value": holdings_value, "holdings_src": holdings_src,
+        "book": book, "rebuilt": rebuilt, "unknown": unknown,
+        "pending_rows": pending_rows, "listed_cov": listed_cov,
+        "stop_pct": stop_pct,
+    }
 
+
+def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summary):
+    """LIVE-T-20261116: drive the intraday round-trip (zuo T) layer from the counter.
+
+    Every gate is fail-closed: a missing reading makes the T layer do nothing,
+    never invent a value and place an order. Actions go through the SAME _place /
+    _cancel convergence points as the strategic legs.
+    """
+    if not (PARAMS.get("t_enabled") and PARAMS.get("t_signal_codes")):
+        return
+    # T P0 (2026-12-19): sealed terminal states live only for the same day; a
+    # new day drops the whole map before the book is rebuilt.
+    if _STATE.get("t_sealed_day") != day:
+        _STATE["t_sealed_day"] = day
+        _STATE["t_sealed"] = {}
+    status, prep = _run_t_prepare(ContextInfo, positions, day, moment, orders, deals)
+    if status == "empty":
+        _log("t_round anchored=0/missing=%d reason=no_provable_anchor" % len(positions or {}))
+        return
+    if status != "ok":
+        return
+    macro = prep["macro"]
+    stale_sec = prep["stale_sec"]
+    pos_view = prep["pos_view"]
+    now_ts = prep["now_ts"]
+    hhmm = prep["hhmm"]
+    holdings_value = prep["holdings_value"]
+    holdings_src = prep["holdings_src"]
+    book = prep["book"]
+    rebuilt = prep["rebuilt"]
+    unknown = prep["unknown"]
+    pending_rows = prep["pending_rows"]
+    listed_cov = prep["listed_cov"]
+    stop_pct = prep["stop_pct"]
     t_actions = {"open": 0, "balance": 0, "cancel": 0, "close": 0, "hold": 0}
     t_skips = {}
-
     # T-EQUITY-FALLBACK 2026-11-17: counter equity first, else a fresh baked
-    # total_asset (see _t_equity_basis). Only feeds the T ctx -- the strategic
-    # buy sizing / cash-reserve paths are untouched.
+    # total_asset; only feeds the T ctx, strategic sizing is untouched.
     t_total, t_total_src = _t_equity_basis_src(total, macro, stale_sec)
-    # 2026-11-18: the denominator pair is what decides whether ANY T leg can be
-    # sized (`t_cap_base` = min of the two). Printing them once per round turns
-    # "step0 equity_or_holdings_value_unavailable" from a dead end into a number.
-    # F7 2026-11-25: `src=<equity>/<holdings>` names WHICH leg produced each half
-    # (counter|baked|none / mv|cost|last|none). 46 of 58 rounds on 2026-11-24 died
-    # here and the two numbers alone could not say whether the bake was stale, the
-    # counter silent, or the position table empty -- three different fixes.
     _log("t_denom equity=%s holdings=%.0f src=%s/%s" % (
         "none" if t_total is None else "%.0f" % t_total, holdings_value,
         t_total_src, holdings_src))
 
-    # F2/F4/F5 2026-11-25: the per-round readings every T ctx below shares.
-    # Computed ONCE per round (not per symbol) so 4-6 held names cannot pay for
-    # the same scan once per name.
-    pending_rows = _pending_buy_rows(orders)
-    listed_cov = _listed_days_coverage()
-    stop_pct = _discipline_stop_loss_pct()
-
+    # Build the per-symbol base T context used by the T leg below.
     def base_ctx(symbol):
         row = pos_view.get(symbol) or {}
         tick = _tick_of(ContextInfo, symbol)
         px = (tick or {}).get("last_price")
-        # 2026-11-19 P0 (owner asked why the T leg never opened all day):
-        # the T ctx never carried the tick's cumulative amount/volume, so
-        # rules_t._t_vwap_of(ctx) had neither `vwap` nor `amount`/`volume` and
-        # fell back to `bars` -- which this build does not have (no downloader
-        # API) -- hence `step0 vwap_untrustworthy` for EVERY held name, every
-        # round, all day (live: 3-4 held names, 100% of rounds).
-        # Fix: hand the T layer the same sanity-checked VWAP the strategic leg
-        # uses (_vwap_of applies vwap_sanity_* + vwap_unit_candidates), plus the
-        # raw fields so a future miss is diagnosable from the log instead of
-        # being inferred.
-        plan_now = _tp_plan_of(day, symbol) or {}
-        pre_row = (PARAMS.get("precalc") or {}).get(str(symbol).split(".")[0]) or {}
-        # T-TREND-20261208 D3 (8.1 / 7.4 S6): "unknown" never vetoes a T leg
-        # (new listings have <20 bars, a missing sector must not freeze T), but a
-        # silent pass is worse than a misjudgement -- the whole trend layer can
-        # no-op for a day without a single line on the box log. Count every
-        # candidate name whose trend or sector reading is unknown/empty and name
-        # it in the round summary, so "0 T because the readings never arrived"
-        # is distinguishable from "0 T because no setup fired". This is a pure
-        # observation write: it cannot change any gate verdict or quantity.
-        _trend_reading = (plan_now.get("trend") or {}).get("trend_stock")
-        _sector_reading = (plan_now.get("trend") or {}).get("sector_state")
-        if _trend_reading in (None, "", "unknown") or _sector_reading in (None, "", "unknown"):
-            summary.setdefault("sector_unknown", []).append({
-                "code": symbol, "trend": _trend_reading or "none",
-                "sector": _sector_reading or "none"})
-        # SELL-LEG-GUARD D-3 (2a): "never baked" and "baked but no upstream
-        # value" are different defects. Keep fail-closed, but split the reason
-        # so the hourly line can tell a missing pregen row from a stale source.
-        no_precalc = not pre_row or not (pre_row or {}).get("float_shares")
-        turnover_pct = _turnover_pct_of(tick, pre_row)
-        if turnover_pct is None:
-            if no_precalc:
-                _STATE["t_precalc_miss"] = int(_STATE.get("t_precalc_miss") or 0) + 1
-            _warn_once("t_turnover:%s" % symbol,
-                       "t_turnover_%s sym=%s float_shares=%s amount=%s prev=%s" % (
-                           "no_precalc" if no_precalc else "unavailable", symbol,
-                           (pre_row or {}).get("float_shares"),
-                           (tick or {}).get("amount"), (tick or {}).get("prev_close")))
-        vwap_value, vwap_why = (None, "no_tick") if not tick else _vwap_of(tick)
-        if vwap_value is None:
-            _warn_once("t_vwap:%s" % symbol,
-                       "t_vwap_untrusted sym=%s why=%s volume=%s amount=%s last=%s" % (
-                           symbol, vwap_why or "-", (tick or {}).get("volume"),
-                           (tick or {}).get("amount"), px))
-        # F2 2026-11-25: the volume ratio MUST come from the strategic leg's own
-        # function -- a second formula would answer a different question than the
-        # one the strategic gate already answers, and the two would drift the
-        # first time either threshold moves. _ref_and_volume is that function
-        # (rules_sizing's pullback + volume gates read the same ratio).
-        _ref_px, vol_ratio = _ref_and_volume(ContextInfo, symbol, tick or {})
-        # The T layer's per-symbol context: only readings actually resolved above
-        # are copied in (None stays None -> rules_t abstains).
-        # C2 (2026-12-18): the same effective spread gate as t_round_state; the
-        # cost line and the T round judge must read one threshold.
-        _t_spread_ctx = {
-            "high": (tick or {}).get("high"),
-            "low": (tick or {}).get("low"),
-            "prev_close": (tick or {}).get("prev_close"),
-        }
+        _r = _t_base_ctx_inputs(ContextInfo, symbol, day, tick, summary)
+        plan_now = _r["plan_now"]
+        pre_row = _r["pre_row"]
+        _t_spread_ctx = _r["spread_ctx"]
+        vwap_value = _r["vwap_value"]
         c = {
             "symbol": symbol, "day": day, "hhmm": hhmm, "now_ts": now_ts,
-            "trading_day": True,  # run_round already passed _trade_session_ok
-            # Raw price/VWAP/volume fields are carried verbatim so a future miss
-            # is diagnosable from the log instead of being inferred from a skip.
+            "trading_day": True,
             "last_price": px, "position_qty": (row or {}).get("qty"),
             "vwap": vwap_value,
-            "turnover_pct": turnover_pct,
-            "_turnover_no_precalc": bool(no_precalc),
-            # T-TURNOVER-TIER: same key the cloud ladder uses (prev_close * float_shares).
+            "turnover_pct": _r["turnover_pct"],
+            "_turnover_no_precalc": bool(_r["no_precalc"]),
             "float_mcap_yi": _float_mcap_yi_of(tick, pre_row),
             "volume": (tick or {}).get("volume"),
             "amount": (tick or {}).get("amount"),
-            # F2 2026-11-25: the direction / amplitude / volume-ratio gates read
-            # these four and `base_ctx` never supplied them, so `t_direction`
-            # could not answer and 0.6 could not judge. The tick already has all
-            # four; nothing new is computed except the ratio (see above).
             "prev_close": (tick or {}).get("prev_close"),
             "high": (tick or {}).get("high"),
             "low": (tick or {}).get("low"),
-            "volume_ratio": vol_ratio,
+            "volume_ratio": _r["vol_ratio"],
             "available_cash": cash, "total_asset": t_total,
-            "holdings_value": holdings_value,
-            "positions_live": pos_view,
+            "holdings_value": holdings_value, "positions_live": pos_view,
             "market_scale": macro.get("market_scale"),
             "index_change_pct": macro.get("index_change_pct"),
             "market_state": macro.get("market_state"),
             "market_state_age_sec": macro.get("market_state_age_sec"),
-            # SELL-EXIT-20261208: position health readings for the T admission path.
             "trend_stock": (plan_now.get("trend") or {}).get("trend_stock") if plan_now else None,
             "sector": (plan_now.get("trend") or {}).get("sector") if plan_now else None,
             "sector_state": (plan_now.get("trend") or {}).get("sector_state") if plan_now else None,
             "pool": (plan_now.get("trend") or {}).get("pool") if plan_now else None,
             "pool_action": (plan_now.get("trend") or {}).get("pool_action") if plan_now else None,
-            # W2.2b: the lock is enforced inside t_gate_open, so the T ctx must carry it.
             "hold_only": bool((plan_now or {}).get("hold_only")),
             "initial_capital": float(PARAMS.get("initial_capital", 0) or 0),
             "t_has_open_leg": bool(book.open_for(symbol, day)),
-            # F3 2026-11-25: listed days + the coverage that decides A vs B.
-            # The floor itself is decided in rules_t.t_listed_days_floor (one
-            # home); here only the two readings are supplied.
             "listed_days": (pre_row or {}).get("listed_days"),
             "listed_days_coverage_pct": listed_cov,
-            # F4 2026-11-25: the cost gate needs a designed expected spread. The
-            # deviation |price-vwap| is deliberately NOT reused: it is already the
-            # entry gate, and one quantity cannot answer both "is it cheap enough"
-            # and "does it cover the cost".
             "expected_spread_pct": _t_effective_spread(PARAMS, _t_spread_ctx),
-            # F5 2026-11-25: the state-class keys. Without them steps 1.5 / 5 / 6 /
-            # 7 / 9 either abstained or -- worse -- were silently satisfied.
             "orders_today": orders,
             "fills_today": deals,
             "strategic_busy": _strategic_busy_for(orders, symbol, day),
             "discipline_stop_loss_pct": stop_pct,
-            # The strategy's own take-profit point, from the baked ladder plan --
-            # the same number the TP legs sell at, never a second definition.
             "discipline_take_profit_pct": _tp_pct_of(day, symbol),
         }
-        # The remaining keys are derived from the finished ctx (the direction check
-        # inside the opposite-leg test needs last_price + vwap) or from a chain
-        # that wants a full ctx (the strategic room).
         c["opposite_leg_blocked"] = _t_opposite_leg_blocked(book, orders, symbol, day, c)
         c["fresh_buy_signal_id"] = _round_signal_of(symbol, day, "buy")
         c["active_sell_verdict"] = bool(_round_signal_of(symbol, day, "sell"))
@@ -7321,31 +7244,14 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
 def run_round(ContextInfo, moment):
     """One round: rebuild from the counter, decide, then act. Returns a summary.
 
-    2026-11-10 rebuild -- the gate order below IS the plan's section 2 order
-    (engine.autoPlace -> signalctl.Admit -> ordbudget -> risk.Gate 12 gates ->
-    execution quality -> place). Every missing reading REFUSES THE BUY
-    (fail-closed); "abstain = allow" is the defect that filled the account
-    with one name at 98.9% and it is reversed here line by line.
-
-    Never raises. A round that cannot see the counter places nothing.
+    Gate order follows the plan section 2 chain (fail-closed on missing data).
+    Never raises: a round that cannot see the counter places nothing.
     """
     summary = {"placed": [], "skipped": [], "cancelled": [], "reason": "",
-               # HUANGTAI-TP-AUDIT-20261207: take-profit sells that were
-               # suppressed (or, with the gate off, allowed) below cost. Kept
-               # apart from `skipped` so the histogram never inflates the
-               # suppression count with a sell that actually happened.
-               "below_cost": [],
-               # section CLOUD-BOX-UNIFY ITEM-10: why a ported rule that scored but did
-               # not signal abstained (missing feed / below threshold / weak
-               # priority). Kept apart from `skipped` on purpose: one entry per
-               # scanned symbol per round would crowd the money reasons out of the
-               # top-12 histogram, which is the only place they are visible.
-               "rule_abstain": {}}
+               "below_cost": [], "rule_abstain": {}}
     _STATE["cash_probe_done"] = False  # CASH-PROBE: allow one new candidate this round
     _STATE["round_moment"] = moment
-    # 2026-11-13 P0: refuse the WHOLE round outside the two cash sessions.
-    # The downloader leg is intentionally kept alive so bars coverage does
-    # not collapse overnight; everything else (counter reads included) stops.
+    # Refuse the whole round outside the two cash sessions; downloads stay alive.
     allowed, why = _trade_session_ok(moment)
     if not allowed:
         _pump_legacy_downloads(ContextInfo)
@@ -7357,46 +7263,150 @@ def run_round(ContextInfo, moment):
         summary["reason"] = "counter_order_table_unreadable"
         _warn_once("order_table", summary["reason"])
         return summary
-    # owner ruling (2026-11-17) "re-place allowed after a cancel": drop only the
-    # rows that were cancelled WITHOUT filling (cancel_like) from the same-day
-    # block set. A code with an OPEN (non-terminal/unknown) row or any FILLED row
-    # stays blocked exactly as before -- re-place is opened only for a cancelled,
-    # unfilled order, never to re-buy a position that actually traded today.
+    # Re-place after a cancel: drop only cancelled-unfilled rows from same-day block.
     counter_codes = set(row["short_code"] for row in orders if not row.get("cancel_like"))
-    # MANUAL-CANCEL-FIX (2026-11-19): a cancelled-unfilled order must also stop
-    # blocking its symbol and stop being charged to today's budget, no matter
-    # who cancelled it. Runs BEFORE the budget view is built.
+    # Manual-cancel release runs BEFORE the budget view is built.
     _reconcile_session_intents(orders, day_key(moment))
-    # 2026-11-26 P1: the process-local buy journal follows the same day key and
-    # is settled against the counter every round (two proofs, see the function).
+    # Process-local buy journal follows the day key and settles against the counter.
     _open_buys_roll(day_key(moment))
     _open_buys_settle(day_key(moment), orders)
     positions = _positions()
-    # P0-A (2026-11-17): whole-market subscribe ran in init; for builds where only
-    # per-symbol works, subscribe the held names here (once/day) so the sell legs
-    # and T legs actually get last_price. A no-op when whole-market already covers it.
+    # Subscribe held names (once/day) for sell/T last_price; no-op if covered.
     if positions:
         _subscribe_held(ContextInfo, positions)
-        # A-ROUTE 2026-11-18: subscribe 1m for held names so the client bar
-        # engine aggregates the 1m bars the minute legs (_minute_bars_payload)
-        # read. Separate from the tick subscribe above (which breaks on tick
-        # success and never reaches its 1m fallback). Idempotent per day.
+        # Subscribe 1m bars for held names (idempotent per day).
         _subscribe_1m_held(ContextInfo, positions)
-    # PRICE-PROBE 2026-11-18: read-only receipt for "why did nothing trade".
-    # Runs after the position read (held rows first) and before any sizing, so
-    # the line lands even on a round that goes on to refuse every signal.
+    # Price probe: read-only receipt after position read, before any sizing.
     _probe_price_channels(ContextInfo, positions)
     cash_raw = _cash()
     total = _account_total_asset()
-    # FLOW-QUADRANT 2026-11-20 (owner ruling): compute this round's three flow
-    # readings ONCE -- relative volume from the index daily bars (in-client),
-    # the 30-minute baked money-flow snapshot, and the four-quadrant verdict.
-    # Everything downstream (the one hard veto below, the +-20% amount blend in
-    # sizing_cap) reads this cache, so a 1000-name round pays one index read and
-    # one snapshot decode, not one per symbol. A missing reading abstains; it
-    # never becomes a fabricated zero.
+    # Flow quadrant: compute the round's flow readings once (missing abstains).
     _flow_round_prepare(ContextInfo, positions, total, moment)
     _side_round_prepare(moment)
+    _run_round_hourly_pre(moment)
+    _run_round_log_views(positions, orders, cash_raw, total)
+    pending_rows = _pending_buy_rows(orders)
+    cash, deals, day, day_loss, loss_ok, day_loss_limit, emergency, held_symbols = (
+        _run_round_risk_prepare(positions, total, cash_raw, moment, summary))
+    _run_round_log_blind(ContextInfo, positions, day, held_symbols)
+    now_ts = _now_ts()
+    _run_round_restore_obs(day, now_ts, positions)
+    _pump_legacy_downloads(ContextInfo)
+    # scan universe: baked pool + baked hot_pool + held names outside the pool
+    # (held-outside names are SELL-ONLY; `symbols` keeps the bars_cov denominator).
+    base_symbols = list(PARAMS.get("symbols") or [])
+    symbols = list(base_symbols)
+    hot = (PARAMS.get("hot_pool") or {}).get("bullish") or {}
+    if hot:
+        cap = int(PARAMS.get("hot_pool_max_codes", 20))
+        extra = [c for c in hot if c not in symbols][:max(0, cap)]
+        symbols = symbols + extra
+    held_outside = [sym for sym, row in (positions or {}).items()
+                    if (row or {}).get("qty", 0.0) > 0.0 and sym not in base_symbols]
+    if held_outside:
+        _ensure_held_day_bars(ContextInfo, day, held_outside)
+        symbols = symbols + [sym for sym in held_outside if sym not in symbols]
+    sell_only_set = set(held_outside)
+    _batch_ticks(ContextInfo, symbols, positions)
+    _run_round_log_hourly(symbols, day, moment, total, cash_raw)
+    for symbol in symbols:
+        ctx, bull, now_ts = _run_round_ctx_prep(
+            ContextInfo, symbol, moment, orders, positions, cash, day)
+        last = ctx.get("last_price")
+        signals, sell_hit, seen_kinds, bull, line_now = _run_round_sell_ladder(
+            symbol, ctx, day, now_ts, last, summary, bull)
+        # Sells first, buys second: ported sell rules always get a turn.
+        _ported_hits = []
+        _sell_pending = False
+        for kind in sorted(_PORTED_RULES):
+            fn, _src = _PORTED_RULES[kind]
+            # Clear the previous rule's abstain reason before calling this rule.
+            ctx.pop("_n_shape_skip", None)
+            # Isolate one ported rule raising so the remaining rules still run.
+            try:
+                hit = fn(PARAMS, ctx)
+            except Exception as exc:  # noqa: BLE001
+                # Swallow one ported rule failure after a one-time warning.
+                _warn_once("rule_raise:%s" % kind, "rule %s raised %s" % (kind, repr(exc)[:100]))
+                continue
+            if not hit:
+                _why = ctx.pop("_n_shape_skip", None)
+                if _why:
+                    _agg = summary.setdefault("rule_abstain", {})
+                    _key = "%s:%s" % (kind, _why)
+                    _agg[_key] = int(_agg.get(_key) or 0) + 1
+                continue
+            _state_live_add(day, now_ts, hit)
+            _mode = rule_arm_mode(PARAMS, kind)
+            _side = str(hit.get("side") or "")
+            if _mode == "live" and _side == "buy":
+                if not _go_admitted(kind, rule_id=hit.get("rule_id")):
+                    _mode = "switch_off"
+            if _mode == "live" and _side == "sell":
+                # Ported sells ride the same observation window as builtin sells.
+                seen_kinds.add(kind)
+                if not _confirm_sell(day, symbol, kind, now_ts, last):
+                    _sell_pending = True
+                    summary["skipped"].append(
+                        {"short": hit["short_code"],
+                         "reason": _sell_pending_reason(day, symbol, kind)})
+                    continue
+            _ported_hits.append((kind, hit, _mode))
+        for _kind, _hit, _mode in _ported_hits:
+            _side = str(_hit.get("side") or "")
+            if _side == "buy" and (sell_hit or _sell_pending or bull):
+                # A sell verdict owns the round: never buy into an exit.
+                summary["skipped"].append(
+                    {"short": _hit["short_code"], "reason": "sell_pending_blocks_buy"})
+                continue
+            signals.append((_hit, _mode))
+        if not signals and bull and not sell_hit and not _sell_pending:
+            signals = [(bull, "live")]
+        _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary)
+        for signal, mode in signals:
+            _pre = _run_round_signal_precheck(
+                signal, mode, symbol, ctx, day, summary, sell_only_set, counter_codes)
+            if _pre is None:
+                continue
+            short, intent, _pyramid_ok = _pre
+            if signal["side"] == "buy":
+                if _run_round_buy_precheck(
+                        symbol, ctx, signal, short, day, now_ts, summary,
+                        orders, intent, _pyramid_ok) is None:
+                    continue
+            if signal["side"] == "sell":
+                _run_round_sell_order(
+                    ContextInfo, symbol, ctx, signal, day, summary, line_now)
+                continue
+            _buy = _run_round_buy_gates(
+                ContextInfo, symbol, ctx, signal, short, day, now_ts, summary,
+                positions, deals, loss_ok, day_loss, day_loss_limit, emergency,
+                total, cash, held_symbols, intent, moment)
+            if _buy is None:
+                continue
+            signal, price = _buy
+            cash = _run_round_buy_place(
+                ContextInfo, symbol, ctx, signal, short, price, day, summary,
+                orders, positions, pending_rows, cash, total, intent, _pyramid_ok)
+    # T layer runs after strategic signals and before the stale-cancel sweep.
+    if PARAMS.get("t_enabled") and PARAMS.get("t_signal_codes"):
+        try:
+            _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summary)
+        except Exception as exc:  # noqa: BLE001 -- T must never break the main round
+            _warn_once("t_layer", "T layer raised: " + repr(exc)[:120])
+    cancelled = cancel_leg(ContextInfo, orders, moment)
+    summary["cancelled"] = cancelled
+    # Publish the sell-obs window snapshot for the next carrier reload.
+    try:
+        _sell_obs_snapshot_emit(day, now_ts)
+    except Exception as exc:  # noqa: BLE001 - diagnosis only, never trade
+        _log("WARN sell_obs_emit_error")
+    return summary
+
+
+
+def _run_round_hourly_pre(moment):
+    """Hourly pre-loop readouts (flow/tp/port-sell/line-shift/t_precalc_miss)."""
     _flow_log_key = "%s_%d" % (day_key(moment), moment.hour)
     if _STATE.get("flow_log_key") != _flow_log_key:
         _STATE["flow_log_key"] = _flow_log_key
@@ -7411,6 +7421,10 @@ def run_round(ContextInfo, moment):
         # healthy T gate that simply found no opportunity.
         _log("t_precalc_miss=%d" % int(_STATE.get("t_precalc_miss") or 0))
         _STATE["t_precalc_miss"] = 0
+
+
+def _run_round_log_views(positions, orders, cash_raw, total):
+    """One-line counter views readout plus the held rows (bounded to six)."""
     # COUNTER-VIEW 2026-11-18 13:2x: the round stopped printing subscribe/probe
     # lines and the T leg stopped running, which can only mean `positions` read as
     # empty (or unreadable). Without a readout those two states are indistinguishable
@@ -7436,17 +7450,10 @@ def run_round(ContextInfo, moment):
         _log("held %s" % ",".join(
             "%sx%d" % (sym, int(_to_float(row.get("qty"), 0.0) or 0.0))
             for sym, row in list(positions.items())[:6]))
-    # Pending BUY orders occupy the TARGET budget (via _sizing_view pending_buys)
-    # and the concentration buckets -- NOT the cash line.
-    # 2026-11-19 correction: this used to subtract pending_amount from cash_raw
-    # as well. m_dAvailable is the counter's AVAILABLE cash and the counter has
-    # already frozen every working buy (proved on 2026-11-19: eq 99004 with five
-    # working buys left cash 21165, i.e. the frozen 77.8k was gone). Subtracting
-    # the pending amount a second time would double-count it -- with the ORDER
-    # table finally readable that would have refused every buy all afternoon.
-    # Plus the owner's remaining-cash floor: keep total_asset x
-    # min_cash_after_reserve_pct untouched by auto buys (no daily_buy_cap).
-    pending_rows = _pending_buy_rows(orders)
+
+
+def _run_round_risk_prepare(positions, total, cash_raw, moment, summary):
+    """Cash floor, deal/day-loss fuse, emergency flag and held count."""
     reserve_floor = 0.0
     if total and total > 0.0:
         reserve_floor = total * float(PARAMS.get("min_cash_after_reserve_pct", 0.0))
@@ -7482,6 +7489,12 @@ def run_round(ContextInfo, moment):
     held_symbols = 0
     if positions is not None:
         held_symbols = len([1 for row in positions.values() if (row or {}).get("qty", 0.0) > 0.0])
+    return cash, deals, day, day_loss, loss_ok, day_loss_limit, emergency, held_symbols
+
+
+
+def _run_round_log_blind(ContextInfo, positions, day, held_symbols):
+    """Hourly-deduped sell_blind receipt: held names without a last_price."""
     # P0-B sell_blind (2026-11-17): a held position with NO last_price makes the
     # stop_loss/take_profit legs return None silently -- "no trigger"
     # and "cannot see price" looked identical, so a whole day of blindness was
@@ -7500,7 +7513,10 @@ def run_round(ContextInfo, moment):
         if blind > 0 and _STATE.get("blind_log_key") != blind_key:
             _STATE["blind_log_key"] = blind_key
             _log("sell_blind held_without_price=%d total_held=%d" % (blind, held_symbols))
-    now_ts = _now_ts()
+
+
+def _run_round_restore_obs(day, now_ts, positions):
+    """Restore the same-day sell observation window after a carrier reload."""
     # SELL-OBS-HOTRELOAD 2026-12-18: one fresh same-day snapshot may restore the
     # unconfirmed sell window after a carrier reload. Wrapped so a malformed
     # snapshot can never abort the trading round (fail-closed to legacy).
@@ -7508,36 +7524,10 @@ def run_round(ContextInfo, moment):
         _sell_obs_restore(day, now_ts, positions)
     except Exception as exc:  # noqa: BLE001 - a diagnosis leg must not trade
         _log("WARN sell_obs_restore_error")
-    # DL-FALLBACK: keep draining the legacy downloader queue (batch per round).
-    _pump_legacy_downloads(ContextInfo)
-    # 2026-11-10 owner ruling: bake the brain-side BULLISH pool (d1 / n-shape
-    # / factor scores) as an OPPORTUNITY pool. Merging it into the scan list
-    # only widens what the rules may LOOK at -- every entry still passes the
-    # full 12-gate chain, so a hot name buys nothing by itself.
-    # English: merge the baked hot_pool (score-sorted, capped) into the scan
-    # symbols, dedup, bounded by hot_pool_max_codes.
-    # SELL-LEG-GUARD 2026-12-01 (owner D-0): `symbols` stays the baked pool so
-    # bars_cov keeps its denominator. A SECOND list is what the rule loop walks:
-    # baked pool + hot pool + HELD codes outside the pool. The extra names are
-    # SELL-ONLY -- they were never vetted for entry and must never buy.
-    base_symbols = list(PARAMS.get("symbols") or [])
-    symbols = list(base_symbols)
-    hot = (PARAMS.get("hot_pool") or {}).get("bullish") or {}
-    if hot:
-        cap = int(PARAMS.get("hot_pool_max_codes", 20))
-        extra = [c for c in hot if c not in symbols][:max(0, cap)]
-        symbols = symbols + extra
-    held_outside = [sym for sym, row in (positions or {}).items()
-                    if (row or {}).get("qty", 0.0) > 0.0 and sym not in base_symbols]
-    if held_outside:
-        _ensure_held_day_bars(ContextInfo, day, held_outside)
-        symbols = symbols + [sym for sym in held_outside if sym not in symbols]
-    sell_only_set = set(held_outside)
-    # A-ROUTE 2026-11-18: one batched price read for the whole scan universe,
-    # cached round-scoped so every _tick_of below hits memory (~1s vs ~45s).
-    # Fail-closed: if the client ignores the suffixed batch, the snapshot stays
-    # empty and each _tick_of falls back to its per-symbol read.
-    _batch_ticks(ContextInfo, symbols, positions)
+
+
+def _run_round_log_hourly(symbols, day, moment, total, cash_raw):
+    """Hourly data-health / budget-gate / shadow / errors / pattern-pool lines."""
     # DATA-HEALTH: hourly one-line coverage log so a silent download failure is
     # visible in the log pane (2026-11-11 review finding -- never fail silently).
     # READING GUIDE (owner 2026-11-18): one line per hour AND the counters live
@@ -7602,810 +7592,781 @@ def run_round(ContextInfo, moment):
         _log("pattern_pool exempt_orders=%d added_room=%.0f" % (
             int(pp.get("n") or 0), float(pp.get("amt") or 0.0)))
         _STATE["pattern_pool"] = {"logged_key": cov_key}
-    for symbol in symbols:
-        ctx = build_context(ContextInfo, symbol, moment, orders, positions, cash)
-        signals = []
-        # STOP-LADDER 2026-11-20 (owner; retuned 2026-12-01): -4% trims half,
-        # -7% clears the whole position. Order is the risk order.
-        # SELL-LEG-GUARD D-5/D-6 (2026-12-01): the old `rule_bull_override`
-        # ("hold instead of trim") is RETIRED -- a long signal now WIDENS the
-        # lines (shift), it never suppresses an evaluation. Sells are therefore
-        # computed FIRST and a live/pending sell blocks the same-round buy.
-        now_ts = _now_ts()
-        _live = _state_live_roll(day)
-        if ctx.get("last_price") is not None:
-            _live["priced"] += 1
-            _live["at"] = now_ts
-        bull = rule_pullback_buy(PARAMS, ctx)
-        # Feed the pure shift function its two carrier-side verdicts. The box
-        # has no Go-style `Bear.Verified` tri-state: a baked risk-list hit or a
-        # negative signed D1 score is the closest honest equivalent. The
-        # timestamp gives `sig_shift_signal_max_age_sec` a real meaning instead
-        # of treating every old pullback signal as fresh.
-        ctx["_sell_bear_hit"] = bool(_risk_reason(symbol))
-        _bull_key = (day, _bare(symbol))
-        _bull_at_book = _STATE.setdefault("sell_bull_at", {})
-        if bull:
-            _bull_at_book[_bull_key] = now_ts
-            ctx["_sell_bull_active"] = True
-            ctx["_sell_bull_at"] = now_ts
-            _state_live_add(day, now_ts, bull)
-        else:
-            ctx["_sell_bull_active"] = False
-            ctx["_sell_bull_at"] = None
-        _line_shift_tally(_shifted_lines(PARAMS, ctx), symbol)
-        # SELL-OBS-WINDOW 2026-11-23: the ladder runs in risk order and stops at
-        # the first hit, but stop_loss / take_profit_clear / reduce must HOLD
-        # for the observation window before they fire. take_profit keeps its old
-        # cadence (not this batch). Every suppressed-or-pending trigger is named
-        # in the summary so "waiting" is never mistaken for "nothing to sell".
-        # STOP-LADDER 2026-11-25 (D4): the tuple below IS the priority order --
-        #   1 stop_loss          clear-out line
-        #   2 reduce_position    -4% trim
-        #   3 take_profit_clear  protects profit only (D1: abstains underwater)
-        #   4 take_profit        Stage-0 half sale (same: abstains underwater)
-        # 2026-11-27: the price-breakdown leg (BK) was retired by owner ruling ("my factor strategies are the ones waiting for a breakdown"); it used to sit last.
-        last = ctx.get("last_price")
-        seen_kinds = set()
-        sell_hit = False
-        for kind, rule in (("stop_loss", rule_stop_loss),
-                           ("reduce", rule_reduce_position),
-                           ("take_profit_clear", rule_take_profit_clear),
-                           ("take_profit", rule_take_profit)):
-            hit = rule(PARAMS, ctx)
-            # HUANGTAI-TP-AUDIT-20261207 (owner ruling #5): the rule layer
-            # cannot append to the round summary, so it leaves the cost-gate
-            # verdict on the context. Pop it here and name it: a suppression
-            # that is not named reads as "nothing to sell" on the box log.
-            gate_why = ctx.pop("_tp_gate_reason", None)
-            # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: probe-guard suppression is a
-            # diagnostic only; it must not pollute below_cost or override gate_why.
-            _stop_guard = ctx.pop("_stop_guard_reason", None)
-            # SELL-EXIT-20261208: the CRITERION line (not the quote) is what the reset
-            # buffer must compare against. Protective legs leave it on ctx.
-            line_now = ctx.pop("_tp_line_price", None)
-            if not hit:
-                if gate_why:
-                    summary["below_cost"].append({"short": "", "reason": gate_why})
-                if _stop_guard:
-                    summary["skipped"].append({"short": "", "code": symbol,
-                                               "reason": _stop_guard})
-                continue
-            sell_hit = True
-            _state_live_add(day, now_ts, hit)
-            # ITEM-9 2026-12-10 (owner ruling): the manual hold_only lock no longer
-            # blocks BUILTIN sells on the box. The cloud is the single place that
-            # decides a position is held (W0 flag write); the box used to mirror it
-            # here AND in the ported-sell loop below, so one stuck flag silently
-            # disabled every exit (000995 held a locked position through the whole
-            # 12-08 session). The readout `plan_now["hold_only"]` is kept so the box
-            # log still shows the cloud flag, but it no longer skips a leg.
-            plan_now = _tp_plan_of(day, symbol) or {}
-            # SEESAW 2026-12-08: both "hold and T only" and "protection only" skip the
-            # Stage-0 half sale -- a half take-profit on an intact trend just wastes the
-            # position (owner's rate-hike read). Stop/trim/trailing clear are unaffected:
-            # they are protection, not profit-taking.
-            _pool_action = str(plan_now.get("pool_action") or "")
-            if kind == "take_profit" and (
-                    plan_now.get("defensive") or _pool_action in ("hold_and_t", "reduce_only")):
-                summary["skipped"].append({"short": hit.get("short_code", ""),
-                                           "code": symbol, "reason": "defensive_skip_tp"})
-                continue
-            seen_kinds.add(kind)
-            # SELL-EXIT-20261208: remember this round CRITERION line for the reset buffer.
-            # The _confirm_sell signature stays untouched (gates 236/255 pin it).
-            _STATE.setdefault("sell_lines", {})[(day, symbol, kind)] = line_now
+
+
+def _run_round_ctx_prep(ContextInfo, symbol, moment, orders, positions, cash, day):
+    """Build one symbol's decision context and roll the live/bull readings."""
+    ctx = build_context(ContextInfo, symbol, moment, orders, positions, cash)
+    signals = []
+    # STOP-LADDER 2026-11-20 (owner; retuned 2026-12-01): -4% trims half,
+    # -7% clears the whole position. Order is the risk order.
+    # SELL-LEG-GUARD D-5/D-6 (2026-12-01): the old `rule_bull_override`
+    # ("hold instead of trim") is RETIRED -- a long signal now WIDENS the
+    # lines (shift), it never suppresses an evaluation. Sells are therefore
+    # computed FIRST and a live/pending sell blocks the same-round buy.
+    now_ts = _now_ts()
+    _live = _state_live_roll(day)
+    if ctx.get("last_price") is not None:
+        _live["priced"] += 1
+        _live["at"] = now_ts
+    bull = rule_pullback_buy(PARAMS, ctx)
+    # Feed the pure shift function its two carrier-side verdicts. The box
+    # has no Go-style `Bear.Verified` tri-state: a baked risk-list hit or a
+    # negative signed D1 score is the closest honest equivalent. The
+    # timestamp gives `sig_shift_signal_max_age_sec` a real meaning instead
+    # of treating every old pullback signal as fresh.
+    ctx["_sell_bear_hit"] = bool(_risk_reason(symbol))
+    _bull_key = (day, _bare(symbol))
+    _bull_at_book = _STATE.setdefault("sell_bull_at", {})
+    if bull:
+        _bull_at_book[_bull_key] = now_ts
+        ctx["_sell_bull_active"] = True
+        ctx["_sell_bull_at"] = now_ts
+        _state_live_add(day, now_ts, bull)
+    else:
+        ctx["_sell_bull_active"] = False
+        ctx["_sell_bull_at"] = None
+    _line_shift_tally(_shifted_lines(PARAMS, ctx), symbol)
+    return ctx, bull, now_ts
+
+
+
+def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
+    """Builtin sell ladder in risk order; returns signals/hit/seen/line_now."""
+    # SELL-OBS-WINDOW 2026-11-23: the ladder runs in risk order and stops at
+    # the first hit, but stop_loss / take_profit_clear / reduce must HOLD
+    # for the observation window before they fire. take_profit keeps its old
+    # cadence (not this batch). Every suppressed-or-pending trigger is named
+    # in the summary so "waiting" is never mistaken for "nothing to sell".
+    # STOP-LADDER 2026-11-25 (D4): the tuple below IS the priority order --
+    #   1 stop_loss          clear-out line
+    #   2 reduce_position    -4% trim
+    #   3 take_profit_clear  protects profit only (D1: abstains underwater)
+    #   4 take_profit        Stage-0 half sale (same: abstains underwater)
+    # 2026-11-27: the price-breakdown leg (BK) was retired by owner ruling ("my factor strategies are the ones waiting for a breakdown"); it used to sit last.
+    signals = []
+    line_now = None
+    seen_kinds = set()
+    sell_hit = False
+    for kind, rule in (("stop_loss", rule_stop_loss),
+                       ("reduce", rule_reduce_position),
+                       ("take_profit_clear", rule_take_profit_clear),
+                       ("take_profit", rule_take_profit)):
+        hit = rule(PARAMS, ctx)
+        # HUANGTAI-TP-AUDIT-20261207 (owner ruling #5): the rule layer
+        # cannot append to the round summary, so it leaves the cost-gate
+        # verdict on the context. Pop it here and name it: a suppression
+        # that is not named reads as "nothing to sell" on the box log.
+        gate_why = ctx.pop("_tp_gate_reason", None)
+        # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: probe-guard suppression is a
+        # diagnostic only; it must not pollute below_cost or override gate_why.
+        _stop_guard = ctx.pop("_stop_guard_reason", None)
+        # SELL-EXIT-20261208: the CRITERION line (not the quote) is what the reset
+        # buffer must compare against. Protective legs leave it on ctx.
+        line_now = ctx.pop("_tp_line_price", None)
+        if not hit:
             if gate_why:
-                summary["below_cost"].append({"short": hit["short_code"],
-                                              "reason": gate_why})
-            if kind == "take_profit":
-                # HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): Stage 0 is no
-                # longer the one sell leg that skips the observation window.
-                # On 2026-12-07 09:35:35 a single tick at 16.53 sold 000995
-                # half a second after the line was crossed. It now waits out
-                # the same 2-round / 60-second / rebound window as every other
-                # full exit; `_confirm_sell` itself is unchanged.
-                if _confirm_sell(day, symbol, kind, now_ts, last):
-                    signals = [(hit, "live")]
-                else:
-                    bull = None
-                    summary["skipped"].append({"short": hit["short_code"],
-                                               "reason": _sell_pending_reason(day, symbol, kind)})
-            elif kind == "take_profit_clear":
-                # TP-LADDER 2026-11-24: same window as the clear-out line --
-                # a retrace that is one tick deep must not dump the rest. The
-                # bull signal does NOT extend it: the rest of a position
-                # follows its peak mechanically (owner ruling 4), and the
-                # dragon leg's "off the board" is not a judgement call either.
-                if _confirm_sell(day, symbol, kind, now_ts, last, rebound=False):
-                    signals = [(hit, "live")]
-                else:
-                    bull = None
-                    summary["skipped"].append({"short": hit["short_code"],
-                                               "reason": _sell_pending_reason(day, symbol, kind)})
-            elif kind == "stop_loss":
-                # The clear line waits out the observation window, but its
-                # settlement is unconditional: D-6 lets a signal MOVE the line
-                # (max 1 point) and never lets it DEFER a confirmed exit.
-                if _confirm_sell(day, symbol, kind, now_ts, last):
-                    signals = [(hit, "live")]
-                else:
-                    # A pending CLEAR still blocks a same-round buy: "waiting to
-                    # confirm" must never be read as "nothing wrong, buy more".
-                    bull = None
-                    summary["skipped"].append({"short": hit["short_code"],
-                                               "reason": _sell_pending_reason(day, symbol, kind)})
-            elif kind == "reduce":
-                # SELL-LEG-GUARD: `rule_bull_override` is retired. A fresh long
-                # signal already widened this line via `_shifted_lines`; there
-                # is no second "hold" decision left to make here.
-                if _confirm_sell(day, symbol, kind, now_ts, last):
-                    signals = [(hit, "live")]
-                else:
-                    bull = None
-                    summary["skipped"].append({"short": hit["short_code"],
-                                               "reason": _sell_pending_reason(day, symbol, kind)})
-            break
-        # 2026-12-01 (owner): sells first, buys second. The ported sell rules
-        # MUST get a turn even when a long signal is in hand -- otherwise the
-        # shift has no effect on exactly the names that carry a signal.
-        _ported_hits = []
-        _sell_pending = False
-        for kind in sorted(_PORTED_RULES):
-            fn, _src = _PORTED_RULES[kind]
-            # section CLOUD-BOX-UNIFY ITEM-10: a ported rule may name WHY it abstained
-            # (missing feed / below threshold / weak priority) by setting
-            # ctx["_n_shape_skip"]. Clear it first so a rule that says nothing
-            # never inherits the previous rule's reason.
-            ctx.pop("_n_shape_skip", None)
-            try:
-                hit = fn(PARAMS, ctx)
-            except Exception as exc:  # noqa: BLE001
-                # A rule that raises is not a rule that found nothing: name it.
-                _warn_once("rule_raise:%s" % kind, "rule %s raised %s" % (kind, repr(exc)[:100]))
-                continue
-            if not hit:
-                _why = ctx.pop("_n_shape_skip", None)
-                if _why:
-                    _agg = summary.setdefault("rule_abstain", {})
-                    _key = "%s:%s" % (kind, _why)
-                    _agg[_key] = int(_agg.get(_key) or 0) + 1
-                continue
-            _state_live_add(day, now_ts, hit)
-            _mode = rule_arm_mode(PARAMS, kind)
-            _side = str(hit.get("side") or "")
-            if _mode == "live" and _side == "buy":
-                if not _go_admitted(kind, rule_id=hit.get("rule_id")):
-                    _mode = "switch_off"
-            if _mode == "live" and _side == "sell":
-                # ITEM-9 2026-12-10 (owner ruling): the ported-sell hold_only skip was
-                # removed together with the builtin-ladder one -- a single stuck cloud
-                # flag used to silence half the exits (this loop's legs included).
-                # The readout at the ladder top still shows the flag.
-                # 2026-11-27 (owner R4): ported sells ride the SAME window as
-                # the builtin sell ladder.
-                seen_kinds.add(kind)
-                if not _confirm_sell(day, symbol, kind, now_ts, last):
-                    _sell_pending = True
-                    summary["skipped"].append(
-                        {"short": hit["short_code"],
-                         "reason": _sell_pending_reason(day, symbol, kind)})
-                    continue
-            _ported_hits.append((kind, hit, _mode))
-        for _kind, _hit, _mode in _ported_hits:
-            _side = str(_hit.get("side") or "")
-            if _side == "buy" and (sell_hit or _sell_pending or bull):
-                # A confirmed/pending sell, or the built-in bull verdict, owns
-                # the round: never stack two buys, never buy into an exit.
-                summary["skipped"].append(
-                    {"short": _hit["short_code"], "reason": "sell_pending_blocks_buy"})
-                continue
-            signals.append((_hit, _mode))
-        if not signals and bull and not sell_hit and not _sell_pending:
-            signals = [(bull, "live")]
-        # A sell kind that did not hit this round resets its clock.
-        # 2026-11-27: MUST run after the ported-rule loop, otherwise every
-        # ported sell loses its clock before it can be confirmed.
-        for kind in (("stop_loss", "take_profit_clear", "reduce") +
-                     tuple(sorted(_PORTED_RULES))):
-            if kind not in seen_kinds:
-                _sell_obs_clear(day, symbol, kind, last)
-        # BUDGET-GATE (2026-11-16 owner): the rules layer marks ctx when a factor
-        # composite PASSED but entry_amount was None (full position + reserve
-        # floor) -- aggregate per round here; the hourly log beside data_health
-        # prints it so a full-position day still shows the engine working.
-        nb = ctx.pop("_passed_but_no_budget", 0)
-        if nb:
-            agg = _STATE.setdefault("budget_gate", {})
-            agg["n"] = int(agg.get("n", 0)) + int(nb)
-            best = float(ctx.get("_passed_but_no_budget_best") or 0.0)
-            if best > float(agg.get("best") or 0.0):
-                agg["best"] = best
-                agg["code"] = ctx.get("_passed_but_no_budget_code") or ""
-        for signal, mode in signals:
-            if mode != "live":
-                # shadow/off: counted in the round summary, never sent. The
-                # >=5-day shadow window against the engine is the price of
-                # porting a re-calibrated threshold; spending during it is not.
-                if mode == "shadow":
-                    sh = _STATE.setdefault("shadow_hits", {"n": 0, "codes": []})
-                    sh["n"] = int(sh.get("n") or 0) + 1
-                    sh["kind"] = signal.get("kind") or sh.get("kind") or "-"
-                    codes = sh.setdefault("codes", [])
-                    code = str(signal.get("short_code") or "-")
-                    if code not in codes:
-                        codes.append(code)
-                summary["skipped"].append({"short": signal["short_code"],
-                                           "reason": "rule_" + mode})
-                continue
-            if symbol in sell_only_set and str(signal.get("side") or "") != "sell":
-                # D-0: a held code outside the baked pool is here to EXIT,
-                # never to be entered. Drop it before round_signals / already_sent
-                # bookkeeping so a rejected buy cannot shadow a real sell.
-                _sso = _STATE.setdefault("scan_sell_only", {})
-                _sso["dropped_buys"] = int(_sso.get("dropped_buys") or 0) + 1
-                summary["skipped"].append({"short": signal["short_code"],
-                                           "reason": "sell_only_universe"})
-                continue
-            # F5 2026-11-25: record this round's LIVE signal per (symbol, side)
-            # so the T leg can answer "is there a fresh verdict on this name?"
-            # with a reading instead of a guess (rules_t.t_signal_gate's
-            # candidate B, and the sell-side veto). Only the first hit per side
-            # is kept: the T leg needs existence, not a list.
-            _rs = _STATE.get("round_signals")
-            if not isinstance(_rs, dict) or str(_rs.get("day") or "") != str(day):
-                _rs = {"day": day, "buy": {}, "sell": {}}
-                _STATE["round_signals"] = _rs
-            _side = str(signal.get("side") or "")
-            if _side in ("buy", "sell"):
-                _rs[_side].setdefault(_bare(symbol), str(signal["short_code"]))
-            short = signal["short_code"]
-            # NEWS-GATE (owner ruling R10) sell acceleration: force_sell_boost
-            # (negative-D1 holdings) SELLS are exempt from the same-day
-            # already_sent dedup so a close-out level bearish case can keep
-            # working its exit legs (staged sells). Oversell is bounded by the
-            # T+1 can_use hard cap, not by dedup. Buys are NOT exempt.
-            _boosted_sell = (signal["side"] == "sell"
-                             and short in (PARAMS.get("force_sell_boost") or {}))
-            if short in counter_codes or (not _boosted_sell and (day, symbol, short) in _STATE["sent"]):
-                summary["skipped"].append({"short": short, "reason": "already_sent"})
-                continue
-            if _boosted_sell:
-                print("[local_strategy] force_sell_boost sell %s (negative-D1 holding)" % short)
-            allowed, why = rule_no_new_order_window(PARAMS, ctx)
-            if not allowed:
-                summary["skipped"].append({"short": short, "reason": why})
-                continue
-            if not rule_ops_frequency_ok(PARAMS, ctx):
-                summary["skipped"].append({"short": short, "reason": "ops_frequency_exceeded"})
-                continue
-            fillable, why = rule_fillable(PARAMS, ctx, signal["side"])
-            if not fillable:
-                summary["skipped"].append({"short": short, "reason": why})
-                continue
-            intent = _intent_of(signal, ctx.get("position_qty"))
-            _pyramid_ok = bool(intent == "add"
-                               and _pyramid_add_ok(PARAMS, ctx, day, symbol))
-            ctx["_pyramid_add"] = _pyramid_ok
-            if signal["side"] == "buy":
-                if ((day, symbol) in _STATE["buy_intents"] and intent != "t_leg"
-                        and not _pyramid_ok):
-                    # One buy intent per symbol per day (plan 1.3 item 1): a
-                    # second live signal on the same name must not stack.
-                    summary["skipped"].append({"short": short, "reason": "same_symbol_day"})
-                    continue
-                # TP-REBUY-BLOCK 2026-11-24 (owner ruling 7): a name that took
-                # profit today is not re-entered today. The evidence is the
-                # counter's own rows, ANY status -- a cancelled TP never traded,
-                # but it did open the ladder, and the direction here is
-                # "do not chase a name we just sold into strength". The T leg
-                # is exempt: it carries its own sizing chain and is a round
-                # trip, not a re-entry.
-                _tp_fired_today = bool(PARAMS.get("tp_rebuy_block") and intent in ("new", "add")
-                                       and _tp_fired(day, symbol, orders))
-                if _tp_fired_today:
-                    _tp_tally_bucket("blocked").add(symbol)
-                    summary["skipped"].append({"short": short, "reason": "tp_rebuy_block"})
-                    continue
-                # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: same-day re-entry block after a
-                # confirmed stop/trim placement (new/add only; t_leg is exempt).
-                _stop_fired_today = bool(PARAMS.get("stop_loss_rebuy_block")
-                                         and intent in ("new", "add")
-                                         and _stop_fired(day, symbol, orders))
-                if _stop_fired_today:
-                    summary["skipped"].append({"short": short,
-                                               "reason": "stop_loss_rebuy_block"})
-                    continue
-                # FLOW-QUADRANT 2026-11-20: the ONLY hard veto this carrier takes
-                # from the four-quadrant reading is "do not fish the bottom"
-                # (bear market + volume surge + account already at/above its
-                # relative target tier). Every other quadrant is expressed in the
-                # amount blend, never as a gate. A range/unknown regime never
-                # blocks, and the T leg is intentionally exempt (it has its own
-                # t_allowed_by_sizing chain and must keep running in a range tape).
-                _quadrant = (_STATE.get("round_flow") or {}).get("quadrant") or {}
-                # Golden-pit buyback window: side policy (including the quadrant
-                # hard veto) stops controlling buys after full_at.
-                _fullrel_now = side_buy_full_release(PARAMS, ctx.get("hhmm") or _hhmm_now())
-                if intent in ("new", "add") and _quadrant.get("block") and not _fullrel_now:
-                    summary["skipped"].append({"short": short, "reason": "flow_quadrant_block"})
-                    continue
-                _side_stable = _side_left_stable(signal, ctx, now_ts)
-                _side_ok, _side_why = side_buy_allowed(
-                    PARAMS, ctx, signal, intent, ctx.get("position_qty"), _tp_fired_today,
-                    ((day, symbol) in _STATE["buy_intents"]) and not _pyramid_ok,
-                    _side_stable, ctx.get("hhmm") or _hhmm_now())
-                if not _side_ok:
-                    summary["skipped"].append({"short": short, "reason": _side_why})
-                    continue
-            if signal["side"] == "sell":
-                # Sell chain (tomorrow's 000520 disposal runs through here): the
-                # T+1 sellable qty is a HARD bound. An unreadable can_use refuses
-                # the exit (fail-closed); a qty above can_use is clipped down to
-                # whole lots rather than sent into a reject.
-                can_use = ctx.get("can_use_qty")
-                if can_use is None:
-                    summary["skipped"].append({"short": short, "reason": "can_use_unknown"})
-                    continue
-                # PORT-SELL-GUARD 2026-12-01 (owner ruling): the two decelerators
-                # run here -- can_use is proven readable (so `can_use_unknown`
-                # keeps its fail-closed meaning without burning a deferral round)
-                # and the lot clamp below still governs the sendable size. This
-                # is the ONLY interception point: built-in legs, shadow legs and
-                # the T leg are excluded inside the guard by kind, so their
-                # already-signed semantics stay byte-for-byte.
-                _g_action, _g_qty, _g_reason = _port_sell_guard(PARAMS, ctx, signal, day)
-                if _g_action == "defer":
-                    summary["skipped"].append({"short": short, "reason": _g_reason})
-                    continue
-                if _g_action == "half":
-                    if _g_qty is None:
-                        summary["skipped"].append({"short": short, "reason": _g_reason})
-                        continue
-                    signal = dict(signal)
-                    signal["qty"] = int(_g_qty)
-                    signal["amount"] = round(_g_qty * (signal.get("price") or 0.0), 2)
-                lot = float(PARAMS.get("lot_size") or 0.0)
-                if signal.get("qty", 0.0) > can_use and lot > 0.0:
-                    clipped = int(can_use / lot) * int(lot)
-                    if clipped <= 0:
-                        # W8: the cloud cannot locate the name from a reason alone, so
-                        # every skip that is caused by the frozen sellable qty carries
-                        # its code -- that is what turns "locked today" into "000995".
-                        summary["skipped"].append({"short": short, "code": symbol,
-                                                   "reason": "can_use_zero"})
-                        continue
-                    signal = dict(signal)
-                    signal["qty"] = clipped
-                    signal["amount"] = round(clipped * (signal.get("price") or 0.0), 2)
-                # HUANGTAI-TP-AUDIT-20261207 (owner ruling #2): the rule layer
-                # only produces the SHIFTED line price. The board band is only
-                # readable here, where both `ContextInfo` and the tick exist, so
-                # every sell is clamped into today's [down, up] before it goes
-                # out. A tick is a print, not a price you may rest an order at:
-                # 000995 sold at 16.53 while the line was 16.608, and 002771
-                # was rejected for resting outside the band.
-                _clamped, _limit_src = _clamp_sell_price(
-                    ContextInfo, symbol, signal.get("price"), ctx)
-                if _clamped is None:
-                    summary["skipped"].append({"short": short, "reason": "sell_limit_unknown"})
-                    continue
-                if abs(_clamped - float(signal.get("price") or 0.0)) > 0.0001:
-                    signal = dict(signal)
-                    signal["price"] = _clamped
-                    signal["amount"] = round(
-                        float(signal.get("qty") or 0.0) * _clamped, 2)
-                signal["limit_source"] = _limit_src
-                # SELL-EXIT W3.3: a protective leg in "hit" mode may rest BELOW its
-                # criterion line (that is the whole point -- the line is a judge, not
-                # a quote). Record how far below, so "we sold N% under the line" is
-                # visible after the fact instead of silent. Pure observation: it
-                # never touches the price, qty or any gate verdict.
-                # 2026-12-08 fix: resolve the leg BEFORE the below-line readout.
-                # The readout names the leg, so reading it here (it used to be
-                # assigned further down) raised UnboundLocalError on any sell that
-                # passed the price clamp -- i.e. the whole round died on a sell.
-                _tp_leg = _tp_leg_of_short(short)
-                if _tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce"):
-                    try:
-                        _quote_px = float(signal.get("price") or 0.0)
-                        _line_px = float(line_now) if line_now is not None else 0.0
-                    except (TypeError, ValueError):
-                        _quote_px, _line_px = 0.0, 0.0
-                    if _quote_px > 0 and _line_px > 0 and _quote_px < _line_px:
-                        summary.setdefault("sell_price_below_line_pct", []).append({
-                            "short": short, "code": symbol,
-                            "pct": round((_line_px - _quote_px) / _line_px * 100.0, 3)})
-                # HUANGTAI-TP-AUDIT-20261207 (owner ruling #3): a take-profit
-                # half-sale that times out unfilled is re-placed under its own
-                # short code TPR, capped by `tp_requote_max`. The original TP
-                # order was already stale-cancelled (which cleared `sent`), so
-                # reaching here again for the SAME code means this is a requote.
-                # Stage is NOT advanced here -- only a confirmed fill does that
-                # (see `_tp_stage_of`), so an unfilled requote never turns the
-                # remaining position into Stage 1.
-                if _tp_leg:
-                    # The remark carries WHY this order went out; only a
-                    # take-profit order has one of these reasons.
-                    _rebound_mode = str(PARAMS.get("tp_sell_price_mode") or "") == "rebound"
-                    signal["remark_reason"] = "rebound" if _rebound_mode else "tp"
-                _tp_pkey = (day, _bare(symbol))
-                _tp_places = int((_STATE.get("tp_place") or {}).get(_tp_pkey) or 0)
-                # SELL-EXIT-20261208 (W7): the clear leg is re-placed too, under its own
-                # cap, and the price is RECOMPUTED from the live bid -- re-sending the
-                # stale 17.32 is exactly the 2026-12-08 five-times-no-fill loop.
-                _clear_pkey = (day, _bare(symbol), "clear")
-                _clear_places = int((_STATE.get("tp_place_clear") or {}).get(_clear_pkey) or 0)
-                if _tp_leg == "take_profit" and _tp_places >= 1:
-                    _req_max = int(PARAMS.get("tp_requote_max") or 0)
-                    # 301600-TP-HIT: tp_requote_max <= 0 explicitly means never requote.
-                    if _req_max <= 0 or _tp_places - 1 >= _req_max:
-                        summary["skipped"].append({"short": short,
-                                                   "reason": "tp_requote_exhausted"})
-                        continue
-                    _tpr = str(PARAMS.get("tp_requote_code") or "TPR")
-                    signal = dict(signal)
-                    signal["short_code"] = _tpr + _bare(symbol)
-                    signal["requote"] = _tp_places
-                    signal["remark_reason"] = "requote"
-                    # SELL-EXIT parity: in hit mode recompute from the live bid so a
-                    # requote never rests at the stale criterion/old-price level.
-                    if _protective_mode(PARAMS):
-                        _anchor = ctx.get("bid1")
-                        if _anchor is None:
-                            _anchor = ctx.get("last_price")
-                        try:
-                            _anchor = float(_anchor)
-                        except (TypeError, ValueError):
-                            _anchor = None
-                        if _anchor is not None:
-                            _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
-                            signal["price"] = round(_anchor - _ticks * _TICK_SIZE, _PRICE_DIGITS)
-                            signal["amount"] = round(
-                                float(signal.get("qty") or 0.0) * signal["price"], 2)
-                    short = signal["short_code"]
-                elif _tp_leg == "take_profit_clear" and _clear_places >= 1:
-                    _req_max_clear = int(PARAMS.get("tp_requote_max_clear") or 0)
-                    if _req_max_clear > 0 and _clear_places - 1 >= _req_max_clear:
-                        summary["skipped"].append({"short": short,
-                                                   "reason": "tt_requote_exhausted"})
-                        continue
-                    _anchor = ctx.get("bid1")
-                    if _anchor is None:
-                        _anchor = ctx.get("last_price")
-                    try:
-                        _anchor = float(_anchor)
-                    except (TypeError, ValueError):
-                        _anchor = None
-                    if _anchor is not None:
-                        _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
-                        signal = dict(signal)
-                        signal["price"] = round(_anchor - _ticks * 0.01, 2)
-                        signal["amount"] = round(
-                            float(signal.get("qty") or 0.0) * signal["price"], 2)
-                    signal["requote"] = _clear_places
-                    signal["remark_reason"] = "requote"
-                ok, why = _place(ContextInfo, signal)
-                if ok:
-                    _STATE["sent"].add((day, symbol, short))
-                    if _tp_leg == "take_profit":
-                        _STATE.setdefault("tp_place", {})[_tp_pkey] = _tp_places + 1
-                    elif _tp_leg == "take_profit_clear":
-                        _STATE.setdefault("tp_place_clear", {})[_clear_pkey] = _clear_places + 1
-                    # TP-LADDER: remember the placement so the buy gate blocks a
-                    # same-day re-buy from the second the order goes out. The
-                    # LADDER stage itself is advanced only on a confirmed fill
-                    # (`_tp_stage_of`), never by an accepted-but-unfilled order.
-                    _tp_note_placed(day, symbol, short)
-                    _stop_note_placed(day, symbol, short)
-                    summary["placed"].append(short)
-                else:
-                    summary["skipped"].append({"short": short, "reason": why})
-                continue
-            # ---- BUY side: stage 1 filters, then the 12-gate chain ----
-            if emergency:
-                summary["skipped"].append({"short": short, "reason": "emergency_stop"})
-                continue
-            if positions is None:
-                summary["skipped"].append({"short": short, "reason": "position_table_unreadable"})
-                continue
-            if deals is None or not loss_ok or day_loss is None:
-                summary["skipped"].append({"short": short, "reason": "day_loss_unprovable"})
-                continue
-            if day_loss_limit is not None and (-day_loss) >= day_loss_limit:
-                summary["skipped"].append({"short": short, "reason": "day_loss_limit"})
-                continue
-            if not _asset_guard_ok(total, cash, positions):
-                summary["skipped"].append({"short": short, "reason": "asset_guard_failed"})
-                continue
-            risk = _risk_reason(symbol)
-            if risk:
-                summary["skipped"].append({"short": short, "reason": risk})
-                continue
-            # NEWS-GATE 2026-11-12 (owner ruling R9, same semantics as the brain
-            # news gate): precalc.news_event carries the SIGNED D1 score -- a
-            # negative value (explicit bearish) or the news_negative marker
-            # refuses the buy (reason=d1_negative). Belt-and-suspenders with the
-            # name-based risk_list_dynamic gate: this one is score-based (pregen
-            # re-bakes precalc every round) and catches a stock the list missed.
-            # Missing precalc = abstain, never a veto (missing data is never
-            # invented). The sell chain exits earlier (line ~1335 continue).
-            _pc = (PARAMS.get("precalc") or {}).get(symbol) or {}
-            _nev = _pc.get("news_event")
-            try:
-                _nev = float(_nev) if _nev is not None else None
-            except (TypeError, ValueError):
-                _nev = None
-            if (_nev is not None and _nev < 0.0) or _pc.get("news_negative"):
-                summary["skipped"].append({"short": short, "reason": "d1_negative"})
-                continue
-            vwap, vwhy = _vwap_of(ctx)
-            if vwap is None:
-                # Q6: VWAP missing (or insane vs last) SKIPS the buy -- the same
-                # fail-closed contract as the Go side's autoPlaceScaled.
-                summary["skipped"].append({"short": short, "reason": vwhy})
-                continue
-            price = signal.get("price") or ctx.get("last_price")
-            # 2026-11-13 owner ruling: buy limit = VWAP price minus 0.7%.
-            # min(..., last_price) is mandatory: VWAP is a session average and
-            # may sit ABOVE the last price; without the cap the "pullback"
-            # order would rest above the market and lift the ask immediately.
-            new_price = None
-            if str(PARAMS.get("entry_price_mode") or "") == "vwap_pullback":
-                pct = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
-                # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback, skip
-                # the whole repricing block (same semantics as the Go side).
-                if pct > 0.0:
-                    # VWAP-PULLBACK-DYNAMIC 2026-12-21: resolve the calibrated
-                    # pullback pct/gap once; the chase guard and the limit price
-                    # MUST share the same effective pct (no split brain).
-                    _pb_trace = _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment)
-                    _pb_pct = _to_float(_pb_trace.get("pct"), pct)
-                    _pb_gap = _to_float(_pb_trace.get("gap"), _to_float(PARAMS.get("vwap_pullback_max_gap_pct"), 0.0))
-                    _vwap_pullback_log_once(day, short, _pb_trace)
-                    target = vwap * (1.0 - _pb_pct / 100.0)
-                    # 2026-11-26 P2: min(target, last) turned "wait for a 0.7% dip"
-                    # into "buy whatever the falling price is". When the market is
-                    # already BELOW the pullback target, the dip has run past us --
-                    # skip this round instead of lifting the ask into a collapse
-                    # (live: 002009 bought at 14.01, target 14.03, -2.1% an hour
-                    # later). Default ON; an explicit false restores the old cap.
-                    # The comparison is against the MARKET price, not the signal's
-                    # limit: a signal limit that already sits under the target is a
-                    # better entry, not a chase (replay fixtures carry price=9.7
-                    # with last=10.0 -- blocking that would refuse every patient
-                    # limit order and only keep the ones that chase).
-                    _last = _to_float(ctx.get("last_price"), None)
-                    if PARAMS.get("entry_pullback_chase_guard", True) and _last is not None \
-                            and target > 0.0 and _last <= target:
-                        summary["skipped"].append({"short": short,
-                                                   "reason": "vwap_pullback_passed"})
-                        continue
-                    _board = _instrument_limit_prices(ContextInfo, symbol)
-                    if _board is None:
-                        summary["skipped"].append({"short": short,
-                                                   "reason": "limit_price_unavailable"})
-                        continue
-                    # 2026-12-15 ORDER-ATTR D-5: the guard's reference price is the
-                    # MARKET last price, never the signal's own limit. A stale
-                    # signal limit above the market would otherwise become the
-                    # "never above" ceiling and lift the order back up; the caller
-                    # only adopts the result below its own limit anyway.
-                    _guard_ref = _last if _last is not None else price
-                    new_price = _pullback_limit_price(vwap, _guard_ref, _board[0], _board[1],
-                                                      pct=_pb_pct, gap=_pb_gap)
-            if new_price and new_price < price:
-                lot = float(PARAMS.get("lot_size") or 0.0)
-                amount = float(signal.get("amount", 0.0))
-                if lot > 0.0 and amount > 0.0:
-                    qty = int(amount / new_price / lot) * int(lot)
-                    if qty > 0:
-                        signal = dict(signal)
-                        signal["price"] = new_price
-                        signal["qty"] = qty
-                        signal["amount"] = round(qty * new_price, 2)
-                        price = new_price
-                        summary.setdefault("priced", []).append(
-                            {"short": short, "price": new_price, "qty": qty,
-                             "pct_base": _pb_trace.get("base"),
-                             "pct_eff": _pb_trace.get("pct"),
-                             "gap_eff": _pb_trace.get("gap"),
-                             "bucket": _pb_trace.get("bucket"),
-                             "regime": _pb_trace.get("regime"),
-                             "source": _pb_trace.get("source"),
-                             "samples": _pb_trace.get("samples")})
-            if price and vwap > 0.0:
-                premium_pct = (price - vwap) / vwap * 100.0
-                if premium_pct > float(PARAMS.get("max_signal_vwap_premium_pct", 0.0)):
-                    summary["skipped"].append({"short": short,
-                                               "reason": "vwap_premium_%.1f" % premium_pct})
-                    continue
-            if intent in ("new", "add"):
-                confirmed, cwhy = _buy_confirmed(symbol, now_ts)
-                if not confirmed:
-                    summary["skipped"].append({"short": short, "reason": cwhy})
-                    continue
-            if intent == "new" and int(PARAMS.get("max_positions", 0) or 0) > 0 \
-                    and held_symbols >= int(PARAMS.get("max_positions", 0) or 0):
-                summary["skipped"].append({"short": short, "reason": "max_positions"})
-                continue
-            session_amount = float(_STATE["buy_amounts"].get((day, symbol), 0.0) or 0.0)
-            # Pending buys of THIS symbol count toward its single-name room even
-            # after a client/strategy restart (session memory is gone, the counter
-            # is not) -- owner 2026-11-19 "pending orders occupy the budget".
-            buckets = _bucket_view(symbol, positions, {"last_price": ctx.get("last_price")},
-                                   session_amount, _pending_amount_for(symbol, pending_rows))
-            if not buckets["industry_known"] or not buckets["cluster_set"]:
-                # Baked ownership maps are a MUST-BAKE item (plan section 1.2):
-                # a symbol with no sector/concept bucket refuses the buy instead
-                # of letting the 35% caps abstain.
-                summary["skipped"].append({"short": short, "reason": "sector_bucket_unknown"})
-                continue
-            ctx["bucket_view"] = buckets
-            blocked = (not rule_cash_ok(PARAMS, ctx, signal["amount"]) or
-                       not rule_amount_cap_ok(PARAMS, signal["amount"]))
-            if blocked:
-                summary["skipped"].append({"short": short, "reason": "money_cap"})
-                continue
-            # NOTE (Q4, owner 10:45): the flat daily_buy_cap no longer gates the
-            # buy -- the day budget IS the dynamic-position room below; the flat
-            # cap stays baked as corroborating evidence only.
-            # DYN-SIZE-IN-SANDBOX: the sizing chain is ANDed with the caps above,
-            # never a replacement for them: it can only make this order smaller.
-            ctx["entry_style"] = signal.get("entry_style")
-            sized_amount, why, note = sizing_cap(ctx, positions, intent, pending_rows,
-                                                 signal.get("kind"))
-            # CASH-PROBE 2026-11-18 (read-only, bounded): why every NEW buy is
-            # sizing_amount_unavailable while cash/equity readouts look healthy.
-            # Prints ONE new candidate per _PROBE_ROUND_EVERY rounds with the
-            # exact sizing_cap verdict and the caps it was built from. No state
-            # is changed and no decision reads this line -- it only names the
-            # cap that refuses the order. Remove once the root cause is closed.
-            if intent == "new" and _probe_cash_due():
-                _STATE["cash_probe_positions"] = positions
-                # 2026-11-19 P0 (live proof): this line used to pass the bare name
-                # `params` -- the parameter name of _probe_cash_line, never a module
-                # global. Every probe-eligible round therefore raised NameError and
-                # handlebar swallowed it as `round error swallowed`, aborting the WHOLE
-                # round at the first new-buy candidate: 73 aborts on 2026-11-19, zero
-                # orders all day, and the sell legs of the remaining symbols were cut
-                # off too. The baked strategy has exactly one parameter source: PARAMS.
-                _probe_cash_line(short, sized_amount, why, note, ctx, PARAMS, pending_rows,
-                                 signal.get("kind"), intent)
-            if sized_amount is None:
-                summary["skipped"].append({"short": short, "reason": why})
-                continue
-            if sized_amount < signal.get("amount", 0.0):
-                lot = float(PARAMS.get("lot_size") or 0.0)
-                if not price or lot <= 0.0:
-                    # Cannot re-cut the share count without a price and a lot size:
-                    # sending the ORIGINAL amount would silently trade around the cap.
-                    summary["skipped"].append({"short": short, "reason": "sizing_no_price"})
-                    continue
-                qty = int(sized_amount / price / lot) * int(lot)
-                if qty <= 0:
-                    summary["skipped"].append({"short": short, "reason": "sizing_below_lot"})
-                    continue
-                # 2026-11-19 owner floor ruling: when the cap was raised to the
-                # min-order floor, truncating to whole lots must not drop the
-                # order back under it (10000 / 6.81 -> 1400 shares = 9534).
-                # One extra lot, only if the ceiling the top-up was checked
-                # against still allows it.
-                if note.startswith("floor_topup"):
-                    ceiling = _to_float(note.split(":", 1)[-1], 0.0)
-                    topup = _floor_topup_qty(PARAMS.get("min_order_amount"), price, lot, ceiling)
-                    if topup is not None and topup > qty:
-                        qty = topup
-                signal = dict(signal)
-                signal["qty"] = qty
-                signal["amount"] = round(qty * price, 2)
-                summary.setdefault("sized", []).append(
-                    {"short": short, "qty": qty, "amount": signal["amount"], "cap": note})
-            # Final min-order-amount gate (owner 11:05): NEW-position auto buys
-            # only -- add / reduce / t_leg are exempt, but every gate above and
-            # below still binds them. Judged on the FINAL share count, after the
-            # cash downgrade and the lot rounding, right before _place.
-            # 2026-11-19 owner ruling ("10000 is the FLOOR of opening a position;
-            # if it comes out under 10000, top it up to 10000"): this used to be a
-            # refusal, which is how a 9902 per-trade band (10% of 99022) plus lot
-            # truncation turned into "no new positions ever". The top-up raises the
-            # share count to the smallest whole-lot count that reaches the floor,
-            # and is bounded by the ceiling sizing_cap already cleared (sized_amount)
-            # -- so cash, per-order cap, daily remaining, target room and every
-            # concentration bucket still bind. Without a price/lot, or when the
-            # ceiling cannot pay the floor, the order is still abandoned whole.
-            if intent == "new":
-                floor = float(PARAMS.get("min_order_amount", 0.0) or 0.0)
-                final_amount = float(signal.get("amount", 0.0))
-                if floor > 0.0 and final_amount < floor:
-                    lot = float(PARAMS.get("lot_size") or 0.0)
-                    ceiling = float(sized_amount or 0.0)
-                    if note.startswith("floor_topup"):
-                        ceiling = max(ceiling, _to_float(note.split(":", 1)[-1], 0.0))
-                    qty = _floor_topup_qty(floor, price, lot, ceiling)
-                    if qty is None:
-                        summary["skipped"].append({"short": short, "reason": "min_order_amount"})
-                        continue
-                    signal = dict(signal)
-                    signal["qty"] = qty
-                    signal["amount"] = round(qty * price, 2)
-                    summary.setdefault("sized", []).append(
-                        {"short": short, "qty": qty, "amount": signal["amount"],
-                         "cap": "floor_topup:%.2f" % ceiling})
-            # section HIGH-CHURN-FIX 13.3 (owner 2026-12-03): min 2 lots for NEW positions.
-            # Judged on FINAL share count (after cash downgrade / lot rounding / floor_topup);
-            # insufficient => reject, never top up. Add/reduce/t_leg exempt. min_open_lots
-            # comes from PARAMS (g5 forbids literals: no bare 2 here).
-            if intent == "new":
-                _lots = int(_to_float(PARAMS.get("min_open_lots"), 0.0))
-                _lot_size = int(_to_float(PARAMS.get("lot_size"), 0.0))
-                if _lots > 0 and _lot_size > 0 and int(signal.get("qty") or 0) < _lots * _lot_size:
-                    summary["skipped"].append({"short": short, "reason": "min_open_lots"})
-                    continue
-            # BUY-RETRY-GATE 2026-11-23 (owner ruling "no repeat order without a
-            # price reversal"): a cancelled-unfilled buy may be re-sent, but only
-            # at a meaningfully lower limit and only a bounded number of times a
-            # day. 000088 sent 4.56 five times while the day low was 4.57, each
-            # one stale-cancelled 600 s later with zero fills -- 17k-20k of cash
-            # frozen for half an hour for nothing. t_leg is exempt: it runs its
-            # own journal and must keep trading the intraday band.
-            if intent != "t_leg":
-                _retry_why = _buy_retry_gate(day, symbol, signal.get("price"), orders)
-                if _retry_why:
-                    summary["skipped"].append({"short": short, "reason": _retry_why})
-                    continue
-            ok, why = _place(ContextInfo, signal)
-            if ok:
-                _STATE["sent"].add((day, symbol, short))
-                if intent != "t_leg":
-                    _buy_retry_record(day, symbol, signal.get("price"))
-                    if _pyramid_ok:
-                        _pa = _STATE.setdefault("pyramid_adds", {})
-                        _pa[(day, symbol)] = int(_pa.get((day, symbol), 0) or 0) + 1
-                    # One buy intent per symbol per day (plan 1.3 item 1): the
-                    # session registry, not the seconds-late ORDER table.
-                    _STATE["buy_intents"].add((day, symbol))
-                    _STATE["buy_amounts"][(day, symbol)] = session_amount + float(signal.get("amount", 0.0))
-                    # 2026-11-26 P1: also reserve in the process journal. The
-                    # ORDER table is seconds late AND can show a row with no
-                    # size, so the counter alone let a second signal spend the
-                    # same money (live 09:33: 39,198 against a 21,173 target).
-                    _open_buys_record(day, symbol, signal.get("qty"),
-                                      signal.get("price"), short)
-                # 2026-11-13: reserve this send IMMEDIATELY for the next symbol
-                # in the same round (the counter ORDER table is seconds late).
-                placed_amount = float(signal.get("amount", 0.0))
-                pending_rows.append({"symbol": _bare(symbol),
-                                     "qty": float(signal.get("qty") or 0.0),
-                                     "remain": float(signal.get("qty") or 0.0),
-                                     "price": float(signal.get("price") or 0.0)})
-                if cash is not None:
-                    cash -= placed_amount
-                    if cash < 0.0:
-                        cash = 0.0
-                summary["placed"].append(short)
+                summary["below_cost"].append({"short": "", "reason": gate_why})
+            if _stop_guard:
+                summary["skipped"].append({"short": "", "code": symbol,
+                                           "reason": _stop_guard})
+            continue
+        sell_hit = True
+        _state_live_add(day, now_ts, hit)
+        # ITEM-9 2026-12-10 (owner ruling): the manual hold_only lock no longer
+        # blocks BUILTIN sells on the box. The cloud is the single place that
+        # decides a position is held (W0 flag write); the box used to mirror it
+        # here AND in the ported-sell loop below, so one stuck flag silently
+        # disabled every exit (000995 held a locked position through the whole
+        # 12-08 session). The readout `plan_now["hold_only"]` is kept so the box
+        # log still shows the cloud flag, but it no longer skips a leg.
+        plan_now = _tp_plan_of(day, symbol) or {}
+        # SEESAW 2026-12-08: both "hold and T only" and "protection only" skip the
+        # Stage-0 half sale -- a half take-profit on an intact trend just wastes the
+        # position (owner's rate-hike read). Stop/trim/trailing clear are unaffected:
+        # they are protection, not profit-taking.
+        _pool_action = str(plan_now.get("pool_action") or "")
+        if kind == "take_profit" and (
+                plan_now.get("defensive") or _pool_action in ("hold_and_t", "reduce_only")):
+            summary["skipped"].append({"short": hit.get("short_code", ""),
+                                       "code": symbol, "reason": "defensive_skip_tp"})
+            continue
+        seen_kinds.add(kind)
+        # SELL-EXIT-20261208: remember this round CRITERION line for the reset buffer.
+        # The _confirm_sell signature stays untouched (gates 236/255 pin it).
+        _STATE.setdefault("sell_lines", {})[(day, symbol, kind)] = line_now
+        if gate_why:
+            summary["below_cost"].append({"short": hit["short_code"],
+                                          "reason": gate_why})
+        if kind == "take_profit":
+            # HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): Stage 0 is no
+            # longer the one sell leg that skips the observation window.
+            # On 2026-12-07 09:35:35 a single tick at 16.53 sold 000995
+            # half a second after the line was crossed. It now waits out
+            # the same 2-round / 60-second / rebound window as every other
+            # full exit; `_confirm_sell` itself is unchanged.
+            if _confirm_sell(day, symbol, kind, now_ts, last):
+                signals = [(hit, "live")]
             else:
-                summary["skipped"].append({"short": short, "reason": why})
-    # LIVE-T-20261116: drive the intraday round-trip layer AFTER the strategic
-    # buy/sell chain (signal execution outranks T) and BEFORE the stale-cancel
-    # sweep. The T layer is double-gated (t_enabled + owner-loaded short codes)
-    # and consumes only baked anchor/macro readings; every missing input makes
-    # it no-op, never place an order (fail closed). It reuses _place/_cancel,
-    # so session gate + counter idempotency are the same as every other leg.
-    if PARAMS.get("t_enabled") and PARAMS.get("t_signal_codes"):
+                bull = None
+                summary["skipped"].append({"short": hit["short_code"],
+                                           "reason": _sell_pending_reason(day, symbol, kind)})
+        elif kind == "take_profit_clear":
+            # TP-LADDER 2026-11-24: same window as the clear-out line --
+            # a retrace that is one tick deep must not dump the rest. The
+            # bull signal does NOT extend it: the rest of a position
+            # follows its peak mechanically (owner ruling 4), and the
+            # dragon leg's "off the board" is not a judgement call either.
+            if _confirm_sell(day, symbol, kind, now_ts, last, rebound=False):
+                signals = [(hit, "live")]
+            else:
+                bull = None
+                summary["skipped"].append({"short": hit["short_code"],
+                                           "reason": _sell_pending_reason(day, symbol, kind)})
+        elif kind == "stop_loss":
+            # The clear line waits out the observation window, but its
+            # settlement is unconditional: D-6 lets a signal MOVE the line
+            # (max 1 point) and never lets it DEFER a confirmed exit.
+            if _confirm_sell(day, symbol, kind, now_ts, last):
+                signals = [(hit, "live")]
+            else:
+                # A pending CLEAR still blocks a same-round buy: "waiting to
+                # confirm" must never be read as "nothing wrong, buy more".
+                bull = None
+                summary["skipped"].append({"short": hit["short_code"],
+                                           "reason": _sell_pending_reason(day, symbol, kind)})
+        elif kind == "reduce":
+            # SELL-LEG-GUARD: `rule_bull_override` is retired. A fresh long
+            # signal already widened this line via `_shifted_lines`; there
+            # is no second "hold" decision left to make here.
+            if _confirm_sell(day, symbol, kind, now_ts, last):
+                signals = [(hit, "live")]
+            else:
+                bull = None
+                summary["skipped"].append({"short": hit["short_code"],
+                                           "reason": _sell_pending_reason(day, symbol, kind)})
+        break
+    return signals, sell_hit, seen_kinds, bull, line_now
+
+
+
+def _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary):
+    """Reset unhit sell clocks and aggregate the budget-gate counter."""
+    # A sell kind that did not hit this round resets its clock.
+    # 2026-11-27: MUST run after the ported-rule loop, otherwise every
+    # ported sell loses its clock before it can be confirmed.
+    for kind in (("stop_loss", "take_profit_clear", "reduce") +
+                 tuple(sorted(_PORTED_RULES))):
+        if kind not in seen_kinds:
+            _sell_obs_clear(day, symbol, kind, last)
+    # BUDGET-GATE (2026-11-16 owner): the rules layer marks ctx when a factor
+    # composite PASSED but entry_amount was None (full position + reserve
+    # floor) -- aggregate per round here; the hourly log beside data_health
+    # prints it so a full-position day still shows the engine working.
+    nb = ctx.pop("_passed_but_no_budget", 0)
+    if nb:
+        agg = _STATE.setdefault("budget_gate", {})
+        agg["n"] = int(agg.get("n", 0)) + int(nb)
+        best = float(ctx.get("_passed_but_no_budget_best") or 0.0)
+        if best > float(agg.get("best") or 0.0):
+            agg["best"] = best
+            agg["code"] = ctx.get("_passed_but_no_budget_code") or ""
+
+
+def _run_round_signal_precheck(signal, mode, symbol, ctx, day, summary,
+                               sell_only_set, counter_codes):
+    """Shadow/sell-only/already-sent/window/fillable/intent precheck."""
+    if mode != "live":
+        # shadow/off: counted in the round summary, never sent. The
+        # >=5-day shadow window against the engine is the price of
+        # porting a re-calibrated threshold; spending during it is not.
+        if mode == "shadow":
+            sh = _STATE.setdefault("shadow_hits", {"n": 0, "codes": []})
+            sh["n"] = int(sh.get("n") or 0) + 1
+            sh["kind"] = signal.get("kind") or sh.get("kind") or "-"
+            codes = sh.setdefault("codes", [])
+            code = str(signal.get("short_code") or "-")
+            if code not in codes:
+                codes.append(code)
+        summary["skipped"].append({"short": signal["short_code"],
+                                   "reason": "rule_" + mode})
+        return None
+    if symbol in sell_only_set and str(signal.get("side") or "") != "sell":
+        # D-0: a held code outside the baked pool is here to EXIT,
+        # never to be entered. Drop it before round_signals / already_sent
+        # bookkeeping so a rejected buy cannot shadow a real sell.
+        _sso = _STATE.setdefault("scan_sell_only", {})
+        _sso["dropped_buys"] = int(_sso.get("dropped_buys") or 0) + 1
+        summary["skipped"].append({"short": signal["short_code"],
+                                   "reason": "sell_only_universe"})
+        return None
+    # F5 2026-11-25: record this round's LIVE signal per (symbol, side)
+    # so the T leg can answer "is there a fresh verdict on this name?"
+    # with a reading instead of a guess (rules_t.t_signal_gate's
+    # candidate B, and the sell-side veto). Only the first hit per side
+    # is kept: the T leg needs existence, not a list.
+    _rs = _STATE.get("round_signals")
+    if not isinstance(_rs, dict) or str(_rs.get("day") or "") != str(day):
+        _rs = {"day": day, "buy": {}, "sell": {}}
+        _STATE["round_signals"] = _rs
+    _side = str(signal.get("side") or "")
+    if _side in ("buy", "sell"):
+        _rs[_side].setdefault(_bare(symbol), str(signal["short_code"]))
+    short = signal["short_code"]
+    # NEWS-GATE (owner ruling R10) sell acceleration: force_sell_boost
+    # (negative-D1 holdings) SELLS are exempt from the same-day
+    # already_sent dedup so a close-out level bearish case can keep
+    # working its exit legs (staged sells). Oversell is bounded by the
+    # T+1 can_use hard cap, not by dedup. Buys are NOT exempt.
+    _boosted_sell = (signal["side"] == "sell"
+                     and short in (PARAMS.get("force_sell_boost") or {}))
+    if short in counter_codes or (not _boosted_sell and (day, symbol, short) in _STATE["sent"]):
+        summary["skipped"].append({"short": short, "reason": "already_sent"})
+        return None
+    if _boosted_sell:
+        print("[local_strategy] force_sell_boost sell %s (negative-D1 holding)" % short)
+    allowed, why = rule_no_new_order_window(PARAMS, ctx)
+    if not allowed:
+        summary["skipped"].append({"short": short, "reason": why})
+        return None
+    if not rule_ops_frequency_ok(PARAMS, ctx):
+        summary["skipped"].append({"short": short, "reason": "ops_frequency_exceeded"})
+        return None
+    fillable, why = rule_fillable(PARAMS, ctx, signal["side"])
+    if not fillable:
+        summary["skipped"].append({"short": short, "reason": why})
+        return None
+    intent = _intent_of(signal, ctx.get("position_qty"))
+    _pyramid_ok = bool(intent == "add"
+                       and _pyramid_add_ok(PARAMS, ctx, day, symbol))
+    ctx["_pyramid_add"] = _pyramid_ok
+    return short, intent, _pyramid_ok
+
+
+
+def _run_round_buy_precheck(symbol, ctx, signal, short, day, now_ts, summary,
+                            orders, intent, _pyramid_ok):
+    """Buy-side prechecks: same-symbol-day, rebuy blocks, quadrant, side policy."""
+    if ((day, symbol) in _STATE["buy_intents"] and intent != "t_leg"
+            and not _pyramid_ok):
+        # One buy intent per symbol per day (plan 1.3 item 1): a
+        # second live signal on the same name must not stack.
+        summary["skipped"].append({"short": short, "reason": "same_symbol_day"})
+        return None
+    # TP-REBUY-BLOCK 2026-11-24 (owner ruling 7): a name that took
+    # profit today is not re-entered today. The evidence is the
+    # counter's own rows, ANY status -- a cancelled TP never traded,
+    # but it did open the ladder, and the direction here is
+    # "do not chase a name we just sold into strength". The T leg
+    # is exempt: it carries its own sizing chain and is a round
+    # trip, not a re-entry.
+    _tp_fired_today = bool(PARAMS.get("tp_rebuy_block") and intent in ("new", "add")
+                           and _tp_fired(day, symbol, orders))
+    if _tp_fired_today:
+        _tp_tally_bucket("blocked").add(symbol)
+        summary["skipped"].append({"short": short, "reason": "tp_rebuy_block"})
+        return None
+    # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: same-day re-entry block after a
+    # confirmed stop/trim placement (new/add only; t_leg is exempt).
+    _stop_fired_today = bool(PARAMS.get("stop_loss_rebuy_block")
+                             and intent in ("new", "add")
+                             and _stop_fired(day, symbol, orders))
+    if _stop_fired_today:
+        summary["skipped"].append({"short": short,
+                                   "reason": "stop_loss_rebuy_block"})
+        return None
+    # FLOW-QUADRANT 2026-11-20: the ONLY hard veto this carrier takes
+    # from the four-quadrant reading is "do not fish the bottom"
+    # (bear market + volume surge + account already at/above its
+    # relative target tier). Every other quadrant is expressed in the
+    # amount blend, never as a gate. A range/unknown regime never
+    # blocks, and the T leg is intentionally exempt (it has its own
+    # t_allowed_by_sizing chain and must keep running in a range tape).
+    _quadrant = (_STATE.get("round_flow") or {}).get("quadrant") or {}
+    # Golden-pit buyback window: side policy (including the quadrant
+    # hard veto) stops controlling buys after full_at.
+    _fullrel_now = side_buy_full_release(PARAMS, ctx.get("hhmm") or _hhmm_now())
+    if intent in ("new", "add") and _quadrant.get("block") and not _fullrel_now:
+        summary["skipped"].append({"short": short, "reason": "flow_quadrant_block"})
+        return None
+    _side_stable = _side_left_stable(signal, ctx, now_ts)
+    _side_ok, _side_why = side_buy_allowed(
+        PARAMS, ctx, signal, intent, ctx.get("position_qty"), _tp_fired_today,
+        ((day, symbol) in _STATE["buy_intents"]) and not _pyramid_ok,
+        _side_stable, ctx.get("hhmm") or _hhmm_now())
+    if not _side_ok:
+        summary["skipped"].append({"short": short, "reason": _side_why})
+        return None
+    return _tp_fired_today
+
+
+
+def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_now):
+    """Sell-side order chain: can_use clamp, port guard, band clamp, requote, place."""
+    short = signal["short_code"]
+    # Sell chain (tomorrow's 000520 disposal runs through here): the
+    # T+1 sellable qty is a HARD bound. An unreadable can_use refuses
+    # the exit (fail-closed); a qty above can_use is clipped down to
+    # whole lots rather than sent into a reject.
+    can_use = ctx.get("can_use_qty")
+    if can_use is None:
+        summary["skipped"].append({"short": short, "reason": "can_use_unknown"})
+        return
+    # PORT-SELL-GUARD 2026-12-01 (owner ruling): the two decelerators
+    # run here -- can_use is proven readable (so `can_use_unknown`
+    # keeps its fail-closed meaning without burning a deferral round)
+    # and the lot clamp below still governs the sendable size. This
+    # is the ONLY interception point: built-in legs, shadow legs and
+    # the T leg are excluded inside the guard by kind, so their
+    # already-signed semantics stay byte-for-byte.
+    _g_action, _g_qty, _g_reason = _port_sell_guard(PARAMS, ctx, signal, day)
+    if _g_action == "defer":
+        summary["skipped"].append({"short": short, "reason": _g_reason})
+        return
+    if _g_action == "half":
+        if _g_qty is None:
+            summary["skipped"].append({"short": short, "reason": _g_reason})
+            return
+        signal = dict(signal)
+        signal["qty"] = int(_g_qty)
+        signal["amount"] = round(_g_qty * (signal.get("price") or 0.0), 2)
+    lot = float(PARAMS.get("lot_size") or 0.0)
+    if signal.get("qty", 0.0) > can_use and lot > 0.0:
+        clipped = int(can_use / lot) * int(lot)
+        if clipped <= 0:
+            # W8: the cloud cannot locate the name from a reason alone, so
+            # every skip that is caused by the frozen sellable qty carries
+            # its code -- that is what turns "locked today" into "000995".
+            summary["skipped"].append({"short": short, "code": symbol,
+                                       "reason": "can_use_zero"})
+            return
+        signal = dict(signal)
+        signal["qty"] = clipped
+        signal["amount"] = round(clipped * (signal.get("price") or 0.0), 2)
+    # HUANGTAI-TP-AUDIT-20261207 (owner ruling #2): the rule layer
+    # only produces the SHIFTED line price. The board band is only
+    # readable here, where both `ContextInfo` and the tick exist, so
+    # every sell is clamped into today's [down, up] before it goes
+    # out. A tick is a print, not a price you may rest an order at:
+    # 000995 sold at 16.53 while the line was 16.608, and 002771
+    # was rejected for resting outside the band.
+    _clamped, _limit_src = _clamp_sell_price(
+        ContextInfo, symbol, signal.get("price"), ctx)
+    if _clamped is None:
+        summary["skipped"].append({"short": short, "reason": "sell_limit_unknown"})
+        return
+    if abs(_clamped - float(signal.get("price") or 0.0)) > 0.0001:
+        signal = dict(signal)
+        signal["price"] = _clamped
+        signal["amount"] = round(
+            float(signal.get("qty") or 0.0) * _clamped, 2)
+    signal["limit_source"] = _limit_src
+    # SELL-EXIT W3.3: a protective leg in "hit" mode may rest BELOW its
+    # criterion line (that is the whole point -- the line is a judge, not
+    # a quote). Record how far below, so "we sold N% under the line" is
+    # visible after the fact instead of silent. Pure observation: it
+    # never touches the price, qty or any gate verdict.
+    # 2026-12-08 fix: resolve the leg BEFORE the below-line readout.
+    # The readout names the leg, so reading it here (it used to be
+    # assigned further down) raised UnboundLocalError on any sell that
+    # passed the price clamp -- i.e. the whole round died on a sell.
+    _tp_leg = _tp_leg_of_short(short)
+    if _tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce"):
         try:
-            _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summary)
-        except Exception as exc:  # noqa: BLE001 -- T must never break the main round
-            _warn_once("t_layer", "T layer raised: " + repr(exc)[:120])
-    cancelled = cancel_leg(ContextInfo, orders, moment)
-    summary["cancelled"] = cancelled
-    # SELL-OBS-HOTRELOAD 2026-12-18: publish the latest window state so the
-    # next carrier reload can restore it. Never change the round summary.
+            _quote_px = float(signal.get("price") or 0.0)
+            _line_px = float(line_now) if line_now is not None else 0.0
+        except (TypeError, ValueError):
+            _quote_px, _line_px = 0.0, 0.0
+        if _quote_px > 0 and _line_px > 0 and _quote_px < _line_px:
+            summary.setdefault("sell_price_below_line_pct", []).append({
+                "short": short, "code": symbol,
+                "pct": round((_line_px - _quote_px) / _line_px * 100.0, 3)})
+    # HUANGTAI-TP-AUDIT-20261207 (owner ruling #3): a take-profit
+    # half-sale that times out unfilled is re-placed under its own
+    # short code TPR, capped by `tp_requote_max`. The original TP
+    # order was already stale-cancelled (which cleared `sent`), so
+    # reaching here again for the SAME code means this is a requote.
+    # Stage is NOT advanced here -- only a confirmed fill does that
+    # (see `_tp_stage_of`), so an unfilled requote never turns the
+    # remaining position into Stage 1.
+    if _tp_leg:
+        # The remark carries WHY this order went out; only a
+        # take-profit order has one of these reasons.
+        _rebound_mode = str(PARAMS.get("tp_sell_price_mode") or "") == "rebound"
+        signal["remark_reason"] = "rebound" if _rebound_mode else "tp"
+    _tp_pkey = (day, _bare(symbol))
+    _tp_places = int((_STATE.get("tp_place") or {}).get(_tp_pkey) or 0)
+    # SELL-EXIT-20261208 (W7): the clear leg is re-placed too, under its own
+    # cap, and the price is RECOMPUTED from the live bid -- re-sending the
+    # stale 17.32 is exactly the 2026-12-08 five-times-no-fill loop.
+    _clear_pkey = (day, _bare(symbol), "clear")
+    _clear_places = int((_STATE.get("tp_place_clear") or {}).get(_clear_pkey) or 0)
+    if _tp_leg == "take_profit" and _tp_places >= 1:
+        _req_max = int(PARAMS.get("tp_requote_max") or 0)
+        # 301600-TP-HIT: tp_requote_max <= 0 explicitly means never requote.
+        if _req_max <= 0 or _tp_places - 1 >= _req_max:
+            summary["skipped"].append({"short": short,
+                                       "reason": "tp_requote_exhausted"})
+            return
+        _tpr = str(PARAMS.get("tp_requote_code") or "TPR")
+        signal = dict(signal)
+        signal["short_code"] = _tpr + _bare(symbol)
+        signal["requote"] = _tp_places
+        signal["remark_reason"] = "requote"
+        # SELL-EXIT parity: in hit mode recompute from the live bid so a
+        # requote never rests at the stale criterion/old-price level.
+        if _protective_mode(PARAMS):
+            _anchor = ctx.get("bid1")
+            if _anchor is None:
+                _anchor = ctx.get("last_price")
+            try:
+                _anchor = float(_anchor)
+            except (TypeError, ValueError):
+                _anchor = None
+            if _anchor is not None:
+                _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
+                signal["price"] = round(_anchor - _ticks * _TICK_SIZE, _PRICE_DIGITS)
+                signal["amount"] = round(
+                    float(signal.get("qty") or 0.0) * signal["price"], 2)
+        short = signal["short_code"]
+    elif _tp_leg == "take_profit_clear" and _clear_places >= 1:
+        _req_max_clear = int(PARAMS.get("tp_requote_max_clear") or 0)
+        if _req_max_clear > 0 and _clear_places - 1 >= _req_max_clear:
+            summary["skipped"].append({"short": short,
+                                       "reason": "tt_requote_exhausted"})
+            return
+        _anchor = ctx.get("bid1")
+        if _anchor is None:
+            _anchor = ctx.get("last_price")
+        try:
+            _anchor = float(_anchor)
+        except (TypeError, ValueError):
+            _anchor = None
+        if _anchor is not None:
+            _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
+            signal = dict(signal)
+            signal["price"] = round(_anchor - _ticks * 0.01, 2)
+            signal["amount"] = round(
+                float(signal.get("qty") or 0.0) * signal["price"], 2)
+        signal["requote"] = _clear_places
+        signal["remark_reason"] = "requote"
+    ok, why = _place(ContextInfo, signal)
+    if ok:
+        _STATE["sent"].add((day, symbol, short))
+        if _tp_leg == "take_profit":
+            _STATE.setdefault("tp_place", {})[_tp_pkey] = _tp_places + 1
+        elif _tp_leg == "take_profit_clear":
+            _STATE.setdefault("tp_place_clear", {})[_clear_pkey] = _clear_places + 1
+        # TP-LADDER: remember the placement so the buy gate blocks a
+        # same-day re-buy from the second the order goes out. The
+        # LADDER stage itself is advanced only on a confirmed fill
+        # (`_tp_stage_of`), never by an accepted-but-unfilled order.
+        _tp_note_placed(day, symbol, short)
+        _stop_note_placed(day, symbol, short)
+        summary["placed"].append(short)
+    else:
+        summary["skipped"].append({"short": short, "reason": why})
+    return
+
+
+def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
+                         summary, positions, deals, loss_ok, day_loss,
+                         day_loss_limit, emergency, total, cash, held_symbols,
+                         intent, moment):
+    """Buy-side gates: risk/day-loss/asset/news/vwap/pullback/confirm/max-positions."""
+    # ---- BUY side: stage 1 filters, then the 12-gate chain ----
+    if emergency:
+        summary["skipped"].append({"short": short, "reason": "emergency_stop"})
+        return None
+    if positions is None:
+        summary["skipped"].append({"short": short, "reason": "position_table_unreadable"})
+        return None
+    if deals is None or not loss_ok or day_loss is None:
+        summary["skipped"].append({"short": short, "reason": "day_loss_unprovable"})
+        return None
+    if day_loss_limit is not None and (-day_loss) >= day_loss_limit:
+        summary["skipped"].append({"short": short, "reason": "day_loss_limit"})
+        return None
+    if not _asset_guard_ok(total, cash, positions):
+        summary["skipped"].append({"short": short, "reason": "asset_guard_failed"})
+        return None
+    risk = _risk_reason(symbol)
+    if risk:
+        summary["skipped"].append({"short": short, "reason": risk})
+        return None
+    # NEWS-GATE 2026-11-12 (owner ruling R9, same semantics as the brain
+    # news gate): precalc.news_event carries the SIGNED D1 score -- a
+    # negative value (explicit bearish) or the news_negative marker
+    # refuses the buy (reason=d1_negative). Belt-and-suspenders with the
+    # name-based risk_list_dynamic gate: this one is score-based (pregen
+    # re-bakes precalc every round) and catches a stock the list missed.
+    # Missing precalc = abstain, never a veto (missing data is never
+    # invented). The sell chain exits earlier (line ~1335 continue).
+    _pc = (PARAMS.get("precalc") or {}).get(symbol) or {}
+    _nev = _pc.get("news_event")
     try:
-        _sell_obs_snapshot_emit(day, now_ts)
-    except Exception as exc:  # noqa: BLE001 - diagnosis only, never trade
-        _log("WARN sell_obs_emit_error")
-    return summary
+        _nev = float(_nev) if _nev is not None else None
+    except (TypeError, ValueError):
+        _nev = None
+    if (_nev is not None and _nev < 0.0) or _pc.get("news_negative"):
+        summary["skipped"].append({"short": short, "reason": "d1_negative"})
+        return None
+    vwap, vwhy = _vwap_of(ctx)
+    if vwap is None:
+        # Q6: VWAP missing (or insane vs last) SKIPS the buy -- the same
+        # fail-closed contract as the Go side's autoPlaceScaled.
+        summary["skipped"].append({"short": short, "reason": vwhy})
+        return None
+    price = signal.get("price") or ctx.get("last_price")
+    # 2026-11-13 owner ruling: buy limit = VWAP price minus 0.7%.
+    # min(..., last_price) is mandatory: VWAP is a session average and
+    # may sit ABOVE the last price; without the cap the "pullback"
+    # order would rest above the market and lift the ask immediately.
+    new_price = None
+    if str(PARAMS.get("entry_price_mode") or "") == "vwap_pullback":
+        pct = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
+        # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback, skip
+        # the whole repricing block (same semantics as the Go side).
+        if pct > 0.0:
+            # VWAP-PULLBACK-DYNAMIC 2026-12-21: resolve the calibrated
+            # pullback pct/gap once; the chase guard and the limit price
+            # MUST share the same effective pct (no split brain).
+            _pb_trace = _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment)
+            _pb_pct = _to_float(_pb_trace.get("pct"), pct)
+            _pb_gap = _to_float(_pb_trace.get("gap"), _to_float(PARAMS.get("vwap_pullback_max_gap_pct"), 0.0))
+            _vwap_pullback_log_once(day, short, _pb_trace)
+            target = vwap * (1.0 - _pb_pct / 100.0)
+            # 2026-11-26 P2: min(target, last) turned "wait for a 0.7% dip"
+            # into "buy whatever the falling price is". When the market is
+            # already BELOW the pullback target, the dip has run past us --
+            # skip this round instead of lifting the ask into a collapse
+            # (live: 002009 bought at 14.01, target 14.03, -2.1% an hour
+            # later). Default ON; an explicit false restores the old cap.
+            # The comparison is against the MARKET price, not the signal's
+            # limit: a signal limit that already sits under the target is a
+            # better entry, not a chase (replay fixtures carry price=9.7
+            # with last=10.0 -- blocking that would refuse every patient
+            # limit order and only keep the ones that chase).
+            _last = _to_float(ctx.get("last_price"), None)
+            if PARAMS.get("entry_pullback_chase_guard", True) and _last is not None \
+                    and target > 0.0 and _last <= target:
+                summary["skipped"].append({"short": short,
+                                           "reason": "vwap_pullback_passed"})
+                return None
+            _board = _instrument_limit_prices(ContextInfo, symbol)
+            if _board is None:
+                summary["skipped"].append({"short": short,
+                                           "reason": "limit_price_unavailable"})
+                return None
+            # 2026-12-15 ORDER-ATTR D-5: the guard's reference price is the
+            # MARKET last price, never the signal's own limit. A stale
+            # signal limit above the market would otherwise become the
+            # "never above" ceiling and lift the order back up; the caller
+            # only adopts the result below its own limit anyway.
+            _guard_ref = _last if _last is not None else price
+            new_price = _pullback_limit_price(vwap, _guard_ref, _board[0], _board[1],
+                                              pct=_pb_pct, gap=_pb_gap)
+    if new_price and new_price < price:
+        lot = float(PARAMS.get("lot_size") or 0.0)
+        amount = float(signal.get("amount", 0.0))
+        if lot > 0.0 and amount > 0.0:
+            qty = int(amount / new_price / lot) * int(lot)
+            if qty > 0:
+                signal = dict(signal)
+                signal["price"] = new_price
+                signal["qty"] = qty
+                signal["amount"] = round(qty * new_price, 2)
+                price = new_price
+                summary.setdefault("priced", []).append(
+                    {"short": short, "price": new_price, "qty": qty,
+                     "pct_base": _pb_trace.get("base"),
+                     "pct_eff": _pb_trace.get("pct"),
+                     "gap_eff": _pb_trace.get("gap"),
+                     "bucket": _pb_trace.get("bucket"),
+                     "regime": _pb_trace.get("regime"),
+                     "source": _pb_trace.get("source"),
+                     "samples": _pb_trace.get("samples")})
+    if price and vwap > 0.0:
+        premium_pct = (price - vwap) / vwap * 100.0
+        if premium_pct > float(PARAMS.get("max_signal_vwap_premium_pct", 0.0)):
+            summary["skipped"].append({"short": short,
+                                       "reason": "vwap_premium_%.1f" % premium_pct})
+            return None
+    if intent in ("new", "add"):
+        confirmed, cwhy = _buy_confirmed(symbol, now_ts)
+        if not confirmed:
+            summary["skipped"].append({"short": short, "reason": cwhy})
+            return None
+    if intent == "new" and int(PARAMS.get("max_positions", 0) or 0) > 0 \
+            and held_symbols >= int(PARAMS.get("max_positions", 0) or 0):
+        summary["skipped"].append({"short": short, "reason": "max_positions"})
+        return None
+    return signal, price
+
+
+
+def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
+                         summary, orders, positions, pending_rows, cash, total,
+                         intent, _pyramid_ok):
+    """Buy-side sizing/buckets/floor/lot/retry/place chain; returns updated cash."""
+    session_amount = float(_STATE["buy_amounts"].get((day, symbol), 0.0) or 0.0)
+    # Pending buys of THIS symbol count toward its single-name room even
+    # after a client/strategy restart (session memory is gone, the counter
+    # is not) -- owner 2026-11-19 "pending orders occupy the budget".
+    buckets = _bucket_view(symbol, positions, {"last_price": ctx.get("last_price")},
+                           session_amount, _pending_amount_for(symbol, pending_rows))
+    if not buckets["industry_known"] or not buckets["cluster_set"]:
+        # Baked ownership maps are a MUST-BAKE item (plan section 1.2):
+        # a symbol with no sector/concept bucket refuses the buy instead
+        # of letting the 35% caps abstain.
+        summary["skipped"].append({"short": short, "reason": "sector_bucket_unknown"})
+        return cash
+    ctx["bucket_view"] = buckets
+    blocked = (not rule_cash_ok(PARAMS, ctx, signal["amount"]) or
+               not rule_amount_cap_ok(PARAMS, signal["amount"]))
+    if blocked:
+        summary["skipped"].append({"short": short, "reason": "money_cap"})
+        return cash
+    # NOTE (Q4, owner 10:45): the flat daily_buy_cap no longer gates the
+    # buy -- the day budget IS the dynamic-position room below; the flat
+    # cap stays baked as corroborating evidence only.
+    # DYN-SIZE-IN-SANDBOX: the sizing chain is ANDed with the caps above,
+    # never a replacement for them: it can only make this order smaller.
+    ctx["entry_style"] = signal.get("entry_style")
+    sized_amount, why, note = sizing_cap(ctx, positions, intent, pending_rows,
+                                         signal.get("kind"))
+    # CASH-PROBE 2026-11-18 (read-only, bounded): why every NEW buy is
+    # sizing_amount_unavailable while cash/equity readouts look healthy.
+    # Prints ONE new candidate per _PROBE_ROUND_EVERY rounds with the
+    # exact sizing_cap verdict and the caps it was built from. No state
+    # is changed and no decision reads this line -- it only names the
+    # cap that refuses the order. Remove once the root cause is closed.
+    if intent == "new" and _probe_cash_due():
+        _STATE["cash_probe_positions"] = positions
+        # 2026-11-19 P0 (live proof): this line used to pass the bare name
+        # `params` -- the parameter name of _probe_cash_line, never a module
+        # global. Every probe-eligible round therefore raised NameError and
+        # handlebar swallowed it as `round error swallowed`, aborting the WHOLE
+        # round at the first new-buy candidate: 73 aborts on 2026-11-19, zero
+        # orders all day, and the sell legs of the remaining symbols were cut
+        # off too. The baked strategy has exactly one parameter source: PARAMS.
+        _probe_cash_line(short, sized_amount, why, note, ctx, PARAMS, pending_rows,
+                         signal.get("kind"), intent)
+    if sized_amount is None:
+        summary["skipped"].append({"short": short, "reason": why})
+        return cash
+    if sized_amount < signal.get("amount", 0.0):
+        lot = float(PARAMS.get("lot_size") or 0.0)
+        if not price or lot <= 0.0:
+            # Cannot re-cut the share count without a price and a lot size:
+            # sending the ORIGINAL amount would silently trade around the cap.
+            summary["skipped"].append({"short": short, "reason": "sizing_no_price"})
+            return cash
+        qty = int(sized_amount / price / lot) * int(lot)
+        if qty <= 0:
+            summary["skipped"].append({"short": short, "reason": "sizing_below_lot"})
+            return cash
+        # 2026-11-19 owner floor ruling: when the cap was raised to the
+        # min-order floor, truncating to whole lots must not drop the
+        # order back under it (10000 / 6.81 -> 1400 shares = 9534).
+        # One extra lot, only if the ceiling the top-up was checked
+        # against still allows it.
+        if note.startswith("floor_topup"):
+            ceiling = _to_float(note.split(":", 1)[-1], 0.0)
+            topup = _floor_topup_qty(PARAMS.get("min_order_amount"), price, lot, ceiling)
+            if topup is not None and topup > qty:
+                qty = topup
+        signal = dict(signal)
+        signal["qty"] = qty
+        signal["amount"] = round(qty * price, 2)
+        summary.setdefault("sized", []).append(
+            {"short": short, "qty": qty, "amount": signal["amount"], "cap": note})
+    # Final min-order-amount gate (owner 11:05): NEW-position auto buys
+    # only -- add / reduce / t_leg are exempt, but every gate above and
+    # below still binds them. Judged on the FINAL share count, after the
+    # cash downgrade and the lot rounding, right before _place.
+    # 2026-11-19 owner ruling ("10000 is the FLOOR of opening a position;
+    # if it comes out under 10000, top it up to 10000"): this used to be a
+    # refusal, which is how a 9902 per-trade band (10% of 99022) plus lot
+    # truncation turned into "no new positions ever". The top-up raises the
+    # share count to the smallest whole-lot count that reaches the floor,
+    # and is bounded by the ceiling sizing_cap already cleared (sized_amount)
+    # -- so cash, per-order cap, daily remaining, target room and every
+    # concentration bucket still bind. Without a price/lot, or when the
+    # ceiling cannot pay the floor, the order is still abandoned whole.
+    if intent == "new":
+        floor = float(PARAMS.get("min_order_amount", 0.0) or 0.0)
+        final_amount = float(signal.get("amount", 0.0))
+        if floor > 0.0 and final_amount < floor:
+            lot = float(PARAMS.get("lot_size") or 0.0)
+            ceiling = float(sized_amount or 0.0)
+            if note.startswith("floor_topup"):
+                ceiling = max(ceiling, _to_float(note.split(":", 1)[-1], 0.0))
+            qty = _floor_topup_qty(floor, price, lot, ceiling)
+            if qty is None:
+                summary["skipped"].append({"short": short, "reason": "min_order_amount"})
+                return cash
+            signal = dict(signal)
+            signal["qty"] = qty
+            signal["amount"] = round(qty * price, 2)
+            summary.setdefault("sized", []).append(
+                {"short": short, "qty": qty, "amount": signal["amount"],
+                 "cap": "floor_topup:%.2f" % ceiling})
+    # section HIGH-CHURN-FIX 13.3 (owner 2026-12-03): min 2 lots for NEW positions.
+    # Judged on FINAL share count (after cash downgrade / lot rounding / floor_topup);
+    # insufficient => reject, never top up. Add/reduce/t_leg exempt. min_open_lots
+    # comes from PARAMS (g5 forbids literals: no bare 2 here).
+    if intent == "new":
+        _lots = int(_to_float(PARAMS.get("min_open_lots"), 0.0))
+        _lot_size = int(_to_float(PARAMS.get("lot_size"), 0.0))
+        if _lots > 0 and _lot_size > 0 and int(signal.get("qty") or 0) < _lots * _lot_size:
+            summary["skipped"].append({"short": short, "reason": "min_open_lots"})
+            return cash
+    # BUY-RETRY-GATE 2026-11-23 (owner ruling "no repeat order without a
+    # price reversal"): a cancelled-unfilled buy may be re-sent, but only
+    # at a meaningfully lower limit and only a bounded number of times a
+    # day. 000088 sent 4.56 five times while the day low was 4.57, each
+    # one stale-cancelled 600 s later with zero fills -- 17k-20k of cash
+    # frozen for half an hour for nothing. t_leg is exempt: it runs its
+    # own journal and must keep trading the intraday band.
+    if intent != "t_leg":
+        _retry_why = _buy_retry_gate(day, symbol, signal.get("price"), orders)
+        if _retry_why:
+            summary["skipped"].append({"short": short, "reason": _retry_why})
+            return cash
+    ok, why = _place(ContextInfo, signal)
+    if ok:
+        _STATE["sent"].add((day, symbol, short))
+        if intent != "t_leg":
+            _buy_retry_record(day, symbol, signal.get("price"))
+            if _pyramid_ok:
+                _pa = _STATE.setdefault("pyramid_adds", {})
+                _pa[(day, symbol)] = int(_pa.get((day, symbol), 0) or 0) + 1
+            # One buy intent per symbol per day (plan 1.3 item 1): the
+            # session registry, not the seconds-late ORDER table.
+            _STATE["buy_intents"].add((day, symbol))
+            _STATE["buy_amounts"][(day, symbol)] = session_amount + float(signal.get("amount", 0.0))
+            # 2026-11-26 P1: also reserve in the process journal. The
+            # ORDER table is seconds late AND can show a row with no
+            # size, so the counter alone let a second signal spend the
+            # same money (live 09:33: 39,198 against a 21,173 target).
+            _open_buys_record(day, symbol, signal.get("qty"),
+                              signal.get("price"), short)
+        # 2026-11-13: reserve this send IMMEDIATELY for the next symbol
+        # in the same round (the counter ORDER table is seconds late).
+        placed_amount = float(signal.get("amount", 0.0))
+        pending_rows.append({"symbol": _bare(symbol),
+                             "qty": float(signal.get("qty") or 0.0),
+                             "remain": float(signal.get("qty") or 0.0),
+                             "price": float(signal.get("price") or 0.0)})
+        if cash is not None:
+            cash -= placed_amount
+            if cash < 0.0:
+                cash = 0.0
+        summary["placed"].append(short)
+    else:
+        summary["skipped"].append({"short": short, "reason": why})
+    return cash
 
 
 def cancel_leg(ContextInfo, orders, moment):

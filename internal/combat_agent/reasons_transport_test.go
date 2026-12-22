@@ -23,6 +23,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -35,56 +37,65 @@ func signalLiteralsWithMeta(t *testing.T) []struct {
 	hasReason bool
 } {
 	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "agent.go", nil, parser.ParseComments)
+	files, err := filepath.Glob("agent*.go")
 	if err != nil {
-		t.Fatalf("解析 agent.go 失败: %v", err)
+		t.Fatalf("枚举 agent*.go 失败: %v", err)
 	}
+	fset := token.NewFileSet()
 	var out []struct {
 		line      int
 		hasReason bool
 	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		lit, ok := n.(*ast.CompositeLit)
-		if !ok {
-			return true
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		// 只认本包的 Signal 字面量（ combat_agent.Signal 在同包内写作 Signal{} / &Signal{} ）
-		name := ""
-		switch id := lit.Type.(type) {
-		case *ast.Ident:
-			name = id.Name
-		case *ast.SelectorExpr:
-			name = id.Sel.Name
+		f, err := parser.ParseFile(fset, name, nil, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", name, err)
 		}
-		if name != "Signal" {
-			return true
-		}
-		hasMeta, hasReason := false, false
-		for _, e := range lit.Elts {
-			kv, ok := e.(*ast.KeyValueExpr)
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
 			if !ok {
-				continue
+				return true
 			}
-			key, ok := kv.Key.(*ast.Ident)
-			if !ok {
-				continue
+			// 只认本包的 Signal 字面量（ combat_agent.Signal 在同包内写作 Signal{} / &Signal{} ）
+			name := ""
+			switch id := lit.Type.(type) {
+			case *ast.Ident:
+				name = id.Name
+			case *ast.SelectorExpr:
+				name = id.Sel.Name
 			}
-			switch key.Name {
-			case "Meta":
-				hasMeta = true
-			case "Reasons":
-				hasReason = true
+			if name != "Signal" {
+				return true
 			}
-		}
-		if hasMeta {
-			out = append(out, struct {
-				line      int
-				hasReason bool
-			}{line: fset.Position(lit.Pos()).Line, hasReason: hasReason})
-		}
-		return true
-	})
+			hasMeta, hasReason := false, false
+			for _, e := range lit.Elts {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				switch key.Name {
+				case "Meta":
+					hasMeta = true
+				case "Reasons":
+					hasReason = true
+				}
+			}
+			if hasMeta {
+				out = append(out, struct {
+					line      int
+					hasReason bool
+				}{line: fset.Position(lit.Pos()).Line, hasReason: hasReason})
+			}
+			return true
+		})
+	}
 	return out
 }
 

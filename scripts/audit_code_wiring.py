@@ -19,11 +19,11 @@ ROOT = Path(__file__).resolve().parent.parent
 WIRING = [
     ("patternPoolRoom(", "internal/engine/engine_order.go", 1),
     ("patternPoolRoom(", "internal/engine/buy_reserve.go", 1),
-    ("StratNet:", "internal/engine/intraday_t_live.go", 2),
+    ("StratNet:", "internal/engine/intraday_t_live.go", 1), ("StratNet:", "internal/engine/intraday_t_live_orders.go", 1),
     ("attachAttribution(", "internal/trading/advice.go", 1),
     ("attachSuggestedSellSizing(", "internal/trading/advice.go", 1),
     ("adviceSuggestQtyText(", "web/src/utils/adviceFormat.js", 1),
-    ("costBasisUnexplained(", "internal/store/real_positions.go", 4),
+    ("costBasisUnexplained(", "internal/store/real_positions_ledger.go", 2), ("costBasisUnexplained(", "internal/store/real_positions_sync.go", 2),
     ("writeManualPositionFields(", "internal/store/manual_adjust.go", 1),
     ("RaiseManualPositionHigh(", "internal/engine/manual_high_water.go", 1),
     # §307–§313（2026-12-07 回测优化批）：纯判据/纯函数的**消费点**必须真接上，

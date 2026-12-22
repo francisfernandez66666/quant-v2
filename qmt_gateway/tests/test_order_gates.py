@@ -286,8 +286,8 @@ class TestOrderContractGolden(unittest.TestCase):
         self.assertEqual(CONTRACT_IGNORED_FIELDS, set(self.doc["ignored_by_gateway"]))
 
     def test_consumed_fields_actually_referenced(self):
-        """consumed 字段必须被 _do_order 或 broker.place_order 源码真实读取（防口头消费）。"""
-        src = inspect.getsource(Gateway._do_order)
+        """consumed 字段必须被 _do_order/_validate_order_request 或 broker.place_order 源码真实读取（防口头消费）。"""
+        src = inspect.getsource(Gateway._do_order) + inspect.getsource(Gateway._validate_order_request)
         for b in (MockBroker.place_order, XtBroker.place_order):
             try:
                 src += inspect.getsource(b)
@@ -295,14 +295,14 @@ class TestOrderContractGolden(unittest.TestCase):
                 pass
         for f in sorted(CONTRACT_CONSUMED_FIELDS):
             if ('"%s"' % f) not in src:
-                self.fail("consumed 字段 %s 未在 _do_order/broker 源码中引用" % f)
+                self.fail("consumed 字段 %s 未在 _do_order/_validate_order_request/broker 源码中引用" % f)
 
     def test_ignored_fields_not_silently_consumed(self):
-        """ignored 字段不得出现在 _do_order 源码（出现即分类漂移，须改声明并重生成 golden）。"""
-        src = inspect.getsource(Gateway._do_order)
+        """ignored 字段不得出现在 _do_order/_validate_order_request 源码（出现即分类漂移，须改声明并重生成 golden）。"""
+        src = inspect.getsource(Gateway._do_order) + inspect.getsource(Gateway._validate_order_request)
         for f in sorted(CONTRACT_IGNORED_FIELDS):
             if ('req.get("%s"' % f) in src:
-                self.fail("字段 %s 已在 _do_order 消费，应移入 CONTRACT_CONSUMED_FIELDS" % f)
+                self.fail("字段 %s 已在 _do_order/_validate_order_request 消费，应移入 CONTRACT_CONSUMED_FIELDS" % f)
 
 
 if __name__ == "__main__":

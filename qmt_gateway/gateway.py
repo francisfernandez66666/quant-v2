@@ -2562,42 +2562,19 @@ class Gateway:
                     sid, status, oid or "(未提供，沿用占位引用)")
         return 200, {"ok": True, "status": status, "err": ""}
 
-    def _do_order(self, body, caller_uid=""):
-        """处理 POST /order 下单：参数校验 → 幂等占位 → 真实下单 → 回填委托号。
-
-        :param caller_uid: 入向钥匙解析出的下单账号（§TOKEN-PERAACCT）；空=回退 owner（旧形态）。
-
-        校验 code/qty/signal_id（非空）、限价单必须有价格；按板块整手规则校验买入数量；
-        signal_id 为空一律拒绝（幂等与审计唯一锚点，§G2）；同 signal_id 幂等去重。
-        §SIDEGATE-PY（M-1）方向白名单：side ∉ {买入,卖出} 一律 400（不再"按买入校验、
-        下成卖单"）；§M-2 下单窗口 try/finally：place_order/settle 任何异常路径都不遗留
-        占位（网关自身永不重发）。
-        §CLAIMRELEASE（N-8）把 §M-2 那条不变式收窄为「按是否已交给通道分流」：
-        未交给通道 → 释放占位（同信号可重试）；已交给通道而结算失败 → 占位保留并转
-        第三态「待核对」，同 sid 后续一律 409 + 告警（宁可拒单也不双卖）。
-        English: handles POST /order — validates params (incl. the hard side whitelist),
-        takes the idempotent placeholder, places the order via the broker, and fills back
-        the exchange order id; the placeholder is only released on paths where the order
-        never reached the broker (§CLAIMRELEASE).
-        """
-        # 下单主流程：参数校验 → 幂等占位 → 真实下单 → 回填
-        req = body or {}
+    def _validate_order_request(self, req, out):
+        """Validate POST /order input; return (status, body) on rejection else None."""
         code = str(req.get("code", "") or "")
         try:
-            qty = int(req.get("qty", 0) or 0)
-            price = float(req.get("price", 0) or 0)
+            qty, price = int(req.get("qty", 0) or 0), float(req.get("price", 0) or 0)
         except (TypeError, ValueError):
             return 400, {"ok": False, "err": "qty/price must be numbers"}
-        if not code or qty <= 0:
-            return 400, {"ok": False, "err": "code/qty required"}
+        if not code or qty <= 0: return 400, {"ok": False, "err": "code/qty required"}
         if price <= 0 and str(req.get("price_type", "")).lower() != "market":
             return 400, {"ok": False, "err": "price required for limit orders"}
-
         signal_id = str(req.get("signal_id", "") or "")
         # §G2 空 signal_id 一律拒绝——它是幂等与审计的唯一锚点，不允许静默放行
-        if not signal_id:
-            return 400, {"ok": False, "err": "signal_id required"}
-
+        if not signal_id: return 400, {"ok": False, "err": "signal_id required"}
         # §SIDEGATE-PY（2026-09-22 修复批，M-1 升级 H-5）方向白名单——缺陷原文：
         # 旧实现 `side = req.get("side","")` 之后**没有任何取值校验**，只在下一步判
         # `if side == "卖出"`，else 分支把「一切非法串」按买入整手规则放行；而真正决定
@@ -2622,22 +2599,16 @@ class Gateway:
         # 按板块取申报单位规则后做整手校验（方向已被白名单收口：else 分支必为买入）
         min_qty, step = lot_rule(code, side)
         if side == "卖出":
-            if qty < 1:
-                return 400, {"ok": False, "err": "qty must be >= 1"}
             # 卖出允许非整手（送转零股/科创零股），不按买入规则拦截
-        else:
-            if qty < min_qty or ((qty - min_qty) % step) != 0:
-                return 400, {"ok": False,
-                             "err": "qty violates board lot rule (%s: min %d step %d)" % (code, min_qty, step)}
-
+            if qty < 1: return 400, {"ok": False, "err": "qty must be >= 1"}
+        elif qty < min_qty or ((qty - min_qty) % step) != 0:
+            return 400, {"ok": False, "err": "qty violates board lot rule (%s: min %d step %d)" % (code, min_qty, step)}
         # 仓位上限（双端校验之一；一次查询复用）
         max_pos = int(self.cfg.get("max_positions", 0) or 0)
         if max_pos > 0 and side == "买入":
             held_list = self.store.list_positions()
             held_codes = [p["ts_code"] for p in held_list]
-            if len(held_list) >= max_pos and code not in held_codes:
-                return 400, {"ok": False, "err": "max_positions reached"}
-
+            if len(held_list) >= max_pos and code not in held_codes: return 400, {"ok": False, "err": "max_positions reached"}
         # §A1（AUDIT_FULLSTACK_20260918）网关侧独立金额帽：与首尔 risk.Gate.checkMaxOrderAmount
         # 同语义——0=关闭，买卖双向拒单；amount 缺失/非正回退 qty×参考价（首尔同款回退）。
         # 拒单发生在 claim 之前，不消耗幂等占位，首尔可安全修正后重试。
@@ -2650,9 +2621,7 @@ class Gateway:
             if amt <= 0:
                 amt = qty * price
             if amt > max_amt:
-                return 400, {"ok": False,
-                             "err": "amount %.2f exceeds gateway cap %.2f" % (amt, max_amt)}
-
+                return 400, {"ok": False, "err": "amount %.2f exceeds gateway cap %.2f" % (amt, max_amt)}
         # §A1 战法白名单（网关第二道闸）：空列表=关闭（与首尔开关的存量语义一致）；
         # 非空时买入方向必须显式命中 strategy_type（卖出/零股清仓不设准入，同 signalctl 直通语义）。
         # strict_fields=true 时缺键 fail-close 拒单；默认 false 缺键放行（旧客户端兼容窗口）。
@@ -2663,8 +2632,36 @@ class Gateway:
                 if bool(self.cfg.get("strict_fields", False)):
                     return 400, {"ok": False, "err": "strategy_type required (strict_fields)"}
             elif stype not in allowed:
-                return 400, {"ok": False,
-                             "err": "strategy %s not in gateway whitelist" % stype}
+                return 400, {"ok": False, "err": "strategy %s not in gateway whitelist" % stype}
+        out.update(code=code, qty=qty, price=price, signal_id=signal_id, side=side)
+        return None
+
+    def _do_order(self, body, caller_uid=""):
+        """处理 POST /order 下单：参数校验 → 幂等占位 → 真实下单 → 回填委托号。
+
+        :param caller_uid: 入向钥匙解析出的下单账号（§TOKEN-PERAACCT）；空=回退 owner（旧形态）。
+
+        校验 code/qty/signal_id（非空）、限价单必须有价格；按板块整手规则校验买入数量；
+        signal_id 为空一律拒绝（幂等与审计唯一锚点，§G2）；同 signal_id 幂等去重。
+        §SIDEGATE-PY（M-1）方向白名单：side ∉ {买入,卖出} 一律 400（不再"按买入校验、
+        下成卖单"）；§M-2 下单窗口 try/finally：place_order/settle 任何异常路径都不遗留
+        占位（网关自身永不重发）。
+        §CLAIMRELEASE（N-8）把 §M-2 那条不变式收窄为「按是否已交给通道分流」：
+        未交给通道 → 释放占位（同信号可重试）；已交给通道而结算失败 → 占位保留并转
+        第三态「待核对」，同 sid 后续一律 409 + 告警（宁可拒单也不双卖）。
+        English: handles POST /order — validates params (incl. the hard side whitelist),
+        takes the idempotent placeholder, places the order via the broker, and fills back
+        the exchange order id; the placeholder is only released on paths where the order
+        never reached the broker (§CLAIMRELEASE).
+        """
+        # 下单主流程：参数校验 → 幂等占位 → 真实下单 → 回填
+        req = body or {}
+        out = {}
+        err = self._validate_order_request(req, out)
+        if err is not None:
+            return err
+        code, qty, price, signal_id, side = (out[k] for k in
+                                             ("code", "qty", "price", "signal_id", "side"))
 
         # §G1 原子占位：抢不到 = 已处理过（幂等返回）或正在下单中（409 防并发穿透）
         # §TOKEN-PERAACCT：这一行归属**下单方账号**（入向钥匙解出来的 uid），解不出来才回退 owner。

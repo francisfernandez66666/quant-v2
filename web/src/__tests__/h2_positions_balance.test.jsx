@@ -70,6 +70,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
+import { readPageSource } from './pageSource.js'
 
 // §E1 页头读数读取器：总盈亏 span/div 文本（只认页头这一处，避免与持仓表格行里的数字互相误伤）
 function headerPnlText() {
@@ -255,7 +256,7 @@ describe('§E1 Positions 盈亏单轨：页头读数=后端 total_pnl，清零�
   })
 
   it('T6 静态负向锁：pnl_offset 键不得复活；空头浮盈不得保留本地公式', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf8')
+    const src = readPageSource('Positions')
     const code = src.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
     // 带引号的 'pnl_offset' 只可能是 localStorage 键名（后端 JSON 字段写作 data.pnl_offset，不带引号）
     expect(code, '§E1：pnl_offset 已收编入库，localStorage 键不得复活').not.toMatch(/["'`]pnl_offset["'`]/)

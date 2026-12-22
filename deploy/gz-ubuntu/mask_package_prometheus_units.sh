@@ -8,15 +8,18 @@
 #   prometheus-node-exporter-{apt,ipmitool-sensor,mellanox-hca-temp,nvme,smartmon}.service
 #   prometheus-node-exporter-{apt,ipmitool-sensor,mellanox-hca-temp,nvme,smartmon}.timer
 #
-# NEVER masked (self-installed, live in /etc/systemd/system):
-#   prometheus.service, alertmanager.service, node_exporter.service,
+# NEVER masked (self-installed in /etc/systemd/system):
+#   prometheus.service, alertmanager.service, node_exporter.service
+# NEVER masked (distro package unit + Quant drop-in under /etc/systemd/system/*.d,
+# active FragmentPath stays /usr/lib/systemd/system/):
 #   prometheus-blackbox-exporter.service
 # Note: the distro package also ships /usr/lib/systemd/system/prometheus.service with the
 # SAME name as our /etc/systemd/system/prometheus.service override; mask only creates
 # /etc/systemd/system/<unit> -> /dev/null so touching prometheus.service here would destroy
 # the active self-installed unit. Safety: before any mask, this script verifies each
-# self-installed unit's FragmentPath == /etc/systemd/system/<unit> (via systemctl show);
-# any mismatch aborts with no changes. A candidate unit that already exists as a real file
+# self-installed unit's FragmentPath == /etc/systemd/system/<unit> (via systemctl show),
+# and for the package-owned blackbox unit that it is not masked and resolves to a real
+# unit file; any mismatch aborts with no changes. A candidate unit that already exists as a real file
 # under /etc/systemd/system is skipped (collision), never overwritten/masked.
 #
 # Repo-side sync (no docs edit): copy this file next to the other units under
@@ -94,6 +97,24 @@ verify_self_installed() {
   local unit p frag expected bad=0
   for unit in $RESERVED_UNITS; do
     p="$SYSTEMD_ETC_DIR/$unit"
+    if [ "$unit" = "prometheus-blackbox-exporter.service" ]; then
+      if [ -L "$p" ]; then
+        echo "MASK_ERROR unit=$unit reason=reserved_unit_symlink path=$p" >&2
+        bad=1
+        continue
+      fi
+      frag="$(fragment_path "$unit")"
+      if [ -z "$frag" ] || [ "$frag" = "/dev/null" ]; then
+        echo "MASK_ERROR unit=$unit reason=reserved_unit_unresolved fragment=${frag:-empty}" >&2
+        bad=1
+        continue
+      fi
+      if [ -e "$p" ] && [ "$frag" != "$p" ]; then
+        echo "MASK_ERROR unit=$unit reason=self_installed_fragment_mismatch fragment=$frag expected=$p" >&2
+        bad=1
+      fi
+      continue
+    fi
     expected="$SYSTEMD_ETC_DIR/$unit"
     if [ ! -f "$p" ] || [ -L "$p" ]; then
       echo "MASK_ERROR unit=$unit reason=self_installed_missing_or_symlink path=$p" >&2
@@ -263,9 +284,10 @@ STUB
     printf '%s' "$OPEN" > "$lib/node_exporter.service"
     printf '%s' "$OPEN" > "$lib/prometheus-blackbox-exporter.service"
     local u
-    for u in prometheus.service alertmanager.service node_exporter.service prometheus-blackbox-exporter.service; do
+    for u in prometheus.service alertmanager.service node_exporter.service; do
       printf '# self-installed %s\n' "$u" > "$etc/$u"
     done
+    # Production blackbox is package-owned (/usr/lib) with a Quant drop-in, not an /etc unit file.
     for u in prometheus-node-exporter-apt.service prometheus-node-exporter-apt.timer \
              prometheus-node-exporter-ipmitool-sensor.service prometheus-node-exporter-ipmitool-sensor.timer \
              prometheus-node-exporter-mellanox-hca-temp.service prometheus-node-exporter-mellanox-hca-temp.timer \
@@ -300,10 +322,12 @@ STUB
   if [ "$rc" != "0" ]; then selftest_fail "apply" "rc_${rc}"; fi
   case "$out" in *"MASK_RESULT=OK applied=12 already_masked=0"*) : ;; *) selftest_fail "apply" "unexpected_summary" ;; esac
   local u
-  for u in prometheus.service alertmanager.service node_exporter.service prometheus-blackbox-exporter.service; do
+  for u in prometheus.service alertmanager.service node_exporter.service; do
     if [ -L "$etc/$u" ]; then selftest_fail "apply" "reserved_masked_${u}"; fi
     if [ ! -f "$etc/$u" ]; then selftest_fail "apply" "reserved_file_lost_${u}"; fi
   done
+  if [ -L "$etc/prometheus-blackbox-exporter.service" ]; then selftest_fail "apply" "blackbox_masked_link"; fi
+  if [ ! -f "$lib/prometheus-blackbox-exporter.service" ]; then selftest_fail "apply" "blackbox_lib_unit_lost"; fi
   for u in prometheus-alertmanager.service prometheus-node-exporter.service \
            prometheus-node-exporter-apt.service prometheus-node-exporter-apt.timer \
            prometheus-node-exporter-smartmon.service prometheus-node-exporter-smartmon.timer; do

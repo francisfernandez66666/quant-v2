@@ -1,10 +1,10 @@
 {
   "schema": "web_bundle_budget_v1",
-  "note": "§B08-20261220 前端产物预算冻结：只许下降或持平；hash 名变化带来的 gzip 抖动已含窄余量。",
+  "note": "§B08-20261220 前端产物预算冻结：只许下降或持平（相对本文件当前上限）。2026-12-22 owner 批准一次性刷新：B-01 前端页面拆分（Quant/Positions/Research 抽子面板，deps 注入属性名不可压缩）使正常构建增长，已同时做 api 命名空间逃逸静态化（-7,692B raw），预算按实测刷新并各留 ~4KiB/2KiB 抖动余量；见 docs/CHANGE_REVIEW_20261222_FRONTEND_SPLIT_BUDGET.md。此后只许继续下降。",
   "max_files": 32,
-  "max_raw_bytes": 2101248,
-  "max_gzip_bytes": 580608,
-  "max_js_raw_bytes": 1495552,
+  "max_raw_bytes": 2114560,
+  "max_gzip_bytes": 583680,
+  "max_js_raw_bytes": 1504256,
   "max_largest_js_raw_bytes": 497664,
   "dangerous_api_lock": {
     "paths": ["web/src"],

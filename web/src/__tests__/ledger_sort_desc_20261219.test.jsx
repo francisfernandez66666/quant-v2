@@ -49,6 +49,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
+import { readPageSource } from './pageSource.js'
 
 // 买入两笔 + 卖出腿两条，时间交错：期望 D>B>C>A（新→旧）。
 const LEDGER = {
@@ -119,7 +120,7 @@ describe('§TRADE-LEDGER-DESC 时间倒序', () => {
   })
 
   it('D3 结构锁：排序在 ledgerDisplayRows；成交时间列在位；分页 total 未动', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf8')
+    const src = readPageSource('Positions')
     expect(src).toMatch(/function ledgerSortTime/)
     expect(src).toMatch(/return \[\.\.\.buys, \.\.\.sells\]\.sort/)
     expect(src).toMatch(/title: '成交时间'/)

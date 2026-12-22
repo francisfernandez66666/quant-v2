@@ -4,7 +4,6 @@ package engine
 
 import (
 	"math"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +17,8 @@ import (
 // 只有源码级判据能在写错的那一刻就红。
 func tAccelFnSource(t *testing.T, file, fn string) string {
 	t.Helper()
-	b, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatalf("读 %s 失败：%v", file, err)
-	}
-	lines := strings.Split(string(b), "\n")
+	text := readEngineSrc(t, file)
+	lines := strings.Split(text, "\n")
 	var out []string
 	inFn := false
 	for _, ln := range lines {

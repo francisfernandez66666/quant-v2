@@ -52,6 +52,7 @@ vi.mock('../api/index.js', async () => {
 import Quant from '../pages/Quant.jsx'
 import { dispatch, __reset as resetBus } from '../sseBus.js'
 import { MemoryRouter } from 'react-router-dom' // §W-04 子页签读 URL query，测试必须有 Router 上下文
+import { readPageSource } from './pageSource.js'
 
 // 假时钟下排空微任务链（同 §M13 口径：不用 waitFor，避免墙钟依赖）。
 async function flushMicrotasks() {
@@ -139,7 +140,7 @@ describe('§0926E2E-17A 轮询统一（SSE 事件驱动 + 60s 兜底）', () => 
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
     const dash = stripComments(fs.readFileSync(path.join(HERE, '..', 'pages', 'Dashboard.jsx'), 'utf8'))
-    const quant = stripComments(fs.readFileSync(path.join(HERE, '..', 'pages', 'Quant.jsx'), 'utf8'))
+    const quant = stripComments(readPageSource('Quant'))
     const subMinute = /setInterval\s*\([^)]*?,\s*(5000|10000|15000|20000|30000)\s*\)/
     expect(subMinute.test(dash), 'Dashboard.jsx 复活了亚 60s 轮询（§0926E2E-17A）').toBe(false)
     expect(subMinute.test(quant), 'Quant.jsx 复活了亚 60s 轮询（§0926E2E-17A）').toBe(false)

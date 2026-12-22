@@ -82,6 +82,13 @@ def load_source(rel):
         for f in sorted((ROOT / "web/src/api").glob("*.js")):
             parts.append(f.read_text(encoding="utf-8"))
         return "\n".join(parts)
+    if rel == "internal/store/real_positions.go":
+        parts = []
+        for f in sorted((ROOT / "internal/store").glob("real_positions*.go")):
+            if f.name.endswith("_test.go"):
+                continue
+            parts.append(f.read_text(encoding="utf-8"))
+        return "\n".join(parts)
     return (ROOT / rel).read_text(encoding="utf-8")
 
 

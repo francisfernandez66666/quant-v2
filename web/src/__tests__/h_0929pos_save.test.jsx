@@ -101,6 +101,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
+import { readPageSource } from './pageSource.js'
 
 // §HIDE-PAPER-TAB（2026-11-16 owner 需求）：持仓页纸面 tab 默认隐藏（生产形态），
 // 本文件的五条用例测的是**纸面整表写**链路——那条链路仍然在产品里（数据/接口都在，
@@ -281,7 +282,7 @@ describe('§0929POS-SAVE Positions 整表持仓写（载荷等值 + 失败不撒
 
   // T6 静态负向锁：本批修的是"调用形态"，形态本身要钉住（跑测环境之外再兜一层）。
   it('T6 静态锁：无参 saveHoldings() 与整表夹带余额均不得复活', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf8')
+    const src = readPageSource('Positions')
     const code = src.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
     expect(code, '§0929POS-SAVE：saveHoldings() 无参调用＝读闭包旧值，必须显式传下一份表')
       .not.toMatch(/saveHoldings\(\s*\)/)
@@ -300,7 +301,7 @@ describe('§0929POS-SAVE Positions 整表持仓写（载荷等值 + 失败不撒
   // optimization returning serverList itself would put server objects into state and let
   // confirmAdd's copied table alias them.
   it('T7 静态锁：mergeOverDirtyRows 无脏行分支必须返回副本而非 serverList 本体', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf8')
+    const src = readPageSource('Positions')
     const fn = src.slice(src.indexOf('function mergeOverDirtyRows'))
     const body = fn.slice(0, fn.indexOf('\n  }\n') + 4)
     expect(body).toMatch(/return serverList\.slice\(\)/)

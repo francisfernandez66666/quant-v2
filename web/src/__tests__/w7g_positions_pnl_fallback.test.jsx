@@ -61,6 +61,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
+import { readPageSource } from './pageSource.js'
 
 // headerPnlText 页头那一行总盈亏文本（Tabs 之外，纸面/实盘共用一处 DOM）。
 function headerPnlText() {
@@ -124,7 +125,7 @@ describe('§W7-G 实盘总盈亏本地兜底必须自报口径（标记在／权
     // 计数一律在**剥掉注释之后**的源码上做：本仓锤过的同族自伤——说明文字里引用了被测锚点
     // （这条用例的文件头就把 testid 写进过注释），按原始源码计数会把"注释写了"当成"代码在位"，
     // 反过来删掉真代码而留着注释时锁照旧绿。
-    const raw = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf-8')
+    const raw = readPageSource('Positions')
     const src = raw.replace(/^[ \t]*\/\/.*$/gm, '').replace(/\{?\/\*[\s\S]*?\*\/\}?/g, '')
     // 夹具自检两条：原文要读到位（空串＝路径错，下面所有计数会全 0 而"看起来像锁"），
     // 且注释真要被我这套剥法剥掉（剥不干净＝本文件的剥法漏形态，计数锁会退回"注释也算在位"）。

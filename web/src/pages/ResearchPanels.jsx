@@ -1,0 +1,677 @@
+// ── 自动研究页面渲染片段（自 Research.jsx 拆出；保持 data-testid 与业务语义不变） ──
+import React from 'react'
+
+export function renderCandidate(c, p) {
+  const { Button, Card, Tag, backtestLoading, backtestManifest, backtestProgress, backtestResult, btPct, btTested, canApprove, depthSummary, doApprove, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, guardMeta, kindLabel, latestExcess, paramsLines, parseReason, plainLines, signColor, statusLabel, verdict, weightList } = p
+    return (
+      // 卡片标题行：候选编号 + 类型/状态/风控标签 + 创建时间
+      <Card key={c.id} style={{ marginBottom: 12 }} title={<span>#{c.id} <Tag theme="primary">{kindLabel(c.kind)}</Tag> <Tag theme={c.status === 'proposed' ? 'warning' : 'success'}>{statusLabel(c.status)}</Tag> {c.guard && c.guard !== 'standard' && <Tag theme={guardMeta(c.guard).theme}>{guardMeta(c.guard).label}</Tag>} <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>{c.created_at}</span></span>}>
+        {/* §0926E2E-12A 输入保真水印：候选自带近似输入声明时置顶展示（后端 fidelity 字段，
+            生成端只给真吃日K回放输入的候选打章）——审批依据先说清自己的边界。 */}
+        {c.fidelity ? (
+          <div style={{ background: 'rgba(227,119,0,0.10)', border: '1px solid rgba(227,119,0,0.4)', borderRadius: 4, padding: '6px 10px', margin: '2px 0 10px', fontSize: 12, color: 'var(--app-text-1)' }}>
+            输入保真：{c.fidelity}
+          </div>
+        ) : null}
+        {c.kind === 'factor' ? (
+           // 因子战法分支：解释玩法与电脑验证结论
+           <div>
+            {/* 战法玩法说明：因子打分规则（红看多绿看空） */}
+            <div style={{ fontWeight: 600, margin: '6px 0', fontSize: 13 }}>这条战法在做什么</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '4px 0' }}>
+              {factorRule(c).map((f) => (
+                <Tag key={f.id} style={{ margin: '2px 4px' }}>
+                  <span style={{ color: f.dir < 0 ? 'var(--app-down)' : 'var(--app-up)' }}>{f.dir < 0 ? '看空' : '看多'}</span> {f.label} {f.weight.toFixed(2)}
+                </Tag>
+              ))}
+            </div>
+            {
+              /* 通俗解释玩法与使用注意事项 */
+            }
+            <div style={{ fontSize: 13, color: 'var(--app-text-2)', lineHeight: 1.7, margin: '4px 0' }}>
+              玩法：每天给所有股票按上面 {factorRule(c).length} 个指标打分，分数最高的前一批会被标记为「值得买」，赌它们接下来 {c.horizon} 个交易日能涨。
+              {factorRule(c).some((f) => f.dir < 0) && <span> 注意：带「看空」的指标是反着用的——这项数值越高，反而越说明不该买。</span>}
+            </div>
+            {/* 电脑验证结论：是否推荐与逐条可读解释 */}
+            <div style={{ fontWeight: 600, margin: '6px 0', fontSize: 13 }}>这条规律靠谱吗？（电脑验证过）</div>
+            <div style={{ margin: '6px 0' }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Tag theme={verdict(c).ok ? 'success' : 'danger'}>{verdict(c).ok ? '✅ 可以试试' : '⚠️ 建议别用'}</Tag>
+                <span style={{ fontSize: 13, color: 'var(--app-text-2)' }}>{verdict(c).text}</span>
+              </div>
+              {plainLines(c).map((l, i) => (
+                <div key={i} style={{ display: 'flex', gap: 6, fontSize: 13, color: 'var(--app-text-2)', margin: '4px 0' }}><span style={{ color: 'var(--app-muted)' }}>{i + 1}.</span><span>{l}</span></div>
+              ))}
+            </div>
+            {/* 关键指标折叠区（默认收起） */}
+            <details style={{ border: '1px solid #e7e7e7', borderRadius: 6, padding: 8, marginTop: 6 }}>
+              <summary style={{ cursor: 'pointer' }}>想看具体数字？展开</summary>
+              {
+                /* 六项关键指标 + 参数快照 */
+              }
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>样本内测试</span><span>前一段历史回放：IR {fmt(parseReason(c, '样本内IR'))}</span></div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>样本外测试</span><span>另一段没用过的历史回放：IR {fmt(parseReason(c, '样本外IR'))}</span></div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }} title={parseReason(c, '最新回测超额') === null ? '发现阶段反推值，尚未跑 B4 回测' : 'B4 全链路回测最新回填值'}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>超额收益</span><span>高分股比全市场平均多赚 {fmtPct(latestExcess(c))}</span></div>
+              {/* §RFIX-4 口径统一：候选 ir 字段自 2026-09-19 起存「样本内IR」（与 reason 同源，
+                  §RFIX-2 方向拟合后恒为可解释带符号值）；旧数据行仍为优化器口径，以 reason 为准 */}
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>样本内 IR</span><span>{fmt(c.ir)}（参考，历史行以命中原因标注为准）</span></div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>全样本 IC</span><span>{fmt(c.ic_mean)}（参考）</span></div>
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>全链路回测</span><span>{btTested(c) ? (c.backtest_result_text || fmtExcess(c.avg_excess)) : '未测'}</span></div>
+              {paramsLines(c).length > 0 && (
+                <div style={{ borderTop: '1px dashed #e7e7e7', marginTop: 6, paddingTop: 6 }}>
+                  {/* 参数快照：复现该战法所需参数 */}
+                  <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>参数快照（复现用）：</div>
+                  {paramsLines(c).map((p, i) => (
+                    // 逐一列出参数键值
+                    <div key={i} style={{ display: 'flex', gap: 8, fontSize: 12, margin: '2px 0' }}>
+                      <span style={{ color: 'var(--app-muted)', minWidth: 90 }}>{p.k}</span><span>{p.v}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </details>
+          </div>
+        ) : (
+          // 非因子战法分支：仅展示核心指标与权重标签
+          <div>
+            {/* 核心指标：IR / IC / 回测超额 / 前瞻天数 */}
+            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>IR</span><span style={{ color: signColor(c.ir), fontWeight: 600 }}>{fmt(c.ir)}</span></div>
+              <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>IC</span><span style={{ color: signColor(c.ic_mean), fontWeight: 600 }}>{fmt(c.ic_mean)}</span></div>
+              {/* §P3-FE P8/P9 同族：未跑回测时 avg_excess 恒为 0，旧口径会把它染色成「+0.00% 涨红」
+                  冒充一次真实结果；现按页面既有判定 btTested 分缺测/已测两态，缺测走弱化色 + 占位文案 */}
+              <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>回测超额</span><span style={{ color: btTested(c) ? signColor(c.avg_excess) : 'var(--app-faint)', fontWeight: 600 }}>{btTested(c) ? fmtExcess(c.avg_excess) : '未测'}</span></div>
+              <div style={{ display: 'flex', gap: 6 }}><span style={{ color: 'var(--app-muted)', fontSize: 13 }}>前瞻天数</span><span style={{ fontWeight: 600 }}>{c.horizon}</span></div>
+            </div>
+            {
+              /* 组合权重标签（如有静态因子权重） */
+            }
+            {weightList(c).length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '6px 0' }}>
+                {weightList(c).map((w) => (
+                  <Tag key={w[0]} style={{ margin: '2px 4px' }}>{w[0]} {w[1].toFixed(3)}</Tag>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {c.kind === 'depth' && (
+          // 盘口深度战法分支：按个股展示买1/卖1与托压单标签
+          <div style={{ marginTop: 8 }}>
+            {Object.entries(depthSummary(c)).map(([code, s]) => (
+              <div key={code} style={{ margin: '4px 0' }}>
+                <span style={{ fontWeight: 600 }}>{code}</span>
+                <span className="muted" style={{ marginLeft: 8 }}>买1 {s.bid1} / 卖1 {s.ask1}</span>
+                {/* 托单为绿色支撑、压单为红色压力 */}
+                {(s.orders || []).map((o) => (
+                  <Tag key={o.level + o.kind} theme={o.kind === 'support' ? 'success' : 'danger'} style={{ margin: '2px' }}>
+                    {o.kind === 'support' ? '托' : '压'}单 档{o.level} {o.price} / {o.volume}手 ({(o.share_pct * 100).toFixed(0)}%)
+                  </Tag>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {canApprove && (
+          // §STATUS-TOGGLE（2026-11-28 owner）：已通过/已驳回也要能互改——新回测结果出来后
+          // 用户要能据新数据翻转决策。后端 approve 幂等、reject 会同步从战法库移除，
+          // 所以这里不再把按钮限制在 proposed 状态。
+          <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Button theme="primary" size="small" onClick={() => doApprove(c)}>{c.status === 'proposed' ? '审批并应用' : '改通过并应用'}</Button>
+            <Button theme="warning" size="small" onClick={() => doGrayscale(c)}>灰度观察</Button>
+            <Button theme="danger" size="small" onClick={() => doReject(c)}>{c.status === 'proposed' ? '驳回' : '改驳回'}</Button>
+            {c.kind === 'factor' && (
+              // 因子候选：发起/重跑全链路回测，按钮带 loading
+              <Button theme="warning" size="small" loading={!!backtestLoading[c.id]} onClick={() => doBacktest(c)}>
+                {backtestLoading[c.id] ? '回测中...' : (c.avg_excess ? '重新回测' : '全量回测')}
+              </Button>
+            )}
+            {backtestLoading[c.id] && (
+              // 回测进行中：细进度条 + 百分比文案
+              <div style={{ flex: 1, minWidth: 160 }}>
+                <div style={{ height: 6, background: 'var(--app-border)', borderRadius: 3, overflow: 'hidden' }}>
+                  <div style={{ width: btPct(c.id), height: '100%', background: '#4caf50' }} />
+                </div>
+                <span style={{ fontSize: 11, color: 'var(--app-faint)' }}>全链路回测 {backtestProgress[c.id] || '0%'}</span>
+              </div>
+            )}
+            {/* 已出结果：回填的回测超额局部展示（§P3-FE：与任务表同源 signColor + fmtExcess） */}
+            {backtestResult[c.id] && <span style={{ color: signColor(backtestResult[c.id]) }}>回测超额 {fmtExcess(backtestResult[c.id])}</span>}{backtestManifest[c.id] && <span style={{ color: '#666', fontSize: 12, marginLeft: 8 }} title="研究运行清单（代码/配置/数据/因子版本）">{backtestManifest[c.id]}</span>}
+          </div>
+        )}
+        {!canApprove && c.status === 'proposed' && <div style={{ marginTop: 10, color: 'var(--app-muted)', fontSize: 12 }}>无审批权限（需管理员授予 research_approve）</div>}
+      </Card>
+    )
+  }
+
+export function renderLibraryGroup(g, p) {
+  const { AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, Tag, canApprove, condLabel, doLibraryBacktest, editingName, expandedStrategy, fmtPct, latestLibJob, nameDraft, removeLibrary, ruleFactors, ruleNum, saveName, selectStrategy, setNameDraft, signColor, startRename, toggleLibrary } = p
+    return (
+      <div key={g.key} style={{ marginBottom: 16 }}>
+        {/* 分组标题：因子战法/形态战法 + 条目数 */}
+        <div style={{ fontWeight: 600, margin: '8px 0', fontSize: 14 }}>{g.title}（{g.items.length}）</div>
+        {g.items.map((s) => {
+          const expanded = expandedStrategy === 'rule:' + s.id
+          // 常量 expanded：局部定义
+          return (
+            <Card key={s.id} style={{ marginBottom: 10 }}>
+              {/* 战法卡片头部：名称（可改名）+ 类型/启停标签 + ID/应用时间 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {editingName[s.id]
+                  ? <Input value={nameDraft[s.id]} onChange={(v) => setNameDraft((d) => ({ ...d, [s.id]: v }))} onEnter={saveName(s)} onBlur={saveName(s)} style={{ width: 160 }} />
+                  : <b>{s.name}</b>}
+                {canApprove && !editingName[s.id] && <Button size="small" variant="text" theme="primary" onClick={() => startRename(s)}>改名</Button>}
+                <Tag theme={s.kind === 'pattern' ? 'primary' : 'default'}>{s.kind === 'pattern' ? '形态' : '因子'}</Tag>
+                <Tag theme={s.enabled ? 'success' : 'default'}>{s.enabled ? '已启用' : '已停用'}</Tag>
+                {/* §ADJ-BASIS-2 因子战法专属：复权口径基线已失效 → 红标（形态战法不吃复权因子面板，不判） */}
+                <AdjBasisStaleTag strategy={s} />
+                {/* §EXIT-RETAIN 有开放持仓挂靠 → 标记（停用时其出场覆盖仍对这些持仓生效） */}
+                <LibraryHeldTag strategy={s} />
+                <span style={{ fontSize: 11, color: 'var(--app-text-2)', marginLeft: 'auto' }}>{s.id}｜{s.applied_at}</span>
+              </div>
+              {/* 战法条件/因子标签：形态战法展示扫参条件，因子战法展示多空因子列表 */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                {s.kind === 'pattern'
+                  ? (s.conds || []).map((c, i) => <Tag key={i} style={{ margin: '2px' }}>{condLabel(c)}</Tag>)
+                  : ruleFactors(s).map((f) => (
+                    <Tag key={f.id} style={{ margin: '2px' }}>
+                      <span style={{ color: f.dir < 0 ? 'var(--app-down)' : 'var(--app-up)' }}>{f.dir < 0 ? '看空' : '看多'}</span> {f.label}
+                    </Tag>
+                  ))}
+              </div>
+              {/* 收益统计条：信号总数/胜/负/累计前向收益
+                  §P3-FE P1（styles.css:114-115 涨红跌绿）：旧实现把「胜」配 --app-down（绿）、
+                  「负」配 --app-up（红）、累计前向收益配 `>=0 ? --app-down : --app-up`，与同页 :1364
+                  的 signColor 语义正好相反，也与 Dashboard.jsx:298-300 相反——同一套账在两个页面红绿互换。
+                  现统一：盈利侧（胜、正收益）→ 红，亏损侧（负、负收益）→ 绿，且正负数值只走 signColor。 */}
+              <div style={{ fontSize: 12, color: 'var(--app-faint)', marginTop: 6 }}>
+                <span>信号 <b>{s.signal_count}</b></span>
+                <span style={{ marginLeft: 8 }}>胜 <b style={{ color: s.win > 0 ? 'var(--app-up)' : 'var(--app-faint)' }}>{s.win}</b></span>
+                <span style={{ marginLeft: 8 }}>负 <b style={{ color: s.loss > 0 ? 'var(--app-down)' : 'var(--app-faint)' }}>{s.loss}</b></span>
+                <span style={{ marginLeft: 8 }}>累计前向收益 <b style={{ color: signColor(s.cum_return) }}>{fmtPct(s.cum_return)}</b></span>
+              </div>
+              {/* 操作按钮组：启停/回测/详情/删除（仅审批权限可见） */}
+              {canApprove && (
+                <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button size="small" theme="primary" variant="outline" title="停用后该战法退出实盘白名单（下次载体重投生效）" onClick={() => toggleLibrary(s)}>{s.enabled ? '停用' : '启用'}</Button>
+                  <Button size="small" theme="warning" onClick={() => doLibraryBacktest(s)}>回测此战法</Button>
+                  <Button size="small" variant="outline" onClick={() => selectStrategy('rule:' + s.id)}>{expanded ? '收起详情' : '详情'}</Button>
+                  <Button size="small" theme="danger" onClick={() => removeLibrary(s)}>删除</Button>
+                  {/* §P5 2026-11-27：启停不再只是研究侧开关——停用的战法会从载体实盘白名单里摘掉
+                      （carrier_hot_reload 重建快照时按 enabled 过滤），但生效时机是下一次载体重投。 */}
+                  <span style={{ fontSize: 11, color: 'var(--app-muted)' }}>停用/启用会同步实盘白名单，下次载体重投生效</span>
+                </div>
+              )}
+              {/* 展开态：显示该战法最近一次回测报告文本 */}
+              {expanded && (
+                <pre style={{ marginTop: 8, fontSize: 12, color: 'var(--app-faint)', whiteSpace: 'pre-wrap' }}>
+                  {latestLibJob(s.kind, ruleNum(s.id)) && latestLibJob(s.kind, ruleNum(s.id)).result_text
+                    ? latestLibJob(s.kind, ruleNum(s.id)).result_text
+                    : '暂无回测报告——点「回测此战法」发起'}
+                </pre>
+              )}
+            </Card>
+          )
+        })}
+      </div>
+    )
+  }
+
+export function renderSizingEvo(p) {
+  const { Button, Card, Tag, evoError, evoRunSummary, evoStatus, evoVerdictBadge, loadEvoStatus, loadingEvo, signColor } = p
+    if (evoError) {
+      return (
+        <Card>
+          <div style={{ color: 'var(--app-up)', fontSize: 13 }}>读取失败：{evoError}</div>
+          <Button style={{ marginTop: 8 }} size="small" theme="primary" variant="outline" onClick={loadEvoStatus}>重试</Button>
+        </Card>
+      )
+    }
+    if (!evoStatus) {
+      return <Card>{loadingEvo ? '加载中…' : '暂无数据（首次进入请点刷新）'}</Card>
+    }
+    const s = evoStatus
+    const counts = s.counts || {}
+    const grayscale = s.grayscale || []
+    const applied = s.applied
+    const demoted = s.demoted || []
+    const ff = s.flow_factor || {}
+    const b5 = ff.buy_5d_bands || {}
+    const s5 = ff.buy_5d_scales || {}
+    const bt = ff.buy_today_bands || {}
+    const st = ff.buy_today_scales || {}
+    const sb = ff.sell_bands || {}
+    const ss = ff.sell_scales || {}
+    const minSamples = s.min_samples || 200
+    const coldPct = Math.min(100, minSamples > 0 ? (s.samples || 0) / minSamples * 100 : 0)
+    const num = (v, d) => (v === null || v === undefined || isNaN(v) ? '-' : Number(v).toFixed(d === undefined ? 2 : d))
+    const verdictTag = (v) => {
+      const b = evoVerdictBadge(v)
+      return <Tag theme={b.theme} size="small">{b.label}</Tag>
+    }
+    const th = { fontSize: 12, color: 'var(--app-muted)', textAlign: 'left', padding: '4px 8px', borderBottom: '1px solid var(--app-divider)' }
+    const td = { fontSize: 12, padding: '4px 8px', borderBottom: '1px solid var(--app-divider)' }
+    const bandTable = (title, rows) => (
+      <div style={{ flex: '1 1 240px', minWidth: 240 }}>
+        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{title}</div>
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead><tr><th style={th}>档位</th><th style={th}>阈值</th><th style={th}>乘子</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={title + r[0]}>
+                <td style={td}>{r[0]}</td>
+                <td style={td}>{r[1]}</td>
+                <td style={{ ...td, color: r[2] >= 1 ? 'var(--app-up)' : 'var(--app-down)', fontWeight: 600 }}>{num(r[2], 3)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+    return (
+      <div style={{ marginTop: 12 }}>
+        {/* ① 开关与进度 */}
+        <Card style={{ marginBottom: 12 }}>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Tag theme={s.enabled ? 'success' : 'default'}>{s.enabled ? '进化已启用' : '进化未启用（出厂默认关）'}</Tag>
+            <Tag theme={s.auto_promote ? 'warning' : 'default'}>{s.auto_promote ? '自动晋升' : '人工闸：只产候选+留痕'}</Tag>
+            <span style={{ fontSize: 12 }}>灰度队列 <b>{grayscale.length}</b> / {s.grayscale_max}</span>
+            <span style={{ fontSize: 12 }}>影子库 <b>{counts.settled || 0}</b> / {counts.total || 0} 已结算 · {counts.days || 0} 交易日</span>
+            <span style={{ fontSize: 12 }}>观察期 {s.observation_days} 交易日</span>
+            <Button size="small" variant="outline" loading={loadingEvo} onClick={loadEvoStatus}>刷新</Button>
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>
+              冷启动进度（可用样本 {s.samples || 0} / 门槛 {minSamples}；不足时进化器不动任何配置）
+            </div>
+            <div style={{ height: 8, background: 'var(--app-divider)', borderRadius: 4, overflow: 'hidden', marginTop: 4 }}>
+              <div style={{ width: coldPct + '%', height: '100%', background: 'linear-gradient(90deg,#4caf50,#64b5f6)' }} />
+            </div>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--app-faint)', marginTop: 8, lineHeight: 1.6 }}>
+            回路与战法回测完全独立：影子库 = 每轮定权的结构化快照（Regime+信号画像+scale），前向收益 5 交易日回填。
+            周度 L1 快筛达标候选进灰度 → shadow 通道照算观测 N 个交易日 → 夜间 L2 判晋升/回拒；生效配置连续衰退自动回默认。
+            手动触发：<code>research sizing-evo --weekly</code> / <code>research sizing-evo --nightly</code>。
+          </div>
+        </Card>
+
+        {/* ② 灰度候选 + 实时 L2 判定 */}
+        <Card title={<span>灰度候选 <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>（shadow 通道照算，只留痕不下发）</span></span>} style={{ marginBottom: 12 }}>
+          {grayscale.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>暂无候选——周度 L1 出现达标候选后会进这里。</div>
+          ) : (
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th style={th}>候选</th><th style={th}>进入日</th><th style={th}>已观测</th><th style={th}>判定</th>
+                  <th style={th}>IC-IR</th><th style={th}>胜率</th><th style={th}>盈亏比</th><th style={th}>回撤</th>
+                  <th style={th}>参数</th><th style={th}>说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {grayscale.map((g) => {
+                  const v = g.verdict || {}
+                  return (
+                    <tr key={g.cand_id}>
+                      <td style={{ ...td, fontFamily: 'monospace' }}>{g.cand_id}</td>
+                      <td style={td}>{g.entered_at}</td>
+                      <td style={td}>{v.observed_days || 0} 日</td>
+                      <td style={td}>{verdictTag(v)}</td>
+                      <td style={{ ...td, color: signColor(v.ir || 0) }}>{num(v.ir, 3)}</td>
+                      <td style={td}>{num(v.win_rate, 1)}%</td>
+                      <td style={td}>{num(v.profit_factor, 2)}</td>
+                      <td style={td}>{num(v.max_drawdown_pct, 1)}%</td>
+                      <td style={{ ...td, fontFamily: 'monospace', fontSize: 11 }}>
+                        {Object.entries(g.params || {}).map(([k, val]) => k + '=' + val).join(' · ') || '基线'}
+                      </td>
+                      <td style={{ ...td, fontSize: 11, color: 'var(--app-muted)' }}>{v.reason || g.note || '-'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
+        </Card>
+
+        {/* ③ 生效配置 + 降级记录 */}
+        <Card title="生效配置" style={{ marginBottom: 12 }}>
+          {applied ? (
+            <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+              <div>
+                <Tag theme="success" size="small">已生效</Tag>
+                <span style={{ marginLeft: 8, fontFamily: 'monospace' }}>{applied.cand_id}</span>
+                <span style={{ marginLeft: 8, color: 'var(--app-muted)' }}>应用日 {applied.applied_at} · {applied.auto ? '自动晋升' : '人工审批'}</span>
+              </div>
+              <div style={{ fontFamily: 'monospace', marginTop: 4 }}>
+                {Object.entries(applied.params || {}).map(([k, val]) => k + '=' + val).join(' · ') || '（基线）'}
+              </div>
+            </div>
+          ) : (
+            <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>
+              出厂默认配置（尚未晋升任何候选）。降级时也会自动回到这里——默认配置是安全港。
+            </div>
+          )}
+          {demoted.length > 0 && (
+            <div style={{ marginTop: 10 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>降级记录（最近 {demoted.length} 条）</div>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead><tr><th style={th}>候选</th><th style={th}>时间</th><th style={th}>原因</th></tr></thead>
+                <tbody>
+                  {demoted.slice(-5).reverse().map((d, i) => (
+                    <tr key={d.cand_id + d.at + i}>
+                      <td style={{ ...td, fontFamily: 'monospace' }}>{d.cand_id}</td>
+                      <td style={td}>{d.at}</td>
+                      <td style={{ ...td, color: 'var(--app-muted)' }}>{d.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        {/* ④ 净流入因子档位（当前生效） */}
+        <Card title={<span>净流入因子档位 <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>（归一化 = 主力净流入 / 流通市值；卖出权重 = 买入偏离折半，作用于卖出确认窗时长）</span></span>} style={{ marginBottom: 12 }}>
+          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+            {bandTable('5 日净流入（主因子）', [
+              ['强流入', '≥ ' + (b5.strong_in_pct ?? '-') + '%', s5.strong_in],
+              ['弱流入', '≥ ' + (b5.mild_in_pct ?? '-') + '%', s5.mild_in],
+              ['中性', '中间区间', s5.neutral],
+              ['弱流出', '≤ ' + (b5.mild_out_pct ?? '-') + '%', s5.mild_out],
+              ['强流出', '≤ ' + (b5.strong_out_pct ?? '-') + '%', s5.strong_out],
+            ])}
+            {bandTable('当日净流入（辅因子）', [
+              ['强流入', '≥ ' + (bt.strong_in_pct ?? '-') + '%', st.strong_in],
+              ['弱流入', '≥ ' + (bt.mild_in_pct ?? '-') + '%', st.mild_in],
+              ['中性', '中间区间', st.neutral],
+              ['弱流出', '≤ ' + (bt.mild_out_pct ?? '-') + '%', st.mild_out],
+              ['强流出', '≤ ' + (bt.strong_out_pct ?? '-') + '%', st.strong_out],
+            ])}
+            {bandTable('卖出加权（确认窗时长×权重）', [
+              ['5日强流出', '≤ ' + (sb.strong_out_pct ?? '-') + '%', ss.strong_out],
+              ['5日弱流出', '≤ ' + (sb.mild_out_pct ?? '-') + '%', ss.mild_out],
+              ['当日强流出', '同 5 日阈值', ss.today_strong_out],
+              ['当日弱流出', '同 5 日阈值', ss.today_mild_out],
+            ])}
+          </div>
+        </Card>
+
+        {/* ⑤ 最近运行报告 */}
+        <Card title="最近运行">
+          {(() => {
+            const wr = s.weekly_report
+            const nr = s.nightly_report
+            const line = (label, rep, body) => (
+              <div style={{ fontSize: 12, marginBottom: 8 }}>
+                <b>{label}</b>
+                {rep ? (
+                  <span style={{ color: 'var(--app-muted)', marginLeft: 8 }}>
+                    {rep.at} · {body(rep.report || {})}
+                  </span>
+                ) : (
+                  <span style={{ color: 'var(--app-faint)', marginLeft: 8 }}>未跑过（执行 research sizing-evo --{label === '周度 L1' ? 'weekly' : 'nightly'}）</span>
+                )}
+              </div>
+            )
+            return (
+              <div>
+                {line('周度 L1', wr, (r) => evoRunSummary('weekly', r))}
+                {line('夜间 L2', nr, (r) => evoRunSummary('nightly', r))}
+              </div>
+            )
+          })()}
+        </Card>
+      </div>
+    )
+  }
+
+export function renderSectorQuadrant(p) {
+  const { Button, Card, SectorQuadrantChart, Tag, buildQuadrantPoints, groupQuadrant, loadSectorQuadrant, loadingSq, quadDay, sectorShadowSummary, setQuadDay, sqError, sqEvals, sqObs, sqShadow } = p
+    if (sqError) {
+      return (
+        <Card>
+          <div style={{ color: 'var(--app-up)', fontSize: 13 }}>读取失败：{sqError}</div>
+          <Button style={{ marginTop: 8 }} size="small" theme="primary" variant="outline" onClick={loadSectorQuadrant}>重试</Button>
+        </Card>
+      )
+    }
+    if (!sqObs && !sqEvals && !sqShadow) {
+      return <Card>{loadingSq ? '加载中…' : '暂无数据（首次进入请点刷新）'}</Card>
+    }
+    const quadrantLabel = (s) => ({
+      offense: '进攻', overheat: '过热', latent: '潜伏', retreat: '退潮', unknown: '未知',
+    }[s] || s || '未知')
+    const quadrantTheme = (s) => ({
+      offense: 'success', overheat: 'warning', latent: 'default', retreat: 'danger', unknown: 'default',
+    }[s] || 'default')
+    const num = (v, d) => (v === null || v === undefined || isNaN(v) ? '—' : Number(v).toFixed(d === undefined ? 2 : d))
+    const th = { fontSize: 12, color: 'var(--app-muted)', textAlign: 'left', padding: '4px 8px', borderBottom: '1px solid var(--app-divider)' }
+    const td = { fontSize: 12, padding: '4px 8px', borderBottom: '1px solid var(--app-divider)' }
+    const eff = (sqObs && sqObs.effective) || {}
+    const obsSectors = (sqObs && sqObs.sectors) || []
+    const evals = (sqEvals && sqEvals.evals) || []
+    const shadow = sqShadow && sqShadow.exists ? sqShadow.shadow : null
+    // 影子象限是后端按影子阈值对同一批原始读数重算的（W10.6 归因），前端只渲染。
+    // 只有观察期内的日子才带这一列；没有影子文件时整列不出现（不画全 0 的空表）。
+    const shadowInfo = sectorShadowSummary(obsSectors)
+    const hasShadowCol = shadowInfo.hasShadow
+    const shadowDiff = shadowInfo.diff
+    // 四象限的展示顺序与配色。语义与后端 state 一一对应，前端不参与判定：
+    // 进攻＝强且未过热 / 过热＝强但拥挤 / 潜伏＝弱强度低拥挤 / 退潮＝弱势。
+    const QUADS = [
+      { key: 'offense', label: '进攻', color: 'var(--app-up)', desc: '强度高、拥挤度未过热，可作为进攻方向' },
+      { key: 'overheat', label: '过热', color: '#ed7b2f', desc: '强度高但拥挤度已高，只做减法、不追高' },
+      { key: 'latent', label: '潜伏', color: '#0052d9', desc: '强度未起、拥挤度低，等启动信号' },
+      { key: 'retreat', label: '退潮', color: 'var(--app-down)', desc: '强度弱，清仓回避、不新开仓' },
+    ]
+    // 逐日分布来自后端 `days`（最近 N 个真实观测日，升序）。后端升级前没有这个键，
+    // 这里按空序列降级成一句说明，绝不拿当日数据伪造历史；若 `days` 缺但当日观测有行，
+    // 用当日这一行兜底成单日序列（不是伪造历史，只是把"今天"画出来）。
+    const obsDays = sqObs && Array.isArray(sqObs.days) ? sqObs.days : []
+    const chartDays = obsDays.length > 0
+      ? obsDays
+      : (sqObs && sqObs.ok && obsSectors.length > 0 ? [{ day: sqObs.day, sectors: obsSectors }] : [])
+    // 选中日：用户点过就在列表里找，找不到（或没点过）就跟随最新一天。
+    const activeDay = chartDays.find((d) => d.day === quadDay) || chartDays[chartDays.length - 1] || null
+    // 图的点位/轴由纯函数单点决定（含"缺拥挤度退宽度轴"的降级），页面只渲染。
+    const activeChart = activeDay ? buildQuadrantPoints(activeDay.sectors, eff) : null
+    // 名单完整列出该日全部板块（不折叠、不截断）；分组口径仍只认 groupQuadrant 一处。
+    const activeGroups = activeDay ? groupQuadrant(activeDay.sectors) : null
+    // 表格字段说明：只解释口径，数字仍全部由后端给出（前端不重算）。
+    const fieldNotes = [
+      'RPS20：板块成员的 20 日收益中位数在全市场板块里的排名分（0–100，越高越强）',
+      '动量5 / 动量20：成员 5 / 20 日涨跌幅的中位数（%）',
+      '拥挤度：板块成交额占比在所有板块中的排名分（0–100，越高越拥挤）',
+      '宽度：站上自身 MA20 的成员占比（0–1）',
+      '象限：由 rps / 拥挤度 / 宽度三档阈值组合判定，由后端计算，前端只显示',
+      '前瞻5日：该板块成员在此后 5 个交易日的收益中位数（未回填显示「—」）',
+      '振幅：成员当日 (最高−最低)/昨收 的中位数（%）',
+      '持仓票：本板块里我当前持有的票',
+    ]
+    return (
+      <div style={{ marginTop: 12 }}>
+        {/* ① 当前象限表：每行一个板块，四维读数 + 象限 + 前瞻收益 + 本板块持仓票。 */}
+        <Card style={{ marginBottom: 12 }} title={<span>当前板块四象限 {sqObs && sqObs.day ? <Tag size="small" style={{ marginLeft: 6 }}>{sqObs.day}</Tag> : null}</span>}>
+          {!sqObs || !sqObs.ok ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>观测读数未取到（{sqObs && sqObs.reason ? sqObs.reason : '今日尚未烘焙'}）</div>
+          ) : obsSectors.length === 0 ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>今日暂无观测行</div>
+          ) : (
+            <>
+              <div style={{ fontSize: 12, color: 'var(--app-faint)', marginBottom: 6 }}>
+                分类阈值 rps≥{num(eff.rps_strong, 1)} · crowd≥{num(eff.crowd_hot, 1)} · breadth≥{num(eff.breadth_line, 2)} · 成组≥{eff.min_members ?? 5} 只
+              </div>
+              {hasShadowCol && (
+                <div style={{ fontSize: 12, color: 'var(--app-faint)', marginBottom: 6 }} data-testid="sector-shadow-line">
+                  影子参数自 {sqObs.shadow_since || '—'} 起观察：{shadowDiff} / {shadowInfo.compared} 个板块会判成不同象限（只归因，不影响实盘）
+                </div>
+              )}
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={th}>板块</th><th style={th}>RPS20</th><th style={th}>动量5</th><th style={th}>动量20</th>
+                    <th style={th}>拥挤度</th><th style={th}>宽度</th><th style={th}>象限</th>
+                    {hasShadowCol && <th style={th}>影子象限</th>}
+                    <th style={th}>前瞻5日</th><th style={th}>振幅</th><th style={th}>持仓票</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {obsSectors.map((o) => (
+                    <tr key={o.sector}>
+                      <td style={td}>{o.sector}</td>
+                      <td style={td}>{num(o.rps20, 1)}</td>
+                      <td style={td}>{num(o.mom5, 2)}</td>
+                      <td style={td}>{num(o.mom20, 2)}</td>
+                      <td style={td}>{num(o.crowd_pct, 1)}</td>
+                      <td style={td}>{num(o.breadth, 2)}</td>
+                      <td style={td}><Tag theme={quadrantTheme(o.state)} size="small">{quadrantLabel(o.state)}</Tag></td>
+                      {hasShadowCol && (
+                        <td style={td}>
+                          {o.shadow_state == null ? '—' : (
+                            <Tag
+                              theme={o.shadow_state === o.state ? 'default' : quadrantTheme(o.shadow_state)}
+                              size="small"
+                              variant={o.shadow_state === o.state ? 'light' : 'dark'}
+                            >{quadrantLabel(o.shadow_state)}</Tag>
+                          )}
+                        </td>
+                      )}
+                      <td style={{ ...td, color: o.fwd5_pct == null ? 'var(--app-muted)' : (o.fwd5_pct >= 0 ? 'var(--app-up)' : 'var(--app-down)') }}>{num(o.fwd5_pct, 2)}{o.fwd5_pct != null ? '%' : ''}</td>
+                      <td style={td}>{num(o.amp_pct, 2)}{o.amp_pct != null ? '%' : ''}</td>
+                      <td style={td}>{(o.held || []).map((h) => h.name || h.code).join('、') || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {/* 字段口径说明：解释每一列算什么，避免把「未回填」的「—」读成 0。 */}
+              <div style={{ marginTop: 8, fontSize: 11, color: 'var(--app-muted)', lineHeight: 1.7 }} data-testid="sector-field-notes">
+                {fieldNotes.map((t) => <div key={t}>· {t}</div>)}
+              </div>
+            </>
+          )}
+        </Card>
+
+        {/* ④ 每日四象限分布：逐日一张可放大的坐标系散点图（x=拥挤度/宽度，y=RPS20 强度），
+            阈值虚线取后端 effective 阈值，点色只映射后端 state。下方按象限完整列出该日全部板块
+            （不折叠、不截断）。一次只放大展示选中的一天，避免十张小图把坐标轴挤到看不清。 */}
+        <Card style={{ marginBottom: 12 }} title="每日四象限分布（最近观测日）">
+          <div style={{ fontSize: 12, color: 'var(--app-muted)', marginBottom: 8 }} data-testid="sector-quad-legend">
+            {QUADS.map((q) => (
+              <span key={q.key} style={{ marginRight: 16, whiteSpace: 'nowrap', display: 'inline-block' }}>
+                <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: q.color, marginRight: 4 }} />
+                <b style={{ color: 'var(--app-text)' }}>{q.label}</b>：{q.desc}
+              </span>
+            ))}
+          </div>
+          {chartDays.length === 0 ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>暂无逐日观测（需要至少一个观测日的读数；升级后端后自动出现）</div>
+          ) : (
+            <>
+              {chartDays.length > 1 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }} data-testid="sector-quad-day-selector">
+                  {chartDays.map((d) => {
+                    const on = activeDay && activeDay.day === d.day
+                    return (
+                      <Button
+                        key={d.day}
+                        size="small"
+                        variant={on ? 'base' : 'outline'}
+                        theme={on ? 'primary' : 'default'}
+                        onClick={() => setQuadDay(d.day)}
+                      >
+                        {d.day}{sqObs && sqObs.day === d.day ? ' · 最新' : ''}
+                      </Button>
+                    )
+                  })}
+                </div>
+              )}
+              <SectorQuadrantChart
+                data={activeChart}
+                quads={QUADS}
+                day={activeDay.day}
+                isLatest={!!(sqObs && sqObs.day === activeDay.day)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--app-faint)', margin: '8px 0 4px' }} data-testid="sector-quad-names">
+                按象限列出该日全部板块（不折叠）：颜色与图上点位一致，由后端 state 决定。
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+                {QUADS.map((q) => {
+                  const list = activeGroups[q.key] || []
+                  return (
+                    <div key={q.key} style={{ border: '1px solid var(--app-border)', borderTop: '3px solid ' + q.color, borderRadius: 6, padding: '6px 8px', background: 'var(--app-surface)' }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                        {q.label} <span style={{ color: 'var(--app-muted)', fontWeight: 400 }}>{list.length}</span>
+                      </div>
+                      <div style={{ fontSize: 12, lineHeight: 1.7, color: 'var(--app-text)', wordBreak: 'break-word' }}>
+                        {list.length === 0 ? '—' : list.map((x) => x.sector).join('、')}
+                      </div>
+                    </div>
+                  )
+                })}
+                {activeGroups.unknown.length > 0 && (
+                  <div style={{ border: '1px solid var(--app-border)', borderTop: '3px solid #909399', borderRadius: 6, padding: '6px 8px', background: 'var(--app-surface)' }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                      未知 <span style={{ color: 'var(--app-muted)', fontWeight: 400 }}>{activeGroups.unknown.length}</span>
+                    </div>
+                    <div style={{ fontSize: 12, lineHeight: 1.7, color: 'var(--app-text)', wordBreak: 'break-word' }}>
+                      {activeGroups.unknown.map((x) => x.sector).join('、')}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </Card>
+
+        {/* ② 历史评估：优化任务每跑一次写一行，目标函数按象限加权。 */}
+        <Card style={{ marginBottom: 12 }} title="历史评估（优化任务）">
+          {evals.length === 0 ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>尚无评估记录（人工派 <code>sector_quadrant_opt</code> 任务后生成）</div>
+          ) : (
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th style={th}>时间</th><th style={th}>进攻收益</th><th style={th}>过热收益</th><th style={th}>潜伏收益</th>
+                  <th style={th}>退潮收益</th><th style={th}>做T可行率</th><th style={th}>最大回撤</th><th style={th}>目标函数</th>
+                </tr>
+              </thead>
+              <tbody>
+                {evals.map((e) => (
+                  <tr key={e.id}>
+                    <td style={td}>{e.created_at || e.id}</td>
+                    <td style={td}>{num(e.offense_ret, 2)}</td>
+                    <td style={td}>{num(e.overheat_ret, 2)}</td>
+                    <td style={td}>{num(e.latent_ret, 2)}</td>
+                    <td style={td}>{num(e.retreat_ret, 2)}</td>
+                    <td style={td}>{num((e.offense_t_rate || 0) * 100, 1)}%</td>
+                    <td style={td}>{num(e.max_dd, 2)}</td>
+                    <td style={{ ...td, fontWeight: 600 }}>{num(e.objective, 3)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+
+        {/* ③ 影子参数：审批后先写这里、观察 5 个交易日再切硬（不影响实盘直到切硬）。 */}
+        <Card title="影子参数（审批后写入，观察期归因）">
+          {!shadow ? (
+            <div style={{ color: 'var(--app-muted)', fontSize: 12 }}>暂无影子参数（候选审批通过后写入 sector_quadrant_shadow.json）</div>
+          ) : (
+            <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+              <div>候选 #{shadow.candidate_id} · 写入 {shadow.applied_at} · 观察 {shadow.observe_days} 个交易日 · 状态 {shadow.status}</div>
+              <div>影子：rps≥{num((shadow.shadow || {}).rps_strong, 1)} · crowd≥{num((shadow.shadow || {}).crowd_hot, 1)} · breadth≥{num((shadow.shadow || {}).breadth_line, 2)} · 成组≥{(shadow.shadow || {}).min_members ?? 5}</div>
+              <div>生效：rps≥{num((shadow.effective || {}).rps_strong, 1)} · crowd≥{num((shadow.effective || {}).crowd_hot, 1)} · breadth≥{num((shadow.effective || {}).breadth_line, 2)} · 成组≥{(shadow.effective || {}).min_members ?? 5}</div>
+              {shadow.note && <div style={{ color: 'var(--app-faint)' }}>{shadow.note}</div>}
+            </div>
+          )}
+        </Card>
+
+        <div style={{ marginTop: 8 }}>
+          <Button size="small" variant="outline" onClick={loadSectorQuadrant}>刷新</Button>
+        </div>
+      </div>
+    )
+  }

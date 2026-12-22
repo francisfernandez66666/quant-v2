@@ -60,6 +60,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
+import { readPageSource } from './pageSource.js'
 
 // 夹具：买入行聚合列 + 两条腿；display_total 故意与 total 不同（3 = 1 买 + 2 卖），
 // 分页只许认 display_total，否则屏上「共 1 条」却画了三行。
@@ -148,7 +149,7 @@ describe('§HUANGTAI P5 卖出单独一行', () => {
   })
 
   it('A5-3 结构锁：分页用 display_total；旧折叠语义不许回潮', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf8')
+    const src = readPageSource('Positions')
     // 分页 total 只认后端 display_total（前端不自行相加）。
     expect(src).toMatch(/total:\s*realLedger\.displayTotal\s*\|\|\s*realLedger\.total/)
     // 方向列与卖出行样式在位。

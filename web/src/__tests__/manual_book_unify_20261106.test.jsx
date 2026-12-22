@@ -60,6 +60,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
+import { readPageSource } from './pageSource.js'
 
 // openRealBook 与 §W7-G 同姿势：等实盘面板出现（纸面 tab 隐藏后默认就落在实盘，详情见下）。
 async function openRealBook() {
@@ -129,12 +130,12 @@ describe('§MANUAL-BOOK-UNIFY 实仓三态：可达下真单／不可达改账�
   it('负锁：独立面板文件与挂载点都不在册（裁决 2 的单一出入口）', () => {
     const panel = path.join(HERE, '..', 'components', 'ManualBookPanel.jsx')
     expect(fs.existsSync(panel), 'ManualBookPanel.jsx 必须已删除').toBe(false)
-    const raw = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf-8')
+    const raw = readPageSource('Positions')
     expect(raw.includes('ManualBookPanel'), '挂载点与注释都不许再提这个组件').toBe(false)
   })
 
   it('源码锁：列标题随态分流、两个态确认按钮不同形、行级来源角标按 posSrc 渲染', () => {
-    const raw = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf-8')
+    const raw = readPageSource('Positions')
     const src = raw.replace(/^[ \t]*\/\/.*$/gm, '').replace(/\{?\/\*[\s\S]*?\*\/\}?/g, '')
     expect(src.length, '夹具自检：源码要读到位').toBeGreaterThan(1000)
     // ① 列标题随态分流（改回一律真单会让这条红）。

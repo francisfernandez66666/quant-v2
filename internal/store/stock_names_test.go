@@ -149,8 +149,30 @@ func mustExec(t *testing.T, db *DB, q string) {
 }
 
 // readRepoFile 从测试工作目录（本包）相对路径读仓库源文件，供静态负锁使用。
+// 2026-12-22 B-01：store.go / real_positions.go 已拆成同前缀多文件，读其全量源。
 func readRepoFile(t *testing.T, rel string) string {
 	t.Helper()
+	if rel == "store.go" || rel == "real_positions.go" {
+		prefix := strings.TrimSuffix(rel, ".go")
+		entries, err := os.ReadDir(".")
+		if err != nil {
+			t.Fatalf("读 %s 失败: %v", rel, err)
+		}
+		var sb strings.Builder
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatalf("读 %s 失败: %v", name, err)
+			}
+			sb.Write(b)
+			sb.WriteString("\n")
+		}
+		return sb.String()
+	}
 	p := filepath.FromSlash(rel)
 	b, err := os.ReadFile(p)
 	if err != nil {

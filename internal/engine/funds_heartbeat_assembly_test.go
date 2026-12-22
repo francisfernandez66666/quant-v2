@@ -87,11 +87,7 @@ func TestFundsHeartbeatRoundCarriesController(t *testing.T) {
 // 读路径可达的每个指针/映射字段。改这里的人不必知道 totalAssetsOf 在哪解引用 ctrl——
 // 漏一个键就在本用例红，而不是等到盘中。
 func TestFundsHeartbeatLiteralHasAssemblyKeys(t *testing.T) {
-	raw, err := os.ReadFile("intraday_t_live.go")
-	if err != nil {
-		t.Fatalf("读 intraday_t_live.go: %v", err)
-	}
-	src := string(raw)
+	src := readEngineSrc(t, "intraday_t_live.go")
 	fnStart := strings.Index(src, "func (e *Engine) publishTFundsHeartbeat(")
 	if fnStart < 0 {
 		t.Fatalf("找不到 publishTFundsHeartbeat（函数改名/搬迁了，本锁的对照点失效，请同批更新）")

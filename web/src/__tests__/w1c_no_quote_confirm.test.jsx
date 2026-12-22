@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as api from '../api/index.js'
+import { readPageSource } from './pageSource.js'
 
 // HERE 口径与 m13_forbidden_poll.test.jsx 同款（jsdom 下 new URL 相对基址解析会脱 file: 方案）
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -40,7 +41,7 @@ describe('executeRealAction 透传 confirm_no_quote（§0926E2E-W1C）', () => {
 })
 
 describe('Positions.jsx 行情不可得二次确认接线（§0926E2E-W1C 源锁）', () => {
-  const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf8')
+  const src = readPageSource('Positions')
 
   it('识别后端固定前缀「无法获取实时现价」后才走确认分支', () => {
     expect(src).toContain('无法获取实时现价')

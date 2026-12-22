@@ -7,8 +7,8 @@ package combat_agent
 import (
 	"math"
 	"testing"
-	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/strategy_engine"
 )
@@ -88,7 +88,7 @@ func shortBars(n int, closeToday, highToday, volumeToday float64) []data.KLine {
 	base := 50.0
 	kl := make([]data.KLine, n)
 	for i := range kl {
-		kl[i] = data.KLine{Date: time.Now().AddDate(0, 0, i-n),
+		kl[i] = data.KLine{Date: cntime.Now().AddDate(0, 0, i-n),
 			Open: base, High: base, Low: base, Close: base, Volume: 10}
 	}
 	kl[n-1] = data.KLine{Date: kl[n-1].Date, Open: base, High: highToday,

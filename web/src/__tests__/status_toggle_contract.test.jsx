@@ -7,9 +7,10 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readPageSource } from './pageSource.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const src = fs.readFileSync(path.join(root, 'pages/Research.jsx'), 'utf8')
+const src = readPageSource('Research')
 const auto = fs.readFileSync(path.join(root, '../../cmd/research/auto.go'), 'utf8')
 
 describe('B4 最新回测超额覆盖发现阶段反推值', () => {

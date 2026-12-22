@@ -358,28 +358,135 @@ def rule_dragon(params, ctx, side_hint=""):
 #            input derivation: internal/combat_agent/adapter.go:138-202.
 # ---------------------------------------------------------------------------
 
-def rule_dragon_return(params, ctx, side_hint=""):
-    """Dragon-return buy when the four-factor total clears the first tier.
+def _dr_shape_inputs(params, ctx, bars, price):
+    """Derive dragon_return shape inputs from ctx or bars; None when unavailable."""
+    ma_short = params["dr_ma_short"]
+    ma_mid = params["dr_ma_mid"]
+    ma_long = params["dr_ma_long"]
+    rally_window = params["dr_rally_window"]
+    min_bars = params["dr_min_bars"]
+    dr_closed = bool(params["dr_closed_bars_only"])
+    first_rise = _num(ctx.get("first_rise_pct"))
+    pullback = _num(ctx.get("pullback_pct"))
+    pullback_days = _num(ctx.get("pullback_days"))
+    shrink = _num(ctx.get("shrink_ratio"))
+    ma5 = _num(ctx.get("ma5"))
+    ma10 = _num(ctx.get("ma10"))
+    ma20 = _num(ctx.get("ma20"))
+    if dr_closed and isinstance(bars, list) and bars:
+        # ctx ma5/ma20 are precomputed over raw bars (including today's live bar);
+        # closed-bars mode must derive them from the completed bars instead.
+        ma5 = _ma_field(bars, ma_short, "close")
+        ma20 = _ma_field(bars, ma_long, "close")
+    if (first_rise is None or pullback is None or pullback_days is None
+            or shrink is None or ma5 is None or ma10 is None or ma20 is None):
+        if not isinstance(bars, list) or len(bars) < min_bars:
+            return None                              # from adapter.go:147 (no history -> zero struct -> no signal)
+        n = len(bars)
+        if ma5 is None:
+            ma5 = _ma_field(bars, ma_short, "close")             # from adapter.go:153
+        if ma10 is None:
+            ma10 = _ma_field(bars, ma_mid, "close")              # from adapter.go:154
+        if ma20 is None:
+            ma20 = _ma_field(bars, ma_long, "close")             # from adapter.go:155
+        start = n - rally_window                                 # from adapter.go:159-162
+        if start < 0:
+            start = 0
+        hi = start                                               # from adapter.go:165-170 (peak close)
+        peak = _bar_field(bars, start, "close")
+        if peak is None:
+            return None
+        for i in range(start, n):
+            value = _bar_field(bars, i, "close")
+            if value is None:
+                return None
+            if value > peak:
+                peak = value
+                hi = i
+        window_start_close = _bar_field(bars, start, "close")
+        if peak is None or window_start_close is None or window_start_close <= 0:
+            return None
+        if first_rise is None:
+            first_rise = (peak - window_start_close) / window_start_close  # from adapter.go:175
+        if pullback is None:
+            pullback = (peak - price) / peak if peak > 0 else None          # from adapter.go:178
+        if pullback_days is None:
+            pullback_days = float(n - 1 - hi)                               # from adapter.go:182
+        if shrink is None:                                    # from adapter.go:189-192 (5-day avg volume / 20-day avg volume)
+            avg_long = _avg_field_window(bars, ma_long, "volume")
+            shrink = (_avg_field_window(bars, ma_short, "volume") / avg_long) if avg_long > 0 else None
+    if (first_rise is None or pullback is None or pullback_days is None
+            or shrink is None or ma5 is None or ma10 is None or ma20 is None):
+        return None
+    return first_rise, pullback, pullback_days, shrink, ma5, ma10, ma20
 
-    Leadership feed is the deliberate decline-by-design: Go derives
-    IsSectorTop2 / SectorRPS20 from the sector RPS rank
-    (adapter.go:196-200); the sandbox has NO sector list and NO index
-    weight, so the rule reads ctx["is_leader"] and ctx["sector_rps20"].
-    Either reading absent -> decline with None (never a pool-gain proxy).
-    Derived shape inputs (first_rise_pct / pullback_pct / pullback_days /
-    shrink_ratio / ma5 / ma10 / ma20) may arrive pre-aggregated in ctx;
-    otherwise they are computed from ctx["bars"] with adapter.go:151-192.
-    """
-    scale = params["pct_scale"]                      # percent scale (shared by all ladder rules)
-    min_bars = params["dr_min_bars"]                 # from adapter.go:147 (fewer than 30 bars -> zero struct)
-    ma_short = params["dr_ma_short"]                 # from adapter.go:153 (MA5)
-    ma_mid = params["dr_ma_mid"]                     # from adapter.go:154 (MA10)
-    ma_long = params["dr_ma_long"]                   # from adapter.go:155 (MA20)
-    rally_window = params["dr_rally_window"]         # from adapter.go:159 (last 40 bars)
-    rise_min = params["dr_first_rise_min"]           # from dragon_return.go:296 (0.35)
-    rise_max = params["dr_first_rise_max"]           # from dragon_return.go:296 (0.70)
-    rps_min = params["dr_sector_rps_min"]            # from dragon_return.go:299 (SectorRPS20 < 75)
-    score_dragon = params["dr_score_dragon"]         # from dragon_return.go:302 (25)
+
+def _dr_new_gates(params, ctx, bars, price, first_rise, pullback, pullback_days, shrink, ma20):
+    """Return True when every optional dr_* entry gate passes."""
+    scale = params["pct_scale"]
+    pb_min = float(params["dr_pullback_min_pct"] or 0.0) / scale
+    pb_max = float(params["dr_pullback_max_pct"] or 0.0) / scale
+    if pb_min > 0 and pullback < pb_min:
+        return False
+    if pb_max > 0 and pullback > pb_max:
+        return False
+    pb_days_min = int(params["dr_pullback_days_min"] or 0)
+    pb_days_max = int(params["dr_pullback_days_max"] or 0)
+    if pb_days_min > 0 and pullback_days < pb_days_min:
+        return False
+    if pb_days_max > 0 and pullback_days > pb_days_max:
+        return False
+    pb_shrink_max = float(params["dr_pullback_shrink_max"] or 0.0)
+    if pb_shrink_max > 0 and shrink > pb_shrink_max:
+        return False
+    confirm_bars = int(params["dr_confirm_bars"] or 0)
+    if confirm_bars > 0:
+        above = _num(ctx.get("consecutive_above_ma5"))
+        if above is None or above < confirm_bars:
+            return False
+    confirm_vr = float(params["dr_confirm_vol_ratio"] or 0.0)
+    if confirm_vr > 0:
+        cvr = _num(ctx.get("confirm_vol_ratio"))
+        if cvr is None or cvr < confirm_vr:
+            return False
+    atr20 = _num(ctx.get("atr20"))
+    if float(params["dr_pullback_atr_mult"] or 0.0) > 0:
+        if atr20 is None or atr20 <= 0:
+            return False
+        peak = _num(ctx.get("highest_price"))
+        if peak is None:
+            peak = price / (1.0 - pullback) if pullback < 1 else price
+        if peak * pullback / atr20 > float(params["dr_pullback_atr_mult"]):
+            return False
+    if int(params["dr_duck_slope_mode"] or 0) > 0:
+        if atr20 is None or atr20 <= 0:
+            return False
+        slope_val = _num(ctx.get("ma10_slope"))
+        if slope_val is None or slope_val < float(params["dr_duck_slope_min"] or 0.0):
+            return False
+    overheat_gain = float(params["dr_overheat_max_pct"] or 0.0) / scale
+    if overheat_gain > 0 and (1.0 + first_rise) * (1.0 - pullback) - 1.0 > overheat_gain:
+        return False
+    overheat_atr = float(params["dr_overheat_atr"] or 0.0)
+    if overheat_atr > 0:
+        if atr20 is None or atr20 <= 0:
+            return False
+        if ma20 > 0 and (price - ma20) / atr20 > overheat_atr:
+            return False
+    min_amount = float(params["dr_min_amount"] or 0.0)
+    if min_amount > 0:
+        amt = _num(ctx.get("amount"))
+        if amt is None or amt < min_amount:
+            return False
+    if pg_chase_too_far(_bar_field(bars, len(bars) - 1, "close") if bars else price, price,
+                        {"chase_max_gap_pct": float(params["dr_chase_max_pct"] or 0.0) / scale})[0]:
+        return False
+    return True
+
+
+def _dr_score(params, ctx, price, pullback, pullback_days, shrink, ma5, ma10, ma20):
+    """Sum dragon_return pullbackHealth, duckHead and confirmSignal points."""
+    total = params["dr_score_dragon"]         # from dragon_return.go:302 (25)
     pb_best_lo = params["dr_pb_best_lo"]             # from dragon_return.go:337 (0.15)
     pb_best_hi = params["dr_pb_best_hi"]             # from dragon_return.go:337 (0.20)
     pb_good_hi = params["dr_pb_good_hi"]             # from dragon_return.go:339 (0.25)
@@ -434,153 +541,6 @@ def rule_dragon_return(params, ctx, side_hint=""):
     k_score_cross = params["dr_k_score_cross"]       # from dragon_return.go:491 (2)
     k_near_lo = params["dr_k_near_lo_ratio"]         # from dragon_return.go:492 (MA5 * 0.98)
     k_score_near = params["dr_k_score_near"]         # from dragon_return.go:493 (2)
-    tier_first = params["dr_level_first"]            # from dragon_return.go:206 (>= 60 first)
-    buy_amount = params["ladder_buy_amount"]         # sizing lives in the Go position engine: baked amount (decline-by-bake)
-
-    is_leader = ctx.get("is_leader")                 # Go: StockData.IsSectorTop2 fed by sector RPS rank
-    if is_leader is None:                            # (adapter.go:196-197); sector list ABSENT in
-        return None                                  # the sandbox -> decline, never fabricate a leader
-    sector_rps20 = _num(ctx.get("sector_rps20"))     # Go: SectorRPS20 (adapter.go:198); ABSENT reading -> decline
-    if sector_rps20 is None:
-        return None
-
-    price = _num(ctx.get("last_price"))              # Go: md.Price (adapter.go:142)
-    bars = ctx.get("bars")
-    # FIVE-STRATEGIES 2026-12-16: closed-bars switch MUST affect derived shape inputs
-    # too (not only the later gates). Applied here, before any bar-derived value.
-    dr_closed = bool(params["dr_closed_bars_only"])
-    if dr_closed and isinstance(bars, list):
-        bars = pg_complete_bars(bars, bool(ctx.get("last_bar_is_today")))
-    if price is None and isinstance(bars, list) and bars:
-        price = _bar_field(bars, len(bars) - 1, "close")
-    if price is None:
-        return None
-
-    # Derived shape inputs: pre-aggregated ctx readings win, otherwise the
-    # adapter.go:151-192 derivation from bars runs (single source: ctx["bars"]
-    # is batched once by the carrier; download_history_data is ABSENT).
-    first_rise = _num(ctx.get("first_rise_pct"))
-    pullback = _num(ctx.get("pullback_pct"))
-    pullback_days = _num(ctx.get("pullback_days"))
-    shrink = _num(ctx.get("shrink_ratio"))
-    ma5 = _num(ctx.get("ma5"))
-    ma10 = _num(ctx.get("ma10"))
-    ma20 = _num(ctx.get("ma20"))
-    if dr_closed and isinstance(bars, list) and bars:
-        # ctx ma5/ma20 are precomputed over raw bars (including today's live bar);
-        # closed-bars mode must derive them from the completed bars instead.
-        ma5 = _ma_field(bars, ma_short, "close")
-        ma20 = _ma_field(bars, ma_long, "close")
-    if (first_rise is None or pullback is None or pullback_days is None
-            or shrink is None or ma5 is None or ma10 is None or ma20 is None):
-        if not isinstance(bars, list) or len(bars) < min_bars:
-            return None                              # from adapter.go:147 (no history -> zero struct -> no signal)
-        n = len(bars)
-        if ma5 is None:
-            ma5 = _ma_field(bars, ma_short, "close")             # from adapter.go:153
-        if ma10 is None:
-            ma10 = _ma_field(bars, ma_mid, "close")              # from adapter.go:154
-        if ma20 is None:
-            ma20 = _ma_field(bars, ma_long, "close")             # from adapter.go:155
-        start = n - rally_window                                 # from adapter.go:159-162
-        if start < 0:
-            start = 0
-        hi = start                                               # from adapter.go:165-170 (peak close)
-        peak = _bar_field(bars, start, "close")
-        if peak is None:
-            return None
-        for i in range(start, n):
-            value = _bar_field(bars, i, "close")
-            if value is None:
-                return None
-            if value > peak:
-                peak = value
-                hi = i
-        window_start_close = _bar_field(bars, start, "close")
-        if peak is None or window_start_close is None or window_start_close <= 0:
-            return None
-        if first_rise is None:
-            first_rise = (peak - window_start_close) / window_start_close  # from adapter.go:175
-        if pullback is None:
-            pullback = (peak - price) / peak if peak > 0 else None          # from adapter.go:178
-        if pullback_days is None:
-            pullback_days = float(n - 1 - hi)                               # from adapter.go:182
-        if shrink is None:                                    # from adapter.go:189-192 (5-day avg volume / 20-day avg volume)
-            avg_long = _avg_field_window(bars, ma_long, "volume")
-            shrink = (_avg_field_window(bars, ma_short, "volume") / avg_long) if avg_long > 0 else None
-    if (first_rise is None or pullback is None or pullback_days is None
-            or shrink is None or ma5 is None or ma10 is None or ma20 is None):
-        return None
-
-    # FIVE-STRATEGIES 2026-12-16: new gates (all default 0=off); bars already
-    # filtered to completed bars above when dr_closed_bars_only is on.
-    pb_min = float(params["dr_pullback_min_pct"] or 0.0) / scale
-    pb_max = float(params["dr_pullback_max_pct"] or 0.0) / scale
-    if pb_min > 0 and pullback < pb_min:
-        return None
-    if pb_max > 0 and pullback > pb_max:
-        return None
-    pb_days_min = int(params["dr_pullback_days_min"] or 0)
-    pb_days_max = int(params["dr_pullback_days_max"] or 0)
-    if pb_days_min > 0 and pullback_days < pb_days_min:
-        return None
-    if pb_days_max > 0 and pullback_days > pb_days_max:
-        return None
-    pb_shrink_max = float(params["dr_pullback_shrink_max"] or 0.0)
-    if pb_shrink_max > 0 and shrink > pb_shrink_max:
-        return None
-    confirm_bars = int(params["dr_confirm_bars"] or 0)
-    if confirm_bars > 0:
-        above = _num(ctx.get("consecutive_above_ma5"))
-        if above is None or above < confirm_bars:
-            return None
-    confirm_vr = float(params["dr_confirm_vol_ratio"] or 0.0)
-    if confirm_vr > 0:
-        cvr = _num(ctx.get("confirm_vol_ratio"))
-        if cvr is None or cvr < confirm_vr:
-            return None
-    atr20 = _num(ctx.get("atr20"))
-    if float(params["dr_pullback_atr_mult"] or 0.0) > 0:
-        if atr20 is None or atr20 <= 0:
-            return None
-        peak = _num(ctx.get("highest_price"))
-        if peak is None:
-            peak = price / (1.0 - pullback) if pullback < 1 else price
-        if peak * pullback / atr20 > float(params["dr_pullback_atr_mult"]):
-            return None
-    if int(params["dr_duck_slope_mode"] or 0) > 0:
-        if atr20 is None or atr20 <= 0:
-            return None
-        slope_val = _num(ctx.get("ma10_slope"))
-        if slope_val is None or slope_val < float(params["dr_duck_slope_min"] or 0.0):
-            return None
-    overheat_gain = float(params["dr_overheat_max_pct"] or 0.0) / scale
-    if overheat_gain > 0 and (1.0 + first_rise) * (1.0 - pullback) - 1.0 > overheat_gain:
-        return None
-    overheat_atr = float(params["dr_overheat_atr"] or 0.0)
-    if overheat_atr > 0:
-        if atr20 is None or atr20 <= 0:
-            return None
-        if ma20 > 0 and (price - ma20) / atr20 > overheat_atr:
-            return None
-    min_amount = float(params["dr_min_amount"] or 0.0)
-    if min_amount > 0:
-        amt = _num(ctx.get("amount"))
-        if amt is None or amt < min_amount:
-            return None
-    if pg_chase_too_far(_bar_field(bars, len(bars) - 1, "close") if bars else price, price,
-                        {"chase_max_gap_pct": float(params["dr_chase_max_pct"] or 0.0) / scale})[0]:
-        return None
-    # dragonIdentity hard precondition: dragon_return.go:292-303. Any unmet
-    # leg zeroes the whole score (Go returns early, score:260-261) -> no buy.
-    if not is_leader:
-        return None
-    if first_rise < rise_min or first_rise > rise_max:         # from dragon_return.go:296
-        return None
-    if sector_rps20 < rps_min:                                 # from dragon_return.go:299
-        return None
-    total = score_dragon
-
     # pullbackHealth: dragon_return.go:334-378 (depth + days + shrink).
     if pullback >= pb_best_lo and pullback < pb_best_hi:       # from dragon_return.go:337
         total += pb_score_best
@@ -666,6 +626,60 @@ def rule_dragon_return(params, ctx, side_hint=""):
     elif price >= ma5 * k_near_lo and price <= ma5:            # from dragon_return.go:492
         total += k_score_near
 
+    return total
+
+
+def rule_dragon_return(params, ctx, side_hint=""):
+    """Dragon-return buy when the four-factor total clears the first tier.
+
+    Leadership feed is the deliberate decline-by-design: Go derives
+    IsSectorTop2 / SectorRPS20 from the sector RPS rank
+    (adapter.go:196-200); the sandbox has NO sector list and NO index
+    weight, so the rule reads ctx["is_leader"] and ctx["sector_rps20"].
+    Either reading absent -> decline with None (never a pool-gain proxy).
+    Derived shape inputs (first_rise_pct / pullback_pct / pullback_days /
+    shrink_ratio / ma5 / ma10 / ma20) may arrive pre-aggregated in ctx;
+    otherwise they are computed from ctx["bars"] with adapter.go:151-192.
+    """
+    rise_min = params["dr_first_rise_min"]           # from dragon_return.go:296 (0.35)
+    rise_max = params["dr_first_rise_max"]           # from dragon_return.go:296 (0.70)
+    rps_min = params["dr_sector_rps_min"]            # from dragon_return.go:299 (SectorRPS20 < 75)
+    tier_first = params["dr_level_first"]            # from dragon_return.go:206 (>= 60 first)
+    buy_amount = params["ladder_buy_amount"]         # sizing lives in the Go position engine: baked amount (decline-by-bake)
+    is_leader = ctx.get("is_leader")                 # Go: StockData.IsSectorTop2 fed by sector RPS rank
+    if is_leader is None:                            # (adapter.go:196-197); sector list ABSENT in
+        return None                                  # the sandbox -> decline, never fabricate a leader
+    sector_rps20 = _num(ctx.get("sector_rps20"))     # Go: SectorRPS20 (adapter.go:198); ABSENT reading -> decline
+    if sector_rps20 is None:
+        return None
+
+    price = _num(ctx.get("last_price"))              # Go: md.Price (adapter.go:142)
+    bars = ctx.get("bars")
+    # FIVE-STRATEGIES 2026-12-16: closed-bars switch MUST affect derived shape inputs
+    # too (not only the later gates). Applied here, before any bar-derived value.
+    dr_closed = bool(params["dr_closed_bars_only"])
+    if dr_closed and isinstance(bars, list):
+        bars = pg_complete_bars(bars, bool(ctx.get("last_bar_is_today")))
+    if price is None and isinstance(bars, list) and bars:
+        price = _bar_field(bars, len(bars) - 1, "close")
+    if price is None:
+        return None
+
+    shape = _dr_shape_inputs(params, ctx, bars, price)
+    if shape is None:
+        return None
+    first_rise, pullback, pullback_days, shrink, ma5, ma10, ma20 = shape
+    if not _dr_new_gates(params, ctx, bars, price, first_rise, pullback, pullback_days, shrink, ma20):
+        return None
+    # dragonIdentity hard precondition: dragon_return.go:292-303. Any unmet
+    # leg zeroes the whole score (Go returns early, score:260-261) -> no buy.
+    if not is_leader:
+        return None
+    if first_rise < rise_min or first_rise > rise_max:         # from dragon_return.go:296
+        return None
+    if sector_rps20 < rps_min:                                 # from dragon_return.go:299
+        return None
+    total = _dr_score(params, ctx, price, pullback, pullback_days, shrink, ma5, ma10, ma20)
     if total < tier_first:                                     # from dragon_return.go:206-208,509-531
         return None                                            # (first/main/accelerate all ActionBuy; below first -> nil)
     return make_signal(params, ctx, "dragon_return", "buy", buy_amount, price)

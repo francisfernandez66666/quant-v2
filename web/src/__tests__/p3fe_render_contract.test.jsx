@@ -38,6 +38,7 @@ import { PriceCell, PctCell, WL_NO_DATA_PLACEHOLDER } from '../pages/Watchlist.j
 // pctState/DEPTH_NO_DATA 是模块作用域导出（等值断言用），DepthPanel 是默认导出（挂载行为腿用）——
 // 两者都要：只 import 具名会让 mountDepth 里的 <DepthPanel/> 变成 ReferenceError（本文件首跑实录）。
 import DepthPanel, { pctState, DEPTH_NO_DATA } from '../components/DepthPanel.jsx'
+import { readPageSource } from './pageSource.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 // DepthPanel 挂载helper：把 fetchDepth 的返回换成给定盘口载荷后渲染一次，返回 unmount。
@@ -69,6 +70,7 @@ function stripComments(src) {
     .join('\n')
 }
 function readSrc(rel) {
+  if (/^pages\/(Research|Positions|Quant)\.jsx$/.test(rel)) return stripComments(readPageSource(rel.slice(6, -4)))
   return stripComments(fs.readFileSync(path.join(HERE, '..', rel), 'utf8'))
 }
 

@@ -23,8 +23,29 @@ import (
 )
 
 // readEngineSrc 读本包源码（与 TestFundsPublishPointIsScoringLoop 同一手法：接线位置测不出来，就钉源码形状）。
+// 2026-12-22 B-01：intraday_t_live.go 已拆成 intraday_t_live*.go，读其全量源。
 func readEngineSrc(t *testing.T, name string) string {
 	t.Helper()
+	if name == "intraday_t_live.go" {
+		entries, err := os.ReadDir(".")
+		if err != nil {
+			t.Fatalf("读 %s: %v", name, err)
+		}
+		var sb strings.Builder
+		for _, e := range entries {
+			n := e.Name()
+			if e.IsDir() || !strings.HasPrefix(n, "intraday_t_live") || !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
+				continue
+			}
+			raw, err := os.ReadFile(n)
+			if err != nil {
+				t.Fatalf("读 %s: %v", n, err)
+			}
+			sb.Write(raw)
+			sb.WriteString("\n")
+		}
+		return sb.String()
+	}
 	raw, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatalf("读 %s: %v", name, err)

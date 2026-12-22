@@ -56,6 +56,7 @@ vi.mock('../api/index.js', async () => {
 })
 
 import Positions from '../pages/Positions.jsx'
+import { readPageSource } from './pageSource.js'
 
 // 一条在场持仓：让 hasReal 成立（页头的实盘读数只在有实盘数据时渲染）。
 const ONE_POSITION = [{
@@ -114,7 +115,7 @@ describe('§ZERO-FRAME 可用资金读数未知 vs 真 0', () => {
   })
 
   it('Z4 结构锁：判据只认 book_source.cash，页内不得自判新鲜度', () => {
-    const src = fs.readFileSync(path.join(HERE, '..', 'pages', 'Positions.jsx'), 'utf8')
+    const src = readPageSource('Positions')
     expect(src).toMatch(/const realCashUnknown = hasReal && cashSrc === 'unknown'/)
     // 负锁：不许在页面上按 updated_at 的年龄自己判一次（两处判一个迟早一处漂）
     expect(src).not.toMatch(/available_cash\s*!=\s*null\s*&&\s*\(\s*Date\.now\(\)/)

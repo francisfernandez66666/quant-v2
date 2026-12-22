@@ -88,6 +88,7 @@ vi.mock('../api/index.js', async () => {
 import Quant from '../pages/Quant.jsx'
 import Paper from '../pages/Paper.jsx'
 import { MemoryRouter } from 'react-router-dom' // §W-04 子页签读 URL query，测试必须有 Router 上下文
+import { readPageSource } from './pageSource.js'
 
 // flushMicrotasks：fake timers 下把 Promise 链跑干（不推进定时器）。
 async function flushMicrotasks() {
@@ -439,7 +440,7 @@ describe('§0929GATE-403 成员首屏预过滤（本地角色缓存只决定发�
     const stripComments = (src) => src
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
-    const read = (rel) => stripComments(fs.readFileSync(path.join(HERE, '..', rel), 'utf8'))
+    const read = (rel) => stripComments(/^pages\/(Research|Positions|Quant)\.jsx$/.test(rel) ? readPageSource(rel.slice(6, -4)) : fs.readFileSync(path.join(HERE, '..', rel), 'utf8'))
     const quant = read('pages/Quant.jsx')
     // ① 单入口：角色判据只在 adminReadsAllowed / liveReadsAllowed 两个函数里各出现一次，
     //    挂载与 SSE 回调都调它们，页面不许自行读角色缓存。

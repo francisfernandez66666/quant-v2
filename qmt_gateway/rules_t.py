@@ -1491,45 +1491,17 @@ def _t_effective_spread(params, ctx):
         target = cap
     return target
 
-
-def t_round_state(params, ctx, existing_round):
-    """Next action for the round -> dict(action/reason/qty/side/short_code/terminal).
-
-    Mirrors execute() (intraday_t_live.go:507-551): cross-day roll, reconcile against the
-    counter, premise-gone, pairing. ``existing_round=None`` asks the opposite question --
-    "should a new leg open" -- and answers with open_leg plus its quantity from the quota chain.
-    """
-    if existing_round is None:
-        allowed, reason = t_gate_open(params, ctx)
-        if not allowed:
-            return _result(ACTION_HOLD, reason)
-        direction = reason.split()[_LAST_INDEX] if reason.startswith("allowed ") else _EMPTY
-        if direction not in (T_DIR_BUY_FIRST, T_DIR_SELL_FIRST):
-            return _result(ACTION_HOLD, "gate_allowed_but_direction_unreadable: fail closed")
-        qty, why = t_open_qty(params, ctx, direction, t_cap_base(params, ctx))
-        if qty < _param(params, "t_min_base_keep_qty"):
-            return _result(ACTION_HOLD, "step7 " + why)
-        return _result(ACTION_OPEN, reason, qty=qty, side=_leg_side(_first_leg_kind(direction)),
-                       short=_t_short(params, _first_leg_kind(direction), ctx.get("symbol")))
-
-    if not isinstance(existing_round, dict):
-        return _result(ACTION_HOLD, "round_record_unreadable: fail closed")
-    if str(existing_round.get("status") or _EMPTY) == T_STATE_UNKNOWN:
-        # Rebuild could not attribute the counter rows to this round: hands off (fail closed).
-        return _result(ACTION_HOLD, "round_unknown_after_rebuild: do not act")
-    direction = existing_round.get("direction")
-    if direction not in (T_DIR_BUY_FIRST, T_DIR_SELL_FIRST):
-        return _result(ACTION_HOLD, "round_direction_unreadable: fail closed")
-
-    legs = _legs_of(params, ctx, existing_round)
-    first_filled = legs["first_filled"]
-    pair_filled = legs["pair_filled"]
-    day = existing_round.get("day")
-    current_day = ctx.get("day")
-    price = _t__num(ctx.get("last_price"))
-    force = _force_reached(params, ctx)
-
-    # ---- 0a cross-day roll (rollStaleOpen: reconcile, then seal explicitly) ----
+# Evaluate one open-round T state machine transition from the gate and sizing inputs.
+def _t_state_open_round(params, ctx):
+    allowed, reason = t_gate_open(params, ctx)
+    if not allowed: return _result(ACTION_HOLD, reason)
+    direction = reason.split()[_LAST_INDEX] if reason.startswith("allowed ") else _EMPTY
+    if direction not in (T_DIR_BUY_FIRST, T_DIR_SELL_FIRST): return _result(ACTION_HOLD, "gate_allowed_but_direction_unreadable: fail closed")
+    qty, why = t_open_qty(params, ctx, direction, t_cap_base(params, ctx))
+    if qty < _param(params, "t_min_base_keep_qty"): return _result(ACTION_HOLD, "step7 " + why)
+    return _result(ACTION_OPEN, reason, qty=qty, side=_leg_side(_first_leg_kind(direction)),
+                   short=_t_short(params, _first_leg_kind(direction), ctx.get("symbol")))
+def _t_state_cross_day(direction, legs, first_filled, pair_filled, day, current_day):
     if day and current_day and str(day) != str(current_day):
         if not legs["first_seen"] and not legs["pair_seen"]:
             return _result(ACTION_CLOSE,
@@ -1547,6 +1519,80 @@ def t_round_state(params, ctx, existing_round):
                        "cross_day_not_bought_back: sold %d, bought back %d -- becomes a strategic "
                        "reduction (never chase the buy back overnight)" % (first_filled, pair_filled),
                        terminal=T_STATE_CONVERTED)
+    return None
+def _t_state_buy_first(params, ctx, legs, force, accel, fav, spread_gate, balance_qty):
+    if not force and not accel and (fav is None or fav < spread_gate):
+        return _result(ACTION_HOLD, "spread_not_met: fav %.2f%% < %.2f%%, keep waiting "
+                                    "(never chase the high)" % (fav or _ZERO_F, spread_gate))
+    sellable = _sellable_qty(ctx, legs["symbol"])
+    if sellable is None: return _result(ACTION_HOLD, "sellable_qty_unavailable_on_counter: fail closed")
+    if sellable < balance_qty:
+        if force or accel:
+            return _result(ACTION_CLOSE,
+                           "forced_pair_failed: sellable %d < need %d, the intraday layer goes "
+                           "overnight (accel=%s)" % (int(sellable), balance_qty, accel),
+                           terminal=T_STATE_UNWOUND)
+        return _result(ACTION_HOLD, "pair_sellable_short %d<%d: keep the round open" % (
+            int(sellable), balance_qty))
+    return _result(ACTION_BALANCE,
+                   "pair the buy_first leg%s" % (" (end of day, unconditional)" if force
+                                                 else (" (accel=%s)" % accel if accel else "")),
+                   qty=balance_qty, side="sell",
+                   short=_t_short(params, KIND_BUY_FIRST_PAIR, legs["symbol"]))
+def _t_state_sell_first(params, ctx, legs, need, lot, price, force, accel, fav, spread_gate, balance_qty):
+    if not force and not accel and (fav is None or fav < spread_gate):
+        return _result(ACTION_HOLD, "spread_not_met: fav %.2f%% < %.2f%%, wait for the dip" % (
+            fav or _ZERO_F, spread_gate))
+    if force:
+        ok, why, terminal = t_allow_buy_back(params, ctx, legs, balance_qty, price)
+        if not ok:
+            if terminal == T_STATE_CHASED:
+                chase_qty = _lot_floor(need, lot)
+                chase_short = _t_short(params, KIND_SELL_PAIR, legs["symbol"])
+                chase_detail = {"close_order": True, "qty": chase_qty,
+                                "side": "buy", "short_code": chase_short}
+                return _result(ACTION_CLOSE, why, qty=chase_qty, side="buy",
+                               short=chase_short, terminal=terminal,
+                               detail=chase_detail)
+            return _result(ACTION_CLOSE, why, terminal=terminal)
+    cash = _t__num(ctx.get("available_cash"))
+    if cash is None: return _result(ACTION_HOLD, "cash_reading_unavailable: fail closed")
+    buffer = _param(params, "t_fee_buffer_pct")
+    if cash < balance_qty * price * (_ONE_F + buffer / _PERCENT):
+        return _result(ACTION_CLOSE,
+                       "buy_back_blocked_cash %.0f < %.0f: seal, do not chase" % (
+                           cash, balance_qty * price),
+                       terminal=T_STATE_UNWOUND)
+    return _result(ACTION_BALANCE,
+                   "buy back the sell_first leg%s" % (" (live buy signal)" if force else ""),
+                   qty=balance_qty, side="buy",
+                   short=_t_short(params, KIND_SELL_PAIR, legs["symbol"]))
+def t_round_state(params, ctx, existing_round):
+    """Next action for the round -> dict(action/reason/qty/side/short_code/terminal).
+
+    Mirrors execute() (intraday_t_live.go:507-551): cross-day roll, reconcile against the
+    counter, premise-gone, pairing. ``existing_round=None`` asks the opposite question --
+    "should a new leg open" -- and answers with open_leg plus its quantity from the quota chain.
+    """
+    if existing_round is None:
+        return _t_state_open_round(params, ctx)
+
+    if not isinstance(existing_round, dict): return _result(ACTION_HOLD, "round_record_unreadable: fail closed")
+    if str(existing_round.get("status") or _EMPTY) == T_STATE_UNKNOWN: return _result(ACTION_HOLD, "round_unknown_after_rebuild: do not act")
+    direction = existing_round.get("direction")
+    if direction not in (T_DIR_BUY_FIRST, T_DIR_SELL_FIRST): return _result(ACTION_HOLD, "round_direction_unreadable: fail closed")
+
+    legs = _legs_of(params, ctx, existing_round)
+    first_filled = legs["first_filled"]
+    pair_filled = legs["pair_filled"]
+    day = existing_round.get("day")
+    current_day = ctx.get("day")
+    price = _t__num(ctx.get("last_price"))
+    force = _force_reached(params, ctx)
+
+    cross = _t_state_cross_day(direction, legs, first_filled, pair_filled, day, current_day)
+    if cross is not None:
+        return cross
 
     # ---- 0b reconcile: intent vs fact ----
     if first_filled > _ZERO and pair_filled >= first_filled:
@@ -1568,10 +1614,8 @@ def t_round_state(params, ctx, existing_round):
     need = first_filled - pair_filled
     lot = _param(params, "lot_size")
     close_filled = legs["close_filled"]
-    if need > _ZERO and legs["close_live"]:
-        return _result(ACTION_HOLD, "close_out_in_flight: never stack a second order on one leg")
-    if need > _ZERO and close_filled >= need:
-        return _result(ACTION_HOLD, "close_out_filled: wait for reconciliation")
+    if need > _ZERO and legs["close_live"]: return _result(ACTION_HOLD, "close_out_in_flight: never stack a second order on one leg")
+    if need > _ZERO and close_filled >= need: return _result(ACTION_HOLD, "close_out_filled: wait for reconciliation")
 
     if need <= _ZERO:
         # Nothing filled yet on either side: the first leg is still pending or never sent.
@@ -1607,7 +1651,6 @@ def t_round_state(params, ctx, existing_round):
                 return _result(ACTION_HOLD, "pair_leg_stale_but_%s" % why, detail=stale)
             return _result(ACTION_CANCEL, "pair_leg_order_stale: cancel and re-place next round",
                            detail=stale)
-        # Serialized legs means at most one live order per round at any instant.
         return _result(ACTION_HOLD, "pair_leg_in_flight: never stack a second order on one leg")
 
     balance_qty = _lot_floor(need, lot)
@@ -1616,8 +1659,7 @@ def t_round_state(params, ctx, existing_round):
                        % need)
 
     first_price = legs["first_price"]
-    if first_price is None or first_price <= _ZERO_F:
-        return _result(ACTION_HOLD, "first_leg_fill_price_unavailable: fail closed")
+    if first_price is None or first_price <= _ZERO_F: return _result(ACTION_HOLD, "first_leg_fill_price_unavailable: fail closed")
     accel = t_accel_reason(params, ctx, existing_round, legs, price)
     fav = (_pct(price - first_price, first_price) if direction == T_DIR_BUY_FIRST
            else _pct(first_price - price, first_price))
@@ -1642,60 +1684,13 @@ def t_round_state(params, ctx, existing_round):
     spread_gate = _t_effective_spread(params, ctx)
 
     # Buy-first and sell-first rounds are mirror images, not one formula with a flipped sign:
-# T+1 only lets a sell leg close what is already held, so the price gates stay in
-# separate branches on purpose (merging them is how a sell leg starts opening exposure).
+    # T+1 only lets a sell leg close what is already held, so the price gates stay in
+    # separate branches on purpose (merging them is how a sell leg starts opening exposure).
     if direction == T_DIR_BUY_FIRST:
-        if not force and not accel:
-            if fav is None or fav < spread_gate:
-                return _result(ACTION_HOLD, "spread_not_met: fav %.2f%% < %.2f%%, keep waiting "
-                                            "(never chase the high)" % (fav or _ZERO_F, spread_gate))
-        sellable = _sellable_qty(ctx, legs["symbol"])
-        if sellable is None:
-            return _result(ACTION_HOLD, "sellable_qty_unavailable_on_counter: fail closed")
-        if sellable < balance_qty:
-            if force or accel:
-                return _result(ACTION_CLOSE,
-                               "forced_pair_failed: sellable %d < need %d, the intraday layer goes "
-                               "overnight (accel=%s)" % (int(sellable), balance_qty, accel),
-                               terminal=T_STATE_UNWOUND)
-            return _result(ACTION_HOLD, "pair_sellable_short %d<%d: keep the round open" % (
-                int(sellable), balance_qty))
-        return _result(ACTION_BALANCE,
-                       "pair the buy_first leg%s" % (" (end of day, unconditional)" if force
-                                                     else (" (accel=%s)" % accel if accel else "")),
-                       qty=balance_qty, side="sell",
-                       short=_t_short(params, KIND_BUY_FIRST_PAIR, legs["symbol"]))
-
-    # sell_first: the second leg buys back, and a buy needs permission.
-    if not force and not accel:
-        if fav is None or fav < spread_gate:
-            return _result(ACTION_HOLD, "spread_not_met: fav %.2f%% < %.2f%%, wait for the dip" % (
-                fav or _ZERO_F, spread_gate))
-    if force:
-        ok, why, terminal = t_allow_buy_back(params, ctx, legs, balance_qty, price)
-        if not ok:
-            if terminal == T_STATE_CHASED:
-                chase_qty = _lot_floor(need, lot)
-                chase_short = _t_short(params, KIND_SELL_PAIR, legs["symbol"])
-                chase_detail = {"close_order": True, "qty": chase_qty,
-                                "side": "buy", "short_code": chase_short}
-                return _result(ACTION_CLOSE, why, qty=chase_qty, side="buy",
-                               short=chase_short, terminal=terminal,
-                               detail=chase_detail)
-            return _result(ACTION_CLOSE, why, terminal=terminal)
-    cash = _t__num(ctx.get("available_cash"))
-    if cash is None:
-        return _result(ACTION_HOLD, "cash_reading_unavailable: fail closed")
-    buffer = _param(params, "t_fee_buffer_pct")
-    if cash < balance_qty * price * (_ONE_F + buffer / _PERCENT):
-        return _result(ACTION_CLOSE,
-                       "buy_back_blocked_cash %.0f < %.0f: seal, do not chase" % (
-                           cash, balance_qty * price),
-                       terminal=T_STATE_UNWOUND)
-    return _result(ACTION_BALANCE,
-                   "buy back the sell_first leg%s" % (" (live buy signal)" if force else ""),
-                   qty=balance_qty, side="buy",
-                   short=_t_short(params, KIND_SELL_PAIR, legs["symbol"]))
+        return _t_state_buy_first(params, ctx, legs, force, accel, fav,
+                                  spread_gate, balance_qty)
+    return _t_state_sell_first(params, ctx, legs, need, lot, price, force, accel, fav,
+                               spread_gate, balance_qty)
 
 
 # ---------------------------------------------------------------------------

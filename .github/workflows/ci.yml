@@ -173,14 +173,14 @@ jobs:
           # §C1 冻结账：当日过滤 + 吞错单值形态不得复活
           # §STRATEGY-FIX（2026-10-06）LocalBuyFrozen 已拆成薄壳+唯一实现 localBuyFrozen，
           # 锚点对齐 scripts/verify_changes.sh:1432——薄壳体内无 SQL，照旧名会恒红。
-          grep -A6 'func (d \*DB) localBuyFrozen' internal/store/real_positions.go | grep -q "substr(created_at,1,10)=?" || { echo "localBuyFrozen 日期过滤丢失（§C1）"; exit 1; }
+          grep -A6 'func (d \*DB) localBuyFrozen' internal/store/real_positions_ledger.go | grep -q "substr(created_at,1,10)=?" || { echo "localBuyFrozen 日期过滤丢失（§C1）"; exit 1; }
           if grep -q 'frozen := g.st.LocalBuyFrozen' internal/risk/gate.go; then echo "冻结账读取错误被吞（§C1 fail-open 复活）"; exit 1; fi
-          grep -q 'lastStaleSweepAt' internal/trading/controller.go || { echo "§C1b 跨日清扫节流戳丢失"; exit 1; }
+          grep -q 'lastStaleSweepAt' internal/trading/controller_guard.go || { echo "§C1b 跨日清扫节流戳丢失"; exit 1; }
           # §F1/§F12 费用腿与成交额单口径
           grep -q 'sellPnl := (f.Price-ps.cost)\*float64(sellQty) - (f.Fee + f.StampTax)' internal/server/qmt_*.go || { echo "trades 重放卖出费用减项丢失（§F1）"; exit 1; }
           # 2026-12-04 加仓加权已收口到 WeightedCost（§COST-BASIS §5.5⑧），锚点对齐
           # scripts/verify_changes.sh:1456——旧就地算式已拆散，照旧文本恒红。
-          grep -q 'WeightedCost(p.Amount, p.Qty, f.Price, f.Fee, f.Qty)' internal/store/real_positions.go || { echo "ApplyRealFill 加仓含费摊薄丢失（§F1：须走 WeightedCost）"; exit 1; }
+          grep -q 'WeightedCost(p.Amount, p.Qty, f.Price, f.Fee, f.Qty)' internal/store/real_positions_ledger.go || { echo "ApplyRealFill 加仓含费摊薄丢失（§F1：须走 WeightedCost）"; exit 1; }
           # §H1 交割日期归一
           grep -q 'func normalizeSettleDay' internal/trading/settlement.go || { echo "§H1 归一函数丢失"; exit 1; }
           # §H2 跃迁判定值快照（防 prev/st 别名）
@@ -212,7 +212,7 @@ jobs:
           # 旧名被 verify_changes.sh:13965 负锁禁止复活，故正锁须盯新常量名。
           grep -q 'const ConsecutiveFailLimit = 6' internal/store/research_tasks.go || { echo "§M14 阈值丢失"; exit 1; }
           if grep -q 'researchTaskRetryCap' internal/store/research_tasks.go; then echo "旧异因混计上限复活（§M14）"; exit 1; fi
-          grep -q 'ChainTaskSeqs' internal/scheduler/worker.go || { echo "夜链序位补缺丢失（§M15）"; exit 1; }
+          grep -q 'ChainTaskSeqs' internal/scheduler/worker_loop.go || { echo "夜链序位补缺丢失（§M15）"; exit 1; }
           grep -q 'SetAlertFunc' cmd/researchd/main.go || { echo "researchd 告警未接线（§M14）"; exit 1; }
           # §H8/§F6 探针同源与构建指纹
           test -f deploy/qmt-win/service_probe_config.ps1 || { echo "§H8 探针同源配置缺失"; exit 1; }
@@ -242,14 +242,14 @@ jobs:
           # §M9/M10/M11 快照与落盘批
           grep -q '轮首快照' internal/engine/engine_core.go || { echo "M9 轮首快照语义丢失"; exit 1; }
           grep -q 'paper_sell_anchors.json' internal/engine/sell_anchor.go || { echo "M10 锚点落盘丢失（重启清零复活）"; exit 1; }
-          grep -q 'validateInsertSurface' internal/store/store.go || { echo "M11 InsertRows 面校验丢失"; exit 1; }
+          grep -q 'validateInsertSurface' internal/store/store_query.go || { echo "M11 InsertRows 面校验丢失"; exit 1; }
           # §M7 部署清单收编（web 注册 + 网关配置生成入链，静态锁总闸可跑则跑）
           grep -q 'register_web_service.ps1' scripts/deploy_guangzhou.sh || { echo "M7b web 注册脱链"; exit 1; }
           grep -q 'ensure_gateway_config.ps1' scripts/deploy_guangzhou.sh || { echo "M7c 网关配置生成脱链"; exit 1; }
           bash ./scripts/check_deploy_static_locks.sh || { echo "部署口径静态锁漂移（M7）"; exit 1; }
           # §M13 前端权限一致性（403 只认状态码；负锁过滤"旧写法不得复活"说明注释）
-          if grep -nE "indexOf\('无权限'\)|includes\('无权限'\)" web/src/pages/Quant.jsx web/src/pages/Paper.jsx | grep -vE ':[0-9]+:[[:space:]]*//' >/dev/null; then echo "M13 中文文案判 403 复活"; exit 1; fi
-          grep -q 'isForbidden' web/src/pages/Quant.jsx || { echo "M13 Quant 状态码判定丢失"; exit 1; }
+          if grep -nE "indexOf\('无权限'\)|includes\('无权限'\)" web/src/pages/Quant*.js* web/src/pages/Paper.jsx | grep -vE ':[0-9]+:[[:space:]]*//' >/dev/null; then echo "M13 中文文案判 403 复活"; exit 1; fi
+          grep -q 'isForbidden' web/src/pages/Quant*.js* || { echo "M13 Quant 状态码判定丢失"; exit 1; }
           grep -q 'isForbidden' web/src/pages/Paper.jsx || { echo "M13 Paper 状态码判定丢失"; exit 1; }
           # §M12 移动壳：调试门控 + 注入转义
           grep -q 'BuildConfig.DEBUG' mobile/app/src/main/java/com/liangzai/quant/MainActivity.kt || { echo "M12 release 调试面复活"; exit 1; }
