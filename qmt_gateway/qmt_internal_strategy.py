@@ -7548,6 +7548,12 @@ def run_round(ContextInfo, moment):
         _sell_obs_restore(day, now_ts, positions)
     except Exception as exc:  # noqa: BLE001 - a diagnosis leg must not trade
         _log("WARN sell_obs_restore_error")
+    # Emit immediately after restore so a reload's state reaches the cloud even
+    # when the full symbol scan takes longer than the next hot reload.
+    try:
+        _sell_obs_snapshot_emit(day, now_ts)
+    except Exception:  # noqa: BLE001 - diagnosis only, never trade
+        _log("WARN sell_obs_emit_error")
     # DL-FALLBACK: keep draining the legacy downloader queue (batch per round).
     _pump_legacy_downloads(ContextInfo)
     # 2026-11-10 owner ruling: bake the brain-side BULLISH pool (d1 / n-shape
@@ -7850,6 +7856,13 @@ def run_round(ContextInfo, moment):
                      tuple(sorted(_PORTED_RULES))):
             if kind not in seen_kinds:
                 _sell_obs_clear(day, symbol, kind, last)
+        # Publish the window immediately after this symbol's sell decisions:
+        # the full scan can exceed the hot-reload interval, so end-of-round
+        # emission alone would lose a pending clock before the next reload.
+        try:
+            _sell_obs_snapshot_emit(day, now_ts)
+        except Exception:  # noqa: BLE001 - diagnosis only, never trade
+            _warn_once("sell_obs_emit", "sell_obs snapshot emit raised")
         # BUDGET-GATE (2026-11-16 owner): the rules layer marks ctx when a factor
         # composite PASSED but entry_amount was None (full position + reserve
         # floor) -- aggregate per round here; the hourly log beside data_health

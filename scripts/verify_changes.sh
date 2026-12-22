@@ -42831,7 +42831,9 @@ rb = s.index("    now_ts = _now_ts()")
 rc = s.index("    cancelled = cancel_leg(")
 rr = s.index("    return summary", rc)
 assert rb < s.index("        _sell_obs_restore(day, now_ts, positions)") < rc
-assert rc < s.index("        _sell_obs_snapshot_emit(day, now_ts)") < rr
+assert s.index("        _sell_obs_snapshot_emit(day, now_ts)") > rb
+assert rc < s.rindex("        _sell_obs_snapshot_emit(day, now_ts)") < rr
+assert s.count("_sell_obs_snapshot_emit(day, now_ts)") >= 3
 PY
 
 # ③ 热更 loader 顺序 / 失败 pop / payload 排除
