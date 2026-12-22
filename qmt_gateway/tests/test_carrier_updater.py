@@ -1162,6 +1162,154 @@ class TestEnsureClientRevive(unittest.TestCase):
             cu.CarrierUpdater.ensure_client(fake)
         run.assert_not_called()
 
+class TestInstanceIsolation(unittest.TestCase):
+    """§FACAI-ISOLATION (2026-12-22): per-instance cfg keys with byte-safe admin defaults."""
+
+    def _decode_ps(self, b64):
+        import base64 as _b64
+        return _b64.b64decode(b64.encode("ascii")).decode("utf-16-le")
+
+    # 默认配置保持 admin 常量与既有 argv 逐字节不变。
+    def test_default_cfg_keeps_admin_constants_and_argv(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fx = _Fixture(tmp.name)
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        self.assertEqual(u.gateway_port, cu.GATEWAY_PORT)
+        self.assertEqual(u.gateway_port, 8789)
+        self.assertEqual(u.gateway_start_task, cu.GATEWAY_START_TASK)
+        self.assertEqual(u.client_start_task, cu.CLIENT_START_TASK)
+        self.assertEqual(u.client_exe, "")
+        self.assertEqual(u.gateway_dir_cfg, "")
+        self.assertEqual(u._gateway_dir(), os.path.dirname(os.path.abspath(cu.__file__)))
+        argv = u.updater_argv("/tmp/src.py", fx.manifest())
+        self.assertNotIn("-GatewayDir", argv)
+        self.assertNotIn("-QmtExe", argv)
+        self.assertEqual(argv[-5:], ["-StrategyFile", "local_strategy.py",
+                                     "-Apply", "-ExpectedVersion", "v02-20261105"])
+        self.assertEqual(argv.count("-StrategyFile"), 1)
+
+    # 实例配置覆盖端口/任务前缀/QMT 路径/网关目录。
+    def test_instance_cfg_overrides_port_tasks_exe_and_gateway_dir(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        gdir = r"C:\qmt\facai\quant-trading-v2\qmt_gateway"
+        exe = r"C:\QMT_FACAI\bin.x64\XtItClient.exe"
+        fx = _Fixture(tmp.name, extra_cfg={
+            "carrier_ensure_task": "QMTFF-Client-Ensure",
+            "carrier_gateway_port": 8790,
+            "carrier_gateway_start_task": "QMTFF-Gateway-Start",
+            "carrier_client_start_task": "QMTFF-Client-Start",
+            "carrier_client_exe": exe,
+            "carrier_gateway_dir": gdir,
+        })
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        self.assertEqual(u.gateway_port, 8790)
+        self.assertEqual(u.gateway_start_task, "QMTFF-Gateway-Start")
+        self.assertEqual(u.client_start_task, "QMTFF-Client-Start")
+        self.assertEqual(u.client_exe, exe)
+        self.assertEqual(u._gateway_dir(), gdir)
+        argv = u.updater_argv("/tmp/src.py", fx.manifest())
+        self.assertEqual(argv[-6:], [
+            "-EnsureTaskName", "QMTFF-Client-Ensure",
+            "-GatewayDir", gdir,
+            "-QmtExe", exe,
+        ])
+
+    # ensure_gateway 使用实例端口与任务名。
+    def test_instance_port_and_task_used_by_ensure_gateway(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fx = _Fixture(tmp.name, extra_cfg={
+            "carrier_gateway_port": 8790,
+            "carrier_gateway_start_task": "QMTFF-Gateway-Start",
+        })
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        u._log = lambda line: None
+        with mock.patch.object(u, "_gateway_listening", return_value=False), \
+                mock.patch.object(cu.sys, "platform", "win32"), \
+                mock.patch.object(cu.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0)
+            u.ensure_gateway()
+        run.assert_called_once()
+        self.assertEqual(run.call_args[0][0], ["schtasks", "/Run", "/TN", "QMTFF-Gateway-Start"])
+
+    # 探针监听地址优先级：friend.env -> cfg.listen -> 127.0.0.1。
+    def test_gateway_probe_host_precedence(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fx = _Fixture(tmp.name, extra_cfg={"listen": "10.77.0.2:8790"})
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        self.assertEqual(u._gateway_probe_host(), "10.77.0.2")
+        env_path = os.path.join(tmp.name, "friend.env")
+        with open(env_path, "w", encoding="ascii") as fh:
+            fh.write("QUANT_GATEWAY_BIND=10.77.0.9:8790\n")
+        self.assertEqual(u._gateway_probe_host(), "10.77.0.9")
+        os.remove(env_path)
+        fx.set_cfg(listen="0.0.0.0:8790")
+        u2 = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        self.assertEqual(u2._gateway_probe_host(), "127.0.0.1")
+        fx.set_cfg(listen="")
+        u3 = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        self.assertEqual(u3._gateway_probe_host(), "127.0.0.1")
+
+    # 停网关按实例完整路径匹配，歧义时跳过不杀。
+    def test_stop_gateway_matches_full_instance_path_and_skips_ambiguous(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        gdir = r"C:\qmt\facai\quant-trading-v2\qmt_gateway"
+        fx = _Fixture(tmp.name, extra_cfg={"carrier_gateway_dir": gdir})
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        u._log = lambda line: None
+        with mock.patch.object(cu.sys, "platform", "win32"), \
+                mock.patch.object(cu.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=b"STOPPED pid=42\n")
+            u._stop_gateway()
+        run.assert_called_once()
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[:3], [cu._default_ps_exe(), "-NoProfile", "-EncodedCommand"])
+        ps = self._decode_ps(argv[3])
+        self.assertIn("$target='%s'" % os.path.join(gdir, "gateway.py"), ps)
+        self.assertIn("IndexOf($target", ps)
+        self.assertIn("SKIP_AMBIGUOUS", ps)
+        self.assertIn("Stop-Process -Id $p.ProcessId", ps)
+        self.assertNotIn("Where-Object", ps)
+
+    def test_client_running_path_probe_when_exe_configured(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        exe = r"C:\QMT_FACAI\bin.x64\XtItClient.exe"
+        fx = _Fixture(tmp.name, extra_cfg={"carrier_client_exe": exe})
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        with mock.patch("box_liveness.process_running_by_path",
+                        return_value="running") as probe, \
+                mock.patch.object(cu.subprocess, "run") as run:
+            self.assertTrue(u._client_running())
+        probe.assert_called_once_with(exe)
+        run.assert_not_called()
+
+    def test_client_running_default_uses_tasklist(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fx = _Fixture(tmp.name)
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        with mock.patch.object(cu.subprocess, "run") as run:
+            run.return_value = mock.Mock(
+                returncode=0, stdout=(cu.CLIENT_PROCESS + " 123 Console").encode(),
+                stderr=b"")
+            self.assertTrue(u._client_running())
+        self.assertEqual(run.call_args[0][0][0], "tasklist")
+
+    def test_start_client_task_uses_instance_task(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fx = _Fixture(tmp.name, extra_cfg={"carrier_client_start_task": "QMTFF-Client-Start"})
+        u = fx.updater(transport=_Transport(manifest=fx.manifest()), runner=_Runner())
+        with mock.patch.object(cu.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0)
+            self.assertEqual(u._start_client_task(), 0)
+        self.assertEqual(run.call_args[0][0], ["schtasks", "/Run", "/TN", "QMTFF-Client-Start"])
+
 
 if __name__ == "__main__":
     unittest.main()

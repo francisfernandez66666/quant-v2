@@ -309,6 +309,12 @@ func main() {
 		if o.CodesFile == "" && *codesFile != "" {
 			o.CodesFile = *codesFile
 		}
+		// §MINUTE-K-BOX：状态文件与 trading.db 同根（QUANT_DATA_DIR）；显式 --db 时取同目录。
+		if v := os.Getenv("QUANT_DATA_DIR"); v != "" {
+			o.DataDir = v
+		} else {
+			o.DataDir = filepath.Dir(*dbPath)
+		}
 		dc := data.NewDataCoordinator(data.NewMarketAPI(), data.NewTHSClient())
 		written, err := runMinuteSync(db, dc, o, time.Now())
 		if err != nil {

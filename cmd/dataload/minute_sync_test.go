@@ -237,6 +237,16 @@ func TestParseMinuteFlagsDefaultsAndOverrides(t *testing.T) {
 	if o.Incremental || o.CodesFile != "" || o.Since != "" {
 		t.Fatalf("缺省必须是回填模式且不指定清单：%+v", o)
 	}
+	if !o.FallbackOnly || !o.Gapfill || o.Seed {
+		t.Fatalf("缺省应按盒传主源 + gapfill 开启、seed 关闭：%+v", o)
+	}
+	oSeed, err := parseMinuteFlags([]string{"--seed", "--fallback-only=false", "--gapfill=false"})
+	if err != nil {
+		t.Fatalf("seed/关闭开关解析: %v", err)
+	}
+	if !oSeed.Seed || oSeed.FallbackOnly || oSeed.Gapfill {
+		t.Fatalf("显式开关未生效：%+v", oSeed)
+	}
 	o2, err := parseMinuteFlags([]string{"--incremental", "--count", "60", "--limit", "50", "--codes", "/tmp/x.txt", "--max-fail-pct", "0"})
 	if err != nil {
 		t.Fatalf("覆盖解析: %v", err)
@@ -290,6 +300,187 @@ func mustPureASCII(t *testing.T, line string) {
 //     脚本把"没有 SUMMARY 行"读成"没收尾"，所以失败出口漏行比普通日志缺失更严重；
 //  2. 锚点行一个非 ASCII 字节都没有（人读的那行照旧带中文，两者互不干扰）；
 //  3. ts 字段里没有空格（"2026-04-08T13:50:00"），否则 shell 按空格切词只拿得到日期半截。
+//
+// seedMinuteDayRows 为指定代码写 n 根 minute_klines（scale=5，北京墙钟日 2026-09-24）。
+func seedMinuteDayRows(t *testing.T, db *store.DB, code string, n int) {
+	t.Helper()
+	bars := make([]store.MinuteBar, 0, n)
+	for i := 0; i < n; i++ {
+		bars = append(bars, store.MinuteBar{
+			TsCode: code, Scale: 5,
+			Ts:   fmt.Sprintf("2026-09-24 %02d:%02d:00", 9+(i*5)/60, (i*5)%60),
+			Open: 10, High: 10.1, Low: 9.9, Close: 10, Vol: 100, Amount: 1000,
+		})
+	}
+	if _, err := db.UpsertMinuteBars(bars); err != nil {
+		t.Fatalf("seed minute bars %s: %v", code, err)
+	}
+}
+
+func writeMinuteIngestState(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, minuteIngestStateName), []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", minuteIngestStateName, err)
+	}
+}
+
+func freshMinuteStateBody(day string) string {
+	return fmt.Sprintf(`{"%s":{"source":"box","last_at":"%sT15:50:00+08:00","boxes":{"u_admin":{"rows":96,"codes":2,"last_at":"%sT15:50:00+08:00"}}}}`,
+		day, day[:4]+"-"+day[4:6]+"-"+day[6:], day[:4]+"-"+day[4:6]+"-"+day[6:])
+}
+
+// TestMinuteSyncBoxPrimaryModes 钉 §MINUTE-K-BOX（2026-12-22 P4）五条腿：
+// 盒传新鲜且覆盖 ≥90% ⇒ 跳过外部抓取；覆盖不足 ⇒ 只补缺口代码；gapfill 关闭/状态缺失/
+// 过期/损坏一律 fail-open 回落既有外部抓取；--seed 忽略跳过强制回填。
+func TestMinuteSyncBoxPrimaryModes(t *testing.T) {
+	day := "20260924"
+	now := time.Date(2026, 9, 24, 16, 0, 0, 0, cstZone)
+	// 顺序执行各场景（这里不额外加 t.Run，锚点行用例的子用例数由 §93 单独钉住）。
+	run := func(_ string, fn func(*testing.T)) { fn(t) }
+
+	run("skip reason=box_primary", func(t *testing.T) {
+		db := newSyncDB(t)
+		seedMinuteDayRows(t, db, "600000.SH", 48)
+		seedMinuteDayRows(t, db, "000001.SZ", 48)
+		dir := t.TempDir()
+		writeMinuteIngestState(t, dir, freshMinuteStateBody(day))
+		o := minuteSyncOpts{Scale: 5, Count: 48, Incremental: true, MaxFailPct: 10,
+			FallbackOnly: true, Gapfill: true, DataDir: dir}
+		buf := captureMinuteLog(t)
+		dc := &stubFetcher{count: 48}
+		if _, err := runMinuteSync(db, dc, o, now); err != nil {
+			t.Fatalf("box_primary 覆盖完备应跳过而非报错: %v", err)
+		}
+		if len(dc.calls) != 0 {
+			t.Fatalf("盒传覆盖完备不得再打外部上游: %v", dc.calls)
+		}
+		if !strings.Contains(buf.String(), "MINUTE-SYNC SKIP reason=box_primary") {
+			t.Fatalf("缺 MINUTE-SYNC SKIP reason=box_primary 锚点: %s", buf.String())
+		}
+		line := minuteAnchor(t, buf.String(), "MINUTE-SYNC SUMMARY")
+		mustPureASCII(t, line)
+		if !strings.Contains(line, "exit=0") || !strings.Contains(line, "reason=box_primary") {
+			t.Fatalf("跳过轮 SUMMARY 应 exit=0 reason=box_primary：%q", line)
+		}
+	})
+
+	run("gapfill only missing codes", func(t *testing.T) {
+		db := newSyncDB(t)
+		seedMinuteDayRows(t, db, "600000.SH", 48)
+		seedMinuteDayRows(t, db, "000001.SZ", 47)
+		dir := t.TempDir()
+		writeMinuteIngestState(t, dir, freshMinuteStateBody(day))
+		o := minuteSyncOpts{Scale: 5, Count: 48, Incremental: true, MaxFailPct: 10,
+			FallbackOnly: true, Gapfill: true, DataDir: dir}
+		buf := captureMinuteLog(t)
+		dc := &stubFetcher{count: 48}
+		if _, err := runMinuteSync(db, dc, o, now); err != nil {
+			t.Fatalf("gapfill 轮: %v", err)
+		}
+		if len(dc.calls) != 1 || !strings.HasPrefix(dc.calls[0], "000001.SZ/") {
+			t.Fatalf("只应补缺口代码 000001.SZ，实得 %v", dc.calls)
+		}
+		if !strings.Contains(buf.String(), "MINUTE-SYNC MODE=gapfill missing=1") {
+			t.Fatalf("缺 gapfill 锚点: %s", buf.String())
+		}
+		if !strings.Contains(buf.String(), "MINUTE-SYNC START mode=gapfill") {
+			t.Fatalf("START 应标 mode=gapfill: %s", buf.String())
+		}
+	})
+
+	run("gapfill disabled falls back to full fetch", func(t *testing.T) {
+		db := newSyncDB(t)
+		seedMinuteDayRows(t, db, "600000.SH", 48)
+		seedMinuteDayRows(t, db, "000001.SZ", 47)
+		dir := t.TempDir()
+		writeMinuteIngestState(t, dir, freshMinuteStateBody(day))
+		o := minuteSyncOpts{Scale: 5, Count: 48, Incremental: true, MaxFailPct: 10,
+			FallbackOnly: true, Gapfill: false, DataDir: dir}
+		buf := captureMinuteLog(t)
+		dc := &stubFetcher{count: 48}
+		if _, err := runMinuteSync(db, dc, o, now); err != nil {
+			t.Fatalf("gapfill=false 回退整表: %v", err)
+		}
+		if len(dc.calls) != 2 {
+			t.Fatalf("gapfill=false 应整表外部抓取（2 只），实得 %v", dc.calls)
+		}
+		if !strings.Contains(buf.String(), "MINUTE-SYNC START mode=fallback") {
+			t.Fatalf("gapfill=false 的 START 应标 fallback: %s", buf.String())
+		}
+	})
+
+	run("missing state fail-open fallback", func(t *testing.T) {
+		db := newSyncDB(t)
+		seedMinuteDayRows(t, db, "600000.SH", 48)
+		o := minuteSyncOpts{Scale: 5, Count: 48, Incremental: true, MaxFailPct: 10,
+			FallbackOnly: true, Gapfill: true, DataDir: t.TempDir()}
+		buf := captureMinuteLog(t)
+		dc := &stubFetcher{count: 48}
+		if _, err := runMinuteSync(db, dc, o, now); err != nil {
+			t.Fatalf("state 缺失应回落外部抓取: %v", err)
+		}
+		if len(dc.calls) != 1 || !strings.Contains(buf.String(), "MODE=fallback") {
+			t.Fatalf("state 缺失应 fail-open 外部抓取：calls=%v log=%s", dc.calls, buf.String())
+		}
+	})
+
+	run("bad json fail-open fallback", func(t *testing.T) {
+		db := newSyncDB(t)
+		seedMinuteDayRows(t, db, "600000.SH", 48)
+		dir := t.TempDir()
+		writeMinuteIngestState(t, dir, "{not-json")
+		o := minuteSyncOpts{Scale: 5, Count: 48, Incremental: true, MaxFailPct: 10,
+			FallbackOnly: true, Gapfill: true, DataDir: dir}
+		buf := captureMinuteLog(t)
+		dc := &stubFetcher{count: 48}
+		if _, err := runMinuteSync(db, dc, o, now); err != nil {
+			t.Fatalf("state 损坏应回落外部抓取: %v", err)
+		}
+		if len(dc.calls) != 1 || !strings.Contains(buf.String(), "bad_json") {
+			t.Fatalf("state 损坏应 fail-open 并点名 bad_json：calls=%v log=%s", dc.calls, buf.String())
+		}
+	})
+
+	run("stale box state fail-open fallback", func(t *testing.T) {
+		db := newSyncDB(t)
+		seedMinuteDayRows(t, db, "600000.SH", 48)
+		dir := t.TempDir()
+		writeMinuteIngestState(t, dir, `{"20260924":{"source":"box","last_at":"2026-09-23T15:50:00+08:00","boxes":{"u_admin":{"rows":48,"codes":1,"last_at":"2026-09-23T15:50:00+08:00"}}}}`)
+		o := minuteSyncOpts{Scale: 5, Count: 48, Incremental: true, MaxFailPct: 10,
+			FallbackOnly: true, Gapfill: true, DataDir: dir}
+		buf := captureMinuteLog(t)
+		dc := &stubFetcher{count: 48}
+		if _, err := runMinuteSync(db, dc, o, now); err != nil {
+			t.Fatalf("state 过期应回落外部抓取: %v", err)
+		}
+		if len(dc.calls) != 1 || !strings.Contains(buf.String(), "stale_box") {
+			t.Fatalf("state 过期应 fail-open 并点名 stale_box：calls=%v log=%s", dc.calls, buf.String())
+		}
+	})
+
+	run("seed bypasses box skip", func(t *testing.T) {
+		db := newSyncDB(t)
+		seedMinuteDayRows(t, db, "600000.SH", 48)
+		seedMinuteDayRows(t, db, "000001.SZ", 48)
+		dir := t.TempDir()
+		writeMinuteIngestState(t, dir, freshMinuteStateBody(day))
+		o := minuteSyncOpts{Scale: 5, Count: 48, Incremental: true, MaxFailPct: 10,
+			CodesFile:    writeCodesFile(t, "600000.SH", "000001.SZ"),
+			FallbackOnly: true, Gapfill: true, Seed: true, DataDir: dir}
+		buf := captureMinuteLog(t)
+		dc := &stubFetcher{count: 48}
+		if _, err := runMinuteSync(db, dc, o, now); err != nil {
+			t.Fatalf("seed 强制回填: %v", err)
+		}
+		if len(dc.calls) != 2 {
+			t.Fatalf("seed 应忽略盒覆盖跳过，实际调用 %v", dc.calls)
+		}
+		if !strings.Contains(buf.String(), "MINUTE-SYNC START mode=seed") || !strings.Contains(buf.String(), "MINUTE-SYNC MODE=seed") {
+			t.Fatalf("seed 应输出 MODE=seed/START mode=seed: %s", buf.String())
+		}
+	})
+}
+
 func TestMinuteSyncAnchorLinesMachineReadable(t *testing.T) {
 	t.Run("成功轮 exit=0", func(t *testing.T) {
 		db := newSyncDB(t)

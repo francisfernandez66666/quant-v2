@@ -237,3 +237,65 @@ func TestMinuteHasBarsGateProbe(t *testing.T) {
 		t.Fatalf("scale=3 必须为 false（只有更大周期的行，门控不能按区间放行）：has=%v err=%v", has, err)
 	}
 }
+
+// TestMinuteMissingCodeDaysAndCoverage §MINUTE-K-BOX（2026-12-22 P4）：
+// 覆盖/缺口查询必须按 (scale, 交易日) 精确计数，缺根（<48）与缺行（0 根）都算缺口，
+// 另一周期/另一日/库里没有的代码不得混入。
+func TestMinuteMissingCodeDaysAndCoverage(t *testing.T) {
+	db := newMinuteDB(t)
+	day := "2026-12-22"
+	full := mkBars("000521.SZ", day, 48)
+	short := mkBars("600000.SH", day, 47)
+	otherDay := mkBars("600000.SH", "2026-12-19", 48)
+	otherScale := mkBars("600519.SH", day, 48)
+	for i := range otherScale {
+		otherScale[i].Scale = 15
+	}
+	all := append([]MinuteBar{}, full...)
+	all = append(all, short...)
+	all = append(all, otherDay...)
+	all = append(all, otherScale...)
+	if _, err := db.UpsertMinuteBars(all); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	universe := []string{"000521.SZ", "600000.SH", "601318.SH", "600519.SH", "000521.SZ"}
+	missing, err := db.MinuteMissingCodeDays(universe, 5, day, 48)
+	if err != nil {
+		t.Fatalf("MinuteMissingCodeDays: %v", err)
+	}
+	want := []string{"600000.SH", "600519.SH", "601318.SH"}
+	if fmt.Sprint(missing) != fmt.Sprint(want) {
+		t.Fatalf("缺口代码应=%v，got %v（<48 根、0 根、另一周期都要算缺；48 根完备不算）", want, missing)
+	}
+	// 紧凑日期与带横线日期同口径。
+	missing2, err := db.MinuteMissingCodeDays(universe, 5, "20261222", 48)
+	if err != nil || fmt.Sprint(missing2) != fmt.Sprint(want) {
+		t.Fatalf("YYYYMMDD 应与 YYYY-MM-DD 同口径：%v err=%v", missing2, err)
+	}
+	// minBars=0：只有 0 根算缺（600000.SH 有 47 根不算缺）。
+	missing3, err := db.MinuteMissingCodeDays(universe, 5, day, 0)
+	if err != nil || fmt.Sprint(missing3) != fmt.Sprint([]string{"600519.SH", "601318.SH"}) {
+		t.Fatalf("minBars=0 应只算 0 根：%v err=%v", missing3, err)
+	}
+	if _, err := db.MinuteMissingCodeDays(universe, 5, "bad-day", 48); err == nil {
+		t.Fatalf("畸形日期必须报错")
+	}
+	if got, err := db.MinuteMissingCodeDays(nil, 5, day, 48); err != nil || len(got) != 0 {
+		t.Fatalf("空清单应返回空：%v err=%v", got, err)
+	}
+	covered, total, rows, err := db.MinuteDayCoverage(5, day, 48)
+	if err != nil {
+		t.Fatalf("MinuteDayCoverage: %v", err)
+	}
+	if covered != 1 || total != 2 || rows != 95 {
+		t.Fatalf("覆盖读数应 covered=1/total=2/rows=95（scale=15 不算），got %d/%d/%d", covered, total, rows)
+	}
+	covered, total, rows, err = db.MinuteDayCoverage(5, "20261222", 47)
+	if err != nil || covered != 2 || total != 2 || rows != 95 {
+		t.Fatalf("minBars=47 时两票均覆盖，got %d/%d/%d err=%v", covered, total, rows, err)
+	}
+	covered, total, rows, err = db.MinuteDayCoverage(5, "20261220", 48)
+	if err != nil || covered != 0 || total != 0 || rows != 0 {
+		t.Fatalf("无数据日应全 0，got %d/%d/%d err=%v", covered, total, rows, err)
+	}
+}

@@ -167,6 +167,11 @@ type qmtReportEvent struct {
 	// 的观测文件，不碰账本/持仓/委托/SSE；归属只按盒子 key，不信回报体 user_id。
 	Day      string `json:"day,omitempty"`
 	Snapshot string `json:"snapshot,omitempty"`
+	// §MINUTE-K-BOX（2026-12-22 P4）：盒端 1m->5m 分钟 K 上行。Scale 本批固定 5；
+	// Rows 每行一个 code-day（bars 位置数组 7 列），只落 minute_klines 全局表并写
+	// minute_ingest_state.json 观测统计；不碰账本/持仓/熔断/SSE。
+	Scale int             `json:"scale,omitempty"`
+	Rows  []minuteBarsRow `json:"rows,omitempty"`
 }
 
 // qmtSnapshotMaxAge 已于 2026-11-13 停用（owner 裁决 A7）：柜台帧是稀疏上报，
@@ -789,6 +794,43 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]interface{}{"ok": true, "saved": 1})
+		return
+	case "minute_bars":
+		// §MINUTE-K-BOX（2026-12-22 P4）：盒端 1m->5m 分钟 K 上行落 minute_klines。
+		// 归属只按盒子 key（qmtReportMiddleware + boxKeyAllocated），忽略 body user_id；
+		// 每个出口显式 return，绝不落入下方 SSE 广播；不碰账本/持仓/委托/熔断。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=minute_bars dropped", uid)
+			logMinuteIngest(uid, ev, 0, len(ev.Rows))
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
+		now := cntime.Now()
+		bars, formatReason, discardReason := parseMinuteBarsEvent(ev, now)
+		if formatReason != "" {
+			logMinuteIngest(uid, ev, 0, len(ev.Rows))
+			writeError(w, 400, "minute_bars invalid: "+formatReason)
+			return
+		}
+		if discardReason != "" {
+			logMinuteIngest(uid, ev, 0, len(ev.Rows))
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": discardReason})
+			return
+		}
+		written, err := db.UpsertMinuteBars(bars)
+		if err != nil {
+			log.Printf("[server] minute_bars store failed uid=%s: %v", uid, err)
+			logMinuteIngest(uid, ev, 0, len(ev.Rows))
+			writeError(w, 500, "minute_bars store")
+			return
+		}
+		if s.cacheDir == "" {
+			log.Printf("[server] minute_ingest state skipped uid=%s: cacheDir empty", uid)
+		} else if err := updateMinuteIngestState(s.cacheDir, uid, ev, now); err != nil {
+			log.Printf("[server] minute_ingest state write failed uid=%s: %v", uid, err)
+		}
+		logMinuteIngest(uid, ev, len(bars), 0)
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "written": written, "bars": len(bars)})
 		return
 	case "diagnostic":
 		// §C3（2026-11-13）：上行观测诊断——uplink 本轮哪些读数类为什么一个事件都没发

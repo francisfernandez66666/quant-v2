@@ -64,7 +64,7 @@ const (
 	//
 	//   - 通用窗 `sell_confirm_window_min`=15：对齐云端 `ExitConfirmMin`；
 	//   - 止损分腿 `sell_confirm_window_min_stop_loss`=5：owner 裁定（既不首轮即出、也不拖 15 分钟）；
-	//   - 移动止盈分腿 30：真实 kind 是 `take_profit_clear`（"剩余跟峰值"那条腿），
+	//   - 移动止盈分腿 15（2026-12-22 owner 裁决 30→15）：真实 kind 是 `take_profit_clear`（"剩余跟峰值"那条腿），
 	//     **key 必须按真实 kind 名烘出** `sell_confirm_window_min_take_profit_clear`，
 	//     不能沿用旧 `_clear`（旧三键 `sell_confirm_{rounds,sec,rebound}_clear` 无任何腿查得到，
 	//     是导出死键，见 §2.1 陷阱）。常量名叫 Trail 只是 Go 侧的语义别名；
@@ -72,7 +72,7 @@ const (
 	//     期间无论是否反弹都放行（反弹只重置连续命中计时，不重置 first_hit_at）。
 	carrierSellConfirmWindowMin         = 15.0
 	carrierSellConfirmWindowMinStopLoss = 5.0
-	carrierSellConfirmWindowMinTrail    = 30.0
+	carrierSellConfirmWindowMinTrail    = 15.0
 	carrierSellConfirmWindowCapMin      = 30.0
 
 	// TP-RISK-20261217: closing-budget reserve (minutes) for the sell observation
@@ -897,7 +897,7 @@ func CarrierSellConfirmWindowMin() float64 { return carrierSellConfirmWindowMin 
 // English: stop-loss leg observation window in minutes.
 func CarrierSellConfirmWindowMinStopLoss() float64 { return carrierSellConfirmWindowMinStopLoss }
 
-// CarrierSellConfirmWindowMinTrail 移动止盈（"剩余跟峰值"腿，真实 kind=take_profit_clear）的分钟窗 30。
+// CarrierSellConfirmWindowMinTrail 移动止盈（"剩余跟峰值"腿，真实 kind=take_profit_clear）的分钟窗 15（2026-12-22 由 30 改）。
 // 烘参键名必须是 `sell_confirm_window_min_take_profit_clear`（按真实 kind 名，不是 `_trail`/`_clear`）。
 // English: trailing take-profit (kind=take_profit_clear) observation window in minutes.
 func CarrierSellConfirmWindowMinTrail() float64 { return carrierSellConfirmWindowMinTrail }
@@ -1128,6 +1128,11 @@ const (
 	// _vwap_of 的 sanity 带倍数（既有 params 键补入真源链，不新增键）。
 	carrierVwapSanityLo = 0.5
 	carrierVwapSanityHi = 2.0
+	// 2026-12-22: box-side background self-calibration pump budget (local
+	// QMT downloaded 5m + index daily history; cloud curves stay as fallback).
+	carrierVwapPullbackBoxMaxCodesPerRound = 1
+	carrierVwapPullbackBoxBudgetSec        = 1.0
+	carrierVwapPullbackBoxRetrySec         = 300.0
 )
 
 var (
@@ -1137,6 +1142,15 @@ var (
 	// 时段桶边界由 internal/vwapcalib.SplitSessionWindows 从这里派生。
 	carrierSessionWindows = [][]string{{"09:30", "11:30"}, {"13:00", "14:52"}}
 )
+
+// CarrierVwapPullbackBoxMaxCodesPerRound 返回盒端后台自算泵每轮最多尝试票数。
+func CarrierVwapPullbackBoxMaxCodesPerRound() int { return carrierVwapPullbackBoxMaxCodesPerRound }
+
+// CarrierVwapPullbackBoxBudgetSec 返回盒端后台自算泵单轮时间预算（秒）。
+func CarrierVwapPullbackBoxBudgetSec() float64 { return carrierVwapPullbackBoxBudgetSec }
+
+// CarrierVwapPullbackBoxRetrySec 返回盒端自算缺数的冷却重试间隔（秒）。
+func CarrierVwapPullbackBoxRetrySec() float64 { return carrierVwapPullbackBoxRetrySec }
 
 // CarrierVwapPullbackDynamicEnabled 返回动态回踩总开关。
 func CarrierVwapPullbackDynamicEnabled() bool { return carrierVwapPullbackDynamicEnabled }

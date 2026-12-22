@@ -192,6 +192,9 @@ _STATE = {
     # (negative entries included) and per-day/short/source trace throttle set.
     "vwap_pullback_curves": {},
     "vwap_pullback_logged": set(),
+    # VWAP-PULLBACK-SHARED 2026-12-22: per-day read-only _hist_bars cache
+    # {"day": YYYYMMDD, "items": {symbol: payload_or_None}}.
+    "hist_bars_cache": {},
 }
 
 
@@ -1193,47 +1196,66 @@ def _sell_obs_snapshot_parse(text):
 
 
 def _sell_obs_restore(day, now_ts, positions):
-    """Restore a fresh same-day snapshot once per process/day, fail-closed."""
+    """Restore a fresh same-day snapshot once per process/day, fail-closed.
+
+    P1 2026-12-22: failures before the merge (missing/invalid/knob/day/stale)
+    do NOT consume the once-per-day attempt; the successful restore merges
+    the snapshot into the current sell_obs map (current-only entries are
+    kept, same-key entries take earlier anchors / lower low / higher rounds)
+    and only then sets sell_obs_restore_day.
+    """
     if _STATE.get("sell_obs_restore_day") == day:
         return
     if positions is None or not isinstance(positions, dict):
         return
-    _STATE["sell_obs_restore_day"] = day
+
+    def _fail(reason):
+        key = (day, reason)
+        seen = _STATE.setdefault("sell_obs_restore_fail_seen", set())
+        counters = _STATE.setdefault("sell_obs_counters", {})
+        ck = "sell_obs_restore_fail_" + str(reason)
+        counters[ck] = int(counters.get(ck) or 0) + 1
+        if key not in seen:
+            seen.add(key)
+            _log("sell_obs_restore ok=0 reason=%s" % reason)
+
+    # P1 restore: validate PARAMS snapshot before advancing the once/day marker.
     text = PARAMS.get("sell_obs_snapshot")
     if not isinstance(text, str) or not text:
-        _log("sell_obs_restore ok=0 reason=missing")
+        _fail("missing")
         return
     doc, reason = _sell_obs_snapshot_parse(text)
     if doc is None:
-        _log("sell_obs_restore ok=0 reason=%s" % reason)
+        _fail(reason)
         return
     knob = PARAMS.get("sell_obs_restore_max_age_sec")
     if isinstance(knob, bool):
-        _log("sell_obs_restore ok=0 reason=knob")
+        _fail("knob")
         return
     try:
         max_age = float(knob)
     except (TypeError, ValueError):
-        _log("sell_obs_restore ok=0 reason=knob")
+        _fail("knob")
         return
     if not math.isfinite(max_age) or max_age <= 0.0:
-        _log("sell_obs_restore ok=0 reason=knob")
+        _fail("knob")
         return
     if doc["day"] != day:
-        _log("sell_obs_restore ok=0 reason=day")
+        _fail("day")
         return
     delta = float(now_ts) - doc["at"]
     if delta < 0.0 or delta > max_age:
-        _log("sell_obs_restore ok=0 reason=stale")
+        _fail("stale")
         return
     current = _STATE.get("sell_obs")
+    merged = {}
     if isinstance(current, dict):
-        for key in current:
-            if isinstance(key, tuple) and len(key) == 3 and key[0] == day and current.get(key):
-                _log("sell_obs_restore ok=0 reason=already")
-                return
-    restored = {}
-    for (symbol, kind), entry in doc["entries"].items():
+        for key, entry in current.items():
+            if (isinstance(key, tuple) and len(key) == 3 and key[0] == day
+                    and isinstance(entry, dict)):
+                merged[key] = dict(entry)
+    overlap = 0
+    for (symbol, kind), snap_entry in doc["entries"].items():
         row = positions.get(symbol) or {}
         try:
             qty = float(row.get("qty", 0.0) or 0.0)
@@ -1241,10 +1263,58 @@ def _sell_obs_restore(day, now_ts, positions):
             qty = 0.0
         if qty <= 0.0:
             continue
-        restored[(day, symbol, kind)] = dict(entry)
-    _STATE["sell_obs"] = restored
+        key = (day, symbol, kind)
+        cur = merged.get(key)
+        if cur is None:
+            merged[key] = dict(snap_entry)
+            continue
+        overlap += 1
+        try:
+            cur_since = float(cur.get("since"))
+        except (TypeError, ValueError):
+            cur_since = None
+        snap_since = float(snap_entry.get("since"))
+        if cur_since is None or snap_since < cur_since:
+            cur["since"] = snap_since
+        cur_first = cur.get("first_hit_at")
+        snap_first = snap_entry.get("first_hit_at")
+        if cur_first is None:
+            if snap_first is not None:
+                cur["first_hit_at"] = snap_first
+        elif snap_first is not None and float(snap_first) < float(cur_first):
+            cur["first_hit_at"] = snap_first
+        cur_low = cur.get("low")
+        snap_low = snap_entry.get("low")
+        if cur_low is None:
+            if snap_low is not None:
+                cur["low"] = snap_low
+        elif snap_low is not None and float(snap_low) < float(cur_low):
+            cur["low"] = snap_low
+        try:
+            cur_rounds = int(cur.get("rounds") or 0)
+        except (TypeError, ValueError):
+            cur_rounds = 0
+        try:
+            snap_rounds = int(snap_entry.get("rounds") or 0)
+        except (TypeError, ValueError):
+            snap_rounds = 0
+        cur["rounds"] = max(cur_rounds, snap_rounds)
+        cur_line = cur.get("line")
+        if cur_line is None or float(cur_line) <= 0.0:
+            if snap_entry.get("line") is not None:
+                cur["line"] = snap_entry.get("line")
+        if not cur.get("why"):
+            cur["why"] = snap_entry.get("why") or ""
+        for k, v in snap_entry.items():
+            if k not in cur:
+                cur[k] = v
+    _STATE["sell_obs"] = merged
     _STATE["sell_obs_day"] = day
-    _log("sell_obs_restore ok=1 n=%s day=%s" % (len(restored), day))
+    _STATE["sell_obs_restore_day"] = day
+    counters = _STATE.setdefault("sell_obs_counters", {})
+    counters["sell_obs_restore_ok_total"] = int(
+        counters.get("sell_obs_restore_ok_total") or 0) + 1
+    _log("sell_obs_restore ok=1 n=%s day=%s merged=%s" % (len(merged), day, overlap))
 
 
 def _sell_obs_snapshot_emit(day, now_ts):
@@ -1271,6 +1341,9 @@ def _sell_obs_snapshot_emit(day, now_ts):
         _log(body)
         _STATE["sell_obs_snap_body"] = stable
         _STATE["sell_obs_snap_at"] = float(now_ts)
+        counters = _STATE.setdefault("sell_obs_counters", {})
+        counters["sell_obs_emit_total"] = int(
+            counters.get("sell_obs_emit_total") or 0) + 1
 
 
 def _sell_window_remaining_sec(now):
@@ -2940,7 +3013,12 @@ def _vwap_pullback_fetch_index(ContextInfo, count, today):
 
 
 def _vwap_pullback_curve_for(ContextInfo, symbol, moment, cfg):
-    """Per (day, symbol, scale) curve cache including negative cache."""
+    """Deprecated per-symbol on-box curve builder (tests/offline fixtures only).
+
+    The runtime buy path MUST NOT call this: the cloud export pre-bakes curves
+    into PARAMS['vwap_pullback_curves'] so a round never issues per-symbol 5m or
+    index get_market_data_ex calls (QMT subscription quota / run_round stalls).
+    """
     cache = _STATE.setdefault("vwap_pullback_curves", {})
     scale = cfg.get("scale_minutes")
     key = "%s|%s|%s" % (day_key(moment), symbol, str(scale))
@@ -3017,6 +3095,296 @@ def _vwap_pullback_cfg_from_params():
     }
 
 
+def _vwap_pullback_curve_from_params(symbol, moment, cfg):
+    """Read one pre-baked curve from PARAMS['vwap_pullback_curves'] (read-only).
+
+    Returns (curve_dict_or_None, reason). Never fetches market data: the cloud
+    export owns curve building; the box only consumes the shared runtime key
+    and falls back to the base pct when it is missing/stale/malformed.
+    """
+    doc = PARAMS.get("vwap_pullback_curves")
+    if not isinstance(doc, dict):
+        return None, "missing"
+    today = day_key(moment)
+    if str(doc.get("day") or "") != str(today):
+        return None, "day_mismatch"
+    curves = doc.get("curves")
+    if not isinstance(curves, dict):
+        return None, "invalid"
+    text = str(symbol or "")
+    keys = []
+    if text:
+        keys.append(text)
+    bare = _bare(text)
+    if bare and bare not in keys:
+        keys.append(bare)
+    if text:
+        try:
+            qcode = _qmt_code(text)
+        except Exception:  # noqa: BLE001
+            qcode = ""
+        # P0 2026-12-22: also look up the suffixed QMT code key in shared curves.
+        if qcode and qcode not in keys:
+            keys.append(qcode)
+    raw = None
+    found = False
+    for key in keys:
+        if key in curves:
+            raw = curves.get(key)
+            found = True
+            break
+    if not found:
+        return None, "missing_symbol"
+    if not isinstance(raw, dict):
+        return None, "invalid"
+    out = _vwap_pullback_empty_curve()
+    for key in ("cells", "cell_samples", "bucket_pooled", "bucket_samples"):
+        val = raw.get(key)
+        if val is None:
+            continue
+        if not isinstance(val, dict):
+            return None, "invalid"
+        clean = {}
+        for k, v in val.items():
+            fv = _to_float(v, None)
+            if fv is None or not math.isfinite(fv):
+                return None, "invalid"
+            clean[str(k)] = fv if key in ("cells", "bucket_pooled") else int(fv)
+        out[key] = clean
+    if raw.get("all") is not None:
+        av = _to_float(raw.get("all"), None)
+        if av is None or not math.isfinite(av):
+            return None, "invalid"
+        out["all"] = av
+    if raw.get("all_samples") is not None:
+        sv = _to_float(raw.get("all_samples"), None)
+        if sv is None or not math.isfinite(sv):
+            return None, "invalid"
+        out["all_samples"] = int(sv)
+    if raw.get("has_all") is not None:
+        if not isinstance(raw.get("has_all"), bool):
+            return None, "invalid"
+        out["has_all"] = bool(raw.get("has_all"))
+    return out, "ok"
+
+
+def _vwap_pullback_box_state(day):
+    """Day-scoped in-process cache/queue for box-side VWAP curve self-calibration."""
+    state = _STATE.get("vwap_pullback_box")
+    if not isinstance(state, dict) or state.get("day") != day:
+        state = {"day": day, "curves": {}, "missing": {}, "queue": []}
+        _STATE["vwap_pullback_box"] = state
+    if not isinstance(state.get("curves"), dict):
+        state["curves"] = {}
+    if not isinstance(state.get("missing"), dict):
+        state["missing"] = {}
+    if not isinstance(state.get("queue"), list):
+        state["queue"] = []
+    return state
+
+
+def _vwap_pullback_box_keys(symbol):
+    keys = []
+    text = str(symbol or "")
+    if not text:
+        return keys
+    keys.append(text)
+    bare = _bare(text)
+    if bare and bare not in keys:
+        keys.append(bare)
+    try:
+        qcode = _qmt_code(text)
+    except Exception:  # noqa: BLE001
+        qcode = ""
+    if qcode and qcode not in keys:
+        keys.append(qcode)
+    return keys
+
+
+def _vwap_pullback_box_missing_active(state, keys, now_ts):
+    """Negative-cache cooldown check for box self-calibrated curves."""
+    retry = _to_float(PARAMS.get("vwap_pullback_box_retry_sec"), 300.0)
+    if retry is None or not math.isfinite(retry) or retry < 0.0:
+        retry = 300.0
+    missing = state.get("missing")
+    if not isinstance(missing, dict):
+        return False
+    for key in keys:
+        entry = missing.get(key)
+        if not isinstance(entry, dict):
+            continue
+        at = _to_float(entry.get("at"), None)
+        if at is not None and now_ts - at < retry:
+            return True
+    return False
+
+
+def _vwap_pullback_box_enqueue(symbol, moment):
+    """Queue one symbol for the low-priority box pump (never fetches here)."""
+    text = str(symbol or "")
+    if not text:
+        return
+    day = day_key(moment)
+    state = _vwap_pullback_box_state(day)
+    keys = _vwap_pullback_box_keys(text)
+    for key in keys:
+        if key in state["curves"]:
+            return
+    if _vwap_pullback_box_missing_active(state, keys, _now_ts()):
+        return
+    queue = state["queue"]
+    for key in keys:
+        if key in queue:
+            return
+    queue.append(text)
+
+
+def _vwap_pullback_box_curve_cached(symbol, moment):
+    """Read-only lookup of today's box-computed curve (None when absent/stale)."""
+    day = day_key(moment)
+    state = _STATE.get("vwap_pullback_box")
+    if not isinstance(state, dict) or state.get("day") != day:
+        return None
+    curves = state.get("curves")
+    if not isinstance(curves, dict):
+        return None
+    for key in _vwap_pullback_box_keys(symbol):
+        curve = curves.get(key)
+        if isinstance(curve, dict):
+            return curve
+    return None
+
+
+def _vwap_pullback_box_compute(ContextInfo, symbol, moment, cfg):
+    """Build one curve from box-local downloaded 5m + index daily history.
+
+    Only called by the background pump (never from the buy path). Returns
+    (curve_or_None, reason); accepts the curve only when at least one of
+    has_all / cells / bucket_pooled is populated.
+    """
+    today = day_key(moment)
+    scale = cfg.get("scale_minutes")
+    if not _vwap_pullback_pos_int(scale):
+        return None, "bad_scale"
+    calib_days = int(_to_float(cfg.get("calib_days"), 0.0) or 0)
+    ma_win = int(_to_float(cfg.get("ma_window"), 0.0) or 0)
+    slope = int(_to_float(cfg.get("slope_lookback"), 0.0) or 0)
+    min_bars = int(_to_float(cfg.get("min_bars_per_day"), 0.0) or 0)
+    if calib_days <= 0 or min_bars <= 0:
+        return None, "bad_cfg"
+    bars_per_day = 240 // int(scale)
+    if bars_per_day <= 0:
+        return None, "bad_scale"
+    bars_count = (calib_days + 2) * bars_per_day
+    bars_by_day = _vwap_pullback_fetch_bars(
+        ContextInfo, symbol, bars_count, scale, today)
+    if not isinstance(bars_by_day, dict) or not bars_by_day:
+        return None, "no_bars"
+    valid_days = 0
+    for day, bars in bars_by_day.items():
+        if str(day) < str(today) and isinstance(bars, (list, tuple)) and len(bars) >= min_bars:
+            valid_days += 1
+    if valid_days <= 0:
+        return None, "insufficient_bars"
+    index_count = calib_days + ma_win + slope + 10
+    try:
+        index_bars = _vwap_pullback_fetch_index(ContextInfo, index_count, today)
+    except Exception:  # noqa: BLE001 - index missing -> range labels, still usable
+        index_bars = []
+    curve = _vwap_pullback_build_curve(bars_by_day, index_bars, today, cfg)
+    if not isinstance(curve, dict):
+        return None, "build_failed"
+    if not curve.get("cells") and not curve.get("bucket_pooled") and not curve.get("has_all"):
+        return None, "empty_curve"
+    curve["_sample_days"] = valid_days
+    return curve, "ok"
+
+
+def _vwap_pullback_box_log(day, symbol, outcome, line):
+    """Throttle box pump logs to once per (day, symbol, outcome)."""
+    logged = _STATE.setdefault("vwap_pullback_box_logged", set())
+    key = "%s|%s|%s" % (str(day), str(symbol), str(outcome))
+    if key in logged:
+        return
+    logged.add(key)
+    if len(logged) > 2000:
+        logged.clear()
+        logged.add(key)
+    _log(line)
+
+
+def _vwap_pullback_box_pump(ContextInfo, moment):
+    """Low-priority box curve self-calibration pump; never raises into run_round.
+
+    Box local downloaded 5m + index daily history is the primary curve source
+    (per owner 2026-12-22); cloud-baked PARAMS['vwap_pullback_curves'] remains
+    the immediate fallback until this pump finishes a symbol. At most
+    vwap_pullback_box_max_codes_per_round attempts within the per-round budget.
+    """
+    try:
+        if PARAMS.get("vwap_pullback_dynamic_enabled") is not True:
+            return 0
+        base = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
+        if base <= 0.0:
+            return 0
+        cfg = _vwap_pullback_cfg_from_params()
+        if not _vwap_pullback_cfg_valid(cfg):
+            return 0
+        today = day_key(moment)
+        state = _vwap_pullback_box_state(today)
+        queue = state["queue"]
+        if not queue:
+            return 0
+        max_codes = int(_to_float(
+            PARAMS.get("vwap_pullback_box_max_codes_per_round"), 1.0) or 1)
+        if max_codes <= 0:
+            max_codes = 1
+        budget = _to_float(PARAMS.get("vwap_pullback_box_budget_sec"), 1.0)
+        if budget is None or not math.isfinite(budget) or budget <= 0.0:
+            budget = 1.0
+        started = _now_ts()
+        done = 0
+        while queue and done < max_codes:
+            if _now_ts() - started > budget:
+                break
+            symbol = str(queue.pop(0) or "")
+            if not symbol:
+                continue
+            keys = _vwap_pullback_box_keys(symbol)
+            if any(key in state["curves"] for key in keys):
+                continue
+            if _vwap_pullback_box_missing_active(state, keys, _now_ts()):
+                continue
+            curve, reason = None, "exception"
+            try:
+                curve, reason = _vwap_pullback_box_compute(
+                    ContextInfo, symbol, moment, cfg)
+            except Exception:  # noqa: BLE001 - isolated pump failure
+                curve, reason = None, "exception"
+            # P0 2026-12-22: record success or negative-cache entry per code.
+            done += 1
+            if isinstance(curve, dict):
+                sample_days = int(curve.pop("_sample_days", 0) or 0)
+                state["curves"][symbol] = curve
+                for key in keys:
+                    state["missing"].pop(key, None)
+                _vwap_pullback_box_log(today, symbol, "ok",
+                                       "vwap_pullback_box code=%s day=%s ok=1 reason=ok sample_days=%d" % (
+                                           symbol, today, sample_days))
+            else:
+                entry = {"at": _now_ts(), "reason": str(reason)}
+                state["missing"][symbol] = entry
+                for key in keys:
+                    state["missing"][key] = entry
+                _vwap_pullback_box_log(today, symbol, str(reason),
+                                       "vwap_pullback_box code=%s day=%s ok=0 reason=%s sample_days=0" % (
+                                           symbol, today, str(reason)))
+        state["last_at"] = _now_ts()
+        return done
+    except Exception:  # noqa: BLE001 - pump must never break run_round
+        return 0
+
+
 def _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment):
     """Resolve effective pct/gap for a buy leg; never raises into run_round."""
     base = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
@@ -3034,23 +3402,53 @@ def _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment):
         cfg = _vwap_pullback_cfg_from_params()
         if not _vwap_pullback_cfg_valid(cfg):
             out["source"] = "fallback_base"
+            out["curve_src"] = "none"
             return out
-        today = day_key(moment)
         hhmm = hhmm_now(moment)
         regime = _vwap_pullback_today_regime(moment)
-        wrapped = _vwap_pullback_curve_for(ContextInfo, symbol, moment, cfg)
-        curve = wrapped.get("curve") if isinstance(wrapped, dict) else None
-        if curve is None:
-            curve = _vwap_pullback_empty_curve()
-        eff = _vwap_pullback_effective(base, hhmm, regime, curve, cfg)
+        curve_src = "none"
+        eff = None
+        box_curve = _vwap_pullback_box_curve_cached(symbol, moment)
+        if box_curve is not None:
+            box_eff = _vwap_pullback_effective(base, hhmm, regime, box_curve, cfg)
+            if box_eff["source"] != "fallback_base":
+                eff = box_eff
+                curve_src = "box"
+            else:
+                cloud_curve, _cloud_reason = _vwap_pullback_curve_from_params(
+                    symbol, moment, cfg)
+                if cloud_curve is not None:
+                    cloud_eff = _vwap_pullback_effective(
+                        base, hhmm, regime, cloud_curve, cfg)
+                    if cloud_eff["source"] != "fallback_base":
+                        eff = cloud_eff
+                        curve_src = "cloud"
+                    else:
+                        eff = box_eff
+                        curve_src = "box"
+                else:
+                    eff = box_eff
+                    curve_src = "box"
+        else:
+            cloud_curve, _cloud_reason = _vwap_pullback_curve_from_params(
+                symbol, moment, cfg)
+            if cloud_curve is not None:
+                eff = _vwap_pullback_effective(base, hhmm, regime, cloud_curve, cfg)
+                curve_src = "cloud"
+            else:
+                eff = _vwap_pullback_effective(
+                    base, hhmm, regime, _vwap_pullback_empty_curve(), cfg)
+                curve_src = "none"
+            _vwap_pullback_box_enqueue(symbol, moment)
         gap = _vwap_pullback_effective_gap(gap_base, eff["pct"], eff["source"], dynamic_on)
         out.update({"pct": eff["pct"], "gap": gap, "source": eff["source"],
                     "bucket": eff["bucket"], "regime": regime,
-                    "samples": eff["samples"]})
+                    "samples": eff["samples"], "curve_src": curve_src})
         return out
     except Exception:  # noqa: BLE001 - fail open to the base value
         out.update({"pct": base, "gap": gap_base, "source": "fallback_base",
-                    "bucket": -1, "regime": "range", "samples": 0})
+                    "bucket": -1, "regime": "range", "samples": 0,
+                    "curve_src": "none"})
         return out
 
 
@@ -3065,11 +3463,12 @@ def _vwap_pullback_log_once(day, short, trace):
         return
     logged.add(key)
     _log("vwap_pullback short=%s pct_base=%.2f pct_eff=%.2f gap_eff=%.2f "
-         "bucket=%d regime=%s source=%s samples=%d" % (
+         "bucket=%d regime=%s source=%s curve_src=%s samples=%d" % (
              str(short), _to_float(trace.get("base"), 0.0),
              _to_float(trace.get("pct"), 0.0), _to_float(trace.get("gap"), 0.0),
              int(_to_float(trace.get("bucket"), -1.0)),
              str(trace.get("regime") or "range"), source,
+             str(trace.get("curve_src") or "none"),
              int(_to_float(trace.get("samples"), 0.0))))
 
 
@@ -3678,6 +4077,7 @@ def _kick_day_bars(ContextInfo, symbols):
     2026-12-01 D-0: outside-universe holdings need this same leg once; there
     must not be a second downloader with slightly different error handling.
     """
+    _STATE.pop("hist_bars_cache", None)
     dl = getattr(ContextInfo, "download_history_data2", None)
     if not callable(dl):
         dl1 = getattr(ContextInfo, "download_history_data", None)
@@ -4723,6 +5123,401 @@ def _line_shift_readout():
         _n("long"), _n("bear"), _n("none"), _n("capped"), _n("reduced")))
 
 
+def _minute_bars_num(value):
+    """Compact decimal text for MINUTE_BARS rows (ASCII, no exponent)."""
+    try:
+        number = float(value)
+    except Exception:  # noqa: BLE001
+        return "0"
+    if not math.isfinite(number):
+        return "0"
+    text = "%.4f" % number
+    text = text.rstrip("0").rstrip(".")
+    if text in ("", "-0"):
+        return "0"
+    return text
+
+
+def _minute_bars_parse_ts(raw):
+    """Return (day8, minute_of_day) from QMT stime shapes, or (None, None)."""
+    text = str(raw if raw is not None else "").strip()
+    digits = "".join(ch for ch in text if ch.isdigit())
+    day8 = ""
+    minute = None
+    if len(digits) >= 12:
+        day8 = digits[:8]
+        minute = int(digits[8:10]) * 60 + int(digits[10:12])
+    elif len(digits) >= 6:
+        # 8-digit date-only stamps have no time; time-only HHMMSS is accepted
+        # as an undated in-session row (aggregator filters by requested day).
+        first4 = int(digits[:4])
+        if len(digits) == 8 and 1900 <= first4 <= 2100:
+            return None, None
+        hh = int(digits[:2])
+        mm = int(digits[2:4])
+        if hh > 23 or mm > 59:
+            return None, None
+        day8 = ""
+        minute = hh * 60 + mm
+    if minute is None or day8 is None:
+        return None, None
+    return day8, minute
+
+
+def _minute_bars_aggregate_5m(rows_1m, day):
+    """Aggregate QMT 1m rows for one day into complete 5m bars (pure).
+
+    Contract (PLAN_BUY_DEADLOCK_SELL_OBS_20261222 section 9.3):
+      * UTC+8 wall clock, no host timezone use;
+      * labels are bucket END times: 09:35..11:30 and 13:05..15:00, 48/day;
+      * open=first open, high=max, low=min, close=last close, vol/amount=sum;
+      * incomplete buckets (fewer than 5 one-minute rows) are dropped;
+      * both timestamp conventions are accepted: bar-start rows (09:30 first)
+        bucket to the next 5m boundary; bar-end rows (09:31 first) bucket to
+        the boundary at or after the stamp. Each day is detected once from its
+        earliest in-session stamp so replay fixtures stay deterministic.
+    Returns a list of tuples (hhmm, open, high, low, close, volume, amount).
+    """
+    day = str(day or "")
+    buckets = {}
+    earliest = None
+    for row in rows_1m or []:
+        if not isinstance(row, dict):
+            continue
+        row_day, minute = _minute_bars_parse_ts(row.get("ts"))
+        if row_day is None or (day and row_day and row_day != day):
+            continue
+        if not (570 <= minute <= 690 or 780 <= minute <= 900):
+            continue
+        if earliest is None or minute < earliest:
+            earliest = minute
+        vals = []
+        for key in ("open", "high", "low", "close", "volume", "amount"):
+            vals.append(_to_float(row.get(key), None))
+        if any(v is None or not math.isfinite(v) for v in vals):
+            continue
+        buckets.setdefault(minute, []).append(vals)
+    if not buckets:
+        return []
+    start_convention = earliest is not None and earliest % 5 == 0
+    grouped = {}
+    for minute in sorted(buckets.keys()):
+        rows_sorted = buckets[minute]
+        # Rows at the same minute are already merged by the caller; keep
+        # input order so closes[-1] is the last row supplied for the minute.
+        if start_convention:
+            end_min = (minute // 5 + 1) * 5
+        else:
+            end_min = ((minute + 4) // 5) * 5
+        if not (575 <= end_min <= 690 or 785 <= end_min <= 900):
+            continue
+        for vals in rows_sorted:
+            grouped.setdefault(end_min, []).append(vals)
+    out = []
+    for end_min in sorted(grouped.keys()):
+        bars = grouped[end_min]
+        expected = 5
+        if len(bars) != expected:
+            continue
+        opens = [b[0] for b in bars]
+        highs = [b[1] for b in bars]
+        lows = [b[2] for b in bars]
+        closes = [b[3] for b in bars]
+        vols = [b[4] for b in bars]
+        amts = [b[5] for b in bars]
+        out.append(("%02d:%02d" % (end_min // 60, end_min % 60),
+                    opens[0], max(highs), min(lows), closes[-1],
+                    sum(vols), sum(amts)))
+    return out
+
+
+def _minute_bars_pack(code, day, bars):
+    """Encode 5m bars as ASCII MINUTE_BARS log lines (24 bars per line max)."""
+    code = str(code or "").strip().upper()
+    day = str(day or "")
+    rows = list(bars or [])
+    chunks = []
+    for start in range(0, len(rows), 24):
+        chunk = rows[start:start + 24]
+        body = ";".join(
+            "%s,%s,%s,%s,%s,%s,%s" % (
+                bar[0], _minute_bars_num(bar[1]), _minute_bars_num(bar[2]),
+                _minute_bars_num(bar[3]), _minute_bars_num(bar[4]),
+                _minute_bars_num(bar[5]), _minute_bars_num(bar[6]))
+            for bar in chunk)
+        chunks.append(body)
+    if not chunks:
+        return []
+    total = len(chunks)
+    return [
+        "MINUTE_BARS v=1 code=%s day=%s scale=5 seq=%d/%d data=%s" % (
+            code, day, idx + 1, total, body)
+        for idx, body in enumerate(chunks)
+    ]
+
+
+def _minute_bars_fetch_1m(ContextInfo, code, count):
+    """Read-only 1m fetch (dividend_type=none) across known QMT signatures."""
+    getter = getattr(ContextInfo, "get_market_data_ex", None)
+    if not callable(getter):
+        return None
+    fields = ["open", "high", "low", "close", "volume", "amount"]
+    qcode = _qmt_code(code)
+    try:
+        return getter(fields, [qcode], "1m", "", "", count, "none")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return getter(fields, [qcode], period="1m", start="", end="",
+                      count=count, dividend_type="none")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _minute_bars_rows_from_payload(payload, code):
+    """Convert one get_market_data_ex payload into pure aggregate input rows."""
+    if payload is None:
+        return []
+    entry = payload
+    if isinstance(payload, dict):
+        qcode = _qmt_code(code)
+        entry = payload.get(qcode, payload.get(code, payload))
+    if entry is None:
+        return []
+    def _lit(stamp_attr):
+        # Literal attribute reads only (sandbox g2 gate requirement).
+        if stamp_attr == "stime":
+            val = getattr(entry, "stime", None)
+            if val is None and isinstance(entry, dict):
+                val = entry.get("stime")
+            return val
+        if stamp_attr == "time":
+            val = getattr(entry, "time", None)
+            if val is None and isinstance(entry, dict):
+                val = entry.get("time")
+            return val
+        if stamp_attr == "open":
+            val = getattr(entry, "open", None)
+            if val is None and isinstance(entry, dict):
+                val = entry.get("open")
+            return val
+        if stamp_attr == "high":
+            val = getattr(entry, "high", None)
+            if val is None and isinstance(entry, dict):
+                val = entry.get("high")
+            return val
+        if stamp_attr == "low":
+            val = getattr(entry, "low", None)
+            if val is None and isinstance(entry, dict):
+                val = entry.get("low")
+            return val
+        if stamp_attr == "close":
+            val = getattr(entry, "close", None)
+            if val is None and isinstance(entry, dict):
+                val = entry.get("close")
+            return val
+        if stamp_attr == "volume":
+            val = getattr(entry, "volume", None)
+            if val is None and isinstance(entry, dict):
+                val = entry.get("volume")
+            return val
+        val = getattr(entry, "amount", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("amount")
+        return val
+    def _col(name):
+        val = _lit(name)
+        if val is None:
+            return []
+        try:
+            return list(val)
+        except Exception:  # noqa: BLE001
+            return []
+    # P4 MINUTE-K-BOX: assemble pure row dicts from parallel QMT columns.
+    stamps = _col("stime") or _col("time")
+    opens = _col("open")
+    highs = _col("high")
+    lows = _col("low")
+    closes = _col("close")
+    vols = _col("volume")
+    amts = _col("amount")
+    n = min(len(stamps), len(opens), len(highs), len(lows), len(closes),
+            len(vols), len(amts))
+    rows = []
+    for idx in range(n):
+        rows.append({
+            "ts": stamps[idx],
+            "open": opens[idx], "high": highs[idx], "low": lows[idx],
+            "close": closes[idx], "volume": vols[idx], "amount": amts[idx],
+        })
+    return rows
+
+
+def _minute_bars_probe_line(code, rows):
+    """One ASCII MINUTE_PROBE readout line built from a fetched 1m payload."""
+    fields = []
+    for key in ("open", "high", "low", "close", "volume", "amount"):
+        if any(row.get(key) is not None for row in rows or []):
+            fields.append(key)
+    first = ""
+    last = ""
+    if rows:
+        first = str(rows[0].get("ts") if rows[0].get("ts") is not None else "")
+        last = str(rows[-1].get("ts") if rows[-1].get("ts") is not None else "")
+    def _tok(text):
+        out = []
+        for ch in str(text):
+            if ch.isalnum() or ch in ".-:_":
+                out.append(ch)
+            else:
+                out.append("_")
+        return "".join(out) or "-"
+    return ("MINUTE_PROBE v=1 code=%s period=1m dividend=none rows=%d "
+            "first=%s last=%s fields=%s" % (
+                str(code or "").strip().upper(), len(rows or []),
+                _tok(first), _tok(last), ",".join(fields) or "-"))
+
+
+def _minute_bars_pump(ContextInfo, moment):
+    """Low-priority minute-K upload pump (admin account only, never raises).
+
+    Disabled unless PARAMS['minute_bars_upload_enabled'] is True (account
+    runtime key; admin=true, facai=false) and the shared runtime
+    minute_bars_need checklist names work. Fetches 1m once per selected code
+    per round and covers all requested days from that payload under a time
+    budget; every exception is swallowed. Today's bars are emitted
+    incrementally as complete 5m buckets appear; past days emit once (empty
+    past days are marked done for the process day so work advances).
+    """
+    if PARAMS.get("minute_bars_upload_enabled") is not True:
+        return 0
+    try:
+        need = PARAMS.get("minute_bars_need")
+        if not isinstance(need, dict):
+            return 0
+        items = need.get("items")
+        if not isinstance(items, list) or not items:
+            return 0
+        today = day_key(moment)
+        box_state = _STATE.get("minute_bars_box")
+        if not isinstance(box_state, dict) or box_state.get("day") != today:
+            box_state = {"day": today, "emitted": {}, "today_count": {},
+                         "today_at": {}, "probed": {}, "cursor": 0}
+            _STATE["minute_bars_box"] = box_state
+        emitted = box_state.setdefault("emitted", {})
+        today_count = box_state.setdefault("today_count", {})
+        today_at = box_state.setdefault("today_at", {})
+        probed = box_state.setdefault("probed", {})
+        budget_sec = _to_float(PARAMS.get("minute_bars_pump_budget_sec"), 2.0)
+        if budget_sec is None or not math.isfinite(budget_sec) or budget_sec <= 0.0:
+            budget_sec = 2.0
+        max_items = int(_to_float(PARAMS.get("minute_bars_pump_max_items"), 2.0) or 2)
+        if max_items <= 0:
+            max_items = 2
+        count = int(_to_float(PARAMS.get("minute_bars_fetch_count"), 7200.0) or 7200)
+        if count <= 0:
+            count = 7200
+        started = _now_ts()
+        done = 0
+        total = len(items)
+        cursor = int(_to_float(box_state.get("cursor"), 0.0) or 0)
+        if total > 0:
+            cursor = cursor % total
+        scanned = 0
+        while scanned < total and done < max_items:
+            if _now_ts() - started > budget_sec:
+                break
+            item = items[cursor]
+            cursor = (cursor + 1) % total
+            scanned += 1
+            box_state["cursor"] = cursor
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or "").strip().upper()
+            days = item.get("days")
+            if not code or not isinstance(days, list):
+                continue
+            target_days = []
+            for raw_day in days:
+                day_text = str(raw_day or "").replace("-", "")
+                if len(day_text) != 8 or not day_text.isdigit():
+                    continue
+                if day_text > today:
+                    continue  # future day is never fetched or emitted
+                # P4: decide which historical/today days need a 1m fetch.
+                key = "%s|%s" % (day_text, code)
+                if day_text == today:
+                    last_at = _to_float(today_at.get(code), 0.0)
+                    if last_at and _now_ts() - last_at < 30.0:
+                        continue
+                    target_days.append(day_text)
+                else:
+                    if key in emitted:
+                        continue
+                    target_days.append(day_text)
+            if not target_days:
+                continue
+            done += 1
+            payload = _minute_bars_fetch_1m(ContextInfo, code, count)
+            rows = _minute_bars_rows_from_payload(payload, code)
+            if code not in probed and len(probed) < 5:
+                probed[code] = 1
+                try:
+                    _log(_minute_bars_probe_line(code, rows))
+                except Exception:  # noqa: BLE001 - probe must never break pump
+                    pass
+            # P4: group fetched 1m rows by their in-row day before aggregation.
+            rows_by_day = {}
+            for row in rows:
+                row_day, _minute = _minute_bars_parse_ts(row.get("ts"))
+                if row_day is None:
+                    continue
+                rows_by_day.setdefault(row_day or "", []).append(row)
+            for day_text in target_days:
+                if _now_ts() - started > budget_sec:
+                    break
+                key = "%s|%s" % (day_text, code)
+                day_rows = rows_by_day.get(day_text)
+                if not day_rows:
+                    day_rows = rows_by_day.get("")
+                bars = _minute_bars_aggregate_5m(day_rows or [], day_text)
+                if day_text == today:
+                    today_at[code] = _now_ts()
+                    if not bars:
+                        continue
+                    prev = int(_to_float(today_count.get(code), 0.0) or 0)
+                    if prev < 0 or prev > len(bars):
+                        prev = 0
+                    if len(bars) <= prev:
+                        continue
+                    # Emit the full completed-bars snapshot on each change so
+                    # repeated lines for one code-day stay a superset (the
+                    # uplink groups chunks by code/day; cloud upsert is idempotent).
+                    lines = _minute_bars_pack(code, day_text, bars)
+                    if not lines:
+                        continue
+                    for line in lines:
+                        _log(line)
+                    today_count[code] = len(bars)
+                else:
+                    if not bars:
+                        emitted[key] = 1
+                        continue
+                    lines = _minute_bars_pack(code, day_text, bars)
+                    if not lines:
+                        emitted[key] = 1
+                        continue
+                    for line in lines:
+                        _log(line)
+                    emitted[key] = 1
+        _STATE["minute_bars_pump_last"] = {
+            "day": today, "done": done, "at": _now_ts()}
+        return done
+    except Exception as exc:  # noqa: BLE001 - upload leg never breaks a round
+        _warn_once("minute_bars_pump", "minute_bars pump error: " + repr(exc)[:120])
+        return 0
+
+
 def _hist_bars(ContextInfo, symbol):
     """History bars via every signature this client family has shown, or None.
 
@@ -4732,22 +5527,48 @@ def _hist_bars(ContextInfo, symbol):
     bridge-proven KEYWORD shape goes first (it was the one probe that returned
     a dict rather than an ArgumentError), the old positional shape second, and
     the caller must survive both failing.
+
+    READ-ONLY CACHE CONTRACT (2026-12-22): memoized per (day, symbol) in
+    _STATE['hist_bars_cache'] (cleared on day rollover and when the day-bar
+    download leg is kicked). The cached payload is returned as-is; callers only
+    read it: _bar_dicts_of builds new lists, _series reads values, _hist_bars
+    call sites only use len/truthiness or pass it to those readers. No caller
+    mutates the payload, so sharing one object per symbol per day is safe.
     """
+    try:
+        cache_day = day_key(now_cn())
+    except Exception:  # noqa: BLE001
+        cache_day = ""
+    # P0b READ-ONLY CACHE CONTRACT: per-day memoized history payload cache.
+    cache = _STATE.get("hist_bars_cache")
+    if not isinstance(cache, dict) or cache.get("day") != cache_day:
+        cache = {"day": cache_day, "items": {}}
+        _STATE["hist_bars_cache"] = cache
+    items = cache.setdefault("items", {})
+    if symbol in items:
+        return items[symbol]
     getter = getattr(ContextInfo, "get_market_data_ex", None)
     if not callable(getter):
+        items[symbol] = None
         return None
     fields = ["close", "volume", "high", "low", "open", "amount"]
     period = PARAMS.get("ma_period", "1d")
     count = int(PARAMS.get("bars_count", 80))
     code = _qmt_code(symbol)
+    result = None
+    fetched = False
     try:
-        return _rekey_payload(getter(fields, [code], period=period, count=count), symbol)
+        result = _rekey_payload(getter(fields, [code], period=period, count=count), symbol)
+        fetched = True
     except Exception:
-        pass
-    try:
-        return _rekey_payload(getter(fields, [code], period, "", "", count, True, True), symbol)
-    except Exception:
-        return None
+        fetched = False
+    if not fetched:
+        try:
+            result = _rekey_payload(getter(fields, [code], period, "", "", count, True, True), symbol)
+        except Exception:
+            result = None
+    items[symbol] = result
+    return result
 
 
 def _ref_and_volume(ContextInfo, symbol, tick):
@@ -7401,6 +8222,16 @@ def run_round(ContextInfo, moment):
         _sell_obs_snapshot_emit(day, now_ts)
     except Exception as exc:  # noqa: BLE001 - diagnosis only, never trade
         _log("WARN sell_obs_emit_error")
+    # VWAP-PULLBACK-BOX (2026-12-22): low-priority local history self-calibration.
+    try:
+        _vwap_pullback_box_pump(ContextInfo, moment)
+    except Exception:  # noqa: BLE001
+        pass
+    # MINUTE-K-BOX (2026-12-22): low-priority upload pump, after all trade legs.
+    try:
+        _minute_bars_pump(ContextInfo, moment)
+    except Exception:  # noqa: BLE001
+        pass
     return summary
 
 
@@ -7547,6 +8378,12 @@ def _run_round_log_hourly(symbols, day, moment, total, cash_raw):
             int(sso.get("held") or 0), int(sso.get("bars_miss") or 0),
             int(sso.get("dropped_buys") or 0)))
         _STATE["scan_sell_only"] = {}
+        _soc = _STATE.get("sell_obs_counters") or {}
+        _sof = sum(int(v or 0) for k, v in _soc.items()
+                   if str(k).startswith("sell_obs_restore_fail_"))
+        _log("sell_obs_stats emit_total=%d restore_ok=%d restore_fail=%d" % (
+            int(_soc.get("sell_obs_emit_total") or 0),
+            int(_soc.get("sell_obs_restore_ok_total") or 0), _sof))
     # BUDGET-GATE: hourly one-line, beside data_health -- shows that factor
     # composites DID pass on a full-position day (owner request 13:40 2026-11-16).
     bg = _STATE.get("budget_gate") or {}
@@ -7632,38 +8469,32 @@ def _run_round_ctx_prep(ContextInfo, symbol, moment, orders, positions, cash, da
 
 
 def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
-    """Builtin sell ladder in risk order; returns signals/hit/seen/line_now."""
-    # SELL-OBS-WINDOW 2026-11-23: the ladder runs in risk order and stops at
-    # the first hit, but stop_loss / take_profit_clear / reduce must HOLD
-    # for the observation window before they fire. take_profit keeps its old
-    # cadence (not this batch). Every suppressed-or-pending trigger is named
-    # in the summary so "waiting" is never mistaken for "nothing to sell".
-    # STOP-LADDER 2026-11-25 (D4): the tuple below IS the priority order --
-    #   1 stop_loss          clear-out line
-    #   2 reduce_position    -4% trim
-    #   3 take_profit_clear  protects profit only (D1: abstains underwater)
-    #   4 take_profit        Stage-0 half sale (same: abstains underwater)
-    # 2026-11-27: the price-breakdown leg (BK) was retired by owner ruling ("my factor strategies are the ones waiting for a breakdown"); it used to sit last.
+    """Builtin sell ladder in risk order; returns signals/hit/seen/line_now.
+
+    P3 2026-12-22 (000521): every leg is evaluated each round and a pending
+    higher-priority leg no longer blocks a lower-priority leg (for example
+    stop_loss pending while reduce is confirmed). All hit legs stay in
+    seen_kinds so their observation clocks keep advancing; the first
+    confirmed leg in risk order is executed. `_confirm_sell` signature and
+    its five call sites are unchanged.
+    """
     signals = []
     line_now = None
+    last_line = None
     seen_kinds = set()
     sell_hit = False
+    confirmed = []
+    hit_lines = {}
     for kind, rule in (("stop_loss", rule_stop_loss),
                        ("reduce", rule_reduce_position),
                        ("take_profit_clear", rule_take_profit_clear),
                        ("take_profit", rule_take_profit)):
         hit = rule(PARAMS, ctx)
-        # HUANGTAI-TP-AUDIT-20261207 (owner ruling #5): the rule layer
-        # cannot append to the round summary, so it leaves the cost-gate
-        # verdict on the context. Pop it here and name it: a suppression
-        # that is not named reads as "nothing to sell" on the box log.
         gate_why = ctx.pop("_tp_gate_reason", None)
-        # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: probe-guard suppression is a
-        # diagnostic only; it must not pollute below_cost or override gate_why.
         _stop_guard = ctx.pop("_stop_guard_reason", None)
-        # SELL-EXIT-20261208: the CRITERION line (not the quote) is what the reset
-        # buffer must compare against. Protective legs leave it on ctx.
-        line_now = ctx.pop("_tp_line_price", None)
+        leg_line = ctx.pop("_tp_line_price", None)
+        line_now = leg_line
+        last_line = leg_line
         if not hit:
             if gate_why:
                 summary["below_cost"].append({"short": "", "reason": gate_why})
@@ -7673,18 +8504,7 @@ def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
             continue
         sell_hit = True
         _state_live_add(day, now_ts, hit)
-        # ITEM-9 2026-12-10 (owner ruling): the manual hold_only lock no longer
-        # blocks BUILTIN sells on the box. The cloud is the single place that
-        # decides a position is held (W0 flag write); the box used to mirror it
-        # here AND in the ported-sell loop below, so one stuck flag silently
-        # disabled every exit (000995 held a locked position through the whole
-        # 12-08 session). The readout `plan_now["hold_only"]` is kept so the box
-        # log still shows the cloud flag, but it no longer skips a leg.
         plan_now = _tp_plan_of(day, symbol) or {}
-        # SEESAW 2026-12-08: both "hold and T only" and "protection only" skip the
-        # Stage-0 half sale -- a half take-profit on an intact trend just wastes the
-        # position (owner's rate-hike read). Stop/trim/trailing clear are unaffected:
-        # they are protection, not profit-taking.
         _pool_action = str(plan_now.get("pool_action") or "")
         if kind == "take_profit" and (
                 plan_now.get("defensive") or _pool_action in ("hold_and_t", "reduce_only")):
@@ -7692,60 +8512,46 @@ def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
                                        "code": symbol, "reason": "defensive_skip_tp"})
             continue
         seen_kinds.add(kind)
-        # SELL-EXIT-20261208: remember this round CRITERION line for the reset buffer.
-        # The _confirm_sell signature stays untouched (gates 236/255 pin it).
         _STATE.setdefault("sell_lines", {})[(day, symbol, kind)] = line_now
         if gate_why:
             summary["below_cost"].append({"short": hit["short_code"],
                                           "reason": gate_why})
+        hit_lines[kind] = line_now
         if kind == "take_profit":
-            # HUANGTAI-TP-AUDIT-20261207 (owner ruling #1): Stage 0 is no
-            # longer the one sell leg that skips the observation window.
-            # On 2026-12-07 09:35:35 a single tick at 16.53 sold 000995
-            # half a second after the line was crossed. It now waits out
-            # the same 2-round / 60-second / rebound window as every other
-            # full exit; `_confirm_sell` itself is unchanged.
-            if _confirm_sell(day, symbol, kind, now_ts, last):
-                signals = [(hit, "live")]
-            else:
+            ok = _confirm_sell(day, symbol, kind, now_ts, last)
+            if not ok:
                 bull = None
                 summary["skipped"].append({"short": hit["short_code"],
                                            "reason": _sell_pending_reason(day, symbol, kind)})
         elif kind == "take_profit_clear":
-            # TP-LADDER 2026-11-24: same window as the clear-out line --
-            # a retrace that is one tick deep must not dump the rest. The
-            # bull signal does NOT extend it: the rest of a position
-            # follows its peak mechanically (owner ruling 4), and the
-            # dragon leg's "off the board" is not a judgement call either.
-            if _confirm_sell(day, symbol, kind, now_ts, last, rebound=False):
-                signals = [(hit, "live")]
-            else:
+            ok = _confirm_sell(day, symbol, kind, now_ts, last, rebound=False)
+            if not ok:
                 bull = None
                 summary["skipped"].append({"short": hit["short_code"],
                                            "reason": _sell_pending_reason(day, symbol, kind)})
         elif kind == "stop_loss":
-            # The clear line waits out the observation window, but its
-            # settlement is unconditional: D-6 lets a signal MOVE the line
-            # (max 1 point) and never lets it DEFER a confirmed exit.
-            if _confirm_sell(day, symbol, kind, now_ts, last):
-                signals = [(hit, "live")]
-            else:
-                # A pending CLEAR still blocks a same-round buy: "waiting to
-                # confirm" must never be read as "nothing wrong, buy more".
+            ok = _confirm_sell(day, symbol, kind, now_ts, last)
+            if not ok:
                 bull = None
                 summary["skipped"].append({"short": hit["short_code"],
                                            "reason": _sell_pending_reason(day, symbol, kind)})
         elif kind == "reduce":
-            # SELL-LEG-GUARD: `rule_bull_override` is retired. A fresh long
-            # signal already widened this line via `_shifted_lines`; there
-            # is no second "hold" decision left to make here.
-            if _confirm_sell(day, symbol, kind, now_ts, last):
-                signals = [(hit, "live")]
-            else:
+            ok = _confirm_sell(day, symbol, kind, now_ts, last)
+            if not ok:
                 bull = None
                 summary["skipped"].append({"short": hit["short_code"],
                                            "reason": _sell_pending_reason(day, symbol, kind)})
-        break
+        else:
+            ok = False
+        if ok:
+            confirmed.append((kind, hit, leg_line))
+    if confirmed:
+        _kind, hit, line_now = confirmed[0]
+        signals = [(hit, "live")]
+    elif hit_lines:
+        line_now = hit_lines.get(next(iter(hit_lines)))
+    else:
+        line_now = last_line
     return signals, sell_hit, seen_kinds, bull, line_now
 
 

@@ -81,6 +81,29 @@ class ClientProcessStateTest(unittest.TestCase):
         with mock.patch.object(up.sys, "platform", "win32"):
             self.assertEqual(up.client_process_state("XtItClient.exe", boom), "unknown")
 
+    # 路径级进程探测：命中/未命中/缺 ExecutablePath 歧义分别返回三态。
+    def test_exe_path_probe_matches_running_stopped_and_ambiguous(self):
+        with mock.patch.object(up.sys, "platform", "win32"):
+            self.assertEqual(
+                up.client_process_state_by_path(
+                    r"C:\QMT_FACAI\bin.x64\XtItClient.exe",
+                    _runner("FOUND=2 EXACT=1 MISSING=0")),
+                "running")
+            self.assertEqual(
+                up.client_process_state_by_path(
+                    r"C:\QMT_FACAI\bin.x64\XtItClient.exe",
+                    _runner("FOUND=1 EXACT=0 MISSING=0")),
+                "stopped")
+            self.assertEqual(
+                up.client_process_state_by_path(
+                    r"C:\QMT_FACAI\bin.x64\XtItClient.exe",
+                    _runner("FOUND=1 EXACT=0 MISSING=1")),
+                "unknown")
+        with mock.patch.object(up.sys, "platform", "darwin"):
+            self.assertEqual(
+                up.client_process_state_by_path(r"C:\QMT\XtItClient.exe", None),
+                "unknown")
+
 
 class StrategyLogSnapshotTest(unittest.TestCase):
     """日志位置从已安装策略文件推，不把安装目录写死。"""

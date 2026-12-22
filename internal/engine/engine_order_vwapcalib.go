@@ -82,6 +82,10 @@ func vwapPullbackConfig() vwapcalib.Config {
 	}
 }
 
+// VWAPPullbackConfig 导出静态真源装配的校准配置，供 export_vwap_curves 复用同一份阈值。
+// English: exported view of the single-source calibration config for the export CLI.
+func VWAPPullbackConfig() vwapcalib.Config { return vwapPullbackConfig() }
+
 // vwapPullbackTodayRegime 返回当日的归一化 regime：仅 tRegimeNow 新鲜（0<=age<=TRegimeStaleSeconds）
 // 才采用，否则回落 range；不读 Regime.AsOf（那是缓存装配时刻，不是读数年龄）。
 func (e *Engine) vwapPullbackTodayRegime(now time.Time) string {
@@ -103,6 +107,16 @@ func (e *Engine) vwapPullbackTodayRegime(now time.Time) string {
 
 // loadVWAPPullbackCurve 从分钟库与指数日线构建当日某票的校准曲线（不含当日）。
 func (e *Engine) loadVWAPPullbackCurve(st *store.DB, code, today string, cfg vwapcalib.Config) (vwapcalib.Curve, string) {
+	return LoadVWAPPullbackCurve(st, code, today, cfg)
+}
+
+// LoadVWAPPullbackCurve 抽出的包级导出入口（无 receiver 状态）：export_vwap_curves 与引擎镜像
+// 共用同一条取数/过滤/指数 regime 逻辑，保证盒子共享曲线与云端 §B6 逐值同源。
+// English: package-level shared loader used by both the engine mirror and the export CLI.
+func LoadVWAPPullbackCurve(st *store.DB, code, today string, cfg vwapcalib.Config) (vwapcalib.Curve, string) {
+	if st == nil {
+		return vwapcalib.EmptyCurve(), "no_store"
+	}
 	suffix := withSuffix(code)
 	scale := cfg.ScaleMinutes
 	counts, err := st.MinuteDayCounts(suffix, scale)

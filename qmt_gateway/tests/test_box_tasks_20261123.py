@@ -88,6 +88,23 @@ class ArchiveExportsScriptTests(unittest.TestCase):
         self.assertLess(whatif_marks[0], move)
         self.assertLess(whatif_marks[1], purge)
 
+    def test_facai_branch_is_explicit_and_whitelisted(self):
+        # §FACAI-ISOLATION：默认档仍只认 D:\qmt；只有 -Instance facai 且根/归档根
+        # 都精确等于登记常量才放行；facai 档仍不许把归档根放进导出根内。
+        self.assertIn('[string]$Instance = ""', self.src)
+        self.assertIn('$FacaiFixedRoot = "C:\\qmt\\facai\\Stock"', self.src)
+        self.assertIn('$FacaiArchiveRoot = "C:\\qmt\\facai-archive"', self.src)
+        self.assertIn('($Instance -eq "facai") -and ($rootFull -eq $FacaiFixedRoot)', self.src)
+        self.assertIn('if ($archFull -ne $FacaiArchiveRoot)', self.src)
+        self.assertIn("ARCHIVE_RESULT=ABORT reason=archive_root_mismatch", self.src)
+        self.assertIn("$archFull.StartsWith($FacaiFixedRoot + '\\')", self.src)
+        # 默认档那句护栏原样保留（测试/门禁字面锁）。
+        self.assertIn('$FixedRoot = "D:\\qmt"', self.src)
+        self.assertIn('$rootFull -ne $FixedRoot', self.src)
+        # facai 档不得借道默认 D 盘根；未知实例名也拒（fail-closed）。
+        self.assertIn('($Instance -eq "facai") -and ($rootFull -ne $FacaiFixedRoot)', self.src)
+        self.assertIn("ARCHIVE_RESULT=ABORT reason=bad_instance instance={0}", self.src)
+
 
 class InstallTasksShapeTests(unittest.TestCase):
     """§UPLINK-CADENCE / §CLIENT-REVIVE-BOOT：任务触发器与设置补丁的形状。"""
@@ -134,6 +151,250 @@ class InstallTasksShapeTests(unittest.TestCase):
         posture_names = re.findall(r"@\{ N = \$T(\d+); Boot = \$", self.src)
         self.assertEqual(sorted(posture_names, key=int),
                          ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
+
+    def test_admin_default_task_literals_stay_unchanged(self):
+        # admin 不传 -TaskPrefix/-ToolsDir：十条旧字面任务名一个字节都不改；
+        # 默认 Tr 动作仍把 -GatewayDir 直接带到 watchdog。
+        for name in ("QMTF-Client-Ensure", "QMTF-Client-Start", "QMTF-Gateway-Ensure",
+                     "QMTF-Close", "QMTF-Carrier-Update", "QMTF-Gateway-Start",
+                     "QMTF-Carrier-Update-Intraday", "QMTF-Uplink",
+                     "QMTF-Export-Archive", "QMTF-Uplink-Hot"):
+            self.assertIn('"%s"' % name, self.src)
+        self.assertIn('-Mode {2} -GatewayDir "{3}"', self.src)
+        self.assertIn("$T1 = \"${TaskPrefix}Client-Ensure\"", self.src)
+        self.assertIn('$TH = "${TaskPrefix}History-Sync"', self.src)
+        self.assertIn("TASKS_REREAD_MATCH=1 tasks=10", self.src)
+
+    def test_facai_prefix_overrides_ten_names_and_wrappers(self):
+        # facai：QMTFF- 前缀覆盖十条主任务，额外 $TH 历史同步；薄 wrapper 内嵌九个实例参数。
+        self.assertIn('[string]$TaskPrefix = ""', self.src)
+        self.assertIn('[string]$InstanceName = ""', self.src)
+        self.assertIn("$InstanceMode = ($TaskPrefix -ne \"\" -and $TaskPrefix -ne \"QMTF-\")", self.src)
+        for suffix in ("Client-Ensure", "Client-Start", "Gateway-Ensure", "Close",
+                       "Carrier-Update", "Gateway-Start", "Carrier-Update-Intraday",
+                       "Uplink", "Export-Archive", "Uplink-Hot"):
+            self.assertIn('"${TaskPrefix}%s"' % suffix, self.src)
+        self.assertIn('$TH = "${TaskPrefix}History-Sync"', self.src)
+        self.assertIn("if ($WrapperMode)", self.src)
+        for key in ("INSTANCE_NAME={0}", "QMT_EXE={1}", "QMT_ROOT={2}", "GATEWAY_DIR={3}",
+                    "GATEWAY_PORT={4}", "TASK_PREFIX={5}", "EXPORT_ROOT={6}",
+                    "ARCHIVE_ROOT={7}", "BRIDGE_DIR={8}"):
+            self.assertIn(key, self.src)
+        for wrapper in ("watchdog_instance.ps1", "start_gateway_instance.ps1",
+                        "archive_instance.ps1", "history_sync_instance.ps1"):
+            self.assertIn(wrapper, self.src)
+        # 不生成 instance.env（方案 B：参数内嵌在 wrapper 里）。
+        for line in self.src.splitlines():
+            if "instance.env" in line:
+                self.assertTrue(line.lstrip().startswith("#"),
+                                "只允许注释提及 instance.env: " + line)
+
+    def test_facai_missing_params_fail_closed(self):
+        for anchor in ("TASKS_RESULT=ABORT reason=missing_instance_params",
+                       "TASKS_RESULT=ABORT reason=missing_qmt_exe",
+                       "TASKS_RESULT=ABORT reason=missing_bridge_dir",
+                       "TASKS_RESULT=ABORT reason=missing_history_sync_params",
+                       "TASKS_RESULT=ABORT reason=no_tools_dir"):
+            self.assertIn(anchor, self.src)
+
+    def test_wrappers_only_written_under_apply_dry_run_zero_write(self):
+        # dry-run 零写盘：wrapper 经 Write-Entry，非 -Apply 只打 WOULD_WRITE。
+        self.assertIn("function Write-Entry([string]$path, [string]$content) {", self.src)
+        self.assertIn("if (-not $Apply) {", self.src)
+        self.assertIn('Write-Host ("WOULD_WRITE script={0}" -f $path)', self.src)
+        self.assertIn("if ($WrapperMode -and $Apply -and -not (Test-Path $ToolsDir)) {", self.src)
+        # 历史同步任务：仅实例模式注册；DAILY 08:00；admin 不注册（tasks=10 锚不变）。
+        self.assertIn("if ($InstanceMode) {", self.src)
+        self.assertIn('"/SC", "DAILY", "/ST", "08:00"', self.src)
+        self.assertIn("reason=no_history_sync_script", self.src)
+        # T9 归档入口：有实例走 wrapper，无实例仍用 $ArchiveScript。
+        self.assertIn("function ArchiveEntry([string]$defaultPath) {", self.src)
+        self.assertIn("if ($InstanceMode) { return (Join-Path $ToolsDir \"archive_instance.ps1\") }", self.src)
+
+    def test_uninstall_uses_same_prefix(self):
+        blk = self.src[self.src.index("if ($Uninstall) {"):self.src.index("# 九条注册。")]
+        self.assertIn("$uninstallNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)", blk)
+        self.assertIn("if ($InstanceMode) { $uninstallNames += $TH }", blk)
+        self.assertIn("WOULD_DELETE task={0}", blk)
+        self.assertIn("schtasks /Delete /TN $t /F", blk)
+
+
+class HistorySyncScriptTests(unittest.TestCase):
+    """§FACAI-HISTORY-SYNC（2026-12-22 §10）：admin -> facai 历史数据同步脚本静态锁。"""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(_REPO, "deploy", "qmt-friend", "sync_qmt_history.ps1"), "rb") as fh:
+            cls.raw = fh.read()
+        cls.src = cls.raw.decode("utf-8-sig")
+
+    def test_script_is_pure_ascii_and_has_char_code_defaults(self):
+        bad = [b for b in self.raw if b > 127]
+        self.assertEqual(bad, [], "sync_qmt_history.ps1 必须纯 ASCII: %r" % bad[:8])
+        self.assertIn("[string]$SourceDataDir = \"\"", self.src)
+        self.assertIn("[string]$TargetDataDir = \"\"", self.src)
+        self.assertIn('[string]$Markets = "SH,SZ,BJ"', self.src)
+        self.assertIn("[switch]$WhatIf", self.src)
+        self.assertIn("$qmtDir = -join [char[]]@(0x4E1C, 0x839E, 0x8BC1, 0x5238", self.src)
+        self.assertIn('"D:\\" + $qmtDir + "\\datadir"', self.src)
+        self.assertIn('"C:\\" + $qmtDir + "\\datadir"', self.src)
+
+    def test_market_whitelist_only(self):
+        self.assertIn('$allowed = @("SH", "SZ", "BJ")', self.src)
+        self.assertIn('HISTORY-SYNC RESULT=SKIP copied=0 skipped=0 reason=bad_market market=', self.src)
+        self.assertIn("HISTORY-SYNC RESULT=SKIP copied=0 skipped=0 reason=no_markets", self.src)
+        self.assertIn("foreach ($mk in $wanted) {", self.src)
+        self.assertIn("$srcRoot = Join-Path $SourceDataDir $mk", self.src)
+        # 不碰 userdata/config/token/下载队列（代码行里没有任何这类子目录拼法），也不删除目标。
+        code = "\n".join(l for l in self.src.splitlines() if not l.lstrip().startswith("#"))
+        for banned in ("userdata", "download", "token", "config"):
+            self.assertNotIn(banned, code.lower(), "历史同步脚本不应触及 %r" % banned)
+        self.assertNotIn("Remove-Item", code)
+        self.assertNotIn("Move-Item", code)
+
+    def test_newer_only_copy_and_skip_failures_no_delete(self):
+        self.assertIn("$f.LastWriteTimeUtc -gt $cur.LastWriteTimeUtc", self.src)
+        self.assertIn("$skipped++", self.src)
+        self.assertIn('reason=copy_failed', self.src)
+        self.assertIn("if ($WhatIf) {", self.src)
+        self.assertIn("HISTORY-SYNC WOULD_COPY rel=", self.src)
+        self.assertIn("HISTORY-SYNC RESULT=SKIP copied=0 skipped=0 would_copy=", self.src)
+        self.assertIn("reason=whatif", self.src)
+        self.assertIn('HISTORY-SYNC RESULT=OK copied=', self.src)
+        self.assertIn("copy_failed", self.src)
+        self.assertNotIn("Delete", self.src)
+
+
+class FriendInstanceStaticTests(unittest.TestCase):
+    """§FACAI-ISOLATION 其余脚本的静态隔离锁（无 pwsh 环境仍可判红）。"""
+
+    def test_start_gateway_port_default_and_override(self):
+        src = _read("deploy/qmt-friend/start_gateway.ps1")
+        self.assertIn("[int]$GatewayPort   = 8789", src)
+        self.assertIn("$port = $GatewayPort", src)
+        self.assertNotIn("$port = 8789", src)
+
+    def test_watchdog_path_scoped_client_and_probe_host(self):
+        src = _read("deploy/qmt-friend/watchdog.ps1")
+        self.assertIn("function Get-ClientProcesses {", src)
+        self.assertIn("$want = [IO.Path]::GetFullPath($QmtExe).ToLowerInvariant()", src)
+        self.assertIn("$ep = [string]$p.ExecutablePath", src)
+        self.assertIn("if ($norm -eq $want) { $hits += $p }", src)
+        self.assertIn("function Resolve-ProbeHost([string]$gwDir) {", src)
+        self.assertIn("QUANT_GATEWAY_BIND=(.+)$", src)
+        self.assertIn("$probeHost = Resolve-ProbeHost $GatewayDir", src)
+        self.assertIn("Stop-Process -Id $cp.ProcessId -Force", src)
+        self.assertNotIn("Get-Process -Name", src)
+        # 既有字面锁保留
+        self.assertEqual(sum(1 for l in src.splitlines()
+                             if re.search(r"DayOfWeek|Saturday|Sunday", l)), 4)
+        self.assertIn("$winEnd   = $now.Date.AddHours(15).AddMinutes(25)", src)
+        self.assertIn("$first = (Get-Date).Date.AddHours(15).AddMinutes(30)", src)
+        self.assertEqual(src.count("outside_ensure_window"), 1)
+
+    def test_stop_leg_path_scoped_gateway_and_ambiguous_warn_only(self):
+        src = _read("deploy/qmt-friend/stop_leg.ps1")
+        self.assertIn("$gwTarget = [System.IO.Path]::GetFullPath((Join-Path $GatewayDir \"gateway.py\"))", src)
+        self.assertIn("$cl.IndexOf($gwTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0", src)
+        self.assertIn("STOPLEG step=skip_ambiguous pid={0} reason=gateway_path_not_instance", src)
+        self.assertNotIn("Where-Object { $_.CommandLine -match", src)
+        # 顺序锁保留：DISABLE -> Stop-Process -> stop-cmd
+        self.assertLess(src.index("schtasks /Change /TN $t /DISABLE"),
+                        src.index("Stop-Process -Id $p.ProcessId -Force"))
+        self.assertLess(src.index("Stop-Process -Id $p.ProcessId -Force"),
+                        src.index("stop-cmd --cmd $cmd --db $db"))
+
+    def test_ensure_config_full_instance_keys_and_acl_fail_closed(self):
+        src = _read("deploy/qmt-friend/ensure_friend_gateway_config.ps1")
+        for k in ("carrier_gateway_port", "carrier_gateway_start_task", "carrier_client_start_task",
+                  "carrier_client_exe", "carrier_gateway_dir", "uplink_export_roots",
+                  "uplink_strategy_file", "carrier_strategy_file", "carrier_ensure_task",
+                  "carrier_updater_script", "carrier_state_dir", "carrier_temp_dir",
+                  "bridge_report_dir"):
+            self.assertIn(k, src, "ensure 缺配置键：" + k)
+        self.assertIn("[int]$GatewayPort = 8789", src)
+        self.assertIn('$cfg.listen       = "${OverlayIP}:${GatewayPort}"', src)
+        self.assertIn('$cfg | Add-Member -Force -NotePropertyName "db" -NotePropertyValue (Join-Path $GatewayDir "data.db")', src)
+        self.assertIn('"FRIENDCFG_RESULT=ABORT reason=$code"', src)
+        self.assertIn('Fail "instance $InstanceName missing $rk" ("missing_" + $rk.ToLowerInvariant())', src)
+        self.assertIn("existing_config_unparseable", src)
+        self.assertIn("icacls $backup /inheritance:r", src)
+        self.assertIn("icacls $envPath /inheritance:r", src)
+        self.assertIn("$checks += ($back.carrier_gateway_port -eq $GatewayPort)", src)
+        self.assertIn("($back.db -eq (Join-Path $GatewayDir \"data.db\"))", src)
+
+    def test_enroll_temp_token_acl_and_finally(self):
+        src = _read("deploy/qmt-friend/enroll.ps1")
+        self.assertIn("icacls $tmpTok /inheritance:r", src)
+        self.assertIn("try {", src)
+        self.assertIn("} finally {", src)
+        self.assertIn("Remove-Item $tmpTok -Force -ErrorAction SilentlyContinue", src)
+        self.assertLess(src.index("icacls $tmpTok"), src.index("cmd /c $cmd"))
+        self.assertIn("GatewayPort = $GatewayPort", src)
+        self.assertIn('$gwStartTask = "${TaskPrefix}Gateway-Start"', src)
+        self.assertIn("QUANT_GATEWAY_BIND=(.+)$", src)
+
+    def test_install_local_executor_probe_host_regex_clean(self):
+        src = _read("deploy/qmt-friend/install_local_executor.ps1")
+        self.assertIn("$probeHost = \"127.0.0.1\"", src)
+        self.assertIn("$probePort = $GatewayPort", src)
+        self.assertIn('if ($bindV -match "^(.+):(\\d+)$")', src)
+        self.assertNotIn("(\\\\d+)", src)
+        self.assertIn('("http://${probeHost}:${probePort}/health")', src)
+
+    def test_switch_and_uninstall_executor_path_scoped(self):
+        sw = _read("deploy/qmt-friend/switch_execution_mode.ps1")
+        self.assertIn("$execTarget = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir \"local_executor.py\"))", sw)
+        self.assertIn("$venvPrefix = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir \".venv\"))", sw)
+        self.assertIn("STOPPING skip_ambiguous pid={0} reason=path_not_instance", sw)
+        self.assertIn("$cl.IndexOf($execTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0", sw)
+        un = _read("deploy/qmt-friend/uninstall.ps1")
+        self.assertIn("[string]$TaskPrefix  = \"QMTF-\"", un)
+        self.assertIn("if (-not $GatewayTask) { $GatewayTask = $TaskPrefix + \"Gateway-Ensure\" }", un)
+        self.assertIn("if (-not $CloseTask) { $CloseTask = $TaskPrefix + \"Close\" }", un)
+        self.assertIn('$execTarget = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir "local_executor.py"))', un)
+        self.assertIn("UNINSTALL step=executor_unclassified pid={0}", un)
+        self.assertIn("@taskArgsX", un)
+        self.assertIn("PURGE-{0}-{1}", un)
+
+    def test_update_local_executor_path_scoped_and_ascii(self):
+        with open(os.path.join(_REPO, "scripts", "update_local_executor.ps1"), "rb") as fh:
+            raw = fh.read()
+        self.assertEqual([b for b in raw if b > 127], [], "update_local_executor.ps1 必须纯 ASCII")
+        src = raw.decode("utf-8-sig")
+        self.assertIn("[string]$ExecutorDir = \"\"", src)
+        self.assertIn("$venvTarget = Join-Path $ExecutorDir \".venv\\Scripts\\python.exe\"", src)
+        self.assertIn("if ($epNorm -eq $venvNorm) { $matched = $true }", src)
+        self.assertIn("reason=unclassified_process", src)
+        self.assertIn('$ProcessName = "local_executor"', src)
+        self.assertIn("scope=local_executor_only", src)
+        for banned in ("xtitclient", "qmtf-client", "qmtf-gateway-ensure", "sendkeys", "uiautomation"):
+            self.assertNotIn(banned, src.lower(), "update_local_executor.ps1 禁词 " + banned)
+
+    def test_place_bridges_parametrized_with_bom(self):
+        with open(os.path.join(_REPO, "scripts", "place_bridges.ps1"), "rb") as fh:
+            raw = fh.read()
+        self.assertEqual(raw[:3], b"\xef\xbb\xbf", "place_bridges.ps1 丢了 BOM")
+        src = raw.decode("utf-8-sig")
+        self.assertIn('[string]$GatewayDir = "C:\\qmt\\quant-trading-v2\\qmt_gateway"', src)
+        self.assertIn('[string]$QmtRoot = ""', src)
+        self.assertIn("Copy-Item (Join-Path $GatewayDir 'qmt_bridge_strategy.py')", src)
+
+    def test_flow_collector_instance_prefix_and_abort(self):
+        start = _read("deploy/qmt-friend/start_flow_collector.ps1")
+        self.assertIn("[switch]$RequireInstancePython", start)
+        self.assertIn('Anchor "ABORT" "no_instance_python"', start)
+        self.assertIn('$PythonExe = "C:\\Python312\\python.exe"', start)
+        tasks = _read("deploy/qmt-friend/install_flow_collector_tasks.ps1")
+        self.assertIn('[string]$TaskPrefix = "QMTF-"', tasks)
+        self.assertIn('$j.Name = $TaskPrefix + $suffix', tasks)
+        self.assertIn("-RequireInstancePython", tasks)
+        self.assertIn("-GatewayDir \"{2}\"", tasks)
+        self.assertIn('Write-Host ("DELETED task=" + $j.Name)', tasks)
+        # 默认三条任务字面仍在源文本中。
+        for nm in ("QMTF-Flow-Collector-Start-0925", "QMTF-Flow-Collector-Start-1255",
+                   "QMTF-Flow-Collector-Start-1535"):
+            self.assertIn(nm, tasks)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,9 @@ var Loc = func() *time.Location {
 // Now 当前北京时间。
 func Now() time.Time { return time.Now().In(Loc) }
 
+// NowUTC 当前 UTC 时刻（时间戳口径；交易日/北京墙钟仍走 Now/DayCompactOf）。
+func NowUTC() time.Time { return Now().UTC() }
+
 // In 把任意时刻转换为北京时区视图（不改变时刻本身）。
 func In(t time.Time) time.Time { return t.In(Loc) }
 

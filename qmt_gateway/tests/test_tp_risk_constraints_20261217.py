@@ -258,7 +258,7 @@ class ConfirmSellCloseBudgetTest(unittest.TestCase):
             "sell_confirm_window_min": 15,
             "sell_confirm_window_cap_min": 30,
             "sell_confirm_window_min_stop_loss": 5,
-            "sell_confirm_window_min_take_profit_clear": 30,
+            "sell_confirm_window_min_take_profit_clear": 15,
             "sell_confirm_rebound_pct": 0.7,
             "sell_confirm_close_reserve_min": 5,
             "session_windows": [["09:30", "11:30"], ["13:00", "14:52"]],

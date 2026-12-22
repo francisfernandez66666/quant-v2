@@ -37,6 +37,20 @@ param(
     [string]$GatewayDir   = "C:\qmt\quant-trading-v2\qmt_gateway",
     [string]$PythonExe    = "C:\Python312\python.exe",
     [string]$TemplatePath = "",
+    # §FACAI-ISOLATION（2026-12-22）：实例隔离参数（全部带原默认值；admin 不传保持旧行为）。
+    #   -GatewayPort 渲染 listen 的实际端口；facai 传 8790。
+    #   其余为 §8-14 已裁的显式配置键（写入+回读自证；facai 缺任一关键键立即 ABORT 回滚）。
+    [int]$GatewayPort = 8789,
+    [string]$InstanceName = "",
+    [string]$TaskPrefix = "",
+    [string]$ExportRoot = "",
+    [string]$StrategyFile = "",
+    [string]$EnsureTask = "",
+    [string]$UpdaterScript = "",
+    [string]$StateDir = "",
+    [string]$TempDir = "",
+    [string]$BridgeDir = "",
+    [string]$ClientExe = "",
     [switch]$Apply
 )
 
@@ -67,6 +81,18 @@ if ($OverlayIP -notmatch $ipPat) { Fail "OverlayIP not IPv4: $OverlayIP" "BAD_OV
 if ($DecisionIP -notmatch $ipPat) { Fail "DecisionIP not IPv4: $DecisionIP" "BAD_DECISION_IP" }
 if ($OverlayIP -eq $DecisionIP) { Fail "OverlayIP == DecisionIP (同机不需要远端档)" "SAME_IP" }
 if ($OverlayIP -eq "127.0.0.1" -or $OverlayIP.StartsWith("0.")) { Fail "OverlayIP is loopback/unset: $OverlayIP" "OVERLAY_LOOPBACK" }
+if ($GatewayPort -lt 1 -or $GatewayPort -gt 65535) { Fail "GatewayPort out of range: $GatewayPort" "bad_port" }
+# §FACAI-ISOLATION（§8-14）：facai 实例（InstanceName 非空）必须带齐全部关键业务键，缺一即拒（fail-closed）。
+if ($InstanceName) {
+    $required = [ordered]@{
+        TaskPrefix = $TaskPrefix; ExportRoot = $ExportRoot; StrategyFile = $StrategyFile
+        EnsureTask = $EnsureTask; UpdaterScript = $UpdaterScript; StateDir = $StateDir
+        TempDir = $TempDir; BridgeDir = $BridgeDir; ClientExe = $ClientExe
+    }
+    foreach ($rk in $required.Keys) {
+        if (-not $required[$rk]) { Fail "instance $InstanceName missing $rk" ("missing_" + $rk.ToLowerInvariant()) }
+    }
+}
 
 # —— 3) 读模板、填占位（用对象赋值而不是字符串替换：JSON 里的反斜杠/引号踩坑史太多）——
 $cfg = Get-Content -Raw -Encoding UTF8 -Path $TemplatePath | ConvertFrom-Json
@@ -75,10 +101,33 @@ $cfg.user_id      = $UserId
 $cfg.owner_user_id = $UserId
 $cfg.token        = $Token
 $cfg.report_token = $Token
-$cfg.listen       = "${OverlayIP}:8789"
+$cfg.listen       = "${OverlayIP}:${GatewayPort}"
 if (@($cfg.account_tokens).Count -ne 1) { Fail "template account_tokens must hold exactly one entry" "TEMPLATE_TOKENS" }
 $cfg.account_tokens[0].user_id = $UserId
 $cfg.account_tokens[0].token   = $Token
+# §FACAI-ISOLATION（§8-14/§8-17）：db 显式落到本实例网关目录（fresh facai 不再拿到模板里的 admin 库路径）。
+$cfg | Add-Member -Force -NotePropertyName "db" -NotePropertyValue (Join-Path $GatewayDir "data.db")
+# 可选业务键：只有显式传参才写；admin 不传时保持原合并行为（既有配置里的模板外键保留）。
+if ($ExportRoot)     { $cfg | Add-Member -Force -NotePropertyName "uplink_export_roots" -NotePropertyValue @($ExportRoot) }
+if ($StrategyFile)   {
+    $cfg | Add-Member -Force -NotePropertyName "uplink_strategy_file" -NotePropertyValue $StrategyFile
+    $cfg | Add-Member -Force -NotePropertyName "carrier_strategy_file" -NotePropertyValue $StrategyFile
+}
+if ($EnsureTask)     { $cfg | Add-Member -Force -NotePropertyName "carrier_ensure_task" -NotePropertyValue $EnsureTask }
+if ($UpdaterScript)  { $cfg | Add-Member -Force -NotePropertyName "carrier_updater_script" -NotePropertyValue $UpdaterScript }
+if ($StateDir) {
+    $cfg | Add-Member -Force -NotePropertyName "carrier_state_dir" -NotePropertyValue $StateDir
+    $cfg | Add-Member -Force -NotePropertyName "uplink_state_dir" -NotePropertyValue $StateDir
+}
+if ($TempDir)        { $cfg | Add-Member -Force -NotePropertyName "carrier_temp_dir" -NotePropertyValue $TempDir }
+if ($BridgeDir)      { $cfg | Add-Member -Force -NotePropertyName "bridge_report_dir" -NotePropertyValue $BridgeDir }
+if ($InstanceName) {
+    $cfg | Add-Member -Force -NotePropertyName "carrier_gateway_port" -NotePropertyValue $GatewayPort
+    $cfg | Add-Member -Force -NotePropertyName "carrier_gateway_start_task" -NotePropertyValue ($TaskPrefix + "Gateway-Start")
+    $cfg | Add-Member -Force -NotePropertyName "carrier_client_start_task" -NotePropertyValue ($TaskPrefix + "Client-Start")
+    $cfg | Add-Member -Force -NotePropertyName "carrier_client_exe" -NotePropertyValue $ClientExe
+    $cfg | Add-Member -Force -NotePropertyName "carrier_gateway_dir" -NotePropertyValue $GatewayDir
+}
 
 $cfgPath = Join-Path $GatewayDir "config.xt.json"
 $envPath = Join-Path $GatewayDir "friend.env"
@@ -87,7 +136,7 @@ $backup  = "$cfgPath.pre-friendcfg-$stamp"
 
 if (-not $Apply) {
     Info "缺省只检视不写盘（加 -Apply 才落盘）。计划写入：listen=$($cfg.listen) owner=$UserId account_tail=$($Account.Substring([Math]::Max(0, $Account.Length - 4)))"
-    Info "profile-check 将以 QUANT_GATEWAY_BIND=$($cfg.listen) / ALLOWED_IPS=$DecisionIP 运行"
+    Info "profile-check 将以 QUANT_GATEWAY_BIND=$($cfg.listen) / ALLOWED_IPS=$DecisionIP,$OverlayIP 运行"
     Write-Host "FRIENDCFG apply=0 written=0 account_tail=$($Account.Substring([Math]::Max(0, $Account.Length - 4))) owner=$UserId"
     Write-Host "FRIENDCFG_RESULT=DRYRUN"
     exit 0
@@ -97,6 +146,9 @@ if (-not $Apply) {
 $hadOriginal = Test-Path $cfgPath
 if ($hadOriginal) {
     Copy-Item $cfgPath $backup -Force
+    # 备份里含 token：与主配置同样收敛 ACL（§8-17）
+    $sidB = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    icacls $backup /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" /grant "*${sidB}:(F)" | Out-Null
     Info "已备份原配置 -> $backup"
 }
 
@@ -113,7 +165,11 @@ if (Test-Path $cfgPath) {
                 $cfg | Add-Member -Force -NotePropertyName $p.Name -NotePropertyValue $p.Value
             }
         }
-    } catch { }
+    } catch {
+        # §8-17（owner 已裁）：已有配置损坏时明确告警并中止，绝不静默覆盖原文件/丢额外业务键。
+        Warn ("existing config parse failed, refusing to overwrite: " + $_.Exception.Message)
+        Fail "existing config unparseable; original file preserved" "existing_config_unparseable"
+    }
 }
 $json = $cfg | ConvertTo-Json -Depth 6
 # PS5.1 把空数组序列化成 ""/null，report_uplink 见字符串会当成一个假导出根路径。
@@ -137,7 +193,9 @@ Set-Content -Path $envPath -Value @(
     "ALLOWED_IPS=$DecisionIP,$OverlayIP",
     "PYTHON_EXE=$PythonExe"
 ) -Encoding ASCII
-Info "已写 $envPath（供看门狗/计划任务注入）"
+$sidE = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls $envPath /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" /grant "*${sidE}:(F)" | Out-Null
+Info "已写 $envPath（供看门狗/计划任务注入；ACL: Administrators+SYSTEM）"
 
 # —— 6) 让网关自己判一次：判据真源在 gateway.py，本脚本不复制规则 ——
 $gwPy = Join-Path $GatewayDir "gateway.py"
@@ -147,7 +205,7 @@ $oldBind = $env:QUANT_GATEWAY_BIND
 $oldAllow = $env:ALLOWED_IPS
 try {
     $env:QUANT_GATEWAY_BIND = $cfg.listen
-    $env:ALLOWED_IPS = $DecisionIP
+    $env:ALLOWED_IPS = "$DecisionIP,$OverlayIP"
     # PS5.1: stderr lines become ErrorRecords under EAP=Stop -> wrap the native call.
     $eapP = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
@@ -181,12 +239,27 @@ $checks = @(
     ($back.account -eq $Account),
     ($back.user_id -eq $UserId),
     ($back.owner_user_id -eq $UserId),
-    ($back.listen -eq "$($OverlayIP):8789"),
+    ($back.listen -eq "${OverlayIP}:${GatewayPort}"),
     ($back.quotes_enabled -eq $false),
     ($back.failover_enable -eq $false),
     (@($back.account_tokens).Count -eq 1),
-    ($back.account_tokens[0].token -eq $Token)
+    ($back.account_tokens[0].token -eq $Token),
+    ($back.db -eq (Join-Path $GatewayDir "data.db"))
 )
+if ($ExportRoot)    { $checks += (@($back.uplink_export_roots).Count -eq 1 -and @($back.uplink_export_roots)[0] -eq $ExportRoot) }
+if ($StrategyFile)  { $checks += ($back.uplink_strategy_file -eq $StrategyFile); $checks += ($back.carrier_strategy_file -eq $StrategyFile) }
+if ($EnsureTask)    { $checks += ($back.carrier_ensure_task -eq $EnsureTask) }
+if ($UpdaterScript) { $checks += ($back.carrier_updater_script -eq $UpdaterScript) }
+if ($StateDir)      { $checks += ($back.carrier_state_dir -eq $StateDir); $checks += ($back.uplink_state_dir -eq $StateDir) }
+if ($TempDir)       { $checks += ($back.carrier_temp_dir -eq $TempDir) }
+if ($BridgeDir)     { $checks += ($back.bridge_report_dir -eq $BridgeDir) }
+if ($InstanceName) {
+    $checks += ($back.carrier_gateway_port -eq $GatewayPort)
+    $checks += ($back.carrier_gateway_start_task -eq ($TaskPrefix + "Gateway-Start"))
+    $checks += ($back.carrier_client_start_task -eq ($TaskPrefix + "Client-Start"))
+    $checks += ($back.carrier_client_exe -eq $ClientExe)
+    $checks += ($back.carrier_gateway_dir -eq $GatewayDir)
+}
 $match = -not ($checks -contains $false)
 Write-Host "REREAD_MATCH=$(if ($match) { 1 } else { 0 }) fields=$($checks.Count)"
 if (-not $match) {

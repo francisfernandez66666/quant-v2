@@ -87,6 +87,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Source,
     [string]$Target = "C:\qmt\quant-trading-v2\qmt_gateway",
     [string]$ProcessName = "local_executor",
+    [string]$ExecutorDir = "",
     [string]$ExpectedVersion = "",
     [switch]$Apply,
     [switch]$SkipRestart
@@ -104,6 +105,12 @@ function Abort($step, $reason) {
 # scheduler does not have to know the version.
 $installed = Join-Path $Target "local_executor.py"
 $stopMarker = Join-Path $Target "STOP_AUTO_UPDATE"
+# FACAI isolation: executor dir defaults to legacy sibling derivation; explicit
+# -ExecutorDir scopes venv/mode files and the process match to this instance only.
+if (-not $ExecutorDir) {
+    $execRoot = Split-Path $Target -Parent
+    $ExecutorDir = Join-Path $execRoot "local_executor"
+}
 
 # Write the "stop automatic updates" marker.
 #
@@ -268,11 +275,30 @@ if ($SkipRestart) {
     $stopped = 0
     $started = 0
     try {
-        $procs = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
-        foreach ($p in $procs) {
-            try { $p.CloseMainWindow() | Out-Null } catch { }
-            $p | Stop-Process -Force -ErrorAction SilentlyContinue
-            $stopped++
+        # Path-scoped stop: only python processes whose ExecutablePath is this
+        # instance venv interpreter or whose CommandLine names this instance
+        # executor script are stopped; ambiguous matches are warn-only.
+        $execTarget = Join-Path $ExecutorDir "local_executor.py"
+        $venvTarget = Join-Path $ExecutorDir ".venv\Scripts\python.exe"
+        $execNorm = [System.IO.Path]::GetFullPath($execTarget).ToLowerInvariant()
+        $venvNorm = [System.IO.Path]::GetFullPath($venvTarget).ToLowerInvariant()
+        $allPy = @(Get-CimInstance Win32_Process -Filter "Name like '%python%'" -ErrorAction SilentlyContinue)
+        foreach ($p in $allPy) {
+            $cmd = [string]$p.CommandLine
+            $ep = [string]$p.ExecutablePath
+            if (-not $cmd -and -not $ep) { continue }
+            $matched = $false
+            if ($ep) {
+                try { $epNorm = [System.IO.Path]::GetFullPath($ep).ToLowerInvariant() } catch { $epNorm = $ep.ToLowerInvariant() }
+                if ($epNorm -eq $venvNorm) { $matched = $true }
+            }
+            if ($cmd -and ($cmd.ToLowerInvariant().Contains($execNorm) -or $cmd.ToLowerInvariant().Contains($venvNorm))) { $matched = $true }
+            if ($matched) {
+                Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+                $stopped++
+            } elseif ($cmd -and ($cmd -match "(?i)local_executor")) {
+                Write-Host ("UPDATE_RESTART=warn reason=unclassified_process pid={0}" -f $p.ProcessId)
+            }
         }
         # Give the old process a moment to release its handles on the
         # state file before the new one opens it.
@@ -284,9 +310,8 @@ if ($SkipRestart) {
         # and let the QMTF-Exec-Ensure scheduler relaunch -- do not invent a
         # third runtime. The relaunch must ALSO carry the bridge/local
         # interlock, or an update could silently create a second order leg.
-        $root = Split-Path $Target -Parent
-        $venvPy = Join-Path $root "local_executor\.venv\Scripts\python.exe"
-        $modeFile = Join-Path $root "local_executor\execution_mode.json"
+        $venvPy = Join-Path $ExecutorDir ".venv\Scripts\python.exe"
+        $modeFile = Join-Path $ExecutorDir "execution_mode.json"
         if (Test-Path $venvPy) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $venvPy

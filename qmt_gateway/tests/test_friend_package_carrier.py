@@ -123,6 +123,14 @@ class TestFriendPackageCarrier(unittest.TestCase):
             "scripts/update_local_executor.bat",
             "deploy/qmt-friend/watchdog.ps1",
             "deploy/qmt-friend/install_local_executor.ps1",
+            # §FACAI-ISOLATION（2026-12-22）：采集器与历史同步随包出厂；归档脚本经源映射落包。
+            "qmt_gateway/flow_collector.py",
+            "deploy/qmt-friend/setup_flow_collector.ps1",
+            "deploy/qmt-friend/start_flow_collector.ps1",
+            "deploy/qmt-friend/install_flow_collector_tasks.ps1",
+            "deploy/qmt-friend/flow_collector.template.json",
+            "deploy/qmt-friend/sync_qmt_history.ps1",
+            "deploy/qmt-win/archive_exports.ps1",
         ]
         for w in want:
             self.assertIn(w, rels, "白名单漏了：" + w)
@@ -146,8 +154,25 @@ class TestFriendPackageCarrier(unittest.TestCase):
                       "payload/tools/build_local_executor.py",
                       "payload/tools/derive_carrier_params.py",
                       "payload/qmt_gateway/carrier_updater.py",
+                      "payload/qmt_gateway/flow_collector.py",
+                      "payload/qmt_gateway/flow_proxy.py",
+                      "payload/tools/setup_flow_collector.ps1",
+                      "payload/tools/start_flow_collector.ps1",
+                      "payload/tools/install_flow_collector_tasks.ps1",
+                      "payload/tools/flow_collector.template.json",
+                      "payload/tools/sync_qmt_history.ps1",
+                      "payload/tools/archive_exports.ps1",
                       "payload/MANIFEST.json"):
                 self.assertIn(n, names, "包内缺文件：" + n)
+            # 归档脚本源映射：包内那份必须与仓库唯一源逐字节一致（不做第二份副本）。
+            for dst_rel, src_path in (
+                    ("payload/tools/archive_exports.ps1",
+                     os.path.join(REPO, "deploy", "qmt-win", "archive_exports.ps1")),
+                    ("payload/tools/flow_collector.template.json",
+                     os.path.join(FRIEND_DIR, "flow_collector.template.json"))):
+                with open(src_path, "rb") as fh:
+                    self.assertEqual(z.read(dst_rel), fh.read(),
+                                     "包内文件与仓库源不一致：" + dst_rel)
             tpl = z.read("payload/qmt_gateway/qmt_internal_strategy.py").decode("utf-8")
             self.assertIn('STRATEGY_VERSION = "v00-00000000"', tpl)
             self.assertIn("_PORTED_INLINE = {}", tpl)
@@ -274,7 +299,13 @@ class TestFriendPackageCarrier(unittest.TestCase):
         for k in ("STEP1_MANIFEST", "STEP4_LAYOUT", "STEP4B_ARTIFACTS",
                   "STEP5_BRIDGE", "LEG_INSTALL=ABORT", "LEG_INSTALL=PASS",
                   "[switch]$Apply", "artifact_copy_sha_mismatch",
-                  "qmt_internal_strategy.py", "Get-FileHash", "SecureString"):
+                  "qmt_internal_strategy.py", "Get-FileHash", "SecureString",
+                  "[int]$GatewayPort = 8789", '[string]$TaskPrefix = "QMTF-"',
+                  '[string]$InstanceName = ""', "[string]$ToolsDir = \"\"",
+                  "[string]$HistoryScript = \"\"", "[string]$ExportRoot = \"\"",
+                  "[string]$ArchiveRoot = \"\"", "[string]$BridgeDir = \"\"",
+                  "STEP8_TOOLS copied=", "tasks=10", "TASKS_REREAD_MATCH=1",
+                  "-c $cfgPath9 --profile-check", "GatewayPort = $GatewayPort"):
             self.assertIn(k, text, "install.ps1 缺锚点：" + k)
         code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
         self.assertNotIn('token = "', code, "钥匙字面量进了安装器")

@@ -157,12 +157,14 @@ class TestReportFieldsContractIntact(unittest.TestCase):
         # 日志缺失时后两键按事实缺席（omitempty），契约面只登记"可能出现的并集"。有意新增。
         # §SIGNAL-ATTRIBUTION（2026-12-03）再补 signal_price：载体备注回传的决策价随成交/委托
         # 行上行（§294 ⑨ 同时锁 consumed_by_event 与 uplink 发出集）；缺键=未回传，由云端推导。
+        # §MINUTE-K-BOX（2026-12-22 P4）再补 rows / scale：盒端分钟 K 上行事件（type=minute_bars）
+        # 携带 scale 与每票 bars 数组 rows——有意新增，不是漂移。
         self.assertEqual(
             sorted(c["report_event_fields"]),
             sorted(["amount", "asset", "at", "broker", "client_proc", "code", "confirm_state",
                     "cost", "created_at", "data_ts", "day", "day_high", "day_low", "fee", "from",
                     "last", "line_sl", "line_tp", "name", "order_id", "positions", "price",
-                    "price_source", "qty", "reason", "remark", "shadow", "side",
+                    "price_source", "qty", "reason", "remark", "rows", "scale", "shadow", "side",
                     "side_unverified", "signal_id", "signal_price", "skips", "snapshot",
                     "stamp_tax", "status", "strategy_log_age_sec", "strategy_log_at",
                     "strategy_version", "synced", "trade_id", "traded_at", "ts", "type",

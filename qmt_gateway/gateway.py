@@ -1635,7 +1635,11 @@ class Gateway:
         """
         broker_connected = self.active_broker.is_connected()
         # §FACAI-BOX-SIGNALS（2026-12-18）：烘焙时代健康读数——盒内策略进程存活且日志新鲜。
-        client_proc = box_liveness.client_process_state()
+        _cexe = str(self.cfg.get("carrier_client_exe") or "").strip()
+        if _cexe:
+            client_proc = box_liveness.client_process_state_by_path(_cexe)
+        else:
+            client_proc = box_liveness.client_process_state()
         strat_file = (self.cfg.get("carrier_strategy_file")
                       or self.cfg.get("uplink_strategy_file") or "")
         snap = box_liveness.strategy_log_snapshot(strat_file)

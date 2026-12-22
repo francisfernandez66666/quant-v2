@@ -1530,7 +1530,8 @@
    "qmt_gateway/tests/test_trading_calendar_cli.py",
    "W167/mirror/qmt_gateway/close_gate.py",
    "tests/test_close_gate_logic.py",
-   "qmt_gateway/leg_ops.py"
+   "qmt_gateway/leg_ops.py",
+   "deploy/qmt-friend/start_gateway.ps1"
   ],
   "168": [
    "qmt_gateway/leg_ops.py",
@@ -1540,7 +1541,8 @@
    "deploy/qmt-friend/stop_leg.ps1",
    "deploy/qmt-friend/enroll.ps1",
    "W168/mirror/qmt_gateway/leg_ops.py",
-   "tests/test_leg_ops.py"
+   "tests/test_leg_ops.py",
+   "deploy/qmt-friend/start_gateway.ps1"
   ],
   "169": [
    "qmt_gateway/gateway.py",
@@ -1580,7 +1582,15 @@
    "deploy/qmt-friend/install.ps1",
    "qmt_gateway/tests/test_friend_package.py",
    "W171/neutered.sh",
-   "tests/test_friend_package.py"
+   "tests/test_friend_package.py",
+   "qmt_gateway/tests/test_friend_package_carrier.py",
+   "deploy/qmt-friend/setup_flow_collector.ps1",
+   "deploy/qmt-friend/start_flow_collector.ps1",
+   "deploy/qmt-friend/install_flow_collector_tasks.ps1",
+   "deploy/qmt-friend/flow_collector.template.json",
+   "deploy/qmt-friend/sync_qmt_history.ps1",
+   "deploy/qmt-win/archive_exports.ps1",
+   "qmt_gateway/flow_collector.py"
   ],
   "173": [
    "internal/trading/external_brain.go",
@@ -1622,7 +1632,14 @@
    "scripts/sync_live_rules.py",
    "qmt_gateway/strategy_switches_snapshot.js",
    "WORK173B/qmt_gateway/local_executor_params.js",
-   "qmt_gateway/carrier_updater.py"
+   "qmt_gateway/carrier_updater.py",
+   "deploy/qmt-friend/start_gateway.ps1",
+   "deploy/qmt-friend/install_local_executor.ps1",
+   "deploy/qmt-friend/switch_execution_mode.ps1",
+   "deploy/qmt-friend/update_leg.ps1",
+   "scripts/place_bridges.ps1",
+   "qmt_gateway/tests/test_update_qmt_strategy.py",
+   "qmt_gateway/tests/test_local_executor_build_update.py"
   ],
   "174": [
    "internal/engine/consult.go",
@@ -1817,7 +1834,8 @@
    "internal/server/carrier_test.go",
    "scripts/carrier_hot_reload_gz.py",
    "qmt_gateway/tests/test_local_executor_build_update.py",
-   "internal/engine/m12_cash_gate_test.go"
+   "internal/engine/m12_cash_gate_test.go",
+   "qmt_gateway/tests/test_update_qmt_strategy.py"
   ],
   "192": [
    "cmd/anchor-backfill-live/main.go",
@@ -2416,7 +2434,7 @@
    "internal/server/flow_status.go",
    "qmt_gateway/flow_collector.py",
    "qmt_gateway/contract/flow_ingest.js",
-   "deploy/qmt-friend/flow_collector.template.js",
+   "deploy/qmt-friend/flow_collector.template.json",
    "deploy/qmt-friend/setup_flow_collector.ps1",
    "deploy/qmt-friend/start_flow_collector.ps1",
    "deploy/qmt-friend/install_flow_collector_tasks.ps1",
@@ -2427,7 +2445,8 @@
    "web/src/__tests__/flow_factor_card_stock_20261128.test.js",
    "web/src/pages/Research*.js*",
    "web/src/__tests__/research_moneyflow_gate_banner_20261128.test.js",
-   "cmd/researchd/main.go"
+   "cmd/researchd/main.go",
+   "qmt_gateway/tests/test_flow_collector.py"
   ],
   "262": [
    "scripts/check_comments.js",
@@ -3438,7 +3457,10 @@
    "qmt_gateway/tests/test_carrier_multitenant_20261202.py",
    "qmt_gateway/tests/test_hotreload_static_params.py",
    "scripts/derive_carrier_params.py",
-   "scripts/verify_changes.sh"
+   "scripts/verify_changes.sh",
+   "qmt_gateway/report_uplink.py",
+   "qmt_gateway/tests/test_box_heartbeat_20261123.py",
+   "deploy/qmt-friend/ensure_friend_gateway_config.ps1"
   ],
   "368": [
    "internal/server/server*.go",
@@ -3647,6 +3669,83 @@
    "docs/CHANGE_REVIEW_20261221_OPS_L1.md",
    "docs/OBSERVABILITY_GZ_20261220.md",
    "docs/DEPLOY_GZ_UBUNTU_20261107.md"
+  ],
+  "394": [
+   "cmd/export_vwap_curves/**",
+   "internal/vwapcalib/**",
+   "internal/config/carrier_knobs.go",
+   "cmd/derive_carrier_params/main.go",
+   "scripts/derive_carrier_params.py",
+   "qmt_gateway/local_executor_params.json",
+   "qmt_gateway/local_executor.py",
+   "qmt_gateway/qmt_internal_strategy.py",
+   "scripts/carrier_hot_reload_gz.py",
+   "internal/store/minute_export_codes.go",
+   "internal/engine/engine_order_vwapcalib.go",
+   "qmt_gateway/tests/test_vwap_pullback_shared_20261222.py",
+   "qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py",
+   "scripts/verify_changes.sh"
+  ],
+  "395": [
+   "qmt_gateway/qmt_internal_strategy.py",
+   "qmt_gateway/tests/test_sell_ladder_pending_20261222.py",
+   "qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py",
+   "qmt_gateway/tests/test_sell_obs_hot_reload_20261218.py",
+   "scripts/verify_changes.sh"
+  ],
+  "396": [
+   "qmt_gateway/qmt_internal_strategy.py",
+   "qmt_gateway/report_uplink.py",
+   "qmt_gateway/contract/report_fields.json",
+   "internal/server/minute_bars_ingest.go",
+   "internal/server/minute_bars_ingest_test.go",
+   "internal/server/qmt_report.go",
+   "internal/server/report_contract_test.go",
+   "internal/store/minute_klines.go",
+   "internal/store/minute_klines_test.go",
+   "cmd/dataload/minute_sync.go",
+   "cmd/dataload/minute_sync_fallback.go",
+   "cmd/dataload/minute_sync_test.go",
+   "cmd/dataload/main.go",
+   "internal/scheduler/worker_tasks.go",
+   "internal/scheduler/worker_minute_test.go",
+   "scripts/carrier_hot_reload_gz.py",
+   "qmt_gateway/tests/test_minute_bars_upload_20261222.py",
+   "qmt_gateway/tests/test_report_uplink.py",
+   "qmt_gateway/tests/test_report_contract.py",
+   "scripts/verify_changes.sh"
+  ],
+  "397": [
+   "deploy/qmt-friend/ensure_friend_gateway_config.ps1",
+   "deploy/qmt-friend/enroll.ps1",
+   "deploy/qmt-friend/install.ps1",
+   "deploy/qmt-friend/install_flow_collector_tasks.ps1",
+   "deploy/qmt-friend/install_local_executor.ps1",
+   "deploy/qmt-friend/install_tasks.ps1",
+   "deploy/qmt-friend/start_flow_collector.ps1",
+   "deploy/qmt-friend/start_gateway.ps1",
+   "deploy/qmt-friend/stop_leg.ps1",
+   "deploy/qmt-friend/switch_execution_mode.ps1",
+   "deploy/qmt-friend/sync_qmt_history.ps1",
+   "deploy/qmt-friend/uninstall.ps1",
+   "deploy/qmt-friend/watchdog.ps1",
+   "deploy/qmt-win/archive_exports.ps1",
+   "scripts/update_qmt_strategy.ps1",
+   "scripts/update_local_executor.ps1",
+   "scripts/place_bridges.ps1",
+   "scripts/build_friend_package.sh",
+   "qmt_gateway/box_liveness.py",
+   "qmt_gateway/carrier_updater.py",
+   "qmt_gateway/gateway.py",
+   "qmt_gateway/report_uplink.py",
+   "qmt_gateway/tests/test_box_tasks_20261123.py",
+   "qmt_gateway/tests/test_update_qmt_strategy.py",
+   "qmt_gateway/tests/test_carrier_updater.py",
+   "qmt_gateway/tests/test_box_heartbeat_20261123.py",
+   "qmt_gateway/tests/test_health_strategy_connected_20261218.py",
+   "qmt_gateway/tests/test_friend_package_carrier.py",
+   "scripts/gate_sections_manifest.json",
+   "scripts/verify_changes.sh"
   ]
  }
 }

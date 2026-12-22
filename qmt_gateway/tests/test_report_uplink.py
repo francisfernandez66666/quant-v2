@@ -474,14 +474,17 @@ class TestEnvelopeShape(unittest.TestCase):
             # （两者都由各自行为腿单独钉住，主夹具的“四类齐全”不要求它们出现）。
             # SELL-OBS-HOTRELOAD（2026-12-18）: 主夹具没有策略日志，因而不产生快照事件；
             # 精确键集由新增的 sell_obs 行为腿单独钉住。
-            if t in ("diagnostic", "holdings_watch", "sell_obs_snapshot"):
+            # MINUTE-K-BOX（2026-12-22）: 主夹具同样没有策略日志，minute_bars 由
+            # test_minute_bars_upload_20261222.py 单独钉精确键集。
+            if t in ("diagnostic", "holdings_watch", "sell_obs_snapshot", "minute_bars"):
                 continue
             for e in self._by_type(t):
                 seen_types.add(t)
                 self.assertEqual(set(e.keys()), set(keys),
                                  "事件 %s 发出键集与 golden.report_uplink_emitted_fields 不一致" % t)
         self.assertEqual(seen_types,
-                         set(want.keys()) - {"diagnostic", "holdings_watch", "sell_obs_snapshot"},
+                         set(want.keys()) - {"diagnostic", "holdings_watch",
+                                             "sell_obs_snapshot", "minute_bars"},
                          "夹具应逐类各至少发出一条（diagnostic 除外），都要被钉到")
 
     def test_diagnostic_event_on_missing_exports(self):

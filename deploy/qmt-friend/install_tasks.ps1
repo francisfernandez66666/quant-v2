@@ -47,6 +47,21 @@ param(
     [string]$PythonExe   = "C:\Python312\python.exe",
     # §EXPORT-ARCHIVE（2026-11-23）：归档脚本路径（与本脚本同目录分发）。
     [string]$ArchiveScript = "",
+    # §FACAI-ISOLATION（2026-12-22）：实例隔离参数。全部带原默认值；admin 不传 = 旧行为逐字不变。
+    #   -TaskPrefix 非空 ⇒ 十条任务名换成 <prefix><suffix>，且 T1/T3/T4/T6/T9/历史同步改走薄 wrapper
+    #   （schtasks /TR 261 字符上限：facai 的 QMT/网关全路径塞不进命令行）。
+    [string]$TaskPrefix = "",
+    [string]$InstanceName = "",
+    [int]$GatewayPort = 8789,
+    [string]$ExportRoot = "",
+    [string]$ArchiveRoot = "",
+    [string]$ArchiveInstance = "",
+    [string]$BridgeDir = "",
+    [string]$QmtRoot = "",
+    [string]$ToolsDir = "",
+    [string]$HistoryScript = "",
+    [string]$SourceDataDir = "",
+    [string]$TargetDataDir = "",
     [switch]$Apply,
     [switch]$Uninstall,
     # §SYSTEM-TASKS（2026-11-20 现场）：置位时把任务注册成 SYSTEM（ServiceAccount, Highest）而不是
@@ -66,7 +81,10 @@ $ErrorActionPreference = "Stop"
 
 if ($Interactive) { $RunAsSystem = $false }
 
-if (-not $Watchdog) { $Watchdog = Join-Path $PSScriptRoot "watchdog.ps1" }
+if (-not $Watchdog) {
+    if ($ToolsDir) { $Watchdog = Join-Path $ToolsDir "watchdog.ps1" }
+    else { $Watchdog = Join-Path $PSScriptRoot "watchdog.ps1" }
+}
 if (-not (Test-Path $Watchdog)) {
     Write-Host "TASKS_RESULT=ABORT reason=no_watchdog path=$Watchdog"
     exit 2
@@ -110,13 +128,59 @@ $T9 = "QMTF-Export-Archive"
 # 只发 holdings_watch,carrier_shadow，绝不发 fills（fills 仍只走 T8）。
 $T10 = "QMTF-Uplink-Hot"
 
+# §FACAI-ISOLATION（2026-12-22）：实例前缀覆盖。admin 不传 -TaskPrefix ⇒ 上面十条旧字面量
+# 一个字节都不变；facai 传 QMTFF- ⇒ 十条任务名统一换前缀，卸载/复读也走同一组变量。
+$TaskPrefix = ([string]$TaskPrefix).Trim()
+$InstanceMode = ($TaskPrefix -ne "" -and $TaskPrefix -ne "QMTF-")
+# admin 经 §8-8 同步重注册时显式传 -ToolsDir/-QmtExe（走 wrapper 以传全路径 QmtExe，
+# 规避 /TR 261 字符上限）；不传任何实例参数保持旧动作形态逐字不变。
+$WrapperMode = ($InstanceMode -or $ToolsDir -ne "")
+if ($InstanceMode) {
+    $T1 = "${TaskPrefix}Client-Ensure"
+    $T2 = "${TaskPrefix}Client-Start"
+    $T3 = "${TaskPrefix}Gateway-Ensure"
+    $T4 = "${TaskPrefix}Close"
+    $T5 = "${TaskPrefix}Carrier-Update"
+    $T6 = "${TaskPrefix}Gateway-Start"
+    $T7 = "${TaskPrefix}Carrier-Update-Intraday"
+    $T8 = "${TaskPrefix}Uplink"
+    $T9 = "${TaskPrefix}Export-Archive"
+    $T10 = "${TaskPrefix}Uplink-Hot"
+    if (-not $ToolsDir) {
+        Write-Host "TASKS_RESULT=ABORT reason=no_tools_dir（实例任务必须指向持久 tools 目录，不能指临时解压目录）"
+        exit 2
+    }
+}
+$TH = "${TaskPrefix}History-Sync"
+
 function Tr($mode) {
+    if ($WrapperMode) {
+        return ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Mode {2}' -f `
+            $PsExe, (Join-Path $ToolsDir "watchdog_instance.ps1"), $mode)
+    }
     return ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Mode {2} -GatewayDir "{3}"' -f `
         $PsExe, $Watchdog, $mode, $GatewayDir)
 }
 
+function StartGatewayEntry([string]$defaultPath) {
+    if ($WrapperMode) { return (Join-Path $ToolsDir "start_gateway_instance.ps1") }
+    return $defaultPath
+}
+
+function ArchiveEntry([string]$defaultPath) {
+    if ($InstanceMode) { return (Join-Path $ToolsDir "archive_instance.ps1") }
+    return $defaultPath
+}
+
+function HistoryEntry([string]$defaultPath) {
+    if ($InstanceMode) { return (Join-Path $ToolsDir "history_sync_instance.ps1") }
+    return $defaultPath
+}
+
 if ($Uninstall) {
-    foreach ($t in @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)) {
+    $uninstallNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)
+    if ($InstanceMode) { $uninstallNames += $TH }
+    foreach ($t in $uninstallNames) {
         if (-not $Apply) {
             Write-Host ("WOULD_DELETE task={0}" -f $t)
             continue
@@ -136,8 +200,13 @@ $jobs = @(
     @{ Name = $T3; Sc = "MINUTE"; Mn = 5; Tr = (Tr "GatewayEnsure"); It = $false },
     @{ Name = $T4; Sc = "MINUTE"; Mn = 5; Tr = (Tr "Close"); It = $false },
     @{ Name = $T6; Sc = "ONCE";  St = "23:59"; It = $false;
-       Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -GatewayDir "{2}"' -f `
-             $PsExe, (Join-Path $PSScriptRoot "start_gateway.ps1"), $GatewayDir) },
+       Tr = $(if ($WrapperMode) {
+             '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
+               $PsExe, (StartGatewayEntry (Join-Path $PSScriptRoot "start_gateway.ps1"))
+         } else {
+             '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -GatewayDir "{2}"' -f `
+               $PsExe, (Join-Path $PSScriptRoot "start_gateway.ps1"), $GatewayDir
+         }) },
     @{ Name = $T5; Sc = "DAILY"; St = "15:40"; It = $false;
        Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
              $PsExe, (Join-Path $GatewayDir "carrier_run.ps1")) },
@@ -152,12 +221,27 @@ $jobs = @(
              $PsExe, (Join-Path $GatewayDir "report_run.ps1")) },
     @{ Name = $T9; Sc = "DAILY"; St = "07:10"; It = $false;
        Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
-             $PsExe, $ArchiveScript) },
+             $PsExe, (ArchiveEntry $ArchiveScript)) },
     # §HUANGTAI P4：DAILY + /RI 10 + /DU 06:00，不用 /ET（/ET 会把结束边界钉在注册当天）。
     @{ Name = $T10; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"; It = $false;
        Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
              $PsExe, (Join-Path $GatewayDir "report_run_hot.ps1")) }
 )
+
+# §FACAI-ISOLATION（2026-12-22）：dry-run 零写盘（wrapper 也不落盘）。只有 -Apply 才写。
+if ($WrapperMode -and $Apply -and -not (Test-Path $ToolsDir)) {
+    New-Item -ItemType Directory -Path $ToolsDir -Force | Out-Null
+}
+function Write-Entry([string]$path, [string]$content) {
+    if (-not $Apply) {
+        Write-Host ("WOULD_WRITE script={0}" -f $path)
+        return
+    }
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    foreach ($ch in $content.ToCharArray()) { if ([int]$ch -gt 127) { $enc = New-Object System.Text.UTF8Encoding($true); break } }
+    [System.IO.File]::WriteAllText($path, $content, $enc)
+    Write-Host ("WROTE {0}" -f (Split-Path -Leaf $path))
+}
 
 # carrier_run.ps1: short /TR wrapper for T5; python comes from friend.env (261-char /TR limit)
 $carrierRun = Join-Path $GatewayDir "carrier_run.ps1"
@@ -186,8 +270,11 @@ $ErrorActionPreference = $eap
 $out | ForEach-Object { Write-Host $_ }
 exit $LASTEXITCODE
 '@
-[System.IO.File]::WriteAllText($carrierRun, $carrierRunSrc, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "WROTE carrier_run.ps1"
+# §FACAI-ISOLATION：非默认实例的转发脚本默认目录改为本实例目录（admin 不传时逐字节不变）。
+if ($GatewayDir -ne "C:\qmt\quant-trading-v2\qmt_gateway") {
+    $carrierRunSrc = $carrierRunSrc.Replace("C:\qmt\quant-trading-v2\qmt_gateway", $GatewayDir)
+}
+Write-Entry $carrierRun $carrierRunSrc
 
 # report_run.ps1: /TR wrapper for T8 QMTF-Uplink. Runs report_uplink --once every minute
 # (trading session). This is what makes a MANUAL App sell show up in the cloud within ~1 min:
@@ -214,8 +301,10 @@ $ErrorActionPreference = $eap
 $out | ForEach-Object { Write-Host $_ }
 exit $LASTEXITCODE
 '@
-[System.IO.File]::WriteAllText($reportRun, $reportRunSrc, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "WROTE report_run.ps1"
+if ($GatewayDir -ne "C:\qmt\quant-trading-v2\qmt_gateway") {
+    $reportRunSrc = $reportRunSrc.Replace("C:\qmt\quant-trading-v2\qmt_gateway", $GatewayDir)
+}
+Write-Entry $reportRun $reportRunSrc
 
 # report_run_hot.ps1: /TR wrapper for T10 QMTF-Uplink-Hot. 与 T8 同一 python 取数姿势
 # （friend.env），只把 --types 收窄到持仓观测 + 影子判定；python 路径仍不进 /TR。
@@ -241,8 +330,75 @@ $ErrorActionPreference = $eap
 $out | ForEach-Object { Write-Host $_ }
 exit $LASTEXITCODE
 '@
-[System.IO.File]::WriteAllText($reportRunHot, $reportRunHotSrc, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "WROTE report_run_hot.ps1"
+if ($GatewayDir -ne "C:\qmt\quant-trading-v2\qmt_gateway") {
+    $reportRunHotSrc = $reportRunHotSrc.Replace("C:\qmt\quant-trading-v2\qmt_gateway", $GatewayDir)
+}
+Write-Entry $reportRunHot $reportRunHotSrc
+
+# §FACAI-ISOLATION（2026-12-22）：facai 薄 wrapper（方案 B，owner §8-9 已裁）。
+# 每个需要实例参数的任务入口生成一个薄 wrapper，内嵌实例路径/端口/任务名后转调原脚本；
+# 不生成 instance.env；不修改 admin 原脚本。缺关键参数直接 ABORT（fail-closed）。
+if ($WrapperMode) {
+    $wrapTag = $(if ($InstanceName) { $InstanceName } else { "admin" })
+    if ($InstanceMode) {
+        if (-not $InstanceName -or -not $ExportRoot -or -not $ArchiveRoot -or -not $ArchiveInstance) {
+            Write-Host "TASKS_RESULT=ABORT reason=missing_instance_params"
+            exit 2
+        }
+        if (-not $HistoryScript) { $HistoryScript = Join-Path $ToolsDir "sync_qmt_history.ps1" }
+        if (-not $SourceDataDir -or -not $TargetDataDir) {
+            Write-Host "TASKS_RESULT=ABORT reason=missing_history_sync_params"
+            exit 2
+        }
+    }
+    if (-not $QmtExe) {
+        Write-Host "TASKS_RESULT=ABORT reason=missing_qmt_exe"
+        exit 2
+    }
+    if (-not $QmtRoot -and $QmtExe) {
+        $QmtRoot = Split-Path -Parent (Split-Path -Parent $QmtExe)
+    }
+    if ($InstanceMode -and -not $BridgeDir) {
+        Write-Host "TASKS_RESULT=ABORT reason=missing_bridge_dir"
+        exit 2
+    }
+    $metaLine = ("# INSTANCE_NAME={0} QMT_EXE={1} QMT_ROOT={2} GATEWAY_DIR={3} GATEWAY_PORT={4} TASK_PREFIX={5} EXPORT_ROOT={6} ARCHIVE_ROOT={7} BRIDGE_DIR={8}" -f `
+        $wrapTag, $QmtExe, $QmtRoot, $GatewayDir, $GatewayPort, $TaskPrefix, $ExportRoot, $ArchiveRoot, $BridgeDir)
+    $wdSrc = @'
+# Generated thin wrapper for instance {0}; do not edit.
+{8}
+param([string]$Mode = "ClientEnsure")
+& "{1}" -Mode $Mode -GatewayDir "{2}" -PythonExe "{3}" -QmtExe "{4}" -ClientTask "{5}" -GatewayTask "{6}" -GatewayPort {7}
+exit $LASTEXITCODE
+'@ -f $wrapTag, $Watchdog, $GatewayDir, $PythonExe, $QmtExe, $T2, $T6, $GatewayPort, $metaLine
+    Write-Entry (Join-Path $ToolsDir "watchdog_instance.ps1") $wdSrc
+    $sgSrc = @'
+# Generated thin wrapper for instance {0}; do not edit.
+{5}
+param()
+& "{1}" -GatewayDir "{2}" -PythonExe "{3}" -GatewayPort {4}
+exit $LASTEXITCODE
+'@ -f $wrapTag, (Join-Path $ToolsDir "start_gateway.ps1"), $GatewayDir, $PythonExe, $GatewayPort, $metaLine
+    Write-Entry (Join-Path $ToolsDir "start_gateway_instance.ps1") $sgSrc
+    if ($InstanceMode) {
+        $archSrc = @'
+# Generated thin wrapper for instance {0}; do not edit.
+{5}
+param()
+& "{1}" -Root "{2}" -ArchiveRoot "{3}" -Instance "{4}"
+exit $LASTEXITCODE
+'@ -f $wrapTag, (Join-Path $ToolsDir "archive_exports.ps1"), $ExportRoot, $ArchiveRoot, $ArchiveInstance, $metaLine
+        Write-Entry (Join-Path $ToolsDir "archive_instance.ps1") $archSrc
+        $hsSrc = @'
+# Generated thin wrapper for instance {0}; do not edit.
+{4}
+param()
+& "{1}" -SourceDataDir "{2}" -TargetDataDir "{3}" -Markets "SH,SZ,BJ"
+exit $LASTEXITCODE
+'@ -f $wrapTag, $HistoryScript, $SourceDataDir, $TargetDataDir, $metaLine
+        Write-Entry (Join-Path $ToolsDir "history_sync_instance.ps1") $hsSrc
+    }
+}
 
 foreach ($j in $jobs) {
     if (-not $Apply) {
@@ -307,6 +463,30 @@ foreach ($j in $jobs) {
     Write-Host ("CREATED task={0}" -f $j.Name)
 }
 
+# §FACAI-HISTORY-SYNC（2026-12-22 §10）：实例模式额外注册一条每日 08:00 的历史数据同步任务。
+# admin 不注册（tasks=10 复读锚不变）；facai 卸载按同前缀清掉。
+if ($InstanceMode) {
+    $hTr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
+        $PsExe, (HistoryEntry (Join-Path $ToolsDir "sync_qmt_history.ps1")))
+    if (-not $Apply) {
+        Write-Host ("WOULD_CREATE task={0} sch=DAILY run={1}" -f $TH, $hTr)
+    } else {
+        if (-not (Test-Path $HistoryScript)) {
+            Write-Host "TASKS_RESULT=ABORT reason=no_history_sync_script path=$HistoryScript"
+            exit 2
+        }
+        $hArgs = @("/Create", "/TN", $TH, "/TR", $hTr, "/SC", "DAILY", "/ST", "08:00")
+        if ($RunAsSystem) { $hArgs += @("/RU", "SYSTEM", "/RL", "HIGHEST") }
+        $hArgs += "/F"
+        & schtasks @hArgs | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host ("TASKS_RESULT=ABORT reason=create_failed task={0} exit={1}" -f $TH, $LASTEXITCODE)
+            exit 2
+        }
+        Write-Host ("CREATED task={0}" -f $TH)
+    }
+}
+
 # §UPLINK-CADENCE / §CLIENT-REVIVE-BOOT（2026-11-23）：注册后统一设置姿态。
 # 为什么必须补这一段：schtasks 没有设置 StartWhenAvailable / 电池策略的开关，而
 # 现网 XML 实读 StartWhenAvailable=false —— 重启窗口里错过的那一跳不会补跑（11-23 09:55
@@ -352,6 +532,14 @@ if ($Apply) {
             exit 2
         }
     }
+    if ($InstanceMode) {
+        try {
+            Set-TaskPosture -Name $TH -BootTrigger:$false
+        } catch {
+            Write-Host ("TASKS_RESULT=ABORT reason=posture_failed task={0}" -f $TH)
+            exit 2
+        }
+    }
     # §QMT-GUI-CWD（2026-12-14 现网实证）：QMT 是 GUI 客户端，`schtasks /TR` 只带 exe、
     # **不带工作目录**；以 SYSTEM 非交互启动时返回 0x80070002（找不到 bin.x64 依赖），
     # 于是"自动更新 → 重启客户端"这条腿一直拉不起 QMT（11:41 的 v491 就是失败后人工重启的）。
@@ -382,7 +570,9 @@ if ($Apply) {
 # 注册后复读自证：十个名字必须在 schtasks 查询里逐个出现（写了不注册＝没有，§164 那批的"写了没跑"同形）
 if ($Apply) {
     $missing = @()
-    foreach ($n in @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)) {
+    $rereadNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)
+    if ($InstanceMode) { $rereadNames += $TH }
+    foreach ($n in $rereadNames) {
         $found = schtasks /Query /TN $n 2>$null
         if (-not $found) { $missing += $n }
     }

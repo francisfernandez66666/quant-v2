@@ -83,6 +83,9 @@ const ASCII_ONLY = new Set([
   // §VWAP-PULLBACK-DYNAMIC（2026-12-21）：新载体动态回踩校准测试与载体同属纯 ASCII 纪律
   //（英文注释覆盖，不写中文）。
   'qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py',
+  // §VWAP-PULLBACK-SHARED / §MINUTE-K-BOX（2026-12-22）：同属纯 ASCII 测试文件。
+  'qmt_gateway/tests/test_vwap_pullback_shared_20261222.py',
+  'qmt_gateway/tests/test_minute_bars_upload_20261222.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。

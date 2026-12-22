@@ -3447,7 +3447,7 @@
     "sell_confirm_window_cap_min": 30,
     "sell_confirm_window_min": 15,
     "sell_confirm_window_min_stop_loss": 5,
-    "sell_confirm_window_min_take_profit_clear": 30,
+    "sell_confirm_window_min_take_profit_clear": 15,
     "sell_hit_buffer_ticks": 1,
     "t_carrier_cap_pct_defensive": 40,
     "t_regime_use_trend": true,
@@ -3658,7 +3658,10 @@
     "vwap_pullback_pct_min": 0.15,
     "vwap_pullback_regime_ma_window": 20,
     "vwap_pullback_regime_slope_lookback": 5,
-    "vwap_pullback_scale_minutes": 5
+    "vwap_pullback_scale_minutes": 5,
+    "vwap_pullback_box_budget_sec": 1,
+    "vwap_pullback_box_max_codes_per_round": 1,
+    "vwap_pullback_box_retry_sec": 300
   },
   "strategy_version": "v16-20261111"
 }

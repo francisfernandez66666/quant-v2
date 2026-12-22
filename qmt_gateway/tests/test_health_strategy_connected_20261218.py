@@ -69,6 +69,18 @@ class StrategyConnectedHealthTest(unittest.TestCase):
         self.assertFalse(h["strategy_connected"])
         self.assertEqual(h["strategy_log_age_sec"], -1)
 
+    def test_health_passes_configured_client_exe_to_probe(self):
+        root = tempfile.mkdtemp()
+        strat = os.path.join(root, "python", "FACAI_CARRIER.py")
+        os.makedirs(os.path.dirname(strat), exist_ok=True)
+        self._touch_log(root, age_sec=5)
+        exe = r"C:\QMT_FACAI\bin.x64\XtItClient.exe"
+        g = self._gw({"carrier_strategy_file": strat, "carrier_client_exe": exe})
+        with mock.patch.object(gw.box_liveness, "client_process_state_by_path",
+                               return_value="running") as probe:
+            g._health_payload()
+        probe.assert_called_once_with(exe)
+
     def test_default_alive_max_age_is_180(self):
         self.assertEqual(gw.DEFAULT_CONFIG.get("strategy_alive_max_age_sec"), 180)
         root = tempfile.mkdtemp()

@@ -176,5 +176,80 @@ class DeliveryAnchorStaticTest(unittest.TestCase):
                          "脚本里任何 Write-Host 都会把投递锚从 stdout 吞掉（P1-1 假红根因）")
 
 
+class PathIsolationStaticTest(unittest.TestCase):
+    """§FACAI-ISOLATION (2026-12-22): instance path isolation + legacy defaults."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.body = open(SCRIPT, encoding="utf-8").read()
+        cls.low = cls.body.lower()
+
+    def test_default_admin_literals_and_flags_preserved(self):
+        for anchor in (
+            '[string]$EnsureTaskName = "QMTF-Client-Ensure",',
+            '[string]$GatewayProcessName = "python",',
+            '[string]$GatewayScriptMatch = "gateway.py",',
+            '[string]$GatewayDir = "",',
+            '[string]$QmtExe = "",',
+            'STRATEGY_UPDATE_RESTART=order=gateway_stop,ensure_stop,client_kill,task_run({0}),gateway_start',
+            "$gwDirResolved = \"C:\\qmt\\quant-trading-v2\\qmt_gateway\"",
+            "$gwScriptFull = Join-Path $gwDirResolved \"gateway.py\"",
+            "if ($cfgDoc.carrier_client_exe) { $qmtExeResolved = [string]$cfgDoc.carrier_client_exe }",
+            "schtasks /Change /TN $EnsureTaskName /ENABLE",
+            "schtasks /Run /TN $EnsureTaskName",
+        ):
+            self.assertIn(anchor, self.body, "update_qmt_strategy 缺旧默认/重启锚：" + anchor)
+        self.assertLess(self.body.index("schtasks /Change /TN $EnsureTaskName /ENABLE"),
+                        self.body.index("schtasks /Run /TN $EnsureTaskName"))
+
+    def test_never_launches_client_and_no_name_wide_kill(self):
+        for forbidden in ("start-process", "start-mp", "xtitclient.exe", "invoke-expression"):
+            self.assertNotIn(forbidden, self.low,
+                             "脚本里出现了 %r：会话内直起客户端会随会话被杀（10-29 实录）" % forbidden)
+        self.assertIn("schtasks /run", self.low)
+        self.assertIn("stop-process", self.low)
+        code = "\n".join(l for l in self.low.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("stop-process -name", code, "禁止按镜像名全局杀进程")
+        self.assertNotIn("get-process -name", code, "禁止按进程名匹配")
+        self.assertIn("function Say($line) { Write-Output $line }", self.body)
+
+    def test_gateway_kill_only_matches_instance_full_path_ambiguous_warn_only(self):
+        gw = self.body[self.body.index("$gwPids = @"):
+                       self.body.index("schtasks /Change /TN $EnsureTaskName /ENABLE")]
+        self.assertIn("Get-CimInstance Win32_Process -Filter \"Name='python.exe'\"", gw)
+        self.assertIn("$cl = [string]$proc.CommandLine", gw)
+        self.assertIn("$cl -notmatch \"gateway\\.py\"", gw)
+        self.assertIn("$cl.ToLowerInvariant().Contains($gwScriptFull.ToLowerInvariant())", gw)
+        self.assertIn("$gwPids += $proc.ProcessId", gw)
+        self.assertIn("} else {", gw)
+        else_seg = gw[gw.index("} else {"):gw.index("foreach ($gwPid in $gwPids)")]
+        self.assertIn("$gwUnclassified++", else_seg)
+        self.assertNotIn("Stop-Process", else_seg, "无法判定归属的 gateway.py 只告警绝不杀")
+        self.assertIn("Stop-Process -Id $gwPid -Force", gw)
+        self.assertIn("gateway_unclassified=", gw)
+
+    def test_client_kill_only_matches_instance_exe_full_path(self):
+        cl = self.body[self.body.index("# §FACAI-ISOLATION：客户端只按本实例"):
+                       self.body.index("Start-Sleep -Milliseconds 800")]
+        self.assertIn("Get-CimInstance Win32_Process", cl)
+        self.assertIn("$ep = [string]$proc.ExecutablePath", cl)
+        self.assertIn("$ep -and ($ep.ToLowerInvariant() -eq $qmtNorm)", cl)
+        self.assertIn("$clientPids += $proc.ProcessId", cl)
+        self.assertIn("Stop-Process -Id $clientPid -Force", cl)
+        self.assertIn("client_kill=skipped reason=no_qmt_exe", cl)
+        self.assertNotIn("Where-Object { $_.CommandLine -match", cl)
+
+    def test_stop_marker_and_version_readback_unchanged(self):
+        for anchor in ("$stopMarker = Join-Path $QmtPythonDir \"STOP_AUTO_UPDATE\"",
+                       "function Stop-AutoUpdate($reason) {",
+                       "Set-Content -Path $stopMarker",
+                       "STRATEGY_STOP_AUTO_UPDATE=1",
+                       "STRATEGY_UPDATE_STAGE=BACKUP ok=1 path=",
+                       "STRATEGY_UPDATE_STAGE=WRITE ok=1 sha256=",
+                       "STRATEGY_UPDATE_STAGE=VERSION ok=1 version=",
+                       "STRATEGY_UPDATE_RESULT=OK"):
+            self.assertIn(anchor, self.body)
+
+
 if __name__ == "__main__":
     unittest.main()

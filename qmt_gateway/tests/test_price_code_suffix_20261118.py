@@ -105,6 +105,7 @@ class PriceCodeSuffix20261118(unittest.TestCase):
         self.mod._STATE["probe_seq"] = 0
         self.mod._STATE.pop("subbed_today", None)
         self.mod._STATE["warned"] = {}
+        self.mod._STATE.pop("hist_bars_cache", None)
 
     # ---- ① the mapping itself ------------------------------------------------
     def test_bare_code_gets_its_market_suffix(self):

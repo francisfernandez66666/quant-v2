@@ -64,6 +64,8 @@ func TestReportContractGolden(t *testing.T) {
 		ConsumedByEvent      map[string][]string `json:"consumed_by_event"`
 		GatewayEmittedFields map[string][]string `json:"gateway_emitted_fields"`
 		UplinkEmittedFields  map[string][]string `json:"report_uplink_emitted_fields"`
+		MinuteBarsRowFields  []string            `json:"minute_bars_row_fields"`
+		MinuteBarsBarFields  []string            `json:"minute_bars_bar_fields"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("golden JSON 解析失败: %v", err)
@@ -86,6 +88,8 @@ func TestReportContractGolden(t *testing.T) {
 			"gateway_emitted_fields":       doc.GatewayEmittedFields,
 			"report_uplink_emitted_fields": doc.UplinkEmittedFields,
 			"consumed_by_event":            doc.ConsumedByEvent,
+			"minute_bars_row_fields":       doc.MinuteBarsRowFields,
+			"minute_bars_bar_fields":       doc.MinuteBarsBarFields,
 		}, "", "  ")
 		if merr != nil {
 			t.Fatal(merr)
@@ -153,6 +157,31 @@ func TestReportContractGolden(t *testing.T) {
 		}
 		if !strings.Contains(string(body), want.anchor) {
 			t.Errorf("§SELL-OBS-HOTRELOAD 接线断裂：%s 里找不到 %q", want.file, want.anchor)
+		}
+	}
+
+	// ③d §MINUTE-K-BOX（2026-12-22 P4）接线锁：minute_bars 事件必须真被接住——
+	// case + 盒 key 归属闸 + 1m->5m 校验/UpsertMinuteBars + 观测文件原子写 + MINUTE_INGEST 日志。
+	// 行/根字段面与 contract JSON 双向对齐（rows 每行 code/day/bars，bars 七列位置数组）。
+	assertSameStringSet(t, "minute_bars_row_fields vs minuteBarsRow 结构体",
+		[]string{"bars", "code", "day"}, doc.MinuteBarsRowFields)
+	assertSameStringSet(t, "minute_bars_bar_fields 七列位置",
+		[]string{"amount", "close", "hhmm", "high", "low", "open", "volume"}, doc.MinuteBarsBarFields)
+	for _, want := range []struct{ file, anchor string }{
+		{"qmt_report.go", `case "minute_bars":`},
+		{"qmt_report.go", "parseMinuteBarsEvent(ev, now)"},
+		{"qmt_report.go", "db.UpsertMinuteBars(bars)"},
+		{"minute_bars_ingest.go", "func parseMinuteBarsEvent("},
+		{"minute_bars_ingest.go", "minute_ingest_state.json"},
+		{"minute_bars_ingest.go", "MINUTE_INGEST uid=%s day=%s codes=%d bars=%d written=%d discarded=%d"},
+		{"minute_bars_ingest.go", "os.Rename"},
+	} {
+		body, rerr := os.ReadFile(want.file)
+		if rerr != nil {
+			t.Fatalf("读取 %s 失败: %v", want.file, rerr)
+		}
+		if !strings.Contains(string(body), want.anchor) {
+			t.Errorf("§MINUTE-K-BOX 接线断裂：%s 里找不到 %q", want.file, want.anchor)
 		}
 	}
 

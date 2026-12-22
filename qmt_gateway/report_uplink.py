@@ -103,14 +103,26 @@ DEFAULT_SHADOW_BATCH_ROWS = 200
 #   默认 reconstruct：现网事故日 journal_missing 5190 次、云端 0 行，旧路径已经证明会失明。
 SHADOW_MODE_RECONSTRUCT = "reconstruct"
 SHADOW_MODE_LEGACY = "legacy_sqlite"
-# T10 只发这两类；T8 仍发全量（含 fills，fills 仍走 T8 的唯一口径不变）。
-HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot")
+# T10/T8 共用类型白名单；T8 仍发全量（含 fills，fills 仍走 T8 的唯一口径不变）。
+HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars")
 # SELL-OBS-HOTRELOAD（2026-12-18）：只扫日志尾部有界窗口，cursor 单独落盘，
 # 绝不放进 uplink_state.json（既有状态契约测试逐键钉死）。
 SELL_OBS_SNAPSHOT_TYPE = "sell_obs_snapshot"
 SELL_OBS_SNAP_MARK = "SELL_OBS_SNAP "
 SELL_OBS_TAIL_WINDOW = 256 * 1024
 SELL_OBS_CURSOR_NAME = "sell_obs_log_state.json"
+# MINUTE-K-BOX (2026-12-22): admin-box 1m->5m upload events. Independent cursor
+# and outbox files; never mixed into uplink_state.json / sell_obs cursor.
+MINUTE_BARS_TYPE = "minute_bars"
+MINUTE_BARS_MARK = "MINUTE_BARS "
+MINUTE_BARS_TAIL_WINDOW = 256 * 1024
+MINUTE_BARS_CURSOR_NAME = "minute_bars_log_state.json"
+MINUTE_BARS_OUTBOX_NAME = "minute_bars_outbox.json"
+MINUTE_BARS_MAX_EVENT_BYTES = 48 * 1024
+MINUTE_BARS_MAX_EVENTS_PER_RUN = 8
+MINUTE_BARS_MAX_ROWS_PER_EVENT = 64
+MINUTE_BARS_MAX_BARS_PER_EVENT = 3072
+MINUTE_BARS_OUTBOX_MAX = 64
 # 观测价的来源词（缺价不许编造：没有 fill/quote 就不发这条）。
 WATCH_PRICE_FILL = "fill"
 WATCH_PRICE_CLOUD = "cloud_quote"
@@ -402,7 +414,96 @@ def _event_hash(event):
 # accounts/<uid>/box_heartbeat.json，前端只渲染，不参与任何判定。
 import box_liveness
 from box_liveness import (DEFAULT_CLIENT_PROCESS, STRATEGY_LOG_PREFIX,  # noqa: F401
-                          client_process_state, strategy_log_snapshot)
+                          client_process_state, client_process_state_by_path,
+                          strategy_log_snapshot)
+
+_MINUTE_CODE_RE = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$")
+_MINUTE_DAY_RE = re.compile(r"^\d{8}$")
+_MINUTE_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def _minute_bars_valid_hhmm(text):
+    m = _MINUTE_HHMM_RE.match(str(text or ""))
+    if not m:
+        return False
+    minute = int(m.group(1)) * 60 + int(m.group(2))
+    if minute % 5 != 0:
+        return False
+    return (575 <= minute <= 690) or (785 <= minute <= 900)
+
+
+def _parse_minute_bars_line(line):
+    """Parse one ASCII MINUTE_BARS log line -> dict or None (pure)."""
+    # 中文：仅解析 MINUTE_BARS v=1 scale=5 行，字段重复/畸形一律丢弃。
+    text = str(line or "").strip()
+    marker = text.find(MINUTE_BARS_MARK)
+    if marker < 0:
+        return None
+    text = text[marker:]
+    tokens = text.split(" ")
+    kv = {}
+    for tok in tokens[1:]:
+        if "=" not in tok:
+            return None
+        key, val = tok.split("=", 1)
+        if key in kv:
+            return None
+        kv[key] = val
+    if kv.get("v") != "1" or kv.get("scale") != "5":
+        return None
+    code = str(kv.get("code") or "").upper()
+    day = str(kv.get("day") or "")
+    if not _MINUTE_CODE_RE.match(code) or not _MINUTE_DAY_RE.match(day):
+        return None
+    seq_raw = str(kv.get("seq") or "")
+    if "/" not in seq_raw:
+        return None
+    left, right = seq_raw.split("/", 1)
+    if not left.isdigit() or not right.isdigit():
+        return None
+    seq = int(left)
+    total = int(right)
+    if seq < 1 or total < 1 or seq > total or total > 256:
+        return None
+    data = str(kv.get("data") or "")
+    if not data:
+        return None
+    bars = []
+    for chunk in data.split(";"):
+        parts = chunk.split(",")
+        if len(parts) != 7:
+            return None
+        hhmm = parts[0]
+        if not _minute_bars_valid_hhmm(hhmm):
+            return None
+        try:
+            vals = [float(parts[i]) for i in range(1, 7)]
+        except (TypeError, ValueError):
+            return None
+        if any(v != v or v in (float("inf"), float("-inf")) for v in vals):
+            return None
+        op, hi, lo, cl, vol, amt = vals
+        if op <= 0.0 or hi <= 0.0 or lo <= 0.0 or cl <= 0.0:
+            return None
+        if lo > min(op, cl) + 1e-9 or hi < max(op, cl) - 1e-9:
+            return None
+        if vol < 0.0 or amt < 0.0:
+            return None
+        bars.append([hhmm, op, hi, lo, cl, vol, amt])
+    if not bars or len(bars) > 24:
+        return None
+    return {"code": code, "day": day, "seq": seq, "total": total, "bars": bars}
+
+
+def _minute_bars_event_for_rows(user_id, strategy_version, rows):
+    return {
+        "type": MINUTE_BARS_TYPE,
+        "user_id": user_id,
+        "scale": 5,
+        "strategy_version": strategy_version or "",
+        "rows": rows,
+    }
+
 
 class ReportUplink:
     """上行客户端：读导出 → 组事件 → 去重 → POST → 只有 2xx 才推进"已报"账。
@@ -446,6 +547,8 @@ class ReportUplink:
         # §BOX-HEARTBEAT：进程名可配（换券商客户端时只改配置）；runner 仅供测试注入。
         self.client_process = str(cfg.get("uplink_client_process")
                                   or DEFAULT_CLIENT_PROCESS).strip()
+        # §FACAI-ISOLATION（2026-12-22）：实例客户端可执行全路径；空=旧按镜像名行为。
+        self.client_exe = str(cfg.get("carrier_client_exe") or "").strip()
         self._proc_runner = None
         state_dir = str(cfg.get("uplink_state_dir") or os.path.dirname(self.config_path))
         self.state_path = os.path.join(state_dir, "uplink_state.json")
@@ -453,6 +556,17 @@ class ReportUplink:
         self.sell_obs_cursor_path = os.path.join(state_dir, SELL_OBS_CURSOR_NAME)
         self._sell_obs_target = None
         self._load_sell_obs_cursor()
+        # MINUTE-K-BOX: independent cursor/outbox; never in uplink_state.json.
+        self.minute_bars_cursor_path = os.path.join(state_dir, MINUTE_BARS_CURSOR_NAME)
+        self.minute_bars_outbox_path = os.path.join(state_dir, MINUTE_BARS_OUTBOX_NAME)
+        self.minute_bars_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0,
+                                   "updated_at": 0.0}
+        self._minute_bars_target = None
+        self._minute_bars_lines = []
+        self._minute_bars_candidates = []
+        self._minute_bars_outbox = []
+        self._load_minute_bars_cursor()
+        self._load_minute_bars_outbox()
         # §CARRIER-SHADOW：执行器那本影子账的位置。三级兜底，全部指向**同一个**执行器写下的库：
         #   1) 配置里显式登记（运维改了 --state-db 就必须在这里同步，改一处不够）；
         #   2) 环境变量 LOCAL_EXECUTOR_DB（执行器自己的缺省来源，同一台机器上不必登记两次）；
@@ -570,6 +684,248 @@ class ReportUplink:
         except OSError:
             pass
         os.replace(tmp, self.sell_obs_cursor_path)
+
+    # ---------------- MINUTE-K-BOX: cursor/outbox (no credentials ever) ----------------
+    def _load_minute_bars_cursor(self):
+        self.minute_bars_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0,
+                                   "updated_at": 0.0}
+        try:
+            with open(self.minute_bars_cursor_path, "rb") as fh:
+                doc = json.loads(fh.read().decode("utf-8", "replace"))
+            if isinstance(doc, dict):
+                self.minute_bars_cursor["log_path"] = str(doc.get("log_path") or "")
+                self.minute_bars_cursor["log_mtime_ns"] = int(doc.get("log_mtime_ns") or 0)
+                self.minute_bars_cursor["offset"] = int(doc.get("offset") or 0)
+                self.minute_bars_cursor["updated_at"] = float(doc.get("updated_at") or 0.0)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_minute_bars_cursor(self):
+        tmp = self.minute_bars_cursor_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(self.minute_bars_cursor, fh, ensure_ascii=True, indent=1, sort_keys=True)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, self.minute_bars_cursor_path)
+
+    def _load_minute_bars_outbox(self):
+        # 中文：读取持久化 outbox，损坏/缺文件按空队列重启，绝不抛错。
+        self._minute_bars_outbox = []
+        try:
+            with open(self.minute_bars_outbox_path, "rb") as fh:
+                doc = json.loads(fh.read().decode("utf-8", "replace"))
+        except OSError:
+            return
+        except ValueError:
+            LOG.warning("[uplink] minute_bars outbox unreadable; starting empty")
+            return
+        entries = doc.get("events") if isinstance(doc, dict) else None
+        if not isinstance(entries, list):
+            return
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            ev = item.get("event")
+            if not isinstance(ev, dict) or ev.get("type") != MINUTE_BARS_TYPE:
+                continue
+            self._minute_bars_outbox.append({
+                "event": ev,
+                "hash": str(item.get("hash") or _event_hash(ev)),
+                "lines": item.get("lines") if isinstance(item.get("lines"), list) else [],
+            })
+
+    def _save_minute_bars_outbox(self):
+        doc = {"events": self._minute_bars_outbox,
+               "updated_at": self._now_fn()}
+        tmp = self.minute_bars_outbox_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=True, indent=1, sort_keys=True)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, self.minute_bars_outbox_path)
+
+    def _minute_bars_append_outbox(self, event, lines):
+        h = _event_hash(event)
+        for entry in self._minute_bars_outbox:
+            if entry.get("hash") == h:
+                return
+        self._minute_bars_outbox.append({"event": event, "hash": h,
+                                         "lines": list(lines or [])})
+        while len(self._minute_bars_outbox) > MINUTE_BARS_OUTBOX_MAX:
+            self._minute_bars_outbox.pop(0)
+            self.stats["minute_outbox_drop"] = int(self.stats.get("minute_outbox_drop") or 0) + 1
+            LOG.warning("[uplink] MINUTE_OUTBOX_DROP overflow limit=%d" % MINUTE_BARS_OUTBOX_MAX)
+
+    def _build_minute_bars_events(self):
+        """Scan strategy log incrementally and build bounded minute_bars batches.
+
+        Cursor advances only over a fully resolved contiguous prefix. Metadata is
+        kept in memory for run_once; outbox backs retries across processes.
+        中文：增量扫描策略日志尾部，只解析完整行并重组 code/day 分片。
+        """
+        self._minute_bars_target = None
+        self._minute_bars_lines = []
+        self._minute_bars_candidates = []
+        snap = strategy_log_snapshot(self.strategy_file)
+        if not snap:
+            return []
+        path, _mtime = snap
+        cursor = self.minute_bars_cursor
+        try:
+            with open(path, "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                mtime_ns = os.fstat(fh.fileno()).st_mtime_ns
+                start = int(cursor.get("offset") or 0)
+                if cursor.get("log_path") != path or mtime_ns < int(cursor.get("log_mtime_ns") or 0) \
+                        or size < start:
+                    start = max(0, size - MINUTE_BARS_TAIL_WINDOW)
+                fh.seek(start)
+                raw = fh.read()
+        except OSError:
+            return []
+        cut = raw.rfind(b"\n")
+        if cut < 0:
+            return []
+        window = raw[:cut + 1]
+        target_offset = start + cut + 1
+        self._minute_bars_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                    "offset": target_offset,
+                                    "updated_at": self._now_fn()}
+        lines = window.splitlines(keepends=True)
+        groups = {}
+        offset = start
+        for raw_line in lines:
+            line_start = offset
+            line_end = offset + len(raw_line)
+            offset = line_end
+            text = raw_line.decode("latin-1").rstrip("\r\n")
+            if MINUTE_BARS_MARK not in text:
+                self._minute_bars_lines.append({"start": line_start, "end": line_end,
+                                                "resolved": True, "hash": ""})
+                continue
+            parsed = _parse_minute_bars_line(text)
+            if parsed is None:
+                LOG.warning("[uplink] minute_bars malformed log line ignored at=%d" % line_start)
+                self._minute_bars_lines.append({"start": line_start, "end": line_end,
+                                                "resolved": True, "hash": ""})
+                continue
+            key = (parsed["code"], parsed["day"])
+            group = groups.get(key)
+            if group is None:
+                group = {"code": parsed["code"], "day": parsed["day"],
+                         "total": parsed["total"], "chunks": {},
+                         "first": line_start, "last": line_end,
+                         "line_indexes": []}
+                groups[key] = group
+            group["chunks"][parsed["seq"]] = parsed["bars"]
+            group["first"] = min(group["first"], line_start)
+            group["last"] = max(group["last"], line_end)
+            group["line_indexes"].append(len(self._minute_bars_lines))
+            self._minute_bars_lines.append({"start": line_start, "end": line_end,
+                                            "resolved": False, "hash": ""})
+        complete_groups = []
+        for key in sorted(groups.keys(), key=lambda k: groups[k]["first"]):
+            group = groups[key]
+            needed = set(range(1, group["total"] + 1))
+            if set(group["chunks"].keys()) != needed:
+                continue  # incomplete sequence blocks prefix cursor, no event yet
+            # 中文：分片齐全后按 seq 拼接并校验盘中时段与重复 bar。
+            bars = []
+            for seq in range(1, group["total"] + 1):
+                bars.extend(group["chunks"][seq])
+            bars.sort(key=lambda b: b[0])
+            if not bars or len(bars) > 48:
+                for idx in group["line_indexes"]:
+                    self._minute_bars_lines[idx]["resolved"] = True
+                LOG.warning("[uplink] minute_bars invalid bar count dropped code=%s day=%s n=%d" % (
+                    group["code"], group["day"], len(bars)))
+                continue
+            seen_hhmm = set()
+            bad = False
+            for bar in bars:
+                if not _minute_bars_valid_hhmm(bar[0]) or bar[0] in seen_hhmm:
+                    bad = True
+                    break
+                seen_hhmm.add(bar[0])
+            if bad:
+                for idx in group["line_indexes"]:
+                    self._minute_bars_lines[idx]["resolved"] = True
+                LOG.warning("[uplink] minute_bars invalid bars dropped code=%s day=%s" % (
+                    group["code"], group["day"]))
+                continue
+            # Packed chunks of one code-day collapse to one row. Repeated
+            # incremental lines share seq=1/1; later lines overwrite so the
+            # emitted row carries the latest full snapshot.
+            # 中文：把恢复出的 bars 写回分组并进入本轮候选事件。
+            group["bars"] = bars
+            complete_groups.append(group)
+        strategy_version = (read_version_constant(self.strategy_file)
+                            if self.strategy_file else "")
+        out_events = []
+        batches = []
+        cur = {"rows": [], "groups": [], "bars": 0}
+        def _flush():
+            if not cur["rows"]:
+                return
+            event = _minute_bars_event_for_rows(self.user_id, strategy_version, cur["rows"])
+            batches.append({"event": event, "groups": list(cur["groups"]),
+                            "rows": list(cur["rows"])})
+        for group in complete_groups:
+            row = {"code": group["code"], "day": group["day"], "bars": group["bars"]}
+            trial_rows = cur["rows"] + [row]
+            trial_event = _minute_bars_event_for_rows(
+                self.user_id, strategy_version, trial_rows)
+            trial_size = len(json.dumps(trial_event, ensure_ascii=True,
+                                        separators=(",", ":")).encode("utf-8"))
+            over = (len(trial_rows) > MINUTE_BARS_MAX_ROWS_PER_EVENT or
+                    cur["bars"] + len(group["bars"]) > MINUTE_BARS_MAX_BARS_PER_EVENT or
+                    trial_size > MINUTE_BARS_MAX_EVENT_BYTES)
+            if over and cur["rows"]:
+                _flush()
+                cur = {"rows": [], "groups": [], "bars": 0}
+                trial_rows = [row]
+                trial_event = _minute_bars_event_for_rows(
+                    self.user_id, strategy_version, trial_rows)
+                trial_size = len(json.dumps(trial_event, ensure_ascii=True,
+                                            separators=(",", ":")).encode("utf-8"))
+                if trial_size > MINUTE_BARS_MAX_EVENT_BYTES:
+                    for idx in group["line_indexes"]:
+                        self._minute_bars_lines[idx]["resolved"] = True
+                    LOG.warning("[uplink] minute_bars single row too large dropped code=%s day=%s" % (
+                        group["code"], group["day"]))
+                    continue
+            cur["rows"].append(row)
+            cur["groups"].append(group)
+            cur["bars"] += len(group["bars"])
+        _flush()
+        pending_hashes = set(e.get("hash") for e in self._minute_bars_outbox)
+        for batch in batches:
+            event = batch["event"]
+            h = _event_hash(event)
+            line_ranges = []
+            line_indexes = []
+            for group in batch["groups"]:
+                for idx in group["line_indexes"]:
+                    ln = self._minute_bars_lines[idx]
+                    ln["hash"] = h
+                    line_ranges.append([ln["start"], ln["end"]])
+                    line_indexes.append(idx)
+            if h in self.sent_hashes or h in self.dead_hashes:
+                for idx in line_indexes:
+                    self._minute_bars_lines[idx]["resolved"] = True
+                continue
+            if h in pending_hashes:
+                continue  # existing outbox entry will retry; lines resolve when it settles
+            self._minute_bars_candidates.append({
+                "event": event, "hash": h, "lines": line_ranges})
+            out_events.append(event)
+        return out_events
 
     def _build_sell_obs_snapshot_events(self):
         """扫最新策略日志尾部，取最后一条完整 SELL_OBS_SNAP 作为上行事件。
@@ -752,6 +1108,9 @@ class ReportUplink:
         # SELL-OBS-HOTRELOAD: T8 不带 --types 时自动包含；T10 显式点名才发。
         if not types or SELL_OBS_SNAPSHOT_TYPE in types:
             events.extend(self._build_sell_obs_snapshot_events())
+        # MINUTE-K-BOX: T8 includes by default; T10 explicit --types excludes it.
+        if not types or MINUTE_BARS_TYPE in types:
+            events.extend(self._build_minute_bars_events())
         if types:
             wanted = set(str(t) for t in types)
             events = [e for e in events if e.get("type") in wanted]
@@ -1373,7 +1732,11 @@ class ReportUplink:
         out["at"] = _iso_beijing(now_ts)
         if ver:
             out["strategy_version"] = ver
-        out["client_proc"] = client_process_state(self.client_process, self._proc_runner)
+        if self.client_exe:
+            out["client_proc"] = client_process_state_by_path(
+                self.client_exe, self._proc_runner)
+        else:
+            out["client_proc"] = client_process_state(self.client_process, self._proc_runner)
         snap = strategy_log_snapshot(self.strategy_file)
         if snap is not None:
             out["strategy_log_at"] = _iso_beijing(snap[1])
@@ -1429,35 +1792,80 @@ class ReportUplink:
         return "retry"
 
     def run_once(self, force=False, types=None):
-        """完整一轮：先排空重试队列（保持原序，老事实先到），再构造并发本轮新事件。
+        """完整一轮：排空内存重试 -> 普通事件 -> outbox 分钟K -> 本轮新分钟K。
 
-        返回统计 dict（供 cron 日志与测试断言）。发送成功才把内容哈希推进"已发"账——
-        这条就是 §FIX-20261028-F02 在本腿的落形：基线只随真实成功的写推进。
-
-        force=True（2026-11-17 云端强制刷新）：本轮对 positions/account/order 事件
-        **旁路"同哈希已发过"去重**，把当前最新导出再发一次——这是补"手动 App 卖出不
-        触发盒端交易回报"那一手：账变了哈希自然新（本来就会发），但当导出 mtime 没动 /
-        值与上次相同时，普通轮次会静默、强刷仍要发一次覆盖云端。**仍走同一个 _post/
-        同一条归属链**（负锁：force 不得另开第二条上报函数）；force 只放宽"要不要发"，
-        不放宽"发到哪/归谁"。成功仍按原样推进哈希账。
+        发送成功才推进内容哈希账（§FIX-20261028-F02）。minute_bars 的跨进程
+        重试只走独立 outbox 文件，不占内存队列；outbox 优先于本轮新造事件。
         """
         report = {"sent": 0, "retry": 0, "dead": 0, "skipped_dupe": 0, "forced": 0}
         pending = []
         while self._retry:
             pending.append(self._retry.popleft())
-        for event in self.build_events(types=types):
+        built = self.build_events(types=types)
+        minute_allowed = (not types or MINUTE_BARS_TYPE in types)
+        minute_meta = {}
+        if minute_allowed:
+            for cand in self._minute_bars_candidates:
+                minute_meta[cand["hash"]] = {"lines": cand["lines"], "outbox": False}
+        normal_built = [e for e in built if e.get("type") != MINUTE_BARS_TYPE]
+        new_minute = [e for e in built if e.get("type") == MINUTE_BARS_TYPE]
+        for event in normal_built:
             pending.append(event)
+        # append outbox oldest first then new minute events, bounded per run
+        # 中文：先重试 outbox 旧事件，再追加本轮新事件，单轮数量有上限。
+        minute_slots = MINUTE_BARS_MAX_EVENTS_PER_RUN if minute_allowed else 0
+        outbox_entries = list(self._minute_bars_outbox)
+        minute_events = []
+        for entry in outbox_entries:
+            if len(minute_events) >= minute_slots:
+                break
+            ev = entry["event"]
+            h = entry["hash"]
+            minute_meta[h] = {"lines": entry.get("lines") or [], "outbox": True}
+            minute_events.append((ev, entry))
+        for ev in new_minute:
+            if len(minute_events) >= minute_slots:
+                break
+            h = _event_hash(ev)
+            dup = False
+            for prev_ev, prev_entry in minute_events:
+                if prev_entry is not None:
+                    if prev_entry.get("hash") == h:
+                        dup = True
+                        break
+                elif _event_hash(prev_ev) == h:
+                    dup = True
+                    break
+            if dup:
+                continue
+            minute_meta.setdefault(h, {"lines": [], "outbox": False})
+            minute_events.append((ev, None))
         sell_obs_target = self._sell_obs_target
         self._sell_obs_target = None
+        minute_target = self._minute_bars_target
+        self._minute_bars_target = None
+        minute_lines = self._minute_bars_lines
+        self._minute_bars_lines = []
         cursor_dirty = False
+        sell_obs_event_seen = False
+        minute_resolved = set()
+        outbox_dirty = False
+        minute_active = minute_allowed or bool(outbox_entries)
+        # process normal pending events in original order
+        # 中文：常规事件按原顺序上报，SELL_OBS 事件成功/重复后推进游标。
         for event in pending:
             h = _event_hash(event)
-            # §UPLINK-NOISE：所有类型都走去重（含 diagnostic）；force 只放宽三类。
+            is_sell_obs = event.get("type") == SELL_OBS_SNAPSHOT_TYPE
+            if is_sell_obs:
+                sell_obs_event_seen = True
             forceable = event.get("type") in FORCE_REPOST_TYPES
             seen = h in self.sent_hashes or h in self.dead_hashes
             if not (force and forceable) and seen:
                 report["skipped_dupe"] += 1
-                continue  # 同内容已定论（成功或死信），不重复占网络
+                if is_sell_obs and sell_obs_target:
+                    self.sell_obs_cursor = dict(sell_obs_target)
+                    cursor_dirty = True
+                continue
             if force and forceable and seen:
                 report["forced"] += 1
             outcome = self._post(event)
@@ -1473,22 +1881,97 @@ class ReportUplink:
                 LOG.warning("[uplink] permanently rejected, dead-lettered kind=%s", event.get("type"))
             else:
                 self._retry.append(event)
-                # 有界队列：溢出丢最旧并计数（保新弃旧——旧委托/持仓下一份导出会重来）。
                 while len(self._retry) > self.queue_max:
                     self._retry.popleft()
                     self.stats["dropped_queue_overflow"] += 1
                 report["retry"] += 1
-            # SELL-OBS-HOTRELOAD: 只有 sent/dead/seen 才推进日志 cursor；
-            # retry 留在旧 offset，下一进程重读同一完整行并重发同一哈希。
-            if event.get("type") == SELL_OBS_SNAPSHOT_TYPE and sell_obs_target and \
+            if is_sell_obs and sell_obs_target and \
                     (seen or outcome in ("sent", "dead")):
                 self.sell_obs_cursor = dict(sell_obs_target)
                 cursor_dirty = True
+        # process minute events (outbox first, already ordered)
+        # 中文：分钟 K 事件上报成功/终结后解析日志行并移除 outbox 条目。
+        for event, outbox_entry in minute_events:
+            h = _event_hash(event)
+            meta = minute_meta.get(h) or {}
+            seen = h in self.sent_hashes or h in self.dead_hashes
+            if seen:
+                report["skipped_dupe"] += 1
+                minute_resolved.add(h)
+                if outbox_entry is not None:
+                    try:
+                        self._minute_bars_outbox.remove(outbox_entry)
+                        outbox_dirty = True
+                    except ValueError:
+                        pass
+                continue
+            outcome = self._post(event)
+            if outcome == "sent":
+                self.sent_hashes.append(h)
+                self.sent_hashes = self.sent_hashes[-self.sent_keep:]
+                self.stats["sent"] += 1
+                report["sent"] += 1
+                minute_resolved.add(h)
+                if outbox_entry is not None:
+                    try:
+                        self._minute_bars_outbox.remove(outbox_entry)
+                        outbox_dirty = True
+                    except ValueError:
+                        pass
+            elif outcome == "dead":
+                self.dead_hashes.append(h)
+                self.stats["dead"] += 1
+                report["dead"] += 1
+                LOG.warning("[uplink] permanently rejected, dead-lettered kind=%s", event.get("type"))
+                minute_resolved.add(h)
+                if outbox_entry is not None:
+                    try:
+                        self._minute_bars_outbox.remove(outbox_entry)
+                        outbox_dirty = True
+                    except ValueError:
+                        pass
+            else:
+                report["retry"] += 1
+                if outbox_entry is None:
+                    self._minute_bars_append_outbox(event, meta.get("lines") or [])
+                    outbox_dirty = True
+        if sell_obs_target and not sell_obs_event_seen:
+            self.sell_obs_cursor = dict(sell_obs_target)
+            cursor_dirty = True
         if cursor_dirty:
             try:
                 self._save_sell_obs_cursor()
             except OSError:
                 LOG.warning("[uplink] sell_obs cursor write failed; next run will rescan")
+        if minute_target is not None:
+            boundary = None
+            for ln in minute_lines:
+                if ln.get("resolved") or (ln.get("hash") in minute_resolved):
+                    boundary = ln["end"]
+                else:
+                    break
+            if boundary is not None:
+                new_cursor = {"log_path": minute_target["log_path"],
+                              "log_mtime_ns": minute_target["log_mtime_ns"],
+                              "offset": boundary,
+                              "updated_at": self._now_fn()}
+                if new_cursor.get("offset") != self.minute_bars_cursor.get("offset") or \
+                        new_cursor.get("log_path") != self.minute_bars_cursor.get("log_path"):
+                    self.minute_bars_cursor = new_cursor
+                    try:
+                        self._save_minute_bars_cursor()
+                    except OSError:
+                        LOG.warning("[uplink] minute_bars cursor write failed; next run will rescan")
+        if minute_active and (outbox_dirty or self._minute_bars_outbox):
+            try:
+                self._save_minute_bars_outbox()
+            except OSError:
+                LOG.warning("[uplink] minute_bars outbox write failed")
+        elif outbox_dirty and not self._minute_bars_outbox:
+            try:
+                self._save_minute_bars_outbox()
+            except OSError:
+                pass
         self._save_state()
         return report
 
@@ -1679,7 +2162,7 @@ def main(argv=None):
                          "round even if unchanged (same POST/attribution path, dedup bypassed only)")
     ap.add_argument("--types", default="",
                     help="comma-separated event types for this round (T10=holdings_watch,carrier_shadow,sell_obs_snapshot; "
-                         "empty keeps the legacy full set including fills)")
+                         "empty keeps the legacy full set including fills and minute_bars)")
     args = ap.parse_args(argv)
     wanted_types = [t.strip() for t in str(args.types or "").split(",") if t.strip()] or None
 

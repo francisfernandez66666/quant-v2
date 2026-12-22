@@ -12,6 +12,14 @@ param(
     [string]$Uid         = "",
     [string]$OutDir      = "$env:USERPROFILE\Desktop",
     [string]$ExecTask    = "QMTF-Exec-Ensure",
+    [string]$TaskPrefix  = "QMTF-",
+    [string]$GatewayTask = "",
+    [string]$CloseTask   = "",
+    [string]$ArchiveScript = "",
+    [string]$ArchiveRoot = "",
+    [string]$ArchiveInstance = "",
+    [string]$ToolsDir    = "",
+    [string]$BridgeDir   = "",
     [switch]$PurgeLedger,
     [string]$Confirm     = "",
     [switch]$Apply
@@ -26,6 +34,9 @@ function Abort($reason) {
 
 $here = $PSScriptRoot
 $today = (Get-Date -Format "yyyyMMdd")
+if (-not $GatewayTask) { $GatewayTask = $TaskPrefix + "Gateway-Ensure" }
+if (-not $CloseTask) { $CloseTask = $TaskPrefix + "Close" }
+if ($TaskPrefix -ne "QMTF-" -and $ExecTask -eq "QMTF-Exec-Ensure") { $ExecTask = $TaskPrefix + "Exec-Ensure" }
 
 # —— 1) 证据先落地：导出失败就不许往下拆（这一步不是"建议"，是门槛）——
 & (Join-Path $here "export_ledger.ps1") -GatewayDir $GatewayDir -PythonExe $PythonExe -OutDir $OutDir -Uid $Uid -Day $today
@@ -37,18 +48,31 @@ if (-not $Apply) {
 }
 
 # —— 2) 停腿（先停腿再拆任务，顺序不能反：腿还活着时删任务会被重建）——
-& (Join-Path $here "stop_leg.ps1") -GatewayDir $GatewayDir -PythonExe $PythonExe
+& (Join-Path $here "stop_leg.ps1") -GatewayDir $GatewayDir -PythonExe $PythonExe -GatewayTask $GatewayTask -CloseTask $CloseTask
 if ($LASTEXITCODE -ne 0) { Abort ("stop_leg_failed_exit_{0}" -f $LASTEXITCODE) }
 
 # —— 2b) 停本地执行器（§FRIEND-LOCAL 批 7）——
 # 顺序与腿那条一致：先禁任务、再停进程。只按本机命令行匹配 local_executor，
 # 绝不碰 QMT 客户端（B-N5：只动本机，且不误伤别人的腿）。
 schtasks /Change /TN $ExecTask /DISABLE 2>$null | Out-Null
-$execProcs = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-             Where-Object { $_.CommandLine -and $_.CommandLine -match "local_executor" }
+$execTarget = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir "local_executor.py"))
+$venvTarget = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir ".venv\Scripts\python.exe"))
+$execProcs = Get-CimInstance Win32_Process -Filter "Name like '%python%'" -ErrorAction SilentlyContinue
 foreach ($p in $execProcs) {
-    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
-    Write-Host ("UNINSTALL step=executor_killed pid={0}" -f $p.ProcessId)
+    $cl = [string]$p.CommandLine
+    $ep = [string]$p.ExecutablePath
+    $hit = $false
+    if ($cl -and ($cl.IndexOf($execTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cl.IndexOf($venvTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { $hit = $true }
+    if ($ep) {
+        try { $epNorm = [System.IO.Path]::GetFullPath($ep) } catch { $epNorm = $ep }
+        if ([string]::Equals($epNorm, $venvTarget, [System.StringComparison]::OrdinalIgnoreCase)) { $hit = $true }
+    }
+    if ($hit) {
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        Write-Host ("UNINSTALL step=executor_killed pid={0}" -f $p.ProcessId)
+    } elseif ($cl -and ($cl -match "local_executor")) {
+        Write-Host ("UNINSTALL step=executor_unclassified pid={0}" -f $p.ProcessId)
+    }
 }
 schtasks /Delete /TN $ExecTask /F 2>$null | Out-Null
 Write-Host "UNINSTALL step=executor_task_removed task=$ExecTask"
@@ -69,7 +93,14 @@ if (Test-Path $ExecutorDir) {
 }
 
 # —— 3) 删四个计划任务（走 install_tasks 的卸载分支，任务名不在这儿抄第二份）——
-& (Join-Path $here "install_tasks.ps1") -Uninstall -Apply -GatewayDir $GatewayDir
+$taskArgsX = @{}
+if ($TaskPrefix -ne "QMTF-") { $taskArgsX["TaskPrefix"] = $TaskPrefix }
+if ($ArchiveScript) { $taskArgsX["ArchiveScript"] = $ArchiveScript }
+if ($ArchiveRoot) { $taskArgsX["ArchiveRoot"] = $ArchiveRoot }
+if ($ArchiveInstance) { $taskArgsX["ArchiveInstance"] = $ArchiveInstance }
+if ($ToolsDir) { $taskArgsX["ToolsDir"] = $ToolsDir }
+if ($BridgeDir) { $taskArgsX["BridgeDir"] = $BridgeDir }
+& (Join-Path $here "install_tasks.ps1") -Uninstall -Apply -GatewayDir $GatewayDir @taskArgsX
 if ($LASTEXITCODE -ne 0) { Abort ("tasks_delete_failed_exit_{0}" -f $LASTEXITCODE) }
 
 # —— 4) 删配置与钥匙（含 .pre-* 之外的所有凭据载体），账本与日志一律不动 ——

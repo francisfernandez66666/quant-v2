@@ -38,6 +38,14 @@
 //
 // English: minute-bar loader — one bounded last-N window per code (upstreams have no pagination),
 // pool-ranked default universe, self-maintaining incremental list, and an honest exit code.
+//
+// §MINUTE-K-BOX（2026-12-22 P4）：
+//   - 盒传（admin 实例）升级为云端 minute_klines 主源；本装载器默认 fallback-only：
+//     当 minute_ingest_state.json 显示最近交易日已有盒传且覆盖完备（缺 0 码）时
+//     直接跳过外部抓取，打 `MINUTE-SYNC SKIP reason=box_primary day=... codes=...`；
+//     有缺口时只补缺口代码（`MINUTE-SYNC MODE=gapfill missing=...`）；盒离线多日
+//     仍按现有 incremental/backfill 兜底。`--seed` 强制外部回填种子（空表/首次部署）。
+//   - 保留 §MINUTE-OPS 的 START/SUMMARY 纯 ASCII 锚点、0 行失败、失败率上限语义。
 package main
 
 import (
@@ -54,14 +62,18 @@ import (
 // minuteSyncOpts minute-sync 的入参（独立成结构体是为了让单测能直接调 runMinuteSync，
 // 不必经过 flag 解析；命令行与将来的调度器共用这一份定义）。
 type minuteSyncOpts struct {
-	Scale       int    // 分钟周期（本批只跑 5）
-	Count       int    // 每票拉取的根数（上游给多少算多少，5 分钟实测封顶 5025）
-	CodesFile   string // 取数清单文件（每行一个 ts_code，# 注释）；空=按池
-	Since       string // 池统计起点 YYYYMMDD（--codes 为空时生效）
-	Limit       int    // 池清单截断（防手滑把全市场灌进来）
-	Incremental bool   // true=只补库里已有的票（日增），false=回填
-	MaxFailPct  int    // 失败率上限（百分比），超过则整轮判失败
-	KeepDays    int    // §0926E2E-17B 保留天数（仅日增模式成功后裁剪；0=关闭）
+	Scale        int    // 分钟周期（本批只跑 5）
+	Count        int    // 每票拉取的根数（上游给多少算多少，5 分钟实测封顶 5025）
+	CodesFile    string // 取数清单文件（每行一个 ts_code，# 注释）；空=按池
+	Since        string // 池统计起点 YYYYMMDD（--codes 为空时生效）
+	Limit        int    // 池清单截断（防手滑把全市场灌进来）
+	Incremental  bool   // true=只补库里已有的票（日增），false=回填
+	MaxFailPct   int    // 失败率上限（百分比），超过则整轮判失败
+	KeepDays     int    // §0926E2E-17B 保留天数（仅日增模式成功后裁剪；0=关闭）
+	FallbackOnly bool   // §MINUTE-K-BOX：盒传为主源，盒覆盖完备时跳过外部抓取（CLI 默认 true）
+	Gapfill      bool   // §MINUTE-K-BOX：盒覆盖不足时只补缺口代码（CLI 默认 true；false=整表回退外部抓取）
+	Seed         bool   // §MINUTE-K-BOX：强制外部回填种子（空表/首次部署）
+	DataDir      string // §MINUTE-K-BOX：minute_ingest_state.json 所在目录（缺省 QUANT_DATA_DIR）
 }
 
 // minuteFetcher 取数抽象（真实实现 = *data.DataCoordinator 的 GetUnadjustedMinuteKLine）。
@@ -95,10 +107,43 @@ func runMinuteSync(db *store.DB, dc minuteFetcher, o minuteSyncOpts, now time.Ti
 	}
 	if len(codes) == 0 {
 		minuteSummary(db, o, 0, 0, 0, 1, "universe_empty")
-		return 0, fmt.Errorf("minute-sync: 取数清单为空（回填请用 --codes 或先跑池同步；日增模式要求库里已有分钟数据）")
+		return 0, fmt.Errorf("minute-sync: 取数清单为空（回填请用 --codes、--seed 或先跑池同步；日增模式要求库里已有分钟数据）")
+	}
+	// §MINUTE-K-BOX（2026-12-22 P4）：盒传为主源。只有显式 fallback-only 且非 seed 才检查；
+	// 盒状态缺失/过期/格式坏一律回落既有外部抓取（fail-open，保证动量回放不断粮）。
+	modeTag := minuteModeASCII(o.Incremental)
+	if o.Seed {
+		modeTag = "seed"
+		log.Printf("MINUTE-SYNC MODE=seed scale=%d count=%d codes=%d", o.Scale, o.Count, len(codes))
+	} else if o.FallbackOnly {
+		expectedDay := data.ExpectedKLineDay(now)
+		fresh, boxCount, why := loadMinuteIngestFresh(minuteStateDir(o), expectedDay, now)
+		if fresh {
+			missing, merr := db.MinuteMissingCodeDays(codes, o.Scale, expectedDay, minuteBoxMinBars)
+			if merr != nil {
+				log.Printf("[minute-sync] 盒传覆盖查询失败，回落外部抓取: %v", merr)
+			} else if minuteBoxCoverageOK(len(codes), len(missing)) {
+				// 盒传新鲜且覆盖率达标：以盒传为主源，跳过外部抓取并记录原因。
+				log.Printf("MINUTE-SYNC SKIP reason=box_primary day=%s codes=%d boxes=%d missing=%d",
+					expectedDay, len(codes), boxCount, len(missing))
+				minuteSummary(db, o, 0, 0, int64(len(codes)), 0, "box_primary")
+				return 0, nil
+			} else if o.Gapfill {
+				log.Printf("MINUTE-SYNC MODE=gapfill missing=%d day=%s codes=%d",
+					len(missing), expectedDay, len(codes))
+				codes = missing
+				modeTag = "gapfill"
+			} else {
+				log.Printf("[minute-sync] MODE=fallback gapfill_disabled day=%s missing=%d", expectedDay, len(missing))
+				modeTag = "fallback"
+			}
+		} else {
+			log.Printf("[minute-sync] MODE=fallback box_state=%s day=%s", why, expectedDay)
+			modeTag = "fallback"
+		}
 	}
 	log.Printf("[minute-sync] scale=%d count=%d codes=%d mode=%s", o.Scale, o.Count, len(codes), minuteModeName(o.Incremental))
-	log.Printf("MINUTE-SYNC START mode=%s scale=%d count=%d universe=%d", minuteModeASCII(o.Incremental), o.Scale, o.Count, len(codes))
+	log.Printf("MINUTE-SYNC START mode=%s scale=%d count=%d universe=%d", modeTag, o.Scale, o.Count, len(codes))
 	var written, failed int64
 	for i, code := range codes {
 		kls, err := dc.GetUnadjustedMinuteKLine(code, o.Scale, o.Count)
@@ -199,7 +244,7 @@ func minuteTargetCodes(db *store.DB, o minuteSyncOpts) ([]string, error) {
 	if o.CodesFile != "" {
 		return readCodesFile(o.CodesFile)
 	}
-	if o.Incremental {
+	if o.Incremental && !o.Seed {
 		codes, err := db.MinuteCodes(o.Scale)
 		if err != nil {
 			return nil, fmt.Errorf("读取已存分钟代码失败: %w", err)
@@ -263,6 +308,9 @@ func parseMinuteFlags(args []string) (minuteSyncOpts, error) {
 	fs.BoolVar(&o.Incremental, "incremental", false, "只补库里已有的票（收盘后日增）")
 	fs.IntVar(&o.MaxFailPct, "max-fail-pct", 10, "失败率上限（百分比），超过则整轮判失败")
 	fs.IntVar(&o.KeepDays, "keep-days", 180, "§0926E2E-17B 保留天数（仅 --incremental 成功后裁剪，0=关闭）")
+	fs.BoolVar(&o.FallbackOnly, "fallback-only", true, "§MINUTE-K-BOX 盒传主源：盒覆盖完备时跳过外部抓取，缺口只补缺口（默认 true）")
+	fs.BoolVar(&o.Gapfill, "gapfill", true, "§MINUTE-K-BOX 盒覆盖不足时只补缺口代码（默认 true；false=回落整表外部抓取）")
+	fs.BoolVar(&o.Seed, "seed", false, "§MINUTE-K-BOX 强制外部回填种子（空表/首次部署；忽略盒覆盖跳过）")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}

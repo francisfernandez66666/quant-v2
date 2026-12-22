@@ -222,6 +222,19 @@ class CarrierUpdater:
         # 不存在的任务：网关与客户端被杀掉却没人拉起（2026-11-09 切换实测发现）。
         self.ensure_task = str(self.cfg.get("carrier_ensure_task") or "").strip()
 
+        # §FACAI-ISOLATION (2026-12-22): per-instance carrier keys (explicit config wins;
+        # absent keys keep the historical admin defaults/behavior). No instance.env.
+        try:
+            self.gateway_port = int(self.cfg.get("carrier_gateway_port") or GATEWAY_PORT)
+        except (TypeError, ValueError):
+            self.gateway_port = GATEWAY_PORT
+        self.gateway_start_task = str(self.cfg.get("carrier_gateway_start_task")
+                                      or GATEWAY_START_TASK).strip()
+        self.client_start_task = str(self.cfg.get("carrier_client_start_task")
+                                     or CLIENT_START_TASK).strip()
+        self.client_exe = str(self.cfg.get("carrier_client_exe") or "").strip()
+        self.gateway_dir_cfg = str(self.cfg.get("carrier_gateway_dir") or "").strip()
+
         # 投递脚本（唯一合法的写盘路径）与它的 PowerShell。
         self.ps_exe = str(self.cfg.get("carrier_ps_exe") or _default_ps_exe()).strip()
         self.updater_script = str(self.cfg.get("carrier_updater_script") or "").strip()
@@ -447,6 +460,14 @@ class CarrierUpdater:
                 "-ExpectedVersion", str(manifest.get("strategy_version") or "")]
         if self.ensure_task:
             argv += ["-EnsureTaskName", self.ensure_task]
+        # §FACAI-ISOLATION: only append instance flags when explicitly configured,
+        # so the admin default argv stays byte-for-byte unchanged.
+        gdir = str(getattr(self, "gateway_dir_cfg", "") or "").strip()
+        cexe = str(getattr(self, "client_exe", "") or "").strip()
+        if gdir:
+            argv += ["-GatewayDir", gdir]
+        if cexe:
+            argv += ["-QmtExe", cexe]
         return argv
 
     def run_updater(self, argv):
@@ -731,8 +752,37 @@ class CarrierUpdater:
 
 
     def _gateway_dir(self):
-        """网关目录：本文件所在目录（carrier_updater 与 flow_proxy 同目录）。"""
+        """网关目录：配置的实例目录优先，缺省本文件所在目录。"""
+        gdir = str(getattr(self, "gateway_dir_cfg", "") or "").strip()
+        if gdir:
+            return gdir
         return os.path.dirname(os.path.abspath(__file__))
+
+    def _gateway_probe_host(self):
+        """Resolve listen host: friend.env QUANT_GATEWAY_BIND -> cfg listen -> 127.0.0.1."""
+        # 中文：优先读实例 friend.env 的 QUANT_GATEWAY_BIND，再回落 cfg.listen。
+        bind = ""
+        env_path = os.path.join(os.path.dirname(self.config_path), "friend.env")
+        try:
+            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+                for ln in fh:
+                    ln = ln.strip()
+                    if ln.startswith("QUANT_GATEWAY_BIND="):
+                        bind = ln.split("=", 1)[1].strip()
+                        break
+        except OSError:
+            pass
+        if not bind:
+            bind = str(self.cfg.get("listen") or "").strip()
+        host = bind
+        if host.startswith("["):
+            host = host.split("]", 1)[0].lstrip("[")
+        elif ":" in host:
+            host = host.rsplit(":", 1)[0]
+        host = host.strip()
+        if not host or host in ("0.0.0.0", "::"):
+            host = "127.0.0.1"
+        return host
 
     def sync_gateway_files(self):
         """按静态发布面的清单同步网关侧脚本，有变化则重启网关。
@@ -794,7 +844,14 @@ class CarrierUpdater:
         self._stop_gateway()
 
     def _client_running(self):
-        """XtItClient 是否在跑（tasklist 判名字，不做通信——它没有端口可探）。"""
+        """XtItClient 是否在跑；配置了实例 exe 全路径时按路径匹配，否则旧 tasklist 判名字。"""
+        exe = str(getattr(self, "client_exe", "") or "").strip()
+        if exe:
+            try:
+                import box_liveness
+                return box_liveness.process_running_by_path(exe) == "running"
+            except Exception:  # noqa: BLE001
+                return False
         try:
             proc = subprocess.run(["tasklist", "/FI", "IMAGENAME eq " + CLIENT_PROCESS, "/NH"],
                                   capture_output=True, timeout=20)
@@ -805,9 +862,10 @@ class CarrierUpdater:
         return CLIENT_PROCESS.lower() in text.lower()
 
     def _start_client_task(self):
-        """触发 QMTF-Client-Start，返回返回码；调用失败返回 None（由调用方记日志）。"""
+        """触发实例的 Client-Start 任务（缺省 QMTF-Client-Start），失败返回 None。"""
+        task = str(getattr(self, "client_start_task", "") or "").strip() or CLIENT_START_TASK
         try:
-            proc = subprocess.run(["schtasks", "/Run", "/TN", CLIENT_START_TASK],
+            proc = subprocess.run(["schtasks", "/Run", "/TN", task],
                                   capture_output=True, text=True, timeout=30)
             return int(proc.returncode)
         except Exception:  # noqa: BLE001 - 自愈失败不许把投递判红
@@ -853,29 +911,56 @@ class CarrierUpdater:
                   % (last_rc, CLIENT_START_RETRIES + 1))
 
     def _stop_gateway(self):
-        """停掉网关进程，让随后的 ensure_gateway 用**新文件**重新拉起。
+        """停掉本实例网关进程，让随后的 ensure_gateway 用新文件重新拉起。
 
-        只认命令行里的 `gateway.py`：uplink / carrier_updater 自己都是别的入口，不会误杀。
-        用 -EncodedCommand 传 PowerShell（避免引号/码页问题，与 win_remote_exec.sh 同法）。
+        Path-scoped: only python processes whose CommandLine contains the full
+        "<gateway_dir>\\gateway.py" path are stopped; ambiguous gateway.py
+        matches are warn-only (never killed). Encoded PowerShell keeps quotes safe.
         """
-        ps = ("Get-CimInstance Win32_Process -Filter \"Name like '%python%'\" | "
-              "Where-Object { $_.CommandLine -match 'gateway[.]py' } | "
-              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+        gdir = self._gateway_dir()
+        target = os.path.join(gdir, "gateway.py")
+        target_q = str(target).replace("'", "''")
+        ps = (
+            "$target='" + target_q + "';"
+            "$all=Get-CimInstance Win32_Process -Filter \"Name like '%python%'\";"
+            "foreach($p in @($all)){"
+            "$cl=[string]$p.CommandLine;"
+            "if(-not $cl){continue;}"
+            "if($cl.IndexOf($target,[System.StringComparison]::OrdinalIgnoreCase) -ge 0){"
+            "Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue;"
+            "Write-Output ('STOPPED pid=' + $p.ProcessId)"
+            "}elseif($cl -match 'gateway[.]py'){"
+            "Write-Output ('SKIP_AMBIGUOUS pid=' + $p.ProcessId)"
+            "}}"
+        )
         try:
             b64 = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
-            subprocess.run([_default_ps_exe(), "-NoProfile", "-EncodedCommand", b64],
-                           capture_output=True, timeout=30)
+            proc = subprocess.run([_default_ps_exe(), "-NoProfile", "-EncodedCommand", b64],
+                                  capture_output=True, timeout=30)
+            out = ""
+            try:
+                out = (proc.stdout or b"").decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                out = ""
+            for ln in _ascii_text(out).splitlines():
+                if ln.strip():
+                    self._log("CARRIER_GATEWAY_SYNC action=ps %s" % ln.strip()[:160])
             self._log("CARRIER_GATEWAY_SYNC action=stopped_gateway")
         except Exception as exc:  # noqa: BLE001 - 停不下来就只记日志（下次投递再试）
             self._log("CARRIER_GATEWAY_SYNC action=stop_error reason=%s" % exc.__class__.__name__)
 
     def _gateway_listening(self):
-        """8789 是否在监听（本机回环探测，1 秒超时，绝不阻塞投递收尾）。"""
+        """实例端口是否在监听（host from friend.env/cfg; fallback 127.0.0.1, 1s timeout)."""
         import socket
+        port = int(getattr(self, "gateway_port", GATEWAY_PORT) or GATEWAY_PORT)
+        try:
+            host = self._gateway_probe_host()
+        except Exception:  # noqa: BLE001
+            host = "127.0.0.1"
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(1.0)
         try:
-            return sock.connect_ex(("127.0.0.1", GATEWAY_PORT)) == 0
+            return sock.connect_ex((host, port)) == 0
         except OSError:
             return False
         finally:
@@ -889,10 +974,12 @@ class CarrierUpdater:
         if sys.platform != "win32":
             return  # 开发机/CI 上没有计划任务，这一步天然不适用
         try:
+            port = int(getattr(self, "gateway_port", GATEWAY_PORT) or GATEWAY_PORT)
+            task = str(getattr(self, "gateway_start_task", "") or "").strip() or GATEWAY_START_TASK
             if self._gateway_listening():
-                self._log("CARRIER_GATEWAY action=already port=%d" % GATEWAY_PORT)
+                self._log("CARRIER_GATEWAY action=already port=%d" % port)
                 return
-            proc = subprocess.run(["schtasks", "/Run", "/TN", GATEWAY_START_TASK],
+            proc = subprocess.run(["schtasks", "/Run", "/TN", task],
                                   capture_output=True, text=True, timeout=30)
             self._log("CARRIER_GATEWAY action=start rc=%d" % proc.returncode)
         except Exception as exc:  # noqa: BLE001 - 自愈失败不许把投递判红

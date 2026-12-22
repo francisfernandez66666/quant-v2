@@ -28,7 +28,7 @@ func TestMinuteSyncStepMapped(t *testing.T) {
 	if !ok || typ != store.TaskMinuteSync {
 		t.Fatalf("minute_sync 映射错误: ok=%v typ=%s", ok, typ)
 	}
-	for _, s := range []string{`"scale":5`, `"count":60`, `"incremental":true`} {
+	for _, s := range []string{`"scale":5`, `"count":60`, `"incremental":true`, `"fallback_only":true`, `"gapfill":true`} {
 		if !strings.Contains(payload, s) {
 			t.Fatalf("payload 应含 %s, 得 %s", s, payload)
 		}
@@ -91,6 +91,22 @@ func TestMinuteSyncTaskCommand(t *testing.T) {
 	}
 	if !strings.Contains(got3, "--count 5025") || !strings.Contains(got3, "--max-fail-pct 10") {
 		t.Fatalf("回填参数未透传, 得 %s", got3)
+	}
+	// §MINUTE-K-BOX：fallback_only/gapfill 缺键默认 true（不下发开关，旧 argv 逐字不变）；
+	// 显式 false 才追加 --fallback-only=false / --gapfill=false，seed=true 追加 --seed。
+	if strings.Contains(got3, "--fallback-only") || strings.Contains(got3, "--gapfill") || strings.Contains(got3, "--seed") {
+		t.Fatalf("默认 payload 不应下发新开关, 得 %s", got3)
+	}
+	_, args4, err := s.taskCommand(cfg, &store.ResearchTask{Type: store.TaskMinuteSync,
+		Payload: `{"scale":5,"count":60,"incremental":true,"fallback_only":false,"gapfill":false,"seed":true}`})
+	if err != nil {
+		t.Fatalf("taskCommand(新开关): %v", err)
+	}
+	got4 := strings.Join(args4, " ")
+	for _, want := range []string{"--fallback-only=false", "--gapfill=false", "--seed"} {
+		if !strings.Contains(got4, want) {
+			t.Fatalf("显式开关 %s 未透传, 得 %s", want, got4)
+		}
 	}
 }
 

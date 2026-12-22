@@ -114,6 +114,7 @@ func stepTask(step string, cfg config.SchedulerConfig, today string) (string, st
 		// pool backfill stays a manual step because upstreams expose just a last-N window.
 		return store.TaskMinuteSync, mustJSON(map[string]any{
 			"scale": minuteSyncScale, "count": minuteSyncDailyCount, "incremental": true,
+			"fallback_only": true, "gapfill": true,
 		}), true
 	case "sector_rebuild":
 		return store.TaskSectorRebuild, "{}", true
@@ -507,6 +508,17 @@ func (s *Scheduler) taskCommand(cfg config.SchedulerConfig, tk *store.ResearchTa
 		}
 		if inc, ok := p["incremental"].(bool); !ok || inc {
 			args = append(args, "--incremental")
+		}
+		if seed, _ := p["seed"].(bool); seed {
+			args = append(args, "--seed")
+		}
+		// §MINUTE-K-BOX：缺键默认 true（CLI 亦默认 true）；显式 false 才下发关闭开关，
+		// 保持默认 argv 逐字不变（旧调度器载荷/测试断言兼容）。
+		if fo, ok := p["fallback_only"].(bool); ok && !fo {
+			args = append(args, "--fallback-only=false")
+		}
+		if gp, ok := p["gapfill"].(bool); ok && !gp {
+			args = append(args, "--gapfill=false")
 		}
 		if v := payloadInt(p, "max-fail-pct", 0); v > 0 {
 			args = append(args, "--max-fail-pct", strconv.Itoa(v))

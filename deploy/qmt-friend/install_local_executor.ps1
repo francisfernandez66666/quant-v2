@@ -235,9 +235,23 @@ if ($liveVersion -ne $version) {
 Info "执行器自检通过 version=$liveVersion fingerprint=$liveFp"
 
 # 5b 网关 /health（网关那条腿是否也活着——本腿不替它判，只如实报读数）
+# §FACAI-ISOLATION（2026-12-22 §8-15）：friend 档只绑 overlay 地址，探针主机从实例 friend.env
+# 的 QUANT_GATEWAY_BIND 解析，缺省才回落 127.0.0.1:$GatewayPort。
 $gwHealth = "not_checked"
+$probeHost = "127.0.0.1"
+$probePort = $GatewayPort
+$envFile = Join-Path $GatewayDir "friend.env"
+if (Test-Path $envFile) {
+    foreach ($ln in (Get-Content $envFile)) {
+        if ($ln -match "^QUANT_GATEWAY_BIND=(.+)$") {
+            $bindV = $Matches[1].Trim()
+            if ($bindV -match "^(.+):(\d+)$") { $probeHost = $Matches[1]; $probePort = [int]$Matches[2] }
+        }
+    }
+}
+if (-not $probeHost -or $probeHost -eq "0.0.0.0" -or $probeHost -eq "::") { $probeHost = "127.0.0.1" }
 try {
-    $h = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $GatewayPort + "/health") -UseBasicParsing -TimeoutSec 10
+    $h = Invoke-WebRequest -Uri ("http://${probeHost}:${probePort}/health") -UseBasicParsing -TimeoutSec 10
     if ($h.StatusCode -eq 200) { $gwHealth = "ok" }
 } catch {
     # 网关没起来**不是**本腿的失败（它有自己的 5 分钟守护任务），

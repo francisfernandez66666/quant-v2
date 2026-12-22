@@ -20,6 +20,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -147,6 +148,117 @@ func (d *DB) MinuteHasBars(scale int) (bool, error) {
 	return true, nil
 }
 
+// MinuteMissingCodeDays 返回 universe（ts_code 切片）中在指定交易日不足 minBars 根的代码，升序。
+// §MINUTE-K-BOX（2026-12-22 P4）：云端 minute_sync 兜底/缺口模式与 minute_bars_need 计算共用
+// 这一条只读覆盖查询；day 接受 "YYYYMMDD" 或 "YYYY-MM-DD"，按 ts 前缀范围走 (ts_code,scale,ts)
+// / (scale,ts) 索引，不新增 schema、不扫全表。minBars<=0 时缺行（0 根）才算缺。
+// （MinuteMissingCodeDays lists universe codes with fewer than minBars rows for one trading day.）
+func (d *DB) MinuteMissingCodeDays(tsCodes []string, scale int, day string, minBars int) ([]string, error) {
+	if len(tsCodes) == 0 {
+		return nil, nil
+	}
+	iso, ok := minuteDayISO(day)
+	if !ok {
+		return nil, fmt.Errorf("store minute_klines: 非法交易日 %q（须 YYYYMMDD 或 YYYY-MM-DD）", day)
+	}
+	if minBars <= 0 {
+		minBars = 1
+	}
+	rows, err := d.db.Query(`SELECT ts_code, COUNT(*) FROM minute_klines
+		WHERE scale=? AND ts>=? AND ts<? GROUP BY ts_code`,
+		scale, iso+" 00:00:00", iso+" 24:00:00")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var code string
+		var n int
+		if err := rows.Scan(&code, &n); err != nil {
+			return nil, err
+		}
+		counts[code] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, code := range tsCodes {
+		code = strings.TrimSpace(code)
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		if counts[code] < minBars {
+			out = append(out, code)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// MinuteDayCoverage 某交易日某周期的覆盖读数：covered=达到 minBars 根的代码数，
+// total=当日有任意行的代码数（minBars<=0 时 total 才算覆盖），rows=当日总根数。
+// §MINUTE-K-BOX（2026-12-22 P4）：供 minute_sync 的 box_primary 跳过判据与运维读数。
+// （MinuteDayCoverage returns day-level coverage counts for one scale.）
+func (d *DB) MinuteDayCoverage(scale int, day string, minBars int) (covered, total, rows int, err error) {
+	iso, ok := minuteDayISO(day)
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("store minute_klines: 非法交易日 %q（须 YYYYMMDD 或 YYYY-MM-DD）", day)
+	}
+	if minBars <= 0 {
+		minBars = 1
+	}
+	rs, qerr := d.db.Query(`SELECT ts_code, COUNT(*) FROM minute_klines
+		WHERE scale=? AND ts>=? AND ts<? GROUP BY ts_code`,
+		scale, iso+" 00:00:00", iso+" 24:00:00")
+	if qerr != nil {
+		return 0, 0, 0, qerr
+	}
+	defer rs.Close()
+	for rs.Next() {
+		var code string
+		var n int
+		if err := rs.Scan(&code, &n); err != nil {
+			return 0, 0, 0, err
+		}
+		total++
+		rows += n
+		if n >= minBars {
+			covered++
+		}
+	}
+	if err := rs.Err(); err != nil {
+		return 0, 0, 0, err
+	}
+	return covered, total, rows, nil
+}
+
+// minuteDayISO 把紧凑 YYYYMMDD 或带横线 YYYY-MM-DD 归一成 "YYYY-MM-DD"；形状不合法返回 false。
+func minuteDayISO(day string) (string, bool) {
+	s := strings.TrimSpace(day)
+	if len(s) == 8 && s[0] >= '0' && s[0] <= '9' {
+		for i := 0; i < 8; i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return "", false
+			}
+		}
+		return s[:4] + "-" + s[4:6] + "-" + s[6:8], true
+	}
+	if len(s) == 10 && s[4] == '-' && s[7] == '-' {
+		compact := s[:4] + s[5:7] + s[8:10]
+		for i := 0; i < 8; i++ {
+			if compact[i] < '0' || compact[i] > '9' {
+				return "", false
+			}
+		}
+		return s, true
+	}
+	return "", false
+}
+
 // MinuteMaxTs 某股某周期已存的最早/最新 ts（空表返回空串）。增量续拉按"是否已覆盖最近交易日"
 // 判断要不要拉，回填断点也用它（上游只有最近 N 根窗口，一旦拉到过就不必反复重刷整段）。
 // （MinuteMaxTs returns the stored min/max ts for a code/scale, empty strings when absent.）
@@ -156,6 +268,20 @@ func (d *DB) MinuteMaxTs(tsCode string, scale int) (minTs, maxTs string, err err
 		return "", "", err
 	}
 	return minTs, maxTs, nil
+}
+
+// MinuteGlobalMaxDay 返回某周期全表最新一根 ts 的紧凑日期（YYYYMMDD）；空表返回空串。
+// 走 idx_minute_scale_ts(scale, ts) 索引倒序取一行；预烘用它与 PrevTradingDay 判新鲜度。
+// English: newest bar day (YYYYMMDD) across the whole minute table for one scale.
+func (d *DB) MinuteGlobalMaxDay(scale int) (string, error) {
+	var ts string
+	if err := d.db.QueryRow(`SELECT COALESCE(MAX(ts),'') FROM minute_klines WHERE scale=?`, scale).Scan(&ts); err != nil {
+		return "", err
+	}
+	if len(ts) >= 10 {
+		return strings.ReplaceAll(ts[:10], "-", ""), nil
+	}
+	return "", nil
 }
 
 // MinuteStats 分钟表总览（行数、去重股票数、覆盖日期区间、按周期分组）。

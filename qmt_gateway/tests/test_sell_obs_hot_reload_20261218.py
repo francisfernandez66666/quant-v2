@@ -73,6 +73,146 @@ class SellObsSnapshotTest(unittest.TestCase):
         ok0 = "SELL_OBS_SNAP v=1 day=%s at=%s ok=0 reason=overflow" % (self.day, int(self.t0))
         self.assertIsNone(mod._sell_obs_snapshot_parse(ok0)[0])
 
+    def _snapshot_with_entries(self, entries, at):
+        saved_obs = mod._STATE.get("sell_obs")
+        saved_day = mod._STATE.get("sell_obs_day")
+        mod._STATE["sell_obs"] = entries
+        mod._STATE["sell_obs_day"] = self.day
+        try:
+            return mod._sell_obs_snapshot_encode(self.day, at)
+        finally:
+            mod._STATE["sell_obs"] = saved_obs
+            mod._STATE["sell_obs_day"] = saved_day
+
+    def _positions(self):
+        return {"002212.SZ": {"qty": 100.0}, "600519.SH": {"qty": 200.0},
+                "000001.SZ": {"qty": 300.0}, "600000.SH": {"qty": 0.0}}
+
+    def test_restore_merges_snapshot_and_keeps_current_only(self):
+        # 当前状态：同键条目锚点更晚/低点更高/轮数更少/线现价非空，
+        # 另一只票只存在于当前状态（不得被整表覆盖丢掉）。
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "stop_loss"): {
+                "since": self.t0 + 100.0, "rounds": 1, "low": 6.90,
+                "line": 7.10, "first_hit_at": self.t0 + 100.0,
+                "why": "rebound"},
+            (self.day, "600519.SH", "reduce"): {
+                "since": self.t0, "rounds": 3, "low": 10.0,
+                "line": 100.0, "first_hit_at": self.t0, "why": "pending"},
+        }
+        mod._STATE["sell_obs_day"] = self.day
+        snap_entries = {
+            (self.day, "002212.SZ", "stop_loss"): {
+                "since": self.t0 - 50.0, "rounds": 4, "low": 6.80,
+                "line": None, "first_hit_at": self.t0 - 50.0,
+                "why": "pending"},
+            (self.day, "000001.SZ", "take_profit"): {
+                "since": self.t0 - 10.0, "rounds": 2, "low": 11.0,
+                "line": 12.0, "first_hit_at": self.t0 - 10.0,
+                "why": "pending"},
+            # 不在持仓里（qty=0）的快照条目必须被丢弃。
+            (self.day, "600000.SH", "reduce"): {
+                "since": self.t0 - 5.0, "rounds": 1, "low": 8.0,
+                "line": 8.5, "first_hit_at": self.t0 - 5.0,
+                "why": "pending"},
+        }
+        text = self._snapshot_with_entries(snap_entries, self.t0 - 20.0)
+        mod.PARAMS["sell_obs_snapshot"] = text
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_restore(self.day, self.t0 + 30.0, self._positions())
+        out = buf.getvalue()
+        self.assertEqual(mod._STATE["sell_obs_restore_day"], self.day)
+        self.assertEqual(mod._STATE["sell_obs_day"], self.day)
+        merged = mod._STATE["sell_obs"]
+        self.assertEqual(set(merged.keys()), {
+            (self.day, "002212.SZ", "stop_loss"),
+            (self.day, "000001.SZ", "take_profit"),
+            (self.day, "600519.SH", "reduce"),
+        })
+        row = merged[(self.day, "002212.SZ", "stop_loss")]
+        self.assertEqual(row["since"], self.t0 - 50.0)
+        self.assertEqual(row["first_hit_at"], self.t0 - 50.0)
+        self.assertEqual(row["low"], 6.80)
+        self.assertEqual(row["rounds"], 4)
+        self.assertEqual(row["line"], 7.10)
+        self.assertEqual(row["why"], "rebound")
+        self.assertEqual(merged[(self.day, "000001.SZ", "take_profit")]["line"], 12.0)
+        self.assertEqual(merged[(self.day, "600519.SH", "reduce")]["rounds"], 3)
+        self.assertIn("sell_obs_restore ok=1 n=3 day=%s merged=1" % self.day, out)
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_restore_ok_total"], 1)
+
+    # 恢复失败不消耗当日额度，且每个原因只记一次日志。
+    def test_restore_failures_do_not_consume_day_and_log_once_per_reason(self):
+        positions = self._positions()
+        valid = self._snapshot_with_entries(
+            {(self.day, "002212.SZ", "stop_loss"): self._entry()}, self.t0)
+        cases = [
+            ("missing", None, self.t0, 600),
+            ("invalid", "SELL_OBS_SNAP v=1 day=%s at=%d n=1 bad" % (
+                self.day, int(self.t0)), self.t0, 600),
+            ("knob", valid, self.t0, 0),
+            ("day", valid.replace("day=" + self.day, "day=20261217"),
+             self.t0, 600),
+            ("stale", valid, self.t0 + 601.0, 600),
+        ]
+        for reason, text, now, knob in cases:
+            mod._STATE["sell_obs"] = {}
+            mod._STATE["sell_obs_day"] = ""
+            mod._STATE["sell_obs_restore_day"] = ""
+            mod._STATE.pop("sell_obs_restore_fail_seen", None)
+            mod._STATE.pop("sell_obs_counters", None)
+            if text is None:
+                mod.PARAMS.pop("sell_obs_snapshot", None)
+            else:
+                mod.PARAMS["sell_obs_snapshot"] = text
+            mod.PARAMS["sell_obs_restore_max_age_sec"] = knob
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                mod._sell_obs_restore(self.day, now, positions)
+            self.assertEqual(mod._STATE["sell_obs_restore_day"], "",
+                             "失败不得消耗当日尝试: " + reason)
+            self.assertEqual(mod._STATE["sell_obs"], {})
+            ck = "sell_obs_restore_fail_" + reason
+            self.assertEqual(mod._STATE["sell_obs_counters"].get(ck), 1)
+            self.assertEqual(buf.getvalue().count("sell_obs_restore ok=0"), 1)
+            self.assertIn("reason=" + reason, buf.getvalue())
+            # 同 (day, reason) 再失败只计数不再刷屏。
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                mod._sell_obs_restore(self.day, now, positions)
+            self.assertEqual(mod._STATE["sell_obs_counters"].get(ck), 2)
+            self.assertEqual(buf2.getvalue(), "")
+        # 之后新鲜快照仍能恢复成功（之前的失败没有把当日机会耗掉）。
+        mod._STATE["sell_obs"] = {}
+        mod._STATE["sell_obs_day"] = ""
+        mod._STATE["sell_obs_restore_day"] = ""
+        mod._STATE.pop("sell_obs_restore_fail_seen", None)
+        mod._STATE.pop("sell_obs_counters", None)
+        mod.PARAMS["sell_obs_snapshot"] = valid
+        mod.PARAMS["sell_obs_restore_max_age_sec"] = 600
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_restore(self.day, self.t0 + 30.0, positions)
+        self.assertEqual(mod._STATE["sell_obs_restore_day"], self.day)
+        self.assertIn((self.day, "002212.SZ", "stop_loss"), mod._STATE["sell_obs"])
+        self.assertIn("sell_obs_restore ok=1 n=1 day=%s merged=0" % self.day,
+                      buf.getvalue())
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_restore_ok_total"], 1)
+
+    def test_first_round_empty_state_emits_n0(self):
+        # 首轮本就会发（含 n=0），不需要额外的 emitted 标志。
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0)
+        line = buf.getvalue()
+        self.assertIn("SELL_OBS_SNAP v=1 day=%s" % self.day, line)
+        self.assertIn(" n=0", line)
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"].get("sell_obs_emit_total"), 1)
+
     def test_same_day_fresh_restore_and_once_only(self):
         # 中文：sell_obs 快照协议/恢复/发射行为断言。
         mod._STATE["sell_obs_day"] = self.day

@@ -18,7 +18,9 @@
 
 param(
     [string]$GatewayDir = "C:\qmt\quant-trading-v2\qmt_gateway",
-    [string]$PythonExe  = "C:\Python312\python.exe"
+    [string]$PythonExe  = "C:\Python312\python.exe",
+    # §FACAI-ISOLATION（2026-12-22）：实例端口。admin 缺省 8789 逐字不变；facai 由薄 wrapper 传 8790。
+    [int]$GatewayPort   = 8789
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,7 +47,7 @@ if (Test-Path $envFile) {
 }
 
 # 已在监听则幂等跳过（看门狗每 5 分钟兜底，不重复拉）
-$port = 8789
+$port = $GatewayPort
 $listening = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
 if ($listening) { Anchor "ALREADY" "port_listening"; exit 0 }
 

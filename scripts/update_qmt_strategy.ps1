@@ -73,6 +73,11 @@ param(
     [string]$EnsureTaskName = "QMTF-Client-Ensure",
     [string]$GatewayProcessName = "python",
     [string]$GatewayScriptMatch = "gateway.py",
+    # §FACAI-ISOLATION（2026-12-22）：同一台 Windows 上两套 QMT/网关时，任何杀进程都必须
+    # 按本实例的完整路径判定。空值 = 按本脚本所在的实例目录自动推导（admin 仍是旧默认字面）。
+    # facai 的薄 wrapper 显式传入；无法判定归属的 gateway.py 只告警、绝不杀。
+    [string]$GatewayDir = "",
+    [string]$QmtExe = "",
     [string]$ExpectedVersion = "",
     [switch]$Apply,
     [switch]$SkipRestart
@@ -102,6 +107,26 @@ if (-not (Test-Path $Source)) { Abort 1 "source_absent" }
 
 $installed = Join-Path $QmtPythonDir $StrategyFile
 $stopMarker = Join-Path $QmtPythonDir "STOP_AUTO_UPDATE"
+
+# §FACAI-ISOLATION（2026-12-22）：解析本实例的网关目录与 QMT 可执行文件全路径。
+# 显式参数优先；否则按脚本所在的实例推导（<root>\scripts 的上一级 + qmt_gateway）；
+# 都取不到才回落 admin 旧默认。QmtExe 空时再读本实例 config.xt.json 的 carrier_client_exe。
+$gwDirResolved = $GatewayDir
+if (-not $gwDirResolved) {
+    $candGw = Join-Path (Split-Path $PSScriptRoot -Parent) "qmt_gateway"
+    if (Test-Path $candGw) { $gwDirResolved = $candGw } else { $gwDirResolved = "C:\qmt\quant-trading-v2\qmt_gateway" }
+}
+$gwScriptFull = Join-Path $gwDirResolved "gateway.py"
+$qmtExeResolved = $QmtExe
+if (-not $qmtExeResolved) {
+    try {
+        $cfgPath = Join-Path $gwDirResolved "config.xt.json"
+        if (Test-Path $cfgPath) {
+            $cfgDoc = Get-Content $cfgPath -Raw | ConvertFrom-Json
+            if ($cfgDoc.carrier_client_exe) { $qmtExeResolved = [string]$cfgDoc.carrier_client_exe }
+        }
+    } catch { }
+}
 
 function Stop-AutoUpdate($reason) {
     try {
@@ -243,21 +268,46 @@ if ($SkipRestart) {
 } else {
     $log = @()
     try {
-        $gwPids = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-            Where-Object { $_.CommandLine -match "gateway\.py" } |
-            Select-Object -ExpandProperty ProcessId)
+        # §FACAI-ISOLATION：只结束命令行里带**本实例完整 gateway.py 路径**的进程。
+        # 命令行只含 gateway.py 而无法判定归属的进程只告警计数，绝不杀（2026-12-22 12:10 误杀同族）。
+        $gwPids = @()
+        $gwUnclassified = 0
+        foreach ($proc in @(Get-CimInstance Win32_Process -Filter "Name='python.exe'")) {
+            $cl = [string]$proc.CommandLine
+            if (-not $cl) { continue }
+            if ($cl -notmatch "gateway\.py") { continue }
+            if ($cl.ToLowerInvariant().Contains($gwScriptFull.ToLowerInvariant())) {
+                $gwPids += $proc.ProcessId
+            } else {
+                $gwUnclassified++
+            }
+        }
         foreach ($gwPid in $gwPids) {
             Stop-Process -Id $gwPid -Force -ErrorAction SilentlyContinue
         }
         $log += ("gateway_stop=attempted pids=" + ($gwPids -join "+"))
+        if ($gwUnclassified -gt 0) { $log += ("gateway_unclassified=" + $gwUnclassified) }
     } catch { $log += ("gateway_stop=warn:" + $_.Exception.Message) }
     try {
         schtasks /Change /TN $EnsureTaskName /ENABLE | Out-Null
         $log += "ensure_enabled=pre_run"
     } catch { $log += ("ensure_enabled=warn:" + $_.Exception.Message) }
     try {
-        Stop-Process -Name "XtItClient" -ErrorAction SilentlyContinue -Force | Out-Null
-        $log += "client_kill=attempted"
+        # §FACAI-ISOLATION：客户端只按本实例 QMT 可执行文件全路径结束；取不到全路径就跳过并告警。
+        if (-not $qmtExeResolved) {
+            $log += "client_kill=skipped reason=no_qmt_exe"
+        } else {
+            $clientPids = @()
+            $qmtNorm = $qmtExeResolved.ToLowerInvariant()
+            foreach ($proc in @(Get-CimInstance Win32_Process)) {
+                $ep = [string]$proc.ExecutablePath
+                if ($ep -and ($ep.ToLowerInvariant() -eq $qmtNorm)) { $clientPids += $proc.ProcessId }
+            }
+            foreach ($clientPid in $clientPids) {
+                Stop-Process -Id $clientPid -Force -ErrorAction SilentlyContinue
+            }
+            $log += ("client_kill=attempted pids=" + ($clientPids -join "+"))
+        }
     } catch { $log += ("client_kill=warn:" + $_.Exception.Message) }
     Start-Sleep -Milliseconds 800
     try {

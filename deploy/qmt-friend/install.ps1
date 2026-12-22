@@ -28,9 +28,9 @@
 #   STEP5_BRIDGE   placed=... manual=qmt_strategy_attach
 #   STEP6_OVERLAY  wg=absent|present|installed tunnel=missing|present|registered
 #   STEP7_ENROLL   ENROLL_RESULT=OK
-#   STEP8_TASKS    tasks=4
+#   STEP8_TASKS    tasks=10
 #   STEP9_VERIFY   health=ok profile_check=PASS
-#   LEG_INSTALL=PASS commit=... contract_fp=... tasks=4 report_ok=1
+#   LEG_INSTALL=PASS commit=... contract_fp=... tasks=10 report_ok=1
 #   LEG_INSTALL=ABORT step=N reason=...
 #
 # 用法：
@@ -46,11 +46,29 @@ param(
     [string]$DecisionIP = "10.77.0.1",
     [string]$BaseUrl    = "https://quant-trading.top",
     [string]$QmtRoot    = "",
+    # §FACAI-ISOLATION（2026-12-22）：实例隔离参数（全部带原默认值；admin 不传保持旧行为）。
+    [int]$GatewayPort = 8789,
+    [string]$TaskPrefix = "QMTF-",
+    [string]$InstanceName = "",
+    [string]$ExportRoot = "",
+    [string]$ArchiveRoot = "",
+    [string]$ArchiveScript = "",
+    [string]$StrategyFile = "",
+    [string]$BridgeDir = "",
+    [string]$ToolsDir = "",
+    [string]$HistoryScript = "",
+    [string]$SourceDataDir = "D:\东莞证券QMT实盘交易端\datadir",
+    [string]$TargetDataDir = "C:\东莞证券QMT实盘交易端\datadir",
     [switch]$Apply
 )
 
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ToolsDirExplicit = [bool]$ToolsDir
+if (-not $ToolsDir) { $ToolsDir = "C:\qmt\tools" }
+# §FACAI-ISOLATION（§8-8）：归档脚本与 watchdog/start_gateway 等必须指向持久 tools 目录，
+# 不能指向临时解压目录（解压目录一清，计划任务动作就全失效）。
+if (-not $ArchiveScript) { $ArchiveScript = Join-Path $ToolsDir "archive_exports.ps1" }
 # 包结构是 <pkg>/MANIFEST.json + <pkg>/qmt_gateway/** + <pkg>/tools/**（本脚本在 tools 里），
 # 所以"包根"是 here 的**父**目录。写反的形态是清单永远找不到、第 1 步直接 ABORT。
 $payload = Split-Path -Parent $here
@@ -135,6 +153,9 @@ Log ("STEP3_QMT root_ok=1")
 
 # —— STEP 4：落码 ——
 $gwDst = Join-Path $Root "qmt_gateway"
+if ($InstanceName -and -not $BridgeDir) { $BridgeDir = $gwDst }
+if (-not $StrategyFile -and $InstanceName) { $StrategyFile = Join-Path $QmtRoot "python\新建策略文件.py" }
+$QmtExePath = Join-Path $QmtRoot "bin.x64\XtItClient.exe"
 $srcGw = Join-Path $payload "qmt_gateway"
 if (-not (Test-Path $srcGw)) { Abort 4 "payload_gateway_absent" }
 $backup = ""
@@ -253,8 +274,20 @@ if ($Apply) {
     $placed += "python"
     if (Test-Path $sitePy) { Copy-Item $bridgeSrc (Join-Path $sitePy "qmt_bridge.py") -Force; $placed += "site-packages" }
     # 策略文件名是 QMT 侧的约定（运营机同款），不是我们起的名字。
-    Copy-Item $stratSrc (Join-Path $qmtPy "新建策略文件.py") -Force
+    $strategyDst = Join-Path $qmtPy "新建策略文件.py"
+    Copy-Item $stratSrc $strategyDst -Force
     $placed += "strategy"
+    # §FACAI-ISOLATION（§8-13 选①）：facai 的策略副本默认桥目录改写为本实例网关目录（admin 原文件字节不变）。
+    if ($InstanceName -or $gwDst -ne "C:\qmt\quant-trading-v2\qmt_gateway") {
+        $bridgeTarget = if ($BridgeDir) { $BridgeDir } else { $gwDst }
+        $stTxt = [System.IO.File]::ReadAllText($strategyDst)
+        $oldBridge = 'C:\qmt\quant-trading-v2\qmt_gateway'
+        if ($stTxt.Contains($oldBridge)) {
+            $stTxt = $stTxt.Replace($oldBridge, $bridgeTarget)
+            [System.IO.File]::WriteAllText($strategyDst, $stTxt, (New-Object System.Text.UTF8Encoding($false)))
+            $placed += "strategy_bridge_dir"
+        }
+    }
     # §FRIEND-CARRIER：11-05 后唯一合法自动下单形态是 QMT 沙箱内置策略
     # （builtins 的 passorder，零文件 I/O、零网络）。把构建期烘好全量规则的那份产物
     # 落进 QMT 策略目录；新建/挂载策略仍是 QMT 里的人工一步（见 SETUP.txt）。
@@ -299,6 +332,24 @@ if (Test-Path $tunDir) {
 }
 Log ("STEP6_OVERLAY wg=" + $wgState + " tunnel=" + $tunnel)
 
+# §FACAI-ISOLATION（§8-8）：先把 payload\tools\* 落到持久 tools 目录，再进 STEP7 enroll
+# （enroll 内部会调 install_tasks.ps1；此时任务动作/wrapper/归档脚本都必须指向持久副本）。
+$toolsCopied = 0
+if ($Apply) {
+    if (-not (Test-Path $ToolsDir)) { New-Item -ItemType Directory -Path $ToolsDir -Force | Out-Null }
+    $toolSrc = Join-Path $payload "tools"
+    if ((Test-Path $toolSrc) -and ((Resolve-Path $toolSrc).Path -ne (Resolve-Path $ToolsDir).Path)) {
+        foreach ($tf in @(Get-ChildItem $toolSrc -File -Recurse)) {
+            $relT = $tf.FullName.Substring((Resolve-Path $toolSrc).Path.Length).TrimStart('\')
+            $dstT = Join-Path $ToolsDir $relT
+            $dirT = Split-Path -Parent $dstT
+            if (-not (Test-Path $dirT)) { New-Item -ItemType Directory -Path $dirT -Force | Out-Null }
+            Copy-Item $tf.FullName $dstT -Force
+            $toolsCopied = $toolsCopied + 1
+        }
+    }
+}
+
 # —— STEP 7：装填（钥匙两处登记 + 出厂档自证 + 双向自证，判据全在 enroll/网关侧）——
 if ($OverlayIP -eq "") {
     if ($tunnel -eq "missing") {
@@ -324,8 +375,25 @@ if ($Apply) {
     if ($Account -eq "" -or $Username -eq "") { Abort 7 "identity_fields_empty" }
     # enroll 自己会提示输两次秘密（平台口令 + 网关钥匙，都走 SecureString），这里只把身份参数递过去；
     # 输出先收后打是为了能判 ENROLL_RESULT=OK —— Read-Host 读控制台，不受这段缓冲影响。
-    $out = (& $enroll -BaseUrl $BaseUrl -Username $Username -Account $Account -OverlayIP $OverlayIP `
-            -DecisionIP $DecisionIP -GatewayDir $gwDst -PythonExe $PythonExe -QmtExe $QmtExePath -Apply *>&1) | Out-String
+    $enrollArgs = @{
+        BaseUrl = $BaseUrl; Username = $Username; Account = $Account; OverlayIP = $OverlayIP
+        DecisionIP = $DecisionIP; GatewayDir = $gwDst; PythonExe = $PythonExe; QmtExe = $QmtExePath
+        GatewayPort = $GatewayPort; TaskPrefix = $TaskPrefix; ArchiveScript = $ArchiveScript
+        ToolsDir = $ToolsDir
+        Apply = $true
+    }
+    if ($InstanceName) {
+        $enrollArgs["InstanceName"] = $InstanceName
+        $enrollArgs["ExportRoot"] = $ExportRoot
+        $enrollArgs["StrategyFile"] = $StrategyFile
+        $enrollArgs["ArchiveRoot"] = $ArchiveRoot
+        $enrollArgs["ArchiveInstance"] = $InstanceName
+        $enrollArgs["BridgeDir"] = $BridgeDir
+        $enrollArgs["HistoryScript"] = $(if ($HistoryScript) { $HistoryScript } else { Join-Path $ToolsDir "sync_qmt_history.ps1" })
+        $enrollArgs["SourceDataDir"] = $SourceDataDir
+        $enrollArgs["TargetDataDir"] = $TargetDataDir
+    }
+    $out = (& $enroll @enrollArgs *>&1) | Out-String
     Log ("STEP7_ENROLL begin`n" + $out.TrimEnd() + "`nSTEP7_ENROLL end")
     if ($out -notmatch "ENROLL_RESULT=OK") { Abort 7 "enroll_not_ok" }
 } else {
@@ -335,28 +403,75 @@ if ($Apply) {
 # —— STEP 8：计划任务（起客户端 / 保网关 / 收盘关闭门）——
 $tasks = Join-Path $here "install_tasks.ps1"
 if (-not (Test-Path $tasks)) { Abort 8 "install_tasks_absent" }
+# §FACAI-ISOLATION（§8-8）：持久 tools 副本已在 STEP7 前落盘；这里记录读数并再注册任务。
 if ($Apply) {
-    $tout = (& $tasks -GatewayDir $gwDst -QmtExe $QmtExePath -PythonExe $PythonExe -Apply *>&1) | Out-String
-    # 锚点是 install_tasks.ps1 真发的那两行：TASKS_RESULT=INSTALLED + TASKS_REREAD_MATCH=1 tasks=4
-    # （按记忆写成 TASKS_APPLIED=4 的话，这一步永远假红——脚本本身是对的。）
+    Log ("STEP8_TOOLS copied=" + $toolsCopied + " dest=" + $ToolsDir)
+    $taskArgs = @{
+        GatewayDir = $gwDst; QmtExe = $QmtExePath; PythonExe = $PythonExe; Apply = $true
+        GatewayPort = $GatewayPort; ArchiveScript = $ArchiveScript
+    }
+    if ($TaskPrefix -ne "QMTF-") { $taskArgs["TaskPrefix"] = $TaskPrefix }
+    # 持久 tools 目录始终传给 install_tasks：admin 也走 wrapper 以携带完整 QmtExe 路径识别。
+    $taskArgs["ToolsDir"] = $ToolsDir
+    if ($InstanceName) {
+        $taskArgs["InstanceName"] = $InstanceName
+        $taskArgs["TaskPrefix"] = $TaskPrefix
+        $taskArgs["ExportRoot"] = $ExportRoot
+        $taskArgs["ArchiveRoot"] = $ArchiveRoot
+        $taskArgs["ArchiveInstance"] = $InstanceName
+        $taskArgs["BridgeDir"] = $BridgeDir
+        $taskArgs["QmtRoot"] = $QmtRoot
+        $taskArgs["HistoryScript"] = $(if ($HistoryScript) { $HistoryScript } else { Join-Path $ToolsDir "sync_qmt_history.ps1" })
+        $taskArgs["SourceDataDir"] = $SourceDataDir
+        $taskArgs["TargetDataDir"] = $TargetDataDir
+    }
+    $tout = (& $tasks @taskArgs *>&1) | Out-String
+    # 锚点是 install_tasks.ps1 真发的那两行：TASKS_RESULT=INSTALLED + TASKS_REREAD_MATCH=1 tasks=10
     if ($tout -notmatch "TASKS_REREAD_MATCH=1") {
         Abort 8 ("tasks_reread_missing:" + ($tout -split "`n" | Select-Object -Last 1))
     }
-    Log "STEP8_TASKS tasks=4 reread=1"
+    Log "STEP8_TASKS tasks=10 reread=1"
 } else {
+    Log ("STEP8_TOOLS apply=0 would_copy_tools=" + $ToolsDir)
     Log "STEP8_TASKS apply=0 would_run=install_tasks.ps1"
 }
 
 # —— STEP 9：起一次 + 自证（/health 与 --profile-check 都归网关自己判）——
 if ($Apply) {
+    $cfgPath9 = Join-Path $gwDst "config.xt.json"
+    $env9 = Join-Path $gwDst "friend.env"
+    $probeHost = "127.0.0.1"
+    $probePort = $GatewayPort
+    if (Test-Path $env9) {
+        foreach ($ln9 in (Get-Content $env9)) {
+            if ($ln9 -match "^QUANT_GATEWAY_BIND=(.+)$") {
+                $bind9 = $Matches[1].Trim()
+                if ($bind9 -match "^(.+):(\d+)$") { $probeHost = $Matches[1]; $probePort = [int]$Matches[2] }
+            }
+        }
+    }
+    if (-not $probeHost -or $probeHost -eq "0.0.0.0" -or $probeHost -eq "::") { $probeHost = "127.0.0.1" }
+    $oldBind9 = $env:QUANT_GATEWAY_BIND
+    $oldAllow9 = $env:ALLOWED_IPS
     $eap9 = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $pc = (& $PythonExe (Join-Path $gwDst "gateway.py") --profile-check *>&1) | Out-String
-    $ErrorActionPreference = $eap9
+    try {
+        if (Test-Path $env9) {
+            foreach ($ln9 in (Get-Content $env9)) {
+                if ($ln9 -match "^QUANT_GATEWAY_BIND=(.+)$") { $env:QUANT_GATEWAY_BIND = $Matches[1].Trim() }
+                if ($ln9 -match "^ALLOWED_IPS=(.+)$") { $env:ALLOWED_IPS = $Matches[1].Trim() }
+            }
+        }
+        $pc = (& $PythonExe (Join-Path $gwDst "gateway.py") -c $cfgPath9 --profile-check *>&1) | Out-String
+    } finally {
+        $ErrorActionPreference = $eap9
+        if ($null -eq $oldBind9) { Remove-Item Env:\QUANT_GATEWAY_BIND -ErrorAction SilentlyContinue } else { $env:QUANT_GATEWAY_BIND = $oldBind9 }
+        if ($null -eq $oldAllow9) { Remove-Item Env:\ALLOWED_IPS -ErrorAction SilentlyContinue } else { $env:ALLOWED_IPS = $oldAllow9 }
+    }
     if ($pc -notmatch "PROFILE_CHECK=PASS") { Abort 9 "profile_check_not_pass" }
     Log ("STEP9_VERIFY profile_check=PASS")
     try {
-        $h = Invoke-WebRequest -Uri ("http://127.0.0.1:8789/health") -UseBasicParsing -TimeoutSec 10
+        $h = Invoke-WebRequest -Uri ("http://${probeHost}:${probePort}/health") -UseBasicParsing -TimeoutSec 10
         Log ("STEP9_VERIFY health=" + $h.StatusCode)
     } catch {
         # 网关还没被任务拉起来不是"装坏了"：任务 5 分钟一轮，这里只报不判死。
@@ -381,7 +496,9 @@ if ($Apply) {
 $localExecScript = Join-Path $here "install_local_executor.ps1"
 if (-not (Test-Path $localExecScript)) { Abort 9 "local_executor_installer_absent" }
 if ($Apply) {
-    $lout = (& $localExecScript -GatewayDir $gwDst -PythonExe $PythonExe -QmtRoot $QmtRoot -Apply *>&1) | Out-String
+    $lout = (& $localExecScript -GatewayDir $gwDst -PythonExe $PythonExe -QmtRoot $QmtRoot `
+            -ExecutorDir (Join-Path $Root "local_executor") -TaskName "$($TaskPrefix)Exec-Ensure" `
+            -GatewayPort $GatewayPort -Apply *>&1) | Out-String
     Log ("STEP9B_LOCALEXEC begin`n" + $lout.TrimEnd() + "`nSTEP9B_LOCALEXEC end")
     if ($lout -notmatch "LOCALEXEC_RESULT=OK") {
         # 装不上执行器＝运算那条腿没有 ⇒ 这台机器现在只能收单不能算。
@@ -398,7 +515,7 @@ if ($Apply) {
     Log "MANUAL 1) QMT 客户端里新建/挂上模型策略（文件已放 python\新建策略文件.py），交易日 08:40 由任务拉起"
     Log "MANUAL 2) 收盘 15:30 的关闭门会自己判能不能关 QMT；判不过会留 CLOSE_GATE_HELD 原因，别手工硬关"
     Log "MANUAL 3) 换机/重装/卸载前先跑 export_ledger.bat 导出当日账本（§B-N9/N11）"
-    Log "MANUAL 4) 本地执行器已装在 C:\qmt\quant-trading-v2\local_executor（独立 venv）；它的账在自己的 executor_state.db 里，卸载时**保留**"
+    Log ("MANUAL 4) 本地执行器已装在 " + (Join-Path $Root "local_executor") + "（独立 venv，任务 " + $TaskPrefix + "Exec-Ensure）；它的账在自己的 executor_state.db 里，卸载时**保留**")
     Log ("LEG_INSTALL=PASS commit=" + $manifest.build_commit + " contract_fp=" + $manifest.contract_fp + " overlay=" + $wgState + " tunnel=" + $tunnel)
     exit 0
 }

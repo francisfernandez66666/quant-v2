@@ -16,7 +16,8 @@
 
 param(
     [string]$GatewayDir = "C:\qmt\quant-trading-v2\qmt_gateway",
-    [string]$PythonExe = ""
+    [string]$PythonExe = "",
+    [switch]$RequireInstancePython
 )
 
 $ErrorActionPreference = "Stop"
@@ -70,7 +71,14 @@ if (-not $PythonExe) {
         }
     }
 }
-if (-not $PythonExe) { $PythonExe = "C:\Python312\python.exe" }
+# FACAI isolation: non-default instance (or explicit -RequireInstancePython) must not
+# silently fall back to admin's C:\Python312\python.exe.
+$defaultGw = "C:\qmt\quant-trading-v2\qmt_gateway"
+$isInstance = $RequireInstancePython -or ([string]::Equals($GatewayDir.TrimEnd('\'), $defaultGw, [System.StringComparison]::OrdinalIgnoreCase) -eq $false)
+if (-not $PythonExe) {
+    if ($isInstance) { Anchor "ABORT" "no_instance_python"; exit 2 }
+    $PythonExe = "C:\Python312\python.exe"
+}
 if (-not (Test-Path $PythonExe)) { Anchor "ABORT" "python_absent"; exit 2 }
 
 # 3) Lock/process liveness: live pid => idempotent skip. Dead pid lock is left for the

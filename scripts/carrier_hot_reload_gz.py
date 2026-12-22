@@ -248,6 +248,9 @@ RUNTIME_PARAM_KEYS = frozenset((
     "legacy_position_codes",
     # §SELL-OBS-HOTRELOAD（2026-12-18）：同日卖出观察窗快照，账号级运行态状态。
     "sell_obs_snapshot",
+    # §MINUTE-K-BOX（2026-12-22）：分钟 K 盒端上传开关，账号级运行态（仅 admin=true；
+    # 不得放 SHARED_RUNTIME_KEYS，否则双实例同时上传）。
+    "minute_bars_upload_enabled",
     "concept_map", "industry_map", "live_rules", "risk_list_dynamic",
     # §FLOW-SNAPSHOT：30 分钟重算的资金流快照（大盘/板块 delta + 市场状态/仓位档），
     # 由 bake_flow_snapshot 每轮重算写入，永远是运行态而非静态旋钮。
@@ -266,6 +269,10 @@ SHARED_RUNTIME_KEYS = frozenset((
     "precalc", "sector_map", "sector_state", "sector_state_map",
     "industry_map", "concept_map", "flow_snapshot", "risk_list_dynamic",
     "risk_list_dynamic_day", "side_policy", "t_macro_market",
+    # §VWAP-PULLBACK-SHARED（2026-12-22）：云端预烘的 VWAP 回踩曲线（共享运行态）。
+    "vwap_pullback_curves",
+    # §MINUTE-K-BOX（2026-12-22）：云端按分钟覆盖缺口算出的回填请求清单（共享运行态）。
+    "minute_bars_need",
 ))
 ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS
                                  if k not in SHARED_RUNTIME_KEYS)
@@ -822,6 +829,112 @@ def load_sell_obs_snapshot(params, now=None, path=None):
         except (TypeError, ValueError):
             return None, "invalid", {}
     return snap, "ok", {"day": day, "age_sec": round(age, 3), "n": n}
+
+
+# §SELL-OBS-PRE-REFRESH（2026-12-22）：投递前刷新快照但不阻断盘中投递。
+# 缺省最多等 20s（可经环境变量覆盖），每 2s 复查一次；拿不到就照常投递并 fail-closed pop。
+SELL_OBS_PRE_REFRESH_WAIT_SEC = float(
+    os.environ.get("SELL_OBS_PRE_REFRESH_WAIT_SEC", "20"))
+SELL_OBS_PRE_REFRESH_POLL_SEC = float(
+    os.environ.get("SELL_OBS_PRE_REFRESH_POLL_SEC", "2"))
+SELL_OBS_REFRESH_REASONS = frozenset(("missing", "invalid", "day", "knob", "stale"))
+
+
+def _sell_obs_manifest_path():
+    return os.path.join(DATA_DIR, "accounts", ACCOUNT_UID, "carrier_manifest.json")
+
+
+def _sell_obs_pending_count(now, path=None):
+    """只读旧文件同日且 n>0 时的 pending 条数，仅用于日志读数（不参与判定）。"""
+    path = path or SELL_OBS_SNAPSHOT_PATH
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(doc, dict):
+        return 0
+    bj = datetime.timezone(datetime.timedelta(hours=8))
+    today = now.astimezone(bj).strftime("%Y%m%d")
+    if str(doc.get("day") or "") != today:
+        return 0
+    snap = str(doc.get("snapshot") or "")
+    tokens = snap.split(" ")
+    if len(tokens) < 5 or not tokens[4].startswith("n="):
+        return 0
+    try:
+        return max(0, int(tokens[4][2:]))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _request_sell_obs_force_report(now):
+    """在目标账号 manifest 上置一次 force_report 意图（保留其它字段，原子写）。
+
+    只在 manifest 已存在且带 artifact_url 时触发：没发布过的账号没有盒子在轮询，
+    写旗标没有意义（也让离线单测不被 20s 等待拖慢）。
+    """
+    path = _sell_obs_manifest_path()
+    manifest = _read_json(path, {}) or {}
+    if not isinstance(manifest, dict) or not manifest.get("artifact_url"):
+        return False
+    bj = datetime.timezone(datetime.timedelta(hours=8))
+    stamp = now.astimezone(bj).isoformat(timespec="seconds")
+    manifest["force_report"] = True
+    manifest["force_report_requested_at"] = stamp
+    try:
+        _atomic_json(path, manifest)
+        return True
+    except OSError:
+        return False
+
+
+def pre_refresh_sell_obs_snapshot(params, now=None, path=None, wait_sec=None,
+                                  poll_sec=None, sleep_fn=None, clock_fn=None,
+                                  monotonic_fn=None):
+    """§SELL-OBS-PRE-REFRESH：快照缺失/过期/畸形时触发 force_report 并有界等待。
+
+    返回值 `(refreshed, wait_sec, pending)`；只负责触发与等待，最终注入仍由调用点
+    的 `load_sell_obs_snapshot(...)` 行完成。超时绝不抛异常、绝不阻断投递。
+    """
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    _text, reason, _meta = load_sell_obs_snapshot(params, now=now, path=path)
+    if reason not in SELL_OBS_REFRESH_REASONS:
+        return 0, 0.0, 0
+    pending = _sell_obs_pending_count(now, path=path)
+    if wait_sec is None:
+        wait_sec = SELL_OBS_PRE_REFRESH_WAIT_SEC
+    if poll_sec is None:
+        poll_sec = SELL_OBS_PRE_REFRESH_POLL_SEC
+    try:
+        wait_sec = float(wait_sec)
+        poll_sec = float(poll_sec)
+    except (TypeError, ValueError):
+        return 0, 0.0, pending
+    if not (wait_sec > 0.0) or not _request_sell_obs_force_report(now):
+        return 0, 0.0, pending
+    if sleep_fn is None:
+        sleep_fn = time.sleep
+    if clock_fn is None:
+        clock_fn = lambda: datetime.datetime.now(datetime.timezone.utc)
+    if monotonic_fn is None:
+        monotonic_fn = time.monotonic
+    if poll_sec <= 0.0:
+        poll_sec = 0.2
+    start = monotonic_fn()
+    deadline = start + wait_sec
+    while True:
+        now_left = deadline - monotonic_fn()
+        if now_left <= 0.0:
+            break
+        sleep_fn(min(poll_sec, now_left))
+        cur_now = clock_fn()
+        text, reason, _meta = load_sell_obs_snapshot(params, now=cur_now, path=path)
+        waited = max(0.0, monotonic_fn() - start)
+        if reason == "ok" and text:
+            return 1, round(waited, 3), pending
+    return 0, round(max(0.0, monotonic_fn() - start), 3), pending
 
 
 def die(reason):
@@ -3305,10 +3418,56 @@ def _shared_t_macro_market(day, flow_snapshot=None):
     return out
 
 
+def bake_vwap_pullback_curves(day):
+    """§VWAP-PULLBACK-SHARED：调用 Go 导出命令生成共享 VWAP 曲线，失败/过期返回 {}。
+
+    返回契约：day 与 _shared_day() 相同且 curves 非空时返回完整导出文档；否则打
+    HOTRELOAD_SHARED_VWAP_CURVES_STALE 并返回 {}（不 die 整轮 fanout，盒子 fail-open 到基础值）。
+    """
+    bin_path = os.environ.get("EXPORT_VWAP_CURVES_BIN", "/opt/quant/export_vwap_curves")
+    if not os.path.exists(bin_path):
+        print("HOTRELOAD_SHARED_VWAP_CURVES_STALE reason=binary_absent path=%s" % bin_path)
+        return {}
+    out_path = os.path.join(BUILD_DIR, "qmt_gateway", "vwap_pullback_curves.json")
+    tmp_path = out_path + ".tmp"
+    timeout = float(os.environ.get("VWAP_CURVE_EXPORT_TIMEOUT_SEC", "60"))
+    try:
+        proc = subprocess.run(
+            [bin_path, "--db", LIVE_DB, "--day", day, "--pool", "shared",
+             "--shared", SHARED_DOC_PATH, "--out", tmp_path],
+            cwd=BUILD_DIR, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        print("HOTRELOAD_SHARED_VWAP_CURVES_STALE reason=exec_error detail=%s"
+              % type(exc).__name__)
+        return {}
+    if proc.returncode != 0:
+        print("HOTRELOAD_SHARED_VWAP_CURVES_STALE reason=rc_%s" % proc.returncode)
+        return {}
+    doc = _read_json(tmp_path, None)
+    try:
+        os.remove(tmp_path)
+    except OSError:
+        pass
+    if not isinstance(doc, dict):
+        print("HOTRELOAD_SHARED_VWAP_CURVES_STALE reason=invalid_json")
+        return {}
+    if str(doc.get("day") or "") != str(day):
+        print("HOTRELOAD_SHARED_VWAP_CURVES_STALE reason=day_mismatch got=%s want=%s"
+              % (doc.get("day") or "-", day))
+        return {}
+    curves = doc.get("curves")
+    if not isinstance(curves, dict) or not curves:
+        print("HOTRELOAD_SHARED_VWAP_CURVES_STALE reason=%s max_bar_day=%s stale=%s"
+              % (doc.get("reason") or "no_curves", doc.get("max_bar_day") or "-",
+                 int(bool(doc.get("stale")))))
+        return {}
+    return doc
+
+
 def bake_shared(now=None):
     """§FACAI-BOX-SIGNALS U：每轮 fanout 开头烘一次共享层 -> carrier_shared.json。
 
-    锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → side；
+    锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → vwap_curves → side；
     sector_map 跨日/过期烘空表、flow 跨日保旧只打读数不阻断 fanout（生成器真实异常/空产物仍 die）；其余关键段缺失/跨日/真实异常/空产物直接 die 整轮 fail-fast，只有全段成功才原子落盘。
     """
     global _IN_SHARED_BAKE
@@ -3421,7 +3580,16 @@ def bake_shared(now=None):
             die("shared_tmacro_missing")
         params["t_macro_market"] = t_macro_market
 
-        # 8) side_policy 单飞合并（最新 + 广播 urgent req；异常 die）
+        # 8) VWAP 回踩曲线预烘（§VWAP-PULLBACK-SHARED / §P0）：失败/过期写 {} 不阻断 fanout。
+        try:
+            vwap_curves = bake_vwap_pullback_curves(day)
+        except Exception as exc:  # noqa: BLE001
+            print("HOTRELOAD_SHARED_VWAP_CURVES_STALE reason=exception_%s"
+                  % type(exc).__name__)
+            vwap_curves = {}
+        params["vwap_pullback_curves"] = vwap_curves if isinstance(vwap_curves, dict) else {}
+
+        # 9) side_policy 单飞合并（最新 + 广播 urgent req；异常 die）
         try:
             latest_side = _read_json(SIDE_POLICY_LATEST, {}) or {}
             runtime_enabled = runtime_side_policy_enabled()
@@ -3540,8 +3708,10 @@ def ssh_intraday_trigger(ver):
     # 保持旧行为 skip —— 绝不拿运营盒子的地址去拉别人的版本。
     host = (os.environ.get("BOX_SSH_HOST_%s" % ACCOUNT_UID)
             or os.environ.get("BOX_SSH_HOST", "10.77.0.2"))
-    ps1 = os.environ.get("BOX_CARRIER_RUN",
-                         "C:\\qmt\\quant-trading-v2\\qmt_gateway\\carrier_run.ps1")
+    # §FACAI-ISOLATION（2026-12-22）：按账号先查 BOX_CARRIER_RUN_<uid>，再回落旧变量/默认字面。
+    ps1 = (os.environ.get("BOX_CARRIER_RUN_%s" % ACCOUNT_UID)
+           or os.environ.get("BOX_CARRIER_RUN",
+                             "C:\\qmt\\quant-trading-v2\\qmt_gateway\\carrier_run.ps1"))
     # §POSITION-LAYER A1-8（Q5，phase 1）：SSH 兜底腿只服务运营账号——环境变量里只有
     # 一把盒子地址/一把钥匙，用它去拉别人的盒子＝把请求发到错误的机器上（最坏的形态是
     # 让运营盒子去拉一份不属于它的版本）。朋友盒子 phase 1 只走自己的定时器拉取。
@@ -4774,16 +4944,25 @@ def _main_impl():
     for _k in GLOBAL_BUCKET_KEYS:
         if _bucket_maps.get(_k):
             doc2["params"][_k] = _bucket_maps[_k]
-    # §SELL-OBS-HOTRELOAD：只在已有真实变更触发的烘焙中顺带注入同日新鲜快照。
+    # §SELL-OBS-HOTRELOAD / §SELL-OBS-PRE-REFRESH：只在已有真实变更触发的烘焙中顺带
+    # 注入同日新鲜快照；缺失/过期先触发 force_report 有界等待，超时照常投递并显式 pop。
     # 快照本身不进 payload/sha，失败/过期/缺失必须显式 pop，防止旧状态复活。
+    _snap_refreshed, _snap_wait_sec, _snap_pending = pre_refresh_sell_obs_snapshot(
+        doc2["params"])
     _snap_text, _snap_reason, _snap_meta = load_sell_obs_snapshot(doc2["params"])
     if _snap_text:
         doc2["params"]["sell_obs_snapshot"] = _snap_text
-        print("HOTRELOAD_SELL_OBS_SNAPSHOT inject=1 day=%s age_sec=%s n=%s" %
-              (_snap_meta.get("day"), _snap_meta.get("age_sec"), _snap_meta.get("n")))
+        if _snap_refreshed:
+            print("HOTRELOAD_SELL_OBS_SNAPSHOT inject=1 day=%s age_sec=%s n=%s refreshed=1 wait_sec=%s" %
+                  (_snap_meta.get("day"), _snap_meta.get("age_sec"),
+                   _snap_meta.get("n"), _snap_wait_sec))
+        else:
+            print("HOTRELOAD_SELL_OBS_SNAPSHOT inject=1 day=%s age_sec=%s n=%s" %
+                  (_snap_meta.get("day"), _snap_meta.get("age_sec"), _snap_meta.get("n")))
     else:
         doc2["params"].pop("sell_obs_snapshot", None)
-        print("HOTRELOAD_SELL_OBS_SNAPSHOT inject=0 reason=%s" % _snap_reason)
+        print("HOTRELOAD_SELL_OBS_SNAPSHOT proceed=1 reason=%s pending=%s wait_sec=%s" %
+              (_snap_reason, _snap_pending, _snap_wait_sec))
     json.dump(doc2, open("qmt_gateway/local_executor_params.json", "w", encoding="utf-8"),
               ensure_ascii=True, indent=2)
 

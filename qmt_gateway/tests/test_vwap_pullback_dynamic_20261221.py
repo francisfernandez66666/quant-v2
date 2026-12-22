@@ -28,6 +28,9 @@ EXECUTOR_SRC = os.path.join(REPO, "qmt_gateway", "local_executor.py")
 _MID_SESSION = datetime(2026, 11, 26, 10, 30)
 
 EXPECTED_PULLBACK_KEYS = [
+    "vwap_pullback_box_budget_sec",
+    "vwap_pullback_box_max_codes_per_round",
+    "vwap_pullback_box_retry_sec",
     "vwap_pullback_bucket_edges",
     "vwap_pullback_calib_days",
     "vwap_pullback_dynamic_enabled",
@@ -46,6 +49,9 @@ EXPECTED_PULLBACK_KEYS = [
 
 EXPECTED_DERIVED_VALUES = {
     "session_windows": [["09:30", "11:30"], ["13:00", "14:52"]],
+    "vwap_pullback_box_max_codes_per_round": 1,
+    "vwap_pullback_box_budget_sec": 1.0,
+    "vwap_pullback_box_retry_sec": 300.0,
     "vwap_pullback_dynamic_enabled": True,
     "vwap_pullback_fill_prob": 0.65,
     "vwap_pullback_calib_days": 20,
@@ -291,6 +297,7 @@ class _Base(unittest.TestCase):
         mod._now_ts = self._orig_now
         mod._log = self._orig_log
         mod._STATE["vwap_pullback_curves"] = {}
+        mod._STATE.pop("vwap_pullback_box", None)
         mod._STATE["vwap_pullback_logged"] = set()
         mod._STATE.pop("flow_snapshot_state", None)
         mod.PARAMS["t_macro"] = {"market_state": "range",
@@ -637,10 +644,16 @@ class PureFunctionTest(_Base):
         mod.PARAMS["vwap_pullback_dynamic_enabled"] = True
         mod.PARAMS["vwap_pullback_max_gap_pct"] = 1.0
         ctx = _synthetic_ctx()
+        cloud_doc = {"day": "20261221", "curves": {
+            "600000.SH": mod._vwap_pullback_build_curve(
+                _synthetic_bars_by_day(), [], "20261221",
+                mod._vwap_pullback_cfg_from_params())}}
+        mod.PARAMS["vwap_pullback_curves"] = cloud_doc
         mod._STATE["vwap_pullback_curves"] = {}
         trace = mod._vwap_pullback_effective_for(
-            "600000", {}, ctx, datetime(2026, 12, 21, 10, 0))
+            "600000.SH", {}, ctx, datetime(2026, 12, 21, 10, 0))
         self.assertEqual(trace["source"], "cell")
+        self.assertEqual(trace["curve_src"], "cloud")
         self.assertEqual(trace["bucket"], 0)
         self.assertEqual(trace["regime"], "range")
         self.assertEqual(trace["samples"], 33)
@@ -649,14 +662,16 @@ class PureFunctionTest(_Base):
         mod._STATE["vwap_pullback_curves"] = {}
         mod.PARAMS["vwap_pullback_max_gap_pct"] = 0.0
         trace = mod._vwap_pullback_effective_for(
-            "600000", {}, _synthetic_ctx(), datetime(2026, 12, 21, 10, 0))
+            "600000.SH", {}, _synthetic_ctx(), datetime(2026, 12, 21, 10, 0))
         self.assertAlmostEqual(trace["pct"], 3.0, delta=1e-9)
         self.assertEqual(trace["gap"], 0.0)
         mod._STATE["vwap_pullback_curves"] = {}
+        mod._STATE.pop("vwap_pullback_box", None)
+        mod.PARAMS["vwap_pullback_curves"] = cloud_doc
         mod.PARAMS["vwap_pullback_max_gap_pct"] = 1.0
         mod.PARAMS["vwap_pullback_dynamic_enabled"] = False
         trace = mod._vwap_pullback_effective_for(
-            "600000", {}, _synthetic_ctx(), datetime(2026, 12, 21, 10, 0))
+            "600000.SH", {}, _synthetic_ctx(), datetime(2026, 12, 21, 10, 0))
         self.assertAlmostEqual(trace["pct"], 0.6, delta=1e-9)
         self.assertEqual(trace["gap"], 1.0)
 
@@ -664,37 +679,51 @@ class PureFunctionTest(_Base):
     def test_cache_once_per_day_and_negative_cache(self):
         mod = self.mod
         mod.PARAMS["vwap_pullback_dynamic_enabled"] = True
+        mod.PARAMS["vwap_pullback_curves"] = {"day": "", "curves": {}}
         ctx = _synthetic_ctx()
         moment = datetime(2026, 12, 21, 10, 0)
-        first = mod._vwap_pullback_effective_for("600000", {}, ctx, moment)
-        second = mod._vwap_pullback_effective_for("600000", {}, ctx, moment)
-        self.assertEqual(first, second)
-        self.assertEqual(len(ctx.bar_calls), 1, "same day|symbol|scale must cache")
+        # effective_for only enqueues; the pump is the sole market-data caller.
+        first = mod._vwap_pullback_effective_for("600000.SH", {}, ctx, moment)
+        self.assertEqual(first["source"], "fallback_base")
+        self.assertEqual(len(ctx.bar_calls), 0)
+        mod._vwap_pullback_box_pump(ctx, moment)
+        self.assertEqual(len(ctx.bar_calls), 1, "pump fetches once")
         self.assertEqual(len(ctx.index_calls), 1)
-        mod._vwap_pullback_effective_for("600000", {}, ctx,
+        second = mod._vwap_pullback_effective_for("600000.SH", {}, ctx, moment)
+        self.assertEqual(second["curve_src"], "box")
+        self.assertEqual(second["source"], "cell")
+        self.assertEqual(len(ctx.bar_calls), 1, "box cache must stick")
+        mod._vwap_pullback_effective_for("600000.SH", {}, ctx,
                                          datetime(2026, 12, 21, 13, 30))
         self.assertEqual(len(ctx.bar_calls), 1, "same-day different hhmm stays cached")
-        mod._vwap_pullback_effective_for("600001", {}, ctx, moment)
+        mod._vwap_pullback_effective_for("600001.SH", {}, ctx, moment)
+        mod._vwap_pullback_box_pump(ctx, moment)
         self.assertEqual(len(ctx.bar_calls), 2, "different symbol must refetch")
-        mod._vwap_pullback_effective_for("600000", {}, ctx,
+        mod._vwap_pullback_effective_for("600000.SH", {}, ctx,
                                          datetime(2026, 12, 22, 10, 0))
+        mod._vwap_pullback_box_pump(ctx, datetime(2026, 12, 22, 10, 0))
         self.assertEqual(len(ctx.bar_calls), 3, "cross-day must refetch")
         mod.PARAMS["vwap_pullback_scale_minutes"] = 15
-        mod._vwap_pullback_effective_for("600000", {}, ctx, moment)
+        mod._STATE.pop("vwap_pullback_box", None)
+        mod.PARAMS["vwap_pullback_curves"] = {"day": "", "curves": {}}
+        mod._vwap_pullback_effective_for("600000.SH", {}, ctx, moment)
+        mod._vwap_pullback_box_pump(ctx, moment)
         self.assertEqual(len(ctx.bar_calls), 4, "different scale must refetch")
         self.assertEqual(ctx.bar_calls[-1][0][2], "15m")
         mod.PARAMS["vwap_pullback_scale_minutes"] = 5
         neg = _DynCtx(bars_handler=lambda a, k: {})
-        mod._STATE["vwap_pullback_curves"] = {}
-        trace = mod._vwap_pullback_effective_for("600000", {}, neg, moment)
+        mod._STATE.pop("vwap_pullback_box", None)
+        mod._now_ts = staticmethod(lambda: 1000.0)
+        trace = mod._vwap_pullback_effective_for("600000.SH", {}, neg, moment)
         self.assertEqual(trace["source"], "fallback_base")
-        trace = mod._vwap_pullback_effective_for("600000", {}, neg, moment)
+        mod._vwap_pullback_box_pump(neg, moment)
+        self.assertEqual(len(neg.bar_calls), 1)
+        trace = mod._vwap_pullback_effective_for("600000.SH", {}, neg, moment)
         self.assertEqual(trace["source"], "fallback_base")
-        self.assertEqual(len(neg.bar_calls), 1, "negative cache must stick")
-        key = "20261221|600000|5"
-        self.assertIsNone(mod._STATE["vwap_pullback_curves"][key]["curve"])
-        self.assertEqual(mod._STATE["vwap_pullback_curves"][key]["reason"],
-                         "no_bars")
+        mod._vwap_pullback_box_pump(neg, moment)
+        self.assertEqual(len(neg.bar_calls), 1, "cooldown must skip refetch")
+        box = mod._STATE["vwap_pullback_box"]
+        self.assertEqual(box["missing"]["600000.SH"]["reason"], "no_bars")
 
         # Historical fetch uses positional get_market_data_ex and never downloads.
     def test_fetch_shape_is_positional_5m_no_download(self):
@@ -969,6 +998,7 @@ class BoxIntegrationTest(_Base):
         mod.PARAMS["_PORTED_RULES_FORCED_OFF"] = True
         mod._PORTED_RULES.clear()
 
+        # Local rule stub returning one buy signal for the target symbol.
         def one_signal(params, ctx):
             if ctx.get("symbol") != "000009.SZ":
                 return None
@@ -982,6 +1012,11 @@ class BoxIntegrationTest(_Base):
         mod.time = self.clock
         self.ctx = _RoundCtx({"000009.SZ": tick},
                              _bars_entry_from_map(_synthetic_bars_by_day()))
+        mod._STATE.pop("vwap_pullback_box", None)
+        warm = datetime(int(day[0:4]), int(day[4:6]), int(day[6:8]), 10, 0)
+        mod._vwap_pullback_box_enqueue("000009.SZ", warm)
+        # warm the box self-calibrated curve once (the pump runs at round tail)
+        mod._vwap_pullback_box_pump(self.ctx, warm)
         return counter
 
     def _round(self, when):

@@ -12,6 +12,7 @@ param(
     [string]$GatewayDir = "C:\qmt\quant-trading-v2\qmt_gateway",
     [string]$PsExe = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe",
     [string]$StartScript = "",
+    [string]$TaskPrefix = "QMTF-",
     [switch]$Apply,
     [switch]$Uninstall
 )
@@ -26,6 +27,16 @@ $jobs = @(
     @{ Name = "QMTF-Flow-Collector-Start-1255"; St = "12:55"; Ri = 3; Du = "02:10" },
     @{ Name = "QMTF-Flow-Collector-Start-1535"; St = "15:35"; Ri = 3; Du = "00:55" }
 )
+# FACAI isolation: non-default prefix overrides the three task names in place;
+# default "QMTF-" keeps the historical literals above unchanged.
+if ($TaskPrefix -ne "QMTF-") {
+    foreach ($j in $jobs) {
+        $suffix = $j.Name.Substring("QMTF-".Length)
+        $j.Name = $TaskPrefix + $suffix
+    }
+}
+$defaultGw = "C:\qmt\quant-trading-v2\qmt_gateway"
+$instanceMode = ($TaskPrefix -ne "QMTF-") -or ([string]::Equals($GatewayDir.TrimEnd('\'), $defaultGw, [System.StringComparison]::OrdinalIgnoreCase) -eq $false)
 
 if ($Uninstall) {
     foreach ($j in $jobs) {
@@ -44,7 +55,11 @@ if (-not (Test-Path $StartScript)) {
     Write-Host "FLOW_COLLECTOR_TASKS_RESULT=ABORT reason=no_start_script"
     exit 2
 }
-$tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -GatewayDir "{2}"' -f $PsExe, $StartScript, $GatewayDir)
+if ($instanceMode) {
+    $tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -GatewayDir "{2}" -RequireInstancePython' -f $PsExe, $StartScript, $GatewayDir)
+} else {
+    $tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -GatewayDir "{2}"' -f $PsExe, $StartScript, $GatewayDir)
+}
 
 foreach ($j in $jobs) {
     $createArgs = @(

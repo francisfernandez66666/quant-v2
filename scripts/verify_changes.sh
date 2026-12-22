@@ -21499,7 +21499,11 @@ grep_q "schtasks /Run" UPT F || fail173 "重启客户端不再走计划任务（
 # 正在跑投递链的 carrier_updater 本体一起杀掉（v39/v44/v46 三次投递输出断在中间的根因）；
 # ②ENABLE 必须先于 schtasks /Run——DISABLED 状态下 /Run 必被 Windows 拒绝，客户端无人拉起，
 # 而 RESULT=OK 照报，重启静默失败三次实盘实录。
-grep_q 'CommandLine -match "gateway\.py"' UPT F || fail173 "停网关改回按进程名杀 python（会误杀投递链本体，§RESTART-FIX 20261116）"
+grep_q '$gwScriptFull' UPT F || fail173 "停网关不再按本实例 gateway.py 全路径判定（§FACAI-ISOLATION，2026-12-22）"
+grep_q 'gateway_unclassified' UPT F || fail173 "停网关缺无法判定归属的告警读数（只许告警不杀，§FACAI-ISOLATION）"
+if grep_q 'Where-Object \{ \$_\.CommandLine -match "gateway\.py" \}' UPT E; then
+	fail173 "停网关回潮为全机正则匹配 gateway.py（会误杀另一实例/投递链本体，§FACAI-ISOLATION）"
+fi
 grep_q '/ENABLE | Out-Null' UPT F && grep -qF 'ensure_enabled=pre_run' scripts/update_qmt_strategy.ps1 || fail173 "重启时序退回 DISABLE→/Run（禁用任务 /Run 必被拒，客户端无人拉起，§RESTART-FIX 20261116）"
 # 大小写折叠后交给 grep_q，而不是 printf|grep -qi：§129 那把尺子数的就是"整份测试原文
 # 直接管道给 grep -q"的形状——命中即退会打死写方、pipefail 会把判绿读成判红。
@@ -33666,7 +33670,8 @@ raw = pathlib.Path("qmt_gateway/contract/report_fields.json").read_text(encoding
 d = json.loads(raw)
 got = set(d["consumed_by_event"].keys())
 # §SELL-OBS-HOTRELOAD 有意新增 sell_obs_snapshot（同日观察窗快照上行）。
-want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "order", "positions", "sell_obs_snapshot", "trade"}
+# §MINUTE-K-BOX（2026-12-22 P4）有意新增 minute_bars（盒端 1m->5m 分钟 K 上行）。
+want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "sell_obs_snapshot", "trade"}
 assert got == want, "consumed_by_event 事件集变了：" + str(sorted(got ^ want))
 for bad in ("market_flow", "flow_money", "flow_resilience"):
     assert bad not in raw, "负锁：资金流不许新增上行事件 " + bad
@@ -37607,7 +37612,7 @@ import pathlib
 s = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
 assert 'ap.add_argument("--types"' in s
 assert "build_events(types=wanted_types)" in s and "run_once(force=args.force, types=wanted_types)" in s
-assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot")' in s
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars")' in s
 PY
 
 # ⑥ 云端 case 真接线 + box key 准入 + 观测表幂等 + 不碰账面。
@@ -37812,10 +37817,10 @@ for key in keys:
     assert '("%s"' % key in m, "derive 映射缺 %s" % key
     assert "'%s'" % key in p, "Python 兜底表缺 %s" % key
     assert key in j, "参数文件缺 %s" % key
-# 兜底档必须是 owner 裁决的那三个数（15 / 5 / 30 / 30）。
+# 兜底档必须是 owner 裁决的四个数（15 / 5 / 15 / 30；2026-12-22 take_profit_clear 30→15）。
 assert j["sell_confirm_window_min"] == 15
 assert j["sell_confirm_window_min_stop_loss"] == 5
-assert j["sell_confirm_window_min_take_profit_clear"] == 30
+assert j["sell_confirm_window_min_take_profit_clear"] == 15
 assert j["sell_confirm_window_cap_min"] == 30
 # Go 侧常量与访问器在册（阈值只有一个家，Python 不许自己造数）。
 for token in ("carrierSellConfirmWindowMin ", "carrierSellConfirmWindowMinStopLoss ",
@@ -42908,6 +42913,20 @@ rc = rb_.index("    cancelled = cancel_leg(")
 rr = rb_.index("    return summary", rc)
 assert rb < rc
 assert rc < rb_.index("        _sell_obs_snapshot_emit(day, now_ts)") < rr
+# P1 2026-12-22：恢复改合并、删除 reason=already 早退、成功后才置 restore_day。
+restore_body = s[s.index("def _sell_obs_restore("):s.index("def _sell_obs_snapshot_emit(")]
+assert "reason=already" not in restore_body, "负锁：不得回退 already 早退"
+assert "merged = {}" in restore_body and "overlap" in restore_body
+assert "sell_obs_restore_day\"] = day" in restore_body
+assert restore_body.index("sell_obs_restore_day\"] = day") > restore_body.index("_sell_obs_snapshot_parse(text)")
+assert restore_body.index("sell_obs_restore_day\"] = day") > restore_body.index("merged[key] = dict(entry)")
+assert "sell_obs_restore_fail_" in restore_body and "_fail(\"missing\")" in restore_body
+assert "sell_obs_restore ok=1 n=%s day=%s merged=%s" in restore_body
+assert "sell_obs_restore_ok_total" in restore_body and "sell_obs_restore_max_age_sec" in restore_body
+assert "sell_obs_snap_emitted" not in restore_body
+emit_body = s[s.index("def _sell_obs_snapshot_emit("):]
+emit_body = emit_body[:emit_body.index("\ndef ", 10)]
+assert "need = last_body != stable" in emit_body, "首轮/变化必发语义不得改"
 PY
 
 # ③ 热更 loader 顺序 / 失败 pop / payload 排除
@@ -42918,11 +42937,18 @@ src = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 assert '"sell_obs_snapshot"' in src[src.index("RUNTIME_PARAM_KEYS = frozenset(("):src.index("# §FLOW-SNAPSHOT", src.index("RUNTIME_PARAM_KEYS"))]
 assert "SELL_OBS_SNAPSHOT_PATH" in src
 assert "def load_sell_obs_snapshot(" in src
+assert "SELL_OBS_PRE_REFRESH_WAIT_SEC" in src and "SELL_OBS_PRE_REFRESH_POLL_SEC" in src
+assert "def pre_refresh_sell_obs_snapshot(" in src
+assert "def _request_sell_obs_force_report(" in src
+assert "force_report" in src and "SELL_OBS_REFRESH_REASONS" in src
+assert "HOTRELOAD_SELL_OBS_SNAPSHOT proceed=1" in src
+assert "BLOCK reason=" not in src, "负锁：快照缺失不得阻断盘中投递"
 i_load = src.index("    doc2 = json.load(")
 i_dump = src.index("    json.dump(doc2, open(", i_load)
+i_pre = src.index("    _snap_refreshed, _snap_wait_sec, _snap_pending = pre_refresh_sell_obs_snapshot(", i_load)
 i_inject = src.index("    _snap_text, _snap_reason, _snap_meta = load_sell_obs_snapshot(", i_load)
-assert i_load < i_inject < i_dump
-assert '.pop("sell_obs_snapshot", None)' in src[i_inject:i_dump]
+assert i_load < i_pre < i_inject < i_dump
+assert '.pop("sell_obs_snapshot", None)' in src[i_pre:i_dump]
 assert "sell_obs_snapshot" not in src[src.index("    payload = json.dumps("):src.index("    sha = hashlib.sha256(")]
 PY
 
@@ -42931,10 +42957,14 @@ CNT362=$((CNT362 + 1))
 python3 - <<'PY' || fail362 "盒端上行接线缺件（§362 ④）"
 from pathlib import Path
 src = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
-assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot")' in src
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars")' in src
 assert "SELL_OBS_SNAPSHOT_TYPE in types" in src
 assert "SELL_OBS_CURSOR_NAME" in src and "sell_obs_log_state.json" in src
 assert '"strategy_version": read_version_constant' in src
+# P1：无事件时按 target 推进 cursor；retry 仍不推进。
+i_noev = src.index("if sell_obs_target and not sell_obs_event_seen:")
+assert "self.sell_obs_cursor = dict(sell_obs_target)" in src[i_noev:i_noev + 240]
+assert "cursor_dirty = True" in src[i_noev:i_noev + 240]
 ps = Path("deploy/qmt-friend/install_tasks.ps1").read_text(encoding="utf-8")
 assert "--types holdings_watch,carrier_shadow,sell_obs_snapshot" in ps
 PY
@@ -42977,7 +43007,8 @@ go test ./internal/server -run 'TestSaveSellObsSnapshot|TestReportContractGolden
 # ⑦ 自指锁（shell 侧字面量检查，避免读门禁脚本自身）
 CNT362=$((CNT362 + 1))
 GS362="scripts/verify_changes.sh"
-for tok in "B362_FAILED" "CNT362" '[ "${B362_FAILED:-0}" = "0" ] || exit 1' "ok - §362 §SELL-OBS-HOTRELOAD"; do
+for tok in "B362_FAILED" "CNT362" '[ "${B362_FAILED:-0}" = "0" ] || exit 1' "ok - §362 §SELL-OBS-HOTRELOAD" \
+           "HOTRELOAD_SELL_OBS_SNAPSHOT" "pre_refresh_sell_obs_snapshot" "proceed=1"; do
     grep -qF "$tok" "$GS362" || fail362 "§362 自指锚缺失：${tok}（§362 ⑦）"
 done
 
@@ -44813,6 +44844,9 @@ accessors = (
     "CarrierVwapPullbackRegimeSlopeLookback",
     "CarrierVwapPullbackScaleMinutes",
     "CarrierVwapPullbackForwardSec",
+    "CarrierVwapPullbackBoxMaxCodesPerRound",
+    "CarrierVwapPullbackBoxBudgetSec",
+    "CarrierVwapPullbackBoxRetrySec",
     "CarrierVwapSanityLo",
     "CarrierVwapSanityHi",
     "CarrierVwapUnitCandidates",
@@ -44835,13 +44869,16 @@ keys = [
     "vwap_pullback_regime_slope_lookback",
     "vwap_pullback_scale_minutes",
     "vwap_pullback_forward_sec",
+    "vwap_pullback_box_max_codes_per_round",
+    "vwap_pullback_box_budget_sec",
+    "vwap_pullback_box_retry_sec",
     "vwap_pullback_bucket_edges",
     "vwap_sanity_lo",
     "vwap_sanity_hi",
     "vwap_unit_candidates",
 ]
 main_go = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
-assert main_go.count('c.put("vwap_pullback_') == 12, "expected 12 vwap_pullback_ c.put calls"
+assert main_go.count('c.put("vwap_pullback_') == 15, "expected 15 vwap_pullback_ c.put calls"
 for key in keys:
     assert 'c.put("%s"' % key in main_go, key
 
@@ -44863,6 +44900,9 @@ expected = {
     "vwap_pullback_regime_slope_lookback": 5,
     "vwap_pullback_scale_minutes": 5,
     "vwap_pullback_forward_sec": 300,
+    "vwap_pullback_box_max_codes_per_round": 1,
+    "vwap_pullback_box_budget_sec": 1,
+    "vwap_pullback_box_retry_sec": 300,
     "vwap_pullback_bucket_edges": [
         ["09:30", "10:30"], ["10:30", "11:30"],
         ["13:00", "13:56"], ["13:56", "14:52"]],
@@ -44896,7 +44936,9 @@ expected_pullback_keys = sorted([
     "vwap_pullback_min_bars_per_day", "vwap_pullback_pct_min",
     "vwap_pullback_pct_max", "vwap_pullback_regime_ma_window",
     "vwap_pullback_regime_slope_lookback", "vwap_pullback_scale_minutes",
-    "vwap_pullback_forward_sec", "vwap_pullback_bucket_edges"])
+    "vwap_pullback_forward_sec",
+    "vwap_pullback_box_max_codes_per_round", "vwap_pullback_box_budget_sec",
+    "vwap_pullback_box_retry_sec", "vwap_pullback_bucket_edges"])
 actual_pullback_keys = sorted(k for k in params if k.startswith("vwap_pullback_"))
 assert actual_pullback_keys == expected_pullback_keys, actual_pullback_keys
 
@@ -45352,6 +45394,719 @@ PY
 
 [ "${B393_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §393 §OPS-L1-OFFSITE-ROTATE 锁通过（累计判定点 ${CNT393}）"
+echo ""
+
+# ── §394 §VWAP-PULLBACK-SHARED（2026-12-22 P0：盒端自算为主 + 云端预烘回落）──
+echo "==> 394 §VWAP-PULLBACK-SHARED（真源链 / shared 预烘 / 盒算泵 / 缓存只读 / 导出命令）..."
+CNT394=0
+B394_FAILED=0
+fail394() {
+    echo "--- FAIL: §394 $*"
+    B394_FAILED=1
+}
+
+# ① 盒端自算泵真源链 + 静态负锁
+CNT394=$((CNT394 + 1))
+python3 - <<'PY' || fail394 "盒端曲线自算旋钮真源链缺件（§394 ①）"
+import json
+from pathlib import Path
+knobs = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+for tok in ("carrierVwapPullbackBoxMaxCodesPerRound = 1",
+            "carrierVwapPullbackBoxBudgetSec",
+            "carrierVwapPullbackBoxRetrySec"):
+    assert tok in knobs, ("knobs 缺", tok)
+for fn in ("func CarrierVwapPullbackBoxMaxCodesPerRound() int",
+           "func CarrierVwapPullbackBoxBudgetSec() float64",
+           "func CarrierVwapPullbackBoxRetrySec() float64"):
+    assert fn in knobs, ("accessor 缺", fn)
+dm = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+dp = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+pj = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+le = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+for k, v in (("vwap_pullback_box_max_codes_per_round", 1),
+             ("vwap_pullback_box_budget_sec", 1.0),
+             ("vwap_pullback_box_retry_sec", 300.0)):
+    assert 'c.put("%s"' % k in dm, ("derive 缺", k)
+    assert '("%s", ("%s",), None)' % (k, k) in dp, ("mapping 缺", k)
+    assert float(pj[k]) == float(v), ("params", k, pj.get(k))
+    assert k in le, ("baked PARAMS 缺", k)
+for s in (knobs, Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"),
+          le):
+    assert '"vwap_pullback_curves"' not in s and "'vwap_pullback_curves':" not in s, \
+        "负锁：共享曲线运行态不得进静态面"
+PY
+DERIVE394_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail394 "derive --check 非零退出（§394 ①）"
+grep_q 'DERIVE_RESULT=OK' DERIVE394_OUT F || fail394 "derive --check 缺 DERIVE_RESULT=OK（§394 ①）"
+grep_q 'DERIVE_UNHOUSED=0 none' DERIVE394_OUT F || fail394 "derive --check UNHOUSED 非 0（§394 ①）"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE394_OUT F || fail394 "derive --check CHANGED_TOTAL 非 0（§394 ①）"
+
+# ② 共享预烘：键 / 顺序 / 过期读数 / 导出命令
+CNT394=$((CNT394 + 1))
+python3 - <<'PY' || fail394 "共享曲线预烘接线缺件（§394 ②）"
+from pathlib import Path
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+shared = hr[hr.index("SHARED_RUNTIME_KEYS = frozenset(("):]
+shared = shared[:shared.index("ACCOUNT_RUNTIME_KEYS")]
+assert '"vwap_pullback_curves"' in shared
+assert "def bake_vwap_pullback_curves(day):" in hr
+bs = hr[hr.index("def bake_shared("):]
+bs = bs[:bs.index("\ndef ", 10)]
+i_tm = bs.index('params["t_macro_market"]')
+i_vw = bs.index("bake_vwap_pullback_curves(day)")
+i_side = bs.index('params["side_policy"] = side_policy')
+assert i_tm < i_vw < i_side, "bake_shared 顺序必须是 t_macro -> vwap_curves -> side"
+assert "HOTRELOAD_SHARED_VWAP_CURVES_STALE" in hr
+assert 'params["vwap_pullback_curves"]' in bs
+for f in ("cmd/export_vwap_curves/main.go", "cmd/export_vwap_curves/main_test.go",
+          "internal/store/minute_export_codes.go", "internal/vwapcalib/vwapcalib.go"):
+    assert Path(f).exists(), ("导出链文件缺", f)
+PY
+
+# ③ 策略层：盒端自算泵/来源解析/无运行时取数/P0b 缓存
+CNT394=$((CNT394 + 1))
+python3 - <<'PY' || fail394 "策略层曲线解析/自算泵形态错（§394 ③）"
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert all(ord(c) < 128 for c in src)
+pump = src[src.index("def _vwap_pullback_box_pump("):src.index("def _vwap_pullback_effective_for(")]
+for tok in ("vwap_pullback_box code=%s day=%s ok=1 reason=ok sample_days=%d",
+            "vwap_pullback_box code=%s day=%s ok=0 reason=%s sample_days=0",
+            "vwap_pullback_box_max_codes_per_round",
+            "vwap_pullback_box_budget_sec"):
+    assert tok in pump, ("自算泵缺", tok)
+assert "vwap_pullback_box_retry_sec" in src
+assert "def _vwap_pullback_box_compute(" in src and "def _vwap_pullback_box_curve_cached(" in src
+assert "def _vwap_pullback_box_enqueue(" in src and "def _vwap_pullback_box_log(" in src
+eff = src[src.index("def _vwap_pullback_effective_for("):]
+eff = eff[:eff.index("\ndef ", 10)]
+assert "_vwap_pullback_curve_for(" not in eff, "负锁：运行时不得再调用逐票旧取数"
+assert "get_market_data_ex" not in eff, "负锁：effective_for 不得直接取数"
+assert "_vwap_pullback_cfg_valid(cfg)" in eff
+assert "except Exception:" in eff and "fallback_base" in eff
+assert "curve_src" in eff and '"none"' in eff
+assert "_vwap_pullback_box_curve_cached(symbol, moment)" in eff
+assert "_vwap_pullback_box_enqueue(symbol, moment)" in eff
+log = src[src.index("def _vwap_pullback_log_once("):]
+log = log[:log.index("\ndef ", 10)]
+assert "curve_src=" in log and "source=" in log
+rr = src[src.index("def run_round("):]
+rr = rr[:rr.index("\ndef ", 10)]
+i_emit = rr.index("_sell_obs_snapshot_emit(day, now_ts)")
+i_pump = rr.index("_vwap_pullback_box_pump(ContextInfo, moment)")
+i_ret = rr.index("    return summary", i_pump)
+assert i_emit < i_pump < i_ret, "自算泵必须在 run_round 尾部低峰路径"
+hb = src[src.index("def _hist_bars("):]
+hb = hb[:hb.index("\ndef ", 10)]
+assert "hist_bars_cache" in hb and 'cache.get("day")' in hb
+assert "if symbol in items:" in hb and "items[symbol] = result" in hb
+assert "READ-ONLY CACHE CONTRACT" in hb
+PY
+
+# ④ 行为腿 + Go 导出/校准/引擎
+CNT394=$((CNT394 + 1))
+python3 -m pytest qmt_gateway/tests/test_vwap_pullback_shared_20261222.py \
+  qmt_gateway/tests/test_vwap_pullback_dynamic_20261221.py \
+  qmt_gateway/tests/test_vwap_pullback_remote_20261215.py \
+  -q >/dev/null 2>&1 || fail394 "P0 行为腿 pytest 红（§394 ④）"
+CNT394=$((CNT394 + 1))
+go test ./internal/vwapcalib ./internal/engine ./cmd/export_vwap_curves -list 'Test' 2>/dev/null | grep -c '^Test' >/dev/null \
+  || fail394 "导出/校准/引擎 Go 用例缺失（§394 ④）"
+go test ./internal/vwapcalib ./internal/engine ./cmd/export_vwap_curves \
+  -count=1 >/dev/null 2>&1 || fail394 "导出/校准/引擎 Go 测试红（§394 ④）"
+
+# ⑤ 自指锁
+CNT394=$((CNT394 + 1))
+GS394="scripts/verify_changes.sh"
+for tok in "B394_FAILED" "CNT394" '[ "${B394_FAILED:-0}" = "0" ] || exit 1' "ok - §394 §VWAP-PULLBACK-SHARED"; do
+    grep -qF "$tok" "$GS394" || fail394 "§394 自指锚缺失：${tok}"
+done
+
+[ "${B394_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §394 §VWAP-PULLBACK-SHARED 锁通过（盒端自算为主 + 云端预烘回落，累计判定点 ${CNT394}）"
+echo ""
+
+
+# ── §395 §SELL-LADDER-PENDING（2026-12-22 P3：四腿全评估 / 风险序确认首腿 / seen_kinds 全命中）──
+echo "==> 395 §SELL-LADDER-PENDING（四腿全评估 / 风险序 / seen_kinds / 六参锚）..."
+CNT395=0
+B395_FAILED=0
+fail395() {
+    echo "--- FAIL: §395 $*"
+    B395_FAILED=1
+}
+
+# ① 四腿全评估 + 无无条件 break + seen_kinds + 风险序
+CNT395=$((CNT395 + 1))
+python3 - <<'PY' || fail395 "sell ladder 四腿评估/风险序缺件（§395 ①）"
+from pathlib import Path
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert all(ord(c) < 128 for c in s)
+lad = s[s.index("def _run_round_sell_ladder("):]
+lad = lad[:lad.index("\ndef ", 10)]
+for tok in ('("stop_loss", rule_stop_loss)', '("reduce", rule_reduce_position)',
+            '("take_profit_clear", rule_take_profit_clear)',
+            '("take_profit", rule_take_profit)'):
+    assert tok in lad, ("缺腿", tok)
+assert "break" not in lad, "负锁：不得用无条件 break 阻断后续腿"
+assert "seen_kinds.add(kind)" in lad
+assert lad.index("seen_kinds.add(kind)") < lad.index("_confirm_sell(day, symbol, kind")
+assert "confirmed.append((kind, hit, leg_line))" in lad
+assert "_kind, hit, line_now = confirmed[0]" in lad
+assert "elif hit_lines:" in lad and "line_now = hit_lines.get(next(iter(hit_lines)))" in lad
+assert "else:\n        line_now = last_line" in lad
+PY
+
+# ② 六参 _confirm_sell / 五调用 / _sell_obs_clear 不变 / after_signals 只清未见腿
+CNT395=$((CNT395 + 1))
+python3 - <<'PY' || fail395 "confirm_sell 六参或 clear 语义漂移（§395 ②）"
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert "def _confirm_sell(day, symbol, kind, now, last, rebound=True):" in src
+assert src.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5
+after = src[src.index("def _run_round_after_signals("):]
+after = after[:after.index("\ndef ", 10)]
+assert 'for kind in (("stop_loss", "take_profit_clear", "reduce") +' in after
+assert "if kind not in seen_kinds:" in after
+assert "_sell_obs_clear(day, symbol, kind, last)" in after
+clear = src[src.index("def _sell_obs_clear("):]
+clear = clear[:clear.index("\ndef ", 10)]
+assert "float(last) > float(line) * (1.0 + buffer_pct / 100.0)" in clear
+rr = src[src.index("def run_round("):]
+rr = rr[:rr.index("\ndef ", 10)]
+assert rr.index("_run_round_sell_ladder(") < rr.index("_run_round_after_signals(")
+PY
+
+# ③ 行为腿
+CNT395=$((CNT395 + 1))
+python3 -m pytest qmt_gateway/tests/test_sell_ladder_pending_20261222.py \
+  qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py \
+  qmt_gateway/tests/test_sell_obs_hot_reload_20261218.py \
+  -q >/dev/null 2>&1 || fail395 "P3 行为腿 pytest 红（§395 ③）"
+
+# ④ 自指锁
+CNT395=$((CNT395 + 1))
+GS395="scripts/verify_changes.sh"
+for tok in "B395_FAILED" "CNT395" '[ "${B395_FAILED:-0}" = "0" ] || exit 1' "ok - §395 §SELL-LADDER-PENDING"; do
+    grep -qF "$tok" "$GS395" || fail395 "§395 自指锚缺失：${tok}"
+done
+
+[ "${B395_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §395 §SELL-LADDER-PENDING 锁通过（四腿全评估 / 风险序确认首腿 / seen_kinds 全命中，累计判定点 ${CNT395}）"
+echo ""
+
+
+# ── §396 §MINUTE-K-BOX（2026-12-22 P4：盒端 1m->5m 上传云端 + 主源切换）──
+echo "==> 396 §MINUTE-K-BOX（协议 / 契约 / 云端落库 / 主源切换 / 运行态分面）..."
+CNT396=0
+B396_FAILED=0
+fail396() {
+    echo "--- FAIL: §396 $*"
+    B396_FAILED=1
+}
+
+# ① 策略协议 + 账号级开关 + 共享清单
+CNT396=$((CNT396 + 1))
+python3 - <<'PY' || fail396 "策略分钟K协议/开关缺件（§396 ①）"
+from pathlib import Path
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+assert all(ord(c) < 128 for c in s)
+for fn in ("def _minute_bars_pump(", "def _minute_bars_aggregate_5m(",
+           "def _minute_bars_pack(", "def _minute_bars_probe_line(",
+           "def _minute_bars_fetch_1m("):
+    assert fn in s, ("策略缺", fn)
+assert 'if PARAMS.get("minute_bars_upload_enabled") is not True:' in s
+assert 'need = PARAMS.get("minute_bars_need")' in s
+assert '"MINUTE_BARS v=1 code=%s day=%s scale=5 seq=%d/%d data=%s"' in s
+assert '"MINUTE_PROBE v=1 code=%s period=1m dividend=none rows=%d "' in s
+rr = s[s.index("def run_round("):]
+rr = rr[:rr.index("\ndef ", 10)]
+i_p = rr.index("_minute_bars_pump(ContextInfo, moment)")
+assert i_p < rr.index("    return summary", i_p)
+assert "try:" in rr[i_p - 120:i_p] and "except Exception:" in rr[i_p:i_p + 100]
+PY
+
+# ② report_uplink 独立 cursor/outbox + 48KB / 纯 ASCII 锚点
+CNT396=$((CNT396 + 2))
+python3 - <<'PY' || fail396 "report_uplink 分钟K上行缺件（§396 ②）"
+from pathlib import Path
+src = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars")' in src
+assert 'MINUTE_BARS_TYPE = "minute_bars"' in src
+assert 'MINUTE_BARS_CURSOR_NAME = "minute_bars_log_state.json"' in src
+assert 'MINUTE_BARS_OUTBOX_NAME = "minute_bars_outbox.json"' in src
+assert "MINUTE_BARS_MAX_EVENT_BYTES = 48 * 1024" in src
+assert "MINUTE_BARS_MAX_EVENTS_PER_RUN = 8" in src
+assert "MINUTE_BARS_MAX_ROWS_PER_EVENT = 64" in src
+assert "MINUTE_BARS_MAX_BARS_PER_EVENT = 3072" in src
+assert "MINUTE_BARS_OUTBOX_MAX = 64" in src
+assert "def _build_minute_bars_events(self):" in src
+assert "def _minute_bars_append_outbox(" in src
+assert '"strategy_version": read_version_constant' in src
+for line in src.splitlines():
+    if "MINUTE_" in line and ("LOG." in line or "print(" in line):
+        assert all(ord(c) < 128 for c in line), ("分钟K锚点不得含非 ASCII", line)
+assert "sell_obs_cursor_path" in src and "minute_bars_cursor_path" in src
+PY
+python3 - <<'PY' || fail396 "分钟K契约三面错（§396 ②）"
+import json
+from pathlib import Path
+doc = json.loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+assert doc["updated"] == "2026-12-22"
+assert set(doc["consumed_by_event"]["minute_bars"]) == {"scale", "rows", "strategy_version"}
+assert set(doc["report_uplink_emitted_fields"]["minute_bars"]) == {
+    "type", "user_id", "scale", "strategy_version", "rows"}
+assert doc["minute_bars_row_fields"] == ["code", "day", "bars"]
+assert doc["minute_bars_bar_fields"] == ["hhmm", "open", "high", "low", "close", "volume", "amount"]
+assert "scale" in doc["report_event_fields"] and "rows" in doc["report_event_fields"]
+assert "MINUTE-K-BOX" in (doc.get("notes") or "")
+assert set(doc["consumed_by_event"]["sell_obs_snapshot"]) == {"day", "at", "snapshot", "strategy_version"}
+assert set(doc["report_uplink_emitted_fields"]["sell_obs_snapshot"]) == {
+    "type", "user_id", "day", "at", "strategy_version", "snapshot"}
+PY
+
+# ③ 云端 Go server 落库 / 归属 / 幂等 / 状态文件
+CNT396=$((CNT396 + 1))
+python3 - <<'PY' || fail396 "云端 minute_bars ingest 静态锚缺件（§396 ③）"
+from pathlib import Path
+q = Path("internal/server/qmt_report.go").read_text(encoding="utf-8")
+case = q[q.index('case "minute_bars":'):]
+case = case[:case.index('case "diagnostic":', case.index('case "minute_bars":'))]
+assert "s.boxKeyAllocated(uid)" in case
+assert "CARRIER_REPORT_NO_KEY" in case
+assert "parseMinuteBarsEvent(ev, now)" in case
+assert "db.UpsertMinuteBars(bars)" in case
+assert "updateMinuteIngestState(s.cacheDir, uid, ev, now)" in case
+assert "ev.UserID" not in case and "ev.UserId" not in case, "负锁：不得信 body user_id"
+_returns = [ln for ln in case.splitlines() if ln.strip().startswith("return")]
+assert len(_returns) >= 5, "新 case 每个出口必须显式 return"
+f = Path("internal/server/minute_bars_ingest.go").read_text(encoding="utf-8")
+assert "func parseMinuteBarsEvent(" in f
+assert "func updateMinuteIngestState(" in f
+assert 'minuteBarsStateName    = "minute_ingest_state.json"' in f
+assert "minuteBarsMaxRows      = 64" in f
+assert "minuteBarsMaxRowBars   = 48" in f
+assert "minuteBarsMaxEventBars = 3072" in f
+assert "MINUTE_INGEST uid=%s day=%s codes=%d bars=%d written=%d discarded=%d" in f
+assert "os.Rename" in f and "0o600" in f and "syscall.Flock" in f
+assert "future_day" in f and "stale_day" in f and "duplicate_bar" in f
+PY
+
+# ④ 主源切换 / 运行态分面 / scheduler 参数
+CNT396=$((CNT396 + 1))
+python3 - <<'PY' || fail396 "minute_sync 主源切换或运行态分面错（§396 ④）"
+from pathlib import Path
+ms = Path("cmd/dataload/minute_sync.go").read_text(encoding="utf-8")
+assert "MINUTE-SYNC SKIP reason=box_primary" in ms
+assert 'modeTag = "seed"' in ms and 'MINUTE-SYNC MODE=seed' in ms
+assert 'MINUTE-SYNC MODE=gapfill missing=%d' in ms
+assert 'modeTag = "fallback"' in ms
+fb = Path("cmd/dataload/minute_sync_fallback.go").read_text(encoding="utf-8")
+assert "func minuteBoxCoverageOK(total, missing int) bool" in fb
+assert "minuteBoxMinBars      = 48" in fb
+assert "minuteBoxCoveragePct  = 90" in fb
+assert "minuteBoxFreshWindow  = 12 * time.Hour" in fb
+assert 'minuteIngestStateName = "minute_ingest_state.json"' in fb
+wt = Path("internal/scheduler/worker_tasks.go").read_text(encoding="utf-8")
+for tok in ('"fallback_only": true, "gapfill": true',
+            'args = append(args, "--seed")',
+            'args = append(args, "--fallback-only=false")',
+            'args = append(args, "--gapfill=false")'):
+    assert tok in wt, ("scheduler 缺", tok)
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+runtime = hr[hr.index("RUNTIME_PARAM_KEYS = frozenset(("):hr.index("# §FLOW-SNAPSHOT", hr.index("RUNTIME_PARAM_KEYS"))]
+assert '"minute_bars_upload_enabled"' in runtime
+shared = hr[hr.index("SHARED_RUNTIME_KEYS = frozenset(("):hr.index("ACCOUNT_RUNTIME_KEYS")]
+assert '"minute_bars_need"' in shared
+assert '"minute_bars_upload_enabled"' not in shared, "负锁：账号级开关不得进共享层"
+assert "ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS" in hr
+for f in ("internal/config/carrier_knobs.go", "qmt_gateway/local_executor_params.json",
+          "qmt_gateway/local_executor.py"):
+    txt = Path(f).read_text(encoding="utf-8")
+    for k in ("minute_bars_upload_enabled", "minute_bars_need"):
+        assert k not in txt, ("负锁：运行态键不得进静态面", f, k)
+PY
+DERIVE396_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail396 "derive --check 非零退出（§396 ④）"
+grep_q 'DERIVE_RESULT=OK' DERIVE396_OUT F || fail396 "derive --check 缺 DERIVE_RESULT=OK（§396 ④）"
+
+# ⑤ 行为腿 Python + Go
+CNT396=$((CNT396 + 1))
+python3 -m pytest qmt_gateway/tests/test_minute_bars_upload_20261222.py \
+  qmt_gateway/tests/test_report_uplink.py qmt_gateway/tests/test_report_contract.py \
+  qmt_gateway/tests/test_sell_obs_hotreload_cloud_20261218.py \
+  -q >/dev/null 2>&1 || fail396 "P4 行为腿 pytest 红（§396 ⑤）"
+CNT396=$((CNT396 + 1))
+go test ./internal/server -list 'TestParseMinuteBarsEvent|TestMinuteBarsReportEndpoint|TestReportContractGolden|TestSaveSellObsSnapshot' 2>/dev/null | grep -c '^Test' >/dev/null \
+  || fail396 "server minute_bars/契约 Go 用例缺失（§396 ⑤）"
+go test ./internal/server -run 'TestParseMinuteBarsEvent|TestMinuteBarsReportEndpoint|TestReportContractGolden|TestSaveSellObsSnapshot' -count=1 >/dev/null 2>&1 \
+  || fail396 "server minute_bars/契约 Go 测试红（§396 ⑤）"
+CNT396=$((CNT396 + 1))
+go test ./internal/store -list 'TestMinute' 2>/dev/null | grep -c '^TestMinute' >/dev/null \
+  || fail396 "store minute_klines Go 用例缺失（§396 ⑤）"
+go test ./internal/store -run 'TestMinute' -count=1 >/dev/null 2>&1 \
+  || fail396 "store minute_klines Go 测试红（§396 ⑤）"
+CNT396=$((CNT396 + 1))
+go test ./cmd/dataload -list 'TestMinuteSync|TestParseMinuteFlags' 2>/dev/null | grep -c '^TestMinuteSync\|^TestParseMinuteFlags' >/dev/null \
+  || fail396 "dataload minute_sync Go 用例缺失（§396 ⑤）"
+go test ./cmd/dataload -run 'TestMinuteSync|TestParseMinuteFlags' -count=1 >/dev/null 2>&1 \
+  || fail396 "dataload minute_sync Go 测试红（§396 ⑤）"
+CNT396=$((CNT396 + 1))
+go test ./internal/scheduler -list 'TestMinute' 2>/dev/null | grep -c '^TestMinute' >/dev/null \
+  || fail396 "scheduler minute_sync Go 用例缺失（§396 ⑤）"
+go test ./internal/scheduler -run 'TestMinute' -count=1 >/dev/null 2>&1 \
+  || fail396 "scheduler minute_sync Go 测试红（§396 ⑤）"
+
+# ⑥ 自指锁
+CNT396=$((CNT396 + 1))
+GS396="scripts/verify_changes.sh"
+for tok in "B396_FAILED" "CNT396" '[ "${B396_FAILED:-0}" = "0" ] || exit 1' "ok - §396 §MINUTE-K-BOX"; do
+    grep -qF "$tok" "$GS396" || fail396 "§396 自指锚缺失：${tok}"
+done
+
+[ "${B396_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §396 §MINUTE-K-BOX 锁通过（协议 / 契约 / 云端落库 / 主源切换 / 运行态分面，累计判定点 ${CNT396}）"
+echo ""
+
+echo "==> 397 §FACAI-ISOLATION（双实例隔离 / 配置回读 / 归档历史同步 / 任务薄 wrapper / 采集器 / 载体与朋友包）..."
+CNT397=0
+B397_FAILED=0
+fail397() {
+	echo "--- FAIL: §397 $*"
+	FAIL=1
+	B397_FAILED=1
+}
+
+# ① 默认 admin 字面与实例隔离静态锚
+CNT397=$((CNT397 + 1))
+python3 - <<'PY' || fail397 "FACAI 实例隔离静态锚缺件（§397 ①）"
+from pathlib import Path
+
+def need(text, toks, label=""):
+    for t in toks:
+        if t not in text:
+            raise AssertionError((label + " missing: " + repr(t)).strip())
+
+def read(path):
+    return Path(path).read_text(encoding="utf-8-sig")
+
+install = read("deploy/qmt-friend/install.ps1")
+need(install, [
+    '[int]$GatewayPort = 8789', '[string]$TaskPrefix = "QMTF-"',
+    '[string]$InstanceName = ""', '[string]$ExportRoot = ""',
+    '[string]$ArchiveRoot = ""', '[string]$ArchiveScript = ""',
+    '[string]$StrategyFile = ""', '[string]$BridgeDir = ""',
+    '[string]$ToolsDir = ""', '[string]$HistoryScript = ""',
+    'STEP8_TOOLS copied=', 'tasks=10', 'TASKS_REREAD_MATCH=1',
+    '-c $cfgPath9 --profile-check', 'GatewayPort = $GatewayPort',
+    'ToolsDir = $ToolsDir', '$enrollArgs["InstanceName"] = $InstanceName',
+], "install.ps1")
+for ln in install.splitlines():
+    if "instance.env" in ln:
+        if not ln.lstrip().startswith("#"):
+            raise AssertionError("install.ps1 writes instance.env: " + ln)
+
+tasks = read("deploy/qmt-friend/install_tasks.ps1")
+need(tasks, [
+    '$T9 = "QMTF-Export-Archive"', '$TH = "${TaskPrefix}History-Sync"',
+    'TASKS_REREAD_MATCH=1 tasks=10', '"/SC", "DAILY", "/ST", "08:00"',
+    'function Write-Entry([string]$path, [string]$content) {',
+    'TASKS_RESULT=ABORT reason=missing_instance_params',
+    'TASKS_RESULT=ABORT reason=missing_history_sync_params',
+    'TASKS_RESULT=ABORT reason=missing_qmt_exe',
+    'TASKS_RESULT=ABORT reason=missing_bridge_dir',
+    'TASKS_RESULT=ABORT reason=no_tools_dir',
+    'INSTANCE_NAME={0}', 'QMT_EXE={1}', 'QMT_ROOT={2}', 'GATEWAY_DIR={3}',
+    'GATEWAY_PORT={4}', 'TASK_PREFIX={5}', 'EXPORT_ROOT={6}',
+    'ARCHIVE_ROOT={7}', 'BRIDGE_DIR={8}',
+    'watchdog_instance.ps1', 'start_gateway_instance.ps1',
+    'archive_instance.ps1', 'history_sync_instance.ps1',
+    'if ($InstanceMode) { $uninstallNames += $TH }',
+], "install_tasks.ps1")
+for ln in tasks.splitlines():
+    if "instance.env" in ln:
+        if not ln.lstrip().startswith("#"):
+            raise AssertionError("install_tasks.ps1 writes instance.env: " + ln)
+for suffix in ("Client-Ensure", "Client-Start", "Gateway-Ensure", "Close",
+               "Carrier-Update", "Gateway-Start", "Carrier-Update-Intraday",
+               "Uplink", "Export-Archive", "Uplink-Hot"):
+    need(tasks, ['"${TaskPrefix}%s"' % suffix], "task prefix")
+
+archive = Path("deploy/qmt-win/archive_exports.ps1").read_text(encoding="utf-8-sig")
+need(archive, [
+    '$FixedRoot = "D:\\qmt"', '$rootFull -ne $FixedRoot',
+    "ARCHIVE_RESULT=ABORT reason=root_mismatch",
+    "$archFull.StartsWith($FixedRoot + '\\')", 'archive_inside_root',
+    '[string]$Instance = ""', '$FacaiFixedRoot = "C:\\qmt\\facai\\Stock"',
+    '$FacaiArchiveRoot = "C:\\qmt\\facai-archive"',
+    '($Instance -eq "facai") -and ($rootFull -eq $FacaiFixedRoot)',
+    'ARCHIVE_RESULT=ABORT reason=archive_root_mismatch',
+    "$archFull.StartsWith($FacaiFixedRoot + '\\')",
+    'ARCHIVE_RESULT=OK',
+], "archive_exports.ps1")
+alu = archive.lower()
+for banned in ("data.db", "uplink_state.json", "local_executor_params", ".py"):
+    if banned in alu:
+        raise AssertionError("archive_exports.ps1 banned word: " + banned)
+import re
+whatif_marks = [m.start() for m in re.finditer(r"(?m)^[ \t]*if \(\$WhatIf\)", archive)]
+if len(whatif_marks) != 2:
+    raise AssertionError("archive WhatIf count: %d" % len(whatif_marks))
+if not whatif_marks[0] < archive.index("Move-Item -LiteralPath $f.FullName"):
+    raise AssertionError("first archive WhatIf after move")
+if not whatif_marks[1] < archive.index("Remove-Item -LiteralPath $d.FullName"):
+    raise AssertionError("second archive WhatIf after purge")
+
+upd = Path("scripts/update_qmt_strategy.ps1").read_text(encoding="utf-8-sig")
+low = upd.lower()
+for banned in ("xtitclient.exe", "start-process", "start-mp", "invoke-expression", "write-host"):
+    if banned in low:
+        raise AssertionError("update_qmt_strategy.ps1 banned word: " + banned)
+need(upd, [
+    'function Say($line) { Write-Output $line }',
+    '[string]$EnsureTaskName = "QMTF-Client-Ensure",',
+    '[string]$GatewayDir = "",', '[string]$QmtExe = "",',
+    '$gwScriptFull', 'gateway_unclassified', 'Stop-Process -Id $gwPid -Force',
+    '$qmtExeResolved', 'ExecutablePath', 'client_kill=skipped reason=no_qmt_exe',
+    'schtasks /Change /TN $EnsureTaskName /ENABLE',
+    'schtasks /Run /TN $EnsureTaskName',
+], "update_qmt_strategy.ps1")
+if "Where-Object { $_.CommandLine -match" in upd:
+    raise AssertionError("update_qmt_strategy.ps1 still has global CommandLine regex kill")
+
+wd = read("deploy/qmt-friend/watchdog.ps1")
+need(wd, [
+    "function Get-ClientProcesses {", "ExecutablePath",
+    "$want = [IO.Path]::GetFullPath($QmtExe).ToLowerInvariant()",
+    "function Resolve-ProbeHost([string]$gwDir) {",
+    "QUANT_GATEWAY_BIND=(.+)$", "$probeHost = Resolve-ProbeHost $GatewayDir",
+    "Stop-Process -Id $cp.ProcessId -Force",
+    "outside_ensure_window", "$winEnd   = $now.Date.AddHours(15).AddMinutes(25)",
+    "$first = (Get-Date).Date.AddHours(15).AddMinutes(30)", "HoldLimitSec",
+], "watchdog.ps1")
+dow_lines = sum(1 for l in wd.splitlines()
+                if re.search(r"DayOfWeek|Saturday|Sunday", l))
+if dow_lines != 4:
+    raise AssertionError("watchdog weekday lines: %d" % dow_lines)
+if wd.count("outside_ensure_window") != 1:
+    raise AssertionError("watchdog outside_ensure_window count")
+if "Get-Process -Name" in wd:
+    raise AssertionError("watchdog Get-Process -Name present")
+
+sg = read("deploy/qmt-friend/start_gateway.ps1")
+need(sg, ["[int]$GatewayPort   = 8789", "$port = $GatewayPort"], "start_gateway.ps1")
+if "$port = 8789" in sg:
+    raise AssertionError("start_gateway.ps1 kept hardcoded port")
+
+sl = read("deploy/qmt-friend/stop_leg.ps1")
+need(sl, [
+    '$gwTarget = [System.IO.Path]::GetFullPath((Join-Path $GatewayDir "gateway.py"))',
+    "$cl.IndexOf($gwTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0",
+    "STOPLEG step=skip_ambiguous pid={0} reason=gateway_path_not_instance",
+    "schtasks /Change /TN $t /DISABLE", "Stop-Process -Id $p.ProcessId -Force",
+    "stop-cmd --cmd $cmd --db $db",
+], "stop_leg.ps1")
+if not sl.index("schtasks /Change /TN $t /DISABLE") < sl.index("Stop-Process -Id $p.ProcessId -Force"):
+    raise AssertionError("stop_leg DISABLE must precede Stop-Process")
+if not sl.index("Stop-Process -Id $p.ProcessId -Force") < sl.index("stop-cmd --cmd $cmd --db $db"):
+    raise AssertionError("stop_leg Stop-Process must precede stop-cmd")
+
+en = read("deploy/qmt-friend/enroll.ps1")
+need(en, [
+    "[int]$GatewayPort = 8789", '[string]$TaskPrefix = "QMTF-"',
+    "icacls $tmpTok /inheritance:r", "try {", "} finally {",
+    "Remove-Item $tmpTok -Force -ErrorAction SilentlyContinue",
+    '$gwStartTask = "${TaskPrefix}Gateway-Start"',
+    "QUANT_GATEWAY_BIND=(.+)$",
+], "enroll.ps1")
+if not en.index("icacls $tmpTok") < en.index("cmd /c $cmd"):
+    raise AssertionError("enroll token ACL must precede use")
+
+ens = read("deploy/qmt-friend/ensure_friend_gateway_config.ps1")
+need(ens, [
+    "[int]$GatewayPort = 8789",
+    "carrier_gateway_port", "carrier_gateway_start_task", "carrier_client_start_task",
+    "carrier_client_exe", "carrier_gateway_dir", "uplink_export_roots",
+    "uplink_strategy_file", "carrier_strategy_file", "carrier_ensure_task",
+    "carrier_updater_script", "carrier_state_dir", "carrier_temp_dir",
+    "bridge_report_dir",
+    '$cfg.listen       = "${OverlayIP}:${GatewayPort}"',
+    '$cfg | Add-Member -Force -NotePropertyName "db" -NotePropertyValue (Join-Path $GatewayDir "data.db")',
+    'FRIENDCFG_RESULT=ABORT', "existing_config_unparseable",
+    "icacls $backup /inheritance:r", "icacls $envPath /inheritance:r",
+    "$checks += ($back.carrier_gateway_port -eq $GatewayPort)",
+    '($back.db -eq (Join-Path $GatewayDir "data.db"))',
+    'Fail "instance $InstanceName missing $rk" ("missing_" + $rk.ToLowerInvariant())',
+], "ensure_friend_gateway_config.ps1")
+
+sw = read("deploy/qmt-friend/switch_execution_mode.ps1")
+need(sw, [
+    '$execTarget = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir "local_executor.py"))',
+    '$venvPrefix = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir ".venv"))',
+    "STOPPING skip_ambiguous pid={0} reason=path_not_instance",
+    "$cl.IndexOf($execTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0",
+], "switch_execution_mode.ps1")
+
+un = read("deploy/qmt-friend/uninstall.ps1")
+need(un, [
+    '[string]$TaskPrefix  = "QMTF-"',
+    'if (-not $GatewayTask) { $GatewayTask = $TaskPrefix + "Gateway-Ensure" }',
+    'if (-not $CloseTask) { $CloseTask = $TaskPrefix + "Close" }',
+    '$execTarget = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir "local_executor.py"))',
+    "UNINSTALL step=executor_unclassified pid={0}", "@taskArgsX", "PURGE-{0}-{1}",
+], "uninstall.ps1")
+
+sf = read("deploy/qmt-friend/start_flow_collector.ps1")
+need(sf, [
+    "[switch]$RequireInstancePython", 'Anchor "ABORT" "no_instance_python"',
+    '$PythonExe = "C:\\Python312\\python.exe"',
+], "start_flow_collector.ps1")
+ft = read("deploy/qmt-friend/install_flow_collector_tasks.ps1")
+need(ft, [
+    '[string]$TaskPrefix = "QMTF-"', '$j.Name = $TaskPrefix + $suffix',
+    "-RequireInstancePython", '-GatewayDir "{2}"',
+    'Write-Host ("DELETED task=" + $j.Name)',
+    "QMTF-Flow-Collector-Start-0925", "QMTF-Flow-Collector-Start-1255",
+    "QMTF-Flow-Collector-Start-1535",
+], "install_flow_collector_tasks.ps1")
+
+ul = Path("scripts/update_local_executor.ps1").read_bytes()
+if any(b >= 128 for b in ul):
+    raise AssertionError("update_local_executor.ps1 must be pure ASCII")
+ult = ul.decode("utf-8-sig")
+need(ult, [
+    '[string]$ExecutorDir = ""', '$venvTarget = Join-Path $ExecutorDir ".venv\\Scripts\\python.exe"',
+    "if ($epNorm -eq $venvNorm) { $matched = $true }",
+    "reason=unclassified_process", '$ProcessName = "local_executor"',
+    "scope=local_executor_only",
+], "update_local_executor.ps1")
+for banned in ("xtitclient", "qmtf-client", "qmtf-gateway-ensure", "sendkeys", "uiautomation"):
+    if banned in ult.lower():
+        raise AssertionError("update_local_executor.ps1 banned: " + banned)
+
+pb = Path("scripts/place_bridges.ps1").read_bytes()
+if pb[:3] != b"\xef\xbb\xbf":
+    raise AssertionError("place_bridges.ps1 lost BOM")
+pbt = pb.decode("utf-8-sig")
+need(pbt, [
+    '[string]$GatewayDir = "C:\\qmt\\quant-trading-v2\\qmt_gateway"',
+    '[string]$QmtRoot = ""',
+    "Copy-Item (Join-Path $GatewayDir 'qmt_bridge_strategy.py')",
+], "place_bridges.ps1")
+
+hist = Path("deploy/qmt-friend/sync_qmt_history.ps1").read_bytes()
+if any(b >= 128 for b in hist):
+    raise AssertionError("sync_qmt_history.ps1 must be pure ASCII")
+ht = hist.decode("ascii")
+need(ht, [
+    '[string]$Markets = "SH,SZ,BJ"', "[switch]$WhatIf",
+    '$allowed = @("SH", "SZ", "BJ")',
+    '$f.LastWriteTimeUtc -gt $cur.LastWriteTimeUtc',
+    "$skipped++", "reason=copy_failed", "HISTORY-SYNC RESULT=OK copied=",
+    "HISTORY-SYNC RESULT=SKIP copied=0 skipped=0 reason=bad_market market=",
+    "HISTORY-SYNC RESULT=SKIP copied=0 skipped=0 reason=no_markets",
+    "HISTORY-SYNC RESULT=SKIP copied=0 skipped=0 would_copy=", "reason=whatif",
+    "$qmtDir = -join [char[]]@(0x4E1C, 0x839E, 0x8BC1, 0x5238",
+], "sync_qmt_history.ps1")
+hcode = "\n".join(l for l in ht.splitlines() if not l.lstrip().startswith("#"))
+for banned in ("userdata", "download", "token", "config", "Remove-Item", "Move-Item", "Delete"):
+    if banned.lower() in hcode.lower():
+        raise AssertionError("sync_qmt_history.ps1 code banned: " + banned)
+
+for name in ("start_flow_collector.ps1", "install_flow_collector_tasks.ps1",
+             "setup_flow_collector.ps1", "sync_qmt_history.ps1"):
+    raw = Path("deploy/qmt-friend", name).read_bytes()
+    if any(b >= 128 for b in raw):
+        raise AssertionError(name + " must be pure ASCII")
+for name in ("install.ps1", "install_tasks.ps1", "ensure_friend_gateway_config.ps1",
+             "watchdog.ps1", "start_gateway.ps1"):
+    raw = Path("deploy/qmt-friend", name).read_bytes()
+    if raw[:3] != b"\xef\xbb\xbf":
+        raise AssertionError(name + " lost BOM")
+
+blt = Path("qmt_gateway/box_liveness.py").read_text(encoding="utf-8")
+need(blt, [
+    'def _norm_win_path(path):', 'def process_running_by_path(exe_path, runner=None):',
+    'def client_process_state(name=DEFAULT_CLIENT_PROCESS, runner=None):',
+    'def client_process_state_by_path(exe_path, runner=None):',
+    'ExecutablePath', 'return "unknown"',
+], "box_liveness.py")
+
+cut = Path("qmt_gateway/carrier_updater.py").read_text(encoding="utf-8")
+need(cut, [
+    'GATEWAY_PORT = 8789', 'GATEWAY_START_TASK = "QMTF-Gateway-Start"',
+    'CLIENT_START_TASK = "QMTF-Client-Start"',
+    'self.cfg.get("carrier_gateway_port")', 'self.cfg.get("carrier_gateway_start_task")',
+    'self.cfg.get("carrier_client_start_task")', 'self.cfg.get("carrier_client_exe")',
+    'self.cfg.get("carrier_gateway_dir")', 'def _gateway_probe_host(self):',
+    'QUANT_GATEWAY_BIND=', 'SKIP_AMBIGUOUS', 'def _client_running(self):',
+    'process_running_by_path(exe)', 'if gdir:', 'if cexe:',
+], "carrier_updater.py")
+
+gw = Path("qmt_gateway/gateway.py").read_text(encoding="utf-8")
+need(gw, [
+    'client_process_state_by_path(_cexe)',
+    'self.cfg.get("carrier_client_exe")',
+], "gateway.py")
+ru = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+need(ru, [
+    'self.client_exe = str(cfg.get("carrier_client_exe") or "").strip()',
+    'client_process_state(self.client_process, self._proc_runner)',
+    'client_process_state_by_path(',
+], "report_uplink.py")
+
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+need(hr, [
+    'os.environ.get("BOX_CARRIER_RUN_%s" % ACCOUNT_UID)',
+    'or os.environ.get("BOX_CARRIER_RUN",',
+], "carrier_hot_reload_gz.py")
+if not hr.index('BOX_CARRIER_RUN_%s') < hr.index('or os.environ.get("BOX_CARRIER_RUN"'):
+    raise AssertionError("BOX_CARRIER_RUN_<uid> must come before fallback")
+
+pkg = Path("scripts/build_friend_package.sh").read_text(encoding="utf-8")
+need(pkg, [
+    "flow_proxy.py flow_collector.py box_liveness.py",
+    "setup_flow_collector.ps1 start_flow_collector.ps1 install_flow_collector_tasks.ps1",
+    "flow_collector.template.json sync_qmt_history.ps1",
+    'MAP_ARCHIVE_SRC="deploy/qmt-win/archive_exports.ps1"',
+    'MAP_ARCHIVE_DST="payload/tools/archive_exports.ps1"',
+    'SRC_LIST="$SRC_LIST $MAP_ARCHIVE_SRC"',
+    '"$MAP_ARCHIVE_SRC") dst="$STAGE/$MAP_ARCHIVE_DST" ;;',
+], "build_friend_package.sh")
+PY
+bash -n scripts/build_friend_package.sh || fail397 "build_friend_package.sh bash -n 红（§397 ①）"
+PKG397_OUT=$(scripts/build_friend_package.sh -Preview 2>&1) || fail397 "朋友包 -Preview 失败（§397 ①）"
+grep_q 'ARTIFACTS_PLAN=2' PKG397_OUT F || fail397 "朋友包 -Preview 缺 ARTIFACTS_PLAN=2（§397 ①）"
+grep_q 'deploy/qmt-friend/sync_qmt_history.ps1' PKG397_OUT F || fail397 "朋友包清单漏历史同步脚本（§397 ①）"
+grep_q 'deploy/qmt-win/archive_exports.ps1' PKG397_OUT F || fail397 "朋友包清单漏归档脚本源（§397 ①）"
+grep_q 'qmt_gateway/flow_collector.py' PKG397_OUT F || fail397 "朋友包清单漏 flow_collector.py（§397 ①）"
+
+# ② 参数链/载体参数检查
+CNT397=$((CNT397 + 1))
+DERIVE397_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail397 "derive --check 非零退出（§397 ②）"
+grep_q 'DERIVE_RESULT=OK' DERIVE397_OUT F || fail397 "derive --check 缺 DERIVE_RESULT=OK（§397 ②）"
+grep_q 'DERIVE_UNHOUSED=0' DERIVE397_OUT F || fail397 "derive --check 缺 UNHOUSED=0（§397 ②）"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE397_OUT F || fail397 "derive --check 缺 CHANGED_TOTAL=0（§397 ②）"
+
+# ③ 行为腿（静态/轻量单测；无 pwsh 时 PowerShell 行为类按既有机制 skip）
+CNT397=$((CNT397 + 1))
+python3 -m pytest qmt_gateway/tests/test_box_tasks_20261123.py \
+  qmt_gateway/tests/test_update_qmt_strategy.py \
+  qmt_gateway/tests/test_carrier_updater.py \
+  qmt_gateway/tests/test_box_heartbeat_20261123.py \
+  qmt_gateway/tests/test_health_strategy_connected_20261218.py \
+  -q >/dev/null 2>&1 || fail397 "FACAI 隔离行为腿 pytest 红（§397 ③）"
+CNT397=$((CNT397 + 1))
+python3 -m pytest qmt_gateway/tests/test_friend_package_carrier.py -q >/dev/null 2>&1 \
+  || fail397 "朋友包全量构建/校验行为腿 pytest 红（§397 ③）"
+
+# ④ 自指锁
+CNT397=$((CNT397 + 1))
+GS397="scripts/verify_changes.sh"
+for tok in "B397_FAILED" "CNT397" '[ "${B397_FAILED:-0}" = "0" ] || exit 1' "ok - §397 §FACAI-ISOLATION"; do
+    grep -qF "$tok" "$GS397" || fail397 "§397 自指锚缺失：${tok}"
+done
+
+[ "${B397_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §397 §FACAI-ISOLATION 锁通过（双实例隔离 / 配置回读 / 归档历史同步 / 任务薄 wrapper / 采集器 / 载体与朋友包，累计判定点 ${CNT397}）"
 echo ""
 
 echo "==> 全部通过"

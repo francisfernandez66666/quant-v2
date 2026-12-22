@@ -282,6 +282,9 @@ func collectQMT(c *collector) {
 	c.put("vwap_sanity_lo", vwapSrc, config.CarrierVwapSanityLo())
 	c.put("vwap_sanity_hi", vwapSrc, config.CarrierVwapSanityHi())
 	c.put("vwap_unit_candidates", vwapSrc, config.CarrierVwapUnitCandidates())
+	c.put("vwap_pullback_box_max_codes_per_round", vwapSrc, config.CarrierVwapPullbackBoxMaxCodesPerRound())
+	c.put("vwap_pullback_box_budget_sec", vwapSrc, config.CarrierVwapPullbackBoxBudgetSec())
+	c.put("vwap_pullback_box_retry_sec", vwapSrc, config.CarrierVwapPullbackBoxRetrySec())
 	c.put("session_windows", "internal/config/carrier_knobs.go:CarrierSessionWindows", config.CarrierSessionWindows())
 	c.put("vwap_pullback_bucket_edges", "internal/vwapcalib:SplitSessionWindows(config.CarrierSessionWindows)",
 		vwapcalib.SplitSessionWindows(config.CarrierSessionWindows()))

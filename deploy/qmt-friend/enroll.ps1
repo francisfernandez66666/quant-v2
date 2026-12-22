@@ -24,6 +24,20 @@ param(
     [string]$GatewayDir = "C:\qmt\quant-trading-v2\qmt_gateway",
     [string]$PythonExe  = "C:\Python312\python.exe",
     [string]$QmtExe     = "",
+    # §FACAI-ISOLATION（2026-12-22）：实例参数全部带默认；admin 不传保持旧行为。
+    [int]$GatewayPort = 8789,
+    [string]$TaskPrefix = "QMTF-",
+    [string]$ArchiveScript = "",
+    [string]$InstanceName = "",
+    [string]$ExportRoot = "",
+    [string]$StrategyFile = "",
+    [string]$ArchiveRoot = "",
+    [string]$ArchiveInstance = "",
+    [string]$BridgeDir = "",
+    [string]$ToolsDir = "",
+    [string]$HistoryScript = "",
+    [string]$SourceDataDir = "",
+    [string]$TargetDataDir = "",
     [switch]$Apply
 )
 
@@ -89,20 +103,48 @@ if (-not $Apply) {
 # —— 4) 落配置（写前备份 + 出厂档自证，判据在 gateway.py）——
 # 钥匙必须走 stdin：ensure_friend_gateway_config.ps1 从 [Console]::In 读。
 # 不能用管道（$token | & ...），管道对象不会进子脚本的 stdin，会触发参数绑定失败。
+# §8-18（owner 已裁）：临时 token 文件写前即收紧 ACL；整段包 try/finally，任何中途 Abort 都清理。
 $tmpTok = Join-Path $env:TEMP ("qmt-friend-tok-" + $UserId + ".txt")
-[System.IO.File]::WriteAllText($tmpTok, $token)
-# PS5.1 has no "< file" input redirection; drive ensure via cmd /c and merge stderr.
-$cmd = ("powershell -NoProfile -ExecutionPolicy Bypass -File `"{0}`" -Account {1} -UserId {2} -OverlayIP {3} -DecisionIP {4} -GatewayDir `"{5}`" -PythonExe `"{6}`" -Apply < `"{7}`" 2>&1" -f `
-    $cfgScript, $Account, $UserId, $OverlayIP, $DecisionIP, $GatewayDir, $PythonExe, $tmpTok)
-$out = cmd /c $cmd 2>&1
-$out | ForEach-Object { Write-Host $_ }
-Remove-Item $tmpTok -Force -ErrorAction SilentlyContinue
-if ($LASTEXITCODE -ne 0) { Abort ("config_failed_exit_{0}" -f $LASTEXITCODE) }
+try {
+    [System.IO.File]::WriteAllText($tmpTok, $token)
+    $sidT = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    icacls $tmpTok /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" /grant "*${sidT}:(F)" | Out-Null
+    # PS5.1 has no "< file" input redirection; drive ensure via cmd /c and merge stderr.
+    $instArgs = ""
+    if ($InstanceName) {
+        $instArgs = (' -GatewayPort {0} -InstanceName "{1}" -TaskPrefix "{2}" -ExportRoot "{3}" -StrategyFile "{4}" -EnsureTask "{5}" -UpdaterScript "{6}" -StateDir "{7}" -TempDir "{8}" -BridgeDir "{9}" -ClientExe "{10}"' -f `
+            $GatewayPort, $InstanceName, $TaskPrefix, $ExportRoot, $StrategyFile, `
+            ($TaskPrefix + "Client-Ensure"), (Join-Path $ToolsDir "update_qmt_strategy.ps1"), `
+            (Join-Path $GatewayDir "state"), (Join-Path $GatewayDir "tmp_artifacts"), $BridgeDir, $QmtExe)
+    } else {
+        $instArgs = (' -GatewayPort {0}' -f $GatewayPort)
+    }
+    $cmd = ("powershell -NoProfile -ExecutionPolicy Bypass -File `"{0}`" -Account {1} -UserId {2} -OverlayIP {3} -DecisionIP {4} -GatewayDir `"{5}`" -PythonExe `"{6}`"{7} -Apply < `"{8}`" 2>&1" -f `
+        $cfgScript, $Account, $UserId, $OverlayIP, $DecisionIP, $GatewayDir, $PythonExe, $instArgs, $tmpTok)
+    $out = cmd /c $cmd 2>&1
+    $out | ForEach-Object { Write-Host $_ }
+    $cfgRc = $LASTEXITCODE
+} finally {
+    Remove-Item $tmpTok -Force -ErrorAction SilentlyContinue
+}
+if ($cfgRc -ne 0) { Abort ("config_failed_exit_{0}" -f $cfgRc) }
 
 # —— 5) 装计划任务 ——
-$taskArgs = @{ Apply = $true; GatewayDir = $GatewayDir }
+$taskArgs = @{ Apply = $true; GatewayDir = $GatewayDir; TaskPrefix = $TaskPrefix; GatewayPort = $GatewayPort }
 if ($QmtExe) { $taskArgs["QmtExe"] = $QmtExe }
 if ($PythonExe) { $taskArgs["PythonExe"] = $PythonExe }
+if ($ArchiveScript) { $taskArgs["ArchiveScript"] = $ArchiveScript }
+if ($InstanceName) {
+    $taskArgs["InstanceName"] = $InstanceName
+    $taskArgs["ExportRoot"] = $ExportRoot
+    $taskArgs["ArchiveRoot"] = $ArchiveRoot
+    $taskArgs["ArchiveInstance"] = $ArchiveInstance
+    $taskArgs["BridgeDir"] = $BridgeDir
+    $taskArgs["ToolsDir"] = $ToolsDir
+    if ($HistoryScript) { $taskArgs["HistoryScript"] = $HistoryScript }
+    if ($SourceDataDir) { $taskArgs["SourceDataDir"] = $SourceDataDir }
+    if ($TargetDataDir) { $taskArgs["TargetDataDir"] = $TargetDataDir }
+}
 & $tasksScript @taskArgs
 if ($LASTEXITCODE -ne 0) { Abort ("tasks_failed_exit_{0}" -f $LASTEXITCODE) }
 
@@ -111,13 +153,27 @@ if ($LASTEXITCODE -ne 0) { Abort ("tasks_failed_exit_{0}" -f $LASTEXITCODE) }
 #     先经"纯拉起"任务（QMTF-Gateway-Start：无交易日闸门、不递归）把网关进程真正拉起来；
 #     再探本机 overlay 地址的 /health。该地址已在 ALLOWED_IPS 里（本机自探），故返回 200。
 #     网关绑定在 overlay 地址、回环并未监听，故不能用 127.0.0.1 探；/health 免鉴权，无需 token 头。
-schtasks /Run /TN "QMTF-Gateway-Start" | Out-Null
+# §FACAI-ISOLATION：任务名按实例前缀（admin 默认展开仍 = QMTF-Gateway-Start）。
+$gwStartTask = "${TaskPrefix}Gateway-Start"
+schtasks /Run /TN $gwStartTask | Out-Null
+# §8-15：探针地址统一从实例 friend.env 的 QUANT_GATEWAY_BIND 解析，缺省回落 127.0.0.1 + 实例端口。
+$probeHost = $OverlayIP
+$envProbe = Join-Path $GatewayDir "friend.env"
+if (Test-Path $envProbe) {
+    foreach ($lnP in (Get-Content $envProbe)) {
+        if ($lnP -match "^QUANT_GATEWAY_BIND=(.+)$") {
+            $bindP = $Matches[1].Trim()
+            if ($bindP -match "^([^:]+):") { $probeHost = $Matches[1] }
+        }
+    }
+}
+if (-not $probeHost -or $probeHost -eq "0.0.0.0" -or $probeHost -eq "::") { $probeHost = "127.0.0.1" }
 # Store-python cold start can exceed 8s; retry instead of a single shot.
 $h = $null
 foreach ($tryi in 1..5) {
     Start-Sleep -Seconds 6
     try {
-        $h = Invoke-RestMethod -Uri "http://$OverlayIP`:8789/health" -TimeoutSec 8
+        $h = Invoke-RestMethod -Uri "http://${probeHost}:${GatewayPort}/health" -TimeoutSec 8
         break
     } catch { }
 }

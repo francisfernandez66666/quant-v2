@@ -23,8 +23,20 @@ foreach ($t in @($GatewayTask, $CloseTask)) {
 }
 
 # 2) 停网关进程（只按本机命令行匹配，绝不碰远程机器：B-N5）
-$procs = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-         Where-Object { $_.CommandLine -and $_.CommandLine -match "gateway\.py" }
+# §FACAI-ISOLATION（2026-12-22）：只停命令行含本实例 "<GatewayDir>\gateway.py" 全路径的
+# python 进程；只含 "gateway.py" 但路径不是本实例的（含无法判定）一律告警跳过，绝不误杀另一实例。
+$gwTarget = [System.IO.Path]::GetFullPath((Join-Path $GatewayDir "gateway.py"))
+$procs = @()
+$allPy = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue
+foreach ($p in $allPy) {
+    $cl = [string]$p.CommandLine
+    if (-not $cl) { continue }
+    if ($cl.IndexOf($gwTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $procs += $p
+    } elseif ($cl -match "gateway\.py") {
+        Write-Host ("STOPLEG step=skip_ambiguous pid={0} reason=gateway_path_not_instance" -f $p.ProcessId)
+    }
+}
 if (-not $procs) { Write-Host "STOPLEG step=no_process reason=not_running" }
 foreach ($p in $procs) {
     if ($DryRun) { Write-Host ("STOPLEG step=kill pid={0}" -f $p.ProcessId); continue }

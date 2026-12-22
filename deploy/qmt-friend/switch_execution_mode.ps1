@@ -104,11 +104,24 @@ try {
         schtasks /Change /TN $TaskName /DISABLE | Out-Null
         if ((Task-State) -ne "disabled") { throw "task_disable_failed" }
         # A disabled task does not stop a process that is already in its while-loop.
-        # Killing only python processes whose command line names local_executor is
-        # much narrower than "stop all python" (the box may run other strategies).
-        $strays = Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
-                  Where-Object { $_.CommandLine -like "*local_executor*" }
-        foreach ($p in $strays) {
+        # §FACAI-ISOLATION（2026-12-22）：只停本实例 ExecutorDir 下的执行器进程
+        # （venv python 可执行路径或命令行里的实例 local_executor.py 全路径）；
+        # 无法判定归属的同名进程只告警跳过，绝不误杀另一实例。
+        $execTarget = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir "local_executor.py"))
+        $venvPrefix = [System.IO.Path]::GetFullPath((Join-Path $ExecutorDir ".venv"))
+        $strays = Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue
+        foreach ($p in @($strays)) {
+            $cl = [string]$p.CommandLine
+            $ep = [string]$p.ExecutablePath
+            $match = $false
+            if ($cl -and $cl.IndexOf($execTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $match = $true }
+            if ($ep -and $ep.StartsWith($venvPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { $match = $true }
+            if (-not $match) {
+                if (($cl -and $cl -like "*local_executor*") -or ($ep -and $ep -like "*local_executor*")) {
+                    Write-Host ("STOPPING skip_ambiguous pid={0} reason=path_not_instance" -f $p.ProcessId)
+                }
+                continue
+            }
             Write-Host ("STOPPING stray_pid={0}" -f $p.ProcessId)
             Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
         }

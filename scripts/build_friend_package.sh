@@ -169,11 +169,13 @@ close_gate.py leg_ops.py trading_calendar.py qmt_bridge.py qmt_bridge_strategy.p
 config.bridge.example.json local_executor.py local_executor_params.json \
 qmt_internal_strategy.py report_uplink.py broker_reads.py carrier_updater.py \
 rules_guards.py rules_form.py rules_ladder.py rules_factor.py rules_t.py rules_sizing.py \
-rules_nshape.py flow_proxy.py box_liveness.py"
+rules_nshape.py flow_proxy.py flow_collector.py box_liveness.py"
 FRIEND_FILES="ensure_friend_gateway_config.ps1 watchdog.ps1 install_tasks.ps1 enroll.ps1 \
 start_gateway.ps1 export_ledger.ps1 stop_leg.ps1 uninstall.ps1 config.xt.friend.template.json \
 install.ps1 uninstall_entry.bat export_ledger.bat install_entry.bat SETUP.txt \
-install_local_executor.ps1 switch_execution_mode.ps1 switch_execution_mode.bat update_leg.ps1"
+install_local_executor.ps1 switch_execution_mode.ps1 switch_execution_mode.bat update_leg.ps1 \
+setup_flow_collector.ps1 start_flow_collector.ps1 install_flow_collector_tasks.ps1 \
+flow_collector.template.json sync_qmt_history.ps1"
 # §FRIEND-LOCAL 批 7：本地执行器那条腿的构建器与更新器（源在 scripts/，落进 payload/tools/）。
 #   * scripts/build_local_executor.py   烘参 + 五道静态闸（产物落仓库外）
 #   * scripts/update_local_executor.ps1 备份→写入(SHA 三值自证)→版本回读 三段自证
@@ -197,6 +199,11 @@ update_local_executor.ps1 update_qmt_strategy.ps1 update_local_executor.bat"
 #   * scripts/build_local_executor.py       构建器（烘参 + 五道静态闸）
 #   * scripts/update_local_executor.ps1     更新器（备份→写入→版本回读三段自证）
 
+# §FACAI-ISOLATION（2026-12-22）：归档脚本源在 deploy/qmt-win/，显式源映射到包内
+# payload/tools/archive_exports.ps1（不复制第二份源，避免两份漂移）。
+MAP_ARCHIVE_SRC="deploy/qmt-win/archive_exports.ps1"
+MAP_ARCHIVE_DST="payload/tools/archive_exports.ps1"
+
 # 黑名单：命中即拒绝构建（不是跳过）。真配置/账本/备份/凭据一律不许进包。
 deny_hit() { # $1=相对路径
 	case "$1" in
@@ -209,6 +216,7 @@ SRC_LIST=""
 for f in $GW_FILES; do SRC_LIST="$SRC_LIST qmt_gateway/$f"; done
 for f in $FRIEND_FILES; do SRC_LIST="$SRC_LIST deploy/qmt-friend/$f"; done
 for f in $SCRIPTS_FILES; do SRC_LIST="$SRC_LIST scripts/$f"; done
+SRC_LIST="$SRC_LIST $MAP_ARCHIVE_SRC"
 # contract 目录整体进包（六件 golden）——契约指纹按目录内容算，所以这里必须是整目录而不是挑几件。
 for f in "$SRC_ROOT"/qmt_gateway/contract/*; do
 	[ -f "$f" ] && SRC_LIST="$SRC_LIST qmt_gateway/contract/$(basename "$f")"
@@ -261,6 +269,7 @@ for rel in $SRC_LIST; do
 	case "$rel" in
 		qmt_gateway/contract/*) dst="$STAGE/payload/qmt_gateway/contract/$(basename "$rel")" ;;
 		qmt_gateway/*) dst="$STAGE/payload/qmt_gateway/$(basename "$rel")" ;;
+		"$MAP_ARCHIVE_SRC") dst="$STAGE/$MAP_ARCHIVE_DST" ;;
 		*) dst="$STAGE/payload/tools/$(basename "$rel")" ;;
 	esac
 	mkdir -p "$(dirname "$dst")"

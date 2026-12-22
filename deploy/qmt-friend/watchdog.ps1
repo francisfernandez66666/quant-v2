@@ -84,6 +84,41 @@ function Test-PortListening([int]$port) {
     return [bool]($conns)
 }
 
+function Get-ClientProcesses {
+    # §FACAI-ISOLATION（2026-12-22）：只认可执行文件全路径等于本实例 $QmtExe 的进程
+    # （大小写不敏感/路径归一）。同机双开两套同版 QMT 时不再按镜像名互认。
+    if (-not $QmtExe) {
+        # 空值 = 旧兼容兜底：按进程名判活/结束（默认参数非空，正常安装不会走这里）。
+        return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq "XtItClient" })
+    }
+    try { $want = [IO.Path]::GetFullPath($QmtExe).ToLowerInvariant() } catch { $want = $QmtExe.ToLowerInvariant() }
+    $hits = @()
+    foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+        $ep = [string]$p.ExecutablePath
+        if (-not $ep) { continue }
+        try { $norm = [IO.Path]::GetFullPath($ep).ToLowerInvariant() } catch { $norm = $ep.ToLowerInvariant() }
+        if ($norm -eq $want) { $hits += $p }
+    }
+    return $hits
+}
+
+function Resolve-ProbeHost([string]$gwDir) {
+    # §FACAI-ISOLATION：探针地址从本实例 friend.env 的 QUANT_GATEWAY_BIND 解析，
+    # 缺省回落 127.0.0.1（admin 旧行为）；friend 档只绑 overlay 时回环不监听。
+    $hostAddr = "127.0.0.1"
+    $envF = Join-Path $gwDir "friend.env"
+    if (Test-Path $envF) {
+        foreach ($lnF in (Get-Content $envF)) {
+            if ($lnF -match "^QUANT_GATEWAY_BIND=(.+)$") {
+                $bind = $Matches[1].Trim()
+                if ($bind -match "^([^:]+):") { $hostAddr = $Matches[1] }
+            }
+        }
+    }
+    if (($hostAddr -eq "0.0.0.0") -or ($hostAddr -eq "::") -or (-not $hostAddr)) { $hostAddr = "127.0.0.1" }
+    return $hostAddr
+}
+
 # PYTHON_EXE from friend.env (schtasks /TR is capped at 261 chars)
 $envFileWd = Join-Path $GatewayDir "friend.env"
 if (Test-Path $envFileWd) {
@@ -105,8 +140,8 @@ switch ($Mode) {
                 Anchor "abort" "outside_ensure_window"; exit 0
             }
             if (-not (Test-TradingDay)) { Anchor "abort" "not_trading_day"; exit 0 }
-            $running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq "XtItClient" }
-            if ($running) { Anchor "already" "client_running"; exit 0 }
+            $running = @(Get-ClientProcesses)
+            if ($running.Count -gt 0) { Anchor "already" "client_running"; exit 0 }
             # 客户端只走计划任务：会话内直起会随会话被杀（10-29 实证），任务本身由 install_tasks.ps1 注册
             schtasks /Run /TN $ClientTask | Out-Null
             Anchor "started" "via_scheduled_task"
@@ -156,9 +191,10 @@ switch ($Mode) {
 
             $cfg = Join-Path $GatewayDir "config.xt.json"
             if (-not (Test-Path $cfg)) { Anchor "abort" "missing_config"; exit 0 }
-            # 本机只读取数（回环/overlay 自己），不触碰任何远程服务
-            $st = (Invoke-RestMethod -Uri "http://127.0.0.1:$GatewayPort/admin/status" -TimeoutSec 10)
-            $od = (Invoke-RestMethod -Uri "http://127.0.0.1:$GatewayPort/orders?day=$day" -TimeoutSec 15)
+            # 本机只读取数（实例 listen 地址；缺省回落回环，不触碰任何远程服务）
+            $probeHost = Resolve-ProbeHost $GatewayDir
+            $st = (Invoke-RestMethod -Uri "http://${probeHost}:$GatewayPort/admin/status" -TimeoutSec 10)
+            $od = (Invoke-RestMethod -Uri "http://${probeHost}:$GatewayPort/orders?day=$day" -TimeoutSec 15)
             $rows = $null
             if ($od.ok) { $rows = @($od.orders) }
             $payload = @{ admin_status = $st; orders = $rows; day = $day; elapsed_sec = $elapsed; hold_limit_sec = $HoldLimitSec } | ConvertTo-Json -Depth 8
@@ -171,7 +207,14 @@ switch ($Mode) {
             $rc = $LASTEXITCODE
             Write-Host ($out | Out-String).Trim()
             if ($rc -eq 0) {
-                Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq "XtItClient" } | Stop-Process -Force
+                # §FACAI-ISOLATION：只结束本实例可执行文件全路径的客户端进程（不按镜像名全机杀）。
+                $clientProcs = @(Get-ClientProcesses)
+                if ($clientProcs.Count -eq 0) {
+                    Write-Host "WD mode=$Mode action=warn reason=no_client_process_to_kill"
+                }
+                foreach ($cp in $clientProcs) {
+                    Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue
+                }
                 Anchor "closed" "gate_open"
                 exit 0
             }
