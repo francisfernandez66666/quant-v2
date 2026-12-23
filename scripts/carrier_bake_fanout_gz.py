@@ -573,6 +573,44 @@ def release_account_lock(fh):
         pass
 
 
+def acquire_global_lock():
+    """全局单飞锁：常规热更 fanout 与 --urgent fanout 同时只能跑一个。
+
+    锁文件放 DATA_DIR 根（与账号锁同目录；不落 staging、不进盒子投递面）。
+    非阻塞：撞锁由调用方打印 FANOUT_GLOBAL_BUSY 并退 0，交给各自 timer 稍后重试。
+    Returns (state, fh) with state in ("locked", "busy", "unavailable").
+    """
+    if not os.path.isdir(DATA_DIR):
+        return "unavailable", None
+    path = os.path.join(DATA_DIR, "carrier_fanout_global.lock")
+    try:
+        fh = open(path, "a+")
+    except OSError:
+        return "unavailable", None
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return "busy", None
+    except OSError:
+        fh.close()
+        return "unavailable", None
+    return "locked", fh
+
+
+def release_global_lock(fh):
+    if fh is None:
+        return
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
+
+
 def bake_one(uid, timeout_sec, extra_args):
     lock_state, lock_fh = acquire_account_lock(uid)
     if lock_state == "busy":
@@ -718,36 +756,49 @@ def main():
         print("FANOUT_RESULT OK publish_only=1 accounts=%d stagger=%.1fs" % (len(accounts), gap))
         return 0
 
-    rc_shared = bake_shared_once(timeout_sec=max(120, args.timeout))
-    if rc_shared != 0:
-        die("shared_bake_failed:rc=%d" % rc_shared)
+    lock_state, lock_fh = acquire_global_lock()
+    if lock_state == "busy":
+        print("FANOUT_GLOBAL_BUSY reason=global_locked")
+        return 0
+    if lock_state == "unavailable":
+        print("FANOUT_GLOBAL_LOCK_UNAVAILABLE reason=open_failed")
+    try:
+        rc_shared = bake_shared_once(timeout_sec=max(120, args.timeout))
+        if rc_shared == 75:
+            # 75 = 子进程撞上账号锁（HOTRELOAD_GZ_LOCK_BUSY）；良性 busy 退 0，靠 timer 重试。
+            print("FANOUT_SHARED_BUSY reason=lock_busy")
+            return 0
+        if rc_shared != 0:
+            die("shared_bake_failed:rc=%d" % rc_shared)
 
-    extra = []
-    if args.force:
-        extra.append("--force")
-    if args.urgent_side_policy:
-        extra.append("--urgent-side-policy")
-    if args.bake_only:
-        extra.append("--bake-only")
+        extra = []
+        if args.force:
+            extra.append("--force")
+        if args.urgent_side_policy:
+            extra.append("--urgent-side-policy")
+        if args.bake_only:
+            extra.append("--bake-only")
 
-    if args.urgent:
-        rc, _done = consume_urgent(accounts, extra, args.sleep, args.timeout)
-        print("FANOUT_RESULT %s urgent=1" % ("OK" if rc == 0 else "FAIL"))
-        return rc
+        if args.urgent:
+            rc, _done = consume_urgent(accounts, extra, args.sleep, args.timeout)
+            print("FANOUT_RESULT %s urgent=1" % ("OK" if rc == 0 else "FAIL"))
+            return rc
 
-    failed = []
-    for i, uid in enumerate(accounts):
-        if i:
-            time.sleep(max(0.0, args.sleep))
-        if bake_one(uid, args.timeout, extra) != 0:
-            failed.append(uid)
-    print("FANOUT_DONE accounts=%d failed=%d %s" % (
-        len(accounts), len(failed), ",".join(failed)))
-    if failed:
-        print("FANOUT_RESULT FAIL failed=%s" % ",".join(failed))
-        return 1
-    print("FANOUT_RESULT OK accounts=%d" % len(accounts))
-    return 0
+        failed = []
+        for i, uid in enumerate(accounts):
+            if i:
+                time.sleep(max(0.0, args.sleep))
+            if bake_one(uid, args.timeout, extra) != 0:
+                failed.append(uid)
+        print("FANOUT_DONE accounts=%d failed=%d %s" % (
+            len(accounts), len(failed), ",".join(failed)))
+        if failed:
+            print("FANOUT_RESULT FAIL failed=%s" % ",".join(failed))
+            return 1
+        print("FANOUT_RESULT OK accounts=%d" % len(accounts))
+        return 0
+    finally:
+        release_global_lock(lock_fh)
 
 
 if __name__ == "__main__":

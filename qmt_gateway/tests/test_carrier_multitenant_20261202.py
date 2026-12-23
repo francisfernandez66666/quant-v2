@@ -697,6 +697,168 @@ class CarrierAccountLockTest(unittest.TestCase):
         self.assertTrue(impl.called)
 
 
+class CarrierGlobalLockTest(unittest.TestCase):
+    """Global non-blocking flock between regular and urgent fanout + shared bake rc=75."""
+
+    def _load_mod(self, tag):
+        d = tempfile.mkdtemp(prefix="mt_glock_")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        mod = _load(FANOUT, "fanout_glock_%s" % tag, env={"QUANT_DATA_DIR": d})
+        return d, mod
+
+    @staticmethod
+    def _run_main(mod, argv):
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", ["prog"] + list(argv)), \
+                mock.patch("sys.stdout", buf):
+            rc = mod.main()
+        return rc, buf.getvalue()
+
+    # 全局锁被占：常规 fanout 打 busy 退 0，共享烘焙/账号循环一律不跑
+    def test_global_lock_busy_returns_zero_without_running_work(self):
+        import fcntl
+        d, mod = self._load_mod("busy")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        shared = mock.Mock(return_value=0)
+        bake = mock.Mock(return_value=0)
+        urgent = mock.Mock(return_value=(0, []))
+        mod.bake_shared_once = shared
+        mod.bake_one = bake
+        mod.consume_urgent = urgent
+        lock = open(os.path.join(d, "carrier_fanout_global.lock"), "a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out = self._run_main(mod, [])
+        finally:
+            lock.close()
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_GLOBAL_BUSY reason=global_locked", out)
+        self.assertFalse(shared.called)
+        self.assertFalse(bake.called)
+        self.assertFalse(urgent.called)
+
+    # 全局锁被占：--urgent 同样打 busy 退 0，不消费 urgent 队列
+    def test_urgent_busy_skips_consume_urgent_and_returns_zero(self):
+        import fcntl
+        d, mod = self._load_mod("busy_urgent")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        shared = mock.Mock(return_value=0)
+        urgent = mock.Mock(return_value=(0, ["u_a"]))
+        mod.bake_shared_once = shared
+        mod.consume_urgent = urgent
+        lock = open(os.path.join(d, "carrier_fanout_global.lock"), "a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out = self._run_main(mod, ["--urgent"])
+        finally:
+            lock.close()
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_GLOBAL_BUSY reason=global_locked", out)
+        self.assertFalse(shared.called)
+        self.assertFalse(urgent.called)
+
+    def test_global_lock_released_after_run(self):
+        import fcntl
+        d, mod = self._load_mod("release")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        mod.bake_shared_once = mock.Mock(return_value=0)
+        mod.bake_one = mock.Mock(return_value=0)
+        rc, out = self._run_main(mod, [])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_RESULT OK accounts=1", out)
+        probe = open(os.path.join(d, "carrier_fanout_global.lock"), "a+")
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            probe.close()
+
+    # 共享烘焙真失败 die 退出后全局锁仍释放（finally 兜底）
+    def test_global_lock_released_after_die(self):
+        import fcntl
+        d, mod = self._load_mod("release_die")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        mod.bake_shared_once = mock.Mock(return_value=1)
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", ["prog"]), mock.patch("sys.stdout", buf):
+            with self.assertRaises(SystemExit) as cm:
+                mod.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("FANOUT_ABORT reason=shared_bake_failed:rc=1", buf.getvalue())
+        probe = open(os.path.join(d, "carrier_fanout_global.lock"), "a+")
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            probe.close()
+
+    def test_dry_run_bypasses_busy_global_lock(self):
+        import fcntl
+        d, mod = self._load_mod("dryrun")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        mod.stage_dir = lambda uid: os.path.join(d, "stage", uid)
+        lock = open(os.path.join(d, "carrier_fanout_global.lock"), "a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out = self._run_main(mod, ["--dry-run"])
+        finally:
+            lock.close()
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_RESULT dry_run=1 accounts=1", out)
+        self.assertNotIn("FANOUT_GLOBAL_BUSY", out)
+
+    # --publish-only 不取全局锁（受账号锁+发布锁保护，无 timer 重试）
+    def test_publish_only_bypasses_global_lock(self):
+        import fcntl
+        d, mod = self._load_mod("publish_only")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        mod.publish_one = mock.Mock(return_value=0)
+        lock = open(os.path.join(d, "carrier_fanout_global.lock"), "a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out = self._run_main(mod, ["--publish-only"])
+        finally:
+            lock.close()
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_PUBLISH_DONE accounts=1 failed=0", out)
+        self.assertNotIn("FANOUT_GLOBAL_BUSY", out)
+        self.assertTrue(mod.publish_one.called)
+
+    def test_shared_bake_rc75_is_benign_busy(self):
+        d, mod = self._load_mod("shared75")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        mod.bake_shared_once = mock.Mock(return_value=75)
+        mod.bake_one = mock.Mock(return_value=0)
+        rc, out = self._run_main(mod, [])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_SHARED_BUSY reason=lock_busy", out)
+        self.assertNotIn("FANOUT_ABORT", out)
+        self.assertFalse(mod.bake_one.called)
+
+    def test_shared_bake_real_failure_still_aborts(self):
+        d, mod = self._load_mod("sharedfail")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        mod.bake_shared_once = mock.Mock(return_value=1)
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", ["prog"]), mock.patch("sys.stdout", buf):
+            with self.assertRaises(SystemExit) as cm:
+                mod.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("FANOUT_ABORT reason=shared_bake_failed:rc=1", buf.getvalue())
+        self.assertNotIn("FANOUT_SHARED_BUSY", buf.getvalue())
+
+    def test_shared_bake_timeout_still_fails_fast(self):
+        d, mod = self._load_mod("sharedtimeout")
+
+        def fake_run(*args, **kwargs):
+            raise mod.subprocess.TimeoutExpired(["x"], 120)
+
+        buf = io.StringIO()
+        with mock.patch.object(mod.subprocess, "run", side_effect=fake_run), \
+                mock.patch("sys.stdout", buf):
+            rc = mod.bake_shared_once(timeout_sec=120)
+        self.assertEqual(rc, 1)
+        self.assertIn("FANOUT_SHARED_BAKE_TIMEOUT", buf.getvalue())
+
+
 class CarrierCritRelayTest(unittest.TestCase):
     """fan-out 的子进程读数转发：关键腿读数**不许被 tail-8 截掉**。
 

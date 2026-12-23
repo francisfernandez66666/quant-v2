@@ -34013,6 +34013,40 @@ dump_at = h.index('json.dump(doc2, open("qmt_gateway/local_executor_params.json"
 assert gate_at < sha_at < inject_at < dump_at, (gate_at, sha_at, inject_at, dump_at)
 PY
 
+# ⑫ 全局串行锁（常规/urgent 互斥）+ 共享烘焙 rc=75 良性 busy 分流。
+CNT286=$((CNT286 + 1))
+python3 - <<'PY' || fail286 "全局串行锁/共享 busy 分流缺失（§286 ⑫）"
+import pathlib
+f = pathlib.Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+assert "def acquire_global_lock():" in f
+assert "def release_global_lock(fh):" in f
+assert "carrier_fanout_global.lock" in f
+assert "fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)" in f
+assert 'print("FANOUT_GLOBAL_BUSY reason=global_locked")' in f
+assert "if lock_state == \"busy\":" in f
+assert "release_global_lock(lock_fh)" in f, "全局锁没有释放路径"
+# rc=75 良性分流 + 真实失败 fail-fast 三分支保留
+assert "if rc_shared == 75:" in f
+assert 'print("FANOUT_SHARED_BUSY reason=lock_busy")' in f
+assert 'die("shared_bake_failed:rc=%d" % rc_shared)' in f
+assert "FANOUT_SHARED_BAKE_TIMEOUT" in f
+# 顺序：dry-run 早退 -> --publish-only 在锁前 -> 取全局锁 -> bake_shared_once
+i_dry = f.index("if args.dry_run:")
+i_pub = f.index("if args.publish_only:")
+i_acq = f.index("lock_state, lock_fh = acquire_global_lock()")
+i_shared = f.index("rc_shared = bake_shared_once(")
+assert i_dry < i_pub < i_acq < i_shared, (i_dry, i_pub, i_acq, i_shared)
+assert f.rindex("release_global_lock(lock_fh)") > f.index("consume_urgent(accounts, extra, args.sleep, args.timeout)")
+t = pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").read_text(encoding="utf-8")
+for name in ("test_global_lock_busy_returns_zero_without_running_work",
+             "test_urgent_busy_skips_consume_urgent_and_returns_zero",
+             "test_dry_run_bypasses_busy_global_lock",
+             "test_publish_only_bypasses_global_lock",
+             "test_shared_bake_rc75_is_benign_busy",
+             "test_shared_bake_real_failure_still_aborts"):
+    assert ("def " + name + "(self):") in t, "缺行为腿 " + name
+PY
+
 [ "${B286_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §286 §BAKE-WORKSPACE-ISOLATION 锁通过（白名单/pregen 参数化/共享输入/共享桶表/按账号保留，累计判定点 ${CNT286}）"
 echo ""
@@ -43504,6 +43538,9 @@ assert "PREGEN_SYNC_ACCOUNT_RUNTIME uid=" in pre and "PREGEN_SYNC_ACCOUNT_RUNTIM
 assert "MAX_CODES" in pre and "ordered[:MAX_CODES]" in pre
 fan = Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
 assert "def bake_shared_once(" in fan and "shared_bake_failed" in fan
+assert "FANOUT_GLOBAL_BUSY reason=global_locked" in fan
+assert "FANOUT_SHARED_BUSY reason=lock_busy" in fan
+assert "def acquire_global_lock():" in fan and "carrier_fanout_global.lock" in fan
 for tok in ('"precalc_status.json"', '"flow_snapshot_attempt.json"', '"sector_map_retry_ts"'):
     assert tok in fan, ("STAGE_DENY_JSON 缺", tok)
 assert "STAGE_SHARED_JSON" in fan
@@ -43514,7 +43551,7 @@ assert "FANOUT_ACCOUNT_BACKUPS" in fan
 hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 for tok in ("SHARED_RUNTIME_KEYS", "ACCOUNT_RUNTIME_KEYS", "def bake_shared(",
             "HOTRELOAD_SHARED_OK", '"flow_baked_at_bucket"', "shared_doc=None",
-            "T_MACRO_MARKET_FIELDS"):
+            "T_MACRO_MARKET_FIELDS", "HOTRELOAD_GZ_LOCK_BUSY", "return 75"):
     assert tok in hr, tok
 # bake_shared 固定顺序 flow -> risk -> t_macro -> side（side 单飞归 bake_shared）
 bs = hr[hr.index("\ndef bake_shared("):]
