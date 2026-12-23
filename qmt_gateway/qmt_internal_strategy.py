@@ -171,7 +171,7 @@ _STATE = {
     # the round snapshot, sig_last is "last computed" (the gone criterion needs
     # it). Day change resets the whole block.
     "live": {"day": "", "at": 0.0, "shorts": set(), "sides": {},
-             "sell_syms": set(), "priced": 0},
+             "sell_syms": set(), "buy_syms": set(), "priced": 0},
     # T P0 (2026-12-19): same-day terminal states for T rounds, process-local.
     # {round_id: {"terminal": ..., "reason": ..., "day": ...}}; cleared on the
     # day rollover so no terminal state can survive overnight. Never persisted.
@@ -1731,7 +1731,7 @@ def _state_live_roll(day):
     if str(live.get("day") or "") != str(day):
         live.clear()
         live.update({"day": day, "at": 0.0, "shorts": set(), "sides": {},
-                     "sell_syms": set(), "priced": 0})
+                     "sell_syms": set(), "buy_syms": set(), "priced": 0})
         _STATE["sig_last"] = {}
         _STATE["short_side"] = {}
     return live
@@ -1748,8 +1748,10 @@ def _state_live_add(day, now_ts, hit):
     live["sides"][short] = side
     if side == "sell":
         live["sell_syms"].add(_bare((hit or {}).get("symbol")))
+        live.setdefault("buy_syms", set()).discard(_bare((hit or {}).get("symbol")))
     elif side == "buy":
         live["sell_syms"].discard(_bare((hit or {}).get("symbol")))
+        live.setdefault("buy_syms", set()).add(_bare((hit or {}).get("symbol")))
     live["at"] = now_ts
     _STATE.setdefault("sig_last", {})[(day, short)] = now_ts
     # setdefault: a short code's direction defaults to the first computed
@@ -3645,6 +3647,66 @@ def _qmt_code(symbol):
     if head in ("4", "8"):
         return text + ".BJ"
     return text
+
+
+def _fresh_tick_of(ContextInfo, symbol):
+    """Bypass the round-scoped batch snapshot; one live get_full_tick for the
+    actual order leg. Returns the normalised tick dict, or {} on any failure."""
+    getter = getattr(ContextInfo, "get_full_tick", None)
+    if not callable(getter):
+        return {}
+    code = _qmt_code(symbol)
+    try:
+        raw = getter([code])
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    entry = raw.get(code)
+    if not isinstance(entry, dict):
+        entry = raw.get(symbol)
+    return normalize_tick(symbol, entry) if isinstance(entry, dict) else {}
+
+
+def _sell_price_refresh(params, snap_price, fresh_price):
+    """Return (price, ok, reason, dev_pct).
+    fail-closed: unreadable fresh price or missing knob refuses the sell;
+    never falls back to the stale snapshot price. A deviation above the baked
+    pct triggers a refresh and a diagnostic line so the stale snapshot is visible."""
+    if fresh_price is None or fresh_price <= 0.0:
+        return None, False, "sell_price_refresh_unavailable", 0.0
+    max_dev = _to_float(params.get("sell_price_stale_dev_pct"), None)
+    if max_dev is None or max_dev < 0.0:
+        return None, False, "sell_price_refresh_cfg_missing", 0.0
+    snap = _to_float(snap_price, None)
+    if snap is None or snap <= 0.0:
+        return float(fresh_price), True, "sell_price_refreshed", 0.0
+    dev = abs(float(fresh_price) - snap) / snap * 100.0
+    if dev > max_dev:
+        return float(fresh_price), True, "sell_price_refreshed", dev
+    return snap, True, "sell_price_unchanged", dev
+
+
+def _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx):
+    """Refresh a sell limit from one live tick before the band clamp.
+    Returns (signal, ok, reason). ok=False means the caller must skip the sell."""
+    if not PARAMS.get("sell_price_refresh_enabled"):
+        return signal, True, ""
+    snap = _to_float(signal.get("price"), None)
+    if snap is None or snap <= 0:
+        snap = _to_float(ctx.get("last_price"), 0.0)
+    fresh = _fresh_tick_of(ContextInfo, symbol)
+    px, ok, why, dev = _sell_price_refresh(PARAMS, snap, fresh.get("last_price"))
+    if not ok:
+        return signal, False, why
+    if why == "sell_price_refreshed":
+        out = dict(signal)
+        out["price"] = px
+        out["amount"] = round(float(out.get("qty") or 0.0) * px, 2)
+        _log("sell_price_refresh sym=%s snap=%.2f fresh=%.2f dev=%.3f" % (
+            ascii(_bare(symbol)), snap, px, dev))
+        return out, True, why
+    return signal, True, why
 
 
 def _tick_of(ContextInfo, symbol):
@@ -7912,6 +7974,11 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         c["opposite_leg_blocked"] = _t_opposite_leg_blocked(book, orders, symbol, day, c)
         c["fresh_buy_signal_id"] = _round_signal_of(symbol, day, "buy")
         c["active_sell_verdict"] = bool(_round_signal_of(symbol, day, "sell"))
+        # STRATEGY-VETO-T 2026-12-23: read the day's computed buy set (buy_syms),
+        # not _round_signal_of (it returns empty once the signal is sent).
+        _live = _STATE.get("live") or {}
+        c["active_buy_verdict"] = bool(
+            _bare(symbol) in (_live.get("buy_syms") or set()))
         c["strategic_room"] = _strategic_room_of(c, positions, pending_rows)
         return c
 
@@ -8127,6 +8194,21 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
         if px is None or px <= 0:
             t_skips["no_price"] = t_skips.get("no_price", 0) + 1
             return
+        # SELL-PRICE-REFRESH 2026-12-23: T sell legs refresh live and clamp the band.
+        if side == "sell" and PARAMS.get("sell_price_refresh_enabled"):
+            _fresh = _fresh_tick_of(ContextInfo, symbol)
+            _px, _ok, _why, _dev = _sell_price_refresh(
+                PARAMS, px, _fresh.get("last_price"))
+            if not _ok:
+                t_skips[_why] = t_skips.get(_why, 0) + 1
+                return
+            _clamped, _lsrc = _clamp_sell_price(
+                ContextInfo, symbol, _px,
+                {"day": day, "prev_close": (tick or {}).get("prev_close")})
+            if _clamped is None:
+                t_skips["sell_limit_unknown"] = t_skips.get("sell_limit_unknown", 0) + 1
+                return
+            px = _clamped
         sig = {"symbol": symbol, "side": side, "qty": qty,
                "price": float(px), "amount": float(px) * qty, "short_code": short}
         ok, why = _place(ContextInfo, sig)
@@ -8840,6 +8922,12 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
         signal = dict(signal)
         signal["qty"] = clipped
         signal["amount"] = round(clipped * (signal.get("price") or 0.0), 2)
+    # SELL-PRICE-REFRESH 2026-12-23: live refresh before send; fail-closed on unreadable fresh.
+    signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)
+    if not _ok:
+        summary["skipped"].append({"short": short, "reason": _why})
+        _log("sell_price_refresh sym=%s refused=%s" % (ascii(_bare(symbol)), _why))
+        return
     # HUANGTAI-TP-AUDIT-20261207 (owner ruling #2): the rule layer
     # only produces the SHIFTED line price. The board band is only
     # readable here, where both `ContextInfo` and the tick exist, so
@@ -8913,9 +9001,16 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
         # SELL-EXIT parity: in hit mode recompute from the live bid so a
         # requote never rests at the stale criterion/old-price level.
         if _protective_mode(PARAMS):
-            _anchor = ctx.get("bid1")
-            if _anchor is None:
-                _anchor = ctx.get("last_price")
+            if PARAMS.get("sell_price_refresh_enabled"):
+                # SELL-PRICE-REFRESH: requote anchor also reads a live tick.
+                _rq_tick = _fresh_tick_of(ContextInfo, symbol)
+                _anchor = _rq_tick.get("bid1")
+                if _anchor is None:
+                    _anchor = _rq_tick.get("last_price")
+            else:
+                _anchor = ctx.get("bid1")
+                if _anchor is None:
+                    _anchor = ctx.get("last_price")
             try:
                 _anchor = float(_anchor)
             except (TypeError, ValueError):
@@ -8932,9 +9027,16 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
             summary["skipped"].append({"short": short,
                                        "reason": "tt_requote_exhausted"})
             return
-        _anchor = ctx.get("bid1")
-        if _anchor is None:
-            _anchor = ctx.get("last_price")
+        if PARAMS.get("sell_price_refresh_enabled"):
+            # SELL-PRICE-REFRESH: clear-leg requote also reads a live tick.
+            _rq_tick = _fresh_tick_of(ContextInfo, symbol)
+            _anchor = _rq_tick.get("bid1")
+            if _anchor is None:
+                _anchor = _rq_tick.get("last_price")
+        else:
+            _anchor = ctx.get("bid1")
+            if _anchor is None:
+                _anchor = ctx.get("last_price")
         try:
             _anchor = float(_anchor)
         except (TypeError, ValueError):

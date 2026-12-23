@@ -46,6 +46,11 @@ class FakeContext(object):
     def get_full_tick(self, symbols):
         return {s: dict(self._ticks.get(s, {})) for s in symbols}
 
+    # SELL-PRICE-REFRESH 2026-12-23: T sell legs now clamp to the board band,
+    # so the fake client exposes today's instrument limits.
+    def get_instrument_detail(self, code):
+        return {"UpStopPrice": 11.0, "DownStopPrice": 9.0}
+
 
 class FakeBook(object):
     def __init__(self, ok=True, why=""):

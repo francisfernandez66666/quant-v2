@@ -1208,3 +1208,26 @@ func CarrierSessionWindows() [][]string {
 	}
 	return out
 }
+
+// §STRATEGY-VETO-T / §SELL-PRICE-REFRESH（2026-12-23）：两处交易异常的载体侧开关。
+//
+// 口径（owner 2026-12-23 12:29 已裁默认开）：
+//   - t_strategy_veto_enabled：因子反向裁决取消/禁止反向 T 腿；false 逐字节回旧行为。
+//   - sell_price_refresh_enabled：卖出腿发单前实时刷新限价；false 逐字节回旧行为。
+//   - sell_price_stale_dev_pct：快照价与实时价偏离超过该百分数时改用实时价，否则保持快照价。
+//
+// 阈值唯一真源在本文件，经 cmd/derive_carrier_params 烘进载体 params。
+const (
+	carrierTStrategyVetoEnabled    = true
+	carrierSellPriceRefreshEnabled = true
+	carrierSellPriceStaleDevPct    = 0.5
+)
+
+// CarrierTStrategyVetoEnabled 返回因子反向裁决取消/禁止反向 T 腿的总闸。
+func CarrierTStrategyVetoEnabled() bool { return carrierTStrategyVetoEnabled }
+
+// CarrierSellPriceRefreshEnabled 返回卖出腿发单前实时刷新限价的总闸。
+func CarrierSellPriceRefreshEnabled() bool { return carrierSellPriceRefreshEnabled }
+
+// CarrierSellPriceStaleDevPct 返回卖出腿刷新限价的现价偏离阈值（百分数）。
+func CarrierSellPriceStaleDevPct() float64 { return carrierSellPriceStaleDevPct }

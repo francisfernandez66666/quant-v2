@@ -46228,5 +46228,167 @@ done
 echo "ok - §398 §PATTERN-CAND-CARD 锁通过（累计判定点 ${CNT398}）"
 echo ""
 
+echo "==> 399 §STRATEGY-VETO-T（因子反向裁决取消/禁止反向 T 腿）..."
+B399_FAILED=0
+fail399() {
+	echo "--- FAIL: §399 $*"
+	B399_FAILED=1
+}
+CNT399=0
+SRC399_RT="$(gate_src_path qmt_gateway/rules_t.py)"
+SRC399_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC399_KNOB="$(gate_src_path internal/config/carrier_knobs.go)"
+SRC399_DERIVE="$(gate_src_path cmd/derive_carrier_params/main.go)"
+SRC399_PYDER="$(gate_src_path scripts/derive_carrier_params.py)"
+
+# ① 代码正锁
+F399_RT=$(cat "$SRC399_RT")
+for tok in '_strategy_veto_hit' '"active_buy_verdict"' 'buy_veto:' 'strategy_veto_cancel:' 't_strategy_veto_enabled' '_opt_flag(params, "t_strategy_veto_enabled", False)'; do
+	CNT399=$((CNT399 + 1))
+	grep_q "$tok" F399_RT F || fail399 "rules_t.py 正锁缺失：${tok}"
+done
+F399_IS=$(cat "$SRC399_IS")
+for tok in '"active_buy_verdict"' '"buy_syms": set()' 'setdefault("buy_syms", set()).add' 'setdefault("buy_syms", set()).discard'; do
+	CNT399=$((CNT399 + 1))
+	grep_q "$tok" F399_IS F || fail399 "qmt_internal_strategy.py 正锁缺失：${tok}"
+done
+
+# ② 负锁：cancel_leg 仍豁免 T 短码；t_signal_gate 不删既有分支
+CNT399=$((CNT399 + 1))
+F399_CANCEL=$(sed -n '/^def cancel_leg(/,/^def /p' "$SRC399_IS" | sed '$d')
+grep_q '_is_t_signal_short(short)' F399_CANCEL F || fail399 "cancel_leg 缺 T 短码豁免负锁"
+CNT399=$((CNT399 + 1))
+N399_CANCEL=$(printf '%s\n' "$F399_CANCEL" | grep -cF '_cancel(ContextInfo' || true)
+[ "${N399_CANCEL:-0}" = "1" ] || fail399 "cancel_leg _cancel(ContextInfo 应恰 1 处（实得 ${N399_CANCEL:-0}）"
+CNT399=$((CNT399 + 1))
+F399_GATE=$(sed -n '/^def t_signal_gate(/,/^def stop_line_distance(/p' "$SRC399_RT")
+grep_q 'fresh_buy_signal_id' F399_GATE F && grep_q 'active_sell_verdict' F399_GATE F \
+	|| fail399 "t_signal_gate 删了既有 fresh_buy_signal_id / active_sell_verdict 分支"
+
+# ③ 真源链锁
+CNT399=$((CNT399 + 1))
+F399_KNOB=$(cat "$SRC399_KNOB")
+grep_q 'CarrierTStrategyVetoEnabled' F399_KNOB F || fail399 "carrier_knobs.go 缺 CarrierTStrategyVetoEnabled"
+CNT399=$((CNT399 + 1))
+F399_DERIVE=$(cat "$SRC399_DERIVE")
+grep_q 'c.put("t_strategy_veto_enabled"' F399_DERIVE F || fail399 "derive_carrier_params/main.go 缺 t_strategy_veto_enabled 派生"
+CNT399=$((CNT399 + 1))
+F399_PYDER=$(cat "$SRC399_PYDER")
+grep_q '"t_strategy_veto_enabled"' F399_PYDER F || fail399 "derive_carrier_params.py 缺 t_strategy_veto_enabled 映射"
+CNT399=$((CNT399 + 1))
+F399_RT_ALL=$(cat "$SRC399_RT")
+grep_q '"t_strategy_veto_enabled"' F399_RT_ALL F || fail399 "rules_t.py 缺 t_strategy_veto_enabled 参数键"
+CNT399=$((CNT399 + 1))
+DERIVE399_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail399 "§399 derive --check 非零退出"
+grep_q 'DERIVE_RESULT=OK' DERIVE399_OUT F || fail399 "§399 derive --check 缺 DERIVE_RESULT=OK"
+grep_q 'DERIVE_UNHOUSED=0' DERIVE399_OUT F || fail399 "§399 derive --check 缺 DERIVE_UNHOUSED=0"
+
+# ④ 行为腿 pytest + 既有回归
+CNT399=$((CNT399 + 1))
+PY399=$(cat qmt_gateway/tests/test_t_strategy_veto_20261223.py || true)
+for name in test_strategy_veto_hit_switch_and_direction test_buy_first_vetoed_by_active_sell_verdict test_sell_first_vetoed_by_active_buy_verdict test_gate_symmetry_keeps_candidate_b test_open_round_sell_first_cancel_on_buy_verdict test_open_round_buy_first_cancel_on_sell_verdict test_veto_switch_off_is_noop test_accel_verdict_on_both_directions test_active_buy_verdict_uses_buy_syms_not_round_signal test_cancel_leg_still_exempts_t_shorts; do
+	grep_q "def $name" PY399 F || fail399 "§399 行为腿缺用例：${name}"
+done
+CNT399=$((CNT399 + 1))
+PY399_OUT=$(python3 -m pytest qmt_gateway/tests/test_t_strategy_veto_20261223.py -q 2>&1) || fail399 "§399 行为腿 pytest 红"
+grep_q '^10 passed' PY399_OUT || fail399 "§399 行为腿未跑满 10 passed"
+if grep_q 'failed' PY399_OUT F; then fail399 "§399 行为腿存在 failed"; fi
+CNT399=$((CNT399 + 1))
+python3 -m pytest qmt_gateway/tests/test_rules_t.py qmt_gateway/tests/test_internal_strategy_signal_watch_20261216.py qmt_gateway/tests/test_t_p0_fix_20261219.py -q >/dev/null 2>&1 || fail399 "§399 既有回归 pytest 红"
+CNT399=$((CNT399 + 1))
+LIST399_N=$(go test ./internal/config ./cmd/derive_carrier_params -list 'TestCarrierTStrategyVetoKnobDefault|TestDeriveTStrategyVetoKnob' 2>&1 | grep -cE '^Test(CarrierTStrategyVetoKnobDefault|DeriveTStrategyVetoKnob)$' || true)
+[ "${LIST399_N:-0}" = "2" ] || fail399 "Go 行为腿两用例存在性校验实得 ${LIST399_N:-0}（应为 2）"
+CNT399=$((CNT399 + 1))
+GO399_OUT=$(go test ./internal/config ./cmd/derive_carrier_params -count=1 -run 'TestCarrierTStrategyVetoKnobDefault|TestDeriveTStrategyVetoKnob|TestCarrierSellPriceRefreshKnobsDefault|TestDeriveSellPriceRefreshKnobs' 2>&1) || fail399 "§399 Go 定向测试红"
+grep_q '^ok' GO399_OUT || fail399 "§399 Go 定向测试缺 ok 读数"
+
+# ⑤ 自指锁
+for tok in "B399_FAILED" "CNT399" '[ "${B399_FAILED:-0}" = "0" ] || exit 1' "ok - §399 §STRATEGY-VETO-T"; do
+	grep -qF "$tok" scripts/verify_changes.sh || fail399 "§399 自指锚缺失：${tok}"
+done
+[ "${B399_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §399 §STRATEGY-VETO-T 锁通过（累计判定点 ${CNT399}）"
+echo ""
+
+echo "==> 400 §SELL-PRICE-REFRESH（卖出腿发单前实时刷新限价 / 现价偏离保护）..."
+B400_FAILED=0
+fail400() {
+	echo "--- FAIL: §400 $*"
+	B400_FAILED=1
+}
+CNT400=0
+SRC400_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC400_KNOB="$(gate_src_path internal/config/carrier_knobs.go)"
+SRC400_DERIVE="$(gate_src_path cmd/derive_carrier_params/main.go)"
+SRC400_PYDER="$(gate_src_path scripts/derive_carrier_params.py)"
+
+# ① 代码正锁
+F400_IS=$(cat "$SRC400_IS")
+for tok in 'def _fresh_tick_of(' 'def _sell_price_refresh(' 'def _apply_sell_price_refresh(' 'sell_price_refresh_enabled' 'sell_price_refresh_unavailable' 'sell_price_refresh_cfg_missing' 'sell_price_refreshed' 'sell_price_stale_dev_pct' '_apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)'; do
+	CNT400=$((CNT400 + 1))
+	grep_q "$tok" F400_IS F || fail400 "qmt_internal_strategy.py 正锁缺失：${tok}"
+done
+
+# 负锁：卖单刷新后必须 fail-closed return；整轮快照整轮复用不动；T 腿刷新在 _place 之前
+CNT400=$((CNT400 + 1))
+F400_SELL=$(sed -n '/^def _run_round_sell_order(/,/^def /p' "$SRC400_IS" | sed '$d')
+grep_q 'if not _ok:' F400_SELL F && grep_q 'return' F400_SELL F \
+	|| fail400 "_run_round_sell_order 刷新失败必须 fail-closed return"
+CNT400=$((CNT400 + 1))
+F400_BATCH=$(sed -n '/^def _batch_ticks(/,/^def /p' "$SRC400_IS" | sed '$d')
+grep_q '_STATE["tick_snapshot_round"]' F400_BATCH F || fail400 "_batch_ticks 整轮快照语义不得改"
+CNT400=$((CNT400 + 1))
+F400_T=$(sed -n '/^def _apply_t_action(/,/^def /p' "$SRC400_IS" | sed '$d')
+P400_REF=$(printf '%s\n' "$F400_T" | grep -nF '_fresh_tick_of(ContextInfo, symbol)' | head -1 | cut -d: -f1 || true)
+P400_PLACE=$(printf '%s\n' "$F400_T" | grep -nF '_place(ContextInfo, sig)' | head -1 | cut -d: -f1 || true)
+[ -n "${P400_REF:-}" ] && [ -n "${P400_PLACE:-}" ] && [ "$P400_REF" -lt "$P400_PLACE" ] \
+	|| fail400 "_apply_t_action 卖侧刷新必须在 _place 之前"
+
+# ② 真源链锁
+CNT400=$((CNT400 + 1))
+F400_KNOB=$(cat "$SRC400_KNOB")
+grep_q 'CarrierSellPriceRefreshEnabled' F400_KNOB F && grep_q 'CarrierSellPriceStaleDevPct' F400_KNOB F \
+	|| fail400 "carrier_knobs.go 缺卖出腿刷新访问器"
+CNT400=$((CNT400 + 1))
+F400_DERIVE=$(cat "$SRC400_DERIVE")
+grep_q 'c.put("sell_price_refresh_enabled"' F400_DERIVE F && grep_q 'c.put("sell_price_stale_dev_pct"' F400_DERIVE F \
+	|| fail400 "derive_carrier_params/main.go 缺卖出腿刷新派生"
+CNT400=$((CNT400 + 1))
+F400_PYDER=$(cat "$SRC400_PYDER")
+grep_q '"sell_price_refresh_enabled"' F400_PYDER F && grep_q '"sell_price_stale_dev_pct"' F400_PYDER F \
+	|| fail400 "derive_carrier_params.py 缺卖出腿刷新映射"
+CNT400=$((CNT400 + 1))
+DERIVE400_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail400 "§400 derive --check 非零退出"
+grep_q 'DERIVE_RESULT=OK' DERIVE400_OUT F || fail400 "§400 derive --check 缺 DERIVE_RESULT=OK"
+grep_q 'DERIVE_UNHOUSED=0' DERIVE400_OUT F || fail400 "§400 derive --check 缺 DERIVE_UNHOUSED=0"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE400_OUT F || fail400 "§400 derive --check 缺 DERIVE_CHANGED_TOTAL=0"
+CNT400=$((CNT400 + 1))
+LIST400_N=$(go test ./internal/config ./cmd/derive_carrier_params -list 'TestCarrierSellPriceRefreshKnobsDefault' 2>&1 | grep -cE '^TestCarrierSellPriceRefreshKnobsDefault$' || true)
+[ "${LIST400_N:-0}" = "1" ] || fail400 "Go 行为腿用例存在性校验实得 ${LIST400_N:-0}（应为 1）"
+CNT400=$((CNT400 + 1))
+GO400_OUT=$(go test ./internal/config ./cmd/derive_carrier_params -count=1 -run 'TestCarrierSellPriceRefreshKnobsDefault|TestDeriveSellPriceRefreshKnobs' 2>&1) || fail400 "§400 Go 定向测试红"
+grep_q '^ok' GO400_OUT || fail400 "§400 Go 定向测试缺 ok 读数"
+
+# ③ 行为腿 pytest
+CNT400=$((CNT400 + 1))
+PY400=$(cat qmt_gateway/tests/test_sell_price_refresh_20261223.py || true)
+for name in test_unavailable_fresh_refuses_sell test_missing_threshold_refuses_sell test_snapshot_price_missing_uses_fresh test_deviation_above_pct_refreshes test_within_pct_keeps_snapshot test_refresh_switch_off_noop test_fresh_tick_bypasses_snapshot test_signal_price_and_amount_updated test_board_clamp_still_applies test_t_sell_leg_refresh_applies; do
+	grep_q "def $name" PY400 F || fail400 "§400 行为腿缺用例：${name}"
+done
+CNT400=$((CNT400 + 1))
+PY400_OUT=$(python3 -m pytest qmt_gateway/tests/test_sell_price_refresh_20261223.py -q 2>&1) || fail400 "§400 行为腿 pytest 红"
+grep_q '^10 passed' PY400_OUT || fail400 "§400 行为腿未跑满 10 passed"
+if grep_q 'failed' PY400_OUT F; then fail400 "§400 行为腿存在 failed"; fi
+CNT400=$((CNT400 + 1))
+python3 -m pytest qmt_gateway/tests/test_batch_ticks_20261118.py qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py qmt_gateway/tests/test_board_authority_20261217.py -q >/dev/null 2>&1 || fail400 "§400 既有回归 pytest 红"
+
+# ④ 自指锁
+for tok in "B400_FAILED" "CNT400" '[ "${B400_FAILED:-0}" = "0" ] || exit 1' "ok - §400 §SELL-PRICE-REFRESH"; do
+	grep -qF "$tok" scripts/verify_changes.sh || fail400 "§400 自指锚缺失：${tok}"
+done
+[ "${B400_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §400 §SELL-PRICE-REFRESH 锁通过（累计判定点 ${CNT400}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

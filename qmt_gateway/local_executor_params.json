@@ -3639,7 +3639,10 @@
     "vwap_pullback_scale_minutes": 5,
     "vwap_pullback_box_budget_sec": 1,
     "vwap_pullback_box_max_codes_per_round": 1,
-    "vwap_pullback_box_retry_sec": 300
+    "vwap_pullback_box_retry_sec": 300,
+    "sell_price_refresh_enabled": true,
+    "sell_price_stale_dev_pct": 0.5,
+    "t_strategy_veto_enabled": true
   },
   "strategy_version": "v16-20261111"
 }

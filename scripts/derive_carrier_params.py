@@ -265,6 +265,8 @@ MAPPING = [
     ("t_listed_days_auto", ("t_listed_days_auto",), None),
     ("t_listed_days_coverage_min_pct", ("t_listed_days_coverage_min_pct",), None),
     ("t_vwap_check_tol_pct", ("t_vwap_check_tol_pct",), None),
+    # §STRATEGY-VETO-T（2026-12-23）：因子反向裁决取消/禁止反向 T 腿总闸（默认开）。
+    ("t_strategy_veto_enabled", ("t_strategy_veto_enabled",), None),
     ("t_commission_rate", ("t_commission_rate",), None),
     ("t_min_commission", ("t_min_commission",), None),
     ("t_stamp_tax_rate", ("t_stamp_tax_rate",), None),
@@ -318,6 +320,9 @@ MAPPING = [
     # TP-RISK-20261217：卖出观察窗收盘保留分钟预算（0 = 关闭）。
     ("sell_confirm_close_reserve_min", ("sell_confirm_close_reserve_min",), None),
     ("sell_obs_restore_max_age_sec", ("sell_obs_restore_max_age_sec",), None),
+    # §SELL-PRICE-REFRESH（2026-12-23）：卖出腿发单前实时刷新限价 + 现价偏离阈值。
+    ("sell_price_refresh_enabled", ("sell_price_refresh_enabled",), None),
+    ("sell_price_stale_dev_pct", ("sell_price_stale_dev_pct",), None),
     ("tp_sell_price_mode_hit", ("tp_sell_price_mode_hit",), None),
     ("tp_sell_hit_enabled", ("tp_sell_hit_enabled",), None),
     ("sell_hit_buffer_ticks", ("sell_hit_buffer_ticks",), None),

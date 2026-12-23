@@ -1129,6 +1129,17 @@ def t_vmin_gate(params, ctx, vwap):
     return False, _EMPTY
 
 
+def _strategy_veto_hit(params, ctx, direction):
+    """True when an opposite strategic verdict owns this name and the switch is on."""
+    if not _opt_flag(params, "t_strategy_veto_enabled", False):
+        return False
+    if direction == T_DIR_SELL_FIRST:
+        return bool(ctx.get("active_buy_verdict"))
+    if direction == T_DIR_BUY_FIRST:
+        return bool(ctx.get("active_sell_verdict"))
+    return False
+
+
 def t_signal_gate(params, ctx, vwap, buy, sell):
     """Signal side (intraday_t_live.go:1418-1456): deliberately asymmetric.
 
@@ -1140,6 +1151,8 @@ def t_signal_gate(params, ctx, vwap, buy, sell):
     if dev is not None and dev < _ZERO_F:
         if not buy:
             return True, "buy_first_direction_not_enabled"
+        if _opt_flag(params, "t_strategy_veto_enabled", False) and ctx.get("active_sell_verdict"):
+            return True, "sell_veto: active sell verdict owns this name"
         signal = str(ctx.get("fresh_buy_signal_id") or _EMPTY)
         if not signal:
             return True, "no_fresh_buy_signal (candidate B): an old signal may not buy again"
@@ -1151,6 +1164,8 @@ def t_signal_gate(params, ctx, vwap, buy, sell):
         return True, "sell_first_direction_not_enabled"
     if ctx.get("active_sell_verdict"):
         return True, "sell_veto: an active exit verdict owns this name, let the signal execute"
+    if _opt_flag(params, "t_strategy_veto_enabled", False) and ctx.get("active_buy_verdict"):
+        return True, "buy_veto: active buy verdict owns this name"
     distance = stop_line_distance(params, ctx)
     if distance is None:
         return True, "sell_veto: the distance to the stop lines is unreadable, fail closed"
@@ -1356,6 +1371,10 @@ def t_accel_reason(params, ctx, existing_round, legs, price):
         if now - opened >= _param(params, "t_premise_grace_sec") and spread <= -stop:
             return "stop"
     if ctx.get("active_sell_verdict"):
+        return "verdict"
+    if (_opt_flag(params, "t_strategy_veto_enabled", False)
+            and direction == T_DIR_SELL_FIRST
+            and ctx.get("active_buy_verdict")):
         return "verdict"
     state = str(ctx.get("market_state") or _EMPTY)
     age = _t__num(ctx.get("market_state_age_sec"))
@@ -1620,6 +1639,14 @@ def t_round_state(params, ctx, existing_round):
     if need <= _ZERO:
         # Nothing filled yet on either side: the first leg is still pending or never sent.
         if legs["first_live"]:
+            if _strategy_veto_hit(params, ctx, direction):
+                ok, why = _cancel_allowed(params, ctx)
+                if not ok:
+                    return _result(ACTION_HOLD,
+                                   "strategy_veto_cancel_blocked_%s" % why)
+                return _result(ACTION_CANCEL,
+                               "strategy_veto_cancel: opposite verdict owns this name",
+                               detail={"order": next(iter(legs["first_live"]))})
             stale = _stale_live(legs["first_live"], ctx, params)
             if stale:
                 ok, why = _cancel_allowed(params, ctx)
@@ -2219,6 +2246,7 @@ T_PARAM_KEYS = [
     "t_max_rounds", "t_intraday_cap_pct", "t_carrier_cap_pct", "t_min_spread_pct",
     "t_leg_stop_enabled", "t_leg_stop_pct",
     "t_spread_vol_enabled", "t_spread_vol_mult", "t_spread_vol_max_pct",
+    "t_strategy_veto_enabled",
     # account-level T pool readout baked with t_macro (A6-11c)
     "t_macro",
     "t_force_unwind_at", "t_last_open_at", "t_session_open_hhmm", "t_open_cooling_min",

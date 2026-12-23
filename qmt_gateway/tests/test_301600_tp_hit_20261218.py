@@ -314,8 +314,11 @@ class TpRequoteRunRoundTest(unittest.TestCase):
             reasons = [x["reason"] for x in summary["skipped"]]
             self.assertIn("tp_requote_exhausted", reasons)
 
+    # 中文：本用例只锁 tp_sell_hit_enabled=false 的旧价回退；默认开启的 §400 实时刷新会改价，
+    # 这里显式关闭刷新开关以隔离两条规则（实时刷新另有 test_sell_price_refresh_20261223 覆盖）。
     def test_tp_requote_hit_disabled_keeps_old_price(self):
         self.mod.PARAMS["tp_sell_hit_enabled"] = False
+        self.mod.PARAMS["sell_price_refresh_enabled"] = False
         self._round(bid=81.20, last=81.30)
         self.assertEqual(len(self.placed), 1)
         sig = self.placed[0]

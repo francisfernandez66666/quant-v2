@@ -3762,6 +3762,27 @@
    "web/src/__tests__/p3fe_pattern_candidate_card.test.jsx",
    "scripts/gate_sections_manifest.json",
    "scripts/verify_changes.sh"
+  ],
+  "399": [
+   "qmt_gateway/rules_t.py",
+   "qmt_gateway/qmt_internal_strategy.py",
+   "internal/config/carrier_knobs.go",
+   "cmd/derive_carrier_params/main.go",
+   "scripts/derive_carrier_params.py",
+   "qmt_gateway/local_executor_params.json",
+   "qmt_gateway/tests/test_t_strategy_veto_20261223.py",
+   "scripts/gate_sections_manifest.json",
+   "scripts/verify_changes.sh"
+  ],
+  "400": [
+   "qmt_gateway/qmt_internal_strategy.py",
+   "internal/config/carrier_knobs.go",
+   "cmd/derive_carrier_params/main.go",
+   "scripts/derive_carrier_params.py",
+   "qmt_gateway/local_executor_params.json",
+   "qmt_gateway/tests/test_sell_price_refresh_20261223.py",
+   "scripts/gate_sections_manifest.json",
+   "scripts/verify_changes.sh"
   ]
  }
 }

@@ -128,3 +128,43 @@ func TestDeriveVwapPullbackDynamicKnobs(t *testing.T) {
 		t.Fatalf("unexpected vwap pullback defaults: %v", params)
 	}
 }
+
+// TestDeriveTStrategyVetoKnob 校验 collectTConfig 派生 t_strategy_veto_enabled 且与访问器同源。
+func TestDeriveTStrategyVetoKnob(t *testing.T) {
+	c := newCollector()
+	collectTConfig(c)
+	got, ok := c.params["t_strategy_veto_enabled"]
+	if !ok {
+		t.Fatalf("collectTConfig missing key t_strategy_veto_enabled")
+	}
+	want := cfg.CarrierTStrategyVetoEnabled()
+	if got != want {
+		t.Fatalf("t_strategy_veto_enabled = %v (%T), want %v", got, got, want)
+	}
+	if got != true {
+		t.Fatalf("t_strategy_veto_enabled default = %v, want true", got)
+	}
+}
+
+// TestDeriveSellPriceRefreshKnobs 校验 collectQMT 派生卖出腿实时刷新两枚旋钮且与访问器同源。
+func TestDeriveSellPriceRefreshKnobs(t *testing.T) {
+	c := newCollector()
+	collectQMT(c)
+	gotEnabled, ok := c.params["sell_price_refresh_enabled"]
+	if !ok {
+		t.Fatalf("collectQMT missing key sell_price_refresh_enabled")
+	}
+	wantEnabled := cfg.CarrierSellPriceRefreshEnabled()
+	if gotEnabled != wantEnabled || gotEnabled != true {
+		t.Fatalf("sell_price_refresh_enabled = %v (%T), want %v (true)", gotEnabled, gotEnabled, wantEnabled)
+	}
+	gotDev, ok := c.params["sell_price_stale_dev_pct"]
+	if !ok {
+		t.Fatalf("collectQMT missing key sell_price_stale_dev_pct")
+	}
+	g, ok := gotDev.(float64)
+	wantDev := cfg.CarrierSellPriceStaleDevPct()
+	if !ok || math.Abs(g-wantDev) > 1e-9 {
+		t.Fatalf("sell_price_stale_dev_pct = %v (%T), want %v", gotDev, gotDev, wantDev)
+	}
+}

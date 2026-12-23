@@ -236,6 +236,9 @@ func collectTConfig(c *collector) {
 	c.put("t_listed_days_auto", f3src, config.CarrierTListedDaysAuto())
 	c.put("t_listed_days_coverage_min_pct", f3src, config.CarrierTListedDaysCoverageMinPct())
 	c.put("t_vwap_check_tol_pct", src, tc.TVWAPCheckTolPctOf())
+	// §STRATEGY-VETO-T（2026-12-23）：因子反向裁决取消/禁止反向 T 腿总闸（默认开）。
+	const vetoSrc = "internal/config/carrier_knobs.go:carrierTStrategyVetoEnabled"
+	c.put("t_strategy_veto_enabled", vetoSrc, config.CarrierTStrategyVetoEnabled())
 }
 
 // collectQMT 取执行侧金额与时段闸的出厂值。
@@ -288,6 +291,10 @@ func collectQMT(c *collector) {
 	c.put("session_windows", "internal/config/carrier_knobs.go:CarrierSessionWindows", config.CarrierSessionWindows())
 	c.put("vwap_pullback_bucket_edges", "internal/vwapcalib:SplitSessionWindows(config.CarrierSessionWindows)",
 		vwapcalib.SplitSessionWindows(config.CarrierSessionWindows()))
+	// §SELL-PRICE-REFRESH（2026-12-23）：卖出腿发单前实时刷新限价 + 现价偏离保护。
+	const sellPriceSrc = "internal/config/carrier_knobs.go:carrierSellPrice*"
+	c.put("sell_price_refresh_enabled", sellPriceSrc, config.CarrierSellPriceRefreshEnabled())
+	c.put("sell_price_stale_dev_pct", sellPriceSrc, config.CarrierSellPriceStaleDevPct())
 }
 
 // collectEmotion 取情绪相位判定阈值的出厂值。
