@@ -643,6 +643,7 @@ class CarrierAccountLockTest(unittest.TestCase):
     not rebuild the staging tree mid-bake and must not report rc=75 as failure."""
 
     def test_fanout_skips_busy_account_without_rebuilding_stage(self):
+        # 中文：账号锁被占用时 fanout 直接跳过，不重建 staging，也不把 rc=75 当失败。
         import fcntl
         d = tempfile.mkdtemp(prefix="mt_lock_")
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)

@@ -411,6 +411,7 @@ class TestParsersAndBuilders(_Base):
                          "snapshot_id": env["snapshot_id"], "seq": env.get("seq", 0),
                          "batch_id": env["batch_id"]}
 
+        # 中文：sector 大表按字节目标拆成多批，seq/is_last 连续且共用同一 snapshot_id。
         with mock.patch.object(flow_proxy, "fetch_fflow_now", return_value=_FFLOW_OK), \
                 mock.patch.object(flow_proxy, "fetch_clist_now",
                                   return_value=_clist_payload(rows, total=len(rows))), \

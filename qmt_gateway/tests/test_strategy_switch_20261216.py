@@ -92,6 +92,7 @@ class StrategySwitchRulesTest(unittest.TestCase):
         self.assertNotIn("double_bump", block2["enabled_strategies"])
 
     def test_derive_includes_pattern_rules_and_rejects_bad_ones(self):
+        # 中文：派生把立即生效的 pattern_rules 写入块，白名单 pat_ 缺规则时拒绝。
         mod = self.mod
         pat = {"id": "pat_7", "name": "p7",
                "conds": [{"factor": "Alpha1", "min": 0, "max": 1},
@@ -180,6 +181,7 @@ class CarrierHashAndFallbackTest(unittest.TestCase):
             got, "ae76c4be5dd034fa478ad7e4c15bb39b77f337f785ef1d87d310323fde8b5552")
 
     def test_rebuild_snapshots_merges_applied_patterns_and_filters_disabled(self):
+        # 中文：热更重建快照合并 applied_patterns，并过滤 enabled=false 的形态规则。
         build = os.path.join(self.dir, "build", "qmt_gateway")
         os.makedirs(build, exist_ok=True)
         with open(os.path.join(build, "strategy_switches_snapshot.json"),

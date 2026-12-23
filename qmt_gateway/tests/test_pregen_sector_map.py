@@ -399,6 +399,7 @@ class EndpointFailoverTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_transient_502_is_still_retried(self):
+        # 中文：502 属瞬态失败仍重试；仅 4xx（除 408/429）快速失败。
         import urllib.error
         calls = []
         saved = psm.time.sleep
@@ -437,6 +438,7 @@ class EndpointFailoverTest(unittest.TestCase):
         self.assertIn("SECTOR_MAP_ENDPOINT_SKIP", buf.getvalue())
 
     def test_load_endpoints_reads_auth_owner_first_and_skips_empty_tokens(self):
+        # 中文：endpoint 列表读 auth 全部账号，OWNER_UID 优先且跳过空 token。
         import tempfile
         import urllib.error
         tmp = tempfile.mkdtemp()

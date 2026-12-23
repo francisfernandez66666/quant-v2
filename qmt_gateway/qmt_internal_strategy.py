@@ -8273,6 +8273,7 @@ def run_round(ContextInfo, moment):
         try:
             _sell_obs_snapshot_emit(day, now_ts)
         except Exception:  # noqa: BLE001 - diagnosis only, never trade
+            # Emit failure is diagnostic only; trading must continue.
             _warn_once("sell_obs_emit", "sell_obs snapshot emit raised")
         for signal, mode in signals:
             _pre = _run_round_signal_precheck(

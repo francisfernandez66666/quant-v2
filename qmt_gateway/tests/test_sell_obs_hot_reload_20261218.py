@@ -258,6 +258,7 @@ class SellObsSnapshotTest(unittest.TestCase):
         self.assertEqual(mod._STATE["sell_obs"], {})
 
     def test_restore_merges_existing_and_keeps_earlier_clock(self):
+        # 中文：热更恢复与现有 sell_obs 合并，保留更早的首次命中时钟与峰值低点。
         mod._STATE["sell_obs_day"] = self.day
         mod._STATE["sell_obs"] = {(self.day, "002212.SZ", "stop_loss"): self._entry()}
         text = mod._sell_obs_snapshot_encode(self.day, self.t0)
@@ -278,6 +279,7 @@ class SellObsSnapshotTest(unittest.TestCase):
         self.assertEqual(entry["why"], "rebound")
 
     def test_restored_take_profit_clear_fires_without_reconfirm(self):
+        # 中文：恢复的止盈清仓观察窗延续原时钟，满 15 分钟后直接触发不再重新确认。
         mod.PARAMS.update({
             "sell_confirm_window_min": 15,
             "sell_confirm_window_min_take_profit_clear": 15,

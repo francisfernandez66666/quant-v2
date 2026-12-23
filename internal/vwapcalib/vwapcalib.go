@@ -213,6 +213,7 @@ func UnitDivisor(bars []Bar, candidates []float64, sanityLo, sanityHi float64) (
 		if amt <= 0 && b.Close > 0 && b.Volume > 0 {
 			// Upstream minute tables often store amount=0 while vol is valid
 			// (same fallback as internal/tcalib). Without it VWAP collapses to 0.
+			// 金额缺失时用 收盘价×成交量 兜底（与 internal/tcalib 同口径），否则 VWAP 恒 0。
 			amt = b.Close * b.Volume
 		}
 		if amt > 0 {

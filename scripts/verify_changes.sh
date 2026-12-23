@@ -4237,8 +4237,8 @@ fi
 QB=$(grep -c 'FROM minute_klines WHERE ts_code=? AND scale=? AND ts>=? AND ts<?' "$MK_STORE" || true)
 [ "$QB" = "1" ] \
 	|| { echo "--- FAIL: §MINUTE-K 按日切片的 SQL 形状变了（匹配到 ${QB} 处；必须是 ts_code+scale+ts 前缀区间 ORDER BY ts，走主键索引——换成 substr() 即全表扫，回放按日取数会退化成几千次扫描）"; exit 1; }
-grep -q 'day+" 24:00:00"' "$MK_STORE" \
-	|| { echo '--- FAIL: §MINUTE-K 日切片右边界不再是 day+" 24:00:00"（改回 23:59:59 会漏掉边界根；"24:" 字典序天然大于任何真实时刻，所以前缀区间等价于"这一天的全部行"）'; exit 1; }
+grep -qF 'iso+" 24:00:00"' "$MK_STORE" \
+	|| { echo '--- FAIL: §MINUTE-K 日切片右边界不再是 iso+" 24:00:00"（改回 23:59:59 会漏掉边界根；"24:" 字典序天然大于任何真实时刻，所以前缀区间等价于"这一天的全部行"）'; exit 1; }
 WG=$(grep -c 'len(mkl) >= s.window' "$MK_REP" || true)
 [ "$WG" = "1" ] \
 	|| { echo "--- FAIL: 分钟 MACD「根数不足即报不可用」的闸门不再是唯一一处（读到 ${WG}：写两处必有一处漏，半日数据就会冒充升级）"; exit 1; }
@@ -41378,9 +41378,9 @@ _crit = fan[fan.index("CRIT_PREFIXES = ("):]
 _crit = _crit[:_crit.index(")")]
 assert '"HOTRELOAD_WL_SELFCHECK"' in _crit, \
     "HOTRELOAD_WL_SELFCHECK 未进 CRIT_PREFIXES（会被 tail-8 截掉，journal 验收读不到）"
-# 针必须带 4 空格缩进：裸 "persist_account_state(uid, work)" 会先命中 `def persist_account_state(uid, work):`
-# （:259 的定义），位置比较立刻变成"断言在定义之后"⇒ 恒假红。
-_, i_persist = idx("scripts/carrier_bake_fanout_gz.py", "\n    persist_account_state(uid, work)")
+# 针必须带 8 空格缩进（bake_one 内层 try 块）：裸 "persist_account_state(uid, work)" 会先命中
+# `def persist_account_state(uid, work):` 的定义，位置比较立刻变成"断言在定义之后"⇒ 恒假红。
+_, i_persist = idx("scripts/carrier_bake_fanout_gz.py", "\n        persist_account_state(uid, work)")
 assert i_mis < i_persist, "fanout 白名单断言在 persist 之后（脏状态已经回存了才报错）"
 
 up, _ = idx("qmt_gateway/report_uplink.py", "allow_sha=")

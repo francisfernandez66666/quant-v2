@@ -739,6 +739,7 @@ class Collector:
                 "payload": {"expected_total": expected, "sectors": [dict(r) for r in batch_rows]},
             }
 
+        # Split rows into envelopes sized by the configured byte target.
         batches = []
         cur = []
         seq = 0
@@ -1002,6 +1003,8 @@ class Collector:
         s = self._sector_envs("intraday", today, cyc["sector"]["snapshot_id"])
         return [m] + s
 
+    # Fetch market and sector legs independently; one leg failing must not
+    # block uploading the other leg.
     def run_intraday(self, today):
         if self._pending():
             res = self._flush_pending()
@@ -1024,6 +1027,7 @@ class Collector:
             envs.extend(sectors)
             sent_kinds.append("sector")
         except Exception as exc:  # noqa: BLE001
+            # Record the sector leg error only; market leg is still uploaded.
             leg_errors.append("sector:%s" % type(exc).__name__)
         if leg_errors:
             self.consecutive_errors += 1

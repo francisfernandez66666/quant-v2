@@ -79,6 +79,7 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         self.assertEqual(reason, "knob")
 
     def test_uplink_advances_cursor_without_marker(self):
+        # 中文：即使没有事件 marker，热更上行也推进 sell_obs 游标并落盘状态。
         root = self.tmp.name
         qmt = os.path.join(root, "QMT")
         log_dir = os.path.join(qmt, "userdata", "log")

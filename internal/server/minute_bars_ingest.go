@@ -167,7 +167,7 @@ func parseMinuteBarsOne(code, day string, raw []json.RawMessage) (store.MinuteBa
 	}
 	return store.MinuteBar{
 		TsCode: code, Scale: minuteBarsScale,
-		Ts: day[:4] + "-" + day[4:6] + "-" + day[6:8] + " " + hhmm + ":00",
+		Ts:   day[:4] + "-" + day[4:6] + "-" + day[6:8] + " " + hhmm + ":00",
 		Open: open, High: high, Low: low, Close: closeP, Vol: vol, Amount: amount,
 	}, ""
 }
