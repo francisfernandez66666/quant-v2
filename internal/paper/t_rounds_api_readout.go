@@ -31,12 +31,14 @@ import (
 type TargetReadout struct {
 	At              string  `json:"at"` // 取数时刻（RFC3339）——"这一帧是哪个市场的"必须可事后核对
 	MarketScale     float64 `json:"market_scale"`
-	Ceiling         float64 `json:"ceiling"`           // 归一后的目标仓位天花板
-	PerTradePct     float64 `json:"per_trade_pct"`     // 单笔占比的**生效值** eff（含 k，不是下限）
-	PerTradeLo      float64 `json:"per_trade_pct_lo"`  // 单笔占比区间下限（默认 10%）
-	PerTradeHi      float64 `json:"per_trade_pct_hi"`  // 单笔占比区间上限（默认 30%）
-	PerTradeK       float64 `json:"per_trade_k"`       // 算 eff 用的合成因子 k（0=还没有带缩放的信号，按中性 1.0 算）
-	MissingKeyInput bool    `json:"missing_key_input"` // 关键市场读数缺失（目标封顶半仓 + 当天不做 T）
+	MarketFactor    float64 `json:"market_factor,omitempty"` // 纯市场因子（T 用；0=缺数）
+	AccountScale    float64 `json:"account_scale,omitempty"` // 账户回撤 cap（仅展示；0=缺数/关闭/弃权）
+	Ceiling         float64 `json:"ceiling"`                 // 归一后的目标仓位天花板
+	PerTradePct     float64 `json:"per_trade_pct"`           // 单笔占比的**生效值** eff（含 k，不是下限）
+	PerTradeLo      float64 `json:"per_trade_pct_lo"`        // 单笔占比区间下限（默认 10%）
+	PerTradeHi      float64 `json:"per_trade_pct_hi"`        // 单笔占比区间上限（默认 30%）
+	PerTradeK       float64 `json:"per_trade_k"`             // 算 eff 用的合成因子 k（0=还没有带缩放的信号，按中性 1.0 算）
+	MissingKeyInput bool    `json:"missing_key_input"`       // 关键市场读数缺失（目标封顶半仓 + 当天不做 T）
 	// MissingKeyDims §INDEX-BLIND：缺的是哪几维（机读码）。与上面那枚 bool 同组下发：
 	// 卡片要说得出"去查状态机、情绪还是指数"，不能只说"缺失"。
 	MissingKeyDims []string `json:"missing_key_dims,omitempty"`
@@ -54,7 +56,7 @@ type TargetReadout struct {
 	RatioUsed float64 `json:"ratio_used"` // 真正决定目标仓位的那个占比 = min(MS, Ceiling)
 
 	// T 额度：日内回转不是新增敞口，用的就是战略没占走的那部分（方案 §1.4 / §8.3）。
-	TQuota       float64 `json:"t_quota"`        // T 额度 = Total − Target（弱市时这正是战略让出来的空间）
+	TQuota       float64 `json:"t_quota"`        // 旧字段兼容（仅展示；新口径以 t_pool_room/t_pool_remain 为准）
 	CashT        float64 `json:"cash_t"`         // 可用 T 现金 = 现金 − 反 T 冻结专款
 	FrozenCash   float64 `json:"frozen_cash"`    // 反 T 买腿冻结的专款（战略买入不得动用）
 	OpenBuyLegs  float64 `json:"open_buy_legs"`  // 在途正 T 买腿市值
@@ -132,6 +134,8 @@ func (e *Engine) TargetReadout() TargetReadout {
 	return TargetReadout{
 		At:              e.clockNow().Format(time.RFC3339),
 		MarketScale:     ctx.MarketScale,
+		MarketFactor:    ctx.MarketFactor,
+		AccountScale:    ctx.AccountScale,
 		Ceiling:         ceiling,
 		PerTradePct:     perTradePct,
 		PerTradeLo:      perTradeLo,

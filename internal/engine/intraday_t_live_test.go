@@ -14,7 +14,9 @@
 package engine
 
 import (
+	"database/sql"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -180,7 +182,7 @@ func (f *tLiveFix) params(tweak func(*paper.TParams)) paper.TParams {
 		Enabled: true, BuyFirst: true, SellFirst: true,
 		MaxRounds: 1, CapPct: 50, MinSpreadPct: 2.0,
 		ForceUnwindHM: "1450", LastOpenHM: "1400",
-		MarketScale: 0.70, VWAPDevPct: 0.8, MinAmplitudePct: 2.5, NearExtremePct: 0.3,
+		MarketScale: 0.70, MarketFactor: 0.70, VWAPDevPct: 0.8, MinAmplitudePct: 2.5, NearExtremePct: 0.3,
 		LimitDistancePct: 1.0, OpenCoolingMin: 15, VWAPCheckTolPct: 0.1,
 		MinMarketScale: 0.40, SellEnvMinMarketScale: 0.20, MarketPlungePct: -2.0,
 		IntradaySellCapTotalPct: 20, StopGuardPct: 1.5, LossBreakerPct: 3.0,
@@ -1091,9 +1093,9 @@ func TestTLiveTQuotaZeroBlocksBothDirections(t *testing.T) {
 	code := "600000"
 	f.seedPosition(code, "浦发", 1000, 10, 10)
 	f.signal(code, "SIG-TQ", f.now.Add(-time.Minute))
-	f.round(f.params(func(p *paper.TParams) { p.MarketScale = 1.0 }),
+	f.round(f.params(func(p *paper.TParams) { p.MarketScale = 1.0; p.MarketFactor = 1.0 }),
 		f.quotes(f.quote(code, "浦发", 9.85, 10.0, 10.4, 9.6, 10.0))).execute()
-	f.round(f.params(func(p *paper.TParams) { p.MarketScale = 1.0 }),
+	f.round(f.params(func(p *paper.TParams) { p.MarketScale = 1.0; p.MarketFactor = 1.0 }),
 		f.quotes(f.quote(code, "浦发", 10.5, 10.0, 10.5, 9.8, 10.0))).execute()
 	f.mustCount(0)
 	if _, counts := f.ledger().blockStats(); counts["step7|"+code] == 0 {
@@ -1223,5 +1225,197 @@ func TestIntradayBlockSTUsesBoardBand(t *testing.T) {
 	okQ := f.quote("600000", "浦发", 10.5, 10.0, 10.5, 9.5, 10.0)
 	if why := r.intradayBlock("600000", okQ, 10.0); why != "" {
 		t.Fatalf("非 ST 同读数不应拦, got %q", why)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// §MARKET-SCALE-ACCOUNT-CAP（2026-12-23）：T 侧只认纯 MarketFactor。
+// 账户回撤 / riskBudgetCap 只影响有效 MarketScale（战略目标），不得放大 T 池、
+// T 环境门或单票额度；T 池仲裁顺序为 池 → 黄金 → 在途 T 买单 → capPct 汇总缩放，
+// 任一只读失败 fail-closed。
+// ---------------------------------------------------------------------------
+
+// TestTQuotaUsesMarketFactorNotAccountScale TQ/单票额度只看纯 market_factor，
+// 有效 market_scale 更低（含 riskBudgetCap 或旧回撤）不得把 T 额度放大。
+func TestTQuotaUsesMarketFactorNotAccountScale(t *testing.T) {
+	f := newTLiveFix(t, 10, 30, nil)
+	code := "600000"
+	f.seedPosition(code, "浦发", 10000, 10, 10)
+	q := f.quote(code, "浦发", 10.0, 10.0, 10.5, 9.5, 10.0)
+
+	// MF=0.60、有效 MS=0.30（模拟 riskBudgetCap/旧账户回撤）：T 仍按 MF=0.60 得 TQ=40000/10=4000 股。
+	pLowMS := f.params(func(p *paper.TParams) {
+		p.MarketFactor = 0.60
+		p.MarketScale = 0.30
+	})
+	r := f.round(pLowMS, f.quotes(q))
+	pos := r.positions[code]
+	dir, qty, why := r.quota(code, pos, q, 10.0, true, false)
+	if why != "" || dir != tLDirBuy {
+		t.Fatalf("额度门应放行正T, dir=%q qty=%d why=%q", dir, qty, why)
+	}
+	// 总资产 100000 × (1−0.60)/10 = 4000；若错读 MS=0.30 会是 7000（被单票帽 5000 截成 5000）。
+	if qty != 4000 {
+		t.Fatalf("TQ 应按纯 MarketFactor=0.60 得 4000 股，实得 %d（若为 5000 说明读了有效 MarketScale）", qty)
+	}
+
+	// 有效 MS 改成 0.90（只含 riskBudgetCap 的另一端）：同一 MF 下额度仍 4000（不受影响）。
+	pHighMS := f.params(func(p *paper.TParams) {
+		p.MarketFactor = 0.60
+		p.MarketScale = 0.90
+	})
+	r2 := f.round(pHighMS, f.quotes(q))
+	_, qty2, why2 := r2.quota(code, r2.positions[code], q, 10.0, true, false)
+	if why2 != "" || qty2 != qty {
+		t.Fatalf("有效 MarketScale 变化不得改 T 额度: %d vs %d why=%q", qty2, qty, why2)
+	}
+
+	// 环境门同样只看纯 MarketFactor：MF=0.30 < 门 0.40，即使有效 MS=0.90 也必须拒绝。
+	pEnv := f.params(func(p *paper.TParams) {
+		p.MarketFactor = 0.30
+		p.MarketScale = 0.90
+	})
+	qDev := f.quote(code, "浦发", 9.85, 10.0, 10.4, 9.6, 10.0) // 偏离 -1.5% 触发正T方向
+	rEnv := f.round(pEnv, f.quotes(qDev))
+	_, _, block := rEnv.openPlan(code)
+	if !strings.Contains(block, "正T环境门 MF=0.300") {
+		t.Fatalf("正T环境门应按纯 MarketFactor 拦下, got %q", block)
+	}
+
+	// 反方向：MF=0.60 ≥ 门 0.40，即使有效 MS=0.30 也不得被环境门拦（应放行到后续步骤）。
+	pEnvOK := f.params(func(p *paper.TParams) {
+		p.MarketFactor = 0.60
+		p.MarketScale = 0.30
+	})
+	f.signal(code, "SIG-ENVOK", f.now.Add(-time.Minute))
+	rEnvOK := f.round(pEnvOK, f.quotes(qDev))
+	_, qtyOK, blockOK := rEnvOK.openPlan(code)
+	if blockOK != "" || qtyOK <= 0 {
+		t.Fatalf("环境门不得读有效 MarketScale=0.30：应放行，got qty=%d block=%q", qtyOK, blockOK)
+	}
+}
+
+// TestPrepareTPoolOrderGoldInflightAndQuotaScale 精确验证 §3.4 仲裁顺序：
+// 池(StratNet 主导) → 扣黄金持仓+黄金在途买单 → 扣在途 T 买单 → Σ(capPct) 比例缩放。
+func TestPrepareTPoolOrderGoldInflightAndQuotaScale(t *testing.T) {
+	f := newTLiveFix(t, 10, 30, nil)
+	sc := dynSizingCfg()
+	sc.TPoolIdentityEnabled = dynBoolPtr(true)
+	f.e.SetCfgMgr(config.NewManagerWithRules(&config.Rules{Sizing: sc}))
+	f.seedAccount(100000, 1000000)
+
+	const normal, gold = "600000", "518880"
+	f.seedPosition(normal, "浦发", 9000, 10, 10) // 持股市值 90000
+	f.seedPosition(gold, "黄金ETF", 100, 5, 5)   // 黄金持仓市值 500
+	// 黄金在途战略买单 100×5=500（非 T 腿）
+	f.legOrder("ext:20261104:gold1", gold, "买入", 100, 5.0, "已报", "ORD-GOLD-1")
+	// 在途正 T 买腿 500 股×10=5000（已成交入账；bookValue 读 BuyFilled）
+	rnd := &TRoundLive{
+		ID: "t0:" + normal + ":buy_first:20261104:1", Code: normal, Name: "浦发",
+		Dir: tLDirBuy, Qty: 500, BuyFilled: 500, BuyPrice: 10,
+	}
+	f.openRound(rnd, 500, 10.0)
+
+	qn := f.quote(normal, "浦发", 10.0, 10.0, 10.5, 9.5, 10.0)
+	qg := f.quote(gold, "黄金ETF", 5.0, 5.0, 5.2, 4.8, 5.0)
+	p := f.params(func(p *paper.TParams) {
+		p.MarketFactor = 0.60
+		p.MarketScale = 0.30 // 有效值更低，但 T 池必须用纯 MarketFactor
+		p.CapPct = 50
+	})
+	r := f.round(p, f.quotes(qn, qg))
+
+	if !r.tPoolActive {
+		t.Fatal("TPoolIdentityEnabled=true 时 prepareTPool 必须激活")
+	}
+	if r.tPoolBlocked != "" {
+		t.Fatalf("夹具应无阻断, got %q", r.tPoolBlocked)
+	}
+	// D = 100000 × min(0.60×1, 1) = 60000
+	// S = 60000×1 − BuyLeg(5000) + 0 = 55000
+	// StratNet = 持仓 95000 + 黄金 500 + 黄金在途 500 − T 买腿 5000 = 91000
+	// pool = 100000 − max(60000, 55000, 91000) = 9000
+	if math.Abs(r.tPool-9000) > 1e-6 {
+		t.Fatalf("tPool=%v want 9000（StratNet 主导且只用 MarketFactor=0.6）", r.tPool)
+	}
+	// 黄金战略额度 = 黄金持仓 500 + 黄金在途买单 500 = 1000（不含 T 腿）
+	if math.Abs(r.tPoolGold-1000) > 1e-6 {
+		t.Fatalf("tPoolGold=%v want 1000", r.tPoolGold)
+	}
+	// remain = 9000 − 1000 − 在途T买腿 5000 = 3000
+	if math.Abs(r.tPoolRemain-3000) > 1e-6 {
+		t.Fatalf("tPoolRemain=%v want 3000", r.tPoolRemain)
+	}
+	// Σ 单票申请额度 = (10×9500 + 5×100) × 50/100 = 47750
+	sum := 10*9500*0.50 + 5*100*0.50
+	wantScale := 3000.0 / sum
+	if math.Abs(r.tQuotaScale-wantScale) > 1e-9 {
+		t.Fatalf("tQuotaScale=%v want %v", r.tQuotaScale, wantScale)
+	}
+	// quota 单票帽按 capPct×tQuotaScale 缩放
+	dir, qty, why := r.quota(normal, r.positions[normal], qn, 10.0, true, false)
+	if why != "" || dir != tLDirBuy {
+		t.Fatalf("缩放后仍应可开一手以上: dir=%q qty=%d why=%q", dir, qty, why)
+	}
+	capQty := tLLotFloor(paper.T0Cap(9500, 50*r.tQuotaScale/100))
+	if qty > capQty {
+		t.Fatalf("quota=%d 超过缩放后的单票帽 %d", qty, capQty)
+	}
+
+	// 资金帧发布：旧 TQuota 字段按纯 MarketFactor 派生 = total×(1−0.60) = 40000
+	r.publishTFunds()
+	if snap := f.ledger().fundsSnapshot(); snap == nil {
+		t.Fatal("publishTFunds 应写入资金帧")
+	} else if math.Abs(snap.TQuota-40000) > 1e-6 {
+		t.Fatalf("资金帧 TQuota 应按纯 MarketFactor 派生 40000, got %v", snap.TQuota)
+	}
+
+	// 在途买单读不到 ⇒ fail-closed 阻断本轮（tPoolBlocked 非空），绝不按 0 额度放行。
+	f.db.Close()
+	r.tPoolActive, r.tPoolBlocked, r.tPoolGold, r.tPoolRemain, r.tQuotaScale = false, "", 0, 0, 0
+	r.prepareTPool()
+	if !r.tPoolActive || !strings.Contains(r.tPoolBlocked, "黄金在途买单读不到") {
+		t.Fatalf("在读途买单读失败必须 tPoolBlocked fail-closed, got active=%v blocked=%q",
+			r.tPoolActive, r.tPoolBlocked)
+	}
+}
+
+// TestPrepareTPoolBlockedFailsClosedBeforeOpen 在途买单表不可读时装配出来的轮次
+// 必须 canOpen=false 且 openWhy 就是 tPoolBlocked（本轮一条腿都不许开）。
+func TestPrepareTPoolBlockedFailsClosedBeforeOpen(t *testing.T) {
+	f := newTLiveFix(t, 10, 30, nil)
+	sc := dynSizingCfg()
+	sc.TPoolIdentityEnabled = dynBoolPtr(true)
+	f.e.SetCfgMgr(config.NewManagerWithRules(&config.Rules{Sizing: sc}))
+	f.seedAccount(100000, 1000000)
+	f.seedPosition("600000", "浦发", 1000, 10, 10)
+
+	// 用独立连接把 orders 表改名，令 PendingBuys 报错（其它表保持可读）。
+	rows, err := f.db.QueryRows("PRAGMA database_list")
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("read database_list: rows=%v err=%v", rows, err)
+	}
+	path, _ := rows[0]["file"].(string)
+	if path == "" {
+		t.Fatalf("database_list 无文件路径: %v", rows)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := raw.Exec("ALTER TABLE orders RENAME TO orders_blocked"); err != nil {
+		raw.Close()
+		t.Fatalf("rename orders: %v", err)
+	}
+	raw.Close()
+
+	q := f.quote("600000", "浦发", 10.0, 10.0, 10.5, 9.5, 10.0)
+	r := f.round(f.params(nil), f.quotes(q))
+	if !r.tPoolActive || r.tPoolBlocked == "" {
+		t.Fatalf("pending 读失败应激活且写 tPoolBlocked, active=%v blocked=%q", r.tPoolActive, r.tPoolBlocked)
+	}
+	if r.canOpen || r.openWhy != r.tPoolBlocked {
+		t.Fatalf("tPoolBlocked 必须让 canOpen=false 且 openWhy=blocked: canOpen=%v why=%q blocked=%q",
+			r.canOpen, r.openWhy, r.tPoolBlocked)
 	}
 }

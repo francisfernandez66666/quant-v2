@@ -16173,6 +16173,72 @@ else
 fi
 CNT127=$((CNT127 + 6))
 
+# —— ①b §MARKET-SCALE-ACCOUNT-CAP（2026-12-23）字段分层/接线/负锁 ——
+# 纯市场因子 MarketFactor、有效 MarketScale（仅 riskBudgetCap+盲区帽）、账号读数 AccountScale
+# 三者分家：账户回撤不得再进入 MarketFactor/MarketScale/Scale/上限类 m。
+grep -qE 'MarketFactor[[:space:]]+float64' "$S127" ||
+	fail127 "SizingResult 缺 MarketFactor：纯市场因子与账户 cap 不分开，回撤会再次折进动态仓位"
+grep -qE 'AccountScale[[:space:]]+float64' "$S127" ||
+	fail127 "SizingResult 缺 AccountScale：account_scale 必须是独立诊断读数"
+grep -qE 'MarketFactor:[[:space:]]+cfg\.Floor' "$S127" ||
+	fail127 "硬拦早退缺 MarketFactor=Floor（早退三读数必须齐全）"
+grep -qE 'MarketFactor:[[:space:]]+marketFactor' "$S127" ||
+	fail127 "product 路径缺 MarketFactor 赋值"
+grep -qE 'MarketFactor:[[:space:]]+clampF\(mg, cfg\.Floor, cfg\.Cap\)' "$S127" ||
+	fail127 "power_mean 路径缺纯市场 MarketFactor（mg 不夹 m）"
+ACC127=$(grep -cE 'AccountScale:[[:space:]]+drawdownCap\(r\.Account, cfg\)' "$S127" || true)
+[ "${ACC127:-0}" -ge 3 ] ||
+	fail127 "AccountScale 赋值少于 3 处（got ${ACC127:-0}）：硬拦/product/power_mean 必须同源 drawdownCap"
+grep -qE 'res\.MarketScale[[:space:]]*=[[:space:]]*cap' "$S127" &&
+	grep -qE 'res\.MarketFactor[[:space:]]*=[[:space:]]*cap' "$S127" ||
+	fail127 "applyMissingKeyCap 未同时封顶 MarketScale 与 MarketFactor（盲区帽必须同帽）"
+grep -q 'limit := cfg.MaxDrawdownPctOf()' "$S127" ||
+	fail127 "drawdownCap 未走 MaxDrawdownPctOf()（三态/默认 0.10 会分家）"
+grep -q 'func (s SizingConfig) MaxDrawdownPctOf() float64' internal/config/config_types_ext.go ||
+	fail127 "缺 SizingConfig.MaxDrawdownPctOf（max_drawdown_pct 三态读取缺失）"
+grep -qF '{"风险预算", riskBudgetCap(r, cfg)},' "$S127" ||
+	fail127 "上限类 m 缺 riskBudgetCap（账户回撤剥离时误删了风险预算守恒）"
+RB127=$(grep -cF '{"风险预算", riskBudgetCap(r, cfg)},' "$S127" || true)
+[ "${RB127:-0}" -ge 2 ] ||
+	fail127 "riskBudgetCap 未同时进入 product/power_mean 两条路径的 m（got ${RB127:-0}）"
+# 新口径负锁：drawdownCap( 不得出现在 m 更新块、MarketScale 赋值行里。
+DD127=$(awk 'index($0, "m := math.Inf(1)") > 0 {inblk=1} inblk { if ($0 !~ /^[[:space:]]*\/\// && index($0, "drawdownCap(") > 0) hit=1 } index($0, "scale := math.Min(") > 0 {inblk=0} END {print hit+0}' "$S127")
+[ "${DD127:-0}" = "0" ] ||
+	fail127 "drawdownCap 又回到上限类 m 的循环（账户回撤重新影响动态仓位）"
+MSDD127=$(grep -E 'MarketScale:[[:space:]]' "$S127" | grep -vE '^[[:space:]]*//' | grep -c 'drawdownCap(' || true)
+[ "${MSDD127:-0}" = "0" ] ||
+	fail127 "MarketScale 赋值行又含 drawdownCap（回撤折进有效市场缩放）"
+grep -qE 'MarketScale:[[:space:]]+clampGroup\(mg, m, cfg\)' "$S127" ||
+	fail127 "power_mean 路径缺 MarketScale=clampGroup(mg,m,cfg)（仅 riskBudgetCap 上限）"
+grep -q 'scale := math.Min(w, m)' "$S127" && grep -q 'scale := math.Min(raw, m)' "$S127" ||
+	fail127 "两路径缺上限取 min 收尾"
+# 资金帧发布三读数 + 目标出口用有效 MS（不是纯因子）。
+grep -q 'f\.MarketFactor = ctx\.MarketFactor' internal/engine/funds_today.go ||
+	fail127 "publishSignalFunds 未发布 f.MarketFactor（盒端/决策卡拿不到纯市场因子）"
+grep -q 'f\.AccountScale = ctx\.AccountScale' internal/engine/funds_today.go ||
+	fail127 "publishSignalFunds 未发布 f.AccountScale"
+grep -q 'fundsTargetCurRoomWithScales(total, ctx\.MS' internal/engine/funds_today.go ||
+	fail127 "战略目标出口未用有效 ctx.MS（改用纯 MarketFactor 会让 riskBudgetCap 失效）"
+# T 路径只读纯 MarketFactor，不读 AccountScale；prepareTPool 顺序/blocked/quotaScale 在位。
+TACC127=$(grep -hE 'AccountScale' internal/engine/intraday_t_live.go internal/engine/intraday_t_live_orders.go internal/engine/intraday_t_live_state.go | grep -vE '^[[:space:]]*//' | wc -l | tr -d ' ' || true)
+[ "${TACC127:-0}" = "0" ] ||
+	fail127 "T 路径出现 AccountScale（账户回撤不得影响 T 环境门/池/额度）"
+grep -q 'r\.p\.MarketFactor' internal/engine/intraday_t_live_orders.go ||
+	fail127 "T 环境门/额度未读 r.p.MarketFactor"
+grep -q 'MS: r\.p\.MarketFactor' internal/engine/intraday_t_live_orders.go ||
+	fail127 "prepareTPool 未把纯 MarketFactor 交给 TPoolRoomOf"
+grep -q 'func (r \*tLiveRound) prepareTPool()' internal/engine/intraday_t_live_orders.go ||
+	fail127 "缺 prepareTPool"
+grep -q 'r\.tPoolBlocked = "T 池仲裁：黄金在途买单读不到（fail-closed）"' internal/engine/intraday_t_live_orders.go &&
+	grep -q 'r\.tQuotaScale = remain / sum' internal/engine/intraday_t_live_orders.go ||
+	fail127 "prepareTPool 缺 tPoolBlocked fail-closed 或 tQuotaScale 等比缩放"
+POOL127=$(grep -n 'book\.TPoolRoomOf(book\.TPoolInput{' internal/engine/intraday_t_live_orders.go | head -1 | cut -d: -f1 || true)
+PEND127=$(grep -n 'r\.db\.PendingBuys(r\.uid, r\.dash)' internal/engine/intraday_t_live_orders.go | head -1 | cut -d: -f1 || true)
+if [ -z "$POOL127" ] || [ -z "$PEND127" ] || [ "$POOL127" -ge "$PEND127" ]; then
+	fail127 "prepareTPool 顺序错：必须池公式 → 黄金/在途 → 申请额度汇总缩放"
+fi
+CNT127=$((CNT127 + 24))
+
 # —— ② 引擎接线 5 道：上下文同源、目标剩余空间、影子基准、T 腿净额双向、fail-closed ——
 grep -q 'type dynBudgetCtx struct' "$E127" ||
 	fail127 "缺 dynBudgetCtx：买入与 T 腿分头算 MarketScale 会让目标与实际下单吃两个数"
@@ -16257,11 +16323,15 @@ CNT127=$((CNT127 + 5))
 W127=$(mktemp -d "${TMPDIR:-/tmp}/gate127.XXXXXX") || fail127 "行为腿工作目录建不起来"
 LEG127_TOTAL=0
 for spec127 in \
-	"internal/config:TestV4Migration" \
-	"internal/signalctl:TestSizingMarketStockSplit|TestSizingBuyScaleMatchesLegacyScale|TestSizingMissingKeyInputCapsTarget|TestSizingTotalPosCapMovedOut" \
-	"internal/server:TestLiveTRoundsAPI|TestPaperTRoundsAPIWithoutEngine|TestSizingV4SignoffAPI|TestAnchorBackfillSignoffAPI" \
-	"internal/paper:TestTRoundNetPnlIsIndependentOfCost|TestTRoundSellCapUsesMinDenominator|TestTRoundFrozenCashIsReservedForBuyBack" \
-	"internal/engine:TestDynV4"; do
+	"internal/config:TestV4Migration|TestMaxDrawdownPctTriState" \
+	"internal/signalctl:TestSizingMarketStockSplit|TestSizingBuyScaleMatchesLegacyScale|TestSizingMissingKeyInputCapsTarget|TestSizingTotalPosCapMovedOut|TestSizingMarketFactorImmuneToAccountCaps|TestRiskBudgetCapStillCapsMarketScale|TestDrawdownCapExplicitZeroDisables|TestDrawdownCapNegativeAbstains" \
+	"internal/server:TestLiveTRoundsAPI|TestPaperTRoundsAPIWithoutEngine|TestSizingV4SignoffAPI|TestAnchorBackfillSignoffAPI|TestRegimeConfigMaxDrawdownTriState|TestManualPositionsFlowKindHTTP" \
+	"internal/paper:TestTRoundNetPnlIsIndependentOfCost|TestTRoundSellCapUsesMinDenominator|TestTRoundFrozenCashIsReservedForBuyBack|TestTRoundEnvironmentGates" \
+	"internal/engine:TestDynV4|TestSizingContextPublishesMarketFactorAndAccountScale|TestTQuotaUsesMarketFactorNotAccountScale|TestPrepareTPoolOrderGoldInflightAndQuotaScale|TestPrepareTPoolBlockedFailsClosedBeforeOpen|TestRecordDailyEquitySnapshotDedups|TestRecordDailyEquitySnapshotCoversMembersAndFinalWindow|TestAccountSizingProbeReadsLedger" \
+	"internal/book:TestTPoolRoomOfFinalFormula|TestTPoolRoomOfGoldenWithStratNetAndLegs|TestTPoolRoomOfBoundaries|TestTPoolInputPureMarketFactorOnly" \
+	"internal/store:TestEquityDrawdownExcludesClassifiedFlows|TestEquityDrawdownFlowQueryFailureReturnsError|TestRecordEquitySnapshotRejectsNonFiniteAndBadDay|TestManualFlowKindStoredReadAndValidated|TestManualFlowsMigrationAddsFlowKindIdempotently|TestBackfillAdminSetCashFlowKindSQLUnique" \
+	"cmd/export_account_risk:TestAccountRiskWhitelistExactKeys|TestAccountRiskSingleAccountIsolation|TestAccountRiskAdjustsClassifiedFlows|TestAccountRiskEmptyWindowOKFalse|TestAccountRiskRejectsInvalidInputs|TestAccountRiskDayUTC8IndependentOfHostTZ|TestWriteAtomicNoHalfFile" \
+	"cmd/derive_carrier_params:TestDeriveMaxDrawdownPctTriState"; do
 	D127D=${spec127%%:*}
 	PAT127=${spec127#*:}
 	LOG127="$W127/$(printf '%s' "$D127D" | tr '/' '_').log"
@@ -16314,7 +16384,7 @@ CNT127=$((CNT127 + 4))
 # （锚点漂移，11-25 44611ea）读成「268 PASS」的。红了必须拦住，不能只喊。
 [ "$B127_FAILED" = "0" ] || exit 1
 
-echo "ok - §127 §DYN-SIZE v4 + §DYN-T 契约/签字面/收益口径锁通过（目标模型 6 + 引擎接线 6 + 配置契约 6 + 迁移签字 13 + 收益口径 5 + 行为腿 4 组共 ${LEG127_TOTAL} 条用例 + 反证 4 枚，累计判定点 ${CNT127}）"
+echo "ok - §127 §DYN-SIZE v4 + §DYN-T 契约/签字面/收益口径锁通过（目标模型 6 + 字段分层/接线负锁 24 + 引擎接线 6 + 配置契约 6 + 迁移签字 13 + 收益口径 5 + 行为腿 9 组共 ${LEG127_TOTAL} 条用例 + 反证 4 枚，累计判定点 ${CNT127}）"
 
 # ============================================================================
 # §128 §DYN-T 实盘日内回转（W8-A~D）：闸门净额 / 状态机 / 对手方不变量 / 观测
@@ -24599,7 +24669,7 @@ grep -qF 'if (seq - 1) % _PROBE_ROUND_EVERY != 0:' qmt_gateway/qmt_internal_stra
 CNT203=$((CNT203 + 1))
 grep -qF 'raw_batch = getter(universe)' qmt_gateway/qmt_internal_strategy.py || fail203 "缺整池批取价（本轮唯一可能真正修好价格盲的形态）"
 CNT203=$((CNT203 + 1))
-grep -qF 'per(symbol, "tick")' qmt_gateway/qmt_internal_strategy.py || fail203 "订阅探针未按 tick 周期（_subscribe_held 用的是 1m，正是要验证的疑点）"
+grep -qF 'per(symbol, "tick", callback=_quote_noop)' qmt_gateway/qmt_internal_strategy.py || fail203 "订阅探针未按 tick 周期或缺 callback=_quote_noop（f253b2d6 遗留 TypeError 不得回潮）"
 CNT203=$((CNT203 + 1))
 grep -qF '_probe_mde_rows(mde, symbol, "tick", ["close"], 1)' qmt_gateway/qmt_internal_strategy.py || fail203 "缺 tick bar 形态（订阅无效时的唯一替代取价路）"
 CNT203=$((CNT203 + 1))
@@ -24623,6 +24693,28 @@ else
 		fi
 	done
 fi
+
+# ④b 探针回调负锁：_probe_subscribe_tick/_probe_subscribe_1m 每处 per() 都必须带 callback=_quote_noop
+#   （f253b2d6 遗留：None callback 被 QMT 每次推送时调用，TypeError 刷屏）。只限定探针函数体，
+#   不误伤 _subscribe_held/_subscribe_1m_held 的旧 API 兼容分支。
+CNT203=$((CNT203 + 1))
+python3 - <<'PY' || fail203 "探针 per() 缺少 callback=_quote_noop（f253b2d6 遗留 TypeError 会每轮刷屏）"
+import ast
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+for name in ("_probe_subscribe_tick", "_probe_subscribe_1m"):
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    assert fn is not None, name
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "per"]
+    assert len(calls) >= 2, name
+    for c in calls:
+        kws = {kw.arg: kw.value for kw in c.keywords}
+        cb = kws.get("callback")
+        assert isinstance(cb, ast.Name) and cb.id == "_quote_noop", \
+            ("per() 必须带 callback=_quote_noop", name)
+PY
 
 # ⑤ 后缀变体：池里是裸 6 位码，客户端只认 CODE.SH/.SZ/.BJ —— 这是 2026-11-18 的根因假设
 #   （池 1000 只里 52 只带点，批取价正好回 48 只）。变体必须问、且必须打 one_sfx 读数，
@@ -24666,6 +24758,10 @@ grep -qF '_log("held %s" % ",".join(' qmt_gateway/qmt_internal_strategy.py \
 PY203=$( cd qmt_gateway && /usr/local/bin/python3 -m pytest tests/test_price_probe_20261118.py -q 2>&1 || true )
 CNT203=$((CNT203 + 1))
 grep_q '9 passed' PY203 || { echo "--- FAIL: §203 价格探针行为腿未跑满9例：$(printf '%s\n' "$PY203" | tail -6)"; B203_FAILED=1; }
+CNT203=$((CNT203 + 1))
+PY203B_RC=0
+( cd qmt_gateway && /usr/local/bin/python3 -m pytest tests/test_probe_subscribe_callback_20261223.py -q >/dev/null 2>&1 ) || PY203B_RC=$?
+[ "$PY203B_RC" = "0" ] || fail203 "探针回调行为腿未过（退出码 ${PY203B_RC}）"
 
 [ "$B203_FAILED" = "0" ] || exit 1
 echo "ok - §203 §20261118-PRICE-PROBE 锁通过（五形态+后缀变体+1m订阅取证线只读 + 每5轮节拍 + run_round 接线 + 资本动作负锁 + 9例行为腿，累计判定点 ${CNT203}）"
@@ -27512,6 +27608,91 @@ if [ -n "$MS236" ]; then
 	fi
 fi
 
+# ⑧b §MARKET-SCALE-ACCOUNT-CAP（2026-12-23）：盒端三层拆分 + 独立账号 cap + 探针回调。
+CNT236=$((CNT236 + 1))
+python3 - <<'PY' || fail236 "盒端 sizing 分层/账户 cap/探针回调静态锁缺失（§236 ⑧b）"
+import ast
+from pathlib import Path
+
+def fn_code(src, name):
+    tree = ast.parse(src)
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    assert fn is not None, name
+    body = fn.body
+    if (body and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        body = body[1:]
+    lines = src.splitlines()
+    seg = lines[body[0].lineno - 1:body[-1].end_lineno]
+    return "\n".join(l for l in seg if not l.lstrip().startswith("#"))
+
+qs = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+rs = Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
+for name in ("market_factor", "account_scale", "market_scale"):
+    assert "def %s(" % name in rs, ("rules_sizing 缺函数", name)
+mf = fn_code(rs, "market_factor")
+for banned in ("_sz_drawdown_cap(", "_sz_risk_budget_cap(", "_sz_account_caps(", "market_scale_ceiling"):
+    assert banned not in mf, ("market_factor 不得含", banned)
+acc = fn_code(rs, "account_scale")
+assert "_sz_drawdown_cap(" in acc, "account_scale 必须只由 drawdownCap 计算"
+for banned in ("_sz_risk_budget_cap(", "market_scale(", "_sz_account_caps(", "market_scale_ceiling"):
+    assert banned not in acc, ("account_scale 不得含", banned)
+ms = fn_code(rs, "market_scale")
+for banned in ("_sz_drawdown_cap(", "_sz_account_caps("):
+    assert banned not in ms, ("market_scale 不得含", banned)
+assert "_sz_risk_budget_cap(" in ms, "market_scale 必须保留 riskBudgetCap"
+assert "market_scale_ceiling" in ms, "market_scale 必须保留 ceiling 夹取"
+
+sv = fn_code(qs, "_sizing_view")
+assert "for _rk, _rv in _account_risk_ctx().items():" in sv, "_sizing_view 未注入 account_risk"
+assert "out[_rk] = _rv" in sv, "_sizing_view 未透传白名单字段"
+assert "out[_rk] = 0" not in sv and "out[_rk] = _rv or 0" not in sv, "缺键不得填 0"
+arc = fn_code(qs, "_account_risk_ctx")
+assert "_ACCOUNT_RISK_CTX_FIELDS" in arc
+head = qs[qs.index("_ACCOUNT_RISK_CTX_FIELDS = ("):qs.index("def _account_risk_ctx")]
+assert '"equity_drawdown"' in head, "_ACCOUNT_RISK_CTX_FIELDS 缺 equity_drawdown"
+rt = fn_code(qs, "_run_t")
+assert "t_market_factor = _t_macro_market_factor(macro)" in rt
+assert '"market_factor": t_market_factor' in rt, "_run_t 未把纯 market_factor 交给 T"
+tmf = fn_code(qs, "_t_macro_market_factor")
+assert '(macro or {}).get("market_factor")' in tmf, "T 未优先 market_factor"
+assert '(macro or {}).get("market_scale")' in tmf, "T 缺旧 baked 回落"
+assert '"t_market_factor_fallback"' in tmf, "T 回落未留痕"
+
+tree = ast.parse(qs)
+for name in ("_probe_subscribe_tick", "_probe_subscribe_1m"):
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    assert fn is not None, name
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "per"]
+    assert len(calls) >= 2, name
+    for c in calls:
+        kws = {kw.arg: kw.value for kw in c.keywords}
+        cb = kws.get("callback")
+        assert isinstance(cb, ast.Name) and cb.id == "_quote_noop", \
+            ("per() 必须带 callback=_quote_noop", name)
+PY
+
+CNT236=$((CNT236 + 1))
+python3 - <<'PY' || fail236 "account_risk 运行态隔离静态锁缺失（§236 ⑧b）"
+from pathlib import Path
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+
+def tuple_body(src, name):
+    start = src.index(name + " = frozenset((")
+    end = src.index("\n))", start)
+    block = src[start:end]
+    return "\n".join(l.split("#", 1)[0] for l in block.splitlines())
+
+rn = tuple_body(hr, "RUNTIME_PARAM_KEYS")
+sh = tuple_body(hr, "SHARED_RUNTIME_KEYS")
+assert '"account_risk"' in rn, "account_risk 未进 RUNTIME_PARAM_KEYS"
+assert '"account_risk"' not in sh, "account_risk 不得进 SHARED_RUNTIME_KEYS"
+assert "ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS" in hr
+assert "if k not in SHARED_RUNTIME_KEYS" in hr
+PY
+
 # ⑨ 申购噪音：业务行分类在 normalize_code 之前；diagnostic 去重且不带 at。
 CNT236=$((CNT236 + 1))
 grep_q '_SUBSCRIPTION_WORDS = ("申购", "配售", "中签", "红利", "转股", "回售")' UP236 F || fail236 "缺申购业务词表"
@@ -27546,6 +27727,7 @@ if command -v python3 >/dev/null 2>&1; then
 	python3 -m pytest qmt_gateway/tests/test_internal_strategy_cancel_ctx_20261123.py \
 		qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py \
 		qmt_gateway/tests/test_internal_strategy_index_sizing_20261123.py \
+		qmt_gateway/tests/test_probe_subscribe_callback_20261223.py \
 		-q >/dev/null 2>&1 || PY236A_RC=$?
 	[ "$PY236A_RC" = "0" ] || fail236 "载体行为腿 A 未过（退出码 ${PY236A_RC}）"
 else
@@ -27561,6 +27743,8 @@ if command -v python3 >/dev/null 2>&1; then
 		qmt_gateway/tests/test_broker_reads.py \
 		qmt_gateway/tests/test_broker_reads_rebuild_20261110.py \
 		qmt_gateway/tests/test_rules_sizing.py \
+		qmt_gateway/tests/test_rules_t.py \
+		qmt_gateway/tests/test_account_risk_export_20261223.py \
 		qmt_gateway/tests/test_box_tasks_20261123.py \
 		-q >/dev/null 2>&1 || PY236B_RC=$?
 	[ "$PY236B_RC" = "0" ] || fail236 "载体行为腿 B 未过（退出码 ${PY236B_RC}）"
@@ -43555,6 +43739,10 @@ for tok in ("SHARED_RUNTIME_KEYS", "ACCOUNT_RUNTIME_KEYS", "def bake_shared(",
     assert tok in hr, tok
 # bake_shared 固定顺序 flow -> risk -> t_macro -> side（side 单飞归 bake_shared）
 bs = hr[hr.index("\ndef bake_shared("):]
+bs_only = hr[hr.index("\ndef bake_shared("):hr.index("\ndef ", hr.index("\ndef bake_shared(") + 10)]
+assert "flow → risk → t_macro → vwap_curves → minute_bars_need → side" in bs_only, \
+    "bake_shared docstring 六步顺序漂移"
+assert "account_risk" not in bs_only, "account_risk 不得进共享烘焙产物"
 pos = {t: bs.index(t) for t in ("bake_flow_snapshot(", "_shared_risk_list(",
                                "_shared_t_macro_market(", "merge_side_policy(")}
 assert pos["bake_flow_snapshot("] < pos["_shared_risk_list("] < pos["_shared_t_macro_market("] < pos["merge_side_policy("], \
@@ -43570,19 +43758,52 @@ assert "HOTRELOAD_SHARED_FLOW_STALE" in bs and 'die("shared_flow_missing")' in b
 # 共享/账号运行态键不相交 + 合成顺序 base -> shared -> account
 assert "SHARED_RUNTIME_KEYS = frozenset((" in hr and "ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS" in hr
 assert "if k not in SHARED_RUNTIME_KEYS" in hr
-assert 'T_MACRO_MARKET_FIELDS = ("market_scale", "index_change_pct", "index_source",' in hr
-assert '"market_state", "market_state_age_sec", "asof",' in hr and '"asof_age_sec")' in hr
+
+def _tuple_body(src, name):
+    start = src.index(name + " = frozenset((")
+    end = src.index("\n))", start)
+    block = src[start:end]
+    return "\n".join(l.split("#", 1)[0] for l in block.splitlines())
+
+_runtime_keys = _tuple_body(hr, "RUNTIME_PARAM_KEYS")
+_shared_keys = _tuple_body(hr, "SHARED_RUNTIME_KEYS")
+assert '"account_risk"' in _runtime_keys, "account_risk 必须进 RUNTIME_PARAM_KEYS"
+assert '"account_risk"' not in _shared_keys, "account_risk 不得进 SHARED_RUNTIME_KEYS"
+assert 'T_MACRO_MARKET_FIELDS = ("index_change_pct", "index_source", "market_state",' in hr
+assert '"market_state_age_sec", "asof", "asof_age_sec")' in hr
+_tmm_start = hr.index("T_MACRO_MARKET_FIELDS = (")
+_tmm_end = hr.index("\nSHARED_DOC_NAME", _tmm_start)
+_tmm = hr[_tmm_start:_tmm_end]
+for _banned in ("market_scale", "market_factor", "account_scale"):
+    assert _banned not in _tmm, ("T_MACRO_MARKET_FIELDS 不得含", _banned)
 msp = hr[hr.index("\ndef merge_static_params("):hr.index("\ndef ", hr.index("\ndef merge_static_params(") + 10)]
 assert "shared_params = (shared_doc or {}).get(\"params\") or {}" in msp
 assert "if key in SHARED_RUNTIME_KEYS:" in msp and "if key in RUNTIME_PARAM_KEYS:" in msp
 assert msp.index("if key in SHARED_RUNTIME_KEYS:") < msp.index("if key in RUNTIME_PARAM_KEYS:")
-# _shared_t_macro_market：仅 DEFAULT 账号 + t_at or at + 7 字段 + flow_snapshot 3600s 上限
+assert "shared_market = {k: v for k, v in shared_market_raw.items()" in msp
+assert "if k in T_MACRO_MARKET_FIELDS}" in msp
+assert "cur_tm.update(shared_market)" in msp
+assert "for mk, mv in shared_market.items():" in msp
+assert "cur_tm.update(shared_market_raw)" not in msp
+assert "for mk, mv in shared_market_raw.items():" not in msp
+# _shared_t_macro_market：仅 DEFAULT 账号 + t_at or at + 六字段（不含任何缩放/账户读数）+ flow_snapshot 3600s 上限
 tm = hr[hr.index("\ndef _shared_t_macro_market("):hr.index("\ndef ", hr.index("\ndef _shared_t_macro_market(") + 10)]
 assert "default_uid = DEFAULT_ACCOUNT_UID" in tm
 assert 'os.path.join(DATA_DIR, "accounts", default_uid, "t_rounds_live.json")' in tm
 assert 'funds.get("t_at") or funds.get("at")' in tm
 assert "asof_age_sec" in tm
 assert "age <= 3600.0" in tm and "HOTRELOAD_SHARED_TMACRO_FALLBACK_STALE" in tm
+import ast as _ast
+_tm_tree = _ast.parse(hr)
+_tm_fn = next(n for n in _tm_tree.body if isinstance(n, _ast.FunctionDef) and n.name == "_shared_t_macro_market")
+_tm_body = _tm_fn.body[1:] if (_tm_fn.body and isinstance(_tm_fn.body[0], _ast.Expr)
+                               and isinstance(_tm_fn.body[0].value, _ast.Constant)
+                               and isinstance(_tm_fn.body[0].value.value, str)) else _tm_fn.body
+_tm_lines = hr.splitlines()
+_tm_code = "\n".join(l for l in _tm_lines[_tm_body[0].lineno - 1:_tm_body[-1].end_lineno]
+                     if not l.lstrip().startswith("#"))
+for _banned in ("market_scale", "market_factor", "account_scale"):
+    assert _banned not in _tm_code, ("_shared_t_macro_market 不得输出", _banned)
 # _shared_risk_list：当日并集 + incoming=None 语义
 rl = hr[hr.index("\ndef _shared_risk_list("):hr.index("\ndef ", hr.index("\ndef _shared_risk_list(") + 10)]
 assert '("negative_codes", "sector_negative_codes")' in rl
@@ -43599,9 +43820,23 @@ mi = hr[hr.index("\ndef _main_impl("):]
 assert "merge_side_policy(" not in mi, "side_policy 单飞：_main_impl 不得重新 merge"
 assert '_shared_side = shared_params.get("side_policy") or {}' in mi
 assert 'die("shared_side_policy_missing")' in mi
-# bake_t_macro 回落 3600s 上限
+# bake_t_macro：本账号 funds 同源三读数（market_factor/market_scale/account_scale）+ 回落 3600s 上限
 bmt = hr[hr.index("\ndef bake_t_macro("):hr.index("\ndef ", hr.index("\ndef bake_t_macro(") + 10)]
 assert "3600.0" in bmt and "HOTRELOAD_T_MACRO_FALLBACK_STALE" in bmt
+assert 'ms = funds.get("market_scale")' in bmt
+assert 'out["market_scale"] = round(float(ms), 6)' in bmt
+assert 'mf = funds.get("market_factor")' in bmt
+assert 'out["market_factor"] = round(float(mf), 6)' in bmt
+assert "HOTRELOAD_T_MACRO_NO_MARKET_FACTOR" in bmt
+assert 'acc = funds.get("account_scale")' in bmt
+assert 'out["account_scale"] = round(float(acc), 6)' in bmt
+assert "DEFAULT_ACCOUNT_UID" not in bmt and "shared_params" not in bmt
+# bake_account_risk：只账号 runtime 白名单导出（缺失/过期/畸形/超限一律丢弃）
+assert "def bake_account_risk(day=None):" in hr
+bar = hr[hr.index("\ndef bake_account_risk("):hr.index("\ndef ", hr.index("\ndef bake_account_risk(") + 10)]
+assert 'bin_path = os.environ.get("EXPORT_ACCOUNT_RISK_BIN", "/opt/quant/export_account_risk")' in bar
+assert "ACCOUNT_RISK_MAX_BYTES" in bar
+assert 'str(doc.get("user_id") or "") != ACCOUNT_UID' in bar
 # 共享 pregen unit 副本锁
 svc = Path("deploy/gz-ubuntu/quant-carrier-pregen.service").read_text(encoding="utf-8")
 assert "--all-accounts" in svc and "pregen_carrier_factors_gz.py" in svc
@@ -43633,7 +43868,12 @@ python3 -m pytest qmt_gateway/tests/test_precalc_shared_20261218.py \
   qmt_gateway/tests/test_flow_snapshot_ttl_20261218.py \
   qmt_gateway/tests/test_risk_list_daily_20261218.py \
   qmt_gateway/tests/test_carrier_multitenant_20261202.py \
-  qmt_gateway/tests/test_hotreload_static_params.py -q >/dev/null 2>&1 \
+  qmt_gateway/tests/test_hotreload_static_params.py \
+  qmt_gateway/tests/test_account_risk_export_20261223.py \
+  qmt_gateway/tests/test_rules_sizing.py \
+  qmt_gateway/tests/test_rules_t.py \
+  qmt_gateway/tests/test_internal_strategy_index_sizing_20261123.py \
+  qmt_gateway/tests/test_probe_subscribe_callback_20261223.py -q >/dev/null 2>&1 \
   || fail367 "S3 pytest 行为腿红（§367）"
 CNT367=$((CNT367 + 1))
 go test ./internal/trading ./internal/server ./internal/engine -list 'TestHealth|TestControllerStrategySelfLoop|TestBoxHeartbeat|TestExternalBrain' 2>/dev/null | grep -c '^Test' >/dev/null \

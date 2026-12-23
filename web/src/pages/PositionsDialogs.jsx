@@ -2,7 +2,7 @@
 import React from 'react'
 
 export default function PositionsDialogs(p) {
-  const { Button, Dialog, Form, Input, InputNumber, Table, Tag, Textarea, advDetail, adviceSuggestQtyText, canFundsWrite, closeAdd, closeFormPrice, closePnlAmount, closePnlPct, closePreviewValid, closePriceInput, closeTarget, confirmAdd, confirmCloseHolding, confirmLot, confirmManualAdjust, confirmManualBatch, confirmManualEdit, confirmManualSetCash, confirmRealAction, confirmRealNew, confirmSetCost, costFormPrice, costTarget, editHolding, editingIdx, fareCalcDisabled, fillBatchFromSnapshot, formCode, formCost, formQty, formSl, formTp, klineOpen, lookupName, lookupPrice, lotCurrentPrice, lotDir, lotFormPrice, lotFormQty, lotOverSell, lotPreviewCost, lotPreviewQty, lotTarget, lotsTarget, manualAction, manualBatchBusy, manualBatchResult, manualBatchShow, manualBatchText, manualEditAnchor, manualEditCost, manualEditHigh, manualFormCode, manualFormCodeRef, manualFormPrice, manualFormQty, manualSetCashShow, manualSetCashVal, manualSetTotalVal, manualSubmitting, normalizeManualCode, onCodeInput, openAddLot, openCloseHolding, openManualAdjust, openSetCost, parseManualBatch, priceSourceLabel, realAction, realActionLabel, realFormCode, realFormCodeRef, realFormPrice, realFormQty, realFormStrategy, realPositions, realSubmitting, setAdvDetail, setCloseFormPrice, setCostFormPrice, setFormCode, setFormCost, setFormQty, setFormSl, setFormTp, setLotDir, setLotFormPrice, setLotFormQty, setManualAction, setManualBatchResult, setManualBatchShow, setManualBatchText, setManualEditAnchor, setManualEditCost, setManualEditHigh, setManualFormCode, setManualFormPrice, setManualFormQty, setManualSetCashShow, setManualSetCashVal, setManualSetTotalVal, setRealAction, setRealFormCode, setRealFormPrice, setRealFormQty, setRealFormStrategy, setSheetHolding, setShowClose, setShowCost, setShowLot, setShowLots, sheetHolding, showAdd, showClose, showCost, showLot, showLots, showLotsFor, signalKindLabel, toggleKline } = p
+  const { Button, Dialog, Form, Input, InputNumber, Table, Tag, Textarea, advDetail, adviceSuggestQtyText, canFundsWrite, closeAdd, closeFormPrice, closePnlAmount, closePnlPct, closePreviewValid, closePriceInput, closeTarget, confirmAdd, confirmCloseHolding, confirmLot, confirmManualAdjust, confirmManualBatch, confirmManualEdit, confirmManualSetCash, confirmRealAction, confirmRealNew, confirmSetCost, costFormPrice, costTarget, editHolding, editingIdx, fareCalcDisabled, fillBatchFromSnapshot, formCode, formCost, formQty, formSl, formTp, klineOpen, lookupName, lookupPrice, lotCurrentPrice, lotDir, lotFormPrice, lotFormQty, lotOverSell, lotPreviewCost, lotPreviewQty, lotTarget, lotsTarget, manualAction, manualBatchBusy, manualBatchResult, manualBatchShow, manualBatchText, manualEditAnchor, manualEditCost, manualEditHigh, manualFormCode, manualFormCodeRef, manualFormPrice, manualFormQty, manualSetCashFlowKind, manualSetCashShow, manualSetCashVal, manualSetTotalVal, manualSubmitting, normalizeManualCode, onCodeInput, openAddLot, openCloseHolding, openManualAdjust, openSetCost, parseManualBatch, priceSourceLabel, realAction, realActionLabel, realFormCode, realFormCodeRef, realFormPrice, realFormQty, realFormStrategy, realPositions, realSubmitting, setAdvDetail, setCloseFormPrice, setCostFormPrice, setFormCode, setFormCost, setFormQty, setFormSl, setFormTp, setLotDir, setLotFormPrice, setLotFormQty, setManualAction, setManualBatchResult, setManualBatchShow, setManualBatchText, setManualEditAnchor, setManualEditCost, setManualEditHigh, setManualFormCode, setManualFormPrice, setManualFormQty, setManualSetCashFlowKind, setManualSetCashShow, setManualSetCashVal, setManualSetTotalVal, setRealAction, setRealFormCode, setRealFormPrice, setRealFormQty, setRealFormStrategy, setSheetHolding, setShowClose, setShowCost, setShowLot, setShowLots, sheetHolding, showAdd, showClose, showCost, showLot, showLots, showLotsFor, signalKindLabel, toggleKline } = p
   return (
     <>
       <Dialog
@@ -398,11 +398,31 @@ export default function PositionsDialogs(p) {
         <Form onSubmit={confirmManualSetCash}>
           <div data-testid="manual-set-cash-dialog" className="muted" style={{ marginBottom: 8 }}>
             改的是改后可用资金的整值；手续费/分红/出入金不建模，用这个口子兜平。填 0 表示真的没有可用资金。
+            <br />用途选择：未分类/手续费不调整历史业绩；出入金/人工调整与分红计入权益调整（不改写历史净值表）。
           </div>
           <Form.FormItem label="可用资金">
             <InputNumber value={Number(manualSetCashVal) || 0} min={0} step={0.01} placeholder="改后可用资金"
               onChange={(v) => setManualSetCashVal(String(v ?? ''))} />
           </Form.FormItem>
+          {/* 原生 select 不放进 TDesign Form.FormItem：FormItem 会 clone 子节点并覆盖 value，
+              受控 value 被重置为空，用途选择会静默失效（2026-12-23 测试捕获）。 */}
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ marginBottom: 4, fontSize: 13 }}>用途（flow_kind）</div>
+            <select
+              data-testid="manual-set-cash-flow-kind"
+              value={manualSetCashFlowKind}
+              onChange={(e) => setManualSetCashFlowKind(e.target.value)}
+              style={{ minWidth: 320, padding: '6px 8px', borderRadius: 4, border: '1px solid var(--app-border, #ddd)', background: 'var(--app-bg, #fff)' }}
+            >
+              <option value="">未分类（缺省，不调整历史业绩）</option>
+              <option value="external">出入金 / 人工资金调整（计入权益调整，历史业绩剔除）</option>
+              <option value="dividend">分红（计入权益调整，历史业绩剔除）</option>
+              <option value="fee">手续费 / 税费等交易成本（保留在权益内，不调整历史业绩）</option>
+            </select>
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              未分类/手续费不调整历史业绩；只有出入金/人工调整/分红从历史权益回撤读数中剔除。
+            </div>
+          </div>
           <Form.FormItem label="总资产（选填）">
             <InputNumber value={manualSetTotalVal === '' ? undefined : Number(manualSetTotalVal)} min={0} step={0.01}
               placeholder="留空＝不改；按券商 App 的总资产填" onChange={(v) => setManualSetTotalVal(v == null ? '' : String(v))} />

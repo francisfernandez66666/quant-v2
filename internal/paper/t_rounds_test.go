@@ -86,7 +86,7 @@ func tParams() TParams {
 	return TParams{
 		Enabled: true, BuyFirst: true, SellFirst: true,
 		MaxRounds: 1, CapPct: 50, MinSpreadPct: 2.0, ForceUnwindHM: "1450",
-		MarketScale: 1.0, FeeBufferPct: 0.6,
+		MarketScale: 1.0, MarketFactor: 1.0, FeeBufferPct: 0.6,
 		VWAPDevPct: 0.8, MinAmplitudePct: 2.5, NearExtremePct: 0.3, LimitDistancePct: 1.0,
 		OpenCoolingMin: 15, LastOpenHM: "1400", VWAPCheckTolPct: 0.1,
 		MinMarketScale: 0.40, SellEnvMinMarketScale: 0.20, MarketPlungePct: -2.0,
@@ -346,6 +346,7 @@ func TestTRoundEnvironmentGates(t *testing.T) {
 	e := seedBase(t, "300001", 1000)
 	p := tParams()
 	p.MarketScale = 0.15
+	p.MarketFactor = 0.15
 	e.RunIntradayT(tQuote("300001", 10.55, 10), p)
 	if len(e.tRounds) != 0 {
 		t.Fatalf("MS 0.15 < 反 T 门限 0.20 仍开卖腿＝弱市连续减仓通道没关掉，got %+v", e.tRounds[0])
@@ -353,6 +354,7 @@ func TestTRoundEnvironmentGates(t *testing.T) {
 	e2 := seedBase(t, "300001", 1000)
 	p2 := tParams()
 	p2.MarketScale = 0.30
+	p2.MarketFactor = 0.30
 	e2.RunIntradayT(tQuote("300001", 10.55, 10), p2)
 	if len(e2.tRounds) != 1 || e2.tRounds[0].Leg != tRLegSell {
 		t.Fatalf("MS 0.30 允许反 T（弱市高抛降风险）但不允许正 T，got %+v", e2.tRounds)
@@ -360,6 +362,7 @@ func TestTRoundEnvironmentGates(t *testing.T) {
 	e3 := seedBase(t, "300001", 1000)
 	p3 := tParams()
 	p3.MarketScale = 0.5
+	p3.MarketFactor = 0.5
 	p3.IndexChangePct = -3 // 大盘急跌 ≤ −2%
 	e3.RunIntradayT(tQuote("300001", 9.4, 10), p3)
 	if len(e3.tRounds) != 0 {

@@ -66,7 +66,10 @@ class _ProbeCtx(object):
         self.mde_calls = []
         self.quote_calls = []
         if with_subscribe:
-            self.subscribe_quote = lambda code, period="": (
+            # 2026-12-23: the probe now always passes callback=_quote_noop
+            # (QMT invokes a None callback on every push -> TypeError); the stub
+            # must accept and ignore it without changing the 9 locked cases.
+            self.subscribe_quote = lambda code, period="", **kw: (
                 self.quote_calls.append((code, period)), 21)[1]
 
     def get_full_tick(self, codes):

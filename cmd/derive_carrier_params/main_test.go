@@ -168,3 +168,23 @@ func TestDeriveSellPriceRefreshKnobs(t *testing.T) {
 		t.Fatalf("sell_price_stale_dev_pct = %v (%T), want %v", gotDev, gotDev, wantDev)
 	}
 }
+
+// TestDeriveMaxDrawdownPctTriState 默认仍 0.1；账号配置显式 0 经 MaxDrawdownPctOf 派生输出 0（关闭）。
+func TestDeriveMaxDrawdownPctTriState(t *testing.T) {
+	c := newCollector()
+	collectSizing(c)
+	got, ok := c.params["max_drawdown_pct"].(float64)
+	if !ok || math.Abs(got-0.10) > 1e-12 {
+		t.Fatalf("默认 max_drawdown_pct 应 0.10, got %v (%T)", c.params["max_drawdown_pct"], c.params["max_drawdown_pct"])
+	}
+	zero := 0.0
+	sc := cfg.DefaultSizingConfig()
+	sc.MaxDrawdownPct = &zero
+	sc = sc.WithDefaults()
+	c2 := newCollector()
+	collectSizingWith(c2, sc)
+	got2, ok := c2.params["max_drawdown_pct"].(float64)
+	if !ok || got2 != 0 {
+		t.Fatalf("显式 0 应派生输出 0, got %v (%T)", c2.params["max_drawdown_pct"], c2.params["max_drawdown_pct"])
+	}
+}

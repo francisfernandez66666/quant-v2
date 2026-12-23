@@ -3,6 +3,8 @@ package book
 import (
 	"errors"
 	"math"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,5 +286,128 @@ func TestTPoolRoomOfFinalFormula(t *testing.T) {
 		if got := TPoolRoomOf(c.in); math.Abs(got-c.want) > 1e-9 {
 			t.Fatalf("%s: TPoolRoomOf=%v want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// TestTPoolRoomOfGoldenWithStratNetAndLegs 非平凡 golden：
+// D=A×min(MS×TM,Ceiling)、S=D×ramp−BuyLeg+SellLeg、pool=A−max(D,S,StratNet)，负值归 0。
+func TestTPoolRoomOfGoldenWithStratNetAndLegs(t *testing.T) {
+	cases := []struct {
+		name string
+		in   TPoolInput
+		want float64
+	}{
+		{
+			"D 封顶/S 被买腿压/StratNet 主导",
+			TPoolInput{Total: 100000, Ceiling: 0.8, MS: 0.6, TM: 1.0, Ramp: 1.0,
+				BuyLeg: 0, SellLeg: 0, StratNet: 70000},
+			// D=60000, S=60000, max=70000 → pool=30000
+			30000,
+		},
+		{
+			"买腿不进 S 时仍压在 D 以下",
+			TPoolInput{Total: 100000, Ceiling: 1.0, MS: 0.6, TM: 1.0, Ramp: 1.0,
+				BuyLeg: 5000, SellLeg: 0, StratNet: 55000},
+			// D=60000, S=55000, max=60000 → pool=40000
+			40000,
+		},
+		{
+			"反 T 卖腿回加 S 并在 ramp>1 时顶穿 D",
+			TPoolInput{Total: 100000, Ceiling: 1.0, MS: 0.6, TM: 1.0, Ramp: 1.15,
+				BuyLeg: 0, SellLeg: 10000, StratNet: 60000},
+			// D=60000, S=69000+10000=79000, max=79000 → pool=21000
+			21000,
+		},
+		{
+			"TM 乘在 MS 上且天花板参与 min",
+			TPoolInput{Total: 200000, Ceiling: 0.5, MS: 0.8, TM: 0.9, Ramp: 1.0},
+			// D=200000*min(0.72,0.5)=100000 → pool=100000
+			100000,
+		},
+		{
+			"pool 负数归零",
+			TPoolInput{Total: 100000, Ceiling: 1.0, MS: 0.9, TM: 1.0, Ramp: 1.0, StratNet: 150000},
+			0,
+		},
+		{
+			"S 负值归零（买腿大于 D×ramp）",
+			TPoolInput{Total: 100000, Ceiling: 1.0, MS: 0.6, TM: 1.0, Ramp: 1.0,
+				BuyLeg: 90000, SellLeg: 0},
+			// S=max(0,60000-90000)=0 < D → 仍取 D，pool=40000
+			40000,
+		},
+	}
+	for _, c := range cases {
+		if got := TPoolRoomOf(c.in); math.Abs(got-c.want) > 1e-9 {
+			t.Fatalf("%s: TPoolRoomOf=%v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestTPoolRoomOfBoundaries 边界异常值：Total 非正/NaN/Inf → 0；Ceiling 越界→1.0；
+// TM/Ramp 非法→1.0；MS 负/NaN/Inf→0。
+func TestTPoolRoomOfBoundaries(t *testing.T) {
+	nan := math.NaN()
+	inf := math.Inf(1)
+	for _, in := range []TPoolInput{
+		{Total: 0, MS: 0.6}, {Total: -1, MS: 0.6},
+		{Total: nan, MS: 0.6}, {Total: inf, MS: 0.6},
+	} {
+		if got := TPoolRoomOf(in); got != 0 {
+			t.Fatalf("Total 异常应回 0, in=%+v got=%v", in, got)
+		}
+	}
+	// Ceiling <=0 / >1 / NaN → 1.0
+	for _, c := range []float64{0, -0.2, 1.5, nan} {
+		got := TPoolRoomOf(TPoolInput{Total: 100, Ceiling: c, MS: 0.6, TM: 1, Ramp: 1})
+		if math.Abs(got-40) > 1e-9 {
+			t.Fatalf("Ceiling=%v 应归一 1.0, got=%v", c, got)
+		}
+	}
+	// TM/Ramp 非正/NaN/Inf → 1.0
+	for _, v := range []float64{0, -1, nan, inf} {
+		gotTM := TPoolRoomOf(TPoolInput{Total: 100, Ceiling: 1, MS: 0.6, TM: v, Ramp: 1})
+		if math.Abs(gotTM-40) > 1e-9 {
+			t.Fatalf("TM=%v 应归一 1.0, got=%v", v, gotTM)
+		}
+		gotRamp := TPoolRoomOf(TPoolInput{Total: 100, Ceiling: 1, MS: 0.5, TM: 1, Ramp: v})
+		if math.Abs(gotRamp-50) > 1e-9 {
+			t.Fatalf("Ramp=%v 应归一 1.0, got=%v", v, gotRamp)
+		}
+	}
+	// MS 负/NaN/Inf → 0（当作无 T 空间值得 0? 代码把 ms 设 0，则 D=0，S=0，pool=Total）
+	// 注意：代码对 ms 的异常回退为 0（不是 1.0），池取 A−max(0,0)=A；锁住这一既有行为。
+	for _, v := range []float64{-0.3, nan, inf} {
+		got := TPoolRoomOf(TPoolInput{Total: 100, Ceiling: 1, MS: v, TM: 1, Ramp: 1})
+		if math.Abs(got-100) > 1e-9 {
+			t.Fatalf("MS=%v 应回退 0, got=%v", v, got)
+		}
+	}
+}
+
+// TestTPoolInputPureMarketFactorOnly MS 入参是纯市场因子：结构体不得携带任何账户/回撤字段，
+// 因此账户回撤变化在类型层面就不可能进入 T 池。
+func TestTPoolInputPureMarketFactorOnly(t *testing.T) {
+	ty := reflect.TypeOf(TPoolInput{})
+	fields := map[string]bool{}
+	for i := 0; i < ty.NumField(); i++ {
+		name := ty.Field(i).Name
+		fields[name] = true
+		lower := strings.ToLower(name)
+		if strings.Contains(lower, "drawdown") || strings.Contains(lower, "account") || strings.Contains(lower, "equity") {
+			t.Fatalf("TPoolInput 不得含账户/回撤字段: %s", name)
+		}
+	}
+	for _, w := range []string{"Total", "Ceiling", "MS", "TM", "Ramp", "BuyLeg", "SellLeg", "StratNet"} {
+		if !fields[w] {
+			t.Fatalf("TPoolInput 缺字段 %s", w)
+		}
+	}
+	// MS=纯市场因子 0.6 与"有效 market_scale 0.3"构建出的池不同；
+	// 账户回撤对 T 池零影响（同一 MS 下不同回撤读数根本无法传入）。
+	pure := TPoolRoomOf(TPoolInput{Total: 100, Ceiling: 1, MS: 0.6, TM: 1, Ramp: 1})
+	eff := TPoolRoomOf(TPoolInput{Total: 100, Ceiling: 1, MS: 0.3, TM: 1, Ramp: 1})
+	if math.Abs(pure-40) > 1e-9 || math.Abs(eff-70) > 1e-9 {
+		t.Fatalf("pure(MF=0.6)=%v eff(MS=0.3)=%v", pure, eff)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"math"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -423,7 +424,7 @@ func (e *Engine) regimeForAccount(uid string) signalctl.Regime {
 	// §REGIME-SEED 第二处（必须）：overlayDynamicRegime 无条件用 last* 覆盖动态字段，
 	// 而 last* 在异步流水线跑完前是空串 ⇒ 它会把 assembleRegime 刚补上的种子又抹掉。
 	// 现网实测（2026-11-19 14:01:42/43）：种子日志打了，紧接着仍报 dims 缺两维。
-	e.applyRegimeSeeds(&r, time.Now())
+	e.applyRegimeSeeds(&r, cntime.In(e.nowTime()))
 	r.SizeCfg = e.sizingConfigFor(uid)
 	// §DYN-SIZE P5：两态止损偏移（只取市场态腿——逐持仓的个股/N形/做空豁免在 CheckPositionAlerts
 	// 侧各自判定；这里回答的是"今天新开仓的止损线会被放宽多少"，供风险预算守恒缩仓）。
@@ -519,7 +520,8 @@ func (e *Engine) accountSizingProbe(uid string) (int, float64, float64, bool) {
 	}
 	// 止损回看窗（交易日 → 自然日跨度；日历未加载时 TradingDaySpan 退化为按自然日近似，
 	// 最坏情况窗口略窄——窗口窄只会让熔断更难触发，属安全方向）。
-	now := time.Now()
+	// §MARKET-SCALE-ACCOUNT-CAP：今天与窗口全部按北京时间（cntime）计算，不依赖宿主机时区。
+	now := cntime.In(e.nowTime())
 	compact := data.TradingDayDate(now) // YYYYMMDD：交易日历口径（TradingDaySpan 的入参格式）
 	today := now.Format("2006-01-02")   // YYYY-MM-DD：账本口径（fills.traded_at / real_equity_daily.day）
 	guardSpan := data.TradingDaySpan(compact, cfg.StoplossGuardWindowDays)
@@ -544,14 +546,29 @@ func (e *Engine) accountSizingProbe(uid string) (int, float64, float64, bool) {
 	return sl, 0, tp, true
 }
 
-// recordDailyEquitySnapshot §DYN-SIZE P6：每个交易日把券商回报的账户权益落一个点
-// （real_equity_daily），供账户权益回撤（MaxDrawdown）上限因子使用。
+// equitySnapThrottle 单账号权益快照最小写入间隔（默认 30s，测试可临时覆盖）。
+// §MARKET-SCALE-ACCOUNT-CAP：打分循环 5s 一跳，若每轮落库会把写放大 6 倍；30s 一次已足够
+// 跟踪日内回撤，同时同日 upsert 覆盖最新值。
+var equitySnapThrottle = 30 * time.Second
+
+// equitySnapFinalWindowHM 收盘窗（北京时间 HHMM，含端点）：窗内强制写一次当日终值并封日。
+const (
+	equitySnapFinalStartHM = 1455
+	equitySnapFinalEndHM   = 1505
+)
+
+// recordDailyEquitySnapshot §DYN-SIZE P6 / §MARKET-SCALE-ACCOUNT-CAP：把每个成员账号
+// 券商回报的账户权益按北京交易日落一个点（real_equity_daily），供账户权益回撤读数使用。
 //
-// 日级去重（同一天只写一次，写成功才置位）；无实盘账本 / 券商尚未回报（总资产<=0）时静默跳过
-// ——不落伪零（store.RecordEquitySnapshot 也会再拒一次 <=0）。
-// English: P6 — persists one equity point per trading day for the drawdown cap. Deduped per day
-// (the guard is set only after a successful write); skipped silently without a live book or a
-// broker-reported total asset, so no pseudo-zero ever enters the series.
+// 规则：
+//   - 账号列表取 memberIDs()；空项/空 uid 回退 liveOwner，仍空则跳过（绝不落空账号）；
+//   - 按账号 30s 节流；同日允许 upsert 覆盖最新值（不再"同日只写一次"）；
+//   - 收盘窗 14:55–15:05 内强制写一次终值并置 final 标记，之后当日不再写（每账号每日一次）；
+//   - 无实盘账本 / 券商尚未回报（总资产<=0/非有限）时静默跳过，不落伪零、不重置已有成功快照；
+//   - cashAccount/store 调用一律在锁外（二者可能重入 e.mu），节流表读写锁内即取即放。
+//
+// English: per-account throttled equity snapshot with same-day upsert and a forced once-per-day
+// final write inside the Beijing close window; skipped silently on missing/non-positive readings.
 func (e *Engine) recordDailyEquitySnapshot() {
 	e.mu.RLock()
 	st := e.realStore
@@ -559,28 +576,61 @@ func (e *Engine) recordDailyEquitySnapshot() {
 	if st == nil {
 		return
 	}
-	uid := e.liveOwner()
-	if uid == "" {
-		return
+	uids := e.memberIDs()
+	if len(uids) == 0 {
+		uids = []string{e.liveOwner()}
 	}
-	day := time.Now().Format("2006-01-02")
-	e.mu.RLock()
-	done := e.equitySnapDay == day
-	e.mu.RUnlock()
-	if done {
-		return
+	now := cntime.In(e.nowTime())
+	day := now.Format("2006-01-02")
+	hm := now.Hour()*100 + now.Minute()
+	inFinalWindow := hm >= equitySnapFinalStartHM && hm <= equitySnapFinalEndHM
+	for _, rawUID := range uids {
+		uid := strings.TrimSpace(rawUID)
+		if uid == "" {
+			uid = strings.TrimSpace(e.liveOwner())
+		}
+		if uid == "" {
+			continue
+		}
+		// 只读判定（锁内取快照后立即释放）：当日终值已写 ⇒ 当日不再写；
+		// 非收盘窗且距上次写入不足节流窗 ⇒ 跳过；收盘窗内未写终值 ⇒ 强制放行一次。
+		e.mu.RLock()
+		lastAt := e.equitySnapAt[uid]
+		snapDay := e.equitySnapDayByUser[uid]
+		finalDay := e.equitySnapFinalDay[uid]
+		e.mu.RUnlock()
+		if snapDay == day && finalDay == day {
+			continue
+		}
+		finalDue := inFinalWindow && finalDay != day
+		if !finalDue && !lastAt.IsZero() && now.Sub(lastAt) >= 0 && now.Sub(lastAt) < equitySnapThrottle {
+			continue
+		}
+		acc, err := e.cashAccount(uid)
+		if err != nil || acc.TotalAsset <= 0 || math.IsNaN(acc.TotalAsset) || math.IsInf(acc.TotalAsset, 0) {
+			continue // 券商未回报 → 本轮不落点（下一轮再试），绝不把"未知"写成 0
+		}
+		if err := st.RecordEquitySnapshot(uid, day, acc.TotalAsset); err != nil {
+			log.Printf("[dynsize] 权益快照落库失败 user=%s day=%s: %v", uid, day, err)
+			continue
+		}
+		e.mu.Lock()
+		if e.equitySnapAt == nil {
+			e.equitySnapAt = map[string]time.Time{}
+		}
+		if e.equitySnapDayByUser == nil {
+			e.equitySnapDayByUser = map[string]string{}
+		}
+		if e.equitySnapFinalDay == nil {
+			e.equitySnapFinalDay = map[string]string{}
+		}
+		e.equitySnapAt[uid] = now
+		e.equitySnapDayByUser[uid] = day
+		if finalDue {
+			e.equitySnapFinalDay[uid] = day
+		}
+		e.mu.Unlock()
 	}
-	acc, err := e.cashAccount(uid)
-	if err != nil || acc.TotalAsset <= 0 {
-		return // 券商未回报 → 本轮不落点（下一轮再试），绝不把"未知"写成 0
-	}
-	if err := st.RecordEquitySnapshot(uid, day, acc.TotalAsset); err != nil {
-		log.Printf("[dynsize] 权益快照落库失败 user=%s day=%s: %v", uid, day, err)
-		return
-	}
-	e.mu.Lock()
-	e.equitySnapDay = day
-	e.mu.Unlock()
 }
 
 // equityDrawdownLookbackDays 权益回撤的独立回看窗（交易日）。

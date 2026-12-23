@@ -138,8 +138,12 @@ func main() {
 // 根对象是 `DefaultSizingConfig().WithDefaults()`——先出厂、再补默认映射，
 // 与引擎装配 Regime 时走的是同一条链（config.WithDefaults 注释），所以这里不需要重写任何兜底。
 func collectSizing(c *collector) {
+	collectSizingWith(c, config.DefaultSizingConfig().WithDefaults())
+}
+
+// collectSizingWith 按给定 SizingConfig 派生（测试用账号配置验证三态；生产仍走出厂默认）。
+func collectSizingWith(c *collector, sc config.SizingConfig) {
 	const src = "internal/config/config.go:DefaultSizingConfig"
-	sc := config.DefaultSizingConfig().WithDefaults()
 	c.put("sizing_enabled", src, sc.EnabledOn())
 	c.put("sizing_shadow", src, sc.ShadowOn())
 	c.put("budget_mode", src, sc.BudgetModeOf())
@@ -169,7 +173,7 @@ func collectSizing(c *collector) {
 	c.put("max_total_position_pct", src, sc.MaxTotalPositionPct)
 	c.put("per_trade_position_pct", src, sc.PerTradePositionPct)
 	c.put("per_trade_position_max_pct", src, sc.PerTradePositionMaxPct)
-	c.put("max_drawdown_pct", src, sc.MaxDrawdownPct)
+	c.put("max_drawdown_pct", src, sc.MaxDrawdownPctOf())
 	c.put("stoploss_guard_count", src, sc.StoplossGuardCount)
 	c.put("stoploss_guard_window_days", src, sc.StoplossGuardWindowDays)
 	c.put("sl_offset_risk_budget_keep", "internal/config/config.go:SizingConfig.RiskBudgetKeepOn", sc.RiskBudgetKeepOn())

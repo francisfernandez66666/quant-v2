@@ -74,7 +74,9 @@ type TRoundLive struct {
 	// MarketScaleAt 开腿时刻的 MarketScale（事后核"当时那道环境门是多少"——MS 每轮重算，
 	// 不留在回转记录里就没人能回答"那天为什么开/不开"）。
 	MarketScaleAt float64 `json:"market_scale_at,omitempty"`
-	LastBlockStep string  `json:"last_block_step,omitempty"`
+	// MarketFactorAt 开腿时的纯市场因子（T 环境门/池消费；与纸面 TRound 字段集一致）。
+	MarketFactorAt float64 `json:"market_factor_at,omitempty"`
+	LastBlockStep  string  `json:"last_block_step,omitempty"`
 	// TPnlGross/TPnlNet/QMatched/FeeEst 做 T 收益（§8.9a）；仅 done 轮有值，不并入整仓成本。
 	TPnlGross float64 `json:"t_pnl_gross,omitempty"`
 	TPnlNet   float64 `json:"t_pnl_net,omitempty"`
@@ -163,7 +165,11 @@ type tLiveFunds struct {
 	Target      float64 `json:"target"`       // 目标市值 = 总资产 × min(MS, 天花板)
 	CurStrat    float64 `json:"cur_strat"`    // 战略当前数（持仓 − 正T买腿 + 反T卖腿 + 战略在途）
 	Room        float64 `json:"room"`         // 战略剩余空间
-	MarketScale float64 `json:"market_scale"` // 本轮市场缩放（0=尚未定权）
+	MarketScale float64 `json:"market_scale"` // 有效动态缩放（含 riskBudgetCap；不含账户回撤；0=尚未定权）
+	// §MARKET-SCALE-ACCOUNT-CAP：纯市场因子（T 用）与账户回撤 cap（独立读数）。
+	// 0 表示缺数/尚未定权/关闭/弃权（omitempty，不写伪零）；前端缺/0 显示 —。
+	MarketFactor float64 `json:"market_factor,omitempty"`
+	AccountScale float64 `json:"account_scale,omitempty"`
 	// TargetMultiplier / TargetCeiling 2026-11-25：把动态目标的算式因子烘进同一帧。
 	// target = total × min(MS × TM, 天花板) × ramp；前端要把这一步摆出来给人复核，
 	// 不能只给 target 让人反推——那是第二份口径，且反推不出 TM 与天花板各自是谁。
@@ -192,7 +198,9 @@ type tLiveFunds struct {
 	PendingBuyNote string `json:"pending_buy_note,omitempty"`
 
 	// ── T 仓 ────────────────────────────────────────────────────────────
-	TQuota float64 `json:"t_quota"` // T 额度（总资产 × max(0, 1−min(MS,1))）
+	// TQuota 旧字段兼容（按纯 market_factor 派生，不再以有效 MarketScale 为权威）；
+	// 新口径以 TPoolRoom/TPoolRemain 为准（§MARKET-SCALE-ACCOUNT-CAP）。
+	TQuota float64 `json:"t_quota"`
 	// §B11/A6-11（owner 18:1x）：账户级 T 池读数。开关关时 TPoolRoom 仍按恒等式算出供盘中核对，
 	// TPoolSrc 标 "off"；开时标 "total_minus_max_dynamic_strategic" 并接进下单口。
 	TPoolRoom       float64 `json:"t_pool_room,omitempty"`

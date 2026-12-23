@@ -281,6 +281,9 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   // 免得与改持仓的动作混在同一张弹窗里互相预填。
   const [manualSetCashShow, setManualSetCashShow] = useState(false)
   const [manualSetCashVal, setManualSetCashVal] = useState('')
+  // §ACCOUNT-SCALE 流水分类：'' 未分类（缺省/旧调用方，不调整业绩）、external 出入金/人工调整、
+  // dividend 分红、fee 手续费/税费。未分类与手续费不调整历史业绩。
+  const [manualSetCashFlowKind, setManualSetCashFlowKind] = useState('')
   // §MANUAL-BATCH-20261118（owner 需求：一次性录入多个股票）：批量录入弹窗。
   // 一次手敲整本账（facai2026 11-18 实录：11 只票逐只点了 6 分钟）本来就不该是一只一只点的。
   // 提交形态刻意是**逐笔 op=new**（服务端 adjust 一次只接一条，且每笔各自留流水与资金联动）——
@@ -1159,6 +1162,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     const curTotal = realAccount && realAccount.total_asset != null && Number(realAccount.total_asset) > 0
       ? String(realAccount.total_asset) : ''
     setManualSetTotalVal(curTotal)
+    setManualSetCashFlowKind('')
     setManualSetCashShow(true)
   }
   async function confirmManualSetCash() {
@@ -1169,7 +1173,8 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     }
     setManualSubmitting(true)
     try {
-      const payload = { op: 'set_cash', available_cash: v }
+      const flowKind = ['', 'external', 'dividend', 'fee'].includes(manualSetCashFlowKind) ? manualSetCashFlowKind : ''
+      const payload = { op: 'set_cash', available_cash: v, flow_kind: flowKind }
       // 留空＝本次不改总值（服务端保留旧值）；填了才按人填的绝对值落库。
       const tv = String(manualSetTotalVal || '').trim()
       if (tv !== '') {
@@ -1550,7 +1555,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
     Button, Card, MinuteView, PagedTable, canFundsWrite, hasReal, holdings, klineOpen, paperColumns, paperPnlShown, resetPnl, setKlineOpen, totalPnl,
   }
   const positionsDialogDeps = {
-    Button, Dialog, Form, Input, InputNumber, Table, Tag, Textarea, advDetail, adviceSuggestQtyText, canFundsWrite, closeAdd, closeFormPrice, closePnlAmount, closePnlPct, closePreviewValid, closePriceInput, closeTarget, confirmAdd, confirmCloseHolding, confirmLot, confirmManualAdjust, confirmManualBatch, confirmManualEdit, confirmManualSetCash, confirmRealAction, confirmRealNew, confirmSetCost, costFormPrice, costTarget, editHolding, editingIdx, fareCalcDisabled, fillBatchFromSnapshot, formCode, formCost, formQty, formSl, formTp, klineOpen, lookupName, lookupPrice, lotCurrentPrice, lotDir, lotFormPrice, lotFormQty, lotOverSell, lotPreviewCost, lotPreviewQty, lotTarget, lotsTarget, manualAction, manualBatchBusy, manualBatchResult, manualBatchShow, manualBatchText, manualEditAnchor, manualEditCost, manualEditHigh, manualFormCode, manualFormCodeRef, manualFormPrice, manualFormQty, manualSetCashShow, manualSetCashVal, manualSetTotalVal, manualSubmitting, normalizeManualCode, onCodeInput, openAddLot, openCloseHolding, openManualAdjust, openSetCost, parseManualBatch, priceSourceLabel, realAction, realActionLabel, realFormCode, realFormCodeRef, realFormPrice, realFormQty, realFormStrategy, realPositions, realSubmitting, setAdvDetail, setCloseFormPrice, setCostFormPrice, setFormCode, setFormCost, setFormQty, setFormSl, setFormTp, setLotDir, setLotFormPrice, setLotFormQty, setManualAction, setManualBatchResult, setManualBatchShow, setManualBatchText, setManualEditAnchor, setManualEditCost, setManualEditHigh, setManualFormCode, setManualFormPrice, setManualFormQty, setManualSetCashShow, setManualSetCashVal, setManualSetTotalVal, setRealAction, setRealFormCode, setRealFormPrice, setRealFormQty, setRealFormStrategy, setSheetHolding, setShowClose, setShowCost, setShowLot, setShowLots, sheetHolding, showAdd, showClose, showCost, showLot, showLots, showLotsFor, signalKindLabel, toggleKline,
+    Button, Dialog, Form, Input, InputNumber, Table, Tag, Textarea, advDetail, adviceSuggestQtyText, canFundsWrite, closeAdd, closeFormPrice, closePnlAmount, closePnlPct, closePreviewValid, closePriceInput, closeTarget, confirmAdd, confirmCloseHolding, confirmLot, confirmManualAdjust, confirmManualBatch, confirmManualEdit, confirmManualSetCash, confirmRealAction, confirmRealNew, confirmSetCost, costFormPrice, costTarget, editHolding, editingIdx, fareCalcDisabled, fillBatchFromSnapshot, formCode, formCost, formQty, formSl, formTp, klineOpen, lookupName, lookupPrice, lotCurrentPrice, lotDir, lotFormPrice, lotFormQty, lotOverSell, lotPreviewCost, lotPreviewQty, lotTarget, lotsTarget, manualAction, manualBatchBusy, manualBatchResult, manualBatchShow, manualBatchText, manualEditAnchor, manualEditCost, manualEditHigh, manualFormCode, manualFormCodeRef, manualFormPrice, manualFormQty, manualSetCashFlowKind, manualSetCashShow, manualSetCashVal, manualSetTotalVal, manualSubmitting, normalizeManualCode, onCodeInput, openAddLot, openCloseHolding, openManualAdjust, openSetCost, parseManualBatch, priceSourceLabel, realAction, realActionLabel, realFormCode, realFormCodeRef, realFormPrice, realFormQty, realFormStrategy, realPositions, realSubmitting, setAdvDetail, setCloseFormPrice, setCostFormPrice, setFormCode, setFormCost, setFormQty, setFormSl, setFormTp, setLotDir, setLotFormPrice, setLotFormQty, setManualAction, setManualBatchResult, setManualBatchShow, setManualBatchText, setManualEditAnchor, setManualEditCost, setManualEditHigh, setManualFormCode, setManualFormPrice, setManualFormQty, setManualSetCashFlowKind, setManualSetCashShow, setManualSetCashVal, setManualSetTotalVal, setRealAction, setRealFormCode, setRealFormPrice, setRealFormQty, setRealFormStrategy, setSheetHolding, setShowClose, setShowCost, setShowLot, setShowLots, sheetHolding, showAdd, showClose, showCost, showLot, showLots, showLotsFor, signalKindLabel, toggleKline,
   }
 
   return (

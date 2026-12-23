@@ -1247,3 +1247,70 @@ class TPoolIdentityTest(unittest.TestCase):
                                    rt.t_cap_base(p_missing, base_ctx))
         self.assertEqual(qty3, 0)
         self.assertIn("fail_closed", why3)
+
+
+class MarketFactorTInputTest(unittest.TestCase):
+    """MARKET-SCALE-ACCOUNT-CAP 2026-12-23: T 只读纯 market_factor，绝不读 account_scale。"""
+
+    def test_env_gate_prefers_market_factor_over_effective_market_scale(self):
+        # 纯市场因子 0.30 < 正 T 门 0.40：即使有效 market_scale 很高也必须拒绝
+        allowed, reason = rt.t_gate_open(
+            params(), ctx(market_factor=0.30, market_scale=0.90))
+        self.assertFalse(allowed)
+        self.assertIn("buy_first_env_gate", reason)
+        # 纯市场因子 0.60 过门：即使有效 market_scale 很低也不受影响
+        allowed, reason = rt.t_gate_open(
+            params(), ctx(market_factor=0.60, market_scale=0.30))
+        self.assertTrue(allowed, reason)
+
+    def test_env_gate_falls_back_to_market_scale_when_market_factor_missing(self):
+        allowed, reason = rt.t_gate_open(
+            params(), ctx(market_factor=None, market_scale=0.30))
+        self.assertFalse(allowed)
+        self.assertIn("buy_first_env_gate", reason)
+        allowed, reason = rt.t_gate_open(
+            params(), ctx(market_factor=None, market_scale=0.60))
+        self.assertTrue(allowed, reason)
+        allowed, reason = rt.t_gate_open(
+            params(), ctx(market_factor=None, market_scale=None))
+        self.assertFalse(allowed)
+        self.assertIn("market_scale_unavailable", reason)
+
+    def test_env_gate_never_reads_account_scale(self):
+        # 只有 account_scale 时仍按缺数 fail-closed
+        allowed, reason = rt.t_gate_open(
+            params(), ctx(market_factor=None, market_scale=None, account_scale=0.99))
+        self.assertFalse(allowed)
+        self.assertIn("market_scale_unavailable", reason)
+        # account_scale 很低也不能把纯市场因子拉低
+        allowed, reason = rt.t_gate_open(
+            params(), ctx(market_factor=0.60, market_scale=0.90, account_scale=0.01))
+        self.assertTrue(allowed, reason)
+
+    # T quota 优先纯 market_factor；缺失才回落 market_scale，绝不消费 account_scale。
+    def test_t_quota_prefers_market_factor_and_falls_back(self):
+        base = ctx(total_asset=1_000_000.0, available_cash=1_000_000.0,
+                   strategic_room=0.0, t_frozen_cash=0.0,
+                   positions_live={"600000.SH": position(qty=100000, can_use_qty=100000)},
+                   position_qty=100000)
+        p = params()
+        qty_mf, why_mf = rt.t_open_qty(
+            p, dict(base, market_factor=0.90, market_scale=0.60),
+            rt.T_DIR_BUY_FIRST, rt.t_cap_base(p, base))
+        qty_ms, why_ms = rt.t_open_qty(
+            p, dict(base, market_factor=None, market_scale=0.90),
+            rt.T_DIR_BUY_FIRST, rt.t_cap_base(p, base))
+        self.assertEqual(why_mf, "")
+        self.assertEqual(why_ms, "")
+        self.assertEqual(qty_mf, qty_ms)
+        # 有效 market_scale 低但纯市场因子高：额度按纯市场因子（更小）
+        qty_eff, _ = rt.t_open_qty(
+            p, dict(base, market_factor=0.90, market_scale=0.20),
+            rt.T_DIR_BUY_FIRST, rt.t_cap_base(p, base))
+        self.assertEqual(qty_eff, qty_mf)
+        # 只有 account_scale 时额度 fail-closed
+        qty_as, why_as = rt.t_open_qty(
+            p, dict(base, market_factor=None, market_scale=None, account_scale=0.90),
+            rt.T_DIR_BUY_FIRST, rt.t_cap_base(p, base))
+        self.assertEqual(qty_as, 0)
+        self.assertIn("market_scale_unavailable", why_as)

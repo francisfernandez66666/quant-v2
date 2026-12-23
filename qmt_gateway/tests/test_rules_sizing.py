@@ -368,17 +368,64 @@ def test_risk_budget_cap_shrinks_when_the_stop_is_loosened():
                                base_ctx(), 3.0, 6.0) is None
 
 
-def test_account_caps_are_taken_as_min_and_only_bind_the_market_group():
+def test_account_scale_is_diagnostic_only_and_dynamic_sizing_ignores_drawdown():
     knobs = params()
     ctx = base_ctx(equity_drawdown=0.20, stop_loss_offset_pct=3.0,
                    base_stop_loss_pct=6.0)
-    capped = rs._sz_account_caps(knobs, ctx)
-    assert capped == pytest.approx(min(0.5, 6.0 / 9.0))
-    scale, _dims = rs.market_scale(knobs, ctx)
-    assert scale <= capped + 1e-9
+    # account_scale 只是本账号回撤读数（limit/dd），不进入任何仓位公式
+    assert rs.account_scale(knobs, ctx) == pytest.approx(0.5)
+    assert rs.account_scale(knobs, base_ctx(equity_drawdown=0.05)) == pytest.approx(1.0)
+    assert rs.account_scale(knobs, base_ctx()) is None
+    assert rs.account_scale(params(max_drawdown_pct=0.0), ctx) is None
+    # 纯市场因子不含 drawdown / riskBudgetCap / ceiling
+    mf, dims = rs.market_factor(knobs, ctx)
+    assert dims == []
+    assert mf == pytest.approx(1.0)
+    mf2, _ = rs.market_factor(
+        knobs, base_ctx(equity_drawdown=0.90, market_scale_ceiling=0.5))
+    assert mf2 == pytest.approx(1.0)
+    # 有效 market_scale 含 riskBudgetCap（6/9），不含回撤；ceiling 只压有效值
+    scale, _ = rs.market_scale(knobs, ctx)
+    assert scale == pytest.approx(6.0 / 9.0)
+    scale_no_rb, _ = rs.market_scale(knobs, base_ctx(equity_drawdown=0.90))
+    assert scale_no_rb == pytest.approx(1.0)
+    scale_ceiling, _ = rs.market_scale(knobs, base_ctx(market_scale_ceiling=0.5))
+    assert scale_ceiling == pytest.approx(0.5)
     # 个股缩放里不许出现账户级帽
     stock, _missing = rs.stock_scale(knobs, ctx)
     assert stock == pytest.approx(1.0)
+    # 盲区帽同时压纯市场因子与有效缩放，但不改 account_scale
+    blind = base_ctx(index_change_pct=None, equity_drawdown=0.20)
+    mf_blind, mf_dims = rs.market_factor(knobs, blind)
+    ms_blind, ms_dims = rs.market_scale(knobs, blind)
+    assert mf_blind == pytest.approx(0.50)
+    assert ms_blind == pytest.approx(0.50)
+    assert mf_dims == [rs.DIM_INDEX_CHANGE] and ms_dims == [rs.DIM_INDEX_CHANGE]
+    assert rs.account_scale(knobs, blind) == pytest.approx(0.5)
+
+
+def test_target_uses_effective_market_scale_and_readout_lists_three_scales():
+    knobs = params(max_total_position_pct=1.0)
+    ctx = base_ctx(equity_drawdown=0.90, market_scale_ceiling=0.4)
+    sized = rs.target_position(knobs, ctx)
+    assert sized["market_scale"] == pytest.approx(0.4)
+    assert sized["target"] == pytest.approx(40000.0)
+    ro = rs.sizing_readout(knobs, ctx)
+    assert ro["market_factor"] == pytest.approx(1.0)
+    assert ro["market_scale"] == pytest.approx(0.4)
+    assert ro["account_scale"] == pytest.approx(0.10 / 0.90)
+
+
+def test_t_direction_gate_reads_pure_market_factor():
+    knobs = params()
+    ctx = base_ctx(stop_loss_offset_pct=3.0, base_stop_loss_pct=6.0,
+                   market_scale_ceiling=0.2, equity_drawdown=0.9)
+    mf, _ = rs.market_factor(knobs, ctx)
+    ms, _ = rs.market_scale(knobs, ctx)
+    assert mf == pytest.approx(1.0)
+    assert ms == pytest.approx(0.2)
+    allowed, reason = rs.t_direction_gate(knobs, ctx, "buy")
+    assert allowed and reason == "ok"
 
 
 def test_group_floor_lifts_an_all_abstain_group_to_neutral_not_zero():
@@ -1276,3 +1323,27 @@ def test_pattern_pool_uses_raw_ramp_and_go_formula():
     # 非形态类目（flag=False）⇒ 不加池，即使开关开着。
     plain = rs.target_position(knobs, dict(ctx, pattern_pool_exempt=False))
     assert plain["room"] == pytest.approx(off["room"], rel=1e-9), plain
+
+
+def test_pattern_pool_d_uses_pure_market_factor_not_effective_scale():
+    """PATTERN-TPOOL：池公式的 D 用纯 market_factor；有效 market_scale 只管 target。"""
+    knobs = params(t_macro={"t_pool_identity_enabled": True},
+                   max_total_position_pct=0.8)
+    ctx = side_ctx(pattern_pool_exempt=True, side_time_ramp=1.0,
+                   side_time_ramp_raw=0.35,
+                   stop_loss_offset_pct=3.0, base_stop_loss_pct=6.0,
+                   t_buy_leg_value=0.0, t_sell_leg_value=10000.0)
+    mf, _ = rs.market_factor(knobs, ctx)
+    ms, _ = rs.market_scale(knobs, ctx)
+    assert mf == pytest.approx(1.0)
+    assert ms == pytest.approx(6.0 / 9.0)
+    out = rs.target_position(knobs, ctx)
+    base = 100000.0
+    d = base * min(mf * 1.0, 0.8)
+    s_val = d * 0.35 + 10000.0
+    current = 10000.0
+    pool = base - max(d, s_val, current)
+    target = base * min(ms * 1.0, 0.8)
+    room = min((target - current) + pool, base - current)
+    assert ctx["pattern_pool_room"] == pytest.approx(pool, rel=1e-9), out
+    assert out["room"] == pytest.approx(room, rel=1e-9), out

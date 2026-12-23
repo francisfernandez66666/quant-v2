@@ -342,6 +342,9 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    "tp_plan": self.mod.tp_plan_digest({}),
                    # §LEGACY-POSITION-TRANSITION：载荷新增老仓绑定列表（夹具固定空表）。
                    "legacy_position_codes": [],
+                   # §MARKET-SCALE-ACCOUNT-CAP：夹具空账户风险摘要（sha256("{}")[:16]）。
+                   "account_risk": hashlib.sha256(json.dumps(
+                       {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16],
                    "flow_snapshot": self.mod.flow_snapshot_digest({}),
                    # §FACAI-BOX-SIGNALS B（2026-12-18）：轮转字段进 payload（夹具空快照=0）。
                    "flow_baked_at_bucket": 0,
@@ -377,6 +380,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
             # §LEGACY-POSITION-TRANSITION：早退夹具固定空绑定表，避免读写
             # 本机生产状态文件；载荷里的 legacy_position_codes 同步为空。
             "update_legacy_bindings": mock.Mock(return_value=[]),
+            # §MARKET-SCALE-ACCOUNT-CAP：早退夹具固定空账户风险，避免依赖本机导出器路径。
+            "bake_account_risk": mock.Mock(return_value={}),
             "apply_static_params_base": mock.Mock(side_effect=RuntimeError("bake reached")),
         }
         for name, value in patches.items():

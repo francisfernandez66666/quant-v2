@@ -498,4 +498,66 @@ describe('§N6-RISK 风控与仓位面板：读回显 / 写载荷 / 读失败禁
     expect(sz.macro_lead_curve).toEqual([0.9, 0.85, 0.8, 0.7, 0.5])
     expect(sz.sl_offset_risk_budget_keep).toBe(true)
   })
+
+  // ── §ACCOUNT-SCALE（2026-12-23）max_drawdown_pct 三态 ──
+  // 缺键/null/空串 → 0.10；显式 0 → 显示 0 且保存仍为 0（不能因 n>0 判据回落 0.10）；
+  // 负值/超 1 必须被 nonNegRatio 拦下、零 POST。
+  it('R13 max_drawdown_pct=0 GET 回显 0、校验通过、保存 payload 仍为 0，再渲染不回落', async () => {
+    const p = regimePayload()
+    p.sizing.max_drawdown_pct = 0
+    state.impl.fetchRegimeConfig = () => p
+    render(<RegimeConfigPanel />)
+    await settle()
+    expandFine()
+    await settle()
+    expect(numberByLabel('权益回撤熔断比例').value).toBe('0')
+    fireEvent.click(btn('保存风控配置'))
+    await settle()
+    const api = await import('../api/index.js')
+    expect(api.setRegimeConfig.mock.calls.length).toBe(1)
+    expect(api.setRegimeConfig.mock.calls[0][0].sizing.max_drawdown_pct).toBe(0)
+    cleanup()
+    render(<RegimeConfigPanel />)
+    await settle()
+    expandFine()
+    await settle()
+    expect(numberByLabel('权益回撤熔断比例').value).toBe('0')
+  })
+
+  it('R13b max_drawdown_pct 缺键/null/空串 → 默认 0.10（不是 0）', async () => {
+    const cases = [
+      (p) => { delete p.sizing.max_drawdown_pct },
+      (p) => { p.sizing.max_drawdown_pct = null },
+      (p) => { p.sizing.max_drawdown_pct = '' },
+    ]
+    for (const mutate of cases) {
+      cleanup()
+      const p = regimePayload()
+      mutate(p)
+      state.impl.fetchRegimeConfig = () => p
+      render(<RegimeConfigPanel />)
+      await settle()
+      expandFine()
+      await settle()
+      expect(Number(numberByLabel('权益回撤熔断比例').value), '缺键不可折叠成 0').toBeCloseTo(0.10, 6)
+    }
+  })
+
+  it('R13c max_drawdown_pct 负值/超 1 → 拒绝保存、零请求', async () => {
+    const api = await import('../api/index.js')
+    api.setRegimeConfig.mockClear()
+    for (const bad of ['-0.01', '1.01']) {
+      cleanup()
+      render(<RegimeConfigPanel />)
+      await settle()
+      expandFine()
+      await settle()
+      fireEvent.change(numberByLabel('权益回撤熔断比例'), { target: { value: bad } })
+      await settle()
+      fireEvent.click(btn('保存风控配置'))
+      await settle()
+      expect(api.setRegimeConfig.mock.calls.length, `值 ${bad} 不得提交`).toBe(0)
+      expect(document.body.textContent).toContain('权益回撤熔断比例')
+    }
+  })
 })

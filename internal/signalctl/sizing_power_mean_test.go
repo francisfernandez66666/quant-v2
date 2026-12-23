@@ -98,26 +98,37 @@ func TestComputeSizingPowerMeanPZero(t *testing.T) {
 }
 
 // TestComputeSizingPowerMeanCapMin 上限类仍取 min，且只写 <1 的上限理由。
-// §DYN-SIZE v4：总仓位上限已移出合成（它现在是目标仓位的定义），故改用权益回撤上限做同形断言。
+// §MARKET-SCALE-ACCOUNT-CAP：上限类只留 riskBudgetCap；账户回撤只落 AccountScale 独立读数。
 func TestComputeSizingPowerMeanCapMin(t *testing.T) {
 	r := baseRegime()
 	r.SizeCfg.Mode = "power_mean"
-	r.Account.EquityDrawdown = 0.2 // MaxDrawdownPct 默认 0.10 → cap 0.10/0.20 = 0.5
+	r.BaseStopLossPct = 6
+	r.StopLossOffsetPct = 6        // 6/(6+6) = 0.5
+	r.Account.EquityDrawdown = 0.2 // AccountScale = 0.10/0.20 = 0.5（不参与动态仓位）
 
 	res := ComputeSizing(r, baseSig())
 	want := 0.5
 	if math.Abs(res.Scale-want) > 1e-9 {
 		t.Fatalf("上限应取 min=%.6f，got %.6f", want, res.Scale)
 	}
-	if !strings.Contains(strings.Join(res.Reasons, "|"), "权益回撤×0.50") {
+	if !strings.Contains(strings.Join(res.Reasons, "|"), "风险预算×0.50") {
 		t.Fatalf("上限理由缺失: %v", res.Reasons)
 	}
-	// 账户级上限属于**市场组**（目标仓位侧），个股组读数不得被它拖动。
+	if strings.Contains(strings.Join(res.Reasons, "|"), "权益回撤") {
+		t.Fatalf("权益回撤不应再进动态仓位理由: %v", res.Reasons)
+	}
+	// 上限类只进有效 MarketScale；纯市场因子与个股组不受其拖动；账户读数独立。
 	if math.Abs(res.StockScale-1.0) > 1e-12 {
 		t.Fatalf("个股组不该含账户上限，got %.4f", res.StockScale)
 	}
 	if math.Abs(res.MarketScale-0.5) > 1e-12 {
-		t.Fatalf("市场组应含账户上限 0.50，got %.4f", res.MarketScale)
+		t.Fatalf("有效 MarketScale 应含风险预算上限 0.50，got %.4f", res.MarketScale)
+	}
+	if math.Abs(res.MarketFactor-1.0) > 1e-12 {
+		t.Fatalf("纯市场因子不得含风险预算/回撤，got %.4f", res.MarketFactor)
+	}
+	if math.Abs(res.AccountScale-0.5) > 1e-12 {
+		t.Fatalf("AccountScale 应只由回撤算 0.5，got %.4f", res.AccountScale)
 	}
 }
 

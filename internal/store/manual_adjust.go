@@ -68,25 +68,29 @@ type ManualAdjustReq struct {
 	AnchorPrice  *float64 // 仅 edit_fields：首买锚点；nil＝不改
 	HighestPrice *float64 // 仅 edit_fields：期间最高价；nil＝不改
 	CostPrice    *float64 // 仅 edit_fields：当前成本价；nil＝不改
-	AsOf         string   // 已归一的"这份账是几点"
-	User         string   // 操作者（审计留痕用，与 user_id 同值时才有意义）
+	// FlowKind 仅 set_cash 的资金用途分类：""(未分类)/external(外部出入金或人工调整)/
+	// dividend(分红)/fee(手续费)；非 set_cash 必须为空串。仅 external/dividend 参与权益调整。
+	FlowKind string
+	AsOf     string // 已归一的"这份账是几点"
+	User     string // 操作者（审计留痕用，与 user_id 同值时才有意义）
 }
 
 // ManualAdjustResult 改账后的读数回显（响应层直接透传，让录入人当场看见服务端认下来的值）。
 type ManualAdjustResult struct {
 	Op           string  `json:"op"`
 	TsCode       string  `json:"ts_code"`
-	Qty          int     `json:"qty"`           // 该码改后持仓量（已删行则 0）
-	DealQty      int     `json:"deal_qty"`      // 本笔数量（清仓时＝账上现量，不是请求量）
-	Price        float64 `json:"price"`         // 本笔成交价
-	CostPrice    float64 `json:"cost_price"`    // 该码改后成本（加权）
-	Deleted      bool    `json:"deleted"`       // 清仓/减仓归零 ⇒ 行已删除
-	Cash         float64 `json:"cash"`          // 账户改前可用资金
-	CashAfter    float64 `json:"cash_after"`    // 账户改后可用资金
-	SeededFrom   string  `json:"seeded_from"`   // 持仓基线来源
-	CashSeeded   string  `json:"cash_seeded"`   // 资金基线来源
-	AmountDelta  float64 `json:"amount_delta"`  // 本笔对资金的影响
-	PositionRows int     `json:"position_rows"` // 该账号手动持仓总行数（改后）
+	Qty          int     `json:"qty"`                 // 该码改后持仓量（已删行则 0）
+	DealQty      int     `json:"deal_qty"`            // 本笔数量（清仓时＝账上现量，不是请求量）
+	Price        float64 `json:"price"`               // 本笔成交价
+	CostPrice    float64 `json:"cost_price"`          // 该码改后成本（加权）
+	Deleted      bool    `json:"deleted"`             // 清仓/减仓归零 ⇒ 行已删除
+	Cash         float64 `json:"cash"`                // 账户改前可用资金
+	CashAfter    float64 `json:"cash_after"`          // 账户改后可用资金
+	SeededFrom   string  `json:"seeded_from"`         // 持仓基线来源
+	CashSeeded   string  `json:"cash_seeded"`         // 资金基线来源
+	AmountDelta  float64 `json:"amount_delta"`        // 本笔对资金的影响
+	FlowKind     string  `json:"flow_kind,omitempty"` // set_cash 的资金用途分类
+	PositionRows int     `json:"position_rows"`       // 该账号手动持仓总行数（改后）
 	// Replaced 2026-11-10 owner 需求（同票覆盖）：op=new 命中同票时为 true——
 	// 上一次该票记录已清零、本次记录已替换录入。响应带上它，前端/调用方能区分
 	// "全新建仓"与"覆盖了旧记录"（后者屏上应有一句提示，不让覆盖静默发生）。
@@ -129,6 +133,15 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 	case ManualOpNew, ManualOpAdd, ManualOpReduce, ManualOpTp, ManualOpClose, ManualOpSetCash, ManualOpSetAnchor, ManualOpEditFields:
 	default:
 		return ManualAdjustResult{}, fmt.Errorf("%w: 未知动作 op=%q", ErrInvalidManualAdjust, req.Op)
+	}
+	// flow_kind 仅适用于 set_cash；非法值或非 set_cash 带非空一律整笔拒收。
+	switch req.FlowKind {
+	case "", "external", "dividend", "fee":
+	default:
+		return ManualAdjustResult{}, fmt.Errorf("%w: 非法 flow_kind=%q（允许 external/dividend/fee/空）", ErrInvalidManualAdjust, req.FlowKind)
+	}
+	if req.Op != ManualOpSetCash && req.FlowKind != "" {
+		return ManualAdjustResult{}, fmt.Errorf("%w: 仅 set_cash 允许 flow_kind（op=%q）", ErrInvalidManualAdjust, req.Op)
 	}
 	code := strings.TrimSpace(req.TsCode)
 	if req.Op == ManualOpEditFields {
@@ -191,7 +204,7 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		return ManualAdjustResult{}, err
 	}
 
-	res := ManualAdjustResult{Op: req.Op, TsCode: code, SeededFrom: base.posSeeded, CashSeeded: base.cashSeeded}
+	res := ManualAdjustResult{Op: req.Op, TsCode: code, SeededFrom: base.posSeeded, CashSeeded: base.cashSeeded, FlowKind: req.FlowKind}
 
 	if req.Op == ManualOpSetCash {
 		// 直接改资金：不动持仓。资金基线在这里没有"继承柜台"的问题——owner 就是在给一个终值。
@@ -202,7 +215,7 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 			return res, err
 		}
 		if err := insertManualFlow(tx, userID, day, "", req.Op, "资金", 0, 0, res.AmountDelta, res.CashAfter,
-			base.cashSeeded, req.AsOf); err != nil {
+			base.cashSeeded, req.AsOf, req.FlowKind); err != nil {
 			return res, err
 		}
 		res.PositionRows = base.posRowsAfter
@@ -235,7 +248,7 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		res.HighestPrice = base.pos.HighestPrice
 		res.PositionRows = base.posRowsAfter
 		if err := insertManualFlow(tx, userID, day, code, req.Op, "锚点", 0, req.Price, 0, base.cash,
-			base.posSeeded, req.AsOf); err != nil {
+			base.posSeeded, req.AsOf, ""); err != nil {
 			return res, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -276,7 +289,7 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		res.AmountDelta = 0
 		res.PositionRows = base.posRowsAfter
 		if err := insertManualFlow(tx, userID, day, code, req.Op, "直接编辑", 0, 0, 0, base.cash,
-			base.posSeeded, req.AsOf); err != nil {
+			base.posSeeded, req.AsOf, ""); err != nil {
 			return res, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -415,7 +428,7 @@ func (d *DB) AdjustManualBook(userID string, req ManualAdjustReq, day string) (M
 		return res, err
 	}
 	if err := insertManualFlow(tx, userID, day, code, req.Op, side, req.Qty, req.Price, delta, res.CashAfter,
-		base.posSeeded, req.AsOf); err != nil {
+		base.posSeeded, req.AsOf, ""); err != nil {
 		return res, err
 	}
 	rows, err := countManualPositions(tx, userID)
@@ -629,11 +642,11 @@ func (d *DB) writeManualCash(tx *sql.Tx, userID string, cash float64, base manua
 }
 
 // insertManualFlow 落一行改账流水（当日 T+1 扣减与资金联动的唯一凭据）。
-func insertManualFlow(tx *sql.Tx, userID, day, code, op, side string, qty int, price, delta, cashAfter float64, seededFrom, asof string) error {
+func insertManualFlow(tx *sql.Tx, userID, day, code, op, side string, qty int, price, delta, cashAfter float64, seededFrom, asof, flowKind string) error {
 	_, err := tx.Exec(`INSERT INTO manual_flows
-		(user_id, day, ts_code, op, side, qty, price, amount_delta, cash_after, seeded_from, asof, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		userID, day, code, op, side, qty, price, delta, cashAfter, seededFrom, asof, ManualNow())
+		(user_id, day, ts_code, op, side, qty, price, amount_delta, cash_after, seeded_from, asof, created_at, flow_kind)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		userID, day, code, op, side, qty, price, delta, cashAfter, seededFrom, asof, ManualNow(), flowKind)
 	if err != nil {
 		return fmt.Errorf("insert manual flow: %w", err)
 	}
@@ -656,7 +669,7 @@ func (d *DB) ManualFlowsForUser(userID, day string) ([]ManualFlow, error) {
 	if err := d.ensureManualBook(); err != nil {
 		return nil, err
 	}
-	q := `SELECT id, user_id, day, ts_code, op, side, qty, price, amount_delta, cash_after, seeded_from, asof, created_at
+	q := `SELECT id, user_id, day, ts_code, op, side, qty, price, amount_delta, cash_after, seeded_from, asof, created_at, flow_kind
 		FROM manual_flows WHERE user_id = ?`
 	args := []any{userID}
 	if day != "" {
@@ -673,7 +686,7 @@ func (d *DB) ManualFlowsForUser(userID, day string) ([]ManualFlow, error) {
 	for rows.Next() {
 		var f ManualFlow
 		if err := rows.Scan(&f.ID, &f.UserID, &f.Day, &f.TsCode, &f.Op, &f.Side, &f.Qty, &f.Price,
-			&f.AmountDelta, &f.CashAfter, &f.SeededFrom, &f.AsOf, &f.CreatedAt); err != nil {
+			&f.AmountDelta, &f.CashAfter, &f.SeededFrom, &f.AsOf, &f.CreatedAt, &f.FlowKind); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

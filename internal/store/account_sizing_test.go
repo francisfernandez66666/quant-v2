@@ -15,7 +15,11 @@
 package store
 
 import (
+	"math"
 	"testing"
+	"time"
+
+	"quant-trading-v2/internal/cntime"
 )
 
 // slFill 构造一笔带 signal_id 的卖出成交（止损清仓口径）。
@@ -199,3 +203,165 @@ func TestAccountSizingReadingsAbstains(t *testing.T) {
 		t.Fatal("nil DB 应整组弃权")
 	}
 }
+
+// TestRecordEquitySnapshotRejectsNonFiniteAndBadDay 新契约：NaN/Inf 权益与畸形/非法日历日
+// 同样静默 return nil、不落库、不写伪零；updated_at 使用北京时间墙钟。
+func TestRecordEquitySnapshotRejectsNonFiniteAndBadDay(t *testing.T) {
+	db := newRiskTestDB(t)
+	badEquities := []float64{math.NaN(), math.Inf(1), math.Inf(-1)}
+	for _, eq := range badEquities {
+		if err := db.RecordEquitySnapshot("u_rg", "2026-10-16", eq); err != nil {
+			t.Fatalf("RecordEquitySnapshot(%v) 应静默 return nil, got %v", eq, err)
+		}
+	}
+	badDays := []string{"2026-2-3", "2026-13-01", "2026-02-30", "2026/10/16", "20261016", " 2026-10-16"}
+	for _, day := range badDays {
+		if err := db.RecordEquitySnapshot("u_rg", day, 100000); err != nil {
+			t.Fatalf("非法 day=%q 应静默 return nil, got %v", day, err)
+		}
+	}
+	_ = db.ensureRealEquityTable()
+	var n int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM real_equity_daily WHERE user_id='u_rg'`).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("非法权益/日期不得落库, got rows=%d", n)
+	}
+	// 合法写入：updated_at 必须是北京时间墙钟 "YYYY-MM-DD HH:MM:SS"（不依赖宿主机时区）。
+	before := cntime.In(time.Now())
+	if err := db.RecordEquitySnapshot("u_rg", "2026-10-16", 123456); err != nil {
+		t.Fatalf("RecordEquitySnapshot: %v", err)
+	}
+	after := cntime.In(time.Now())
+	var ua string
+	if err := db.db.QueryRow(`SELECT updated_at FROM real_equity_daily WHERE user_id='u_rg' AND day='2026-10-16'`).Scan(&ua); err != nil {
+		t.Fatalf("read updated_at: %v", err)
+	}
+	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", ua, cntime.Loc)
+	if err != nil {
+		t.Fatalf("updated_at=%q 不是北京墙钟格式: %v", ua, err)
+	}
+	if parsed.Before(before.Add(-2*time.Second)) || parsed.After(after.Add(2*time.Second)) {
+		t.Fatalf("updated_at=%q 与当前北京时间偏差过大 (before=%v after=%v)", ua, before, after)
+	}
+}
+
+// TestEquityDrawdownExcludesClassifiedFlows 读取时调整：仅 op=set_cash 且 flow_kind IN
+// (external,dividend) 参与；fee/未分类/非 set_cash 残留不参与；窗口外流水经 F_before 抵消；
+// 历史 real_equity_daily 不被改写；无数据 ok=false。
+func TestEquityDrawdownExcludesClassifiedFlows(t *testing.T) {
+	db := newRiskTestDB(t)
+	uid := "u_adj"
+	seedEquity := map[string]float64{
+		"2026-10-10": 100000,
+		"2026-10-11": 110000, // 窗口内峰值（窗口 [10-11, 10-12]）
+		"2026-10-12": 120000, // 最新
+	}
+	for day, eq := range seedEquity {
+		if err := db.RecordEquitySnapshot(uid, day, eq); err != nil {
+			t.Fatalf("RecordEquitySnapshot %s: %v", day, err)
+		}
+	}
+	// 先播种手动资金基线，再用 AdjustManualBook 落分类流水（真实写入路径）。
+	if _, _, err := db.PutManualPositions(uid, nil, "2026-10-09 10:00:00"); err != nil {
+		t.Fatalf("PutManualPositions: %v", err)
+	}
+	if err := db.PutManualAccount(uid, 50000, true, 0, "2026-10-09 10:00:00"); err != nil {
+		t.Fatalf("PutManualAccount: %v", err)
+	}
+	setCash := func(day string, cash float64, kind string) {
+		t.Helper()
+		if _, err := db.AdjustManualBook(uid, ManualAdjustReq{
+			Op: ManualOpSetCash, Cash: &cash, FlowKind: kind, AsOf: day + " 15:00:00",
+		}, day); err != nil {
+			t.Fatalf("set_cash %s kind=%q: %v", day, kind, err)
+		}
+	}
+	// 窗口前外部流入 +10000（F_before，用于验证从窗口内调整中被抵消）
+	if _, err := db.AdjustManualBook(uid, ManualAdjustReq{
+		Op: ManualOpSetCash, Cash: floatPtr(60000), FlowKind: "external", AsOf: "2026-10-09 15:00:00",
+	}, "2026-10-09"); err != nil {
+		t.Fatalf("set_cash before window: %v", err)
+	}
+	_ = setCash
+	// 2026-10-12：外部流入 +20000、分红 +5000 → adj(10-12)=120000-25000=95000
+	if _, err := db.AdjustManualBook(uid, ManualAdjustReq{
+		Op: ManualOpSetCash, Cash: floatPtr(80000), FlowKind: "external", AsOf: "2026-10-12 10:00:00",
+	}, "2026-10-12"); err != nil {
+		t.Fatalf("set_cash external: %v", err)
+	}
+	if _, err := db.AdjustManualBook(uid, ManualAdjustReq{
+		Op: ManualOpSetCash, Cash: floatPtr(85000), FlowKind: "dividend", AsOf: "2026-10-12 11:00:00",
+	}, "2026-10-12"); err != nil {
+		t.Fatalf("set_cash dividend: %v", err)
+	}
+	// fee 与未分类 set_cash：不调整
+	if _, err := db.AdjustManualBook(uid, ManualAdjustReq{
+		Op: ManualOpSetCash, Cash: floatPtr(84000), FlowKind: "fee", AsOf: "2026-10-12 12:00:00",
+	}, "2026-10-12"); err != nil {
+		t.Fatalf("set_cash fee: %v", err)
+	}
+	if _, err := db.AdjustManualBook(uid, ManualAdjustReq{
+		Op: ManualOpSetCash, Cash: floatPtr(84000), FlowKind: "", AsOf: "2026-10-12 13:00:00",
+	}, "2026-10-12"); err != nil {
+		t.Fatalf("set_cash unclassified: %v", err)
+	}
+	// 非 set_cash 残留 flow_kind（绕过写口直接插旧数据）：读取层必须忽略。
+	if _, err := db.db.Exec(`INSERT INTO manual_flows
+		(user_id, day, ts_code, op, side, qty, price, amount_delta, cash_after, seeded_from, asof, created_at, flow_kind)
+		VALUES (?, '2026-10-12', '600000.SH', 'add', '买入', 100, 10, 50000, 0, 'manual', '2026-10-12 14:00:00', '2026-10-12 14:00:00', 'external')`, uid); err != nil {
+		t.Fatalf("insert residual add flow: %v", err)
+	}
+
+	dd, ok, err := db.EquityDrawdown(uid, "2026-10-11", "2026-10-12")
+	if err != nil || !ok {
+		t.Fatalf("EquityDrawdown ok/err = %v/%v", ok, err)
+	}
+	// peak=110000, latest=95000 → dd=15000/110000
+	want := 15000.0 / 110000.0
+	if math.Abs(dd-want) > 1e-9 {
+		t.Fatalf("调整后回撤应为 %.9f, got %.9f", want, dd)
+	}
+	// 窗口只含 10-12：F_before 抵消窗口前流入，adj=95000 单点 → dd=0
+	if dd2, ok2, err2 := db.EquityDrawdown(uid, "2026-10-12", "2026-10-12"); err2 != nil || !ok2 || dd2 != 0 {
+		t.Fatalf("单点窗口应 0/true, got %.4f/%v/%v", dd2, ok2, err2)
+	}
+	// 另一账号不受影响；无数据 ok=false
+	if _, ok3, err3 := db.EquityDrawdown("u_other", "2026-10-11", "2026-10-12"); err3 != nil || ok3 {
+		t.Fatalf("他账号应 ok=false, got ok=%v err=%v", ok3, err3)
+	}
+	// 历史 real_equity_daily 绝不被读取调整改写
+	for day, eq := range seedEquity {
+		var got float64
+		if err := db.db.QueryRow(`SELECT equity FROM real_equity_daily WHERE user_id=? AND day=?`, uid, day).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != eq {
+			t.Fatalf("历史权益 %s 被改写: got %v want %v", day, got, eq)
+		}
+	}
+}
+
+// TestEquityDrawdownFlowQueryFailureReturnsError 流水查询失败必须返回 error（不静默按未调整序列算）。
+func TestEquityDrawdownFlowQueryFailureReturnsError(t *testing.T) {
+	db := newRiskTestDB(t)
+	if err := db.RecordEquitySnapshot("u_err", "2026-10-11", 100000); err != nil {
+		t.Fatal(err)
+	}
+	// 造一张有 flow_kind 但缺 amount_delta 的畸形 manual_flows：ensureManualBook 不补该列，
+	// 应该选中 manual_flows 时查询失败 → EquityDrawdown 返回 error。
+	if _, err := db.db.Exec(`DROP TABLE IF EXISTS manual_flows`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec(`CREATE TABLE manual_flows (
+		id INTEGER, user_id TEXT, day TEXT, ts_code TEXT, op TEXT, flow_kind TEXT
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.EquityDrawdown("u_err", "2026-10-11", "2026-10-11"); err == nil {
+		t.Fatal("manual_flows 查询失败必须返回 error，不得回退未调整序列")
+	}
+}
+
+func floatPtr(v float64) *float64 { return &v }

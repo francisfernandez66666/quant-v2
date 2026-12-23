@@ -608,7 +608,9 @@ func (e *Engine) emitSkipDecisionLocked(poolKey, code, reason string, base, cash
 
 // paperSizingCtx engine 每轮注入的定权上下文（见 Engine.sizingCtx）。
 type paperSizingCtx struct {
-	MarketScale      float64 // 市场组读数（目标仓位与 T 额度由它派生）；0=未注入
+	MarketScale      float64 // 有效市场缩放（目标仓位派生）；0=未注入
+	MarketFactor     float64 // 纯市场因子（不含 riskBudgetCap/账户回撤）；T 消费
+	AccountScale     float64 // 账户回撤 cap 独立读数（0=缺数/关闭/弃权；仅展示）
 	TargetMultiplier float64 // 侧策略战略目标乘子；T 额度不消费
 	// PerTradeLo/PerTradeHi 单笔占比的动态区间（§B0：owner 2026-10-27 定 10%~30%）。
 	// 生效值 = signalctl.PerTradePctOf(k, lo, hi)，k = 信号上带下来的 BuyScale（= MS×SS）。
@@ -679,6 +681,15 @@ func (e *Engine) SetSizingContext(ms, perTradeLo, perTradeHi, ceiling float64, m
 		PerTradeLo: perTradeLo, PerTradeHi: perTradeHi,
 		Ceiling: ceiling, MissingKey: missingKey, MissingDims: append([]string(nil), missingDims...),
 		FlowBlend: flowBlend, Injected: true}
+	e.mu.Unlock()
+}
+
+// SetMarketReadings §MARKET-SCALE-ACCOUNT-CAP 注入纯市场因子与账户回撤读数（供纸面读数区分三层）。
+// 与 SetSizingContext 分两步：战略目标仍吃有效 MarketScale，T/读面单独见 MarketFactor/AccountScale。
+func (e *Engine) SetMarketReadings(marketFactor, accountScale float64) {
+	e.mu.Lock()
+	e.sizingCtx.MarketFactor = marketFactor
+	e.sizingCtx.AccountScale = accountScale
 	e.mu.Unlock()
 }
 

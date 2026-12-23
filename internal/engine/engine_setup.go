@@ -242,9 +242,13 @@ type Engine struct {
 	// macroLeadProbeDay §DYN-SIZE P4 前瞻窗/日历覆盖读数去重（YYYYMMDD，每日一行）。
 	// English: §DYN-SIZE P4 daily dedup for the lead-window / calendar-coverage readout.
 	macroLeadProbeDay string
-	// equitySnapDay §DYN-SIZE P6 权益日快照去重（YYYY-MM-DD，写成功才置位）。
-	// English: §DYN-SIZE P6 daily dedup for the equity snapshot (set only after a successful write).
-	equitySnapDay string
+	// equitySnapAt / equitySnapDayByUser / equitySnapFinalDay §MARKET-SCALE-ACCOUNT-CAP
+	// （2026-12-23）：按账号的权益日快照节流（30s）与当日终值标记，e.mu 保护。
+	// 同日允许 upsert 覆盖最新值；收盘窗内强制写一次终值并置 final 标记（每账号每日一次）。
+	// English: per-account equity snapshot throttle state (30s), last written day and final-write marker.
+	equitySnapAt        map[string]time.Time
+	equitySnapDayByUser map[string]string
+	equitySnapFinalDay  map[string]string
 	// industryWarmDay §INDUSTRY-DAY-CACHE（2026-11-18）行业名按日预热的去重日（YYYY-MM-DD）。
 	// 首轮撮合前于锁外预热"本轮信号 + 持仓"的行业名，让 paper 写锁内的 industryOf 全命中
 	// data.MarketAPI 的当日缓存（零 I/O）。跨日重新预热一次——这就是"每日盘后刷新"的落点。

@@ -44,6 +44,19 @@ function pct(v) {
   return (n * 100).toFixed(1) + '%'
 }
 
+/** 三态比例读数：缺数/0/非有限一律「—」（0=未定权/关闭，绝不画成有效 0 缩放）。 */
+function scaleReadout(v) {
+  if (v === null || v === undefined || v === '') return '—'
+  const n = Number(v)
+  if (!Number.isFinite(n) || n <= 0) return '—'
+  return n.toFixed(3)
+}
+
+/** 字段存在且可解析为有限数字（区分"字段缺失"与字面量 0）。 */
+function hasFiniteField(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))
+}
+
 /** 时刻串 → “HH:MM:SS”；空/非法返回空串。 */
 function hhmmss(v) {
   const s = String(v || '').replace('T', ' ')
@@ -83,14 +96,14 @@ function tSideFreshness(funds, frameAt) {
 }
 
 /** 行渲染（左标签右数值），空值统一“—”。 */
-function Row({ label, children, hint }) {
+function Row({ label, children, hint, valueTestId }) {
   return (
     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '3px 0' }}>
       <span style={{ color: 'var(--app-text-2)', fontSize: 12 }}>
         {label}
         {hint ? <span style={{ marginLeft: 4, color: 'var(--app-muted-2)', fontSize: 11 }}>{hint}</span> : null}
       </span>
-      <span style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>{children}</span>
+      <span data-testid={valueTestId} style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>{children}</span>
     </div>
   )
 }
@@ -245,6 +258,16 @@ export default function FundsOverviewCard() {
                     : '—'}
                 </Row>
                 <Row label="剩余空间">{funds ? money(funds.room) : '—'}</Row>
+                {/* §ACCOUNT-SCALE 三读数独立展示：缺数/0/字段缺失一律「—」，不互相推导。 */}
+                <Row label="市场因子 market_factor" hint="纯市场因子（T 用；不含账户回撤）" valueTestId="funds-market-factor">
+                  {funds ? scaleReadout(funds.market_factor) : '—'}
+                </Row>
+                <Row label="账户上限 account_scale" hint="仅账户回撤读数（不参与市场因子/动态仓位/T）" valueTestId="funds-account-scale">
+                  {funds ? scaleReadout(funds.account_scale) : '—'}
+                </Row>
+                <Row label="有效缩放 market_scale" hint="动态仓位有效缩放（含风险预算上限；不含账户回撤）" valueTestId="funds-market-scale">
+                  {funds ? scaleReadout(funds.market_scale) : '—'}
+                </Row>
                 {/* §INDEX-BLIND：三态标签（盲区点名维度 / 兜底中报来源 / 健康不渲染），
                     文案单点在 utils/blindDims.js，别在这里再写一份中文。 */}
                 <BlindTag readout={funds} />
@@ -262,10 +285,19 @@ export default function FundsOverviewCard() {
             ? <Tag size="small" theme="warning">T 侧读数未更新</Tag>
             : null}
         </>}>
-          {/* §P1-3（2026-10-30）：T 额度 = 总资产 − 目标仓位，是"战略让出来的空间"，
-              不是"今天做过 T"。旧文案让用户以为系统凭空给了一笔 T 额度。 */}
-          <Row label="T 可动用额度" hint="战略让出的空间，不是已做 T">
+          {/* §ACCOUNT-SCALE / §P1-3：T 用纯市场因子 market_factor，不是战略有效 market_scale。
+              旧 t_quota 字段保留兼容读，新口径优先展示 T 池空间/剩余。 */}
+          <Row label="T 用市场因子" hint="T 用纯 market_factor（与战略有效 market_scale 区分）" valueTestId="funds-t-market-factor">
+            {funds ? scaleReadout(funds.market_factor) : '—'}
+          </Row>
+          <Row label="T 可动用额度" hint="旧字段兼容；新口径看 T 池空间/剩余，不是已做 T">
             {funds ? money(funds.t_quota) : '—'}
+          </Row>
+          <Row label="T 池空间" hint="total − max(动态战略目标, 在途/战略净额) 口径" valueTestId="funds-t-pool-room">
+            {funds && hasFiniteField(funds.t_pool_room) ? money(funds.t_pool_room) : '—'}
+          </Row>
+          <Row label="T 池剩余" hint="扣除黄金战略额度与在途 T 买单后的剩余" valueTestId="funds-t-pool-remain">
+            {funds && hasFiniteField(funds.t_pool_remain) ? money(funds.t_pool_remain) : '—'}
           </Row>
           {funds && Number(funds.done_rounds) === 0
             ? <div style={{ fontSize: 12, color: 'var(--app-text-secondary, #888)' }}>今日未做 T，该额度为战略未占用的空间</div>

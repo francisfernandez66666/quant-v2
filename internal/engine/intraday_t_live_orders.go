@@ -81,16 +81,16 @@ func (r *tLiveRound) openPlan(code string) (string, int, string) {
 	}
 	// 方向门（step0）：正 T 新增敞口 ⇒ 环境门 + 大盘急跌门；反 T 减敞口 ⇒ 弱环境门 + 当日总量帽。
 	if buyDir {
-		if r.p.MinMarketScale > 0 && r.p.MarketScale < r.p.MinMarketScale {
-			return "", 0, fmt.Sprintf("step0 正T环境门 MS=%.3f<%.2f", r.p.MarketScale, r.p.MinMarketScale)
+		if r.p.MinMarketScale > 0 && r.p.MarketFactor < r.p.MinMarketScale {
+			return "", 0, fmt.Sprintf("step0 正T环境门 MF=%.3f<%.2f", r.p.MarketFactor, r.p.MinMarketScale)
 		}
 		if r.p.MarketPlungePct < 0 && r.p.IndexChangePct <= r.p.MarketPlungePct {
 			return "", 0, fmt.Sprintf("step0 大盘急跌 %.2f%% ≤ %.2f%%，停正T", r.p.IndexChangePct, r.p.MarketPlungePct)
 		}
 	}
 	if sellDir {
-		if r.p.MarketScale < r.p.SellEnvMinMarketScale {
-			return "", 0, fmt.Sprintf("step0 反T环境门 MS=%.3f<%.2f（极端弱势不做T）", r.p.MarketScale, r.p.SellEnvMinMarketScale)
+		if r.p.MarketFactor < r.p.SellEnvMinMarketScale {
+			return "", 0, fmt.Sprintf("step0 反T环境门 MF=%.3f<%.2f（极端弱势不做T）", r.p.MarketFactor, r.p.SellEnvMinMarketScale)
 		}
 		if why := r.sellCapWhy(); why != "" {
 			return "", 0, "step0 " + why
@@ -318,12 +318,13 @@ func (r *tLiveRound) quota(code string, pos store.RealPosition, q *data.StockInf
 	if capQty < tLMinBaseKeep {
 		return "", 0, fmt.Sprintf("单票 T 帽（%.0f%%）不足 1 手", capPct)
 	}
-	// 账户级硬帽：开关开时取 T 池剩余（已扣黄金与在途腿）；关时逐字走旧的 TQ 公式。
+	// 账户级硬帽：开关开时取 T 池剩余（已扣黄金与在途腿）；关时走旧 TQ 公式，
+	// 但比值一律取纯市场因子 MarketFactor（不含 riskBudgetCap/账户回撤，§MARKET-SCALE-ACCOUNT-CAP）。
 	tqQty := 0
 	if r.tPoolActive {
 		tqQty = tLLotFloor(int(r.tPoolRemain / price))
-	} else if ms := math.Min(r.p.MarketScale, 1.0); ms < 1 {
-		tqQty = tLLotFloor(int((r.total * (1 - ms)) / price))
+	} else if mf := math.Min(r.p.MarketFactor, 1.0); mf < 1 {
+		tqQty = tLLotFloor(int((r.total * (1 - mf)) / price))
 	}
 	if buyDir {
 		// T 可用现金 = 可用现金 − 战略剩余空间 − 反 T 冻结专款：先给战略留足，剩下的才是 T 的。
@@ -349,7 +350,7 @@ func (r *tLiveRound) quota(code string, pos store.RealPosition, q *data.StockInf
 	// 只给买腿上帽会让"满仓市"里还能高抛底仓、把 T 变成第二条减仓通道。
 	maxSell := capQty
 	if tqQty <= 0 {
-		return "", 0, fmt.Sprintf("T 仓额度为 0（MS=%.2f 已达目标仓位上限），两向都不开回转", r.p.MarketScale)
+		return "", 0, fmt.Sprintf("T 仓额度为 0（MF=%.2f 已达目标仓位上限），两向都不开回转", r.p.MarketFactor)
 	}
 	// 依次收紧卖腿上界：T 仓额度、留 50% 原持仓、留一手、当日总量帽、底仓可卖量。
 	if tqQty < maxSell {
@@ -399,8 +400,9 @@ func (r *tLiveRound) prepareTPool() {
 	// §PATTERN-TPOOL：StratNet 取 T 轮自己的那一个出口（与 fundsTargetCurRoom 同一组输入），
 	// 形态战法买得越多，这里算出的池越小 ⇒ 下一轮 tqQty 自动下降，不需要新增任何额度字段。
 	_, curStrat, _, _ := r.targetCurRoom()
+	// T 池只认纯市场因子 MarketFactor（账户回撤/riskBudgetCap 不进 T 池）。
 	r.tPool = book.TPoolRoomOf(book.TPoolInput{
-		Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketScale,
+		Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketFactor,
 		TM:     signalctl.TargetMultiplierForIntent(side, "new"),
 		Ramp:   signalctl.SideTimeRamp(side, r.now),
 		BuyLeg: r.book.BuyLegValue, SellLeg: r.book.SellLegValue,
@@ -527,19 +529,20 @@ func (r *tLiveRound) openLeg(code, dir string, qty int) {
 	id := fmt.Sprintf("%s%s:%s:%s:%d", tLKeyPrefix, code, dir, r.day, seq)
 	rnd := &TRoundLive{
 		ID: id, Day: r.day, Code: code, Name: q.Name, Dir: dir, Status: tLStatusOpen, Qty: qty,
-		AnchorPrice:   pos.AnchorPrice,
-		BaseQty:       pos.Qty,
-		UsedSignalID:  "",
-		VWAP:          tLRound3(v),
-		Vmin:          tLRound3(vmin),
-		DevPct:        tLRound2((price - v) / v * 100),
-		High:          q.High,
-		Low:           q.Low,
-		AmplitudePct:  tLRound2(r.amplitudePct(q)),
-		AmountWan:     tLRound2(q.Amount / 10000),
-		TurnoverPct:   tLRound2(q.Turnover),
-		MarketScaleAt: r.p.MarketScale,
-		OpenedAt:      r.now.Format(time.RFC3339),
+		AnchorPrice:    pos.AnchorPrice,
+		BaseQty:        pos.Qty,
+		UsedSignalID:   "",
+		VWAP:           tLRound3(v),
+		Vmin:           tLRound3(vmin),
+		DevPct:         tLRound2((price - v) / v * 100),
+		High:           q.High,
+		Low:            q.Low,
+		AmplitudePct:   tLRound2(r.amplitudePct(q)),
+		AmountWan:      tLRound2(q.Amount / 10000),
+		TurnoverPct:    tLRound2(q.Turnover),
+		MarketScaleAt:  r.p.MarketScale,
+		MarketFactorAt: r.p.MarketFactor,
+		OpenedAt:       r.now.Format(time.RFC3339),
 		// B1：决策价与参与率在开腿瞬间落库。参与率分母＝**当时已累计**的当日成交额（q.Amount），
 		// 不是全天量——盘中的"全天量"是未来数据，用它当分母会系统性低估参与率。
 		DecisionPrice: tLRound4(price),
@@ -572,9 +575,9 @@ func (r *tLiveRound) openLeg(code, dir string, qty int) {
 		log.Printf("%s 回转落账失败 %s：%v（不落账不下单）", tLLogTag, id, err)
 		return
 	}
-	log.Printf("%s 开腿 %s %s(%s) %d股@%.2f 底仓%d股 V=%.3f Vmin=%.3f 偏差%.2f%% 振幅%.2f%% 成交额%.0f万 换手%.2f%% MS=%.3f 信号=%s 冻结=%.0f",
+	log.Printf("%s 开腿 %s %s(%s) %d股@%.2f 底仓%d股 V=%.3f Vmin=%.3f 偏差%.2f%% 振幅%.2f%% 成交额%.0f万 换手%.2f%% MS=%.3f MF=%.3f 信号=%s 冻结=%.0f",
 		tLLogTag, id, dir, q.Name, qty, price, pos.Qty, v, vmin, rnd.DevPct, rnd.AmplitudePct,
-		rnd.AmountWan, rnd.TurnoverPct, r.p.MarketScale, orDashTL(rnd.UsedSignalID), rnd.FrozenCash)
+		rnd.AmountWan, rnd.TurnoverPct, r.p.MarketScale, r.p.MarketFactor, orDashTL(rnd.UsedSignalID), rnd.FrozenCash)
 
 	var err error
 	if dir == tLDirBuy {

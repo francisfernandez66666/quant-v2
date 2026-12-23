@@ -43,6 +43,18 @@ function fmtNum(v, digits = 2) {
   return n.toFixed(digits)
 }
 
+/** §ACCOUNT-SCALE 三读数：缺数/0/字段缺失显示「—」，绝不把"未定权/关闭"画成 0。 */
+function ratioReadout(v) {
+  if (v === null || v === undefined || v === '') return '—'
+  const n = Number(v)
+  if (!Number.isFinite(n) || n <= 0) return '—'
+  return n.toFixed(3)
+}
+
+function hasFiniteField(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))
+}
+
 function fmtTime(s) {
   if (!s) return '—'
   const t = String(s)
@@ -226,6 +238,12 @@ export default function TRoundsCard({ defaultTab = 'paper' }) {
               <span>可用 T 现金 {fmtNum(liveFunds.cash_t)}</span>
               <span>反 T 冻结 {fmtNum(liveFunds.t_frozen_cash)}</span>
               <span>在途腿（买/卖）{fmtNum(liveFunds.open_buy_legs)} / {fmtNum(liveFunds.open_sell_legs)}</span>
+              <span>市场因子 MF（T 用纯 market_factor）{ratioReadout(liveFunds.market_factor)}</span>
+              <span>账户上限 AS（account_scale）{ratioReadout(liveFunds.account_scale)}</span>
+              <span>有效缩放 MS（战略 market_scale）{ratioReadout(liveFunds.market_scale)}</span>
+              {hasFiniteField(liveFunds.t_pool_room) && <span>T 池空间 {fmtNum(liveFunds.t_pool_room)}</span>}
+              {hasFiniteField(liveFunds.t_pool_remain) && <span>T 池剩余 {fmtNum(liveFunds.t_pool_remain)}</span>}
+              {hasFiniteField(liveFunds.t_quota) && <span>T 额度（旧字段兼容）{fmtNum(liveFunds.t_quota)}</span>}
               {liveFunds.day ? <span className="muted">数据日 {liveFunds.day}</span> : null}
             </div>
           )}
@@ -300,22 +318,31 @@ export default function TRoundsCard({ defaultTab = 'paper' }) {
             </div>
           )}
           {/* 目标仓位一帧读数（§8.8 面板展示）：由账本引擎按下单同一条式子算出，接口原样搬出来。
+              §ACCOUNT-SCALE：三读数独立展示——T 用纯 market_factor、账户回撤读 account_scale、
+              战略有效缩放读 market_scale。缺数/0/字段缺失一律「—」；
               market_scale 缺失（=0）时必须显式说"本轮尚未定权"，不能显示 1.00——
               把"不知道"画成"满额目标"正是本批要消灭的那类假读数。 */}
-          {tab === 'paper' && paperView && paperView.extra && paperView.extra.target && (
-            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 10, fontSize: 13 }}>
-              {Number(paperView.extra.target.market_scale) > 0 ? (
-                <span>市场缩放 MS {fmtNum(paperView.extra.target.market_scale, 3)}（占比 {fmtNum(paperView.extra.target.ratio_used * 100, 1)}%）</span>
-              ) : (
-                <Tag size="small" theme="default">本轮尚未定权（MS 未注入，不显示中性 1.00）</Tag>
-              )}
-              <span>目标 {fmtNum(paperView.extra.target.target)} / 当前 {fmtNum(paperView.extra.target.cur_strat)} / 剩余 {fmtNum(paperView.extra.target.room)}</span>
-              <span>T 额度 {fmtNum(paperView.extra.target.t_quota)} · 可用 T 现金 {fmtNum(paperView.extra.target.cash_t)}</span>
-              <span>反T冻结 {fmtNum(paperView.extra.target.frozen_cash)}</span>
-              {/* §INDEX-BLIND：三态标签（盲区点名维度 / 兜底中报来源 / 健康不渲染） */}
-              <BlindTag readout={paperView.extra.target} />
-            </div>
-          )}
+          {tab === 'paper' && paperView && paperView.extra && paperView.extra.target && (() => {
+            const tgt = paperView.extra.target
+            return (
+              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 10, fontSize: 13 }}>
+                {Number(tgt.market_scale) > 0 ? (
+                  <span>市场缩放 MS {fmtNum(tgt.market_scale, 3)}（占比 {fmtNum(tgt.ratio_used * 100, 1)}%）</span>
+                ) : (
+                  <Tag size="small" theme="default">本轮尚未定权（MS 未注入，不显示中性 1.00）</Tag>
+                )}
+                <span>市场因子 MF（T 用纯市场因子）{ratioReadout(tgt.market_factor)}</span>
+                <span>账户上限 AS（account_scale）{ratioReadout(tgt.account_scale)}</span>
+                <span>目标 {fmtNum(tgt.target)} / 当前 {fmtNum(tgt.cur_strat)} / 剩余 {fmtNum(tgt.room)}</span>
+                <span>T 额度 {fmtNum(tgt.t_quota)} · 可用 T 现金 {fmtNum(tgt.cash_t)}</span>
+                {hasFiniteField(tgt.t_pool_room) && <span>T 池空间 {fmtNum(tgt.t_pool_room)}</span>}
+                {hasFiniteField(tgt.t_pool_remain) && <span>T 池剩余 {fmtNum(tgt.t_pool_remain)}</span>}
+                <span>反T冻结 {fmtNum(tgt.frozen_cash)}</span>
+                {/* §INDEX-BLIND：三态标签（盲区点名维度 / 兜底中报来源 / 健康不渲染） */}
+                <BlindTag readout={tgt} />
+              </div>
+            )
+          })()}
           {tab === 'paper' && dayStats && (
             <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginBottom: 10 }}>
               <span className="muted">交易日 {dayStats.day}</span>

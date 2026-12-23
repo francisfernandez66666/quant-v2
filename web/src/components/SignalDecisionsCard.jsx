@@ -8,6 +8,8 @@
 // 口径纪律：
 //   1) 每日重新定权：接口只回当日；新交易日没有快照时明说“今日尚未定权”；
 //   2) 缺读数不伪造成 0/中性：market_scale=0 显示“尚未定权”，missing_key_input 明确标红；
+//      §ACCOUNT-SCALE 三读数（market_factor/account_scale/market_scale）按字段存在性展示，缺数/0 显示「—」，
+//      旧决策缺新字段时回落既有展示且不崩；
 //   3) 非 admin 访问 403 时整卡不渲染（该接口是 admin 观测面）。
 import React, { useEffect, useState } from 'react'
 import { Card, Table, Tag } from 'tdesign-react'
@@ -124,18 +126,28 @@ export default function SignalDecisionsCard() {
     { sorter: decisionStrSorter('strategy_key'), colKey: 'strategy_key', title: '战法', width: 90, ellipsis: true, cell: ({ row }) => <span style={{ fontSize: 12 }}>{row.strategy_key || '—'}</span> },
     { sorter: decisionStrSorter('stage'), colKey: 'stage', title: '阶段', width: 90, cell: ({ row }) => stageTag(row.stage) },
     {
-      colKey: 'scale', title: '定权 MS / SS / 单笔', width: 150, sorter: decisionNumSorter('market_scale'),
-      cell: ({ row }) => (
-        <span style={{ fontSize: 12 }}>
-          {/* §FIX-20261028-F19a：手动直发不经动态预算 ⇒ 这三列对它没有意义，显示「—」
-              而不是 0.000/0.0%（0 会被读成"算出来是 0"）。
-              §W-02（B5）：纸面行没有个股缩放（StockScale 恒 0，表里留 0 并由 MissingKeyInput 标），
-              同样显示「—」——0.000 会被读成"个股因子算出来是 0"，那是假读数。 */}
-          {row.channel === 'manual' || (row.channel === 'paper' && !(Number(row.stock_scale) > 0))
-            ? '—'
-            : `${Number(row.market_scale || 0).toFixed(3)} / ${Number(row.stock_scale || 0).toFixed(3)} / ${(Number(row.per_trade_pct || 0) * 100).toFixed(1)}%`}
-        </span>
-      ),
+      colKey: 'scale', title: '定权 MS / SS / 单笔', width: 190, sorter: decisionNumSorter('market_scale'),
+      cell: ({ row }) => {
+        // §FIX-20261028-F19a / §W-02（B5）：手动直发不经动态预算、纸面行缺个股缩放，整格显示「—」。
+        if (row.channel === 'manual' || (row.channel === 'paper' && !(Number(row.stock_scale) > 0))) {
+          return <span style={{ fontSize: 12 }}>—</span>
+        }
+        // §ACCOUNT-SCALE：缺数/0/非有限一律「—」，绝不把 0 画成有效缩放。
+        const show3 = (v) => {
+          if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) || Number(v) <= 0) return '—'
+          return Number(v).toFixed(3)
+        }
+        const hasField = (k) => Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined
+        const perTrade = `${(Number(row.per_trade_pct || 0) * 100).toFixed(1)}%`
+        return (
+          <span style={{ fontSize: 12 }}>
+            {`${show3(row.market_scale)} / ${Number(row.stock_scale || 0).toFixed(3)} / ${perTrade}`}
+            {/* 旧决策缺新字段时不追加后缀（回落既有展示）；新字段存在才展示，历史快照不崩。 */}
+            {hasField('market_factor') ? ` · MF ${show3(row.market_factor)}` : ''}
+            {hasField('account_scale') ? ` · AS ${show3(row.account_scale)}` : ''}
+          </span>
+        )
+      },
     },
     {
       colKey: 'target', title: '目标 / 当前 / 剩余', width: 170, sorter: decisionNumSorter('target'),

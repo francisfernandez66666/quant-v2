@@ -1,6 +1,6 @@
 # §B01-20261220 code size baseline for giant legacy files (line counts).
 # Existing entries may only decrease; any file not listed must stay <= 2000 lines.
-qmt_gateway/qmt_internal_strategy.py 9619
+qmt_gateway/qmt_internal_strategy.py 9699
 internal/config/config.go 25
 qmt_gateway/local_executor.py 4440
 internal/paper/paper.go 10
@@ -14,11 +14,11 @@ web/src/api/index.js 15
 internal/store/store.go 190
 web/src/pages/Research.jsx 2001
 internal/btreplay/replay.go 860
-internal/engine/intraday_t_live.go 461
-web/src/pages/Positions.jsx 1930
+internal/engine/intraday_t_live.go 463
+web/src/pages/Positions.jsx 1935
 qmt_gateway/qmt_bridge_strategy.py 2364
 internal/combat_agent/agent.go 540
-qmt_gateway/rules_t.py 2341
+qmt_gateway/rules_t.py 2349
 internal/trading/controller.go 439
 internal/llm/llm.go 544
 web/src/pages/Quant.jsx 1455

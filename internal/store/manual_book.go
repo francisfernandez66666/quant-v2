@@ -121,6 +121,8 @@ type ManualFlow struct {
 	SeededFrom  string  `json:"seeded_from"`  // counter|manual|none：本笔基线从哪本账来
 	AsOf        string  `json:"asof"`         // 用户声称时刻（缺省＝服务端当前时刻）
 	CreatedAt   string  `json:"created_at"`   // 服务端落库时刻
+	// FlowKind 仅 set_cash 的资金用途分类：""(未分类)/external/dividend/fee。
+	FlowKind string `json:"flow_kind,omitempty"`
 }
 
 // ManualAccountState 手动资金读数（带"有没有这一行"的三态）。
@@ -201,9 +203,18 @@ func (d *DB) ensureManualBook() error {
 		cash_after   REAL NOT NULL DEFAULT 0,
 		seeded_from  TEXT NOT NULL DEFAULT '',
 		asof         TEXT NOT NULL DEFAULT '',
-		created_at   TEXT NOT NULL
+		created_at   TEXT NOT NULL,
+		flow_kind    TEXT NOT NULL DEFAULT ''
 	)`); err != nil {
 		return fmt.Errorf("store migrate manual_flows create: %w", err)
+	}
+	// flow_kind 惰性补列必须在 manual_flows 建表之后（旧库可能完全没有该表）。
+	if has, err := d.hasColumn("manual_flows", "flow_kind"); err != nil {
+		return err
+	} else if !has {
+		if _, err := d.db.Exec(`ALTER TABLE manual_flows ADD COLUMN flow_kind TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("store migrate manual_flows add flow_kind: %w", err)
+		}
 	}
 	if _, err := d.db.Exec(`CREATE INDEX IF NOT EXISTS idx_manual_flows_day ON manual_flows(user_id, day, ts_code)`); err != nil {
 		return fmt.Errorf("store migrate manual_flows index: %w", err)

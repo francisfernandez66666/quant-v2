@@ -780,9 +780,10 @@ type SizingConfig struct {
 	// 0.7 是 owner 2026-10-27 拍板值：低于它多是"同板块轮动"，高于它才像"同一注"。
 	// English: correlation threshold for merging two codes into one cluster (default 0.70).
 	ClusterRho float64 `json:"cluster_rho"`
-	// MaxDrawdownPct 账户权益回撤熔断（默认 0.10；0=不启用）：回撤达此比例时按 pysystemtrade
-	// risk_overlay 口径缩仓（mult = limit/max(limit, drawdown)）。
-	MaxDrawdownPct float64 `json:"max_drawdown_pct"`
+	// MaxDrawdownPct 账户权益回撤熔断（默认 0.10；显式 0=关闭）：回撤达此比例时按 pysystemtrade
+	// risk_overlay 口径计算账户级读数/诊断（account_scale）；它不参与市场因子、动态仓位或 T。
+	// 用指针是三态：nil=缺键取默认 0.10，非 nil=原值（显式 0 关闭）。
+	MaxDrawdownPct *float64 `json:"max_drawdown_pct,omitempty"`
 	// StoplossGuardCount 连续止损熔断次数（默认 4；0=不启用）：回看窗内止损达该次数即硬拦新开仓。
 	StoplossGuardCount int `json:"stoploss_guard_count"`
 	// StoplossGuardWindowDays 连续止损回看窗（交易日，默认 1）。
@@ -1547,7 +1548,7 @@ func DefaultSizingConfig() SizingConfig {
 		// 关掉它的热开关是显式写 `cluster_cap_pct=0`（见 ClusterCapPctOf 的注释）。
 		ClusterCapPct:           sizingFloat(defaultClusterCapPct),
 		ClusterRho:              0.70,
-		MaxDrawdownPct:          0.10,
+		MaxDrawdownPct:          sizingFloat(0.10),
 		StoplossGuardCount:      4,
 		StoplossGuardWindowDays: 1,
 		SLOffsetPerPct:          3.0,
@@ -1585,6 +1586,15 @@ func NormalizeLegacyTotalPosPct(v float64) float64 {
 // EnabledOn 动态仓位合成是否处于"允许生效"态（nil = 出厂默认 = 开）。
 // English: whether the sizing synthesis is allowed to take effect (nil = factory default = on).
 func (s SizingConfig) EnabledOn() bool { return s.Enabled == nil || *s.Enabled }
+
+// MaxDrawdownPctOf 权益回撤熔断的生效值（三态：nil/缺键→0.10，显式 0→0=关闭，负值原样返回由 drawdownCap 弃权）。
+// 该值只影响 AccountScale 账户读数/诊断，不影响 MarketFactor/MarketScale/Scale/T。
+func (s SizingConfig) MaxDrawdownPctOf() float64 {
+	if s.MaxDrawdownPct == nil {
+		return 0.10
+	}
+	return *s.MaxDrawdownPct
+}
 
 // BudgetModeOf 归一化预算口径。§DYN-GLOBAL 后的判据：
 //   - 空串/未设置 → "dynamic"（新全局默认：动态仓位是唯一预算决策者）；
@@ -1878,7 +1888,8 @@ func (s SizingConfig) WithDefaults() SizingConfig {
 	if out.PerTradePositionPct > out.PerTradePositionMaxPct {
 		out.PerTradePositionPct = out.PerTradePositionMaxPct
 	}
-	if out.MaxDrawdownPct <= 0 {
+	// 三态：仅缺键(nil)补出厂默认；显式 0/负值原样保留（0=关闭，负值由 drawdownCap 判 <=0 弃权）。
+	if out.MaxDrawdownPct == nil {
 		out.MaxDrawdownPct = d.MaxDrawdownPct
 	}
 	if out.StoplossGuardCount <= 0 {

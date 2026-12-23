@@ -374,6 +374,7 @@ func (e *Engine) tParamsFor(uid string, tc config.TConfig, shadow bool) (paper.T
 		MinSpreadPct:            tc.TMinSpreadPct(),
 		ForceUnwindHM:           tc.TForceUnwindHM(),
 		MarketScale:             ms,
+		MarketFactor:            ctx.MarketFactor,
 		MissingKeyInput:         ctx.Missing,
 		MissingKeyDims:          ctx.MissingDims,
 		Shadow:                  shadow,
@@ -522,6 +523,9 @@ func (e *Engine) injectPaperSizing(uid string, pe *paper.Engine) {
 	ctx := e.sizingContextFor(uid)
 	// §FLOW-BLEND：T 层按账户级读数算 T 额度，不涉及逐票资金流/放量调节 → blend 中性 1.0。
 	pe.SetSizingContext(ctx.MS, lo, hi, ceiling, ctx.Missing, ctx.MissingDims, 1.0, ctx.TargetMultiplier)
+	// §MARKET-SCALE-ACCOUNT-CAP：三层读数分注入——战略目标吃有效 MS，T/读面见纯 MarketFactor
+	// 与账户回撤 AccountScale（0=缺数/关闭/弃权，不伪造 1.0）。
+	pe.SetMarketReadings(ctx.MarketFactor, ctx.AccountScale)
 	now := e.nowTime()
 	pe.SetSideAdmission(e.currentSidePolicy(now), e.paperSideAdmission(uid))
 }

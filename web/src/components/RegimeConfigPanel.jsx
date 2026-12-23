@@ -123,6 +123,13 @@ function signedNum(v, fallback) {
   return Number.isFinite(n) ? n : fallback
 }
 
+// triRatio 三态比例读取：缺键/null/空串 → 出厂默认；显式 0/负数/超界原样读回交给校验
+// （`signedNum(null)`/`signedNum('')` 会因 Number(null)===0 把"没配"误读成显式 0）。
+function triRatio(v, fallback) {
+  if (v === undefined || v === null || v === '') return fallback
+  return signedNum(v, fallback)
+}
+
 function intNum(v, fallback) {
   const n = Number(v)
   return Number.isInteger(n) && n > 0 ? n : fallback
@@ -368,7 +375,8 @@ export default function RegimeConfigPanel() {
         // 等于每次打开面板都把 owner 关掉的簇帽又打开。
         clusterCap: signedNum(sz.cluster_cap_pct, DEFAULTS.clusterCap),
         clusterRho: num(sz.cluster_rho, DEFAULTS.clusterRho),
-        maxDD: num(sz.max_drawdown_pct, DEFAULTS.maxDD),
+        // §ACCOUNT-SCALE 三态：缺键/null/空串=默认 0.10；显式 0=关闭（必须显示 0 且原样提交 0）。
+        maxDD: triRatio(sz.max_drawdown_pct, DEFAULTS.maxDD),
         guardCount: intNum(sz.stoploss_guard_count, DEFAULTS.guardCount),
         guardWindow: intNum(sz.stoploss_guard_window_days, DEFAULTS.guardWindow),
         slPerPct: num(sz.sl_offset_per_pct, DEFAULTS.slPerPct),
@@ -551,7 +559,12 @@ export default function RegimeConfigPanel() {
     if (!Number.isFinite(ccap) || ccap < 0 || ccap > 100) bad.push('相关性簇帽(0=关，0~100)')
     const crho = Number(f.clusterRho)
     if (!Number.isFinite(crho) || crho <= 0 || crho > 1) bad.push('相关性阈值(0~1)')
-    ratio('权益回撤熔断比例', f.maxDD)
+    // §ACCOUNT-SCALE：0 合法（关闭），范围 [0,1]；空串/null 不得被 Number('')===0 放过。
+    const nonNegRatio = (name, v) => {
+      if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))
+        || Number(v) < 0 || Number(v) > 1) bad.push(name)
+    }
+    nonNegRatio('权益回撤熔断比例', f.maxDD)
     intIn('连续止损熔断次数', f.guardCount, 1, 100)
     intIn('连续止损回看窗', f.guardWindow, 1, 20)
     pos('止损放宽系数', f.slPerPct, 50)
@@ -1223,7 +1236,7 @@ export default function RegimeConfigPanel() {
                 step={0.05}
                 onChange={(v) => set({ clusterRho: v })}
               />
-              <NumRow label="权益回撤熔断比例" hint="回撤达此比例按 risk_overlay 缩仓（默认 0.10）" value={form.maxDD} max={1} step={0.01} onChange={(v) => set({ maxDD: v })} />
+              <NumRow label="权益回撤熔断比例" hint="默认 0.10；0=关闭；只影响账户回撤读数/account_scale，不影响市场因子/动态仓位/T" value={form.maxDD} min={0} max={1} step={0.01} onChange={(v) => set({ maxDD: v })} />
 
               <div style={groupStyle}>连续止损熔断与止损/止盈偏移</div>
               <NumRow label="连续止损熔断次数" hint="回看窗内止损达该次数即硬拦新开仓（默认 4，整数）" value={form.guardCount} min={1} max={100} step={1} precision={0} onChange={(v) => set({ guardCount: v })} />

@@ -120,7 +120,9 @@ type TRound struct {
 	ListedDays    int     `json:"listed_days,omitempty"`     // 上市天数
 	UsedSignalID  string  `json:"used_signal_id,omitempty"`  // 本次消费的买入信号 ID（§8.4.3 一次性消费）
 	FrozenCash    float64 `json:"frozen_cash,omitempty"`     // 反 T 冻结回购资金（含费用缓冲）
-	MarketScaleAt float64 `json:"market_scale_at,omitempty"` // 开腿时的 MS（事后核"环境门当时是多少"）
+	MarketScaleAt float64 `json:"market_scale_at,omitempty"` // 开腿时的有效 MS（兼容旧读侧）
+	// MarketFactorAt 开腿时的纯市场因子（T 环境门/池真正消费的读数，§MARKET-SCALE-ACCOUNT-CAP）。
+	MarketFactorAt float64 `json:"market_factor_at,omitempty"`
 	// TPnlGross/TPnlNet/QMatched/FeeEst 「做 T 收益」独立口径（六轮 T6-5 / §8.9a）。
 	// 刻意与 PnL 并存：PnL 是旧字段（未扣费），TPnlNet 是**已扣两腿费用**的净额，只有 done 轮有值。
 	TPnlGross float64 `json:"t_pnl_gross,omitempty"`
@@ -167,14 +169,16 @@ type TRound struct {
 // than degrading to the old cost basis.
 type TParams struct {
 	// ── 开关与环境 ──
-	Enabled         bool     // t.enabled（六轮：实盘也默认开）
-	BuyFirst        bool     // 允许正 T
-	SellFirst       bool     // 允许反 T
-	MaxRounds       int      // 单码单日最大回转组数（防抖主力，灰度期=1）
-	CapPct          float64  // 单票 T 上限（占该股当前持仓%）
-	MinSpreadPct    float64  // 第二腿配对价差%
-	ForceUnwindHM   string   // 尾盘判定时刻 HHMM
-	MarketScale     float64  // 本轮 MarketScale（账户级，逐票不漂）
+	Enabled       bool    // t.enabled（六轮：实盘也默认开）
+	BuyFirst      bool    // 允许正 T
+	SellFirst     bool    // 允许反 T
+	MaxRounds     int     // 单码单日最大回转组数（防抖主力，灰度期=1）
+	CapPct        float64 // 单票 T 上限（占该股当前持仓%）
+	MinSpreadPct  float64 // 第二腿配对价差%
+	ForceUnwindHM string  // 尾盘判定时刻 HHMM
+	MarketScale   float64 // 本轮有效 MarketScale（含 riskBudgetCap；战略目标用）
+	// MarketFactor 本轮纯市场因子（不含 riskBudgetCap/账户回撤）；T 环境门唯一消费它。
+	MarketFactor    float64
 	MissingKeyInput bool     // 关键市场读数缺失 ⇒ 整个 T 关闭（§1.5）
 	MissingKeyDims  []string // §INDEX-BLIND：缺的是哪几维（机读码），与上面那枚 bool 同组带出
 	Shadow          bool     // 影子期 ⇒ 整个 T 关闭
@@ -898,11 +902,11 @@ func (e *Engine) tOpenBlockReason(code string, quotes map[string]*data.StockInfo
 		return fmt.Sprintf("step0 分时均线不可信(Volume=%.0f Amount=%.0f)，不做 T 也不回落成本口径", q.Volume, q.Amount)
 	}
 	buyDir, sellDir := tRoundDirections(q, v, p)
-	if buyDir && p.MinMarketScale > 0 && p.MarketScale < p.MinMarketScale {
-		return fmt.Sprintf("step0 正T环境门 MS=%.3f<%.2f", p.MarketScale, p.MinMarketScale)
+	if buyDir && p.MinMarketScale > 0 && p.MarketFactor < p.MinMarketScale {
+		return fmt.Sprintf("step0 正T环境门 MF=%.3f<%.2f", p.MarketFactor, p.MinMarketScale)
 	}
-	if sellDir && p.MarketScale < p.SellEnvMinMarketScale {
-		return fmt.Sprintf("step0 反T环境门 MS=%.3f<%.2f（极端弱势不做T）", p.MarketScale, p.SellEnvMinMarketScale)
+	if sellDir && p.MarketFactor < p.SellEnvMinMarketScale {
+		return fmt.Sprintf("step0 反T环境门 MF=%.3f<%.2f（极端弱势不做T）", p.MarketFactor, p.SellEnvMinMarketScale)
 	}
 	if buyDir && p.MarketPlungePct < 0 && p.IndexChangePct <= p.MarketPlungePct {
 		return fmt.Sprintf("step0 大盘急跌 %.2f%% ≤ %.2f%%，停正T", p.IndexChangePct, p.MarketPlungePct)
@@ -1180,7 +1184,7 @@ func (e *Engine) openLegForCodeLocked(code string, quotes map[string]*data.Stock
 	}
 	rd := tReadings{v: v, vmin: vmin, checkDev: checkDev, dev: (price - v) / v * 100,
 		high: q.High, low: q.Low, amp: amp, amountWan: q.Amount / 10000.0, amountYuan: q.Amount,
-		turnover: q.Turnover, ms: p.MarketScale}
+		turnover: q.Turnover, ms: p.MarketScale, mf: p.MarketFactor}
 	if rd.dev < 0 && p.BuyFirst {
 		sigID := ""
 		if p.NewBuySignal != nil {
@@ -1215,9 +1219,9 @@ func (e *Engine) openLegForCodeLocked(code string, quotes map[string]*data.Stock
 
 // tReadings 开腿时刻的日内读数集合（一次性打包，避免 newTRoundLocked 长出十几个参数）。
 type tReadings struct {
-	v, vmin, checkDev, dev  float64
-	high, low, amp          float64
-	amountWan, turnover, ms float64
+	v, vmin, checkDev, dev      float64
+	high, low, amp              float64
+	amountWan, turnover, ms, mf float64
 	// amountYuan 开腿时刻**已累计**的当日成交额（元），只服务 B1 的 participation_pct 分母。
 	// 与 amountWan 是同一个 q.Amount 的两种单位，刻意并存：一个是展示读数（万元），
 	// 一个是参与率分母（元），换算散落在调用点会让分母口径漂移。
@@ -1313,12 +1317,12 @@ func (e *Engine) newTRoundLocked(pos *Position, mode, leg string, qty int, price
 		VWAP:     round3(rd.v), Vmin: round3(rd.vmin), CheckDevPct: round2(rd.checkDev),
 		DevPct: round2(rd.dev), High: rd.high, Low: rd.low, AmplitudePct: round2(rd.amp),
 		AmountWan: round2(rd.amountWan), TurnoverPct: round2(rd.turnover),
-		UsedSignalID: sigID, MarketScaleAt: rd.ms,
+		UsedSignalID: sigID, MarketScaleAt: rd.ms, MarketFactorAt: rd.mf,
 	}
 	e.tRounds = append(e.tRounds, r)
-	log.Printf("[paper] §T-MODE 开腿 %s %s(%s) %s %d股@%.2f 底仓%d股 V=%.3f Vmin=%.3f 偏差%.2f%% 振幅%.2f%% 成交额%.0f万 换手%.2f%% MS=%.3f 信号=%s 原因=%s",
+	log.Printf("[paper] §T-MODE 开腿 %s %s(%s) %s %d股@%.2f 底仓%d股 V=%.3f Vmin=%.3f 偏差%.2f%% 振幅%.2f%% 成交额%.0f万 换手%.2f%% MS=%.3f MF=%.3f 信号=%s 原因=%s",
 		r.ID, mode, pos.Name, leg, qty, price, baseQty, rd.v, rd.vmin, rd.dev, rd.amp,
-		rd.amountWan, rd.turnover, rd.ms, orDash(sigID), reason)
+		rd.amountWan, rd.turnover, rd.ms, rd.mf, orDash(sigID), reason)
 	e.trimTRoundsLocked()
 	e.persist()
 	return &e.tRounds[len(e.tRounds)-1]

@@ -160,5 +160,193 @@ class IndexSizingTest(unittest.TestCase):
         self.assertIn('out["market_scale_ceiling"]', body)
 
 
+    # ------------------------------------------------------------------
+    # MARKET-SCALE-ACCOUNT-CAP 2026-12-23: 盒端独立账户 cap / 三读数
+    # ------------------------------------------------------------------
+    def _today(self):
+        return self.mod.day_key(self.mod.now_cn())
+
+    # 构造一份合法的盒端 account_risk 白名单文档，供本组用例覆盖/覆写字段。
+    def _risk_doc(self, **overrides):
+        doc = {
+            "schema_version": 1,
+            "user_id": "u_box",
+            "day": self._today(),
+            "generated_at": "2026-12-23T10:00:00+08:00",
+            "asof": "2026-12-23T10:00:00+08:00",
+            "asof_age_sec": 30.0,
+            "equity": 100000.0,
+            "equity_drawdown": 0.20,
+            "window_stop_losses": 1,
+            "stop_loss_offset_pct": 3.0,
+            "base_stop_loss_pct": 6.0,
+            "ok": True,
+            "reason": "",
+        }
+        doc.update(overrides)
+        return doc
+
+    def test_account_risk_is_injected_into_sizing_view_and_computes_account_scale(self):
+        self.mod.PARAMS["account_risk"] = self._risk_doc()
+        self.mod.PARAMS["account_uid"] = "u_box"
+        view = self.mod._sizing_view({}, {}, [])
+        self.assertEqual(view["equity_drawdown"], 0.20)
+        self.assertEqual(view["window_stop_losses"], 1.0)
+        self.assertEqual(view["stop_loss_offset_pct"], 3.0)
+        self.assertEqual(view["base_stop_loss_pct"], 6.0)
+        self.assertEqual(view["equity"], 100000.0)
+        self.assertIn("market_scale_ceiling", view)
+        self.assertAlmostEqual(
+            rules_sizing.account_scale(self.mod.PARAMS, view), 0.5, places=9)
+        # account_scale 只是诊断：不改变 target / 有效 market_scale
+        view["total_asset"] = 100000.0
+        with_risk = rules_sizing.target_position(self.mod.PARAMS, dict(view))
+        self.mod.PARAMS.pop("account_risk", None)
+        view2 = self.mod._sizing_view({}, {}, [])
+        view2["total_asset"] = 100000.0
+        without_risk = rules_sizing.target_position(self.mod.PARAMS, dict(view2))
+        self.assertIsNone(rules_sizing.account_scale(self.mod.PARAMS, view2))
+        self.assertAlmostEqual(with_risk["market_scale"], without_risk["market_scale"])
+        self.assertAlmostEqual(with_risk["target"], without_risk["target"])
+        self.assertAlmostEqual(with_risk["room"], without_risk["room"])
+
+    def test_missing_or_invalid_account_risk_abstains_without_zero_fill(self):
+        # 缺键：不注入任何账户键，account_scale 弃权，ceiling 仍在
+        self.mod.PARAMS.pop("account_risk", None)
+        view = self.mod._sizing_view({}, {}, [])
+        for key in ("equity_drawdown", "window_stop_losses",
+                    "stop_loss_offset_pct", "base_stop_loss_pct", "equity"):
+            self.assertNotIn(key, view)
+        self.assertIsNone(rules_sizing.account_scale(self.mod.PARAMS, view))
+        self.assertIn("market_scale_ceiling", view)
+        # 部分键缺失：只注入存在的合法键，缺键不写 0
+        doc = self._risk_doc()
+        doc.pop("stop_loss_offset_pct")
+        doc.pop("base_stop_loss_pct")
+        self.mod.PARAMS["account_risk"] = doc
+        view2 = self.mod._sizing_view({}, {}, [])
+        self.assertEqual(view2["equity_drawdown"], 0.20)
+        self.assertNotIn("stop_loss_offset_pct", view2)
+        self.assertNotIn("base_stop_loss_pct", view2)
+        # 非法数值（负/NaN/bool）被跳过，不注入 0
+        self.mod.PARAMS["account_risk"] = self._risk_doc(
+            equity_drawdown=-0.1, window_stop_losses=True,
+            stop_loss_offset_pct=float("nan"))
+        view3 = self.mod._sizing_view({}, {}, [])
+        self.assertNotIn("equity_drawdown", view3)
+        self.assertNotIn("window_stop_losses", view3)
+        self.assertNotIn("stop_loss_offset_pct", view3)
+
+    # 跨日/过期/串号/ok=false/未知字段都必须整份弃权，不注入任何账户键。
+    def test_account_risk_rejects_cross_day_stale_uid_and_unknown_fields(self):
+        self.mod.PARAMS["account_uid"] = "u_box"
+        cases = [
+            self._risk_doc(day="1999-01-01"),
+            self._risk_doc(asof_age_sec=10 ** 6),
+            self._risk_doc(user_id="u_other"),
+            self._risk_doc(ok=False),
+            dict(self._risk_doc(), extra_field=1),
+        ]
+        for doc in cases:
+            self.mod.PARAMS["account_risk"] = doc
+            self.assertEqual(self.mod._account_risk_ctx(), {}, doc)
+            view = self.mod._sizing_view({}, {}, [])
+            self.assertNotIn("equity_drawdown", view)
+            self.assertIsNone(rules_sizing.account_scale(self.mod.PARAMS, view))
+
+    def test_market_scale_ceiling_still_reads_effective_market_scale(self):
+        self.mod.PARAMS["t_macro"] = {"market_scale": 0.80, "market_factor": 0.30,
+                                      "asof_age_sec": 60}
+        self.assertAlmostEqual(self.mod._market_scale_ceiling(), 0.80 * 0.9, places=9)
+
+    def test_run_t_prefers_market_factor_and_falls_back_with_trace(self):
+        self.assertEqual(self.mod._t_macro_market_factor(
+            {"market_factor": 0.7, "market_scale": 0.2}), 0.7)
+        self.mod._STATE["warned"] = {}
+        self.assertEqual(self.mod._t_macro_market_factor(
+            {"market_scale": 0.2}), 0.2)
+        self.assertTrue(self.mod._STATE["warned"].get("t_market_factor_fallback"))
+        self.assertIsNone(self.mod._t_macro_market_factor({}))
+
+    def test_run_t_base_ctx_carries_market_factor(self):
+        import contextlib
+        import io
+        mod = self.mod
+        saved = dict(mod.PARAMS)
+        saved_fns = {}
+        names = ("_run_t_prepare", "_tick_of", "_t_base_ctx_inputs",
+                 "_t_effective_spread", "_strategic_busy_for",
+                 "_t_opposite_leg_blocked", "_round_signal_of",
+                 "_strategic_room_of", "_float_mcap_yi_of", "t_round_state",
+                 "_log_t_cost", "_log")
+        for name in names:
+            saved_fns[name] = getattr(mod, name)
+        captured = []
+
+        class _Book(object):
+            rounds = {}
+
+            def open_for(self, symbol, day):
+                return False
+
+            def context_for(self, ctx, symbol):
+                return ctx
+
+        # 构造 _run_t_prepare 返回值，让 _run_t 把 market_factor 透传进 base ctx。
+        prep = {
+            "macro": {"market_factor": 0.7, "market_scale": 0.2,
+                      "index_change_pct": 0.5, "market_state": "range",
+                      "market_state_age_sec": 60.0},
+            "stale_sec": 900.0,
+            "pos_view": {"600000.SH": {"qty": 1000}},
+            "now_ts": 1000.0,
+            "hhmm": "10:30",
+            "holdings_value": 10000.0,
+            "holdings_src": "counter",
+            "book": _Book(),
+            "rebuilt": [],
+            "unknown": [],
+            "pending_rows": [],
+            "listed_cov": 100.0,
+            "stop_pct": 8.0,
+        }
+        try:
+            mod.PARAMS["t_enabled"] = True
+            mod.PARAMS["t_signal_codes"] = {"t_buy_first": "TB"}
+            mod._run_t_prepare = lambda *a, **k: ("ok", prep)
+            mod._tick_of = lambda ctx, sym: {"last_price": 10.0, "prev_close": 10.0,
+                                             "high": 10.2, "low": 9.9,
+                                             "volume": 1000.0, "amount": 10000.0}
+            mod._t_base_ctx_inputs = lambda *a, **k: {
+                "plan_now": None, "pre_row": None, "spread_ctx": {},
+                "vwap_value": 10.0, "turnover_pct": 1.0, "no_precalc": False,
+                "vol_ratio": 1.0}
+            mod._t_effective_spread = lambda *a, **k: 2.0
+            mod._strategic_busy_for = lambda *a, **k: False
+            mod._t_opposite_leg_blocked = lambda *a, **k: False
+            mod._round_signal_of = lambda *a, **k: ""
+            mod._strategic_room_of = lambda *a, **k: 0.0
+            mod._float_mcap_yi_of = lambda *a, **k: None
+            mod._log_t_cost = lambda *a, **k: None
+            mod._log = lambda *a, **k: None
+
+            def _state(params, ctx, rnd):
+                captured.append(dict(ctx))
+                return {"action": "hold", "reason": "test"}
+
+            mod.t_round_state = _state
+            with contextlib.redirect_stdout(io.StringIO()):
+                mod._run_t(object(), _MOMENT, [], {"600000.SH": {"qty": 1000}},
+                           [], 100000.0, 100000.0, _TODAY, {})
+        finally:
+            for name, fn in saved_fns.items():
+                setattr(mod, name, fn)
+            mod.PARAMS.clear()
+            mod.PARAMS.update(saved)
+        self.assertTrue(captured)
+        self.assertEqual(captured[0]["market_factor"], 0.7)
+        self.assertEqual(captured[0]["market_scale"], 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

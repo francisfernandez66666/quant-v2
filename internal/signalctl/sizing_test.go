@@ -205,12 +205,24 @@ func TestSizingLayeredSynthesis(t *testing.T) {
 		t.Fatalf("期望权重连乘 %.4f，got %.4f", want, res.Scale)
 	}
 
-	// 上限类与权重取 min（不连乘）；§DYN-SIZE v4 起总仓位上限不再参与合成。
+	// 上限类与权重取 min（不连乘）；§MARKET-SCALE-ACCOUNT-CAP：上限类只留 riskBudgetCap，
+	// 账户回撤不再进动态仓位（只落 AccountScale 独立读数）。
 	r2 := productRegime()
-	r2.Account.EquityDrawdown = 0.40 // 0.10/0.40 = 0.25
+	r2.BaseStopLossPct = 6
+	r2.StopLossOffsetPct = 18        // 6/(6+18) = 0.25
+	r2.Account.EquityDrawdown = 0.40 // 0.10/0.40 = 0.25，只影响 AccountScale
 	res2 := ComputeSizing(r2, baseSig())
 	if math.Abs(res2.Scale-0.25) > 1e-9 {
 		t.Fatalf("上限取 min 期望 0.25，got %.4f", res2.Scale)
+	}
+	if math.Abs(res2.MarketFactor-1.0) > 1e-9 {
+		t.Fatalf("纯市场因子不得含 riskBudgetCap/账户回撤，got %.4f", res2.MarketFactor)
+	}
+	if math.Abs(res2.MarketScale-0.25) > 1e-9 {
+		t.Fatalf("MarketScale 应受 riskBudgetCap 上限 0.25，got %.4f", res2.MarketScale)
+	}
+	if math.Abs(res2.AccountScale-0.25) > 1e-9 {
+		t.Fatalf("AccountScale 应只由 drawdownCap 计算 0.25，got %.4f", res2.AccountScale)
 	}
 }
 

@@ -12,7 +12,7 @@ Go anchors -> function
   internal/signalctl/sizing.go:158 ComputeSizing          -> market_scale / stock_scale
   internal/signalctl/sizing.go:411 computeSizingPowerMean -> _sz_group_value (mode "power_mean")
   internal/signalctl/sizing.go:182-218 (legacy product)   -> _sz_product (mode "product")
-  internal/signalctl/sizing.go:228-245 + :864 + :886      -> _sz_account_caps (min, never a product)
+  internal/signalctl/sizing.go:228-245 + :864 + :886      -> account_scale / _sz_risk_budget_cap (never a product)
   internal/signalctl/sizing.go:270 clampGroup             -> _sz_clamp_group
   internal/signalctl/sizing.go:285 applyMissingKeyCap     -> apply_missing_key_cap / key_missing_dims
   internal/signalctl/sizing.go:319-344 (three key dims)   -> DIM_* / key_missing_dims
@@ -763,24 +763,6 @@ def _sz_risk_budget_cap(params, ctx, offset_pct, base_stop_pct):
     return scale
 
 
-def _sz_account_caps(params, ctx):
-    """The cap multipliers, combined with min (one risk, one penalty).
-    Returns (cap, worst_source)."""
-    pairs = [
-        ("drawdown", _sz_drawdown_cap(params, _sz_read(ctx, "equity_drawdown"))),
-        ("risk_budget", _sz_risk_budget_cap(
-            params, ctx, _sz_read(ctx, "stop_loss_offset_pct"),
-            _sz_read(ctx, "base_stop_loss_pct"))),
-    ]
-    cap = SZ_NO_CAP
-    for _name, value in pairs:
-        if value is None or value <= SZ_ABSTAIN:
-            continue
-        if value < cap:
-            cap = value
-    return cap
-
-
 # ---------------------------------------------------------------------------
 # stock-group factors
 # ---------------------------------------------------------------------------
@@ -1118,9 +1100,35 @@ def stock_factors(params, ctx):
     ]
 
 
+def market_factor(params, ctx):
+    """MarketFactor = the pure market group aggregate, clamped to [Floor, Cap]
+    and capped by the blind-spot rule. It never folds in an account cap
+    (drawdown / risk budget) and never sees market_scale_ceiling.
+
+    Returns (scale, missing_dims).
+    """
+    blocked, _reason = buy_hard_block(params, ctx)
+    if blocked:
+        return _sz_p(params, "scale_floor"), []
+    aggregate = _sz_aggregate(market_factors(params, ctx), params,
+                              _sz_p(params, "group_floor_market"))
+    pure = _sz_clamp_group(aggregate, SZ_NO_CAP, params)
+    dims = key_missing_dims(params, ctx)
+    scale, _hit = apply_missing_key_cap(params, ctx, pure, dims)
+    return scale, dims
+
+
+def account_scale(params, ctx):
+    """AccountScale = the drawdown cap only: limit/dd when dd > limit, 1.0
+    when inside the limit, None when disabled or the reading is unavailable.
+    Diagnostic/readout only; it never multiplies any sizing formula."""
+    return _sz_drawdown_cap(params, _sz_read(ctx, "equity_drawdown"))
+
+
 def market_scale(params, ctx):
-    """MarketScale = the group aggregate, the account caps folded in with min,
-    clamped to [Floor, Cap], then capped by the blind-spot rule.
+    """Effective MarketScale = the market group aggregate with the risk-budget
+    cap folded in, clamped to [Floor, Cap], blind-spot capped, then clamped by
+    the cloud ceiling. Drawdown never enters this value.
 
     Returns (scale, missing_dims). missing_dims is the machine-readable list
     the Go side exports for the same reason the bool alone was not enough: the
@@ -1135,7 +1143,9 @@ def market_scale(params, ctx):
         return _sz_p(params, "scale_floor"), []
     aggregate = _sz_aggregate(market_factors(params, ctx), params,
                               _sz_p(params, "group_floor_market"))
-    capped = _sz_clamp_group(aggregate, _sz_account_caps(params, ctx), params)
+    cap = _sz_risk_budget_cap(params, ctx, _sz_read(ctx, "stop_loss_offset_pct"),
+                              _sz_read(ctx, "base_stop_loss_pct"))
+    capped = _sz_clamp_group(aggregate, cap if cap is not None else SZ_NO_CAP, params)
     dims = key_missing_dims(params, ctx)
     scale, _hit = apply_missing_key_cap(params, ctx, capped, dims)
     # BOX-SIZING-MARKET 2026-11-23: the box may now compute index_change_pct
@@ -1615,7 +1625,10 @@ def target_position(params, ctx):
     # how much pool is left. All inputs here are this round's.
     # `s` uses side_time_ramp_raw (pre-exemption): the pool is account-level, not per-signal.
     if (ctx or {}).get("pattern_pool_exempt") and bool((params.get("t_macro") or {}).get("t_pool_identity_enabled")):
-        d = base * min(market * target_multiplier, ceiling)
+        pool_market, _pool_dims = market_factor(params, ctx)
+        if pool_market <= SZ_ABSTAIN:
+            pool_market = SZ_NEUTRAL
+        d = base * min(pool_market * target_multiplier, ceiling)
         ramp_raw = _sz_num(ctx.get("side_time_ramp_raw"))
         if ramp_raw is None or ramp_raw <= SZ_ABSTAIN:
             ramp_raw = SZ_NEUTRAL
@@ -1822,7 +1835,7 @@ def t_direction_gate(params, ctx, direction):
     MarketScale or index reading does not open the gate: the caller must have
     already passed t_allowed_by_sizing, which stops the blind spot upstream.
     """
-    market, dims = market_scale(params, ctx)
+    market, dims = market_factor(params, ctx)
     if dims:
         return False, "missing_key_input:" + "|".join(dims)
     change = _sz_read(ctx, "index_change_pct")
@@ -1857,11 +1870,15 @@ def sizing_readout(params, ctx):
     never written as zero, because a zero on the panel reads as a real
     measurement."""
     market, dims = market_scale(params, ctx)
+    pure_market, _pure_dims = market_factor(params, ctx)
+    acc = account_scale(params, ctx)
     stock, stock_missing = stock_scale(params, ctx)
     target = target_position(params, ctx)
     blocked, block_reason = buy_hard_block(params, ctx)
     return {
         "market_scale": market,
+        "market_factor": pure_market,
+        "account_scale": acc,
         "stock_scale": stock,
         "missing_key_input": bool(dims),
         "missing_key_dims": dims,

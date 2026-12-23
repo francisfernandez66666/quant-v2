@@ -124,5 +124,54 @@ class TestMergeStaticParams(unittest.TestCase):
         self.assertEqual(called, [])
 
 
+    def test_shared_old_market_scale_is_filtered_and_account_runtime_kept(self):
+        """2026-12-23：旧共享文档残留 market_scale 被两处过滤，账号运行态值保留。"""
+        base = _doc({"t_macro": {"total_asset": 1, "market_scale": 0.5}})
+        shared = {"params": {
+            "t_macro_market": {"market_scale": 0.9, "account_scale": 0.8,
+                               "market_factor": 0.7, "index_change_pct": 0.2},
+        }}
+        runtime = _doc({"t_macro": {"total_asset": 123, "market_scale": 0.1,
+                                    "market_factor": 0.6, "account_scale": 0.4}})
+        merged, _ = hr.merge_static_params(runtime, base, shared_doc=shared)
+        p = merged["params"]
+        self.assertEqual(p["t_macro"]["market_scale"], 0.1)
+        self.assertEqual(p["t_macro"]["market_factor"], 0.6)
+        self.assertEqual(p["t_macro"]["account_scale"], 0.4)
+        self.assertEqual(p["t_macro"]["index_change_pct"], 0.2)
+        self.assertEqual(p["t_macro_market"], {"index_change_pct": 0.2})
+
+    def test_account_risk_is_account_runtime_only_and_never_shared(self):
+        self.assertIn("account_risk", hr.RUNTIME_PARAM_KEYS)
+        self.assertNotIn("account_risk", hr.SHARED_RUNTIME_KEYS)
+        self.assertIn("account_risk", hr.ACCOUNT_RUNTIME_KEYS)
+        self.assertEqual(set(hr.SHARED_RUNTIME_KEYS) & set(hr.ACCOUNT_RUNTIME_KEYS), set())
+        # 共享文档即使夹带 account_risk 也不会被合并进账号参数
+        base = _doc({"stale_order_sec": 600})
+        shared = {"params": {"account_risk": {"equity_drawdown": 0.9}}}
+        runtime = _doc({"stale_order_sec": 600,
+                        "account_risk": {"equity_drawdown": 0.2}})
+        merged, _ = hr.merge_static_params(runtime, base, shared_doc=shared)
+        self.assertEqual(merged["params"]["account_risk"], {"equity_drawdown": 0.2})
+
+    def test_t_macro_market_fields_are_six_market_only_fields(self):
+        self.assertEqual(set(hr.T_MACRO_MARKET_FIELDS), {
+            "index_change_pct", "index_source", "market_state",
+            "market_state_age_sec", "asof", "asof_age_sec"})
+        for forbidden in ("market_scale", "market_factor", "account_scale",
+                          "equity_drawdown", "window_stop_losses"):
+            self.assertNotIn(forbidden, hr.T_MACRO_MARKET_FIELDS)
+
+    def test_account_risk_changes_are_runtime_source_and_by_source_stays_five_keys(self):
+        self.assertEqual(hr._params_key_source("account_risk"), "runtime")
+        diff = hr.params_diff(
+            {"account_risk": {"equity_drawdown": 0.1}},
+            {"account_risk": {"equity_drawdown": 0.2}})
+        self.assertEqual(diff["changed_total"], 1)
+        self.assertEqual(set(diff["changed_by_source"]),
+                         {"base", "runtime", "live_rules", "sector", "buckets"})
+        self.assertEqual(diff["changed_by_source"]["runtime"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -108,17 +108,23 @@ class PrecalcSharedTest(unittest.TestCase):
 
     def test_merge_static_params_shared_order_and_t_macro_fields(self):
         # 中文：base→shared→account 合成顺序与 t_macro 字段级合并。
+        # 2026-12-23：共享层只带纯市场六字段；残留 market_scale/account_scale
+        # 在 shared 与账号 runtime 两处都被 T_MACRO_MARKET_FIELDS 过滤，
+        # 账号自己的 market_scale/market_factor/account_scale 保留运行态值。
         base = {"params": {"t_macro": {"total_asset": 1, "market_scale": 0.5}}}
         shared = {"params": {
             "precalc": {"600000.SH": {"x": 1}},
             "flow_snapshot": {"day": "20261218", "baked_at": 1.0},
             "risk_list_dynamic": ["000001"],
-            "t_macro_market": {"market_scale": 0.9, "index_change_pct": 0.2},
+            "t_macro_market": {"market_scale": 0.9, "account_scale": 0.7,
+                               "index_change_pct": 0.2,
+                               "market_state": "range"},
         }}
         runtime = {"params": {
             "precalc": {"OLD": {}},
             "flow_snapshot": {"day": "old"},
             "t_macro": {"total_asset": 123, "market_scale": 0.1,
+                        "market_factor": 0.88, "account_scale": 0.66,
                         "t_pool_room": 50},
             "tp_plan": {"600000": {}},
         }}
@@ -128,8 +134,14 @@ class PrecalcSharedTest(unittest.TestCase):
         self.assertEqual(p["flow_snapshot"]["day"], "20261218")
         self.assertEqual(p["t_macro"]["total_asset"], 123)
         self.assertEqual(p["t_macro"]["t_pool_room"], 50)
-        self.assertEqual(p["t_macro"]["market_scale"], 0.9)
+        # 共享层残留的账户/有效缩放被过滤，账号运行态值保留（隔离）
+        self.assertEqual(p["t_macro"]["market_scale"], 0.1)
+        self.assertEqual(p["t_macro"]["market_factor"], 0.88)
+        self.assertEqual(p["t_macro"]["account_scale"], 0.66)
         self.assertEqual(p["t_macro"]["index_change_pct"], 0.2)
+        self.assertEqual(p["t_macro"]["market_state"], "range")
+        self.assertEqual(p["t_macro_market"],
+                         {"index_change_pct": 0.2, "market_state": "range"})
         self.assertEqual(p["tp_plan"], {"600000": {}})
 
     def test_shared_account_keys_disjoint(self):
@@ -137,6 +149,65 @@ class PrecalcSharedTest(unittest.TestCase):
                          set(self.hr.ACCOUNT_RUNTIME_KEYS), set())
         self.assertIn("sell_obs_snapshot", self.hr.ACCOUNT_RUNTIME_KEYS)
         self.assertIn("precalc", self.hr.SHARED_RUNTIME_KEYS)
+
+    def test_bake_t_macro_three_scales_from_own_account_and_isolation(self):
+        """bake_t_macro 只从本账号 funds 写 market_factor/market_scale/account_scale。"""
+        d = tempfile.mkdtemp()
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        old_live, old_uid = self.hr.T_ROUNDS_LIVE, self.hr.ACCOUNT_UID
+        try:
+            pa = os.path.join(d, "a.json")
+            pb = os.path.join(d, "b.json")
+            with open(pa, "w", encoding="utf-8") as fh:
+                json.dump({"day": "20261223", "funds": {
+                    "market_factor": 0.88, "market_scale": 0.77,
+                    "account_scale": 0.66, "total_asset": 100000.0,
+                    "t_at": now_iso}}, fh)
+            with open(pb, "w", encoding="utf-8") as fh:
+                json.dump({"day": "20261223", "funds": {
+                    "market_factor": 0.11, "market_scale": 0.22,
+                    "account_scale": 0.33, "total_asset": 200000.0,
+                    "t_at": now_iso}}, fh)
+            self.hr.T_ROUNDS_LIVE = pa
+            self.hr.ACCOUNT_UID = "u_a"
+            out_a = self.hr.bake_t_macro()
+            self.hr.T_ROUNDS_LIVE = pb
+            self.hr.ACCOUNT_UID = "u_b"
+            out_b = self.hr.bake_t_macro()
+            self.assertEqual(out_a["market_factor"], 0.88)
+            self.assertEqual(out_a["market_scale"], 0.77)
+            self.assertEqual(out_a["account_scale"], 0.66)
+            self.assertEqual(out_a["total_asset"], 100000.0)
+            self.assertEqual(out_b["market_factor"], 0.11)
+            self.assertEqual(out_b["market_scale"], 0.22)
+            self.assertEqual(out_b["account_scale"], 0.33)
+            self.assertEqual(out_b["total_asset"], 200000.0)
+        finally:
+            self.hr.T_ROUNDS_LIVE = old_live
+            self.hr.ACCOUNT_UID = old_uid
+
+    # 缺 market_factor 时只留痕不伪造：market_factor/account_scale 键缺席。
+    def test_bake_t_macro_missing_market_factor_traces_without_fabricating(self):
+        import contextlib
+        import io
+        d = tempfile.mkdtemp()
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        old_live = self.hr.T_ROUNDS_LIVE
+        try:
+            path = os.path.join(d, "t.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"day": "20261223", "funds": {
+                    "market_scale": 0.5, "t_at": now_iso}}, fh)
+            self.hr.T_ROUNDS_LIVE = path
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                out = self.hr.bake_t_macro()
+            self.assertIn("HOTRELOAD_T_MACRO_NO_MARKET_FACTOR", buf.getvalue())
+            self.assertNotIn("market_factor", out)
+            self.assertNotIn("account_scale", out)
+            self.assertEqual(out["market_scale"], 0.5)
+        finally:
+            self.hr.T_ROUNDS_LIVE = old_live
 
     def test_bake_shared_writes_doc_and_blocks_stale(self):
         # 中文：共享烘焙写出 carrier_shared.json（含 shared_day/shared_hash）。
@@ -162,7 +233,7 @@ class PrecalcSharedTest(unittest.TestCase):
             {"day": today, "baked_at": 100.0}, True)
         self.hr._shared_risk_list = lambda day, prev: (["000001"], "2026-12-18", True)
         self.hr.merge_side_policy = lambda cur, latest, req, now: {"enabled": True}
-        self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"market_scale": 0.8}
+        self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"index_change_pct": 0.2}
         self.hr.SIDE_POLICY_LATEST = os.path.join(d, "market_side_policy.json")
         self.hr.SIDE_POLICY_REQ = os.path.join(d, "req.json")
         rc = self.hr.bake_shared()
@@ -200,7 +271,7 @@ class PrecalcSharedTest(unittest.TestCase):
         self.hr.bake_sector_trend = lambda: (today, {"bank": {"state": "offense"}})
         self.hr.bake_flow_snapshot = lambda current=None: ({"day": "20261217", "baked_at": 100.0}, True)
         self.hr._shared_risk_list = lambda day, prev: (["000001"], "2026-12-19", True)
-        self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"market_scale": 0.8}
+        self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"index_change_pct": 0.2}
         self.hr.merge_side_policy = lambda cur, latest, req, now: {"enabled": True, "day": today}
         self.hr.runtime_side_policy_enabled = lambda: True
         buf = io.StringIO()
@@ -242,7 +313,7 @@ class PrecalcSharedTest(unittest.TestCase):
         self.hr._shared_risk_list = lambda day, prev: (
             order.append("risk") or (["000001"], "%s-%s-%s" % (today[:4], today[4:6], today[6:8]), True))
         self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: (
-            order.append("t_macro") or {"market_scale": 0.8})
+            order.append("t_macro") or {"index_change_pct": 0.2})
         self.hr.merge_side_policy = lambda cur, latest, req, now: (
             order.append("side") or {"enabled": True, "day": today})
         self.hr.runtime_side_policy_enabled = lambda: True
@@ -267,7 +338,11 @@ class PrecalcSharedTest(unittest.TestCase):
         self.assertEqual(after["shared_day"], old_doc["shared_day"])
 
     def test_shared_t_macro_market_default_only_and_fallback(self):
-        """t_macro 市场字段只认 DEFAULT 账号；asof=t_at or at；market_state 缺失回落 flow。"""
+        """t_macro 市场字段只认 DEFAULT 账号；asof=t_at or at；market_state 缺失回落 flow。
+
+        2026-12-23：共享层只带六枚纯市场事实，绝不携带 market_scale /
+        market_factor / account_scale 等账号或有效缩放读数。
+        """
         d = tempfile.mkdtemp()
         self.hr.DATA_DIR = d
         self.hr.DEFAULT_ACCOUNT_UID = "u_default"
@@ -278,7 +353,8 @@ class PrecalcSharedTest(unittest.TestCase):
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with open(os.path.join(acct, "t_rounds_live.json"), "w", encoding="utf-8") as fh:
             json.dump({"day": "20261219",
-                       "funds": {"market_scale": 0.8, "index_change_pct": 0.3,
+                       "funds": {"market_scale": 0.8, "account_scale": 0.5,
+                                 "index_change_pct": 0.3,
                                  "index_source": "sina", "t_at": now_iso,
                                  "at": "1999-01-01T00:00:00+00:00"}}, fh)
         with open(os.path.join(other, "t_rounds_live.json"), "w", encoding="utf-8") as fh:
@@ -288,7 +364,11 @@ class PrecalcSharedTest(unittest.TestCase):
         flow = {"day": "20261219", "baked_at": _time.time() - 100,
                 "market_state": "range"}
         out = self.hr._shared_t_macro_market("20261219", flow)
-        self.assertEqual(out["market_scale"], 0.8)
+        self.assertEqual(set(out.keys()),
+                         set(self.hr.T_MACRO_MARKET_FIELDS))
+        self.assertNotIn("market_scale", out)
+        self.assertNotIn("market_factor", out)
+        self.assertNotIn("account_scale", out)
         self.assertEqual(out["index_change_pct"], 0.3)
         self.assertEqual(out["index_source"], "sina")
         self.assertEqual(out["asof"], now_iso)  # t_at 优先于 at

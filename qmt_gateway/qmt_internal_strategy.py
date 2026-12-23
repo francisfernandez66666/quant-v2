@@ -4051,10 +4051,10 @@ def _probe_subscribe_tick(ContextInfo, symbol):
     if symbol in done:
         return str(done[symbol])
     try:
-        sub_id = per(symbol, "tick")
+        sub_id = per(symbol, "tick", callback=_quote_noop)
     except Exception:  # noqa: BLE001
         try:
-            sub_id = per(symbol, "tick", "follow")
+            sub_id = per(symbol, "tick", "follow", callback=_quote_noop)
         except Exception:  # noqa: BLE001
             done[symbol] = "err"
             return "err"
@@ -4085,10 +4085,10 @@ def _probe_subscribe_1m(ContextInfo, symbol):
     if symbol in done:
         return str(done[symbol])
     try:
-        sub_id = per(symbol, "1m", "follow")
+        sub_id = per(symbol, "1m", "follow", callback=_quote_noop)
     except Exception:  # noqa: BLE001
         try:
-            sub_id = per(symbol, "1m")
+            sub_id = per(symbol, "1m", callback=_quote_noop)
         except Exception:  # noqa: BLE001
             done[symbol] = "err"
             return "err"
@@ -6999,6 +6999,65 @@ def _t_leg_values(book, day, price_of):
     return {"day": day, "buy": buy, "sell": sell}
 
 
+_ACCOUNT_RISK_FIELDS = (
+    "schema_version", "user_id", "day", "generated_at", "asof",
+    "asof_age_sec", "equity", "equity_drawdown", "window_stop_losses",
+    "stop_loss_offset_pct", "base_stop_loss_pct", "ok", "reason",
+)
+_ACCOUNT_RISK_CTX_FIELDS = (
+    "equity", "equity_drawdown", "window_stop_losses",
+    "stop_loss_offset_pct", "base_stop_loss_pct",
+)
+
+
+def _account_risk_ctx():
+    """Validated account_risk -> sizing ctx keys, or {} on any stale/malformed doc.
+
+    The cloud exports one small whitelisted document per account; the box must
+    still verify the day is today (UTC+8), the age is within t_regime_stale_sec,
+    and every injected number is finite and non-negative. A rejected document
+    leaves every sizing key absent (account_scale abstains, riskBudget abstains).
+    """
+    doc = PARAMS.get("account_risk")
+    if not isinstance(doc, dict) or not doc:
+        return {}
+    for key in doc:
+        if key not in _ACCOUNT_RISK_FIELDS:
+            _warn_once("account_risk_field",
+                       "account_risk unknown field: %s" % str(key)[:32])
+            return {}
+    if doc.get("ok") is not True:
+        return {}
+    if str(doc.get("day") or "").replace("-", "") != day_key(now_cn()):
+        _warn_once("account_risk_day", "account_risk day is not today: skip")
+        return {}
+    age = _to_float(doc.get("asof_age_sec"), None)
+    stale = _to_float(PARAMS.get("t_regime_stale_sec"), 900.0)
+    if age is None or not math.isfinite(age) or age < 0.0:
+        return {}
+    if stale is None or not math.isfinite(stale) or stale <= 0.0 or age > stale:
+        _warn_once("account_risk_stale", "account_risk asof_age_sec is stale: skip")
+        return {}
+    box_uid = str(PARAMS.get("account_uid") or PARAMS.get("owner_user_id") or "").strip()
+    if box_uid and str(doc.get("user_id") or "").strip() != box_uid:
+        _warn_once("account_risk_uid", "account_risk user_id mismatch: skip")
+        return {}
+    out = {}
+    for field in _ACCOUNT_RISK_CTX_FIELDS:
+        if field not in doc:
+            continue
+        raw = doc.get(field)
+        if isinstance(raw, bool):
+            continue
+        val = _to_float(raw, None)
+        if val is None or not math.isfinite(val) or val < 0.0:
+            continue
+        if field == "equity" and val <= 0.0:
+            continue
+        out[field] = val
+    return out
+
+
 def _sizing_view(ctx, positions, pending_buys=None):
     """The account-level view the sizing chain needs on top of the per-symbol ctx.
 
@@ -7017,6 +7076,11 @@ def _sizing_view(ctx, positions, pending_buys=None):
     reversed.
     """
     out = dict(ctx or {})
+    # MARKET-SCALE-ACCOUNT-CAP 2026-12-23: inject this account's exported risk
+    # readings (whitelist + fresh only). Missing/invalid keys are never written
+    # as zero; the sizing chain then abstains on them.
+    for _rk, _rv in _account_risk_ctx().items():
+        out[_rk] = _rv
     out["total_asset"] = _account_total_asset()
     live = []
     for symbol, row in (positions or {}).items():
@@ -7110,14 +7174,18 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
         # Pure readout: target_position/_sz_position_value are the SAME functions the
         # decision used, and any failure here degrades to na (never blocks a round).
         target = target_position(params, sized_view) or {}
+        mf_val, _mf_dims = market_factor(params, sized_view)
+        as_val = account_scale(params, sized_view)
         held, pending, _bl, _sl, okv = _sz_position_value(sized_view)
-        basis = "base=%s ms=%s tgt=%s held=%s pend=%s room=%s ramp=%s ramp_src=%s" % (
+        basis = "base=%s ms=%s tgt=%s held=%s pend=%s room=%s mf=%s as=%s ramp=%s ramp_src=%s" % (
             "na" if target.get("total") is None else "%.0f" % float(target.get("total")),
             "na" if target.get("market_scale") is None else "%.4f" % float(target.get("market_scale")),
             "na" if target.get("target") is None else "%.0f" % float(target.get("target")),
             "na" if (not okv or held is None) else "%.0f" % float(held),
             "na" if (not okv or pending is None) else "%.0f" % float(pending),
             "na" if target.get("room") is None else "%.0f" % float(target.get("room")),
+            "na" if mf_val is None else "%.4f" % float(mf_val),
+            "na" if as_val is None else "%.4f" % float(as_val),
             "na" if target.get("time_ramp") is None else "%.2f" % float(target.get("time_ramp")),
             (side_time_ramp_src(params, _STATE.get("side_policy_last") or {},
                                 sized_view.get("hhmm"), _now_ts()) +
@@ -7882,6 +7950,16 @@ def _run_t_prepare(ContextInfo, positions, day, moment, orders, deals):
     }
 
 
+def _t_macro_market_factor(macro):
+    """Pure market factor for the T leg; legacy baked macros fall back once."""
+    factor = (macro or {}).get("market_factor")
+    if factor is None:
+        _warn_once("t_market_factor_fallback",
+                   "baked t_macro missing market_factor: fallback to market_scale")
+        factor = (macro or {}).get("market_scale")
+    return factor
+
+
 def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summary):
     """LIVE-T-20261116: drive the intraday round-trip (zuo T) layer from the counter.
 
@@ -7903,6 +7981,7 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
     if status != "ok":
         return
     macro = prep["macro"]
+    t_market_factor = _t_macro_market_factor(macro)
     stale_sec = prep["stale_sec"]
     pos_view = prep["pos_view"]
     now_ts = prep["now_ts"]
@@ -7950,6 +8029,7 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
             "volume_ratio": _r["vol_ratio"],
             "available_cash": cash, "total_asset": t_total,
             "holdings_value": holdings_value, "positions_live": pos_view,
+            "market_factor": t_market_factor,
             "market_scale": macro.get("market_scale"),
             "index_change_pct": macro.get("index_change_pct"),
             "market_state": macro.get("market_state"),

@@ -697,7 +697,11 @@ def t_gate_open(params, ctx):
     # SEESAW: "protection only" forbids new T legs (hold_and_t is the tier that allows T).
     if str(ctx.get("pool_action") or "") == "reduce_only":
         return False, "step0 pool_action reduce_only: no new T leg"
-    market_scale = _t__num(ctx.get("market_scale"))
+    # MARKET-SCALE-ACCOUNT-CAP 2026-12-23: T gates read the pure market factor.
+    # Fall back to the old effective market_scale only for an older baked macro.
+    market_scale = _t__num((ctx or {}).get("market_factor"))
+    if market_scale is None:
+        market_scale = _t__num((ctx or {}).get("market_scale"))
     if buy:
         if market_scale is None:
             return False, "step0 market_scale_unavailable for the buy_first env gate"
@@ -1235,7 +1239,11 @@ def t_open_qty(params, ctx, direction, cap_base):
     if cap_qty < keep:
         return _ZERO, "per_name_cap_below_one_lot (%.0f%% of %d)" % (
             cap_pct, int(position_qty))
-    scale = _t__num(ctx.get("market_scale"))
+    # MARKET-SCALE-ACCOUNT-CAP 2026-12-23: the T quota reads the pure market
+    # factor; account_scale is never a T input. Old baked macros fall back.
+    scale = _t__num((ctx or {}).get("market_factor"))
+    if scale is None:
+        scale = _t__num((ctx or {}).get("market_scale"))
     if scale is None:
         return _ZERO, "market_scale_unavailable_for_the_T_quota"
     total = _t__num(ctx.get("total_asset"))

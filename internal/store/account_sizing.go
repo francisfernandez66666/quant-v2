@@ -14,7 +14,12 @@ package store
 
 import (
 	"fmt"
+	"log"
+	"math"
+	"sort"
 	"time"
+
+	"quant-trading-v2/internal/cntime"
 )
 
 // RealEquityDaily 权益日快照行（每日一个点，供账户权益回撤计算）。
@@ -46,7 +51,12 @@ func (d *DB) ensureRealEquityTable() error {
 // English: upserts one day's equity snapshot (idempotent by user+day). Non-positive readings are
 // rejected: 0 is both "not yet reported" and a legal value, so we never persist a pseudo-zero.
 func (d *DB) RecordEquitySnapshot(userID, day string, equity float64) error {
-	if userID == "" || day == "" || equity <= 0 {
+	// 保留既有无效输入契约：空账号/空日/<=0 静默 return nil 且不落库；
+	// 在此之上新增 NaN/Inf 权益与非法日历 day 同样静默拒绝（不写伪零/坏键）。
+	if userID == "" || day == "" || equity <= 0 || math.IsNaN(equity) || math.IsInf(equity, 0) {
+		return nil
+	}
+	if !validEquityDay(day) {
 		return nil
 	}
 	if err := d.ensureRealEquityTable(); err != nil {
@@ -56,8 +66,25 @@ func (d *DB) RecordEquitySnapshot(userID, day string, equity float64) error {
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(user_id, day) DO UPDATE SET
 			equity = excluded.equity, updated_at = excluded.updated_at`,
-		userID, day, equity, time.Now().Format("2006-01-02 15:04:05"))
+		userID, day, equity, cntime.Now().Format("2006-01-02 15:04:05"))
 	return err
+}
+
+// validEquityDay 严格 YYYY-MM-DD 且日历日合法（与宿主机时区无关，不依赖 time.Local）。
+func validEquityDay(day string) bool {
+	if len(day) != 10 || day[4] != '-' || day[7] != '-' {
+		return false
+	}
+	for i := 0; i < len(day); i++ {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if day[i] < '0' || day[i] > '9' {
+			return false
+		}
+	}
+	_, err := time.Parse("2006-01-02", day)
+	return err == nil
 }
 
 // EquityDrawdown 账户权益峰谷回撤比例（0~1）：窗口 [sinceDay, today] 内权益峰值 vs **最新**权益。
@@ -75,34 +102,189 @@ func (d *DB) EquityDrawdown(userID, sinceDay, today string) (float64, bool, erro
 	if err := d.ensureRealEquityTable(); err != nil {
 		return 0, false, err
 	}
-	// peak：窗口内最大权益。sinceDay 为空时退化为"全部历史"。
-	q := `SELECT COALESCE(MAX(equity),0) FROM real_equity_daily WHERE user_id=? AND day<=?`
+	// 1. 读取窗口内权益点（[sinceDay, today]；sinceDay 为空=全部历史 <=today）。
+	q := `SELECT day, equity FROM real_equity_daily WHERE user_id=? AND day<=?`
 	args := []any{userID, today}
 	if sinceDay != "" {
 		q += ` AND day>=?`
 		args = append(args, sinceDay)
 	}
-	var peak float64
-	if err := d.db.QueryRow(q, args...).Scan(&peak); err != nil {
-		return 0, false, fmt.Errorf("read equity peak: %w", err)
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return 0, false, fmt.Errorf("read equity series: %w", err)
 	}
-	if peak <= 0 {
-		return 0, false, nil // 窗口内无快照 → 弃权
+	defer rows.Close()
+	type eqPoint struct {
+		day    string
+		equity float64
 	}
-	// latest：窗口内最新一个点（按 day 取最大）。today 当天尚未写入时回落到上一个交易日。
-	var latest float64
-	if err := d.db.QueryRow(`SELECT COALESCE(equity,0) FROM real_equity_daily
-		WHERE user_id=? AND day<=? ORDER BY day DESC LIMIT 1`, userID, today).Scan(&latest); err != nil {
-		return 0, false, nil
+	var pts []eqPoint
+	for rows.Next() {
+		var day string
+		var eq float64
+		if err := rows.Scan(&day, &eq); err != nil {
+			return 0, false, fmt.Errorf("scan equity series: %w", err)
+		}
+		// 无效/非正/NaN/Inf 权益或畸形日期直接丢弃该点（不写伪零）。
+		if !validEquityDay(day) || math.IsNaN(eq) || math.IsInf(eq, 0) || eq <= 0 {
+			continue
+		}
+		pts = append(pts, eqPoint{day: day, equity: eq})
 	}
-	if latest <= 0 {
+	if err := rows.Err(); err != nil {
+		return 0, false, fmt.Errorf("read equity series: %w", err)
+	}
+	if len(pts) == 0 {
+		return 0, false, nil // 窗口内无有效快照 → 弃权
+	}
+	sort.Slice(pts, func(i, j int) bool { return pts[i].day < pts[j].day })
+
+	// 2. 读取该账号分类为 external/dividend 的 set_cash 流水，按 day 聚合。
+	//    读取不依赖改账写路径；先 ensureManualBook 让从未写过手动流水的账号有表可查。
+	if err := d.ensureManualBook(); err != nil {
+		return 0, false, fmt.Errorf("ensure manual book: %w", err)
+	}
+	hasKind, err := d.hasColumn("manual_flows", "flow_kind")
+	if err != nil {
+		return 0, false, fmt.Errorf("check manual_flows.flow_kind: %w", err)
+	}
+	flowByDay := map[string]float64{}
+	if hasKind {
+		fq := `SELECT day, amount_delta FROM manual_flows
+			WHERE user_id=? AND op='set_cash' AND flow_kind IN ('external','dividend') AND day<=?`
+		fargs := []any{userID, today}
+		frows, err := d.db.Query(fq, fargs...)
+		if err != nil {
+			return 0, false, fmt.Errorf("read manual flow adjustments: %w", err)
+		}
+		for frows.Next() {
+			var day string
+			var delta float64
+			if err := frows.Scan(&day, &delta); err != nil {
+				frows.Close()
+				return 0, false, fmt.Errorf("scan manual flow adjustments: %w", err)
+			}
+			if !validEquityDay(day) || math.IsNaN(delta) || math.IsInf(delta, 0) {
+				continue
+			}
+			flowByDay[day] += delta
+		}
+		if err := frows.Err(); err != nil {
+			frows.Close()
+			return 0, false, fmt.Errorf("read manual flow adjustments: %w", err)
+		}
+		frows.Close()
+		// 未分类历史 set_cash 留痕（不参与调整，待审核 backfill）。
+		if n, cerr := d.legacyUnclassifiedSetCashCount(userID, today); cerr == nil && n > 0 {
+			log.Printf("[store] EQUITY_LEGACY_SETCASH_UNCLASSIFIED count=%d user=%s (未分类不调整，待审核 backfill)", n, userID)
+		}
+	} else {
+		log.Printf("[store] EQUITY_FLOW_KIND_MISSING user=%s (旧库缺 manual_flows.flow_kind 列，按空调整集处理并留痕)", userID)
+	}
+
+	// 3. F_before = Σ(day < sinceDay)；sinceDay 为空时 F_before=0（按当日累计）。
+	fBefore := 0.0
+	if sinceDay != "" {
+		for day, v := range flowByDay {
+			if day < sinceDay {
+				fBefore += v
+			}
+		}
+	}
+	fCum := func(day string) float64 {
+		if sinceDay == "" {
+			sum := 0.0
+			for d0, v := range flowByDay {
+				if d0 <= day {
+					sum += v
+				}
+			}
+			return sum
+		}
+		return fBefore + func() float64 {
+			sum := 0.0
+			for d0, v := range flowByDay {
+				if d0 >= sinceDay && d0 <= day {
+					sum += v
+				}
+			}
+			return sum
+		}()
+	}
+
+	// 4. adj(day)=equity(day)-(F(day)-F_before)；峰/最新均在窗口内。
+	peak := math.Inf(-1)
+	latest := 0.0
+	latestDay := ""
+	for _, p := range pts {
+		adj := p.equity - (fCum(p.day) - fBefore)
+		if math.IsNaN(adj) || math.IsInf(adj, 0) || adj <= 0 {
+			log.Printf("[store] EQUITY_DRAWDOWN_INVALID_ADJ user=%s day=%s adj=%v (非正/非有限，回撤判不可得)", userID, p.day, adj)
+			return 0, false, nil
+		}
+		if adj > peak {
+			peak = adj
+		}
+		if p.day >= latestDay {
+			latestDay = p.day
+			latest = adj
+		}
+	}
+	if peak <= 0 || math.IsNaN(peak) || math.IsInf(peak, 0) || latestDay == "" {
 		return 0, false, nil
 	}
 	dd := (peak - latest) / peak
-	if dd < 0 {
+	if dd < 0 || math.IsNaN(dd) || math.IsInf(dd, 0) {
 		dd = 0
 	}
 	return dd, true, nil
+}
+
+// LatestEquitySnapshot 取窗口内最新一条**有效**权益快照（与 EquityDrawdown 同过滤：
+// 严格日期、有限且 >0；不导出逐日序列）。返回原始 equity 与快照 updated_at 供导出 asof。
+func (d *DB) LatestEquitySnapshot(userID, sinceDay, today string) (equity float64, day string, updatedAt string, ok bool, err error) {
+	if userID == "" || today == "" {
+		return 0, "", "", false, nil
+	}
+	if err := d.ensureRealEquityTable(); err != nil {
+		return 0, "", "", false, err
+	}
+	q := `SELECT day, equity, updated_at FROM real_equity_daily WHERE user_id=? AND day<=?`
+	args := []any{userID, today}
+	if sinceDay != "" {
+		q += ` AND day>=?`
+		args = append(args, sinceDay)
+	}
+	q += ` ORDER BY day DESC`
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return 0, "", "", false, fmt.Errorf("read latest equity: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var dy, ua string
+		var eq float64
+		if err := rows.Scan(&dy, &eq, &ua); err != nil {
+			return 0, "", "", false, fmt.Errorf("scan latest equity: %w", err)
+		}
+		if !validEquityDay(dy) || math.IsNaN(eq) || math.IsInf(eq, 0) || eq <= 0 {
+			continue
+		}
+		return eq, dy, ua, true, nil
+	}
+	return 0, "", "", false, rows.Err()
+}
+
+// ValidEquityDay 导出/调用侧复用严格 YYYY-MM-DD 日历日校验。
+func ValidEquityDay(day string) bool { return validEquityDay(day) }
+
+// legacyUnclassifiedSetCashCount 未分类历史 set_cash 计数（仅留痕，不参与调整）。
+func (d *DB) legacyUnclassifiedSetCashCount(userID, today string) (int, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM manual_flows
+		WHERE user_id=? AND op='set_cash' AND (flow_kind IS NULL OR flow_kind='' OR flow_kind NOT IN ('external','dividend','fee')) AND day<=?`,
+		userID, today).Scan(&n)
+	return n, err
 }
 
 // StopLossExitCount 回看窗 [sinceDay, today] 内「止损清仓」次数（StoplossGuard 输入）。

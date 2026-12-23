@@ -99,8 +99,11 @@ type Decision struct {
 	// 否则"目标仓位按 A 算、单笔金额按 B 算"会让账本无法解释；而且执行层重算会二次触发行情读数。
 	// MissingKeyInput 同理由：数据盲区必须一路传到执行层，让 T 层也能据此关闭（§1.5）。
 	// English: the split reading travels on the decision so sizing and execution share one number.
-	MarketScale float64 `json:"market_scale,omitempty"`
-	StockScale  float64 `json:"stock_scale,omitempty"`
+	MarketFactor float64 `json:"market_factor,omitempty"`
+	MarketScale  float64 `json:"market_scale,omitempty"`
+	// AccountScale 账户回撤读数（仅 drawdownCap，独立展示/诊断，不进入任何动态仓位或 T 计算）。
+	AccountScale float64 `json:"account_scale,omitempty"`
+	StockScale   float64 `json:"stock_scale,omitempty"`
 	// FlowBlend §FLOW-BLEND 后置金额乘子（0.80~1.20，默认 1.0）。与 MS/SS 同组无条件带出，
 	// 让执行层与定权层用同一个乘子（否则账本无法解释单笔金额差在哪）。
 	FlowBlend float64 `json:"flow_blend,omitempty"`
@@ -644,6 +647,7 @@ func (c *Controller) applySizing(d *Decision, sig combat_agent.Signal, pol Polic
 	}
 	// §DYN-SIZE v4：拆分读数**无条件带出**（哪怕 Scale 恰好 1.0）——执行层的目标仓位与单笔基准
 	// 各自消费 MS/SS，用不到 BuyScale 的那条路径同样必须拿得到它们。
+	d.MarketFactor, d.AccountScale = res.MarketFactor, res.AccountScale
 	d.MarketScale, d.StockScale, d.FlowBlend, d.MissingKeyInput = res.MarketScale, res.StockScale, res.FlowBlend, res.MissingKeyInput
 	d.TargetMultiplier, d.SidePolicyMode, d.SidePolicyLevel, d.StyleWeight =
 		res.TargetMultiplier, res.SidePolicyMode, res.SidePolicyLevel, res.StyleWeight

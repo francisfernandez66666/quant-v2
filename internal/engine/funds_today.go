@@ -65,9 +65,14 @@ func pendingAgeSec(now time.Time, pb store.PendingBuy) float64 {
 // 上界 10s 也意味着市场态变化后最多 10s 才反映到卡片上——MS 是慢变量，这个延迟可接受。
 const sizingCtxTTL = 10 * time.Second
 
-// sizingCtx 一份定权上下文：市场缩放、关键读数缺失标记、大盘指数涨跌。
+// sizingCtx 一份定权上下文：市场缩放、纯市场因子、账户回撤读数、关键读数缺失标记、大盘指数涨跌。
 type sizingCtx struct {
-	MS               float64 // 市场缩放（目标仓位的乘数；<=0 视为尚未定权，回落 1.0）
+	MS float64 // 有效动态仓位缩放（含 riskBudgetCap；不含账户回撤；<=0 视为尚未定权，回落 1.0）
+	// MarketFactor §MARKET-SCALE-ACCOUNT-CAP：纯市场因子（不含 riskBudgetCap/账户回撤），
+	// T 池/T 环境门/T 单票额度唯一消费它。
+	MarketFactor float64
+	// AccountScale 账户回撤 cap 独立读数（0=缺数/关闭/弃权；仅展示/诊断，不参与目标或 T）。
+	AccountScale     float64
 	TargetMultiplier float64 // 侧策略战略目标乘子；T 额度不消费
 	// TimeRamp D7 释放因子（熊市 0.35/0.50/1.00；牛市恒 1.15，2026-12-02）；
 	// T 额度与单笔基础比例不消费。
@@ -136,6 +141,16 @@ func (e *Engine) sizingContextFor(uid string) sizingCtx {
 	if ms <= 0 {
 		ms = 1.0 // 未定权时的安全回落：与 T 参数解析旧行为逐字一致（目标按满额算，不凭空缩仓）
 	}
+	mf := res.MarketFactor
+	if mf <= 0 {
+		// 旧/不可得路径回落：先退到有效 MS，再不行按 1.0（与旧未定权兜底一致）。
+		if res.MarketScale > 0 {
+			mf = res.MarketScale
+		} else {
+			mf = 1.0
+		}
+	}
+	acctScale := res.AccountScale // 0 保持 0（缺数/关闭/弃权），不伪造 1.0 进入展示
 	// §INDEX-BLIND：来源与陈旧位与本轮 MS 同源取（引擎侧 30s 短窗缓存的伴随字段），
 	// 这样卡片上的"谁给的点位"与"据此定的权"一定是同一份，不会一处新一处旧。
 	e.mu.RLock()
@@ -145,6 +160,8 @@ func (e *Engine) sizingContextFor(uid string) sizingCtx {
 	ramp, rampSrc := signalctl.SideTimeRampWithSource(r.SidePolicy, time.Now())
 	c = sizingCtx{
 		MS:               ms,
+		MarketFactor:     mf,
+		AccountScale:     acctScale,
 		TargetMultiplier: signalctl.TargetMultiplierForIntent(r.SidePolicy, "new"),
 		TimeRamp:         ramp,
 		RampSource:       rampSrc,
@@ -506,6 +523,8 @@ func (e *Engine) publishSignalFunds(uid string, quotes map[string]*data.StockInf
 		f.CurStrat = cur
 		f.Room = room
 		f.MarketScale = ctx.MS
+		f.MarketFactor = ctx.MarketFactor
+		f.AccountScale = ctx.AccountScale
 		f.TargetMultiplier = ctx.TargetMultiplier
 		f.TargetCeiling = sc.MaxTotalPositionPct
 		f.TargetRamp = ctx.timeRamp()

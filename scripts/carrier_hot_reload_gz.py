@@ -254,6 +254,9 @@ RUNTIME_PARAM_KEYS = frozenset((
     "legacy_position_codes",
     # §SELL-OBS-HOTRELOAD（2026-12-18）：同日卖出观察窗快照，账号级运行态状态。
     "sell_obs_snapshot",
+    # §MARKET-SCALE-ACCOUNT-CAP（2026-12-23）：单账号账户风险白名单（权益回撤/
+    # 止损窗/偏移）；账号级运行态，不得进 shared（否则两账号串号）。
+    "account_risk",
     # §MINUTE-K-BOX（2026-12-22）：分钟 K 盒端上传开关，账号级运行态（仅 admin=true；
     # 不得放 SHARED_RUNTIME_KEYS，否则双实例同时上传）。
     "minute_bars_upload_enabled",
@@ -282,9 +285,8 @@ SHARED_RUNTIME_KEYS = frozenset((
 ))
 ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS
                                  if k not in SHARED_RUNTIME_KEYS)
-T_MACRO_MARKET_FIELDS = ("market_scale", "index_change_pct", "index_source",
-                         "market_state", "market_state_age_sec", "asof",
-                         "asof_age_sec")
+T_MACRO_MARKET_FIELDS = ("index_change_pct", "index_source", "market_state",
+                         "market_state_age_sec", "asof", "asof_age_sec")
 SHARED_DOC_NAME = "carrier_shared.json"
 SHARED_DIR = os.path.join(DATA_DIR, "carrier_shared")
 SHARED_DOC_PATH = os.path.join(SHARED_DIR, SHARED_DOC_NAME)
@@ -337,11 +339,19 @@ def merge_static_params(runtime_doc, base_doc, shared_doc=None):
     base_params = merged.get("params") or {}
     runtime_params = (runtime_doc or {}).get("params") or {}
     shared_params = (shared_doc or {}).get("params") or {}
+    shared_market_raw = shared_params.get("t_macro_market") or {}
+    if not isinstance(shared_market_raw, dict):
+        shared_market_raw = {}
+    shared_market = {k: v for k, v in shared_market_raw.items()
+                     if k in T_MACRO_MARKET_FIELDS}
     if shared_params:
         for key, value in shared_params.items():
-            if key in SHARED_RUNTIME_KEYS or key == "t_macro_market":
+            if key == "t_macro_market":
+                continue
+            if key in SHARED_RUNTIME_KEYS:
                 base_params[key] = json.loads(json.dumps(value))
-        shared_market = shared_params.get("t_macro_market") or {}
+        if "t_macro_market" in shared_params:
+            base_params["t_macro_market"] = json.loads(json.dumps(shared_market))
         if shared_market:
             cur_tm = base_params.get("t_macro")
             cur_tm = dict(cur_tm) if isinstance(cur_tm, dict) else {}
@@ -360,7 +370,6 @@ def merge_static_params(runtime_doc, base_doc, shared_doc=None):
             if isinstance(rtm, dict):
                 cur = base_params.get("t_macro")
                 merged_tm = dict(cur) if isinstance(cur, dict) else {}
-                shared_market = shared_params.get("t_macro_market") or {}
                 for mk, mv in rtm.items():
                     if mk in T_MACRO_MARKET_FIELDS and shared_market:
                         continue
@@ -3079,6 +3088,17 @@ def bake_t_macro():
         ms = funds.get("market_scale")
         if ms is not None and float(ms) > 0:
             out["market_scale"] = round(float(ms), 6)
+        # MARKET-SCALE-ACCOUNT-CAP 2026-12-23: pure market factor + account scale
+        # come from THIS account's own funds only. Missing market_factor leaves
+        # the key absent (box logs a fallback trace); account_scale is diagnostic.
+        mf = funds.get("market_factor")
+        if mf is not None and float(mf) > 0:
+            out["market_factor"] = round(float(mf), 6)
+        else:
+            print("HOTRELOAD_T_MACRO_NO_MARKET_FACTOR")
+        acc = funds.get("account_scale")
+        if acc is not None and float(acc) > 0:
+            out["account_scale"] = round(float(acc), 6)
         # T-EQUITY-FALLBACK 2026-11-17: the box counter's ACCOUNT table does not
         # fill m_dBalance on this broker, so _account_total_asset() returns None
         # and t_cap_base has no denominator -> T stays dead all day. Bake the
@@ -3151,6 +3171,145 @@ def bake_t_macro():
         return {}
     print("HOTRELOAD_T_MACRO keys=%s asof=%s" % (sorted(out.keys()), out.get("asof")))
     return out
+
+
+ACCOUNT_RISK_FIELDS = frozenset((
+    "schema_version", "user_id", "day", "generated_at", "asof",
+    "asof_age_sec", "equity", "equity_drawdown", "window_stop_losses",
+    "stop_loss_offset_pct", "base_stop_loss_pct", "ok", "reason",
+))
+ACCOUNT_RISK_NUMERIC_FIELDS = (
+    "schema_version", "asof_age_sec", "equity", "equity_drawdown",
+    "window_stop_losses", "stop_loss_offset_pct", "base_stop_loss_pct",
+)
+ACCOUNT_RISK_MAX_BYTES = 4096
+ACCOUNT_RISK_STALE_DEFAULT_SEC = 900.0
+
+
+def _account_risk_stale_sec():
+    """Reuse the existing t_regime_stale_sec knob (never invent a second window)."""
+    for rel in ("qmt_gateway/local_executor_params.json",
+                "qmt_gateway/local_executor_params.base.json"):
+        doc = _read_json(os.path.join(BUILD_DIR, rel), {}) or {}
+        params = doc.get("params") if isinstance(doc.get("params"), dict) else doc
+        if isinstance(params, dict) and params.get("t_regime_stale_sec") is not None:
+            try:
+                return float(params.get("t_regime_stale_sec"))
+            except (TypeError, ValueError):
+                break
+    return ACCOUNT_RISK_STALE_DEFAULT_SEC
+
+
+def bake_account_risk(day=None):
+    """Export + validate one account's small whitelisted account_risk document.
+
+    Runs the Go exporter for ACCOUNT_UID only, into a private temp file; any
+    failure or stale/cross-day/malformed output logs HOTRELOAD_ACCOUNT_RISK_* and
+    returns {} (the caller then omits/clears the key, so the box abstains while
+    keeping market_scale_ceiling). Never reads another account or yesterday.
+    """
+    day_compact = str(day or "").replace("-", "") or _shared_day()
+    today = _shared_day()
+    if day_compact != today:
+        print("HOTRELOAD_ACCOUNT_RISK_STALE reason=day_not_today day=%s want=%s"
+              % (day_compact, today))
+        return {}
+    day_iso = "%s-%s-%s" % (day_compact[:4], day_compact[4:6], day_compact[6:8])
+    bin_path = os.environ.get("EXPORT_ACCOUNT_RISK_BIN", "/opt/quant/export_account_risk")
+    if not os.path.exists(bin_path):
+        print("HOTRELOAD_ACCOUNT_RISK_STALE reason=binary_absent path=%s" % bin_path)
+        return {}
+    out_dir = os.path.join(BUILD_DIR, "qmt_gateway")
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError:
+        pass
+    tmp_path = os.path.join(out_dir, "account_risk_%s.tmp.json" % ACCOUNT_UID)
+    timeout = float(os.environ.get("ACCOUNT_RISK_EXPORT_TIMEOUT_SEC", "30"))
+    try:
+        try:
+            proc = subprocess.run(
+                [bin_path, "--db", LIVE_DB, "--uid", ACCOUNT_UID,
+                 "--day", day_iso, "--out", tmp_path],
+                cwd=BUILD_DIR, capture_output=True, text=True, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=exec_%s" % type(exc).__name__)
+            return {}
+        if proc.returncode != 0:
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=rc_%s" % proc.returncode)
+            return {}
+        try:
+            with open(tmp_path, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=out_missing")
+            return {}
+        if len(raw) > ACCOUNT_RISK_MAX_BYTES:
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=too_large bytes=%d" % len(raw))
+            return {}
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=bad_json")
+            return {}
+        if not isinstance(doc, dict):
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=not_object")
+            return {}
+        unknown = sorted(k for k in doc if k not in ACCOUNT_RISK_FIELDS)
+        if unknown:
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=bad_fields")
+            return {}
+        for req in ("user_id", "day", "ok", "asof_age_sec"):
+            if req not in doc:
+                print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=missing_%s" % req)
+                return {}
+        if str(doc.get("user_id") or "") != ACCOUNT_UID:
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=uid_mismatch")
+            return {}
+        doc_day = str(doc.get("day") or "")
+        if doc_day.replace("-", "") != today or doc_day != day_iso:
+            print("HOTRELOAD_ACCOUNT_RISK_STALE reason=day_mismatch got=%s want=%s"
+                  % (doc_day or "-", day_iso))
+            return {}
+        if doc.get("ok") is not True:
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=ok_false")
+            return {}
+        for field in ACCOUNT_RISK_NUMERIC_FIELDS:
+            if field not in doc:
+                continue
+            val = doc.get(field)
+            if isinstance(val, bool):
+                print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=bad_numeric")
+                return {}
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=bad_numeric")
+                return {}
+            if not math.isfinite(num):
+                print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=non_finite")
+                return {}
+        try:
+            age = float(doc.get("asof_age_sec"))
+        except (TypeError, ValueError):
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=bad_age")
+            return {}
+        if age < 0.0 or not math.isfinite(age):
+            print("HOTRELOAD_ACCOUNT_RISK_REJECT reason=bad_age")
+            return {}
+        stale = _account_risk_stale_sec()
+        if stale > 0 and age > stale:
+            print("HOTRELOAD_ACCOUNT_RISK_STALE reason=age_sec age=%.1f limit=%.1f"
+                  % (age, stale))
+            return {}
+        print("HOTRELOAD_ACCOUNT_RISK_BAKED uid=%s day=%s age=%.1f"
+              % (ACCOUNT_UID, day_iso, age))
+        return doc
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
 
 
 def _flow_snap_read_json(path, default):
@@ -3447,11 +3606,14 @@ def _shared_risk_list(day, prev_doc):
 
 
 def _shared_t_macro_market(day, flow_snapshot=None):
-    """Market fields from DEFAULT account's funds snapshot (single authoritative source).
+    """Six market-only fields from DEFAULT account's funds snapshot.
 
-    asof comes from funds.t_at or funds.at; when market_state is missing, fall back
-    to the shared flow_snapshot but only carry an age <= 3600s (stale -> omit age
-    and trace; never fabricate freshness).
+    MARKET-SCALE-ACCOUNT-CAP 2026-12-23: shared layer carries only pure market
+    facts (T_MACRO_MARKET_FIELDS); it never emits market_scale / market_factor /
+    account_scale or any account risk reading. asof comes from funds.t_at or
+    funds.at; when market_state is missing, fall back to the shared flow_snapshot
+    but only carry an age <= 3600s (stale -> omit age and trace; never fabricate
+    freshness).
     """
     default_uid = DEFAULT_ACCOUNT_UID
     path = os.path.join(DATA_DIR, "accounts", default_uid, "t_rounds_live.json")
@@ -3465,7 +3627,7 @@ def _shared_t_macro_market(day, flow_snapshot=None):
     if isinstance(doc, dict) and isinstance(funds, dict) and funds:
         dkey = str(doc.get("day") or funds.get("day") or "").replace("-", "")
         if not dkey or dkey == day:
-            for k in ("market_scale", "index_change_pct", "index_source",
+            for k in ("index_change_pct", "index_source",
                       "market_state", "market_state_age_sec"):
                 v = funds.get(k)
                 if v is not None and not (isinstance(v, str) and not v):
@@ -4911,6 +5073,23 @@ def _main_impl():
         legacy_codes = update_legacy_bindings(ACCOUNT_UID, legacy_day)
     except LegacyBindingsError as exc:
         die(exc.reason)
+    # §MARKET-SCALE-ACCOUNT-CAP（2026-12-23）：本账号账户风险读数先裁切过滤，
+    # 早于 sha/烘焙；失败/过期清掉旧值（缺键弃权），绝不借别的账号或昨日读数。
+    account_risk = bake_account_risk(_shared_day())
+    if not account_risk:
+        try:
+            _rp_path = os.path.join(BUILD_DIR, "qmt_gateway",
+                                    "local_executor_params.json")
+            _rp_doc = _read_json(_rp_path, None)
+            if (isinstance(_rp_doc, dict)
+                    and isinstance(_rp_doc.get("params"), dict)
+                    and "account_risk" in _rp_doc["params"]):
+                _rp_doc["params"].pop("account_risk", None)
+                _atomic_json(_rp_path, _rp_doc)
+        except OSError:
+            pass
+    account_risk_digest = hashlib.sha256(json.dumps(
+        account_risk or {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16]
     payload = json.dumps({"wl": wl, "rules": [r.get("id") for r in rules],
                           "effective_hash": eff_hash,
                           "bearish": bearish, "bullish": bullish,
@@ -4929,6 +5108,8 @@ def _main_impl():
                           # §LEGACY-POSITION-TRANSITION：本账号老仓绑定列表进 sha；
                           # 退役/清空改变列表即触发重烘投递，不共享另一账号列表。
                           "legacy_position_codes": legacy_codes,
+                          # §MARKET-SCALE-ACCOUNT-CAP：本账号账户风险读数变化必须触发投递。
+                          "account_risk": account_risk_digest,
                           # §FLOW-SNAPSHOT：资金流快照（量化后的可比指纹）纳入 sha——
                           # 内容不变时 NOTHING_TO_DO（不重启客户端），变了就必须重烘投递。
                           "flow_snapshot": flow_digest,
@@ -5133,6 +5314,11 @@ def _main_impl():
     # §LEGACY-POSITION-TRANSITION（2026-12-17）：每账号运行态老仓绑定码列表；
     # 只注入本账号 active codes，必须早于 json.dump 落盘。
     doc2["params"]["legacy_position_codes"] = list(legacy_codes)
+    # §MARKET-SCALE-ACCOUNT-CAP：账号级账户风险白名单（缺/过期=不写，盒端弃权）。
+    if account_risk:
+        doc2["params"]["account_risk"] = account_risk
+    else:
+        doc2["params"].pop("account_risk", None)
     # §FLOW-SNAPSHOT：写资金流快照（含 baked_at，供载体判 TTL）。没有可用快照时
     # **不写空壳**——跨日的旧键由载体自己按 day 弃权，写一个空 dict 反而会抹掉
     # 昨天那份仍可能被读的证据（跨日弃权已经够了）。

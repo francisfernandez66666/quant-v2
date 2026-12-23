@@ -54,8 +54,15 @@ const (
 // (stock factors → this trade's size only) and MissingKeyInput (any key market reading abstained →
 // target capped at 0.50, because abstentions would otherwise lean the product toward 1.0 = full).
 type SizingResult struct {
-	Scale           float64 `json:"scale"`
-	MarketScale     float64 `json:"market_scale,omitempty"`
+	Scale float64 `json:"scale"`
+	// MarketFactor 纯市场组因子（仅市场组 8 因子聚合，夹 [Floor, Cap]，不含任何账户 cap）。
+	// T 池/环境门/单票额度/资金帧 market_factor/账号 t_macro.market_factor 消费它。
+	MarketFactor float64 `json:"market_factor,omitempty"`
+	// MarketScale 有效动态仓位缩放：纯市场聚合 × 上限类（仅 riskBudgetCap）× 盲区帽；不含账户回撤。
+	// 战略目标、单笔 BuyScale、PerTradePct、资金帧有效 market_scale 消费它。
+	MarketScale float64 `json:"market_scale,omitempty"`
+	// AccountScale 仅本账号 drawdownCap 的独立读数（0=关闭/不可得），不参与任何合成。
+	AccountScale    float64 `json:"account_scale,omitempty"`
 	StockScale      float64 `json:"stock_scale,omitempty"`
 	MissingKeyInput bool    `json:"missing_key_input,omitempty"`
 	// MissingKeyDims 缺的到底是哪几维（市场状态/情绪相位/大盘指数），§INDEX-BLIND（2026-11-02）补的出口。
@@ -187,7 +194,8 @@ func ComputeSizing(r Regime, sig combat_agent.Signal) SizingResult {
 	if down, why := sizingHardBlock(r, sig, cfg); down {
 		// 硬拦时目标仓位仍要给一个可读数：MarketScale 取地板（这笔不买，但账户级 T 池要能算），
 		// StockScale 取中性 1.0（个股维度未参与）。
-		return SizingResult{Scale: cfg.Floor, MarketScale: cfg.Floor, StockScale: 1.0,
+		return SizingResult{Scale: cfg.Floor, MarketFactor: cfg.Floor, MarketScale: cfg.Floor,
+			AccountScale: drawdownCap(r.Account, cfg), StockScale: 1.0,
 			Downgrade: true, Reasons: []string{why}}
 	}
 
@@ -252,7 +260,6 @@ func ComputeSizing(r Regime, sig combat_agent.Signal) SizingResult {
 		name string
 		v    float64
 	}{
-		{"权益回撤", drawdownCap(r.Account, cfg)},
 		{"风险预算", riskBudgetCap(r, cfg)},
 	} {
 		if c.v <= 0 {
@@ -277,10 +284,12 @@ func ComputeSizing(r Regime, sig combat_agent.Signal) SizingResult {
 		reasons = append(reasons, "触上限")
 	}
 
-	// 5. §1.4 拆分读数：市场组含账户上限 → MarketScale；个股组 → StockScale。
+	// 5. §1.4 拆分读数：纯市场因子（不含任何账户 cap）/ 有效 MarketScale（仅 riskBudgetCap）/ 账户读数和个股组。
 	market := clampGroup(pm, m, cfg)
+	marketFactor := clampF(pm, cfg.Floor, cfg.Cap)
 	stock := clampGroup(ps, math.Inf(1), cfg)
-	res := SizingResult{Scale: scale, MarketScale: market, StockScale: stock, Reasons: reasons}
+	res := SizingResult{Scale: scale, MarketFactor: marketFactor, MarketScale: market,
+		AccountScale: drawdownCap(r.Account, cfg), StockScale: stock, Reasons: reasons}
 	applyMissingKeyCap(r, cfg, &res)
 	return res
 }
@@ -331,6 +340,9 @@ func applyMissingKeyCap(r Regime, cfg config.SizingConfig, res *SizingResult) {
 	// 封顶值用常量而非配置：这条是数据盲区的安全垫，不给"放宽成 0.9"的口子（§8.8 之外的少数硬编码）。
 	if cap := missingKeyTargetCap; res.MarketScale > cap {
 		res.MarketScale = cap
+	}
+	if cap := missingKeyTargetCap; res.MarketFactor > cap {
+		res.MarketFactor = cap
 	}
 	res.Reasons = append(res.Reasons, fmt.Sprintf("关键输入缺失(%s)→目标封顶%.0f%%",
 		strings.Join(labels, "|"), missingKeyTargetCap*100))
@@ -481,7 +493,6 @@ func computeSizingPowerMean(r Regime, sig combat_agent.Signal, cfg config.Sizing
 		name string
 		v    float64
 	}{
-		{"权益回撤", drawdownCap(r.Account, cfg)},
 		{"风险预算", riskBudgetCap(r, cfg)},
 	} {
 		if c.v <= 0 {
@@ -504,10 +515,12 @@ func computeSizingPowerMean(r Regime, sig combat_agent.Signal, cfg config.Sizing
 		scale = cfg.Cap
 		reasons = append(reasons, "触上限")
 	}
-	// 拆分读数：mg（含账户上限）→ MarketScale 决定目标仓位；sg → StockScale 只决定这一笔。
+	// 拆分读数：mg（含 riskBudgetCap）→ MarketScale 决定目标仓位；纯 mg → MarketFactor；sg → StockScale。
 	res := SizingResult{
 		Scale:         scale,
+		MarketFactor:  clampF(mg, cfg.Floor, cfg.Cap),
 		MarketScale:   clampGroup(mg, m, cfg),
+		AccountScale:  drawdownCap(r.Account, cfg),
 		StockScale:    clampGroup(sg, math.Inf(1), cfg),
 		Reasons:       reasons,
 		SectorFactor:  sf,
@@ -927,7 +940,7 @@ func breadthFactor(up float64, cfg config.SizingConfig) float64 {
 // drawdownCap 账户权益回撤熔断乘子（同上口径）。未启用或回撤不可得 → 弃权。
 // English: account equity-drawdown cap multiplier; disabled/unknown → abstain.
 func drawdownCap(a AccountState, cfg config.SizingConfig) float64 {
-	limit := cfg.MaxDrawdownPct
+	limit := cfg.MaxDrawdownPctOf()
 	if limit <= 0 || a.EquityDrawdown <= 0 {
 		return 0
 	}

@@ -15,10 +15,12 @@
 package engine
 
 import (
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/signalctl"
@@ -84,7 +86,7 @@ func TestResolveAccountProbeFallsBackToBuiltin(t *testing.T) {
 func TestAccountSizingProbeReadsLedger(t *testing.T) {
 	db := newProbeTestDB(t)
 	uid := "u_probe"
-	now := time.Now()
+	now := cntime.In(time.Now())
 	today := now.Format("2006-01-02")
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
 
@@ -125,13 +127,35 @@ func TestAccountSizingProbeReadsLedger(t *testing.T) {
 		t.Fatalf("总仓位占比应为 0.80, got=%.4f", tp)
 	}
 
-	// 端到端：探针读数经 Regime 喂进 ComputeSizing，总仓位上限因子确实生效（min 合成）。
+	// 端到端：§MARKET-SCALE-ACCOUNT-CAP 新口径——权益回撤只落独立 AccountScale 读数，
+	// 不改变 MarketFactor/MarketScale/Scale（无市场因子时仍为 1.0）。
+	rNoDD := signalctl.Regime{SizeCfg: config.DefaultSizingConfig().WithDefaults()}
+	rNoDD.Account = signalctl.AccountState{WindowStopLosses: sl, TotalPosPct: tp}
+	resNoDD := signalctl.ComputeSizing(rNoDD, buySig())
 	r := signalctl.Regime{SizeCfg: config.DefaultSizingConfig().WithDefaults()}
 	r.Account = signalctl.AccountState{WindowStopLosses: sl, EquityDrawdown: dd, TotalPosPct: tp}
 	res := signalctl.ComputeSizing(r, buySig())
-	// 权重类全未命中 ⇒ 1.0；上限类 min(0.80/0.80=1.0, 0.10/0.50=0.20) = 0.20
-	if res.Scale > 0.2001 || res.Scale < 0.1999 {
-		t.Fatalf("权益回撤 50%% 应把缩放压到 0.20, got=%.4f reasons=%v", res.Scale, res.Reasons)
+	if math.Abs(res.Scale-resNoDD.Scale) > 1e-12 || math.Abs(res.MarketScale-resNoDD.MarketScale) > 1e-12 || math.Abs(res.MarketFactor-resNoDD.MarketFactor) > 1e-12 {
+		t.Fatalf("权益回撤不得改变动态仓位/市场因子: withDD scale=%.4f ms=%.4f mf=%.4f; noDD scale=%.4f ms=%.4f mf=%.4f",
+			res.Scale, res.MarketScale, res.MarketFactor, resNoDD.Scale, resNoDD.MarketScale, resNoDD.MarketFactor)
+	}
+	if math.Abs(res.Scale-1.0) > 1e-9 || math.Abs(res.MarketFactor-1.0) > 1e-9 || math.Abs(res.MarketScale-1.0) > 1e-9 {
+		t.Fatalf("无市场因子时 Scale/MarketFactor/MarketScale 应仍为 1.0，got scale=%.4f mf=%.4f ms=%.4f", res.Scale, res.MarketFactor, res.MarketScale)
+	}
+	if math.Abs(res.AccountScale-0.20) > 1e-6 {
+		t.Fatalf("权益回撤 50%% 的独立账户读数应为 0.20, got=%.4f reasons=%v", res.AccountScale, res.Reasons)
+	}
+
+	// riskBudgetCap 仍参与有效 MarketScale 上限：止损放宽 6→12 ⇒ 有效 MS=0.5，纯 MarketFactor 不变。
+	r2 := signalctl.Regime{SizeCfg: config.DefaultSizingConfig().WithDefaults()}
+	r2.BaseStopLossPct = 6
+	r2.StopLossOffsetPct = 6
+	res2 := signalctl.ComputeSizing(r2, buySig())
+	if math.Abs(res2.MarketScale-0.5) > 1e-9 {
+		t.Fatalf("riskBudgetCap 应把有效 MarketScale 压到 0.5, got=%.4f", res2.MarketScale)
+	}
+	if math.Abs(res2.MarketFactor-1.0) > 1e-9 {
+		t.Fatalf("纯 MarketFactor 不得含 riskBudgetCap, got=%.4f", res2.MarketFactor)
 	}
 }
 
@@ -143,11 +167,12 @@ func TestAccountSizingProbeNilStore(t *testing.T) {
 	}
 }
 
-// TestRecordDailyEquitySnapshotDedups 权益日快照：无券商回报不落点；落点后同日去重。
+// TestRecordDailyEquitySnapshotDedups 权益日快照新契约：无券商回报不落点；同日节流窗内不重写；
+// 节流窗外 upsert 覆盖最新权益（不再"同日只写一次"）。
 func TestRecordDailyEquitySnapshotDedups(t *testing.T) {
 	db := newProbeTestDB(t)
 	uid := "u_snap"
-	now := time.Now()
+	now := time.Date(2026, 12, 23, 10, 15, 0, 0, cntime.Loc)
 	today := now.Format("2006-01-02")
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
 	// 先铺一个更高的昨日峰值，让"今天是否真写了"可观测
@@ -155,8 +180,13 @@ func TestRecordDailyEquitySnapshotDedups(t *testing.T) {
 		t.Fatalf("RecordEquitySnapshot: %v", err)
 	}
 	e := &Engine{userID: uid, realStore: db}
+	clock := now
+	e.SetClock(func() time.Time { return clock })
+	oldThrottle := equitySnapThrottle
+	equitySnapThrottle = 30 * time.Second
+	t.Cleanup(func() { equitySnapThrottle = oldThrottle })
 
-	// 券商尚未回报 → 不落点（也不置去重位）
+	// 券商尚未回报 → 不落点（也不置节流位）
 	e.recordDailyEquitySnapshot()
 	if _, ok, _ := db.EquityDrawdown(uid, today, today); ok {
 		t.Fatal("券商未回报时不应落当日权益点")
@@ -175,13 +205,120 @@ func TestRecordDailyEquitySnapshotDedups(t *testing.T) {
 		t.Fatalf("回撤应为 0.50, got=%.4f", dd)
 	}
 
-	// 同日再调：去重，不覆盖（若被覆盖，回撤会变成 0.75）
+	// 节流窗内（+10s）再调：不重写（若被覆盖，回撤会变成 0.75）
 	if err := db.UpsertRealAccount(store.RealAccount{UserID: uid, TotalAsset: 50000}); err != nil {
 		t.Fatalf("UpsertRealAccount: %v", err)
 	}
+	clock = now.Add(10 * time.Second)
 	e.recordDailyEquitySnapshot()
 	if dd2, _, _ := db.EquityDrawdown(uid, yesterday, today); dd2 < 0.4999 || dd2 > 0.5001 {
-		t.Fatalf("同日应去重不覆盖, got=%.4f", dd2)
+		t.Fatalf("节流窗内不应重写, got=%.4f", dd2)
+	}
+
+	// 节流窗外（+31s）：upsert 覆盖新值，回撤变成 (200000-50000)/200000 = 0.75
+	clock = now.Add(31 * time.Second)
+	e.recordDailyEquitySnapshot()
+	if dd3, _, _ := db.EquityDrawdown(uid, yesterday, today); dd3 < 0.7499 || dd3 > 0.7501 {
+		t.Fatalf("节流窗外应 upsert 最新权益（回撤 0.75）, got=%.4f", dd3)
+	}
+}
+
+// TestRecordDailyEquitySnapshotCoversMembersAndFinalWindow 多成员各自落点（不依赖 liveOwner）、
+// 收盘窗强制终值且每账号每日只写一次；TZ=UTC 下日期按北京时间。
+func TestRecordDailyEquitySnapshotCoversMembersAndFinalWindow(t *testing.T) {
+	db := newProbeTestDB(t)
+	for _, uid := range []string{"u_a", "u_b"} {
+		if err := db.UpsertRealAccount(store.RealAccount{UserID: uid, TotalAsset: 100000}); err != nil {
+			t.Fatalf("UpsertRealAccount(%s): %v", uid, err)
+		}
+	}
+	// 收盘窗前（10:15）先写一轮
+	clock := time.Date(2026, 12, 23, 10, 15, 0, 0, cntime.Loc)
+	e := &Engine{realStore: db}
+	e.SetMembers([]string{"u_a", "u_b"})
+	e.SetClock(func() time.Time { return clock })
+	oldThrottle := equitySnapThrottle
+	equitySnapThrottle = 30 * time.Second
+	t.Cleanup(func() { equitySnapThrottle = oldThrottle })
+
+	e.recordDailyEquitySnapshot()
+	day := "2026-12-23"
+	for _, uid := range []string{"u_a", "u_b"} {
+		eq, dy, _, ok, err := db.LatestEquitySnapshot(uid, day, day)
+		if err != nil || !ok || dy != day || eq != 100000 {
+			t.Fatalf("成员 %s 应有首轮快照 eq=100000, got eq=%.0f day=%q ok=%v err=%v", uid, eq, dy, ok, err)
+		}
+	}
+
+	// 收盘窗（14:56）两颗都改值：强制写终值（不因 30s 节流漏写），每账号一次
+	for _, uid := range []string{"u_a", "u_b"} {
+		if err := db.UpsertRealAccount(store.RealAccount{UserID: uid, TotalAsset: 52000}); err != nil {
+			t.Fatalf("UpsertRealAccount(%s): %v", uid, err)
+		}
+	}
+	clock = time.Date(2026, 12, 23, 14, 56, 0, 0, cntime.Loc)
+	e.recordDailyEquitySnapshot()
+	for _, uid := range []string{"u_a", "u_b"} {
+		eq, _, _, ok, err := db.LatestEquitySnapshot(uid, day, day)
+		if err != nil || !ok || eq != 52000 {
+			t.Fatalf("成员 %s 收盘窗应强制写终值 52000, got eq=%.0f ok=%v err=%v", uid, eq, ok, err)
+		}
+	}
+	// 窗内再次改值并再调：终值已写，当日不再覆盖（每账号一次）
+	for _, uid := range []string{"u_a", "u_b"} {
+		if err := db.UpsertRealAccount(store.RealAccount{UserID: uid, TotalAsset: 30000}); err != nil {
+			t.Fatalf("UpsertRealAccount(%s): %v", uid, err)
+		}
+	}
+	clock = time.Date(2026, 12, 23, 15, 1, 0, 0, cntime.Loc)
+	e.recordDailyEquitySnapshot()
+	for _, uid := range []string{"u_a", "u_b"} {
+		eq, _, _, _, _ := db.LatestEquitySnapshot(uid, day, day)
+		if eq != 52000 {
+			t.Fatalf("成员 %s 终值已写后当日不应再覆盖, got eq=%.0f", uid, eq)
+		}
+	}
+}
+
+// TestSizingContextPublishesMarketFactorAndAccountScale sizingContextFor 同时带出三层读数：
+// 账户回撤只进 AccountScale，不改 MarketFactor/MS。
+func TestSizingContextPublishesMarketFactorAndAccountScale(t *testing.T) {
+	db := newProbeTestDB(t)
+	uid := "u_ctx"
+	clock := time.Date(2026, 12, 23, 10, 15, 0, 0, cntime.Loc)
+	today := clock.Format("2006-01-02")
+	yesterday := clock.AddDate(0, 0, -1).Format("2006-01-02")
+	if err := db.RecordEquitySnapshot(uid, yesterday, 200000); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordEquitySnapshot(uid, today, 100000); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{userID: uid, realStore: db, cfgMgr: config.NewManagerWithRules(&config.Rules{})}
+	e.SetClock(func() time.Time { return clock })
+	ctxA := e.sizingContextFor(uid)
+	if math.Abs(ctxA.AccountScale-0.20) > 1e-6 {
+		t.Fatalf("AccountScale 应为 0.20（0.10/0.50）, got=%.4f", ctxA.AccountScale)
+	}
+	if ctxA.MarketFactor <= 0 || ctxA.MS <= 0 {
+		t.Fatalf("MarketFactor/MS 应为有效读数, got mf=%.4f ms=%.4f", ctxA.MarketFactor, ctxA.MS)
+	}
+	if math.Abs(ctxA.MarketFactor-ctxA.MS) > 1e-12 {
+		t.Fatalf("无 riskBudgetCap 时 MarketFactor 应与有效 MS 一致, got mf=%.4f ms=%.4f", ctxA.MarketFactor, ctxA.MS)
+	}
+	// 改变回撤不应改变 MarketFactor/MS（只改 AccountScale）
+	if err := db.RecordEquitySnapshot(uid, today, 150000); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.sizingCtxCache = map[string]sizingCtx{}
+	e.mu.Unlock()
+	ctxB := e.sizingContextFor(uid)
+	if math.Abs(ctxB.MarketFactor-ctxA.MarketFactor) > 1e-12 || math.Abs(ctxB.MS-ctxA.MS) > 1e-12 {
+		t.Fatalf("回撤变化不得改 MarketFactor/MS: A(%.4f/%.4f) B(%.4f/%.4f)", ctxA.MarketFactor, ctxA.MS, ctxB.MarketFactor, ctxB.MS)
+	}
+	if math.Abs(ctxB.AccountScale-0.10/0.25) > 1e-6 {
+		t.Fatalf("AccountScale 应随回撤变 0.4, got=%.4f", ctxB.AccountScale)
 	}
 }
 

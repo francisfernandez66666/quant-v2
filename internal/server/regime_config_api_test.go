@@ -312,7 +312,7 @@ func TestRegimeConfigFineSizingRoundTrip(t *testing.T) {
 	if got.EmotionScales["退潮"] != 0.40 || got.EmotionScales["背离"] != 0.60 {
 		t.Fatalf("emotion_scales 应只改退潮且保留背离, got %v", got.EmotionScales)
 	}
-	if got.MaxDrawdownPct != 0.15 {
+	if got.MaxDrawdownPct == nil || *got.MaxDrawdownPct != 0.15 {
 		t.Fatalf("max_drawdown_pct 未落盘, got %v", got.MaxDrawdownPct)
 	}
 	if got.HolidayBlockNew == nil || !*got.HolidayBlockNew {
@@ -688,5 +688,79 @@ func TestRegimeConfigSizingTSubKeys(t *testing.T) {
 	}
 	if got, _ := tv2["min_amplitude_pct"].(float64); got != 3.5 {
 		t.Fatalf("min_amplitude_pct 应更新为 3.5，got %v", tv2["min_amplitude_pct"])
+	}
+}
+
+// TestRegimeConfigMaxDrawdownTriState §MARKET-SCALE-ACCOUNT-CAP（2026-12-23）：
+// max_drawdown_pct 三态：缺键默认 0.10；显式 0 往返落盘 0 且 GET 回显 0（不被默认吞掉）；
+// 负值后端无范围校验，原样回显且不崩溃（前端 nonNegRatio 拦截）。
+func TestRegimeConfigMaxDrawdownTriState(t *testing.T) {
+	s, admin, cfgPath := newRegimeTestServer(t)
+
+	// ① 缺键 → 默认 0.10
+	rr := adminDo(s, adminReq(s, admin, http.MethodGet, "/api/config/regime", ""))
+	if rr.Code != 200 {
+		t.Fatalf("GET 应 200, got %d", rr.Code)
+	}
+	_, sizing, _ := decodeRegime(t, rr.Body.String())
+	if got, ok := sizing["max_drawdown_pct"].(float64); !ok || got != 0.10 {
+		t.Fatalf("缺键应回显默认 0.10, got %v (present=%v)", sizing["max_drawdown_pct"], ok)
+	}
+
+	// ② 显式 0：POST 往返、GET 回显 0、落盘指针为 0（不是 nil）
+	rr2 := adminDo(s, adminReq(s, admin, http.MethodPost, "/api/config/regime",
+		`{"sizing":{"max_drawdown_pct":0}}`))
+	if rr2.Code != 200 {
+		t.Fatalf("写 max_drawdown_pct=0 应 200, got %d body=%s", rr2.Code, rr2.Body.String())
+	}
+	_, sizing2, _ := decodeRegime(t, rr2.Body.String())
+	v, present := sizing2["max_drawdown_pct"]
+	if !present {
+		t.Fatalf("显式 0 被省略（前端会回落默认 0.10）: %s", rr2.Body.String())
+	}
+	if got, ok := v.(float64); !ok || got != 0 {
+		t.Fatalf("POST 响应应回显 0, got %v (%T)", v, v)
+	}
+	rr3 := adminDo(s, adminReq(s, admin, http.MethodGet, "/api/config/regime", ""))
+	if rr3.Code != 200 {
+		t.Fatalf("GET 应 200, got %d", rr3.Code)
+	}
+	_, sizing3, _ := decodeRegime(t, rr3.Body.String())
+	if got, ok := sizing3["max_drawdown_pct"].(float64); !ok || got != 0 {
+		t.Fatalf("GET 应回显显式 0, got %v", sizing3["max_drawdown_pct"])
+	}
+	reloaded := config.NewManager(cfgPath)
+	store2 := auth.NewManager(filepath.Dir(cfgPath))
+	if err := store2.Init(); err != nil {
+		t.Fatalf("reopen auth store: %v", err)
+	}
+	reloaded.SetStore(store2)
+	got, _ := reloaded.GetSizingConfigFor(admin.ID)
+	if got.MaxDrawdownPct == nil || *got.MaxDrawdownPct != 0 {
+		t.Fatalf("显式 0 应落盘为指针 0, got %v", got.MaxDrawdownPct)
+	}
+	if got.MaxDrawdownPctOf() != 0 {
+		t.Fatalf("MaxDrawdownPctOf 应为 0（关闭）, got %v", got.MaxDrawdownPctOf())
+	}
+
+	// ③ 负值：后端不拦（前端 nonNegRatio 拦），原样回显且不崩溃
+	rr4 := adminDo(s, adminReq(s, admin, http.MethodPost, "/api/config/regime",
+		`{"sizing":{"max_drawdown_pct":-0.05}}`))
+	if rr4.Code != 200 {
+		t.Fatalf("负值后端无范围校验应 200, got %d body=%s", rr4.Code, rr4.Body.String())
+	}
+	_, sizing4, _ := decodeRegime(t, rr4.Body.String())
+	if got, ok := sizing4["max_drawdown_pct"].(float64); !ok || got != -0.05 {
+		t.Fatalf("负值应原样回显 -0.05, got %v", sizing4["max_drawdown_pct"])
+	}
+	reloaded2 := config.NewManager(cfgPath)
+	store3 := auth.NewManager(filepath.Dir(cfgPath))
+	if err := store3.Init(); err != nil {
+		t.Fatalf("reopen auth store 3: %v", err)
+	}
+	reloaded2.SetStore(store3)
+	got2, _ := reloaded2.GetSizingConfigFor(admin.ID)
+	if got2.MaxDrawdownPct == nil || *got2.MaxDrawdownPct != -0.05 {
+		t.Fatalf("负值应落盘原样, got %v", got2.MaxDrawdownPct)
 	}
 }

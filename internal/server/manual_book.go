@@ -68,7 +68,9 @@ type manualAdjustItem struct {
 	AnchorPrice  *float64 `json:"anchor_price,omitempty"`
 	HighestPrice *float64 `json:"highest_price,omitempty"`
 	CostPrice    *float64 `json:"cost_price,omitempty"`
-	UserID       string   `json:"user_id,omitempty"` // 收下但永不采信（§安全 T1）
+	// FlowKind 仅 set_cash 的资金用途分类：""/external/dividend/fee（缺键=未分类）。
+	FlowKind string `json:"flow_kind,omitempty"`
+	UserID   string `json:"user_id,omitempty"` // 收下但永不采信（§安全 T1）
 }
 
 // manualBookReq POST /api/qmt/manual-positions 的请求体。
@@ -148,7 +150,21 @@ func (s *Server) handleManualPositionsPost(w http.ResponseWriter, r *http.Reques
 		// 把 HTTP 形状翻成 store 请求：qty 是指针，缺键必须保持「没填」而不是折成 0；
 		// asof 已由 NormalizeManualAsOf 判过，User 只取登录态（请求体自报的 UserID 上面已丢弃）。
 		// English: translate the HTTP shape without collapsing "missing" into zero.
-		adj := store.ManualAdjustReq{Op: strings.TrimSpace(item.Op), TsCode: item.TsCode, Price: item.Price, AsOf: asof, User: uid}
+		// flow_kind 只允许白名单值；非 set_cash 动作带用途分类一律整笔拒收（不静默丢弃）。
+		op := strings.TrimSpace(item.Op)
+		flowKind := strings.TrimSpace(item.FlowKind)
+		switch flowKind {
+		case "", "external", "dividend", "fee":
+		default:
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("非法 flow_kind=%q（允许 external/dividend/fee 或空）", item.FlowKind))
+			return
+		}
+		if op != string(store.ManualOpSetCash) && flowKind != "" {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("仅 set_cash 允许 flow_kind（op=%q）", item.Op))
+			return
+		}
+		// 校验通过后组装 store 改账请求：用途分类随请求落流水，账号归属只取登录态。
+		adj := store.ManualAdjustReq{Op: strings.TrimSpace(item.Op), TsCode: item.TsCode, Price: item.Price, FlowKind: flowKind, AsOf: asof, User: uid}
 		if item.Qty != nil {
 			adj.Qty = *item.Qty
 		}
@@ -157,6 +173,7 @@ func (s *Server) handleManualPositionsPost(w http.ResponseWriter, r *http.Reques
 		adj.AnchorPrice = item.AnchorPrice
 		adj.HighestPrice = item.HighestPrice
 		adj.CostPrice = item.CostPrice
+		// 调用 store 改账：非法值按 400 回给录入人，其它错误按 500。
 		res, err := db.AdjustManualBook(uid, adj, cntime.DayOf(cntime.Now()))
 		if err != nil {
 			if errors.Is(err, store.ErrInvalidManualAdjust) {
@@ -166,10 +183,15 @@ func (s *Server) handleManualPositionsPost(w http.ResponseWriter, r *http.Reques
 			writeError(w, 500, "adjust manual book failed: "+err.Error())
 			return
 		}
+		// 审计留痕：空用途分类记 unclassified，与流水实际存储口径一致。
+		auditKind := res.FlowKind
+		if auditKind == "" {
+			auditKind = "unclassified"
+		}
 		opslog.Audit("manual_book_adjust", uid, uid,
-			fmt.Sprintf("op=%s code=%s 本笔=%d@%.2f 改后持仓=%d 资金=%.0f→%.0f seeded_from=%s/%s asof=%s",
+			fmt.Sprintf("op=%s code=%s 本笔=%d@%.2f 改后持仓=%d 资金=%.0f→%.0f seeded_from=%s/%s flow_kind=%s asof=%s",
 				res.Op, res.TsCode, res.DealQty, res.Price, res.Qty, res.Cash, res.CashAfter,
-				res.SeededFrom, res.CashSeeded, asof))
+				res.SeededFrom, res.CashSeeded, auditKind, asof))
 		out, err := s.manualBookReadout(uid)
 		if err != nil {
 			writeError(w, 500, "read back manual book failed: "+err.Error())

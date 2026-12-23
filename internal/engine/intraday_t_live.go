@@ -408,9 +408,11 @@ func (r *tLiveRound) publishTFunds() {
 	if r == nil || r.st == nil {
 		return
 	}
+	// 旧 t_quota 字段兼容展示：按纯市场因子派生（不含 riskBudgetCap/账户回撤），
+	// 新口径以 TPoolRoom/TPoolRemain 为准。
 	tQuota := 0.0
-	if ms := math.Min(r.p.MarketScale, 1.0); ms < 1 {
-		tQuota = r.total * (1 - ms)
+	if mf := math.Min(r.p.MarketFactor, 1.0); mf < 1 {
+		tQuota = r.total * (1 - mf)
 	}
 	cashT, _ := r.cashForT() // 口径不可得时回 0（cash_ok 字段已经说明"不可得"，不拿 0 冒充）
 	_, done, _, _, openNow, pnlNet, pnlGross := r.st.dayLedger()
@@ -427,7 +429,7 @@ func (r *tLiveRound) publishTFunds() {
 		// 「资金帧上的池」比「实际开腿用的池」大，屏上显示还有 8 万、下单只给 5 万（双账）。
 		_, curStrat, _, _ := r.targetCurRoom()
 		poolReading = book.TPoolRoomOf(book.TPoolInput{
-			Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketScale,
+			Total: r.total, Ceiling: sc.MaxTotalPositionPct, MS: r.p.MarketFactor,
 			TM:     signalctl.TargetMultiplierForIntent(side, "new"),
 			Ramp:   signalctl.SideTimeRamp(side, r.now),
 			BuyLeg: r.book.BuyLegValue, SellLeg: r.book.SellLegValue,
