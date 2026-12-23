@@ -485,19 +485,14 @@ func (d *DB) OrderDayByID(orderID string) (string, bool, error) {
 // 查不到返回全零（调用方据此走推导）。
 // English: read the signal columns already persisted on an order row; zero means "no order row"
 // and the caller must fall back to derivation.
-func (d *DB) OrderSignalAttribution(orderID, userID string) (price float64, label, kind, source string) {
+func (d *DB) OrderSignalAttribution(orderID, userID, code, tradedAt string) (price float64, label, kind, source string) {
 	if strings.TrimSpace(orderID) == "" {
 		return 0, "", "", ""
 	}
+	where, args := orderFillLookupWhere(orderID, userID, code, tradedAt)
 	q := `SELECT COALESCE(signal_price,0), COALESCE(signal_label,''),
 	             COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
-	        FROM orders WHERE order_id=?`
-	args := []any{orderID}
-	if userID != "" {
-		q += ` AND (user_id='' OR user_id=?)`
-		args = append(args, userID)
-	}
-	q += ` LIMIT 1`
+	        FROM orders WHERE ` + where
 	_ = d.db.QueryRow(q, args...).Scan(&price, &label, &kind, &source)
 	return price, label, kind, source
 }

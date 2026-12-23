@@ -280,14 +280,9 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	if f.MarketVWAP <= 0 {
 		var mv float64
 		var src, asOf string
+		where, args := orderFillLookupWhere(f.OrderID, f.UserID, f.Code, f.TradedAt)
 		q := `SELECT COALESCE(market_vwap,0), COALESCE(vwap_source,''), COALESCE(vwap_as_of,'')
-			FROM orders WHERE order_id=?`
-		args := []any{f.OrderID}
-		if f.UserID != "" {
-			q += ` AND (user_id='' OR user_id=?)`
-			args = append(args, f.UserID)
-		}
-		q += ` LIMIT 1`
+			FROM orders WHERE ` + where
 		if err := tx.QueryRow(q, args...).Scan(&mv, &src, &asOf); err == nil && mv > 0 {
 			f.MarketVWAP, f.VWAPSource, f.VWAPAsOf = mv, src, asOf
 		}
@@ -301,15 +296,10 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	if f.SignalPrice <= 0 || f.SignalKind == "" {
 		var sp float64
 		var label, kind, source string
+		where, args := orderFillLookupWhere(f.OrderID, f.UserID, f.Code, f.TradedAt)
 		q := `SELECT COALESCE(signal_price,0), COALESCE(signal_label,''),
 		             COALESCE(signal_kind,''), COALESCE(signal_price_source,'')
-		        FROM orders WHERE order_id=?`
-		args := []any{f.OrderID}
-		if f.UserID != "" {
-			q += ` AND (user_id='' OR user_id=?)`
-			args = append(args, f.UserID)
-		}
-		q += ` LIMIT 1`
+		        FROM orders WHERE ` + where
 		if err := tx.QueryRow(q, args...).Scan(&sp, &label, &kind, &source); err == nil {
 			if f.SignalPrice <= 0 && sp > 0 {
 				f.SignalPrice = sp

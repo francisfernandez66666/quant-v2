@@ -146,7 +146,7 @@ func (s *Server) carrierTPPlanEntryOf(uid, code, day string) (carrierTPPlanEntry
 func (s *Server) fillSignalAttribution(db *store.DB, uid, orderID, code, signalID, tradedAt string) (price float64, source, label, kind string) {
 	// 委托行四列先读出来：价格只在它**没价**时才被推导覆盖（有价就是云端下单时点的真值），
 	// 标签与腿身份则可以补空——委托行有价但没标签是历史常态，不是"不许补"。
-	price, label, kind, source = db.OrderSignalAttribution(orderID, uid)
+	price, label, kind, source = db.OrderSignalAttribution(orderID, uid, code, tradedAt)
 	day := cntime.CompactDay(tradeDayOfTradedAt(tradedAt))
 	if day == "" {
 		day = cntime.DayCompactOf(cntime.Now())

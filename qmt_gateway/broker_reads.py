@@ -524,6 +524,13 @@ def _recent_cutoff(today, max_age_days):
     return time.strftime("%Y%m%d", time.localtime(start - (days - 1) * 86400))
 
 
+def _real_under(path_real, root_real):
+    """Whitelist check on already-resolved real paths (separator-bounded)."""
+    if path_real == root_real:
+        return True
+    return path_real.startswith(root_real.rstrip(os.sep) + os.sep)
+
+
 def discover_exports_recent(roots, allowed_roots=None, today=None, max_age_days=2):
     """§UPLINK-SINGLE-WALK（2026-11-23）：先按**文件名日期**剪枝，再走同一套四道准入闸。
 
@@ -538,14 +545,71 @@ def discover_exports_recent(roots, allowed_roots=None, today=None, max_age_days=
     `today` 由调用方给（北京时间交易日，与 day-keyed 账本同一把尺子），缺省不剪枝。
     """
     cutoff = _recent_cutoff(today, max_age_days) if today else ""
-    paths = []
-    for full in _walk_files(roots):
-        if cutoff:
-            day = export_date_of(os.path.basename(full))
-            if day and day < cutoff:
+    allowed = tuple(allowed_roots if allowed_roots is not None else EXPORT_ROOT_WHITELIST)
+    if not allowed:
+        return []
+    allowed_real = [os.path.realpath(r) for r in allowed]
+    found = []
+    for root in tuple(roots or []):
+        root = str(root)
+        try:
+            if not os.path.isdir(root):
                 continue
-        paths.append(full)
-    return discover_exports(paths, allowed_roots)
+            root_real = os.path.realpath(root)
+        except OSError:
+            continue
+        if not any(_real_under(root_real, ar) for ar in allowed_real):
+            continue
+        stack = [(root, root_real)]
+        while stack:
+            dirpath, _dirreal = stack.pop()
+            try:
+                with os.scandir(dirpath) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if name.startswith("."):
+                            continue
+                        child_path = entry.path
+                        child_real = os.path.realpath(child_path)
+                        if not any(_real_under(child_real, ar) for ar in allowed_real):
+                            continue
+                        stack.append((child_path, child_real))
+                        continue
+                    if entry.is_symlink():
+                        full = os.path.realpath(entry.path)
+                        if not any(_real_under(full, ar) for ar in allowed_real):
+                            continue
+                        if not os.path.isfile(full):
+                            continue
+                        base = os.path.basename(full)
+                    else:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        full = entry.path
+                        base = name
+                    if cutoff:
+                        day = export_date_of(base)
+                        if day and day < cutoff:
+                            continue
+                    if SKIP_NAME_PAT.search(base):
+                        continue
+                    ext = os.path.splitext(base)[1].lower()
+                    if ext in BINARY_EXTS or ext not in TEXT_EXTS:
+                        continue
+                    kind = classify_name(base)
+                    if not kind:
+                        continue
+                    st = entry.stat(follow_symlinks=False) if not entry.is_symlink() else os.stat(full)
+                    found.append(ExportFile(full, kind, size=st.st_size, mtime=st.st_mtime))
+                except OSError:
+                    continue
+    found.sort(key=lambda e: e.mtime, reverse=True)
+    return found
 
 
 def _require_text_format(path):

@@ -65,7 +65,7 @@ LOG = logging.getLogger("qmt_gateway.report_uplink")
 # 本模块自身版本（进心跳 reason，与执行器版本分开——排查时要知道断的是哪一段）。
 # §ORDER-STAMP（2026-12-16）：日期/委托量修复批升级到 v02；push 后 leg_status 的
 # uplink_version 必须变化，这是"改过的上行腿真的到达盒子"的唯一到达证明。
-UPLINK_VERSION = "uplink-v02-20261218"
+UPLINK_VERSION = "uplink-v03-20261223"
 
 # 北京时间轴（回报时间串一律 +08:00，与 handler._now_cn / Go cntime 同源，不自造第三种）。
 _BJ = timezone(timedelta(hours=8))
@@ -415,7 +415,7 @@ def _event_hash(event):
 import box_liveness
 from box_liveness import (DEFAULT_CLIENT_PROCESS, STRATEGY_LOG_PREFIX,  # noqa: F401
                           client_process_state, client_process_state_by_path,
-                          strategy_log_snapshot)
+                          pid_alive as _pid_alive, strategy_log_snapshot)
 
 _MINUTE_CODE_RE = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$")
 _MINUTE_DAY_RE = re.compile(r"^\d{8}$")
@@ -1089,32 +1089,42 @@ class ReportUplink:
         """
         # §UPLINK-SINGLE-WALK：每轮重置一次候选清单，四类读数共享同一份扫描结果。
         self._scan = None
+        wanted = set(str(t) for t in types) if types else None
+
+        def keep(etype):
+            return wanted is None or etype in wanted
+
         events = []
-        events.extend(self._build_positions_event())
-        events.extend(self._build_account_event())
-        events.extend(self._build_order_events())
-        events.extend(self._build_fill_events())
+        if keep("positions"):
+            events.extend(self._build_positions_event())
+        if keep("account"):
+            events.extend(self._build_account_event())
+        if keep("order"):
+            events.extend(self._build_order_events())
+        if keep("trade"):
+            events.extend(self._build_fill_events())
         # §HUANGTAI P4：holdings_watch 只在 T10 显式点名时构造——T8 保持原四类+fills
         # 的节拍，避免两枚任务各发一份成交派生观测行（同一件事两个哈希）。
-        if types and "holdings_watch" in types:
+        if wanted is not None and "holdings_watch" in wanted:
             events.extend(self._build_holdings_watch_events())
-        if self.shadow_mode == SHADOW_MODE_RECONSTRUCT:
-            events.extend(self._build_shadow_reconstructed())
-        else:
-            events.extend(self._build_shadow_events())
-        hb = self._build_heartbeat()
-        if hb is not None:
-            events.append(hb)
+        if keep("carrier_shadow"):
+            if self.shadow_mode == SHADOW_MODE_RECONSTRUCT:
+                events.extend(self._build_shadow_reconstructed())
+            else:
+                events.extend(self._build_shadow_events())
+        if keep("heartbeat"):
+            hb = self._build_heartbeat()
+            if hb is not None:
+                events.append(hb)
         # SELL-OBS-HOTRELOAD: T8 不带 --types 时自动包含；T10 显式点名才发。
         if not types or SELL_OBS_SNAPSHOT_TYPE in types:
             events.extend(self._build_sell_obs_snapshot_events())
         # MINUTE-K-BOX: T8 includes by default; T10 explicit --types excludes it.
-        if not types or MINUTE_BARS_TYPE in types:
+        if keep(MINUTE_BARS_TYPE):
             events.extend(self._build_minute_bars_events())
-        if types:
-            wanted = set(str(t) for t in types)
+        if wanted is not None:
             events = [e for e in events if e.get("type") in wanted]
-        if self.skips and (not types or "diagnostic" in wanted):
+        if self.skips and keep("diagnostic"):
             # §UPLINK-NOISE（2026-11-23）：diagnostic 携带**当前全部**去重 skip（kind/reason/count），
             # 不带 `at`。内容只在"类别集合变化"时才变（哈希对 count 不敏感，见 _event_hash），
             # 所以状态不变就只发一次，而不是每分钟一条。
@@ -2067,23 +2077,6 @@ def _host_of(url):
     if "://" in text:
         text = text.split("://", 1)[1]
     return text.split("/", 1)[0]
-
-
-def _pid_alive(pid):
-    """pid 是否还活着（跨平台：os.kill(pid, 0) 只做存在性探测，不发信号）。"""
-    if not pid or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # 存在但无权发信号 —— 视为活着（保守方向：别抢别人的锁）
-    except OSError:
-        return False
-    except Exception:  # noqa: BLE001
-        return False
-    return True
 
 
 def acquire_run_lock(state_dir, now_fn=time.time):

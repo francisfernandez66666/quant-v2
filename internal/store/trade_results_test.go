@@ -262,3 +262,65 @@ func TestTradeResultsRebuildFollowsAmendment(t *testing.T) {
 		t.Fatal("空 user_id 重算必须被拒绝（scopedWrite）")
 	}
 }
+
+// TestTradeResultCrossDayOrderIDResolvesDatedKey §REPORT-STAMP 回归：柜台委托号跨日复用
+// 时 orders 把当日冲突行存 <号>@YYYYMMDD，成交回报仍是裸号；挂单价/信号价/VWAP 必须命中
+// 成交日的 dated 行，不得回落到旧日同号，裸键只在同日才采信。
+func TestTradeResultCrossDayOrderIDResolvesDatedKey(t *testing.T) {
+	db := testDB(t)
+	seed := []RealOrder{
+		{OrderID: "3227", SignalID: "ext:2026-12-15:3227", Code: "000088.SZ", Side: "买入",
+			Status: "已撤", Price: 4.79, Qty: 100, CreatedAt: "2026-12-15 14:14:33", UserID: "u1",
+			SignalPrice: 4.79, SignalKind: SignalKindBuyStrategy, SignalPriceSource: SignalPriceExact,
+			MarketVWAP: 4.80, VWAPSource: "sina"},
+		{OrderID: "3227@20261223", SignalID: "ext:2026-12-23:3227", Code: "000513.SZ", Side: "买入",
+			Status: "已成", Price: 29.79, Qty: 500, CreatedAt: "2026-12-23 14:08:40", UserID: "u1",
+			SignalPrice: 29.79, SignalKind: SignalKindBuyStrategy, SignalPriceSource: SignalPriceExact,
+			MarketVWAP: 29.50, VWAPSource: "sina"},
+		{OrderID: "8888", SignalID: "ext:2026-12-15:8888", Code: "000088.SZ", Side: "买入",
+			Status: "已撤", Price: 4.79, Qty: 100, CreatedAt: "2026-12-15 14:14:33", UserID: "u1"},
+	}
+	for _, o := range seed {
+		if _, err := db.UpsertRealOrder(o); err != nil {
+			t.Fatalf("seed order %s: %v", o.OrderID, err)
+		}
+	}
+	if err := db.ApplyRealFill(RealFill{
+		OrderID: "3227", Code: "000513.SZ", Name: "丽珠集团", Side: "买入", Price: 29.79,
+		Qty: 200, Amount: 5958, TradedAt: "2026-12-23 14:11:06",
+		SignalID: "buy:000513.SZ:fac_198:2026-12-23", UserID: "u1",
+	}); err != nil {
+		t.Fatalf("apply fill: %v", err)
+	}
+	rows := ledgerRows(t, db)
+	if len(rows) != 1 {
+		t.Fatalf("台账行数应=1, got %d", len(rows))
+	}
+	if math.Abs(rows[0].LimitPrice-29.79) > 1e-9 {
+		t.Fatalf("跨日同号挂单价应取日期行 29.79, got %v", rows[0].LimitPrice)
+	}
+	var sigPrice, mv float64
+	if err := db.db.QueryRow(`SELECT signal_price, market_vwap FROM fills WHERE order_id='3227' AND code='000513.SZ'`).
+		Scan(&sigPrice, &mv); err != nil {
+		t.Fatalf("读成交继承列: %v", err)
+	}
+	if math.Abs(sigPrice-29.79) > 1e-9 || math.Abs(mv-29.50) > 1e-9 {
+		t.Fatalf("成交继承应命中日期行: signal_price=%v market_vwap=%v", sigPrice, mv)
+	}
+	price, _, _, _ := db.OrderSignalAttribution("3227", "u1", "000513.SZ", "2026-12-23 14:11:06")
+	if math.Abs(price-29.79) > 1e-9 {
+		t.Fatalf("OrderSignalAttribution 应命中日期行 29.79, got %v", price)
+	}
+	// 跨日但没有当日委托行：绝不回落到旧日裸键，挂单价保持 0（未知不冒充）。
+	if err := db.ApplyRealFill(RealFill{
+		OrderID: "8888", Code: "000513.SZ", Side: "买入", Price: 29.79, Qty: 100,
+		Amount: 2979, TradedAt: "2026-12-24 09:31:00",
+		SignalID: "buy:000513.SZ:fac_198:2026-12-24", UserID: "u1",
+	}); err != nil {
+		t.Fatalf("apply next-day fill: %v", err)
+	}
+	rows = ledgerRows(t, db)
+	if math.Abs(rows[0].LimitPrice) > 1e-9 {
+		t.Fatalf("无当日委托行时挂单价应为 0, got %v", rows[0].LimitPrice)
+	}
+}

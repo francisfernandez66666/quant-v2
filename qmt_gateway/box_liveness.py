@@ -104,6 +104,56 @@ def client_process_state(name=DEFAULT_CLIENT_PROCESS, runner=None):
     return "running" if name.lower() in text.lower() else "stopped"
 
 
+def _windows_pid_alive(pid):
+    """Windows PID existence probe via OpenProcess/GetExitCodeProcess.
+
+    os.kill(pid, 0) on Windows raises OSError(errno=22) even for live PIDs, which
+    made stale-lock takeover overwrite active report_uplink runs.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            # Access denied (5): process exists but belongs to another account.
+            return ctypes.get_last_error() == 5
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - conservative: never steal a possibly-live lock
+        return True
+
+
+def pid_alive(pid):
+    """Cross-platform existence probe; Windows uses OpenProcess (not os.kill)."""
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        return _windows_pid_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
 def strategy_log_snapshot(strategy_file):
     """中文：取最近一份策略日志的 (路径, mtime)；读不到返回 None。"""
     if not strategy_file:

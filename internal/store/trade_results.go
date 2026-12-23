@@ -123,13 +123,8 @@ func (d *DB) ensureTradeResults() error {
 // English: one ledger row per buy fill, same transaction as the fills insert.
 func writeTradeResultBuyTx(tx *sql.Tx, f RealFill, fillID int64, now string) error {
 	var limitPrice float64
-	q := `SELECT COALESCE(price,0) FROM orders WHERE order_id=?`
-	args := []any{f.OrderID}
-	if f.UserID != "" {
-		q += ` AND (user_id='' OR user_id=?)`
-		args = append(args, f.UserID)
-	}
-	q += ` LIMIT 1`
+	where, args := orderFillLookupWhere(f.OrderID, f.UserID, f.Code, f.TradedAt)
+	q := `SELECT COALESCE(price,0) FROM orders WHERE ` + where
 	_ = tx.QueryRow(q, args...).Scan(&limitPrice) // 查不到=0（未挂过单/旧格式），不冒充
 	_, err := tx.Exec(`INSERT INTO trade_results
 		(user_id, fill_id, order_id, trade_id, signal_id, code, name, strategy, day,

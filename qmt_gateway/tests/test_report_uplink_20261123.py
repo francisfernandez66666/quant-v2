@@ -314,3 +314,83 @@ class TestSubscriptionRows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDiscoveryPerfAndTypesGate(unittest.TestCase):
+    """2026-12-23: fast discovery (no per-file realpath/stat) and T10 type-gated builders."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tree = _ExportTree(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_recent_discovery_avoids_per_file_realpath(self):
+        for i in range(120):
+            self.tree.put("Order-20261104_%04d.csv" % i,
+                          "代码,委托号,委托状态\n600519,%d,已报\n" % i)
+        calls = []
+        real_realpath = os.path.realpath
+
+        def spy(path, *a, **kw):
+            calls.append(str(path))
+            return real_realpath(path, *a, **kw)
+
+        with mock.patch.object(br.os.path, "realpath", side_effect=spy):
+            hits = br.discover_exports_recent([self.tree.root], [self.tree.root],
+                                              today=TODAY, max_age_days=2)
+        self.assertEqual(len(hits), 120)
+        self.assertLess(len(calls), 12,
+                        "realpath must be per-directory, not per-file (was 187s on 123k files)")
+
+    def test_recent_discovery_still_enforces_whitelist_and_skip_names(self):
+        outside = os.path.join(self._tmp.name, "outside")
+        os.makedirs(outside, exist_ok=True)
+        _write(os.path.join(outside, "Order-20261104_x.csv"), "x\n")
+        os.symlink(outside, os.path.join(self.tree.root, "linkdir"))
+        self.tree.put("~$Order-20261104_tmp.csv", "tmp\n")
+        self.tree.put("Order-20261104_ok.csv", "ok\n")
+        hits = br.discover_exports_recent([self.tree.root], [self.tree.root],
+                                          today=TODAY, max_age_days=2)
+        self.assertEqual([os.path.basename(h.path) for h in hits],
+                         ["Order-20261104_ok.csv"])
+
+    def test_types_narrowing_skips_unrelated_builders(self):
+        fx = _Fixture(self._tmp.name, {
+            "持仓.csv": "代码,名称,数量,可用数量\n600519,贵州茅台,100,100\n",
+            "委托.csv": "代码,委托号,委托状态,买卖标志,价格,数量,时间\n600519,7701,已报,买入,10.0,100,2026-11-04 09:31:00\n",
+            "成交.csv": "代码,委托号,买卖标志,成交均价,成交数量,成交金额,成交时间\n600519,7701,买入,10.05,100,1005.0,2026-11-04 09:31:05\n",
+            "资产.csv": "总资产,可用资金,证券市值\n100000.0,40000.0,60000.0\n",
+        })
+        u = fx.uplink(_Opener())
+        patched = ["_build_positions_event", "_build_account_event", "_build_order_events",
+                   "_build_fill_events", "_build_heartbeat", "_build_minute_bars_events"]
+        patches = [mock.patch.object(u, name, side_effect=AssertionError(name + " called"))
+                   for name in patched]
+        for p in patches:
+            p.start()
+        try:
+            events = u.build_events(types=("carrier_shadow",))
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertTrue(all(e.get("type") == "carrier_shadow" for e in events),
+                        "types narrowing must not build unrelated event classes")
+
+
+class TestWindowsPidAlive(unittest.TestCase):
+    """Windows os.kill(pid, 0) returns EINVAL for live PIDs; must use OpenProcess path."""
+
+    def test_pid_alive_dispatches_windows_probe(self):
+        with mock.patch.object(up.os, "name", "nt"), \
+                mock.patch.object(up.box_liveness, "_windows_pid_alive", return_value=True) as probe, \
+                mock.patch.object(up.os, "kill") as kill:
+            self.assertTrue(up._pid_alive(528))
+        probe.assert_called_once_with(528)
+        kill.assert_not_called()
+
+    def test_pid_alive_posix_live_pid(self):
+        with mock.patch.object(up.os, "name", "posix"):
+            self.assertTrue(up._pid_alive(os.getpid()))
+            self.assertFalse(up._pid_alive(99999999))
