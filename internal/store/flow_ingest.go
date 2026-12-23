@@ -968,22 +968,22 @@ func (d *DB) GetCompleteFlowSectorSnapshot(day string, now time.Time) ([]FlowSec
 	if err := d.ensureFlowIngestSchema(); err != nil {
 		return nil, false
 	}
-	rows, err := d.db.Query(`SELECT collector_id,snapshot_id,complete_at,stats_json FROM flow_snapshot
+	rows, err := d.db.Query(`SELECT collector_id,snapshot_id,complete_at,phase,stats_json FROM flow_snapshot
 		WHERE trade_date=? AND kind='sector' AND status='complete' ORDER BY complete_at DESC`, day)
 	if err != nil {
 		return nil, false
 	}
 	defer rows.Close()
 	type cand struct {
-		cid, sid, completeAt, stats string
+		cid, sid, completeAt, phase, stats string
 	}
 	cands := []cand{}
 	for rows.Next() {
-		var cid, sid, cat, stats string
-		if err := rows.Scan(&cid, &sid, &cat, &stats); err != nil {
+		var cid, sid, cat, phase, stats string
+		if err := rows.Scan(&cid, &sid, &cat, &phase, &stats); err != nil {
 			return nil, false
 		}
-		cands = append(cands, cand{cid, sid, cat, stats})
+		cands = append(cands, cand{cid, sid, cat, phase, stats})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false
@@ -1027,6 +1027,17 @@ func (d *DB) GetCompleteFlowSectorSnapshot(day string, now time.Time) ([]FlowSec
 		}
 		r.Close()
 		if ok && len(out) == expected && len(out) > 0 {
+			if c.phase == "final" {
+				return out, true
+			}
+			completed, err := time.Parse(time.RFC3339, c.completeAt)
+			if err != nil {
+				continue
+			}
+			age := now.Sub(completed)
+			if age < 0 || age > 3*time.Minute {
+				continue
+			}
 			return out, true
 		}
 	}

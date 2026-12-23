@@ -92,6 +92,47 @@ func TestFlowIngestMarketCompleteVisibilityAndFinalPreference(t *testing.T) {
 	}
 }
 
+func TestFlowIngestSectorMultiBatchAndIntradayFreshness(t *testing.T) {
+	db := testDB(t)
+	cid := mustCollector(t, db)
+	day := "20261219"
+	mkRows := func(start, n int) []FlowSectorRow {
+		rows := make([]FlowSectorRow, 0, n)
+		for i := 0; i < n; i++ {
+			rows = append(rows, FlowSectorRow{
+				Code: fmt.Sprintf("BK%04d", start+i), Name: fmt.Sprintf("板块%d", start+i),
+				ChangePct: 1.1, LimitupCnt: 1, VolumeRank: i + 1, Amount: 1e9,
+				NetInflow: 2e7, Turnover: 3e9, FlowPctBps: 10,
+			})
+		}
+		return rows
+	}
+	p1, _ := json.Marshal(FlowSectorPayload{ExpectedTotal: 20, Sectors: mkRows(1, 10)})
+	r1, err := flowTestIngest(t, db, cid, "batch_sec_mb01", "snap_sec_mb", FlowIngestEnvelope{
+		Kind: "sector", Phase: "intraday", TradeDate: day, Seq: 0, IsLast: false,
+		Payload: p1,
+	})
+	if err != nil || r1.Complete {
+		t.Fatalf("first batch should be accepted open: res=%+v err=%v", r1, err)
+	}
+	p2, _ := json.Marshal(FlowSectorPayload{ExpectedTotal: 20, Sectors: mkRows(11, 10)})
+	r2, err := flowTestIngest(t, db, cid, "batch_sec_mb02", "snap_sec_mb", FlowIngestEnvelope{
+		Kind: "sector", Phase: "intraday", TradeDate: day, Seq: 1, IsLast: true,
+		Payload: p2,
+	})
+	if err != nil || !r2.Complete {
+		t.Fatalf("last batch should complete: res=%+v err=%v", r2, err)
+	}
+	now := time.Now()
+	got, ok := db.GetCompleteFlowSectorSnapshot(day, now)
+	if !ok || len(got) != 20 || got[0].Code != "BK0001" || got[19].Code != "BK0020" {
+		t.Fatalf("multi-batch sector snapshot invalid: ok=%v len=%d", ok, len(got))
+	}
+	if _, ok := db.GetCompleteFlowSectorSnapshot(day, now.Add(4*time.Minute)); ok {
+		t.Fatal("stale intraday sector snapshot must not be visible")
+	}
+}
+
 func TestFlowIngestSectorCompleteAndRollback(t *testing.T) {
 	db := testDB(t)
 	cid := mustCollector(t, db)

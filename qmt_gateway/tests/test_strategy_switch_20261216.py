@@ -91,6 +91,53 @@ class StrategySwitchRulesTest(unittest.TestCase):
         self.assertEqual(block2["rule_arm"]["double_bump"], "off")
         self.assertNotIn("double_bump", block2["enabled_strategies"])
 
+    def test_derive_includes_pattern_rules_and_rejects_bad_ones(self):
+        mod = self.mod
+        pat = {"id": "pat_7", "name": "p7",
+               "conds": [{"factor": "Alpha1", "min": 0, "max": 1},
+                         {"factor": "VolShrink"}]}
+        snap = json.loads(json.dumps(self.snap))
+        params = json.loads(json.dumps(self.params))
+        snap["enabled_strategies"] = list(snap["enabled_strategies"]) + ["pat_7"]
+        snap["pattern_rules"] = [pat]
+        block, bad = mod.derive(snap, params)
+        self.assertEqual(bad, [])
+        self.assertEqual(block["pattern_rules"], [{
+            "id": "pat_7", "name": "pat_7",
+            "conds": [{"factor": "Alpha1", "min": 0, "max": 1},
+                      {"factor": "VolShrink"}]}])
+
+        # Missing pattern entry for a whitelisted pat_ id.
+        snap2 = json.loads(json.dumps(self.snap))
+        snap2["enabled_strategies"] = list(snap2["enabled_strategies"]) + ["pat_9"]
+        snap2["pattern_rules"] = []
+        _b, bad2 = mod.derive(snap2, params)
+        self.assertIn("rule_missing:pat_9", bad2)
+
+        # Pattern entry outside the whitelist.
+        snap3 = json.loads(json.dumps(self.snap))
+        snap3["pattern_rules"] = [pat]
+        _b, bad3 = mod.derive(snap3, params)
+        self.assertIn("rule_not_allowed:pat_7", bad3)
+
+        # Pattern references an unknown carrier factor.
+        snap4 = json.loads(json.dumps(self.snap))
+        snap4["enabled_strategies"] = list(snap4["enabled_strategies"]) + ["pat_7"]
+        snap4["pattern_rules"] = [{"id": "pat_7",
+                                   "conds": [{"factor": "NoSuchFactor"}]}]
+        _b, bad4 = mod.derive(snap4, params)
+        self.assertIn("factor_def_missing:pat_7:NoSuchFactor", bad4)
+
+        # Malformed / empty conds rejected.
+        snap5 = json.loads(json.dumps(self.snap))
+        snap5["enabled_strategies"] = list(snap5["enabled_strategies"]) + ["pat_7"]
+        snap5["pattern_rules"] = [{"id": "pat_7", "conds": []}]
+        _b, bad5 = mod.derive(snap5, params)
+        self.assertIn("pattern_conds_empty:pat_7", bad5)
+        snap5["pattern_rules"] = [{"id": "pat_7", "conds": [{"min": 1}]}]
+        _b, bad6 = mod.derive(snap5, params)
+        self.assertIn("pattern_cond_malformed:pat_7", bad6)
+
     def test_derive_keeps_kind_to_go_four_keys(self):
         block, _bad = self._derive()
         self.assertEqual(sorted(block["strategy_kind_to_go"]),
@@ -120,6 +167,43 @@ class CarrierHashAndFallbackTest(unittest.TestCase):
         applied = json.loads('[{"id":"fac_1","name":"factor#1","factors":["A","B"],"weights":[1,2],"directions":[1,1],"buy_threshold":0.5},{"id":"fac_2","factors":["A"],"enabled":false}]')
         got = mod.carrier_effective_hash_from(sub, applied, ["dragon", "n_shape", "fac_1"])
         self.assertEqual(got, "0e05ce52655fc43ad9b79d177ce39160b660f5dec05c33c1ff5527fbed8c3f45")
+
+    def test_hash_with_patterns_matches_go_fixture(self):
+        mod = _load_with_env(HOTRELOAD, "hr_hash_pat", self.env)
+        sub = json.loads('{"qmt":{"strategies":["dragon","n_shape","fac_1","pat_7","pat_8"],"mode":"manual","auto_sell":false,"token":"SECRET2","entry_pullback_pct":0.6,"strategy_amounts":{"dragon":10000},"strategy_allocs":{"dragon":20000}},"sizing":{"enabled":false,"max_total_position_pct":0.8},"paper":{"strategies":[]},"strategy":{"chase_max_gap_pct":0.03}}')
+        applied = json.loads('[{"id":"fac_1","name":"factor#1","factors":["A","B"],"weights":[1,2],"directions":[1,1],"buy_threshold":0.5},{"id":"fac_2","factors":["A"],"enabled":false}]')
+        patterns = json.loads('[{"id":"pat_7","name":"p7","conds":[{"factor":"A","min":0,"max":1},{"factor":"B"}]},{"id":"pat_8","name":"p8","enabled":false,"conds":[{"factor":"A"}]}]')
+        got = mod.carrier_effective_hash_from(
+            sub, applied, ["dragon", "n_shape", "fac_1", "pat_7", "pat_8"],
+            patterns)
+        self.assertEqual(
+            got, "ae76c4be5dd034fa478ad7e4c15bb39b77f337f785ef1d87d310323fde8b5552")
+
+    def test_rebuild_snapshots_merges_applied_patterns_and_filters_disabled(self):
+        build = os.path.join(self.dir, "build", "qmt_gateway")
+        os.makedirs(build, exist_ok=True)
+        with open(os.path.join(build, "strategy_switches_snapshot.json"),
+                  "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        with open(os.path.join(self.dir, "applied_patterns.json"),
+                  "w", encoding="utf-8") as fh:
+            json.dump([
+                {"id": "pat_7", "name": "p7",
+                 "conds": [{"factor": "A", "min": 0, "max": 1}]},
+                {"id": "pat_8", "name": "p8", "enabled": False,
+                 "conds": [{"factor": "A"}]},
+            ], fh)
+        mod = _load_with_env(HOTRELOAD, "hr_rebuild_pat",
+                             dict(self.env, CARRIER_BUILD_DIR=self.dir + "/build"))
+        sel, wl_eff = mod.rebuild_snapshots(
+            {"qmt": {"strategies": ["dragon", "pat_7", "pat_8"]}},
+            [], ["pat_7", "pat_8", "dragon"])
+        self.assertEqual(sel, [])
+        self.assertEqual(wl_eff, ["pat_7", "dragon"])
+        doc = json.load(open(os.path.join(build, "strategy_switches_snapshot.json"),
+                             encoding="utf-8"))
+        self.assertEqual(doc["enabled_strategies"], ["pat_7", "dragon"])
+        self.assertEqual([p["id"] for p in doc["pattern_rules"]], ["pat_7"])
 
     def test_load_live_empty_whitelist_falls_back_to_admin(self):
         target_doc = {"qmt": {"strategies": [], "enabled": True},

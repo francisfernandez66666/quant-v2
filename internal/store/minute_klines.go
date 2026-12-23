@@ -70,11 +70,15 @@ func (d *DB) MinuteBarsByDay(tsCode string, scale int, day string) ([]MinuteBar,
 	// 右边界用 "day 24:00:00"：ts 的时分秒恒为两位、日内最大 "23:55:00"，字典序上"24:"必然大于
 	// 任何真实时刻，于是"前缀范围"等价于"这一天的全部行"，且能吃到 (ts_code,scale,ts) 主键索引
 	// （substr(ts,1,10)=? 的写法要全表扫，回放按日取数会退化成几千次扫描）。
+	iso, ok := minuteDayISO(day)
+	if !ok {
+		return nil, fmt.Errorf("store minute_klines: 非法交易日 %q（须 YYYYMMDD 或 YYYY-MM-DD）", day)
+	}
 	rows, err := d.db.Query(`SELECT ts_code, scale, ts,
 		COALESCE(open,0), COALESCE(high,0), COALESCE(low,0), COALESCE(close,0),
 		COALESCE(vol,0), COALESCE(amount,0)
 		FROM minute_klines WHERE ts_code=? AND scale=? AND ts>=? AND ts<? ORDER BY ts`,
-		tsCode, scale, day+" 00:00:00", day+" 24:00:00")
+		tsCode, scale, iso+" 00:00:00", iso+" 24:00:00")
 	if err != nil {
 		return nil, err
 	}

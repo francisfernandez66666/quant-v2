@@ -245,6 +245,38 @@ func TestAccountLevelDefaultsAlignAdmin(t *testing.T) {
 	_ = dir
 }
 
+// TestCarrierEffectiveHashWithPatterns 校验 applied_patterns 进入有效哈希
+// （与烘焙侧 Python 夹具期望逐字节一致），且 enabled:false 的形态从有效白名单剔除。
+func TestCarrierEffectiveHashWithPatterns(t *testing.T) {
+	s, admin, m, dir := newCarrierDirtyTestServer(t)
+	s.cfg.SetOperatorID(admin.ID)
+	s.researchDir = dir
+	subDoc := `{"qmt":{"strategies":["dragon","n_shape","fac_1","pat_7","pat_8"],"mode":"manual","auto_sell":false,"token":"SECRET2","entry_pullback_pct":0.6,"strategy_amounts":{"dragon":10000},"strategy_allocs":{"dragon":20000}},"sizing":{"enabled":false,"max_total_position_pct":0.8},"paper":{"strategies":[]},"strategy":{"chase_max_gap_pct":0.03}}`
+	if err := m.SetConfig("u_sub", "quant_config_json_v1", subDoc); err != nil {
+		t.Fatal(err)
+	}
+	applied := `[{"id":"fac_1","name":"factor#1","factors":["A","B"],"weights":[1,2],"directions":[1,1],"buy_threshold":0.5},{"id":"fac_2","factors":["A"],"enabled":false}]`
+	if err := os.WriteFile(filepath.Join(dir, "applied_factors.json"), []byte(applied), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patterns := `[{"id":"pat_7","name":"p7","conds":[{"factor":"A","min":0,"max":1},{"factor":"B"}]},{"id":"pat_8","name":"p8","enabled":false,"conds":[{"factor":"A"}]}]`
+	if err := os.WriteFile(filepath.Join(dir, "applied_patterns.json"), []byte(patterns), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h, eff, raw := s.carrierEffectiveHashAndWL("u_sub")
+	const want = "ae76c4be5dd034fa478ad7e4c15bb39b77f337f785ef1d87d310323fde8b5552"
+	if h != want {
+		t.Fatalf("pattern hash mismatch: got %s want %s", h, want)
+	}
+	if strings.Join(eff, ",") != "dragon,n_shape,fac_1,pat_7" {
+		t.Fatalf("effective whitelist = %v", eff)
+	}
+	if strings.Join(raw, ",") != "dragon,n_shape,fac_1,pat_8,pat_7" &&
+		strings.Join(raw, ",") != "dragon,n_shape,fac_1,pat_7,pat_8" {
+		t.Fatalf("raw whitelist = %v", raw)
+	}
+}
+
 // TestCarrierEffectiveHashCanonicalParity §7.5.4：canonical JSON 固定期望（与烘焙侧 Python
 // carrier_effective_hash_from 的夹具期望逐字节一致）；mode/auto_sell/全局 strategy 不进哈希，
 // 账号级 carrier 字段/amounts/allocs 进哈希，token 被 scrub。

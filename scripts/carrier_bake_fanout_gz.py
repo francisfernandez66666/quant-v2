@@ -24,6 +24,7 @@
 
 import argparse
 import datetime
+import fcntl
 import json
 import os
 import shutil
@@ -533,70 +534,134 @@ def _account_whitelist(uid):
     return []
 
 
-def bake_one(uid, timeout_sec, extra_args):
-    work = rebuild_stage(uid)
-    env = dict(os.environ)
-    env.update({
-        "CARRIER_BUILD_DIR": work,
-        "QUANT_DATA_DIR": DATA_DIR,
-        "CARRIER_OUT_DIR": OUT_DIR,
-        # 老变量继续传：单账号兼容口（脚本认 --account-uid 优先，这里只是显式化）。
-        "OWNER_UID": uid,
-        "ACCOUNT_UID": uid,
-    })
-    cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid, "--no-pregen"] + list(extra_args)
-    # ★ `--no-pregen`：单账号预算 300s，而烘内 pregen 实测 277s（12-04 08:32 现场被砍在 300s）。
-    #   precalc / sector_map 是**全局一次**的活，由 pregen(08:35) / sector-map(08:20) timer 产出，
-    #   staging 会把当天那份一起拷进来 ⇒ 子进程不再重复跑。
-    print("FANOUT_ACCOUNT uid=%s build=%s" % (uid, work))
+def acquire_account_lock(uid):
+    """Try the same per-account lock that carrier_hot_reload_gz.py takes.
+
+    The regular hotreload timer and the urgent side-policy service can overlap on
+    the same account. Holding this lock across rebuild_stage + bake prevents one
+    run from rebuilding the staging tree under another run that is still baking.
+    Returns (state, fh) with state in ("locked", "busy", "unavailable").
+    """
+    if not os.path.isdir(DATA_DIR):
+        return "unavailable", None
+    path = os.path.join(DATA_DIR, "carrier_hotreload_%s.lock" % uid)
     try:
-        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        print("FANOUT_ACCOUNT_TIMEOUT uid=%s timeout=%ds" % (uid, timeout_sec))
-        return 1
-    out = (r.stdout or "") + (r.stderr or "")
-    relay_critical(uid, out)
-    for line in out.strip().splitlines()[-8:]:
-        print("  [%s] %s" % (uid, line))
-    # §WL-SELFCHECK（2026-12-16 / F-4）：发布前断言 stage 产物的白名单不含本账号 auth 之外
-    # 的条目（挡 12-14 那次 stage 混进别账号 50 项的串味）。只判"多出来的"：少条目是合法的
-    # （战法库停用会被 rebuild_snapshots 滤掉），多条目才是串味的指纹。
-    want_set = set(_account_whitelist(uid))
-    stage_doc = read_json(os.path.join(work, "qmt_gateway", "local_executor_params.json")) or {}
-    got_wl = [str(x) for x in ((stage_doc.get("params") or {}).get("enabled_strategies") or [])]
-    extra = [x for x in got_wl if x not in want_set]
-    # 2026-12-16 §7.5.5：want_set 为空也比对（空名单账号的 stage 也必须为空，不得混进别账号白名单）
-    if extra or (not want_set and got_wl):
-        _opslog("carrier", "carrier_bake_result uid=%s ok=0 reason=wl_mismatch stage=%d auth=%d"
-                % (uid, len(got_wl), len(want_set)))
-        print("FANOUT_WL_MISMATCH uid=%s stage=%d auth=%d extra=%s"
-              % (uid, len(got_wl), len(want_set), ",".join(extra[:5])))
-        return 1
-    # 即使 bake 返回 NOTHING_TO_DO（0）也要回存：这一轮的 staging 是权威的一手状态。
-    persist_account_state(uid, work)
-    if r.returncode != 0:
-        _opslog("carrier", "carrier_bake_result uid=%s ok=0 rc=%d" % (uid, r.returncode))
-        print("FANOUT_ACCOUNT_FAIL uid=%s rc=%d" % (uid, r.returncode))
-        return r.returncode
-    _opslog("carrier", "carrier_bake_result uid=%s ok=1 rc=0" % uid)
-    return 0
+        fh = open(path, "a+")
+    except OSError:
+        return "unavailable", None
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return "busy", None
+    except OSError:
+        fh.close()
+        return "unavailable", None
+    return "locked", fh
+
+
+def release_account_lock(fh):
+    if fh is None:
+        return
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
+
+
+def bake_one(uid, timeout_sec, extra_args):
+    lock_state, lock_fh = acquire_account_lock(uid)
+    if lock_state == "busy":
+        print("FANOUT_ACCOUNT_BUSY uid=%s reason=account_locked" % uid)
+        return 0
+    try:
+        work = rebuild_stage(uid)
+        env = dict(os.environ)
+        env.update({
+            "CARRIER_BUILD_DIR": work,
+            "QUANT_DATA_DIR": DATA_DIR,
+            "CARRIER_OUT_DIR": OUT_DIR,
+            # 老变量继续传：单账号兼容口（脚本认 --account-uid 优先，这里只是显式化）。
+            "OWNER_UID": uid,
+            "ACCOUNT_UID": uid,
+        })
+        if lock_state == "locked":
+            env["CARRIER_ACCOUNT_LOCK_HELD"] = "1"
+        cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid, "--no-pregen"] + list(extra_args)
+        # ★ `--no-pregen`：单账号预算 300s，而烘内 pregen 实测 277s（12-04 08:32 现场被砍在 300s）。
+        #   precalc / sector_map 是**全局一次**的活，由 pregen(08:35) / sector-map(08:20) timer 产出，
+        #   staging 会把当天那份一起拷进来 ⇒ 子进程不再重复跑。
+        print("FANOUT_ACCOUNT uid=%s build=%s" % (uid, work))
+        try:
+            r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            print("FANOUT_ACCOUNT_TIMEOUT uid=%s timeout=%ds" % (uid, timeout_sec))
+            return 1
+        out = (r.stdout or "") + (r.stderr or "")
+        relay_critical(uid, out)
+        for line in out.strip().splitlines()[-8:]:
+            print("  [%s] %s" % (uid, line))
+        # A child that raced an older lock owner reports 75: treat as benign busy, not failure.
+        if r.returncode == 75:
+            print("FANOUT_ACCOUNT_BUSY uid=%s reason=lock_busy" % uid)
+            return 0
+        # §WL-SELFCHECK（2026-12-16 / F-4）：发布前断言 stage 产物的白名单不含本账号 auth 之外
+        # 的条目（挡 12-14 那次 stage 混进别账号 50 项的串味）。只判"多出来的"：少条目是合法的
+        # （战法库停用会被 rebuild_snapshots 滤掉），多条目才是串味的指纹。
+        want_set = set(_account_whitelist(uid))
+        stage_doc = read_json(os.path.join(work, "qmt_gateway", "local_executor_params.json")) or {}
+        got_wl = [str(x) for x in ((stage_doc.get("params") or {}).get("enabled_strategies") or [])]
+        extra = [x for x in got_wl if x not in want_set]
+        # 2026-12-16 §7.5.5：want_set 为空也比对（空名单账号的 stage 也必须为空，不得混进别账号白名单）
+        if extra or (not want_set and got_wl):
+            _opslog("carrier", "carrier_bake_result uid=%s ok=0 reason=wl_mismatch stage=%d auth=%d"
+                    % (uid, len(got_wl), len(want_set)))
+            print("FANOUT_WL_MISMATCH uid=%s stage=%d auth=%d extra=%s"
+                  % (uid, len(got_wl), len(want_set), ",".join(extra[:5])))
+            return 1
+        # 即使 bake 返回 NOTHING_TO_DO（0）也要回存：这一轮的 staging 是权威的一手状态。
+        persist_account_state(uid, work)
+        if r.returncode != 0:
+            _opslog("carrier", "carrier_bake_result uid=%s ok=0 rc=%d" % (uid, r.returncode))
+            print("FANOUT_ACCOUNT_FAIL uid=%s rc=%d" % (uid, r.returncode))
+            return r.returncode
+        _opslog("carrier", "carrier_bake_result uid=%s ok=1 rc=0" % uid)
+        return 0
+    finally:
+        release_account_lock(lock_fh)
 
 
 def publish_one(uid, timeout_sec):
     """A7 两阶段的发布腿：不重建 staging，只消费上一腿留下的发布意图。"""
-    env = dict(os.environ)
-    env.update({"CARRIER_BUILD_DIR": stage_dir(uid), "QUANT_DATA_DIR": DATA_DIR,
-                "CARRIER_OUT_DIR": OUT_DIR, "OWNER_UID": uid, "ACCOUNT_UID": uid})
-    cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid, "--publish-only"]
-    print("FANOUT_PUBLISH uid=%s" % uid)
+    lock_state, lock_fh = acquire_account_lock(uid)
+    if lock_state == "busy":
+        print("FANOUT_PUBLISH_BUSY uid=%s reason=account_locked" % uid)
+        return 0
     try:
-        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        print("FANOUT_PUBLISH_TIMEOUT uid=%s" % uid)
-        return 1
-    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-6:]:
-        print("  [%s] %s" % (uid, line))
-    return r.returncode
+        env = dict(os.environ)
+        env.update({"CARRIER_BUILD_DIR": stage_dir(uid), "QUANT_DATA_DIR": DATA_DIR,
+                    "CARRIER_OUT_DIR": OUT_DIR, "OWNER_UID": uid, "ACCOUNT_UID": uid})
+        if lock_state == "locked":
+            env["CARRIER_ACCOUNT_LOCK_HELD"] = "1"
+        cmd = [sys.executable, BAKE_SCRIPT, "--account-uid", uid, "--publish-only"]
+        print("FANOUT_PUBLISH uid=%s" % uid)
+        try:
+            r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            print("FANOUT_PUBLISH_TIMEOUT uid=%s" % uid)
+            return 1
+        for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-6:]:
+            print("  [%s] %s" % (uid, line))
+        if r.returncode == 75:
+            print("FANOUT_PUBLISH_BUSY uid=%s reason=lock_busy" % uid)
+            return 0
+        return r.returncode
+    finally:
+        release_account_lock(lock_fh)
 
 
 def main():

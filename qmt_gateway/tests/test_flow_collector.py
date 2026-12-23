@@ -313,6 +313,120 @@ class TestParsersAndBuilders(_Base):
             with self.assertRaises(RuntimeError):
                 col._sector_env("intraday", _TODAY)
 
+    def test_sector_envs_shard_by_target_size_and_keep_server_contract(self):
+        rows = [_sector_row("BK%04d" % i, "板块名称%02d%s" % (i, "X" * 40)) for i in range(1, 31)]
+        col = self.collector()
+        col.cfg["stock_batch_target_bytes"] = 900
+        with mock.patch.object(flow_proxy, "fetch_clist_now",
+                               return_value=_clist_payload(rows, total=len(rows))):
+            envs = col._sector_envs("intraday", _TODAY)
+        self.assertGreater(len(envs), 1)
+        self.assertEqual([e["seq"] for e in envs], list(range(len(envs))))
+        self.assertEqual([e["is_last"] for e in envs], [False] * (len(envs) - 1) + [True])
+        self.assertEqual(len({e["batch_id"] for e in envs}), len(envs))
+        self.assertEqual(len({e["snapshot_id"] for e in envs}), 1)
+        self.assertEqual(len({e["payload"]["expected_total"] for e in envs}), 1)
+        self.assertEqual(envs[0]["payload"]["expected_total"], len(rows))
+        seen = []
+        for e in envs:
+            self.assertLessEqual(fc.envelope_bytes(e), 900)
+            self.assertTrue(e["payload"]["sectors"])
+            self.assertEqual(e["kind"], "sector")
+            self.assertEqual(e["phase"], "intraday")
+            self.assertNotIn("progress", e)
+            seen.extend(r["code"] for r in e["payload"]["sectors"])
+        self.assertEqual(len(seen), len(rows))
+        self.assertEqual(len(set(seen)), len(rows))
+
+    # 盘中一腿失败不拖死另一腿：market 成功先传，sector 失败只记该腿。
+    def test_intraday_market_uploaded_even_when_sector_fetch_fails(self):
+        col = self.collector()
+        posted = []
+
+        def fake_post(cloud, path, token, env, timeout):
+            posted.append(json.loads(fc.canonical_json(env)))
+            return 200, {"ok": True, "duplicate": False, "complete": True,
+                         "snapshot_id": env["snapshot_id"], "seq": env.get("seq", 0),
+                         "batch_id": env["batch_id"]}
+
+        with mock.patch.object(flow_proxy, "fetch_fflow_now", return_value=_FFLOW_OK), \
+                mock.patch.object(flow_proxy, "fetch_clist_now", return_value=_FFLOW_DOWN), \
+                mock.patch.object(fc, "api_post", side_effect=fake_post):
+            res = col.run_intraday(_TODAY)
+        self.assertEqual(res, "fetch_error")
+        self.assertEqual([e["kind"] for e in posted], ["market"])
+        self.assertEqual(col.consecutive_errors, 1)
+        self.assertIsNone(col._intraday_cycle)
+        self.assertEqual(col.state["pending_batches"], [])
+
+    def test_intraday_sector_uploaded_even_when_market_fetch_fails(self):
+        col = self.collector()
+        posted = []
+
+        def fake_post(cloud, path, token, env, timeout):
+            posted.append(json.loads(fc.canonical_json(env)))
+            return 200, {"ok": True, "duplicate": False, "complete": True,
+                         "snapshot_id": env["snapshot_id"], "seq": env.get("seq", 0),
+                         "batch_id": env["batch_id"]}
+
+        with mock.patch.object(flow_proxy, "fetch_fflow_now", return_value=_FFLOW_DOWN), \
+                mock.patch.object(flow_proxy, "fetch_clist_now",
+                                  return_value=_clist_payload([_sector_row()])), \
+                mock.patch.object(fc, "api_post", side_effect=fake_post):
+            res = col.run_intraday(_TODAY)
+        self.assertEqual(res, "fetch_error")
+        self.assertEqual([e["kind"] for e in posted], ["sector"])
+        self.assertEqual(col.consecutive_errors, 1)
+        self.assertIsNone(col._intraday_cycle)
+
+    # 服务端 409/422 后必须丢掉旧 cycle，下一轮换新 snapshot_id/batch_id，
+    # 否则复用的旧 id 会继续撞 batch_conflict/snapshot_complete。
+    def test_intraday_conflict_or_rejected_resets_cycle_ids(self):
+        for status, want in ((409, "conflict"), (422, "rejected")):
+            col = self.collector()
+            col._intraday_cycle = {"market": ("b_old", "s_old"),
+                                   "sector": {"snapshot_id": "s_old2"}}
+            with mock.patch.object(flow_proxy, "fetch_fflow_now", return_value=_FFLOW_OK), \
+                    mock.patch.object(flow_proxy, "fetch_clist_now",
+                                      return_value=_clist_payload([_sector_row()])), \
+                    mock.patch.object(fc, "api_post",
+                                      return_value=(status, {"error": "x"})):
+                res = col.run_intraday(_TODAY)
+            self.assertEqual(res, want)
+            self.assertIsNone(col._intraday_cycle)
+            self.assertEqual(col.state["pending_batches"], [])
+
+    # 收盘 final 板块超限时必须按多批 seq 连续上传并在末批封口。
+    def test_final_uploads_all_sharded_sector_batches(self):
+        col = self.collector(datetime.datetime(2026, 12, 18, 15, 40, tzinfo=_TZ8))
+        col.control = _ctrl_doc(stock_universe=["600000.SH"])
+        col.cfg["stock_batch_target_bytes"] = 900
+        rows = [_sector_row("BK%04d" % i, "板块名称%02d%s" % (i, "X" * 40))
+                for i in range(1, 31)]
+        posted = []
+
+        def fake_post(cloud, path, token, env, timeout):
+            posted.append(env)
+            return 200, {"ok": True, "duplicate": False, "complete": True,
+                         "snapshot_id": env["snapshot_id"], "seq": env.get("seq", 0),
+                         "batch_id": env["batch_id"]}
+
+        with mock.patch.object(flow_proxy, "fetch_fflow_now", return_value=_FFLOW_OK), \
+                mock.patch.object(flow_proxy, "fetch_clist_now",
+                                  return_value=_clist_payload(rows, total=len(rows))), \
+                mock.patch.object(fc, "api_post", side_effect=fake_post):
+            res = col.run_final(_TODAY)
+        self.assertEqual(res, "done")
+        sector_batches = [e for e in posted if e.get("kind") == "sector"]
+        self.assertGreater(len(sector_batches), 1)
+        self.assertEqual([e["seq"] for e in sector_batches],
+                         list(range(len(sector_batches))))
+        self.assertEqual(sector_batches[-1]["is_last"], True)
+        self.assertTrue(all(not e["is_last"] for e in sector_batches[:-1]))
+        self.assertEqual({e["snapshot_id"] for e in sector_batches},
+                         {sector_batches[0]["snapshot_id"]})
+        self.assertEqual(col.state["last_result"]["stage"], "done")
+
     def test_stock_batches_split_progress_monotone_and_skip_bse(self):
         codes = ["%06d.SZ" % (i + 1) for i in range(60)]
         codes += ["430047.BJ", "920001.SZ"]

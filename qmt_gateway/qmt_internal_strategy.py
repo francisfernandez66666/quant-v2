@@ -2600,6 +2600,11 @@ def _vwap_pullback_unit_divisor(bars, candidates, lo, hi):
     for bar in bars:
         amount = _to_float(bar.get("amount"), 0.0)
         volume = _to_float(bar.get("volume"), 0.0)
+        close = _to_float(bar.get("close"), 0.0)
+        if amount <= 0.0 and close > 0.0 and volume > 0.0:
+            # Upstream minute tables often store amount=0 while vol is valid
+            # (same fallback as internal/tcalib). Without it VWAP collapses to 0.
+            amount = close * volume
         if amount > 0.0:
             tot_amt += amount
         if volume > 0.0:
@@ -2811,13 +2816,15 @@ def _vwap_pullback_build_curve(bars_by_day, index_bars, today, cfg):
         for i, bar in enumerate(bars):
             amount = _to_float(bar.get("amount"), 0.0)
             volume = _to_float(bar.get("volume"), 0.0)
+            close = _to_float(bar.get("close"), 0.0)
+            if amount <= 0.0 and close > 0.0 and volume > 0.0:
+                amount = close * volume
             if amount > 0.0:
                 cum_amt += amount
             if volume > 0.0:
                 cum_vol += volume
             if minutes[i] < 0:
                 continue
-            close = _to_float(bar.get("close"), 0.0)
             low = _to_float(bar.get("low"), 0.0)
             if amount <= 0.0 or volume <= 0.0 or close <= 0.0 or low <= 0.0 or cum_vol <= 0.0:
                 continue
@@ -2925,22 +2932,11 @@ def _vwap_pullback_effective_gap(gap_base, eff_pct, source, dynamic_on):
     return gap_base
 
 
-def _vwap_pullback_fetch_bars(ContextInfo, symbol, count, scale_minutes, today=None):
-    """Fetch historical 5m bars via positional get_market_data_ex (no download)."""
-    if not _vwap_pullback_pos_int(scale_minutes):
-        return None
-    getter = getattr(ContextInfo, "get_market_data_ex", None)
-    if not callable(getter):
-        return None
-    period = str(int(scale_minutes)) + "m"
-    try:
-        payload = getter([], [_qmt_code(symbol)], period, "", "", int(count), "front")
-    except Exception:  # noqa: BLE001 - missing data is a valid outcome
-        return None
+def _vwap_pullback_parse_payload(payload, symbol, today_compact):
+    """Parse a QMT 5m payload into {day: [bar dict]} (< today only)."""
     if not isinstance(payload, dict):
         return None
     payload = _rekey_payload(payload, symbol)
-    # Payload shape is unknown on old builds: fail open to None instead of raising.
     if not isinstance(payload, dict):
         return None
     entry = payload.get(symbol, payload)
@@ -2959,7 +2955,6 @@ def _vwap_pullback_fetch_bars(ContextInfo, symbol, count, scale_minutes, today=N
     lows = lows[-n:]
     volumes = volumes[-n:]
     amounts = amounts[-n:]
-    today_compact = _vwap_pullback_normalize_day(today) if today is not None else ""
     by_day = {}
     for i in range(n):
         parts = _vwap_pullback_stamp_parts(times[i])
@@ -2974,9 +2969,83 @@ def _vwap_pullback_fetch_bars(ContextInfo, symbol, count, scale_minutes, today=N
             "hhmm": hhmm[0:2] + ":" + hhmm[2:4],
             "low": lows[i], "close": closes[i],
             "volume": volumes[i], "amount": amounts[i]})
-    if not by_day:
+    return by_day or None
+
+
+def _vwap_pullback_fetch_bars_1m_fallback(ContextInfo, symbol, count, today_compact):
+    """Aggregate local QMT 1m bars to 5m when the 5m series is unavailable."""
+    payload = _minute_bars_fetch_1m(ContextInfo, symbol, int(count) * 5)
+    if payload is None:
         return None
-    return by_day
+    rows = _minute_bars_rows_from_payload(payload, symbol)
+    if not rows:
+        return None
+    grouped = {}
+    for row in rows:
+        parts = _vwap_pullback_stamp_parts(row.get("ts"))
+        if parts is None or parts[1] is None:
+            continue
+        day = parts[0]
+        if today_compact and day >= today_compact:
+            continue
+        grouped.setdefault(day, []).append(row)
+    by_day = {}
+    for day, day_rows in grouped.items():
+        bars = _minute_bars_aggregate_5m(day_rows, day)
+        if not bars:
+            continue
+        out = []
+        for bar in bars:
+            out.append({"hhmm": bar[0], "low": bar[3], "close": bar[4],
+                        "volume": bar[5], "amount": bar[6]})
+        if out:
+            by_day[day] = out
+    return by_day or None
+
+
+def _vwap_pullback_fetch_bars(ContextInfo, symbol, count, scale_minutes, today=None):
+    """Fetch historical 5m bars via get_market_data_ex; 1m->5m local fallback."""
+    if not _vwap_pullback_pos_int(scale_minutes):
+        return None
+    getter = getattr(ContextInfo, "get_market_data_ex", None)
+    if not callable(getter):
+        return None
+    period = str(int(scale_minutes)) + "m"
+    fields = ["open", "high", "low", "close", "volume", "amount", "stime"]
+    qcode = _qmt_code(symbol)
+    payload = None
+    try:
+        payload = getter(fields, [qcode], period=period, count=int(count))
+    except TypeError:
+        # Old QMT builds may reject keyword args; try positional signatures below.
+        payload = None
+    except Exception:  # noqa: BLE001 - real fetch failure: fail open without retries
+        return None
+    if payload is None:
+        try:
+            payload = getter(fields, [qcode], period, "", "", int(count), "none")
+        except TypeError:
+            payload = None
+        except Exception:  # noqa: BLE001 - missing data is a valid outcome
+            return None
+    if payload is None:
+        try:
+            payload = getter(fields, [qcode], period, "", "", int(count), "none", True)
+        except TypeError:
+            payload = None
+        except Exception:  # noqa: BLE001 - missing data is a valid outcome
+            return None
+    today_compact = _vwap_pullback_normalize_day(today) if today is not None else ""
+    by_day = _vwap_pullback_parse_payload(payload, symbol, today_compact)
+    if by_day:
+        return by_day
+    if str(int(scale_minutes)) == "5":
+        try:
+            return _vwap_pullback_fetch_bars_1m_fallback(
+                ContextInfo, symbol, count, today_compact)
+        except Exception:  # noqa: BLE001 - fallback must fail open
+            return None
+    return None
 
 
 def _vwap_pullback_fetch_index(ContextInfo, count, today):
@@ -5199,7 +5268,11 @@ def _minute_bars_aggregate_5m(rows_1m, day):
         buckets.setdefault(minute, []).append(vals)
     if not buckets:
         return []
-    start_convention = earliest is not None and earliest % 5 == 0
+    # QMT 1m rows are bar-END stamps (09:31..11:30, 13:01..15:00) plus an
+    # opening 09:30 auction row; fixtures may use bar-START stamps instead
+    # (09:30..11:29, 13:00..14:59). Detect from afternoon boundary, not earliest%5.
+    start_convention = (((780 in buckets) and (900 not in buckets))
+                        or ((690 not in buckets) and (689 in buckets)))
     grouped = {}
     for minute in sorted(buckets.keys()):
         rows_sorted = buckets[minute]
@@ -5207,6 +5280,8 @@ def _minute_bars_aggregate_5m(rows_1m, day):
         # input order so closes[-1] is the last row supplied for the minute.
         if start_convention:
             end_min = (minute // 5 + 1) * 5
+        elif minute == 570:
+            end_min = 575
         else:
             end_min = ((minute + 4) // 5) * 5
         if not (575 <= end_min <= 690 or 785 <= end_min <= 900):
@@ -5216,7 +5291,7 @@ def _minute_bars_aggregate_5m(rows_1m, day):
     out = []
     for end_min in sorted(grouped.keys()):
         bars = grouped[end_min]
-        expected = 5
+        expected = 6 if ((not start_convention) and end_min == 575 and 570 in buckets) else 5
         if len(bars) != expected:
             continue
         opens = [b[0] for b in bars]
@@ -5261,7 +5336,7 @@ def _minute_bars_fetch_1m(ContextInfo, code, count):
     getter = getattr(ContextInfo, "get_market_data_ex", None)
     if not callable(getter):
         return None
-    fields = ["open", "high", "low", "close", "volume", "amount"]
+    fields = ["open", "high", "low", "close", "volume", "amount", "stime"]
     qcode = _qmt_code(code)
     try:
         return getter(fields, [qcode], "1m", "", "", count, "none")

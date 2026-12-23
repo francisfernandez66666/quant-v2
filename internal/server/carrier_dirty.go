@@ -241,6 +241,19 @@ func (s *Server) carrierEffectiveHashAndWL(target string) (string, []string, []s
 			byID[id] = r
 		}
 	}
+	patByID := map[string]map[string]interface{}{}
+	for _, r := range s.readAppliedPatternRulesForHash() {
+		id, _ := r["id"].(string)
+		if id == "" {
+			continue
+		}
+		if en, ok := r["enabled"].(bool); ok && !en {
+			disabled[id] = true
+		}
+		if _, exists := patByID[id]; !exists {
+			patByID[id] = r
+		}
+	}
 	wlEff := make([]string, 0, len(rawWL))
 	for _, id := range rawWL {
 		if !disabled[id] {
@@ -268,6 +281,36 @@ func (s *Server) carrierEffectiveHashAndWL(target string) (string, []string, []s
 			}
 		}
 		sel = append(sel, item)
+	}
+	patSel := make([]interface{}, 0)
+	for _, id := range wlEff {
+		r, ok := patByID[id]
+		if !ok {
+			continue
+		}
+		conds := make([]interface{}, 0)
+		if rawConds, ok := r["conds"].([]interface{}); ok {
+			for _, rawCond := range rawConds {
+				cond, ok := rawCond.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				factor, _ := cond["factor"].(string)
+				if factor == "" {
+					continue
+				}
+				item := map[string]interface{}{"factor": factor}
+				for _, k := range []string{"min", "max"} {
+					if v, ok := cond[k]; ok {
+						item[k] = v
+					}
+				}
+				conds = append(conds, item)
+			}
+		}
+		patSel = append(patSel, map[string]interface{}{
+			"id": id, "name": id, "conds": conds,
+		})
 	}
 	// 账号载体段（scrub 凭据；剔除全局 strategy 与 qmt.mode/auto_sell）。
 	live := map[string]interface{}{}
@@ -325,6 +368,9 @@ func (s *Server) carrierEffectiveHashAndWL(target string) (string, []string, []s
 		"strategy_amounts":   amounts,
 		"strategy_allocs":    allocs,
 		"rule_arm":           arm,
+	}
+	if len(patSel) > 0 {
+		payload["pattern_rules"] = patSel
 	}
 	canonical := canonicalJSON(payload)
 	sum := sha256.Sum256([]byte(canonical))
@@ -412,6 +458,45 @@ func (s *Server) readAppliedFactorRulesForHash() []map[string]interface{} {
 	case map[string]interface{}:
 		if rs, ok := t["rules"].([]interface{}); ok {
 			list = rs
+		}
+	}
+	out := make([]map[string]interface{}, 0, len(list))
+	for _, x := range list {
+		if m, ok := x.(map[string]interface{}); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// readAppliedPatternRulesForHash 读 applied_patterns.json（list 或 {rules/patterns:[...]}；不含凭据）。
+func (s *Server) readAppliedPatternRulesForHash() []map[string]interface{} {
+	dir := s.researchDir
+	if dir == "" && s.auth != nil {
+		dir = s.auth.DataDir()
+	}
+	if dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "applied_patterns.json"))
+	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	var v interface{}
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	var list []interface{}
+	switch t := v.(type) {
+	case []interface{}:
+		list = t
+	case map[string]interface{}:
+		if rs, ok := t["rules"].([]interface{}); ok {
+			list = rs
+		} else if rs, ok := t["patterns"].([]interface{}); ok {
+			list = rs
+		} else if _, hasID := t["id"]; hasID {
+			list = []interface{}{t}
 		}
 	}
 	out := make([]map[string]interface{}, 0, len(list))

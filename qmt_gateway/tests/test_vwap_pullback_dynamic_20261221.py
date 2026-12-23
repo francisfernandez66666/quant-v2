@@ -247,7 +247,10 @@ class _RoundCtx(object):
         return dict((s, self._ticks.get(s, {})) for s in symbols)
 
     def get_market_data_ex(self, *args, **kwargs):
-        if len(args) >= 7 and args[2] == "5m":
+        period = kwargs.get("period")
+        if period is None and len(args) >= 3:
+            period = args[2]
+        if period == "5m":
             code = args[1][0]
             return {code: self._bar_entry}
         return {}
@@ -592,6 +595,10 @@ class PureFunctionTest(_Base):
             [{"close": 10.0, "volume": 0.0, "amount": 10000.0}], cands, 0.5, 2.0))
         self.assertIsNone(mod._vwap_pullback_unit_divisor(bars1, cands, 0.0, 2.0))
         self.assertIsNone(mod._vwap_pullback_unit_divisor(bars1, cands, 2.0, 2.0))
+        # Missing/zero amount falls back to close*volume before divisor choice.
+        zero_amt = [{"close": 10.0, "volume": 1000.0, "amount": 0.0}]
+        self.assertEqual(
+            mod._vwap_pullback_unit_divisor(zero_amt, cands, 0.5, 2.0), 1.0)
         fixture = _load_fixture()
         cfg = fixture["cfg"]
         base_curve = mod._vwap_pullback_build_curve(
@@ -612,6 +619,14 @@ class PureFunctionTest(_Base):
             synth, [], "20261221", synth_cfg)
         self.assertTrue(synth_base["has_all"])
         self.assertAlmostEqual(synth_base["all"], 3.0, delta=1e-9)
+        zero_synth = {}
+        for day, bars in synth.items():
+            zero_synth[day] = [dict(bar, amount=0.0) for bar in bars]
+        zero_curve = mod._vwap_pullback_build_curve(
+            zero_synth, [], "20261221", synth_cfg)
+        self.assertTrue(zero_curve["has_all"], "zero amount lost the day")
+        self.assertAlmostEqual(
+            zero_curve["all"], synth_base["all"], delta=1e-9)
         for mult in (100.0, 10000.0):
             scaled_synth = {}
             for day, bars in synth.items():
@@ -709,7 +724,7 @@ class PureFunctionTest(_Base):
         mod._vwap_pullback_effective_for("600000.SH", {}, ctx, moment)
         mod._vwap_pullback_box_pump(ctx, moment)
         self.assertEqual(len(ctx.bar_calls), 4, "different scale must refetch")
-        self.assertEqual(ctx.bar_calls[-1][0][2], "15m")
+        self.assertEqual(ctx.bar_calls[-1][1].get("period"), "15m")
         mod.PARAMS["vwap_pullback_scale_minutes"] = 5
         neg = _DynCtx(bars_handler=lambda a, k: {})
         mod._STATE.pop("vwap_pullback_box", None)
@@ -717,15 +732,17 @@ class PureFunctionTest(_Base):
         trace = mod._vwap_pullback_effective_for("600000.SH", {}, neg, moment)
         self.assertEqual(trace["source"], "fallback_base")
         mod._vwap_pullback_box_pump(neg, moment)
-        self.assertEqual(len(neg.bar_calls), 1)
+        self.assertEqual(
+            len([c for c in neg.bar_calls if c[1].get("period") == "5m"]), 1)
+        self.assertEqual(len(neg.bar_calls), 2, "5m miss tries 1m once")
         trace = mod._vwap_pullback_effective_for("600000.SH", {}, neg, moment)
         self.assertEqual(trace["source"], "fallback_base")
         mod._vwap_pullback_box_pump(neg, moment)
-        self.assertEqual(len(neg.bar_calls), 1, "cooldown must skip refetch")
+        self.assertEqual(len(neg.bar_calls), 2, "cooldown must skip refetch")
         box = mod._STATE["vwap_pullback_box"]
         self.assertEqual(box["missing"]["600000.SH"]["reason"], "no_bars")
 
-        # Historical fetch uses positional get_market_data_ex and never downloads.
+        # Historical fetch uses keyword 5m get_market_data_ex and never downloads.
     def test_fetch_shape_is_positional_5m_no_download(self):
         mod = self.mod
         ctx = _synthetic_ctx()
@@ -735,14 +752,12 @@ class PureFunctionTest(_Base):
             ctx, "600000", 1056, 5, "20261221")
         self.assertTrue(bars_by_day)
         args, kwargs = ctx.bar_calls[0]
-        self.assertEqual(kwargs, {})
-        self.assertEqual(args[0], [])
+        self.assertEqual(args[0], ["open", "high", "low", "close",
+                                   "volume", "amount", "stime"])
         self.assertEqual(args[1], [mod._qmt_code("600000")])
-        self.assertEqual(args[2], "5m")
-        self.assertEqual(args[3], "")
-        self.assertEqual(args[4], "")
-        self.assertEqual(args[5], 1056)
-        self.assertEqual(args[6], "front")
+        self.assertEqual(kwargs.get("period"), "5m")
+        self.assertEqual(kwargs.get("count"), 1056)
+        self.assertEqual(len(args), 2)
         index_bars = mod._vwap_pullback_fetch_index(ctx, 45, "20261221")
         self.assertEqual(index_bars, [])
         iargs, ikwargs = ctx.index_calls[0]
@@ -758,8 +773,51 @@ class PureFunctionTest(_Base):
         curve_wrap = mod._vwap_pullback_curve_for(
             ctx, "600002", datetime(2026, 12, 21, 10, 0), cfg)
         self.assertEqual(curve_wrap["reason"], "")
-        cargs, _ = ctx.bar_calls[-1]
-        self.assertEqual(cargs[5], (int(cfg["calib_days"]) + 2) * 48)
+        cargs, ckwargs = ctx.bar_calls[-1]
+        self.assertEqual(ckwargs.get("count"),
+                         (int(cfg["calib_days"]) + 2) * 48)
+
+    # 5m unavailable -> local 1m rows aggregated into 5m bars.
+    def test_fetch_falls_back_to_local_1m_aggregation(self):
+        mod = self.mod
+        stamps = []
+        for start, end in ((9 * 60 + 31, 11 * 60 + 30),
+                           (13 * 60 + 1, 15 * 60)):
+            for minute in range(start, end + 1):
+                stamps.append("20261218%02d%02d00" % (minute // 60, minute % 60))
+        entry_1m = _Entry(
+            stime=stamps,
+            open=[10.0] * len(stamps),
+            high=[10.1] * len(stamps),
+            low=[9.9] * len(stamps),
+            close=[10.0] * len(stamps),
+            volume=[100.0] * len(stamps),
+            amount=[1000.0] * len(stamps))
+        periods = []
+
+        def handler(args, kwargs):
+            period = kwargs.get("period")
+            if period is None and len(args) >= 3:
+                period = args[2]
+            periods.append(period)
+            if period == "1m":
+                return {args[1][0]: entry_1m}
+            return {}
+
+        ctx = _DynCtx(bars_handler=handler)
+        bars_by_day = mod._vwap_pullback_fetch_bars(
+            ctx, "600000", 48, 5, "20261221")
+        self.assertIn("5m", periods)
+        self.assertIn("1m", periods)
+        self.assertEqual(sorted(bars_by_day.keys()), ["20261218"])
+        bars = bars_by_day["20261218"]
+        self.assertEqual(len(bars), 48)
+        self.assertEqual(bars[0]["hhmm"], "09:35")
+        self.assertEqual(bars[-1]["hhmm"], "15:00")
+        self.assertEqual(bars[0]["close"], 10.0)
+        self.assertEqual(bars[0]["low"], 9.9)
+        self.assertEqual(bars[0]["volume"], 500.0)
+        self.assertEqual(bars[0]["amount"], 5000.0)
 
         # Today regime comes from fresh t_macro or flow snapshot, else range.
     def test_today_regime_freshness(self):

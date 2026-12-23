@@ -169,6 +169,7 @@ SIDE_POLICY_DEFERRED = _side_state_path("side_policy_urgent.deferred.json")
 
 AUTH = os.path.join(DATA_DIR, "auth.json")
 APPLIED = os.path.join(DATA_DIR, "applied_factors.json")
+APPLIED_PATTERNS = os.path.join(DATA_DIR, "applied_patterns.json")
 # §UNIVERSE-20261112：引擎自 §W-03 起按账号隔离落盘（accounts/<uid>/signals_today.json，
 # registry.go「每账号独立持久化目录」），根目录那份是 2026-08-14 的老全局文件——
 # 热更新链一直读旧全局文件，监视池因此永远只有 ~123 只（11-12 盒子实锤 universe=123）。
@@ -1401,6 +1402,21 @@ def load_live():
     return qc, rules
 
 
+def load_applied_patterns():
+    """读取已审批形态规则库 applied_patterns.json（与 load_live 的因子库同源只读）。"""
+    try:
+        with open(APPLIED_PATTERNS, "r", encoding="utf-8") as fh:
+            ap = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if isinstance(ap, list):
+        return [x for x in ap if isinstance(x, dict)]
+    rows = ap.get("rules") if isinstance(ap, dict) else None
+    if not isinstance(rows, list):
+        rows = ap.get("patterns") if isinstance(ap, dict) else None
+    return [x for x in (rows or []) if isinstance(x, dict)]
+
+
 # ---------------------------------------------------------------------------
 # §7.5.4 carrier_effective_hash（server internal/server/carrier_dirty.go 同式）：
 # canonical JSON（键排序、无空白、ASCII，ensure_ascii=True）sha256；覆盖有效白名单、
@@ -1473,7 +1489,7 @@ def canonical_carrier_json(payload):
                       separators=(",", ":"))
 
 
-def carrier_effective_hash_from(qc, rules, wl):
+def carrier_effective_hash_from(qc, rules, wl, patterns=None):
     doc = _norm_rules_doc(qc)
     if "qmt" not in doc or not isinstance(doc.get("qmt"), dict):
         doc = dict(doc)
@@ -1489,6 +1505,16 @@ def carrier_effective_hash_from(qc, rules, wl):
         if r.get("enabled", True) is False:
             disabled.add(rid)
         by_id.setdefault(rid, r)
+    pat_by_id = {}
+    for r in patterns or []:
+        if not isinstance(r, dict):
+            continue
+        rid = r.get("id")
+        if not rid:
+            continue
+        if r.get("enabled", True) is False:
+            disabled.add(rid)
+        pat_by_id.setdefault(rid, r)
     wl_eff = [str(x) for x in (wl or []) if str(x) not in disabled]
     sel = []
     for rid in wl_eff:
@@ -1504,6 +1530,21 @@ def carrier_effective_hash_from(qc, rules, wl):
         item["id"] = rid
         item["name"] = rid
         sel.append(item)
+    pat_sel = []
+    for rid in wl_eff:
+        r = pat_by_id.get(rid)
+        if not isinstance(r, dict):
+            continue
+        conds = []
+        for cond in r.get("conds") or []:
+            if not isinstance(cond, dict) or not cond.get("factor"):
+                continue
+            item_cond = {"factor": cond.get("factor")}
+            for k in ("min", "max"):
+                if k in cond:
+                    item_cond[k] = cond[k]
+            conds.append(item_cond)
+        pat_sel.append({"id": rid, "name": rid, "conds": conds})
     live = {}
     for sec in CARRIER_HASH_SECTIONS:
         if sec not in doc:
@@ -1532,12 +1573,15 @@ def carrier_effective_hash_from(qc, rules, wl):
         "strategy_allocs": allocs,
         "rule_arm": arm,
     }
+    if pat_sel:
+        payload["pattern_rules"] = pat_sel
     return hashlib.sha256(canonical_carrier_json(payload).encode("ascii")).hexdigest()
 
 
 def carrier_effective_hash_now():
     qc, rules = load_live()
-    return carrier_effective_hash_from(qc, rules, _qmt_strategies_of(qc))
+    return carrier_effective_hash_from(qc, rules, _qmt_strategies_of(qc),
+                                       load_applied_patterns())
 
 
 def _carrier_pending_direction(expected_hash=""):
@@ -3968,8 +4012,14 @@ def rebuild_snapshots(qc, rules, wl):
     # 停用即从实盘白名单剔除：两条腿一起滤，allow 与 factor_rules 才自洽。
     disabled = {rid for rid, rule in by.items()
                 if isinstance(rule, dict) and rule.get("enabled", True) is False}
+    patterns = load_applied_patterns()
+    by_pat = {p["id"]: p for p in patterns if isinstance(p, dict) and p.get("id")}
+    for rid, pat in by_pat.items():
+        if isinstance(pat, dict) and pat.get("enabled", True) is False:
+            disabled.add(rid)
     wl = [rid for rid in wl if rid not in disabled]
     sel = [by[i] for i in wl if i in by]
+    pat_sel = [by_pat[i] for i in wl if i in by_pat]
     # SIDE-POLICY compatibility migration: old applied_factors entries have no style.
     # fac_118 is the single real scored-left producer; all others stay unclassified.
     for rule in sel:
@@ -3979,8 +4029,9 @@ def rebuild_snapshots(qc, rules, wl):
     d2 = json.load(open(os.path.join(qg, "strategy_switches_snapshot.json"), encoding="utf-8"))
     d2["enabled_strategies"] = wl
     d2["factor_rules"] = sel
+    d2["pattern_rules"] = pat_sel
     d2["captured_at"] = now
-    d2["source"] = "gz auth.json+applied_factors.json (carrier_hot_reload_gz)"
+    d2["source"] = "gz auth.json+applied_factors.json+applied_patterns.json (carrier_hot_reload_gz)"
     # §OWNER-SCOPE-20261112：下发载荷显式带归属账号，盒子回传时按同一 uid 对齐，
     # 杜绝「一批白名单/参数被别的账号的物理机领走并回报到别人账上」。
     d2["owner_user_id"] = ACCOUNT_UID
@@ -4652,7 +4703,8 @@ def _main_impl():
         die("whitelist_empty")
     # §7.5.4：账号级有效输入哈希与 server 侧同式；进 sha 载荷保证哈希变⇒产物必重烘。
     try:
-        eff_hash = carrier_effective_hash_from(qc, rules, wl)
+        applied_patterns = load_applied_patterns()
+        eff_hash = carrier_effective_hash_from(qc, rules, wl, applied_patterns)
     except Exception as exc:  # noqa: BLE001
         die("effective_hash_failed:%s" % exc.__class__.__name__)
     narrow_pending = _carrier_pending_direction(eff_hash) == "narrow"
@@ -5342,6 +5394,8 @@ def main():
     if not box_key_allocated(ACCOUNT_UID, DATA_DIR):
         print("HOTRELOAD_GZ_NO_BOX_KEY uid=%s" % ACCOUNT_UID)
         return 0
+    if os.environ.get("CARRIER_ACCOUNT_LOCK_HELD") == "1":
+        return _main_impl()
     lock = open(HOTRELOAD_LOCK, "a+")
     try:
         try:

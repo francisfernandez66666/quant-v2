@@ -12,11 +12,13 @@ owner 2026-11-20 裁决 A：板块腿走"扩白名单 + 生产者"。这条生�
   4. 覆盖率闸：残表不覆盖旧文件（退出码 1），旧文件字节不变。
 """
 import importlib.util
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "..", "scripts",
@@ -373,6 +375,91 @@ class DegradeAndMemberRetryTest(unittest.TestCase):
         self.assertEqual(calls["n"], 3)                   # 有界：恰好 MEMBER_ATTEMPTS 次
         self.assertEqual(stats["boards_ok"], 0)
         self.assertEqual(stats["boards_failed"], 1)
+
+
+class EndpointFailoverTest(unittest.TestCase):
+    """2026-12-23 现场：admin 盒退出中继后 /flow/money 恒 403，生产者必须换到可用节点。
+
+    旧实现只读运营账号（8789），对 403 还重试 5 次并整点重启，日志刷屏但整天弃权。
+    """
+
+    def test_permanent_http_403_is_not_retried(self):
+        import urllib.error
+        calls = []
+        saved = psm.time.sleep
+        psm.time.sleep = lambda *_: None
+        try:
+            def fn():
+                calls.append(1)
+                raise urllib.error.HTTPError("http://x", 403, "Forbidden", None, None)
+            with self.assertRaises(urllib.error.HTTPError):
+                psm.with_retry("board", fn, attempts=5, base_sleep=0)
+        finally:
+            psm.time.sleep = saved
+        self.assertEqual(len(calls), 1)
+
+    def test_transient_502_is_still_retried(self):
+        import urllib.error
+        calls = []
+        saved = psm.time.sleep
+        psm.time.sleep = lambda *_: None
+        try:
+            def fn():
+                calls.append(1)
+                if len(calls) < 3:
+                    raise urllib.error.HTTPError("http://x", 502, "Bad Gateway", None, None)
+                return "ok"
+            self.assertEqual(psm.with_retry("board", fn, attempts=5, base_sleep=0), "ok")
+        finally:
+            psm.time.sleep = saved
+        self.assertEqual(len(calls), 3)
+
+    def test_load_endpoint_skips_403_node_and_picks_next(self):
+        probed = []
+
+        def fake_relay(base, token, params):
+            probed.append((base, token))
+            if base == "http://127.0.0.1:8789":
+                raise urllib.error.HTTPError(base, 403, "Forbidden", None, None)
+            return {"rc": 0, "data": {"total": 0, "diff": []}}
+
+        endpoints = [("http://127.0.0.1:8789", "tok_admin"),
+                     ("http://10.77.0.2:8790", "tok_facai")]
+        with mock.patch.dict(os.environ, {"QUANT_GATEWAY_URL": "",
+                                          "QUANT_GATEWAY_TOKEN": ""}), \
+                mock.patch.object(psm, "load_endpoints", return_value=endpoints), \
+                mock.patch.object(psm, "relay", side_effect=fake_relay), \
+                mock.patch.object(psm.sys, "stdout", new_callable=io.StringIO) as buf:
+            base, token = psm.load_endpoint()
+        self.assertEqual((base, token), ("http://10.77.0.2:8790", "tok_facai"))
+        self.assertEqual(probed, [("http://127.0.0.1:8789", "tok_admin"),
+                                  ("http://10.77.0.2:8790", "tok_facai")])
+        self.assertIn("SECTOR_MAP_ENDPOINT_SKIP", buf.getvalue())
+
+    def test_load_endpoints_reads_auth_owner_first_and_skips_empty_tokens(self):
+        import tempfile
+        import urllib.error
+        tmp = tempfile.mkdtemp()
+        auth = os.path.join(tmp, "auth.json")
+        doc = {"configs": [
+            {"key": "quant_config_json_v1", "user_id": psm.OWNER_UID,
+             "value": json.dumps({"qmt": {"gateway_url": "http://10.77.0.2:8789/",
+                                          "token": "t_admin"}})},
+            {"key": "quant_config_json_v1", "user_id": "u_friend",
+             "value": json.dumps({"qmt": {"gateway_url": "http://10.77.0.2:8790",
+                                          "token": "t_friend"}})},
+            {"key": "quant_config_json_v1", "user_id": "u_empty",
+             "value": json.dumps({"qmt": {"gateway_url": "http://127.0.0.1:8789",
+                                          "token": ""}})},
+        ]}
+        with open(auth, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        with mock.patch.dict(os.environ, {"QUANT_GATEWAY_URL": "",
+                                          "QUANT_GATEWAY_TOKEN": ""}), \
+                mock.patch.object(psm, "AUTH", auth):
+            eps = psm.load_endpoints()
+        self.assertEqual(eps, [("http://10.77.0.2:8789", "t_admin"),
+                               ("http://10.77.0.2:8790", "t_friend")])
 
 
 if __name__ == "__main__":

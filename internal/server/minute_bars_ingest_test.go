@@ -51,6 +51,10 @@ func minuteJSONBars(n int) [][]json.RawMessage {
 	return out
 }
 
+func dayDashForTest(day string) string {
+	return day[:4] + "-" + day[4:6] + "-" + day[6:8]
+}
+
 func minuteEventForTest(code, day string, bars [][]json.RawMessage) qmtReportEvent {
 	return qmtReportEvent{
 		Scale: 5,
@@ -132,10 +136,10 @@ func TestParseMinuteBarsEventValidation(t *testing.T) {
 	if got, why, disc := parseMinuteBarsEvent(okEvent, now); why != "" || disc != "" || len(got) != 48 {
 		t.Fatalf("48 根合法应通过：why=%q disc=%q n=%d", why, disc, len(got))
 	}
-	if got, why, disc := parseMinuteBarsEvent(minuteEventForTest("000521.SZ", day, minuteJSONBars(48)), now); why != "" || disc != "" || got[0].Ts != day+" 09:35:00" {
+	if got, why, disc := parseMinuteBarsEvent(minuteEventForTest("000521.SZ", day, minuteJSONBars(48)), now); why != "" || disc != "" || got[0].Ts != "2026-12-22 09:35:00" {
 		t.Fatalf("首根时间戳应为 %s 09:35:00，got %+v why=%q disc=%q", day, got[0], why, disc)
 	}
-	if got, why, disc := parseMinuteBarsEvent(minuteEventForTest("000521.SZ", day, minuteJSONBars(48)), now); len(got) != 48 || got[47].Ts != day+" 15:00:00" {
+	if got, why, disc := parseMinuteBarsEvent(minuteEventForTest("000521.SZ", day, minuteJSONBars(48)), now); len(got) != 48 || got[47].Ts != "2026-12-22 15:00:00" {
 		t.Fatalf("末根应为 %s 15:00:00，got %+v why=%q disc=%q", day, got[47], why, disc)
 	}
 	future := minuteEventForTest("000521.SZ", "20261223", bars)
@@ -232,7 +236,7 @@ func TestMinuteBarsReportEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读回 minute_klines: %v", err)
 	}
-	if len(stored) != 2 || stored[0].Ts != day+" 09:35:00" || stored[1].Ts != day+" 09:40:00" {
+	if len(stored) != 2 || stored[0].Ts != dayDashForTest(day)+" 09:35:00" || stored[1].Ts != dayDashForTest(day)+" 09:40:00" {
 		t.Fatalf("落库行不符: %+v", stored)
 	}
 	// 幂等重放不报错且不增行。

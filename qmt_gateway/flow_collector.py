@@ -671,7 +671,7 @@ class Collector:
         return [self._market_env(phase, today, snapshot_id, batch_id)]
 
     # Fetch full sector list pages and check expected total consistency.
-    def _sector_env(self, phase, today, snapshot_id=None, batch_id=None):
+    def _fetch_sector_rows(self):
         rows = []
         seen = set()
         total = 0
@@ -704,6 +704,10 @@ class Collector:
         if total and len(rows) != total:
             raise RuntimeError("clist_incomplete len=%d total=%d" % (len(rows), total))
         expected = total or len(rows)
+        return rows, expected
+
+    def _sector_env(self, phase, today, snapshot_id=None, batch_id=None):
+        rows, expected = self._fetch_sector_rows()
         env = {
             "batch_id": batch_id or new_ids("b"),
             "snapshot_id": snapshot_id or new_ids("s"),
@@ -713,8 +717,47 @@ class Collector:
         }
         return env
 
+    def _sector_envs(self, phase, today, snapshot_id=None, batch_ids=None):
+        """Build sector envelopes sharded by stock_batch_target_bytes.
+
+        Server contract: batches share snapshot_id/expected_total, have contiguous
+        seq from 0 and is_last on the final batch; rows are disjoint across batches.
+        """
+        rows, expected = self._fetch_sector_rows()
+        snap_id = snapshot_id or new_ids("s")
+        target = int(self.cfg.get("stock_batch_target_bytes", STOCK_BATCH_TARGET_BYTES))
+        if target <= 0 or target > MAX_BODY_BYTES:
+            target = STOCK_BATCH_TARGET_BYTES
+        ids = list(batch_ids) if isinstance(batch_ids, (list, tuple)) else []
+
+        def make_env(batch_rows, seq, is_last, batch_id):
+            return {
+                "batch_id": batch_id,
+                "snapshot_id": snap_id,
+                "kind": "sector", "phase": phase, "trade_date": today,
+                "seq": seq, "is_last": bool(is_last),
+                "payload": {"expected_total": expected, "sectors": [dict(r) for r in batch_rows]},
+            }
+
+        batches = []
+        cur = []
+        seq = 0
+        for row in rows:
+            if cur:
+                bid = self._stock_placeholder(seq)
+                trial = make_env(cur + [row], seq, False, bid)
+                if envelope_bytes(trial) > target:
+                    bid = ids[seq] if seq < len(ids) else new_ids("b")
+                    batches.append(make_env(cur, seq, False, bid))
+                    seq += 1
+                    cur = []
+            cur.append(row)
+        bid = ids[seq] if seq < len(ids) else new_ids("b")
+        batches.append(make_env(cur, seq, True, bid))
+        return batches
+
     def build_sector(self, phase, today, snapshot_id=None, batch_id=None):
-        return [self._sector_env(phase, today, snapshot_id, batch_id)]
+        return self._sector_envs(phase, today, snapshot_id, [batch_id] if batch_id else None)
 
     # Build one stock batch envelope with fixed 6-key progress projection.
     def _stock_env(self, today, snapshot_id, seq, rows, is_last, progress, batch_id):
@@ -932,37 +975,74 @@ class Collector:
         return "ok"
 
     # ---- rounds ----------------------------------------------------------
-    def _intraday_envelopes(self, today):
-        if self._intraday_cycle is None:
-            self._intraday_cycle = {
-                "market": (new_ids("b"), new_ids("s")),
-                "sector": (new_ids("b"), new_ids("s")),
-            }
+    def _intraday_cycle_state(self):
         cyc = self._intraday_cycle
-        mb, ms = cyc["market"]
-        sb, ss = cyc["sector"]
-        m = self._market_env("intraday", today, ms, mb)
-        s = self._sector_env("intraday", today, ss, sb)
-        return [m, s]
+        if not isinstance(cyc, dict):
+            cyc = {}
+        m = cyc.get("market")
+        if isinstance(m, (tuple, list)) and len(m) == 2:
+            m = {"batch_id": m[0], "snapshot_id": m[1]}
+        elif not isinstance(m, dict):
+            m = {"batch_id": new_ids("b"), "snapshot_id": new_ids("s")}
+        m = {"batch_id": m.get("batch_id") or new_ids("b"),
+             "snapshot_id": m.get("snapshot_id") or new_ids("s")}
+        s = cyc.get("sector")
+        if isinstance(s, (tuple, list)) and len(s) == 2:
+            s = {"snapshot_id": s[1]}
+        elif not isinstance(s, dict):
+            s = {"snapshot_id": new_ids("s")}
+        s = {"snapshot_id": s.get("snapshot_id") or new_ids("s")}
+        self._intraday_cycle = {"market": m, "sector": s}
+        return self._intraday_cycle
+
+    def _intraday_envelopes(self, today):
+        cyc = self._intraday_cycle_state()
+        m = self._market_env("intraday", today, cyc["market"]["snapshot_id"],
+                             cyc["market"]["batch_id"])
+        s = self._sector_envs("intraday", today, cyc["sector"]["snapshot_id"])
+        return [m] + s
 
     def run_intraday(self, today):
         if self._pending():
             res = self._flush_pending()
-            if res == "ok":
+            if res == "ok" or res in ("conflict", "rejected"):
                 self._intraday_cycle = None
             return res
+        cyc = self._intraday_cycle_state()
+        envs = []
+        sent_kinds = []
+        leg_errors = []
         try:
-            envs = self._intraday_envelopes(today)
+            m = self._market_env("intraday", today, cyc["market"]["snapshot_id"],
+                                 cyc["market"]["batch_id"])
+            envs.append(m)
+            sent_kinds.append("market")
         except Exception as exc:  # noqa: BLE001
+            leg_errors.append("market:%s" % type(exc).__name__)
+        try:
+            sectors = self._sector_envs("intraday", today, cyc["sector"]["snapshot_id"])
+            envs.extend(sectors)
+            sent_kinds.append("sector")
+        except Exception as exc:  # noqa: BLE001
+            leg_errors.append("sector:%s" % type(exc).__name__)
+        if leg_errors:
             self.consecutive_errors += 1
-            log("intraday_fetch_error %s n=%d" % (type(exc).__name__, self.consecutive_errors))
+            log("intraday_fetch_error %s n=%d" % (
+                ",".join(leg_errors), self.consecutive_errors))
+        else:
+            self.consecutive_errors = 0
+        if not envs:
             return "fetch_error"
-        self.consecutive_errors = 0
         self._enqueue(envs)
         res = self._flush_pending()
-        if res == "ok":
+        if res == "ok" or res in ("conflict", "rejected"):
             self._intraday_cycle = None
-            log("intraday_sent kind=market,sector")
+        if res == "ok":
+            log("intraday_sent kind=%s" % ",".join(sent_kinds))
+        if res in ("conflict", "rejected", "unauthorized", "disabled"):
+            return res
+        if leg_errors:
+            return "fetch_error"
         return res
 
     # Write final stock result locally; cloud transaction owns success marker.
@@ -1041,12 +1121,12 @@ class Collector:
             lr_key, stage = key, "final_market_ok"
         if not (lr_key == key and stage in ("final_ready", "stock_queued")):
             try:
-                s = self._sector_env("final", today)
+                s_envs = self._sector_envs("final", today)
             except Exception as exc:  # noqa: BLE001
                 # Sector fetch failure ends round without uploading partial final state.
                 log("final_sector_error %s" % type(exc).__name__)
                 return "fetch_error"
-            self._enqueue([s])
+            self._enqueue(s_envs)
             res = self._flush_pending()
             if res != "ok":
                 return res
@@ -1101,9 +1181,11 @@ class Collector:
         except Exception as exc:  # noqa: BLE001
             log("FLOW_COLLECTOR_DRYRUN kind=market rows=0 error=%s" % type(exc).__name__)
         try:
-            s = self._sector_env("intraday", today)
-            log("FLOW_COLLECTOR_DRYRUN kind=sector rows=%d batch_bytes=%d" % (
-                len(s["payload"]["sectors"]), envelope_bytes(s)))
+            s_envs = self._sector_envs("intraday", today)
+            s_rows = sum(len(e["payload"]["sectors"]) for e in s_envs)
+            s_max = max(envelope_bytes(e) for e in s_envs)
+            log("FLOW_COLLECTOR_DRYRUN kind=sector rows=%d batch_bytes=%d batches=%d" % (
+                s_rows, s_max, len(s_envs)))
         except Exception as exc:  # noqa: BLE001
             log("FLOW_COLLECTOR_DRYRUN kind=sector rows=0 error=%s" % type(exc).__name__)
         return 0

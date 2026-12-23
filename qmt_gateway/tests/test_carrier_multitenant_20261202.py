@@ -638,6 +638,64 @@ class CarrierHeldCodesTest(unittest.TestCase):
                          "负分且**持有**的票才进 force_sell；未持有的负分票留在 negative")
 
 
+class CarrierAccountLockTest(unittest.TestCase):
+    """Overlapping regular hotreload and urgent side-policy on one account must
+    not rebuild the staging tree mid-bake and must not report rc=75 as failure."""
+
+    def test_fanout_skips_busy_account_without_rebuilding_stage(self):
+        import fcntl
+        d = tempfile.mkdtemp(prefix="mt_lock_")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        mod = _load(FANOUT, "fanout_lock_under_test", env={"QUANT_DATA_DIR": d})
+        lock = open(os.path.join(d, "carrier_hotreload_u_x.lock"), "a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            calls = []
+            mod.rebuild_stage = lambda uid: calls.append(uid) or d
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf), \
+                    mock.patch.object(mod.subprocess, "run") as run:
+                rc = mod.bake_one("u_x", 60, [])
+        finally:
+            lock.close()
+        self.assertEqual(rc, 0)
+        self.assertFalse(run.called)
+        self.assertEqual(calls, [])
+        self.assertIn("FANOUT_ACCOUNT_BUSY uid=u_x", buf.getvalue())
+
+    def test_fanout_holds_account_lock_and_child_skips_relock(self):
+        d = tempfile.mkdtemp(prefix="mt_lock2_")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        os.makedirs(os.path.join(d, "qmt_gateway"))
+        mod = _load(FANOUT, "fanout_lock2_under_test", env={"QUANT_DATA_DIR": d})
+        work = tempfile.mkdtemp(prefix="mt_lock2_work_")
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        mod.rebuild_stage = lambda uid: work
+        mod.persist_account_state = lambda uid, w: None
+        mod._account_whitelist = lambda uid: []
+        seen = {}
+
+        def fake_run(cmd, env=None, **kw):
+            seen["env"] = dict(env or {})
+            return mock.Mock(returncode=0, stdout="ok", stderr="")
+
+        with mock.patch.object(mod.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(mod.bake_one("u_x", 60, []), 0)
+        self.assertEqual(seen["env"].get("CARRIER_ACCOUNT_LOCK_HELD"), "1")
+
+    def test_hotreload_main_skips_lock_when_fanout_holds_it(self):
+        d = tempfile.mkdtemp(prefix="mt_lock3_")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        mod = _load(HOTRELOAD, "hr_lock_under_test",
+                    argv=["--account-uid", "u_x"],
+                    env={"QUANT_DATA_DIR": d})
+        mod.box_key_allocated = lambda uid, data_dir: True
+        with mock.patch.dict(os.environ, {"CARRIER_ACCOUNT_LOCK_HELD": "1"}), \
+                mock.patch.object(mod, "_main_impl", return_value=0) as impl:
+            self.assertEqual(mod.main(), 0)
+        self.assertTrue(impl.called)
+
+
 class CarrierCritRelayTest(unittest.TestCase):
     """fan-out 的子进程读数转发：关键腿读数**不许被 tail-8 截掉**。
 

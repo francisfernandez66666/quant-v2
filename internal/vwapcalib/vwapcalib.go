@@ -209,8 +209,14 @@ func UnitDivisor(bars []Bar, candidates []float64, sanityLo, sanityHi float64) (
 	}
 	totAmt, totVol := 0.0, 0.0
 	for _, b := range bars {
-		if b.Amount > 0 {
-			totAmt += b.Amount
+		amt := b.Amount
+		if amt <= 0 && b.Close > 0 && b.Volume > 0 {
+			// Upstream minute tables often store amount=0 while vol is valid
+			// (same fallback as internal/tcalib). Without it VWAP collapses to 0.
+			amt = b.Close * b.Volume
+		}
+		if amt > 0 {
+			totAmt += amt
 		}
 		if b.Volume > 0 {
 			totVol += b.Volume
@@ -442,8 +448,12 @@ func BuildCurve(barsByDay map[string][]Bar, indexBars []IndexBar, today string, 
 		regime := normalizeRegime(labels[day])
 		cumAmt, cumVol := 0.0, 0.0
 		for i, b := range bars {
-			if b.Amount > 0 {
-				cumAmt += b.Amount
+			amt := b.Amount
+			if amt <= 0 && b.Close > 0 && b.Volume > 0 {
+				amt = b.Close * b.Volume
+			}
+			if amt > 0 {
+				cumAmt += amt
 			}
 			if b.Volume > 0 {
 				cumVol += b.Volume
@@ -451,7 +461,7 @@ func BuildCurve(barsByDay map[string][]Bar, indexBars []IndexBar, today string, 
 			if minutes[i] < 0 {
 				continue
 			}
-			if b.Amount <= 0 || b.Volume <= 0 || b.Close <= 0 || b.Low <= 0 || cumVol <= 0 {
+			if amt <= 0 || b.Volume <= 0 || b.Close <= 0 || b.Low <= 0 || cumVol <= 0 {
 				continue
 			}
 			vwap := (cumAmt / cumVol) / div

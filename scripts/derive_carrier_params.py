@@ -836,6 +836,7 @@ CARRIER_OWNED = {
     # 的现网开关快照，由 scripts/sync_strategy_switches.py 单点派生进 params；derive 不产出值。
     "enabled_strategies": "snapshot-derived: 量化交易 tab 的战法白名单（auth.json#qmt.strategies），由 sync_strategy_switches.py 派生",
     "factor_rules": "snapshot-derived: 白名单内已审批因子规则（applied_factors.json），由 sync_strategy_switches.py 派生；不再是模块模板",
+    "pattern_rules": "snapshot-derived: 白名单内已审批形态规则（applied_patterns.json），由 sync_strategy_switches.py 派生；不再是模块模板",
     "unmapped_strategies": "snapshot-derived: tab 已开但载体未移植的战法（§CLOUD-BOX-UNIFY ITEM-10 起 n_shape 已移植 ⇒ 本表为空），如实打 unmapped 读数，不许当成已启用",
     "max_ops_per_min": "carrier-shape: 执行器自身的节流，Go 无对应",
     "ops_window_sec": "carrier-shape: 同上",
@@ -944,7 +945,7 @@ FACTOR_TABLE_KEYS = (
     # §STRATEGY-SWITCH-SYNC（11-06）：factor_rules 已改由现网 tab 开关快照派生
     # （见 CARRIER_OWNED 的登记理由），不能再由模块模板在 --write 时覆盖回去，
     # 否则「今晚批准的 14 条」会被一条 fac_1 模板悄悄顶掉。
-    "factor_defs", "pattern_rules", "factor_thresholds", "scalar_bands",
+    "factor_defs", "factor_thresholds", "scalar_bands",
     "require_trading_day",
 )
 

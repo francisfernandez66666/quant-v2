@@ -302,7 +302,7 @@ class MinuteBarsPumpTest(unittest.TestCase):
     def test_today_incremental_and_day_rollover(self):
         mod = self.mod
         self._enable({"items": [{"code": "000521.SZ", "days": [DAY]}]})
-        ctx = _Ctx(_payload_of(_make_rows(limit=10)))
+        ctx = _Ctx(_payload_of(_make_rows(convention="end", limit=10)))
         self.assertEqual(mod._minute_bars_pump(ctx, MOMENT), 1)
         today_lines = [l for l in self.logs if l.startswith("MINUTE_BARS")]
         self.assertEqual(len(today_lines), 1)
@@ -313,7 +313,7 @@ class MinuteBarsPumpTest(unittest.TestCase):
         self.assertEqual(len(ctx.calls), 1)
         # after cooldown, more completed bars -> emits updated full snapshot
         self.now[0] += 60
-        ctx.payload = _payload_of(_make_rows(limit=15))
+        ctx.payload = _payload_of(_make_rows(convention="end", limit=15))
         self.logs[:] = []
         self.assertEqual(mod._minute_bars_pump(ctx, MOMENT), 1)
         today_lines = [l for l in self.logs if l.startswith("MINUTE_BARS")]
@@ -800,3 +800,47 @@ class HotReloadMinuteBarsWiringTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MinuteBarsQmtShapeTest(unittest.TestCase):
+    """Regression (2026-12-23 live): QMT 1m rows are bar-END plus a 09:30 row
+    (241 rows/day) and fetch must request the stime column explicitly."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        rc, out, path = _build(cls.dir)
+        if rc != 0:
+            raise AssertionError("sandbox build failed: %s" % out[-800:])
+        cls.mod = _load(path, "sandbox_minute_bars_qmt")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def test_qmt_real_day_shape_48_bars_with_0930_row(self):
+        mod = self.mod
+        rows = _make_rows(day=DAY, convention="end")
+        # QMT live rows include an extra 09:30 stamp and omit 13:00.
+        hh, mm = divmod(570, 60)
+        rows.insert(0, {
+            "ts": "%s%02d%02d00" % (DAY, hh, mm), "open": 9.5, "high": 9.6,
+            "low": 9.4, "close": 9.55, "volume": 50, "amount": 475, })
+        bars = mod._minute_bars_aggregate_5m(rows, DAY)
+        self.assertEqual(len(bars), 48)
+        self.assertEqual(bars[0][0], "09:35")
+        self.assertEqual(bars[-1][0], "15:00")
+        self.assertAlmostEqual(bars[0][1], 9.5, places=6)
+        self.assertAlmostEqual(bars[0][5], 50 + sum(r["volume"] for r in rows[1:6]), places=6)
+
+    def test_fetch_requests_stime_column(self):
+        mod = self.mod
+        payload = _payload_of(_make_rows())
+        ctx = _Ctx(payload=payload)
+        got = mod._minute_bars_fetch_1m(ctx, "000521.SZ", 20)
+        self.assertIs(payload, got)
+        self.assertTrue(ctx.calls)
+        args = ctx.calls[0][0]
+        self.assertIn("stime", args[0])
+        rows = mod._minute_bars_rows_from_payload(got, "000521.SZ")
+        self.assertGreater(len(rows), 0)

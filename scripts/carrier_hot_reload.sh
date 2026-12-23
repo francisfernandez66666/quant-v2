@@ -35,13 +35,18 @@ auth=json.load(open(\"/var/lib/quant-trading-v2/auth.json\"))
 cfg=[c for c in auth.get(\"configs\",[]) if c.get(\"key\")==\"quant_config_json_v1\"][0]
 qc=json.loads(cfg[\"value\"])
 af=json.load(open(\"/var/lib/quant-trading-v2/applied_factors.json\"))
+ap=json.load(open(\"/var/lib/quant-trading-v2/applied_patterns.json\"))
 wl=qc.get(\"qmt\",{}).get(\"strategies\") or []
 # §P5-ENABLED 2026-11-27: a disabled library rule must leave the live whitelist too.
 entries=[r for r in (af if isinstance(af,list) else af.get(\"rules\",[])) if r.get(\"id\")]
 off={r[\"id\"] for r in entries if r.get(\"enabled\",True) is False}
+pats=ap if isinstance(ap,list) else (ap.get(\"rules\") or ap.get(\"patterns\") or [])
+pats=[p for p in pats if isinstance(p,dict) and p.get(\"id\")]
+off.update(p[\"id\"] for p in pats if p.get(\"enabled\",True) is False)
 wl=[i for i in wl if i not in off]
 rules=[r for r in entries if r.get(\"id\") in wl]
-print(json.dumps({\"wl\":wl,\"rules\":rules,\"uid\":cfg.get(\"user_id\")},ensure_ascii=False))
+pattern_rules=[p for p in pats if p.get(\"id\") in wl]
+print(json.dumps({\"wl\":wl,\"rules\":rules,\"pattern_rules\":pattern_rules,\"uid\":cfg.get(\"user_id\")},ensure_ascii=False))
 '") || { echo "HOTRELOAD_ABORT reason=ssh_pull_failed" >&2; exit 1; }
 
 SHA=$(printf '%s' "$REMOTE_JSON" | shasum -a 256 | cut -d' ' -f1)
@@ -69,6 +74,7 @@ python3 - "$REMOTE_JSON" <<'PYEOF'
 import json, sys
 payload = json.loads(sys.argv[1])
 WL = payload["wl"]; rules = payload["rules"]; uid = payload.get("uid", "")
+patterns = payload.get("pattern_rules") or []
 def scrub(o):
     if isinstance(o, dict):
         return {k: scrub(v) for k, v in o.items()
@@ -85,8 +91,9 @@ af = json.load(open("qmt_gateway/strategy_switches_snapshot.json", encoding="utf
 d2 = json.load(open("qmt_gateway/strategy_switches_snapshot.json", encoding="utf-8"))
 d2["enabled_strategies"] = WL
 d2["factor_rules"] = rules
+d2["pattern_rules"] = patterns
 d2["captured_at"] = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
-d2["source"] = "gz auth.json+applied_factors.json (carrier_hot_reload)"
+d2["source"] = "gz auth.json+applied_factors.json+applied_patterns.json (carrier_hot_reload)"
 json.dump(d2, open("qmt_gateway/strategy_switches_snapshot.json","w",encoding="utf-8"),
           ensure_ascii=True, indent=2)
 PYEOF

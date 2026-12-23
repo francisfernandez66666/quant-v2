@@ -2843,29 +2843,7 @@
     "ops_window_sec": 60,
     "order_amount_cap": 0.0,
     "pattern_id_prefix": "pat_",
-    "pattern_rules": [
-      {
-        "conds": [
-          {
-            "factor": "Drawdown20",
-            "max": 0.3,
-            "min": 0.0
-          },
-          {
-            "factor": "VolShrink",
-            "max": 1.0,
-            "min": 0.0
-          },
-          {
-            "factor": "BullAlign",
-            "max": 2.0,
-            "min": 0.5
-          }
-        ],
-        "id": "pat_1",
-        "name": "pattern_template"
-      }
-    ],
+    "pattern_rules": [],
     "pct_scale": 100,
     "per_trade_default_hi": 0.3,
     "per_trade_default_lo": 0.1,

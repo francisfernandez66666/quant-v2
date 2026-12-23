@@ -62,6 +62,7 @@ def derive(snapshot, params_doc):
     """返回 (派生块, 错误列表)。错误非空时绝不写盘。"""
     allow = snapshot.get("enabled_strategies")
     rules = snapshot.get("factor_rules") or []
+    patterns = snapshot.get("pattern_rules") or []
     if not isinstance(allow, list) or not allow:
         return {}, ["snapshot_strategies_empty_or_broken"]
     by_id = {}
@@ -80,14 +81,38 @@ def derive(snapshot, params_doc):
         item["name"] = rid
         safe_rules.append(item)
     rules = safe_rules
+    pat_by_id = {}
+    safe_patterns = []
+    for pattern in patterns:
+        if not isinstance(pattern, dict):
+            return {}, ["pattern_rule_malformed"]
+        rid = pattern.get("id")
+        if not rid or rid in pat_by_id:
+            return {}, ["pattern_id_missing_or_duplicate:%s" % (rid,)]
+        pat_by_id[rid] = pattern
+        conds = []
+        for cond in pattern.get("conds") or []:
+            if not isinstance(cond, dict) or not cond.get("factor"):
+                return {}, ["pattern_cond_malformed:%s" % (rid,)]
+            item_cond = {"factor": cond.get("factor")}
+            for k in ("min", "max"):
+                if k in cond:
+                    item_cond[k] = cond[k]
+            conds.append(item_cond)
+        if not conds:
+            return {}, ["pattern_conds_empty:%s" % (rid,)]
+        safe_patterns.append({"id": rid, "name": rid, "conds": conds})
+    patterns = safe_patterns
     bad = []
 
     # ① 白名单里每个 fac_/pat_ 必须真有规则表条目：缺一条就是「开关说开了、盒子没得跑」。
     for rid in allow:
-        if rid.startswith(("fac_", "pat_")) and rid not in by_id:
+        if rid.startswith("fac_") and rid not in by_id:
+            bad.append("rule_missing:" + rid)
+        elif rid.startswith("pat_") and rid not in pat_by_id:
             bad.append("rule_missing:" + rid)
     # ② 规则表不许夹带白名单外的规则：tab 关掉的战法不许仍在载体里参与最佳规则竞争。
-    for rid in by_id:
+    for rid in list(by_id) + list(pat_by_id):
         if rid not in allow:
             bad.append("rule_not_allowed:" + rid)
     # ③ 规则用到的因子必须在载体 factor_defs 里，否则整条规则会被 declined 静默跳过。
@@ -96,6 +121,11 @@ def derive(snapshot, params_doc):
         for factor in rule.get("factors") or []:
             if factor not in defs:
                 bad.append("factor_def_missing:%s:%s" % (rule["id"], factor))
+    for pattern in patterns:
+        for cond in pattern.get("conds") or []:
+            factor = cond.get("factor")
+            if factor not in defs:
+                bad.append("factor_def_missing:%s:%s" % (pattern["id"], factor))
     # ④ 形态 ID 要么有载体 kind，要么显式登记 unmapped；未知的一律判红等 owner 补登记。
     for rid in allow:
         if rid.startswith(("fac_", "pat_")):
@@ -117,6 +147,7 @@ def derive(snapshot, params_doc):
     for key, value in {
         "enabled_strategies": list(allow),
         "factor_rules": rules,
+        "pattern_rules": patterns,
         "unmapped_strategies": sorted(KNOWN_UNMAPPED),
     }.items():
         if any(ord(ch) > 127 for ch in json.dumps(value, ensure_ascii=False)):
@@ -146,6 +177,7 @@ def derive(snapshot, params_doc):
     block = {
         "enabled_strategies": list(allow),
         "factor_rules": rules,
+        "pattern_rules": patterns,
         "unmapped_strategies": sorted(KNOWN_UNMAPPED),
         "rule_arm": rule_arm,
         "default_allowed_strategies": [
@@ -187,9 +219,9 @@ def main():
         if drift:
             print("SYNC_RESULT=DRIFT keys=%s" % (",".join(drift),))
             return 1
-        print("SYNC_RESULT=OK enabled=%d rules=%d unmapped=%d" %
+        print("SYNC_RESULT=OK enabled=%d rules=%d unmapped=%d patterns=%d" %
               (len(block["enabled_strategies"]), len(block["factor_rules"]),
-               len(block["unmapped_strategies"])))
+               len(block["unmapped_strategies"]), len(block["pattern_rules"])))
         return 0
 
     params.update(block)
@@ -203,9 +235,9 @@ def main():
     if back["params"] != params:
         print("SYNC_RESULT=ABORT reason=readback_mismatch")
         return 2
-    print("SYNC_RESULT=OK enabled=%d rules=%d unmapped=%d changed=%d" %
+    print("SYNC_RESULT=OK enabled=%d rules=%d unmapped=%d patterns=%d changed=%d" %
           (len(block["enabled_strategies"]), len(block["factor_rules"]),
-           len(block["unmapped_strategies"]), len(drift)))
+           len(block["unmapped_strategies"]), len(block["pattern_rules"]), len(drift)))
     return 0
 
 

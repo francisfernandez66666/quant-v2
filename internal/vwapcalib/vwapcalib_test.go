@@ -555,6 +555,32 @@ func TestParityGoldenFixture(t *testing.T) {
 	}
 }
 
+// TestVwapAmountZeroFallback 校验 amount 全 0 时用 close*volume 回落。
+func TestVwapAmountZeroFallback(t *testing.T) {
+	bars := []Bar{
+		{HHMM: "09:35", Low: 9.9, Close: 10, Volume: 1000, Amount: 0},
+		{HHMM: "09:40", Low: 9.8, Close: 10, Volume: 2000, Amount: 0},
+	}
+	cands := []float64{100, 10000}
+	if div, ok := UnitDivisor(bars, cands, 0.5, 2.0); !ok || !approx(div, 1.0) {
+		t.Fatalf("zero amount fallback div = %v ok=%v, want 1.0", div, ok)
+	}
+	cfg := defaultTestConfig()
+	cfg.MinSamples = 1
+	cfg.MinBarsPerDay = 2
+	cfg.CalibDays = 5
+	barsByDay := map[string][]Bar{"20261220": bars}
+	withAmount := map[string][]Bar{"20261220": {
+		{HHMM: "09:35", Low: 9.9, Close: 10, Volume: 1000, Amount: 10000},
+		{HHMM: "09:40", Low: 9.8, Close: 10, Volume: 2000, Amount: 20000},
+	}}
+	got := BuildCurve(barsByDay, nil, "20261221", cfg)
+	want := BuildCurve(withAmount, nil, "20261221", cfg)
+	if !got.HasAll || got.AllSamples != want.AllSamples || !approx(got.All, want.All) {
+		t.Fatalf("zero amount curve = %+v, want %+v", got, want)
+	}
+}
+
 // compareCurve 逐格比较构建出的曲线与黄金表期望值。
 func compareCurve(t *testing.T, got Curve, want fixtureCurve) {
 	t.Helper()

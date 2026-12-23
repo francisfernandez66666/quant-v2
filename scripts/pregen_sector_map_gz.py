@@ -94,10 +94,19 @@ def describe(exc):
     return exc.__class__.__name__
 
 
+def _is_permanent_failure(exc):
+    """HTTP 4xx（除 408/429）是明确答复：重试只会把一次失败放大成五倍延迟。"""
+    code = getattr(exc, "code", None)
+    if isinstance(exc, urllib.error.HTTPError) and code:
+        return code < 500 and code not in (408, 429)
+    return False
+
+
 def with_retry(label, fn, attempts=3, base_sleep=20):
     """对**瞬时**失败重试（中继/WG/上游抖一下很常见，见 2026-11-27 08:20 实录）。
 
     只重试到 attempts 次；最后一次的异常照原样抛出，由调用方 die。
+    永久失败（HTTP 401/403/404 等）立即抛出，不做无意义重试。
     幂等性由调用方保证（board_rows 只读、clist_pages 要么完整要么抛错）。
     """
     last = None
@@ -106,6 +115,10 @@ def with_retry(label, fn, attempts=3, base_sleep=20):
             return fn()
         except (urllib.error.URLError, RuntimeError, ValueError, OSError) as exc:
             last = exc
+            if _is_permanent_failure(exc):
+                print("SECTOR_MAP_PERMANENT step=%s err=%s" % (label, describe(exc)))
+                sys.stdout.flush()
+                raise
             if i + 1 < attempts:
                 print("SECTOR_MAP_RETRY step=%s attempt=%d/%d err=%s" % (
                     label, i + 1, attempts, describe(exc)))
@@ -114,8 +127,8 @@ def with_retry(label, fn, attempts=3, base_sleep=20):
     raise last
 
 
-def load_endpoint():
-    """从运营账号在册快照取（gateway_url, token）。
+def load_endpoints():
+    """从在册快照收集候选（gateway_url, token），运营账号优先、其余按文件序。
 
     钥匙与地址必须同一个来源：地址跟着钥匙的持有者走（Go 侧 feedEndpoint 同一条纪律）。
     环境变量 QUANT_GATEWAY_URL / QUANT_GATEWAY_TOKEN 只在演练时覆盖。
@@ -123,24 +136,81 @@ def load_endpoint():
     base = (os.environ.get("QUANT_GATEWAY_URL") or "").strip()
     token = (os.environ.get("QUANT_GATEWAY_TOKEN") or "").strip()
     if base and token:
-        return base.rstrip("/"), token
+        return [(base.rstrip("/"), token)]
     try:
         with open(AUTH, "r", encoding="utf-8") as fh:
             doc = json.load(fh)
     except (OSError, ValueError) as exc:
         die("auth_unreadable:%s" % exc.__class__.__name__)
-    cfg = [c for c in (doc.get("configs") or [])
-           if c.get("key") == "quant_config_json_v1" and c.get("user_id") == OWNER_UID]
-    if not cfg:
-        die("owner_config_missing")
-    raw = cfg[0].get("value")
-    qc = json.loads(raw) if isinstance(raw, str) else (raw or {})
-    qmt = qc.get("qmt") or {}
-    base = str(qmt.get("gateway_url") or "").strip()
-    token = str(qmt.get("token") or "").strip()
-    if not base or not token:
+    owner = []
+    others = []
+    seen = set()
+    for c in (doc.get("configs") or []):
+        if c.get("key") != "quant_config_json_v1":
+            continue
+        raw = c.get("value")
+        try:
+            qc = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except ValueError:
+            continue
+        qmt = qc.get("qmt") or {}
+        b = str(qmt.get("gateway_url") or "").strip().rstrip("/")
+        t = str(qmt.get("token") or "").strip()
+        if not b or not t:
+            continue
+        if (b, t) in seen:
+            continue
+        seen.add((b, t))
+        item = (b, t)
+        if c.get("user_id") == OWNER_UID:
+            owner.append(item)
+        else:
+            others.append(item)
+    out = owner + others
+    if not out:
+        if not any(c.get("key") == "quant_config_json_v1" and c.get("user_id") == OWNER_UID
+                   for c in (doc.get("configs") or [])):
+            die("owner_config_missing")
         die("gateway_endpoint_missing")
-    return base.rstrip("/"), token
+    return out
+
+
+def _probe_endpoint(base, token):
+    """探一次 relay 可用性：返回 ("ok"|"permanent"|"transient", 归因)。"""
+    try:
+        relay(base, token, {
+            "kind": "clist", "fs": INDUSTRY_FS, "fields": MEMBER_FIELDS,
+            "pn": "1", "pz": "1",
+        })
+        return "ok", ""
+    except urllib.error.HTTPError as exc:
+        why = describe(exc)
+        if _is_permanent_failure(exc):
+            return "permanent", why
+        return "transient", why
+    except (urllib.error.URLError, RuntimeError, ValueError, OSError) as exc:
+        return "transient", describe(exc)
+
+
+def load_endpoint():
+    """选出第一台可用中继节点（403/401 的节点跳过，不再拿它做整天无用功）。"""
+    env_base = (os.environ.get("QUANT_GATEWAY_URL") or "").strip()
+    env_token = (os.environ.get("QUANT_GATEWAY_TOKEN") or "").strip()
+    endpoints = load_endpoints()
+    if env_base and env_token:
+        return endpoints[0]
+    transient_first = None
+    for base, token in endpoints:
+        state, why = _probe_endpoint(base, token)
+        if state == "ok":
+            return base, token
+        print("SECTOR_MAP_ENDPOINT_SKIP endpoint=%s state=%s err=%s" % (base, state, why))
+        sys.stdout.flush()
+        if state == "transient" and transient_first is None:
+            transient_first = (base, token)
+    if transient_first:
+        return transient_first
+    die("no_relay_endpoint")
 
 
 def relay(base, token, params):
