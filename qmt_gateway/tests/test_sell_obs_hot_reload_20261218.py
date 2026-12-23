@@ -257,6 +257,60 @@ class SellObsSnapshotTest(unittest.TestCase):
         mod._sell_obs_restore(self.day, self.t0 + 30, positions)
         self.assertEqual(mod._STATE["sell_obs"], {})
 
+    def test_restore_merges_existing_and_keeps_earlier_clock(self):
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {(self.day, "002212.SZ", "stop_loss"): self._entry()}
+        text = mod._sell_obs_snapshot_encode(self.day, self.t0)
+        mod.PARAMS["sell_obs_snapshot"] = text
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "stop_loss"): {
+                "since": self.t0 + 100.0, "rounds": 5, "low": 6.80,
+                "why": "rebound", "line": 6.95, "first_hit_at": self.t0 + 100.0}}
+        mod._STATE["sell_obs_restore_day"] = ""
+        positions = {"002212.SZ": {"qty": 2600.0}}
+        mod._sell_obs_restore(self.day, self.t0 + 30, positions)
+        entry = mod._STATE["sell_obs"][(self.day, "002212.SZ", "stop_loss")]
+        self.assertEqual(entry["first_hit_at"], self.t0)
+        self.assertEqual(entry["since"], self.t0)
+        self.assertEqual(entry["low"], 6.80)
+        self.assertEqual(entry["rounds"], 5)
+        self.assertEqual(entry["line"], 6.95)
+        self.assertEqual(entry["why"], "rebound")
+
+    def test_restored_take_profit_clear_fires_without_reconfirm(self):
+        mod.PARAMS.update({
+            "sell_confirm_window_min": 15,
+            "sell_confirm_window_min_take_profit_clear": 15,
+            "sell_confirm_window_cap_min": 30,
+            "sell_confirm_rebound_pct": 0.7,
+            "sell_confirm_close_reserve_min": 5,
+            "session_windows": [["09:30", "11:30"], ["13:00", "14:52"]],
+        })
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "take_profit_clear"): self._entry()}
+        text = mod._sell_obs_snapshot_encode(self.day, self.t0)
+        mod.PARAMS["sell_obs_snapshot"] = text
+        mod._STATE["sell_obs"] = {}
+        mod._STATE["sell_obs_restore_day"] = ""
+        positions = {"002212.SZ": {"qty": 2600.0}}
+        mod._sell_obs_restore(self.day, self.t0 + 30, positions)
+        self.assertFalse(mod._confirm_sell(
+            self.day, "002212.SZ", "take_profit_clear", self.t0 + 14 * 60, 6.87))
+        self.assertTrue(mod._confirm_sell(
+            self.day, "002212.SZ", "take_profit_clear", self.t0 + 15 * 60, 6.87))
+
+    def test_emit_first_round_even_when_body_unchanged(self):
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {}
+        mod._STATE["sell_obs_snap_body"] = mod._sell_obs_snapshot_encode(self.day, 0)
+        mod._STATE["sell_obs_snap_emitted"] = False
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0)
+        self.assertIn("SELL_OBS_SNAP", buf.getvalue())
+        self.assertTrue(mod._STATE["sell_obs_snap_emitted"])
+
     def test_positions_none_does_not_consume_attempt(self):
         mod.PARAMS["sell_obs_snapshot"] = mod._sell_obs_snapshot_encode(
             self.day, self.t0)

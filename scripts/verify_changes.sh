@@ -42901,6 +42901,8 @@ names = ["_sell_obs_snapshot_encode", "_sell_obs_snapshot_parse",
 pos = {n: s.index("def " + n + "(") for n in names}
 assert s.index("def _sell_obs_clear(") < min(pos.values())
 assert max(pos.values()) < s.index("def _sell_window_remaining_sec(")
+assert '"sell_obs_snap_emitted"' in s
+assert "reason=already" not in s
 assert s.index("def _sell_window_remaining_sec(") < s.index("def _confirm_sell(")
 rs = s.index("def _run_round_restore_obs(")
 re_ = s.index("\ndef ", rs + 1)
@@ -42912,7 +42914,9 @@ rb = rb_.index("    _run_round_restore_obs(day, now_ts, positions)")
 rc = rb_.index("    cancelled = cancel_leg(")
 rr = rb_.index("    return summary", rc)
 assert rb < rc
-assert rc < rb_.index("        _sell_obs_snapshot_emit(day, now_ts)") < rr
+assert rb < rb_.index("        _sell_obs_snapshot_emit(day, now_ts)") < rc
+assert rc < rb_.rindex("        _sell_obs_snapshot_emit(day, now_ts)") < rr
+assert rb_.count("        _sell_obs_snapshot_emit(day, now_ts)") >= 3
 # P1 2026-12-22：恢复改合并、删除 reason=already 早退、成功后才置 restore_day。
 restore_body = s[s.index("def _sell_obs_restore("):s.index("def _sell_obs_snapshot_emit(")]
 assert "reason=already" not in restore_body, "负锁：不得回退 already 早退"

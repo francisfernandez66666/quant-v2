@@ -78,6 +78,34 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         self.assertIsNone(text)
         self.assertEqual(reason, "knob")
 
+    def test_uplink_advances_cursor_without_marker(self):
+        root = self.tmp.name
+        qmt = os.path.join(root, "QMT")
+        log_dir = os.path.join(qmt, "userdata", "log")
+        os.makedirs(log_dir)
+        strategy = os.path.join(qmt, "python", "installed.py")
+        os.makedirs(os.path.dirname(strategy))
+        with open(strategy, "w", encoding="utf-8") as fh:
+            fh.write('STRATEGY_VERSION = "vtest"\n')
+        log = os.path.join(log_dir, "XtClient_FormulaOutput_20261218.log")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write("garbage\n[local_strategy] no snapshot here\nnext line\n")
+        cfg = os.path.join(root, "config.xt.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            json.dump({"token": "fake", "user_id": "u_leg01",
+                       "report_url": "http://127.0.0.1:1",
+                       "uplink_strategy_file": strategy,
+                       "uplink_state_dir": root}, fh)
+        client = up.ReportUplink(cfg, now_fn=lambda: FIXED, opener=lambda *a: 200)
+        self.assertEqual(client.build_events(types=["sell_obs_snapshot"]), [])
+        client.run_once(types=["sell_obs_snapshot"])
+        cursor = os.path.join(root, "sell_obs_log_state.json")
+        self.assertTrue(os.path.exists(cursor))
+        state = json.load(open(cursor, encoding="utf-8"))
+        self.assertEqual(state["log_path"], log)
+        self.assertGreater(state["offset"], 0)
+        self.assertNotIn("token", json.dumps(state))
+
     def test_uplink_event_shape_and_cursor(self):
         # 中文：热更 loader 与盒端上行事件/游标行为断言。
         root = self.tmp.name

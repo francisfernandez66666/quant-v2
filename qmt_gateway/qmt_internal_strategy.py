@@ -146,6 +146,7 @@ _STATE = {
     "sell_obs_restore_day": "",
     "sell_obs_snap_body": "",
     "sell_obs_snap_at": 0.0,
+    "sell_obs_snap_emitted": False,
     # BUY-RETRY-GATE 2026-11-23: {(day, symbol): {"n": attempts, "price": last
     # limit}}. A cancelled-unfilled buy may be re-sent, but only at a lower price
     # and only `buy_retry_max_per_day` times (see _buy_retry_gate). Deliberately
@@ -1323,7 +1324,7 @@ def _sell_obs_snapshot_emit(day, now_ts):
     stable = _sell_obs_snapshot_encode(day, 0)
     body = _sell_obs_snapshot_encode(day, now_ts)
     last_body = _STATE.get("sell_obs_snap_body")
-    need = last_body != stable
+    need = last_body != stable or not _STATE.get("sell_obs_snap_emitted")
     if not need:
         doc, _reason = _sell_obs_snapshot_parse(stable)
         if doc and doc["entries"]:
@@ -1341,6 +1342,7 @@ def _sell_obs_snapshot_emit(day, now_ts):
         _log(body)
         _STATE["sell_obs_snap_body"] = stable
         _STATE["sell_obs_snap_at"] = float(now_ts)
+        _STATE["sell_obs_snap_emitted"] = True
         counters = _STATE.setdefault("sell_obs_counters", {})
         counters["sell_obs_emit_total"] = int(
             counters.get("sell_obs_emit_total") or 0) + 1
@@ -8187,6 +8189,12 @@ def run_round(ContextInfo, moment):
     _run_round_log_blind(ContextInfo, positions, day, held_symbols)
     now_ts = _now_ts()
     _run_round_restore_obs(day, now_ts, positions)
+    # Emit immediately after restore so a reload's state reaches the cloud even
+    # when the full symbol scan takes longer than the next hot reload.
+    try:
+        _sell_obs_snapshot_emit(day, now_ts)
+    except Exception:  # noqa: BLE001 - diagnosis only, never trade
+        _log("WARN sell_obs_emit_error")
     _pump_legacy_downloads(ContextInfo)
     # scan universe: baked pool + baked hot_pool + held names outside the pool
     # (held-outside names are SELL-ONLY; `symbols` keeps the bars_cov denominator).
@@ -8259,6 +8267,13 @@ def run_round(ContextInfo, moment):
         if not signals and bull and not sell_hit and not _sell_pending:
             signals = [(bull, "live")]
         _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary)
+        # Publish the window immediately after this symbol's sell decisions:
+        # the full scan can exceed the hot-reload interval, so end-of-round
+        # emission alone would lose a pending clock before the next reload.
+        try:
+            _sell_obs_snapshot_emit(day, now_ts)
+        except Exception:  # noqa: BLE001 - diagnosis only, never trade
+            _warn_once("sell_obs_emit", "sell_obs snapshot emit raised")
         for signal, mode in signals:
             _pre = _run_round_signal_precheck(
                 signal, mode, symbol, ctx, day, summary, sell_only_set, counter_codes)
