@@ -125,8 +125,9 @@ func TestBackfillAdminSetCashFlowKindSQLUnique(t *testing.T) {
 	ins := `INSERT INTO manual_flows
 		(user_id, day, ts_code, op, side, qty, price, amount_delta, cash_after, seeded_from, asof, created_at, flow_kind)
 		VALUES (?, '2026-11-11', '', 'set_cash', '资金', 0, 0, ?, ?, ?, '2026-11-11 10:00:00', '2026-11-11 10:00:00', '')`
-	// 目标行
-	if _, err := db.db.Exec(ins, "u_1785377969825355000", -28948.09, 100286.48, "manual"); err != nil {
+	// 目标行：按生产 SQLite REAL 实际存储形态写入（-28948.09000000001），
+	// 钉住 SQL 用分口径匹配、不被浮点尾差漏掉唯一行。
+	if _, err := db.db.Exec(ins, "u_1785377969825355000", -28948.09000000001, 100286.48, "manual"); err != nil {
 		t.Fatal(err)
 	}
 	// 诱饵行：不同金额/不同 seeded_from
