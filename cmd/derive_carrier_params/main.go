@@ -102,6 +102,7 @@ func main() {
 	collectFactorScoring(c)
 	collectCarrierVocabulary(c)
 	collectCarrierShape(c)
+	collectMinuteMacdObserve(c)
 
 	keys := make([]string, 0, len(c.params))
 	for k := range c.params {
@@ -777,6 +778,29 @@ func collectCarrierShape(c *collector) {
 	c.put("t_spread_vol_enabled", instSrc, config.CarrierTSpreadVolEnabled())
 	c.put("t_spread_vol_mult", instSrc, config.CarrierTSpreadVolMult())
 	c.put("t_spread_vol_max_pct", instSrc, config.CarrierTSpreadVolMaxPct())
+}
+
+// collectMinuteMacdObserve 取跨战法分钟 MACD 通用观察指标阈值（§MINUTE-MACD-OBSERVE 2026-12-24）。
+//
+// 这一族键不属于 n_shape（rules_nshape.N_SHAPE_PARAM_KEYS 台账不含它们），真源放在
+// internal/config/carrier_knobs.go 的 CarrierMinuteMacdObserve* 访问器；默认全关
+// （enabled=0、kinds/consume_kinds 空），开关关闭时宿主零取数/零订阅/零缓存/零新日志，
+// 与旧路径逐字节等价。本函数只按名字打值，不产生任何数字。
+func collectMinuteMacdObserve(c *collector) {
+	const src = "internal/config/carrier_knobs.go:CarrierMinuteMacdObserve*"
+	c.put("minute_macd_observe_enabled", src, config.CarrierMinuteMacdObserveEnabled())
+	c.put("minute_macd_observe_kinds", src, config.CarrierMinuteMacdObserveKinds())
+	c.put("minute_macd_observe_consume_kinds", src, config.CarrierMinuteMacdObserveConsumeKinds())
+	c.put("minute_macd_observe_fast", src, config.CarrierMinuteMacdObserveFast())
+	c.put("minute_macd_observe_slow", src, config.CarrierMinuteMacdObserveSlow())
+	c.put("minute_macd_observe_signal", src, config.CarrierMinuteMacdObserveSignal())
+	c.put("minute_macd_observe_window_bars", src, config.CarrierMinuteMacdObserveWindowBars())
+	c.put("minute_macd_observe_min_bars", src, config.CarrierMinuteMacdObserveMinBars())
+	c.put("minute_macd_observe_cache_ttl_sec", src, config.CarrierMinuteMacdObserveCacheTTLSec())
+	c.put("minute_macd_observe_insufficient_ttl_sec", src, config.CarrierMinuteMacdObserveInsufficientTTLSec())
+	c.put("minute_macd_observe_fetch_count", src, config.CarrierMinuteMacdObserveFetchCount())
+	c.put("minute_macd_observe_prev_day_seed", src, config.CarrierMinuteMacdObservePrevDaySeed())
+	c.put("minute_macd_observe_max_codes_per_round", src, config.CarrierMinuteMacdObserveMaxCodesPerRound())
 }
 
 // sortedInterfaceKeys 把 map 的键排序后返回：导出顺序必须稳定，

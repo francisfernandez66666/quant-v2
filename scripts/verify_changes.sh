@@ -47436,5 +47436,291 @@ done
 echo "ok - §405 §NSHAPE-EVENT-QUANT-P2-CROWD 锁通过（累计判定点 ${CNT405}）"
 echo ""
 
+echo "==> 406 §MINUTE-MACD-OBSERVE（分钟MACD通用观察/默认关/隔离/读数）..."
+B406_FAILED=0
+fail406() {
+  echo "--- FAIL: §406 $*"
+  B406_FAILED=1
+}
+CNT406=0
+SRC406_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC406_KNOB="$(gate_src_path internal/config/carrier_knobs.go)"
+SRC406_MAIN="$(gate_src_path cmd/derive_carrier_params/main.go)"
+SRC406_PYDERIVE="$(gate_src_path scripts/derive_carrier_params.py)"
+T406="qmt_gateway/tests/test_minute_macd_observe_20261224.py"
+
+# ① 真源与参数闭合
+FN406_KNOB=$(cat "$SRC406_KNOB")
+for tok in carrierMinuteMacdObserveEnabled \
+  CarrierMinuteMacdObserveEnabled CarrierMinuteMacdObserveKinds \
+  CarrierMinuteMacdObserveConsumeKinds CarrierMinuteMacdObserveFast \
+  CarrierMinuteMacdObserveSlow CarrierMinuteMacdObserveSignal \
+  CarrierMinuteMacdObserveWindowBars CarrierMinuteMacdObserveMinBars \
+  CarrierMinuteMacdObserveCacheTTLSec CarrierMinuteMacdObserveInsufficientTTLSec \
+  CarrierMinuteMacdObserveFetchCount CarrierMinuteMacdObservePrevDaySeed \
+  CarrierMinuteMacdObserveMaxCodesPerRound; do
+  CNT406=$((CNT406 + 1))
+  grep_q "$tok" FN406_KNOB F || fail406 "carrier_knobs.go 缺真源：${tok}"
+done
+FN406_MAIN=$(cat "$SRC406_MAIN")
+CNT406=$((CNT406 + 1))
+grep_q 'collectMinuteMacdObserve' FN406_MAIN F || fail406 "derive_carrier_params main.go 缺 collectMinuteMacdObserve"
+CNT406=$((CNT406 + 1))
+grep_q 'collectMinuteMacdObserve(c)' FN406_MAIN F || fail406 "derive_carrier_params main.go 未调用 collectMinuteMacdObserve"
+FN406_PYDERIVE=$(cat "$SRC406_PYDERIVE")
+for tok in MINUTE_MACD_OBSERVE_KEYS minute_macd_observe_enabled \
+  minute_macd_observe_kinds minute_macd_observe_consume_kinds \
+  minute_macd_observe_fast minute_macd_observe_slow \
+  minute_macd_observe_signal minute_macd_observe_window_bars \
+  minute_macd_observe_min_bars minute_macd_observe_cache_ttl_sec \
+  minute_macd_observe_insufficient_ttl_sec minute_macd_observe_fetch_count \
+  minute_macd_observe_prev_day_seed minute_macd_observe_max_codes_per_round; do
+  CNT406=$((CNT406 + 1))
+  grep_q "$tok" FN406_PYDERIVE F || fail406 "derive_carrier_params.py 缺键：${tok}"
+done
+CNT406=$((CNT406 + 1))
+DERIVE406_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail406 "derive --check 非零退出"
+for tok in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0' 'DERIVE_CHANGED_TOTAL=0' \
+  'DERIVE_DEFAULTS_TABLE_CHECKED=0' 'DERIVE_NOT_IN_FILE=0' 'orphan=0'; do
+  CNT406=$((CNT406 + 1))
+  grep_q "$tok" DERIVE406_OUT F || fail406 "derive --check 缺 ${tok}"
+done
+CNT406=$((CNT406 + 1))
+PY406_PARAMS=$(python3 - <<'PY'
+import json
+p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+want = {
+    "minute_macd_observe_enabled": 0,
+    "minute_macd_observe_kinds": [],
+    "minute_macd_observe_consume_kinds": [],
+    "minute_macd_observe_fast": 12,
+    "minute_macd_observe_slow": 26,
+    "minute_macd_observe_signal": 9,
+    "minute_macd_observe_window_bars": 48,
+    "minute_macd_observe_min_bars": 34,
+    "minute_macd_observe_cache_ttl_sec": 60,
+    "minute_macd_observe_insufficient_ttl_sec": 30,
+    "minute_macd_observe_fetch_count": 480,
+    "minute_macd_observe_prev_day_seed": 1,
+    "minute_macd_observe_max_codes_per_round": 8,
+}
+bad = [k for k, v in want.items() if p.get(k) != v or type(p.get(k)) is not type(v)]
+print("MMACD406_PARAMS_OK" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+grep_q 'MMACD406_PARAMS_OK' PY406_PARAMS F || fail406 "烘参 13 键默认值不符：${PY406_PARAMS}"
+CNT406=$((CNT406 + 1))
+PY406_HOT=$(python3 - <<'PY'
+from pathlib import Path
+s = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+print("MMACD406_HOTRELOAD_CLEAN=1" if "minute_macd_observe" not in s else "HOT_DIRTY")
+PY
+)
+grep_q 'MMACD406_HOTRELOAD_CLEAN=1' PY406_HOT F || fail406 "carrier_hot_reload_gz.py 不应含 minute_macd_observe（非运行态键）"
+
+# ② 宿主接口与默认关/接线点
+FN406_IS=$(cat "$SRC406_IS")
+for tok in 'def _mmacd_obs_num(' 'def _mmacd_obs_calc(' 'def _mmacd_obs_series(' \
+  'def _mmacd_obs_enabled(' 'def _mmacd_obs_kind_enabled(' 'def _mmacd_obs_candidate(' \
+  'def _mmacd_obs_subscribe(' 'def _mmacd_obs_log(' 'def _mmacd_obs_read(' \
+  'def _mmacd_obs_prepare(' 'def _mmacd_obs_consume(' 'def _mmacd_obs_round_init(' \
+  'def _log_mmacd_obs_round(' '_MMACD_OBS_PARAM_KEYS' \
+  '_STATE["minute_macd_obs_cache"]' 'minute_macd_obs_logged' \
+  'minute_macd_obs_log_day' '_mmacd_obs_budget'; do
+  CNT406=$((CNT406 + 1))
+  grep_q "$tok" FN406_IS F || fail406 "宿主缺接口/键：${tok}"
+done
+CNT406=$((CNT406 + 1))
+PY406_ISO=$(python3 - <<'PY'
+import ast
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+funcs = {}
+for node in ast.walk(tree):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        funcs[node.name] = ast.get_source_segment(src, node) or ""
+bad = []
+for name, body in funcs.items():
+    if name.startswith("_mmacd_obs_") and "n_shape_macd_cache" in body:
+        bad.append("generic:" + name)
+    if name.startswith("_n_shape_minute_macd") and "minute_macd_obs_cache" in body:
+        bad.append("d4:" + name)
+print("MMACD406_CACHE_ISOLATED=1" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+grep_q 'MMACD406_CACHE_ISOLATED=1' PY406_ISO F || fail406 "缓存隔离断言失败：${PY406_ISO}"
+CNT406=$((CNT406 + 1))
+PY406_WIRING=$(python3 - <<'PY'
+import ast
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+funcs = {}
+for node in ast.walk(tree):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        funcs[node.name] = ast.get_source_segment(src, node) or ""
+rr = funcs.get("run_round", "")
+hb = funcs.get("handlebar", "")
+bad = []
+for tok in ("_n_shape_minute_macd_prepare(", "_mmacd_obs_prepare(", "_ns_macd_budget", "_mmacd_obs_budget"):
+    if tok not in rr:
+        bad.append("run_round_missing:" + tok)
+guard_idx = rr.find("_mmacd_obs_kind_enabled(")
+prep_idx = rr.find("_mmacd_obs_prepare(")
+if guard_idx < 0 or prep_idx < 0 or guard_idx > prep_idx:
+    bad.append("prepare_not_guarded")
+s1 = hb.find("_log_rule_state_readouts(summary)")
+s2 = hb.find("_log_mmacd_obs_round(summary)")
+if s1 < 0 or s2 < 0 or s1 >= s2:
+    bad.append("handlebar_order")
+print("MMACD406_WIRING_OK=1" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+grep_q 'MMACD406_WIRING_OK=1' PY406_WIRING F || fail406 "接线/顺序断言失败：${PY406_WIRING}"
+
+# ③ 纯观察边界（防悄悄影响）
+CNT406=$((CNT406 + 1))
+PY406_RULES=$(python3 - <<'PY'
+from pathlib import Path
+bad = []
+for p in sorted(Path("qmt_gateway").glob("rules_*.py")):
+    s = p.read_text(encoding="utf-8")
+    if "_mmacd_obs" in s:
+        bad.append(p.name + ":_mmacd_obs")
+ns = Path("qmt_gateway/rules_nshape.py").read_text(encoding="utf-8")
+for tok in ("minute_macd_observe", "mmacd_obs"):
+    if tok in ns:
+        bad.append("rules_nshape.py:" + tok)
+print("MMACD406_RULES_CLEAN=1" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+grep_q 'MMACD406_RULES_CLEAN=1' PY406_RULES F || fail406 "规则模块引用通用观察：${PY406_RULES}"
+CNT406=$((CNT406 + 1))
+PY406_CONSUME=$(python3 - <<'PY'
+import ast
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+allowed = {"_mmacd_obs_prepare", "_mmacd_obs_consume"}
+bad = []
+class V(ast.NodeVisitor):
+    def __init__(self):
+        self.stack = []
+    def visit_FunctionDef(self, node):
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+    visit_AsyncFunctionDef = visit_FunctionDef
+    def visit_Subscript(self, node):
+        if isinstance(node.value, ast.Name) and node.value.id == "ctx":
+            sl = node.slice
+            if isinstance(sl, ast.Constant) and sl.value == "_mmacd_obs":
+                if not self.stack or self.stack[-1] not in allowed:
+                    bad.append("sub:" + (self.stack[-1] if self.stack else "?"))
+        self.generic_visit(node)
+    def visit_Call(self, node):
+        if (isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "ctx"
+                and node.args and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "_mmacd_obs"):
+            if not self.stack or self.stack[-1] not in allowed:
+                bad.append("get:" + (self.stack[-1] if self.stack else "?"))
+        self.generic_visit(node)
+V().visit(tree)
+print("MMACD406_CONSUME_ONLY=1" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+grep_q 'MMACD406_CONSUME_ONLY=1' PY406_CONSUME F || fail406 "ctx._mmacd_obs 访问越界：${PY406_CONSUME}"
+CNT406=$((CNT406 + 1))
+PY406_NOD4=$(python3 - <<'PY'
+import ast
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+bad = []
+for node in ast.walk(tree):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_mmacd_obs_prepare":
+        body = ast.get_source_segment(src, node) or ""
+        if "minute_macd_" in body:
+            bad.append("d4_token")
+print("MMACD406_NO_D4_INJECT=1" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+grep_q 'MMACD406_NO_D4_INJECT=1' PY406_NOD4 F || fail406 "_mmacd_obs_prepare 不得写入 D4 键"
+
+# ④ 测试与用例名在册
+CNT406=$((CNT406 + 1))
+[ -f "$T406" ] || fail406 "缺新测试文件：$T406"
+T406_T=$(cat "$T406" 2>/dev/null)
+for name in test_mmacd_obs_calc_parity_with_ns_macd \
+  test_mmacd_obs_series_closed_bucket_and_seed \
+  test_mmacd_obs_kind_enabled_matrix \
+  test_mmacd_obs_default_off_no_side_effects \
+  test_mmacd_obs_ok_cache_ttl_hit \
+  test_mmacd_obs_insufficient_ttl_and_no_guess \
+  test_mmacd_obs_budget_cap_and_no_cache_on_budget \
+  test_mmacd_obs_budget_zero_means_zero_fetches \
+  test_mmacd_obs_fetch_fallback_payload_and_src \
+  test_mmacd_obs_subscribe_once_per_day_before_fetch \
+  test_mmacd_obs_param_invalid_marks_insufficient \
+  test_mmacd_obs_log_dedup_day_roll \
+  test_mmacd_obs_summary_counts \
+  test_mmacd_obs_isolated_from_n_shape_d4_cache_and_budget \
+  test_n_shape_score_unchanged_when_generic_on \
+  test_rule_modules_never_reference_mmacd_obs \
+  test_mmacd_obs_consume_fail_closed \
+  test_ascii_and_param_ledger \
+  test_disable_restores_no_reads; do
+  CNT406=$((CNT406 + 1))
+  grep_q "def ${name}(" T406_T F || fail406 "缺用例：${name}"
+done
+CNT406=$((CNT406 + 1))
+PY406_OUT=$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_minute_macd_observe_20261224.py qmt_gateway/tests/test_n_shape_macd_20261224.py qmt_gateway/tests/test_nshape_macd_prewarm_20261224.py qmt_gateway/tests/test_rules_nshape_20261210.py qmt_gateway/tests/test_strategy_switch_20261216.py qmt_gateway/tests/test_n_shape_live_20261218.py qmt_gateway/tests/test_pattern_privilege_20261224.py 2>&1) || fail406 "§406 pytest 红"
+grep_q 'passed' PY406_OUT F || fail406 "§406 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY406_OUT"; then fail406 "§406 pytest 含 failed"; fi
+CNT406=$((CNT406 + 1))
+GO406_OUT=$(TZ=UTC go test ./internal/config ./cmd/derive_carrier_params ./internal/strategies/n_shape -count=1 2>&1) || fail406 "§406 Go 定向测试红"
+grep_q '^ok' GO406_OUT || fail406 "§406 Go 定向测试缺 ok"
+CNT406=$((CNT406 + 1))
+T406_MAIN_T=$(cat cmd/derive_carrier_params/main_test.go 2>/dev/null)
+grep_q 'func TestDeriveMinuteMacdObserveKnobs(' T406_MAIN_T F || fail406 "main_test.go 缺 TestDeriveMinuteMacdObserveKnobs"
+
+# ⑤ 规模/ASCII/锚点回归
+CNT406=$((CNT406 + 1))
+CO406_OUT=$(bash scripts/check_code_size.sh 2>&1) || fail406 "§406 代码规模门禁红"
+grep_q 'CODE_SIZE_OK' CO406_OUT F || fail406 "§406 check_code_size 缺 CODE_SIZE_OK"
+CNT406=$((CNT406 + 1))
+PY406_ASCII=$(python3 - <<'PY'
+from pathlib import Path
+raw = Path("qmt_gateway/qmt_internal_strategy.py").read_bytes()
+print("MMACD406_ASCII_OK=1" if all(b < 128 for b in raw) else "ASCII_BAD")
+PY
+)
+grep_q 'MMACD406_ASCII_OK=1' PY406_ASCII F || fail406 "宿主 Python 非纯 ASCII"
+CNT406=$((CNT406 + 1))
+TS406_OUT=$(bash scripts/check_time_source.sh 2>&1)
+grep_q 'TIME_SOURCE_OK' TS406_OUT F || fail406 "§406 check_time_source 缺 TIME_SOURCE_OK"
+GOLD406='0e05ce52655fc43ad9b79d177ce39160b660f5dec05c33c1ff5527fbed8c3f45'
+CNT406=$((CNT406 + 1))
+T406_LIVE_T=$(cat qmt_gateway/tests/test_n_shape_live_20261218.py 2>/dev/null)
+grep_q "$GOLD406" T406_LIVE_T F || fail406 "test_n_shape_live_20261218.py 缺 golden hash"
+CNT406=$((CNT406 + 1))
+T406_SW_T=$(cat qmt_gateway/tests/test_strategy_switch_20261216.py 2>/dev/null)
+grep_q "$GOLD406" T406_SW_T F || fail406 "test_strategy_switch_20261216.py 缺 golden hash"
+T406_AGENTS=$(cat AGENTS.md 2>/dev/null)
+CNT406=$((CNT406 + 1))
+grep_q 'max_order_amount' T406_AGENTS F || fail406 "AGENTS.md 缺 max_order_amount 锚点"
+CNT406=$((CNT406 + 1))
+grep_q '§ADAPTIVE-THROTTLE' T406_AGENTS F || fail406 "AGENTS.md 缺 §ADAPTIVE-THROTTLE 锚点"
+
+# ⑥ 自指锁
+for tok in "B406_FAILED" "CNT406" '[ "${B406_FAILED:-0}" = "0" ] || exit 1' "ok - §406 §MINUTE-MACD-OBSERVE"; do
+  grep -qF "$tok" scripts/verify_changes.sh || fail406 "§406 自指锚缺失：${tok}"
+done
+[ "${B406_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §406 §MINUTE-MACD-OBSERVE 锁通过（累计判定点 ${CNT406}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

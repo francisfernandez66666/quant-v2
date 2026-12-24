@@ -255,6 +255,44 @@ func TestDeriveNShapeEventQuantKeys(t *testing.T) {
 	}
 }
 
+// TestDeriveMinuteMacdObserveKnobs §MINUTE-MACD-OBSERVE（2026-12-24）：collectMinuteMacdObserve
+// 必须导出 13 枚键，值与 internal/config 访问器同源，两枚白名单为空 []string{}。
+func TestDeriveMinuteMacdObserveKnobs(t *testing.T) {
+	c := newCollector()
+	collectMinuteMacdObserve(c)
+	checks := map[string]interface{}{
+		"minute_macd_observe_enabled":              cfg.CarrierMinuteMacdObserveEnabled(),
+		"minute_macd_observe_kinds":                cfg.CarrierMinuteMacdObserveKinds(),
+		"minute_macd_observe_consume_kinds":        cfg.CarrierMinuteMacdObserveConsumeKinds(),
+		"minute_macd_observe_fast":                 cfg.CarrierMinuteMacdObserveFast(),
+		"minute_macd_observe_slow":                 cfg.CarrierMinuteMacdObserveSlow(),
+		"minute_macd_observe_signal":               cfg.CarrierMinuteMacdObserveSignal(),
+		"minute_macd_observe_window_bars":          cfg.CarrierMinuteMacdObserveWindowBars(),
+		"minute_macd_observe_min_bars":             cfg.CarrierMinuteMacdObserveMinBars(),
+		"minute_macd_observe_cache_ttl_sec":        cfg.CarrierMinuteMacdObserveCacheTTLSec(),
+		"minute_macd_observe_insufficient_ttl_sec": cfg.CarrierMinuteMacdObserveInsufficientTTLSec(),
+		"minute_macd_observe_fetch_count":          cfg.CarrierMinuteMacdObserveFetchCount(),
+		"minute_macd_observe_prev_day_seed":        cfg.CarrierMinuteMacdObservePrevDaySeed(),
+		"minute_macd_observe_max_codes_per_round":  cfg.CarrierMinuteMacdObserveMaxCodesPerRound(),
+	}
+	for key, want := range checks {
+		got, ok := c.params[key]
+		if !ok {
+			t.Fatalf("collectMinuteMacdObserve missing key %q", key)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s = %v (%T), want %v (%T)", key, got, got, want, want)
+		}
+	}
+	// 白名单必须编码为 [] 而不是 null：非 nil 空 []string。
+	for _, key := range []string{"minute_macd_observe_kinds", "minute_macd_observe_consume_kinds"} {
+		list, ok := c.params[key].([]string)
+		if !ok || list == nil || len(list) != 0 {
+			t.Fatalf("%s 必须是空 []string，实得 %#v (%T)", key, c.params[key], c.params[key])
+		}
+	}
+}
+
 // TestDeriveMaxDrawdownPctTriState 默认仍 0.1；账号配置显式 0 经 MaxDrawdownPctOf 派生输出 0（关闭）。
 func TestDeriveMaxDrawdownPctTriState(t *testing.T) {
 	c := newCollector()

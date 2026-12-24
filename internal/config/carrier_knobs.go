@@ -1247,3 +1247,83 @@ func CarrierSellPriceRefreshEnabled() bool { return carrierSellPriceRefreshEnabl
 
 // CarrierSellPriceStaleDevPct 返回卖出腿刷新限价的现价偏离阈值（百分数）。
 func CarrierSellPriceStaleDevPct() float64 { return carrierSellPriceStaleDevPct }
+
+// §MINUTE-MACD-OBSERVE（2026-12-24）：跨战法分钟 MACD 通用观察指标阈值唯一真源。
+//
+// 口径：
+//   - 默认全关（enabled=0，两个白名单为空）：开关关时宿主零取数、零订阅、零缓存、零新日志，
+//     与旧路径逐字节等价；
+//   - kinds / consume_kinds 是两张独立白名单：第一张允许“记录”，第二张才允许“消费读数”，
+//     Phase 1 第二张恒空（只观察、不影响任何战法评分/信号/下单）；
+//   - 数值默认与 n_shape D4 首版相同（12/26/9/48/34/60/30/480/1/8），但**是独立键**：
+//     调通用观察不改变 n_shape D4，反之亦然；
+//   - max_codes_per_round <= 0 表示 0 次放行（fail-closed），刻意与 n_shape D4 的 0=无上限不同。
+const (
+	carrierMinuteMacdObserveEnabled          = 0
+	carrierMinuteMacdObserveFast             = 12
+	carrierMinuteMacdObserveSlow             = 26
+	carrierMinuteMacdObserveSignal           = 9
+	carrierMinuteMacdObserveWindowBars       = 48
+	carrierMinuteMacdObserveMinBars          = 34
+	carrierMinuteMacdObserveCacheTTLSec      = 60.0
+	carrierMinuteMacdObserveInsufficientTTL  = 30.0
+	carrierMinuteMacdObserveFetchCount       = 480
+	carrierMinuteMacdObservePrevDaySeed      = 1
+	carrierMinuteMacdObserveMaxCodesPerRound = 8
+)
+
+var (
+	// carrierMinuteMacdObserveKinds 是允许记录观察读数的战法 kind 白名单（空=无人记录）。
+	carrierMinuteMacdObserveKinds = []string{}
+	// carrierMinuteMacdObserveConsumeKinds 是允许消费观察读数的战法 kind 白名单（Phase 1 恒空）。
+	carrierMinuteMacdObserveConsumeKinds = []string{}
+)
+
+// CarrierMinuteMacdObserveEnabled 返回分钟 MACD 通用观察总开关（0=关，1=开）。
+func CarrierMinuteMacdObserveEnabled() int { return carrierMinuteMacdObserveEnabled }
+
+// CarrierMinuteMacdObserveKinds 返回记录白名单副本（空时非 nil 空切片，JSON 为 []）。
+func CarrierMinuteMacdObserveKinds() []string {
+	out := make([]string, len(carrierMinuteMacdObserveKinds))
+	copy(out, carrierMinuteMacdObserveKinds)
+	return out
+}
+
+// CarrierMinuteMacdObserveConsumeKinds 返回消费白名单副本（空时非 nil 空切片，JSON 为 []）。
+func CarrierMinuteMacdObserveConsumeKinds() []string {
+	out := make([]string, len(carrierMinuteMacdObserveConsumeKinds))
+	copy(out, carrierMinuteMacdObserveConsumeKinds)
+	return out
+}
+
+// CarrierMinuteMacdObserveFast 返回观察用 MACD 快线周期。
+func CarrierMinuteMacdObserveFast() int { return carrierMinuteMacdObserveFast }
+
+// CarrierMinuteMacdObserveSlow 返回观察用 MACD 慢线周期。
+func CarrierMinuteMacdObserveSlow() int { return carrierMinuteMacdObserveSlow }
+
+// CarrierMinuteMacdObserveSignal 返回观察用 DEA 平滑周期。
+func CarrierMinuteMacdObserveSignal() int { return carrierMinuteMacdObserveSignal }
+
+// CarrierMinuteMacdObserveWindowBars 返回 5m 收盘序列窗口总根数上限。
+func CarrierMinuteMacdObserveWindowBars() int { return carrierMinuteMacdObserveWindowBars }
+
+// CarrierMinuteMacdObserveMinBars 返回最少有效收盘根数。
+func CarrierMinuteMacdObserveMinBars() int { return carrierMinuteMacdObserveMinBars }
+
+// CarrierMinuteMacdObserveCacheTTLSec 返回 ok 状态缓存 TTL（秒）。
+func CarrierMinuteMacdObserveCacheTTLSec() float64 { return carrierMinuteMacdObserveCacheTTLSec }
+
+// CarrierMinuteMacdObserveInsufficientTTLSec 返回 insufficient 状态缓存 TTL（秒）。
+func CarrierMinuteMacdObserveInsufficientTTLSec() float64 {
+	return carrierMinuteMacdObserveInsufficientTTL
+}
+
+// CarrierMinuteMacdObserveFetchCount 返回单次 1m 拉取根数。
+func CarrierMinuteMacdObserveFetchCount() int { return carrierMinuteMacdObserveFetchCount }
+
+// CarrierMinuteMacdObservePrevDaySeed 返回是否使用上一完整交易日 48 根 5m 序列作 seed（0/1）。
+func CarrierMinuteMacdObservePrevDaySeed() int { return carrierMinuteMacdObservePrevDaySeed }
+
+// CarrierMinuteMacdObserveMaxCodesPerRound 返回每轮允许放行的取数次数上限（<=0 = 0 次）。
+func CarrierMinuteMacdObserveMaxCodesPerRound() int { return carrierMinuteMacdObserveMaxCodesPerRound }

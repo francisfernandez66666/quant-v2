@@ -3894,6 +3894,25 @@
    "qmt_gateway/tests/test_rules_sizing.py",
    "qmt_gateway/tests/test_rules_sizing_sector_20261208.py",
    "qmt_gateway/tests/test_institutional_sizing_20261218.py"
+  ],
+  "406": [
+   "internal/config/carrier_knobs.go",
+   "internal/config/carrier_knobs_minute_macd_20261224_test.go",
+   "cmd/derive_carrier_params/main.go",
+   "cmd/derive_carrier_params/main_test.go",
+   "scripts/derive_carrier_params.py",
+   "qmt_gateway/qmt_internal_strategy.py",
+   "qmt_gateway/local_executor.py",
+   "qmt_gateway/local_executor_params.json",
+   "qmt_gateway/tests/test_minute_macd_observe_20261224.py",
+   "qmt_gateway/tests/test_n_shape_macd_20261224.py",
+   "qmt_gateway/tests/test_nshape_macd_prewarm_20261224.py",
+   "qmt_gateway/tests/test_rules_nshape_20261210.py",
+   "qmt_gateway/tests/test_n_shape_live_20261218.py",
+   "qmt_gateway/tests/test_strategy_switch_20261216.py",
+   "scripts/code_size_baseline.txt",
+   "scripts/gate_sections_manifest.json",
+   "scripts/verify_changes.sh"
   ]
  }
 }

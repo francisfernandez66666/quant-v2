@@ -741,6 +741,21 @@ N_SHAPE_KEYS = (
 )
 MAPPING.extend([(key, (key,), None) for key in N_SHAPE_KEYS])
 
+# §MINUTE-MACD-OBSERVE（2026-12-24）：跨战法分钟 MACD 通用观察指标 13 键。
+# 真源在 internal/config/carrier_knobs.go 的 CarrierMinuteMacdObserve* 访问器，经
+# cmd/derive_carrier_params 的 collectMinuteMacdObserve 导出；这里只做恒等映射、不给值。
+# 不登记进 rules_nshape.N_SHAPE_PARAM_KEYS（不是 n_shape 规则读的键），也不进 CARRIER_OWNED。
+MINUTE_MACD_OBSERVE_KEYS = (
+    "minute_macd_observe_enabled", "minute_macd_observe_kinds",
+    "minute_macd_observe_consume_kinds", "minute_macd_observe_fast",
+    "minute_macd_observe_slow", "minute_macd_observe_signal",
+    "minute_macd_observe_window_bars", "minute_macd_observe_min_bars",
+    "minute_macd_observe_cache_ttl_sec", "minute_macd_observe_insufficient_ttl_sec",
+    "minute_macd_observe_fetch_count", "minute_macd_observe_prev_day_seed",
+    "minute_macd_observe_max_codes_per_round",
+)
+MAPPING.extend([(key, (key,), None) for key in MINUTE_MACD_OBSERVE_KEYS])
+
 # ld_* 那一族的**换名**：同一枚 Go 常量在两条移植腿上叫不同名字。
 # 元组是 (Go 键, ladder 侧的名字)；Go 键自己那一份已经由上面两段供到（rules_form 读的就是它），
 # 这里**只加第二个名字**——一处值、两个键名，不是两处来源。

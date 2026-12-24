@@ -8548,17 +8548,109 @@ def _ns_buy_gate_note_last(summary, signal, mark):
         pass
 
 
-def _n_shape_minute_series(rows, day, moment, window, prev_seed):
-    """Pure 5m close series with closed-bucket cutoff and previous-day seed.
+# ---------------------------------------------------------------------------
+# MINUTE-MACD-OBSERVE 2026-12-24: generic cross-tactic minute MACD observation.
+#
+# Observation-only helpers. Every switch defaults off; state is isolated from
+# n_shape D4 (own cache, budget, log ledger and injection slot). Pure ASCII.
+# ---------------------------------------------------------------------------
+_MMACD_OBS_PARAM_KEYS = (
+    "minute_macd_observe_enabled",
+    "minute_macd_observe_kinds",
+    "minute_macd_observe_consume_kinds",
+    "minute_macd_observe_fast",
+    "minute_macd_observe_slow",
+    "minute_macd_observe_signal",
+    "minute_macd_observe_window_bars",
+    "minute_macd_observe_min_bars",
+    "minute_macd_observe_cache_ttl_sec",
+    "minute_macd_observe_insufficient_ttl_sec",
+    "minute_macd_observe_fetch_count",
+    "minute_macd_observe_prev_day_seed",
+    "minute_macd_observe_max_codes_per_round",
+)
 
-    Rows come from either 1m payload shape (via _minute_bars_rows_from_payload).
-    Undated rows (day8="") only ever belong to today, never to the previous day.
-    today bars are kept only when their bucket end label <= floor(now,5m), so
-    a forming bucket is never fed into MACD. With prev_seed truthy the latest
-    explicit day earlier than `day` is used as seed ONLY when it has all 48
-    complete bars; a partial day is dropped whole (no half-day seed, no fallback
-    to an even older day). Returns (closes, meta); meta keys are fixed:
-    bars_today, bars_prev, prev_day, last_bar, last_label, prev_used.
+
+def _mmacd_obs_num(value):
+    """Coerce a reading to float; bool/str/None are refused like _ns_num."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        try:
+            return float(value)
+        except Exception:  # noqa: BLE001 - overflow means not a reading
+            return None
+    if isinstance(value, float):
+        return value
+    return None
+
+
+def _mmacd_obs_ema(values, n):
+    """Exponential moving average matching the ported n_shape formula."""
+    out = [None] * len(values)
+    if n <= 0 or len(values) < n:
+        return out
+    seed = 0.0
+    for i in range(n):
+        seed += values[i]
+    out[n - 1] = seed / float(n)
+    k = 2.0 / float(n + 1)
+    for i in range(n, len(values)):
+        out[i] = values[i] * k + out[i - 1] * (1.0 - k)
+    return out
+
+
+def _mmacd_obs_calc(closes, fast, slow, signal):
+    """Pure MACD mirroring _ns_macd but returning dif/dea/hist keys.
+
+    Returns None when parameters are invalid, fewer than slow-1+signal bars
+    are available, or any close is not a finite number. Never guesses zero.
+    """
+    if not isinstance(closes, (list, tuple)):
+        return None
+    try:
+        fast = int(fast)
+        slow = int(slow)
+        signal = int(signal)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if fast <= 0 or slow <= 0 or signal <= 0 or fast >= slow:
+        return None
+    if len(closes) < slow - 1 + signal:
+        return None
+    values = []
+    for item in closes:
+        num = _mmacd_obs_num(item)
+        if num is None or not math.isfinite(num):
+            return None
+        values.append(num)
+    ema_fast = _mmacd_obs_ema(values, fast)
+    ema_slow = _mmacd_obs_ema(values, slow)
+    start = slow - 1
+    size = len(values)
+    dif = [None] * size
+    dea = [None] * size
+    for i in range(start, size):
+        dif[i] = ema_fast[i] - ema_slow[i]
+    dea_start = start + signal - 1
+    seed = 0.0
+    for i in range(signal):
+        seed += dif[start + i]
+    dea[dea_start] = seed / float(signal)
+    k = 2.0 / float(signal + 1)
+    for i in range(dea_start + 1, size):
+        dea[i] = dif[i] * k + dea[i - 1] * (1.0 - k)
+    last = size - 1
+    return {"dif": dif[last], "dea": dea[last],
+            "hist": 2.0 * (dif[last] - dea[last])}
+
+
+def _mmacd_obs_series(rows, day, moment, window, prev_seed):
+    """Generic 5m close series with closed-bucket cutoff and prev-day seed.
+
+    Extracted from the n_shape series helper without n_shape state. Returns
+    (closes, meta); meta keys are fixed: bars_today, bars_prev, prev_day,
+    last_bar, last_label, prev_used.
     """
     day = str(day or "")
     now_min = None
@@ -8611,7 +8703,7 @@ def _n_shape_minute_series(rows, day, moment, window, prev_seed):
             prev_day = candidate
             prev_used = True
 
-    # Concatenate optional previous-day seed bars ahead of today's closed 5m bars.
+    # Concatenate optional previous-day seed bars with today's closed buckets.
     all_bars = list(prev_bars) + list(today_bars)
     win = int(_to_float(window, 0.0) or 0.0)
     if win > 0 and len(all_bars) > win:
@@ -8640,6 +8732,479 @@ def _n_shape_minute_series(rows, day, moment, window, prev_seed):
         "prev_used": prev_used,
     }
     return closes, meta
+
+
+def _mmacd_obs_enabled():
+    """True only when the generic observation master switch is 1."""
+    try:
+        return int(_to_float(PARAMS.get("minute_macd_observe_enabled"), 0.0) or 0.0) == 1
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _mmacd_obs_kind_enabled(kind, consume=False):
+    """True when master switch is on and kind is listed in the chosen allowlist."""
+    try:
+        if not _mmacd_obs_enabled():
+            return False
+        if not isinstance(kind, str) or not kind.strip():
+            return False
+        if consume:
+            raw = PARAMS.get("minute_macd_observe_consume_kinds")
+        else:
+            raw = PARAMS.get("minute_macd_observe_kinds")
+        if not isinstance(raw, (list, tuple)):
+            return False
+        target = kind.strip()
+        for item in raw:
+            if not isinstance(item, str):
+                continue
+            name = item.strip()
+            if name and name == target:
+                return True
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _mmacd_obs_candidate(ctx):
+    """Generic pre-screen: dict ctx, bars list len>=2, finite last_price>0."""
+    try:
+        if not isinstance(ctx, dict):
+            return False
+        bars = ctx.get("bars")
+        if not isinstance(bars, list) or len(bars) < 2:
+            return False
+        price = _mmacd_obs_num(ctx.get("last_price"))
+        if price is None or not math.isfinite(price) or price <= 0.0:
+            return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _mmacd_obs_consume(kind, ctx):
+    """Phase-1 consume entry: returns three finite values or None (fail-closed)."""
+    try:
+        if not _mmacd_obs_kind_enabled(kind, consume=True):
+            return None
+        if not isinstance(ctx, dict):
+            return None
+        obs = ctx.get("_mmacd_obs")
+        if not isinstance(obs, dict):
+            return None
+        if obs.get("kind") != kind or obs.get("state") != "ok":
+            return None
+        out = {}
+        for key in ("dif", "dea", "hist"):
+            num = _mmacd_obs_num(obs.get(key))
+            if num is None or not math.isfinite(num):
+                return None
+            out[key] = num
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _mmacd_obs_subscribe(ContextInfo, symbol, day):
+    """Subscribe one candidate on 1m once per day; failures swallowed."""
+    try:
+        if not symbol:
+            return False
+        _whole, per, _api = _subscribe_fns(ContextInfo)
+        if not callable(per):
+            return False
+        day = str(day or "")
+        done = _STATE.setdefault("subbed_1m_today", {})
+        if done.get("day") != day:
+            done.clear()
+            done["day"] = day
+        return _subscribe_1m_symbol(ContextInfo, symbol, done, per)
+    except Exception:  # noqa: BLE001 - subscription is best effort only
+        return False
+
+
+def _mmacd_obs_log(day, kind, symbol, state, bars, macd, meta):
+    """Log one observation state line, deduped per (day, kind, symbol, state)."""
+    try:
+        day = str(day or "")
+        if _STATE.get("minute_macd_obs_log_day") != day:
+            _STATE["minute_macd_obs_log_day"] = day
+            _STATE["minute_macd_obs_logged"] = set()
+        logged = _STATE.get("minute_macd_obs_logged")
+        if not isinstance(logged, set):
+            logged = set()
+            _STATE["minute_macd_obs_logged"] = logged
+        key = "%s|%s|%s|%s" % (day, str(kind), str(symbol), str(state))
+        if key in logged:
+            return
+        logged.add(key)
+        vals = []
+        for name in ("dif", "dea", "hist"):
+            raw = macd.get(name) if isinstance(macd, dict) else None
+            text = "-"
+            if raw is not None:
+                try:
+                    num = float(raw)
+                    if math.isfinite(num):
+                        text = "%.4f" % num
+                except Exception:  # noqa: BLE001 - bad value logs as dash
+                    text = "-"
+            vals.append(text)
+        short = str(symbol).split(".")[0]
+        m = meta if isinstance(meta, dict) else {}
+        pd = str(m.get("prev_day") or "-") or "-"
+        ll = str(m.get("last_label") or "-") or "-"
+        src = str(m.get("src") or "none") or "none"
+        try:
+            bars_n = int(bars or 0)
+        except Exception:  # noqa: BLE001
+            bars_n = 0
+        try:
+            bars_today = int(_to_float(m.get("bars_today"), 0.0) or 0.0)
+        except Exception:  # noqa: BLE001
+            bars_today = 0
+        try:
+            bars_prev = int(_to_float(m.get("bars_prev"), 0.0) or 0.0)
+        except Exception:  # noqa: BLE001
+            bars_prev = 0
+        _log("mmacd_obs kind=%s symbol=%s state=%s dif=%s dea=%s hist=%s bars=%d bars_today=%d bars_prev=%d prev_day=%s last=%s src=%s" % (
+            str(kind), short, str(state), vals[0], vals[1], vals[2], bars_n,
+            bars_today, bars_prev, pd, ll, src))
+    except Exception:  # noqa: BLE001 - diagnosis only
+        pass
+
+
+def _mmacd_obs_absent_flat():
+    """Canonical flat absent result (no numbers, counts zero, src none)."""
+    return {"state": "absent", "dif": None, "dea": None, "hist": None,
+            "bars": 0, "bars_today": 0, "bars_prev": 0, "prev_day": "",
+            "last_label": "-", "src": "none", "cache_hit": False,
+            "fetched": False}
+
+
+def _mmacd_obs_ctx_view(kind, result):
+    """Build the ctx injection view; non-ok states always carry null values."""
+    state_val = str(result.get("state") or "absent")
+    if state_val not in ("ok", "insufficient", "absent", "budget"):
+        state_val = "absent"
+    if state_val == "ok":
+        dif = result.get("dif")
+        dea = result.get("dea")
+        hist = result.get("hist")
+    else:
+        dif = None
+        dea = None
+        hist = None
+    try:
+        bar_total = int(result.get("bars") or 0)
+        bars_today = int(result.get("bars_today") or 0)
+        bars_prev = int(result.get("bars_prev") or 0)
+    except Exception:  # noqa: BLE001
+        bar_total = bars_today = bars_prev = 0
+    return {"kind": kind, "state": state_val, "dif": dif, "dea": dea,
+            "hist": hist, "bars": bar_total, "bars_today": bars_today,
+            "bars_prev": bars_prev,
+            "prev_day": str(result.get("prev_day") or ""),
+            "last_label": str(result.get("last_label") or "-"),
+            "src": str(result.get("src") or "none")}
+
+
+def _mmacd_obs_summary_update(summary, kind, symbol, result):
+    """Accumulate one observation into summary; raises on malformed shape."""
+    if not isinstance(summary, dict) or not isinstance(result, dict):
+        raise TypeError("mmacd_obs summary input invalid")
+    bucket = summary.get("mmacd_obs")
+    if bucket is None:
+        bucket = {"total": 0, "ok": 0, "insufficient": 0, "absent": 0,
+                  "budget": 0, "cache_hit": 0, "fetch": 0,
+                  "kinds": {}, "rows": []}
+        summary["mmacd_obs"] = bucket
+    if not isinstance(bucket, dict):
+        raise TypeError("mmacd_obs bucket not dict")
+    for key in ("total", "ok", "insufficient", "absent", "budget",
+                "cache_hit", "fetch"):
+        if key not in bucket:
+            bucket[key] = 0
+    if not isinstance(bucket.get("kinds"), dict):
+        raise TypeError("mmacd_obs kinds not dict")
+    if not isinstance(bucket.get("rows"), list):
+        raise TypeError("mmacd_obs rows not list")
+    state = str(result.get("state") or "absent")
+    if state not in ("ok", "insufficient", "absent", "budget"):
+        state = "absent"
+    bucket["total"] = int(bucket.get("total") or 0) + 1
+    bucket[state] = int(bucket.get(state) or 0) + 1
+    if result.get("cache_hit"):
+        bucket["cache_hit"] = int(bucket.get("cache_hit") or 0) + 1
+    if result.get("fetched"):
+        bucket["fetch"] = int(bucket.get("fetch") or 0) + 1
+    bucket["kinds"][kind] = int(bucket["kinds"].get(kind) or 0) + 1
+    if len(bucket["rows"]) < 32:
+        bucket["rows"].append({"kind": kind, "symbol": symbol, "state": state})
+    return True
+
+
+def _mmacd_obs_read(ContextInfo, kind, symbol, moment, budget):
+    """Read cached or fresh minute MACD for the generic observation sink.
+
+    Returns a flat dict, or None when an unexpected error happened (caller
+    maps None to absent). Invalid parameters fail closed as insufficient
+    before touching any cache container or budget. Budget rejection logs
+    state=budget and never creates the day container.
+    """
+    try:
+        day = day_key(moment)
+        now_ts = _now_ts()
+        fast = int(_to_float(PARAMS.get("minute_macd_observe_fast"), 0.0) or 0.0)
+        slow = int(_to_float(PARAMS.get("minute_macd_observe_slow"), 0.0) or 0.0)
+        signal = int(_to_float(PARAMS.get("minute_macd_observe_signal"), 0.0) or 0.0)
+        window_bars = int(_to_float(PARAMS.get("minute_macd_observe_window_bars"), 0.0) or 0.0)
+        min_bars = int(_to_float(PARAMS.get("minute_macd_observe_min_bars"), 0.0) or 0.0)
+        fetch_count = int(_to_float(PARAMS.get("minute_macd_observe_fetch_count"), 0.0) or 0.0)
+        cache_ttl = _to_float(PARAMS.get("minute_macd_observe_cache_ttl_sec"), 0.0)
+        insuff_ttl = _to_float(PARAMS.get("minute_macd_observe_insufficient_ttl_sec"), 0.0)
+        prev_seed = _to_float(PARAMS.get("minute_macd_observe_prev_day_seed"), 1.0)
+        zero_meta = {"bars_today": 0, "bars_prev": 0, "prev_day": "",
+                     "last_label": "-", "src": "none"}
+        if (fast <= 0 or slow <= 0 or signal <= 0 or fast >= slow
+                or window_bars <= 0 or min_bars <= 0 or fetch_count <= 0):
+            _warn_once("mmacd_obs_params", "minute macd observe invalid params")
+            _mmacd_obs_log(day, kind, symbol, "insufficient", 0, None, zero_meta)
+            return {"state": "insufficient", "dif": None, "dea": None,
+                    "hist": None, "bars": 0, "bars_today": 0, "bars_prev": 0,
+                    "prev_day": "", "last_label": "-", "src": "none",
+                    "cache_hit": False, "fetched": False}
+        # Cache lookup only; never create the day container before a write.
+        cache = _STATE.get("minute_macd_obs_cache")
+        item = None
+        if (isinstance(cache, dict) and cache.get("day") == day
+                and isinstance(cache.get("items"), dict)):
+            item = cache["items"].get(symbol)
+        if isinstance(item, dict) and item.get("state") in ("ok", "insufficient"):
+            ttl = cache_ttl if item.get("state") == "ok" else insuff_ttl
+            hit_ok = (ttl is not None and ttl > 0.0
+                      and now_ts - _to_float(item.get("at"), 0.0) < ttl)
+            values = None
+            if hit_ok and item.get("state") == "ok":
+                macd_item = item.get("macd")
+                if isinstance(macd_item, dict):
+                    values = {}
+                    for name in ("dif", "dea", "hist"):
+                        num = _mmacd_obs_num(macd_item.get(name))
+                        if num is None or not math.isfinite(num):
+                            hit_ok = False
+                            values = None
+                            break
+                        values[name] = num
+                else:
+                    hit_ok = False
+            if hit_ok:
+                return {
+                    "state": str(item.get("state")),
+                    "dif": values.get("dif") if values else None,
+                    "dea": values.get("dea") if values else None,
+                    "hist": values.get("hist") if values else None,
+                    "bars": int(_to_float(item.get("bars"), 0.0) or 0.0),
+                    "bars_today": int(_to_float(item.get("bars_today"), 0.0) or 0.0),
+                    "bars_prev": int(_to_float(item.get("bars_prev"), 0.0) or 0.0),
+                    "prev_day": str(item.get("prev_day") or ""),
+                    "last_label": str(item.get("last_label") or "-"),
+                    "src": str(item.get("src") or "none"),
+                    "cache_hit": True, "fetched": False,
+                }
+        if not isinstance(budget, dict):
+            _warn_once("mmacd_obs_budget", "minute macd observe budget invalid")
+            return _mmacd_obs_absent_flat()
+        used = _mmacd_obs_num(budget.get("used", 0))
+        if (used is None or not math.isfinite(used) or used < 0.0
+                or int(used) != used):
+            _warn_once("mmacd_obs_budget", "minute macd observe budget invalid")
+            return _mmacd_obs_absent_flat()
+        limit = int(_to_float(PARAMS.get("minute_macd_observe_max_codes_per_round"),
+                              0.0) or 0.0)
+        if limit <= 0 or used >= limit:
+            _mmacd_obs_log(day, kind, symbol, "budget", 0, None, zero_meta)
+            return {"state": "budget", "dif": None, "dea": None, "hist": None,
+                    "bars": 0, "bars_today": 0, "bars_prev": 0, "prev_day": "",
+                    "last_label": "-", "src": "none", "cache_hit": False,
+                    "fetched": False}
+        budget["used"] = int(used) + 1
+        _mmacd_obs_subscribe(ContextInfo, symbol, day)
+        count = fetch_count
+        payload = _minute_bars_fetch_1m(ContextInfo, symbol, count)
+        src = "fetch_1m"
+        if payload is None:
+            payload = _minute_bars_payload(ContextInfo, symbol, count)
+            src = "payload"
+        if payload is None:
+            src = "none"
+        rows = _minute_bars_rows_from_payload(payload, symbol) if payload is not None else []
+        closes, meta = _mmacd_obs_series(rows, day, moment, window_bars, prev_seed)
+        if not isinstance(meta, dict):
+            meta = {}
+        meta["src"] = src
+        if not meta.get("last_label"):
+            meta["last_label"] = "-"
+        cache = _STATE.get("minute_macd_obs_cache")
+        if (not isinstance(cache, dict) or cache.get("day") != day
+                or not isinstance(cache.get("items"), dict)):
+            cache = {"day": day, "items": {}}
+            _STATE["minute_macd_obs_cache"] = cache
+        items = cache["items"]
+        bars_today = int(meta.get("bars_today") or 0)
+        bars_prev = int(meta.get("bars_prev") or 0)
+        prev_day_s = str(meta.get("prev_day") or "")
+        last_label_s = str(meta.get("last_label") or "-")
+        bar_count = len(closes)
+
+        def _entry(macd_val, state_val):
+            return {
+                "at": now_ts, "macd": macd_val, "state": state_val,
+                "bars": bar_count, "bars_today": bars_today,
+                "bars_prev": bars_prev, "prev_day": prev_day_s,
+                "last_label": last_label_s, "src": src,
+            }
+
+        def _flat(state_val, macd_val):
+            val = macd_val if isinstance(macd_val, dict) else {}
+            return {
+                "state": state_val,
+                "dif": _mmacd_obs_num(val.get("dif")) if state_val == "ok" else None,
+                "dea": _mmacd_obs_num(val.get("dea")) if state_val == "ok" else None,
+                "hist": _mmacd_obs_num(val.get("hist")) if state_val == "ok" else None,
+                "bars": bar_count, "bars_today": bars_today,
+                "bars_prev": bars_prev, "prev_day": prev_day_s,
+                "last_label": last_label_s, "src": src,
+                "cache_hit": False, "fetched": True,
+            }
+
+        # Too few bars means insufficient; never compute MACD on a partial window.
+        if bar_count < min_bars:
+            items[symbol] = _entry(None, "insufficient")
+            _mmacd_obs_log(day, kind, symbol, "insufficient", bar_count, None, meta)
+            return _flat("insufficient", None)
+        macd = _mmacd_obs_calc(closes, fast, slow, signal)
+        macd_ok = isinstance(macd, dict)
+        if macd_ok:
+            for name in ("dif", "dea", "hist"):
+                num = _mmacd_obs_num(macd.get(name))
+                if num is None or not math.isfinite(num):
+                    macd_ok = False
+                    break
+        if not macd_ok:
+            items[symbol] = _entry(None, "insufficient")
+            _mmacd_obs_log(day, kind, symbol, "insufficient", bar_count, None, meta)
+            return _flat("insufficient", None)
+        items[symbol] = _entry(macd, "ok")
+        _mmacd_obs_log(day, kind, symbol, "ok", bar_count, macd, meta)
+        return _flat("ok", macd)
+    except Exception as exc:  # noqa: BLE001 - observation never breaks a round
+        _warn_once("mmacd_obs", "minute macd observe failed: %s" % repr(exc)[:120])
+        return None
+
+
+def _mmacd_obs_prepare(ContextInfo, kind, symbol, ctx, moment, budget, summary):
+    """Prepare one generic observation and inject its ctx slot; never raises."""
+    if not _mmacd_obs_kind_enabled(kind, consume=False):
+        return
+    try:
+        day = day_key(moment)
+        if not _mmacd_obs_candidate(ctx):
+            _mmacd_obs_log(day, kind, symbol, "absent", 0, None,
+                           {"bars_today": 0, "bars_prev": 0, "prev_day": "",
+                            "last_label": "-", "src": "none"})
+            result = _mmacd_obs_absent_flat()
+            if isinstance(ctx, dict):
+                ctx["_mmacd_obs"] = _mmacd_obs_ctx_view(kind, result)
+            _mmacd_obs_summary_update(summary, kind, symbol, result)
+            return
+        result = _mmacd_obs_read(ContextInfo, kind, symbol, moment, budget)
+        if not isinstance(result, dict):
+            result = _mmacd_obs_absent_flat()
+            if isinstance(ctx, dict):
+                ctx["_mmacd_obs"] = _mmacd_obs_ctx_view(kind, result)
+            _mmacd_obs_summary_update(summary, kind, symbol, result)
+            return
+        if isinstance(ctx, dict):
+            ctx["_mmacd_obs"] = _mmacd_obs_ctx_view(kind, result)
+        _mmacd_obs_summary_update(summary, kind, symbol, result)
+    except Exception as exc:  # noqa: BLE001 - observation never breaks a round
+        # Fail closed to a flat absent view and warn once; never propagate.
+        _warn_once("mmacd_obs_prepare", "minute macd observe prepare failed: %s" % repr(exc)[:120])
+        try:
+            result = _mmacd_obs_absent_flat()
+            if isinstance(ctx, dict):
+                ctx["_mmacd_obs"] = _mmacd_obs_ctx_view(kind, result)
+            if isinstance(summary, dict):
+                bucket = summary.get("mmacd_obs")
+                if not isinstance(bucket, dict):
+                    bucket = {}
+                    summary["mmacd_obs"] = bucket
+                for key in ("total", "ok", "insufficient", "absent", "budget",
+                            "cache_hit", "fetch"):
+                    raw = bucket.get(key, 0)
+                    val = _to_float(raw, 0.0)
+                    if val is None or not math.isfinite(val):
+                        val = 0.0
+                    bucket[key] = int(val)
+                if not isinstance(bucket.get("kinds"), dict):
+                    bucket["kinds"] = {}
+                if not isinstance(bucket.get("rows"), list):
+                    bucket["rows"] = []
+                _mmacd_obs_summary_update(summary, kind, symbol, result)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _mmacd_obs_round_init():
+    """Per-round budget dict for the generic observation (isolated)."""
+    return {"used": 0}
+
+
+def _log_mmacd_obs_round(summary):
+    """Emit one mmacd_obs_round summary line; never raises."""
+    try:
+        if not isinstance(summary, dict):
+            return
+        bucket = summary.get("mmacd_obs")
+        if not isinstance(bucket, dict):
+            return
+        total = int(bucket.get("total") or 0)
+        if total <= 0:
+            return
+        kinds = bucket.get("kinds")
+        parts = []
+        if isinstance(kinds, dict):
+            for key in sorted(kinds.keys()):
+                count = int(kinds.get(key) or 0)
+                if count > 0:
+                    parts.append("%s=%d" % (str(key), count))
+        line = ("mmacd_obs_round total=%d ok=%d insufficient=%d absent=%d budget=%d cache_hit=%d fetch=%d" % (
+            total, int(bucket.get("ok") or 0),
+            int(bucket.get("insufficient") or 0),
+            int(bucket.get("absent") or 0), int(bucket.get("budget") or 0),
+            int(bucket.get("cache_hit") or 0), int(bucket.get("fetch") or 0)))
+        if parts:
+            line += " kinds=%s" % ",".join(parts)
+        _log(line)
+    except Exception:  # noqa: BLE001 - readout only
+        pass
+
+
+def _n_shape_minute_series(rows, day, moment, window, prev_seed):
+    """Pure 5m close series with closed-bucket cutoff and previous-day seed.
+
+    Rows come from either 1m payload shape (via _minute_bars_rows_from_payload).
+    Undated rows (day8="") only ever belong to today, never to the previous day.
+    today bars are kept only when their bucket end label <= floor(now,5m), so
+    a forming bucket is never fed into MACD. With prev_seed truthy the latest
+    explicit day earlier than `day` is used as seed ONLY when it has all 48
+    complete bars; a partial day is dropped whole (no half-day seed, no fallback
+    to an even older day). Returns (closes, meta); meta keys are fixed:
+    bars_today, bars_prev, prev_day, last_bar, last_label, prev_used.
+    """
+    return _mmacd_obs_series(rows, day, moment, window, prev_seed)
 
 
 def _n_shape_macd_log(day, symbol, state, bars, macd, meta=None):
@@ -8942,6 +9507,7 @@ def run_round(ContextInfo, moment):
     _batch_ticks(ContextInfo, symbols, positions)
     _run_round_log_hourly(symbols, day, moment, total, cash_raw)
     _ns_macd_budget = {"used": 0}
+    _mmacd_obs_budget = _mmacd_obs_round_init() if _mmacd_obs_enabled() else None
     _deferred_buys = []
     _rank_on = (int(_to_float(PARAMS.get("n_shape_rank_enabled"), 0.0)) == 1
                 and (_to_float(PARAMS.get("n_shape_rank_min_pct"), 0.0) or 0.0) > 0.0)
@@ -8960,6 +9526,8 @@ def run_round(ContextInfo, moment):
             ctx.pop("_n_shape_skip", None)
             if kind == "n_shape":
                 _n_shape_minute_macd_prepare(ContextInfo, symbol, ctx, moment, _ns_macd_budget)
+            if _mmacd_obs_kind_enabled(kind, consume=False):
+                _mmacd_obs_prepare(ContextInfo, kind, symbol, ctx, moment, _mmacd_obs_budget, summary)
             # Isolate one ported rule raising so the remaining rules still run.
             try:
                 hit = fn(PARAMS, ctx)
@@ -10371,6 +10939,7 @@ def handlebar(ContextInfo):
             sum(int(v or 0) for v in abstain.values()),
             " ".join("%s=%d" % (k, v) for k, v in parts)))
     _log_rule_state_readouts(summary)
+    _log_mmacd_obs_round(summary)
     # HUANGTAI-TP-AUDIT-20261207: the cost gate's own readout. `tp_below_cost`
     # means a take-profit trigger was REFUSED because the tick did not clear
     # cost+fees; `tp_cost_gate_off` means the gate is off and a below-cost

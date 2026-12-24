@@ -3670,7 +3670,20 @@
     "n_shape_crowd_block_windows": [],
     "n_shape_crowd_daily_cap": 0,
     "n_shape_crowd_enabled": 0,
-    "n_shape_crowd_max_order_amount": 0
+    "n_shape_crowd_max_order_amount": 0,
+    "minute_macd_observe_cache_ttl_sec": 60,
+    "minute_macd_observe_consume_kinds": [],
+    "minute_macd_observe_enabled": 0,
+    "minute_macd_observe_fast": 12,
+    "minute_macd_observe_fetch_count": 480,
+    "minute_macd_observe_insufficient_ttl_sec": 30,
+    "minute_macd_observe_kinds": [],
+    "minute_macd_observe_max_codes_per_round": 8,
+    "minute_macd_observe_min_bars": 34,
+    "minute_macd_observe_prev_day_seed": 1,
+    "minute_macd_observe_signal": 9,
+    "minute_macd_observe_slow": 26,
+    "minute_macd_observe_window_bars": 48
   },
   "strategy_version": "v16-20261111"
 }
