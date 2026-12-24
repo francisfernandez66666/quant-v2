@@ -674,11 +674,12 @@ def rule_n_shape(params, ctx, side_hint=""):
                     }
                 return _ns_decline(ctx, "signal_below_one_lot_cap")
             qty = int(lot)
-            amount = qty * cur_price
+            amount = round(qty * cur_price, 2)
             signal = make_signal(params, ctx, "n_shape", "buy", amount,
                                  cur_price, qty=qty)
         else:
-            signal = make_signal(params, ctx, "n_shape", "buy", buy_amount,
+            amount = round(qty * cur_price, 2)
+            signal = make_signal(params, ctx, "n_shape", "buy", amount,
                                  cur_price, qty=qty)
         if signal is None:
             return _ns_decline(ctx, "signal_unbuildable")

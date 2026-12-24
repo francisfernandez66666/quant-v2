@@ -458,12 +458,54 @@ def test_min_one_lot_fallback_and_order_cap():
     assert sig is not None, ctx2.get("_n_shape_skip")
     assert sig["qty"] == int(params_ok["lot_size"])
     assert sig["amount"] == pytest.approx(cap)
+    # Fallback branch: amount must equal round(qty*price,2), not ladder_buy_amount.
+    assert sig["amount"] == round(sig["qty"] * sig["price"], 2)
     # Normal affordable amount path under the switch unchanged.
     params_norm = dict(params)
     params_norm["ladder_buy_amount"] = 20000.0
     params_norm["max_order_amount"] = 0.0
     sig2 = rules_nshape.rule_n_shape(params_norm, base_ctx())
     assert sig2 is not None and sig2["qty"] == 1700
+    # qty>0 branch: amount=round(qty*price,2), not the 20000 ladder target.
+    assert sig2["amount"] == round(1700 * 11.2, 2)
+    assert sig2["amount"] != 20000.0
+
+
+def test_min_one_lot_high_price_paths():
+    """§3.4 high-price cases: legacy declines; switch on buys one lot unless capped."""
+    params = baked_params()
+    scale = 250.0 / 11.2
+
+    def high_ctx(**over):
+        bars = make_bars()
+        for row in bars:
+            for field in ("open", "high", "low", "close"):
+                row[field] = row[field] * scale
+        return base_ctx(last_price=250.0, day_open=11.22 * scale,
+                        bars=bars, **over)
+
+    # Switch off: 20000 / 250 = 80 shares < 1 lot -> legacy signal_unbuildable.
+    ctx = high_ctx()
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "signal_unbuildable"
+    assert ctx.get("_n_shape_signal_fail") == "below_one_lot"
+    # Switch on, no cap: exactly one lot at 250 -> qty=100, amount=25000.
+    params_on = dict(params)
+    params_on["n_shape_min_one_lot"] = 1
+    params_on["max_order_amount"] = 0.0
+    ctx1 = high_ctx()
+    sig = rules_nshape.rule_n_shape(params_on, ctx1)
+    assert sig is not None, ctx1.get("_n_shape_skip")
+    assert sig["qty"] == 100
+    assert sig["amount"] == 25000.0
+    # Switch on, cap below one-lot cost: refuse with named readout.
+    params_cap = dict(params_on)
+    params_cap["max_order_amount"] = 20000.0
+    ctx2 = high_ctx()
+    assert rules_nshape.rule_n_shape(params_cap, ctx2) is None
+    assert ctx2.get("_n_shape_skip") == "signal_below_one_lot_cap"
+    assert ctx2.get("_n_shape_signal_fail") == "signal_below_one_lot_cap"
+    assert ctx2["_n_shape_signal_fail_info"]["one_lot_cost"] == pytest.approx(25000.0)
 
 
 def test_event_quant_ledger_keys_present():
