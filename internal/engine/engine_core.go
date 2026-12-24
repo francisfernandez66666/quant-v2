@@ -840,13 +840,17 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 	if e.d1Store != nil && len(d1Scores) > 0 {
 		rows := make([]store.D1ScoreRow, 0, len(d1Scores))
 		for code, d := range d1Scores {
+			// §NSHAPE-EVENT-QUANT 2026-12-24：RetryPending 不再直接跳过——写 state=pending 行留痕
+			// （score=0 只是占位，读取方必须先看 state，不得把 pending 当 0 分中性）。
+			state := "scored"
 			if d.RetryPending {
-				continue
+				state = "pending"
 			}
 			// §D1-LEVEL 2026-11-17：带出关联新闻级别，供 pregen 烘 news_propagation。
-			rows = append(rows, store.D1ScoreRow{Code: code, Score: d.Score, Blocked: d.Score < 0, Reason: d.Reason, Level: d.Level})
+			rows = append(rows, store.D1ScoreRow{Code: code, Score: d.Score, Blocked: d.Score < 0, Reason: d.Reason, Level: d.Level, State: state})
 		}
-		if err := e.d1Store.UpsertD1Scores(time.Now().Format("2006-01-02"), rows); err != nil {
+		// §TZ-RACE-CI：D1 落库日期一律北京墙钟（UTC 主机不得错日）。
+		if err := e.d1Store.UpsertD1Scores(cntime.Now().Format("2006-01-02"), rows); err != nil {
 			log.Printf("[engine] D1 评分落库失败(不影响主流程): %v", err)
 		}
 	}

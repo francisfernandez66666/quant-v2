@@ -124,6 +124,31 @@ func DeriveCarrierThresholds() map[string]interface{} {
 		"n_shape_fail_days":         nsc.FailExitDays,
 		"n_shape_fail_drawdown_pct": nsc.FailExitDrawdownPct * 100,
 		"n_shape_min_amount":        nsc.MinAmount,
+
+		// §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态协议 / 校准 / 分钟 MACD / 最小一手 / 排名开关。
+		// 默认全部 0/关闭（legacy 字节等价）；阈值与公式系数唯一真源在 knobs.go。
+		"n_shape_d1_semantics":                nsc.D1Semantics,
+		"n_shape_d1_zero_neutral":             boolToInt(nsc.D1ZeroNeutral),
+		"n_shape_threshold_zero":              nsc.ThresholdZero,
+		"n_shape_d1_calibration":              boolToInt(nsc.D1Calibration),
+		"n_shape_d1_calib_base":               nsD1CalibBase,
+		"n_shape_d1_calib_slope":              nsD1CalibSlope,
+		"n_shape_d4_macd_enabled":             nsD4MACDEnabledDefault,
+		"n_shape_macd_fast":                   nsMACDFast,
+		"n_shape_macd_slow":                   nsMACDSlow,
+		"n_shape_macd_signal":                 nsMACDSignal,
+		"n_shape_macd_window_bars":            nsMACDWindowBars,
+		"n_shape_macd_min_bars":               nsMACDMinBars,
+		"n_shape_macd_cache_ttl_sec":          nsMACDCacheTTLSec,
+		"n_shape_macd_max_codes_per_round":    nsMACDMaxCodesPerRound,
+		"n_shape_macd_fetch_count":            nsMACDFetchCount,
+		"n_shape_min_one_lot":                 nsMinOneLotDefault,
+		"n_shape_confirm_observe_early":       nsConfirmObserveEarlyDefault,
+		"n_shape_rank_enabled":                nsRankEnabledDefault,
+		"n_shape_rank_min_pct":                nsRankMinPctDefault,
+		"n_shape_rank_min_candidates":         nsRankMinCandidates,
+		"vwap_pullback_pct_n_shape":           nsVWAPPullbackPctNShapeDefault,
+		"max_signal_vwap_premium_pct_n_shape": nsMaxSignalVWAPPremiumPctNShapeDefault,
 	}
 }
 

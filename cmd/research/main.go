@@ -52,9 +52,17 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|coverage")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|coverage")
 	}
 	cmd := args[0]
+	// §NSHAPE-EVENT-QUANT P1：nshape-calib 必须只读打开（在共享库 Open 之前分派），
+	// 否则 store.Open 的建表/迁移会写生产库。English: read-only path dispatched before store.Open.
+	if cmd == "nshape-calib" {
+		if _, err := runNShapeCalib(args[1:]); err != nil {
+			log.Fatalf("nshape-calib 失败: %v", err)
+		}
+		return
+	}
 
 	db, err := store.Open(*dbPath)
 	if err != nil {
@@ -152,6 +160,11 @@ func main() {
 		// §T-COST-CALIB B2 离线阈值标定：只读分钟线，产出建议阈值（不写配置，签字后才落）。
 		// English: B2 offline threshold calibration — read-only, produces suggestions only.
 		cmdTCalib(db, args[1:])
+	case "nshape-calib":
+		// 不可达（已在 Open 前分派）；保留以防未来重构漏掉只读约束。
+		if _, err := runNShapeCalib(args[1:]); err != nil {
+			log.Fatalf("nshape-calib 失败: %v", err)
+		}
 	default:
 		log.Fatalf("未知子命令: %s", cmd)
 	}

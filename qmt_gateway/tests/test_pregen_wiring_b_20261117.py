@@ -50,7 +50,8 @@ class PregenWiringB(unittest.TestCase):
                          "20261031", "20260930")]
             if "FROM d1_scores" in s:
                 # §D1-LEVEL：带 level（个股级），测 news_propagation=False 烘值。
-                return [(35.0, "2026-11-16", "个股")]  # score, date, level
+                # §NSHAPE-EVENT-QUANT 2026-12-24：预烘按当日过滤，行日期与 day=20261117 同日。
+                return [(35.0, "2026-11-17", "个股")]  # score, date, level
             if "SELECT up_limit FROM stk_limit WHERE" in s:
                 # §DRAGON-UPSTOP-FIX：仅当日行；参数 (ts, day)
                 if "trade_date=?" in s and args and len(args) > 1 and args[1] == "20261117":
@@ -95,7 +96,7 @@ class PregenWiringB(unittest.TestCase):
         self.assertEqual(out.get("up_stop_src"), "stk_limit")
         self.assertEqual(out.get("down_stop_src"), "stk_limit")
         self.assertEqual(out.get("name"), "测试名称")
-        self.assertEqual(out.get("news_day"), "20261116")
+        self.assertEqual(out.get("news_day"), "20261117")
         self.assertEqual(out.get("limit_up_count"), 33.0)
         self.assertEqual(out.get("ladder_height"), 5.0)
         self.assertTrue(out.get("is_leader"), "600206 in leader_set -> True")
@@ -198,7 +199,7 @@ class PregenWiringB(unittest.TestCase):
             def q(sql, args, _lv=level):
                 s = " ".join(sql.split())
                 if "FROM d1_scores" in s:
-                    return [(35.0, "2026-11-16", _lv)] if "level" in s else [(35.0, "2026-11-16")]
+                    return [(35.0, "2026-11-17", _lv)] if "level" in s else [(35.0, "2026-11-17")]
                 return self._fake_q()(sql, args)
             m._q = q
             try:

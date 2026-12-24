@@ -42,6 +42,8 @@ EXPECTED_PULLBACK_KEYS = [
     "vwap_pullback_pct",
     "vwap_pullback_pct_max",
     "vwap_pullback_pct_min",
+    # NSHAPE-EVENT-QUANT 2026-12-24: account-level VWAP pullback override key (prefix group; 0=global).
+    "vwap_pullback_pct_n_shape",
     "vwap_pullback_regime_ma_window",
     "vwap_pullback_regime_slope_lookback",
     "vwap_pullback_scale_minutes",

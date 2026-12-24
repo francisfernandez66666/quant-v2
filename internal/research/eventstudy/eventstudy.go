@@ -22,6 +22,14 @@ type Event struct {
 	Day      time.Time `json:"day"`
 	Score    float64   `json:"score"`
 	Rank     float64   `json:"rank,omitempty"`
+	// §NSHAPE-EVENT-QUANT 2026-12-24：可选属性字段（omitempty 保持旧 JSON 反序列化兼容）。
+	// State = D1 四态（positive/neutral/negative/pending/absent）；Bucket = 时间桶编号；
+	// D2/D3/D4 = 分项得分（用于按状态/分项归因）。
+	State  string  `json:"state,omitempty"`
+	Bucket int     `json:"bucket,omitempty"`
+	D2     float64 `json:"d2,omitempty"`
+	D3     float64 `json:"d3,omitempty"`
+	D4     float64 `json:"d4,omitempty"`
 }
 
 // Bar 日 K 的最小字段集（可由 daybars 装配）。
@@ -254,6 +262,10 @@ func WalkForward(events []Event, labels map[string]Label, f Fold, embargoDays in
 func eventKey(e Event) string {
 	return e.Strategy + "|" + e.Code + "|" + e.Day.Format("2006-01-02")
 }
+
+// LabelKey 导出事件标签映射键（与 WalkForward 内部 eventKey 同一拼法），供外部装配
+// labels map 时无需复制私有拼法。English: exported label-map key matching eventKey.
+func LabelKey(e Event) string { return eventKey(e) }
 
 // BuildLabels 对一批事件按代码/板块日K装配前瞻标签（纯函数，不读库不写库；数据由调用方从
 // signal_live/fills_effective/daybars 只读装配，调用方再 WriteArtifact 落报告）。

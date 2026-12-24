@@ -300,16 +300,26 @@ func TestApproxNoteCarriesCoverage(t *testing.T) {
 	}
 }
 
-// TestMinuteScopeOnlyHitsMomentum 装配点的可选注入：非动量适配器必须被跳过（不能因为
-// 多了这条注入就在别的战法上生出新的取数路径）。
+// TestMinuteScopeOnlyHitsMomentum 装配点的可选注入：动量与 N 形接入真分钟口径，
+// 其余非分钟判据适配器必须被跳过（不能因为多了这条注入就在别的战法上生出新的取数路径）。
 func TestMinuteScopeOnlyHitsMomentum(t *testing.T) {
 	db := newMinuteReplayDB(t)
 	seedMinuteDay(t, db, "600000.SH", "2026-09-24", 48)
 	o := &Options{minuteSrc: newStoreMinuteMACD(db, 5, nil)}
 	na := &nShapeAdapter{}
-	o.applyMinuteScope(na, "600000.SH") // 不该 panic、也不该被认成动量
-	if _, ok := interface{}(na).(minuteMACDScoped); ok {
-		t.Fatalf("n_shape 不应实现 minuteMACDScoped（分钟口径只属于动量判据）")
+	o.applyMinuteScope(na, "600000.SH") // 不该 panic；N 形已接入真 5 分钟 MACD
+	if _, ok := interface{}(na).(minuteMACDScoped); !ok {
+		t.Fatalf("n_shape 必须实现 minuteMACDScoped（§NSHAPE-EVENT-QUANT P1 真分钟口径）")
+	}
+	if na.minuteSrc == nil || na.minuteCode != "600000.SH" {
+		t.Fatalf("n_shape 适配器没接上分钟来源：src=%v code=%q", na.minuteSrc, na.minuteCode)
+	}
+	// 负锁：非分钟判据适配器不得实现该接口（dragon 等保持日线口径）。
+	if _, ok := interface{}(&dragonAdapter{}).(minuteMACDScoped); ok {
+		t.Fatalf("dragon 不应实现 minuteMACDScoped（分钟口径只属于动量与 N 形判据）")
+	}
+	if _, ok := interface{}(&doubleBumpAdapter{}).(minuteMACDScoped); ok {
+		t.Fatalf("double_bump 不应实现 minuteMACDScoped")
 	}
 	mo := &momentumAdapter{}
 	o.applyMinuteScope(mo, "600000.SH")
@@ -322,6 +332,65 @@ func TestMinuteScopeOnlyHitsMomentum(t *testing.T) {
 	o2.applyMinuteScope(mo2, "600000.SH")
 	if mo2.minuteSrc != nil || mo2.minuteCode != "" {
 		t.Fatalf("无来源时必须清空 scope，实得 src=%v code=%q", mo2.minuteSrc, mo2.minuteCode)
+	}
+}
+
+// TestNShapeMinuteMACDMatchCalcMACD N 形回放的真分钟口径：
+//  1. storeMinuteMACD 的 48 根窗口结果必须与 data.CalcMACD(最近 48 根) 逐字相等；
+//  2. nShapeAdapter.Trigger 命中分钟来源时用分钟 MACD（D4 分随读数变化），未命中退回日线近似；
+//  3. 调用日取 kline 最后一根的北京日（cntime.DayOf），不读宿主时区。
+func TestNShapeMinuteMACDMatchCalcMACD(t *testing.T) {
+	db := newMinuteReplayDB(t)
+	day := "2026-09-24"
+	seedMinuteDay(t, db, "600000.SH", day, 48)
+	src := newStoreMinuteMACD(db, 5, []string{"600000.SH"})
+	gotMinute, ok := src.MinuteMACDAt("600000.SH", day)
+	if !ok {
+		t.Fatal("48 根分钟线应可用")
+	}
+	bars, err := db.MinuteBarsByDay("600000.SH", 5, day)
+	if err != nil {
+		t.Fatalf("按日查询: %v", err)
+	}
+	want := data.CalcMACD(minuteKLForTest(bars))
+	if gotMinute != want {
+		t.Fatalf("N 形分钟 MACD 与 data.CalcMACD 不同源: %+v vs %+v", gotMinute, want)
+	}
+
+	kl := mkKLines(70)
+	lastDay := cntime.DayOf(kl[len(kl)-1].Date)
+	// 日线近似：无分钟来源。
+	daily := newNSHApe(70)
+	metaDaily, _ := daily.Trigger(kl, kl[len(kl)-2].Close, 0)
+	// 注入分钟源：返回明确的"水上"MACD（DIF>DEA 且 DIF>0），D4 的 MACD 腿加 5 分；
+	// 样例日线近似恰好 DIF≈DEA（不得分），因此命中分钟必须比日线分高 5。
+	daily.prepareStock(kl)
+	daily.setDay(len(kl) - 1)
+	spyGood := &spyMinuteSource{macd: data.MACD{DIF: 1, DEA: 0.5, Bar: 1}, ok: true}
+	withGood := newNSHApe(70)
+	withGood.prepareStock(kl)
+	withGood.setDay(len(kl) - 1)
+	withGood.setMinuteScope(spyGood, "600000.SH")
+	metaGood, _ := withGood.Trigger(kl, kl[len(kl)-2].Close, 0)
+	if len(spyGood.asks) == 0 || spyGood.asks[0] != "600000.SH@"+lastDay {
+		t.Fatalf("N 形触发器应按 (tsCode, 北京日) 查询分钟源，实得 asks=%v 期望日 %s", spyGood.asks, lastDay)
+	}
+	if metaDaily == nil || metaGood == nil {
+		t.Fatalf("样例应触发 Trigger（日线=%v 分钟=%v）", metaDaily, metaGood)
+	}
+	if metaGood["score"]-metaDaily["score"] != 5 {
+		t.Fatalf("命中水上分钟 MACD 应让 D4 加 5 分：分钟=%.0f 日线=%.0f",
+			metaGood["score"], metaDaily["score"])
+	}
+	// 命中失败（ok=false）必须退回日线口径同分。
+	spyMiss := &spyMinuteSource{ok: false}
+	withMiss := newNSHApe(70)
+	withMiss.prepareStock(kl)
+	withMiss.setDay(len(kl) - 1)
+	withMiss.setMinuteScope(spyMiss, "600000.SH")
+	metaMiss, _ := withMiss.Trigger(kl, kl[len(kl)-2].Close, 0)
+	if metaMiss == nil || metaMiss["score"] != metaDaily["score"] {
+		t.Fatalf("分钟未命中必须退回声明过的日线近似：miss=%v daily=%v", metaMiss, metaDaily)
 	}
 }
 

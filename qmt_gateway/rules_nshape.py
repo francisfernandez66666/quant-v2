@@ -43,6 +43,8 @@ English: pure-ASCII, params-driven port of the N-shape scoring core for the sand
 """
 
 
+import math
+
 from rules_guards import pg_overheated, pg_chase_too_far, pg_gain20, pg_complete_bars
 
 # ---------------------------------------------------------------------------
@@ -194,6 +196,120 @@ def _ns_decline(ctx, reason):
     if isinstance(ctx, dict):
         ctx["_n_shape_skip"] = reason
     return None
+
+
+def _ns_state_put(ctx, state):
+    """Publish the D1 four-state verdict on ctx (read-only readout contract)."""
+    if isinstance(ctx, dict):
+        ctx["_n_shape_state"] = state
+
+
+def _ns_d1_state(ctx):
+    """Classify D1 into positive/neutral/negative/pending/absent (pure, no I/O).
+
+    The baked `news_event_state` is authoritative when it names one of the five
+    known states. Legacy precalc (no state key) is inferred from the signed
+    score: >0 positive, <0 negative, ==0 neutral, missing absent. A malformed or
+    unknown state token falls back to the score rather than guessing a veto.
+    """
+    if not isinstance(ctx, dict):
+        return "absent"
+    raw = ctx.get("news_event_state")
+    if isinstance(raw, str):
+        state = raw.strip().lower()
+        if state in ("positive", "neutral", "negative", "pending", "absent"):
+            return state
+    score = _ns_num(ctx.get("news_event_score"))
+    if score is None:
+        return "absent"
+    if score > 0.0:
+        return "positive"
+    if score < 0.0:
+        return "negative"
+    return "neutral"
+
+
+def _ns_ema(values, n):
+    """Exponential moving average matching internal/indicator/ma.go EMA.
+
+    Seed is the simple mean of the first n bars; k=2/(n+1); warm-up entries are
+    None and the caller refuses to score when the reading is not ready.
+    """
+    out = [None] * len(values)
+    if n <= 0 or len(values) < n:
+        return out
+    seed = 0.0
+    for i in range(n):
+        seed += values[i]
+    out[n - 1] = seed / float(n)
+    k = 2.0 / float(n + 1)
+    for i in range(n, len(values)):
+        out[i] = values[i] * k + out[i - 1] * (1.0 - k)
+    return out
+
+
+def _ns_macd(closes, fast, slow, signal):
+    """Pure MACD mirroring internal/indicator/macd.go (same DIF/DEA/BAR).
+
+    Returns {"dif", "dea", "bar"} for the last bar, or None when fewer than
+    slow-1+signal bars are available or any close is non-finite. Never fakes a
+    zero: an insufficient series is distinguishable from "under water".
+    """
+    if not isinstance(closes, (list, tuple)):
+        return None
+    try:
+        fast = int(fast)
+        slow = int(slow)
+        signal = int(signal)
+    except (TypeError, ValueError):
+        return None
+    if fast <= 0 or slow <= 0 or signal <= 0 or fast >= slow:
+        return None
+    if len(closes) < slow - 1 + signal:
+        return None
+    values = []
+    for item in closes:
+        num = _ns_num(item)
+        if num is None or not math.isfinite(num):
+            return None
+        values.append(num)
+    ema_fast = _ns_ema(values, fast)
+    ema_slow = _ns_ema(values, slow)
+    start = slow - 1
+    size = len(values)
+    dif = [None] * size
+    dea = [None] * size
+    for i in range(start, size):
+        dif[i] = ema_fast[i] - ema_slow[i]
+    dea_start = start + signal - 1
+    seed = 0.0
+    for i in range(signal):
+        seed += dif[start + i]
+    dea[dea_start] = seed / float(signal)
+    k = 2.0 / float(signal + 1)
+    for i in range(dea_start + 1, size):
+        dea[i] = dif[i] * k + dea[i - 1] * (1.0 - k)
+    last = size - 1
+    return {"dif": dif[last], "dea": dea[last],
+            "bar": 2.0 * (dif[last] - dea[last])}
+
+
+def _ns_max_order_amount(params):
+    """Read the static single-order cap defensively (0/missing = no cap)."""
+    if not isinstance(params, dict):
+        return 0.0
+    cap = _ns_num(params.get("max_order_amount"))
+    if cap is None:
+        live = params.get("live_rules")
+        if isinstance(live, dict):
+            qmt = live.get("qmt")
+            if isinstance(qmt, dict):
+                gate = qmt.get("risk_gate")
+                if isinstance(gate, dict):
+                    cap = _ns_num(gate.get("max_order_amount"))
+    if cap is None or cap < 0.0:
+        return 0.0
+    return cap
 
 
 def _ns_priority(params, ttime, emotion):
@@ -352,6 +468,7 @@ def rule_n_shape(params, ctx, side_hint=""):
     """
     zero = params["zero_amount"]
     scale = params["pct_scale"]
+    _ns_state_put(ctx, "not_evaluated")
 
     bars = ctx.get("bars")
     if not isinstance(bars, list) or len(bars) < 2:
@@ -400,14 +517,46 @@ def rule_n_shape(params, ctx, side_hint=""):
     if a_high is None or a_low is None or a_close is None or a_close <= zero:
         return _ns_decline(ctx, "bars_absent")
 
-    # ---- D1 event gate: the cloud's signed score, baked into precalc ----------
+    # ---- D1 event gate: the cloud's signed score or four-state protocol ------
+    d1_state = _ns_d1_state(ctx)
+    _ns_state_put(ctx, d1_state)
     d1 = _ns_num(ctx.get("news_event_score"))
-    if d1 is None:
-        # No event feed on the box. 0 would be a fabricated "no event" and would
-        # silently make every name invalid -- name the missing feed instead.
-        return _ns_decline(ctx, "d1_absent")
-    if d1 <= zero:
-        return _ns_decline(ctx, "d1_not_positive")
+    threshold_eff = params["n_shape_threshold"]
+    allow_zero_neutral = False
+    if int(params["n_shape_d1_semantics"] or 0) == 1:
+        if d1_state == "negative":
+            return _ns_decline(ctx, "d1_negative")
+        if d1_state == "pending":
+            return _ns_decline(ctx, "d1_pending")
+        if d1_state == "absent":
+            return _ns_decline(ctx, "d1_absent")
+        if d1_state == "neutral":
+            if int(params["n_shape_d1_zero_neutral"] or 0) != 1:
+                return _ns_decline(ctx, "d1_neutral_blocked")
+            d1 = zero
+            allow_zero_neutral = True
+            zero_threshold = _ns_num(params["n_shape_threshold_zero"])
+            if zero_threshold is not None and zero_threshold > zero:
+                threshold_eff = zero_threshold
+        else:
+            if d1 is None or d1 <= zero:
+                return _ns_decline(ctx, "d1_absent")
+    else:
+        if d1 is None:
+            # No event feed on the box. 0 would be a fabricated "no event" and would
+            # silently make every name invalid -- name the missing feed instead.
+            return _ns_decline(ctx, "d1_absent")
+        if d1 <= zero:
+            return _ns_decline(ctx, "d1_not_positive")
+    if d1 is not None and d1 > zero \
+            and int(params["n_shape_d1_calibration"] or 0) == 1:
+        max_d1 = _ns_num(params["n_shape_max_d1"])
+        calib_base = _ns_num(params["n_shape_d1_calib_base"])
+        calib_slope = _ns_num(params["n_shape_d1_calib_slope"])
+        if max_d1 is not None and max_d1 > zero \
+                and calib_base is not None and calib_slope is not None:
+            prob = calib_base + (d1 / max_d1) * calib_slope
+            d1 = prob * max_d1
 
     emotion = ctx.get("emotion_phase") or ""
     if emotion in (params["n_shape_emotion_tokens"].get("block") or []):
@@ -476,13 +625,20 @@ def rule_n_shape(params, ctx, side_hint=""):
     stock_chg = cur_price / a_close - 1
     d2 = _ns_d2(params, auction_chg, cum_vol, avg_daily_vol, ttime, stock_chg, bench_chg)
     d3 = _ns_d3(params, a_high, a_low, cur_price)
-    d4 = _ns_d4(params, cum_vol, avg_daily_vol, ttime,
-                _ns_num(ctx.get("minute_macd_dif")), _ns_num(ctx.get("minute_macd_dea")))
+    macd_dif = _ns_num(ctx.get("minute_macd_dif"))
+    macd_dea = _ns_num(ctx.get("minute_macd_dea"))
+    d4 = _ns_d4(params, cum_vol, avg_daily_vol, ttime, macd_dif, macd_dea)
+    if macd_dif is not None and macd_dea is not None:
+        ctx["_n_shape_macd_state"] = "present"
+    elif str(ctx.get("minute_macd_state") or "") == "insufficient":
+        ctx["_n_shape_macd_state"] = "insufficient"
+    else:
+        ctx["_n_shape_macd_state"] = "absent"
 
     total = d1 + d2 + d3 + d4
 
     # ---- gates (scorer.go Evaluate tail + GenerateSignal) --------------------
-    if total < params["n_shape_threshold"]:
+    if total < threshold_eff:
         return _ns_decline(ctx, "total_below_threshold")
 
     _prio, can_open = _ns_priority(params, ttime, emotion)
@@ -490,14 +646,45 @@ def rule_n_shape(params, ctx, side_hint=""):
         # Valid but not "strong" (post-10:00 decay): Go downgrades to watch.
         return _ns_decline(ctx, "priority_below_strong")
 
-    buy_amount = params["ladder_buy_amount"]
-    signal = make_signal(params, ctx, "n_shape", "buy", buy_amount, cur_price)
-    if signal is None:
-        return _ns_decline(ctx, "signal_unbuildable")
+    # Min-one-lot mode honors the per-order cap; legacy mode keeps make_signal unchanged.
+    signal = None
+    if int(params["n_shape_min_one_lot"] or 0) == 1:
+        lot = _ns_num(params.get("lot_size"))
+        if lot is None or lot <= zero:
+            return _ns_decline(ctx, "signal_lot_absent")
+        if cur_price is None or cur_price <= zero:
+            return _ns_decline(ctx, "signal_price_absent")
+        buy_amount = _ns_num(params.get("ladder_buy_amount"))
+        if buy_amount is None:
+            return _ns_decline(ctx, "signal_amount_absent")
+        qty = (int(buy_amount / cur_price) // int(lot)) * int(lot)
+        if qty <= 0:
+            one_lot_cost = lot * cur_price
+            cap = _ns_max_order_amount(params)
+            if cap > zero and one_lot_cost > cap:
+                if isinstance(ctx, dict):
+                    ctx["_n_shape_signal_fail"] = "signal_below_one_lot_cap"
+                return _ns_decline(ctx, "signal_below_one_lot_cap")
+            qty = int(lot)
+            amount = qty * cur_price
+            signal = make_signal(params, ctx, "n_shape", "buy", amount,
+                                 cur_price, qty=qty)
+        else:
+            signal = make_signal(params, ctx, "n_shape", "buy", buy_amount,
+                                 cur_price, qty=qty)
+        if signal is None:
+            return _ns_decline(ctx, "signal_unbuildable")
+    else:
+        buy_amount = params["ladder_buy_amount"]
+        signal = make_signal(params, ctx, "n_shape", "buy", buy_amount, cur_price)
+        if signal is None:
+            if isinstance(ctx, dict):
+                ctx["_n_shape_signal_fail"] = "below_one_lot"
+            return _ns_decline(ctx, "signal_unbuildable")
     # Score readout travels with the signal so the round log can be reconciled with
     # the cloud's d1/d2/d3/d4 for the same name and second.
     signal["score"] = total
-    signal["threshold"] = params["n_shape_threshold"]
+    signal["threshold"] = threshold_eff
     return signal
 
 
@@ -557,6 +744,31 @@ N_SHAPE_PARAM_KEYS = [
     "n_shape_fail_days",
     "n_shape_fail_drawdown_pct",
     "n_shape_min_amount",
+    # NSHAPE-EVENT-QUANT 2026-12-24: D1 four-state / calibration / minute MACD /
+    # min-one-lot / cross-section rank / VWAP override keys (same ledger as derive).
+    "n_shape_max_d1",
+    "n_shape_d1_semantics",
+    "n_shape_d1_zero_neutral",
+    "n_shape_threshold_zero",
+    "n_shape_d1_calibration",
+    "n_shape_d1_calib_base",
+    "n_shape_d1_calib_slope",
+    "n_shape_d4_macd_enabled",
+    "n_shape_macd_fast",
+    "n_shape_macd_slow",
+    "n_shape_macd_signal",
+    "n_shape_macd_window_bars",
+    "n_shape_macd_min_bars",
+    "n_shape_macd_cache_ttl_sec",
+    "n_shape_macd_max_codes_per_round",
+    "n_shape_macd_fetch_count",
+    "n_shape_min_one_lot",
+    "n_shape_confirm_observe_early",
+    "n_shape_rank_enabled",
+    "n_shape_rank_min_pct",
+    "n_shape_rank_min_candidates",
+    "vwap_pullback_pct_n_shape",
+    "max_signal_vwap_premium_pct_n_shape",
 ]
 
 # Registration table read by scripts/build_local_executor.py (it inlines this module

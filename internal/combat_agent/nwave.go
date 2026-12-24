@@ -14,8 +14,8 @@ package combat_agent
 import (
 	"math"
 	"sync"
-	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/strategy_engine"
 )
@@ -100,7 +100,8 @@ func (t *WaveTracker) Eval(code string, md *strategy_engine.StockMarketData) (le
 		cumVol = md.Quote.Volume / 100 // 股 → 手，与 buildIntradayB 口径一致
 	}
 
-	day := data.TradingDayDate(time.Now())
+	// §TZ-RACE-CI：交易日按北京时间（cntime.Now()），不得用宿主 time.Now()（UTC 机会错日）。
+	day := data.TradingDayDate(cntime.Now())
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -134,7 +135,7 @@ func (t *WaveTracker) Eval(code string, md *strategy_engine.StockMarketData) (le
 		// English: P2#26 — time-normalize the intraday cumulative volume to a full-day equivalent before
 		// comparing with the daily average; otherwise a morning breakout's volume ratio is diluted ~5x
 		// and the 一突 signal is wrongly killed early in the session.
-		volRatio = IntradayVolumeRatio(time.Now(), md.Quote.Volume, avgDailyVol)
+		volRatio = IntradayVolumeRatio(cntime.Now(), md.Quote.Volume, avgDailyVol)
 	}
 	isFirst := cur > prevHigh*firstBreakPct && cumVol > 0 && volRatio >= firstBreakRatio
 	if isFirst {

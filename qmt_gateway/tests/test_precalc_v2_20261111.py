@@ -44,7 +44,9 @@ def research_db(tmp_path, monkeypatch):
                  "0.19,1.36,1.30,0.86,25.70,4.41,60.1,12.3,9.9)")
     conn.execute("CREATE TABLE d1_scores (date TEXT, code TEXT, score REAL, blocked INT,"
                  " reason TEXT, created_at TEXT)")
-    conn.execute("INSERT INTO d1_scores VALUES ('20261111','600580','18.0',0,'电机事件','2026-11-11 15:06')")
+    # §NSHAPE-EVENT-QUANT 2026-12-24：预烘按北京当日过滤（只认今天），夹具日期随北京日走。
+    conn.execute("INSERT INTO d1_scores VALUES (?, '600580', '18.0', 0, '电机事件', ?)",
+                 (P._beijing_day_dash(), P._beijing_iso()))
     conn.commit()
     conn.close()
     flowp = tmp_path / "moneyflow"
@@ -52,7 +54,7 @@ def research_db(tmp_path, monkeypatch):
     # §P3 2026-11-27：个股资金流加了新鲜度闸（末根必须在最近 FLOW_FRESH_DAYS 个自然日内），
     # 所以夹具的三根日期要**跟着今天走**，否则这条用例会随时间漂成"资金流腿弃权"的假红。
     # 三根间隔不变（4 天 / 1 天 / 今天），断言的仍是"今日净流入为正、5 日合计更小"。
-    today = datetime.date.today()
+    today = datetime.datetime.strptime(P._beijing_day(), "%Y%m%d").date()
     def _d(offset):
         return (today - datetime.timedelta(days=offset)).isoformat()
     flow = {"saved_at": today.isoformat() + "T15:05:48+08:00", "days": [

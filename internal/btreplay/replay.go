@@ -219,6 +219,16 @@ type nShapeAdapter struct {
 	d1Score    float64     // 规则 D1 分（日K近似假设的中性事件分；0=不触发）
 	macdSeries []data.MACD // 预计算的日线 MACD 序列（由 backtestStock 逐股重算填充，见 §RFIX-1）
 	curIdx     int         // 当前判定日在 macdSeries 中的索引（由 backtestStock 逐日设置）
+	// §NSHAPE-EVENT-QUANT P1：真 5 分钟 MACD 来源（与动量同源装配点注入，nil=退回日线近似）。
+	// 回放报告通过 minuteCoverageNote 展示覆盖率，避免"用没用到分钟"不可见。
+	minuteSrc  MinuteMACDSource
+	minuteCode string
+}
+
+// setMinuteScope 实现 minuteMACDScoped：与动量适配器同一注入接口（由 Options.applyMinuteScope 调用）。
+func (a *nShapeAdapter) setMinuteScope(src MinuteMACDSource, tsCode string) {
+	a.minuteSrc = src
+	a.minuteCode = tsCode
 }
 
 // Name 战法名（回测报告分组键）。
@@ -248,6 +258,13 @@ func (a *nShapeAdapter) Trigger(klines []data.KLine, prevClose, _ float64) (map[
 		macd = a.macdSeries[a.curIdx]
 	} else {
 		macd = data.CalcMACD(klines)
+	}
+	// §NSHAPE-EVENT-QUANT P1：优先真 5 分钟 MACD（研究库当日最近 48 根，与实盘 fetchMinuteKLine
+	// 48 根同口径）；该日没有分钟回填/不足 48 根时保留上面的日线近似（已声明的兜底）。
+	if a.minuteSrc != nil && a.minuteCode != "" {
+		if minuteMACD, ok := a.minuteSrc.MinuteMACDAt(a.minuteCode, cntime.DayOf(last.Date)); ok {
+			macd = minuteMACD
+		}
 	}
 
 	// 把日线摊成 n_shape 期望的两段输入：WaveA 取前一交易日的 OHLCV，

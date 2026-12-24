@@ -130,3 +130,45 @@ func TestNShapeDerivePriorityAndEmotion(t *testing.T) {
 		t.Fatalf("情绪扣分字样=%v/%v", emo["retreat"], emo["climax"])
 	}
 }
+
+// TestNShapeDeriveEventQuantNewKeys §NSHAPE-EVENT-QUANT（2026-12-24）新键逐键锁值与默认值：
+// D1 四态/校准/分钟 MACD/最小一手/横截面分位/VWAP 覆盖全部默认 0/关闭，阈值来自 knobs.go。
+func TestNShapeDeriveEventQuantNewKeys(t *testing.T) {
+	table := DeriveCarrierThresholds()
+	defaults := map[string]float64{
+		"n_shape_d1_semantics":                nsD1SemanticsDefault,
+		"n_shape_d1_zero_neutral":             nsD1ZeroNeutralDefault,
+		"n_shape_threshold_zero":              nsThresholdZeroDefault,
+		"n_shape_d1_calibration":              0,
+		"n_shape_d1_calib_base":               nsD1CalibBase,
+		"n_shape_d1_calib_slope":              nsD1CalibSlope,
+		"n_shape_d4_macd_enabled":             nsD4MACDEnabledDefault,
+		"n_shape_macd_fast":                   nsMACDFast,
+		"n_shape_macd_slow":                   nsMACDSlow,
+		"n_shape_macd_signal":                 nsMACDSignal,
+		"n_shape_macd_window_bars":            nsMACDWindowBars,
+		"n_shape_macd_min_bars":               nsMACDMinBars,
+		"n_shape_macd_cache_ttl_sec":          nsMACDCacheTTLSec,
+		"n_shape_macd_max_codes_per_round":    nsMACDMaxCodesPerRound,
+		"n_shape_macd_fetch_count":            nsMACDFetchCount,
+		"n_shape_min_one_lot":                 nsMinOneLotDefault,
+		"n_shape_confirm_observe_early":       nsConfirmObserveEarlyDefault,
+		"n_shape_rank_enabled":                nsRankEnabledDefault,
+		"n_shape_rank_min_pct":                nsRankMinPctDefault,
+		"n_shape_rank_min_candidates":         nsRankMinCandidates,
+		"vwap_pullback_pct_n_shape":           nsVWAPPullbackPctNShapeDefault,
+		"max_signal_vwap_premium_pct_n_shape": nsMaxSignalVWAPPremiumPctNShapeDefault,
+	}
+	for key, expected := range defaults {
+		if got := nsFloat(t, table, key); got != expected {
+			t.Fatalf("%s 导出=%v 期望=%v", key, got, expected)
+		}
+	}
+	// 常量语义锚：公式系数与 MACD 窗口必须与方案同值，禁止悄悄改。
+	if nsD1CalibBase != 0.2 || nsD1CalibSlope != 0.4 {
+		t.Fatalf("D1 校准系数漂移: base=%v slope=%v", nsD1CalibBase, nsD1CalibSlope)
+	}
+	if nsMACDFast != 12 || nsMACDSlow != 26 || nsMACDSignal != 9 || nsMACDWindowBars != 48 || nsMACDMinBars != 34 {
+		t.Fatalf("MACD 口径漂移: %d/%d/%d window=%d min=%d", nsMACDFast, nsMACDSlow, nsMACDSignal, nsMACDWindowBars, nsMACDMinBars)
+	}
+}

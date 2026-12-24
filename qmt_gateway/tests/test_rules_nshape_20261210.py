@@ -314,3 +314,157 @@ def test_baked_params_carry_every_declared_key():
     params = baked_params()
     missing = sorted(k for k in rules_nshape.N_SHAPE_PARAM_KEYS if k not in params)
     assert not missing, "参数文件缺键：%s" % missing
+
+
+# ---------------------------------------------------------------------------
+# §NSHAPE-EVENT-QUANT 2026-12-24 additions (P0: five states, threshold_zero,
+# calibration, minute MACD helper, min-one-lot + order cap ledger).
+# ---------------------------------------------------------------------------
+
+def test_d1_five_states_reasons():
+    """Semantics switch on: each D1 state declines with its own named reason."""
+    params = baked_params()
+    params["n_shape_d1_semantics"] = 1
+    cases = [
+        ({"news_event_score": -12.0, "news_event_state": "negative"}, "d1_negative"),
+        ({"news_event_score": 40.0, "news_event_state": "pending"}, "d1_pending"),
+        ({"news_event_state": "absent"}, "d1_absent"),
+        ({"news_event_score": 0.0, "news_event_state": "neutral"}, "d1_neutral_blocked"),
+    ]
+    for over, want in cases:
+        ctx = base_ctx(**over)
+        assert rules_nshape.rule_n_shape(params, ctx) is None, want
+        assert ctx.get("_n_shape_skip") == want, (want, ctx.get("_n_shape_skip"))
+    # positive passes as before
+    ok = base_ctx(news_event_score=40.0, news_event_state="positive")
+    assert rules_nshape.rule_n_shape(params, ok) is not None
+    assert ok.get("_n_shape_state") == "positive"
+
+
+def test_d1_neutral_zero_neutral_and_threshold_zero():
+    """neutral + zero_neutral: only threshold_zero decides; 0 falls back to 60."""
+    base = baked_params()
+    base["n_shape_d1_semantics"] = 1
+    base["n_shape_d1_zero_neutral"] = 1
+    # Base fixture non-D1 total = 28.9090909...
+    for tz, should_pass in ((28.0, True), (29.0, False), (0.0, False), (40.0, False)):
+        params = dict(base)
+        params["n_shape_threshold_zero"] = tz
+        ctx = base_ctx(news_event_score=0.0, news_event_state="neutral")
+        sig = rules_nshape.rule_n_shape(params, ctx)
+        if should_pass:
+            assert sig is not None, (tz, ctx.get("_n_shape_skip"))
+            assert sig["score"] == pytest.approx(28.909090909090885)
+            assert sig["threshold"] == pytest.approx(28.0)
+        else:
+            assert sig is None, tz
+            assert ctx.get("_n_shape_skip") == "total_below_threshold"
+
+
+def test_d1_state_classify_falls_back_on_malformed_state():
+    """Malformed/unknown state tokens fall back to score sign, never guess a veto."""
+    st = rules_nshape._ns_d1_state
+    assert st({"news_event_state": " positive ", "news_event_score": -5}) == "positive"
+    assert st({"news_event_state": "bogus", "news_event_score": 12}) == "positive"
+    assert st({"news_event_state": "bogus", "news_event_score": -1}) == "negative"
+    assert st({"news_event_state": "bogus", "news_event_score": 0}) == "neutral"
+    assert st({"news_event_score": None}) == "absent"
+
+
+def test_d1_calibration_golden():
+    """prob=base+(d1/40)*slope; d1'=prob*40: d1=20 -> 0.4 -> 16."""
+    params = baked_params()
+    params["n_shape_d1_calibration"] = 1
+    params["n_shape_threshold"] = 40.0
+    ctx = base_ctx(news_event_score=20.0)
+    sig = rules_nshape.rule_n_shape(params, ctx)
+    assert sig is not None, ctx.get("_n_shape_skip")
+    assert sig["score"] == pytest.approx(16.0 + 28.909090909090885)
+    # Switch off leaves D1=20 untouched (48.909...).
+    params_off = dict(params)
+    params_off["n_shape_d1_calibration"] = 0
+    ctx2 = base_ctx(news_event_score=20.0)
+    sig2 = rules_nshape.rule_n_shape(params_off, ctx2)
+    assert sig2 is not None
+    assert sig2["score"] == pytest.approx(20.0 + 28.909090909090885)
+
+
+def test_ns_ema_and_macd_golden_and_insufficient():
+    """MACD helper golden values + insufficient series returns None."""
+    ema = rules_nshape._ns_ema([10.0, 10.5, 10.2, 11.0, 10.8], 3)
+    assert ema[0] is None and ema[1] is None
+    assert ema[2] == pytest.approx(10.233333333333333)
+    assert ema[3] == pytest.approx(10.616666666666667)
+    closes = [10.0, 10.5, 10.2, 11.0, 10.8, 11.5, 12.1, 11.7, 12.5, 12.9,
+              12.2, 13.1, 13.5, 12.8, 13.9]
+    got = rules_nshape._ns_macd(closes, 3, 5, 2)
+    assert got["dif"] == pytest.approx(0.2533602203486449)
+    assert got["dea"] == pytest.approx(0.2315279804806339)
+    assert got["bar"] == pytest.approx(0.043664479736022055)
+    assert rules_nshape._ns_macd([1.0, 2.0, 3.0], 3, 5, 2) is None
+    assert rules_nshape._ns_macd([1.0, float("nan")] * 10, 3, 5, 2) is None
+
+
+def test_ns_macd_state_readout_on_ctx():
+    """ctx MACD readings mark present / insufficient / absent readout state."""
+    params = baked_params()
+    ctx = base_ctx(minute_macd_dif=0.5, minute_macd_dea=0.2)
+    sig = rules_nshape.rule_n_shape(params, ctx)
+    assert sig is not None
+    assert ctx.get("_n_shape_macd_state") == "present"
+    ctx2 = base_ctx(minute_macd_state="insufficient")
+    rules_nshape.rule_n_shape(params, ctx2)
+    assert ctx2.get("_n_shape_macd_state") == "insufficient"
+    ctx3 = base_ctx()
+    rules_nshape.rule_n_shape(params, ctx3)
+    assert ctx3.get("_n_shape_macd_state") == "absent"
+
+
+def test_min_one_lot_fallback_and_order_cap():
+    """min-one-lot: buy amount < 1 lot -> buy exactly one lot unless cap < lot cost."""
+    params = baked_params()
+    params["n_shape_min_one_lot"] = 1
+    params["ladder_buy_amount"] = 5.0
+    cap = params["lot_size"] * 11.2
+    params["max_order_amount"] = cap - 1.0
+    ctx = base_ctx()
+    assert rules_nshape.rule_n_shape(params, ctx) is None
+    assert ctx.get("_n_shape_skip") == "signal_below_one_lot_cap"
+    assert ctx.get("_n_shape_signal_fail") == "signal_below_one_lot_cap"
+    # Cap covers one lot -> returns exactly one lot.
+    params_ok = dict(params)
+    params_ok["max_order_amount"] = cap + 1.0
+    ctx2 = base_ctx()
+    sig = rules_nshape.rule_n_shape(params_ok, ctx2)
+    assert sig is not None, ctx2.get("_n_shape_skip")
+    assert sig["qty"] == int(params_ok["lot_size"])
+    assert sig["amount"] == pytest.approx(cap)
+    # Normal affordable amount path under the switch unchanged.
+    params_norm = dict(params)
+    params_norm["ladder_buy_amount"] = 20000.0
+    params_norm["max_order_amount"] = 0.0
+    sig2 = rules_nshape.rule_n_shape(params_norm, base_ctx())
+    assert sig2 is not None and sig2["qty"] == 1700
+
+
+def test_event_quant_ledger_keys_present():
+    """All new NSHAPE-EVENT-QUANT keys are in the ledger and in baked params."""
+    # 台账与烘参必须同时出现全部新增键，任一缺失即红。
+    params = baked_params()
+    want = [
+        "n_shape_max_d1", "n_shape_d1_semantics", "n_shape_d1_zero_neutral",
+        "n_shape_threshold_zero", "n_shape_d1_calibration",
+        "n_shape_d1_calib_base", "n_shape_d1_calib_slope",
+        "n_shape_d4_macd_enabled", "n_shape_macd_fast", "n_shape_macd_slow",
+        "n_shape_macd_signal", "n_shape_macd_window_bars",
+        "n_shape_macd_min_bars", "n_shape_macd_cache_ttl_sec",
+        "n_shape_macd_max_codes_per_round", "n_shape_macd_fetch_count",
+        "n_shape_min_one_lot", "n_shape_confirm_observe_early",
+        "n_shape_rank_enabled", "n_shape_rank_min_pct",
+        "n_shape_rank_min_candidates", "vwap_pullback_pct_n_shape",
+        "max_signal_vwap_premium_pct_n_shape",
+    ]
+    declared = set(rules_nshape.N_SHAPE_PARAM_KEYS)
+    for key in want:
+        assert key in declared, key
+        assert key in params, key

@@ -87,6 +87,33 @@ const (
 	nsPhaseRecession = "衰退"
 	nsPhaseRetreat   = "退潮"
 	nsPhaseClimax    = "高潮"
+
+	// ── §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态 / 校准 / 分钟 MACD 窗口 / 排名 ──
+	// D1 概率校准公式：prob = base + (d1/MaxD1)*slope（scorer.go 与载体共用同源）。
+	nsD1CalibBase  = 0.2
+	nsD1CalibSlope = 0.4
+	// 分钟 MACD 周期与窗口：与 internal/indicator 的默认值同口径；窗口 48 = 云端 48 根 5m。
+	nsMACDFast             = 12
+	nsMACDSlow             = 26
+	nsMACDSignal           = 9
+	nsMACDWindowBars       = 48
+	nsMACDMinBars          = 34
+	nsMACDCacheTTLSec      = 60
+	nsMACDMaxCodesPerRound = 8
+	nsMACDFetchCount       = 240
+	// 横截面分位闸最小候选数（P1 开关默认关）。
+	nsRankMinCandidates = 5
+	// 默认关闭/不启用的可调哨兵（导出为静态参数文件键的出厂默认值）。
+	nsD1SemanticsDefault                   = 0
+	nsD1ZeroNeutralDefault                 = 0
+	nsThresholdZeroDefault                 = 0.0
+	nsD4MACDEnabledDefault                 = 0
+	nsMinOneLotDefault                     = 0
+	nsConfirmObserveEarlyDefault           = 0
+	nsRankEnabledDefault                   = 0
+	nsRankMinPctDefault                    = 0.0
+	nsVWAPPullbackPctNShapeDefault         = 0.0
+	nsMaxSignalVWAPPremiumPctNShapeDefault = -1.0
 )
 
 // AvgVolWindow 20 日均量窗口。导出给 combat_agent 的输入构造函数（buildIntradayB）

@@ -157,6 +157,21 @@ func buildCtx(md *strategy_engine.StockMarketData, emotionPhase string, d1 *D1Sc
 		// English: signed D1 (−40~+40) passes through as-is — negative = explicit bearish,
 		// consumed by the N-shape D1>0 gate and the buy-side news gate (old Blocked flag removed).
 		ctx.LLMD1Score = d1.Score
+		// §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态映射（语义开关 n_shape_d1_semantics=1 时消费）。
+		// 保留 EventDesc/StockPE/LLMD1Score 旧语义不变，仅追加状态。
+		switch {
+		case d1.RetryPending:
+			ctx.D1State = "pending"
+		case d1.Score < 0:
+			ctx.D1State = "negative"
+		case d1.Score > 0:
+			ctx.D1State = "positive"
+		default:
+			ctx.D1State = "neutral"
+		}
+	} else {
+		// 无 D1 对象/无数据 = 当日无事件行，绝不伪装成 0 分中性。
+		ctx.D1State = "absent"
 	}
 	if md != nil && len(md.KLines) >= 2 {
 		// 与 buildIntradayB 同口径：剔除今日未收盘K线。

@@ -723,6 +723,16 @@ N_SHAPE_KEYS = (
     "n_shape_cold_mult", "n_shape_block_overdrawn", "n_shape_overdrawn_pct",
     "n_shape_overheat_max_pct", "n_shape_overheat_atr", "n_shape_chase_max_pct",
     "n_shape_fail_days", "n_shape_fail_drawdown_pct", "n_shape_min_amount",
+    # --- §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态/校准/分钟MACD/最小一手/排名 ---
+    "n_shape_d1_semantics", "n_shape_d1_zero_neutral", "n_shape_threshold_zero",
+    "n_shape_d1_calibration", "n_shape_d1_calib_base", "n_shape_d1_calib_slope",
+    "n_shape_d4_macd_enabled", "n_shape_macd_fast", "n_shape_macd_slow",
+    "n_shape_macd_signal", "n_shape_macd_window_bars", "n_shape_macd_min_bars",
+    "n_shape_macd_cache_ttl_sec", "n_shape_macd_max_codes_per_round",
+    "n_shape_macd_fetch_count",
+    "n_shape_min_one_lot", "n_shape_confirm_observe_early",
+    "n_shape_rank_enabled", "n_shape_rank_min_pct", "n_shape_rank_min_candidates",
+    "vwap_pullback_pct_n_shape", "max_signal_vwap_premium_pct_n_shape",
 )
 MAPPING.extend([(key, (key,), None) for key in N_SHAPE_KEYS])
 

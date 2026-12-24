@@ -170,10 +170,10 @@ func (o *Options) applyMinuteScope(ad adapter, tsCode string) {
 // minuteCoverageNote 装配收尾的覆盖率读数（nil 来源 = 整轮都是日线近似）。
 func (o *Options) minuteCoverageNote() string {
 	if o.minuteSrc == nil {
-		return "动量 MACD 口径：日线近似（研究库无 minute_klines，未回填）"
+		return "动量/N形 MACD 口径：日线近似（研究库无 minute_klines，未回填）"
 	}
 	looks, hits, queries, pct := o.minuteSrc.coverageStats()
-	return fmt.Sprintf("动量 MACD 口径：真 5 分钟 %d/%d 判档日（%.1f%%），其余退回日线近似；查库 %d 次（缓存命中 %d 次）",
+	return fmt.Sprintf("动量/N形 MACD 口径：真 5 分钟 %d/%d 判档日（%.1f%%），其余退回日线近似；查库 %d 次（缓存命中 %d 次）",
 		hits, looks, pct, queries, looks-queries)
 }
 

@@ -783,13 +783,15 @@ def _risk_reason(symbol):
     return ""
 
 
-def _buy_confirmed(symbol, now_ts):
-    """Q1 confirm window: a buy needs N observed rounds spaced >= gap seconds.
+def _buy_confirm_record(symbol, now_ts):
+    """Q1 confirm window, observation half: append one timestamp when allowed.
 
-    Session memory only -- after a restart the count starts over (better to
-    miss an entry than to front-run it). Returns (ok, reason).
+    Returns (recorded, reason). recorded=False with a reason means the legacy
+    window would have refused at this point (missing knobs / restart / gap
+    pending) and no timestamp was appended. `_buy_confirm_verdict` then judges
+    the observation list, so early observation can record before the gates run
+    while the confirmation gate only reads the verdict.
     """
-    rounds = int(PARAMS.get("buy_confirm_rounds", 2))
     gap = float(PARAMS.get("buy_confirm_min_gap_sec", 60))
     # 2026-11-26 P2: a ROUND count is not a TIME span. With rounds=2/gap=60 the
     # window closed at 60 s, and 002009 was bought at 14.01 on the second
@@ -825,6 +827,17 @@ def _buy_confirmed(symbol, now_ts):
     # Keep everything inside the reset window instead.
     keep_from = now_ts - (reset + span)
     seen[:] = [t for t in seen if t >= keep_from]
+    return True, ""
+
+
+def _buy_confirm_verdict(symbol, now_ts):
+    """Q1 confirm window, verdict half: rounds + real span on recorded stamps."""
+    rounds = int(PARAMS.get("buy_confirm_rounds", 2))
+    span = _to_float(PARAMS.get("buy_confirm_min_span_sec"), None)
+    reset = _to_float(PARAMS.get("buy_confirm_reset_sec"), None)
+    if span is None or reset is None or span <= 0.0 or reset <= 0.0:
+        return False, "buy_confirm_span_missing"
+    seen = _STATE["buy_seen"].get(symbol) or []
     if len(seen) < rounds:
         return False, "confirm_rounds_%d_of_%d" % (len(seen), rounds)
     elapsed = seen[-1] - seen[0]
@@ -834,6 +847,19 @@ def _buy_confirmed(symbol, now_ts):
         # money reasons would be crowded out by this one.
         return False, "confirm_span_%d_of_%d" % (int(elapsed // 30) * 30, int(span))
     return True, ""
+
+
+def _buy_confirmed(symbol, now_ts):
+    """Q1 confirm window: a buy needs N observed rounds spaced >= gap seconds.
+
+    Session memory only -- after a restart the count starts over (better to
+    miss an entry than to front-run it). Returns (ok, reason); byte-equivalent
+    to the former single function (record then verdict).
+    """
+    recorded, why = _buy_confirm_record(symbol, now_ts)
+    if not recorded:
+        return False, why
+    return _buy_confirm_verdict(symbol, now_ts)
 
 
 def _side_left_stable(signal, ctx, now_ts):
@@ -3458,9 +3484,12 @@ def _vwap_pullback_box_pump(ContextInfo, moment):
         return 0
 
 
-def _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment):
+def _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment, base_override=None):
     """Resolve effective pct/gap for a buy leg; never raises into run_round."""
     base = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
+    _ov = _to_float(base_override, 0.0) if base_override is not None else 0.0
+    if _ov > 0.0:
+        base = _ov
     gap_base = _to_float(PARAMS.get("vwap_pullback_max_gap_pct"), 0.0)
     out = {"pct": base, "gap": gap_base, "base": base, "source": "disabled",
            "bucket": -1, "regime": "range", "samples": 0, "dynamic_on": False}
@@ -6819,6 +6848,10 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "news_event": _news_event_obj(pre),
         # NEWS-EVENT-LINEAR (owner 2026-11-20): the factor family needs the SIGNED D1 score as
         "news_event_score": pre.get("news_event"),
+        # NSHAPE-EVENT-QUANT 2026-12-24 P0: four-state D1 protocol (additive only;
+        # legacy keys above keep their exact semantics for old consumers).
+        "news_event_state": pre.get("news_event_state"),
+        "news_event_day": pre.get("news_event_day"),
         "concept_heat": pre.get("concept_heat"),
         # LIMIT-BOARD (2026-11-16 owner): lu_board3/lu_board scalar proxies read
         "limit_board_count": pre.get("limit_board_count"),
@@ -8303,6 +8336,272 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
         return
     t_skips["unknown_action"] = t_skips.get("unknown_action", 0) + 1
 
+# ---------------------------------------------------------------------------
+# NSHAPE-EVENT-QUANT 2026-12-24 P0/P1 helpers (read-only readouts + on-demand
+# minute MACD + cross-section observation). All are additive: switches default
+# 0 and the legacy paths stay byte-equivalent.
+# ---------------------------------------------------------------------------
+def _rule_state_note(summary, kind, ctx):
+    """Aggregate n_shape D1/MACD state verdicts for the round readout line."""
+    if kind != "n_shape" or not isinstance(ctx, dict):
+        return
+    try:
+        bucket = summary.setdefault("rule_state", {}).setdefault("n_shape", {})
+        bucket["total"] = int(bucket.get("total") or 0) + 1
+        state = str(ctx.get("_n_shape_state") or "not_evaluated")
+        if state not in ("positive", "neutral", "negative", "pending", "absent"):
+            state = "not_evaluated"
+        bucket[state] = int(bucket.get(state) or 0) + 1
+        macd = str(ctx.get("_n_shape_macd_state") or "absent")
+        if macd == "present":
+            macd = "present"
+        elif macd == "insufficient":
+            macd = "insufficient"
+        else:
+            macd = "absent"
+        _key = "macd_" + macd
+        bucket[_key] = int(bucket.get(_key) or 0) + 1
+    except Exception:  # noqa: BLE001 - readout only, never blocks trading
+        pass
+
+
+def _ns_gate_reason_key(reason):
+    """Collapse parameterized reasons into stable fixed-order counters."""
+    text = str(reason or "")
+    if text.startswith("confirm_rounds_"):
+        return "confirm_rounds"
+    if text.startswith("confirm_span_"):
+        return "confirm_span"
+    if text.startswith("vwap_premium_"):
+        return "vwap_premium"
+    if text.startswith("buy_retry_"):
+        return "buy_retry"
+    return text
+
+
+def _ns_buy_gate_note(summary, signal, reason):
+    """Count one n_shape buy-chain skip reason (never enters round_skips)."""
+    if not isinstance(signal, dict) or signal.get("kind") != "n_shape":
+        return
+    if signal.get("side") != "buy":
+        return
+    try:
+        key = _ns_gate_reason_key(reason)
+        if not key:
+            return
+        table = summary.setdefault("ns_buy_gates", {})
+        table[key] = int(table.get(key) or 0) + 1
+    except Exception:  # noqa: BLE001 - readout only
+        pass
+
+
+def _ns_buy_gate_note_last(summary, signal, mark):
+    """Count the skip rows appended since `mark` by one buy-chain stage."""
+    try:
+        rows = summary.get("skipped") or []
+        for index in range(int(mark), len(rows)):
+            row = rows[index]
+            if isinstance(row, dict):
+                _ns_buy_gate_note(summary, signal, row.get("reason"))
+    except Exception:  # noqa: BLE001 - readout only
+        pass
+
+
+def _n_shape_macd_log(day, symbol, state, bars, macd):
+    """Log minute MACD state once per (day, symbol, state); ASCII only."""
+    try:
+        day = str(day or "")
+        if _STATE.get("n_shape_macd_log_day") != day:
+            _STATE["n_shape_macd_log_day"] = day
+            _STATE["n_shape_macd_logged"] = set()
+        logged = _STATE.setdefault("n_shape_macd_logged", set())
+        key = "%s|%s|%s" % (day, str(symbol), str(state))
+        if key in logged:
+            return
+        logged.add(key)
+        dif = None
+        dea = None
+        if isinstance(macd, dict):
+            dif = macd.get("dif")
+            dea = macd.get("dea")
+        _short = str(symbol).split(".")[0]
+        _dift = ("%.4f" % float(dif)) if dif is not None else "-"
+        _deat = ("%.4f" % float(dea)) if dea is not None else "-"
+        _log("n_shape_macd symbol=%s state=%s dif=%s dea=%s bars=%d" % (
+            _short, str(state), _dift, _deat, int(bars or 0)))
+    except Exception:  # noqa: BLE001 - diagnosis only
+        pass
+
+
+def _n_shape_minute_macd_state(symbol, moment):
+    """Last cached minute MACD state for (day, symbol), default absent."""
+    try:
+        cache = _STATE.get("n_shape_macd_cache") or {}
+        if not isinstance(cache, dict) or cache.get("day") != day_key(moment):
+            return "absent"
+        item = (cache.get("items") or {}).get(symbol)
+        if isinstance(item, dict):
+            return str(item.get("state") or "absent")
+    except Exception:  # noqa: BLE001
+        pass
+    return "absent"
+
+
+def _n_shape_minute_macd_candidate(ctx):
+    """Cheap pre-screen: only candidates that can reach D4 read minute bars."""
+    try:
+        if not isinstance(ctx, dict):
+            return False
+        bars = ctx.get("bars")
+        if not isinstance(bars, list) or len(bars) < 2:
+            return False
+        if ctx.get("last_bar_is_today") is None:
+            return False
+        price = _to_float(ctx.get("last_price"), 0.0)
+        if price is None or price <= 0.0:
+            return False
+        raw_state = ctx.get("news_event_state")
+        state = raw_state.strip().lower() if isinstance(raw_state, str) else ""
+        score = _to_float(ctx.get("news_event_score"), None)
+        if not state:
+            if score is None:
+                state = "absent"
+            elif score > 0.0:
+                state = "positive"
+            elif score < 0.0:
+                state = "negative"
+            else:
+                state = "neutral"
+        if int(_to_float(PARAMS.get("n_shape_d1_semantics"), 0.0)) == 1:
+            if state in ("negative", "pending", "absent"):
+                return False
+            if state == "neutral" and int(_to_float(PARAMS.get("n_shape_d1_zero_neutral"), 0.0)) != 1:
+                return False
+        else:
+            if score is None or score <= 0.0:
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
+    """On-demand minute MACD for n_shape D4a; returns dict or None.
+
+    Off unless n_shape_d4_macd_enabled == 1 (then zero minute reads when off).
+    Cache key is (Beijing day, symbol) with ttl n_shape_macd_cache_ttl_sec.
+    Per-round budget dict {"used": n} caps distinct fetches at
+    n_shape_macd_max_codes_per_round; over budget logs state=budget and returns
+    None (never a fake zero). Insufficient bars/MACD return None with cached
+    state=insufficient. Any exception is swallowed after one warning.
+    """
+    if int(_to_float(PARAMS.get("n_shape_d4_macd_enabled"), 0.0)) != 1:
+        return None
+    try:
+        now_ts = _now_ts()
+        day = day_key(moment)
+        cache = _STATE.get("n_shape_macd_cache")
+        if not isinstance(cache, dict) or cache.get("day") != day:
+            cache = {"day": day, "items": {}}
+            _STATE["n_shape_macd_cache"] = cache
+        items = cache.setdefault("items", {})
+        ttl = _to_float(PARAMS.get("n_shape_macd_cache_ttl_sec"), 0.0)
+        item = items.get(symbol)
+        if isinstance(item, dict) and ttl is not None and ttl > 0.0 \
+                and now_ts - _to_float(item.get("at"), 0.0) < ttl:
+            return item.get("macd")
+        if isinstance(budget, dict):
+            limit = int(_to_float(PARAMS.get("n_shape_macd_max_codes_per_round"), 0.0) or 0.0)
+            used = int(budget.get("used") or 0)
+            if limit > 0 and used >= limit:
+                _n_shape_macd_log(day, symbol, "budget", 0, None)
+                return None
+            budget["used"] = used + 1
+        count = int(_to_float(PARAMS.get("n_shape_macd_fetch_count"), 0.0) or 0.0)
+        payload = _minute_bars_payload(ContextInfo, symbol, count)
+        rows = _minute_bars_rows_from_payload(payload, symbol) if payload is not None else []
+        bars = _minute_bars_aggregate_5m(rows, day) if rows else []
+        window = int(_to_float(PARAMS.get("n_shape_macd_window_bars"), 0.0) or 0.0)
+        min_bars = int(_to_float(PARAMS.get("n_shape_macd_min_bars"), 0.0) or 0.0)
+        tail = bars[-window:] if (window > 0 and len(bars) > window) else bars
+        closes = [bar[4] for bar in tail if isinstance(bar, (list, tuple)) and len(bar) >= 5]
+        if min_bars <= 0 or len(closes) < min_bars:
+            items[symbol] = {"at": now_ts, "macd": None,
+                             "state": "insufficient", "bars": len(closes)}
+            _n_shape_macd_log(day, symbol, "insufficient", len(closes), None)
+            return None
+        fast = int(_to_float(PARAMS.get("n_shape_macd_fast"), 0.0) or 0.0)
+        slow = int(_to_float(PARAMS.get("n_shape_macd_slow"), 0.0) or 0.0)
+        sig = int(_to_float(PARAMS.get("n_shape_macd_signal"), 0.0) or 0.0)
+        macd = _ns_macd(closes, fast, slow, sig)
+        if not isinstance(macd, dict):
+            items[symbol] = {"at": now_ts, "macd": None,
+                             "state": "insufficient", "bars": len(closes)}
+            _n_shape_macd_log(day, symbol, "insufficient", len(closes), None)
+            return None
+        items[symbol] = {"at": now_ts, "macd": macd, "state": "ok",
+                         "bars": len(closes)}
+        _n_shape_macd_log(day, symbol, "ok", len(closes), macd)
+        return macd
+    except Exception as exc:  # noqa: BLE001 - D4 is optional; never break the round
+        _warn_once("n_shape_macd", "n_shape minute macd failed: %s" % repr(exc)[:120])
+        return None
+
+
+def _n_shape_minute_macd_prepare(ContextInfo, symbol, ctx, moment, budget=None):
+    """Inject minute MACD readings into ctx for one n_shape candidate."""
+    if int(_to_float(PARAMS.get("n_shape_d4_macd_enabled"), 0.0)) != 1:
+        return
+    try:
+        if not _n_shape_minute_macd_candidate(ctx):
+            return
+        macd = _n_shape_minute_macd(ContextInfo, symbol, moment, budget)
+        if isinstance(macd, dict):
+            ctx["minute_macd_dif"] = macd.get("dif")
+            ctx["minute_macd_dea"] = macd.get("dea")
+            ctx["minute_macd_state"] = "present"
+        else:
+            if _n_shape_minute_macd_state(symbol, moment) == "insufficient":
+                ctx["minute_macd_state"] = "insufficient"
+    except Exception as exc:  # noqa: BLE001
+        _warn_once("n_shape_macd_ctx", "n_shape minute macd inject failed: %s" % repr(exc)[:120])
+
+
+def _run_round_buy_signal(ContextInfo, symbol, ctx, signal, mode, day, now_ts,
+                          summary, positions, deals, loss_ok, day_loss,
+                          day_loss_limit, emergency, total, cash, held_symbols,
+                          orders, pending_rows, sell_only_set, counter_codes):
+    """Run one buy signal through precheck -> gates -> place; returns cash."""
+    mark = len(summary.get("skipped") or [])
+    pre = _run_round_signal_precheck(
+        signal, mode, symbol, ctx, day, summary, sell_only_set, counter_codes)
+    if pre is None:
+        _ns_buy_gate_note_last(summary, signal, mark)
+        return cash
+    short, intent, pyramid_ok = pre
+    mark = len(summary.get("skipped") or [])
+    if _run_round_buy_precheck(
+            symbol, ctx, signal, short, day, now_ts, summary,
+            orders, intent, pyramid_ok) is None:
+        _ns_buy_gate_note_last(summary, signal, mark)
+        return cash
+    mark = len(summary.get("skipped") or [])
+    buy = _run_round_buy_gates(
+        ContextInfo, symbol, ctx, signal, short, day, now_ts, summary,
+        positions, deals, loss_ok, day_loss, day_loss_limit, emergency,
+        total, cash, held_symbols, intent, _STATE.get("round_moment"))
+    if buy is None:
+        _ns_buy_gate_note_last(summary, signal, mark)
+        return cash
+    signal, price = buy
+    mark = len(summary.get("skipped") or [])
+    cash = _run_round_buy_place(
+        ContextInfo, symbol, ctx, signal, short, price, day, summary,
+        orders, positions, pending_rows, cash, total, intent, pyramid_ok)
+    _ns_buy_gate_note_last(summary, signal, mark)
+    return cash
+
+
 def run_round(ContextInfo, moment):
     """One round: rebuild from the counter, decide, then act. Returns a summary.
 
@@ -8377,6 +8676,10 @@ def run_round(ContextInfo, moment):
     sell_only_set = set(held_outside)
     _batch_ticks(ContextInfo, symbols, positions)
     _run_round_log_hourly(symbols, day, moment, total, cash_raw)
+    _ns_macd_budget = {"used": 0}
+    _deferred_buys = []
+    _rank_on = (int(_to_float(PARAMS.get("n_shape_rank_enabled"), 0.0)) == 1
+                and (_to_float(PARAMS.get("n_shape_rank_min_pct"), 0.0) or 0.0) > 0.0)
     for symbol in symbols:
         ctx, bull, now_ts = _run_round_ctx_prep(
             ContextInfo, symbol, moment, orders, positions, cash, day)
@@ -8390,13 +8693,17 @@ def run_round(ContextInfo, moment):
             fn, _src = _PORTED_RULES[kind]
             # Clear the previous rule's abstain reason before calling this rule.
             ctx.pop("_n_shape_skip", None)
+            if kind == "n_shape":
+                _n_shape_minute_macd_prepare(ContextInfo, symbol, ctx, moment, _ns_macd_budget)
             # Isolate one ported rule raising so the remaining rules still run.
             try:
                 hit = fn(PARAMS, ctx)
             except Exception as exc:  # noqa: BLE001
                 # Swallow one ported rule failure after a one-time warning.
                 _warn_once("rule_raise:%s" % kind, "rule %s raised %s" % (kind, repr(exc)[:100]))
+                _rule_state_note(summary, kind, ctx)
                 continue
+            _rule_state_note(summary, kind, ctx)
             if not hit:
                 _why = ctx.pop("_n_shape_skip", None)
                 if _why:
@@ -8419,11 +8726,20 @@ def run_round(ContextInfo, moment):
                         {"short": hit["short_code"],
                          "reason": _sell_pending_reason(day, symbol, kind)})
                     continue
+            if (_mode == "live" and _side == "buy" and kind == "n_shape"
+                    and int(_to_float(PARAMS.get("n_shape_confirm_observe_early"), 0.0)) == 1):
+                try:
+                    _rec_ok, _rec_why = _buy_confirm_record(symbol, now_ts)
+                except Exception as _exc:  # noqa: BLE001
+                    _rec_ok, _rec_why = False, "buy_confirm_span_missing"
+                ctx["_ns_confirm_early"] = True
+                ctx["_ns_confirm_early_why"] = str(_rec_why or "")
             _ported_hits.append((kind, hit, _mode))
         for _kind, _hit, _mode in _ported_hits:
             _side = str(_hit.get("side") or "")
             if _side == "buy" and (sell_hit or _sell_pending or bull):
                 # A sell verdict owns the round: never buy into an exit.
+                _ns_buy_gate_note(summary, _hit, "sell_pending_blocks_buy")
                 summary["skipped"].append(
                     {"short": _hit["short_code"], "reason": "sell_pending_blocks_buy"})
                 continue
@@ -8440,30 +8756,63 @@ def run_round(ContextInfo, moment):
             # Emit failure is diagnostic only; trading must continue.
             _warn_once("sell_obs_emit", "sell_obs snapshot emit raised")
         for signal, mode in signals:
+            if signal["side"] == "buy":
+                if _rank_on and signal.get("kind") == "n_shape":
+                    # NSHAPE-EVENT-QUANT P1 scheme A: defer n_shape buys to the
+                    # end of the scan so the cross-section has every candidate
+                    # score; sells already ran in-place above.
+                    _deferred_buys.append(
+                        (signal, mode, symbol, ctx, day, now_ts))
+                    continue
+                cash = _run_round_buy_signal(
+                    ContextInfo, symbol, ctx, signal, mode, day, now_ts,
+                    summary, positions, deals, loss_ok, day_loss,
+                    day_loss_limit, emergency, total, cash, held_symbols,
+                    orders, pending_rows, sell_only_set, counter_codes)
+                continue
             _pre = _run_round_signal_precheck(
                 signal, mode, symbol, ctx, day, summary, sell_only_set, counter_codes)
             if _pre is None:
                 continue
             short, intent, _pyramid_ok = _pre
-            if signal["side"] == "buy":
-                if _run_round_buy_precheck(
-                        symbol, ctx, signal, short, day, now_ts, summary,
-                        orders, intent, _pyramid_ok) is None:
-                    continue
             if signal["side"] == "sell":
                 _run_round_sell_order(
                     ContextInfo, symbol, ctx, signal, day, summary, line_now)
                 continue
-            _buy = _run_round_buy_gates(
-                ContextInfo, symbol, ctx, signal, short, day, now_ts, summary,
-                positions, deals, loss_ok, day_loss, day_loss_limit, emergency,
-                total, cash, held_symbols, intent, moment)
-            if _buy is None:
-                continue
-            signal, price = _buy
-            cash = _run_round_buy_place(
-                ContextInfo, symbol, ctx, signal, short, price, day, summary,
-                orders, positions, pending_rows, cash, total, intent, _pyramid_ok)
+            cash = _run_round_buy_signal(
+                ContextInfo, symbol, ctx, signal, mode, day, now_ts,
+                summary, positions, deals, loss_ok, day_loss,
+                day_loss_limit, emergency, total, cash, held_symbols,
+                orders, pending_rows, sell_only_set, counter_codes)
+    if _deferred_buys:
+        _rank_pct_min = _to_float(PARAMS.get("n_shape_rank_min_pct"), 0.0) or 0.0
+        _rank_min_n = int(_to_float(PARAMS.get("n_shape_rank_min_candidates"), 0.0) or 0.0)
+        # Cross-sectional rank gate applies only when enough N-shape buys are deferred.
+        _rank_apply = (_rank_on and _rank_pct_min > 0.0
+                       and len(_deferred_buys) >= _rank_min_n)
+        _rank_values = []
+        if _rank_apply:
+            try:
+                _rank_scores = [_to_float(_it[0].get("score"), 0.0) or 0.0
+                                for _it in _deferred_buys]
+                _rank_values = pg_cross_sectional_rank(_rank_scores)
+            except Exception:  # noqa: BLE001 - rank is an optional gate
+                # Fail closed: drop the optional cross-sectional rank gate on any error.
+                _rank_apply = False
+                _rank_values = []
+        for _idx, (_sig, _mode, _sym, _ctx, _sday, _snow) in enumerate(_deferred_buys):
+            if _rank_apply and _idx < len(_rank_values):
+                _pct = float(_rank_values[_idx]) * 100.0
+                if _pct < _rank_pct_min:
+                    _ns_buy_gate_note(summary, _sig, "rank_below_min")
+                    summary["skipped"].append(
+                        {"short": _sig.get("short_code"), "reason": "rank_below_min"})
+                    continue
+            cash = _run_round_buy_signal(
+                ContextInfo, _sym, _ctx, _sig, _mode, _sday, _snow,
+                summary, positions, deals, loss_ok, day_loss,
+                day_loss_limit, emergency, total, cash, held_symbols,
+                orders, pending_rows, sell_only_set, counter_codes)
     # T layer runs after strategic signals and before the stale-cancel sweep.
     if PARAMS.get("t_enabled") and PARAMS.get("t_signal_codes"):
         try:
@@ -9206,13 +9555,20 @@ def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
     new_price = None
     if str(PARAMS.get("entry_price_mode") or "") == "vwap_pullback":
         pct = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
+        _pb_base_override = None
+        if signal.get("kind") == "n_shape":
+            _ns_pct = _to_float(PARAMS.get("vwap_pullback_pct_n_shape"), 0.0)
+            if _ns_pct is not None and _ns_pct > 0.0:
+                pct = _ns_pct
+                _pb_base_override = _ns_pct
         # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback, skip
         # the whole repricing block (same semantics as the Go side).
         if pct > 0.0:
             # VWAP-PULLBACK-DYNAMIC 2026-12-21: resolve the calibrated
             # pullback pct/gap once; the chase guard and the limit price
             # MUST share the same effective pct (no split brain).
-            _pb_trace = _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment)
+            _pb_trace = _vwap_pullback_effective_for(
+                symbol, ctx, ContextInfo, moment, base_override=_pb_base_override)
             _pb_pct = _to_float(_pb_trace.get("pct"), pct)
             _pb_gap = _to_float(_pb_trace.get("gap"), _to_float(PARAMS.get("vwap_pullback_max_gap_pct"), 0.0))
             _vwap_pullback_log_once(day, short, _pb_trace)
@@ -9231,6 +9587,11 @@ def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
             _last = _to_float(ctx.get("last_price"), None)
             if PARAMS.get("entry_pullback_chase_guard", True) and _last is not None \
                     and target > 0.0 and _last <= target:
+                if signal.get("kind") == "n_shape":
+                    summary.setdefault("ns_vwap_traces", []).append({
+                        "symbol": symbol, "short": short, "vwap": vwap,
+                        "last": _last, "target": target, "pct_eff": _pb_pct,
+                        "gap_eff": _pb_gap})
                 summary["skipped"].append({"short": short,
                                            "reason": "vwap_pullback_passed"})
                 return None
@@ -9269,12 +9630,24 @@ def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
                      "samples": _pb_trace.get("samples")})
     if price and vwap > 0.0:
         premium_pct = (price - vwap) / vwap * 100.0
-        if premium_pct > float(PARAMS.get("max_signal_vwap_premium_pct", 0.0)):
+        _premium_cap = float(PARAMS.get("max_signal_vwap_premium_pct", 0.0))
+        if signal.get("kind") == "n_shape":
+            _ns_cap = _to_float(PARAMS.get("max_signal_vwap_premium_pct_n_shape"), -1.0)
+            if _ns_cap is not None and _ns_cap >= 0.0:
+                _premium_cap = _ns_cap
+        if premium_pct > _premium_cap:
             summary["skipped"].append({"short": short,
                                        "reason": "vwap_premium_%.1f" % premium_pct})
             return None
     if intent in ("new", "add"):
-        confirmed, cwhy = _buy_confirmed(symbol, now_ts)
+        if signal.get("kind") == "n_shape" and ctx.get("_ns_confirm_early") is True:
+            _early_why = str(ctx.get("_ns_confirm_early_why") or "")
+            if _early_why:
+                confirmed, cwhy = False, _early_why
+            else:
+                confirmed, cwhy = _buy_confirm_verdict(symbol, now_ts)
+        else:
+            confirmed, cwhy = _buy_confirmed(symbol, now_ts)
         if not confirmed:
             summary["skipped"].append({"short": short, "reason": cwhy})
             return None
@@ -9613,6 +9986,39 @@ def init(ContextInfo):
     _download_day_bars(ContextInfo)
 
 
+def _log_rule_state_readouts(summary):
+    """Emit standalone rule_state / ns_buy_gates lines; never raises.
+
+    Key order is fixed by _NS_BUY_GATE_ORDER (unknown keys sorted after), so a
+    grep over the box log sees stable fields and these counters never compete
+    with round_skips' top-12 budget.
+    """
+    try:
+        rs = (summary.get("rule_state") or {}).get("n_shape")
+        if isinstance(rs, dict) and int(rs.get("total") or 0) > 0:
+            _log("rule_state kind=n_shape total=%d positive=%d neutral=%d negative=%d pending=%d absent=%d not_evaluated=%d macd_present=%d macd_absent=%d macd_insufficient=%d" % (
+                int(rs.get("total") or 0), int(rs.get("positive") or 0),
+                int(rs.get("neutral") or 0), int(rs.get("negative") or 0),
+                int(rs.get("pending") or 0), int(rs.get("absent") or 0),
+                int(rs.get("not_evaluated") or 0),
+                int(rs.get("macd_present") or 0), int(rs.get("macd_absent") or 0),
+                int(rs.get("macd_insufficient") or 0)))
+    except Exception:  # noqa: BLE001 - readout only
+        pass
+    try:
+        table = summary.get("ns_buy_gates")
+        if isinstance(table, dict) and table:
+            keys = [k for k in _NS_BUY_GATE_ORDER if int(table.get(k) or 0) > 0]
+            keys += sorted(k for k in table
+                           if k not in _NS_BUY_GATE_ORDER and int(table.get(k) or 0) > 0)
+            total = sum(int(table.get(k) or 0) for k in keys)
+            if keys:
+                _log("ns_buy_gates total=%d %s" % (
+                    total, " ".join("%s=%d" % (k, int(table.get(k) or 0)) for k in keys)))
+    except Exception:  # noqa: BLE001 - readout only
+        pass
+
+
 def handlebar(ContextInfo):
     """QMT per-bar entry: run at most one round per poll_interval_sec.
 
@@ -9663,6 +10069,7 @@ def handlebar(ContextInfo):
         _log("rule_abstain total=%d %s" % (
             sum(int(v or 0) for v in abstain.values()),
             " ".join("%s=%d" % (k, v) for k, v in parts)))
+    _log_rule_state_readouts(summary)
     # HUANGTAI-TP-AUDIT-20261207: the cost gate's own readout. `tp_below_cost`
     # means a take-profit trigger was REFUSED because the tick did not clear
     # cost+fees; `tp_cost_gate_off` means the gate is off and a below-cost
@@ -9693,6 +10100,25 @@ def handlebar(ContextInfo):
                                 float((r or {}).get("pct") or 0.0))
                   for r in below_line[:12]]
         _log("round_sell_below_line total=%d %s" % (len(below_line), " ".join(_parts)))
+
+
+# NSHAPE-EVENT-QUANT 2026-12-24: buy-gate reason order lives at module end
+# so the legacy gate-position static locks keep their original scan shape.
+_NS_BUY_GATE_ORDER = (
+    "rule_shadow", "rule_off", "sell_only_universe", "already_sent",
+    "rule_no_new_order_window", "ops_frequency_exceeded", "rule_not_fillable",
+    "same_symbol_day", "tp_rebuy_block", "stop_loss_rebuy_block",
+    "flow_quadrant_block", "side_buy_blocked", "sell_pending_blocks_buy",
+    "emergency_stop", "position_table_unreadable", "day_loss_unprovable",
+    "day_loss_limit", "asset_guard_failed", "static_risk_list", "llm_bearish",
+    "d1_negative", "vwap_missing", "vwap_suspect", "vwap_pullback_passed",
+    "limit_price_unavailable", "vwap_premium", "confirm_span_missing",
+    "confirm_restart", "confirm_gap_pending", "confirm_rounds", "confirm_span",
+    "max_positions", "rank_below_min", "sector_bucket_unknown", "money_cap",
+    "sizing_amount_unavailable", "sizing_disabled", "hard_cap_below_floor",
+    "pyramid_size_unavailable", "sizing_no_price", "sizing_below_lot",
+    "min_order_amount", "min_open_lots", "buy_retry",
+)
 
 
 if __name__ == "__main__":

@@ -262,6 +262,7 @@ func (d *DB) migrate() error {
 			reason TEXT DEFAULT '',
 			created_at TEXT NOT NULL,
 			level TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT 'scored',
 			PRIMARY KEY (date, code)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_d1_date ON d1_scores(date)`,
@@ -945,6 +946,9 @@ func (d *DB) migrate() error {
 		// （个股/板块/宏观）随当日 D1 分落库，供 pregen 烘 news_propagation。
 		// 旧行空串＝本列落地前的历史，不回填（D1 是日更新闻，过期即无意义）。
 		{"d1_scores", "level", "ALTER TABLE d1_scores ADD COLUMN level TEXT NOT NULL DEFAULT ''"},
+		// §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态落库状态列（scored/pending）。
+		// 旧行默认 scored，保证旧查询与向后兼容；追加列不破坏既有读取。
+		{"d1_scores", "state", "ALTER TABLE d1_scores ADD COLUMN state TEXT NOT NULL DEFAULT 'scored'"},
 		// §OPS-MATURITY ④（2026-12-11）：对账差异联动停单标记列。旧库补列，DEFAULT 0＝历史行
 		// 都没触发过自动停单（本列落地前的行为确实是只告警）。
 		{"settlement_diff", "auto_halted", "ALTER TABLE settlement_diff ADD COLUMN auto_halted INTEGER DEFAULT 0"},

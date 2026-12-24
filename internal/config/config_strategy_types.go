@@ -430,6 +430,10 @@ type NShapeConfig struct {
 	FailExitDrawdownPct   float64 `json:"fail_exit_drawdown_pct"`
 	MinAmount             float64 `json:"min_amount"`
 	D1Calibration         bool    `json:"d1_calibration"`
+	// §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态语义开关（0=legacy 字节等价；1=positive/neutral/negative/pending/absent）。
+	D1Semantics   int     `json:"d1_semantics"`
+	D1ZeroNeutral bool    `json:"d1_zero_neutral"`
+	ThresholdZero float64 `json:"threshold_zero"`
 }
 
 // ClosedBarsOnlyEnabled N 形形态窗口是否只用完成 K：缺省（nil）= true（影子期默认开），

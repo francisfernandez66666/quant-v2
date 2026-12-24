@@ -214,6 +214,9 @@ type Ctx struct {
 	Amount            float64             // 当日成交额（元，流动性闸）
 	SignalPrice       float64             // 一突触发价/信号价（追高闸）
 	Cfg               config.NShapeConfig // 账号生效的 N 形策略配置（开关全默认 0/false）
+	// §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态（positive/neutral/negative/pending/absent）。
+	// 空串时按 LLMD1Score 推断（<0 negative、>0 positive、0 neutral），保持旧调用兼容。
+	D1State string
 }
 
 // ScoreResult N 形策略完整评分结果。（ScoreResult is the complete N-shape scoring result.）
@@ -278,6 +281,43 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 	// D1: 事件硬闸 — 两段式计算（YAML 负面过滤 → LLM 带符号评分）（D1 event gate: YAML negative filter → signed LLM）
 	d1, tags, blocked := s.calcD1(ctx)
 	res.Matched = tags
+	// §NSHAPE-EVENT-QUANT 2026-12-24：四态语义（开关 n_shape_d1_semantics=1）。
+	// 0=legacy：下面原有的 d1<0 / blocked / d1_not_full 路径逐字节不变。
+	allowZeroNeutral := false
+	thresholdEff := Threshold
+	if ctx.Cfg.D1Semantics == 1 {
+		d1State := d1StateOf(ctx, d1)
+		if d1 < 0 || blocked {
+			d1State = "negative"
+		}
+		switch d1State {
+		case "negative":
+			res.D1Event = d1
+			res.Reason = "d1_negative"
+			return res
+		case "pending":
+			res.Reason = "d1_pending"
+			return res
+		case "absent":
+			res.Reason = "d1_absent"
+			return res
+		case "neutral":
+			if !ctx.Cfg.D1ZeroNeutral {
+				res.Reason = "d1_neutral_blocked"
+				return res
+			}
+			d1 = 0
+			allowZeroNeutral = true
+			if ctx.Cfg.ThresholdZero > 0 {
+				thresholdEff = ctx.Cfg.ThresholdZero
+			}
+		default: // positive
+			if d1 <= 0 {
+				res.Reason = "d1_absent"
+				return res
+			}
+		}
+	}
 	if d1 < 0 {
 		// §NEWS-GATE 明确利空（负分）：D1Event 记负值并提前返回——D1>0 硬闸天然不过，
 		// 诊断面保留负分与命中规则（Record the negative D1 + first hit rule as the failure reason）
@@ -303,7 +343,7 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 	// D1 概率校准开关（默认 false=原始分；true 时把 0~40 原始分线性映射为胜率×40，
 	// 样本不足时线性——见 §4.2.3 d1_calibrated）。0 关闭时逐字节不变。
 	if ctx.Cfg.D1Calibration && d1 > 0 {
-		prob := 0.2 + (d1/MaxD1)*0.4
+		prob := nsD1CalibBase + (d1/MaxD1)*nsD1CalibSlope
 		d1 = prob * MaxD1
 	}
 	res.D1Event = d1
@@ -410,9 +450,9 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 		} else {
 			res.Reason = blockedReason + ";" + res.Reason
 		}
-	} else if d1 > 0 && res.Total >= Threshold {
+	} else if (d1 > 0 || allowZeroNeutral) && res.Total >= thresholdEff {
 		res.Valid = true
-	} else if d1 > 0 {
+	} else if d1 > 0 || allowZeroNeutral {
 		// D1 有分但总分不足（D2/D3/D4 凑分不够）（D1 scored but total insufficient after D2/D3/D4）
 		if res.Reason == "" {
 			res.Reason = "total_below_threshold"
@@ -465,6 +505,23 @@ func (s *LeftSideScorer) Evaluate(wa *WaveA, ib *IntradayB, ctx *Ctx) *ScoreResu
 	// RightSignal 由外部状态机设置（RightSignal is set by the external state machine）
 
 	return res
+}
+
+// d1StateOf 归一 D1 四态；空/未知 D1State 按带符号分推断（0=neutral）。
+func d1StateOf(ctx *Ctx, d1 float64) string {
+	if ctx != nil {
+		switch st := strings.ToLower(strings.TrimSpace(ctx.D1State)); st {
+		case "positive", "neutral", "negative", "pending", "absent":
+			return st
+		}
+	}
+	if d1 < 0 {
+		return "negative"
+	}
+	if d1 > 0 {
+		return "positive"
+	}
+	return "neutral"
 }
 
 // calcD1 计算 D1 事件评分。两段式计算：（calcD1 computes the D1 event score in two stages.）

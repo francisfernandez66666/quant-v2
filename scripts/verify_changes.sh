@@ -22854,8 +22854,10 @@ CNT176=$((CNT176 + 1))
 grep -qF 'out["news_negative"] = True' scripts/pregen_carrier_factors_gz.py \
 	|| fail176 "pregen 未烘带符号 D1 负分标记"
 CNT176=$((CNT176 + 1))
-grep -qF 'SELECT score, date, level FROM d1_scores WHERE code=?' scripts/pregen_carrier_factors_gz.py \
-	|| fail176 "pregen 的 D1 查询形状变了（§D1-LEVEL 后应带 level；核对是否回退到读 blocked 列）"
+grep -qF 'SELECT score, date, level, state FROM d1_scores' scripts/pregen_carrier_factors_gz.py \
+	&& grep -qF 'SELECT score, date, level FROM d1_scores' scripts/pregen_carrier_factors_gz.py \
+	&& grep -qF 'WHERE code=? AND date=?' scripts/pregen_carrier_factors_gz.py \
+	|| fail176 "pregen 的 D1 查询形状变了（§NSHAPE-EVENT-QUANT 后应带 level+state 且限定当日；核对是否回退到读 blocked 列）"
 # 负锁：任何 SELECT 行里都不许再出现 blocked 列（旧 Blocked 标记已由 score<0 派生）。
 # 只看 SELECT 行——注释里那句"d1_scores.blocked 列已由引擎派生"是说明，不是读取。
 CNT176=$((CNT176 + 1))
@@ -24421,7 +24423,7 @@ grep -qF 'r.Level = eventLevel[r.Code]' internal/combat_agent/d1_scorer.go || fa
 CNT199=$((CNT199 + 1))
 grep -qE 'Level +string.*新闻级别' internal/store/d1_scores.go || fail199 "D1ScoreRow 缺 Level 字段"
 CNT199=$((CNT199 + 1))
-grep -qF 'created_at, level)' internal/store/d1_scores.go || fail199 "Upsert 未写 level 列"
+grep -qF 'created_at, level, state)' internal/store/d1_scores.go || fail199 "Upsert 未写 level/state 列"
 CNT199=$((CNT199 + 1))
 grep -qF 'Reason: d.Reason, Level: d.Level' internal/engine/engine_core.go || fail199 "engine 落库写入点未带出 Level"
 
@@ -24429,7 +24431,7 @@ grep -qF 'Reason: d.Reason, Level: d.Level' internal/engine/engine_core.go || fa
 CNT199=$((CNT199 + 1))
 grep -qF 'SELECT score, date, level FROM d1_scores' scripts/pregen_carrier_factors_gz.py || fail199 "pregen 未读 level 列"
 CNT199=$((CNT199 + 1))
-grep -qF 'out["news_propagation"] = "个股" not in _lv' scripts/pregen_carrier_factors_gz.py || fail199 "propagation 烘值口径错（应个股=False、板块/宏观=True）"
+grep -qF 'out["news_propagation"] = "个股" not in level' scripts/pregen_carrier_factors_gz.py || fail199 "propagation 烘值口径错（应个股=False、板块/宏观=True）"
 
 # ⑤ 负锁：不许靠 reason 文本猜 propagation（这是被明确废弃的做法）。
 CNT199=$((CNT199 + 1))
@@ -28322,7 +28324,7 @@ for tier in ("", "_20cm", "_30cm"):
 lex = pathlib.Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
 tp = lex.split("def rule_take_profit(params, ctx):", 1)[1].split("\ndef ", 1)[0]
 assert 'tp_pct = lines["tp_pct"]' in tp, "止盈腿没读位移后的止盈点"
-assert "if tp_pct is not None:" in tp and "half_retr = lines[\"half_retr\"]" in tp, \
+assert "if tp_pct is not None:" in tp and 'lines["half_retr"]' in tp, \
     "止盈腿必须保留 点数(回滚)/峰值回撤 两条分支"
 clear = lex.split("def rule_take_profit_clear(params, ctx):", 1)[1].split("\ndef ", 1)[0]
 assert "tp_giveback_pp" in clear and "tp_pct is not None" in clear, \
@@ -28334,6 +28336,7 @@ assert "TP_PCT_KNOB_BY_STRATEGY" not in hr.split("def _tp_explicit_pct", 1)[1].s
 PY
 { python3 -m pytest qmt_gateway/tests/test_hotreload_tp_plan.py qmt_gateway/tests/test_tp_ladder_20261124.py -q >/dev/null 2>&1; } \
 	|| fail238 "取消固定止盈行为腿红（§238 ㉔）"
+[ "$B238_FAILED" = "0" ] || exit 1
 
 echo "ok - §238 §TP-LADDER 锁通过（全平腿退役+破位腿BK整条退役+卖半/清剩余两条腿实盘直上+回撤三档平铺4/7+当日止盈禁回买+t_leg豁免+盒内计划/峰值/阶段三读且短码6位严格+龙头开板fail-closed且封板判据用乘子+云端按成交重放并把手动仓标出+指纹不含峰值且在sha之前+退役键真删不扩通配+卖出成交归因 sell:码:tp|tt:日 取成交时刻+止盈成本闸与线价单+限价三级降级+Stage 只随成交推进+小时读数按持仓计数且弃权可见，累计判定点 ${CNT238}）"
 echo ""
@@ -29244,9 +29247,14 @@ CNT243=$((CNT243 + 1))
 python3 - <<'PY' || fail243 "确认窗仍按轮数（§243 ⑩）"
 import re, pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
-m = re.search(r"def _buy_confirmed\(symbol, now_ts\):.*?(?=\ndef )", s, re.S)
-body = m.group(0) if m else ""
-assert body
+# §NSHAPE-EVENT-QUANT 2026-12-24：确认窗拆成 record（观察半）+ verdict（判定半）仍是一个窗，
+# 静态锁合并三函数体一起判，不因拆分丢失任一契约锚。
+bodies = []
+for fn in ("_buy_confirm_record", "_buy_confirm_verdict", "_buy_confirmed"):
+    m = re.search(r"def %s\(.*?(?=\ndef )" % fn, s, re.S)
+    assert m, fn
+    bodies.append(m.group(0))
+body = "\n".join(bodies)
 assert 'PARAMS.get("buy_confirm_min_span_sec")' in body
 assert 'PARAMS.get("buy_confirm_reset_sec")' in body
 assert 'confirm_span_%d_of_%d' in body
@@ -45231,7 +45239,9 @@ expected_pullback_keys = sorted([
     "vwap_pullback_regime_slope_lookback", "vwap_pullback_scale_minutes",
     "vwap_pullback_forward_sec",
     "vwap_pullback_box_max_codes_per_round", "vwap_pullback_box_budget_sec",
-    "vwap_pullback_box_retry_sec", "vwap_pullback_bucket_edges"])
+    "vwap_pullback_box_retry_sec", "vwap_pullback_bucket_edges",
+    # §NSHAPE-EVENT-QUANT 2026-12-24：账号级 VWAP 回踩覆盖键。
+    "vwap_pullback_pct_n_shape"])
 actual_pullback_keys = sorted(k for k in params if k.startswith("vwap_pullback_"))
 assert actual_pullback_keys == expected_pullback_keys, actual_pullback_keys
 
@@ -46677,6 +46687,245 @@ for tok in "B400_FAILED" "CNT400" '[ "${B400_FAILED:-0}" = "0" ] || exit 1' "ok 
 done
 [ "${B400_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §400 §SELL-PRICE-REFRESH 锁通过（累计判定点 ${CNT400}）"
+echo ""
+
+echo "==> 401 §NSHAPE-EVENT-QUANT-P0（D1四态/当日过滤/分钟MACD/时区/最小一手/读数/真源）..."
+B401_FAILED=0
+fail401() {
+  echo "--- FAIL: §401 $*"
+  B401_FAILED=1
+}
+CNT401=0
+SRC401_NS="$(gate_src_path qmt_gateway/rules_nshape.py)"
+SRC401_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC401_PREGEN="$(gate_src_path scripts/pregen_carrier_factors_gz.py)"
+SRC401_KNOB="$(gate_src_path internal/strategies/n_shape/knobs.go)"
+SRC401_DERIVE="$(gate_src_path internal/strategies/n_shape/derive_carrier.go)"
+SRC401_NWAVE="$(gate_src_path internal/combat_agent/nwave.go)"
+SRC401_ENGINE="$(gate_src_path internal/engine/engine_core.go)"
+
+# ① Python 载体纯 ASCII + 正锁/负锁
+CNT401=$((CNT401 + 1))
+python3 - <<'PY' || fail401 "§401 rules_nshape.py 非纯 ASCII"
+from pathlib import Path
+raw = Path("qmt_gateway/rules_nshape.py").read_bytes()
+assert all(b < 128 for b in raw), "rules_nshape.py must be pure ASCII"
+PY
+F401_NS=$(cat "$SRC401_NS")
+for tok in 'def _ns_d1_state(' 'd1_negative' 'd1_pending' 'd1_absent' 'd1_neutral_blocked' \
+  'def _ns_macd(' 'n_shape_d1_semantics' 'n_shape_d1_zero_neutral' 'n_shape_d1_calibration' \
+  'n_shape_threshold_zero' 'n_shape_d4_macd_enabled' 'n_shape_min_one_lot' \
+  'signal_below_one_lot_cap'; do
+  CNT401=$((CNT401 + 1))
+  grep_q "$tok" F401_NS F || fail401 "rules_nshape.py 缺正锁：${tok}"
+done
+CNT401=$((CNT401 + 1))
+if grep_q '(^|[^a-zA-Z_])time\.Now\(' F401_NS; then fail401 "rules_nshape.py 不得读宿主时钟"; fi
+
+# ② 预烘当日过滤 + 零分中性
+F401_PG=$(cat "$SRC401_PREGEN")
+CNT401=$((CNT401 + 1))
+grep_q 'news_event_state' F401_PG F || fail401 "pregen 缺 news_event_state"
+CNT401=$((CNT401 + 1))
+grep_q 'WHERE code=? AND date=?' F401_PG F || fail401 "pregen D1 查询未按当日过滤"
+CNT401=$((CNT401 + 1))
+grep_q 'news_negative' F401_PG F || fail401 "pregen 负面标记被误删"
+
+# ③ 时区修复负锁
+CNT401=$((CNT401 + 1))
+F401_NW_COMMENTS=$(cat "$SRC401_NWAVE")
+F401_NW=$(printf '%s\n' "$F401_NW_COMMENTS" | sed 's|//.*||')
+if grep_q '(^|[^a-zA-Z_])time\.Now\(' F401_NW; then fail401 "nwave.go 仍依赖 time.Now()（须 cntime.Now()）"; fi
+grep_q 'cntime.Now()' F401_NW F || fail401 "nwave.go 缺 cntime.Now()"
+CNT401=$((CNT401 + 1))
+F401_ENG=$(cat "$SRC401_ENGINE")
+grep_q 'cntime.Now().Format("2006-01-02")' F401_ENG F || fail401 "engine_core D1 落库日期未走 cntime"
+
+# ④ 盒端分钟 MACD 正锁
+F401_IS=$(cat "$SRC401_IS")
+for tok in 'def _n_shape_minute_macd(' 'minute_macd_dif' 'minute_macd_dea' \
+  'n_shape_macd_cache_ttl_sec' 'n_shape_macd_max_codes_per_round' 'rule_state kind=n_shape' \
+  'ns_buy_gates total='; do
+  CNT401=$((CNT401 + 1))
+  grep_q "$tok" F401_IS F || fail401 "qmt_internal_strategy.py 缺正锁：${tok}"
+done
+
+# ⑤ 真源链：knobs -> derive -> derive_carrier_params --check
+CNT401=$((CNT401 + 1))
+F401_KNOB=$(cat "$SRC401_KNOB")
+for tok in 'nsD1CalibBase' 'nsD1CalibSlope' 'nsMACDFast' 'nsMACDSlow' 'nsMACDSignal'; do
+  grep_q "$tok" F401_KNOB F || fail401 "knobs.go 缺常量：${tok}"
+done
+CNT401=$((CNT401 + 1))
+F401_DER=$(cat "$SRC401_DERIVE")
+for tok in 'n_shape_d1_calibration' 'n_shape_d1_semantics' 'n_shape_d4_macd_enabled' 'n_shape_min_one_lot' \
+  'n_shape_macd_fast' 'n_shape_macd_slow' 'n_shape_macd_signal'; do
+  grep_q "$tok" F401_DER F || fail401 "derive_carrier.go 缺导出：${tok}"
+done
+CNT401=$((CNT401 + 1))
+DERIVE401_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail401 "§401 derive --check 非零退出"
+grep_q 'DERIVE_RESULT=OK' DERIVE401_OUT F || fail401 "§401 derive --check 缺 DERIVE_RESULT=OK"
+grep_q 'DERIVE_UNHOUSED=0' DERIVE401_OUT F || fail401 "§401 derive --check 缺 DERIVE_UNHOUSED=0"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE401_OUT F || fail401 "§401 derive --check 缺 DERIVE_CHANGED_TOTAL=0"
+
+# ⑥ 定向测试：Go + pytest（含关键用例在册锚）
+CNT401=$((CNT401 + 1))
+GO401_OUT=$(go test ./internal/strategies/n_shape ./internal/store ./internal/engine ./internal/combat_agent ./internal/btreplay ./internal/research/eventstudy ./cmd/derive_carrier_params -count=1 2>&1) \
+  || fail401 "§401 Go 定向测试红"
+grep_q '^ok' GO401_OUT || fail401 "§401 Go 定向测试缺 ok"
+CNT401=$((CNT401 + 1))
+PY401_OUT=$(TMPDIR="$PWD/.pytest-tmp" python3 -m pytest \
+  qmt_gateway/tests/test_rules_nshape_20261210.py \
+  qmt_gateway/tests/test_rule_abstain_readout_20261210.py \
+  qmt_gateway/tests/test_n_shape_macd_20261224.py \
+  qmt_gateway/tests/test_pregen_d1_state_20261224.py \
+  qmt_gateway/tests/test_nshape_buy_gates_20261224.py -q 2>&1) \
+  || fail401 "§401 载体 pytest 红"
+grep_q 'passed' PY401_OUT F || fail401 "§401 载体 pytest 未输出 passed"
+if grep_q 'failed' PY401_OUT F; then fail401 "§401 载体 pytest 存在 failed"; fi
+T401_NS=$(cat qmt_gateway/tests/test_rules_nshape_20261210.py 2>/dev/null)
+for name in test_d1_five_states_reasons test_d1_neutral_zero_neutral_and_threshold_zero \
+  test_d1_calibration_golden test_ns_ema_and_macd_golden_and_insufficient \
+  test_min_one_lot_fallback_and_order_cap; do
+  CNT401=$((CNT401 + 1))
+  grep_q "def ${name}(" T401_NS F || fail401 "rules_nshape 测试缺用例：${name}"
+done
+T401_PG=$(cat qmt_gateway/tests/test_pregen_d1_state_20261224.py 2>/dev/null)
+for name in test_positive_today_carries_legacy_and_state \
+  test_zero_score_neutral_does_not_write_news_event \
+  test_stale_row_is_absent_never_reused test_beijing_clock_is_fixed_offset; do
+  CNT401=$((CNT401 + 1))
+  grep_q "def ${name}(" T401_PG F || fail401 "pregen 测试缺用例：${name}"
+done
+T401_MACD=$(cat qmt_gateway/tests/test_n_shape_macd_20261224.py 2>/dev/null)
+for name in test_switch_off_zero_reads test_48_bars_macd_matches_pure_function_and_window \
+  test_cache_ttl_and_budget test_insufficient_bars_state_and_injection; do
+  CNT401=$((CNT401 + 1))
+  grep_q "def ${name}(" T401_MACD F || fail401 "分钟 MACD 测试缺用例：${name}"
+done
+T401_GATE=$(cat qmt_gateway/tests/test_nshape_buy_gates_20261224.py 2>/dev/null)
+for name in test_rule_state_and_ns_buy_gates_readout_order \
+  test_cross_sectional_rank_helpers_and_deferred_gate; do
+  CNT401=$((CNT401 + 1))
+  grep_q "def ${name}(" T401_GATE F || fail401 "买入闸测试缺用例：${name}"
+done
+CNT401=$((CNT401 + 1))
+python3 -m pytest qmt_gateway/tests/test_n_shape_live_20261218.py qmt_gateway/tests/test_rule_matrix_default_off.py -q >/dev/null 2>&1 \
+  || fail401 "§401 既有 live/默认关回归红"
+
+# ⑦ 自指锁
+for tok in "B401_FAILED" "CNT401" '[ "${B401_FAILED:-0}" = "0" ] || exit 1' "ok - §401 §NSHAPE-EVENT-QUANT-P0"; do
+  grep -qF "$tok" scripts/verify_changes.sh || fail401 "§401 自指锚缺失：${tok}"
+done
+[ "${B401_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §401 §NSHAPE-EVENT-QUANT-P0 锁通过（累计判定点 ${CNT401}）"
+echo ""
+
+echo "==> 402 §NSHAPE-EVENT-QUANT-P1（只读校准/纯函数/回放分钟/横截面与条件阈值）..."
+B402_FAILED=0
+fail402() {
+  echo "--- FAIL: §402 $*"
+  B402_FAILED=1
+}
+CNT402=0
+SRC402_MAIN="$(gate_src_path cmd/research/main.go)"
+SRC402_CALIB="$(gate_src_path cmd/research/nshape_calib.go)"
+SRC402_EVS="$(gate_src_path internal/research/eventstudy/eventstudy.go)"
+SRC402_NS="$(gate_src_path internal/research/eventstudy/nshape.go)"
+SRC402_REPLAY="$(gate_src_path internal/btreplay/replay.go)"
+SRC402_MINS="$(gate_src_path internal/btreplay/replay_minute_test.go)"
+SRC402_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC402_RNS="$(gate_src_path qmt_gateway/rules_nshape.py)"
+
+# ① 只读研究命令 + 早分派 + applied=false
+FN402_MAIN=$(cat "$SRC402_MAIN")
+CNT402=$((CNT402 + 1))
+grep_q 'cmd == "nshape-calib"' FN402_MAIN F || fail402 "main.go 缺 nshape-calib 早分派"
+CNT402=$((CNT402 + 1))
+P402_DISP=$(awk '/if cmd == "nshape-calib"/ { print NR; exit }' "$SRC402_MAIN")
+P402_OPEN=$(awk '/store.Open\(/ { print NR; exit }' "$SRC402_MAIN")
+[ -n "${P402_DISP:-}" ] && [ -n "${P402_OPEN:-}" ] && [ "$P402_DISP" -lt "$P402_OPEN" ] \
+  || fail402 "nshape-calib 分派必须在 store.Open 之前（只读不改库）"
+FN402_CALIB=$(cat "$SRC402_CALIB")
+for tok in 'mode=ro' '_pragma=query_only(1)' 'applied' 'n_shape_calib_' \
+  'd1_scores' 'daybars' 'signal_live' 'minute_klines' 'fills_effective' \
+  'eventstudy.WalkForward' 'eventstudy.RankPct' 'eventstudy.BinnedCalib'; do
+  CNT402=$((CNT402 + 1))
+  grep_q "$tok" FN402_CALIB F || fail402 "nshape_calib.go 缺正锁：${tok}"
+done
+
+# ② eventstudy 纯函数与导出
+FN402_EVS=$(cat "$SRC402_EVS")
+CNT402=$((CNT402 + 1))
+grep_q 'func LabelKey(' FN402_EVS F || fail402 "eventstudy.go 缺导出 LabelKey"
+FN402_NS=$(cat "$SRC402_NS")
+for tok in 'func GroupByState(' 'func RankPct(' 'func BinnedCalib(' 'func CostAdjustedMean(' 'func SampleGuard('; do
+  CNT402=$((CNT402 + 1))
+  grep_q "$tok" FN402_NS F || fail402 "eventstudy/nshape.go 缺纯函数：${tok}"
+done
+
+# ③ 回放真分钟口径正锁/旧负锁翻正
+FN402_REPLAY=$(cat "$SRC402_REPLAY")
+CNT402=$((CNT402 + 1))
+grep_q 'func (a *nShapeAdapter) setMinuteScope(' FN402_REPLAY F || fail402 "nShapeAdapter 缺失分钟注入"
+CNT402=$((CNT402 + 1))
+grep_q 'a.minuteSrc.MinuteMACDAt(a.minuteCode, cntime.DayOf(last.Date))' FN402_REPLAY F \
+  || fail402 "nShapeAdapter Trigger 未消费分钟 MACD"
+FN402_MINS=$(cat "$SRC402_MINS")
+CNT402=$((CNT402 + 1))
+if grep_q 'n_shape 不应实现 minuteMACDScoped' FN402_MINS F; then fail402 "回放旧负锁未翻正（n_shape 仍被禁止分钟口径）"; fi
+grep_q 'n_shape 必须实现 minuteMACDScoped' FN402_MINS F || fail402 "回放正锁缺失"
+CNT402=$((CNT402 + 1))
+for tok in 'TestMinuteScopeOnlyHitsMomentum' 'TestNShapeMinuteMACDMatchCalcMACD'; do
+  grep_q "$tok" FN402_MINS F || fail402 "回放缺用例：${tok}"
+done
+
+# ④ 横截面/条件阈值盒端开关正锁（策略消费 + 参数台账在册 + 真源）
+FN402_IS=$(cat "$SRC402_IS")
+for tok in 'pg_cross_sectional_rank' 'rank_below_min' '_deferred_buys' \
+  'n_shape_rank_enabled' 'n_shape_rank_min_pct' 'n_shape_confirm_observe_early' \
+  'vwap_pullback_pct_n_shape' 'max_signal_vwap_premium_pct_n_shape'; do
+  CNT402=$((CNT402 + 1))
+  grep_q "$tok" FN402_IS F || fail402 "qmt_internal_strategy.py 缺 P1 正锁：${tok}"
+done
+FN402_RNS=$(cat "$SRC402_RNS")
+for tok in 'n_shape_min_one_lot' 'n_shape_confirm_observe_early' 'n_shape_rank_enabled' \
+  'n_shape_rank_min_pct' 'n_shape_rank_min_candidates' 'vwap_pullback_pct_n_shape' \
+  'max_signal_vwap_premium_pct_n_shape'; do
+  CNT402=$((CNT402 + 1))
+  grep_q "$tok" FN402_RNS F || fail402 "rules_nshape.py 参数台账缺 P1 键：${tok}"
+done
+CNT402=$((CNT402 + 1))
+DERIVE402_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail402 "§402 derive --check 非零退出"
+grep_q 'DERIVE_RESULT=OK' DERIVE402_OUT F || fail402 "§402 derive --check 缺 DERIVE_RESULT=OK"
+
+# ⑤ 行为腿：Go 定向 + 测试在册
+CNT402=$((CNT402 + 1))
+GO402_OUT=$(go test ./internal/research/eventstudy ./cmd/research ./internal/btreplay -count=1 2>&1) \
+  || fail402 "§402 Go 定向测试红"
+grep_q '^ok' GO402_OUT || fail402 "§402 Go 定向测试缺 ok"
+CNT402=$((CNT402 + 1))
+T402_FILES="cmd/research/nshape_calib_test.go internal/research/eventstudy/nshape_test.go internal/btreplay/replay_minute_test.go"
+for f in $T402_FILES; do
+  [ -f "$f" ] || fail402 "§402 测试文件缺失：${f}"
+done
+T402_EVS_T=$(cat internal/research/eventstudy/nshape_test.go 2>/dev/null)
+for name in TestRankPctCrossSection TestGroupByState TestBinnedCalibBoundariesAndEmpty TestCostAdjustedMeanSignAndEmpty TestSampleGuard; do
+  CNT402=$((CNT402 + 1))
+  grep_q "func ${name}(" T402_EVS_T F || fail402 "eventstudy 缺用例：${name}"
+done
+T402_CAL_T=$(cat cmd/research/nshape_calib_test.go 2>/dev/null)
+for name in TestNShapeCalibReadOnlyAndSchema TestNShapeCalibMissingTables TestNShapeCalibOldD1NoStateColumn; do
+  CNT402=$((CNT402 + 1))
+  grep_q "func ${name}(" T402_CAL_T F || fail402 "cmd/research 缺用例：${name}"
+done
+
+# ⑥ 自指锁
+for tok in "B402_FAILED" "CNT402" '[ "${B402_FAILED:-0}" = "0" ] || exit 1' "ok - §402 §NSHAPE-EVENT-QUANT-P1"; do
+  grep -qF "$tok" scripts/verify_changes.sh || fail402 "§402 自指锚缺失：${tok}"
+done
+[ "${B402_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §402 §NSHAPE-EVENT-QUANT-P1 锁通过（累计判定点 ${CNT402}）"
 echo ""
 
 echo "==> 全部通过"

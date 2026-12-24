@@ -36,9 +36,31 @@ import sqlite3
 import sys
 import time
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 BUILD_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # /opt/quant/carrier_build
+# §NSHAPE-EVENT-QUANT 2026-12-24：北京墙钟固定 UTC+8（绝对算术，不依赖宿主本地时区）。
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def _beijing_now():
+    """当前北京墙钟（UTC+8 固定偏移，宿主为 UTC 时也不会错 8 小时/错日）。"""
+    return datetime.now(_BEIJING_TZ)
+
+
+def _beijing_day():
+    """当前北京交易日 YYYYMMDD。"""
+    return _beijing_now().strftime("%Y%m%d")
+
+
+def _beijing_day_dash():
+    """当前北京交易日 YYYY-MM-DD（d1_scores.date 规范形）。"""
+    return _beijing_now().strftime("%Y-%m-%d")
+
+
+def _beijing_iso():
+    """当前北京时间 ISO 字符串（带 +08:00 时区标注）。"""
+    return _beijing_now().isoformat(timespec="seconds")
 # §FACAI-BOX-SIGNALS（2026-12-18）：共享 pregen 的数据目录与账号并集开关。
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
 ALL_ACCOUNTS = True
@@ -226,6 +248,116 @@ def _q(sql, args):
         conn.close()
 
 
+# §NSHAPE-EVENT-QUANT 2026-12-24：d1_scores 列探测缓存（兼容旧库缺 state / level 列）。
+_D1_SCHEMA_CACHE = {}
+
+
+def _d1_columns():
+    """返回 d1_scores 列名集合；旧库/不可读返回空集合由调用方走逐形回退。"""
+    key = LOCAL_DB
+    if key in _D1_SCHEMA_CACHE:
+        return _D1_SCHEMA_CACHE[key]
+    rows = _q("PRAGMA table_info(d1_scores)", ())
+    cols = set(str(r[1]) for r in (rows or [])) if rows else set()
+    if cols:
+        _D1_SCHEMA_CACHE[key] = cols
+    return cols
+
+
+def _d1_row_on_day(code6, date_val, cols):
+    """按 (code, date) 当日精确查一行 D1；始终带 date=? 条件，旧库缺列回退。
+
+    返回 (score, date, level, state) 或 None。任何查询失败返回 None（缺数据诚实弃权，
+    绝不回退到历史日期行冒充今天）。
+    """
+    q_full = ("SELECT score, date, level, state FROM d1_scores "
+              "WHERE code=? AND date=? ORDER BY created_at DESC LIMIT 1")
+    q_nostate = ("SELECT score, date, level FROM d1_scores "
+                 "WHERE code=? AND date=? ORDER BY created_at DESC LIMIT 1")
+    q_min = ("SELECT score, date FROM d1_scores "
+             "WHERE code=? AND date=? ORDER BY created_at DESC LIMIT 1")
+    variants = []
+    if cols:
+        if "state" in cols and "level" in cols:
+            variants = [(q_full, 4)]
+        elif "level" in cols:
+            variants = [(q_nostate, 3)]
+        else:
+            variants = [(q_min, 2)]
+    else:
+        # 未探测到 schema（旧库/测试替身）：按新→旧尝试，直到拿到行。
+        variants = [(q_full, 4), (q_nostate, 3), (q_min, 2)]
+    for sql, ncol in variants:
+        rows = _q(sql, (code6, date_val))
+        if not rows:
+            continue
+        r = rows[0]
+        if r is None or len(r) == 0 or r[0] is None:
+            continue
+        score = float(r[0])
+        date = str(r[1]) if len(r) > 1 and r[1] is not None else ""
+        level = str(r[2]) if len(r) > 2 and r[2] is not None else ""
+        state = str(r[3]) if len(r) > 3 and r[3] is not None else "scored"
+        if ncol == 3 or (len(r) == 3 and level == ""):
+            # SELECT score,date,level 形（无 state 列）：state 默认 scored。
+            state = "scored"
+        if ncol == 2:
+            level, state = "", "scored"
+        return score, date, level, state
+    return None
+
+
+def _bake_d1_state(out, code6, day=None):
+    """§NSHAPE-EVENT-QUANT 2026-12-24：D1 四态契约预烘（当日过滤 + 0 分中性 + 状态透传）。
+
+    写入键（只增不改旧消费者契约）：
+      - scored, score>0  : 旧键 news_event/news_day/news_propagation 全保留 + news_event_state=positive
+      - scored, score==0 : 不写 news_event（保护 good_news_fade/因子 0 缺失语义），写
+                           news_event_state=neutral + news_event_day=YYYYMMDD；不写 news_negative
+      - scored, score<0  : 旧键全保留（news_event/news_negative/news_day/news_propagation）
+                           + news_event_state=negative
+      - state=pending    : news_event_state=pending + news_event_day=YYYYMMDD（不写分数/负分）
+      - 当日无行         : news_event_state=absent（不写 news_day，绝不拿旧日行冒充今天）
+    """
+    day8 = str(day or _beijing_day()).replace("-", "")[:8]
+    day_dash = "%s-%s-%s" % (day8[:4], day8[4:6], day8[6:8])
+    cols = _d1_columns()
+    row = _d1_row_on_day(code6, day_dash, cols)
+    if row is None:
+        # 兼容历史 YYYYMMDD 日期刻度（仍限定当日，绝不接受非当日行）。
+        row = _d1_row_on_day(code6, day8, cols)
+    if row is None:
+        out["news_event_state"] = "absent"
+        return
+    score, row_date, level, state = row
+    # 防御式当日校验：即便 SQL/替身返回了非当日行也拒绝，非当日 → absent。
+    row_digits = str(row_date).replace("-", "").replace("/", "")[:8]
+    if row_digits != day8:
+        out["news_event_state"] = "absent"
+        return
+    st = (state or "scored").strip().lower()
+    if st == "pending":
+        out["news_event_state"] = "pending"
+        out["news_event_day"] = day8
+        return
+    if score > 0:
+        out["news_event"] = score
+        out["news_event_state"] = "positive"
+        out["news_day"] = row_digits
+        if level:
+            out["news_propagation"] = "个股" not in level
+    elif score == 0:
+        out["news_event_state"] = "neutral"
+        out["news_event_day"] = day8
+    else:
+        out["news_event"] = score
+        out["news_negative"] = True
+        out["news_event_state"] = "negative"
+        out["news_day"] = row_digits
+        if level:
+            out["news_propagation"] = "个股" not in level
+
+
 def _ts_code(symbol):
     """6 位纯码按交易所推断 tushare 后缀——§TS-CODE-FIX 20261116：daily_basic/
     fina_indicator 的键是 600xxx.SH / 000xxx.SZ / 300xxx.SZ / 8xxxxx.BJ 全市场
@@ -288,7 +420,7 @@ def load_sector_map(max_age_days=None):
     if not mapping or len(day) != 8 or not day.isdigit():
         return {}, None
     try:
-        age = (datetime.now().astimezone().date()
+        age = (_beijing_now().date()
                - datetime.strptime(day, "%Y%m%d").date()).days
     except ValueError:
         return {}, None
@@ -360,7 +492,7 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
     ts = _ts_code(symbol)
     out = {}
     n = BAKE_SERIES_N
-    bake_day = str(day or datetime.now().astimezone().strftime("%Y%m%d"))
+    bake_day = str(day or _beijing_day())
     # §WIRING-B 2026-11-17：valuation 面板补齐 pcf_ttm/dv_ttm（旧只 SELECT pe/pb/ps ⇒
     # CFP_ttm 权重 0.299 与 DP 的 fac_ 规则恒 declined），并带 total_share 喂 LnMktCap。
     # daily_basic 列都已建且 fresh 11-16，纯加列、不改源。
@@ -628,36 +760,9 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
             out["flow_src_day"] = entry.get("day")
         if entry.get("z") is not None:
             out["flow_resid"] = entry["z"]
-    # §D1-LEVEL 2026-11-17：带出当日新闻级别，烘 news_propagation（good_news_fade 的
-    # dict 四元组缺的就是这枚）。D1 日更只记当天，旧行 level 空串=未知→不烘（诚实弃权）。
-    d1 = _q("SELECT score, date, level FROM d1_scores WHERE code=? ORDER BY created_at DESC LIMIT 1",
-            (code6,))
-    if d1 is None:
-        # 回退：schema 迁移尚未跑到本库（旧库无 level 列）——保住原有 news_event 烘值，
-        # 只是没有 propagation（诚实弃权），绝不因缺列把 D1 分一起丢掉。
-        d1 = _q("SELECT score, date FROM d1_scores WHERE code=? ORDER BY created_at DESC LIMIT 1",
-                (code6,))
-    # §NEWS-GATE 2026-11-12（R8/R12）：D1 改带符号分 [−40,+40] 原样烘入——负分=明确利空
-    # 直接下传（载体负分拒买闸与 NewsEvent 负带消费），不再 blocked→0 抹平（旧 Blocked 标记废除，
-    # d1_scores.blocked 列已由引擎按 score<0 派生，无需在此读）。0/缺行=无事件（中性，不烘键）。
-    if d1 and d1[0] and d1[0][0] is not None:
-        score = float(d1[0][0])
-        if score != 0:
-            out["news_event"] = score
-        if score < 0:
-            out["news_negative"] = True
-        # §WIRING-B 2026-11-17：good_news_fade 还要 event.day 定位事件那根 bar。
-        # d1_scores.date 即评估交易日（带横线），烘成 yyyymmdd 喂 _news_event_obj。
-        if d1[0][1]:
-            out["news_day"] = str(d1[0][1]).replace("-", "")[:8]
-        # §D1-LEVEL 2026-11-17：Level 非空且不含"个股" = 会传导（与 Go adapter.go 同口径：
-        # 板块/宏观级事件会传导、个股级不会）。缺/空 Level 不烘，good_news_fade 诚实弃权。
-        # 只取当日 D1 行的 Level——D1 日更、过期不存，不回溯历史（owner 口径）。
-        if len(d1[0]) > 2 and d1[0][2]:
-            # 明确有 Level：显式烘 True/False（个股级不传导=False，板块/宏观=会传导=True）。
-            # 空 Level（本列落地前的旧行/未知）不烘→propagation None→诚实弃权，不回溯。
-            _lv = str(d1[0][2])
-            out["news_propagation"] = "个股" not in _lv
+    # §NSHAPE-EVENT-QUANT 2026-12-24：D1 四态契约（当日过滤/0 分中性/pending/absent + 旧键兼容）。
+    # §D1-LEVEL 2026-11-17：Level 随当日行带出，烘 news_propagation（旧消费者契约保留）。
+    _bake_d1_state(out, code6, bake_day)
     hp = (params_doc.get("hot_pool") or {}).get("bullish") or {}
     hit = hp.get(symbol) or hp.get(code6)
     if isinstance(hit, dict) and hit.get("score") is not None:
@@ -1301,7 +1406,7 @@ def _write_status(day, symbols_n, ok, fail_n, consec_fail, recovered,
               "coverage": coverage, "consec_fail": consec_fail,
               "recovered": recovered, "holdings": holdings,
               "not_in_symbols": not_in_symbols,
-              "last_attempt": datetime.now().astimezone().isoformat(timespec="seconds")}
+              "last_attempt": _beijing_iso()}
     tmp = status_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(status, fh, ensure_ascii=True, indent=1)
@@ -1432,7 +1537,7 @@ def main():
     if not symbols:
         print("PREGEN_RESULT day= codes=0 ok=0 fail=0 elapsed_s=0 (no symbols)")
         return 2
-    day = datetime.now().astimezone().strftime("%Y%m%d")
+    day = _beijing_day()
     # §LIMIT-BOARD 20261116：一次请求全市场涨停池（失败不阻断主链，limit_board_count
     # 因子如实 declined——与价量单票失败同一纪律）。
     try:
@@ -1586,7 +1691,7 @@ def main():
             print("PREGEN_FAIL %s %s" % (symbol, type(exc).__name__))
         time.sleep(SLEEP_MS / 1000.0)
     doc = {"day": day,
-           "asof": datetime.now().astimezone().isoformat(timespec="seconds"),
+           "asof": _beijing_iso(),
            "precalc": precalc}
     raw = json.dumps(doc, ensure_ascii=True, sort_keys=True).encode("utf-8")
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)

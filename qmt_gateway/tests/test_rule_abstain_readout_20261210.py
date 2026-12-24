@@ -69,3 +69,56 @@ class RuleAbstainTest(unittest.TestCase):
                       "缺独立的 rule_abstain 读数行（舍入进 round_skips 就读不出弃权面）")
         self.assertIn('"%s:%s" % (kind, _why)', src,
                       "abstain 键必须带 kind 前缀（否则分不清是谁弃权的）")
+
+    def test_rule_state_readout_from_round(self):
+        """§NSHAPE-EVENT-QUANT 2026-12-24: standalone rule_state line per round."""
+        self._reset(_replay._Counter(positions=[], cash=500000.0, total=500000.0))
+
+        def _rule(params, ctx):
+            ctx["_n_shape_state"] = "negative"
+            ctx["_n_shape_macd_state"] = "insufficient"
+            return None
+
+        # 规则返回 abstain 时记录负态与 MACD 不足读数，供独立 rule_state 行校验。
+        self.mod._PORTED_RULES["n_shape"] = (_rule, "rules_nshape")
+        self.mod.PARAMS["rule_arm"] = {"n_shape": "live"}
+        logs = []
+        orig = self.mod._log
+        self.mod._log = lambda msg: logs.append(str(msg))
+        try:
+            s = self._round()
+            self.mod._log_rule_state_readouts(s)
+        finally:
+            self.mod._log = orig
+        rs = (s.get("rule_state") or {}).get("n_shape") or {}
+        self.assertEqual(rs.get("total"), 1, rs)
+        self.assertEqual(rs.get("negative"), 1, rs)
+        self.assertEqual(rs.get("macd_insufficient"), 1, rs)
+        line = [l for l in logs if l.startswith("rule_state kind=n_shape ")]
+        self.assertEqual(len(line), 1, logs)
+        for token in ("total=1", "negative=1", "pending=0",
+                      "not_evaluated=0", "macd_insufficient=1"):
+            self.assertIn(token, line[0])
+
+    # ns_buy_gates 汇总行：在册键按固定顺序输出、未知键垫后，畸形输入不抛。
+    def test_ns_buy_gates_line_order_and_never_raises(self):
+        summary = {"ns_buy_gates": {}}
+        sig = {"kind": "n_shape", "side": "buy"}
+        for reason in ("max_positions", "vwap_missing",
+                       "confirm_rounds_2_of_2", "buy_retry_2"):
+            self.mod._ns_buy_gate_note(summary, sig, reason)
+        logs = []
+        orig = self.mod._log
+        self.mod._log = lambda msg: logs.append(str(msg))
+        try:
+            self.mod._log_rule_state_readouts(summary)
+            self.mod._log_rule_state_readouts(None)
+            self.mod._log_rule_state_readouts({
+                "rule_state": {"n_shape": "bad"}, "ns_buy_gates": "bad"})
+        finally:
+            self.mod._log = orig
+        self.assertEqual(len(logs), 1, logs)
+        self.assertTrue(logs[0].startswith("ns_buy_gates total=4 "), logs[0])
+        order = ["vwap_missing", "confirm_rounds", "max_positions", "buy_retry"]
+        positions = [logs[0].index(k + "=") for k in order]
+        self.assertEqual(positions, sorted(positions), logs[0])
