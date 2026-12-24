@@ -90,10 +90,12 @@ def _restore(mod):
     saved_time = mod.time
     saved_log = mod._log
     saved_agg = mod._minute_bars_payload
+    saved_fetch = mod._minute_bars_fetch_1m
     mod._STATE["warned"] = {}
     mod._STATE.pop("n_shape_macd_cache", None)
     mod._STATE.pop("n_shape_macd_logged", None)
     mod._STATE.pop("n_shape_macd_log_day", None)
+    mod._STATE.pop("subbed_1m_today", None)
     logs = []
     mod._log = lambda msg: logs.append(msg)
     yield logs
@@ -104,9 +106,11 @@ def _restore(mod):
     mod.time = saved_time
     mod._log = saved_log
     mod._minute_bars_payload = saved_agg
+    mod._minute_bars_fetch_1m = saved_fetch
 
 
-MOMENT = datetime(2026, 12, 24, 10, 0, 0)
+# P2 闭桶过滤后，10:00 只有 6 根桶，故主夹具统一用收盘后时刻（15:00）。
+MOMENT = datetime(2026, 12, 24, 15, 0, 0)
 DAY = "20261224"
 SYMBOL = "600000.SH"
 
@@ -223,7 +227,7 @@ def test_exception_swallowed_and_warned_once(mod, _restore):
     def _boom(ContextInfo, symbol, count):
         raise RuntimeError("aggregate down")
 
-    mod._minute_bars_payload = _boom
+    mod._minute_bars_fetch_1m = _boom
     ctxinfo = _MinuteCtx(_payload_1m())
     assert mod._n_shape_minute_macd(ctxinfo, SYMBOL, MOMENT, {"used": 0}) is None
     assert mod._n_shape_minute_macd(ctxinfo, SYMBOL, MOMENT, {"used": 0}) is None
@@ -240,4 +244,5 @@ def test_n_shape_macd_log_ascii_and_once(mod, _restore):
     lines = [line for line in logs if line.startswith("n_shape_macd ")]
     assert len(lines) == 1, lines
     assert "symbol=600000 state=ok" in lines[0]
+    assert "bars_today=48 bars_prev=0 prev_day=- last=15:00 src=fetch_1m" in lines[0]
     assert all(ord(ch) < 128 for ch in lines[0])

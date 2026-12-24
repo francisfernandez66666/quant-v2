@@ -3953,6 +3953,34 @@ def _subscribe_held(ContextInfo, positions):
         _log("subscribe_held new=%d held_total=%d" % (n, len(done) - 1))
 
 
+def _subscribe_1m_symbol(ContextInfo, symbol, done, per):
+    """Subscribe one bare-code symbol on the 1m period; returns True if newly added.
+
+    Suffixed code + 1m period ladder proven by the 2026-11-18 probe. The ledger
+    key is always the bare symbol so pos_view joins keep working; failures are
+    swallowed and reported as False.
+    """
+    if not callable(per) or not symbol or not isinstance(done, dict):
+        return False
+    if symbol in done:
+        return False
+    code = _qmt_code(symbol)
+    sub_id = None
+    for shape in ((code, "1m", "follow"), (code, "1m")):
+        try:
+            sub_id = per(*shape, result_type="list", callback=_quote_noop)
+        except Exception:  # noqa: BLE001
+            try:
+                sub_id = per(*shape)
+            except Exception:  # noqa: BLE001
+                continue
+        break
+    if sub_id is None:
+        return False
+    done[symbol] = _short_id(sub_id)
+    return True
+
+
 def _subscribe_1m_held(ContextInfo, positions):
     """A-ROUTE 2026-11-18: subscribe 1m for held names (client bar engine reads
     it); only held names, idempotent per day, read-only, failures swallowed."""
@@ -3968,25 +3996,33 @@ def _subscribe_1m_held(ContextInfo, positions):
     for symbol, row in positions.items():
         if not row or float(row.get("qty", 0.0) or 0.0) <= 0.0:
             continue
-        if symbol in done:
-            continue
-        code = _qmt_code(symbol)
-        sub_id = None
-        for shape in ((code, "1m", "follow"), (code, "1m")):
-            try:
-                sub_id = per(*shape, result_type="list", callback=_quote_noop)
-            except Exception:  # noqa: BLE001
-                try:
-                    sub_id = per(*shape)
-                except Exception:  # noqa: BLE001
-                    continue
-            break
-        if sub_id is None:
-            continue
-        done[symbol] = _short_id(sub_id)
-        n += 1
+        if _subscribe_1m_symbol(ContextInfo, symbol, done, per):
+            n += 1
     if n:
         _log("subscribe_1m_held new=%d held_total=%d" % (n, len(done) - 1))
+
+
+def _n_shape_subscribe_1m(ContextInfo, symbol, day):
+    """P2-1 2026-12-24: subscribe the current n_shape candidate on 1m once per day.
+
+    Shares the same per-day ledger as held-name subscriptions; idempotent in
+    process, read-only, every failure swallowed. Never called when the D4 MACD
+    switch is off (the caller returns early before the budget/fetch path).
+    """
+    try:
+        if not symbol:
+            return False
+        _whole, per, _api = _subscribe_fns(ContextInfo)
+        if not callable(per):
+            return False
+        day = str(day or "")
+        done = _STATE.setdefault("subbed_1m_today", {})
+        if done.get("day") != day:
+            done.clear()
+            done["day"] = day
+        return _subscribe_1m_symbol(ContextInfo, symbol, done, per)
+    except Exception:  # noqa: BLE001 - subscription is best effort only
+        return False
 
 
 def _short_id(sub_id):
@@ -7272,6 +7308,67 @@ def _pattern_pool_exempt(kind):
     return str(kind or "") in _PRIVILEGED_KINDS
 
 
+def _n_shape_crowd_apply(params, amount, intent, kind, day, hhmm, state):
+    """P2-3 2026-12-24: narrow-only crowding caps for n_shape new/add orders.
+
+    Pure function: thresholds come from params, the clock is injected via
+    (day, hhmm), and `state` is read-only. It can only shrink or refuse an
+    amount; it never raises it, never touches ramp/T-pool privileges, and
+    returns (amount, "") unchanged when the master switch is off or the
+    intent/kind does not apply (legacy byte-equivalent).
+    """
+    p = params or {}
+    if int(_to_float(p.get("n_shape_crowd_enabled"), 0.0) or 0.0) != 1:
+        return amount, ""
+    if amount is None or str(kind or "") != "n_shape":
+        return amount, ""
+    if intent not in ("new", "add"):
+        return amount, ""
+    amount = float(amount)
+    cap = _to_float(p.get("n_shape_crowd_max_order_amount"), 0.0)
+    if cap > 0.0:
+        amount = min(amount, cap)
+    if intent == "new":
+        windows = p.get("n_shape_crowd_block_windows")
+        if isinstance(windows, (list, tuple)) and windows and \
+                rule_window_hit(p, windows, hhmm):
+            return None, "crowd_window_block"
+        daily_cap = _to_float(p.get("n_shape_crowd_daily_cap"), 0.0)
+        if daily_cap > 0.0:
+            placed = 0.0
+            if isinstance(state, dict) and \
+                    str(state.get("day") or "") == str(day or ""):
+                placed = _to_float(state.get("placed"), 0.0)
+            remaining = daily_cap - placed
+            if remaining <= 0.0:
+                return None, "crowd_daily_cap"
+            if amount > remaining:
+                amount = remaining
+    return amount, ""
+
+
+def _n_shape_crowd_record_placed(day, amount):
+    """P2-3 2026-12-24: accumulate actually-placed n_shape `new` amount per Beijing day.
+
+    Only called after _place returned ok; failures are swallowed so bookkeeping
+    can never block an order. Restart clears the counter (documented limitation).
+    """
+    try:
+        if int(_to_float(PARAMS.get("n_shape_crowd_enabled"), 0.0) or 0.0) != 1:
+            return
+        day_s = str(day or "")
+        amt = _to_float(amount, 0.0)
+        if not day_s or amt <= 0.0:
+            return
+        st = _STATE.get("n_shape_crowd_day")
+        if isinstance(st, dict) and str(st.get("day") or "") == day_s:
+            st["placed"] = _to_float(st.get("placed"), 0.0) + amt
+        else:
+            _STATE["n_shape_crowd_day"] = {"day": day_s, "placed": amt}
+    except Exception:  # noqa: BLE001 - bookkeeping must never block an order
+        pass
+
+
 def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
     """Cap one buy order with the dynamic-sizing chain. Returns (amount, reason, note).
 
@@ -7371,6 +7468,18 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
         amount = min(amount, held * last * size_pct / 100.0)
         if amount <= 0.0:
             return None, "pyramid_size_unavailable", ""
+    # P2-3 2026-12-24: narrow-only n_shape crowding caps. The moment is read
+    # from the injected round moment (never the host clock); thresholds are all
+    # in PARAMS, and enabled=0 returns immediately (legacy byte-equivalent).
+    _crowd_moment = _STATE.get("round_moment")
+    _crowd_day = day_key(_crowd_moment) if _crowd_moment is not None else ""
+    _crowd_hhmm = hhmm_now(_crowd_moment) if _crowd_moment is not None else ""
+    if intent == "add":
+        amount, _crowd_why = _n_shape_crowd_apply(
+            PARAMS, amount, "add", kind, _crowd_day, _crowd_hhmm,
+            _STATE.get("n_shape_crowd_day"))
+        if _crowd_why:
+            return None, _crowd_why, ""
     if intent in ("add", "t_leg"):
         return amount, "", ""
     floor = float(PARAMS.get("min_order_amount", 0.0) or 0.0)
@@ -7387,7 +7496,16 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
             # because holdings sat at the 50% blind cap and the room left was ~200).
             # Name the real gate; keep fail-closed semantics byte-for-byte identical.
             return None, "hard_cap_below_floor", "min_hard=%.0f<floor=%.0f" % (allow, floor)
-        return floor, "", "floor_topup:%.2f" % allow
+        _crowd_amt, _crowd_why = _n_shape_crowd_apply(
+            PARAMS, floor, "new", kind, _crowd_day, _crowd_hhmm,
+            _STATE.get("n_shape_crowd_day"))
+        if _crowd_why:
+            return None, _crowd_why, ""
+        if float(_crowd_amt) == float(floor):
+            return floor, "", "floor_topup:%.2f" % allow
+        # Clear the floor_topup prefix so _run_round_buy_place cannot top
+        # the order back up over the crowd cap.
+        return _crowd_amt, "", "crowd_cap=%.0f" % float(_crowd_amt)
     binding = sorted([k for k, v in caps.items() if v is not None],
                      key=lambda k: caps[k])[:1]
     note = ""
@@ -7395,6 +7513,14 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
         note = "%s=%.0f" % (binding[0], float(caps[binding[0]])) if binding else ""
     except Exception:  # noqa: BLE001 - the note is diagnostics, never a decision
         note = ""
+    _crowd_orig = amount
+    amount, _crowd_why = _n_shape_crowd_apply(
+        PARAMS, amount, "new", kind, _crowd_day, _crowd_hhmm,
+        _STATE.get("n_shape_crowd_day"))
+    if _crowd_why:
+        return None, _crowd_why, ""
+    if float(amount) != float(_crowd_orig):
+        note = "crowd_cap=%.0f" % float(amount)
     return amount, "", note
 
 
@@ -8422,7 +8548,101 @@ def _ns_buy_gate_note_last(summary, signal, mark):
         pass
 
 
-def _n_shape_macd_log(day, symbol, state, bars, macd):
+def _n_shape_minute_series(rows, day, moment, window, prev_seed):
+    """Pure 5m close series with closed-bucket cutoff and previous-day seed.
+
+    Rows come from either 1m payload shape (via _minute_bars_rows_from_payload).
+    Undated rows (day8="") only ever belong to today, never to the previous day.
+    today bars are kept only when their bucket end label <= floor(now,5m), so
+    a forming bucket is never fed into MACD. With prev_seed truthy the latest
+    explicit day earlier than `day` is used as seed ONLY when it has all 48
+    complete bars; a partial day is dropped whole (no half-day seed, no fallback
+    to an even older day). Returns (closes, meta); meta keys are fixed:
+    bars_today, bars_prev, prev_day, last_bar, last_label, prev_used.
+    """
+    day = str(day or "")
+    now_min = None
+    try:
+        hhmm = hhmm_now(moment)
+        parts = hhmm.split(":")
+        now_min = int(parts[0]) * 60 + int(parts[1])
+    except Exception:  # noqa: BLE001 - no clock means no cutoff
+        now_min = None
+    cutoff = (now_min // 5) * 5 if now_min is not None else None
+    today_rows = []
+    dated = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        row_day, _row_min = _minute_bars_parse_ts(row.get("ts"))
+        if row_day is None:
+            continue
+        if row_day == "" or row_day == day:
+            today_rows.append(row)
+        if row_day != "" and day and row_day < day:
+            dated.setdefault(row_day, []).append(row)
+
+    def _bar_end_min(label):
+        try:
+            hh, mm = str(label).split(":")
+            return int(hh) * 60 + int(mm)
+        except Exception:  # noqa: BLE001 - malformed label drops out below
+            return None
+
+    today_bars = _minute_bars_aggregate_5m(today_rows, day) if today_rows else []
+    if cutoff is not None:
+        today_bars = [bar for bar in today_bars
+                      if _bar_end_min(bar[0]) is not None
+                      and _bar_end_min(bar[0]) <= cutoff]
+
+    prev_bars = []
+    prev_day = ""
+    prev_used = False
+    seed_on = False
+    try:
+        seed_on = int(_to_float(prev_seed, 0.0) or 0.0) != 0
+    except Exception:  # noqa: BLE001 - unrecognized value means no seed
+        seed_on = False
+    if seed_on and dated:
+        candidate = max(dated.keys())
+        cand_bars = _minute_bars_aggregate_5m(dated.get(candidate) or [], candidate)
+        if len(cand_bars) == 48:
+            prev_bars = cand_bars
+            prev_day = candidate
+            prev_used = True
+
+    # Concatenate optional previous-day seed bars ahead of today's closed 5m bars.
+    all_bars = list(prev_bars) + list(today_bars)
+    win = int(_to_float(window, 0.0) or 0.0)
+    if win > 0 and len(all_bars) > win:
+        tail = all_bars[-win:]
+    else:
+        tail = all_bars
+    closes = [bar[4] for bar in tail
+              if isinstance(bar, (list, tuple)) and len(bar) >= 5]
+    if not tail:
+        tail_today = 0
+        tail_prev = 0
+    elif len(today_bars) >= len(tail):
+        tail_today = len(tail)
+        tail_prev = 0
+    else:
+        tail_today = len(today_bars)
+        tail_prev = len(tail) - len(today_bars)
+    last_bar = tail[-1] if tail else None
+    last_label = str(last_bar[0]) if last_bar is not None else "-"
+    meta = {
+        "bars_today": tail_today,
+        "bars_prev": tail_prev,
+        "prev_day": prev_day if prev_used else "",
+        "last_bar": last_bar,
+        "last_label": last_label,
+        "prev_used": prev_used,
+    }
+    return closes, meta
+
+
+def _n_shape_macd_log(day, symbol, state, bars, macd, meta=None):
     """Log minute MACD state once per (day, symbol, state); ASCII only."""
     try:
         day = str(day or "")
@@ -8442,8 +8662,15 @@ def _n_shape_macd_log(day, symbol, state, bars, macd):
         _short = str(symbol).split(".")[0]
         _dift = ("%.4f" % float(dif)) if dif is not None else "-"
         _deat = ("%.4f" % float(dea)) if dea is not None else "-"
-        _log("n_shape_macd symbol=%s state=%s dif=%s dea=%s bars=%d" % (
-            _short, str(state), _dift, _deat, int(bars or 0)))
+        _m = meta if isinstance(meta, dict) else {}
+        _pd = str(_m.get("prev_day") or "-") or "-"
+        _ll = str(_m.get("last_label") or "-") or "-"
+        _src = str(_m.get("src") or "none") or "none"
+        _log("n_shape_macd symbol=%s state=%s dif=%s dea=%s bars=%d bars_today=%d bars_prev=%d prev_day=%s last=%s src=%s" % (
+            _short, str(state), _dift, _deat, int(bars or 0),
+            int(_to_float(_m.get("bars_today"), 0.0) or 0.0),
+            int(_to_float(_m.get("bars_prev"), 0.0) or 0.0),
+            _pd, _ll, _src))
     except Exception:  # noqa: BLE001 - diagnosis only
         pass
 
@@ -8504,11 +8731,13 @@ def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
     """On-demand minute MACD for n_shape D4a; returns dict or None.
 
     Off unless n_shape_d4_macd_enabled == 1 (then zero minute reads when off).
-    Cache key is (Beijing day, symbol) with ttl n_shape_macd_cache_ttl_sec.
-    Per-round budget dict {"used": n} caps distinct fetches at
-    n_shape_macd_max_codes_per_round; over budget logs state=budget and returns
-    None (never a fake zero). Insufficient bars/MACD return None with cached
-    state=insufficient. Any exception is swallowed after one warning.
+    Preferred read is _minute_bars_fetch_1m (explicit fields + dividend none);
+    only a None result falls back to _minute_bars_payload. Cache key is
+    (Beijing day, symbol) with per-state ttl: ok uses n_shape_macd_cache_ttl_sec,
+    insufficient uses n_shape_macd_insufficient_ttl_sec; budget/exception never
+    write the cache. Per-round budget dict {"used": n} caps distinct fetches at
+    n_shape_macd_max_codes_per_round; once admitted, the candidate is subscribed
+    on 1m before the fetch. Any exception is swallowed after one warning.
     """
     if int(_to_float(PARAMS.get("n_shape_d4_macd_enabled"), 0.0)) != 1:
         return None
@@ -8521,10 +8750,14 @@ def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
             _STATE["n_shape_macd_cache"] = cache
         items = cache.setdefault("items", {})
         ttl = _to_float(PARAMS.get("n_shape_macd_cache_ttl_sec"), 0.0)
+        insuff_ttl = _to_float(PARAMS.get("n_shape_macd_insufficient_ttl_sec"), 0.0)
         item = items.get(symbol)
-        if isinstance(item, dict) and ttl is not None and ttl > 0.0 \
-                and now_ts - _to_float(item.get("at"), 0.0) < ttl:
-            return item.get("macd")
+        if isinstance(item, dict):
+            _state = str(item.get("state") or "")
+            _ttl = insuff_ttl if _state == "insufficient" else ttl
+            if _ttl is not None and _ttl > 0.0 \
+                    and now_ts - _to_float(item.get("at"), 0.0) < _ttl:
+                return item.get("macd")
         if isinstance(budget, dict):
             limit = int(_to_float(PARAMS.get("n_shape_macd_max_codes_per_round"), 0.0) or 0.0)
             used = int(budget.get("used") or 0)
@@ -8532,31 +8765,48 @@ def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
                 _n_shape_macd_log(day, symbol, "budget", 0, None)
                 return None
             budget["used"] = used + 1
+        _n_shape_subscribe_1m(ContextInfo, symbol, day)
         count = int(_to_float(PARAMS.get("n_shape_macd_fetch_count"), 0.0) or 0.0)
-        payload = _minute_bars_payload(ContextInfo, symbol, count)
+        payload = _minute_bars_fetch_1m(ContextInfo, symbol, count)
+        src = "fetch_1m"
+        if payload is None:
+            payload = _minute_bars_payload(ContextInfo, symbol, count)
+            src = "payload"
+        if payload is None:
+            src = "none"
         rows = _minute_bars_rows_from_payload(payload, symbol) if payload is not None else []
-        bars = _minute_bars_aggregate_5m(rows, day) if rows else []
         window = int(_to_float(PARAMS.get("n_shape_macd_window_bars"), 0.0) or 0.0)
         min_bars = int(_to_float(PARAMS.get("n_shape_macd_min_bars"), 0.0) or 0.0)
-        tail = bars[-window:] if (window > 0 and len(bars) > window) else bars
-        closes = [bar[4] for bar in tail if isinstance(bar, (list, tuple)) and len(bar) >= 5]
+        prev_seed = _to_float(PARAMS.get("n_shape_macd_prev_day_seed"), 1.0)
+        closes, meta = _n_shape_minute_series(rows, day, moment, window, prev_seed)
+        meta["src"] = src
+
+        def _entry(macd_val, state_val):
+            return {
+                "at": now_ts, "macd": macd_val, "state": state_val,
+                "bars": len(closes),
+                "bars_today": int(meta.get("bars_today") or 0),
+                "bars_prev": int(meta.get("bars_prev") or 0),
+                "prev_day": str(meta.get("prev_day") or ""),
+                "last_label": str(meta.get("last_label") or "-"),
+                "src": src,
+            }
+
+        # Insufficient closed bars: record state and return None without guessing.
         if min_bars <= 0 or len(closes) < min_bars:
-            items[symbol] = {"at": now_ts, "macd": None,
-                             "state": "insufficient", "bars": len(closes)}
-            _n_shape_macd_log(day, symbol, "insufficient", len(closes), None)
+            items[symbol] = _entry(None, "insufficient")
+            _n_shape_macd_log(day, symbol, "insufficient", len(closes), None, meta)
             return None
         fast = int(_to_float(PARAMS.get("n_shape_macd_fast"), 0.0) or 0.0)
         slow = int(_to_float(PARAMS.get("n_shape_macd_slow"), 0.0) or 0.0)
         sig = int(_to_float(PARAMS.get("n_shape_macd_signal"), 0.0) or 0.0)
         macd = _ns_macd(closes, fast, slow, sig)
         if not isinstance(macd, dict):
-            items[symbol] = {"at": now_ts, "macd": None,
-                             "state": "insufficient", "bars": len(closes)}
-            _n_shape_macd_log(day, symbol, "insufficient", len(closes), None)
+            items[symbol] = _entry(None, "insufficient")
+            _n_shape_macd_log(day, symbol, "insufficient", len(closes), None, meta)
             return None
-        items[symbol] = {"at": now_ts, "macd": macd, "state": "ok",
-                         "bars": len(closes)}
-        _n_shape_macd_log(day, symbol, "ok", len(closes), macd)
+        items[symbol] = _entry(macd, "ok")
+        _n_shape_macd_log(day, symbol, "ok", len(closes), macd, meta)
         return macd
     except Exception as exc:  # noqa: BLE001 - D4 is optional; never break the round
         _warn_once("n_shape_macd", "n_shape minute macd failed: %s" % repr(exc)[:120])
@@ -9824,6 +10074,8 @@ def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
         # 2026-11-13: reserve this send IMMEDIATELY for the next symbol
         # in the same round (the counter ORDER table is seconds late).
         placed_amount = float(signal.get("amount", 0.0))
+        if intent == "new" and str(signal.get("kind") or "") == "n_shape":
+            _n_shape_crowd_record_placed(day, placed_amount)
         pending_rows.append({"symbol": _bare(symbol),
                              "qty": float(signal.get("qty") or 0.0),
                              "remain": float(signal.get("qty") or 0.0),

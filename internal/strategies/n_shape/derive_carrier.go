@@ -142,6 +142,8 @@ func DeriveCarrierThresholds() map[string]interface{} {
 		"n_shape_macd_cache_ttl_sec":          nsMACDCacheTTLSec,
 		"n_shape_macd_max_codes_per_round":    nsMACDMaxCodesPerRound,
 		"n_shape_macd_fetch_count":            nsMACDFetchCount,
+		"n_shape_macd_prev_day_seed":          nsMACDPrevDaySeed,
+		"n_shape_macd_insufficient_ttl_sec":   nsMACDInsufficientTTLSec,
 		"n_shape_min_one_lot":                 nsMinOneLotDefault,
 		"n_shape_confirm_observe_early":       nsConfirmObserveEarlyDefault,
 		"n_shape_rank_enabled":                nsRankEnabledDefault,
@@ -149,6 +151,10 @@ func DeriveCarrierThresholds() map[string]interface{} {
 		"n_shape_rank_min_candidates":         nsRankMinCandidates,
 		"vwap_pullback_pct_n_shape":           nsVWAPPullbackPctNShapeDefault,
 		"max_signal_vwap_premium_pct_n_shape": nsMaxSignalVWAPPremiumPctNShapeDefault,
+		// §NSHAPE-EVENT-QUANT P2-③ 2026-12-24：n_shape 拥挤度灰度参数（数值三键，默认全 0/关）。
+		"n_shape_crowd_enabled":          nsCrowdEnabledDefault,
+		"n_shape_crowd_max_order_amount": nsCrowdMaxOrderAmountDefault,
+		"n_shape_crowd_daily_cap":        nsCrowdDailyCapDefault,
 	}
 }
 

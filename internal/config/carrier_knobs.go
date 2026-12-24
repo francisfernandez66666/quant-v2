@@ -282,6 +282,11 @@ const (
 // 空列表表示关闭早盘 probe 条件。使用 [][]string 形态，访问器返回拷贝防止改坏真源。
 var carrierStopLossProbeOpenWindows = [][]string{{"09:30", "09:45"}}
 
+// n_shape 拥挤度时段禁买窗口（§NSHAPE-EVENT-QUANT P2-③ 2026-12-24）。
+// 空列表表示关闭；元素为北京时间半开区间 [start,end) 的 HH:MM，复用 rule_window_hit。
+// 默认 nil/空 = 不改 legacy 行为；访问器返回深拷贝防调用方污染真源。
+var carrierNShapeCrowdBlockWindows = [][]string{}
+
 // CarrierTPCostGateEnabled 返回 Stage-0 止盈成本闸总闸。
 // English: master switch for the take-profit cost gate.
 func CarrierTPCostGateEnabled() bool { return carrierTPCostGateEnabled }
@@ -356,6 +361,17 @@ func CarrierStopLossProbeReboundPct() float64 { return carrierStopLossProbeRebou
 func CarrierStopLossProbeOpenWindows() [][]string {
 	out := make([][]string, 0, len(carrierStopLossProbeOpenWindows))
 	for _, window := range carrierStopLossProbeOpenWindows {
+		row := make([]string, len(window))
+		copy(row, window)
+		out = append(out, row)
+	}
+	return out
+}
+
+// CarrierNShapeCrowdBlockWindows 返回 n_shape 拥挤度时段禁买窗口的深拷贝（空时返回非 nil 空切片保证 JSON []）。
+func CarrierNShapeCrowdBlockWindows() [][]string {
+	out := make([][]string, 0, len(carrierNShapeCrowdBlockWindows))
+	for _, window := range carrierNShapeCrowdBlockWindows {
 		row := make([]string, len(window))
 		copy(row, window)
 		out = append(out, row)

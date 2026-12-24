@@ -3653,7 +3653,7 @@
     "n_shape_d4_macd_enabled": 0,
     "n_shape_macd_cache_ttl_sec": 60,
     "n_shape_macd_fast": 12,
-    "n_shape_macd_fetch_count": 240,
+    "n_shape_macd_fetch_count": 480,
     "n_shape_macd_max_codes_per_round": 8,
     "n_shape_macd_min_bars": 34,
     "n_shape_macd_signal": 9,
@@ -3664,7 +3664,13 @@
     "n_shape_rank_min_candidates": 5,
     "n_shape_rank_min_pct": 0,
     "n_shape_threshold_zero": 0,
-    "vwap_pullback_pct_n_shape": 0
+    "vwap_pullback_pct_n_shape": 0,
+    "n_shape_macd_insufficient_ttl_sec": 30,
+    "n_shape_macd_prev_day_seed": 1,
+    "n_shape_crowd_block_windows": [],
+    "n_shape_crowd_daily_cap": 0,
+    "n_shape_crowd_enabled": 0,
+    "n_shape_crowd_max_order_amount": 0
   },
   "strategy_version": "v16-20261111"
 }

@@ -100,14 +100,23 @@ const (
 	nsMACDMinBars          = 34
 	nsMACDCacheTTLSec      = 60
 	nsMACDMaxCodesPerRound = 8
-	nsMACDFetchCount       = 240
+	nsMACDFetchCount       = 480
+	// P2-①: cross-day prewarm seed toggle (1=use complete previous day, 0=legacy single-day)
+	// and the shorter cache TTL used only when the state is insufficient.
+	nsMACDPrevDaySeed        = 1
+	nsMACDInsufficientTTLSec = 30
 	// 横截面分位闸最小候选数（P1 开关默认关）。
 	nsRankMinCandidates = 5
 	// 默认关闭/不启用的可调哨兵（导出为静态参数文件键的出厂默认值）。
+	nsCrowdEnabledDefault                  = 0
+	nsCrowdMaxOrderAmountDefault           = 0.0
+	nsCrowdDailyCapDefault                 = 0.0
 	nsD1SemanticsDefault                   = 0
 	nsD1ZeroNeutralDefault                 = 0
 	nsThresholdZeroDefault                 = 0.0
 	nsD4MACDEnabledDefault                 = 0
+	nsMACDPrevDaySeedDefault               = 1
+	nsMACDInsufficientTTLSecDefault        = 30
 	nsMinOneLotDefault                     = 0
 	nsConfirmObserveEarlyDefault           = 0
 	nsRankEnabledDefault                   = 0

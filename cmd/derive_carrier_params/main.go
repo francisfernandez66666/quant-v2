@@ -471,6 +471,9 @@ func collectNShape(c *collector) {
 	for _, key := range sortedInterfaceKeys(table) {
 		c.put(key, src, table[key])
 	}
+	// §NSHAPE-EVENT-QUANT P2-③ 2026-12-24：列表键另起独立 source（真源在 carrier_knobs.go，不在 knobs.go）。
+	const crowdSrc = "internal/config/carrier_knobs.go:carrierNShapeCrowdBlockWindows"
+	c.put("n_shape_crowd_block_windows", crowdSrc, config.CarrierNShapeCrowdBlockWindows())
 }
 
 // collectScoreScale 取两条做多腿共用的**分值域刻度**与两个战法共用的**最少根数**。

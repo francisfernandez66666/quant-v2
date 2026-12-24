@@ -151,6 +151,8 @@ func TestNShapeDeriveEventQuantNewKeys(t *testing.T) {
 		"n_shape_macd_cache_ttl_sec":          nsMACDCacheTTLSec,
 		"n_shape_macd_max_codes_per_round":    nsMACDMaxCodesPerRound,
 		"n_shape_macd_fetch_count":            nsMACDFetchCount,
+		"n_shape_macd_prev_day_seed":          nsMACDPrevDaySeed,
+		"n_shape_macd_insufficient_ttl_sec":   nsMACDInsufficientTTLSec,
 		"n_shape_min_one_lot":                 nsMinOneLotDefault,
 		"n_shape_confirm_observe_early":       nsConfirmObserveEarlyDefault,
 		"n_shape_rank_enabled":                nsRankEnabledDefault,
@@ -158,6 +160,9 @@ func TestNShapeDeriveEventQuantNewKeys(t *testing.T) {
 		"n_shape_rank_min_candidates":         nsRankMinCandidates,
 		"vwap_pullback_pct_n_shape":           nsVWAPPullbackPctNShapeDefault,
 		"max_signal_vwap_premium_pct_n_shape": nsMaxSignalVWAPPremiumPctNShapeDefault,
+		"n_shape_crowd_enabled":               nsCrowdEnabledDefault,
+		"n_shape_crowd_max_order_amount":      nsCrowdMaxOrderAmountDefault,
+		"n_shape_crowd_daily_cap":             nsCrowdDailyCapDefault,
 	}
 	for key, expected := range defaults {
 		if got := nsFloat(t, table, key); got != expected {

@@ -186,6 +186,9 @@ func TestDeriveNShapeEventQuantKeys(t *testing.T) {
 		"n_shape_rank_min_pct":                0,
 		"vwap_pullback_pct_n_shape":           0,
 		"max_signal_vwap_premium_pct_n_shape": -1,
+		"n_shape_crowd_enabled":               0,
+		"n_shape_crowd_max_order_amount":      0,
+		"n_shape_crowd_daily_cap":             0,
 	}
 	for key, want := range offDefaults {
 		raw, ok := c.params[key]
@@ -205,15 +208,17 @@ func TestDeriveNShapeEventQuantKeys(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]float64{
-		"n_shape_macd_fast":                12,
-		"n_shape_macd_slow":                26,
-		"n_shape_macd_signal":              9,
-		"n_shape_macd_window_bars":         48,
-		"n_shape_macd_min_bars":            34,
-		"n_shape_macd_cache_ttl_sec":       60,
-		"n_shape_macd_max_codes_per_round": 8,
-		"n_shape_macd_fetch_count":         240,
-		"n_shape_rank_min_candidates":      5,
+		"n_shape_macd_fast":                 12,
+		"n_shape_macd_slow":                 26,
+		"n_shape_macd_signal":               9,
+		"n_shape_macd_window_bars":          48,
+		"n_shape_macd_min_bars":             34,
+		"n_shape_macd_cache_ttl_sec":        60,
+		"n_shape_macd_max_codes_per_round":  8,
+		"n_shape_macd_fetch_count":          480,
+		"n_shape_macd_prev_day_seed":        1,
+		"n_shape_macd_insufficient_ttl_sec": 30,
+		"n_shape_rank_min_candidates":       5,
 	} {
 		raw, ok := c.params[key]
 		if !ok {
@@ -231,6 +236,22 @@ func TestDeriveNShapeEventQuantKeys(t *testing.T) {
 		if got != want {
 			t.Fatalf("%s = %v (%T), want %v", key, raw, raw, want)
 		}
+	}
+	// P2-③ 列表键：默认空且类型为 [][]string；修改返回副本不得污染真源。
+	rawList, ok := c.params["n_shape_crowd_block_windows"]
+	if !ok {
+		t.Fatal("collectNShape missing key n_shape_crowd_block_windows")
+	}
+	gotList, ok := rawList.([][]string)
+	if !ok || !reflect.DeepEqual(gotList, cfg.CarrierNShapeCrowdBlockWindows()) {
+		t.Fatalf("n_shape_crowd_block_windows = %v (%T), want %v", rawList, rawList, cfg.CarrierNShapeCrowdBlockWindows())
+	}
+	if len(gotList) != 0 || gotList == nil {
+		t.Fatalf("n_shape_crowd_block_windows default 应为非 nil 空 [][]string: %v", gotList)
+	}
+	gotList = append(gotList, []string{"09:30", "10:00"})
+	if again := cfg.CarrierNShapeCrowdBlockWindows(); len(again) != 0 {
+		t.Fatalf("修改派生返回值污染了真源: %v", again)
 	}
 }
 

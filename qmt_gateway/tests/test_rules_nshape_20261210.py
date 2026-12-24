@@ -478,6 +478,7 @@ def test_event_quant_ledger_keys_present():
         "n_shape_macd_signal", "n_shape_macd_window_bars",
         "n_shape_macd_min_bars", "n_shape_macd_cache_ttl_sec",
         "n_shape_macd_max_codes_per_round", "n_shape_macd_fetch_count",
+        "n_shape_macd_prev_day_seed", "n_shape_macd_insufficient_ttl_sec",
         "n_shape_min_one_lot", "n_shape_confirm_observe_early",
         "n_shape_rank_enabled", "n_shape_rank_min_pct",
         "n_shape_rank_min_candidates", "vwap_pullback_pct_n_shape",

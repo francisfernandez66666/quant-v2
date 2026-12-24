@@ -730,6 +730,11 @@ N_SHAPE_KEYS = (
     "n_shape_macd_signal", "n_shape_macd_window_bars", "n_shape_macd_min_bars",
     "n_shape_macd_cache_ttl_sec", "n_shape_macd_max_codes_per_round",
     "n_shape_macd_fetch_count",
+    # P2-① 2026-12-24：跨日预热开关 + 不足态短 TTL
+    "n_shape_macd_prev_day_seed", "n_shape_macd_insufficient_ttl_sec",
+    # P2-③ 2026-12-24：n_shape 拥挤度灰度参数（默认 0/0/0/[]）
+    "n_shape_crowd_enabled", "n_shape_crowd_max_order_amount",
+    "n_shape_crowd_daily_cap", "n_shape_crowd_block_windows",
     "n_shape_min_one_lot", "n_shape_confirm_observe_early",
     "n_shape_rank_enabled", "n_shape_rank_min_pct", "n_shape_rank_min_candidates",
     "vwap_pullback_pct_n_shape", "max_signal_vwap_premium_pct_n_shape",

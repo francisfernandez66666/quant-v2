@@ -780,6 +780,14 @@ N_SHAPE_PARAM_KEYS = [
     "n_shape_macd_cache_ttl_sec",
     "n_shape_macd_max_codes_per_round",
     "n_shape_macd_fetch_count",
+    # P2-1 2026-12-24: cross-day prewarm seed toggle and insufficient TTL.
+    "n_shape_macd_prev_day_seed",
+    "n_shape_macd_insufficient_ttl_sec",
+    # P2-3 2026-12-24: n_shape crowding gray knobs (default 0/0/0/[]).
+    "n_shape_crowd_enabled",
+    "n_shape_crowd_max_order_amount",
+    "n_shape_crowd_daily_cap",
+    "n_shape_crowd_block_windows",
     "n_shape_min_one_lot",
     "n_shape_confirm_observe_early",
     "n_shape_rank_enabled",

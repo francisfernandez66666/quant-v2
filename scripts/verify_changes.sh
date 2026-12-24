@@ -46939,5 +46939,502 @@ done
 echo "ok - §402 §NSHAPE-EVENT-QUANT-P1 锁通过（累计判定点 ${CNT402}）"
 echo ""
 
+echo "==> 403 §NSHAPE-EVENT-QUANT-P2-MACD（跨日预热/闭桶/订阅/真源）..."
+B403_FAILED=0
+fail403() {
+  echo "--- FAIL: §403 $*"
+  B403_FAILED=1
+}
+CNT403=0
+SRC403_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC403_NS="$(gate_src_path qmt_gateway/rules_nshape.py)"
+SRC403_KNOB="$(gate_src_path internal/strategies/n_shape/knobs.go)"
+SRC403_DERIVE="$(gate_src_path internal/strategies/n_shape/derive_carrier.go)"
+SRC403_PREGEN="$(gate_src_path scripts/pregen_carrier_factors_gz.py)"
+SRC403_HOT="$(gate_src_path scripts/carrier_hot_reload_gz.py)"
+
+# ① Python 载体纯 ASCII
+CNT403=$((CNT403 + 1))
+python3 - <<'PY' || fail403 "§403 载体 Python 非纯 ASCII"
+from pathlib import Path
+for name in ("qmt_gateway/qmt_internal_strategy.py", "qmt_gateway/rules_nshape.py"):
+    raw = Path(name).read_bytes()
+    assert all(b < 128 for b in raw), name + " must be pure ASCII"
+PY
+
+# ② §204 兼容正锁 + 新函数落点
+FN403_IS=$(cat "$SRC403_IS")
+CNT403=$((CNT403 + 1))
+grep_q 'def _minute_bars_payload(ContextInfo, symbol, count):' FN403_IS F || fail403 "缺 _minute_bars_payload（§204 锁定）"
+CNT403=$((CNT403 + 1))
+grep_q 'getter([], [_qmt_code(symbol)], "1m", "", "", int(count), "front")' FN403_IS F || fail403 "_minute_bars_payload 精确调用串被改（§204 锁定）"
+for tok in 'def _n_shape_minute_series(' 'def _n_shape_subscribe_1m(' 'def _subscribe_1m_symbol(' '_minute_bars_fetch_1m(ContextInfo'; do
+  CNT403=$((CNT403 + 1))
+  grep_q "$tok" FN403_IS F || fail403 "qmt_internal_strategy.py 缺 P2-① 落点：${tok}"
+done
+
+# ③ 新行为正锁 token（源串，不是注释）
+for tok in 'n_shape_macd_prev_day_seed' 'n_shape_macd_insufficient_ttl_sec' 'n_shape_macd_fetch_count' \
+  'bars_today' 'bars_prev' 'prev_day' 'last_label' 'subbed_1m_today' \
+  '_subscribe_1m_symbol' '_n_shape_subscribe_1m' \
+  'n_shape_macd symbol=%s state=%s dif=%s dea=%s bars=%d' \
+  'bars_today=%d bars_prev=%d prev_day=%s last=%s src=%s'; do
+  CNT403=$((CNT403 + 1))
+  grep_q "$tok" FN403_IS F || fail403 "qmt_internal_strategy.py 缺新行为正锁：${tok}"
+done
+
+# ④ 订阅兼容正锁 + 只读负锁
+CNT403=$((CNT403 + 1))
+grep_q 'def _subscribe_1m_held(ContextInfo, positions):' FN403_IS F || fail403 "缺 _subscribe_1m_held"
+CNT403=$((CNT403 + 1))
+grep_q '_subscribe_1m_held(ContextInfo, positions)' FN403_IS F || fail403 "run_round 未接线 _subscribe_1m_held"
+CNT403=$((CNT403 + 1))
+DONE403_COUNT=$(grep -cF 'done[symbol] = _short_id(sub_id)' "$SRC403_IS" || true)
+[ "${DONE403_COUNT:-0}" -ge 2 ] || fail403 "裸码账本写法不足 2 处（实际 ${DONE403_COUNT:-0}）"
+CNT403=$((CNT403 + 1))
+grep_q 'for shape in ((code, "1m", "follow"), (code, "1m")):' FN403_IS F || fail403 "1m 订阅 shape 阶梯被改"
+CNT403=$((CNT403 + 1))
+grep_q 'code = _qmt_code(symbol)' FN403_IS F || fail403 "1m 订阅未复用 _qmt_code"
+CNT403=$((CNT403 + 1))
+if grep -qF 'done[code] = _short_id' "$SRC403_IS"; then fail403 "1m 账本键被改成带后缀"; fi
+CNT403=$((CNT403 + 1))
+SUBFN403=$(python3 - <<'PY'
+import ast, io
+src = io.open('qmt_gateway/qmt_internal_strategy.py', encoding='ascii').read()
+tree = ast.parse(src)
+fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_subscribe_1m_held'), None)
+if not fn:
+    print('MISSING')
+else:
+    seg = ast.get_source_segment(src, fn) or ''
+    bad = [t for t in ('passorder', '_place(', 'order_share', 'cancel_leg', 'm_dAvailable') if t in seg]
+    print('TRADE_CALL:' + ','.join(bad) if bad else 'OK')
+PY
+)
+[ "$SUBFN403" = "OK" ] || fail403 "_subscribe_1m_held 函数体异常：${SUBFN403}"
+
+# ⑤ 真源链与台账
+FN403_KNOB=$(cat "$SRC403_KNOB")
+for tok in 'nsMACDFetchCount' 'nsMACDPrevDaySeed' 'nsMACDInsufficientTTLSec'; do
+  CNT403=$((CNT403 + 1))
+  grep_q "$tok" FN403_KNOB F || fail403 "knobs.go 缺常量：${tok}"
+done
+FN403_DERIVE=$(cat "$SRC403_DERIVE")
+for tok in 'n_shape_macd_prev_day_seed' 'n_shape_macd_insufficient_ttl_sec' 'n_shape_macd_fetch_count'; do
+  CNT403=$((CNT403 + 1))
+  grep_q "$tok" FN403_DERIVE F || fail403 "derive_carrier.go 缺导出键：${tok}"
+done
+FN403_NS=$(cat "$SRC403_NS")
+for tok in 'n_shape_macd_prev_day_seed' 'n_shape_macd_insufficient_ttl_sec'; do
+  CNT403=$((CNT403 + 1))
+  grep_q "$tok" FN403_NS F || fail403 "rules_nshape.py 台账缺键：${tok}"
+done
+CNT403=$((CNT403 + 1))
+DERIVE403_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail403 "§403 derive --check 非零退出"
+grep_q 'DERIVE_RESULT=OK' DERIVE403_OUT F || fail403 "§403 derive 缺 DERIVE_RESULT=OK"
+grep_q 'DERIVE_UNHOUSED=0' DERIVE403_OUT F || fail403 "§403 derive 缺 DERIVE_UNHOUSED=0"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE403_OUT F || fail403 "§403 derive 缺 DERIVE_CHANGED_TOTAL=0"
+
+# ⑥ 默认关 / 烘参静态值
+CNT403=$((CNT403 + 1))
+PY403_JSON=$(python3 - <<'PY'
+import json
+p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+want = {
+    "n_shape_d4_macd_enabled": 0,
+    "n_shape_macd_fetch_count": 480,
+    "n_shape_macd_prev_day_seed": 1,
+    "n_shape_macd_insufficient_ttl_sec": 30,
+    "n_shape_macd_cache_ttl_sec": 60,
+    "n_shape_macd_max_codes_per_round": 8,
+}
+bad = [k for k, v in want.items() if p.get(k) != v]
+print("OK" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+[ "$PY403_JSON" = "OK" ] || fail403 "§403 烘参默认值不符：${PY403_JSON}"
+
+# ⑦ 负锁：盘前静态值/共享投递不得出现 minute_macd；D4 不读 precalc 且两腿都接线
+CNT403=$((CNT403 + 1))
+if grep -qF 'minute_macd' "$SRC403_PREGEN"; then fail403 "pregen 出现 minute_macd 静态预烘"; fi
+CNT403=$((CNT403 + 1))
+if grep -qF 'n_shape_minute_macd' "$SRC403_PREGEN"; then fail403 "pregen 出现 n_shape_minute_macd 静态预烘"; fi
+CNT403=$((CNT403 + 1))
+if grep -qF 'n_shape_minute_macd' "$SRC403_HOT"; then fail403 "hot_reload 出现共享 n_shape_minute_macd（B 未施工）"; fi
+CNT403=$((CNT403 + 1))
+MACDFN403=$(python3 - <<'PY'
+import ast, io
+src = io.open('qmt_gateway/qmt_internal_strategy.py', encoding='ascii').read()
+tree = ast.parse(src)
+fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_n_shape_minute_macd'), None)
+if not fn:
+    print('MISSING')
+else:
+    seg = ast.get_source_segment(src, fn) or ''
+    bad = []
+    if 'precalc' in seg:
+        bad.append('precalc')
+    if '_minute_bars_fetch_1m(' not in seg:
+        bad.append('no_fetch_1m')
+    if '_minute_bars_payload(' not in seg:
+        bad.append('no_payload_fallback')
+    print('OK' if not bad else 'BAD:' + ','.join(bad))
+PY
+)
+[ "$MACDFN403" = "OK" ] || fail403 "_n_shape_minute_macd 函数体不合规：${MACDFN403}"
+
+# ⑧ 定向测试 + 用例名在册
+CNT403=$((CNT403 + 1))
+GO403_OUT=$(TZ=UTC go test ./internal/strategies/n_shape ./cmd/derive_carrier_params ./internal/config -count=1 2>&1) \
+  || fail403 "§403 Go 定向测试红"
+grep_q '^ok' GO403_OUT || fail403 "§403 Go 定向测试缺 ok"
+CNT403=$((CNT403 + 1))
+PY403_OUT=$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_n_shape_macd_20261224.py qmt_gateway/tests/test_nshape_macd_prewarm_20261224.py qmt_gateway/tests/test_minute_bars_upload_20261222.py qmt_gateway/tests/test_subscribe_1m_production_20261118.py 2>&1) \
+  || fail403 "§403 pytest 红"
+grep_q 'passed' PY403_OUT F || fail403 "§403 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY403_OUT"; then fail403 "§403 pytest 含 failed"; fi
+CNT403=$((CNT403 + 1))
+T403_MACD="qmt_gateway/tests/test_n_shape_macd_20261224.py"
+T403_NEW="qmt_gateway/tests/test_nshape_macd_prewarm_20261224.py"
+[ -f "$T403_MACD" ] || fail403 "§403 缺既有测试文件：$T403_MACD"
+[ -f "$T403_NEW" ] || fail403 "§403 缺新测试文件：$T403_NEW"
+T403_MACD_T=$(cat "$T403_MACD" 2>/dev/null)
+for name in test_switch_off_zero_reads test_48_bars_macd_matches_pure_function_and_window test_cache_ttl_and_budget test_insufficient_bars_state_and_injection; do
+  CNT403=$((CNT403 + 1))
+  grep_q "def ${name}(" T403_MACD_T F || fail403 "既有 MACD 测试缺用例：${name}"
+done
+T403_NEW_T=$(cat "$T403_NEW" 2>/dev/null)
+for name in test_fetch_prefers_explicit_1m_and_falls_back_payload test_morning_today_only_insufficient_until_1350 test_prev_day_full_seed_enables_morning_macd test_prev_day_incomplete_not_used_as_seed test_unclosed_bucket_dropped_by_moment test_candidate_1m_subscribe_once_per_day_only_candidate test_insufficient_ttl_30s_and_ok_ttl_60s test_fetch_count_480_and_param_keys test_log_meta_fields; do
+  CNT403=$((CNT403 + 1))
+  grep_q "def ${name}(" T403_NEW_T F || fail403 "新 MACD 预热测试缺用例：${name}"
+done
+
+# ⑨ 自指锁
+for tok in "B403_FAILED" "CNT403" '[ "${B403_FAILED:-0}" = "0" ] || exit 1' "ok - §403 §NSHAPE-EVENT-QUANT-P2-MACD"; do
+  grep -qF "$tok" scripts/verify_changes.sh || fail403 "§403 自指锚缺失：${tok}"
+done
+[ "${B403_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §403 §NSHAPE-EVENT-QUANT-P2-MACD 锁通过（累计判定点 ${CNT403}）"
+echo ""
+
+echo "==> 404 §NSHAPE-EVENT-QUANT-P2-EXEC（只读执行质量研究）..."
+B404_FAILED=0
+fail404() {
+  echo "--- FAIL: §404 $*"
+  B404_FAILED=1
+}
+CNT404=0
+SRC404_MAIN="$(gate_src_path cmd/research/main.go)"
+SRC404_CALIB="$(gate_src_path cmd/research/nshape_calib.go)"
+SRC404_EXEC="$(gate_src_path cmd/research/nshape_exec.go)"
+SRC404_EQ="$(gate_src_path internal/research/eventstudy/execquality.go)"
+SRC404_CROWD="$(gate_src_path internal/research/eventstudy/crowding.go)"
+
+# ① 文件存在
+for f in cmd/research/nshape_exec.go cmd/research/nshape_exec_test.go \
+  internal/research/eventstudy/execquality.go internal/research/eventstudy/execquality_test.go \
+  internal/research/eventstudy/crowding.go internal/research/eventstudy/crowding_test.go; do
+  CNT404=$((CNT404 + 1))
+  [ -f "$f" ] || fail404 "缺文件：${f}"
+done
+
+# ② 早分派在 store.Open 之前，usage/早分派/switch 均含子命令
+FN404_MAIN=$(cat "$SRC404_MAIN")
+CNT404=$((CNT404 + 1))
+grep_q 'cmd == "nshape-exec"' FN404_MAIN F || fail404 "main.go 缺 nshape-exec 早分派"
+CNT404=$((CNT404 + 1))
+USAGE404_COUNT=$(grep -cF 'nshape-exec' "$SRC404_MAIN" || true)
+[ "${USAGE404_COUNT:-0}" -ge 3 ] || fail404 "main.go 的 usage/早分派/switch 未全部含 nshape-exec（实际 ${USAGE404_COUNT:-0}）"
+CNT404=$((CNT404 + 1))
+P404_DISP=$(awk '/if cmd == "nshape-exec"/ { print NR; exit }' "$SRC404_MAIN")
+P404_OPEN=$(awk '/store.Open\(/ { print NR; exit }' "$SRC404_MAIN")
+[ -n "${P404_DISP:-}" ] && [ -n "${P404_OPEN:-}" ] && [ "$P404_DISP" -lt "$P404_OPEN" ] \
+  || fail404 "nshape-exec 分派必须在 store.Open 之前（${P404_DISP:-?} vs ${P404_OPEN:-?}）"
+
+# ③ 只读/只出/applied=false
+FN404_EXEC=$(cat "$SRC404_EXEC")
+CNT404=$((CNT404 + 1))
+grep_q 'openCalibRO(' FN404_EXEC F || fail404 "nshape_exec.go 未复用 openCalibRO 只读打开"
+CNT404=$((CNT404 + 1))
+grep_q 'json:"applied"' FN404_EXEC F || fail404 "报告缺 applied 字段"
+CNT404=$((CNT404 + 1))
+grep -Eq 'Applied:[[:space:]]+false' "$SRC404_EXEC" || fail404 "报告未显式 Applied: false"
+CNT404=$((CNT404 + 1))
+if grep -qE '(store\.Open\(|INSERT |UPDATE |DELETE |CREATE TABLE)' "$SRC404_EXEC"; then
+  fail404 "nshape_exec.go 出现禁止的写库/建表 token"
+fi
+CNT404=$((CNT404 + 1))
+FN404_CALIB=$(cat "$SRC404_CALIB")
+grep_q 'mode=ro&_pragma=query_only(1)' FN404_CALIB F || fail404 "openCalibRO 缺 mode=ro&_pragma=query_only(1)"
+
+# ④ 纯函数/口径 token
+FN404_EQ=$(cat "$SRC404_EQ")
+for tok in 'func SlippageBps(' 'func LatencySeconds(' 'func VWAPGapBps(' \
+  'func BucketsTimeHHMM(' 'func ParseBoxGateLog(' 'func FillProbability(' \
+  'func MedianPtr(' 'func P90Ptr('; do
+  CNT404=$((CNT404 + 1))
+  grep_q "$tok" FN404_EQ F || fail404 "execquality.go 缺函数：${tok}"
+done
+FN404_CROWD=$(cat "$SRC404_CROWD")
+for tok in 'func PeakConcurrentOrders(' 'func AnalyzeCrowding(' 'type CrowdingBlock struct' \
+  'unattributed_orders' 'SampleGuard'; do
+  CNT404=$((CNT404 + 1))
+  grep_q "$tok" FN404_CROWD F || fail404 "crowding.go 缺口径：${tok}"
+done
+for tok in 'fills_effective' 'minute_klines' 'signal_live' 'signal_decisions' \
+  '"box-log"' 'vwap_pullback_passed' 'confirm_rounds' '"missing"' '"notes"' \
+  'StrategyDisplayName' 'SignalLegName' 'ext:' 'proposed_params'; do
+  CNT404=$((CNT404 + 1))
+  grep_q "$tok" FN404_EXEC F || fail404 "nshape_exec.go 缺口径 token：${tok}"
+done
+
+# ⑤ 测试用例在册
+T404_EXEC_T=$(cat cmd/research/nshape_exec_test.go 2>/dev/null)
+for name in TestNShapeExecReadOnlyAndSchema TestNShapeExecFillProbabilityAndBuckets \
+  TestNShapeExecChaseGuardBoxLog TestNShapeExecMissingTablesDegrade \
+  TestNShapeExecTZUTCBeijingBuckets TestNShapeExecSlippageParity; do
+  CNT404=$((CNT404 + 1))
+  grep_q "func ${name}(" T404_EXEC_T F || fail404 "nshape_exec_test.go 缺用例：${name}"
+done
+T404_EQ_T=$(cat internal/research/eventstudy/execquality_test.go 2>/dev/null)
+for name in TestExecQualitySlippageSignAndSkip TestExecQualityLatencySkipsInvalidAndNegative \
+  TestExecQualityBucketsBeijing TestExecQualityParseBoxGateLog TestExecQualityFillProbabilityNilOnEmpty; do
+  CNT404=$((CNT404 + 1))
+  grep_q "func ${name}(" T404_EQ_T F || fail404 "execquality_test.go 缺用例：${name}"
+done
+
+# ⑥ 定向测试 + 时间源
+CNT404=$((CNT404 + 1))
+GO404_OUT=$(TZ=UTC go test ./cmd/research ./internal/research/eventstudy -count=1 2>&1) || fail404 "Go 定向测试红"
+grep_q '^ok' GO404_OUT || fail404 "Go 定向测试缺 ok"
+CNT404=$((CNT404 + 1))
+TS404_OUT=$(bash scripts/check_time_source.sh 2>&1) || fail404 "时间源检查红"
+grep_q 'TIME_SOURCE_OK' TS404_OUT F || fail404 "时间源检查缺 TIME_SOURCE_OK"
+
+# ⑦ 自指锁
+for tok in "B404_FAILED" "CNT404" '[ "${B404_FAILED:-0}" = "0" ] || exit 1' "ok - §404 §NSHAPE-EVENT-QUANT-P2-EXEC"; do
+  grep -qF "$tok" scripts/verify_changes.sh || fail404 "§404 自指锚缺失：${tok}"
+done
+[ "${B404_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §404 §NSHAPE-EVENT-QUANT-P2-EXEC 锁通过（累计判定点 ${CNT404}）"
+echo ""
+
+echo "==> 405 §NSHAPE-EVENT-QUANT-P2-CROWD（拥挤度研究 + 限额/时段灰度参数）..."
+B405_FAILED=0
+fail405() {
+  echo "--- FAIL: §405 $*"
+  B405_FAILED=1
+}
+CNT405=0
+SRC405_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC405_SZ="$(gate_src_path qmt_gateway/rules_sizing.py)"
+SRC405_RN="$(gate_src_path qmt_gateway/rules_nshape.py)"
+SRC405_KNOB="$(gate_src_path internal/strategies/n_shape/knobs.go)"
+SRC405_DERIVE="$(gate_src_path internal/strategies/n_shape/derive_carrier.go)"
+SRC405_CFG="$(gate_src_path internal/config/carrier_knobs.go)"
+SRC405_CROWD="$(gate_src_path internal/research/eventstudy/crowding.go)"
+SRC405_BOOK="$(gate_src_path internal/book/book.go)"
+SRC405_MAIN="$(gate_src_path cmd/derive_carrier_params/main.go)"
+SRC405_PYDERIVE="$(gate_src_path scripts/derive_carrier_params.py)"
+
+# ① 纯 ASCII
+CNT405=$((CNT405 + 1))
+python3 - <<'PY' || fail405 "载体三份 Python 非纯 ASCII"
+from pathlib import Path
+for name in ("qmt_gateway/qmt_internal_strategy.py", "qmt_gateway/rules_nshape.py", "qmt_gateway/rules_sizing.py"):
+    raw = Path(name).read_bytes()
+    assert all(b < 128 for b in raw), name + " must be pure ASCII"
+PY
+
+# ② 特权不动正锁
+CNT405=$((CNT405 + 1))
+PRIV405=$(python3 - <<'PY'
+import ast
+src = open('qmt_gateway/qmt_internal_strategy.py', encoding='ascii').read()
+tree = ast.parse(src)
+vals = None
+for node in tree.body:
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id == '_PRIVILEGED_KINDS':
+        try:
+            vals = tuple(ast.literal_eval(node.value))
+        except Exception:
+            vals = None
+print(','.join(vals) if vals else 'BAD')
+PY
+)
+[ "$PRIV405" = "dragon,n_shape,double_bump" ] || fail405 "_PRIVILEGED_KINDS 三键被改：${PRIV405}"
+FN405_IS=$(cat "$SRC405_IS")
+CNT405=$((CNT405 + 1))
+grep_q '_PRIVILEGED_KINDS = (' FN405_IS F || fail405 "qmt_internal_strategy.py 缺 _PRIVILEGED_KINDS 唯一常量"
+for tok in '_ramp_exempt' '_pattern_pool_exempt' 'pattern_pool_exempt' 'side_time_ramp_raw'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_IS F || fail405 "qmt_internal_strategy.py 缺特权/ramp token：${tok}"
+done
+FN405_SZ=$(cat "$SRC405_SZ")
+for tok in 'def target_position(' 'def buy_size_caps(' 'pattern_pool_room' 'pattern_pool_exempt'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_SZ F || fail405 "rules_sizing.py 缺既有 token：${tok}"
+done
+CNT405=$((CNT405 + 1))
+if grep_q 'n_shape_crowd' FN405_SZ F; then fail405 "crowd 逻辑不得写进 rules_sizing.py"; fi
+CNT405=$((CNT405 + 1))
+FN405_BOOK=$(cat "$SRC405_BOOK")
+grep_q 'func TPoolRoomOf(' FN405_BOOK F || fail405 "internal/book/book.go 缺 TPoolRoomOf"
+
+# ③ 新纯函数落点正锁
+for tok in 'def _n_shape_crowd_apply(' 'def _n_shape_crowd_record_placed(' \
+  'n_shape_crowd_enabled' 'n_shape_crowd_max_order_amount' \
+  'n_shape_crowd_daily_cap' 'n_shape_crowd_block_windows' \
+  'crowd_daily_cap' 'crowd_window_block' 'intent not in ("new", "add")' \
+  'str(kind or "") != "n_shape"' 'rule_window_hit' \
+  'sizing_cap(ctx, positions, intent'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_IS F || fail405 "qmt_internal_strategy.py 缺 P2-③ token：${tok}"
+done
+CNT405=$((CNT405 + 1))
+if grep_q 'def rule_window_hit(' FN405_IS F; then fail405 "qmt_internal_strategy.py 不得重写 rule_window_hit"; fi
+CNT405=$((CNT405 + 1))
+CROWD405=$(python3 - <<'PY'
+import ast
+src = open('qmt_gateway/qmt_internal_strategy.py', encoding='ascii').read()
+tree = ast.parse(src)
+
+def fn_seg(name):
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    return (ast.get_source_segment(src, fn) or '') if fn else ''
+
+apply_seg = fn_seg('_n_shape_crowd_apply')
+rec_seg = fn_seg('_n_shape_crowd_record_placed')
+cap_seg = fn_seg('sizing_cap')
+buy_seg = fn_seg('_run_round_buy_place')
+place_seg = fn_seg('_place')
+bad = []
+if not apply_seg or 'min(amount,' not in apply_seg:
+    bad.append('apply_min')
+if 'crowd_window_block' not in apply_seg or 'crowd_daily_cap' not in apply_seg:
+    bad.append('apply_reasons')
+if not cap_seg or '_n_shape_crowd_apply(' not in cap_seg:
+    bad.append('cap_wiring')
+if not rec_seg or 'n_shape_crowd_enabled' not in rec_seg:
+    bad.append('record_fn')
+if not buy_seg or '_n_shape_crowd_record_placed(' not in buy_seg:
+    bad.append('buy_wiring')
+else:
+    if 'if ok:' not in buy_seg:
+        bad.append('no_if_ok')
+    elif buy_seg.index('_n_shape_crowd_record_placed(') < buy_seg.index('if ok:'):
+        bad.append('record_before_ok')
+if 'intent == "new" and str(signal.get("kind") or "") == "n_shape"' not in buy_seg:
+    bad.append('record_branch')
+print('OK' if not bad else 'BAD:' + ','.join(bad))
+PY
+)
+[ "$CROWD405" = "OK" ] || fail405 "宿主纯函数/接线 AST 校验失败：${CROWD405}"
+
+# ④ 真源四键正锁
+FN405_KNOB=$(cat "$SRC405_KNOB")
+for tok in 'nsCrowdEnabledDefault' 'nsCrowdMaxOrderAmountDefault' 'nsCrowdDailyCapDefault'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_KNOB F || fail405 "knobs.go 缺常量：${tok}"
+done
+FN405_DERIVE=$(cat "$SRC405_DERIVE")
+for tok in 'n_shape_crowd_enabled' 'n_shape_crowd_max_order_amount' 'n_shape_crowd_daily_cap'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_DERIVE F || fail405 "derive_carrier.go 缺导出键：${tok}"
+done
+FN405_CFG=$(cat "$SRC405_CFG")
+for tok in 'carrierNShapeCrowdBlockWindows' 'CarrierNShapeCrowdBlockWindows'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_CFG F || fail405 "carrier_knobs.go 缺列表键真源：${tok}"
+done
+FN405_MAIN=$(cat "$SRC405_MAIN")
+CNT405=$((CNT405 + 1))
+grep_q 'n_shape_crowd_block_windows' FN405_MAIN F || fail405 "derive_carrier_params main.go 缺列表键收集"
+FN405_PYDERIVE=$(cat "$SRC405_PYDERIVE")
+for tok in 'n_shape_crowd_enabled' 'n_shape_crowd_max_order_amount' 'n_shape_crowd_daily_cap' 'n_shape_crowd_block_windows'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_PYDERIVE F || fail405 "derive_carrier_params.py 缺 N_SHAPE_KEYS：${tok}"
+done
+FN405_RN=$(cat "$SRC405_RN")
+for tok in 'n_shape_crowd_enabled' 'n_shape_crowd_max_order_amount' 'n_shape_crowd_daily_cap' 'n_shape_crowd_block_windows'; do
+  CNT405=$((CNT405 + 1))
+  grep_q "$tok" FN405_RN F || fail405 "rules_nshape.py 台账缺键：${tok}"
+done
+CNT405=$((CNT405 + 1))
+grep_q '_ns_max_order_amount' FN405_RN F || fail405 "rules_nshape.py 缺既有 max_order_amount 闸（_ns_max_order_amount）"
+CNT405=$((CNT405 + 1))
+PY405_JSON=$(python3 - <<'PY'
+import json
+p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+want = {
+    "n_shape_crowd_enabled": 0,
+    "n_shape_crowd_max_order_amount": 0,
+    "n_shape_crowd_daily_cap": 0,
+    "n_shape_crowd_block_windows": [],
+    "n_shape_d4_macd_enabled": 0,
+}
+bad = [k for k, v in want.items() if p.get(k) != v or type(p.get(k)) is not type(v)]
+print("OK" if not bad else "BAD:" + ",".join(bad))
+PY
+)
+[ "$PY405_JSON" = "OK" ] || fail405 "烘参四键默认值不符：${PY405_JSON}"
+CNT405=$((CNT405 + 1))
+DERIVE405_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail405 "derive --check 非零退出"
+grep_q 'DERIVE_RESULT=OK' DERIVE405_OUT F || fail405 "derive 缺 DERIVE_RESULT=OK"
+grep_q 'DERIVE_UNHOUSED=0' DERIVE405_OUT F || fail405 "derive 缺 DERIVE_UNHOUSED=0"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE405_OUT F || fail405 "derive 缺 DERIVE_CHANGED_TOTAL=0"
+
+# ⑤ 定向测试 + 用例名在册
+CNT405=$((CNT405 + 1))
+GO405_OUT=$(TZ=UTC go test ./internal/research/eventstudy ./cmd/research ./internal/strategies/n_shape ./internal/config ./cmd/derive_carrier_params -count=1 2>&1) || fail405 "§405 Go 定向测试红"
+grep_q '^ok' GO405_OUT || fail405 "§405 Go 定向测试缺 ok"
+CNT405=$((CNT405 + 1))
+PY405_OUT=$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_n_shape_crowd_20261224.py qmt_gateway/tests/test_n_shape_live_20261218.py qmt_gateway/tests/test_pattern_privilege_20261224.py qmt_gateway/tests/test_rules_nshape_20261210.py qmt_gateway/tests/test_rules_sizing.py qmt_gateway/tests/test_rules_sizing_sector_20261208.py qmt_gateway/tests/test_institutional_sizing_20261218.py 2>&1) || fail405 "§405 pytest 红"
+grep_q 'passed' PY405_OUT F || fail405 "§405 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY405_OUT"; then fail405 "§405 pytest 含 failed"; fi
+T405_CROWD="qmt_gateway/tests/test_n_shape_crowd_20261224.py"
+CNT405=$((CNT405 + 1))
+[ -f "$T405_CROWD" ] || fail405 "§405 缺新测试文件：$T405_CROWD"
+T405_CROWD_T=$(cat "$T405_CROWD" 2>/dev/null)
+for name in test_default_disabled_passthrough test_max_order_amount_only_narrows \
+  test_daily_cap_accumulates_and_day_rolls \
+  test_daily_cap_rejects_before_place_and_records_after_ok \
+  test_block_windows_half_open_beijing_and_invalid \
+  test_privileged_privilege_regression test_floor_topup_compat_and_source_shape \
+  test_ascii_ledger_and_rules_sizing_untouched; do
+  CNT405=$((CNT405 + 1))
+  grep_q "def ${name}(" T405_CROWD_T F || fail405 "crowd 测试缺用例：${name}"
+done
+T405_CROWDT_T=$(cat internal/research/eventstudy/crowding_test.go 2>/dev/null)
+for name in TestCrowdingBucketsAndPeak TestCrowdingMissingDataNull TestCrowdingUnattributed; do
+  CNT405=$((CNT405 + 1))
+  grep_q "func ${name}(" T405_CROWDT_T F || fail405 "crowding_test.go 缺用例：${name}"
+done
+T405_EXECT_T=$(cat cmd/research/nshape_exec_test.go 2>/dev/null)
+CNT405=$((CNT405 + 1))
+grep_q 'func TestNShapeExecCrowdingBlock(' T405_EXECT_T F || fail405 "nshape_exec_test.go 缺 TestNShapeExecCrowdingBlock"
+
+# ⑥ 锚点回归
+GOLD405='0e05ce52655fc43ad9b79d177ce39160b660f5dec05c33c1ff5527fbed8c3f45'
+T405_LIVE_T=$(cat qmt_gateway/tests/test_n_shape_live_20261218.py 2>/dev/null)
+CNT405=$((CNT405 + 1))
+grep_q "$GOLD405" T405_LIVE_T F || fail405 "test_n_shape_live_20261218.py 缺 golden hash"
+T405_SW_T=$(cat qmt_gateway/tests/test_strategy_switch_20261216.py 2>/dev/null)
+CNT405=$((CNT405 + 1))
+grep_q "$GOLD405" T405_SW_T F || fail405 "test_strategy_switch_20261216.py 缺 golden hash"
+T405_AGENTS=$(cat AGENTS.md 2>/dev/null)
+CNT405=$((CNT405 + 1))
+grep_q 'max_order_amount' T405_AGENTS F || fail405 "AGENTS.md 缺 max_order_amount 锚点"
+CNT405=$((CNT405 + 1))
+grep_q '§ADAPTIVE-THROTTLE' T405_AGENTS F || fail405 "AGENTS.md 缺 §ADAPTIVE-THROTTLE 锚点"
+
+# ⑦ 自指锁
+for tok in "B405_FAILED" "CNT405" '[ "${B405_FAILED:-0}" = "0" ] || exit 1' "ok - §405 §NSHAPE-EVENT-QUANT-P2-CROWD"; do
+  grep -qF "$tok" scripts/verify_changes.sh || fail405 "§405 自指锚缺失：${tok}"
+done
+[ "${B405_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §405 §NSHAPE-EVENT-QUANT-P2-CROWD 锁通过（累计判定点 ${CNT405}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""
