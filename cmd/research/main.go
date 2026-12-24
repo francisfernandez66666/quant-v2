@@ -1,7 +1,7 @@
 // 多因子研究工具（B3/B5）：对一批股票计算 7 大类因子并输出 IC/IR/分层验证报告；
 // B5 提供 optimize（权重优化产出候选）/ list（候选列表）/ approve（审批应用）；
 // scan-depth 实时扫描研究池盘口，识别托单/压单并产出候选。
-// 用法：research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|risk-daily-backfill|list|approve|event-layers|prune-stale-checkpoints|tcalib
+// 用法：research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|risk-daily-backfill|list|approve|event-layers|prune-stale-checkpoints|tcalib|nshape-exec
 // tcalib 是 §T-COST-CALIB B2 的只读阈值标定子命令（见 tcalib.go 文件头）。
 //
 //	flags：--db（默认 ~/.quant-trading-v2/trading.db）、--start（YYYYMMDD，默认 20200101）、
@@ -52,7 +52,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|coverage")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|coverage")
 	}
 	cmd := args[0]
 	// §NSHAPE-EVENT-QUANT P1：nshape-calib 必须只读打开（在共享库 Open 之前分派），
@@ -61,6 +61,18 @@ func main() {
 		if _, err := runNShapeCalib(args[1:]); err != nil {
 			log.Fatalf("nshape-calib 失败: %v", err)
 		}
+		return
+	}
+
+	// §NSHAPE-EVENT-QUANT P2-②/P2-③（2026-12-24）：nshape-exec 为只读研究命令（执行质量/拥挤度），
+	// 同样必须在 store.Open 之前分派，绝不触发建表/迁移/写库。
+	// English: read-only nshape-exec (exec-quality/crowding) dispatched before store.Open.
+	if cmd == "nshape-exec" {
+		path, err := runNShapeExec(args[1:])
+		if err != nil {
+			log.Fatalf("nshape-exec 失败: %v", err)
+		}
+		log.Printf("[nshape-exec] 产物: %s（applied=false）", path)
 		return
 	}
 
@@ -164,6 +176,11 @@ func main() {
 		// 不可达（已在 Open 前分派）；保留以防未来重构漏掉只读约束。
 		if _, err := runNShapeCalib(args[1:]); err != nil {
 			log.Fatalf("nshape-calib 失败: %v", err)
+		}
+	case "nshape-exec":
+		// 不可达（已在 Open 前分派）；保留占位防未来重构漏掉只读约束。
+		if _, err := runNShapeExec(args[1:]); err != nil {
+			log.Fatalf("nshape-exec 失败: %v", err)
 		}
 	default:
 		log.Fatalf("未知子命令: %s", cmd)
