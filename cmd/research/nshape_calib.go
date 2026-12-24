@@ -32,28 +32,52 @@ type nshapeCalibStateStat struct {
 	MeanFwd5Excess float64 `json:"mean_fwd5_excess"`
 	CostAdjusted   float64 `json:"cost_adjusted_mean"`
 	HitRate        float64 `json:"hit_rate"`
+	MeanMFE        float64 `json:"mean_mfe"`
+	MeanMAE        float64 `json:"mean_mae"`
+}
+
+// nshapeCalibComponentStat D2/D3/D4 分项贡献（按状态均值；缺列时以 0 占位并标 Source）。
+type nshapeCalibComponentStat struct {
+	N       int                `json:"n"`
+	Mean    float64            `json:"mean"`
+	ByState map[string]float64 `json:"by_state"`
+	Source  string             `json:"source"`
+}
+
+// nshapeCalibBucketStat 时间桶读数（按 signal_live.at 的北京时间半小时格归桶）。
+type nshapeCalibBucketStat struct {
+	N              int     `json:"n"`
+	Labeled        int     `json:"labeled"`
+	MeanFwd5Excess float64 `json:"mean_fwd5_excess"`
+	HitRate        float64 `json:"hit_rate"`
+	MeanMFE        float64 `json:"mean_mfe"`
+	MeanMAE        float64 `json:"mean_mae"`
 }
 
 // nshapeCalibReport 校准报告 JSON schema（applied 恒 false）。
 type nshapeCalibReport struct {
-	Strategy        string                          `json:"strategy"`
-	From            string                          `json:"from"`
-	To              string                          `json:"to"`
-	Horizon         int                             `json:"horizon"`
-	MinSamples      int                             `json:"min_samples"`
-	CostBps         float64                         `json:"cost_bps"`
-	N               int                             `json:"n"`
-	D1States        map[string]nshapeCalibStateStat `json:"d1_states"`
-	StateThresholds map[string]interface{}          `json:"state_thresholds"`
-	RankQuantiles   []float64                       `json:"rank_quantiles"`
-	RankCutoffs     map[string]float64              `json:"rank_cutoffs,omitempty"`
-	WalkForward     map[string]interface{}          `json:"walk_forward"`
-	D4MACDCoverage  map[string]interface{}          `json:"d4_macd_coverage"`
-	FillsRead       map[string]interface{}          `json:"fills_read,omitempty"`
-	ScoreBins       []eventstudy.CalibBin           `json:"score_bins,omitempty"`
-	ProposedParams  map[string]interface{}          `json:"proposed_params"`
-	Applied         bool                            `json:"applied"`
-	Notes           []string                        `json:"notes"`
+	Strategy               string                              `json:"strategy"`
+	From                   string                              `json:"from"`
+	To                     string                              `json:"to"`
+	Horizon                int                                 `json:"horizon"`
+	MinSamples             int                                 `json:"min_samples"`
+	CostBps                float64                             `json:"cost_bps"`
+	N                      int                                 `json:"n"`
+	MFE                    float64                             `json:"mfe"`
+	MAE                    float64                             `json:"mae"`
+	D1States               map[string]nshapeCalibStateStat     `json:"d1_states"`
+	StateThresholds        map[string]interface{}              `json:"state_thresholds"`
+	RankQuantiles          []float64                           `json:"rank_quantiles"`
+	RankCutoffs            map[string]float64                  `json:"rank_cutoffs,omitempty"`
+	WalkForward            map[string]interface{}              `json:"walk_forward"`
+	D4MACDCoverage         map[string]interface{}              `json:"d4_macd_coverage"`
+	ComponentContributions map[string]nshapeCalibComponentStat `json:"component_contributions"`
+	TimeBuckets            map[string]nshapeCalibBucketStat    `json:"time_buckets"`
+	FillsRead              map[string]interface{}              `json:"fills_read,omitempty"`
+	ScoreBins              []eventstudy.CalibBin               `json:"score_bins,omitempty"`
+	ProposedParams         map[string]interface{}              `json:"proposed_params"`
+	Applied                bool                                `json:"applied"`
+	Notes                  []string                            `json:"notes"`
 }
 
 // openCalibRO 以只读方式打开 SQLite 文件（不存在或非只读都立即报错）。
@@ -120,6 +144,66 @@ func calibDayTime(compact string) time.Time {
 		return time.Time{}
 	}
 	return t
+}
+
+// calibPureCode 归一为裸 6 位代码（去掉交易所后缀），用于跨表匹配。
+func calibPureCode(code string) string {
+	code = strings.TrimSpace(code)
+	if i := strings.Index(code, "."); i >= 0 {
+		return code[:i]
+	}
+	return code
+}
+
+// calibParseAt 解析 signal_live.at（RFC3339 或北京时间本地字面量）；非法返回零值。
+func calibParseAt(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.In(cntime.Loc)
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05", "20060102 15:04:05"} {
+		if t, err := time.ParseInLocation(layout, raw, cntime.Loc); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// calibTimeBucket 把北京时间映射到 09:30 起的半小时桶：返回 1..11（1=09:30-10:00），0=unknown。
+func calibTimeBucket(at time.Time) int {
+	if at.IsZero() {
+		return 0
+	}
+	loc := at.In(cntime.Loc)
+	mins := loc.Hour()*60 + loc.Minute()
+	// A 股连续竞价 09:30-11:30 + 13:00-15:00；午休与盘外归 unknown。
+	if mins < 570 || (mins >= 690 && mins < 780) || mins >= 900 {
+		return 0
+	}
+	idx := (mins - 570) / 30
+	if idx < 0 {
+		idx = 0
+	}
+	if idx > 10 {
+		idx = 10
+	}
+	return idx + 1
+}
+
+// calibBucketKey 桶编号转稳定标签（报告 JSON 的 map 键）。
+func calibBucketKey(bucket int) string {
+	if bucket <= 0 {
+		return "unknown"
+	}
+	if bucket > 11 {
+		bucket = 11
+	}
+	start := 570 + (bucket-1)*30
+	end := start + 30
+	return fmt.Sprintf("%02d:%02d-%02d:%02d", start/60, start%60, end/60, end%60)
 }
 
 // runNShapeCalib 解析参数并执行只读校准，返回产物路径。
@@ -202,19 +286,46 @@ func runNShapeCalib(args []string) (string, error) {
 	} else {
 		notes = append(notes, "d1_scores 无 state 列（旧库），按 score 符号推断四态")
 	}
-	rows, err := roDB.Query(`SELECT date, code, score, ` + stateExpr + ` FROM d1_scores`)
+	type d1Key struct{ day, code string }
+	type d1Val struct {
+		score, d2, d3, d4 float64
+		state             string
+	}
+	hasD2, hasD3, hasD4 := d1Cols["d2"], d1Cols["d3"], d1Cols["d4"]
+	selCols := []string{"date", "code", "score", stateExpr}
+	if hasD2 {
+		selCols = append(selCols, "COALESCE(d2,0)")
+	}
+	if hasD3 {
+		selCols = append(selCols, "COALESCE(d3,0)")
+	}
+	if hasD4 {
+		selCols = append(selCols, "COALESCE(d4,0)")
+	}
+	compSource := "d1_scores d2/d3/d4 columns"
+	if !hasD2 || !hasD3 || !hasD4 {
+		compSource = "d1_scores missing d2/d3/d4 columns; missing legs zero-filled"
+		notes = append(notes, "d1_scores 缺 d2/d3/d4 分项列，component_contributions 缺失分项以 0 占位")
+	}
+	rows, err := roDB.Query(`SELECT ` + strings.Join(selCols, ", ") + ` FROM d1_scores`)
 	if err != nil {
 		return "", fmt.Errorf("查询 d1_scores 失败: %w", err)
 	}
-	type d1Key struct{ day, code string }
-	d1 := map[d1Key]struct {
-		score float64
-		state string
-	}{}
+	d1 := map[d1Key]d1Val{}
 	for rows.Next() {
 		var date, code, st string
-		var score float64
-		if err := rows.Scan(&date, &code, &score, &st); err != nil {
+		var score, d2v, d3v, d4v float64
+		dst := []interface{}{&date, &code, &score, &st}
+		if hasD2 {
+			dst = append(dst, &d2v)
+		}
+		if hasD3 {
+			dst = append(dst, &d3v)
+		}
+		if hasD4 {
+			dst = append(dst, &d4v)
+		}
+		if err := rows.Scan(dst...); err != nil {
 			rows.Close()
 			return "", fmt.Errorf("读取 d1_scores 行失败: %w", err)
 		}
@@ -222,10 +333,10 @@ func runNShapeCalib(args []string) (string, error) {
 		if day == "" || !inWindow(day) {
 			continue
 		}
-		d1[d1Key{day, code}] = struct {
-			score float64
-			state string
-		}{score, strings.ToLower(strings.TrimSpace(st))}
+		d1[d1Key{day, code}] = d1Val{
+			score: score, d2: d2v, d3: d3v, d4: d4v,
+			state: strings.ToLower(strings.TrimSpace(st)),
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -254,22 +365,13 @@ func runNShapeCalib(args []string) (string, error) {
 		return "neutral"
 	}
 
-	// ── 事件装配：d1_scores 每行一条事件；若 signal_live 有 buy:n_shape 但无 D1 行记 absent ──
-	events := make([]eventstudy.Event, 0, len(d1))
-	for k, v := range d1 {
-		dayT := calibDayTime(k.day)
-		if dayT.IsZero() {
-			continue
-		}
-		events = append(events, eventstudy.Event{
-			Strategy: "n_shape",
-			Code:     k.code,
-			Day:      dayT,
-			Score:    v.score,
-			State:    classify(v.score, v.state),
-		})
+	// signal_live 可选：读 buy:n_shape 键（及 at 时间戳），补 absent 事件并给事件归时间桶。
+	type absentEvent struct {
+		dayC, code string
+		bucket     int
 	}
-	// signal_live 可选：读 buy:n_shape 键，补 absent 事件。
+	sigAt := map[d1Key]time.Time{}
+	absentEvents := []absentEvent{}
 	if ok, err := calibTableExists(live, "signal_live"); err != nil {
 		return "", fmt.Errorf("检查 signal_live 失败: %w", err)
 	} else if ok {
@@ -278,13 +380,25 @@ func runNShapeCalib(args []string) (string, error) {
 			return "", fmt.Errorf("读 signal_live 列失败: %w", err)
 		}
 		if liveCols["day"] && liveCols["key"] {
-			lrows, err := live.Query(`SELECT day, key FROM signal_live WHERE key LIKE 'buy:%:n_shape:%'`)
+			hasAt := liveCols["at"]
+			if !hasAt {
+				notes = append(notes, "signal_live 缺 at 列，time_buckets 全部归 unknown")
+			}
+			sel := "day, key"
+			if hasAt {
+				sel += ", COALESCE(at,'')"
+			}
+			lrows, err := live.Query(`SELECT ` + sel + ` FROM signal_live WHERE key LIKE 'buy:%:n_shape:%'`)
 			if err != nil {
 				return "", fmt.Errorf("查询 signal_live 失败: %w", err)
 			}
 			for lrows.Next() {
-				var day, key string
-				if err := lrows.Scan(&day, &key); err != nil {
+				var day, key, atRaw string
+				dst := []interface{}{&day, &key}
+				if hasAt {
+					dst = append(dst, &atRaw)
+				}
+				if err := lrows.Scan(dst...); err != nil {
 					lrows.Close()
 					return "", fmt.Errorf("读取 signal_live 行失败: %w", err)
 				}
@@ -297,13 +411,21 @@ func runNShapeCalib(args []string) (string, error) {
 					continue
 				}
 				code := parts[1]
+				bucket := 0
+				if hasAt {
+					if at := calibParseAt(atRaw); !at.IsZero() {
+						bucket = calibTimeBucket(at)
+						sigAt[d1Key{dayC, calibPureCode(code)}] = at
+					}
+				}
 				if _, ok := d1[d1Key{dayC, code}]; ok {
 					continue
 				}
 				// 裸码与 ts_code 形态都可能出现：任一命中即视为已有 D1 行。
 				found := false
 				for dk := range d1 {
-					if dk.day == dayC && (dk.code == code || strings.HasPrefix(dk.code, code+".")) {
+					if dk.day == dayC && (dk.code == code || strings.HasPrefix(dk.code, code+".") ||
+						calibPureCode(dk.code) == calibPureCode(code)) {
 						found = true
 						break
 					}
@@ -315,13 +437,7 @@ func runNShapeCalib(args []string) (string, error) {
 				if dayT.IsZero() {
 					continue
 				}
-				events = append(events, eventstudy.Event{
-					Strategy: "n_shape",
-					Code:     code,
-					Day:      dayT,
-					Score:    0,
-					State:    "absent",
-				})
+				absentEvents = append(absentEvents, absentEvent{dayC: dayC, code: code, bucket: bucket})
 			}
 			if err := lrows.Err(); err != nil {
 				lrows.Close()
@@ -333,6 +449,44 @@ func runNShapeCalib(args []string) (string, error) {
 		}
 	} else {
 		notes = append(notes, "未发现 signal_live 表，absent 事件计数为 0")
+	}
+	notes = append(notes, "time_buckets 按 signal_live.at 北京时间半小时格归桶，缺 at 归 unknown")
+
+	// ── 事件装配：d1_scores 每行一条事件；signal_live 有 buy:n_shape 但无 D1 行记 absent ──
+	events := make([]eventstudy.Event, 0, len(d1)+len(absentEvents))
+	for k, v := range d1 {
+		dayT := calibDayTime(k.day)
+		if dayT.IsZero() {
+			continue
+		}
+		ev := eventstudy.Event{
+			Strategy: "n_shape",
+			Code:     k.code,
+			Day:      dayT,
+			Score:    v.score,
+			State:    classify(v.score, v.state),
+			D2:       v.d2,
+			D3:       v.d3,
+			D4:       v.d4,
+		}
+		if at, ok := sigAt[d1Key{k.day, calibPureCode(k.code)}]; ok && !at.IsZero() {
+			ev.Bucket = calibTimeBucket(at)
+		}
+		events = append(events, ev)
+	}
+	for _, ae := range absentEvents {
+		dayT := calibDayTime(ae.dayC)
+		if dayT.IsZero() {
+			continue
+		}
+		events = append(events, eventstudy.Event{
+			Strategy: "n_shape",
+			Code:     ae.code,
+			Day:      dayT,
+			Score:    0,
+			State:    "absent",
+			Bucket:   ae.bucket,
+		})
 	}
 
 	// 按日、分数排序，保持确定性。
@@ -461,8 +615,11 @@ func runNShapeCalib(args []string) (string, error) {
 		if len(ll) > 0 {
 			sum := 0.0
 			wins := 0
+			mfeSum, maeSum := 0.0, 0.0
 			for _, l := range ll {
 				sum += l.Fwd5Excess
+				mfeSum += l.MFE
+				maeSum += l.MAE
 				if l.Fwd5Excess > 0 {
 					wins++
 				}
@@ -470,8 +627,101 @@ func runNShapeCalib(args []string) (string, error) {
 			stat.MeanFwd5Excess = sum / float64(len(ll))
 			stat.CostAdjusted = eventstudy.CostAdjustedMean(ll, *costBps)
 			stat.HitRate = float64(wins) / float64(len(ll))
+			stat.MeanMFE = mfeSum / float64(len(ll))
+			stat.MeanMAE = maeSum / float64(len(ll))
 		}
 		d1States[st] = stat
+	}
+	// 整体 MFE/MAE：已标注事件的均值（与均值收益同一分母）。
+	mfeAll, maeAll := 0.0, 0.0
+	labeledN := 0
+	for i, lb := range labels {
+		if !labeledFlag[i] {
+			continue
+		}
+		labeledN++
+		mfeAll += lb.MFE
+		maeAll += lb.MAE
+	}
+	mfeMean, maeMean := 0.0, 0.0
+	if labeledN > 0 {
+		mfeMean = mfeAll / float64(labeledN)
+		maeMean = maeAll / float64(labeledN)
+	}
+	// D1/D2/D3/D4 分项贡献：事件级各分项均值与按 D1 状态均值。
+	stateMeanComp := func(get func(eventstudy.Event) float64) (float64, map[string]float64) {
+		if len(events) == 0 {
+			return 0, map[string]float64{}
+		}
+		sum := 0.0
+		acc := map[string]float64{}
+		cnt := map[string]int{}
+		for _, ev := range events {
+			v := get(ev)
+			sum += v
+			acc[ev.State] += v
+			cnt[ev.State]++
+		}
+		byState := map[string]float64{}
+		for st, s := range acc {
+			if cnt[st] > 0 {
+				byState[st] = s / float64(cnt[st])
+			}
+		}
+		return sum / float64(len(events)), byState
+	}
+	compContrib := map[string]nshapeCalibComponentStat{}
+	compDefs := []struct {
+		key string
+		get func(eventstudy.Event) float64
+		src string
+	}{
+		{"d1", func(e eventstudy.Event) float64 { return e.Score }, "d1_scores.score"},
+		{"d2", func(e eventstudy.Event) float64 { return e.D2 }, compSource},
+		{"d3", func(e eventstudy.Event) float64 { return e.D3 }, compSource},
+		{"d4", func(e eventstudy.Event) float64 { return e.D4 }, compSource},
+	}
+	for _, def := range compDefs {
+		mean, byState := stateMeanComp(def.get)
+		compContrib[def.key] = nshapeCalibComponentStat{
+			N: len(events), Mean: mean, ByState: byState, Source: def.src,
+		}
+	}
+	// 时间桶：按事件北京时间半小时格聚合（缺 at 归 unknown）。
+	type bucketAcc struct {
+		n, labeled             int
+		sumFwd, sumMFE, sumMAE float64
+		wins                   int
+	}
+	bacc := map[string]*bucketAcc{}
+	for i, ev := range events {
+		key := calibBucketKey(ev.Bucket)
+		acc := bacc[key]
+		if acc == nil {
+			acc = &bucketAcc{}
+			bacc[key] = acc
+		}
+		acc.n++
+		if labeledFlag[i] {
+			acc.labeled++
+			acc.sumFwd += labels[i].Fwd5Excess
+			acc.sumMFE += labels[i].MFE
+			acc.sumMAE += labels[i].MAE
+			if labels[i].Fwd5Excess > 0 {
+				acc.wins++
+			}
+		}
+	}
+	timeBuckets := map[string]nshapeCalibBucketStat{}
+	for key, acc := range bacc {
+		stat := nshapeCalibBucketStat{N: acc.n, Labeled: acc.labeled}
+		if acc.labeled > 0 {
+			stat.MeanFwd5Excess = acc.sumFwd / float64(acc.labeled)
+			stat.HitRate = float64(acc.wins) / float64(acc.labeled)
+			stat.MeanMFE = acc.sumMFE / float64(acc.labeled)
+			stat.MeanMAE = acc.sumMAE / float64(acc.labeled)
+		}
+		timeBuckets[key] = stat
 	}
 
 	// ── 分箱与阈值建议（只在样本达标时给非空建议）──────────────────────────
@@ -634,24 +884,28 @@ func runNShapeCalib(args []string) (string, error) {
 		toLabel = events[len(events)-1].Day.Format("2006-01-02")
 	}
 	report := nshapeCalibReport{
-		Strategy:        "n_shape",
-		From:            fromLabel,
-		To:              toLabel,
-		Horizon:         *horizon,
-		MinSamples:      *minSamples,
-		CostBps:         *costBps,
-		N:               len(events),
-		D1States:        d1States,
-		StateThresholds: stateThresholds,
-		RankQuantiles:   quantiles,
-		RankCutoffs:     rankCutoffs,
-		WalkForward:     wf,
-		D4MACDCoverage:  d4cov,
-		FillsRead:       fillsRead,
-		ScoreBins:       bins,
-		ProposedParams:  proposed,
-		Applied:         false,
-		Notes:           notes,
+		Strategy:               "n_shape",
+		From:                   fromLabel,
+		To:                     toLabel,
+		Horizon:                *horizon,
+		MinSamples:             *minSamples,
+		CostBps:                *costBps,
+		N:                      len(events),
+		MFE:                    mfeMean,
+		MAE:                    maeMean,
+		D1States:               d1States,
+		StateThresholds:        stateThresholds,
+		RankQuantiles:          quantiles,
+		RankCutoffs:            rankCutoffs,
+		WalkForward:            wf,
+		D4MACDCoverage:         d4cov,
+		ComponentContributions: compContrib,
+		TimeBuckets:            timeBuckets,
+		FillsRead:              fillsRead,
+		ScoreBins:              bins,
+		ProposedParams:         proposed,
+		Applied:                false,
+		Notes:                  notes,
 	}
 
 	dir := filepath.Join(*outDir, "artifacts", "research")

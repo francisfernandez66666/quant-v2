@@ -422,6 +422,7 @@ def test_ns_macd_state_readout_on_ctx():
 
 def test_min_one_lot_fallback_and_order_cap():
     """min-one-lot: buy amount < 1 lot -> buy exactly one lot unless cap < lot cost."""
+    # 单笔帽小于一手成本：拒单并落 signal_below_one_lot_cap 读数。
     params = baked_params()
     params["n_shape_min_one_lot"] = 1
     params["ladder_buy_amount"] = 5.0
@@ -431,6 +432,24 @@ def test_min_one_lot_fallback_and_order_cap():
     assert rules_nshape.rule_n_shape(params, ctx) is None
     assert ctx.get("_n_shape_skip") == "signal_below_one_lot_cap"
     assert ctx.get("_n_shape_signal_fail") == "signal_below_one_lot_cap"
+    fail_info = ctx.get("_n_shape_signal_fail_info") or {}
+    assert fail_info.get("reason") == "signal_below_one_lot_cap"
+    assert fail_info.get("price") == pytest.approx(11.2)
+    assert fail_info.get("one_lot_cost") == pytest.approx(cap)
+    assert fail_info.get("ladder_buy_amount") == pytest.approx(5.0)
+    assert fail_info.get("max_order_amount") == pytest.approx(cap - 1.0)
+    # 旧档（开关 0）仍拒 signal_unbuildable，但同样记录失败读数。
+    params_legacy = dict(params)
+    params_legacy["n_shape_min_one_lot"] = 0
+    ctx_legacy = base_ctx()
+    assert rules_nshape.rule_n_shape(params_legacy, ctx_legacy) is None
+    assert ctx_legacy.get("_n_shape_skip") == "signal_unbuildable"
+    assert ctx_legacy.get("_n_shape_signal_fail") == "below_one_lot"
+    legacy_info = ctx_legacy.get("_n_shape_signal_fail_info") or {}
+    assert legacy_info.get("reason") == "below_one_lot"
+    assert legacy_info.get("price") == pytest.approx(11.2)
+    assert legacy_info.get("one_lot_cost") == pytest.approx(cap)
+    assert legacy_info.get("ladder_buy_amount") == pytest.approx(5.0)
     # Cap covers one lot -> returns exactly one lot.
     params_ok = dict(params)
     params_ok["max_order_amount"] = cap + 1.0

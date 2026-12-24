@@ -8361,6 +8361,21 @@ def _rule_state_note(summary, kind, ctx):
             macd = "absent"
         _key = "macd_" + macd
         bucket[_key] = int(bucket.get(_key) or 0) + 1
+        _fail = ctx.get("_n_shape_signal_fail")
+        if _fail:
+            _info = ctx.get("_n_shape_signal_fail_info")
+            if not isinstance(_info, dict):
+                _info = {}
+            _frow = {
+                "reason": str(_info.get("reason") or _fail),
+                "symbol": str(_info.get("symbol") or ctx.get("symbol") or ""),
+                "price": _info.get("price"),
+                "one_lot_cost": _info.get("one_lot_cost"),
+                "ladder_buy_amount": _info.get("ladder_buy_amount"),
+            }
+            if _info.get("max_order_amount") is not None:
+                _frow["max_order_amount"] = _info.get("max_order_amount")
+            summary.setdefault("ns_signal_fail", []).append(_frow)
     except Exception:  # noqa: BLE001 - readout only, never blocks trading
         pass
 
@@ -10015,6 +10030,40 @@ def _log_rule_state_readouts(summary):
             if keys:
                 _log("ns_buy_gates total=%d %s" % (
                     total, " ".join("%s=%d" % (k, int(table.get(k) or 0)) for k in keys)))
+    except Exception:  # noqa: BLE001 - readout only
+        pass
+    # NSHAPE-EVENT-QUANT: per-trace VWAP pullback diagnostics (read-only).
+    try:
+        traces = summary.get("ns_vwap_traces") or []
+        if isinstance(traces, list):
+            for tr in traces:
+                if not isinstance(tr, dict):
+                    continue
+                _log("ns_vwap_trace symbol=%s short=%s vwap=%.4f last=%.4f target=%.4f pct_eff=%.4f gap_eff=%.4f" % (
+                    str(tr.get("symbol") or "-"), str(tr.get("short") or "-"),
+                    float(tr.get("vwap") or 0.0), float(tr.get("last") or 0.0),
+                    float(tr.get("target") or 0.0), float(tr.get("pct_eff") or 0.0),
+                    float(tr.get("gap_eff") or 0.0)))
+    except Exception:  # noqa: BLE001 - readout only
+        pass
+    # NSHAPE-EVENT-QUANT: min-one-lot signal failure diagnostics (read-only).
+    try:
+        fails = summary.get("ns_signal_fail") or []
+        if isinstance(fails, list):
+            for row in fails:
+                if not isinstance(row, dict):
+                    continue
+                _price = row.get("price")
+                _cost = row.get("one_lot_cost")
+                _amt = row.get("ladder_buy_amount")
+                _cap = row.get("max_order_amount")
+                _log("ns_signal_fail symbol=%s reason=%s price=%s one_lot_cost=%s ladder_buy_amount=%s max_order_amount=%s" % (
+                    str(row.get("symbol") or "-"),
+                    str(row.get("reason") or "-"),
+                    ("%.4f" % float(_price)) if _price is not None else "-",
+                    ("%.4f" % float(_cost)) if _cost is not None else "-",
+                    ("%.2f" % float(_amt)) if _amt is not None else "-",
+                    ("%.2f" % float(_cap)) if _cap is not None else "-"))
     except Exception:  # noqa: BLE001 - readout only
         pass
 

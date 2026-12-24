@@ -22731,7 +22731,7 @@ CNT176=$((CNT176 + 1))
 grep -qF 'd1.Score < 0 { // §NEWS-GATE：负分=明确利空' internal/engine/sell_shadow.go \
 	|| fail176 "卖出影子未按负分判定利空"
 CNT176=$((CNT176 + 1))
-grep -qF 'Blocked: d.Score < 0, Reason: d.Reason' internal/engine/engine_core.go \
+grep -qF 'Blocked: d.Score < 0, Reason: d.Reason' internal/engine/d1_persist_20261224.go \
 	|| fail176 "d1_scores 落库未按 Score<0 派生 blocked 列（历史兼容语义）"
 CNT176=$((CNT176 + 1))
 grep -qF 's.D1Blocked = d1.Score < 0' internal/engine/engine_signal.go \
@@ -24425,7 +24425,7 @@ grep -qE 'Level +string.*新闻级别' internal/store/d1_scores.go || fail199 "D
 CNT199=$((CNT199 + 1))
 grep -qF 'created_at, level, state)' internal/store/d1_scores.go || fail199 "Upsert 未写 level/state 列"
 CNT199=$((CNT199 + 1))
-grep -qF 'Reason: d.Reason, Level: d.Level' internal/engine/engine_core.go || fail199 "engine 落库写入点未带出 Level"
+grep -qF 'Reason: d.Reason, Level: d.Level' internal/engine/d1_persist_20261224.go || fail199 "engine 落库写入点未带出 Level"
 
 # ④ pregen 烘值：SELECT 带 level + propagation 三态口径（个股 not in → False）。
 CNT199=$((CNT199 + 1))
@@ -46703,6 +46703,7 @@ SRC401_KNOB="$(gate_src_path internal/strategies/n_shape/knobs.go)"
 SRC401_DERIVE="$(gate_src_path internal/strategies/n_shape/derive_carrier.go)"
 SRC401_NWAVE="$(gate_src_path internal/combat_agent/nwave.go)"
 SRC401_ENGINE="$(gate_src_path internal/engine/engine_core.go)"
+SRC401_D1PERSIST="$(gate_src_path internal/engine/d1_persist_20261224.go)"
 
 # ① Python 载体纯 ASCII + 正锁/负锁
 CNT401=$((CNT401 + 1))
@@ -46739,13 +46740,21 @@ if grep_q '(^|[^a-zA-Z_])time\.Now\(' F401_NW; then fail401 "nwave.go 仍依赖 
 grep_q 'cntime.Now()' F401_NW F || fail401 "nwave.go 缺 cntime.Now()"
 CNT401=$((CNT401 + 1))
 F401_ENG=$(cat "$SRC401_ENGINE")
-grep_q 'cntime.Now().Format("2006-01-02")' F401_ENG F || fail401 "engine_core D1 落库日期未走 cntime"
+grep_q 'persistD1Scores(e.d1Store, d1Scores)' F401_ENG F || fail401 "engine_core D1 落库未走 persistD1Scores"
+CNT401=$((CNT401 + 1))
+F401_D1P=$(cat "$SRC401_D1PERSIST")
+grep_q 'cntime.Now().Format("2006-01-02")' F401_D1P F || fail401 "D1 落库日期未走 cntime"
+grep_q 'state = "pending"' F401_D1P F || fail401 "D1 RetryPending 未写 pending 状态"
+T401_ENG_T=$(cat internal/engine/d1_persist_20261224_test.go 2>/dev/null)
+grep_q 'func TestPersistD1ScoresPendingAndScoredUnderUTCHost(' T401_ENG_T F || fail401 "D1 落库测试缺用例"
+T401_NW_T=$(cat internal/combat_agent/nwave_tz_test.go 2>/dev/null)
+grep_q 'func TestWaveTrackerUsesBeijingTradingDayUnderUTCHost(' T401_NW_T F || fail401 "nwave 时区测试缺用例"
 
 # ④ 盒端分钟 MACD 正锁
 F401_IS=$(cat "$SRC401_IS")
 for tok in 'def _n_shape_minute_macd(' 'minute_macd_dif' 'minute_macd_dea' \
   'n_shape_macd_cache_ttl_sec' 'n_shape_macd_max_codes_per_round' 'rule_state kind=n_shape' \
-  'ns_buy_gates total='; do
+  'ns_buy_gates total=' 'ns_vwap_trace symbol=' 'ns_signal_fail symbol='; do
   CNT401=$((CNT401 + 1))
   grep_q "$tok" F401_IS F || fail401 "qmt_internal_strategy.py 缺正锁：${tok}"
 done
@@ -46805,6 +46814,7 @@ for name in test_switch_off_zero_reads test_48_bars_macd_matches_pure_function_a
 done
 T401_GATE=$(cat qmt_gateway/tests/test_nshape_buy_gates_20261224.py 2>/dev/null)
 for name in test_rule_state_and_ns_buy_gates_readout_order \
+  test_vwap_trace_and_signal_fail_readouts \
   test_cross_sectional_rank_helpers_and_deferred_gate; do
   CNT401=$((CNT401 + 1))
   grep_q "def ${name}(" T401_GATE F || fail401 "买入闸测试缺用例：${name}"
@@ -46849,7 +46859,8 @@ P402_OPEN=$(awk '/store.Open\(/ { print NR; exit }' "$SRC402_MAIN")
 FN402_CALIB=$(cat "$SRC402_CALIB")
 for tok in 'mode=ro' '_pragma=query_only(1)' 'applied' 'n_shape_calib_' \
   'd1_scores' 'daybars' 'signal_live' 'minute_klines' 'fills_effective' \
-  'eventstudy.WalkForward' 'eventstudy.RankPct' 'eventstudy.BinnedCalib'; do
+  'eventstudy.WalkForward' 'eventstudy.RankPct' 'eventstudy.BinnedCalib' \
+  'ComponentContributions' 'TimeBuckets' 'json:"mfe"' 'json:"mean_mfe"'; do
   CNT402=$((CNT402 + 1))
   grep_q "$tok" FN402_CALIB F || fail402 "nshape_calib.go 缺正锁：${tok}"
 done
@@ -46915,7 +46926,7 @@ for name in TestRankPctCrossSection TestGroupByState TestBinnedCalibBoundariesAn
   grep_q "func ${name}(" T402_EVS_T F || fail402 "eventstudy 缺用例：${name}"
 done
 T402_CAL_T=$(cat cmd/research/nshape_calib_test.go 2>/dev/null)
-for name in TestNShapeCalibReadOnlyAndSchema TestNShapeCalibMissingTables TestNShapeCalibOldD1NoStateColumn; do
+for name in TestNShapeCalibReadOnlyAndSchema TestNShapeCalibMissingTables TestNShapeCalibOldD1NoStateColumn TestNShapeCalibComponentColumns; do
   CNT402=$((CNT402 + 1))
   grep_q "func ${name}(" T402_CAL_T F || fail402 "cmd/research 缺用例：${name}"
 done

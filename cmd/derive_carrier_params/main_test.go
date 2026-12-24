@@ -169,6 +169,71 @@ func TestDeriveSellPriceRefreshKnobs(t *testing.T) {
 	}
 }
 
+// TestDeriveNShapeEventQuantKeys §NSHAPE-EVENT-QUANT（2026-12-24）：collectNShape 必须包含
+// 新增 D1 四态/校准/分钟 MACD/最小一手/排名/VWAP 覆盖键，且默认全关（0/哨兵值）。
+func TestDeriveNShapeEventQuantKeys(t *testing.T) {
+	c := newCollector()
+	collectNShape(c)
+	offDefaults := map[string]float64{
+		"n_shape_d1_semantics":                0,
+		"n_shape_d1_zero_neutral":             0,
+		"n_shape_threshold_zero":              0,
+		"n_shape_d1_calibration":              0,
+		"n_shape_d4_macd_enabled":             0,
+		"n_shape_min_one_lot":                 0,
+		"n_shape_confirm_observe_early":       0,
+		"n_shape_rank_enabled":                0,
+		"n_shape_rank_min_pct":                0,
+		"vwap_pullback_pct_n_shape":           0,
+		"max_signal_vwap_premium_pct_n_shape": -1,
+	}
+	for key, want := range offDefaults {
+		raw, ok := c.params[key]
+		if !ok {
+			t.Fatalf("collectNShape missing key %q", key)
+		}
+		got, ok := raw.(float64)
+		if !ok {
+			if iv, isInt := raw.(int); isInt {
+				got = float64(iv)
+			} else {
+				t.Fatalf("%s 类型非数值: %T", key, raw)
+			}
+		}
+		if got != want {
+			t.Fatalf("%s = %v, want %v", key, got, want)
+		}
+	}
+	for key, want := range map[string]float64{
+		"n_shape_macd_fast":                12,
+		"n_shape_macd_slow":                26,
+		"n_shape_macd_signal":              9,
+		"n_shape_macd_window_bars":         48,
+		"n_shape_macd_min_bars":            34,
+		"n_shape_macd_cache_ttl_sec":       60,
+		"n_shape_macd_max_codes_per_round": 8,
+		"n_shape_macd_fetch_count":         240,
+		"n_shape_rank_min_candidates":      5,
+	} {
+		raw, ok := c.params[key]
+		if !ok {
+			t.Fatalf("collectNShape missing key %q", key)
+		}
+		var got float64
+		switch v := raw.(type) {
+		case float64:
+			got = v
+		case int:
+			got = float64(v)
+		default:
+			t.Fatalf("%s 类型非数值: %T", key, raw)
+		}
+		if got != want {
+			t.Fatalf("%s = %v (%T), want %v", key, raw, raw, want)
+		}
+	}
+}
+
 // TestDeriveMaxDrawdownPctTriState 默认仍 0.1；账号配置显式 0 经 MaxDrawdownPctOf 派生输出 0（关闭）。
 func TestDeriveMaxDrawdownPctTriState(t *testing.T) {
 	c := newCollector()

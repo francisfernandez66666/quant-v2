@@ -2,6 +2,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 )
@@ -50,5 +51,45 @@ func TestD1ScoresStateColumnAndOnDate(t *testing.T) {
 	}
 	if len(createdAt) != 19 {
 		t.Fatalf("created_at 格式异常: %q", createdAt)
+	}
+}
+
+// 旧库升级：仅有旧 7 列的 d1_scores 在 Open 后必须补出 state 列，旧行默认 scored（可读回）。
+func TestD1ScoresOldSchemaMigrationDefaultsScored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE d1_scores (
+		date TEXT NOT NULL,
+		code TEXT NOT NULL,
+		score REAL NOT NULL DEFAULT 0,
+		blocked INTEGER NOT NULL DEFAULT 0,
+		reason TEXT DEFAULT '',
+		created_at TEXT NOT NULL,
+		level TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (date, code))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO d1_scores(date,code,score,blocked,reason,created_at,level)
+		VALUES ('2026-12-01','600000',18,0,'旧行','2026-12-01 10:00:00','个股')`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	// Open 跑迁移（补 state 列），再开一次验幂等。
+	for i := 0; i < 2; i++ {
+		db, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open #%d: %v", i, err)
+		}
+		row, ok, err := db.D1ScoreOnDate("600000", "2026-12-01")
+		if err != nil || !ok {
+			t.Fatalf("旧行读回失败: ok=%v err=%v", ok, err)
+		}
+		if row.State != "scored" || row.Score != 18 || row.Level != "个股" {
+			t.Fatalf("旧行升级后应为 scored/18/个股: %+v", row)
+		}
+		db.Close()
 	}
 }

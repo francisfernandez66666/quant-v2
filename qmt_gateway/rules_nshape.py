@@ -664,6 +664,14 @@ def rule_n_shape(params, ctx, side_hint=""):
             if cap > zero and one_lot_cost > cap:
                 if isinstance(ctx, dict):
                     ctx["_n_shape_signal_fail"] = "signal_below_one_lot_cap"
+                    ctx["_n_shape_signal_fail_info"] = {
+                        "reason": "signal_below_one_lot_cap",
+                        "price": float(cur_price),
+                        "one_lot_cost": float(one_lot_cost),
+                        "ladder_buy_amount": float(buy_amount),
+                        "max_order_amount": float(cap),
+                        "symbol": ctx.get("symbol"),
+                    }
                 return _ns_decline(ctx, "signal_below_one_lot_cap")
             qty = int(lot)
             amount = qty * cur_price
@@ -680,6 +688,16 @@ def rule_n_shape(params, ctx, side_hint=""):
         if signal is None:
             if isinstance(ctx, dict):
                 ctx["_n_shape_signal_fail"] = "below_one_lot"
+                fail_lot = _ns_num(params.get("lot_size"))
+                fail_cost = (fail_lot * cur_price) if (fail_lot is not None and fail_lot > zero and cur_price is not None and cur_price > zero) else None
+                fail_amt = _ns_num(buy_amount)
+                ctx["_n_shape_signal_fail_info"] = {
+                    "reason": "below_one_lot",
+                    "price": cur_price,
+                    "one_lot_cost": fail_cost,
+                    "ladder_buy_amount": fail_amt,
+                    "symbol": ctx.get("symbol"),
+                }
             return _ns_decline(ctx, "signal_unbuildable")
     # Score readout travels with the signal so the round log can be reconciled with
     # the cloud's d1/d2/d3/d4 for the same name and second.

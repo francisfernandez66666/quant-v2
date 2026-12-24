@@ -73,6 +73,9 @@ func makeCalibFixture(t *testing.T, withD1 bool) string {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO signal_live(user_id,day,key,at) VALUES
+		('u','20261201','buy:600000.SH:n_shape:20261201','2026-12-01T09:35:00+08:00'),
+		('u','20261202','buy:600000.SH:n_shape:20261202','2026-12-02T10:05:00+08:00'),
+		('u','20261201','buy:600001.SH:n_shape:20261201','2026-12-01T14:55:00+08:00'),
 		('u','20261202','buy:600002.SH:n_shape:20261202','2026-12-02T09:40:00+08:00')`); err != nil {
 		t.Fatal(err)
 	}
@@ -164,10 +167,18 @@ func TestNShapeCalibReadOnlyAndSchema(t *testing.T) {
 	if applied, ok := rep["applied"].(bool); !ok || applied {
 		t.Fatalf("applied 必须恒为 false: %v", rep["applied"])
 	}
-	for _, key := range []string{"from", "to", "cost_bps", "d1_states", "state_thresholds",
-		"rank_quantiles", "walk_forward", "d4_macd_coverage", "proposed_params", "notes"} {
+	for _, key := range []string{"from", "to", "cost_bps", "mfe", "mae", "d1_states",
+		"state_thresholds", "rank_quantiles", "walk_forward", "d4_macd_coverage",
+		"component_contributions", "time_buckets", "proposed_params", "notes"} {
 		if _, ok := rep[key]; !ok {
 			t.Fatalf("产物缺字段 %q: %v", key, rep)
+		}
+	}
+	for _, key := range []string{"mfe", "mae"} {
+		if v, ok := rep[key].(float64); !ok {
+			t.Fatalf("%s 应为数值: %T %v", key, rep[key], rep[key])
+		} else {
+			_ = v
 		}
 	}
 	states, ok := rep["d1_states"].(map[string]interface{})
@@ -179,9 +190,45 @@ func TestNShapeCalibReadOnlyAndSchema(t *testing.T) {
 		if !ok {
 			t.Fatalf("d1_states 缺 %s", st)
 		}
-		if _, ok := obj["n"]; !ok {
-			t.Fatalf("d1_states.%s 缺 n", st)
+		for _, f := range []string{"n", "mean_mfe", "mean_mae"} {
+			if _, ok := obj[f]; !ok {
+				t.Fatalf("d1_states.%s 缺 %s: %v", st, f, obj)
+			}
 		}
+	}
+	comps, ok := rep["component_contributions"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("component_contributions 非法: %T", rep["component_contributions"])
+	}
+	for _, leg := range []string{"d1", "d2", "d3", "d4"} {
+		obj, ok := comps[leg].(map[string]interface{})
+		if !ok {
+			t.Fatalf("component_contributions 缺 %s", leg)
+		}
+		for _, f := range []string{"n", "mean", "by_state", "source"} {
+			if _, ok := obj[f]; !ok {
+				t.Fatalf("component_contributions.%s 缺 %s: %v", leg, f, obj)
+			}
+		}
+	}
+	buckets, ok := rep["time_buckets"].(map[string]interface{})
+	if !ok || len(buckets) == 0 {
+		t.Fatalf("time_buckets 非法/为空: %T %v", rep["time_buckets"], rep["time_buckets"])
+	}
+	for _, bk := range []string{"unknown", "09:30-10:00", "10:00-10:30", "14:30-15:00"} {
+		obj, ok := buckets[bk].(map[string]interface{})
+		if !ok {
+			t.Fatalf("time_buckets 缺桶 %s: %v", bk, buckets)
+		}
+		if _, ok := obj["n"]; !ok {
+			t.Fatalf("time_buckets.%s 缺 n", bk)
+		}
+		if _, ok := obj["mean_mfe"]; !ok {
+			t.Fatalf("time_buckets.%s 缺 mean_mfe", bk)
+		}
+	}
+	if got := buckets["09:30-10:00"].(map[string]interface{})["n"].(float64); got != 2 {
+		t.Fatalf("09:30-10:00 桶应有 2 条事件, 实得 %v", got)
 	}
 	// 五态计数：positive=3 (72/60/66/64? actually 4 rows >0: 72,60,66,64), neutral=1, negative=1, pending=1, absent=1
 	wantN := map[string]float64{"positive": 4, "neutral": 1, "negative": 1, "pending": 1, "absent": 1}
@@ -280,5 +327,64 @@ func TestNShapeCalibOldD1NoStateColumn(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("旧库应在 notes 标注无 state 列: %v", notes)
+	}
+}
+
+// d1_scores 若带 d2/d3/d4 分项列：component_contributions 必须按状态/整体读取真实均值。
+func TestNShapeCalibComponentColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "comp.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE d1_scores (
+		date TEXT, code TEXT, score REAL, state TEXT DEFAULT 'scored',
+		d2 REAL DEFAULT 0, d3 REAL DEFAULT 0, d4 REAL DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE daybars (ts_code TEXT, trade_date TEXT, close REAL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO d1_scores(date,code,score,state,d2,d3,d4) VALUES
+		('2026-12-01','600000.SH',30,'scored',12,8,5),
+		('2026-12-01','600001.SH',20,'scored',6,4,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO daybars(ts_code,trade_date,close) VALUES
+		('600000.SH','20261201',10),('600000.SH','20261202',11),
+		('600000.SH','20261207',12),('600000.SH','20261208',13),
+		('600001.SH','20261201',10),('600001.SH','20261202',10.5),
+		('600001.SH','20261207',11),('600001.SH','20261208',11.5)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	artifact, err := runNShapeCalib([]string{
+		"--research-db", path, "--horizon", "1", "--min-samples", "1", "--out", t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("runNShapeCalib: %v", err)
+	}
+	raw, _ := os.ReadFile(artifact)
+	var rep struct {
+		ComponentContributions map[string]struct {
+			N       int                `json:"n"`
+			Mean    float64            `json:"mean"`
+			ByState map[string]float64 `json:"by_state"`
+			Source  string             `json:"source"`
+		} `json:"component_contributions"`
+		Notes []string `json:"notes"`
+	}
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatal(err)
+	}
+	d2 := rep.ComponentContributions["d2"]
+	if d2.N != 2 || d2.Mean != 9 || d2.ByState["positive"] != 9 {
+		t.Fatalf("d2 分项贡献读取不对: %+v", d2)
+	}
+	if got := rep.ComponentContributions["d3"].Mean; got != 6 {
+		t.Fatalf("d3 分项均值应为 6, got %v", got)
+	}
+	if got := rep.ComponentContributions["d4"].Mean; got != 3 {
+		t.Fatalf("d4 分项均值应为 3, got %v", got)
 	}
 }

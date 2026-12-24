@@ -831,28 +831,12 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 	e.mu.Unlock()
 
 	// 历史 D1 方案B·攒数据：本轮真实 LLM 评分按日落库 d1_scores（幂等覆盖），
-	// 攒够数据后 N 形回放按触发日 JOIN 当日真实分。重试占位（RetryPending，分数 0）
-	// 不入库；落库失败仅记日志，绝不影响打分主流程。
+	// 重试占位写 state=pending 留痕；落库失败仅记日志，绝不影响打分主流程。
 	// 存放库与实盘账本分离（e.d1Store）——d1_scores 属研究侧数据，落 trading.db 而非 live.db。
-	// English: persist this round's real LLM D1 scores per day (idempotent) so N-shape replay can
-	// later join the real trigger-day score. Retry placeholders are skipped; failures only log.
-	// Routes to the dedicated D1 store (trading.db), separate from the live book store.
-	if e.d1Store != nil && len(d1Scores) > 0 {
-		rows := make([]store.D1ScoreRow, 0, len(d1Scores))
-		for code, d := range d1Scores {
-			// §NSHAPE-EVENT-QUANT 2026-12-24：RetryPending 不再直接跳过——写 state=pending 行留痕
-			// （score=0 只是占位，读取方必须先看 state，不得把 pending 当 0 分中性）。
-			state := "scored"
-			if d.RetryPending {
-				state = "pending"
-			}
-			// §D1-LEVEL 2026-11-17：带出关联新闻级别，供 pregen 烘 news_propagation。
-			rows = append(rows, store.D1ScoreRow{Code: code, Score: d.Score, Blocked: d.Score < 0, Reason: d.Reason, Level: d.Level, State: state})
-		}
-		// §TZ-RACE-CI：D1 落库日期一律北京墙钟（UTC 主机不得错日）。
-		if err := e.d1Store.UpsertD1Scores(cntime.Now().Format("2006-01-02"), rows); err != nil {
-			log.Printf("[engine] D1 评分落库失败(不影响主流程): %v", err)
-		}
+	// English: persist this round's D1 scores per Beijing day (idempotent), including pending
+	// retry placeholders; routes to the dedicated D1 store (trading.db); failures only log.
+	if err := persistD1Scores(e.d1Store, d1Scores); err != nil {
+		log.Printf("[engine] D1 评分落库失败(不影响主流程): %v", err)
 	}
 
 	// §NEWS-GATE（2026-11-12）：刷新当日资讯闸快照（负分个股/板块负分/正分个股）+ 盘中反转监测

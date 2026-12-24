@@ -208,6 +208,68 @@ def test_rule_state_and_ns_buy_gates_readout_order(mod, h):
                                   "ns_buy_gates": "bad"})
 
 
+# 读数回归：ns_vwap_trace / ns_signal_fail 独立行格式、summary 汇总与畸形容器不抛。
+def test_vwap_trace_and_signal_fail_readouts(mod, h):
+    logs = []
+    orig_log = mod._log
+    mod._log = lambda msg: logs.append(msg)
+    try:
+        summary = {
+            "skipped": [], "rule_abstain": {},
+            "ns_vwap_traces": [{
+                "symbol": "600000.SH", "short": "NS600000",
+                "vwap": 10.5, "last": 10.3, "target": 10.4265,
+                "pct_eff": 0.7, "gap_eff": 1.0,
+            }],
+            "ns_signal_fail": [{
+                "symbol": "600000.SH", "reason": "below_one_lot",
+                "price": 250.0, "one_lot_cost": 25000.0,
+                "ladder_buy_amount": 20000.0,
+            }],
+        }
+        mod._log_rule_state_readouts(summary)
+        assert len(logs) == 2, logs
+        assert logs[0].startswith("ns_vwap_trace symbol=600000.SH short=NS600000 ")
+        for tok in ("vwap=10.5000", "last=10.3000", "target=10.4265",
+                    "pct_eff=0.7000", "gap_eff=1.0000"):
+            assert tok in logs[0], (tok, logs[0])
+        assert logs[1].startswith("ns_signal_fail symbol=600000.SH reason=below_one_lot ")
+        for tok in ("price=250.0000", "one_lot_cost=25000.0000",
+                    "ladder_buy_amount=20000.00", "max_order_amount=-"):
+            assert tok in logs[1], (tok, logs[1])
+        # 汇总：_rule_state_note 把 ctx 的最小一手失败信息收集进 summary["ns_signal_fail"]。
+        summary2 = {"skipped": [], "rule_abstain": {}}
+        ctx = {
+            "_n_shape_state": "positive", "_n_shape_macd_state": "absent",
+            "symbol": "600000.SH",
+            "_n_shape_signal_fail": "signal_below_one_lot_cap",
+            "_n_shape_signal_fail_info": {
+                "reason": "signal_below_one_lot_cap", "price": 250.0,
+                "one_lot_cost": 25000.0, "ladder_buy_amount": 20000.0,
+                "max_order_amount": 20000.0, "symbol": "600000.SH",
+            },
+        }
+        mod._rule_state_note(summary2, "n_shape", ctx)
+        fails = summary2["ns_signal_fail"]
+        assert len(fails) == 1
+        assert fails[0]["reason"] == "signal_below_one_lot_cap"
+        assert fails[0]["price"] == 250.0
+        assert fails[0]["one_lot_cost"] == 25000.0
+        assert fails[0]["ladder_buy_amount"] == 20000.0
+        assert fails[0]["max_order_amount"] == 20000.0
+        assert summary2["rule_state"]["n_shape"]["total"] == 1
+        # 畸形读数容器绝不抛出。
+        logs2 = []
+        mod._log = lambda msg: logs2.append(msg)
+        mod._log_rule_state_readouts({"ns_vwap_traces": "bad", "ns_signal_fail": "bad"})
+        mod._log_rule_state_readouts({
+            "ns_vwap_traces": [None], "ns_signal_fail": [None, {"symbol": "x"}],
+        })
+        assert any("ns_signal_fail symbol=x" in line for line in logs2)
+    finally:
+        mod._log = orig_log
+
+
 def test_cross_sectional_rank_helpers_and_deferred_gate(mod, h):
     assert mod.pg_cross_sectional_rank([80.0, 50.0]) == [1.0, 0.0]
     assert mod.pg_cross_sectional_rank([10.0]) == [1.0]
