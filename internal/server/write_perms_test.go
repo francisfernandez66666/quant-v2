@@ -36,6 +36,8 @@ var writeBootstrapAllowlist = map[string]string{
 	"POST /auth/login":     "登录（旧路径别名，壳端兼容保留）",
 	"POST /api/auth/login": "登录（规范路径）",
 	"POST /setup":          "一次性初始化（仅未初始化状态可用，处理器内自守）",
+	// §405：一次性激活票据换账号自有网关钥匙+短期会话（IP 频控+单次+短 TTL+hash 存储）。
+	"POST /api/qmt/box-activate": "一次性激活票据换账号自有网关钥匙+短期会话（§405；IP 频控+单次+短TTL+hash 存储）",
 }
 
 // TestWriteEndpointsAllGated 普查式收权锁：扫本包路由注册点，凡写端点（POST/PUT/PATCH/DELETE）

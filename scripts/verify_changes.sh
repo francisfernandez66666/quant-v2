@@ -13308,13 +13308,13 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 236 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
+eqkey115 ROUTES_DERIVED 238 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
 eqkey115 CALLPATH_DERIVED 192 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
 eqkey115 CALLSITES_DERIVED 197 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 236 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 LEDGER_ROWS 238 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
 eqkey115 COVERED_BY_WEB 192 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
-eqkey115 UNCALLED 44 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
+eqkey115 UNCALLED 46 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
 eqkey115 NO_BASIS 0 '「无依据」档必须为空：说不清为什么还留着＝待决策，不许混进台账假装闭合'
@@ -13385,8 +13385,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 236 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 LEDGER_ROWS 236 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 ROUTES_DERIVED 238 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 LEDGER_ROWS 238 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -44089,8 +44089,8 @@ PY
 # ⑬ 台账一致性（主仓读数）
 CNT368=$((CNT368 + 1))
 OUT368=$(python3 scripts/contract_ledger_check.py 2>&1) || fail368 "§368 ⑬ 台账核对器非零"
-for kv in 'ROUTES_DERIVED=236' 'CALLSITES_DERIVED=197' 'CALLPATH_DERIVED=192' \
-          'LEDGER_ROWS=236' 'COVERED_BY_WEB=192' 'UNCALLED=44' 'STALE_LINENO=0' \
+for kv in 'ROUTES_DERIVED=238' 'CALLSITES_DERIVED=197' 'CALLPATH_DERIVED=192' \
+          'LEDGER_ROWS=238' 'COVERED_BY_WEB=192' 'UNCALLED=46' 'STALE_LINENO=0' \
           'BROKEN_EVIDENCE=0' 'LEDGER_CHECK=GREEN'; do
     grep_q "$kv" OUT368 F || fail368 "§368 ⑬ 台账缺 $kv"
 done
@@ -47722,5 +47722,518 @@ done
 echo "ok - §406 §MINUTE-MACD-OBSERVE 锁通过（累计判定点 ${CNT406}）"
 echo ""
 
+# 407 §FRIEND-BOX-EXE（2026-12-24：Go 一键 exe 启动器 / 单构建真源 / 安全解包 / 默认关新增参数 / 受限防火墙 / 反证）
+echo "==> 407 §FRIEND-BOX-EXE（exe 启动器 / 单一构建真源 / 安全解包 / 默认关参数 / 防火墙 / 反证）..."
+CNT407=0
+B407_FAILED=0
+fail407() {
+	echo "--- FAIL: §407 $*"
+	FAIL=1
+	B407_FAILED=1
+}
+TMP407="$(mktemp -d "${TMPDIR:-/tmp}/gate407-XXXXXX" 2>/dev/null || true)"
+[ -d "${TMP407:-}" ] || { TMP407="${TMPDIR:-/tmp}/gate407-$$"; mkdir -p "$TMP407"; }
+
+# ① 物证在册
+CNT407=$((CNT407 + 1))
+BX407=scripts/build_friend_box_exe.sh
+[ -s "$BX407" ] || fail407 "构建脚本不在册（${BX407}）"
+[ -x "$BX407" ] || fail407 "构建脚本没有执行位"
+bash -n "$BX407" || fail407 "构建脚本 bash -n 不过"
+for f in main.go bundle.go extract.go staging.go sidecar.go run.go detect.go plan.go elevate_windows.go elevate_other.go main_test.go; do
+	[ -s "cmd/friend_box_setup/$f" ] || fail407 "缺 Go 源：cmd/friend_box_setup/$f"
+done
+for f in deploy/qmt-friend/ensure_firewall_rule.ps1 deploy/qmt-friend/SETUP.txt deploy/qmt-friend/README.txt \
+	qmt_gateway/tests/test_friend_box_exe.py qmt_gateway/tests/test_friend_box_activate.py; do
+	[ -s "$f" ] || fail407 "缺物证：$f"
+done
+
+# ② 单构建真源
+CNT407=$((CNT407 + 1))
+BX407_SRC=$(cat "$BX407" 2>/dev/null || true)
+grep_q 'scripts/build_friend_package.sh' BX407_SRC F || fail407 "构建脚本没调既有包构建器 build_friend_package.sh"
+BX407_CODE=$(grep -vE '^[[:space:]]*#' "$BX407" 2>/dev/null || true)
+for bad in 'SRC_LIST=' 'deny_hit' 'GW_FILES=' '--skip-build'; do
+	if grep_q "$bad" BX407_CODE F; then
+		fail407 "构建脚本不得自建白名单/绕过包构建器：${bad}"
+	fi
+done
+GO407_CODE=$(cat cmd/friend_box_setup/main.go cmd/friend_box_setup/bundle.go cmd/friend_box_setup/extract.go \
+	cmd/friend_box_setup/staging.go cmd/friend_box_setup/sidecar.go cmd/friend_box_setup/run.go \
+	cmd/friend_box_setup/detect.go cmd/friend_box_setup/plan.go cmd/friend_box_setup/elevate_windows.go \
+	cmd/friend_box_setup/elevate_other.go 2>/dev/null | grep -vE '^[[:space:]]*//' || true)
+if grep_q 'contract_fingerprint' GO407_CODE F; then
+	fail407 "Go 源不得出现 contract_fingerprint（不得造第二把契约尺）"
+fi
+if grep_q 'net/http' GO407_CODE F; then
+	fail407 "Go 源不得 import net/http（exe 不联网/不处理凭据）"
+fi
+
+# ③ 尾部与安全解包静态锁
+CNT407=$((CNT407 + 1))
+GO407_ALL=$(cat cmd/friend_box_setup/main.go cmd/friend_box_setup/bundle.go cmd/friend_box_setup/extract.go \
+	cmd/friend_box_setup/plan.go cmd/friend_box_setup/run.go cmd/friend_box_setup/staging.go \
+	cmd/friend_box_setup/sidecar.go 2>/dev/null || true)
+for tok in 'QMTBOXEXE1' 'sha256' '--wrap' '--inspect' '--extract' 'footerMagic' 'footerVersion' \
+	'maxExtractFile' 'maxExtractTotal' 'maxExtractFiles' 'path_traversal' 'absolute_path' \
+	'symlink_rejected' 'duplicate_entry' 'dest_not_empty' 'os.ModeSymlink' 'payload/MANIFEST.json' \
+	'BOX_SETUP_RESULT=DRYRUN' 'BOX_INSPECT_OK' 'BOX_INSPECT_FAIL' 'BOX_EXTRACT_OK' 'BOX_EXTRACT_FAIL'; do
+	grep_q "$tok" GO407_ALL F || fail407 "Go 源缺锚点/边界字面：${tok}"
+done
+
+# ④ Go 测试/交叉编译
+CNT407=$((CNT407 + 1))
+if command -v go >/dev/null 2>&1; then
+	GO407_TEST=$(TZ=UTC go test ./cmd/friend_box_setup -count=1 2>&1) || fail407 "go test ./cmd/friend_box_setup 红：${GO407_TEST}"
+	grep_q '^ok' GO407_TEST || fail407 "go test ./cmd/friend_box_setup 输出缺少 ok"
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false \
+		-o "$TMP407/box.exe" ./cmd/friend_box_setup >"$TMP407/gobuild.log" 2>&1 || fail407 "Windows amd64 交叉编译失败：$(cat "$TMP407/gobuild.log")"
+	MZ407="$(head -c 2 "$TMP407/box.exe" 2>/dev/null || true)"
+	[ "$MZ407" = "MZ" ] || fail407 "交叉编译产物不是 MZ 头（got=${MZ407}）"
+else
+	fail407 "go 不在位（本仓必有 Go，不静默跳过）"
+fi
+
+# ⑤ Python 用例在册 + 下限 + 全绿（唯一一次真构建在 test_04）
+CNT407=$((CNT407 + 1))
+T407=qmt_gateway/tests/test_friend_box_exe.py
+T407_T=$(cat "$T407" 2>/dev/null || true)
+for name in test_01_build_script_and_go_sources_present \
+	test_02_build_script_uses_package_builder_single_source \
+	test_03_go_exe_cross_compiles_for_windows \
+	test_04_wrap_inspect_extract_and_check_ok \
+	test_05_exe_and_go_never_handle_credentials \
+	test_06_install_ps1_new_params_default_off_and_bom \
+	test_07_firewall_script_ascii_and_restricted_remote \
+	test_08_firewall_preview_dry_run_and_idempotent_shape \
+	test_09_setup_txt_exe_guide_keeps_legacy_strings \
+	test_10_gate_manifest_registration \
+	test_11_launcher_stdin_stdout_not_captured_and_no_shell_concat \
+	test_12_preview_mode_is_dry_run_no_system_write; do
+	grep_q "def ${name}(" T407_T F || fail407 "缺必需用例：${name}"
+done
+N407=$(grep -c 'def test_' "$T407" 2>/dev/null || true)
+[ "${N407:-0}" -ge 12 ] || fail407 "用例数 ${N407} < 12"
+PY407_EXE=$(TZ=UTC python3 -m pytest "$T407" -q 2>&1) || fail407 "test_friend_box_exe.py pytest 红：${PY407_EXE}"
+grep_q 'passed' PY407_EXE F || fail407 "test_friend_box_exe.py pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY407_EXE"; then fail407 "test_friend_box_exe.py pytest 含 failed"; fi
+
+# ⑥ 行为反证（轻量：宿主裸二进制 + 最小 fixture zip；不跑完整包构建）
+CNT407=$((CNT407 + 1))
+if command -v go >/dev/null 2>&1; then
+	go build -o "$TMP407/raw" ./cmd/friend_box_setup >"$TMP407/raw-build.log" 2>&1 || fail407 "宿主二进制构建失败：$(cat "$TMP407/raw-build.log")"
+	python3 - "$TMP407/fixture.zip" "$TMP407/nomani.zip" <<'PY407'
+import json, sys, zipfile
+
+fz, nz = sys.argv[1], sys.argv[2]
+manifest = {
+    "build_commit": "fixture1",
+    "contract_fp": "fp-fixture",
+    "files": [{"path": "./x.txt", "bytes": 3, "sha256": "0" * 64}],
+}
+with zipfile.ZipFile(fz, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("payload/MANIFEST.json", json.dumps(manifest))
+    z.writestr("payload/x.txt", b"abc")
+with zipfile.ZipFile(nz, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("payload/x.txt", b"abc")
+PY407
+	"$TMP407/raw" --wrap --zip "$TMP407/fixture.zip" --in "$TMP407/raw" --out "$TMP407/wrapped" >"$TMP407/wrap.out" 2>&1 || fail407 "fixture --wrap 失败：$(cat "$TMP407/wrap.out")"
+	WRAP407=$(cat "$TMP407/wrap.out" 2>/dev/null || true)
+	grep_q 'BOX_WRAP_OK' WRAP407 F || fail407 "fixture --wrap 缺 BOX_WRAP_OK"
+	INSP407=$("$TMP407/raw" --inspect "$TMP407/wrapped" 2>&1) || fail407 "fixture --inspect 非零：${INSP407}"
+	grep_q 'BOX_INSPECT_OK commit=fixture1 files=1 contract_fp=fp-fixture zip_sha256=' INSP407 F || fail407 "--inspect 输出字段与 fixture MANIFEST 不一致：${INSP407}"
+
+	# 缺 payload/MANIFEST.json 的 zip：wrap 成功但 inspect 必须 BOX_INSPECT_FAIL
+	"$TMP407/raw" --wrap --zip "$TMP407/nomani.zip" --in "$TMP407/raw" --out "$TMP407/nomani.exe" >"$TMP407/nomani-wrap.out" 2>&1 || fail407 "nomani fixture --wrap 失败"
+	if "$TMP407/raw" --inspect "$TMP407/nomani.exe" >"$TMP407/nomani.out" 2>&1; then
+		fail407 "缺 payload/MANIFEST.json 的包 --inspect 竟返回 0"
+	fi
+	NOMANI407=$(cat "$TMP407/nomani.out" 2>/dev/null || true)
+	grep_q 'BOX_INSPECT_FAIL' NOMANI407 F || fail407 "缺 MANIFEST 的包未打 BOX_INSPECT_FAIL"
+
+	# 篡改尾 1 字节 → 非 0 + BOX_INSPECT_FAIL
+	cp "$TMP407/wrapped" "$TMP407/tamper.exe" 2>/dev/null || fail407 "复制 wrapped 失败"
+	python3 - "$TMP407/tamper.exe" <<'PY407'
+import sys
+p = sys.argv[1]
+b = bytearray(open(p, "rb").read())
+b[-1] ^= 0xFF
+open(p, "wb").write(b)
+PY407
+	if "$TMP407/raw" --inspect "$TMP407/tamper.exe" >"$TMP407/tamper.out" 2>&1; then
+		fail407 "篡改尾字节后 --inspect 仍返回 0"
+	fi
+	TAMPER407=$(cat "$TMP407/tamper.out" 2>/dev/null || true)
+	grep_q 'BOX_INSPECT_FAIL' TAMPER407 F || fail407 "篡改后未打 BOX_INSPECT_FAIL"
+
+	# 截掉尾 16 字节 → 非 0 + BOX_INSPECT_FAIL
+	python3 - "$TMP407/wrapped" "$TMP407/trunc.exe" <<'PY407'
+import sys
+b = open(sys.argv[1], "rb").read()
+open(sys.argv[2], "wb").write(b[:-16])
+PY407
+	if "$TMP407/raw" --inspect "$TMP407/trunc.exe" >"$TMP407/trunc.out" 2>&1; then
+		fail407 "截掉尾 16 字节后 --inspect 仍返回 0"
+	fi
+	TRUNC407=$(cat "$TMP407/trunc.out" 2>/dev/null || true)
+	grep_q 'BOX_INSPECT_FAIL' TRUNC407 F || fail407 "截尾后未打 BOX_INSPECT_FAIL"
+else
+	fail407 "go 不在位，无法做行为反证"
+fi
+
+# ⑦ install.ps1 缺省关 / 旧锚 / 无明文钥匙 / BOM
+CNT407=$((CNT407 + 1))
+INS407=deploy/qmt-friend/install.ps1
+head -c 3 "$INS407" >"$TMP407/bom407" 2>/dev/null || true
+printf '\xef\xbb\xbf' >"$TMP407/bom407.ref"
+cmp -s "$TMP407/bom407" "$TMP407/bom407.ref" || fail407 "install.ps1 缺 UTF-8 BOM"
+INS407_SRC=$(cat "$INS407" 2>/dev/null || true)
+for tok in 'STEP1_MANIFEST' 'STEP2_ENV' 'STEP4_LAYOUT' 'STEP5_BRIDGE' 'STEP6_OVERLAY' \
+	'STEP7_ENROLL' 'STEP8_TASKS' 'STEP9_VERIFY' 'STEP10_DONE' 'LEG_INSTALL=ABORT' 'LEG_INSTALL=PASS' \
+	'identity_files_in_payload=0' 'payload_carries_identity_files' '[switch]$Apply' \
+	'[string]$LogPath = ""' '[switch]$EnsureFirewall'; do
+	grep_q "$tok" INS407_SRC F || fail407 "install.ps1 缺锚点/参数：${tok}"
+done
+INS407_CODE=$(grep -vE '^[[:space:]]*#' "$INS407" 2>/dev/null || true)
+if grep_q 'token[[:space:]]*=[[:space:]]*"' INS407_CODE B; then
+	fail407 "install.ps1 出现明文钥匙赋值 token = \""
+fi
+if grep_q 'preserved_config' INS407_CODE F; then
+	fail407 "install.ps1 又出现 preserved_config 假锁形态"
+fi
+grep_q 'SecureString' INS407_CODE F || fail407 "install.ps1 缺 SecureString 交互腿"
+if grep_q 'AsPlainText' INS407_CODE F; then fail407 "install.ps1 出现 -AsPlainText 明文口令转换"; fi
+
+# ⑧ 防火墙受限
+CNT407=$((CNT407 + 1))
+FW407=deploy/qmt-friend/ensure_firewall_rule.ps1
+PY407_FWASCII=$(python3 - "$FW407" <<'PY407'
+import sys
+raw = open(sys.argv[1], "rb").read()
+print("FW_ASCII_OK=1" if all(b < 128 for b in raw) else "FW_ASCII_BAD")
+PY407
+)
+grep_q 'FW_ASCII_OK=1' PY407_FWASCII F || fail407 "ensure_firewall_rule.ps1 非纯 ASCII"
+FW407_T=$(cat "$FW407" 2>/dev/null || true)
+for tok in 'FIREWALL_RESULT=' 'FIREWALL_RESULT=DRYRUN' 'FIREWALL_RESULT=OK' 'FIREWALL_RESULT=ABORT' \
+	'RemoteAddress = "10.77.0.0/24"' 'Apply' 'Quant-Gateway-' 'Test-RemoteSpec' 'reread_mismatch'; do
+	grep_q "$tok" FW407_T F || fail407 "ensure_firewall_rule.ps1 缺锚点：${tok}"
+done
+for bad in '-RemoteAddress Any' '0.0.0.0/0' 'Disable-NetFirewallRule' 'Set-NetFirewallProfile'; do
+	if grep_q "$bad" FW407_T F; then
+		fail407 "ensure_firewall_rule.ps1 含宽放/禁用危险字面：${bad}"
+	fi
+done
+PY407_FWORDER=$(python3 - "$FW407" <<'PY407'
+import sys
+s = open(sys.argv[1], encoding="ascii").read()
+i = s.find("if (-not $Apply)")
+ok = i > 0 and all(s.find(x) > i for x in (
+    "netsh advfirewall firewall add rule",
+    "netsh advfirewall firewall set rule",
+))
+print("FW_ORDER_OK=1" if ok else "FW_ORDER_BAD")
+PY407
+)
+grep_q 'FW_ORDER_OK=1' PY407_FWORDER F || fail407 "防火墙缺省预览分支未挡在 netsh add/set 之前"
+
+# ⑨ 包白名单与 §397 不破坏 + 参数真源
+CNT407=$((CNT407 + 1))
+PRE407=$(bash scripts/build_friend_package.sh -Preview --out "$TMP407/preview-unused" 2>&1) || fail407 "build_friend_package.sh -Preview 失败：${PRE407}"
+for tok in 'deploy/qmt-friend/ensure_firewall_rule.ps1' 'deploy/qmt-friend/README.txt' \
+	'ARTIFACTS_PLAN=2' 'deploy/qmt-win/archive_exports.ps1' 'BUILD_EXIT=0'; do
+	grep_q "$tok" PRE407 F || fail407 "包构建 -Preview 输出缺：${tok}"
+done
+PKG407_SRC=$(cat scripts/build_friend_package.sh 2>/dev/null || true)
+grep_q 'flow_proxy.py flow_collector.py box_liveness.py' PKG407_SRC F || fail407 "build_friend_package.sh 丢连续白名单子串 flow_proxy.py flow_collector.py box_liveness.py"
+grep_q 'ARTIFACTS_PLAN=2' PKG407_SRC F || fail407 "build_friend_package.sh 丢 ARTIFACTS_PLAN=2"
+DER407=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail407 "derive_carrier_params.py --check 失败：${DER407}"
+for kv in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0' 'DERIVE_CHANGED_TOTAL=0'; do
+	grep_q "$kv" DER407 F || fail407 "derive_carrier_params --check 缺读数：${kv}"
+done
+
+# ⑩ SETUP.txt / README 与测试登记
+CNT407=$((CNT407 + 1))
+SET407=$(cat deploy/qmt-friend/SETUP.txt 2>/dev/null || true)
+for tok in '一键 exe' 'qmt-friend-setup' '日志' '激活' 'ticket' 'overlay.conf' 'LEG_INSTALL' \
+	'全量量化交易规则' '沙箱策略 py' '一键解压' '未分发' '2026-11-04 的三条更正' \
+	'不要发给朋友、不要装' 'derive_carrier_params.py' '--check' 'ABORT' 'artifacts' \
+	'http://127.0.0.1:8789/health'; do
+	grep_q "$tok" SET407 F || fail407 "SETUP.txt 缺新指南或旧字符串：${tok}"
+done
+README407=$(cat deploy/qmt-friend/README.txt 2>/dev/null || true)
+for tok in 'https://www.python.org/downloads/windows/' 'https://www.wireguard.com/install/' \
+	'https://www.thinktrader.net/' '新建策略文件.py' '新建' '挂载' '运行' \
+	'https://quant-trading.top' '/leg/' 'POST /api/admin/users' '/api/admin/users/{id}/config/qmt' \
+	'/api/qmt/report' '/api/qmt/carrier/manifest' '/api/qmt/carrier/ack' \
+	'/api/flow/collector/control' '/api/flow/ingest' '/health' '127.0.0.1:8789' \
+	'不监听' '没有自助注册'; do
+	grep_q "$tok" README407 F || fail407 "README.txt 缺全闭环锚点：${tok}"
+done
+for bad in '支持自助注册' '从 https://quant-trading.top/leg/ 下载 exe' '安装后自动切换云端'; do
+	if grep_q "$bad" README407 F; then
+		fail407 "README.txt 出现相反承诺：${bad}"
+	fi
+done
+PY407_FRIEND=$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_friend_package.py \
+	qmt_gateway/tests/test_friend_package_carrier.py qmt_gateway/tests/test_friend_profile.py 2>&1) \
+	|| fail407 "朋友包既有 pytest 红：${PY407_FRIEND}"
+grep_q 'passed' PY407_FRIEND F || fail407 "朋友包既有 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY407_FRIEND"; then fail407 "朋友包既有 pytest 含 failed"; fi
+CNT407=$((CNT407 + 1))
+PY407_COUNTS=$(python3 - <<'PY407'
+import re
+from pathlib import Path
+c = Path("qmt_gateway/tests/test_friend_package_carrier.py").read_text(encoding="utf-8")
+l = Path("qmt_gateway/tests/test_friend_package.py").read_text(encoding="utf-8")
+x = Path("qmt_gateway/tests/test_friend_box_exe.py").read_text(encoding="utf-8")
+nc = len(re.findall(r"(?m)^\s*def test_", c))
+nl = len(re.findall(r"(?m)^\s*def test_", l))
+nx = len(re.findall(r"(?m)^\s*def test_", x))
+ok = (nc == 12 and nl == 8 and nx >= 12)
+print("FRIEND_TEST_COUNTS=%s carrier=%d legacy=%d exe=%d" % ("OK" if ok else "BAD", nc, nl, nx))
+PY407
+)
+grep_q 'FRIEND_TEST_COUNTS=OK carrier=12 legacy=8' PY407_COUNTS F || fail407 "旧测试计数漂移：${PY407_COUNTS}"
+
+# ⑪ 自指锁
+CNT407=$((CNT407 + 1))
+VER407=$(cat scripts/verify_changes.sh 2>/dev/null || true)
+for tok in 'B407_FAILED' 'CNT407' 'ok - §407 §FRIEND-BOX-EXE' '[ "${B407_FAILED:-0}" = "0" ] || exit 1'; do
+	grep_q "$tok" VER407 F || fail407 "§407 自指锚缺失：${tok}"
+done
+PY407_MAN=$(python3 - <<'PY407'
+import json
+m = json.load(open("scripts/gate_sections_manifest.json", encoding="utf-8"))
+sec = m.get("sections", m)
+ok = "407" in sec and "408" in sec
+print("MANIFEST407_OK=1" if ok else "MANIFEST407_BAD")
+PY407
+)
+grep_q 'MANIFEST407_OK=1' PY407_MAN F || fail407 "gate_sections_manifest.json 缺 407/408 登记"
+
+# ⑫ 已知未覆盖项诚实声明
+echo "INFO - §407 本段只做静态锁/单测/宿主反证；无 pwsh 时不做 PS 语法解析，不宣称 Windows 真机执行跑通（§8 人工/专用 Windows 验证项）"
+
+rm -rf "$TMP407" 2>/dev/null || true
+[ "${B407_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §407 §FRIEND-BOX-EXE 锁通过（exe 启动器 / 单一构建真源 / 安全解包 / 默认关参数 / 防火墙 / 反证，累计判定点 ${CNT407}）"
+echo ""
+
+# 408 §FRIEND-BOX-ACTIVATE（2026-12-24：零输入一次性激活 / 管理签发与吊销 / 静态锁）
+echo "==> 408 §FRIEND-BOX-ACTIVATE（一次性激活票据 / 管理员签发吊销 / 零输入静态锁 / 台账同步）..."
+CNT408=0
+B408_FAILED=0
+fail408() {
+	echo "--- FAIL: §408 $*"
+	FAIL=1
+	B408_FAILED=1
+}
+TMP408="$(mktemp -d "${TMPDIR:-/tmp}/gate408-XXXXXX" 2>/dev/null || true)"
+[ -d "${TMP408:-}" ] || { TMP408="${TMPDIR:-/tmp}/gate408-$$"; mkdir -p "$TMP408"; }
+
+# ① 路由在册与匿名白名单
+CNT408=$((CNT408 + 1))
+SRV408=$(cat internal/server/server.go 2>/dev/null || true)
+grep_q 'POST /api/admin/users/{id}/box-activation' SRV408 F || fail408 "server.go 缺管理签发路由"
+grep_q 'POST /api/qmt/box-activate' SRV408 F || fail408 "server.go 缺匿名激活路由"
+SRV408_LINE=$(grep -F 'POST /api/admin/users/{id}/box-activation' internal/server/server.go 2>/dev/null || true)
+grep_q 'strictAllPermsMiddleware' SRV408_LINE F || fail408 "管理路由未挂严格权限位 strictAllPermsMiddleware"
+grep_q 'auth.PermUserAdmin' SRV408_LINE F || fail408 "管理路由缺 auth.PermUserAdmin"
+grep_q 'auth.PermTradingAdmin' SRV408_LINE F || fail408 "管理路由缺 auth.PermTradingAdmin"
+WP408=$(cat internal/server/write_perms_test.go 2>/dev/null || true)
+grep_q 'POST /api/qmt/box-activate' WP408 F || fail408 "write_perms_test.go 匿名白名单缺 box-activate"
+grep_q 'writeBootstrapAllowlist' WP408 F || fail408 "write_perms_test.go 缺 writeBootstrapAllowlist"
+PY408_ALLOW=$(python3 - <<'PY408'
+import re
+from pathlib import Path
+s = Path("internal/server/write_perms_test.go").read_text(encoding="utf-8")
+m = re.search(r"writeBootstrapAllowlist\s*=\s*map\[string\]string\{(.*?)\}", s, re.S)
+ok = bool(m) and "/api/qmt/box-activate" in m.group(1)
+print("ALLOW408_OK=1" if ok else "ALLOW408_BAD")
+PY408
+)
+grep_q 'ALLOW408_OK=1' PY408_ALLOW F || fail408 "writeBootstrapAllowlist 映射缺 /api/qmt/box-activate"
+GO408_OUT=$(TZ=UTC go test ./internal/server -run 'TestWriteEndpointsAllGated|TestBoxActivation' -count=1 2>&1) \
+	|| fail408 "§408 Go 定向测试红：${GO408_OUT}"
+grep_q '^ok' GO408_OUT || fail408 "§408 Go 定向测试缺 ok"
+
+# ② 哈希 / 单次 / 短 TTL / 绑定 / 不写 token / 响应无 password
+CNT408=$((CNT408 + 1))
+AUTH408=$(cat internal/auth/auth.go internal/auth/box_activation.go 2>/dev/null || true)
+for tok in 'BoxActivations []BoxActivation' 'json:"box_activations,omitempty"' \
+	'json:"ticket_sha256"' 'TicketSHA256' 'AccountSHA256' 'AccountTail4' 'OverlayIP' \
+	'ConsumeBoxActivation' 'IssueBoxActivation' 'RevokeBoxActivation' 'ValidateBoxActivationUser' \
+	'BoxActivationDefaultTTL' 'BoxActivationMaxTTL' 'BoxActivationSessionTTL' \
+	'issueSessionAt' 'subtle.ConstantTimeCompare' 'BoxActivationStoreError'; do
+	grep_q "$tok" AUTH408 F || fail408 "auth.go 缺激活实现/字段：${tok}"
+done
+if grep_q 'Ticket[[:space:]]+string[[:space:]]+`json:"ticket"' AUTH408 B; then
+	fail408 "auth.go 不得存明文 ticket 字段（只存 sha256）"
+fi
+H408=$(cat internal/server/box_activation.go 2>/dev/null || true)
+H408_CODE=$(grep -vE '^[[:space:]]*//' internal/server/box_activation.go 2>/dev/null || true)
+for tok in 'StoredQMTConfigFor' 'handleQMTBoxActivate' 'handleAdminBoxActivation' \
+	'invalid_or_expired_ticket' 'no_live_perm' 'token_not_provisioned' \
+	'box_activation_unavailable' 'denyOutOfScope' 'BoxActivationHashForAudit' \
+	'AccountTail4' 'Cache-Control' 'no-store' 'clientIP(r)'; do
+	grep_q "$tok" H408_CODE F || fail408 "box_activation.go 缺边界锚点：${tok}"
+done
+if grep_q 'SetQMTConfigFor' H408_CODE F; then fail408 "激活 handler 不得调用 SetQMTConfigFor（不写 rules.qmt）"; fi
+if grep_q 'GetQMTConfigFor' H408_CODE F; then fail408 "激活 handler 不得调用 GetQMTConfigFor（只许 StoredQMTConfigFor）"; fi
+PY408_RESP=$(python3 - <<'PY408'
+import re
+from pathlib import Path
+s = Path("internal/server/box_activation.go").read_text(encoding="utf-8")
+m = re.search(r"type boxActivateResp struct \{(.*?)\}", s, re.S)
+rq = re.search(r"type boxActivateReq struct \{(.*?)\}", s, re.S)
+ok = bool(m) and ("password" not in m.group(1).lower()) and bool(rq) and ("user_id" not in rq.group(1)) \
+     and ('json:"gateway_token"' in m.group(1)) and ('json:"session_token"' in m.group(1))
+print("RESP408_OK=1" if ok else "RESP408_BAD")
+PY408
+)
+grep_q 'RESP408_OK=1' PY408_RESP F || fail408 "激活响应结构含 password 或请求结构含 user_id 字段"
+
+# ③ 限流 + 不泄露（单测断言 + 静态）
+CNT408=$((CNT408 + 1))
+grep_q 'limiter.allow("boxact|"+clientIP(r)' H408_CODE F || fail408 "box-activate 缺 IP 频控 limiter.allow(\"boxact|\"+clientIP(r)...)"
+grep_q 'no-store' H408_CODE F || fail408 "box-activate 缺 Cache-Control no-store"
+PY408_RACE=$(CGO_ENABLED=1 TZ=UTC go test ./internal/server -run 'TestBoxActivation' -count=1 -race 2>&1) \
+	|| fail408 "§408 -race 定向测试红：${PY408_RACE}"
+grep_q '^ok' PY408_RACE || fail408 "§408 -race 测试缺 ok"
+T408_LOGS=$(cat internal/server/box_activation_test.go 2>/dev/null || true)
+grep_q 'func TestBoxActivation09LogsNoSecrets' T408_LOGS F || fail408 "缺 LogsNoSecrets 单测"
+
+# ④ 台账与硬编码读数同步
+CNT408=$((CNT408 + 1))
+LED408=$(python3 scripts/contract_ledger_check.py 2>&1) || fail408 "contract_ledger_check.py 非零：${LED408}"
+for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=238' 'LEDGER_ROWS=238' 'UNCALLED=46' \
+	'STALE_LINENO=0' 'BROKEN_EVIDENCE=0'; do
+	grep_q "$kv" LED408 F || fail408 "台账核对输出缺：${kv}"
+done
+cp scripts/verify_changes.sh "$TMP408/verify408.sh" 2>/dev/null || true
+PY408_LEDGER=$(python3 - "$TMP408/verify408.sh" <<'PY408'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+lines = s.splitlines()
+eq = [l for l in lines if l.startswith("eqkey115 ")]
+ok = any("eqkey115 ROUTES_DERIVED 238 " in l for l in eq) and \
+     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 238 " in l) >= 2 and \
+     any("eqkey115 LEDGER_ROWS 238 " in l for l in eq) and \
+     any("eqkey115 UNCALLED 46 " in l for l in eq)
+idx = None
+for i, l in enumerate(lines):
+    if l.startswith("for kv in 'ROUTES_DERIVED=238'"):
+        idx = i
+        break
+block = "\n".join(lines[idx:idx + 4]) if idx is not None else ""
+for kv in ("'ROUTES_DERIVED=238'", "'CALLSITES_DERIVED=197'", "'CALLPATH_DERIVED=192'",
+           "'LEDGER_ROWS=238'", "'COVERED_BY_WEB=192'", "'UNCALLED=46'",
+           "'STALE_LINENO=0'", "'BROKEN_EVIDENCE=0'"):
+    ok = ok and (kv in block)
+print("LEDGER_SYNC408_OK=1" if ok else "LEDGER_SYNC408_BAD")
+PY408
+)
+grep_q 'LEDGER_SYNC408_OK=1' PY408_LEDGER F || fail408 "verify_changes.sh §115/§368 硬编码读数未同步 238/238/46/0/0（${PY408_LEDGER}）"
+LEDGER408_SRC=$(cat scripts/contract_ledger.tsv 2>/dev/null || true)
+grep_q '^POST[[:space:]]+/api/qmt/box-activate[[:space:]]' LEDGER408_SRC || fail408 "contract_ledger.tsv 缺 POST /api/qmt/box-activate 行"
+grep_q '^POST[[:space:]]+/api/admin/users/\{id\}/box-activation[[:space:]]' LEDGER408_SRC || fail408 "contract_ledger.tsv 缺管理激活行"
+grep_q 'deploy/qmt-friend/enroll.ps1:' LEDGER408_SRC || fail408 "box-activate 台账行缺真实 file:line:anchor evidence"
+
+# ⑤ install.ps1 / enroll.ps1 零输入参数默认关
+CNT408=$((CNT408 + 1))
+INS408=deploy/qmt-friend/install.ps1
+head -c 3 "$INS408" >"$TMP408/bom408" 2>/dev/null || true
+printf '\xef\xbb\xbf' >"$TMP408/bom408.ref"
+cmp -s "$TMP408/bom408" "$TMP408/bom408.ref" || fail408 "install.ps1 缺 UTF-8 BOM"
+INS408_SRC=$(cat "$INS408" 2>/dev/null || true)
+for tok in '[string]$ProfilePath = ""' '[string]$TunnelConfPath = ""' '[string]$ActivationFile = ""' \
+	'STEP6_TUNNEL copied=1' 'STEP6_TUNNEL exists_same=1' 'STEP7_ENROLL' 'STEP9C_FIREWALL' \
+	'ensure_firewall_rule.ps1' 'LEG_INSTALL=PASS' 'LEG_INSTALL=ABORT' 'SecureString'; do
+	grep_q "$tok" INS408_SRC F || fail408 "install.ps1 缺零输入锚点：${tok}"
+done
+PY408_PROFILE=$(python3 - <<'PY408'
+import re
+from pathlib import Path
+s = Path("deploy/qmt-friend/install.ps1").read_text(encoding="utf-8-sig")
+i = s.find("if ($ProfilePath) {")
+j = s.find('Log ("APPLY="', i)
+block = s[i:j] if i >= 0 and j > i else ""
+ok = bool(block) and ("Read-Host" not in block) and \
+     all(x in block for x in ("profile_bad", "profile_incomplete", "profile_path_bad",
+                              "profile_unknown_key", "PROFILE result=OK",
+                              "activation_file_missing", "$script:BoundParams"))
+print("PROFILE408_OK=1" if ok else "PROFILE408_BAD")
+PY408
+)
+grep_q 'PROFILE408_OK=1' PY408_PROFILE F || fail408 "install.ps1 profile 分支出现 Read-Host 或缺校验锚点"
+ENR408=$(cat deploy/qmt-friend/enroll.ps1 2>/dev/null || true)
+for tok in '/api/auth/login' '/api/qmt/state' 'no_live_perm' 'account_tail_mismatch_two_registry' \
+	'Mask' 'box-activate' 'activation_bad_response' 'ENROLL mode=activation result=OK' \
+	'ENROLL step=activation_failed'; do
+	grep_q "$tok" ENR408 F || fail408 "enroll.ps1 缺旧锚点或激活锚点：${tok}"
+done
+PY408_ENROLL=$(python3 - <<'PY408'
+import re
+from pathlib import Path
+s = Path("deploy/qmt-friend/enroll.ps1").read_text(encoding="utf-8")
+n_rh = len(re.findall(r"Read-Host\s+-Prompt\s+\"[^\"]+\"\s+-AsSecureString", s))
+forb = re.search(r"/api/[a-z-]+/(enroll|device|register)", s)
+i = s.find("if ($ActivationFile) {")
+j = s.find("} else {", i)
+block = s[i:j] if i >= 0 and j > i else ""
+ok = (n_rh == 2 and not forb and bool(block) and "Read-Host" not in block
+      and "Mask $token" in s and "/api/qmt/box-activate" in block)
+print("ENROLL408_OK=1" if ok else "ENROLL408_BAD n_rh=%d forb=%s" % (n_rh, bool(forb)))
+PY408
+)
+grep_q 'ENROLL408_OK=1' PY408_ENROLL F || fail408 "enroll.ps1 旧两处 SecureString / §168 锚点 / 激活分支静态检查不过：${PY408_ENROLL}"
+
+# ⑥ 测试数/独立文件
+CNT408=$((CNT408 + 1))
+T408=internal/server/box_activation_test.go
+T408_T=$(cat "$T408" 2>/dev/null || true)
+for name in TestBoxActivation01NormalAndSessionExpiry TestBoxActivation02InvalidTicketNoConsume \
+	TestBoxActivation03ConcurrentSingleUse TestBoxActivation04NoLivePermNoConsume \
+	TestBoxActivation05TokenNotProvisionedNoWrite TestBoxActivation06BodyUserIDIgnored \
+	TestBoxActivation07ResponseNoPassword TestBoxActivation08AdminAuthAndTenantScope \
+	TestBoxActivation09LogsNoSecrets TestBoxActivation10CorruptAuthFailClosed; do
+	grep_q "func ${name}(t *testing.T)" T408_T F || fail408 "缺必需 Go 用例：${name}"
+done
+[ -s qmt_gateway/tests/test_friend_box_activate.py ] || fail408 "缺独立静态锁测试 test_friend_box_activate.py"
+PY408_ACT=$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_friend_box_activate.py 2>&1) \
+	|| fail408 "test_friend_box_activate.py pytest 红：${PY408_ACT}"
+grep_q 'passed' PY408_ACT F || fail408 "test_friend_box_activate.py pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY408_ACT"; then fail408 "test_friend_box_activate.py pytest 含 failed"; fi
+PY408_OLD=$(python3 - <<'PY408'
+import re
+from pathlib import Path
+s = Path("qmt_gateway/tests/test_friend_box_exe.py").read_text(encoding="utf-8")
+names = ["test_01_build_script_and_go_sources_present",
+         "test_02_build_script_uses_package_builder_single_source",
+         "test_03_go_exe_cross_compiles_for_windows",
+         "test_04_wrap_inspect_extract_and_check_ok",
+         "test_05_exe_and_go_never_handle_credentials",
+         "test_06_install_ps1_new_params_default_off_and_bom",
+         "test_07_firewall_script_ascii_and_restricted_remote",
+         "test_08_firewall_preview_dry_run_and_idempotent_shape",
+         "test_09_setup_txt_exe_guide_keeps_legacy_strings",
+         "test_10_gate_manifest_registration",
+         "test_11_launcher_stdin_stdout_not_captured_and_no_shell_concat",
+         "test_12_preview_mode_is_dry_run_no_system_write"]
+missing = [n for n in names if ("def %s(" % n) not in s]
+print("OLD12_OK=1" if not missing else "OLD12_BAD:" + ",".join(missing))
+PY408
+)
+grep_q 'OLD12_OK=1' PY408_OLD F || fail408 "旧 test_friend_box_exe.py 12 必需用例被删改：${PY408_OLD}"
+
+# ⑦ 文档/诚实声明
+echo "INFO - §408 只锁静态/单测/台账，不宣称 Windows 真机跑通；§10 #9–#16 已按 v1.2 裁决，SETUP/README 与之一致（无自助注册、/leg/ 非 exe 下载口、flow collector/历史同步非默认自动、云端切行盘后运营）"
+
+rm -rf "$TMP408" 2>/dev/null || true
+[ "${B408_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §408 §FRIEND-BOX-ACTIVATE 锁通过（一次性激活 / 管理签发吊销 / 零输入静态锁 / 台账同步，累计判定点 ${CNT408}）"
+echo ""
 echo "==> 全部通过"
 echo ""

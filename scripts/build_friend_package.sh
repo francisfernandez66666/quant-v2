@@ -175,7 +175,7 @@ start_gateway.ps1 export_ledger.ps1 stop_leg.ps1 uninstall.ps1 config.xt.friend.
 install.ps1 uninstall_entry.bat export_ledger.bat install_entry.bat SETUP.txt \
 install_local_executor.ps1 switch_execution_mode.ps1 switch_execution_mode.bat update_leg.ps1 \
 setup_flow_collector.ps1 start_flow_collector.ps1 install_flow_collector_tasks.ps1 \
-flow_collector.template.json sync_qmt_history.ps1"
+flow_collector.template.json sync_qmt_history.ps1 ensure_firewall_rule.ps1 README.txt"
 # §FRIEND-LOCAL 批 7：本地执行器那条腿的构建器与更新器（源在 scripts/，落进 payload/tools/）。
 #   * scripts/build_local_executor.py   烘参 + 五道静态闸（产物落仓库外）
 #   * scripts/update_local_executor.ps1 备份→写入(SHA 三值自证)→版本回读 三段自证
@@ -207,7 +207,7 @@ MAP_ARCHIVE_DST="payload/tools/archive_exports.ps1"
 # 黑名单：命中即拒绝构建（不是跳过）。真配置/账本/备份/凭据一律不许进包。
 deny_hit() { # $1=相对路径
 	case "$1" in
-		*/config.xt.json | config.xt.json | *data.db* | *.pre-* | *auth.json | *.token | *.pem | *.key | *admin.token) return 0 ;;
+		*/config.xt.json | config.xt.json | *data.db* | *.pre-* | *auth.json | *.token | *.pem | *.key | *admin.token | *.conf | *.ticket | friend-box*.json) return 0 ;;
 		*) return 1 ;;
 	esac
 }

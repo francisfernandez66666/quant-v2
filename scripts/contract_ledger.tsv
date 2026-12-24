@@ -24,6 +24,7 @@ GET	/api/admin/users/{id}/config/longshort	无 UI 待补	internal/server/server.
 POST	/api/admin/users/{id}/config/longshort	无 UI 待补	internal/server/server.go:441:POST /api/admin/users/{id}/config/longshort	同上写侧：保留供运营代客调参；若将来收敛必须先确认没有账号在用这份账号级覆盖
 GET	/api/admin/users/{id}/config/qmt	无 UI 待补	internal/server/server.go:445:GET /api/admin/users/{id}/config/qmt	QMT/战法配置代配读侧：页面走本账号 /api/config/qmt，按账号覆盖由运营脚本与 curl 使用
 POST	/api/admin/users/{id}/config/qmt	无 UI 待补	internal/server/server.go:446:POST /api/admin/users/{id}/config/qmt	代配写侧会热加载实盘参数（§P2-A 链），无 UI 入口是权限设计而非遗漏；删之前要核现网有无账号级覆盖在生效
+POST	/api/admin/users/{id}/box-activation	无 UI 待补	internal/server/server.go:448:POST /api/admin/users/{id}/box-activation	§405 零输入票据管理签发/吊销目前仅走运营 API 与验收脚本，Web 管理页暂无入口；保留为盒端激活的唯一签票能力
 PUT	/api/admin/users/{id}/tenant	无 UI 待补	web/src/api/core.js:161:moveUserTenant	账号迁移「无 UI，待定产品决策」（同一注释自认）：迁移能力先保留，产品拍板后补入口而非重写后端
 GET	/api/app/version	原生壳	internal/server/app_version.go:22:handleAppVersion	Android 壳在登录前拉强制更新单，故意不套鉴权（§APPVER：更新通道若依赖登录即死锁）
 POST	/api/auth/login	前端直连	web/src/api/core.js:877:const url = baseUrl() + '/api/auth/login'	登录页直拨 fetch（要读 401 的响应体做提示，走 request() 会被封装成抛错丢掉文案）
@@ -49,6 +50,7 @@ POST	/api/positions/{id}/exit	运维 curl	scripts/monitor_test.sh:377:"/api/posi
 POST	/api/qmt/report	网关回调	qmt_gateway/handler.py:129:"/api/qmt/report"	Python 网关 outbox 后台线程推送成交/委托回报（§P2-A）；鉴权走 qmtReportMiddleware，非 UI 也非 curl
 GET	/api/qmt/carrier/manifest	网关回调	qmt_gateway/carrier_updater.py:70:/api/qmt/carrier/manifest	盒子侧本地进程拉自己该跑哪版载体（§CARRIER-UPDATE 11-04）：归属由那把钥匙决定，清单不含任何凭证；brain 本批不供字节，盒子据此走本机重烘那条兜底腿
 POST	/api/qmt/carrier/ack	网关回调	qmt_gateway/carrier_updater.py:71:/api/qmt/carrier/ack	盒子把"实际上装成了什么版本/哈希/失败原因"回写给决策机；只落回执与审计，不参与任何交易判定（§OBS-GUARD 同取向）
+POST	/api/qmt/box-activate	运维 curl	deploy/qmt-friend/enroll.ps1:79:/api/qmt/box-activate	§405 零输入盒端安装脚本 -ActivationFile 匿名激活调用，换账号自有网关钥匙+短期会话；非 Web 调用
 GET	/api/flow/collector/control	网关回调	qmt_gateway/flow_collector.py:30:/api/flow/collector/control	采集端按 token 读取控制面（enabled/股票池/交易日历）；token 只从文件读，不进命令行/日志
 POST	/api/flow/ingest	网关回调	qmt_gateway/flow_collector.py:31:/api/flow/ingest	采集端上传批次（严格信封 + 48KB 上限），只由云端完成事务写正式表与 marker
 GET	/api/tenant/usage	无 UI 待补	web/src/api/core.js:167:fetchTenantUsage	前端 wrapper 已按 §PERM-GATE 删除（用量改由 GET /api/tenants 行内返回），后端路由保留供配额核对

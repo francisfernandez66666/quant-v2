@@ -444,7 +444,7 @@ func (s *Server) registerRoutes() {
 	// §2026-09-07 多账号实盘：管理员逐账号配置 QMT 实盘（每账号独立 gateway/token/资金）。
 	s.mux.HandleFunc("GET /api/admin/users/{id}/config/qmt", s.strictAllPermsMiddleware(auth.PermUserAdmin, auth.PermTradingAdmin)(s.handleAdminGetQMTConfig))
 	s.mux.HandleFunc("POST /api/admin/users/{id}/config/qmt", s.strictAllPermsMiddleware(auth.PermUserAdmin, auth.PermTradingAdmin)(withIgnoredKeys(s.handleAdminSetQMTConfig)))
-
+	s.mux.HandleFunc("POST /api/admin/users/{id}/box-activation", s.strictAllPermsMiddleware(auth.PermUserAdmin, auth.PermTradingAdmin)(s.handleAdminBoxActivation)) // §405 管理员签发/吊销一次性激活票据
 	// §E-1（20260917 全量对账）运维/机器端点无 UI 消费方属**有意设计**（curl/监控脚本/网关回调），
 	// 不算前端断链；新增前端调用前先确认页面归属。
 	s.mux.HandleFunc("GET /api/health", s.authMiddleware(s.handleHealth))
@@ -589,7 +589,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/positions/{id}", s.strictPermMiddleware(auth.PermFundsAdmin, s.handleDeletePosition))
 	s.mux.HandleFunc("POST /api/positions/{id}/exit", s.strictPermMiddleware(auth.PermFundsAdmin, s.handleExitPosition))
 	s.mux.HandleFunc("GET /api/positions", s.authMiddleware(s.handleListPositions))
-
 	// fix 兼容端点
 	s.mux.HandleFunc("GET /api/kline", s.authMiddleware(s.handleFixKLine))
 	s.mux.HandleFunc("GET /api/minute", s.authMiddleware(s.handleFixMinute))
@@ -698,6 +697,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/positions/advice", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleRealAdvice))
 	s.mux.HandleFunc("POST /api/positions/execute", s.strictPermMiddleware(auth.PermTradingAdmin, s.handleExecuteAction))
 	s.mux.HandleFunc("POST /api/qmt/report", s.qmtReportMiddleware(s.handleQMTReport))
+	s.mux.HandleFunc("POST /api/qmt/box-activate", s.handleQMTBoxActivate) // §405 匿名一次性激活换账号自有钥匙+短期会话
 	// §CARRIER-UPDATE（2026-11-05 载体更新，外脑化 B2）：QMT **内置策略**从 11-05 起不能读文件、
 	// 不能连网络，那个真正装着战法的载体文件结构上无法自更新——能替它做这件事的只有同一台
 	// 物理机上那个普通本地进程（qmt_gateway/carrier_updater.py，由另一个 agent 负责）。

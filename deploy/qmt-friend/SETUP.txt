@@ -1,3 +1,29 @@
+一键 exe（推荐，2026-12-24 起）
+--------------------------------
+如果运营发给你的是 `qmt-friend-setup-<commit>.exe`（或带 tag 的同名 exe），直接用它：
+1) 把运营发的文件夹保存到短路径（如 D:\qmt-setup\），不要改文件名、不要外传其中文件。
+2) 双击 `qmt-friend-setup-<commit>.exe`；Windows UAC 弹窗点"是"；未签名首次 SmartScreen 点"更多信息"→"仍要运行"。
+3) 先看预览/计划（写哪些目录、是否加防火墙规则）。零输入模式（同目录有 `friend-box.json`）预览后显示
+   5 秒倒计时自动继续，按 Ctrl+C 可取消；交互模式（无 profile）需输入 Y 才会动。
+4) 有 `friend-box.json`（零输入模式）时不用输入任何身份、平台口令或网关钥匙：exe 会自动传 profile 与
+   `overlay.conf`，由激活票据自动装填；无 profile 的交互模式按旧提示填券商账号、平台用户名、overlay IP
+   与平台口令/网关钥匙。
+5) 等待最后出现 `LEG_INSTALL=PASS ...` 与 `BOX_SETUP_RESULT=PASS ...`；然后完成 MANUAL 1–4
+   （QMT 客户端里挂载策略并点运行等，详细步骤见同目录 `README.txt`）。
+6) 失败时不要重复乱点：记录屏幕最后的 step/reason，并把 `%ProgramData%\QuantFriend\logs\install-*.log`
+   发给运营（staging 与日志保留供排查）。
+
+零输入 sidecar 与安全边界：
+- `friend-box.json` / `friend-box.ticket` / `overlay.conf` 只由运营逐个交付，**不进 zip / exe**；
+  `friend-box.ticket` 一次性且短期有效，`overlay.conf` 含隧道私钥，两者都别截图/外传；装填成功或服务端
+  明确拒绝后安装程序会删除这两个源文件（同名冲突等失败保留日志与现场）。
+- 平台 Web 登录口令**不上盒子、不进日志、不写进 friend-box.json**；激活接口也不返回平台口令。
+- 健康检查请用 `http://<overlay_ip>:8789/health`（如 `http://10.77.0.20:8789/health`，实际以运营给的
+  overlay IP 为准）。朋友模式下网关绑定 overlay 地址，**不监听 127.0.0.1:8789**，所以下面旧文里
+  `http://127.0.0.1:8789/health` 那行只作历史保留。
+- QMT / Python / WireGuard 的官方下载安装步骤、QMT GUI 挂载运行步骤与常见问题，全部见同目录 `README.txt`。
+- 本包仍**不含** QMT 客户端、券商账号密码、Python 安装包、网关钥匙、WireGuard tunnel conf、激活票据。
+
 ﻿量仔 · 朋友机器执行腿 —— 一键安装包说明（2026-11-03）
 
 【分发前请先收到运营的通知】本包目前是"构建好但未分发"状态：

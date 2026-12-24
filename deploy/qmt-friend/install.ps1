@@ -59,9 +59,16 @@ param(
     [string]$HistoryScript = "",
     [string]$SourceDataDir = "D:\东莞证券QMT实盘交易端\datadir",
     [string]$TargetDataDir = "C:\东莞证券QMT实盘交易端\datadir",
-    [switch]$Apply
+    [switch]$Apply,
+    [string]$LogPath = "",
+    [switch]$EnsureFirewall,
+    [string]$ProfilePath = "",
+    [string]$TunnelConfPath = "",
+    [string]$ActivationFile = ""
 )
 
+$script:BoundParams = @{}
+foreach ($bpk in $PSBoundParameters.Keys) { $script:BoundParams[$bpk] = $true }
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ToolsDirExplicit = [bool]$ToolsDir
@@ -74,12 +81,27 @@ if (-not $ArchiveScript) { $ArchiveScript = Join-Path $ToolsDir "archive_exports
 $payload = Split-Path -Parent $here
 $logLines = New-Object System.Collections.Generic.List[string]
 
+function Save-Log {
+    if (-not $LogPath) { return }
+    try {
+        $logParent = Split-Path -Parent $LogPath
+        if ($logParent -and -not (Test-Path -LiteralPath $logParent)) {
+            New-Item -ItemType Directory -Path $logParent -Force | Out-Null
+        }
+        $logEnc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllLines($LogPath, $logLines, $logEnc)
+    } catch {
+        # -LogPath write failure must not mask the real result/log.
+    }
+}
 function Log($line) {
     $logLines.Add($line) | Out-Null
     Write-Host $line
+    Save-Log
 }
 function Abort($step, $reason) {
     Log ("LEG_INSTALL=ABORT step=" + $step + " reason=" + $reason)
+    Save-Log
     # 收尾日志写失败**绝不许盖过 ABORT 本身**：$env:TEMP 在个别主机上是空（本机 pwsh 真撞到），
     # 缺 fallback 时形态是"打了 ABORT 行、随即抛一条绑定错误、退出码变成 1"，值班会去追那条错而不是修原因。
     $tmpDir = $env:TEMP
@@ -99,6 +121,118 @@ function SecToPlain($sec) {
     $ptr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
     try { [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
     finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+}
+
+function Profile-Abort($reason) {
+    Log ("PROFILE result=" + $reason)
+    Abort 7 $reason
+}
+function Is-ProfileInt($v) {
+    return (($v -is [int]) -or ($v -is [long]))
+}
+function Is-ProfileStr($v) {
+    return ($v -is [string])
+}
+function Set-ProfileParam($v, $paramName) {
+    if ($script:BoundParams.ContainsKey($paramName)) { return }
+    Set-Variable -Name $paramName -Value $v -Scope Script
+}
+function Resolve-ProfileBasename($name, $baseDir) {
+    if (-not $name) { return "" }
+    if ($name -match '[\\/]' -or $name -match '\.\.' -or $name -match '^[A-Za-z]:' -or [System.IO.Path]::IsPathRooted($name)) {
+        Profile-Abort "profile_path_bad"
+    }
+    if ($name -eq "." -or $name -eq "..") { Profile-Abort "profile_path_bad" }
+    try {
+        $baseFull = [System.IO.Path]::GetFullPath($baseDir).TrimEnd('\')
+        $full = [System.IO.Path]::GetFullPath((Join-Path $baseFull $name))
+    } catch {
+        Profile-Abort "profile_path_bad"
+    }
+    if (-not $full.StartsWith($baseFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        Profile-Abort "profile_path_bad"
+    }
+    return $full
+}
+if ($ProfilePath) {
+    $profileFull = $null
+    try { $profileFull = [System.IO.Path]::GetFullPath($ProfilePath) } catch { Profile-Abort "profile_bad" }
+    $pitem = Get-Item -LiteralPath $profileFull -ErrorAction SilentlyContinue
+    if ($null -eq $pitem -or $pitem.PSIsContainer -or -not (Test-Path -LiteralPath $profileFull -PathType Leaf)) { Profile-Abort "profile_bad" }
+    if ($pitem.Length -le 0 -or $pitem.Length -gt 65536) { Profile-Abort "profile_bad" }
+    try {
+        $rawProfile = Get-Content -LiteralPath $profileFull -Raw -Encoding UTF8 -ErrorAction Stop
+        $pobj = $rawProfile | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        Profile-Abort "profile_bad"
+    }
+    if ($null -eq $pobj -or -not ($pobj -is [System.Management.Automation.PSCustomObject])) { Profile-Abort "profile_bad" }
+    $topAllowed = @("format", "account", "username", "overlay_ip", "decision_ip", "base_url", "activation_file", "tunnel_conf", "instance")
+    foreach ($pk in @($pobj.PSObject.Properties.Name)) {
+        if ($topAllowed -notcontains $pk) { Profile-Abort "profile_unknown_key" }
+    }
+    $fmtProp = $pobj.PSObject.Properties["format"]
+    if ($null -eq $fmtProp -or -not (Is-ProfileInt $fmtProp.Value) -or [int]$fmtProp.Value -ne 1) { Profile-Abort "profile_bad" }
+    $pstr = @{}
+    foreach ($pk in @("account", "username", "overlay_ip", "decision_ip", "base_url", "activation_file", "tunnel_conf")) {
+        $pp = $pobj.PSObject.Properties[$pk]
+        if ($null -ne $pp) {
+            if (-not (Is-ProfileStr $pp.Value)) { Profile-Abort "profile_bad" }
+            if ([string]$pp.Value -ne "") { $pstr[$pk] = [string]$pp.Value }
+        }
+    }
+    $inst = @{}
+    $instProp = $pobj.PSObject.Properties["instance"]
+    if ($null -ne $instProp) {
+        if ($null -eq $instProp.Value -or -not ($instProp.Value -is [System.Management.Automation.PSCustomObject])) { Profile-Abort "profile_bad" }
+        $instAllowed = @("gateway_port", "task_prefix", "instance_name", "root", "tools_dir", "qmt_root", "python_exe", "export_root", "archive_root", "archive_script", "strategy_file", "bridge_dir", "history_script", "source_datadir", "target_datadir")
+        foreach ($ik in @($instProp.Value.PSObject.Properties.Name)) {
+            if ($instAllowed -notcontains $ik) { Profile-Abort "profile_unknown_key" }
+        }
+        $gpProp = $instProp.Value.PSObject.Properties["gateway_port"]
+        if ($null -ne $gpProp) {
+            if (-not (Is-ProfileInt $gpProp.Value)) { Profile-Abort "profile_bad" }
+            $gpVal = [int]$gpProp.Value
+            if ($gpVal -lt 1 -or $gpVal -gt 65535) { Profile-Abort "profile_bad" }
+            Set-ProfileParam $gpVal "GatewayPort"
+        }
+        foreach ($ik in @("task_prefix", "instance_name", "root", "tools_dir", "qmt_root", "python_exe", "export_root", "archive_root", "archive_script", "strategy_file", "bridge_dir", "history_script", "source_datadir", "target_datadir")) {
+            $ip = $instProp.Value.PSObject.Properties[$ik]
+            if ($null -ne $ip) {
+                if (-not (Is-ProfileStr $ip.Value)) { Profile-Abort "profile_bad" }
+                if ([string]$ip.Value -ne "") { $inst[$ik] = [string]$ip.Value }
+            }
+        }
+    }
+    $mapTop = @{ account = "Account"; username = "Username"; overlay_ip = "OverlayIP"; decision_ip = "DecisionIP"; base_url = "BaseUrl" }
+    foreach ($mk in $mapTop.Keys) {
+        if ($pstr.ContainsKey($mk)) { Set-ProfileParam $pstr[$mk] $mapTop[$mk] }
+    }
+    $mapInst = @{ task_prefix = "TaskPrefix"; instance_name = "InstanceName"; root = "Root"; qmt_root = "QmtRoot"; python_exe = "PythonExe"; export_root = "ExportRoot"; archive_root = "ArchiveRoot"; archive_script = "ArchiveScript"; strategy_file = "StrategyFile"; bridge_dir = "BridgeDir"; history_script = "HistoryScript"; source_datadir = "SourceDataDir"; target_datadir = "TargetDataDir" }
+    foreach ($mk in $mapInst.Keys) {
+        if ($inst.ContainsKey($mk)) { Set-ProfileParam $inst[$mk] $mapInst[$mk] }
+    }
+    if ($inst.ContainsKey("tools_dir") -and -not $ToolsDirExplicit) { $ToolsDir = $inst["tools_dir"] }
+    if (-not $script:BoundParams.ContainsKey("ArchiveScript") -and -not $inst.ContainsKey("archive_script")) {
+        $ArchiveScript = Join-Path $ToolsDir "archive_exports.ps1"
+    }
+    $profileDir = Split-Path -Parent $profileFull
+    $profileAct = ""
+    if ($pstr.ContainsKey("activation_file")) { $profileAct = Resolve-ProfileBasename $pstr["activation_file"] $profileDir }
+    $profileTun = ""
+    if ($pstr.ContainsKey("tunnel_conf")) { $profileTun = Resolve-ProfileBasename $pstr["tunnel_conf"] $profileDir }
+    if (-not $script:BoundParams.ContainsKey("ActivationFile") -and $profileAct) { $ActivationFile = $profileAct }
+    if (-not $script:BoundParams.ContainsKey("TunnelConfPath") -and $profileTun) { $TunnelConfPath = $profileTun }
+    if (-not $Account -or -not $Username -or -not $OverlayIP) { Profile-Abort "profile_incomplete" }
+    if ($BaseUrl -notmatch '^https://') { Profile-Abort "profile_incomplete" }
+    if ($profileTun -and -not (Test-Path -LiteralPath $profileTun -PathType Leaf)) { Profile-Abort "profile_path_bad" }
+    Log "PROFILE result=OK"
+}
+if ($ProfilePath) {
+    if (-not $ActivationFile -or -not (Test-Path -LiteralPath $ActivationFile -PathType Leaf)) { Abort 7 "activation_file_missing" }
+    if ($TunnelConfPath -and -not (Test-Path -LiteralPath $TunnelConfPath -PathType Leaf)) { Abort 7 "profile_path_bad" }
+} elseif ($ActivationFile -and -not (Test-Path -LiteralPath $ActivationFile -PathType Leaf)) {
+    Abort 7 "activation_file_missing"
 }
 
 Log ("APPLY=" + $(if ($Apply) { 1 } else { 0 }) + " root=" + $Root)
@@ -316,6 +450,83 @@ if ($wgState -eq "absent" -and (Test-Path $msi)) {
     } else { $wgState = "would_install" }
 }
 $tunDir = "C:\ProgramData\WireGuard\Tunnels"
+if ($TunnelConfPath) {
+    $tcItem = Get-Item -LiteralPath $TunnelConfPath -ErrorAction SilentlyContinue
+    if ($null -eq $tcItem -or $tcItem.PSIsContainer -or -not (Test-Path -LiteralPath $TunnelConfPath -PathType Leaf)) {
+        Abort 6 "tunnel_conf_missing"
+    }
+    if (($tcItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Abort 6 "tunnel_conf_bad"
+    }
+    if ($tcItem.Length -le 0 -or $tcItem.Length -gt 65536) { Abort 6 "tunnel_conf_bad" }
+    $tcBase = $tcItem.Name
+    if (-not $tcBase.EndsWith(".conf") -or $tcBase -eq ".conf" -or $tcBase -match '[\\/]' -or $tcBase -match '\.\.' -or $tcBase -match '(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$') {
+        Abort 6 "tunnel_conf_bad"
+    }
+    $tcBytes = [System.IO.File]::ReadAllBytes($tcItem.FullName)
+    try {
+        $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+        $tcText = $strictUtf8.GetString($tcBytes)
+    } catch {
+        Abort 6 "tunnel_conf_bad"
+    }
+    $tcLines = $tcText -split "\r\n|\n|\r"
+    $tcHasIface = $false
+    $tcHasKey = $false
+    $tcHasAddr = $false
+    foreach ($tcLn in $tcLines) {
+        $tcTrim = $tcLn.Trim()
+        if ($tcTrim -eq "[Interface]") { $tcHasIface = $true }
+        if ($tcTrim -match '^PrivateKey\s*=\s*\S+$') { $tcHasKey = $true }
+        if ($tcTrim -match '^Address\s*=\s*(.+)$') {
+            foreach ($tcPart in ($Matches[1] -split ',')) {
+                $tcAddr = $tcPart.Trim()
+                $tcIp = ($tcAddr -split '/')[0]
+                if ($tcIp -match '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$') {
+                    $okIp = $true
+                    for ($oi = 1; $oi -le 4; $oi++) {
+                        if ([int]$Matches[$oi] -gt 255) { $okIp = $false }
+                    }
+                    if ($okIp) { $tcHasAddr = $true }
+                }
+            }
+        }
+    }
+    if (-not $tcHasIface -or -not $tcHasKey -or -not $tcHasAddr) { Abort 6 "tunnel_conf_bad" }
+    if (-not (Test-Path -LiteralPath $tunDir)) {
+        if ($Apply) { New-Item -ItemType Directory -Path $tunDir -Force | Out-Null }
+    }
+    $tcDst = Join-Path $tunDir $tcBase
+    $tcSrcFull = [System.IO.Path]::GetFullPath($TunnelConfPath)
+    $tcDstFull = [System.IO.Path]::GetFullPath($tcDst)
+    if (Test-Path -LiteralPath $tcDst -PathType Leaf) {
+        $tcOld = [System.IO.File]::ReadAllBytes($tcDst)
+        $tcSame = ($tcOld.Length -eq $tcBytes.Length)
+        if ($tcSame) {
+            for ($bi = 0; $bi -lt $tcBytes.Length; $bi++) {
+                if ($tcOld[$bi] -ne $tcBytes[$bi]) { $tcSame = $false; break }
+            }
+        }
+        if (-not $tcSame) { Abort 6 "tunnel_conf_exists_differs" }
+        Log ("STEP6_TUNNEL exists_same=1 src=" + $tcBase)
+        if ($Apply -and $tcSrcFull -ne $tcDstFull) { Remove-Item -LiteralPath $TunnelConfPath -Force -ErrorAction SilentlyContinue }
+    } elseif (-not $Apply) {
+        Log ("STEP6_TUNNEL would_copy_conf=1 src=" + $tcBase)
+    } else {
+        $tcTmp = Join-Path $tunDir ($tcBase + ".tmp-" + $PID)
+        try {
+            [System.IO.File]::WriteAllBytes($tcTmp, $tcBytes)
+            Move-Item -LiteralPath $tcTmp -Destination $tcDst -Force -ErrorAction Stop
+        } catch {
+            Remove-Item -LiteralPath $tcTmp -Force -ErrorAction SilentlyContinue
+            Abort 6 "tunnel_conf_copy_failed"
+        }
+        $icOut = (& icacls $tcDst /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" *>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) { Abort 6 "tunnel_conf_acl_failed" }
+        Log ("STEP6_TUNNEL copied=1 src=" + $tcBase)
+        if ($tcSrcFull -ne $tcDstFull) { Remove-Item -LiteralPath $TunnelConfPath -Force -ErrorAction SilentlyContinue }
+    }
+}
 $tunnel = "missing"
 if (Test-Path $tunDir) {
     $confs = @(Get-ChildItem $tunDir -Filter "*.conf" -File -ErrorAction SilentlyContinue)
@@ -352,6 +563,7 @@ if ($Apply) {
 
 # —— STEP 7：装填（钥匙两处登记 + 出厂档自证 + 双向自证，判据全在 enroll/网关侧）——
 if ($OverlayIP -eq "") {
+    if ($ProfilePath) { Abort 7 "profile_incomplete" }
     if ($tunnel -eq "missing") {
         Log "OVERLAY_TUNNEL=missing —— 隧道 conf 由运营发给你，放进 C:\ProgramData\WireGuard\Tunnels\ 后重跑本安装"
         Abort 7 "overlay_ip_unknown_and_tunnel_missing"
@@ -370,8 +582,12 @@ $QmtExePath = Join-Path $QmtRoot "bin.x64\XtItClient.exe"
 if ($Apply) {
     # 身份两问只在动手时问：预览的整个意义就是"不答问题、不写东西也能看完整计划"
     # （11-03 用 pwsh 跑预览撞出来——把问答放在分支外，预览会停在 identity_fields_empty）。
-    if ($Account  -eq "") { $Account  = (Read-Host -Prompt "broker account no (the one this machine trades)") -replace "\s", "" }
-    if ($Username -eq "") { $Username = (Read-Host -Prompt "liangzai login username") -replace "\s", "" }
+    if (-not $ProfilePath) {
+        if ($Account  -eq "") { $Account  = (Read-Host -Prompt "broker account no (the one this machine trades)") -replace "\s", "" }
+        if ($Username -eq "") { $Username = (Read-Host -Prompt "liangzai login username") -replace "\s", "" }
+    } else {
+        if ($Account -eq "" -or $Username -eq "") { Abort 7 "profile_incomplete" }
+    }
     if ($Account -eq "" -or $Username -eq "") { Abort 7 "identity_fields_empty" }
     # enroll 自己会提示输两次秘密（平台口令 + 网关钥匙，都走 SecureString），这里只把身份参数递过去；
     # 输出先收后打是为了能判 ENROLL_RESULT=OK —— Read-Host 读控制台，不受这段缓冲影响。
@@ -393,11 +609,15 @@ if ($Apply) {
         $enrollArgs["SourceDataDir"] = $SourceDataDir
         $enrollArgs["TargetDataDir"] = $TargetDataDir
     }
+    if ($ActivationFile) {
+        $enrollArgs["ActivationFile"] = $ActivationFile
+    }
     $out = (& $enroll @enrollArgs *>&1) | Out-String
     Log ("STEP7_ENROLL begin`n" + $out.TrimEnd() + "`nSTEP7_ENROLL end")
     if ($out -notmatch "ENROLL_RESULT=OK") { Abort 7 "enroll_not_ok" }
 } else {
-    Log "STEP7_ENROLL apply=0 would_run=enroll.ps1"
+    $actFlag = if ($ActivationFile -and (Test-Path -LiteralPath $ActivationFile -PathType Leaf)) { "present" } else { "absent" }
+    Log ("STEP7_ENROLL apply=0 would_run=enroll.ps1 activation_file=" + $actFlag)
 }
 
 # —— STEP 8：计划任务（起客户端 / 保网关 / 收盘关闭门）——
@@ -507,6 +727,23 @@ if ($Apply) {
     }
 } else {
     Log "STEP9B_LOCALEXEC apply=0 would_run=install_local_executor.ps1"
+}
+
+# STEP 9C: optional firewall rule (only with -EnsureFirewall; default off = legacy behavior)
+if ($EnsureFirewall) {
+    $fwScript = Join-Path $here "ensure_firewall_rule.ps1"
+    if (-not (Test-Path -LiteralPath $fwScript -PathType Leaf)) { Abort 9 "firewall_script_absent" }
+    $fwRule = "Quant-Gateway-" + $GatewayPort
+    if ($Apply) {
+        $fwOut = (& $fwScript -Port $GatewayPort -RuleName $fwRule -Apply *>&1 | Out-String)
+        Log ("STEP9C_FIREWALL begin`n" + $fwOut.TrimEnd() + "`nSTEP9C_FIREWALL end")
+        if ($fwOut -notmatch "FIREWALL_RESULT=OK") { Abort 9 "firewall_rule_failed" }
+        Log ("STEP9C_FIREWALL rule=" + $fwRule + " port=" + $GatewayPort + " remote=10.77.0.0/24 result=OK")
+    } else {
+        $fwOut = (& $fwScript -Port $GatewayPort -RuleName $fwRule *>&1 | Out-String)
+        if ($fwOut -notmatch "FIREWALL_RESULT=DRYRUN") { Abort 9 "firewall_rule_failed" }
+        Log ("STEP9C_FIREWALL would_ensure=1 rule=" + $fwRule + " port=" + $GatewayPort + " remote=10.77.0.0/24 result=DRYRUN")
+    }
 }
 
 # —— STEP 10：收尾（人话清单，别让人以为双击完就全好了）——

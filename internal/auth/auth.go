@@ -275,6 +275,9 @@ type DB struct {
 	Tenants map[string]*Tenant `json:"tenants,omitempty"`
 	// §EVAL07-20261220 MFA/TOTP 开关（默认 false，老库缺键按 false 处理）。
 	MFAEnabled bool `json:"mfa_enabled,omitempty"`
+	// §405 零输入激活票据（只存 sha256 与元数据，绝不存票据原文）。
+	// 旧 auth.json 缺该键按空列表兼容；omitempty 保证没有票据的库不产生多余键。
+	BoxActivations []BoxActivation `json:"box_activations,omitempty"`
 }
 
 // Manager 用户与登录认证管理器。
@@ -287,6 +290,11 @@ type Manager struct {
 	// rawTokens §GAP6.2 token 哈希存储的运行时补充：最近签发的原始令牌仅存进程内存
 	//（落盘的是 SHA-256 哈希），重启后清空——客户端需重新登录获取新令牌。
 	rawTokens map[string]string // userID → 最近签发原始令牌（不落盘）
+	// dbLoadErr 记录 Init 读盘/解析失败；激活接口据此 fail-closed，绝不把坏档当空库放行。
+	// English: records an Init load/parse failure so box activation fails closed.
+	dbLoadErr error
+	// nowFn 测试时钟缝（生产 nil 时一律走 time.Now）；用于验证短期会话到期而无需 sleep。
+	nowFn func() time.Time
 }
 
 // hashToken 令牌哈希：SHA-256 hex。落盘只存哈希，泄露 auth.json 不再等于接管全部账号。
@@ -333,6 +341,8 @@ func (m *Manager) Init() error {
 			// silently wiping all accounts, which would reopen /setup for a takeover.
 			ts := time.Now().Format("20060102-150405")
 			_ = os.Rename(m.dbPath, m.dbPath+".corrupt-"+ts)
+			m.dbLoadErr = fmt.Errorf("auth.json corrupt")
+			m.db = nil
 			return fmt.Errorf(
 				"auth.json 解析失败已备份为 %s.corrupt-%s；拒绝以空库启动（防止 /setup 被抢占）。"+
 					"确认备份后可删除该文件重新初始化", m.dbPath, ts)
@@ -581,6 +591,9 @@ func (m *Manager) ListTenants() []Tenant {
 func (m *Manager) TenantOf(userID string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.db == nil {
+		return ""
+	}
 	for i := range m.db.Users {
 		if m.db.Users[i].ID == userID {
 			if m.db.Users[i].TenantID == "" {
@@ -675,6 +688,9 @@ func (m *Manager) TenantAPIRate(tid string) int {
 func (m *Manager) IsPlatformAdmin(userID string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.db == nil {
+		return false
+	}
 	for i := range m.db.Users {
 		if m.db.Users[i].ID == userID {
 			u := &m.db.Users[i]
@@ -725,11 +741,17 @@ func newTokenExpiry() int64 { return time.Now().Add(tokenTTL).Unix() }
 // （issueSession issues a new login session: generates a raw token, appends a hashed session,
 // evicts the oldest one past maxSessions, and mirrors the newest session to the legacy slot.）
 func issueSession(u *User, ttl time.Duration) (string, error) {
+	return issueSessionAt(u, ttl, time.Now())
+}
+
+// issueSessionAt 与 issueSession 语义逐字节一致，仅把「现在」显式传入，
+// 供激活消费在同一把锁内按 fake now 签发短期会话（测试时钟不依赖宿主机时区）。
+func issueSessionAt(u *User, ttl time.Duration, nowT time.Time) (string, error) {
 	raw, err := generateToken()
 	if err != nil {
 		return "", fmt.Errorf("generate token: %w", err)
 	}
-	now := time.Now().Unix()
+	now := nowT.Unix()
 	exp := now + int64(ttl.Seconds())
 	// 惰性清理：追加前先剔除已过期会话
 	live := u.Sessions[:0]
@@ -1090,11 +1112,11 @@ func (m *Manager) ValidateToken(token string) *User {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if token == "" {
+	if token == "" || m.db == nil {
 		return nil
 	}
 	presented := hashToken(token)
-	now := time.Now().Unix()
+	now := m.nowTime().Unix()
 	for i := range m.db.Users {
 		u := &m.db.Users[i]
 
@@ -1116,7 +1138,7 @@ func (m *Manager) ValidateToken(token string) *User {
 				}
 				return nil
 			}
-			if u.expired() || !u.Enabled {
+			if u.expiredAt(now) || !u.Enabled {
 				return nil
 			}
 			// 内存补记原始令牌（仅空缺时，如进程重启恢复；不覆盖最近签发记录）
@@ -1137,7 +1159,7 @@ func (m *Manager) ValidateToken(token string) *User {
 			if u.TokenExp > 0 && now > u.TokenExp {
 				return nil
 			}
-			if u.expired() || !u.Enabled {
+			if u.expiredAt(now) || !u.Enabled {
 				return nil
 			}
 			if matchPlain {
@@ -1255,6 +1277,9 @@ func (m *Manager) ListUsers() []User {
 func (m *Manager) UserByID(userID string) *User {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.db == nil {
+		return nil
+	}
 	for _, u := range m.db.Users {
 		if u.ID == userID {
 			pu := u.PublicUser()
@@ -1588,7 +1613,12 @@ func (m *Manager) SetExpiry(userID string, days int) error {
 // expired 判断账号是否已过有效期（ExpiresAt=0 表示永久，永不过期）。
 // （expired reports whether an account has passed its expiry; ExpiresAt=0 means permanent.）
 func (u *User) expired() bool {
-	return u != nil && u.ExpiresAt > 0 && time.Now().Unix() > u.ExpiresAt
+	return u.expiredAt(time.Now().Unix())
+}
+
+// expiredAt 按显式 Unix 秒判断账号有效期；激活消费与令牌校验共用，避免直读宿主机本地钟。
+func (u *User) expiredAt(now int64) bool {
+	return u != nil && u.ExpiresAt > 0 && now > u.ExpiresAt
 }
 
 // CreateUser 由管理员创建正式用户：指定用户名/密码/角色/权限位/有效期天数。

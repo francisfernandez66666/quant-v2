@@ -38,7 +38,8 @@ param(
     [string]$HistoryScript = "",
     [string]$SourceDataDir = "",
     [string]$TargetDataDir = "",
-    [switch]$Apply
+    [switch]$Apply,
+    [string]$ActivationFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,22 +55,78 @@ function Mask($s) {
     return "tail6=" + $t.Substring($t.Length - 6)
 }
 
-# —— 1) 登录（口令交互输入，不落命令行）——
-$sec = Read-Host -Prompt "login password" -AsSecureString
-$plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
-$body = @{ username = $Username; password = $plain } | ConvertTo-Json
-$plain = $null
-try {
-    $login = Invoke-RestMethod -Uri "$BaseUrl/api/auth/login" -Method Post -ContentType "application/json" `
-        -Body $body -TimeoutSec 20
-} catch {
-    # 401 与 403 的区分是产品口径（§FIX-20261028-F04），向导必须原样传达到人，不许笼统说"登录失败"
-    $resp = $_.Exception.Response
-    if ($resp -and $resp.StatusCode.value__) { Abort ("login_http_{0}" -f $resp.StatusCode.value__) }
-    Abort "login_failed"
+# —— 1) 登录 / 一次性激活票据（零输入：不读口令、不询问）——
+$activationToken = ""
+if ($ActivationFile) {
+    if ($BaseUrl -notmatch '^https://') { Abort "activation_bad_https" }
+    $actPath = $ActivationFile
+    if (-not (Test-Path -LiteralPath $actPath -PathType Leaf)) { Abort "activation_file_missing" }
+    $actItem = Get-Item -LiteralPath $actPath -ErrorAction SilentlyContinue
+    if ($null -eq $actItem -or $actItem.PSIsContainer -or $actItem.Length -le 0 -or $actItem.Length -gt 512) { Abort "activation_bad_ticket" }
+    $actRaw = [System.IO.File]::ReadAllText($actPath, (New-Object System.Text.UTF8Encoding($false)))
+    $ticket = $actRaw.Trim()
+    if (-not $ticket -or $ticket.Length -gt 512 -or $ticket -notmatch '^[A-Za-z0-9_-]+$') { Abort "activation_bad_ticket" }
+    $actBody = @{
+        ticket = $ticket
+        account = $Account
+        overlay_ip = $OverlayIP
+        username = $Username
+        instance_name = $InstanceName
+    } | ConvertTo-Json
+    $ticket = $null
+    $actResp = $null
+    try {
+        $actResp = Invoke-RestMethod -Uri "$BaseUrl/api/qmt/box-activate" -Method Post -ContentType "application/json" `
+            -Body $actBody -TimeoutSec 20
+    } catch {
+        $resp = $_.Exception.Response
+        if ($resp -and $resp.StatusCode.value__) {
+            # Explicit server rejection: delete the sidecar ticket (single-use contract).
+            $sc = [int]$resp.StatusCode.value__
+            Remove-Item -LiteralPath $actPath -Force -ErrorAction SilentlyContinue
+            $errCode = ""
+            try {
+                if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+                    $ej = [string]$_.ErrorDetails.Message | ConvertFrom-Json
+                    if ($ej.error) { $errCode = [string]$ej.error }
+                }
+            } catch { }
+            Write-Host ("ENROLL step=activation_failed rc={0}" -f $sc)
+            if ($errCode -eq "invalid_or_expired_ticket" -or $errCode -eq "no_live_perm" -or $errCode -eq "token_not_provisioned") {
+                Abort $errCode
+            }
+            Abort ("activation_http_{0}" -f $sc)
+        }
+        # Transport failure only: keep the ticket sidecar so a manual retry is possible.
+        Write-Host "ENROLL step=activation_failed rc=transport"
+        Abort "activation_transport_failed"
+    }
+    # Any HTTP response received (success or rejection above): delete the sidecar ticket.
+    Remove-Item -LiteralPath $actPath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $actResp -or -not $actResp.user_id -or -not $actResp.session_token -or -not $actResp.perms) {
+        Abort "activation_bad_response"
+    }
+    $activationToken = [string]$actResp.gateway_token
+    $login = [pscustomobject]@{ id = [string]$actResp.user_id; token = [string]$actResp.session_token; perms = @($actResp.perms) }
+    if (-not $login.token) { Abort "activation_bad_response" }
+} else {
+    # —— 1) 登录（口令交互输入，不落命令行）——
+    $sec = Read-Host -Prompt "login password" -AsSecureString
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+    $body = @{ username = $Username; password = $plain } | ConvertTo-Json
+    $plain = $null
+    try {
+        $login = Invoke-RestMethod -Uri "$BaseUrl/api/auth/login" -Method Post -ContentType "application/json" `
+            -Body $body -TimeoutSec 20
+    } catch {
+        # 401 与 403 的区分是产品口径（§FIX-20261028-F04），向导必须原样传达到人，不许笼统说"登录失败"
+        $resp = $_.Exception.Response
+        if ($resp -and $resp.StatusCode.value__) { Abort ("login_http_{0}" -f $resp.StatusCode.value__) }
+        Abort "login_failed"
+    }
+    if (-not $login.token) { Abort "login_no_token" }
 }
-if (-not $login.token) { Abort "login_no_token" }
 if ($UserId -and $login.id -and $UserId -ne $login.id) { Abort "user_id_mismatch" }
 if (-not $UserId) { $UserId = $login.id }
 
@@ -81,12 +138,23 @@ foreach ($p in @("quant_trade", "trading_admin")) {
 if (-not $permHit) { Abort "no_live_perm" }
 Write-Host ("ENROLL step=perm_ok perm={0} uid={1}" -f $permHit, $UserId)
 
-# —— 3) 钥匙：交互输入，只用于写配置与连通自证——
-$ksec = Read-Host -Prompt "gateway token (from owner -Issue)" -AsSecureString
-$token = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($ksec))
-if ($token.Length -lt 16) { Abort "token_short" }
-Write-Host ("ENROLL step=token_read {0}" -f (Mask $token))
+# —— 3) 钥匙：交互输入，只用于写配置与连通自证；激活模式只从响应取，不询问 ——
+if ($ActivationFile) {
+    $actLow = $activationToken.ToLowerInvariant()
+    if ($activationToken.Length -lt 16 -or $actLow -match 'placeholder|changeme|change_me|replace_me|your_token|example|dummy|xxxx') {
+        Abort "activation_bad_response"
+    }
+    $token = $activationToken
+    $activationToken = ""
+    Write-Host ("ENROLL step=token_read {0}" -f (Mask $token))
+    Write-Host "ENROLL mode=activation result=OK"
+} else {
+    $ksec = Read-Host -Prompt "gateway token (from owner -Issue)" -AsSecureString
+    $token = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($ksec))
+    if ($token.Length -lt 16) { Abort "token_short" }
+    Write-Host ("ENROLL step=token_read {0}" -f (Mask $token))
+}
 
 $here = $PSScriptRoot
 $cfgScript = Join-Path $here "ensure_friend_gateway_config.ps1"
