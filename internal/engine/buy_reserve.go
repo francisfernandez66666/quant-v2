@@ -211,7 +211,7 @@ func sendRoomLimit(room float64, roomOK bool, others float64, cash float64, cash
 // 这正是 owner 要的"买入信号连续排队并占用预算"的最小落点（异步队列与 4 worker 不动，
 // 不把网关 RTT 串进打分轮）。要回到今天的行为：`qmt.buy_send_room_guard=false`（缺省开）。
 // §HIGH-CHURN-FIX §13.2（owner 2026-12-03）：签名加 sig——复核侧必须与定量侧用**同一个**
-// effectiveRamp，否则定量用 1.0 算出 5 万、复核仍按 0.35 只认 1.75 万，每一笔加仓/龙头/N 形
+// effectiveRamp，否则定量用 1.0 算出 5 万、复核仍按 0.35 只认 1.75 万，每一笔加仓/龙头/N 形/双凸
 // 买单都会被自己的兜底闸拦掉，而日志会写成"超剩余空间"（看起来像仓位真的满了）。
 func (e *Engine) sendRoomGuard(uid string, amount float64, signalID string, sig combat_agent.Signal) (bool, float64) {
 	if e == nil || amount <= 0 {
@@ -288,7 +288,7 @@ func (e *Engine) sendRoomGuard(uid string, amount float64, signalID string, sig 
 		// D7：预留空间也走同一个三乘子出口，避免"下单闸看见的目标"与
 		// 资金帧看见的目标不是同一份（TM 与 ramp 都必须传齐）。
 		// §HIGH-CHURN-FIX §13.2：与 dynamicBuyQty 同一出口。持仓 >0 视为加仓，
-		// 另加 isRampExemptSignal（龙头/N 形）；ramp 只抬不压，仍吃总预算。
+		// 另加 isRampExemptSignal（龙头/N 形/双凸）；ramp 只抬不压，仍吃总预算。
 		heldQty, _ := e.liveSideHeldQty(uid, sig.Code)
 		patternExempt := isRampExemptSignal(sig)
 		// ramp 豁免的判据比池豁免宽：已持仓的普通加仓也豁免分时 ramp（既有语义），

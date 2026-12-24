@@ -112,8 +112,8 @@ type dynBudgetCtx struct {
 	TargetMultiplier float64
 	// TimeRamp D7 分时释放因子；0=未注入=1.0，T 调用恒传 1.0（结构上不缩 T 额度）。
 	TimeRamp float64
-	// Intent §HIGH-CHURN-FIX §13.2（owner 2026-12-03）：new / add。加仓与龙头/N 形
-	// 豁免分时 ramp 钳制（但仍吃总动态仓位预算）；空串等同 new。
+	// Intent §HIGH-CHURN-FIX §13.2（owner 2026-12-03）：new / add。加仓与龙头/N 形/双凸
+	// 三种形态战法豁免分时 ramp 钳制（但仍吃总动态仓位预算）；空串等同 new。
 	Intent string
 	// QuadrantDecision/Reason §FLOW-QUADRANT 四象限决策（由 Decision 带出，传给风控最后一道闸）。
 	// "block_buy"=禁抄底/禁加仓→拒单；空=不拦。
@@ -171,26 +171,32 @@ func (c dynBudgetCtx) timeRamp() float64 {
 }
 
 // isRampExemptSignal §HIGH-CHURN-FIX §13.2（owner 2026-12-03）+ §PATTERN-TPOOL（2026-12-04）：
-// 只认 dragon/n_shape 两类形态战法豁免分时 ramp 钳制（owner 2026-12-16 §1.5 裁决收窄）。
+// 只认 dragon/n_shape/double_bump 三类形态战法豁免分时 ramp 钳制
+// （2026-12-16 §1.5 曾收窄为两类；2026-12-24 owner 裁决恢复 double_bump，与龙头/N 形同等：
+// 仅 ramp 豁免 + T 池资格，侧策略/目标乘子/硬帽不变）。
 // 规范键取自 signalctl.StrategyKeyOf，再用归一表兜底中英文别名。
-// double_bump / dragon_return / momentum 不再享受 T 池与 ramp 特权（见 §T-POOL-PRIVILEGE）。
+// dragon_return / momentum 不享受 T 池与 ramp 特权（见 §T-POOL-PRIVILEGE）。
 // 用归一表而非写中文：与准入探针/幂等键同一键空间，避免两套口径。
 func isRampExemptSignal(sig combat_agent.Signal) bool {
+	// 先走规范键：绝大多数信号在 StrategyType/StrategyID 已带规范战法 ID（如 "double_bump"）。
 	key := signalctl.StrategyKeyOf(sig)
 	if patternStrategyKey(key) {
 		return true
 	}
+	// 兼容未填规范键、只带中文显示名的历史信号：用统一别名归一表兜底（双凸/双响炮等）。
 	name := combat_agent.NormalizeStrategyName(sig.Strategy)
 	return name == combat_agent.NormalizeStrategyName("dragon") ||
-		name == combat_agent.NormalizeStrategyName("n_shape")
+		name == combat_agent.NormalizeStrategyName("n_shape") ||
+		name == combat_agent.NormalizeStrategyName("double_bump")
 }
 
 // patternStrategyKey 形态战法的规范键集合（**唯一一份**，ramp 豁免与 T 池豁免共用）。
-// 2026-12-16 §1.5 收窄为龙头/N 形两类：新增形态类目只改这里——两处各写一份名单，
-// 迟早出现"有的形态吃得到池、有的吃不到"，而这种漂移在屏上没有任何报错。
+// 2026-12-16 §1.5 曾收窄为龙头/N 形两类；2026-12-24 owner 裁决恢复 double_bump，
+// 现为龙头/N 形/双凸三类：新增形态类目只改这里，并同步载体 `_PRIVILEGED_KINDS`
+// （门禁 §355 锁 Go/Python 同表），否则会出现"有的形态吃得到池、有的吃不到"且屏上无报错。
 func patternStrategyKey(key string) bool {
 	switch key {
-	case "dragon", "n_shape":
+	case "dragon", "n_shape", "double_bump":
 		return true
 	}
 	return false
@@ -548,7 +554,7 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 	// （执法 fail-closed 不买、卡片必须有读数），见 §W-06「另外两处差异」。
 	// 注意：marketScale 未做 min(ceiling) —— 这一步在函数里做（math.Min 只允许一处）。
 	out.PendingNote = pendingBuysNote(pend)
-	// §HIGH-CHURN-FIX §13.2：龙头 / N 形 / 加仓豁免 ramp 钳制（只抬不压，仍吃总预算）。
+	// §HIGH-CHURN-FIX §13.2：龙头 / N 形 / 双凸 / 加仓豁免 ramp 钳制（只抬不压，仍吃总预算）。
 	ramp := effectiveRamp(ctx.timeRamp(), ctx.Intent == "add" || isRampExemptSignal(sig))
 	targetVal, curStrat, room, _ := fundsTargetCurRoomWithScales(
 		total, marketScale, ceiling, ctx.targetMultiplier(), ramp, posByCode, posPrices, pend, book)

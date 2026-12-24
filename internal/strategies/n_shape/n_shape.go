@@ -157,7 +157,7 @@ func (n *NShapeStrategy) EvaluateWave(wa *WaveA, ib *IntradayB, ctx *Ctx) (*stra
 		Pass:       sr.Valid,
 		Level:      level,
 		Confidence: sr.Total / 100.0,
-		// 龙头/N 形是唯一享有 T 池/ramp 特权的两类形态战法（§1.5）
+		// 龙头/N 形/双凸是享有 T 池/ramp 特权的三类形态战法（§1.5；2026-12-24 恢复 double_bump）
 		PoolPrivileged: true,
 	}, nil
 }

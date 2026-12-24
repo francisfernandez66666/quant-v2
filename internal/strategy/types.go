@@ -150,7 +150,7 @@ type Evaluation struct {
 	Confidence float64            `json:"confidence"`  // 置信度（Confidence）
 	Reasons    map[string]string  `json:"reasons"`     // 各维度理由（Per-dimension reasons）
 	// PoolPrivileged 只读读数（2026-12-16 §3.2）：本评估是否属于可吃 T 池/ramp 豁免的
-	// 特权形态战法（仅 dragon / n_shape 为 true）。唯一赋值来源是
+	// 特权形态战法（dragon / n_shape / double_bump 为 true）。唯一赋值来源是
 	// patternStrategyKey / _pattern_pool_exempt，不得由账号配置覆盖。
 	PoolPrivileged bool `json:"pool_privileged,omitempty"`
 }

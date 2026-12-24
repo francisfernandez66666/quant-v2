@@ -1,7 +1,7 @@
 // half_and_ramp_20261203_test.go — §HIGH-CHURN-FIX §13.1/§13.2（owner 2026-12-03）
 //
 // 锁三件事：
-//  1. isRampExemptSignal 只认龙头 / N 形两类形态战法（§1.5 2026-12-16 收窄；双凸/龙回头/动量不豁免）；
+//  1. isRampExemptSignal 只认龙头 / N 形 / 双凸三类形态战法（§1.5 2026-12-24 恢复双凸；龙回头/动量不豁免）；
 //  2. effectiveRamp 只抬不压（bear 0.35→1.0，bull 1.15 原样）；
 //  3. dynBudgetCtx.Intent 的值语义（空=按 new，赋值只影响本函数）。
 //
@@ -17,7 +17,7 @@ import (
 	"quant-trading-v2/internal/combat_agent"
 )
 
-// TestIsRampExemptSignal 只认龙头 / N 形两类形态战法豁免分时 ramp；双凸/龙回头/动量/普通战法不豁免。
+// TestIsRampExemptSignal 只认龙头 / N 形 / 双凸三类形态战法豁免分时 ramp；龙回头/动量/普通战法不豁免。
 func TestIsRampExemptSignal(t *testing.T) {
 	cases := []struct {
 		name string
@@ -26,13 +26,18 @@ func TestIsRampExemptSignal(t *testing.T) {
 	}{
 		{"dragon 规范键", combat_agent.Signal{StrategyType: "dragon"}, true},
 		{"n_shape 规范键", combat_agent.Signal{StrategyType: "n_shape"}, true},
+		// 2026-12-24 A 档恢复：double_bump 与 dragon/n_shape 同等，规范键与中文显示名都必须命中。
+		{"double_bump 规范键", combat_agent.Signal{StrategyType: "double_bump"}, true},
 		{"dragon_return 不豁免（2026-12-16 §1.5 收窄）", combat_agent.Signal{StrategyType: "dragon_return"}, false},
-		{"double_bump 不豁免（2026-12-16 §1.5 收窄）", combat_agent.Signal{StrategyType: "double_bump"}, false},
 		{"momentum 不豁免（代码本无特权，补负锁）", combat_agent.Signal{StrategyType: "momentum"}, false},
 		{"显示名 龙头", combat_agent.Signal{Strategy: "龙头"}, true},
 		{"显示名 N形", combat_agent.Signal{Strategy: "N形"}, true},
+		{"显示名 双凸", combat_agent.Signal{Strategy: "双凸"}, true},
+		{"显示名 双响炮", combat_agent.Signal{Strategy: "双响炮"}, true},
+		// 显示名兜底分支单测：StrategyType 非规范时 StrategyKeyOf 不返回规范键，
+		// 只有 isRampExemptSignal 的 NormalizeStrategyName 兜底分支能命中。
+		{"double_bump 显示名兜底", combat_agent.Signal{StrategyType: "custom_alias", Strategy: "双凸"}, true},
 		{"显示名 龙回头", combat_agent.Signal{Strategy: "龙回头"}, false},
-		{"显示名 双凸", combat_agent.Signal{Strategy: "双凸"}, false},
 		{"显示名 动量", combat_agent.Signal{Strategy: "动量"}, false},
 		{"因子战法不豁免", combat_agent.Signal{StrategyType: "fac_1"}, false},
 	}

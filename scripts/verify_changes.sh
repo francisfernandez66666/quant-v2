@@ -35467,18 +35467,18 @@ assert "func (e *Engine) sendRoomGuard(uid string, amount float64, signalID stri
 assert "effectiveRamp(ctx.timeRamp(), exempt)" in b
 PY
 
-# ⑯ §13.2 + §PATTERN-TPOOL（2026-12-16 §1.5 收窄）：载体特权名单只有一份
-# （_PRIVILEGED_KINDS，2 键 dragon/n_shape），同时服务 ramp 豁免与 T 池豁免；
-# 五条负锁：被移除的四类 + 旧短码不得回潮。
+# ⑯ §13.2 + §PATTERN-TPOOL（2026-12-24 A 档恢复 double_bump）：载体特权名单只有一份
+# （_PRIVILEGED_KINDS，3 键 dragon/n_shape/double_bump），同时服务 ramp 豁免与 T 池豁免；
+# 四条负锁：dragon_return 与旧短码（dragon_breakout / double_bump_buy / dragon_return_buy）不得回潮。
 CNT298=$((CNT298 + 1))
 python3 - <<'PY' || fail298 "载体特权名单缺件（§298 ⑯）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert s.count("_PRIVILEGED_KINDS = (") == 1, "特权名单必须恰好一处赋值"
 seg = s.split("_PRIVILEGED_KINDS = (", 1)[1].split(")", 1)[0]
-for k in ("dragon", "n_shape"):
+for k in ("dragon", "n_shape", "double_bump"):
     assert '"%s"' % k in seg, "特权名单缺 " + k
-for k in ("double_bump", "dragon_return", "dragon_breakout",
+for k in ("dragon_return", "dragon_breakout",
           "double_bump_buy", "dragon_return_buy"):
     assert '"%s"' % k not in seg, "特权名单不得含被移除战法 " + k
 assert "_PATTERN_KINDS" not in s, "旧名单名回潮"
@@ -35713,31 +35713,31 @@ fail300() {
 	B300_FAILED=1
 }
 
-# ① 规范键只认 dragon/n_shape（函数体锚，不按裸词）+ 三个负锁
+# ① 规范键只认 dragon/n_shape/double_bump（函数体锚，不按裸词）+ 两个负锁
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "isRampExemptSignal 形态键缺件（§300 ①）"
 import pathlib
 s = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 body = s.split("func isRampExemptSignal(", 1)[1].split("\n}", 1)[0]
 assert "patternStrategyKey(key)" in body, "规范键归一入口没接上"
-for k in ("dragon", "n_shape"):
+for k in ("dragon", "n_shape", "double_bump"):
     assert '"%s"' % k in body, "形态键缺 " + k
-for k in ("double_bump", "dragon_return", "momentum"):
+for k in ("dragon_return", "momentum"):
     assert '"%s"' % k not in body, "被移除战法不得在特权名单: " + k
 pk = s.split("func patternStrategyKey(", 1)[1].split("\n}", 1)[0]
-for k in ("dragon", "n_shape"):
+for k in ("dragon", "n_shape", "double_bump"):
     assert '"%s"' % k in pk, "patternStrategyKey 缺 " + k
-for k in ("double_bump", "dragon_return", "momentum"):
+for k in ("dragon_return", "momentum"):
     assert '"%s"' % k not in pk, "patternStrategyKey 不得含 " + k
 PY
 
-# ② 旧裁决文案不许回潮 + 正向锁（注释必须写明只认 dragon/n_shape）
+# ② 旧裁决文案不许回潮 + 正向锁（注释必须写明只认 dragon/n_shape/double_bump）
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "旧「不含 dragon_return」注释回潮或正向口径缺失（§300 ②）"
 import pathlib
 s = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 assert "不含 dragon_return" not in s, "旧裁决文案必须随实现一起改"
-assert "只认 dragon/n_shape" in s, "注释必须写明只认 dragon/n_shape"
+assert "只认 dragon/n_shape/double_bump" in s, "注释必须写明只认 dragon/n_shape/double_bump"
 PY
 
 # ③ TPoolInput.StratNet 字段
@@ -35907,16 +35907,16 @@ PY
 CNT300=$((CNT300 + 1))
 python3 -m pytest qmt_gateway/tests/test_rules_sizing.py -q --basetemp="/tmp/gate300_$$_$(date +%s%N)" >/dev/null || fail300 "载体 sizing 行为腿红（§300 ⑰）"
 
-# ⑱ §298 ⑯ 同批改锁（按结构判：二键 dragon/n_shape + 五条负锁）
+# ⑱ §298 ⑯ 同批改锁（按结构判：三键 dragon/n_shape/double_bump + 负锁）
 CNT300=$((CNT300 + 1))
 python3 - <<'PY' || fail300 "§298 ⑯ 没同批改结构锁（§300 ⑱）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert s.count("_PRIVILEGED_KINDS = (") == 1, "特权名单必须恰好一处赋值"
 seg = s.split("_PRIVILEGED_KINDS = (", 1)[1].split(")", 1)[0]
-for k in ("dragon", "n_shape"):
-    assert '"%s"' % k in seg, "二键名单缺 " + k
-for k in ("double_bump", "dragon_return", "dragon_breakout",
+for k in ("dragon", "n_shape", "double_bump"):
+    assert '"%s"' % k in seg, "三键名单缺 " + k
+for k in ("dragon_return", "dragon_breakout",
           "double_bump_buy", "dragon_return_buy"):
     assert '"%s"' % k not in seg, "被移除战法回潮: " + k
 assert "_PATTERN_KINDS" not in s, "旧名单名回潮"
@@ -39047,16 +39047,16 @@ for old in ("dragon_breakout", "double_bump_buy", "dragon_return_buy", "leader_d
     assert 'make_signal(params, ctx, "%s"' % old not in s, "旧载体 kind 回潮: " + old
 PY
 
-# ② 二键特权名单（dragon/n_shape）+ 被移除短码负锁。
+# ② 三键特权名单（dragon/n_shape/double_bump）+ 被移除短码负锁。
 CNT324=$((CNT324 + 1))
 python3 - <<'PY' || fail324 "特权名单被改动（§324 ②）"
 import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert s.count("_PRIVILEGED_KINDS = (") == 1
 seg = s.split("_PRIVILEGED_KINDS = (", 1)[1].split(")", 1)[0]
-for k in ("dragon", "n_shape"):
-    assert '"%s"' % k in seg, "二键名单缺 " + k
-for k in ("double_bump", "dragon_return", "dragon_breakout",
+for k in ("dragon", "n_shape", "double_bump"):
+    assert '"%s"' % k in seg, "三键名单缺 " + k
+for k in ("dragon_return", "dragon_breakout",
           "double_bump_buy", "dragon_return_buy"):
     assert '"%s"' % k not in seg, "被移除战法回潮: " + k
 PY
@@ -41828,9 +41828,9 @@ echo "ok - §354 §MOMENTUM-RESIDUAL（判定点 ${CNT354}）"
 [ "${B354_FAILED:-0}" -eq 0 ] || exit 1
 
 # ============================================================================
-# §355 §T-POOL-PRIVILEGE（特权名单 4→2：Go/Python 同批 + 负锁 + 探针）
+# §355 §T-POOL-PRIVILEGE（特权名单 4→2→3，2026-12-24 A 档恢复 double_bump：Go/Python 同批 + 负锁 + 探针）
 # ============================================================================
-echo "==> 355 §T-POOL-PRIVILEGE（特权名单 4→2）"
+echo "==> 355 §T-POOL-PRIVILEGE（特权名单 4→2→3，恢复 double_bump）"
 B355_FAILED=0
 fail355() {
 	echo "  FAIL §355: $*"
@@ -41838,13 +41838,13 @@ fail355() {
 }
 CNT355=0
 CNT355=$((CNT355 + 1))
-python3 - <<'PY' || fail355 "Go 特权名单收窄不完整"
+python3 - <<'PY' || fail355 "Go 特权名单不完整"
 import pathlib
 e = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 pk = e.split("func patternStrategyKey(", 1)[1].split("\n}", 1)[0]
-for k in ("dragon", "n_shape"):
+for k in ("dragon", "n_shape", "double_bump"):
     assert '"%s"' % k in pk
-for k in ("double_bump", "dragon_return", "momentum"):
+for k in ("dragon_return", "momentum"):
     assert '"%s"' % k not in pk, "Go 特权名单回潮: " + k
 PY
 CNT355=$((CNT355 + 1))
@@ -41859,15 +41859,15 @@ except Exception:
     m = None
 src = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert m is not None, "载体模块无法独立装载，无法跑 sizing 探针"
-assert tuple(m._PRIVILEGED_KINDS) == ("dragon", "n_shape"), m._PRIVILEGED_KINDS
+assert tuple(m._PRIVILEGED_KINDS) == ("dragon", "n_shape", "double_bump"), m._PRIVILEGED_KINDS
 ra = src.split("def _ramp_exempt", 1)[1].split("\ndef ", 1)[0]
 pa = src.split("def _pattern_pool_exempt", 1)[1].split("\ndef ", 1)[0]
 assert "_PRIVILEGED_KINDS" in ra and "_PRIVILEGED_KINDS" in pa, "ramp/pool 豁免未共用 _PRIVILEGED_KINDS"
 assert "dragon_breakout:276" not in src, "陈旧注释回潮"
-for k in ("double_bump", "dragon_return", "momentum"):
+for k in ("dragon_return", "momentum"):
     assert m._pattern_pool_exempt(k) is False, "被移除战法仍吃池: " + k
     assert m._ramp_exempt("new", k) is False, "被移除战法仍吃 ramp 豁免: " + k
-for k in ("dragon", "n_shape"):
+for k in ("dragon", "n_shape", "double_bump"):
     assert m._pattern_pool_exempt(k) is True, "特权战法失去池资格: " + k
     assert m._ramp_exempt("new", k) is True, "特权战法失去 ramp 豁免: " + k
 m.side_target_multiplier = lambda *a: 1.0
@@ -41877,7 +41877,7 @@ m.combine_side_weight = lambda p, b, s: b
 if not hasattr(m, "SZ_NEUTRAL"):
     m.SZ_NEUTRAL = 1.0
 m.PARAMS["sizing_enabled"] = True
-for k, want in (("double_bump", False), ("dragon_return", False),
+for k, want in (("double_bump", True), ("dragon_return", False),
                 ("momentum", False), ("dragon", True), ("n_shape", True)):
     captured = {}
     m._sizing_view = lambda ctx, positions, pending, _v={"cash": 100000.0, "equity": 100000.0,
@@ -41890,7 +41890,19 @@ for k, want in (("double_bump", False), ("dragon_return", False),
         pass
     assert "pattern_pool_exempt" in captured, "sizing_cap 未设置 pattern_pool_exempt: " + k
     assert captured["pattern_pool_exempt"] is want, "sizing_cap(%s) pool exempt=%r want %r" % (k, captured["pattern_pool_exempt"], want)
+    raw_ramp = captured.get("side_time_ramp_raw")
+    assert raw_ramp == 0.5, "sizing_cap(%s) 未保留账户级 raw ramp: %r" % (k, raw_ramp)
+    want_ramp = 1.0 if want else 0.5
+    assert captured.get("side_time_ramp") == want_ramp, "sizing_cap(%s) ramp=%r want %r" % (k, captured.get("side_time_ramp"), want_ramp)
 PY
+CNT355=$((CNT355 + 1))
+grep -qF -- 'PoolPrivileged: true' internal/strategies/double_bump/double_bump.go \
+	|| fail355 "double_bump PoolPrivileged 读数缺失"
+{ go test ./internal/strategies/double_bump -list '^TestDoubleBumpPoolPrivilegedReadout$' -count=1 2>/dev/null | grep -c '^TestDoubleBumpPoolPrivilegedReadout$' >/dev/null && go test ./internal/strategies/double_bump -run '^TestDoubleBumpPoolPrivilegedReadout$' -count=1 >/dev/null; } \
+	|| fail355 "double_bump PoolPrivileged 行为腿红"
+CNT355=$((CNT355 + 1))
+python3 -m pytest qmt_gateway/tests/test_pattern_privilege_20261224.py -q --basetemp="/tmp/gate355_$$_$(date +%s%N)" >/dev/null \
+	|| fail355 "载体形态特权行为腿红"
 CNT355=$((CNT355 + 1))
 python3 - <<'PY' || fail355 "生产关闭/未移植战法仍可被 derive 接受"
 import importlib.util, json, pathlib

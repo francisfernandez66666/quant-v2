@@ -159,7 +159,9 @@ func (d *DoubleBumpStrategy) EvaluateReal(code string, si *data.StockInfo, kLine
 	}
 	// 今日实时走弱（低开低走）时，双凸第二波确认被打破，不构成做多信号
 	if si.ChangePct <= dbWeakDayPct {
-		return &strategy.Evaluation{TotalScore: 0, Pass: false, Level: "watch", Confidence: 0}
+		// 2026-12-24：双凸恢复形态特权（ramp 豁免 + T 池资格），走弱 watch 也带只读读数
+		// PoolPrivileged=true；与 dragon 阻塞分支、n_shape 正常返回口径一致。
+		return &strategy.Evaluation{TotalScore: 0, Pass: false, Level: "watch", Confidence: 0, PoolPrivileged: true}
 	}
 	// 方向闸：第二波必须是向上结构
 	upSession := si.ChangePct > dbc.MinChangePct
@@ -404,6 +406,9 @@ func (d *DoubleBumpStrategy) EvaluateReal(code string, si *data.StockInfo, kLine
 		Pass:       pass,
 		Level:      level,
 		Confidence: total / strategy.ScoreScale,
+		// 2026-12-24：双凸与 dragon/n_shape 同等享有 T 池/ramp 特权，此处仅输出只读读数，
+		// 真正定量由 engine 的 patternStrategyKey / 载体 _PRIVILEGED_KINDS 唯一名单决定。
+		PoolPrivileged: true,
 	}
 }
 
@@ -439,6 +444,9 @@ func dbBlockedEval(reason string, details map[string]float64) *strategy.Evaluati
 		Pass:       false,
 		Level:      "watch",
 		Confidence: 0,
+		// 2026-12-24：被准入闸拦截仍是双凸的评估结果，只读特权读数不因拦截丢失，
+		// 与 dragon.go 的 blocked 闭包保持同一口径。
+		PoolPrivileged: true,
 	}
 }
 

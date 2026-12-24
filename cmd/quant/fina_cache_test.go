@@ -33,17 +33,24 @@ func openFinaDB(t *testing.T, rows []map[string]any) *store.DB {
 }
 
 func TestFinaCacheCarriesReportPeriod(t *testing.T) {
+	// 报告期不能写死绝对日期：§M-7 新鲜度闸按当前时刻判定，超过 240 天会把夹具判旧而
+	// 提前返回 nil。这里按北京今日倒推构造两期都足够新的财务数据，只钉报告期/披露日透传。
+	now := cntime.Now()
+	endOld := now.AddDate(0, 0, -120).Format("20060102")
+	annOld := now.AddDate(0, 0, -90).Format("20060102")
+	endNew := now.AddDate(0, 0, -60).Format("20060102")
+	annNew := now.AddDate(0, 0, -30).Format("20060102")
 	db := openFinaDB(t, []map[string]any{
-		{"ts_code": "600000.SH", "end_date": "20251231", "ann_date": "20260310", "roe": 9.1},
-		{"ts_code": "600000.SH", "end_date": "20260331", "ann_date": "20260428", "roe": 2.4, "yoy_net_profit": 11.0},
+		{"ts_code": "600000.SH", "end_date": endOld, "ann_date": annOld, "roe": 9.1},
+		{"ts_code": "600000.SH", "end_date": endNew, "ann_date": annNew, "roe": 2.4, "yoy_net_profit": 11.0},
 	})
 	c := newFinaCache(db)
 	got := c.Lookup("600000") // 6 位代码归一化路径同锁
 	if got == nil {
 		t.Fatalf("Lookup 返回 nil，财务因子链未接通")
 	}
-	if got.EndDate != "20260331" || got.AnnDate != "20260428" {
-		t.Fatalf("§N-5 报告期/披露日未透传：end=%q ann=%q（期望 20260331/20260428）", got.EndDate, got.AnnDate)
+	if got.EndDate != endNew || got.AnnDate != annNew {
+		t.Fatalf("§N-5 报告期/披露日未透传：end=%q ann=%q（期望 %s/%s）", got.EndDate, got.AnnDate, endNew, annNew)
 	}
 	if got.Roe != 2.4 {
 		t.Fatalf("应取最新报告期一行：roe=%.2f", got.Roe)

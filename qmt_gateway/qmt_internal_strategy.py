@@ -7158,7 +7158,7 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
         # section HIGH-CHURN-FIX 13.2: probe must use the SAME ramp as sizing_cap,
         # otherwise the logged ramp= disagrees with the real decision. Shares _ramp_exempt.
         # The "+exempt" suffix on ramp_src is the operational tell: a reader must be able
-        # to see WHY the ramp reads 1.00 instead of the bear band (dragon / N-shape / add).
+        # to see WHY the ramp reads 1.00 instead of the bear band (dragon / N-shape / double-bump / add).
         ramp_exempt = _ramp_exempt(intent, kind)
         if ramp_exempt:
             ramp = _to_float(sized_view.get("side_time_ramp"), None)
@@ -7208,20 +7208,22 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
         cap, basis))
 
 
-# PATTERN-TPOOL (2026-12-04, narrowed 2026-12-16 section 1.5): the single privileged
-# pattern-strategy list, serving BOTH purposes -- time-ramp exemption (section
-# HIGH-CHURN-FIX 13.2) and T-pool exemption (owner ruling: "pattern strategies may use
-# T-pool money; do not add a separate position channel").
+# PATTERN-TPOOL (2026-12-04, narrowed 2026-12-16 section 1.5; re-expanded 2026-12-24):
+# the single privileged pattern-strategy list, serving BOTH purposes -- time-ramp
+# exemption (section HIGH-CHURN-FIX 13.2) and T-pool exemption (owner ruling:
+# "pattern strategies may use T-pool money; do not add a separate position channel").
 #
-#   2 canonical keys: dragon / n_shape
+#   3 canonical keys: dragon / n_shape / double_bump
 #
-# double_bump / dragon_return / momentum are removed from this list by owner ruling
-# (2026-12-16): they get neither T-pool room nor the intraday ramp exemption. Legacy
-# short kinds are forbidden by the emit-kind gate, so they are not listed here either.
+# double_bump was restored by owner ruling (2026-12-24) to the same privilege as
+# dragon / n_shape (ramp exemption + T-pool room only; side policy, target
+# multiplier and hard caps still bind). dragon_return / momentum remain removed:
+# they get neither T-pool room nor the intraday ramp exemption. Legacy short
+# kinds are forbidden by the emit-kind gate, so they are not listed here either.
 # One tuple, not two: a second list with the same values drifts the day someone edits one of
 # them, and the symptom is "some patterns get the pool, some don't" with no error anywhere.
 _PRIVILEGED_KINDS = (
-    "dragon", "n_shape",
+    "dragon", "n_shape", "double_bump",
 )
 
 
