@@ -601,6 +601,61 @@ func TestNShapeExecSlippageParity(t *testing.T) {
 	}
 }
 
+func TestNShapeExecSplitDBLiveOrdersResearchMinutes(t *testing.T) {
+	// 研究库只放分钟线（生产 trading.db 形态），实盘库放 orders/fills（生产 live.db 形态）。
+	resPath := filepath.Join(t.TempDir(), "trading.db")
+	resDB := execTestOpenDB(t, resPath)
+	execTestExec(t, resDB, execTestDDLMinute)
+	execTestAddMinute(t, resDB, "600000.SH", 5, "2026-12-01 09:30:00", 1000, 10000)
+	execTestAddMinute(t, resDB, "600000.SH", 5, "2026-12-01 09:35:00", 1000, 10200)
+	resDB.Close()
+
+	livePath := execTestNewDB(t, false)
+	liveDB := execTestOpenDB(t, livePath)
+	execTestAddOrder(t, liveDB, "o1", "buy:600000:n_shape:20261201", "600000.SH", "买入", "10.2", "1000", "2026-12-01T09:35:00+08:00", "u1", "10.0", "", "buy_strategy")
+	execTestAddFill(t, liveDB, "fills_effective", 1, "o1", "buy:600000:n_shape:20261201", "600000.SH", "买入", 10.2, 800, "2026-12-01 09:35:05", "u1", "t1", 10.0, "", "buy_strategy")
+	execTestExec(t, liveDB, `INSERT INTO signal_decisions (user_id, day, channel, signal_id, code, strategy_key, at, stage)
+		VALUES (?,?,?,?,?,?,?,?)`, "u1", "20261201", "live", "buy:600000:n_shape:20261201", "600000", "n_shape", "2026-12-01 09:34:55", "placed")
+	liveDB.Close()
+
+	beforeRes := execTestSHA256(t, resPath)
+	beforeLive := execTestSHA256(t, livePath)
+	out := t.TempDir()
+	path, err := runNShapeExec([]string{"--research-db", resPath, "--live-db", livePath, "--out", out, "--min-samples", "1", "--to", "2026-12-01"})
+	if err != nil {
+		t.Fatalf("runNShapeExec split db: %v", err)
+	}
+	if beforeRes != execTestSHA256(t, resPath) || beforeLive != execTestSHA256(t, livePath) {
+		t.Fatal("分库只读命令不得改动任一 DB 字节")
+	}
+	rep := execTestReadReport(t, path)
+	src := execTestMap(t, rep["sources"], "sources")
+	if int(src["orders_read"].(float64)) != 1 || int(src["fills_read"].(float64)) != 1 {
+		t.Fatalf("分库应读 live 的 1 单 1 成交: %v", src)
+	}
+	if src["research_db"] != resPath || src["live_db"] != livePath {
+		t.Fatalf("sources 路径不符: %v", src)
+	}
+	if int(src["decisions_read"].(float64)) != 1 {
+		t.Fatalf("signal_decisions 应优先 live 库读到 1 行: %v", src["decisions_read"])
+	}
+	miss := execTestMap(t, rep["missing"], "missing")
+	if miss["orders_table"] != false || miss["fills_table"] != false || miss["minute_klines_table"] != false {
+		t.Fatalf("分库缺表标记应全 false: %v", miss)
+	}
+	if int(miss["vwap_uncovered_orders"].(float64)) != 0 {
+		t.Fatalf("minute_klines 来自研究库应覆盖 VWAP: %v", miss)
+	}
+	if rep["from"] != "2026-12-01" || rep["to"] != "2026-12-01" {
+		t.Fatalf("from/to 应为实际样本边界: %v ~ %v", rep["from"], rep["to"])
+	}
+	crowd := execTestMap(t, rep["crowding"], "crowding")
+	byDay := crowd["by_day"].([]interface{})
+	if len(byDay) != 1 || int(byDay[0].(map[string]interface{})["n_shape_orders"].(float64)) != 1 {
+		t.Fatalf("分库 crowding 应识别 live 的 n_shape 委托: %v", byDay)
+	}
+}
+
 func TestNShapeExecCrowdingBlock(t *testing.T) {
 	dbPath := execTestNewDB(t, false)
 	db := execTestOpenDB(t, dbPath)

@@ -9,6 +9,7 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -237,6 +238,23 @@ func execSelStr(cols map[string]bool, name string) string {
 		return "COALESCE(" + name + ",'')"
 	}
 	return "''"
+}
+
+// execPickTable 依次在 primary/fallback 库中查找 tables 里第一个存在的表，
+// 返回命中的连接与表名；两库都没有时返回 (nil, "", nil)。只读探测，不写库。
+func execPickTable(primary, fallback *sql.DB, tables ...string) (*sql.DB, string, error) {
+	for _, db := range []*sql.DB{primary, fallback} {
+		for _, tbl := range tables {
+			ok, err := calibTableExists(db, tbl)
+			if err != nil {
+				return nil, "", err
+			}
+			if ok {
+				return db, tbl, nil
+			}
+		}
+	}
+	return nil, "", nil
 }
 
 func execDashDay(compact string) string {
@@ -530,15 +548,19 @@ func runNShapeExec(args []string) (string, error) {
 		boxSource = "absent"
 	}
 
-	// ── orders（缺表降级）────────────────────────────────────────────────
+	// ── orders（实盘表优先 live 库，缺表降级）──────────────────────────────
+	// 生产布局：live.db 持有 orders/fills/signal_*，trading.db 持有 minute_klines；
+	// --live-db 为空时 live==roDB，行为与单库一致。
 	var windowOrders []execOrder
-	if ok, err := calibTableExists(roDB, "orders"); err != nil {
+	ordersDB, _, err := execPickTable(live, roDB, "orders")
+	if err != nil {
 		return "", fmt.Errorf("检查 orders 失败: %w", err)
-	} else if !ok {
+	}
+	if ordersDB == nil {
 		missing.OrdersTable = true
 		notes = append(notes, "缺少表 orders：无法读取 n_shape 委托，相关读数保持 null/0")
 	} else {
-		cols, err := calibTableColumns(roDB, "orders")
+		cols, err := calibTableColumns(ordersDB, "orders")
 		if err != nil {
 			return "", fmt.Errorf("读 orders 列失败: %w", err)
 		}
@@ -558,7 +580,7 @@ func runNShapeExec(args []string) (string, error) {
 			execSelNum(cols, "signal_price"),
 			execSelNum(cols, "timeout_sec"),
 		}, ",")
-		rows, err := roDB.Query("SELECT " + sel + " FROM orders WHERE " + execSelStr(cols, "side") + " = '买入' ORDER BY created_at, order_id")
+		rows, err := ordersDB.Query("SELECT " + sel + " FROM orders WHERE " + execSelStr(cols, "side") + " = '买入' ORDER BY created_at, order_id")
 		if err != nil {
 			return "", fmt.Errorf("查询 orders 失败: %w", err)
 		}
@@ -589,24 +611,20 @@ func runNShapeExec(args []string) (string, error) {
 		rows.Close()
 	}
 
-	// ── fills_effective / fills（缺表降级）────────────────────────────────
+	// ── fills_effective / fills（实盘表优先 live 库，缺表降级）──────────────
 	var allFills []execFill
-	fillTable := ""
-	if ok, err := calibTableExists(roDB, "fills_effective"); err != nil {
-		return "", fmt.Errorf("检查 fills_effective 失败: %w", err)
-	} else if ok {
-		fillTable = "fills_effective"
-	} else if okRaw, err := calibTableExists(roDB, "fills"); err != nil {
-		return "", fmt.Errorf("检查 fills 失败: %w", err)
-	} else if okRaw {
-		fillTable = "fills"
+	fillsDB, fillTable, err := execPickTable(live, roDB, "fills_effective", "fills")
+	if err != nil {
+		return "", fmt.Errorf("检查 fills_effective/fills 失败: %w", err)
+	}
+	if fillTable == "fills" {
 		notes = append(notes, "缺少 fills_effective 视图：回落 fills 原表（方向未生效勘误）")
 	}
-	if fillTable == "" {
+	if fillsDB == nil || fillTable == "" {
 		missing.FillsTable = true
 		notes = append(notes, "缺少表 fills_effective/fills：无法关联成交，fill_probability/slippage 保持 null")
 	} else {
-		fcols, err := calibTableColumns(roDB, fillTable)
+		fcols, err := calibTableColumns(fillsDB, fillTable)
 		if err != nil {
 			return "", fmt.Errorf("读 %s 列失败: %w", fillTable, err)
 		}
@@ -625,7 +643,7 @@ func runNShapeExec(args []string) (string, error) {
 			execSelNum(fcols, "qty"),
 			execSelNum(fcols, "signal_price"),
 		}, ",")
-		frows, err := roDB.Query("SELECT " + fsel + " FROM " + fillTable + " WHERE " + execSelStr(fcols, "side") + " = '买入' ORDER BY traded_at, id")
+		frows, err := fillsDB.Query("SELECT " + fsel + " FROM " + fillTable + " WHERE " + execSelStr(fcols, "side") + " = '买入' ORDER BY traded_at, id")
 		if err != nil {
 			return "", fmt.Errorf("查询 %s 失败: %w", fillTable, err)
 		}
@@ -727,11 +745,12 @@ func runNShapeExec(args []string) (string, error) {
 		}
 	}
 
-	// ── VWAP 重算（minute_klines；优先 scale=5 缺则 scale=1）────────────
-	hasMinute, err := calibTableExists(roDB, "minute_klines")
+	// ── VWAP 重算（minute_klines；研究库优先，缺则回落 live；scale=5 缺则 scale=1）
+	minuteDB, _, err := execPickTable(roDB, live, "minute_klines")
 	if err != nil {
 		return "", fmt.Errorf("检查 minute_klines 失败: %w", err)
 	}
+	hasMinute := minuteDB != nil
 	if !hasMinute {
 		missing.MinuteKlinesTable = true
 		notes = append(notes, "缺少表 minute_klines：无法重算委托时点 VWAP，vwap_uncovered_orders 记全量")
@@ -754,7 +773,7 @@ func runNShapeExec(args []string) (string, error) {
 		}
 		var out []execMinuteRow
 		for _, scale := range []int{5, 1} {
-			rows, qerr := roDB.Query(`SELECT COALESCE(ts,''), COALESCE(vol,0), COALESCE(amount,0)
+			rows, qerr := minuteDB.Query(`SELECT COALESCE(ts,''), COALESCE(vol,0), COALESCE(amount,0)
 				FROM minute_klines
 				WHERE (ts_code = ? OR ts_code LIKE ?) AND scale = ? AND ts >= ? AND ts < ?
 				ORDER BY ts`, exact, like, scale, iso+" 00:00:00", iso+" 24:00:00")
@@ -1000,21 +1019,11 @@ func runNShapeExec(args []string) (string, error) {
 	// signal_live：只取 buy:<码>:n_shape:<日> 键，at 与 created_at 差 ≥0 才记样本。
 	signalLiveRead := 0
 	var sigToOrderVals []float64
-	signalLiveDB := live
-	signalLiveExists, err := calibTableExists(signalLiveDB, "signal_live")
+	signalLiveDB, _, err := execPickTable(live, roDB, "signal_live")
 	if err != nil {
 		return "", fmt.Errorf("检查 signal_live 失败: %w", err)
 	}
-	if !signalLiveExists && signalLiveDB != roDB {
-		signalLiveExists, err = calibTableExists(roDB, "signal_live")
-		if err != nil {
-			return "", fmt.Errorf("检查 signal_live 失败: %w", err)
-		}
-		if signalLiveExists {
-			signalLiveDB = roDB
-		}
-	}
-	if !signalLiveExists {
+	if signalLiveDB == nil {
 		missing.SignalLiveTable = true
 		notes = append(notes, "缺少表 signal_live：signal_to_order_s 无样本（null）")
 	} else {
@@ -1090,21 +1099,11 @@ func runNShapeExec(args []string) (string, error) {
 
 	// signal_decisions：仅作云端决策侧参考，不当盒端逐轮计数。
 	decisionsRead := 0
-	decDB := roDB
-	decExists, err := calibTableExists(decDB, "signal_decisions")
+	decDB, _, err := execPickTable(live, roDB, "signal_decisions")
 	if err != nil {
 		return "", fmt.Errorf("检查 signal_decisions 失败: %w", err)
 	}
-	if !decExists && decDB != live {
-		decExists, err = calibTableExists(live, "signal_decisions")
-		if err != nil {
-			return "", fmt.Errorf("检查 signal_decisions 失败: %w", err)
-		}
-		if decExists {
-			decDB = live
-		}
-	}
-	if !decExists {
+	if decDB == nil {
 		missing.SignalDecisionsTable = true
 		notes = append(notes, "缺少表 signal_decisions：仅跳过云端决策侧参考")
 	} else {
