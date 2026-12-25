@@ -71,6 +71,8 @@ func cmdHithinkSync(db *store.DB, args []string) {
 	period := fs.String("period", "annual", "fin-statements：报告期口径 annual|quarterly")
 	limit := fs.Int("limit", 0, "fin-statements：最多取最近 N 期（默认 20）")
 	includeHour := fs.Bool("include-hour", false, "hot-rank：研究开关，额外抓小时榜（默认只抓日榜/飙升/历史）")
+	rankTrend := fs.Bool("rank-trend", false, "hot-rank：研究开关，额外抓日榜 Top30 近 7 日排名走势写 ths_hot_rank_trend（默认关）")
+	verifyMembers := fs.Bool("verify-members", false, "index-members：用个股反查（每批<=100）校验当日成分，失败/不一致整批丢弃该 tag 成分写入（默认关）")
 	if err := fs.Parse(args); err != nil {
 		log.Fatalf("参数解析失败: %v", err)
 	}
@@ -94,7 +96,7 @@ func cmdHithinkSync(db *store.DB, args []string) {
 		}
 		return
 	case "index-members":
-		if err := cmdHithinkSyncIndexMembers(client, db, *dateF); err != nil {
+		if err := cmdHithinkSyncIndexMembers(client, db, *dateF, *verifyMembers); err != nil {
 			log.Fatalf("[hithink] %v", err)
 		}
 		return
@@ -121,7 +123,7 @@ func cmdHithinkSync(db *store.DB, args []string) {
 		return
 	case "hot-rank":
 		if err := cmdHithinkSyncHotRank(client, db, fuyaoHotOpts{
-			dateF: *dateF, includeHour: *includeHour,
+			dateF: *dateF, includeHour: *includeHour, rankTrend: *rankTrend,
 		}); err != nil {
 			log.Fatalf("[hithink] %v", err)
 		}

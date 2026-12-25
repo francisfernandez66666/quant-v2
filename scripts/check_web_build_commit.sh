@@ -32,7 +32,7 @@ fi
 REPO="${WEB_BUILD_ROOT:-$ROOT}"
 BC_FILE="$REPO/web/dist/BUILD_COMMIT"
 if [ ! -f "$BC_FILE" ]; then
-  echo "WEB_BUILD_COMMIT_FAIL missing $BC_FILE (run VITE_SANDBOX_BUILD=1 npm run build in web/)"
+  echo "WEB_BUILD_COMMIT_FAIL missing $BC_FILE (run rm -rf dist && env -u VITE_SANDBOX_BUILD npm run build in web/)"
   exit 1
 fi
 BC="$(tr -d '\r\n' < "$BC_FILE")"

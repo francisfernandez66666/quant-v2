@@ -6,7 +6,10 @@
 //   - 读方法一律带日期参数，不用无日期 MAX 冒充当日。
 package store
 
-import "database/sql"
+import (
+	"database/sql"
+	"strings"
+)
 
 // ── 批次 A：ticker 元数据 / 指数目录 / 指数成分 ──
 
@@ -731,6 +734,28 @@ func (d *DB) ThsTickersTsCodes(assetType string) ([]string, error) {
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ThsTickerNames 返回 ths_tickers 的 6 位码 → 名称映射（快讯 tags 归属映射用；空表返回空 map）。
+func (d *DB) ThsTickerNames() (map[string]string, error) {
+	rows, err := d.db.Query(`SELECT ts_code, name FROM ths_tickers WHERE name IS NOT NULL AND name<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var code, name string
+		if err := rows.Scan(&code, &name); err != nil {
+			return nil, err
+		}
+		if bare := PureCode(strings.TrimSpace(code)); len(bare) == 6 {
+			if n := strings.TrimSpace(name); n != "" {
+				out[bare] = n
+			}
+		}
 	}
 	return out, rows.Err()
 }

@@ -1,0 +1,161 @@
+// fuyao_news_score.go — §FUYAO-NEWS（2026-12-26）公告/快讯负向事件评分。
+//
+// 口径（docs/PLAN_FUYAO_SANDBOX_OPTIMIZATION_20261225.md §3.4）：
+//   - 云端结构化评分：优先走运营配置的 LLM（internal/llmcfg 唯一权威链），
+//     输出 src="llm"、model_version=实际模型名；
+//   - LLM 未配置/调用失败/输出不可解析时降级为确定性规则分（src="rule"、
+//     model_version=NULL），绝不把失败当成功、绝不补 0 冒充；
+//   - 缺分/空文本不写行；结果只落 ths_stock_news_risk（研究/风险名单输入），
+//     不把原文写进 PARAMS，沙箱只读数值。
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"quant-trading-v2/internal/auth"
+	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/llm"
+	"quant-trading-v2/internal/llmcfg"
+)
+
+// fuyaoNegKeywords 确定性规则降级用的负面事件关键词（固定词表，命中数决定强度）。
+var fuyaoNegKeywords = []string{
+	"立案", "行政处罚", "监管措施", "警示函", "监管函", "问询函", "关注函",
+	"通报批评", "公开谴责", "违规", "违法", "被罚", "罚款", "处罚",
+	"退市风险", "暂停上市", "终止上市", "退市", "ST", "*ST",
+	"预亏", "亏损", "预减", "下修", "业绩大幅下滑", "业绩预减",
+	"商誉减值", "资产减值", "计提减值", "减值准备",
+	"冻结", "质押", "平仓", "爆仓", "诉讼", "仲裁", "失信", "被执行",
+	"留置", "逮捕", "拘留", "调查", "风险提示", "减持", "解禁",
+	"终止重组", "中止审查", "取消审核", "被否", "停产", "事故",
+	"火灾", "爆炸", "召回", "败诉", "违约", "逾期", "资金占用",
+	"违规担保", "会计差错", "造假", "内幕", "操纵", "短线交易",
+}
+
+// fuyaoNewsScore 单条公告/快讯的结构化评分结果。
+type fuyaoNewsScore struct {
+	Neg          bool
+	AbsScore     float64
+	Src          string
+	ModelVersion *string
+}
+
+// fuyaoRuleNewsScore 确定性规则评分：命中负面词表才判负，得分 [0.4,1.0]（每命中一条 +0.15）。
+// 无命中返回 Neg=false、AbsScore=0、Src=rule（用于 neg_cnt 计数为 0，不写风险行）。
+func fuyaoRuleNewsScore(title, body string) fuyaoNewsScore {
+	text := strings.TrimSpace(title) + " " + strings.TrimSpace(body)
+	hits := 0
+	for _, kw := range fuyaoNegKeywords {
+		if kw != "" && strings.Contains(text, kw) {
+			hits++
+		}
+	}
+	if hits == 0 {
+		return fuyaoNewsScore{Src: "rule"}
+	}
+	score := 0.4 + 0.15*float64(hits)
+	if score > 1.0 {
+		score = 1.0
+	}
+	return fuyaoNewsScore{Neg: true, AbsScore: score, Src: "rule"}
+}
+
+const fuyaoNewsScoreSystem = "你是A股公告/快讯风险分类器。只输出一行JSON：{\"neg\":true|false,\"abs_score\":0到1的小数}。" +
+	"负面事件（立案、处罚、违规、减持、预亏、亏损、退市风险、诉讼、冻结、下修等）给高分；中性或正面给0。"
+
+// fuyaoNewsScorer 评分器：LLM 可用时走 LLM，否则/失败降级规则；同一次运行内按 key 去重缓存。
+type fuyaoNewsScorer struct {
+	llmClient *llm.Client
+	model     string
+	cache     map[string]fuyaoNewsScore
+}
+
+// newFuyaoNewsScorer 经 llmcfg 权威链装配 LLM；无 key/初始化失败时返回纯规则评分器。
+func newFuyaoNewsScorer() *fuyaoNewsScorer {
+	s := &fuyaoNewsScorer{cache: map[string]fuyaoNewsScore{}}
+	dir := strings.TrimSpace(os.Getenv("QUANT_DATA_DIR"))
+	if dir == "" {
+		dir = llmcfg.DefaultDataDir()
+	}
+	cfgMgr := config.NewManager(filepath.Join(dir, "config.json"))
+	am := auth.NewManager(dir)
+	if err := am.Init(); err != nil {
+		log.Printf("FUYAO_NEWS_SCORE_LLM_SKIP reason=auth_init err=%v", err)
+		return s
+	}
+	c := llmcfg.Resolve(cfgMgr, am)
+	if len(c.APIKeys) == 0 {
+		log.Printf("FUYAO_NEWS_SCORE_LLM_SKIP reason=no_api_key")
+		return s
+	}
+	s.llmClient = llm.New(c)
+	model := strings.TrimSpace(c.Model)
+	if model == "" {
+		model = llm.DefaultModel
+	}
+	if cm := strings.TrimSpace(c.ClassifierModel); cm != "" {
+		model = cm
+	}
+	s.model = model
+	return s
+}
+
+// scoreLLM 调 LLM 并解析 JSON；任何异常/越界/不可解析返回 ok=false 由调用方降级规则。
+func (s *fuyaoNewsScorer) scoreLLM(title, body string) (fuyaoNewsScore, bool) {
+	if s.llmClient == nil {
+		return fuyaoNewsScore{}, false
+	}
+	text := strings.TrimSpace(title) + "\n" + strings.TrimSpace(body)
+	if len(text) > 1200 {
+		text = text[:1200]
+	}
+	out, err := s.llmClient.ChatClassifier(fuyaoNewsScoreSystem, text)
+	if err != nil {
+		return fuyaoNewsScore{}, false
+	}
+	start := strings.Index(out, "{")
+	end := strings.LastIndex(out, "}")
+	if start < 0 || end <= start {
+		return fuyaoNewsScore{}, false
+	}
+	var parsed struct {
+		Neg      bool     `json:"neg"`
+		AbsScore *float64 `json:"abs_score"`
+	}
+	if err := json.Unmarshal([]byte(out[start:end+1]), &parsed); err != nil || parsed.AbsScore == nil {
+		return fuyaoNewsScore{}, false
+	}
+	score := *parsed.AbsScore
+	if score < 0 {
+		score = 0
+	}
+	if score > 1 {
+		score = 1
+	}
+	if parsed.Neg && score == 0 {
+		score = 0.5
+	}
+	model := s.model
+	return fuyaoNewsScore{Neg: parsed.Neg || score > 0, AbsScore: score, Src: "llm", ModelVersion: &model}, true
+}
+
+// Score 对单条文本评分（key 为空不去重）；LLM 失败自动降级规则。
+func (s *fuyaoNewsScorer) Score(key, title, body string) fuyaoNewsScore {
+	if key != "" {
+		if v, ok := s.cache[key]; ok {
+			return v
+		}
+	}
+	res, ok := s.scoreLLM(title, body)
+	if !ok {
+		res = fuyaoRuleNewsScore(title, body)
+	}
+	if key != "" {
+		s.cache[key] = res
+	}
+	return res
+}

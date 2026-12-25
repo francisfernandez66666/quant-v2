@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -234,7 +235,7 @@ func cmdHithinkSyncTickerMeta(client *data.HithinkClient, db *store.DB, dateF st
 
 // ── 批次 A：index-members（官方行业/概念目录与成分按日落快照）──
 
-func cmdHithinkSyncIndexMembers(client *data.HithinkClient, db *store.DB, dateF string) error {
+func cmdHithinkSyncIndexMembers(client *data.HithinkClient, db *store.DB, dateF string, verifyByStock bool) error {
 	ctx := context.Background()
 	today := fuyaoTodayCompact()
 	day := fuyaoNormDateCompact(dateF)
@@ -300,6 +301,50 @@ func cmdHithinkSyncIndexMembers(client *data.HithinkClient, db *store.DB, dateF 
 				})
 			}
 			membersOK++
+		}
+		if verifyByStock && len(memberRows) > 0 {
+			// 个股反查抽样校验（每批 <=100 只）：返回错误/空结果/多数缺失视为不可靠，
+			// 整批丢弃该 tag 的成分写入（不拿半批结果覆盖当日快照）。
+			seenStock := map[string]bool{}
+			sample := make([]string, 0, 100)
+			for _, r := range memberRows {
+				if seenStock[r.StockCode] {
+					continue
+				}
+				seenStock[r.StockCode] = true
+				sample = append(sample, r.StockCode)
+				if len(sample) >= 100 {
+					break
+				}
+			}
+			got, verr := client.StockIndexMemberships(ctx, sample, tag)
+			if verr != nil {
+				failed++
+				if firstErr == nil {
+					firstErr = verr
+				}
+				log.Printf("FUYAO_MEMBERS_PARTIAL tag=%s stage=by_stock err=%v discard_tag_members=1", tag, verr)
+				if errors.Is(verr, data.ErrHithinkDailyLimited) {
+					break
+				}
+				continue
+			}
+			gotSet := map[string]bool{}
+			for _, g := range got {
+				gotSet[g.ThsCode] = true
+			}
+			missing := 0
+			for _, c := range sample {
+				if !gotSet[c] {
+					missing++
+				}
+			}
+			log.Printf("FUYAO_MEMBERS_BY_STOCK tag=%s checked=%d missing=%d", tag, len(sample), missing)
+			if len(got) == 0 || missing*2 > len(sample) {
+				failed++
+				log.Printf("FUYAO_MEMBERS_PARTIAL tag=%s stage=by_stock unreliable got=%d missing=%d discard_tag_members=1", tag, len(got), missing)
+				continue
+			}
 		}
 		if len(memberRows) > 0 {
 			if _, uerr := db.UpsertThsIndexMembers(memberRows); uerr != nil {
@@ -642,8 +687,229 @@ func fuyaoNewsResolveCodes(opts fuyaoNewsOpts) ([]string, error) {
 	return out, nil
 }
 
-// cmdHithinkSyncNewsNotice 同步池内公告/快讯并聚合为日表：公告按 next_ctime 游标翻页，
-// 快讯按 seq 游标翻页；日限流 ErrHithinkDailyLimited 立即中止返回，其余失败逐票累计。
+// fuyaoNewsKey 日表/风险表聚合键（北京日 + thscode）。
+type fuyaoNewsKey struct{ day, code string }
+
+// fuyaoNewsAccum 按 (北京日, thscode) 聚合公告/快讯计数与负向风险分。
+type fuyaoNewsAccum struct {
+	noticeCnt int64
+	flashCnt  int64
+	negCnt    int64
+	hasNotice bool
+	hasFlash  bool
+	riskAbs   float64
+	riskSrc   string
+	riskModel *string
+}
+
+func (a *fuyaoNewsAccum) addRisk(sc fuyaoNewsScore) {
+	if sc.AbsScore <= 0 {
+		return
+	}
+	if sc.AbsScore > a.riskAbs ||
+		(sc.AbsScore == a.riskAbs && sc.Src == "llm" && a.riskSrc != "llm") {
+		a.riskAbs = sc.AbsScore
+		a.riskSrc = sc.Src
+		a.riskModel = sc.ModelVersion
+	}
+}
+
+// fuyaoTruncRunes 按 rune 截断（避免切断 UTF-8 多字节字符）。
+func fuyaoTruncRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+// fuyaoNoticeBody 拼接公告标题与详情 summary 文本供评分（不落库原文）。
+func fuyaoNoticeBody(det *data.HithinkNoticeDetail, title string) string {
+	parts := []string{title}
+	if det != nil && len(det.Summary) > 0 && string(det.Summary) != "null" {
+		var s struct {
+			NoticeType *string `json:"notice_type"`
+			Items      []struct {
+				Title   *string `json:"title"`
+				Content *string `json:"content"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(det.Summary, &s); err == nil {
+			for _, it := range s.Items {
+				if it.Title != nil {
+					parts = append(parts, *it.Title)
+				}
+				if it.Content != nil {
+					parts = append(parts, fuyaoTruncRunes(*it.Content, 600))
+				}
+			}
+		}
+	}
+	return fuyaoTruncRunes(strings.Join(parts, " "), 1200)
+}
+
+// fuyaoAddDaysCompact 北京日历加减天数（YYYYMMDD）；非法输入原样返回。
+func fuyaoAddDaysCompact(day string, delta int) string {
+	t, err := time.ParseInLocation("20060102", day, cntime.Loc)
+	if err != nil {
+		return day
+	}
+	return t.AddDate(0, 0, delta).Format("20060102")
+}
+
+// fuyaoCollectTagStrings 递归收集快讯 tags 里的字符串/数字值（id/name/ticker/thscode 等）。
+func fuyaoCollectTagStrings(raw json.RawMessage, out *[]string) {
+	var v interface{}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return
+	}
+	var walk func(x interface{})
+	walk = func(x interface{}) {
+		switch t := x.(type) {
+		case string:
+			*out = append(*out, t)
+		case float64:
+			*out = append(*out, strconv.FormatInt(int64(t), 10))
+		case []interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+}
+
+// fuyaoFlashStockCodes 快讯归属：只认上游 tags 中的代码/池内名称映射；无法归属不硬塞。
+func fuyaoFlashStockCodes(item data.HithinkFlashItem, poolByBare, nameToCode map[string]string) []string {
+	var vals []string
+	for _, raw := range item.Tags {
+		fuyaoCollectTagStrings(raw, &vals)
+	}
+	set := map[string]bool{}
+	for _, s := range vals {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		bare := fuyaoBareCode(s)
+		if len(bare) == 6 {
+			if code, ok := poolByBare[bare]; ok {
+				set[code] = true
+			}
+		}
+		if code, ok := nameToCode[s]; ok {
+			set[code] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for c := range set {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// fuyaoFetchTimeline 个股分时新闻：offset 原样续传，按 items[].id 去重，只保留 [since, today]。
+func fuyaoFetchTimeline(ctx context.Context, client *data.HithinkClient, code, since, today string) ([]data.HithinkTimelineItem, error) {
+	out := make([]data.HithinkTimelineItem, 0)
+	seen := map[string]bool{}
+	offset := "first"
+	for page := 0; page < 20; page++ {
+		resp, err := client.StockNewsTimeline(ctx, code, offset, 100)
+		if err != nil {
+			return out, err
+		}
+		if resp == nil || len(resp.Items) == 0 {
+			break
+		}
+		older := false
+		for _, it := range resp.Items {
+			day := ""
+			if it.PublishTimeMs != nil {
+				day = data.FuyaoDayFromMs(*it.PublishTimeMs)
+			}
+			if day != "" && (day < since || day > today) {
+				if day < since {
+					older = true
+				}
+				continue
+			}
+			key := strings.TrimSpace(it.ID)
+			if key == "" {
+				key = fmt.Sprintf("%v|%v", it.Title, it.PublishTimeMs)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, it)
+		}
+		next := strings.TrimSpace(string(resp.Offset))
+		if !resp.HasMore || older || next == "" || next == offset || next == "first" {
+			break
+		}
+		offset = next
+	}
+	return out, nil
+}
+
+// fuyaoFetchAnomaly 个股异动解读：按 1–3 天窗口分段（日频增量限最近 3 天，避免大窗口请求）。
+func fuyaoFetchAnomaly(ctx context.Context, client *data.HithinkClient, code, since, today string) ([]data.HithinkAnomalyAnalysisItem, error) {
+	out := make([]data.HithinkAnomalyAnalysisItem, 0)
+	if today == "" {
+		return out, nil
+	}
+	end := today
+	begin := since
+	if begin == "" || begin > end {
+		begin = end
+	}
+	if minBegin := fuyaoAddDaysCompact(end, -2); begin < minBegin {
+		begin = minBegin
+	}
+	seen := map[string]bool{}
+	cur := begin
+	for cur <= end {
+		chunkEnd := fuyaoAddDaysCompact(cur, 2)
+		if chunkEnd > end {
+			chunkEnd = end
+		}
+		items, _, err := client.NewsAnomalyAnalysis(ctx,
+			fuyaoCompactToDash(cur), fuyaoCompactToDash(chunkEnd), code)
+		if err != nil {
+			return out, err
+		}
+		for _, it := range items {
+			key := strings.TrimSpace(it.AnalysisID)
+			if key == "" {
+				key = fmt.Sprintf("%v|%v", it.TagCode, it.CreateTime)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, it)
+		}
+		if chunkEnd >= end {
+			break
+		}
+		cur = fuyaoAddDaysCompact(chunkEnd, 1)
+	}
+	return out, nil
+}
+
+// cmdHithinkSyncNewsNotice 同步池内公告/快讯/个股分时/异动并聚合为日表与研究明细：
+// 公告按 next_ctime 游标翻页，快讯按 seq 游标翻页；日限流 ErrHithinkDailyLimited 立即中止返回。
+// 聚合口径（§FUYAO-NEWS）：
+//   - ths_notice / ths_flash 原样落库；
+//   - ths_stock_news_daily 仅统计公告（notice_day=day）与快讯（create_time_ms 北京日=day，
+//     归属只认上游 tags 的代码/池内名称映射；无法归属不硬塞），无条目绝不写行；
+//   - ths_stock_news_risk 由评分器（LLM 优先，规则降级）对负向条目产出，src/model_version 必填；
+//   - ths_stock_news_detail 存当日个股分时新闻与异动解读快照（只作研究/明细，不进 precalc）。
 func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuyaoNewsOpts) error {
 	ctx := context.Background()
 	codes, err := fuyaoNewsResolveCodes(opts)
@@ -656,15 +922,40 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 	if since == "" {
 		since = today
 	}
+	nowMs := cntime.Now().UnixMilli()
 	failed := 0
 	noticeN, flashN := 0, 0
 	var firstErr error
+	scorer := newFuyaoNewsScorer()
+	acc := map[fuyaoNewsKey]*fuyaoNewsAccum{}
+	getAcc := func(day, code string) *fuyaoNewsAccum {
+		k := fuyaoNewsKey{day: day, code: code}
+		a := acc[k]
+		if a == nil {
+			a = &fuyaoNewsAccum{}
+			acc[k] = a
+		}
+		return a
+	}
+	poolByBare := make(map[string]string, len(codes))
+	for _, code := range codes {
+		if bare := fuyaoBareCode(code); len(bare) == 6 {
+			poolByBare[bare] = code
+		}
+	}
+	nameToCode := map[string]string{}
+	if names, nerr := db.ThsTickerNames(); nerr == nil {
+		for bare, name := range names {
+			if code, ok := poolByBare[bare]; ok && strings.TrimSpace(name) != "" {
+				nameToCode[strings.TrimSpace(name)] = code
+			}
+		}
+	}
 
 	// 1) 公告：逐票按 next_ctime 游标翻到早于 since 为止。
 	for _, code := range codes {
 		ctime := "0"
 		page := 0
-		dayCounts := map[string]int{}
 		stop := false
 		for page < 500 && !stop {
 			page++
@@ -709,8 +1000,12 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 					stop = true
 					continue
 				}
+				if noticeDay != nil && *noticeDay > today {
+					continue // 未来披露日不提前处理（PIT 纪律）
+				}
 				var detailJSON, interpJSON *string
-				if det, derr := client.NoticeDetail(ctx, seq); derr != nil {
+				var det *data.HithinkNoticeDetail
+				if d, derr := client.NoticeDetail(ctx, seq); derr != nil {
 					failed++
 					if firstErr == nil {
 						firstErr = derr
@@ -719,15 +1014,20 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 					if errors.Is(derr, data.ErrHithinkDailyLimited) {
 						return derr
 					}
-				} else if det != nil {
-					if b, e := json.Marshal(det); e == nil {
+				} else if d != nil {
+					det = d
+					if b, e := json.Marshal(d); e == nil {
 						s := string(b)
 						detailJSON = &s
 					}
-					if len(det.MonthlyInterpretation) > 0 && string(det.MonthlyInterpretation) != "null" {
-						s := string(det.MonthlyInterpretation)
+					if len(d.MonthlyInterpretation) > 0 && string(d.MonthlyInterpretation) != "null" {
+						s := string(d.MonthlyInterpretation)
 						interpJSON = &s
 					}
+				}
+				title := ""
+				if it.Title != nil {
+					title = *it.Title
 				}
 				rows = append(rows, store.ThsNoticeRow{
 					TsCode: fuyaoStrPtr(code), Seq: seq, Date: dateStr, NoticeDay: noticeDay,
@@ -735,7 +1035,14 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 					FetchedDay: fuyaoStrPtr(today), DetailJSON: detailJSON, InterpretationJSON: interpJSON,
 				})
 				if noticeDay != nil {
-					dayCounts[*noticeDay]++
+					a := getAcc(*noticeDay, code)
+					a.hasNotice = true
+					a.noticeCnt++
+					sc := scorer.Score("notice:"+seq, title, fuyaoNoticeBody(det, title))
+					if sc.Neg {
+						a.negCnt++
+					}
+					a.addRisk(sc)
 				}
 			}
 			if len(rows) > 0 {
@@ -755,28 +1062,10 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 			}
 			ctime = next
 		}
-		// 当日聚合（仅公告归属确定：公告按 ts_code；无条目绝不写行）。
-		if len(dayCounts) > 0 {
-			agg := make([]store.ThsStockNewsDailyRow, 0, len(dayCounts))
-			for d, cnt := range dayCounts {
-				c := int64(cnt)
-				var flashCnt, negCnt *int64 // 未产生/缺失保持 NULL，不补 0
-				agg = append(agg, store.ThsStockNewsDailyRow{
-					Day: d, TsCode: code, NoticeCnt: &c, FlashCnt: flashCnt, NegCnt: negCnt,
-					Src: fuyaoStrPtr("notice"),
-				})
-			}
-			if _, uerr := db.UpsertThsStockNewsDaily(agg); uerr != nil {
-				failed++
-				if firstErr == nil {
-					firstErr = uerr
-				}
-				log.Printf("FUYAO_SYNC_FAIL kind=news-notice stage=daily_write code=%s err=%v", code, uerr)
-			}
-		}
 	}
 
 	// 2) 快讯：默认抓 21103/34843/21111；按末条 seq 续翻到早于 since。
+	seenFlash := map[string]bool{}
 	for _, tag := range []string{"21103", "34843", "21111"} {
 		seq := "0"
 		page := 0
@@ -800,7 +1089,8 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 			}
 			rows := make([]store.ThsFlashRow, 0, len(items))
 			for _, it := range items {
-				if strings.TrimSpace(it.ID) == "" {
+				id := strings.TrimSpace(it.ID)
+				if id == "" {
 					continue
 				}
 				createDay := ""
@@ -810,6 +1100,16 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 				if createDay != "" && createDay < since {
 					stop = true
 					continue
+				}
+				// 更新游标为末条 seq（即使该条因旧被跳过）
+				if s := strings.TrimSpace(string(it.Seq)); s != "" {
+					seq = s
+				}
+				if createDay == "" || createDay > today {
+					continue
+				}
+				if it.CreateTimeMs != nil && *it.CreateTimeMs > nowMs {
+					continue // 未到披露时点不提前处理
 				}
 				var seqPtr, tagPtr *string
 				if s := strings.TrimSpace(string(it.Seq)); s != "" {
@@ -832,9 +1132,31 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 					EncodedURL: it.EncodedURL, TagsJSON: tagsJSON, CreateTimeMs: it.CreateTimeMs,
 					UpdateTimeMs: it.UpdateTimeMs, FetchedDay: fuyaoStrPtr(today),
 				})
-				// 更新游标为末条 seq（即使该条因旧被跳过）
-				if s := strings.TrimSpace(string(it.Seq)); s != "" {
-					seq = s
+				if seenFlash[id] {
+					continue
+				}
+				seenFlash[id] = true
+				codesHit := fuyaoFlashStockCodes(it, poolByBare, nameToCode)
+				if len(codesHit) == 0 {
+					continue // 无法归属不硬塞
+				}
+				title := ""
+				if it.Title != nil {
+					title = *it.Title
+				}
+				body := ""
+				if it.Summary != nil {
+					body = *it.Summary
+				}
+				sc := scorer.Score("flash:"+id, title, body)
+				for _, c := range codesHit {
+					a := getAcc(createDay, c)
+					a.hasFlash = true
+					a.flashCnt++
+					if sc.Neg {
+						a.negCnt++
+					}
+					a.addRisk(sc)
 				}
 			}
 			if len(rows) > 0 {
@@ -853,13 +1175,127 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 			}
 		}
 	}
+
+	// 3) 个股分时新闻 + 异动解读 → ths_stock_news_detail（研究明细；失败逐票累计）。
+	detailRows := make([]store.ThsStockNewsDetailRow, 0, len(codes))
+	for _, code := range codes {
+		tl, terr := fuyaoFetchTimeline(ctx, client, code, since, today)
+		if terr != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = terr
+			}
+			log.Printf("FUYAO_SYNC_FAIL kind=news-notice stage=timeline code=%s err=%v", code, terr)
+			if errors.Is(terr, data.ErrHithinkDailyLimited) {
+				return terr
+			}
+		}
+		an, aerr := fuyaoFetchAnomaly(ctx, client, code, since, today)
+		if aerr != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = aerr
+			}
+			log.Printf("FUYAO_SYNC_FAIL kind=news-notice stage=anomaly code=%s err=%v", code, aerr)
+			if errors.Is(aerr, data.ErrHithinkDailyLimited) {
+				return aerr
+			}
+		}
+		if len(tl) == 0 && len(an) == 0 {
+			continue
+		}
+		row := store.ThsStockNewsDetailRow{Day: today, TsCode: code, FetchedDay: fuyaoStrPtr(today)}
+		if len(tl) > 0 {
+			if b, e := json.Marshal(tl); e == nil {
+				s := string(b)
+				row.TimelineJSON = &s
+			}
+		}
+		if len(an) > 0 {
+			if b, e := json.Marshal(an); e == nil {
+				s := string(b)
+				row.AnomalyJSON = &s
+			}
+		}
+		detailRows = append(detailRows, row)
+	}
+	if len(detailRows) > 0 {
+		if _, uerr := db.UpsertThsStockNewsDetail(detailRows); uerr != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = uerr
+			}
+			log.Printf("FUYAO_SYNC_FAIL kind=news-notice stage=detail_write err=%v", uerr)
+		}
+	}
+
+	// 4) 聚合写日表与风险分表（按 (day, ts_code) 一次写入；无条目绝不写行）。
+	keys := make([]fuyaoNewsKey, 0, len(acc))
+	for k := range acc {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].day != keys[j].day {
+			return keys[i].day < keys[j].day
+		}
+		return keys[i].code < keys[j].code
+	})
+	daily := make([]store.ThsStockNewsDailyRow, 0, len(keys))
+	risk := make([]store.ThsStockNewsRiskRow, 0, len(keys))
+	for _, k := range keys {
+		a := acc[k]
+		row := store.ThsStockNewsDailyRow{Day: k.day, TsCode: k.code}
+		srcParts := make([]string, 0, 2)
+		if a.hasNotice {
+			v := a.noticeCnt
+			row.NoticeCnt = &v
+			srcParts = append(srcParts, "notice")
+		}
+		if a.hasFlash {
+			v := a.flashCnt
+			row.FlashCnt = &v
+			srcParts = append(srcParts, "flash")
+		}
+		if len(srcParts) == 0 {
+			continue
+		}
+		neg := a.negCnt
+		row.NegCnt = &neg
+		row.Src = fuyaoStrPtr(strings.Join(srcParts, "+"))
+		daily = append(daily, row)
+		if a.riskAbs > 0 && a.riskSrc != "" {
+			risk = append(risk, store.ThsStockNewsRiskRow{
+				Day: k.day, TsCode: k.code, AbsScore: a.riskAbs, Src: a.riskSrc,
+				ModelVersion: a.riskModel, FetchedDay: today,
+			})
+		}
+	}
+	if len(daily) > 0 {
+		if _, uerr := db.UpsertThsStockNewsDaily(daily); uerr != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = uerr
+			}
+			log.Printf("FUYAO_SYNC_FAIL kind=news-notice stage=daily_write err=%v", uerr)
+		}
+	}
+	if len(risk) > 0 {
+		if _, uerr := db.UpsertThsStockNewsRisk(risk); uerr != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = uerr
+			}
+			log.Printf("FUYAO_SYNC_FAIL kind=news-notice stage=risk_write err=%v", uerr)
+		}
+	}
 	if failed > 0 {
-		err := fmt.Errorf("news-notice 降级：codes=%d notice=%d flash=%d failed=%d（首例：%v）",
-			len(codes), noticeN, flashN, failed, firstErr)
+		err := fmt.Errorf("news-notice 降级：codes=%d notice=%d flash=%d daily=%d risk=%d detail=%d failed=%d（首例：%v）",
+			len(codes), noticeN, flashN, len(daily), len(risk), len(detailRows), failed, firstErr)
 		fuyaoLogFail("news-notice", err)
 		return err
 	}
-	log.Printf("FUYAO_NEWS_OK codes=%d notice=%d flash=%d since=%s", len(codes), noticeN, flashN, since)
+	log.Printf("FUYAO_NEWS_OK codes=%d notice=%d flash=%d daily=%d risk=%d detail=%d since=%s",
+		len(codes), noticeN, flashN, len(daily), len(risk), len(detailRows), since)
 	return nil
 }
 
@@ -1006,6 +1442,7 @@ func cmdHithinkSyncLimitStats(client *data.HithinkClient, db *store.DB, opts fuy
 type fuyaoHotOpts struct {
 	dateF       string
 	includeHour bool
+	rankTrend   bool
 }
 
 func fuyaoHotRowsFromList(resp *data.HithinkHotListResp, day, source, fetchedDay string) []store.ThsHotRankRow {
@@ -1038,6 +1475,8 @@ func cmdHithinkSyncHotRank(client *data.HithinkClient, db *store.DB, opts fuyaoH
 	total := 0
 	var firstErr error
 
+	// trendCands 收集日榜/历史榜行，供 --rank-trend 取 Top30 代码（不写日表以外的表）。
+	var trendCands []store.ThsHotRankRow
 	syncList := func(source string, fetch func() (*data.HithinkHotListResp, error)) {
 		resp, err := fetch()
 		if err != nil {
@@ -1049,6 +1488,9 @@ func cmdHithinkSyncHotRank(client *data.HithinkClient, db *store.DB, opts fuyaoH
 			return
 		}
 		rows := fuyaoHotRowsFromList(resp, today, source, today)
+		if source == "hot24" {
+			trendCands = append(trendCands, rows...)
+		}
 		if len(rows) == 0 {
 			// 榜单为空不写空行、不覆盖旧日（记为失败可见，不假装成功）
 			if resp == nil || len(resp.Item) == 0 {
@@ -1119,6 +1561,75 @@ func cmdHithinkSyncHotRank(client *data.HithinkClient, db *store.DB, opts fuyaoH
 					log.Printf("FUYAO_SYNC_FAIL kind=hot-rank source=history write err=%v", uerr)
 				} else {
 					total += int(n)
+				}
+			}
+			trendCands = append(trendCands, rows...)
+		}
+	}
+	if opts.rankTrend {
+		// 研究库排名走势：只对日榜 Top30（rank 升序）抓近 7 日走势写 ths_hot_rank_trend；
+		// 不抓全市场、不进 pregen（默认 --rank-trend=false 关）。
+		trendDay := today
+		if reqDay := fuyaoNormDateCompact(opts.dateF); reqDay != "" {
+			trendDay = reqDay
+		}
+		cands := append([]store.ThsHotRankRow(nil), trendCands...)
+		sort.Slice(cands, func(i, j int) bool { return cands[i].Rank < cands[j].Rank })
+		seenCode := map[string]bool{}
+		trendCodes := make([]string, 0, 30)
+		for _, r := range cands {
+			if r.Rank <= 0 || seenCode[r.TsCode] {
+				continue
+			}
+			seenCode[r.TsCode] = true
+			trendCodes = append(trendCodes, r.TsCode)
+			if len(trendCodes) >= 30 {
+				break
+			}
+		}
+		if len(trendCodes) > 0 {
+			startDay := fuyaoAddDaysCompact(trendDay, -6)
+			trendRows := make([]store.ThsHotRankTrendRow, 0, len(trendCodes)*7)
+			for _, code := range trendCodes {
+				resp, err := client.HotStockRankTrend(ctx, code,
+					fuyaoCompactToDash(startDay), fuyaoCompactToDash(trendDay))
+				if err != nil {
+					failed++
+					if firstErr == nil {
+						firstErr = err
+					}
+					log.Printf("FUYAO_SYNC_FAIL kind=hot-rank stage=rank_trend code=%s err=%v", code, err)
+					if errors.Is(err, data.ErrHithinkDailyLimited) {
+						break
+					}
+					continue
+				}
+				if resp == nil {
+					continue
+				}
+				for _, it := range resp.Item {
+					if it.Rank == nil {
+						continue
+					}
+					d := fuyaoNormDateCompact(it.Date)
+					if d == "" && it.DateMs != nil {
+						d = data.FuyaoDayFromMs(*it.DateMs)
+					}
+					if d == "" {
+						continue
+					}
+					trendRows = append(trendRows, store.ThsHotRankTrendRow{
+						TsCode: it.Thscode, Day: d, Rank: *it.Rank, FetchedDay: fuyaoStrPtr(today),
+					})
+				}
+			}
+			if len(trendRows) > 0 {
+				if _, uerr := db.UpsertThsHotRankTrend(trendRows); uerr != nil {
+					failed++
+					if firstErr == nil {
+						firstErr = uerr
+					}
+					log.Printf("FUYAO_SYNC_FAIL kind=hot-rank stage=rank_trend_write err=%v", uerr)
 				}
 			}
 		}
@@ -1312,7 +1823,7 @@ func cmdHithinkSyncFuyaoCombined(client *data.HithinkClient, db *store.DB, mode 
 		newsSince := today
 		steps = []step{
 			{"ticker-meta", func() error { return cmdHithinkSyncTickerMeta(client, db, "") }},
-			{"index-members", func() error { return cmdHithinkSyncIndexMembers(client, db, "") }},
+			{"index-members", func() error { return cmdHithinkSyncIndexMembers(client, db, "", false) }},
 			{"fin-statements", func() error {
 				return cmdHithinkSyncFinStatements(client, db, fuyaoFinOpts{incremental: true})
 			}},
@@ -1330,7 +1841,7 @@ func cmdHithinkSyncFuyaoCombined(client *data.HithinkClient, db *store.DB, mode 
 		prev := fuyaoPrevTradingDay(client)
 		steps = []step{
 			{"ticker-meta", func() error { return cmdHithinkSyncTickerMeta(client, db, "") }},
-			{"index-members", func() error { return cmdHithinkSyncIndexMembers(client, db, "") }},
+			{"index-members", func() error { return cmdHithinkSyncIndexMembers(client, db, "", false) }},
 			{"fin-statements", func() error {
 				return cmdHithinkSyncFinStatements(client, db, fuyaoFinOpts{incremental: true})
 			}},

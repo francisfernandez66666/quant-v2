@@ -11,6 +11,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +20,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/store"
 )
 
 // fuyaoNoThrottle 在用例期间关闭自适应节流，避免跨用例共享的冷却窗造成假红。
@@ -275,3 +278,150 @@ func TestFuyaoHotRowsFromList(t *testing.T) {
 		t.Fatalf("nil 响应应返回 nil: %+v", got)
 	}
 }
+
+// TestFuyaoRuleNewsScore 验证确定性规则降级评分：负面词命中判负且分数有界，无命中不判负。
+func TestFuyaoRuleNewsScore(t *testing.T) {
+	pos := fuyaoRuleNewsScore("关于公司收到立案告知书的公告", "")
+	if !pos.Neg || pos.AbsScore <= 0 || pos.AbsScore > 1 || pos.Src != "rule" || pos.ModelVersion != nil {
+		t.Fatalf("负面规则分异常: %+v", pos)
+	}
+	neutral := fuyaoRuleNewsScore("关于召开股东大会的通知", "会议时间地点")
+	if neutral.Neg || neutral.AbsScore != 0 || neutral.Src != "rule" {
+		t.Fatalf("中性不应判负: %+v", neutral)
+	}
+	strong := fuyaoRuleNewsScore("公司被立案调查且涉嫌财务造假，可能退市", "")
+	if strong.AbsScore < pos.AbsScore || strong.AbsScore > 1 {
+		t.Fatalf("多命中应更重且有界: pos=%v strong=%v", pos.AbsScore, strong.AbsScore)
+	}
+}
+
+// TestFuyaoNewsNoticePipeline 验证 news-notice 全链接线：
+// 公告/快讯/个股分时/异动四源 → ths_notice/ths_flash/ths_stock_news_daily/
+// ths_stock_news_risk/ths_stock_news_detail，且快讯归属只认 tags、负向分落风险表。
+func TestFuyaoNewsNoticePipeline(t *testing.T) {
+	fuyaoNoThrottle(t)
+	dataDir := t.TempDir()
+	t.Setenv("QUANT_DATA_DIR", dataDir)
+	t.Setenv("LLM_API_KEY", "")
+	t.Setenv("LLM_API_KEYS", "")
+	today := fuyaoTodayCompact()
+	todayDash := fuyaoCompactToDash(today)
+	nowMs := cntime.Now().UnixMilli()
+	c, _ := fuyaoStubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/news/notice/list":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"seq":"101","title":"关于公司被立案调查的公告","date":"` + todayDash + `","type":"重大事项"}],"total":1,"next_ctime":"0"}}`))
+		case "/api/news/notice/detail":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"seq":"101","title":"关于公司被立案调查的公告","summary":{"notice_type":"重大事项","items":[{"title":"立案","content":"公司收到证监会立案告知书"}]},"monthly_report_interpretation":null}}`))
+		case "/api/news/flash/list":
+			if r.URL.Query().Get("tag_id") == "21103" {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"id":"f1","seq":"9001","tag_id":"21103","title":"股东减持快讯","summary":"控股股东拟减持","tags":[{"id":"600519","name":"贵州茅台"}],"create_time_ms":` + jsonInt(nowMs) + `}]}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"items":[]}}`))
+			}
+		case "/api/news/stock/timeline-list":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"id":"t1","title":"分时新闻","publish_time_ms":` + jsonInt(nowMs) + `}],"has_more":false,"offset":"end"}}`))
+		case "/api/news/anomaly/analysis":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"analysis_id":"a1","analysis_content":"异动解读"}],"was_truncated":false}}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	db := newPoolTestDB(t)
+	// 预置 ths_tickers 名称，验证快讯 tags 名称映射。
+	if _, err := db.UpsertThsTickers([]store.ThsTickerRow{{
+		TsCode: "600519.SH", Ticker: fuyaoStrPtr("600519"), Name: fuyaoStrPtr("贵州茅台"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	cp := filepath.Join(t.TempDir(), "codes.txt")
+	if err := os.WriteFile(cp, []byte("600519.SH\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buf := captureLog(t)
+	if err := cmdHithinkSyncNewsNotice(c, db, fuyaoNewsOpts{since: today, codesFile: cp}); err != nil {
+		t.Fatalf("news-notice 应成功: %v log=%s", err, buf.String())
+	}
+	count := func(table string) int64 {
+		rows, err := db.QueryRows(`SELECT COUNT(*) AS c FROM ` + table)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("count %s: %v rows=%v", table, err, rows)
+		}
+		switch v := rows[0]["c"].(type) {
+		case int64:
+			return v
+		case int:
+			return int64(v)
+		default:
+			t.Fatalf("count %s 类型异常: %T", table, rows[0]["c"])
+			return 0
+		}
+	}
+	if n := count("ths_notice"); n != 1 {
+		t.Fatalf("ths_notice 应 1 行 got=%d", n)
+	}
+	if n := count("ths_flash"); n != 1 {
+		t.Fatalf("ths_flash 应 1 行 got=%d", n)
+	}
+	if n := count("ths_stock_news_daily"); n != 1 {
+		t.Fatalf("ths_stock_news_daily 应 1 行 got=%d", n)
+	}
+	rows, err := db.QueryRows(`SELECT notice_cnt, flash_cnt, neg_cnt, src FROM ths_stock_news_daily WHERE day=? AND ts_code=?`, today, "600519.SH")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("daily 行查询异常: %v rows=%v", err, rows)
+	}
+	if fmt.Sprint(rows[0]["notice_cnt"]) != "1" || fmt.Sprint(rows[0]["flash_cnt"]) != "1" ||
+		fmt.Sprint(rows[0]["neg_cnt"]) != "2" || fmt.Sprint(rows[0]["src"]) != "notice+flash" {
+		t.Fatalf("daily 聚合异常: %v", rows[0])
+	}
+	riskRows, err := db.QueryRows(`SELECT abs_score, src, model_version, fetched_day FROM ths_stock_news_risk WHERE day=? AND ts_code=?`, today, "600519.SH")
+	if err != nil || len(riskRows) != 1 {
+		t.Fatalf("risk 行应 1 行: %v rows=%v", err, riskRows)
+	}
+	if riskRows[0]["src"] != "rule" || riskRows[0]["model_version"] != nil || riskRows[0]["fetched_day"] != today {
+		t.Fatalf("risk src/model/fetched 异常: %v", riskRows[0])
+	}
+	if score, _ := riskRows[0]["abs_score"].(float64); score <= 0 || score > 1 {
+		t.Fatalf("risk abs_score 越界: %v", riskRows[0]["abs_score"])
+	}
+	detailRows, err := db.QueryRows(`SELECT timeline_json, anomaly_json FROM ths_stock_news_detail WHERE day=? AND ts_code=?`, today, "600519.SH")
+	if err != nil || len(detailRows) != 1 {
+		t.Fatalf("detail 行应 1 行: %v rows=%v", err, detailRows)
+	}
+	if tl, _ := detailRows[0]["timeline_json"].(string); !strings.Contains(tl, `"t1"`) {
+		t.Fatalf("timeline_json 缺内容: %v", detailRows[0]["timeline_json"])
+	}
+	if an, _ := detailRows[0]["anomaly_json"].(string); !strings.Contains(an, `"a1"`) {
+		t.Fatalf("anomaly_json 缺内容: %v", detailRows[0]["anomaly_json"])
+	}
+}
+
+// TestFuyaoHotRankTrendWiring 验证 --rank-trend 接线：日榜 TopN 抓近 7 日走势写 ths_hot_rank_trend。
+func TestFuyaoHotRankTrendWiring(t *testing.T) {
+	fuyaoNoThrottle(t)
+	today := fuyaoTodayCompact()
+	c, _ := fuyaoStubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/a-share/special-data/hot-stock-list":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"timestamp":1793000000000,"item":[{"thscode":"600519.SH","ticker":"600519","name":"贵州茅台","rank":1,"heat":"100","rank_change":1,"rank_trend":"up"}]}}`))
+		case "/api/a-share/special-data/skyrocket-list":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"timestamp":1793000000000,"item":[]}}`))
+		case "/api/a-share/special-data/hot-stock-rank-trend":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"timestamp":1793000000000,"item":[{"thscode":"600519.SH","ticker":"600519","date":"` + fuyaoCompactToDash(today) + `","date_ms":1793000000000,"rank":3}]}}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	db := newPoolTestDB(t)
+	if err := cmdHithinkSyncHotRank(c, db, fuyaoHotOpts{rankTrend: true}); err != nil {
+		t.Fatalf("hot-rank --rank-trend 应成功: %v", err)
+	}
+	rows, err := db.QueryRows(`SELECT rank FROM ths_hot_rank_trend WHERE ts_code=? AND day=?`, "600519.SH", today)
+	if err != nil || len(rows) != 1 || fmt.Sprint(rows[0]["rank"]) != "3" {
+		t.Fatalf("ths_hot_rank_trend 未写入: err=%v rows=%v", err, rows)
+	}
+}
+
+func jsonInt(v int64) string { return fmt.Sprintf("%d", v) }
