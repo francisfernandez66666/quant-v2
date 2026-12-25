@@ -15235,6 +15235,20 @@ grep -q 'opts.signal' $(gate_src_path web/src/api/index.js) || fail2026 "外部�
 for g in 'web:G1 security headers' 'web:G2 deep-link /dashboard' 'web:G3 assets cache/404' 'web:G4 apk headers/range' 'web:G5 favicon/robots' 'gw:G6 ok/live_ready/links'; do
   grep -q "$g" scripts/verify_deploy_guangzhou.sh || fail2026 "部署验收缺 $g"
 done
+# F-01（2026-12-25）：自动研究页缺失导出回归锁
+if grep -q 'fmtPctGlobal' web/src/pages/Research.jsx; then fail2026 "F-01 未使用缺失导出导入 fmtPctGlobal 回潮"; fi
+if grep -q 'fmtPctGlobal' web/src/pages/ResearchHelpers.jsx; then fail2026 "F-01 死定义 fmtPctGlobal 回潮"; fi
+grep -q 'onwarn' web/vite.config.js || fail2026 "F-01 构建期缺失导出闸缺失（vite onwarn）"
+grep -q 'MISSING_EXPORT' web/vite.config.js || fail2026 "F-01 构建期缺失导出闸未识别 MISSING_EXPORT"
+# F-02（2026-12-25）：不支持自定义服务器地址的静态锁
+if grep -q 'serverUrl' web/src/App.jsx; then fail2026 "F-02 登录页不得再保留服务器地址状态/表单"; fi
+if grep -q 'name="server_url"' web/src/App.jsx; then fail2026 "F-02 登录页不得再暴露自定义服务器地址输入"; fi
+if grep -qE 'getStoredServer|setStoredServer' web/src/App.jsx; then fail2026 "F-02 登录页不得再读写服务器地址存储"; fi
+if grep -q 'serverUrl' web/src/pages/Settings.jsx; then fail2026 "F-02 设置页不得再保留服务器地址状态/表单"; fi
+if grep -q 'name="server_url"' web/src/pages/Settings.jsx; then fail2026 "F-02 设置页不得再暴露自定义服务器地址输入"; fi
+if grep -qE 'getStoredServer|setStoredServer|saveServer' web/src/pages/Settings.jsx; then fail2026 "F-02 设置页不得再保留服务器地址读写/保存逻辑"; fi
+grep -q "indexOf('appassets.androidplatform.net')" web/src/api/core.js || fail2026 "F-02 原生壳 appassets 固定回退丢失"
+grep -q "localStorage.removeItem('liangzai_server_url')" web/src/App.jsx || fail2026 "F-02 历史服务器地址键清理缺失"
 echo "ok - §20261020 静态锁通过（W1/W2/W3/W4/W5/W6/W8/W9/W11 关键实现均在位）"
 
 echo "==> §N6 盘后导出确定性触发 + 失败可重试（2026-10-21）"
@@ -44279,6 +44293,17 @@ for tok in ("Content-Security-Policy", "script-src 'self'", "style-src 'self' 'u
 assert "'unsafe-eval'" not in c
 assert "script-src 'self' 'unsafe-inline'" not in c
 assert "Content-Security-Policy-Report-Only" not in c
+import re
+csp = next((ln for ln in c.splitlines() if 'Content-Security-Policy "' in ln), "")
+assert csp, "CSP header line missing"
+assert "connect-src 'self' https://quant-trading.top" in csp
+assert "connect-src *" not in csp
+assert "default-src *" not in csp
+assert "unsafe-eval" not in csp
+m = re.search(r"connect-src ([^;]+)", csp)
+assert m, "connect-src directive missing"
+srcs = set(m.group(1).split())
+assert srcs <= {"'self'", "https://quant-trading.top"}, srcs
 PY
 
 CNT373=$((CNT373 + 1))

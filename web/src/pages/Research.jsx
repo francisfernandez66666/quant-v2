@@ -28,7 +28,7 @@ import { sectorShadowSummary, groupQuadrant, buildQuadrantPoints } from '../util
 
 import {
   isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
-  libraryDisableConfirmBody, LibraryHeldTag, fmtPctGlobal, signColor, fmtExcess,
+  libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
 } from './ResearchHelpers.jsx'
 export {
   isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,

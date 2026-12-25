@@ -383,7 +383,7 @@ function diffReads(seen, wantPaths, issued, outstanding) {
 }
 
 // 真点登录：填账号/密码 → 点「登录」→ 等登录卡消失 → 把会话四键取进内存。
-// 表单结构判据（A-01 已在现网复核）：三个域依次为 服务器地址/账号/密码，`.login-box input` nth(1)(2)。
+// 表单结构判据（A-01 已复核）：Web 方案两个域依次为 账号/密码，`.login-box input` nth(0)(1)。
 // 这里收 user/pass 实参而不是直接读 CREDS，是因为 C 段要用**当场生成的临时账号**登录一次；
 // 口令只在本函数栈里存活，既不入 STATE 也不写文件。
 export async function doLogin(page, who, caseId, creds) {
@@ -420,8 +420,8 @@ export async function doLogin(page, who, caseId, creds) {
   let attempt = 0
   for (;;) {
     attempt++
-    await page.locator('.login-box input').nth(1).fill(c.user)
-    await page.locator('.login-box input').nth(2).fill(c.pass)
+    await page.locator('.login-box input').nth(0).fill(c.user)
+    await page.locator('.login-box input').nth(1).fill(c.pass)
     await page.locator('.login-box button').click()
     const gone = await page
       .waitForFunction(() => !document.querySelector('.login-box'), null, { timeout: 20000 })
@@ -471,7 +471,7 @@ export async function ensureLogin(page, who, caseId, creds) {
 }
 
 // 把会话四键在应用脚本之前种进 localStorage（不落盘、不进日志）。
-// 服务器地址显式清掉，避免上一轮的改道残留影响判据；本轮自己写入的残留另说（见 B-02 判据）。
+// 服务器地址键显式清掉（虽已不参与 baseUrl，保留幂等清理避免残余歧义）。
 async function seedSession(page, st) {
   await page.addInitScript((s) => {
     localStorage.setItem('liangzai_token', s.token)

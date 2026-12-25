@@ -172,13 +172,12 @@ const labelStyle = { width: 160, flexShrink: 0, color: 'var(--app-muted-2)', fon
 
 /**
  * 设置页面组件
- * 管理服务器地址、通知、LLM 配置、五大战法参数与资讯显示开关。
+ * 管理服务器连接状态、通知、LLM 配置、五大战法参数与资讯显示开关。
  * @returns {JSX.Element}
  */
 export default function Settings() {
   // §A5（20260918 审计批）：admin 数据首拉 403（本地角色缓存伪冒/会话中途被降权）统一跳 /403
   const navigate = useNavigate()
-  const [serverUrl, setServerUrl] = useState(api.getStoredServer() || '')
   const [serverOnline, setServerOnline] = useState(false)
 
   const [account] = useState(api.getAccount())
@@ -371,12 +370,6 @@ export default function Settings() {
       setNewsShowAll(v => !v)
       showToast('切换失败: ' + (e.message || '未知错误'), 'error')
     }
-  }
-
-  // 保存服务器地址到本地存储
-  function saveServer() {
-    api.setStoredServer(serverUrl)
-    showToast('服务器地址已保存', 'success')
   }
 
   // 请求浏览器通知权限并发送测试通知
@@ -660,18 +653,14 @@ export default function Settings() {
     <div className="page">
       <SectionLabel>设置</SectionLabel>
 
+      {/* §F-02（2026-12-25）：不再支持自定义服务器地址，本卡片只保留当前连接状态展示。 */}
       <Card title="服务器连接" style={{ marginBottom: 16 }}>
-        <div style={rowStyle}>
-          <span style={labelStyle}>服务器地址</span>
-          <Input name="server_url" value={serverUrl} onChange={(v) => setServerUrl(v)} placeholder="留空表示使用当前域名" style={{ width: 280 }} />
-        </div>
         <div style={rowStyle}>
           <span style={labelStyle}>连接状态</span>
           <Tag theme={serverOnline ? 'success' : 'default'} variant="light">
             {serverOnline ? '已连接' : '离线'}
           </Tag>
         </div>
-        <Button theme="primary" onClick={saveServer}>保存</Button>
       </Card>
 
       <Card title="通知设置" style={{ marginBottom: 16 }}>

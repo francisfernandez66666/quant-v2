@@ -3,7 +3,7 @@
 // isLoggedIn / clearAuth / getAccount / getRole / getPerms / isAdmin / hasPerm /
 // 服务器地址读写，以及 isNewSession / isTradingSession / getLastSession 等会话辅助。
 // 每个用例前后清空 localStorage 与 mock，保证相互隔离。
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as api from '../api/index.js'
 
 describe('api - 认证与权限', () => {
@@ -100,6 +100,24 @@ describe('api - 认证与权限', () => {
     })
     it('无存储返回空串', () => {
       expect(api.getStoredServer()).toBe('')
+    })
+  })
+
+  describe('baseUrl 同源边界（§F-02）', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    it('Web 场景忽略历史 liangzai_server_url', () => {
+      const origin = location.origin
+      expect(origin.includes('appassets.androidplatform.net')).toBe(false)
+      api.setStoredServer('http://dead.example:9')
+      expect(api.getStoredServer()).toBe('http://dead.example:9')
+      expect(api.baseUrl()).toBe('')
+    })
+    it('原生壳 appassets 固定回退官方域名且忽略历史键', () => {
+      api.setStoredServer('http://dead.example:9')
+      vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' })
+      expect(api.baseUrl()).toBe('https://quant-trading.top')
     })
   })
 })

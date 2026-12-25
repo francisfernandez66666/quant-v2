@@ -164,17 +164,13 @@ test.describe('B 段 · 登录后主流程（只读）', () => {
     expect(ls.token, 'localStorage 里有会话 token（只记长度）').toBeGreaterThan(20)
     expect(['admin', 'user'].includes(ls.role), 'role 键取值域').toBe(true)
     expect(Array.isArray(JSON.parse(ls.perms)), 'perms 键是 JSON 数组（api/index.js:323）').toBe(true)
-    // §判据本身写错（2026-10-19 本机同构建实跑抓到，实测 `Received: ""`，非站点缺陷）：
-    //   旧写法要求 liangzai_server_url 恒为 null，但 web/src/App.jsx:172 的 checkAuth() 在**每一次
-    //   带 token 的加载**里都调 api.setStoredServer(serverUrl)（api/index.js:535 直接写该键），
-    //   而 serverUrl 的初值就是从同一条 localStorage 读出来的——没改道时它是空串 ⇒ 键必然在位且为 ""。
-    //   ⇒ 判据按"有没有被改到别处"来写：无键 / 空串 / 等于本站 origin 都算没改道，
-    //     只有指向外部地址才红（那才是上一轮改道残留影响后续判据的真形态）。
+    // §F-02（2026-12-25）：App 已不再写回 liangzai_server_url，且挂载时会清理历史残留键；
+    //   因此登录进入后该键必须为 null（不再接受空串或本站 origin 作为「没改道」的宽容形态）。
     const origin = new URL(page.url()).origin
     expect(
-      ls.server === null || ls.server === '' || ls.server === origin,
-      '本用例不得残留自定义服务器地址，实到=' + JSON.stringify(ls.server) + ' / 本站 origin=' + origin,
-    ).toBe(true)
+      ls.server,
+      'F-02：App 已不再写 liangzai_server_url 且挂载清理历史键；本站 origin=' + origin,
+    ).toBeNull()
     // 侧栏底部账号区 + RoleBar（App.jsx:653-655、RoleBar.jsx:15-34）
     const aside = await domText(page, '.app-aside')
     expect(aside.text, '侧栏底部角色徽标').toMatch(/管理员|普通用户/)
@@ -911,13 +907,15 @@ test.describe('B 段 · 登录后主流程（只读）', () => {
     }
     // LLM key 只允许脱敏回显（Settings.jsx:608-614）：屏上不得出现完整 sk- 凭据形态
     expect(/sk-[A-Za-z0-9]{12,}/.test(main.text), '屏上不得出现完整 API Key，实到片段=' + JSON.stringify(main.text.slice(0, 300))).toBe(false)
-    // 「服务器连接」占位符现值（Settings.jsx:549）＝ http://localhost:8080 ⇒ F-10 的客户误操作陷阱
-    const serverPh = await page.evaluate(() => {
+    // §F-02（2026-12-25）：设置页「服务器连接」卡片仍在，但只保留连接状态，不得再暴露任何输入框
+    const serverInputs = await page.evaluate(() => {
       const box = [...document.querySelectorAll('.t-card, .card')].find((n) => /服务器连接/.test(n.innerText))
-      const inp = box && box.querySelector('input')
-      return inp ? inp.placeholder : null
+      if (!box) return null
+      return [...box.querySelectorAll('input')].map((i) => i.name || i.placeholder || '(unnamed)')
     })
-    test.info().annotations.push({ type: 'settings-server-placeholder', description: JSON.stringify(serverPh) })
+    test.info().annotations.push({ type: 'settings-server-inputs', description: JSON.stringify(serverInputs) })
+    expect(serverInputs, '「服务器连接」卡片必须存在').not.toBeNull()
+    expect(serverInputs, 'F-02：设置页服务器连接卡片不得再暴露服务器地址输入').toEqual([])
     const nonGet = offListWrites(w)
     expect(nonGet, '设置页不得发出任何非 GET（保存/探测/回滚全属 D 段）').toHaveLength(0)
     await finish(page, w, 'B-18-设置页')

@@ -2,7 +2,7 @@
 // 覆盖 web/src/api/index.js 的 request() 封装错误路径（此前仅覆盖认证辅助，网络分支零测试）：
 //   1) 401 → clearAuth + 广播 auth:expired + 抛"登录已过期"
 //   2) 超时 → AbortError 转译为"请求超时"
-//   3) 自定义服务器网络失败 → 回退同源重试成功
+//   3) Web 同源忽略历史自定义地址；原生壳 appassets 固定回退官方域名，GET 失败再回退同源
 //   4) 非 2xx JSON 错误体 {error} → 透传后端错误文案；非 JSON 体 → 状态码提示
 //   5) executeRealAction 自动补 client_id 幂等键
 // English: unit tests for the request() wrapper's error branches plus the execute client_id guard.
@@ -40,10 +40,20 @@ describe('api - request() 错误分支（§P2-15）', () => {
     await expect(api.request('/api/slow', { timeout: 20 })).rejects.toThrow('请求超时')
   })
 
-  it('自定义服务器不可达时回退同源重试', async () => {
+  it('Web 同源忽略历史自定义地址（首次即同源）', async () => {
     localStorage.setItem('liangzai_server_url', 'http://dead.example:9')
+    const f = vi.fn(async () => ok({ ok: 1 }))
+    vi.stubGlobal('fetch', f)
+    const r = await api.request('/api/x')
+    expect(r).toEqual({ ok: 1 })
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(f.mock.calls[0][0]).toBe('/api/x')
+  })
+
+  it('原生壳 appassets 固定回退官方域名，GET 失败仍回退同源', async () => {
+    localStorage.setItem('liangzai_server_url', 'http://dead.example:9')
+    vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    // 第一次（自定义地址）网络层失败，第二次（同源）成功
     const f = vi.fn()
       .mockRejectedValueOnce(new TypeError('fetch failed'))
       .mockResolvedValueOnce(ok({ ok: 1 }))
@@ -51,6 +61,7 @@ describe('api - request() 错误分支（§P2-15）', () => {
     const r = await api.request('/api/x')
     expect(r).toEqual({ ok: 1 })
     expect(f).toHaveBeenCalledTimes(2)
+    expect(f.mock.calls[0][0]).toBe('https://quant-trading.top/api/x')
     expect(f.mock.calls[1][0]).toBe('/api/x')
     warn.mockRestore()
   })

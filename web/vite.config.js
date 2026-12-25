@@ -103,6 +103,16 @@ export default defineConfig({
     // rollup 容忍）。现在的边方向只有一个拓扑序：vendor-react ← vendor-misc ←
     // vendor-tdesign ← 应用代码（tdesign 依赖 react 与 lodash-es/dayjs 等），无环。
     rollupOptions: {
+      // §F-01（2026-12-25）：import 名与导出名漂移时，Vite dev 会整页 ErrorBoundary，
+      // 生产 rollup 默认只 warn 且 tree-shake 掩盖；这里在 build/CI 直接判红。
+      // 精确匹配 MISSING_EXPORT（Rollup 还有 SHIMMED_EXPORT 等其它 code），正则兜底防 code 变更。
+      onwarn(warning, warn) {
+        if (warning && (warning.code === 'MISSING_EXPORT' ||
+            /is not exported by/.test(String(warning.message || '')))) {
+          throw new Error('[F-01] ESM import/export mismatch: ' + warning.message)
+        }
+        warn(warning)
+      },
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined

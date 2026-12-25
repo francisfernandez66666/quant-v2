@@ -93,12 +93,6 @@ export function LibraryHeldTag({ strategy }) {
   )
 }
 
-// 将小数格式化为带百分号的字符串（如 12.34%）
-function fmtPctGlobal(v) {
-  if (v === null || v === undefined || isNaN(v)) return '-'
-  return Number(v).toFixed(2) + '%'
-}
-
 // §P3-FE（20261006 修复批）着色函数唯一化：本页原先并存两个正负着色入口——
 // signColor（旧 :210 起，正→--app-up 红）与 signClass（旧 :205 起，返回 pos/neg 类名再由调用点
 // 自己翻译成颜色）。两个出口对同一事实各翻一次，翻错一次就没人发现：任务表（旧 :1181）与候选卡

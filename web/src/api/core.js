@@ -5,10 +5,12 @@
 //
 // 职责说明：
 // Responsibilities:
-// 1. 统一请求封装：自动拼接服务器地址、附加 JWT 认证头、超时中断、401 自动登出；
-// 1. Unified request wrapper: auto-joins server URL, attaches JWT header, timeout abort, auto-logout on 401;
-// 2. 登录态管理：token / 账号 / 服务器地址在 localStorage 的读写与清除；
-// 2. Auth state: read/write/clear token, account and server URL in localStorage;
+// 1. 统一请求封装：拼接基础地址（原生壳官方域名/Web 同源）、附加 JWT 认证头、超时中断、401 自动登出；
+// 1. Unified request wrapper: joins the base URL (official domain on native shell / same-origin on Web),
+//    attaches the JWT header, timeout abort, auto-logout on 401;
+// 2. 登录态管理：token / 账号在 localStorage 的读写与清除；历史服务器地址键仅保留兼容读写；
+// 2. Auth state: read/write/clear token and account in localStorage; the legacy server URL key is kept for
+//    compatibility only;
 // 3. 业务接口：信号、状态、消息、持仓、板块热点、行情快照、个股评分、
 //     IPO 日历、个股查询、资讯、自选股、交易动作、LLM 配置、战法参数、做空开关等；
 // 3. Business endpoints: signals, status, alerts, holdings, sector hot, snapshot, evaluations,
@@ -28,7 +30,7 @@
 //                           ——                          本地登录态读取与权限判定
 //   refreshMe()             GET  /api/auth/me           拉取并缓存最新角色/权限位
 //   getStoredServer() / setStoredServer()
-//                           ——                          后端服务器地址的读取与持久化
+//                           ——                          历史服务器地址键的兼容读取/持久化（不参与 baseUrl 与请求拼接）
 //
 // 【通用请求封装】
 //   request(path, opts)     ——                          统一 fetch：拼 baseUrl、自动附 Bearer 头、
@@ -179,13 +181,13 @@
 //
 // 路径拼接原理：接口函数均传入相对路径（如 '/api/signals'），
 // URL joining: every API function takes a relative path (e.g. '/api/signals'),
-// 最终请求地址 = baseUrl()（用户配置的服务器地址）+ 相对路径，
-// final request URL = baseUrl() (user-configured server) + relative path,
-// 使前端代码与具体后端地址解耦，便于切换服务器。
-// decoupling frontend code from a specific backend address so the server can be switched easily.
+// 最终请求地址 = baseUrl()（原生壳官方域名；Web 同源为空串）+ 相对路径，
+// final request URL = baseUrl() (official domain on the native shell; empty string for Web same-origin) + relative path,
+// 使前端代码与具体后端地址解耦。
+// decoupling frontend code from a specific backend address.
 
-// 全局基础路径前缀（预留，当前为空串；实际前缀来自用户配置的服务器地址）
-// Global base path prefix (reserved; currently empty since the real prefix comes from the user-configured server)
+// 全局基础路径前缀（预留，当前为空串；实际前缀来自 baseUrl()（原生壳官方域名/Web 同源空串））
+// Global base path prefix (reserved; currently empty since the real prefix comes from baseUrl())
 const BASE = ''
 
 // localStorage 存储键名
@@ -194,8 +196,8 @@ const BASE = ''
 // Namespaced with 'liangzai_' prefix to avoid collisions with other apps
 // STORAGE_KEY    存储 JWT 访问令牌
 // STORAGE_KEY    holds the JWT access token
-// STORAGE_SERVER 存储用户配置的后端服务器地址
-// STORAGE_SERVER holds the user-configured backend server URL
+// STORAGE_SERVER 存储历史自定义服务器地址键（仅兼容读写，不再参与 baseUrl）
+// STORAGE_SERVER is the legacy custom server URL key (compatibility read/write only; ignored by baseUrl)
 // STORAGE_ACCOUNT 存储当前登录账号名
 // STORAGE_ACCOUNT holds the currently logged in account name
 const STORAGE_KEY = 'liangzai_token'
@@ -228,18 +230,11 @@ function nativeAuthBridge() {
           typeof window.AndroidAuth.setToken === 'function') ? window.AndroidAuth : null
 }
 
-// 从 localStorage 读取服务器基础地址
-// Reads the base server URL from localStorage
-// 说明：所有请求均基于该地址拼接相对路径；未配置时返回空串，表示使用同源相对请求
-// Note: every request joins relative paths onto this base; returns '' when unset, meaning same-origin relative requests
-// 追加兜底：在移动端 WebView（https://appassets.androidplatform.net 同源内嵌）里，
-// 若 localStorage 尚无 server_url（例如首次安装且 JS 初始化早于原生注入），
-// 直接回退到默认服务器地址，避免请求打到 appassets 无效源而报 "Failed to fetch"。
-// (Fallback for the mobile WebView: when running on the appassets origin with no stored
-// server URL yet, use the default server so fetches don't hit the invalid appassets origin.)
+// 基础地址解析：Web 端只走同源，原生壳固定回退官方域名
+// Base URL resolution: Web always uses same-origin, the native shell falls back to the official domain
 export function baseUrl() {
-  const stored = localStorage.getItem(STORAGE_SERVER)
-  if (stored) return stored
+  // §F-02（2026-12-25）：Web 端只走同源，历史 liangzai_server_url 一律忽略；
+  // 原生壳 appassets 源固定回退官方域名，避免请求打到无效的 appassets 源。
   if (typeof location !== 'undefined' && location.origin &&
       location.origin.indexOf('appassets.androidplatform.net') >= 0) {
     return 'https://quant-trading.top'
@@ -572,25 +567,25 @@ export function isForbidden(e) {
 }
 
 /**
- * 获取持久化的服务器地址
- * Returns the persisted server URL
+ * 读取历史兼容的服务器地址键（历史兼容，不参与请求地址拼接）
+ * Reads the legacy server URL key (compatibility only; not used to build request URLs)
  * @returns {string} 服务器地址，未配置时返回空字符串
  * @returns {string} server URL, empty string when not configured
  */
-// 读取本地保存的后端服务器地址
+// 读取本地保存的历史后端服务器地址
 export function getStoredServer() {
   return localStorage.getItem(STORAGE_SERVER) || ''
 }
 
 /**
- * 持久化保存服务器地址
- * Persists the server URL
- * 说明：写入 localStorage，供 baseUrl() 在拼接所有请求时读取
- * Note: written to localStorage; read by baseUrl() when building every request
+ * 持久化保存历史服务器地址键（历史兼容，不参与请求地址拼接）
+ * Persists the legacy server URL key (compatibility only; not used to build request URLs)
+ * 说明：仅保留兼容读写，baseUrl() 不再读取该值
+ * Note: kept for compatibility only; baseUrl() no longer reads this value
  * @param {string} url - 服务器地址
  * @param {string} url - server URL
  */
-// 保存后端服务器地址到本地
+// 保存后端服务器地址到本地（历史兼容）
 export function setStoredServer(url) {
   localStorage.setItem(STORAGE_SERVER, url)
 }
@@ -634,8 +629,8 @@ export const LLM_PROBE_TIMEOUT_MS = LLM_PROBE_TIMEOUT
  * Unified HTTP request wrapper that auto-attaches the auth header and handles 401 expiry
  * 原理：
  * How it works:
- *  - URL = baseUrl() + path，即用户配置的服务器地址拼接相对路径；
- *  - URL = baseUrl() + path, i.e. the user-configured server URL joined with the relative path;
+ *  - URL = baseUrl() + path，即原生壳官方域名或同源空串拼接相对路径；
+ *  - URL = baseUrl() + path, i.e. the official domain on the native shell or empty string for Web same-origin + relative path;
  *  - 若本地存在 token，则自动附加 Authorization: Bearer <token> 请求头；
  *  - if a token exists locally, the Authorization: Bearer <token> header is attached automatically;
  *  - 使用 AbortController + setTimeout 实现超时中断，超时后抛“请求超时”；
@@ -700,7 +695,7 @@ async function requestInner(path, opts = {}) {
   const q10T0 = Q10_TIMING_MATCH.test(path) ? q10Now() : 0
   let retried = false
 
-  // 单次请求执行：base 为基础地址（可为自定义服务器或同源空串）
+  // 单次请求执行：base 为基础地址（可为官方域名或同源空串）
   const doFetch = async (tryBase) => {
     const url = tryBase + path
     // 合并请求头：默认 JSON 头在前，opts.headers 同名可覆盖默认值
@@ -722,7 +717,7 @@ async function requestInner(path, opts = {}) {
         headers,
         body: opts.data ? JSON.stringify(opts.data) : undefined,
         signal: ctrl.signal,
-        // §EVAL07：httpOnly cookie 会话（含自定义服务器地址跨源场景）随请求发送
+        // §EVAL07：httpOnly cookie 会话（原生壳/同源场景）随请求发送
         credentials: 'include',
       })
     } finally {
@@ -756,11 +751,11 @@ async function requestInner(path, opts = {}) {
       if (opts.signal && opts.signal.aborted) throw e
       throw new Error('请求超时')
     }
-    // 网络层失败：GET 允许先在同源/自定义地址间回退一次，再重试一次
+    // 网络层失败：GET 允许先在官方域名/同源间回退一次，再重试一次
     if (base !== '' && method === 'GET') {
       try {
         if (typeof console !== 'undefined') {
-          console.warn('[api] 自定义服务器地址不可达，回退同源请求:', base + path)
+          console.warn('[api] 默认服务器地址不可达，回退同源请求:', base + path)
         }
         res = await doFetch('')
       } catch (e2) {
@@ -886,9 +881,9 @@ export async function login(username, password, code) {
       body: JSON.stringify(body),
     })
   } catch (e) {
-    // 网络层失败（地址错/DNS/跨域）：原始异常进控制台，对客给可操作的中文话术
+    // 网络层失败（网络不可达/DNS/连接失败）：原始异常进控制台，对客给可操作的中文话术
     console.warn('[login] network error:', e)
-    throw new Error('连不上服务器，请检查服务器地址或网络')
+    throw new Error('连不上服务器，请检查网络后重试')
   }
   if (!res.ok) {
     // 非 2xx 响应时提取后端错误信息并抛出（原始串只进日志）

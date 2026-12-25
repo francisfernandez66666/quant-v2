@@ -27,8 +27,8 @@ POST	/api/admin/users/{id}/config/qmt	无 UI 待补	internal/server/server.go:44
 POST	/api/admin/users/{id}/box-activation	无 UI 待补	internal/server/server.go:448:POST /api/admin/users/{id}/box-activation	§405 零输入票据管理签发/吊销目前仅走运营 API 与验收脚本，Web 管理页暂无入口；保留为盒端激活的唯一签票能力
 PUT	/api/admin/users/{id}/tenant	无 UI 待补	web/src/api/core.js:161:moveUserTenant	账号迁移「无 UI，待定产品决策」（同一注释自认）：迁移能力先保留，产品拍板后补入口而非重写后端
 GET	/api/app/version	原生壳	internal/server/app_version.go:22:handleAppVersion	Android 壳在登录前拉强制更新单，故意不套鉴权（§APPVER：更新通道若依赖登录即死锁）
-POST	/api/auth/login	前端直连	web/src/api/core.js:877:const url = baseUrl() + '/api/auth/login'	登录页直拨 fetch（要读 401 的响应体做提示，走 request() 会被封装成抛错丢掉文案）
-POST	/api/auth/logout	前端直连	web/src/api/core.js:437:await fetch(base + '/api/auth/logout'	登出走 fetch 且不吃异常：服务端 5xx 时本地会话仍必须清干净，不能被封装的抛错打断
+POST	/api/auth/login	前端直连	web/src/api/core.js:872:const url = baseUrl() + '/api/auth/login'	登录页直拨 fetch（要读 401 的响应体做提示，走 request() 会被封装成抛错丢掉文案）
+POST	/api/auth/logout	前端直连	web/src/api/core.js:432:await fetch(base + '/api/auth/logout'	登出走 fetch 且不吃异常：服务端 5xx 时本地会话仍必须清干净，不能被封装的抛错打断
 POST	/api/client-errors	前端直连	web/src/errorReporter.js:53:/api/client-errors	前端运行期错误上报（window.onerror/unhandledrejection/ErrorBoundary），直连 fetch 以免上报自身被 request 封装抛出
 GET	/api/engine/init-status	运维 curl	internal/e2e/uat_live_probe_test.go:247:"/api/engine/init-status"	引擎冷启动进度读数：由 UAT 真拨测与运维 curl 消费，页面用 /api/status 概览
 GET	/api/events	前端直连	web/src/api/realtime.js:118:let url = baseUrl() + '/api/events?ticket='	SSE 只能由 EventSource 建链（request() 不在射程）；票据由 POST /api/events/ticket 签，§WS-F C4a
@@ -77,6 +77,7 @@ POST	/api/paper/adjust	运维 curl	internal/server/paper.go:433:handlePaperAdjus
 
 
 
+
 POST	/api/action	前端调用	web/src/api/market.js:948:/api/action	调用点 actionSignal()（本行由核对器派生，勿手改）
 GET	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:21:/api/admin/research/hithink-key	调用点 fetchHithinkKey()（本行由核对器派生，勿手改）
 POST	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:24:/api/admin/research/hithink-key	调用点 setHithinkKey()（本行由核对器派生，勿手改）
@@ -95,11 +96,11 @@ DELETE	/api/alerts	前端调用	web/src/api/market.js:141:/api/alerts	调用点 
 GET	/api/alerts	前端调用	web/src/api/market.js:118:/api/alerts	调用点 fetchAlerts()（本行由核对器派生，勿手改）
 DELETE	/api/alerts/{id}	前端调用	web/src/api/market.js:151:/api/alerts/	调用点 deleteAlert()（本行由核对器派生，勿手改）
 GET	/api/anchor-shadow	前端调用	web/src/api/config.js:259:/api/anchor-shadow	调用点 fetchAnchorShadow()（本行由核对器派生，勿手改）
-GET	/api/auth/me	前端调用	web/src/api/core.js:558:/api/auth/me	调用点 refreshMe()（本行由核对器派生，勿手改）
-POST	/api/auth/mfa/confirm	前端调用	web/src/api/core.js:926:/api/auth/mfa/confirm	调用点 confirmMFA()（本行由核对器派生，勿手改）
-POST	/api/auth/mfa/disable	前端调用	web/src/api/core.js:931:/api/auth/mfa/disable	调用点 disableMFA()（本行由核对器派生，勿手改）
-POST	/api/auth/mfa/enroll	前端调用	web/src/api/core.js:921:/api/auth/mfa/enroll	调用点 enrollMFA()（本行由核对器派生，勿手改）
-GET	/api/auth/mfa/status	前端调用	web/src/api/core.js:916:/api/auth/mfa/status	调用点 fetchMFAStatus()（本行由核对器派生，勿手改）
+GET	/api/auth/me	前端调用	web/src/api/core.js:553:/api/auth/me	调用点 refreshMe()（本行由核对器派生，勿手改）
+POST	/api/auth/mfa/confirm	前端调用	web/src/api/core.js:921:/api/auth/mfa/confirm	调用点 confirmMFA()（本行由核对器派生，勿手改）
+POST	/api/auth/mfa/disable	前端调用	web/src/api/core.js:926:/api/auth/mfa/disable	调用点 disableMFA()（本行由核对器派生，勿手改）
+POST	/api/auth/mfa/enroll	前端调用	web/src/api/core.js:916:/api/auth/mfa/enroll	调用点 enrollMFA()（本行由核对器派生，勿手改）
+GET	/api/auth/mfa/status	前端调用	web/src/api/core.js:911:/api/auth/mfa/status	调用点 fetchMFAStatus()（本行由核对器派生，勿手改）
 POST	/api/backtest/optimize	前端调用	web/src/api/admin.js:105:/api/backtest/optimize	调用点 enqueueOptimize()（本行由核对器派生，勿手改）
 GET	/api/board-filter/status	前端调用	web/src/api/config.js:218:/api/board-filter/status	调用点 fetchBoardFilterStatus()（本行由核对器派生，勿手改）
 POST	/api/board-filter/toggle	前端调用	web/src/api/config.js:225:/api/board-filter/toggle	调用点 toggleBoardFilter()（本行由核对器派生，勿手改）
@@ -136,7 +137,7 @@ POST	/api/events/ticket	前端调用	web/src/api/realtime.js:98:/api/events/tick
 GET	/api/flow/collectors	前端调用	web/src/api/market.js:73:/api/flow/collectors	调用点 fetchFlowCollectors()（本行由核对器派生，勿手改）
 POST	/api/flow/collectors	前端调用	web/src/api/market.js:77:/api/flow/collectors	调用点 updateFlowCollector()（本行由核对器派生，勿手改）
 GET	/api/funds/today	前端调用	web/src/api/config.js:297:/api/funds/today	调用点 fetchFundsToday()（本行由核对器派生，勿手改）
-GET	/api/gold/readout	前端调用	web/src/api/core.js:467:/api/gold/readout	调用点 fetchGoldReadout()（本行由核对器派生，勿手改）
+GET	/api/gold/readout	前端调用	web/src/api/core.js:462:/api/gold/readout	调用点 fetchGoldReadout()（本行由核对器派生，勿手改）
 GET	/api/holdings	前端调用	web/src/api/market.js:170:/api/holdings	调用点 fetchHoldings()（本行由核对器派生，勿手改）
 POST	/api/holdings	前端调用	web/src/api/market.js:701:/api/holdings	调用点 updateHoldings()（本行由核对器派生，勿手改）
 POST	/api/holdings/{code}/add	前端调用	web/src/api/market.js:726:/api/holdings/	调用点 addHoldingLot()（本行由核对器派生，勿手改）
@@ -147,7 +148,7 @@ POST	/api/holdings/balance	前端调用	web/src/api/market.js:709:/api/holdings/
 POST	/api/holdings/pnl-offset	前端调用	web/src/api/market.js:718:/api/holdings/pnl-offset	调用点 resetPaperPnlOffset()（本行由核对器派生，勿手改）
 GET	/api/ipo/calendar	前端调用	web/src/api/market.js:833:/api/ipo/calendar	调用点 fetchIPOCalendar()（本行由核对器派生，勿手改）
 GET	/api/llm-debug	前端调用	web/src/api/config.js:135:/api/llm-debug	调用点 fetchLLMDebug()（本行由核对器派生，勿手改）
-GET	/api/market/emotion/history	前端调用	web/src/api/core.js:451:/api/market/emotion/history	调用点 fetchEmotionHistory()（本行由核对器派生，勿手改）
+GET	/api/market/emotion/history	前端调用	web/src/api/core.js:446:/api/market/emotion/history	调用点 fetchEmotionHistory()（本行由核对器派生，勿手改）
 GET	/api/minute	前端调用	web/src/api/market.js:42:/api/minute	调用点 fetchMinute()（本行由核对器派生，勿手改）
 GET	/api/news	前端调用	web/src/api/market.js:892:/api/news	调用点 fetchNews()（本行由核对器派生，勿手改）
 POST	/api/news/reanalyze	前端调用	web/src/api/market.js:908:/api/news/reanalyze	调用点 reanalyzeNews()（本行由核对器派生，勿手改）
@@ -219,7 +220,7 @@ POST	/api/research/candidates/{id}/approve	前端调用	web/src/api/research.js:
 POST	/api/research/candidates/{id}/backtest	前端调用	web/src/api/research.js:140:/api/research/candidates/	调用点 backtestResearchCandidate()（本行由核对器派生，勿手改）
 POST	/api/research/candidates/{id}/grayscale	前端调用	web/src/api/research.js:114:/api/research/candidates/	调用点 grayscaleResearchCandidate()（本行由核对器派生，勿手改）
 POST	/api/research/candidates/{id}/reject	前端调用	web/src/api/research.js:120:/api/research/candidates/	调用点 rejectResearchCandidate()（本行由核对器派生，勿手改）
-GET	/api/research/emotion-strategy-matrix	前端调用	web/src/api/core.js:458:/api/research/emotion-strategy-matrix	调用点 fetchEmotionStrategyMatrix()（本行由核对器派生，勿手改）
+GET	/api/research/emotion-strategy-matrix	前端调用	web/src/api/core.js:453:/api/research/emotion-strategy-matrix	调用点 fetchEmotionStrategyMatrix()（本行由核对器派生，勿手改）
 GET	/api/research/event-factor	前端调用	web/src/api/research.js:85:/api/research/event-factor	调用点 fetchResearchEventFactor()（本行由核对器派生，勿手改）
 GET	/api/research/factors	前端调用	web/src/api/research.js:93:/api/research/factors	调用点 fetchResearchFactors()（本行由核对器派生，勿手改）
 GET	/api/research/library	前端调用	web/src/api/research.js:204:/api/research/library	调用点 fetchResearchLibrary()（本行由核对器派生，勿手改）

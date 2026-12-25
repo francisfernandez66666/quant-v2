@@ -157,7 +157,6 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [globalDetail, setGlobalDetail] = useState(null)
 
-  const [serverUrl, setServerUrl] = useState(api.getStoredServer() || '')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [logging, setLogging] = useState(false)
@@ -178,6 +177,12 @@ export default function App() {
   const loggedInRef = useRef(false)
   // §H7：同样镜像最新 onAuthExpired 闭包（内含最新 logout/navigate），挂载 effect 经 ref 转发调用
   const authExpiredHandler = useRef(null)
+
+  // §F-02（2026-12-25）：Web/原生壳都不再支持自定义服务器地址；清掉历史遗留键，
+  // 即使清理失败，baseUrl() 也不再读取它。
+  useEffect(() => {
+    try { localStorage.removeItem('liangzai_server_url') } catch (_) {}
+  }, [])
 
   // §N-09：登录后 60s 状态轮询统一走 usePolling——后台标签页暂停、恢复可见立即补一次。
   // 旧的 startPolling 里裸 setInterval 在后台仍每 60s 打 /api/status。
@@ -217,7 +222,6 @@ export default function App() {
         }
         if (api.isLoggedIn()) {
           setAccount(api.getAccount())
-          api.setStoredServer(serverUrl)
           setLoggedIn(true)
           setMeChecked(true)
           applyRoleGates()
@@ -231,7 +235,6 @@ export default function App() {
       }
       setLoggedIn(true)
       setAccount(api.getAccount())
-      api.setStoredServer(serverUrl)
       // §A5（20260918 审计批）强对账门：受 ProtectedRoute 保护的路由在 meChecked 置真前
       // 只显示加载占位——localStorage 角色（可被手工篡改）不再决定 admin 壳是否渲染，
       // 一切以 GET /api/auth/me 回读的服务端权威角色为准。对账失败（服务器不可达）
@@ -252,11 +255,10 @@ export default function App() {
     return false
   }
 
-  // 处理用户登录：设置服务器地址、请求登录、启动轮询与通知权限
+  // 处理用户登录：请求登录、启动轮询与通知权限
   async function handleLogin() {
     setLogging(true)
     setLoginError('')
-    api.setStoredServer(serverUrl)
     try {
       // 调用后端登录：成功后恢复账号与角色，并启动轮询 + 请求通知权限
       // §EVAL07：第二因子步骤把 mfaCode 一并提交（MFA 未启用时后端忽略空 code）
@@ -547,15 +549,9 @@ export default function App() {
         <div className="login-page">
           <div className="login-box t-card">
             {/*
-             * 登录卡片：品牌标题 + 三项表单 + 登录按钮 */}
+             * 登录卡片：品牌标题 + 账号/密码两项表单 + 登录按钮 */}
             <h1>量仔</h1>
             <p className="subtitle">量化交易辅助工具</p>
-            {/*
-             * 表单域一：服务器地址，留空即用当前域名 */}
-            <div className="form-group">
-              <label>服务器地址</label>
-              <Input name="server_url" value={serverUrl} onChange={(v) => setServerUrl(v)} placeholder="留空表示使用当前域名" />
-            </div>
             <div className="form-group">
               <label>账号</label>
               <Input name="username" value={username} onChange={(v) => setUsername(v)} placeholder="输入账号" />
@@ -625,7 +621,7 @@ export default function App() {
     <ErrorBoundary>
     <ConfigProvider>
       {/* 安全兜底：理论上进入主布局时 loggedIn 必为 true，此处保留登录页分支以防状态竞态 */}
-      {/* 登录兜底分支：表单结构（服务器地址/账号/密码/登录按钮）与上方未登录视图一致，
+      {/* 登录兜底分支：表单结构（账号/密码/登录按钮）与上方未登录视图一致，
           防止主布局阶段登录态被意外置空导致白屏 */}
       {!loggedIn ? (
         <div className="login-page">
@@ -635,19 +631,13 @@ export default function App() {
             <h1>量仔</h1>
             <p className="subtitle">量化交易辅助工具</p>
             {/*
-             * 表单域一：服务器地址（留空使用当前域名） */}
-            <div className="form-group">
-              <label>服务器地址</label>
-              <Input name="server_url" value={serverUrl} onChange={(v) => setServerUrl(v)} placeholder="留空表示使用当前域名" />
-            </div>
-            {/*
-             * 表单域二：登录账号 */}
+             * 表单域一：登录账号 */}
             <div className="form-group">
               <label>账号</label>
               <Input name="username" value={username} onChange={(v) => setUsername(v)} placeholder="输入账号" />
             </div>
             {/*
-             * 表单域三：登录密码（支持回车直接登录） */}
+             * 表单域二：登录密码（支持回车直接登录） */}
             <div className="form-group">
               <label>密码</label>
               <Input name="password" type="password" value={password} onChange={(v) => setPassword(v)} placeholder="输入密码" onEnter={handleLogin} />
@@ -711,14 +701,14 @@ export default function App() {
              </div>
            )}
            {/* 后端断联横幅：登录态可能因缓存令牌保留，但所有数据接口失败。
-               显式提示用户检查「设置→服务器地址」（留空=使用当前域名），避免误以为"后端没给数据"。
+               显式提示用户检查网络连接与当前站点可达性，避免误以为"后端没给数据"。
                §0926E2E-13：条件由 !serverOnline（单次失败即真）改为 offlineDeclared——
                只有连续 2 轮 fetchStatus 失败才出横幅，瞬时抖动不再闪断联。 */}
            {loggedIn && offlineDeclared && (
              // 通栏提示框：仅在登录态且最近一次状态轮询失败时渲染
               <div style={{ margin: '8px 12px 0', padding: '8px 12px', borderRadius: 6, background: 'var(--app-warn-bg)', border: '1px solid var(--app-warn-border)', color: 'var(--app-warn-text)', fontSize: 13 }}>
-               ⚠ 无法连接服务器：页面可打开但后端数据未加载。请到「设置 → 服务器连接」确认服务器地址——
-               若填了自定义地址请改为留空（使用当前域名 quant-trading.top），或确认该地址可达。
+               ⚠ 无法连接服务器：页面可打开但后端数据未加载。请检查网络连接，稍后重试；
+               若持续失败，请确认当前站点可正常连接（quant-trading.top）。
              </div>
            )}
            {/* §A7 版本漂移横幅：内嵌前端构建指纹与后端 /api/status build_commit 不一致时常驻提示
