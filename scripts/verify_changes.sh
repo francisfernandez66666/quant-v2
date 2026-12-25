@@ -21989,7 +21989,7 @@ if grep_q "SignalDecisionsForDay(" ADVT F; then
 	fail173 "建议层自己去查库：Advise 必须是纯函数，快照只能由引擎注入（否则一轮 5s 循环里多一次库读）"
 fi
 # 引擎侧接线：day 尺子与写入侧同源，且每轮只读一次
-grep_q "dayKey := data.TradingDayDate(time.Now())" SLT F || fail173 "引擎取当日快照的 day 不再与写入侧同源（节假日两侧算出不同 day＝永远查不到行）"
+grep_q "dayKey := data.TradingDayDate(cntime.Now())" SLT F || fail173 "引擎取当日快照的 day 不再与写入侧同源（节假日两侧算出不同 day＝永远查不到行）"
 # §ADVICE-COMPLETE（2026-12-04）：读面收窄到持仓码（按码查 + 空码不发 SQL），
 # 旧的全量读面 SignalDecisionsForDay 仍留在 store 给 /api/signals/decisions 用，这里只锁引擎侧。
 grep_q "realStore.SignalDecisionsForDayCodes(uid, dayKey, heldCodesForDecision)" SLT F || fail173 "当日定权快照没接进建议链（建议行永远没有股数）"
@@ -41313,9 +41313,10 @@ from pathlib import Path
 body = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
 assert body.count("'vwap_pullback_pct','vwap_pullback_max_gap_pct'") == 2, "BASE/RUNTIME 键清单未各加两键"
 # §SELL-OBS-HOTRELOAD：11→12 键（新增 sell_obs_restore_max_age_sec），阈值与 selftest 同步。
-# §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：12→23 键（新增两单调 + 五执行价 P0 键 + 既有四键），阈值与 selftest 同步。
-assert body.count("-ge 23") == 2, "阈值未改到 -ge 23"
-assert body.count("selftest=23") == 2, "selftest 未改到 23"
+# §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：12→23 键；FUYAO-SANDBOX 2026-12-25：23→40 键
+# （新增 17 个 fuyao 静态键），阈值与 selftest 同步。
+assert body.count("-ge 40") == 2, "阈值未改到 -ge 40"
+assert body.count("selftest=40") == 2, "selftest 未改到 40"
 PY
 G340_DELIV_OUT="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true)"
 grep_q 'pass=7 fail=0' G340_DELIV_OUT F || fail340 "投递探针 selftest 未通过（§340 ⑩）"
@@ -44156,7 +44157,7 @@ for p in Path("internal/server").glob("*.go"):
     assert 'writeError(w, 403, "no permission' not in src, p.name
 # S-03 负锁：E2E/前端注释不得回潮旧英文 403 口径，MP-1/MP-2 必须精确中文断言
 e = Path("web/e2e/uat_full.spec.mjs").read_text(encoding="utf-8")
-assert "expect(body, '403 响应体应为中文无权限文案" in e
+assert "403 JSON.error 应为中文无权限文案" in e
 assert "/^无权限：/" in e
 assert "/无权限|no permission/i" not in e
 assert "403 英文" not in e
@@ -44437,13 +44438,13 @@ python3 - <<'PY' || fail376 "§376 ① 客户旅程解析/SSE/503 缺件"
 from pathlib import Path
 u = Path("tools/uat_customer_journey.py").read_text(encoding="utf-8")
 for tok in ("def _extract_messages(", "def _message_seen(", "def req_sse(",
-            "UAT_ALLOW_CONSULT_503", "text/event-stream", "read_bytes", "--selftest-parse"):
+            "UAT_REQUIRE_CONSULT", "text/event-stream", "read_bytes", "--selftest-parse"):
     assert tok in u, tok
 # T-04 负锁：旧超时兜底伪成功不得回潮（代码行计数 0），且 SKIP 必须入 results
 import re
 bad = re.findall(r'^[ \t]+return 200, \{\}, b""', u, re.M)
 assert not bad, bad
-assert 'results.append(("SKIP' in u
+assert 'def skip(' in u and 'ok="SKIP"' in u and 'ok == "SKIP"' in u
 PY
 python3 -m py_compile tools/uat_customer_journey.py || fail376 "§376 ① 语法错误"
 OUT376=$(python3 tools/uat_customer_journey.py --selftest-parse 2>&1) \
@@ -44496,7 +44497,7 @@ python3 - <<'PY' || fail378 "§378 ① 选择器缺件/旧写法回潮"
 import re
 from pathlib import Path
 e = Path("web/e2e/uat_full.spec.mjs").read_text(encoding="utf-8")
-assert "getByRole('tab', { name: '回测', exact: true })" in e
+assert ".t-tabs__nav-item" in e and "hasText: /^回测$/" in e
 assert "filter({ visible: true }).first()" in e
 old = re.findall(r"getByText\([^)]*\)\.first\(\)", e)
 assert not old, old[:3]
@@ -45464,15 +45465,15 @@ probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8"
 for key in ("vwap_pullback_dynamic_enabled", "vwap_pullback_fill_prob",
             "vwap_pullback_forward_sec", "vwap_pullback_bucket_edges"):
     assert probe.count("'%s'" % key) == 2, "%s should appear in BASE and RUNTIME" % key
-assert probe.count("-ge 23") == 2, "-ge 23 count"
-assert probe.count("selftest=23") == 2, "selftest=23 count"
+assert probe.count("-ge 40") == 2, "-ge 40 count"
+assert probe.count("selftest=40") == 2, "selftest=40 count"
 PY
 
 CNT391=$((CNT391 + 1))
 OUT391_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail391 "§391 ⑧ 投递探针自检红"
 grep_q 'pass=7 fail=0' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=23' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=23"
-grep_q 'PASS|carrier_knobs_runtime|selftest=23' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=23"
+grep_q 'PASS|carrier_knobs_base|selftest=40' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=40"
+grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=40"
 
 CNT391=$((CNT391 + 1))
 python3 - <<'PY' || fail391 "§391 ⑨ 方案/评审文档锚缺件"
@@ -48671,19 +48672,19 @@ ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists=2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 23, "keys_count=23")
+    chk(len(keys) == 40, "keys_count=40")
     for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
                 "exec_price_policy_enabled", "exec_price_max_slip_bps",
                 "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
                 "exec_price_flash_window_sec"):
         chk(key in keys, "key_list:" + key)
-chk(probe.count("-ge 23") == 2, "ge23_count")
-chk(probe.count("selftest=23") == 2, "selftest23_count")
+chk(probe.count("-ge 40") == 2, "ge40_count")
+chk(probe.count("selftest=40") == 2, "selftest40_count")
 gate = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
-chk('body.count("-ge 23") == 2' in gate, "gate340_ge23")
-chk('body.count("selftest=23") == 2' in gate, "gate340_selftest23")
-chk('probe.count("-ge 23") == 2' in gate, "gate391_ge23")
-chk('probe.count("selftest=23") == 2' in gate, "gate391_selftest23")
+chk('body.count("-ge 40") == 2' in gate, "gate340_ge40")
+chk('body.count("selftest=40") == 2' in gate, "gate340_selftest40")
+chk('probe.count("-ge 40") == 2' in gate, "gate391_ge40")
+chk('probe.count("selftest=40") == 2' in gate, "gate391_selftest40")
 print("CONFIRM409_PROBE23_OK=1" if ok else "CONFIRM409_PROBE23_BAD")
 PY
 ) || fail409 "投递探针 23 键断言脚本异常"
@@ -48691,8 +48692,8 @@ grep_q 'CONFIRM409_PROBE23_OK=1' PY409_PROBE F || fail409 "投递探针 23 键�
 CNT409=$((CNT409 + 1))
 OUT409_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail409 "§409 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT409_PROBE F || fail409 "§409 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=23' OUT409_PROBE F || fail409 "§409 投递探针缺 base selftest=23"
-grep_q 'PASS|carrier_knobs_runtime|selftest=23' OUT409_PROBE F || fail409 "§409 投递探针缺 runtime selftest=23"
+grep_q 'PASS|carrier_knobs_base|selftest=40' OUT409_PROBE F || fail409 "§409 投递探针缺 base selftest=40"
+grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT409_PROBE F || fail409 "§409 投递探针缺 runtime selftest=40"
 
 # ⑨ 行为腿与回归列
 CNT409=$((CNT409 + 1))
@@ -48755,7 +48756,7 @@ PY
 grep_q 'MANIFEST409_OK=1' PY409_MAN F || fail409 "gate_sections_manifest.json 缺 409/410 登记"
 
 [ "${B409_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §409 §CONFIRM-WINDOW-MONOTONIC 锁通过（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 投递探针 23 键，累计判定点 ${CNT409}）"
+echo "ok - §409 §CONFIRM-WINDOW-MONOTONIC 锁通过（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 投递探针 40 键，累计判定点 ${CNT409}）"
 echo ""
 
 
@@ -49135,22 +49136,22 @@ ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists_2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 23, "keys_len_23")
+    chk(len(keys) == 40, "keys_len_40")
     for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
                 "exec_price_policy_enabled", "exec_price_max_slip_bps",
                 "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
                 "exec_price_flash_window_sec"):
         chk(key in keys, "keys_has:" + key)
-chk(probe.count("-ge 23") == 2, "ge_23_twice")
-chk(probe.count("selftest=23") == 2, "selftest_23_twice")
+chk(probe.count("-ge 40") == 2, "ge_40_twice")
+chk(probe.count("selftest=40") == 2, "selftest_40_twice")
 chk('carrier_code_symbols "selftest=8"' in probe, "selftest_code_symbols_8")
-chk(probe.count('ok carrier_knobs_base "selftest=23"') == 1
-    and probe.count('ok carrier_knobs_runtime "selftest=23"') == 1, "selftest_knobs_7_rows")
-# §340/§391 随动在 gate 内仍指向 23（==2）。
-chk('body.count("-ge 23") == 2' in gate and 'body.count("selftest=23") == 2' in gate,
-    "gate340_23")
-chk('probe.count("-ge 23") == 2' in gate and 'probe.count("selftest=23") == 2' in gate,
-    "gate391_23")
+chk(probe.count('ok carrier_knobs_base "selftest=40"') == 1
+    and probe.count('ok carrier_knobs_runtime "selftest=40"') == 1, "selftest_knobs_7_rows")
+# §340/§391 随动在 gate 内仍指向 40（==2）。
+chk('body.count("-ge 40") == 2' in gate and 'body.count("selftest=40") == 2' in gate,
+    "gate340_40")
+chk('probe.count("-ge 40") == 2' in gate and 'probe.count("selftest=40") == 2' in gate,
+    "gate391_40")
 print("EXEC410_PROBE_OK=1" if ok else "EXEC410_PROBE_BAD")
 PY
 ) || fail410 "§410 投递探针断言脚本异常"
@@ -49158,8 +49159,8 @@ grep_q 'EXEC410_PROBE_OK=1' PY410_PROBE F || fail410 "§410 投递探针断言�
 CNT410=$((CNT410 + 1))
 OUT410_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail410 "§410 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT410_PROBE F || fail410 "§410 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=23' OUT410_PROBE F || fail410 "§410 投递探针缺 base selftest=23"
-grep_q 'PASS|carrier_knobs_runtime|selftest=23' OUT410_PROBE F || fail410 "§410 投递探针缺 runtime selftest=23"
+grep_q 'PASS|carrier_knobs_base|selftest=40' OUT410_PROBE F || fail410 "§410 投递探针缺 base selftest=40"
+grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT410_PROBE F || fail410 "§410 投递探针缺 runtime selftest=40"
 grep_q '_fresh_quote_of=4 _exec_price_at_placement=5' OUT410_PROBE F || fail410 "§410 投递探针 selftest 缺 5 符号 payload"
 
 # ⑥ 行为腿：新策略 + 旧 §400（10 用例，只覆盖 policy=false）+ §402 n_shape + 默认表
@@ -49263,8 +49264,1696 @@ PY
 grep_q 'EXEC410_DOCS_OK=1' PY410_DOCS F || fail410 "§410 文档/自指/登记断言失败：${PY410_DOCS}"
 
 [ "${B410_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §410 §EXEC-PRICE-POLICY 锁通过（三价分离 / 发单时点重算 / 盘口锚+滑点帽+插针保护 / T 三动作 / 23 键探针，累计判定点 ${CNT410}）"
+echo "ok - §410 §EXEC-PRICE-POLICY 锁通过（三价分离 / 发单时点重算 / 盘口锚+滑点帽+插针保护 / T 三动作 / 40 键探针，累计判定点 ${CNT410}）"
 echo ""
+
+echo "==> 411 §READYZ-SEMANTICS（进程就绪=db&&market / gateway 仅观测 / 5 键契约 / 部署探针）..."
+B411_FAILED=0
+fail411() {
+	echo "--- FAIL: §411 $*"
+	FAIL=1
+	B411_FAILED=1
+}
+CNT411=0
+
+CNT411=$((CNT411 + 1))
+PY411_STATIC="$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+def chk(cond, msg):
+    global ok
+    if not cond:
+        ok = False
+        print("FAIL:", msg)
+
+def fn_body(src, marker):
+    _pre, sep, rest = src.partition(marker)
+    if not sep:
+        return ""
+    return rest.partition("\nfunc ")[0]
+
+src = Path("internal/server/server.go").read_text(encoding="utf-8")
+body = fn_body(src, "func (s *Server) handleReadyz(")
+code = "\n".join(x for x in body.splitlines() if not x.lstrip().startswith("//"))
+chk(bool(body), "handleReadyz not found")
+chk("ok := dbOK && marketOK" in code, "ok 必须只由 db/market 决定")
+chk("ok := dbOK && marketOK && gatewayOK" not in code, "gateway 不得再阻塞就绪")
+for tok in ('"db": dbOK', '"market": marketOK', '"gateway": gatewayOK'):
+    chk(tok in code, "响应 5 键缺失: " + tok)
+t = Path("internal/server/readyz_test.go").read_text(encoding="utf-8")
+chk("len(out) != 5" in t, "readyzParse 必须保持 5 键契约")
+for fn in ("TestReadyz_DBFalse", "TestReadyz_GatewayFalse", "TestReadyz_OK", "TestReadyz_MarketFalse"):
+    chk(("func " + fn + "(") in t, "readyz 用例缺失: " + fn)
+gw = fn_body(t, "func TestReadyz_GatewayFalse(")
+chk("http.StatusOK" in gw, "GatewayFalse 期望应改为 200")
+chk("StatusServiceUnavailable" not in gw, "GatewayFalse 不得再期望 503")
+mk = fn_body(t, "func TestReadyz_MarketFalse(")
+chk("StatusServiceUnavailable" in mk, "MarketFalse 应期望 503")
+caddy = Path("deploy/gz-ubuntu/Caddyfile").read_text(encoding="utf-8")
+chk("handle /readyz {" in caddy and "reverse_proxy 127.0.0.1:8081" in caddy, "Caddy /readyz block missing")
+print("READYZ411_STATIC_OK=1" if ok else "READYZ411_STATIC_BAD=1")
+PY
+)" || fail411 "§411 readyz 语义静态断言脚本异常"
+grep_q 'READYZ411_STATIC_OK=1' PY411_STATIC F || fail411 "§411 readyz 语义静态断言失败：${PY411_STATIC}"
+
+CNT411=$((CNT411 + 1))
+PY411_PROBE="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+s = Path("scripts/verify_deploy_guangzhou_linux.sh").read_text(encoding="utf-8")
+for tok in ("readyz_json", "READYZ_IS_JSON", "READYZ_CODE", "READYZ_OK"):
+    if tok not in s:
+        ok = False
+        print("FAIL:", tok)
+print("READYZ411_PROBE_OK=1" if ok else "READYZ411_PROBE_BAD=1")
+PY
+)" || fail411 "§411 部署探针静态断言脚本异常"
+grep_q 'READYZ411_PROBE_OK=1' PY411_PROBE F || fail411 "§411 部署探针断言失败：${PY411_PROBE}"
+
+CNT411=$((CNT411 + 1))
+N411=$(go test ./internal/server -list '^TestReadyz_' 2>&1 | grep -c '^TestReadyz_' || true)
+[ "${N411:-0}" -ge 4 ] || fail411 "readyz 用例数不足（期望 >=4 实得 ${N411:-0}）"
+go test ./internal/server -run '^TestReadyz_' -count=1 >"${TMPDIR:-/tmp}/gate411_go.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate411_go.log"
+	fail411 "§411 Go readyz 用例失败"
+}
+
+[ "${B411_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §411 §READYZ-SEMANTICS 锁通过（就绪只判 db/market，gateway 观测位不阻塞，部署探针与 5 键契约，累计判定点 ${CNT411}）"
+echo ""
+
+echo "==> 412 §BOX-HEARTBEAT-FRESH（读面按策略日志时刻重算年龄 / 旧值兼容回退 / 前端字段不变）..."
+B412_FAILED=0
+fail412() {
+	echo "--- FAIL: §412 $*"
+	FAIL=1
+	B412_FAILED=1
+}
+CNT412=0
+
+CNT412=$((CNT412 + 1))
+PY412_READ="$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+def chk(cond, msg):
+    global ok
+    if not cond:
+        ok = False
+        print("FAIL:", msg)
+
+def fn_body(src, marker):
+    _pre, sep, rest = src.partition(marker)
+    if not sep:
+        return ""
+    return rest.partition("\nfunc ")[0]
+
+src = Path("internal/server/box_heartbeat.go").read_text(encoding="utf-8")
+body = fn_body(src, "func (s *Server) boxHeartbeatReadout(")
+chk(bool(body), "boxHeartbeatReadout not found")
+chk("strategyLogAgeSec(doc.StrategyLogAt, doc.StrategyLogAgeSec, now)" in body, "读面须按 now 重算年龄")
+chk("StrategyLogAgeSec: doc.StrategyLogAgeSec" not in body, "读面不得直接透传存储年龄")
+chk("func strategyLogAgeSec(" in src, "缺 strategyLogAgeSec")
+rec = fn_body(src, "func (s *Server) recordBoxHeartbeat(")
+chk("ev.StrategyLogAt" in rec, "record 合并不带策略日志时刻")
+chk("ev.StrategyLogAgeSec != nil" in rec, "record 合并不带策略日志年龄")
+print("BOX412_READ_OK=1" if ok else "BOX412_READ_BAD=1")
+PY
+)" || fail412 "§412 读面静态断言脚本异常"
+grep_q 'BOX412_READ_OK=1' PY412_READ F || fail412 "§412 读面重算/回退断言失败：${PY412_READ}"
+
+CNT412=$((CNT412 + 1))
+PY412_TESTS="$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+def chk(cond, msg):
+    global ok
+    if not cond:
+        ok = False
+        print("FAIL:", msg)
+
+t1 = Path("internal/server/box_heartbeat_test.go").read_text(encoding="utf-8")
+chk("*out.StrategyLogAgeSec != 47" in t1, "读面重算 47 断言缺失")
+chk("TestBoxHeartbeatStrategyLogAgeRecomputedAndFallback" in t1, "新回归用例名缺失")
+chk("now.Add(-42" in t1, "测试 logAt 应由 now 推导")
+for key in ("known", "at", "age_sec", "box_at", "client_proc", "strategy_log_at", "strategy_log_age_sec", "strategy_version"):
+    chk(('"' + key + '"') in t1, "8 键契约缺 " + key)
+t2 = Path("internal/server/box_heartbeat_merge_20261218_test.go").read_text(encoding="utf-8")
+chk("*out.StrategyLogAgeSec != 72" in t2, "合并用例年龄 72 断言缺失")
+chk("t1.Add(-12" in t2, "合并用例 logAt 应由 t1 推导")
+chk(".Format(time.RFC3339)" in t2, "合并用例格式须 RFC3339")
+print("BOX412_TESTS_OK=1" if ok else "BOX412_TESTS_BAD=1")
+PY
+)" || fail412 "§412 测试静态断言脚本异常"
+grep_q 'BOX412_TESTS_OK=1' PY412_TESTS F || fail412 "§412 测试断言失败：${PY412_TESTS}"
+
+CNT412=$((CNT412 + 1))
+N412=$(go test ./internal/server -list '^TestBoxHeartbeat' 2>&1 | grep -c '^TestBoxHeartbeat' || true)
+[ "${N412:-0}" -ge 10 ] || fail412 "盒心跳用例数不足（期望 >=10 实得 ${N412:-0}）"
+go test ./internal/server -run '^TestBoxHeartbeat' -count=1 >"${TMPDIR:-/tmp}/gate412_go.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate412_go.log"
+	fail412 "§412 Go 盒心跳用例失败"
+}
+
+CNT412=$((CNT412 + 1))
+PY412_WEB="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+p1 = Path("web/src/components/CarrierUpdatePanel.jsx")
+if not p1.is_file() or "strategy_log_age_sec" not in p1.read_text(encoding="utf-8"):
+    ok = False
+    print("FAIL: CarrierUpdatePanel.jsx 缺 strategy_log_age_sec")
+p2 = Path("web/src/__tests__/box_heartbeat_20261123.test.jsx")
+if not p2.is_file() or "strategy_log_age_sec" not in p2.read_text(encoding="utf-8"):
+    ok = False
+    print("FAIL: 前端盒心跳测试缺 strategy_log_age_sec")
+print("BOX412_WEB_OK=1" if ok else "BOX412_WEB_BAD=1")
+PY
+)" || fail412 "§412 前端契约断言脚本异常"
+grep_q 'BOX412_WEB_OK=1' PY412_WEB F || fail412 "§412 前端字段契约断言失败：${PY412_WEB}"
+
+[ "${B412_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §412 §BOX-HEARTBEAT-FRESH 锁通过（读面按 logAt/now 重算 + 旧值回退 + 前端字段不变，累计判定点 ${CNT412}）"
+echo ""
+
+echo "==> 413 §NEWS-FAIL-HYGIENE（失败批不写 /tmp / opslog 有界摘要+哈希 / 分类器单测）..."
+B413_FAILED=0
+fail413() {
+	echo "--- FAIL: §413 $*"
+	FAIL=1
+	B413_FAILED=1
+}
+CNT413=0
+
+CNT413=$((CNT413 + 1))
+PY413_SCAN="$(python3 - <<'PY'
+import os
+import re
+from pathlib import Path
+
+ok = True
+banned = ["/tmp/5t0_fail", 'os.WriteFile("/tmp/', 'ioutil.WriteFile("/tmp/']
+for base in ("internal", "cmd"):
+    for dirpath, dirnames, files in os.walk(base):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "vendor"]
+        for fn in files:
+            if not fn.endswith(".go") or fn.endswith("_test.go"):
+                continue
+            p = Path(dirpath) / fn
+            for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                for tok in banned:
+                    if tok in line:
+                        ok = False
+                        print(f"FAIL: {p}:{i}: {line.strip()}")
+print("NEWS413_SCAN_OK=1" if ok else "NEWS413_SCAN_BAD=1")
+PY
+)" || fail413 "§413 /tmp 扫描脚本异常"
+grep_q 'NEWS413_SCAN_OK=1' PY413_SCAN F || fail413 "§413 仍有失败批写 /tmp：${PY413_SCAN}"
+
+CNT413=$((CNT413 + 1))
+PY413_CLASS="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+p = Path("internal/newsagent/classifier.go")
+if not p.is_file():
+    print("FAIL: classifier.go missing")
+    print("NEWS413_CLASS_BAD=1")
+    raise SystemExit(0)
+s = p.read_text(encoding="utf-8")
+for tok in ("classifyFailSummary", "opslog."):
+    if tok not in s:
+        ok = False
+        print("FAIL: missing " + tok)
+for tok in ("5t0_fail", "os.WriteFile", 'Format("150405")'):
+    if tok in s:
+        ok = False
+        print("FAIL: forbidden " + tok)
+print("NEWS413_CLASS_OK=1" if ok else "NEWS413_CLASS_BAD=1")
+PY
+)" || fail413 "§413 分类器静态断言脚本异常"
+grep_q 'NEWS413_CLASS_OK=1' PY413_CLASS F || fail413 "§413 classifier.go 断言失败：${PY413_CLASS}"
+
+CNT413=$((CNT413 + 1))
+PY413_UNIT="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+p = Path("internal/newsagent/classifier_test.go")
+if not p.is_file():
+    print("FAIL: classifier_test.go missing")
+    print("NEWS413_UNIT_BAD=1")
+    raise SystemExit(0)
+s = p.read_text(encoding="utf-8")
+chk_toks = ["classifyFailSummary(", "TestClassifyFailSummaryBoundsAndRedaction",
+            "TestClassifyFailSummaryHashStable", "TestClassifyFailSummaryNilErrorAndEmptyPrompt"]
+for tok in chk_toks:
+    if tok not in s:
+        ok = False
+        print("FAIL: missing " + tok)
+for tok in ("/tmp/5t0_fail", 'os.WriteFile("/tmp/'):
+    if tok in s:
+        ok = False
+        print("FAIL: forbidden " + tok)
+print("NEWS413_UNIT_OK=1" if ok else "NEWS413_UNIT_BAD=1")
+PY
+)" || fail413 "§413 分类器单测断言脚本异常"
+grep_q 'NEWS413_UNIT_OK=1' PY413_UNIT F || fail413 "§413 分类器单测断言失败：${PY413_UNIT}"
+
+CNT413=$((CNT413 + 1))
+N413=$(go test ./internal/newsagent -list '^TestClassify' 2>&1 | grep -c '^TestClassify' || true)
+[ "${N413:-0}" -ge 3 ] || fail413 "分类器用例数不足（期望 >=3 实得 ${N413:-0}）"
+go test ./internal/newsagent -run '^TestClassify' -count=1 >"${TMPDIR:-/tmp}/gate413_go.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate413_go.log"
+	fail413 "§413 Go 分类器用例失败"
+}
+
+[ "${B413_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §413 §NEWS-FAIL-HYGIENE 锁通过（无 /tmp 写盘、opslog 有界摘要+哈希、分类器三用例，累计判定点 ${CNT413}）"
+echo ""
+
+echo "==> 414 §TIME-WALLCLOCK（北京墙钟统一 cntime / 禁止 time.Now 格式化与日期运算 / 基线只降不升）..."
+B414_FAILED=0
+fail414() {
+	echo "--- FAIL: §414 $*"
+	FAIL=1
+	B414_FAILED=1
+}
+CNT414=0
+
+CNT414=$((CNT414 + 1))
+bash -n scripts/check_time_source.sh || fail414 "§414 check_time_source.sh 语法错误"
+PY414_STATIC="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+s = Path("scripts/check_time_source.sh").read_text(encoding="utf-8")
+for tok in ("TIME_NOW_FORMAT_BAD", "TIME_NOW_DATEOP_BAD", "TIME_NOW_TRADINGDAY_BAD",
+            "TIME_LOCAL_BAD", "TIME_PARSE_LOCAL_BAD", "TIME_SOURCE_OK", "('internal', 'cmd')"):
+    if tok not in s:
+        ok = False
+        print("FAIL: missing " + tok)
+if "'_test.go'" not in s:
+    ok = False
+    print("FAIL: must skip _test.go")
+print("TIME414_STATIC_OK=1" if ok else "TIME414_STATIC_BAD=1")
+PY
+)" || fail414 "§414 脚本静态断言异常"
+grep_q 'TIME414_STATIC_OK=1' PY414_STATIC F || fail414 "§414 脚本静态断言失败：${PY414_STATIC}"
+
+CNT414=$((CNT414 + 1))
+OUT414="$(bash scripts/check_time_source.sh 2>&1)" || fail414 "§414 check_time_source.sh 红：${OUT414}"
+grep_q 'TIME_SOURCE_OK' OUT414 F || fail414 "§414 缺 TIME_SOURCE_OK"
+for tok in 'TIME_LOCAL_BAD=0' 'TIME_PARSE_LOCAL_BAD=0' 'TIME_NOW_FORMAT_BAD=0' 'TIME_NOW_DATEOP_BAD=0' 'TIME_NOW_TRADINGDAY_BAD=0'; do
+	grep_q "$tok" OUT414 F || fail414 "§414 $tok 不为 0"
+done
+
+CNT414=$((CNT414 + 1))
+export OUT414
+PY414_BASE="$(python3 - <<'PY'
+import os
+import re
+from pathlib import Path
+
+ok = True
+def chk(cond, msg):
+    global ok
+    if not cond:
+        ok = False
+        print("FAIL:", msg)
+
+p = Path("scripts/time_now_baseline.txt")
+chk(p.is_file(), "baseline missing")
+lines = []
+total_base = 0
+if p.is_file():
+    for ln in p.read_text(encoding="utf-8").splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        parts = ln.rsplit(" ", 1)
+        if len(parts) != 2 or not parts[1].isdigit() or int(parts[1]) <= 0:
+            print("FAIL: bad baseline line:", ln)
+            ok = False
+            continue
+        total_base += int(parts[1])
+        lines.append(ln)
+chk(bool(lines), "baseline empty")
+out = os.environ.get("OUT414", "")
+m_total = re.search(r"TIME_NOW_TOTAL=(\d+)", out)
+m_base = re.search(r"TIME_NOW_BASELINE=(\d+)", out)
+chk(bool(m_total) and bool(m_base), "missing TIME_NOW_TOTAL/BASELINE in output")
+if m_total and m_base:
+    total = int(m_total.group(1))
+    base = int(m_base.group(1))
+    chk(total > 0, "TIME_NOW_TOTAL must be > 0")
+    chk(total <= base, f"TIME_NOW_TOTAL={total} > baseline {base}")
+    chk(base == total_base, f"TIME_NOW_BASELINE={base} != sum(baseline)={total_base}")
+print("TIME414_BASE_OK=1" if ok else "TIME414_BASE_BAD=1")
+PY
+)" || fail414 "§414 基线解析脚本异常"
+grep_q 'TIME414_BASE_OK=1' PY414_BASE F || fail414 "§414 基线断言失败：${PY414_BASE}"
+
+CNT414=$((CNT414 + 1))
+PY414_CNT="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+s = Path("internal/cntime/cntime.go").read_text(encoding="utf-8")
+for fn in ("func Now(", "func DayOf(", "func DayCompactOf("):
+    if fn not in s:
+        ok = False
+        print("FAIL: missing " + fn)
+print("TIME414_CNT_OK=1" if ok else "TIME414_CNT_BAD=1")
+PY
+)" || fail414 "§414 cntime 导出断言脚本异常"
+grep_q 'TIME414_CNT_OK=1' PY414_CNT F || fail414 "§414 cntime 导出断言失败：${PY414_CNT}"
+
+[ "${B414_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §414 §TIME-WALLCLOCK 锁通过（脚本三规则生效、五个 BAD=0、基线只降不升，累计判定点 ${CNT414}）"
+echo ""
+
+echo "==> 415 §E2E-COOKIE-ASSETS（cookie 会话迁移 / journey SKIP 与 SSE / 本地 Host / smoke 与 w13 守卫）..."
+B415_FAILED=0
+fail415() {
+	echo "--- FAIL: §415 $*"
+	FAIL=1
+	B415_FAILED=1
+}
+CNT415=0
+
+CNT415=$((CNT415 + 1))
+PY415_T01="$(python3 - <<'PY'
+import re
+from pathlib import Path
+ok = True
+p = Path("tools/e2e_byte_uat_20261206.mjs")
+if not p.is_file():
+    print("FAIL: e2e_byte_uat_20261206.mjs missing")
+    print("E2E415_T01_BAD=1")
+    raise SystemExit(0)
+s = p.read_text(encoding="utf-8")
+for tok in ("isDesignOffConsult", "design5xx", "consultDesignOff", "llm_not_configured"):
+    if tok not in s:
+        ok = False
+        print("FAIL: missing " + tok)
+if "test.info(" in s:
+    ok = False
+    print("FAIL: test.info present")
+if re.search(r"\btest\.", s):
+    ok = False
+    print("FAIL: test.* call present")
+print("E2E415_T01_OK=1" if ok else "E2E415_T01_BAD=1")
+PY
+)" || fail415 "§415 T-01 静态断言脚本异常"
+grep_q 'E2E415_T01_OK=1' PY415_T01 F || fail415 "§415 T-01 断言失败：${PY415_T01}"
+node --check tools/e2e_byte_uat_20261206.mjs || fail415 "§415 T-01 node --check 失败"
+
+CNT415=$((CNT415 + 1))
+PY415_T05="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+p = Path("tools/uat_customer_journey.py")
+if not p.is_file():
+    print("FAIL: uat_customer_journey.py missing")
+    print("E2E415_T05_BAD=1")
+    raise SystemExit(0)
+s = p.read_text(encoding="utf-8")
+for tok in ("UAT_REQUIRE_CONSULT", "llm_not_configured", "skip(", "SKIP=", "text/event-stream", "timeout"):
+    if tok not in s:
+        ok = False
+        print("FAIL: missing " + tok)
+if "resp.read(256)" in s:
+    ok = False
+    print("FAIL: old resp.read(256) present")
+print("E2E415_T05_OK=1" if ok else "E2E415_T05_BAD=1")
+PY
+)" || fail415 "§415 T-05 静态断言脚本异常"
+grep_q 'E2E415_T05_OK=1' PY415_T05 F || fail415 "§415 T-05 断言失败：${PY415_T05}"
+python3 -m py_compile tools/uat_customer_journey.py || fail415 "§415 T-05 py_compile 失败"
+OUT415_J="$(python3 tools/uat_customer_journey.py --selftest-parse 2>&1)" || fail415 "§415 T-05 selftest-parse 红：${OUT415_J}"
+grep_q 'SELFTEST_PARSE=OK' OUT415_J F || fail415 "§415 T-05 selftest-parse 缺 SELFTEST_PARSE=OK"
+
+CNT415=$((CNT415 + 1))
+if [ -f tools/pub_uat/local_server.mjs ]; then
+	PY415_T04="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+s = Path("tools/pub_uat/local_server.mjs").read_text(encoding="utf-8")
+if "req.headers.host" not in s:
+    ok = False
+    print("FAIL: req.headers.host missing")
+if "h.host = up.host" in s:
+    ok = False
+    print("FAIL: old h.host = up.host present")
+print("E2E415_T04_OK=1" if ok else "E2E415_T04_BAD=1")
+PY
+)" || fail415 "§415 T-04 静态断言脚本异常"
+	grep_q 'E2E415_T04_OK=1' PY415_T04 F || fail415 "§415 T-04 断言失败：${PY415_T04}"
+	node --check tools/pub_uat/local_server.mjs || fail415 "§415 T-04 node --check 失败"
+else
+	echo "SKIP_LOCAL_SERVER_ABSENT"
+fi
+
+CNT415=$((CNT415 + 1))
+PY415_T02="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, msg):
+    global ok
+    if not cond:
+        ok = False
+        print("FAIL:", msg)
+
+files = ["web/e2e/uat_full.spec.mjs", "web/e2e/friend_leg.spec.mjs", "web/e2e/index_blind.spec.mjs"]
+for fn in files:
+    p = Path(fn)
+    chk(p.is_file(), "missing " + fn)
+    if not p.is_file():
+        continue
+    s = p.read_text(encoding="utf-8")
+    chk("localStorage.getItem('liangzai_token')" not in s, fn + " still reads token")
+    chk("localStorage.setItem('liangzai_token'" not in s, fn + " still writes token")
+u = Path("web/e2e/uat_full.spec.mjs").read_text(encoding="utf-8")
+for tok in ("X-Use-Cookie", "denied.json()", "j.error", "/^无权限：/"):
+    chk(tok in u, "uat_full missing " + tok)
+chk("denied.text()" not in u, "uat_full still has denied.text()")
+f = Path("web/e2e/friend_leg.spec.mjs").read_text(encoding="utf-8")
+chk("X-Use-Cookie" in f, "friend_leg missing X-Use-Cookie")
+print("E2E415_T02_OK=1" if ok else "E2E415_T02_BAD=1")
+PY
+)" || fail415 "§415 T-02/T-03 静态断言脚本异常"
+grep_q 'E2E415_T02_OK=1' PY415_T02 F || fail415 "§415 T-02/T-03 断言失败：${PY415_T02}"
+for f in web/e2e/uat_full.spec.mjs web/e2e/friend_leg.spec.mjs web/e2e/index_blind.spec.mjs; do
+	node --check "$f" || fail415 "§415 node --check 失败: $f"
+done
+
+CNT415=$((CNT415 + 1))
+PY415_T09="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, msg):
+    global ok
+    if not cond:
+        ok = False
+        print("FAIL:", msg)
+
+sm = Path("web/e2e/smoke.spec.mjs").read_text(encoding="utf-8")
+chk(".app-shell .t-menu" not in sm, "smoke still has old menu selector")
+chk(".app-shell" in sm, "smoke missing .app-shell guard")
+chk(("waitForFunction" in sm) or (".isVisible" in sm), "smoke missing login-state guard")
+chk("输入账号" in sm, "smoke missing account input")
+w13 = Path("web/e2e/w13_offline_debounce.spec.mjs").read_text(encoding="utf-8")
+chk("test.setTimeout(180_000)" in w13, "w13 missing 180s timeout")
+chk("timeout: 120_000" in w13, "w13 missing 120s wait")
+u = Path("web/e2e/uat_full.spec.mjs").read_text(encoding="utf-8")
+chk("getByRole('tab', { name: '回测'" not in u, "uat_full still has old tab selector")
+chk((".t-tabs__nav-item" in u) or ("getByText('回测'" in u), "uat_full missing new tab selector")
+chk(("function shot(" in u) or ("const shot =" in u), "uat_full missing screenshot helper")
+print("E2E415_T09_OK=1" if ok else "E2E415_T09_BAD=1")
+PY
+)" || fail415 "§415 T-09/T-12 静态断言脚本异常"
+grep_q 'E2E415_T09_OK=1' PY415_T09 F || fail415 "§415 T-09/T-12 断言失败：${PY415_T09}"
+for f in web/e2e/smoke.spec.mjs web/e2e/w13_offline_debounce.spec.mjs web/e2e/uat_full.spec.mjs; do
+	node --check "$f" || fail415 "§415 node --check 失败: $f"
+done
+
+CNT415=$((CNT415 + 1))
+PY415_T10="$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, msg):
+    global ok
+    if not cond:
+        ok = False
+        print("FAIL:", msg)
+
+cfg = Path("web/playwright.config.mjs").read_text(encoding="utf-8")
+chk("workers: 1" in cfg, "playwright.config missing workers: 1")
+chk("timeout: 120_000" in cfg, "playwright.config missing timeout: 120_000")
+au = Path("web/e2e/auth.setup.mjs").read_text(encoding="utf-8")
+chk("localStorage.getItem('liangzai_token')" not in au, "auth.setup reads token")
+chk("setItem('liangzai_token'" not in au, "auth.setup writes token")
+chk("storageState" in au, "auth.setup missing storageState")
+print("E2E415_T10_OK=1" if ok else "E2E415_T10_BAD=1")
+PY
+)" || fail415 "§415 T-10 静态断言脚本异常"
+grep_q 'E2E415_T10_OK=1' PY415_T10 F || fail415 "§415 T-10 断言失败：${PY415_T10}"
+node --check web/e2e/auth.setup.mjs || fail415 "§415 auth.setup.js node --check 失败"
+node --check web/playwright.config.mjs || fail415 "§415 playwright.config.mjs node --check 失败"
+
+[ "${B415_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §415 §E2E-COOKIE-ASSETS 锁通过（cookie 会话迁移 + 权限 JSON 断言 + journey SKIP/有限 SSE + Host 修复 + smoke/w13/截图/超时，累计判定点 ${CNT415}）"
+echo ""
+
+echo "==> 416 §FUYAO-META-BUCKETS（批次 0/A：429 精确分类 / ticker 元数据 / 官方行业概念桶 / 默认关 / 探针 40）..."
+B416_FAILED=0
+fail416() {
+	echo "--- FAIL: §416 $*"
+	FAIL=1
+	B416_FAILED=1
+}
+CNT416=0
+
+# ① 批次 0 错误分类 + 批次 A 客户端/建表/幂等 upsert 源码
+CNT416=$((CNT416 + 1))
+PY416_SRC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn_body(src, marker):
+    _pre, sep, rest = src.partition(marker)
+    if not sep:
+        return ""
+    return rest.partition("\nfunc ")[0]
+
+
+h = Path("internal/data/hithink.go").read_text(encoding="utf-8")
+chk("ErrHithinkDailyLimited = errors.New" in h, "daily_limited_err_decl")
+chk("ErrHithinkRateLimited = errors.New" in h, "rate_limited_err_decl")
+getb = fn_body(h, "func (c *HithinkClient) get(")
+chk(bool(getb), "get_fn")
+chk("if resp.StatusCode == http.StatusTooManyRequests {" in getb, "get_429_first")
+chk("if hithinkIsDailyLimited(raw) {" in getb, "get_calls_daily_classifier")
+chk("c.noteHithink(http.StatusTooManyRequests, ErrHithinkDailyLimited)" in getb, "get_daily_note")
+chk("return ErrHithinkDailyLimited" in getb, "get_daily_return")
+chk("c.limiter.wait(true)" in getb, "get_rate_wait")
+chk("c.noteHithink(http.StatusTooManyRequests, ErrHithinkRateLimited)" in getb, "get_rate_note")
+chk("return ErrHithinkRateLimited" in getb, "get_rate_return")
+if "var env HithinkEnvelope" in getb and "http.StatusTooManyRequests" in getb:
+    chk(getb.index("http.StatusTooManyRequests") < getb.index("var env HithinkEnvelope"),
+        "429_before_envelope")
+dl = fn_body(h, "func hithinkIsDailyLimited(")
+dl_code = "\n".join(x for x in dl.splitlines() if not x.lstrip().startswith("//"))
+chk('body == "daily_limited"' in dl_code, "daily_exact_body")
+chk('strings.TrimSpace(env.Message) == "daily_limited"' in dl_code, "daily_exact_message")
+chk("strings.Contains" not in dl_code, "daily_no_substring_guess")
+nh = fn_body(h, "func (c *HithinkClient) noteHithink(")
+nh_code = "\n".join(x for x in nh.splitlines() if not x.lstrip().startswith("//"))
+chk("errors.Is(err, ErrHithinkRateLimited) || errors.Is(err, ErrHithinkDailyLimited)" in nh_code,
+    "note_both_429")
+if "errors.Is(err, ErrHithinkRateLimited) || errors.Is(err, ErrHithinkDailyLimited)" in nh_code:
+    seg = nh_code[nh_code.index("errors.Is(err, ErrHithinkRateLimited)"):][:260]
+    chk("Quota: true" in seg, "note_429_quota_observed")
+
+hf = Path("internal/data/hithink_fuyao.go").read_text(encoding="utf-8")
+for fn in ("TickersList", "IndexCatalog", "IndexConstituents", "StockIndexMemberships"):
+    chk(("func (c *HithinkClient) %s(" % fn) in hf, "client_fn:" + fn)
+for bad in ("high-frequency", "chip-shape", "capital-flow/historical",
+            "capital-flow/intraday", "new-concepts", "news/events",
+            "futures/fundamentals"):
+    chk(bad not in hf, "unopened_path:" + bad)
+
+mig = Path("internal/store/store_migrate.go").read_text(encoding="utf-8")
+tables = ("ths_tickers", "ths_index_catalog", "ths_index_members",
+          "ths_fin_income", "ths_fin_balance", "ths_fin_cashflow",
+          "ths_notice", "ths_flash", "ths_stock_news_detail",
+          "ths_stock_news_daily", "ths_stock_news_risk",
+          "ths_limit_up_stats_daily", "ths_hot_rank_daily",
+          "ths_hot_rank_trend", "ths_auction_research", "ths_auction_benchmark")
+for t in tables:
+    chk(("CREATE TABLE IF NOT EXISTS %s (" % t) in mig, "migrate:" + t)
+
+st = Path("internal/store/ths_fuyao.go").read_text(encoding="utf-8")
+for m in ("UpsertThsTickers", "UpsertThsIndexCatalog", "UpsertThsIndexMembers",
+          "UpsertThsStockNewsRisk", "ThsStockNewsRiskOnDay",
+          "ThsIndexMembersOnDay", "UpsertThsAuctionResearch",
+          "UpsertThsAuctionBenchmark"):
+    chk(("func (d *DB) %s(" % m) in st, "store_method:" + m)
+
+sync = Path("cmd/dataload/hithink_sync.go").read_text(encoding="utf-8")
+for flag in ('fs.String("codes-file"', 'fs.Bool("from-runtime"',
+             'fs.Bool("api-batch", true', 'fs.String("period"',
+             'fs.Int("limit"', 'fs.Bool("include-hour"',
+             'fs.Int("batch", 5000'):
+    chk(flag in sync, "flag:" + flag)
+top_start = sync.find('fs := flag.NewFlagSet("hithink-sync"')
+top_end = sync.find('if err := fs.Parse(args)', top_start if top_start >= 0 else 0)
+top_block = sync[top_start:top_end] if top_start >= 0 and top_end > top_start else ""
+chk(bool(top_block) and 'fs.String("codes"' not in top_block and
+    'fs.Bool("codes"' not in top_block, "no_toplevel_codes_flag")
+for kind in ("ticker-meta", "index-members", "fin-statements", "news-notice",
+             "limit-stats", "hot-rank", "auction-research"):
+    chk(('case "%s":' % kind) in sync, "dispatch:" + kind)
+chk('case "fuyao-eod", "fuyao-premarket":' in sync, "dispatch:fuyao-eod/premarket")
+if 'case "ticker-meta":' in sync and "拉取 %s dump" in sync:
+    chk(sync.index('case "ticker-meta":') < sync.index("拉取 %s dump"),
+        "new_kinds_before_dump")
+
+for unit in ("deploy/gz-ubuntu/quant-fuyao-eod.service",
+             "deploy/gz-ubuntu/quant-fuyao-eod.timer",
+             "deploy/gz-ubuntu/quant-fuyao-premarket.service",
+             "deploy/gz-ubuntu/quant-fuyao-premarket.timer"):
+    chk(Path(unit).is_file(), "unit_exists:" + unit)
+for unit, toks in {
+    "deploy/gz-ubuntu/quant-fuyao-eod.service": (
+        "EnvironmentFile=/etc/quant.env",
+        "Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2",
+        "User=quant", "Group=quant",
+        "--kind fuyao-eod --from-runtime"),
+    "deploy/gz-ubuntu/quant-fuyao-premarket.service": (
+        "EnvironmentFile=/etc/quant.env",
+        "Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2",
+        "User=quant", "Group=quant",
+        "--kind fuyao-premarket --from-runtime"),
+    "deploy/gz-ubuntu/quant-fuyao-eod.timer": ("OnCalendar=Mon..Fri *-*-* 17:40:00",),
+    "deploy/gz-ubuntu/quant-fuyao-premarket.timer": ("OnCalendar=Mon..Fri *-*-* 08:05:00",),
+}.items():
+    text = Path(unit).read_text(encoding="utf-8")
+    for tok in toks:
+        chk(tok in text, "unit_token:" + unit.rsplit("/", 1)[-1] + ":" + tok)
+print("FUYAO416_SRC_OK=1" if ok else "FUYAO416_SRC_BAD")
+PY
+) || fail416 "§416 源码静态断言脚本异常"
+grep_q 'FUYAO416_SRC_OK=1' PY416_SRC F || fail416 "§416 源码静态断言失败：${PY416_SRC}"
+
+# ② 官方桶 / pregen / 热更运行态（批次 A 开关与新鲜度）
+CNT416=$((CNT416 + 1))
+PY416_PIPE=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def block_between(src, start, end):
+    i = src.find(start)
+    j = src.find(end, i + len(start)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        return ""
+    return src[i:j]
+
+
+gen = Path("scripts/gen_industry_buckets_gz.py").read_text(encoding="utf-8")
+for tok in ('"--fuyao-db"', '"--target-day"', "def _fuyao_official(",
+            'tag_members = {"industry": {}, "cn_concept": {}}',
+            "items.sort(key=lambda x: (x[0], x[1]))",
+            "BUCKETS_FUYAO_SKIP", "BUCKETS_FUYAO_FALLBACK",
+            "BUCKETS_CONCEPT_FALLBACK",
+            'buckets_doc["fuyao_buckets_day"] = fuyao_day'):
+    chk(tok in gen, "gen:" + tok)
+chk(re.search(r'(?<!buckets_)doc\["fuyao_buckets_day"\]', gen) is None,
+    "gen_day_not_static_doc")
+chk('params["fuyao_buckets_day"]' not in gen, "gen_day_not_static_params")
+chk("if off and off[\"industry_ok\"]:" in gen, "gen_official_needs_industry_ok")
+chk("if off[\"concept_ok\"]:" in gen, "gen_concept_ok_branch")
+
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+for tok in ("def fetch_listed_days_fuyao(", "def fetch_fuyao_news_snapshot(",
+            "def fetch_limit_stats_history(", "def fetch_fuyao_hotlist_snapshot(",
+            "def _fuyao_fin_pit(", 'params.get("fuyao_meta_enabled")',
+            'params.get("fuyao_buckets_enabled")',
+            'market["industry_map"]', "PREGEN_LISTED_DAYS_SRC",
+            '"--fuyao-db", LOCAL_DB, "--target-day", day',
+            "def _sync_default_account_runtime("):
+    chk(tok in pre, "pregen:" + tok)
+chk("if not params.get(\"fuyao_meta_enabled\")" in block_between(
+    pre, "def fetch_listed_days_fuyao(", "def fetch_fuyao_news_snapshot("),
+    "listed_fuyao_off_early")
+chk("listed_days_map = fetch_listed_days(day)" in pre, "old_listed_falls_back")
+if "listed_days_map = fetch_listed_days(day)" in pre and "fuyao_listed = fetch_listed_days_fuyao(day, params)" in pre:
+    chk(pre.index("listed_days_map = fetch_listed_days(day)") <
+        pre.index("fuyao_listed = fetch_listed_days_fuyao(day, params)"), "old_then_fuyao")
+chk('fact["listed_days"] = _ldv' in pre, "listed_days_write_precalc")
+chk('bakeables["listed_days"] = _ldv2' in pre, "listed_days_write_bakeables")
+seg_sync = block_between(pre, "def _sync_default_account_runtime(",
+                         "\ndef ")
+for tok in ("fuyao_buckets_day", 'bdoc.get("industry_map")',
+            'bdoc.get("concept_map")', 'params["fuyao_buckets_day"] = bday'):
+    chk(tok in seg_sync, "sync_runtime:" + tok)
+
+hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+rt = block_between(hot, "RUNTIME_PARAM_KEYS = frozenset((", "SHARED_RUNTIME_KEYS = frozenset((")
+sh = block_between(hot, "SHARED_RUNTIME_KEYS = frozenset((", "\nACCOUNT_RUNTIME_KEYS")
+rtd = block_between(hot, "RETIRED_PARAM_KEYS = frozenset((", "\n)")
+chk('"fuyao_buckets_day"' in rt, "runtime_whitelist_has_key")
+chk('"fuyao_buckets_day"' in sh, "shared_whitelist_has_key")
+chk('"fuyao_buckets_day"' not in rtd, "retired_no_key")
+chk("ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS" in hot,
+    "account_derived_minus_shared")
+chk("HOTRELOAD_SHARED_BUCKETS_STALE" in hot, "buckets_stale_log")
+chk('params["fuyao_buckets_day"] = fuyao_day' in hot, "buckets_day_shared_write")
+load_doc = block_between(hot, "def load_shared_doc():", "\ndef ")
+for key in ("precalc", "sector_map", "sector_state", "sector_state_map",
+            "flow_snapshot", "side_policy", "risk_list_dynamic",
+            "risk_list_dynamic_day", "t_macro_market"):
+    chk(('"%s"' % key) in load_doc, "load_shared_doc_key:" + key)
+chk('"fuyao_buckets_day"' not in load_doc, "load_shared_doc_no_fuyao_required")
+chk("for key in (\"precalc\"" in load_doc, "load_shared_doc_fixed_tuple")
+print("FUYAO416_PIPE_OK=1" if ok else "FUYAO416_PIPE_BAD")
+PY
+) || fail416 "§416 桶/预热/热更断言脚本异常"
+grep_q 'FUYAO416_PIPE_OK=1' PY416_PIPE F || fail416 "§416 桶/预热/热更断言失败：${PY416_PIPE}"
+
+# ③ 静态键真源链（17 键含 A 5 键默认关）+ derive --check + 构建门禁
+CNT416=$((CNT416 + 1))
+PY416_KNOBS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+keys = ("fuyao_meta_enabled", "fuyao_meta_max_age_days",
+        "fuyao_buckets_enabled", "fuyao_buckets_max_age_days",
+        "fuyao_buckets_min_coverage_pct", "fuyao_fin_enabled", "fuyao_fin_bands",
+        "fuyao_news_enabled", "fuyao_news_bands", "fuyao_news_max_age_days",
+        "fuyao_news_risk_enabled", "fuyao_news_risk_min_abs_score",
+        "fuyao_limit_stats_enabled", "fuyao_limit_stats_bands",
+        "fuyao_hotlist_enabled", "fuyao_hotlist_max_age_days",
+        "fuyao_hotlist_bands")
+knob = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+dmain = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+derive = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+p = params.get("params", {})
+for k in keys:
+    chk(('"%s"' % k) in derive, "derive_script:" + k)
+    chk(k in p, "params_json:" + k)
+for fn in ("CarrierFuyaoMetaEnabled", "CarrierFuyaoMetaMaxAgeDays",
+           "CarrierFuyaoBucketsEnabled", "CarrierFuyaoBucketsMaxAgeDays",
+           "CarrierFuyaoBucketsMinCoveragePct", "CarrierFuyaoFinEnabled",
+           "CarrierFuyaoFinBands", "CarrierFuyaoNewsEnabled",
+           "CarrierFuyaoNewsBands", "CarrierFuyaoNewsMaxAgeDays",
+           "CarrierFuyaoNewsRiskEnabled", "CarrierFuyaoNewsRiskMinAbsScore",
+           "CarrierFuyaoLimitStatsEnabled", "CarrierFuyaoLimitStatsBands",
+           "CarrierFuyaoHotlistEnabled", "CarrierFuyaoHotlistMaxAgeDays",
+           "CarrierFuyaoHotlistBands"):
+    chk(("func %s()" % fn) in knob, "knob_accessor:" + fn)
+    chk(("config.%s()" % fn) in dmain, "derive_main_accessor:" + fn)
+import re as _re
+for const in ("carrierFuyaoMetaEnabled", "carrierFuyaoBucketsEnabled",
+              "carrierFuyaoFinEnabled", "carrierFuyaoNewsEnabled",
+              "carrierFuyaoNewsRiskEnabled", "carrierFuyaoLimitStatsEnabled",
+              "carrierFuyaoHotlistEnabled"):
+    chk(_re.search(r"%s\s*=\s*false" % const, knob) is not None,
+        "default_false_const:" + const)
+for k in keys:
+    v = p[k]
+    if k.endswith("_bands"):
+        chk(v == {}, "default_empty:" + k)
+    elif k.endswith("_enabled"):
+        chk(v is False, "default_false:" + k)
+    elif k.endswith("_pct") or k.endswith("_score"):
+        chk(v == 0 or v == 0.0, "default_zero_float:" + k)
+    else:
+        chk(v == 0, "default_zero_int:" + k)
+chk("fuyao_buckets_day" not in p, "runtime_key_not_static")
+for k in ("FACTOR_TABLE_KEYS",):
+    chk(k in derive, "derive_has_factor_table_keys")
+print("FUYAO416_KNOBS_OK=1" if ok else "FUYAO416_KNOBS_BAD")
+PY
+) || fail416 "§416 静态键断言脚本异常"
+grep_q 'FUYAO416_KNOBS_OK=1' PY416_KNOBS F || fail416 "§416 静态键断言失败：${PY416_KNOBS}"
+CNT416=$((CNT416 + 1))
+DER416_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail416 "§416 derive --check 非零退出"
+for pat in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0 none' 'DERIVE_CHANGED_TOTAL=0' 'orphan=0' 'keys_missing_in_file=0'; do
+	grep_q "$pat" DER416_OUT F || fail416 "§416 derive --check 缺读数：${pat}"
+done
+CNT416=$((CNT416 + 1))
+BUILD416_OUT=$(python3 scripts/build_local_executor.py 2>&1) || fail416 "§416 build_local_executor 非零退出"
+grep_q 'BUILD_RESULT=OK' BUILD416_OUT F || fail416 "§416 build_local_executor 缺 BUILD_RESULT=OK"
+grep_q 'BUILD_GATES gates=10 all_passed=1' BUILD416_OUT F || fail416 "§416 build_local_executor 门禁未全过"
+
+# ④ Go 行为测试（internal/data / internal/store / cmd/dataload）
+CNT416=$((CNT416 + 1))
+N416_DATA=$(go test ./internal/data -list '^(TestHithink429ExactClassification|TestHithink429QuotaObserved|TestHithinkBusinessErrorsAndParseFailure|TestFuyaoDayFromMsBeijing|TestTickersListPagination|TestIndexCatalogAndConstituents|TestStockIndexMemberships)$' 2>&1 | grep -c '^Test' || true)
+[ "${N416_DATA:-0}" -ge 7 ] || fail416 "§416 internal/data 用例数不足（实得 ${N416_DATA:-0}）"
+go test ./internal/data -run '^(TestHithink429ExactClassification|TestHithink429QuotaObserved|TestHithinkBusinessErrorsAndParseFailure|TestFuyaoDayFromMsBeijing|TestTickersListPagination|TestIndexCatalogAndConstituents|TestStockIndexMemberships)$' -count=1 >"${TMPDIR:-/tmp}/gate416_data.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate416_data.log"
+	fail416 "§416 internal/data 429/客户端 Go 测试失败"
+}
+CNT416=$((CNT416 + 1))
+N416_STORE=$(go test ./internal/store -list '^TestFuyaoStore' 2>&1 | grep -c '^TestFuyaoStore' || true)
+[ "${N416_STORE:-0}" -ge 3 ] || fail416 "§416 internal/store 用例数不足（实得 ${N416_STORE:-0}）"
+go test ./internal/store -run '^TestFuyaoStore' -count=1 >"${TMPDIR:-/tmp}/gate416_store.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate416_store.log"
+	fail416 "§416 internal/store 福耀建表/幂等/查询测试失败"
+}
+CNT416=$((CNT416 + 1))
+N416_DL=$(go test ./cmd/dataload -list '^TestFuyao' 2>&1 | grep -c '^TestFuyao' || true)
+[ "${N416_DL:-0}" -ge 8 ] || fail416 "§416 cmd/dataload 用例数不足（实得 ${N416_DL:-0}）"
+go test ./cmd/dataload -run '^TestFuyao' -count=1 >"${TMPDIR:-/tmp}/gate416_dl.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate416_dl.log"
+	fail416 "§416 cmd/dataload 福耀同步辅助/分派/研究边界测试失败"
+}
+
+# ⑤ 批次 A Python 行为测试（开关关旧路径/新鲜采用/超龄与低覆盖回退/顶层写点/运行态同步）
+CNT416=$((CNT416 + 1))
+[ -f qmt_gateway/tests/test_fuyao_meta_buckets_20261225.py ] || fail416 "§416 缺 test_fuyao_meta_buckets_20261225.py"
+PY416_T=$(TZ=UTC python3 -m pytest -q \
+	qmt_gateway/tests/test_fuyao_meta_buckets_20261225.py \
+	qmt_gateway/tests/test_rule_matrix_default_off.py 2>&1) \
+	|| fail416 "§416 批次 A pytest 红：$(printf '%s' "${PY416_T:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'passed' PY416_T F || fail416 "§416 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY416_T"; then fail416 "§416 pytest 含 failed"; fi
+
+# ⑥ 投递探针随动（40 键 / selftest=40 / 5 符号与 5 列不动）
+CNT416=$((CNT416 + 1))
+PY416_PROBE=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
+chk(len(ms) == 2, "keys_lists_2")
+for m in ms:
+    keys = re.findall(r"'([^']+)'", m)
+    chk(len(keys) == 40, "keys_len_40")
+    for key in ("fuyao_meta_enabled", "fuyao_meta_max_age_days",
+                "fuyao_buckets_enabled", "fuyao_buckets_max_age_days",
+                "fuyao_buckets_min_coverage_pct",
+                "fuyao_fin_enabled", "fuyao_fin_bands",
+                "fuyao_news_enabled", "fuyao_news_bands", "fuyao_news_max_age_days",
+                "fuyao_news_risk_enabled", "fuyao_news_risk_min_abs_score",
+                "fuyao_limit_stats_enabled", "fuyao_limit_stats_bands",
+                "fuyao_hotlist_enabled", "fuyao_hotlist_max_age_days",
+                "fuyao_hotlist_bands"):
+        chk(key in keys, "probe_key:" + key)
+chk(probe.count("-ge 40") == 2, "ge_40_twice")
+chk(probe.count("selftest=40") == 2, "selftest_40_twice")
+chk('ok carrier_code_symbols "selftest=8"' in probe, "code_symbols_8")
+chk('SYMS = ("size_unknown", "mdelta", "pmrel", "_fresh_quote_of", "_exec_price_at_placement")' in probe,
+    "syms_5_unchanged")
+chk('[ "${nf:-0}" = "5" ] || ok_app=0' in probe, "acct_app_5_cols")
+print("FUYAO416_PROBE_OK=1" if ok else "FUYAO416_PROBE_BAD")
+PY
+) || fail416 "§416 投递探针断言脚本异常"
+grep_q 'FUYAO416_PROBE_OK=1' PY416_PROBE F || fail416 "§416 投递探针断言失败：${PY416_PROBE}"
+CNT416=$((CNT416 + 1))
+OUT416_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail416 "§416 投递探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT416_PROBE F || fail416 "§416 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=40' OUT416_PROBE F || fail416 "§416 投递探针缺 base selftest=40"
+grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT416_PROBE F || fail416 "§416 投递探针缺 runtime selftest=40"
+
+# ⑦ 文档/自指/登记
+CNT416=$((CNT416 + 1))
+PY416_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+for rel, toks in {
+    "docs/PROGRESS.md": ("FUYAO-META-BUCKETS", "§416"),
+    "docs/PROTOCOL_RULES_MATRIX_20261220.md": (
+        "fuyao_meta_enabled", "fuyao_meta_max_age_days",
+        "fuyao_buckets_enabled", "fuyao_buckets_max_age_days",
+        "fuyao_buckets_min_coverage_pct", "FUYAO"),
+    "docs/templates/CHANGE_REVIEW.md": ("FUYAO-SANDBOX", "§416"),
+    "AGENTS.md": ("§FUYAO-SANDBOX", "fuyao_buckets_day", "max_order_amount",
+                  "§ADAPTIVE-THROTTLE"),
+    "docs/PLAN_FUYAO_SANDBOX_OPTIMIZATION_20261225.md": ("FUYAO", "TickersList"),
+}.items():
+    text = Path(rel).read_text(encoding="utf-8")
+    for tok in toks:
+        chk(tok in text, "doc:" + rel.rsplit("/", 1)[-1] + ":" + tok)
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+sec = manifest.get("sections", {})
+chk("416" in sec and isinstance(sec.get("416"), list), "manifest_416")
+print("FUYAO416_DOCS_OK=1" if ok else "FUYAO416_DOCS_BAD")
+PY
+) || fail416 "§416 文档断言脚本异常"
+grep_q 'FUYAO416_DOCS_OK=1' PY416_DOCS F || fail416 "§416 文档/自指/登记断言失败：${PY416_DOCS}"
+
+[ "${B416_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §416 §FUYAO-META-BUCKETS 锁通过（429 精确分类 / ticker 元数据 / 官方行业概念桶 / 默认关 / 探针 40，累计判定点 ${CNT416}）"
+echo ""
+
+echo "==> 417 §FUYAO-FIN-NEWS（批次 B：三表 PIT / 公告快讯聚合 / 16 新因子 / 四张空 band / 风险并入闸 / 探针 40）..."
+B417_FAILED=0
+fail417() {
+	echo "--- FAIL: §417 $*"
+	FAIL=1
+	B417_FAILED=1
+}
+CNT417=0
+
+# ① 报表/公告/快讯表、分派、PIT 与 16 因子注册（源码 + JSON 对称）
+CNT417=$((CNT417 + 1))
+PY417_SRC=$(python3 - <<'PY'
+import json
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def block_between(src, start, end):
+    i = src.find(start)
+    j = src.find(end, i + len(start)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        return ""
+    return src[i:j]
+
+
+def lib_kind(src, fid):
+    m = re.search(r'"%s":\s*\{[^}]*?"kind":\s*"([^"]+)"' % re.escape(fid), src, re.S)
+    return m.group(1) if m else ""
+
+
+mig = Path("internal/store/store_migrate.go").read_text(encoding="utf-8")
+for t in ("ths_fin_income", "ths_fin_balance", "ths_fin_cashflow",
+          "ths_notice", "ths_flash", "ths_stock_news_detail",
+          "ths_stock_news_daily", "ths_stock_news_risk"):
+    chk(("CREATE TABLE IF NOT EXISTS %s (" % t) in mig, "migrate:" + t)
+
+sync = Path("cmd/dataload/hithink_sync.go").read_text(encoding="utf-8")
+chk('case "fin-statements":' in sync, "dispatch_fin")
+chk('case "news-notice":' in sync, "dispatch_news")
+chk('apiBatch := fs.Bool("api-batch", true' in sync, "api_batch_default_true")
+chk('fs.String("codes-file"' in sync, "codes_file_flag")
+chk('fs.Bool("from-runtime"' in sync, "from_runtime_flag")
+chk('fs.Int("batch", 5000' in sync, "legacy_batch_kept")
+top_start = sync.find('fs := flag.NewFlagSet("hithink-sync"')
+top_end = sync.find('if err := fs.Parse(args)', top_start if top_start >= 0 else 0)
+top_block = sync[top_start:top_end] if top_start >= 0 and top_end > top_start else ""
+chk(bool(top_block) and 'fs.String("codes"' not in top_block and
+    'fs.Bool("codes"' not in top_block, "no_toplevel_codes")
+
+fsrc = Path("cmd/dataload/hithink_fuyao_sync.go").read_text(encoding="utf-8")
+chk("news-notice 无代码池（必须 --codes-file 或 --from-runtime；禁止默认全市场）" in fsrc,
+    "news_no_pool_error")
+chk("FUYAO_FIN_INCREMENT_DISABLED" in fsrc, "fin_increment_disabled")
+chk('if opts.incremental {' in fsrc, "fin_increment_branch_guard")
+chk("func fuyaoNewsResolveCodes(" in fsrc, "news_resolve_fn")
+chk('opts.codesFile' in fsrc and 'opts.fromRuntime' in fsrc, "news_pool_sources")
+# api-batch=false 单票降级分支与 batch 接口优先
+chk("opts.apiBatch" in fsrc, "api_batch_used")
+chk("if opts.apiBatch {" in fsrc, "api_batch_true_branch")
+chk("FinStatementsBatch(" in fsrc, "fin_batch_method")
+chk("FinStatementsSingle(" in fsrc, "fin_single_fallback")
+
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+fp = block_between(pre, "def _fuyao_fin_pit(", "def bake_bakeables(")
+chk(bool(fp), "fin_pit_fn")
+for tok in ('params_doc.get("fuyao_fin_enabled")', "report_date_ms",
+            "rd_ratio", "gross_margin_q", "net_margin_q", "debt_ratio",
+            "equity_multiplier", "fcf", "fcf_yield", "accruals",
+            "fin_pit_day", 'fin_pit_src"] = "fuyao_fin"'):
+    chk(tok in fp, "fin_pit:" + tok)
+chk("period_end" in fp, "fin_pit_period_end_present")
+chk("report_date_ms <= period_end" in fp or "rep <= pe" in fp or "regn_ms" in fp or
+    "report_date_ms" in fp, "fin_pit_disclosure_gate")
+chk("fuyao_fin = _fuyao_fin_pit(ts, bake_day, params_doc, float_shares, market)" in pre,
+    "fin_pit_called")
+ns = block_between(pre, "def fetch_fuyao_news_snapshot(", "def fetch_limit_stats_history(")
+for tok in ('params.get("fuyao_news_enabled")', "fuyao_news_count",
+            "fuyao_news_neg", "fuyao_news_notice", "fuyao_news_day",
+            "fuyao_news_max_age_days"):
+    chk(tok in ns, "news_snapshot:" + tok)
+chk('market["fuyao_news"]' in pre or '_mk.get("fuyao_news")' in pre,
+    "news_snapshot_market_wire")
+# 旧 news_event / news_event_state 生命周期不改：generator 仍只读旧 d1 路径
+qmt_src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+chk('"news_event": _news_event_obj(pre)' in qmt_src and
+    '"news_event_score": pre.get("news_event")' in qmt_src, "news_event_ctx_kept")
+
+rf = Path("qmt_gateway/rules_factor.py").read_text(encoding="utf-8")
+new_factors = ("RDRatio", "FCF", "FCFYield", "Accruals", "DebtRatioQ",
+               "EquityMultiplier", "GrossMarginQ", "NetMarginQ",
+               "NoticeNeg", "NoticeHeat", "emo_seal_rate", "emo_promo_two",
+               "emo_promo_three", "emo_seal_rate_now", "HotRank", "HotRankChg")
+for fid in new_factors:
+    chk(('"%s": {"kind":' % fid) in rf, "factor_lib:" + fid)
+for tok in ('"band_map": "fuyao_fin_bands"', '"band_map": "fuyao_news_bands"',
+            '"band_map": "fuyao_limit_stats_bands"', '"band_map": "fuyao_hotlist_bands"',
+            '"fuyao_fin_bands": {},', '"fuyao_news_bands": {},',
+            '"fuyao_limit_stats_bands": {},', '"fuyao_hotlist_bands": {},'):
+    chk(tok in rf, "rules_factor:" + tok)
+band_fn = block_between(rf, "def _banded_score(", "def _scalar_score(")
+chk('spec.get("band_map") == "fuyao_fin_bands"' in band_fn, "banded_fuyao_route")
+sc_fn = block_between(rf, "def _scalar_score(", "\ndef ")
+for tok in ('band_map = spec.get("band_map")',
+            'band_map == "fuyao_news_bands"',
+            'band_map == "fuyao_limit_stats_bands"',
+            'band_map == "fuyao_hotlist_bands"'):
+    chk(tok in sc_fn, "scalar_route:" + tok)
+for k in ("fuyao_fin_bands", "fuyao_news_bands",
+          "fuyao_limit_stats_bands", "fuyao_hotlist_bands"):
+    chk(('"%s",' % k) in block_between(rf, "FACTOR_PARAM_KEYS = [", "]"),
+        "factor_param_keys:" + k)
+
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+p = params.get("params", {})
+fd = p.get("factor_defs", {})
+chk(len(fd) == 87, "factor_defs_count_87")
+for fid in new_factors:
+    chk(fid in fd, "factor_defs_has:" + fid)
+    chk(bool(lib_kind(rf, fid)), "lib_kind_parsed:" + fid)
+    chk(fd.get(fid, {}).get("kind") == lib_kind(rf, fid),
+        "factor_defs_kind_match:" + fid)
+for k in ("fuyao_fin_bands", "fuyao_news_bands",
+          "fuyao_limit_stats_bands", "fuyao_hotlist_bands"):
+    chk(p.get(k) == {}, "params_empty_bands:" + k)
+chk(p.get("fuyao_fin_enabled") is False, "fin_switch_off")
+chk(p.get("fuyao_news_enabled") is False, "news_switch_off")
+chk(p.get("fuyao_news_risk_enabled") is False, "risk_switch_off")
+chk(p.get("fuyao_news_risk_min_abs_score") in (0, 0.0), "risk_threshold_zero")
+print("FUYAO417_SRC_OK=1" if ok else "FUYAO417_SRC_BAD")
+PY
+) || fail417 "§417 源码静态断言脚本异常"
+grep_q 'FUYAO417_SRC_OK=1' PY417_SRC F || fail417 "§417 源码静态断言失败：${PY417_SRC}"
+
+# ② 热更风险名单闸 + 运行态/键隔离 + derive --check
+CNT417=$((CNT417 + 1))
+PY417_RISK=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def block_between(src, start, end):
+    i = src.find(start)
+    j = src.find(end, i + len(start)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        return ""
+    return src[i:j]
+
+
+hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+risk = block_between(hot, "def _fuyao_risk_codes(", "def _shared_risk_list(")
+for tok in ('params.get("fuyao_news_risk_enabled")',
+            'params.get("fuyao_news_risk_min_abs_score")',
+            "SELECT ts_code, abs_score FROM ths_stock_news_risk WHERE day=?",
+            "mode=ro", "FUYAO_RISK_SKIP"):
+    chk(tok in risk, "risk_codes:" + tok)
+wrap = block_between(hot, "def _shared_risk_list(", "def _shared_t_macro_market(")
+for tok in ("fuyao_codes = _fuyao_risk_codes(day, risk_cfg)",
+            'risk_cfg = {}', "if isinstance(prev_params, dict):",
+            "FUYAO_RISK_ADDED n=%d"):
+    chk(tok in wrap, "shared_risk:" + tok)
+if "risk_cfg.update" in wrap and "if isinstance(prev_params, dict):" in wrap:
+    chk(wrap.index("if isinstance(static_params, dict):") <
+        wrap.index("if isinstance(prev_params, dict):") <
+        wrap.index("fuyao_codes = _fuyao_risk_codes"), "risk_cfg_static_then_prev")
+chk("if fuyao_codes:" in wrap, "risk_only_when_nonempty")
+print("FUYAO417_RISK_OK=1" if ok else "FUYAO417_RISK_BAD")
+PY
+) || fail417 "§417 风险名单断言脚本异常"
+grep_q 'FUYAO417_RISK_OK=1' PY417_RISK F || fail417 "§417 风险名单断言失败：${PY417_RISK}"
+CNT417=$((CNT417 + 1))
+DER417_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail417 "§417 derive --check 非零退出"
+for pat in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0 none' 'DERIVE_CHANGED_TOTAL=0' 'orphan=0'; do
+	grep_q "$pat" DER417_OUT F || fail417 "§417 derive --check 缺读数：${pat}"
+done
+
+# ③ Go 测试（store 幂等 + dataload 分派/增量禁用/无池失败）
+CNT417=$((CNT417 + 1))
+N417_STORE=$(go test ./internal/store -list '^TestFuyaoStore' 2>&1 | grep -c '^TestFuyaoStore' || true)
+[ "${N417_STORE:-0}" -ge 3 ] || fail417 "§417 internal/store 用例数不足（实得 ${N417_STORE:-0}）"
+go test ./internal/store -run '^TestFuyaoStore' -count=1 >"${TMPDIR:-/tmp}/gate417_store.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate417_store.log"
+	fail417 "§417 internal/store 福耀三表/新闻风险测试失败"
+}
+CNT417=$((CNT417 + 1))
+N417_DL=$(go test ./cmd/dataload -list '^(TestFuyaoFinStatementsIncrementalDisabled|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' 2>&1 | grep -c '^TestFuyao' || true)
+[ "${N417_DL:-0}" -ge 4 ] || fail417 "§417 cmd/dataload 用例数不足（实得 ${N417_DL:-0}）"
+go test ./cmd/dataload -run '^(TestFuyaoFinStatementsIncrementalDisabled|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' -count=1 >"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate417_dl.log"
+	fail417 "§417 cmd/dataload PIT 增量禁用/新闻无池失败/代码池归并测试失败"
+}
+
+# ④ Python 行为测试（PIT 未来披露拒收 / 缺字段不补 0 / news 新鲜与超龄 / 空 band 弃权 / 风险闸双档 / 旧 list 字节相同）
+CNT417=$((CNT417 + 1))
+[ -f qmt_gateway/tests/test_fuyao_fin_news_20261225.py ] || fail417 "§417 缺 test_fuyao_fin_news_20261225.py"
+PY417_T=$(TZ=UTC python3 -m pytest -q \
+	qmt_gateway/tests/test_fuyao_fin_news_20261225.py \
+	qmt_gateway/tests/test_rule_matrix_default_off.py 2>&1) \
+	|| fail417 "§417 批次 B pytest 红：$(printf '%s' "${PY417_T:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'passed' PY417_T F || fail417 "§417 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY417_T"; then fail417 "§417 pytest 含 failed"; fi
+
+# ⑤ 投递探针随动（40 键）
+CNT417=$((CNT417 + 1))
+OUT417_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail417 "§417 投递探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT417_PROBE F || fail417 "§417 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=40' OUT417_PROBE F || fail417 "§417 投递探针缺 base selftest=40"
+grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT417_PROBE F || fail417 "§417 投递探针缺 runtime selftest=40"
+
+# ⑥ 文档/自指/登记
+CNT417=$((CNT417 + 1))
+PY417_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+for rel, toks in {
+    "docs/PROGRESS.md": ("FUYAO-FIN", "FUYAO-NEWS", "§417"),
+    "docs/PROTOCOL_RULES_MATRIX_20261220.md": (
+        "fuyao_fin_enabled", "fuyao_fin_bands", "fuyao_news_enabled",
+        "fuyao_news_bands", "fuyao_news_max_age_days",
+        "fuyao_news_risk_enabled", "fuyao_news_risk_min_abs_score"),
+    "docs/templates/CHANGE_REVIEW.md": ("FUYAO-SANDBOX", "§417"),
+    "AGENTS.md": ("§FUYAO-SANDBOX", "fuyao_fin_enabled", "max_order_amount",
+                  "§ADAPTIVE-THROTTLE"),
+}.items():
+    text = Path(rel).read_text(encoding="utf-8")
+    for tok in toks:
+        chk(tok in text, "doc:" + rel.rsplit("/", 1)[-1] + ":" + tok)
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+chk("417" in manifest.get("sections", {}), "manifest_417")
+print("FUYAO417_DOCS_OK=1" if ok else "FUYAO417_DOCS_BAD")
+PY
+) || fail417 "§417 文档断言脚本异常"
+grep_q 'FUYAO417_DOCS_OK=1' PY417_DOCS F || fail417 "§417 文档/自指/登记断言失败：${PY417_DOCS}"
+
+[ "${B417_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §417 §FUYAO-FIN-NEWS 锁通过（PIT 三表 / 公告快讯聚合 / 16 新因子与空 band / 风险并入闸 / 探针 40，累计判定点 ${CNT417}）"
+echo ""
+
+echo "==> 418 §FUYAO-EMO-HOT（批次 C：涨停统计序列 / 热榜标量 / CTX 透传 / 空 band 弃权 / 禁止小时榜 / 探针 40）..."
+B418_FAILED=0
+fail418() {
+	echo "--- FAIL: §418 $*"
+	FAIL=1
+	B418_FAILED=1
+}
+CNT418=0
+
+# ① 表/分派/pregen/因子 kind 与 ctx/build_context 源码
+CNT418=$((CNT418 + 1))
+PY418_SRC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def block_between(src, start, end):
+    i = src.find(start)
+    j = src.find(end, i + len(start)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        return ""
+    return src[i:j]
+
+
+mig = Path("internal/store/store_migrate.go").read_text(encoding="utf-8")
+for t in ("ths_limit_up_stats_daily", "ths_hot_rank_daily", "ths_hot_rank_trend"):
+    chk(("CREATE TABLE IF NOT EXISTS %s (" % t) in mig, "migrate:" + t)
+
+sync = Path("cmd/dataload/hithink_sync.go").read_text(encoding="utf-8")
+chk('case "limit-stats":' in sync, "dispatch_limit_stats")
+chk('case "hot-rank":' in sync, "dispatch_hot_rank")
+fsrc = Path("cmd/dataload/hithink_fuyao_sync.go").read_text(encoding="utf-8")
+chk("func cmdHithinkSyncLimitStats(" in fsrc, "limit_stats_cmd")
+chk("func cmdHithinkSyncHotRank(" in fsrc, "hot_rank_cmd")
+
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+lsh = block_between(pre, "def fetch_limit_stats_history(", "def fetch_fuyao_hotlist_snapshot(")
+for tok in ("fuyao_seal_rate_history", "fuyao_promo_two_history",
+            "fuyao_promo_three_history", "fuyao_seal_rate_day",
+            "trade_date<?"):
+    chk(tok in lsh, "limit_stats_history:" + tok)
+hs = block_between(pre, "def fetch_fuyao_hotlist_snapshot(", "def _fuyao_fin_pit(")
+for tok in ('params.get("fuyao_hotlist_enabled")', "fuyao_hot_rank",
+            "fuyao_hot_rank_chg", "fuyao_hot_rank_day",
+            "('hot24','skyrocket_day','history')"):
+    chk(tok in hs, "hotlist_snapshot:" + tok)
+chk("'hot_hour'" not in hs and "'skyrocket_hour'" not in hs, "hotlist_no_hour_sources")
+bk = block_between(pre, "def bake_bakeables(", "\ndef _tencent_code(")
+chk(bool(bk), "bake_bakeables_block")
+for tok in ("fuyao_limit_stats", "fuyao_hotlist", "fuyao_news"):
+    chk(tok in bk, "bake_bakeables:" + tok)
+chk('market["fuyao_limit_stats"] = _lh' in pre, "market_limit_stats_wire")
+chk('market["fuyao_hotlist"] = _hl' in pre, "market_hotlist_wire")
+
+rf = Path("qmt_gateway/rules_factor.py").read_text(encoding="utf-8")
+lib = block_between(rf, "FACTOR_LIBRARY = {", "\n# NEWS-GATE")
+for fid in ("emo_seal_rate", "emo_promo_two", "emo_promo_three"):
+    i = lib.find('"%s":' % fid)
+    chk(i >= 0, "lib_has:" + fid)
+    if i >= 0:
+        seg = lib[i:i + 260]
+        chk('"kind": "series"' in seg, "emo_series:" + fid)
+        chk("time_series_percentile" not in seg, "emo_not_ts_pct:" + fid)
+for fid in ("emo_seal_rate_now", "HotRank", "HotRankChg"):
+    i = lib.find('"%s":' % fid)
+    chk(i >= 0, "lib_has:" + fid)
+    if i >= 0:
+        seg = lib[i:i + 320]
+        chk('"kind": "scalar_proxy"' in seg, "hot_scalar:" + fid)
+        chk('"band_map":' in seg, "hot_band_map:" + fid)
+for tok in ('"fuyao_limit_stats_bands": {},', '"fuyao_hotlist_bands": {},',
+            'band_map == "fuyao_limit_stats_bands"',
+            'band_map == "fuyao_hotlist_bands"'):
+    chk(tok in rf, "rules_factor:" + tok)
+
+qmt = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+bc = block_between(qmt, "def build_context(", "\ndef ")
+for key in ("fuyao_news_count", "fuyao_news_neg", "fuyao_news_notice",
+            "fuyao_news_day", "fuyao_seal_rate_history",
+            "fuyao_promo_two_history", "fuyao_promo_three_history",
+            "fuyao_seal_rate_day", "fuyao_hot_rank", "fuyao_hot_rank_chg",
+            "fuyao_hot_rank_day"):
+    chk(('"%s": pre.get("%s")' % (key, key)) in bc, "build_context:" + key)
+print("FUYAO418_SRC_OK=1" if ok else "FUYAO418_SRC_BAD")
+PY
+) || fail418 "§418 源码静态断言脚本异常"
+grep_q 'FUYAO418_SRC_OK=1' PY418_SRC F || fail418 "§418 源码静态断言失败：${PY418_SRC}"
+
+# ② CTX_KEYS / 因子 kind 运行断言 + 5 静态键默认关
+CNT418=$((CNT418 + 1))
+PY418_CTX=$(TZ=UTC python3 - <<'PY'
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path("qmt_gateway").resolve()))
+import rules_factor as rf
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+for k in ("fuyao_news_count", "fuyao_news_neg", "fuyao_seal_rate_history",
+          "fuyao_promo_two_history", "fuyao_promo_three_history",
+          "fuyao_seal_rate_day", "fuyao_hot_rank", "fuyao_hot_rank_chg"):
+    chk(k in rf.CTX_KEYS, "ctx_keys:" + k)
+for k in ("fuyao_news_notice", "fuyao_news_day", "fuyao_hot_rank_day"):
+    chk(k not in rf.CTX_KEYS, "ctx_keys_derived_excludes:" + k)
+for fid in ("emo_seal_rate", "emo_promo_two", "emo_promo_three"):
+    chk(rf.FACTOR_LIBRARY[fid]["kind"] == "series", "kind_series:" + fid)
+for fid in ("emo_seal_rate_now", "HotRank", "HotRankChg"):
+    spec = rf.FACTOR_LIBRARY[fid]
+    chk(spec["kind"] == "scalar_proxy", "kind_scalar:" + fid)
+    chk(spec.get("band_map") in ("fuyao_limit_stats_bands", "fuyao_hotlist_bands"),
+        "kind_band:" + fid)
+for fid, spec in rf.FACTOR_LIBRARY.items():
+    chk(spec.get("kind") != "time_series_percentile", "no_ts_pct_kind:" + fid)
+
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+for k in ("fuyao_limit_stats_enabled", "fuyao_limit_stats_bands",
+          "fuyao_hotlist_enabled", "fuyao_hotlist_max_age_days",
+          "fuyao_hotlist_bands"):
+    chk(k in params, "params_has:" + k)
+chk(params["fuyao_limit_stats_enabled"] is False, "limit_stats_off")
+chk(params["fuyao_limit_stats_bands"] == {}, "limit_stats_bands_empty")
+chk(params["fuyao_hotlist_enabled"] is False, "hotlist_off")
+chk(params["fuyao_hotlist_max_age_days"] == 0, "hotlist_age_zero")
+chk(params["fuyao_hotlist_bands"] == {}, "hotlist_bands_empty")
+p = dict(rf.PARAMS_TEMPLATE)
+chk(rf.factor_input(p, {"fuyao_hot_rank": 5.0}, "HotRank") is None, "empty_band_hotrank_none")
+chk(rf.factor_input(p, {"fuyao_seal_rate_day": 0.7}, "emo_seal_rate_now") is None,
+    "empty_band_emoonly_none")
+p["fuyao_hotlist_bands"] = {"HotRank": {"min": 1, "max": 10}}
+got = rf.factor_input(p, {"fuyao_hot_rank": 5.0}, "HotRank")
+chk(isinstance(got, dict) and got.get("score") == 1.0, "band_score_route")
+print("FUYAO418_CTX_OK=1" if ok else "FUYAO418_CTX_BAD")
+PY
+) || fail418 "§418 CTX/因子运行断言脚本异常"
+grep_q 'FUYAO418_CTX_OK=1' PY418_CTX F || fail418 "§418 CTX/因子运行断言失败：${PY418_CTX}"
+
+# ③ Go 测试（store 幂等 + dataload 热榜行构造）
+CNT418=$((CNT418 + 1))
+N418_STORE=$(go test ./internal/store -list '^TestFuyaoStore' 2>&1 | grep -c '^TestFuyaoStore' || true)
+[ "${N418_STORE:-0}" -ge 3 ] || fail418 "§418 internal/store 用例数不足（实得 ${N418_STORE:-0}）"
+go test ./internal/store -run '^TestFuyaoStore' -count=1 >"${TMPDIR:-/tmp}/gate418_store.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate418_store.log"
+	fail418 "§418 internal/store 福耀涨停统计/热榜表测试失败"
+}
+CNT418=$((CNT418 + 1))
+N418_DL=$(go test ./cmd/dataload -list '^TestFuyaoHotRowsFromList$' 2>&1 | grep -c '^TestFuyao' || true)
+[ "${N418_DL:-0}" -ge 1 ] || fail418 "§418 cmd/dataload 热榜用例不足（实得 ${N418_DL:-0}）"
+go test ./cmd/dataload -run '^TestFuyaoHotRowsFromList$' -count=1 >"${TMPDIR:-/tmp}/gate418_dl.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate418_dl.log"
+	fail418 "§418 cmd/dataload 热榜行构造测试失败"
+}
+
+# ④ Python 行为测试（排除当日/NULL/热榜优先级/不用小时源/透传/空 band/源码无小时榜）
+CNT418=$((CNT418 + 1))
+[ -f qmt_gateway/tests/test_fuyao_emo_hot_20261225.py ] || fail418 "§418 缺 test_fuyao_emo_hot_20261225.py"
+PY418_T=$(TZ=UTC python3 -m pytest -q \
+	qmt_gateway/tests/test_fuyao_emo_hot_20261225.py \
+	qmt_gateway/tests/test_rule_matrix_default_off.py 2>&1) \
+	|| fail418 "§418 批次 C pytest 红：$(printf '%s' "${PY418_T:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'passed' PY418_T F || fail418 "§418 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY418_T"; then fail418 "§418 pytest 含 failed"; fi
+
+# ⑤ 投递探针随动（40 键）
+CNT418=$((CNT418 + 1))
+OUT418_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail418 "§418 投递探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT418_PROBE F || fail418 "§418 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=40' OUT418_PROBE F || fail418 "§418 投递探针缺 base selftest=40"
+grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT418_PROBE F || fail418 "§418 投递探针缺 runtime selftest=40"
+
+# ⑥ 文档/自指/登记
+CNT418=$((CNT418 + 1))
+PY418_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+for rel, toks in {
+    "docs/PROGRESS.md": ("FUYAO-LIMIT-STATS", "FUYAO-HOTLIST", "§418"),
+    "docs/PROTOCOL_RULES_MATRIX_20261220.md": (
+        "fuyao_limit_stats_enabled", "fuyao_limit_stats_bands",
+        "fuyao_hotlist_enabled", "fuyao_hotlist_max_age_days",
+        "fuyao_hotlist_bands"),
+    "docs/templates/CHANGE_REVIEW.md": ("FUYAO-SANDBOX", "§418"),
+    "AGENTS.md": ("§FUYAO-SANDBOX", "fuyao_limit_stats_enabled",
+                  "max_order_amount", "§ADAPTIVE-THROTTLE"),
+}.items():
+    text = Path(rel).read_text(encoding="utf-8")
+    for tok in toks:
+        chk(tok in text, "doc:" + rel.rsplit("/", 1)[-1] + ":" + tok)
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+chk("418" in manifest.get("sections", {}), "manifest_418")
+print("FUYAO418_DOCS_OK=1" if ok else "FUYAO418_DOCS_BAD")
+PY
+) || fail418 "§418 文档断言脚本异常"
+grep_q 'FUYAO418_DOCS_OK=1' PY418_DOCS F || fail418 "§418 文档/自指/登记断言失败：${PY418_DOCS}"
+
+[ "${B418_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §418 §FUYAO-EMO-HOT 锁通过（涨停统计序列 / 热榜标量 / CTX 透传 / 空 band 弃权 / 禁止小时榜 / 探针 40，累计判定点 ${CNT418}）"
+echo ""
+
+echo "==> 419 §FUYAO-AUCTION-RESEARCH（批次 D：竞价研究表只写研究面 / 禁止项锁 / 盒内取数边界 / 探针 40）..."
+B419_FAILED=0
+fail419() {
+	echo "--- FAIL: §419 $*"
+	FAIL=1
+	B419_FAILED=1
+}
+CNT419=0
+
+# ① 禁止项锁：策略/预烘不消费 LHB/竞价量比；数据层不扩未开放路径；PARAMS 无研究新键
+CNT419=$((CNT419 + 1))
+PY419_BAN=$(python3 - <<'PY'
+import json
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+ban_tokens = ("lhb", "dragon_tiger", "auction_stock_opportunities", "bid_volume")
+for p in sorted(Path("qmt_gateway").glob("rules_*.py")):
+    text = p.read_text(encoding="utf-8")
+    for tok in ban_tokens:
+        chk(tok not in text, "rules_ban:" + p.name + ":" + tok)
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+for tok in ban_tokens:
+    chk(tok not in pre, "pregen_ban:" + tok)
+qmt = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+for tok in ban_tokens + ("run_time", "threading.Thread", "auction-research",
+                         "/api/a-share/special-data/auction-stock-opportunities"):
+    chk(tok not in qmt, "qmt_ban:" + tok)
+
+for p in sorted(Path("internal/data").glob("hithink*.go")):
+    if p.name.endswith("_test.go"):
+        continue
+    text = p.read_text(encoding="utf-8")
+    for tok in ("high-frequency", "chip-shape", "capital-flow/historical",
+                "capital-flow/intraday", "new-concepts", "news/events",
+                "futures/fundamentals"):
+        chk(tok not in text, "data_ban:" + p.name + ":" + tok)
+    if p.name != "hithink_fuyao.go":
+        # 研究表 API 只允许在 hithink_fuyao.go 中定义；其它 hithink*.go 不得调用竞价机会/研究落库
+        chk("AuctionStockOpportunities(" not in text, "data_call_ban:" + p.name)
+
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+p = params.get("params", {})
+for k in p:
+    low = k.lower()
+    chk("lhb" not in low, "params_no_lhb:" + k)
+    chk("dragon_tiger" not in low, "params_no_dragon_tiger:" + k)
+    chk("ths_auction" not in low and "auction_research" not in low and
+        "auction_benchmark" not in low, "params_no_research_key:" + k)
+    chk("time_series_percentile" not in low, "params_no_ts_pct:" + k)
+for k in ("lhb", "dragon_tiger", "auction_research", "ths_auction_research",
+          "auction_benchmark", "ths_auction_benchmark"):
+    chk(k not in p, "params_absent:" + k)
+chk("time_series_percentile" not in Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"),
+    "params_no_ts_pct_kind")
+
+rf = Path("qmt_gateway/rules_factor.py").read_text(encoding="utf-8")
+chk('"kind": "time_series_percentile"' not in rf, "rules_no_ts_pct_kind")
+for tok in ("lhb", "dragon_tiger", "auction_stock_opportunities"):
+    chk(tok not in rf, "rules_factor_ban:" + tok)
+print("FUYAO419_BAN_OK=1" if ok else "FUYAO419_BAN_BAD")
+PY
+) || fail419 "§419 禁止项锁断言脚本异常"
+grep_q 'FUYAO419_BAN_OK=1' PY419_BAN F || fail419 "§419 禁止项锁断言失败：${PY419_BAN}"
+
+# ② 研究表只写研究面（schema + cmd 分派 + 源码不碰 precalc/risk/PARAMS）
+CNT419=$((CNT419 + 1))
+PY419_RESEARCH=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def block_between(src, start, end):
+    i = src.find(start)
+    j = src.find(end, i + len(start)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        return ""
+    return src[i:j]
+
+
+mig = Path("internal/store/store_migrate.go").read_text(encoding="utf-8")
+for tok in ("CREATE TABLE IF NOT EXISTS ths_auction_research",
+            "CREATE TABLE IF NOT EXISTS ths_auction_benchmark",
+            "warn_timestamp", "warn_type", "explain", "bid_volume",
+            "previous_amount", "grade", "auction_pct", "date_ms", "tags_json"):
+    chk(tok in mig, "research_schema:" + tok)
+
+fsrc = Path("cmd/dataload/hithink_fuyao_sync.go").read_text(encoding="utf-8")
+cmd = block_between(fsrc, "func cmdHithinkSyncAuctionResearch(",
+                    "\nfunc ")
+chk(bool(cmd), "auction_cmd_fn")
+for tok in ("UpsertThsAuctionResearch", "UpsertThsAuctionBenchmark"):
+    chk(tok in cmd, "research_write:" + tok)
+for forbidden in ("precalc", "risk_list", "PARAMS", "local_executor_params",
+                  "carrier_params_runtime", "local_executor_buckets"):
+    chk(forbidden not in cmd, "research_only_cmd:" + forbidden)
+chk("只写研究表" in fsrc or "研究表" in fsrc, "research_only_doc")
+# 研究表读取入口只读：研究读查询/外部查询走只读封装，写路径只在 Upsert*
+st = Path("internal/store/ths_fuyao.go").read_text(encoding="utf-8")
+for tok in ("INSERT OR REPLACE INTO ths_auction_research",
+            "INSERT OR REPLACE INTO ths_auction_benchmark"):
+    chk(tok in st, "research_upsert_sql:" + tok)
+print("FUYAO419_RESEARCH_OK=1" if ok else "FUYAO419_RESEARCH_BAD")
+PY
+) || fail419 "§419 研究面断言脚本异常"
+grep_q 'FUYAO419_RESEARCH_OK=1' PY419_RESEARCH F || fail419 "§419 研究面断言失败：${PY419_RESEARCH}"
+
+# ③ Go 行为测试（auction-research 只写研究表、不产生运行态文件/不写其它表）
+CNT419=$((CNT419 + 1))
+N419_DL=$(go test ./cmd/dataload -list '^TestFuyaoAuctionResearchWritesOnlyResearchTables$' 2>&1 | grep -c '^TestFuyao' || true)
+[ "${N419_DL:-0}" -ge 1 ] || fail419 "§419 cmd/dataload 研究面用例不足（实得 ${N419_DL:-0}）"
+go test ./cmd/dataload -run '^TestFuyaoAuctionResearchWritesOnlyResearchTables$' -count=1 >"${TMPDIR:-/tmp}/gate419_dl.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate419_dl.log"
+	fail419 "§419 auction-research 只写研究表测试失败"
+}
+CNT419=$((CNT419 + 1))
+N419_STORE=$(go test ./internal/store -list '^TestFuyaoStore' 2>&1 | grep -c '^TestFuyaoStore' || true)
+[ "${N419_STORE:-0}" -ge 3 ] || fail419 "§419 internal/store 用例数不足（实得 ${N419_STORE:-0}）"
+go test ./internal/store -run '^TestFuyaoStore' -count=1 >"${TMPDIR:-/tmp}/gate419_store.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate419_store.log"
+	fail419 "§419 internal/store 研究表建表/幂等测试失败"
+}
+
+# ④ 盒内取数边界：载体无竞价实现/网络/定时；部署面新增 unit 仅福耀同步、无探针任务
+CNT419=$((CNT419 + 1))
+PY419_BOX=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+qmt = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+for tok in ("auction_stock_opportunities", "auction-stock-opportunities",
+            "auction_research", "bid_volume", "threading.Thread", "run_time"):
+    chk(tok not in qmt, "box_qmt_ban:" + tok)
+units = sorted(Path("deploy/gz-ubuntu").glob("*"))
+fuyao_units = [u.name for u in units if "fuyao" in u.name]
+chk(sorted(fuyao_units) == sorted([
+    "quant-fuyao-eod.service", "quant-fuyao-eod.timer",
+    "quant-fuyao-premarket.service", "quant-fuyao-premarket.timer"]),
+    "deploy_fuyao_units_only:" + ",".join(sorted(fuyao_units)))
+for name in fuyao_units:
+    text = (Path("deploy/gz-ubuntu") / name).read_text(encoding="utf-8")
+    chk("auction" not in text.lower(), "unit_no_auction:" + name)
+    chk("probe" not in name.lower(), "unit_no_probe:" + name)
+# 研究取数不得注册定时/系统服务：只在手工 CLI 入口
+hits = []
+for p in Path("scripts").glob("*.py"):
+    text = p.read_text(encoding="utf-8", errors="ignore")
+    if "auction-stock-opportunities" in text:
+        hits.append(p.name)
+chk(not hits, "no_script_auction_fetch:" + ",".join(hits))
+print("FUYAO419_BOX_OK=1" if ok else "FUYAO419_BOX_BAD")
+PY
+) || fail419 "§419 盒内边界断言脚本异常"
+grep_q 'FUYAO419_BOX_OK=1' PY419_BOX F || fail419 "§419 盒内边界断言失败：${PY419_BOX}"
+
+# ⑤ Python 行为测试（全量三份 + 默认表）
+CNT419=$((CNT419 + 1))
+PY419_T=$(TZ=UTC python3 -m pytest -q \
+	qmt_gateway/tests/test_fuyao_meta_buckets_20261225.py \
+	qmt_gateway/tests/test_fuyao_fin_news_20261225.py \
+	qmt_gateway/tests/test_fuyao_emo_hot_20261225.py \
+	qmt_gateway/tests/test_rule_matrix_default_off.py 2>&1) \
+	|| fail419 "§419 全量福耀 pytest 红：$(printf '%s' "${PY419_T:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'passed' PY419_T F || fail419 "§419 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY419_T"; then fail419 "§419 pytest 含 failed"; fi
+
+# ⑥ 投递探针随动（40 键）+ derive --check
+CNT419=$((CNT419 + 1))
+OUT419_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail419 "§419 投递探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT419_PROBE F || fail419 "§419 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=40' OUT419_PROBE F || fail419 "§419 投递探针缺 base selftest=40"
+grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT419_PROBE F || fail419 "§419 投递探针缺 runtime selftest=40"
+CNT419=$((CNT419 + 1))
+DER419_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail419 "§419 derive --check 非零退出"
+for pat in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0 none' 'DERIVE_CHANGED_TOTAL=0' 'orphan=0'; do
+	grep_q "$pat" DER419_OUT F || fail419 "§419 derive --check 缺读数：${pat}"
+done
+
+# ⑦ 文档/自指/登记
+CNT419=$((CNT419 + 1))
+PY419_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+for rel, toks in {
+    "docs/PROGRESS.md": ("FUYAO-AUCTION-RESEARCH", "§419"),
+    "docs/PROTOCOL_RULES_MATRIX_20261220.md": ("FUYAO", "禁止项"),
+    "docs/templates/CHANGE_REVIEW.md": ("FUYAO-SANDBOX", "§419"),
+    "AGENTS.md": ("§FUYAO-SANDBOX", "max_order_amount", "§ADAPTIVE-THROTTLE"),
+    "docs/PLAN_FUYAO_SANDBOX_OPTIMIZATION_20261225.md": ("auction-research",),
+}.items():
+    text = Path(rel).read_text(encoding="utf-8")
+    for tok in toks:
+        chk(tok in text, "doc:" + rel.rsplit("/", 1)[-1] + ":" + tok)
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+chk("419" in manifest.get("sections", {}), "manifest_419")
+print("FUYAO419_DOCS_OK=1" if ok else "FUYAO419_DOCS_BAD")
+PY
+) || fail419 "§419 文档断言脚本异常"
+grep_q 'FUYAO419_DOCS_OK=1' PY419_DOCS F || fail419 "§419 文档/自指/登记断言失败：${PY419_DOCS}"
+
+[ "${B419_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §419 §FUYAO-AUCTION-RESEARCH 锁通过（竞价研究表只写研究面 / 禁止项锁 / 盒内取数边界 / 探针 40，累计判定点 ${CNT419}）"
+echo ""
+
 
 echo "==> 全部通过"
 echo ""

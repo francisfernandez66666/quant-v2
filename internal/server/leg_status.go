@@ -31,6 +31,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,7 +219,7 @@ func (s *Server) checkWhitelistDrift(uid, evType string, st *legStatus) {
 		s.sse.BroadcastTo(uid, map[string]interface{}{
 			"type": "carrier_whitelist_drift", "allow_sha": st.AllowSHA,
 			"runtime_sha": wantSHA, "allow_n": st.AllowN, "runtime_n": len(want),
-			"time": time.Now().Format("15:04:05"),
+			"time": cntime.Now().Format("15:04:05"),
 		})
 	}
 }

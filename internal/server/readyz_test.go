@@ -3,8 +3,9 @@
 // 公网又被 Caddy SPA 兜底成恒 200 的假探针——本文件三例锁的是 handler 自身的语义）：
 //
 //	B1 db 坏        → 503 且 body.db=false（依赖不可用必须诚实报，不许冒充 200）
-//	B2 gateway 坏   → 503 且 body.gateway=false（未接入实盘/探测失败 ≠ ok）
+//	B2 gateway 坏   → 200 + body.ok=true 且 body.gateway=false（gateway 仅运营观测位，不阻塞就绪）
 //	B3 全好         → 200 且 body.ok=true（就绪态正确放行）
+//	B4 market 坏    → 503 且 body.market=false（第二个进程硬依赖）
 //
 // 红线：响应只含 ok/build/db/market/gateway 五个键，不出网关地址/token/业务数据。
 // English: §F3-20261114 — contract tests for the /readyz readiness handler: unhealthy
@@ -72,23 +73,54 @@ func TestReadyz_DBFalse(t *testing.T) {
 	}
 }
 
-// TestReadyz_GatewayFalse §185 B2：未接入实盘（无控制器）→ 503 + gateway:false。
-// 这正是生产运营账号 qmt.enabled=false 时的常态读数——「诚实 503」是设计态不是故障。
+// TestReadyz_GatewayFalse §185 B2：gateway 缺席/未接入只作观测位 → 200 + ok:true + gateway:false。
+// 收盘后策略日志停更导致 gateway=false 属正常观测读数，不再把云端进程就绪判成 503。
 func TestReadyz_GatewayFalse(t *testing.T) {
 	db, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	defer db.Close()
 	s := &Server{researchDB: db, dc: &data.DataCoordinator{}}
 	rr := httptest.NewRecorder()
 	s.handleReadyz(rr, httptest.NewRequest("GET", "/readyz", nil))
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("gateway 缺席应回 503，实际 %d", rr.Code)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("gateway 缺席只作观测位应回 200，实际 %d（body=%s）", rr.Code, rr.Body.String())
 	}
 	out := readyzParse(t, rr)
 	if v, _ := out["gateway"].(bool); v {
 		t.Fatalf("gateway 缺席时 body.gateway 应为 false")
 	}
+	if v, _ := out["ok"].(bool); !v {
+		t.Fatalf("gateway 缺席时 body.ok 应仍为 true")
+	}
 	if v, _ := out["db"].(bool); !v {
-		t.Fatalf("db 健康时 body.db 应为 true（本例只红 gateway 一项）")
+		t.Fatalf("db 健康时 body.db 应为 true")
+	}
+	if v, _ := out["market"].(bool); !v {
+		t.Fatalf("market 健康时 body.market 应为 true")
+	}
+}
+
+// TestReadyz_MarketFalse §411：market 是第二个硬依赖，缺失时回 503 + market:false。
+func TestReadyz_MarketFalse(t *testing.T) {
+	db, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer db.Close()
+	s := &Server{researchDB: db}
+	rr := httptest.NewRecorder()
+	s.handleReadyz(rr, httptest.NewRequest("GET", "/readyz", nil))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("market 缺失应回 503，实际 %d（body=%s）", rr.Code, rr.Body.String())
+	}
+	out := readyzParse(t, rr)
+	if v, _ := out["market"].(bool); v {
+		t.Fatalf("market 缺失时 body.market 应为 false")
+	}
+	if v, _ := out["ok"].(bool); v {
+		t.Fatalf("market 缺失时 body.ok 应为 false")
+	}
+	if v, _ := out["db"].(bool); !v {
+		t.Fatalf("db 健康时 body.db 应为 true")
+	}
+	if v, _ := out["gateway"].(bool); v {
+		t.Fatalf("无控制器时 body.gateway 应为 false")
 	}
 }
 

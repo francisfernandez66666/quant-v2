@@ -10,6 +10,7 @@ package engine
 
 import (
 	"fmt"
+	"quant-trading-v2/internal/cntime"
 	"time"
 
 	"quant-trading-v2/internal/combat_agent"
@@ -20,7 +21,7 @@ import (
 // base 为持仓票的基底信号（代码/名称沿用），reason 为四象限 reason。
 func quadrantReduceAlert(base combat_agent.Signal, reason string) combat_agent.Signal {
 	alert := base // 拷贝基底（代码/名称/行情沿用）
-	alert.ID = fmt.Sprintf("quadrant:%s:%s:%s", data.TradingDayDate(time.Now()), base.Code, base.Strategy)
+	alert.ID = fmt.Sprintf("quadrant:%s:%s:%s", data.TradingDayDate(cntime.Now()), base.Code, base.Strategy)
 	alert.Strategy = "资金流四象限"
 	alert.StrategyType = "flow_quadrant"
 	alert.Direction = "提醒"

@@ -267,7 +267,7 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 	// 打分池 = 持仓 + 自选 + 当日跟踪池(新闻个股) + 快照热点/新闻池个股（去重）。
 	// 快照里的热点/新闻池个股仅纳入主循环已评过分（存在于 lastD1Scores）的：它们已有事件/D1 上下文，
 	// 避免对无新闻支撑的热点股误发战法信号；持仓/自选/跟踪池始终纳入。
-	td := data.TradingDayDate(time.Now())
+	td := data.TradingDayDate(cntime.Now())
 
 	// §FUNDS-TODAY（2026-10-28）信号仓侧资金帧在此发布（去重 10s）。
 	// 位置说明（方案 §7.1）：必须在**打分池为空之前**——池空（无持仓无自选）不能成为
@@ -568,7 +568,7 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 		// 展示信号 = 当日固化信号 + 本轮新翻转信号（固化信号未被新一轮评分替换前持续显示）
 		// English: displayed signals = pinned day signals + this round's newly-flipped signals.
 		e.agg.UpdateFast(scores, mergeSignals(emit, e.signalStore.List()), e.rpt)
-		e.fastScoreStore.Save(data.TradingDayDate(time.Now()), scores)
+		e.fastScoreStore.Save(data.TradingDayDate(cntime.Now()), scores)
 		// 本轮全部 Pass 信号并入 5s 监控池：让展示接口优先走批量快照（而非每票 TTL 兜底），
 		// 现价/涨跌幅真实且不加重上游逐票请求。
 		e.syncSignalPool(sigs, nil, nil)
@@ -594,7 +594,7 @@ func (e *Engine) scoreCycle(ctx context.Context) {
 			"max_pos_pct":  maxPos,      // 状态机建议仓位档（0=未启用）
 			"risk_tier":    riskTier,    // 风险档 Red/Yellow（B3，空=无风险档）
 			"risk_reasons": riskReasons, // 风险档触发原因（供 F2 徽标 tooltip）
-			"time":         time.Now().Format("15:04:05"),
+			"time":         cntime.Now().Format("15:04:05"),
 		})
 	}
 }
@@ -832,7 +832,7 @@ func (e *Engine) pushRealAdvice(md map[string]*strategy_engine.StockMarketData, 
 		e.repriceStaleBuys(ctrl, e.snapshotQuotes(), time.Now())
 		// §WS-B 券商交割单三方对账（默认关闭；启用后每日 settle_at 后对账一次，差异告警+可选补记）
 		if sc := ctrl.Config().Settle; sc.Enabled {
-			ctrl.MaybeSettleDay(data.TradingDayDate(time.Now()), sc.Mode, sc.At, true)
+			ctrl.MaybeSettleDay(data.TradingDayDate(cntime.Now()), sc.Mode, sc.At, true)
 		}
 	}
 
@@ -965,7 +965,7 @@ func (e *Engine) pushRealAdviceForUser(uid, owner string,
 	// 结构上一律不许把"没读到"折成"算出来是 0"。
 	// English: read the day's dynamic-sizing snapshot once per round so advice rows can carry the
 	// computed qty. Read failure passes nil — the field stays absent, never a fabricated 0.
-	dayKey := data.TradingDayDate(time.Now())
+	dayKey := data.TradingDayDate(cntime.Now())
 	// §ADVICE-COMPLETE E（2026-12-04）：只读"当前持仓这几只票"的定权行（原实现每轮扫当日全表）。
 	// 收窄的是**读面**，不是口径：/api/signals/decisions 仍走全量函数（那是"当日全部决策"的读面）。
 	// 空持仓时上游已早退，这里的 codes 至少一行；空切片仍由 store 侧挡住（不发 SQL）。
@@ -1131,7 +1131,7 @@ func (e *Engine) pushRealAdviceForUser(uid, owner string,
 		// 为什么要单独一个字段而不是只让前端数列表：过滤之后"少了 N 条"在屏上与
 		// "本来就没有 N 条"长得一模一样，owner 要看得见自己关掉的是什么。
 		"filtered_by_switch": advFilter.FilteredBySwitch,
-		"time":               time.Now().Format("15:04:05"),
+		"time":               cntime.Now().Format("15:04:05"),
 	})
 }
 
@@ -1139,7 +1139,7 @@ func (e *Engine) pushRealAdviceForUser(uid, owner string,
 // orders 表 signal_id 唯一键天然防重：同码同类当日只下一单（跨重启/跨轮次安全）。
 // 例如：sell:600519:止损:2026-08-30 表示茅台在当天的止损卖出幂等键。
 func realSellSignalID(tsCode, class string) string {
-	return fmt.Sprintf("sell:%s:%s:%s", pureTsCode(tsCode), class, data.TradingDayDate(time.Now()))
+	return fmt.Sprintf("sell:%s:%s:%s", pureTsCode(tsCode), class, data.TradingDayDate(cntime.Now()))
 }
 
 // fullCloseClasses 「今日全部全平类」清单（§P0-3，2026-09-15）：止损/止盈/m8 三类全平卖出
@@ -1445,7 +1445,7 @@ func (e *Engine) autoExecuteRealSellsRound(userID string, ctrl *trading.Controll
 			if e.realTrimDone == nil {
 				e.realTrimDone = map[string]string{}
 			}
-			day := time.Now().Format("20060102")
+			day := cntime.Now().Format("20060102")
 			if e.realTrimDone[p.TsCode] == day {
 				e.mu.Unlock()
 				continue

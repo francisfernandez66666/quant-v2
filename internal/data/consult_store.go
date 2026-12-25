@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"quant-trading-v2/internal/cntime"
 	"sync"
 	"time"
 )
@@ -58,7 +59,7 @@ func NewConsultStore(path string) *ConsultStore {
 			s.file = consultFile{}
 		}
 	}
-	if s.file.TradingDay != TradingDayDate(time.Now()) {
+	if s.file.TradingDay != TradingDayDate(cntime.Now()) {
 		s.file.Messages = nil
 	}
 	return s
@@ -69,7 +70,7 @@ func (s *ConsultStore) persist() {
 	if s.path == "" {
 		return
 	}
-	s.file.TradingDay = TradingDayDate(time.Now())
+	s.file.TradingDay = TradingDayDate(cntime.Now())
 	raw, err := json.MarshalIndent(s.file, "", "  ")
 	if err != nil {
 		return
@@ -94,7 +95,7 @@ func (s *ConsultStore) AppendPair(msgs ...ConsultMessage) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file.TradingDay != TradingDayDate(time.Now()) {
+	if s.file.TradingDay != TradingDayDate(cntime.Now()) {
 		s.file.Messages = nil
 	}
 	now := time.Now()
@@ -113,7 +114,7 @@ func (s *ConsultStore) AppendPair(msgs ...ConsultMessage) {
 func (s *ConsultStore) List() []ConsultMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file.TradingDay != TradingDayDate(time.Now()) {
+	if s.file.TradingDay != TradingDayDate(cntime.Now()) {
 		return nil
 	}
 	out := make([]ConsultMessage, len(s.file.Messages))

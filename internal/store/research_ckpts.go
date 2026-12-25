@@ -12,8 +12,8 @@ package store
 
 import (
 	"fmt"
+	"quant-trading-v2/internal/cntime"
 	"strings"
-	"time"
 )
 
 // GetWindowCkpt 读一个窗口的断点 payload；未命中返回 ("", false, nil)。
@@ -34,7 +34,7 @@ func (d *DB) GetWindowCkpt(resumeKey, stage, winStart, winEnd string) (string, b
 // PutWindowCkpt 写/覆盖一个窗口的断点 payload（幂等；created_at 取当前时刻）。
 func (d *DB) PutWindowCkpt(resumeKey, stage, winStart, winEnd, payload string) error {
 	return d.PutWindowCkptAt(resumeKey, stage, winStart, winEnd, payload,
-		time.Now().Format("2006-01-02 15:04:05"))
+		cntime.Now().Format("2006-01-02 15:04:05"))
 }
 
 // PutWindowCkptAt 同 PutWindowCkpt，但由调用方显式给 created_at（YYYY-MM-DD HH:MM:SS）。

@@ -313,8 +313,8 @@ func (t *fixtureTransport) emLimitUpPool(req *http.Request) (*http.Response, err
 // （20260819 实录：8/4 摄取的快照 8/19 后全被过滤，IPO 日历事件归零）。这里把每条
 // 记录的日期改写为 申购=今天 / 上市=明天，保持"当日真实条数"的数据驱动语义不变。
 func (t *fixtureTransport) emIPO(req *http.Request) (*http.Response, error) {
-	today := time.Now().Format("20060102")
-	tomorrow := time.Now().AddDate(0, 0, 1).Format("20060102")
+	today := cntime.Now().Format("20060102")
+	tomorrow := cntime.Now().AddDate(0, 0, 1).Format("20060102")
 	data := make([]map[string]interface{}, 0, len(t.fix.IPO))
 	for _, s := range t.fix.IPO {
 		listing := tomorrow

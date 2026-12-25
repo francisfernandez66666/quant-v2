@@ -11,7 +11,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // MarketRiskDailyRow 一行日级风险档留痕。UpRatio/BreakRate/MaxPosPct 用指针：nil→NULL（NaN 弃权）。
@@ -45,7 +45,7 @@ func (d *DB) UpsertMarketRiskDaily(r MarketRiskDailyRow) error {
 		  ladder_height=excluded.ladder_height, updated_at=excluded.updated_at`,
 		r.TradeDate, r.Emotion, r.MarketState, r.RiskTier, r.Reasons,
 		nnz(r.UpRatio), nnz(r.BreakRate), nnz(r.MaxPosPct),
-		r.LimitUpCount, r.LadderHeight, time.Now().Format("2006-01-02 15:04:05"))
+		r.LimitUpCount, r.LadderHeight, cntime.Now().Format("2006-01-02 15:04:05"))
 	if err != nil {
 		return fmt.Errorf("market_risk_daily upsert: %w", err)
 	}

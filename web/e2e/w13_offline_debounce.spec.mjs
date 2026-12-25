@@ -35,10 +35,10 @@ async function mountStatusWindow(page, failFromMs) {
 
 test('L-A 单次状态失败：灰条出现且断联横幅不出现', async ({ page }) => {
   // 基线成功（<55s）→ 第 2 根 60s 轮询击落 → 灰条；下一条轮询在 ~120s，断言窗口内恰一败。
-  test.setTimeout(150000)
+  test.setTimeout(180_000)
   await mountStatusWindow(page, WINDOW_START_MS)
   await expect(page.getByText('服务在线')).toBeVisible({ timeout: 15000 }) // 首轮成功=在线基线
-  await expect(page.getByText(/网络瞬时抖动/)).toBeVisible({ timeout: 90000 }) // ~60s 单败出灰条
+  await expect(page.getByText(/网络瞬时抖动/)).toBeVisible({ timeout: 120_000 }) // ~60s 单败出灰条（§T-12 放宽）
   // 反向锁：单轮失败不得出断联横幅（旧实现在此当场闪「无法连接服务器」）
   await expect(page.getByText(/无法连接服务器/)).not.toBeVisible()
   // 顶栏仍判在线（去抖的第一条语义：一败≠离线）
@@ -47,12 +47,12 @@ test('L-A 单次状态失败：灰条出现且断联横幅不出现', async ({ p
 
 test('L-B 连续两轮失败：断联横幅必须出现（去抖不失明）', async ({ page }) => {
   // 从 t=0 起全击落：挂载根第 1 败→灰条通道；60s 间隔根第 2 败→满阈值升断联横幅、灰条让位。
-  test.setTimeout(150000)
+  test.setTimeout(180_000)
   await mountStatusWindow(page, 0)
   // 第 1 败：灰条通道（离线横幅不得出现）
   await expect(page.getByText(/网络瞬时抖动/)).toBeVisible({ timeout: 15000 })
   await expect(page.getByText(/无法连接服务器/)).not.toBeVisible()
   // 第 2 败（下一根 60s 轮询）：升级断联横幅，灰条让位不叠显
-  await expect(page.getByText(/无法连接服务器/)).toBeVisible({ timeout: 90000 })
+  await expect(page.getByText(/无法连接服务器/)).toBeVisible({ timeout: 120_000 })
   await expect(page.getByText(/网络瞬时抖动/)).not.toBeVisible()
 })

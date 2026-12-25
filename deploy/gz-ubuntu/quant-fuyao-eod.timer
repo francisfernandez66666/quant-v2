@@ -1,0 +1,11 @@
+# quant-fuyao-eod.timer — 交易日 17:40（17:10 dataload keepalive 之后）盘后同步。
+[Unit]
+Description=Quant fuyao after-close daily sync schedule (Mon-Fri 17:40)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17:40:00
+Persistent=true
+Unit=quant-fuyao-eod.service
+
+[Install]
+WantedBy=timers.target

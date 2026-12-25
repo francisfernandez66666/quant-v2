@@ -676,7 +676,7 @@ func (e *Engine) storeDayKLine(code string, prevClose float64) ([]data.KLine, bo
 	// English: strip any bar dated today or later before anchoring — the live bar is attached by
 	// attachLiveBar downstream, and anchoring a partial same-day bar onto yesterday's close would fold
 	// today's move into the whole historical basis.
-	today := data.TradingDayDate(time.Now())
+	today := data.TradingDayDate(cntime.Now())
 	for len(raw) > 0 && raw[len(raw)-1].Date.Format("20060102") >= today {
 		raw = raw[:len(raw)-1]
 	}

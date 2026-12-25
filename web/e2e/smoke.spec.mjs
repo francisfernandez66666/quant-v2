@@ -18,8 +18,14 @@ async function login(page) {
     return
   }
   await page.goto('/#/')
-  // 已登录（存在侧栏菜单）：冒烟允许复用**本通道自己预置**的会话，但凭据在位时正常续跑
-  if (await page.locator('.app-shell .t-menu').count() > 0) return
+  // §T-09：已登录态以 .app-shell 真正可见为准（旧侧栏菜单后代选择器已随菜单改版缺席，
+  // 会把已登录误判成未登录而反复重启登录链，最终挂满整个用例超时）。
+  // 等待一小段时间给 hydration；shell 可见即复用**本通道自己预置**的 cookie 会话。
+  const loggedIn = await page.waitForFunction(() => {
+    const shell = document.querySelector('.app-shell')
+    return !!(shell && shell.getBoundingClientRect().height > 0)
+  }, null, { timeout: 2000 }).then(() => true).catch(() => false)
+  if (loggedIn) return
   const acct = page.getByPlaceholder('输入账号')
   const pwd = page.getByPlaceholder('输入密码')
   await acct.fill(USER)

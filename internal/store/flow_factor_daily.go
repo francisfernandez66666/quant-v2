@@ -11,7 +11,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // FlowFactorDailyRow 一行日级资金流/放量字段。指针 nil→NULL（NaN 弃权）。
@@ -48,7 +48,7 @@ func (d *DB) UpsertFlowFactorDaily(r FlowFactorDailyRow) error {
 		r.TradeDate, nnz(r.MarketFlowPct), nnz(r.SectorFlowPct),
 		nnz(r.RYest), nnz(r.RMa5), nnz(r.FlowMarketDelta), nnz(r.FlowSectorDelta),
 		nnz(r.VolSurgeDelta), r.Source,
-		time.Now().Format("2006-01-02 15:04:05"))
+		cntime.Now().Format("2006-01-02 15:04:05"))
 	if err != nil {
 		return fmt.Errorf("flow_factor_daily upsert: %w", err)
 	}
@@ -142,7 +142,7 @@ func (d *DB) UpsertFlowVolumeOnly(r FlowFactorDailyRow) error {
 		  source=excluded.source,
 		  updated_at=excluded.updated_at`,
 		r.TradeDate, nnz(r.RYest), nnz(r.RMa5), nnz(r.VolSurgeDelta), r.Source,
-		time.Now().Format("2006-01-02 15:04:05"))
+		cntime.Now().Format("2006-01-02 15:04:05"))
 	if err != nil {
 		return fmt.Errorf("flow_factor_daily volume-only upsert: %w", err)
 	}
@@ -169,7 +169,7 @@ func (d *DB) UpsertFlowMoneyOnly(r FlowFactorDailyRow) error {
 		  source=excluded.source, updated_at=excluded.updated_at`,
 		r.TradeDate, nnz(r.MarketFlowPct), nnz(r.SectorFlowPct),
 		nnz(r.FlowMarketDelta), nnz(r.FlowSectorDelta), r.Source,
-		time.Now().Format("2006-01-02 15:04:05"))
+		cntime.Now().Format("2006-01-02 15:04:05"))
 	if err != nil {
 		return fmt.Errorf("flow_factor_daily money-only upsert: %w", err)
 	}
@@ -197,7 +197,7 @@ func (d *DB) UpsertSectorFlowDaily(r SectorFlowDailyRow) error {
 		  net_inflow=excluded.net_inflow, amount=excluded.amount, delta=excluded.delta,
 		  updated_at=excluded.updated_at`,
 		r.TradeDate, r.Sector, r.NetInflow, r.Amount, r.Delta,
-		time.Now().Format("2006-01-02 15:04:05"))
+		cntime.Now().Format("2006-01-02 15:04:05"))
 	if err != nil {
 		return fmt.Errorf("sector_flow_daily upsert: %w", err)
 	}

@@ -15,7 +15,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // BacktestJob 一条回测任务（持久化到 backtest_jobs）。
@@ -45,9 +45,9 @@ type BacktestJob struct {
 // English: inserts or updates a backtest job (same kind+candidate_id overwrites, so reruns never duplicate).
 func (d *DB) UpsertBacktestJob(j *BacktestJob) error {
 	if j.StartedAt == "" {
-		j.StartedAt = time.Now().Format("2006-01-02 15:04:05")
+		j.StartedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
-	j.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
+	j.UpdatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	if j.Status == "done" || j.Status == "error" || j.Status == "interrupted" {
 		j.FinishedAt = j.UpdatedAt
 	}

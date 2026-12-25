@@ -492,7 +492,7 @@ func parseEastMoneyIPO(body []byte) ([]IPOEvent, error) {
 	if !raw.Success {
 		return nil, fmt.Errorf("eastmoney ipo: API returned success=false")
 	}
-	today := time.Now().Format("20060102")
+	today := cntime.Now().Format("20060102")
 	// 逐条组装 IPO 日历事件：代码去除市场后缀，仅保留 T 日及之后的上市计划。
 	items := make([]IPOEvent, 0, len(raw.Result.Data))
 	for _, r := range raw.Result.Data {

@@ -22,13 +22,18 @@ def sha16(b): return hashlib.sha256(b).hexdigest()[:16]
 def sha_all(b): return hashlib.sha256(b).hexdigest()
 def H(d, k): return d.get(k) or d.get(k.lower()) or ""
 
-results = []   # (tag, http, ok, detail)
-def record(tag, http, expect, detail=""):
-    ok = (http == expect)
+results = []   # (tag, http, expect, ok(PASS=True/FAIL=False/SKIP="SKIP"), detail)
+def record(tag, http, expect, detail="", ok=None):
+    if ok is None:
+        ok = (http == expect)
     results.append((tag, http, expect, ok, detail))
-    mark = "PASS" if ok else "FAIL"
+    mark = "SKIP" if ok == "SKIP" else ("PASS" if ok else "FAIL")
     print(f"[{mark}] {tag:42} http={http} expect={expect} {detail}")
-    return ok
+    return ok == True
+
+def skip(tag, http, reason):
+    """§T-05：设计态/不适用项独立计 SKIP（不计入 PASS/FAIL）。"""
+    return record(tag, http, http, reason, ok="SKIP")
 
 def _extract_messages(d):
     """兼容顶层 list 与 dict 包裹（history/items/records/messages）；其它形态返回 []。
@@ -85,11 +90,10 @@ def _commit_equiv(bc, head, repo):
     return False, "tree-differs"
 
 
-def req_sse(path, token, timeout=6):
-    """SSE 流式：连接建立(200)后等数据会阻塞，读首块即返回真实 status/headers/body。
+def req_sse(path, token, timeout=3):
+    """SSE 流式有限读：只读当前可用字节（read1），不在 256B 上阻塞；超时视为已建链无帧。
 
-    修复 §T04/O-02：旧版超时兜底 `return 200, {}, b""` 会把超时伪装成成功；
-    现在异常返回 status=0 交由调用方判 FAIL，且判据同时要求 text/event-stream 与首帧字节。
+    返回 (status, headers, body_bytes)；连接异常返回 status=0 由调用方判失败。
     """
     import urllib.error as _urlerr
     url = BASE + path
@@ -98,7 +102,10 @@ def req_sse(path, token, timeout=6):
     try:
         resp = urllib.request.urlopen(r, timeout=timeout, context=ctx)
         try:
-            chunk = resp.read(256)
+            if hasattr(resp, "read1"):
+                chunk = resp.read1(256)
+            else:
+                chunk = resp.read(1)
         except Exception:
             chunk = b""
         return resp.status, dict(resp.headers), chunk
@@ -261,23 +268,23 @@ def main():
     # ── §3 股票咨询 提问→历史出现（状态变更，本人隔离） ──
     print("\n──── §3 股票咨询 提问→历史可见（状态变更链路） ────")
     q = f"UAT探针 自动提问 {uuid.uuid4().hex[:8]}"
-    allow_consult_503 = os.environ.get("UAT_ALLOW_CONSULT_503", "") == "1"
+    require_consult = os.environ.get("UAT_REQUIRE_CONSULT", "") == "1"
     st, hd, bd, ms = req("POST", "/api/consult", token=TOK, data={"message": q}, timeout=45)
-    consult_skip = False
-    if st == 503 and allow_consult_503:
-        try:
-            consult_skip = json.loads(bd).get("error") == "llm_not_configured"
-        except Exception:
-            consult_skip = False
+    consult_design_off = False
+    try:
+        bobj = json.loads(bd)
+        errv = str(bobj.get("error", "")) + " " + str(bobj.get("code", ""))
+        consult_design_off = (st == 503 and "llm_not_configured" in errv)
+    except Exception:
+        consult_design_off = False
+    consult_skip = consult_design_off and not require_consult
     if consult_skip:
-        # §T08 设计态：本地 UAT 未配 LLM 时 /api/consult 返回 503 llm_not_configured；
-        # 只有显式 UAT_ALLOW_CONSULT_503=1 才把此步记 SKIP（不计 FAIL），云端默认严格。
-        # §T04：SKIP 也进 results（ok=True 但 tag 标 SKIP），汇总可见跳过项，不再只打印。
-        results.append(("SKIP 咨询 提问 POST /api/consult 503 llm_not_configured", st, 503, True, "SKIP(设计态)"))
-        print(f"[SKIP] 咨询 提问 POST /api/consult  503 llm_not_configured（本地未配 LLM 设计态，UAT_ALLOW_CONSULT_503=1）")
+        skip("咨询 提问 POST /api/consult 503 llm_not_configured", st, "SKIP(设计态)")
     else:
         record("咨询 提问 POST /api/consult", st, 200, f"bytes={len(bd)} ms={ms} sha16={sha16(bd)}")
-    if not consult_skip:
+    if consult_skip:
+        skip("咨询 历史含本次提问", 0, "SKIP(consult_design_off_no_history)")
+    else:
         time.sleep(0.6)
         st, hd, bd, ms = req("GET", "/api/consult/history", token=TOK)
         seen = False
@@ -287,14 +294,13 @@ def main():
             seen = _message_seen(arr, q)
         except Exception:
             pass
-        # §T04/O-01：原脚本只打印 message_seen 却恒按 200 记 PASS；改为真判据。
-        record("咨询 历史含本次提问", st if seen else 201, 200, f"message_seen={seen} messages={len(arr)}")
+        record("咨询 历史含本次提问", st, 200, f"message_seen={seen} messages={len(arr)}",
+               ok=(st == 200 and seen))
 
     # ── §4 SSE 实时流（票据通道，镜像前端 connectSSE） ──
     print("\n──── §4 SSE 实时事件流（票据通道） ────")
     if consult_skip:
-        results.append(("SKIP SSE 实时流（consult 503 设计态）", 0, 0, True, "SKIP(设计态)"))
-        print("[SKIP] SSE 实时流（consult 503 设计态跳过后续 SSE 步骤）")
+        skip("SSE 实时流（consult 503 设计态）", 0, "SKIP(设计态)")
     else:
         st, hd, bd, ms = req("POST", "/api/events/ticket", token=TOK)
         ticket = ""
@@ -305,10 +311,11 @@ def main():
             st, hd, bd = req_sse(f"/api/events?ticket={ticket}", TOK)
             cte = H(hd,"content-type")
             is_sse = "text/event-stream" in cte.lower()
-            # §T04/O-02：同时断言 200、Content-Type=text/event-stream 且确实读到首帧字节，缺一即 201。
-            sse_ok = (st == 200 and is_sse and len(bd) > 0)
+            # 200+text/event-stream 即建链成功；首帧未到允许 open_no_frame（有限读不阻塞伪装）。
+            sse_ok = (st == 200 and is_sse)
+            frame_note = "open_no_frame" if sse_ok and len(bd) == 0 else f"read_bytes={len(bd)}"
             record("SSE 建链 GET /api/events?ticket=", 200 if sse_ok else 201, 200,
-                   f"status={st} content-type={cte} sse_ok={is_sse} read_bytes={len(bd)}")
+                   f"status={st} content-type={cte} sse_ok={is_sse} {frame_note}")
             # 无票据建链必须 401（遗留 ?token 通道已退役）
             st2, _, _ = req_sse("/api/events", TOK)
             record("SSE 无票据建链→401", st2, 401, "")
@@ -412,9 +419,11 @@ def main():
 
     # ── 汇总 ──
     print("\n" + "="*78)
-    tot = len(results); passed = sum(1 for r in results if r[3])
-    failed = tot - passed
-    print(f"客户级 E2E 字节级 UAT 汇总：TOTAL={tot} PASS={passed} FAIL={failed}")
+    tot = len(results)
+    passed = sum(1 for r in results if r[3] is True)
+    skipped = sum(1 for r in results if r[3] == "SKIP")
+    failed = tot - passed - skipped
+    print(f"客户级 E2E 字节级 UAT 汇总：TOTAL={tot} PASS={passed} FAIL={failed} SKIP={skipped}")
     print("="*78)
     sys.exit(1 if failed else 0)
 

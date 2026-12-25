@@ -18,10 +18,13 @@ import argparse
 import datetime
 import json
 import os
+import sqlite3
 import sys
 import time
 
 DEFAULT_BUILD_DIR = os.environ.get("CARRIER_BUILD_DIR", "/opt/quant/carrier_build")
+DEFAULT_FUYAO_DB = os.environ.get("PREGEN_LOCAL_DB", "/var/lib/quant-trading-v2/trading.db")
+TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 
 
 def symbol_base(c):
@@ -125,10 +128,123 @@ def src_xq(miss):
     return out, "xq"
 
 
+def _parse_compact_day(s):
+    """YYYYMMDD -> date；非法返回 None。"""
+    s = str(s or "").strip()
+    if len(s) != 8 or not s.isdigit():
+        return None
+    try:
+        return datetime.date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+    except ValueError:
+        return None
+
+
+def _expand_dual(norm):
+    """纯 6 位 base map -> 双形态（纯6位 + .SH/.SZ 后缀 + SH/SZ 前缀）。"""
+    out = {}
+    for c, v in norm.items():
+        if not v:
+            continue
+        out[c] = v
+        for k in (suffix_shape(c), prefix_shape(c)):
+            if k:
+                out[k] = v
+    return out
+
+
+def _fuyao_official(db_path, target_day, symbols, max_age_days, min_cov_pct):
+    """从 ths_index_members 当日/最新快照生成官方行业/概念映射（纯 6 位 base map）。
+
+    返回 dict 或 None：
+      {"day": snap_day, "industry": {...}, "concept": {...},
+       "industry_ok": bool, "concept_ok": bool}
+    覆盖率分母是 symbols（池内票）；0=拒用由调用方保证（这里再兜一次）。
+    """
+    if max_age_days <= 0 or min_cov_pct <= 0 or not os.path.exists(db_path):
+        print("BUCKETS_FUYAO_SKIP reason=%s db=%s" % (
+            "disabled_or_zero" if max_age_days <= 0 or min_cov_pct <= 0 else "db_missing",
+            db_path))
+        return None
+    tday = _parse_compact_day(target_day)
+    if tday is None:
+        print("BUCKETS_FUYAO_SKIP reason=bad_target_day target_day=%r" % (target_day,))
+        return None
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
+    except sqlite3.Error as exc:
+        print("BUCKETS_FUYAO_SKIP reason=db_open_failed err=%r" % (exc,))
+        return None
+    try:
+        row = conn.execute("SELECT MAX(day) FROM ths_index_members").fetchone()
+        snap_day = str(row[0] or "") if row else ""
+        sday = _parse_compact_day(snap_day)
+        if sday is None:
+            print("BUCKETS_FUYAO_SKIP reason=no_snapshot")
+            return None
+        age_days = (tday - sday).days
+        if age_days < 0 or age_days > max_age_days:
+            print("BUCKETS_FUYAO_SKIP reason=stale snap_day=%s target_day=%s age_days=%d max_age_days=%d"
+                  % (snap_day, target_day, age_days, max_age_days))
+            return None
+        rows = conn.execute(
+            "SELECT index_code, index_name, tag, stock_code FROM ths_index_members WHERE day=?",
+            (snap_day,)).fetchall()
+    except sqlite3.Error as exc:
+        print("BUCKETS_FUYAO_SKIP reason=query_failed err=%r" % (exc,))
+        return None
+    finally:
+        conn.close()
+    # 分 tag 分概念名/成员数；同一指数可能因名称缺失跳过。
+    tag_members = {"industry": {}, "cn_concept": {}}
+    for idx_code, idx_name, tag, stock_code in rows:
+        tag = str(tag or "")
+        if tag not in tag_members:
+            continue
+        base = symbol_base(stock_code)
+        name = str(idx_name or "").strip()
+        if not base or not name:
+            continue
+        idx_code = str(idx_code or "")
+        ent = tag_members[tag].setdefault(idx_code, {"name": name, "stock": set()})
+        ent["stock"].add(base)
+    out = {}
+    for tag in ("industry", "cn_concept"):
+        counts = {code: len(ent["stock"]) for code, ent in tag_members[tag].items()}
+        # 一股多概念/行业：成员数升序（最具体），再按概念/指数 thscode 升序打破平局。
+        cand = {}
+        for code, ent in tag_members[tag].items():
+            for base in ent["stock"]:
+                cand.setdefault(base, []).append((counts[code], code, ent["name"]))
+        chosen = {}
+        for base, items in cand.items():
+            items.sort(key=lambda x: (x[0], x[1]))
+            chosen[base] = items[0][2]
+        out[tag] = chosen
+    denom = len(symbols)
+    ind_ok = False
+    con_ok = False
+    if denom > 0:
+        ind_cov = sum(1 for s in symbols if s in out["industry"]) * 100.0 / denom
+        con_cov = sum(1 for s in symbols if s in out["cn_concept"]) * 100.0 / denom
+        ind_ok = ind_cov >= min_cov_pct and bool(out["industry"])
+        con_ok = con_cov >= min_cov_pct and bool(out["cn_concept"])
+    else:
+        ind_cov = con_cov = 0.0
+    print("BUCKETS_FUYAO_READ snap_day=%s age_days=%d ind_cov=%.2f con_cov=%.2f "
+          "min_cov=%.2f ind_ok=%s con_ok=%s"
+          % (snap_day, (tday - sday).days, ind_cov, con_cov, min_cov_pct, ind_ok, con_ok))
+    return {"day": snap_day, "industry": out["industry"], "concept": out["cn_concept"],
+            "industry_ok": ind_ok, "concept_ok": con_ok}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", default=DEFAULT_BUILD_DIR)
+    # §FUYAO-BUCKETS（2026-12-25）：官方行业/概念成分只读源库；静态开关仍在 params 里。
+    ap.add_argument("--fuyao-db", default=DEFAULT_FUYAO_DB)
+    ap.add_argument("--target-day", default="")
     args = ap.parse_args()
+    target_day = args.target_day.strip() or datetime.datetime.now(TZ8).strftime("%Y%m%d")
     params_path = os.path.join(args.build_dir, "qmt_gateway", "local_executor_params.json")
     with open(params_path, "r", encoding="utf-8") as fh:
         doc = json.load(fh)
@@ -180,38 +296,71 @@ def main():
         base = symbol_base(k)
         if base and v:
             norm[base] = v
-    out = {}
-    for c, v in norm.items():
-        out[c] = v
-        for k in (suffix_shape(c), prefix_shape(c)):
-            if k:
-                out[k] = v
-    params["industry_map"] = out
-    params["concept_map"] = dict(out)
+    # §FUYAO-BUCKETS（2026-12-25）：官方行业/概念快照优先；开关关/无快照/超龄/行业覆盖不足
+    # 逐字节走旧多源结果。官方行业达标但概念覆盖不足时保留旧概念兼容值并打日志。
+    fuyao_day = None
+    if params.get("fuyao_buckets_enabled"):
+        max_age = int(params.get("fuyao_buckets_max_age_days") or 0)
+        min_cov = float(params.get("fuyao_buckets_min_coverage_pct") or 0.0)
+        off = _fuyao_official(args.fuyao_db, target_day, symbols, max_age, min_cov)
+        if off and off["industry_ok"]:
+            fuyao_day = off["day"]
+            # 行业：官方全表 + 旧多源只补官方缺失票（池内 symbols）。
+            ind_base = dict(off["industry"])
+            for s in symbols:
+                if s not in ind_base and s in norm:
+                    ind_base[s] = norm[s]
+            if off["concept_ok"]:
+                con_base = dict(off["concept"])
+                for s in symbols:
+                    if s not in con_base and s in norm:
+                        con_base[s] = norm[s]
+            else:
+                con_base = dict(norm)
+                print("BUCKETS_CONCEPT_FALLBACK reason=coverage_below_min min_cov=%s" % min_cov)
+            out_industry = _expand_dual(ind_base)
+            out_concept = _expand_dual(con_base)
+            sources = ["fuyao"] + sources
+        else:
+            print("BUCKETS_FUYAO_FALLBACK reason=%s" % (
+                "no_valid_snapshot" if not off else "industry_coverage_below_min"))
+            out_industry = _expand_dual(norm)
+            out_concept = dict(out_industry)
+    else:
+        out_industry = _expand_dual(norm)
+        out_concept = dict(out_industry)
+    params["industry_map"] = out_industry
+    params["concept_map"] = out_concept
     # §BUCKETS-MULTITENANT：市场级共享产物。扇出白名单会把 qmt_gateway/*.json
     # 原样带进每棵 staging；烘焙器读它注入 PARAMS，账号运行态空不再致命。
     buckets_path = os.path.join(os.path.dirname(params_path),
                                 "local_executor_buckets.json")
-    if out:
+    if out_industry or out_concept:
         # 只有查到行才覆盖共享产物：某次数据源全挂时保留上一版好表，
         # 绝不让一次失败把全部账号送进空桶 ABORT。
         buckets_doc = {
-            "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-            "industry_map": out,
-            "concept_map": dict(out),
+            "generated_at": datetime.datetime.now(TZ8).isoformat(timespec="seconds"),
+            "industry_map": out_industry,
+            "concept_map": out_concept,
         }
+        # fuyao_buckets_day 只在官方快照被采用时写顶层；旧路径不写=（覆盖即清除）。
+        # 绝不进静态 local_executor_params.json（运行态键规则）。
+        if fuyao_day:
+            buckets_doc["fuyao_buckets_day"] = fuyao_day
         tmp_path = buckets_path + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as fh:
             json.dump(buckets_doc, fh, ensure_ascii=True, indent=2)
         os.replace(tmp_path, buckets_path)
-        print("BUCKETS_SHARED_WRITTEN path=%s entries=%d" % (buckets_path, len(out)))
+        print("BUCKETS_SHARED_WRITTEN path=%s entries=%d fuyao_day=%s"
+              % (buckets_path, len(out_industry),
+                 buckets_doc.get("fuyao_buckets_day") or "none"))
     else:
         print("BUCKETS_SHARED_SKIP reason=no_rows keep_previous=1")
     json.dump(doc, open(params_path, "w", encoding="utf-8", newline=""),
               ensure_ascii=True, indent=2)
-    covered = sum(1 for s in symbols if s in out)
+    covered = sum(1 for s in symbols if s in out_industry)
     print("BUCKETS_RESULT covered=%d/%d entries=%d sources=%s"
-          % (covered, len(symbols), len(out), ",".join(sources) or "none"))
+          % (covered, len(symbols), len(out_industry), ",".join(sources) or "none"))
     return 0 if covered else 2
 
 

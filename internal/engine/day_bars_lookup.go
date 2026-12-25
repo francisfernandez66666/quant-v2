@@ -86,8 +86,8 @@ func (l *DayBarsLookup) Lookup(code string, count int) ([]data.KLine, bool) {
 	}
 	l.mu.Unlock()
 
-	end := data.TradingDayDate(time.Now())
-	start := time.Now().AddDate(0, 0, -dayBarsLookbackDays).Format("20060102")
+	end := data.TradingDayDate(cntime.Now())
+	start := cntime.Now().AddDate(0, 0, -dayBarsLookbackDays).Format("20060102")
 	rows, err := l.db.HfqBars(ts, start, end)
 	if err != nil {
 		// 查库失败不写缓存：下一轮重试，不把一次抖动固化 10 分钟（同 finaCache 的处理）。

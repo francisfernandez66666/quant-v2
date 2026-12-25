@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
@@ -148,7 +149,7 @@ func TestH4TrimSlotRetryableAfterSellFailure(t *testing.T) {
 	if n := exec.calls(); n != 3 {
 		t.Fatalf("重试轮应再次报单, attempts=%d", n)
 	}
-	if day := trimDone(); day != time.Now().Format("20060102") {
+	if day := trimDone(); day != cntime.Now().Format("20060102") { // 槽位键与生产同源北京日
 		t.Fatalf("§H4 卖单成功后才烧槽，realTrimDone 应=当日, got %q", day)
 	}
 

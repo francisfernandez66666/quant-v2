@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"quant-trading-v2/internal/cntime"
 	"strconv"
 	"time"
 
@@ -487,7 +488,7 @@ func (s *Scheduler) taskCommand(cfg config.SchedulerConfig, tk *store.ResearchTa
 		}
 		// §PRECALC：hithink_sync 标记 ⇒ 换成同花顺日线增量子命令（ths_daily 主源）。
 		if flag, _ := p["hithink_sync"].(bool); flag {
-			since := time.Now().AddDate(0, 0, -10).Format("20060102")
+			since := cntime.Now().AddDate(0, 0, -10).Format("20060102")
 			return bin, []string{"--db", dbPath, "--pyurl", pyurl, "hithink-sync",
 				"--kind", "daily-k-10d", "--since", since, "--tmp", "/tmp/hithink_dump"}, nil
 		}

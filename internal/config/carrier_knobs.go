@@ -1371,3 +1371,107 @@ func CarrierExecPriceFlashDevPct() float64 { return carrierExecPriceFlashDevPct 
 
 // CarrierExecPriceFlashWindowSec 返回插针保护观察窗（秒）。
 func CarrierExecPriceFlashWindowSec() int { return carrierExecPriceFlashWindowSec }
+
+// §FUYAO-SANDBOX（2026-12-25）：福耀（fuyao）数据管道批次 A/B/C 的 17 个静态旋钮。
+//
+// 口径（docs/PLAN_FUYAO_SANDBOX_OPTIMIZATION_20261225.md §2.5/§4）：
+//   - 全部默认关（false/0/0.0/{}），关态逐字节等价旧路径（可回滚）；
+//   - 四张 fuyao_*_bands 是普通静态键（空 map=新因子全部弃权），不进 FACTOR_TABLE_KEYS；
+//   - 真源链：本文件常量+访问器 → cmd/derive_carrier_params collectFuyao → derive 脚本 → JSON。
+const (
+	carrierFuyaoMetaEnabled         = false
+	carrierFuyaoMetaMaxAgeDays      = 0
+	carrierFuyaoBucketsEnabled      = false
+	carrierFuyaoBucketsMaxAgeDays   = 0
+	carrierFuyaoBucketsMinCoverage  = 0.0
+	carrierFuyaoFinEnabled          = false
+	carrierFuyaoNewsEnabled         = false
+	carrierFuyaoNewsMaxAgeDays      = 0
+	carrierFuyaoNewsRiskEnabled     = false
+	carrierFuyaoNewsRiskMinAbsScore = 0.0
+	carrierFuyaoLimitStatsEnabled   = false
+	carrierFuyaoHotlistEnabled      = false
+	carrierFuyaoHotlistMaxAgeDays   = 0
+)
+
+var (
+	carrierFuyaoFinBands        = map[string]interface{}{}
+	carrierFuyaoNewsBands       = map[string]interface{}{}
+	carrierFuyaoLimitStatsBands = map[string]interface{}{}
+	carrierFuyaoHotlistBands    = map[string]interface{}{}
+)
+
+// CarrierFuyaoMetaEnabled 返回官方 ticker 元数据覆盖开关（默认 false=走旧 listed_days）。
+func CarrierFuyaoMetaEnabled() bool { return carrierFuyaoMetaEnabled }
+
+// CarrierFuyaoMetaMaxAgeDays 返回 ths_tickers 快照最大允许年龄（0=拒用）。
+func CarrierFuyaoMetaMaxAgeDays() int { return carrierFuyaoMetaMaxAgeDays }
+
+// CarrierFuyaoBucketsEnabled 返回官方行业/概念桶表开关（默认 false=走旧多源）。
+func CarrierFuyaoBucketsEnabled() bool { return carrierFuyaoBucketsEnabled }
+
+// CarrierFuyaoBucketsMaxAgeDays 返回官方成分快照最大允许年龄（0=拒用）。
+func CarrierFuyaoBucketsMaxAgeDays() int { return carrierFuyaoBucketsMaxAgeDays }
+
+// CarrierFuyaoBucketsMinCoveragePct 返回官方映射覆盖率下限（0=拒用）。
+func CarrierFuyaoBucketsMinCoveragePct() float64 { return carrierFuyaoBucketsMinCoverage }
+
+// CarrierFuyaoFinEnabled 返回三表财务因子开关（默认 false）。
+func CarrierFuyaoFinEnabled() bool { return carrierFuyaoFinEnabled }
+
+// CarrierFuyaoFinBands 返回新金融因子 band 映射（空=全弃权）。
+func CarrierFuyaoFinBands() map[string]interface{} {
+	out := make(map[string]interface{}, len(carrierFuyaoFinBands))
+	for k, v := range carrierFuyaoFinBands {
+		out[k] = v
+	}
+	return out
+}
+
+// CarrierFuyaoNewsEnabled 返回公告/快讯新闻聚合开关（默认 false）。
+func CarrierFuyaoNewsEnabled() bool { return carrierFuyaoNewsEnabled }
+
+// CarrierFuyaoNewsBands 返回新新闻因子 band 映射（空=弃权）。
+func CarrierFuyaoNewsBands() map[string]interface{} {
+	out := make(map[string]interface{}, len(carrierFuyaoNewsBands))
+	for k, v := range carrierFuyaoNewsBands {
+		out[k] = v
+	}
+	return out
+}
+
+// CarrierFuyaoNewsMaxAgeDays 返回新闻聚合新度阈值（0=拒用）。
+func CarrierFuyaoNewsMaxAgeDays() int { return carrierFuyaoNewsMaxAgeDays }
+
+// CarrierFuyaoNewsRiskEnabled 返回负面事件并入风险名单开关（默认 false）。
+func CarrierFuyaoNewsRiskEnabled() bool { return carrierFuyaoNewsRiskEnabled }
+
+// CarrierFuyaoNewsRiskMinAbsScore 返回并入风险名单的最小绝对分（0=闸不成立）。
+func CarrierFuyaoNewsRiskMinAbsScore() float64 { return carrierFuyaoNewsRiskMinAbsScore }
+
+// CarrierFuyaoLimitStatsEnabled 返回涨停统计序列开关（默认 false）。
+func CarrierFuyaoLimitStatsEnabled() bool { return carrierFuyaoLimitStatsEnabled }
+
+// CarrierFuyaoLimitStatsBands 返回涨停统计 scalar 因子 band 映射（空=弃权）。
+func CarrierFuyaoLimitStatsBands() map[string]interface{} {
+	out := make(map[string]interface{}, len(carrierFuyaoLimitStatsBands))
+	for k, v := range carrierFuyaoLimitStatsBands {
+		out[k] = v
+	}
+	return out
+}
+
+// CarrierFuyaoHotlistEnabled 返回热榜标量因子开关（默认 false）。
+func CarrierFuyaoHotlistEnabled() bool { return carrierFuyaoHotlistEnabled }
+
+// CarrierFuyaoHotlistMaxAgeDays 返回热榜日新度阈值（0=拒用）。
+func CarrierFuyaoHotlistMaxAgeDays() int { return carrierFuyaoHotlistMaxAgeDays }
+
+// CarrierFuyaoHotlistBands 返回热榜因子 band 映射（空=弃权）。
+func CarrierFuyaoHotlistBands() map[string]interface{} {
+	out := make(map[string]interface{}, len(carrierFuyaoHotlistBands))
+	for k, v := range carrierFuyaoHotlistBands {
+		out[k] = v
+	}
+	return out
+}

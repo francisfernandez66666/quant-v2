@@ -12,6 +12,7 @@ package data
 
 import (
 	"fmt"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"time"
 )
@@ -63,7 +64,7 @@ func (dc *DataCoordinator) SyncConcepts(st ConceptStore, limit int) (ConceptSync
 		concepts = concepts[:limit]
 	}
 	for _, b := range concepts {
-		updatedAt := time.Now().Format(time.RFC3339)
+		updatedAt := cntime.Now().Format(time.RFC3339)
 		list, berr := hk.GetBoardStocks(b.Code, 1000)
 		if berr != nil {
 			res.Failed++

@@ -129,6 +129,29 @@ class StaticDefaults(unittest.TestCase):
         self.assertEqual(float(lex.PARAMS["stop_loss_stress_vwap_pct"]), -1.0)
         self.assertTrue(lex.PARAMS["stop_loss_probe_guard_enabled"])
 
+    def test_fuyao_knobs_default_off(self):
+        """FUYAO-SANDBOX 2026-12-25 (batches A/B/C): all 17 static keys default off."""
+        off_keys = [
+            "fuyao_meta_enabled", "fuyao_buckets_enabled",
+            "fuyao_fin_enabled", "fuyao_news_enabled", "fuyao_news_risk_enabled",
+            "fuyao_limit_stats_enabled", "fuyao_hotlist_enabled",
+        ]
+        zero_keys = [
+            "fuyao_meta_max_age_days", "fuyao_buckets_max_age_days",
+            "fuyao_buckets_min_coverage_pct", "fuyao_news_max_age_days",
+            "fuyao_news_risk_min_abs_score", "fuyao_hotlist_max_age_days",
+        ]
+        empty_maps = [
+            "fuyao_fin_bands", "fuyao_news_bands",
+            "fuyao_limit_stats_bands", "fuyao_hotlist_bands",
+        ]
+        for key in off_keys:
+            self.assertIs(lex.PARAMS[key], False, key)
+        for key in zero_keys:
+            self.assertEqual(lex.PARAMS[key], 0, key)
+        for key in empty_maps:
+            self.assertEqual(lex.PARAMS[key], {}, key)
+
     def test_production_rule_arm(self):
         arm = lex.PARAMS["rule_arm"]
         self.assertEqual(arm["double_bump"], "live")
@@ -291,7 +314,8 @@ class CombinationInvariants(unittest.TestCase):
             self.assertIsNone(lex._tp_blowoff_line(legacy, ctx, 11.0, 10.0, 8.0))
 
     def test_runtime_keys_absent_from_baked_params(self):
-        for key in ("legacy_position_codes", "sell_obs_snapshot", "t_anchor_book"):
+        for key in ("legacy_position_codes", "sell_obs_snapshot", "t_anchor_book",
+                    "fuyao_buckets_day"):
             self.assertNotIn(key, lex.PARAMS)
 
     def test_protocol_matrix_doc_exists_and_lists_28_knobs(self):

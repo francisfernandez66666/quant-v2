@@ -23,6 +23,7 @@ package engine
 
 import (
 	"fmt"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"time"
 
@@ -227,7 +228,7 @@ func (e *Engine) pushTradeLevelWithoutPositions(sendTo string, ctrl *trading.Con
 		// 空仓路径不做战法过滤（买入建议压根没生成），如实报 0 而不是省略键，
 		// 免得前端把"没带这个键"与"滤了 0 条"混成同一个读数。
 		"filtered_by_switch": 0,
-		"time":               time.Now().Format("15:04:05"),
+		"time":               cntime.Now().Format("15:04:05"),
 	})
 }
 

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"syscall"
 	"time"
 	_ "time/tzdata" // §TZ1 内嵌 IANA 时区库：Windows/精简容器保证 Asia/Shanghai 可加载
@@ -41,7 +42,7 @@ func main() {
 			time.Local = loc
 		}
 		log.Printf("[researchd] 进程时区已固定为 Asia/Shanghai (北京时间), 当前 %s",
-			time.Now().Format("2006-01-02 15:04:05 -07:00"))
+			cntime.Now().Format("2006-01-02 15:04:05 -07:00"))
 	}
 
 	dataDir := os.Getenv("QUANT_DATA_DIR")

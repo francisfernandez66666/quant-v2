@@ -12,8 +12,8 @@ package combat_agent
 
 import (
 	"math"
+	"quant-trading-v2/internal/cntime"
 	"sync"
-	"time"
 
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
@@ -100,7 +100,7 @@ func (w *DoubleBumpWatcher) Confirm(code string, md *strategy_engine.StockMarket
 		cumVol = md.Quote.Volume / 100 // 股 → 手，与 buildIntradayB 口径一致
 	}
 
-	day := data.TradingDayDate(time.Now())
+	day := data.TradingDayDate(cntime.Now())
 
 	w.mu.Lock()
 	defer w.mu.Unlock()

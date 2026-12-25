@@ -10,10 +10,11 @@ func TestBoxHeartbeatRichFieldsSurviveBareHeartbeat(t *testing.T) {
 	s := heartbeatTestServer(t)
 	t1 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	age := int64(12)
+	logAt := t1.Add(-12 * time.Second).Format(time.RFC3339)
 	s.recordBoxHeartbeat("u_1", qmtReportEvent{
 		Type: "heartbeat", At: "2026-12-18T18:00:00+08:00",
 		ClientProc: "running", StrategyVersion: "v900-20261218",
-		StrategyLogAt: "2026-12-18T17:59:55+08:00", StrategyLogAgeSec: &age,
+		StrategyLogAt: logAt, StrategyLogAgeSec: &age,
 	}, t1)
 	t2 := t1.Add(time.Minute)
 	s.recordBoxHeartbeat("u_1", qmtReportEvent{
@@ -22,7 +23,7 @@ func TestBoxHeartbeatRichFieldsSurviveBareHeartbeat(t *testing.T) {
 	}, t2)
 	out := s.boxHeartbeatReadout("u_1", t2)
 	if out.ClientProc != "running" || out.StrategyVersion != "v900-20261218" ||
-		out.StrategyLogAt == "" || out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != 12 {
+		out.StrategyLogAt == "" || out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != 72 {
 		t.Fatalf("bare heartbeat wiped rich fields: %+v", out)
 	}
 	if out.BoxAt != "2026-12-18T18:01:00+08:00" {

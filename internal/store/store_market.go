@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
-	"time"
+	"quant-trading-v2/internal/cntime"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（driver 名 "sqlite"）
 )
@@ -270,7 +270,7 @@ func (d *DB) StockMetaStats() (StockMetaStats, error) {
 // (~244 trading days), the proxy for "research-ready": B3/B5 factor assembly and
 // depth scanning depend on stocks with recent daily data.）
 func (d *DB) ReadyStockCount() (int, error) {
-	cutoff := time.Now().AddDate(-1, 0, 0).Format("20060102")
+	cutoff := cntime.Now().AddDate(-1, 0, 0).Format("20060102")
 	var n int
 	err := d.db.QueryRow(`SELECT COUNT(DISTINCT ts_code) FROM daily WHERE trade_date >= ?`, cutoff).Scan(&n)
 	return n, err

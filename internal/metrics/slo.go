@@ -9,8 +9,8 @@ package metrics
 import (
 	"encoding/json"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
-	"time"
 
 	"quant-trading-v2/internal/fileutil"
 	"quant-trading-v2/internal/opslog"
@@ -51,7 +51,7 @@ const sloAvailabilityTarget = 99.5
 // from latency samples; LLM success = ok/(ok+fail) ×100 (no samples → 100).
 func SLOCompute(in SLOInput) SLOResult {
 	if in.ReportDay == "" {
-		in.ReportDay = time.Now().Format("2006-01-02")
+		in.ReportDay = cntime.Now().Format("2006-01-02")
 	}
 	avail := 100.0
 	if in.SessionSec > 0 {
@@ -73,7 +73,7 @@ func SLOCompute(in SLOInput) SLOResult {
 		BreakerSec:        in.BreakerSec,
 		SettlementDiffs:   in.SettlementDiffs,
 		LLMSuccessRatePct: llmRate,
-		GeneratedAt:       time.Now().Format("2006-01-02 15:04:05"),
+		GeneratedAt:       cntime.Now().Format("2006-01-02 15:04:05"),
 	}
 }
 

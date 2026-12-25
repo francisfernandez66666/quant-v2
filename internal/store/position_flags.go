@@ -21,7 +21,7 @@
 package store
 
 import (
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // PositionFlag 单只持仓的人工标记。
@@ -43,7 +43,7 @@ func (d *DB) SetPositionFlag(tsCode, userID string, holdOnly, defensive *bool, p
 	if holdOnly == nil && defensive == nil && priority == nil {
 		return false, nil
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	_, err := d.db.Exec(`
 		INSERT INTO position_flags(ts_code, user_id, hold_only, defensive, priority, updated_at)
 		VALUES(?, ?, COALESCE(?, 0), COALESCE(?, 0), COALESCE(?, 0), ?)

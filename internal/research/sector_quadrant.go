@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strconv"
 	"time"
@@ -397,7 +398,7 @@ func RunSectorQuadrant(o SectorQuadrantRunOptions) (SectorQuadrantReport, error)
 		return rep, fmt.Errorf("四象限任务缺少 live.db")
 	}
 	if o.Until == "" {
-		o.Until = time.Now().Format("20060102")
+		o.Until = cntime.Now().Format("20060102")
 	}
 	if o.WindowDays <= 0 {
 		o.WindowDays = sqDefaultWindowDays
@@ -449,7 +450,7 @@ func RunSectorQuadrant(o SectorQuadrantRunOptions) (SectorQuadrantReport, error)
 		OffenseTRate: rep.Best.TRate,
 		MaxDD:        rep.Best.MaxDD,
 		Objective:    rep.Best.Objective,
-		CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
+		CreatedAt:    cntime.Now().Format("2006-01-02 15:04:05"),
 	}
 	id, err := o.LiveDB.SaveSectorQuadrantEval(row)
 	if err != nil {
@@ -647,7 +648,7 @@ func ApplySectorQuadrantShadow(dataDir string, c *store.Candidate) error {
 	snapshotBeforeWrite(dataDir)
 	doc := SectorQuadrantShadow{
 		CandidateID: c.ID,
-		AppliedAt:   time.Now().Format("2006-01-02 15:04:05"),
+		AppliedAt:   cntime.Now().Format("2006-01-02 15:04:05"),
 		Status:      "shadow",
 		ObserveDays: sqShadowObserveDays,
 		Shadow:      p,

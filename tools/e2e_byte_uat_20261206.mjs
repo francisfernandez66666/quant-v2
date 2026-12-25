@@ -43,6 +43,12 @@ fs.mkdirSync(SHOTS, { recursive: true })
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex')
 const clip = (s, n = 160) => (s.length > n ? s.slice(0, n) + `…(+${s.length - n}B)` : s)
 
+// §T-01：本地未配 LLM 的 /api/consult 503 llm_not_configured 是设计态，不计入真实 5xx。
+function isDesignOffConsult(r) {
+  return !!r && r.status === 503 && String(r.path || '').split('?')[0] === '/api/consult' &&
+    /llm_not_configured/.test(r.head || '')
+}
+
 let netLog = []
 let consoleErrors = []
 let pageErrors = []
@@ -151,7 +157,8 @@ async function step(name, fn, opts = {}) {
   await settle(300)
   const dom = await domEvidence(name)
   const reqs = netLog.slice()
-  const api5xx = reqs.filter((r) => r.status >= 500)
+  const design5xx = reqs.filter(isDesignOffConsult)
+  const api5xx = reqs.filter((r) => r.status >= 500 && !isDesignOffConsult(r))
   const api4xx = reqs.filter((r) => r.status >= 400 && r.status < 500)
   const expect = opts.expect || {}
   const expectFails = []
@@ -174,6 +181,7 @@ async function step(name, fn, opts = {}) {
     ...dom,
     ...detail,
     api5xx: api5xx.map((r) => `${r.method} ${r.path} -> ${r.status}`),
+    design5xx: design5xx.map((r) => `${r.method} ${r.path} -> ${r.status}`),
     api4xx: api4xx.map((r) => `${r.method} ${r.path} -> ${r.status}`),
     consoleErrors,
     pageErrors,
@@ -182,7 +190,7 @@ async function step(name, fn, opts = {}) {
   steps.push(rec)
   console.log(
     `[${ok ? 'OK ' : 'ERR'}] S${String(stepNo).padStart(2)} ${name.padEnd(34)} ` +
-      `net=${String(reqs.length).padStart(3)} 5xx=${api5xx.length} 4xx=${api4xx.length} ` +
+      `net=${String(reqs.length).padStart(3)} 5xx=${api5xx.length} design503=${design5xx.length} 4xx=${api4xx.length} ` +
       `text=${dom.bodyTextBytes}B sha=${dom.bodyTextSha256.slice(0, 10)} ${err ? 'err=' + err : ''}`
   )
   if (fails.length) console.log(`        fails: ${fails.join(' | ')}`)
@@ -379,13 +387,13 @@ await step('股票咨询·输入并发送问题', async () => {
   }
   const body = await page.locator('body').innerText()
   const consultRow = netLog.find((r) => r.path.split('?')[0] === '/api/consult')
-  const designOff = consultStatus === 503 && !!consultRow && /llm_not_configured/.test(consultRow.head || '')
-  // §T08-20261220：本地未配 LLM 时 503 {"error":"llm_not_configured"} 是设计态；
-  // 只在响应体确实命中该错误码时记为 INFO/SKIP，绝不把任意 503 伪装成通过。
-  if (designOff) {
-    test.info().annotations.push({ type: 'consult-design-state', description: '本地未配 LLM：/api/consult 503 llm_not_configured（设计态，不计 FAIL）' })
+  const designOff = isDesignOffConsult(consultRow) && consultStatus === 503
+  // §T01-20261225：本地未配 LLM 时 503 {"error":"llm_not_configured"} 是设计态，只作数据记录，
+  // 不再调用未定义的 Playwright `test` 全局（独立 node 脚本）。
+  return {
+    bodyLen: body.length, sendDisabled: disabled, consultStatus, consultDesignOff: designOff,
+    annotations: designOff ? ['consult-design-state'] : [],
   }
-  return { bodyLen: body.length, sendDisabled: disabled, consultStatus, consultDesignOff: designOff }
 }, {
   // 只断言"请求确实发出"：生产 LLM 回包可能超过取证窗口，回包状态单独记在 consultStatus。
   expect: { '/api/consult': 'issued' },
@@ -485,6 +493,7 @@ const summary = {
   uniqueEndpoints: [...new Set(steps.flatMap((s) => s.requests.map((r) => `${r.method} ${r.path.split('?')[0]}`)))].length,
   whiteScreens: steps.filter((s) => s.whiteScreen).map((s) => s.name),
   api5xx: [...new Set(steps.flatMap((s) => s.api5xx))],
+  design5xx: [...new Set(steps.flatMap((s) => s.design5xx || []))],
   api4xx: [...new Set(steps.flatMap((s) => s.api4xx))],
   pageErrors: [...new Set(steps.flatMap((s) => s.pageErrors))],
 }
@@ -497,7 +506,7 @@ md.push('')
 md.push(`- 站点：\`${BASE}\`　账号：\`${USER}\``)
 md.push(`- 步骤：**${summary.totalSteps}**，通过 **${summary.okSteps}**，失败 **${summary.failSteps.length}**`)
 md.push(`- 前后端交互：**${summary.totalApiRequests}** 次 / 去重端点 **${summary.uniqueEndpoints}** / 响应总字节 **${summary.totalResponseBytes}**`)
-md.push(`- 白屏：${summary.whiteScreens.length}　5xx：${summary.api5xx.length}　页面异常：${summary.pageErrors.length}`)
+md.push(`- 白屏：${summary.whiteScreens.length}　5xx：${summary.api5xx.length}　设计态503：${summary.design5xx.length}　页面异常：${summary.pageErrors.length}`)
 md.push('')
 md.push('| # | 步骤 | 结果 | 请求数 | 可见文本 | 文本SHA256 | #app字节 | 截图SHA256 | 耗时 |')
 md.push('|---|---|---|---|---|---|---|---|---|')

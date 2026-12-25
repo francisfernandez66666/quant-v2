@@ -7,7 +7,7 @@ package paper
 
 import (
 	"path/filepath"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // NewGoldTestEngine 构造黄金桥接测试用的最小自动模拟盘引擎。
@@ -35,7 +35,7 @@ func (e *Engine) SeedGoldTestHolding(code, name string, qty int, price float64) 
 	if e.positions == nil {
 		e.positions = make(map[string]*Position)
 	}
-	yesterday := time.Now().AddDate(0, 0, -1)
+	yesterday := cntime.Now().AddDate(0, 0, -1)
 	e.positions[code] = &Position{
 		Code: code, Name: name, Qty: qty, CostPrice: price,
 		Cost: float64(qty) * price, SignalPrice: price,

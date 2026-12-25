@@ -764,6 +764,23 @@ MINUTE_MACD_OBSERVE_KEYS = (
 )
 MAPPING.extend([(key, (key,), None) for key in MINUTE_MACD_OBSERVE_KEYS])
 
+# §FUYAO-SANDBOX（2026-12-25）：福耀数据管道批次 A/B/C 的 17 个静态旋钮。
+# 真源在 internal/config/carrier_knobs.go 的 CarrierFuyao* 访问器，经
+# cmd/derive_carrier_params 的 collectFuyao 导出；这里只做恒等映射、不给值。
+# 四张 fuyao_*_bands 是普通静态键（空 map=新因子弃权），不进 FACTOR_TABLE_KEYS。
+FUYAO_KEYS = (
+    "fuyao_meta_enabled", "fuyao_meta_max_age_days",
+    "fuyao_buckets_enabled", "fuyao_buckets_max_age_days",
+    "fuyao_buckets_min_coverage_pct",
+    "fuyao_fin_enabled", "fuyao_fin_bands",
+    "fuyao_news_enabled", "fuyao_news_bands", "fuyao_news_max_age_days",
+    "fuyao_news_risk_enabled", "fuyao_news_risk_min_abs_score",
+    "fuyao_limit_stats_enabled", "fuyao_limit_stats_bands",
+    "fuyao_hotlist_enabled", "fuyao_hotlist_max_age_days",
+    "fuyao_hotlist_bands",
+)
+MAPPING.extend([(key, (key,), None) for key in FUYAO_KEYS])
+
 # ld_* 那一族的**换名**：同一枚 Go 常量在两条移植腿上叫不同名字。
 # 元组是 (Go 键, ladder 侧的名字)；Go 键自己那一份已经由上面两段供到（rules_form 读的就是它），
 # 这里**只加第二个名字**——一处值、两个键名，不是两处来源。

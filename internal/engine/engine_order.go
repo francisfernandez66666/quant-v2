@@ -432,7 +432,7 @@ func (e *Engine) dynamicBuyQty(sig combat_agent.Signal, price, buyScale float64,
 			indVal[ind] += v
 		}
 	}
-	pend, err := st.PendingBuys(uid, data.TradingDayDate(time.Now()))
+	pend, err := st.PendingBuys(uid, data.TradingDayDate(cntime.Now()))
 	if err != nil {
 		log.Printf("[qmt] %s §DYN-TARGET 跳过：在途买单读取失败（连续信号会穿透目标）：%v", sig.Code, err)
 		opslog.DayOnce("dyntarget-pendread:"+sig.Code, func() {
@@ -953,7 +953,7 @@ func (e *Engine) autoPlaceScaled(sig combat_agent.Signal, live map[string]*data.
 	premium := 0.0
 	if vwapOK {
 		vwapSource = "quote"
-		vwapAsOf = time.Now().Format(time.RFC3339)
+		vwapAsOf = cntime.Now().Format(time.RFC3339)
 		// 信号价口径的溢价**只作留痕**（落库列 signal_vwap_premium_pct 的既有语义）；
 		// 执法判定已下移到下面那段"委托价口径"，否则会出现"信号价合规、挂单价却高出 8%"的空闸。
 		premium = (signalPrice - vwap) / vwap * 100

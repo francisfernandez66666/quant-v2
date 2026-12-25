@@ -2,8 +2,8 @@
 package combat_agent
 
 import (
+	"quant-trading-v2/internal/cntime"
 	"strings"
-	"time"
 
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
@@ -211,7 +211,7 @@ func mdEmpty(md *strategy_engine.StockMarketData) bool {
 func (a *Agent) momentumPrevious(code string) (float64, bool) {
 	a.momentumPrevMu.Lock()
 	defer a.momentumPrevMu.Unlock()
-	day := data.TradingDayDate(time.Now())
+	day := data.TradingDayDate(cntime.Now())
 	if a.momentumPrevDay != day {
 		// 跨交易日：重置历史，避免把上一交易日的动量带到今天
 		// English: new trading day resets history so yesterday's momentum isn't carried into today.
@@ -230,7 +230,7 @@ func (a *Agent) momentumPrevious(code string) (float64, bool) {
 func (a *Agent) momentumRecord(code string, score float64) {
 	a.momentumPrevMu.Lock()
 	defer a.momentumPrevMu.Unlock()
-	day := data.TradingDayDate(time.Now())
+	day := data.TradingDayDate(cntime.Now())
 	if a.momentumPrevDay != day {
 		a.momentumPrev = make(map[string]float64)
 		a.momentumPrevDay = day

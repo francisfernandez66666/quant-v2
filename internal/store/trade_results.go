@@ -23,8 +23,8 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"quant-trading-v2/internal/cntime"
 	"strings"
-	"time"
 )
 
 // TradeResult 台账行（一行 = 一笔买入成交 + 它的闭环进度）。
@@ -361,7 +361,7 @@ func (d *DB) RebuildTradeResultsForCode(userID, code string) (int, error) {
 	// 重放：与 ApplyRealFill 的持仓维护同式（加权成本），台账随行写。
 	var posQty int
 	var posAmount float64 // 含费累计成本账（加权成本 = posAmount/posQty）
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	n := 0
 	for _, fr := range stream {
 		f := fr.f

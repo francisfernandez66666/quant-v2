@@ -10,8 +10,8 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"quant-trading-v2/internal/cntime"
 	"sync"
-	"time"
 
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
@@ -64,7 +64,7 @@ func newSignalStore(path string) *signalStore {
 		return s
 	}
 	// 仅载入当前交易日的固化信号（昨日数据一律忽略），按 code@strategy 建索引。
-	if f.TradingDay != data.TradingDayDate(time.Now()) {
+	if f.TradingDay != data.TradingDayDate(cntime.Now()) {
 		return s
 	}
 	for _, sig := range f.Signals {
@@ -191,7 +191,7 @@ func (s *signalStore) save() {
 		return
 	}
 	f := signalStoreFile{
-		TradingDay:  data.TradingDayDate(time.Now()),
+		TradingDay:  data.TradingDayDate(cntime.Now()),
 		Signals:     make([]combat_agent.Signal, 0, len(s.byKey)),
 		Invalidated: make([]string, 0, len(s.invalidated)),
 	}

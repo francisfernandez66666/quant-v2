@@ -78,6 +78,6 @@ func (s *Server) handleRiskGates(w http.ResponseWriter, r *http.Request) {
 		"disabled_gates": disabled, "gates_config_unset": configUnset,
 		"top_gate":  topGate,
 		"all_gates": risk.AllRiskGates(),
-		"time":      time.Now().Format("15:04:05"),
+		"time":      cntime.Now().Format("15:04:05"),
 	})
 }

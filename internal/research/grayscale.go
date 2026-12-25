@@ -14,8 +14,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"strconv"
-	"time"
 
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/store"
@@ -106,7 +106,7 @@ func ApplyGrayscale(dataDir string, c *store.Candidate) error {
 			ID:              "gfac_" + strconv.FormatInt(c.ID, 10),
 			Name:            "灰度因子#" + strconv.FormatInt(c.ID, 10),
 			CandID:          c.ID,
-			EnteredAt:       time.Now().Format("2006-01-02 15:04:05"),
+			EnteredAt:       cntime.Now().Format("2006-01-02 15:04:05"),
 			ObservationDays: defaultObservationDays,
 			Factors:         factors,
 			Weights:         payload.Weights,
@@ -130,7 +130,7 @@ func ApplyGrayscale(dataDir string, c *store.Candidate) error {
 			ID:              "gpat_" + strconv.FormatInt(c.ID, 10),
 			Name:            "灰度形态#" + strconv.FormatInt(c.ID, 10),
 			CandID:          c.ID,
-			EnteredAt:       time.Now().Format("2006-01-02 15:04:05"),
+			EnteredAt:       cntime.Now().Format("2006-01-02 15:04:05"),
 			ObservationDays: defaultObservationDays,
 			Conds:           conds,
 			Enabled:         true,

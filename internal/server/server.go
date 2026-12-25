@@ -1136,8 +1136,9 @@ func (s *Server) handleLivez(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]interface{}{"ok": true, "build": s.buildCommit})
 }
 
-// handleReadyz §F-13：依赖就绪（db/market/gateway），任一坏回 503。
-// gateway 取运营账号 QMT 控制器的最近一次探测结果（LastProbeOK）；未接入实盘即 false。
+// handleReadyz §F-13：进程就绪（db/market），任一坏回 503。
+// gateway 取运营账号 QMT 控制器的最近一次探测结果（LastProbeOK），仅作运营观测位；
+// 真实交易腿在 carrier 盒子自闭环，收盘后 strategy_log 停更不得把云端判成 503。
 // 只出布尔，不出网关地址/token/持仓等任何业务信息。
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	dbOK := false
@@ -1167,7 +1168,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	ok := dbOK && marketOK && gatewayOK
+	ok := dbOK && marketOK
 	status := http.StatusOK
 	if !ok {
 		status = http.StatusServiceUnavailable

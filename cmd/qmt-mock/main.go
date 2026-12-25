@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
 	"sync"
@@ -284,7 +285,7 @@ func (b *book) applyFill(o *order, price float64) (fillRecord, bool) {
 	}
 	fr := fillRecord{
 		OrderID: o.OrderID, Code: o.Code, Side: o.Side, Price: price, Qty: o.Qty,
-		Amount: amt, TradedAt: time.Now().Format(time.RFC3339),
+		Amount: amt, TradedAt: cntime.Now().Format(time.RFC3339),
 		Serial: fmt.Sprintf("SER%06d", b.nextSer), SignalID: o.SignalID,
 		Fee: mockFee, StampTax: mockStamp,
 	}
@@ -328,7 +329,7 @@ func (b *book) snapshotPositions() []map[string]interface{} {
 			"highest_price": round2(p.HighestPrice),
 			"strategy":      "",
 			"signal_id":     "",
-			"updated_at":    time.Now().Format(time.RFC3339),
+			"updated_at":    cntime.Now().Format(time.RFC3339),
 		})
 	}
 	return out
@@ -448,14 +449,14 @@ func main() {
 func pushBookSnapshot(b *book, push func(map[string]interface{})) {
 	if pos := b.snapshotPositions(); len(pos) >= 0 {
 		push(map[string]interface{}{"type": "positions", "positions": pos,
-			"at": time.Now().Format(time.RFC3339)})
+			"at": cntime.Now().Format(time.RFC3339)})
 	}
 	push(map[string]interface{}{"type": "account", "asset": map[string]interface{}{
 		"cash":         b.snapshotCash(),
 		"frozen_cash":  0.0,
 		"total_asset":  b.snapshotCash() + bookMarketValue(b),
 		"market_value": bookMarketValue(b),
-	}, "at": time.Now().Format(time.RFC3339)})
+	}, "at": cntime.Now().Format(time.RFC3339)})
 }
 
 // bookMarketValue 汇总当前持仓市值（§P2-14 account 事件 total_asset 口径）。
@@ -476,7 +477,7 @@ func orderEvent(o *order, status string) map[string]interface{} {
 	return map[string]interface{}{
 		"type": "order", "order_id": o.OrderID, "code": o.Code, "side": o.Side,
 		"status": status, "price": o.Price, "qty": o.Qty,
-		"signal_id": o.SignalID, "at": time.Now().Format(time.RFC3339),
+		"signal_id": o.SignalID, "at": cntime.Now().Format(time.RFC3339),
 	}
 }
 
@@ -695,7 +696,7 @@ func (b *book) dispatchEnqueueOrder(signalID, code, side, strategy string, price
 	b.dispatch = append(b.dispatch, dispatchItem{
 		Seq: seq, SignalID: signalID, Kind: "order", Code: code, Side: side,
 		Price: price, Qty: qty, Strategy: strategy, Status: "pending",
-		CreatedAt: time.Now().Format(time.RFC3339),
+		CreatedAt: cntime.Now().Format(time.RFC3339),
 	})
 	return seq, nil
 }
@@ -709,7 +710,7 @@ func (b *book) dispatchEnqueueGeneric(kind, signalID, orderID, code, side string
 	b.nextDispatch++
 	b.dispatch = append(b.dispatch, dispatchItem{
 		Seq: seq, SignalID: signalID, Kind: kind, Code: code, Side: side,
-		OrderID: orderID, Status: "pending", CreatedAt: time.Now().Format(time.RFC3339),
+		OrderID: orderID, Status: "pending", CreatedAt: cntime.Now().Format(time.RFC3339),
 	})
 	return seq
 }
@@ -788,7 +789,7 @@ func buildHandler(b *book, token string, delay time.Duration, push func(map[stri
 			ab = "xt"
 		}
 		writeJSON(w, map[string]interface{}{
-			"ok": true, "broker_connected": true, "ts": time.Now().Format(time.RFC3339),
+			"ok": true, "broker_connected": true, "ts": cntime.Now().Format(time.RFC3339),
 			"broker": ab, "broker_mode": ab, "xt_connected": true, "queued_connected": true,
 			// §ENH-5：feed_connected 仅为观察字段——Go 侧 Health() 判定 ok&&broker_connected
 			// 不含它，行情通道状态绝不参与交易熔断（防 §GAP2-W1 面被行情污染）。
@@ -974,7 +975,7 @@ func buildHandler(b *book, token string, delay time.Duration, push func(map[stri
 			Amount: req.Amount, Status: "已报", CreatedAt: req.CreatedAt,
 		}
 		if o.CreatedAt == "" {
-			o.CreatedAt = time.Now().Format(time.RFC3339)
+			o.CreatedAt = cntime.Now().Format(time.RFC3339)
 		}
 		b.mu.Lock()
 		b.orders[orderID] = o
@@ -1115,12 +1116,12 @@ func buildHandler(b *book, token string, delay time.Duration, push func(map[stri
 			// 桥侧持仓快照：原样转发首尔（实网关 handler.on_positions 同语义——快照回报
 			// 是清算 Guard/对账的权威腿，mock 账本不反向覆盖快照内容）。
 			push(map[string]interface{}{"type": "positions", "positions": req["positions"],
-				"at": time.Now().Format(time.RFC3339)})
+				"at": cntime.Now().Format(time.RFC3339)})
 			writeJSON(w, map[string]interface{}{"ok": true, "err": ""})
 			return
 		case "account":
 			push(map[string]interface{}{"type": "account", "asset": req["asset"],
-				"at": time.Now().Format(time.RFC3339)})
+				"at": cntime.Now().Format(time.RFC3339)})
 			writeJSON(w, map[string]interface{}{"ok": true, "err": ""})
 			return
 		case "order_result":
@@ -1327,7 +1328,7 @@ func buildHandler(b *book, token string, delay time.Duration, push func(map[stri
 		}
 		writeJSON(w, map[string]interface{}{
 			"ok":                true,
-			"ts":                time.Now().Format(time.RFC3339),
+			"ts":                cntime.Now().Format(time.RFC3339),
 			"active":            active,
 			"failover_enable":   false,
 			"unresolved_orders": rows,
@@ -1397,7 +1398,7 @@ func buildHandler(b *book, token string, delay time.Duration, push func(map[stri
 			return
 		}
 		if req.CreatedAt == "" {
-			req.CreatedAt = time.Now().Format(time.RFC3339)
+			req.CreatedAt = cntime.Now().Format(time.RFC3339)
 		}
 		row := req
 		b.mu.Lock()

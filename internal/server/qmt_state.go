@@ -276,7 +276,7 @@ func (s *Server) applyKillSwitchNow(uid string, cfg *config.QMTConfig, source st
 			"halted":    cfg.Halted,
 			"cancelled": cancelled,
 			"failed":    failed,
-			"time":      time.Now().Format("15:04:05"),
+			"time":      cntime.Now().Format("15:04:05"),
 		})
 	}
 	return cancelled, failed
@@ -352,7 +352,7 @@ func (s *Server) notifySettleDiff(uid string, diff *store.SettlementDiff) {
 		s.sse.BroadcastTo(uid, map[string]interface{}{
 			"type": "settlement_diff",
 			"diff": diff,
-			"time": time.Now().Format("15:04:05"),
+			"time": cntime.Now().Format("15:04:05"),
 		})
 	}
 }
@@ -424,7 +424,7 @@ func (s *Server) maybeHaltOnSettleDiff(uid string, diff *store.SettlementDiff) (
 			"row_diff":  nRow,
 			"cash_diff": diff.CashDiff,
 			"cancelled": cancelled,
-			"time":      time.Now().Format("15:04:05"),
+			"time":      cntime.Now().Format("15:04:05"),
 		})
 	}
 	opslog.Logf("quant", "§OPS-MATURITY ④ 对账差异自动停单 用户=%s 日=%s 行级不符=%d 现金差=%.2f 撤销在途=%d",

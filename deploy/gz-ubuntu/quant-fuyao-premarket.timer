@@ -1,0 +1,11 @@
+# quant-fuyao-premarket.timer — 交易日 08:05 盘前缺口同步。
+[Unit]
+Description=Quant fuyao premarket gap sync schedule (Mon-Fri 08:05)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:05:00
+Persistent=true
+Unit=quant-fuyao-premarket.service
+
+[Install]
+WantedBy=timers.target

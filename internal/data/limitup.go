@@ -11,8 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"quant-trading-v2/internal/cntime"
 	"strings"
-	"time"
 )
 
 // LimitUpStock 涨停池中的单只股票。
@@ -57,7 +57,7 @@ type LHBItem struct {
 // 返回当日涨停股票列表（含连板/封单/炸板/首封时间等盘面数据）。
 func (m *MarketAPI) GetLimitUpPool(date string) ([]LimitUpStock, error) {
 	if date == "" {
-		date = time.Now().Format("2006-01-02")
+		date = cntime.Now().Format("2006-01-02")
 	}
 	poolDate := strings.ReplaceAll(date, "-", "")
 	url := fmt.Sprintf("https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=600&sort=fbt:asc&date=%s", poolDate)
@@ -151,7 +151,7 @@ func sealRatio(sealAmt, flowMCap float64) float64 {
 // 返回当日龙虎榜全部记录，含净买入、席位、机构标记等。
 func (m *MarketAPI) GetLHBData(date string) ([]LHBItem, error) {
 	if date == "" {
-		date = time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+		date = cntime.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	}
 	filter := fmt.Sprintf("(TRADE_DATE='%s')", date)
 	url := fmt.Sprintf("https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_DAILYBILLBOARD_DETAILSNEW&columns=ALL&filter=%s&sortColumns=BILLBOARD_NET_AMT&sortTypes=-1&pageSize=500&pageNumber=1", filter)

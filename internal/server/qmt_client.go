@@ -842,7 +842,7 @@ func (s *Server) handleExecuteAction(w http.ResponseWriter, r *http.Request) {
 	if cid := strings.TrimSpace(req.ClientID); cid != "" && len(cid) <= 64 && regClientID.MatchString(cid) {
 		clientID = cid
 	}
-	signalID := "manual@" + req.Code + "@" + time.Now().Format("20060102150405")
+	signalID := "manual@" + req.Code + "@" + cntime.Now().Format("20060102150405")
 	if clientID != "" {
 		signalID = "manual@" + req.Code + "@" + clientID
 	}
@@ -865,7 +865,7 @@ func (s *Server) handleExecuteAction(w http.ResponseWriter, r *http.Request) {
 		Price:     req.Price,
 		Qty:       qty,
 		Amount:    float64(qty) * req.Price,
-		CreatedAt: time.Now().Format(time.RFC3339),
+		CreatedAt: cntime.Now().Format(time.RFC3339),
 	}
 	if q != nil {
 		// 装配行情上下文：现价供风控闸；PrevClose 供涨跌幅校验（§P1-5 显式昨收，
@@ -879,7 +879,7 @@ func (s *Server) handleExecuteAction(w http.ResponseWriter, r *http.Request) {
 		if v, ok := data.VWAPOf(q); ok {
 			oreq.MarketVWAP = v
 			oreq.VWAPSource = "quote"
-			oreq.VWAPAsOf = time.Now().Format(time.RFC3339)
+			oreq.VWAPAsOf = cntime.Now().Format(time.RFC3339)
 			oreq.SignalVWAPPremiumPct = (req.Price - v) / v * 100
 		}
 		staleMs = 0
@@ -900,7 +900,7 @@ func (s *Server) handleExecuteAction(w http.ResponseWriter, r *http.Request) {
 			"side":     side,
 			"order_id": res.OrderID,
 			"ok":       res.OK,
-			"time":     time.Now().Format("15:04:05"),
+			"time":     cntime.Now().Format("15:04:05"),
 		})
 	}
 	writeJSON(w, 200, res)

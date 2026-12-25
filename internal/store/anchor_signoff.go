@@ -24,6 +24,7 @@ package store
 
 import (
 	"fmt"
+	"quant-trading-v2/internal/cntime"
 	"time"
 )
 
@@ -150,7 +151,7 @@ func (d *DB) AnchorSignoffApply(signer, basis string, onlyCodes []string) (fille
 	if err != nil {
 		return 0, 0, err
 	}
-	now := time.Now().Format(time.RFC3339)
+	now := cntime.Now().Format(time.RFC3339)
 	tx, err := d.db.Begin()
 	if err != nil {
 		return 0, 0, err

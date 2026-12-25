@@ -8,7 +8,7 @@ package store
 
 import (
 	"database/sql"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // PaperTradeRecord 一条模拟盘成交（研究库版本，独立于 internal/paper 避免包依赖环）。
@@ -201,7 +201,7 @@ func (d *DB) SavePaperResearchReport(date, userID, summaryJSON string) error {
 		VALUES (?,?,?,?)
 		ON CONFLICT(date, user_id) DO UPDATE SET
 			summary_json=excluded.summary_json, created_at=excluded.created_at`,
-		date, userID, summaryJSON, time.Now().Format("2006-01-02 15:04:05"))
+		date, userID, summaryJSON, cntime.Now().Format("2006-01-02 15:04:05"))
 	return err
 }
 

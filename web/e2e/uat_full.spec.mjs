@@ -33,16 +33,24 @@ function recordApiWarnings(name, errs) {
   fs.writeFileSync(`${dir}/${name}.txt`, `${new Date().toISOString()} ${name}\n${errs.join('\n') || 'none'}\n`)
 }
 
+// §T-12：带有限超时的截图 helper——长页/慢机下裸 page.screenshot 可能把整条用例拖到超时；
+// 截图只作证据留存，失败不阻断业务断言（超时/异常仅吞掉截图本身）。
+async function shot(page, name, opts = {}) {
+  const { timeout = 15000, ...rest } = opts
+  await page.screenshot({ path: `${SHOT}/${name}`, timeout, ...rest }).catch(() => {})
+}
+
 // ── §UAT-FIXES-20261206 T-4：登录 429 退避重试（测试侧，非产品缺陷）──
 // 产品侧登录匿名频控是 10/min/IP（server.go `s.limiter.allow("login|"+clientIP(r), 10, time.Minute)`），
 // 防爆破语义正确、**不削弱**。全量 e2e 连跑时 UI/API 登录密集，同 IP 一分钟内可超 10 次 ⇒ 429 假红。
 // 这里在登录 helper 里捕获 429 并退避 61s 重试一次（窗口过去后必然放行），只影响测试节奏。
 const LOGIN_429_BACKOFF_MS = 61000
 async function apiLoginWithRetry(request, username, password, path = '/api/auth/login') {
-  let resp = await request.post(path, { data: { username, password } })
+  // §T-02：API 登录统一走 httpOnly cookie 会话（X-Use-Cookie: 1），不再读取/传递响应 token。
+  let resp = await request.post(path, { headers: { 'X-Use-Cookie': '1' }, data: { username, password } })
   if (resp.status() === 429) {
     await new Promise((r) => setTimeout(r, LOGIN_429_BACKOFF_MS))
-    resp = await request.post(path, { data: { username, password } })
+    resp = await request.post(path, { headers: { 'X-Use-Cookie': '1' }, data: { username, password } })
   }
   return resp
 }
@@ -132,7 +140,7 @@ async function checkPage(page, hash, name) {
   await page.goto('/' + hash)
   await expect(page.locator('.app-main .page').first(), name + ' 页面主体渲染').toBeVisible({ timeout: 15000 })
   await page.waitForTimeout(2500) // 等异步数据与渲染稳定
-  await page.screenshot({ path: `${SHOT}/${name}.png`, fullPage: true })
+  await shot(page, '${name}.png', { fullPage: true })
   recordApiWarnings(name, errs) // 判据之前先落件：判红时也要留下当时的明细
   const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
   expect(fatal, name + ' 无未捕获JS错误: ' + fatal.join('|')).toHaveLength(0)
@@ -211,7 +219,7 @@ test.describe('交易相关分支', () => {
     await expect(card).toContainText('正常')
     await expect(card).toContainText('miniQMT兼容')
     await expect(card.getByText('QMT桥兜底')).toBeVisible()
-    await page.screenshot({ path: `${SHOT}/branch-quant-chain.png`, fullPage: true })
+    await shot(page, 'branch-quant-chain.png', { fullPage: true })
   })
 
   // 仓位纪律保存→刷新回读一致性；finally 服务端 API 还原基线防污染
@@ -221,7 +229,7 @@ test.describe('交易相关分支', () => {
     // 陈旧缓存值回写服务端、静默覆盖真实配置（实测把 100 万预算改回 10 万）。现先取服务端权威值，
     // 并等输入框 hydration 到服务端值后才允许写入。
     await page.goto('/#/quant')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const c = await (await page.request.get('/api/config/qmt', { headers: hdr })).json()
     const baseline = String(c.daily_budget_amount ?? 0)
     const cap = page.getByLabel('最大持仓数').or(page.locator('input[type=number]').nth(2))
@@ -256,7 +264,7 @@ test.describe('交易相关分支', () => {
     // 锁定今日新增的 max_order_amount UI 面：服务端回填、保存持久、还原闭环。
     // hydration/teardown 防竞态手法与「仓位纪律」用例同款（waitForResponse + 点击前 DOM 断言 + 服务端轮询）。
     await page.goto('/#/quant')
-    const auth = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const auth = {} // cookie 会话：同源 page.request 自动携带
     const c = await (await page.request.get('/api/config/qmt', { headers: auth })).json()
     const baseline = String(c.max_order_amount ?? 0)
     const capInput = page.locator('div', { hasText: /^单笔金额绝对帽/ }).locator('input').first()
@@ -294,10 +302,10 @@ test.describe('交易相关分支', () => {
     await page.getByText('全自动', { exact: true }).filter({ visible: true }).first().click()
     const dialog = page.locator('.t-dialog')
     await expect(dialog).toContainText('确认切换为「全自动」')
-    await page.screenshot({ path: `${SHOT}/branch-quant-auto-confirm.png` })
+    await shot(page, 'branch-quant-auto-confirm.png')
     await dialog.getByRole('button', { name: '取消' }).click()
     await page.waitForTimeout(800)
-    const r = await page.request.get('/api/config/qmt', { headers: { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) } })
+    const r = await page.request.get('/api/config/qmt', { headers: {} })
     expect((await r.json()).mode).toBe('manual')
   })
 
@@ -306,7 +314,7 @@ test.describe('交易相关分支', () => {
   // （engine_enabled 回读翻转），无需重启进程。finally API 还原基线，防污染后续用例。
   test('Paper：撮合设置总开关→引擎实时生效→还原（§F-4）', async ({ page }) => {
     await page.goto('/#/paper')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const base = await (await page.request.get('/api/paper/config', { headers: hdr })).json()
     try {
       await page.getByRole('button', { name: /⚙ 设置/ }).click()
@@ -340,7 +348,7 @@ test.describe('交易相关分支', () => {
   // UI 勾选→POST /api/paper/strategies 落库→API 回读翻转→finally 还原基线。
   test('Paper：战法开关保存→API 回读→还原（§F-2）', async ({ page }) => {
     await page.goto('/#/paper')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const base = await (await page.request.get('/api/paper/strategies', { headers: hdr })).json()
     const known = base.known_strategies || []
     expect(known.length, 'known_strategies 非空').toBeGreaterThan(0)
@@ -376,7 +384,7 @@ test.describe('交易相关分支', () => {
     await page.goto('/#/paper')
     await expect(page.locator('.page')).toBeVisible()
     await page.waitForTimeout(2500)
-    await page.screenshot({ path: `${SHOT}/branch-paper.png`, fullPage: true })
+    await shot(page, 'branch-paper.png', { fullPage: true })
     const body = await page.locator('.app-main').innerText()
     expect(body).toMatch(/模拟盘|账户|资金|持仓/)
   })
@@ -388,7 +396,7 @@ test.describe('交易相关分支', () => {
   test('Paper：手动卖出（减仓 1 手→服务端回读 -100 股）（§FIX-8）', async ({ page }) => {
     await page.goto('/#/paper')
     await page.waitForTimeout(2000)
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const posOf = async (code) => {
       const list = await (await page.request.get('/api/paper/positions', { headers: hdr })).json()
       return (Array.isArray(list) ? list : []).find((p) => p.code === code)
@@ -406,7 +414,7 @@ test.describe('交易相关分支', () => {
     await expect(dlg).toBeVisible()
     await dlg.getByPlaceholder('成交价格（留空用实时价）').fill(String(target.mark || 10))
     await dlg.getByPlaceholder('手数（1手=100股）').fill('1')
-    await page.screenshot({ path: `${SHOT}/branch-paper-sell-dialog.png` })
+    await shot(page, 'branch-paper-sell-dialog.png')
     await dlg.getByRole('button', { name: /确认|确定/ }).click()
     // success 主题 toast（tdesign MessagePlugin 主题类为 t-is-success；错误 toast 不算通过）
     await expect(page.locator('.t-message.t-is-success').first()).toBeVisible({ timeout: 8000 })
@@ -428,7 +436,7 @@ test.describe('交易相关分支', () => {
       await page.getByRole('button', { name: f, exact: true }).click()
       await page.waitForTimeout(300)
     }
-    await page.screenshot({ path: `${SHOT}/branch-msgcenter.png` })
+    await shot(page, 'branch-msgcenter.png')
     // 每条消息卡片恰好一个「查看个股详情」代码入口（renderAlertCard headerRow），
     // 用它当卡片尺子；admin 下每条卡片又恰好一个 ✕，两者必须等值。
     const cardCount = () => page.locator('[role="button"][title="查看个股详情"]').count()
@@ -520,7 +528,7 @@ test.describe('交易相关分支', () => {
       await expect(klineBtn, `有 ${rowCount} 行信号就必须有可点的分时按钮（kline 列 render）`).toBeVisible()
       await klineBtn.click()
       await expect(page.getByRole('button', { name: '收起', exact: true }).first(), '展开后按钮应切成收起').toBeVisible({ timeout: 8000 })
-      await page.screenshot({ path: `${SHOT}/branch-signals-kline.png`, fullPage: true })
+      await shot(page, 'branch-signals-kline.png', { fullPage: true })
       await page.getByRole('button', { name: '收起', exact: true }).first().click()
       await expect(klineBtn, '收起后回到分时态').toBeVisible()
       recordApiWarnings('signals-kline', ['分支=有行(展开/收起双腿已走)', 'rowCount=' + rowCount])
@@ -542,11 +550,13 @@ test.describe('权限与登录分支', () => {
   // 错误密码登录会被拦在登录页且显示错误提示，不进入主应用
   test('错误密码 → 停留登录页并提示', async ({ page }) => {
     await page.goto('/#/')
+    // §T-02：cookie 会话模式下清 localStorage 不会退出登录，必须同时清 cookie 才回到登录页。
+    await page.context().clearCookies()
     await page.evaluate(() => localStorage.clear())
     await page.reload()
     await submitLoginWithRetry(page, ADMIN.u, 'wrong-password-123')
     await expect(page.locator('.login-error'), '登录错误提示出现').toBeVisible({ timeout: 8000 })
-    await page.screenshot({ path: `${SHOT}/branch-login-error.png` })
+    await shot(page, 'branch-login-error.png')
   })
 
   // 普通用户权限收敛：侧边栏无管理员入口、quant 页 403 提示、settings 页 403
@@ -584,7 +594,7 @@ test.describe('权限与登录分支', () => {
     // 判据改成 403 页面的真实文案，并同时确认确实落到了 /403 路由。
     await expect(page.locator('.app-main'), '量化页应整页跳 403 并显示无访问权限').toContainText('无访问权限', { timeout: 15000 })
     expect(new URL(page.url()).hash, 'tester 访问 /#/quant 应被重定向到 /#/403').toContain('/403')
-    await page.screenshot({ path: `${SHOT}/branch-tester-quant403.png`, fullPage: true })
+    await shot(page, 'branch-tester-quant403.png', { fullPage: true })
     await page.goto('/#/settings'); await page.waitForTimeout(1000)
     await expect(page.locator('.app-main')).toContainText('403')
     await ctx.close()
@@ -607,7 +617,7 @@ test.describe('全局组件分支', () => {
     await page.getByTestId('cmdk-input').fill('600519')
     await page.getByTestId('cmdk-item').first().click()
     await expect(page.getByTestId('stock-detail-panel')).toBeVisible({ timeout: 8000 })
-    await page.screenshot({ path: `${SHOT}/branch-cmdk-drawer.png` })
+    await shot(page, 'branch-cmdk-drawer.png')
     await page.getByTestId('stock-detail-overlay').click({ position: { x: 5, y: 5 } })
   })
 
@@ -622,7 +632,7 @@ test.describe('全局组件分支', () => {
     await page.reload(); await page.waitForTimeout(1000)
     const persist = await page.evaluate(() => document.documentElement.getAttribute('data-theme') || document.documentElement.className)
     expect(persist, '刷新后主题保持').toBe(after)
-    await page.screenshot({ path: `${SHOT}/branch-dark-theme.png`, fullPage: true })
+    await shot(page, 'branch-dark-theme.png', { fullPage: true })
     await page.locator('header button[title*="深色"], header button[title*="浅色"]').first().click()
   })
 
@@ -631,19 +641,19 @@ test.describe('全局组件分支', () => {
     await page.goto('/#/dashboard')
     const sw = page.locator('header [role=switch]').first()
     await expect(sw, '顶栏做空开关可见').toBeVisible({ timeout: 5000 })
-    const hdr = () => page.evaluate(() => localStorage.getItem('liangzai_token'))
-    const before = await (await page.request.get('/api/short/status', { headers: { Authorization: await hdr() } })).json()
+    const hdr = async () => ({}) // cookie 会话：同源请求自动携带
+    const before = await (await page.request.get('/api/short/status', { headers: await hdr() })).json()
     const b = !!before.short_enabled
     await sw.click()
     // 轮询直到服务端翻转（默认 800ms 定时对后端 toggleShort 慢时可能不够）
     await expect(async () => {
-      const after = await (await page.request.get('/api/short/status', { headers: { Authorization: await hdr() } })).json()
+      const after = await (await page.request.get('/api/short/status', { headers: await hdr() })).json()
       expect(after.short_enabled, '服务端翻转').toBe(!b)
     }).toPass({ timeout: 5000 })
     // 还原到初始态，避免污染后续测试
     await sw.click()
     await expect(async () => {
-      const back = await (await page.request.get('/api/short/status', { headers: { Authorization: await hdr() } })).json()
+      const back = await (await page.request.get('/api/short/status', { headers: await hdr() })).json()
       expect(back.short_enabled, '还原到初始态').toBe(b)
     }).toPass({ timeout: 5000 })
   })
@@ -651,11 +661,11 @@ test.describe('全局组件分支', () => {
   // SSE 推送链路：先签发事件 ticket，再用 EventSource 带 ticket 建流连接（最长等 15s 心跳）
   test('SSE 事件通道：ticket→流连接建立', async ({ page }) => {
     await page.goto('/#/dashboard')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const t = await page.request.post('/api/events/ticket', { headers: hdr })
     expect(t.ok(), 'SSE ticket 签发').toBeTruthy()
     const connected = await page.evaluate(async () => {
-      const tk = await (await fetch('/api/events/ticket', { method: 'POST', headers: { Authorization: localStorage.getItem('liangzai_token') } })).json()
+      const tk = await (await fetch('/api/events/ticket', { method: 'POST' })).json()
       return new Promise((resolve) => {
         // 注意：服务端建链后不立即 flush 响应头，首个数据要等 15s 心跳 → open 事件最长 ~15s
         const es = new EventSource('/api/events?ticket=' + encodeURIComponent(tk.ticket || tk.token || ''))
@@ -672,10 +682,10 @@ test.describe('全局组件分支', () => {
     await expect(page.locator('.page')).toBeVisible()
     await page.waitForTimeout(1200)
     const uname = 'uat_tmp_' + Date.now().toString(36)
-    const hdr = () => page.evaluate(() => localStorage.getItem('liangzai_token'))
+    const hdr = async () => ({}) // cookie 会话：同源请求自动携带
     // 按用户名在用户列表 API 中查找记录（用于禁用/删除后的状态断言）
     const findUser = async () => {
-      const list = ((await (await page.request.get('/api/admin/users', { headers: { Authorization: await hdr() } })).json()).users || [])
+      const list = ((await (await page.request.get('/api/admin/users', { headers: await hdr() })).json()).users || [])
       return list.find((x) => x.username === uname)
     }
     // §F31 修复后 placeholder 变更：更明确的具体格式提示
@@ -688,7 +698,7 @@ test.describe('全局组件分支', () => {
       let r = page.getByTestId('admin-user-table').locator('tr', { hasText: uname })
       if (await r.count()) return r
       for (let attempt = 0; attempt < 3; attempt++) {
-        const total = ((await (await page.request.get('/api/admin/users', { headers: { Authorization: await hdr() } })).json()).users || []).length
+        const total = ((await (await page.request.get('/api/admin/users', { headers: await hdr() })).json()).users || []).length
         const lastPage = Math.max(1, Math.ceil(total / 10))
         const jump = page.locator('.t-pagination input[type=text], .t-pagination__input input, .t-pagination .t-input__inner').last()
         if (await jump.count()) {
@@ -712,7 +722,7 @@ test.describe('全局组件分支', () => {
     }
     let row = await locateRow()
     await expect(row, '新用户出现在列表').toBeVisible({ timeout: 8000 })
-    await page.screenshot({ path: `${SHOT}/branch-admin-created.png`, fullPage: true })
+    await shot(page, 'branch-admin-created.png', { fullPage: true })
     // 重置密码（弹窗）
     await row.getByRole('button', { name: '重置密码' }).click()
     const dlg2 = page.locator('.t-dialog').last()
@@ -747,7 +757,7 @@ test.describe('全局组件分支', () => {
     await inp.fill('600519 现在怎么样')
     await page.getByRole('button', { name: /发送|提问|咨询/ }).first().click()
     await page.waitForTimeout(5000)
-    await page.screenshot({ path: `${SHOT}/branch-consult.png`, fullPage: true })
+    await shot(page, 'branch-consult.png', { fullPage: true })
   })
 })
 
@@ -758,16 +768,16 @@ test.describe('全局组件分支', () => {
 // ─────────────────────────────────────────────────────────────────────
 test.describe('修复回归 · 安全与目标', () => {
   const API = process.env.E2E_API || 'http://localhost:18080'
-  // helper：走后端登录 API 换 admin token（纯 request 上下文用例复用）
-  async function adminToken(req) {
+  // helper：API 登录建立 httpOnly cookie 会话（同一 request 上下文后续请求自动携带 cookie）
+  async function adminLogin(req) {
     const r = await apiLoginWithRetry(req, ADMIN.u, ADMIN.p, API + '/api/auth/login')
-    return (await r.json()).token
+    expect(r.status(), 'admin 登录应 200').toBe(200)
   }
 
   // D1 安全回归：admin 用户列表响应不得泄露 sessions/password_hash，且 enabled 字段显式存在
   test('D1：/api/admin/users 不泄露 sessions/password_hash，enabled 字段可见', async ({ request }) => {
-    const tok = await adminToken(request)
-    const r = await request.get(API + '/api/admin/users', { headers: { Authorization: 'Bearer ' + tok } })
+    await adminLogin(request)
+    const r = await request.get(API + '/api/admin/users')
     expect(r.status(), 'admin 用户列表 200').toBe(200)
     const body = JSON.stringify(await r.json())
     expect(body, '响应 JSON 不含 sessions 键').not.toContain('"sessions"')
@@ -775,24 +785,23 @@ test.describe('修复回归 · 安全与目标', () => {
     expect(body, '响应 JSON 显式包含 enabled 字段').toContain('"enabled":')
   })
 
-  // D7 安全回归：logout 后同一 token 立即失效（继续访问返回 401）
-  test('D7：/api/auth/logout 后同 token 立即失效（401）', async ({ request }) => {
-    const tok = await adminToken(request)
-    const before = await request.get(API + '/api/status', { headers: { Authorization: 'Bearer ' + tok } })
+  // D7 安全回归：logout 后同一 cookie 会话立即失效（继续访问返回 401）
+  test('D7：/api/auth/logout 后同会话立即失效（401）', async ({ request }) => {
+    await adminLogin(request)
+    const before = await request.get(API + '/api/status')
     expect(before.status(), '退出前 200').toBe(200)
-    const out = await request.post(API + '/api/auth/logout', { headers: { Authorization: 'Bearer ' + tok } })
+    const out = await request.post(API + '/api/auth/logout')
     expect(out.status(), 'logout 200').toBe(200)
     const revoked = await out.json()
     expect(revoked.revoked, 'revoked=true').toBe(true)
-    const after = await request.get(API + '/api/status', { headers: { Authorization: 'Bearer ' + tok } })
-    expect(after.status(), '退出后同 token 立即 401').toBe(401)
+    const after = await request.get(API + '/api/status')
+    expect(after.status(), '退出后同会话立即 401').toBe(401)
   })
 
   // D4 零股保护回归：卖出数量 <100 时后端 400 拒单并提示"卖出不支持零股"
   test('D4：卖出 qty<100 → 400 卖出不支持零股', async ({ request }) => {
-    const tok = await adminToken(request)
+    await adminLogin(request)
     const r = await request.post(API + '/api/positions/execute', {
-      headers: { Authorization: 'Bearer ' + tok },
       data: { code: '600519', side: '卖出', action: '减仓', qty: 50, price: 1500, strategy: 'manual' },
     })
     expect(r.status(), '零股卖出被拒').toBe(400)
@@ -801,12 +810,11 @@ test.describe('修复回归 · 安全与目标', () => {
 
   // W6 objective 分槽回归：4 个不同 objective 各入独立槽位（task_id/ref_id 均不同），同 objective 重复提交幂等
   test('W6：4 个不同 objective 连发 → 4 个不同 task_id + 不同 ref_id；同 objective 幂等', async ({ request }) => {
-    const tok = await adminToken(request)
+    await adminLogin(request)
     const objs = ['profitFactor', 'winRate', 'avgWin', 'expectancy']
     const seen = []
     for (const o of objs) {
       const r = await request.post(API + '/api/backtest/optimize', {
-        headers: { Authorization: 'Bearer ' + tok },
         data: { objective: o },
       })
       expect(r.status(), o + ' 入队 202').toBe(202)
@@ -822,7 +830,6 @@ test.describe('修复回归 · 安全与目标', () => {
     expect(tasks.size, '4 个 objective 建 4 个不同 task_id').toBe(4)
     // 相同 objective 再发：幂等命中同 ref_id + 同 task_id（未跑完时不重复入队）
     const dup = await request.post(API + '/api/backtest/optimize', {
-      headers: { Authorization: 'Bearer ' + tok },
       data: { objective: 'winRate' },
     })
     const dd = await dup.json()
@@ -839,14 +846,13 @@ test.describe('修复回归 · 安全与目标', () => {
     await expect(card, '情绪卡标题存在').toBeVisible({ timeout: 10000 })
     // F45：headerRightContent→actions 修复后，头部右侧链接必须真正渲染
     await expect(page.getByText('回看全年', { exact: true }), '头部 actions 插槽渲染').toBeVisible({ timeout: 5000 })
-    await page.screenshot({ path: `${SHOT}/dashboard-sentiment-card.png`, fullPage: true })
+    await shot(page, 'dashboard-sentiment-card.png', { fullPage: true })
   })
 
   // B 回归：情绪×战法矩阵端点契约（rows/min_events=20）+ 前端折叠区点击展开
   test('B：情绪×战法矩阵端点 + 卡片折叠区', async ({ page, request }) => {
     await page.goto('/#/dashboard')
-    const tok = await page.evaluate(() => localStorage.getItem('liangzai_token'))
-    const r = await request.get((process.env.E2E_API || 'http://localhost:18080') + '/api/research/emotion-strategy-matrix', { headers: { Authorization: 'Bearer ' + tok } })
+    const r = await page.request.get('/api/research/emotion-strategy-matrix')
     expect(r.status(), '矩阵端点 200').toBe(200)
     const d = await r.json()
     expect(Array.isArray(d.rows), 'rows 数组').toBeTruthy()
@@ -860,7 +866,7 @@ test.describe('修复回归 · 安全与目标', () => {
       const rows = await page.locator('table tbody tr').count()
       expect(empty + rows, '矩阵区展开（空态或表格）').toBeGreaterThan(0)
     }).toPass({ timeout: 6000 })
-    await page.screenshot({ path: `${SHOT}/dashboard-sentiment-matrix.png`, fullPage: true })
+    await shot(page, 'dashboard-sentiment-matrix.png', { fullPage: true })
   })
 
   // C 回归：情绪回看页渲染（SVG 图元或空态二选一）+ 区间切换 + 侧边导航入口
@@ -881,7 +887,7 @@ test.describe('修复回归 · 安全与目标', () => {
     await expect(card, '切区间后页面仍存活').toBeVisible({ timeout: 8000 })
     // 侧边导航入口存在
     await expect(page.locator('.app-aside, .t-menu').getByText('情绪回看').filter({ visible: true }).first(), '导航项存在').toBeVisible()
-    await page.screenshot({ path: `${SHOT}/emotion-review-page.png`, fullPage: true })
+    await shot(page, 'emotion-review-page.png', { fullPage: true })
   })
 
   // Settings dirty 提示：LLM 配置 API 回填完成后改值出现「有未保存修改」，改回原值关闭 dirty
@@ -913,7 +919,7 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
   // U-2 kill-switch 全链路：置位→下单被拒（拒因含 kill-switch）→UI 解除；finally 兜底复位
   test('Quant：kill-switch 按钮置位→execute 被拒→解除还原', async ({ page }) => {
     await page.goto('/#/quant')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     // §UAT-D8（同款 teardown 污染）：置位动作改服务端共享状态 halted，中途失败会留 halted=true
     // 毒化后续用例（下单全被拒）。开头先复位（幂等）保证入口态干净，finally 再兜底复位一次。
     await page.request.post('/api/qmt/halt', { headers: hdr, data: { halted: false } })
@@ -925,7 +931,7 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
       await btn.click()
       const dlg = page.locator('.t-dialog')
       await expect(dlg, '置位二次确认弹窗').toContainText('确认紧急停止', { timeout: 5000 })
-      await page.screenshot({ path: `${SHOT}/branch-killswitch-confirm.png` })
+      await shot(page, 'branch-killswitch-confirm.png')
       await dlg.getByRole('button', { name: /确认|确定/ }).first().click()
       await expect(page.locator('.t-message').first(), '置位成功 toast').toBeVisible({ timeout: 8000 })
       // 服务端 halted 持久化 + 即时生效：下单被 kill-switch 拒绝（休市时段同样拒绝——U-3 修复点）
@@ -973,7 +979,7 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
   // finally 还原基线（服务端共享状态，中途失败会毒化后续用例，同 halt 用例的 teardown 纪律）。
   test('BROKER-1：网关 active 通道切换 + /health 回读生效', async ({ page }) => {
     await page.goto('/#/quant')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const base = await (await page.request.get('/api/qmt/broker', { headers: hdr })).json()
     test.skip(base.ok !== true, `网关未接入/不可达（ok=false: ${base.err || ''}），切换用例不适用`)
     const cur = base.broker === 'xt' ? 'xt' : 'queued'
@@ -1004,7 +1010,7 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
     // getByText('当日委托') 会 strict violation（解析到 2 个元素）。锁到卡片标题本体。
     await expect(page.locator('.t-card__title').filter({ hasText: /^当日委托$/ }).first(), '当日委托卡标题').toBeVisible({ timeout: 10000 })
     await page.waitForTimeout(1500)
-    await page.screenshot({ path: `${SHOT}/branch-qmt-orders.png`, fullPage: true })
+    await shot(page, 'branch-qmt-orders.png', { fullPage: true })
     // 终态委托行撤单栏为 —；仅在途单有按钮（数量取决于当日真实单，不断言条数，断言行存在）
     const body = await page.locator('.app-main').innerText()
     expect(body, '委托状态列已渲染').toMatch(/已成|已报|已撤|—/)
@@ -1020,7 +1026,7 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
   // （建租户/配额/跨租户隔离/频控）由 Go 层 tenant_api_test.go 全量覆盖。
   test('MT：/api/tenants 含系统租户 + Admin 页租户管理卡渲染', async ({ page }) => {
     await page.goto('/#/dashboard')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const r = await page.request.get('/api/tenants', { headers: hdr })
     expect(r.status(), '平台运营者取租户清单应 200').toBe(200)
     const d = await r.json()
@@ -1031,19 +1037,22 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
     // Admin 页：平台运营者应渲染「租户管理」卡（租户 admin/普通用户无此卡）
     await page.goto('/#/admin')
     await expect(page.getByText('租户管理', { exact: true }), '租户管理卡').toBeVisible({ timeout: 10000 })
-    await page.screenshot({ path: `${SHOT}/branch-tenant-admin.png`, fullPage: true })
+    await shot(page, 'branch-tenant-admin.png', { fullPage: true })
   })
 
   // MT 回归：普通用户访问租户/用户列表均 403（adminMiddleware 拦截）
-  test('MT：普通用户访问租户管理面 403、列用户只见 platform=false', async ({ request }) => {
-    const login = await apiLoginWithRetry(request, process.env.E2E_USER2, process.env.E2E_PASS2)
-    expect(login.status(), 'tester 登录').toBe(200)
-    const tk = (await login.json()).token
-    const h = { Authorization: tk }
-    const rt = await request.get('/api/tenants', { headers: h })
-    expect(rt.status(), '普通用户访问租户清单应 403（adminMiddleware）').toBe(403)
-    const ru = await request.get('/api/admin/users', { headers: h })
-    expect(ru.status(), '普通用户访问用户列表应 403').toBe(403)
+  test('MT：普通用户访问租户管理面 403、列用户只见 platform=false', async ({ playwright }) => {
+    const ctx = await playwright.request.newContext({ baseURL: API })
+    try {
+      const login = await apiLoginWithRetry(ctx, process.env.E2E_USER2, process.env.E2E_PASS2)
+      expect(login.status(), 'tester 登录').toBe(200)
+      const rt = await ctx.get(API + '/api/tenants')
+      expect(rt.status(), '普通用户访问租户清单应 403（adminMiddleware）').toBe(403)
+      const ru = await ctx.get(API + '/api/admin/users')
+      expect(ru.status(), '普通用户访问用户列表应 403').toBe(403)
+    } finally {
+      await ctx.dispose()
+    }
   })
 
   // U-4 清理失效账号：dry_run 预览模式只返回 count，不动真删除（避免误删在用账号）
@@ -1052,13 +1061,13 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
     const btn = page.getByRole('button', { name: /清理失效账号/ })
     await expect(btn, '清理按钮存在').toBeVisible({ timeout: 10000 })
     // 走 API 断 dry_run 契约（不真点删除，避免误删在用 temp）
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const r = await page.request.post('/api/admin/users/cleanup', { headers: hdr, data: { dry_run: true } })
     expect(r.status(), 'cleanup dry_run 200').toBe(200)
     const d = await r.json()
     expect(typeof d.count, 'dry_run 返回 count').toBe('number')
     expect(d.dry_run, 'dry_run 回显').toBe(true)
-    await page.screenshot({ path: `${SHOT}/branch-admin-cleanup.png`, fullPage: true })
+    await shot(page, 'branch-admin-cleanup.png', { fullPage: true })
   })
 })
 
@@ -1079,13 +1088,13 @@ test.describe('修复回归 · 20260917 缺陷批', () => {
     await expect(hitTable.or(empty), '闸口明细表或空占位').toBeVisible({ timeout: 10000 })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
     expect(fatal, '无未捕获JS错误: ' + fatal.join('|')).toHaveLength(0)
-    await page.screenshot({ path: `${SHOT}/branch-quant-riskgates.png`, fullPage: true })
+    await shot(page, 'branch-quant-riskgates.png', { fullPage: true })
   })
 
   // F-4 回归（UI 面版）：撮合设置 tab 回填→保存→API 回读字段全部不变（幂等保存链路）
   test('F-2 Paper：战法开关保存→API 回读→还原', async ({ page }) => {
     await page.goto('/#/paper')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const base = await (await page.request.get('/api/paper/strategies', { headers: hdr })).json()
     await page.getByRole('button', { name: /⚙ 设置/ }).click()
     await page.getByText('战法开关').filter({ visible: true }).first().click()
@@ -1104,7 +1113,7 @@ test.describe('修复回归 · 20260917 缺陷批', () => {
     expect(back.status(), '还原 200').toBe(200)
     const final = await (await page.request.get('/api/paper/strategies', { headers: hdr })).json()
     expect(final.strategies, '还原到位').toEqual(base.strategies)
-    await page.screenshot({ path: `${SHOT}/branch-paper-strategies-tab.png`, fullPage: true })
+    await shot(page, 'branch-paper-strategies-tab.png', { fullPage: true })
   })
 })
 
@@ -1115,7 +1124,7 @@ test.describe('修复回归 · GAP_VERIFY_20260917 D 批', () => {
   // D-1 Paper 页"夜间报告"弹窗：有 seed 数据渲染聚合表，无数据显示占位文案（两态都算通）
   test('D-1 Paper：夜间报告弹窗两态渲染', async ({ page }) => {
     await page.goto('/#/paper')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const pre = await (await page.request.get('/api/research/paper-reports?limit=5', { headers: hdr })).json()
     await page.getByRole('button', { name: /夜间报告/ }).click()
     const dlg = page.locator('.t-dialog', { hasText: '夜间信号质量报告' })
@@ -1126,7 +1135,7 @@ test.describe('修复回归 · GAP_VERIFY_20260917 D 批', () => {
     } else {
       await expect(dlg.getByText('暂无报告'), 'D-1 空态占位').toBeVisible()
     }
-    await page.screenshot({ path: `${SHOT}/branch-paper-nightly.png` })
+    await shot(page, 'branch-paper-nightly.png')
     await page.keyboard.press('Escape')
   })
 
@@ -1146,26 +1155,28 @@ test.describe('修复回归 · GAP_VERIFY_20260917 D 批', () => {
       // 无快照环境（极新部署未触发过配置写）：两列表占位文案即证接线在
       await expect(card.getByText('暂无快照').filter({ visible: true }).first(), 'D-3 空态占位').toBeVisible()
     }
-    await page.screenshot({ path: `${SHOT}/branch-settings-hist.png`, fullPage: true })
+    await shot(page, 'branch-settings-hist.png', { fullPage: true })
   })
 
   // D-3 tester 权限分支：成员账号不得看到「配置历史与回滚」卡。
   // §A5（20260918 审计批）行为变更：旧版成员伪造 localStorage 角色可渲染 Settings 本体
   // （仅隐藏历史卡）；现在 admin 数据端点首拉 403 即由页面主动跳转统一 /403 页——
   // 本用例改钉新语义：伪造角色 + 成员 token → 落 403，页面本体（服务器连接卡）不渲染。
-  test('D-3 tester：Settings 无配置历史卡', async ({ page, context }) => {
-    // 用 tester 凭据现登（不动共享 storageState 会话）
-    const resp = await apiLoginWithRetry(context.request, USER.u, USER.p) // §0926E2E-17c 无回退凭据
-    expect(resp.ok(), 'tester 登录').toBe(true)
-    const t = (await resp.json()).token
-    const p2 = await context.newPage()
-    await p2.goto('/#/')
-    await p2.evaluate((tok) => localStorage.setItem('liangzai_token', tok), t)
-    await p2.goto('/#/settings')
-    await expect(p2.locator('.t-card', { hasText: '配置历史与回滚' })).toHaveCount(0)
-    await expect(p2.getByRole('heading', { name: /403/ }), '§A5：成员 token 进 admin 页必落统一 403').toBeVisible({ timeout: 10000 })
-    await expect(p2.locator('.t-card', { hasText: '服务器连接' })).toHaveCount(0)
-    await p2.close()
+  test('D-3 tester：Settings 无配置历史卡', async ({ browser }) => {
+    // §T-02：tester 用独立全新 context 的 UI 登录建立 cookie 会话（不污染共享 admin 会话，不复制 token）
+    const ctxT = await browser.newContext({ storageState: { cookies: [], origins: [] } })
+    const p2 = await ctxT.newPage()
+    try {
+      await p2.goto('/#/')
+      await submitLoginWithRetry(p2, USER.u, USER.p)
+      await expect(p2.locator('.app-shell')).toBeVisible({ timeout: 15000 })
+      await p2.goto('/#/settings')
+      await expect(p2.locator('.t-card', { hasText: '配置历史与回滚' })).toHaveCount(0)
+      await expect(p2.getByRole('heading', { name: /403/ }), '§A5：成员会话进 admin 页必落统一 403').toBeVisible({ timeout: 10000 })
+      await expect(p2.locator('.t-card', { hasText: '服务器连接' })).toHaveCount(0)
+    } finally {
+      await ctxT.close()
+    }
   })
 })
 
@@ -1179,7 +1190,7 @@ test.describe('修复回归 · WL-FIX 20260917 自选股', () => {
     const errs = watch(page)
     await page.goto('/#/')
     await page.waitForTimeout(500)
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     // §UAT-FIXTURE（2026-11-01）：旧用例用 WLTEST8888.SZ —— 服务端 normalizeWatchStockCode
     // 要求「6 位 ASCII 数字 + A 股板块前缀」，字母码被合法拒绝（400），代码从未入库。
     // 改用格式合法但几乎不可能真实持有的 605999（605 段属沪市）。
@@ -1195,7 +1206,7 @@ test.describe('修复回归 · WL-FIX 20260917 自选股', () => {
       await expect(page.getByText(code).filter({ visible: true }).first(), '后端自选列表应在表格中可见').toBeVisible({ timeout: 15000 })
       const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
       expect(fatal, '无未捕获JS异常: ' + fatal.join('|')).toHaveLength(0)
-      await page.screenshot({ path: `${SHOT}/branch-wl-fix.png`, fullPage: true })
+      await shot(page, 'branch-wl-fix.png', { fullPage: true })
     } finally {
       // 还原：删除测试自选（幂等；即使断言失败也执行，用例不留测试数据）
       await page.request.delete('/api/watchlist', { headers: hdr, data: { code } }).catch(() => {})
@@ -1206,7 +1217,7 @@ test.describe('修复回归 · WL-FIX 20260917 自选股', () => {
   test('WL-2 自选股：删除后不再出现', async ({ page }) => {
     await page.goto('/#/')
     await page.waitForTimeout(500)
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     // §UAT-FIXTURE（2026-11-01）：同 WL-1，改用格式合法（003 段属深市）的 003999；
     // 断言用归一化后的 6 位码（后端剥掉 .SZ 后缀存储与展示）。
     const code = '003999'
@@ -1243,7 +1254,7 @@ test.describe('修复回归 · §ENH-5 L1 行情 feed 回显', () => {
   test('L1-1 /api/status 携带 quote_source/quote_age_sec 契约字段', async ({ page }) => {
     const golden = loadQuoteSources() // golden 缺失即抛错=显式失败（不放行、不退回旧硬编表）
     await page.goto('/#/dashboard')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const st = await (await page.request.get('/api/status', { headers: hdr })).json()
     expect(st, 'quote_source 字段必须存在（盘外未注入时可为空串）').toHaveProperty('quote_source')
     expect(st.quote_age_sec, 'quote_age_sec 必须为数值').toEqual(expect.any(Number))
@@ -1306,7 +1317,7 @@ test.describe('修复回归 · §ENH-5 L1 行情 feed 回显', () => {
 test.describe('修复回归 · §ENH-4 事件因子展示', () => {
   test('EF-1 /api/research/event-factor 契约：200 + exists 布尔回显', async ({ page }) => {
     await page.goto('/#/research')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const resp = await page.request.get('/api/research/event-factor', { headers: hdr })
     expect(resp.status()).toBe(200)
     const body = await resp.json()
@@ -1320,13 +1331,15 @@ test.describe('修复回归 · §ENH-4 事件因子展示', () => {
 
   test('EF-2 研究页回测 tab：事件因子卡渲染 + 未生成指引', async ({ page }) => {
     await page.goto('/#/research')
-    // §T11-20261220：精确命中 TDesign tab，避免子串命中「回测队列…」只读提示。
-    await page.getByRole('tab', { name: '回测', exact: true }).click()
+    // §T-12：TDesign tab 节点为 .t-tabs__nav-item；按文本精确匹配，避免子串命中「回测队列…」只读提示。
+    const btTab = page.locator('.t-tabs__nav-item', { hasText: /^回测$/ }).first()
+    await expect(btTab, '研究页回测 tab 应可见').toBeVisible({ timeout: 10000 })
+    await btTab.click()
     const card = page.locator('.t-card', { hasText: '事件因子检验' })
     await expect(card, '回测 tab 必须含事件因子卡').toBeVisible({ timeout: 10000 })
     // 报告未生成 → 指引文案（诚实空态，禁止假表格/假数字）
     await expect(card).toContainText(/尚未生成|执行.*event-layers|暂无/, { timeout: 8000 })
-    await page.screenshot({ path: `${SHOT}/branch-research-eventfactor.png`, fullPage: true })
+    await shot(page, 'branch-research-eventfactor.png', { fullPage: true })
   })
 })
 
@@ -1337,7 +1350,7 @@ test.describe('修复回归 · §ENH-4 事件因子展示', () => {
 test.describe('修复回归 · §RFIX 寻优状态机契约', () => {
   test('RW-1 /api/research/optimizations：默认列表无 expired 行', async ({ page }) => {
     await page.goto('/#/research')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const resp = await page.request.get('/api/research/optimizations', { headers: hdr })
     expect(resp.status()).toBe(200)
     const body = await resp.json()
@@ -1350,7 +1363,7 @@ test.describe('修复回归 · §RFIX 寻优状态机契约', () => {
 
   test('RW-2 ?all=1：状态只落合法四态集合', async ({ page }) => {
     await page.goto('/#/research')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const resp = await page.request.get('/api/research/optimizations?all=1', { headers: hdr })
     expect(resp.status()).toBe(200)
     const body = await resp.json()
@@ -1436,7 +1449,7 @@ test.describe('修复回归 · §3.1-1/§M1 quote_source 契约单源化', () =>
     test.skip(!injected, '自举未注入盘内快照形态（E2E_QUOTE_SOURCE 空）——由 L1-1 跑宽松断言')
     const golden = loadQuoteSources()
     await page.goto('/#/dashboard')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const st = await (await page.request.get('/api/status', { headers: hdr })).json()
     expect(st.quote_source, '注入形态下引擎仍回空串=「有源快照」未生效（查 snapshot_latest.json seed）')
       .not.toBe('')
@@ -1454,59 +1467,71 @@ test.describe('修复回归 · §3.1-1/§M1 quote_source 契约单源化', () =>
 // 顺带把 §M13 的判定口径钉住：前端仍按状态码判权限，不依赖文案；文案本身由 §SEC-FORBIDDEN 锁成中文。
 // ─────────────────────────────────────────────────────────────────────────────
 const USER2 = { u: USER.u, p: USER.p } // §0926E2E-17c：同一份 env 凭据，不再各自兜底 'tester'/''
-let testerToken = null // 模块级缓存：全 spec 只登录一次，避后端 login 5/min 匿名频控
+// §T-02：权限用例的多角色会话各自使用独立 APIRequestContext（带 X-Use-Cookie: 1 登录），
+// 不复用也不污染 admin 共享 storageState 的 cookie 会话，不读取 localStorage token。
 
-// loginTester 用 tester 凭据换 token（复用已缓存的，避免多用例连打登录被频控成 429 假红）。
-async function loginTester(request) {
-  if (testerToken) return testerToken
-  const resp = await apiLoginWithRetry(request, USER2.u, USER2.p)
+// loginTesterCtx 建立独立 tester cookie 会话上下文（调用方负责 dispose）。
+async function loginTesterCtx(playwright) {
+  const ctx = await playwright.request.newContext({ baseURL: API })
+  const resp = await apiLoginWithRetry(ctx, USER2.u, USER2.p)
   expect(resp.ok(), 'tester 登录应 200（凭据缺失时请设 E2E_PASS2）').toBe(true)
-  testerToken = (await resp.json()).token
-  expect(testerToken, 'tester token 非空').toBeTruthy()
-  return testerToken
+  const body = await resp.json()
+  expect(body.token, 'cookie 模式登录响应不应返回 token').toBeFalsy()
+  return ctx
 }
 
 test.describe('权限硬锁 · §3.1-4 成员直连 API + §M13 轮询止血', () => {
   // MP-1 adminMiddleware 只读端点：成员直连必须 403，管理员同端点必须 200（对照组防"全 403"糊过去）
-  test('MP-1 tester 直连 GET /api/config/qmt → 403（admin 对照 200）', async ({ page, request }) => {
-    const tok = await loginTester(request)
-    const denied = await page.request.get('/api/config/qmt', { headers: { Authorization: 'Bearer ' + tok } })
-    const body = await denied.text()
-    test.info().annotations.push({ type: 'mp1', description: 'tester ' + denied.status() + ' body=' + body.slice(0, 160) })
-    expect(denied.status(), '成员直连 admin 端点必须 403，实际 body=' + body.slice(0, 160)).toBe(403)
-    // 403 不得泄漏配置内容
-    expect(body, '403 响应体不应携带实盘配置字段').not.toContain('gateway_url')
-    // S-03：403 统一中文「无权限：…」，且不得泄漏内部权限键
-    expect(body, '403 响应体应为中文无权限文案，实际=' + body.slice(0, 160)).toMatch(/^无权限：/)
-    expect(body, '403 响应体不得泄漏内部权限键/英文文案').not.toMatch(/no permission|user_admin|research_approve/)
-    // 对照：admin 会话（storageState 默认即 admin）同端点 200——防"接口整体挂了也全 403"糊过这条锁
-    await page.goto('/#/dashboard')
-    const adminTok = await page.evaluate(() => localStorage.getItem('liangzai_token'))
-    const ok = await page.request.get('/api/config/qmt', { headers: { Authorization: 'Bearer ' + adminTok } })
-    expect(ok.status(), 'admin 会话读同一端点应 200').toBe(200)
-    expect(await ok.json(), 'admin 200 应回实盘配置体').toHaveProperty('gateway_url')
+  test('MP-1 tester 直连 GET /api/config/qmt → 403（admin 对照 200）', async ({ page, playwright }) => {
+    const testerCtx = await loginTesterCtx(playwright)
+    try {
+      const denied = await testerCtx.get(API + '/api/config/qmt')
+      const j = await denied.json()
+      const jtxt = JSON.stringify(j)
+      test.info().annotations.push({ type: 'mp1', description: 'tester ' + denied.status() + ' body=' + jtxt.slice(0, 160) })
+      expect(denied.status(), '成员直连 admin 端点必须 403，实际 body=' + jtxt.slice(0, 160)).toBe(403)
+      // T-03：403 统一中文「无权限：…」在 JSON error 字段（不再对 raw text 做 ^ 锚定匹配）
+      expect(String(j.error || ''), '403 JSON.error 应为中文无权限文案，实际=' + JSON.stringify(j).slice(0, 160)).toMatch(/^无权限：/)
+      const js = JSON.stringify(j)
+      expect(js, '403 响应体不应携带实盘配置字段').not.toContain('gateway_url')
+      expect(js, '403 响应体不得泄漏内部权限键/英文文案').not.toMatch(/no permission|user_admin|research_approve/)
+      // 对照：admin 会话（storageState 默认即 admin cookie）同端点 200——防"接口整体挂了也全 403"糊过这条锁
+      await page.goto('/#/dashboard')
+      const ok = await page.request.get('/api/config/qmt')
+      expect(ok.status(), 'admin 会话读同一端点应 200').toBe(200)
+      expect(await ok.json(), 'admin 200 应回实盘配置体').toHaveProperty('gateway_url')
+    } finally {
+      await testerCtx.dispose()
+    }
   })
 
   // MP-2 permMiddleware 端点：成员直连 403，S-03 起统一中文「无权限：…」且不泄漏内部权限键。
-  test('MP-2 tester 直连 GET /api/research/progress → 403（中文文案/不泄漏权限键，锁"按状态码判定"）', async ({ page, request }) => {
-    const tok = await loginTester(request)
-    const denied = await page.request.get('/api/research/progress', { headers: { Authorization: 'Bearer ' + tok } })
-    const body = await denied.text()
-    test.info().annotations.push({ type: 'mp2', description: 'tester ' + denied.status() + ' body=' + body.slice(0, 160) })
-    expect(denied.status(), '成员无 research.approve 权限位直连应 403，body=' + body.slice(0, 160)).toBe(403)
-    expect(body, '403 响应体应以「无权限：」开头，实际=' + body.slice(0, 160)).toMatch(/^无权限：/)
-    expect(body, '403 响应体不得泄漏内部权限键/英文文案').not.toMatch(/no permission|user_admin|research_approve/)
+  test('MP-2 tester 直连 GET /api/research/progress → 403（中文文案/不泄漏权限键，锁"按状态码判定"）', async ({ page, playwright }) => {
+    const testerCtx = await loginTesterCtx(playwright)
+    try {
+      const denied = await testerCtx.get(API + '/api/research/progress')
+      const j = await denied.json()
+      const jtxt = JSON.stringify(j)
+      test.info().annotations.push({ type: 'mp2', description: 'tester ' + denied.status() + ' body=' + jtxt.slice(0, 160) })
+      expect(denied.status(), '成员无 research.approve 权限位直连应 403，body=' + jtxt.slice(0, 160)).toBe(403)
+      const err = String(j.error || '')
+      expect(err, '403 JSON.error 应以「无权限：」开头，实际=' + JSON.stringify(j).slice(0, 160)).toMatch(/^无权限：/)
+      expect(JSON.stringify(j), '403 响应体不得泄漏内部权限键/英文文案').not.toMatch(/no permission|user_admin|research_approve/)
+    } finally {
+      await testerCtx.dispose()
+    }
   })
 
   // MP-3 §M13：成员停在 /#/quant 页，403 面板出现后 admin 端点轮询必须彻底停下
   // （修复前：stateTimer/ordersTimer 10s + tradesTimer 30s 三根定时器继续打，opslog 被 403 灌满）。
-  test('MP-3 tester 停留 /#/quant：403 后 admin 端点请求数不再增长', async ({ page, request, context }) => {
-    const tok = await loginTester(request)
-    // 用 tester 会话开新页（不动共享 storageState 的 admin 会话，与 D-3 用例同手法）
-    const p2 = await context.newPage()
+  test('MP-3 tester 停留 /#/quant：403 后 admin 端点请求数不再增长', async ({ browser }) => {
+    // §T-02：独立全新 browser context 做 tester UI 登录（cookie 会话，不动共享 admin 会话）
+    const ctxT = await browser.newContext({ storageState: { cookies: [], origins: [] } })
+    const p2 = await ctxT.newPage()
     try {
       await p2.goto('/#/')
-      await p2.evaluate((t) => localStorage.setItem('liangzai_token', t), tok)
+      await submitLoginWithRetry(p2, USER.u, USER.p)
+      await expect(p2.locator('.app-shell')).toBeVisible({ timeout: 15000 })
       // 采集窗口：只盯 Quant 页轮询的那几个 admin 端点，别把 App 外壳的只读拉取算进来
       const hits = []
       // §N-2（FIX_PLAN_20260922PM，2026-09-22 修复批）断言口径拆分：
@@ -1532,9 +1557,9 @@ test.describe('权限硬锁 · §3.1-4 成员直连 API + §M13 轮询止血', (
       await p2.waitForTimeout(14000)
       const grew = quantOnly().slice(before)
       expect(grew, '§M13：forbidden 后仍在刷 admin 端点（403 灌 opslog）: ' + grew.join(' , ')).toEqual([])
-      await p2.screenshot({ path: `${SHOT}/branch-m13-quant-403-stop.png`, fullPage: true })
+      await shot(p2, 'branch-m13-quant-403-stop.png', { fullPage: true })
     } finally {
-      await p2.close()
+      await ctxT.close()
     }
   })
 })
@@ -1549,14 +1574,8 @@ test.describe('权限硬锁 · §3.1-4 成员直连 API + §M13 轮询止血', (
 // config zeroing on save, optimistic-lock 409, member-forbidden notify probe).
 test.describe('修复回归 · 2026-09-22 傍晚批', () => {
   const API = process.env.E2E_API || 'http://localhost:18080'
-  // helper：登录换 token（本 describe 混用 admin 与 tester 两档，显式取各自的头）
-  async function tokenOf(request, username, password) {
-    const r = await apiLoginWithRetry(request, username, password, API + '/api/auth/login')
-    expect(r.status(), `${username} 登录`).toBe(200)
-    const tk = (await r.json()).token
-    expect(tk, `${username} 登录响应含 token`).toBeTruthy()
-    return { Authorization: 'Bearer ' + tk }
-  }
+  // §T-02：本 describe 混用 admin 与 tester 两档——admin 用共享 storageState cookie（request 自动带），
+  // tester 用独立 playwright.request.newContext + X-Use-Cookie 登录，互不污染。
 
   // §N-1：以 mock 的 /api/qmt/state 驱动真实轮询链路——断言「实盘链路」文本渲染出来。
   // 为什么用 route mock 而不是直连现网态：卡片要 enabled=true 才渲染，而 UAT 栈的 qmt 开关
@@ -1570,7 +1589,7 @@ test.describe('修复回归 · 2026-09-22 傍晚批', () => {
     await page.goto('/#/dashboard')
     // 轮询 15s 一次，首帧就应出文本；等 3s 足够覆盖 load() 的初次拉取
     await expect(page.getByText('实盘链路：● 自动 正常'), '实盘链路指示渲染').toBeVisible({ timeout: 15000 })
-    await page.screenshot({ path: `${SHOT}/branch-n1-qmt-line.png`, fullPage: true })
+    await shot(page, 'branch-n1-qmt-line.png', { fullPage: true })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
     expect(fatal, '无未捕获 JS 错误（setQMTState 形态会在此现形）: ' + fatal.join('|')).toHaveLength(0)
   })
@@ -1585,19 +1604,18 @@ test.describe('修复回归 · 2026-09-22 傍晚批', () => {
     await expect(card.getByText('版本冲突，禁止保存'), '无版本冲突红条').toHaveCount(0)
     await expect(card.getByRole('button', { name: '重载' }), 'loaded 态不出重载按钮').toHaveCount(0)
     await expect(card.getByRole('button', { name: '保存战法参数' })).toBeEnabled({ timeout: 15000 })
-    await page.screenshot({ path: `${SHOT}/branch-n4-settings-loaded.png`, fullPage: true })
+    await shot(page, 'branch-n4-settings-loaded.png', { fullPage: true })
   })
 
   // §N-4 接口面（最强证据，不依赖表单实现）：整份 GET → POST 空对象 → 再 GET 必须逐字段等值。
   // 旧实现这里会把所有未提交字段写成零值；稀疏 merge 后「没传=保留原值」。finally 用原始全量
   // body 还原，避免中途失败污染共享配置（本文件既有 §F-2/§F-4 的同款模式）。
   test('N-4：POST {} 不清零 + 陈旧 updated_at 回 409（稀疏 merge 与乐观锁）', async ({ request }) => {
-    const hdr = await tokenOf(request, ADMIN.u, ADMIN.p)
-    const get = async () => (await (await request.get(API + '/api/config/strategy', { headers: hdr })).json())
+    const get = async () => (await (await request.get(API + '/api/config/strategy')).json())
     const before = await get()
     const strip = (o) => { const c = { ...o }; delete c.updated_at; return JSON.stringify(c) }
     try {
-      const merged = await request.post(API + '/api/config/strategy', { headers: hdr, data: {} })
+      const merged = await request.post(API + '/api/config/strategy', { data: {} })
       expect(merged.status(), '空对象保存应 200（稀疏 merge 语义）').toBe(200)
       const after = await get()
       expect(strip(after), 'POST {} 后逐字段等值（有字段被清零=§N-4 复活）').toEqual(strip(before))
@@ -1605,7 +1623,7 @@ test.describe('修复回归 · 2026-09-22 傍晚批', () => {
       expect(after.updated_at !== before.updated_at, '版本戳随写入刷新').toBe(true)
       // 陈旧版本 → 409 且回带服务端当前版本，供前端提示重载
       const stale = await request.post(API + '/api/config/strategy', {
-        headers: hdr, data: { updated_at: '2000-01-01T00:00:00Z' },
+        data: { updated_at: '2000-01-01T00:00:00Z' },
       })
       expect(stale.status(), '陈旧版本保存必须 409（后写者静默覆盖先写者的通道）').toBe(409)
       const sj = await stale.json()
@@ -1613,16 +1631,20 @@ test.describe('修复回归 · 2026-09-22 傍晚批', () => {
       const unchanged = await get()
       expect(strip(unchanged), '409 一律不落盘').toEqual(strip(after))
     } finally {
-      await request.post(API + '/api/config/strategy', { headers: hdr, data: { ...before, updated_at: '' } })
+      await request.post(API + '/api/config/strategy', { data: { ...before, updated_at: '' } })
     }
   })
 
   // §N-2：推送实弹探测端点收权 admin——普通成员必须 403（旧形态 authMiddleware 即放行）。
   // 不打 admin 那一次：本端点会向真实通道发 LevelHigh 消息，UAT 里没必要给 owner 手机发消息。
-  test('N-2：成员 POST /api/notify-test 被 403 拦在全局推送通道之外', async ({ request }) => {
-    const member = await tokenOf(request, USER.u, USER.p) // §0926E2E-17c：env 单一来源
-    const r = await request.post(API + '/api/notify-test', { headers: member, data: {} })
-    expect(r.status(), '成员不得触发全局推送通道实弹探测').toBe(403)
+  test('N-2：成员 POST /api/notify-test 被 403 拦在全局推送通道之外', async ({ playwright }) => {
+    const memberCtx = await loginTesterCtx(playwright)
+    try {
+      const r = await memberCtx.post(API + '/api/notify-test', { data: {} })
+      expect(r.status(), '成员不得触发全局推送通道实弹探测').toBe(403)
+    } finally {
+      await memberCtx.dispose()
+    }
   })
 })
 
@@ -1697,7 +1719,7 @@ test.describe('修复回归 · 0925EVE 撤单失败明细与第三态人工收�
     }
     if (!health || health.status() !== 200) mockUnavailableOrFail(lastErr || `health 非 200（got ${health && health.status()}）`)
     await page.goto('/#/quant')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     await page.request.post('/api/qmt/halt', { headers: hdr, data: { halted: false } })
     let oid = ''
     try {
@@ -1752,7 +1774,7 @@ test.describe('修复回归 · 0925EVE 撤单失败明细与第三态人工收�
       const hitMsg = msgs.find((t) => /笔撤单请求未发出/.test(t))
       expect(hitMsg, 'warning toast 点名「N 笔撤单请求未发出」（本期 message 实录=' + JSON.stringify(msgs).slice(0, 300) + '）').toBeTruthy()
       expect(hitMsg, 'toast 带未撤成单号（操作者当场可决策）').toContain(oid)
-      await page.screenshot({ path: `${SHOT}/branch-eve-a2-cancel-fail.png` })
+      await shot(page, 'branch-eve-a2-cancel-fail.png')
     } finally {
       await page.request.post('/api/qmt/halt', { headers: hdr, data: { halted: false } })
       await convergeStuckOrder(page, hdr, oid)
@@ -1781,12 +1803,12 @@ test.describe('修复回归 · 0925EVE 撤单失败明细与第三态人工收�
       await expect(card, '待核对卡渲染').toBeVisible({ timeout: 15000 })
       await expect(card, '失败态可见（≠空态断言）').toContainText('待核对清单查询失败', { timeout: 10000 })
       await expect(card.getByRole('button', { name: '重试' }), '失败态带重试入口').toBeVisible()
-      await page.screenshot({ path: `${SHOT}/branch-eve-g3-failstate.png` })
+      await shot(page, 'branch-eve-g3-failstate.png')
       await page.unroute('**/api/qmt/pending-review**')
       // ② 列表态：注入两行第三态（取证位一真一假），点重试立即回读
       await page.request.post(`${MOCK_URL}/admin/mock-unresolve`, { headers: mockHdr(), data: { signal_id: SIG_A, code: '600111.SH', side: '买入', qty: 300, dispatch_in_flight: false } })
       await page.request.post(`${MOCK_URL}/admin/mock-unresolve`, { headers: mockHdr(), data: { signal_id: SIG_B, code: '000001.SZ', side: '卖出', qty: 500, dispatch_in_flight: true } })
-      const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+      const hdr = {} // cookie 会话：同源 page.request 自动携带
       const pr = await (await page.request.get('/api/qmt/pending-review', { headers: hdr })).json()
       expect(pr.unresolved_count, 'API 腿：注入后计数 ≥2').toBeGreaterThanOrEqual(2)
       await card.getByRole('button', { name: '重试' }).click()
@@ -1812,10 +1834,10 @@ test.describe('修复回归 · 0925EVE 撤单失败明细与第三态人工收�
       await expect(card.getByText('无待核对委托'), '空态=「确实没有」的可见断言').toBeVisible({ timeout: 10000 })
       const pr2 = await (await page.request.get('/api/qmt/pending-review', { headers: hdr })).json()
       expect(pr2.unresolved_count, '两行收敛完毕后 API 计数归零').toBe(0)
-      await page.screenshot({ path: `${SHOT}/branch-eve-g3-empty.png` })
+      await shot(page, 'branch-eve-g3-empty.png')
     } finally {
       // 兜底清行（中途失败不留残留第三态）：两条腿各试 released（幂等：404 也算已清）
-      const hdr2 = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')).catch(() => '') }
+      const hdr2 = {} // cookie 会话：同源 page.request 自动携带
       for (const sig of [SIG_A, SIG_B]) {
         await page.request.post('/api/qmt/order-confirm', { headers: hdr2, data: { wire_ref: sig, decision: 'released' } }).catch(() => {})
       }
@@ -1834,7 +1856,7 @@ test.describe('修复回归 · §E1 盈亏单轨 (2026-09-26)', () => {
   // ① 契约腿：三个后端汇总字段必须在位，且 total_pnl 与展示原料逐分对齐（单轨的机器含义）。
   test('§E1 契约：GET /api/holdings 下发后端算好的三字段且算式自洽', async ({ page }) => {
     await page.goto('/#/positions')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const body = await (await page.request.get('/api/holdings', { headers: hdr })).json()
     expect('total_unrealized_pnl' in body, '响应含浮动盈亏汇总字段').toBe(true)
     expect('pnl_offset' in body, '响应含显示校准偏移字段').toBe(true)
@@ -1847,14 +1869,14 @@ test.describe('修复回归 · §E1 盈亏单轨 (2026-09-26)', () => {
     // 等值（非单向）锁：展示总盈亏 == r2(已实现+浮动-偏移)，容差只留给两次 r2 的半分钱舍入。
     const recon = body.total_realized_pnl + body.total_unrealized_pnl - body.pnl_offset
     expect(Math.abs(body.total_pnl - recon), `算式自洽: total=${body.total_pnl} vs 复核=${recon}`).toBeLessThan(0.005)
-    await page.screenshot({ path: `${SHOT}/branch-e1-contract.png` })
+    await shot(page, 'branch-e1-contract.png')
   })
 
   // ② 展示腿：指定偏移后页头随账（前端只展示），点「清零」归零，**刷新后仍归零**——
   //    旧版刷新后归零会弹回（校准在本地），这条 reload 断言就是"单轨"的反证位。
   test('§E1 校准与清零：页头随后端账走，清零+reload 后仍 ¥0.00', async ({ page }) => {
     await page.goto('/#/positions') // bookTab 缺省即纸面
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const before = await (await page.request.get('/api/holdings', { headers: hdr })).json()
     // 基线读数不可得（pnl_offset_error 降级）时无从做「恰减 100」等值复核——判红而不是 NaN 假象。
     expect(typeof before.total_pnl, '基线 total_pnl 必须是数值').toBe('number')
@@ -1880,7 +1902,7 @@ test.describe('修复回归 · §E1 盈亏单轨 (2026-09-26)', () => {
       await expect(paperPnl, '二次 reload 后仍 ¥0.00＝校准入库而非浏览器本地').toContainText('总盈亏: +¥0.00', { timeout: 15000 })
       const after = await (await page.request.get('/api/holdings', { headers: hdr })).json()
       expect(Math.abs(after.total_pnl), 'API 腿：清零后 total_pnl 归零').toBeLessThan(0.005)
-      await page.screenshot({ path: `${SHOT}/branch-e1-reset.png` })
+      await shot(page, 'branch-e1-reset.png')
     } finally {
       // 还原基线偏移（append-only：再追一条把 offset 拨回 before 的值，不污染其它用例读数）
       await page.request.post('/api/holdings/pnl-offset', {
@@ -1900,19 +1922,17 @@ test.describe('修复回归 · §E1 盈亏单轨 (2026-09-26)', () => {
     await expect(pageT.locator('.app-shell')).toBeVisible({ timeout: 15000 })
     await pageT.goto('/#/positions')
     await expect(pageT.getByRole('button', { name: '清零' }), '成员页头不渲染清零入口').toHaveCount(0)
-    const tokT = await pageT.evaluate(() => localStorage.getItem('liangzai_token'))
-    const respT = await pageT.request.post('/api/holdings/pnl-offset', { headers: { Authorization: tokT }, data: { reset: true } })
+    const respT = await pageT.request.post('/api/holdings/pnl-offset', { data: { reset: true } })
     expect(respT.status(), '成员直调写端点必须 403').toBe(403)
-    await pageT.screenshot({ path: `${SHOT}/branch-e1-tester403.png` })
+    await shot(pageT, 'branch-e1-tester403.png')
     await ctxT.close()
     // admin 对照：同端点同 session 必须 200（newContext 继承 config 的 admin storageState）
-    const ctxA = await browser.newContext()
+    const ctxA = await browser.newContext({ storageState: '.auth/state.json' })
     const pageA = await ctxA.newPage()
     await pageA.goto('/#/positions')
-    const hdrA = { Authorization: await pageA.evaluate(() => localStorage.getItem('liangzai_token')) }
-    const cur = await (await pageA.request.get('/api/holdings', { headers: hdrA })).json()
+    const cur = await (await pageA.request.get('/api/holdings')).json()
     const respA = await pageA.request.post('/api/holdings/pnl-offset', {
-      headers: hdrA, data: { offset: cur.pnl_offset || 0, note: 'UAT §E1 权限对照（原值回写）' },
+      data: { offset: cur.pnl_offset || 0, note: 'UAT §E1 权限对照（原值回写）' },
     })
     expect(respA.status(), 'admin 同端点 200＝对照成立，403 不是端点挂死').toBe(200)
     expect((await respA.json()).status).toBe('ok')
@@ -1931,7 +1951,7 @@ test.describe('修复回归 · §AUDIT-UNIFY 配置历史与回滚 (2026-09-26)'
   // ① 契约腿：历史列表 200+数组形；?diff= 指到不存在的快照必须显式 404（读法不吃哑弹）。
   test('§AUDIT-UNIFY 契约：history 下发 snapshots 数组，diff 缺快照显式 404', async ({ page }) => {
     await page.goto('/#/settings')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const resp = await page.request.get('/api/config/history', { headers: hdr })
     expect(resp.status(), 'admin GET 历史端点应 200').toBe(200)
     const body = await resp.json()
@@ -1944,7 +1964,7 @@ test.describe('修复回归 · §AUDIT-UNIFY 配置历史与回滚 (2026-09-26)'
   //    且不真回滚任何现网/UAT 配置（本用例零状态变更，无需还原腿）。
   test('§AUDIT-UNIFY 回滚负例：缺 snapshot_ts 400、不存在快照 404', async ({ page }) => {
     await page.goto('/#/settings')
-    const hdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const hdr = {} // cookie 会话：同源 page.request 自动携带
     const noTs = await page.request.post('/api/config/rollback', { headers: hdr, data: {} })
     expect(noTs.status(), '缺 snapshot_ts 必须 400').toBe(400)
     const fake = await page.request.post('/api/config/rollback', { headers: hdr, data: { snapshot_ts: '00000000_000000.000000000' } })
@@ -1962,17 +1982,14 @@ test.describe('修复回归 · §AUDIT-UNIFY 配置历史与回滚 (2026-09-26)'
     await pageT.goto('/#/')
     await submitLoginWithRetry(pageT, USER.u, USER.p)
     await expect(pageT.locator('.app-shell')).toBeVisible({ timeout: 15000 })
-    const tokT = await pageT.evaluate(() => localStorage.getItem('liangzai_token'))
-    const hdrT = { Authorization: tokT }
-    expect((await pageT.request.get('/api/config/history', { headers: hdrT })).status(), '成员读配置历史必须 403').toBe(403)
-    const rb = await pageT.request.post('/api/config/rollback', { headers: hdrT, data: { snapshot_ts: 'x' } })
+    expect((await pageT.request.get('/api/config/history')).status(), '成员读配置历史必须 403').toBe(403)
+    const rb = await pageT.request.post('/api/config/rollback', { data: { snapshot_ts: 'x' } })
     expect(rb.status(), '成员直调回滚必须 403').toBe(403)
     await ctxT.close()
-    const ctxA = await browser.newContext()
+    const ctxA = await browser.newContext({ storageState: '.auth/state.json' })
     const pageA = await ctxA.newPage()
     await pageA.goto('/#/settings')
-    const hdrA = { Authorization: await pageA.evaluate(() => localStorage.getItem('liangzai_token')) }
-    expect((await pageA.request.get('/api/config/history', { headers: hdrA })).status(), 'admin 对照 200').toBe(200)
+    expect((await pageA.request.get('/api/config/history')).status(), 'admin 对照 200').toBe(200)
     await ctxA.close()
   })
 })
@@ -1997,7 +2014,7 @@ test.describe('矩阵补位 · 0926E2E-MX1 mock 派发队列桥腿', () => {
     }
     if (!health || health.status() !== 200) mockUnavailableOrFail(lastErr || `health 非 200（got ${health && health.status()}）`)
     await page.goto('/#/quant')
-    const ehdr = { Authorization: await page.evaluate(() => localStorage.getItem('liangzai_token')) }
+    const ehdr = {} // cookie 会话：同源 page.request 自动携带
     const sid = `mx1-e2e-${Date.now()}`
     let switched = false
     try {
@@ -2118,7 +2135,7 @@ test.describe('修复回归 · §0929POS-SAVE 持仓整表写浏览器腿 (2026-
     await expect(dlg, '保存成功弹窗应关闭').toBeHidden({ timeout: 8000 })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
     expect(fatal, '整表写链路无未捕获 JS 错误: ' + fatal.join('|')).toHaveLength(0)
-    await page.screenshot({ path: `${SHOT}/pos-0929-save-ok.png` })
+    await shot(page, 'pos-0929-save-ok.png')
   })
 
   // POS-2 失败可见腿：后端 500 ⇒ 红 toast + 弹窗保持打开 + 行标脏（旧空 catch 三样全静默）。
@@ -2139,7 +2156,7 @@ test.describe('修复回归 · §0929POS-SAVE 持仓整表写浏览器腿 (2026-
     // 本用例的 500 是我方拦截自造的，不算产品缺陷；只核未捕获 JS 错误
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
     expect(fatal, '失败分支不得抛未捕获错误: ' + fatal.join('|')).toHaveLength(0)
-    await page.screenshot({ path: `${SHOT}/pos-0929-save-fail.png` })
+    await shot(page, 'pos-0929-save-fail.png')
   })
 
   // POS-3 重试去重腿：失败后弹窗留着、界面已有一条乐观行；用户再点一次「确定」
@@ -2160,7 +2177,7 @@ test.describe('修复回归 · §0929POS-SAVE 持仓整表写浏览器腿 (2026-
     expect(second.length, `重试载荷里 ${POS_CODE} 只能出现一次（出现两次＝给 full-replace 留模糊语义）`).toBe(1)
     const rows = page.locator('.t-table__body tr').filter({ hasText: POS_CODE })
     expect(await rows.count(), '表格不得同时留着同一代码的两行').toBe(1)
-    await page.screenshot({ path: `${SHOT}/pos-0929-save-retry.png` })
+    await shot(page, 'pos-0929-save-retry.png')
   })
 })
 
@@ -2281,7 +2298,7 @@ test.describe('§C7 行情来源契约（故障注入）', () => {
     await expect(table.locator('tr.trade-ledger-row-sell')).toContainText('卖出')
     await expect(table.locator('tr.trade-ledger-row-sell')).toContainText('16.53')
     await expect(table.locator('tr.trade-ledger-row-sell')).toContainText('止盈')
-    await page.screenshot({ path: `${SHOT}/pos-ledger-sell-row.png` })
+    await shot(page, 'pos-ledger-sell-row.png')
   })
 })
 
@@ -2301,16 +2318,9 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
   // 资金安全判据在 CI 里形同不存在）。这里按需登录一次并缓存 header。
   // §FIX-20261028-F15④：本 describe 作用域内没有外层 API 常量（它在别的 describe 里），
   // 必须就地定义——否则 login 那行直接 ReferenceError（首跑就是这么红的）。
-  const API = process.env.E2E_API || 'http://localhost:18080'
-  let dynAuth = null
   const apiGet = async (request, path) => {
-    if (!dynAuth) {
-      const lr = await apiLoginWithRetry(request, ADMIN.u, ADMIN.p, API + '/api/auth/login')
-      expect(lr.status(), 'DYN 段登录（admin）').toBe(200)
-      const lj = await lr.json()
-      dynAuth = { Authorization: 'Bearer ' + lj.token }
-    }
-    const res = await request.get(path, { headers: dynAuth })
+    // §T-02：测试级 request 共享 admin storageState 的 cookie 会话，同源请求自动携带，无需 Bearer。
+    const res = await request.get(path)
     return { status: res.status(), body: await res.json().catch(() => null) }
   }
 
@@ -2360,9 +2370,9 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     // §FIX-20261028-F15⑥（2026-10-29）：这里要验的是**签字 token 闸门**（业务 token 错 → 400），
     // 而不是"未登录"（那会被 adminMiddleware 先拦成 401——上一轮该用例在 GET 就 401 死掉，
     // 从未跑到这一行，所以一直是假绿/假红混合）。现在补上 admin Bearer，让请求真的走到闸门。
-    const applyHdr = dynAuth
+    // §T-02：request fixture 共享 admin cookie 会话，同源自动携带，无需 Bearer。
     const unsigned = await request.post('/api/config/sizing-v4-apply', {
-      headers: applyHdr, data: { authorize: '我看过了' },
+      data: { authorize: '我看过了' },
     })
     expect(unsigned.status(), '已登录但签字 token 错误必须 400（未登录是 401，另一回事）').toBe(400)
     const afterBad = await apiGet(request, '/api/config/regime')
@@ -2389,7 +2399,7 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     await expect(card, '做 T 卡必须出现在模拟盘页').toBeVisible({ timeout: 15000 })
     await expect(page.getByText('收益独立口径', { exact: false }).filter({ visible: true }).first(), '必须写明"不计入整仓收益"').toBeVisible()
     await page.waitForTimeout(1500)
-    await page.screenshot({ path: `${SHOT}/dyn-t-card.png`, fullPage: false })
+    await shot(page, 'dyn-t-card.png', { fullPage: false })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
     expect(fatal, '做 T 卡渲染不得有未捕获 JS 错误: ' + fatal.join('|')).toHaveLength(0)
   })
@@ -2406,7 +2416,7 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     // 表头是 DYN-D1 的落点判据：卡片真的渲染了决策表，而不是只有标题。
     await expect(page.getByText('定权 MS / SS / 单笔', { exact: false }).filter({ visible: true }).first()).toBeVisible({ timeout: 10000 })
     await page.waitForTimeout(1200)
-    await page.screenshot({ path: `${SHOT}/dyn-decisions-tab.png`, fullPage: false })
+    await shot(page, 'dyn-decisions-tab.png', { fullPage: false })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
     expect(fatal, '动态仓位子页渲染不得有未捕获 JS 错误: ' + fatal.join('|')).toHaveLength(0)
   })
@@ -2436,7 +2446,7 @@ test.describe('§DYN-T 做 T 与 §DYN-SIZE v4：读数面 + 签字门（2026-10
     await expect(page.getByText('当日反 T 卖腿市值帽', { exact: false }).filter({ visible: true }).first()).toBeVisible()
     await expect(page.getByText('买回熔断阈值', { exact: false }).filter({ visible: true }).first()).toBeVisible()
     await page.waitForTimeout(1200)
-    await page.screenshot({ path: `${SHOT}/dyn-v4-panel.png`, fullPage: false })
+    await shot(page, 'dyn-v4-panel.png', { fullPage: false })
     const fatal = errs.filter((e) => e.startsWith('PAGEERROR'))
     expect(fatal, 'v4 面板渲染不得有未捕获 JS 错误: ' + fatal.join('|')).toHaveLength(0)
   })

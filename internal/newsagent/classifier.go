@@ -2,10 +2,11 @@
 package newsagent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/opslog"
 )
 
 // stage1Keywords 投资价值关键词表：标题命中任一关键词即视为有板块/宏观投资价值的候选，
@@ -167,8 +169,11 @@ func (a *Agent) classifyCombined(titles, bodies []string) (judgements []combined
 			// English: call + parse both go through the retry queue: API connection failures and JSON parse failures are both retried with backoff (parse failures are no longer swallowed). If a batch exhausts its retries without parsing, its indices are recorded as a failed batch (that batch's judgement is dropped, without affecting the other batches), and the caller keeps those items in the unattributed queue for the next round.
 			raw, err := a.stage0ParseRetry(sb.String())
 			if err != nil {
-				os.WriteFile("/tmp/5t0_fail_"+time.Now().Format("150405")+".json", []byte(sb.String()), 0o644)
+				// §B-13：失败批不再把整批 prompt 以 0644 写 /tmp；改用有界摘要+哈希写 opslog，不泄露新闻原文。
 				log.Printf("[newsagent] Stage0/1合并 该批%d条重试队列用尽仍解析失败, 标记失败批(主干继续): %v", end-start, err)
+				opslog.OncePer("newsagent:classify_fail", time.Minute, func() {
+					opslog.Logf("newsagent", "CLASSIFY_FAIL %s", classifyFailSummary(end-start, sb.String(), err))
+				})
 				mu.Lock()
 				for i := start; i < end; i++ {
 					failedBatches = append(failedBatches, i)
@@ -191,6 +196,26 @@ func (a *Agent) classifyCombined(titles, bodies []string) (judgements []combined
 	}
 	wg.Wait()
 	return out, failedBatches, nil
+}
+
+// classifyFailSummary 为失败批构造有界摘要：batch=条数 bytes=prompt字节数 sha256=摘要前16hex err=错误。
+// 不包含任何新闻标题/正文原文；err 换行归一并截断到 120 rune，整串截断到 240 rune。
+func classifyFailSummary(batchSize int, prompt string, err error) string {
+	sum := sha256.Sum256([]byte(prompt))
+	errText := "none"
+	if err != nil {
+		errText = strings.ReplaceAll(err.Error(), "\r", " ")
+		errText = strings.ReplaceAll(errText, "\n", " ")
+		if rs := []rune(errText); len(rs) > 120 {
+			errText = string(rs[:120])
+		}
+	}
+	out := fmt.Sprintf("batch=%d bytes=%d sha256=%s err=%s",
+		batchSize, len(prompt), hex.EncodeToString(sum[:])[:16], errText)
+	if rs := []rune(out); len(rs) > 240 {
+		out = string(rs[:240])
+	}
+	return out
 }
 
 // stage0EmptyValueRe 匹配对象键与空值畸形：`"key":]` 或 `"key":}`（模型丢了值直接写括号）。

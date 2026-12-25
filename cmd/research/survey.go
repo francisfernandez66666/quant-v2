@@ -45,6 +45,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"strconv"
 	"strings"
 	"time"
@@ -376,7 +377,7 @@ func cmdStrategySurvey(db *store.DB, dbPath string, args []string) {
 		records = append(records, r)
 	}
 
-	art := &surveyArtifact{GeneratedAt: time.Now().Format(time.RFC3339), AdjBasisCurrent: research.AdjBaselineVersion}
+	art := &surveyArtifact{GeneratedAt: cntime.Now().Format(time.RFC3339), AdjBasisCurrent: research.AdjBaselineVersion}
 	art.Window.Start, art.Window.End = *start, *end
 	art.Window.Horizon, art.Window.Quantiles, art.Window.MinStocks = *horizon, *quantiles, *minStocks
 	art.Window.PoolSize = len(codes)

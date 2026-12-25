@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
 	"time"
@@ -756,7 +757,7 @@ func (s *Server) purgeAccountDir(uid string) (string, error) {
 	if err := os.MkdirAll(dstRoot, 0o755); err != nil {
 		return "mkdir_error", err
 	}
-	dst := filepath.Join(dstRoot, uid+"-"+time.Now().Format("20060102-150405"))
+	dst := filepath.Join(dstRoot, uid+"-"+cntime.Now().Format("20060102-150405"))
 	if err := os.Rename(src, dst); err != nil {
 		return "move_error", err
 	}

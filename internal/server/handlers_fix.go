@@ -36,6 +36,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/opslog"
@@ -355,7 +356,7 @@ func (s *Server) handleFixSignals(w http.ResponseWriter, r *http.Request) {
 			out[i].Price = info.Price
 			out[i].ChangePct = info.ChangePct
 			out[i].PriceKind = "live"
-			out[i].QuoteAt = time.Now().Format("2006-01-02 15:04:05")
+			out[i].QuoteAt = cntime.Now().Format("2006-01-02 15:04:05")
 		}
 	}
 	// §2.12（2026-11-04 外脑化 B1'）信号卡：逐条挂上"可执行卡片"（八字段 + 缺字段点名）。

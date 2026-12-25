@@ -1,0 +1,20 @@
+# quant-fuyao-eod.service — 福耀盘后日频数据同步（§FUYAO-SANDBOX 2026-12-25）。
+# 交易日 17:40 跑 ticker-meta → index-members → fin-statements → news-notice
+# → limit-stats → hot-rank；任一子步失败非零退出并打 FUYAO_SYNC_FAIL（不回滚已成功子步）。
+[Unit]
+Description=Quant fuyao after-close daily sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db hithink-sync --kind fuyao-eod --from-runtime
+EnvironmentFile=/etc/quant.env
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
+Environment=OWNER_UID=u_1785377969825355000
+User=quant
+Group=quant
+TimeoutStartSec=1800
+Restart=on-failure
+RestartSec=300

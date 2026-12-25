@@ -19,7 +19,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"time"
+	"quant-trading-v2/internal/cntime"
 
 	"quant-trading-v2/internal/factor"
 	"quant-trading-v2/internal/research"
@@ -42,7 +42,7 @@ func main() {
 	}
 	dbPath := flag.String("db", defaultDB, "研究 SQLite 库路径")
 	start := flag.String("start", "20200101", "起始日期 YYYYMMDD")
-	end := flag.String("end", time.Now().Format("20060102"), "结束日期 YYYYMMDD")
+	end := flag.String("end", cntime.Now().Format("20060102"), "结束日期 YYYYMMDD")
 	horizon := flag.Int("h", 5, "前瞻收益天数")
 	quantiles := flag.Int("quantiles", 5, "分层数")
 	minStocks := flag.Int("min-stocks", 10, "每日最小样本数")

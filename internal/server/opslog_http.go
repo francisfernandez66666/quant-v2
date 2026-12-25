@@ -16,11 +16,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // opslogDateRe 严格 8 位数字（YYYYMMDD），杜绝路径注入。
@@ -84,7 +84,7 @@ func (s *Server) handleOpslog(w http.ResponseWriter, r *http.Request) {
 	}
 	date := strings.TrimSpace(r.URL.Query().Get("date"))
 	if date == "" {
-		date = time.Now().Format("20060102") // 缺省今天（本地时区）
+		date = cntime.Now().Format("20060102") // 缺省今天（本地时区）
 	}
 	if !opslogDateRe.MatchString(date) {
 		writeError(w, 400, "date must be YYYYMMDD")

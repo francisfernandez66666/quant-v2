@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"time"
 
@@ -81,7 +82,7 @@ func (e *Engine) buildNewsGateSnapshot(d1Scores map[string]combat_agent.D1Score,
 	// 与烘焙链 extract_news_gate 的消费格式一致（旧写法 TradingDayDate 产 20261203，
 	// 与消费端恒不等 ⇒ 恒返回 None 回退旧规则）。交易日判定仍走 data.IsTradingDay，
 	// 但本函数只在引擎轮次里调用（非交易日主循环不驱动），无需在此重复判日历。
-	dayKey := time.Now().Format("2006-01-02")
+	dayKey := cntime.Now().Format("2006-01-02")
 	snap := &NewsGateSnapshot{
 		Day:                 dayKey,
 		NegativeCodes:       map[string]string{},
@@ -408,7 +409,7 @@ func (e *Engine) newsGateVetoAlert(sig combat_agent.Signal, reason string, secto
 		prefix = "板块利空拦截"
 	}
 	alert := sig // 拷贝基底（行情/板块/名称沿用）
-	alert.ID = fmt.Sprintf("newsgate:%s:%s:%s", data.TradingDayDate(time.Now()), sig.Code, sig.Strategy)
+	alert.ID = fmt.Sprintf("newsgate:%s:%s:%s", data.TradingDayDate(cntime.Now()), sig.Code, sig.Strategy)
 	alert.Strategy = "资讯闸"
 	alert.StrategyType = "news_gate"
 	alert.Direction = "提醒"

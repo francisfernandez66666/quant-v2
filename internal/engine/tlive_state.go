@@ -24,6 +24,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
 	"sync"
@@ -589,7 +590,7 @@ func (s *tLiveStore) load(day string) {
 	if err := json.Unmarshal(b, &st); err != nil {
 		// 状态文件损坏时**不静默清空**：改名留证后按空账本起步，避免"账本没了→在途腿被当不存在"
 		// 直接导致重复开腿。留证文件由人工复核。
-		backup := s.path + ".corrupt-" + time.Now().Format("20060102150405")
+		backup := s.path + ".corrupt-" + cntime.Now().Format("20060102150405")
 		if rerr := os.Rename(s.path, backup); rerr == nil {
 			log.Printf("[t-live] 状态文件损坏，已留证 %s 并按空账本起步：%v", filepath.Base(backup), err)
 		} else {

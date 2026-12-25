@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"sync"
 	"time"
@@ -152,6 +153,6 @@ func (s *Server) handleRiskCaps(w http.ResponseWriter, r *http.Request) {
 		"conflicts": rep.Conflicts,
 		// 载体烘参缺失时整层读数是"没有"，不是"配成 0"：前端据此显示提示而不是把 0 画成帽。
 		"carrier_params_missing": carrier.allAbsent(),
-		"checked_at":             time.Now().Format("2006-01-02 15:04:05"),
+		"checked_at":             cntime.Now().Format("2006-01-02 15:04:05"),
 	})
 }

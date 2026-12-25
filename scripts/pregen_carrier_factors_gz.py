@@ -477,6 +477,306 @@ def fetch_sector_flow_map(day):
     return out
 
 
+# ---------------------------------------------------------------------------
+# §FUYAO-SANDBOX（2026-12-25）：福耀数据管道 pregen 读取（批次 A/B/C）。
+# 全部开关默认关/0（fuyao_* 静态键经 derive 写入 params）；关态不读新表、逐字节走旧路径。
+# ---------------------------------------------------------------------------
+
+def _code6(raw):
+    """任意代码形态 -> 纯 6 位；非法返回空串。"""
+    text = str(raw or "").strip().upper()
+    if text[:2] in ("SH", "SZ", "BJ") and len(text) >= 8:
+        text = text[2:]
+    if "." in text:
+        text = text.split(".", 1)[0]
+    return text[:6] if len(text) == 6 and text.isdigit() else ""
+
+
+def _day_age_days(bake_day, other_day):
+    """bake_day - other_day 自然日差（紧凑 YYYYMMDD）；非法负值返回 None。"""
+    try:
+        a = datetime.strptime(str(bake_day), "%Y%m%d").date()
+        b = datetime.strptime(str(other_day), "%Y%m%d").date()
+    except (TypeError, ValueError):
+        return None
+    return (a - b).days
+
+
+def _ms_to_beijing_day(ms):
+    """毫秒戳 -> 北京固定 UTC+8 紧凑 YYYYMMDD；<=0/非法返回空串。"""
+    try:
+        val = int(ms)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(val / 1000.0, _BEIJING_TZ).strftime("%Y%m%d")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def fetch_listed_days_fuyao(day, params):
+    """§FUYAO-META：官方 ths_tickers 上市天数（优先于旧 baostock 路径）。
+
+    只取 asset_type='a-share' 且 fetched_day 在 fuyao_meta_max_age_days 内（0=拒用）的行；
+    list_date 用固定 UTC+8 解析，与 day 的自然日差与旧 baostock 同单位。返回
+    {6位码: {"listed_days": int, "listing_day": YYYYMMDD, "ticker_day": YYYYMMDD,
+             "is_st_name": bool}}；开关关/无行/超龄返回 {}（调用方逐字节回退旧逻辑）。
+    """
+    params = params or {}
+    if not params.get("fuyao_meta_enabled"):
+        return {}
+    max_age = int(params.get("fuyao_meta_max_age_days") or 0)
+    if max_age <= 0:
+        return {}
+    rows = _q("SELECT ts_code, name, list_date, fetched_day FROM ths_tickers "
+              "WHERE asset_type='a-share'", ()) or []
+    if not rows:
+        return {}
+    out = {}
+    for ts_code, name, list_date, fetched_day in rows:
+        code = _code6(ts_code)
+        if not code:
+            continue
+        prov_day = str(fetched_day or "").strip()
+        if len(prov_day) != 8 or not prov_day.isdigit():
+            continue
+        age = _day_age_days(day, prov_day)
+        if age is None or age < 0 or age > max_age:
+            continue
+        ld_text = str(list_date or "").strip().replace("-", "").replace("/", "")
+        if len(ld_text) != 8 or not ld_text.isdigit():
+            continue
+        try:
+            dt_ld = datetime.strptime(ld_text, "%Y%m%d").date()
+            dt_day = datetime.strptime(str(day), "%Y%m%d").date()
+        except ValueError:
+            continue
+        days = (dt_day - dt_ld).days
+        if days < 0:
+            continue
+        nm = str(name or "").strip().upper()
+        is_st = nm.startswith("ST") or nm.startswith("*ST") or nm.startswith("SST") \
+            or nm.startswith("S*ST")
+        out[code] = {
+            "listed_days": days,
+            "listing_day": ld_text,
+            "ticker_day": prov_day,
+            "is_st_name": bool(is_st),
+        }
+    return out
+
+
+def fetch_fuyao_news_snapshot(day, symbols, params=None, max_age_days=None):
+    """§FUYAO-NEWS：公告/快讯新闻聚合（ths_stock_news_daily）-> 每票 precalc 键。
+
+    只读 day <= bake_day 且年龄 <= fuyao_news_max_age_days（0=拒用）的最近一日行；
+    每票写 fuyao_news_count(公告+快讯计数) / fuyao_news_neg / fuyao_news_notice /
+    fuyao_news_day。缺失字段不写键（绝不补 0 冒充）；不改既有 news_event 等 D1 键。
+    """
+    if params is None:
+        try:
+            with open(PARAMS_PATH, "r", encoding="utf-8") as fh:
+                params = (json.load(fh) or {}).get("params") or {}
+        except (OSError, ValueError):
+            params = {}
+    if not params.get("fuyao_news_enabled"):
+        return {}
+    if max_age_days is None:
+        max_age_days = int(params.get("fuyao_news_max_age_days") or 0)
+    max_age = int(max_age_days or 0)
+    if max_age <= 0:
+        return {}
+    row = _q("SELECT MAX(day) FROM ths_stock_news_daily WHERE day<=?", (day,))
+    snap_day = str(row[0][0] or "") if row and row[0] and row[0][0] else ""
+    if not snap_day:
+        return {}
+    age = _day_age_days(day, snap_day)
+    if age is None or age < 0 or age > max_age:
+        return {}
+    want = set()
+    for raw in (symbols or []):
+        c = _code6(raw)
+        if c:
+            want.add(c)
+    rows = _q("SELECT ts_code, notice_cnt, flash_cnt, neg_cnt FROM ths_stock_news_daily "
+              "WHERE day=?", (snap_day,)) or []
+    out = {}
+    for ts_code, notice_cnt, flash_cnt, neg_cnt in rows:
+        code = _code6(ts_code)
+        if not code or (want and code not in want):
+            continue
+        item = {}
+        if notice_cnt is not None or flash_cnt is not None:
+            item["fuyao_news_count"] = float((notice_cnt or 0) + (flash_cnt or 0))
+        if neg_cnt is not None:
+            item["fuyao_news_neg"] = float(neg_cnt)
+        if notice_cnt is not None:
+            item["fuyao_news_notice"] = float(notice_cnt)
+        item["fuyao_news_day"] = snap_day
+        if item:
+            out[code] = item
+    return out
+
+
+def fetch_limit_stats_history(day, lookback=20):
+    """§FUYAO-LIMIT-STATS：涨停市场统计历史序列（ths_limit_up_stats_daily）。
+
+    只读 trade_date < day（盘前不含当日 bake_day）最近 lookback 个交易日；
+    缺表/空返回 {}（键不写）；逐列去空（null 不补 0）。产出：
+    fuyao_seal_rate_history / fuyao_promo_two_history / fuyao_promo_three_history /
+    fuyao_seal_rate_day（最新有 seal_rate 的交易日）。
+    """
+    rows = _q("SELECT trade_date, seal_rate, promo_two, promo_three "
+              "FROM ths_limit_up_stats_daily WHERE trade_date<? "
+              "ORDER BY trade_date DESC LIMIT ?", (day, int(lookback))) or []
+    if not rows:
+        return {}
+    rows = list(reversed(rows))
+    out = {}
+    seal = [(str(r[0]), float(r[1])) for r in rows if r[1] is not None]
+    p2 = [float(r[2]) for r in rows if r[2] is not None]
+    p3 = [float(r[3]) for r in rows if r[3] is not None]
+    if seal:
+        out["fuyao_seal_rate_history"] = [v for _d, v in seal]
+        out["fuyao_seal_rate_day"] = seal[-1][0]
+    if p2:
+        out["fuyao_promo_two_history"] = p2
+    if p3:
+        out["fuyao_promo_three_history"] = p3
+    return out
+
+
+def fetch_fuyao_hotlist_snapshot(day, params):
+    """§FUYAO-HOTLIST：日频热榜（ths_hot_rank_daily）-> 每票标量。
+
+    只读 day < bake_day（<= 上一日）且年龄 <= fuyao_hotlist_max_age_days（0=关）的
+    最近快照日，仅 source IN ('hot24','skyrocket_day','history')
+    （绝不取 hot_hour/skyrocket_hour）。返回 {6位码: {fuyao_hot_rank,
+    fuyao_hot_rank_chg(缺不写), fuyao_hot_rank_day}}；未上榜不写键、不写 0/9999。
+    """
+    params = params or {}
+    if not params.get("fuyao_hotlist_enabled"):
+        return {}
+    max_age = int(params.get("fuyao_hotlist_max_age_days") or 0)
+    if max_age <= 0:
+        return {}
+    row = _q("SELECT MAX(day) FROM ths_hot_rank_daily WHERE day<? AND source IN "
+             "('hot24','skyrocket_day','history')", (day,))
+    snap_day = str(row[0][0] or "") if row and row[0] and row[0][0] else ""
+    if not snap_day:
+        return {}
+    age = _day_age_days(day, snap_day)
+    if age is None or age < 0 or age > max_age:
+        return {}
+    rows = _q("SELECT ts_code, source, rank, rank_change FROM ths_hot_rank_daily "
+              "WHERE day=? AND source IN ('hot24','skyrocket_day','history')",
+              (snap_day,)) or []
+    priority = {"hot24": 0, "skyrocket_day": 1, "history": 2}
+    picked = {}
+    for ts_code, source, rank, rank_change in rows:
+        code = _code6(ts_code)
+        if not code or rank is None:
+            continue
+        key = (priority.get(str(source), 9), str(source))
+        if code not in picked or key < picked[code][0]:
+            picked[code] = (key, rank, rank_change)
+    out = {}
+    for code, (_key, rank, rank_change) in picked.items():
+        item = {"fuyao_hot_rank": float(rank), "fuyao_hot_rank_day": snap_day}
+        if rank_change is not None:
+            item["fuyao_hot_rank_chg"] = float(rank_change)
+        out[code] = item
+    return out
+
+
+def _fuyao_fin_pit(symbol, bake_day, params_doc, float_shares, market):
+    """§FUYAO-FIN：三表 PIT 新字段（仅 fuyao_fin_enabled 且披露日已核实 <= bake_day）。
+
+    披露日只用 report_date_ms（转北京时间日）且必须**严格晚于 period_end**
+    （report_date_ms 语义未经实响应核实时保持 fuyao_fin_enabled=false；等于期末/
+    缺失/早于期末均视为不可核实 -> 该报告期不可见，绝不拿 period_end 冒充披露日）。
+    每项计算缺任一源字段不写该键（不补 0）；同时写 fin_pit_day(披露日)/fin_pit_src=fuyao_fin。
+    """
+    params_doc = params_doc or {}
+    if not params_doc.get("fuyao_fin_enabled"):
+        return {}
+    ts = _ts_code(symbol)
+    inc = _q("SELECT period_end, report_date_ms, operating_income, operating_costs, "
+             "research_and_development_expenses, net_profit FROM ths_fin_income "
+             "WHERE ts_code=? ORDER BY period_end DESC LIMIT 20", (ts,)) or []
+    bal = _q("SELECT period_end, report_date_ms, assets_total, total_debt, holder_equity_total "
+             "FROM ths_fin_balance WHERE ts_code=? ORDER BY period_end DESC LIMIT 20", (ts,)) or []
+    csh = _q("SELECT period_end, report_date_ms, act_cash_flow_net, pay_fixed_assets_etc_cash "
+             "FROM ths_fin_cashflow WHERE ts_code=? ORDER BY period_end DESC LIMIT 20", (ts,)) or []
+    if not inc and not bal and not csh:
+        return {}
+    inc_by = {str(r[0]): r for r in inc if r and r[0]}
+    bal_by = {str(r[0]): r for r in bal if r and r[0]}
+    csh_by = {str(r[0]): r for r in csh if r and r[0]}
+    periods = sorted(set(inc_by) | set(bal_by) | set(csh_by), reverse=True)
+    chosen = None
+    chosen_day = ""
+    for pe in periods:
+        pe_day = str(pe).replace("-", "")[:8]
+        if len(pe_day) != 8 or not pe_day.isdigit():
+            continue
+        ms = None
+        for table in (inc_by.get(pe), bal_by.get(pe), csh_by.get(pe)):
+            if table and len(table) > 1 and table[1] is not None:
+                ms = table[1]
+                break
+        disc = _ms_to_beijing_day(ms)
+        if not disc:
+            continue
+        # 未核实语义：披露日必须严格晚于报告期末且 <= 烘焙日才视为可见。
+        if disc <= pe_day or disc > str(bake_day):
+            continue
+        chosen = pe
+        chosen_day = disc
+        break
+    if chosen is None:
+        return {}
+    out = {}
+    ir = inc_by.get(chosen) or (None, None, None, None, None, None)
+    op_inc, op_cost = ir[2], ir[3]
+    rd = ir[4]
+    net_profit = ir[5]
+    if rd is not None and op_inc not in (None, 0):
+        out["rd_ratio"] = round(float(rd) / float(op_inc), 6)
+    if op_inc not in (None, 0) and op_cost is not None:
+        out["gross_margin_q"] = round((float(op_inc) - float(op_cost)) / float(op_inc), 6)
+    if op_inc not in (None, 0) and net_profit is not None:
+        out["net_margin_q"] = round(float(net_profit) / float(op_inc), 6)
+    br = bal_by.get(chosen) or (None, None, None, None, None)
+    assets_total, total_debt, equity = br[2], br[3], br[4]
+    if assets_total not in (None, 0) and total_debt is not None:
+        out["debt_ratio"] = round(float(total_debt) / float(assets_total), 6)
+    if assets_total not in (None, 0) and equity not in (None, 0):
+        out["equity_multiplier"] = round(float(assets_total) / float(equity), 6)
+    cr = csh_by.get(chosen) or (None, None, None, None)
+    cf_net, pay_fixed = cr[2], cr[3]
+    if cf_net is not None and pay_fixed is not None:
+        fcf = float(cf_net) - float(pay_fixed)
+        out["fcf"] = round(fcf, 6)
+        # 市值口径固定为「流通股本 × 最新收盘」（与 flow/换手同源）；缺任一不写。
+        close_row = _q("SELECT close FROM daily WHERE ts_code=? AND trade_date<=? "
+                       "AND close>0 ORDER BY trade_date DESC LIMIT 1", (ts, bake_day))
+        close_val = float(close_row[0][0]) if close_row and close_row[0] and close_row[0][0] else None
+        if close_val and float_shares:
+            cap = float(float_shares) * close_val
+            if cap > 0:
+                out["fcf_yield"] = round(fcf / cap, 6)
+    if net_profit is not None and cf_net is not None and assets_total not in (None, 0):
+        out["accruals"] = round((float(net_profit) - float(cf_net)) / float(assets_total), 6)
+    if out:
+        out["fin_pit_day"] = chosen_day
+        out["fin_pit_src"] = "fuyao_fin"
+    return out
+
+
+
 def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares=None, day=None):
     """§PRECALC v2（2026-11-11 owner 定案）：QMT 直取价量（bars），**QMT 拿不到的才烘**——
     估值序列/换手序列（daily_basic，当日新鲜）、财务分位（fina_indicator 最新档）、
@@ -608,6 +908,21 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
             out.setdefault("fin_pit", {})["single_quarter_ni_yoy"] = round(
                 (single / abs(prev_same) - 1.0) * 100.0, 4)
             break
+    # §FUYAO-FIN（2026-12-25）：三表 PIT 新字段追加进 fin_pit（旧键原样保留）。
+    try:
+        fuyao_fin = _fuyao_fin_pit(ts, bake_day, params_doc, float_shares, market)
+        if fuyao_fin:
+            slot = out.setdefault("fin_pit", {})
+            for _k, _v in fuyao_fin.items():
+                if _k in ("fin_pit_day", "fin_pit_src"):
+                    out[_k] = _v
+                else:
+                    slot[_k] = _v
+            if not slot:
+                out.pop("fin_pit", None)
+    except Exception as exc:  # noqa: BLE001 - 新表缺失/异常不拖垮旧 precalc
+        print("PREGEN_FUYAO_FIN_FAIL %s %s" % (symbol,
+                                               type(exc).__name__))
     code6 = symbol.split(".")[0]
     # §P3 2026-11-27（owner D2 已批准带值）：两枚盒内拿不到的标量。
     #   stom_21 = Σ ln(1 + 换手率%/100)，最近 21 个交易日 —— "活跃度"的累计量
@@ -894,6 +1209,30 @@ def bake_bakeables(symbol, params_doc, lu_boards=None, market=None, float_shares
                 out["first_seal_minute"] = float(int(hh) * 60 + int(mm))
             except (ValueError, IndexError):
                 pass
+    # §FUYAO-LIMIT-STATS / §FUYAO-NEWS / §FUYAO-HOTLIST（2026-12-25）：新 precalc 键。
+    try:
+        _mk = market or {}
+        _lh = _mk.get("fuyao_limit_stats")
+        if isinstance(_lh, dict):
+            for _k, _v in _lh.items():
+                out[_k] = _v
+        _hl = _mk.get("fuyao_hotlist")
+        if isinstance(_hl, dict):
+            _item = _hl.get(code6)
+            if isinstance(_item, dict):
+                for _k, _v in _item.items():
+                    out[_k] = _v
+        _news_map = _mk.get("fuyao_news") if "fuyao_news" in _mk else None
+        if _news_map is None and (params_doc or {}).get("fuyao_news_enabled"):
+            # 直接单票调用时（测试/旧调用方未传 market 映射）按当前票查一次。
+            _news_map = fetch_fuyao_news_snapshot(bake_day, [symbol], params_doc)
+        if isinstance(_news_map, dict):
+            _item = _news_map.get(code6) or _news_map.get(symbol)
+            if isinstance(_item, dict):
+                for _k, _v in _item.items():
+                    out[_k] = _v
+    except Exception as exc:  # noqa: BLE001 - 新键失败不影响旧 precalc
+        print("PREGEN_FUYAO_KEYS_FAIL %s %s" % (symbol, type(exc).__name__))
     return out
 
 
@@ -1441,6 +1780,28 @@ def _sync_default_account_runtime(main_params, symbols):
                     and main_params.get(key) is not None:
                 params[key] = main_params[key]
                 updated.append(key)
+        # §FUYAO-BUCKETS（2026-12-25）：官方行业/概念被采用且新鲜时同步
+        # fuyao_buckets_day + 同源 industry_map/concept_map 到默认账号运行态。
+        try:
+            buckets_path = os.path.join(os.path.dirname(PARAMS_PATH),
+                                        "local_executor_buckets.json")
+            with open(buckets_path, "r", encoding="utf-8") as bfh:
+                bdoc = json.load(bfh) or {}
+            bday = str(bdoc.get("fuyao_buckets_day") or "").strip()
+            max_age = int((main_params or {}).get("fuyao_buckets_max_age_days") or 0)
+            age = _day_age_days(_beijing_day(), bday) if bday else None
+            if (main_params or {}).get("fuyao_buckets_enabled") \
+                    and bday and max_age > 0 and age is not None \
+                    and 0 <= age <= max_age \
+                    and bdoc.get("industry_map") and bdoc.get("concept_map"):
+                params["fuyao_buckets_day"] = bday
+                params["industry_map"] = bdoc["industry_map"]
+                params["concept_map"] = bdoc["concept_map"]
+                updated.append("fuyao_buckets_day")
+                updated.append("industry_map")
+                updated.append("concept_map")
+        except (OSError, ValueError):
+            pass
         doc["params"] = params
         os.makedirs(os.path.dirname(acct_path), exist_ok=True)
         tmp = acct_path + ".tmp"
@@ -1495,12 +1856,15 @@ def main():
     # §BUCKETS-20261112：集中度桶回填（行业/概念映射自装机以来恒空，载体桶闸
     # fail-closed 拒全部买入）。独立 venv 脚本多源补齐（baostock/东财/雪球）；
     # 失败绝不阻断 precalc 主链——桶缺时买入照样被闸拒，这里只负责把桶填上。
+    day = _beijing_day()
     venv_py = os.environ.get("QUANT_VENV_PY", "/opt/quant/venv/bin/python3")
     buckets_script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   "gen_industry_buckets_gz.py")
     try:
         import subprocess
-        r = subprocess.run([venv_py, buckets_script, "--build-dir", BUILD_DIR],
+        # §FUYAO-BUCKETS（2026-12-25）：官方行业/概念成分离线源 + 目标日。
+        r = subprocess.run([venv_py, buckets_script, "--build-dir", BUILD_DIR,
+                            "--fuyao-db", LOCAL_DB, "--target-day", day],
                            capture_output=True, text=True, timeout=900)
         tail = (r.stdout or "").strip().splitlines()[-1:] or [""]
         print("BUCKETS_STEP rc=%s %s" % (r.returncode, tail[0][:200]))
@@ -1537,7 +1901,6 @@ def main():
     if not symbols:
         print("PREGEN_RESULT day= codes=0 ok=0 fail=0 elapsed_s=0 (no symbols)")
         return 2
-    day = _beijing_day()
     # §LIMIT-BOARD 20261116：一次请求全市场涨停池（失败不阻断主链，limit_board_count
     # 因子如实 declined——与价量单票失败同一纪律）。
     try:
@@ -1585,6 +1948,13 @@ def main():
     try:
         drop_map = fetch_sector_drop_map(day)
         ind_map = fetch_industry_map()
+        # §FUYAO-BUCKETS（2026-12-25）：启用且官方行业已采用/新鲜时，sector_limit_up_drop_pct
+        # 的行业口径改用同源官方 industry_map（仍只作既有键的输入，不改规则语义）。
+        if params.get("fuyao_buckets_enabled") \
+                and isinstance(params.get("industry_map"), dict) \
+                and params.get("industry_map"):
+            ind_map = params["industry_map"]
+            print("PREGEN_INDUSTRY_MAP_SRC src=fuyao entries=%d" % len(ind_map))
         if drop_map:
             market["sector_drop_map"] = drop_map
         if ind_map:
@@ -1607,6 +1977,31 @@ def main():
             print("PREGEN_EMOTION_HIST none")
     except Exception as exc:  # noqa: BLE001
         print("PREGEN_EMOTION_HIST_FAIL %s" % type(exc).__name__)
+    # §FUYAO-LIMIT-STATS / §FUYAO-NEWS / §FUYAO-HOTLIST（2026-12-25）：新 precalc 键数据。
+    try:
+        if params.get("fuyao_limit_stats_enabled"):
+            _lh = fetch_limit_stats_history(day, 20)
+            if _lh:
+                market["fuyao_limit_stats"] = _lh
+                print("PREGEN_FUYAO_LIMIT_STATS n=%d" % len(_lh))
+    except Exception as exc:  # noqa: BLE001
+        print("PREGEN_FUYAO_LIMIT_STATS_FAIL %s" % type(exc).__name__)
+    try:
+        if params.get("fuyao_news_enabled"):
+            _nw = fetch_fuyao_news_snapshot(day, symbols, params)
+            if _nw:
+                market["fuyao_news"] = _nw
+                print("PREGEN_FUYAO_NEWS n=%d" % len(_nw))
+    except Exception as exc:  # noqa: BLE001
+        print("PREGEN_FUYAO_NEWS_FAIL %s" % type(exc).__name__)
+    try:
+        if params.get("fuyao_hotlist_enabled"):
+            _hl = fetch_fuyao_hotlist_snapshot(day, params)
+            if _hl:
+                market["fuyao_hotlist"] = _hl
+                print("PREGEN_FUYAO_HOTLIST n=%d" % len(_hl))
+    except Exception as exc:  # noqa: BLE001
+        print("PREGEN_FUYAO_HOTLIST_FAIL %s" % type(exc).__name__)
     # §TURNOVER-WIRING：流通股本每天取一次（腾讯，50 只/请求），写进每票 precalc。
     float_shares_map = {}
     try:
@@ -1617,13 +2012,29 @@ def main():
     # F3 2026-11-25：上市天数（静态字段，一天取一次全市场）。载体 `t_min_listed_days`
     # 闸靠它，覆盖率达到 `t_listed_days_coverage_min_pct`(95%) 才会自动从 A 档切 B 档。
     listed_days_map = {}
+    fuyao_listed = {}
     try:
         listed_days_map = fetch_listed_days(day)
-        covered = sum(1 for s in symbols if listed_days_map.get(s) is not None)
+    except Exception as exc:  # noqa: BLE001 - 缺源不阻断主链
+        print("PREGEN_LISTED_DAYS_FAIL %s" % type(exc).__name__)
+    # §FUYAO-META（2026-12-25）：官方 ths_tickers 优先覆盖/补充旧 listed_days；
+    # 开关关/无行/超龄 -> fuyao_listed 空 -> 逐字节走旧结果。
+    try:
+        fuyao_listed = fetch_listed_days_fuyao(day, params)
+        if fuyao_listed:
+            for _code, _rec in fuyao_listed.items():
+                listed_days_map[_code] = _rec["listed_days"]
+            print("PREGEN_LISTED_DAYS_SRC src=fuyao codes=%d" % len(fuyao_listed))
+    except Exception as exc:  # noqa: BLE001 - 新表异常不阻断主链
+        fuyao_listed = {}
+        print("PREGEN_LISTED_DAYS_FUYAO_FAIL %s" % type(exc).__name__)
+    try:
+        covered = sum(1 for s in symbols if listed_days_map.get(s) is not None
+                      or listed_days_map.get(_code6(s)) is not None)
         pct = (100.0 * covered / len(symbols)) if symbols else 0.0
         print("PREGEN_LISTED_DAYS codes=%d of=%d pct=%.1f"
               % (len(listed_days_map), len(symbols), pct))
-    except Exception as exc:  # noqa: BLE001 - 缺源不阻断主链
+    except Exception as exc:  # noqa: BLE001
         print("PREGEN_LISTED_DAYS_FAIL %s" % type(exc).__name__)
     # §P3 2026-11-27：板块连接键 + 板块资金流标量。两条都是**回退腿**：
     #   sector_map   —— 个股 -> 东财板块名（生产者 pregen_sector_map_gz.py 的产物，超过
@@ -1668,8 +2079,16 @@ def main():
                     fact["float_shares"] = float_shares_map[symbol]
                 # F3 2026-11-25：上市天数（静态字段）。载体 t_liquidity_gate 读它；
                 # 缺失即 A 档（闸显式关）并在读数里点名，绝不静默放行。
-                if listed_days_map.get(symbol) is not None:
-                    fact["listed_days"] = listed_days_map[symbol]
+                _ldv = listed_days_map.get(symbol)
+                if _ldv is None:
+                    _ldv = listed_days_map.get(_code6(symbol))
+                if _ldv is not None:
+                    fact["listed_days"] = _ldv
+                _meta = fuyao_listed.get(_code6(symbol))
+                if _meta:
+                    fact["listing_day"] = _meta["listing_day"]
+                    fact["ticker_day"] = _meta["ticker_day"]
+                    fact["is_st_name"] = _meta["is_st_name"]
                 precalc[symbol] = fact
                 ok += 1
             else:
@@ -1680,8 +2099,16 @@ def main():
                     bakeables["src"] = "bake_only"
                     if float_shares_map.get(symbol):
                         bakeables["float_shares"] = float_shares_map[symbol]
-                    if listed_days_map.get(symbol) is not None:
-                        bakeables["listed_days"] = listed_days_map[symbol]
+                    _ldv2 = listed_days_map.get(symbol)
+                    if _ldv2 is None:
+                        _ldv2 = listed_days_map.get(_code6(symbol))
+                    if _ldv2 is not None:
+                        bakeables["listed_days"] = _ldv2
+                    _meta2 = fuyao_listed.get(_code6(symbol))
+                    if _meta2:
+                        bakeables["listing_day"] = _meta2["listing_day"]
+                        bakeables["ticker_day"] = _meta2["ticker_day"]
+                        bakeables["is_st_name"] = _meta2["is_st_name"]
                     precalc[symbol] = bakeables
                     ok += 1
                 else:

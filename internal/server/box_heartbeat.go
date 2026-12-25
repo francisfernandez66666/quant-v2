@@ -130,6 +130,24 @@ func writeBoxHeartbeat(path string, doc *boxHeartbeat) error {
 	return os.Rename(tmp, path)
 }
 
+// strategyLogAgeSec 按云端当前时刻重算策略日志年龄（秒）。
+// 策略日志时刻可解析时以 now-logAt 为准并钳 0，忽略落盘旧 age（旧值只是盒子上报时刻的快照）；
+// 旧文件没有可解析时刻时回退到 stored（非负），否则返回 nil 让前端显示「无读数」而不是 0。
+func strategyLogAgeSec(logAt string, stored *int64, now time.Time) *int64 {
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(logAt)); err == nil {
+		age := int64(now.Sub(ts).Seconds())
+		if age < 0 {
+			age = 0
+		}
+		return &age
+	}
+	if stored != nil && *stored >= 0 {
+		v := *stored
+		return &v
+	}
+	return nil
+}
+
 // boxHeartbeatReadout 读一份心跳。读不到 ⇒ known=false + 原因；不把"没有文件"
 // 折成"客户端 stopped"。
 func (s *Server) boxHeartbeatReadout(uid string, now time.Time) *boxHeartbeatReadout {
@@ -155,7 +173,7 @@ func (s *Server) boxHeartbeatReadout(uid string, now time.Time) *boxHeartbeatRea
 		BoxAt:             doc.BoxAt,
 		ClientProc:        normalizeClientProc(doc.ClientProc),
 		StrategyLogAt:     doc.StrategyLogAt,
-		StrategyLogAgeSec: doc.StrategyLogAgeSec,
+		StrategyLogAgeSec: strategyLogAgeSec(doc.StrategyLogAt, doc.StrategyLogAgeSec, now),
 		StrategyVersion:   doc.StrategyVersion,
 	}
 	if ts, err := time.Parse(time.RFC3339, doc.At); err == nil {

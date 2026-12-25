@@ -67,7 +67,7 @@ func main() {
 	// §BOARD-COVER 判定腿配套：断更中段回补专用（配 -codes 圈定范围，勿对全市场开）。
 	noResume := flag.Bool("no-resume", false, "忽略每股 MAX(trade_date)+1 断点，强制从 -start 重拉（中段空洞回补专用）")
 	finStart := flag.Int("fin-start", 2020, "财务起始年份")
-	finEnd := flag.Int("fin-end", time.Now().Year(), "财务结束年份")
+	finEnd := flag.Int("fin-end", cntime.Now().Year(), "财务结束年份")
 	withDelisted := flag.Bool("with-delisted", false, "§WS-D D-2 拉取已退市/暂停上市股票（list_status=L,D,P），消除回测幸存者偏差")
 	// §REPLAY-INPUTS 2026-11-28（档 2 前置）：`index` 子命令的两个专用参数。
 	// 为什么不复用 --start：--start 的缺省是 20200101，"没传"与"想从 2020 重刷"两种意图

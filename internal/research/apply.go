@@ -7,6 +7,7 @@
 package research
 
 import (
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 
 	"bytes"
@@ -18,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"quant-trading-v2/internal/metrics"
 	"quant-trading-v2/internal/store"
@@ -43,7 +43,7 @@ func ApplyWeights(dataDir string, c *store.Candidate) error {
 		"ic_mean":    c.ICMean,
 		"ir":         c.IR,
 		"excess":     c.AvgExcess,
-		"applied_at": time.Now().Format("2006-01-02 15:04:05"),
+		"applied_at": cntime.Now().Format("2006-01-02 15:04:05"),
 	}
 	b, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
@@ -250,7 +250,7 @@ func ApplyFactorRule(dataDir string, c *store.Candidate) error {
 		Name:         "因子战法#" + strconv.FormatInt(c.ID, 10),
 		Enabled:      true,
 		CandID:       c.ID,
-		AppliedAt:    time.Now().Format("2006-01-02 15:04:05"),
+		AppliedAt:    cntime.Now().Format("2006-01-02 15:04:05"),
 		Factors:      factors,
 		Weights:      payload.Weights,
 		Directions:   payload.Directions,
@@ -336,7 +336,7 @@ func ListAppliedFactorRules(dataDir string) ([]AppliedFactorEntry, error) {
 		ID: "fac_legacy", Name: "因子战法(旧)", Enabled: true,
 		Factors: legacy.Factors, Weights: legacy.Weights, Directions: legacy.Directions,
 		BuyThreshold: legacy.BuyThreshold, Horizon: legacy.Horizon, IR: legacy.IR, Excess: legacy.Excess,
-		AppliedAt: time.Now().Format("2006-01-02 15:04:05"),
+		AppliedAt: cntime.Now().Format("2006-01-02 15:04:05"),
 		// AdjBasis 故意留空：旧库文件没有任何口径信息，无法证明它是在当前基线上拟合的 ⇒ 判 stale。
 	}
 	if entry.BuyThreshold <= 0 {
@@ -584,7 +584,7 @@ func ApplyPatternRule(dataDir string, c *store.Candidate) error {
 		ID:      "pat_" + strconv.FormatInt(c.ID, 10),
 		Name:    "形态战法#" + strconv.FormatInt(c.ID, 10),
 		Enabled: true, CandID: c.ID,
-		AppliedAt: time.Now().Format("2006-01-02 15:04:05"),
+		AppliedAt: cntime.Now().Format("2006-01-02 15:04:05"),
 		Conds:     conds,
 		// §ADJ-BASIS-2P 写入即盖章（与因子侧 ApplyFactorRule 同源）：不盖章的条目一进库就被判 stale。
 		AdjBasis: AdjBaselineVersion,
@@ -633,7 +633,7 @@ func ListAppliedPatternRules(dataDir string) ([]AppliedPatternEntry, error) {
 	}
 	// §ADJ-BASIS-2P 与因子侧同规：旧库文件没有任何口径信息，无法证明它在当前基线上拟合 ⇒ 不写戳（判 stale）。
 	entry := AppliedPatternEntry{ID: "pat_legacy", Name: name, Enabled: true, Conds: legacy.Conds,
-		AppliedAt: time.Now().Format("2006-01-02 15:04:05")}
+		AppliedAt: cntime.Now().Format("2006-01-02 15:04:05")}
 	_ = saveAppliedPatterns(dataDir, []AppliedPatternEntry{entry})
 	return markStaleAdjBasisPatterns([]AppliedPatternEntry{entry}), nil
 }

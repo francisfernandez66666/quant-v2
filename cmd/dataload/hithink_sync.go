@@ -61,14 +61,87 @@ func cmdHithinkSync(db *store.DB, args []string) {
 	// §POOL-STAMP 两道守卫的提级/逃生开关（默认值与理由见 poolSyncOpts 注释）。
 	allowShadow := fs.Bool("allow-shadow", false, "pools：影子日（与上一有数据日逐行签名相同）允许落库——仅在人工核实上游确有其事后使用")
 	enforceStamp := fs.Bool("enforce-stamp", false, "pools：回包时间戳与请求日不符即判失败——data.timestamp 语义现网取证后才提级")
+	// §FUYAO-SYNC（2026-12-25）：福耀批次 A/B/C/D 新 kind 的公共开关。注意顶层**不得**注册
+	// `--codes`——`fin-indicators` 子 flagset 经 fs.Args() 重解析并占用 `--codes <文件>`，顶层若吞掉
+	// 会让既有调用失效；新 kind 统一用 `--codes-file`。`--batch` 仍是 upsert 批大小，新批量开关叫
+	// `--api-batch`（默认 true，false 走单票降级）。
+	codesFile := fs.String("codes-file", "", "新 kind 的代码池文件（每行一个 thscode）；news-notice/auction-research 等使用")
+	fromRuntime := fs.Bool("from-runtime", false, "news-notice：从运行态 accounts/*/carrier_params_runtime.json 取代码池（symbols/hot_pool/precalc 并集）")
+	apiBatch := fs.Bool("api-batch", true, "fin-statements：优先使用 *-batch 接口（每批<=10只）；false 走单票降级")
+	period := fs.String("period", "annual", "fin-statements：报告期口径 annual|quarterly")
+	limit := fs.Int("limit", 0, "fin-statements：最多取最近 N 期（默认 20）")
+	includeHour := fs.Bool("include-hour", false, "hot-rank：研究开关，额外抓小时榜（默认只抓日榜/飙升/历史）")
 	if err := fs.Parse(args); err != nil {
 		log.Fatalf("参数解析失败: %v", err)
 	}
+	sinceExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "since" {
+			sinceExplicit = true
+		}
+	})
 
 	client, err := data.NewHithinkClient()
 	if err != nil {
 		log.Fatalf("同花顺（新）客户端初始化失败: %v（检查 /etc/quant.env 的 HITHINK_FINANCE_API_KEY）", err)
 	}
+
+	// §FUYAO-SYNC（2026-12-25）：新 kind 必须在默认 dump 路径之前显式分派（未识别 kind 仍落 dump）。
+	switch *kind {
+	case "ticker-meta":
+		if err := cmdHithinkSyncTickerMeta(client, db, *dateF); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	case "index-members":
+		if err := cmdHithinkSyncIndexMembers(client, db, *dateF); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	case "fin-statements":
+		if err := cmdHithinkSyncFinStatements(client, db, fuyaoFinOpts{
+			since: *since, codesFile: *codesFile, period: *period, limit: *limit, apiBatch: *apiBatch,
+		}); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	case "news-notice":
+		if err := cmdHithinkSyncNewsNotice(client, db, fuyaoNewsOpts{
+			since: *since, codesFile: *codesFile, fromRuntime: *fromRuntime,
+		}); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	case "limit-stats":
+		if err := cmdHithinkSyncLimitStats(client, db, fuyaoLimitOpts{
+			dateF: *dateF, since: *since, sinceExplicit: sinceExplicit,
+		}); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	case "hot-rank":
+		if err := cmdHithinkSyncHotRank(client, db, fuyaoHotOpts{
+			dateF: *dateF, includeHour: *includeHour,
+		}); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	case "auction-research":
+		if err := cmdHithinkSyncAuctionResearch(client, db, fuyaoAuctionOpts{
+			dateF: *dateF, codesFile: *codesFile,
+		}); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	case "fuyao-eod", "fuyao-premarket":
+		if err := cmdHithinkSyncFuyaoCombined(client, db, *kind, fuyaoCombinedOpts{
+			codesFile: *codesFile, fromRuntime: *fromRuntime,
+		}); err != nil {
+			log.Fatalf("[hithink] %v", err)
+		}
+		return
+	}
+
 	// 按 --kind 分发到对应同步子命令（adj_factor / pools / anomaly / valuations / fin-indicators）。
 	if *kind == string(data.HithinkDumpAdjFactors) {
 		cmdHithinkSyncAdjFactors(client, db, *tmpPath, *since, *batchSize)
@@ -662,7 +735,7 @@ func cmdHithinkSyncValuations(client *data.HithinkClient, db *store.DB) error {
 func cmdHithinkSyncFinIndicators(client *data.HithinkClient, db *store.DB, args []string) error {
 	fs := flag.NewFlagSet("fin-indicators", flag.ExitOnError)
 	codesFile := fs.String("codes", "", "标的清单文件（每行一个 thscode，如 600519.SH）")
-	year := fs.Int("year", time.Now().Year(), "报告期年份")
+	year := fs.Int("year", cntime.Now().Year(), "报告期年份")
 	reports := fs.String("reports", "1,4", "要拉取的报告期序号（逗号分隔：1一季报/2中报/3三季报/4年报）")
 	if err := fs.Parse(args); err != nil {
 		log.Fatalf("参数解析失败: %v", err)

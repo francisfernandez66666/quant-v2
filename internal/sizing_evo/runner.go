@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"time"
 
@@ -78,7 +79,7 @@ func saveRunReport(dir, kind string, v any) {
 		return
 	}
 	b, err := json.MarshalIndent(map[string]any{
-		"kind": kind, "at": time.Now().Format("2006-01-02 15:04:05"), "report": v,
+		"kind": kind, "at": cntime.Now().Format("2006-01-02 15:04:05"), "report": v,
 	}, "", "  ")
 	if err != nil {
 		return

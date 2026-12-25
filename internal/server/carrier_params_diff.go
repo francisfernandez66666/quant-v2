@@ -17,11 +17,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // carrierParamsDiffNameRe 版本号形状：`v<数字>-<YYYYMMDD>`（与 `allocate_version` 的 `v%02d-%s` 同源）。
@@ -104,7 +104,7 @@ func (s *Server) handleCarrierParamsDiff(w http.ResponseWriter, r *http.Request)
 		"available":  false,
 		"version":    ver,
 		"versions":   carrierParamsDiffVersions(dir),
-		"checked_at": time.Now().Format("2006-01-02 15:04:05"),
+		"checked_at": cntime.Now().Format("2006-01-02 15:04:05"),
 	}
 	if ver == "" {
 		// 一版都没烘过（首装/目录还没建）：空态，不是错误。

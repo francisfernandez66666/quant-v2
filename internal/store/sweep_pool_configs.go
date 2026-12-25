@@ -10,7 +10,7 @@ package store
 
 import (
 	"fmt"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // SweepPoolConfig 单战法的四维步进搜索空间。
@@ -149,7 +149,7 @@ func (d *DB) ListSweepPoolConfigs() ([]*SweepPoolConfig, error) {
 
 // UpsertSweepPoolConfig 幂等写入（strategy 主键覆盖）。
 func (d *DB) UpsertSweepPoolConfig(c *SweepPoolConfig) error {
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	_, err := d.db.Exec(`INSERT INTO sweep_pool_configs
 		(strategy, tp_from, tp_to, tp_step, sl_from, sl_to, sl_step,
 		 hold_from, hold_to, hold_step, score_from, score_to, score_step,

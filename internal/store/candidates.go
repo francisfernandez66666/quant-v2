@@ -4,9 +4,9 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
-	"time"
 )
 
 // Candidate 一条研究候选（待审批的战法/因子参数改动）。
@@ -121,7 +121,7 @@ func (d *DB) LiveFactorCombos(statuses ...string) ([]string, error) {
 // （SaveCandidate inserts a candidate.）
 func (d *DB) SaveCandidate(c *Candidate) (int64, error) {
 	if c.CreatedAt == "" {
-		c.CreatedAt = time.Now().Format("2006-01-02 15:04:05")
+		c.CreatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
 	if c.Status == "" {
 		c.Status = CandProposed

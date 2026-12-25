@@ -8,8 +8,8 @@
 package newsagent
 
 import (
+	"quant-trading-v2/internal/cntime"
 	"strings"
-	"time"
 
 	"quant-trading-v2/internal/data"
 )
@@ -76,7 +76,7 @@ func (a *Agent) DeriveRetaliation(items []data.NewsItem) []data.ConfrontationEve
 		}
 		dt := item.Datetime
 		if dt == "" {
-			dt = time.Now().Format("2006-01-02 15:04:05")
+			dt = cntime.Now().Format("2006-01-02 15:04:05")
 		}
 		out = append(out, data.ConfrontationEvent{
 			Title:     item.Title,

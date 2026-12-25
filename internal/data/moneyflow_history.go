@@ -28,6 +28,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"strconv"
 	"strings"
 	"time"
@@ -201,7 +202,7 @@ func (m *MarketAPI) loadFlowHistCache(code string, days int) ([]FlowDay, bool) {
 		return nil, false
 	}
 	last := f.Days[len(f.Days)-1]
-	if strings.ReplaceAll(strings.TrimSpace(last.Date), "-", "") != TradingDayDate(time.Now()) {
+	if strings.ReplaceAll(strings.TrimSpace(last.Date), "-", "") != TradingDayDate(cntime.Now()) {
 		return nil, false
 	}
 	out := f.Days

@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"quant-trading-v2/internal/cntime"
 	"sync"
-	"time"
 )
 
 // ConfrontationEvent 一条政策反制事件。
@@ -50,7 +50,7 @@ func NewConfrontationStore(path string) *ConfrontationStore {
 			s.file = confrontationFile{}
 		}
 	}
-	if s.file.TradingDay != TradingDayDate(time.Now()) {
+	if s.file.TradingDay != TradingDayDate(cntime.Now()) {
 		s.file.Events = nil
 	}
 	return s
@@ -61,7 +61,7 @@ func (s *ConfrontationStore) persist() {
 	if s.path == "" {
 		return
 	}
-	s.file.TradingDay = TradingDayDate(time.Now())
+	s.file.TradingDay = TradingDayDate(cntime.Now())
 	raw, err := json.MarshalIndent(s.file, "", "  ")
 	if err != nil {
 		return
@@ -75,7 +75,7 @@ func (s *ConfrontationStore) persist() {
 func (s *ConfrontationStore) HasTitle(title string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file.TradingDay != TradingDayDate(time.Now()) {
+	if s.file.TradingDay != TradingDayDate(cntime.Now()) {
 		return false
 	}
 	for _, ev := range s.file.Events {
@@ -90,7 +90,7 @@ func (s *ConfrontationStore) HasTitle(title string) bool {
 func (s *ConfrontationStore) Append(ev ConfrontationEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file.TradingDay != TradingDayDate(time.Now()) {
+	if s.file.TradingDay != TradingDayDate(cntime.Now()) {
 		s.file.Events = nil
 	}
 	s.file.Events = append(s.file.Events, ev)
@@ -101,7 +101,7 @@ func (s *ConfrontationStore) Append(ev ConfrontationEvent) {
 func (s *ConfrontationStore) List() []ConfrontationEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file.TradingDay != TradingDayDate(time.Now()) {
+	if s.file.TradingDay != TradingDayDate(cntime.Now()) {
 		return nil
 	}
 	out := make([]ConfrontationEvent, len(s.file.Events))

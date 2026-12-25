@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"time"
 
 	"quant-trading-v2/internal/auth"
@@ -59,7 +60,7 @@ func buildNews() []newsagent.NewsEvent {
 		c2n("600206", "有研新材"), c2n("002428", "云南锗业"),
 		c2n("300489", "光智科技"), c2n("600362", "江西铜业"),
 	}
-	ts := time.Now().Format("2006-01-02 15:04:05")
+	ts := cntime.Now().Format("2006-01-02 15:04:05")
 	return []newsagent.NewsEvent{
 		{
 			Title: "迎峰度夏电力保供加码 电价上浮预期升温 多只电力股涨停", Content: "夏季用电高峰来临，多省上调电价，电力板块集体走强。",

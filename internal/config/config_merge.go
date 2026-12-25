@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"sync"
 	"time"
@@ -368,7 +369,7 @@ func logLegacySizingBridge(userID string, legacy, normalized float64) {
 	if legacy <= 1 {
 		return
 	}
-	day := time.Now().Format("2006-01-02")
+	day := cntime.Now().Format("2006-01-02")
 	legacySizingBridgeMu.Lock()
 	if legacySizingBridgeDay[userID] == day {
 		legacySizingBridgeMu.Unlock()

@@ -60,7 +60,7 @@ func main() {
 
 	// fixture 载体：CapturedAt 记录抓取时间，News 使用固定编写的场景新闻
 	fix := &e2e.Fixture{
-		CapturedAt: time.Now().Format("2006-01-02 15:04:05"),
+		CapturedAt: cntime.Now().Format("2006-01-02 15:04:05"),
 		News:       authoredNews(),
 	}
 

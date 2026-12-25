@@ -12,7 +12,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // OptimizationResult 一次扫参任务的单条排名行。
@@ -105,7 +105,7 @@ func (d *DB) SaveOptimizationResults(taskID int64, objective string, results []m
 		return err
 	}
 	defer stmt.Close()
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	for _, r := range results {
 		rank, _ := r["rank"].(float64)
 		strategy, _ := r["strategy"].(string)

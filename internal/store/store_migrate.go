@@ -854,6 +854,225 @@ func (d *DB) migrate() error {
 		)`,
 		// 跨票按周期取数（表总览统计、增量续拉找覆盖到哪天）走 (scale, ts)；逐票按日取数走主键前缀。
 		`CREATE INDEX IF NOT EXISTS idx_minute_scale_ts ON minute_klines(scale, ts)`,
+		// §FUYAO-META（2026-12-25，批次 A）：官方 ticker 元数据（ths_tickers）。
+		// 三日期字段原样保留（不得单拿 last_trade_date 当退市判据）；fetched_day=写入批次北京日。
+		`CREATE TABLE IF NOT EXISTS ths_tickers (
+			ts_code TEXT PRIMARY KEY,
+			ticker TEXT,
+			name TEXT,
+			exchange TEXT,
+			asset_type TEXT,
+			currency TEXT,
+			list_date TEXT,
+			end_date TEXT,
+			last_trade_date TEXT,
+			last_delivery_date TEXT,
+			fetched_day TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_tickers_type_list ON ths_tickers(asset_type, list_date)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_tickers_last_trade ON ths_tickers(last_trade_date)`,
+		// 行业/概念目录与成分（按日落快照：day 为北京交易日 YYYYMMDD，不覆盖历史日）。
+		`CREATE TABLE IF NOT EXISTS ths_index_catalog (
+			day TEXT NOT NULL,
+			thscode TEXT NOT NULL,
+			name TEXT,
+			tag TEXT NOT NULL,
+			fetched_day TEXT,
+			PRIMARY KEY (day, thscode, tag)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_index_members (
+			day TEXT NOT NULL,
+			index_code TEXT NOT NULL,
+			index_name TEXT,
+			tag TEXT,
+			stock_code TEXT NOT NULL,
+			stock_name TEXT,
+			fetched_day TEXT,
+			PRIMARY KEY (day, index_code, stock_code)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_index_members_stock ON ths_index_members(day, stock_code, tag)`,
+		// §FUYAO-FIN（2026-12-25，批次 B）：三大报表（PIT，金额原币元，null 保留 NULL）。
+		// report_date_ms 原值落 INTEGER；period_end 由 period_end_ms 固定 UTC+8 转 YYYYMMDD。
+		`CREATE TABLE IF NOT EXISTS ths_fin_income (
+			ts_code TEXT NOT NULL,
+			period_end TEXT NOT NULL,
+			report_date_ms INTEGER,
+			fiscal_year INTEGER,
+			fiscal_period TEXT,
+			period TEXT,
+			currency TEXT,
+			operating_income REAL,
+			operating_costs REAL,
+			operating_expenses REAL,
+			sales_fee REAL,
+			manage_fee REAL,
+			research_and_development_expenses REAL,
+			operating_profit REAL,
+			interest_expenses REAL,
+			profit_total REAL,
+			income_tax_expense REAL,
+			net_profit REAL,
+			parent_holder_net_profit REAL,
+			basic_eps REAL,
+			fetched_day TEXT,
+			PRIMARY KEY (ts_code, period_end)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_fin_balance (
+			ts_code TEXT NOT NULL,
+			period_end TEXT NOT NULL,
+			report_date_ms INTEGER,
+			fiscal_year INTEGER,
+			fiscal_period TEXT,
+			period TEXT,
+			currency TEXT,
+			assets_total REAL,
+			total_current_assets REAL,
+			non_current_nets_total REAL,
+			cash REAL,
+			accounts_receivable REAL,
+			total_debt REAL,
+			holder_equity_total REAL,
+			fetched_day TEXT,
+			PRIMARY KEY (ts_code, period_end)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_fin_cashflow (
+			ts_code TEXT NOT NULL,
+			period_end TEXT NOT NULL,
+			report_date_ms INTEGER,
+			fiscal_year INTEGER,
+			fiscal_period TEXT,
+			period TEXT,
+			currency TEXT,
+			act_cash_flow_net REAL,
+			invest_cash_flow_net REAL,
+			financing_cash_flow_net REAL,
+			pay_fixed_assets_etc_cash REAL,
+			pay_dividends_profits_interest_cash REAL,
+			cash_equivalents_net_addition REAL,
+			fetched_day TEXT,
+			PRIMARY KEY (ts_code, period_end)
+		)`,
+		// 公告/快讯/个股新闻聚合/风险评分（day 为北京交易日 YYYYMMDD）。
+		`CREATE TABLE IF NOT EXISTS ths_notice (
+			ts_code TEXT,
+			seq TEXT PRIMARY KEY,
+			date TEXT,
+			notice_day TEXT,
+			title TEXT,
+			note_type TEXT,
+			pc_url TEXT,
+			fetched_day TEXT,
+			detail_json TEXT,
+			interpretation_json TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_notice_code_day ON ths_notice(ts_code, notice_day)`,
+		`CREATE TABLE IF NOT EXISTS ths_flash (
+			id TEXT PRIMARY KEY,
+			seq TEXT,
+			tag_id TEXT,
+			title TEXT,
+			summary TEXT,
+			encoded_url TEXT,
+			tags_json TEXT,
+			create_time_ms INTEGER,
+			update_time_ms INTEGER,
+			fetched_day TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_flash_tag_time ON ths_flash(tag_id, create_time_ms)`,
+		`CREATE TABLE IF NOT EXISTS ths_stock_news_detail (
+			day TEXT NOT NULL,
+			ts_code TEXT NOT NULL,
+			timeline_json TEXT,
+			anomaly_json TEXT,
+			fetched_day TEXT,
+			PRIMARY KEY (day, ts_code)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_stock_news_daily (
+			day TEXT NOT NULL,
+			ts_code TEXT NOT NULL,
+			notice_cnt INTEGER,
+			flash_cnt INTEGER,
+			neg_cnt INTEGER,
+			src TEXT,
+			PRIMARY KEY (day, ts_code)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_stock_news_risk (
+			day TEXT NOT NULL,
+			ts_code TEXT NOT NULL,
+			abs_score REAL NOT NULL,
+			src TEXT NOT NULL,
+			model_version TEXT,
+			fetched_day TEXT NOT NULL,
+			PRIMARY KEY (day, ts_code)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_stock_news_risk_score ON ths_stock_news_risk(day, abs_score)`,
+		// §FUYAO-LIMIT-HOT（2026-12-25，批次 C）：涨停统计日表 + 热榜日/趋势表。
+		`CREATE TABLE IF NOT EXISTS ths_limit_up_stats_daily (
+			trade_date TEXT PRIMARY KEY,
+			seal_rate REAL,
+			open_stock_count INTEGER,
+			limit_up_stock_count INTEGER,
+			touched_limit_up_stock_count INTEGER,
+			board_one INTEGER,
+			board_two INTEGER,
+			board_three INTEGER,
+			board_four INTEGER,
+			board_five_plus INTEGER,
+			promo_two REAL,
+			promo_three REAL,
+			promo_four REAL,
+			promo_five_plus REAL,
+			exact_boards_json TEXT,
+			timestamp_ms INTEGER,
+			fetched_day TEXT
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_hot_rank_daily (
+			day TEXT NOT NULL,
+			ts_code TEXT NOT NULL,
+			source TEXT NOT NULL,
+			rank INTEGER NOT NULL,
+			rank_change INTEGER,
+			heat TEXT,
+			rank_trend TEXT,
+			sample_ts INTEGER,
+			fetched_day TEXT,
+			PRIMARY KEY (day, ts_code, source)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_hot_rank_trend (
+			ts_code TEXT NOT NULL,
+			day TEXT NOT NULL,
+			rank INTEGER NOT NULL,
+			fetched_day TEXT,
+			PRIMARY KEY (ts_code, day)
+		)`,
+		// §FUYAO-AUCTION-RESEARCH（2026-12-25，批次 D）：仅研究表（不进 precalc/载体）。
+		`CREATE TABLE IF NOT EXISTS ths_auction_research (
+			day TEXT NOT NULL,
+			ts_code TEXT NOT NULL,
+			warn_type TEXT NOT NULL,
+			warn_name TEXT,
+			warn_timestamp INTEGER NOT NULL,
+			bid_price REAL,
+			bid_change_ratio REAL,
+			bid_amount REAL,
+			previous_amount REAL,
+			bid_volume REAL,
+			previous_volume REAL,
+			explain TEXT,
+			grade TEXT,
+			related_block TEXT,
+			fetched_day TEXT,
+			PRIMARY KEY (day, ts_code, warn_type, warn_timestamp)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ths_auction_benchmark (
+			day TEXT NOT NULL,
+			ts_code TEXT NOT NULL,
+			auction_pct REAL,
+			tags_json TEXT,
+			date_ms INTEGER,
+			fetched_day TEXT,
+			PRIMARY KEY (day, ts_code)
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := d.db.Exec(s); err != nil {

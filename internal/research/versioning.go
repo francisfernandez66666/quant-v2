@@ -13,9 +13,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
-	"time"
 
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/opslog"
@@ -50,7 +50,7 @@ func snapshotsDir(dataDir string) string {
 // English: snapshots the current four strategy-rule files into config_history/strategies/<ts>.json
 // and returns the timestamp. Missing files are recorded as absent, not errors.
 func SnapshotStrategies(dataDir string) (string, error) {
-	snap := strategySnapshot{SnapshotTS: time.Now().Format("20060102_150405.000000000")}
+	snap := strategySnapshot{SnapshotTS: cntime.Now().Format("20060102_150405.000000000")}
 	for _, name := range versionedStrategyFiles {
 		b, err := os.ReadFile(filepath.Join(dataDir, name))
 		if err != nil {

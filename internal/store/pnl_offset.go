@@ -13,7 +13,7 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // PnlOffsetRecord 一条清零校准记录（pnl_offset_history 行）。
@@ -51,7 +51,7 @@ func (d *DB) AddPnlOffset(rec PnlOffsetRecord) (PnlOffsetRecord, error) {
 		return rec, err
 	}
 	if rec.CreatedAt == "" {
-		rec.CreatedAt = time.Now().Format("2006-01-02 15:04:05")
+		rec.CreatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
 	res, err := d.db.Exec(`INSERT INTO pnl_offset_history (user_id, offset, note, created_at)
 		VALUES (?, ?, ?, ?)`, rec.UserID, rec.Offset, rec.Note, rec.CreatedAt)

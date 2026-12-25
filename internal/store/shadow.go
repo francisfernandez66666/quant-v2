@@ -4,7 +4,9 @@
 // signal_id, queryable by day for replay parity checks against production.
 package store
 
-import "time"
+import (
+	"quant-trading-v2/internal/cntime"
+)
 
 // ShadowOrder 影子下单记录（staging 引擎的决策快照，永不发往券商）。
 // English: a shadow order record (the staging engine's decision snapshot, never sent to a broker).
@@ -26,7 +28,7 @@ type ShadowOrder struct {
 // English: inserts a shadow order, deduped on signal_id (returns existed=true when already recorded).
 func (d *DB) InsertShadowOrder(o ShadowOrder) (existed bool, err error) {
 	if o.CreatedAt == "" {
-		o.CreatedAt = time.Now().Format("2006-01-02 15:04:05")
+		o.CreatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
 	res, err := d.db.Exec(`INSERT OR IGNORE INTO shadow_orders
 		(user_id, signal_id, code, name, strategy, strategy_id, side, price, qty, amount, created_at)

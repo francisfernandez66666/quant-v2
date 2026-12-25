@@ -19,6 +19,7 @@ package engine
 
 import (
 	"log"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"time"
 
@@ -265,7 +266,7 @@ func (e *Engine) sendRoomGuard(uid string, amount float64, signalID string, sig 
 			prices[code] = p.CurPrice
 		}
 	}
-	pending, err := st.PendingBuys(uid, data.TradingDayDate(time.Now()))
+	pending, err := st.PendingBuys(uid, data.TradingDayDate(cntime.Now()))
 	if err != nil {
 		return true, 0
 	}

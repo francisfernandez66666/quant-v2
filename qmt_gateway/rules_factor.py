@@ -311,6 +311,67 @@ FACTOR_LIBRARY = {
     "vwap_dev": {"kind": "scalar_proxy", "windows": [], "input": "vwap_dev",
                  "direct": True,
                  "missing_input": "session VWAP (tick cumulative amount/volume)"},
+    # FUYAO-SANDBOX 2026-12-25 (batch B/C): new data-pipeline factors. Each
+    # new factor carries band_map to a dedicated table whose default is {}
+    # (empty table = full abstain). Old factors above have no band_map and
+    # keep reading financial_bands / scalar_bands byte-for-byte.
+    "RDRatio": {"kind": "financial", "windows": [], "input": "fin_pit",
+                "field": "rd_ratio", "direct": True,
+                "band_map": "fuyao_fin_bands",
+                "missing_input": "PIT research-and-development ratio (ths_fin_income)"},
+    "FCF": {"kind": "financial", "windows": [], "input": "fin_pit",
+            "field": "fcf", "direct": True,
+            "band_map": "fuyao_fin_bands",
+            "missing_input": "PIT free cash flow (ths_fin_cashflow)"},
+    "FCFYield": {"kind": "financial", "windows": [], "input": "fin_pit",
+                 "field": "fcf_yield", "direct": True,
+                 "band_map": "fuyao_fin_bands",
+                 "missing_input": "PIT free cash flow yield (ths_fin_cashflow)"},
+    "Accruals": {"kind": "financial", "windows": [], "input": "fin_pit",
+                 "field": "accruals", "direct": True,
+                 "band_map": "fuyao_fin_bands",
+                 "missing_input": "PIT accruals (income vs cash-flow statements)"},
+    "DebtRatioQ": {"kind": "financial", "windows": [], "input": "fin_pit",
+                   "field": "debt_ratio", "direct": True,
+                   "band_map": "fuyao_fin_bands",
+                   "missing_input": "PIT debt ratio (ths_fin_balance)"},
+    "EquityMultiplier": {"kind": "financial", "windows": [], "input": "fin_pit",
+                         "field": "equity_multiplier", "direct": True,
+                         "band_map": "fuyao_fin_bands",
+                         "missing_input": "PIT equity multiplier (ths_fin_balance)"},
+    "GrossMarginQ": {"kind": "financial", "windows": [], "input": "fin_pit",
+                     "field": "gross_margin_q", "direct": True,
+                     "band_map": "fuyao_fin_bands",
+                     "missing_input": "PIT gross margin (ths_fin_income)"},
+    "NetMarginQ": {"kind": "financial", "windows": [], "input": "fin_pit",
+                   "field": "net_margin_q", "direct": True,
+                   "band_map": "fuyao_fin_bands",
+                   "missing_input": "PIT net margin (ths_fin_income)"},
+    "NoticeNeg": {"kind": "scalar_proxy", "windows": [], "input": "fuyao_news_neg",
+                  "direct": True, "band_map": "fuyao_news_bands",
+                  "missing_input": "fuyao notice/flash negative count snapshot"},
+    "NoticeHeat": {"kind": "scalar_proxy", "windows": [], "input": "fuyao_news_count",
+                   "direct": True, "band_map": "fuyao_news_bands",
+                   "missing_input": "fuyao notice/flash count snapshot"},
+    "emo_seal_rate": {"kind": "series", "windows": [],
+                      "input": "fuyao_seal_rate_history", "direct": True,
+                      "missing_input": "fuyao limit-up seal-rate history"},
+    "emo_promo_two": {"kind": "series", "windows": [],
+                      "input": "fuyao_promo_two_history", "direct": True,
+                      "missing_input": "fuyao two-board promotion-rate history"},
+    "emo_promo_three": {"kind": "series", "windows": [],
+                        "input": "fuyao_promo_three_history", "direct": True,
+                        "missing_input": "fuyao three-board promotion-rate history"},
+    "emo_seal_rate_now": {"kind": "scalar_proxy", "windows": [],
+                          "input": "fuyao_seal_rate_day", "direct": True,
+                          "band_map": "fuyao_limit_stats_bands",
+                          "missing_input": "fuyao latest seal-rate snapshot"},
+    "HotRank": {"kind": "scalar_proxy", "windows": [], "input": "fuyao_hot_rank",
+                "direct": True, "band_map": "fuyao_hotlist_bands",
+                "missing_input": "fuyao daily hot-rank reading"},
+    "HotRankChg": {"kind": "scalar_proxy", "windows": [], "input": "fuyao_hot_rank_chg",
+                   "direct": True, "band_map": "fuyao_hotlist_bands",
+                   "missing_input": "fuyao daily hot-rank change reading"},
 }
 
 # NEWS-GATE (owner ruling 2026-11-12, R1/R5): news-family factors are weighted
@@ -402,6 +463,12 @@ PARAMS_TEMPLATE = {
     # band means no score, which is the decline path for every readout the
     # sandbox cannot obtain. Baking a band is an explicit operator decision.
     "scalar_bands": {},
+    # FUYAO-SANDBOX 2026-12-25: dedicated scoring tables for fuyao factors.
+    # Empty map = every factor routed here declines; old tables untouched.
+    "fuyao_fin_bands": {},
+    "fuyao_news_bands": {},
+    "fuyao_limit_stats_bands": {},
+    "fuyao_hotlist_bands": {},
     # --- signal assembly (same keys the local executor rule layer uses) ---
     "signal_codes": {"factor_composite": "FC", "pattern_template": "PT"},
     "buy_signals": ["factor_composite", "pattern_template"],
@@ -1331,7 +1398,10 @@ def _banded_score(params, fid, value, spec):
     pass through it), and the whole point of the PIT families is that the
     sandbox cannot verify the unit it is being handed.
     """
-    bands = params.get("financial_bands") or {}
+    if spec.get("band_map") == "fuyao_fin_bands":
+        bands = params.get("fuyao_fin_bands") or {}
+    else:
+        bands = params.get("financial_bands") or {}
     band = bands.get(fid)
     if not band:
         return None
@@ -1354,7 +1424,15 @@ def _scalar_score(params, fid, raw, spec):
     the rule declines: the proxy can never quietly manufacture a signal, and
     it is opt-in per factor rather than opt-out.
     """
-    bands = params.get("scalar_bands") or {}
+    band_map = spec.get("band_map")
+    if band_map == "fuyao_news_bands":
+        bands = params.get("fuyao_news_bands") or {}
+    elif band_map == "fuyao_limit_stats_bands":
+        bands = params.get("fuyao_limit_stats_bands") or {}
+    elif band_map == "fuyao_hotlist_bands":
+        bands = params.get("fuyao_hotlist_bands") or {}
+    else:
+        bands = params.get("scalar_bands") or {}
     band = bands.get(fid)
     if not band:
         return None
@@ -1771,6 +1849,10 @@ FACTOR_PARAM_KEYS = [
     "factor_rules",
     "factor_thresholds",
     "financial_bands",
+    "fuyao_fin_bands",
+    "fuyao_hotlist_bands",
+    "fuyao_limit_stats_bands",
+    "fuyao_news_bands",
     "lot_size",
     "min_bars",
     "min_cash_reserve",

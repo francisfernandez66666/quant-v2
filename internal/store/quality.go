@@ -7,8 +7,8 @@ package store
 import (
 	"fmt"
 	"log"
+	"quant-trading-v2/internal/cntime"
 	"strings"
-	"time"
 )
 
 // StockScreen 股票池质控筛选条件。
@@ -51,7 +51,7 @@ func DefaultQualityScreen() StockScreen {
 func (d *DB) ScreenedCodes(s StockScreen) ([]string, error) {
 	end := strings.TrimSpace(s.End)
 	if end == "" {
-		end = time.Now().Format("20060102")
+		end = cntime.Now().Format("20060102")
 	}
 	// 统计窗口结束日：有 trade_cal 用最近一个开盘日，否则用 End 本身。
 	if d := d.nearBy(end, 0); d != "" {

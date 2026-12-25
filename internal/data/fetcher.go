@@ -779,7 +779,7 @@ func (f *Fetcher) LoadPersistedSnapshot(dir string) {
 	if json.Unmarshal(raw, &snap) != nil || len(snap.Stocks) == 0 {
 		return
 	}
-	if TradingDayDate(snap.Time) != TradingDayDate(time.Now()) {
+	if TradingDayDate(snap.Time) != TradingDayDate(cntime.Now()) {
 		log.Printf("[fetcher] 忽略跨日持久化快照(%s)", snap.Time.Format("2006-01-02"))
 		return
 	}

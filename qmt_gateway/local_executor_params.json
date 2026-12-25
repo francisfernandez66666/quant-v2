@@ -782,7 +782,140 @@
         "kind": "scalar_proxy",
         "missing_input": "session VWAP (tick cumulative amount/volume)",
         "windows": []
-      }
+      },
+        "Accruals": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "accruals",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT accruals (income vs cash-flow statements)",
+          "windows": []
+        },
+        "DebtRatioQ": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "debt_ratio",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT debt ratio (ths_fin_balance)",
+          "windows": []
+        },
+        "EquityMultiplier": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "equity_multiplier",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT equity multiplier (ths_fin_balance)",
+          "windows": []
+        },
+        "FCF": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "fcf",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT free cash flow (ths_fin_cashflow)",
+          "windows": []
+        },
+        "FCFYield": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "fcf_yield",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT free cash flow yield (ths_fin_cashflow)",
+          "windows": []
+        },
+        "GrossMarginQ": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "gross_margin_q",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT gross margin (ths_fin_income)",
+          "windows": []
+        },
+        "HotRank": {
+          "band_map": "fuyao_hotlist_bands",
+          "direct": true,
+          "input": "fuyao_hot_rank",
+          "kind": "scalar_proxy",
+          "missing_input": "fuyao daily hot-rank reading",
+          "windows": []
+        },
+        "HotRankChg": {
+          "band_map": "fuyao_hotlist_bands",
+          "direct": true,
+          "input": "fuyao_hot_rank_chg",
+          "kind": "scalar_proxy",
+          "missing_input": "fuyao daily hot-rank change reading",
+          "windows": []
+        },
+        "NetMarginQ": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "net_margin_q",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT net margin (ths_fin_income)",
+          "windows": []
+        },
+        "NoticeHeat": {
+          "band_map": "fuyao_news_bands",
+          "direct": true,
+          "input": "fuyao_news_count",
+          "kind": "scalar_proxy",
+          "missing_input": "fuyao notice/flash count snapshot",
+          "windows": []
+        },
+        "NoticeNeg": {
+          "band_map": "fuyao_news_bands",
+          "direct": true,
+          "input": "fuyao_news_neg",
+          "kind": "scalar_proxy",
+          "missing_input": "fuyao notice/flash negative count snapshot",
+          "windows": []
+        },
+        "RDRatio": {
+          "band_map": "fuyao_fin_bands",
+          "direct": true,
+          "field": "rd_ratio",
+          "input": "fin_pit",
+          "kind": "financial",
+          "missing_input": "PIT research-and-development ratio (ths_fin_income)",
+          "windows": []
+        },
+        "emo_promo_three": {
+          "direct": true,
+          "input": "fuyao_promo_three_history",
+          "kind": "series",
+          "missing_input": "fuyao three-board promotion-rate history",
+          "windows": []
+        },
+        "emo_promo_two": {
+          "direct": true,
+          "input": "fuyao_promo_two_history",
+          "kind": "series",
+          "missing_input": "fuyao two-board promotion-rate history",
+          "windows": []
+        },
+        "emo_seal_rate": {
+          "direct": true,
+          "input": "fuyao_seal_rate_history",
+          "kind": "series",
+          "missing_input": "fuyao limit-up seal-rate history",
+          "windows": []
+        },
+        "emo_seal_rate_now": {
+          "band_map": "fuyao_limit_stats_bands",
+          "direct": true,
+          "input": "fuyao_seal_rate_day",
+          "kind": "scalar_proxy",
+          "missing_input": "fuyao latest seal-rate snapshot",
+          "windows": []
+        }
     },
     "factor_id_prefix": "fac_",
     "factor_rules": [
@@ -3690,7 +3823,24 @@
     "exec_price_max_slip_bps": 100,
     "exec_price_max_spread_pct": 1,
     "exec_price_policy_enabled": false,
-    "sell_confirm_monotonic_enabled": true
+    "sell_confirm_monotonic_enabled": true,
+    "fuyao_buckets_enabled": false,
+    "fuyao_buckets_max_age_days": 0,
+    "fuyao_buckets_min_coverage_pct": 0,
+    "fuyao_fin_bands": {},
+    "fuyao_fin_enabled": false,
+    "fuyao_hotlist_bands": {},
+    "fuyao_hotlist_enabled": false,
+    "fuyao_hotlist_max_age_days": 0,
+    "fuyao_limit_stats_bands": {},
+    "fuyao_limit_stats_enabled": false,
+    "fuyao_meta_enabled": false,
+    "fuyao_meta_max_age_days": 0,
+    "fuyao_news_bands": {},
+    "fuyao_news_enabled": false,
+    "fuyao_news_max_age_days": 0,
+    "fuyao_news_risk_enabled": false,
+    "fuyao_news_risk_min_abs_score": 0
   },
   "strategy_version": "v16-20261111"
 }

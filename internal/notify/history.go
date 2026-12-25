@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sync"
 	"time"
 )
@@ -91,7 +92,7 @@ func (h *History) TodayRecords() []SignalRecord {
 func (h *History) YesterdayRecords() []SignalRecord {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.filterByDate(time.Now().AddDate(0, 0, -1))
+	return h.filterByDate(cntime.Now().AddDate(0, 0, -1))
 }
 
 // filterByDate 按指定日期的 YYYY-MM-DD 过滤内存记录（调用方需持有锁）。
@@ -115,7 +116,7 @@ func (h *History) Summary() string {
 
 	// 只统计当天记录（历史条目不进日报），分别累计强度档位与买/卖动作；
 	// 总信号数按 strong+observe 计，不让同一记录被买卖维度重复计入。
-	today := time.Now().Format("2006-01-02")
+	today := cntime.Now().Format("2006-01-02")
 	var strong, observe, buy, sell int
 	for _, r := range h.records {
 		if r.Time.Format("2006-01-02") != today {
@@ -160,7 +161,7 @@ func (h *History) Close() {
 // ensureFile 检查日期是否变更，按日切换 CSV 文件并写入表头。
 // （ensureFile checks for a date change, switches the CSV file per day and writes the header.）
 func (h *History) ensureFile() {
-	today := time.Now().Format("2006-01-02")
+	today := cntime.Now().Format("2006-01-02")
 	if h.today == today && h.file != nil {
 		return
 	}

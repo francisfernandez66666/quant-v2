@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"regexp"
 	"sort"
 	"strconv"
@@ -801,7 +802,7 @@ func (s *Server) operatorStageRecordsFromDisk() []newsagent.DebugInfo {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil
 	}
-	if f.TradingDay != data.TradingDayDate(time.Now()) {
+	if f.TradingDay != data.TradingDayDate(cntime.Now()) {
 		return nil
 	}
 	return f.Records
@@ -827,11 +828,11 @@ func (s *Server) operatorSignalLogsFromDisk(days int) []combat_agent.SignalLog {
 			TradingDay string                   `json:"trading_day"`
 			Records    []combat_agent.SignalLog `json:"records"`
 		}
-		if json.Unmarshal(raw, &f) == nil && f.TradingDay == data.TradingDayDate(time.Now()) {
+		if json.Unmarshal(raw, &f) == nil && f.TradingDay == data.TradingDayDate(cntime.Now()) {
 			current = f.Records
 		}
 	}
-	return signalarchive.ReadRange(filepath.Join(acctDir, "signal_records_archive"), current, days, data.TradingDayDate(time.Now()))
+	return signalarchive.ReadRange(filepath.Join(acctDir, "signal_records_archive"), current, days, data.TradingDayDate(cntime.Now()))
 }
 
 // §PAYLOAD-BOUND（2026-11-01）大响应面治理：`days` 只夹天数，**没有批次数闸**——

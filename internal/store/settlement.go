@@ -10,7 +10,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // SettlementDiff 单日三方对账差异摘要（JSON 存 settlement_diff.diff_json）。
@@ -88,12 +88,12 @@ func (d *DB) SaveSettlementDiff(userID string, sd SettlementDiff) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id, day) DO UPDATE SET diff_json=excluded.diff_json,
 			fee_diff=excluded.fee_diff, cash_diff=excluded.cash_diff, mode=excluded.mode, created_at=excluded.created_at`,
-		userID, sd.Day, string(raw), sd.FeeDiff, sd.CashDiff, sd.Mode, time.Now().Format("2006-01-02 15:04:05"))
+		userID, sd.Day, string(raw), sd.FeeDiff, sd.CashDiff, sd.Mode, cntime.Now().Format("2006-01-02 15:04:05"))
 	if err != nil {
 		// 无 (user_id,day) 唯一键的旧库：退化为插入（幂等弱，仅在极端迁移期出现）
 		if _, err2 := d.db.Exec(`INSERT INTO settlement_diff (user_id, day, diff_json, fee_diff, cash_diff, mode, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`, userID, sd.Day, string(raw), sd.FeeDiff, sd.CashDiff, sd.Mode,
-			time.Now().Format("2006-01-02 15:04:05")); err2 != nil {
+			cntime.Now().Format("2006-01-02 15:04:05")); err2 != nil {
 			return err2
 		}
 	}

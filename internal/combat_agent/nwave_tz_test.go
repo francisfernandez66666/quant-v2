@@ -39,9 +39,10 @@ func TestWaveTrackerUsesBeijingTradingDayUnderUTCHost(t *testing.T) {
 	if st == nil {
 		t.Fatal("Eval 后应有 waveState")
 	}
+	// 交易日按北京交易日历口径取值（周末/休市日归到上一交易日，不能拿纯日历日比较）。
 	want := data.TradingDayDate(cntime.Now())
-	if st.day != want || st.day != cntime.Now().Format("20060102") {
-		t.Fatalf("nwave 交易日应为北京日 %s（UTC 宿主 time.Local=UTC），实得 %s", want, st.day)
+	if st.day != want {
+		t.Fatalf("nwave 交易日应为北京交易日 %s（UTC 宿主 time.Local=UTC），实得 %s", want, st.day)
 	}
 }
 

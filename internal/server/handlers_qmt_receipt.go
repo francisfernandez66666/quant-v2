@@ -33,7 +33,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"time"
 
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/opslog"
@@ -198,7 +197,7 @@ func (s *Server) handleQMTOrderReceipt(w http.ResponseWriter, r *http.Request) {
 		// 成交行走 ApplyRealFill 本尊（与网关回报同一条腿）：持仓量价由它推进、
 		// 判重由它的合成成交号兜底。它**不写账户资产两列**（资金红线由它的实现保证，
 		// 加上本函数体的静态负锁与行为锁）。
-		now := time.Now().Format("2006-01-02 15:04:05")
+		now := cntime.Now().Format("2006-01-02 15:04:05")
 		f := store.RealFill{
 			OrderID:  own.OrderID,
 			Code:     own.Code,

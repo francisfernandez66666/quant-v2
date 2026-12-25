@@ -7,7 +7,7 @@ package store
 
 import (
 	"fmt"
-	"time"
+	"quant-trading-v2/internal/cntime"
 )
 
 // RiskGateHit 单日单闸命中计数行（API/UI 展示用）。
@@ -24,7 +24,7 @@ type RiskGateHit struct {
 // RecordRiskGate 记录一次风控闸命中（幂等自增：每 user+日+闸 一行）。
 // English: records one risk-gate hit, incrementing the per (user, day, gate) counter idempotently.
 func (d *DB) RecordRiskGate(userID, tradeDate, gate, reason string) error {
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := cntime.Now().Format("2006-01-02 15:04:05")
 	_, err := d.db.Exec(`INSERT INTO risk_gates (user_id, trade_date, gate, hits, last_reason, updated_at)
 		VALUES (?, ?, ?, 1, ?, ?)
 		ON CONFLICT(user_id, trade_date, gate) DO UPDATE SET

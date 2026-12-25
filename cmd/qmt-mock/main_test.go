@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"quant-trading-v2/internal/cntime"
 )
 
 // eventRecorder 线程安全地收集 mock 推送的回报事件（push 回调注入用）。
@@ -292,7 +294,7 @@ func TestMockSettlementEndpoint(t *testing.T) {
 		return rec.Code, out
 	}
 	// 等待成交入账（成交流水在异步成交协程里落账）
-	day := time.Now().Format("2006-01-02")
+	day := cntime.Now().Format("2006-01-02") // 与成交 TradedAt 同源北京日（TZ=UTC 宿主机不漂）
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, body := get("/settlement?date=" + day); len(body["trades"].([]interface{})) == 1 {

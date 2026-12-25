@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"sync"
 	"time"
@@ -290,7 +291,7 @@ func (a *Agent) BuildIPOFeedEvents(items []data.NewsItem) []NewsEvent {
 		// English: fallback time: use the current time when the news lacks a publish time
 		dt := item.Datetime
 		if dt == "" {
-			dt = time.Now().Format("2006-01-02 15:04:05")
+			dt = cntime.Now().Format("2006-01-02 15:04:05")
 		}
 		// 直接按固定模板构建"利好"事件，不走 LLM，保证 IPO 类事件稳定产出
 		// English: build "bullish" events directly from a fixed template, skipping the LLM for stable IPO event output
@@ -340,7 +341,7 @@ type newsDB struct {
 // （saveNewsEvents persists events to the newsDB file, merging by trading day, deduping and keeping at most 200.）
 // English: saveNewsEvents persists events to the newsDB file, merging by trading day, deduping and keeping at most 200 items.
 func (a *Agent) saveNewsEvents(events []NewsEvent) {
-	td := data.TradingDayDate(time.Now())
+	td := data.TradingDayDate(cntime.Now())
 	existing := a.loadNewsDB()
 
 	// 跨交易日则清空旧事件，重新按新交易日归档
@@ -432,7 +433,7 @@ func (a *Agent) FrozenEvents() []NewsEvent {
 	if db == nil {
 		return nil
 	}
-	td := data.TradingDayDate(time.Now())
+	td := data.TradingDayDate(cntime.Now())
 	out := make([]NewsEvent, 0, len(db.Events))
 	for i := range db.Events {
 		if !isFrozenExpired(db.Events[i], td) {
@@ -448,7 +449,7 @@ func (a *Agent) FrozenEvents() []NewsEvent {
 // the latest score, plus cross-day expiry cleanup; it backups the file before writing for corruption recovery.）
 // English: SaveFrozen writes this round's valuable events to the frozen layer: same sector+direction (Key) overwrites with the latest score, plus cross-day expiry cleanup (expired events removed). It backs up the original file before writing, as a corruption-recovery fallback.
 func (a *Agent) SaveFrozen(fresh []NewsEvent) {
-	td := data.TradingDayDate(time.Now())
+	td := data.TradingDayDate(cntime.Now())
 	db := a.loadFrozenDB()
 	if db == nil {
 		db = &frozenDB{}

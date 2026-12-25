@@ -741,7 +741,7 @@ func (s *Scheduler) recordStepState(step, status, errMsg string) {
 	s.state.LastStep = step
 	s.state.LastStatus = status
 	s.state.LastError = errMsg
-	s.state.LastAt = time.Now().Format("2006-01-02 15:04:05")
+	s.state.LastAt = cntime.Now().Format("2006-01-02 15:04:05")
 	obs := s.stepStateObserver
 	s.mu.Unlock()
 	if obs != nil {

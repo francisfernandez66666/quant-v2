@@ -148,7 +148,7 @@ func runDailyBasicBackfill(db *store.DB, token, authPath, start, end, singleDay 
 	c := data.NewTushareClient(token)
 	to := end
 	if to == "" {
-		to = time.Now().Format("20060102")
+		to = cntime.Now().Format("20060102")
 	}
 	dates := []string{}
 	if singleDay != "" {

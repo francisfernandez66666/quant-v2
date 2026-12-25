@@ -270,6 +270,9 @@ RUNTIME_PARAM_KEYS = frozenset((
     # 不能用 industry_map（证监会门类，与 sector_delta 的键交集为空）。今日云端还没有
     # 生产者 ⇒ 载体弃权并把命中率打进小时读数；等 owner 裁决取板块成分的那条路后再填。
     "sector_map",
+    # §FUYAO-BUCKETS（2026-12-25）：官方行业/概念快照 as-of 日（共享运行态，
+    # 仅由 local_executor_buckets.json 顶层注入；不进静态参数/账号运行态）。
+    "fuyao_buckets_day",
 ))
 
 # §FACAI-BOX-SIGNALS（2026-12-18）：共享层 / 账号层运行态键严格分家（交集为空）。
@@ -282,6 +285,8 @@ SHARED_RUNTIME_KEYS = frozenset((
     "vwap_pullback_curves",
     # §MINUTE-K-BOX（2026-12-22）：云端按分钟覆盖缺口算出的回填请求清单（共享运行态）。
     "minute_bars_need",
+    # §FUYAO-BUCKETS（2026-12-25）：共享桶表 as-of 日（缺失/陈旧按未启用处理）。
+    "fuyao_buckets_day",
 ))
 ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS
                                  if k not in SHARED_RUNTIME_KEYS)
@@ -3548,7 +3553,45 @@ def load_shared_doc():
     return doc
 
 
-def _shared_risk_list(day, prev_doc):
+def _fuyao_risk_codes(day, params):
+    """FUYAO-SANDBOX 2026-12-25: codes whose ths_stock_news_risk.abs_score reaches
+    the configured threshold for `day`; empty when switch/table/threshold absent."""
+    params = params if isinstance(params, dict) else {}
+    if not params.get("fuyao_news_risk_enabled"):
+        return []
+    try:
+        threshold = float(params.get("fuyao_news_risk_min_abs_score") or 0.0)
+    except (TypeError, ValueError):
+        threshold = 0.0
+    if threshold <= 0.0:
+        return []
+    import sqlite3
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % HOTRELOAD_DB, uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT ts_code, abs_score FROM ths_stock_news_risk WHERE day=?",
+                (day,)).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - missing table must not abort the bake
+        print("FUYAO_RISK_SKIP reason=%s" % type(exc).__name__)
+        return []
+    codes = set()
+    for ts_code, score in rows:
+        cc = norm(ts_code)
+        if len(cc) != 6 or not cc.isdigit():
+            continue
+        try:
+            val = float(score)
+        except (TypeError, ValueError):
+            continue
+        if val >= threshold:
+            codes.add(cc)
+    return sorted(codes)
+
+
+def _shared_risk_list(day, prev_doc, static_params=None):
     """All qualified accounts' news_gate negative union -> daily risk list."""
     import carrier_box_key
     prev_params = (prev_doc or {}).get("params") or {}
@@ -3600,6 +3643,26 @@ def _shared_risk_list(day, prev_doc):
         merged = sorted(set(base)) if same_day else []
     else:
         merged = sorted(set(base) | incoming)
+    # FUYAO-SANDBOX 2026-12-25 (batch B): optional daily risk codes from the
+    # cloud-written ths_stock_news_risk table. Off / zero threshold / missing
+    # table leaves the list byte-for-byte identical to the old D1 union.
+    if static_params is None:
+        static_params = {}
+        try:
+            with open(os.path.join(BUILD_DIR, "qmt_gateway",
+                                   "local_executor_params.json"), encoding="utf-8") as fh:
+                static_params = json.load(fh).get("params") or {}
+        except (OSError, ValueError):
+            static_params = {}
+    risk_cfg = {}
+    if isinstance(static_params, dict):
+        risk_cfg.update({k: v for k, v in static_params.items() if v is not None})
+    if isinstance(prev_params, dict):
+        risk_cfg.update({k: v for k, v in prev_params.items() if v is not None})
+    fuyao_codes = _fuyao_risk_codes(day, risk_cfg)
+    if fuyao_codes:
+        merged = sorted(set(merged) | set(fuyao_codes))
+        print("FUYAO_RISK_ADDED n=%d day=%s" % (len(fuyao_codes), day_iso))
     print("HOTRELOAD_SHARED_RISKLIST accounts=%d incoming=%s total=%d day=%s" % (
         n, "none" if incoming is None else len(incoming), len(merged), day_iso))
     return merged, day_iso, True
@@ -3857,14 +3920,49 @@ def bake_shared(now=None):
         params["sector_state_day"] = sday
 
         # 4) 共享桶表（缺新表时沿用共享上一份）
+        # §FUYAO-BUCKETS（2026-12-25）：官方行业/概念桶仅在开关开、顶层
+        # fuyao_buckets_day 当日/未超龄时采用；陈旧/缺失沿用旧桶并打读数；
+        # 关态不写 fuyao_buckets_day（逐字节保持旧行为）。
         buckets_path = os.path.join(BUILD_DIR, "qmt_gateway", "local_executor_buckets.json")
         buckets = _read_json(buckets_path, {}) or {}
         pub = buckets.get("params") if isinstance(buckets.get("params"), dict) else buckets
-        for key in ("industry_map", "concept_map"):
-            if isinstance(pub.get(key), dict) and pub.get(key):
-                params[key] = pub[key]
-            elif isinstance(prev_params.get(key), dict) and prev_params.get(key):
-                params[key] = prev_params[key]
+        static_params = _read_json(os.path.join(
+            BUILD_DIR, "qmt_gateway", "local_executor_params.json"), {}) or {}
+        if not isinstance(static_params, dict):
+            static_params = {}
+        static_params = static_params.get("params") or {}
+        fuyao_on = bool(static_params.get("fuyao_buckets_enabled")
+                        or prev_params.get("fuyao_buckets_enabled"))
+        try:
+            fuyao_max_age = int(static_params.get("fuyao_buckets_max_age_days")
+                                or prev_params.get("fuyao_buckets_max_age_days") or 0)
+        except (TypeError, ValueError):
+            fuyao_max_age = 0
+        fuyao_day = str(buckets.get("fuyao_buckets_day") or "").strip()
+        fuyao_stale = False
+        if fuyao_on:
+            try:
+                age_days = (datetime.datetime.strptime(day, "%Y%m%d").date()
+                            - datetime.datetime.strptime(fuyao_day, "%Y%m%d").date()).days
+            except ValueError:
+                age_days = None
+            if (not fuyao_day or fuyao_max_age <= 0 or age_days is None
+                    or age_days < 0 or age_days > fuyao_max_age):
+                fuyao_stale = True
+        if fuyao_stale:
+            print("HOTRELOAD_SHARED_BUCKETS_STALE day=%s buckets_day=%s max_age_days=%d"
+                  % (day, fuyao_day or "-", fuyao_max_age))
+            for key in ("industry_map", "concept_map"):
+                if isinstance(prev_params.get(key), dict) and prev_params.get(key):
+                    params[key] = prev_params[key]
+        else:
+            for key in ("industry_map", "concept_map"):
+                if isinstance(pub.get(key), dict) and pub.get(key):
+                    params[key] = pub[key]
+                elif isinstance(prev_params.get(key), dict) and prev_params.get(key):
+                    params[key] = prev_params[key]
+            if fuyao_on and fuyao_day:
+                params["fuyao_buckets_day"] = fuyao_day
 
         # 5) flow 快照（共享层上一份来自 carrier_shared.json）
         # 2026-12-19：休市日/上游中继断流时 flow 读数会停在旧交易日。设计语义本就是
@@ -3884,7 +3982,7 @@ def bake_shared(now=None):
 
         # 6) risk_list 当日全账号并集（异常/空读失败 fail-fast）
         try:
-            risk_list, risk_day, _rc = _shared_risk_list(day, prev_doc)
+            risk_list, risk_day, _rc = _shared_risk_list(day, prev_doc, static_params)
         except Exception as exc:  # noqa: BLE001
             die("shared_risklist_failed:%s" % type(exc).__name__)
         if not isinstance(risk_list, list) or not str(risk_day or ""):

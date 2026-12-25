@@ -7387,6 +7387,18 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "turnover_series": pre.get("turnover_series"),
         "total_share_series": pre.get("total_share_series"),
         "fin_pit": pre.get("fin_pit"),
+        # FUYAO-SANDBOX 2026-12-25: baked news / limit-stats / hotlist inputs.
+        "fuyao_news_count": pre.get("fuyao_news_count"),
+        "fuyao_news_neg": pre.get("fuyao_news_neg"),
+        "fuyao_news_notice": pre.get("fuyao_news_notice"),
+        "fuyao_news_day": pre.get("fuyao_news_day"),
+        "fuyao_seal_rate_history": pre.get("fuyao_seal_rate_history"),
+        "fuyao_promo_two_history": pre.get("fuyao_promo_two_history"),
+        "fuyao_promo_three_history": pre.get("fuyao_promo_three_history"),
+        "fuyao_seal_rate_day": pre.get("fuyao_seal_rate_day"),
+        "fuyao_hot_rank": pre.get("fuyao_hot_rank"),
+        "fuyao_hot_rank_chg": pre.get("fuyao_hot_rank_chg"),
+        "fuyao_hot_rank_day": pre.get("fuyao_hot_rank_day"),
         # REPLAY-INPUTS 2026-11-28 (owner ruling Q3): the flow keys are SPLIT by
         "flow_today_pct": pre.get("flow_today_pct"),
         "flow_5d_pct": pre.get("flow_5d_pct"),

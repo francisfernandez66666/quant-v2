@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"quant-trading-v2/internal/cntime"
 	"strings"
-	"time"
 
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/llm"
@@ -105,7 +105,7 @@ func buildChainEvents(ht *llm.HotTopic, item data.NewsItem) []NewsEvent {
 	// English: fallback time: use the current time when the news has no publish time
 	dt := item.Datetime
 	if dt == "" {
-		dt = time.Now().Format("2006-01-02 15:04:05")
+		dt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
 	// 来源自带的个股标签（如财联社 stock_list）——§D1 护栏1 后这是 LLM 路径唯一的个股来源
 	// （数据硬事实），LLM 的 related/upstream/downstream_stocks 字段已物理删除。
@@ -350,7 +350,7 @@ func (a *Agent) ruleBasedDegrade(items []data.NewsItem, cause error) []NewsEvent
 
 		dt := item.Datetime
 		if dt == "" {
-			dt = time.Now().Format("2006-01-02 15:04:05")
+			dt = cntime.Now().Format("2006-01-02 15:04:05")
 		}
 		// 降级：统一低置信度中性，不触发信号，仅保留可见性；关键词命中情况写入 Reason 供排查。
 		ev := NewsEvent{

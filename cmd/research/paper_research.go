@@ -41,14 +41,14 @@ func cmdPaperResearch(db *store.DB, args []string) {
 	// §Phase4 情绪相位上下文：最近一个月的历史情绪分布（配合每日复盘，判断当日情绪环境）
 	// English: Phase-4 sentiment context — the emotion-phase histogram over the last ~30 trading days.
 	phaseHist := research.EmotionPhaseHist(nil, nil)
-	if rangeFrom := time.Now().AddDate(0, 0, -45).Format("20060102"); true {
+	if rangeFrom := cntime.Now().AddDate(0, 0, -45).Format("20060102"); true {
 		if emo, eerr := db.EmotionStatsRange(rangeFrom, cntime.DayCompactOf(time.Now())); eerr == nil && len(emo) > 0 {
 			phaseHist = research.EmotionPhaseHist(emo, nil)
 		}
 	}
 
 	report := map[string]interface{}{
-		"generated_at": time.Now().Format("2006-01-02 15:04:05"),
+		"generated_at": cntime.Now().Format("2006-01-02 15:04:05"),
 		"trades":       summaries,
 		"daily":        daily,
 		// §0929GATE-CONTRACT（FIX_PLAN_20260929 ⑨-3）attribution 是**原样透传容器**：
@@ -106,7 +106,7 @@ func cmdPaperResearch(db *store.DB, args []string) {
 	if err != nil {
 		log.Fatalf("序列化报告失败: %v", err)
 	}
-	date := time.Now().Format("2006-01-02")
+	date := cntime.Now().Format("2006-01-02")
 	for uid := range lastByUser {
 		if err := db.SavePaperResearchReport(date, uid, string(js)); err != nil {
 			log.Printf("[paper-research] 落库报告失败 user=%s: %v", uid, err)

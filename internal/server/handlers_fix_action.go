@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"quant-trading-v2/internal/auth"
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/notify"
 	"quant-trading-v2/internal/opslog"
@@ -124,7 +125,7 @@ func (s *Server) handleFixAction(w http.ResponseWriter, r *http.Request) {
 		// 未传幂等键时生成 manual@code@时间戳 唯一键。
 		signalID := req.SignalID
 		if signalID == "" {
-			signalID = "manual@" + req.Code + "@" + time.Now().Format("20060102150405")
+			signalID = "manual@" + req.Code + "@" + cntime.Now().Format("20060102150405")
 		}
 		// §CANCEL-STATE（2026-10-28）+ 交易日维度（2026-10-31）：手动委托走统一前置闸
 		//（"现在不能挂单"与"这笔单被风控拒"是两回事；休市日更不是"等 09:30 再试"）。
@@ -135,7 +136,7 @@ func (s *Server) handleFixAction(w http.ResponseWriter, r *http.Request) {
 		res, err := ctrl.PlaceOrder(trading.OrderRequest{
 			SignalID: signalID, Code: normalizeTsCode(req.Code), Name: s.stockName(req.Code),
 			Side: side, PriceType: ctrl.Config().PriceType, Price: price, Qty: qty,
-			Amount: float64(qty) * price, CreatedAt: time.Now().Format(time.RFC3339),
+			Amount: float64(qty) * price, CreatedAt: cntime.Now().Format(time.RFC3339),
 		})
 		if err != nil {
 			writeError(w, 400, "order rejected: "+err.Error())
@@ -175,7 +176,7 @@ func (s *Server) persistManualDecision(user *auth.User, code string, qty int, pr
 	if db == nil {
 		return
 	}
-	day := data.TradingDayDate(time.Now())
+	day := data.TradingDayDate(cntime.Now())
 	if err := db.UpsertSignalDecision(store.SignalDecision{
 		UserID:   user.ID,
 		Day:      day,
@@ -183,7 +184,7 @@ func (s *Server) persistManualDecision(user *auth.User, code string, qty int, pr
 		SignalID: signalID,
 		Code:     normalizeTsCode(code),
 		Strategy: "manual",
-		At:       time.Now().Format(time.RFC3339),
+		At:       cntime.Now().Format(time.RFC3339),
 		Stage:    "manual",
 		Qty:      qty,
 		Notional: float64(qty) * price,

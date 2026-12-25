@@ -103,6 +103,7 @@ func main() {
 	collectCarrierVocabulary(c)
 	collectCarrierShape(c)
 	collectMinuteMacdObserve(c)
+	collectFuyao(c)
 
 	keys := make([]string, 0, len(c.params))
 	for k := range c.params {
@@ -822,4 +823,30 @@ func sortedInterfaceKeys(table map[string]interface{}) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// collectFuyao 取福耀（fuyao）数据管道批次 A/B/C 的 17 个静态旋钮（§FUYAO-SANDBOX 2026-12-25）。
+//
+// 真源是 internal/config/carrier_knobs.go 的 CarrierFuyao* 访问器；默认全关
+// （false/0/0.0/{}），关态逐字节等价旧路径。四张 fuyao_*_bands 默认空 map，
+// 本函数只按名字打值，不产生任何阈值数字。
+func collectFuyao(c *collector) {
+	const src = "internal/config/carrier_knobs.go:CarrierFuyao*"
+	c.put("fuyao_meta_enabled", src, config.CarrierFuyaoMetaEnabled())
+	c.put("fuyao_meta_max_age_days", src, config.CarrierFuyaoMetaMaxAgeDays())
+	c.put("fuyao_buckets_enabled", src, config.CarrierFuyaoBucketsEnabled())
+	c.put("fuyao_buckets_max_age_days", src, config.CarrierFuyaoBucketsMaxAgeDays())
+	c.put("fuyao_buckets_min_coverage_pct", src, config.CarrierFuyaoBucketsMinCoveragePct())
+	c.put("fuyao_fin_enabled", src, config.CarrierFuyaoFinEnabled())
+	c.put("fuyao_fin_bands", src, config.CarrierFuyaoFinBands())
+	c.put("fuyao_news_enabled", src, config.CarrierFuyaoNewsEnabled())
+	c.put("fuyao_news_bands", src, config.CarrierFuyaoNewsBands())
+	c.put("fuyao_news_max_age_days", src, config.CarrierFuyaoNewsMaxAgeDays())
+	c.put("fuyao_news_risk_enabled", src, config.CarrierFuyaoNewsRiskEnabled())
+	c.put("fuyao_news_risk_min_abs_score", src, config.CarrierFuyaoNewsRiskMinAbsScore())
+	c.put("fuyao_limit_stats_enabled", src, config.CarrierFuyaoLimitStatsEnabled())
+	c.put("fuyao_limit_stats_bands", src, config.CarrierFuyaoLimitStatsBands())
+	c.put("fuyao_hotlist_enabled", src, config.CarrierFuyaoHotlistEnabled())
+	c.put("fuyao_hotlist_max_age_days", src, config.CarrierFuyaoHotlistMaxAgeDays())
+	c.put("fuyao_hotlist_bands", src, config.CarrierFuyaoHotlistBands())
 }

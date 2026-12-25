@@ -112,7 +112,7 @@ func (e *Engine) riskBreakRate(limitUpCount int) float64 {
 // English: index MA20/MA60 slopes (P2) with a daily cache (recompute only on a new trading day). On
 // failure/no-source the cached NaN persists (abstain), leaving the other state votes unaffected.
 func (e *Engine) indexMASlopes() (float64, float64) {
-	today := data.TradingDayDate(time.Now())
+	today := data.TradingDayDate(cntime.Now())
 	e.mu.RLock()
 	cached := e.maSlopeDay == today && e.maSlope20 == e.maSlope20 // 非 NaN 才算已缓存
 	// 先在读锁内取缓存快照与行情源引用，未命中再拉取并回写缓存。
@@ -1314,7 +1314,7 @@ func (e *Engine) sectorStateSnapshot() (string, map[string]string) {
 	if e.realStore == nil {
 		return "", nil // 未装配 live.db：弃权（读面 sectors=0 可与"表里没这块"区分）
 	}
-	base := data.TradingDayDate(time.Now())
+	base := data.TradingDayDate(cntime.Now())
 	e.flowMoneyMu.RLock()
 	day, m, at := e.sectorStateDay, e.sectorStateMap, e.sectorStateAt
 	e.flowMoneyMu.RUnlock()
@@ -1614,7 +1614,7 @@ func (e *Engine) regimeShadowReadout(r signalctl.Regime, buys []combat_agent.Sig
 	if len(buys) == 0 || r.SizeCfg.Floor <= 0 {
 		return
 	}
-	today := data.TradingDayDate(time.Now())
+	today := data.TradingDayDate(cntime.Now())
 	e.mu.RLock()
 	done := e.regimeReadoutDay == today
 	e.mu.RUnlock()
@@ -1674,7 +1674,7 @@ func (e *Engine) riskPoolShadowReadout() {
 	cm := e.cfgMgr
 	dc := e.coordinator
 	tier := e.lastRiskTier
-	done := e.riskPoolReadoutDay == data.TradingDayDate(time.Now())
+	done := e.riskPoolReadoutDay == data.TradingDayDate(cntime.Now())
 	e.mu.RUnlock()
 	if cm == nil || dc == nil || done {
 		return
@@ -1682,7 +1682,7 @@ func (e *Engine) riskPoolShadowReadout() {
 	if !cm.GetEnhanceConfig().RiskPoolShadowOn() {
 		return
 	}
-	today := data.TradingDayDate(time.Now())
+	today := data.TradingDayDate(cntime.Now())
 	down, dErr := dc.PoolLimitDown(today)
 	brk, bErr := dc.PoolLimitBreak(today)
 	e.mu.Lock()
@@ -1742,7 +1742,7 @@ func (e *Engine) maybeSyncConcepts() {
 	cm := e.cfgMgr
 	dc := e.coordinator
 	st := e.realStore
-	ranToday := e.conceptSyncDay == data.TradingDayDate(time.Now())
+	ranToday := e.conceptSyncDay == data.TradingDayDate(cntime.Now())
 	e.mu.RUnlock()
 	if cm == nil || dc == nil || st == nil || ranToday {
 		return
@@ -1751,7 +1751,7 @@ func (e *Engine) maybeSyncConcepts() {
 	if rules == nil || !rules.Concept.Enabled {
 		return
 	}
-	today := data.TradingDayDate(time.Now())
+	today := data.TradingDayDate(cntime.Now())
 	e.mu.Lock()
 	if e.conceptSyncDay == today {
 		e.mu.Unlock()
@@ -1810,7 +1810,7 @@ func (e *Engine) calibrateMacroCalendarOnceToday() {
 	if !mg.RiskGateOn() || !mg.CalibrateOn() {
 		return
 	}
-	today := data.TradingDayDate(time.Now())
+	today := data.TradingDayDate(cntime.Now())
 	macroCalGuardMu.Lock()
 	if macroCalGuardDay == today {
 		macroCalGuardMu.Unlock()
@@ -1823,7 +1823,7 @@ func (e *Engine) calibrateMacroCalendarOnceToday() {
 	if llm != nil {
 		chat = llm.Chat // 可选 LLM 出口：nil 时校准内部静默降级为公式推算，不阻断
 	}
-	src, n := data.CalibrateMacroCalendar(chat, mg.CalibrateAPIURL, e.macroCalCachePath, time.Now().Year(), mg.CalibrateHorizonMonths())
+	src, n := data.CalibrateMacroCalendar(chat, mg.CalibrateAPIURL, e.macroCalCachePath, cntime.Now().Year(), mg.CalibrateHorizonMonths())
 	log.Printf("[engine] §P6 宏观日历校准完成: 来源=%s 校准事件=%d", src, n)
 }
 

@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"quant-trading-v2/internal/cntime"
 	"strings"
 	"sync"
-	"time"
 )
 
 // WatchlistManager 自选股管理器，线程安全，持久化到 JSON。
@@ -122,7 +122,7 @@ func (w *WatchlistManager) Delete(userID string) (bool, string, error) {
 		}
 		return false, "", err
 	}
-	backup := fmt.Sprintf("%s/deleted_watchlist_%s_%s.json", w.dir, userID, time.Now().Format("20060102_150405"))
+	backup := fmt.Sprintf("%s/deleted_watchlist_%s_%s.json", w.dir, userID, cntime.Now().Format("20060102_150405"))
 	if err := atomicWrite(backup, raw, 0o600); err != nil {
 		return false, "", fmt.Errorf("write watchlist backup: %w", err)
 	}

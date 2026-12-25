@@ -46,7 +46,7 @@ type poolLKGEntry struct {
 func poolCacheKey(kind, date string) string {
 	d := strings.TrimSpace(date)
 	if d == "" {
-		d = TradingDayDate(time.Now())
+		d = TradingDayDate(cntime.Now())
 	} else {
 		d = strings.ReplaceAll(d, "-", "")
 	}

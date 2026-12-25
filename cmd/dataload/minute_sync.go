@@ -253,7 +253,7 @@ func minuteTargetCodes(db *store.DB, o minuteSyncOpts) ([]string, error) {
 	}
 	since := o.Since
 	if since == "" {
-		since = cntime.DayCompactOf(time.Now().AddDate(0, 0, -90)) // 缺省近 90 日历日的池
+		since = cntime.DayCompactOf(cntime.Now().AddDate(0, 0, -90)) // 缺省近 90 日历日的池
 	}
 	return db.MinutePoolUniverse(since, o.Limit)
 }

@@ -11,8 +11,8 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"quant-trading-v2/internal/cntime"
 	"sync"
-	"time"
 
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
@@ -111,7 +111,7 @@ func (s *scoreStore) load() {
 	s.mu.Lock()
 	// §修复 P2#19：交易日桶不匹配 → 视为空桶（当日从零开始），不展示旧日强分。
 	// English: P2#19 — a mismatched trading-day bucket counts as empty (start fresh today).
-	if f.TradingDay != data.TradingDayDate(time.Now()) {
+	if f.TradingDay != data.TradingDayDate(cntime.Now()) {
 		s.day = f.TradingDay
 		s.scores = map[string]combat_agent.StockScores{}
 	} else {

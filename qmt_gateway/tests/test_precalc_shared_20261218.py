@@ -231,7 +231,7 @@ class PrecalcSharedTest(unittest.TestCase):
         self.hr.bake_sector_trend = lambda: (today, {"bank": {"state": "offense"}})
         self.hr.bake_flow_snapshot = lambda current=None: (
             {"day": today, "baked_at": 100.0}, True)
-        self.hr._shared_risk_list = lambda day, prev: (["000001"], "2026-12-18", True)
+        self.hr._shared_risk_list = lambda day, prev, static_params=None: (["000001"], "2026-12-18", True)
         self.hr.merge_side_policy = lambda cur, latest, req, now: {"enabled": True}
         self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"index_change_pct": 0.2}
         self.hr.SIDE_POLICY_LATEST = os.path.join(d, "market_side_policy.json")
@@ -270,7 +270,7 @@ class PrecalcSharedTest(unittest.TestCase):
                                            {"600000": "bank"})
         self.hr.bake_sector_trend = lambda: (today, {"bank": {"state": "offense"}})
         self.hr.bake_flow_snapshot = lambda current=None: ({"day": "20261217", "baked_at": 100.0}, True)
-        self.hr._shared_risk_list = lambda day, prev: (["000001"], "2026-12-19", True)
+        self.hr._shared_risk_list = lambda day, prev, static_params=None: (["000001"], "2026-12-19", True)
         self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: {"index_change_pct": 0.2}
         self.hr.merge_side_policy = lambda cur, latest, req, now: {"enabled": True, "day": today}
         self.hr.runtime_side_policy_enabled = lambda: True
@@ -310,7 +310,7 @@ class PrecalcSharedTest(unittest.TestCase):
             order.append("flow")
             return {"day": today, "baked_at": 100.0}, True
         self.hr.bake_flow_snapshot = _flow
-        self.hr._shared_risk_list = lambda day, prev: (
+        self.hr._shared_risk_list = lambda day, prev, static_params=None: (
             order.append("risk") or (["000001"], "%s-%s-%s" % (today[:4], today[4:6], today[6:8]), True))
         self.hr._shared_t_macro_market = lambda day, flow_snapshot=None: (
             order.append("t_macro") or {"index_change_pct": 0.2})

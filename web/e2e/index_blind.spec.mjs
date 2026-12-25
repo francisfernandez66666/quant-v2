@@ -17,15 +17,10 @@ import { test, expect } from '@playwright/test'
 
 const INDEX_KEYS = ['index_fallback_sources', 'index_breaker_scope', 'quote_feed_index_enabled']
 
-// tokenOf 取本会话 token（storageState 已由 auth.setup 预置，避免各自登录撞 5/min 频控）。
-async function tokenOf(page) {
-  return page.evaluate(() => localStorage.getItem('liangzai_token'))
-}
-
 test('§INDEX-BLIND ① runtime 写面：三枚指数键出厂开、属热更类，并回显实际段序', async ({ page }) => {
   await page.goto('/#/')
-  const hdr = { Authorization: await tokenOf(page) }
-  const resp = await page.request.get('/api/config/runtime', { headers: hdr })
+  // §T-02：共享 storageState 已是 httpOnly cookie 会话，同源 page.request 自动携带 cookie。
+  const resp = await page.request.get('/api/config/runtime')
   expect(resp.status(), 'GET /api/config/runtime 必须 200').toBe(200)
   const body = await resp.json()
 
@@ -52,8 +47,7 @@ test('§INDEX-BLIND ① runtime 写面：三枚指数键出厂开、属热更类
 
 test('§INDEX-BLIND ② funds/today 读面：盲区态必须同时给维度清单且缩放被封顶', async ({ page }) => {
   await page.goto('/#/')
-  const hdr = { Authorization: await tokenOf(page) }
-  const resp = await page.request.get('/api/funds/today', { headers: hdr })
+  const resp = await page.request.get('/api/funds/today')
   expect(resp.status(), 'GET /api/funds/today 必须 200').toBe(200)
   const body = await resp.json()
   const funds = body?.live?.funds
@@ -64,7 +58,7 @@ test('§INDEX-BLIND ② funds/today 读面：盲区态必须同时给维度清�
     return
   }
   // 点位来源必须是已声明的腿名之一（从写面拿声明集，spec 不写死词表）
-  const cfgBody = await (await page.request.get('/api/config/runtime', { headers: hdr })).json()
+  const cfgBody = await (await page.request.get('/api/config/runtime')).json()
   const declared = cfgBody.index_legs || []
   if (typeof funds.index_source === 'string' && funds.index_source !== '') {
     expect(declared, `index_source 出现未声明的腿名 ${funds.index_source}`).toContain(funds.index_source)
@@ -85,8 +79,7 @@ test('§INDEX-BLIND ② funds/today 读面：盲区态必须同时给维度清�
 
 test('§INDEX-BLIND ③ 设置卡：六枚勾选框按生效值勾选，并渲染实际段序一行', async ({ page }) => {
   await page.goto('/#/settings')
-  const hdr = { Authorization: await tokenOf(page) }
-  const cfg = await (await page.request.get('/api/config/runtime', { headers: hdr })).json()
+  const cfg = await (await page.request.get('/api/config/runtime')).json()
   const card = page.locator('div.t-card', { hasText: '行情通道（券商 L1）' }).first()
   await expect(card, '设置页应有「行情通道（券商 L1）」卡').toBeVisible({ timeout: 15000 })
   // 3 枚行情勾选 + 3 枚指数勾选；总开关 qmt_feed_enabled 属重启类，不在本卡

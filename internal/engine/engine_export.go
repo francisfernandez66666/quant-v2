@@ -345,7 +345,7 @@ func New(
 		signalRecPath:     signalRecPath,
 		signalArchiveDir:  signalArchiveDir,
 		signalStore:       newSignalStore(signalStorePath),
-		storeDay:          data.TradingDayDate(time.Now()), // 启动日即视为已加载日（新库只装当日），跨日才触发滚动清空
+		storeDay:          data.TradingDayDate(cntime.Now()), // 启动日即视为已加载日（新库只装当日），跨日才触发滚动清空
 		msgStore:          data.NewMessageStore(msgPath),
 		consultStore:      data.NewConsultStore(consultPath),
 		consultByUser:     make(map[string]*data.ConsultStore),
@@ -429,7 +429,7 @@ func (e *Engine) persistStageRecords() {
 	recs := make([]newsagent.DebugInfo, len(e.stageRecords))
 	copy(recs, e.stageRecords)
 	e.mu.RUnlock()
-	f := stageRecordFile{TradingDay: data.TradingDayDate(time.Now()), Records: recs}
+	f := stageRecordFile{TradingDay: data.TradingDayDate(cntime.Now()), Records: recs}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		log.Printf("[engine] stage_records 序列化失败: %v", err)
@@ -461,7 +461,7 @@ func loadSignalRecords(path string) []combat_agent.SignalLog {
 		log.Printf("[engine] signal_records 解析失败: %v", err)
 		return nil
 	}
-	if f.TradingDay != data.TradingDayDate(time.Now()) {
+	if f.TradingDay != data.TradingDayDate(cntime.Now()) {
 		return nil
 	}
 	return f.Records
@@ -477,7 +477,7 @@ func (e *Engine) persistSignalRecords() {
 	recsSig := make([]combat_agent.SignalLog, len(e.signalRecords))
 	copy(recsSig, e.signalRecords)
 	e.mu.RUnlock()
-	day := data.TradingDayDate(time.Now())
+	day := data.TradingDayDate(cntime.Now())
 	f := signalRecordFile{TradingDay: day, Records: recsSig}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -512,7 +512,7 @@ func (e *Engine) GetSignalLogsRange(days int) []combat_agent.SignalLog {
 	copy(current, e.signalRecords)
 	dir := e.signalArchiveDir
 	e.mu.RUnlock()
-	return signalarchive.ReadRange(dir, current, days, data.TradingDayDate(time.Now()))
+	return signalarchive.ReadRange(dir, current, days, data.TradingDayDate(cntime.Now()))
 }
 
 // captureSignalRecords 收集本轮全部信号为一条批次快照，固化到当日信号记录。
@@ -545,7 +545,7 @@ func (e *Engine) captureSignalRecords(rawCount int, signals []combat_agent.Signa
 // stale timestamps (or feed idempotency/dedup). The 24/7 process only loads per-day at startup, so the
 // day boundary needs per-round vigilance, not just init.
 func (e *Engine) RolloverDayStores() {
-	td := data.TradingDayDate(time.Now())
+	td := data.TradingDayDate(cntime.Now())
 	e.mu.Lock()
 	if e.storeDay == td {
 		e.mu.Unlock()
@@ -625,7 +625,7 @@ func loadHotRecords(path string) []data.HotRecord {
 		log.Printf("[engine] hot_records 解析失败: %v", err)
 		return nil
 	}
-	if f.TradingDay != data.TradingDayDate(time.Now()) {
+	if f.TradingDay != data.TradingDayDate(cntime.Now()) {
 		return nil
 	}
 	return f.Records
@@ -641,7 +641,7 @@ func (e *Engine) persistHotRecords() {
 	recsHot := make([]data.HotRecord, len(e.hotRecords))
 	copy(recsHot, e.hotRecords)
 	e.mu.RUnlock()
-	f := hotRecordFile{TradingDay: data.TradingDayDate(time.Now()), Records: recsHot}
+	f := hotRecordFile{TradingDay: data.TradingDayDate(cntime.Now()), Records: recsHot}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		log.Printf("[engine] hot_records 序列化失败: %v", err)
@@ -839,7 +839,7 @@ func (e *Engine) buildPolicyRetaliationSignals(events []data.ConfrontationEvent)
 
 // nowTimeString 返回当前时间的 HH:MM:SS 字符串，用于消息中心提示的时间戳。
 func nowTimeString() string {
-	return time.Now().Format("15:04:05")
+	return cntime.Now().Format("15:04:05")
 }
 
 // syncMessages 汇总本轮交易信号（做多/做空）、止盈止损告警与持仓提示，合并进消息存储（按稳定键去重）。
@@ -1117,7 +1117,7 @@ func (e *Engine) syncMessages(bull, bear, alertSignals []combat_agent.Signal, sr
 				Level:       "风险提示",
 				Title:       "宏观事件前瞻",
 				Body:        wmsg,
-				Time:        time.Now().Format("15:04:05"),
+				Time:        cntime.Now().Format("15:04:05"),
 				GeneratedAt: time.Now(),
 			})
 		}

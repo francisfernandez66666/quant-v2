@@ -114,7 +114,7 @@ func run() int {
 		if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
 			time.Local = loc
 		}
-		log.Printf("[main] 进程时区已固定为 Asia/Shanghai (北京时间), 当前 %s", time.Now().Format("2006-01-02 15:04:05 -07:00"))
+		log.Printf("[main] 进程时区已固定为 Asia/Shanghai (北京时间), 当前 %s", cntime.Now().Format("2006-01-02 15:04:05 -07:00"))
 	}
 
 	// 数据目录：存放认证、配置、报告、自选等持久化文件

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"sync"
 	"time"
@@ -90,7 +91,7 @@ func (s *MessageStore) persist() {
 	if s.path == "" {
 		return
 	}
-	s.file.TradingDay = TradingDayDate(time.Now())
+	s.file.TradingDay = TradingDayDate(cntime.Now())
 	raw, err := json.MarshalIndent(s.file, "", "  ")
 	if err != nil {
 		return

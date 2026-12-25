@@ -15,8 +15,8 @@ package server
 
 import (
 	"net/http"
+	"quant-trading-v2/internal/cntime"
 	"strconv"
-	"time"
 
 	"quant-trading-v2/internal/research"
 	"quant-trading-v2/internal/store"
@@ -47,7 +47,7 @@ func (s *Server) handleMarketEmotionHistory(w http.ResponseWriter, r *http.Reque
 	// English: trade_date is stored compact (YYYYMMDD) by the engine; the range key must match
 	// its format or the string comparison silently admits every row.
 	naturalSpan := days*7/5 + 15
-	from := time.Now().AddDate(0, 0, -naturalSpan).Format("20060102")
+	from := cntime.Now().AddDate(0, 0, -naturalSpan).Format("20060102")
 	list, err := s.researchDB.ListMarketRiskDaily(from, "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -122,7 +122,7 @@ func (s *Server) handleEmotionStrategyMatrix(w http.ResponseWriter, r *http.Requ
 	// ② market_risk_daily 引擎日终判定后写（权威覆盖现算值——引擎有实时广度纠偏，更准）。
 	// 注：ListMarketRiskDaily 的 from 键必须与落库格式（YYYYMMDD）一致，否则字符串比较失真。
 	phaseByDate := map[string]string{}
-	if stats, err := s.researchDB.EmotionStatsRange("20200101", time.Now().Format("20060102")); err == nil {
+	if stats, err := s.researchDB.EmotionStatsRange("20200101", cntime.Now().Format("20060102")); err == nil {
 		for _, st := range stats {
 			phaseByDate[st.Date] = research.PhaseFromEmotionStat(st, nil) // YYYYMMDD
 		}

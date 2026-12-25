@@ -110,7 +110,7 @@ func (e *Engine) SetQMT(qmtCtrl *trading.Controller, realStore *store.DB) {
 // English: one read-only startup line: observation day / sector count / freshness.
 func (e *Engine) logSectorFactorStartup() {
 	day, by := e.sectorStateSnapshot()
-	base := data.TradingDayDate(time.Now())
+	base := data.TradingDayDate(cntime.Now())
 	log.Printf("[sector-factor] day=%s sectors=%d fresh=%v (base=%s realStore=%v)",
 		day, len(by), quadrantObsFresh(day, base), base, e.realStore != nil)
 }
@@ -396,7 +396,7 @@ func loadStageRecords(path string) []newsagent.DebugInfo {
 		log.Printf("[engine] stage_records 解析失败: %v", err)
 		return nil
 	}
-	if f.TradingDay != data.TradingDayDate(time.Now()) {
+	if f.TradingDay != data.TradingDayDate(cntime.Now()) {
 		return nil
 	}
 	return f.Records
@@ -593,7 +593,7 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 	e.captureHotRecord(sr)
 	_hotRecT := time.Since(_stepHotRec)
 
-	td := data.TradingDayDate(time.Now())
+	td := data.TradingDayDate(cntime.Now())
 
 	// 8b. 当日涨停池 + 事件新闻简报（龙头识别 / 涨停分类 / 预期差检测）
 	// §MARKET_RISK_GATE P0：主源经协调器路由为 hithink（新同花顺）优先、东财永远兜底。
@@ -1319,7 +1319,7 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 			"bull":   fmt.Sprintf("%d", countUniqueBuyCodes(bullSignals, "buy")),
 			"bear":   fmt.Sprintf("%d", countUniqueBuyCodes(bearSignals, "buy")),
 			"alert":  fmt.Sprintf("%d", len(alertSignals)),
-			"time":   time.Now().Format("15:04:05"),
+			"time":   cntime.Now().Format("15:04:05"),
 		}
 		if pool != nil {
 			payload["zt_pool"] = fmt.Sprintf("%d", len(pool))
@@ -1465,7 +1465,7 @@ func (e *Engine) TestAttribution(title, digest string) ([]newsagent.NewsEvent, e
 		Title:    title,
 		Content:  digest,
 		Source:   "测试",
-		Datetime: time.Now().Format("2006-01-02 15:04:05"),
+		Datetime: cntime.Now().Format("2006-01-02 15:04:05"),
 	}
 	events, _ := na.Stage2([]data.NewsItem{item})
 	if len(events) == 0 {

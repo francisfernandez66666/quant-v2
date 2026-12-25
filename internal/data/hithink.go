@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,8 +38,11 @@ var (
 	ErrHithinkAuth = errors.New("hithink: 未认证(2001)，检查 HITHINK_FINANCE_API_KEY")
 	// ErrHithinkForbidden 无权访问 capability（code=2003）——停用该能力并告警。
 	ErrHithinkForbidden = errors.New("hithink: 权限不足(2003)")
-	// ErrHithinkRateLimited 频率超限（code=4001）——调用方应退避重试。
-	ErrHithinkRateLimited = errors.New("hithink: 频率超限(4001)")
+	// ErrHithinkRateLimited 频率超限（code=4001 或 HTTP 429 rate_limited）——调用方应退避重试。
+	ErrHithinkRateLimited = errors.New("hithink: 频率超限(4001/429 rate_limited)")
+	// ErrHithinkDailyLimited 当日调用配额耗尽（HTTP 429 且 message/body 精确为 daily_limited）：
+	// 调用方必须停止当日该 kind 的自动重试并记录失败，明日再试（不得把它当 rate_limited 反复重试）。
+	ErrHithinkDailyLimited = errors.New("hithink: 当日配额耗尽(429 daily_limited)")
 )
 
 // hithinkScope §ADAPTIVE-THROTTLE：同花顺整源共用一个 scope。
@@ -168,8 +172,28 @@ func (c *HithinkClient) get(path string, params url.Values, out any) error {
 		return fmt.Errorf("hithink: 网络错误: %w", err)
 	}
 	defer resp.Body.Close()
+	raw, rerr := io.ReadAll(resp.Body)
+	if rerr != nil {
+		c.noteHithink(0, rerr)
+		return fmt.Errorf("hithink: 响应读取失败: %w", rerr)
+	}
+	// 429 必须先按 HTTP 状态码分类（信封可能缺失/畸形）：
+	//   - 仅当 message 或非标准 body 在 trim 后**精确等于** "daily_limited" 才判日限额
+	//     （ErrHithinkDailyLimited，调用方当日停止自动重试）；
+	//   - 其余 429（含 rate_limited / 标准 4001 信封无明确 daily）一律 ErrHithinkRateLimited，
+	//     沿用 limiter.wait(true) 惩罚并由调用方退避重试。
+	// 绝不用中文关键词或子串模糊猜测分类。
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if hithinkIsDailyLimited(raw) {
+			c.noteHithink(http.StatusTooManyRequests, ErrHithinkDailyLimited)
+			return ErrHithinkDailyLimited
+		}
+		c.limiter.wait(true)
+		c.noteHithink(http.StatusTooManyRequests, ErrHithinkRateLimited)
+		return ErrHithinkRateLimited
+	}
 	var env HithinkEnvelope
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+	if err := json.Unmarshal(raw, &env); err != nil {
 		c.noteHithink(0, err)
 		return fmt.Errorf("hithink: 响应解析失败: %w", err)
 	}
@@ -212,10 +236,36 @@ func (c *HithinkClient) get(path string, params url.Values, out any) error {
 // 30 秒——分片失败会连坐吞掉后面的分片（§SIGBATCH 的原始事故形态）、hithink 的所有消费方
 // 一起停摆，而 retry 同一个请求本来也不会成功。no_data 进 succ 但清零 okStreak，所以它
 // 既不推进加速额度，也不冷却上游。
+// hithinkIsDailyLimited 判断 429 响应是否明确为日限额：
+// 标准信封的 message 或非标准 body 在 trim 后**精确等于** "daily_limited" 才算；
+// 不做中文关键词/子串/模糊匹配（"daily_limited_xxx" 或 "x daily_limited" 都不算）。
+// English: exact-match only — trimmed envelope message or raw body == "daily_limited".
+func hithinkIsDailyLimited(raw []byte) bool {
+	body := strings.TrimSpace(string(raw))
+	if body == "daily_limited" {
+		return true
+	}
+	// 可能是 JSON 字符串字面量（"daily_limited"）
+	if trimmed := strings.TrimSpace(strings.Trim(body, `"`)); trimmed == "daily_limited" &&
+		strings.HasPrefix(body, `"`) {
+		return true
+	}
+	var env HithinkEnvelope
+	if err := json.Unmarshal(raw, &env); err == nil {
+		if strings.TrimSpace(env.Message) == "daily_limited" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *HithinkClient) noteHithink(code int, err error) {
 	switch {
 	case err == nil && code == 0:
 		Throttle().Observe(hithinkScope, Outcome{OK: true})
+	case errors.Is(err, ErrHithinkRateLimited) || errors.Is(err, ErrHithinkDailyLimited):
+		// 两类 429（秒限额/日限额）都算配额信号：只降 rate/burst 与开冷却，绝不 setTierLocked 降档。
+		Throttle().Observe(hithinkScope, Outcome{Code: code, Quota: true})
 	case code == 4001 || code == 2003:
 		Throttle().Observe(hithinkScope, Outcome{Code: code, Quota: true})
 	case code == 2001:

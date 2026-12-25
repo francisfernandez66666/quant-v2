@@ -51,7 +51,7 @@ func NewStreamLog(path string) (*StreamLog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &StreamLog{path: path, day: beijingDayOf(time.Now()), f: f, w: bufio.NewWriter(f)}, nil
+	return &StreamLog{path: path, day: cntime.DayCompactOf(cntime.Now()), f: f, w: bufio.NewWriter(f)}, nil
 }
 
 // now 取当前时间（测试可经 nowFn 注入时钟，跨日轮转用例依赖此缝）。

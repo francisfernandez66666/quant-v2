@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
 	"sync"
@@ -339,7 +340,7 @@ func (m *Manager) Init() error {
 			// 清空会让 IsInitialized 归零、/setup 重新敞开被匿名者抢占重建 admin。
 			// English: corrupt auth.json is preserved (renamed) and startup FAILS instead of
 			// silently wiping all accounts, which would reopen /setup for a takeover.
-			ts := time.Now().Format("20060102-150405")
+			ts := cntime.Now().Format("20060102-150405")
 			_ = os.Rename(m.dbPath, m.dbPath+".corrupt-"+ts)
 			m.dbLoadErr = fmt.Errorf("auth.json corrupt")
 			m.db = nil
@@ -1531,7 +1532,7 @@ func (m *Manager) backupBeforeMigration() error {
 	if err != nil {
 		return fmt.Errorf("backup auth db read: %w", err)
 	}
-	backup := m.dbPath + ".pre-migrate-" + time.Now().Format("20060102-150405")
+	backup := m.dbPath + ".pre-migrate-" + cntime.Now().Format("20060102-150405")
 	if err := dataio.AtomicWrite(backup, data, 0o600); err != nil {
 		return fmt.Errorf("backup auth db write: %w", err)
 	}
@@ -1602,7 +1603,7 @@ func (m *Manager) SetExpiry(userID string, days int) error {
 			return fmt.Errorf("cannot set finite expiry for admin")
 		}
 		if days > 0 {
-			u.ExpiresAt = time.Now().AddDate(0, 0, days).Unix()
+			u.ExpiresAt = cntime.Now().AddDate(0, 0, days).Unix()
 		} else {
 			u.ExpiresAt = 0
 		}
@@ -1688,7 +1689,7 @@ func (m *Manager) CreateUserInTenant(tenantID, username, password, role string, 
 		}
 	}
 	if expiresDays > 0 {
-		user.ExpiresAt = time.Now().AddDate(0, 0, expiresDays).Unix()
+		user.ExpiresAt = cntime.Now().AddDate(0, 0, expiresDays).Unix()
 	}
 	token, err := issueSession(&user, tokenTTL) // 首个会话（§A3 默认 30 天）
 	if err != nil {
@@ -1748,9 +1749,9 @@ func (m *Manager) DeleteConfigs(userID string) (int, error) {
 	if len(removed) == 0 {
 		return 0, nil
 	}
-	backup := filepath.Join(m.dataDir, fmt.Sprintf("deleted_configs_%s_%s.json", userID, time.Now().Format("20060102_150405")))
+	backup := filepath.Join(m.dataDir, fmt.Sprintf("deleted_configs_%s_%s.json", userID, cntime.Now().Format("20060102_150405")))
 	raw, err := json.MarshalIndent(map[string]interface{}{
-		"user_id": userID, "deleted_at": time.Now().Format(time.RFC3339), "configs": removed,
+		"user_id": userID, "deleted_at": cntime.Now().Format(time.RFC3339), "configs": removed,
 	}, "", "  ")
 	if err != nil {
 		return 0, fmt.Errorf("marshal config backup: %w", err)

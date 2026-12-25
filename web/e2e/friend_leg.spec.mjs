@@ -21,25 +21,28 @@ const API = process.env.E2E_API || 'http://localhost:18080'
 const ADMIN = { u: process.env.E2E_USER, p: process.env.E2E_PASS }
 const USER = { u: process.env.E2E_USER2, p: process.env.E2E_PASS2 }
 
-// tokenOf 取本会话 token（storageState 已由 auth.setup 预置，避免各自登录撞 5/min 频控）。
-async function tokenOf(page) {
-  return page.evaluate(() => localStorage.getItem('liangzai_token'))
-}
+// §T-02：共享 storageState 已是 admin 的 httpOnly cookie 会话（auth.setup 经 UI 登录建立），
+// 同源 page.request 自动携带 cookie，不再读取 localStorage token。
 
-// loginToken 用指定账号现换一把 token（权限面用例需要"另一种身份"，不能复用 admin 会话）。
-// §UAT-FIXES-20261206 T-4 续：本文件也会连着换好几把 token，同样要过产品 10/min/IP 的匿名登录频控；
+// loginCookieApi 为「另一种身份」建独立 APIRequestContext，并带 X-Use-Cookie: 1 登录（响应不含 token）。
+// §UAT-FIXES-20261206 T-4 续：连续登录要过产品 10/min/IP 匿名频控；
 // 撞 429 就等满一个窗口（61s）再换一次，避免整条腿因"测试自己太密"假红（频控阈值不动）。
 const LOGIN_429_BACKOFF_MS = 61000
-async function loginToken(request, username, password) {
-  let r = await request.post(API + '/api/auth/login', { data: { username, password } })
+async function loginCookieApi(playwright, username, password) {
+  const ctx = await playwright.request.newContext({ baseURL: API })
+  let r = await ctx.post('/api/auth/login', {
+    headers: { 'X-Use-Cookie': '1' }, data: { username, password },
+  })
   if (r.status() === 429) {
     await new Promise((resolve) => setTimeout(resolve, LOGIN_429_BACKOFF_MS))
-    r = await request.post(API + '/api/auth/login', { data: { username, password } })
+    r = await ctx.post('/api/auth/login', {
+      headers: { 'X-Use-Cookie': '1' }, data: { username, password },
+    })
   }
   expect(r.status(), `${username} 登录必须 200`).toBe(200)
-  const tk = (await r.json()).token
-  expect(tk, `${username} 登录响应含 token`).toBeTruthy()
-  return tk
+  const body = await r.json()
+  expect(body.token, `${username} cookie 模式登录响应不应返回 token`).toBeFalsy()
+  return ctx
 }
 
 // gotoWithLegState 把一份"远端腿"快照喂给真实轮询链路：只覆盖本批那一个读数，
@@ -58,8 +61,7 @@ async function gotoWithLegState(page, state, extra = {}) {
 
 test('§FRIEND-LEG ① 读面契约：/api/qmt/state 带 friend_leg_state 且与 enabled 自洽', async ({ page }) => {
   await page.goto('/#/')
-  const hdr = { Authorization: await tokenOf(page) }
-  const resp = await page.request.get('/api/qmt/state', { headers: hdr })
+  const resp = await page.request.get('/api/qmt/state')
   expect(resp.status(), 'GET /api/qmt/state 必须 200').toBe(200)
   const body = await resp.json()
   // 键必须存在：批5 走快照而不是新端点，装配点漏填时这里是 undefined，
@@ -75,30 +77,38 @@ test('§FRIEND-LEG ① 读面契约：/api/qmt/state 带 friend_leg_state 且与
   }
 })
 
-test('§FRIEND-LEG ② 权限面：匿名 401、无位成员 403、admin 200（any-perms 中间件真拦得住）', async ({ page, request }) => {
+test('§FRIEND-LEG ② 权限面：匿名 401、无位成员 403、admin 200（any-perms 中间件真拦得住）', async ({ page, playwright }) => {
   // 匿名：结构性不能读——不是"读了报错"而是连门都进不来（B-N4 同取向）。
-  const anon = await request.get(API + '/api/qmt/state')
-  expect(anon.status(), '未登录读实盘状态必须 401').toBe(401)
+  // §T-02：共享 storageState 已是 admin cookie 会话，匿名档必须用全新空 cookie 上下文。
+  const anonCtx = await playwright.request.newContext({ baseURL: API })
+  try {
+    const anon = await anonCtx.get('/api/qmt/state')
+    expect(anon.status(), '未登录读实盘状态必须 401').toBe(401)
+  } finally {
+    await anonCtx.dispose()
+  }
 
   if (!USER.u || !USER.p) {
     test.fail(true, '§FRIEND-LEG ② 需要 E2E_USER2/E2E_PASS2（无位成员那一档），缺失时不许伪通过')
     return
   }
   // tester 在 nightly 栈里是 role=user 且没有任何严格权限位 ⇒ 既无 trading_admin 也无 quant_trade
-  const tk = await loginToken(request, USER.u, USER.p)
-  const asUser = await request.get(API + '/api/qmt/state', { headers: { Authorization: 'Bearer ' + tk } })
-  expect(asUser.status(), '无 trading_admin/quant_trade 位的成员读实盘状态必须 403').toBe(403)
+  const testerCtx = await loginCookieApi(playwright, USER.u, USER.p)
+  try {
+    const asUser = await testerCtx.get('/api/qmt/state')
+    expect(asUser.status(), '无 trading_admin/quant_trade 位的成员读实盘状态必须 403').toBe(403)
+  } finally {
+    await testerCtx.dispose()
+  }
 
   // admin（批 5 迁移后持五位的账号）走的是同一条路由的任一-perm 分支 ⇒ 200。
-  const adminTk = await loginToken(request, ADMIN.u, ADMIN.p)
-  const asAdmin = await request.get(API + '/api/qmt/state', { headers: { Authorization: 'Bearer ' + adminTk } })
+  const asAdmin = await page.request.get(API + '/api/qmt/state')
   expect(asAdmin.status(), '持有 trading_admin 的账号必须能读到（403 才是问题）').toBe(200)
 })
 
 test('§FRIEND-LEG ③ 告警腿在册：第 24 条规则的五元组逐字对', async ({ page }) => {
   await page.goto('/#/')
-  const hdr = { Authorization: await tokenOf(page) }
-  const resp = await page.request.get('/api/metrics/alerts', { headers: hdr })
+  const resp = await page.request.get('/api/metrics/alerts')
   expect(resp.status(), 'GET /api/metrics/alerts 必须 200（ops_admin）').toBe(200)
   const body = await resp.json()
   const rules = body.rules || []
@@ -163,8 +173,7 @@ test('§FRIEND-LEG ⑥ 反证腿：未定义的档位不许有任何一句话（
 
 test('§FRIEND-LEG ⑦ 契约不符只报不接单：读面三读数同现同缺，不许拿零值冒充已知', async ({ page }) => {
   await page.goto('/#/')
-  const hdr = { Authorization: await tokenOf(page) }
-  const resp = await page.request.get('/api/qmt/broker', { headers: hdr })
+  const resp = await page.request.get('/api/qmt/broker')
   expect(resp.status(), 'GET /api/qmt/broker 必须 200（未接入也回 200+ok:false）').toBe(200)
   const body = await resp.json()
   if (body.ok !== true) {
@@ -203,7 +212,7 @@ test('§FRIEND-LEG ⑦ 契约不符只报不接单：读面三读数同现同缺
 //      已挪到正面清单——**没裁之前不要把当时的 403 钉成断言**（那会把一个待决项焊死，这次就是照那条写的）。
 //   3) 两条 POST 只做"进不进得来"的探测，**不带可执行载荷**：halt 送的是坏 JSON（必 400，永不落 halted），
 //      cancel 送的是一个不存在的委托号（必落到状态冲突分支，动不了真单）。
-test('§FRIEND-LEG ⑧ quant_trade 单票成员：并集路由进得来、特权写面一律 403（只在本机 UAT 栈）', async ({ request }) => {
+test('§FRIEND-LEG ⑧ quant_trade 单票成员：并集路由进得来、特权写面一律 403（只在本机 UAT 栈）', async ({ request, playwright }) => {
   if (!ADMIN.u || !ADMIN.p) {
     test.fail(true, '§FRIEND-LEG ⑧ 需要 E2E_USER/E2E_PASS（建号与授权要 admin），缺失时不许伪通过')
     return
@@ -214,27 +223,27 @@ test('§FRIEND-LEG ⑧ quant_trade 单票成员：并集路由进得来、特权
     test.fixme(true, '⑧ 会建号/授权/删号（写面），只允许打本机 UAT 栈；当前目标是远端 ⇒ 本轮无可断言对象')
     return
   }
-  const adminHdr = { Authorization: 'Bearer ' + (await loginToken(request, ADMIN.u, ADMIN.p)) }
+  // §T-02：admin 走共享 storageState 的 cookie 会话（request fixture 自动携带）。
   const uname = 'qtleg' + Date.now().toString().slice(-7)
   // 口令复用既有测试凭据（E2E_PASS2），不在仓里新增第三个明文口令——本仓的发版纪律是"不提交任何口令"，
   // 而 UAT 栈的口令本来就是公开夹具；再引一个新字面量等于多一处要轮换的东西。
   const upass = USER.p || 'Tester!2026'
   let uid = ''
+  let memberCtx = null
   try {
     const created = await request.post(API + '/api/admin/users', {
-      headers: adminHdr, data: { username: uname, password: upass, role: 'user' },
+      data: { username: uname, password: upass, role: 'user' },
     })
     expect([200, 201], '建临时成员必须落 2xx（现网 201 Created）').toContain(created.status())
-    const list = await (await request.get(API + '/api/admin/users', { headers: adminHdr })).json()
+    const list = await (await request.get(API + '/api/admin/users')).json()
     uid = (list.users || []).find((x) => x.username === uname)?.id || ''
     expect(uid, '建号后必须能在成员清单里找到 id（找不到＝这条用例后面全在空转）').not.toBe('')
     // 只发「量化交易」这一位——这正是 owner 说的那枚"后台可配、不自动授予"的位。
     const granted = await request.post(API + `/api/admin/users/${uid}/perms`, {
-      headers: adminHdr, data: { perms: ['quant_trade'] },
+      data: { perms: ['quant_trade'] },
     })
     expect(granted.status(), 'POST perms 只挂 quant_trade 必须 200').toBe(200)
-    const tk = await loginToken(request, uname, upass)
-    const hdr = { Authorization: 'Bearer ' + tk }
+    memberCtx = await loginCookieApi(playwright, uname, upass)
 
     // 并集腿：13 个调用点（11 条路由里 halt/cancel 用 POST 探测，其余走 GET）。
     const admitted = [
@@ -248,16 +257,16 @@ test('§FRIEND-LEG ⑧ quant_trade 单票成员：并集路由进得来、特权
     ]
     for (const [m, p] of admitted) {
       const r = m === 'GET'
-        ? await request.get(API + p, { headers: hdr })
-        : await request.post(API + p, { headers: hdr, data: m.includes('halt') ? '{' : '{}' })
+        ? await memberCtx.get(API + p)
+        : await memberCtx.post(API + p, { data: m.includes('halt') ? '{' : '{}' })
       expect([401, 403], `quant_trade 打 ${m} ${p} 被挡在门外（并集没接上）：实得 ${r.status()}`).not.toContain(r.status())
     }
     // halt 的坏载荷必须落到 400 而不是 200——否则说明"没带 halted 也能翻转 kill-switch"。
-    const halt = await request.post(API + '/api/qmt/halt', { headers: hdr, data: '{' })
+    const halt = await memberCtx.post(API + '/api/qmt/halt', { data: '{' })
     expect(halt.status(), '缺 halted 字段的急停必须 400（不许被当成"关闭急停"执行）').toBe(400)
 
     // 状态读数顺带自证：这个成员没配 remote_leg ⇒ 恒 0（与①同一把尺子的第二个体位）。
-    const st = await (await request.get(API + '/api/qmt/state', { headers: hdr })).json()
+    const st = await (await memberCtx.get(API + '/api/qmt/state')).json()
     expect(st.friend_leg_state, '未配 remote_leg 的账号必须读成 0（不适用）').toBe(0)
 
     // 特权面：一位"量化交易"不许打开任何一条（这是 owner 敢把这枚位发出去的根据）。
@@ -268,13 +277,14 @@ test('§FRIEND-LEG ⑧ quant_trade 单票成员：并集路由进得来、特权
     ]
     for (const [m, p] of denied) {
       const r = m === 'GET'
-        ? await request.get(API + p, { headers: hdr })
-        : await request.post(API + p, { headers: hdr, data: '{}' })
+        ? await memberCtx.get(API + p)
+        : await memberCtx.post(API + p, { data: '{}' })
       expect(r.status(), `quant_trade 竟能进特权面 ${m} ${p}（权限面被扩宽了，必须同批改这条清单）`).toBe(403)
     }
   } finally {
+    if (memberCtx) await memberCtx.dispose()
     if (uid) {
-      const del = await request.delete(API + `/api/admin/users/${uid}`, { headers: adminHdr })
+      const del = await request.delete(API + `/api/admin/users/${uid}`)
       expect([200, 204], '临时成员必须删干净（残留＝下次跑撞重名）').toContain(del.status())
     }
   }

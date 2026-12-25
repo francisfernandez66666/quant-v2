@@ -1,0 +1,20 @@
+# quant-fuyao-premarket.service — 福耀盘前当日缺口同步（§FUYAO-SANDBOX 2026-12-25）。
+# 交易日 08:05（早于 08:20 sector-map / 08:35 pregen / 08:45 首轮热更）只补当日缺口；
+# 密钥依赖固定走 EnvironmentFile=/etc/quant.env（不写入 unit/命令行/日志）。
+[Unit]
+Description=Quant fuyao premarket gap sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db hithink-sync --kind fuyao-premarket --from-runtime
+EnvironmentFile=/etc/quant.env
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
+Environment=OWNER_UID=u_1785377969825355000
+User=quant
+Group=quant
+TimeoutStartSec=900
+Restart=on-failure
+RestartSec=300

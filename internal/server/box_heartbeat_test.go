@@ -24,8 +24,8 @@ func heartbeatTestServer(t *testing.T) *Server {
 func TestBoxHeartbeatRoundTrip(t *testing.T) {
 	s := heartbeatTestServer(t)
 	now := time.Date(2026, 11, 23, 15, 0, 0, 0, time.UTC)
-	age := int64(42)
-	logAt := "2026-11-23T14:59:18+08:00"
+	age := int64(7) // 故意传旧值，证明读面按 logAt 重算不再透传
+	logAt := now.Add(-42 * time.Second).Format(time.RFC3339)
 	ev := qmtReportEvent{
 		Type:              "heartbeat",
 		At:                "2026-11-23T15:00:01+08:00",
@@ -45,8 +45,8 @@ func TestBoxHeartbeatRoundTrip(t *testing.T) {
 	if out.StrategyLogAt != logAt {
 		t.Fatalf("日志时间被改写: %q", out.StrategyLogAt)
 	}
-	if out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != age {
-		t.Fatalf("日志年龄被改写: %+v", out.StrategyLogAgeSec)
+	if out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != 47 {
+		t.Fatalf("日志年龄必须按读面时刻重算（42s+5s=47），got %+v", out.StrategyLogAgeSec)
 	}
 	if out.AgeSec == nil || *out.AgeSec != 5 {
 		t.Fatalf("age_sec 必须按云端收到时刻算（5s），got %+v", out.AgeSec)
@@ -123,6 +123,61 @@ func TestBoxHeartbeatBadJSONIsUnknown(t *testing.T) {
 	out := s.boxHeartbeatReadout("u_1", time.Now())
 	if out.Known || out.UnknownReason != "heartbeat_bad_json" {
 		t.Fatalf("坏 JSON 必须 unknown/heartbeat_bad_json，got %+v", out)
+	}
+}
+
+// TestBoxHeartbeatStrategyLogAgeRecomputedAndFallback 覆盖日志年龄重算/旧文件回退/未来钳 0/脏时刻不 panic。
+func TestBoxHeartbeatStrategyLogAgeRecomputedAndFallback(t *testing.T) {
+	s := heartbeatTestServer(t)
+	t1 := time.Date(2026, 12, 25, 7, 0, 0, 0, time.UTC)
+	// ① 富心跳读面按 logAt 重算：t1-90s，再读 t1+90s ⇒ 180s（忽略旧值 1）
+	stored := int64(1)
+	logAt := t1.Add(-90 * time.Second).Format(time.RFC3339)
+	s.recordBoxHeartbeat("u_rich", qmtReportEvent{
+		Type: "heartbeat", At: t1.Format(time.RFC3339), ClientProc: "running",
+		StrategyLogAt: logAt, StrategyLogAgeSec: &stored,
+	}, t1)
+	out := s.boxHeartbeatReadout("u_rich", t1.Add(90*time.Second))
+	if out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != 180 {
+		t.Fatalf("①按时刻重算应为180，got %+v", out.StrategyLogAgeSec)
+	}
+	// ② 无 StrategyLogAt 的旧文件 + stored=33 ⇒ 回退 33
+	legacy := int64(33)
+	path := s.boxHeartbeatPath("u_legacy")
+	if err := writeBoxHeartbeat(path, &boxHeartbeat{At: t1.Format(time.RFC3339), StrategyLogAgeSec: &legacy}); err != nil {
+		t.Fatal(err)
+	}
+	out = s.boxHeartbeatReadout("u_legacy", t1)
+	if out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != 33 {
+		t.Fatalf("②旧文件应回退33，got %+v", out.StrategyLogAgeSec)
+	}
+	// ③ 无 StrategyLogAt 且无 age ⇒ nil
+	if err := writeBoxHeartbeat(s.boxHeartbeatPath("u_none"), &boxHeartbeat{At: t1.Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	out = s.boxHeartbeatReadout("u_none", t1)
+	if out.StrategyLogAgeSec != nil {
+		t.Fatalf("③无时刻无旧值应为nil，got %+v", *out.StrategyLogAgeSec)
+	}
+	// ④ 未来 logAt ⇒ 钳 0
+	if err := writeBoxHeartbeat(s.boxHeartbeatPath("u_future"), &boxHeartbeat{
+		At: t1.Format(time.RFC3339), StrategyLogAt: t1.Add(time.Hour).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = s.boxHeartbeatReadout("u_future", t1)
+	if out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != 0 {
+		t.Fatalf("④未来时刻应钳0，got %+v", out.StrategyLogAgeSec)
+	}
+	// ⑤ 脏 StrategyLogAt 回退 stored，不 panic
+	if err := writeBoxHeartbeat(s.boxHeartbeatPath("u_bad"), &boxHeartbeat{
+		At: t1.Format(time.RFC3339), StrategyLogAt: "not-a-time", StrategyLogAgeSec: &legacy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = s.boxHeartbeatReadout("u_bad", t1)
+	if out.StrategyLogAgeSec == nil || *out.StrategyLogAgeSec != 33 {
+		t.Fatalf("⑤脏时刻应回退33，got %+v", out.StrategyLogAgeSec)
 	}
 }
 

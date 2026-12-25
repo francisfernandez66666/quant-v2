@@ -16,7 +16,6 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"time"
 
 	"quant-trading-v2/internal/cntime"
 )
@@ -146,7 +145,7 @@ type ResearchTask struct {
 }
 
 // nowStr 当前本地时间串（统一格式，与既有表一致）。
-func nowStr() string { return time.Now().Format("2006-01-02 15:04:05") }
+func nowStr() string { return cntime.Now().Format("2006-01-02 15:04:05") }
 
 // EnqueueResearchTask 入队一条任务并返回自增 ID。
 // English: enqueues a task and returns its auto-increment ID.

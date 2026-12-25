@@ -409,7 +409,7 @@ func dayOfQueryOrToday(raw string) string {
 	if len(d) == 8 {
 		return d[0:4] + "-" + d[4:6] + "-" + d[6:8]
 	}
-	return time.Now().Format("2006-01-02")
+	return cntime.Now().Format("2006-01-02")
 }
 
 // handleFundsToday 处理 GET /api/funds/today：当日实盘「信号仓 / T 仓」资金一帧。

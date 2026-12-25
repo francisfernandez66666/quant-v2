@@ -7,8 +7,8 @@ package engine
 
 import (
 	"testing"
-	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 )
 
@@ -21,7 +21,7 @@ func cumulateEngine(t *testing.T, base *NewsGateSnapshot) *Engine {
 }
 
 // todayKey 与生产 buildNewsGateSnapshot 的 Day 格式一致（带横杠）。
-func todayKey() string { return time.Now().Format("2006-01-02") }
+func todayKey() string { return cntime.Now().Format("2006-01-02") } // 与 buildNewsGateSnapshot 同源北京日
 
 // TestNewsGateCumulatesPriorRounds 基底 A(+30)/B(+20)，本轮只算 C(+25)
 // ⇒ 快照 positive 含 A/B/C 三只：本轮没重算的旧票不丢。
@@ -102,7 +102,7 @@ func TestNewsGateRetryPendingKeepsBase(t *testing.T) {
 
 // TestNewsGateCrossDayStartsEmpty 基底是昨日快照 ⇒ 不沿用，只含本轮分。
 func TestNewsGateCrossDayStartsEmpty(t *testing.T) {
-	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	yesterday := cntime.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	e := cumulateEngine(t, &NewsGateSnapshot{
 		Day:           yesterday,
 		PositiveCodes: map[string]float64{"600001": 30},

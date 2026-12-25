@@ -318,7 +318,7 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			if s.sse != nil {
 				s.sse.BroadcastTo(owner, map[string]interface{}{
 					"type": "qmt_report", "event": "positions", "skipped": "unsynced",
-					"time": time.Now().Format("15:04:05"),
+					"time": cntime.Now().Format("15:04:05"),
 				})
 			}
 			writeJSON(w, 200, map[string]interface{}{"ok": true, "skipped": "unsynced"})
@@ -335,7 +335,7 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 				if s.sse != nil {
 					s.sse.BroadcastTo(owner, map[string]interface{}{
 						"type": "qmt_report", "event": "positions", "skipped": "market_value_conflict",
-						"time": time.Now().Format("15:04:05"),
+						"time": cntime.Now().Format("15:04:05"),
 					})
 				}
 				writeJSON(w, 200, map[string]interface{}{"ok": true, "skipped": "market_value_conflict"})
@@ -357,7 +357,7 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 				if s.sse != nil {
 					s.sse.BroadcastTo(owner, map[string]interface{}{
 						"type": "positions_clear_guard", "held": len(held),
-						"time": time.Now().Format("15:04:05"),
+						"time": cntime.Now().Format("15:04:05"),
 					})
 				}
 				writeError(w, 409, "positions 空快照但本地有持仓，拒绝全清（防断连空列表误清账；合法清仓走成交回报）")
@@ -881,8 +881,8 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			"side":    ev.Side,
 			"price":   ev.Price,
 			"qty":     ev.Qty,
-			"time":    time.Now().Format("15:04:05"),
-			"at":      time.Now().Format(time.RFC3339),
+			"time":    cntime.Now().Format("15:04:05"),
+			"at":      cntime.Now().Format(time.RFC3339),
 			"tripped": ctrl != nil && ctrl.Tripped(),
 		}, 2*time.Second)
 	}

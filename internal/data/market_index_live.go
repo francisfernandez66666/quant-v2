@@ -176,7 +176,7 @@ func (m *MarketAPI) GetIndexMASlopes() (ma20Slope, ma60Slope float64) {
 	ma20Slope, ma60Slope = math.NaN(), math.NaN()
 	// §BUG-INDEX：日线斜率失败时不该"全天弃权"（当天状态机就只剩情绪票）。
 	// 这里缓存**当日最后一次成功值**：同一天内失败轮次直接回退它；跨日才允许变回 NaN。
-	today := time.Now().Format("20060102")
+	today := cntime.Now().Format("20060102")
 	m.idxMAMu.Lock()
 	cachedDay, c20, c60 := m.idxMADay, m.idxMA20, m.idxMA60
 	m.idxMAMu.Unlock()

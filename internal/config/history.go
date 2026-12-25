@@ -28,9 +28,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
-	"time"
 
 	"quant-trading-v2/internal/fileutil"
 	"quant-trading-v2/internal/opslog"
@@ -91,7 +91,7 @@ func writeSnapshotBytes(dir string, content []byte, prefix string) (string, erro
 		return "", err
 	}
 	tightenHistoryDir(dir)
-	ts := time.Now().Format("20060102_150405.000000000")
+	ts := cntime.Now().Format("20060102_150405.000000000")
 	base := ts
 	if prefix != "" {
 		base = prefix + "_" + ts

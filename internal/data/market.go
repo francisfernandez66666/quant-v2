@@ -9,6 +9,7 @@ package data
 
 import (
 	"net/http"
+	"quant-trading-v2/internal/cntime"
 	"regexp"
 	"sync"
 	"time"
@@ -324,7 +325,7 @@ func (m *MarketAPI) getPECache(code string) (float64, float64, bool) {
 	m.peMu.Lock()
 	defer m.peMu.Unlock()
 	e, ok := m.peMap[code]
-	if !ok || e.day != time.Now().Format("2006-01-02") {
+	if !ok || e.day != cntime.Now().Format("2006-01-02") {
 		return 0, 0, false
 	}
 	return e.pe, e.price, true
@@ -338,7 +339,7 @@ func (m *MarketAPI) setPECache(code string, pe, price float64) {
 	if m.peMap == nil {
 		m.peMap = make(map[string]peCacheEntry)
 	}
-	m.peMap[code] = peCacheEntry{pe: pe, price: price, day: time.Now().Format("2006-01-02"), at: time.Now()}
+	m.peMap[code] = peCacheEntry{pe: pe, price: price, day: cntime.Now().Format("2006-01-02"), at: time.Now()}
 }
 
 // quoteTTL 实时行情缓存有效期：同一股票在窗口内只打一次网络，
