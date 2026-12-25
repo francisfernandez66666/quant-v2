@@ -70,6 +70,7 @@ import time
 # snapshot line. They are NOT trading thresholds, so they live here as module
 # constants instead of going through the carrier knob chain.
 _SELL_OBS_SNAP_PREFIX = "SELL_OBS_SNAP v=1 "
+_SELL_OBS_SNAP_V2_PREFIX = "SELL_OBS_SNAP v=2 "
 _SELL_OBS_SNAP_MAX_ENTRIES = 64
 _SELL_OBS_SNAP_MAX_CHARS = 4096
 _SELL_OBS_SNAP_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
@@ -130,6 +131,8 @@ _STATE = {
     "buy_intents": set(),  # {(day, symbol), ...} buy intents sent this session
     "buy_amounts": {},   # {(day, symbol): amount} session buy total per symbol
     "buy_seen": {},      # {symbol: [epoch, ...]} Q1 confirm-window rounds
+    "buy_seen_day": "",
+    "buy_intent": {},    # {symbol: "new"|"add"|"both"} shared buy-side intent
     # SELL-BASIS-FREEZE 2026-11-23: {symbol: {"day", "cost", "qty"}}. The counter
     # re-costs the REMAINING shares after every sell (it folds the realized loss
     # into them), so the -4% trim itself moves the -7% clear line. The ladder
@@ -783,6 +786,22 @@ def _risk_reason(symbol):
     return ""
 
 
+def _buy_confirm_note_intent(symbol, intent):
+    """Merge the observed buy intent for `symbol` (new/add/both only)."""
+    text = str(intent or "")
+    if text not in ("new", "add", "both"):
+        return
+    book = _STATE.get("buy_intent")
+    if not isinstance(book, dict):
+        book = {}
+        _STATE["buy_intent"] = book
+    cur = str(book.get(symbol) or "")
+    if not cur or cur == text:
+        book[symbol] = text
+    else:
+        book[symbol] = "both"
+
+
 def _buy_confirm_record(symbol, now_ts):
     """Q1 confirm window, observation half: append one timestamp when allowed.
 
@@ -816,6 +835,22 @@ def _buy_confirm_record(symbol, now_ts):
     # observation is not "persistent observation", so the window restarts
     # instead of counting. This check MUST come before the gap check or a
     # restart reads as "gap pending" and the log lies about why.
+    if PARAMS.get("buy_confirm_monotonic_enabled"):
+        # monotonic path: new/add share one list; reverse signals never clear
+        # it (they are recorded early too), only a real > reset gap restarts.
+        if seen and now_ts - seen[-1] > reset:
+            del seen[:]
+            _STATE.setdefault("buy_intent", {}).pop(symbol, None)
+            return False, "confirm_restart"
+        if seen and now_ts - seen[-1] < gap:
+            return False, "confirm_gap_pending"
+        seen.append(now_ts)
+        # 2026-11-26 P2: the old `del seen[:-rounds]` kept exactly two stamps, so
+        # seen[-1]-seen[0] was always one gap and the span could never be reached.
+        # Keep everything inside the reset window instead.
+        keep_from = now_ts - (reset + span)
+        seen[:] = [t for t in seen if t >= keep_from]
+        return True, ""
     if seen and now_ts - seen[-1] > reset:
         del seen[:]
         return False, "confirm_restart"
@@ -1066,6 +1101,10 @@ clears it, so oscillation around the line no longer restarts the countdown.
     if last is None or not isinstance(entry, dict):
         obs.pop(key, None)
         return
+    if (PARAMS.get("sell_confirm_monotonic_enabled")
+            and kind in ("stop_loss", "reduce")):
+        # monotonic risk episode: missing the trigger or bouncing never clears
+        return
     line = entry.get("line")
     buffer_pct = float(PARAMS.get("sell_confirm_reset_buffer_pct") or 0.0)
     if line is None or line <= 0 or buffer_pct <= 0:
@@ -1081,9 +1120,14 @@ def _sell_obs_snapshot_encode(day, now_ts):
     No json/re/file IO: the sandbox only allows builtins, datetime, hashlib,
     math and time. Any malformed field turns the whole line into an explicit
     ok=0 marker so a half-valid snapshot can never restore a partial window.
+    v2 (when either monotonic switch is on) appends `b=` buy-confirm episodes
+    after every sorted `e=` entry; both switches off keeps the v1 line exactly.
     """
-    bad_line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s ok=0 reason=invalid" % (day, int(now_ts))
-    over_line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s ok=0 reason=overflow" % (day, int(now_ts))
+    v2 = bool(PARAMS.get("sell_confirm_monotonic_enabled")
+              or PARAMS.get("buy_confirm_monotonic_enabled"))
+    snap_prefix = _SELL_OBS_SNAP_V2_PREFIX if v2 else _SELL_OBS_SNAP_PREFIX
+    bad_line = snap_prefix + "day=%s at=%s ok=0 reason=invalid" % (day, int(now_ts))
+    over_line = snap_prefix + "day=%s at=%s ok=0 reason=overflow" % (day, int(now_ts))
     obs = _STATE.get("sell_obs")
     if not isinstance(obs, dict):
         obs = {}
@@ -1138,12 +1182,63 @@ def _sell_obs_snapshot_encode(day, now_ts):
             return bad_line
         chunks.append("e=%s|%s|%s|%s|%s|%s|%s|%s" % (
             kind, symbol, since, rounds, low, line_s, first_s, why))
-    if len(chunks) > _SELL_OBS_SNAP_MAX_ENTRIES:
-        return over_line
-    line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s n=%s" % (
-        day, int(now_ts), len(chunks))
-    if chunks:
-        line += " " + " ".join(chunks)
+    bchunks = []
+    if v2 and PARAMS.get("buy_confirm_monotonic_enabled"):
+        buy_seen = _STATE.get("buy_seen")
+        if not isinstance(buy_seen, dict):
+            buy_seen = {}
+        buy_intent = _STATE.get("buy_intent")
+        if not isinstance(buy_intent, dict):
+            buy_intent = {}
+        for symbol in sorted(buy_seen.keys()):
+            seen = buy_seen.get(symbol)
+            if not seen:
+                continue
+            if not isinstance(seen, (list, tuple)):
+                return bad_line
+            if not symbol or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
+                return bad_line
+            for value in seen:
+                if isinstance(value, bool):
+                    return bad_line
+            try:
+                first_at = float(seen[0])
+                last_at = float(seen[-1])
+            except (TypeError, ValueError):
+                return bad_line
+            if not (math.isfinite(first_at) and math.isfinite(last_at)):
+                return bad_line
+            rounds = len(seen)
+            if rounds < 1 or first_at > last_at:
+                return bad_line
+            if rounds == 1 and first_at != last_at:
+                return bad_line
+            intent = str(buy_intent.get(symbol) or "new")
+            if intent not in ("new", "add", "both"):
+                return bad_line
+            first_s = "%s" % first_at
+            last_s = "%s" % last_at
+            if "e" in first_s.lower() or " " in first_s:
+                return bad_line
+            if "e" in last_s.lower() or " " in last_s:
+                return bad_line
+            bchunks.append("b=%s|%s|%s|%s|%s" % (
+                symbol, first_s, last_s, rounds, intent))
+    if v2:
+        if len(chunks) + len(bchunks) > _SELL_OBS_SNAP_MAX_ENTRIES:
+            return over_line
+        fields = chunks + bchunks
+        line = _SELL_OBS_SNAP_V2_PREFIX + "day=%s at=%s n=%s" % (
+            day, int(now_ts), len(fields))
+        if fields:
+            line += " " + " ".join(fields)
+    else:
+        if len(chunks) > _SELL_OBS_SNAP_MAX_ENTRIES:
+            return over_line
+        line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s n=%s" % (
+            day, int(now_ts), len(chunks))
+        if chunks:
+            line += " " + " ".join(chunks)
     if len(line) > _SELL_OBS_SNAP_MAX_CHARS:
         return over_line
     return line
@@ -1152,6 +1247,9 @@ def _sell_obs_snapshot_encode(day, now_ts):
 def _sell_obs_snapshot_parse(text):
     """Strictly parse a SELL_OBS_SNAP body. Returns (doc_or_None, reason).
 
+    v1 (legacy) and v2 (monotonic) prefixes are both accepted; v1 with any
+    buy token, unknown tokens, e= after b= (mixed order), duplicate keys,
+    bad rounds/spans/intent or an n mismatch all fail closed to invalid.
     The caller (uplink) strips the '[local_strategy] ' prefix; a prefixed line
     is rejected on purpose so there is only one accepted body shape.
     """
@@ -1159,7 +1257,11 @@ def _sell_obs_snapshot_parse(text):
         return None, "invalid"
     if any(c not in _SELL_OBS_SNAP_ASCII for c in text):
         return None, "invalid"
-    if not text.startswith(_SELL_OBS_SNAP_PREFIX):
+    if text.startswith(_SELL_OBS_SNAP_V2_PREFIX):
+        version = 2
+    elif text.startswith(_SELL_OBS_SNAP_PREFIX):
+        version = 1
+    else:
         return None, "invalid"
     parts = text.split(" ")
     if len(parts) < 5 or "ok=0" in parts:
@@ -1182,44 +1284,130 @@ def _sell_obs_snapshot_parse(text):
     if len(fields) != n:
         return None, "invalid"
     entries = {}
+    buys = {}
+    seen_b = False
     for token in fields:
-        if not token.startswith("e="):
-            return None, "invalid"
-        cols = token[2:].split("|")
-        if len(cols) != 8:
-            return None, "invalid"
-        kind, symbol, since_s, rounds_s, low_s, line_s, first_s, why = cols
-        if not kind or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in kind):
-            return None, "invalid"
-        if not symbol or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
-            return None, "invalid"
-        if why not in ("pending", "rebound", "-"):
-            return None, "invalid"
-        try:
-            since = float(since_s)
-            rounds = int(rounds_s)
-            low = float(low_s)
-        except (TypeError, ValueError):
-            return None, "invalid"
-        if not (math.isfinite(since) and math.isfinite(low)) or rounds < 0:
-            return None, "invalid"
-        line = None
-        if line_s != "-":
-            line = float(line_s)
-            if not math.isfinite(line) or line <= 0.0:
+        if token.startswith("e="):
+            if version == 2 and seen_b:
                 return None, "invalid"
-        first = None
-        if first_s != "-":
-            first = float(first_s)
-            if not math.isfinite(first):
+            cols = token[2:].split("|")
+            if len(cols) != 8:
                 return None, "invalid"
-        key = (symbol, kind)
-        if key in entries:
+            kind, symbol, since_s, rounds_s, low_s, line_s, first_s, why = cols
+            if not kind or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in kind):
+                return None, "invalid"
+            if not symbol or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
+                return None, "invalid"
+            if why not in ("pending", "rebound", "-"):
+                return None, "invalid"
+            try:
+                since = float(since_s)
+                rounds = int(rounds_s)
+                low = float(low_s)
+            except (TypeError, ValueError):
+                return None, "invalid"
+            if not (math.isfinite(since) and math.isfinite(low)) or rounds < 0:
+                return None, "invalid"
+            line = None
+            if line_s != "-":
+                line = float(line_s)
+                if not math.isfinite(line) or line <= 0.0:
+                    return None, "invalid"
+            first = None
+            if first_s != "-":
+                first = float(first_s)
+                if not math.isfinite(first):
+                    return None, "invalid"
+            key = (symbol, kind)
+            if key in entries:
+                return None, "invalid"
+            entries[key] = {"since": since, "rounds": rounds, "low": low,
+                            "line": line, "first_hit_at": first,
+                            "why": "" if why == "-" else why}
+        elif version == 2 and token.startswith("b="):
+            seen_b = True
+            cols = token[2:].split("|")
+            if len(cols) != 5:
+                return None, "invalid"
+            symbol, first_s, last_s, rounds_s, intent = cols
+            if not symbol or any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
+                return None, "invalid"
+            if symbol in buys:
+                return None, "invalid"
+            if intent not in ("new", "add", "both"):
+                return None, "invalid"
+            for raw in (first_s, last_s):
+                if not raw or any(c not in _SELL_OBS_SNAP_ASCII for c in raw):
+                    return None, "invalid"
+                if " " in raw or "e" in raw.lower():
+                    return None, "invalid"
+            if not rounds_s.isdigit():
+                return None, "invalid"
+            try:
+                first_at = float(first_s)
+                last_at = float(last_s)
+                rounds = int(rounds_s)
+            except (TypeError, ValueError):
+                return None, "invalid"
+            if not (math.isfinite(first_at) and math.isfinite(last_at)):
+                return None, "invalid"
+            if rounds < 1 or first_at > last_at:
+                return None, "invalid"
+            if rounds == 1 and first_at != last_at:
+                return None, "invalid"
+            buys[symbol] = {"first_at": first_at, "last_at": last_at,
+                            "rounds": rounds, "intent": intent}
+        else:
             return None, "invalid"
-        entries[key] = {"since": since, "rounds": rounds, "low": low,
-                        "line": line, "first_hit_at": first,
-                        "why": "" if why == "-" else why}
-    return {"day": day, "at": at, "entries": entries}, "ok"
+    if len(entries) + len(buys) > _SELL_OBS_SNAP_MAX_ENTRIES:
+        return None, "invalid"
+    return {"day": day, "at": at, "entries": entries, "buys": buys}, "ok"
+
+
+def _sell_obs_inherit_risk(day, obs=None):
+    """Monotonic path: sync earliest anchor and lowest low between risk siblings."""
+    if not PARAMS.get("sell_confirm_monotonic_enabled"):
+        return
+    book = obs if isinstance(obs, dict) else (_STATE.get("sell_obs") or {})
+    symbols = set()
+    for k in book.keys():
+        if (isinstance(k, tuple) and len(k) == 3 and k[0] == day
+                and k[2] in ("stop_loss", "reduce")):
+            symbols.add(k[1])
+    for symbol in symbols:
+        legs = []
+        for kind in ("stop_loss", "reduce"):
+            entry = book.get((day, symbol, kind))
+            if isinstance(entry, dict):
+                legs.append(entry)
+        if not legs:
+            continue
+        anchors = []
+        lows = []
+        for entry in legs:
+            for field in ("first_hit_at", "since"):
+                try:
+                    anchors.append(float(entry.get(field)))
+                except (TypeError, ValueError):
+                    pass
+            try:
+                lows.append(float(entry.get("low")))
+            except (TypeError, ValueError):
+                pass
+        if not anchors or not lows:
+            continue
+        anchor = min(anchors)
+        min_low = min(lows)
+        for entry in legs:
+            cur_first = entry.get("first_hit_at")
+            if cur_first is None or float(cur_first) > anchor:
+                entry["first_hit_at"] = anchor
+            cur_since = entry.get("since")
+            if cur_since is None or float(cur_since) > anchor:
+                entry["since"] = anchor
+            cur_low = entry.get("low")
+            if cur_low is None or float(cur_low) > min_low:
+                entry["low"] = min_low
 
 
 def _sell_obs_restore(day, now_ts, positions):
@@ -1335,6 +1523,40 @@ def _sell_obs_restore(day, now_ts, positions):
         for k, v in snap_entry.items():
             if k not in cur:
                 cur[k] = v
+    _sell_obs_inherit_risk(day, merged)
+    if doc.get("buys") and PARAMS.get("buy_confirm_monotonic_enabled"):
+        buy_seen = _STATE.get("buy_seen")
+        if not isinstance(buy_seen, dict):
+            buy_seen = {}
+            _STATE["buy_seen"] = buy_seen
+        for symbol, snap_buy in doc["buys"].items():
+            existing = buy_seen.get(symbol) or []
+            if not isinstance(existing, list):
+                existing = []
+            try:
+                cur_first = float(existing[0]) if existing else None
+                cur_last = float(existing[-1]) if existing else None
+            except (TypeError, ValueError):
+                cur_first, cur_last = None, None
+            snap_first = float(snap_buy.get("first_at"))
+            snap_last = float(snap_buy.get("last_at"))
+            snap_rounds = int(snap_buy.get("rounds") or 0)
+            if cur_first is None or cur_last is None:
+                first, last = snap_first, snap_last
+                rounds = snap_rounds
+            else:
+                first = min(cur_first, snap_first)
+                last = max(cur_last, snap_last)
+                rounds = max(len(existing), snap_rounds)
+            if first < last and rounds < 2:
+                rounds = 2
+            if rounds < 1:
+                rounds = 1
+            if rounds == 1:
+                last = first
+            buy_seen[symbol] = [first] + [last] * (rounds - 1)
+            _buy_confirm_note_intent(symbol, str(snap_buy.get("intent") or ""))
+        _STATE["buy_seen_day"] = day
     _STATE["sell_obs"] = merged
     _STATE["sell_obs_day"] = day
     _STATE["sell_obs_restore_day"] = day
@@ -1353,7 +1575,7 @@ def _sell_obs_snapshot_emit(day, now_ts):
     need = last_body != stable or not _STATE.get("sell_obs_snap_emitted")
     if not need:
         doc, _reason = _sell_obs_snapshot_parse(stable)
-        if doc and doc["entries"]:
+        if doc and (doc["entries"] or doc.get("buys")):
             knob = PARAMS.get("sell_obs_restore_max_age_sec")
             if not isinstance(knob, bool):
                 try:
@@ -1372,6 +1594,37 @@ def _sell_obs_snapshot_emit(day, now_ts):
         counters = _STATE.setdefault("sell_obs_counters", {})
         counters["sell_obs_emit_total"] = int(
             counters.get("sell_obs_emit_total") or 0) + 1
+
+
+def _sell_obs_prune_positions(day, positions):
+    """Drop same-day risk clocks for symbols no longer held (qty <= 0).
+
+    Only stop_loss/reduce entries are removed; buy-side episodes and TP legs
+    are never touched here. An unreadable positions table (None) is a no-op.
+    """
+    if positions is None or not isinstance(positions, dict):
+        return
+    obs = _STATE.get("sell_obs")
+    if not isinstance(obs, dict):
+        return
+    for key in list(obs.keys()):
+        if not (isinstance(key, tuple) and len(key) == 3):
+            continue
+        kday, symbol, kind = key
+        if kday != day or kind not in ("stop_loss", "reduce"):
+            continue
+        if symbol not in positions:
+            obs.pop(key, None)
+            continue
+        row = positions.get(symbol)
+        if not isinstance(row, dict):
+            continue
+        try:
+            qty = float(row.get("qty", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if qty <= 0.0:
+            obs.pop(key, None)
 
 
 def _sell_window_remaining_sec(now):
@@ -1412,6 +1665,32 @@ def _sell_window_remaining_sec(now):
         if inside and rem >= 0 and (best is None or rem < best):
             best = rem
     return best
+
+
+def _sell_risk_anchor(day, symbol, kind, now, last):
+    """Return (earliest anchor_ts, lowest low) from self/sibling risk entries."""
+    obs = _STATE.get("sell_obs") or {}
+    anchor = float(now)
+    low = last
+    sibling = "reduce" if kind == "stop_loss" else "stop_loss"
+    for k in ((day, symbol, kind), (day, symbol, sibling)):
+        e = obs.get(k)
+        if not isinstance(e, dict):
+            continue
+        for field in ("first_hit_at", "since"):
+            try:
+                v = float(e.get(field))
+            except (TypeError, ValueError):
+                continue
+            if v < anchor:
+                anchor = v
+        try:
+            lv = float(e.get("low"))
+            if low is None or lv < float(low):
+                low = lv
+        except (TypeError, ValueError):
+            pass
+    return anchor, low
 
 
 def _confirm_sell(day, symbol, kind, now, last, rebound=True):
@@ -1461,6 +1740,11 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     window_min = _win("window_min_" + str(kind), generic_win)
     if window_min is not None:
         window_min = float(window_min)
+    # Monotonic applies only to the minute-window path: absent window keys run
+    # the legacy rounds/seconds branch verbatim even when the knob is on.
+    mono = (bool(PARAMS.get("sell_confirm_monotonic_enabled"))
+            and kind in ("stop_loss", "reduce")
+            and window_min is not None)
     cap_cfg = PARAMS.get("sell_confirm_window_cap_min")
     if cap_cfg is None or float(cap_cfg) <= 0:
         cap_cfg = window_min
@@ -1510,13 +1794,20 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     key = (day, symbol, kind)
     entry = obs.get(key)
     if entry is None:
+        anchor, inherited_low = now, last
+        if mono and window_min is not None:
+            anchor, inherited_low = _sell_risk_anchor(day, symbol, kind, now, last)
         line_now = _STATE.get("sell_lines", {}).get((day, symbol, kind))
         entry = {"since": now, "rounds": 1, "low": last, "why": "pending",
                  "line": line_now}
         if window_min is not None:
             # first_hit_at is the anti-spike anchor; bounce resets below must
             # never clear it (plan section 2.3 B.3).
-            entry["first_hit_at"] = now
+            entry["first_hit_at"] = anchor if mono else now
+        if mono and window_min is not None:
+            entry["since"] = anchor
+            if inherited_low is not None:
+                entry["low"] = inherited_low
         obs[key] = entry
         # SELL-EXIT-20261208 legacy immediate path: rounds<=1 with secs<=0 means
         # "one hit is enough" -- only on the rollback path, otherwise a baked
@@ -1536,6 +1827,17 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     cur_line = _STATE.get("sell_lines", {}).get(key)
     if cur_line is not None:
         entry["line"] = cur_line
+    if mono and window_min is not None:
+        anchor, sib_low = _sell_risk_anchor(day, symbol, kind, now, last)
+        cur_first = entry.get("first_hit_at")
+        if cur_first is None or anchor < float(cur_first):
+            entry["first_hit_at"] = anchor
+        cur_since = entry.get("since")
+        if cur_since is None or anchor < float(cur_since):
+            entry["since"] = anchor
+        if sib_low is not None and (low is None or float(sib_low) < float(low)):
+            low = sib_low
+            entry["low"] = sib_low
     if rebound and PARAMS.get("sell_confirm_rebound_pct") is None:
         _warn_once("sell_confirm_rebound_cfg",
                    "sell_confirm_rebound_pct missing: rebound gate off")
@@ -1553,16 +1855,20 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         # A bounce restarts the continuous clock but keeps the low AND the
         # first_hit_at anchor; falling back re-arms it.
         if last >= low * (1.0 + float(reb) / 100.0):
-            entry["since"] = now
-            entry["rounds"] = 1
             entry["why"] = "rebound"
-            if capped or close_forced:
-                # Anti-spike ceiling: bouncing around the line cannot dodge an
-                # exit past the cap (plan section 2.3 B.3). The closing-budget
-                # reserve also forces the confirmed exit once inside it.
-                entry["why"] = ""
-                return True
-            return False
+            if mono:
+                entry["rebounds"] = int(entry.get("rebounds") or 0) + 1
+                # monotonic: keep since/rounds/first_hit_at; timer keeps running
+            else:
+                entry["since"] = now
+                entry["rounds"] = 1
+                if capped or close_forced:
+                    # Anti-spike ceiling: bouncing around the line cannot dodge an
+                    # exit past the cap (plan section 2.3 B.3). The closing-budget
+                    # reserve also forces the confirmed exit once inside it.
+                    entry["why"] = ""
+                    return True
+                return False
     entry["rounds"] = int(entry.get("rounds", 0)) + 1
     if window_min is None:
         confirmed = (entry["rounds"] >= int(rounds)
@@ -1570,7 +1876,10 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     else:
         held = (now - float(entry.get("since", now))) >= req_window_sec
         confirmed = held or capped or close_forced
-    entry["why"] = "pending" if not confirmed else ""
+    if confirmed:
+        entry["why"] = ""
+    elif not (mono and entry.get("why") == "rebound"):
+        entry["why"] = "pending"
     return confirmed
 
 
@@ -3697,6 +4006,31 @@ def _fresh_tick_of(ContextInfo, symbol):
     return normalize_tick(symbol, entry) if isinstance(entry, dict) else {}
 
 
+def _fresh_quote_of(ContextInfo, symbol):
+    """One live get_full_tick -> uniform quote dict for exec-price policy.
+
+    Reuses `_fresh_tick_of` once (never a second request per order); `last_price`
+    is diagnostic only and never fills in a missing bid/ask. Returns {} on any
+    failure so the caller refuses instead of falling back to a stale snapshot.
+    """
+    try:
+        tick = _fresh_tick_of(ContextInfo, symbol)
+    except Exception:
+        return {}
+    if not isinstance(tick, dict) or not tick:
+        return {}
+    bid = _to_float(tick.get("bid1"), None)
+    ask = _to_float(tick.get("ask1"), None)
+    last = _to_float(tick.get("last_price"), None)
+    mid = None
+    if (bid is not None and ask is not None
+            and math.isfinite(bid) and math.isfinite(ask)
+            and bid > 0.0 and ask > 0.0):
+        mid = (bid + ask) / 2.0
+    return {"bid1": bid, "ask1": ask, "last_price": last,
+            "mid": mid, "at": _now_ts()}
+
+
 def _sell_price_refresh(params, snap_price, fresh_price):
     """Return (price, ok, reason, dev_pct).
     fail-closed: unreadable fresh price or missing knob refuses the sell;
@@ -3736,6 +4070,194 @@ def _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx):
             ascii(_bare(symbol)), snap, px, dev))
         return out, True, why
     return signal, True, why
+
+
+def _exec_price_num(value, digits):
+    """Format one exec-price log number ASCII-safe; missing/non-finite -> '-'."""
+    v = _to_float(value, None)
+    if v is None or not math.isfinite(v):
+        return "-"
+    if int(digits) == 4:
+        return "%.4f" % v
+    return "%.2f" % v
+
+
+def _exec_price_log(symbol, side, snap, bid, ask, mid, exec_px, reason):
+    """One diagnostic line per exec-price recalculation (no credentials)."""
+    try:
+        _log("exec_price_recalc sym=%s side=%s snap=%s quote_bid=%s "
+             "quote_ask=%s mid=%s exec=%s reason=%s" % (
+                 ascii(_bare(symbol)), str(side or ""),
+                 _exec_price_num(snap, 4), _exec_price_num(bid, 4),
+                 _exec_price_num(ask, 4), _exec_price_num(mid, 4),
+                 _exec_price_num(exec_px, 2), str(reason or "")))
+    except Exception:  # noqa: BLE001 - diagnosis only, never trade
+        pass
+
+
+def _exec_price_at_placement(params, symbol, side, leg, signal, ctx, fresh):
+    """P0 exec-price policy: recalc an order limit from the fresh quote.
+
+    Inputs: params, symbol, side ('buy'/'sell'), leg (sell signal kind or buy
+    intent / t_<action>), signal, ctx, fresh tick (uniform quote dict or the
+    normalized tick from _fresh_tick_of). Returns (signal, ok, reason).
+    Pure arithmetic plus the per-(day,symbol) recent-mid flash guard in _STATE;
+    never calls passorder and never touches the confirmation window.
+    """
+    params = params if isinstance(params, dict) else {}
+    ctxt = ctx if isinstance(ctx, dict) else {}
+    out = dict(signal) if isinstance(signal, dict) else {}
+    if out.get("signal_price") is None:
+        out["signal_price"] = out.get("price")
+    snap = _to_float(out.get("signal_price"), None)
+    fresh = fresh if isinstance(fresh, dict) else {}
+    bid = _to_float(fresh.get("bid1"), None)
+    ask = _to_float(fresh.get("ask1"), None)
+    last = _to_float(fresh.get("last_price"), None)
+    if (bid is None or ask is None or not math.isfinite(bid)
+            or not math.isfinite(ask) or bid <= 0.0 or ask <= 0.0):
+        # Missing/invalid bid or ask never falls back to last_price.
+        _exec_price_log(symbol, side, snap, bid, ask, None, None,
+                        "exec_quote_unavailable")
+        return out, False, "exec_quote_unavailable"
+    mid = _to_float(fresh.get("mid"), None)
+    if mid is None or not math.isfinite(mid) or mid <= 0.0:
+        mid = (bid + ask) / 2.0
+    if bid > ask:
+        _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                        "exec_quote_crossed")
+        return out, False, "exec_quote_crossed"
+    max_spread = _to_float(params.get("exec_price_max_spread_pct"), None)
+    max_slip_bps = _to_float(params.get("exec_price_max_slip_bps"), None)
+    flash_dev = _to_float(params.get("exec_price_flash_dev_pct"), None)
+    flash_win = _to_float(params.get("exec_price_flash_window_sec"), None)
+    if (max_spread is None or max_slip_bps is None or flash_dev is None
+            or flash_win is None or not math.isfinite(max_spread)
+            or not math.isfinite(max_slip_bps) or not math.isfinite(flash_dev)
+            or not math.isfinite(flash_win) or max_spread < 0.0
+            or max_slip_bps <= 0.0 or flash_dev <= 0.0 or flash_win < 0.0):
+        _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                        "exec_price_cfg_missing")
+        return out, False, "exec_price_cfg_missing"
+    spread_pct = (ask - bid) / mid * 100.0
+    if spread_pct > max_spread:
+        _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                        "exec_spread_wide")
+        return out, False, "exec_spread_wide"
+    # Flash guard: compare with the last normal mid for this (day, symbol).
+    now = _to_float(fresh.get("at"), None)
+    if now is None or not math.isfinite(now) or now <= 0.0:
+        now = _now_ts()
+    day_key = str(ctxt.get("day") or "")
+    seen = _STATE.get("exec_mid_seen")
+    if not isinstance(seen, dict):
+        seen = {}
+        _STATE["exec_mid_seen"] = seen
+    fkey = (day_key, _bare(symbol))
+    base_row = seen.get(fkey)
+    if isinstance(base_row, dict):
+        base_mid = _to_float(base_row.get("mid"), None)
+        base_at = _to_float(base_row.get("at"), None)
+        if (base_mid is not None and math.isfinite(base_mid) and base_mid > 0.0
+                and base_at is not None and math.isfinite(base_at)
+                and (now - base_at) <= flash_win):
+            dev = abs(mid - base_mid) / base_mid * 100.0
+            if dev > flash_dev:
+                _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                                "exec_quote_flash")
+                return out, False, "exec_quote_flash"
+        seen[fkey] = {"mid": mid, "at": now}
+    else:
+        prev = _to_float(ctxt.get("prev_close"), None)
+        base_init = (prev if prev is not None and math.isfinite(prev)
+                     and prev > 0.0 else mid)
+        seen[fkey] = {"mid": base_init, "at": now}
+    ticks = _to_float(params.get("sell_hit_buffer_ticks"), 0.0)
+    if ticks is None or not math.isfinite(ticks):
+        ticks = 0.0
+    slip_ratio = max_slip_bps / 10000.0
+    side_txt = str(side or "")
+    leg_txt = str(leg or out.get("kind") or "")
+    exec_px = None
+    if side_txt == "sell":
+        hit_mode = params.get("tp_sell_hit_enabled") is not False
+        protective = (leg_txt in ("stop_loss", "reduce")
+                      or leg_txt.startswith("t_"))
+        tp_leg = leg_txt in ("take_profit", "take_profit_clear")
+        entry_line = (_STATE.get("sell_lines") or {}).get(
+            (day_key, symbol, leg_txt))
+        line = _to_float(entry_line, None)
+        if line is None and tp_leg:
+            line = snap
+        if line is not None and (not math.isfinite(line) or line <= 0.0):
+            line = None
+        hit_anchor = round(bid - ticks * 0.01, 2)
+        uses_bid = False
+        if protective:
+            if hit_mode and line is not None:
+                exec_px = round(min(line, hit_anchor), 2)
+            elif hit_mode:
+                exec_px = hit_anchor
+            else:
+                exec_px = (round(snap, 2) if snap is not None
+                           and snap > 0.0 else None)
+            if hit_mode and exec_px is not None:
+                uses_bid = abs(exec_px - hit_anchor) < 0.0001
+        elif tp_leg:
+            if hit_mode:
+                if line is not None and line <= hit_anchor:
+                    exec_px = round(line, 2)
+                else:
+                    exec_px = hit_anchor
+                    uses_bid = True
+            else:
+                # Pure line quote: keep the rule's own line price (snap),
+                # never lift it above the criterion or collar it to mid.
+                exec_px = (round(line, 2) if line is not None
+                           else round(snap, 2) if snap is not None else None)
+        else:
+            base_px = snap if snap is not None and snap > 0.0 else hit_anchor
+            exec_px = round(base_px, 2)
+        if uses_bid and hit_anchor < mid * (1.0 - slip_ratio):
+            _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                            "exec_price_below_collar")
+            return out, False, "exec_price_below_collar"
+    elif side_txt == "buy":
+        passive = (str(params.get("entry_price_mode") or "") == "vwap_pullback"
+                   and not leg_txt.startswith("t_") and leg_txt != "t_leg")
+        ask_anchor = round(ask + ticks * 0.01, 2)
+        if passive:
+            limit = snap
+            if limit is None or not math.isfinite(limit) or limit <= 0.0:
+                _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                                "exec_price_unavailable")
+                return out, False, "exec_price_unavailable"
+            market_px = (last if last is not None and math.isfinite(last)
+                         and last > 0.0 else mid)
+            if market_px <= limit:
+                _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                                "vwap_pullback_passed")
+                return out, False, "vwap_pullback_passed"
+            exec_px = round(min(limit, ask_anchor), 2)
+        else:
+            exec_px = ask_anchor
+        if exec_px > mid * (1.0 + slip_ratio):
+            _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                            "exec_price_above_collar")
+            return out, False, "exec_price_above_collar"
+    else:
+        _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                        "exec_side_invalid")
+        return out, False, "exec_side_invalid"
+    if exec_px is None or not math.isfinite(exec_px) or exec_px <= 0.0:
+        _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                        "exec_price_unavailable")
+        return out, False, "exec_price_unavailable"
+    out["price"] = float(exec_px)
+    qty = _to_float(out.get("qty"), 0.0) or 0.0
+    out["amount"] = round(qty * float(exec_px), 2)
+    _exec_price_log(symbol, side, snap, bid, ask, mid, out["price"], "ok")
+    return out, True, "ok"
 
 
 def _tick_of(ContextInfo, symbol):
@@ -7585,7 +8107,12 @@ def _place(ContextInfo, signal):
     # decision price into the remark as a middle segment ("p<price*100>"). The short code
     # stays last (idempotency) and the version stays first (self-proof). When the switch is
     # off the remark is byte-identical to the old one, so a failed probe rolls back by config.
-    sig_price = float(signal["price"]) if PARAMS.get("signal_price_exact_enabled") else None
+    # EXEC-PRICE-POLICY 2026-12-25: the remark keeps the immutable decision
+    # price (signal_price, frozen before any exec recalculation); a legacy
+    # signal without signal_price falls back to its own price unchanged.
+    _sig_px = (signal["signal_price"] if signal.get("signal_price") is not None
+               else signal["price"])
+    sig_price = float(_sig_px) if PARAMS.get("signal_price_exact_enabled") else None
     # HUANGTAI-TP-AUDIT-20261207: the middle evidence segments travel in the
     # remark so a rebuild can tell which leg produced the band (`l<src>`) and
     # why this order went out (`r<reason>`). Both are absent for every order
@@ -8241,7 +8768,8 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
             _warn_once("t_round_state", "round decision failed: " + repr(exc)[:100])
             continue
         _apply_t_action(ContextInfo, act, rnd, symbol, day, summary,
-                        t_actions, t_skips, book=book)
+                        t_actions, t_skips, book=book,
+                        cash=cash, total=t_total)
 
     # (b) then new legs on holdings with no round in flight
     for symbol, row in pos_view.items():
@@ -8273,7 +8801,8 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         # re-running it here on the same ctx + the chosen qty adds no state.
         _log_t_cost(symbol, ctx, act.get("qty"))
         _apply_t_action(ContextInfo, act, None, symbol, day, summary,
-                        t_actions, t_skips, book=book)
+                        t_actions, t_skips, book=book,
+                        cash=cash, total=t_total)
 
     # one bounded log line per round, ASCII only (GBK console safety)
     # F6 2026-11-25: `anchored/missing` -- how many holdings carried a provable
@@ -8375,7 +8904,7 @@ def _t_close_resend_allowed(symbol, short):
 
 
 def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
-                    t_skips, book=None):
+                    t_skips, book=None, cash=None, total=None):
     """Translate one t_round_state decision into the shared place/cancel exit.
 
     T P0 (2026-12-19): actions arrive in rules_t's long vocabulary; close_out
@@ -8434,6 +8963,48 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
         px = (tick or {}).get("last_price")
         if px is None or px <= 0:
             t_skips["no_price"] = t_skips.get("no_price", 0) + 1
+            return
+        # EXEC-PRICE-POLICY 2026-12-25: one fresh tick drives every T action
+        # (open/balance/close, buy or sell); sell keeps the board band clamp,
+        # buy re-checks cash/amount cap against the final exec amount.
+        if PARAMS.get("exec_price_policy_enabled"):
+            _fresh = _fresh_tick_of(ContextInfo, symbol)
+            _t_ctx = {"day": day, "prev_close": (tick or {}).get("prev_close")}
+            sig = {"symbol": symbol, "side": side, "qty": qty,
+                   "price": float(px), "amount": float(px) * qty,
+                   "short_code": short}
+            sig, _px_ok, _px_why = _exec_price_at_placement(
+                PARAMS, symbol, side, "t_%s" % str(kind), sig, _t_ctx, _fresh)
+            if not _px_ok:
+                t_skips[_px_why] = t_skips.get(_px_why, 0) + 1
+                return
+            if side == "sell":
+                _clamped, _lsrc = _clamp_sell_price(
+                    ContextInfo, symbol, sig.get("price"),
+                    {"day": day, "prev_close": (tick or {}).get("prev_close")})
+                if _clamped is None:
+                    t_skips["sell_limit_unknown"] = t_skips.get("sell_limit_unknown", 0) + 1
+                    return
+                if abs(_clamped - float(sig.get("price") or 0.0)) > 0.0001:
+                    sig = dict(sig)
+                    sig["price"] = float(_clamped)
+                    sig["amount"] = round(
+                        float(sig.get("qty") or 0.0) * float(_clamped), 2)
+            elif side == "buy":
+                _exec_ctx = {"available_cash": cash, "total_asset": total}
+                if not rule_cash_ok(PARAMS, _exec_ctx, sig.get("amount")):
+                    t_skips["exec_cash_cap"] = t_skips.get("exec_cash_cap", 0) + 1
+                    return
+                if not rule_amount_cap_ok(PARAMS, sig.get("amount")):
+                    t_skips["exec_amount_cap"] = t_skips.get("exec_amount_cap", 0) + 1
+                    return
+            ok, why = _place(ContextInfo, sig)
+            if ok:
+                t_actions[kind] += 1
+                _STATE["sent"].add((day, symbol, short))
+                summary["placed"].append(short)
+            else:
+                t_skips[why] = t_skips.get(why, 0) + 1
             return
         # SELL-PRICE-REFRESH 2026-12-23: T sell legs refresh live and clamp the band.
         if side == "sell" and PARAMS.get("sell_price_refresh_enabled"):
@@ -9481,6 +10052,10 @@ def run_round(ContextInfo, moment):
         _run_round_risk_prepare(positions, total, cash_raw, moment, summary))
     _run_round_log_blind(ContextInfo, positions, day, held_symbols)
     now_ts = _now_ts()
+    if _STATE.get("buy_seen_day") != day:
+        _STATE["buy_seen_day"] = day
+        _STATE["buy_seen"] = {}
+        _STATE["buy_intent"] = {}
     _run_round_restore_obs(day, now_ts, positions)
     # Emit immediately after restore so a reload's state reaches the cloud even
     # when the full symbol scan takes longer than the next hot reload.
@@ -9511,6 +10086,7 @@ def run_round(ContextInfo, moment):
     _deferred_buys = []
     _rank_on = (int(_to_float(PARAMS.get("n_shape_rank_enabled"), 0.0)) == 1
                 and (_to_float(PARAMS.get("n_shape_rank_min_pct"), 0.0) or 0.0) > 0.0)
+    _buy_rec_round = {}
     for symbol in symbols:
         ctx, bull, now_ts = _run_round_ctx_prep(
             ContextInfo, symbol, moment, orders, positions, cash, day)
@@ -9559,7 +10135,26 @@ def run_round(ContextInfo, moment):
                         {"short": hit["short_code"],
                          "reason": _sell_pending_reason(day, symbol, kind)})
                     continue
-            if (_mode == "live" and _side == "buy" and kind == "n_shape"
+            _early_on = bool(PARAMS.get("buy_confirm_monotonic_enabled"))
+            if _early_on:
+                if _mode == "live" and _side == "buy":
+                    _intent_e = _intent_of(hit, ctx.get("position_qty"))
+                    if _intent_e in ("new", "add"):
+                        if symbol not in _buy_rec_round:
+                            try:
+                                _rec_ok, _rec_why = _buy_confirm_record(symbol, now_ts)
+                            except Exception:
+                                _rec_ok, _rec_why = False, "buy_confirm_span_missing"
+                            _buy_rec_round[symbol] = (bool(_rec_ok), str(_rec_why or ""))
+                        _rec_ok, _rec_why = _buy_rec_round[symbol]
+                        _buy_confirm_note_intent(symbol, _intent_e)
+                        ctx["_buy_confirm_early"] = True
+                        ctx["_buy_confirm_early_ok"] = bool(_rec_ok)
+                        ctx["_buy_confirm_early_why"] = str(_rec_why or "")
+                        if kind == "n_shape":
+                            ctx["_ns_confirm_early"] = True
+                            ctx["_ns_confirm_early_why"] = str(_rec_why or "")
+            elif (_mode == "live" and _side == "buy" and kind == "n_shape"
                     and int(_to_float(PARAMS.get("n_shape_confirm_observe_early"), 0.0)) == 1):
                 try:
                     _rec_ok, _rec_why = _buy_confirm_record(symbol, now_ts)
@@ -9578,6 +10173,21 @@ def run_round(ContextInfo, moment):
                 continue
             signals.append((_hit, _mode))
         if not signals and bull and not sell_hit and not _sell_pending:
+            _early_on = bool(PARAMS.get("buy_confirm_monotonic_enabled"))
+            if _early_on and str(bull.get("side") or "") == "buy":
+                _intent_b = _intent_of(bull, ctx.get("position_qty"))
+                if _intent_b in ("new", "add"):
+                    if symbol not in _buy_rec_round:
+                        try:
+                            _rec_ok, _rec_why = _buy_confirm_record(symbol, now_ts)
+                        except Exception:
+                            _rec_ok, _rec_why = False, "buy_confirm_span_missing"
+                        _buy_rec_round[symbol] = (bool(_rec_ok), str(_rec_why or ""))
+                    _rec_ok, _rec_why = _buy_rec_round[symbol]
+                    _buy_confirm_note_intent(symbol, _intent_b)
+                    ctx["_buy_confirm_early"] = True
+                    ctx["_buy_confirm_early_ok"] = bool(_rec_ok)
+                    ctx["_buy_confirm_early_why"] = str(_rec_why or "")
             signals = [(bull, "live")]
         _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary)
         # Publish the window immediately after this symbol's sell decisions:
@@ -9790,6 +10400,7 @@ def _run_round_restore_obs(day, now_ts, positions):
     # snapshot can never abort the trading round (fail-closed to legacy).
     try:
         _sell_obs_restore(day, now_ts, positions)
+        _sell_obs_prune_positions(day, positions)
     except Exception as exc:  # noqa: BLE001 - a diagnosis leg must not trade
         _log("WARN sell_obs_restore_error")
 
@@ -10187,7 +10798,15 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
         signal["qty"] = clipped
         signal["amount"] = round(clipped * (signal.get("price") or 0.0), 2)
     # SELL-PRICE-REFRESH 2026-12-23: live refresh before send; fail-closed on unreadable fresh.
-    signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)
+    # EXEC-PRICE-POLICY 2026-12-25: policy=true uses one fresh quote + order-book
+    # anchor; policy=false keeps the exact legacy refresh call byte-for-byte.
+    if PARAMS.get("exec_price_policy_enabled"):
+        _fresh_quote = _fresh_quote_of(ContextInfo, symbol)
+        _sell_leg = str(signal.get("kind") or _tp_leg_of_short(short) or "sell")
+        signal, _ok, _why = _exec_price_at_placement(
+            PARAMS, symbol, "sell", _sell_leg, signal, ctx, _fresh_quote)
+    else:
+        signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)
     if not _ok:
         summary["skipped"].append({"short": short, "reason": _why})
         _log("sell_price_refresh sym=%s refused=%s" % (ascii(_bare(symbol)), _why))
@@ -10264,9 +10883,39 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
         signal["remark_reason"] = "requote"
         # SELL-EXIT parity: in hit mode recompute from the live bid so a
         # requote never rests at the stale criterion/old-price level.
+        # EXEC-PRICE-POLICY: when the new policy already priced this order from
+        # its single fresh quote, the requote keeps that price (no second fetch).
         if _protective_mode(PARAMS):
+            if not PARAMS.get("exec_price_policy_enabled"):
+                if PARAMS.get("sell_price_refresh_enabled"):
+                    # SELL-PRICE-REFRESH: requote anchor also reads a live tick.
+                    _rq_tick = _fresh_tick_of(ContextInfo, symbol)
+                    _anchor = _rq_tick.get("bid1")
+                    if _anchor is None:
+                        _anchor = _rq_tick.get("last_price")
+                else:
+                    _anchor = ctx.get("bid1")
+                    if _anchor is None:
+                        _anchor = ctx.get("last_price")
+                try:
+                    _anchor = float(_anchor)
+                except (TypeError, ValueError):
+                    _anchor = None
+                if _anchor is not None:
+                    _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
+                    signal["price"] = round(_anchor - _ticks * _TICK_SIZE, _PRICE_DIGITS)
+                    signal["amount"] = round(
+                        float(signal.get("qty") or 0.0) * signal["price"], 2)
+        short = signal["short_code"]
+    elif _tp_leg == "take_profit_clear" and _clear_places >= 1:
+        _req_max_clear = int(PARAMS.get("tp_requote_max_clear") or 0)
+        if _req_max_clear > 0 and _clear_places - 1 >= _req_max_clear:
+            summary["skipped"].append({"short": short,
+                                       "reason": "tt_requote_exhausted"})
+            return
+        if not PARAMS.get("exec_price_policy_enabled"):
             if PARAMS.get("sell_price_refresh_enabled"):
-                # SELL-PRICE-REFRESH: requote anchor also reads a live tick.
+                # SELL-PRICE-REFRESH: clear-leg requote also reads a live tick.
                 _rq_tick = _fresh_tick_of(ContextInfo, symbol)
                 _anchor = _rq_tick.get("bid1")
                 if _anchor is None:
@@ -10281,36 +10930,10 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
                 _anchor = None
             if _anchor is not None:
                 _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
-                signal["price"] = round(_anchor - _ticks * _TICK_SIZE, _PRICE_DIGITS)
+                signal = dict(signal)
+                signal["price"] = round(_anchor - _ticks * 0.01, 2)
                 signal["amount"] = round(
                     float(signal.get("qty") or 0.0) * signal["price"], 2)
-        short = signal["short_code"]
-    elif _tp_leg == "take_profit_clear" and _clear_places >= 1:
-        _req_max_clear = int(PARAMS.get("tp_requote_max_clear") or 0)
-        if _req_max_clear > 0 and _clear_places - 1 >= _req_max_clear:
-            summary["skipped"].append({"short": short,
-                                       "reason": "tt_requote_exhausted"})
-            return
-        if PARAMS.get("sell_price_refresh_enabled"):
-            # SELL-PRICE-REFRESH: clear-leg requote also reads a live tick.
-            _rq_tick = _fresh_tick_of(ContextInfo, symbol)
-            _anchor = _rq_tick.get("bid1")
-            if _anchor is None:
-                _anchor = _rq_tick.get("last_price")
-        else:
-            _anchor = ctx.get("bid1")
-            if _anchor is None:
-                _anchor = ctx.get("last_price")
-        try:
-            _anchor = float(_anchor)
-        except (TypeError, ValueError):
-            _anchor = None
-        if _anchor is not None:
-            _ticks = float(PARAMS.get("sell_hit_buffer_ticks") or 0.0)
-            signal = dict(signal)
-            signal["price"] = round(_anchor - _ticks * 0.01, 2)
-            signal["amount"] = round(
-                float(signal.get("qty") or 0.0) * signal["price"], 2)
         signal["requote"] = _clear_places
         signal["remark_reason"] = "requote"
     ok, why = _place(ContextInfo, signal)
@@ -10473,7 +11096,15 @@ def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
                                        "reason": "vwap_premium_%.1f" % premium_pct})
             return None
     if intent in ("new", "add"):
-        if signal.get("kind") == "n_shape" and ctx.get("_ns_confirm_early") is True:
+        _buy_confirm_note_intent(symbol, intent)
+        if (PARAMS.get("buy_confirm_monotonic_enabled")
+                and ctx.get("_buy_confirm_early") is True):
+            _early_why = str(ctx.get("_buy_confirm_early_why") or "")
+            if _early_why:
+                confirmed, cwhy = False, _early_why
+            else:
+                confirmed, cwhy = _buy_confirm_verdict(symbol, now_ts)
+        elif signal.get("kind") == "n_shape" and ctx.get("_ns_confirm_early") is True:
             _early_why = str(ctx.get("_ns_confirm_early_why") or "")
             if _early_why:
                 confirmed, cwhy = False, _early_why
@@ -10621,8 +11252,29 @@ def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
         if _retry_why:
             summary["skipped"].append({"short": short, "reason": _retry_why})
             return cash
+    # EXEC-PRICE-POLICY 2026-12-25: final pre-place recheck on the fresh quote
+    # (after sizing/floor/min_open_lots/retry). Recompute amount from the final
+    # qty and re-run cash/amount cap; skip this round on failure, never resize.
+    if PARAMS.get("exec_price_policy_enabled"):
+        _fresh_quote = _fresh_quote_of(ContextInfo, symbol)
+        signal, _px_ok, _px_why = _exec_price_at_placement(
+            PARAMS, symbol, "buy", intent, signal, ctx, _fresh_quote)
+        if not _px_ok:
+            summary["skipped"].append({"short": short, "reason": _px_why})
+            return cash
+        if not rule_cash_ok(PARAMS, ctx, signal["amount"]):
+            summary["skipped"].append({"short": short,
+                                       "reason": "exec_cash_cap"})
+            return cash
+        if not rule_amount_cap_ok(PARAMS, signal["amount"]):
+            summary["skipped"].append({"short": short,
+                                       "reason": "exec_amount_cap"})
+            return cash
     ok, why = _place(ContextInfo, signal)
     if ok:
+        if PARAMS.get("buy_confirm_monotonic_enabled"):
+            _STATE["buy_seen"].pop(symbol, None)
+            _STATE.setdefault("buy_intent", {}).pop(symbol, None)
         _STATE["sent"].add((day, symbol, short))
         if intent != "t_leg":
             _buy_retry_record(day, symbol, signal.get("price"))

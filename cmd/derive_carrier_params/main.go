@@ -300,6 +300,16 @@ func collectQMT(c *collector) {
 	const sellPriceSrc = "internal/config/carrier_knobs.go:carrierSellPrice*"
 	c.put("sell_price_refresh_enabled", sellPriceSrc, config.CarrierSellPriceRefreshEnabled())
 	c.put("sell_price_stale_dev_pct", sellPriceSrc, config.CarrierSellPriceStaleDevPct())
+	// §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：确认观察窗单调化两开关 + 执行价 P0 五键。
+	const confirmMonoSrc = "internal/config/carrier_knobs.go:carrierSellConfirmMonotonicEnabled/carrierBuyConfirmMonotonicEnabled"
+	c.put("sell_confirm_monotonic_enabled", confirmMonoSrc, config.CarrierSellConfirmMonotonicEnabled())
+	c.put("buy_confirm_monotonic_enabled", confirmMonoSrc, config.CarrierBuyConfirmMonotonicEnabled())
+	const execPriceSrc = "internal/config/carrier_knobs.go:carrierExecPrice*"
+	c.put("exec_price_policy_enabled", execPriceSrc, config.CarrierExecPricePolicyEnabled())
+	c.put("exec_price_max_slip_bps", execPriceSrc, config.CarrierExecPriceMaxSlipBps())
+	c.put("exec_price_max_spread_pct", execPriceSrc, config.CarrierExecPriceMaxSpreadPct())
+	c.put("exec_price_flash_dev_pct", execPriceSrc, config.CarrierExecPriceFlashDevPct())
+	c.put("exec_price_flash_window_sec", execPriceSrc, config.CarrierExecPriceFlashWindowSec())
 }
 
 // collectEmotion 取情绪相位判定阈值的出厂值。

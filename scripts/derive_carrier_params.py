@@ -323,6 +323,14 @@ MAPPING = [
     # §SELL-PRICE-REFRESH（2026-12-23）：卖出腿发单前实时刷新限价 + 现价偏离阈值。
     ("sell_price_refresh_enabled", ("sell_price_refresh_enabled",), None),
     ("sell_price_stale_dev_pct", ("sell_price_stale_dev_pct",), None),
+    # §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：确认窗单调两开关 + 执行价 P0 五键。
+    ("sell_confirm_monotonic_enabled", ("sell_confirm_monotonic_enabled",), None),
+    ("buy_confirm_monotonic_enabled", ("buy_confirm_monotonic_enabled",), None),
+    ("exec_price_policy_enabled", ("exec_price_policy_enabled",), None),
+    ("exec_price_max_slip_bps", ("exec_price_max_slip_bps",), None),
+    ("exec_price_max_spread_pct", ("exec_price_max_spread_pct",), None),
+    ("exec_price_flash_dev_pct", ("exec_price_flash_dev_pct",), None),
+    ("exec_price_flash_window_sec", ("exec_price_flash_window_sec",), None),
     ("tp_sell_price_mode_hit", ("tp_sell_price_mode_hit",), None),
     ("tp_sell_hit_enabled", ("tp_sell_hit_enabled",), None),
     ("sell_hit_buffer_ticks", ("sell_hit_buffer_ticks",), None),

@@ -78,6 +78,20 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         self.assertIsNone(text)
         self.assertEqual(reason, "knob")
 
+    def test_loader_accepts_v2_snapshot(self):
+        # v2 keeps the same envelope/positions; loader only checks the
+        # SELL_OBS_SNAP prefix and day/at/n fields (no production change).
+        v2 = ("SELL_OBS_SNAP v=2 day=%s at=%d n=2 "
+              "e=stop_loss|300489.SZ|1000.0|2|9.0|9.5|1000.0|pending "
+              "b=300489.SZ|1000.0|1060.0|2|new" % (DAY, int(FIXED)))
+        self._write(snapshot=v2)
+        text, reason, meta = hot.load_sell_obs_snapshot(
+            self.params, now=self.now, path=self.path)
+        self.assertEqual(reason, "ok")
+        self.assertEqual(text, v2)
+        self.assertEqual(meta["n"], 2)
+        self.assertEqual(meta["day"], DAY)
+
     def test_uplink_advances_cursor_without_marker(self):
         # 中文：即使没有事件 marker，热更上行也推进 sell_obs 游标并落盘状态。
         root = self.tmp.name

@@ -3683,7 +3683,14 @@
     "minute_macd_observe_prev_day_seed": 1,
     "minute_macd_observe_signal": 9,
     "minute_macd_observe_slow": 26,
-    "minute_macd_observe_window_bars": 48
+    "minute_macd_observe_window_bars": 48,
+    "buy_confirm_monotonic_enabled": true,
+    "exec_price_flash_dev_pct": 3,
+    "exec_price_flash_window_sec": 60,
+    "exec_price_max_slip_bps": 100,
+    "exec_price_max_spread_pct": 1,
+    "exec_price_policy_enabled": false,
+    "sell_confirm_monotonic_enabled": true
   },
   "strategy_version": "v16-20261111"
 }

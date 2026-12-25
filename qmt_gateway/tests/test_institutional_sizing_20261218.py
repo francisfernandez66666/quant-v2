@@ -199,6 +199,9 @@ class B1PyramidTest(unittest.TestCase):
         m.rule_cash_ok = lambda p, c, amt: True
         m.rule_amount_cap_ok = lambda p, amt: True
         m._buy_confirmed = lambda sym, ts: (True, "")
+        # 中文：单调买确认默认开后，同一夹具仍需跳过确认窗以聚焦金字塔加仓。
+        m._buy_confirm_record = lambda sym, ts: (True, "")
+        m._buy_confirm_verdict = lambda sym, ts: (True, "")
         m._buy_retry_gate = lambda day, sym, price, orders=None: ""
         m._bucket_view = lambda *a, **k: {"industry_known": True,
                                           "cluster_set": True}

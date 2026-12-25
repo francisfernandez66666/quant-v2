@@ -41299,8 +41299,9 @@ from pathlib import Path
 body = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
 assert body.count("'vwap_pullback_pct','vwap_pullback_max_gap_pct'") == 2, "BASE/RUNTIME 键清单未各加两键"
 # §SELL-OBS-HOTRELOAD：11→12 键（新增 sell_obs_restore_max_age_sec），阈值与 selftest 同步。
-assert body.count("-ge 16") == 2, "阈值未改到 -ge 16"
-assert body.count("selftest=16") == 2, "selftest 未改到 16"
+# §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：12→23 键（新增两单调 + 五执行价 P0 键 + 既有四键），阈值与 selftest 同步。
+assert body.count("-ge 23") == 2, "阈值未改到 -ge 23"
+assert body.count("selftest=23") == 2, "selftest 未改到 23"
 PY
 G340_DELIV_OUT="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true)"
 grep_q 'pass=7 fail=0' G340_DELIV_OUT F || fail340 "投递探针 selftest 未通过（§340 ⑩）"
@@ -45438,15 +45439,15 @@ probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8"
 for key in ("vwap_pullback_dynamic_enabled", "vwap_pullback_fill_prob",
             "vwap_pullback_forward_sec", "vwap_pullback_bucket_edges"):
     assert probe.count("'%s'" % key) == 2, "%s should appear in BASE and RUNTIME" % key
-assert probe.count("-ge 16") == 2, "-ge 16 count"
-assert probe.count("selftest=16") == 2, "selftest=16 count"
+assert probe.count("-ge 23") == 2, "-ge 23 count"
+assert probe.count("selftest=23") == 2, "selftest=23 count"
 PY
 
 CNT391=$((CNT391 + 1))
 OUT391_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail391 "§391 ⑧ 投递探针自检红"
 grep_q 'pass=7 fail=0' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=16' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=16"
-grep_q 'PASS|carrier_knobs_runtime|selftest=16' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=16"
+grep_q 'PASS|carrier_knobs_base|selftest=23' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=23"
+grep_q 'PASS|carrier_knobs_runtime|selftest=23' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=23"
 
 CNT391=$((CNT391 + 1))
 python3 - <<'PY' || fail391 "§391 ⑨ 方案/评审文档锚缺件"
@@ -48235,5 +48236,1010 @@ rm -rf "$TMP408" 2>/dev/null || true
 [ "${B408_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §408 §FRIEND-BOX-ACTIVATE 锁通过（一次性激活 / 管理签发吊销 / 零输入静态锁 / 台账同步，累计判定点 ${CNT408}）"
 echo ""
+# 409 §CONFIRM-WINDOW-MONOTONIC（2026-12-25：卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 门禁随动）
+echo "==> 409 §CONFIRM-WINDOW-MONOTONIC（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 门禁随动）..."
+CNT409=0
+B409_FAILED=0
+fail409() {
+	echo "--- FAIL: §409 $*"
+	FAIL=1
+	B409_FAILED=1
+}
+SRC409_IS="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+SRC409_LE="$(gate_src_path qmt_gateway/local_executor.py)"
+SRC409_KNOB="$(gate_src_path internal/config/carrier_knobs.go)"
+SRC409_MAIN="$(gate_src_path cmd/derive_carrier_params/main.go)"
+SRC409_PYDERIVE="$(gate_src_path scripts/derive_carrier_params.py)"
+T409="qmt_gateway/tests/test_confirm_window_monotonic_20261225.py"
+
+# ① 真源链（两单调 + 五执行价 P0 键）
+CNT409=$((CNT409 + 1))
+FN409_KNOB=$(cat "$SRC409_KNOB" 2>/dev/null || true)
+FN409_MAIN=$(cat "$SRC409_MAIN" 2>/dev/null || true)
+FN409_PYDERIVE=$(cat "$SRC409_PYDERIVE" 2>/dev/null || true)
+for tok in CarrierSellConfirmMonotonicEnabled CarrierBuyConfirmMonotonicEnabled \
+	CarrierExecPricePolicyEnabled CarrierExecPriceMaxSlipBps CarrierExecPriceMaxSpreadPct \
+	CarrierExecPriceFlashDevPct CarrierExecPriceFlashWindowSec; do
+	grep_q "$tok" FN409_KNOB F || fail409 "carrier_knobs.go 缺访问器：${tok}"
+done
+for tok in 'c.put("sell_confirm_monotonic_enabled"' 'c.put("buy_confirm_monotonic_enabled"' \
+	'c.put("exec_price_policy_enabled"' 'c.put("exec_price_max_slip_bps"' \
+	'c.put("exec_price_max_spread_pct"' 'c.put("exec_price_flash_dev_pct"' \
+	'c.put("exec_price_flash_window_sec"'; do
+	grep_q "$tok" FN409_MAIN F || fail409 "derive_carrier_params main.go 缺 ${tok}"
+done
+for tok in '("sell_confirm_monotonic_enabled",' '("buy_confirm_monotonic_enabled",' \
+	'("exec_price_policy_enabled",' '("exec_price_max_slip_bps",' \
+	'("exec_price_max_spread_pct",' '("exec_price_flash_dev_pct",' \
+	'("exec_price_flash_window_sec",'; do
+	grep_q "$tok" FN409_PYDERIVE F || fail409 "derive_carrier_params.py 缺键：${tok}"
+done
+PY409_CHAIN=$(python3 - <<'PY'
+import ast
+import json
+import re
+from pathlib import Path
+
+ok = True
+
+
+def bad(label, detail=""):
+    global ok
+    ok = False
+    print("BAD:%s:%s" % (label, detail))
+
+
+knob = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+knob_defs = {
+    "carrierSellConfirmMonotonicEnabled": "true",
+    "carrierBuyConfirmMonotonicEnabled": "true",
+    "carrierExecPricePolicyEnabled": "false",
+    "carrierExecPriceMaxSlipBps": "100",
+    "carrierExecPriceMaxSpreadPct": "1.0",
+    "carrierExecPriceFlashDevPct": "3.0",
+    "carrierExecPriceFlashWindowSec": "60",
+}
+for name, val in knob_defs.items():
+    if not re.search(r"\b%s\s*=\s*%s\b" % (re.escape(name), re.escape(val)), knob):
+        bad("knob", name)
+
+raw = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+params = raw.get("params", {})
+wants = {
+    "sell_confirm_monotonic_enabled": True,
+    "buy_confirm_monotonic_enabled": True,
+    "exec_price_policy_enabled": False,
+    "exec_price_max_slip_bps": 100,
+    "exec_price_max_spread_pct": 1,
+    "exec_price_flash_dev_pct": 3,
+    "exec_price_flash_window_sec": 60,
+}
+for k, v in wants.items():
+    if k not in params or params[k] != v or type(params[k]) is not type(v):
+        bad("json", "%s=%r" % (k, params.get(k)))
+
+tree = ast.parse(Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8"))
+baked = None
+for node in tree.body:
+    if (isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "PARAMS" for t in node.targets)):
+        baked = ast.literal_eval(node.value)
+if not isinstance(baked, dict):
+    bad("baked", "missing")
+else:
+    for k, v in wants.items():
+        if k not in baked or baked[k] != v or type(baked[k]) is not type(v):
+            bad("baked", "%s=%r" % (k, baked.get(k)))
+print("CONFIRM409_CHAIN_OK=1" if ok else "CONFIRM409_CHAIN_BAD")
+PY
+) || fail409 "真源链检查脚本异常"
+grep_q 'CONFIRM409_CHAIN_OK=1' PY409_CHAIN F || fail409 "真源链七键/默认/烘参不一致：${PY409_CHAIN}"
+CNT409=$((CNT409 + 1))
+DER409_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail409 "derive --check 非零退出"
+for kv in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0' 'DERIVE_CHANGED_TOTAL=0' 'DERIVE_DEFAULTS_TABLE_CHECKED=0'; do
+	grep_q "$kv" DER409_OUT F || fail409 "derive --check 缺读数：${kv}"
+done
+
+# ② 卖窗单调 / 六参锚 / 风险腿继承
+CNT409=$((CNT409 + 1))
+PY409_SELL=$(python3 - <<'PY'
+from pathlib import Path
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(name):
+    i = s.index("def %s(" % name)
+    j = s.find("\ndef ", i + 1)
+    return s[i:j if j >= 0 else len(s)]
+
+
+chk("def _confirm_sell(day, symbol, kind, now, last, rebound=True):" in s, "sig6")
+chk(s.count("_confirm_sell(") == 6, "confirm_calls")  # def + 5 calls
+chk(s.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1, "rebound_false")
+body = fn("_confirm_sell")
+chk("sell_confirm_monotonic_enabled" in body, "mono_read")
+chk(body.count('entry["since"] = now') == 1, "since_assign")
+chk(s.count('entry["why"] = "rebound"') == 1, "why_rebound_unique")
+chk(s.count('entry["low"] = low') == 1, "low_assign_unique")
+chk(body.count('entry["low"] = low') == 1, "low_assign_in_confirm")
+chk('float(reb) > 0' in body, "rebound_guard")
+chk("def _sell_risk_anchor(" in s and "def _sell_obs_inherit_risk(" in s, "helpers_def")
+chk(s.index("def _sell_risk_anchor(") < s.index("def _confirm_sell("), "anchor_before_confirm")
+chk(s.index("def _sell_obs_inherit_risk(") < s.index("def _sell_obs_restore("), "inherit_before_restore")
+chk("_sell_obs_inherit_risk(day, merged)" in fn("_sell_obs_restore"), "inherit_in_restore")
+print("CONFIRM409_SELL_OK=1" if ok else "CONFIRM409_SELL_BAD")
+PY
+) || fail409 "卖窗单调源码断言脚本异常"
+grep_q 'CONFIRM409_SELL_OK=1' PY409_SELL F || fail409 "卖窗单调/六参/继承源码断言失败：${PY409_SELL}"
+
+# ③ 风险继承 / 不清
+CNT409=$((CNT409 + 1))
+PY409_RISK=$(python3 - <<'PY'
+from pathlib import Path
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(name):
+    i = s.index("def %s(" % name)
+    j = s.find("\ndef ", i + 1)
+    return s[i:j if j >= 0 else len(s)]
+
+
+clear = fn("_sell_obs_clear")
+chk("sell_confirm_monotonic_enabled" in clear, "clear_mono")
+chk('kind in ("stop_loss", "reduce")' in clear, "clear_kinds")
+chk("float(last) > float(line) * (1.0 + buffer_pct / 100.0)" in clear, "clear_buffer")
+chk('obs.pop(key, None)' in clear, "clear_pop")
+chk("_sell_obs_clear(day, symbol, kind, last)" in s, "clear_call_token")
+
+confirm = fn("_confirm_sell")
+chk('entry["low"] = sib_low' in confirm and "low = sib_low" in confirm, "sib_low_sync")
+chk(confirm.index('entry["low"] = sib_low') < confirm.index('entry["why"] = "rebound"'),
+    "sib_low_before_rebound")
+
+emit_at = s.index("def _sell_obs_snapshot_emit(")
+prune_at = s.index("def _sell_obs_prune_positions(")
+remain_at = s.index("def _sell_window_remaining_sec(")
+chk(emit_at < prune_at < remain_at, "prune_order")
+restore_obs = fn("_run_round_restore_obs")
+chk("_sell_obs_restore(day, now_ts, positions)" in restore_obs, "restore_call")
+chk(restore_obs.find("_sell_obs_restore(day, now_ts, positions)")
+    < restore_obs.find("_sell_obs_prune_positions(day, positions)"), "prune_after_restore")
+chk(s.count("_sell_obs_prune_positions(") == 2, "prune_single_call")  # def + 1 call
+prune = fn("_sell_obs_prune_positions")
+chk('kind not in ("stop_loss", "reduce")' in prune, "prune_kinds")
+chk("buy_seen" not in prune, "prune_buy_seen_clean")
+print("CONFIRM409_RISK_OK=1" if ok else "CONFIRM409_RISK_BAD")
+PY
+) || fail409 "风险继承/不清源码断言脚本异常"
+grep_q 'CONFIRM409_RISK_OK=1' PY409_RISK F || fail409 "风险继承/不清断言失败：${PY409_RISK}"
+
+# ④ probe guard 回滚分支 / ladder 无 stop_probe_arms / 无 break
+CNT409=$((CNT409 + 1))
+PY409_PROBE=$(python3 - <<'PY'
+from pathlib import Path
+
+le = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(src, name):
+    i = src.index("def %s(" % name)
+    j = src.find("\ndef ", i + 1)
+    return src[i:j if j >= 0 else len(src)]
+
+
+rsl = fn(le, "rule_stop_loss")
+chk("_stop_probe_guard(" in rsl, "probe_guard_call")
+chk('ctx["_stop_guard_reason"] = "stop_loss_probe"' in rsl, "probe_reason")
+chk('if not params.get("sell_confirm_monotonic_enabled"):' in rsl, "mono_rollback")
+ladder = fn(s, "_run_round_sell_ladder")
+chk("stop_probe_arms" not in ladder, "no_stop_probe_arms")
+chk("break" not in ladder, "ladder_no_break")
+chk('summary["skipped"].append' in ladder, "ladder_skipped_append")
+print("CONFIRM409_PROBE_OK=1" if ok else "CONFIRM409_PROBE_BAD")
+PY
+) || fail409 "probe guard/ladder 断言脚本异常"
+grep_q 'CONFIRM409_PROBE_OK=1' PY409_PROBE F || fail409 "probe guard/ladder 断言失败：${PY409_PROBE}"
+
+# ⑤ 买确认共享 / 早记录 / 去重 / bull 兜底 / 成功后清 buy_seen
+CNT409=$((CNT409 + 1))
+PY409_BUY=$(python3 - <<'PY'
+from pathlib import Path
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(name):
+    i = s.index("def %s(" % name)
+    j = s.find("\ndef ", i + 1)
+    return s[i:j if j >= 0 else len(s)]
+
+
+fam = fn("_buy_confirm_record") + fn("_buy_confirm_verdict") + fn("_buy_confirmed")
+for tok in ("confirm_restart", "confirm_gap_pending", "confirm_span_%d_of_%d",
+            "buy_confirm_span_missing", "buy_confirm_monotonic_enabled"):
+    chk(tok in fam, "buy_family:" + tok)
+chk("def _buy_confirm_note_intent(" in s, "note_intent")
+
+rr = fn("run_round")
+i_loop = rr.index("for kind in sorted(_PORTED_RULES):")
+i_rec = rr.index("_early_on = bool(PARAMS.get(\"buy_confirm_monotonic_enabled\"))")
+i_append = rr.index("_ported_hits.append((kind, hit, _mode))")
+i_sig = rr.index("signals.append((_hit, _mode))")
+i_gate = rr.index('if _side == "buy" and (sell_hit or _sell_pending or bull):')
+chk(i_loop < i_rec < i_append < i_gate < i_sig, "early_record_order")
+for tok in ("_buy_rec_round", "_buy_confirm_note_intent(", "_ns_confirm_early",
+            "_ns_confirm_early_why", "n_shape_confirm_observe_early"):
+    chk(tok in rr, "early:" + tok)
+chk(rr.count("_buy_rec_round") >= 5, "dedup_round")
+chk("_buy_rec_round[symbol] = (bool(_rec_ok), str(_rec_why or \"\"))" in rr, "dedup_assign")
+
+buy_place = fn("_run_round_buy_place")
+chk('if ok:' in buy_place, "ok_branch")
+chk('_STATE["buy_seen"].pop(symbol, None)' in buy_place, "buy_seen_pop")
+chk('_STATE.setdefault("buy_intent", {}).pop(symbol, None)' in buy_place, "buy_intent_pop")
+i_ok = buy_place.index("    ok, why = _place(ContextInfo, signal)")
+i_pop = buy_place.index('_STATE["buy_seen"].pop(symbol, None)')
+i_fail = buy_place.index("    else:\n        summary[\"skipped\"].append", i_ok)
+chk(i_ok < i_pop < i_fail, "pop_only_on_success")
+print("CONFIRM409_BUY_OK=1" if ok else "CONFIRM409_BUY_BAD")
+PY
+) || fail409 "买确认共享断言脚本异常"
+grep_q 'CONFIRM409_BUY_OK=1' PY409_BUY F || fail409 "买确认共享断言失败：${PY409_BUY}"
+
+# ⑥ 快照 v2 encode/parse/restore/loader
+CNT409=$((CNT409 + 1))
+PY409_SNAP=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+tests = Path("qmt_gateway/tests/test_confirm_window_monotonic_20261225.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(name):
+    i = s.index("def %s(" % name)
+    j = s.find("\ndef ", i + 1)
+    return s[i:j if j >= 0 else len(s)]
+
+
+chk('_SELL_OBS_SNAP_PREFIX = "SELL_OBS_SNAP v=1 "' in s, "v1_prefix")
+chk('_SELL_OBS_SNAP_V2_PREFIX = "SELL_OBS_SNAP v=2 "' in s, "v2_prefix")
+chk("_SELL_OBS_SNAP_MAX_ENTRIES = 64" in s, "max_entries")
+chk("_SELL_OBS_SNAP_MAX_CHARS = 4096" in s, "max_chars")
+enc = fn("_sell_obs_snapshot_encode")
+chk("v2 = bool(PARAMS.get(\"sell_confirm_monotonic_enabled\")" in enc, "enc_v2_gate")
+chk("_SELL_OBS_SNAP_V2_PREFIX if v2 else _SELL_OBS_SNAP_PREFIX" in enc, "enc_prefix")
+chk("sorted(obs.keys(), key=lambda item: (item[2], item[1])" in enc, "enc_sort_e")
+chk("for symbol in sorted(buy_seen.keys()):" in enc, "enc_sort_b")
+chk('b=%s|%s|%s|%s|%s' in enc, "enc_b_cols")
+parse = fn("_sell_obs_snapshot_parse")
+for tok in ('if text.startswith(_SELL_OBS_SNAP_V2_PREFIX):',
+            'elif text.startswith(_SELL_OBS_SNAP_PREFIX):',
+            'if version == 2 and seen_b:',
+            'elif version == 2 and token.startswith("b="):',
+            'if len(entries) + len(buys) > _SELL_OBS_SNAP_MAX_ENTRIES:',
+            'if rounds < 1 or first_at > last_at:',
+            'if rounds == 1 and first_at != last_at:',
+            'if len(fields) != n:',
+            'if not rounds_s.isdigit():'):
+    chk(tok in parse, "parse:" + tok[:36])
+restore = fn("_sell_obs_restore")
+chk('if doc.get("buys") and PARAMS.get("buy_confirm_monotonic_enabled"):' in restore, "restore_buys")
+chk('_STATE["buy_seen_day"] = day' in restore, "restore_buy_day")
+chk("if first < last and rounds < 2:" in restore, "restore_rounds_floor")
+chk('SELL_OBS_SNAP_PREFIX = "SELL_OBS_SNAP "' in hot, "hot_loader_prefix")
+chk("def load_sell_obs_snapshot(" in hot and "snap.startswith(SELL_OBS_SNAP_PREFIX)" in hot,
+    "hot_loader_accepts_v2")
+chk("v=2" in tests or "V2" in tests, "test_mentions_v2")
+print("CONFIRM409_SNAP_OK=1" if ok else "CONFIRM409_SNAP_BAD")
+PY
+) || fail409 "快照 v2 源码断言脚本异常"
+grep_q 'CONFIRM409_SNAP_OK=1' PY409_SNAP F || fail409 "快照 v2 断言失败：${PY409_SNAP}"
+CNT409=$((CNT409 + 1))
+GO409_OUT=$(TZ=UTC go test ./internal/server -run 'TestSaveSellObsSnapshot' -count=1 2>&1) \
+	|| fail409 "§409 Go 快照测试红：${GO409_OUT}"
+grep_q '^ok' GO409_OUT || fail409 "§409 Go 快照测试缺 ok"
+
+# ⑦ 契约/运行态隔离
+CNT409=$((CNT409 + 1))
+PY409_CONTRACT=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+fields = json.loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+chk(fields["consumed_by_event"]["sell_obs_snapshot"]
+    == ["at", "day", "snapshot", "strategy_version"], "consumed")
+chk(fields["report_uplink_emitted_fields"]["sell_obs_snapshot"]
+    == ["type", "user_id", "day", "at", "strategy_version", "snapshot"], "emitted")
+
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+p = params.get("params", {})
+chk("sell_obs_snapshot" not in p, "static_no_snapshot")
+knob = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+chk("sell_obs_snapshot" not in knob, "knob_no_snapshot")
+hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+seg = hot[hot.index("RUNTIME_PARAM_KEYS = frozenset(("):hot.index("SHARED_RUNTIME_KEYS")]
+for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
+            "exec_price_policy_enabled", "exec_price_max_slip_bps",
+            "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
+            "exec_price_flash_window_sec"):
+    chk(key not in seg, "runtime_not_static:" + key)
+    chk(key in p, "static_present:" + key)
+print("CONFIRM409_CONTRACT_OK=1" if ok else "CONFIRM409_CONTRACT_BAD")
+PY
+) || fail409 "契约/运行态隔离断言脚本异常"
+grep_q 'CONFIRM409_CONTRACT_OK=1' PY409_CONTRACT F || fail409 "契约/运行态隔离断言失败：${PY409_CONTRACT}"
+
+# ⑧ 投递探针随动（23 键 / 阈值 / selftest）
+CNT409=$((CNT409 + 1))
+PY409_PROBE=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
+chk(len(ms) == 2, "keys_lists=2")
+for m in ms:
+    keys = re.findall(r"'([^']+)'", m)
+    chk(len(keys) == 23, "keys_count=23")
+    for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
+                "exec_price_policy_enabled", "exec_price_max_slip_bps",
+                "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
+                "exec_price_flash_window_sec"):
+        chk(key in keys, "key_list:" + key)
+chk(probe.count("-ge 23") == 2, "ge23_count")
+chk(probe.count("selftest=23") == 2, "selftest23_count")
+gate = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+chk('body.count("-ge 23") == 2' in gate, "gate340_ge23")
+chk('body.count("selftest=23") == 2' in gate, "gate340_selftest23")
+chk('probe.count("-ge 23") == 2' in gate, "gate391_ge23")
+chk('probe.count("selftest=23") == 2' in gate, "gate391_selftest23")
+print("CONFIRM409_PROBE23_OK=1" if ok else "CONFIRM409_PROBE23_BAD")
+PY
+) || fail409 "投递探针 23 键断言脚本异常"
+grep_q 'CONFIRM409_PROBE23_OK=1' PY409_PROBE F || fail409 "投递探针 23 键断言失败：${PY409_PROBE}"
+CNT409=$((CNT409 + 1))
+OUT409_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail409 "§409 投递探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT409_PROBE F || fail409 "§409 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=23' OUT409_PROBE F || fail409 "§409 投递探针缺 base selftest=23"
+grep_q 'PASS|carrier_knobs_runtime|selftest=23' OUT409_PROBE F || fail409 "§409 投递探针缺 runtime selftest=23"
+
+# ⑨ 行为腿与回归列
+CNT409=$((CNT409 + 1))
+[ -f "$T409" ] || fail409 "缺新测试文件：$T409"
+PY409_TESTS=$(TZ=UTC python3 -m pytest -q \
+	qmt_gateway/tests/test_confirm_window_monotonic_20261225.py \
+	qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py \
+	qmt_gateway/tests/test_sell_confirm_rebound_20261127.py \
+	qmt_gateway/tests/test_sell_ladder_pending_20261222.py \
+	qmt_gateway/tests/test_sell_obs_hot_reload_20261218.py \
+	qmt_gateway/tests/test_sell_obs_hotreload_cloud_20261218.py \
+	qmt_gateway/tests/test_stop_loss_risk_20261217.py \
+	qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py \
+	qmt_gateway/tests/test_nshape_buy_gates_20261224.py \
+	qmt_gateway/tests/test_rule_matrix_default_off.py \
+	qmt_gateway/tests/test_sell_price_refresh_20261223.py 2>&1) \
+	|| fail409 "§409 行为/回归 pytest 红：$(printf '%s' "${PY409_TESTS:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'passed' PY409_TESTS F || fail409 "§409 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY409_TESTS"; then fail409 "§409 pytest 含 failed"; fi
+
+# ⑩ 文档/自指/登记
+CNT409=$((CNT409 + 1))
+PY409_DOCS=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+plan = Path("docs/PLAN_CONFIRM_WINDOW_MONOTONIC_20261225.md").read_text(encoding="utf-8")
+for tok in ("§409", "§410", "sell_confirm_monotonic_enabled",
+            "buy_confirm_monotonic_enabled", "v=2", "23"):
+    chk(tok in plan, "plan:" + tok)
+progress = Path("docs/PROGRESS.md").read_text(encoding="utf-8")
+chk("CONFIRM-WINDOW-MONOTONIC" in progress, "progress")
+agents = Path("AGENTS.md").read_text(encoding="utf-8")
+for tok in ("§CONFIRM-WINDOW-MONOTONIC", "max_order_amount", "§ADAPTIVE-THROTTLE"):
+    chk(tok in agents, "agents:" + tok)
+print("CONFIRM409_DOCS_OK=1" if ok else "CONFIRM409_DOCS_BAD")
+PY
+) || fail409 "文档断言脚本异常"
+grep_q 'CONFIRM409_DOCS_OK=1' PY409_DOCS F || fail409 "文档/锚断言失败：${PY409_DOCS}"
+VER409=$(cat scripts/verify_changes.sh 2>/dev/null || true)
+for tok in 'B409_FAILED' 'CNT409' 'fail409' 'ok - §409 §CONFIRM-WINDOW-MONOTONIC'; do
+	grep_q "$tok" VER409 F || fail409 "§409 自指锚缺失：${tok}"
+done
+PY409_MAN=$(python3 - <<'PY'
+import json
+m = json.load(open("scripts/gate_sections_manifest.json", encoding="utf-8"))
+sec = m.get("sections", {})
+print("MANIFEST409_OK=1" if "409" in sec and "410" in sec else "MANIFEST409_BAD")
+PY
+) || fail409 "manifest 检查脚本异常"
+grep_q 'MANIFEST409_OK=1' PY409_MAN F || fail409 "gate_sections_manifest.json 缺 409/410 登记"
+
+[ "${B409_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §409 §CONFIRM-WINDOW-MONOTONIC 锁通过（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 投递探针 23 键，累计判定点 ${CNT409}）"
+echo ""
+
+
+# 410 §EXEC-PRICE-POLICY（2026-12-25：信号价/判据线/执行限价三价分离；发单时点按最新盘口重算；默认总闸 false）
+echo "==> 410 §EXEC-PRICE-POLICY（信号价/判据线/执行限价三价分离；发单时点按最新盘口重算；默认总闸 false）..."
+CNT410=0
+B410_FAILED=0
+fail410() {
+	echo "--- FAIL: §410 $*"
+	FAIL=1
+	B410_FAILED=1
+}
+T410="qmt_gateway/tests/test_exec_price_policy_20261225.py"
+IS410="$(gate_src_path qmt_gateway/qmt_internal_strategy.py)"
+LE410="$(gate_src_path qmt_gateway/local_executor.py)"
+
+# ① 静态真源链：七键（两单调 + 五执行价 P0）在 knobs/derive/json/baked 同源，默认正确
+CNT410=$((CNT410 + 1))
+PY410_CHAIN=$(python3 - <<'PY'
+import ast
+import json
+import re
+from pathlib import Path
+
+ok = True
+
+
+def bad(label, detail=""):
+    global ok
+    ok = False
+    print("BAD:%s:%s" % (label, detail))
+
+
+knob = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+knob_defs = {
+    "carrierSellConfirmMonotonicEnabled": "true",
+    "carrierBuyConfirmMonotonicEnabled": "true",
+    "carrierExecPricePolicyEnabled": "false",
+    "carrierExecPriceMaxSlipBps": "100",
+    "carrierExecPriceMaxSpreadPct": "1.0",
+    "carrierExecPriceFlashDevPct": "3.0",
+    "carrierExecPriceFlashWindowSec": "60",
+}
+for name, val in knob_defs.items():
+    if not re.search(r"\b%s\s*=\s*%s\b" % (re.escape(name), re.escape(val)), knob):
+        bad("knob", name)
+    if ("func %s(" % name.replace("carrier", "Carrier")) not in knob:
+        bad("knob_accessor", name)
+
+main = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
+            "exec_price_policy_enabled", "exec_price_max_slip_bps",
+            "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
+            "exec_price_flash_window_sec"):
+    if ('c.put("%s"' % key) not in main:
+        bad("main", key)
+
+pyder = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
+            "exec_price_policy_enabled", "exec_price_max_slip_bps",
+            "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
+            "exec_price_flash_window_sec"):
+    if ('("%s",' % key) not in pyder:
+        bad("derive_py", key)
+
+raw = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+params = raw.get("params", {})
+wants = {
+    "sell_confirm_monotonic_enabled": True,
+    "buy_confirm_monotonic_enabled": True,
+    "exec_price_policy_enabled": False,
+    "exec_price_max_slip_bps": 100,
+    "exec_price_max_spread_pct": 1,
+    "exec_price_flash_dev_pct": 3,
+    "exec_price_flash_window_sec": 60,
+}
+for k, v in wants.items():
+    if k not in params or params[k] != v or type(params[k]) is not type(v):
+        bad("json", "%s=%r" % (k, params.get(k)))
+for p1 in ("exec_requote_enabled", "exec_requote_dev_pct",
+           "exec_requote_min_interval_sec", "exec_requote_max"):
+    if p1 in params:
+        bad("p1_not_baked", p1)
+
+tree = ast.parse(Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8"))
+baked = None
+for node in tree.body:
+    if (isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "PARAMS" for t in node.targets)):
+        baked = ast.literal_eval(node.value)
+if not isinstance(baked, dict):
+    bad("baked", "missing")
+else:
+    for k, v in wants.items():
+        if k not in baked or baked[k] != v or type(baked[k]) is not type(v):
+            bad("baked", "%s=%r" % (k, baked.get(k)))
+print("EXEC410_CHAIN_OK=1" if ok else "EXEC410_CHAIN_BAD")
+PY
+) || fail410 "静态真源链断言脚本异常"
+grep_q 'EXEC410_CHAIN_OK=1' PY410_CHAIN F || fail410 "真源链七键/默认/烘参不一致：${PY410_CHAIN}"
+CNT410=$((CNT410 + 1))
+DER410_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail410 "derive --check 非零退出"
+for kv in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0' 'DERIVE_CHANGED_TOTAL=0' 'DERIVE_DEFAULTS_TABLE_CHECKED=0'; do
+	grep_q "$kv" DER410_OUT F || fail410 "derive --check 缺读数：${kv}"
+done
+
+# ② 正锁：新 helpers / 盘口锚 / 滑点帽 / 诊断 / 三价分离
+CNT410=$((CNT410 + 1))
+PY410_HELPERS=$(python3 - <<'PY'
+from pathlib import Path
+
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(name):
+    i = src.index("def %s(" % name)
+    j = src.find("\ndef ", i + 1)
+    return src[i:j if j >= 0 else len(src)]
+
+
+chk("def _fresh_quote_of(ContextInfo, symbol):" in src, "fresh_quote_def")
+chk("def _exec_price_at_placement(params, symbol, side, leg, signal, ctx, fresh):" in src,
+    "exec_helper_def")
+fq = fn("_fresh_quote_of")
+chk("tick = _fresh_tick_of(ContextInfo, symbol)" in fq, "fresh_quote_reuses_fresh_tick")
+chk(fq.count("_fresh_tick_of(") == 1, "fresh_quote_single_fetch")
+chk('"bid1"' in fq and '"ask1"' in fq and '"last_price"' in fq and '"mid"' in fq, "fresh_quote_fields")
+ex = fn("_exec_price_at_placement")
+for tok in ('"exec_quote_unavailable"', '"exec_quote_crossed"',
+            '"exec_spread_wide"', '"exec_quote_flash"',
+            '"exec_price_below_collar"', '"exec_price_above_collar"',
+            '"exec_price_cfg_missing"', '"vwap_pullback_passed"',
+            '"exec_price_unavailable"', '"exec_side_invalid"'):
+    chk(tok in ex, "reason:" + tok)
+# 先固化 signal_price，再改 price/amount。
+chk('if out.get("signal_price") is None:' in ex, "freeze_guard")
+chk(ex.count('out["signal_price"] = out.get("price")') == 1, "freeze_assign")
+chk(ex.index('out["signal_price"] = out.get("price")') < ex.index('out["price"] = float(exec_px)'),
+    "freeze_before_price")
+chk(ex.count('out["price"] = float(exec_px)') == 1, "price_assign_once")
+chk(ex.count('out["amount"] = round(qty * float(exec_px), 2)') == 1, "amount_assign_once")
+# 盘口健康：bid/ask 先读，缺失/非法/倒挂 fail-closed；last 仅诊断，不兜底。
+chk(ex.index('bid = _to_float(fresh.get("bid1")') < ex.index('last = _to_float(fresh.get("last_price")'),
+    "bid_before_last")
+chk("if (bid is None or ask is None or not math.isfinite(bid)" in ex, "bid_ask_valid_guard")
+chk("if bid > ask:" in ex, "crossed_guard")
+chk("spread_pct > max_spread" in ex, "spread_guard")
+chk("dev > flash_dev" in ex, "flash_guard")
+chk("hit_anchor = round(bid - ticks * 0.01, 2)" in ex, "sell_bid_anchor")
+chk("ask_anchor = round(ask + ticks * 0.01, 2)" in ex, "buy_ask_anchor")
+chk("hit_anchor < mid * (1.0 - slip_ratio)" in ex, "sell_collar")
+chk("exec_px > mid * (1.0 + slip_ratio)" in ex, "buy_collar")
+chk("round(min(limit, ask_anchor), 2)" in ex, "vwap_min_limit")
+chk("market_px <= limit" in ex, "vwap_passed_guard")
+# 不调用 passorder/cancel/place，不做连续改单循环。
+for banned in ("passorder(", "_place(", "_cancel("):
+    chk(banned not in ex, "helper_no:" + banned)
+chk('exec_price_recalc sym=%s side=%s snap=%s quote_bid=%s ' in src, "log_prefix")
+chk("quote_ask=%s mid=%s exec=%s reason=%s" in src, "log_fields")
+print("EXEC410_HELPERS_OK=1" if ok else "EXEC410_HELPERS_BAD")
+PY
+) || fail410 "执行价 helper 断言脚本异常"
+grep_q 'EXEC410_HELPERS_OK=1' PY410_HELPERS F || fail410 "执行价 helper/盘口/滑点帽断言失败：${PY410_HELPERS}"
+
+# ③ 正锁：发单接线点 / _place 备注 / T 三动作与 cash+total / requote 不二次取价
+CNT410=$((CNT410 + 1))
+PY410_WIRING=$(python3 - <<'PY'
+from pathlib import Path
+
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+lex = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(name):
+    i = src.index("def %s(" % name)
+    j = src.find("\ndef ", i + 1)
+    return src[i:j if j >= 0 else len(src)]
+
+
+# 卖侧：policy 开走 fresh_quote + helper；关保留精确旧调用 + 共用 if not _ok。
+sell = fn("_run_round_sell_order")
+chk('if PARAMS.get("exec_price_policy_enabled"):' in sell, "sell_policy_branch")
+chk(sell.count("_fresh_quote_of(ContextInfo, symbol)") == 1, "sell_one_fresh_quote")
+chk(sell.count("_exec_price_at_placement(") == 1, "sell_one_exec_helper")
+chk("signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)" in sell,
+    "sell_legacy_refresh_token")
+chk(sell.count("if not _ok:") == 1, "sell_shared_not_ok")
+chk(sell.index('if PARAMS.get("exec_price_policy_enabled"):')
+    < sell.index("signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)")
+    < sell.index("if not _ok:"), "sell_branch_order")
+
+# 买侧：最终复核在 _buy_retry_gate 之后、_place 之前；重算 amount 后重跑 cash/amount cap。
+buy = fn("_run_round_buy_place")
+i_retry = buy.index("_buy_retry_gate(day, symbol")
+i_exec = buy.index('if PARAMS.get("exec_price_policy_enabled"):', i_retry)
+i_fq = buy.index("_fresh_quote_of(ContextInfo, symbol)", i_exec)
+i_ep = buy.index("_exec_price_at_placement(", i_fq)
+i_cash = buy.index('rule_cash_ok(PARAMS, ctx, signal["amount"])', i_ep)
+i_cap = buy.index('rule_amount_cap_ok(PARAMS, signal["amount"])', i_cash)
+i_place = buy.index("ok, why = _place(ContextInfo, signal)", i_cap)
+chk(i_retry < i_exec < i_fq < i_ep < i_cash < i_cap < i_place, "buy_order")
+chk('"exec_cash_cap"' in buy and '"exec_amount_cap"' in buy, "buy_exec_cap_reasons")
+chk("if not _px_ok:" in buy, "buy_px_fail_skip")
+
+# _place 备注：取不可变 signal_price，旧 signal 回落 price；policy 关备注字节不变。
+place = fn("_place")
+chk('signal["signal_price"]' in place, "place_reads_signal_price")
+chk('if signal.get("signal_price") is not None' in place, "place_sig_px_guard")
+chk('else signal["price"]' in place, "place_legacy_fallback")
+chk(place.count("build_remark(") == 1, "place_build_remark_once")
+br = lex[lex.index("def build_remark("):]
+br = br[:br.index("\ndef ", 5)]
+chk("STRATEGY_VERSION" in br and sum(1 for line in br.splitlines() if line.strip().startswith("return ")) == 1, "build_remark_single_return_version")
+
+# T 层：三动作统一重定价；卖夹板；买复核 cash/order_amount_cap；两处调用传 cash/total。
+ta = fn("_apply_t_action")
+chk('t_skips, book=None, cash=None, total=None):' in ta, "t_sig_optional_cash_total")
+chk('if kind in ("open", "balance", "close"):' in ta, "t_three_kinds")
+chk('if PARAMS.get("exec_price_policy_enabled"):' in ta, "t_policy_branch")
+chk(ta.count("_fresh_tick_of(ContextInfo, symbol)") == 2, "t_fresh_tick_policy_and_legacy")
+chk(ta.count("_exec_price_at_placement(") == 1, "t_exec_helper_once")
+chk("_clamp_sell_price(" in ta, "t_sell_clamp")
+chk('rule_cash_ok(PARAMS, _exec_ctx, sig.get("amount"))' in ta, "t_cash_recheck")
+chk('rule_amount_cap_ok(PARAMS, sig.get("amount"))' in ta, "t_amount_recheck")
+chk('t_skips["exec_cash_cap"]' in ta and 't_skips["exec_amount_cap"]' in ta,
+    "t_exec_caps")
+i_t_place = ta.index("_place(ContextInfo, sig)")
+i_t_fresh = ta.index("_fresh_tick_of(ContextInfo, symbol)")
+i_t_exec = ta.index("_exec_price_at_placement(")
+chk(i_t_fresh < i_t_exec < i_t_place, "t_fresh_before_place")
+chk('if side == "sell" and PARAMS.get("sell_price_refresh_enabled"):' in ta,
+    "t_legacy_sell_refresh_kept")
+run_t = fn("_run_t")
+chk(run_t.count("_apply_t_action(") == 2, "run_t_two_calls")
+chk(run_t.count("cash=cash, total=t_total") == 2, "run_t_cash_total_both")
+
+# TP/clear requote：policy 开不再二次取价（旧分支保留在 policy-off 守卫内）。
+tpr = sell[sell.index('if _tp_leg == "take_profit" and _tp_places >= 1:'):
+           sell.index('elif _tp_leg == "take_profit_clear" and _clear_places >= 1:')]
+chk('if _protective_mode(PARAMS):' in tpr
+    and 'if not PARAMS.get("exec_price_policy_enabled"):' in tpr,
+    "tpr_requote_policy_guard")
+chk("_fresh_tick_of" in tpr
+    and tpr.index("_fresh_tick_of") > tpr.index('if not PARAMS.get("exec_price_policy_enabled"):'),
+    "tpr_fresh_under_guard")
+clr = sell[sell.index('elif _tp_leg == "take_profit_clear" and _clear_places >= 1:'):
+           sell.index("ok, why = _place(ContextInfo, signal)")]
+chk('if not PARAMS.get("exec_price_policy_enabled"):' in clr, "clear_requote_policy_guard")
+chk("_fresh_tick_of" in clr
+    and clr.index("_fresh_tick_of") > clr.index('if not PARAMS.get("exec_price_policy_enabled"):'),
+    "clear_fresh_under_guard")
+chk(clr.count("_fresh_tick_of") == 1, "clear_single_legacy_fresh")
+
+# §400 既有锚 / §402 n_shape 锚保留。
+chk("_apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)" in src, "legacy_refresh_token")
+chk('_tp_order_price' in lex and 'sell_price_stale_dev_pct' in src, "legacy_refresh_cfg")
+for tok in ("_ns_confirm_early", "_ns_confirm_early_why",
+            "n_shape_confirm_observe_early"):
+    chk(tok in src, "nshape_anchor:" + tok)
+print("EXEC410_WIRING_OK=1" if ok else "EXEC410_WIRING_BAD")
+PY
+) || fail410 "执行价接线断言脚本异常"
+grep_q 'EXEC410_WIRING_OK=1' PY410_WIRING F || fail410 "发单接线/备注/T 层/requote 断言失败：${PY410_WIRING}"
+
+# ④ 负锁：确认窗/风险窗锚不被执行价专题破坏；无新直连网络/动态 import；纯 ASCII
+CNT410=$((CNT410 + 1))
+PY410_NEG=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+lex = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+test_src = Path("qmt_gateway/tests/test_exec_price_policy_20261225.py").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+def fn(text, name):
+    i = text.index("def %s(" % name)
+    j = text.find("\ndef ", i + 1)
+    return text[i:j if j >= 0 else len(text)]
+
+
+chk("def _confirm_sell(day, symbol, kind, now, last, rebound=True):" in src, "confirm_sig6")
+chk(src.count("_confirm_sell(") == 6, "confirm_5_calls")
+chk("_legacy_position" not in fn(src, "_confirm_sell"), "confirm_no_legacy")
+chk(src.count('entry["low"] = low') == 1, "low_assign_once")
+ladder = fn(src, "_run_round_sell_ladder")
+chk("break" not in ladder, "ladder_no_break")
+chk("stop_probe_arms" not in ladder, "ladder_no_stop_probe_arms")
+# 三价分离：signal["signal_price"] 只读不写；out["signal_price"] 只在 helper 里固化一次。
+chk('signal["signal_price"] =' not in src, "no_signal_price_write")
+chk(src.count('out["signal_price"] =') == 1, "out_sig_price_once")
+ex = fn(src, "_exec_price_at_placement")
+chk(ex.count('out["signal_price"] =') == 1, "helper_owns_sig_price")
+# 没有把 last_price 当 bid/ask 缺失兜底成交锚：缺 bid/ask 直接拒绝。
+chk('out["price"] = float(last)' not in ex and "exec_px = last" not in ex, "no_last_as_exec_anchor")
+# 载体 Python 纯 ASCII、无新增网络/动态 import。
+for name, text in (("qmt_internal_strategy.py", src), ("local_executor.py", lex),
+                   ("test_exec_price_policy", test_src)):
+    chk(all(ord(c) < 128 for c in text), "ascii:" + name)
+strategy_imports = [l for l in src.splitlines() if re.match(r"^(import |from )", l)]
+chk(strategy_imports == [
+    "from datetime import datetime, timedelta, timezone",
+    "import hashlib",
+    "import math",
+    "import time",
+], "strategy_imports_unchanged")
+for banned in ("import requests", "import urllib", "import socket", "import http",
+               "urlopen(", "socket.socket", "__import__("):
+    chk(banned not in src and banned not in lex, "no_net_or_dyn:" + banned)
+print("EXEC410_NEG_OK=1" if ok else "EXEC410_NEG_BAD")
+PY
+) || fail410 "§410 负锁断言脚本异常"
+grep_q 'EXEC410_NEG_OK=1' PY410_NEG F || fail410 "§410 负锁断言失败：${PY410_NEG}"
+
+# ⑤ 投递探针：符号探针/5 列校验/23 键/selftest 读数
+CNT410=$((CNT410 + 1))
+PY410_PROBE=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+gate = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+# 远程 SYM 循环、本地 SYMS 循环、必需符号循环/列表三处均含两枚新符号。
+chk("for s in size_unknown open_buys_roll mdelta dsrc pmrel _sell_obs_snapshot_parse _fresh_quote_of _exec_price_at_placement; do" in probe,
+    "remote_sym_loop")
+chk("for s in size_unknown open_buys_roll mdelta dsrc pmrel _fresh_quote_of _exec_price_at_placement; do" in probe,
+    "local_sym_loop")
+chk('SYMS = ("size_unknown", "mdelta", "pmrel", "_fresh_quote_of", "_exec_price_at_placement")' in probe,
+    "remote_syms_tuple")
+chk('ok "carrier_applied_has_new_code_u_a" "size_unknown=3 mdelta=9 pmrel=2 _fresh_quote_of=4 _exec_price_at_placement=5"' in probe,
+    "selftest_payload_5_symbols")
+# ACCT_APP 5 列逐列非空（不硬编码 1..3）。
+chk(('nf="$' + '(printf') in probe, "app_nf_printf")
+chk('awk -F, ' in probe, "app_nf_awk")
+chk('[ "${nf:-0}" = "5" ] || ok_app=0' in probe, "app_nf_5")
+chk("for idx in 1 2 3 4 5; do" in probe, "app_loop_5_cols")
+chk('cut -d, -f1' not in probe and 'cut -d, -f2' not in probe and 'cut -d, -f3' not in probe,
+    "no_hardcoded_3_cols")
+chk("n1=" not in probe and "n2=" not in probe and "n3=" not in probe, "no_n1_n2_n3")
+chk('",".join(str(c) for c in counts)' in probe, "acct_app_joins_counts")
+# 23 键与 selftest。
+ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
+chk(len(ms) == 2, "keys_lists_2")
+for m in ms:
+    keys = re.findall(r"'([^']+)'", m)
+    chk(len(keys) == 23, "keys_len_23")
+    for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
+                "exec_price_policy_enabled", "exec_price_max_slip_bps",
+                "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
+                "exec_price_flash_window_sec"):
+        chk(key in keys, "keys_has:" + key)
+chk(probe.count("-ge 23") == 2, "ge_23_twice")
+chk(probe.count("selftest=23") == 2, "selftest_23_twice")
+chk('carrier_code_symbols "selftest=8"' in probe, "selftest_code_symbols_8")
+chk(probe.count('ok carrier_knobs_base "selftest=23"') == 1
+    and probe.count('ok carrier_knobs_runtime "selftest=23"') == 1, "selftest_knobs_7_rows")
+# §340/§391 随动在 gate 内仍指向 23（==2）。
+chk('body.count("-ge 23") == 2' in gate and 'body.count("selftest=23") == 2' in gate,
+    "gate340_23")
+chk('probe.count("-ge 23") == 2' in gate and 'probe.count("selftest=23") == 2' in gate,
+    "gate391_23")
+print("EXEC410_PROBE_OK=1" if ok else "EXEC410_PROBE_BAD")
+PY
+) || fail410 "§410 投递探针断言脚本异常"
+grep_q 'EXEC410_PROBE_OK=1' PY410_PROBE F || fail410 "§410 投递探针断言失败：${PY410_PROBE}"
+CNT410=$((CNT410 + 1))
+OUT410_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail410 "§410 投递探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT410_PROBE F || fail410 "§410 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=23' OUT410_PROBE F || fail410 "§410 投递探针缺 base selftest=23"
+grep_q 'PASS|carrier_knobs_runtime|selftest=23' OUT410_PROBE F || fail410 "§410 投递探针缺 runtime selftest=23"
+grep_q '_fresh_quote_of=4 _exec_price_at_placement=5' OUT410_PROBE F || fail410 "§410 投递探针 selftest 缺 5 符号 payload"
+
+# ⑥ 行为腿：新策略 + 旧 §400（10 用例，只覆盖 policy=false）+ §402 n_shape + 默认表
+# 旧 10 用例只覆盖 policy=false 旧路径，新策略由本测试文件覆盖。
+CNT410=$((CNT410 + 1))
+[ -f "$T410" ] || fail410 "缺新测试文件：$T410"
+PY410_TESTS=$(TZ=UTC python3 -m pytest -q \
+	qmt_gateway/tests/test_exec_price_policy_20261225.py \
+	qmt_gateway/tests/test_sell_price_refresh_20261223.py \
+	qmt_gateway/tests/test_nshape_buy_gates_20261224.py \
+	qmt_gateway/tests/test_rule_matrix_default_off.py 2>&1) \
+	|| fail410 "§410 行为/回归 pytest 红：$(printf '%s' "${PY410_TESTS:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'passed' PY410_TESTS F || fail410 "§410 pytest 输出缺 passed"
+if grep -qE '[0-9]+ failed' <<< "$PY410_TESTS"; then fail410 "§410 pytest 含 failed"; fi
+PY410_NAMES=$(python3 - <<'PY'
+from pathlib import Path
+text = Path("qmt_gateway/tests/test_sell_price_refresh_20261223.py").read_text(encoding="utf-8")
+names = ["test_unavailable_fresh_refuses_sell", "test_missing_threshold_refuses_sell",
+         "test_snapshot_price_missing_uses_fresh", "test_deviation_above_pct_refreshes",
+         "test_within_pct_keeps_snapshot", "test_refresh_switch_off_noop",
+         "test_fresh_tick_bypasses_snapshot", "test_signal_price_and_amount_updated",
+         "test_board_clamp_still_applies", "test_t_sell_leg_refresh_applies"]
+missing = [n for n in names if ("def %s(" % n) not in text]
+print("EXEC410_OLD10_OK=1" if not missing else "EXEC410_OLD10_BAD:" + ",".join(missing))
+PY
+) || fail410 "§400 10 用例名单检查脚本异常"
+grep_q 'EXEC410_OLD10_OK=1' PY410_NAMES F || fail410 "§400 既有 10 个命名用例被删改：${PY410_NAMES}"
+
+# ⑦ 云端归因契约：p<price*100> 解析仍在，测试覆盖原始决策价，不修改脏文件
+CNT410=$((CNT410 + 1))
+PY410_CLOUD=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+up = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+chk("def _remark_sig_price(remark):" in up, "uplink_parser")
+test = Path("qmt_gateway/tests/test_exec_price_policy_20261225.py").read_text(encoding="utf-8")
+for tok in ("_remark_sig_price", "signal_price", "test_remark_uses_signal_price_and_cloud_parser_reads_it",
+            "test_policy_false_keeps_legacy_refresh_call",
+            "test_policy_true_sell_order_uses_one_fresh_quote",
+            "test_t_action_all_three_kinds_use_policy"):
+    chk(tok in test, "new_test:" + tok)
+print("EXEC410_CLOUD_OK=1" if ok else "EXEC410_CLOUD_BAD")
+PY
+) || fail410 "云端归因断言脚本异常"
+grep_q 'EXEC410_CLOUD_OK=1' PY410_CLOUD F || fail410 "云端 p<> 解析/新测试覆盖断言失败：${PY410_CLOUD}"
+
+# ⑧ 文档/自指/登记
+CNT410=$((CNT410 + 1))
+PY410_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+progress = Path("docs/PROGRESS.md").read_text(encoding="utf-8")
+chk("CONFIRM-WINDOW-MONOTONIC" in progress, "progress_monotonic")
+chk("EXEC-PRICE-POLICY" in progress, "progress_exec")
+agents = Path("AGENTS.md").read_text(encoding="utf-8")
+for tok in ("§CONFIRM-WINDOW-MONOTONIC", "max_order_amount", "§ADAPTIVE-THROTTLE",
+            "§EXEC-PRICE-POLICY"):
+    chk(tok in agents, "agents:" + tok)
+matrix = Path("docs/PROTOCOL_RULES_MATRIX_20261220.md").read_text(encoding="utf-8")
+for tok in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
+            "exec_price_policy_enabled", "exec_price_max_slip_bps",
+            "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
+            "exec_price_flash_window_sec", "CONFIRM-WINDOW-MONOTONIC"):
+    chk(tok in matrix, "matrix:" + tok)
+review = Path("docs/templates/CHANGE_REVIEW.md").read_text(encoding="utf-8")
+for tok in ("CONFIRM-WINDOW-MONOTONIC", "EXEC-PRICE-POLICY"):
+    chk(tok in review, "review:" + tok)
+plan = Path("docs/PLAN_CONFIRM_WINDOW_MONOTONIC_20261225.md").read_text(encoding="utf-8")
+for tok in ("§409", "§410", "signal_price", "v=2", "23"):
+    chk(tok in plan, "plan:" + tok)
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+sec = manifest.get("sections", {})
+chk("409" in sec and "410" in sec, "manifest_409_410")
+gate = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for tok in ("B410_FAILED", "CNT410", "fail410", "ok - §410 §EXEC-PRICE-POLICY",
+            "B409_FAILED", "CNT409", "fail409", "ok - §409 §CONFIRM-WINDOW-MONOTONIC"):
+    chk(tok in gate, "self:" + tok)
+print("EXEC410_DOCS_OK=1" if ok else "EXEC410_DOCS_BAD")
+PY
+) || fail410 "§410 文档断言脚本异常"
+grep_q 'EXEC410_DOCS_OK=1' PY410_DOCS F || fail410 "§410 文档/自指/登记断言失败：${PY410_DOCS}"
+
+[ "${B410_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §410 §EXEC-PRICE-POLICY 锁通过（三价分离 / 发单时点重算 / 盘口锚+滑点帽+插针保护 / T 三动作 / 23 键探针，累计判定点 ${CNT410}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

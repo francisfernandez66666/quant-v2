@@ -72,6 +72,7 @@ class StaticDefaults(unittest.TestCase):
         for key in zero_keys:
             self.assertEqual(lex.PARAMS[key], 0, key)
 
+    # P0 defaults plus the two monotonic and five exec-price keys.
     def test_p0_defaults_are_documented(self):
         self.assertTrue(lex.PARAMS["tp_profit_protect_enabled"])
         self.assertTrue(lex.PARAMS["stop_loss_adaptive_enabled"])
@@ -80,6 +81,13 @@ class StaticDefaults(unittest.TestCase):
         self.assertEqual(float(lex.PARAMS["tp_profit_giveback_cap_pp"]), 3.0)
         self.assertEqual(float(lex.PARAMS["tp_profit_lock_pp"]), 1.5)
         self.assertEqual(lex.PARAMS["stop_loss_probe_open_windows"], [["09:30", "09:45"]])
+        self.assertTrue(lex.PARAMS["sell_confirm_monotonic_enabled"])
+        self.assertTrue(lex.PARAMS["buy_confirm_monotonic_enabled"])
+        self.assertFalse(lex.PARAMS["exec_price_policy_enabled"])
+        self.assertEqual(float(lex.PARAMS["exec_price_max_slip_bps"]), 100.0)
+        self.assertEqual(float(lex.PARAMS["exec_price_max_spread_pct"]), 1.0)
+        self.assertEqual(float(lex.PARAMS["exec_price_flash_dev_pct"]), 3.0)
+        self.assertEqual(float(lex.PARAMS["exec_price_flash_window_sec"]), 60.0)
 
     # Verify all 28 institutional knobs default off/zero.
     def test_all_28_institutional_knobs_default_off(self):

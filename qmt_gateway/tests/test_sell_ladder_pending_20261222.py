@@ -199,6 +199,8 @@ class SellLadderPendingTest(unittest.TestCase):
             self.assertEqual(entry["first_hit_at"], BASE)
 
     def test_unhit_reduce_clock_is_cleared_after_ladder(self):
+        # Rollback tier: explicit monotonic off keeps the legacy clear call path.
+        mod.PARAMS["sell_confirm_monotonic_enabled"] = False
         self.hit["stop_loss"] = True
         signals, _sell_hit, seen, _bull, _line = self._ladder(BASE)
         self.assertEqual(signals, [])
@@ -207,6 +209,20 @@ class SellLadderPendingTest(unittest.TestCase):
         self.assertIn("reduce", cleared)
         self.assertIn("take_profit_clear", cleared)
         self.assertNotIn("stop_loss", cleared)
+        # Monotonic tier: an unseen risk leg keeps its clock (no pop).
+        mod.PARAMS["sell_confirm_monotonic_enabled"] = True
+        mod._STATE["sell_obs"] = {}
+        mod._STATE["sell_obs_day"] = DAY
+        self.hit["stop_loss"] = False
+        self.hit["reduce"] = True
+        self.lines["reduce"] = 4.95
+        self._ladder(BASE)
+        self.assertIn((DAY, SYM, "reduce"), mod._STATE["sell_obs"])
+        mod._sell_obs_clear(DAY, SYM, "reduce", 4.9)
+        self.assertIn((DAY, SYM, "reduce"), mod._STATE["sell_obs"])
+        # Non-risk legs still clear by the old buffer/absent path.
+        mod._sell_obs_clear(DAY, SYM, "take_profit_clear", 4.9)
+        self.assertNotIn((DAY, SYM, "take_profit_clear"), mod._STATE["sell_obs"])
 
     def test_line_now_semantics(self):
         # 1) 确认腿优先（风险序）：stop_loss 与 reduce 同轮确认取 stop_loss 线。

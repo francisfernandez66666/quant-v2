@@ -1327,3 +1327,47 @@ func CarrierMinuteMacdObservePrevDaySeed() int { return carrierMinuteMacdObserve
 
 // CarrierMinuteMacdObserveMaxCodesPerRound 返回每轮允许放行的取数次数上限（<=0 = 0 次）。
 func CarrierMinuteMacdObserveMaxCodesPerRound() int { return carrierMinuteMacdObserveMaxCodesPerRound }
+
+// §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：确认观察窗单调化两枚开关 + 执行价 P0 五键。
+//
+// 口径：
+//   - sell_confirm_monotonic_enabled：卖风险窗（stop_loss/reduce）单调 + 风险腿继承 +
+//     未命中不清 + probe guard 不否决 + 快照 v2；false 逐字节回旧路径（可回滚）。
+//   - buy_confirm_monotonic_enabled：买确认共享 new/add + 反向信号不清 + 快照 v2；
+//     false 逐字节回旧路径（可回滚）。
+//   - exec_price_policy_enabled：执行价 P0 总闸（发单前按最新盘口重算限价 + collar +
+//     插针保护）；false 逐字节回旧 §400/旧买价路径（默认关，待 owner 允许后再开）。
+//   - exec_price_max_slip_bps：相对发单时点 arrival mid 的最大滑点帽（bps）。
+//   - exec_price_max_spread_pct：盘口 spread 上限（百分数）。
+//   - exec_price_flash_dev_pct：相对近期正常 mid 的瞬时跳变阈值（百分数）。
+//   - exec_price_flash_window_sec：插针保护观察窗（秒）。
+const (
+	carrierSellConfirmMonotonicEnabled = true
+	carrierBuyConfirmMonotonicEnabled  = true
+	carrierExecPricePolicyEnabled      = false
+	carrierExecPriceMaxSlipBps         = 100
+	carrierExecPriceMaxSpreadPct       = 1.0
+	carrierExecPriceFlashDevPct        = 3.0
+	carrierExecPriceFlashWindowSec     = 60
+)
+
+// CarrierSellConfirmMonotonicEnabled 返回卖风险窗单调化总开关。
+func CarrierSellConfirmMonotonicEnabled() bool { return carrierSellConfirmMonotonicEnabled }
+
+// CarrierBuyConfirmMonotonicEnabled 返回买确认单调化/共享总开关。
+func CarrierBuyConfirmMonotonicEnabled() bool { return carrierBuyConfirmMonotonicEnabled }
+
+// CarrierExecPricePolicyEnabled 返回执行价 P0 策略总闸。
+func CarrierExecPricePolicyEnabled() bool { return carrierExecPricePolicyEnabled }
+
+// CarrierExecPriceMaxSlipBps 返回执行价相对 arrival mid 的最大滑点帽（bps）。
+func CarrierExecPriceMaxSlipBps() int { return carrierExecPriceMaxSlipBps }
+
+// CarrierExecPriceMaxSpreadPct 返回盘口 spread 上限（百分数）。
+func CarrierExecPriceMaxSpreadPct() float64 { return carrierExecPriceMaxSpreadPct }
+
+// CarrierExecPriceFlashDevPct 返回插针保护瞬时跳变阈值（百分数）。
+func CarrierExecPriceFlashDevPct() float64 { return carrierExecPriceFlashDevPct }
+
+// CarrierExecPriceFlashWindowSec 返回插针保护观察窗（秒）。
+func CarrierExecPriceFlashWindowSec() int { return carrierExecPriceFlashWindowSec }

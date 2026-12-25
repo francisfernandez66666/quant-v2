@@ -86,6 +86,9 @@ const ASCII_ONLY = new Set([
   // §VWAP-PULLBACK-SHARED / §MINUTE-K-BOX（2026-12-22）：同属纯 ASCII 测试文件。
   'qmt_gateway/tests/test_vwap_pullback_shared_20261222.py',
   'qmt_gateway/tests/test_minute_bars_upload_20261222.py',
+  // §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：本专题两份新测试与载体同属纯 ASCII 纪律（英文注释）。
+  'qmt_gateway/tests/test_confirm_window_monotonic_20261225.py',
+  'qmt_gateway/tests/test_exec_price_policy_20261225.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。

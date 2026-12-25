@@ -109,3 +109,26 @@ func TestSaveSellObsSnapshotOverwritesAfterDayRollover(t *testing.T) {
 		t.Errorf("跨日覆盖失败: %s", string(raw))
 	}
 }
+
+// 中文：快照 v2 仍走同一事件/字段面，云端只校验 SELL_OBS_SNAP 前缀与 day/at 位置。
+func TestSaveSellObsSnapshotAcceptsV2(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	day := now.In(cntime.Loc).Format("20060102")
+	at := now.Add(-20 * time.Second).In(cntime.Loc).Format(time.RFC3339)
+	v2 := "SELL_OBS_SNAP v=2 day=" + day + " at=1700000000 n=2 " +
+		"e=stop_loss|300489.SZ|1000.0|2|9.0|9.5|1000.0|pending " +
+		"b=300489.SZ|1000.0|1060.0|2|new"
+	ev := qmtReportEvent{Day: day, At: at, Snapshot: v2, StrategyVersion: "vtest"}
+	saved, reason, err := saveSellObsSnapshot(dir, "u_v2", ev, now)
+	if err != nil || !saved || reason != "" {
+		t.Fatalf("v2 快照应落盘: saved=%v reason=%s err=%v", saved, reason, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "accounts", "u_v2", "sell_obs_snapshot.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), v2) {
+		t.Errorf("v2 快照内容未原样落盘")
+	}
+}

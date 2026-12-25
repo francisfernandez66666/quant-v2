@@ -146,34 +146,48 @@ class ProbeGuardTest(unittest.TestCase):
         self.p = dict(lex.PARAMS)
 
     def test_early_window_suppresses_only_near_the_line(self):
+        # Rollback tier: explicit monotonic off keeps the legacy None return.
+        off = dict(self.p, sell_confirm_monotonic_enabled=False)
         c = healthy(hhmm="09:33", last_price=9.14, day_low=None)
-        hit = lex.rule_stop_loss(self.p, c)
+        hit = lex.rule_stop_loss(off, c)
         self.assertIsNone(hit)
         self.assertEqual(c.get("_stop_guard_reason"), "stop_loss_probe")
         self.assertNotIn("_tp_line_price", c)
+        # Monotonic tier: near-the-line probe guard keeps the hit (window starts
+        # instead of skipping the round) and records the reason.
+        on = dict(self.p, sell_confirm_monotonic_enabled=True)
+        c_on = healthy(hhmm="09:33", last_price=9.14, day_low=None)
+        self.assertIsNotNone(lex.rule_stop_loss(on, c_on))
+        self.assertEqual(c_on.get("_stop_guard_reason"), "stop_loss_probe")
         # Hard crash beyond line - extra 1.0pp releases the clear.
         self.assertIsNotNone(lex.rule_stop_loss(
-            self.p, healthy(hhmm="09:33", last_price=9.04, day_low=None)))
+            off, healthy(hhmm="09:33", last_price=9.04, day_low=None)))
         # After the window the same -8.6% clears.
         self.assertIsNotNone(lex.rule_stop_loss(
-            self.p, healthy(hhmm="09:46", last_price=9.14, day_low=None)))
+            off, healthy(hhmm="09:46", last_price=9.14, day_low=None)))
         # Missing health quorum never suppresses.
         self.assertIsNotNone(lex.rule_stop_loss(
-            self.p, ctx(hhmm="09:33", last_price=9.14, bars_closed=_bars())))
+            off, ctx(hhmm="09:33", last_price=9.14, bars_closed=_bars())))
 
     def test_rebound_off_low_suppresses(self):
+        off = dict(self.p, sell_confirm_monotonic_enabled=False)
         c = healthy(hhmm="10:30", last_price=9.10, day_low=9.00)
-        self.assertIsNone(lex.rule_stop_loss(self.p, c))
+        self.assertIsNone(lex.rule_stop_loss(off, c))
         self.assertEqual(c.get("_stop_guard_reason"), "stop_loss_probe")
-        off = dict(self.p, stop_loss_probe_rebound_pct=0)
-        self.assertIsNotNone(lex.rule_stop_loss(off, healthy(
+        # Monotonic tier: probe guard no longer skips the stop-loss hit.
+        on = dict(self.p, sell_confirm_monotonic_enabled=True)
+        c_on = healthy(hhmm="10:30", last_price=9.10, day_low=9.00)
+        self.assertIsNotNone(lex.rule_stop_loss(on, c_on))
+        self.assertEqual(c_on.get("_stop_guard_reason"), "stop_loss_probe")
+        off_reb = dict(off, stop_loss_probe_rebound_pct=0)
+        self.assertIsNotNone(lex.rule_stop_loss(off_reb, healthy(
             hhmm="10:30", last_price=9.10, day_low=9.00)))
         # Stress confirmed => the rebound must not wash a real breakdown.
         stressed = healthy(hhmm="10:30", last_price=9.10, day_low=9.00,
                            volume_ratio=2.4, flow_today_pct=-1.2)
-        self.assertIsNotNone(lex.rule_stop_loss(self.p, stressed))
+        self.assertIsNotNone(lex.rule_stop_loss(off, stressed))
         # Missing day_low never suppresses (fail-closed old behaviour).
-        self.assertIsNotNone(lex.rule_stop_loss(self.p, healthy(
+        self.assertIsNotNone(lex.rule_stop_loss(off, healthy(
             hhmm="10:30", last_price=9.10, day_low=None)))
 
     def test_line_price_is_the_criterion_not_the_quote(self):

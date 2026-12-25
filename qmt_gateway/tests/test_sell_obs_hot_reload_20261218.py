@@ -17,6 +17,7 @@ mod = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(mod)
 
 
+# 快照 v1/v2 编解码与同日恢复行为腿。
 class SellObsSnapshotTest(unittest.TestCase):
     def setUp(self):
         self.day = "20261218"
@@ -29,7 +30,9 @@ class SellObsSnapshotTest(unittest.TestCase):
         self.params = dict(mod.PARAMS)
         mod.PARAMS.clear()
         mod.PARAMS.update({"sell_obs_restore_max_age_sec": 600,
-                           "sell_confirm_reset_buffer_pct": 0.5})
+                           "sell_confirm_reset_buffer_pct": 0.5,
+                           "sell_confirm_monotonic_enabled": False,
+                           "buy_confirm_monotonic_enabled": False})
 
     def tearDown(self):
         mod._STATE.clear()

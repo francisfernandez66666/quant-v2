@@ -38,12 +38,12 @@ info() { printf 'INFO|%s|%s\n' "$1" "$2"; }
 
 if [ "$SELFTEST" = "1" ]; then
   ok carrier_code_symbols "selftest=8"
-  ok carrier_knobs_base "selftest=16"
-  ok carrier_knobs_runtime "selftest=16"
+  ok carrier_knobs_base "selftest=23"
+  ok carrier_knobs_runtime "selftest=23"
   ok "carrier_manifest_u_a" "ver=v277 sha=aa11"
   ok "carrier_artifact_u_a" "ver=v277 sha=aa11 size=8000000"
   ok "carrier_applied_ack_u_a" "ack=v277 at=2026-12-02T15:40:00+08:00"
-  ok "carrier_applied_has_new_code_u_a" "size_unknown=3 mdelta=9 pmrel=2"
+  ok "carrier_applied_has_new_code_u_a" "size_unknown=3 mdelta=9 pmrel=2 _fresh_quote_of=4 _exec_price_at_placement=5"
   printf 'INFO|summary|pass=%d fail=%d failed=%s\n' "$PASS" "$FAIL" "${FAILED:-none}"
   [ "$FAIL" -eq 0 ] || exit 1
   exit 0
@@ -55,20 +55,20 @@ CB=/opt/quant/carrier_build/qmt_gateway
 OUT=/opt/quant/friend-pkg/carrier
 DATA=/var/lib/quant-trading-v2
 # 符号计数用 "name:count" 逐枚输出：mdelta=/dsrc= 这类名字自带 '='，用 '=' 做分隔会被截断。
-for s in size_unknown open_buys_roll mdelta dsrc pmrel _sell_obs_snapshot_parse; do
+for s in size_unknown open_buys_roll mdelta dsrc pmrel _sell_obs_snapshot_parse _fresh_quote_of _exec_price_at_placement; do
   echo "SYM|$s|$(grep -c -- "$s" "$CB/qmt_internal_strategy.py" 2>/dev/null || echo 0)"
 done
 echo "RULES_PM|$(grep -c pm_release "$CB/rules_sizing.py" 2>/dev/null || echo 0)"
 echo "BASE_KNOBS|$(sudo -n python3 -c "
 import json
 d=json.load(open('$CB/local_executor_params.base.json')).get('params',{})
-keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec']
+keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec','sell_confirm_monotonic_enabled','buy_confirm_monotonic_enabled','exec_price_policy_enabled','exec_price_max_slip_bps','exec_price_max_spread_pct','exec_price_flash_dev_pct','exec_price_flash_window_sec']
 print(sum(1 for k in keys if k in d))
 " 2>/dev/null)"
 echo "RUNTIME_KNOBS|$(sudo -n python3 -c "
 import json
 d=json.load(open('$CB/local_executor_params.json')).get('params',{})
-keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec']
+keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec','sell_confirm_monotonic_enabled','buy_confirm_monotonic_enabled','exec_price_policy_enabled','exec_price_max_slip_bps','exec_price_max_spread_pct','exec_price_flash_dev_pct','exec_price_flash_window_sec']
 print(sum(1 for k in keys if k in d))
 " 2>/dev/null)"
 
@@ -79,7 +79,7 @@ import glob, hashlib, json, os
 DATA = "/var/lib/quant-trading-v2"
 OUT = "/opt/quant/friend-pkg/carrier"
 OPERATOR_UID = "u_1785377969825355000"
-SYMS = ("size_unknown", "mdelta", "pmrel")
+SYMS = ("size_unknown", "mdelta", "pmrel", "_fresh_quote_of", "_exec_price_at_placement")
 
 def sha_size(path):
     try:
@@ -155,7 +155,7 @@ get() { printf '%s\n' "$REMOTE" | grep -m1 "^$1|" | cut -d'|' -f2-; }
 # ⓪ 全局：构建目录源码符号 + 旋钮
 sym_count() { printf '%s\n' "$REMOTE" | grep -m1 "^SYM|$1|" | cut -d'|' -f3; }
 BAD=0; SYMS_SHOW=""
-for s in size_unknown open_buys_roll mdelta dsrc pmrel; do
+for s in size_unknown open_buys_roll mdelta dsrc pmrel _fresh_quote_of _exec_price_at_placement; do
   n="$(sym_count "$s")"; SYMS_SHOW="$SYMS_SHOW $s=$n"
   case "$n" in ''|0) BAD=1 ;; esac
 done
@@ -165,8 +165,8 @@ RULES_PM="$(get RULES_PM)"
   || bad carrier_code_symbols "missing symbol(s):$SYMS_SHOW rules_pm=$RULES_PM"
 
 BASE="$(get BASE_KNOBS)"; RUNTIME="$(get RUNTIME_KNOBS)"
-[ "${BASE:-0}" -ge 16 ] && ok carrier_knobs_base "count=$BASE" || bad carrier_knobs_base "count=${BASE:-NA} want>=16"
-[ "${RUNTIME:-0}" -ge 16 ] && ok carrier_knobs_runtime "count=$RUNTIME" || bad carrier_knobs_runtime "count=${RUNTIME:-NA} want>=16"
+[ "${BASE:-0}" -ge 23 ] && ok carrier_knobs_base "count=$BASE" || bad carrier_knobs_base "count=${BASE:-NA} want>=23"
+[ "${RUNTIME:-0}" -ge 23 ] && ok carrier_knobs_runtime "count=$RUNTIME" || bad carrier_knobs_runtime "count=${RUNTIME:-NA} want>=23"
 
 # ── 逐账号四判据 ─────────────────────────────────────────────────────────────
 ACCTS="$(printf '%s\n' "$REMOTE" | sed -n 's/^ACCT|\([^|]*\)|.*/\1/p')"
@@ -221,10 +221,10 @@ for uid in $ACCTS; do
     ok_app=0
   fi
   if [ "$ok_app" -eq 1 ]; then
-    n1="$(printf '%s' "$app_syms" | cut -d, -f1)"
-    n2="$(printf '%s' "$app_syms" | cut -d, -f2)"
-    n3="$(printf '%s' "$app_syms" | cut -d, -f3)"
-    for n in "${n1:-0}" "${n2:-0}" "${n3:-0}"; do
+    nf="$(printf '%s' "$app_syms" | awk -F, '{print NF}')"
+    [ "${nf:-0}" = "5" ] || ok_app=0
+    for idx in 1 2 3 4 5; do
+      n="$(printf '%s' "$app_syms" | cut -d, -f"$idx")"
       case "$n" in ''|0) ok_app=0 ;; esac
     done
   fi
