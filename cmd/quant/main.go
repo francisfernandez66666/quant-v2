@@ -359,6 +359,14 @@ func run() int {
 	researchDB, dbErr := store.Open(filepath.Join(dataDir, "trading.db"))
 	if researchDB != nil && dbErr == nil {
 		srv.SetResearch(researchDB, dataDir)
+		// §ADJ-DYN-BASIS：启动即从 data_versions(ths_adj_factor) 解析当前完整动态口径；
+		// 失败按 fail-closed 清空当前值并打 §ADJ-FAIL（候选/库接口显示口径未解析，不拿静态基线冒充）。
+		if rerr := research.RefreshAdjBasis(researchDB); rerr != nil {
+			log.Printf("[research] §ADJ-FAIL 动态复权口径解析失败（口径相关接口 fail-closed）: %v", rerr)
+			opslog.Logf("quant", "§ADJ-FAIL 动态复权口径解析失败: %v", rerr)
+		} else if basis, ok := research.CurrentAdjBasis(); ok {
+			log.Printf("[research] 动态复权口径已解析: %s (data_version=%s)", basis.Tag, basis.DataVersion)
+		}
 		// §2026-10-24 研究进度预热：延迟 5s 算一次并落盘快照，避免部署后第一位打开
 		// 自动研究页的用户吃到全表统计冷算；已有新鲜快照时自动跳过。
 		srv.WarmResearchProgress(5 * time.Second)

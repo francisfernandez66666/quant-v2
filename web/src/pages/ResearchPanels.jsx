@@ -1,7 +1,7 @@
 // ── 自动研究页面渲染片段（自 Research.jsx 拆出；保持 data-testid 与业务语义不变） ──
 import React from 'react'
 import { Tag } from 'tdesign-react'
-import { CURRENT_ADJ_BASELINE, fmtExcess } from './ResearchHelpers.jsx'
+import { CURRENT_ADJ_BASELINE, fmtExcess, signColor } from './ResearchHelpers.jsx'
 
 // §5.6.5 动态口径视图：优先取候选级字段，缺失时回落到候选列表响应级 adjMeta。
 // 绝不用静态基线常量冒充后端返回的完整动态 tag；解析失败按 fail-closed 显示「口径未解析」。
@@ -9,7 +9,8 @@ export function adjBasisView(c, adjMeta) {
   const item = c || {}
   const meta = adjMeta || {}
   const cur = item.adj_basis_current || meta.adj_basis_current || ''
-  const dv = item.adj_data_version || meta.adj_data_version || ''
+  const dv = item.adj_data_version || item.adj_basis_data_version
+    || meta.adj_data_version || meta.adj_basis_data_version || ''
   const tail = (item.adj_tail_seq !== undefined && item.adj_tail_seq !== null && item.adj_tail_seq !== '')
     ? item.adj_tail_seq
     : ((meta.adj_tail_seq !== undefined && meta.adj_tail_seq !== null && meta.adj_tail_seq !== '') ? meta.adj_tail_seq : '')
@@ -95,6 +96,36 @@ export function AutoDecisionNote({ candidate, p }) {
       {(bad > 0 || skipped > 0) && (
         <span data-testid="auto-decision-quality-warning"><Tag theme="danger">质量告警：坏复权股 {bad} / 跳过事件 {skipped}</Tag></span>
       )}
+    </div>
+  )
+}
+
+// §B4-PRIMARY（2026-12-26）：B4 主指标置顶主块 —— 自动审批唯一符号判据（avg_excess）。
+// 所有候选卡（因子/形态/其它分支）顶部都醒目展示大号正负着色数字与裁决含义，不埋在折叠区；
+// 发现期反推（未扣成本、未回测）不在此冒充，仍只在下方详情中单独标注。
+export function B4PrimaryMetric({ candidate, p }) {
+  const c = candidate || {}
+  const opts = p || {}
+  const val = b4MainValue(c, opts)
+  const fmtEx = typeof opts.fmtExcess === 'function' ? opts.fmtExcess : fmtExcess
+  const sc = typeof opts.signColor === 'function' ? opts.signColor : signColor
+  const horizon = c.b4_horizon || c.horizon || '5'
+  const verdictText = val === null ? '未测（先跑 B4 全链路回测）'
+    : val > 0 ? 'B4 > 0 → 自动裁决通过'
+      : val < 0 ? 'B4 < 0 → 自动裁决驳回'
+        : 'B4 = 0 → 不自动裁决'
+  return (
+    <div data-testid="b4-primary-metric" style={{ border: '1px solid var(--app-border, #e7e7e7)', borderRadius: 6, padding: '8px 12px', margin: '6px 0 10px', background: 'var(--app-bg-2, #fafafa)' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontWeight: 700, fontSize: 13 }}>B4 主指标</span>
+        <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>自动裁决唯一依据（只看正负：avg_excess）</span>
+      </div>
+      <div data-testid="b4-primary-value" style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.25, color: val === null ? 'var(--app-faint)' : sc(val) }}>
+        {val === null ? '未测' : fmtEx(val)}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>
+        事件等权 · 扣成本 · 基准 000300.SH · h={horizon} · {verdictText}
+      </div>
     </div>
   )
 }
@@ -269,6 +300,8 @@ export function renderCandidate(c, p) {
             输入保真：{c.fidelity}
           </div>
         ) : null}
+        {/* §B4-PRIMARY B4 主指标置顶（自动裁决唯一符号依据；发现期反推不在此冒充） */}
+        <B4PrimaryMetric candidate={c} p={p} />
         {/* §5.6.5 动态口径只读行：完整 tag 来自后端，缺字段/解析失败 fail-closed */}
         <BasisLineComp candidate={c} adjMeta={adjMeta} />
         {/* §5.17.3 自动裁决只读徽标/判定依据/质量告警（人工按钮仍在下方原样保留） */}

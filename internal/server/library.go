@@ -160,6 +160,7 @@ func (s *Server) handleResearchLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["adj_basis_current"] = curTag
 	resp["adj_basis_data_version"] = curDV
+	resp["adj_data_version"] = curDV
 	if basisErr != "" {
 		resp["basis_resolution_error"] = basisErr
 	}

@@ -433,6 +433,24 @@ func (s *Server) schedulerState() map[string]any {
 	return st
 }
 
+// resolveCandidatesAdjBasis §ADJ-DYN-BASIS 在候选列表请求边界刷新当前动态口径
+// （data_versions scope=ths_adj_factor）；失败时清空当前值并返回错误（fail-closed）。
+// 同步返回 tail_seq 供前端展示，绝不拿静态基线常量冒充当前完整 tag。
+func resolveCandidatesAdjBasis(db *store.DB) (curTag, dataVersion string, tailSeq int64, basisErr string) {
+	if err := research.RefreshAdjBasis(db); err != nil {
+		return "", "", 0, err.Error()
+	}
+	cur, ok := research.CurrentAdjBasis()
+	if !ok || cur.Tag == "" {
+		return "", "", 0, research.ErrAdjBasisUnavailable.Error()
+	}
+	curTag, dataVersion = cur.Tag, cur.DataVersion
+	if dv, err := db.ActiveDataVersion("ths_adj_factor"); err == nil {
+		tailSeq = dv.TailSeq
+	}
+	return curTag, dataVersion, tailSeq, ""
+}
+
 // handleResearchCandidates 处理 GET /api/research/candidates：列出候选（默认全部）。
 // （handleResearchCandidates lists research candidates, optionally filtered by status.）
 func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request) {
@@ -446,6 +464,9 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, err.Error())
 		return
 	}
+	// §ADJ-DYN-BASIS：候选列表顶层透出当前完整动态口径 tag / data_version / tail_seq，
+	// 未解析时 fail-closed 暴露 basis_resolution_error；候选级同时带当前 tag 与 stale 判定。
+	curTag, curDV, tailSeq, basisErr := resolveCandidatesAdjBasis(s.researchDB)
 	// 通用回测证据（§8.6-B / §PATTERN-CAND-CARD）：factor 候选看 B4 回填的 avg_excess；
 	// pattern 候选的回放结果在任务行 result_text/result_num——统一按"两类型最新任务是否 done"
 	// 判定已测，把回放汇总文本与结果数值附带给前端展示；Num 来自 best.ResultNum，
@@ -472,19 +493,25 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 	for _, c := range cands {
 		// §PATTERN-CAND-CARD：补 guard/params/fidelity 供形态候选卡渲染证据与输入保真水印；
 		// avg_excess 保持原值透传（不做重算/推断），缺测时它就是 0，与前端「未测」一致。
+		stale := c.AdjBasis != "" && (curTag == "" || c.AdjBasis != curTag)
 		m := map[string]any{
 			"id": c.ID, "kind": c.Kind, "status": c.Status,
 			"factors": c.Factors, "weights": c.Weights, "metric": c.Metric,
 			"ic_mean": c.ICMean, "ir": c.IR, "avg_excess": c.AvgExcess,
 			"horizon": c.Horizon, "reason": c.Reason, "created_at": c.CreatedAt,
 			"guard": c.Guard, "params": c.Params, "fidelity": c.Fidelity,
+			// §ADJ-DYN-BASIS 候选级当前口径字段（与列表顶层同源；优先级供前端视图直接消费）。
+			"adj_basis_current": curTag, "adj_data_version": curDV,
+			"adj_basis_data_version": curDV, "adj_tail_seq": tailSeq,
+			"stale_adj_basis": stale,
 			// §5.17.3 自动裁决只读字段（旧响应缺字段前端兼容；不改变人工端点契约）。
 			"auto_decision": c.AutoDecision, "auto_decided_at": c.AutoDecidedAt,
 			"decision_source": c.DecisionSource, "manual_decided_at": c.ManualDecidedAt,
 			"adj_basis_stored": c.AdjBasis, "b4_data_version": c.B4DataVersion,
 			"b4_audit_run_id": c.B4AuditRunID, "b4_status": c.B4Status,
 			"b4_bad_adj_stocks": c.B4BadAdjStocks, "b4_skipped_events_bad_adj": c.B4SkippedEventsBadAdj,
-			"b4_horizon": c.B4Horizon,
+			"b4_horizon": c.B4Horizon, "b4_completed_at": c.B4CompletedAt,
+			"rerun_batch_id": c.RerunBatchID,
 		}
 		if ev, ok := evid[c.ID]; ok {
 			m["backtest_done"] = true
@@ -495,7 +522,17 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 		}
 		out = append(out, m)
 	}
-	writeJSON(w, 200, map[string]any{"candidates": out})
+	resp := map[string]any{
+		"candidates":             out,
+		"adj_basis_current":      curTag,
+		"adj_data_version":       curDV,
+		"adj_basis_data_version": curDV,
+		"adj_tail_seq":           tailSeq,
+	}
+	if basisErr != "" {
+		resp["basis_resolution_error"] = basisErr
+	}
+	writeJSON(w, 200, resp)
 }
 
 // handleResearchApprove 处理 POST /api/research/candidates/{id}/approve：审批通过并应用权重。

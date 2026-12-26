@@ -100,6 +100,11 @@ func main() {
 	}
 	defer db.Close()
 
+	// §ADJ-DYN-BASIS：Open 后刷新当前完整动态口径（失败只留痕，需要口径的命令会按 fail-closed 拒绝）。
+	if rerr := research.RefreshAdjBasis(db); rerr != nil {
+		log.Printf("[research] §ADJ-FAIL 动态复权口径解析失败（口径相关子命令将 fail-closed）: %v", rerr)
+	}
+
 	// §数据源路由装配（§ADJ P0-A 三轮补强）：因子装配（internal/research.assemble）读
 	// HfqBars/RawBars，必须与引擎打分同一套复权体系。空串 = 走缺省 config.json 路径，
 	// 装配语义只由 store.ConfigureSource* 一处实现（各 main 不再自己 set 包级变量）。
