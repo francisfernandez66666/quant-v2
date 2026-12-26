@@ -303,6 +303,13 @@ func TestHithinkSyncDuplicateEventsMergedAndBadRejected(t *testing.T) {
 	if recs[0].TsCode != "000001.SZ" || recs[0].ExDate != "20260106" || recs[0].Dividend < 0.4999 || recs[0].RawRows != 2 {
 		t.Fatalf("merged record mismatch: %+v", recs[0])
 	}
+	// 负 per_share_bonus 表示历史缩股（上游合法事件），解析层接受；覆盖期内由因子公式拒绝。
+	reverseDump := writeTestParquet(t, []dlTestAdjRow{
+		{ThsCode: "000887.SZ", ExDateMs: dlMs(t, "20070330"), PerShareBonus: -0.67335},
+	})
+	if rr, rbad, rerr := parseAdjDump(reverseDump); rerr != nil || rbad != 0 || len(rr) != 1 || rr[0].BonusRatio >= 0 {
+		t.Fatalf("reverse split event must be accepted: recs=%+v bad=%d err=%v", rr, rbad, rerr)
+	}
 	badDump := writeTestParquet(t, []dlTestAdjRow{
 		{ThsCode: "000001.SZ", ExDateMs: dlMs(t, "20260106"), DividendPerShare: -1},
 	})

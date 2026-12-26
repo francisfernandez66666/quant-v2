@@ -574,8 +574,10 @@ func parseAdjDump(path string) ([]store.ThsAdjEventRecord, int, error) {
 	groups := map[string][]rawEv{}
 	bad := 0
 	err := data.StreamAdjFactorsParquet(path, func(ev data.HithinkAdjEvent) error {
+		// bonus_ratio 允许为负：上游用负 per_share_bonus 表示历史缩股（合法公司行为）；
+		// 覆盖期内的缩股仍由 store.AdjEventMultiplier 拒绝（fail-closed）。
 		if strings.TrimSpace(ev.ThsCode) == "" || !validEventDate(ev.ExDate) ||
-			!finiteNonNeg(ev.Dividend) || !finiteNonNeg(ev.BonusRatio) ||
+			!finiteNonNeg(ev.Dividend) || !finiteAny(ev.BonusRatio) ||
 			!finiteNonNeg(ev.AllotRatio) || !finiteNonNeg(ev.AllotPrice) {
 			bad++
 			return nil
@@ -657,6 +659,10 @@ func validEventDate(d string) bool {
 
 func finiteNonNeg(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+func finiteAny(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 // eventsByCodeFromRecords 把事件记录转成 code → []ThsAdjEvent（已合并后，逐 code 升序）。

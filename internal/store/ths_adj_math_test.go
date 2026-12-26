@@ -200,10 +200,29 @@ func TestBuildThsAdjSeriesErrors(t *testing.T) {
 	if be, ok := err.(*ThsAdjBuildError); !ok || be.Reason != "bad_event_date" {
 		t.Fatalf("date error=%v", err)
 	}
-	// 负值
+	// 负值（分红）
 	_, _, err = BuildThsAdjSeries(dates, map[string]float64{"20250102": 10, "20250103": 10}, []ThsAdjEvent{{TsCode: "600000.SH", ExDate: "20250103", Dividend: -1}})
 	if be, ok := err.(*ThsAdjBuildError); !ok || be.Reason != "bad_event_value" {
 		t.Fatalf("neg error=%v", err)
+	}
+	// 覆盖首日之前的缩股（负 bonus_ratio）合法：入事件合并、不参与逐日因子。
+	preReverse := []ThsAdjEvent{{TsCode: "000887.SZ", ExDate: "20070330", BonusRatio: -0.67335}}
+	if _, gerr := GroupThsAdjEvents(preReverse); gerr != nil {
+		t.Fatalf("pre-coverage reverse split must group without error: %v", gerr)
+	}
+	pts, _, err := BuildThsAdjSeries(dates, map[string]float64{"20250102": 10, "20250103": 10}, preReverse)
+	if err != nil || len(pts) != len(dates) {
+		t.Fatalf("pre-coverage reverse split ignored: pts=%+v err=%v", pts, err)
+	}
+	for _, pt := range pts {
+		if !almostEq(pt.Factor, 1, 1e-12) {
+			t.Fatalf("pre-coverage reverse split must not change factors: pts=%+v", pts)
+		}
+	}
+	// 覆盖期内缩股（负 bonus_ratio）仍 fail-closed 报 bad_event_value。
+	_, _, err = BuildThsAdjSeries(dates, map[string]float64{"20250102": 10, "20250103": 20}, []ThsAdjEvent{{TsCode: "000887.SZ", ExDate: "20250103", BonusRatio: -0.5}})
+	if be, ok := err.(*ThsAdjBuildError); !ok || be.Reason != "bad_event_value" {
+		t.Fatalf("in-coverage reverse split error=%v", err)
 	}
 }
 

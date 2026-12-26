@@ -64,9 +64,14 @@ func validAdjEventDate(s string) bool {
 }
 
 func finiteNonNeg(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
+func finiteAny(v float64) bool    { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 func finitePos(v float64) bool    { return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 }
 
-// GroupThsAdjEvents 合并同一 (ts_code, ex_date) 的事件并校验字段非负、有限、日期合法。
+// GroupThsAdjEvents 合并同一 (ts_code, ex_date) 的事件并校验字段有限、日期合法；
+// 除 bonus_ratio 外必须非负。bonus_ratio 允许为负：同花顺 dump 用负 per_share_bonus
+// 表示历史缩股（如 000887.SZ 2007、600381.SH 2014），属合法公司行为；但因子公式尚不
+// 支持覆盖期内缩股（负送转由 AdjEventMultiplier 拒绝），覆盖首日之前的事件只入事件表
+// 与 events_hash，不参与逐日因子展开。
 func GroupThsAdjEvents(events []ThsAdjEvent) ([]ThsAdjEvent, error) {
 	type agg struct {
 		ev       ThsAdjEvent
@@ -80,7 +85,7 @@ func GroupThsAdjEvents(events []ThsAdjEvent) ([]ThsAdjEvent, error) {
 		if ev.TsCode == "" || !validAdjEventDate(ev.ExDate) {
 			return nil, &ThsAdjBuildError{Code: ev.TsCode, ExDate: ev.ExDate, Reason: "bad_event_date"}
 		}
-		if !finiteNonNeg(ev.Dividend) || !finiteNonNeg(ev.BonusRatio) || !finiteNonNeg(ev.AllotRatio) || !finiteNonNeg(ev.AllotPrice) {
+		if !finiteNonNeg(ev.Dividend) || !finiteAny(ev.BonusRatio) || !finiteNonNeg(ev.AllotRatio) || !finiteNonNeg(ev.AllotPrice) {
 			return nil, &ThsAdjBuildError{Code: ev.TsCode, ExDate: ev.ExDate, Reason: "bad_event_value"}
 		}
 		k := ev.TsCode + "\x00" + ev.ExDate
