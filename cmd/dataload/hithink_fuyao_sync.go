@@ -128,6 +128,10 @@ func fuyaoThsCode(code string) string {
 	if len(code) != 6 {
 		return code
 	}
+	// 北交所 920 新代码段须优先于 9→SH 判断（生产实测 ths_tickers 361 只 920xxx.BJ）。
+	if strings.HasPrefix(code, "920") {
+		return code + ".BJ"
+	}
 	switch code[0] {
 	case '6', '5', '9':
 		return code + ".SH"
@@ -136,6 +140,32 @@ func fuyaoThsCode(code string) string {
 	default:
 		return code + ".SZ"
 	}
+}
+
+// fuyaoIntersectActiveCodes 将候选池与在市证券白名单求交（保序去重）；
+// 白名单为空时回退原候选池（新库未跑 ticker-meta 时不把池清空）。
+func fuyaoIntersectActiveCodes(codes, active []string) []string {
+	set := map[string]bool{}
+	if len(active) > 0 {
+		set = make(map[string]bool, len(active))
+		for _, a := range active {
+			set[a] = true
+		}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(codes))
+	for _, c := range codes {
+		c = strings.TrimSpace(c)
+		if c == "" || seen[c] {
+			continue
+		}
+		if len(set) > 0 && !set[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	return out
 }
 
 // fuyaoStrPtr 返回字符串指针副本。
@@ -447,6 +477,7 @@ type fuyaoFinOpts struct {
 	incremental bool
 	fromRuntime bool
 	codes       []string
+	deadline    time.Time
 }
 
 // fuyaoFinReportDateVerified §9-1：report_date_ms 披露日语义已于 2026-12-26 用实响应核实——
@@ -542,6 +573,13 @@ func cmdHithinkSyncFinStatements(client *data.HithinkClient, db *store.DB, opts 
 			}
 			cand = c
 		}
+		rawCand := len(cand)
+		if act, aerr := db.ThsTickersTsCodes("a-share"); aerr == nil {
+			cand = fuyaoIntersectActiveCodes(cand, act)
+		}
+		if rawCand != len(cand) {
+			log.Printf("FUYAO_FIN_POOL_FILTER raw=%d kept=%d", rawCand, len(cand))
+		}
 		states, serr := db.ThsFinIncomeLatestStates()
 		if serr != nil {
 			fuyaoLogFail("fin-statements", serr)
@@ -611,7 +649,13 @@ func cmdHithinkSyncFinStatements(client *data.HithinkClient, db *store.DB, opts 
 	skippedInvalid := 0
 	failedCodes := map[string]bool{}
 	var firstErr error
+	budgetStop := false
 	for start := 0; start < len(codes); start += 10 {
+		if !opts.deadline.IsZero() && !cntime.Now().Before(opts.deadline) {
+			budgetStop = true
+			log.Printf("FUYAO_FIN_BUDGET_STOP done_codes=%d total_codes=%d", start, len(codes))
+			break
+		}
 		end := start + 10
 		if end > len(codes) {
 			end = len(codes)
@@ -820,14 +864,14 @@ func cmdHithinkSyncFinStatements(client *data.HithinkClient, db *store.DB, opts 
 		_ = os.WriteFile(p, []byte(strings.Join(fl, "\n")+"\n"), 0o600)
 		log.Printf("FUYAO_FIN_CHECKPOINT path=%s failed_codes=%d", p, len(fl))
 	}
-	if failed > 0 {
+	if failed > 0 && !budgetStop {
 		err := fmt.Errorf("fin-statements 降级：入库 %d 行，失败 %d 批/次，非法期跳过 %d（首例：%v）",
 			rowsTotal, failed, skippedInvalid, firstErr)
 		fuyaoLogFail("fin-statements", err)
 		return err
 	}
-	log.Printf("FUYAO_FIN_OK codes=%d rows=%d skipped_invalid=%d period=%s limit=%d api_batch=%v",
-		len(codes), rowsTotal, skippedInvalid, period, limit, opts.apiBatch)
+	log.Printf("FUYAO_FIN_OK codes=%d rows=%d skipped_invalid=%d period=%s limit=%d api_batch=%v budget_stop=%v",
+		len(codes), rowsTotal, skippedInvalid, period, limit, opts.apiBatch, budgetStop)
 	return nil
 }
 
@@ -838,6 +882,7 @@ type fuyaoNewsOpts struct {
 	codesFile   string
 	fromRuntime bool
 	withDetail  bool
+	deadline    time.Time
 }
 
 // fuyaoNewsResolveCodes 解析公告/快讯代码池：仅允许 --codes-file 或 --from-runtime，
@@ -1155,6 +1200,13 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 		fuyaoLogFail("news-notice", err)
 		return err
 	}
+	rawNewsCodes := len(codes)
+	if act, aerr := db.ThsTickersTsCodes("a-share"); aerr == nil {
+		codes = fuyaoIntersectActiveCodes(codes, act)
+	}
+	if rawNewsCodes != len(codes) {
+		log.Printf("FUYAO_NEWS_POOL_FILTER raw=%d kept=%d", rawNewsCodes, len(codes))
+	}
 	today := fuyaoTodayCompact()
 	since := fuyaoNormDateCompact(opts.since)
 	if since == "" {
@@ -1207,11 +1259,22 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 	} else {
 		log.Printf("FUYAO_NEWS_DETAIL_CACHE_MISS_WARN err=%v", cerr)
 	}
+	budgetStop := false
 	for _, code := range codes {
+		if !opts.deadline.IsZero() && !cntime.Now().Before(opts.deadline) {
+			budgetStop = true
+			log.Printf("FUYAO_NEWS_BUDGET_STOP stage=notice")
+			break
+		}
 		ctime := "0"
 		page := 0
 		stop := false
-		for page < 500 && !stop {
+		for page < 500 && !stop && !budgetStop {
+			if !opts.deadline.IsZero() && !cntime.Now().Before(opts.deadline) {
+				budgetStop = true
+				log.Printf("FUYAO_NEWS_BUDGET_STOP stage=notice_page")
+				break
+			}
 			page++
 			var resp *data.HithinkNoticeList
 			err := fuyaoSyncRetry(ctx, func() error {
@@ -1342,10 +1405,23 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 	// 2) 快讯：默认抓 21103/34843/21111；按末条 seq 续翻到早于 since。
 	seenFlash := map[string]bool{}
 	for _, tag := range []string{"21103", "34843", "21111"} {
+		if budgetStop {
+			break
+		}
+		if !opts.deadline.IsZero() && !cntime.Now().Before(opts.deadline) {
+			budgetStop = true
+			log.Printf("FUYAO_NEWS_BUDGET_STOP stage=flash")
+			break
+		}
 		seq := "0"
 		page := 0
 		stop := false
-		for page < 500 && !stop {
+		for page < 500 && !stop && !budgetStop {
+			if !opts.deadline.IsZero() && !cntime.Now().Before(opts.deadline) {
+				budgetStop = true
+				log.Printf("FUYAO_NEWS_BUDGET_STOP stage=flash_page tag=%s", tag)
+				break
+			}
 			page++
 			prevSeq := seq
 			var items []data.HithinkFlashItem
@@ -1463,6 +1539,11 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 	detailRows := make([]store.ThsStockNewsDetailRow, 0, len(codes))
 	if opts.withDetail {
 		for _, code := range codes {
+			if !opts.deadline.IsZero() && !cntime.Now().Before(opts.deadline) {
+				budgetStop = true
+				log.Printf("FUYAO_NEWS_BUDGET_STOP stage=detail")
+				break
+			}
 			tl, terr := fuyaoFetchTimeline(ctx, client, code, since, today)
 			if terr != nil {
 				failed++
@@ -1573,14 +1654,14 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 			log.Printf("FUYAO_SYNC_FAIL kind=news-notice stage=risk_write err=%v", uerr)
 		}
 	}
-	if failed > 0 {
+	if failed > 0 && !budgetStop {
 		err := fmt.Errorf("news-notice 降级：codes=%d notice=%d flash=%d daily=%d risk=%d detail=%d failed=%d（首例：%v）",
 			len(codes), noticeN, flashN, len(daily), len(risk), len(detailRows), failed, firstErr)
 		fuyaoLogFail("news-notice", err)
 		return err
 	}
-	log.Printf("FUYAO_NEWS_OK codes=%d notice=%d flash=%d daily=%d risk=%d detail=%d since=%s",
-		len(codes), noticeN, flashN, len(daily), len(risk), len(detailRows), since)
+	log.Printf("FUYAO_NEWS_OK codes=%d notice=%d flash=%d daily=%d risk=%d detail=%d since=%s budget_stop=%v",
+		len(codes), noticeN, flashN, len(daily), len(risk), len(detailRows), since, budgetStop)
 	return nil
 }
 
@@ -1741,7 +1822,6 @@ type fuyaoCombinedOpts struct {
 	withDetail  bool
 }
 
-// fuyaoPrevTradingDay 取北京时间今日之前最近交易日（交易日历失败时回落到前一日）。
 // fuyaoIsTradingDay 判断目标紧凑日期（YYYYMMDD）是否在官方交易日历中（走 fuyaoSyncRetry 退避）。
 func fuyaoIsTradingDay(ctx context.Context, client *data.HithinkClient, day string) (bool, error) {
 	var cal []data.HithinkCalendarDay
@@ -1762,6 +1842,7 @@ func fuyaoIsTradingDay(ctx context.Context, client *data.HithinkClient, day stri
 	return false, nil
 }
 
+// fuyaoPrevTradingDay 取北京时间今日之前最近交易日（交易日历失败时回落到前一日）。
 func fuyaoPrevTradingDay(client *data.HithinkClient) string {
 	today := fuyaoTodayCompact()
 	var cal []data.HithinkCalendarDay
@@ -1785,10 +1866,23 @@ func fuyaoPrevTradingDay(client *data.HithinkClient) string {
 	return cntime.Now().In(cntime.Loc).AddDate(0, 0, -1).Format("20060102")
 }
 
+// 组合软预算须早于 systemd TimeoutStartSec（premarket 900s / eod 1800s）留足收尾余量，
+// 到点优雅保存已抓数据并 exit 0，避免 SIGKILL 或 Restart=on-failure 每 300s 重跑风暴。
+const (
+	fuyaoPremarketCombinedBudget = 720 * time.Second
+	fuyaoEODCombinedBudget       = 1500 * time.Second
+)
+
 // cmdHithinkSyncFuyaoCombined 按固定顺序执行盘后/盘前步骤；单步失败不回滚已成功步骤，
 // 但整条命令返回非零并打 FUYAO_SYNC_FAIL kind=...；daily_limited 立即中止后续步骤。
 func cmdHithinkSyncFuyaoCombined(client *data.HithinkClient, db *store.DB, mode string, opts fuyaoCombinedOpts) error {
 	today := fuyaoTodayCompact()
+	startAt := cntime.Now()
+	budget := fuyaoPremarketCombinedBudget
+	if mode == "fuyao-eod" {
+		budget = fuyaoEODCombinedBudget
+	}
+	deadline := startAt.Add(budget)
 	failed := 0
 	type step struct {
 		name string
@@ -1801,10 +1895,10 @@ func cmdHithinkSyncFuyaoCombined(client *data.HithinkClient, db *store.DB, mode 
 			{"ticker-meta", func() error { return cmdHithinkSyncTickerMeta(client, db, "") }},
 			{"index-members", func() error { return cmdHithinkSyncIndexMembers(client, db, "", false) }},
 			{"fin-statements", func() error {
-				return cmdHithinkSyncFinStatements(client, db, fuyaoFinOpts{incremental: true, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime})
+				return cmdHithinkSyncFinStatements(client, db, fuyaoFinOpts{incremental: true, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime, apiBatch: true, deadline: deadline})
 			}},
 			{"news-notice", func() error {
-				return cmdHithinkSyncNewsNotice(client, db, fuyaoNewsOpts{since: newsSince, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime, withDetail: opts.withDetail})
+				return cmdHithinkSyncNewsNotice(client, db, fuyaoNewsOpts{since: newsSince, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime, withDetail: opts.withDetail, deadline: deadline})
 			}},
 			{"limit-stats", func() error {
 				// 非交易日（周末调休班/法定长假）today 非交易日：limit-stats 有 trade_date 防幻影闸，
@@ -1830,10 +1924,10 @@ func cmdHithinkSyncFuyaoCombined(client *data.HithinkClient, db *store.DB, mode 
 		steps = []step{
 			{"ticker-meta", func() error { return cmdHithinkSyncTickerMeta(client, db, "") }},
 			{"fin-statements", func() error {
-				return cmdHithinkSyncFinStatements(client, db, fuyaoFinOpts{incremental: true, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime})
+				return cmdHithinkSyncFinStatements(client, db, fuyaoFinOpts{incremental: true, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime, apiBatch: true, deadline: deadline})
 			}},
 			{"news-notice", func() error {
-				return cmdHithinkSyncNewsNotice(client, db, fuyaoNewsOpts{since: prev, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime, withDetail: opts.withDetail})
+				return cmdHithinkSyncNewsNotice(client, db, fuyaoNewsOpts{since: prev, codesFile: opts.codesFile, fromRuntime: opts.fromRuntime, withDetail: opts.withDetail, deadline: deadline})
 			}},
 			{"limit-stats", func() error {
 				return cmdHithinkSyncLimitStats(client, db, fuyaoLimitOpts{dateF: prev})
@@ -1844,6 +1938,10 @@ func cmdHithinkSyncFuyaoCombined(client *data.HithinkClient, db *store.DB, mode 
 		}
 	}
 	for _, st := range steps {
+		if !cntime.Now().Before(deadline) {
+			log.Printf("FUYAO_BUDGET_SKIP_STEP mode=%s step=%s elapsed_s=%.0f", mode, st.name, cntime.Now().Sub(startAt).Seconds())
+			break
+		}
 		err := st.fn()
 		if err != nil {
 			failed++

@@ -74,6 +74,8 @@ func TestFuyaoDateAndCodeHelpers(t *testing.T) {
 		"000001":    "000001.SZ",
 		"300750":    "300750.SZ",
 		"830799":    "830799.BJ",
+		"920061":    "920061.BJ",
+		"920061.BJ": "920061.BJ",
 		"600519.SH": "600519.SH",
 		"000001SZ":  "000001.SZ",
 	}
@@ -81,6 +83,23 @@ func TestFuyaoDateAndCodeHelpers(t *testing.T) {
 		if got := fuyaoThsCode(in); got != want {
 			t.Fatalf("fuyaoThsCode(%q)=%q want %q", in, got, want)
 		}
+	}
+}
+
+// TestFuyaoIntersectActiveCodes 验证候选池与在市白名单求交（剔退市/ETF、保序去重、空白名单回退）。
+func TestFuyaoIntersectActiveCodes(t *testing.T) {
+	active := []string{"600519.SH", "000001.SZ", "920061.BJ"}
+	got := fuyaoIntersectActiveCodes([]string{"600519.SH", "518880.SH", "002002.SZ", "000001.SZ", "600519.SH", "920061.BJ"}, active)
+	want := []string{"600519.SH", "000001.SZ", "920061.BJ"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("求交结果不符: got=%v want=%v", got, want)
+	}
+	fallback := fuyaoIntersectActiveCodes([]string{"600519.SH", "000001.SZ", "600519.SH"}, nil)
+	if strings.Join(fallback, ",") != "600519.SH,000001.SZ" {
+		t.Fatalf("空白名单应回退原池并去重: got=%v", fallback)
+	}
+	if empty := fuyaoIntersectActiveCodes(nil, active); len(empty) != 0 {
+		t.Fatalf("空候选池应返回空: got=%v", empty)
 	}
 }
 

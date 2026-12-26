@@ -50308,6 +50308,16 @@ chk("ThsFinIncomeLatestStates(" in fsrc, "fin_latest_states_used")
 chk("ThsNoticeDetailCache(" in fsrc, "notice_detail_cache_used")
 chk("prevSeq := seq" in fsrc and "seq == prevSeq" in fsrc, "flash_cursor_stuck_guard")
 chk('fs.Bool("with-detail", false' in sync, "with_detail_flag_registered")
+# 2026-12-26 生产实证修复：920 北交所后缀、组合批量、在市白名单求交、软预算闸
+chk('strings.HasPrefix(code, "920")' in fsrc, "ths_code_920_bj")
+chk("func fuyaoIntersectActiveCodes(" in fsrc and fsrc.count("fuyaoIntersectActiveCodes(") >= 3, "pool_intersect_fn_used")
+chk('ThsTickersTsCodes("a-share")' in fsrc, "pool_intersect_active_source")
+chk(fsrc.count("apiBatch: true") >= 2, "combined_fin_api_batch_true")
+chk(fsrc.count("deadline: deadline") >= 4, "combined_deadline_wired")
+for tok in ("fuyaoPremarketCombinedBudget", "fuyaoEODCombinedBudget", "FUYAO_FIN_BUDGET_STOP",
+            "FUYAO_NEWS_BUDGET_STOP", "FUYAO_BUDGET_SKIP_STEP", "FUYAO_FIN_POOL_FILTER",
+            "FUYAO_NEWS_POOL_FILTER"):
+    chk(tok in fsrc, "fuyao_runtime_budget:" + tok)
 hf_src = Path("internal/data/hithink_fuyao.go").read_text(encoding="utf-8")
 chk("hithinkFlexString `json:\"type\"`" in hf_src, "timeline_type_flex_string")
 st_src = Path("internal/store/ths_fuyao.go").read_text(encoding="utf-8")
@@ -50444,9 +50454,9 @@ go test ./internal/store -run '^TestFuyaoStore' -count=1 >"${TMPDIR:-/tmp}/gate4
 	fail417 "§417 internal/store 福耀三表/新闻风险测试失败"
 }
 CNT417=$((CNT417 + 1))
-N417_DL=$(go test ./cmd/dataload -list '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' 2>&1 | grep -c '^TestFuyao' || true)
-[ "${N417_DL:-0}" -ge 6 ] || fail417 "§417 cmd/dataload 用例数不足（实得 ${N417_DL:-0}）"
-go test ./cmd/dataload -run '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' -count=1 >"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
+N417_DL=$(go test ./cmd/dataload -list '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion|TestFuyaoIntersectActiveCodes)$' 2>&1 | grep -c '^TestFuyao' || true)
+[ "${N417_DL:-0}" -ge 7 ] || fail417 "§417 cmd/dataload 用例数不足（实得 ${N417_DL:-0}）"
+go test ./cmd/dataload -run '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion|TestFuyaoIntersectActiveCodes)$' -count=1 >"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
 	cat "${TMPDIR:-/tmp}/gate417_dl.log"
 	fail417 "§417 cmd/dataload 增量候选筛选/退避重试/快讯归属/新闻无池测试失败"
 }
