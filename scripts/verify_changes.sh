@@ -50293,11 +50293,26 @@ chk("UpsertThsStockNewsRisk(" in fsrc, "news_risk_written")
 chk("scorer.Score(" in fsrc and "newFuyaoNewsScorer()" in fsrc, "news_scorer_wired")
 score_src = Path("cmd/dataload/fuyao_news_score.go").read_text(encoding="utf-8")
 chk("func fuyaoRuleNewsScore(" in score_src and "ChatClassifier(" in score_src, "news_score_llm_rule")
+for tok in ("maxLLMCalls", "llmDeadline", "fuyaoNewsLLMMaxCallsPerRun", "FUYAO_NEWS_LLM_BUDGET_STOP"):
+    chk(tok in score_src, "news_llm_budget:" + tok)
 # api-batch=false 单票降级分支与 batch 接口优先
 chk("opts.apiBatch" in fsrc, "api_batch_used")
 chk("if opts.apiBatch {" in fsrc, "api_batch_true_branch")
 chk("FinStatementsBatch(" in fsrc, "fin_batch_method")
 chk("FinStatementsSingle(" in fsrc, "fin_single_fallback")
+chk("func fuyaoSyncRetry(" in fsrc, "sync_retry_fn")
+chk("fuyaoSyncRetry(ctx, func() error" in fsrc, "sync_retry_wired")
+chk("fuyaoFinReportDateVerified = true" in fsrc, "fin_report_date_verified_true")
+chk("func fuyaoFinIncrementalPick(" in fsrc, "fin_increment_pick_fn")
+chk("ThsFinIncomeLatestStates(" in fsrc, "fin_latest_states_used")
+chk("ThsNoticeDetailCache(" in fsrc, "notice_detail_cache_used")
+chk("prevSeq := seq" in fsrc and "seq == prevSeq" in fsrc, "flash_cursor_stuck_guard")
+chk('fs.Bool("with-detail", false' in sync, "with_detail_flag_registered")
+hf_src = Path("internal/data/hithink_fuyao.go").read_text(encoding="utf-8")
+chk("hithinkFlexString `json:\"type\"`" in hf_src, "timeline_type_flex_string")
+st_src = Path("internal/store/ths_fuyao.go").read_text(encoding="utf-8")
+chk("func (d *DB) ThsFinIncomeLatestStates(" in st_src, "store_fin_latest_states_fn")
+chk("func (d *DB) ThsNoticeDetailCache(" in st_src, "store_notice_detail_cache_fn")
 
 pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
 fp = block_between(pre, "def _fuyao_fin_pit(", "def bake_bakeables(")
@@ -50429,11 +50444,15 @@ go test ./internal/store -run '^TestFuyaoStore' -count=1 >"${TMPDIR:-/tmp}/gate4
 	fail417 "§417 internal/store 福耀三表/新闻风险测试失败"
 }
 CNT417=$((CNT417 + 1))
-N417_DL=$(go test ./cmd/dataload -list '^(TestFuyaoFinStatementsIncrementalDisabled|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' 2>&1 | grep -c '^TestFuyao' || true)
-[ "${N417_DL:-0}" -ge 4 ] || fail417 "§417 cmd/dataload 用例数不足（实得 ${N417_DL:-0}）"
-go test ./cmd/dataload -run '^(TestFuyaoFinStatementsIncrementalDisabled|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' -count=1 >"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
+N417_DL=$(go test ./cmd/dataload -list '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' 2>&1 | grep -c '^TestFuyao' || true)
+[ "${N417_DL:-0}" -ge 6 ] || fail417 "§417 cmd/dataload 用例数不足（实得 ${N417_DL:-0}）"
+go test ./cmd/dataload -run '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion)$' -count=1 >"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
 	cat "${TMPDIR:-/tmp}/gate417_dl.log"
-	fail417 "§417 cmd/dataload PIT 增量禁用/新闻无池失败/代码池归并测试失败"
+	fail417 "§417 cmd/dataload 增量候选筛选/退避重试/快讯归属/新闻无池测试失败"
+}
+go test ./internal/data -run '^TestHithinkTimelineNumericType$' -count=1 >>"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
+	cat "${TMPDIR:-/tmp}/gate417_dl.log"
+	fail417 "§417 timeline type 数字/字符串兼容测试失败"
 }
 
 # ④ Python 行为测试（PIT 未来披露拒收 / 缺字段不补 0 / news 新鲜与超龄 / 空 band 弃权 / 风险闸双档 / 旧 list 字节相同）
@@ -50532,7 +50551,8 @@ for t in ("ths_limit_up_stats_daily", "ths_hot_rank_daily", "ths_hot_rank_trend"
 sync = Path("cmd/dataload/hithink_sync.go").read_text(encoding="utf-8")
 chk('case "limit-stats":' in sync, "dispatch_limit_stats")
 chk('case "hot-rank":' in sync, "dispatch_hot_rank")
-fsrc = Path("cmd/dataload/hithink_fuyao_sync.go").read_text(encoding="utf-8")
+fsrc = Path("cmd/dataload/hithink_fuyao_sync.go").read_text(encoding="utf-8") + "\n" + Path(
+    "cmd/dataload/hithink_fuyao_emotion.go").read_text(encoding="utf-8")
 chk("func cmdHithinkSyncLimitStats(" in fsrc, "limit_stats_cmd")
 chk("func cmdHithinkSyncHotRank(" in fsrc, "hot_rank_cmd")
 chk("HotStockRankTrend(" in fsrc and "UpsertThsHotRankTrend(" in fsrc, "hot_rank_trend_wired")
@@ -50801,6 +50821,8 @@ grep_q 'FUYAO419_BAN_OK=1' PY419_BAN F || fail419 "§419 禁止项锁断言失�
 # ② 研究表只写研究面（schema + cmd 分派 + 源码不碰 precalc/risk/PARAMS）
 CNT419=$((CNT419 + 1))
 PY419_RESEARCH=$(python3 - <<'PY'
+import subprocess
+import sys
 from pathlib import Path
 
 ok = True
@@ -50843,6 +50865,17 @@ st = Path("internal/store/ths_fuyao.go").read_text(encoding="utf-8")
 for tok in ("INSERT OR REPLACE INTO ths_auction_research",
             "INSERT OR REPLACE INTO ths_auction_benchmark"):
     chk(tok in st, "research_upsert_sql:" + tok)
+qp = Path("scripts/query_fuyao_research.py")
+chk(qp.is_file(), "research_query_script_exists")
+if qp.is_file():
+    qs = qp.read_text(encoding="utf-8")
+    chk("mode=ro" in qs and "PRAGMA query_only = ON" in qs, "research_query_readonly")
+    chk("ALLOWED_TABLES" in qs, "research_query_whitelist")
+    chk("auction-stock-opportunities" not in qs, "research_query_no_fetch")
+    proc = subprocess.run([sys.executable, str(qp), "--selftest"],
+                          capture_output=True, text=True, timeout=30)
+    chk(proc.returncode == 0 and "FUYAO_RESEARCH_QUERY_SELFTEST=OK" in proc.stdout,
+        "research_query_selftest")
 print("FUYAO419_RESEARCH_OK=1" if ok else "FUYAO419_RESEARCH_BAD")
 PY
 ) || fail419 "§419 研究面断言脚本异常"
@@ -50901,6 +50934,33 @@ for p in Path("scripts").glob("*.py"):
     if "auction-stock-opportunities" in text:
         hits.append(p.name)
 chk(not hits, "no_script_auction_fetch:" + ",".join(hits))
+timer = Path("deploy/gz-ubuntu/quant-carrier-pregen.timer")
+chk(timer.is_file(), "pregen_timer_in_repo")
+if timer.is_file():
+    tt = timer.read_text(encoding="utf-8")
+    chk("OnCalendar=Mon..Fri 08:35" in tt and "Persistent=true" in tt, "pregen_timer_calendar")
+probe = Path("tools/qmt_auction_handlebar_probe.py")
+chk(probe.is_file(), "probe_script_exists")
+if probe.is_file():
+    raw = probe.read_bytes()
+    is_ascii = True
+    try:
+        ptext = raw.decode("ascii")
+    except UnicodeDecodeError:
+        is_ascii = False
+        ptext = ""
+    chk(is_ascii, "probe_pure_ascii")
+    comp_ok = True
+    try:
+        compile(ptext, str(probe), "exec")
+    except SyntaxError:
+        comp_ok = False
+    chk(comp_ok, "probe_syntax_compile")
+    for tok in ("passorder", "cancel", "run_time", "threading", "open(", "urllib",
+                "requests", "socket", "while ", "http"):
+        chk(tok not in ptext, "probe_forbidden:" + tok)
+    chk("get_full_tick" in ptext and "set_universe" in ptext and "PROBE_HANDLEBAR" in ptext,
+        "probe_required_symbols")
 print("FUYAO419_BOX_OK=1" if ok else "FUYAO419_BOX_BAD")
 PY
 ) || fail419 "§419 盒内边界断言脚本异常"

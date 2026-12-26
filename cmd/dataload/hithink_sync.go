@@ -73,6 +73,7 @@ func cmdHithinkSync(db *store.DB, args []string) {
 	includeHour := fs.Bool("include-hour", false, "hot-rank：研究开关，额外抓小时榜（默认只抓日榜/飙升/历史）")
 	rankTrend := fs.Bool("rank-trend", false, "hot-rank：研究开关，额外抓日榜 Top30 近 7 日排名走势写 ths_hot_rank_trend（默认关）")
 	verifyMembers := fs.Bool("verify-members", false, "index-members：用个股反查（每批<=100）校验当日成分，失败/不一致整批丢弃该 tag 成分写入（默认关）")
+	withDetail := fs.Bool("with-detail", false, "news-notice：额外抓个股分时/异动写 ths_stock_news_detail（可选研究明细，默认关省配额）")
 	if err := fs.Parse(args); err != nil {
 		log.Fatalf("参数解析失败: %v", err)
 	}
@@ -109,7 +110,7 @@ func cmdHithinkSync(db *store.DB, args []string) {
 		return
 	case "news-notice":
 		if err := cmdHithinkSyncNewsNotice(client, db, fuyaoNewsOpts{
-			since: *since, codesFile: *codesFile, fromRuntime: *fromRuntime,
+			since: *since, codesFile: *codesFile, fromRuntime: *fromRuntime, withDetail: *withDetail,
 		}); err != nil {
 			log.Fatalf("[hithink] %v", err)
 		}
@@ -137,7 +138,7 @@ func cmdHithinkSync(db *store.DB, args []string) {
 		return
 	case "fuyao-eod", "fuyao-premarket":
 		if err := cmdHithinkSyncFuyaoCombined(client, db, *kind, fuyaoCombinedOpts{
-			codesFile: *codesFile, fromRuntime: *fromRuntime,
+			codesFile: *codesFile, fromRuntime: *fromRuntime, withDetail: *withDetail,
 		}); err != nil {
 			log.Fatalf("[hithink] %v", err)
 		}

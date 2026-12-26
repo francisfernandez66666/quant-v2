@@ -29,7 +29,9 @@ const USER = { u: process.env.E2E_USER2, p: process.env.E2E_PASS2 }
 // 撞 429 就等满一个窗口（61s）再换一次，避免整条腿因"测试自己太密"假红（频控阈值不动）。
 const LOGIN_429_BACKOFF_MS = 61000
 async function loginCookieApi(playwright, username, password) {
-  const ctx = await playwright.request.newContext({ baseURL: API })
+  // 显式空 storageState：Playwright Test 的 playwright.request.newContext 默认继承项目 storageState，
+  // 不覆盖会把 admin cookie 带进独立角色会话。
+  const ctx = await playwright.request.newContext({ baseURL: API, storageState: { cookies: [], origins: [] } })
   let r = await ctx.post('/api/auth/login', {
     headers: { 'X-Use-Cookie': '1' }, data: { username, password },
   })
@@ -80,7 +82,8 @@ test('§FRIEND-LEG ① 读面契约：/api/qmt/state 带 friend_leg_state 且与
 test('§FRIEND-LEG ② 权限面：匿名 401、无位成员 403、admin 200（any-perms 中间件真拦得住）', async ({ page, playwright }) => {
   // 匿名：结构性不能读——不是"读了报错"而是连门都进不来（B-N4 同取向）。
   // §T-02：共享 storageState 已是 admin cookie 会话，匿名档必须用全新空 cookie 上下文。
-  const anonCtx = await playwright.request.newContext({ baseURL: API })
+  // 同上：匿名档必须显式空 storageState，否则会继承共享 admin cookie 导致 401 断言读到 200。
+  const anonCtx = await playwright.request.newContext({ baseURL: API, storageState: { cookies: [], origins: [] } })
   try {
     const anon = await anonCtx.get('/api/qmt/state')
     expect(anon.status(), '未登录读实盘状态必须 401').toBe(401)

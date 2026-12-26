@@ -59,6 +59,10 @@ PIDDIR="$DATA_DIR/pids"
 # 误指生产/他人数据目录时被无脑删库）。
 DEFAULT_DATA_DIR="$ROOT/.uat-data"
 UAT_MARKER=".uat-managed-by-uat_bootstrap"
+# §T-02 cookie 会话迁移配套：本机 UAT 为明文 HTTP 栈，显式允许省略会话 cookie 的 Secure 标志，
+# 否则 Playwright APIRequestContext / 跨端口 API 请求在明文 HTTP 下不携带 Secure cookie 而全量 401。
+# 仅本脚本拉起的本地 UAT 引擎生效；生产环境不经过本脚本（生产仍恒 Secure）。
+export QUANT_ALLOW_INSECURE_COOKIE="${QUANT_ALLOW_INSECURE_COOKIE:-1}"
 
 log()  { printf '\033[1;36m[uat-boot]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[uat-boot:warn]\033[0m %s\n' "$*" >&2; }
@@ -102,8 +106,10 @@ if [[ "$MODE" == "env" ]]; then
   QS_FILE="$DATA_DIR/quote_source.txt"
   QS="$([[ -f "$QS_FILE" ]] && cat "$QS_FILE" || true)"
   cat <<EOF
+# baseURL 与 E2E_API 统一 localhost 主机名：vite 默认只绑 localhost（macOS 常为 ::1，127.0.0.1 拒连），
+# 而后端 :PORT 双栈监听可达 localhost；cookie 按域名匹配（与端口无关），同源主机名跨 5173/18080 共享会话。
 export E2E_BASE_URL=http://localhost:${FRONT_PORT}
-export E2E_API=${BACKEND}
+export E2E_API=http://localhost:${BACKEND_PORT}
 # §UAT-PORTS：mock 地址必须随端口覆盖一起下发——e2e 里硬编 18789 时，换端口跑会打到
 # 同机另一份 checkout 的 mock 上并拿到 200（假绿）。传了该变量即表示"跑在自举栈上"，
 # 用例据此把"连不上 mock"从 skip 升级为判红。
@@ -569,7 +575,7 @@ echo
 log "UAT 栈已就绪（admin token 存于 $DATA_DIR/admin.token）："
 "$0" env
 echo
-log "跑 e2e：cd web && E2E_BASE_URL=http://localhost:${FRONT_PORT} E2E_API=${BACKEND} \\"
+log "跑 e2e：cd web && E2E_BASE_URL=http://localhost:${FRONT_PORT} E2E_API=http://localhost:${BACKEND_PORT} \\"
 log "        E2E_MOCK_URL=http://127.0.0.1:${MOCK_PORT} QMT_TOKEN=${QMT_TOKEN} E2E_QUOTE_SOURCE=${QUOTE_SOURCE} \\"
 log "        E2E_USER=${E2E_USER} E2E_PASS='${E2E_PASS}' E2E_USER2=${E2E_USER2} E2E_PASS2='${E2E_PASS2}' npx playwright test"
 # E2E_QUOTE_SOURCE 必须出现在这条提示里：本脚本起 mock 时一律带 -quote-source，
@@ -581,7 +587,7 @@ log "日志：  $DATA_DIR/{mock,engine,engine2,vite}.log"
 if [[ "$MODE" == "run" ]]; then
   log "运行 Playwright 全量 spec..."
   ( cd "$ROOT/web" && \
-    E2E_BASE_URL="http://localhost:${FRONT_PORT}" E2E_API="$BACKEND" \
+    E2E_BASE_URL="http://localhost:${FRONT_PORT}" E2E_API="http://localhost:${BACKEND_PORT}" \
     E2E_MOCK_URL="http://127.0.0.1:${MOCK_PORT}" QMT_TOKEN="$QMT_TOKEN" \
     E2E_USER="$E2E_USER" E2E_PASS="$E2E_PASS" \
     E2E_USER2="$E2E_USER2" E2E_PASS2="$E2E_PASS2" \

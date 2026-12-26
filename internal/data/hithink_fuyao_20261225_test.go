@@ -5,6 +5,7 @@ package data
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -302,4 +303,16 @@ func TestStockIndexMemberships(t *testing.T) {
 		t.Fatal(">100 只应报错")
 	}
 	_ = sawCodes
+}
+
+// TestHithinkTimelineNumericType 验证 timeline items[].type 实响应为数字时也能反序列化。
+func TestHithinkTimelineNumericType(t *testing.T) {
+	var resp HithinkTimelineResp
+	err := json.Unmarshal([]byte(`{"items":[{"id":"t1","type":1,"title":"a"},{"id":"t2","type":"2","title":"b"},{"id":"t3","type":null,"title":"c"}],"has_more":false}`), &resp)
+	if err != nil {
+		t.Fatalf("timeline 数字/字符串/null type 反序列化失败: %v", err)
+	}
+	if len(resp.Items) != 3 || string(resp.Items[0].Type) != "1" || string(resp.Items[1].Type) != "2" || string(resp.Items[2].Type) != "" {
+		t.Fatalf("type 解析异常: %+v", resp.Items)
+	}
 }

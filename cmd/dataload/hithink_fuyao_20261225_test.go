@@ -4,13 +4,15 @@
 //   - 新 kind 分派与公共 flags（--codes-file/--from-runtime/--api-batch/--period/--limit/
 //     --include-hour）存在，顶层不注册 --codes，既有 --batch 不被占用；
 //   - news-notice 必须显式代码池（--codes-file 或 --from-runtime），无池明确失败；
-//   - fin-statements 每日增量分支在 report_date_ms 未核实前禁用；
+//   - fin-statements 每日增量分支（report_date_ms 披露日语义已核实后启用）筛选缺口票；
 //   - fuyao-eod 遇 daily_limited 立即中止后续步骤（不自动重试）；
 //   - auction-research 只写研究表（ths_auction_research/ths_auction_benchmark），不写其他表。
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/data"
@@ -148,14 +151,100 @@ func TestFuyaoNewsNoticeRequiresPool(t *testing.T) {
 	}
 }
 
-// TestFuyaoFinStatementsIncrementalDisabled 验证每日增量分支在 report_date_ms 核实前禁用。
-func TestFuyaoFinStatementsIncrementalDisabled(t *testing.T) {
-	buf := captureLog(t)
-	if err := cmdHithinkSyncFinStatements(nil, nil, fuyaoFinOpts{incremental: true}); err != nil {
-		t.Fatalf("增量禁用分支应返回 nil，got=%v", err)
+// TestFuyaoFinIncrementalCandidates 验证 report_date_ms 核实后每日财报增量筛选纯函数。
+func TestFuyaoFinIncrementalCandidates(t *testing.T) {
+	if !fuyaoFinReportDateVerified {
+		t.Fatal("fuyaoFinReportDateVerified 应为 true（披露日已与公告日期交叉核实）")
 	}
-	if !strings.Contains(buf.String(), "FUYAO_FIN_INCREMENT_DISABLED") {
-		t.Fatalf("缺 FUYAO_FIN_INCREMENT_DISABLED 日志: %s", buf.String())
+	if got := fuyaoFinExpectedQuarterEnd("20261226"); got != "20260930" {
+		t.Fatalf("20261226 应入库季末=20260930，got=%q", got)
+	}
+	if got := fuyaoFinExpectedQuarterEnd("20261113"); got != "20260630" {
+		t.Fatalf("20261113 应入库季末=20260630，got=%q", got)
+	}
+	msOct31 := time.Date(2026, 10, 31, 12, 0, 0, 0, cntime.Loc).UnixMilli()
+	msRecent := time.Date(2026, 12, 24, 12, 0, 0, 0, cntime.Loc).UnixMilli()
+	states := map[string]store.ThsFinIncomeLatestState{
+		"600519.SH": {MaxReportDateMs: msOct31, MaxPeriodEnd: "20260930"},
+		"000001.SZ": {MaxReportDateMs: msOct31, MaxPeriodEnd: "20260630"},
+		"002594.SZ": {MaxReportDateMs: msRecent, MaxPeriodEnd: "20260930"},
+	}
+	codes := []string{"600519", "000001.SZ", "300750.SZ", "002594.SZ", "600519.SH"}
+	got := fuyaoFinIncrementalPick(codes, states, "20261226")
+	want := []string{"000001.SZ", "002594.SZ", "300750.SZ"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("增量缺口筛选不符: got=%v want=%v", got, want)
+	}
+}
+
+// TestFuyaoSyncRetryBackoff 验证同步层退避：daily_limited 不重试、节流冷却睡至恢复、普通错误直接返回、ctx 取消可中断。
+func TestFuyaoSyncRetryBackoff(t *testing.T) {
+	buf := captureLog(t)
+	calls := 0
+	err := fuyaoSyncRetry(context.Background(), func() error {
+		calls++
+		return data.ErrHithinkDailyLimited
+	})
+	if !errors.Is(err, data.ErrHithinkDailyLimited) || calls != 1 {
+		t.Fatalf("daily_limited 不应重试: calls=%d err=%v", calls, err)
+	}
+	calls = 0
+	plainErr := errors.New("plain")
+	err = fuyaoSyncRetry(context.Background(), func() error { calls++; return plainErr })
+	if !errors.Is(err, plainErr) || calls != 1 {
+		t.Fatalf("普通错误不应重试: calls=%d err=%v", calls, err)
+	}
+	// ErrThrottled Until 已过 → 最小等待 200ms 后重试成功。
+	calls = 0
+	err = fuyaoSyncRetry(context.Background(), func() error {
+		calls++
+		if calls == 1 {
+			return &data.ErrThrottled{Scope: "hithink", Until: cntime.Now().Add(-time.Second)}
+		}
+		return nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("节流恢复后应重试成功: calls=%d err=%v", calls, err)
+	}
+	// 持续 rate_limited 时 ctx 取消应中断 2s 退避计时器。
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	calls = 0
+	err = fuyaoSyncRetry(ctx, func() error { calls++; return data.ErrHithinkRateLimited })
+	if !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
+		t.Fatalf("ctx 取消应中断退避: calls=%d err=%v", calls, err)
+	}
+	if !strings.Contains(buf.String(), "FUYAO_SYNC_RETRY") {
+		t.Fatalf("缺 FUYAO_SYNC_RETRY 日志: %s", buf.String())
+	}
+}
+
+// TestFuyaoFlashStockCodes 验证快讯 tags 归属与标题前缀/显式代码确定性兜底。
+func TestFuyaoFlashStockCodes(t *testing.T) {
+	poolByBare := map[string]string{"600519": "600519.SH", "000001": "000001.SZ"}
+	nameToCode := map[string]string{"贵州茅台": "600519.SH", "平安银行": "000001.SZ"}
+	sp := func(s string) *string { return &s }
+	cases := []struct {
+		name  string
+		title string
+		tags  string
+		want  string
+	}{
+		{"tags_code", "收盘简评", `["600519"]`, "600519.SH"},
+		{"tags_board_only_title_colon", "贵州茅台：三季报营收增长", `["A股"]`, "600519.SH"},
+		{"bracket_prefix", "【平安银行】获北向增持", `["公告"]`, "000001.SZ"},
+		{"explicit_code_in_title", "600519.SH 盘中异动拉升", `["异动"]`, "600519.SH"},
+		{"unknown_prefix_not_matched", "某未知公司：公告", `["A股"]`, ""},
+	}
+	for _, tc := range cases {
+		item := data.HithinkFlashItem{Title: sp(tc.title)}
+		if tc.tags != "" {
+			item.Tags = []json.RawMessage{json.RawMessage(tc.tags)}
+		}
+		got := strings.Join(fuyaoFlashStockCodes(item, poolByBare, nameToCode), ",")
+		if got != tc.want {
+			t.Fatalf("%s: got=%q want=%q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -340,7 +429,7 @@ func TestFuyaoNewsNoticePipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	buf := captureLog(t)
-	if err := cmdHithinkSyncNewsNotice(c, db, fuyaoNewsOpts{since: today, codesFile: cp}); err != nil {
+	if err := cmdHithinkSyncNewsNotice(c, db, fuyaoNewsOpts{since: today, codesFile: cp, withDetail: true}); err != nil {
 		t.Fatalf("news-notice 应成功: %v log=%s", err, buf.String())
 	}
 	count := func(table string) int64 {
@@ -425,3 +514,20 @@ func TestFuyaoHotRankTrendWiring(t *testing.T) {
 }
 
 func jsonInt(v int64) string { return fmt.Sprintf("%d", v) }
+
+// TestFuyaoIsTradingDay 验证交易日历判定（紧凑/带横杠日期兼容）。
+func TestFuyaoIsTradingDay(t *testing.T) {
+	fuyaoNoThrottle(t)
+	c, _ := fuyaoStubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/a-share/calendar/trading-days" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"item":[{"date":"20261225","date_ms":1792876800000},{"date":"2026-12-24","date_ms":1792790400000}]}}`))
+	})
+	ok1, err1 := fuyaoIsTradingDay(context.Background(), c, "20261225")
+	ok2, err2 := fuyaoIsTradingDay(context.Background(), c, "20261226")
+	if err1 != nil || err2 != nil || !ok1 || ok2 {
+		t.Fatalf("交易日判定异常: ok1=%v ok2=%v err1=%v err2=%v", ok1, ok2, err1, err2)
+	}
+}

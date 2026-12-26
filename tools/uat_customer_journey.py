@@ -132,9 +132,11 @@ def self_test_parse():
     assert _message_seen(None, "probe") is False
     print("SELFTEST_PARSE=OK")
 
-def req(method, path, token=None, data=None, ctype="application/json", raw=False, timeout=20, stream=False):
+def req(method, path, token=None, data=None, ctype="application/json", raw=False, timeout=20, stream=False, accept="application/json"):
     url = BASE + path
-    headers = {"Content-Type": ctype, "Accept": "application/json"}
+    # accept 参数仅供模拟浏览器地址栏导航（SPA 回落探测需 text/html，vite/Caddy 才走 index.html 回落）；
+    # 其余 API 请求保持 application/json 不变。
+    headers = {"Content-Type": ctype, "Accept": accept}
     if token: headers["Authorization"] = "Bearer " + token
     body = None
     if data is not None:
@@ -334,7 +336,7 @@ def main():
     cte = H(hd,"content-type")
     isjson = "JSON" if bd[:1]==b'{' else "NONJSON"
     record("未知/api路径→404", st, 404, f"ct={cte} {isjson}")
-    st, hd, bd, ms = req("GET", "/totally/unknown/client/route", token=TOK)
+    st, hd, bd, ms = req("GET", "/totally/unknown/client/route", token=TOK, accept="text/html")
     # Caddy SPA try_files 回落后，未知非 /api 路径统一回 index.html（200）
     cte = H(hd,"content-type")
     record("未知非/api路由→SPA回落200", st, 200, f"ct={cte[:24]} spa-fallback")

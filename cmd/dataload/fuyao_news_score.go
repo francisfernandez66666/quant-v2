@@ -15,8 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"quant-trading-v2/internal/auth"
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/llm"
 	"quant-trading-v2/internal/llmcfg"
@@ -68,15 +70,34 @@ const fuyaoNewsScoreSystem = "你是A股公告/快讯风险分类器。只输出
 	"负面事件（立案、处罚、违规、减持、预亏、亏损、退市风险、诉讼、冻结、下修等）给高分；中性或正面给0。"
 
 // fuyaoNewsScorer 评分器：LLM 可用时走 LLM，否则/失败降级规则；同一次运行内按 key 去重缓存。
+// fuyaoNewsLLMMaxCallsPerRun / fuyaoNewsLLMBudget 限制单次 news-notice 同步的 LLM 调用上限与墙钟预算：
+// 运营模型常为推理模型（单次超时保底 120s），若对数千条公告/快讯逐条无上限串行调 LLM，
+// 会在落 ths_stock_news_daily 前打穿 systemd TimeoutStartSec（盘前 900s/盘后 1800s）。
+// 超出预算后确定性降级为规则分（src=rule），绝不阻断落库，也不吞掉已完成的 LLM 分。
+const (
+	fuyaoNewsLLMMaxCallsPerRun = 20
+	fuyaoNewsLLMBudget         = 60 * time.Second
+)
+
 type fuyaoNewsScorer struct {
-	llmClient *llm.Client
-	model     string
-	cache     map[string]fuyaoNewsScore
+	llmClient     *llm.Client
+	model         string
+	cache         map[string]fuyaoNewsScore
+	maxLLMCalls   int
+	llmBudget     time.Duration
+	llmDeadline   time.Time
+	llmCalls      int
+	llmStopLogged bool
 }
 
 // newFuyaoNewsScorer 经 llmcfg 权威链装配 LLM；无 key/初始化失败时返回纯规则评分器。
 func newFuyaoNewsScorer() *fuyaoNewsScorer {
-	s := &fuyaoNewsScorer{cache: map[string]fuyaoNewsScore{}}
+	s := &fuyaoNewsScorer{
+		cache:       map[string]fuyaoNewsScore{},
+		maxLLMCalls: fuyaoNewsLLMMaxCallsPerRun,
+		llmBudget:   fuyaoNewsLLMBudget,
+		llmDeadline: cntime.Now().Add(fuyaoNewsLLMBudget),
+	}
 	dir := strings.TrimSpace(os.Getenv("QUANT_DATA_DIR"))
 	if dir == "" {
 		dir = llmcfg.DefaultDataDir()
@@ -143,17 +164,31 @@ func (s *fuyaoNewsScorer) scoreLLM(title, body string) (fuyaoNewsScore, bool) {
 	return fuyaoNewsScore{Neg: parsed.Neg || score > 0, AbsScore: score, Src: "llm", ModelVersion: &model}, true
 }
 
-// Score 对单条文本评分（key 为空不去重）；LLM 失败自动降级规则。
+// Score 对单条文本评分（key 为空不去重）；LLM 调用受单次运行预算/次数上限约束，超预算或失败自动降级规则。
 func (s *fuyaoNewsScorer) Score(key, title, body string) fuyaoNewsScore {
 	if key != "" {
 		if v, ok := s.cache[key]; ok {
 			return v
 		}
 	}
-	res, ok := s.scoreLLM(title, body)
-	if !ok {
-		res = fuyaoRuleNewsScore(title, body)
+	if s.llmClient != nil {
+		allow := s.maxLLMCalls > 0 && s.llmCalls < s.maxLLMCalls &&
+			(s.llmDeadline.IsZero() || cntime.Now().Before(s.llmDeadline))
+		if allow {
+			s.llmCalls++
+			if res, ok := s.scoreLLM(title, body); ok {
+				if key != "" {
+					s.cache[key] = res
+				}
+				return res
+			}
+		} else if !s.llmStopLogged {
+			s.llmStopLogged = true
+			log.Printf("FUYAO_NEWS_LLM_BUDGET_STOP llm_calls=%d max_calls=%d budget=%s",
+				s.llmCalls, s.maxLLMCalls, s.llmBudget)
+		}
 	}
+	res := fuyaoRuleNewsScore(title, body)
 	if key != "" {
 		s.cache[key] = res
 	}

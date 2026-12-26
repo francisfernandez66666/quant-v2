@@ -477,15 +477,15 @@ func (c *HithinkClient) FlashList(ctx context.Context, tagID, seq string) ([]Hit
 
 // HithinkTimelineItem 个股分时新闻条目。
 type HithinkTimelineItem struct {
-	ID            string  `json:"id"`
-	Type          *string `json:"type"`
-	Title         *string `json:"title"`
-	Author        *string `json:"author"`
-	Source        *string `json:"source"`
-	Summary       *string `json:"summary"`
-	PublishTimeMs *int64  `json:"publish_time_ms"`
-	JumpURL       *string `json:"jump_url"`
-	PicURL        *string `json:"pic_url"`
+	ID            string            `json:"id"`
+	Type          hithinkFlexString `json:"type"` // 实响应为数字（如 1/2），兼容字符串/null
+	Title         *string           `json:"title"`
+	Author        *string           `json:"author"`
+	Source        *string           `json:"source"`
+	Summary       *string           `json:"summary"`
+	PublishTimeMs *int64            `json:"publish_time_ms"`
+	JumpURL       *string           `json:"jump_url"`
+	PicURL        *string           `json:"pic_url"`
 }
 
 // HithinkTimelineResp 个股分时新闻响应（offset 原样续传，按 items[].id 去重）。

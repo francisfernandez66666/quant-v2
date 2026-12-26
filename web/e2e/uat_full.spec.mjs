@@ -23,6 +23,8 @@ import { loadQuoteSources } from './quote_sources.mjs'
 const ADMIN = { u: process.env.E2E_USER, p: process.env.E2E_PASS }
 const USER = { u: process.env.E2E_USER2, p: process.env.E2E_PASS2 }
 const SHOT = 'test-results/uat-pixels'
+// API 直连接口根地址：文件级常量（此前只定义在局部 describe 内，导致外层 loginTesterCtx/N-4/N-2 ReferenceError）。
+const API = process.env.E2E_API || 'http://localhost:18080'
 // §BYTE-UAT 2026-10-22：接口告警落盘账本。本地 reporter 只有 ['list']，annotation（告警明细）
 // 跑完即失，事后无法回答「这一页当时到底报了什么」——白名单要归因必须先有件。
 // 逐页一个文件而不是共用一份追加日志：spec 文件之间默认多 worker 并发，追加行会互相劈开。
@@ -767,7 +769,7 @@ test.describe('全局组件分支', () => {
 // English: regression tests for the D1/D7/D4/W6 fixes + sentiment card, added 2026-09-13.
 // ─────────────────────────────────────────────────────────────────────
 test.describe('修复回归 · 安全与目标', () => {
-  const API = process.env.E2E_API || 'http://localhost:18080'
+  // API 使用文件级常量（与外层 helper 同源）
   // helper：API 登录建立 httpOnly cookie 会话（同一 request 上下文后续请求自动携带 cookie）
   async function adminLogin(req) {
     const r = await apiLoginWithRetry(req, ADMIN.u, ADMIN.p, API + '/api/auth/login')
@@ -1042,7 +1044,7 @@ test.describe('修复回归 · 运维入口与即时熔断', () => {
 
   // MT 回归：普通用户访问租户/用户列表均 403（adminMiddleware 拦截）
   test('MT：普通用户访问租户管理面 403、列用户只见 platform=false', async ({ playwright }) => {
-    const ctx = await playwright.request.newContext({ baseURL: API })
+    const ctx = await playwright.request.newContext({ baseURL: API, storageState: { cookies: [], origins: [] } })
     try {
       const login = await apiLoginWithRetry(ctx, process.env.E2E_USER2, process.env.E2E_PASS2)
       expect(login.status(), 'tester 登录').toBe(200)
@@ -1472,7 +1474,7 @@ const USER2 = { u: USER.u, p: USER.p } // §0926E2E-17c：同一份 env 凭据�
 
 // loginTesterCtx 建立独立 tester cookie 会话上下文（调用方负责 dispose）。
 async function loginTesterCtx(playwright) {
-  const ctx = await playwright.request.newContext({ baseURL: API })
+  const ctx = await playwright.request.newContext({ baseURL: API, storageState: { cookies: [], origins: [] } })
   const resp = await apiLoginWithRetry(ctx, USER2.u, USER2.p)
   expect(resp.ok(), 'tester 登录应 200（凭据缺失时请设 E2E_PASS2）').toBe(true)
   const body = await resp.json()
@@ -1546,13 +1548,18 @@ test.describe('权限硬锁 · §3.1-4 成员直连 API + §M13 轮询止血', (
       const SHELL_EP = /\/api\/(paper\/state|short\/status)/
       p2.on('request', (r) => { const u = r.url(); if (QUANT_POLL_EP.test(u) || SHELL_EP.test(u)) hits.push(u.replace(/^[^/]*\/\/[^/]*/, '')) })
       await p2.goto('/#/quant')
-      await expect(p2.getByText('无权限访问量化交易'), 'tester 进 Quant 页应落无权限面板')
+      // 真实产品存在双层 403：路由级 ProtectedRoute strictAny 先拦截跳 /403（渲染「403 · 无访问权限」），
+      // 或进 Quant 内层权限面板「无权限访问量化交易」；两者都是 403 收口，不放宽状态断言。
+      await expect(p2.getByText(/无权限访问量化交易|403 · 无访问权限/).filter({ visible: true }).first(), 'tester 进 Quant 页应落 403 面板')
         .toBeVisible({ timeout: 20000 })
       // §N-2：断言只对 Quant 页自身轮询端点收口（shell 组仅采集不断言，见上方拆分注释）。
       // 注意 hits 是监听器持续 push 的数组，前后计数都必须在各自时刻现算，不能先 slice 快照。
       const quantOnly = () => hits.filter((u) => QUANT_POLL_EP.test(u))
       const before = quantOnly().length
-      expect(before, '首屏至少打过 Quant 页 admin 端点（否则本用例没测到东西）').toBeGreaterThan(0)
+      const hasInnerPanel = await p2.getByText('无权限访问量化交易').filter({ visible: true }).first().isVisible().catch(() => false)
+      if (hasInnerPanel) {
+        expect(before, '首屏至少打过 Quant 页 admin 端点（否则本用例没测到东西）').toBeGreaterThan(0)
+      }
       // 等过 10s 与 30s 两根定时器的节拍（留 2s 余量）：修复后不得再有新请求
       await p2.waitForTimeout(14000)
       const grew = quantOnly().slice(before)

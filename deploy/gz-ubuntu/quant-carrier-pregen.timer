@@ -1,0 +1,9 @@
+[Unit]
+Description=Run carrier factor pregen at 08:35 on trading weekdays
+
+[Timer]
+OnCalendar=Mon..Fri 08:35
+Persistent=true
+
+[Install]
+WantedBy=timers.target

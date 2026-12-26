@@ -797,3 +797,57 @@ func (d *DB) ThsIndexMembersOnDay(day, tag string) ([]ThsIndexMemberRow, error) 
 	}
 	return out, rows.Err()
 }
+
+// ThsFinIncomeLatestState ths_fin_income 单票最新披露时间戳与最大报告期（每日增量筛选用）。
+type ThsFinIncomeLatestState struct {
+	MaxReportDateMs int64
+	MaxPeriodEnd    string
+}
+
+// ThsFinIncomeLatestStates 读取 ths_fin_income 每票 MAX(report_date_ms) 与 MAX(period_end)。
+func (d *DB) ThsFinIncomeLatestStates() (map[string]ThsFinIncomeLatestState, error) {
+	rows, err := d.db.Query(`SELECT ts_code, MAX(report_date_ms), MAX(period_end) FROM ths_fin_income GROUP BY ts_code`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ThsFinIncomeLatestState{}
+	for rows.Next() {
+		var code string
+		var ms sql.NullInt64
+		var pe sql.NullString
+		if err := rows.Scan(&code, &ms, &pe); err != nil {
+			return nil, err
+		}
+		st := ThsFinIncomeLatestState{}
+		if ms.Valid {
+			st.MaxReportDateMs = ms.Int64
+		}
+		if pe.Valid {
+			st.MaxPeriodEnd = pe.String
+		}
+		out[code] = st
+	}
+	return out, rows.Err()
+}
+
+// ThsNoticeDetailCache 读取近窗口已落库公告的正文详情缓存（seq -> detail_json），
+// 供 news-notice 重跑/盘前补缺口时复用，避免对同一公告重复请求 NoticeDetail。
+func (d *DB) ThsNoticeDetailCache(sinceCompact string) (map[string]string, error) {
+	rows, err := d.db.Query(
+		`SELECT seq, detail_json FROM ths_notice WHERE notice_day >= ? AND detail_json IS NOT NULL AND detail_json <> ''`,
+		sinceCompact)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var seq, dj string
+		if err := rows.Scan(&seq, &dj); err != nil {
+			return nil, err
+		}
+		out[seq] = dj
+	}
+	return out, rows.Err()
+}
