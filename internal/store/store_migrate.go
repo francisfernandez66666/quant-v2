@@ -1212,14 +1212,8 @@ func (d *DB) migrate() error {
 		{"research_candidates", "auto_decision", "ALTER TABLE research_candidates ADD COLUMN auto_decision TEXT NOT NULL DEFAULT ''"},
 		{"research_candidates", "auto_decided_at", "ALTER TABLE research_candidates ADD COLUMN auto_decided_at TEXT NOT NULL DEFAULT ''"},
 	} {
-		has, err := d.hasColumn(mig.table, mig.column)
-		if err != nil {
-			return err
-		}
-		if !has {
-			if _, err := d.db.Exec(mig.ddl); err != nil {
-				return fmt.Errorf("store migrate add column: %w", err)
-			}
+		if err := d.ensureColumn(mig.table, mig.column, mig.ddl); err != nil {
+			return fmt.Errorf("store migrate add column: %w", err)
 		}
 	}
 	// §FILL-AMEND（2026-09-23）人工勘误表 + 读取侧收敛视图 fills_effective。
@@ -1242,14 +1236,14 @@ func (d *DB) migrate() error {
 	// §失败重排队：requeue_seq 单调尾键列（旧库增量迁移，幂等）。
 	// English: failure-requeue tail-key column, added to pre-existing DBs idempotently.
 	if ok, err := d.hasColumn("research_tasks", "requeue_seq"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN requeue_seq INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN requeue_seq INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.requeue_seq: %w", err)
 		}
 	}
 	// §P1-11 失败重试计数上限列（旧库增量迁移，幂等）。
 	// English: P1-11 failure retry counter column, added to pre-existing DBs idempotently.
 	if ok, err := d.hasColumn("research_tasks", "retry_count"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.retry_count: %w", err)
 		}
 	}
@@ -1258,7 +1252,7 @@ func (d *DB) migrate() error {
 	// English: cause-independent lifetime requeue counter; idempotent ALTER, defaults to 0 so
 	// pre-existing rows are never parked on sight right after the migration.
 	if ok, err := d.hasColumn("research_tasks", "requeue_total"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN requeue_total INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN requeue_total INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.requeue_total: %w", err)
 		}
 	}
@@ -1267,12 +1261,12 @@ func (d *DB) migrate() error {
 	// 旧库增量迁移，幂等；默认 ''/0＝历史任务本夜从零起算，不会一上线就被预算闸卡住。
 	// English: per-night occupancy ledger columns, idempotent ALTER with neutral defaults.
 	if ok, err := d.hasColumn("research_tasks", "night_day"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN night_day TEXT NOT NULL DEFAULT ''`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN night_day TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.night_day: %w", err)
 		}
 	}
 	if ok, err := d.hasColumn("research_tasks", "night_used_min"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN night_used_min INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN night_used_min INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.night_used_min: %w", err)
 		}
 	}
@@ -1282,12 +1276,12 @@ func (d *DB) migrate() error {
 	// English: yield-gate columns — the consecutive non-completion streak and the deferral
 	// target day; idempotent ALTER with neutral defaults.
 	if ok, err := d.hasColumn("research_tasks", "unfinished_streak"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN unfinished_streak INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN unfinished_streak INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.unfinished_streak: %w", err)
 		}
 	}
 	if ok, err := d.hasColumn("research_tasks", "defer_day"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN defer_day TEXT NOT NULL DEFAULT ''`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN defer_day TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.defer_day: %w", err)
 		}
 	}
@@ -1296,12 +1290,12 @@ func (d *DB) migrate() error {
 	// English: M14 same-cause breaker columns — last error fingerprint and its consecutive-failure
 	// streak; added to pre-existing DBs idempotently.
 	if ok, err := d.hasColumn("research_tasks", "fail_fp"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN fail_fp TEXT NOT NULL DEFAULT ''`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN fail_fp TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.fail_fp: %w", err)
 		}
 	}
 	if ok, err := d.hasColumn("research_tasks", "fail_streak"); err == nil && !ok {
-		if _, err := d.db.Exec(`ALTER TABLE research_tasks ADD COLUMN fail_streak INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if err := d.execAddColumn(`ALTER TABLE research_tasks ADD COLUMN fail_streak INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("store migrate research_tasks.fail_streak: %w", err)
 		}
 	}
@@ -1465,6 +1459,40 @@ func (d *DB) tableExists(table string) (bool, error) {
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// isDuplicateColumnErr 判断 SQLite ALTER 是否因列已存在而失败。
+// §ADJ-OPS 生产复盘（2026-12-26）：quant 与 quant-research 重启时同时 Open 同一个
+// trading.db；两进程都在 hasColumn 看到新列缺失后各自 ALTER，后执行者拿到
+// `duplicate column name`，导致 quant 整个研究库接入失败（/readyz db=false）。
+func isDuplicateColumnErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "duplicate column")
+}
+
+// execAddColumn 执行补列 DDL，并把并发迁移产生的 duplicate column 视为幂等成功。
+func (d *DB) execAddColumn(ddl string) error {
+	if _, err := d.db.Exec(ddl); err != nil {
+		if isDuplicateColumnErr(err) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// ensureColumn 幂等补列：先探列，缺失才 ALTER；并发失败按列已补齐收口。
+func (d *DB) ensureColumn(table, column, ddl string) error {
+	has, err := d.hasColumn(table, column)
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	return d.execAddColumn(ddl)
 }
 
 // hasColumn 判断表是否已含某列（用于旧库增量迁移幂等）。

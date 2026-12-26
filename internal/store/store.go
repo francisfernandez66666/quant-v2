@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（driver 名 "sqlite"）
 )
@@ -53,6 +54,23 @@ func Open(dbPath string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("store mkdir: %v", err)
 	}
+	// §ADJ-OPS 并发迁移串行化（2026-12-26 生产复盘）：quant 与 quant-research 同时重启时
+	// 两进程并发执行 Open 的建表/补列迁移，SQLite 会报 duplicate column / schema changed /
+	// database is locked，导致 quant 整个研究库接入失败。以库旁 .migrate.lock 的跨进程 flock
+	// 串行化整段 Open 迁移（含 ensure*Column 与 schemaVersion 盖戳）；后到者等待后看到最新列面。
+	lockPath := dbPath + ".migrate.lock"
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("store migrate lock open %s: %v", lockPath, err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lockFile.Close()
+		return nil, fmt.Errorf("store migrate lock flock %s: %v", lockPath, err)
+	}
+	defer func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+	}()
 	// busy_timeout 避免多进程（dataload 与回测）并发写时报 database is locked；
 	// WAL 提升并发读写吞吐。English: busy_timeout avoids "database is locked" across the
 	// dataload/backtest processes; WAL boosts concurrent read/write throughput.
