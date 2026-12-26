@@ -1,6 +1,7 @@
 package research
 
 import (
+	"quant-trading-v2/internal/testutil"
 	"testing"
 
 	"quant-trading-v2/internal/factor"
@@ -14,8 +15,6 @@ func TestAmihud20AssemblyNotBlank(t *testing.T) {
 	db := seedDB(t)
 	dailyCols := []string{"ts_code", "trade_date", "open", "high", "low", "close", "vol", "amount"}
 	var rows []map[string]any
-	adjCols := []string{"ts_code", "trade_date", "adj_factor"}
-	var adj []map[string]any
 	base := 20260101
 	for i := 0; i < 30; i++ {
 		// 用连续自然日凑 30 根（store 只按日期字符串排序，不校验交易日）。
@@ -23,14 +22,11 @@ func TestAmihud20AssemblyNotBlank(t *testing.T) {
 		n := base + i
 		d = itoa(n)
 		rows = append(rows, dailyRows("000001.SZ", d, 10+float64(i)*0.1, 1000+float64(i)))
-		adj = append(adj, map[string]any{"ts_code": "000001.SZ", "trade_date": d, "adj_factor": 1.0})
 	}
 	if _, err := db.InsertRows("daily", dailyCols, rows); err != nil {
 		t.Fatalf("插入 daily: %v", err)
 	}
-	if _, err := db.InsertRows("adj_factor", adjCols, adj); err != nil {
-		t.Fatalf("插入 adj_factor: %v", err)
-	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 	d, _ := factor.Get("Amihud20")
 	p, err := BuildPanel(db, "000001.SZ", "20260101", "20260130", []factor.Def{d})
 	if err != nil {

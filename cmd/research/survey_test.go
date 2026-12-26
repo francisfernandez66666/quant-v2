@@ -60,7 +60,6 @@ func buildSurveyFixtureDB(t *testing.T) (*store.DB, string, []string, string) {
 
 	dates := fixtureTradingDays(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), 160)
 	var daily []store.ThsDailyRow
-	var factors []store.ThsAdjFactorRow
 	mk := func(tsCode string, growth float64) {
 		// 指数趋势 + 正弦扰动：纯线性价格会让 Mom20 单调递减（末值分位恒 0、永不触发），
 		// 必须让动量序列有起伏才能驱动回放路径。
@@ -73,7 +72,6 @@ func buildSurveyFixtureDB(t *testing.T) (*store.DB, string, []string, string) {
 				TsCode: tsCode, TradeDate: dt, Open: open, High: high, Low: low, Close: p,
 				Vol: 1e6 + float64(i)*1000, Amount: 1e6 * p,
 			})
-			factors = append(factors, store.ThsAdjFactorRow{TsCode: tsCode, TradeDate: dt, Factor: 1.0})
 		}
 	}
 	mk("600001.SH", 0.0015) // 缓涨+波动：Mom20 分位有高点 → fac_t1 有触发
@@ -81,8 +79,10 @@ func buildSurveyFixtureDB(t *testing.T) (*store.DB, string, []string, string) {
 	if _, err := db.UpsertThsDailyRows(daily); err != nil {
 		t.Fatalf("insert ths_daily: %v", err)
 	}
-	if _, err := db.UpsertThsAdjFactorRows(factors); err != nil {
-		t.Fatalf("insert ths_adj_factor: %v", err)
+	if _, err := db.RebuildThsAdjFactors(store.ThsAdjRebuildOpts{
+		Codes: []string{"600001.SH", "600002.SH"}, DataVersion: "dv-survey-001",
+	}); err != nil {
+		t.Fatalf("rebuild ths adj factors: %v", err)
 	}
 	return db, dbPath, []string{"600001.SH", "600002.SH"}, dates[len(dates)-1]
 }
@@ -169,8 +169,8 @@ func TestStrategySurveyArtifact(t *testing.T) {
 			t.Errorf("缺少记录 %s（得到 %d 条）", id, len(art.Records))
 		}
 	}
-	if art.AdjBasisCurrent != research.AdjBaselineVersion {
-		t.Errorf("口径基准应为 %s，得到 %s", research.AdjBaselineVersion, art.AdjBasisCurrent)
+	if cur, ok := research.CurrentAdjBasis(); !ok || art.AdjBasisCurrent != cur.Tag {
+		t.Errorf("口径基准应为当前动态 tag，得到 %q (current=%v)", art.AdjBasisCurrent, cur)
 	}
 
 	// 回放走通了：启用条目须有触发（600001 缓涨 + 门槛 55），且期望为正。

@@ -14,8 +14,8 @@ import "testing"
 // English: asserts 28 rules and the shape of the 28th.
 func TestDefaultAlertRulesCount(t *testing.T) {
 	rules := DefaultAlertRules()
-	if len(rules) != 31 {
-		t.Fatalf("告警规则应为 31 条（§OPS-MATURITY ④ 起，2026-12-11 加第 31 条 settle_auto_halt），实际 %d 条", len(rules))
+	if len(rules) != 34 {
+		t.Fatalf("告警规则应为 34 条（§ADJ-OPS 2026-12-26 起，第 32-34 条 adj_audit_failed/adj_audit_stale/adj_shadow_mismatch），实际 %d 条", len(rules))
 	}
 	var hit *AlertRule
 	for i := range rules {

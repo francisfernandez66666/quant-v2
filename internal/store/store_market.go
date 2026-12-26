@@ -3,8 +3,10 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
+	"math"
 	"quant-trading-v2/internal/cntime"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（driver 名 "sqlite"）
@@ -27,6 +29,13 @@ func (d *DB) MaxTradeDate(table, tsCode string) (string, error) {
 // MaxTradeDateAll 返回某行情表全局最近交易日（全部股票），无数据返回空串。
 // （MaxTradeDateAll returns the latest trade date across all stocks in a bar table.）
 func (d *DB) MaxTradeDateAll(table string) (string, error) {
+	// §ADJ 白名单：只允许行情/因子类表；旧 adj_factor 已归档，不再出现在可查询表集合。
+	switch table {
+	case "daily", "daily_basic", "stk_limit", "index_daily", "ths_daily", "ths_adj_factor",
+		"ths_daily_stage", "ths_adj_factor_stage":
+	default:
+		return "", fmt.Errorf("store max trade date: table %q not allowed", table)
+	}
 	query := fmt.Sprintf("SELECT MAX(trade_date) FROM %s", table)
 	var v sql.NullString
 	if err := d.db.QueryRow(query).Scan(&v); err != nil {
@@ -255,6 +264,7 @@ type StockMetaStats struct {
 }
 
 // StockMetaStats 读取基础信息表的统计读数（字段含义见 StockMetaStats），错误原样上抛。
+// 时点池扩展读数与带覆盖率版本在 pit.go：StockMetaPITStats / UniverseAtWithStats。
 func (d *DB) StockMetaStats() (StockMetaStats, error) {
 	var s StockMetaStats
 	err := d.db.QueryRow(`SELECT COUNT(*),
@@ -277,100 +287,23 @@ func (d *DB) ReadyStockCount() (int, error) {
 }
 
 // HfqBars 读取某股票 hfq 后复权日线（升序）。
-// 数据源路由开关（PrimarySourceThsDaily / ThsFactorsReady）已收为包内私有，
-// 唯一写入口见 source_routing.go 的 ConfigureSource / ConfigureSourceFromFile；
-// 本文件只经 useThsDaily()/useThsHfq() 读取。
-// 注意：门禁未过时 hfq 仍走旧表——ths 复权因子尚在草稿态（对账门禁未过，见
-// docs/HITHINK_DATA_SOURCE_PLAN.md §6.3）。
-//
-// 换算：hfq_close = close * adj_factor（基座因子在收益率/动量等比例型因子里自然抵消；
-// 价格类因子如 MA/52周高距在同一基准下自洽，不影响相对结论）。
-// （HfqBars reads a stock's hfq back-adjusted daily bars (ascending). hfq_close = close * adj_factor;
-// the base factor cancels in ratio-based factors and stays self-consistent for price factors.）
+// §ADJ-HITHINK §5.2：唯一源 hithink（ths_daily × ths_adj_factor）；
+// 路由未就绪（primary_source!=hithink 或 ths_factors_ready=false）显式 ErrAdjSourceNotReady。
+// 旧 adj_factor 已于 2026-12-26 归档，禁止回退旧表或按 1.0 兜底。
 func (d *DB) HfqBars(tsCode, start, end string) ([]Bar, error) {
-	// §数据源路由：主源=hithink 且复权门禁通过 → ths 双表 join；
-	// 否则走旧表（baostock）——因子口径未定稿前绝不混用两套复权体系。
-	if useThsHfq() {
-		var n int
-		if err := d.db.QueryRow(`SELECT COUNT(*) FROM ths_adj_factor WHERE ts_code=?`,
-			tsCode).Scan(&n); err == nil && n > 0 {
-			return d.thsHfqBars(tsCode, start, end)
-		}
+	if !useThsHfq() {
+		return nil, ErrAdjSourceNotReady
 	}
-	// 主源路径：日线 × 复权因子（缺因子按 1 兜底），后复权口径计算。
-	//
-	// §ADJ(P0-A 20260922)：adj_factor 是【事件稀疏点】表——写入口 cmd/dataload/baostock.go
-	// （bsLoadStockTables 的 adjRows 构造处、bsLoadAdjFactor 专项补齐处）存的 trade_date =
-	// normDate(dividoperatedate)（分红实施日），一只票一年通常只有 0~3 行，而不是每个交易日一行。
-	// 因此因子必须**前向填充**：取"不晚于该交易日的最近一个事件日"的因子
-	// （与同包 ths_tables.go 的 LegacyAdjFactorAt 语义严格一致）。
-	// 若写成等值 JOIN（因子日 == 行情日），非除权日全部落空 → COALESCE 兜成 1 →
-	// **后复权价退化为不复权价**，回测/因子研究/图表复权口径全链路失真——这正是本处缺陷。
-	// 允许例外：allow-legacy-adj-join-eq —— 本函数为前向填充的合法实现点，注释中出现的
-	// "因子日 == 行情日" 仅为反面说明，SQL 内不含等值 JOIN 形态。
-	query := `SELECT d.trade_date,
-		COALESCE(d.open,0), COALESCE(d.high,0), COALESCE(d.low,0), COALESCE(d.close,0),
-		COALESCE(d.vol,0), COALESCE(d.amount,0),
-		COALESCE((SELECT a.adj_factor FROM adj_factor a
-		          WHERE a.ts_code=d.ts_code AND a.trade_date<=d.trade_date
-		          ORDER BY a.trade_date DESC LIMIT 1), 1) AS adj
-		FROM daily d
-		WHERE d.ts_code=? AND d.trade_date>=? AND d.trade_date<=?
-		ORDER BY d.trade_date`
-	rows, err := d.db.Query(query, tsCode, start, end)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Bar
-	// 逐行按复权因子换算：hfc_close = close × adj_factor（量能不换算）。
-	for rows.Next() {
-		var b Bar
-		var adj float64
-		if err := rows.Scan(&b.Date, &b.Open, &b.High, &b.Low, &b.Close, &b.Vol, &b.Amount, &adj); err != nil {
-			return nil, err
-		}
-		// hfq 换算：价格类按复权因子等比缩放；量能不需复权
-		b.Open *= adj
-		b.High *= adj
-		b.Low *= adj
-		b.Close *= adj
-		out = append(out, b)
-	}
-	return out, rows.Err()
+	return d.thsHfqBars(tsCode, start, end)
 }
 
 // RawBars 读取某股票未复权日线（升序），供回测按真实成交价撮合。
-// （RawBars reads a stock's unadjusted daily bars for realistic backtest fills.）
+// §ADJ-HITHINK §5.2：唯一源 hithink（ths_daily），未就绪返回 ErrAdjSourceNotReady，不回退 daily。
 func (d *DB) RawBars(tsCode, start, end string) ([]Bar, error) {
-	// §数据源路由：主源=同花顺（新）且该股有 ths 数据 → 读 ths_daily；
-	// 无数据回退旧 daily 表（缺口登记重试队列的 provenance 机制随 Phase E 补齐）。
-	if useThsDaily() {
-		var n int
-		if err := d.db.QueryRow(`SELECT COUNT(*) FROM ths_daily WHERE ts_code=? AND trade_date<=?`,
-			tsCode, end).Scan(&n); err == nil && n > 0 {
-			return d.thsRawBars(tsCode, start, end)
-		}
+	if !useThsDaily() {
+		return nil, ErrAdjSourceNotReady
 	}
-	// 旧表路径：直读 daily 未复权行情（供回测真实成交价撮合）。
-	query := `SELECT trade_date,
-		COALESCE(open,0), COALESCE(high,0), COALESCE(low,0), COALESCE(close,0),
-		COALESCE(vol,0), COALESCE(amount,0)
-		FROM daily WHERE ts_code=? AND trade_date>=? AND trade_date<=? ORDER BY trade_date`
-	rows, err := d.db.Query(query, tsCode, start, end)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Bar
-	for rows.Next() {
-		var b Bar
-		if err := rows.Scan(&b.Date, &b.Open, &b.High, &b.Low, &b.Close, &b.Vol, &b.Amount); err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
+	return d.thsRawBars(tsCode, start, end)
 }
 
 // thsRawBars 读同花顺（新）日K（升序），形状与 RawBars 一致。
@@ -397,42 +330,208 @@ func (d *DB) thsRawBars(tsCode, start, end string) ([]Bar, error) {
 }
 
 // thsHfqBars 读同花顺（新）日K×因子的后复权序列（hfq_close = close × factor）。
-//
-// §ADJ 两源同核对（P0-A 20260922 施工核实，以代码为准不看文档）：
-// ths_adj_factor 的**唯一写入口** cmd/dataload/hithink_sync.go 的 cmdHithinkSyncAdjFactors：
-//   - 先 `db.ThsDatesSince(code, since)` 取该标的窗口内**全部交易日**；
-//   - 再对每个交易日 `batch = append(batch, ThsAdjFactorRow{TsCode, TradeDate: dt, Factor: cur})`
-//     逐日物化**累计**因子（cur 只在跨过除权事件时乘一次乘数，之后原样续写到下一个事件日）。
-//
-// 即 ths 侧是【日粒度全覆盖的累计值】，与 baostock 侧的【事件稀疏点】形态根本不同 ⇒
-// 这里的等值 JOIN 语义**正确**，不需要前向填充（若强行改成子查询反而掩盖"因子未按日物化"
-// 的数据缺陷）。允许例外：allow-legacy-adj-join-eq —— 等值 JOIN 作用于 ths_adj_factor
-// （日累计全覆盖表），不是事件稀疏的 adj_factor。
-// 已知覆盖缺口（门禁放行前须补，本次登记不修）：hithink_sync 只为"窗口内有事件"的标的展开
-// （无事件即 continue，与同文件"无事件也物化恒等基线行"的注释不符），且只覆盖 since 之后
-// 的日期 —— 门禁切换后，跨 since 之前的区间会被这条内连接丢行。
+// §5.2 读侧不变量：窗口内每行因子必须存在、合法；含边界日前收/因子；
+// meta 与 data_versions 版本一致；CheckThsAdjSeries 通过后才返回 bars；任何异常 fail-closed。
 func (d *DB) thsHfqBars(tsCode, start, end string) ([]Bar, error) {
-	// ths_daily JOIN ths_adj_factor：价格类在 SQL 层直接乘因子做后复权（量能不换算）。
-	query := `SELECT b.trade_date,
-		COALESCE(b.open,0)*f.factor, COALESCE(b.high,0)*f.factor,
-		COALESCE(b.low,0)*f.factor, COALESCE(b.close,0)*f.factor,
-		COALESCE(b.vol,0), COALESCE(b.amount,0)
-		FROM ths_daily b JOIN ths_adj_factor f ON f.ts_code=b.ts_code AND f.trade_date=b.trade_date
-		WHERE b.ts_code=? AND b.trade_date>=? AND b.trade_date<=? ORDER BY b.trade_date`
-	rows, err := d.db.Query(query, tsCode, start, end)
+	rows, err := d.db.Query(`SELECT trade_date,
+		COALESCE(open,0), COALESCE(high,0), COALESCE(low,0), COALESCE(close,0),
+		COALESCE(vol,0), COALESCE(amount,0)
+		FROM ths_daily WHERE ts_code=? AND trade_date>=? AND trade_date<=? ORDER BY trade_date`,
+		tsCode, start, end)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []Bar
+	var rawBars []Bar
+	var dates []string
+	closes := map[string]float64{}
 	for rows.Next() {
 		var b Bar
 		if err := rows.Scan(&b.Date, &b.Open, &b.High, &b.Low, &b.Close, &b.Vol, &b.Amount); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out = append(out, b)
+		rawBars = append(rawBars, b)
+		dates = append(dates, b.Date)
+		closes[b.Date] = b.Close
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(rawBars) == 0 {
+		return []Bar{}, nil
+	}
+
+	// 1) 窗口因子映射（缺失立即 ErrAdjMissing，不返回部分 bars）。
+	fmap := map[string]float64{}
+	fr, err := d.db.Query(`SELECT trade_date, factor FROM ths_adj_factor
+		WHERE ts_code=? AND trade_date>=? AND trade_date<=?`, tsCode, start, end)
+	if err != nil {
+		return nil, err
+	}
+	for fr.Next() {
+		var dt string
+		var f float64
+		if err := fr.Scan(&dt, &f); err != nil {
+			fr.Close()
+			return nil, err
+		}
+		fmap[dt] = f
+	}
+	if err := fr.Err(); err != nil {
+		fr.Close()
+		return nil, err
+	}
+	fr.Close()
+	winFactors := make([]float64, len(dates))
+	for i, dt := range dates {
+		f, ok := fmap[dt]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s %s", ErrAdjMissing, tsCode, dt)
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+			return nil, &ThsAdjSanityError{TsCode: tsCode, Issues: []ThsAdjIssue{{
+				TsCode: tsCode, Date: dt, Reason: "nonpositive_factor", Detail: fmt.Sprintf("factor=%v", f),
+			}}}
+		}
+		winFactors[i] = f
+	}
+
+	// 2) 版本与 meta 校验。
+	active, err := d.ActiveDataVersion("ths_adj_factor")
+	if err != nil {
+		return nil, fmt.Errorf("store: ths adj active data version unavailable: %w", err)
+	}
+	var metaVersion, firstDate, lastDate string
+	var metaRows int
+	err = d.db.QueryRow(`SELECT data_version, row_count, first_date, last_date FROM ths_adj_factor_meta WHERE ts_code=?`, tsCode).
+		Scan(&metaVersion, &metaRows, &firstDate, &lastDate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, &ThsAdjSanityError{TsCode: tsCode, Issues: []ThsAdjIssue{{
+			TsCode: tsCode, Date: dates[0], Reason: "missing_meta", Detail: "ths_adj_factor_meta 缺行",
+		}}}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if metaVersion != active.Version {
+		return nil, &ThsAdjSanityError{TsCode: tsCode, Issues: []ThsAdjIssue{{
+			TsCode: tsCode, Date: dates[0], Reason: "version_mismatch",
+			Detail: fmt.Sprintf("meta=%s active=%s", metaVersion, active.Version),
+		}}}
+	}
+	var totalRows int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM ths_daily WHERE ts_code=?`, tsCode).Scan(&totalRows); err != nil {
+		return nil, err
+	}
+	if metaRows != totalRows {
+		return nil, &ThsAdjSanityError{TsCode: tsCode, Issues: []ThsAdjIssue{{
+			TsCode: tsCode, Date: dates[0], Reason: "meta_row_count_mismatch",
+			Detail: fmt.Sprintf("meta=%d daily=%d", metaRows, totalRows),
+		}}}
+	}
+	_ = firstDate
+	_ = lastDate
+
+	// 3) 边界日：窗口前最近一个交易日及因子，放入校验序列首部但不返回。
+	checkDates := make([]string, 0, len(dates)+1)
+	checkCloses := map[string]float64{}
+	var boundaryDate string
+	var boundaryFactor float64
+	var bClose float64
+	err = d.db.QueryRow(`SELECT trade_date, COALESCE(close,0) FROM ths_daily
+		WHERE ts_code=? AND trade_date < ? ORDER BY trade_date DESC LIMIT 1`, tsCode, dates[0]).
+		Scan(&boundaryDate, &bClose)
+	hasBoundary := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if hasBoundary {
+		err = d.db.QueryRow(`SELECT factor FROM ths_adj_factor WHERE ts_code=? AND trade_date=?`, tsCode, boundaryDate).
+			Scan(&boundaryFactor)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: %s boundary %s", ErrAdjMissing, tsCode, boundaryDate)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if math.IsNaN(boundaryFactor) || math.IsInf(boundaryFactor, 0) || boundaryFactor <= 0 {
+			return nil, &ThsAdjSanityError{TsCode: tsCode, Issues: []ThsAdjIssue{{
+				TsCode: tsCode, Date: boundaryDate, PrevDate: dates[0], Reason: "nonpositive_factor",
+				Detail: fmt.Sprintf("boundary factor=%v", boundaryFactor),
+			}}}
+		}
+		checkDates = append(checkDates, boundaryDate)
+		checkCloses[boundaryDate] = bClose
+	}
+	checkDates = append(checkDates, dates...)
+	for i, dt := range dates {
+		checkCloses[dt] = closes[dt]
+		_ = i
+	}
+	// 归一化因子（首点必须为 1.0，CheckThsAdjSeries 以首日锚定校验相邻乘数）。
+	baseFactor := winFactors[0]
+	if hasBoundary {
+		baseFactor = boundaryFactor
+	}
+	checkFactors := make([]float64, 0, len(checkDates))
+	if hasBoundary {
+		checkFactors = append(checkFactors, 1.0)
+	}
+	for _, f := range winFactors {
+		checkFactors = append(checkFactors, f/baseFactor)
+	}
+	if !hasBoundary && math.Abs(winFactors[0]-1.0) > 1e-9 {
+		return nil, &ThsAdjSanityError{TsCode: tsCode, Issues: []ThsAdjIssue{{
+			TsCode: tsCode, Date: dates[0], Reason: "multiplier_mismatch",
+			Detail: fmt.Sprintf("首日因子应为 1.0，实得 %.10f", winFactors[0]),
+		}}}
+	}
+
+	// 4) 事件序列（边界日之后至 end）。
+	eventFrom := dates[0]
+	if hasBoundary {
+		eventFrom = boundaryDate
+	}
+	evRows, err := d.db.Query(`SELECT ts_code, ex_date, dividend, bonus_ratio, allot_ratio, allot_price
+		FROM ths_adj_events WHERE ts_code=? AND ex_date > ? AND ex_date <= ? ORDER BY ex_date`,
+		tsCode, eventFrom, end)
+	if err != nil {
+		return nil, err
+	}
+	var events []ThsAdjEvent
+	for evRows.Next() {
+		var ev ThsAdjEvent
+		if err := evRows.Scan(&ev.TsCode, &ev.ExDate, &ev.Dividend, &ev.BonusRatio, &ev.AllotRatio, &ev.AllotPrice); err != nil {
+			evRows.Close()
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	if err := evRows.Err(); err != nil {
+		evRows.Close()
+		return nil, err
+	}
+	evRows.Close()
+
+	// 5) 统一校验。
+	issues := CheckThsAdjSeries(tsCode, checkDates, checkCloses, checkFactors, events)
+	if len(issues) > 0 {
+		return nil, &ThsAdjSanityError{TsCode: tsCode, Issues: truncateAdjIssues(issues)}
+	}
+
+	// 6) 校验通过后才做 hfq 换算（价格乘因子，量额不变）。
+	out := make([]Bar, len(rawBars))
+	for i, b := range rawBars {
+		f := winFactors[i]
+		b.Open *= f
+		b.High *= f
+		b.Low *= f
+		b.Close *= f
+		out[i] = b
+	}
+	return out, nil
 }
 
 // DailyBasicRange 读取某股票一段区间的每日指标（升序），供估值/流动性类因子。
@@ -623,7 +722,7 @@ type LimitRow struct {
 // 必须连同 codes/span/平均每票每日根数一起打（avg 远低于 48 = 截断，见 §MINUTE-K 文件头）。
 // （DebugCount logs row counts per table for dataload verify; minute bars print the full summary.）
 func (d *DB) DebugCount() {
-	for _, t := range []string{"stocks", "trade_cal", "daily", "adj_factor", "daily_basic", "stk_limit", "index_daily", "fina_indicator", "income", "cashflow"} {
+	for _, t := range []string{"stocks", "trade_cal", "daily", "ths_daily", "ths_adj_factor", "daily_basic", "stk_limit", "index_daily", "fina_indicator", "income", "cashflow"} {
 		n, err := d.Count(t, "")
 		if err != nil {
 			log.Printf("[store] %s count err: %v", t, err)

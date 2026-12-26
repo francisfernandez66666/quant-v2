@@ -800,6 +800,10 @@ func (e *Engine) Run(ctx context.Context, since time.Time) *strategy_engine.Stra
 	for code, sc := range plan.reuse {
 		d1Scores[code] = sc
 	}
+	// §FUYAO-LLM-WIRING 阶段 2：fuyao LLM 负向分按正交取严融入 D1（默认关；关态零读库零改分）。
+	if cfg := e.fuyaoD1Config(); cfg != nil {
+		e.fuyaoD1Overlay(cntime.DayCompactOf(cntime.Now()), d1Scores, cfg)
+	}
 	if plan.empty {
 		log.Printf("[engine] D1增量: 本轮事件池为空(有效=0), 沿用上轮评分%d只(不重评归零)", len(plan.reuse))
 	} else {

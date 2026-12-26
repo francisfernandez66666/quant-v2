@@ -140,6 +140,11 @@ type DiscoverResult struct {
 	VaG VaGVerdict
 	// §RESEARCH-ZERO-OUTPUT：本轮结果在 legacy 口径下仍近历史占用组合（逃逸失败）。
 	NearLive bool
+	// §GEN-ROBUST（§5.3）：未截尾原始超额/T 只作诊断；稳健口径见 GenExcess/GenT。
+	GenRawExcess      float64
+	GenRawT           float64
+	GenBadAdjStocks   int
+	GenUnverifiedRows int
 }
 
 // DiscoverFactors 执行因子子集选择 + 分段/反推验证。
@@ -306,7 +311,9 @@ func DiscoverFactors(panels []*Panel, opts DiscoverOpts) DiscoverResult {
 	res.Reason = opt.Reason
 	res.InsampleIR = irOrZero(inRows) * fitSign
 	res.OutsampleIR = irOrZero(outRows) * fitSign
-	res.GenTopMean, res.GenAllMean, res.GenExcess, res.GenStdErr, res.GenT = reverseExtension(panels, selected, dirs, opt.Weights, opts, splitDate, "")
+	gs := reverseExtension(panels, selected, dirs, opt.Weights, opts, splitDate, "")
+	res.GenTopMean, res.GenAllMean, res.GenExcess, res.GenStdErr, res.GenT = gs.TopMean, gs.AllMean, gs.Excess, gs.StdErr, gs.T
+	res.GenRawExcess, res.GenRawT = gs.RawExcess, gs.RawT
 	// §RFIX-3 预期触发率透出（样本内、拟合后方向，近似口径只展示不判护栏——生产 fac_1
 	// 阈值 95 实盘零信号数月无人知，此处让审批人在落库 reason 里直接看到日均触发只数）。
 	est := TriggerRateFromPanels(panels, selected, dirs, opt.Weights, []float64{70, 95}, "", splitDate, opts.MinStocks)
@@ -418,6 +425,86 @@ func rowsUntil(rows []ICRow, end string) []ICRow {
 	return out
 }
 
+// dayRet 单只股票在某日的复合分与前瞻收益（discover/windowed 共用包级结构）。
+type dayRet struct {
+	code string
+	sc   float64
+	r    float64
+}
+
+// §GEN-ROBUST 日截面截尾分位常量（0.5% / 99.5%）。
+const (
+	GenWinsorLo = 0.005
+	GenWinsorHi = 0.995
+)
+
+// GenStats 反推泛化统计：稳健口径为主（GenExcess/GenT/护栏/展示），raw 仅诊断。
+type GenStats struct {
+	TopMean, AllMean, Excess, StdErr, T     float64
+	RawTopMean, RawAllMean, RawExcess, RawT float64
+	WinsorLo, WinsorHi                      float64
+	BadAdjStocks, UnverifiedRows            int
+}
+
+// winsorizeDayReturns 按当日全体候选收益做分位截尾；len(day)<20 时不截尾（-Inf,+Inf）。
+// 排序仍按复合分，不改变入选集合。
+func winsorizeDayReturns(day []dayRet) (lo, hi float64) {
+	n := len(day)
+	if n < 20 {
+		return math.Inf(-1), math.Inf(1)
+	}
+	rs := make([]float64, n)
+	for i, d := range day {
+		rs[i] = d.r
+	}
+	sort.Float64s(rs)
+	loIdx := int(GenWinsorLo * float64(n))
+	if loIdx < 0 {
+		loIdx = 0
+	}
+	if loIdx >= n {
+		loIdx = n - 1
+	}
+	hiIdx := int(math.Ceil(GenWinsorHi*float64(n))) - 1
+	if hiIdx < 0 {
+		hiIdx = 0
+	}
+	if hiIdx >= n {
+		hiIdx = n - 1
+	}
+	return rs[loIdx], rs[hiIdx]
+}
+
+// clampDayRet 把收益夹到 [lo, hi]（lo=-Inf/hi=+Inf 时为恒等映射）。
+func clampDayRet(r, lo, hi float64) float64 {
+	if r < lo {
+		return lo
+	}
+	if r > hi {
+		return hi
+	}
+	return r
+}
+
+// welchGen 计算 top/rest 均值差、Welch 标准误与 t（空样本返回 NaN）。
+func welchGen(top, rest []float64) (topMean, restMean, excess, stdErr, t float64) {
+	if len(top) == 0 || len(rest) == 0 {
+		return 0, 0, 0, 0, nan()
+	}
+	topMean = meanOf(top)
+	restMean = meanOf(rest)
+	excess = topMean - restMean
+	varTop := varianceOf(top, topMean)
+	varRest := varianceOf(rest, restMean)
+	stdErr = math.Sqrt(varTop/float64(len(top)) + varRest/float64(len(rest)))
+	if stdErr > 0 {
+		t = excess / stdErr
+	} else {
+		t = nan()
+	}
+	return
+}
+
 // reverseExtension 反推泛化：在 [start,end] 区间，每日按复合分排序，
 // 高分组（top 20%）平均前瞻收益 vs 全样本平均，返回 (topMean, allMean, excess)。
 // 衡量"相同因子环境在同类股票上是否普适上涨"（对应需求：反推其他股票看同环境是否涨）。
@@ -428,8 +515,10 @@ func rowsUntil(rows []ICRow, end string) []ICRow {
 // forward return to the non-top mean, and returns (topMean, restMean, excess, stdErr, t) where t is
 // the Welch t-statistic of the excess (top vs non-top). Measures whether the factor environment
 // generalizes to similar stocks, using statistical significance rather than a fixed percentage.
-func reverseExtension(panels []*Panel, factors []string, dirs map[string]int, weights map[string]float64, opts DiscoverOpts, start, end string) (float64, float64, float64, float64, float64) {
+func reverseExtension(panels []*Panel, factors []string, dirs map[string]int, weights map[string]float64, opts DiscoverOpts, start, end string) GenStats {
 	var topRets, restRets []float64
+	var rawTopRets, rawRestRets []float64
+	var gs GenStats
 	for _, d := range unionDates(panels) {
 		if start != "" && d < start {
 			continue
@@ -437,13 +526,8 @@ func reverseExtension(panels []*Panel, factors []string, dirs map[string]int, we
 		if end != "" && d > end {
 			continue
 		}
-		// 当日截面：原始复合分 + 前瞻收益
-		type kv struct {
-			code string
-			sc   float64
-			r    float64
-		}
-		var day []kv
+		// 当日截面：原始复合分 + 前瞻收益（day 为包级 dayRet）。
+		var day []dayRet
 		for _, p := range panels {
 			idx, ok := p.DateIdx[d]
 			if !ok {
@@ -457,14 +541,14 @@ func reverseExtension(panels []*Panel, factors []string, dirs map[string]int, we
 			if isNaN(sc) {
 				continue
 			}
-			day = append(day, kv{p.Code, sc, r})
+			day = append(day, dayRet{p.Code, sc, r})
 		}
 		if len(day) < opts.MinStocks {
 			continue
 		}
+		lo, hi := winsorizeDayReturns(day)
+		gs.WinsorLo, gs.WinsorHi = lo, hi
 		// 截面 z 标准化：z = (sc - mean) / std。
-		// §B3 订正：旧注释写「与 CompositeIC 同口径」并不准确——这里 z 的是**原始值加权和之后的复合分**
-		// （口径 B），CompositeIC z 的是**逐因子原始值再求和**（口径 A），二者排序不等价。
 		var sum, sum2 float64
 		for _, v := range day {
 			sum += v.sc
@@ -475,9 +559,9 @@ func reverseExtension(panels []*Panel, factors []string, dirs map[string]int, we
 		if std <= 0 {
 			continue
 		}
-		zs := make([]kv, len(day))
+		zs := make([]dayRet, len(day))
 		for i, v := range day {
-			zs[i] = kv{v.code, (v.sc - mean) / std, v.r}
+			zs[i] = dayRet{v.code, (v.sc - mean) / std, v.r}
 		}
 		sort.Slice(zs, func(i, j int) bool { return zs[i].sc > zs[j].sc })
 		nTop := len(zs) / 5
@@ -486,29 +570,17 @@ func reverseExtension(panels []*Panel, factors []string, dirs map[string]int, we
 		}
 		for i, v := range zs {
 			if i < nTop {
-				topRets = append(topRets, v.r)
+				topRets = append(topRets, clampDayRet(v.r, lo, hi))
+				rawTopRets = append(rawTopRets, v.r)
 			} else {
-				restRets = append(restRets, v.r)
+				restRets = append(restRets, clampDayRet(v.r, lo, hi))
+				rawRestRets = append(rawRestRets, v.r)
 			}
 		}
 	}
-	if len(topRets) == 0 || len(restRets) == 0 {
-		return 0, 0, 0, 0, nan()
-	}
-	topMean := meanOf(topRets)
-	restMean := meanOf(restRets)
-	excess := topMean - restMean
-	// Welch t 检验：t = (topMean - restMean) / sqrt(var_top/n_top + var_rest/n_rest)
-	varTop := varianceOf(topRets, topMean)
-	varRest := varianceOf(restRets, restMean)
-	stdErr := math.Sqrt(varTop/float64(len(topRets)) + varRest/float64(len(restRets)))
-	var t float64
-	if stdErr > 0 {
-		t = excess / stdErr
-	} else {
-		t = nan()
-	}
-	return topMean, restMean, excess, stdErr, t
+	gs.TopMean, gs.AllMean, gs.Excess, gs.StdErr, gs.T = welchGen(topRets, restRets)
+	gs.RawTopMean, gs.RawAllMean, gs.RawExcess, _, gs.RawT = welchGen(rawTopRets, rawRestRets)
+	return gs
 }
 
 // meanOf 返回切片均值（空切片返回 0）。

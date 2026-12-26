@@ -330,6 +330,7 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 	pitOn := o.PITEnabled()
 	var pitList []string
 	var pitSet map[string]bool
+	var pitStats *store.UniverseStats
 	switch {
 	case pitOn && len(o.Codes) > 0:
 		// 显式池（strategy-survey 面板清单）：时点裁决归清单作者，本处只把读数抬出来不越权代办。
@@ -337,7 +338,10 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 		log.Printf("回放 %s", o.poolNote)
 		codes = o.Codes
 	case pitOn:
-		stats, serr := db.StockMetaStats()
+		// §5.10 PIT 覆盖率强制：StockMetaPITStats 读取失败/覆盖率不足（list<99% 或行情代码无
+		// stocks 记录）直接返回错误；仅保留"元数据全空（WithList==0，尚未回填）"的可见降级读数，
+		// 避免旧测试/旧库静默空池或静默幸存者偏差。
+		stats, serr := db.StockMetaPITStats(o.Start)
 		if serr != nil {
 			return nil, nil, 0, fmt.Errorf("§B4-PIT 覆盖率探针: %w", serr)
 		}
@@ -349,16 +353,23 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 			pitOn = false
 			o.poolNote = fmt.Sprintf("池口径=非时点（§B4-PIT 降级：stocks.list_date 覆盖 0/%d，未跑 dataload meta-dates 回填）——幸存者偏差在体", stats.Total)
 		default:
-			pitList, err = db.UniverseAt(o.Start)
+			if gerr := db.PITUniverseGuard(o.Start); gerr != nil {
+				return nil, nil, 0, fmt.Errorf("§B4-PIT 池覆盖率守卫(%s): %w", o.Start, gerr)
+			}
+			var ustats store.UniverseStats
+			pitList, ustats, err = db.UniverseAtWithStats(o.Start)
 			if err != nil {
 				return nil, nil, 0, fmt.Errorf("时点股票池(%s): %w", o.Start, err)
 			}
+			pitStats = &ustats
 			pitSet = make(map[string]bool, len(pitList))
 			for _, ts := range pitList {
 				pitSet[ts] = true
 			}
-			o.poolNote = fmt.Sprintf("池口径=时点（§B4-PIT）：截至 %s 在市 %d 只；元数据 list_date 覆盖 %d/%d、退市样本 %d",
-				o.Start, len(pitList), stats.WithList, stats.Total, stats.WithDelist)
+			o.poolNote = fmt.Sprintf("池口径=时点（§B4-PIT）：截至 %s 在市 %d 只；元数据 list_date 覆盖 %d/%d、退市样本 %d；"+
+				"pit_list_coverage=%.4f pit_delist_coverage=%.4f delisted_in_pool=%d",
+				o.Start, len(pitList), stats.WithList, stats.Total, stats.WithDelist,
+				ustats.ListCoverage, ustats.DelistCoverage, ustats.DelistedInPool)
 		}
 		if o.poolNote != "" {
 			log.Printf("回放 %s", o.poolNote)
@@ -607,6 +618,14 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 	log.Printf("%s", o.finaSrc.String())
 	// §REPLAY-INPUTS 档 1 读数：装配票数 / assemble_fallback / 面板缺失清单。
 	log.Printf("%s", o.seriesSrc.String())
+	// §5.10 PIT 池统计写入报告读数（每条 summary 携带同一份 UniverseStats）。
+	if pitStats != nil {
+		for _, sm := range summaries {
+			if sm != nil {
+				sm.PITUniverse = pitStats
+			}
+		}
+	}
 	return summaries, ids, len(codes), nil
 }
 
@@ -810,6 +829,8 @@ type summary struct {
 	// Approx 近似回放口径说明（空=纯日K完整回放）；由 collect() 按 adapterID 查 ReplayApproxNote 填，
 	// printReport 会把它打在战法名下——近似数字必须带着"我是近似"的标签出门。
 	Approx string
+	// §5.10 PIT 池统计（无 Pit 路径时为 nil；报告/JSON 读数带 pit_list_coverage/delist_coverage/delisted_in_pool）。
+	PITUniverse *store.UniverseStats `json:"pit_universe,omitempty"`
 
 	// §GAP4.5 风险调整指标（此前全系统零实现）
 	Sharpe          float64 `json:"sharpe"`            // 年化夏普（逐笔净额收益）
@@ -879,6 +900,10 @@ func printReport(s *summary, name string, stockCount int) {
 	// 下面的胜率是"日K 近似回放"量出来的，而不是精确回放。
 	if s.Approx != "" {
 		fmt.Printf("近似口径: %s\n", s.Approx)
+	}
+	if s.PITUniverse != nil {
+		fmt.Printf("PIT池统计: pit_list_coverage=%.4f pit_delist_coverage=%.4f delisted_in_pool=%d\n",
+			s.PITUniverse.ListCoverage, s.PITUniverse.DelistCoverage, s.PITUniverse.DelistedInPool)
 	}
 	fmt.Println("----------------------------------------------")
 	if s.Count == 0 {

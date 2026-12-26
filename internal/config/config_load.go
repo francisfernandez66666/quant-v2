@@ -1107,6 +1107,11 @@ func defaultStrategyConfig() StrategyConfig {
 		NShape: NShapeConfig{
 			NPatternScoreThreshold: 60,
 			HardStopLoss:           0.08,
+			// §NSHAPE-LIVE-D1（2026-12-26）：云端出厂与载体 knobs.go 同值（D1 四态 + 中性态条件阈值）；
+			// D1Calibration 与 D1Semantics 正交，保持 false。
+			D1Semantics:   1,
+			D1ZeroNeutral: true,
+			ThresholdZero: 50.0,
 		},
 		DragonReturn: DragonReturnConfig{
 			StopLossPct:       0.05,

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/research"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,8 +26,22 @@ func newTestResearchServer(t *testing.T) (*Server, *store.DB, string) {
 		t.Fatalf("store open: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
+	// §ADJ-DYN-BASIS：测试服务器统一注入当前动态口径（Apply/库视图/情绪矩阵都依赖它）。
+	configureServerTestAdjBasis(t)
 	s := &Server{researchDB: db, researchDir: dir}
 	return s, db, dir
+}
+
+// configureServerTestAdjBasis 注入测试用动态复权口径并在用例结束复位。
+func configureServerTestAdjBasis(t *testing.T) research.AdjBasis {
+	t.Helper()
+	b, err := research.NewAdjBasis(research.AdjBaselineVersion, "dv-server-test", "0123456789abcdef")
+	if err != nil {
+		t.Fatalf("NewAdjBasis: %v", err)
+	}
+	research.ConfigureAdjBasis(b)
+	t.Cleanup(func() { research.ResetAdjBasis() })
+	return b
 }
 
 // TestResearchCandidateApproveFlow 列表 → 审批应用 → 状态流转 + applied_rules.json 落盘。

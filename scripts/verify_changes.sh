@@ -2247,21 +2247,30 @@ echo "==> 57 §ADJ 后复权因子前向填充 + 数据源路由唯一入口（�
 # LEFT JOIN → 非除权日全部落空 → COALESCE 兜成 1 → 后复权价退化为不复权价，回测/因子/图表全链路
 # 失真且零报错。路由开关（PrimarySourceThsDaily/ThsFactorsReady）曾是包级导出变量，装配点只有
 # cmd/quant ⇒ researchd/dataload/replay/backtest/research 各自按默认值（旧表）跑，同一份数据
-# 两条口径。修法：前向填充子查询（与 LegacyAdjFactorAt 语义同源）+ 开关收私有、唯一入口装配。
-go test -count=1 ./internal/store/ -run 'TestHfqBarsAdj|TestConfigureSourceSingleEntry' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
-grep -q 'ORDER BY a.trade_date DESC LIMIT 1), 1) AS adj' $(gate_src_path internal/store/store.go) || { echo "--- FAIL: §P0-A 因子前向填充子查询丢失（后复权又退化成不复权）"; exit 1; }
-# 负锁：baostock 侧 daily×adj_factor 的等值 JOIN 绝迹。ths 侧（ths_adj_factor 日累计全覆盖表）
-# 等值语义正确，由 allow-legacy-adj-join-eq 显式豁免——把两个同名 JOIN 一起判红会造出永久性假红。
-if grep -qE 'FROM daily d LEFT JOIN adj_factor a ON a\.ts_code=d\.ts_code AND a\.trade_date=d\.trade_date' $(gate_src_path internal/store/store.go); then
+# 两条口径。2026-12-26 起读侧统一改读 hithink 稠密 ths_adj_factor（事件×因子 fail-closed 校验），
+# 旧 adj_factor 稀疏表禁止读写；本段同步锁新读侧不变量与 ths_factors_ready 出厂默认 false。
+N57_STORE=$(go test ./internal/store/ -list '^Test(HfqBarsAdj|CheckThsAdjSeries|BuildThsAdjSeries|AdjEventMultiplier|RebuildThsAdjFactors|SwapThsAdjStages|AuditThsAdjFactor|ConfigureSourceSingleEntry)' 2>&1 | grep -c '^Test' || true)
+[ "${N57_STORE:-0}" -ge 8 ] || { echo "--- FAIL: §57 store 复权用例缺失（-list 计数=${N57_STORE:-0}）"; exit 1; }
+go test -count=1 ./internal/store/ -run 'TestHfqBarsAdj|TestCheckThsAdjSeries|TestBuildThsAdjSeries|TestAdjEventMultiplier|TestRebuildThsAdjFactors|TestSwapThsAdjStages|TestAuditThsAdjFactor|TestConfigureSourceSingleEntry' >/tmp/b57_store.log 2>&1 || { tail -30 /tmp/b57_store.log; echo "--- FAIL: §P0-A store 复权测试失败"; exit 1; }
+STORE_SRC=$(gate_src_path internal/store/store.go)
+grep -qF 'ths_adj_factor' "$STORE_SRC" || { echo "--- FAIL: §57 HfqBars 未读 ths_adj_factor"; exit 1; }
+grep -qF 'CheckThsAdjSeries' "$STORE_SRC" || { echo "--- FAIL: §57 thsHfqBars 未接事件/因子不变量"; exit 1; }
+grep -qF 'ThsAdjSanityError' "$STORE_SRC" || { echo "--- FAIL: §57 缺 fail-closed 错误类型"; exit 1; }
+if grep -qE 'COALESCE\(\(SELECT a\.adj_factor FROM adj_factor |ORDER BY a\.trade_date DESC LIMIT 1\), 1\) AS adj' "$STORE_SRC"; then
+	echo "--- FAIL: §57 旧稀疏前向填充/COALESCE 1.0 兜底复活"; exit 1; fi
+# 负锁：旧 daily×adj_factor 等值 JOIN 与旧 adj_factor 读写绝迹（生产代码面）。
+if grep -qE 'FROM daily d LEFT JOIN adj_factor a ON a\.ts_code=d\.ts_code AND a\.trade_date=d\.trade_date' "$STORE_SRC"; then
 	echo "--- FAIL: §P0-A 旧等值 JOIN 复活（除权日之外因子恒为 1）"; exit 1; fi
-[ "$(grep -c 'trade_date=b\.trade_date' $(gate_src_path internal/store/store.go))" -eq 1 ] || { echo "--- FAIL: 等值因子 JOIN 处数≠1（ths 日累计表那一处之外又冒出一处），§P0-A"; exit 1; }
+if grep -qE 'FROM[[:space:]]+adj_factor\b|JOIN[[:space:]]+adj_factor\b|COALESCE\(\(SELECT a\.adj_factor' "$STORE_SRC"; then
+	echo "--- FAIL: §57 生产代码仍读写旧 adj_factor"; exit 1; fi
 # 路由唯一入口：导出变量形态绝迹 + 任何进程不得直改 + 装配点覆盖 8 个入口文件。
 if grep -rqE '^var (PrimarySourceThsDaily|ThsFactorsReady) ' internal/store/*.go; then
 	echo "--- FAIL: 路由开关又被导出成包级变量（cmd 可绕过唯一入口裸赋值，§P0-A）"; exit 1; fi
 if grep -rn 'store\.PrimarySourceThsDaily\|store\.ThsFactorsReady' --include='*.go' cmd internal 2>/dev/null | grep -q .; then
 	echo "--- FAIL: 又出现 store.PrimarySourceThsDaily 直改（§P0-A 唯一入口失效）"; exit 1; fi
 [ "$(grep -rlE 'store\.ConfigureSource' --include='*.go' cmd internal | wc -l | tr -d ' ')" -ge 8 ] || { echo "--- FAIL: 路由装配点 < 8 个文件（有进程又走默认旧表口径）"; exit 1; }
-echo "ok - §ADJ 专项守卫通过（行为锁 3 例 + 静态锁 5 道 + 负锁 3 道）"
+grep -qE '^var thsFactorsReady = false$' internal/store/source_routing.go || { echo "--- FAIL: §57 ths_factors_ready 出厂默认必须为 false"; exit 1; }
+echo "ok - §ADJ 专项守卫通过（行为锁 3 例 + 静态锁 7 道 + 负锁 4 道）"
 
 echo "==> 58 §PARTFILL 部成在途按未成交余量占额（傍晚批 N-3）..."
 # 现象：卖出「剩余量 = 持仓 − Σ已成交 − 在途量」里的在途量按**整笔委托量**计，部成 500/1000 的
@@ -2707,27 +2716,39 @@ echo "ok - §LIVEBACKUP-DEPLOY 专项守卫通过（清单正锁 3 + 同源锁 2
 # 本段把"口径位必须在键里"钉成静态契约（新增键生成点若漏掉口径位即判红）。
 echo ""
 echo "==> 71 §ADJ-BASIS 复权口径位进断点键（防「修好了但结论没重算」）..."
-for site in internal/research/windowed.go internal/research/pattern.go; do
-	grep -qF 'adjBasisTag' "$site" \
-		|| { echo "--- FAIL: $site 的断点键不再携带复权口径位（复权修复后夜间链会照旧复用改前面板）"; exit 1; }
+for site in internal/research/adj_basis_runtime.go internal/research/windowed.go internal/research/pattern.go; do
+	[ -f "$site" ] || { echo "--- FAIL: $site 不存在（动态口径/断点键失去落点）"; exit 1; }
 done
+# 动态口径：禁止编译期全局 adjBasisTag 拼键；静态基线常量唯一 const 定义在 adj_basis_runtime.go。
+if grep -qE 'var adjBasisTag\b' internal/research/windowed.go; then
+	echo "--- FAIL: §ADJ-BASIS windowed.go 仍存在可变全局 adjBasisTag 拼键"; exit 1; fi
+grep -qE 'const AdjBaselineVersion = "hfq-forward-fill-2"' internal/research/adj_basis_runtime.go \
+	|| { echo "--- FAIL: AdjBaselineVersion 常量形态变更（须唯一定义在 adj_basis_runtime.go 且为 hfq-forward-fill-2）"; exit 1; }
 # 三处键生成点逐点核对（discoveryResumeKey / pfac-dedup / 形态 dp），漏一处就等于那一路永不重算。
-# df| 模板自 §PANEL-ASSEMBLY（2026-11-28）起同时携带装配口径位与复权口径位，末两段以 "|" 分隔
-# （panelAssemblyTag 在前、adjBasisTag 在后）——旧锁要求相邻 %s%s，代码修好后会恒假。
+# df| 模板末两段以 "|" 分隔：panelAssemblyTag 在前、动态 adjTag 在后。
 grep -qE 'return fmt\.Sprintf\("df\|.*\|%s\|%s"' internal/research/windowed.go \
 	|| { echo "--- FAIL: 因子发现主键 df| 模板丢失口径位"; exit 1; }
 grep -qF 'panelAssemblyTag, adjBasisTag)' internal/research/windowed.go \
-	|| { echo "--- FAIL: df| 末尾两个口径位顺序变了（TestCkptRotationOnBasisBump 依赖 adjBasisTag 在最后）"; exit 1; }
-grep -qE '"pfac-dedup:" \+ start \+ ":" \+ end \+ adjBasisTag' internal/research/windowed.go \
+	|| { echo "--- FAIL: df| 末尾两个口径位顺序变了（panelAssemblyTag 在前、动态 adjBasisTag 在后）"; exit 1; }
+grep -qF 'func discoveryResumeKey(' internal/research/windowed.go \
+	|| { echo "--- FAIL: 缺 discoveryResumeKey"; exit 1; }
+grep -qE '"pfac-dedup:" \+ start \+ ":" \+ end' internal/research/windowed.go \
 	|| { echo "--- FAIL: 逐因子去重缓存键 pfac-dedup 丢失口径位"; exit 1; }
+grep -qF 'basis.Marker' internal/research/windowed.go \
+	|| { echo "--- FAIL: pfac-dedup 未使用任务解析的 marker"; exit 1; }
 grep -qE 'fmt\.Sprintf\("dp\|.*%s%s"' internal/research/pattern.go \
 	|| { echo "--- FAIL: 形态扫描键 dp| 丢失口径位"; exit 1; }
-# 口径常量必须存在且被测试认识（改口径不 bump＝换键失败＝沿用旧面板）。
-grep -qE 'AdjBaselineVersion = "hfq-forward-fill-1"' internal/research/windowed.go \
-	|| { echo "--- FAIL: AdjBaselineVersion 常量形态变更（请同步本锁与 docs/HFQ_BASELINE_RECOMPUTE_20260923.md）"; exit 1; }
-if ! go test ./internal/research -run 'TestDiscoveryResumeKeyCarriesAdjBasis|TestCkptRotationOnBasisBump' -count=1 >/dev/null 2>&1; then
+grep -qF 'basis.Marker' internal/research/pattern.go \
+	|| { echo "--- FAIL: 形态 dp 键未使用任务解析的 marker"; exit 1; }
+# 动态口径运行时函数与格式正锁。
+for tok in 'type AdjBasis struct' 'func ResolveAdjBasis(db *store.DB)' 'func RefreshAdjBasis(db *store.DB)' 'ErrAdjBasisUnavailable' '":dv="' '":ev="'; do
+	grep -qF "$tok" internal/research/adj_basis_runtime.go \
+		|| { echo "--- FAIL: adj_basis_runtime.go 缺 $tok"; exit 1; }
+done
+# 回归测试：动态口径键与轮换。
+if ! go test ./internal/research -run 'TestDiscoveryResumeKeyCarriesAdjBasis|TestCkptRotationOnBasisBump|TestAdjBasisTag|TestResolveAdjBasis|TestIsAdjBasisStaleDynamic' -count=1 >/dev/null 2>&1; then
 	echo "--- FAIL: §ADJ-BASIS 断点键回归测试未通过（旧键复用/新键不稳定）"; exit 1; fi
-echo "ok - §ADJ-BASIS 守卫通过（键位正锁 4 + 常量锁 1 + 回归测试 2）"
+echo "ok - §ADJ-BASIS 守卫通过（键位正锁 6 + 常量锁 1 + 动态口径锁 6 + 回归测试 5）"
 
 # ── 72. §P0-B-HEADROOM 磁盘余量探针 + 护栏阈值等值锁（2026-09-23 现网首跑实录）──
 # 现象：LIVEBACKUP_FIRST_RUN=1 首跑被 backup_snapshot.ps1 step 0 护栏挡下——`C: free space
@@ -2882,11 +2903,19 @@ assert body.rstrip().endswith('return StaleAdjBasisShadow'), '兜底 return 必�
 assert 'StaleAdjBasisDisable' in body, '显式 disable 分支不见了'
 assert re.search(r'staleAdjAction\s*=\s*StaleAdjBasisShadow', t), '包级静态缺省必须=shadow'
 PY
-# ④ 口径版本串 Go/前端等值（前端 CURRENT_ADJ_BASELINE 是后端常量的手工副本，漂开即整页红标失灵）。
-goBasis=$(grep -oE 'AdjBaselineVersion = "[^"]+"' internal/research/windowed.go | sed 's/.*"\(.*\)"/\1/' || true)
+# ④ 口径版本串 Go/前端等值（只比静态基线常量；动态完整 tag 由后端 stale_adj_basis 判定）。
+goBasis=$(grep -oE 'AdjBaselineVersion = "[^"]+"' internal/research/adj_basis_runtime.go | sed 's/.*"\(.*\)"/\1/' || true)
 jsBasis=$(grep -oE "CURRENT_ADJ_BASELINE = '[^']+'" "$(gate_src_path web/src/pages/Research.jsx)" | sed "s/.*'\(.*\)'/\1/" || true)
 [ -n "$goBasis" ] && [ -n "$jsBasis" ] || { echo "--- FAIL: 口径版本串取不到数（写法变更，等值锁失去落点）"; exit 1; }
 [ "$goBasis" = "$jsBasis" ] || { echo "--- FAIL: 口径版本串漂移 Go=$goBasis vs 前端=${jsBasis}（红标判定两边不一）"; exit 1; }
+# ④b 动态口径行为锁：IsAdjBasisStale 必须走 IsAdjBasisStaleTag（fail-closed），Apply 必须用 CurrentAdjBasis().Tag。
+grep -qF 'IsAdjBasisStaleTag' internal/research/apply.go || { echo "--- FAIL: §74 IsAdjBasisStale 未走动态 tag 比较"; exit 1; }
+if grep -qF '!= AdjBaselineVersion' internal/research/apply.go; then
+	echo "--- FAIL: §74 IsAdjBasisStale 仍与静态基线常量直接比较"; exit 1; fi
+grep -qF 'CurrentAdjBasis()' internal/research/apply.go || { echo "--- FAIL: §74 ApplyFactorRule/ApplyPatternRule 未用当前动态口径"; exit 1; }
+grep -qF 'ErrAdjBasisUnavailable' internal/research/apply.go || { echo "--- FAIL: §74 Apply 未对无当前口径 fail-closed"; exit 1; }
+if ! go test ./internal/research -run 'TestIsAdjBasisStaleDynamicTag|TestApplyRulesRequireCurrentAdjBasis' -count=1 >/dev/null 2>&1; then
+	echo "--- FAIL: §74 动态口径失效判定/Apply 守卫行为测试失败"; exit 1; fi
 # ⑤ 负锁：前端不得再按 kind 豁免形态战法（上一版正是这句留了半边盲区）。
 python3 - "$(gate_src_path web/src/pages/Research.jsx)" <<'PY' || { echo "--- FAIL: 前端 isAdjBasisStale 重新出现按 kind 豁免（pat_* 盲区复犯）"; exit 1; }
 import re, sys
@@ -2895,7 +2924,7 @@ fn = re.search(r'export function isAdjBasisStale\(s\) \{\n(.*?)\n\}', t, re.S)
 assert fn, 'isAdjBasisStale 不见了（红标判定失去落点）'
 assert "kind === 'pattern'" not in fn.group(1), '按 kind 豁免形态战法的写法复活'
 PY
-echo "ok - §ADJ-BASIS-2/-2P 守卫通过（三件套成对锁 6 + 对称计数锁 2 + 缺省归一锁 1 + 版本等值锁 1 + 负锁 1）"
+echo "ok - §ADJ-BASIS-2/-2P 守卫通过（三件套成对锁 6 + 对称计数锁 2 + 缺省归一锁 1 + 版本等值锁 1 + 动态口径锁 4 + 负锁 1）"
 
 # ── 75. §ADJ-BASIS-3 事件缓存复权口径位（主键重建 + 降级保守 + 聚合过滤）──
 # 现象：backtest_event_results 是逐事件回测结果的断点缓存，旧主键 (candidate_id, event_date,
@@ -2950,7 +2979,19 @@ for p in sys.argv[1:]:
         print("命中文件:", p, file=sys.stderr)
         sys.exit(1)
 PY
-echo "ok - §ADJ-BASIS-3 守卫通过（主键锁 1 + 迁移锁 1 + 守恒锁 4 + 降级锁 2 + 聚合锁 3 + 负锁 1）"
+# 动态口径读写点锁：chain 必须 ResolveAdjBasis(db) 取 basis.Tag；不得直接落静态常量。
+grep -qF 'ResolveAdjBasis(db)' internal/backtest/chain.go \
+	|| { echo "--- FAIL: §ADJ-BASIS-3 chain 未解析动态口径"; exit 1; }
+grep -qF 'basis.Tag' internal/backtest/chain.go \
+	|| { echo "--- FAIL: §ADJ-BASIS-3 chain 读取/写入未用动态 basis.Tag"; exit 1; }
+STAMP_HITS75=$(grep -nE 'adjBasis[[:space:]]*[:=][[:space:]]*research\.AdjBaselineVersion|AdjBasis[[:space:]]*:[[:space:]]*research\.AdjBaselineVersion|adj_basis[[:space:]]*:[[:space:]]*research\.AdjBaselineVersion' --include='*.go' internal/backtest internal/server internal/research cmd 2>/dev/null | grep -v '_test\.go:' || true)
+if grep_q '.' STAMP_HITS75; then echo "--- FAIL: 生产代码仍直接落静态复权基线: $(printf '%s' "$STAMP_HITS75" | head -3)"; exit 1; fi
+# 情绪矩阵与接口来源必须是当前动态口径（未解析拒绝聚合/返回 503 或空）。
+grep -qF 'CurrentAdjBasis' internal/server/market_emotion.go \
+	|| { echo "--- FAIL: §ADJ-BASIS-3 market_emotion 未用动态当前口径"; exit 1; }
+if grep -qE 'ListEmotionStrategyMatrix\([^)]*AdjBaselineVersion' internal/server/market_emotion.go; then
+	echo "--- FAIL: §ADJ-BASIS-3 market_emotion 仍把静态常量传入情绪矩阵聚合"; exit 1; fi
+echo "ok - §ADJ-BASIS-3 守卫通过（主键锁 1 + 迁移锁 1 + 守恒锁 4 + 降级锁 2 + 聚合锁 3 + 动态口径锁 4 + 负锁 1）"
 
 # ── 76. §CKPT-PRUNE 死断点清理（缺省 dry-run + 双拒绝门 + 删除只在守卫之后）──
 # 现象：research_ckpts 里绝大多数断点行属于改前口径（resume_key 不含当前口径位），永不再被命中，
@@ -2962,8 +3003,12 @@ echo ""
 echo "==> 76 §CKPT-PRUNE 清理闸..."
 grep -q 'apply := fs.Bool("apply", false' cmd/research/prune_checkpoints.go \
 	|| { echo "--- FAIL: --apply 不再是缺省 false（命令变成跑即删）"; exit 1; }
-grep -q 'marker := fs.String("adj-marker", research.AdjBasisMarker' cmd/research/prune_checkpoints.go \
-	|| { echo "--- FAIL: 口径位缺省不再取代码常量（手填历史值=按错误基线删进度）"; exit 1; }
+grep -q 'marker := fs.String("adj-marker", ""' cmd/research/prune_checkpoints.go \
+	|| { echo "--- FAIL: 口径位缺省必须为空并由 DB 解析当前动态 marker"; exit 1; }
+grep -qF 'ResolveAdjBasis' cmd/research/prune_checkpoints.go \
+	|| { echo "--- FAIL: prune 缺省 marker 未从 DB 解析当前口径"; exit 1; }
+if grep -qF 'fs.String("adj-marker", research.AdjBasisMarker' cmd/research/prune_checkpoints.go; then
+	echo "--- FAIL: prune 缺省 marker 仍取静态常量（手填历史值=按错误基线删进度）"; exit 1; fi
 grep -q 'strings.HasPrefix(marker, "|adj=")' internal/store/research_ckpts.go \
 	|| { echo "--- FAIL: 口径位格式闸丢失（空串/畸形 marker 会让「含口径位」判定退化为全表匹配）"; exit 1; }
 grep -q 'rep.MarkedRows == 0 || rep.CutoffAt == ""' internal/store/research_ckpts.go \
@@ -2983,7 +3028,11 @@ assert guard and dele, '删除前的三合一守卫或 DELETE 语句丢失'
 assert guard.start() < dele.start(), 'DELETE 排在守卫之前'
 assert b.index('rep.Blocked = blocked') < guard.start(), '在跑统计必须先于守卫赋值（否则门永远看不到 blocked）'
 PY
-echo "ok - §CKPT-PRUNE 守卫通过（dry-run 锁 2 + 格式/双拒门锁 3 + 顺序锁 2）"
+if ! go test ./cmd/research -run 'TestPrune' -count=1 >/dev/null 2>&1; then
+	echo "--- FAIL: §CKPT-PRUNE cmd/research prune 回归测试失败"; exit 1; fi
+if ! go test ./internal/store -run 'TestPrune' -count=1 >/dev/null 2>&1; then
+	echo "--- FAIL: §CKPT-PRUNE internal/store prune 回归测试失败"; exit 1; fi
+echo "ok - §CKPT-PRUNE 守卫通过（dry-run 锁 2 + 动态 marker 锁 3 + 格式/双拒门锁 3 + 顺序锁 2 + 回归测试 2）"
 
 # ── 77. §C-OPS 运维遗留三件套（mock 退役 / token 轮换 / keystore 口令备份）──
 # 现象：①实盘机仍留着 UAT 期的 qmt-mock 产物与监听端口（与真网关争端口、是误成交的候选来源）；
@@ -4866,13 +4915,28 @@ lg_chk "负锁：调度/装配侧不得预置放行键" "${LG_PRESET:-0}" "0"
 
 # ── ⑤ 运行时实证：真二进制 × 六种库形态（门只读代码不算数，读到什么才算数） ──
 LG_TMP=$(mktemp -d /tmp/libgate-XXXXXX)
-LG_DB="$LG_TMP/empty.db"
-: > "$LG_DB"
+LG_DB="$LG_TMP/gate.db"
 mkdir -p "$LG_TMP/nolib" "$LG_TMP/alldis" "$LG_TMP/withlib"
+# 夹具先落完整 data_versions 表并 seed 一条 ths_adj_factor 行（§5.1.1 列定义）：
+# 动态口径 tag 由 Go 静态基线常量 + seed 行拼出，不再硬编码旧/静态基线。
+sqlite3 "$LG_DB" <<'SQL'
+CREATE TABLE IF NOT EXISTS data_versions (
+  scope TEXT PRIMARY KEY, version TEXT NOT NULL, built_at TEXT NOT NULL,
+  source_sha256 TEXT, row_count INTEGER NOT NULL,
+  events_hash TEXT NOT NULL DEFAULT '', tail_seq INTEGER NOT NULL DEFAULT 0,
+  last_date TEXT NOT NULL DEFAULT '', detail_json TEXT
+);
+INSERT OR REPLACE INTO data_versions(scope,version,built_at,source_sha256,row_count,events_hash,tail_seq,last_date,detail_json)
+  VALUES('ths_adj_factor','dv-gate-001','2026-12-26T00:00:00+08:00','',1,'0123456789abcdef',0,'20261225','{}');
+SQL
+LG_ADJ_BASELINE=$(grep -oE 'AdjBaselineVersion = "[^"]+"' internal/research/adj_basis_runtime.go | head -1 | sed 's/.*"\(.*\)"/\1/') || true
+[ -n "$LG_ADJ_BASELINE" ] || { echo "--- FAIL: §LIB-GATE 取不到静态复权口径常量"; exit 1; }
+LG_ADJ_BASIS="${LG_ADJ_BASELINE}:dv=dv-gate-001:ev=01234567"
+case "$LG_ADJ_BASIS" in *':dv=dv-gate-001:ev=01234567') ;; *) echo '--- FAIL: §LIB-GATE 动态 tag 形态错误'; exit 1;; esac
 # 夹具条目形状 = AppliedFactorEntry 的 JSON 契约（weights/directions 是 map 不是数组；
-# adj_basis 必须等于当前口径，否则条目被 §ADJ-BASIS-2 判 stale，成因就成了另一种）。
+# adj_basis 必须等于当前动态 tag，否则条目被 §ADJ-BASIS-2 判 stale，成因就成了另一种）。
 lg_entry() {
-	printf '%s\n' '[{"id":"fac_lg","name":"gate-fixture","enabled":'"$1"',"candidate_id":998,"factors":["vol_20d"],"weights":{"vol_20d":1.0},"directions":{"vol_20d":1},"buy_threshold":60,"horizon":5,"ir":1.2,"excess":0.05,"adj_basis":"hfq-forward-fill-1"}]'
+	printf '%s\n' '[{"id":"fac_lg","name":"gate-fixture","enabled":'"$1"',"candidate_id":998,"factors":["vol_20d"],"weights":{"vol_20d":1.0},"directions":{"vol_20d":1},"buy_threshold":60,"horizon":5,"ir":1.2,"excess":0.05,"adj_basis":"'"$LG_ADJ_BASIS"'"}]'
 }
 lg_entry false > "$LG_TMP/alldis/applied_factors.json"
 lg_entry true > "$LG_TMP/withlib/applied_factors.json"
@@ -6782,7 +6846,7 @@ leg106 'engine 买入两闸（低价默认拦/负数关闭/压线阈值/碎单�
 #   len(DefaultAlertRules()) 派生，加一条规则不需要改测试），所以这里只做**说明同步**；
 #   真正的锁面是 §114 里那枚「说明里的条数必须等于源码派生条数」的等值锁——下次再加规则却忘了
 #   同步文案时，红的是这枚锁而不是读者的眼睛。
-leg106 'metrics 路由覆盖全规则（31 条：必推 18 / 日汇总 13）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
+leg106 'metrics 路由覆盖全规则（34 条：必推 21 / 日汇总 13）' ./internal/metrics/ 'TestRoutingCoversAllDefaultRules'
 leg106 'engine 零信号心跳（判据/成对反证/非实盘不落笔/接线）' ./internal/engine/ \
 	'TestSignalHeartbeatAgePredicate|TestFeedSignalHeartbeatZeroAndPinnedPair|TestFeedSignalHeartbeatNonLiveDoesNotWrite|TestSignalHeartbeatRuleRegisteredAndKeyAligned|TestRefreshStalenessFeedsSignalHeartbeat'
 leg106 'trading 已实现盈亏心跳（配对/孤儿卖出/非实盘不落笔/键名对齐）' ./internal/trading/ \
@@ -11376,7 +11440,7 @@ eq112 "$STO112" '{"daily", "source", ' 1 '迁移表名与列名逐字为 daily/s
 eq112 "$STO112" 'source TEXT,' 1 '建表语句里的 source 列恰好一处'
 eq112 "$STO112" '"amount", "source"}' 1 'TableColumns(daily) 尾列为 source 且只此一处'
 CNT112=$((CNT112 + 1))
-IDX_SRC=$(winc112 "$STO112" 'case "index_daily":' '^[[:space:]]*case "adj_factor":' 'source')
+IDX_SRC=$(winc112 "$STO112" 'case "index_daily":' '^[[:space:]]*case "daily_basic":' 'source')
 if [ "${IDX_SRC:-0}" != "0" ]; then
 	echo "--- FAIL: §112 窗口负锁 ${CNT112}（index_daily 的列清单里出现 source=${IDX_SRC}）"
 	echo "    指数链路没有 akshare 兜底腿，多一个不存在的列会被 validateInsertSurface 判红；与 daily 共用 case 是这次改动最容易被顺手做错的地方"; exit 1
@@ -13308,12 +13372,12 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 238 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
-eqkey115 CALLPATH_DERIVED 192 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
-eqkey115 CALLSITES_DERIVED 197 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
+eqkey115 ROUTES_DERIVED 239 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
+eqkey115 CALLPATH_DERIVED 193 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
+eqkey115 CALLSITES_DERIVED 198 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 238 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 COVERED_BY_WEB 192 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
+eqkey115 LEDGER_ROWS 239 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 COVERED_BY_WEB 193 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
 eqkey115 UNCALLED 46 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
@@ -13385,8 +13449,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 238 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 LEDGER_ROWS 238 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 ROUTES_DERIVED 239 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 LEDGER_ROWS 239 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -21118,11 +21182,11 @@ grep -qF '"friend_leg_unavailable": RoutePush' "$AR170" || fail170 "该规则没
 N170RULES=$(grep -cE '^\s+\{Name: "' "$AL170" || true)
 N170PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR170" || true)
 N170DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR170" || true)
-[ "${N170RULES:-0}" -eq 31 ] || fail170 "规则实数 ${N170RULES}≠31（§OPS-MATURITY ④ 起第 31 条；少一条说明规则被删或计数没同步）"
+[ "${N170RULES:-0}" -eq 34 ] || fail170 "规则实数 ${N170RULES}≠34（§ADJ-OPS 2026-12-26 起第 34 条；少一条说明规则被删或计数没同步）"
 [ $((N170PUSH + N170DAILY)) -eq "$N170RULES" ] || fail170 "分桶不闭合：必推 ${N170PUSH} + 日汇总 ${N170DAILY} ≠ 规则 ${N170RULES}"
 CNT170=$((CNT170 + 1))
 for f in "$AR170" "$MJ170"; do
-	grep -qE "现 31 条|31 条：必推 18|必推 18 条|31 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 31/18（这段文案被等值锁盯着，漂开就红在自家计数上）"
+	grep -qE "现 34 条|34 条：必推 21|必推 21 条|34 条规则全覆盖" "$f" || fail170 "${f} 的告警条数文案没同步到 34/21（这段文案被等值锁盯着，漂开就红在自家计数上）"
 done
 
 # ⑦ 用例在册（四份新测试 + 关键用例名）
@@ -25710,10 +25774,10 @@ fi
 # ⑦ 三处文案与实数派生等值（规则条数 30 / 必推 17 / 日汇总 13；§SELL-EXIT W8 同步）。
 CNT215=$((CNT215 + 1))
 N215RULES=$(grep -cE '^\s+\{Name: "' "$AL215" || true)
-[ "${N215RULES:-0}" -eq 31 ] || fail215 "规则实数 ${N215RULES}≠31（加规则忘改计数＝红在自家账上）"
+[ "${N215RULES:-0}" -eq 34 ] || fail215 "规则实数 ${N215RULES}≠34（加规则忘改计数＝红在自家账上）"
 N215PUSH=$(grep -cE '[a-z_]+": *RoutePush' "$AR215" || true)
 N215DAILY=$(grep -cE '[a-z_]+": *RouteDaily' "$AR215" || true)
-[ "${N215PUSH:-0}" -eq 18 ] || fail215 "必推实数 ${N215PUSH}≠18"
+[ "${N215PUSH:-0}" -eq 21 ] || fail215 "必推实数 ${N215PUSH}≠21"
 [ $((N215PUSH + N215DAILY)) -eq "${N215RULES:-0}" ] || fail215 "分桶不闭合：${N215PUSH}+${N215DAILY}≠${N215RULES}"
 # ⑧ 用例在册（账本层四个维度 + 规则层五元组/路由/行为腿）。
 CNT215=$((CNT215 + 1))
@@ -28536,7 +28600,7 @@ if _p239 is None or not _burst239 or not _window239:
     missing.append('retry_timer_cadence_unparsed')
 elif int(_window239.group(1))//_p239 + 1 > int(_burst239.group(1)):
     missing.append('retry_timer_beats_start_limit')
-if 'OnCalendar=Mon..Fri *-*-* 08:45,50,55:00' not in Path('deploy/gz-ubuntu/quant-carrier-hotreload.timer').read_text():
+if 'OnCalendar=Mon..Fri *-*-* 09..14:00,30:00' not in Path('deploy/gz-ubuntu/quant-carrier-hotreload.timer').read_text():
     missing.append('regular_timer')
 fac=[r for r in params.get('factor_rules',[]) if r.get('id')=='fac_118']
 if len(fac)!=1 or fac[0].get('entry_style')!='left':
@@ -31573,10 +31637,16 @@ assert "func BuildPanels(db *store.DB, codes []string, start, end string, defs [
 assert "return BuildPanelsWithMarket(db, codes, start, end, defs, LoadPanels(db, start, end))" in code, \
     "批量版没走带面板的实现"
 # 批量里必须**只载一次**面板：逐票 LoadPanels 会把 D1/板块资金流读 4000 遍（researchd 500M 配额下直接拖死）。
+# 2026-12-26 §ADJ-HITHINK：量产质量统计 wrapper BuildPanelsWithMarket -> BuildPanelsWithStats -> BuildPanelWithMarket；
+# 三层都不得再自行 LoadPanels，批量路径必须转调单票带面板实现。
 st = code.index("func BuildPanelsWithMarket(")
 body = code[st:code.index("\nfunc ", st + 10)]
-assert "LoadPanels(" not in body, "BuildPanelsWithMarket 内部又载面板＝逐票重载"
-assert "BuildPanelWithMarket(" in body, "BuildPanelsWithMarket 没转调单票带面板实现"
+assert "BuildPanelsWithStats(" in body and "BuildPanelWithMarket(" not in body, \
+    "BuildPanelsWithMarket 没转调带质量统计的批量实现"
+st2 = code.index("func BuildPanelsWithStats(")
+body2 = code[st2:code.index("\nfunc ", st2 + 10)]
+assert "LoadPanels(" not in body and "LoadPanels(" not in body2, "BuildPanelsWithMarket/Stats 内部又载面板＝逐票重载"
+assert "BuildPanelWithMarket(" in body2, "BuildPanelsWithStats 没转调单票带面板实现"
 PY
 
 # ② 带面板的实现必须转调 AssembleWithPanels；负锁：研究装配面不许再出现裸 Assemble。
@@ -31589,10 +31659,11 @@ assert "series, err := AssembleWithPanels(db, code, start, end, mp)" in code, \
     "BuildPanelWithMarket 没用 AssembleWithPanels（七列会全 NaN）"
 assert "Assemble(db, code, start, end)" not in code, "研究装配面又出现裸 Assemble（市场级列全 NaN）"
 # B4 全链路回测同一口径：chain.go 的批量装配也必须带面板。
+# 2026-12-26：批量装配走 BuildPanelsWithStats（质量统计/坏复权隔离），但仍须复用 mp 且不得退回裸 Assemble。
 c = pathlib.Path("internal/backtest/chain.go").read_text(encoding="utf-8")
 cc = "\n".join(l for l in c.splitlines() if not l.lstrip().startswith("//"))
 assert "mp := research.LoadPanels(db, start, end)" in cc, "B4 回测批量装配没载面板"
-assert "research.AssembleWithPanels(db, code, start, end, mp)" in cc, "B4 回测没用带面板装配"
+assert "research.BuildPanelsWithStats(db, codes, start, end, defs, mp)" in cc, "B4 回测没用带面板批量装配"
 assert "research.Assemble(db, code, start, end)" not in cc, "B4 回测退回裸 Assemble"
 PY
 
@@ -31606,7 +31677,9 @@ body = w[st:w.index("\n}\n", st)]
 # 顺序判据必须剥注释再判：这条锁的说明注释里就写着两个名字（按原始文本判会把好代码判红）。
 code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("//"))
 assert "panelAssemblyTag" in code, "断点键没带面板装配口径位（修好装配仍会命中全 NaN 的旧断点）"
-assert code.index("panelAssemblyTag") < code.index("adjBasisTag"), \
+# 签名里 adjBasisTag 参数名天然早于函数体；顺序判据必须看 return fmt.Sprintf 实参（键位顺序）。
+ret_call = code[code.index("return fmt.Sprintf("):]
+assert ret_call.index("panelAssemblyTag") < ret_call.index("adjBasisTag"), \
     "口径位必须排在 adjBasisTag 之前（TrimSuffix(adjBasisTag) 造旧键的锁会变哑）"
 p = pathlib.Path("internal/research/panels.go").read_text(encoding="utf-8")
 assert 'const panelAssemblyTag = "mp' in p, "panelAssemblyTag 常量缺失/改名"
@@ -31769,8 +31842,13 @@ import pathlib
 a = pathlib.Path("cmd/research/auto.go").read_text(encoding="utf-8")
 assert "最新回测超额=%.4f" in a, "B4 回填没有写权威键"
 r = "".join(p.read_text(encoding="utf-8") for p in sorted(pathlib.Path("web/src/pages").glob("Research*.js*")))
-assert "function latestExcess(c)" in r, "前端缺 latestExcess 出口"
+# 2026-12-26 §EXCESS-DISPLAY：B4 与发现期反推分家（b4Excess/genExcess 两独立出口；
+# 禁止无 B4 时回退反推的混合 latestExcess），本锁继续钉「B4 取最后一次回填值 + 界面说明来源」。
+assert "export function b4Excess(c)" in r, "前端缺 b4Excess 出口"
+assert "export function genExcess(c)" in r, "前端缺 genExcess 出口"
+assert "parseReason(c, '最新回测超额')" in r and "parseReason(c, '反推超额')" in r
 assert "all[all.length - 1]" in r, "必须取 reason 中最后一次回填值"
+assert "fresh === null ? parseReason(c, '反推超额')" not in r, "混合回退 latestExcess 回潮"
 assert "title={parseReason(c, '最新回测超额') === null" in r, "读数来源没有在界面说明"
 PY
 
@@ -31778,12 +31856,16 @@ PY
 CNT265=$((CNT265 + 1))
 python3 - <<'PY' || fail265 "状态互改库同步缺失（§265 ②）"
 import pathlib
-s = pathlib.Path("internal/server/research.go").read_text(encoding="utf-8")
-st = s.index('case "reject":')
-body = s[st:s.index('case "grayscale":', st)]
-assert "c.Status == \"applied\" || c.Status == \"approved\"" in body
+# 2026-12-26 §AUTO-ADJUDICATE：人工与自动审批共用 DecideCandidate（internal/research/approval.go），
+# 本锁盯的仍是「已通过/已应用改驳回必须同步摘库并热重载」与前端按钮不门控/审批后刷新库。
+s = pathlib.Path("internal/research/approval.go").read_text(encoding="utf-8")
+st = s.index("case DecisionReject:")
+body = s[st:s.index("audit :=", st)]
+assert "c.Status == store.CandApplied || c.Status == store.CandApproved" in body
 assert "RemoveAppliedFactorRule" in body and "RemoveAppliedPatternRule" in body
-assert "s.reloadLibraries()" in body, "驳回后必须热重载，不能只改文件"
+assert "res.ReloadRequired = true" in body, "驳回后必须标记热重载，不能只改文件"
+srv = pathlib.Path("internal/server/research.go").read_text(encoding="utf-8")
+assert "if res.ReloadRequired {" in srv and "s.reloadLibraries()" in srv, "server 未按审批结果热重载战法库"
 r = "".join(p.read_text(encoding="utf-8") for p in sorted(pathlib.Path("web/src/pages").glob("Research*.js*")))
 assert "canApprove && c.status === 'proposed' && (" not in r, "审批按钮仍被 proposed 门控"
 assert "改驳回" in r and "改通过并应用" in r
@@ -32085,12 +32167,12 @@ grep -qF 'e.refreshStalenessGauges()' internal/engine/scoring_loop.go \
 # ③ 计数文案两文件等值（§170 循环盯 $AR170 + $MJ170，初稿漏列 main.go）
 CNT270=$((CNT270 + 1))
 for f in internal/metrics/alert_routing.go cmd/quant/main.go; do
-	grep -qE '现 31 条|31 条：必推 18|必推 18 条|31 条规则全覆盖' "$f" \
-		|| fail270 "$f 告警条数文案未同步到 31/18（§270 ③）"
+	grep -qE '现 34 条|34 条：必推 21|必推 21 条|34 条规则全覆盖' "$f" \
+		|| fail270 "$f 告警条数文案未同步到 34/21（§270 ③）"
 done
-grep -qF '[ "${N170RULES:-0}" -eq 31 ]' scripts/verify_changes.sh \
+grep -qF '[ "${N170RULES:-0}" -eq 34 ]' scripts/verify_changes.sh \
 	|| fail270 "§170 规则实数断言未同步 31（§270 ③）"
-grep -qF '[ "${N215PUSH:-0}" -eq 18 ]' scripts/verify_changes.sh \
+grep -qF '[ "${N215PUSH:-0}" -eq 21 ]' scripts/verify_changes.sh \
 	|| fail270 "§215 必推实数断言未同步 18（§270 ③）"
 
 # ④ 用例在册 + 行为腿（三向：交易日龄 / 非交易日 0 / 空表 0）
@@ -36888,7 +36970,7 @@ fi
 #    第 30 条（sell_blocked_by_frozen_qty）/ 第 31 条（settle_auto_halt）都没跟上，
 #    夹具红了三天而静态锁全绿；§UAT-BYTELEVEL-20261213 的 F-04 就是这条滞后。
 CNT306=$((CNT306 + 1))
-grep -q "toBe(31)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 31（§306 ⑤）"
+grep -q "toBe(34)" web/e2e/friend_leg.spec.mjs || fail306 "T-1 未改 34（§306 ⑤）"
 if grep -q "toBe(24)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 24（§306 ⑤）"; fi
 if grep -q "toBe(27)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 27（§306 ⑤：§FACTOR-LIFECYCLE 起第 28 条）"; fi
 if grep -q "toBe(28)" web/e2e/friend_leg.spec.mjs; then fail306 "T-1 回潮 28（§306 ⑤：§HUANGTAI P6 起第 29 条）"; fi
@@ -37465,7 +37547,7 @@ PY
 # ⑤ 告警夹具 31（正锁；第 30 条 §SELL-EXIT W8 / 第 31 条 §OPS-MATURITY ④；
 #    旧值 24/27/28/29 已进 §306 ⑤ 的负锁）
 CNT311=$((CNT311 + 1))
-grep -q "toBe(31)" web/e2e/friend_leg.spec.mjs || fail311 "告警夹具没同步（§311 ⑤）"
+grep -q "toBe(34)" web/e2e/friend_leg.spec.mjs || fail311 "告警夹具没同步（§311 ⑤）"
 
 # ⑥ 路由等值锁（路由条数 == 规则条数，漏一条必红）
 #    前置存在性校验：用例被改名/删除时 `-run` 会返回 0（[no tests to run]）假绿。
@@ -38350,9 +38432,10 @@ PY
 CNT319=$((CNT319 + 1))
 python3 - <<'PY' || fail319 "四象限候选/影子接线不全（§319 ⑦）"
 import pathlib
-srv = pathlib.Path("internal/server/research.go").read_text(encoding="utf-8")
-assert 'c.Kind == research.SectorQuadrantKind' in srv, "审批缺 kind 分支"
-assert "research.ApplySectorQuadrantShadow(s.researchDir, c)" in srv
+# 2026-12-26 §AUTO-ADJUDICATE：审批分支统一收敛到 research.DecideCandidate（approval.go）。
+srv = pathlib.Path("internal/research/approval.go").read_text(encoding="utf-8")
+assert 'case SectorQuadrantKind:' in srv, "审批缺 kind 分支"
+assert "ApplySectorQuadrantShadow(dataDir, c)" in srv
 # 影子写盘不许改实盘常量：ApplySectorQuadrantShadow 内不许出现 carrier_knobs 之外的写口。
 res = pathlib.Path("internal/research/sector_quadrant.go").read_text(encoding="utf-8")
 assert "func ApplySectorQuadrantShadow(" in res
@@ -44105,8 +44188,8 @@ PY
 # ⑬ 台账一致性（主仓读数）
 CNT368=$((CNT368 + 1))
 OUT368=$(python3 scripts/contract_ledger_check.py 2>&1) || fail368 "§368 ⑬ 台账核对器非零"
-for kv in 'ROUTES_DERIVED=238' 'CALLSITES_DERIVED=197' 'CALLPATH_DERIVED=192' \
-          'LEDGER_ROWS=238' 'COVERED_BY_WEB=192' 'UNCALLED=46' 'STALE_LINENO=0' \
+for kv in 'ROUTES_DERIVED=239' 'CALLSITES_DERIVED=198' 'CALLPATH_DERIVED=193' \
+          'LEDGER_ROWS=239' 'COVERED_BY_WEB=193' 'UNCALLED=46' 'STALE_LINENO=0' \
           'BROKEN_EVIDENCE=0' 'LEDGER_CHECK=GREEN'; do
     grep_q "$kv" OUT368 F || fail368 "§368 ⑬ 台账缺 $kv"
 done
@@ -47068,7 +47151,7 @@ PY403_JSON=$(python3 - <<'PY'
 import json
 p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
 want = {
-    "n_shape_d4_macd_enabled": 0,
+    "n_shape_d4_macd_enabled": 1,
     "n_shape_macd_fetch_count": 480,
     "n_shape_macd_prev_day_seed": 1,
     "n_shape_macd_insufficient_ttl_sec": 30,
@@ -47398,13 +47481,13 @@ want = {
     "n_shape_crowd_max_order_amount": 0,
     "n_shape_crowd_daily_cap": 0,
     "n_shape_crowd_block_windows": [],
-    "n_shape_d4_macd_enabled": 0,
+    "n_shape_d4_macd_enabled": 1,
 }
 bad = [k for k, v in want.items() if p.get(k) != v or type(p.get(k)) is not type(v)]
 print("OK" if not bad else "BAD:" + ",".join(bad))
 PY
 )
-[ "$PY405_JSON" = "OK" ] || fail405 "烘参四键默认值不符：${PY405_JSON}"
+[ "$PY405_JSON" = "OK" ] || fail405 "烘参 crowd 四键与 n_shape D4 live 值不符：${PY405_JSON}"
 CNT405=$((CNT405 + 1))
 DERIVE405_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail405 "derive --check 非零退出"
 grep_q 'DERIVE_RESULT=OK' DERIVE405_OUT F || fail405 "derive 缺 DERIVE_RESULT=OK"
@@ -48134,7 +48217,7 @@ grep_q 'func TestBoxActivation09LogsNoSecrets' T408_LOGS F || fail408 "缺 LogsN
 # ④ 台账与硬编码读数同步
 CNT408=$((CNT408 + 1))
 LED408=$(python3 scripts/contract_ledger_check.py 2>&1) || fail408 "contract_ledger_check.py 非零：${LED408}"
-for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=238' 'LEDGER_ROWS=238' 'UNCALLED=46' \
+for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=239' 'LEDGER_ROWS=239' 'UNCALLED=46' \
 	'STALE_LINENO=0' 'BROKEN_EVIDENCE=0'; do
 	grep_q "$kv" LED408 F || fail408 "台账核对输出缺：${kv}"
 done
@@ -48145,18 +48228,18 @@ from pathlib import Path
 s = Path(sys.argv[1]).read_text(encoding="utf-8")
 lines = s.splitlines()
 eq = [l for l in lines if l.startswith("eqkey115 ")]
-ok = any("eqkey115 ROUTES_DERIVED 238 " in l for l in eq) and \
-     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 238 " in l) >= 2 and \
-     any("eqkey115 LEDGER_ROWS 238 " in l for l in eq) and \
+ok = any("eqkey115 ROUTES_DERIVED 239 " in l for l in eq) and \
+     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 239 " in l) >= 2 and \
+     any("eqkey115 LEDGER_ROWS 239 " in l for l in eq) and \
      any("eqkey115 UNCALLED 46 " in l for l in eq)
 idx = None
 for i, l in enumerate(lines):
-    if l.startswith("for kv in 'ROUTES_DERIVED=238'"):
+    if l.startswith("for kv in 'ROUTES_DERIVED=239'"):
         idx = i
         break
 block = "\n".join(lines[idx:idx + 4]) if idx is not None else ""
-for kv in ("'ROUTES_DERIVED=238'", "'CALLSITES_DERIVED=197'", "'CALLPATH_DERIVED=192'",
-           "'LEDGER_ROWS=238'", "'COVERED_BY_WEB=192'", "'UNCALLED=46'",
+for kv in ("'ROUTES_DERIVED=239'", "'CALLSITES_DERIVED=198'", "'CALLPATH_DERIVED=193'",
+           "'LEDGER_ROWS=239'", "'COVERED_BY_WEB=193'", "'UNCALLED=46'",
            "'STALE_LINENO=0'", "'BROKEN_EVIDENCE=0'"):
     ok = ok and (kv in block)
 print("LEDGER_SYNC408_OK=1" if ok else "LEDGER_SYNC408_BAD")
@@ -50048,6 +50131,18 @@ dmain = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
 derive = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
 params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
 p = params.get("params", {})
+# §FUYAO-LLM-WIRING 阶段 1：历史全关基线固定 844515f7；当前工作树仅审批白名单允许开。
+APPROVED_FUYAO_ON = {"fuyao_news_risk_enabled": True,
+                     "fuyao_news_risk_min_abs_score": 0.7}
+import subprocess as _sp
+import re as _re
+_base = _sp.check_output(["git", "show", "844515f7:internal/config/carrier_knobs.go"], text=True)
+for _const in ("carrierFuyaoMetaEnabled", "carrierFuyaoBucketsEnabled",
+               "carrierFuyaoFinEnabled", "carrierFuyaoNewsEnabled",
+               "carrierFuyaoNewsRiskEnabled", "carrierFuyaoLimitStatsEnabled",
+               "carrierFuyaoHotlistEnabled"):
+    chk(_re.search(r"%s\s*=\s*false" % _const, _base) is not None,
+        "baseline_844515f7_false:" + _const)
 for k in keys:
     chk(('"%s"' % k) in derive, "derive_script:" + k)
     chk(k in p, "params_json:" + k)
@@ -50062,14 +50157,28 @@ for fn in ("CarrierFuyaoMetaEnabled", "CarrierFuyaoMetaMaxAgeDays",
            "CarrierFuyaoHotlistBands"):
     chk(("func %s()" % fn) in knob, "knob_accessor:" + fn)
     chk(("config.%s()" % fn) in dmain, "derive_main_accessor:" + fn)
-import re as _re
-for const in ("carrierFuyaoMetaEnabled", "carrierFuyaoBucketsEnabled",
-              "carrierFuyaoFinEnabled", "carrierFuyaoNewsEnabled",
-              "carrierFuyaoNewsRiskEnabled", "carrierFuyaoLimitStatsEnabled",
-              "carrierFuyaoHotlistEnabled"):
-    chk(_re.search(r"%s\s*=\s*false" % const, knob) is not None,
-        "default_false_const:" + const)
+_const_key = {
+    "carrierFuyaoMetaEnabled": "fuyao_meta_enabled",
+    "carrierFuyaoBucketsEnabled": "fuyao_buckets_enabled",
+    "carrierFuyaoFinEnabled": "fuyao_fin_enabled",
+    "carrierFuyaoNewsEnabled": "fuyao_news_enabled",
+    "carrierFuyaoNewsRiskEnabled": "fuyao_news_risk_enabled",
+    "carrierFuyaoLimitStatsEnabled": "fuyao_limit_stats_enabled",
+    "carrierFuyaoHotlistEnabled": "fuyao_hotlist_enabled",
+}
+for const, _key in _const_key.items():
+    if APPROVED_FUYAO_ON.get(_key) is True:
+        chk(_re.search(r"%s\s*=\s*true" % const, knob) is not None,
+            "approved_true_const:" + const)
+    else:
+        chk(_re.search(r"%s\s*=\s*false" % const, knob) is not None,
+            "default_false_const:" + const)
+chk(_re.search(r"carrierFuyaoNewsRiskMinAbsScore\s*=\s*0\.7\b", knob) is not None,
+    "approved_threshold_const")
 for k in keys:
+    if k in APPROVED_FUYAO_ON:
+        chk(p[k] == APPROVED_FUYAO_ON[k], "approved_value:" + k)
+        continue
     v = p[k]
     if k.endswith("_bands"):
         chk(v == {}, "default_empty:" + k)
@@ -50388,8 +50497,11 @@ for k in ("fuyao_fin_bands", "fuyao_news_bands",
     chk(p.get(k) == {}, "params_empty_bands:" + k)
 chk(p.get("fuyao_fin_enabled") is False, "fin_switch_off")
 chk(p.get("fuyao_news_enabled") is False, "news_switch_off")
-chk(p.get("fuyao_news_risk_enabled") is False, "risk_switch_off")
-chk(p.get("fuyao_news_risk_min_abs_score") in (0, 0.0), "risk_threshold_zero")
+chk(p.get("fuyao_news_risk_enabled") is True, "risk_switch_approved")
+chk(isinstance(p.get("fuyao_news_risk_min_abs_score"), (int, float)) and
+    0 < float(p.get("fuyao_news_risk_min_abs_score")) <= 1.0 and
+    float(p.get("fuyao_news_risk_min_abs_score")) >= 0.7,
+    "risk_threshold_approved")
 print("FUYAO417_SRC_OK=1" if ok else "FUYAO417_SRC_BAD")
 PY
 ) || fail417 "§417 源码静态断言脚本异常"
@@ -50422,7 +50534,8 @@ hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 risk = block_between(hot, "def _fuyao_risk_codes(", "def _shared_risk_list(")
 for tok in ('params.get("fuyao_news_risk_enabled")',
             'params.get("fuyao_news_risk_min_abs_score")',
-            "SELECT ts_code, abs_score FROM ths_stock_news_risk WHERE day=?",
+            "SELECT ts_code, abs_score, src FROM ths_stock_news_risk WHERE day=? AND src=?",
+            'src = "llm"', "FUYAO_RISK_SRC_FILTER",
             "mode=ro", "FUYAO_RISK_SKIP"):
     chk(tok in risk, "risk_codes:" + tok)
 wrap = block_between(hot, "def _shared_risk_list(", "def _shared_t_macro_market(")
@@ -50454,9 +50567,9 @@ go test ./internal/store -run '^TestFuyaoStore' -count=1 >"${TMPDIR:-/tmp}/gate4
 	fail417 "§417 internal/store 福耀三表/新闻风险测试失败"
 }
 CNT417=$((CNT417 + 1))
-N417_DL=$(go test ./cmd/dataload -list '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion|TestFuyaoIntersectActiveCodes)$' 2>&1 | grep -c '^TestFuyao' || true)
-[ "${N417_DL:-0}" -ge 7 ] || fail417 "§417 cmd/dataload 用例数不足（实得 ${N417_DL:-0}）"
-go test ./cmd/dataload -run '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion|TestFuyaoIntersectActiveCodes)$' -count=1 >"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
+N417_DL=$(go test ./cmd/dataload -list '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion|TestFuyaoIntersectActiveCodes|TestFuyaoRiskSrcFilter)$' 2>&1 | grep -c '^TestFuyao' || true)
+[ "${N417_DL:-0}" -ge 8 ] || fail417 "§417 cmd/dataload 用例数不足（实得 ${N417_DL:-0}）"
+go test ./cmd/dataload -run '^(TestFuyaoFinIncrementalCandidates|TestFuyaoSyncRetryBackoff|TestFuyaoFlashStockCodes|TestFuyaoNewsNoticeRequiresPool|TestFuyaoReadCodesFile|TestFuyaoCodesFromRuntimeUnion|TestFuyaoIntersectActiveCodes|TestFuyaoRiskSrcFilter)$' -count=1 >"${TMPDIR:-/tmp}/gate417_dl.log" 2>&1 || {
 	cat "${TMPDIR:-/tmp}/gate417_dl.log"
 	fail417 "§417 cmd/dataload 增量候选筛选/退避重试/快讯归属/新闻无池测试失败"
 }
@@ -51036,6 +51149,618 @@ grep_q 'FUYAO419_DOCS_OK=1' PY419_DOCS F || fail419 "§419 文档/自指/登记�
 echo "ok - §419 §FUYAO-AUCTION-RESEARCH 锁通过（竞价研究表只写研究面 / 禁止项锁 / 盒内取数边界 / 探针 40，累计判定点 ${CNT419}）"
 echo ""
 
+
+echo "==> 430 §NSHAPE-LIVE-D1（D1 盘中刷新 + sha 指纹 + 直接 live 参数真源）..."
+B430_FAILED=0
+fail430() {
+	echo "--- FAIL: §430 $*"
+	FAIL=1
+	B430_FAILED=1
+}
+CNT430=0
+
+# ① live 真源逐键锁：knobs.go / config_load.go / derive_carrier.go / baked params
+CNT430=$((CNT430 + 1))
+PY430_LIVE=$(python3 - <<'PY'
+import json
+from pathlib import Path
+kn = Path("internal/strategies/n_shape/knobs.go").read_text(encoding="utf-8")
+cfg = Path("internal/config/config_load.go").read_text(encoding="utf-8")
+der = Path("internal/strategies/n_shape/derive_carrier.go").read_text(encoding="utf-8")
+p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+want = {
+    "n_shape_d1_semantics": 1, "n_shape_d1_zero_neutral": 1,
+    "n_shape_threshold_zero": 50.0, "n_shape_d4_macd_enabled": 1,
+    "n_shape_min_one_lot": 1,
+    "n_shape_d1_calibration": 0, "n_shape_rank_enabled": 0,
+    "n_shape_crowd_enabled": 0, "n_shape_confirm_observe_early": 0,
+}
+bad = [k for k, v in want.items() if p.get(k) != v or type(p.get(k)) is not type(v)]
+for k in want:
+    if k not in der:
+        bad.append("derive_missing:" + k)
+for tok in ("nsD1SemanticsDefault                   = 1",
+            "nsD1ZeroNeutralDefault                 = 1",
+            "nsThresholdZeroDefault                 = 50.0",
+            "nsD4MACDEnabledDefault                 = 1",
+            "nsMinOneLotDefault                     = 1"):
+    if tok not in kn:
+        bad.append("knob:" + tok.split()[0])
+for tok in ("D1Semantics:   1,", "D1ZeroNeutral: true,", "ThresholdZero: 50.0,"):
+    if tok not in cfg:
+        bad.append("cfg:" + tok.strip())
+print("OK" if not bad else "BAD:" + ",".join(bad))
+PY
+) || fail430 "§430 live 真源断言脚本异常"
+[ "$PY430_LIVE" = "OK" ] || fail430 "§430 live 参数真源漂移：${PY430_LIVE}"
+
+# ② D1 盘中刷新链路正锁 + 负锁
+CNT430=$((CNT430 + 1))
+PY430_D1=$(python3 - <<'PY'
+from pathlib import Path
+ref = Path("scripts/refresh_carrier_d1_gz.py")
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+svc = Path("deploy/gz-ubuntu/quant-carrier-hotreload.service").read_text(encoding="utf-8")
+tmr = Path("deploy/gz-ubuntu/quant-carrier-hotreload.timer").read_text(encoding="utf-8")
+fan = Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
+rsync = Path("deploy/gz-ubuntu/rsync_carrier_build.sh").read_text(encoding="utf-8")
+chk = []
+if "ExecStartPre=/usr/bin/python3 /opt/quant/carrier_build/scripts/refresh_carrier_d1_gz.py" not in svc:
+    chk.append("service:ExecStartPre")
+if "scripts/refresh_carrier_d1_gz.py" not in rsync:
+    chk.append("rsync_files:missing_refresh_script")
+if "9..14:0/5:00" in tmr or "09..14:0/5:00" in tmr:
+    chk.append("timer_repo_5min_drift")
+if not ref.exists(): chk.append("missing_refresh_script")
+else:
+    txt = ref.read_text(encoding="utf-8")
+    for tok in ("_bake_d1_state", "mode=ro", "os.replace", "timedelta(hours=8)",
+                "D1_REFRESH", "news_event_state", "_strict_q", "orig_q", "d1_read_failed"):
+        if tok not in txt: chk.append("refresh:" + tok)
+    for tok in ("INSERT", "UPDATE ", "DELETE "):
+        if tok in txt: chk.append("refresh_write_db:" + tok)
+for tok in ("def d1_digest(precalc):", '"d1": d1_digest(precalc),'):
+    if tok not in hr: chk.append("hotreload:" + tok)
+if "--no-pregen" not in fan: chk.append("fanout_pregen_regression")
+print("OK" if not chk else "BAD:" + ",".join(chk))
+PY
+) || fail430 "§430 D1 刷新链路断言脚本异常"
+[ "$PY430_D1" = "OK" ] || fail430 "§430 D1 刷新链路断言失败：${PY430_D1}"
+
+# ③ derive --check + 定向测试
+CNT430=$((CNT430 + 1))
+DERIVE430_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail430 "§430 derive --check 非零退出"
+grep_q 'DERIVE_RESULT=OK' DERIVE430_OUT F || fail430 "§430 derive 缺 DERIVE_RESULT=OK"
+grep_q 'DERIVE_UNHOUSED=0' DERIVE430_OUT F || fail430 "§430 derive 缺 DERIVE_UNHOUSED=0"
+grep_q 'DERIVE_CHANGED_TOTAL=0' DERIVE430_OUT F || fail430 "§430 derive 缺 DERIVE_CHANGED_TOTAL=0"
+CNT430=$((CNT430 + 1))
+GO430_OUT=$(TZ=UTC go test ./internal/strategies/n_shape ./internal/config ./cmd/derive_carrier_params -count=1 2>&1) \
+  || fail430 "§430 Go 定向测试红"
+grep_q '^ok' GO430_OUT || fail430 "§430 Go 定向测试缺 ok"
+CNT430=$((CNT430 + 1))
+PY430_OUT=$(TZ=UTC python3 -m pytest -q \
+  qmt_gateway/tests/test_refresh_carrier_d1_gz.py \
+  qmt_gateway/tests/test_rules_nshape_20261210.py \
+  qmt_gateway/tests/test_n_shape_crowd_20261224.py \
+  qmt_gateway/tests/test_nshape_macd_prewarm_20261224.py \
+  qmt_gateway/tests/test_n_shape_macd_20261224.py 2>&1) || fail430 "§430 pytest 红"
+grep_q 'passed' PY430_OUT F || fail430 "§430 pytest 缺 passed 读数"
+
+# ④ 文档/登记自指锁
+CNT430=$((CNT430 + 1))
+PY430_DOCS=$(python3 - <<'PY'
+from pathlib import Path
+import json
+ok = True
+for rel, toks in {
+    "docs/PLAN_NSHAPE_LIVE_20261226.md": ("§NSHAPE-LIVE-D1", "refresh_carrier_d1_gz.py", "n_shape_threshold_zero"),
+    "AGENTS.md": ("max_order_amount", "§ADAPTIVE-THROTTLE"),
+}.items():
+    text = Path(rel).read_text(encoding="utf-8")
+    for tok in toks:
+        if tok not in text: ok = False
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+if "430" not in manifest.get("sections", {}): ok = False
+print("NSHAPE430_DOCS_OK=1" if ok else "NSHAPE430_DOCS_BAD")
+PY
+) || fail430 "§430 文档/登记断言脚本异常"
+[ "$PY430_DOCS" = "NSHAPE430_DOCS_OK=1" ] || fail430 "§430 文档/登记断言失败：${PY430_DOCS}"
+
+[ "${B430_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §430 §NSHAPE-LIVE-D1 锁通过（盘中 D1 刷新 / sha 指纹 / 直接 live 参数真源，累计判定点 ${CNT430}）"
+echo ""
+
+echo "==> 431 §FUYAO-LLM-TRADING-WIRING（fuyao LLM 接入 D1/风控：src=llm / PureCode / 正交 / PIT / 审批态）..."
+B431_FAILED=0
+fail431() {
+	echo "--- FAIL: §431 $*"
+	FAIL=1
+	B431_FAILED=1
+}
+CNT431=0
+
+# ① 云端 D1 融合源码与正交性/归一/PIT 断言
+CNT431=$((CNT431 + 1))
+PY431_SRC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond: ok = False; print("BAD:" + label)
+src = Path("internal/engine/fuyao_d1_overlay.go").read_text(encoding="utf-8")
+core = Path("internal/engine/engine_core.go").read_text(encoding="utf-8")
+store = Path("internal/store/ths_fuyao.go").read_text(encoding="utf-8")
+chk("func (e *Engine) fuyaoD1Overlay(" in src, "overlay_fn")
+chk('ThsStockNewsRiskOnDayWithSrc(dayCompact, cfg.MinAbsScore, "llm")' in src, "overlay_llm_only")
+chk("store.PureCode(r.TsCode)" in src, "overlay_pure_code")
+chk("r.ModelVersion != nil" in src, "overlay_model_version_guard")
+chk("d.RetryPending" in src, "overlay_pending_guard")
+chk("d.Score <= mapped" in src, "overlay_min_orthogonality")   # 防双计
+chk("fuyaoD1Fresh(" in src, "overlay_pit_fresh")
+chk("cntime.DayCompactOf(cntime.Now())" in core, "overlay_compact_day")
+chk("e.fuyaoD1Overlay(" in core, "overlay_called_in_engine")
+chk("ThsStockNewsRiskOnDayWithSrc" in store, "store_src_reader")
+print("FUYAO431_SRC_OK=1" if ok else "FUYAO431_SRC_BAD")
+PY
+) || fail431 "§431 源码断言脚本异常"
+grep_q 'FUYAO431_SRC_OK=1' PY431_SRC F || fail431 "§431 源码断言失败：${PY431_SRC}"
+
+# ② 关态逐字节 + 开态审批断言（Go 行为腿，带 -list 存在性校验，防 audit_gate_locks SH001 假绿）
+CNT431=$((CNT431 + 1))
+N431_ENGINE=$(go test ./internal/engine -list '^TestFuyaoD1Overlay' 2>&1 | grep -c '^TestFuyaoD1Overlay' || true)
+[ "${N431_ENGINE:-0}" -ge 2 ] || fail431 "§431 TestFuyaoD1Overlay 用例数不足（实得 ${N431_ENGINE:-0}）"
+go test ./internal/engine -run '^TestFuyaoD1Overlay' -count=1 >"${TMPDIR:-/tmp}/gate431_engine.log" 2>&1 \
+	|| { cat "${TMPDIR:-/tmp}/gate431_engine.log"; fail431 "§431 D1 融合行为腿红"; }
+CNT431=$((CNT431 + 1))
+PY431_PY=$(python3 - <<'PY'
+import json
+from pathlib import Path
+p = json.load(open("qmt_gateway/local_executor_params.json", encoding="utf-8"))["params"]
+ok = (p.get("fuyao_news_risk_enabled") is True and
+      0.0 < float(p.get("fuyao_news_risk_min_abs_score") or 0) <= 1.0)
+print("FUYAO431_PARAMS_OK=1" if ok else "FUYAO431_PARAMS_BAD")
+PY
+) || fail431 "§431 参数断言脚本异常"
+grep_q 'FUYAO431_PARAMS_OK=1' PY431_PY F || fail431 "§431 阶段1审批态参数断言失败：${PY431_PY}"
+
+# ③ 文档/登记
+CNT431=$((CNT431 + 1))
+PY431_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+ok = True
+for rel, tok in {
+    "docs/PROGRESS.md": "§FUYAO-LLM-WIRING",
+    "docs/PLAN_FUYAO_LLM_TRADING_WIRING_20261226.md": "FUYAO-LLM-WIRING",
+    "AGENTS.md": "§FUYAO-LLM-WIRING",
+    "docs/PROTOCOL_RULES_MATRIX_20261220.md": "FUYAO",
+    "docs/templates/CHANGE_REVIEW.md": "FUYAO-SANDBOX",
+}.items():
+    if tok not in Path(rel).read_text(encoding="utf-8"):
+        ok = False; print("BAD:doc:" + rel)
+sec = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8")).get("sections", {})
+if "431" not in sec: ok = False; print("BAD:manifest_431")
+print("FUYAO431_DOCS_OK=1" if ok else "FUYAO431_DOCS_BAD")
+PY
+) || fail431 "§431 文档断言脚本异常"
+grep_q 'FUYAO431_DOCS_OK=1' PY431_DOCS F || fail431 "§431 文档/登记断言失败：${PY431_DOCS}"
+
+[ "${B431_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §431 §FUYAO-LLM-WIRING 锁通过（D1 融合/正交/PIT/审批态，累计判定点 ${CNT431}）"
+echo ""
+
+# ── 420. §ADJ-HITHINK hithink 复权重建 + 读侧 fail-closed + 旧表清洗 ──
+echo "==> 420 §ADJ-HITHINK（hithink 事件重建 / 稠密因子 / 读侧不变量 / 旧表禁写禁读 / 版本）..."
+B420_FAILED=0
+f420() {
+	echo "--- FAIL: $*"
+	B420_FAILED=1
+}
+STORE_GATE_SRC=$(gate_src_path internal/store/store.go)
+HI_SRC=cmd/dataload/hithink_sync.go
+# 1) hithink 生成链修复锁（负锁旧算法 + 正锁新算法/入口）
+if grep -qF 'LegacyAdjFactorAt' "$HI_SRC"; then f420 "hithink 仍以旧 adj_factor 为基线"; fi
+if grep -qF 'ev.ExDate >= since' "$HI_SRC"; then f420 "事件仍按 since 截断"; fi
+if grep -qE 'if len\(evs\) == 0 *\{' "$HI_SRC"; then f420 "无事件标的仍被跳过"; fi
+if grep -qE 'if pc, pok, _ := .*ThsCloseBefore' "$HI_SRC"; then f420 "缺前收仍静默跳过乘数"; fi
+grep -qF 'func BuildThsAdjSeries' internal/store/ths_adj_math.go || f420 "缺事件因子纯函数 BuildThsAdjSeries"
+grep -qF 'func CheckThsAdjSeries' internal/store/ths_adj_math.go || f420 "缺因子序列校验 CheckThsAdjSeries"
+grep -qF 'func (d *DB) RebuildThsAdjFactors' internal/store/ths_adj_rebuild.go || f420 "缺全量重建入口"
+grep -qF 'func (d *DB) SwapThsAdjStages' internal/store/ths_adj_rebuild.go || f420 "缺原子切换入口"
+grep -qF 'func (d *DB) AuditThsAdjFactor' internal/store/adj_sanity.go || f420 "缺全量审计入口"
+grep -qF 'ths_adj_events' internal/store/store_migrate.go || f420 "缺事件标准化表"
+grep -qF 'ths_adj_factor_meta' internal/store/store_migrate.go || f420 "缺因子 meta/版本表"
+grep -qF 'data_versions' internal/store/store_migrate.go || f420 "缺 data_versions 注册表"
+# 2) daily-k dump 的 adjusted 列不得被忽略（只接受不复权模式的过滤/计数逻辑存在）
+grep -qF 'Adjusted' internal/data/hithink_dump.go || f420 "daily-k dump 未校验 Adjusted 列"
+# 3) 读侧：单一 hithink 源、fail-closed、无旧表
+grep -qF 'CheckThsAdjSeries' "$STORE_GATE_SRC" || f420 "读侧未接 CheckThsAdjSeries"
+grep -qF 'ErrAdjSourceNotReady' "$STORE_GATE_SRC" || f420 "读侧未就绪不报错（疑似静默回退）"
+grep -qF 'ErrAdjMissing' "$STORE_GATE_SRC" || f420 "读侧缺因子错误"
+grep -qF 'type ThsAdjSanityError' internal/store/adj_sanity.go || f420 "缺 fail-closed 错误类型"
+if grep -qE 'COALESCE\(\(SELECT a\.adj_factor FROM adj_factor |, 1\) AS adj' "$STORE_GATE_SRC"; then f420 "旧前向填充/1.0 兜底复活"; fi
+LEGACY_HITS=$(grep -rnE 'FROM[[:space:]]+adj_factor\b|JOIN[[:space:]]+adj_factor\b|InsertRows\("adj_factor"' --include='*.go' internal/store internal/research internal/backtest internal/engine internal/btreplay cmd 2>/dev/null | grep -v '_test.go' | grep -v '\.qoder/' || true)
+if [ -n "$LEGACY_HITS" ]; then f420 "生产代码仍读写旧 adj_factor: $(printf '%s' "$LEGACY_HITS" | head -3)"; fi
+# 4) 写侧停写旧表
+if grep -qF '{"adj_factor", c.AdjFactorByDate}' cmd/dataload/main.go; then f420 "runDaily 仍向旧表写 Tushare 因子"; fi
+BS_HITS=$(grep -nF 'InsertRows("adj_factor"' cmd/dataload/baostock.go || true)
+if [ -n "$BS_HITS" ]; then f420 "baostock 仍写旧 adj_factor"; fi
+if grep -qF '{"adj_factor", "trade_date"}' cmd/dataload/delta.go; then f420 "delta 仍导出旧 adj_factor"; fi
+if grep -qE 'case "adj_factor"' internal/store/store_query.go; then f420 "TableColumns 仍暴露旧 adj_factor 写口"; fi
+# 5) 测试
+N420_STORE=$(go test ./internal/store/ -list '^Test(AdjEventMultiplier|BuildThsAdjSeries|CheckThsAdjSeries|HfqBarsAdj|HfqBarsGate|RawBarsRouting|HfqBarsDoesNotQueryLegacyAdjFactor|RawBarsUsesThsDaily|RebuildThsAdjFactors|SwapThsAdjStages|ThsAdjEventsDiff|AuditThsAdjFactor|ConfigureSourceSingleEntry|InsertRowsRejects|InsertAndHfq|TableColumnsNoLegacyAdj|RecordAuditRun|BumpAdjTail)' 2>&1 | grep -c '^Test' || true)
+[ "${N420_STORE:-0}" -ge 16 ] || f420 "store 复权用例缺失（-list 计数=${N420_STORE:-0}）"
+go test -count=1 ./internal/store/ -run 'TestAdjEventMultiplier|TestBuildThsAdjSeries|TestCheckThsAdjSeries|TestHfqBarsAdj|TestHfqBarsGate|TestRawBarsRouting|TestHfqBarsDoesNotQueryLegacyAdjFactor|TestRawBarsUsesThsDaily|TestRebuildThsAdjFactors|TestSwapThsAdjStages|TestThsAdjEventsDiff|TestAuditThsAdjFactor|TestConfigureSourceSingleEntry|TestInsertRowsRejects|TestInsertAndHfq|TestTableColumnsNoLegacyAdj|TestRecordAuditRun|TestBumpAdjTail' >/tmp/b420_store.log 2>&1 || { tail -30 /tmp/b420_store.log; f420 "store 复权测试失败"; }
+N420_DATA=$(go test ./internal/data/ -list '^Test(StreamDailyK|StreamAdjFactors)' 2>&1 | grep -c '^Test' || true)
+[ "${N420_DATA:-0}" -ge 2 ] || f420 "data dump 用例缺失（-list 计数=${N420_DATA:-0}）"
+go test -count=1 ./internal/data/ -run 'TestStreamDailyK|TestStreamAdjFactors' >/tmp/b420_data.log 2>&1 || { tail -30 /tmp/b420_data.log; f420 "dump 解析测试失败"; }
+N420_DL=$(go test ./cmd/dataload/ -list '^Test(HithinkSync|RunDailySeqExcludesLegacyAdj|BaostockWritesNoLegacyAdj|DeltaExcludesLegacyAdj|RawDumpArchiving)' 2>&1 | grep -c '^Test' || true)
+[ "${N420_DL:-0}" -ge 5 ] || f420 "dataload 复权用例缺失（-list 计数=${N420_DL:-0}）"
+go test -count=1 ./cmd/dataload/ -run 'TestHithinkSync|TestRunDailySeqExcludesLegacyAdj|TestBaostockWritesNoLegacyAdj|TestDeltaExcludesLegacyAdj|TestRawDumpArchiving' >/tmp/b420_dl.log 2>&1 || { tail -30 /tmp/b420_dl.log; f420 "dataload 复权测试失败"; }
+if [ "$B420_FAILED" != "0" ]; then echo "--- FAIL: §ADJ-HITHINK B420_FAILED"; exit 1; fi
+echo "ok - §ADJ-HITHINK 守卫通过"
+
+# ── 421. §GEN-ROBUST 反推日截面截尾 + 质量字段 + B4 主口径与诊断 ──
+echo "==> 421 §GEN-ROBUST（反推稳健 / 质量原因 / B4 avg_excess 主指标 + 诊断）..."
+B421_FAILED=0
+f421() {
+	echo "--- FAIL: $*"
+	B421_FAILED=1
+}
+grep -qF 'func winsorizeDayReturns' internal/research/discover.go || f421 "缺日截面 winsorize 实现"
+grep -qF 'winsorizeDayReturns(day)' internal/research/discover.go || f421 "discover.go 未按日截面调用 winsorize"
+grep -qF 'winsorizeDayReturns(day)' internal/research/windowed.go || f421 "windowed.go 未按日截面调用 winsorize"
+grep -qF 'clampDayRet' internal/research/discover.go || f421 "discover.go 未夹取稳健收益"
+grep -qF 'clampDayRet' internal/research/windowed.go || f421 "windowed.go 未夹取稳健收益"
+grep -qF 'topRets = append(topRets, clampDayRet(v.r, lo, hi))' internal/research/discover.go || f421 "discover.go 稳健 Top 数组未夹取收益"
+grep -qF 'restRets = append(restRets, clampDayRet(v.r, lo, hi))' internal/research/discover.go || f421 "discover.go 稳健 Rest 数组未夹取收益"
+grep -qF 'winTR.Top = append(winTR.Top, clampDayRet(v.r, lo, hi))' internal/research/windowed.go || f421 "windowed.go 稳健 Top 数组未夹取收益"
+grep -qF 'winTR.Rest = append(winTR.Rest, clampDayRet(v.r, lo, hi))' internal/research/windowed.go || f421 "windowed.go 稳健 Rest 数组未夹取收益"
+grep -qF 'rawTopRets = append(rawTopRets, v.r)' internal/research/discover.go || f421 "discover.go raw 诊断数组未保留未截尾收益"
+grep -qF 'rawRestRets = append(rawRestRets, v.r)' internal/research/discover.go || f421 "discover.go raw rest 诊断数组未保留未截尾收益"
+grep -qF 'winTR.RawTop = append(winTR.RawTop, v.r)' internal/research/windowed.go || f421 "windowed.go 断点 raw 诊断数组未保留未截尾收益"
+grep -qF 'winTR.RawRest = append(winTR.RawRest, v.r)' internal/research/windowed.go || f421 "windowed.go 断点 raw rest 诊断数组未保留未截尾收益"
+grep -qF 'RawTop' internal/research/windowed.go || f421 "windowed.go 断点缺 raw 诊断缓存"
+grep -qF 'raw_top' internal/research/windowed.go || f421 "windowed.go 断点缺 raw_top 字段"
+grep -qF 'raw_rest' internal/research/windowed.go || f421 "windowed.go 断点缺 raw_rest 字段"
+grep -qF 'GenRawExcess' internal/research/discover.go || f421 "缺原始超额诊断字段"
+grep -qF 'GenBadAdjStocks' internal/research/discover.go || f421 "缺坏复权股质量字段"
+grep -qF '反推未截尾超额=' cmd/research/auto.go || f421 "reason 未输出稳健诊断"
+grep -qF '反推坏复权股=' cmd/research/auto.go || f421 "reason 未输出坏复权计数"
+grep -qF 'MedianExcess' internal/backtest/report.go || f421 "B4 缺 median 诊断"
+grep -qF 'Trimmed' internal/backtest/report.go || f421 "B4 缺 trimmed 诊断"
+grep -qE 'Top1Contribution|Top1Share' internal/backtest/report.go || f421 "B4 缺头部集中度诊断"
+grep -qF 'HorizonDiagnostics' internal/backtest/report.go || f421 "B4 缺诊断结构"
+grep -qF 'MeanExcess' internal/backtest/report.go || f421 "B4 主指标 MeanExcess 缺失"
+grep -qF '回测中位=' cmd/research/auto.go || f421 "B4 reason 未输出诊断摘要"
+grep -qF 'BadAdjStocks' internal/backtest/report.go || f421 "B4 报告缺坏复权质量字段"
+N421_RES=$(go test ./internal/research/ -list '^Test(ReverseExtension|ReverseExtensionWinsorized|WindowReverseExtensionWinsorized|WindowGenCkptStoresWinsorized|AdjQuality|ManifestIncludesDataVersions)' 2>&1 | grep -c '^Test' || true)
+[ "${N421_RES:-0}" -ge 6 ] || f421 "research 稳健诊断用例缺失（-list 计数=${N421_RES:-0}）"
+go test -count=1 ./internal/research/ -run 'TestReverseExtension|TestReverseExtensionWinsorized|TestWindowReverseExtensionWinsorized|TestWindowGenCkptStoresWinsorized|TestAdjQuality|TestManifestIncludesDataVersions' >/tmp/b421_res.log 2>&1 || { tail -30 /tmp/b421_res.log; f421 "research 稳健诊断测试失败"; }
+N421_BT=$(go test ./internal/backtest/ -list '^Test(RunChain|ChainCheckpointCarriesAdjBasis|RunChainAdjFailureIsolatedAndReported|SummarizeDiagnostics|RunChainManifestCarriesDataVersions)' 2>&1 | grep -c '^Test' || true)
+[ "${N421_BT:-0}" -ge 5 ] || f421 "backtest 诊断用例缺失（-list 计数=${N421_BT:-0}）"
+go test -count=1 ./internal/backtest/ -run 'TestRunChain|TestChainCheckpointCarriesAdjBasis|TestRunChainAdjFailureIsolatedAndReported|TestSummarizeDiagnostics|TestRunChainManifestCarriesDataVersions' >/tmp/b421_bt.log 2>&1 || { tail -30 /tmp/b421_bt.log; f421 "backtest 诊断测试失败"; }
+if [ "$B421_FAILED" != "0" ]; then echo "--- FAIL: §GEN-ROBUST B421_FAILED"; exit 1; fi
+echo "ok - §GEN-ROBUST 守卫通过"
+
+# ── 422. §EXCESS-DISPLAY B4 与发现期反推分标签展示（禁止混合回退） ──
+echo "==> 422 §EXCESS-DISPLAY（B4 回测超额 / 发现期反推超额分标签）..."
+B422_FAILED=0
+f422() {
+	echo "--- FAIL: $*"
+	B422_FAILED=1
+}
+grep -qF 'B4 回测超额' web/src/pages/ResearchPanels.jsx || f422 "缺 B4 回测超额标签"
+grep -qF '发现期反推超额' web/src/pages/ResearchPanels.jsx || f422 "缺发现期反推超额标签"
+grep -qF 'function b4Excess(c)' web/src/pages/Research.jsx || f422 "缺 b4Excess"
+grep -qF 'function genExcess(c)' web/src/pages/Research.jsx || f422 "缺 genExcess"
+if grep -qE "fresh === null \? parseReason\(c, '反推超额'\)|latestExcess\(c\).*反推超额" web/src/pages/Research.jsx web/src/pages/ResearchPanels.jsx web/src/pages/ResearchHelpers.jsx; then f422 "反推回退为「多赚」的混合逻辑复活"; fi
+grep -qF "export const CURRENT_ADJ_BASELINE = 'hfq-forward-fill-2'" "$(gate_src_path web/src/pages/Research.jsx)" || f422 "前端口径常量未 bump 或未 export"
+( cd web && npm test -- library_adj_basis_badge status_toggle_contract p3fe_pattern_candidate_card research_excess_basis_label ) >/tmp/b422_web.log 2>&1 || { tail -30 /tmp/b422_web.log; f422 "前端口径分离测试失败"; }
+if [ "$B422_FAILED" != "0" ]; then echo "--- FAIL: §EXCESS-DISPLAY B422_FAILED"; exit 1; fi
+echo "ok - §EXCESS-DISPLAY 守卫通过"
+
+# ── 423. §ADJ-DYN-BASIS 动态口径 tag / 全链路读写点 / prune 顺序 / §95 夹具 ──
+echo "==> 423 §ADJ-DYN-BASIS（动态 data_version+events_hash 进键与戳 / prune / §95 夹具）..."
+B423_FAILED=0
+f423() {
+	echo "--- FAIL: $*"
+	B423_FAILED=1
+}
+DYN_SRC=internal/research/adj_basis_runtime.go
+[ -f "$DYN_SRC" ] || f423 "缺 $DYN_SRC"
+grep -qF 'type AdjBasis struct' "$DYN_SRC" || f423 "缺 AdjBasis 结构"
+grep -qF 'func ResolveAdjBasis(db *store.DB)' "$DYN_SRC" || f423 "缺 ResolveAdjBasis"
+grep -qF 'func RefreshAdjBasis(db *store.DB)' "$DYN_SRC" || f423 "缺 RefreshAdjBasis"
+grep -qF 'ErrAdjBasisUnavailable' "$DYN_SRC" || f423 "缺 ErrAdjBasisUnavailable"
+grep -qF '":dv="' "$DYN_SRC" || f423 "tag 未拼 :dv="
+grep -qF '":ev="' "$DYN_SRC" || f423 "tag 未拼 :ev="
+GO_BASIS_DEFS423=$(grep -rnE 'const[[:space:]]+AdjBaselineVersion[[:space:]]*=' --include='*.go' internal cmd 2>/dev/null | grep -v '_test\.go:' || true)
+GO_BASIS_LINES423=0
+if [ -n "$GO_BASIS_DEFS423" ]; then GO_BASIS_LINES423=$(printf '%s\n' "$GO_BASIS_DEFS423" | grep -c .); fi
+[ "$GO_BASIS_LINES423" = "1" ] || f423 "静态基线常量必须全仓仅一处 const 定义（实际=${GO_BASIS_LINES423}）"
+grep_q '^internal/research/adj_basis_runtime\.go:[0-9]+:.*const[[:space:]]+AdjBaselineVersion[[:space:]]*=' GO_BASIS_DEFS423 || f423 "静态基线常量唯一定义必须在 internal/research/adj_basis_runtime.go"
+if grep -qE 'const[[:space:]]+AdjBaselineVersion[[:space:]]*=' internal/research/windowed.go; then f423 "windowed.go 原静态常量未删除"; fi
+grep -qF 'events_hash' internal/store/store_migrate.go || f423 "data_versions 缺 events_hash"
+grep -qF 'tail_seq' internal/store/store_migrate.go || f423 "data_versions 缺 tail_seq"
+grep -qF 'func (d *DB) ActiveDataVersion(' internal/store/data_versions.go || f423 "缺 ActiveDataVersion"
+grep -qF 'func (d *DB) BumpAdjTail(' internal/store/data_versions.go || f423 "缺 BumpAdjTail"
+grep -qF 'panelAssemblyTag, adjBasisTag)' internal/research/windowed.go || f423 "discoveryResumeKey 末两位顺序/动态 marker 未接"
+grep -qF 'func discoveryResumeKey(' internal/research/windowed.go || f423 "缺 discoveryResumeKey"
+if grep -qE 'var adjBasisTag\b' internal/research/windowed.go; then f423 "仍存在可变全局 adjBasisTag 拼键"; fi
+grep -qF 'dp|' internal/research/pattern.go || f423 "pattern dp 键模板缺失"
+STAMP_HITS=$(grep -rnE '(^|[^A-Za-z0-9_])"?(AdjBasis|adj_basis)"?[[:space:]]*[:=][[:space:]]*(research\.)?AdjBaselineVersion|adjBasis[[:space:]]*:?=[[:space:]]*research\.AdjBaselineVersion' --include='*.go' internal cmd 2>/dev/null | grep -v '_test\.go:' || true)
+if [ -n "$STAMP_HITS" ]; then f423 "仍有落戳直接写静态常量: $(printf '%s' "$STAMP_HITS" | head -3)"; fi
+grep -qF 'CurrentAdjBasis()' internal/research/apply.go || f423 "ApplyFactorRule/ApplyPatternRule 未用当前动态口径"
+grep -qF 'ErrAdjBasisUnavailable' internal/research/apply.go || f423 "Apply 未 fail-closed 拒绝无当前口径"
+grep -qF 'IsAdjBasisStaleTag' internal/research/apply.go || f423 "IsAdjBasisStale 未走动态比较"
+if grep -qF '!= AdjBaselineVersion' internal/research/apply.go; then f423 "IsAdjBasisStale 仍与静态常量直接比较"; fi
+grep -qF 'ResolveAdjBasis(db)' internal/backtest/chain.go || f423 "B4 chain 未解析动态口径"
+grep -qF 'CurrentAdjBasis' internal/server/market_emotion.go || f423 "market_emotion 未用动态当前口径"
+grep -qF 'CurrentAdjBasis' cmd/research/survey.go || f423 "survey 未用动态当前口径"
+grep -qF 'ResolveAdjBasis' cmd/research/prune_checkpoints.go || f423 "prune 缺省 marker 未从 DB 解析当前口径"
+if grep -qF 'fs.String("adj-marker", research.AdjBasisMarker' cmd/research/prune_checkpoints.go; then f423 "prune 缺省 marker 仍取静态常量"; fi
+grep -qF "INSERT OR REPLACE INTO data_versions" scripts/verify_changes.sh || f423 "§95 夹具未 seed data_versions"
+grep -qF 'events_hash' scripts/verify_changes.sh || f423 "§95 夹具缺 events_hash"
+LGENTRY_HITS423=$(sed -n '/^lg_entry()/,/^}/p' scripts/verify_changes.sh || true)
+if grep_q '"adj_basis":"hfq-forward-fill-1"' LGENTRY_HITS423 F; then f423 "§95 lg_entry 仍硬编码旧版本"; fi
+grep -qF ':dv=dv-gate-001:ev=01234567' scripts/verify_changes.sh || f423 "§95 动态 tag 形态未接"
+N423_RES=$(go test ./internal/research/ -list '^Test(AdjBasisTagStableAndChangesWithDataVersion|ResolveAdjBasisMissingVersionFailsClosed|IsAdjBasisStaleDynamicTag|ApplyRulesRequireCurrentAdjBasis|DiscoveryResumeKeyCarriesAdjBasis|CkptRotationOnBasisBump)' 2>&1 | grep -c '^Test' || true)
+[ "${N423_RES:-0}" -ge 6 ] || f423 "research 动态口径用例缺失（-list 计数=${N423_RES:-0}）"
+go test -count=1 ./internal/research/ -run 'TestAdjBasisTagStableAndChangesWithDataVersion|TestResolveAdjBasisMissingVersionFailsClosed|TestIsAdjBasisStaleDynamicTag|TestApplyRulesRequireCurrentAdjBasis|TestDiscoveryResumeKeyCarriesAdjBasis|TestCkptRotationOnBasisBump' >/tmp/b423_go1.log 2>&1 || { tail -30 /tmp/b423_go1.log; f423 "research 动态口径测试失败"; }
+N423_PRUNE=$(go test ./cmd/research/ ./internal/store/ -list '^Test(PruneRequiresBaselineBeforeApply|PruneDynamicMarkerCarriesDataVersion|PruneStaleCheckpoints)' 2>&1 | grep -c '^Test' || true)
+[ "${N423_PRUNE:-0}" -ge 3 ] || f423 "prune 顺序/动态 marker 用例缺失（-list 计数=${N423_PRUNE:-0}）"
+go test -count=1 ./cmd/research/ ./internal/store/ -run 'TestPruneRequiresBaselineBeforeApply|TestPruneDynamicMarkerCarriesDataVersion|TestPruneStaleCheckpoints' >/tmp/b423_go2.log 2>&1 || { tail -30 /tmp/b423_go2.log; f423 "prune 顺序/动态 marker 测试失败"; }
+N423_BT=$(go test ./internal/backtest/ -list '^Test(ChainCheckpointCarriesAdjBasis|RunChainFailsWhenAdjBasisUnavailable)' 2>&1 | grep -c '^Test' || true)
+[ "${N423_BT:-0}" -ge 2 ] || f423 "chain 动态口径用例缺失（-list 计数=${N423_BT:-0}）"
+go test -count=1 ./internal/backtest/ -run 'TestChainCheckpointCarriesAdjBasis|TestRunChainFailsWhenAdjBasisUnavailable' >/tmp/b423_go3.log 2>&1 || { tail -30 /tmp/b423_go3.log; f423 "chain 动态口径测试失败"; }
+N423_SRV=$(go test ./internal/server/ ./cmd/research/ -list '^Test(LibraryAdjBasis|MarketEmotionAdjBasis|SurveyAdjBasisCurrentDynamic)' 2>&1 | grep -c '^Test' || true)
+[ "${N423_SRV:-0}" -ge 3 ] || f423 "server/survey 动态口径用例缺失（-list 计数=${N423_SRV:-0}）"
+go test -count=1 ./internal/server/ ./cmd/research/ -run 'TestLibraryAdjBasis|TestMarketEmotionAdjBasis|TestSurveyAdjBasisCurrentDynamic' >/tmp/b423_go4.log 2>&1 || { tail -30 /tmp/b423_go4.log; f423 "server/survey 动态口径测试失败"; }
+[ -f web/src/__tests__/adj_dynamic_tag.test.jsx ] || f423 "缺前端动态口径展示测试"
+( cd web && npm test -- adj_dynamic_tag ) >/tmp/b423_web.log 2>&1 || { tail -30 /tmp/b423_web.log; f423 "前端动态口径展示测试失败"; }
+if [ "$B423_FAILED" != "0" ]; then echo "--- FAIL: §ADJ-DYN-BASIS B423_FAILED"; exit 1; fi
+echo "ok - §ADJ-DYN-BASIS 守卫通过"
+
+# ── 424. §ADJ-OPS 审计 timer+Prometheus+SLA / 只读看板 / 演练制度 ──
+echo "==> 424 §ADJ-OPS（adj-audit 调度 / 指标与告警 / SLA / 只读质量看板 / 演练）..."
+B424_FAILED=0
+f424() {
+	echo "--- FAIL: $*"
+	B424_FAILED=1
+}
+for u in deploy/gz-ubuntu/quant-adj-audit.service deploy/gz-ubuntu/quant-adj-audit.timer \
+         deploy/gz-ubuntu/quant-adj-audit-full.service deploy/gz-ubuntu/quant-adj-audit-full.timer; do
+  [ -f "$u" ] || f424 "缺 systemd unit $u"
+done
+grep -qF 'adj-audit' deploy/gz-ubuntu/quant-adj-audit.service || f424 "audit service 未调 adj-audit"
+grep -qF 'OnCalendar=' deploy/gz-ubuntu/quant-adj-audit.timer || f424 "audit timer 缺 OnCalendar"
+grep -qF 'Persistent=true' deploy/gz-ubuntu/quant-adj-audit.timer || f424 "audit timer 缺 Persistent"
+grep -qF 'quant-adj-audit' docs/DEPLOY_GZ_UBUNTU_20261107.md || f424 "部署文档未登记 audit timer 安装步骤"
+grep -qF 'quant-adj-audit' scripts/verify_deploy_guangzhou_linux.sh || f424 "部署探针未验 audit timer"
+for a in QuantAdjAuditFailed QuantAdjAuditStale QuantAdjCoverageBroken QuantAdjUnverifiedRows QuantAdjDataStale QuantAdjShadowMismatch QuantAdjAuditUnavailable; do
+  grep -qF "alert: $a" deploy/gz-ubuntu/prometheus/alerts.yml || f424 "alerts.yml 缺 $a"
+done
+grep -qF 'quant_adj_audit_verdict' deploy/gz-ubuntu/prometheus/alerts.yml || f424 "alerts.yml 未用 quant_adj_audit_verdict"
+grep -qF 'quant_adj_data_lag_trading_days' deploy/gz-ubuntu/prometheus/alerts.yml || f424 "alerts.yml 未用交易日 lag"
+grep -qF 'quant_adj_audit_verdict' internal/server/data_quality_metrics.go || f424 "exporter 缺 quant_adj_audit_verdict"
+grep -qF 'quant_data_source_last_success_timestamp_seconds' internal/server/data_quality_metrics.go || f424 "缺 source=ths_adj 新鲜度指标"
+for r in adj_audit_failed adj_audit_stale adj_shadow_mismatch; do
+  grep -qF "\"$r\"" internal/metrics/alerter.go >/dev/null 2>&1 || f424 "alerter 缺规则 $r"
+  grep -qF "\"$r\"" internal/metrics/alert_routing.go >/dev/null 2>&1 || f424 "alert_routing 未登记 $r"
+done
+grep -qE 'adj_audit_failed|adj_shadow_mismatch|ths_adj' internal/metrics/alert_routing.go || f424 "alert_routing 未登记复权审计告警"
+grep -qF 'ths_adj' docs/DATA_SOURCE_SLA_20261220.md || f424 "SLA 未补 ths_adj"
+grep -qF 'quant_adj_' docs/DATA_SOURCE_SLA_20261220.md || f424 "SLA 未补 quant_adj_* 指标"
+grep -qF '自动审批' docs/DATA_SOURCE_SLA_20261220.md || f424 "SLA 未写审计失败停自动审批"
+grep -qF '/api/data_quality/adj' internal/server/data_quality.go || f424 "缺看板 API 路由"
+grep -qF 'GET /api/data_quality/adj' internal/server/server.go || f424 "server.go 未注册看板路由"
+grep -qF 'adj-audit-report' cmd/research/main.go || f424 "research main 未分派 adj-audit-report"
+grep -qF 'AdjQualityCard' web/src/pages/Research.jsx || f424 "Research.jsx 未挂载质量卡片"
+grep -qF 'AdjQualitySnapshot' internal/store/adj_sanity.go || f424 "缺 AdjQualitySnapshot"
+grep -qF '"from-stage"' cmd/dataload/adj_audit.go || f424 "审计 CLI 缺 --from-stage flag"
+grep -qF 'StageAdjAuditTables' cmd/dataload/adj_audit.go || f424 "审计 CLI 缺 --from-stage 的 stage 表审计分支"
+DQ_WRITE_HITS424=$(grep -nE 'INSERT[[:space:]]+INTO|UPDATE[[:space:]]+|DELETE[[:space:]]+FROM' internal/server/data_quality.go | grep -v '^[0-9]*:[[:space:]]*//' || true)
+if grep_q '.' DQ_WRITE_HITS424; then f424 "看板 handler 含写 SQL（必须只读）"; fi
+grep -qF 'mode=ro' cmd/research/adj_audit_report.go || f424 "看板 CLI 未只读打开"
+grep -qF 'fetchAdjQuality' web/src/api/research.js || f424 "前端缺 fetchAdjQuality"
+[ -f web/src/components/AdjQualityCard.jsx ] || f424 "缺质量卡片组件"
+if grep -nE 'method:[[:space:]]*["'"'"'](POST|PUT|DELETE)' web/src/components/AdjQualityCard.jsx; then f424 "质量卡片含写请求"; fi
+DRILL=docs/ADJ_DRILL_RUNBOOK_20261226.md
+[ -f "$DRILL" ] || f424 "缺演练 Runbook $DRILL"
+for k in '演练 A' '演练 B' '演练 C' '演练 D' '回滚' '季度'; do grep -qF "$k" "$DRILL" || f424 "演练 Runbook 缺 $k"; done
+grep -qF '## adj-audit' docs/OBSERVABILITY_GZ_20261220.md || f424 "OBSERVABILITY 缺 ## adj-audit 锚点"
+N424_GO=$(go test ./internal/server/ ./internal/metrics/ ./internal/store/ -list '^Test(AdjMetrics|AdjAlert|RecordAuditRunShadowFields|DataQualityAdj|AdjQualitySnapshot)' 2>&1 | grep -c '^Test' || true)
+[ "${N424_GO:-0}" -ge 5 ] || f424 "告警/看板用例缺失（-list 计数=${N424_GO:-0}）"
+go test -count=1 ./internal/server/ ./internal/metrics/ ./internal/store/ -run 'TestAdjMetrics|TestAdjAlert|TestRecordAuditRunShadowFields|TestDataQualityAdj|TestAdjQualitySnapshot' >/tmp/b424_go.log 2>&1 || { tail -30 /tmp/b424_go.log; f424 "告警/看板测试失败"; }
+N424_CLI=$(go test ./cmd/dataload/ ./cmd/research/ -list '^Test(AdjAuditUnavailableSources|AdjAuditSkipsNonTradingDay|AdjAuditFullFailureNonZero|AdjAuditJSONOutput|AdjAuditReportReadOnly|AdjAuditFromStageRecordsSource)' 2>&1 | grep -c '^Test' || true)
+[ "${N424_CLI:-0}" -ge 6 ] || f424 "审计 CLI 用例缺失（-list 计数=${N424_CLI:-0}）"
+go test -count=1 ./cmd/dataload/ ./cmd/research/ -run 'TestAdjAuditUnavailableSources|TestAdjAuditSkipsNonTradingDay|TestAdjAuditFullFailureNonZero|TestAdjAuditJSONOutput|TestAdjAuditReportReadOnly|TestAdjAuditFromStageRecordsSource' >/tmp/b424_cli.log 2>&1 || { tail -30 /tmp/b424_cli.log; f424 "审计 CLI 测试失败"; }
+[ -f web/src/__tests__/adj_quality_card.test.jsx ] || f424 "缺前端质量卡片测试"
+( cd web && npm test -- adj_quality_card ) >/tmp/b424_web.log 2>&1 || { tail -30 /tmp/b424_web.log; f424 "前端质量卡片测试失败"; }
+if [ "$B424_FAILED" != "0" ]; then echo "--- FAIL: §ADJ-OPS B424_FAILED"; exit 1; fi
+echo "ok - §ADJ-OPS 守卫通过"
+
+# ── 425. §EXEC-MODEL 成交约束/容量/冲击/借券模型（独立二次口径，不改 MeanExcess）──
+echo "==> 425 §EXEC-MODEL（execution/capacity 诊断 + constrained 报告 + 缺源 unavailable）..."
+B425_FAILED=0
+f425() {
+	echo "--- FAIL: $*"
+	B425_FAILED=1
+}
+for f in internal/backtest/execution.go internal/backtest/capacity.go internal/backtest/execution_model.go internal/store/execution_data.go; do
+  [ -f "$f" ] || f425 "缺 $f"
+done
+grep -qF 'type ExecutionDiag struct' internal/backtest/execution.go || f425 "缺 ExecutionDiag"
+grep -qF 'type CapacityDiag struct' internal/backtest/capacity.go || f425 "缺 CapacityDiag"
+grep -qF 'type ExecutionModel struct' internal/backtest/execution_model.go || f425 "缺 ExecutionModel"
+grep -qF 'type ConstrainedReport struct' internal/backtest/execution_model.go || f425 "缺 ConstrainedReport"
+grep -qF 'execution_diagnostics' internal/backtest/report.go || f425 "报告缺 execution_diagnostics"
+grep -qF 'capacity_diagnostics' internal/backtest/report.go || f425 "报告缺 capacity_diagnostics"
+grep -qF 'constrained_avg_excess' internal/backtest/execution_model.go || f425 "受约束口径字段名未隔离"
+grep -qF 'UnavailableReason' internal/backtest/execution.go || f425 "诊断缺 unavailable 原因"
+grep -qF 'UnavailableReason' internal/backtest/execution_model.go || f425 "完整模型缺 unavailable 原因"
+grep -qF 'stk_limit' internal/store/execution_data.go || f425 "约束读取未接 stk_limit"
+grep -qF 'short_borrow_daily' internal/store/store_migrate.go || f425 "缺借券表 schema"
+grep -qF 'math.Sqrt(' internal/backtest/execution_model.go || f425 "缺平方根冲击公式"
+MUTEX_HITS425=$(grep -nE 'MeanExcess[[:space:]]*[:=].*(Execution|Capacity|Constrained|Impact|Borrow)' internal/backtest/*.go | grep -v '_test\.go:' || true)
+if grep_q '.' MUTEX_HITS425; then f425 "主指标被诊断/约束模型改写"; fi
+CHAIN_EXC_HITS425=$(grep -nE 'AvgExcess[[:space:]]*[:=]' internal/backtest/chain.go | grep -E 'Execution|Capacity|Constrained|Impact|Borrow' || true)
+if grep_q '.' CHAIN_EXC_HITS425; then f425 "chain AvgExcess 引用约束结果"; fi
+grep -qF 'func DefaultCostModel() CostModel' internal/backtest/cost.go || f425 "主成本模型 DefaultCostModel 丢失"
+COST_STRUCT425=$(sed -n '/^type CostModel struct/,/^}/p' internal/backtest/cost.go || true)
+if grep_q 'Impact|Borrow|Marginal|Capacity|Constrained' COST_STRUCT425; then f425 "冲击/借券/容量字段泄漏进主 CostModel 结构"; fi
+COST_LEAK425=$(grep -nE 'Marginal|ImpactCost|BorrowFee' internal/backtest/cost.go || true)
+if grep_q '.' COST_LEAK425; then f425 "冲击/借券费用泄漏进主 CostModel"; fi
+N425_GO=$(go test ./internal/backtest/ ./internal/store/ -list '^Test(ExecutionDiag|CapacityDiag|ConstrainedReport|ExecutionModelSourceParamsSingleSource|LimitOnDate|LimitCoverage|RawBarOnDate|ReportJSONExecutionAndConstrained|ShortBorrow)' 2>&1 | grep -c '^Test' || true)
+[ "${N425_GO:-0}" -ge 9 ] || f425 "成交/容量模型用例缺失（-list 计数=${N425_GO:-0}）"
+go test -count=1 ./internal/backtest/ ./internal/store/ -run 'TestExecutionDiag|TestCapacityDiag|TestConstrainedReport|TestExecutionModelSourceParamsSingleSource|TestLimitOnDate|TestLimitCoverage|TestRawBarOnDate|TestReportJSONExecutionAndConstrained|TestShortBorrow' >/tmp/b425_go.log 2>&1 || { tail -30 /tmp/b425_go.log; f425 "成交/容量模型测试失败"; }
+N425_MAIN=$(go test ./internal/backtest/ -list '^Test(ExecutionDiagDoesNotChangeAvgExcess|ConstrainedReportMainMetricUnchanged)' 2>&1 | grep -c '^Test' || true)
+[ "${N425_MAIN:-0}" -ge 2 ] || f425 "主指标不变性用例缺失（-list 计数=${N425_MAIN:-0}）"
+go test -count=1 ./internal/backtest/ -run 'TestExecutionDiagDoesNotChangeAvgExcess|TestConstrainedReportMainMetricUnchanged' >/tmp/b425_go2.log 2>&1 || { tail -30 /tmp/b425_go2.log; f425 "主指标不变性测试失败"; }
+[ -f web/src/__tests__/research_execution_diag.test.jsx ] || f425 "缺前端成交诊断口径分离测试"
+( cd web && npm test -- research_execution_diag ) >/tmp/b425_web.log 2>&1 || { tail -30 /tmp/b425_web.log; f425 "前端成交诊断口径分离测试失败"; }
+if [ "$B425_FAILED" != "0" ]; then echo "--- FAIL: §EXEC-MODEL B425_FAILED"; exit 1; fi
+echo "ok - §EXEC-MODEL 守卫通过"
+
+# ── 426. §PIT-UNIVERSE stocks PIT/退市池 + 财务公告日 + 指数历史成分 ──
+echo "==> 426 §PIT-UNIVERSE（stocks list/delist PIT / 财务 PIT / 指数成员 PIT）..."
+B426_FAILED=0
+f426() {
+	echo "--- FAIL: $*"
+	B426_FAILED=1
+}
+[ -f internal/store/pit.go ] || f426 "缺 internal/store/pit.go"
+grep -qF 'PITListCoverageMin' internal/store/pit.go || f426 "缺 list 覆盖阈值"
+grep -qF 'PITDelistCoverageMin' internal/store/pit.go || f426 "缺 delist 覆盖阈值"
+grep -qF 'ErrPITUniverseIncomplete' internal/store/pit.go || f426 "缺 PIT 覆盖率 fail-closed 错误"
+grep -qF 'UniverseAtWithStats' internal/store/store_market.go || f426 "缺 UniverseAtWithStats"
+grep -qF 'StockMetaPITStats' internal/store/store_market.go || f426 "缺 StockMetaPITStats"
+grep -qF 'list_date_source' internal/store/store_migrate.go || f426 "stocks 缺 list_date_source"
+grep -qF 'delist_date_source' internal/store/store_migrate.go || f426 "stocks 缺 delist_date_source"
+grep -qF 'UniverseAtWithStats' internal/btreplay/replay_run.go || f426 "回放未用 PIT 池统计"
+[ -f internal/research/pit_universe.go ] && grep -qF 'PITUniverse' internal/research/pit_universe.go || f426 "research 未接 PITUniverse"
+UNIV_DIRECT426=$(grep -nE 'db\.UniverseAt\(' internal/research/*.go | grep -v '_test.go' | grep -v 'PITUniverse' || true)
+if grep_q '.' UNIV_DIRECT426; then f426 "research 存在绕过 PIT 的 UniverseAt 直调"; fi
+[ -f internal/store/fin_pit.go ] || f426 "缺 internal/store/fin_pit.go"
+grep -qF 'func (d *DB) FinaHistoryPIT(' internal/store/fin_pit.go || f426 "缺 FinaHistoryPIT"
+grep -qF 'func (d *DB) ThsFinIncomePIT(' internal/store/fin_pit.go || f426 "缺 ThsFinIncomePIT"
+grep -qF 'ALTER TABLE income ADD COLUMN ann_date' internal/store/store_migrate.go || f426 "income 迁移缺 ann_date（fina_indicator 原有 ann_date 不算）"
+grep -qF 'pit_fin=true' internal/research/*.go || f426 "财务因子缓存键未带 pit_fin"
+FIN_DIRECT426=$(grep -nE '\.FinaHistory\(' internal/research/*.go | grep -v '_test.go' | grep -v 'PIT' || true)
+if grep_q '.' FIN_DIRECT426; then f426 "research 仍直接调非 PIT FinaHistory"; fi
+[ -f internal/store/index_pit.go ] || f426 "缺 internal/store/index_pit.go"
+grep -qF 'func (d *DB) IndexMembersPIT(' internal/store/index_pit.go || f426 "缺 IndexMembersPIT"
+grep -qF 'func (d *DB) IndexWeightPIT(' internal/store/index_pit.go || f426 "缺 IndexWeightPIT"
+grep -qF 'ErrIndexMembersStale' internal/store/index_pit.go || f426 "缺成员快照过期错误"
+grep -qF 'ErrIndexWeightUnavailable' internal/store/index_pit.go || f426 "缺权重 unavailable 错误"
+grep -qF 'index_member_pit' internal/store/store_migrate.go || f426 "缺 index_member_pit 表"
+N426_STORE=$(go test ./internal/store/ -list '^Test(StockMetaStatsCoverage|UniverseAtPITBoundaries|PITUniverseGuard|EnsureStockMetaCoverage|FinaHistoryPIT|ThsFinIncomePIT|IndexMembersPIT|IndexWeightPIT|PITFinancialLoader|IncomeAnnDateMigration)' 2>&1 | grep -c '^Test' || true)
+[ "${N426_STORE:-0}" -ge 10 ] || f426 "PIT store 用例缺失（-list 计数=${N426_STORE:-0}）"
+go test -count=1 ./internal/store/ -run 'TestStockMetaStatsCoverage|TestUniverseAtPITBoundaries|TestPITUniverseGuard|TestEnsureStockMetaCoverage|TestFinaHistoryPIT|TestThsFinIncomePIT|TestIndexMembersPIT|TestIndexWeightPIT|TestPITFinancialLoader|TestIncomeAnnDateMigration' >/tmp/b426_go1.log 2>&1 || { tail -30 /tmp/b426_go1.log; f426 "PIT store 测试失败"; }
+N426_INT=$(go test ./internal/research/ ./internal/btreplay/ ./cmd/research/ ./cmd/dataload/ -list '^Test(PITUniverse|ResearchRejectsExternalPool|ReplayPoolUsesUniverseAtWithStats|ReplayFailsWhenPITCoverageLow|Auto.*PIT|IndexMembersHistory)' 2>&1 | grep -c '^Test' || true)
+[ "${N426_INT:-0}" -ge 6 ] || f426 "PIT 集成用例缺失（-list 计数=${N426_INT:-0}）"
+go test -count=1 ./internal/research/ ./internal/btreplay/ ./cmd/research/ ./cmd/dataload/ -run 'TestPITUniverse|TestResearchRejectsExternalPool|TestReplayPoolUsesUniverseAtWithStats|TestReplayFailsWhenPITCoverageLow|TestAuto.*PIT|TestIndexMembersHistory' >/tmp/b426_go2.log 2>&1 || { tail -30 /tmp/b426_go2.log; f426 "PIT 集成测试失败"; }
+if [ "$B426_FAILED" != "0" ]; then echo "--- FAIL: §PIT-UNIVERSE B426_FAILED"; exit 1; fi
+echo "ok - §PIT-UNIVERSE 守卫通过"
+
+# ── 427. §RERUN-COMPARE 新旧重跑按口径对齐的 JSON/CSV/MD 对比报表 ──
+echo "==> 427 §RERUN-COMPARE（rerun-compare 对齐/空值/只读/三格式一致）..."
+B427_FAILED=0
+f427() {
+	echo "--- FAIL: $*"
+	B427_FAILED=1
+}
+[ -f cmd/research/rerun_compare.go ] || f427 "缺 cmd/research/rerun_compare.go"
+grep -qF 'rerun-compare' cmd/research/main.go || f427 "main 未分发 rerun-compare"
+grep -qF 'adj-rerun-compare/v1' cmd/research/rerun_compare.go internal/research/reruncompare/*.go 2>/dev/null || f427 "缺对比报表 schema 版本"
+for k in 'same_basis_unexpected' 'params_changed' 'old_avg_excess' 'new_avg_excess' 'new_bad_adj_stocks' 'auto_adjudication_candidates'; do
+  grep -qF "$k" cmd/research/rerun_compare.go internal/research/reruncompare/*.go >/dev/null 2>&1 || f427 "对比模型缺字段/标记 $k"
+done
+grep -qF 'mode=ro' cmd/research/rerun_compare.go || f427 "对比工具未只读打开 DB"
+RERUN_WRITE427=$(grep -nE 'UpdateCandidate|InsertRows|ApplyFactorRule|ApplyPatternRule' cmd/research/rerun_compare.go internal/research/reruncompare/*.go 2>/dev/null | grep -v '_test.go' || true)
+if grep_q '.' RERUN_WRITE427; then f427 "对比工具出现写候选/写库动作"; fi
+grep -qE 'func .*WriteCSV|"encoding/csv"' cmd/research/rerun_compare.go internal/research/reruncompare/*.go 2>/dev/null || f427 "缺 CSV 输出"
+N427_GO=$(go test ./internal/research/reruncompare/ ./cmd/research/ -list '^Test(Compare|RerunCompare)' 2>&1 | grep -c '^Test' || true)
+[ "${N427_GO:-0}" -ge 2 ] || f427 "重跑对比用例缺失（-list 计数=${N427_GO:-0}）"
+go test -count=1 ./internal/research/reruncompare/ ./cmd/research/ -run 'TestCompare|TestRerunCompare' >/tmp/b427_go.log 2>&1 || { tail -30 /tmp/b427_go.log; f427 "重跑对比测试失败"; }
+if [ "$B427_FAILED" != "0" ]; then echo "--- FAIL: §RERUN-COMPARE B427_FAILED"; exit 1; fi
+echo "ok - §RERUN-COMPARE 守卫通过"
+
+# ── 428. §SHADOW-RECON 影子源对账（daily.pre_close 除权日 + 日历覆盖 + 可选只读影子因子）──
+echo "==> 428 §SHADOW-RECON（影子对账字段/状态/只读不写生产/告警联动）..."
+B428_FAILED=0
+f428() {
+	echo "--- FAIL: $*"
+	B428_FAILED=1
+}
+grep -qF 'func (d *DB) AuditShadow' internal/store/adj_sanity.go || f428 "缺 AuditShadow"
+for k in 'ShadowProvider' 'ShadowStatus' 'ShadowCheckedRows' 'ShadowExDateMismatches' 'ShadowFactorMismatchRows' 'ShadowMaxDevPP'; do
+  grep -qF "$k" internal/store/adj_sanity.go || f428 "AdjAuditReport 缺 $k"
+done
+for c in shadow_provider shadow_status shadow_checked_rows shadow_ex_date_mismatches shadow_factor_mismatch_rows shadow_max_dev_pp; do
+  grep -qF "$c" internal/store/store_migrate.go || f428 "ths_adj_audit_runs 缺列 $c"
+done
+if ! grep -qF 'shadow-strict' cmd/dataload/*.go; then f428 "缺 --shadow-strict 开关"; fi
+grep -qF 'daily_pre_close' internal/store/adj_sanity.go || f428 "缺 daily.pre_close 隐含除权日检查"
+grep -qF 'trade_cal' internal/store/adj_sanity.go || f428 "缺交易日历覆盖检查"
+SHADOW_WRITE428=$(grep -nE 'InsertRows\("(ths_adj_factor|adj_factor)"|UPDATE[[:space:]]+(ths_adj_factor|adj_factor)' internal/data/tushare_adj_shadow.go internal/store/adj_sanity.go 2>/dev/null || true)
+if grep_q '.' SHADOW_WRITE428; then f428 "影子对账写入生产复权表"; fi
+grep -qF '"unavailable"' internal/store/adj_sanity.go || f428 "影子不可用状态未显式表达"
+N428_STORE=$(go test ./internal/store/ -list '^TestAuditShadow(PreCloseExDate|CalendarCoverage|ProviderUnavailable|Mismatch|FactorMismatch)' 2>&1 | grep -c '^Test' || true)
+[ "${N428_STORE:-0}" -ge 5 ] || f428 "影子对账用例缺失（-list 计数=${N428_STORE:-0}）"
+go test -count=1 ./internal/store/ -run 'TestAuditShadowPreCloseExDate|TestAuditShadowCalendarCoverage|TestAuditShadowProviderUnavailable|TestAuditShadowMismatch|TestAuditShadowFactorMismatch' >/tmp/b428_go.log 2>&1 || { tail -30 /tmp/b428_go.log; f428 "影子对账测试失败"; }
+N428_DATA=$(go test ./internal/data/ -list '^TestTushareAdjShadow' 2>&1 | grep -c '^Test' || true)
+[ "${N428_DATA:-0}" -ge 2 ] || f428 "tushare 影子源用例缺失（-list 计数=${N428_DATA:-0}）"
+go test -count=1 ./internal/data/ -run 'TestTushareAdjShadow' >/tmp/b428_data.log 2>&1 || { tail -30 /tmp/b428_data.log; f428 "tushare 影子源测试失败"; }
+if [ "$B428_FAILED" != "0" ]; then echo "--- FAIL: §SHADOW-RECON B428_FAILED"; exit 1; fi
+echo "ok - §SHADOW-RECON 守卫通过"
+
+# ── 429. §AUTO-ADJUDICATE 自动审批（B4 主指标符号：>0 通过应用 / <0 驳回 / 其余跳过）──
+echo "==> 429 §AUTO-ADJUDICATE（统一 DecideCandidate / 主指标唯一判据 / 人工锁定 / 按钮保留）..."
+B429_FAILED=0
+f429() {
+	echo "--- FAIL: $*"
+	B429_FAILED=1
+}
+[ -f internal/research/approval.go ] || f429 "缺统一审批服务 internal/research/approval.go"
+grep -qF 'func DecideCandidate(' internal/research/approval.go || f429 "缺 DecideCandidate"
+grep -qF 'DecideCandidate(' internal/server/research.go || f429 "人工 handler 未复用 DecideCandidate"
+[ -f cmd/research/auto_adjudicate.go ] || f429 "缺自动裁决命令"
+grep -qF 'DecideCandidate(' cmd/research/auto_adjudicate.go || f429 "自动裁决未复用 DecideCandidate（疑似第二套 Apply）"
+grep -qF 'auto-adjudicate' cmd/research/main.go || f429 "main 未分发 auto-adjudicate"
+grep -qF 'research_auto_decisions' internal/store/store_migrate.go || f429 "缺 research_auto_decisions 表"
+for c in adj_basis b4_data_version b4_audit_run_id b4_status b4_bad_adj_stocks b4_skipped_events_bad_adj b4_horizon rerun_batch_id decision_source manual_decided_at auto_decision auto_decided_at; do
+  grep -qF "$c" internal/store/store_migrate.go || f429 "research_candidates 迁移缺列 $c"
+done
+grep -qF 'auto_adjudicate_enabled' cmd/research/auto_adjudicate.go || f429 "缺自动审批开关"
+grep -qF 'auto_adjudicate_enabled' internal/config/config_types.go || f429 "ResearchConfig 缺 auto_adjudicate_enabled 字段"
+grep -qF 'func AutoDecisionForExcess(' internal/research/approval.go || f429 "缺唯一符号判据 AutoDecisionForExcess"
+SYM429=$(grep -HnE '(GenExcess|ConstrainedAvgExcess|constrained_avg_excess|ICMean|wf_mean_oos_ir)[^#]*[<>]' cmd/research/auto_adjudicate.go internal/research/approval.go 2>/dev/null | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+if grep_q '.' SYM429; then f429 "自动裁决符号引用了非 B4 主指标字段"; fi
+APPLY_HITS429=$(grep -nE 'Apply(FactorRule|PatternRule|Weights)[[:space:]]*\(' cmd/research/auto_adjudicate.go | grep -v ':[[:space:]]*//' || true)
+if grep_q '.' APPLY_HITS429; then f429 "auto_adjudicate 直接调用 Apply（应走 DecideCandidate）"; fi
+BRANCH_HITS429=$(grep -nE 'if .*AvgExcess.*[<>]' cmd/research/auto_adjudicate.go | grep -v ':[[:space:]]*//' || true)
+if grep_q '.' BRANCH_HITS429; then f429 "auto_adjudicate 出现第二处符号分支（应调 AutoDecisionForExcess）"; fi
+DUP_SYM429=$(grep -rnE 'func AutoDecisionForExcess\(' --include='*.go' internal cmd | grep -v 'internal/research/approval.go' | grep -v '_test.go' || true)
+if grep_q '.' DUP_SYM429; then f429 "符号判据在第二处定义（必须唯一在 internal/research/approval.go）"; fi
+grep -qF 'manual_decided_at' internal/research/approval.go || f429 "自动裁决缺人工锁定守卫"
+grep -qF 'dry-run' cmd/research/auto_adjudicate.go || f429 "缺 --dry-run"
+SW_HITS429=$(grep -nE 'auto_adjudicate_enabled|AutoAdjudicateEnabled' internal/research/approval.go | grep -v '^[0-9]*:[[:space:]]*//' || true)
+if grep_q '.' SW_HITS429; then f429 "人工审批路径不应受自动审批开关控制"; fi
+SW_DEF_HITS429=$(grep -nE 'auto_adjudicate_enabled[^=]*=[[:space:]]*true|AutoAdjudicateEnabled:[[:space:]]*true' internal/config/config_types.go | grep -v ':[[:space:]]*//' || true)
+if grep_q '.' SW_DEF_HITS429; then f429 "auto_adjudicate_enabled 代码默认必须为 false"; fi
+grep -qF '自动通过（B4' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx >/dev/null 2>&1 || grep -qF '自动通过' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx web/src/components/*.jsx >/dev/null 2>&1 || f429 "前端缺自动裁决徽标"
+grep -qF "'自动驳回" web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx web/src/components/*.jsx >/dev/null 2>&1 || grep -qF '自动驳回' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx web/src/components/*.jsx >/dev/null 2>&1 || f429 "前端缺自动驳回徽标"
+grep -qF '审批并应用' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx >/dev/null 2>&1 || grep -qF '审批并应用' web/src/pages/Research.jsx web/src/pages/*.jsx >/dev/null 2>&1 || f429 "人工审批按钮被删除（必须保留）"
+grep -qF '驳回' web/src/pages/Research.jsx web/src/pages/ResearchPanels.jsx >/dev/null 2>&1 || f429 "人工驳回按钮被删除（必须保留）"
+[ -f web/src/__tests__/research_auto_decision.test.jsx ] || f429 "缺前端自动裁决测试"
+N429_GO=$(go test ./internal/research/ ./cmd/research/ ./internal/store/ ./internal/server/ -list '^Test(AutoAdjudicate|CandidateBacktestProof|DecideCandidate|ResearchDecision)' 2>&1 | grep -c '^Test' || true)
+[ "${N429_GO:-0}" -ge 4 ] || f429 "自动审批 Go 用例缺失（-list 计数=${N429_GO:-0}）"
+go test -count=1 ./internal/research/ ./cmd/research/ ./internal/store/ ./internal/server/ -run 'TestAutoAdjudicate|TestCandidateBacktestProof|TestDecideCandidate|TestResearchDecision' >/tmp/b429_go.log 2>&1 || { tail -30 /tmp/b429_go.log; f429 "自动审批 Go 测试失败"; }
+( cd web && npm test -- research_auto_decision ) >/tmp/b429_web.log 2>&1 || { tail -30 /tmp/b429_web.log; f429 "自动审批前端测试失败"; }
+if [ "$B429_FAILED" != "0" ]; then echo "--- FAIL: §AUTO-ADJUDICATE B429_FAILED"; exit 1; fi
+echo "ok - §AUTO-ADJUDICATE 守卫通过"
 
 echo "==> 全部通过"
 echo ""

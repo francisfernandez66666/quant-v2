@@ -30,7 +30,8 @@ type deltaTable struct {
 // English: export order (bars → financials → metadata); import order doesn't matter, logs only.
 var deltaTables = []deltaTable{
 	{"daily", "trade_date"},
-	{"adj_factor", "trade_date"},
+	// 旧 adj_factor 已退役（§ADJ-HITHINK）；ths_daily/ths_adj_factor 是重建派生表，
+	// 不进入通用增量导出/导入面（避免绕过版本/审计直接复制因子行）。
 	{"daily_basic", "trade_date"},
 	{"stk_limit", "trade_date"},
 	{"index_daily", "trade_date"},

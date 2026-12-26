@@ -169,18 +169,21 @@ func TestDeriveSellPriceRefreshKnobs(t *testing.T) {
 	}
 }
 
-// TestDeriveNShapeEventQuantKeys §NSHAPE-EVENT-QUANT（2026-12-24）：collectNShape 必须包含
-// 新增 D1 四态/校准/分钟 MACD/最小一手/排名/VWAP 覆盖键，且默认全关（0/哨兵值）。
+// TestDeriveNShapeEventQuantKeys §NSHAPE-EVENT-QUANT（2026-12-24）+ §NSHAPE-LIVE-D1（2026-12-26）：
+// collectNShape 必须包含新增 D1 四态/校准/分钟 MACD/最小一手/排名/VWAP 覆盖键；
+// 5 键 live（四态/中性态阈值/D4 MACD/最小一手），其余保持关（0/哨兵值）。
 func TestDeriveNShapeEventQuantKeys(t *testing.T) {
 	c := newCollector()
 	collectNShape(c)
+	liveDefaults := map[string]float64{
+		"n_shape_d1_semantics":    1,
+		"n_shape_d1_zero_neutral": 1,
+		"n_shape_threshold_zero":  50,
+		"n_shape_d4_macd_enabled": 1,
+		"n_shape_min_one_lot":     1,
+	}
 	offDefaults := map[string]float64{
-		"n_shape_d1_semantics":                0,
-		"n_shape_d1_zero_neutral":             0,
-		"n_shape_threshold_zero":              0,
 		"n_shape_d1_calibration":              0,
-		"n_shape_d4_macd_enabled":             0,
-		"n_shape_min_one_lot":                 0,
 		"n_shape_confirm_observe_early":       0,
 		"n_shape_rank_enabled":                0,
 		"n_shape_rank_min_pct":                0,
@@ -202,6 +205,24 @@ func TestDeriveNShapeEventQuantKeys(t *testing.T) {
 			} else {
 				t.Fatalf("%s 类型非数值: %T", key, raw)
 			}
+		}
+		if got != want {
+			t.Fatalf("%s = %v, want %v", key, got, want)
+		}
+	}
+	for key, want := range liveDefaults {
+		raw, ok := c.params[key]
+		if !ok {
+			t.Fatalf("collectNShape missing key %q", key)
+		}
+		var got float64
+		switch v := raw.(type) {
+		case float64:
+			got = v
+		case int:
+			got = float64(v)
+		default:
+			t.Fatalf("%s 类型非数值: %T", key, raw)
 		}
 		if got != want {
 			t.Fatalf("%s = %v, want %v", key, got, want)

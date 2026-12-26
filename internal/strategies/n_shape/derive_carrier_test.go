@@ -5,7 +5,11 @@ package n_shape
 // 判据取自导出表、期望值另取自常量定义：两边漂任何一边这里就红，不给"派生腿悄悄换数"留缝。
 // 这条腿是载体（rules_nshape.py）能复刻云端决策的前提——载体只认烘参，烘参只认这张表。
 
-import "testing"
+import (
+	"testing"
+
+	"quant-trading-v2/internal/config"
+)
 
 // nsFloat 从导出表取一枚数（JSON 形状里 int/float64 都算数）。
 func nsFloat(t *testing.T, table map[string]interface{}, key string) float64 {
@@ -132,7 +136,8 @@ func TestNShapeDerivePriorityAndEmotion(t *testing.T) {
 }
 
 // TestNShapeDeriveEventQuantNewKeys §NSHAPE-EVENT-QUANT（2026-12-24）新键逐键锁值与默认值：
-// D1 四态/校准/分钟 MACD/最小一手/横截面分位/VWAP 覆盖全部默认 0/关闭，阈值来自 knobs.go。
+// §NSHAPE-LIVE-D1（2026-12-26）起 D1 四态/条件阈值/盒端分钟 MACD/最小一手为 live，
+// 其余（校准/横截面分位/拥挤度/提前观察/VWAP）保持 0/关闭；阈值来自 knobs.go。
 func TestNShapeDeriveEventQuantNewKeys(t *testing.T) {
 	table := DeriveCarrierThresholds()
 	defaults := map[string]float64{
@@ -175,5 +180,35 @@ func TestNShapeDeriveEventQuantNewKeys(t *testing.T) {
 	}
 	if nsMACDFast != 12 || nsMACDSlow != 26 || nsMACDSignal != 9 || nsMACDWindowBars != 48 || nsMACDMinBars != 34 {
 		t.Fatalf("MACD 口径漂移: %d/%d/%d window=%d min=%d", nsMACDFast, nsMACDSlow, nsMACDSignal, nsMACDWindowBars, nsMACDMinBars)
+	}
+}
+
+// TestNShapeDeriveLiveDefaults §NSHAPE-LIVE-D1（2026-12-26）：云端出厂配置与载体 knobs 常量
+// 交叉锁定，防止只改一侧导致云端/盒端口径漂移；D1Calibration 与 D1Semantics 正交保持 false。
+func TestNShapeDeriveLiveDefaults(t *testing.T) {
+	nsc := config.DefaultStrategyConfig().NShape
+	if nsc.D1Semantics != nsD1SemanticsDefault {
+		t.Fatalf("D1Semantics config=%d knob=%d 不一致", nsc.D1Semantics, nsD1SemanticsDefault)
+	}
+	if nsc.D1Semantics != 1 {
+		t.Fatalf("D1Semantics config=%d want=1", nsc.D1Semantics)
+	}
+	if nsc.D1ZeroNeutral != (nsD1ZeroNeutralDefault == 1) {
+		t.Fatalf("D1ZeroNeutral config=%v knob=%d 不一致", nsc.D1ZeroNeutral, nsD1ZeroNeutralDefault)
+	}
+	if nsc.ThresholdZero != nsThresholdZeroDefault {
+		t.Fatalf("ThresholdZero config=%v knob=%v 不一致", nsc.ThresholdZero, nsThresholdZeroDefault)
+	}
+	if nsc.ThresholdZero != 50.0 {
+		t.Fatalf("ThresholdZero config=%v want=50", nsc.ThresholdZero)
+	}
+	if nsD4MACDEnabledDefault != 1 {
+		t.Fatalf("nsD4MACDEnabledDefault=%d want=1", nsD4MACDEnabledDefault)
+	}
+	if nsMinOneLotDefault != 1 {
+		t.Fatalf("nsMinOneLotDefault=%d want=1", nsMinOneLotDefault)
+	}
+	if nsc.D1Calibration {
+		t.Fatalf("D1Calibration 必须保持 false（与 D1Semantics 正交）")
 	}
 }

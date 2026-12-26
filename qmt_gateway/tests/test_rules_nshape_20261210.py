@@ -187,11 +187,21 @@ def test_d1_absent_declines_instead_of_scoring_zero():
 
 
 def test_negative_d1_declines():
-    """LLM 判定利空（负分）⇒ 硬闸不过（Go: d1<0 提前返回）。"""
+    """LLM 判定利空（负分）⇒ 硬闸不过（Go: d1<0 提前返回）。
+
+    §NSHAPE-LIVE-D1（2026-12-26）：LIVE 四态下负分推断为 negative，弃权原因 d1_negative；
+    legacy（d1_semantics=0）保持 d1_not_positive。
+    """
     params = baked_params()
     ctx = base_ctx(news_event_score=-12.0)
     assert rules_nshape.rule_n_shape(params, ctx) is None
-    assert ctx.get("_n_shape_skip") == "d1_not_positive"
+    assert ctx.get("_n_shape_skip") == "d1_negative"
+    # legacy 对照：显式关闭四态语义
+    legacy = dict(params)
+    legacy["n_shape_d1_semantics"] = 0
+    ctx_legacy = base_ctx(news_event_score=-12.0)
+    assert rules_nshape.rule_n_shape(legacy, ctx_legacy) is None
+    assert ctx_legacy.get("_n_shape_skip") == "d1_not_positive"
 
 
 def test_missing_bars_not_in_candidate_pool():
@@ -322,9 +332,14 @@ def test_baked_params_carry_every_declared_key():
 # ---------------------------------------------------------------------------
 
 def test_d1_five_states_reasons():
-    """Semantics switch on: each D1 state declines with its own named reason."""
+    """Semantics switch on: each D1 state declines with its own named reason.
+
+    §NSHAPE-LIVE-D1：显式关闭 zero_neutral 锁住 neutral 被拦截分支；
+    zero_neutral=1 的 live 行为由 test_d1_neutral_zero_neutral_and_threshold_zero 覆盖。
+    """
     params = baked_params()
     params["n_shape_d1_semantics"] = 1
+    params["n_shape_d1_zero_neutral"] = 0
     cases = [
         ({"news_event_score": -12.0, "news_event_state": "negative"}, "d1_negative"),
         ({"news_event_score": 40.0, "news_event_state": "pending"}, "d1_pending"),
@@ -472,8 +487,12 @@ def test_min_one_lot_fallback_and_order_cap():
 
 
 def test_min_one_lot_high_price_paths():
-    """§3.4 high-price cases: legacy declines; switch on buys one lot unless capped."""
+    """§3.4 high-price cases: legacy declines; switch on buys one lot unless capped.
+
+    §NSHAPE-LIVE-D1：baked 默认已 live=1，这里显式置 0 锁住 legacy 分支。
+    """
     params = baked_params()
+    params["n_shape_min_one_lot"] = 0
     scale = 250.0 / 11.2
 
     def high_ctx(**over):
@@ -530,3 +549,13 @@ def test_event_quant_ledger_keys_present():
     for key in want:
         assert key in declared, key
         assert key in params, key
+    # §NSHAPE-LIVE-D1（2026-12-26）：5 键直接 live 的烘参值锚（其余开关保持关闭）
+    assert params["n_shape_d1_semantics"] == 1
+    assert params["n_shape_d1_zero_neutral"] == 1
+    assert params["n_shape_threshold_zero"] == 50
+    assert params["n_shape_d4_macd_enabled"] == 1
+    assert params["n_shape_min_one_lot"] == 1
+    assert params["n_shape_d1_calibration"] == 0
+    assert params["n_shape_rank_enabled"] == 0
+    assert params["n_shape_crowd_enabled"] == 0
+    assert params["n_shape_confirm_observe_early"] == 0

@@ -178,3 +178,74 @@ groups:
         annotations:
           summary: "offsite Windows backup has not succeeded for 48h"
           description: "Check quant-offsite-win-backup.timer enabled/active and last upload result; offsite stays default-off until owner provisions /etc/quant/win_backup_key and known_hosts_win_backup."
+
+      # §ADJ-OPS（2026-12-26）复权数据审计与覆盖率告警（源：quant /api/metrics/prometheus）。
+      - alert: QuantAdjAuditFailed
+        expr: quant_adj_audit_verdict{scope="incremental"} == 0 or quant_adj_audit_verdict{scope="full"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#adj-audit
+        annotations:
+          summary: "复权审计失败"
+          description: "scope={{ $labels.scope }} 最近一次审计 verdict=fail；禁止自动审批。"
+
+      - alert: QuantAdjAuditStale
+        expr: quant_adj_data_lag_trading_days{dataset="adj_audit_incremental"} > 1 or quant_adj_data_lag_trading_days{dataset="adj_audit_full"} > 5
+        for: 30m
+        labels:
+          severity: critical
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#adj-audit
+        annotations:
+          summary: "复权审计停摆"
+          description: "数据集 {{ $labels.dataset }} 落后交易日 {{ $value }} 天。"
+
+      - alert: QuantAdjCoverageBroken
+        expr: quant_adj_audit_missing_rows > 0 or quant_adj_audit_bad_rows > 0 or quant_adj_audit_bad_codes > 0 or quant_adj_audit_meta_mismatch_rows > 0
+        for: 5m
+        labels:
+          severity: critical
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#adj-audit
+        annotations:
+          summary: "复权覆盖/不变量破坏"
+          description: "missing/bad/bad_codes/meta mismatch 非 0。"
+
+      - alert: QuantAdjUnverifiedRows
+        expr: quant_adj_audit_unverified_rows > 0
+        for: 30m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#adj-audit
+        annotations:
+          summary: "复权无法跨源验证的行"
+          description: "unverified>0（非显式隔离清单），需人工确认。"
+
+      - alert: QuantAdjDataStale
+        expr: quant_adj_data_lag_trading_days{dataset=~"ths_daily|ths_adj_factor"} > 1
+        for: 30m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#adj-audit
+        annotations:
+          summary: "复权源数据落后交易日历"
+          description: "{{ $labels.dataset }} 落后 {{ $value }} 个交易日。"
+
+      - alert: QuantAdjShadowMismatch
+        expr: quant_adj_audit_shadow_status == 0
+        for: 30m
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#adj-audit
+        annotations:
+          summary: "第二供应商影子对账不一致"
+          description: "scope={{ $labels.scope }} shadow_status=mismatch；明细见 quant_adj_audit_shadow_mismatches 与审计报告样本，不得直接自动裁决。"
+
+      - alert: QuantAdjAuditUnavailable
+        expr: quant_adj_audit_verdict{scope="incremental"} == -1
+        for: 12h
+        labels:
+          severity: warning
+          runbook: docs/OBSERVABILITY_GZ_20261220.md#adj-audit
+        annotations:
+          summary: "复权审计指标缺失"
+          description: "exporter 未读到 ths_adj_audit_runs（verdict=-1）。"

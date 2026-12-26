@@ -35,6 +35,15 @@ type ResearchRunManifest struct {
 	AsOf      string   `json:"as_of,omitempty"`
 	FetchedAt string   `json:"fetched_at,omitempty"`
 	Sources   []string `json:"sources,omitempty"`
+	// §ADJ-DYN-BASIS 复权口径与数据版本字段（只允许哈希/标识，不写凭据）。
+	AdjBaseline      string   `json:"adj_baseline,omitempty"`
+	AdjBasisTag      string   `json:"adj_basis_tag,omitempty"`
+	AdjDataVersion   string   `json:"adj_data_version,omitempty"`
+	AdjEventsHash    string   `json:"adj_events_hash,omitempty"`
+	AdjTailSeq       int64    `json:"adj_tail_seq,omitempty"`
+	ThsDailyVersion  string   `json:"ths_daily_version,omitempty"`
+	AdjAuditRunID    string   `json:"adj_audit_run_id,omitempty"`
+	ManifestWarnings []string `json:"manifest_warnings,omitempty"`
 }
 
 // ManifestInput 清单输入。Config/Dataset/FactorSet 可以是任意可 JSON 序列化对象，
@@ -51,6 +60,11 @@ type ManifestInput struct {
 	AsOf       string
 	FetchedAt  string
 	Sources    []string
+	// §ADJ-DYN-BASIS：动态口径、审计 run id 与数据版本映射（scope→version）。
+	AdjBasis      AdjBasis
+	AdjTailSeq    int64
+	AdjAuditRunID string
+	DataVersions  map[string]string
 }
 
 // BuildResearchRunManifest 构建确定性清单：同一输入（含 CreatedAt/Seed）必须得到同一哈希。
@@ -76,19 +90,42 @@ func BuildResearchRunManifest(in ManifestInput) (ResearchRunManifest, error) {
 	if path == "" {
 		path = "internal/strategies"
 	}
-	return ResearchRunManifest{
-		RunID:         in.RunID,
-		CreatedAt:     created.UTC().Format(time.RFC3339),
-		CodeCommit:    in.CodeCommit,
-		ConfigHash:    cfg,
-		DatasetHash:   data,
-		FactorVersion: panelAssemblyTag + ":" + factor,
-		Seed:          in.Seed,
-		CodePath:      path,
-		AsOf:          in.AsOf,
-		FetchedAt:     in.FetchedAt,
-		Sources:       in.Sources,
-	}, nil
+	var warnings []string
+	if in.AdjBasis.Tag == "" || in.AdjBasis.DataVersion == "" {
+		warnings = append(warnings, "adj_basis_missing")
+	}
+	if in.AdjAuditRunID == "" {
+		warnings = append(warnings, "adj_audit_run_id_missing")
+	}
+	thsDailyVer := ""
+	if in.DataVersions != nil {
+		thsDailyVer = in.DataVersions["ths_daily"]
+	}
+	if thsDailyVer == "" {
+		warnings = append(warnings, "ths_daily_version_missing")
+	}
+	out := ResearchRunManifest{
+		RunID:            in.RunID,
+		CreatedAt:        created.UTC().Format(time.RFC3339),
+		CodeCommit:       in.CodeCommit,
+		ConfigHash:       cfg,
+		DatasetHash:      data,
+		FactorVersion:    panelAssemblyTag + ":" + factor,
+		Seed:             in.Seed,
+		CodePath:         path,
+		AsOf:             in.AsOf,
+		FetchedAt:        in.FetchedAt,
+		Sources:          in.Sources,
+		AdjBaseline:      in.AdjBasis.Baseline,
+		AdjBasisTag:      in.AdjBasis.Tag,
+		AdjDataVersion:   in.AdjBasis.DataVersion,
+		AdjEventsHash:    in.AdjBasis.EventsHash,
+		ThsDailyVersion:  thsDailyVer,
+		AdjAuditRunID:    in.AdjAuditRunID,
+		ManifestWarnings: warnings,
+	}
+	out.AdjTailSeq = in.AdjTailSeq
+	return out, nil
 }
 
 // ResolveCodeCommit 解析代码指纹：优先构建期注入的包变量，其次环境变量，缺省 unknown。

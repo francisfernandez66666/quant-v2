@@ -96,7 +96,7 @@ type surveyRecord struct {
 	Enabled  bool   `json:"enabled"`
 	AdjBasis string `json:"adj_basis_stored"` // 空串=条目无该字段（落库早于口径打标）
 
-	StaleBasis bool              `json:"stale_basis"` // 存储 adj_basis ≠ 当前 AdjBaselineVersion
+	StaleBasis bool              `json:"stale_basis"` // 存储 adj_basis ≠ 当前动态完整 tag（fail-closed）
 	Replay     surveyReplay      `json:"replay"`
 	Components []surveyComponent `json:"components,omitempty"`
 
@@ -107,9 +107,13 @@ type surveyRecord struct {
 // surveyArtifact strategy_survey.json 顶层结构。
 type surveyArtifact struct {
 	GeneratedAt string `json:"generated_at"`
-	// AdjBasisCurrent 当前复权取数口径（research.AdjBaselineVersion），stale 判定基准。
-	AdjBasisCurrent string `json:"adj_basis_current"`
-	Window          struct {
+	// AdjBasisCurrent 当前动态复权口径完整 tag（CurrentAdjBasis().Tag），stale 判定基准。
+	// 解析失败时为空串且 BasisResolutionError 非空（不拿静态常量冒充当前值）。
+	AdjBasisCurrent      string `json:"adj_basis_current"`
+	AdjBasisDataVersion  string `json:"adj_basis_data_version,omitempty"`
+	AdjBasisTag          string `json:"adj_basis_tag,omitempty"`
+	BasisResolutionError string `json:"basis_resolution_error,omitempty"`
+	Window               struct {
 		Start     string `json:"start"`
 		End       string `json:"end"`
 		Horizon   int    `json:"horizon"`
@@ -188,6 +192,10 @@ func cmdStrategySurvey(db *store.DB, dbPath string, args []string) {
 	allowEmpty := fs.Bool("allow-empty-library", false,
 		"§LIB-GATE 放行开关：战法库一条规则都没加载到时仍照跑（缺省 false=判红；产物 library 字段会记 gate=waived）")
 	fs.Parse(args)
+	// §ADJ-DYN-BASIS：入口先刷新当前动态复权口径（失败不猜：AdjBasisCurrent 保持空并写入原因）。
+	if err := research.RefreshAdjBasis(db); err != nil {
+		log.Printf("[survey] 刷新复权口径失败（fail-closed）: %v", err)
+	}
 
 	if *end == "" {
 		*end = today()
@@ -377,7 +385,17 @@ func cmdStrategySurvey(db *store.DB, dbPath string, args []string) {
 		records = append(records, r)
 	}
 
-	art := &surveyArtifact{GeneratedAt: cntime.Now().Format(time.RFC3339), AdjBasisCurrent: research.AdjBaselineVersion}
+	// 装配调研产物并写入当前动态复权口径 tag / 数据版本（不可解析时显式记录原因）。
+	art := &surveyArtifact{GeneratedAt: cntime.Now().Format(time.RFC3339)}
+	if cur, ok := research.CurrentAdjBasis(); ok {
+		art.AdjBasisCurrent = cur.Tag
+		art.AdjBasisTag = cur.Tag
+		art.AdjBasisDataVersion = cur.DataVersion
+	} else if berr := research.AdjBasisResolutionError(); berr != nil {
+		art.BasisResolutionError = berr.Error()
+	} else {
+		art.BasisResolutionError = research.ErrAdjBasisUnavailable.Error()
+	}
 	art.Window.Start, art.Window.End = *start, *end
 	art.Window.Horizon, art.Window.Quantiles, art.Window.MinStocks = *horizon, *quantiles, *minStocks
 	art.Window.PoolSize = len(codes)

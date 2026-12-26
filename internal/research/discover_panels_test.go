@@ -17,6 +17,7 @@ package research
 import (
 	"math"
 	"path/filepath"
+	"quant-trading-v2/internal/testutil"
 	"strings"
 	"testing"
 
@@ -201,6 +202,7 @@ func TestDiscoverySectorQuantileSurvivesLateSnapshot(t *testing.T) {
 	if _, err := db.InsertRows("daily", store.TableColumns("daily"), rows); err != nil {
 		t.Fatalf("写日线失败: %v", err)
 	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 
 	// 归属只存**最后一天**（第 11 日），而发现窗口只到第 8 日 ⇒ 现网形态
 	sm := make(map[string]string, len(codes))
@@ -297,13 +299,14 @@ func TestFactorCoverageSplitsBlindCauses(t *testing.T) {
 // "当时七列全 NaN"的旧结论。缺这一位时，修好装配的第一晚仍然读到旧缓存、
 // 仍然认为新因子没有 IC，而且日志上完全看不出（缓存命中是静默的）。
 func TestDiscoveryResumeKeyCarriesPanelAssembly(t *testing.T) {
+	marker := testBasisFor("dv-a", "evhash001").Marker
 	k := discoveryResumeKey("20230801", "20261127", 5, 20, 60,
-		[]string{"FlowToday", "Mom20"}, []string{"600519.SH"}, nil, "", "", "")
+		[]string{"FlowToday", "Mom20"}, []string{"600519.SH"}, nil, "", "", "", marker)
 	if !strings.Contains(k, panelAssemblyTag) {
 		t.Fatalf("发现断点键缺少面板装配口径位 %q（改前面板会被复用）: %s", panelAssemblyTag, k)
 	}
 	// 位置契约：口径位必须在复权口径位之前——adj_basis_test.go 靠 TrimSuffix(adjBasisTag) 造旧键。
-	if !strings.HasSuffix(k, adjBasisTag) {
+	if !strings.HasSuffix(k, marker) {
 		t.Fatalf("断点键必须以复权口径位结尾（TrimSuffix 造旧键的锁依赖这个形状）: %s", k)
 	}
 }

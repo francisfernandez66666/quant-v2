@@ -1073,6 +1073,25 @@ func (d *DB) migrate() error {
 			fetched_day TEXT,
 			PRIMARY KEY (day, ts_code)
 		)`,
+		// §ADJ-HITHINK（2026-12-26）：标准化复权事件、数据版本、因子元数据与审计留档。
+		`CREATE TABLE IF NOT EXISTS ths_adj_events (ts_code TEXT NOT NULL, ex_date TEXT NOT NULL, dividend REAL NOT NULL DEFAULT 0, bonus_ratio REAL NOT NULL DEFAULT 0, allot_ratio REAL NOT NULL DEFAULT 0, allot_price REAL NOT NULL DEFAULT 0, raw_rows INTEGER NOT NULL DEFAULT 1, payload_hash TEXT NOT NULL, payload_json TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (ts_code, ex_date))`,
+		`CREATE TABLE IF NOT EXISTS data_versions (scope TEXT PRIMARY KEY, version TEXT NOT NULL, built_at TEXT NOT NULL, source_sha256 TEXT, row_count INTEGER NOT NULL, events_hash TEXT NOT NULL DEFAULT '', tail_seq INTEGER NOT NULL DEFAULT 0, last_date TEXT NOT NULL DEFAULT '', detail_json TEXT)`,
+		`CREATE TABLE IF NOT EXISTS ths_adj_factor_meta (ts_code TEXT PRIMARY KEY, data_version TEXT NOT NULL, first_date TEXT NOT NULL, last_date TEXT NOT NULL, row_count INTEGER NOT NULL, change_dates INTEGER NOT NULL, event_count INTEGER NOT NULL, events_hash TEXT NOT NULL, method TEXT NOT NULL, built_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS ths_adj_audit_runs (run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT, data_version TEXT, scope TEXT, source TEXT NOT NULL DEFAULT 'formal', from_date TEXT, to_date TEXT, checked_rows INTEGER, cross_checked_rows INTEGER, internal_checked_rows INTEGER, missing_rows INTEGER, bad_rows INTEGER, unverified_rows INTEGER, bad_codes INTEGER, max_dev_pp REAL, p50_dev_pp REAL, p95_dev_pp REAL, shadow_provider TEXT, shadow_checked_rows INTEGER, shadow_ex_date_mismatches INTEGER, shadow_factor_mismatch_rows INTEGER, shadow_max_dev_pp REAL, shadow_status TEXT, verdict TEXT, samples_json TEXT, detail_json TEXT)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_adj_audit_runs_started ON ths_adj_audit_runs(started_at)`,
+		// §ADJ-HITHINK 影子 stage 表（结构与正式表一致；Rebuild 开始时 DROP+CREATE，Swap 同事务改名）。
+		`CREATE TABLE IF NOT EXISTS ths_daily_stage (ts_code TEXT NOT NULL, trade_date TEXT NOT NULL, open REAL DEFAULT 0, high REAL DEFAULT 0, low REAL DEFAULT 0, close REAL DEFAULT 0, vol REAL DEFAULT 0, amount REAL DEFAULT 0, PRIMARY KEY (ts_code, trade_date))`,
+		`CREATE TABLE IF NOT EXISTS ths_adj_events_stage (ts_code TEXT NOT NULL, ex_date TEXT NOT NULL, dividend REAL NOT NULL DEFAULT 0, bonus_ratio REAL NOT NULL DEFAULT 0, allot_ratio REAL NOT NULL DEFAULT 0, allot_price REAL NOT NULL DEFAULT 0, raw_rows INTEGER NOT NULL DEFAULT 1, payload_hash TEXT NOT NULL, payload_json TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (ts_code, ex_date))`,
+		`CREATE TABLE IF NOT EXISTS ths_adj_factor_stage (ts_code TEXT NOT NULL, trade_date TEXT NOT NULL, factor REAL NOT NULL, PRIMARY KEY (ts_code, trade_date))`,
+		`CREATE TABLE IF NOT EXISTS ths_adj_factor_meta_stage (ts_code TEXT PRIMARY KEY, data_version TEXT NOT NULL, first_date TEXT NOT NULL, last_date TEXT NOT NULL, row_count INTEGER NOT NULL, change_dates INTEGER NOT NULL, event_count INTEGER NOT NULL, events_hash TEXT NOT NULL, method TEXT NOT NULL, built_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS index_member_pit (index_code TEXT NOT NULL, ts_code TEXT NOT NULL, in_date TEXT NOT NULL DEFAULT '', out_date TEXT NOT NULL DEFAULT '', weight REAL, source TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (index_code, ts_code, in_date))`,
+		`CREATE TABLE IF NOT EXISTS short_borrow_daily (ts_code TEXT NOT NULL, trade_date TEXT NOT NULL, margin_secs REAL, margin_flag INTEGER, source TEXT NOT NULL DEFAULT '', updated_at TEXT, PRIMARY KEY (ts_code, trade_date))`,
+		`CREATE INDEX IF NOT EXISTS idx_short_borrow_daily_date ON short_borrow_daily(trade_date)`,
+		`CREATE TABLE IF NOT EXISTS short_fee_rate_daily (ts_code TEXT NOT NULL, trade_date TEXT NOT NULL, fee_rate_annual REAL, source TEXT NOT NULL DEFAULT '', PRIMARY KEY (ts_code, trade_date))`,
+		`CREATE INDEX IF NOT EXISTS idx_short_fee_rate_daily_date ON short_fee_rate_daily(trade_date)`,
+		`CREATE INDEX IF NOT EXISTS idx_ths_adj_factor_date ON ths_adj_factor(trade_date)`,
+		`CREATE TABLE IF NOT EXISTS stock_borrowable (ts_code TEXT PRIMARY KEY, borrowable INTEGER, source TEXT NOT NULL DEFAULT '', updated_at TEXT)`,
+		`CREATE TABLE IF NOT EXISTS research_auto_decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT NOT NULL, candidate_id INTEGER NOT NULL, adj_basis TEXT NOT NULL, data_version TEXT NOT NULL, audit_run_id TEXT NOT NULL, horizon INTEGER, avg_excess REAL, action TEXT NOT NULL, skip_reason TEXT NOT NULL DEFAULT '', old_status TEXT, new_status TEXT, applied_kind TEXT, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', error TEXT NOT NULL DEFAULT '', UNIQUE(batch_id, candidate_id, adj_basis, data_version))`,
 	}
 	for _, s := range stmts {
 		if _, err := d.db.Exec(s); err != nil {
@@ -1171,6 +1190,27 @@ func (d *DB) migrate() error {
 		// §OPS-MATURITY ④（2026-12-11）：对账差异联动停单标记列。旧库补列，DEFAULT 0＝历史行
 		// 都没触发过自动停单（本列落地前的行为确实是只告警）。
 		{"settlement_diff", "auto_halted", "ALTER TABLE settlement_diff ADD COLUMN auto_halted INTEGER DEFAULT 0"},
+		// §ADJ-HITHINK 2026-12-26：PIT 元数据与财务公告日来源。
+		{"stocks", "list_date_source", "ALTER TABLE stocks ADD COLUMN list_date_source TEXT NOT NULL DEFAULT ''"},
+		{"stocks", "delist_date_source", "ALTER TABLE stocks ADD COLUMN delist_date_source TEXT NOT NULL DEFAULT ''"},
+		{"stocks", "updated_at", "ALTER TABLE stocks ADD COLUMN updated_at TEXT"},
+		{"income", "ann_date", "ALTER TABLE income ADD COLUMN ann_date TEXT NOT NULL DEFAULT ''"},
+		{"income", "ann_date_source", "ALTER TABLE income ADD COLUMN ann_date_source TEXT NOT NULL DEFAULT ''"},
+		{"fina_indicator", "ann_date_source", "ALTER TABLE fina_indicator ADD COLUMN ann_date_source TEXT NOT NULL DEFAULT ''"},
+		// §AUTO-ADJUDICATE 2026-12-26：候选 B4 证明列与自动/人工裁决审计列。
+		{"research_candidates", "adj_basis", "ALTER TABLE research_candidates ADD COLUMN adj_basis TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "b4_data_version", "ALTER TABLE research_candidates ADD COLUMN b4_data_version TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "b4_audit_run_id", "ALTER TABLE research_candidates ADD COLUMN b4_audit_run_id TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "b4_status", "ALTER TABLE research_candidates ADD COLUMN b4_status TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "b4_bad_adj_stocks", "ALTER TABLE research_candidates ADD COLUMN b4_bad_adj_stocks INTEGER NOT NULL DEFAULT 0"},
+		{"research_candidates", "b4_skipped_events_bad_adj", "ALTER TABLE research_candidates ADD COLUMN b4_skipped_events_bad_adj INTEGER NOT NULL DEFAULT 0"},
+		{"research_candidates", "b4_horizon", "ALTER TABLE research_candidates ADD COLUMN b4_horizon INTEGER NOT NULL DEFAULT 0"},
+		{"research_candidates", "b4_completed_at", "ALTER TABLE research_candidates ADD COLUMN b4_completed_at TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "rerun_batch_id", "ALTER TABLE research_candidates ADD COLUMN rerun_batch_id TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "decision_source", "ALTER TABLE research_candidates ADD COLUMN decision_source TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "manual_decided_at", "ALTER TABLE research_candidates ADD COLUMN manual_decided_at TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "auto_decision", "ALTER TABLE research_candidates ADD COLUMN auto_decision TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "auto_decided_at", "ALTER TABLE research_candidates ADD COLUMN auto_decided_at TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := d.hasColumn(mig.table, mig.column)
 		if err != nil {

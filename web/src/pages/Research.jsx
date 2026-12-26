@@ -13,6 +13,7 @@ import ToggleSw from '../components/ToggleSw'
 import ParetoChart from '../components/ParetoChart'
 import SectorQuadrantChart from '../components/SectorQuadrantChart'
 import BacktestConfigPanel from '../components/BacktestConfigPanel'
+import AdjQualityCard from '../components/AdjQualityCard.jsx'
 import * as api from '../api/index.js'
 import { showToast, confirmDialog } from '../ui.jsx'
 // §P2-I（2026-10-06 修复批 波 6）轮询「后到丢弃」统一入口：本页有四条独立轮询腿
@@ -27,79 +28,30 @@ import { sectorShadowSummary, groupQuadrant, buildQuadrantPoints } from '../util
 
 
 import {
-  isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
+  CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
   libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
+  parseReason, realBacktestExcess, patternEvidence,
 } from './ResearchHelpers.jsx'
 export {
-  isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
+  CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
   libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
+  parseReason, realBacktestExcess, patternEvidence,
 } from './ResearchHelpers.jsx'
+
+// §EXCESS-DISPLAY（2026-12-26）：B4 回测超额与发现期反推超额彻底分家。
+// B4 只认 reason 中最后一次「最新回测超额=」（权威键，缺测返回 null 不回退）；
+// 发现期反推只认「反推超额=」（参考值，口径不同、不可当回测收益）。
+// English: B4 backtest excess and discovery-period inferred excess are separate outlets — no fallback.
+export function b4Excess(c) {
+  return parseReason(c, '最新回测超额')
+}
+
+export function genExcess(c) {
+  return parseReason(c, '反推超额')
+}
 import {
   renderCandidate, renderLibraryGroup, renderSizingEvo, renderSectorQuadrant,
 } from './ResearchPanels.jsx'
-
-// §PATTERN-CAND-CARD 口径分家（2026-12-22）：以下三个纯函数提到模块作用域并导出，
-// 供 Research.jsx 组件与 ResearchPanels 渲染片段共用，也供单测直接喂数值断言，
-// 不触 §113「signColor / fmtExcess 单出口」锁（未新增任何百分比格式化出口）。
-
-// 解析候选 reason 文本中的键值；缺键一律返回 null，绝不拿 0 冒充缺测。
-export function parseReason(c, key) {
-  const reason = c.reason || ''
-  const pats = {
-    '样本内IR': /样本内IR=(-?\d+\.?\d*)/,
-    '样本外IR': /样本外IR=(-?\d+\.?\d*)/,
-    反推超额: /反推超额=(-?\d+\.?\d*)/,
-    // §PATTERN-CAND-CARD：形态发现期 reason 的四项证据；
-    // 「发现超额」用 (?:^|\s) 锚定前缀，避免误匹配「样本外超额=」或「最新回测超额=」。
-    '触发次数': /触发=(\d+)/,
-    '发现超额': /(?:^|\s)超额=(-?\d+\.?\d*)/,
-    '命中率': /命中率=(-?\d+\.?\d*)/,
-    '样本外超额': /样本外超额=(-?\d+\.?\d*)/,
-  }
-  // §B4-FRESH-EXCESS（2026-11-28 owner）：B4 回测每次回填都会追加一个新的
-  // `最新回测超额=`，reason 是追加式文本，因此必须取**最后一次**；取第一次会永远显示
-  // 首次回测的老数字（现场「战法1 固定 16.4%」就是这么来的）。
-  if (key === '最新回测超额') {
-    const all = reason.match(/最新回测超额=(-?\d+\.?\d*)/g) || []
-    if (!all.length) return null
-    return parseFloat(all[all.length - 1].split('=')[1])
-  }
-  const m = reason.match(pats[key])
-  return m ? parseFloat(m[1]) : null
-}
-
-// 真实回测超额判定：「回测超额」标签只认真实回测证据——因子 B4 权威键
-// `最新回测超额=`，或候选表回测完成且回放产出真数值（backtest_result_num）。
-// 缺测返回 null 而非 0，防止 fmtExcess(0) 冒充「+0.00%」，也防止拿 metric / 发现期超额顶替。
-export function realBacktestExcess(c) {
-  const fresh = parseReason(c, '最新回测超额')       // 因子 B4 权威键
-  if (fresh !== null) return fresh
-  if (c.backtest_done && c.backtest_result_num) return c.backtest_result_num // 真回放数值（选项 B 或未来）
-  return null                                       // 缺测 / 回放只出报告 → 「未测」
-}
-
-// 形态候选证据聚合：发现期前瞻超额取自 metric（优先）/ reason 的「超额=」，
-// 与 avg_excess 彻底分家；缺数一律 null，不许 || 0 把缺测画成 0。
-export function patternEvidence(c) {
-  // 条件区间标签数组：候选 factors 存条件 JSON
-  let conds = []
-  try { conds = JSON.parse(c.factors || '[]') } catch (_) {}
-  // 发现期前瞻超额：优先 metric（数值型），缺则解析 reason 的「发现超额」
-  const metric = Number(c.metric)
-  const excess = Number.isFinite(metric) && metric !== 0 ? metric : parseReason(c, '发现超额')
-  const triggers = parseReason(c, '触发次数')
-  const hitRate = parseReason(c, '命中率')
-  const sampleOut = parseReason(c, '样本外超额')
-  const irVal = Number(c.ir)
-  const icVal = Number(c.ic_mean)
-  // 形态是二值区间触发，无因子 IC/ICIR 口径；仅非零时显示真值，0 表示未计算
-  const ir = Number.isFinite(irVal) && irVal !== 0 ? irVal : null
-  const ic = Number.isFinite(icVal) && icVal !== 0 ? icVal : null
-  // 样本外超额明显高于发现期均值时，提示超额主要来自后段行情（避免把发现期数字当稳健结论）
-  const riskNote = (sampleOut !== null && excess !== null && sampleOut > excess * 2)
-    ? '超额主要来自后段行情，样本外表现与发现期均值差异较大，需谨慎看待。' : null
-  return { conds, triggers, excess, hitRate, sampleOut, ir, ic, riskNote }
-}
 
 /**
  * 自动研究页面组件
@@ -110,6 +62,8 @@ export default function Research() {
   // ── 基础状态：加载/loading、候选列表、无库标记、状态筛选、整体进度 ──
   const [loading, setLoading] = useState(false)
   const [candidates, setCandidates] = useState([])
+  // §ADJ-DYN-BASIS：候选列表响应顶层若带当前动态口径元数据（adj_basis_current 等），透传给卡片展示
+  const [adjMeta, setAdjMeta] = useState({})
   const [noDB, setNoDB] = useState(false)
   const [statusFilter, setStatusFilter] = useState('')
   const [progress, setProgress] = useState(null)
@@ -371,11 +325,7 @@ export default function Research() {
       .sort((a, b) => b.weight - a.weight)
   }
   // parseReason 已提到模块作用域（§PATTERN-CAND-CARD），组件内直接复用同一出口
-  // 详情条目的「多赚 X%」：B4 真回测有值就用最新回测超额；没有才回退发现阶段的反推超额。
-  function latestExcess(c) {
-    const fresh = parseReason(c, '最新回测超额')
-    return fresh === null ? parseReason(c, '反推超额') : fresh
-  }
+  // §EXCESS-DISPLAY（2026-12-26）：此处不再保留混合回退 latestExcess；B4 与发现期反推各走独立出口。
   function fmtPct(v) {
   // 将 0~1 比率格式化为百分比字符串
     if (v === null || v === undefined || isNaN(v)) return '-'
@@ -386,11 +336,12 @@ export default function Research() {
   // §P3-FE：回测超额的唯一格式化出口＝模块作用域的 fmtExcess（本组件不再另写一份）
   function verdict(c) {
   // 根据样本内/样本外阈值判定战法回测结论（通过/失败）
+  // §EXCESS-DISPLAY：判定里的 gen 明确取发现期反推（未扣成本、未回测），B4 结论单独在详情区展示
     const insample = parseReason(c, '样本内IR')
     // 常量 insample：局部定义
     const outsample = parseReason(c, '样本外IR')
     // 常量 outsample：局部定义
-    const gen = latestExcess(c)
+    const gen = genExcess(c)
     // 常量 gen：局部定义
     const thr = 0.3
     // 常量 thr：局部定义
@@ -398,22 +349,26 @@ export default function Research() {
     // 常量 passed：局部定义
                    (outsample !== null ? outsample >= thr : true) &&
                    (gen !== null ? gen > 0 : true)
-    if (passed) return { ok: true, text: '电脑用两段互不相干的历史行情分别验证过，这条规律都能跑赢，不是碰运气。' }
-    return { ok: false, text: '这条规律在验证中没站稳，不建议直接拿来实盘。' }
+    if (passed) return { ok: true, text: '电脑用两段互不相干的历史行情分别验证过，这条规律都能跑赢，不是碰运气（发现期反推（未扣成本、未回测））。' }
+    return { ok: false, text: '这条规律在验证中没站稳（发现期反推（未扣成本、未回测）），不建议直接拿来实盘。' }
   }
   function plainLines(c) {
   // 将候选理由多行文本拆分为纯文本行数组
+  // §EXCESS-DISPLAY：发现期反推行与 B4 全链路回测超实行分别输出，缺值不伪造
     const insample = parseReason(c, '样本内IR')
     // 常量 insample：局部定义
     const outsample = parseReason(c, '样本外IR')
     // 常量 outsample：局部定义
-    const gen = latestExcess(c)
+    const gen = genExcess(c)
     // 常量 gen：局部定义
+    const b4 = b4Excess(c)
+    // 常量 b4：局部定义
     const lines = []
     // 常量 lines：局部定义
     if (insample !== null) lines.push('先拿前半段历史行情回放：这套打分的选股效果明显（稳定度 ' + fmt(insample) + '，越高越靠谱）。')
     if (outsample !== null) lines.push('再拿一段完全没参与挑规律的行情回放：效果仍然明显（稳定度 ' + fmt(outsample) + '）。这一步是防止规律只对老数据灵、换市场就失灵。')
-    if (gen !== null) lines.push('最后对比「按这套规律选出的股票」和「随便买」：选的比平均多赚 ' + fmtPct(gen) + '，说明规律确实挑得出好股票。')
+    if (gen !== null) lines.push('发现期反推（Top20% vs 其余，未扣成本，参考）：' + fmtPct(gen))
+    lines.push('B4 全链路回测超额（事件池/扣成本）：' + (b4 !== null ? fmtPct(b4) : '未测'))
     if (lines.length === 0) lines.push(/通过护栏/.test(c.reason || '') ? '电脑验证通过，这条规律可以试试。' : '这条规律未通过验证。')
     return lines
   }
@@ -474,6 +429,12 @@ export default function Research() {
       if (res && Array.isArray(res.candidates)) {
         setCandidates(res.candidates)
         setNoDB(false)
+        setAdjMeta({
+          adj_basis_current: res.adj_basis_current,
+          adj_data_version: res.adj_data_version,
+          adj_tail_seq: res.adj_tail_seq,
+          basis_resolution_error: res.basis_resolution_error,
+        })
       }
     } catch (e) {
       if (e && e.message && e.message.indexOf('研究库未接入') >= 0) {
@@ -1488,7 +1449,7 @@ export default function Research() {
 
   // 渲染片段依赖集合：拆出的 researchPanels.jsx 按原闭包变量逐一注入（不改行为）
   const researchPanelDeps = {
-    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, backtestLoading, backtestManifest, backtestProgress, backtestResult, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, groupQuadrant, guardMeta, kindLabel, latestExcess, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq,     nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList, patternEvidence, realBacktestExcess,
+    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, adjMeta, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, genExcess, groupQuadrant, guardMeta, kindLabel, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq,     nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList, patternEvidence, realBacktestExcess,
   }
 
   return (
@@ -1513,6 +1474,9 @@ export default function Research() {
           <Button theme="default" variant="outline" loading={loading} onClick={loadAll}>刷新</Button>
         </div>
       </div>
+
+      {/* §5.13 复权数据质量看板（只读）：GET /api/data_quality/adj，缺数显式空态/读取失败，不提供写操作 */}
+      <AdjQualityCard />
 
       {/* 研究调度状态横幅：展示排队原因/回测队列深度/系统资源（红=拦截、蓝=排队、绿=空闲） */}
       {schedStatus && (

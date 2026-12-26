@@ -206,31 +206,6 @@ func (p *stageProgress) tick() {
 	log.Printf("发现进度 %d%%", pct)
 }
 
-// AdjBaselineVersion 日K复权取数口径版本号：**改动 store.HfqBars/RawBars 的取数语义时必须 bump**。
-//
-// 为什么必须进断点键（§ADJ-BASIS，2026-09-23）：research_ckpts 的 resume_key 原本只含
-// 区间/前瞻/窗口宽/因子池/股票池，唯独不含"数值口径"。于是 §ADJ(P0-A 复权因子前向填充) 这种
-// **入口不变、数值全变**的修复根本不会让旧断点失效——夜间链当晚照旧逐窗命中改前装配好的面板并
-// 跳过重算，新基线形同没上（本机 A/B 实测代价：5 分位首末层 5 日收益差 HighLow20 3.877%→-0.179%、
-// Volatility20 3.729%→-0.126%、Brk60 3.030%→0.030%，即"高波动/突破类因子有 3~4pp 分层能力"这一
-// 整条历史结论是除权日假跳空造出来的；详见 docs/HFQ_BASELINE_RECOMPUTE_20260923.md）。
-// 断点表自己的注释就写着"一般不调用删除，靠 key 轮换失效"——所以修法是把口径折进 key，
-// 而不是去生产库删行。
-// English: checkpoint keys carried no price-basis version, so a fix that changes values without changing
-// any input parameter would silently resume on stale pre-fix panels. Fold the basis into the key instead
-// of deleting rows. Bump this constant whenever the hfq/raw bar semantics change.
-const AdjBaselineVersion = "hfq-forward-fill-1"
-
-// AdjBasisMarker 口径位在各断点 resume_key 中的实际字面量（"|adj=" + 版本号）。
-// 导出给库外的清理/审计工具用（如 research CLI 的 prune-stale-checkpoints 判"这行是不是
-// 旧口径"）：口径串的拼装只此一处，工具侧不得自己复制字面量。
-// English: the literal basis tag as it appears inside generated resume keys; exported so offline
-// tooling (prune-stale-checkpoints) can classify legacy rows without duplicating the string.
-const AdjBasisMarker = "|adj=" + AdjBaselineVersion
-
-// adjBasisTag 拼进各断点键的口径位（前缀 "|" 由各 key 模板自行决定位置）。
-var adjBasisTag = AdjBasisMarker
-
 // discoveryResumeKey 断点键：任何影响结果的参数（区间/前瞻/最小样本/窗口宽/因子池/股票池/**复权口径**
 // /数据期对齐/滚动验证/采样器口径）变更都会生成新 key，旧缓存自动失效。
 // English: checkpoint key — any result-affecting change rolls a fresh key.
@@ -239,7 +214,7 @@ var adjBasisTag = AdjBasisMarker
 // §COMBO-SEARCH）：它们改变研究结果，若不进键第一晚仍会命中旧断点（"修了等于没修，日志看不出来"，
 // 与 panelAssemblyTag 同一教训）。位置刻意放在 panelAssemblyTag 之前、adjBasisTag 仍留末尾——
 // `TestCkptRotationOnBasisBump` 靠 TrimSuffix(adjBasisTag) 构造旧键，顺序错了那条锁会变哑。
-func discoveryResumeKey(start, end string, horizon, minStocks, winDays int, fids []string, codes []string, excl [][]string, alignTag, wfTag, samplerTag string) string {
+func discoveryResumeKey(start, end string, horizon, minStocks, winDays int, fids []string, codes []string, excl [][]string, alignTag, wfTag, samplerTag, adjBasisTag string) string {
 	sorted := append([]string{}, fids...)
 	sort.Strings(sorted)
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%v", codes)))
@@ -609,6 +584,11 @@ func WindowFactorIC(db *store.DB, codes []string, start, end string, fids []stri
 	if len(fids) == 0 {
 		return out
 	}
+	basis, berr := ResolveAdjBasis(db)
+	if berr != nil {
+		log.Printf("[§ADJ-FAIL] 去重IC口径不可判定: %v", berr)
+		return out
+	}
 	if h <= 0 {
 		h = 5
 	}
@@ -621,7 +601,7 @@ func WindowFactorIC(db *store.DB, codes []string, start, end string, fids []stri
 	}
 	chunks := windowChunks(dates, windowDays)
 	// §ADJ-BASIS：去重用的逐因子 IC 同样是从 HfqBars 装配出来的面板，口径位必须在 key 里。
-	ck := &winCkpt{db: db, resumeKey: "pfac-dedup:" + start + ":" + end + adjBasisTag, stage: "dedup"}
+	ck := &winCkpt{db: db, resumeKey: "pfac-dedup:" + start + ":" + end + basis.Marker, stage: "dedup"}
 	return windowICByAllFactors(db, codes, fids, h, min, chunks, dates, ck, newStageProgress(0, 1, len(chunks)), nil)
 }
 
@@ -691,20 +671,34 @@ func windowCompositeICForSubsets(db *store.DB, codes []string, base, cands []str
 // windowReverseExtension 按窗口分块累积反推泛化的 top/rest 收益数组并做 Welch t 检验。
 // 断点 stage="gen"（每窗缓存 top/rest 数组）。English: window-chunked reverse-extension with
 // per-window checkpoints (stage "gen" caches top/rest arrays).
-func windowReverseExtension(db *store.DB, codes []string, factors []string, dirs map[string]int, weights map[string]float64, opts DiscoverOpts, chunks [][2]string, dates []string, rk string) (float64, float64, float64, float64, float64) {
+func windowReverseExtension(db *store.DB, codes []string, factors []string, dirs map[string]int, weights map[string]float64, opts DiscoverOpts, chunks [][2]string, dates []string, rk string) GenStats {
 	defs := windowDefs(factors)
 	ck := &winCkpt{db: db, resumeKey: rk, stage: "gen"}
 	var topRets, restRets []float64
+	var rawTopRets, rawRestRets []float64
+	var gs GenStats
 	failed := 0
 	var firstErr error
 	for _, w := range chunks {
 		var winTR struct {
-			Top  []float64 `json:"top"`
-			Rest []float64 `json:"rest"`
+			Top     []float64 `json:"top"`
+			Rest    []float64 `json:"rest"`
+			RawTop  []float64 `json:"raw_top"`
+			RawRest []float64 `json:"raw_rest"`
 		}
 		if ck.load(w, &winTR) {
 			topRets = append(topRets, winTR.Top...)
 			restRets = append(restRets, winTR.Rest...)
+			if len(winTR.RawTop) == 0 && len(winTR.Top) > 0 {
+				rawTopRets = append(rawTopRets, winTR.Top...)
+			} else {
+				rawTopRets = append(rawTopRets, winTR.RawTop...)
+			}
+			if len(winTR.RawRest) == 0 && len(winTR.Rest) > 0 {
+				rawRestRets = append(rawRestRets, winTR.Rest...)
+			} else {
+				rawRestRets = append(rawRestRets, winTR.RawRest...)
+			}
 			continue
 		}
 		asmbEnd := w[1]
@@ -720,16 +714,12 @@ func windowReverseExtension(db *store.DB, codes []string, factors []string, dirs
 			}
 			continue
 		}
-		// 逐日截面（限定窗口内日期），累积 top/rest 收益
-		type kv struct {
-			sc float64
-			r  float64
-		}
+		// 逐日截面（限定窗口内日期），累积 top/rest 收益（稳健 + raw 诊断）。
 		for _, d := range unionDates(panels) {
 			if d < w[0] || d > w[1] {
 				continue
 			}
-			var day []kv
+			var day []dayRet
 			for _, p := range panels {
 				idx, ok := p.DateIdx[d]
 				if !ok {
@@ -743,11 +733,13 @@ func windowReverseExtension(db *store.DB, codes []string, factors []string, dirs
 				if isNaN(sc) {
 					continue
 				}
-				day = append(day, kv{sc, r})
+				day = append(day, dayRet{"", sc, r})
 			}
 			if len(day) < opts.MinStocks {
 				continue
 			}
+			lo, hi := winsorizeDayReturns(day)
+			gs.WinsorLo, gs.WinsorHi = lo, hi
 			var sum, sum2 float64
 			for _, v := range day {
 				sum += v.sc
@@ -768,33 +760,24 @@ func windowReverseExtension(db *store.DB, codes []string, factors []string, dirs
 			}
 			for i, v := range day {
 				if i < nTop {
-					topRets = append(topRets, v.r)
-					winTR.Top = append(winTR.Top, v.r)
+					topRets = append(topRets, clampDayRet(v.r, lo, hi))
+					rawTopRets = append(rawTopRets, v.r)
+					winTR.Top = append(winTR.Top, clampDayRet(v.r, lo, hi))
+					winTR.RawTop = append(winTR.RawTop, v.r)
 				} else {
-					restRets = append(restRets, v.r)
-					winTR.Rest = append(winTR.Rest, v.r)
+					restRets = append(restRets, clampDayRet(v.r, lo, hi))
+					rawRestRets = append(rawRestRets, v.r)
+					winTR.Rest = append(winTR.Rest, clampDayRet(v.r, lo, hi))
+					winTR.RawRest = append(winTR.RawRest, v.r)
 				}
 			}
 		}
 		ck.save(w, winTR)
 	}
 	noteWindowFail("反推泛化", len(chunks), failed, firstErr)
-	if len(topRets) == 0 || len(restRets) == 0 {
-		return 0, 0, 0, 0, nan()
-	}
-	topMean := meanOf(topRets)
-	restMean := meanOf(restRets)
-	excess := topMean - restMean
-	varTop := varianceOf(topRets, topMean)
-	varRest := varianceOf(restRets, restMean)
-	stdErr := math.Sqrt(varTop/float64(len(topRets)) + varRest/float64(len(restRets)))
-	var t float64
-	if stdErr > 0 {
-		t = excess / stdErr
-	} else {
-		t = nan()
-	}
-	return topMean, restMean, excess, stdErr, t
+	gs.TopMean, gs.AllMean, gs.Excess, gs.StdErr, gs.T = welchGen(topRets, restRets)
+	gs.RawTopMean, gs.RawAllMean, gs.RawExcess, _, gs.RawT = welchGen(rawTopRets, rawRestRets)
+	return gs
 }
 
 // windowOptimizeWeights 坐标上升权重优化（窗口分块版）。复刻 OptimizeWeights 的算法，
@@ -974,6 +957,11 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	if len(codes) == 0 {
 		return empty("无有效面板")
 	}
+	basis, berr := ResolveAdjBasis(db)
+	if berr != nil {
+		log.Printf("[§ADJ-FAIL] 发现口径不可判定: %v", berr)
+		return empty("复权口径不可判定(§ADJ-FAIL): " + berr.Error())
+	}
 	// §DATA-WINDOW-ALIGN 2026-12-07：数据期对齐。在算交易日清单之前用 SQL 探测各因子
 	// 真实依赖表的最早 trade_date，取"参与因子的最晚起点"抬高评估起点，让资金流这类
 	// 晚数据因子也能进池（否则样本内窗口早于数据起点 → 0 个 IC 行 → 预筛静默丢弃）。
@@ -1009,7 +997,7 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 	// English: pre-screen and greedy-subset IC rows are exclusion-independent → shared rkBase;
 	// segment/gen rows depend on the final combo → per-rerun rk carrying the exclusion set.
 	alignTag, wfTag, samplerTag := resumeTagsOf(opts)
-	rkBase := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, nil, alignTag, wfTag, samplerTag)
+	rkBase := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, nil, alignTag, wfTag, samplerTag, basis.Marker)
 	log.Printf("[discover] 断点key=%s 窗口数=%d 排他重跑 topN=%d（中断续跑跳过已完成窗口）", rkBase, len(chunks), topN)
 
 	// 1) 单因子预筛：每窗口装配一次（含全部候选因子），§GAP 二.3#4 只算样本内（≤split）|IR|
@@ -1204,7 +1192,7 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 				roundExtends, len(selected), nearLive)
 		}
 		// per-rerun 断点 key（含排除集 → gen 缓存与最终组合绑定）
-		rk := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, exclude, alignTag, wfTag, samplerTag)
+		rk := discoveryResumeKey(start, end, opts.Horizon, opts.MinStocks, winDays, opts.Factors, codes, exclude, alignTag, wfTag, samplerTag, basis.Marker)
 
 		// 3) 方向 + 权重优化
 		dirs := map[string]int{}
@@ -1288,8 +1276,12 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 		if opts.MinYrSign > 0 {
 			res.YearlyConsistentYears, res.YearlyTotalYears = yearlySignConsistency(outRows, 5)
 		}
-		res.GenTopMean, res.GenAllMean, res.GenExcess, res.GenStdErr, res.GenT =
-			windowReverseExtension(db, codes, selected, dirs, opt.Weights, opts, splitChunks, dates, rk)
+		gs := windowReverseExtension(db, codes, selected, dirs, opt.Weights, opts, splitChunks, dates, rk)
+		res.GenTopMean, res.GenAllMean, res.GenExcess, res.GenStdErr, res.GenT = gs.TopMean, gs.AllMean, gs.Excess, gs.StdErr, gs.T
+		res.GenRawExcess, res.GenRawT = gs.RawExcess, gs.RawT
+		qs := CheckPanelAssemblyQuality(db, codes, start, end)
+		res.GenBadAdjStocks = qs.BadAdjStocks
+		res.GenUnverifiedRows = qs.UnverifiedRows
 		segProg.tick()
 
 		// §RFIX-3 预期触发率透出（样本内逐窗估算、拟合后方向；近似口径只进 reason 不判护栏）。
@@ -1364,6 +1356,14 @@ func DiscoverFactorsWindowedN(db *store.DB, codes []string, start, end string, o
 		results[i].PBOScore = pboScore
 		if pboCombos == 0 {
 			results[i].Reason += "；样本不足以算 PBO"
+		}
+		if results[i].GenBadAdjStocks > 0 || results[i].GenUnverifiedRows > 0 {
+			note := fmt.Sprintf("反推数据质量不足(坏复权股=%d,未验证行=%d)", results[i].GenBadAdjStocks, results[i].GenUnverifiedRows)
+			if results[i].Reason == "" {
+				results[i].Reason = note
+			} else {
+				results[i].Reason += "；" + note
+			}
 		}
 	}
 	return results

@@ -54,6 +54,16 @@ func (d *DB) InsertRows(table string, cols []string, rows []map[string]any) (int
 	if len(rows) == 0 {
 		return 0, nil
 	}
+	// §ADJ-HITHINK：复权因子/事件/元数据只允许 store 内部重建与同步 API 写入，
+	// 禁止通用导入面（delta / 临时脚本）绕过版本与审计直接写。
+	switch strings.ToLower(table) {
+	case "ths_adj_factor", "ths_adj_factor_meta", "ths_adj_events",
+		"ths_adj_factor_stage", "ths_adj_factor_meta_stage", "ths_adj_events_stage":
+		return 0, fmt.Errorf("store insert %s: managed adjustment table rejects generic writes", table)
+	}
+	if strings.EqualFold(strings.TrimSpace(table), "adj_factor") {
+		return 0, fmt.Errorf("store insert %s: legacy adjustment table is retired", table)
+	}
 	// §INSERTLOCK 写入面校验：非法标识符 / 白名单外表列 / 实际 schema 缺列 → 显式报错。
 	if err := d.validateInsertSurface(table, cols); err != nil {
 		return 0, err
@@ -122,8 +132,6 @@ func TableColumns(table string) []string {
 		// 指数日线不参与降级链（sidecar 的 index_kline 无 akshare 兜底腿），保持原列不动——
 		// 与 daily 共用一条 case 会让指数写入面凭空多一个不存在的列（validateInsertSurface 即红）。
 		return []string{"ts_code", "trade_date", "open", "high", "low", "close", "pre_close", "change", "pct_chg", "vol", "amount"}
-	case "adj_factor":
-		return []string{"ts_code", "trade_date", "adj_factor"}
 	case "daily_basic":
 		return []string{"ts_code", "trade_date", "turnover_rate", "turnover_rate_f", "volume_ratio", "pe", "pe_ttm", "pb", "ps", "ps_ttm", "pcf_ttm", "dv_ratio", "dv_ttm", "total_share", "float_share", "free_share", "total_mv", "circ_mv", "is_st"}
 	case "stk_limit":
@@ -131,7 +139,8 @@ func TableColumns(table string) []string {
 	case "fina_indicator":
 		return []string{"ts_code", "end_date", "ann_date", "eps", "roe", "roe_waa", "roa", "roe_dt", "grossprofit_margin", "netprofit_margin", "debt_to_assets", "yoy_or", "yoy_net_profit", "or_yoy", "netprofit_yoy"}
 	case "income":
-		return []string{"ts_code", "end_date", "n_income_attr_p", "revenue", "total_revenue"}
+		// §5.16 PIT：ann_date/ann_date_source 为收入表公告日列（迁移补列，写入白名单同步放行）。
+		return []string{"ts_code", "end_date", "ann_date", "ann_date_source", "n_income_attr_p", "revenue", "total_revenue"}
 	case "cashflow":
 		return []string{"ts_code", "end_date", "n_cashflow_act", "n_cashflow_inv_act", "n_cashflow_fnc_act"}
 	case "sector_history":
@@ -157,6 +166,14 @@ func TableColumns(table string) []string {
 		// §FACTOR-LIFECYCLE 2026-12-07 因子级健康度写入白名单（与建表列逐字一致）。
 		return []string{"created_at", "factor_id", "ir_window", "ir_slope", "kl_drift",
 			"crowding", "zero_signal_days", "verdict"}
+	case "ths_adj_events":
+		return []string{"ts_code", "ex_date", "dividend", "bonus_ratio", "allot_ratio", "allot_price", "raw_rows", "payload_hash", "payload_json", "updated_at"}
+	case "data_versions":
+		return []string{"scope", "version", "built_at", "source_sha256", "row_count", "events_hash", "tail_seq", "last_date", "detail_json"}
+	case "ths_adj_factor_meta":
+		return []string{"ts_code", "data_version", "first_date", "last_date", "row_count", "change_dates", "event_count", "events_hash", "method", "built_at"}
+	case "ths_adj_audit_runs":
+		return []string{"run_id", "started_at", "finished_at", "data_version", "scope", "source", "from_date", "to_date", "checked_rows", "cross_checked_rows", "internal_checked_rows", "missing_rows", "bad_rows", "unverified_rows", "bad_codes", "max_dev_pp", "p50_dev_pp", "p95_dev_pp", "shadow_provider", "shadow_checked_rows", "shadow_ex_date_mismatches", "shadow_factor_mismatch_rows", "shadow_max_dev_pp", "shadow_status", "verdict", "samples_json", "detail_json"}
 	}
 	return nil
 }

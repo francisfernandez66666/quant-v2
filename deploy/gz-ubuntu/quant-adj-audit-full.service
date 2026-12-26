@@ -1,0 +1,17 @@
+# quant-adj-audit-full.service — 复权数据周度全量审计 + 影子对账（§ADJ-OPS 2026-12-26）。
+# 周日 04:15 运行全市场审计与第二供应商影子对账；失败/不一致非零退出并告警。
+[Unit]
+Description=Quant adjustment factor weekly full audit with shadow reconciliation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db adj-audit --scope full --shadow --record --json
+EnvironmentFile=/etc/quant.env
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+User=quant
+Group=quant
+TimeoutStartSec=3600
+Restart=on-failure
+RestartSec=600

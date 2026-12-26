@@ -19,7 +19,7 @@
 //	· 在跑门：research_tasks 里有未终结（queued/running/paused/preempted）的
 //	  discover_factors / discover_patterns 任务 → 等夜间链跑完再执行；
 //	· 无基线门：库里一条含口径位的断点都没有（新基线尚未落库）→ 无对照，不删证据；
-//	· 口径位来源：--adj-marker 缺省取 research.AdjBasisMarker，不要手填历史版本，
+//	· 口径位来源：--adj-marker 缺省从 data_versions 解析当前完整动态 tag，不要手填历史版本，
 //	  否则会把当前基线判成旧口径；确需回滚判据时先只做 ①；
 //	· 命名空间外的键（other 桶）同样按上述判据处理，日志只打印前缀，绝不打印
 //	  resume_key 全文（键内含策略参数载荷）。
@@ -50,11 +50,24 @@ func cmdPruneStaleCheckpoints(db *store.DB, args []string) {
 	fs := flag.NewFlagSet("prune-stale-checkpoints", flag.ContinueOnError)
 	fs.SetOutput(os.Stdout)
 	apply := fs.Bool("apply", false, "真正删除（缺省 false：只统计不删）")
-	marker := fs.String("adj-marker", research.AdjBasisMarker, "断点键中的复权口径位（缺省=当前基线，勿手填历史值）")
+	marker := fs.String("adj-marker", "", "断点键中的复权口径位（缺省=从 data_versions 解析当前完整动态 tag，勿手填历史值）")
 	if err := fs.Parse(args); err != nil {
 		log.Fatalf("prune-stale-checkpoints 参数解析失败: %v", err)
 	}
-	rep, err := pruneStaleCheckpoints(db, *marker, *apply)
+	eff := *marker
+	if eff == "" {
+		if cur, ok := research.CurrentAdjBasis(); ok {
+			eff = cur.Marker
+		} else if basis, berr := research.ResolveAdjBasis(db); berr == nil {
+			eff = basis.Marker
+		} else {
+			log.Fatalf("prune-stale-checkpoints 无法解析当前动态口径（%v）；可显式传 --adj-marker '|adj=<完整 tag>'", berr)
+		}
+	}
+	if len(eff) < 5 || eff[:5] != "|adj=" {
+		log.Fatalf("prune-stale-checkpoints --adj-marker 必须以 |adj= 开头（收到 %q）", eff)
+	}
+	rep, err := pruneStaleCheckpoints(db, eff, *apply)
 	if err != nil {
 		log.Fatalf("prune-stale-checkpoints 失败: %v", err)
 	}

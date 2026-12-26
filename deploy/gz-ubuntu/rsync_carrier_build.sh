@@ -10,6 +10,8 @@ FILES=(
   scripts/sync_live_rules.py
   scripts/gen_carrier_risk_list.py
   scripts/carrier_hot_reload_gz.py
+  # §NSHAPE-LIVE-D1（2026-12-26）：盘中 D1 四态刷新脚本（service ExecStartPre 依赖，漏清单会整链红）。
+  scripts/refresh_carrier_d1_gz.py
   # §HUANGTAI §3.6（2026-12-07）：盒子 key 分配判据（扇出/烘焙/SSH 共用同一份）。
   scripts/carrier_box_key.py
   # §POSITION-LAYER A2（2026-12-02）：多账号 fan-out 包装器（systemd ExecStart 指向它）。

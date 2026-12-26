@@ -108,16 +108,18 @@ const (
 	// 横截面分位闸最小候选数（P1 开关默认关）。
 	nsRankMinCandidates = 5
 	// 默认关闭/不启用的可调哨兵（导出为静态参数文件键的出厂默认值）。
-	nsCrowdEnabledDefault                  = 0
-	nsCrowdMaxOrderAmountDefault           = 0.0
-	nsCrowdDailyCapDefault                 = 0.0
-	nsD1SemanticsDefault                   = 0
-	nsD1ZeroNeutralDefault                 = 0
-	nsThresholdZeroDefault                 = 0.0
-	nsD4MACDEnabledDefault                 = 0
+	nsCrowdEnabledDefault        = 0
+	nsCrowdMaxOrderAmountDefault = 0.0
+	nsCrowdDailyCapDefault       = 0.0
+	// §NSHAPE-LIVE-D1（2026-12-26）：D1 四态 / 中性态条件阈值 / 盒端分钟 MACD / 最小一手直接 live。
+	// 其余开关（校准/横截面分位/拥挤度/提前观察/VWAP 回踩）保持 0=关闭。
+	nsD1SemanticsDefault                   = 1
+	nsD1ZeroNeutralDefault                 = 1
+	nsThresholdZeroDefault                 = 50.0
+	nsD4MACDEnabledDefault                 = 1
 	nsMACDPrevDaySeedDefault               = 1
 	nsMACDInsufficientTTLSecDefault        = 30
-	nsMinOneLotDefault                     = 0
+	nsMinOneLotDefault                     = 1
 	nsConfirmObserveEarlyDefault           = 0
 	nsRankEnabledDefault                   = 0
 	nsRankMinPctDefault                    = 0.0

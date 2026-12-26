@@ -17,6 +17,10 @@
 package research
 
 import (
+	"errors"
+	"fmt"
+	"log"
+
 	"quant-trading-v2/internal/factor"
 	"quant-trading-v2/internal/store"
 )
@@ -85,20 +89,104 @@ func BuildPanels(db *store.DB, codes []string, start, end string, defs []factor.
 	return BuildPanelsWithMarket(db, codes, start, end, defs, LoadPanels(db, start, end))
 }
 
-// BuildPanelsWithMarket 批量装配并复用调用方已装配好的市场级面板。
-// English: batch assembly reusing the caller's market panels.
-func BuildPanelsWithMarket(db *store.DB, codes []string, start, end string, defs []factor.Def, mp *Panels) ([]*Panel, error) {
+// PanelBuildStats 批量装配质量统计（§ADJ-HITHINK §5.2.3）。
+// BadAdjStocks 为复权/因子校验失败被隔离的股票数（不是无行情），正常应为 0。
+type PanelBuildStats struct {
+	Total, Built, NoMarket     int
+	BadAdjStocks               int
+	BadAdjRows, UnverifiedRows int
+	BadCodes                   []string
+	ErrSamples                 []string // 最多前 10 条错误摘要
+}
+
+func (s *PanelBuildStats) addSample(msg string) {
+	if len(s.ErrSamples) < 10 {
+		s.ErrSamples = append(s.ErrSamples, msg)
+	}
+}
+
+// BuildPanelsWithStats 批量装配并返回质量统计；读侧复权/覆盖错误按股票隔离并计数，
+// 但 ErrAdjSourceNotReady 是配置/发布级错误，立即整体返回错误（不能跳过单股）。
+func BuildPanelsWithStats(db *store.DB, codes []string, start, end string, defs []factor.Def, mp *Panels) ([]*Panel, PanelBuildStats, error) {
+	stats := PanelBuildStats{Total: len(codes)}
 	var panels []*Panel
 	for _, code := range codes {
 		p, err := BuildPanelWithMarket(db, code, start, end, defs, mp)
 		if err != nil {
-			// 无行情/区间外股票跳过
+			if errors.Is(err, store.ErrAdjSourceNotReady) {
+				stats.addSample(code + ": " + err.Error())
+				return nil, stats, err
+			}
+			var adjErr *store.ThsAdjSanityError
+			if errors.As(err, &adjErr) || errors.Is(err, store.ErrAdjMissing) {
+				stats.BadAdjStocks++
+				stats.BadCodes = append(stats.BadCodes, code)
+				if adjErr != nil && len(adjErr.Issues) > 0 {
+					stats.BadAdjRows += len(adjErr.Issues)
+				} else {
+					stats.BadAdjRows++
+				}
+				stats.addSample(code + ": " + err.Error())
+				continue
+			}
+			// 无行情/区间外股票按旧行为跳过
 			// English: skip stocks without market data / outside the range.
+			stats.NoMarket++
+			stats.addSample(code + ": " + err.Error())
 			continue
 		}
+		stats.Built++
 		panels = append(panels, p)
 	}
+	return panels, stats, nil
+}
+
+// BuildPanelsWithMarket 批量装配并复用调用方已装配好的市场级面板。
+// 保留旧签名作为 wrapper，内部走 BuildPanelsWithStats 并记录质量摘要。
+// English: batch assembly reusing the caller's market panels.
+func BuildPanelsWithMarket(db *store.DB, codes []string, start, end string, defs []factor.Def, mp *Panels) ([]*Panel, error) {
+	panels, stats, err := BuildPanelsWithStats(db, codes, start, end, defs, mp)
+	if err != nil {
+		return nil, err
+	}
+	if stats.BadAdjStocks > 0 {
+		log.Printf("[§ADJ-FAIL] 面板装配隔离坏复权股=%d 坏码=%v（共 %d 只）", stats.BadAdjStocks, stats.BadCodes, stats.Total)
+	}
 	return panels, nil
+}
+
+// CheckPanelAssemblyQuality 轻量检查一批股票在当前区间的复权装配质量：
+// 坏复权股通过 HfqBars 的 fail-closed 错误识别；未验证行数取最近一次正式审计快照。
+func CheckPanelAssemblyQuality(db *store.DB, codes []string, start, end string) PanelBuildStats {
+	stats := PanelBuildStats{Total: len(codes)}
+	if db == nil {
+		return stats
+	}
+	for _, code := range codes {
+		if _, err := db.HfqBars(code, start, end); err != nil {
+			var adjErr *store.ThsAdjSanityError
+			if errors.As(err, &adjErr) || errors.Is(err, store.ErrAdjMissing) {
+				stats.BadAdjStocks++
+				stats.BadCodes = append(stats.BadCodes, code)
+				if adjErr != nil && len(adjErr.Issues) > 0 {
+					stats.BadAdjRows += len(adjErr.Issues)
+				} else {
+					stats.BadAdjRows++
+				}
+				stats.addSample(fmt.Sprintf("%s: %v", code, err))
+			}
+			continue
+		}
+		stats.Built++
+	}
+	if snap, err := db.AdjQualitySnapshot(end); err == nil {
+		if snap.AuditFull != nil {
+			stats.UnverifiedRows = snap.AuditFull.UnverifiedRows
+		} else if snap.AuditIncremental != nil {
+			stats.UnverifiedRows = snap.AuditIncremental.UnverifiedRows
+		}
+	}
+	return stats
 }
 
 // forwardReturn 未来 h 个交易日收益（hfq）；越界为 NaN。

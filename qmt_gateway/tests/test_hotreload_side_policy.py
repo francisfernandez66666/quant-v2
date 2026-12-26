@@ -337,7 +337,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                        {"qmt": {"strategies": ["dragon"]}}, [], ["dragon"]),
                    "bearish": [], "bullish": {},
                    "force_sell": [], "reversal": hashlib.sha256(b"[]").hexdigest()[:16],
-                   "signal_pool": [], "precalc": {}, "sector_map": {}, "buy_codes": [],
+                   "signal_pool": [], "precalc": {}, "d1": self.mod.d1_digest({}),
+                   "sector_map": {}, "buy_codes": [],
                    "t_bake": self._t_bake_digest(),
                    "tp_plan": self.mod.tp_plan_digest({}),
                    # §LEGACY-POSITION-TRANSITION：载荷新增老仓绑定列表（夹具固定空表）。

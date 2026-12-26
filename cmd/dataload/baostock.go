@@ -360,34 +360,13 @@ func bsLoadStockTables(db *store.DB, c *data.BaostockClient, code, start, end st
 		}
 	}
 
-	// 复权因子是 baostock K 线里拿不到的独立数据集：按分红实施日对齐 backadjustfactor，
-	// 供下游把未复权价还原成可比价格序列。
-	//
-	// §ADJ(P0-A 20260922) 落库口径声明（下游取数语义以本行为准）：adj_factor 是
-	// 【事件稀疏点】表——trade_date 写入的是分红实施日 normDate(dividoperatedate)，
-	// 一只票一年通常只有 0~3 行，而不是每个交易日一行。因此下游读取必须按
-	// "不晚于该交易日的最近一个事件日" **前向填充**（实现见 internal/store 的
-	// HfqBars 相关子查询 与 ths_tables.go 的 LegacyAdjFactorAt，两处语义一致）；
-	// 任何"因子日与行情日相等"的等值 JOIN 都会让非除权日因子落空、COALESCE 兜成 1，
-	// 使后复价退化为不复权价。
-	adj, err := c.AdjFactor(bsCode, isoFrom, isoEnd)
-	if err != nil {
-		return 0, err
-	}
-	adjRows := make([]map[string]any, 0, len(adj))
-	for _, r := range adj {
-		adjRows = append(adjRows, map[string]any{
-			"ts_code": code, "trade_date": normDate(r.S("dividoperatedate")),
-			"adj_factor": r.F("backadjustfactor"),
-		})
-	}
-
-	// 分表批量入库：daily / daily_basic / stk_limit / adj_factor，空表跳过。
+	// §ADJ-HITHINK §5.1.6：baostock 不再写旧 adj_factor（稀疏事件表口径已被 hithink 稠密因子取代）。
+	// 分表批量入库：daily / daily_basic / stk_limit，空表跳过。
 	total := 0
 	for _, t := range []struct {
 		table string
 		rows  []map[string]any
-	}{{"daily", daily}, {"daily_basic", basis}, {"stk_limit", limits}, {"adj_factor", adjRows}} {
+	}{{"daily", daily}, {"daily_basic", basis}, {"stk_limit", limits}} {
 		if len(t.rows) == 0 {
 			continue
 		}
@@ -534,70 +513,10 @@ func bsInsertFinancial(db *store.DB, code string, profit, growth, balance []data
 	return err
 }
 
-// bsLoadAdjFactor 专项补齐 adj_factor 表（复权因子）。
-// 落库口径与 bsLoadStockTables 内的因子腿完全一致：trade_date = 分红实施日，事件稀疏点，
-// 下游按前向填充取数（见本文件 §ADJ(P0-A 20260922) 口径声明）。
-// 背景：daily 表已最新但 adj_factor 可能单独缺失（如 baostock 对 adjust_factor 接口失败时）。
-// bsLoadStockTables 的断点只看 daily 表，daily 满了会跳过整只股票，补不了缺失的因子。
-// 本函数按 adj_factor 单票断点续拉：一次调用覆盖整段区间，空则全量拉，非空则从最近之后补。
-// （bsLoadAdjFactor backfills the adj_factor table on its own. bsLoadStockTables resumes by the
-// daily table only, so a full daily table skips the stock and leaves missing factors. This walks
-// the adj_factor table's own per-stock resume point; one call fetches the whole span.）
+// bsLoadAdjFactor 已退役：旧 adj_factor 稀疏表归档后不再写入（§ADJ-HITHINK §5.1.6）。
+// 保留函数名以给旧调用方显式错误，复权由 hithink-sync 重建/审计管理。
 func bsLoadAdjFactor(db *store.DB, c *data.BaostockClient, codes []string, start, end string) error {
-	log.Printf("[dataload] adj_factor 补齐开始：%d 只股票（baostock 逐票单次全区间）", len(codes))
-	tStart := time.Now()
-	done, inserted, skipped := 0, 0, 0
-	// maxRetry 单票失败最大重试次数（复权因子拉取重试）。
-	const maxRetry = 3
-	for _, code := range codes {
-		maxD, err := db.MaxTradeDate("adj_factor", code)
-		if err != nil {
-			return err
-		}
-		from := start
-		if maxD != "" {
-			from = nextDay(maxD)
-			if from > end {
-				skipped++
-				continue // 该票因子已是最新
-			}
-		}
-		bsCode := data.TsCodeToBS(code)
-		adj, err := c.AdjFactor(bsCode, toISO(from), toISO(end))
-		for attempt := 0; err != nil && attempt < maxRetry; attempt++ {
-			log.Printf("[dataload] %s adj_factor 重试 %d/%d: %v", code, attempt+1, maxRetry, err)
-			time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
-			adj, err = c.AdjFactor(bsCode, toISO(from), toISO(end))
-		}
-		if err != nil {
-			log.Printf("[dataload] %s adj_factor 重试 %d 次仍失败，跳过: %v", code, maxRetry, err)
-			skipped++
-			continue
-		}
-		// 组装复权因子行并批量入库，计数插入与完成数。
-		rows := make([]map[string]any, 0, len(adj))
-		for _, r := range adj {
-			rows = append(rows, map[string]any{
-				"ts_code": code, "trade_date": normDate(r.S("dividoperatedate")),
-				"adj_factor": r.F("backadjustfactor"),
-			})
-		}
-		if len(rows) > 0 {
-			n, err := db.InsertRows("adj_factor", store.TableColumns("adj_factor"), rows)
-			if err != nil {
-				return fmt.Errorf("%s adj_factor insert: %v", code, err)
-			}
-			inserted += int(n)
-		}
-		done++
-		if done%500 == 0 || done == len(codes) {
-			log.Printf("[dataload] adj_factor 进度 %d/%d，累计 %d 行，跳过 %d，耗时 %v",
-				done, len(codes), inserted, skipped, time.Since(tStart).Round(time.Second))
-		}
-	}
-	log.Printf("[dataload] adj_factor 完成：%d 只，累计 %d 行，跳过 %d，耗时 %v",
-		len(codes), inserted, skipped, time.Since(tStart).Round(time.Second))
-	return nil
+	return fmt.Errorf("旧 adj_factor 已归档，复权由 hithink 重建/审计命令管理")
 }
 
 // optF 取行字段；空值/缺失返回 nil（写库为 NULL），有值返回 float64。

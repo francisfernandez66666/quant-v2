@@ -449,7 +449,7 @@ func cmdHithinkSyncIndexMembers(client *data.HithinkClient, db *store.DB, dateF 
 			}
 		}
 		if len(memberRows) > 0 {
-			if _, uerr := db.UpsertThsIndexMembers(memberRows); uerr != nil {
+			if _, _, uerr := persistIndexMemberSnapshot(db, memberRows, nil); uerr != nil {
 				failed++
 				if firstErr == nil {
 					firstErr = uerr
@@ -467,6 +467,24 @@ func cmdHithinkSyncIndexMembers(client *data.HithinkClient, db *store.DB, dateF 
 		return err
 	}
 	return nil
+}
+
+// persistIndexMemberSnapshot §5.16 指数成分历史保留：
+//   - 快照按 (day,index_code,stock_code) 主键按日落库，重复同步同一日幂等，绝不覆盖/删除旧日快照；
+//   - 供应商若同时给出显式历史区间（in_date/out_date/weight）才写 index_member_pit 规范表；
+//     当前 index-members 接口仅返回 thscode/ticker/name（无历史进出日期），ranges=nil 表示
+//     不伪造历史区间，历史可用性仍由 store.IndexMembersPIT 标记 degraded
+//     （index_members_history_available=false）。
+func persistIndexMemberSnapshot(db *store.DB, snapshot []store.ThsIndexMemberRow, ranges []store.IndexMember) (int64, int64, error) {
+	nSnap, err := db.UpsertThsIndexMembers(snapshot)
+	if err != nil {
+		return nSnap, 0, err
+	}
+	if len(ranges) == 0 {
+		return nSnap, 0, nil
+	}
+	nRange, err := db.UpsertIndexMemberPIT(ranges)
+	return nSnap, nRange, err
 }
 
 // ── 批次 B：fin-statements（三大报表批量/单只降级）──
@@ -1220,6 +1238,7 @@ func cmdHithinkSyncNewsNotice(client *data.HithinkClient, db *store.DB, opts fuy
 	noticeN, flashN := 0, 0
 	var firstErr error
 	scorer := newFuyaoNewsScorer()
+	defer scorer.logSrcStats()
 	acc := map[fuyaoNewsKey]*fuyaoNewsAccum{}
 	getAcc := func(day, code string) *fuyaoNewsAccum {
 		k := fuyaoNewsKey{day: day, code: code}

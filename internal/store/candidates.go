@@ -4,9 +4,11 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"quant-trading-v2/internal/cntime"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Candidate 一条研究候选（待审批的战法/因子参数改动）。
@@ -34,6 +36,24 @@ type Candidate struct {
 	// English: input-fidelity watermark — the known divergence between the replay input and
 	// live semantics, shipped inside the candidate record instead of only in docs.
 	Fidelity string `json:"fidelity"`
+
+	// §5.17.2 B4 重跑证明：自动裁决只采信"当前完整动态 tag + 当前数据版本 + formal full ok 审计"
+	// 下由 B4 实际跑完的主指标。旧口径/旧版本/失败 B4 的字段不满足资格，自动任务必须跳过。
+	AdjBasis              string `json:"adj_basis"`
+	B4DataVersion         string `json:"b4_data_version"`
+	B4AuditRunID          string `json:"b4_audit_run_id"`
+	B4Status              string `json:"b4_status"`
+	B4BadAdjStocks        int    `json:"b4_bad_adj_stocks"`
+	B4SkippedEventsBadAdj int    `json:"b4_skipped_events_bad_adj"`
+	B4Horizon             int    `json:"b4_horizon"`
+	B4CompletedAt         string `json:"b4_completed_at"`
+	RerunBatchID          string `json:"rerun_batch_id"`
+	// 裁决审计列：人工成功决定写 decision_source='manual' + manual_decided_at（锁定自动任务）；
+	// 自动任务写 auto_decision/auto_decided_at（固定枚举 auto_approved/auto_rejected/skipped_*）。
+	DecisionSource  string `json:"decision_source"`
+	ManualDecidedAt string `json:"manual_decided_at"`
+	AutoDecision    string `json:"auto_decision"`
+	AutoDecidedAt   string `json:"auto_decided_at"`
 }
 
 // FidelityDailyKApprox 标准水印文案（生成端唯一出处）。
@@ -54,16 +74,334 @@ const (
 // candidateCols 候选行的通用列（Guard/Params 追加在 reason 之后，与表结构一一对应）。
 const candidateCols = `id, created_at, kind, status, factors, weights,
 		COALESCE(metric,0), COALESCE(ic_mean,0), COALESCE(ir,0), COALESCE(avg_excess,0),
-		COALESCE(horizon,0), COALESCE(reason,''), COALESCE(guard,''), COALESCE(params,''), COALESCE(fidelity,'')`
+		COALESCE(horizon,0), COALESCE(reason,''), COALESCE(guard,''), COALESCE(params,''), COALESCE(fidelity,''),
+		COALESCE(adj_basis,''), COALESCE(b4_data_version,''), COALESCE(b4_audit_run_id,''), COALESCE(b4_status,''),
+		COALESCE(b4_bad_adj_stocks,0), COALESCE(b4_skipped_events_bad_adj,0), COALESCE(b4_horizon,0),
+		COALESCE(b4_completed_at,''), COALESCE(rerun_batch_id,''), COALESCE(decision_source,''),
+		COALESCE(manual_decided_at,''), COALESCE(auto_decision,''), COALESCE(auto_decided_at,'')`
 
 // scanCandidate 把候选行扫描进 Candidate（字段顺序与 candidateCols 严格一致）。
 func scanCandidate(sc interface{ Scan(...any) error }) (*Candidate, error) {
 	var c Candidate
 	if err := sc.Scan(&c.ID, &c.CreatedAt, &c.Kind, &c.Status, &c.Factors, &c.Weights,
-		&c.Metric, &c.ICMean, &c.IR, &c.AvgExcess, &c.Horizon, &c.Reason, &c.Guard, &c.Params, &c.Fidelity); err != nil {
+		&c.Metric, &c.ICMean, &c.IR, &c.AvgExcess, &c.Horizon, &c.Reason, &c.Guard, &c.Params, &c.Fidelity,
+		&c.AdjBasis, &c.B4DataVersion, &c.B4AuditRunID, &c.B4Status,
+		&c.B4BadAdjStocks, &c.B4SkippedEventsBadAdj, &c.B4Horizon,
+		&c.B4CompletedAt, &c.RerunBatchID, &c.DecisionSource,
+		&c.ManualDecidedAt, &c.AutoDecision, &c.AutoDecidedAt); err != nil {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// §5.17.2 候选证明/自动裁决扩展列（幂等补列，与 store_migrate.go 的正式迁移同一条 SQL）。
+// 说明：正式启动迁移由 store_migrate.go 承担；这里保留惰性自愈，保证尚未合并迁移的测试库/旧库
+// 首次访问候选证明时也不会因为 no such column 失败。sqlite 的 ALTER 在并发下可能报 duplicate column，
+// 按幂等忽略。
+var candidateProofSchemaMu sync.Mutex
+
+var candidateProofAlterCols = []struct {
+	Name string
+	DDL  string
+}{
+	{"adj_basis", "ALTER TABLE research_candidates ADD COLUMN adj_basis TEXT NOT NULL DEFAULT ''"},
+	{"b4_data_version", "ALTER TABLE research_candidates ADD COLUMN b4_data_version TEXT NOT NULL DEFAULT ''"},
+	{"b4_audit_run_id", "ALTER TABLE research_candidates ADD COLUMN b4_audit_run_id TEXT NOT NULL DEFAULT ''"},
+	{"b4_status", "ALTER TABLE research_candidates ADD COLUMN b4_status TEXT NOT NULL DEFAULT ''"},
+	{"b4_bad_adj_stocks", "ALTER TABLE research_candidates ADD COLUMN b4_bad_adj_stocks INTEGER NOT NULL DEFAULT 0"},
+	{"b4_skipped_events_bad_adj", "ALTER TABLE research_candidates ADD COLUMN b4_skipped_events_bad_adj INTEGER NOT NULL DEFAULT 0"},
+	{"b4_horizon", "ALTER TABLE research_candidates ADD COLUMN b4_horizon INTEGER NOT NULL DEFAULT 0"},
+	{"b4_completed_at", "ALTER TABLE research_candidates ADD COLUMN b4_completed_at TEXT NOT NULL DEFAULT ''"},
+	{"rerun_batch_id", "ALTER TABLE research_candidates ADD COLUMN rerun_batch_id TEXT NOT NULL DEFAULT ''"},
+	{"decision_source", "ALTER TABLE research_candidates ADD COLUMN decision_source TEXT NOT NULL DEFAULT ''"},
+	{"manual_decided_at", "ALTER TABLE research_candidates ADD COLUMN manual_decided_at TEXT NOT NULL DEFAULT ''"},
+	{"auto_decision", "ALTER TABLE research_candidates ADD COLUMN auto_decision TEXT NOT NULL DEFAULT ''"},
+	{"auto_decided_at", "ALTER TABLE research_candidates ADD COLUMN auto_decided_at TEXT NOT NULL DEFAULT ''"},
+}
+
+const researchAutoDecisionsCreateSQL = `CREATE TABLE IF NOT EXISTS research_auto_decisions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	batch_id TEXT NOT NULL,
+	candidate_id INTEGER NOT NULL,
+	adj_basis TEXT NOT NULL,
+	data_version TEXT NOT NULL,
+	audit_run_id TEXT NOT NULL,
+	horizon INTEGER,
+	avg_excess REAL,
+	action TEXT NOT NULL,
+	skip_reason TEXT NOT NULL DEFAULT '',
+	old_status TEXT,
+	new_status TEXT,
+	applied_kind TEXT,
+	created_at TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'ok',
+	error TEXT NOT NULL DEFAULT '',
+	UNIQUE(batch_id, candidate_id, adj_basis, data_version)
+)`
+
+// EnsureCandidateProofSchema 幂等补齐候选证明列与 research_auto_decisions 表。
+// 正式 Open 迁移合并进 store_migrate.go 后仍可安全调用（sentinel 列存在即只跑 IF NOT EXISTS）。
+func (d *DB) EnsureCandidateProofSchema() error {
+	candidateProofSchemaMu.Lock()
+	defer candidateProofSchemaMu.Unlock()
+	hasSentinel, err := d.hasColumn("research_candidates", "auto_decided_at")
+	if err != nil {
+		return err
+	}
+	if !hasSentinel {
+		for _, col := range candidateProofAlterCols {
+			has, err := d.hasColumn("research_candidates", col.Name)
+			if err != nil {
+				return err
+			}
+			if has {
+				continue
+			}
+			if _, err := d.db.Exec(col.DDL); err != nil {
+				if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+					continue
+				}
+				return fmt.Errorf("store: add research_candidates.%s: %w", col.Name, err)
+			}
+		}
+	}
+	if _, err := d.db.Exec(researchAutoDecisionsCreateSQL); err != nil {
+		return fmt.Errorf("store: create research_auto_decisions: %w", err)
+	}
+	return nil
+}
+
+// CandidateBacktestProof §5.17.2 B4 重跑证明写回载荷。
+// 单事务更新 avg_excess/reason + b4_*/adj_basis/rerun_batch_id；不触碰 status/decision_* 人工状态。
+// Reason 非空才覆盖（既有追加入口 AppendCandidateReason 的语义；空串保留旧原因，避免误清空）。
+type CandidateBacktestProof struct {
+	CandidateID           int64
+	AvgExcess             float64
+	Reason                string
+	AdjBasis              string
+	B4DataVersion         string
+	B4AuditRunID          string
+	B4Status              string
+	B4BadAdjStocks        int
+	B4SkippedEventsBadAdj int
+	B4Horizon             int
+	B4CompletedAt         string
+	RerunBatchID          string
+}
+
+// UpdateCandidateBacktestProof 单事务写回 B4 回测证明字段。
+// 自动化审批只读这些证明字段；这里绝不更新 status/decision_source/manual_decided_at/auto_*。
+func (d *DB) UpdateCandidateBacktestProof(p CandidateBacktestProof) error {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return err
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE research_candidates SET
+		avg_excess=?,
+		reason=CASE WHEN ?<>'' THEN ? ELSE COALESCE(reason,'') END,
+		adj_basis=?, b4_data_version=?, b4_audit_run_id=?, b4_status=?,
+		b4_bad_adj_stocks=?, b4_skipped_events_bad_adj=?, b4_horizon=?,
+		b4_completed_at=?, rerun_batch_id=?
+		WHERE id=?`,
+		p.AvgExcess, p.Reason, p.Reason,
+		p.AdjBasis, p.B4DataVersion, p.B4AuditRunID, p.B4Status,
+		p.B4BadAdjStocks, p.B4SkippedEventsBadAdj, p.B4Horizon,
+		p.B4CompletedAt, p.RerunBatchID, p.CandidateID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrCandidateNotFound
+	}
+	return tx.Commit()
+}
+
+// CandidateDecisionAudit 裁决审计写回载荷；空串字段保持原值（只做正向记录，不做误清）。
+type CandidateDecisionAudit struct {
+	CandidateID     int64
+	DecisionSource  string
+	ManualDecidedAt string
+	AutoDecision    string
+	AutoDecidedAt   string
+}
+
+// UpdateCandidateDecisionAudit 写 decision_source/manual_decided_at/auto_decision/auto_decided_at。
+func (d *DB) UpdateCandidateDecisionAudit(a CandidateDecisionAudit) error {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return err
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE research_candidates SET
+		decision_source=CASE WHEN ?<>'' THEN ? ELSE COALESCE(decision_source,'') END,
+		manual_decided_at=CASE WHEN ?<>'' THEN ? ELSE COALESCE(manual_decided_at,'') END,
+		auto_decision=CASE WHEN ?<>'' THEN ? ELSE COALESCE(auto_decision,'') END,
+		auto_decided_at=CASE WHEN ?<>'' THEN ? ELSE COALESCE(auto_decided_at,'') END
+		WHERE id=?`,
+		a.DecisionSource, a.DecisionSource,
+		a.ManualDecidedAt, a.ManualDecidedAt,
+		a.AutoDecision, a.AutoDecision,
+		a.AutoDecidedAt, a.AutoDecidedAt,
+		a.CandidateID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrCandidateNotFound
+	}
+	return tx.Commit()
+}
+
+// research_auto_decisions.action 的固定枚举（与 candidate.auto_decision 列值不混写）。
+const (
+	AutoActApproved = "approved"
+	AutoActApplied  = "applied"
+	AutoActRejected = "rejected"
+	AutoActSkipped  = "skipped"
+)
+
+// candidate.auto_decision 列的固定枚举。
+const (
+	CandAutoApproved = "auto_approved"
+	CandAutoRejected = "auto_rejected"
+	SkipReasonZero   = "skipped_zero"
+	SkipNoMetric     = "skipped_no_metric"
+	SkipIneligible   = "skipped_ineligible"
+)
+
+// CandidateAutoDecision research_auto_decisions 一行留档。
+type CandidateAutoDecision struct {
+	ID          int64
+	BatchID     string
+	CandidateID int64
+	AdjBasis    string
+	DataVersion string
+	AuditRunID  string
+	Horizon     int
+	AvgExcess   float64
+	Action      string
+	SkipReason  string
+	OldStatus   string
+	NewStatus   string
+	AppliedKind string
+	CreatedAt   string
+	// Status='ok' 表示成功记录（幂等判据）；'error' 记录 Apply/状态写失败，允许下次重试更新同一行。
+	Status string
+	Error  string
+}
+
+// RecordAutoDecision 幂等写入自动裁决留档（唯一键 batch_id+candidate_id+adj_basis+data_version）。
+// 已存在成功行（status='ok'）时保持原行不变并返回 inserted=false（重放不重复动作）；
+// 仅当旧行是失败记录时才允许用新结果更新。inserted=true 表示本次真正写入/推进。
+func (d *DB) RecordAutoDecision(dec CandidateAutoDecision) (inserted bool, err error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return false, err
+	}
+	switch dec.Action {
+	case AutoActApproved, AutoActApplied, AutoActRejected, AutoActSkipped:
+	default:
+		return false, fmt.Errorf("store: invalid auto decision action %q", dec.Action)
+	}
+	if dec.Status == "" {
+		dec.Status = "ok"
+	}
+	if dec.CreatedAt == "" {
+		dec.CreatedAt = cntime.Now().Format("2006-01-02 15:04:05")
+	}
+	res, err := d.db.Exec(`INSERT INTO research_auto_decisions
+		(batch_id, candidate_id, adj_basis, data_version, audit_run_id, horizon, avg_excess,
+		 action, skip_reason, old_status, new_status, applied_kind, created_at, status, error)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(batch_id, candidate_id, adj_basis, data_version) DO UPDATE SET
+			audit_run_id=excluded.audit_run_id, horizon=excluded.horizon, avg_excess=excluded.avg_excess,
+			action=excluded.action, skip_reason=excluded.skip_reason, old_status=excluded.old_status,
+			new_status=excluded.new_status, applied_kind=excluded.applied_kind,
+			created_at=excluded.created_at, status=excluded.status, error=excluded.error
+		WHERE research_auto_decisions.status <> 'ok'`,
+		dec.BatchID, dec.CandidateID, dec.AdjBasis, dec.DataVersion, dec.AuditRunID, dec.Horizon, dec.AvgExcess,
+		dec.Action, dec.SkipReason, dec.OldStatus, dec.NewStatus, dec.AppliedKind, dec.CreatedAt, dec.Status, dec.Error)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// HasSuccessfulAutoDecision 是否存在成功的同元组自动裁决（用于幂等跳过，不再调用 DecideCandidate）。
+func (d *DB) HasSuccessfulAutoDecision(batchID string, candidateID int64, adjBasis, dataVersion string) (bool, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return false, err
+	}
+	var n int
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM research_auto_decisions
+		WHERE batch_id=? AND candidate_id=? AND adj_basis=? AND data_version=? AND status='ok'`,
+		batchID, candidateID, adjBasis, dataVersion).Scan(&n)
+	return n > 0, err
+}
+
+// AutoDecisionRow 取指定唯一键的自动裁决行（不存在返回 nil,nil）。
+func (d *DB) AutoDecisionRow(batchID string, candidateID int64, adjBasis, dataVersion string) (*CandidateAutoDecision, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return nil, err
+	}
+	row := d.db.QueryRow(`SELECT id, batch_id, candidate_id, adj_basis, data_version, audit_run_id,
+		COALESCE(horizon,0), COALESCE(avg_excess,0), action, COALESCE(skip_reason,''),
+		COALESCE(old_status,''), COALESCE(new_status,''), COALESCE(applied_kind,''),
+		created_at, COALESCE(status,'ok'), COALESCE(error,'')
+		FROM research_auto_decisions
+		WHERE batch_id=? AND candidate_id=? AND adj_basis=? AND data_version=?`,
+		batchID, candidateID, adjBasis, dataVersion)
+	var out CandidateAutoDecision
+	if err := row.Scan(&out.ID, &out.BatchID, &out.CandidateID, &out.AdjBasis, &out.DataVersion,
+		&out.AuditRunID, &out.Horizon, &out.AvgExcess, &out.Action, &out.SkipReason,
+		&out.OldStatus, &out.NewStatus, &out.AppliedKind, &out.CreatedAt, &out.Status, &out.Error); err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListAutoDecisions 按 batch 取全部自动裁决留档（id 升序，便于汇总/测试）。
+func (d *DB) ListAutoDecisions(batchID string) ([]CandidateAutoDecision, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return nil, err
+	}
+	q := `SELECT id, batch_id, candidate_id, adj_basis, data_version, audit_run_id,
+		COALESCE(horizon,0), COALESCE(avg_excess,0), action, COALESCE(skip_reason,''),
+		COALESCE(old_status,''), COALESCE(new_status,''), COALESCE(applied_kind,''),
+		created_at, COALESCE(status,'ok'), COALESCE(error,'')
+		FROM research_auto_decisions`
+	args := []any{}
+	if batchID != "" {
+		q += ` WHERE batch_id=?`
+		args = append(args, batchID)
+	}
+	q += ` ORDER BY id ASC`
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CandidateAutoDecision
+	for rows.Next() {
+		var r CandidateAutoDecision
+		if err := rows.Scan(&r.ID, &r.BatchID, &r.CandidateID, &r.AdjBasis, &r.DataVersion,
+			&r.AuditRunID, &r.Horizon, &r.AvgExcess, &r.Action, &r.SkipReason,
+			&r.OldStatus, &r.NewStatus, &r.AppliedKind, &r.CreatedAt, &r.Status, &r.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // RejectedFactorCombos §F4 取全部已驳回（status='rejected'）的因子战法候选的因子集合。
@@ -120,6 +458,9 @@ func (d *DB) LiveFactorCombos(statuses ...string) ([]string, error) {
 // SaveCandidate 写入一条候选。
 // （SaveCandidate inserts a candidate.）
 func (d *DB) SaveCandidate(c *Candidate) (int64, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return 0, err
+	}
 	if c.CreatedAt == "" {
 		c.CreatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
@@ -130,10 +471,14 @@ func (d *DB) SaveCandidate(c *Candidate) (int64, error) {
 		c.Guard = "standard"
 	}
 	res, err := d.db.Exec(`INSERT INTO research_candidates
-		(created_at, kind, status, factors, weights, metric, ic_mean, ir, avg_excess, horizon, reason, guard, params, fidelity)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(created_at, kind, status, factors, weights, metric, ic_mean, ir, avg_excess, horizon, reason, guard, params, fidelity,
+		 adj_basis, b4_data_version, b4_audit_run_id, b4_status, b4_bad_adj_stocks, b4_skipped_events_bad_adj,
+		 b4_horizon, b4_completed_at, rerun_batch_id, decision_source, manual_decided_at, auto_decision, auto_decided_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.CreatedAt, c.Kind, c.Status, c.Factors, c.Weights,
-		c.Metric, c.ICMean, c.IR, c.AvgExcess, c.Horizon, c.Reason, c.Guard, c.Params, c.Fidelity)
+		c.Metric, c.ICMean, c.IR, c.AvgExcess, c.Horizon, c.Reason, c.Guard, c.Params, c.Fidelity,
+		c.AdjBasis, c.B4DataVersion, c.B4AuditRunID, c.B4Status, c.B4BadAdjStocks, c.B4SkippedEventsBadAdj,
+		c.B4Horizon, c.B4CompletedAt, c.RerunBatchID, c.DecisionSource, c.ManualDecidedAt, c.AutoDecision, c.AutoDecidedAt)
 	if err != nil {
 		return 0, err
 	}
@@ -143,6 +488,9 @@ func (d *DB) SaveCandidate(c *Candidate) (int64, error) {
 // ListCandidates 列出候选（status 为空则全量，按创建时间倒序）。
 // （ListCandidates lists candidates, newest first.）
 func (d *DB) ListCandidates(status string) ([]Candidate, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return nil, err
+	}
 	query := `SELECT ` + candidateCols + ` FROM research_candidates`
 	args := []any{}
 	if status != "" {
@@ -175,6 +523,9 @@ var ErrCandidateNotFound = errors.New("candidate not found")
 // CandidateByID 按 ID 取候选。
 // （CandidateByID fetches one candidate by ID.）
 func (d *DB) CandidateByID(id int64) (*Candidate, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return nil, err
+	}
 	row := d.db.QueryRow(`SELECT `+candidateCols+` FROM research_candidates WHERE id=?`, id)
 	c, err := scanCandidate(row)
 	if err != nil {
@@ -191,6 +542,9 @@ func (d *DB) CandidateByID(id int64) (*Candidate, error) {
 // English: WS-H 维7 — reports whether a grayscale candidate already has an in-lifecycle promotion
 // record (matched via Params.from_candidate), preventing duplicate promotion candidates.
 func (d *DB) CandidateExistsPromotion(fromCandidate int64) (bool, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return false, err
+	}
 	rows, err := d.db.Query(`SELECT `+candidateCols+` FROM research_candidates
 		WHERE status IN (?,?,?,?)`, CandProposed, CandApproved, CandApplied, CandGrayscale)
 	if err != nil {
@@ -330,6 +684,9 @@ func (d *DB) ComboNearDup(combo []string, threshold float64, statuses ...string)
 // LatestCandidate 按 kind+status 取最新一条候选（id 最大），无则返回 (nil,nil)。
 // （LatestCandidate returns the newest candidate matching kind and any of statuses.）
 func (d *DB) LatestCandidate(kind string, statuses ...string) (*Candidate, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return nil, err
+	}
 	query := `SELECT ` + candidateCols + ` FROM research_candidates WHERE kind=?`
 	args := []any{kind}
 	if len(statuses) > 0 {
@@ -353,6 +710,9 @@ func (d *DB) LatestCandidate(kind string, statuses ...string) (*Candidate, error
 // ProposedFactorCandidatesSince 取自 since（YYYYMMDD 或 YYYY-MM-DD，含当日）以来创建的 proposed 因子候选（id 升序，回填顺序稳定）。
 // English: proposed kind="factor" candidates created on/after since, oldest first for deterministic backfilling.
 func (d *DB) ProposedFactorCandidatesSince(since string) ([]Candidate, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return nil, err
+	}
 	if len(since) == 8 {
 		since = since[0:4] + "-" + since[4:6] + "-" + since[6:8]
 	}
@@ -376,6 +736,9 @@ func (d *DB) ProposedFactorCandidatesSince(since string) ([]Candidate, error) {
 
 // listStatuses 取全部候选并就地按 status 过滤（候选库体量小，走全量再过滤）。
 func (d *DB) listStatuses(kind string, statuses []string) ([]Candidate, error) {
+	if err := d.EnsureCandidateProofSchema(); err != nil {
+		return nil, err
+	}
 	query := `SELECT ` + candidateCols + ` FROM research_candidates`
 	args := []any{}
 	conds := []string{}

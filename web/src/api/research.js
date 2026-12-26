@@ -243,3 +243,11 @@ export async function setBacktestToggle(enabled) {
   return request('/api/research/backtest-toggle', { method: 'POST', data: { enabled } })
 }
 
+// ── §5.13 复权数据质量看板（只读）──
+// Adj quality dashboard (read-only): GET /api/data_quality/adj
+/** 获取复权数据质量看板快照（GET /api/data_quality/adj，只读；响应为 AdjQualitySnapshot） */
+/** Fetch the read-only adj quality snapshot (GET /api/data_quality/adj; returns AdjQualitySnapshot) */
+export async function fetchAdjQuality() {
+  return request('/api/data_quality/adj')
+}
+

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"quant-trading-v2/internal/store"
 	"strconv"
-	"strings"
 
 	"quant-trading-v2/internal/factor"
 	"quant-trading-v2/internal/research"
@@ -479,6 +478,13 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 			"ic_mean": c.ICMean, "ir": c.IR, "avg_excess": c.AvgExcess,
 			"horizon": c.Horizon, "reason": c.Reason, "created_at": c.CreatedAt,
 			"guard": c.Guard, "params": c.Params, "fidelity": c.Fidelity,
+			// §5.17.3 自动裁决只读字段（旧响应缺字段前端兼容；不改变人工端点契约）。
+			"auto_decision": c.AutoDecision, "auto_decided_at": c.AutoDecidedAt,
+			"decision_source": c.DecisionSource, "manual_decided_at": c.ManualDecidedAt,
+			"adj_basis_stored": c.AdjBasis, "b4_data_version": c.B4DataVersion,
+			"b4_audit_run_id": c.B4AuditRunID, "b4_status": c.B4Status,
+			"b4_bad_adj_stocks": c.B4BadAdjStocks, "b4_skipped_events_bad_adj": c.B4SkippedEventsBadAdj,
+			"b4_horizon": c.B4Horizon,
 		}
 		if ev, ok := evid[c.ID]; ok {
 			m["backtest_done"] = true
@@ -531,114 +537,22 @@ func (s *Server) approveCandidate(w http.ResponseWriter, r *http.Request, action
 	// 审批"通过"不等于实盘"换上了"；版本戳轮询会在库重新可读后自动重试）。
 	var reloadErr error
 	switch action {
-	case "approve":
-		// §0925EVE-W3-G（FIX_PLAN ⑪ C2）副作用顺序修正：旧实现先写 approved 再执行 Apply*，
-		// Apply 中途失败（权重 JSON 非法、战法库落盘失败等）候选会永久停在
-		// 「已批准但线上没有」的幽灵态且无 reconcile。现改为 Apply 先行、状态后写：
-		//   ① 任一 Apply* 失败 → 状态一律不动（保持原态，通常是 proposed），500 带回失败原因，
-		//      运维修好数据后可直接重新点审批；
-		//   ② 全部 Apply* 成功后才写 approved；属于可应用类型（weights/factor/pattern）的
-		//      再推进到 applied 终态并热重载；不可应用类型 approved 即终态（与旧行为一致）。
-		// 读码确认的其余副作用顺序问题（如实登记，不掩盖）：
-		//   ③ Apply 成功后、状态写入前失败 → 出现**反向**不一致「线上已生效但状态未推进」。
-		//      该方向是安全侧：规则确实已应用，且重新审批可收敛——ApplyWeights 为整文件覆写、
-		//      ApplyFactorRule/ApplyPatternRule 按 fac_<id>/pat_<id> 键幂等 upsert，重点不产生
-		//      重复条目；旧方向（状态推进了但线上没有）才是会造成误判的危险侧，本批修掉。
-		//   ④ 热重载现在有错误返回（§0929LIB-WATCH）：库已落盘但注入失败时，状态仍是 applied、
-		//      文件也已生效于下一次引擎启动；响应带 reload_error 如实回告，同时版本戳轮询会在
-		//      库重新可读后自动注入。旧口径"失败仅弱一致、无人可见"不再成立。
-		applied := false // applied=true 表示本候选类型已完成 Apply*，状态应推进到 applied
-		reload := false  // reload=true 表示战法库有变更，需热重载引擎 8a/8b
-		if c.Kind == "weights" {
-			if err := research.ApplyWeights(s.researchDir, c); err != nil {
-				// §0925EVE-W3-G：Apply 失败不改状态，原因带回响应（沿用该 handler 既有 500+error 体例）
-				writeError(w, 500, "应用权重失败(状态未变更，可修复后重新审批): "+err.Error())
-				return
-			}
-			applied = true
-			log.Printf("[research] 候选 #%d 应用权重成功（状态随后推进）", id)
+	case "approve", "reject":
+		// §AUTO-ADJUDICATE：人工与自动共用统一审批服务 DecideCandidate（不复制 Apply 副作用逻辑）。
+		req := research.DecisionRequest{
+			CandidateID: id,
+			Action:      research.DecisionAction(action),
+			Source:      "manual",
 		}
-		// E6：因子战法候选审批 → 追加到战法库 applied_factors.json 并热重载引擎（多战法同时实盘）。
-		// English: E6 — approving a factor candidate appends it to the library applied_factors.json and
-		// hot-reloads the engine (multiple strategies run concurrently).
-		if c.Kind == "factor" {
-			if err := research.ApplyFactorRule(s.researchDir, c); err != nil {
-				writeError(w, 500, "应用因子规则失败(状态未变更，可修复后重新审批): "+err.Error())
-				return
-			}
-			applied = true
-			reload = true
-		}
-		// F3：形态战法候选审批 → 追加到战法库 applied_patterns.json 并热重载引擎（多形态同时实盘）。
-		// English: F3 — approving a pattern candidate appends it to the library and hot-reloads the engine.
-		if c.Kind == "pattern" {
-			if err := research.ApplyPatternRule(s.researchDir, c); err != nil {
-				writeError(w, 500, "应用形态规则失败(状态未变更，可修复后重新审批): "+err.Error())
-				return
-			}
-			applied = true
-			reload = true
-		}
-		// §W10 板块四象限阈值候选审批 → 只写影子参数 sector_quadrant_shadow.json，不碰实盘常量、
-		// 不热重载（载体读的是烘焙 PARAMS，切硬需人工改 carrier_knobs.go 常量并重烘；见方案 W10.6）。
-		// English: §W10 quadrant candidate — approval only writes the shadow parameter set; live
-		// constants and carrier params are untouched, so no engine reload.
-		if c.Kind == research.SectorQuadrantKind {
-			if err := research.ApplySectorQuadrantShadow(s.researchDir, c); err != nil {
-				writeError(w, 500, "写四象限影子参数失败(状态未变更，可修复后重新审批): "+err.Error())
-				return
-			}
-			applied = true
-			reload = false
-		}
-		// §0925EVE-W3-G：全部 Apply* 已成功后才落状态——approved 先写（不可应用类型的终态），
-		// 可应用类型再推进 applied；两步之间失败即 ③ 描述的安全侧反向不一致，重新审批可收敛。
-		if err := s.researchDB.UpdateCandidateStatus(id, "approved"); err != nil {
-			writeError(w, 500, err.Error())
+		res, derr := research.DecideCandidate(s.researchDB, s.researchDir, req)
+		if derr != nil {
+			writeError(w, 500, derr.Error())
 			return
 		}
-		if applied {
-			if err := s.researchDB.UpdateCandidateStatus(id, "applied"); err != nil {
-				writeError(w, 500, err.Error())
-				return
-			}
-			if reload {
-				reloadErr = s.reloadLibraries() // 立即注入 8a/8b，无需重启（失败原因见响应 reload_error）
-			}
-			log.Printf("[research] 候选 #%d 审批并应用完成 kind=%s", id, c.Kind)
+		if res.ReloadRequired {
+			reloadErr = s.reloadLibraries()
 		}
-	case "reject":
-		// §STATUS-TOGGLE（2026-11-28 owner）：已通过/已应用的候选改驳回时，必须同步从
-		// 战法库移除，否则候选显示「已驳回」而实盘白名单仍在跑——幽灵战法比状态滞后更危险。
-		// 库里本来就没有该条目（手工删过）时视为已收敛，仍允许落驳回态。
-		if c.Status == "applied" || c.Status == "approved" {
-			if s.researchDir == "" {
-				writeError(w, 503, "研究库未接入")
-				return
-			}
-			libID := "fac_" + strconv.FormatInt(id, 10)
-			if c.Kind == "pattern" {
-				libID = "pat_" + strconv.FormatInt(id, 10)
-			}
-			if c.Kind == "factor" || c.Kind == "pattern" {
-				var remErr error
-				if c.Kind == "pattern" {
-					remErr = research.RemoveAppliedPatternRule(s.researchDir, libID)
-				} else {
-					remErr = research.RemoveAppliedFactorRule(s.researchDir, libID)
-				}
-				if remErr != nil && !strings.Contains(remErr.Error(), "不存在") {
-					writeError(w, 500, "从战法库移除失败(状态未变更): "+remErr.Error())
-					return
-				}
-				reloadErr = s.reloadLibraries()
-			}
-		}
-		if err := s.researchDB.UpdateCandidateStatus(id, "rejected"); err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		log.Printf("[research] 候选 #%d 已驳回", id)
+		log.Printf("[research] 候选 #%d 人工%s完成 %s -> %s", id, action, res.OldStatus, res.NewStatus)
 	case "grayscale":
 		// §Phase2 自动灰度分级：仅 factor/pattern 支持；写入灰度库（paper 观察），不改实盘。
 		// English: Phase-2 grayscale — factor/pattern only; enters the grayscale library (paper observation),

@@ -12,11 +12,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -58,6 +63,12 @@ func cmdHithinkSync(db *store.DB, args []string) {
 	// → daily-k-10d dump 自广州迁移起从未落盘成功（ths_daily 停摆至 0821 的根因）。
 	tmpPath := fs.String("tmp", defaultHithinkTmpPath(), "parquet 落盘临时路径")
 	batchSize := fs.Int("batch", 5000, "批量 upsert 行数")
+	// §ADJ-HITHINK（§5.1.3/§5.1.4/§5.1.6）：全量回填、stage 重建与原始归档开关。
+	full := fs.Bool("full", false, "daily-k：全量绕过 --since 写入 ths_daily_stage；adj-rebuild：全量 stage 重建（不 swap）")
+	archiveRaw := fs.Bool("archive-raw", false, "将下载的原始 parquet 归档到 $DATA_DIR/raw/hithink/<kind>/<date>-<sha>.parquet")
+	fromStage := fs.Bool("from-stage", false, "adj-rebuild：在 ths_daily_stage 上构建四张 *_stage 表（不 swap）")
+	versionFlag := fs.String("version", "", "adj-rebuild/adj-swap：数据版本（缺省 adj-<日期>-<dump sha8>）")
+	dataDir := fs.String("data-dir", defaultDataDirPath(), "数据目录（原始归档/manifest/演练记录根）")
 	// §POOL-STAMP 两道守卫的提级/逃生开关（默认值与理由见 poolSyncOpts 注释）。
 	allowShadow := fs.Bool("allow-shadow", false, "pools：影子日（与上一有数据日逐行签名相同）允许落库——仅在人工核实上游确有其事后使用")
 	enforceStamp := fs.Bool("enforce-stamp", false, "pools：回包时间戳与请求日不符即判失败——data.timestamp 语义现网取证后才提级")
@@ -145,9 +156,26 @@ func cmdHithinkSync(db *store.DB, args []string) {
 		return
 	}
 
-	// 按 --kind 分发到对应同步子命令（adj_factor / pools / anomaly / valuations / fin-indicators）。
+	// 按 --kind 分发到对应同步子命令（adj_factor / adj-rebuild / adj-swap / pools / anomaly / valuations / fin-indicators）。
+	if *kind == "adj-rebuild" {
+		if !*fromStage {
+			log.Fatalf("[hithink] adj-rebuild 需要 --from-stage（只构建四张 *_stage 表，不 swap）")
+		}
+		if err := cmdHithinkSyncAdjRebuild(client, db, *tmpPath, *versionFlag, *dataDir, *archiveRaw, *batchSize); err != nil {
+			log.Fatalf("[hithink] adj-rebuild 失败: %v", err)
+		}
+		return
+	}
+	if *kind == "adj-swap" {
+		if err := cmdHithinkSyncAdjSwap(db, *versionFlag, *dataDir); err != nil {
+			log.Fatalf("[hithink] adj-swap 失败: %v", err)
+		}
+		return
+	}
 	if *kind == string(data.HithinkDumpAdjFactors) {
-		cmdHithinkSyncAdjFactors(client, db, *tmpPath, *since, *batchSize)
+		if err := cmdHithinkSyncAdjFactors(client, db, *tmpPath, *batchSize, adjSyncOpts{ArchiveRaw: *archiveRaw, DataDir: *dataDir}); err != nil {
+			log.Fatalf("[hithink] adjustment-factors 同步失败: %v", err)
+		}
 		return
 	}
 	if *kind == "pools" {
@@ -172,27 +200,49 @@ func cmdHithinkSync(db *store.DB, args []string) {
 		return
 	}
 
+	// §ADJ-HITHINK §5.1.3：daily-k --full 全量回填 ths_daily_stage（显式绕过 --since 默认截断）。
+	if *kind == string(data.HithinkDumpDailyK10y) && *full {
+		log.Printf("[hithink] 拉取 %s 全量 dump（--full 绕过 since）…", *kind)
+		size, err := client.DownloadDumpFile(data.HithinkDumpKind(*kind), *tmpPath)
+		if err != nil {
+			log.Fatalf("dump 下载失败: %v", err)
+		}
+		log.Printf("[hithink] dump 已落盘 %s（%.1f MB）", *tmpPath, float64(size)/1048576)
+		rep, err := syncDailyKFull(db, dailyKFullOpts{
+			DumpPath: *tmpPath, DataDir: *dataDir, ArchiveRaw: *archiveRaw,
+			BatchSize: *batchSize, MinDate: "20191201", MaxLagTradingDays: 1,
+		})
+		if err != nil {
+			log.Fatalf("[hithink] daily-k 全量回填失败: %v", err)
+		}
+		b, _ := json.Marshal(rep)
+		log.Printf("[hithink] daily-k 全量回填完成（ths_daily_stage）：%s", string(b))
+		return
+	}
+
 	log.Printf("[hithink] 拉取 %s dump…", *kind)
 	size, err := client.DownloadDumpFile(data.HithinkDumpKind(*kind), *tmpPath)
 	if err != nil {
 		log.Fatalf("dump 下载失败: %v", err)
 	}
 	log.Printf("[hithink] dump 已落盘 %s（%.1f MB）", *tmpPath, float64(size)/1048576)
+	if *archiveRaw {
+		sha, serr := fileSHA256(*tmpPath)
+		if serr == nil {
+			if p, aerr := archiveRawDump(*dataDir, string(*kind), *tmpPath, sha); aerr != nil {
+				log.Fatalf("[hithink] 原始归档失败: %v", aerr)
+			} else {
+				log.Printf("[hithink] 原始 parquet 已归档 %s", p)
+			}
+		}
+	}
 
 	var batch []store.ThsDailyRow
 	total := 0
 	imported := 0
 	if err := data.StreamDailyKParquet(*tmpPath, *since, func(row data.HithinkDailyKRow) error {
 		total++
-		batch = append(batch, store.ThsDailyRow{
-			TsCode: row.ThsCode, TradeDate: row.Date,
-			Open: row.Open, High: row.High, Low: row.Low, Close: row.Close,
-			// 单位归一：THS 成交量单位为股，baostock 为手（1手=100股）——
-			// ÷100 对齐存量口径（2026-08-24 双源对账实录：平安银行 106,085,094 股 vs 1,060,851 手）。
-			// §W7-D：amount 这一列原样落库、不做换算，且这个"不做"由收尾抽检证明
-			// （口径声明与禁止 ×1000 的理由见本文件 cmdHithinkSync 函数头注释）。
-			Vol: row.Volume / 100, Amount: row.Turnover,
-		})
+		batch = append(batch, hithinkRowToStore(row))
 		if len(batch) >= *batchSize {
 			n, uerr := db.UpsertThsDailyRows(batch)
 			if uerr != nil {
@@ -221,13 +271,7 @@ func cmdHithinkSync(db *store.DB, args []string) {
 	checkThsAmountScale(db)
 
 	// §WIRING-12 2026-11-17：夜间增量（daily-k-10d）跑完后，顺带把**事件类 ths 主源表**
-	// 也刷新落库——三池（涨停/跌停/炸板，含连板/峰值封单/首封时间）、复权因子、个股异动。
-	// 根因：默认夜间 steps 只有 dataload(hithink-sync daily-k-10d)，从不跑 pools，
-	// 导致 ths_limit_up_daily 自 11-06 停摆——载体侧 lu_seal_strength/lu_early_seal/
-	// leader_decay(is_leader/ladder) 这些"会动钱却哑"的规则全因这张表没新值而诚实弃权。
-	// 单种类手动跑（pools/anomaly/...）不受影响（那些分支已 return），只在这一条夜增量后追加。
-	// best-effort：任一事件表失败只记日志、不改本次 daily 的退出码（daily 已落库是真进度，
-	// 事件表缺则下夜再补——绝不让 pools 抖动把整夜 dataload 判死）。
+	// 也刷新落库——三池（涨停/跌停/炸板）、复权因子、个股异动。
 	if *kind == string(data.HithinkDumpDailyK10d) {
 		log.Printf("[hithink] 夜增量后续刷事件表：pools/adjustment-factors/anomaly")
 		func() {
@@ -244,7 +288,9 @@ func cmdHithinkSync(db *store.DB, args []string) {
 					log.Printf("[hithink] adjustment-factors 同步异常: %v", r)
 				}
 			}()
-			cmdHithinkSyncAdjFactors(client, db, *tmpPath, *since, *batchSize)
+			if err := cmdHithinkSyncAdjFactors(client, db, *tmpPath, *batchSize, adjSyncOpts{ArchiveRaw: *archiveRaw, DataDir: *dataDir}); err != nil {
+				log.Printf("[hithink] adjustment-factors 同步失败: %v", err)
+			}
 		}()
 		func() {
 			defer func() {
@@ -258,123 +304,572 @@ func cmdHithinkSync(db *store.DB, args []string) {
 	}
 }
 
-// cmdHithinkSyncAdjFactors 复权因子同步：全量事件 dump → 窗口内事件换算累计 hfq 因子
-// → 逐交易日物化入 ths_adj_factor（§HITHINK_DATA_SOURCE_PLAN §6.3）。
-//
-// 基线衔接：每标的窗口内首个事件之前的累计因子取旧 baostock 表在该日前的最近值
-// （无缝续接历史）；窗口内乘数用 THS 事件 + ths_daily 前收盘精确计算。
-// 锚定语义与 baostock 一致：因子随时间递增，历史小、当前大。
-//
-// §ADJ(P0-A 20260922) 两源口径对照（施工核实结论，以本函数代码为准不以文档为准）：
-// ths_adj_factor 是【日粒度全覆盖的累计因子】——下面的日期循环对
-// db.ThsDatesSince(code, since) 返回的**每一个交易日**都 append 一行（cur 只在跨过
-// 除权事件时乘一次乘数，之后原样续写到下一个事件日），与 baostock 侧
-// adj_factor 的【事件稀疏点】形态（trade_date=分红实施日，一年 0~3 行）根本不同。
-// ⇒ internal/store/store.go 的 thsHfqBars 用等值 JOIN 读取是**正确**的，不需要前向填充；
-// 而旧表路径必须前向填充。若日后把本函数改成"只写事件日"，thsHfqBars 那条等值 JOIN
-// 会静默退化成不复权——改动务必同步跟随（该约束已在 store.go 注释里留证据行号）。
-// 已知覆盖缺口（门禁放行前须补，本次只登记不修）：无事件的标的在下面的
-// `if len(evs) == 0 { continue }`（cmdHithinkSyncAdjFactors 内）直接跳过，与上方
-// "无事件标的也要物化恒等基线行"的注释不符；且日期只覆盖 since 之后。
-// 现状影响有限：HfqBars 的路由门禁按 ts_code 查 ths_adj_factor 有无行，无行即回退旧表。
-func cmdHithinkSyncAdjFactors(client *data.HithinkClient, db *store.DB, tmpPath, since string, batchSize int) {
+// hithinkRowToStore 日 K dump 行 → ths_daily 行（唯一写侧形态；§W7-D 成交量÷100/成交额原样）。
+func hithinkRowToStore(row data.HithinkDailyKRow) store.ThsDailyRow {
+	return store.ThsDailyRow{
+		TsCode: row.ThsCode, TradeDate: row.Date,
+		Open: row.Open, High: row.High, Low: row.Low, Close: row.Close,
+		Vol: row.Volume / 100, Amount: row.Turnover,
+	}
+}
+
+// defaultDataDirPath 返回数据目录（QUANT_DATA_DIR 优先，否则 ~/.quant-trading-v2）。
+func defaultDataDirPath() string {
+	if v := strings.TrimSpace(os.Getenv("QUANT_DATA_DIR")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".quant-trading-v2"
+	}
+	return filepath.Join(home, ".quant-trading-v2")
+}
+
+// fileSHA256 计算文件 sha256（十六进制小写）。
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// copyFileAtomic 复制文件到目标路径（临时后缀后 rename，保证半文件不出现）。
+func copyFileAtomic(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// archiveRawDump 把原始 dump 归档到 $DATA_DIR/raw/hithink/<kind>/<date>-<sha>.parquet（§5.1.6）。
+// 返回归档路径；同 sha 文件已存在则直接复用。
+func archiveRawDump(dataDir, kind, srcPath, sha string) (string, error) {
+	if strings.TrimSpace(sha) == "" {
+		var err error
+		sha, err = fileSHA256(srcPath)
+		if err != nil {
+			return "", err
+		}
+	}
+	day := cntime.DayCompactOf(cntime.Now())
+	dst := filepath.Join(dataDir, "raw", "hithink", kind, fmt.Sprintf("%s-%s.parquet", day, sha))
+	if _, err := os.Stat(dst); err == nil {
+		return dst, nil
+	}
+	if err := copyFileAtomic(srcPath, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// dailyKFullOpts daily-k --full 全量回填参数。
+type dailyKFullOpts struct {
+	DumpPath          string
+	DataDir           string
+	ArchiveRaw        bool
+	BatchSize         int
+	MinDate           string // 最低覆盖要求（<=）；空跳过（测试用）
+	MaxLagTradingDays int    // 允许落后 daily 最新交易日的交易日数；<=0 用 1
+}
+
+// dailyKFullReport 全量回填报告（日志/manifest 留档）。
+type dailyKFullReport struct {
+	SHA256           string         `json:"sha256"`
+	ArchivedPath     string         `json:"archived_path,omitempty"`
+	Total            int            `json:"total"`
+	Written          int            `json:"written"`
+	Codes            int            `json:"codes"`
+	MinDate          string         `json:"min_date"`
+	MaxDate          string         `json:"max_date"`
+	ByAdjusted       map[string]int `json:"adjusted_distribution"`
+	Years            map[string]int `json:"years"`
+	SkippedBad       int            `json:"skipped_bad"`
+	NonUnadjusted    int            `json:"non_unadjusted"`
+	PriceAnomalyRows int            `json:"price_anomaly_rows"`
+	QuarantineCodes  []string       `json:"quarantine_codes"`
+	OverlapFormal    int64          `json:"overlap_formal"`
+	CloseDiffFormal  int64          `json:"close_diff_formal"`
+	OverlapDaily     int64          `json:"overlap_daily"`
+	CloseDiffDaily   int64          `json:"close_diff_daily"`
+	DailyLatest      string         `json:"daily_latest"`
+	DurationSeconds  float64        `json:"duration_seconds"`
+}
+
+// syncDailyKFull 全量回填 ths_daily_stage（§5.1.3）：只接受不复权行、价格域校验、隔离异常标的、
+// 最低覆盖与最新交易日校验、与正式/旧 daily 重叠差异统计；不触碰正式 ths_daily（等原子切换）。
+func syncDailyKFull(db *store.DB, opts dailyKFullOpts) (dailyKFullReport, error) {
+	start := time.Now()
+	rep := dailyKFullReport{ByAdjusted: map[string]int{}, Years: map[string]int{}}
+	if opts.BatchSize <= 0 {
+		opts.BatchSize = 5000
+	}
+	if opts.MaxLagTradingDays <= 0 {
+		opts.MaxLagTradingDays = 1
+	}
+	sha, err := fileSHA256(opts.DumpPath)
+	if err != nil {
+		return rep, err
+	}
+	rep.SHA256 = sha
+	if opts.ArchiveRaw && opts.DataDir != "" {
+		ap, aerr := archiveRawDump(opts.DataDir, string(data.HithinkDumpDailyK10y), opts.DumpPath, sha)
+		if aerr != nil {
+			return rep, aerr
+		}
+		rep.ArchivedPath = ap
+	}
+	if err := db.ResetThsDailyStage(); err != nil {
+		return rep, err
+	}
+	quarantine := map[string]bool{}
+	var batch []store.ThsDailyRow
+	written := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		n, err := db.ReplaceThsDailyStageRows(batch)
+		batch = batch[:0]
+		written += int(n)
+		return err
+	}
+	// 价格域校验：close/open/high/low>0 且 high>=max(open,close)-ε、low<=min(open,close)+ε。
+	priceBad := func(r data.HithinkDailyKRow) bool {
+		if r.Open <= 0 || r.High <= 0 || r.Low <= 0 || r.Close <= 0 {
+			return true
+		}
+		const eps = 0.005
+		if r.High < math.Max(r.Open, r.Close)-eps || r.Low > math.Min(r.Open, r.Close)+eps {
+			return true
+		}
+		return false
+	}
+	st, err := data.StreamDailyKParquetWithStats(opts.DumpPath, "", func(row data.HithinkDailyKRow) error {
+		if row.Adjusted != data.HithinkAdjModeNone {
+			rep.NonUnadjusted++
+			quarantine[row.ThsCode] = true
+			return nil
+		}
+		if priceBad(row) {
+			rep.PriceAnomalyRows++
+			quarantine[row.ThsCode] = true
+			return nil
+		}
+		batch = append(batch, hithinkRowToStore(row))
+		if len(batch) >= opts.BatchSize {
+			return flush()
+		}
+		return nil
+	})
+	if err != nil {
+		return rep, err
+	}
+	if err := flush(); err != nil {
+		return rep, err
+	}
+	rep.Total = st.Total
+	rep.Written = written
+	rep.Codes = st.Codes
+	rep.MinDate, rep.MaxDate = st.MinDate, st.MaxDate
+	for k, v := range st.ByAdjusted {
+		rep.ByAdjusted[k] = v
+	}
+	for k, v := range st.Years {
+		rep.Years[k] = v
+	}
+	rep.SkippedBad = st.SkippedBad
+	if len(quarantine) > 0 {
+		for c := range quarantine {
+			rep.QuarantineCodes = append(rep.QuarantineCodes, c)
+		}
+		sort.Strings(rep.QuarantineCodes)
+		// 移除被隔离标的的全部 stage 行，保证不把不完整/混复权标的当完整数据发布。
+		if err := db.DeleteThsDailyStageCodes(rep.QuarantineCodes); err != nil {
+			return rep, err
+		}
+	}
+	if st.Total > 0 && float64(rep.PriceAnomalyRows)/float64(st.Total) > 0.005 {
+		return rep, fmt.Errorf("daily-k 全量回填价格异常率 %.4f%% > 0.5%%（%d/%d）", 100*float64(rep.PriceAnomalyRows)/float64(st.Total), rep.PriceAnomalyRows, st.Total)
+	}
+	if len(rep.QuarantineCodes) > 0 {
+		rep.Written = rep.Written // 实际 stage 行数以 Diff 报告为准
+		return rep, fmt.Errorf("daily-k 全量回填存在隔离标的（non_unadjusted=%d price_anomaly=%d）：%s",
+			rep.NonUnadjusted, rep.PriceAnomalyRows, strings.Join(rep.QuarantineCodes, ","))
+	}
+	if opts.MinDate != "" && (rep.MinDate == "" || rep.MinDate > opts.MinDate) {
+		return rep, fmt.Errorf("daily-k 覆盖起点 %q 晚于要求 %q", rep.MinDate, opts.MinDate)
+	}
+	diff, derr := db.ThsDailyStageDiffReport()
+	if derr != nil {
+		return rep, derr
+	}
+	rep.OverlapFormal, rep.CloseDiffFormal = diff.OverlapFormal, diff.CloseDiffFormal
+	rep.OverlapDaily, rep.CloseDiffDaily = diff.OverlapDaily, diff.CloseDiffDaily
+	rep.DailyLatest = diff.DailyLatest
+	if diff.DailyLatest != "" && rep.MaxDate < diff.DailyLatest {
+		ds, terr := db.TradeDates(rep.MaxDate, diff.DailyLatest)
+		if terr != nil {
+			return rep, terr
+		}
+		lag := 0
+		for _, d := range ds {
+			if d > rep.MaxDate {
+				lag++
+			}
+		}
+		if lag > opts.MaxLagTradingDays {
+			return rep, fmt.Errorf("daily-k 最新 %s 落后 daily %s 共 %d 个交易日（允许 %d）", rep.MaxDate, diff.DailyLatest, lag, opts.MaxLagTradingDays)
+		}
+	}
+	rep.DurationSeconds = time.Since(start).Seconds()
+	return rep, nil
+}
+
+// adjSyncOpts adjustment-factors 同步选项。
+type adjSyncOpts struct {
+	ArchiveRaw bool
+	DataDir    string
+}
+
+// adjDailyDoc 解析后的标准化事件记录（按 (ts_code, ex_date) 合并）。
+func parseAdjDump(path string) ([]store.ThsAdjEventRecord, int, error) {
+	type rawEv struct {
+		TsCode    string  `json:"ts_code"`
+		ExDate    string  `json:"ex_date"`
+		Dividend  float64 `json:"dividend"`
+		Bonus     float64 `json:"bonus_ratio"`
+		Allot     float64 `json:"allot_ratio"`
+		AllotPric float64 `json:"allot_price"`
+	}
+	groups := map[string][]rawEv{}
+	bad := 0
+	err := data.StreamAdjFactorsParquet(path, func(ev data.HithinkAdjEvent) error {
+		if strings.TrimSpace(ev.ThsCode) == "" || !validEventDate(ev.ExDate) ||
+			!finiteNonNeg(ev.Dividend) || !finiteNonNeg(ev.BonusRatio) ||
+			!finiteNonNeg(ev.AllotRatio) || !finiteNonNeg(ev.AllotPrice) {
+			bad++
+			return nil
+		}
+		k := ev.ThsCode + "\x00" + ev.ExDate
+		groups[k] = append(groups[k], rawEv{
+			TsCode: ev.ThsCode, ExDate: ev.ExDate, Dividend: ev.Dividend,
+			Bonus: ev.BonusRatio, Allot: ev.AllotRatio, AllotPric: ev.AllotPrice,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, bad, err
+	}
+	if bad > 0 {
+		return nil, bad, fmt.Errorf("adjustment-factors 含非法事件 %d 条", bad)
+	}
+	recs := make([]store.ThsAdjEventRecord, 0, len(groups))
+	for _, raws := range groups {
+		sort.Slice(raws, func(i, j int) bool {
+			a, b := raws[i], raws[j]
+			if a.ExDate != b.ExDate {
+				return a.ExDate < b.ExDate
+			}
+			if a.Dividend != b.Dividend {
+				return a.Dividend < b.Dividend
+			}
+			if a.Bonus != b.Bonus {
+				return a.Bonus < b.Bonus
+			}
+			if a.Allot != b.Allot {
+				return a.Allot < b.Allot
+			}
+			if a.AllotPric != b.AllotPric {
+				return a.AllotPric < b.AllotPric
+			}
+			return a.TsCode < b.TsCode
+		})
+		var sumD, sumB, sumR, numA float64
+		for _, r := range raws {
+			sumD += r.Dividend
+			sumB += r.Bonus
+			sumR += r.Allot
+			numA += r.AllotPric * r.Allot
+		}
+		price := 0.0
+		if sumR > 0 {
+			price = numA / sumR
+		}
+		payload, _ := json.Marshal(raws)
+		h := sha256.Sum256(payload)
+		first := raws[0]
+		recs = append(recs, store.ThsAdjEventRecord{
+			ThsAdjEvent: store.ThsAdjEvent{
+				TsCode: first.TsCode, ExDate: first.ExDate,
+				Dividend: sumD, BonusRatio: sumB, AllotRatio: sumR, AllotPrice: price,
+			},
+			RawRows:     len(raws),
+			PayloadHash: fmt.Sprintf("%x", h),
+			PayloadJSON: string(payload),
+		})
+	}
+	sort.Slice(recs, func(i, j int) bool {
+		if recs[i].TsCode != recs[j].TsCode {
+			return recs[i].TsCode < recs[j].TsCode
+		}
+		return recs[i].ExDate < recs[j].ExDate
+	})
+	return recs, 0, nil
+}
+
+func validEventDate(d string) bool {
+	if len(d) != 8 {
+		return false
+	}
+	_, err := time.ParseInLocation("20060102", d, cntime.Loc)
+	return err == nil
+}
+
+func finiteNonNeg(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+// eventsByCodeFromRecords 把事件记录转成 code → []ThsAdjEvent（已合并后，逐 code 升序）。
+func eventsByCodeFromRecords(recs []store.ThsAdjEventRecord) map[string][]store.ThsAdjEvent {
+	out := map[string][]store.ThsAdjEvent{}
+	for _, r := range recs {
+		out[r.TsCode] = append(out[r.TsCode], r.ThsAdjEvent)
+	}
+	for c := range out {
+		evs := out[c]
+		sort.Slice(evs, func(i, j int) bool { return evs[i].ExDate < evs[j].ExDate })
+		out[c] = evs
+	}
+	return out
+}
+
+// writeAdjManifest 把归档/重建清单写入 $DATA_DIR/manifests/adj-<version>.json（§5.1.6）。
+func writeAdjManifest(dataDir, version string, rep map[string]any) (string, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return "", nil
+	}
+	dir := filepath.Join(dataDir, "manifests")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	b, _ := json.MarshalIndent(rep, "", "  ")
+	path := filepath.Join(dir, "adj-"+version+".json")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// cmdHithinkSyncAdjRebuild 全量 stage 重建（--from-stage；§5.1.4）：
+// 解析全量 adjustment-factors（不按 since 截断）→ 合并事件 → 写 stage 事件表 →
+// 在 ths_daily_stage 上重建因子/meta stage（不 swap）。
+func cmdHithinkSyncAdjRebuild(client *data.HithinkClient, db *store.DB, tmpPath, version, dataDir string, archiveRaw bool, batchSize int) error {
+	log.Printf("[hithink] 拉取 adjustment-factors 全量 dump（adj-rebuild）…")
+	size, err := client.DownloadDumpFile(data.HithinkDumpAdjFactors, tmpPath)
+	if err != nil {
+		return fmt.Errorf("dump 下载失败: %w", err)
+	}
+	sha, err := fileSHA256(tmpPath)
+	if err != nil {
+		return err
+	}
+	if version == "" {
+		version = fmt.Sprintf("adj-%s-%s", cntime.DayCompactOf(cntime.Now()), sha[:8])
+	}
+	manifest := map[string]any{
+		"kind": "adjustment-factors", "sha256": sha, "size": size,
+		"fetched_at": cntime.Now().Format("2006-01-02 15:04:05"),
+		"method":     "hithink-adj-events-v1", "version": version,
+	}
+	if archiveRaw {
+		p, aerr := archiveRawDump(dataDir, string(data.HithinkDumpAdjFactors), tmpPath, sha)
+		if aerr != nil {
+			return aerr
+		}
+		manifest["archived_path"] = p
+	}
+	recs, _, perr := parseAdjDump(tmpPath)
+	if perr != nil {
+		return perr
+	}
+	if err := db.ResetThsAdjEventsStage(); err != nil {
+		return err
+	}
+	if _, err := db.ReplaceThsAdjEvents("ths_adj_events_stage", recs); err != nil {
+		return err
+	}
+	manifest["code_commit"] = dataloadCodeCommit()
+	manifest["build_version"] = dataloadBuildVersion()
+	manifest["event_rows"] = len(recs)
+	rep, err := db.RebuildThsAdjFactors(store.ThsAdjRebuildOpts{
+		DataVersion: version, DumpSHA256: sha, BatchSize: batchSize, FromStage: true,
+	})
+	if err != nil {
+		return err
+	}
+	manifest["rebuild"] = rep
+	if mp, merr := writeAdjManifest(dataDir, version, manifest); merr == nil && mp != "" {
+		log.Printf("[hithink] 重建清单已写 %s", mp)
+	}
+	log.Printf("[hithink] adj-rebuild 完成：version=%s events=%d codes=%d factor_rows=%d change_dates=%d bad=%d missing_prev=%d duration=%.2fs",
+		version, len(recs), rep.Codes, rep.FactorRows, rep.ChangeDates, rep.BadEvents, rep.MissingPrevClose, rep.DurationSeconds)
+	return nil
+}
+
+// cmdHithinkSyncAdjSwap 单事务原子切换四张 stage 表并 upsert data_versions。
+func cmdHithinkSyncAdjSwap(db *store.DB, version, dataDir string) error {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return fmt.Errorf("adj-swap 需要 --version（stage 构建时使用的数据版本）")
+	}
+	manifestJSON := "{}"
+	if dataDir != "" {
+		p := filepath.Join(dataDir, "manifests", "adj-"+version+".json")
+		if b, err := os.ReadFile(p); err == nil {
+			manifestJSON = string(b)
+		}
+	}
+	if err := db.SwapThsAdjStages(version, manifestJSON); err != nil {
+		return err
+	}
+	log.Printf("[hithink] adj-swap 完成：version=%s（ths_daily/ths_adj_events/ths_adj_factor/ths_adj_factor_meta 已原子切换）", version)
+	return nil
+}
+
+// cmdHithinkSyncAdjFactors 夜间 adjustment-factors 增量同步（§5.1.5）：
+// 全量获取事件 → 与库内事件 diff → changed codes 整只重算（新版本）/纯未来新增尾部追加
+// （BumpAdjTail，不改 version/events_hash）。整轮失败返回 error（不半更新）。
+func cmdHithinkSyncAdjFactors(client *data.HithinkClient, db *store.DB, tmpPath string, batchSize int, opts adjSyncOpts) error {
 	log.Printf("[hithink] 拉取 adjustment-factors 全量 dump…")
 	size, err := client.DownloadDumpFile(data.HithinkDumpAdjFactors, tmpPath)
 	if err != nil {
-		log.Fatalf("dump 下载失败: %v", err)
+		return fmt.Errorf("dump 下载失败: %w", err)
 	}
-	log.Printf("[hithink] dump 已落盘 %s（%.1f MB）", tmpPath, float64(size)/1048576)
-
-	// 收集窗口内事件，按标的分组（ex_date 升序）
-	events := map[string][]data.HithinkAdjEvent{}
-	nEvents := 0
-	if err := data.StreamAdjFactorsParquet(tmpPath, func(ev data.HithinkAdjEvent) error {
-		if ev.ExDate >= since {
-			events[ev.ThsCode] = append(events[ev.ThsCode], ev)
-			nEvents++
-		}
-		return nil
-	}); err != nil {
-		log.Fatalf("parquet 解析失败: %v", err)
-	}
-	log.Printf("[hithink] 窗口(%s起)内事件 %d 个，涉及标的 %d 只", since, nEvents, len(events))
-
-	var batch []store.ThsAdjFactorRow
-	total := 0
-	flush := func() error {
-		n, uerr := db.UpsertThsAdjFactorRows(batch)
-		batch = batch[:0]
-		total += int(n)
-		return uerr
-	}
-
-	// 遍历 ths_daily 全部标的：有事件的做乘数展开，无事件的物化恒等基线行——
-	// 保证任一代码都有完整因子覆盖（引擎级原子切换的前提）。
-	allCodes, cerr := db.ThsAllCodes()
-	if cerr != nil {
-		log.Fatalf("读 ths 标的清单失败: %v", cerr)
-	}
-	for _, code := range allCodes {
-		evs := events[code]
-		if len(evs) == 0 {
-			continue // 2026-09-16 修复：窗口内无复权事件的标的（占绝大多数）此前直接 evs[0] panic
-		}
-		sort.Slice(evs, func(i, j int) bool { return evs[i].ExDate < evs[j].ExDate })
-		dates, derr := db.ThsDatesSince(code, since)
-		if derr != nil || len(dates) == 0 {
-			continue // 该标的无本地行情日期，无法展开
-		}
-		firstDate := dates[0]
-		// 首个事件前一日 → 旧表基线因子（无缝续接 baostock 历史）
-		pre := prevDayBefore(firstDate, evs[0].ExDate)
-		base, ok, berr := db.LegacyAdjFactorAt(code, pre)
-		if berr != nil {
-			log.Printf("[hithink] %s 基线读取失败: %v", code, berr)
-			continue
-		}
-		if !ok {
-			base = 1 // 无历史基线（如次新股），从 1 起算
-		}
-		evIdx := 0
-		cur := base
-		for _, dt := range dates {
-			for evIdx < len(evs) && evs[evIdx].ExDate <= dt {
-				ev := evs[evIdx]
-				if pc, pok, _ := db.ThsCloseBefore(code, ev.ExDate); pok {
-					cur *= data.AdjMultiplier(pc, ev.Dividend, ev.BonusRatio, ev.AllotRatio, ev.AllotPrice)
-				}
-				evIdx++
-			}
-			batch = append(batch, store.ThsAdjFactorRow{TsCode: code, TradeDate: dt, Factor: cur})
-			if len(batch) >= batchSize {
-				if ferr := flush(); ferr != nil {
-					log.Fatalf("批量写入失败: %v", ferr)
-				}
-			}
-		}
-	}
-	if err := flush(); err != nil {
-		log.Fatalf("尾批写入失败: %v", err)
-	}
-	log.Printf("[hithink] 复权因子同步完成：物化 %d 行（ths_adj_factor）", total)
-}
-
-// prevDayBefore 返回 anchor 与 first 中较小者再往前推的参照日（取基线因子的查询上界）。
-// 语义：取"窗口起点之前"的旧表最近因子；若首事件晚于窗口起点则用窗口起点前一天。
-func prevDayBefore(firstDate, firstEvent string) string {
-	if firstEvent < firstDate {
-		return prevStr(firstEvent)
-	}
-	return prevStr(firstDate)
-}
-
-// prevStr yyyyMMdd 字符串减一天（用 time 标准换算，跨月安全）。
-func prevStr(d string) string {
-	t, err := time.ParseInLocation("20060102", d, cntime.Loc)
+	sha, err := fileSHA256(tmpPath)
 	if err != nil {
-		return d
+		return err
 	}
-	return t.AddDate(0, 0, -1).Format("20060102")
+	if opts.ArchiveRaw {
+		if _, aerr := archiveRawDump(opts.DataDir, string(data.HithinkDumpAdjFactors), tmpPath, sha); aerr != nil {
+			return aerr
+		}
+	}
+	log.Printf("[hithink] adjustment-factors dump 已落盘 %s（%.1f MB sha=%s）", tmpPath, float64(size)/1048576, sha[:12])
+	return syncAdjIncremental(db, tmpPath, sha, batchSize, opts.DataDir)
+}
+
+// syncAdjIncremental 事件 diff + 局部重建 + 尾部追加（可脱离网络测试）。
+func syncAdjIncremental(db *store.DB, dumpPath, sha string, batchSize int, dataDir string) error {
+	recs, bad, err := parseAdjDump(dumpPath)
+	if err != nil {
+		return err
+	}
+	if bad > 0 {
+		return fmt.Errorf("adjustment-factors 含非法事件 %d 条", bad)
+	}
+	existing, err := db.ListThsAdjEvents("ths_adj_events")
+	if err != nil {
+		return err
+	}
+	finalized, err := db.ThsDailyLastDateByCode()
+	if err != nil {
+		return err
+	}
+	diff, err := store.DiffThsAdjEvents(existing, recs, finalized)
+	if err != nil {
+		return err
+	}
+	missing, err := db.ThsAdjCodesMissingMeta()
+	if err != nil {
+		return err
+	}
+	changedSet := map[string]bool{}
+	for _, c := range diff.ChangedCodes {
+		changedSet[c] = true
+	}
+	for _, c := range missing {
+		changedSet[c] = true
+	}
+	var changed []string
+	for c := range changedSet {
+		changed = append(changed, c)
+	}
+	sort.Strings(changed)
+	eventsByCode := eventsByCodeFromRecords(recs)
+	// 事件表先更新为最新标准集合（权威 dump）。
+	if _, err := db.ReplaceThsAdjEvents("ths_adj_events", recs); err != nil {
+		return err
+	}
+	newVersion := ""
+	if len(changed) > 0 {
+		gh, herr := store.ThsAdjEventsHash(flattenAdjEvents(recs))
+		if herr != nil {
+			return herr
+		}
+		sum := sha256.Sum256([]byte(strings.Join(changed, ",") + "\x00" + gh))
+		newVersion = fmt.Sprintf("adj-%s-%s", cntime.DayCompactOf(cntime.Now()), fmt.Sprintf("%x", sum)[:8])
+		rep, rerr := db.RebuildThsAdjFactors(store.ThsAdjRebuildOpts{
+			DataVersion: newVersion, DumpSHA256: sha, BatchSize: batchSize,
+			Codes: changed, FromStage: false,
+		})
+		if rerr != nil {
+			return fmt.Errorf("changed codes 重算失败: %w", rerr)
+		}
+		log.Printf("[hithink] adjustment-factors 历史重述：changed_codes=%d version=%s rows=%d change_dates=%d",
+			len(changed), newVersion, rep.FactorRows, rep.ChangeDates)
+	}
+	tailRep, terr := db.AppendThsAdjTail(eventsByCode)
+	if terr != nil {
+		return fmt.Errorf("尾部追加失败: %w", terr)
+	}
+	log.Printf("[hithink] adjustment-factors 增量完成：events=%d changed=%d tail_codes=%d tail_rows=%d tail_seq=%d new_max=%s",
+		len(recs), len(changed), tailRep.Codes, tailRep.Rows, tailRep.TailSeq, tailRep.NewMax)
+	if dataDir != "" {
+		_, _ = writeAdjManifest(dataDir, "incremental-"+cntime.DayCompactOf(cntime.Now()), map[string]any{
+			"kind": "adjustment-factors-incremental", "sha256": sha,
+			"events": len(recs), "changed_codes": changed, "diff_reasons": diff.Reasons,
+			"tail": tailRep, "new_version": newVersion,
+		})
+	}
+	return nil
+}
+
+func flattenAdjEvents(recs []store.ThsAdjEventRecord) []store.ThsAdjEvent {
+	out := make([]store.ThsAdjEvent, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.ThsAdjEvent)
+	}
+	return out
 }
 
 // ── 盘口三池 + 连板天梯 + 异动（§P1 盘口升级）──
@@ -800,4 +1295,24 @@ func cmdHithinkSyncFinIndicators(client *data.HithinkClient, db *store.DB, args 
 	}
 	log.Printf("[hithink] 财务指标同步完成：%d 条（%d 只 × %d 报告期）", total, len(codes), len(repNums))
 	return nil
+}
+
+// dataloadCodeCommit 读取编译期 VCS 修订号（无则 unknown），供归档 manifest 留档。
+func dataloadCodeCommit() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" && s.Value != "" {
+				return s.Value
+			}
+		}
+	}
+	return "unknown"
+}
+
+// dataloadBuildVersion 读取模块主版本（无则 dev）。
+func dataloadBuildVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
 }

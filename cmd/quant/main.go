@@ -597,7 +597,7 @@ func run() int {
 	srv.SetNotifier(notifier) // §C9-清扫：/api/notify-test 升级为逐通道真实探测，需注入全局通知器
 	// §高-3（2026-09-23 修复批）指标型告警出口接线。此前 internal/metrics 的评估器只
 	// `log.Printf` 一条就返回，9 条指标规则**从不出站**（R7 验收单 D1/维5 却打了 ✅，属
-	// 「声称已做」）。路由表与冷却窗在 metrics 包内自持（现 31 条规则全覆盖：必推 18 条 /
+	// 「声称已做」）。路由表与冷却窗在 metrics 包内自持（现 34 条规则全覆盖：必推 21 条 /
 	// 日汇总 13 条，2026-10-09 波 7 按脚本实数同步；2026-11-01 §SUBSCRIPTION-A 改判 16 加第 21 条
 	// （broker_feed_unavailable，必推 +1）时两侧同批同步；2026-11-02 §INDEX-BLIND owner 裁决 3
 	// 加第 22/23 条（market_data_blind 必推 +1、market_data_stale 日汇总 +1——关键读数盲区与

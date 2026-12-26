@@ -118,6 +118,8 @@ type Options struct {
 	// 滑点 5bp 双边、卖出印花税 0.05%，与模拟盘/btreplay 同源）。零值时 Run 自动填充默认值。
 	// English: trading-cost model; Run fills the default when left zero-valued.
 	Cost CostModel
+	// ExecutionModel 可选完整成交约束/冲击/借券模型（§5.15）；nil=不生成受约束二次报告。
+	ExecutionModel *ExecutionModel
 	// OnProgress 可选进度回调（已处理事件数/总事件数）。供 CLI/HTTP 上报回测进度，
 	// 前端据此渲染"全链路回测进度条"。nil 时不回调。
 	// English: optional progress callback (events done / total). Lets the CLI/HTTP layer report
@@ -177,6 +179,25 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 	// B4 成本模型：未显式配置时使用与模拟盘/btreplay 同源的默认成本（佣金万2.5+最低5元、滑点5bp、印花税0.05%）。
 	if opts.Cost == (CostModel{}) {
 		opts.Cost = DefaultCostModel()
+	}
+	// §5.5.2 动态口径：Run 开头解析当前完整动态 tag；失败立即返回错误（不可降级为空串）。
+	basis, err := research.ResolveAdjBasis(db)
+	if err != nil {
+		log.Printf("§ADJ-FAIL backtest.ResolveAdjBasis 失败: %v", err)
+		return nil, err
+	}
+	var tailSeq int64
+	if dv0, derr := db.ActiveDataVersion("ths_adj_factor"); derr == nil {
+		tailSeq = dv0.TailSeq
+	}
+	auditRunID, aerr := db.LatestFormalFullAuditRunID(basis.DataVersion)
+	if aerr != nil {
+		log.Printf("§ADJ-FAIL backtest: 无正式 full ok 审计记录（data_version=%s）: %v", basis.DataVersion, aerr)
+		auditRunID = ""
+	}
+	dataVersions := map[string]string{"ths_adj_factor": basis.DataVersion}
+	if dv, derr := db.ActiveDataVersion("ths_daily"); derr == nil {
+		dataVersions["ths_daily"] = dv.Version
 	}
 	maxH := 0
 	for _, h := range opts.Horizons {
@@ -250,12 +271,16 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		FactorSet: map[string]any{
 			"factors": opts.Rule.Factors, "directions": opts.Rule.Directions,
 			"panel_assembly_tag": research.PanelAssemblyTag(),
-			"adj_basis":          research.AdjBaselineVersion,
+			"adj_basis":          basis.Tag,
 		},
-		Seed:     0,
-		CodePath: "internal/backtest",
-		AsOf:     opts.End,
-		Sources:  []string{"kline", "sector_map", "d1", "index_daily"},
+		AdjBasis:      basis,
+		AdjTailSeq:    tailSeq,
+		AdjAuditRunID: auditRunID,
+		DataVersions:  dataVersions,
+		Seed:          0,
+		CodePath:      "internal/backtest",
+		AsOf:          opts.End,
+		Sources:       []string{"kline", "sector_map", "d1", "index_daily"},
 	})
 
 	// 先立报告骨架（区间/基准/规则/持有期），事件与统计由下面的窗口循环逐段追加，
@@ -263,14 +288,18 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 	rep := &ChainReport{
 		Start: opts.Start, End: opts.End, Benchmark: opts.Benchmark,
 		Rule: opts.Rule, Horizons: opts.Horizons,
+		AdjBaseline: basis.Baseline, AdjBasisTag: basis.Tag,
+		AdjDataVersion: basis.DataVersion, AdjEventsHash: basis.EventsHash,
+		AdjTailSeq: tailSeq, AdjAuditRunID: auditRunID,
 	}
 	if merr == nil {
 		rep.Manifest = &manifest
 	}
 	total := len(events)
 	done := 0
-	// adjBasis 断点缓存键的复权口径位（见下方 §GAP/§ADJ-BASIS 注释），全程同一个值。
-	adjBasis := research.AdjBaselineVersion
+	// adjBasis 断点缓存键的动态口径完整 tag（§ADJ-DYN-BASIS），全程同一个值。
+	adjBasis := basis.Tag
+	badCodes := map[string]bool{}
 	for _, w := range windows {
 		winEvents := filterEvents(events, w[0], w[1])
 		if len(winEvents) == 0 {
@@ -310,9 +339,19 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		if err != nil {
 			return nil, err
 		}
-		panels, err := assembleAll(db, codes, assembleStart, assembleEnd, opts.Rule)
+		panels, stats, err := assembleAll(db, codes, assembleStart, assembleEnd, opts.Rule)
 		if err != nil {
 			return nil, err
+		}
+		if stats.BadAdjStocks > 0 {
+			rep.BadAdjStocks += stats.BadAdjStocks
+			for _, bc := range stats.BadCodes {
+				if !badCodes[bc] {
+					badCodes[bc] = true
+					rep.BadAdjCodes = append(rep.BadAdjCodes, bc)
+				}
+			}
+			log.Printf("§ADJ-FAIL backtest 装配隔离坏复权股=%d 坏码=%v", stats.BadAdjStocks, stats.BadCodes)
 		}
 		bench, err := db.IndexBars(opts.Benchmark, assembleStart, assembleEnd)
 		if err != nil {
@@ -342,6 +381,21 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 					}
 				}
 			}
+			if len(er.Picks) == 0 && stats.BadAdjStocks > 0 {
+				cons, cerr := db.IndustryConstituents(e.Industry, e.Date)
+				if cerr == nil && len(cons) > 0 {
+					allBad := true
+					for _, cc := range cons {
+						if !badCodes[cc] {
+							allBad = false
+							break
+						}
+					}
+					if allBad {
+						rep.SkippedEventsBadAdj++
+					}
+				}
+			}
 			rep.Events = append(rep.Events, er)
 			rep.TotalEvents++
 			rep.TotalPicks += len(er.Picks)
@@ -353,7 +407,43 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		panels = nil // 窗口算完即释放（release the window's panels）
 	}
 	rep.Summarize()
+	if err := attachDiagnostics(db, rep, opts); err != nil {
+		return nil, err
+	}
 	return rep, nil
+}
+
+// attachDiagnostics 在主报告完成后追加只读成交/容量/受约束诊断（绝不改 AvgExcess/选股）。
+func attachDiagnostics(db *store.DB, rep *ChainReport, opts Options) error {
+	data := NewStoreExecutionData(db)
+	var checks []ExecutionCheck
+	var cpicks []CapacityPick
+	for ei := range rep.Events {
+		for pi := range rep.Events[ei].Picks {
+			p := &rep.Events[ei].Picks[pi]
+			chk, err := CheckExecution(data, p.Code, p.EntryDate, "", 0)
+			if err != nil {
+				chk = ExecutionCheck{EntryDate: p.EntryDate, TsCode: p.Code, Status: "not_applicable", Reason: "query_error"}
+			}
+			p.ExecutionStatus = chk.Status
+			checks = append(checks, chk)
+			cpicks = append(cpicks, CapacityPick{Code: p.Code, EntryDate: p.EntryDate})
+		}
+	}
+	rep.ExecutionDiagnostics = SummarizeExecution(checks)
+	capDiag, err := ComputeCapacity(data, cpicks, CapacityOptions{})
+	if err != nil {
+		return err
+	}
+	rep.CapacityDiagnostics = capDiag
+	if opts.ExecutionModel != nil {
+		cr, err := RunConstrained(db, rep, *opts.ExecutionModel)
+		if err != nil {
+			return err
+		}
+		rep.Constrained = cr
+	}
+	return nil
 }
 
 // filterEvents 取日期落在 [start,end] 的窗口内事件（保持原顺序）。
@@ -546,32 +636,38 @@ func shiftDate(s string, d int) (string, error) {
 // ★ 市场级面板只载一次（§REPLAY-INPUTS，2026-11-28）：不带面板时七枚新因子列全 NaN，
 // B4 全链路回测与自动研究就永远"看不见"它们——候选战法里的新因子会被静默弃权，
 // 而回测读数照常产出（这就是"接线做完了但没拿去用"的现场形态）。
-func assembleAll(db *store.DB, codes []string, start, end string, rule SignalRule) (map[string]*stockData, error) {
+func assembleAll(db *store.DB, codes []string, start, end string, rule SignalRule) (map[string]*stockData, research.PanelBuildStats, error) {
 	out := make(map[string]*stockData, len(codes))
 	mp := research.LoadPanels(db, start, end)
-	for _, code := range codes {
-		series, err := research.AssembleWithPanels(db, code, start, end, mp)
-		if err != nil {
+	defs := make([]factor.Def, 0, len(rule.Factors))
+	seen := map[string]bool{}
+	for _, fid := range rule.Factors {
+		if seen[fid] {
 			continue
 		}
+		seen[fid] = true
+		if fd, ok := factor.Get(fid); ok {
+			defs = append(defs, fd)
+		}
+	}
+	panels, stats, err := research.BuildPanelsWithStats(db, codes, start, end, defs, mp)
+	if err != nil {
+		return nil, stats, err
+	}
+	for _, p := range panels {
 		sd := &stockData{
-			Series:     series,
-			DateIdx:    make(map[string]int, len(series.Dates)),
+			Series:     p.Series,
+			DateIdx:    p.DateIdx,
 			FactorVals: make(map[string][]float64, len(rule.Factors)),
 		}
-		for i, d := range series.Dates {
-			sd.DateIdx[d] = i
-		}
 		for _, fid := range rule.Factors {
-			fd, ok := factor.Get(fid)
-			if !ok {
-				continue
+			if vals, ok := p.Factors[fid]; ok {
+				sd.FactorVals[fid] = vals
 			}
-			sd.FactorVals[fid] = fd.Compute(series)
 		}
-		out[code] = sd
+		out[p.Code] = sd
 	}
-	return out, nil
+	return out, stats, nil
 }
 
 // firstOrEmpty 返回切片首元素（空切片返回空串），用于 manifest 的 PIT 日期区间锚。

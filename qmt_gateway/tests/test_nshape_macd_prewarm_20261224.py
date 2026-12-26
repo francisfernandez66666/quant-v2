@@ -10,7 +10,7 @@
      保留 P0 单日语义；
   4. 候选票 1m 订阅按日幂等、只订当前候选、开关关零订阅零读取、异常吞掉；
   5. 按状态 TTL：ok 用 cache_ttl（不夹 ≤60），insufficient 用 30s；budget/异常不写缓存；
-  6. 拉取跨度 480、新键在台账与烘参中、载体纯 ASCII；
+  6. 拉取跨度 480、新键在台账与烘参中（§NSHAPE-LIVE-D1：d4_macd_enabled live=1）、载体纯 ASCII；
   7. 日志保留既有前缀并在行尾追加 bars_today/bars_prev/prev_day/last/src，去重仍生效。
 """
 
@@ -429,7 +429,7 @@ def test_fetch_count_480_and_param_keys(mod):
     with open(os.path.join(GATEWAY_DIR, "local_executor_params.json"),
               "r", encoding="utf-8") as handle:
         params = json.load(handle)["params"]
-    assert params["n_shape_d4_macd_enabled"] == 0
+    assert params["n_shape_d4_macd_enabled"] == 1
     assert params["n_shape_macd_fetch_count"] == 480
     assert params["n_shape_macd_prev_day_seed"] == 1
     assert params["n_shape_macd_insufficient_ttl_sec"] == 30

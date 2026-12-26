@@ -1112,8 +1112,11 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 		if i > 0 {
 			rank = fmt.Sprintf("亚军+%d", i)
 		}
-		reason := fmt.Sprintf("%s | 样本内IR=%.3f 样本外IR=%.3f 反推超额=%.4f 反推t=%.2f 排他第%d",
-			res.Reason, res.InsampleIR, res.OutsampleIR, res.GenExcess, res.GenT, i+1)
+		// §GEN-ROBUST（§5.3）：反推超额= 仍是前端解析键但值已是日截面 winsorize 后的稳健口径；
+		// 未截尾原始超额与质量计数（坏复权股/未验证行）只作诊断落库。
+		reason := fmt.Sprintf("%s | 样本内IR=%.3f 样本外IR=%.3f 反推超额=%.4f 反推t=%.2f 反推未截尾超额=%.4f 反推坏复权股=%d 反推未验证行=%d 排他第%d",
+			res.Reason, res.InsampleIR, res.OutsampleIR, res.GenExcess, res.GenT,
+			res.GenRawExcess, res.GenBadAdjStocks, res.GenUnverifiedRows, i+1)
 		// §RFIX-3 预期触发率透出：审批前就暴露「阈值-触发率失校准」（fac_1 阈值95 数月零信号教训）。
 		reason += factorTrigNote(*res)
 		if res.YearlyTotalYears > 0 {
@@ -1560,6 +1563,8 @@ type candidateBacktestParams struct {
 	topK        int
 	maxPerDay   int
 	minBtEvents int
+	batchID     string
+	execModel   *backtest.ExecutionModel
 }
 
 func cmdBacktestCandidate(db *store.DB, args []string) {
@@ -1575,6 +1580,12 @@ func cmdBacktestCandidate(db *store.DB, args []string) {
 	maxPerDay := fs.Int("max-per-day", 1, "B4 回测每日最多事件数")
 	minBtEvents := fs.Int("min-bt-events", 0, "C3b 事件数护栏：回测事件 < 此值时 Reason 追加统计意义弱标注")
 	concurrency := fs.Int("backtest-concurrency", 1, "夜间批量候选回测并发（硬钳 1..2，仅 --since 多候选生效）")
+	// §5.17.2 B4 证明：rerun_batch_id 由批次运行参数（环境变量 QUANT_RERUN_BATCH_ID）或显式 flag 传入。
+	batchID := fs.String("rerun-batch", os.Getenv("QUANT_RERUN_BATCH_ID"), "重跑批次号（写入候选 rerun_batch_id；空=沿用环境 QUANT_RERUN_BATCH_ID）")
+	// §5.15 受约束二次口径开关：默认关（不改变既有结果）；开启时报告追加 constrained 区块，主指标不变。
+	execModelFlag := fs.Bool("execution-model", false, "B4 开启完整成交约束/冲击/借券模型（二次口径，不改主指标）")
+	impactK := fs.Float64("impact-k", 0, "受约束模型平方根冲击系数（0=未标定→显式 unavailable）")
+	borrowEnabled := fs.Bool("borrow-enabled", false, "受约束模型启用融券/借券场景（无借券表→unavailable）")
 	fs.Parse(args)
 
 	// A2 夜间配对回测：--since 指定后回填该日以来全部 proposed factor 候选，
@@ -1589,9 +1600,17 @@ func cmdBacktestCandidate(db *store.DB, args []string) {
 	}
 	unique := uniqueCandidates(cands)
 	workers := effectiveBacktestConcurrency(*since, len(unique), *concurrency)
+	var execModel *backtest.ExecutionModel
+	if *execModelFlag {
+		em := backtest.DefaultExecutionModel()
+		em.ImpactK = *impactK
+		em.BorrowEnabled = *borrowEnabled
+		execModel = &em
+	}
 	params := candidateBacktestParams{
 		start: *start, end: *end, h: *h, minStocks: *minStocks,
 		minLimitUps: *minLimitUps, topK: *topK, maxPerDay: *maxPerDay, minBtEvents: *minBtEvents,
+		batchID: strings.TrimSpace(*batchID), execModel: execModel,
 	}
 
 	// §BATCH-BT-PARALLEL（2026-11-29 owner）：安全边界内并发——
@@ -1663,6 +1682,8 @@ func backtestOneCandidate(db *store.DB, c store.Candidate, p candidateBacktestPa
 	bopts.Rule.MinStocks = p.minStocks
 	// 断点续跑：候选 ID 即事件缓存键，重跑/中断续跑只重算未缓存事件。
 	bopts.CandidateID = c.ID
+	// §5.15 受约束二次口径（开关默认关）；主指标 AvgExcess 不受影响。
+	bopts.ExecutionModel = p.execModel
 	// 进度行末尾带候选 ID：worker 的 taskProgressRe 只认「回测进度 N%」，
 	// 因此 ID 必须放在数字之后，不能插在「进度」与数字之间。
 	lastPct := 0
@@ -1678,21 +1699,46 @@ func backtestOneCandidate(db *store.DB, c store.Candidate, p candidateBacktestPa
 	}
 	rep, err := backtest.Run(db, bopts)
 	if err != nil {
+		// §5.17.2：B4 失败只把 b4_status 标 failed，保留旧证明字段（adj_basis 等照旧 → 自动审批不合格）。
+		failProof := store.CandidateBacktestProof{
+			CandidateID:           c.ID,
+			AvgExcess:             c.AvgExcess,
+			Reason:                "",
+			AdjBasis:              c.AdjBasis,
+			B4DataVersion:         c.B4DataVersion,
+			B4AuditRunID:          c.B4AuditRunID,
+			B4Status:              "failed",
+			B4BadAdjStocks:        c.B4BadAdjStocks,
+			B4SkippedEventsBadAdj: c.B4SkippedEventsBadAdj,
+			B4Horizon:             c.B4Horizon,
+			B4CompletedAt:         c.B4CompletedAt,
+			RerunBatchID:          c.RerunBatchID,
+		}
+		if perr := db.UpdateCandidateBacktestProof(failProof); perr != nil {
+			log.Printf("[research] 标记候选 #%d B4 失败证明失败: %v", c.ID, perr)
+		}
 		return 0, fmt.Errorf("B4 回测失败: %w", err)
 	}
 	avgExcess := 0.0
 	if v, ok := rep.AvgExcess[p.h]; ok {
 		avgExcess = v
 	}
-	if err := db.UpdateCandidateAvgExcess(c.ID, avgExcess); err != nil {
-		return 0, fmt.Errorf("回填 avg_excess 失败: %w", err)
-	}
 	// §B4-FRESH-EXCESS（2026-11-28 owner）：本次 B4 超额另起权威键，前端优先取它，
 	// 旧 `反推超额=` 只作缺测兜底。
-	reason := fmt.Sprintf(" B4事件=%d 入选=%d 平均超额=%.4f（已回填） 最新回测超额=%.4f",
+	// §5.4/§5.9：追加稳健诊断（回测中位/回测截尾/头部贡献）、坏复权股与成交诊断计数（保留旧键）。
+	suffix := fmt.Sprintf(" B4事件=%d 入选=%d 平均超额=%.4f（已回填） 最新回测超额=%.4f",
 		rep.TotalEvents, rep.TotalPicks, avgExcess, avgExcess)
+	if diag, ok := rep.Diagnostics[p.h]; ok {
+		suffix += fmt.Sprintf(" 回测中位=%.4f 回测截尾=%.4f 头部贡献=%.2f",
+			diag.MedianExcess, diag.TrimmedExcess, diag.Top1Contribution)
+	}
+	suffix += fmt.Sprintf(" 回测坏复权股=%d", rep.BadAdjStocks)
+	if ed := rep.ExecutionDiagnostics; ed.Available || ed.BlockedPicks > 0 || ed.SuspendedRows > 0 || ed.MissingLimitRows > 0 {
+		suffix += fmt.Sprintf(" 成交不可用=%d 停牌=%d 缺涨跌停=%d",
+			ed.BlockedPicks, ed.SuspendedRows, ed.MissingLimitRows)
+	}
 	if p.minBtEvents > 0 && rep.TotalEvents < p.minBtEvents {
-		reason += fmt.Sprintf(" 事件不足(%d<%d) 统计意义弱", rep.TotalEvents, p.minBtEvents)
+		suffix += fmt.Sprintf(" 事件不足(%d<%d) 统计意义弱", rep.TotalEvents, p.minBtEvents)
 	}
 	if rep.Manifest != nil {
 		dataDir := research.ResolveDataDir()
@@ -1702,10 +1748,30 @@ func backtestOneCandidate(db *store.DB, c store.Candidate, p candidateBacktestPa
 		if werr := research.WriteCandidateManifest(dataDir, c.ID, *rep.Manifest); werr != nil {
 			log.Printf("[research] 写候选 manifest 失败: %v", werr)
 		}
-		reason += " manifest=" + rep.Manifest.Summary()
+		suffix += " manifest=" + rep.Manifest.Summary()
 	}
-	if err := db.AppendCandidateReason(c.ID, reason); err != nil {
-		return 0, fmt.Errorf("追加候选 Reason 失败: %w", err)
+	fullReason := strings.TrimSpace(c.Reason)
+	if fullReason == "" {
+		fullReason = strings.TrimSpace(suffix)
+	} else if !strings.Contains(c.Reason, suffix) {
+		fullReason = c.Reason + "\n" + strings.TrimSpace(suffix)
+	}
+	proof := store.CandidateBacktestProof{
+		CandidateID:           c.ID,
+		AvgExcess:             avgExcess,
+		Reason:                fullReason,
+		AdjBasis:              rep.AdjBasisTag,
+		B4DataVersion:         rep.AdjDataVersion,
+		B4AuditRunID:          rep.AdjAuditRunID,
+		B4Status:              "ok",
+		B4BadAdjStocks:        rep.BadAdjStocks,
+		B4SkippedEventsBadAdj: rep.SkippedEventsBadAdj,
+		B4Horizon:             p.h,
+		B4CompletedAt:         cntime.Now().Format("2006-01-02 15:04:05"),
+		RerunBatchID:          p.batchID,
+	}
+	if err := db.UpdateCandidateBacktestProof(proof); err != nil {
+		return 0, fmt.Errorf("回填 B4 证明失败: %w", err)
 	}
 	log.Printf("B4 回测完成: 候选 #%d 事件=%d 入选=%d 平均超额=%.4f（已回填）",
 		c.ID, rep.TotalEvents, rep.TotalPicks, avgExcess)

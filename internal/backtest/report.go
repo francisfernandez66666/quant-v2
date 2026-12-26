@@ -27,6 +27,8 @@ type Pick struct {
 	EntryPrice float64         `json:"entry_price"` // 入场价（入场日开盘）
 	Returns    map[int]float64 `json:"returns"`     // horizon → 收益
 	Excess     map[int]float64 `json:"excess"`      // horizon → 超额收益（相对基准）
+	// ExecutionStatus 只读成交约束诊断状态（§5.9）；绝不参与选股与主收益计算。
+	ExecutionStatus string `json:"execution_status,omitempty"`
 }
 
 // EventResult 单事件回测结果。
@@ -52,10 +54,43 @@ type ChainReport struct {
 	Events      []EventResult   `json:"events"`       // 各事件明细
 	TotalEvents int             `json:"total_events"` // 事件总数
 	TotalPicks  int             `json:"total_picks"`  // 入选股票总数
-	AvgExcess   map[int]float64 `json:"avg_excess"`   // horizon → 事件级平均超额
+	AvgExcess   map[int]float64 `json:"avg_excess"`   // horizon → 事件级平均超额（主指标，口径不变）
 	OverallHit  map[int]float64 `json:"overall_hit"`  // horizon → 股票级命中率
+	// §ADJ-DYN-BASIS 动态口径与审计证明字段。
+	AdjBaseline    string `json:"adj_baseline,omitempty"`
+	AdjBasisTag    string `json:"adj_basis_tag,omitempty"`
+	AdjDataVersion string `json:"adj_data_version,omitempty"`
+	AdjEventsHash  string `json:"adj_events_hash,omitempty"`
+	AdjTailSeq     int64  `json:"adj_tail_seq,omitempty"`
+	AdjAuditRunID  string `json:"audit_run_id,omitempty"`
+	// §5.4.1 装配质量字段：坏复权股被 fail-closed 隔离后计数；正常应为 0。
+	BadAdjStocks        int      `json:"bad_adj_stocks,omitempty"`
+	BadAdjCodes         []string `json:"bad_adj_codes,omitempty"`
+	SkippedEventsBadAdj int      `json:"skipped_events_bad_adj,omitempty"`
+	// Diagnostics 每个 horizon 的稳健诊断（主指标 MeanExcess 仍与 AvgExcess[h] 相同）。
+	Diagnostics map[int]HorizonDiagnostics `json:"diagnostics,omitempty"`
+	// §5.9/§5.15 只读成交/容量/受约束二次口径诊断（不参与主指标）。
+	ExecutionDiagnostics ExecutionDiag      `json:"execution_diagnostics"`
+	CapacityDiagnostics  CapacityDiag       `json:"capacity_diagnostics"`
+	Constrained          *ConstrainedReport `json:"constrained,omitempty"`
 	// §EVAL02 研究运行清单（代码/配置/数据/因子版本与 PIT 元数据；旧报告缺字段=unknown）。
 	Manifest *research.ResearchRunManifest `json:"manifest,omitempty"`
+}
+
+// HorizonDiagnostics 单个前瞻期的稳健统计诊断（主指标 MeanExcess 不因诊断改变）。
+type HorizonDiagnostics struct {
+	N                int     `json:"n"`
+	MeanExcess       float64 `json:"mean_excess"`
+	MedianExcess     float64 `json:"median_excess"`
+	TrimmedExcess    float64 `json:"trimmed_mean_excess"`
+	TrimmedSet       bool    `json:"trimmed_set"`
+	StdErr           float64 `json:"std_err"`
+	PositiveRatio    float64 `json:"positive_ratio"`
+	Top1Contribution float64 `json:"top1_share"`
+	Top3Contribution float64 `json:"top3_share"`
+	MaxEventExcess   float64 `json:"max_event_excess"`
+	MaxEventDate     string  `json:"max_event_date,omitempty"`
+	MaxEventIndustry string  `json:"max_event_industry,omitempty"`
 }
 
 // Summarize 汇总全部事件的平均超额与命中率。
@@ -63,17 +98,26 @@ type ChainReport struct {
 func (r *ChainReport) Summarize() {
 	r.AvgExcess = map[int]float64{}
 	r.OverallHit = map[int]float64{}
+	var diags map[int]HorizonDiagnostics
 	for _, h := range r.Horizons {
 		var sum float64
 		var n int
+		var vals []HorizonEventPoint
 		for _, e := range r.Events {
 			if v, ok := e.MeanExcess[h]; ok {
 				sum += v
 				n++
+				vals = append(vals, HorizonEventPoint{Value: v, Date: e.Date, Industry: e.Industry})
 			}
 		}
 		if n > 0 {
-			r.AvgExcess[h] = sum / float64(n)
+			mean := sum / float64(n)
+			r.AvgExcess[h] = mean
+			d := SummarizeHorizonDiagnostics(vals, mean)
+			if diags == nil {
+				diags = map[int]HorizonDiagnostics{}
+			}
+			diags[h] = d
 		}
 		var ps, pw int
 		for _, e := range r.Events {
@@ -90,6 +134,88 @@ func (r *ChainReport) Summarize() {
 			r.OverallHit[h] = float64(pw) / float64(ps)
 		}
 	}
+	if len(diags) > 0 {
+		r.Diagnostics = diags
+	}
+}
+
+// HorizonEventPoint 单事件的 horizon 读数（诊断输入）。
+type HorizonEventPoint struct {
+	Value    float64
+	Date     string
+	Industry string
+}
+
+// SummarizeHorizonDiagnostics 计算单个 horizon 的稳健诊断；主 MeanExcess 由调用方按事件等权算出后传入。
+// trimmed 在 n>=20 时双侧各去 10%（k=max(1, floor(0.1*n))），n<20 时 TrimmedSet=false 且值 0。
+func SummarizeHorizonDiagnostics(vals []HorizonEventPoint, mean float64) HorizonDiagnostics {
+	d := HorizonDiagnostics{N: len(vals), MeanExcess: mean}
+	if len(vals) == 0 {
+		return d
+	}
+	xs := make([]float64, 0, len(vals))
+	var pos int
+	var maxV float64
+	var maxDate, maxInd string
+	for i, x := range vals {
+		xs = append(xs, x.Value)
+		if x.Value > 0 {
+			pos++
+		}
+		if i == 0 || x.Value > maxV {
+			maxV = x.Value
+			maxDate = x.Date
+			maxInd = x.Industry
+		}
+	}
+	d.PositiveRatio = float64(pos) / float64(len(vals))
+	d.MaxEventExcess = maxV
+	d.MaxEventDate = maxDate
+	d.MaxEventIndustry = maxInd
+	sorted := append([]float64(nil), xs...)
+	sort.Float64s(sorted)
+	mid := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		d.MedianExcess = sorted[mid]
+	} else {
+		d.MedianExcess = (sorted[mid-1] + sorted[mid]) / 2
+	}
+	if len(sorted) >= 20 {
+		k := int(math.Floor(0.1 * float64(len(sorted))))
+		if k < 1 {
+			k = 1
+		}
+		if 2*k < len(sorted) {
+			var ts float64
+			for _, v := range sorted[k : len(sorted)-k] {
+				ts += v
+			}
+			d.TrimmedExcess = ts / float64(len(sorted)-2*k)
+			d.TrimmedSet = true
+		}
+	}
+	if len(vals) > 1 {
+		var ss float64
+		for _, v := range xs {
+			diff := v - mean
+			ss += diff * diff
+		}
+		std := math.Sqrt(ss / float64(len(vals)-1))
+		d.StdErr = std / math.Sqrt(float64(len(vals)))
+	}
+	total := mean * float64(len(vals))
+	if total != 0 {
+		desc := append([]float64(nil), xs...)
+		sort.Sort(sort.Reverse(sort.Float64Slice(desc)))
+		top1 := desc[0]
+		top3 := 0.0
+		for i := 0; i < len(desc) && i < 3; i++ {
+			top3 += desc[i]
+		}
+		d.Top1Contribution = top1 / total
+		d.Top3Contribution = top3 / total
+	}
+	return d
 }
 
 // JSONReport 序列化为 JSON（NaN→null）。

@@ -126,7 +126,8 @@ const (
 	defaultResolvedCooldown = 10 * time.Minute
 )
 
-// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 31 条：
+// DefaultAlertRouting 出厂路由表（owner 裁决 4 口径），覆盖 DefaultAlertRules() 全部规则（现 34 条：
+// 必推 21 条 / 日汇总 13 条，§ADJ-OPS 2026-12-26 加复权审计三条）。
 // §0925EVE-A2 加入 halt_cancel_failed、§0925EVE-C1 加入实盘战法库闸两条、§0929HB-1/-2/-3
 // 加入三条"应有值缺失"型业务心跳、§0929HB-4 加入休市日增量型心跳＝第 19 条、
 // §P2-E（波 5）加入 settlement_not_verified＝第 20 条；§SUBSCRIPTION-A 改判 16 加入
@@ -145,8 +146,9 @@ const (
 // ＝必推 17 条 / 日汇总 12 条，
 // §SELL-EXIT W8（2026-12-08）加入 sell_blocked_by_frozen_qty＝第 30 条（可卖量被在途卖单锁死，日汇总）
 // ＝必推 17 条 / 日汇总 13 条，
-// §OPS-MATURITY ④（2026-12-11）加入 settle_auto_halt＝第 31 条（对账实质差异已自动停单，必推）
-// ＝必推 18 条 / 日汇总 13 条，
+// §ADJ-OPS（2026-12-26）加入 adj_audit_failed / adj_audit_stale / adj_shadow_mismatch＝第 32–34 条
+// （复权离线审计失败/停摆/影子对账不一致，必推；源指标 quant_adj_* 含 ths_adj 审计读数）
+// ＝必推 21 条 / 日汇总 13 条，
 // 门禁 §106/§114 的文案与 RUNBOOK 的「业务心跳」条与 §3.7 运维卡同批同步——这段文案本身就被等值锁盯着），
 // alert_routing_test 有等值锁（路由条数 == 规则条数），漏一条即判红）。
 // English: factory routing table covering all DefaultAlertRules() entries.
@@ -245,6 +247,11 @@ func DefaultAlertRouting() AlertRoutingConfig {
 			// —— 必推：§ADJ-BASIS-2 战法参数基线失效（不推就是"owner 永远不知道这批权重的历史依据没了"）——
 			"applied_factor_stale_basis":  RoutePush,
 			"applied_pattern_stale_basis": RoutePush, // §ADJ-BASIS-2P 形态侧同规
+			// §ADJ-OPS（2026-12-26，第 32–34 条）：复权离线数据审计失败/停摆/影子对账不一致均阻断
+			// 自动审批并直接影响选股/回测口径，属"此刻正疼"必须走必推（ths_adj 审计主源）。
+			"adj_audit_failed":    RoutePush,
+			"adj_audit_stale":     RoutePush,
+			"adj_shadow_mismatch": RoutePush,
 		},
 		DefaultRoute:     RoutePush,
 		FireCooldown:     defaultFireCooldown,

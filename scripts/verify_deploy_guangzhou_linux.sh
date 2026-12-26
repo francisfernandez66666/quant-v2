@@ -157,6 +157,21 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     probe "watchdog_timer" 1 "state=${v:-missing}（假活无人兜底：/livez 卡死只能人工重启）"
   fi
 
+  # 第 24 条探针（2026-12-26 §ADJ-OPS）：复权数据审计 timer 必须在位且在走。
+  # 有 unit 无二进制 = 203/EXEC 假绿；有 timer 未 enable = 重启后审计静默停摆。
+  v="$(get ADJ_AUDIT_TIMER)"
+  vf="$(get ADJ_AUDIT_FULL_TIMER)"
+  abin="$(get ADJ_AUDIT_BIN)"
+  auf="$(get ADJ_AUDIT_UNIT_FILES)"
+  case "${auf:-}" in ''|*[!0-9]*) auf="0" ;; esac
+  if [ "$abin" != "yes" ] || [ "$auf" -lt 2 ]; then
+    probe "adj_audit_timers" 1 "inc=${v:-missing} full=${vf:-missing} binary=${abin:-missing} unit_files=${auf}（审计腿部署面残缺：有 unit 无二进制=203/EXEC）"
+  elif { [ "$v" = "active" ] || [ "$v" = "activating" ]; } && { [ "$vf" = "active" ] || [ "$vf" = "activating" ]; }; then
+    probe "adj_audit_timers" 0 "inc=$v full=$vf binary=$abin unit_files=$auf"
+  else
+    probe "adj_audit_timers" 1 "inc=${v:-missing} full=${vf:-missing} binary=$abin unit_files=${auf}（复权审计 timer 未挂载：漏审计会阻断自动审批）"
+  fi
+
   # 第 17 条探针（2026-12-19 §FLOW-INGEST-PUSH Stage 3）：旧个股资金流 systemd 采集链已退役
   # 且有启用中的云端采集点。三层判据缺一不可：
   #   ① 旧 unit 文件与 /opt/quant/stockmoneyflow 不在原位（防与云端 ingest 双写）；
@@ -320,6 +335,10 @@ SIDEPOLICY_PATH_MODE=PathModified
 DISK_GC_TIMER=active
 DISK_GC_NEXT=n/a
 DISK_GC_SCRIPT=yes
+ADJ_AUDIT_TIMER=active
+ADJ_AUDIT_FULL_TIMER=active
+ADJ_AUDIT_BIN=yes
+ADJ_AUDIT_UNIT_FILES=2
 CARRIER_ACCTS=2
 CARRIER_BAD=none
 CARRIER_HOST_MAP=u_owner:10.77.0.2,u_friend:skip
@@ -382,6 +401,12 @@ if printf '%s' "$HOME_HEADERS" | grep -qi '^permissions-policy:.*camera=()'; the
 # 判据只消费布尔位与状态码，不回显 body（响应只含 5 个布尔 + build，无敏感字段）。
 WATCHDOG_TIMER="$(systemctl is-active quant-watchdog.timer 2>/dev/null || echo missing)"
 emit WATCHDOG_TIMER "$WATCHDOG_TIMER"
+# §ADJ-OPS（2026-12-26）：复权数据审计 timer 读数（第 24 探针判据）。
+emit ADJ_AUDIT_TIMER "$(systemctl is-active quant-adj-audit.timer 2>/dev/null | head -1 || echo missing)"
+emit ADJ_AUDIT_FULL_TIMER "$(systemctl is-active quant-adj-audit-full.timer 2>/dev/null | head -1 || echo missing)"
+if [ -x /opt/quant/dataload ]; then emit ADJ_AUDIT_BIN yes; else emit ADJ_AUDIT_BIN no; fi
+ADJ_AUDIT_UNIT_FILES="$(systemctl list-unit-files --all --no-legend 2>/dev/null | awk '$1 ~ /^quant-adj-audit(-full)?\.(service|timer)$/{n++} END{print n+0}')"
+emit ADJ_AUDIT_UNIT_FILES "${ADJ_AUDIT_UNIT_FILES:-0}"
 # §FLOW-INGEST-PUSH Stage 3：旧采集链退役读数（非 active + 原路径无 unit/二进制）
 # + 云端启用中的 flow_collector 数量（第 17 探针判据）。
 MONEYFLOW_TIMER="$(systemctl is-active quant-moneyflow.timer 2>/dev/null | head -1 || true)"

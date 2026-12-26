@@ -103,9 +103,10 @@ func TestReverseExtension(t *testing.T) {
 	for k := 0; k < 5; k++ {
 		panels = append(panels, mkStockPanel(dates, k))
 	}
-	top, rest, excess, _, tstat := reverseExtension(panels, []string{"f1", "f2"},
+	gs := reverseExtension(panels, []string{"f1", "f2"},
 		map[string]int{"f1": 1, "f2": 1}, map[string]float64{"f1": 0.5, "f2": 0.5},
 		DiscoverOpts{Horizon: 1, MinStocks: 3}, "", "")
+	top, rest, excess, tstat := gs.TopMean, gs.AllMean, gs.Excess, gs.T
 	if excess <= 0 {
 		t.Fatalf("反推泛化超额=%.4f 应为正（高分组跑赢非高分组）", excess)
 	}

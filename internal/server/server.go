@@ -151,6 +151,9 @@ type Server struct {
 	researchDB  *store.DB // B5 研究候选库（optimize 产出入库；web 审批读写）
 	researchDir string    // B5 应用目录（applied_rules.json 落盘处）
 
+	// §ADJ-OPS（2026-12-26）复权数据质量指标导出缓存（15s TTL；SetResearch 时失效）。
+	adjMetrics adjMetricsExporter
+
 	// §2026-10-24 研究进度快照：进度接口含多次全表统计，冷缓存可达数十秒。
 	// 用每 Server 独立缓存（不再用包级全局）+ 落盘快照 + 单飞重算：
 	//   - 新鲜（5min）直接返回；
@@ -341,6 +344,8 @@ func New(authMgr *auth.Manager, agg *display.Aggregator, cfg *config.Manager, rp
 func (s *Server) SetResearch(db *store.DB, dataDir string) {
 	s.researchDB = db
 	s.researchDir = dataDir
+	// §ADJ-OPS 研究库切换后使质量指标缓存立即失效，下一次抓取按新库重算。
+	s.adjMetrics.invalidate()
 	// §FLOW-INGEST-PUSH：启动对账只按最新完整 stock/final 快照补写 marker，
 	// 缺失/落后/不一致才写；晚于快照的 marker 一律不动（不覆盖更新日）。
 	if db != nil {
@@ -374,9 +379,6 @@ func (s *Server) marketDB() *store.DB {
 	}
 	return s.liveDB
 }
-
-// GetSSE 返回 SSE 事件推送器。
-func (s *Server) GetSSE() *SSEBroker { return s.sse }
 
 // registerRoutes 注册全部 HTTP 路由：
 // 认证/初始化（register/temp/login/setup）无需鉴权；业务 API 统一包一层 authMiddleware。
@@ -462,6 +464,8 @@ func (s *Server) registerRoutes() {
 	// §WS-L 维5 Prometheus text 导出（admin 鉴权，promtool 可校验）+ 阈值告警状态
 	s.mux.HandleFunc("GET /api/metrics/prometheus", s.strictPermMiddleware(auth.PermOpsAdmin, s.handlePrometheusMetrics))
 	s.mux.HandleFunc("GET /api/metrics/alerts", s.strictPermMiddleware(auth.PermOpsAdmin, s.handleAlertState))
+	// §ADJ-OPS（2026-12-26）只读复权数据质量看板快照（schema adj-quality/v1）。
+	s.mux.HandleFunc("GET /api/data_quality/adj", s.authMiddleware(s.handleDataQualityAdj))
 	s.mux.HandleFunc("GET /api/data_source_health", s.authMiddleware(s.handleDataSourceHealth))
 	s.mux.HandleFunc("GET /api/news_source_health", s.authMiddleware(s.handleNewsSourceHealth))
 	// §ANCHOR-FIRST W2：影子对照表只读面（admin；仅读账号目录，不触发取样/不写文件）。
@@ -907,12 +911,6 @@ func (s *Server) ServeListener(ln net.Listener) error {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.chain(s.muxWithJSONErrors()).ServeHTTP(w, r)
 }
-
-// GetServeMux 返回路由注册表。
-func (s *Server) GetServeMux() *http.ServeMux { return s.mux }
-
-// GetAuthManager 返回认证管理器。
-func (s *Server) GetAuthManager() *auth.Manager { return s.auth }
 
 // ── Auth handlers ──
 

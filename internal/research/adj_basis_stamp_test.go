@@ -51,9 +51,22 @@ func writeLibraryJSON(t *testing.T, dir, raw string) {
 	}
 }
 
+// configureTestAdjBasis 注入一份测试用动态复权口径（各 Apply*/IsAdjBasisStale 用例共用）。
+func configureTestAdjBasis(t *testing.T) AdjBasis {
+	t.Helper()
+	b, err := NewAdjBasis(AdjBaselineVersion, "dv-test-001", "0123456789abcdef")
+	if err != nil {
+		t.Fatalf("NewAdjBasis: %v", err)
+	}
+	ConfigureAdjBasis(b)
+	t.Cleanup(func() { ResetAdjBasis() })
+	return b
+}
+
 // TestApplyFactorRuleStampsAdjBasis 应用一条候选必须盖上当前口径戳，载入后判为新鲜。
 func TestApplyFactorRuleStampsAdjBasis(t *testing.T) {
 	resetStaleAdjPolicy(t)
+	basis := configureTestAdjBasis(t)
 	dir := t.TempDir()
 	c := &store.Candidate{ID: 11, Kind: "factor", Factors: `["Mom20"]`,
 		Weights: `{"weights":{"Mom20":1},"directions":{"Mom20":1},"buy_threshold":70}`, Horizon: 5, IR: 0.4}
@@ -64,14 +77,14 @@ func TestApplyFactorRuleStampsAdjBasis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"adj_basis": "`+AdjBaselineVersion+`"`) {
+	if !strings.Contains(string(raw), `"adj_basis": "`+basis.Tag+`"`) {
 		t.Fatalf("落盘条目未带口径戳: %s", raw)
 	}
 	entries, err := ListAppliedFactorRules(dir)
 	if err != nil {
 		t.Fatalf("载入失败: %v", err)
 	}
-	if len(entries) != 1 || entries[0].AdjBasis != AdjBaselineVersion || entries[0].StaleAdjBasis {
+	if len(entries) != 1 || entries[0].AdjBasis != basis.Tag || entries[0].StaleAdjBasis {
 		t.Fatalf("当前基线条目应判新鲜, got %+v", entries)
 	}
 	if got, _ := metrics.GetGauge("applied_factor_stale_basis_count"); got != 0 {
@@ -86,6 +99,7 @@ func TestApplyFactorRuleStampsAdjBasis(t *testing.T) {
 // TestLegacyEntryWithoutAdjBasisIsStale 无 adj_basis 字段的旧库文件：载入判 stale，且载入不改动文件。
 func TestLegacyEntryWithoutAdjBasisIsStale(t *testing.T) {
 	resetStaleAdjPolicy(t)
+	configureTestAdjBasis(t)
 	dir := t.TempDir()
 	legacy := `[{"id":"fac_1","name":"波动突破","enabled":true,"candidate_id":1,"applied_at":"2026-09-20 02:10:00",` +
 		`"factors":["AtrRatio14","Brk60","STOA","HL20"],"weights":{"AtrRatio14":0.25},"directions":{"AtrRatio14":1},` +
@@ -119,7 +133,8 @@ func TestLegacyEntryWithoutAdjBasisIsStale(t *testing.T) {
 // TestStaleAdjBasisShadowKeepsEnabled shadow（缺省处置）下 stale 条目仍在 enabled 集合：
 // 修口径这件事不得顺带改变实盘资金行为。
 func TestStaleAdjBasisShadowKeepsEnabled(t *testing.T) {
-	dir := withStaleLibrary(t)
+	basis := configureTestAdjBasis(t)
+	dir := withStaleLibrary(t, basis.Tag)
 	if got := ConfigureStaleAdjBasisAction("shadow"); got != StaleAdjBasisShadow {
 		t.Fatalf("shadow 归一失败: %s", got)
 	}
@@ -147,7 +162,8 @@ func TestStaleAdjBasisShadowKeepsEnabled(t *testing.T) {
 // TestStaleAdjBasisDisableFailsClose disable（fail-close）下 stale 条目被剔出 enabled 集合：
 // 只剩带当前戳的战法能产生新买入信号。这是本批的关键行为锁。
 func TestStaleAdjBasisDisableFailsClose(t *testing.T) {
-	dir := withStaleLibrary(t)
+	basis := configureTestAdjBasis(t)
+	dir := withStaleLibrary(t, basis.Tag)
 	if got := ConfigureStaleAdjBasisAction(StaleAdjBasisDisable); got != StaleAdjBasisDisable {
 		t.Fatalf("disable 归一失败: %s", got)
 	}
@@ -174,7 +190,7 @@ func TestStaleAdjBasisDisableFailsClose(t *testing.T) {
 }
 
 // withStaleLibrary 造一个含 1 条旧格式（stale）+ 1 条当前戳（fresh）的战法库，并复位处置策略。
-func withStaleLibrary(t *testing.T) string {
+func withStaleLibrary(t *testing.T, curTag string) string {
 	t.Helper()
 	resetStaleAdjPolicy(t)
 	dir := t.TempDir()
@@ -183,7 +199,7 @@ func withStaleLibrary(t *testing.T) string {
 		`"factors":["AtrRatio14"],"weights":{"AtrRatio14":1},"directions":{"AtrRatio14":1},"buy_threshold":72},`+
 		`{"id":"fac_2","name":"新基线战法","enabled":true,"candidate_id":2,`+
 		`"factors":["Mom20"],"weights":{"Mom20":1},"directions":{"Mom20":1},"buy_threshold":70,`+
-		`"adj_basis":"`+AdjBaselineVersion+`"}`+
+		`"adj_basis":"`+curTag+`"}`+
 		`]`)
 	entries, err := ListAppliedFactorRules(dir)
 	if err != nil || len(entries) != 2 {
@@ -199,6 +215,7 @@ func withStaleLibrary(t *testing.T) string {
 // 不写零 = 拿上一轮残值冒充当前状态（§DEADGAUGE 负锁③同族）。
 func TestStaleAdjBasisGaugeClearedOnEmptyLibrary(t *testing.T) {
 	resetStaleAdjPolicy(t)
+	configureTestAdjBasis(t)
 	dir := t.TempDir()
 	// 旧格式先造一条 stale（手工文件，无 adj_basis）
 	writeLibraryJSON(t, dir, `[{"id":"fac_3","name":"x","enabled":true,"factors":["Mom20"],`+

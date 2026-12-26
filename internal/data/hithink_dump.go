@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/parquet-go/parquet-go"
@@ -94,6 +95,27 @@ type HithinkDailyKRow struct {
 	Close    float64 // 收盘价（元）
 	Volume   float64 // 成交量（dump 口径＝股；入库 ÷100 换"手"，与 daily 对齐）
 	Turnover float64 // 成交额（§W7-D：单位由 ths_daily 量纲抽检读数判定，不再当作已核实事实）
+	Adjusted string  // 复权模式（§ADJ-HITHINK §5.1.3：透传 parquet adjusted 列，不回退丢弃）
+}
+
+// HithinkAdjModeNone 不复权模式（§ADJ §5.1.3：daily-k 全量回填只接受不复权行）。
+const HithinkAdjModeNone = "NONE"
+
+// NormalizeHithinkAdjMode 规范化复权模式枚举（去空格转大写）。
+func NormalizeHithinkAdjMode(s string) string {
+	return strings.ToUpper(strings.TrimSpace(s))
+}
+
+// DailyKDumpStats 日 K dump 解析统计（§ADJ-HITHINK §5.1.3）：
+// Adjusted 分布必须逐值计数并锁存到 manifest；异常行计数用于准入/隔离。
+type DailyKDumpStats struct {
+	Total      int            // 解析到的总行数（含 since 过滤前）
+	ByAdjusted map[string]int // 复权模式分布（去空格大写；空值记为 ""）
+	SkippedBad int            // 代码为空/收盘价<=0 等非法行
+	MinDate    string         // 有效行最早交易日
+	MaxDate    string         // 有效行最晚交易日
+	Codes      int            // 有效行涉及标的数
+	Years      map[string]int // 按年行数（yyyy）
 }
 
 // thsDumpDailyKRow parquet 物理行结构（列名与官方 schema 一致）。
@@ -116,25 +138,51 @@ type thsDumpDailyKRow struct {
 // StreamDailyKParquet 流式解析日 K parquet，逐行回调（内存占用恒定）。
 // since 非空时只回调 trade_date >= since 的行（yyyyMMdd 字典序比较）。
 func StreamDailyKParquet(path string, since string, cb func(HithinkDailyKRow) error) error {
+	_, err := StreamDailyKParquetWithStats(path, since, cb)
+	return err
+}
+
+// StreamDailyKParquetWithStats 流式解析日 K parquet 并返回 Adjusted 分布等统计。
+// §ADJ-HITHINK §5.1.3：adjusted 列必须透传（回调可见）且逐值计数；since 只截断回调，
+// Adjusted 分布统计覆盖整个 dump 文件。
+func StreamDailyKParquetWithStats(path string, since string, cb func(HithinkDailyKRow) error) (DailyKDumpStats, error) {
+	st := DailyKDumpStats{ByAdjusted: map[string]int{}, Years: map[string]int{}}
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return st, err
 	}
 	defer f.Close()
 	rd := parquet.NewReader(f)
+	codeSet := map[string]bool{}
 	for {
 		var raw thsDumpDailyKRow
 		if err := rd.Read(&raw); err != nil {
 			if err.Error() == "EOF" || err == io.EOF {
-				return nil
+				break
 			}
-			return err
+			return st, err
 		}
-		date := ParseHithintMs(raw.DateMs)
-		if since != "" && date < since {
+		st.Total++
+		mode := NormalizeHithinkAdjMode(raw.Adjusted)
+		st.ByAdjusted[mode]++
+		if raw.ThsCode == "" || raw.ClosePrice <= 0 {
+			st.SkippedBad++
 			continue
 		}
-		if raw.ThsCode == "" || raw.ClosePrice <= 0 {
+		date := ParseHithintMs(raw.DateMs)
+		if date != "" {
+			if st.MinDate == "" || date < st.MinDate {
+				st.MinDate = date
+			}
+			if date > st.MaxDate {
+				st.MaxDate = date
+			}
+			if len(date) >= 4 {
+				st.Years[date[:4]]++
+			}
+		}
+		codeSet[raw.ThsCode] = true
+		if since != "" && date < since {
 			continue
 		}
 		if err := cb(HithinkDailyKRow{
@@ -142,10 +190,13 @@ func StreamDailyKParquet(path string, since string, cb func(HithinkDailyKRow) er
 			Open: raw.OpenPrice, High: raw.HighPrice,
 			Low: raw.LowPrice, Close: raw.ClosePrice,
 			Volume: raw.Volume, Turnover: raw.Turnover,
+			Adjusted: mode,
 		}); err != nil {
-			return err
+			return st, err
 		}
 	}
+	st.Codes = len(codeSet)
+	return st, nil
 }
 
 var _ = time.Second // 占位保留（限速器在客户端内）
@@ -199,21 +250,4 @@ func StreamAdjFactorsParquet(path string, cb func(HithinkAdjEvent) error) error 
 			return err
 		}
 	}
-}
-
-// AdjMultiplier 单个除权事件的后复权因子乘数（>1，随分红/送转递增，与 baostock 口径一致）。
-//
-// 除权除息参考价 ref=(前收盘 − 每股现金分红 + 配股价×配股比) ÷ (1 + 送股比 + 配股比)。
-// 原始价在除权日按 ref 跳低开盘；后复权要求数列连续 ⇒ 因子须按 前收盘/ref 同比例跳升：
-// multiplier = 前收盘 ÷ ref（首版实现曾写成 ref/前收盘 导致因子反向缩小的实录教训）。
-// English: per-event hfq multiplier = prevClose / ex-reference-price (>1 for dividends).
-func AdjMultiplier(prevClose, dividend, bonusRatio, allotRatio, allotPrice float64) float64 {
-	if prevClose <= 0 {
-		return 1
-	}
-	ref := (prevClose - dividend + allotPrice*allotRatio) / (1 + bonusRatio + allotRatio)
-	if ref <= 0 {
-		return 1
-	}
-	return prevClose / ref
 }

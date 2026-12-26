@@ -10,6 +10,7 @@ package engine
 import (
 	"math"
 	"path/filepath"
+	"quant-trading-v2/internal/testutil"
 	"testing"
 	"time"
 
@@ -40,11 +41,26 @@ func openDayBarsDB(t *testing.T) *store.DB {
 	if _, err := db.InsertRows("daily", store.TableColumns("daily"), rows); err != nil {
 		t.Fatalf("InsertRows daily: %v", err)
 	}
-	if _, err := db.InsertRows("adj_factor", store.TableColumns("adj_factor"), []map[string]any{
-		{"ts_code": "600519.SH", "trade_date": dates[0], "adj_factor": 2.0},
-	}); err != nil {
-		t.Fatalf("InsertRows adj_factor: %v", err)
+	// 新口径：ths_daily + 标准事件。首日之前补一根边界日，并在 dates[0] 落 BonusRatio=1.0
+	// 的除权事件，使窗口内 5 根 hfq 价一致为原始价的 2 倍（与旧 adj_factor=2.0 夹具等价）。
+	parsed, perr := time.Parse("20060102", dates[0])
+	if perr != nil {
+		t.Fatalf("解析 dates[0] 失败: %v", perr)
 	}
+	boundary := parsed.AddDate(0, 0, -800).Format("20060102")
+	thsRows := make([]store.ThsDailyRow, 0, len(dates)+1)
+	thsRows = append(thsRows, store.ThsDailyRow{
+		TsCode: "600519.SH", TradeDate: boundary,
+		Open: 10, High: 11, Low: 9, Close: 10, Vol: 100, Amount: 1000,
+	})
+	for _, d := range dates {
+		thsRows = append(thsRows, store.ThsDailyRow{
+			TsCode: "600519.SH", TradeDate: d,
+			Open: 10, High: 11, Low: 9, Close: 10, Vol: 100, Amount: 1000,
+		})
+	}
+	events := []store.ThsAdjEvent{{TsCode: "600519.SH", ExDate: dates[0], BonusRatio: 1.0}}
+	testutil.SeedThsAdjFixture(t, db, thsRows, events, "adj-engine-daybars-001")
 	return db
 }
 

@@ -18,12 +18,13 @@ import (
 
 // TestStrictPolicyByteIdentical strict 下断点键与"不传口径位"完全一致（默认即现行为）。
 func TestStrictPolicyByteIdentical(t *testing.T) {
+	marker := testBasisFor("dv-a", "evhash001").Marker
 	base := discoveryResumeKey("20200101", "20260821", 5, 20, 60,
-		[]string{"FlowToday", "Mom20"}, []string{"600519.SH"}, nil, "strict", "legacy-split/0/0/0/0/0", "grid/0")
+		[]string{"FlowToday", "Mom20"}, []string{"600519.SH"}, nil, "strict", "legacy-split/0/0/0/0/0", "grid/0", marker)
 	// 用 resumeTagsOf 的 strict 归一结果造第二把键，二者必须逐字相同。
 	align, wf, sm := resumeTagsOf(DiscoverOpts{AvailabilityPolicy: "strict"})
 	again := discoveryResumeKey("20200101", "20260821", 5, 20, 60,
-		[]string{"Mom20", "FlowToday"}, []string{"600519.SH"}, nil, align, wf, sm)
+		[]string{"Mom20", "FlowToday"}, []string{"600519.SH"}, nil, align, wf, sm, marker)
 	if base != again {
 		t.Fatalf("strict 下断点键必须逐字节一致（因子顺序无关）：\n%s\n%s", base, again)
 	}
@@ -31,10 +32,11 @@ func TestStrictPolicyByteIdentical(t *testing.T) {
 
 // TestAlignPolicyRotatesKey align 必须与 strict 不同键（否则旧缓存被复用，对齐等于没做）。
 func TestAlignPolicyRotatesKey(t *testing.T) {
+	marker := testBasisFor("dv-a", "evhash001").Marker
 	strict := discoveryResumeKey("20200101", "20260821", 5, 20, 60,
-		[]string{"FlowToday"}, []string{"600519.SH"}, nil, "strict", "legacy-split/0/0/0/0/0", "grid/0")
+		[]string{"FlowToday"}, []string{"600519.SH"}, nil, "strict", "legacy-split/0/0/0/0/0", "grid/0", marker)
 	align := discoveryResumeKey("20200101", "20260821", 5, 20, 60,
-		[]string{"FlowToday"}, []string{"600519.SH"}, nil, "align", "legacy-split/0/0/0/0/0", "grid/0")
+		[]string{"FlowToday"}, []string{"600519.SH"}, nil, "align", "legacy-split/0/0/0/0/0", "grid/0", marker)
 	if strict == align {
 		t.Fatalf("align 与 strict 断点键相同（缓存不会失效）")
 	}
@@ -45,14 +47,15 @@ func TestAlignPolicyRotatesKey(t *testing.T) {
 
 // TestAlignTagOrder al 位在 panelAssemblyTag 之前，adjBasisTag 仍在末尾（位置契约）。
 func TestAlignTagOrder(t *testing.T) {
+	marker := testBasisFor("dv-a", "evhash001").Marker
 	k := discoveryResumeKey("20200101", "20260821", 5, 20, 60,
-		[]string{"FlowToday"}, []string{"600519.SH"}, nil, "align", "legacy-split/0/0/0/0/0", "grid/0")
+		[]string{"FlowToday"}, []string{"600519.SH"}, nil, "align", "legacy-split/0/0/0/0/0", "grid/0", marker)
 	ai := strings.Index(k, "|al")
 	pi := strings.Index(k, panelAssemblyTag)
 	if ai < 0 || pi < 0 || ai > pi {
 		t.Fatalf("al 口径位必须排在 panelAssemblyTag 之前：%s", k)
 	}
-	if !strings.HasSuffix(k, adjBasisTag) {
+	if !strings.HasSuffix(k, marker) {
 		t.Fatalf("断点键必须以复权口径位结尾（TrimSuffix 造旧键依赖此形状）：%s", k)
 	}
 }

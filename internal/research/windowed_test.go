@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"path/filepath"
+	"quant-trading-v2/internal/testutil"
 	"regexp"
 	"strconv"
 	"testing"
@@ -47,8 +48,7 @@ func seedWindowDB(t *testing.T) *store.DB {
 	// 6 只股票，每只 k 不同（k 越大，收益越高，因子有效）
 	// English: 6 stocks, each with a different k (larger k → higher returns, factor effective)
 	dailyCols := []string{"ts_code", "trade_date", "open", "high", "low", "close", "vol", "amount"}
-	adjCols := []string{"ts_code", "trade_date", "adj_factor"}
-	var dailyRows, adjRows []map[string]any
+	var dailyRows []map[string]any
 	for k := 0; k < 6; k++ {
 		code := fmt.Sprintf("00000%d.SZ", k)
 		close := 100.0
@@ -60,15 +60,12 @@ func seedWindowDB(t *testing.T) *store.DB {
 				"open": close - 0.1, "high": close + 0.5, "low": close - 0.2,
 				"close": close, "vol": 1000, "amount": close * 1000 * 100,
 			})
-			adjRows = append(adjRows, map[string]any{"ts_code": code, "trade_date": dd, "adj_factor": 1.0})
 		}
 	}
 	if _, err := db.InsertRows("daily", dailyCols, dailyRows); err != nil {
 		t.Fatalf("插入 daily 失败: %v", err)
 	}
-	if _, err := db.InsertRows("adj_factor", adjCols, adjRows); err != nil {
-		t.Fatalf("插入 adj_factor 失败: %v", err)
-	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 
 	// stocks 表：StockCodes 从该表读取——此前缺失导致依赖它的测试空转（0 只股票 0==0 假通过）
 	// English: seed the stocks table too — StockCodes reads it; without rows some tests passed vacuously.
@@ -234,22 +231,23 @@ func datesEnd(db *store.DB) string {
 
 // TestDiscoveryResumeKeyAndCkpt 断点键稳定性/参数敏感性与窗口缓存往返。
 func TestDiscoveryResumeKeyAndCkpt(t *testing.T) {
-	base := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"B", "A"}, []string{"600000.SH"}, nil, "", "", "")
-	same := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil, "", "", "")
+	marker := testBasisFor("dv-a", "evhash001").Marker
+	base := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"B", "A"}, []string{"600000.SH"}, nil, "", "", "", marker)
+	same := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil, "", "", "", marker)
 	if base != same {
 		t.Fatal("因子池顺序不应影响 resume_key")
 	}
-	diff := discoveryResumeKey("20230101", "20260822", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil, "", "", "")
+	diff := discoveryResumeKey("20230101", "20260822", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, nil, "", "", "", marker)
 	if diff == base {
 		t.Fatal("区间变更必须换 key（旧缓存自动失效）")
 	}
 	// §F4 已驳回组合参与 key：新增排除必须失效旧断点缓存（否则复用的贪心结果绕过排除）。
 	// English: §F4 excluded combos participate in the key — adding exclusions must invalidate the cache.
-	d2 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"Brk60"}}, "", "", "")
+	d2 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"Brk60"}}, "", "", "", marker)
 	if d2 == base {
 		t.Fatal("已驳回组合加入必须换 key")
 	}
-	d3 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"A"}, {"B"}}, "", "", "")
+	d3 := discoveryResumeKey("20230101", "20260821", 5, 20, 60, []string{"A", "B"}, []string{"600000.SH"}, [][]string{{"A"}, {"B"}}, "", "", "", marker)
 	if d3 == d2 {
 		t.Fatal("已驳回组合集合不同必须换 key")
 	}

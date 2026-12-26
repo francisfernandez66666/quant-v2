@@ -12,6 +12,7 @@
 package engine
 
 import (
+	"quant-trading-v2/internal/testutil"
 	"testing"
 
 	"quant-trading-v2/internal/store"
@@ -26,6 +27,9 @@ func openClusterTestDB(t *testing.T, name string, withRows bool) *store.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	if !withRows {
+		// 空表也需装配路由，否则 HfqBars 会以 ErrAdjSourceNotReady 报错（与「没有行」语义不同）。
+		store.ConfigureSource("hithink", true)
+		t.Cleanup(func() { store.ConfigureSource("", false) })
 		return db
 	}
 	dates := dayBarsTestDates()
@@ -40,6 +44,7 @@ func openClusterTestDB(t *testing.T, name string, withRows bool) *store.DB {
 	if _, err := db.InsertRows("daily", store.TableColumns("daily"), rows); err != nil {
 		t.Fatalf("InsertRows daily: %v", err)
 	}
+	testutil.SeedThsFromDaily(t, db, "adj-engine-cluster-001")
 	return db
 }
 

@@ -1,0 +1,11 @@
+# quant-adj-audit.timer — 交易日 19:10 复权增量审计（§ADJ-OPS 2026-12-26）。
+[Unit]
+Description=Quant adjustment factor incremental audit schedule (Mon-Fri 19:10)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 19:10:00
+Persistent=true
+Unit=quant-adj-audit.service
+
+[Install]
+WantedBy=timers.target

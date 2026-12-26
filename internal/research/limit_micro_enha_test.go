@@ -6,6 +6,7 @@ package research
 import (
 	"math"
 	"path/filepath"
+	"quant-trading-v2/internal/testutil"
 	"testing"
 
 	"quant-trading-v2/internal/factor"
@@ -29,7 +30,7 @@ func seedLuDB(t *testing.T) *store.DB {
 	if _, err := db.InsertRows("trade_cal", []string{"cal_date", "is_open"}, cal); err != nil {
 		t.Fatal(err)
 	}
-	var daily, adj, stockRows []map[string]any
+	var daily, stockRows []map[string]any
 	for k, code := range []string{"000001.SZ", "000002.SZ"} {
 		for i, d := range dates {
 			close := 10.0 + float64(i+k)
@@ -38,16 +39,13 @@ func seedLuDB(t *testing.T) *store.DB {
 				"open": close, "high": close + 0.1, "low": close - 0.1,
 				"close": close, "vol": 10000, "amount": close * 10000,
 			})
-			adj = append(adj, map[string]any{"ts_code": code, "trade_date": d, "adj_factor": 1.0})
 		}
 		stockRows = append(stockRows, map[string]any{"ts_code": code, "name": "测试", "industry": "测试"})
 	}
 	if _, err := db.InsertRows("daily", []string{"ts_code", "trade_date", "open", "high", "low", "close", "vol", "amount"}, daily); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.InsertRows("adj_factor", []string{"ts_code", "trade_date", "adj_factor"}, adj); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 	if _, err := db.InsertRows("stocks", []string{"ts_code", "name", "industry"}, stockRows); err != nil {
 		t.Fatal(err)
 	}

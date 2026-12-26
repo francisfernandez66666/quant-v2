@@ -86,7 +86,7 @@ func main() {
 	if len(args) < 1 {
 		// 子命令清单必须与下面的 switch 同面：旧文案只列到 amount-check，
 		// 让人以为 hithink-sync/ths-backfill 不存在只能去读源码——文案过时比缺失更难查。
-		log.Fatalf("用法: dataload [flags] <full|daily|dailybasic|meta-dates|finance|bars ts_code|verify|amount-check|hithink-sync|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank|calendar>")
+		log.Fatalf("用法: dataload [flags] <full|daily|dailybasic|meta-dates|finance|bars ts_code|verify|amount-check|hithink-sync|adj-audit|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank|calendar>")
 	}
 	cmd := args[0]
 
@@ -242,26 +242,9 @@ func main() {
 			log.Fatalf("meta-dates 失败: %v", err)
 		}
 	case "adjfactor":
-		// 专项补齐复权因子（baostock）：daily 已满但 adj_factor 单独缺失时使用。
-		// 支持 --codes 研究池文件（每行一个 ts_code），只补清单内股票。
-		// （adjfactor backfills the adj_factor table when daily is current but factors are missing.
-		// With --codes it processes only the listed stocks.）
-		codes := make([]string, 0)
-		var err error
-		if *codesFile != "" {
-			codes, err = readCodesFile(*codesFile)
-			if err != nil {
-				log.Fatalf("读取 codes 文件失败: %v", err)
-			}
-		} else {
-			codes, err = db.StockCodes()
-			if err != nil {
-				log.Fatalf("读取股票列表失败: %v", err)
-			}
-		}
-		if err := bsLoadAdjFactor(db, bsClient, codes, *start, *end); err != nil {
-			log.Fatalf("adjfactor 失败: %v", err)
-		}
+		// §ADJ-HITHINK §5.1.6：旧 adj_factor 已归档，禁止任何路径再写 Tushare/baostock 复权因子；
+		// 复权体系由 hithink-sync（daily-k / adjustment-factors / adj-rebuild）与 adj-audit 管理。
+		log.Fatalf("旧 adj_factor 已归档，复权由 hithink 重建/审计命令管理（hithink-sync/adj-audit）")
 	case "finance":
 		codes, err := db.StockCodes()
 		if *codesFile != "" {
@@ -290,6 +273,11 @@ func main() {
 		// 增量导入：delta 文件按表 INSERT OR REPLACE 幂等合入（云端侧执行）。
 		// English: delta import — upserts the delta file per table (run on the cloud side).
 		cmdImportDelta(db, args[1:])
+	case "adj-audit":
+		// §ADJ-HITHINK §5.8：复权因子审计/影子对账（统一入口，失败非零退出）。
+		if err := cmdAdjAudit(db, args[1:]); err != nil {
+			log.Fatalf("adj-audit 失败: %v", err)
+		}
 	case "hithink-sync":
 		// §同花顺（新）主源同步：dump 拉取 → 流式解析 → ths_daily 幂等入库。
 		cmdHithinkSync(db, args[1:])
@@ -427,7 +415,7 @@ func loadIndex(db *store.DB, token, start, end string) error {
 	return nil
 }
 
-// runDaily 按交易日增量装载行情类表（daily/adj_factor/daily_basic/stk_limit）。
+// runDaily 按交易日增量装载行情类表（daily/daily_basic/stk_limit；旧 adj_factor 已退役）。
 // 断点续传：从各表全局最近交易日之后的下一个交易日开始。
 // （runDaily incrementally loads bar-like tables by trade date, resuming after the
 // latest globally-loaded date per table.）
@@ -453,12 +441,7 @@ func runDaily(db *store.DB, token, start, end string) error {
 		table string
 		fetch func(string) ([]data.TushareRow, error)
 	}
-	seq := []tbl{
-		{"daily", c.DailyByDate},
-		{"adj_factor", c.AdjFactorByDate},
-		{"daily_basic", c.DailyBasicByDate},
-		{"stk_limit", c.StkLimitByDate},
-	}
+	seq := buildRunDailySeq(c)
 	for _, t := range seq {
 		maxD, err := db.MaxTradeDateAll(t.table)
 		if err != nil {
@@ -483,6 +466,21 @@ func runDaily(db *store.DB, token, start, end string) error {
 		log.Printf("[dataload] §IDX-NIGHTLY 指数尾段刷新失败（不回滚行情类）: %v", err)
 	}
 	return nil
+}
+
+// buildRunDailySeq 返回 runDaily 的行情表序列（独立成函数便于单测锁定旧 adj_factor 不在内）。
+func buildRunDailySeq(c *data.TushareClient) []struct {
+	table string
+	fetch func(string) ([]data.TushareRow, error)
+} {
+	return []struct {
+		table string
+		fetch func(string) ([]data.TushareRow, error)
+	}{
+		{"daily", c.DailyByDate},
+		{"daily_basic", c.DailyBasicByDate},
+		{"stk_limit", c.StkLimitByDate},
+	}
 }
 
 // loadByDate 逐交易日拉取并写入某行情表，每 50 天输出一次进度。

@@ -155,19 +155,6 @@ func (d *DB) ThsDatesSince(tsCode, since string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// LegacyAdjFactorAt 旧 baostock 表在某标的≤date 的最近累计因子（窗口基线衔接用）。
-func (d *DB) LegacyAdjFactorAt(tsCode, date string) (float64, bool, error) {
-	var f sql.NullFloat64
-	err := d.db.QueryRow(`SELECT adj_factor FROM adj_factor WHERE ts_code=? AND trade_date<=? ORDER BY trade_date DESC LIMIT 1`, tsCode, date).Scan(&f)
-	if err == sql.ErrNoRows || (err == nil && (!f.Valid || f.Float64 <= 0)) {
-		return 1, false, nil
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	return f.Float64, true, nil
-}
-
 // ThsAllCodes ths_daily 全部去重标的（复权因子逐日物化需遍历全代码——无事件标的也要
 // 物化恒等基线行，保证引擎级原子切换时任一代码都有完整因子覆盖）。
 func (d *DB) ThsAllCodes() ([]string, error) {
@@ -186,7 +173,7 @@ func (d *DB) ThsAllCodes() ([]string, error) {
 	return out, rows.Err()
 }
 
-// TestRouting 验证用（同包测试辅助）：构造双源数据。
+// TestRouting 验证用（同包测试辅助）：构造双源数据（ths_daily 自洽 + 旧 daily 干扰行）。
 func setupRoutingFixture(d *DB) error {
 	if err := d.migrate(); err != nil {
 		return err
@@ -198,17 +185,20 @@ func setupRoutingFixture(d *DB) error {
 	if _, err := d.UpsertThsDailyRows(rows); err != nil {
 		return err
 	}
-	// 旧表写入不同价格（可区分来源）
+	if _, err := d.ReplaceThsAdjEvents("ths_adj_events", []ThsAdjEventRecord{{
+		ThsAdjEvent: ThsAdjEvent{TsCode: "000001.SZ", ExDate: "20260821", BonusRatio: 0.5},
+	}}); err != nil {
+		return err
+	}
+	if _, err := d.RebuildThsAdjFactors(ThsAdjRebuildOpts{
+		Codes: []string{"000001.SZ"}, FromStage: false, DataVersion: "adj-route-001",
+	}); err != nil {
+		return err
+	}
+	// 旧表写入不同价格（可区分来源，验证读侧不再回退旧表）
 	if _, err := d.db.Exec(`INSERT OR REPLACE INTO daily (ts_code, trade_date, open, high, low, close, vol, amount)
 		VALUES ('000001.SZ','20260820',99,99,99,99,999,999),
 		       ('000001.SZ','20260821',98,98,98,98,998,998)`); err != nil {
-		return err
-	}
-	// 因子逐日全覆盖（与物化保证一致：每个 ths_daily 日期都有因子行）
-	if _, err := d.UpsertThsAdjFactorRows([]ThsAdjFactorRow{
-		{TsCode: "000001.SZ", TradeDate: "20260820", Factor: 1.5},
-		{TsCode: "000001.SZ", TradeDate: "20260821", Factor: 1.5},
-	}); err != nil {
 		return err
 	}
 	return nil

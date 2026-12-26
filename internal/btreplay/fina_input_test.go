@@ -10,6 +10,7 @@ package btreplay
 
 import (
 	"path/filepath"
+	"quant-trading-v2/internal/testutil"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +225,7 @@ func TestFinaInputCollectWired(t *testing.T) {
 	if _, err := db.InsertRows("daily", store.TableColumns("daily"), bars); err != nil {
 		t.Fatalf("seed daily: %v", err)
 	}
+	testutil.SeedThsFromDaily(t, db, "adj-btreplay-fina-001")
 	dir := t.TempDir()
 	writeLibraryFile(t, dir, "applied_factors.json", factorEntryJSON(t, "fac_950", true, "ROE"))
 

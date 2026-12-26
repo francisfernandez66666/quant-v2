@@ -5,6 +5,7 @@ package research
 import (
 	"fmt"
 	"math"
+	"quant-trading-v2/internal/testutil"
 	"testing"
 
 	"quant-trading-v2/internal/factor"
@@ -172,8 +173,7 @@ func seedReversalWindowDB(t *testing.T) *store.DB {
 		t.Fatalf("插入 trade_cal 失败: %v", err)
 	}
 	dailyCols := []string{"ts_code", "trade_date", "open", "high", "low", "close", "vol", "amount"}
-	adjCols := []string{"ts_code", "trade_date", "adj_factor"}
-	var dailyRows, adjRows, stockRows []map[string]any
+	var dailyRows, stockRows []map[string]any
 	for k := 0; k < 6; k++ {
 		code := fmt.Sprintf("00000%d.SZ", k)
 		stockRows = append(stockRows, map[string]any{"ts_code": code, "name": "测试", "industry": "测试"})
@@ -185,15 +185,12 @@ func seedReversalWindowDB(t *testing.T) *store.DB {
 				"open": close - 0.1, "high": close + 0.5, "low": close - 0.2,
 				"close": close, "vol": 1000, "amount": close * 1000 * 100,
 			})
-			adjRows = append(adjRows, map[string]any{"ts_code": code, "trade_date": dd, "adj_factor": 1.0})
 		}
 	}
 	if _, err := db.InsertRows("daily", dailyCols, dailyRows); err != nil {
 		t.Fatalf("插入 daily 失败: %v", err)
 	}
-	if _, err := db.InsertRows("adj_factor", adjCols, adjRows); err != nil {
-		t.Fatalf("插入 adj_factor 失败: %v", err)
-	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 	if _, err := db.InsertRows("stocks", []string{"ts_code", "name", "industry"}, stockRows); err != nil {
 		t.Fatalf("插入 stocks 失败: %v", err)
 	}

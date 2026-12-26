@@ -146,7 +146,24 @@ func (s *Server) handleResearchLibrary(w http.ResponseWriter, r *http.Request) {
 			OpenPositions: openPositionsFor(held, e.ID, e.Name),
 		})
 	}
-	writeJSON(w, 200, map[string]any{"library": out})
+	// §ADJ-DYN-BASIS：只读回传当前完整动态口径 tag（缺省时为空串 + 解析错误，不拿静态常量冒充）。
+	resp := map[string]any{"library": out}
+	var curTag, curDV string
+	var basisErr string
+	if cur, ok := research.CurrentAdjBasis(); ok {
+		curTag = cur.Tag
+		curDV = cur.DataVersion
+	} else if e := research.AdjBasisResolutionError(); e != nil {
+		basisErr = e.Error()
+	} else {
+		basisErr = research.ErrAdjBasisUnavailable.Error()
+	}
+	resp["adj_basis_current"] = curTag
+	resp["adj_basis_data_version"] = curDV
+	if basisErr != "" {
+		resp["basis_resolution_error"] = basisErr
+	}
+	writeJSON(w, 200, resp)
 }
 
 // openPositionCounts 取"当前开放持仓按策略键计数"（§EXIT-RETAIN）：

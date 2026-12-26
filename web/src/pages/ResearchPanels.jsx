@@ -1,8 +1,262 @@
 // ── 自动研究页面渲染片段（自 Research.jsx 拆出；保持 data-testid 与业务语义不变） ──
 import React from 'react'
+import { Tag } from 'tdesign-react'
+import { CURRENT_ADJ_BASELINE, fmtExcess } from './ResearchHelpers.jsx'
+
+// §5.6.5 动态口径视图：优先取候选级字段，缺失时回落到候选列表响应级 adjMeta。
+// 绝不用静态基线常量冒充后端返回的完整动态 tag；解析失败按 fail-closed 显示「口径未解析」。
+export function adjBasisView(c, adjMeta) {
+  const item = c || {}
+  const meta = adjMeta || {}
+  const cur = item.adj_basis_current || meta.adj_basis_current || ''
+  const dv = item.adj_data_version || meta.adj_data_version || ''
+  const tail = (item.adj_tail_seq !== undefined && item.adj_tail_seq !== null && item.adj_tail_seq !== '')
+    ? item.adj_tail_seq
+    : ((meta.adj_tail_seq !== undefined && meta.adj_tail_seq !== null && meta.adj_tail_seq !== '') ? meta.adj_tail_seq : '')
+  const err = item.basis_resolution_error || meta.basis_resolution_error || ''
+  const stale = item.stale_adj_basis === true
+  return { cur, dv, tail, err, stale, unresolved: !!err || !cur }
+}
+
+// 只读口径行：显示完整动态 tag / 数据版本 / tail_seq，并单独提示静态基线与失效状态。
+export function AdjBasisLine({ candidate, adjMeta }) {
+  const v = adjBasisView(candidate, adjMeta)
+  return (
+    <div data-testid="adj-basis-line" style={{ fontSize: 12, color: 'var(--app-muted)', margin: '4px 0', lineHeight: 1.6 }}>
+      <span style={{ marginRight: 8 }}>口径：</span>
+      {v.unresolved ? (
+        <span style={{ color: 'var(--app-up)', fontWeight: 600 }}>
+          口径未解析（fail-closed）{v.err ? '：' + v.err : ''}
+        </span>
+      ) : (
+        <span>
+          <code style={{ fontSize: 11 }}>{v.cur}</code>
+          <span style={{ marginLeft: 8 }}>数据版本 {v.dv || '—'}</span>
+          <span style={{ marginLeft: 8 }}>tail_seq {v.tail === '' ? '—' : v.tail}</span>
+        </span>
+      )}
+      <span style={{ marginLeft: 8 }}>静态基线 {CURRENT_ADJ_BASELINE}</span>
+      {v.stale && (
+        <span style={{ marginLeft: 8, color: 'var(--app-up)' }}>基线口径已失效</span>
+      )}
+    </div>
+  )
+}
+
+// §5.17.3 自动裁决只读徽标映射：后端 auto_decision 枚举 → 文案/主题；
+// 人工已裁决（decision_source=manual 或 manual_decided_at 非空）优先显示覆盖提示。
+export function autoDecisionView(c) {
+  const item = c || {}
+  const manual = item.decision_source === 'manual' || !!item.manual_decided_at
+  const code = item.auto_decision || ''
+  if (manual) return { label: '人工已裁决（覆盖自动）', theme: 'primary', code, manual }
+  if (code === 'auto_approved') return { label: '自动通过（B4 > 0）', theme: 'success', code, manual }
+  if (code === 'auto_rejected') return { label: '自动驳回（B4 < 0）', theme: 'danger', code, manual }
+  if (code === 'skipped_zero') return { label: '未自动裁决：==0', theme: 'warning', code, manual }
+  if (code === 'skipped_no_metric' || code === 'skipped_ineligible') {
+    return { label: '未自动裁决：缺指标/质量异常/旧口径', theme: 'warning', code, manual }
+  }
+  return { label: '', theme: 'default', code: '', manual }
+}
+
+// 候选 B4 主指标：优先 reason 里追加式最新回测超额，其次才接受已回填的非零 avg_excess；
+// 缺测保持 null，绝不拿 0 或发现期反推数冒充。
+function b4MainValue(c, p) {
+  const item = c || {}
+  const fromReason = p && typeof p.b4Excess === 'function' ? p.b4Excess(item) : null
+  if (fromReason !== null && fromReason !== undefined && !isNaN(fromReason)) return Number(fromReason)
+  const avg = Number(item.avg_excess)
+  if (item.avg_excess !== undefined && item.avg_excess !== null && Number.isFinite(avg) && (item.b4_status === 'ok' || avg !== 0)) {
+    return avg
+  }
+  return null
+}
+
+// 自动裁决依据区：只读展示数据版本/B4 主指标/horizon 与质量告警；旧响应缺字段全部降级为占位不崩。
+export function AutoDecisionNote({ candidate, p }) {
+  const c = candidate || {}
+  const badge = autoDecisionView(c)
+  const dv = c.b4_data_version || ''
+  const val = b4MainValue(c, p)
+  const horizon = c.b4_horizon || c.horizon || ''
+  const bad = Number(c.b4_bad_adj_stocks) || 0
+  const skipped = Number(c.b4_skipped_events_bad_adj) || 0
+  const fmtEx = p && typeof p.fmtExcess === 'function' ? p.fmtExcess : (v) => (v === null || v === undefined || isNaN(v) ? '—' : Number(v).toFixed(2) + '%')
+  const hasAny = badge.label || c.b4_data_version || c.b4_status || c.auto_decision || c.manual_decided_at || c.decision_source
+  if (!hasAny && bad <= 0 && skipped <= 0) return null
+  return (
+    <div data-testid="auto-decision-note" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', margin: '4px 0', fontSize: 12 }}>
+      {badge.label && <span data-testid="auto-decision-badge"><Tag theme={badge.theme}>{badge.label}</Tag></span>}
+      {(c.b4_data_version || c.b4_status || c.auto_decision || c.manual_decided_at) && (
+        <span style={{ color: 'var(--app-muted)' }}>
+          判定依据：当前数据版本 {dv || '—'} · B4 主指标 {val === null ? '—' : fmtEx(val)} · h={horizon === '' ? '—' : horizon} · 人工可覆盖
+        </span>
+      )}
+      {(bad > 0 || skipped > 0) && (
+        <span data-testid="auto-decision-quality-warning"><Tag theme="danger">质量告警：坏复权股 {bad} / 跳过事件 {skipped}</Tag></span>
+      )}
+    </div>
+  )
+}
+
+// 从 reason 提取 B4 诊断键值（回测中位/头部贡献），仅展示存在项。
+function b4DiagLines(c) {
+  const reason = (c && c.reason) || ''
+  const out = []
+  const med = reason.match(/回测中位=(-?\d+\.?\d*)/)
+  if (med) out.push('回测中位 ' + med[1])
+  const top = reason.match(/头部贡献=([^\s]+)/)
+  if (top) out.push('头部贡献 ' + top[1])
+  return out
+}
+
+// 读取数值时兼容 snake_case 与 Go 默认导出的大小写字段名。
+function pickNum(obj, keys) {
+  if (!obj) return null
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') {
+      const n = Number(obj[k])
+      if (Number.isFinite(n)) return n
+    }
+  }
+  return null
+}
+
+function pickStr(obj, keys) {
+  if (!obj) return ''
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return String(obj[k])
+  }
+  return ''
+}
+
+function pickBool(obj, keys) {
+  if (!obj) return undefined
+  for (const k of keys) {
+    if (typeof obj[k] === 'boolean') return obj[k]
+  }
+  return undefined
+}
+
+// 从 AvgExcess（map/数组/单值）按 horizon 取 B4 主指标；缺测返回 null 不伪造 0。
+function horizonValue(m, h) {
+  if (m === null || m === undefined) return null
+  if (typeof m === 'number') return Number.isFinite(m) ? m : null
+  if (Array.isArray(m)) {
+    const v = h === '' || h === undefined ? m[0] : m[Number(h)]
+    return typeof v === 'number' && Number.isFinite(v) ? v : null
+  }
+  if (typeof m === 'object') {
+    const keys = [String(h), Number(h), String(h === '' ? 5 : h)]
+    for (const k of keys) {
+      if (m[k] !== undefined && m[k] !== null && Number.isFinite(Number(m[k]))) return Number(m[k])
+    }
+    const vals = Object.values(m).filter((v) => typeof v === 'number' && Number.isFinite(v))
+    return vals.length ? vals[0] : null
+  }
+  return null
+}
+
+// §5.6.7/§7.2.8 回测报告摘要渲染：主口径「B4 回测超额」与「受约束二次口径/成交诊断」
+// 严格分开标注；受约束模型 available=false 只显示不可用原因，绝不显示 0 或替换主指标。
+export function renderReportSummary(report, opts) {
+  const r = report || {}
+  const p = opts || {}
+  const fmtEx = typeof p.fmtExcess === 'function'
+    ? p.fmtExcess
+    : (v) => (v === null || v === undefined || isNaN(v) ? '—' : fmtExcess(v))
+  const horizon = (r.horizon !== undefined && r.horizon !== null && r.horizon !== '')
+    ? r.horizon
+    : ((p.horizon !== undefined && p.horizon !== null && p.horizon !== '') ? p.horizon : '')
+  const main = horizonValue(r.avg_excess !== undefined ? r.avg_excess : r.b4_avg_excess, horizon)
+  const constrained = r.constrained || r.constrained_report || null
+  const exec = r.execution_diagnostics || r.execution_diag || null
+  const cap = r.capacity_diagnostics || r.capacity_diag || null
+  const cAvail = pickBool(constrained, ['available'])
+  const cReason = pickStr(constrained, ['unavailable_reason', 'UnavailableReason'])
+  const cVal = pickNum(constrained, ['constrained_avg_excess', 'ConstrainedAvgExcess'])
+  const cMedian = pickNum(constrained, ['constrained_median_excess', 'ConstrainedMedianExcess'])
+  const cUnfilled = pickNum(constrained, ['unfilled_rate', 'UnfilledRate'])
+  const cCost = pickNum(constrained, ['avg_cost_bps', 'AvgCostBps'])
+  const eAvail = pickBool(exec, ['available'])
+  const eReason = pickStr(exec, ['unavailable_reason', 'UnavailableReason'])
+  const eTotal = pickNum(exec, ['total_picks', 'TotalPicks'])
+  const eTradable = pickNum(exec, ['tradable_picks', 'TradablePicks'])
+  const eBlocked = pickNum(exec, ['blocked_picks', 'BlockedPicks'])
+  const eMissing = pickNum(exec, ['missing_limit_rows', 'MissingLimitRows'])
+  const eSusp = pickNum(exec, ['suspended_rows', 'SuspendedRows'])
+  const aAvail = pickBool(cap, ['available'])
+  const aReason = pickStr(cap, ['unavailable_reason', 'UnavailableReason'])
+  const aMedian = pickNum(cap, ['median_adv_yuan', 'MedianADV'])
+  const aP90 = pickNum(cap, ['p90_days_to_liquidate', 'P90DaysToLiquidate'])
+  const aMax = pickNum(cap, ['estimated_max_notional', 'EstimatedMaxNotional'])
+  const blockedBy = (exec && (exec.blocked_by || exec.BlockedBy)) || null
+  return (
+    <div data-testid="research-report-summary" style={{ fontSize: 12, lineHeight: 1.8, borderTop: '1px dashed var(--app-border)', marginTop: 8, paddingTop: 6 }}>
+      {/* 主口径单独一块：事件等权、理想成交，不允许被受约束值替换 */}
+      <div data-testid="report-main-metric">
+        <b>主口径 · B4 回测超额</b>（事件等权、理想成交）：{main === null ? '—' : fmtEx(main)}
+      </div>
+      {/* 受约束二次口径/成交诊断：独立区块，明确标注非主指标 */}
+      <div data-testid="report-constrained" style={{ marginTop: 4 }}>
+        <b>受约束二次口径/成交诊断</b>（非主指标）：
+        {constrained ? (
+          cAvail === false ? (
+            <span data-testid="constrained-unavailable" style={{ color: 'var(--app-up)' }}>
+              不可用：{cReason || '未说明原因'}
+            </span>
+          ) : (
+            <span>
+              受约束均值 {cVal === null ? '—' : fmtEx(cVal)}
+              {cMedian !== null && <span> · 中位 {fmtEx(cMedian)}</span>}
+              {cUnfilled !== null && <span> · 未成交率 {(cUnfilled * 100).toFixed(1)}%</span>}
+              {cCost !== null && <span> · 平均成本 {cCost.toFixed(1)} bps</span>}
+            </span>
+          )
+        ) : (
+          <span style={{ color: 'var(--app-muted)' }}>未运行完整成交模型（仅主口径）</span>
+        )}
+      </div>
+      {exec && (
+        <div data-testid="report-execution-diag" style={{ marginTop: 4 }}>
+          <b>成交诊断</b>：
+          {eAvail === false ? (
+            <span style={{ color: 'var(--app-up)' }}>不可用：{eReason || '未说明原因'}</span>
+          ) : (
+            <span>
+              总 picks {eTotal === null ? '—' : eTotal} · 可成交 {eTradable === null ? '—' : eTradable} · 阻断 {eBlocked === null ? '—' : eBlocked} · 缺涨跌停 {eMissing === null ? '—' : eMissing} · 停牌 {eSusp === null ? '—' : eSusp}
+              {blockedBy && typeof blockedBy === 'object' && Object.keys(blockedBy).length > 0 && (
+                <span> · 阻断原因 {Object.entries(blockedBy).map(([k, v]) => k + '=' + v).join('、')}</span>
+              )}
+            </span>
+          )}
+        </div>
+      )}
+      {cap && (
+        <div data-testid="report-capacity-diag" style={{ marginTop: 4 }}>
+          <b>容量诊断</b>：
+          {aAvail === false ? (
+            <span style={{ color: 'var(--app-up)' }}>不可用：{aReason || '未说明原因'}</span>
+          ) : (
+            <span>
+              中位 ADV {aMedian === null ? '—' : aMedian} · P90 清仓天数 {aP90 === null ? '—' : aP90} · 估算上限 {aMax === null ? '—' : aMax}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// 兼容别名：组件式报告摘要面板。
+export function ReportSummaryPanel({ report, opts }) {
+  return renderReportSummary(report, opts)
+}
 
 export function renderCandidate(c, p) {
-  const { Button, Card, Tag, backtestLoading, backtestManifest, backtestProgress, backtestResult, btPct, btTested, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, guardMeta, kindLabel, latestExcess, paramsLines, parseReason, patternEvidence, plainLines, realBacktestExcess, signColor, statusLabel, verdict, weightList } = p
+  const { AdjBasisLine: BasisLine, Button, Card, Tag, adjMeta, autoDecisionView: autoView, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, genExcess, guardMeta, kindLabel, paramsLines, parseReason, patternEvidence, plainLines, realBacktestExcess, signColor, statusLabel, verdict, weightList } = p
+  // 口径行组件：测试显式注入或回落到本文件默认实现
+  const BasisLineComp = BasisLine || AdjBasisLine
   // §PATTERN-CAND-CARD：形态候选的证据聚合（发现期数字与 avg_excess 彻底分家）
   const ev = c.kind === 'pattern' ? patternEvidence(c) : null
     return (
@@ -15,6 +269,12 @@ export function renderCandidate(c, p) {
             输入保真：{c.fidelity}
           </div>
         ) : null}
+        {/* §5.6.5 动态口径只读行：完整 tag 来自后端，缺字段/解析失败 fail-closed */}
+        <BasisLineComp candidate={c} adjMeta={adjMeta} />
+        {/* §5.17.3 自动裁决只读徽标/判定依据/质量告警（人工按钮仍在下方原样保留） */}
+        <AutoDecisionNote candidate={c} p={p} />
+        {/* §5.6.7 若候选携带回测报告诊断，主口径与受约束二次口径分栏展示 */}
+        {(c.report || c.constrained || c.execution_diagnostics || c.capacity_diagnostics) && renderReportSummary(c.report ? { ...c, ...c.report } : c, p)}
         {c.kind === 'factor' ? (
            // 因子战法分支：解释玩法与电脑验证结论
            <div>
@@ -53,7 +313,26 @@ export function renderCandidate(c, p) {
               }
               <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>样本内测试</span><span>前一段历史回放：IR {fmt(parseReason(c, '样本内IR'))}</span></div>
               <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>样本外测试</span><span>另一段没用过的历史回放：IR {fmt(parseReason(c, '样本外IR'))}</span></div>
-              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }} title={parseReason(c, '最新回测超额') === null ? '发现阶段反推值，尚未跑 B4 回测' : 'B4 全链路回测最新回填值'}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>超额收益</span><span>高分股比全市场平均多赚 {fmtPct(latestExcess(c))}</span></div>
+              {/* §5.6.2 B4 主口径：事件池、口径 C、次日开盘、扣成本、基准 000300.SH；无值显示「未测」，绝不回退反推值 */}
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }} title={parseReason(c, '最新回测超额') === null ? 'B4 全链路回测超额：事件池（板块涨停潮）→ 口径 C → 次日开盘入场 → 扣成本 → 基准 000300.SH；未回测显示「未测」，不与发现期反推混用' : 'B4 全链路回测超额（取自 reason 最新回测超额= 最后一次回填）'}>
+                <span style={{ color: 'var(--app-muted)', minWidth: 90 }}>B4 回测超额</span>
+                <span style={{ color: b4Excess(c) === null ? 'var(--app-faint)' : signColor(b4Excess(c)), fontWeight: 600 }}>
+                  {b4Excess(c) === null ? '未测' : fmtExcess(b4Excess(c))}
+                </span>
+              </div>
+              {/* B4 诊断行：reason 含回测中位/头部贡献时仅追加展示 */}
+              {b4DiagLines(c).length > 0 && (
+                <div style={{ fontSize: 12, color: 'var(--app-muted)', margin: '2px 0 4px 98px' }} data-testid="b4-diag-lines">
+                  {b4DiagLines(c).join(' · ')}
+                </div>
+              )}
+              {/* §5.6.2 发现期反推参考值：全市场 Top20% vs 其余、5 日收盘到收盘、未扣成本，不能当作回测收益 */}
+              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }} title="发现期反推超额（参考，未扣成本）：全市场 Top20% vs 其余、5 日收盘到收盘；口径与 B4 回测不同，不能直接比较或当作回测收益">
+                <span style={{ color: 'var(--app-muted)', minWidth: 90 }}>发现期反推超额（参考，未扣成本）</span>
+                <span style={{ color: genExcess(c) === null ? 'var(--app-faint)' : signColor(genExcess(c)) }}>
+                  {genExcess(c) === null ? '—' : fmtExcess(genExcess(c))}
+                </span>
+              </div>
               {/* §RFIX-4 口径统一：候选 ir 字段自 2026-09-19 起存「样本内IR」（与 reason 同源，
                   §RFIX-2 方向拟合后恒为可解释带符号值）；旧数据行仍为优化器口径，以 reason 为准 */}
               <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}><span style={{ color: 'var(--app-muted)', minWidth: 90 }}>样本内 IR</span><span>{fmt(c.ir)}（参考，历史行以命中原因标注为准）</span></div>

@@ -419,6 +419,20 @@ def static_base_digest():
         return ""
 
 
+def d1_digest(precalc):
+    """Stable digest of the D1 keys in precalc; drives re-bake on intraday D1 updates."""
+    rows = []
+    for code in sorted((precalc or {}).keys()):
+        row = precalc.get(code) or {}
+        vals = [row.get(k) for k in ("news_event", "news_event_state",
+                                     "news_day", "news_event_day",
+                                     "news_negative", "news_propagation")]
+        if any(v is not None for v in vals):
+            rows.append([code] + [json.dumps(v, ensure_ascii=True, sort_keys=True) for v in vals])
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=True,
+                                     separators=(",", ":")).encode("ascii")).hexdigest()[:16]
+
+
 def apply_static_params_base():
     """Merge the shipped static base into the runtime params file (in place).
 
@@ -1836,7 +1850,8 @@ def load_precalc():
             doc = json.load(fh)
     except (OSError, ValueError):
         return {"day": "", "count": 0}, None
-    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+    today = datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
     if doc.get("day") != today:
         print("HOTRELOAD_PRECALC_STALE day=%s want=%s" % (doc.get("day") or "-", today))
         return {"day": str(doc.get("day") or ""), "count": 0}, None
@@ -1856,7 +1871,8 @@ def load_sector_map():
             doc = json.load(fh)
     except (OSError, ValueError):
         return {"day": "", "count": 0}, None
-    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+    today = datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
     if str(doc.get("day") or "") != today:
         return {"day": str(doc.get("day") or ""), "count": 0}, None
     raw = doc.get("sector_map") or {}
@@ -3565,20 +3581,23 @@ def _fuyao_risk_codes(day, params):
         threshold = 0.0
     if threshold <= 0.0:
         return []
+    src = "llm"  # FUYAO-LLM-WIRING: only high-confidence LLM rows join the risk list (no new static key)
     import sqlite3
     try:
         conn = sqlite3.connect("file:%s?mode=ro" % HOTRELOAD_DB, uri=True, timeout=5)
         try:
             rows = conn.execute(
-                "SELECT ts_code, abs_score FROM ths_stock_news_risk WHERE day=?",
-                (day,)).fetchall()
+                "SELECT ts_code, abs_score, src FROM ths_stock_news_risk WHERE day=? AND src=?",
+                (day, src)).fetchall()
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 - missing table must not abort the bake
         print("FUYAO_RISK_SKIP reason=%s" % type(exc).__name__)
         return []
+    print("FUYAO_RISK_SRC_FILTER day=%s src=%s threshold=%.2f rows=%d" % (
+        day, src, threshold, len(rows)))
     codes = set()
-    for ts_code, score in rows:
+    for ts_code, score, _row_src in rows:
         cc = norm(ts_code)
         if len(cc) != 6 or not cc.isdigit():
             continue
@@ -5196,6 +5215,9 @@ def _main_impl():
                               reversal_events, ensure_ascii=True,
                               sort_keys=True).encode()).hexdigest()[:16],
                           "signal_pool": signal_pool, "precalc": precalc_meta,
+                          # §NSHAPE-LIVE-D1（2026-12-26）：D1 内容指纹纳入 sha，
+                          # 盘中刷新 news_event* 后强制重烘投递（无变化时摘要稳定）。
+                          "d1": d1_digest(precalc),
                           # §FLOW-SECTOR-JOIN：板块连接键的当日指纹纳入 sha——
                           # 成分表申领的板块变了（或首次生成）就必须重烘。
                           "sector_map": sector_map_meta,

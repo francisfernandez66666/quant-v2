@@ -113,7 +113,7 @@ type AppliedFactorEntry struct {
 	// 因此按 stale 处理（见 StaleAdjBasis）——我们不回填、不改写历史文件，只如实标注。
 	// English: adjustment-basis stamp written at apply time; empty = pre-fix legacy entry, treated as stale.
 	AdjBasis string `json:"adj_basis,omitempty"`
-	// StaleAdjBasis 载入时算出的派生标记（**不落盘**）：AdjBasis != AdjBaselineVersion 即为真。
+	// StaleAdjBasis 载入时算出的派生标记（**不落盘**）：与当前动态口径 tag 不一致即为真。
 	// 只用于战法库展示与告警口径，本身不改变实盘行为（是否停投由 rules.research.stale_adj_basis_action 决定）。
 	// English: derived-at-load flag (never persisted) — true when the stamped basis is not current.
 	StaleAdjBasis bool `json:"-"`
@@ -188,9 +188,9 @@ func StaleAdjBasisAction() string {
 	return normalizeStaleAdjBasisAction(fn())
 }
 
-// IsAdjBasisStale 单条目口径判定：非当前基线（含空戳的旧条目）一律 stale。
-// English: an entry is stale unless its stamp equals the current basis (empty/legacy counts as stale).
-func IsAdjBasisStale(adjBasis string) bool { return adjBasis != AdjBaselineVersion }
+// IsAdjBasisStale 单条目口径判定：非当前动态口径（含空戳/旧 dv/旧 ev）一律 stale（fail-closed）。
+// English: dynamic single-entry basis check (stale unless equals current tag).
+func IsAdjBasisStale(adjBasis string) bool { return IsAdjBasisStaleTag(adjBasis) }
 
 // markStaleAdjBasis 载入后统一打派生标记，并把失效条数写进指标面（量规 + p1 告警的数据源）。
 // 每次读库都是赋值点：启动装配（server.ActivePaperPoolTypes）、引擎按账号装配、审批热重载、
@@ -234,6 +234,18 @@ func markStaleAdjBasisPatterns(entries []AppliedPatternEntry) []AppliedPatternEn
 // multiple factor strategies coexist (E6 one-click apply). Idempotent — a rule from the same candidate
 // ID is not re-appended.
 func ApplyFactorRule(dataDir string, c *store.Candidate) error {
+	basis, ok := CurrentAdjBasis()
+	if !ok {
+		return fmt.Errorf("%w: ApplyFactorRule 需要先刷新动态口径", ErrAdjBasisUnavailable)
+	}
+	return ApplyFactorRuleWithBasis(dataDir, c, basis)
+}
+
+// ApplyFactorRuleWithBasis 显式传入复权口径写入战法库（测试/批处理使用）；拒绝空或旧口径。
+func ApplyFactorRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis) error {
+	if basis.Tag == "" || basis.Legacy() {
+		return fmt.Errorf("%w: 拒绝写入空/旧复权口径条目", ErrAdjBasisUnavailable)
+	}
 	var payload struct {
 		Weights      map[string]float64 `json:"weights"`
 		Directions   map[string]int     `json:"directions"`
@@ -263,7 +275,7 @@ func ApplyFactorRule(dataDir string, c *store.Candidate) error {
 		// 拟合出来的。以后 store.HfqBars/RawBars 的取数语义再变（bump AdjBaselineVersion），
 		// 本条目就会被载入侧判为 stale——与断点键的口径位同源，同一个常量兜住两处。
 		// English: stamp the basis this rule was fitted on, so a future basis bump marks it stale.
-		AdjBasis: AdjBaselineVersion,
+		AdjBasis: basis.Tag,
 	}
 	if entry.BuyThreshold <= 0 {
 		entry.BuyThreshold = 70
@@ -566,13 +578,25 @@ type AppliedPatternEntry struct {
 	// English: pattern entries are fitted on the same adjusted-close basis, so they carry the
 	// identical stamp; empty = legacy entry treated as stale.
 	AdjBasis string `json:"adj_basis,omitempty"`
-	// StaleAdjBasis 载入时算出的派生标记（**不落盘**）：AdjBasis != AdjBaselineVersion 即为真。
+	// StaleAdjBasis 载入时算出的派生标记（**不落盘**）：与当前动态口径 tag 不一致即为真。
 	StaleAdjBasis bool `json:"-"`
 }
 
 // ApplyPatternRule 把审批通过的 pattern 候选**追加**写入战法库 applied_patterns.json（多形态共存，按候选 ID 幂等）。
 // English: appends an approved pattern candidate to the library applied_patterns.json (idempotent by candidate ID).
 func ApplyPatternRule(dataDir string, c *store.Candidate) error {
+	basis, ok := CurrentAdjBasis()
+	if !ok {
+		return fmt.Errorf("%w: ApplyPatternRule 需要先刷新动态口径", ErrAdjBasisUnavailable)
+	}
+	return ApplyPatternRuleWithBasis(dataDir, c, basis)
+}
+
+// ApplyPatternRuleWithBasis 显式传入复权口径写入形态战法库；拒绝空或旧口径。
+func ApplyPatternRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis) error {
+	if basis.Tag == "" || basis.Legacy() {
+		return fmt.Errorf("%w: 拒绝写入空/旧复权口径形态条目", ErrAdjBasisUnavailable)
+	}
 	var conds []PatternCond
 	if err := json.Unmarshal([]byte(c.Factors), &conds); err != nil {
 		return err
@@ -587,7 +611,7 @@ func ApplyPatternRule(dataDir string, c *store.Candidate) error {
 		AppliedAt: cntime.Now().Format("2006-01-02 15:04:05"),
 		Conds:     conds,
 		// §ADJ-BASIS-2P 写入即盖章（与因子侧 ApplyFactorRule 同源）：不盖章的条目一进库就被判 stale。
-		AdjBasis: AdjBaselineVersion,
+		AdjBasis: basis.Tag,
 	}
 	return appendAppliedPattern(dataDir, entry)
 }

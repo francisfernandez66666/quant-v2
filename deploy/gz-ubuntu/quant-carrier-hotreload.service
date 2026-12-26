@@ -12,6 +12,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+# §NSHAPE-LIVE-D1（2026-12-26）：烘焙前先只读刷新当日 D1 四态到 precalc（失败不阻断烘焙）。
+ExecStartPre=/usr/bin/python3 /opt/quant/carrier_build/scripts/refresh_carrier_d1_gz.py
 ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/carrier_bake_fanout_gz.py
 Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
 Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2

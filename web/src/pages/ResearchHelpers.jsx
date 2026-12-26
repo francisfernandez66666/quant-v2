@@ -4,17 +4,24 @@ import { Tag } from 'tdesign-react'
 
 // §ADJ-BASIS-2（2026-09-23）当前复权口径基线版本，与 Go 侧 internal/research/windowed.go 的
 // AdjBaselineVersion 同源——**改复权取数口径时两边一起 bump**（后端条目带着旧戳就会被判 stale）。
-const CURRENT_ADJ_BASELINE = 'hfq-forward-fill-1'
+// §ADJ-DYN-BASIS（2026-12-26）：这是**静态基线**常量，只用于历史条目戳前缀兜底与基线标签；
+// 完整动态 tag（含 data_version/events_hash）由后端返回（adj_basis_current），前端绝不拿它冒充当前完整 tag。
+export const CURRENT_ADJ_BASELINE = 'hfq-forward-fill-2'
 
-// 失效判定：以后端载入侧算出的 stale_adj_basis 为准；老后端/缺字段时退到"戳不等于当前基线"。
+// 失效判定：优先信任后端载入侧按完整动态 tag 算出的 stale_adj_basis；
+// 老后端/缺字段时才退到"存储条目的 adj_basis 基线前缀是否等于静态基线"。
+// 只取冒号前的基线部分比较，绝不要求前端知道动态 tag 的 dv/ev 值。
 // §ADJ-BASIS-2P（2026-09-23）形态战法同样参与——其条件（AtrRatio14/Brk60 一类）取的就是
 // CloseHfq 派生面板，口径一换历史依据一样作废，只标因子战法会留下半边盲区。
-// English: trust the server-computed verdict; fall back to a stamp mismatch when the field is
-// absent. Patterns are covered too — their conditions read the same Hfq-derived panels.
+// English: trust the server-computed verdict; fall back to a stamp baseline-prefix mismatch only
+// when the field is absent. Patterns are covered too — their conditions read the same Hfq-derived panels.
 export function isAdjBasisStale(s) {
   if (!s) return false
   if (typeof s.stale_adj_basis === 'boolean') return s.stale_adj_basis
-  return s.adj_basis !== CURRENT_ADJ_BASELINE
+  const basis = typeof s.adj_basis === 'string' ? s.adj_basis : ''
+  // 空戳（旧库缺字段）一律按失效（fail-closed）；动态 tag 仅比较基线前缀
+  const base = basis.split(':')[0]
+  return base !== CURRENT_ADJ_BASELINE
 }
 
 // §ADJ-BASIS-2 基线口径失效标记：该战法的 weights/buy_threshold 是在 §ADJ 修正前的
@@ -124,4 +131,72 @@ export function fmtExcess(v) {
   const n = Number(v)
   // 常量 n：局部定义
   return (n >= 0 ? '+' : '') + (n * 100).toFixed(2) + '%'
+}
+
+// §PATTERN-CAND-CARD 口径分家（2026-12-22）：以下三个纯函数提到模块作用域并导出，
+// 供 Research.jsx 组件与 ResearchPanels 渲染片段共用，也供单测直接喂数值断言，
+// 不触 §113「signColor / fmtExcess 单出口」锁（未新增任何百分比格式化出口）。
+
+// 解析候选 reason 文本中的键值；缺键一律返回 null，绝不拿 0 冒充缺测。
+export function parseReason(c, key) {
+  const reason = c.reason || ''
+  const pats = {
+    '样本内IR': /样本内IR=(-?\d+\.?\d*)/,
+    '样本外IR': /样本外IR=(-?\d+\.?\d*)/,
+    反推超额: /反推超额=(-?\d+\.?\d*)/,
+    // §PATTERN-CAND-CARD：形态发现期 reason 的四项证据；
+    // 「发现超额」用 (?:^|\s) 锚定前缀，避免误匹配「样本外超额=」或「最新回测超额=」。
+    '触发次数': /触发=(\d+)/,
+    '发现超额': /(?:^|\s)超额=(-?\d+\.?\d*)/,
+    '命中率': /命中率=(-?\d+\.?\d*)/,
+    '样本外超额': /样本外超额=(-?\d+\.?\d*)/,
+  }
+  // §B4-FRESH-EXCESS（2026-11-28 owner）：B4 回测每次回填都会追加一个新的
+  // `最新回测超额=`，reason 是追加式文本，因此必须取**最后一次**；取第一次会永远显示
+  // 首次回测的老数字（现场「战法1 固定 16.4%」就是这么来的）。
+  if (key === '最新回测超额') {
+    const all = reason.match(/最新回测超额=(-?\d+\.?\d*)/g) || []
+    if (!all.length) return null
+    return parseFloat(all[all.length - 1].split('=')[1])
+  }
+  const m = reason.match(pats[key])
+  return m ? parseFloat(m[1]) : null
+}
+
+// §EXCESS-DISPLAY（2026-12-26）：B4 回测超额与发现期反推超额彻底分家，
+// 两个独立出口 b4Excess / genExcess 定义在 Research.jsx（页面入口导出）；
+// 绝不再保留「无 B4 就回退反推」的混合 latestExcess，也不把反推数当回测事实展示。
+// English: B4 and discovery-period excess are separate outlets (defined in Research.jsx); no fallback.
+
+// 真实回测超额判定：「回测超额」标签只认真实回测证据——因子 B4 权威键
+// `最新回测超额=`，或候选表回测完成且回放产出真数值（backtest_result_num）。
+// 缺测返回 null 而非 0，防止 fmtExcess(0) 冒充「+0.00%」，也防止拿 metric / 发现期超额顶替。
+export function realBacktestExcess(c) {
+  const fresh = parseReason(c, '最新回测超额')       // 因子 B4 权威键
+  if (fresh !== null) return fresh
+  if (c.backtest_done && c.backtest_result_num) return c.backtest_result_num // 真回放数值（选项 B 或未来）
+  return null                                       // 缺测 / 回放只出报告 → 「未测」
+}
+
+// 形态候选证据聚合：发现期前瞻超额取自 metric（优先）/ reason 的「超额=」，
+// 与 avg_excess 彻底分家；缺数一律 null，不许 || 0 把缺测画成 0。
+export function patternEvidence(c) {
+  // 条件区间标签数组：候选 factors 存条件 JSON
+  let conds = []
+  try { conds = JSON.parse(c.factors || '[]') } catch (_) {}
+  // 发现期前瞻超额：优先 metric（数值型），缺则解析 reason 的「发现超额」
+  const metric = Number(c.metric)
+  const excess = Number.isFinite(metric) && metric !== 0 ? metric : parseReason(c, '发现超额')
+  const triggers = parseReason(c, '触发次数')
+  const hitRate = parseReason(c, '命中率')
+  const sampleOut = parseReason(c, '样本外超额')
+  const irVal = Number(c.ir)
+  const icVal = Number(c.ic_mean)
+  // 形态是二值区间触发，无因子 IC/ICIR 口径；仅非零时显示真值，0 表示未计算
+  const ir = Number.isFinite(irVal) && irVal !== 0 ? irVal : null
+  const ic = Number.isFinite(icVal) && icVal !== 0 ? icVal : null
+  // 样本外超额明显高于发现期均值时，提示超额主要来自后段行情（避免把发现期数字当稳健结论）
+  const riskNote = (sampleOut !== null && excess !== null && sampleOut > excess * 2)
+    ? '超额主要来自后段行情，样本外表现与发现期均值差异较大，需谨慎看待。' : null
+  return { conds, triggers, excess, hitRate, sampleOut, ir, ic, riskNote }
 }

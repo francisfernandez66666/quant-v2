@@ -1,0 +1,18 @@
+# quant-adj-audit.service — 复权数据夜间增量审计（§ADJ-OPS 2026-12-26）。
+# 交易日 19:10 在 hithink-sync / quant-fuyao-eod 之后运行，校验覆盖/不变量/跨源一致性；
+# 失败（verdict!=ok 或数据陈旧）非零退出并触发 QuantAdjAuditFailed/Stale 告警。
+[Unit]
+Description=Quant adjustment factor incremental audit
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db adj-audit --scope incremental --record --json
+EnvironmentFile=/etc/quant.env
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+User=quant
+Group=quant
+TimeoutStartSec=1800
+Restart=on-failure
+RestartSec=300

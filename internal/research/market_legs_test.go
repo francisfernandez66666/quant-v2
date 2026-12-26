@@ -17,6 +17,7 @@ package research
 import (
 	"math"
 	"path/filepath"
+	"quant-trading-v2/internal/testutil"
 	"testing"
 	"time"
 
@@ -50,6 +51,7 @@ func newLegsDB(t *testing.T) *store.DB {
 	if _, err := db.InsertRows("daily", store.TableColumns("daily"), rows); err != nil {
 		t.Fatalf("写日线失败: %v", err)
 	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 	return db
 }
 

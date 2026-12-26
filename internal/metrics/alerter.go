@@ -222,6 +222,13 @@ func DefaultAlertRules() []AlertRule {
 		// 盒侧只有一条不带 code 的 skip。量规由上行 diagnostic 事件聚合（qmt.go）。
 		// 走日汇总不占必推位：它是"已经发生的一笔账"，不是"此刻停摆"（与 tp_below_cost_sell 同形）。
 		{Name: "sell_blocked_by_frozen_qty", Metric: "sell_frozen_qty_skips_today", Op: "gt", Threshold: 2, For: "0s", Level: "p1", Message: "今日多笔卖出被『可卖量=0』挡下：在途卖单（含人工挂单）锁住了全部可卖量，止损/做T/尾随清仓均已停用。请先处理挂单（撤单或等成交）；若这是有意的锁仓，请改用持仓页的锁仓开关（PATCH /api/positions/{code}/flags），别用挂单当熔断器"},
+		// §ADJ-OPS（2026-12-26，第 32-34 条）：复权离线审计与影子对账告警。
+		// 三条均由 internal/server/data_quality_metrics.go 在每次 Prometheus 导出前按
+		// ths_adj_audit_runs（只认 source='formal'）的真实读数写入对应 0/1 量规；
+		// 与 Prometheus 外部规则同源同阈值，全部走必推（RoutePush）。
+		{Name: "adj_audit_failed", Metric: "adj_audit_failed_flag", Op: "gt", Threshold: 0, For: "5m", Level: "p1", Message: "复权数据审计失败（verdict=fail）：禁止自动审批，查 quant_adj_audit_verdict 与 ths_adj_audit_runs 最新失败行"},
+		{Name: "adj_audit_stale", Metric: "adj_audit_stale_flag", Op: "gt", Threshold: 0, For: "30m", Level: "p1", Message: "复权审计停摆（增量落后 >1 或周度全量落后 >5 个交易日）：查 quant-adj-audit.timer / quant-adj-audit-full.timer 与日志"},
+		{Name: "adj_shadow_mismatch", Metric: "adj_shadow_mismatch_flag", Op: "gt", Threshold: 0, For: "30m", Level: "p2", Message: "第二供应商影子对账不一致（shadow_status=mismatch）：阻断自动审批并核 quant_adj_audit_shadow_mismatches 与审计样本"},
 	}
 }
 

@@ -282,7 +282,7 @@ class SharedRiskListFuyao(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         conn.executescript(
             "CREATE TABLE ths_stock_news_risk (day TEXT, ts_code TEXT, "
-            "abs_score REAL);")
+            "abs_score REAL, src TEXT);")
         conn.commit()
         conn.close()
         self._old = (hr.HOTRELOAD_DB, hr.DATA_DIR, hr.BUILD_DIR)
@@ -309,7 +309,7 @@ class SharedRiskListFuyao(unittest.TestCase):
     def test_off_keeps_old_list_byte_identical(self):
         conn = sqlite3.connect(self.db)
         conn.execute("INSERT INTO ths_stock_news_risk VALUES "
-                     "('20261225','600519',0.9)")
+                     "('20261225','600519',0.9,'llm')")
         conn.commit()
         conn.close()
         got, text = self._run({"fuyao_news_risk_enabled": False,
@@ -319,10 +319,11 @@ class SharedRiskListFuyao(unittest.TestCase):
 
     def test_enabled_threshold_adds_codes(self):
         conn = sqlite3.connect(self.db)
-        conn.executemany("INSERT INTO ths_stock_news_risk VALUES (?,?,?)", [
-            ("20261225", "600519", 0.9),
-            ("20261225", "300750.SZ", 0.7),
-            ("20261225", "000002", 0.2),
+        conn.executemany("INSERT INTO ths_stock_news_risk VALUES (?,?,?,?)", [
+            ("20261225", "600519", 0.9, "llm"),
+            ("20261225", "300750.SZ", 0.7, "llm"),
+            ("20261225", "000002", 0.2, "llm"),
+            ("20261225", "600036", 1.0, "rule"),
         ])
         conn.commit()
         conn.close()
@@ -334,7 +335,7 @@ class SharedRiskListFuyao(unittest.TestCase):
     def test_threshold_zero_disables_gate(self):
         conn = sqlite3.connect(self.db)
         conn.execute("INSERT INTO ths_stock_news_risk VALUES "
-                     "('20261225','600519',0.9)")
+                     "('20261225','600519',0.9,'llm')")
         conn.commit()
         conn.close()
         got, _ = self._run({"fuyao_news_risk_enabled": True,

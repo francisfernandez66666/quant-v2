@@ -135,7 +135,36 @@ func (s *Server) handleEmotionStrategyMatrix(w http.ResponseWriter, r *http.Requ
 			phaseByDate[isoCompact(d.TradeDate)] = d.Emotion // 权威标注
 		}
 	}
-	rows, err := s.researchDB.ListEmotionStrategyMatrix(phaseByDate, nil, research.AdjBaselineVersion)
+	// §ADJ-DYN-BASIS：矩阵只认当前动态口径 tag；未解析（或解析错误）fail-closed 返回 503+原因，
+	// 绝不拿静态基线常量冒充当前值，也不把静态常量传进缓存查询键。
+	if berr := research.AdjBasisResolutionError(); berr != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":      "复权口径未解析（fail-closed）: " + berr.Error(),
+			"adj_basis":  "",
+			"rows":       []any{},
+			"reason":     berr.Error(),
+			"phases":     []string{"冰点", "启动", "发酵", "高潮", "退潮", "背离"},
+			"min_events": store.EmotionMatrixRowMinEvents,
+		})
+		return
+	}
+	cur, ok := research.CurrentAdjBasis()
+	if !ok {
+		berr := research.ErrAdjBasisUnavailable
+		if e := research.AdjBasisResolutionError(); e != nil {
+			berr = e
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":      "复权口径未解析（fail-closed）: " + berr.Error(),
+			"adj_basis":  "",
+			"rows":       []any{},
+			"reason":     berr.Error(),
+			"phases":     []string{"冰点", "启动", "发酵", "高潮", "退潮", "背离"},
+			"min_events": store.EmotionMatrixRowMinEvents,
+		})
+		return
+	}
+	rows, err := s.researchDB.ListEmotionStrategyMatrix(phaseByDate, nil, cur.Tag)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -143,7 +172,7 @@ func (s *Server) handleEmotionStrategyMatrix(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{
 		"phases":     []string{"冰点", "启动", "发酵", "高潮", "退潮", "背离"},
 		"min_events": store.EmotionMatrixRowMinEvents,
-		"adj_basis":  research.AdjBaselineVersion, // §ADJ-BASIS 本矩阵算在哪个复权口径上（前端可标注）
+		"adj_basis":  cur.Tag, // §ADJ-DYN-BASIS 当前完整动态口径 tag（前端可标注）
 		"rows":       rows,
 	})
 }

@@ -1379,16 +1379,17 @@ func CarrierExecPriceFlashWindowSec() int { return carrierExecPriceFlashWindowSe
 //   - 四张 fuyao_*_bands 是普通静态键（空 map=新因子全部弃权），不进 FACTOR_TABLE_KEYS；
 //   - 真源链：本文件常量+访问器 → cmd/derive_carrier_params collectFuyao → derive 脚本 → JSON。
 const (
-	carrierFuyaoMetaEnabled         = false
-	carrierFuyaoMetaMaxAgeDays      = 0
-	carrierFuyaoBucketsEnabled      = false
-	carrierFuyaoBucketsMaxAgeDays   = 0
-	carrierFuyaoBucketsMinCoverage  = 0.0
-	carrierFuyaoFinEnabled          = false
-	carrierFuyaoNewsEnabled         = false
-	carrierFuyaoNewsMaxAgeDays      = 0
-	carrierFuyaoNewsRiskEnabled     = false
-	carrierFuyaoNewsRiskMinAbsScore = 0.0
+	carrierFuyaoMetaEnabled        = false
+	carrierFuyaoMetaMaxAgeDays     = 0
+	carrierFuyaoBucketsEnabled     = false
+	carrierFuyaoBucketsMaxAgeDays  = 0
+	carrierFuyaoBucketsMinCoverage = 0.0
+	carrierFuyaoFinEnabled         = false
+	carrierFuyaoNewsEnabled        = false
+	carrierFuyaoNewsMaxAgeDays     = 0
+	// §FUYAO-LLM-WIRING 阶段 1 审批态：只并入 src=llm 且 abs_score>=0.7 的高置信负面。
+	carrierFuyaoNewsRiskEnabled     = true
+	carrierFuyaoNewsRiskMinAbsScore = 0.7
 	carrierFuyaoLimitStatsEnabled   = false
 	carrierFuyaoHotlistEnabled      = false
 	carrierFuyaoHotlistMaxAgeDays   = 0
@@ -1443,7 +1444,7 @@ func CarrierFuyaoNewsBands() map[string]interface{} {
 // CarrierFuyaoNewsMaxAgeDays 返回新闻聚合新度阈值（0=拒用）。
 func CarrierFuyaoNewsMaxAgeDays() int { return carrierFuyaoNewsMaxAgeDays }
 
-// CarrierFuyaoNewsRiskEnabled 返回负面事件并入风险名单开关（默认 false）。
+// CarrierFuyaoNewsRiskEnabled 返回负面事件并入风险名单开关（阶段 1 审批态默认 true，仅 src=llm）。
 func CarrierFuyaoNewsRiskEnabled() bool { return carrierFuyaoNewsRiskEnabled }
 
 // CarrierFuyaoNewsRiskMinAbsScore 返回并入风险名单的最小绝对分（0=闸不成立）。

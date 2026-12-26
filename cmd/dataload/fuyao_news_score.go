@@ -67,7 +67,8 @@ func fuyaoRuleNewsScore(title, body string) fuyaoNewsScore {
 }
 
 const fuyaoNewsScoreSystem = "你是A股公告/快讯风险分类器。只输出一行JSON：{\"neg\":true|false,\"abs_score\":0到1的小数}。" +
-	"负面事件（立案、处罚、违规、减持、预亏、亏损、退市风险、诉讼、冻结、下修等）给高分；中性或正面给0。"
+	"仅对明确负面事件（立案、处罚、违规、减持、预亏、亏损、退市风险、诉讼、冻结、下修等）判 neg=true 并给高分（0.7-1.0）；" +
+	"中性、无实质影响或正面事件一律 neg=false, abs_score=0；不确定时按非负面给 0。"
 
 // fuyaoNewsScorer 评分器：LLM 可用时走 LLM，否则/失败降级规则；同一次运行内按 key 去重缓存。
 // fuyaoNewsLLMMaxCallsPerRun / fuyaoNewsLLMBudget 限制单次 news-notice 同步的 LLM 调用上限与墙钟预算：
@@ -75,8 +76,10 @@ const fuyaoNewsScoreSystem = "你是A股公告/快讯风险分类器。只输出
 // 会在落 ths_stock_news_daily 前打穿 systemd TimeoutStartSec（盘前 900s/盘后 1800s）。
 // 超出预算后确定性降级为规则分（src=rule），绝不阻断落库，也不吞掉已完成的 LLM 分。
 const (
-	fuyaoNewsLLMMaxCallsPerRun = 20
-	fuyaoNewsLLMBudget         = 60 * time.Second
+	// §FUYAO-LLM-WIRING 阶段 0：提高 LLM 覆盖率（20→60 次 / 60s→180s），仍在
+	// premarket 720s / eod 1500s 组合软预算内留出余量。
+	fuyaoNewsLLMMaxCallsPerRun = 60
+	fuyaoNewsLLMBudget         = 180 * time.Second
 )
 
 type fuyaoNewsScorer struct {
@@ -88,6 +91,8 @@ type fuyaoNewsScorer struct {
 	llmDeadline   time.Time
 	llmCalls      int
 	llmStopLogged bool
+	srcLLM        int
+	srcRule       int
 }
 
 // newFuyaoNewsScorer 经 llmcfg 权威链装配 LLM；无 key/初始化失败时返回纯规则评分器。
@@ -177,6 +182,7 @@ func (s *fuyaoNewsScorer) Score(key, title, body string) fuyaoNewsScore {
 		if allow {
 			s.llmCalls++
 			if res, ok := s.scoreLLM(title, body); ok {
+				s.srcLLM++
 				if key != "" {
 					s.cache[key] = res
 				}
@@ -189,8 +195,18 @@ func (s *fuyaoNewsScorer) Score(key, title, body string) fuyaoNewsScore {
 		}
 	}
 	res := fuyaoRuleNewsScore(title, body)
+	s.srcRule++
 	if key != "" {
 		s.cache[key] = res
 	}
 	return res
+}
+
+// logSrcStats 打本次运行的 LLM/规则来源计数（§FUYAO-LLM-WIRING 阶段 0 覆盖率观测）。
+func (s *fuyaoNewsScorer) logSrcStats() {
+	if s == nil {
+		return
+	}
+	log.Printf("FUYAO_NEWS_SCORE_SRC src=llm n=%d", s.srcLLM)
+	log.Printf("FUYAO_NEWS_SCORE_SRC src=rule n=%d", s.srcRule)
 }

@@ -20,12 +20,13 @@ import (
 // TestResearchLibraryExposesStaleAdjBasis 旧格式条目在端点上判 stale、新盖章条目不判。
 func TestResearchLibraryExposesStaleAdjBasis(t *testing.T) {
 	s, _, dir := newTestResearchServer(t)
+	basis, _ := research.CurrentAdjBasis()
 	legacy := `[{"id":"fac_1","name":"波动突破","enabled":true,"candidate_id":1,` +
 		`"factors":["AtrRatio14","Brk60","STOA"],"weights":{"AtrRatio14":0.4,"Brk60":0.3,"STOA":0.3},` +
 		`"directions":{"AtrRatio14":1,"Brk60":1,"STOA":1},"buy_threshold":71,"horizon":5},` +
 		`{"id":"fac_2","name":"新基线战法","enabled":true,"candidate_id":2,"factors":["Mom20"],` +
 		`"weights":{"Mom20":1},"directions":{"Mom20":1},"buy_threshold":70,` +
-		`"adj_basis":"` + research.AdjBaselineVersion + `"}]`
+		`"adj_basis":"` + basis.Tag + `"}]`
 	if err := os.WriteFile(filepath.Join(dir, "applied_factors.json"), []byte(legacy), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -62,15 +63,15 @@ func TestResearchLibraryExposesStaleAdjBasis(t *testing.T) {
 	if v, _ := fresh["stale_adj_basis"].(bool); v {
 		t.Errorf("当前基线条目不该判 stale, got %+v", fresh)
 	}
-	if v, _ := fresh["adj_basis"].(string); v != research.AdjBaselineVersion {
-		t.Errorf("新条目应回显口径戳 %s, got %q", research.AdjBaselineVersion, v)
+	if v, _ := fresh["adj_basis"].(string); v != basis.Tag {
+		t.Errorf("新条目应回显口径戳 %s, got %q", basis.Tag, v)
 	}
 	// §ADJ-BASIS-2P 形态战法与因子战法**同一条链**：条件因子（Vol20/Mom20…）一样跑在复权价上，
 	// 未盖章的旧条目必须同样判 stale 并在端点上透出——上一版这里写的是"形态不参与该判定"，
 	// 那正是被 #28 抓到的不对称：真库里 pat_* 永不标失效，disable 处置也漏掉它们。
 	pats := `[{"id":"pat_1","name":"形态战法#1","enabled":true,"candidate_id":9,"conds":[{"factor":"Vol20","min":1.5}]},` +
 		`{"id":"pat_2","name":"形态战法#2","enabled":true,"candidate_id":10,"conds":[{"factor":"Vol20","min":1.5}],` +
-		`"adj_basis":"` + research.AdjBaselineVersion + `"}]`
+		`"adj_basis":"` + basis.Tag + `"}]`
 	if err := os.WriteFile(filepath.Join(dir, "applied_patterns.json"), []byte(pats), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +105,7 @@ func TestResearchLibraryExposesStaleAdjBasis(t *testing.T) {
 	if v, ok := pat["pat_2"]["stale_adj_basis"]; ok && v != false {
 		t.Errorf("已盖章形态条目不该判 stale, got %+v (stale_adj_basis=%v)", pat["pat_2"], v)
 	}
-	if v, _ := pat["pat_2"]["adj_basis"].(string); v != research.AdjBaselineVersion {
-		t.Errorf("已盖章形态条目应回显口径戳 %s, got %q", research.AdjBaselineVersion, v)
+	if v, _ := pat["pat_2"]["adj_basis"].(string); v != basis.Tag {
+		t.Errorf("已盖章形态条目应回显口径戳 %s, got %q", basis.Tag, v)
 	}
 }

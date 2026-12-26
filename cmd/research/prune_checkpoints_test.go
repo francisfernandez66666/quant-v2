@@ -1,6 +1,6 @@
 // 文件职责：research 子命令 prune-stale-checkpoints 的行为测试（CLI 层）。
 //
-// 这里刻意用**真实口径位常量** research.AdjBasisMarker 与真实形态的 resume_key
+// 这里刻意用**真实动态口径位**（NewAdjBasis 生成的 Marker）与真实形态的 resume_key
 // （df| / dp| / pfac-dedup: 前缀 + |adj= 后缀），把"CLI 判据 == 研究链写入口径位"
 // 钉住；store 包内的 PruneStaleCheckpoints 语义测试（含在跑门、cutoff 严格早于、
 // 命名空间统计）见 internal/store/research_ckpts_prune_test.go。
@@ -19,15 +19,28 @@ import (
 	"quant-trading-v2/internal/store"
 )
 
-// 真实形态的断点键：改前（不含口径位）与改后（含当前口径位）。
-const (
-	legDF   = "df|20230801|20260901|h5|ms10|w60|Mom20|a1b2c3d4e5|x"
-	curDF   = legDF + research.AdjBasisMarker
-	legDP   = "dp|20230801|20260901|h5|mt3|5.00|70|a1b2c3d4e5"
-	curDP   = legDP + research.AdjBasisMarker
-	legPFIX = "pfac-dedup:20230801:20260901"
-	curPFIX = legPFIX + research.AdjBasisMarker
+// 真实形态的断点键：改前（不含口径位或旧 tag）与改后（含当前完整动态 marker）。
+var (
+	testPruneBasis  = mustPruneBasis("dv-test-001", "events1234")
+	testPruneMarker = testPruneBasis.Marker
+	legDF           = "df|20230801|20260901|h5|ms10|w60|Mom20|a1b2c3d4e5|x"
+	legDP           = "dp|20230801|20260901|h5|mt3|5.00|70|a1b2c3d4e5"
+	legPFIX         = "pfac-dedup:20230801:20260901"
+	curDF           = legDF + testPruneMarker
+	curDP           = legDP + testPruneMarker
+	curPFIX         = legPFIX + testPruneMarker
+	oldTagV1        = "|adj=hfq-forward-fill-1"
+	oldTagV0        = legDF + "|adj=" + research.AdjBaselineVersion + ":dv=dv-old-000:ev=00000000"
 )
+
+// mustPruneBasis 构造测试用动态口径。
+func mustPruneBasis(dv, ev string) research.AdjBasis {
+	b, err := research.NewAdjBasis(research.AdjBaselineVersion, dv, ev)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
 
 // openPruneTestDB 打开临时真库（走完整迁移路径），返回句柄。
 func openPruneTestDB(t *testing.T) *store.DB {
@@ -36,7 +49,12 @@ func openPruneTestDB(t *testing.T) *store.DB {
 	if err != nil {
 		t.Fatalf("打开临时库失败: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	// 注入当前动态口径（等价于 Open 后 RefreshAdjBasis）。
+	research.ConfigureAdjBasis(testPruneBasis)
+	t.Cleanup(func() {
+		research.ResetAdjBasis()
+		_ = db.Close()
+	})
 	return db
 }
 
@@ -171,7 +189,7 @@ func TestPruneRefusedWhileDiscoveryInFlight(t *testing.T) {
 	}
 	before := countCkpts(t, db)
 
-	rep, err := pruneStaleCheckpoints(db, research.AdjBasisMarker, true)
+	rep, err := pruneStaleCheckpoints(db, testPruneMarker, true)
 	if err != nil {
 		t.Fatalf("apply 失败: %v", err)
 	}
@@ -193,7 +211,7 @@ func TestPruneRefusedWithoutNewBasisRows(t *testing.T) {
 	seed(t, db, legDP, "pattern", "2026-09-01 03:00:00")
 	before := countCkpts(t, db)
 
-	rep, err := pruneStaleCheckpoints(db, research.AdjBasisMarker, true)
+	rep, err := pruneStaleCheckpoints(db, testPruneMarker, true)
 	if err != nil {
 		t.Fatalf("apply 失败: %v", err)
 	}
@@ -205,13 +223,67 @@ func TestPruneRefusedWithoutNewBasisRows(t *testing.T) {
 	}
 }
 
-// TestAdjBasisMarkerShape 口径位常量必须保持 "|adj=<版本>" 形态：
+// TestAdjBasisMarkerShape 动态口径位必须保持 "|adj=<baseline>:dv=...:ev=..." 形态：
 // prune 判据与断点键生成共用这一处定义（键生成侧契约见 internal/research）。
 func TestAdjBasisMarkerShape(t *testing.T) {
-	if !strings.HasPrefix(research.AdjBasisMarker, "|adj=") {
-		t.Fatalf("AdjBasisMarker 形态异常: %q", research.AdjBasisMarker)
+	if !strings.HasPrefix(testPruneMarker, "|adj=") {
+		t.Fatalf("Marker 形态异常: %q", testPruneMarker)
 	}
-	if !strings.Contains(research.AdjBasisMarker, research.AdjBaselineVersion) {
-		t.Fatalf("AdjBasisMarker 未包含版本号常量: %q", research.AdjBasisMarker)
+	if !strings.Contains(testPruneMarker, research.AdjBaselineVersion) || !strings.Contains(testPruneMarker, ":dv=dv-test-001:ev=events12") {
+		t.Fatalf("Marker 未包含基线/版本/事件哈希: %q", testPruneMarker)
+	}
+}
+
+// TestPruneRequiresBaselineBeforeApply 新 marker 尚无任何行时拒绝删除（NoBaseline），
+// 先跑出至少一条当前 marker 的新断点后才能 dry-run/apply 清旧键。
+func TestPruneRequiresBaselineBeforeApply(t *testing.T) {
+	db := openPruneTestDB(t)
+	seed(t, db, legDF, "pre", "2026-09-01 03:00:00")
+	seed(t, db, oldTagV0, "pre", "2026-09-02 03:00:00")
+	before := countCkpts(t, db)
+	rep, err := pruneStaleCheckpoints(db, testPruneMarker, true)
+	if err != nil {
+		t.Fatalf("apply 失败: %v", err)
+	}
+	if !rep.NoBaseline || rep.DeletedRows != 0 {
+		t.Fatalf("新 marker 无行时必须拒绝删除: %+v", rep)
+	}
+	if got := countCkpts(t, db); got != before {
+		t.Fatalf("NoBaseline 下改动了数据: %d → %d", before, got)
+	}
+	// 批次 A 冒烟写入一条当前 marker 新断点后，apply 即可清理旧行。
+	seed(t, db, curDF, "pre", "2026-09-23 03:00:00")
+	rep2, err := pruneStaleCheckpoints(db, testPruneMarker, true)
+	if err != nil {
+		t.Fatalf("二次 apply 失败: %v", err)
+	}
+	if rep2.NoBaseline || rep2.DeletedRows != 2 {
+		t.Fatalf("基线就绪后应删除 2 行旧断点: %+v", rep2)
+	}
+	if got := countCkpts(t, db); got != 1 {
+		t.Fatalf("应只剩当前 marker 行，实得 %d", got)
+	}
+}
+
+// TestPruneDynamicMarkerCarriesDataVersion 两个旧 data_version 的旧 marker 均被当前完整 marker 清掉，
+// 不会把旧 dv 行当作基线保留。
+func TestPruneDynamicMarkerCarriesDataVersion(t *testing.T) {
+	db := openPruneTestDB(t)
+	oldV1 := legDF + "|adj=" + research.AdjBaselineVersion + ":dv=dv-old-001:ev=11111111"
+	oldV2 := legDP + "|adj=" + research.AdjBaselineVersion + ":dv=dv-old-002:ev=22222222"
+	seed(t, db, oldV1, "pre", "2026-09-01 03:00:00")
+	seed(t, db, oldV2, "pattern", "2026-09-01 03:00:00")
+	seed(t, db, oldTagV1, "pre", "2026-09-01 03:00:00")
+	seed(t, db, curDF, "pre", "2026-09-23 03:00:00")
+	rep, err := pruneStaleCheckpoints(db, testPruneMarker, true)
+	if err != nil {
+		t.Fatalf("apply 失败: %v", err)
+	}
+	if rep.NoBaseline || rep.DeletedRows != 3 {
+		t.Fatalf("三个旧口径行应全删: %+v", rep)
+	}
+	rows, _ := db.QueryRows(`SELECT resume_key FROM research_ckpts`)
+	if len(rows) != 1 {
+		t.Fatalf("应只保留当前 marker 行，实得 %d", len(rows))
 	}
 }

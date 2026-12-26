@@ -14,6 +14,7 @@ package btreplay
 
 import (
 	"path/filepath"
+	"quant-trading-v2/internal/testutil"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,7 @@ func seedSeriesDB(t *testing.T, code string, n int) (*store.DB, []string) {
 	if _, err := db.InsertRows("daily", store.TableColumns("daily"), rows); err != nil {
 		t.Fatalf("写日线失败: %v", err)
 	}
+	testutil.SeedThsFromDaily(t, db, "adj-btreplay-series-001")
 	return db, days
 }
 

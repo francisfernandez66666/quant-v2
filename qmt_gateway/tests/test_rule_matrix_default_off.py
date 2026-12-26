@@ -130,16 +130,18 @@ class StaticDefaults(unittest.TestCase):
         self.assertTrue(lex.PARAMS["stop_loss_probe_guard_enabled"])
 
     def test_fuyao_knobs_default_off(self):
-        """FUYAO-SANDBOX 2026-12-25 (batches A/B/C): all 17 static keys default off."""
+        """FUYAO-SANDBOX 2026-12-25 (batches A/B/C): 17 static keys; FUYAO-LLM-WIRING phase 1 approves 2 keys only."""
+        approved_on = {"fuyao_news_risk_enabled": True,
+                       "fuyao_news_risk_min_abs_score": 0.7}
         off_keys = [
             "fuyao_meta_enabled", "fuyao_buckets_enabled",
-            "fuyao_fin_enabled", "fuyao_news_enabled", "fuyao_news_risk_enabled",
+            "fuyao_fin_enabled", "fuyao_news_enabled",
             "fuyao_limit_stats_enabled", "fuyao_hotlist_enabled",
         ]
         zero_keys = [
             "fuyao_meta_max_age_days", "fuyao_buckets_max_age_days",
             "fuyao_buckets_min_coverage_pct", "fuyao_news_max_age_days",
-            "fuyao_news_risk_min_abs_score", "fuyao_hotlist_max_age_days",
+            "fuyao_hotlist_max_age_days",
         ]
         empty_maps = [
             "fuyao_fin_bands", "fuyao_news_bands",
@@ -151,6 +153,8 @@ class StaticDefaults(unittest.TestCase):
             self.assertEqual(lex.PARAMS[key], 0, key)
         for key in empty_maps:
             self.assertEqual(lex.PARAMS[key], {}, key)
+        for key, want in approved_on.items():
+            self.assertEqual(lex.PARAMS[key], want, key)
 
     def test_production_rule_arm(self):
         arm = lex.PARAMS["rule_arm"]

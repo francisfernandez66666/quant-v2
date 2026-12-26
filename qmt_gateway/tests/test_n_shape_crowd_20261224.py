@@ -404,7 +404,7 @@ def test_floor_topup_compat_and_source_shape(mod):
 
 
 def test_ascii_ledger_and_rules_sizing_untouched():
-    """组7：三份载体纯 ASCII、台账/烘参四键默认 0/0/0/[]、rules_sizing 不含 crowd。"""
+    """组7：三份载体纯 ASCII、crowd 四键保持 0/0/0/[]、n_shape D4 live=1、rules_sizing 不含 crowd。"""
     for name in ("qmt_internal_strategy.py", "rules_sizing.py", "rules_nshape.py"):
         raw = open(os.path.join(GATEWAY_DIR, name), "rb").read()
         bad = [b for b in raw if b >= 128]
@@ -416,7 +416,7 @@ def test_ascii_ledger_and_rules_sizing_untouched():
     assert params["n_shape_crowd_max_order_amount"] == 0
     assert params["n_shape_crowd_daily_cap"] == 0
     assert params["n_shape_crowd_block_windows"] == []
-    assert params["n_shape_d4_macd_enabled"] == 0
+    assert params["n_shape_d4_macd_enabled"] == 1
 
     declared = set(mod.N_SHAPE_PARAM_KEYS) if hasattr(mod, "N_SHAPE_PARAM_KEYS") else None
     from qmt_gateway import rules_nshape as rn

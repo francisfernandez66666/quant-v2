@@ -1,0 +1,11 @@
+# quant-adj-audit-full.timer — 周日 04:15 复权周度全量审计 + 影子对账（§ADJ-OPS 2026-12-26）。
+[Unit]
+Description=Quant adjustment factor weekly full audit schedule (Sun 04:15)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:15:00
+Persistent=true
+Unit=quant-adj-audit-full.service
+
+[Install]
+WantedBy=timers.target

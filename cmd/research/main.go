@@ -52,7 +52,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|coverage")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|adj-audit-report|coverage")
 	}
 	cmd := args[0]
 	// §NSHAPE-EVENT-QUANT P1：nshape-calib 必须只读打开（在共享库 Open 之前分派），
@@ -73,6 +73,24 @@ func main() {
 			log.Fatalf("nshape-exec 失败: %v", err)
 		}
 		log.Printf("[nshape-exec] 产物: %s（applied=false）", path)
+		return
+	}
+
+	// §ADJ-OPS（2026-12-26）：adj-audit-report 是复权质量只读看板 CLI，
+	// 必须在 store.Open 之前分派并以 mode=ro&query_only 打开，绝不触发建表/迁移。
+	if cmd == "adj-audit-report" {
+		if err := cmdAdjAuditReport(*dbPath, args[1:]); err != nil {
+			log.Fatalf("adj-audit-report 失败: %v", err)
+		}
+		return
+	}
+
+	// §RERUN-COMPARE（2026-12-26）：rerun-compare 是纯只读对比报表子命令，
+	// 在 store.Open 之前分派；--db 只用 mode=ro 做只读校验，绝不触发建表/迁移。
+	if cmd == "rerun-compare" {
+		if err := cmdRerunCompare(*dbPath, args[1:]); err != nil {
+			log.Fatalf("rerun-compare 失败: %v", err)
+		}
 		return
 	}
 
@@ -182,6 +200,19 @@ func main() {
 		if _, err := runNShapeExec(args[1:]); err != nil {
 			log.Fatalf("nshape-exec 失败: %v", err)
 		}
+	case "rerun-compare":
+		// 不可达（已在 Open 前分派）；保留占位防未来重构漏掉只读约束。
+		if err := cmdRerunCompare(*dbPath, args[1:]); err != nil {
+			log.Fatalf("rerun-compare 失败: %v", err)
+		}
+	case "adj-audit-report":
+		// 不可达（已在 Open 前分派）；保留占位防未来重构漏掉只读约束。
+		if err := cmdAdjAuditReport(*dbPath, args[1:]); err != nil {
+			log.Fatalf("adj-audit-report 失败: %v", err)
+		}
+	case "auto-adjudicate":
+		// §AUTO-ADJUDICATE（2026-12-26）：全量重跑后的自动审批命令；Open 后再 RefreshAdjBasis/审计校验。
+		cmdAutoAdjudicate(db, args[1:])
 	default:
 		log.Fatalf("未知子命令: %s", cmd)
 	}

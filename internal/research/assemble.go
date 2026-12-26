@@ -51,13 +51,25 @@ func AssembleWithPanels(db *store.DB, code, start, end string, p *Panels) (*fact
 	if err != nil {
 		return nil, err
 	}
-	fina, err := db.FinaHistory(code)
+	// §PIT-FIN（pit_fin=true）：财务/利润表统一走公告日截断的 PIT 读接口，不再读全量快照。
+	// English: financials/income go through announcement-date PIT readers (pit_fin=true).
+	finaPts, err := db.FinaHistoryPIT(code, end)
 	if err != nil {
 		return nil, err
 	}
-	income, err := db.IncomeHistory(code)
+	if len(finaPts) == 0 {
+		if alt, aerr := db.ThsFinIncomePIT(code, end); aerr == nil && len(alt) > 0 {
+			finaPts = alt
+		}
+	}
+	incomePts, _, err := db.IncomeHistoryPIT(code, end)
 	if err != nil {
 		return nil, err
+	}
+	if len(incomePts) == 0 {
+		if alt, aerr := db.ThsFinIncomePIT(code, end); aerr == nil && len(alt) > 0 {
+			incomePts = alt
+		}
 	}
 
 	s := &factor.StockSeries{Dates: make([]string, len(hfq))}
@@ -117,7 +129,7 @@ func AssembleWithPanels(db *store.DB, code, start, end string, p *Panels) (*fact
 
 	// 财务点对时：按 (end_date, ann_date) 排序后对每个交易日取 ann_date ≤ 当日 的最新报告
 	// English: point-in-time financials: after sorting by (end_date, ann_date), take for each trading day the latest report with ann_date <= that day.
-	finaPIT := alignFina(fina, income, s.Dates)
+	finaPIT := alignFinaPIT(finaPts, incomePts, s.Dates)
 	for i := range s.Dates {
 		if f, ok := finaPIT[i]; ok {
 			s.Roe[i] = f.roe
@@ -185,6 +197,68 @@ func parseHHMMToMin(hhmm string) float64 {
 // English: finaPITValue is the financial values after point-in-time alignment.
 type finaPITValue struct {
 	roe, grossMargin, netMargin, debtToAssets, yoyNetProfit, sue float64
+}
+
+// alignFinaPIT 把公告日截断后的 PIT 点对齐到每个交易日（只取 AnnDate<=当日的最新点）。
+// SUE 序列按 income PIT 点映射（ths_fin_income 用 parent_holder_net_profit，income 用 n_income_attr_p）。
+func alignFinaPIT(fina []store.FinPoint, income []store.FinPoint, dates []string) map[int]finaPITValue {
+	rows := make([]store.IncomeRow, 0, len(income))
+	for _, pt := range income {
+		ni := pt.Metrics["n_income_attr_p"]
+		if v, ok := pt.Metrics["parent_holder_net_profit"]; ok {
+			ni = v
+		}
+		rows = append(rows, store.IncomeRow{EndDate: pt.EndDate, NIncomeAttrP: ni})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].EndDate < rows[j].EndDate })
+	sueByEnd := make(map[string]float64, len(rows))
+	if len(rows) > 0 {
+		sues := SingleQuarterNetProfitYoy(rows)
+		for i, r := range rows {
+			if i < len(sues) {
+				sueByEnd[r.EndDate] = sues[i]
+			}
+		}
+	}
+	type rec struct {
+		ann string
+		pt  store.FinPoint
+	}
+	recs := make([]rec, 0, len(fina))
+	for _, pt := range fina {
+		if pt.AnnDate == "" {
+			continue
+		}
+		recs = append(recs, rec{ann: pt.AnnDate, pt: pt})
+	}
+	sort.Slice(recs, func(i, j int) bool { return recs[i].ann < recs[j].ann })
+	out := make(map[int]finaPITValue)
+	var best *rec
+	j := 0
+	for i, d := range dates {
+		for j < len(recs) && recs[j].ann <= d {
+			best = &recs[j]
+			j++
+		}
+		if best == nil {
+			continue
+		}
+		m := best.pt.Metrics
+		val := finaPITValue{
+			roe:          m["roe"],
+			grossMargin:  m["grossprofit_margin"],
+			netMargin:    m["netprofit_margin"],
+			debtToAssets: m["debt_to_assets"],
+			yoyNetProfit: m["yoy_net_profit"],
+			sue:          sueByEnd[best.pt.EndDate],
+		}
+		// ths_fin_income 兜底：无 fina_indicator 时 roe 等字段缺，仍映射净利同比。
+		if best.pt.Source == "ths_fin_income" {
+			val.sue = sueByEnd[best.pt.EndDate]
+		}
+		out[i] = val
+	}
+	return out
 }
 
 // alignFina 把财务快照（按 ann_date 排序）对齐到每个交易日的点对时值。

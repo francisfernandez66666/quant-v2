@@ -19,26 +19,16 @@ func testDB(t *testing.T) *DB {
 	return db
 }
 
-// TestInsertAndHfq 验证 daily/adj_factor 装载后 HfqBars 正确换算。
+// TestInsertAndHfq 验证 ths_daily + 事件因子重建后 HfqBars 正确换算（唯一源 hithink）。
 func TestInsertAndHfq(t *testing.T) {
 	db := testDB(t)
-
-	// 两天原始日线（close 10.5 / 11.8），配合下面的复权因子 2.0 / 2.5，
-	// 手算即可得到期望的后复权价，用来核对 HfqBars 的换算口径。
-	daily := []map[string]any{
-		{"ts_code": "600000.SH", "trade_date": "20250101", "open": 10.0, "high": 11.0, "low": 9.5, "close": 10.5, "vol": 1000, "amount": 1e6},
-		{"ts_code": "600000.SH", "trade_date": "20250102", "open": 10.6, "high": 12.0, "low": 10.4, "close": 11.8, "vol": 1200, "amount": 1.2e6},
+	rows := []ThsDailyRow{
+		{TsCode: "600000.SH", TradeDate: "20250101", Open: 10.0, High: 11.0, Low: 9.5, Close: 10.5, Vol: 1000, Amount: 1e6},
+		{TsCode: "600000.SH", TradeDate: "20250102", Open: 10.6, High: 12.0, Low: 10.4, Close: 11.8, Vol: 1200, Amount: 1.2e6},
 	}
-	if n, err := db.InsertRows("daily", TableColumns("daily"), daily); err != nil || n != 2 {
-		t.Fatalf("InsertRows daily: n=%d err=%v", n, err)
-	}
-	adj := []map[string]any{
-		{"ts_code": "600000.SH", "trade_date": "20250101", "adj_factor": 2.0},
-		{"ts_code": "600000.SH", "trade_date": "20250102", "adj_factor": 2.5},
-	}
-	if _, err := db.InsertRows("adj_factor", TableColumns("adj_factor"), adj); err != nil {
-		t.Fatalf("InsertRows adj: %v", err)
-	}
+	// 20250102 除权，当日事件使乘数从 1.0 变 1.5（送转 0.5），之后不变。
+	events := []ThsAdjEvent{{TsCode: "600000.SH", ExDate: "20250102", BonusRatio: 0.5}}
+	seedStoreThs(t, db, rows, events, "adj-insert-001")
 
 	bars, err := db.HfqBars("600000.SH", "20250101", "20250102")
 	if err != nil {
@@ -47,12 +37,12 @@ func TestInsertAndHfq(t *testing.T) {
 	if len(bars) != 2 {
 		t.Fatalf("HfqBars 条数=%d，期望 2", len(bars))
 	}
-	// hfq_close = close*adj_factor
-	if bars[0].Close != 21.0 || bars[1].Close != 29.5 {
+	// hfq_close = close*adj_factor（1.0 / 1.5）
+	if !almostEq(bars[0].Close, 10.5, 1e-9) || !almostEq(bars[1].Close, 11.8*1.5, 1e-9) {
 		t.Fatalf("hfq close 错误: %v %v", bars[0].Close, bars[1].Close)
 	}
-	if bars[0].Open != 20.0 {
-		t.Fatalf("hfq open 错误: %v", bars[0].Open)
+	if !almostEq(bars[0].Open, 10.0, 1e-9) || !almostEq(bars[1].Open, 10.6*1.5, 1e-9) {
+		t.Fatalf("hfq open 错误: %v %v", bars[0].Open, bars[1].Open)
 	}
 }
 

@@ -114,6 +114,19 @@ type Rules struct {
 	// English: gold ETF code extension and signal thresholds; additive only.
 	GoldETF    GoldETFConfig    `json:"gold_etf"`
 	GoldSignal GoldSignalConfig `json:"gold_signal"`
+	// §FUYAO-LLM-WIRING 阶段 2：fuyao LLM 负向分融合进 D1 的云端配置（默认全关/0，逐字节保持旧路径）。
+	// 匿名嵌入使四个键平铺在 config.json 的 rules 下：fuyao_d1_enabled 等，不进载体静态键。
+	FuyaoD1Config
+}
+
+// FuyaoD1Config §FUYAO-LLM-WIRING 阶段 2 云端 D1 融合配置（默认关/0）。
+// 口径：只对 src=llm 的 negative abs_score 按 -ceil(scale*abs_score) 取 min 叠加到既有 D1，
+// MaxAgeDays 做紧凑日级 PIT 年龄约束（0=仅当日）。
+type FuyaoD1Config struct {
+	Enabled     bool    `json:"fuyao_d1_enabled"`
+	MinAbsScore float64 `json:"fuyao_d1_min_abs_score"`
+	Scale       float64 `json:"fuyao_d1_scale"`
+	MaxAgeDays  int     `json:"fuyao_d1_max_age_days"`
 }
 
 // GoldETFConfig 黄金ETF配置扩展：只增不减，内置 20 只不受配置影响。
@@ -180,6 +193,11 @@ type ResearchConfig struct {
 	// English: the raw pointer field is *Config-suffixed because the normalized accessor keeps the plain
 	// concept name; the JSON key (and thus every existing config file) is unchanged.
 	StaleAdjBasisActionConfig *string `json:"stale_adj_basis_action,omitempty"`
+	// AutoAdjudicateEnabled §5.17 自动审批总开关（JSON 键 auto_adjudicate_enabled，零值 false）：
+	// 仅 cmd/research auto-adjudicate 读取；HTTP 人工审批永远可用，不受本开关控制。
+	// 缺省/空配置必须为 false；只有 owner 确认 dry-run 与演练后由运维显式打开。
+	// English: auto-approval master switch (default false); only the CLI reads it, manual HTTP is unaffected.
+	AutoAdjudicateEnabled bool `json:"auto_adjudicate_enabled"`
 }
 
 // StaleAdjBasisOrDefault 归一化 rules.research.stale_adj_basis_action 的取值。

@@ -762,8 +762,21 @@ func (d *DB) ThsTickerNames() (map[string]string, error) {
 
 // ThsStockNewsRiskOnDay 读取指定北京交易日的风险评分行（day 精确匹配，不跨日）。
 func (d *DB) ThsStockNewsRiskOnDay(day string, minAbsScore float64) ([]ThsStockNewsRiskRow, error) {
-	rows, err := d.db.Query(`SELECT day, ts_code, abs_score, src, model_version, fetched_day
-		FROM ths_stock_news_risk WHERE day=? AND abs_score>=? ORDER BY ts_code`, day, minAbsScore)
+	return d.ThsStockNewsRiskOnDayWithSrc(day, minAbsScore, "")
+}
+
+// ThsStockNewsRiskOnDayWithSrc 按来源过滤读取当日风险评分行（day 精确匹配，不跨日）。
+// src 为空时保持旧口径（不限来源）；非空时只返回 src 精确匹配的行（FUYAO-LLM-WIRING 只认 llm）。
+func (d *DB) ThsStockNewsRiskOnDayWithSrc(day string, minAbsScore float64, src string) ([]ThsStockNewsRiskRow, error) {
+	q := `SELECT day, ts_code, abs_score, src, model_version, fetched_day
+		FROM ths_stock_news_risk WHERE day=? AND abs_score>=?`
+	args := []interface{}{day, minAbsScore}
+	if src != "" {
+		q += ` AND src=?`
+		args = append(args, src)
+	}
+	q += ` ORDER BY ts_code`
+	rows, err := d.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}

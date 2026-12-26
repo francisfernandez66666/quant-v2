@@ -13,6 +13,7 @@ import (
 // TestApplyLoadFactorRule 审批因子候选落盘后能完整读回规则。
 // English: TestApplyLoadFactorRule verifies an approved factor candidate can be fully read back after being persisted.
 func TestApplyLoadFactorRule(t *testing.T) {
+	configureTestAdjBasis(t)
 	dir := t.TempDir()
 	// 构造一条 factor 候选（Weights 为复合结构）
 	// English: Build a factor candidate (Weights is a composite structure)
@@ -57,6 +58,7 @@ func TestLoadAppliedFactorRuleMissing(t *testing.T) {
 // TestApplyLoadPatternRule 审批形态候选落盘后能完整读回模板条件。
 // English: TestApplyLoadPatternRule verifies an approved pattern candidate can be fully read back after being persisted.
 func TestApplyLoadPatternRule(t *testing.T) {
+	configureTestAdjBasis(t)
 	dir := t.TempDir()
 	c := &store.Candidate{
 		Kind: "pattern", Factors: `[{"factor":"Drawdown20","min":0.1,"max":0.3},{"factor":"VolShrink","min":0,"max":0.6}]`,
@@ -95,6 +97,7 @@ func TestLoadAppliedPatternRuleMissing(t *testing.T) {
 // TestFactorLibraryMultiRule 战法库：多候选追加共存 + 启用/禁用/删除。
 // English: TestFactorLibraryMultiRule: strategy library — multiple candidates coexist after appending + enable/disable/delete.
 func TestFactorLibraryMultiRule(t *testing.T) {
+	configureTestAdjBasis(t)
 	dir := t.TempDir()
 	c1 := &store.Candidate{ID: 1, Kind: "factor", Factors: `["Mom20"]`,
 		Weights: `{"weights":{"Mom20":1},"directions":{"Mom20":1},"buy_threshold":70}`, Horizon: 5, IR: 0.3}
@@ -162,6 +165,7 @@ func TestFactorLibraryLegacyMigration(t *testing.T) {
 // TestUpdateAppliedFactorStats 运行统计回写。
 // English: TestUpdateAppliedFactorStats: running statistics write-back.
 func TestUpdateAppliedFactorStats(t *testing.T) {
+	configureTestAdjBasis(t)
 	dir := t.TempDir()
 	c := &store.Candidate{ID: 7, Kind: "factor", Factors: `["Mom20"]`,
 		Weights: `{"weights":{"Mom20":1},"directions":{"Mom20":1}}`, Horizon: 5}

@@ -5,6 +5,7 @@ package research
 import (
 	"fmt"
 	"math"
+	"quant-trading-v2/internal/testutil"
 	"testing"
 
 	"quant-trading-v2/internal/factor"
@@ -112,16 +113,7 @@ func d1SeedDB(t *testing.T) *store.DB {
 	if _, err := db.InsertRows("stocks", stockCols, stockRows); err != nil {
 		t.Fatalf("插入 stocks 失败: %v", err)
 	}
-	adjCols := []string{"ts_code", "trade_date", "adj_factor"}
-	var adjRows []map[string]any
-	for _, code := range []string{"000001.SZ", "600000.SH", "000002.SZ", "600001.SH"} {
-		for _, d := range dates {
-			adjRows = append(adjRows, map[string]any{"ts_code": code, "trade_date": d, "adj_factor": 1.0})
-		}
-	}
-	if _, err := db.InsertRows("adj_factor", adjCols, adjRows); err != nil {
-		t.Fatalf("插入 adj_factor 失败: %v", err)
-	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 	basicCols := []string{"ts_code", "trade_date", "turnover_rate", "pe_ttm", "pb", "total_share", "is_st"}
 	var basicRows []map[string]any
 	for _, code := range []string{"000001.SZ", "600000.SH", "000002.SZ", "600001.SH"} {

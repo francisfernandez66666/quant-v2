@@ -12,6 +12,8 @@ import (
 // 返回 Prometheus text 格式指标文本（promtool check metrics 可校验）。
 // English: serves the Prometheus text exposition (admin; promtool-compatible).
 func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request) {
+	// §ADJ-OPS（2026-12-26）：导出前按 15s TTL 从研究库只读刷新复权审计/质量指标。
+	s.adjMetrics.refresh(s.researchDB, "")
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Write([]byte(metrics.PrometheusExposition()))
 }

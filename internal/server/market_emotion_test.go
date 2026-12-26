@@ -38,6 +38,8 @@ func emotionDayDisplay(n int) string {
 
 func newEmotionDB(t *testing.T) *store.DB {
 	t.Helper()
+	configureServerTestAdjBasis(t)
+	basis, _ := research.CurrentAdjBasis()
 	db, err := store.Open(filepath.Join(t.TempDir(), "trading.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -70,12 +72,12 @@ func newEmotionDB(t *testing.T) *store.DB {
 	// 冰点 2 事件（hit_rate 为 0-1 比例口径——链式回测 er.HitRate = wins/n；
 	// 存储粒度 candidate×date×industry，两条须不同行业否则 upsert 互相覆盖）
 	for i, e := range []string{ev(15, 1.0, 0.5), ev(15, 2.0, 0.7)} {
-		if err := db.UpsertBacktestEventResult(cid, emotionDayOff(2), "测试行业甲"+string(rune('1'+i)), "fp", research.AdjBaselineVersion, e); err != nil {
+		if err := db.UpsertBacktestEventResult(cid, emotionDayOff(2), "测试行业甲"+string(rune('1'+i)), "fp", basis.Tag, e); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// 高潮 1 事件（薄桶）
-	if err := db.UpsertBacktestEventResult(cid, emotionDayOff(1), "测试行业", "fp-c", research.AdjBaselineVersion, ev(120, 3.0, 0.9)); err != nil {
+	if err := db.UpsertBacktestEventResult(cid, emotionDayOff(1), "测试行业", "fp-c", basis.Tag, ev(120, 3.0, 0.9)); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -128,7 +130,9 @@ func TestEmotionHistoryDateNormalize(t *testing.T) {
 
 // TestEmotionStrategyMatrixShape 矩阵端点：六相位固定序 + thin 样本纪律 + 命中比例口径透传。
 func TestEmotionStrategyMatrixShape(t *testing.T) {
-	s := &Server{researchDB: newEmotionDB(t)}
+	db := newEmotionDB(t)
+	basis, _ := research.CurrentAdjBasis()
+	s := &Server{researchDB: db}
 	rr := httptest.NewRecorder()
 	s.handleEmotionStrategyMatrix(rr, httptest.NewRequest(http.MethodGet, "/api/research/emotion-strategy-matrix", nil))
 	if rr.Code != 200 {
@@ -151,8 +155,8 @@ func TestEmotionStrategyMatrixShape(t *testing.T) {
 		t.Fatalf("契约漂移: phases=%v min_events=%d", resp.Phases, resp.MinEvents)
 	}
 	// §ADJ-BASIS 契约：矩阵必须声明自己算在哪个复权口径上（与 research 的单点定义同源）。
-	if resp.AdjBasis != research.AdjBaselineVersion {
-		t.Fatalf("adj_basis 契约漂移: %q != %q", resp.AdjBasis, research.AdjBaselineVersion)
+	if resp.AdjBasis != basis.Tag {
+		t.Fatalf("adj_basis 契约漂移: %q != %q", resp.AdjBasis, basis.Tag)
 	}
 	if len(resp.Rows) != 1 || resp.Rows[0].Name != "测试战法甲" {
 		t.Fatalf("应 1 行且展示名取 reason 首行: %+v", resp.Rows)

@@ -3,6 +3,7 @@ package backtest
 
 import (
 	"math"
+	"quant-trading-v2/internal/testutil"
 	"testing"
 
 	"quant-trading-v2/internal/research"
@@ -93,6 +94,7 @@ func seedBT(t *testing.T) *store.DB {
 	if _, err := db.InsertRows("daily", dailyCols, dailyRows); err != nil {
 		t.Fatalf("插入 daily 失败: %v", err)
 	}
+	testutil.SeedThsFromDaily(t, db, "adj-bt-001")
 	if _, err := db.InsertRows("stk_limit", limCols, limRows); err != nil {
 		t.Fatalf("插入 stk_limit 失败: %v", err)
 	}
@@ -245,18 +247,22 @@ func TestChainCheckpointCarriesAdjBasis(t *testing.T) {
 	if rep1.TotalEvents == 0 {
 		t.Fatal("期望有事件")
 	}
+	basis, berr := research.ResolveAdjBasis(db)
+	if berr != nil {
+		t.Fatalf("ResolveAdjBasis: %v", berr)
+	}
 	rows, err := db.QueryRows(`SELECT COUNT(*) AS n FROM backtest_event_results WHERE candidate_id=? AND adj_basis=?`,
-		cid, research.AdjBaselineVersion)
+		cid, basis.Tag)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("统计当前口径断点失败: err=%v rows=%v", err, rows)
 	}
 	n, _ := rows[0]["n"].(int64)
 	if n == 0 {
-		t.Fatalf("当前口径（%s）下一条断点都没有——链没把口径位传给 store", research.AdjBaselineVersion)
+		t.Fatalf("当前口径（%s）下一条断点都没有——链没把口径位传给 store", basis.Tag)
 	}
 	// 除当前口径外一行都不许有（尤其不得再写 adj_basis=''）
 	if other, err := db.QueryRows(`SELECT COUNT(*) AS n FROM backtest_event_results WHERE candidate_id=? AND adj_basis <> ?`,
-		cid, research.AdjBaselineVersion); err != nil || len(other) != 1 {
+		cid, basis.Tag); err != nil || len(other) != 1 {
 		t.Fatalf("统计非当前口径断点失败: err=%v", err)
 	} else if m, _ := other[0]["n"].(int64); m != 0 {
 		t.Fatalf("写了 %d 条非当前口径断点行（口径串漂移）", m)

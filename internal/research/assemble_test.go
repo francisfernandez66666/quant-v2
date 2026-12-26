@@ -4,6 +4,7 @@ package research
 
 import (
 	"math"
+	"quant-trading-v2/internal/testutil"
 	"testing"
 
 	"quant-trading-v2/internal/factor"
@@ -50,14 +51,7 @@ func seedDB(t *testing.T) *store.DB {
 		t.Fatalf("插入 daily 失败: %v", err)
 	}
 
-	adjCols := []string{"ts_code", "trade_date", "adj_factor"}
-	var adjRows []map[string]any
-	for _, d := range dates {
-		adjRows = append(adjRows, map[string]any{"ts_code": "000001.SZ", "trade_date": d, "adj_factor": 1.0})
-	}
-	if _, err := db.InsertRows("adj_factor", adjCols, adjRows); err != nil {
-		t.Fatalf("插入 adj_factor 失败: %v", err)
-	}
+	testutil.SeedThsFromDaily(t, db, "adj-test-001")
 
 	basicCols := []string{"ts_code", "trade_date", "turnover_rate", "volume_ratio", "pe_ttm",
 		"pb", "ps_ttm", "pcf_ttm", "dv_ttm", "total_share", "total_mv", "circ_mv", "is_st"}
@@ -93,13 +87,13 @@ func seedDB(t *testing.T) *store.DB {
 
 	// 利润表：2020 Q1-Q4 + 2021 Q1 累计归母净利（单季 100/200/300/400 / 110）
 	// English: Income statement: 2020 Q1-Q4 + 2021 Q1 cumulative net profit attributable to parent (single-quarter 100/200/300/400 / 110).
-	incomeCols := []string{"ts_code", "end_date", "n_income_attr_p", "revenue"}
+	incomeCols := []string{"ts_code", "end_date", "ann_date", "n_income_attr_p", "revenue"}
 	incomeRows := []map[string]any{
-		{"ts_code": "000001.SZ", "end_date": "20200331", "n_income_attr_p": 100.0, "revenue": 500.0},
-		{"ts_code": "000001.SZ", "end_date": "20200630", "n_income_attr_p": 300.0, "revenue": 1100.0},
-		{"ts_code": "000001.SZ", "end_date": "20200930", "n_income_attr_p": 600.0, "revenue": 1800.0},
-		{"ts_code": "000001.SZ", "end_date": "20201231", "n_income_attr_p": 1000.0, "revenue": 2500.0},
-		{"ts_code": "000001.SZ", "end_date": "20210331", "n_income_attr_p": 110.0, "revenue": 520.0},
+		{"ts_code": "000001.SZ", "end_date": "20200331", "ann_date": "20200430", "n_income_attr_p": 100.0, "revenue": 500.0},
+		{"ts_code": "000001.SZ", "end_date": "20200630", "ann_date": "20200731", "n_income_attr_p": 300.0, "revenue": 1100.0},
+		{"ts_code": "000001.SZ", "end_date": "20200930", "ann_date": "20201031", "n_income_attr_p": 600.0, "revenue": 1800.0},
+		{"ts_code": "000001.SZ", "end_date": "20201231", "ann_date": "20210430", "n_income_attr_p": 1000.0, "revenue": 2500.0},
+		{"ts_code": "000001.SZ", "end_date": "20210331", "ann_date": "20210430", "n_income_attr_p": 110.0, "revenue": 520.0},
 	}
 	if _, err := db.InsertRows("income", incomeCols, incomeRows); err != nil {
 		t.Fatalf("插入 income 失败: %v", err)
@@ -180,14 +174,8 @@ func TestReportEndToEnd(t *testing.T) {
 		dailyRowsList); err != nil {
 		t.Fatalf("插入 daily(600000) 失败: %v", err)
 	}
-	var adjRows []map[string]any
-	for _, d := range dates {
-		adjRows = append(adjRows, map[string]any{"ts_code": "600000.SH", "trade_date": d, "adj_factor": 1.0})
-	}
-	if _, err := db.InsertRows("adj_factor",
-		[]string{"ts_code", "trade_date", "adj_factor"}, adjRows); err != nil {
-		t.Fatalf("插入 adj_factor(600000) 失败: %v", err)
-	}
+	// 600000.SH 日线已入 daily → 重新镜像 ths_daily 并重建复权因子/data_versions。
+	testutil.SeedThsFromDaily(t, db, "adj-test-002")
 	var basicRows []map[string]any
 	for _, i := range []int{0, 2, 3, 4} {
 		basicRows = append(basicRows, map[string]any{
