@@ -143,19 +143,22 @@ func fuyaoThsCode(code string) string {
 }
 
 // fuyaoIntersectActiveCodes 将候选池与在市证券白名单求交（保序去重）；
-// 白名单为空时回退原候选池（新库未跑 ticker-meta 时不把池清空）。
+// 两侧统一按 fuyaoThsCode 归一为带后缀 thscode 再比对（候选池多为裸 6 位码，
+// ths_tickers 为带后缀形态）；白名单为空时回退原候选池（新库未跑 ticker-meta 时不把池清空）。
 func fuyaoIntersectActiveCodes(codes, active []string) []string {
 	set := map[string]bool{}
 	if len(active) > 0 {
 		set = make(map[string]bool, len(active))
 		for _, a := range active {
-			set[a] = true
+			if a = fuyaoThsCode(a); a != "" {
+				set[a] = true
+			}
 		}
 	}
 	seen := map[string]bool{}
 	out := make([]string, 0, len(codes))
 	for _, c := range codes {
-		c = strings.TrimSpace(c)
+		c = fuyaoThsCode(c)
 		if c == "" || seen[c] {
 			continue
 		}
