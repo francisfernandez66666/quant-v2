@@ -172,6 +172,20 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     probe "adj_audit_timers" 1 "inc=${v:-missing} full=${vf:-missing} binary=$abin unit_files=${auf}（复权审计 timer 未挂载：漏审计会阻断自动审批）"
   fi
 
+  # 第 25 条探针（2026-12-27 §FUYAO-STAGE3-BANDS）：福耀 16 因子只读 shadow 观察 timer。
+  # 有 unit 无二进制=203/EXEC 假绿；timer 未挂载=每日观察静默停摆。
+  v="$(get FUYAO_SHADOW_TIMER)"
+  fbin="$(get FUYAO_SHADOW_BIN)"
+  funit="$(get FUYAO_SHADOW_UNIT_FILES)"
+  case "${funit:-}" in ''|*[!0-9]*) funit="0" ;; esac
+  if [ "$fbin" != "yes" ] || [ "$funit" -lt 2 ]; then
+    probe "fuyao_shadow_timer" 1 "state=${v:-missing} binary=${fbin:-missing} unit_files=${funit}（只读观察腿部署面残缺：有 unit 无二进制=203/EXEC）"
+  elif [ "$v" = "active" ] || [ "$v" = "activating" ]; then
+    probe "fuyao_shadow_timer" 0 "state=$v binary=$fbin unit_files=$funit"
+  else
+    probe "fuyao_shadow_timer" 1 "state=${v:-missing} binary=$fbin unit_files=${funit}（福耀 shadow 观察 timer 未挂载）"
+  fi
+
   # 第 17 条探针（2026-12-19 §FLOW-INGEST-PUSH Stage 3）：旧个股资金流 systemd 采集链已退役
   # 且有启用中的云端采集点。三层判据缺一不可：
   #   ① 旧 unit 文件与 /opt/quant/stockmoneyflow 不在原位（防与云端 ingest 双写）；
@@ -339,6 +353,9 @@ ADJ_AUDIT_TIMER=active
 ADJ_AUDIT_FULL_TIMER=active
 ADJ_AUDIT_BIN=yes
 ADJ_AUDIT_UNIT_FILES=2
+FUYAO_SHADOW_TIMER=active
+FUYAO_SHADOW_BIN=yes
+FUYAO_SHADOW_UNIT_FILES=2
 CARRIER_ACCTS=2
 CARRIER_BAD=none
 CARRIER_HOST_MAP=u_owner:10.77.0.2,u_friend:skip
@@ -362,11 +379,15 @@ CARRIER_OWNER_HOST=10.77.0.2"
   PASS=0; FAIL=0; FAILED_IDS=""
   run_probes "$(printf '%s\n' "$GREEN" | sed 's/^HTTPS_HAS_PERMISSIONS_POLICY=.*/HTTPS_HAS_PERMISSIONS_POLICY=no/')"
   NO_PP_FAIL="$FAIL"
-  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ] && [ "$LEVEL_TRIGGER_FAIL" -eq 1 ] && [ "$NO_CSP_FAIL" -eq 1 ] && [ "$NO_PP_FAIL" -eq 1 ]; then
-    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL"
+  # 第五枚反证（§FUYAO-STAGE3-BANDS）：shadow timer 非 active 时第 25 探针必须红。
+  PASS=0; FAIL=0; FAILED_IDS=""
+  run_probes "$(printf '%s\n' "$GREEN" | sed 's/^FUYAO_SHADOW_TIMER=.*/FUYAO_SHADOW_TIMER=inactive/')"
+  NO_SHADOW_FAIL="$FAIL"
+  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ] && [ "$LEVEL_TRIGGER_FAIL" -eq 1 ] && [ "$NO_CSP_FAIL" -eq 1 ] && [ "$NO_PP_FAIL" -eq 1 ] && [ "$NO_SHADOW_FAIL" -eq 1 ]; then
+    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s no_shadow_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL" "$NO_SHADOW_FAIL"
     exit 0
   fi
-  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL"
+  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s no_shadow_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL" "$NO_SHADOW_FAIL"
   exit 1
 fi
 
@@ -407,6 +428,11 @@ emit ADJ_AUDIT_FULL_TIMER "$(systemctl is-active quant-adj-audit-full.timer 2>/d
 if [ -x /opt/quant/dataload ]; then emit ADJ_AUDIT_BIN yes; else emit ADJ_AUDIT_BIN no; fi
 ADJ_AUDIT_UNIT_FILES="$(systemctl list-unit-files --all --no-legend 2>/dev/null | awk '$1 ~ /^quant-adj-audit(-full)?\.(service|timer)$/{n++} END{print n+0}')"
 emit ADJ_AUDIT_UNIT_FILES "${ADJ_AUDIT_UNIT_FILES:-0}"
+# §FUYAO-STAGE3-BANDS（第 25 探针）：福耀只读 shadow 观察 timer / 二进制 / unit 文件数。
+emit FUYAO_SHADOW_TIMER "$(systemctl is-active quant-fuyao-shadow.timer 2>/dev/null | head -1 || echo missing)"
+if [ -x /opt/quant/research ]; then emit FUYAO_SHADOW_BIN yes; else emit FUYAO_SHADOW_BIN no; fi
+FUYAO_SHADOW_UNIT_FILES="$(systemctl list-unit-files --all --no-legend 2>/dev/null | awk '$1 ~ /^quant-fuyao-shadow\.(service|timer)$/{n++} END{print n+0}')"
+emit FUYAO_SHADOW_UNIT_FILES "${FUYAO_SHADOW_UNIT_FILES:-0}"
 # §FLOW-INGEST-PUSH Stage 3：旧采集链退役读数（非 active + 原路径无 unit/二进制）
 # + 云端启用中的 flow_collector 数量（第 17 探针判据）。
 MONEYFLOW_TIMER="$(systemctl is-active quant-moneyflow.timer 2>/dev/null | head -1 || true)"

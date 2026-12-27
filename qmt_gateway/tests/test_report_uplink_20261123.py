@@ -394,3 +394,89 @@ class TestWindowsPidAlive(unittest.TestCase):
         with mock.patch.object(up.os, "name", "posix"):
             self.assertTrue(up._pid_alive(os.getpid()))
             self.assertFalse(up._pid_alive(99999999))
+
+
+class TestLatestOnlyDiscovery(unittest.TestCase):
+    """§UPLINK-LATEST-ONLY（2026-12-24）：每目录每类只留最新 N 份，历史导出不 stat/不读。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self._tmp.name, "exports")
+        os.makedirs(self.root, exist_ok=True)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _put(self, rel, body="代码,委托号,委托状态\n600519,1,已报\n"):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _write(path, body)
+        return path
+
+    def test_latest_only_keeps_newest_n_and_skips_history_before_stat(self):
+        # 今天 300 份 + 昨天 40 份历史导出；只允许 stat/返回最新 2 份。
+        for i in range(300):
+            sec = 9 * 3600 + 30 * 60 + i
+            stamp = "%02d%02d%02d" % (sec // 3600, (sec % 3600) // 60, sec % 60)
+            self._put("Order-20261224_%s.csv" % stamp)
+        for i in range(40):
+            sec = 9 * 3600 + 30 * 60 + i
+            stamp = "%02d%02d%02d" % (sec // 3600, (sec % 3600) // 60, sec % 60)
+            self._put("Order-20261223_%s.csv" % stamp)
+        statted = []
+        real_stat = os.stat
+
+        def spy(path, *a, **kw):
+            statted.append(os.path.basename(str(path)))
+            return real_stat(path, *a, **kw)
+
+        with mock.patch.object(br.os, "stat", side_effect=spy):
+            hits = br.discover_exports_recent(
+                [self.root], [self.root], today="20261224", max_age_days=2,
+                latest_only=True, per_dir_kind_limit=2)
+        names = [os.path.basename(h.path) for h in hits]
+        self.assertEqual(names, ["Order-20261224_093459.csv", "Order-20261224_093458.csv"])
+        order_statted = sorted(n for n in statted if n.startswith("Order-"))
+        self.assertEqual(order_statted, ["Order-20261224_093458.csv",
+                                         "Order-20261224_093459.csv"],
+                         "历史文件名必须在 stat 前剪掉（不能对 17 万份逐个 stat）")
+
+    def test_latest_only_keeps_candidates_per_directory_for_shell_dirs(self):
+        # HGT/SGT 空壳与 Stock 真账户同前缀并存：每目录各留一份，不能让空壳把 Stock 挤掉。
+        self._put("HGT/Account-20261224_120000.csv", "总资产,可用资金,证券市值\n0,0,0\n")
+        self._put("SGT/Account-20261224_120000.csv", "总资产,可用资金,证券市值\n0,0,0\n")
+        self._put("Stock/Account-20261224_120000.csv", "总资产,可用资金,证券市值\n100,50,50\n")
+        hits = br.discover_exports_recent(
+            [self.root], [self.root], today="20261224", max_age_days=2,
+            latest_only=True, per_dir_kind_limit=1)
+        self.assertEqual(len(hits), 3, "每目录每类至少保留最新一份（HGT/SGT/Stock 都要在）")
+
+    def test_latest_only_falls_back_to_yesterday_when_today_missing(self):
+        self._put("Account-20261223_150000.csv", "总资产,可用资金,证券市值\n100,50,50\n")
+        hits = br.discover_exports_recent(
+            [self.root], [self.root], today="20261224", max_age_days=2,
+            latest_only=True, per_dir_kind_limit=1)
+        self.assertEqual([os.path.basename(h.path) for h in hits],
+                         ["Account-20261223_150000.csv"])
+
+    def test_uplink_requests_latest_only_scan(self):
+        self._put("持仓.csv", "代码,名称,数量,可用数量\n600519,贵州茅台,100,100\n")
+        cfg = os.path.join(self._tmp.name, "config.xt.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            json.dump({"token": "T0KEN", "user_id": "u_leg01",
+                       "report_url": "http://127.0.0.1:1",
+                       "uplink_export_roots": [self.root],
+                       "uplink_state_dir": self._tmp.name}, fh)
+        u = up.ReportUplink(cfg, now_fn=lambda: FIXED_NOW, opener=_Opener())
+        seen = {}
+        real = up.broker_reads.discover_exports_recent
+
+        def spy(*a, **kw):
+            seen.update(kw)
+            return real(*a, **kw)
+
+        with mock.patch.object(up.broker_reads, "discover_exports_recent", side_effect=spy):
+            u.build_events(types=("positions",))
+        self.assertIs(seen.get("latest_only"), True)
+        self.assertEqual(seen.get("per_dir_kind_limit"),
+                         up.DEFAULT_EXPORT_CANDIDATES_PER_KIND)

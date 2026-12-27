@@ -3827,8 +3827,36 @@
     "fuyao_buckets_enabled": false,
     "fuyao_buckets_max_age_days": 0,
     "fuyao_buckets_min_coverage_pct": 0,
-    "fuyao_fin_bands": {},
-    "fuyao_fin_enabled": false,
+    "fuyao_fin_bands": {
+      "Accruals": {
+        "offset": 0.12334,
+        "scale": 0.194028
+      },
+      "DebtRatioQ": {
+        "offset": 0.882562,
+        "scale": 0.76221
+      },
+      "EquityMultiplier": {
+        "offset": 7.31165,
+        "scale": 6.191618
+      },
+      "FCF": {
+        "scale": 4518140605.710001
+      },
+      "FCFYield": {
+        "scale": 0.180138
+      },
+      "GrossMarginQ": {
+        "scale": 0.625614
+      },
+      "NetMarginQ": {
+        "scale": 0.380078
+      },
+      "RDRatio": {
+        "scale": 0.190081
+      }
+    },
+    "fuyao_fin_enabled": true,
     "fuyao_hotlist_bands": {},
     "fuyao_hotlist_enabled": false,
     "fuyao_hotlist_max_age_days": 0,

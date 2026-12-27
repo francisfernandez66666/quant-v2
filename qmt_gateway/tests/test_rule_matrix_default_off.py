@@ -131,11 +131,14 @@ class StaticDefaults(unittest.TestCase):
 
     def test_fuyao_knobs_default_off(self):
         """FUYAO-SANDBOX 2026-12-25 (batches A/B/C): 17 static keys; FUYAO-LLM-WIRING phase 1 approves 2 keys only."""
+        # FUYAO-STAGE3-BANDS (stage 3): fin bands + switch approved (8 fin keys shadow-only);
+        # all other unapproved fuyao knobs remain off/0/empty.
         approved_on = {"fuyao_news_risk_enabled": True,
-                       "fuyao_news_risk_min_abs_score": 0.7}
+                       "fuyao_news_risk_min_abs_score": 0.7,
+                       "fuyao_fin_enabled": True}
         off_keys = [
             "fuyao_meta_enabled", "fuyao_buckets_enabled",
-            "fuyao_fin_enabled", "fuyao_news_enabled",
+            "fuyao_news_enabled",
             "fuyao_limit_stats_enabled", "fuyao_hotlist_enabled",
         ]
         zero_keys = [
@@ -144,7 +147,7 @@ class StaticDefaults(unittest.TestCase):
             "fuyao_hotlist_max_age_days",
         ]
         empty_maps = [
-            "fuyao_fin_bands", "fuyao_news_bands",
+            "fuyao_news_bands",
             "fuyao_limit_stats_bands", "fuyao_hotlist_bands",
         ]
         for key in off_keys:
@@ -153,6 +156,7 @@ class StaticDefaults(unittest.TestCase):
             self.assertEqual(lex.PARAMS[key], 0, key)
         for key in empty_maps:
             self.assertEqual(lex.PARAMS[key], {}, key)
+        self.assertEqual(sorted(lex.PARAMS["fuyao_fin_bands"].keys()), sorted(["RDRatio", "FCF", "FCFYield", "Accruals", "DebtRatioQ", "EquityMultiplier", "GrossMarginQ", "NetMarginQ"]))
         for key, want in approved_on.items():
             self.assertEqual(lex.PARAMS[key], want, key)
 

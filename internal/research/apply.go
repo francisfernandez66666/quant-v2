@@ -113,6 +113,13 @@ type AppliedFactorEntry struct {
 	// 因此按 stale 处理（见 StaleAdjBasis）——我们不回填、不改写历史文件，只如实标注。
 	// English: adjustment-basis stamp written at apply time; empty = pre-fix legacy entry, treated as stale.
 	AdjBasis string `json:"adj_basis,omitempty"`
+	// §FUYAO-STAGE3-BANDS（§435）：条目级 shadow/放量臂，仅观察不入实盘。
+	// 零值 false/"" 与旧条目逐字节等价：继承全局 rule_arm[kind] 的既有行为；
+	// Shadow=true 或 RuleArm=="shadow" ⇒ 只观察不下单；RuleArm=="off" ⇒ 关闭优先。
+	// 这是 applied_factors.json / 快照中的运行态数据字段，不是 carrier_knobs.go 静态键。
+	// English: per-entry shadow/arm override for stage-3 observation; zero value preserves legacy behaviour.
+	Shadow  bool   `json:"shadow,omitempty"`
+	RuleArm string `json:"rule_arm,omitempty"`
 	// StaleAdjBasis 载入时算出的派生标记（**不落盘**）：与当前动态口径 tag 不一致即为真。
 	// 只用于战法库展示与告警口径，本身不改变实盘行为（是否停投由 rules.research.stale_adj_basis_action 决定）。
 	// English: derived-at-load flag (never persisted) — true when the stamped basis is not current.
@@ -254,6 +261,19 @@ func ApplyFactorRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis
 	if err := json.Unmarshal([]byte(c.Weights), &payload); err != nil {
 		return err
 	}
+	// §FUYAO-STAGE3-BANDS：审批意图从候选 params 快照透传（旧候选无此字段 ⇒ 零值）。
+	var armMeta struct {
+		Shadow  bool   `json:"shadow"`
+		RuleArm string `json:"rule_arm"`
+	}
+	if c.Params != "" {
+		if err := json.Unmarshal([]byte(c.Params), &armMeta); err != nil {
+			return err
+		}
+	}
+	if armMeta.RuleArm != "" && armMeta.RuleArm != "live" && armMeta.RuleArm != "shadow" && armMeta.RuleArm != "off" {
+		return fmt.Errorf("非法 rule_arm=%q（只允许 live/shadow/off）", armMeta.RuleArm)
+	}
 	var factors []string
 	json.Unmarshal([]byte(c.Factors), &factors)
 	// 组装战法条目：BuyThreshold 缺省 70，其余字段直接透传候选。
@@ -276,6 +296,8 @@ func ApplyFactorRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis
 		// 本条目就会被载入侧判为 stale——与断点键的口径位同源，同一个常量兜住两处。
 		// English: stamp the basis this rule was fitted on, so a future basis bump marks it stale.
 		AdjBasis: basis.Tag,
+		Shadow:   armMeta.Shadow,
+		RuleArm:  armMeta.RuleArm,
 	}
 	if entry.BuyThreshold <= 0 {
 		entry.BuyThreshold = 70
@@ -404,6 +426,10 @@ func LoadEnabledFactorRules(dataDir string) ([]*factorstrat.ActiveRule, error) {
 	var out []*factorstrat.ActiveRule
 	for _, e := range entries {
 		if !e.Enabled || len(e.Factors) == 0 {
+			continue
+		}
+		// §FUYAO-STAGE3-BANDS：条目级 off/shadow 不注入云端实盘执行集合（零值旧规则不受影响）。
+		if e.RuleArm == "off" || e.Shadow || e.RuleArm == "shadow" {
 			continue
 		}
 		if failClose && e.StaleAdjBasis {

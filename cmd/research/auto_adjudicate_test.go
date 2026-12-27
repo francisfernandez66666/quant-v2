@@ -272,6 +272,60 @@ func TestAutoAdjudicatePreconditionsBlock(t *testing.T) {
 	}
 }
 
+// TestAutoAdjudicateApplyFailureLeavesStatus Apply 失败时状态不变、记录 error 留档，
+// 修复阻碍后同批次同一唯一键可重试成功（失败留档不永久占位）。
+func TestAutoAdjudicateApplyFailureLeavesStatus(t *testing.T) {
+	f := seedAutoAdjFixture(t, true, "ok", "ok")
+	id := f.seedProofCandidate(t, "factor", 0.02, "batch-fail")
+	// 造 Apply 失败：applied_factors.json 路径被目录占用，读取战法库返回错误。
+	blocked := filepath.Join(f.dir, "applied_factors.json")
+	if err := os.Mkdir(blocked, 0o755); err != nil {
+		t.Fatalf("mk obstructions: %v", err)
+	}
+	sum, err := runAutoAdjudicate(f.db, autoAdjudicateOptions{BatchID: "batch-fail", DataDir: f.dir})
+	if err != nil {
+		t.Fatalf("Apply 失败不应中止整批: %v", err)
+	}
+	if sum.Errors != 1 || sum.Applied != 0 || sum.Approved != 0 || len(sum.Items) != 1 {
+		t.Fatalf("Apply 失败汇总不符: %+v", sum)
+	}
+	it := sum.Items[0]
+	if it.Action != store.AutoActSkipped || it.Reason != "decision_failed" || it.Error == "" {
+		t.Fatalf("失败项留痕不符: %+v", it)
+	}
+	c, err := f.db.CandidateByID(id)
+	if err != nil || c.Status != store.CandProposed || c.DecisionSource != "" || c.AutoDecision != "" {
+		t.Fatalf("Apply 失败不得推进候选状态: %+v err=%v", c, err)
+	}
+	row, err := f.db.AutoDecisionRow("batch-fail", id, f.basis.Tag, f.version)
+	if err != nil || row == nil || row.Status != "error" || row.Action != store.AutoActSkipped ||
+		row.SkipReason != "decision_failed" || row.Error == "" {
+		t.Fatalf("失败留档不符: %+v err=%v", row, err)
+	}
+	// 解除阻碍后重试：不得被上一次 error 行判幂等，应更新同一行为 ok 并推进候选到 applied。
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatalf("remove obstruction: %v", err)
+	}
+	sum2, err := runAutoAdjudicate(f.db, autoAdjudicateOptions{BatchID: "batch-fail", DataDir: f.dir})
+	if err != nil {
+		t.Fatalf("重试: %v", err)
+	}
+	if sum2.Errors != 0 || sum2.Applied != 1 || sum2.Idempotent != 0 {
+		t.Fatalf("重试汇总不符: %+v", sum2)
+	}
+	c2, _ := f.db.CandidateByID(id)
+	if c2.Status != store.CandApplied || c2.AutoDecision != store.CandAutoApproved {
+		t.Fatalf("重试后候选应为 applied: %+v", c2)
+	}
+	row2, _ := f.db.AutoDecisionRow("batch-fail", id, f.basis.Tag, f.version)
+	if row2 == nil || row2.Status != "ok" || row2.Action != store.AutoActApplied || row2.Error != "" {
+		t.Fatalf("重试后留档应更新为 ok: %+v", row2)
+	}
+	if rows, _ := f.db.ListAutoDecisions("batch-fail"); len(rows) != 1 {
+		t.Fatalf("同一唯一键应保持单行: %d", len(rows))
+	}
+}
+
 // TestAutoAdjudicateQualityGates 候选级资格门槛：旧口径/旧版本/伪造审计引用/
 // b4_status 非 ok/质量计数非零/reason 反推坏复权计数非零/缺指标(Inf/NaN 不可入库，改用
 // 缺证明字段) 全部 skipped_ineligible 且保持 proposed，不进入符号裁决。

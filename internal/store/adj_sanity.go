@@ -28,6 +28,8 @@ const AdjSanityTolerance = 0.02
 // ShadowFactorTol 影子因子相对比值变化容差（0.5%）。
 const ShadowFactorTol = 0.005
 
+// 隔离清单常量、白名单、规则记录器与 AdjAuditOptions 已拆至 adj_isolation.go。
+
 // ThsAdjIssue 单条复权/审计问题。
 type ThsAdjIssue struct {
 	TsCode   string  `json:"ts_code"`
@@ -101,31 +103,38 @@ type ShadowOptions struct {
 
 // AdjAuditReport 审计报告（全量/区间/指定代码）。
 type AdjAuditReport struct {
-	RunID                    string         `json:"run_id,omitempty"`
-	DataVersion              string         `json:"data_version"`
-	FromStage                bool           `json:"from_stage,omitempty"`
-	Scope                    []string       `json:"scope,omitempty"`
-	FromDate                 string         `json:"from_date,omitempty"`
-	ToDate                   string         `json:"to_date,omitempty"`
-	CheckedRows              int            `json:"checked_rows"`
-	CrossCheckedRows         int            `json:"cross_checked_rows"`
-	InternalVerifiedRows     int            `json:"internal_verified_rows"`
-	MissingRows              int            `json:"missing_rows"`
-	BadRows                  int            `json:"bad_rows"`
-	UnverifiedRows           int            `json:"unverified_rows"`
-	BadCodes                 int            `json:"bad_codes"`
-	MaxDevPP                 float64        `json:"max_dev_pp"`
-	P95DevPP                 float64        `json:"p95_dev_pp"`
-	P50DevPP                 float64        `json:"p50_dev_pp"`
-	ShadowProvider           string         `json:"shadow_provider,omitempty"`
-	ShadowStatus             string         `json:"shadow_status,omitempty"`
-	ShadowCheckedRows        int            `json:"shadow_checked_rows"`
-	ShadowExDateMismatches   int            `json:"shadow_ex_date_mismatches"`
-	ShadowFactorMismatchRows int            `json:"shadow_factor_mismatch_rows"`
-	ShadowMaxDevPP           float64        `json:"shadow_max_dev_pp"`
-	ShadowSamples            []ShadowSample `json:"shadow_samples,omitempty"`
-	Samples                  []ThsAdjIssue  `json:"samples,omitempty"`
-	Verdict                  string         `json:"verdict"`
+	RunID                    string             `json:"run_id,omitempty"`
+	DataVersion              string             `json:"data_version"`
+	FromStage                bool               `json:"from_stage,omitempty"`
+	Scope                    []string           `json:"scope,omitempty"`
+	FromDate                 string             `json:"from_date,omitempty"`
+	ToDate                   string             `json:"to_date,omitempty"`
+	CheckedRows              int                `json:"checked_rows"`
+	CrossCheckedRows         int                `json:"cross_checked_rows"`
+	InternalVerifiedRows     int                `json:"internal_verified_rows"`
+	MissingRows              int                `json:"missing_rows"`
+	BadRows                  int                `json:"bad_rows"`
+	UnverifiedRows           int                `json:"unverified_rows"`
+	BadCodes                 int                `json:"bad_codes"`
+	MaxDevPP                 float64            `json:"max_dev_pp"`
+	P95DevPP                 float64            `json:"p95_dev_pp"`
+	P50DevPP                 float64            `json:"p50_dev_pp"`
+	IsolationPolicy          string             `json:"isolation_policy,omitempty"`
+	IsolatedRows             int                `json:"isolated_rows,omitempty"`
+	IsolationRules           []AdjIsolationRule `json:"isolation_rules,omitempty"`
+	OutOfCoverageCodes       int                `json:"out_of_coverage_codes,omitempty"`
+	OutOfCoverageSamples     []string           `json:"out_of_coverage_samples,omitempty"`
+	ShadowProvider           string             `json:"shadow_provider,omitempty"`
+	ShadowStatus             string             `json:"shadow_status,omitempty"`
+	ShadowCheckedRows        int                `json:"shadow_checked_rows"`
+	ShadowExDateMismatches   int                `json:"shadow_ex_date_mismatches"`
+	ShadowFactorMismatchRows int                `json:"shadow_factor_mismatch_rows"`
+	ShadowMaxDevPP           float64            `json:"shadow_max_dev_pp"`
+	ShadowIsolatedRows       int                `json:"shadow_isolated_rows,omitempty"`
+	ShadowIsolationRules     []AdjIsolationRule `json:"shadow_isolation_rules,omitempty"`
+	ShadowSamples            []ShadowSample     `json:"shadow_samples,omitempty"`
+	Samples                  []ThsAdjIssue      `json:"samples,omitempty"`
+	Verdict                  string             `json:"verdict"`
 	// SkippedNonTradingDay 休市日无新数据时置 true（仅 incremental 审计记录留痕）。
 	SkippedNonTradingDay bool `json:"skipped_non_trading_day,omitempty"`
 }
@@ -174,9 +183,14 @@ func (d *DB) AuditThsAdjFactor(scope []string, from, to string, tol float64) (Ad
 	return d.AuditThsAdjTables(FormalAdjAuditTables, scope, from, to, tol)
 }
 
-// AuditThsAdjTables 对给定表集合做覆盖/不变量/跨源交叉核对。
+// AuditThsAdjTables 对给定表集合做覆盖/不变量/跨源交叉核对（默认旧口径：隔离关闭）。
 // 纯只读；调用方按需 RecordAuditRun。
 func (d *DB) AuditThsAdjTables(t AdjAuditTables, scope []string, from, to string, tol float64) (AdjAuditReport, error) {
+	return d.AuditThsAdjTablesWithOptions(t, scope, from, to, tol, AdjAuditOptions{})
+}
+
+// AuditThsAdjTablesWithOptions 带显式隔离选项的审计入口（CLI 默认启用 option-a 隔离清单）。
+func (d *DB) AuditThsAdjTablesWithOptions(t AdjAuditTables, scope []string, from, to string, tol float64, opts AdjAuditOptions) (AdjAuditReport, error) {
 	if tol <= 0 {
 		tol = AdjSanityTolerance
 	}
@@ -187,6 +201,14 @@ func (d *DB) AuditThsAdjTables(t AdjAuditTables, scope []string, from, to string
 	to = normalizePITDate(to)
 	scope = normalizeScopeCodes(scope)
 	rep := AdjAuditReport{FromStage: t.FromStage, FromDate: from, ToDate: to, Scope: scope, Verdict: "ok"}
+	var iso *adjIsolationCollector
+	if opts.ExplicitIsolation {
+		iso = newAdjIsolationCollector()
+		rep.IsolationPolicy = strings.TrimSpace(opts.IsolationPolicy)
+		if rep.IsolationPolicy == "" {
+			rep.IsolationPolicy = AdjIsolationPolicyOptionA
+		}
+	}
 
 	// 1) 版本口径
 	if t.FromStage {
@@ -322,6 +344,39 @@ func (d *DB) AuditThsAdjTables(t AdjAuditTables, scope []string, from, to string
 		}
 	}
 
+	// 2.5) 显式隔离模式下登记 daily 中不在本数据集覆盖集合内的代码（不纳入核对分母）。
+	if iso != nil {
+		if okDaily, derr := d.tableExists("daily"); derr != nil {
+			return rep, derr
+		} else if okDaily {
+			rows, qerr := d.db.Query(fmt.Sprintf(`SELECT DISTINCT d.ts_code FROM daily d
+				LEFT JOIN (SELECT DISTINCT ts_code FROM %s) f ON f.ts_code = d.ts_code
+				WHERE f.ts_code IS NULL ORDER BY d.ts_code`, t.Meta))
+			if qerr != nil {
+				return rep, qerr
+			}
+			var outCodes []string
+			for rows.Next() {
+				var c string
+				if serr := rows.Scan(&c); serr != nil {
+					rows.Close()
+					return rep, serr
+				}
+				outCodes = append(outCodes, c)
+			}
+			if rerr := rows.Err(); rerr != nil {
+				rows.Close()
+				return rep, rerr
+			}
+			rows.Close()
+			rep.OutOfCoverageCodes = len(outCodes)
+			if len(outCodes) > adjIsolationSampleLimit {
+				outCodes = outCodes[:adjIsolationSampleLimit]
+			}
+			rep.OutOfCoverageSamples = outCodes
+		}
+	}
+
 	// 3) 内部事件不变量 + 跨源核对
 	codes, err := d.adjAuditCodes(t, scope, from, to)
 	if err != nil {
@@ -369,15 +424,65 @@ func (d *DB) AuditThsAdjTables(t AdjAuditTables, scope []string, from, to string
 				continue
 			}
 			prev := dates[i-1]
-			if cr.source != "" {
-				ls := strings.ToLower(cr.source)
-				if strings.Contains(ls, "degraded") || strings.Contains(ls, "missing") || strings.Contains(ls, "stale") {
+			f0, f1 := factors[i-1], factors[i]
+			if cr.source != "" && adjUntrustedDailySource(cr.source) {
+				if iso != nil {
+					iso.add(AdjIsolationRuleDegradedSource, code, cr.date,
+						fmt.Sprintf("source=%s close=%.4f pre_close=%.4f pct_chg=%.4f", cr.source, cr.close, cr.preClose, cr.pctChg),
+						strings.TrimSpace(cr.source))
+				} else {
 					rep.UnverifiedRows++
-					continue
 				}
+				continue
 			}
 			if cr.pctChgValid && math.Abs(cr.pctChg) < 1e-12 && cr.preClose > 0 && cr.close > 0 && math.Abs(cr.close-cr.preClose) > 1e-6 {
-				rep.UnverifiedRows++
+				if iso != nil {
+					iso.add(AdjIsolationRulePctChgZeroCloseDiff, code, cr.date,
+						fmt.Sprintf("pct_chg=0 close=%.4f pre_close=%.4f source=%s", cr.close, cr.preClose, cr.source),
+						adjMonthKey(cr.date))
+				} else {
+					rep.UnverifiedRows++
+				}
+				continue
+			}
+			// 假平盘 pre_close（option-a）：pct_chg=0 且 close≈pre_close，但与前收不同、
+			// 因子未变且无有效除权事件（旧 daily 不可信 pre_close），显式隔离而非误判 bad。
+			if iso != nil && cr.pctChgValid && math.Abs(cr.pctChg) < 1e-12 &&
+				cr.preClose > 0 && cr.close > 0 && math.Abs(cr.close-cr.preClose) <= 1e-6 &&
+				closes[prev] > 0 && math.Abs(cr.preClose-closes[prev]) > 1e-6 &&
+				f0 > 0 && f1 > 0 && math.Abs(f1/f0-1) <= 1e-9 &&
+				!thsAdjHasEffectiveEvent(events, prev, cr.date) {
+				iso.add(AdjIsolationRuleFakeFlatPreClose, code, cr.date,
+					fmt.Sprintf("pct_chg=0 close=%.4f pre_close=%.4f prev_close=%.4f factor_ratio=%.6f",
+						cr.close, cr.preClose, closes[prev], f1/f0),
+					adjMonthKey(cr.date))
+				continue
+			}
+			// 北交所 920xxx.BJ 除权日 daily.pre_close 未按除权参考价调整（等于前收、
+			// pct_chg 为原始涨跌），不适用 hfq 总收益跨源核对；显式隔离并留分布/样本。
+			if iso != nil && strings.HasSuffix(code, ".BJ") &&
+				cr.preClose > 0 && cr.close > 0 && closes[prev] > 0 &&
+				math.Abs(cr.preClose-closes[prev]) <= 1e-6 &&
+				f0 > 0 && f1 > 0 && math.Abs(f1/f0-1) > 1e-6 &&
+				thsAdjHasEffectiveEvent(events, prev, cr.date) {
+				iso.add(AdjIsolationRuleBseUnadjustedPreClose, code, cr.date,
+					fmt.Sprintf("close=%.4f pre_close=%.4f prev_close=%.4f pct_chg=%.4f factor_ratio=%.6f source=%s",
+						cr.close, cr.preClose, closes[prev], cr.pctChg, f1/f0, cr.source),
+					adjMonthKey(cr.date))
+				continue
+			}
+			// 旧 daily 陈旧行：无事件/因子未变/pct_chg=0 且 pre_close 等于 stage 前收，
+			// 但 daily.close 与 stage 当日收盘偏离 > 0.02；该行不参与跨源核对。
+			if iso != nil && cr.pctChgValid && math.Abs(cr.pctChg) < 1e-12 &&
+				cr.preClose > 0 && cr.close > 0 && closes[prev] > 0 && closes[dates[i]] > 0 &&
+				math.Abs(cr.preClose-closes[prev]) <= 1e-6 &&
+				math.Abs(cr.close-closes[dates[i]]) > 0.02 &&
+				f0 > 0 && f1 > 0 && math.Abs(f1/f0-1) <= 1e-9 &&
+				!thsAdjHasEffectiveEvent(events, prev, cr.date) {
+				iso.add(AdjIsolationRuleStaleDailyClose, code, cr.date,
+					fmt.Sprintf("close=%.4f stage_close=%.4f pre_close=%.4f prev_close=%.4f pct_chg=%.4f factor_ratio=%.6f source=%s",
+						cr.close, closes[dates[i]], cr.preClose, closes[prev], cr.pctChg, f1/f0, cr.source),
+					adjMonthKey(cr.date))
 				continue
 			}
 			rawRet := 0.0
@@ -386,10 +491,15 @@ func (d *DB) AuditThsAdjTables(t AdjAuditTables, scope []string, from, to string
 			} else if cr.preClose > 0 && cr.close > 0 {
 				rawRet = cr.close/cr.preClose - 1
 			} else {
-				rep.UnverifiedRows++
+				if iso != nil {
+					iso.add(AdjIsolationRuleInvalidPrice, code, cr.date,
+						fmt.Sprintf("pct_chg_missing close=%.4f pre_close=%.4f source=%s", cr.close, cr.preClose, cr.source),
+						"")
+				} else {
+					rep.UnverifiedRows++
+				}
 				continue
 			}
-			f0, f1 := factors[i-1], factors[i]
 			if !(closes[prev] > 0) || !(closes[dates[i]] > 0) || !(f0 > 0) || !(f1 > 0) {
 				continue
 			}
@@ -401,6 +511,18 @@ func (d *DB) AuditThsAdjTables(t AdjAuditTables, scope []string, from, to string
 				}
 			}
 			dev := math.Abs(hfqRet - rawRet)
+			if iso != nil && dev > tolEff && cr.preClose > 0 && cr.close > 0 &&
+				math.Abs(cr.preClose-closes[prev]) > 1e-6 &&
+				thsAdjHasEffectiveEvent(events, prev, cr.date) &&
+				math.Abs(f1/f0-1) > 1e-6 {
+				if note := adjPlanBasisNote(code, cr.date); note != "" {
+					iso.add(AdjIsolationRulePlanBasisPreCloseDiff, code, cr.date,
+						fmt.Sprintf("exchange_pre_close=%.4f prev_close=%.4f close=%.4f factor_ratio=%.6f hfq=%.4f%% daily=%.4f%% dev=%.4fpp (%s)",
+							cr.preClose, closes[prev], cr.close, f1/f0, hfqRet*100, rawRet*100, dev*100, note),
+						"")
+					continue
+				}
+			}
 			rep.CrossCheckedRows++
 			devs = append(devs, dev*100)
 			if dev > tolEff {
@@ -415,7 +537,11 @@ func (d *DB) AuditThsAdjTables(t AdjAuditTables, scope []string, from, to string
 			}
 		}
 	}
-	rep.InternalVerifiedRows = rep.CheckedRows - rep.CrossCheckedRows - rep.UnverifiedRows
+	if iso != nil {
+		rep.IsolatedRows = iso.total()
+		rep.IsolationRules = iso.list()
+	}
+	rep.InternalVerifiedRows = rep.CheckedRows - rep.CrossCheckedRows - rep.UnverifiedRows - rep.IsolatedRows
 	if rep.InternalVerifiedRows < 0 {
 		rep.InternalVerifiedRows = 0
 	}
@@ -648,6 +774,60 @@ var ShadowFactorLoader func(from, to string, scope []string) (map[string]map[str
 
 var shadowLoaderSeq atomic.Int64
 
+// loadShadowStageDaily 读取 t.Daily 覆盖代码到 to 为止的交易日/收盘价（用于影子前收对齐）。
+func (d *DB) loadShadowStageDaily(t AdjAuditTables, tsCode, to string) ([]string, map[string]float64, error) {
+	q := fmt.Sprintf(`SELECT trade_date, COALESCE(close,0) FROM %s WHERE ts_code=?`, t.Daily)
+	args := []any{tsCode}
+	if to != "" {
+		q += ` AND trade_date <= ?`
+		args = append(args, to)
+	}
+	q += ` ORDER BY trade_date`
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var dates []string
+	closes := map[string]float64{}
+	for rows.Next() {
+		var dt string
+		var c float64
+		if err := rows.Scan(&dt, &c); err != nil {
+			return nil, nil, err
+		}
+		dates = append(dates, dt)
+		closes[dt] = c
+	}
+	return dates, closes, rows.Err()
+}
+
+// loadShadowFactorMap 读取 t.Factor 单票因子（trade_date→factor），用于影子事件/假平盘判定。
+func (d *DB) loadShadowFactorMap(t AdjAuditTables, tsCode, to string) (map[string]float64, error) {
+	q := fmt.Sprintf(`SELECT trade_date, COALESCE(factor,0) FROM %s WHERE ts_code=?`, t.Factor)
+	args := []any{tsCode}
+	if to != "" {
+		q += ` AND trade_date <= ?`
+		args = append(args, to)
+	}
+	q += ` ORDER BY trade_date`
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]float64{}
+	for rows.Next() {
+		var dt string
+		var f float64
+		if err := rows.Scan(&dt, &f); err != nil {
+			return nil, err
+		}
+		out[dt] = f
+	}
+	return out, rows.Err()
+}
+
 // AuditShadow 在主导出报告后做第二供应商/推导影子对账（只读）。
 func (d *DB) AuditShadow(rep *AdjAuditReport, scope []string, from, to string, opts ShadowOptions) error {
 	if rep == nil {
@@ -682,6 +862,8 @@ func (d *DB) AuditShadow(rep *AdjAuditReport, scope []string, from, to string, o
 	rep.ShadowExDateMismatches = 0
 	rep.ShadowFactorMismatchRows = 0
 	rep.ShadowMaxDevPP = 0
+	rep.ShadowIsolatedRows = 0
+	rep.ShadowIsolationRules = nil
 
 	// 若显式要求 tushare 影子源，则必须以只读 hook 加载；不可用即显式 unavailable。
 	if provider == "tushare_adj_factor_shadow" {
@@ -760,89 +942,162 @@ func (d *DB) AuditShadow(rep *AdjAuditReport, scope []string, from, to string, o
 	}
 
 	// 次选始终可用：daily.pre_close 隐含除权日 + trade_cal 日历覆盖。
-	// 1) pre_close vs 前一日 close 的隐含除权日
+	// 1) pre_close vs 前一日 close 的隐含除权日：
+	//    - 仅在 t.Factor/t.Daily 覆盖的代码范围内对账（池外旧码不纳入分母）；
+	//    - 前一日基准取 t.Daily 的前一交易行（避免 daily 缺行导致前收错位伪除权日）；
+	//    - 降级来源、pct_chg=0 但 close≠pre_close、假平盘 pre_close 行显式隔离，
+	//      不参与候选也不当作已验证（保留逐类计数/分布/样本）。
 	if okDaily, err := d.tableExists("daily"); err != nil {
 		return err
 	} else if okDaily {
-		rows, err := d.db.Query(`SELECT ts_code, trade_date, COALESCE(close,0), COALESCE(pre_close,0) FROM daily
-			WHERE trade_date >= ? AND trade_date <= ? ORDER BY ts_code, trade_date`, orDefault(from, "00000000"), orDefault(to, "99991231"))
+		shadowIso := newAdjIsolationCollector()
+		codes, err := d.adjAuditCodes(t, scope, from, to)
 		if err != nil {
 			return err
 		}
-		type row struct {
-			code, date string
-			close, pre float64
-		}
-		var curCode, prevDate string
-		var prevClose float64
-		type exCand struct {
-			code, date, prevDate string
-			ratio                float64
-		}
-		var cands []exCand
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.code, &r.date, &r.close, &r.pre); err != nil {
-				rows.Close()
-				return err
-			}
-			if r.code != curCode {
-				curCode = r.code
-				// 首行作为基准（prevDate 必须记下，否则第二行永远没有可比较的前收，
-				// 隐含除权日检查会整体空转）。
-				prevDate = r.date
-				prevClose = r.close
-				continue
-			}
-			if prevDate != "" && prevClose > 0 && r.pre > 0 && math.Abs(r.pre/prevClose-1) > 0.005 {
-				cands = append(cands, exCand{code: r.code, date: r.date, prevDate: prevDate, ratio: r.pre / prevClose})
-			}
-			prevDate = r.date
-			prevClose = r.close
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		scopeSet := map[string]bool{}
-		for _, c := range scope {
-			scopeSet[c] = true
-		}
-		for _, cnd := range cands {
-			if len(scopeSet) > 0 && !scopeSet[cnd.code] {
-				continue
-			}
-			rep.ShadowCheckedRows++
-			evRow, err := d.db.Query(fmt.Sprintf(`SELECT ex_date FROM %s WHERE ts_code=? AND ex_date > ? AND ex_date <= ?`, t.Events), cnd.code, cnd.prevDate, cnd.date)
+		for _, code := range codes {
+			sDates, sCloses, err := d.loadShadowStageDaily(t, code, to)
 			if err != nil {
 				return err
 			}
-			hasEvent := false
-			for evRow.Next() {
-				var ex string
-				if err := evRow.Scan(&ex); err == nil && ex != "" {
-					hasEvent = true
-				}
+			if len(sDates) < 2 {
+				continue
 			}
-			evRow.Close()
-			var fPrev, fCur sql.NullFloat64
-			if err := d.db.QueryRow(fmt.Sprintf(`SELECT COALESCE((SELECT factor FROM %s WHERE ts_code=? AND trade_date<=? ORDER BY trade_date DESC LIMIT 1),NULL), COALESCE((SELECT factor FROM %s WHERE ts_code=? AND trade_date<=? ORDER BY trade_date DESC LIMIT 1),NULL)`, t.Factor, t.Factor), cnd.code, cnd.prevDate, cnd.code, cnd.date).Scan(&fPrev, &fCur); err != nil {
+			dRows, err := d.adjDailyCrossRows(code, from, to)
+			if err != nil {
 				return err
 			}
-			factorChanged := fPrev.Valid && fCur.Valid && fPrev.Float64 > 0 && math.Abs(fCur.Float64/fPrev.Float64-1) > 1e-6
-			if !hasEvent || !factorChanged {
-				rep.ShadowExDateMismatches++
-				if len(rep.ShadowSamples) < adjIssueLimit {
-					rep.ShadowSamples = append(rep.ShadowSamples, ShadowSample{
-						TsCode: cnd.code, Date: cnd.date, Kind: "ex_date",
-						Expected: fmt.Sprintf("event+factor_change ratio=%.4f", cnd.ratio),
-						Got:      fmt.Sprintf("event=%v factor_changed=%v", hasEvent, factorChanged),
-						Detail:   "daily.pre_close 隐含除权日但事件/因子未反映",
-					})
+			if len(dRows) == 0 {
+				continue
+			}
+			fmap, err := d.loadShadowFactorMap(t, code, to)
+			if err != nil {
+				return err
+			}
+			var events []ThsAdjEvent
+			eventsLoaded := false
+			loadEvents := func() ([]ThsAdjEvent, error) {
+				if !eventsLoaded {
+					ev, lerr := d.loadAdjEventsForAudit(t.Events, code)
+					if lerr != nil {
+						return nil, lerr
+					}
+					events = ev
+					eventsLoaded = true
+				}
+				return events, nil
+			}
+			for _, r := range dRows {
+				idx := sort.SearchStrings(sDates, r.date)
+				if idx >= len(sDates) || sDates[idx] != r.date || idx == 0 {
+					continue
+				}
+				prevDate := sDates[idx-1]
+				prevClose := sCloses[prevDate]
+				if r.source != "" && adjUntrustedDailySource(r.source) {
+					shadowIso.add(AdjIsolationRuleDegradedSource, code, r.date,
+						fmt.Sprintf("source=%s close=%.4f pre_close=%.4f pct_chg=%.4f", r.source, r.close, r.preClose, r.pctChg),
+						strings.TrimSpace(r.source))
+					continue
+				}
+				if r.pctChgValid && math.Abs(r.pctChg) < 1e-12 && r.preClose > 0 && r.close > 0 && math.Abs(r.close-r.preClose) > 1e-6 {
+					shadowIso.add(AdjIsolationRulePctChgZeroCloseDiff, code, r.date,
+						fmt.Sprintf("pct_chg=0 close=%.4f pre_close=%.4f source=%s", r.close, r.preClose, r.source),
+						adjMonthKey(r.date))
+					continue
+				}
+				if !(r.preClose > 0) || !(prevClose > 0) {
+					shadowIso.add(AdjIsolationRuleInvalidPrice, code, r.date,
+						fmt.Sprintf("close=%.4f pre_close=%.4f prev_close=%.4f source=%s", r.close, r.preClose, prevClose, r.source),
+						"")
+					continue
+				}
+				// 假平盘 pre_close：pct_chg=0、close≈pre_close、pre_close 与 stage 前收不同、
+				// 因子未变且 (prevDate, date] 无有效除权事件 → 旧 daily 不可信前收，显式隔离。
+				if r.pctChgValid && math.Abs(r.pctChg) < 1e-12 &&
+					r.close > 0 && math.Abs(r.close-r.preClose) <= 1e-6 &&
+					math.Abs(r.preClose-prevClose) > 1e-6 {
+					evs, lerr := loadEvents()
+					if lerr != nil {
+						return lerr
+					}
+					f0, f1 := fmap[prevDate], fmap[r.date]
+					if f0 > 0 && f1 > 0 && math.Abs(f1/f0-1) <= 1e-9 && !thsAdjHasEffectiveEvent(evs, prevDate, r.date) {
+						shadowIso.add(AdjIsolationRuleFakeFlatPreClose, code, r.date,
+							fmt.Sprintf("pct_chg=0 close=%.4f pre_close=%.4f prev_close=%.4f factor_ratio=%.6f",
+								r.close, r.preClose, prevClose, f1/f0),
+							adjMonthKey(r.date))
+						continue
+					}
+				}
+				// 北交所除权日 daily.pre_close 未调整（等于 stage 前收）：
+				// 不把该 unadjusted pre_close 当隐含除权日，显式登记隔离。
+				if strings.HasSuffix(code, ".BJ") && r.preClose > 0 && r.close > 0 && prevClose > 0 &&
+					math.Abs(r.preClose-prevClose) <= 1e-6 {
+					evs, lerr := loadEvents()
+					if lerr != nil {
+						return lerr
+					}
+					f0, f1 := fmap[prevDate], fmap[r.date]
+					if f0 > 0 && f1 > 0 && math.Abs(f1/f0-1) > 1e-6 &&
+						thsAdjHasEffectiveEvent(evs, prevDate, r.date) {
+						shadowIso.add(AdjIsolationRuleBseUnadjustedPreClose, code, r.date,
+							fmt.Sprintf("close=%.4f pre_close=%.4f prev_close=%.4f pct_chg=%.4f factor_ratio=%.6f source=%s",
+								r.close, r.preClose, prevClose, r.pctChg, f1/f0, r.source),
+							adjMonthKey(r.date))
+						continue
+					}
+				}
+				ratio := r.preClose / prevClose
+				evs, lerr := loadEvents()
+				if lerr != nil {
+					return lerr
+				}
+				hasEvent := thsAdjHasEffectiveEvent(evs, prevDate, r.date)
+				f0, f1 := fmap[prevDate], fmap[r.date]
+				factorChanged := f0 > 0 && f1 > 0 && math.Abs(f1/f0-1) > 1e-6
+				// 旧 daily 陈旧行：无事件/因子未变/pct_chg=0 且 pre_close 等于 stage 前收，
+				// 但 daily.close 与 stage 当日收盘偏离 > 0.02；显式隔离。
+				if r.pctChgValid && math.Abs(r.pctChg) < 1e-12 &&
+					r.close > 0 && r.preClose > 0 && math.Abs(r.preClose-prevClose) <= 1e-6 &&
+					math.Abs(r.close-r.preClose) <= 1e-6 &&
+					f0 > 0 && f1 > 0 && math.Abs(f1/f0-1) <= 1e-9 && !hasEvent &&
+					sCloses[r.date] > 0 && math.Abs(r.close-sCloses[r.date]) > 0.02 {
+					shadowIso.add(AdjIsolationRuleStaleDailyClose, code, r.date,
+						fmt.Sprintf("close=%.4f stage_close=%.4f pre_close=%.4f prev_close=%.4f pct_chg=%.4f factor_ratio=%.6f source=%s",
+							r.close, sCloses[r.date], r.preClose, prevClose, r.pctChg, f1/f0, r.source),
+						adjMonthKey(r.date))
+					continue
+				}
+				// 方案比例 vs 交易所除权参考价口径差异（显式逐只清单）：
+				// 事件/因子真实变动但交易所 pre_close 按总股本折算，不纳入影子核对。
+				if note := adjPlanBasisNote(code, r.date); note != "" && hasEvent && factorChanged &&
+					math.Abs(ratio-1) > 0.005 {
+					shadowIso.add(AdjIsolationRulePlanBasisPreCloseDiff, code, r.date,
+						fmt.Sprintf("exchange_pre_close=%.4f prev_close=%.4f close=%.4f factor_ratio=%.6f (%s)",
+							r.preClose, prevClose, r.close, f1/f0, note),
+						"")
+					continue
+				}
+				if math.Abs(ratio-1) <= 0.005 {
+					continue
+				}
+				rep.ShadowCheckedRows++
+				if !hasEvent || !factorChanged {
+					rep.ShadowExDateMismatches++
+					if len(rep.ShadowSamples) < adjIssueLimit {
+						rep.ShadowSamples = append(rep.ShadowSamples, ShadowSample{
+							TsCode: code, Date: r.date, Kind: "ex_date",
+							Expected: fmt.Sprintf("event+factor_change ratio=%.4f", ratio),
+							Got:      fmt.Sprintf("event=%v factor_changed=%v", hasEvent, factorChanged),
+							Detail:   "daily.pre_close 隐含除权日但事件/因子未反映",
+						})
+					}
 				}
 			}
 		}
+		rep.ShadowIsolatedRows = shadowIso.total()
+		rep.ShadowIsolationRules = shadowIso.list()
 	}
 	// 2) 交易日历覆盖（ths_daily 对 trade_cal 开市日）
 	if okCal, err := d.tableExists("trade_cal"); err != nil {
@@ -944,6 +1199,17 @@ func (d *DB) RecordAuditRun(rep AdjAuditReport, scopeKind string) (string, error
 		"from_stage":        rep.FromStage,
 		"internal_verified": rep.InternalVerifiedRows,
 		"shadow_samples":    rep.ShadowSamples,
+	}
+	if rep.IsolationPolicy != "" || len(rep.IsolationRules) > 0 {
+		detailMap["isolation_policy"] = rep.IsolationPolicy
+		detailMap["isolated_rows"] = rep.IsolatedRows
+		detailMap["isolation_rules"] = rep.IsolationRules
+		detailMap["out_of_coverage_codes"] = rep.OutOfCoverageCodes
+		detailMap["out_of_coverage_samples"] = rep.OutOfCoverageSamples
+	}
+	if rep.ShadowIsolatedRows > 0 || len(rep.ShadowIsolationRules) > 0 {
+		detailMap["shadow_isolated_rows"] = rep.ShadowIsolatedRows
+		detailMap["shadow_isolation_rules"] = rep.ShadowIsolationRules
 	}
 	if rep.SkippedNonTradingDay {
 		detailMap["skipped_non_trading_day"] = true
@@ -1056,37 +1322,43 @@ func (d *DB) FormalFullOkAuditRunExists(runID, dataVersion string) (bool, error)
 
 // AdjAuditRunView 审计行只读视图（看板/自动审批）。
 type AdjAuditRunView struct {
-	RunID                  string  `json:"run_id"`
-	StartedAt              string  `json:"started_at"`
-	FinishedAt             string  `json:"finished_at"`
-	DataVersion            string  `json:"data_version"`
-	Scope                  string  `json:"scope"`
-	Source                 string  `json:"source,omitempty"`
-	Verdict                string  `json:"verdict"`
-	MissingRows            int     `json:"missing_rows"`
-	BadRows                int     `json:"bad_rows"`
-	UnverifiedRows         int     `json:"unverified_rows"`
-	BadCodes               int     `json:"bad_codes"`
-	P50DevPP               float64 `json:"p50_dev_pp"`
-	P95DevPP               float64 `json:"p95_dev_pp"`
-	MaxDevPP               float64 `json:"max_dev_pp"`
-	ShadowCheckedRows      int     `json:"shadow_checked_rows"`
-	ShadowExDateMismatches int     `json:"shadow_ex_date_mismatches"`
-	ShadowFactorMismatch   int     `json:"shadow_factor_mismatch_rows"`
-	ShadowMaxDevPP         float64 `json:"shadow_max_dev_pp"`
-	ShadowProvider         string  `json:"shadow_provider,omitempty"`
-	ShadowStatus           string  `json:"shadow_status,omitempty"`
+	RunID                  string             `json:"run_id"`
+	StartedAt              string             `json:"started_at"`
+	FinishedAt             string             `json:"finished_at"`
+	DataVersion            string             `json:"data_version"`
+	Scope                  string             `json:"scope"`
+	Source                 string             `json:"source,omitempty"`
+	Verdict                string             `json:"verdict"`
+	MissingRows            int                `json:"missing_rows"`
+	BadRows                int                `json:"bad_rows"`
+	UnverifiedRows         int                `json:"unverified_rows"`
+	BadCodes               int                `json:"bad_codes"`
+	P50DevPP               float64            `json:"p50_dev_pp"`
+	P95DevPP               float64            `json:"p95_dev_pp"`
+	MaxDevPP               float64            `json:"max_dev_pp"`
+	IsolationPolicy        string             `json:"isolation_policy,omitempty"`
+	IsolatedRows           int                `json:"isolated_rows,omitempty"`
+	IsolationRules         []AdjIsolationRule `json:"isolation_rules,omitempty"`
+	OutOfCoverageCodes     int                `json:"out_of_coverage_codes,omitempty"`
+	ShadowCheckedRows      int                `json:"shadow_checked_rows"`
+	ShadowExDateMismatches int                `json:"shadow_ex_date_mismatches"`
+	ShadowFactorMismatch   int                `json:"shadow_factor_mismatch_rows"`
+	ShadowMaxDevPP         float64            `json:"shadow_max_dev_pp"`
+	ShadowIsolatedRows     int                `json:"shadow_isolated_rows,omitempty"`
+	ShadowIsolationRules   []AdjIsolationRule `json:"shadow_isolation_rules,omitempty"`
+	ShadowProvider         string             `json:"shadow_provider,omitempty"`
+	ShadowStatus           string             `json:"shadow_status,omitempty"`
 }
 
 // scanAdjAuditRun 将审计行扫描为只读视图（可空列用 Null* 承接）。
 func scanAdjAuditRun(sc interface{ Scan(...any) error }) (AdjAuditRunView, error) {
 	var v AdjAuditRunView
-	var fin, dv, scope, source, verdict, provider, shadow sql.NullString
+	var fin, dv, scope, source, verdict, provider, shadow, detail sql.NullString
 	var missing, bad, unver, badCodes, scRows, sex, sfm sql.NullInt64
 	var p50, p95, maxDev, smax sql.NullFloat64
 	err := sc.Scan(&v.RunID, &v.StartedAt, &fin, &dv, &scope, &source,
 		&missing, &bad, &unver, &badCodes, &p50, &p95, &maxDev,
-		&provider, &scRows, &sex, &sfm, &smax, &shadow, &verdict)
+		&provider, &scRows, &sex, &sfm, &smax, &shadow, &verdict, &detail)
 	if err != nil {
 		return v, err
 	}
@@ -1108,13 +1380,31 @@ func scanAdjAuditRun(sc interface{ Scan(...any) error }) (AdjAuditRunView, error
 	v.ShadowFactorMismatch = int(sfm.Int64)
 	v.ShadowMaxDevPP = smax.Float64
 	v.ShadowStatus = shadow.String
+	if detail.Valid && strings.TrimSpace(detail.String) != "" {
+		var meta struct {
+			IsolationPolicy      string             `json:"isolation_policy"`
+			IsolatedRows         int                `json:"isolated_rows"`
+			IsolationRules       []AdjIsolationRule `json:"isolation_rules"`
+			OutOfCoverageCodes   int                `json:"out_of_coverage_codes"`
+			ShadowIsolatedRows   int                `json:"shadow_isolated_rows"`
+			ShadowIsolationRules []AdjIsolationRule `json:"shadow_isolation_rules"`
+		}
+		if jerr := json.Unmarshal([]byte(detail.String), &meta); jerr == nil {
+			v.IsolationPolicy = meta.IsolationPolicy
+			v.IsolatedRows = meta.IsolatedRows
+			v.IsolationRules = meta.IsolationRules
+			v.OutOfCoverageCodes = meta.OutOfCoverageCodes
+			v.ShadowIsolatedRows = meta.ShadowIsolatedRows
+			v.ShadowIsolationRules = meta.ShadowIsolationRules
+		}
+	}
 	return v, nil
 }
 
 const adjAuditRunViewCols = `run_id, started_at, finished_at, data_version, scope, source,
 	missing_rows, bad_rows, unverified_rows, bad_codes, p50_dev_pp, p95_dev_pp, max_dev_pp,
 	shadow_provider, shadow_checked_rows, shadow_ex_date_mismatches, shadow_factor_mismatch_rows,
-	shadow_max_dev_pp, shadow_status, verdict`
+	shadow_max_dev_pp, shadow_status, verdict, detail_json`
 
 // LatestFormalFullAudit 返回当前数据版本最新一条正式 full 审计（不筛 verdict，供资格校验）。
 func (d *DB) LatestFormalFullAudit(dataVersion string) (AdjAuditRunView, error) {
@@ -1338,15 +1628,17 @@ type DrillView struct {
 
 // AdjShadowView 影子对账只读视图。
 type AdjShadowView struct {
-	RunID              string  `json:"run_id"`
-	Scope              string  `json:"scope"`
-	Provider           string  `json:"provider"`
-	Status             string  `json:"status"`
-	FinishedAt         string  `json:"finished_at"`
-	CheckedRows        int     `json:"checked_rows"`
-	ExDateMismatches   int     `json:"ex_date_mismatches"`
-	FactorMismatchRows int     `json:"factor_mismatch_rows"`
-	MaxDevPP           float64 `json:"max_dev_pp"`
+	RunID              string             `json:"run_id"`
+	Scope              string             `json:"scope"`
+	Provider           string             `json:"provider"`
+	Status             string             `json:"status"`
+	FinishedAt         string             `json:"finished_at"`
+	CheckedRows        int                `json:"checked_rows"`
+	ExDateMismatches   int                `json:"ex_date_mismatches"`
+	FactorMismatchRows int                `json:"factor_mismatch_rows"`
+	MaxDevPP           float64            `json:"max_dev_pp"`
+	IsolatedRows       int                `json:"isolated_rows,omitempty"`
+	IsolationRules     []AdjIsolationRule `json:"isolation_rules,omitempty"`
 }
 
 // PITUniverseView 退市池/覆盖只读视图。
@@ -1439,7 +1731,8 @@ func (d *DB) AdjQualitySnapshot(asOf string) (AdjQualitySnapshot, error) {
 			RunID: v.RunID, Scope: v.Scope, Provider: v.ShadowProvider, Status: v.ShadowStatus,
 			FinishedAt: v.FinishedAt, CheckedRows: v.ShadowCheckedRows,
 			ExDateMismatches: v.ShadowExDateMismatches, FactorMismatchRows: v.ShadowFactorMismatch,
-			MaxDevPP: v.ShadowMaxDevPP,
+			MaxDevPP: v.ShadowMaxDevPP, IsolatedRows: v.ShadowIsolatedRows,
+			IsolationRules: v.ShadowIsolationRules,
 		}
 	}
 	for _, ds := range []string{"ths_daily", "ths_adj_factor", "adj_audit_incremental", "adj_audit_full"} {

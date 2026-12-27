@@ -316,3 +316,45 @@ func TestCheckThsAdjSeries(t *testing.T) {
 		t.Fatal("unexpected build error")
 	}
 }
+
+// TestBuildThsAdjSeriesSkipsNoopEvent 全零无操作事件不得产生 changeSet 或
+// missing_event_change；事件仍由 GroupThsAdjEvents/事件哈希保留（不丢弃事件行）。
+func TestBuildThsAdjSeriesSkipsNoopEvent(t *testing.T) {
+	dates := []string{"20260105", "20260106"}
+	closes := map[string]float64{"20260105": 10, "20260106": 10}
+	noop := ThsAdjEvent{TsCode: "000001.SZ", ExDate: "20260106"}
+	// 合并后事件仍保留在事件集合里（可观测性）
+	merged, err := GroupThsAdjEvents([]ThsAdjEvent{noop})
+	if err != nil || len(merged) != 1 || !thsAdjEventNoop(merged[0]) {
+		t.Fatalf("noop event must stay in merged events: %+v err=%v", merged, err)
+	}
+	pts, changes, err := BuildThsAdjSeries(dates, closes, []ThsAdjEvent{noop})
+	if err != nil {
+		t.Fatalf("build noop: %v", err)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("noop event must not create change date: %+v", changes)
+	}
+	factors := make([]float64, len(pts))
+	for i := range pts {
+		factors[i] = pts[i].Factor
+		if !almostEq(factors[i], 1, 1e-12) {
+			t.Fatalf("noop event must keep factor=1: %+v", pts)
+		}
+	}
+	if issues := CheckThsAdjSeries("000001.SZ", dates, closes, factors, []ThsAdjEvent{noop}); len(issues) != 0 {
+		t.Fatalf("noop event must not report missing_event_change: %+v", issues)
+	}
+	// 事件哈希仍包含该事件（与空事件集合哈希不同）。
+	hNoop, err := thsAdjEventsHash([]ThsAdjEvent{noop})
+	if err != nil {
+		t.Fatalf("hash noop: %v", err)
+	}
+	hEmpty, err := thsAdjEventsHash(nil)
+	if err != nil {
+		t.Fatalf("hash empty: %v", err)
+	}
+	if hNoop == hEmpty {
+		t.Fatalf("noop event must be hashed for observability: %s", hNoop)
+	}
+}

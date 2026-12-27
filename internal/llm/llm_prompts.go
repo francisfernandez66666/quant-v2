@@ -543,6 +543,16 @@ func (c *Client) AnalyzeHotTopic(title string) (*HotTopic, error) {
 	return &ht, nil
 }
 
+// pingTimeoutFor 启动预检超时上界：复用 probe.go 的 ProbeMaxTimeout（60s），
+// 与 rules.llm.timeout_sec=240 解耦——预检只回答"通道是否通"，不陪业务超时等 4 分钟，
+// 更不让 HTTP /livez 在启动阶段空窗 240s。超时按降级运行处理，不影响交易主链路。
+func pingTimeoutFor(clientTimeout time.Duration) time.Duration {
+	if clientTimeout > ProbeMaxTimeout {
+		return ProbeMaxTimeout
+	}
+	return clientTimeout
+}
+
 // Ping 发送最小请求验证 LLM 通道（API Key / 网络 / 上游服务）可用性。
 // 使用极小的非流式请求（max_tokens=1），成功返回 nil；失败返回上游错误。
 // 供启动时序在进入盘前新闻分析前快速探活，尽早暴露 key 失效/断网问题。
@@ -550,15 +560,19 @@ func (c *Client) AnalyzeHotTopic(title string) (*HotTopic, error) {
 // It uses a tiny non-streaming request (max_tokens=1); nil on success, otherwise the upstream error.
 // The startup sequence pings before pre-market news analysis to surface key/network issues early.）
 func (c *Client) Ping() error {
+	return c.pingWithTimeout(pingTimeoutFor(c.httpClient.Timeout))
+}
+
+func (c *Client) pingWithTimeout(timeout time.Duration) error {
 	if len(c.apiKeys) == 0 {
 		return ErrNoAPIKey // §FIX-9d 哨兵化，消息不变
 	}
 	// 发起一次最小成本请求（单 token 非流式）探测 API 连通性。
-	// §UI-AUTHORITATIVE 修复：超时从硬编码 10s 改为客户端自身超时（≥60s）——推理模型
-	// （如 qwen3.8-flash-free）即使 max_tokens=1 也要先走思维链，首字常超 10s，
-	// 旧值导致启动预检假阴性"降级运行"。（English: give Ping the client timeout; reasoning
-	// models routinely exceed the old hard-coded 10s even for one token.）
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout())
+	// §ADJ-RERUN-OOM 配套：启动预检超时上界复用 ProbeMaxTimeout（60s），与业务 timeout_sec=240
+	// 解耦。推理模型（如 qwen3.8-flash-free）即使 max_tokens=1 也要先走思维链，首字常超 10s，
+	// 旧硬编码 10s 会造成假阴性"降级运行"。（English: bound startup ping by ProbeMaxTimeout
+	// instead of inheriting the 240s business timeout; reasoning models still exceed old 10s.）
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	// 探测请求体：单条中文消息 + max_tokens=1 非流式——成本最小化，且顺带验证中文编解码。
 	payload := chatCompletionRequest{

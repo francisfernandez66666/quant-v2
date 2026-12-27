@@ -2,6 +2,8 @@
 package data
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -83,5 +85,67 @@ func TestPurgeShortLevel(t *testing.T) {
 	}
 	if len(s.file.Messages) != 2 {
 		t.Fatalf("持久化消息数应 2, got %d", len(s.file.Messages))
+	}
+}
+
+// TestMessageStoreReloadPicksExternalItem §ADJ-RERUN-NOTIFY：
+// 外部进程追加站内信后 Reload() 必须增量合并可见；已删除墓碑仍生效；
+// 外部文件不更新顶层 TradingDay 时，走 Sync() 才能避免误清当日「新闻」行。
+func TestMessageStoreReloadPicksExternalItem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages.json")
+	s := NewMessageStore(path)
+	base := time.Now()
+	s.Sync([]MessageItem{
+		{ID: "orig@提示", Code: "600519", Name: "茅台", Level: "提示", GeneratedAt: base},
+		{ID: "news@新闻", Code: "000001", Level: "新闻", Kind: KindNews, GeneratedAt: base},
+	})
+	// 外部（notify_watch）追加一条，且顶层 TradingDay 保持旧值
+	var disk messageFile
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取持久化文件失败: %v", err)
+	}
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("解析持久化文件失败: %v", err)
+	}
+	disk.Messages = append(disk.Messages, MessageItem{
+		ID: "ops@adj-rerun-20261227@progress_25", Level: "提示", Title: "进度 25%", GeneratedAt: base,
+	})
+	raw, _ = json.MarshalIndent(disk, "", "  ")
+	if err := os.WriteFile(path, raw, 0644); err != nil {
+		t.Fatalf("写入外部消息失败: %v", err)
+	}
+	if err := s.Reload(); err != nil {
+		t.Fatalf("Reload 失败: %v", err)
+	}
+	found := false
+	newsFound := false
+	for _, m := range s.List() {
+		if m.ID == "ops@adj-rerun-20261227@progress_25" {
+			found = true
+		}
+		if m.ID == "news@新闻" {
+			newsFound = true
+		}
+	}
+	if !found {
+		t.Fatal("Reload 后外部追加的站内信应可见")
+	}
+	if !newsFound {
+		t.Fatal("Reload 走 Sync 合并，不应误清内存中当日「新闻」行")
+	}
+	// 墓碑仍生效：删掉后即便磁盘文件仍有该条，Reload 也不得复活
+	s.Delete("ops@adj-rerun-20261227@progress_25")
+	if err := s.Reload(); err != nil {
+		t.Fatalf("二次 Reload 失败: %v", err)
+	}
+	for _, m := range s.List() {
+		if m.ID == "ops@adj-rerun-20261227@progress_25" {
+			t.Fatal("已删除墓碑在 Reload 后不得复活")
+		}
+	}
+	// 直接替换 s.file 会丢 DeletedKeys 墓碑；走 Sync 合并则墓碑保留
+	if len(s.file.DeletedKeys) == 0 {
+		t.Fatal("Reload 应保留 DeletedKeys 墓碑（不得整体替换 s.file）")
 	}
 }

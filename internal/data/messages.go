@@ -148,6 +148,30 @@ func (s *MessageStore) PublishNews(items []MessageItem) {
 	s.Sync(out)
 }
 
+// Reload 从磁盘增量合并外部追加的站内信（§ADJ-RERUN-NOTIFY：SIGUSR1 热加载替代整服务重启）。
+// 读盘阶段不持 s.mu，再调用已有 Sync(disk.Messages) 合并：
+//   - Sync 自身持 s.mu，Reload 持锁再调 Sync 会死锁（sync.Mutex 不可重入）；
+//   - 直接替换 s.file 会丢 DeletedKeys 墓碑，且 notify_watch 追加时不更新顶层 TradingDay，
+//     会触发 rolloverLocked 误清内存中当日「新闻」行。
+//
+// 语义为增量合并（只追加/刷新，不处理外部删除），与 notify_watch 只追加的写入方式匹配；
+// 不做 mtime 轮询，避免内存/磁盘竞态。
+func (s *MessageStore) Reload() error {
+	if s.path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return err
+	}
+	var disk messageFile
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return err
+	}
+	s.Sync(disk.Messages)
+	return nil
+}
+
 // Sync 合并本轮消息：按 ID 去重（已存在则刷新内容），被删除的键不再出现。
 func (s *MessageStore) Sync(items []MessageItem) {
 	s.mu.Lock()

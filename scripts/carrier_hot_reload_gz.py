@@ -1427,6 +1427,14 @@ def load_live():
     with open(APPLIED, "r", encoding="utf-8") as fh:
         af = json.load(fh)
     rules = af if isinstance(af, list) else af.get("rules", [])
+    # §FUYAO-STAGE3-BANDS：条目级 shadow/rule_arm 白名单校验（旧条目缺省零值直接放行）。
+    for r in rules or []:
+        if not isinstance(r, dict):
+            continue
+        sh = r.get("shadow", False)
+        arm = r.get("rule_arm", "")
+        if not isinstance(sh, bool) or arm not in ("", "live", "shadow", "off"):
+            die("applied_rule_arm_invalid:%s" % (r.get("id", "?"),))
     return qc, rules
 
 
@@ -1550,7 +1558,8 @@ def carrier_effective_hash_from(qc, rules, wl, patterns=None):
         if not isinstance(r, dict):
             continue
         item = {}
-        for k in ("factors", "weights", "directions", "buy_threshold", "entry_style"):
+        for k in ("factors", "weights", "directions", "buy_threshold", "entry_style",
+                  "shadow", "rule_arm"):
             if k in r:
                 item[k] = r[k]
         if "entry_style" not in item:

@@ -1,7 +1,11 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 )
@@ -549,8 +553,84 @@ func TestAuditShadowProviderUnavailable(t *testing.T) {
 	}
 }
 
-// TestAuditShadowMismatch strict 模式把影子 mismatch 升为 fail；非 strict 为 warn。
-func TestAuditShadowMismatch(t *testing.T) {
+// TestAuditThsAdjFactorCoverageMissingOrphan 覆盖集合 SQL：缺因子行/孤立因子行/非正因子
+// 必须计入 MissingRows/BadRows 且 Verdict=fail，样本含对应原因。
+func TestAuditThsAdjFactorCoverageMissingOrphan(t *testing.T) {
+	hasReason := func(samples []ThsAdjIssue, want string) bool {
+		for _, s := range samples {
+			if s.Reason == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 缺因子行：daily 有行而 ths_adj_factor 缺对应日 → MissingRows=1 且 fail。
+	t.Run("missing_factor", func(t *testing.T) {
+		db := openTestDB(t)
+		seedStoreThs(t, db,
+			adjTestRows("000001.SZ", []string{"20260105", "20260106"}, []float64{10, 10.2}),
+			nil, "adj-cover-missing")
+		if _, err := db.db.Exec(`DELETE FROM ths_adj_factor WHERE ts_code='000001.SZ' AND trade_date='20260106'`); err != nil {
+			t.Fatalf("delete factor row: %v", err)
+		}
+		rep, err := db.AuditThsAdjFactor(nil, "", "", AdjSanityTolerance)
+		if err != nil {
+			t.Fatalf("audit: %v", err)
+		}
+		if rep.MissingRows != 1 || rep.Verdict != "fail" {
+			t.Fatalf("missing factor row must fail: %+v", rep)
+		}
+		if !hasReason(rep.Samples, "missing_factor") {
+			t.Fatalf("缺 missing_factor 样本: %+v", rep.Samples)
+		}
+	})
+
+	// 孤立因子行：ths_adj_factor 有行而 ths_daily 无对应日 → BadRows 且 fail。
+	t.Run("orphan_factor", func(t *testing.T) {
+		db := openTestDB(t)
+		seedStoreThs(t, db,
+			adjTestRows("000001.SZ", []string{"20260105", "20260106"}, []float64{10, 10.2}),
+			nil, "adj-cover-orphan")
+		if _, err := db.db.Exec(`INSERT INTO ths_adj_factor(ts_code, trade_date, factor) VALUES('000002.SZ','20260105',1.0)`); err != nil {
+			t.Fatalf("insert orphan factor: %v", err)
+		}
+		rep, err := db.AuditThsAdjFactor(nil, "", "", AdjSanityTolerance)
+		if err != nil {
+			t.Fatalf("audit: %v", err)
+		}
+		if rep.BadRows == 0 || rep.Verdict != "fail" {
+			t.Fatalf("orphan factor row must fail: %+v", rep)
+		}
+		if !hasReason(rep.Samples, "orphan_factor") {
+			t.Fatalf("缺 orphan_factor 样本: %+v", rep.Samples)
+		}
+	})
+
+	// 非正因子：factor=0 篡改 → BadRows 且 fail。
+	t.Run("nonpositive_factor", func(t *testing.T) {
+		db := openTestDB(t)
+		seedStoreThs(t, db,
+			adjTestRows("000001.SZ", []string{"20260105", "20260106"}, []float64{10, 10.2}),
+			nil, "adj-cover-nonpos")
+		if _, err := db.db.Exec(`UPDATE ths_adj_factor SET factor=0 WHERE ts_code='000001.SZ' AND trade_date='20260106'`); err != nil {
+			t.Fatalf("tamper factor: %v", err)
+		}
+		rep, err := db.AuditThsAdjFactor(nil, "", "", AdjSanityTolerance)
+		if err != nil {
+			t.Fatalf("audit: %v", err)
+		}
+		if rep.BadRows == 0 || rep.Verdict != "fail" {
+			t.Fatalf("nonpositive factor must fail: %+v", rep)
+		}
+		if !hasReason(rep.Samples, "nonpositive_factor") {
+			t.Fatalf("缺 nonpositive_factor 样本: %+v", rep.Samples)
+		}
+	})
+}
+
+// TestAuditShadowMismatchWarnVsStrict 影子 mismatch 默认 warn；--shadow-strict 升 fail。
+func TestAuditShadowMismatchWarnVsStrict(t *testing.T) {
 	db := openTestDB(t)
 	seedStoreThs(t, db,
 		adjTestRows("000001.SZ", []string{"20260105", "20260106"}, []float64{10, 10.2}),
@@ -562,10 +642,23 @@ func TestAuditShadowMismatch(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed daily: %v", err)
 	}
-	rep, err := db.AuditThsAdjFactor(nil, "", "", AdjSanityTolerance)
+	base, err := db.AuditThsAdjFactor(nil, "", "", AdjSanityTolerance)
 	if err != nil {
 		t.Fatalf("audit: %v", err)
 	}
+	if base.Verdict != "ok" {
+		t.Fatalf("前置主审计应 ok: %+v", base)
+	}
+	// 非 strict（默认）：mismatch 仅升 warn，不把 verdict 打成 fail。
+	warnRep := base
+	if err := db.AuditShadow(&warnRep, nil, "", "", ShadowOptions{}); err != nil {
+		t.Fatalf("AuditShadow default: %v", err)
+	}
+	if warnRep.ShadowStatus != "mismatch" || warnRep.Verdict != "warn" {
+		t.Fatalf("非 strict 影子 mismatch 应为 warn: %+v", warnRep)
+	}
+	// strict：mismatch 升 fail。
+	rep := base
 	if err := db.AuditShadow(&rep, nil, "", "", ShadowOptions{Strict: true}); err != nil {
 		t.Fatalf("AuditShadow strict: %v", err)
 	}
@@ -633,6 +726,95 @@ func TestAdjQualitySnapshot(t *testing.T) {
 	if _, ok := snap.DataLagTradingDays["ths_daily"]; !ok {
 		t.Fatalf("data lag missing: %+v", snap.DataLagTradingDays)
 	}
+}
+
+// TestAdjQualitySnapshotReadOnly 只读快照：空库兼容；stage 行不计入
+// incremental/full/shadow；无影子增量行不覆盖最近一条带影子 formal 行；调用前后不写库。
+func TestAdjQualitySnapshotReadOnly(t *testing.T) {
+	// 无数据空库：返回零值快照且不报错（无影子行时 Shadow 必须 nil）。
+	empty := openTestDB(t)
+	es, err := empty.AdjQualitySnapshot("20260106")
+	if err != nil {
+		t.Fatalf("empty AdjQualitySnapshot: %v", err)
+	}
+	if es.SchemaVersion != "adj-quality/v1" || es.HistoryVersion != "" ||
+		es.AuditIncremental != nil || es.AuditFull != nil || es.Shadow != nil {
+		t.Fatalf("空库快照不应伪造读数: %+v", es)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "quality.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	seedStoreThs(t, db,
+		adjTestRows("000001.SZ", []string{"20260105", "20260106"}, []float64{10, 10.2}),
+		nil, "adj-quality-ro-001")
+	base, err := db.AuditThsAdjFactor(nil, "", "", AdjSanityTolerance)
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	// ① 一条带影子 formal incremental；② 之后一条不带影子 formal incremental（不得覆盖影子）；
+	// ③ 一条 stage full 带 mismatch（不得进入 incremental/full/shadow 任一视图）。
+	shadowRep := base
+	shadowRep.ShadowProvider = "daily_pre_close_calendar"
+	shadowRep.ShadowStatus = "ok"
+	shadowID, err := db.RecordAuditRun(shadowRep, "incremental")
+	if err != nil {
+		t.Fatalf("record shadow: %v", err)
+	}
+	plainRep := base
+	plainRep.ShadowStatus = ""
+	plainID, err := db.RecordAuditRun(plainRep, "incremental")
+	if err != nil {
+		t.Fatalf("record plain: %v", err)
+	}
+	stageRep := base
+	stageRep.FromStage = true
+	stageRep.ShadowStatus = "mismatch"
+	if _, err := db.RecordAuditRun(stageRep, "full"); err != nil {
+		t.Fatalf("record stage: %v", err)
+	}
+
+	// 只读判据：快照调用前后审计行数与库文件 sha256 必须完全一致。
+	var rowsBefore int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM ths_adj_audit_runs`).Scan(&rowsBefore); err != nil {
+		t.Fatalf("count before: %v", err)
+	}
+	before := qualityFileSHA(t, path)
+	snap, err := db.AdjQualitySnapshot("20260106")
+	if err != nil {
+		t.Fatalf("AdjQualitySnapshot: %v", err)
+	}
+	after := qualityFileSHA(t, path)
+	var rowsAfter int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM ths_adj_audit_runs`).Scan(&rowsAfter); err != nil {
+		t.Fatalf("count after: %v", err)
+	}
+	if rowsBefore != rowsAfter || before != after {
+		t.Fatalf("快照不得写库: rows %d→%d sha %s→%s", rowsBefore, rowsAfter, before, after)
+	}
+	if snap.AuditIncremental == nil || snap.AuditIncremental.RunID != plainID {
+		t.Fatalf("incremental 应取最新 formal 行: %+v", snap.AuditIncremental)
+	}
+	if snap.AuditFull != nil {
+		t.Fatalf("stage full 不得进入 AuditFull: %+v", snap.AuditFull)
+	}
+	if snap.Shadow == nil || snap.Shadow.RunID != shadowID || snap.Shadow.Status != "ok" {
+		t.Fatalf("Shadow 应保持最近带影子的 formal 行: %+v", snap.Shadow)
+	}
+}
+
+func qualityFileSHA(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read db for sha: %v", err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // toFloat 将 SQLite 驱动可能返回的数值类型统一转成 float64。

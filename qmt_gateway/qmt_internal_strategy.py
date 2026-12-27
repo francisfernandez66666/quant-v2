@@ -643,8 +643,7 @@ def _t_equity_basis_src(total, macro, stale_sec):
     _macro = macro if isinstance(macro, dict) else {}
     baked = _to_float(_macro.get("total_asset"), None)
     if baked is None or baked <= 0.0:
-        _warn_once("t_equity_no_denominator",
-                   "no counter equity and no baked total_asset: T stays closed")
+        _warn_once("t_equity_no_denominator", "no counter equity and no baked total_asset: T stays closed")
         return None, "none"
     window = _to_float(stale_sec, 0.0)
     if window is None or window <= 0.0:
@@ -711,24 +710,19 @@ def _deals():
         symbol = str(_pick(getattr(item, "m_strInstrumentID", None),
                            getattr(item, "stock_code", None),
                            getattr(item, "m_strCode", None)) or "")
-        price = _to_float(_pick(getattr(item, "m_dPrice", None),
-                                getattr(item, "traded_price", None)), 0.0)
-        qty = _to_float(_pick(getattr(item, "m_nVolume", None),
-                              getattr(item, "traded_volume", None)), 0.0)
-        amount = _to_float(_pick(getattr(item, "m_dTradeAmount", None),
-                                 getattr(item, "amount", None)), 0.0)
+        price = _to_float(_pick(getattr(item, "m_dPrice", None), getattr(item, "traded_price", None)), 0.0)
+        qty = _to_float(_pick(getattr(item, "m_nVolume", None), getattr(item, "traded_volume", None)), 0.0)
+        amount = _to_float(_pick(getattr(item, "m_dTradeAmount", None), getattr(item, "amount", None)), 0.0)
         if amount <= 0.0:
             amount = price * qty
-        otype = _to_float(_pick(getattr(item, "m_nOrderType", None),
-                                getattr(item, "order_type", None)), 0.0)
+        otype = _to_float(_pick(getattr(item, "m_nOrderType", None), getattr(item, "order_type", None)), 0.0)
         if int(otype) == op_sell:
             side = "sell"
         elif int(otype) == op_buy:
             side = "buy"
         else:
             side = ""
-        out.append({"symbol": symbol, "side": side, "price": price,
-                    "qty": qty, "amount": amount})
+        out.append({"symbol": symbol, "side": side, "price": price, "qty": qty, "amount": amount})
     return out
 
 
@@ -821,8 +815,7 @@ def _buy_confirm_record(symbol, now_ts):
     if span is None or reset is None or span <= 0.0 or reset <= 0.0:
         # A missing knob must not silently restore the 60-second window that
         # put 14.01 on the book -- refuse and say so.
-        _warn_once("buy_confirm_span",
-                   "buy_confirm_min_span_sec/reset_sec missing: buys refused")
+        _warn_once("buy_confirm_span", "buy_confirm_min_span_sec/reset_sec missing: buys refused")
         return False, "buy_confirm_span_missing"
     seen = _STATE["buy_seen"].setdefault(symbol, [])
     # CONFIRM-FIX-20261112: the old code appended EVERY round's timestamp, so
@@ -1123,8 +1116,7 @@ def _sell_obs_snapshot_encode(day, now_ts):
     v2 (when either monotonic switch is on) appends `b=` buy-confirm episodes
     after every sorted `e=` entry; both switches off keeps the v1 line exactly.
     """
-    v2 = bool(PARAMS.get("sell_confirm_monotonic_enabled")
-              or PARAMS.get("buy_confirm_monotonic_enabled"))
+    v2 = bool(PARAMS.get("sell_confirm_monotonic_enabled") or PARAMS.get("buy_confirm_monotonic_enabled"))
     snap_prefix = _SELL_OBS_SNAP_V2_PREFIX if v2 else _SELL_OBS_SNAP_PREFIX
     bad_line = snap_prefix + "day=%s at=%s ok=0 reason=invalid" % (day, int(now_ts))
     over_line = snap_prefix + "day=%s at=%s ok=0 reason=overflow" % (day, int(now_ts))
@@ -1148,8 +1140,7 @@ def _sell_obs_snapshot_encode(day, now_ts):
         why = entry.get("why") or "-"
         if why not in ("pending", "rebound", "-"):
             return bad_line
-        raw = (entry.get("since"), entry.get("rounds"), entry.get("low"),
-               entry.get("line"), entry.get("first_hit_at"))
+        raw = (entry.get("since"), entry.get("rounds"), entry.get("low"), entry.get("line"), entry.get("first_hit_at"))
         for value in raw:
             if isinstance(value, bool):
                 return bad_line
@@ -1180,8 +1171,7 @@ def _sell_obs_snapshot_encode(day, now_ts):
         if any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in kind) or \
                 any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
             return bad_line
-        chunks.append("e=%s|%s|%s|%s|%s|%s|%s|%s" % (
-            kind, symbol, since, rounds, low, line_s, first_s, why))
+        chunks.append("e=%s|%s|%s|%s|%s|%s|%s|%s" % ( kind, symbol, since, rounds, low, line_s, first_s, why))
     bchunks = []
     if v2 and PARAMS.get("buy_confirm_monotonic_enabled"):
         buy_seen = _STATE.get("buy_seen")
@@ -1222,14 +1212,12 @@ def _sell_obs_snapshot_encode(day, now_ts):
                 return bad_line
             if "e" in last_s.lower() or " " in last_s:
                 return bad_line
-            bchunks.append("b=%s|%s|%s|%s|%s" % (
-                symbol, first_s, last_s, rounds, intent))
+            bchunks.append("b=%s|%s|%s|%s|%s" % ( symbol, first_s, last_s, rounds, intent))
     if v2:
         if len(chunks) + len(bchunks) > _SELL_OBS_SNAP_MAX_ENTRIES:
             return over_line
         fields = chunks + bchunks
-        line = _SELL_OBS_SNAP_V2_PREFIX + "day=%s at=%s n=%s" % (
-            day, int(now_ts), len(fields))
+        line = _SELL_OBS_SNAP_V2_PREFIX + "day=%s at=%s n=%s" % ( day, int(now_ts), len(fields))
         if fields:
             line += " " + " ".join(fields)
     else:
@@ -10134,6 +10122,8 @@ def run_round(ContextInfo, moment):
                 continue
             _state_live_add(day, now_ts, hit)
             _mode = rule_arm_mode(PARAMS, kind)
+            _ov = _rule_arm_override(PARAMS, hit.get("rule_id"))
+            if _ov in ("off", "shadow"): _mode = _ov
             _side = str(hit.get("side") or "")
             if _mode == "live" and _side == "buy":
                 if not _go_admitted(kind, rule_id=hit.get("rule_id")):
@@ -10294,7 +10284,6 @@ def run_round(ContextInfo, moment):
     return summary
 
 
-
 def _run_round_hourly_pre(moment):
     """Hourly pre-loop readouts (flow/tp/port-sell/line-shift/t_precalc_miss)."""
     _flow_log_key = "%s_%d" % (day_key(moment), moment.hour)
@@ -10380,7 +10369,6 @@ def _run_round_risk_prepare(positions, total, cash_raw, moment, summary):
     if positions is not None:
         held_symbols = len([1 for row in positions.values() if (row or {}).get("qty", 0.0) > 0.0])
     return cash, deals, day, day_loss, loss_ok, day_loss_limit, emergency, held_symbols
-
 
 
 def _run_round_log_blind(ContextInfo, positions, day, held_symbols):
@@ -10469,6 +10457,8 @@ def _run_round_log_hourly(symbols, day, moment, total, cash_raw):
             ",".join((sh.get("codes") or [])[:6]) +
             ("+N" if len(sh.get("codes") or []) > 6 else "")))
         _STATE["shadow_hits"] = {}
+    for _bk, _b in sorted(list((_STATE.pop("shadow_hits_by_rule", {}) or {}).items())):
+        if _b.get("n"): _log("rule_shadow_hits kind=%s n=%d rule_id=%s" % (str(_b.get("kind") or "-"), int(_b["n"]), str(_b.get("rule_id") or "-")))
     # ROUND-ERRORS (W4): hourly one-line window counter, beside data_health.
     # The daily verdict stays the log grep -- this counter resets on hot reload,
     # so `since` is what tells a restart apart from a clean day.
@@ -10525,7 +10515,6 @@ def _run_round_ctx_prep(ContextInfo, symbol, moment, orders, positions, cash, da
         ctx["_sell_bull_at"] = None
     _line_shift_tally(_shifted_lines(PARAMS, ctx), symbol)
     return ctx, bull, now_ts
-
 
 
 def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
@@ -10615,6 +10604,12 @@ def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
     return signals, sell_hit, seen_kinds, bull, line_now
 
 
+def _rule_arm_override(params, rule_id):
+    for r in ((params.get("factor_rules") or []) if rule_id else []):
+        if isinstance(r, dict) and r.get("id") == rule_id:
+            arm = r.get("rule_arm"); return arm if arm in ("off", "shadow", "live") else ("shadow" if r.get("shadow") is True else "")
+    return ""
+
 
 def _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary):
     """Reset unhit sell clocks and aggregate the budget-gate counter."""
@@ -10654,6 +10649,9 @@ def _run_round_signal_precheck(signal, mode, symbol, ctx, day, summary,
             code = str(signal.get("short_code") or "-")
             if code not in codes:
                 codes.append(code)
+            rid = str(signal.get("rule_id") or "-"); sh["rule_id"] = rid
+            b = _STATE.setdefault("shadow_hits_by_rule", {}).setdefault((str(sh.get("kind") or "-"), rid), {"kind": str(sh.get("kind") or "-"), "rule_id": rid, "n": 0})
+            b["n"] = int(b.get("n") or 0) + 1
         summary["skipped"].append({"short": signal["short_code"],
                                    "reason": "rule_" + mode})
         return None
@@ -10707,7 +10705,6 @@ def _run_round_signal_precheck(signal, mode, symbol, ctx, day, summary,
                        and _pyramid_add_ok(PARAMS, ctx, day, symbol))
     ctx["_pyramid_add"] = _pyramid_ok
     return short, intent, _pyramid_ok
-
 
 
 def _run_round_buy_precheck(symbol, ctx, signal, short, day, now_ts, summary,
@@ -10764,7 +10761,6 @@ def _run_round_buy_precheck(symbol, ctx, signal, short, day, now_ts, summary,
         summary["skipped"].append({"short": short, "reason": _side_why})
         return None
     return _tp_fired_today
-
 
 
 def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_now):
@@ -11132,7 +11128,6 @@ def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
         summary["skipped"].append({"short": short, "reason": "max_positions"})
         return None
     return signal, price
-
 
 
 def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,

@@ -75,8 +75,17 @@ def derive(snapshot, params_doc):
         # gate_ascii 要求烘出的产物逐字节纯 ASCII；现网规则的显示名是中文
         # （"因子战法#118"），json.loads 会把 \uXXXX 还原成真中文写进 BAKED 块。
         # 载体归因只用 rule["id"]，不用 name，所以派生时把 name 收敛成 id。
+        # §FUYAO-STAGE3-BANDS（§435）：透传条目级 shadow/rule_arm（零值省略，旧规则逐字节不变），
+        # 严格校验类型与允许值；name=id 保证纯 ASCII 的既有逻辑不变。
         item = {k: rule[k] for k in
-                ("factors", "weights", "directions", "buy_threshold", "entry_style") if k in rule}
+                ("factors", "weights", "directions", "buy_threshold", "entry_style",
+                 "shadow", "rule_arm") if k in rule}
+        if "shadow" in item and not isinstance(item["shadow"], bool):
+            return {}, ["rule_shadow_not_bool:%s" % (rid,)]
+        if "rule_arm" in item and item["rule_arm"] not in ("live", "shadow", "off"):
+            return {}, ["rule_arm_invalid:%s" % (rid,)]
+        if item.get("shadow") is False:
+            item.pop("shadow", None)
         item["id"] = rid
         item["name"] = rid
         safe_rules.append(item)

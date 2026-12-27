@@ -1,0 +1,11 @@
+# quant-fuyao-shadow.timer — 交易日 18:00 CST（收盘及盘后数据同步之后）自动只读观察。
+[Unit]
+Description=Quant fuyao shadow daily observation schedule (Mon-Fri 18:00)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:00:00
+Persistent=true
+Unit=quant-fuyao-shadow.service
+
+[Install]
+WantedBy=timers.target

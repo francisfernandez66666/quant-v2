@@ -83,16 +83,17 @@ def _make_members_db(path, day, with_concept=True):
 class StaticContract(unittest.TestCase):
     # §FUYAO-LLM-WIRING 阶段 1 审批白名单：仅这 2 个键允许非默认值，其余 15 键维持默认关/0/空。
     APPROVED_ON = {"fuyao_news_risk_enabled": True,
-                   "fuyao_news_risk_min_abs_score": 0.7}
+                   "fuyao_news_risk_min_abs_score": 0.7,
+                   "fuyao_fin_enabled": True}
 
     def test_all_17_keys_default_off(self):
         off = ["fuyao_meta_enabled", "fuyao_buckets_enabled",
-               "fuyao_fin_enabled", "fuyao_news_enabled",
+               "fuyao_news_enabled",
                "fuyao_limit_stats_enabled", "fuyao_hotlist_enabled"]
         zero = ["fuyao_meta_max_age_days", "fuyao_buckets_max_age_days",
                 "fuyao_buckets_min_coverage_pct", "fuyao_news_max_age_days",
                 "fuyao_hotlist_max_age_days"]
-        maps = ["fuyao_fin_bands", "fuyao_news_bands",
+        maps = ["fuyao_news_bands",
                 "fuyao_limit_stats_bands", "fuyao_hotlist_bands"]
         for k in off:
             self.assertIs(lex.PARAMS[k], False, k)
@@ -102,6 +103,7 @@ class StaticContract(unittest.TestCase):
             self.assertEqual(lex.PARAMS[k], {}, k)
         for k, want in self.APPROVED_ON.items():
             self.assertEqual(lex.PARAMS[k], want, k)
+        self.assertEqual(sorted(lex.PARAMS["fuyao_fin_bands"].keys()), sorted(["RDRatio", "FCF", "FCFYield", "Accruals", "DebtRatioQ", "EquityMultiplier", "GrossMarginQ", "NetMarginQ"]))
 
     def test_runtime_key_only_in_shared_whitelists(self):
         self.assertIn("fuyao_buckets_day", hr.RUNTIME_PARAM_KEYS)

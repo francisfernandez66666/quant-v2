@@ -2,6 +2,7 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -508,5 +509,39 @@ func TestChatHitsChatCompletionsPath(t *testing.T) {
 	}
 	if gotPath != "/v1/chat/completions" {
 		t.Fatalf("请求路径应为 /v1/chat/completions，实际 %q —— 打到 base 路径上就是供应商 404/405", gotPath)
+	}
+}
+
+// TestPingTimeoutBoundedByProbeMax 启动预检超时上界复用 probe.go 的 ProbeMaxTimeout，
+// 不继承 rules.llm.timeout_sec=240，避免上游慢时 /livez 空窗 240s。
+func TestPingTimeoutBoundedByProbeMax(t *testing.T) {
+	if got := pingTimeoutFor(240 * time.Second); got != ProbeMaxTimeout {
+		t.Fatalf("240s 业务超时应夹到 ProbeMaxTimeout=%v，实际 %v", ProbeMaxTimeout, got)
+	}
+	if got := pingTimeoutFor(5 * time.Second); got != 5*time.Second {
+		t.Fatalf("小于上界的客户端超时应原样保留，实际 %v", got)
+	}
+}
+
+// TestPingSlowUpstreamBounded 上游挂起时，传入的短上界必须及时生效并给出 DeadlineExceeded。
+func TestPingSlowUpstreamBounded(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release) // LIFO：先放行挂起的 handler，再等 httptest.Server.Close()
+	c := New(Config{APIKey: "k", APIURL: srv.URL, Model: "m", Streaming: false, Timeout: 240 * time.Second})
+	start := time.Now()
+	err := c.pingWithTimeout(200 * time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("预检应受 200ms 上界约束，实际耗时 %v", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("期望 context.DeadlineExceeded，实际 %v", err)
 	}
 }

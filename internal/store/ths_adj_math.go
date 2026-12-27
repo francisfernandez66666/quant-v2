@@ -145,8 +145,29 @@ func AdjEventMultiplier(prevClose float64, ev ThsAdjEvent) (float64, error) {
 	return m, nil
 }
 
+// thsAdjEventNoop 判断事件是否为无任何有效成分的全零事件（无分红/无送转/无配股）。
+// 这类事件仍保留在事件表与 events_hash 中用于可观测性，但不能产生因子变化日
+// （否则 CheckThsAdjSeries 会在无操作日要求因子变化，误报 missing_event_change）。
+func thsAdjEventNoop(ev ThsAdjEvent) bool {
+	return ev.Dividend == 0 && ev.BonusRatio == 0 && ev.AllotRatio == 0
+}
+
+// thsAdjEventEffective 事件是否包含有效公司行为成分（非全零无操作事件）。
+func thsAdjEventEffective(ev ThsAdjEvent) bool { return !thsAdjEventNoop(ev) }
+
+// thsAdjHasEffectiveEvent 判断 (prevDate, date] 内是否存在有效公司行为事件（映射到该交易日）。
+func thsAdjHasEffectiveEvent(events []ThsAdjEvent, prevDate, date string) bool {
+	for _, ev := range events {
+		if ev.ExDate > prevDate && ev.ExDate <= date && thsAdjEventEffective(ev) {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildThsAdjSeries 按日期序列生成累计因子：首日锚定 1.0；仅 ex_date > dates[0] 的事件，
-// 映射到首个 >= ex_date 的交易日并乘入前一交易日收盘计算出的乘数。无事件返回全 1.0。
+// 映射到首个 >= ex_date 的交易日并乘入前一交易日收盘计算出的乘数。无事件返回全 1.0；
+// 全零无操作事件不产生因子变化（事件仍由调用方保留在事件表与 events_hash）。
 func BuildThsAdjSeries(dates []string, closes map[string]float64, events []ThsAdjEvent) ([]ThsAdjPoint, []ThsAdjChange, error) {
 	if len(dates) == 0 {
 		return []ThsAdjPoint{}, []ThsAdjChange{}, nil
@@ -164,6 +185,9 @@ func BuildThsAdjSeries(dates []string, closes map[string]float64, events []ThsAd
 	byIdx := map[int]*dayEv{}
 	first := dates[0]
 	for _, ev := range merged {
+		if thsAdjEventNoop(ev) {
+			continue // 全零无操作事件：保留在事件表/hash，不影响逐日因子
+		}
 		if ev.ExDate <= first {
 			continue // 首日前事件已含在首日收盘价中
 		}

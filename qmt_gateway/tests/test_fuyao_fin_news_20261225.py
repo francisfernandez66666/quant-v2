@@ -116,7 +116,11 @@ class FactorRegistration(unittest.TestCase):
             self.assertEqual(defs[fid].get("band_map"),
                              rf.FACTOR_LIBRARY[fid].get("band_map"))
         for key in NEW_BAND_MAPS:
-            self.assertEqual(params[key], {})
+            if key == "fuyao_fin_bands":
+                # FUYAO-STAGE3-BANDS: 8 financial bands approved (shadow-only).
+                self.assertEqual(sorted(params[key].keys()), sorted(["RDRatio", "FCF", "FCFYield", "Accruals", "DebtRatioQ", "EquityMultiplier", "GrossMarginQ", "NetMarginQ"]))
+            else:
+                self.assertEqual(params[key], {})
 
     def test_band_map_routing_isolates_old_tables(self):
         base = dict(rf.PARAMS_TEMPLATE)

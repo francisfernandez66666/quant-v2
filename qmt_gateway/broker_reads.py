@@ -495,6 +495,8 @@ def discover_exports_recursive(roots, allowed_roots=None):
 # 文件名里的交易日：QMT 导出形如 `Order-20261120_...csv` / `Account-20261120103000.csv`。
 # 只认合法月日，避免把版本号/委托号里的 8 位数字误当日期。
 _EXPORT_DATE_PAT = re.compile(r"(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])")
+_EXPORT_DATETIME_PAT = re.compile(
+    r"(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_-]?(\d{2})(\d{2})(\d{2})")
 
 
 def export_date_of(file_name):
@@ -531,7 +533,8 @@ def _real_under(path_real, root_real):
     return path_real.startswith(root_real.rstrip(os.sep) + os.sep)
 
 
-def discover_exports_recent(roots, allowed_roots=None, today=None, max_age_days=2):
+def discover_exports_recent(roots, allowed_roots=None, today=None, max_age_days=2,
+                            latest_only=False, per_dir_kind_limit=3):
     """§UPLINK-SINGLE-WALK（2026-11-23）：先按**文件名日期**剪枝，再走同一套四道准入闸。
 
     为什么需要它：`D:\\qmt` 三个子目录合计 ≈15.5 万个文件（每分钟一份、从不清理），
@@ -543,8 +546,17 @@ def discover_exports_recent(roots, allowed_roots=None, today=None, max_age_days=
       * 解析不出日期 ⇒ **保留**（不能证明它旧，就按新处理——见 export_date_of）；
       * 其余完全复用 `discover_exports` 的白名单/形态/扩展名/锁文件四道闸。
     `today` 由调用方给（北京时间交易日，与 day-keyed 账本同一把尺子），缺省不剪枝。
+
+    §UPLINK-LATEST-ONLY（2026-12-24）：`latest_only=True` 时只保留每个目录、每类读数
+    最新的 `per_dir_kind_limit` 个候选（缺省 3：既覆盖 HGT/SGT/Stock 多目录空壳，也给
+    写锁瞬时失败留同目录回退），不再把当天的 17 万份历史导出全部 stat/建对象/排序。
+    目录仍只走一遍；历史文件名只做日期/形态判定，不 stat、不读内容。内容是否已报
+    继续由 report_uplink 的 sent_hashes 去重，命中重复的旧事件不重发。
     """
     cutoff = _recent_cutoff(today, max_age_days) if today else ""
+    if latest_only:
+        return _discover_exports_latest(roots, allowed_roots, cutoff,
+                                        per_dir_kind_limit=per_dir_kind_limit)
     allowed = tuple(allowed_roots if allowed_roots is not None else EXPORT_ROOT_WHITELIST)
     if not allowed:
         return []
@@ -611,6 +623,133 @@ def discover_exports_recent(roots, allowed_roots=None, today=None, max_age_days=
     found.sort(key=lambda e: e.mtime, reverse=True)
     return found
 
+
+def _export_name_stamp(file_name):
+    """文件名里的 YYYYMMDDHHMMSS（QMT 形如 `Order-20261224_095829.csv`）。
+
+    只用文件名取排序键，因此 latest-only 发现不必对每个历史文件 stat。解析不出返回
+    空串，调用方退回 mtime（与 export_date_of 的 fail-open 同一取向）。
+    """
+    m = _EXPORT_DATETIME_PAT.search(os.path.basename(str(file_name or "")))
+    return "".join(m.groups()) if m else ""
+
+
+def _classify_latest_export_name(base):
+    """QMT 常见英文导出前缀的快速归类；其余仍走 classify_name 全表匹配。"""
+    if base.startswith("Order-"):
+        return "orders"
+    if base.startswith("Deal-"):
+        return "fills"
+    if base.startswith("PositionStatics-"):
+        return "positions"
+    if base.startswith("Account-"):
+        return "asset"
+    return classify_name(base)
+
+
+def _discover_exports_latest(roots, allowed_roots, cutoff, per_dir_kind_limit=3):
+    """§UPLINK-LATEST-ONLY：单遍目录扫描，每目录每类只留最新 N 个候选（不扫历史内容）。
+
+    历史文件（filename-date 在近端窗口内但比同类最新 N 份旧）只做文件名日期/形态判定，
+    不 stat、不读内容、不建 ExportFile；内容是否已报继续由 report_uplink 的 sent_hashes
+    去重。只读目录/白名单/日期/扩展名/锁文件五道闸与 discover_exports_recent 同源。
+    """
+    allowed = tuple(allowed_roots if allowed_roots is not None else EXPORT_ROOT_WHITELIST)
+    if not allowed:
+        return []
+    allowed_real = [os.path.realpath(r) for r in allowed]
+    limit = max(1, int(per_dir_kind_limit or 1))
+    # buckets[(dirpath, kind)] = [((stamp, name), full, kind, stat_or_none), ...]
+    # 按目录+类型分桶暂存候选，供后续按时间排序裁剪。
+    buckets = {}
+    for root in tuple(roots or []):
+        root = str(root)
+        try:
+            if not os.path.isdir(root):
+                continue
+            root_real = os.path.realpath(root)
+        except OSError:
+            continue
+        if not any(_real_under(root_real, ar) for ar in allowed_real):
+            continue
+        stack = [(root, root_real)]
+        while stack:
+            dirpath, _dirreal = stack.pop()
+            try:
+                with os.scandir(dirpath) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if name.startswith("."):
+                            continue
+                        child_path = entry.path
+                        child_real = os.path.realpath(child_path)
+                        if not any(_real_under(child_real, ar) for ar in allowed_real):
+                            continue
+                        stack.append((child_path, child_real))
+                        continue
+                    if entry.is_symlink():
+                        full = os.path.realpath(entry.path)
+                        if not any(_real_under(full, ar) for ar in allowed_real):
+                            continue
+                        if not os.path.isfile(full):
+                            continue
+                        base = os.path.basename(full)
+                    else:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        full = entry.path
+                        base = name
+                    low = base.lower()
+                    if not low.endswith(TEXT_EXTS):
+                        continue  # 同时挡掉二进制扩展名：BINARY_EXTS 不在 TEXT_EXTS 里
+                    if cutoff:
+                        m = _EXPORT_DATE_PAT.search(base)
+                        day = "".join(m.groups()) if m else ""
+                        if day and day < cutoff:
+                            continue
+                    if SKIP_NAME_PAT.search(base):
+                        continue
+                    kind = _classify_latest_export_name(base)
+                    if not kind:
+                        continue
+                    stamp = _export_name_stamp(base)
+                    st = None
+                    if stamp:
+                        sort_key = (stamp, base)
+                    else:
+                        st = (entry.stat(follow_symlinks=False)
+                              if not entry.is_symlink() else os.stat(full))
+                        sort_key = (time.strftime("%Y%m%d%H%M%S",
+                                                  time.localtime(st.st_mtime)), base)
+                    bucket = buckets.setdefault((dirpath, kind), [])
+                    if len(bucket) >= limit:
+                        # 历史导出（同目录同类的较旧文件名）在 stat/读内容之前直接剪掉。
+                        oldest_key = min(item[0] for item in bucket)
+                        if sort_key <= oldest_key:
+                            continue
+                        for idx, item in enumerate(bucket):
+                            if item[0] == oldest_key:
+                                bucket.pop(idx)
+                                break
+                    bucket.append((sort_key, full, kind, st))
+                except OSError:
+                    continue
+    found = []
+    for bucket in buckets.values():
+        for _sort_key, full, kind, st in bucket:
+            try:
+                if st is None:
+                    st = os.stat(full)
+                found.append(ExportFile(full, kind, size=st.st_size, mtime=st.st_mtime))
+            except OSError:
+                continue
+    found.sort(key=lambda e: e.mtime, reverse=True)
+    return found
 
 def _require_text_format(path):
     """扩展名 + 魔数两级格式闸：只有确认是文本才继续读，否则抛 UnsupportedFormatError。"""

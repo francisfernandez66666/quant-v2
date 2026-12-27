@@ -903,3 +903,13 @@ func (e *Engine) captureDebug(rawNews []data.NewsItem, st0 newsagent.Stage0Resul
 
 	e.persistStageRecords()
 }
+
+// ReloadMessages 从磁盘增量合并外部追加的站内信（§ADJ-RERUN-NOTIFY：SIGUSR1 热加载）。
+// 委托 MessageStore.Reload() 复用去重/墓碑/日切语义；最小装配（msgStore 缺席）时返回 nil，
+// 不阻断 quant 主进程的其他信号路径。
+func (e *Engine) ReloadMessages() error {
+	if e.msgStore == nil {
+		return nil
+	}
+	return e.msgStore.Reload()
+}

@@ -1384,7 +1384,7 @@ const (
 	carrierFuyaoBucketsEnabled     = false
 	carrierFuyaoBucketsMaxAgeDays  = 0
 	carrierFuyaoBucketsMinCoverage = 0.0
-	carrierFuyaoFinEnabled         = false
+	carrierFuyaoFinEnabled         = true // §FUYAO-STAGE3-BANDS 阶段 3 审批态：仅 8 financial 有 20261225 推荐 band，shadow 观察
 	carrierFuyaoNewsEnabled        = false
 	carrierFuyaoNewsMaxAgeDays     = 0
 	// §FUYAO-LLM-WIRING 阶段 1 审批态：只并入 src=llm 且 abs_score>=0.7 的高置信负面。
@@ -1396,7 +1396,18 @@ const (
 )
 
 var (
-	carrierFuyaoFinBands        = map[string]interface{}{}
+	// §FUYAO-STAGE3-BANDS：8 个 financial band 精确来自 20261225 生产 fuyao-shadow 实产物
+	// proposed_usage.band_entry；仅作 shadow 观察，不上实盘。其余三表无 band 证据，保持 {}。
+	carrierFuyaoFinBands = map[string]interface{}{
+		"RDRatio":          map[string]interface{}{"scale": 0.190081},
+		"FCF":              map[string]interface{}{"scale": 4518140605.710001},
+		"FCFYield":         map[string]interface{}{"scale": 0.180138},
+		"Accruals":         map[string]interface{}{"offset": 0.12334, "scale": 0.194028},
+		"DebtRatioQ":       map[string]interface{}{"offset": 0.882562, "scale": 0.76221},
+		"EquityMultiplier": map[string]interface{}{"offset": 7.31165, "scale": 6.191618},
+		"GrossMarginQ":     map[string]interface{}{"scale": 0.625614},
+		"NetMarginQ":       map[string]interface{}{"scale": 0.380078},
+	}
 	carrierFuyaoNewsBands       = map[string]interface{}{}
 	carrierFuyaoLimitStatsBands = map[string]interface{}{}
 	carrierFuyaoHotlistBands    = map[string]interface{}{}
@@ -1417,16 +1428,29 @@ func CarrierFuyaoBucketsMaxAgeDays() int { return carrierFuyaoBucketsMaxAgeDays 
 // CarrierFuyaoBucketsMinCoveragePct 返回官方映射覆盖率下限（0=拒用）。
 func CarrierFuyaoBucketsMinCoveragePct() float64 { return carrierFuyaoBucketsMinCoverage }
 
+// cloneFuyaoBandMap 深拷贝 band map（内层 map[string]interface{} 一并复制，防调用方污染真源）。
+func cloneFuyaoBandMap(src map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(src))
+	for k, v := range src {
+		if m, ok := v.(map[string]interface{}); ok {
+			inner := make(map[string]interface{}, len(m))
+			for ik, iv := range m {
+				inner[ik] = iv
+			}
+			out[k] = inner
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // CarrierFuyaoFinEnabled 返回三表财务因子开关（默认 false）。
 func CarrierFuyaoFinEnabled() bool { return carrierFuyaoFinEnabled }
 
 // CarrierFuyaoFinBands 返回新金融因子 band 映射（空=全弃权）。
 func CarrierFuyaoFinBands() map[string]interface{} {
-	out := make(map[string]interface{}, len(carrierFuyaoFinBands))
-	for k, v := range carrierFuyaoFinBands {
-		out[k] = v
-	}
-	return out
+	return cloneFuyaoBandMap(carrierFuyaoFinBands)
 }
 
 // CarrierFuyaoNewsEnabled 返回公告/快讯新闻聚合开关（默认 false）。
@@ -1434,11 +1458,7 @@ func CarrierFuyaoNewsEnabled() bool { return carrierFuyaoNewsEnabled }
 
 // CarrierFuyaoNewsBands 返回新新闻因子 band 映射（空=弃权）。
 func CarrierFuyaoNewsBands() map[string]interface{} {
-	out := make(map[string]interface{}, len(carrierFuyaoNewsBands))
-	for k, v := range carrierFuyaoNewsBands {
-		out[k] = v
-	}
-	return out
+	return cloneFuyaoBandMap(carrierFuyaoNewsBands)
 }
 
 // CarrierFuyaoNewsMaxAgeDays 返回新闻聚合新度阈值（0=拒用）。
@@ -1455,11 +1475,7 @@ func CarrierFuyaoLimitStatsEnabled() bool { return carrierFuyaoLimitStatsEnabled
 
 // CarrierFuyaoLimitStatsBands 返回涨停统计 scalar 因子 band 映射（空=弃权）。
 func CarrierFuyaoLimitStatsBands() map[string]interface{} {
-	out := make(map[string]interface{}, len(carrierFuyaoLimitStatsBands))
-	for k, v := range carrierFuyaoLimitStatsBands {
-		out[k] = v
-	}
-	return out
+	return cloneFuyaoBandMap(carrierFuyaoLimitStatsBands)
 }
 
 // CarrierFuyaoHotlistEnabled 返回热榜标量因子开关（默认 false）。
@@ -1470,9 +1486,5 @@ func CarrierFuyaoHotlistMaxAgeDays() int { return carrierFuyaoHotlistMaxAgeDays 
 
 // CarrierFuyaoHotlistBands 返回热榜因子 band 映射（空=弃权）。
 func CarrierFuyaoHotlistBands() map[string]interface{} {
-	out := make(map[string]interface{}, len(carrierFuyaoHotlistBands))
-	for k, v := range carrierFuyaoHotlistBands {
-		out[k] = v
-	}
-	return out
+	return cloneFuyaoBandMap(carrierFuyaoHotlistBands)
 }

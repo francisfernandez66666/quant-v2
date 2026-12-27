@@ -6,6 +6,7 @@ package research
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -209,6 +210,97 @@ func TestAdjQuality(t *testing.T) {
 	}
 	if _, ok := snap.DataLagTradingDays["ths_daily"]; !ok {
 		t.Fatalf("快照缺少 ths_daily 滞后读数: %+v", snap.DataLagTradingDays)
+	}
+}
+
+// TestReverseExtensionSmallSampleWinsor 小样本（len(day)<20）不截尾，clamp 恒等；
+// 20 只及以上才产出有限分位并真正夹取极端值。
+func TestReverseExtensionSmallSampleWinsor(t *testing.T) {
+	mkDay := func(n int) []dayRet {
+		out := make([]dayRet, 0, n)
+		for i := 0; i < n; i++ {
+			r := float64(i) / 1000.0
+			if i == n-1 {
+				r = 9.9 // 极端离群
+			}
+			out = append(out, dayRet{code: fmt.Sprintf("%06d.SZ", i+1), r: r})
+		}
+		return out
+	}
+	lo, hi := winsorizeDayReturns(mkDay(19))
+	if !math.IsInf(lo, -1) || !math.IsInf(hi, 1) {
+		t.Fatalf("小样本(<20)不应截尾: lo=%v hi=%v", lo, hi)
+	}
+	if clampDayRet(9.9, lo, hi) != 9.9 {
+		t.Fatalf("小样本 clamp 应恒等")
+	}
+	lo, hi = winsorizeDayReturns(mkDay(20))
+	if math.IsInf(lo, 0) || math.IsInf(hi, 0) || math.IsNaN(hi) {
+		t.Fatalf("20 只应产出有限分位: lo=%v hi=%v", lo, hi)
+	}
+	if clampDayRet(1e9, lo, hi) != hi || clampDayRet(-1e9, lo, hi) != lo {
+		t.Fatalf("clamp 应夹到 [%v,%v]", lo, hi)
+	}
+	// 201 只时 99.5% 分位落在倒数第二个而非末位离群值 ⇒ 极端值必须被压低。
+	lo, hi = winsorizeDayReturns(mkDay(201))
+	if got := clampDayRet(9.9, lo, hi); got >= 9.9 || got < lo || got > hi {
+		t.Fatalf("极端离群应被夹入 [%v,%v], got %v", lo, hi, got)
+	}
+}
+
+// TestAdjQualityBadStockIsolated 造 1 只坏复权股：BuildPanelsWithStats 隔离并计数、
+// 坏股不进面板；DiscoverFactorsWindowed 结果 GenBadAdjStocks>=1 且 Reason 含
+// 反推数据质量不足；HfqBars 直接对该坏股返回 *store.ThsAdjSanityError。
+func TestAdjQualityBadStockIsolated(t *testing.T) {
+	db := seedWindowDB(t)
+	// 新增一只"坏复权"股（有日线、无因子/adj meta）：不破坏原有 6 只有效股的横截面。
+	const badCode = "999999.SZ"
+	if _, err := db.InsertRows("stocks", []string{"ts_code", "name", "industry"}, []map[string]any{
+		{"ts_code": badCode, "name": "坏股", "industry": "测试"},
+	}); err != nil {
+		t.Fatalf("seed bad stock: %v", err)
+	}
+	if _, err := db.UpsertThsDailyRows([]store.ThsDailyRow{{
+		TsCode: badCode, TradeDate: "20230105",
+		Open: 10, High: 11, Low: 9, Close: 10, Vol: 1000, Amount: 10000,
+	}}); err != nil {
+		t.Fatalf("seed bad row: %v", err)
+	}
+	codes, err := db.StockCodes()
+	if err != nil || len(codes) < 2 {
+		t.Fatalf("StockCodes: %v len=%d", err, len(codes))
+	}
+	start, end := "20230101", datesEnd(db)
+	var adjErr *store.ThsAdjSanityError
+	if _, err := db.HfqBars(badCode, start, end); err == nil || (!errors.Is(err, store.ErrAdjMissing) && !errors.As(err, &adjErr)) {
+		t.Fatalf("坏股 HfqBars 应 fail-closed (ErrAdjMissing/*ThsAdjSanityError), got %v", err)
+	}
+	mp := LoadPanels(db, start, end)
+	panels, stats, err := BuildPanelsWithStats(db, codes, start, end, factor.All(), mp)
+	if err != nil {
+		t.Fatalf("BuildPanelsWithStats: %v", err)
+	}
+	if stats.Total != len(codes) || stats.Built != len(codes)-1 || stats.BadAdjStocks != 1 {
+		t.Fatalf("质量统计不符: %+v", stats)
+	}
+	if len(stats.BadCodes) != 1 || stats.BadCodes[0] != badCode {
+		t.Fatalf("坏码不符: %v", stats.BadCodes)
+	}
+	for _, p := range panels {
+		if p.Code == badCode {
+			t.Fatalf("坏股 %s 不应进入面板", badCode)
+		}
+	}
+	opts := DiscoverOpts{
+		Factors: []string{"Mom20", "STO20", "Brk20", "RSI14", "AtrRatio14"},
+		Horizon: 5, MinStocks: 3, MaxFactors: 4, SplitPct: 0.7, MinIR: 0.1, MinDays: 5,
+	}
+	res := DiscoverFactorsWindowed(db, codes, start, end, opts)
+	if res.GenBadAdjStocks < 1 {
+		t.Fatalf("GenBadAdjStocks=%d 应 >=1 (reason=%q)", res.GenBadAdjStocks, res.Reason)
+	}
+	if !strings.Contains(res.Reason, "反推数据质量不足") {
+		t.Fatalf("Reason 应包含质量不足标注: %q", res.Reason)
 	}
 }
 

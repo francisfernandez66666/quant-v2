@@ -268,7 +268,8 @@ func (s *Server) carrierEffectiveHashAndWL(target string) (string, []string, []s
 			continue
 		}
 		item := map[string]interface{}{"id": id, "name": id}
-		for _, k := range []string{"factors", "weights", "directions", "buy_threshold", "entry_style"} {
+		for _, k := range []string{"factors", "weights", "directions", "buy_threshold", "entry_style",
+			"shadow", "rule_arm"} {
 			if v, ok := r[k]; ok {
 				item[k] = v
 			}

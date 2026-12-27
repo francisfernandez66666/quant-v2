@@ -46,6 +46,7 @@ import (
 	"os"
 	"path/filepath"
 	"quant-trading-v2/internal/cntime"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -277,6 +278,11 @@ func cmdStrategySurvey(db *store.DB, dbPath string, args []string) {
 				report[reportKey(d.ID, h)] = research.Summarize(panels, d, *start, *end, h, *quantiles, *minStocks)
 			}
 		}
+		// §ADJ-RERUN-OOM：成分面板在 Summarize 后已无用，但原作用域活到 RunCollect 结束，
+		// 与 btreplay.newSeriesSource 的二次 LoadPanels + minuteSrc 峰值叠加（实测 3.08 GiB
+		// anon-rss 触发 global OOM）。此处显式释放并触发 GC，不改任何因子/回放口径。
+		panels = nil
+		runtime.GC()
 	}
 
 	// ── 全战法回放（与生产 backtest-strategy 同一执行路径）──

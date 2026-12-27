@@ -1,0 +1,18 @@
+# quant-fuyao-shadow.service — 福耀 16 因子只读 shadow 观察（§FUYAO-STAGE3-BANDS 2026-12-27）。
+# 交易日 18:00 只读运行 research fuyao-shadow，产物写入 <out>/artifacts/research/；
+# 不写交易库/不写载体参数，失败非零退出并留 systemd 日志。
+[Unit]
+Description=Quant fuyao shadow read-only daily observation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/quant/research --db /var/lib/quant-trading-v2/trading.db fuyao-shadow --out /var/lib/quant-trading-v2
+EnvironmentFile=/etc/quant.env
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+User=quant
+Group=quant
+TimeoutStartSec=1800
+Restart=on-failure
+RestartSec=300

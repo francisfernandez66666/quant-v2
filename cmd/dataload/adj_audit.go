@@ -43,6 +43,8 @@ type adjAuditOptions struct {
 	ShadowProvider string
 	Now            string // yyyyMMdd（测试注入；空=北京今日）
 	DataDir        string
+	// LegacyIsolation=true 关闭 option-a 显式隔离清单（回滚旧口径：降级行计入 unverified/warn）。
+	LegacyIsolation bool
 }
 
 // adjAuditOutcome 审计执行结果（CLI 与测试共用）。
@@ -69,6 +71,7 @@ func adjAuditFlagSet() (*flag.FlagSet, *adjAuditOptions) {
 	fs.StringVar(&o.ShadowProvider, "shadow-provider", "daily_pre_close_calendar", "影子提供方")
 	fs.StringVar(&o.Now, "now", "", "测试用：注入今日 yyyyMMdd（缺省北京今日）")
 	fs.StringVar(&o.DataDir, "data-dir", "", "数据目录（影子源归档根；缺省 QUANT_DATA_DIR）")
+	fs.BoolVar(&o.LegacyIsolation, "legacy-isolation", false, "关闭 option-a 显式隔离清单（回滚旧 unverified/warn 口径）")
 	return fs, o
 }
 
@@ -160,7 +163,11 @@ func runAdjAudit(db *store.DB, o adjAuditOptions, out io.Writer) (adjAuditOutcom
 	if o.FromStage {
 		tables = store.StageAdjAuditTables
 	}
-	rep, err := db.AuditThsAdjTables(tables, nil, from, to, o.Tol)
+	auditOpts := store.AdjAuditOptions{ExplicitIsolation: !o.LegacyIsolation}
+	if auditOpts.ExplicitIsolation {
+		auditOpts.IsolationPolicy = store.AdjIsolationPolicyOptionA
+	}
+	rep, err := db.AuditThsAdjTablesWithOptions(tables, nil, from, to, o.Tol, auditOpts)
 	if err != nil {
 		return oc, err
 	}
@@ -197,9 +204,9 @@ func runAdjAudit(db *store.DB, o adjAuditOptions, out io.Writer) (adjAuditOutcom
 		return oc, err
 	}
 	if rep.Verdict != "ok" || (!o.FromStage && oc.Lag > 1) {
-		log.Printf("[§ADJ-AUDIT-FAIL] scope=%s source=%s verdict=%s lag=%d missing=%d bad=%d unverified=%d shadow=%s",
+		log.Printf("[§ADJ-AUDIT-FAIL] scope=%s source=%s verdict=%s lag=%d missing=%d bad=%d unverified=%d isolated=%d bad_codes=%d shadow=%s",
 			scope, map[bool]string{true: "stage", false: "formal"}[o.FromStage], rep.Verdict, oc.Lag,
-			rep.MissingRows, rep.BadRows, rep.UnverifiedRows, rep.ShadowStatus)
+			rep.MissingRows, rep.BadRows, rep.UnverifiedRows, rep.IsolatedRows, rep.BadCodes, rep.ShadowStatus)
 	}
 	return oc, nil
 }
@@ -224,10 +231,10 @@ func writeAdjAuditOutput(out io.Writer, o adjAuditOptions, oc adjAuditOutcome) e
 		return err
 	}
 	r := oc.Report
-	_, err := fmt.Fprintf(out, "adj-audit scope=%s version=%s from=%s to=%s verdict=%s checked=%d missing=%d bad=%d unverified=%d bad_codes=%d max_dev_pp=%.4f p50=%.4f p95=%.4f shadow=%s/%s lag=%d run_id=%s\n",
+	_, err := fmt.Fprintf(out, "adj-audit scope=%s version=%s from=%s to=%s verdict=%s checked=%d missing=%d bad=%d unverified=%d isolated=%d out_of_coverage_codes=%d bad_codes=%d max_dev_pp=%.4f p50=%.4f p95=%.4f shadow=%s/%s shadow_isolated=%d lag=%d run_id=%s\n",
 		map[bool]string{true: "stage", false: "formal"}[o.FromStage], r.DataVersion, r.FromDate, r.ToDate, r.Verdict,
-		r.CheckedRows, r.MissingRows, r.BadRows, r.UnverifiedRows, r.BadCodes,
-		r.MaxDevPP, r.P50DevPP, r.P95DevPP, r.ShadowStatus, r.ShadowProvider, oc.Lag, oc.RunID)
+		r.CheckedRows, r.MissingRows, r.BadRows, r.UnverifiedRows, r.IsolatedRows, r.OutOfCoverageCodes, r.BadCodes,
+		r.MaxDevPP, r.P50DevPP, r.P95DevPP, r.ShadowStatus, r.ShadowProvider, r.ShadowIsolatedRows, oc.Lag, oc.RunID)
 	return err
 }
 

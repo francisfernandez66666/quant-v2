@@ -84,6 +84,9 @@ DEFAULT_SKIP_KEEP = 50
 # 2 = 今天 + 昨天：跨零点前后的那一轮仍能读到昨天的收盘导出，而三天前的每分钟导出
 # （D:\qmt 实测 15.5 万个文件）连 stat 都不做。缺省写在模块常量里，配置可覆盖。
 DEFAULT_EXPORT_MAX_AGE_DAYS = 2
+# §UPLINK-LATEST-ONLY（2026-12-24）：每个导出目录、每类读数只保留最新 N 份候选；
+# 3 份覆盖 HGT/SGT 空壳与 Stock 真账户，且给写锁瞬时失败留同目录回退。
+DEFAULT_EXPORT_CANDIDATES_PER_KIND = 3
 # §UPLINK-NOISE（2026-11-23）：diagnostic 必须进"同内容只发一次"这条判据。
 # 运行时**所有事件类型都走去重**（见 run_once 的 seen 分支）——按类型分叉会让新类型默认
 # 逃过去重，那正是这枚噪音的成因；diagnostic 的内容按 (kind, reason) 集合收敛（_event_hash），
@@ -1032,7 +1035,9 @@ class ReportUplink:
             self._scan = broker_reads.discover_exports_recent(
                 self.export_roots, self.export_roots,
                 today=_day_beijing(self._now_fn()),
-                max_age_days=self.export_max_age_days)
+                max_age_days=self.export_max_age_days,
+                latest_only=True,
+                per_dir_kind_limit=DEFAULT_EXPORT_CANDIDATES_PER_KIND)
         hits = [e for e in self._scan if e.kind == kind]
         if not hits:
             return None

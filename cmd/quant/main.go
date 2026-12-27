@@ -858,6 +858,22 @@ func run() int {
 	stop := make(chan os.Signal, 2)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 
+	// §ADJ-RERUN-NOTIFY：SIGUSR1 独立通道，只触发站内信热加载，不进优雅停机。
+	// 运维里程碑写 messages.json 后发本信号，替代 stop/start quant.service，
+	// 消除启动预检造成的 /livez 空窗；不新增 HTTP 路由，鉴权面零扩张。
+	reloadCh := make(chan os.Signal, 1)
+	signal.Notify(reloadCh, syscall.SIGUSR1)
+	go func() {
+		for range reloadCh {
+			for _, e := range registry.All() {
+				if err := e.ReloadMessages(); err != nil {
+					log.Printf("[messages] SIGUSR1 热加载失败: %v", err)
+				}
+			}
+			log.Printf("[messages] SIGUSR1 热加载完成")
+		}
+	}()
+
 	// §0927AUDIT-D4（2026-09-28 修复批）：根 ctx 升级为可取消，退出裁定权收归它——
 	// 旧实现停机 goroutine 末尾 os.Exit(0)（§W3-c 只把 fetcher/nAgent 的 Stop 提到
 	// Exit 前，其余 defer（打分循环取消、行情馈线停、状态文件句柄关闭等）仍被跳过）。
