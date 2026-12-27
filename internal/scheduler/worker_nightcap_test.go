@@ -73,6 +73,7 @@ func TestNightcapHeadBudgetDefersAndReleasesQueue(t *testing.T) {
 	cfg.MoneyflowGateEnabled = &gateOff
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	// 时钟纪律（§DET-TIME，本文件首拨实测踩中）：DequeueHighestTask 的顺延过滤用
 	// cntime.Now()（真实今日），defer_day 必须与它同源才判得出来——注入时钟若取过去
 	// 的固定日期（周六盘后老配方），让位写下的「明天」对真实今天是过去式，过滤恒放行，
@@ -156,20 +157,12 @@ func TestNightcapBudgetCapYieldsTask(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "fake.log")
 	// 本腿专用假二进制：run-task 长睡 300s（必被 1 分钟预算截断击杀），其余调用立即成功。
-	content := "#!/bin/sh\n" +
-		"echo \"FAKE $@\" >> " + shQuote(logPath) + "\n" +
-		"case \"$*\" in\n" +
-		"  *run-task*) exec sleep 300 ;;\n" +
-		"  *) ;;\n" +
-		"esac\n"
-	scriptPath := filepath.Join(dir, "sleepbin.sh")
-	if err := os.WriteFile(scriptPath, []byte(content), 0755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := configureFakeHelper(t, logPath, "sleep_run_300")
 	dbPath := filepath.Join(dir, "trading.db")
 	cfg := cfgSamples(scriptPath, dbPath)
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	// 时钟纪律同上腿：真实今日 16:00，预算日键 defer_day 全部现场派生（不取过去固定日期）。
 	base := cntime.Now()
 	clk := time.Date(base.Year(), base.Month(), base.Day(), 16, 0, 0, 0, time.FixedZone("CST", 8*3600))

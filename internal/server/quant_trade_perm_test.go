@@ -76,6 +76,7 @@ func newQuantTradePermServer(t *testing.T) (*Server, *auth.User, *auth.User, *au
 	if err != nil {
 		t.Fatalf("open live db: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	s.SetLiveDB(db)
 	s.cacheDir = t.TempDir()
 	// 运营账号（owner）本批不留 quant_trade：迁移不给任何人自动发新位（见 auth 侧同名用例）。

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func TestSaveSellObsSnapshotValidationAndMonotonicity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("快照文件未写入: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("快照文件权限应为 0600，实际 %v", info.Mode().Perm())
 	}
 	raw, err := os.ReadFile(path)

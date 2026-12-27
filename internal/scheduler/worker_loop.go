@@ -57,6 +57,18 @@ func (s *Scheduler) openStore(cfg config.SchedulerConfig) *store.DB {
 	return opened
 }
 
+// closeStore 关闭队列库句柄并清空缓存（幂等）。测试收尾必须先关闭，否则 Windows
+// 下 TempDir 清理会因 SQLite 仍持有文件句柄而失败；生产常驻进程不调用。
+func (s *Scheduler) closeStore() {
+	s.mu.Lock()
+	db := s.storeDB
+	s.storeDB = nil
+	s.mu.Unlock()
+	if db != nil {
+		_ = db.Close()
+	}
+}
+
 // drainAllowed 出队许可：盘后窗口内恒可；窗口外仅当存在 preempted 遗留任务
 // （续跑排水，见 workerTick 注释）。English: dequeue permission — always inside the evening
 // window; outside it only to drain preempted leftovers.

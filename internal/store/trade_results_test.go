@@ -257,6 +257,10 @@ func TestTradeResultsRebuildFollowsAmendment(t *testing.T) {
 	if diff := rows[0].RealizedPnl - ((9-10.05)*100 - 7.5); diff > 1e-6 || diff < -1e-6 {
 		t.Fatalf("T11: 重放 pnl 应一致 (含费成本 10.05), got %v", rows[0].RealizedPnl)
 	}
+	// §TRADE-LEDGER-NAME：fills 无 name 列，重建必须保留原台账名称（不得被抹空）。
+	if rows[0].Name != "贵州茅台" {
+		t.Fatalf("T11: 重建后台账名称应保留为 贵州茅台, got %q", rows[0].Name)
+	}
 	// scope 守卫
 	if _, err := db.RebuildTradeResultsForCode("", "600519.SH"); err == nil {
 		t.Fatal("空 user_id 重算必须被拒绝（scopedWrite）")

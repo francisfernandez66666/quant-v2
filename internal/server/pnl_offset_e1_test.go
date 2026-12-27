@@ -32,6 +32,7 @@ func e1Server(t *testing.T) (*Server, *auth.User, *store.DB, *report.Report) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	s.SetLiveDB(db)
 	dir := t.TempDir()
 	mgr := auth.NewManager(dir)

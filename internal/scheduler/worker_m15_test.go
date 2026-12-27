@@ -35,6 +35,7 @@ func TestNightlyChainHalfEnqueueBackfill(t *testing.T) {
 
 	statePath := filepath.Join(tmp, "research_state.json")
 	s := New(tmp, filepath.Join(tmp, "config.json"), statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 8, 22, 16, 0, 0, 0, loc) // 周六盘后
 	s.setNow(func() time.Time { return now })

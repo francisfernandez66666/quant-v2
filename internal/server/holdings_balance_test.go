@@ -26,6 +26,7 @@ func TestHoldingsBalanceEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	s.SetLiveDB(db)
 	// handleFixGetHoldings 读持仓报告（s.rpt.ListFor），补接最小报表库避免空指针
 	dir := t.TempDir()

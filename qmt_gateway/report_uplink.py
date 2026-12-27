@@ -1347,6 +1347,8 @@ class ReportUplink:
         行字段：成交价/成交数量/成交金额/成交时间/成交编号/委托号/投资备注（备注经
         broker_reads 新映射，供 Go 反解战法归因）。柜台导出无费用列 → 不发（Go 按 0
         落，与旧格式兼容）；signal_id 恒空串（导出无信号归因，Go 按 remark 反解）。
+        成交行带证券名称（broker_reads 的 name 别名，缺列/空值恒发空串）——只供台账
+        展示读取，绝不进幂等锚（锚仍是 trade_id / (order_id,traded_at,price,qty)）。
         幂等锚 = 成交编号（Go ApplyRealFill §M4 trade_id 判重先行，重放不双记）。
         English: build type=trade events from the fills export — the missing uplink leg
         that feeds the per-fill trade ledger; remark rides along for strategy attribution.
@@ -1371,6 +1373,9 @@ class ReportUplink:
             out = self._base_event("trade")
             out["order_id"] = str(row.get("order_id") or "").strip()
             out["code"] = code
+            # §TRADE-LEDGER-NAME：证券名称随成交上行（导出缺列/空值时恒发空串，
+            # 键集与 golden 逐字一致）；只供台账展示，绝不参与任何幂等/判重锚。
+            out["name"] = str(row.get("name") or "").strip()
             out["side"] = _side_word(row.get("side"))
             out["price"] = _to_float(row.get("price")) or 0.0
             out["qty"] = int(_to_float(row.get("qty")) or 0)

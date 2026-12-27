@@ -63,6 +63,7 @@ func TestBuildExportMatchesEngineCurve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	for _, d := range []string{"2026-12-16", "2026-12-17", "2026-12-18"} {
 		seedMinuteDay(t, db, "600000.SH", d, 10.0, 9.7)
 	}
@@ -100,6 +101,7 @@ func TestBuildExportEmptyDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	doc := buildExport(db, "20261221", []string{"000521.SZ", "600000.SH"}, time.Date(2026, 12, 21, 10, 0, 0, 0, cntime.Loc))
 	if len(doc.Curves) != 0 || doc.Reason == "" {
 		t.Fatalf("empty db must yield curves={} with reason: %+v", doc)

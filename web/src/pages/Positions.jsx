@@ -23,6 +23,7 @@ import { on } from '../sseBus.js'
 // English: paper tab is hidden by default; flip this constant to bring it back.
 const SHOW_PAPER_TAB = false
 import { BOOK_MODE_KEY, normalizeManualCode, resolveBookMode, parseManualBatch, persistCache, loadCache } from './PositionsHelpers.js'
+import { FILL_NAME_BATCH, fillNameKey } from './QuantHelpers.js'
 export { BOOK_MODE_KEY, normalizeManualCode, resolveBookMode, parseManualBatch } from './PositionsHelpers.js'
 import PositionsDialogs from './PositionsDialogs.jsx'
 import PositionsPaperPanel from './PositionsPaperPanel.jsx'
@@ -128,6 +129,10 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   // sellRows 是后端把卖出腿扁平化后的独立行（一笔卖出可摊到多条买入行 ⇒ 多条腿），
   // displayTotal 是「买入行 + 卖出行」的屏幕行数（分页 total 只认它，前端不自行相加）。
   const [realLedger, setRealLedger] = useState({ rows: [], summary: [], total: 0, sellRows: [], displayTotal: 0 })
+  // §TRADE-LEDGER-NAME：历史台账行名称为空时的只读旁证映射（code→名称，来源 /api/stock/names）。
+  // 只用于台账名称列展示兜底：不写回台账、不参与任何计算/定位锚；查不到显示「—」。
+  const [ledgerNames, setLedgerNames] = useState({})
+  const ledgerNamesTriedRef = useRef(null)
   // 2026-11-11：资金维护补齐「总资产」显式输入（不填就不改，服务端绝不推算）
   const [manualSetTotalVal, setManualSetTotalVal] = useState('')
   // 维护模式显式开关（localStorage 记住选择；SSR/隐私模式下 localStorage 不可用也不炸）
@@ -903,9 +908,44 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
           sellRows: lr?.sell_rows || [],
           displayTotal: Number.isFinite(lr?.display_total) ? lr.display_total : (lr?.total || 0),
         })
+        // §TRADE-LEDGER-NAME：历史行 name 为空才问 /api/stock/names 做只读展示兜底。
+        resolveLedgerNames(lr?.rows || [], lr?.sell_rows || [], token)
       } catch (e) {
         if (!api.isForbidden(e)) ledger.mark('交易台账', failMsg(e))
       }
+    }
+  }
+  // §TRADE-LEDGER-NAME：台账历史空名称的只读旁证（与成交流水页同口径，复用
+  // fillNameKey/FILL_NAME_BATCH）。问过即记档、失败静默降级、绝不进任何提交体/锚点。
+  async function resolveLedgerNames(rows, sellRows, token) {
+    if (!ledgerNamesTriedRef.current) ledgerNamesTriedRef.current = new Set()
+    const tried = ledgerNamesTriedRef.current
+    const fresh = []
+    const seen = new Set()
+    for (const r of [...(rows || []), ...(sellRows || [])]) {
+      if (!r || String(r.name || '').trim()) continue
+      const key = fillNameKey(r.code)
+      if (!key || tried.has(key) || seen.has(key)) continue
+      seen.add(key)
+      fresh.push(key)
+    }
+    if (fresh.length === 0) return
+    const batch = fresh.slice(0, FILL_NAME_BATCH)
+    batch.forEach((k) => tried.add(k))
+    try {
+      const res = await api.fetchStockNames(batch)
+      if (realGuard.current && realGuard.current.isStale(token)) return
+      const map = res && res.names ? res.names : {}
+      const merged = {}
+      Object.keys(map).forEach((k) => {
+        const key = fillNameKey(k)
+        const v = map[k]
+        if (key && v) merged[key] = v
+      })
+      if (Object.keys(merged).length === 0) return
+      setLedgerNames((prev) => ({ ...prev, ...merged }))
+    } catch (_) {
+      // 旁证通道故障：名称列保持「—」，台账主链路照常展示
     }
   }
   // 取实盘持仓的有效现价（无效价返回 0，避免展示脏数据）
@@ -1895,7 +1935,10 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
                     return t ? (t.split(' ')[1] || t) : '—'
                   } },
                 { colKey: 'code', title: '代码', width: 100 },
-                { colKey: 'name', title: '名称', width: 110 },
+                { colKey: 'name', title: '名称', width: 110, cell: ({ row }) => {
+                    const direct = String(row.name || '').trim()
+                    return direct || ledgerNames[fillNameKey(row.code)] || '—'
+                  } },
                 { colKey: 'strategy', title: '战法', width: 110 },
                 { colKey: 'price', title: '成交价', width: 90, align: 'right', cell: ({ row }) => `¥${Number(row.price || 0).toFixed(2)}` },
                 // 挂单价只属于买入行（卖出行是成交后按线价/重挂腿成交的，没有"挂单价"语义）。

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -116,7 +117,7 @@ func TestMFAEnrollmentEncryptedAtRest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mfa.key missing: %v", err)
 	}
-	if keyInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("mfa.key perm = %o want 600", keyInfo.Mode().Perm())
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "auth.json"))

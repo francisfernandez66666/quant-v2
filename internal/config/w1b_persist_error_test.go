@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -145,15 +146,26 @@ func TestW1bSuccessPathRoundTrip(t *testing.T) {
 // TestW1bSaveReturnsErrorOnUnwritablePath 全局回退分支的 Save() 同样接错：
 // 目标目录只读→AtomicWrite 失败→返回 error（旧写法吞错后 fallback setter 照回 nil）。
 func TestW1bSaveReturnsErrorOnUnwritablePath(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root 不受目录权限约束，跳过")
+	var cfgPath string
+	if runtime.GOOS == "windows" {
+		// Windows 的目录只读位不阻止创建文件；用普通文件当父目录路径，触发同样的写入失败。
+		blocker := filepath.Join(t.TempDir(), "blocker")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write blocker: %v", err)
+		}
+		cfgPath = filepath.Join(blocker, "config.json")
+	} else {
+		if os.Geteuid() == 0 {
+			t.Skip("root 不受目录权限约束，跳过")
+		}
+		ro := t.TempDir()
+		if err := os.Chmod(ro, 0o500); err != nil {
+			t.Fatalf("chmod 失败: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+		cfgPath = filepath.Join(ro, "config.json")
 	}
-	ro := t.TempDir()
-	if err := os.Chmod(ro, 0o500); err != nil {
-		t.Fatalf("chmod 失败: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
-	m := NewManager(filepath.Join(ro, "config.json"))
+	m := NewManager(cfgPath)
 	err := m.Save()
 	if err == nil {
 		t.Fatal("只读目录下 Save 必须返回 error")

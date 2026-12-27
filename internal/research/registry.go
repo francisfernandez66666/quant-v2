@@ -12,7 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
+	"quant-trading-v2/internal/filelock"
 )
 
 // RunRegistryFile 注册表文件名（相对 dataDir）。
@@ -38,15 +39,17 @@ func AppendRunRegistry(dataDir string, m ResearchRunManifest) error {
 		return err
 	}
 	path := filepath.Join(dataDir, RunRegistryFile)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// O_RDWR（而非 O_WRONLY）：Windows 的 LockFileEx 拒绝只写句柄（ERROR_ACCESS_DENIED），
+	// O_APPEND 仍保证追加写语义不变。
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := filelock.Lock(f); err != nil {
 		return err
 	}
-	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	defer func() { _ = filelock.Unlock(f) }()
 	_, err = f.Write(append(raw, '\n'))
 	return err
 }

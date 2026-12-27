@@ -783,7 +783,14 @@ class _XtOps:
                 traded = td or ""
             out.append({
                 "order_id": remark or str(getattr(t, "m_strOrderSysID", "") or getattr(t, "order_id", "") or ""),
-                "code": code, "side": side, "price": price, "qty": qty, "amount": amount,
+                "code": code,
+                # Name is display-only for the trade ledger; never part of any
+                # idempotency key. Counter builds expose it under different names.
+                "name": str(getattr(t, "m_strInstrumentName", "") or
+                            getattr(t, "stock_name", "") or
+                            getattr(t, "m_strStockName", "") or
+                            getattr(t, "name", "") or ""),
+                "side": side, "price": price, "qty": qty, "amount": amount,
                 "trade_id": str(getattr(t, "m_strTradeID", "") or getattr(t, "traded_id", "") or
                                 getattr(t, "trade_no", "") or getattr(t, "id", "") or ""),
                 "traded_at": traded,
@@ -1218,6 +1225,12 @@ class _XtOps:
             out.append({
                 "order_id": remark or str(getattr(t, "order_id", "") or ""),
                 "code": str(getattr(t, "stock_code", "") or ""),
+                # Name is display-only for the trade ledger; never part of any
+                # idempotency key. Counter builds expose it under different names.
+                "name": str(getattr(t, "stock_name", "") or
+                            getattr(t, "m_strStockName", "") or
+                            getattr(t, "name", "") or
+                            getattr(t, "m_strInstrumentName", "") or ""),
                 "side": side, "price": price, "qty": qty, "amount": amount,
                 "trade_id": tid,
                 "traded_at": str(getattr(t, "trd_time", getattr(t, "trade_time", "")) or ""),

@@ -20,10 +20,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/filelock"
 	"quant-trading-v2/internal/store"
 )
 
@@ -251,10 +251,10 @@ func updateMinuteIngestState(cacheDir, uid string, ev qmtReportEvent, now time.T
 		return err
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	if err := filelock.Lock(lockFile); err != nil {
 		return err
 	}
-	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+	defer func() { _ = filelock.Unlock(lockFile) }()
 
 	// 读取既有 minute_ingest_state.json，失败时从空状态继续累计。
 	doc := map[string]*minuteIngestDay{}

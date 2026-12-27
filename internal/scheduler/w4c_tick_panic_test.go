@@ -26,6 +26,7 @@ func TestW4CTickPanicIsolation(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := mustConfig(t, cfgSamples(filepath.Join(dir, "noop.sh"), filepath.Join(dir, "trading.db")))
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	normal := func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) } // 周六盘后
 	s.setNow(normal)

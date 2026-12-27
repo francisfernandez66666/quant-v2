@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -253,8 +254,11 @@ func TestWriteAtomicNoHalfFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("输出文件权限应为 0600, got %o", perm)
+	// Windows 不保留 POSIX 权限位（Go 的 os.Stat 固定返回 0666），只对类 Unix 平台断言 0600。
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("输出文件权限应为 0600, got %o", perm)
+		}
 	}
 	got, err := os.ReadFile(out)
 	if err != nil || string(got) != "{\"a\":2}\n" {

@@ -14,6 +14,7 @@ func TestGateCashScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	if err := db.UpsertRealAccount(store.RealAccount{UserID: "", AvailableCash: 777}); err != nil {
 		t.Fatalf("seed global: %v", err)
 	}

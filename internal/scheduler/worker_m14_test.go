@@ -94,27 +94,11 @@ func beginRound(t *testing.T, s *Scheduler, clk *manualClock) {
 // 一律成功退出 0。日志路径/计数文件路径烘焙进脚本（§flaky 约定，同 fakeScript）。
 func failRunTaskScript(t *testing.T, dir, logPath string, rotate bool) string {
 	t.Helper()
-	script := filepath.Join(dir, "failbin.sh")
-	cnt := filepath.Join(dir, "attempt.cnt")
-	body := "  *run-task*) echo \"" + "FATAL 数据缺失: stock_daily 无 20260822 分区\" >&2; exit 2 ;;\n"
 	if rotate {
-		body = "  *run-task*)\n" +
-			"    n=0\n" +
-			"    [ -f " + shQuote(cnt) + " ] && n=$(cat " + shQuote(cnt) + ")\n" +
-			"    n=$((n+1)); echo $n > " + shQuote(cnt) + "\n" +
-			"    echo \"TRANSIENT 网络抖动 第$n 次原因各不相同\" >&2\n" +
-			"    exit 2 ;;\n"
+		t.Setenv("SCHEDULER_FAKE_CNT", filepath.Join(dir, "attempt.cnt"))
+		return configureFakeHelper(t, logPath, "fail_run_rotate")
 	}
-	content := "#!/bin/sh\n" +
-		"echo \"FAKE $@\" >> " + shQuote(logPath) + "\n" +
-		"case \"$*\" in\n" +
-		body +
-		"esac\n" +
-		"exit 0\n"
-	if err := os.WriteFile(script, []byte(content), 0755); err != nil {
-		t.Fatal(err)
-	}
-	return script
+	return configureFakeHelper(t, logPath, "fail_run")
 }
 
 // runTaskCalls 统计假二进制 run-task 执行次数（dataload 直连调用不计）。
@@ -144,6 +128,7 @@ func TestConsecutiveFailBreakerParksTask(t *testing.T) {
 	cfg := cfgSamples(bin, dbPath)
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	alerts := &alertCapture{}
 	// §flake 根修（2026-09-22 收尾核验）：LastStatus 是「最近一次覆盖式」全局字段，
 	// 后台排水 goroutine 随时可能跑完夜链 dataload 把它冲成 done——快照直读是时序竞态
@@ -283,6 +268,7 @@ func TestDifferentCauseFailuresStillPark(t *testing.T) {
 	cfg := cfgSamples(bin, dbPath)
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	alerts := &alertCapture{}
 	s.SetAlertFunc(alerts.fn)
 	loc := time.FixedZone("CST", 8*3600)

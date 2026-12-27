@@ -227,6 +227,7 @@ func TestNightlyBacktestStepInserted(t *testing.T) {
 	cfgPath := mustConfig(t, cfg)
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, cfgPath, statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) }) // 周六
 
@@ -380,14 +381,7 @@ func TestLoadSchedulerConfigMissing(t *testing.T) {
 // 追加进【当前测试】的日志文件污染计数（全量跑挂、单跑过）。烘焙后跨测试零串扰。
 func fakeScript(t *testing.T, logPath string) string {
 	t.Helper()
-	script := filepath.Join(filepath.Dir(logPath), "fakebin.sh")
-	content := "#!/bin/sh\n" +
-		"echo \"FAKE $@\" >> " + shQuote(logPath) + "\n" +
-		"if [ -n \"$FAKE_SLEEP\" ]; then exec sleep \"$FAKE_SLEEP\"; fi\n"
-	if err := os.WriteFile(script, []byte(content), 0755); err != nil {
-		t.Fatal(err)
-	}
-	return script
+	return configureFakeHelper(t, logPath, "default")
 }
 
 // shQuote 单引号包裹 shell 字符串（测试路径不含单引号，简单转义足够）。
@@ -432,6 +426,8 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) 
 // 因前序测试拖慢时序而偶发。所有手动 tick 驱动后台作业的测试收尾都应调用本助手。
 func waitIdleAndSettle(t *testing.T, s *Scheduler) {
 	t.Helper()
+	// 测试收尾关闭调度器懒加载的队列库句柄（幂等）；Windows 下 TempDir 清理要求先释放文件。
+	t.Cleanup(s.closeStore)
 	waitFor(t, 30*time.Second, func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -460,6 +456,7 @@ func TestNightlyJobRunsAndCompletes(t *testing.T) {
 	cfgPath := mustConfig(t, cfgSamples(fake, db))
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, cfgPath, statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) }) // 周六 16:00
 
@@ -485,6 +482,7 @@ func TestNightlyJobKilledAtTradingOpen(t *testing.T) {
 	cfgPath := mustConfig(t, cfgSamples(fake, db))
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, cfgPath, statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 8, 22, 16, 0, 0, 0, loc) // 周六 16:00
 	s.setNow(func() time.Time { return now })
@@ -520,6 +518,7 @@ func TestTradingDataloadThrottled(t *testing.T) {
 	cfgPath := mustConfig(t, cfg)
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, cfgPath, statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 8, 18, 10, 0, 0, 0, loc) // 周二 10:00 盘中
 	s.setNow(func() time.Time { return now })
@@ -571,6 +570,7 @@ func TestNightlyCrossDayReplacesJob(t *testing.T) {
 	cfgPath := mustConfig(t, cfgSamples(fake, db))
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, cfgPath, statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 8, 21, 16, 0, 0, 0, loc) // 周五 16:00 盘后
 	s.setNow(func() time.Time { return now })
@@ -609,6 +609,7 @@ func TestRunCancelsJob(t *testing.T) {
 	cfgPath := mustConfig(t, cfgSamples(fake, db))
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, cfgPath, statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) }) // 周六
 

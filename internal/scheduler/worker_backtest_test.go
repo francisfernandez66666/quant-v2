@@ -36,6 +36,7 @@ func TestInjectBacktestPayloadFallbacks(t *testing.T) {
 	defer db.Close()
 	cfgPath := writeRulesConfig(t, dir, "20000")
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	const base = `{"kind":"optimize","top_n":20}`
 
 	// 1) 无记录 → 原样
@@ -84,6 +85,7 @@ func TestSaveSweepResultsParetoCarry(t *testing.T) {
 	}
 	defer db.Close()
 	s := New(dir, writeRulesConfig(t, dir, "10000"), filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 
 	// 新任务：带 pareto + slippage_calib（单行——SWEEP_JSON regex 按整行匹配）
 	out := "SWEEP_JSON:" + `{"strategy":"双响炮","objective":"profitfactor","grid":[{"tp":8,"sl":5,"expectancy":1.2,"triggers":30}],"batches":[{"batch":1,"tp":8,"sl":5,"objective":2.1}],"results":[{"rank":1,"strategy":"双响炮","params":{"take_profit_pct":8,"stop_loss_pct":5,"hold_days":10,"min_score":60}}],"pareto":{"gates":{"min_win_rate":30},"front":[{"win_rate":45,"profit_factor":2.1,"sharpe":1.3,"calmar":1.8,"trigger_count":120}],"recommended":null},"slippage_calib":{"source":"paper_median","buy_bps":4.1,"sell_bps":2.8,"n_buy":96,"n_sell":74}}`

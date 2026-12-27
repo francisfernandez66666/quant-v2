@@ -15,7 +15,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
+
+	"quant-trading-v2/internal/filelock"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（driver 名 "sqlite"）
 )
@@ -63,12 +64,12 @@ func Open(dbPath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store migrate lock open %s: %v", lockPath, err)
 	}
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	if err := filelock.Lock(lockFile); err != nil {
 		_ = lockFile.Close()
 		return nil, fmt.Errorf("store migrate lock flock %s: %v", lockPath, err)
 	}
 	defer func() {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = filelock.Unlock(lockFile)
 		_ = lockFile.Close()
 	}()
 	// busy_timeout 避免多进程（dataload 与回测）并发写时报 database is locked；
