@@ -53,7 +53,9 @@ type Candidate struct {
 	DecisionSource  string `json:"decision_source"`
 	ManualDecidedAt string `json:"manual_decided_at"`
 	AutoDecision    string `json:"auto_decision"`
-	AutoDecidedAt   string `json:"auto_decided_at"`
+	// AutoDecisionReason 自动裁决细因（仅入库可读原因；空串表示无）。
+	AutoDecisionReason string `json:"auto_decision_reason"`
+	AutoDecidedAt      string `json:"auto_decided_at"`
 }
 
 // FidelityDailyKApprox 标准水印文案（生成端唯一出处）。
@@ -78,7 +80,7 @@ const candidateCols = `id, created_at, kind, status, factors, weights,
 		COALESCE(adj_basis,''), COALESCE(b4_data_version,''), COALESCE(b4_audit_run_id,''), COALESCE(b4_status,''),
 		COALESCE(b4_bad_adj_stocks,0), COALESCE(b4_skipped_events_bad_adj,0), COALESCE(b4_horizon,0),
 		COALESCE(b4_completed_at,''), COALESCE(rerun_batch_id,''), COALESCE(decision_source,''),
-		COALESCE(manual_decided_at,''), COALESCE(auto_decision,''), COALESCE(auto_decided_at,'')`
+		COALESCE(manual_decided_at,''), COALESCE(auto_decision,''), COALESCE(auto_decision_reason,''), COALESCE(auto_decided_at,'')`
 
 // scanCandidate 把候选行扫描进 Candidate（字段顺序与 candidateCols 严格一致）。
 func scanCandidate(sc interface{ Scan(...any) error }) (*Candidate, error) {
@@ -88,7 +90,7 @@ func scanCandidate(sc interface{ Scan(...any) error }) (*Candidate, error) {
 		&c.AdjBasis, &c.B4DataVersion, &c.B4AuditRunID, &c.B4Status,
 		&c.B4BadAdjStocks, &c.B4SkippedEventsBadAdj, &c.B4Horizon,
 		&c.B4CompletedAt, &c.RerunBatchID, &c.DecisionSource,
-		&c.ManualDecidedAt, &c.AutoDecision, &c.AutoDecidedAt); err != nil {
+		&c.ManualDecidedAt, &c.AutoDecision, &c.AutoDecisionReason, &c.AutoDecidedAt); err != nil {
 		return nil, err
 	}
 	return &c, nil
@@ -116,6 +118,7 @@ var candidateProofAlterCols = []struct {
 	{"decision_source", "ALTER TABLE research_candidates ADD COLUMN decision_source TEXT NOT NULL DEFAULT ''"},
 	{"manual_decided_at", "ALTER TABLE research_candidates ADD COLUMN manual_decided_at TEXT NOT NULL DEFAULT ''"},
 	{"auto_decision", "ALTER TABLE research_candidates ADD COLUMN auto_decision TEXT NOT NULL DEFAULT ''"},
+	{"auto_decision_reason", "ALTER TABLE research_candidates ADD COLUMN auto_decision_reason TEXT NOT NULL DEFAULT ''"},
 	{"auto_decided_at", "ALTER TABLE research_candidates ADD COLUMN auto_decided_at TEXT NOT NULL DEFAULT ''"},
 }
 
@@ -136,6 +139,8 @@ const researchAutoDecisionsCreateSQL = `CREATE TABLE IF NOT EXISTS research_auto
 	created_at TEXT NOT NULL,
 	status TEXT NOT NULL DEFAULT 'ok',
 	error TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '',
+	metric_kind TEXT NOT NULL DEFAULT 'b4',
 	UNIQUE(batch_id, candidate_id, adj_basis, data_version)
 )`
 
@@ -144,29 +149,43 @@ const researchAutoDecisionsCreateSQL = `CREATE TABLE IF NOT EXISTS research_auto
 func (d *DB) EnsureCandidateProofSchema() error {
 	candidateProofSchemaMu.Lock()
 	defer candidateProofSchemaMu.Unlock()
-	hasSentinel, err := d.hasColumn("research_candidates", "auto_decided_at")
-	if err != nil {
-		return err
-	}
-	if !hasSentinel {
-		for _, col := range candidateProofAlterCols {
-			has, err := d.hasColumn("research_candidates", col.Name)
-			if err != nil {
-				return err
-			}
-			if has {
+	// 逐列检查并补齐：不能靠 sentinel 列跳过，否则后续新增列在旧库上永远补不上。
+	for _, col := range candidateProofAlterCols {
+		has, err := d.hasColumn("research_candidates", col.Name)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := d.db.Exec(col.DDL); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 				continue
 			}
-			if _, err := d.db.Exec(col.DDL); err != nil {
-				if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-					continue
-				}
-				return fmt.Errorf("store: add research_candidates.%s: %w", col.Name, err)
-			}
+			return fmt.Errorf("store: add research_candidates.%s: %w", col.Name, err)
 		}
 	}
 	if _, err := d.db.Exec(researchAutoDecisionsCreateSQL); err != nil {
 		return fmt.Errorf("store: create research_auto_decisions: %w", err)
+	}
+	// 旧库的 research_auto_decisions 表也要幂等补齐新增的细因与指标类别列。
+	for _, col := range []struct{ name, ddl string }{
+		{"reason", "ALTER TABLE research_auto_decisions ADD COLUMN reason TEXT NOT NULL DEFAULT ''"},
+		{"metric_kind", "ALTER TABLE research_auto_decisions ADD COLUMN metric_kind TEXT NOT NULL DEFAULT 'b4'"},
+	} {
+		has, err := d.hasColumn("research_auto_decisions", col.name)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := d.db.Exec(col.ddl); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				continue
+			}
+			return fmt.Errorf("store: add research_auto_decisions.%s: %w", col.name, err)
+		}
 	}
 	return nil
 }
@@ -200,17 +219,37 @@ func (d *DB) UpdateCandidateBacktestProof(p CandidateBacktestProof) error {
 		return err
 	}
 	defer tx.Rollback()
+	// 先读旧证明与人工锁字段：只在新证明发生实质变化且非人工锁定时失效旧自动裁决。
+	var oldAdjBasis, oldDV, oldAudit, oldStatus, oldBatch, oldDecisionSource, oldManualAt string
+	err = tx.QueryRow(`SELECT COALESCE(adj_basis,''), COALESCE(b4_data_version,''), COALESCE(b4_audit_run_id,''),
+		COALESCE(b4_status,''), COALESCE(rerun_batch_id,''), COALESCE(decision_source,''), COALESCE(manual_decided_at,'')
+		FROM research_candidates WHERE id=?`, p.CandidateID).Scan(
+		&oldAdjBasis, &oldDV, &oldAudit, &oldStatus, &oldBatch, &oldDecisionSource, &oldManualAt)
+	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return ErrCandidateNotFound
+		}
+		return err
+	}
+	proofChanged := oldAdjBasis != p.AdjBasis || oldDV != p.B4DataVersion ||
+		oldAudit != p.B4AuditRunID || oldBatch != p.RerunBatchID ||
+		(oldStatus != "ok" && p.B4Status == "ok")
+	clearAuto := proofChanged && oldDecisionSource != "manual" && oldManualAt == ""
 	res, err := tx.Exec(`UPDATE research_candidates SET
 		avg_excess=?,
 		reason=CASE WHEN ?<>'' THEN ? ELSE COALESCE(reason,'') END,
 		adj_basis=?, b4_data_version=?, b4_audit_run_id=?, b4_status=?,
 		b4_bad_adj_stocks=?, b4_skipped_events_bad_adj=?, b4_horizon=?,
-		b4_completed_at=?, rerun_batch_id=?
+		b4_completed_at=?, rerun_batch_id=?,
+		auto_decision=CASE WHEN ? THEN '' ELSE COALESCE(auto_decision,'') END,
+		auto_decided_at=CASE WHEN ? THEN '' ELSE COALESCE(auto_decided_at,'') END,
+		auto_decision_reason=CASE WHEN ? THEN '' ELSE COALESCE(auto_decision_reason,'') END
 		WHERE id=?`,
 		p.AvgExcess, p.Reason, p.Reason,
 		p.AdjBasis, p.B4DataVersion, p.B4AuditRunID, p.B4Status,
 		p.B4BadAdjStocks, p.B4SkippedEventsBadAdj, p.B4Horizon,
-		p.B4CompletedAt, p.RerunBatchID, p.CandidateID)
+		p.B4CompletedAt, p.RerunBatchID,
+		clearAuto, clearAuto, clearAuto, p.CandidateID)
 	if err != nil {
 		return err
 	}
@@ -226,7 +265,9 @@ type CandidateDecisionAudit struct {
 	DecisionSource  string
 	ManualDecidedAt string
 	AutoDecision    string
-	AutoDecidedAt   string
+	// AutoDecisionReason 写入自动裁决细因；空串保持原值（不误清）。
+	AutoDecisionReason string
+	AutoDecidedAt      string
 }
 
 // UpdateCandidateDecisionAudit 写 decision_source/manual_decided_at/auto_decision/auto_decided_at。
@@ -243,11 +284,13 @@ func (d *DB) UpdateCandidateDecisionAudit(a CandidateDecisionAudit) error {
 		decision_source=CASE WHEN ?<>'' THEN ? ELSE COALESCE(decision_source,'') END,
 		manual_decided_at=CASE WHEN ?<>'' THEN ? ELSE COALESCE(manual_decided_at,'') END,
 		auto_decision=CASE WHEN ?<>'' THEN ? ELSE COALESCE(auto_decision,'') END,
+		auto_decision_reason=CASE WHEN ?<>'' THEN ? ELSE COALESCE(auto_decision_reason,'') END,
 		auto_decided_at=CASE WHEN ?<>'' THEN ? ELSE COALESCE(auto_decided_at,'') END
 		WHERE id=?`,
 		a.DecisionSource, a.DecisionSource,
 		a.ManualDecidedAt, a.ManualDecidedAt,
 		a.AutoDecision, a.AutoDecision,
+		a.AutoDecisionReason, a.AutoDecisionReason,
 		a.AutoDecidedAt, a.AutoDecidedAt,
 		a.CandidateID)
 	if err != nil {
@@ -295,6 +338,10 @@ type CandidateAutoDecision struct {
 	// Status='ok' 表示成功记录（幂等判据）；'error' 记录 Apply/状态写失败，允许下次重试更新同一行。
 	Status string
 	Error  string
+	// Reason 自动裁决细因（与候选列同源留档）。
+	Reason string
+	// MetricKind 核心指标类别（b4=因子 B4，其它按 kind 分派）。
+	MetricKind string
 }
 
 // RecordAutoDecision 幂等写入自动裁决留档（唯一键 batch_id+candidate_id+adj_basis+data_version）。
@@ -312,21 +359,26 @@ func (d *DB) RecordAutoDecision(dec CandidateAutoDecision) (inserted bool, err e
 	if dec.Status == "" {
 		dec.Status = "ok"
 	}
+	if dec.MetricKind == "" {
+		dec.MetricKind = "b4"
+	}
 	if dec.CreatedAt == "" {
 		dec.CreatedAt = cntime.Now().Format("2006-01-02 15:04:05")
 	}
 	res, err := d.db.Exec(`INSERT INTO research_auto_decisions
 		(batch_id, candidate_id, adj_basis, data_version, audit_run_id, horizon, avg_excess,
-		 action, skip_reason, old_status, new_status, applied_kind, created_at, status, error)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 action, skip_reason, old_status, new_status, applied_kind, created_at, status, error, reason, metric_kind)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(batch_id, candidate_id, adj_basis, data_version) DO UPDATE SET
 			audit_run_id=excluded.audit_run_id, horizon=excluded.horizon, avg_excess=excluded.avg_excess,
 			action=excluded.action, skip_reason=excluded.skip_reason, old_status=excluded.old_status,
 			new_status=excluded.new_status, applied_kind=excluded.applied_kind,
-			created_at=excluded.created_at, status=excluded.status, error=excluded.error
-		WHERE research_auto_decisions.status <> 'ok'`,
+			created_at=excluded.created_at, status=excluded.status, error=excluded.error,
+			reason=excluded.reason, metric_kind=excluded.metric_kind
+		WHERE research_auto_decisions.status <> 'ok' OR research_auto_decisions.action = 'skipped'`,
 		dec.BatchID, dec.CandidateID, dec.AdjBasis, dec.DataVersion, dec.AuditRunID, dec.Horizon, dec.AvgExcess,
-		dec.Action, dec.SkipReason, dec.OldStatus, dec.NewStatus, dec.AppliedKind, dec.CreatedAt, dec.Status, dec.Error)
+		dec.Action, dec.SkipReason, dec.OldStatus, dec.NewStatus, dec.AppliedKind, dec.CreatedAt, dec.Status, dec.Error,
+		dec.Reason, dec.MetricKind)
 	if err != nil {
 		return false, err
 	}
@@ -341,7 +393,8 @@ func (d *DB) HasSuccessfulAutoDecision(batchID string, candidateID int64, adjBas
 	}
 	var n int
 	err := d.db.QueryRow(`SELECT COUNT(*) FROM research_auto_decisions
-		WHERE batch_id=? AND candidate_id=? AND adj_basis=? AND data_version=? AND status='ok'`,
+		WHERE batch_id=? AND candidate_id=? AND adj_basis=? AND data_version=? AND status='ok'
+		AND action IN ('approved','applied','rejected')`,
 		batchID, candidateID, adjBasis, dataVersion).Scan(&n)
 	return n > 0, err
 }
@@ -354,14 +407,15 @@ func (d *DB) AutoDecisionRow(batchID string, candidateID int64, adjBasis, dataVe
 	row := d.db.QueryRow(`SELECT id, batch_id, candidate_id, adj_basis, data_version, audit_run_id,
 		COALESCE(horizon,0), COALESCE(avg_excess,0), action, COALESCE(skip_reason,''),
 		COALESCE(old_status,''), COALESCE(new_status,''), COALESCE(applied_kind,''),
-		created_at, COALESCE(status,'ok'), COALESCE(error,'')
+		created_at, COALESCE(status,'ok'), COALESCE(error,''), COALESCE(reason,''), COALESCE(metric_kind,'b4')
 		FROM research_auto_decisions
 		WHERE batch_id=? AND candidate_id=? AND adj_basis=? AND data_version=?`,
 		batchID, candidateID, adjBasis, dataVersion)
 	var out CandidateAutoDecision
 	if err := row.Scan(&out.ID, &out.BatchID, &out.CandidateID, &out.AdjBasis, &out.DataVersion,
 		&out.AuditRunID, &out.Horizon, &out.AvgExcess, &out.Action, &out.SkipReason,
-		&out.OldStatus, &out.NewStatus, &out.AppliedKind, &out.CreatedAt, &out.Status, &out.Error); err != nil {
+		&out.OldStatus, &out.NewStatus, &out.AppliedKind, &out.CreatedAt, &out.Status, &out.Error,
+		&out.Reason, &out.MetricKind); err != nil {
 		if strings.Contains(err.Error(), "no rows") {
 			return nil, nil
 		}
@@ -378,7 +432,7 @@ func (d *DB) ListAutoDecisions(batchID string) ([]CandidateAutoDecision, error) 
 	q := `SELECT id, batch_id, candidate_id, adj_basis, data_version, audit_run_id,
 		COALESCE(horizon,0), COALESCE(avg_excess,0), action, COALESCE(skip_reason,''),
 		COALESCE(old_status,''), COALESCE(new_status,''), COALESCE(applied_kind,''),
-		created_at, COALESCE(status,'ok'), COALESCE(error,'')
+		created_at, COALESCE(status,'ok'), COALESCE(error,''), COALESCE(reason,''), COALESCE(metric_kind,'b4')
 		FROM research_auto_decisions`
 	args := []any{}
 	if batchID != "" {
@@ -396,7 +450,8 @@ func (d *DB) ListAutoDecisions(batchID string) ([]CandidateAutoDecision, error) 
 		var r CandidateAutoDecision
 		if err := rows.Scan(&r.ID, &r.BatchID, &r.CandidateID, &r.AdjBasis, &r.DataVersion,
 			&r.AuditRunID, &r.Horizon, &r.AvgExcess, &r.Action, &r.SkipReason,
-			&r.OldStatus, &r.NewStatus, &r.AppliedKind, &r.CreatedAt, &r.Status, &r.Error); err != nil {
+			&r.OldStatus, &r.NewStatus, &r.AppliedKind, &r.CreatedAt, &r.Status, &r.Error,
+			&r.Reason, &r.MetricKind); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -473,12 +528,12 @@ func (d *DB) SaveCandidate(c *Candidate) (int64, error) {
 	res, err := d.db.Exec(`INSERT INTO research_candidates
 		(created_at, kind, status, factors, weights, metric, ic_mean, ir, avg_excess, horizon, reason, guard, params, fidelity,
 		 adj_basis, b4_data_version, b4_audit_run_id, b4_status, b4_bad_adj_stocks, b4_skipped_events_bad_adj,
-		 b4_horizon, b4_completed_at, rerun_batch_id, decision_source, manual_decided_at, auto_decision, auto_decided_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 b4_horizon, b4_completed_at, rerun_batch_id, decision_source, manual_decided_at, auto_decision, auto_decision_reason, auto_decided_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.CreatedAt, c.Kind, c.Status, c.Factors, c.Weights,
 		c.Metric, c.ICMean, c.IR, c.AvgExcess, c.Horizon, c.Reason, c.Guard, c.Params, c.Fidelity,
 		c.AdjBasis, c.B4DataVersion, c.B4AuditRunID, c.B4Status, c.B4BadAdjStocks, c.B4SkippedEventsBadAdj,
-		c.B4Horizon, c.B4CompletedAt, c.RerunBatchID, c.DecisionSource, c.ManualDecidedAt, c.AutoDecision, c.AutoDecidedAt)
+		c.B4Horizon, c.B4CompletedAt, c.RerunBatchID, c.DecisionSource, c.ManualDecidedAt, c.AutoDecision, c.AutoDecisionReason, c.AutoDecidedAt)
 	if err != nil {
 		return 0, err
 	}

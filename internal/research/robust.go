@@ -26,6 +26,8 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"strings"
+	"time"
 )
 
 // DeflatedIR 返回折减后 IR：ir − sqrt(2·ln(N)/T)。trials≤1 或 days≤1 时无折减意义，
@@ -332,4 +334,168 @@ func MonteCarloPValue(observedIR float64, trials, days, iters int, seed int64) f
 // coordinate-ascent stage and therefore underestimated selection bias.
 func trialsTotalOf(prescreen, greedy, coord, rounds int) int {
 	return prescreen + greedy + coord + rounds
+}
+
+// ── §NONFACTOR-CORE-METRIC（§445）G0–G7 非 factor 硬门槛入口 ──
+//
+// 复用本文件已有的 DeflatedIRFull / PBOAcceptable / MonteCarloPValue / trialsTotalOf 四件套，
+// 把观察期软标注升级为自动裁决路径上的一票否决（不改既有软标注函数签名与语义）。
+// 门槛阈值取自 docs/RESEARCH_NONFACTOR_VALIDATION_20261227.md §6.2/§6.3：
+//
+//	G0 口径/保真 → G1 样本功效 → G2 样本外隔离 → G3 多重检验 → G4 核心指标
+//	→ G5 成本与 Pareto 现实性 → G6 组合增量去冗余 → G7 退役/开关闭环。
+//
+// English: hard-gate entry for non-factor auto-adjudication (G0–G7) reusing the existing
+// robustness quartet; legacy soft-note helpers and semantics stay untouched.
+const (
+	// EvidenceMinTriggers G1 最小样本外独立触发数（建议 ≥30）。
+	EvidenceMinTriggers = 30
+	// EvidenceMinTOOS G4 样本外 t 统计量门槛（Harvey-Liu-Zhu t>3）。
+	EvidenceMinTOOS = 3.0
+	// EvidenceMinDSROOS G4 多重检验通缩后的门槛（DSR_oos ≥ 0.95）。
+	EvidenceMinDSROOS = 0.95
+	// EvidenceMinWFE G2 Walk-Forward Efficiency 下限（<0.5 提示过拟合）。
+	EvidenceMinWFE = 0.5
+	// EvidenceMinPValueBonf G3 Bonferroni 校正后显著性上限（<0.05）。
+	EvidenceMinPValueBonf = 0.05
+	// EvidenceMaxMCP G3 Monte Carlo p 值上限。
+	EvidenceMaxMCP = 0.05
+	// EvidenceMaxCorr G6 与已应用组合相关性上限（<0.9）。
+	EvidenceMaxCorr = 0.9
+	// EvidenceParetoMinWinRate / EvidenceParetoMinProfitFactor / EvidenceParetoMinSharpe /
+	// EvidenceParetoMinCalmar 与 internal/config/backtest.go 的 Pareto 默认门槛同值（30/1/0.5/0.5）。
+	EvidenceParetoMinWinRate      = 30.0
+	EvidenceParetoMinProfitFactor = 1.0
+	EvidenceParetoMinSharpe       = 0.5
+	EvidenceParetoMinCalmar       = 0.5
+	// EvidenceMaxDrawdownPct owner 最大回撤上限。
+	EvidenceMaxDrawdownPct = 30.0
+)
+
+// parseEvidenceDate 解析证据包窗口日期（兼容 YYYYMMDD / YYYY-MM-DD / 带时间）。
+// 解析失败返回零值（不阻断门槛，保持向后兼容）。
+func parseEvidenceDate(s string) time.Time {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02", "20060102"} {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// evidenceFidelityDeclared G0 保真水印：非空时必须显式声明近似/降级（日K近似不冒充实盘预期）。
+func evidenceFidelityDeclared(f string) bool {
+	f = strings.TrimSpace(f)
+	if f == "" {
+		return true
+	}
+	lf := strings.ToLower(f)
+	for _, tok := range []string{"近似", "降级", "declared", "degraded", "approx"} {
+		if strings.Contains(f, tok) || strings.Contains(lf, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// EvidenceGateFromTask §445 非 factor 证据包 G0–G7 硬门槛入口。
+// 返回 (action, reason)：action ∈ {approve, reject, skip}；空 reason=通过或普通拒绝。
+// adjBasisCurrent 为当前动态复权口径 tag（与 evidence.adj_basis_current 比对）；
+// cumulativeTrials 为跨候选累计试验数（>=0，计入 trialsTotalOf 全口径）。
+func EvidenceGateFromTask(ev *CandidateEvidence, adjBasisCurrent string, cumulativeTrials int) (string, string) {
+	if ev == nil {
+		return "skip", "evidence_stale"
+	}
+	// G0 假设与口径：动态口径一致、非 stale、fidelity 显式声明。
+	if strings.TrimSpace(adjBasisCurrent) == "" || strings.TrimSpace(ev.AdjBasisCurrent) != strings.TrimSpace(adjBasisCurrent) {
+		return "skip", "adj_basis_mismatch"
+	}
+	if ev.StaleAdjBasis {
+		return "skip", "adj_basis_mismatch"
+	}
+	if !evidenceFidelityDeclared(ev.Fidelity) {
+		return "skip", "fidelity_undeclared"
+	}
+	// G1 统计功效：样本门槛与低样本标记。
+	minTrig := ev.MinTriggers
+	if minTrig < EvidenceMinTriggers {
+		minTrig = EvidenceMinTriggers
+	}
+	if ev.LowSample != 0 || ev.NOOS < minTrig {
+		return "skip", "insufficient_triggers"
+	}
+	// 建议跨 ≥2 自然月/regime：两日期都存在时检查窗口跨度。
+	if st, en := parseEvidenceDate(ev.OOSStart), parseEvidenceDate(ev.OOSEnd); !st.IsZero() && !en.IsZero() {
+		if en.Before(st.AddDate(0, 2, 0)) {
+			return "skip", "insufficient_triggers"
+		}
+	}
+	// G2 样本外隔离：walk-forward WFE、holdout 未复用、verify 复核一致。
+	if ev.WFE < EvidenceMinWFE {
+		return "skip", "walk_forward_missing"
+	}
+	if ev.HoldoutUsed {
+		return "skip", "holdout_reused"
+	}
+	if ev.VerifyOK != nil && !*ev.VerifyOK {
+		return "skip", "verify_mismatch"
+	}
+	// G5 成本现实性优先：2× 成本转负 → 直接 reject。
+	if ev.Expectancy2xCostPct <= 0 {
+		return "reject", "cost_2x_negative"
+	}
+	// G4 核心指标之拒绝侧：t_oos<0 → reject。
+	if ev.TOOS < 0 && !math.IsNaN(ev.TOOS) && !math.IsInf(ev.TOOS, 0) {
+		return "reject", "core_metric_below_gate"
+	}
+	// G3 多重检验：试验数用全口径 + 跨候选累计。
+	trials := trialsTotalOf(ev.TrialsPrescreen, ev.TrialsGreedy, ev.TrialsCoord, ev.TrialsRounds)
+	if trials <= 0 {
+		trials = ev.TestedCombos
+	}
+	if cumulativeTrials > 0 {
+		trials += cumulativeTrials
+	}
+	if trials < 1 {
+		trials = 1
+	}
+	days := ev.NOOS
+	if days < 1 {
+		days = 1
+	}
+	if DeflatedIRFull(ev.SharpeOOS, float64(trials), float64(days), ev.Skew, ev.Kurt) <= 0 {
+		return "skip", "dsr_below_threshold"
+	}
+	if ev.PValueBonf >= EvidenceMinPValueBonf || ev.PValueBonf <= 0 {
+		return "skip", "mcc_not_significant"
+	}
+	if mc := MonteCarloPValue(ev.SharpeOOS, trials, days, 0, 0); math.IsNaN(mc) || mc > EvidenceMaxMCP {
+		return "skip", "mc_p_high"
+	}
+	if !PBOAcceptable(ev.PBO) {
+		return "skip", "pbo_reject"
+	}
+	// G5 Pareto 硬门槛与最大回撤上限。
+	if ev.ParetoOK != nil && !*ev.ParetoOK {
+		return "skip", "pareto_gate_failed"
+	}
+	if ev.SharpeOOS < EvidenceParetoMinSharpe || ev.CalmarOOS < EvidenceParetoMinCalmar ||
+		ev.WinRate < EvidenceParetoMinWinRate || ev.ProfitFactor < EvidenceParetoMinProfitFactor ||
+		ev.MDDOOS > EvidenceMaxDrawdownPct {
+		return "skip", "pareto_gate_failed"
+	}
+	// G6 组合增量与去冗余：相关性 ≥0.9 且增量 Sharpe 不提升 → 冗余。
+	if ev.CorrExisting >= EvidenceMaxCorr && ev.IncSharpe <= 0 {
+		return "skip", "redundant_correlation"
+	}
+	// G4 核心指标通过侧：t_oos≥3.0 ∧ DSR_oos≥0.95。
+	if ev.TOOS < EvidenceMinTOOS || ev.DSROOS < EvidenceMinDSROOS {
+		return "skip", "core_metric_below_gate"
+	}
+	// G7 开关闭环：退役禁用的条目不自动通过。
+	if ev.DemotedDisabled {
+		return "skip", "demoted_disabled"
+	}
+	return "approve", ""
 }

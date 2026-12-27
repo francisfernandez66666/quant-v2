@@ -35,6 +35,32 @@ class Stage3ShadowOverrideTest(unittest.TestCase):
         params["factor_rules"][0]["rule_arm"] = "off"
         self.assertEqual(mod._rule_arm_override(params, "fac_1"), "off")
 
+    # §FUYAO-S3-SHADOW-APPROVAL（§436）：shadow 命中只累计影子计数并返回 None（不下单）。
+    def test_shadow_signal_only_counts_and_never_orders(self):
+        mod = self._mod()
+        state = mod._STATE
+        saved = {k: state.get(k) for k in
+                 ("shadow_hits", "shadow_hits_by_rule", "shadow_hits_cloud")}
+        for k in saved:
+            state.pop(k, None)
+        try:
+            summary = {"skipped": []}
+            signal = {"kind": "factor_composite", "short_code": "600000.SH",
+                      "rule_id": "fac_1", "side": "buy"}
+            ret = mod._run_round_signal_precheck(
+                signal, "shadow", "600000.SH", {}, "20261227", summary, set(), set())
+            self.assertIsNone(ret)
+            self.assertEqual(summary["skipped"][-1]["reason"], "rule_shadow")
+            self.assertEqual(int(state["shadow_hits"]["n"]), 1)
+            self.assertEqual(int(state["shadow_hits_by_rule"][("factor_composite", "fac_1")]["n"]), 1)
+            self.assertEqual(int(state["shadow_hits_cloud"]["n"]), 1)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    state.pop(k, None)
+                else:
+                    state[k] = v
+
     # 验证 sync_strategy_switches.derive 透传合法 shadow/rule_arm 并拒绝非法取值。
     def test_derive_passthrough_shadow_rule_arm(self):
         import sync_strategy_switches as sss

@@ -11,6 +11,7 @@ const { state } = vi.hoisted(() => ({
   state: { ledger: null },
 }))
 
+// 中文：mock 台账依赖的只读 API，隔离旁证名称查询与持仓副作用。
 vi.mock('../api/index.js', async () => {
   const actual = await vi.importActual('../api/index.js')
   return {

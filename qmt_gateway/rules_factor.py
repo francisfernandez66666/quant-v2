@@ -362,10 +362,13 @@ FACTOR_LIBRARY = {
     "emo_promo_three": {"kind": "series", "windows": [],
                         "input": "fuyao_promo_three_history", "direct": True,
                         "missing_input": "fuyao three-board promotion-rate history"},
+    # FUYAO-EMO-SEAL-NOW 2026-12-27: consume the numeric pregen key
+    # fuyao_seal_rate_now (the day string stays as provenance only). Missing
+    # key or string value still declines via _as_number; empty band_map = {}.
     "emo_seal_rate_now": {"kind": "scalar_proxy", "windows": [],
-                          "input": "fuyao_seal_rate_day", "direct": True,
+                          "input": "fuyao_seal_rate_now", "direct": True,
                           "band_map": "fuyao_limit_stats_bands",
-                          "missing_input": "fuyao latest seal-rate snapshot"},
+                          "missing_input": "fuyao latest numeric seal-rate snapshot"},
     "HotRank": {"kind": "scalar_proxy", "windows": [], "input": "fuyao_hot_rank",
                 "direct": True, "band_map": "fuyao_hotlist_bands",
                 "missing_input": "fuyao daily hot-rank reading"},

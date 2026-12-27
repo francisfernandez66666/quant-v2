@@ -12,6 +12,7 @@ import (
 
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -24,6 +25,19 @@ import (
 	"quant-trading-v2/internal/store"
 	factorstrat "quant-trading-v2/internal/strategies/factor"
 	patternstrat "quant-trading-v2/internal/strategies/pattern"
+)
+
+// §FUYAO-S3-SHADOW-APPROVAL（§436）：条目级 shadow 审批的显式 rule_arm 错误集。
+// 由 approval.go / apply.go 共用，HTTP 层按语义映射 400/409。
+var (
+	// ErrRuleArmInvalid 非 approve 动作携带 arm，或 arm 不在 live/shadow。
+	ErrRuleArmInvalid = errors.New("research: invalid rule_arm (only live/shadow)")
+	// ErrRuleArmManualOnly shadow 只能由人工审批创建，自动路径一律拒绝。
+	ErrRuleArmManualOnly = errors.New("research: shadow rule_arm is manual-only")
+	// ErrRuleArmFactorOnly 显式 arm 仅支持 factor 候选（pattern/weights 不走此通道）。
+	ErrRuleArmFactorOnly = errors.New("research: rule_arm is only supported for factor candidates")
+	// ErrRuleArmConflict 已存在同 ID 条目但 CandID 或有效 arm 不一致（fail-closed）。
+	ErrRuleArmConflict = errors.New("research: rule_arm conflicts with existing applied factor entry")
 )
 
 // ApplyWeights 把审批通过的权重候选写入 dataDir/applied_rules.json。
@@ -245,11 +259,20 @@ func ApplyFactorRule(dataDir string, c *store.Candidate) error {
 	if !ok {
 		return fmt.Errorf("%w: ApplyFactorRule 需要先刷新动态口径", ErrAdjBasisUnavailable)
 	}
-	return ApplyFactorRuleWithBasis(dataDir, c, basis)
+	// §APPROVED-SWITCH-AUTOBAKE（§446）：常规审批默认落盘 live arm（显式 shadow 走 WithBasisAndArm）。
+	arm := struct {
+		RuleArm string
+	}{RuleArm: "live"}.RuleArm
+	return applyFactorRuleWithBasis(dataDir, c, basis, arm)
 }
 
 // ApplyFactorRuleWithBasis 显式传入复权口径写入战法库（测试/批处理使用）；拒绝空或旧口径。
 func ApplyFactorRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis) error {
+	return applyFactorRuleWithBasis(dataDir, c, basis, "")
+}
+
+// applyFactorRuleWithBasis 因子条目落盘实现；defaultArm 非空时作为未声明 arm 条目的缺省值。
+func applyFactorRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis, defaultArm string) error {
 	if basis.Tag == "" || basis.Legacy() {
 		return fmt.Errorf("%w: 拒绝写入空/旧复权口径条目", ErrAdjBasisUnavailable)
 	}
@@ -270,6 +293,9 @@ func ApplyFactorRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis
 		if err := json.Unmarshal([]byte(c.Params), &armMeta); err != nil {
 			return err
 		}
+	}
+	if armMeta.RuleArm == "" && defaultArm != "" {
+		armMeta.RuleArm = defaultArm
 	}
 	if armMeta.RuleArm != "" && armMeta.RuleArm != "live" && armMeta.RuleArm != "shadow" && armMeta.RuleArm != "off" {
 		return fmt.Errorf("非法 rule_arm=%q（只允许 live/shadow/off）", armMeta.RuleArm)
@@ -303,6 +329,77 @@ func ApplyFactorRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis
 		entry.BuyThreshold = 70
 	}
 	return appendAppliedFactor(dataDir, entry)
+}
+
+// effectiveFactorArm 读取已落盘条目的有效 arm（只读归一，不改变 LoadEnabledFactorRules 行为）。
+// 优先级与盒端 _rule_arm_override 同序：off > shadow（显式或 Shadow=true）> live > 空串（旧条目）。
+// English: normalizes a persisted entry's effective arm (off > shadow/Shadow=true > live > legacy empty).
+func effectiveFactorArm(e AppliedFactorEntry) string {
+	if e.RuleArm == "off" {
+		return "off"
+	}
+	if e.RuleArm == "shadow" || e.Shadow {
+		return "shadow"
+	}
+	if e.RuleArm == "live" {
+		return "live"
+	}
+	return ""
+}
+
+// ApplyFactorRuleWithBasisAndArm 按审批显式传入的 arm（live/shadow）落盘战法库条目。
+// 复用 ApplyFactorRuleWithBasis 的原子写与字段组装，但写入前把本次意图叠加到候选 Params 副本
+// （不修改调用方候选原始 Params）：arm=shadow 置 shadow=true/rule_arm=shadow，arm=live 置
+// shadow=false/rule_arm=live。冲突 fail-closed：同 ID 已存在且 CandID 不同，或有效 arm 与本次
+// 不一致 → ErrRuleArmConflict；同 CandID 且有效 arm 一致的重复 approve 幂等跳过（保留运行统计）。
+// English: persists an applied factor entry with an explicit approval arm (live/shadow); overlays
+// the intent onto a candidate copy, fails closed on ID/arm conflict, and skips idempotent repeats.
+func ApplyFactorRuleWithBasisAndArm(dataDir string, c *store.Candidate, basis AdjBasis, arm string) error {
+	if arm != "live" && arm != "shadow" {
+		return fmt.Errorf("%w: 非法 rule_arm=%q（只允许 live/shadow）", ErrRuleArmInvalid, arm)
+	}
+	if basis.Tag == "" || basis.Legacy() {
+		return fmt.Errorf("%w: 拒绝写入空/旧复权口径条目", ErrAdjBasisUnavailable)
+	}
+	if c == nil {
+		return errors.New("research: nil candidate")
+	}
+	id := "fac_" + strconv.FormatInt(c.ID, 10)
+	existing, err := ListAppliedFactorRules(dataDir)
+	if err != nil {
+		return err
+	}
+	for i := range existing {
+		if existing[i].ID != id {
+			continue
+		}
+		// 同 ID 只允许来源候选一致且有效 arm 一致；否则绝不静默覆盖/升级/降级。
+		if existing[i].CandID != c.ID || effectiveFactorArm(existing[i]) != arm {
+			return fmt.Errorf("%w: id=%s existing_candidate=%d existing_arm=%q requested_arm=%q",
+				ErrRuleArmConflict, id, existing[i].CandID, effectiveFactorArm(existing[i]), arm)
+		}
+		// 同 CandID 同 arm 重复审批：幂等跳过，不重置运行统计也不 reinterpret 时间戳。
+		return nil
+	}
+	// 在候选副本上叠加显式 arm 意图，调用方 c.Params 原值保持不变。
+	params := map[string]any{}
+	if strings.TrimSpace(c.Params) != "" {
+		if err := json.Unmarshal([]byte(c.Params), &params); err != nil {
+			return err
+		}
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	params["rule_arm"] = arm
+	params["shadow"] = arm == "shadow"
+	overlay, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	cp := *c
+	cp.Params = string(overlay)
+	return ApplyFactorRuleWithBasis(dataDir, &cp, basis)
 }
 
 func sideStyleForID(id string) string {
@@ -606,6 +703,11 @@ type AppliedPatternEntry struct {
 	AdjBasis string `json:"adj_basis,omitempty"`
 	// StaleAdjBasis 载入时算出的派生标记（**不落盘**）：与当前动态口径 tag 不一致即为真。
 	StaleAdjBasis bool `json:"-"`
+	// §APPROVED-SWITCH-AUTOBAKE（§446）：与因子条目对称的条目级 arm 字段。
+	// Shadow=true 或 RuleArm=="shadow" ⇒ 只观察不下单；RuleArm=="live" 允许实盘（需白名单命中）。
+	// English: per-entry arm fields symmetric to factor entries (shadow observes only, live may trade).
+	Shadow  bool   `json:"shadow,omitempty"`
+	RuleArm string `json:"rule_arm,omitempty"`
 }
 
 // ApplyPatternRule 把审批通过的 pattern 候选**追加**写入战法库 applied_patterns.json（多形态共存，按候选 ID 幂等）。
@@ -615,11 +717,20 @@ func ApplyPatternRule(dataDir string, c *store.Candidate) error {
 	if !ok {
 		return fmt.Errorf("%w: ApplyPatternRule 需要先刷新动态口径", ErrAdjBasisUnavailable)
 	}
-	return ApplyPatternRuleWithBasis(dataDir, c, basis)
+	// §APPROVED-SWITCH-AUTOBAKE（§446）：形态审批默认落盘 live arm，经派生透传到盒子执行层。
+	arm := struct {
+		RuleArm string
+	}{RuleArm: "live"}.RuleArm
+	return applyPatternRuleWithBasis(dataDir, c, basis, arm)
 }
 
 // ApplyPatternRuleWithBasis 显式传入复权口径写入形态战法库；拒绝空或旧口径。
 func ApplyPatternRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis) error {
+	return applyPatternRuleWithBasis(dataDir, c, basis, "")
+}
+
+// applyPatternRuleWithBasis 形态条目落盘实现；defaultArm 非空时作为未声明 arm 条目的缺省值。
+func applyPatternRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasis, defaultArm string) error {
 	if basis.Tag == "" || basis.Legacy() {
 		return fmt.Errorf("%w: 拒绝写入空/旧复权口径形态条目", ErrAdjBasisUnavailable)
 	}
@@ -630,6 +741,21 @@ func ApplyPatternRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasi
 	if len(conds) == 0 {
 		return nil
 	}
+	var armMeta struct {
+		Shadow  bool   `json:"shadow"`
+		RuleArm string `json:"rule_arm"`
+	}
+	if strings.TrimSpace(c.Params) != "" {
+		if err := json.Unmarshal([]byte(c.Params), &armMeta); err != nil {
+			return err
+		}
+	}
+	if armMeta.RuleArm == "" && defaultArm != "" {
+		armMeta.RuleArm = defaultArm
+	}
+	if armMeta.RuleArm != "" && armMeta.RuleArm != "live" && armMeta.RuleArm != "shadow" && armMeta.RuleArm != "off" {
+		return fmt.Errorf("非法 rule_arm=%q（只允许 live/shadow/off）", armMeta.RuleArm)
+	}
 	entry := AppliedPatternEntry{
 		ID:      "pat_" + strconv.FormatInt(c.ID, 10),
 		Name:    "形态战法#" + strconv.FormatInt(c.ID, 10),
@@ -638,6 +764,8 @@ func ApplyPatternRuleWithBasis(dataDir string, c *store.Candidate, basis AdjBasi
 		Conds:     conds,
 		// §ADJ-BASIS-2P 写入即盖章（与因子侧 ApplyFactorRule 同源）：不盖章的条目一进库就被判 stale。
 		AdjBasis: basis.Tag,
+		Shadow:   armMeta.Shadow,
+		RuleArm:  armMeta.RuleArm,
 	}
 	return appendAppliedPattern(dataDir, entry)
 }

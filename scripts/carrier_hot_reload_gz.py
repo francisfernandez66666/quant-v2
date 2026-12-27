@@ -1581,7 +1581,12 @@ def carrier_effective_hash_from(qc, rules, wl, patterns=None):
                 if k in cond:
                     item_cond[k] = cond[k]
             conds.append(item_cond)
-        pat_sel.append({"id": rid, "name": rid, "conds": conds})
+        pat_item = {"id": rid, "name": rid, "conds": conds}
+        # §APPROVED-SWITCH-AUTOBAKE（§446）：pat_sel 与 factor sel 对称透传 shadow/rule_arm。
+        for k in ("shadow", "rule_arm"):
+            if k in r:
+                pat_item[k] = r[k]
+        pat_sel.append(pat_item)
     live = {}
     for sec in CARRIER_HASH_SECTIONS:
         if sec not in doc:

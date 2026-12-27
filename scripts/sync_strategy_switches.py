@@ -110,7 +110,17 @@ def derive(snapshot, params_doc):
             conds.append(item_cond)
         if not conds:
             return {}, ["pattern_conds_empty:%s" % (rid,)]
-        safe_patterns.append({"id": rid, "name": rid, "conds": conds})
+        # §APPROVED-SWITCH-AUTOBAKE（§446）：形态条目与因子对称透传 shadow/rule_arm（严格校验）。
+        pat_item = {"id": rid, "name": rid, "conds": conds}
+        arm_passthrough = {k: pattern[k] for k in ("shadow", "rule_arm") if k in pattern}
+        if "shadow" in arm_passthrough and not isinstance(arm_passthrough["shadow"], bool):
+            return {}, ["pattern_shadow_not_bool:%s" % (rid,)]
+        if "rule_arm" in arm_passthrough and arm_passthrough["rule_arm"] not in ("live", "shadow", "off"):
+            return {}, ["pattern_rule_arm_invalid:%s" % (rid,)]
+        if arm_passthrough.get("shadow") is False:
+            arm_passthrough.pop("shadow", None)
+        pat_item.update(arm_passthrough)
+        safe_patterns.append(pat_item)
     patterns = safe_patterns
     bad = []
 
@@ -182,6 +192,24 @@ def derive(snapshot, params_doc):
     # 生产关闭类即使不在白名单也必须显式登记 off
     for sid in PRODUCTION_DISABLED:
         rule_arm[sid] = "off"
+    # §APPROVED-SWITCH-AUTOBAKE（§446）：白名单内 fac_/pat_ 条目写入条目级 arm
+    # （条目缺省 live；shadow:true 视为 shadow；显式 off 保留）。非白名单旧条目落 off。
+    for sid in list(rule_arm.keys()):
+        if (sid.startswith("fac_") or sid.startswith("pat_")) and sid not in allow:
+            rule_arm[sid] = "off"
+    for sid in allow:
+        if not (sid.startswith("fac_") or sid.startswith("pat_")):
+            continue
+        entry = by_id.get(sid) or pat_by_id.get(sid) or {}
+        arm_val = entry.get("rule_arm")
+        if arm_val == "off":
+            rule_arm[sid] = "off"
+        elif arm_val == "shadow" or entry.get("shadow") is True:
+            rule_arm[sid] = "shadow"
+        elif arm_val in ("live", "shadow", "off"):
+            rule_arm[sid] = arm_val
+        else:
+            rule_arm[sid] = "live"
 
     block = {
         "enabled_strategies": list(allow),

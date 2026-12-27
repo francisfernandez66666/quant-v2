@@ -505,6 +505,11 @@ func (s *Scheduler) runTask(db *store.DB, cfg config.SchedulerConfig, tk store.R
 				// 并把冠军参数与核心结论整理进 result_text（替代原先仅截取前 100 字符的占位日志）。
 				resultText = buildOptimizeSummary(fullOut)
 				s.saveSweepResults(db, tk.ID, fullOut)
+			} else if evRaw, tOOS, okEv := parseReplayEvidence(fullOut); okEv {
+				// §NONFACTOR-CORE-METRIC（§445 E10）：候选回放证据包落 research_tasks.result_text，
+				// result_num 记核心标量 t_oos（不写 avg_excess / b4_*），供自动裁决按 kind 读取。
+				resultText = enrichReplayEvidence(db, tk, evRaw)
+				resultNum = tOOS
 			} else {
 				log.Printf("[scheduler] 任务 #%d 未检测到 SWEEP_JSON（fullOut len=%d, 前100=%q）",
 					tk.ID, len(fullOut), fullOut[:min(len(fullOut), 100)])

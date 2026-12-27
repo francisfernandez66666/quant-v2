@@ -2,13 +2,18 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"quant-trading-v2/internal/store"
 	"strconv"
+	"strings"
 
 	"quant-trading-v2/internal/factor"
 	"quant-trading-v2/internal/research"
@@ -505,7 +510,10 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 			"adj_basis_data_version": curDV, "adj_tail_seq": tailSeq,
 			"stale_adj_basis": stale,
 			// §5.17.3 自动裁决只读字段（旧响应缺字段前端兼容；不改变人工端点契约）。
-			"auto_decision": c.AutoDecision, "auto_decided_at": c.AutoDecidedAt,
+			"auto_decision": c.AutoDecision, "auto_decision_reason": c.AutoDecisionReason,
+			"auto_decided_at": c.AutoDecidedAt,
+			// §CAND-AUDIT-DETAIL：B4 仅因子类适用（唯一口径来自 kind）；非 factor 明确不适用。
+			"b4_applicable":   c.Kind == "factor",
 			"decision_source": c.DecisionSource, "manual_decided_at": c.ManualDecidedAt,
 			"adj_basis_stored": c.AdjBasis, "b4_data_version": c.B4DataVersion,
 			"b4_audit_run_id": c.B4AuditRunID, "b4_status": c.B4Status,
@@ -553,8 +561,136 @@ func (s *Server) handleResearchGrayscale(w http.ResponseWriter, r *http.Request)
 	s.approveCandidate(w, r, "grayscale")
 }
 
-// approveCandidate 审批/驳回候选的公共实现：更新候选状态；审批时按候选类型
-// （weights/factor/pattern）写应用配置并热重载引擎，驳回仅改状态。
+// candidateActionPayload 单条/批量审批动作的附加参数（可选）。
+type candidateActionPayload struct {
+	// RuleArm 显式条目级 arm 意图（仅 approve 且 factor 接受 live/shadow）。
+	RuleArm string
+	// UserID 请求者账号（灰度 paper B 组池归属；空则跳过池操作）。
+	UserID string
+	// Start / End / TopK / MinStocks 回测参数（批量使用默认 20230801）。
+	Start     string
+	End       string
+	TopK      int
+	MinStocks int
+}
+
+// candidateActionResult 单条动作结果（不携带 HTTP 响应；由调用方决定响应形状）。
+type candidateActionResult struct {
+	ID             int64  `json:"id"`
+	Status         string `json:"status"` // ok | failed | skipped
+	OldStatus      string `json:"old_status,omitempty"`
+	NewStatus      string `json:"new_status,omitempty"`
+	AppliedKind    string `json:"applied_kind,omitempty"`
+	ReloadRequired bool   `json:"reload_required,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	Error          string `json:"error,omitempty"`
+	TaskID         int64  `json:"task_id,omitempty"`
+	TaskStatus     string `json:"task_status,omitempty"`
+}
+
+// errGrayscaleUnsupported 灰度仅支持 factor/pattern（调用方映射 400 或逐条 skipped）。
+var errGrayscaleUnsupported = errors.New("灰度仅支持 factor/pattern 候选")
+
+// applyCandidateAction 单条/批量公共执行器：按 action 复用审批服务/灰度/既有入队函数。
+// 不写 HTTP 响应、不直接调用 Apply*；失败时不回滚已成功的其它条目由调用方汇总。
+func (s *Server) applyCandidateAction(id int64, action string, payload candidateActionPayload) (candidateActionResult, error) {
+	res := candidateActionResult{ID: id}
+	if s.researchDB == nil {
+		return res, errors.New("研究库未接入")
+	}
+	c, err := s.researchDB.CandidateByID(id)
+	if err != nil {
+		return res, err
+	}
+	switch action {
+	case "approve", "reject":
+		res.OldStatus = c.Status
+		req := research.DecisionRequest{
+			CandidateID: id,
+			Action:      research.DecisionAction(action),
+			Source:      "manual",
+			RuleArm:     payload.RuleArm,
+		}
+		dr, derr := research.DecideCandidate(s.researchDB, s.researchDir, req)
+		if derr != nil {
+			return res, derr
+		}
+		// §APPROVED-SWITCH-AUTOBAKE（§446）：人工审批通过（非 shadow）且 auto_switch_enabled=true 时
+		// 由 server 单写者把 fac_/pat_ 追加进 admin/facai2026 白名单并排重烘。
+		if action == "approve" && payload.RuleArm != "shadow" &&
+			(dr.NewStatus == store.CandApproved || dr.NewStatus == store.CandApplied) {
+			s.syncApprovedRuleToAccounts(c, "manual_approve")
+		}
+		res.Status = "ok"
+		res.OldStatus = dr.OldStatus
+		res.NewStatus = dr.NewStatus
+		res.AppliedKind = dr.AppliedKind
+		res.ReloadRequired = dr.ReloadRequired
+		return res, nil
+	case "grayscale":
+		if c.Kind != "factor" && c.Kind != "pattern" {
+			return res, errGrayscaleUnsupported
+		}
+		if err := research.ApplyGrayscale(s.researchDir, c); err != nil {
+			return res, fmt.Errorf("写入灰度库失败: %w", err)
+		}
+		if err := s.researchDB.UpdateCandidateStatus(id, research.StatusGrayscale); err != nil {
+			return res, err
+		}
+		if payload.UserID != "" {
+			if pe := s.paperEngineFor(payload.UserID); pe != nil {
+				poolKey := "fac_" + strconv.FormatInt(id, 10)
+				if c.Kind == "pattern" {
+					poolKey = "pat_" + strconv.FormatInt(id, 10)
+				}
+				pe.EnsurePool(poolKey)
+				pe.SetPoolABGroup(poolKey, "B")
+			}
+		}
+		res.Status = "ok"
+		res.OldStatus = c.Status
+		res.NewStatus = research.StatusGrayscale
+		return res, nil
+	case "backtest":
+		start := payload.Start
+		if start == "" {
+			start = "20230801"
+		}
+		opt := candidateBacktestOptions{Start: start, End: payload.End, TopK: payload.TopK, MinStocks: payload.MinStocks}
+		var taskID int64
+		var t *store.ResearchTask
+		if c.Kind == "pattern" {
+			taskID, t, err = s.enqueuePatternCandidateBacktest(id, opt)
+		} else {
+			p := map[string]any{"start": start}
+			if payload.End != "" {
+				p["end"] = payload.End
+			}
+			if payload.TopK > 0 {
+				p["top-k"] = payload.TopK
+			}
+			if payload.MinStocks > 0 {
+				p["min-stocks"] = payload.MinStocks
+			}
+			taskID, t, err = s.enqueueBacktestTask(store.TaskBacktestCandidate, id, p)
+		}
+		if err != nil {
+			return res, err
+		}
+		res.Status = "ok"
+		res.OldStatus = c.Status
+		res.NewStatus = c.Status
+		res.TaskID = taskID
+		res.TaskStatus = "queued"
+		if t != nil {
+			res.TaskStatus = apiStatusOf(t.Status)
+		}
+		return res, nil
+	}
+	return res, fmt.Errorf("未知动作: %s", action)
+}
+
+// approveCandidate 审批/驳回/灰度单条实现：解析 body/路径后调用公共执行器并写单条响应。
 func (s *Server) approveCandidate(w http.ResponseWriter, r *http.Request, action string) {
 	if s.researchDB == nil {
 		writeError(w, 503, "研究库未接入")
@@ -565,65 +701,183 @@ func (s *Server) approveCandidate(w http.ResponseWriter, r *http.Request, action
 		writeError(w, 400, "无效 id")
 		return
 	}
-	c, err := s.researchDB.CandidateByID(id)
-	if err != nil {
+	if _, err := s.researchDB.CandidateByID(id); err != nil {
 		writeError(w, 404, "候选不存在")
 		return
 	}
-	// §0929LIB-WATCH：战法库已落盘但没能注入运行引擎时的失败原因（在末尾响应里如实回报，
-	// 审批"通过"不等于实盘"换上了"；版本戳轮询会在库重新可读后自动重试）。
-	var reloadErr error
-	switch action {
-	case "approve", "reject":
-		// §AUTO-ADJUDICATE：人工与自动共用统一审批服务 DecideCandidate（不复制 Apply 副作用逻辑）。
-		req := research.DecisionRequest{
-			CandidateID: id,
-			Action:      research.DecisionAction(action),
-			Source:      "manual",
+	// §FUYAO-S3-SHADOW-APPROVAL：approve 支持可选 JSON body {"rule_arm":"shadow"|"live"}。
+	// 空 body/ContentLength==0 保持 legacy 行为；非空 body 严格 4KB 上限、拒绝未知字段/
+	// 尾随垃圾/多 JSON 值/类型不符（400，不回落 legacy）。reject/grayscale 忽略 body。
+	ruleArm := ""
+	if action == "approve" && r.Body != nil && r.ContentLength != 0 {
+		body := http.MaxBytesReader(w, r.Body, 4096)
+		dec := json.NewDecoder(body)
+		dec.DisallowUnknownFields()
+		var bodyReq struct {
+			RuleArm string `json:"rule_arm"`
 		}
-		res, derr := research.DecideCandidate(s.researchDB, s.researchDir, req)
-		if derr != nil {
-			writeError(w, 500, derr.Error())
-			return
-		}
-		if res.ReloadRequired {
-			reloadErr = s.reloadLibraries()
-		}
-		log.Printf("[research] 候选 #%d 人工%s完成 %s -> %s", id, action, res.OldStatus, res.NewStatus)
-	case "grayscale":
-		// §Phase2 自动灰度分级：仅 factor/pattern 支持；写入灰度库（paper 观察），不改实盘。
-		// English: Phase-2 grayscale — factor/pattern only; enters the grayscale library (paper observation),
-		// the live 8a/8b injection is untouched.
-		if c.Kind != "factor" && c.Kind != "pattern" {
-			writeError(w, 400, "灰度仅支持 factor/pattern 候选（kind="+c.Kind+"）")
-			return
-		}
-		if err := research.ApplyGrayscale(s.researchDir, c); err != nil {
-			writeError(w, 500, "写入灰度库失败: "+err.Error())
-			return
-		}
-		if err := s.researchDB.UpdateCandidateStatus(id, research.StatusGrayscale); err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		// §Phase3 paper A/B 对照组：为灰度候选开立独立规则池并标记 B 组，
-		// 与回测最优（A 组）并行实测。池 key 与库规则同规则（fac_<id>/pat_<id>）。
-		// English: Phase-3 paper A/B — carve a dedicated rule pool for the grayscale candidate and tag
-		// it group B, running head-to-head against the backtest champion (group A). Pool key follows
-		// the library-rule convention (fac_<id>/pat_<id>).
-		if pe := s.paperEngineFor(requestUserID(r)); pe != nil {
-			poolKey := "fac_" + strconv.FormatInt(id, 10)
-			if c.Kind == "pattern" {
-				poolKey = "pat_" + strconv.FormatInt(id, 10)
+		if err := dec.Decode(&bodyReq); err != nil {
+			if !errors.Is(err, io.EOF) {
+				writeError(w, 400, "无效请求体: "+err.Error())
+				return
 			}
-			pe.EnsurePool(poolKey)
-			pe.SetPoolABGroup(poolKey, "B")
+		} else {
+			if bodyReq.RuleArm == "" {
+				writeError(w, 400, `请求体仅接受 {"rule_arm":"shadow"|"live"}`)
+				return
+			}
+			var extra any
+			if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+				if err == nil {
+					writeError(w, 400, "请求体只能包含一个 JSON 对象")
+				} else {
+					writeError(w, 400, "无效请求体: "+err.Error())
+				}
+				return
+			}
+			ruleArm = bodyReq.RuleArm
 		}
-		log.Printf("[research] 候选 #%d 进入灰度观察（paper 盘，B 组对照）", id)
+	}
+	res, derr := s.applyCandidateAction(id, action, candidateActionPayload{
+		RuleArm: ruleArm, UserID: requestUserID(r),
+	})
+	if derr != nil {
+		// arm 校验失败 400、冲突 409；灰度类型不符 400；不存在 404；其余内部错误 500。
+		switch {
+		case errors.Is(derr, research.ErrRuleArmInvalid),
+			errors.Is(derr, research.ErrRuleArmManualOnly),
+			errors.Is(derr, research.ErrRuleArmFactorOnly),
+			errors.Is(derr, errGrayscaleUnsupported):
+			writeError(w, 400, derr.Error())
+		case errors.Is(derr, research.ErrRuleArmConflict):
+			writeError(w, 409, derr.Error())
+		case errors.Is(derr, store.ErrCandidateNotFound):
+			writeError(w, 404, "候选不存在")
+		default:
+			writeError(w, 500, derr.Error())
+		}
+		return
 	}
 	// §0929LIB-WATCH：字段形状稳定——reload_error 恒在（成功为空串），前端可无条件判
-	// "这次审批有没有真的把战法换到运行中的引擎上"。
-	writeJSON(w, 200, map[string]string{"status": "ok", "reload_error": errText(reloadErr)})
+	// "这次审批有没有真的把战法换到运行中的引擎上"。§FUYAO-S3-SHADOW-APPROVAL：
+	// 显式 arm 成功时附加 rule_arm 回显（legacy 请求响应结构保持不变）。
+	var reloadErr error
+	if res.ReloadRequired {
+		reloadErr = s.reloadLibraries()
+	}
+	resp := map[string]string{"status": "ok", "reload_error": errText(reloadErr)}
+	if ruleArm != "" {
+		resp["rule_arm"] = ruleArm
+	}
+	switch action {
+	case "approve", "reject":
+		log.Printf("[research] 候选 #%d 人工%s完成 %s -> %s", id, action, res.OldStatus, res.NewStatus)
+	case "grayscale":
+		log.Printf("[research] 候选 #%d 进入灰度观察（paper 盘，B 组对照）", id)
+	}
+	writeJSON(w, 200, resp)
+}
+
+// handleResearchCandidatesBatch 处理 POST /api/research/candidates/batch：
+// 校验 action/ids（1..50 个正整数、去重、重复拒绝），逐条调用公共执行器汇总结果，
+// 任一 res.ReloadRequired 只触发一次热重载；部分失败不回滚已成功项。
+func (s *Server) handleResearchCandidatesBatch(w http.ResponseWriter, r *http.Request) {
+	if s.researchDB == nil {
+		writeError(w, 503, "研究库未接入")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+	if err != nil {
+		writeError(w, 400, "读取请求体失败: "+err.Error())
+		return
+	}
+	if len(raw) > 4096 {
+		writeError(w, 400, "请求体过大")
+		return
+	}
+	var req struct {
+		Action string  `json:"action"`
+		IDs    []int64 `json:"ids"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, 400, "无效请求体: "+err.Error())
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		writeError(w, 400, "请求体只能包含一个 JSON 对象")
+		return
+	}
+	switch req.Action {
+	case "approve", "reject", "grayscale", "backtest":
+	default:
+		writeError(w, 400, "未知动作（仅 approve/reject/grayscale/backtest）")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, 400, "ids 不能为空")
+		return
+	}
+	if len(req.IDs) > 50 {
+		writeError(w, 400, "ids 最多 50 个")
+		return
+	}
+	seen := make(map[int64]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		if id <= 0 {
+			writeError(w, 400, "ids 必须为正整数")
+			return
+		}
+		if seen[id] {
+			writeError(w, 400, "ids 不能重复")
+			return
+		}
+		seen[id] = true
+	}
+	payload := candidateActionPayload{UserID: requestUserID(r)}
+	out := make([]candidateActionResult, 0, len(req.IDs))
+	succeeded, failed, skipped := 0, 0, 0
+	needReload := false
+	for _, id := range req.IDs {
+		res, aerr := s.applyCandidateAction(id, req.Action, payload)
+		res.ID = id
+		if aerr != nil {
+			if errors.Is(aerr, errGrayscaleUnsupported) {
+				res.Status = "skipped"
+				res.Reason = "grayscale_only_factor_pattern"
+				skipped++
+			} else {
+				res.Status = "failed"
+				res.Error = aerr.Error()
+				failed++
+			}
+		} else {
+			succeeded++
+			if res.ReloadRequired {
+				needReload = true
+			}
+		}
+		out = append(out, res)
+	}
+	var reloadErr error
+	if needReload {
+		reloadErr = s.reloadLibraries()
+	}
+	resp := map[string]any{
+		"action":          req.Action,
+		"requested":       len(req.IDs),
+		"succeeded":       succeeded,
+		"failed":          failed,
+		"skipped":         skipped,
+		"reload_required": needReload,
+		"results":         out,
+	}
+	if reloadErr != nil {
+		resp["reload_error"] = reloadErr.Error()
+	}
+	writeJSON(w, 200, resp)
 }
 
 // handleStrategySnapshots §WS-H C2：GET /api/research/strategies/snapshots —— 列出历史参数快照
@@ -702,4 +956,69 @@ func (s *Server) handlePaperResearchReports(w http.ResponseWriter, r *http.Reque
 		out = append(out, item)
 	}
 	writeJSON(w, 200, map[string]any{"reports": out, "count": len(out)})
+}
+
+// candidateResearchRuleID §APPROVED-SWITCH-AUTOBAKE（§446）：候选类型 → 战法开关 ID。
+// English: maps candidate kind to applied strategy switch ID (factor/weights/d1rule → fac_, pattern → pat_).
+func candidateResearchRuleID(c *store.Candidate) string {
+	if c == nil {
+		return ""
+	}
+	if c.Kind == "pattern" {
+		return "pat_" + strconv.FormatInt(c.ID, 10)
+	}
+	switch c.Kind {
+	case "factor", "weights", "d1rule":
+		return "fac_" + strconv.FormatInt(c.ID, 10)
+	}
+	return ""
+}
+
+// syncApprovedRuleToAccounts §446：两开关均开时才自动追加开关；server 单写者调 ApplyStrategyAppend。
+// 开关关或非白名单类型直接返回，不发生任何写盘。
+func (s *Server) syncApprovedRuleToAccounts(c *store.Candidate, actor string) {
+	if s == nil || s.cfg == nil || s.auth == nil || c == nil {
+		return
+	}
+	rules := s.cfg.Get()
+	if rules == nil || !rules.Research.AutoSwitchEnabled {
+		return
+	}
+	ruleID := candidateResearchRuleID(c)
+	if ruleID == "" {
+		return
+	}
+	knownSet := s.knownStrategyIDSet()
+	known := func(id string) bool { return knownSet[id] }
+	for _, uid := range research.SwitchSyncUIDs {
+		if _, reason, err := research.ApplyStrategyAppend(s.cfg, s.auth, s.researchDir, actor, uid, ruleID, known); err != nil {
+			log.Printf("[research] §APPROVED-SWITCH-AUTOBAKE 追加开关失败 uid=%s rule=%s: %v", uid, ruleID, err)
+		} else if reason != "appended" && reason != "unchanged" {
+			log.Printf("[research] §APPROVED-SWITCH-AUTOBAKE 跳过 uid=%s rule=%s reason=%s", uid, ruleID, reason)
+		}
+	}
+}
+
+// StartSwitchSyncConsumer §446：周期消费 CLI 写入的待同步队列（5s 节奏；队列空零写）。
+// 调用点在 cmd/quant/main.go（紧邻 StartLibraryWatcher）。
+func (s *Server) StartSwitchSyncConsumer(ctx context.Context) {
+	if s == nil || s.cfg == nil || s.auth == nil {
+		return
+	}
+	go func() {
+		tk := time.NewTicker(5 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				knownSet := s.knownStrategyIDSet()
+				known := func(id string) bool { return knownSet[id] }
+				if err := research.ConsumeSwitchSync(s.cfg, s.auth, "", known); err != nil {
+					log.Printf("[research] §APPROVED-SWITCH-AUTOBAKE 队列消费失败: %v", err)
+				}
+			}
+		}
+	}()
 }

@@ -192,6 +192,10 @@ type sweepResult struct {
 	AnnualReturnPct float64 `json:"annual_return_pct"` // 年化收益率（%）
 	Calmar          float64 `json:"calmar"`            // 卡玛比率（年化收益/最大回撤）
 
+	// §NONFACTOR-CORE-METRIC（§445）样本外成本压力与 walk-forward 读数。
+	Expectancy2xCost float64 `json:"expectancy_2x_cost_pct"`
+	WFE              float64 `json:"wfe"`
+	HoldoutUsed      bool    `json:"holdout_used"`
 	// §WS-H C2 多重检验：单组合 t 检验 p 值（均值>0 双尾）；Bonferroni 校正值在
 	// SWEEP_JSON 输出时按该战法组合数计算（见 runSweep 2g）。
 	// English: WS-H C2 multiple-comparison — per-combo one-sample t-test p (two-sided mean>0);
@@ -549,7 +553,9 @@ func (o *Options) runSweep(db *store.DB, codes []string, ads []adapter,
 			"win_rate":      best.WinRate,
 			"profit_factor": best.ProfitFactor,
 			"expectancy":    best.Expectancy,
-			"win":           best.Win, "loss": best.Loss,
+			// §445 2× 成本压力读数与 walk-forward（A1 轮补齐，旧载荷缺键不改形状）。
+			"expectancy_2x_cost_pct": best.Expectancy2xCost,
+			"win":                    best.Win, "loss": best.Loss,
 			"avg_win_pct":   best.AvgWinPct,
 			"avg_loss_pct":  best.AvgLossPct,
 			"trigger_count": best.Count,
@@ -604,6 +610,8 @@ func (o *Options) runSweep(db *store.DB, codes []string, ads []adapter,
 			}
 			log.Printf("Pareto 前沿 %s：%d 点，推荐解=%v", ad.Name(), len(front), rec != nil)
 		}
+		// §NONFACTOR-CORE-METRIC（§445）walk-forward 读数（wfe/holdout_used）。
+		wfBrief := map[string]any{"wfe": best.WFE, "holdout_used": best.HoldoutUsed}
 		payload := struct {
 			Strategy  string           `json:"strategy"`
 			Objective string           `json:"objective"`
@@ -618,7 +626,7 @@ func (o *Options) runSweep(db *store.DB, codes []string, ads []adapter,
 			WalkForward   any `json:"walk_forward,omitempty"`
 			// §W7 样本门槛审计（min_triggers/low_sample/tested），worker 端透传进 grid_json.sample。
 			Sample any `json:"sample,omitempty"`
-		}{ad.Name(), obj, batchList, grid, []any{jsonResult}, paretoBrief, calibBrief, nil, sampleBrief}
+		}{ad.Name(), obj, batchList, grid, []any{jsonResult}, paretoBrief, calibBrief, wfBrief, sampleBrief}
 		if bj, jerr := json.Marshal(payload); jerr == nil {
 			fmt.Printf("SWEEP_JSON:%s\n", bj)
 		}
@@ -1096,6 +1104,10 @@ func finalizeResult(res *sweepResult, winSum, lossSum float64, pnls []float64, d
 	res.Sharpe, res.MaxDrawdownPct, res.AnnualReturnPct, res.Calmar = perfMetricsRF(pnls, dates, rf)
 	// §WS-H C2 单组合统计显著性：逐笔净收益均值>0 的双尾 t 检验 p 值。
 	res.PValue = oneSampleTP(pnls)
+	// §NONFACTOR-CORE-METRIC（§445）2× 成本压力与 walk-forward 读数。
+	res.Expectancy2xCost = res.Expectancy - cost2xDeltaPct()
+	res.WFE = walkForwardWFE(pnls, dates)
+	res.HoldoutUsed = false
 }
 
 // stepRangeF 浮点步进序列（止盈/止损/门槛维），含起终点；非法输入回退单档。

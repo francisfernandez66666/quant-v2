@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""§440 §ADJ-RERUN-REMOTE-REPATRIATION 本地确定性测试。
+
+只做本地静态/哈希/语法检查：不联网、不执行远端脚本、不改远端或本地运行态。
+可用 pytest 或 python3 直接运行（unittest 风格）。
+"""
+import ast
+import hashlib
+import json
+import os
+import py_compile
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEPLOY_DIR = REPO_ROOT / "deploy" / "gz-ubuntu" / "scripts"
+DRIVER = DEPLOY_DIR / "adj_full_rerun_20261227.py"
+NOTIFY = DEPLOY_DIR / "adj_rerun_notify_watch.py"
+MANIFEST = DEPLOY_DIR / "DEPLOY_MANIFEST.json"
+DEPLOY_SCRIPT = REPO_ROOT / "scripts" / "deploy_adj_rerun_scripts_gz.sh"
+VERIFY_SCRIPT = REPO_ROOT / "scripts" / "verify_adj_rerun_hardening_gz.sh"
+PLAN_DOC = REPO_ROOT / "docs" / "ADJ_RERUN_HARDEN_PLAN_20261227.md"
+
+EXPECTED_DSTS = {
+    "adj_full_rerun_20261227.py": "/var/lib/quant-trading-v2/scripts/adj_full_rerun_20261227.py",
+    "adj_rerun_notify_watch.py": "/var/lib/quant-trading-v2/scripts/adj_rerun_notify_watch.py",
+}
+SECRET_PATTERNS = [
+    re.compile(r"sk-[A-Za-z0-9]{16,}"),
+    re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\."),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+]
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class TestAdjRerunScripts(unittest.TestCase):
+    def test_files_exist_nonempty_utf8_and_parse(self):
+        for path in (DRIVER, NOTIFY):
+            self.assertTrue(path.is_file(), str(path))
+            raw = path.read_bytes()
+            self.assertGreater(len(raw), 0, str(path))
+            text = raw.decode("utf-8")  # 必须是合法 UTF-8
+            ast.parse(text, filename=str(path))
+            # 用临时 pycache 目录做编译检查，避免污染仓库树
+            with tempfile.TemporaryDirectory() as td:
+                old = os.environ.get("PYTHONPYCACHEPREFIX")
+                os.environ["PYTHONPYCACHEPREFIX"] = td
+                try:
+                    py_compile.compile(str(path), doraise=True)
+                finally:
+                    if old is None:
+                        os.environ.pop("PYTHONPYCACHEPREFIX", None)
+                    else:
+                        os.environ["PYTHONPYCACHEPREFIX"] = old
+
+    def test_driver_hardening_tokens(self):
+        src = DRIVER.read_text(encoding="utf-8")
+        for tok in (
+            "GOMEMLIMIT",
+            "GOGC",
+            '"finished_steps"',
+            "stderr=subprocess.STDOUT",
+            "stdout=f",
+            "--resume-from",
+        ):
+            self.assertIn(tok, src, "driver 缺少硬化 token: " + tok)
+        # 远端探针同款守卫：只允许在 if capture 分支里访问 p.stderr[-1200:]
+        self.assertIn("if capture", src)
+
+    def test_driver_stderr_tail_only_in_capture_guard(self):
+        src = DRIVER.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        guarded_flags = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "capture":
+                seg = ast.get_source_segment(src, node) or ""
+                guarded_flags.append("p.stderr[-1200:]" in seg)
+        self.assertTrue(
+            any(guarded_flags),
+            'p.stderr[-1200:] 必须位于 "if capture" 分支内',
+        )
+        # 逐行核对：每个 p.stderr[-1200:] 所在行都必须落在某个 if capture 的源码行区间内
+        guarded_lines = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "capture":
+                for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+                    guarded_lines.add(ln)
+        for idx, line in enumerate(src.splitlines(), start=1):
+            if "p.stderr[-1200:]" in line:
+                self.assertIn(idx, guarded_lines, "存在未受 if capture 保护的 p.stderr[-1200:] 行")
+
+    def test_notify_sigusr1_and_no_service_restart(self):
+        src = NOTIFY.read_text(encoding="utf-8")
+        self.assertIn("signal.SIGUSR1", src)
+        # §434 负锁：禁止对 SERVICE 做 stop/start/restart
+        self.assertNotIn('ctl("systemctl", "stop", SERVICE)', src)
+        self.assertNotIn('ctl("systemctl", "start", SERVICE)', src)
+        self.assertIsNone(
+            re.search(r'ctl\(\s*"systemctl"\s*,\s*"(?:stop|start|restart)"', src),
+            "notify 不得再通过 ctl 停/启/重启服务",
+        )
+        self.assertIsNone(
+            re.search(r'systemctl[\'"\s,]+(?:stop|start|restart)\b', src),
+            "notify 不得出现 systemctl 启停/重启调用",
+        )
+        # 只读查询 service 状态与 SIGUSR1 热加载是允许的
+        self.assertIn('"show"', src)
+
+    def test_no_known_secret_patterns(self):
+        for path in (DRIVER, NOTIFY):
+            text = path.read_text(encoding="utf-8")
+            for pat in SECRET_PATTERNS:
+                self.assertIsNone(
+                    pat.search(text),
+                    "%s 命中疑似秘密模式 %s" % (path.name, pat.pattern),
+                )
+
+    def test_manifest_matches_repo_bytes(self):
+        data = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        files = data.get("files")
+        self.assertIsInstance(files, list)
+        self.assertEqual(len(files), 2)
+        prov = data.get("provenance", {})
+        self.assertEqual(prov.get("source_host"), "gz")
+        self.assertEqual(prov.get("retrieval_date"), "2026-12-27")
+        seen = set()
+        for entry in files:
+            src = entry["src"]
+            seen.add(src)
+            self.assertIn(src, EXPECTED_DSTS)
+            self.assertEqual(entry["dst"], EXPECTED_DSTS[src])
+            self.assertEqual(entry["mode"], "0755")
+            self.assertEqual(entry["owner"], "root:root")
+            self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
+            # 回收入库要求：仓库副本与远端原件逐字节一致，manifest sha 同时等于两者
+            self.assertEqual(entry.get("remote_original_sha256"), entry["sha256"])
+            repo_path = DEPLOY_DIR / src
+            self.assertTrue(repo_path.is_file())
+            self.assertEqual(
+                sha256_file(repo_path),
+                entry["sha256"],
+                "manifest sha256 与仓库当前文件不一致: " + src,
+            )
+            # 文件权限需保留可执行位
+            self.assertTrue(os.access(repo_path, os.X_OK), "仓库副本缺少可执行位: " + src)
+            rs = entry.get("remote_stat", {})
+            self.assertEqual(rs.get("mode"), "0755")
+            self.assertEqual(rs.get("owner"), "root:root")
+        self.assertEqual(seen, set(EXPECTED_DSTS))
+
+    def test_deploy_script_syntax_and_static_locks(self):
+        self.assertTrue(DEPLOY_SCRIPT.is_file())
+        self.assertTrue(os.access(DEPLOY_SCRIPT, os.X_OK), "部署脚本需可执行")
+        r = subprocess.run(["bash", "-n", str(DEPLOY_SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        src = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        # 必要能力 token
+        for tok in (
+            "DEPLOY_MANIFEST.json",
+            "/var/backups/quant/adj-rerun-scripts-",
+            "install -o root -g root -m 0755",
+            "sha256sum",
+            "--push",
+            "--rollback",
+            "sudo -n",
+        ):
+            self.assertIn(tok, src, "部署脚本缺少 token: " + tok)
+        # 负锁：不得自动启停 systemd、不得触发续跑或直接调用驱动脚本
+        self.assertIsNone(re.search(r"systemctl\s+(?:stop|start|restart)\b", src))
+        self.assertIsNone(re.search(r"ctl\s*\(\s*[\"']systemctl[\"']\s*,\s*[\"'](?:stop|start|restart)", src))
+        self.assertNotIn("adj_full_rerun_20261227.py", src)
+        self.assertNotIn("--resume-from", src)
+
+    def test_verify_script_upgraded_manifest_comparison(self):
+        self.assertTrue(VERIFY_SCRIPT.is_file())
+        r = subprocess.run(["bash", "-n", str(VERIFY_SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        src = VERIFY_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("DEPLOY_MANIFEST", src)
+        self.assertIn("sha256sum", src)
+        self.assertIn("ADJ_RERUN_HARDEN_GZ_OK=1", src)
+        self.assertIn("ADJ_RERUN_HARDEN_GZ_BAD=", src)
+        self.assertIn("if capture", src)
+        self.assertIn("p.stderr[-1200:]", src)
+
+    def test_docs_keep_existing_tokens(self):
+        text = PLAN_DOC.read_text(encoding="utf-8")
+        for tok in ("§ADJ-RERUN-CORE", "§ADJ-RERUN-NOTIFY", "当时不在 git"):
+            self.assertIn(tok, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

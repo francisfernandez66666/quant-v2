@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { render, screen } from '@testing-library/react'
-import { autoDecisionView, AutoDecisionNote } from '../pages/ResearchPanels.jsx'
+import { autoDecisionView, AutoDecisionNote, autoDecisionReasonLabel } from '../pages/ResearchPanels.jsx'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const panels = fs.readFileSync(path.join(here, '..', 'pages', 'ResearchPanels.jsx'), 'utf8')
@@ -24,6 +24,33 @@ describe('§AUTO-ADJUDICATE 前端只读展示', () => {
     expect(autoDecisionView({ auto_decision: 'skipped_no_metric' }).label).toContain('缺指标')
     expect(autoDecisionView({ auto_decision: 'auto_approved', decision_source: 'manual' }).label).toContain('人工已裁决')
     expect(autoDecisionView({ auto_decision: 'auto_approved', manual_decided_at: '2026-12-26 10:00:00' }).label).toContain('人工已裁决')
+  })
+
+  it('§CAND-AUDIT-DETAIL 非 factor 显式标注不适用 B4，不再混进缺指标文案', () => {
+    const pattern = autoDecisionView({ kind: 'pattern', b4_applicable: false, auto_decision: 'skipped_no_metric' })
+    expect(pattern.label).toContain('按 t/DSR 裁决')
+    expect(pattern.label).not.toContain('缺指标')
+    const depth = autoDecisionView({ kind: 'depth', b4_applicable: false, auto_decision: 'skipped_no_metric' })
+    expect(depth.label).toContain('不适用 B4')
+    expect(depth.label).toContain('无核心指标')
+    const approved = autoDecisionView({ kind: 'pattern', b4_applicable: false, auto_decision: 'auto_approved' })
+    expect(approved.label).toContain('核心指标达标')
+    // 老响应缺 b4_applicable 时按 kind 兜底：factor 仍走 B4 文案
+    const factor = autoDecisionView({ kind: 'factor', auto_decision: 'skipped_no_metric' })
+    expect(factor.label).toContain('缺指标')
+  })
+
+  it('AutoDecisionNote 展示细因中文提示与原始枚举', () => {
+    render(
+      <AutoDecisionNote
+        candidate={{ auto_decision: 'skipped_ineligible', auto_decision_reason: 'adj_basis_mismatch' }}
+        p={{}}
+      />,
+    )
+    const note = screen.getByTestId('auto-decision-note')
+    expect(note.textContent).toContain('口径不匹配')
+    expect(note.textContent).toContain('adj_basis_mismatch')
+    expect(autoDecisionReasonLabel('bad_adj_stocks_nonzero')).toContain('坏复权股')
   })
 
   it('AutoDecisionNote 展示 B4 主指标、数据版本、horizon 与坏复权计数', () => {

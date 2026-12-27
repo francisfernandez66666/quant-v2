@@ -76,9 +76,9 @@ class FuyaoStage3BandsTest(unittest.TestCase):
         self.assertEqual(rf._scalar_score(p2, "x", 19.99, spec)["score"], 1.0)
         self.assertEqual(rf._scalar_score(p2, "x", 20.0, spec)["score"], 0.0)
         self.assertEqual(rf._scalar_score(p2, "x", 9.99, spec)["score"], 0.0)
-        # 缺 band -> None；emo_seal_rate_now 空 limit_stats band 下为 None
+        # 缺 band -> None；emo_seal_rate_now 空 limit_stats band 下为 None（§FUYAO-EMO-SEAL-NOW 改读数值新键）
         self.assertIsNone(rf._scalar_score({}, "x", 15.0, spec))
-        self.assertIsNone(rf.factor_input(self.params, {"fuyao_seal_rate_day": "20261225"}, "emo_seal_rate_now"))
+        self.assertIsNone(rf.factor_input(self.params, {"fuyao_seal_rate_now": 0.7}, "emo_seal_rate_now"))
 
 
 if __name__ == "__main__":

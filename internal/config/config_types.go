@@ -198,6 +198,10 @@ type ResearchConfig struct {
 	// 缺省/空配置必须为 false；只有 owner 确认 dry-run 与演练后由运维显式打开。
 	// English: auto-approval master switch (default false); only the CLI reads it, manual HTTP is unaffected.
 	AutoAdjudicateEnabled bool `json:"auto_adjudicate_enabled"`
+	// AutoSwitchEnabled §446 自动审批通过后自动刷两账号战法开关的二级开关（JSON 键 auto_switch_enabled，
+	// 零值 false）：必须与 auto_adjudicate_enabled 同时为 true 才会入队并消费；
+	// 任一为 false 都保持纯人工路径。English: secondary switch for approved-rule auto switch sync (default false).
+	AutoSwitchEnabled bool `json:"auto_switch_enabled"`
 }
 
 // StaleAdjBasisOrDefault 归一化 rules.research.stale_adj_basis_action 的取值。

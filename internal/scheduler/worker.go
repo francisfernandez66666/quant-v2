@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/research"
 	"quant-trading-v2/internal/store"
 )
 
@@ -340,4 +341,68 @@ func (s *Scheduler) injectBacktestPayload(db *store.DB, payload string) string {
 		return payload
 	}
 	return string(out)
+}
+
+// parseReplayEvidence 从子进程输出里提取最后一行 EVIDENCE_JSON:{...}（§NONFACTOR-CORE-METRIC · §445）。
+// 返回原始 JSON 文本、核心标量 t_oos 与是否命中；未见该行时 ok=false，调用方保持旧摘要行为。
+// English: extracts the last EVIDENCE_JSON line emitted by candidate replay (ok=false when absent).
+func parseReplayEvidence(out string) (string, float64, bool) {
+	const prefix = "EVIDENCE_JSON:"
+	idx := strings.LastIndex(out, prefix)
+	if idx < 0 {
+		return "", 0, false
+	}
+	line := out[idx+len(prefix):]
+	if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+		line = line[:nl]
+	}
+	line = strings.TrimSpace(line)
+	if line == "" || !strings.HasPrefix(line, "{") {
+		return "", 0, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		return "", 0, false
+	}
+	tOOS, _ := payload["t_oos"].(float64)
+	if _, ok := payload["t_oos"]; !ok {
+		tOOS = 0
+	}
+	return line, tOOS, true
+}
+
+// enrichReplayEvidence 为回放完成回调补齐证据包身份/口径/保真字段并压实为单行 JSON（§445 E10）。
+// candidate_id 以任务行归属为准；adj_basis_current 取当前动态口径（解析失败保留原值）；
+// fidelity 缺省时回落到候选记录的水印。任何解析失败都不阻断任务落库，返回原 JSON 文本。
+// English: enriches candidate_id / adj_basis_current / fidelity on the replay evidence packet.
+func enrichReplayEvidence(db *store.DB, tk store.ResearchTask, raw string) string {
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil || payload == nil {
+		return raw
+	}
+	candID, _ := payload["candidate_id"].(float64)
+	if int64(candID) <= 0 && tk.RefID > 0 {
+		payload["candidate_id"] = tk.RefID
+	}
+	if tag, _ := payload["adj_basis_current"].(string); strings.TrimSpace(tag) == "" {
+		if basis, err := research.ResolveAdjBasis(db); err == nil && strings.TrimSpace(basis.Tag) != "" {
+			payload["adj_basis_current"] = basis.Tag
+		} else if cur, ok := research.CurrentAdjBasis(); ok && strings.TrimSpace(cur.Tag) != "" {
+			payload["adj_basis_current"] = cur.Tag
+		}
+	}
+	if fid, _ := payload["fidelity"].(string); strings.TrimSpace(fid) == "" && db != nil {
+		refID := tk.RefID
+		if int64(candID) > 0 {
+			refID = int64(candID)
+		}
+		if c, err := db.CandidateByID(refID); err == nil && c != nil && strings.TrimSpace(c.Fidelity) != "" {
+			payload["fidelity"] = c.Fidelity
+		}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	return string(body)
 }

@@ -51,7 +51,12 @@ export function genExcess(c) {
 }
 import {
   renderCandidate, renderLibraryGroup, renderSizingEvo, renderSectorQuadrant,
+  CandidateFilterBar, CandidateBatchBar, b4MainValue, autoDecisionReasonLabel,
 } from './ResearchPanels.jsx'
+import {
+  filterCandidates, describeCandidateFilters, pruneSelection, toggleSelection,
+  selectAllVisible, batchOptions, EMPTY_CANDIDATE_FILTERS,
+} from '../utils/candidateFilters.js'
 
 /**
  * 自动研究页面组件
@@ -65,7 +70,14 @@ export default function Research() {
   // §ADJ-DYN-BASIS：候选列表响应顶层若带当前动态口径元数据（adj_basis_current 等），透传给卡片展示
   const [adjMeta, setAdjMeta] = useState({})
   const [noDB, setNoDB] = useState(false)
-  const [statusFilter, setStatusFilter] = useState('')
+  // §CAND-FILTER（§443）：候选筛选统一状态（状态筛选也走本地过滤，不再触发服务端重拉）；
+  // 独立于 tab，切换标签页不清空，点「清空筛选」才全清。
+  const [filterState, setFilterState] = useState({ ...EMPTY_CANDIDATE_FILTERS })
+  // §CAND-BATCH（§444）：当前筛选命中集合内的已选候选 ID、批量执行中标记与结果弹窗
+  const [selectedIds, setSelectedIds] = useState([])
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchResult, setBatchResult] = useState(null)
+  const statusFilter = filterState.status || ''
   const [progress, setProgress] = useState(null)
   // §2026-10-24 研究进度读取失败可见：旧实现 catch 只 console.error，页面无提示也无重试。
   const [progressError, setProgressError] = useState('')
@@ -420,12 +432,16 @@ export default function Research() {
       progressInFlight.current = false
     }
   }
-  // 按当前状态筛选拉取研究候选列表；研究库未接入时进入 noDB 空状态
+  // §CAND-FILTER C12：候选列表首屏/刷新一次拉全量（不带 status，状态筛选改本地）；
+  // createStaleGuard 防止手动刷新较慢的旧响应后到覆盖新结果。
+  const dataGuard = useStaleGuard()
   async function loadData() {
+    const token = dataGuard.begin()
     setLoading(true)
     try {
-      const res = await api.fetchResearchCandidates(statusFilter || '')
+      const res = await api.fetchResearchCandidates('')
       // 常量 res：局部定义
+      if (dataGuard.isStale(token)) return
       if (res && Array.isArray(res.candidates)) {
         setCandidates(res.candidates)
         setNoDB(false)
@@ -437,11 +453,12 @@ export default function Research() {
         })
       }
     } catch (e) {
+      if (dataGuard.isStale(token)) return
       if (e && e.message && e.message.indexOf('研究库未接入') >= 0) {
         setNoDB(true)
         setCandidates([])
       } else { console.error('Research 加载失败', e) }
-    } finally { setLoading(false) }
+    } finally { if (!dataGuard.isStale(token)) setLoading(false) }
   }
   async function loadAll() {
   // 并行加载候选/战法库/回测/进度等全部研究数据
@@ -544,6 +561,22 @@ export default function Research() {
       await refetchCandidatesAfterAction() // §0925EVE-W3-I：refetch 取服务端权威状态
     } catch (e) { showToast('审批失败: ' + (e.message || e), 'error') }
   }
+  // §FUYAO-S3-SHADOW-APPROVAL：通过并创建条目级 shadow 观察条目（仅 factor）。
+  // 确认框明确「只观察不下单/实盘仍需量化 tab 白名单+载体投递/不改全局 rule_arm」；
+  // 请求体走 opts.data 的 JSON（rule_arm: 'shadow'），绝不拼进 URL/query。
+  async function doApproveShadow(c) {
+    const ok = await confirmDialog('仅创建 shadow 条目（只观察不下单）；实盘生效还需在量化 tab 加入账号白名单并投递载体；不改全局 rule_arm')
+    if (!ok) return
+    try {
+      await api.approveResearchCandidate(c.id, { data: { rule_arm: 'shadow' } })
+      showToast('候选 #' + c.id + ' 已通过并创建 shadow 观察条目（不改全局 rule_arm）', 'success')
+      await refetchCandidatesAfterAction()
+    } catch (e) {
+      const status = e && e.status
+      const hint = status === 409 ? '（409 冲突）' : (status === 400 ? '（400 参数错误）' : '')
+      showToast('shadow 审批失败' + hint + ': ' + (e.message || e), 'error')
+    }
+  }
   async function doReject(c) {
   // 驳回某研究候选（调用后端拒绝接口）
     try {
@@ -559,6 +592,39 @@ export default function Research() {
       showToast('候选 #' + c.id + ' 已进入灰度观察（模拟盘实测）', 'success')
       await refetchCandidatesAfterAction() // §0925EVE-W3-I：同上
     } catch (e) { showToast('灰度失败: ' + (e.message || e), 'error') }
+  }
+
+  // §CAND-BATCH（§444）：批量操作统一入口——二次确认后调单一 batch 端点，逐条结果汇总
+  // 提示；失败明细进结果 Dialog 不吞错；执行完清空选择并复用既有 refetch 刷新三处列表。
+  async function doBatchAction(action) {
+    const n = selectedIds.length
+    if (n <= 0) { showToast('请先选择候选', 'warning'); return }
+    if (n > 50) { showToast('单批最多 50 条，请减少选择', 'warning'); return }
+    const actionLabel = { approve: '审批并应用', reject: '驳回', grayscale: '灰度观察', backtest: '发起回测' }[action] || action
+    const msg = action === 'approve'
+      ? '批量审批并应用 ' + n + ' 条候选？此操作将写入战法库并可触发热重载。'
+      : action === 'reject'
+        ? '批量驳回 ' + n + ' 条候选？此操作会从战法库移除对应条目并可触发热重载。'
+        : action === 'grayscale'
+          ? '批量将 ' + n + ' 条候选进入灰度观察？仅因子/形态候选生效，其余逐条跳过（仅模拟盘消费）。'
+          : '批量对 ' + n + ' 条候选发起回测？任务进入研究队列，在盘后窗口执行。'
+    const ok = await confirmDialog(msg)
+    if (!ok) return
+    setBatchBusy(true)
+    try {
+      const res = await api.batchResearchCandidates(action, selectedIds)
+      setBatchResult(res || { action, requested: n, results: [] })
+      const failed = Number((res && res.failed) || 0)
+      const text = '批量' + actionLabel + '：成功 ' + Number((res && res.succeeded) || 0)
+        + '，失败 ' + failed + '，跳过 ' + Number((res && res.skipped) || 0)
+      showToast(text, failed > 0 ? 'error' : 'success')
+      setSelectedIds([])
+      await refetchCandidatesAfterAction()
+    } catch (e) {
+      showToast('批量' + actionLabel + '失败: ' + ((e && e.message) || e), 'error')
+    } finally {
+      setBatchBusy(false)
+    }
   }
 
   // ===== 战法库 =====
@@ -1435,6 +1501,25 @@ export default function Research() {
   // 前端再判一次必然与载体漂。缺数（fwd5/amp）后端给 null，这里显示「—」，绝不画 0。
   
 
+  // §CAND-FILTER（§443）：候选筛选派生结果与统计摘要；B4 主数字复用唯一实现 b4MainValue。
+  const filteredCandidates = useMemo(
+    () => filterCandidates(candidates, filterState, b4MainValue),
+    [candidates, filterState],
+  )
+  const filterSummary = useMemo(
+    () => describeCandidateFilters(candidates, filterState, b4MainValue),
+    [candidates, filterState],
+  )
+  const batchList = useMemo(() => batchOptions(candidates), [candidates])
+  // 选择裁剪：筛选条件/候选列表变化后剔除不再命中的已选 ID，禁止“看不见却被批量操作”
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      const next = pruneSelection(prev, filteredCandidates)
+      if (next.length === prev.length && next.every((v, i) => Number(v) === Number(prev[i]))) return prev
+      return next
+    })
+  }, [filteredCandidates])
+
   // ===== 兜底渲染错误 =====
   if (renderError) {
     return (
@@ -1449,7 +1534,10 @@ export default function Research() {
 
   // 渲染片段依赖集合：拆出的 researchPanels.jsx 按原闭包变量逐一注入（不改行为）
   const researchPanelDeps = {
-    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, adjMeta, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, genExcess, groupQuadrant, guardMeta, kindLabel, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq,     nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList, patternEvidence, realBacktestExcess,
+    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, adjMeta, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doApproveShadow, doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, genExcess, groupQuadrant, guardMeta, kindLabel, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq,     nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList, patternEvidence, realBacktestExcess,
+    // §CAND-FILTER 批量选择态经 deps 注入 renderCandidate（保持函数签名不变）
+    batchSelected: selectedIds,
+    onBatchToggle: (id) => setSelectedIds((prev) => toggleSelection(prev, id)),
   }
 
   return (
@@ -1459,8 +1547,9 @@ export default function Research() {
         <h2>自动研究</h2>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <Select
+            aria-label="状态筛选"
             value={statusFilter}
-            onChange={(v) => { setStatusFilter(v); loadData() }}
+            onChange={(v) => { setFilterState((prev) => ({ ...prev, status: v || '' })) }}
             style={{ width: 140 }}
 //
             options={[
@@ -1526,6 +1615,29 @@ export default function Research() {
 
             {candSubTab === 'patterns' && (
               <div>
+                {/* §CAND-FILTER 筛选栏：类型/B4 档/自动裁决/质量/口径/批次/关键词，AND 组合 */}
+                <div data-testid="candidate-filter-bar">
+                  <CandidateFilterBar
+                    filters={{ ...filterState, batchOptions: batchList }}
+                    summary={filterSummary}
+                    selectedCount={selectedIds.length}
+                    onChange={(next) => {
+                      const { batchOptions: _ignoreBatchOpts, ...rest } = next || {}
+                      setFilterState((prev) => ({ ...prev, ...rest }))
+                    }}
+                    onReset={() => setFilterState({ ...EMPTY_CANDIDATE_FILTERS })}
+                    onSelectAll={() => setSelectedIds(selectAllVisible(filteredCandidates))}
+                    onClearSelect={() => setSelectedIds([])}
+                  />
+                </div>
+                {/* §CAND-BATCH 批量操作栏：仅 canApprove 可见可点 */}
+                {canApprove && (
+                  <CandidateBatchBar
+                    selectedCount={selectedIds.length}
+                    busy={batchBusy}
+                    onBatchAction={doBatchAction}
+                  />
+                )}
                 {progressError && (
                   <div style={{ marginBottom: 12, padding: '8px 12px', borderRadius: 6, background: 'var(--app-warn-bg, #fff7e6)', border: '1px solid var(--app-warn-border, #ffd591)', color: 'var(--td-warning-color)', fontSize: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
                     <span>⚠ 研究进度读取失败：{progressError.slice(0, 160)}</span>
@@ -1561,7 +1673,13 @@ export default function Research() {
 
                 {noDB && <Card>研究库未接入（需后端开启 B5 研究闭环）</Card>}
                 {!noDB && candidates.length === 0 && <Card>暂无候选，先在命令行跑 research optimize 产出</Card>}
-                {candidates.map((c) => renderCandidate(c, researchPanelDeps))}
+                {!noDB && candidates.length > 0 && filteredCandidates.length === 0 && (
+                  <Card>
+                    当前筛选无命中（共 {candidates.length} 条）。
+                    <Button size="small" style={{ marginLeft: 8 }} onClick={() => setFilterState({ ...EMPTY_CANDIDATE_FILTERS })}>清空筛选</Button>
+                  </Card>
+                )}
+                {filteredCandidates.map((c) => renderCandidate(c, researchPanelDeps))}
               </div>
             )}
 
@@ -1959,6 +2077,33 @@ export default function Research() {
         <div style={{ marginTop: 12, textAlign: 'right' }}>
           <Button theme="default" onClick={closeLog}>关闭</Button>
         </div>
+      </Dialog>
+
+      {/* §CAND-BATCH（§444）批量操作结果弹窗：汇总成功/失败/跳过计数与逐条失败/跳过明细 */}
+      <Dialog visible={!!batchResult} onClose={() => setBatchResult(null)} header="批量操作结果" onConfirm={undefined}
+        footer={(
+          <div style={{ textAlign: 'right' }}>
+            <Button theme="default" onClick={() => setBatchResult(null)}>关闭</Button>
+          </div>
+        )}>
+        {batchResult && (
+          <div data-testid="candidate-batch-result">
+            <div style={{ fontSize: 13, marginBottom: 8 }}>
+              动作 {batchResult.action || '—'}：成功 {Number(batchResult.succeeded || 0)}，
+              失败 {Number(batchResult.failed || 0)}，跳过 {Number(batchResult.skipped || 0)}
+              {batchResult.reload_error ? <span style={{ color: 'var(--app-up)' }}>；热重载失败：{batchResult.reload_error}</span> : null}
+            </div>
+            {Array.isArray(batchResult.results) && batchResult.results.some((r) => r.status === 'failed' || r.status === 'skipped') && (
+              <div style={{ maxHeight: 260, overflow: 'auto', fontSize: 12, lineHeight: 1.7 }}>
+                {batchResult.results.filter((r) => r.status === 'failed' || r.status === 'skipped').map((r) => (
+                  <div key={r.id} data-testid={'batch-result-row-' + r.id}>
+                    #{r.id} · {r.status === 'skipped' ? '跳过' : '失败'} · {r.error || autoDecisionReasonLabel(r.reason) || r.reason || '—'}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </Dialog>
     </div>
   )

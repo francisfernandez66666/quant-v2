@@ -369,6 +369,9 @@ func (s *Server) handleResearchBacktestToggle(w http.ResponseWriter, r *http.Req
 // corrupt/unreadable library aborts the reload (engines keep the last good set, pools are not
 // silently shrunk to empty) and raises a high-level alert plus an audit line.
 func (s *Server) reloadLibraries() error {
+	if s.libraryReloadHook != nil {
+		return s.libraryReloadHook()
+	}
 	// 闸门：先自读一遍两库。文件缺失不算失败（读侧返回空列表），只有真读不动/解析不动才中止。
 	var loadErrs []string
 	if _, err := research.LoadEnabledFactorRules(s.researchDir); err != nil {
@@ -668,7 +671,28 @@ func (s *Server) handleCandidateBacktest(w http.ResponseWriter, r *http.Request)
 	// 不依赖审批入库）；factor 及其他仍走 B4 全链路。前端端点保持不变。
 	if s.researchDB != nil {
 		if cand, cerr := s.researchDB.CandidateByID(id); cerr == nil && cand != nil && cand.Kind == "pattern" {
-			s.enqueuePatternCandidateBacktest(w, r, id)
+			opt := candidateBacktestOptions{}
+			q := r.URL.Query()
+			opt.Start = q.Get("start")
+			opt.End = q.Get("end")
+			if v, err := strconv.Atoi(q.Get("top_k")); err == nil && v > 0 {
+				opt.TopK = v
+			}
+			if v, err := strconv.Atoi(q.Get("min_stocks")); err == nil && v > 0 {
+				opt.MinStocks = v
+			}
+			taskID, t, perr := s.enqueuePatternCandidateBacktest(id, opt)
+			if perr != nil {
+				writeError(w, 500, perr.Error())
+				return
+			}
+			status := "queued"
+			if t != nil {
+				status = apiStatusOf(t.Status)
+			}
+			writeJSON(w, 202, map[string]any{"status": status, "task_id": taskID, "job": map[string]any{
+				"candidate_id": id, "status": status, "progress": "0%",
+			}})
 			return
 		}
 	}
@@ -985,32 +1009,33 @@ func (s *Server) handleBacktestList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"jobs": jobs})
 }
 
-// enqueuePatternCandidateBacktest 形态候选回测入口（§8.6-B）：入队 backtest_strategy
+// candidateBacktestOptions 候选回测可选参数（单条 query 与批量默认参数共用）。
+type candidateBacktestOptions struct {
+	Start     string
+	End       string
+	TopK      int
+	MinStocks int
+}
+
+// enqueuePatternCandidateBacktest 形态候选回测入队（§8.6-B）：入队 backtest_strategy
 // 高优先级任务（payload 带 candidate_id），worker 经 run-task → btreplay 候选直读模式
-// 回放该候选条件集；汇总报告落 result_text，「回测」tab 展示。
-// English: enqueues a high-priority strategy-replay task for a pattern candidate (candidate-direct
-// btreplay mode); the summary lands in result_text for the backtest tab.
-func (s *Server) enqueuePatternCandidateBacktest(w http.ResponseWriter, r *http.Request, id int64) {
-	q := r.URL.Query()
-	payload := map[string]any{"kind": "pattern", "candidate_id": id, "start": "20230801"}
-	if v := q.Get("start"); v != "" {
-		payload["start"] = v
+// 回放该候选条件集；汇总报告落 result_text，「回测」tab 展示。不写 HTTP 响应，供单条/批量共用。
+func (s *Server) enqueuePatternCandidateBacktest(id int64, opt candidateBacktestOptions) (int64, *store.ResearchTask, error) {
+	start := opt.Start
+	if start == "" {
+		start = "20230801"
 	}
-	if v := q.Get("end"); v != "" {
-		payload["end"] = v
+	payload := map[string]any{"kind": "pattern", "candidate_id": id, "start": start}
+	if opt.End != "" {
+		payload["end"] = opt.End
 	}
-	taskID, t, err := s.enqueueBacktestTask(store.TaskBacktestStrategy, id, payload)
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
+	if opt.TopK > 0 {
+		payload["top-k"] = opt.TopK
 	}
-	status := "queued"
-	if t != nil {
-		status = apiStatusOf(t.Status)
+	if opt.MinStocks > 0 {
+		payload["min-stocks"] = opt.MinStocks
 	}
-	writeJSON(w, 202, map[string]any{"status": status, "task_id": taskID, "job": map[string]any{
-		"candidate_id": id, "status": status, "progress": "0%",
-	}})
+	return s.enqueueBacktestTask(store.TaskBacktestStrategy, id, payload)
 }
 
 // latestBacktestTask 取某 id 对应的最新回测任务行：普通 id 同时可能命中

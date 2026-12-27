@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,8 +74,13 @@ func seedAutoAdjFixture(t *testing.T, enabled bool, shadowStatus, verdict string
 // seedProofCandidate 以“当前口径 + 正式审计 + 指定 avg_excess”的合格证明种一条候选。
 func (f *autoAdjFixture) seedProofCandidate(t *testing.T, kind string, avg float64, batch string) int64 {
 	t.Helper()
+	factors, weights := "[]", "{}"
+	if kind == "factor" {
+		factors = `["RDRatio"]`
+		weights = `{"weights":{"RDRatio":1.0},"directions":{"RDRatio":1},"buy_threshold":70}`
+	}
 	id, err := f.db.SaveCandidate(&store.Candidate{
-		Kind: kind, Status: store.CandProposed, Factors: "[]", Weights: "{}",
+		Kind: kind, Status: store.CandProposed, Factors: factors, Weights: weights,
 		AvgExcess: avg, Horizon: 5,
 	})
 	if err != nil {
@@ -95,10 +101,10 @@ func (f *autoAdjFixture) seedProofCandidate(t *testing.T, kind string, avg float
 // 开启后正式执行按 B4 主指标符号通过/驳回/跳过（0、人工锁定），重放同批次幂等。
 func TestAutoAdjudicateDryRunApplyAndIdempotent(t *testing.T) {
 	f := seedAutoAdjFixture(t, false, "ok", "ok")
-	idPos := f.seedProofCandidate(t, "d1rule", 0.02, "batch-D")
-	idNeg := f.seedProofCandidate(t, "d1rule", -0.015, "batch-D")
-	idZero := f.seedProofCandidate(t, "d1rule", 0, "batch-D")
-	idManual := f.seedProofCandidate(t, "d1rule", 0.03, "batch-D")
+	idPos := f.seedProofCandidate(t, "factor", 0.02, "batch-D")
+	idNeg := f.seedProofCandidate(t, "factor", -0.015, "batch-D")
+	idZero := f.seedProofCandidate(t, "factor", 0, "batch-D")
+	idManual := f.seedProofCandidate(t, "factor", 0.03, "batch-D")
 	if err := f.db.UpdateCandidateDecisionAudit(store.CandidateDecisionAudit{
 		CandidateID: idManual, DecisionSource: "manual", ManualDecidedAt: "2026-12-26 11:00:00",
 	}); err != nil {
@@ -121,7 +127,7 @@ func TestAutoAdjudicateDryRunApplyAndIdempotent(t *testing.T) {
 	if !sum.DryRun || sum.AdjBasis != f.basis.Tag || sum.DataVersion != f.version || sum.AuditRunID != f.auditID {
 		t.Fatalf("dry-run 口径/审计头不符: %+v", sum)
 	}
-	if sum.Approved != 1 || sum.Applied != 0 || sum.Rejected != 1 || sum.Skipped != 2 || sum.Errors != 0 {
+	if sum.Approved != 0 || sum.Applied != 1 || sum.Rejected != 1 || sum.Skipped != 2 || sum.Errors != 0 {
 		t.Fatalf("dry-run 拟动作计数不符: approved=%d applied=%d rejected=%d skipped=%d errors=%d",
 			sum.Approved, sum.Applied, sum.Rejected, sum.Skipped, sum.Errors)
 	}
@@ -140,11 +146,11 @@ func TestAutoAdjudicateDryRunApplyAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("正式执行: %v", err)
 	}
-	if sum.DryRun || sum.Approved != 1 || sum.Rejected != 1 || sum.Skipped != 2 || sum.Errors != 0 {
+	if sum.DryRun || sum.Approved != 0 || sum.Applied != 1 || sum.Rejected != 1 || sum.Skipped != 2 || sum.Errors != 0 {
 		t.Fatalf("正式执行计数不符: %+v", sum)
 	}
 	cPos, _ = f.db.CandidateByID(idPos)
-	if cPos.Status != store.CandApproved || cPos.AutoDecision != store.CandAutoApproved || cPos.AutoDecidedAt == "" || cPos.DecisionSource != "auto" {
+	if cPos.Status != store.CandApplied || cPos.AutoDecision != store.CandAutoApproved || cPos.AutoDecidedAt == "" || cPos.DecisionSource != "auto" {
 		t.Fatalf("正收益候选应自动通过: %+v", cPos)
 	}
 	cNeg, _ := f.db.CandidateByID(idNeg)
@@ -171,7 +177,7 @@ func TestAutoAdjudicateDryRunApplyAndIdempotent(t *testing.T) {
 	for _, r := range rows {
 		actions[r.CandidateID] = r
 	}
-	if r := actions[idPos]; r.Action != store.AutoActApproved || r.NewStatus != store.CandApproved || r.SkipReason != "" {
+	if r := actions[idPos]; r.Action != store.AutoActApplied || r.NewStatus != store.CandApplied || r.SkipReason != "" {
 		t.Fatalf("正收益留档不符: %+v", r)
 	}
 	if r := actions[idNeg]; r.Action != store.AutoActRejected || r.NewStatus != store.CandRejected {
@@ -180,22 +186,23 @@ func TestAutoAdjudicateDryRunApplyAndIdempotent(t *testing.T) {
 	if r := actions[idZero]; r.Action != store.AutoActSkipped || r.SkipReason != store.SkipReasonZero {
 		t.Fatalf("零收益留档不符: %+v", r)
 	}
-	// 4) 同批次重放：成功留档全部幂等跳过，状态/留档不变。
+	// 4) 同批次重放：成功决策（approved/rejected）幂等跳过；skipped 留档不锁死重裁，
+	// 0 收益候选重新判 skipped，人工锁候选仍只读跳过；状态/留档行数不变。
 	sum2, err := runAutoAdjudicate(f.db, autoAdjudicateOptions{BatchID: "batch-D", DataDir: f.dir})
 	if err != nil {
 		t.Fatalf("重放: %v", err)
 	}
-	if sum2.Idempotent != 3 || sum2.Approved != 0 || sum2.Applied != 0 || sum2.Rejected != 0 || sum2.Errors != 0 {
+	if sum2.Idempotent != 2 || sum2.Skipped != 2 || sum2.Approved != 0 || sum2.Applied != 0 || sum2.Rejected != 0 || sum2.Errors != 0 {
 		t.Fatalf("重放幂等计数不符: %+v", sum2)
 	}
-	if cPos2, _ := f.db.CandidateByID(idPos); cPos2.Status != store.CandApproved || cPos2.AutoDecision != store.CandAutoApproved {
+	if cPos2, _ := f.db.CandidateByID(idPos); cPos2.Status != store.CandApplied || cPos2.AutoDecision != store.CandAutoApproved {
 		t.Fatalf("重放不应二次推进: %+v", cPos2)
 	}
 	if rows2, _ := f.db.ListAutoDecisions("batch-D"); len(rows2) != 3 {
 		t.Fatalf("重放不应新增留档行: %d", len(rows2))
 	}
 	// 5) 其它批次不在本次范围（不计入报表）。
-	other := f.seedProofCandidate(t, "d1rule", 0.05, "batch-other")
+	other := f.seedProofCandidate(t, "factor", 0.05, "batch-other")
 	sum3, err := runAutoAdjudicate(f.db, autoAdjudicateOptions{BatchID: "batch-D", DataDir: f.dir})
 	if err != nil {
 		t.Fatalf("带其它批次候选重跑: %v", err)
@@ -228,7 +235,7 @@ func TestAutoAdjudicatePreconditionsBlock(t *testing.T) {
 
 	// verdict=warn 阻断整批。
 	fw := seedAutoAdjFixture(t, true, "ok", "warn")
-	fw.seedProofCandidate(t, "d1rule", 0.02, "b")
+	fw.seedProofCandidate(t, "factor", 0.02, "b")
 	if _, err := runAutoAdjudicate(fw.db, autoAdjudicateOptions{BatchID: "b", DataDir: fw.dir}); err == nil {
 		t.Fatal("verdict=warn 应阻断")
 	}
@@ -238,35 +245,35 @@ func TestAutoAdjudicatePreconditionsBlock(t *testing.T) {
 
 	// shadow mismatch 阻断整批。
 	fm := seedAutoAdjFixture(t, true, "mismatch", "ok")
-	fm.seedProofCandidate(t, "d1rule", 0.02, "b")
+	fm.seedProofCandidate(t, "factor", 0.02, "b")
 	if _, err := runAutoAdjudicate(fm.db, autoAdjudicateOptions{BatchID: "b", DataDir: fm.dir}); err == nil {
 		t.Fatal("shadow mismatch 应阻断")
 	}
 
 	// shadow 为空（从未做影子对账）阻断整批。
 	fe := seedAutoAdjFixture(t, true, "", "ok")
-	fe.seedProofCandidate(t, "d1rule", 0.02, "b")
+	fe.seedProofCandidate(t, "factor", 0.02, "b")
 	if _, err := runAutoAdjudicate(fe.db, autoAdjudicateOptions{BatchID: "b", DataDir: fe.dir}); err == nil {
 		t.Fatal("shadow_status 为空应阻断")
 	}
 
 	// shadow unavailable 允许（记 SLA 缺口但不阻断）。
 	fu := seedAutoAdjFixture(t, true, "unavailable", "ok")
-	id := fu.seedProofCandidate(t, "d1rule", 0.02, "b")
+	id := fu.seedProofCandidate(t, "factor", 0.02, "b")
 	sum, err := runAutoAdjudicate(fu.db, autoAdjudicateOptions{BatchID: "b", DataDir: fu.dir})
 	if err != nil {
 		t.Fatalf("shadow unavailable 不应阻断: %v", err)
 	}
-	if sum.Approved != 1 {
+	if sum.Applied != 1 {
 		t.Fatalf("应完成 1 条自动通过: %+v", sum)
 	}
-	if c, _ := fu.db.CandidateByID(id); c.Status != store.CandApproved {
+	if c, _ := fu.db.CandidateByID(id); c.Status != store.CandApplied {
 		t.Fatalf("候选未通过: %+v", c)
 	}
 
 	// 缺审计记录（verdict="" 不落审计）阻断整批。
 	fn := seedAutoAdjFixture(t, true, "ok", "")
-	fn.seedProofCandidate(t, "d1rule", 0.02, "b")
+	fn.seedProofCandidate(t, "factor", 0.02, "b")
 	if _, err := runAutoAdjudicate(fn.db, autoAdjudicateOptions{BatchID: "b", DataDir: fn.dir}); err == nil {
 		t.Fatal("缺当前正式 full 审计应阻断")
 	}
@@ -333,7 +340,8 @@ func TestAutoAdjudicateQualityGates(t *testing.T) {
 	f := seedAutoAdjFixture(t, true, "ok", "ok")
 	mk := func(mut func(*store.CandidateBacktestProof), reason string) int64 {
 		id, err := f.db.SaveCandidate(&store.Candidate{
-			Kind: "d1rule", Status: store.CandProposed, AvgExcess: 0.02, Horizon: 5, Reason: reason,
+			Kind: "factor", Status: store.CandProposed, AvgExcess: 0.02, Horizon: 5, Reason: reason,
+			Factors: `["RDRatio"]`, Weights: `{"weights":{"RDRatio":1.0},"directions":{"RDRatio":1},"buy_threshold":70}`,
 		})
 		if err != nil {
 			t.Fatalf("SaveCandidate: %v", err)
@@ -368,7 +376,7 @@ func TestAutoAdjudicateQualityGates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if sum.Approved != 2 || sum.Skipped != 9 || sum.Errors != 0 {
+	if sum.Applied != 2 || sum.Skipped != 9 || sum.Errors != 0 {
 		t.Fatalf("质量门槛计数不符: approved=%d skipped=%d errors=%d", sum.Approved, sum.Skipped, sum.Errors)
 	}
 	skipByID := map[int64]string{}
@@ -399,7 +407,7 @@ func TestAutoAdjudicateQualityGates(t *testing.T) {
 	}
 	for _, id := range []int64{idOK, idNoTag} {
 		c, _ := f.db.CandidateByID(id)
-		if c.Status != store.CandApproved || c.AutoDecision != store.CandAutoApproved {
+		if c.Status != store.CandApplied || c.AutoDecision != store.CandAutoApproved {
 			t.Fatalf("合格候选 #%d 应自动通过: %+v", id, c)
 		}
 	}
@@ -420,5 +428,118 @@ func TestAutoAdjudicateQualityGates(t *testing.T) {
 	}
 	if skipRows != 9 {
 		t.Fatalf("跳过留档数=%d 期望 9", skipRows)
+	}
+}
+
+// seedNonFactorCandidate §445：种一条非 factor 候选并挂一份可变的回放证据任务。
+func (f *autoAdjFixture) seedNonFactorCandidate(t *testing.T, kind, factors string, mutate func(*research.CandidateEvidence)) int64 {
+	t.Helper()
+	params := `{}`
+	if kind == "pattern" {
+		params = `{}`
+	}
+	id, err := f.db.SaveCandidate(&store.Candidate{
+		Kind: kind, Status: store.CandProposed, Factors: factors, Weights: "{}", Params: params, Horizon: 5,
+	})
+	if err != nil {
+		t.Fatalf("SaveCandidate: %v", err)
+	}
+	ev := &research.CandidateEvidence{
+		CandidateID:         id,
+		AdjBasisCurrent:     f.basis.Tag,
+		WindowStart:         "2025-07-01",
+		WindowEnd:           "2026-06-30",
+		NOOS:                80,
+		MinTriggers:         research.EvidenceMinTriggers,
+		ExpectancyOOSPct:    0.2,
+		TOOS:                3.6,
+		DSROOS:              0.97,
+		TestedCombos:        5,
+		PValueBonf:          0.01,
+		SharpeOOS:           2.5,
+		MDDOOS:              8,
+		CalmarOOS:           1.2,
+		Expectancy2xCostPct: 0.12,
+		CorrExisting:        0.3,
+		WFE:                 0.8,
+		OOSStart:            "2026-01-01",
+		OOSEnd:              "2026-05-01",
+		PBO:                 0.1,
+		TrialsPrescreen:     1,
+		TrialsGreedy:        1,
+		TrialsCoord:         1,
+		TrialsRounds:        1,
+		VerifyOK:            boolPtrAutoAdj(true),
+		ParetoOK:            boolPtrAutoAdj(true),
+		WinRate:             55,
+		ProfitFactor:        1.5,
+	}
+	if mutate != nil {
+		mutate(ev)
+	}
+	body, merr := json.Marshal(ev)
+	if merr != nil {
+		t.Fatalf("marshal evidence: %v", merr)
+	}
+	tid, terr := f.db.EnqueueResearchTask(&store.ResearchTask{
+		Type: store.TaskBacktestStrategy, RefID: id, Status: store.TaskDone,
+		ResultNum: ev.TOOS, ResultText: string(body), Payload: `{"candidate_id":1}`,
+	})
+	if terr != nil {
+		t.Fatalf("EnqueueResearchTask: %v", terr)
+	}
+	_ = tid
+	return id
+}
+
+// boolPtrAutoAdj 局部布尔指针（避免依赖测试文件外 helper）。
+func boolPtrAutoAdj(v bool) *bool { return &v }
+
+// TestAutoAdjudicateNonFactorEligibility §445 E4/E8/E10：非 factor 走证据包资格闸（不借用 B4 run_id），
+// 证据陈旧/低样本/holdout 复用/校正缺失/成本转负/高相关均跳过并留细因，合格 pattern 自动通过并落盘。
+func TestAutoAdjudicateNonFactorEligibility(t *testing.T) {
+	f := seedAutoAdjFixture(t, true, "ok", "ok")
+	patternFactors := `[{"factor":"RDRatio","min":1}]`
+	good := f.seedNonFactorCandidate(t, "pattern", patternFactors, nil)
+	staleID := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.CandidateID = 999999 })
+	oldBasis := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.AdjBasisCurrent = "hfq-forward-fill-1" })
+	lowN := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.NOOS = 5 })
+	holdout := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.HoldoutUsed = true })
+	badP := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.PValueBonf = 0 })
+	badCost := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.Expectancy2xCostPct = 0 })
+	corr := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.CorrExisting = 0.95; e.IncSharpe = 0 })
+	neg := f.seedNonFactorCandidate(t, "pattern", patternFactors, func(e *research.CandidateEvidence) { e.TOOS = -0.5 })
+
+	// 中文：执行一轮自动裁决并汇总结果，用于断言 skipped 细因、拒绝细因与应用动作。
+	sum, err := runAutoAdjudicate(f.db, autoAdjudicateOptions{DataDir: f.dir})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	byID := map[int64]autoAdjudicateItem{}
+	for _, it := range sum.Items {
+		byID[it.CandidateID] = it
+	}
+	expectSkip := map[int64]string{
+		staleID: "evidence_stale", oldBasis: "evidence_stale", lowN: "insufficient_triggers",
+		holdout: "holdout_reused", badP: "mcc_not_significant", badCost: "cost_2x_negative",
+		corr: "redundant_correlation",
+	}
+	for id, want := range expectSkip {
+		it := byID[id]
+		if it.Action != store.AutoActSkipped || it.Reason != want {
+			t.Fatalf("候选 #%d 跳过细因=%q action=%q 期望 %q skipped", id, it.Reason, it.Action, want)
+		}
+	}
+	if it := byID[neg]; it.Action != store.AutoActRejected || it.Reason != "core_metric_below_gate" {
+		t.Fatalf("负 t_oos pattern 应驳回并留细因: %+v", it)
+	}
+	if it := byID[good]; it.Action != store.AutoActApplied {
+		t.Fatalf("合格 pattern 应应用: %+v", it)
+	}
+	if c, _ := f.db.CandidateByID(good); c.Status != store.CandApplied || c.AutoDecision != store.CandAutoApproved {
+		t.Fatalf("合格 pattern 状态不对: %+v", c)
+	}
+	if c, _ := f.db.CandidateByID(neg); c.Status != store.CandRejected || c.AutoDecision != store.CandAutoRejected {
+		t.Fatalf("负 t_oos pattern 状态不对: %+v", c)
 	}
 }

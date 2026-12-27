@@ -150,6 +150,8 @@ type Server struct {
 
 	researchDB  *store.DB // B5 研究候选库（optimize 产出入库；web 审批读写）
 	researchDir string    // B5 应用目录（applied_rules.json 落盘处）
+	// libraryReloadHook 包内测试缝（生产恒 nil）：替换 reloadLibraries 真实重载以计数调用次数。
+	libraryReloadHook func() error
 
 	// §ADJ-OPS（2026-12-26）复权数据质量指标导出缓存（15s TTL；SetResearch 时失效）。
 	adjMetrics adjMetricsExporter
@@ -820,6 +822,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/research/sector-quadrant/obs", s.permMiddleware(auth.PermResearchApprove, s.handleSectorQuadrantObs))
 	s.mux.HandleFunc("GET /api/research/sector-quadrant/evals", s.permMiddleware(auth.PermResearchApprove, s.handleSectorQuadrantEvals))
 	s.mux.HandleFunc("GET /api/research/sector-quadrant/shadow", s.permMiddleware(auth.PermResearchApprove, s.handleSectorQuadrantShadow))
+	s.mux.HandleFunc("POST /api/research/candidates/batch", s.permMiddleware(auth.PermResearchApprove, s.handleResearchCandidatesBatch))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/approve", s.permMiddleware(auth.PermResearchApprove, s.handleResearchApprove))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/reject", s.permMiddleware(auth.PermResearchApprove, s.handleResearchReject))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/grayscale", s.permMiddleware(auth.PermResearchApprove, s.handleResearchGrayscale))

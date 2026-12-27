@@ -7,8 +7,40 @@ HOST="${1:-gz}"
 FAILED=0
 fail() { echo "--- FAIL: verify_adj_rerun_hardening_gz $*"; FAILED=1; }
 
+# §440 真源：本地 DEPLOY_MANIFEST.json 与其列出的仓库副本必须逐字节一致（本地 sha256 自检）。
+# 远端哈希用 Python hashlib.sha256 计算，与 sha256sum 等价；漂移时打印 DRIFT 诊断并判失败。
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+MANIFEST="$REPO_ROOT/deploy/gz-ubuntu/scripts/DEPLOY_MANIFEST.json"
+if ! EXPECTED_B64=$(python3 - "$MANIFEST" "$REPO_ROOT/deploy/gz-ubuntu/scripts" 2>&1 <<'PY'
+import base64, hashlib, json, os, sys
+manifest, repo_dir = sys.argv[1], sys.argv[2]
+with open(manifest, encoding="utf-8") as f:
+    data = json.load(f)
+files = data.get("files") or []
+if len(files) != 2:
+    raise SystemExit("DEPLOY_MANIFEST files 数量异常: %d" % len(files))
+expected = {}
+for it in files:
+    src, dst, want = it.get("src", ""), it.get("dst", ""), it.get("sha256", "")
+    path = os.path.join(repo_dir, src)
+    try:
+        with open(path, "rb") as fh:
+            got = hashlib.sha256(fh.read()).hexdigest()
+    except OSError as e:
+        raise SystemExit("repo 文件不可读: %s (%s)" % (path, e))
+    if got != want:
+        raise SystemExit("DRIFT(local manifest): %s manifest=%s repo=%s" % (dst, want, got))
+    expected[dst] = want
+print(base64.b64encode(json.dumps(expected, sort_keys=True).encode()).decode())
+PY
+); then
+  fail "本地 DEPLOY_MANIFEST 校验失败：${EXPECTED_B64}"
+  exit 1
+fi
+
 PY=$(cat <<'PY'
-import json, subprocess, sys, urllib.request
+import base64, hashlib, json, subprocess, sys, urllib.request
 DRV = "/var/lib/quant-trading-v2/scripts/adj_full_rerun_20261227.py"
 STATUS = "/var/log/adj-rerun/STATUS.json"
 BATCH = "adj-rerun-20261227-9c240a7e"
@@ -24,6 +56,18 @@ except OSError as e:
 for tok in ("GOMEMLIMIT", "GOGC", '"finished_steps"', "stderr=subprocess.STDOUT", "stdout=f", "--resume-from"):
     chk(tok in src, "drv:" + tok)
 chk("p.stderr[-1200:]" not in src or "if capture" in src, "drv:stderr_none_guard")
+# §440：远端两份脚本 sha256 必须与本地 DEPLOY_MANIFEST.json（即仓库真源）一致。
+for dst, want in sorted(json.loads(base64.b64decode(EXPECTED_B64)).items()):
+    try:
+        with open(dst, "rb") as fh:
+            got = hashlib.sha256(fh.read()).hexdigest()
+    except OSError as e:
+        got = "READ_ERROR:" + str(e)
+    if got != want:
+        print("DRIFT(remote sha256): %s manifest=%s remote=%s" % (dst, want, got))
+        chk(False, "sha256_manifest:" + dst.rsplit("/", 1)[-1])
+    else:
+        print("HASH_OK: %s sha256=%s" % (dst, got))
 try:
     with open(STATUS, encoding="utf-8") as f:
         st = json.load(f)
@@ -58,6 +102,9 @@ except Exception as e:
 print("ADJ_RERUN_HARDEN_GZ_OK=1" if not bad else "ADJ_RERUN_HARDEN_GZ_BAD=" + ",".join(bad))
 PY
 )
+# 把本地 manifest 期望哈希（base64）注入远端只读检查脚本
+PY="EXPECTED_B64 = \"${EXPECTED_B64}\"
+${PY}"
 B64=$(printf '%s' "$PY" | base64 | tr -d '\n')
 REMOTE=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" \
     "python3 -c \"import base64;exec(base64.b64decode('$B64'))\"" 2>&1)

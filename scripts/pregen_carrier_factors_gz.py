@@ -626,7 +626,9 @@ def fetch_limit_stats_history(day, lookback=20):
     只读 trade_date < day（盘前不含当日 bake_day）最近 lookback 个交易日；
     缺表/空返回 {}（键不写）；逐列去空（null 不补 0）。产出：
     fuyao_seal_rate_history / fuyao_promo_two_history / fuyao_promo_three_history /
-    fuyao_seal_rate_day（最新有 seal_rate 的交易日）。
+    fuyao_seal_rate_day（最新有 seal_rate 的交易日）/
+    fuyao_seal_rate_now（§FUYAO-EMO-SEAL-NOW 2026-12-27：最新 seal_rate 数值，
+    仅有限值才写，NaN/Inf 不写键保持弃权；与 history[-1] 同值、与 day 同锚）。
     """
     rows = _q("SELECT trade_date, seal_rate, promo_two, promo_three "
               "FROM ths_limit_up_stats_daily WHERE trade_date<? "
@@ -641,6 +643,10 @@ def fetch_limit_stats_history(day, lookback=20):
     if seal:
         out["fuyao_seal_rate_history"] = [v for _d, v in seal]
         out["fuyao_seal_rate_day"] = seal[-1][0]
+        # §FUYAO-EMO-SEAL-NOW（2026-12-27）：保留日期串作出处，另写载体可消费的数值键。
+        # 仅当最新值有限（math.isfinite）才写；NaN/Inf 缺键 ⇒ 载体侧 _as_number 弃权（fail-closed）。
+        if math.isfinite(float(seal[-1][1])):
+            out["fuyao_seal_rate_now"] = float(seal[-1][1])
     if p2:
         out["fuyao_promo_two_history"] = p2
     if p3:

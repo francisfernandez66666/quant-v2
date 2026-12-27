@@ -1,0 +1,41 @@
+{
+  "schema": "adj-rerun-scripts-deploy-manifest-v1",
+  "provenance": {
+    "source_host": "gz",
+    "source_dir": "/var/lib/quant-trading-v2/scripts",
+    "retrieval_date": "2026-12-27",
+    "note": "远端原件只读回收（未修改远端）；仓库副本与远端原件逐字节一致，因此 manifest 的 sha256 同时等于远端原件哈希。回收元数据仅为审计记录，不写入被部署脚本内容。"
+  },
+  "files": [
+    {
+      "src": "adj_full_rerun_20261227.py",
+      "dst": "/var/lib/quant-trading-v2/scripts/adj_full_rerun_20261227.py",
+      "mode": "0755",
+      "owner": "root:root",
+      "sha256": "b929939cd6eefd07988ed1c06eaf91dc04814f68d377b7148342bc3f41999320",
+      "sha256_origin": "remote_original_byte_identical",
+      "remote_original_sha256": "b929939cd6eefd07988ed1c06eaf91dc04814f68d377b7148342bc3f41999320",
+      "remote_stat": {
+        "mode": "0755",
+        "owner": "root:root",
+        "size": 18237,
+        "mtime": 1798363756
+      }
+    },
+    {
+      "src": "adj_rerun_notify_watch.py",
+      "dst": "/var/lib/quant-trading-v2/scripts/adj_rerun_notify_watch.py",
+      "mode": "0755",
+      "owner": "root:root",
+      "sha256": "4bdc8e82c2940dc8d0edaf4d72a67726bbeec5b104b895bfdda93a888bac99df",
+      "sha256_origin": "remote_original_byte_identical",
+      "remote_original_sha256": "4bdc8e82c2940dc8d0edaf4d72a67726bbeec5b104b895bfdda93a888bac99df",
+      "remote_stat": {
+        "mode": "0755",
+        "owner": "root:root",
+        "size": 11380,
+        "mtime": 1798364171
+      }
+    }
+  ]
+}

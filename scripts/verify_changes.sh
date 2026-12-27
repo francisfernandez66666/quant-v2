@@ -12290,7 +12290,7 @@ esac
 CNT113=$((CNT113 + 1))
 IMP113=$(grep -rlF "utils/staleGuard.js" web/src/pages web/src/components 2>/dev/null | grep -c . || true)
 min113 '§P2-I N2：import 守卫的文件数（派生而不是点名；低于轮询页下界＝有人把整批 import 删了）' "$IMP113" "$(jget113 floors_pollPages)"
-eqr113 "$RES113" 'isStale\(t' 13 'N4：判污调用点在位（只 begin 不 isStale＝半边守卫；2026-10-09 预演实测 10 处＝Research 一页多个守卫实例各自的判污点，改名或删调用即红；2026-10-24 研究进度重试增加 3 处同 token 判污，计数同步 10→13）'
+eqr113 "$RES113" 'isStale\(t' 16 'N4：判污调用点在位（只 begin 不 isStale＝半边守卫；2026-10-09 预演实测 10 处＝Research 一页多个守卫实例各自的判污点，改名或删调用即红；2026-10-24 研究进度重试增加 3 处同 token 判污，计数同步 10→13；2026-12-28 候选审批/筛选/批量新增 3 处守卫判污，计数同步 13→16）'
 SNAP113 7
 
 # ── ⑧ §P2-J 台账与红条：单实现 testid + 派生接入面 + Paper 六枚角标 ──
@@ -13387,12 +13387,12 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 239 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
-eqkey115 CALLPATH_DERIVED 193 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
-eqkey115 CALLSITES_DERIVED 198 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
+eqkey115 ROUTES_DERIVED 240 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
+eqkey115 CALLPATH_DERIVED 194 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
+eqkey115 CALLSITES_DERIVED 199 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 239 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 COVERED_BY_WEB 193 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
+eqkey115 LEDGER_ROWS 240 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 COVERED_BY_WEB 194 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
 eqkey115 UNCALLED 46 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
@@ -13464,8 +13464,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 239 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 LEDGER_ROWS 239 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 ROUTES_DERIVED 240 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 LEDGER_ROWS 240 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -33974,7 +33974,7 @@ d = json.loads(raw)
 got = set(d["consumed_by_event"].keys())
 # §SELL-OBS-HOTRELOAD 有意新增 sell_obs_snapshot（同日观察窗快照上行）。
 # §MINUTE-K-BOX（2026-12-22 P4）有意新增 minute_bars（盒端 1m->5m 分钟 K 上行）。
-want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "sell_obs_snapshot", "trade"}
+want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "rule_shadow_hits", "sell_obs_snapshot", "trade"}
 assert got == want, "consumed_by_event 事件集变了：" + str(sorted(got ^ want))
 for bad in ("market_flow", "flow_money", "flow_resilience"):
     assert bad not in raw, "负锁：资金流不许新增上行事件 " + bad
@@ -39725,6 +39725,21 @@ want = {"break_down": "live", "double_bump": "live", "dragon": "live", "dragon_r
         "factor_composite": "live", "good_news_fade": "live", "high_churn": "live",
         "leader_decay": "live", "leader_decay_v2": "live", "pattern_template": "shadow",
         "n_shape": "live"}
+# §APPROVED-SWITCH-AUTOBAKE（§446）：因子白名单条目逐条写入条目级 arm；
+# 未显式指定时缺省 live，shadow:true 视为 shadow，off 保留。逐条对齐且禁止多余键。
+for r in p.get("factor_rules") or []:
+    rid = r.get("id")
+    if not rid:
+        continue
+    av = r.get("rule_arm")
+    if av == "off":
+        want[rid] = "off"
+    elif av == "shadow" or r.get("shadow") is True:
+        want[rid] = "shadow"
+    elif av in ("live", "shadow", "off"):
+        want[rid] = av
+    else:
+        want[rid] = "live"
 assert arm == want, "rule_arm drifted: %s" % arm
 codes = p.get("signal_codes") or {}
 assert len(codes) == 17, "signal_codes key count %d != 17" % len(codes)
@@ -42109,7 +42124,7 @@ go test ./internal/server -run 'TestKnownStrategyCarrierSupport' -count=1 >/dev/
 CNT356=$((CNT356 + 1))
 python3 - <<'PY' || fail356 "账号级下发/哈希/方向/发布后落盘锁缺失"
 import pathlib
-cd = pathlib.Path("internal/server/carrier_dirty.go").read_text(encoding="utf-8")
+cd = pathlib.Path("internal/server/carrier_dirty.go").read_text(encoding="utf-8") + "\n" + pathlib.Path("internal/carrier/dirty.go").read_text(encoding="utf-8")
 assert "carrier_effective_hash" in cd, "缺 carrier_effective_hash 读写"
 assert "carrier_pending_hash" in cd, "缺 pending hash 幂等标记"
 assert "carrier_pending_direction" in cd, "缺 per-account 方向文件"
@@ -44203,8 +44218,8 @@ PY
 # ⑬ 台账一致性（主仓读数）
 CNT368=$((CNT368 + 1))
 OUT368=$(python3 scripts/contract_ledger_check.py 2>&1) || fail368 "§368 ⑬ 台账核对器非零"
-for kv in 'ROUTES_DERIVED=239' 'CALLSITES_DERIVED=198' 'CALLPATH_DERIVED=193' \
-          'LEDGER_ROWS=239' 'COVERED_BY_WEB=193' 'UNCALLED=46' 'STALE_LINENO=0' \
+for kv in 'ROUTES_DERIVED=240' 'CALLSITES_DERIVED=199' 'CALLPATH_DERIVED=194' \
+          'LEDGER_ROWS=240' 'COVERED_BY_WEB=194' 'UNCALLED=46' 'STALE_LINENO=0' \
           'BROKEN_EVIDENCE=0' 'LEDGER_CHECK=GREEN'; do
     grep_q "$kv" OUT368 F || fail368 "§368 ⑬ 台账缺 $kv"
 done
@@ -46079,7 +46094,7 @@ python3 - <<'PY' || fail396 "分钟K契约三面错（§396 ②）"
 import json
 from pathlib import Path
 doc = json.loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
-assert doc["updated"] == "2026-12-22"
+assert doc["updated"] == "2026-12-27"
 assert set(doc["consumed_by_event"]["minute_bars"]) == {"scale", "rows", "strategy_version"}
 assert set(doc["report_uplink_emitted_fields"]["minute_bars"]) == {
     "type", "user_id", "scale", "strategy_version", "rows"}
@@ -46120,7 +46135,7 @@ assert "minuteBarsMaxRows      = 64" in f
 assert "minuteBarsMaxRowBars   = 48" in f
 assert "minuteBarsMaxEventBars = 3072" in f
 assert "MINUTE_INGEST uid=%s day=%s codes=%d bars=%d written=%d discarded=%d" in f
-assert "os.Rename" in f and "0o600" in f and "syscall.Flock" in f
+assert "os.Rename" in f and "0o600" in f and "filelock.Lock(" in f
 assert "future_day" in f and "stale_day" in f and "duplicate_bar" in f
 PY
 
@@ -48232,7 +48247,7 @@ grep_q 'func TestBoxActivation09LogsNoSecrets' T408_LOGS F || fail408 "缺 LogsN
 # ④ 台账与硬编码读数同步
 CNT408=$((CNT408 + 1))
 LED408=$(python3 scripts/contract_ledger_check.py 2>&1) || fail408 "contract_ledger_check.py 非零：${LED408}"
-for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=239' 'LEDGER_ROWS=239' 'UNCALLED=46' \
+for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=240' 'LEDGER_ROWS=240' 'UNCALLED=46' \
 	'STALE_LINENO=0' 'BROKEN_EVIDENCE=0'; do
 	grep_q "$kv" LED408 F || fail408 "台账核对输出缺：${kv}"
 done
@@ -48243,18 +48258,18 @@ from pathlib import Path
 s = Path(sys.argv[1]).read_text(encoding="utf-8")
 lines = s.splitlines()
 eq = [l for l in lines if l.startswith("eqkey115 ")]
-ok = any("eqkey115 ROUTES_DERIVED 239 " in l for l in eq) and \
-     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 239 " in l) >= 2 and \
-     any("eqkey115 LEDGER_ROWS 239 " in l for l in eq) and \
+ok = any("eqkey115 ROUTES_DERIVED 240 " in l for l in eq) and \
+     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 240 " in l) >= 2 and \
+     any("eqkey115 LEDGER_ROWS 240 " in l for l in eq) and \
      any("eqkey115 UNCALLED 46 " in l for l in eq)
 idx = None
 for i, l in enumerate(lines):
-    if l.startswith("for kv in 'ROUTES_DERIVED=239'"):
+    if l.startswith("for kv in 'ROUTES_DERIVED=240'"):
         idx = i
         break
 block = "\n".join(lines[idx:idx + 4]) if idx is not None else ""
-for kv in ("'ROUTES_DERIVED=239'", "'CALLSITES_DERIVED=198'", "'CALLPATH_DERIVED=193'",
-           "'LEDGER_ROWS=239'", "'COVERED_BY_WEB=193'", "'UNCALLED=46'",
+for kv in ("'ROUTES_DERIVED=240'", "'CALLSITES_DERIVED=199'", "'CALLPATH_DERIVED=194'",
+           "'LEDGER_ROWS=240'", "'COVERED_BY_WEB=194'", "'UNCALLED=46'",
            "'STALE_LINENO=0'", "'BROKEN_EVIDENCE=0'"):
     ok = ok and (kv in block)
 print("LEDGER_SYNC408_OK=1" if ok else "LEDGER_SYNC408_BAD")
@@ -50727,7 +50742,7 @@ pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
 lsh = block_between(pre, "def fetch_limit_stats_history(", "def fetch_fuyao_hotlist_snapshot(")
 for tok in ("fuyao_seal_rate_history", "fuyao_promo_two_history",
             "fuyao_promo_three_history", "fuyao_seal_rate_day",
-            "trade_date<?"):
+            "fuyao_seal_rate_now", "trade_date<?"):
     chk(tok in lsh, "limit_stats_history:" + tok)
 hs = block_between(pre, "def fetch_fuyao_hotlist_snapshot(", "def _fuyao_fin_pit(")
 for tok in ('params.get("fuyao_hotlist_enabled")', "fuyao_hot_rank",
@@ -50768,8 +50783,8 @@ bc = block_between(qmt, "def build_context(", "\ndef ")
 for key in ("fuyao_news_count", "fuyao_news_neg", "fuyao_news_notice",
             "fuyao_news_day", "fuyao_seal_rate_history",
             "fuyao_promo_two_history", "fuyao_promo_three_history",
-            "fuyao_seal_rate_day", "fuyao_hot_rank", "fuyao_hot_rank_chg",
-            "fuyao_hot_rank_day"):
+            "fuyao_seal_rate_day", "fuyao_seal_rate_now", "fuyao_hot_rank",
+            "fuyao_hot_rank_chg", "fuyao_hot_rank_day"):
     chk(('"%s": pre.get("%s")' % (key, key)) in bc, "build_context:" + key)
 print("FUYAO418_SRC_OK=1" if ok else "FUYAO418_SRC_BAD")
 PY
@@ -50798,9 +50813,9 @@ def chk(cond, label):
 
 for k in ("fuyao_news_count", "fuyao_news_neg", "fuyao_seal_rate_history",
           "fuyao_promo_two_history", "fuyao_promo_three_history",
-          "fuyao_seal_rate_day", "fuyao_hot_rank", "fuyao_hot_rank_chg"):
+          "fuyao_seal_rate_now", "fuyao_hot_rank", "fuyao_hot_rank_chg"):
     chk(k in rf.CTX_KEYS, "ctx_keys:" + k)
-for k in ("fuyao_news_notice", "fuyao_news_day", "fuyao_hot_rank_day"):
+for k in ("fuyao_news_notice", "fuyao_news_day", "fuyao_hot_rank_day", "fuyao_seal_rate_day"):
     chk(k not in rf.CTX_KEYS, "ctx_keys_derived_excludes:" + k)
 for fid in ("emo_seal_rate", "emo_promo_two", "emo_promo_three"):
     chk(rf.FACTOR_LIBRARY[fid]["kind"] == "series", "kind_series:" + fid)
@@ -50824,8 +50839,10 @@ chk(params["fuyao_hotlist_max_age_days"] == 0, "hotlist_age_zero")
 chk(params["fuyao_hotlist_bands"] == {}, "hotlist_bands_empty")
 p = dict(rf.PARAMS_TEMPLATE)
 chk(rf.factor_input(p, {"fuyao_hot_rank": 5.0}, "HotRank") is None, "empty_band_hotrank_none")
-chk(rf.factor_input(p, {"fuyao_seal_rate_day": 0.7}, "emo_seal_rate_now") is None,
+chk(rf.factor_input(p, {"fuyao_seal_rate_now": 0.7}, "emo_seal_rate_now") is None,
     "empty_band_emoonly_none")
+chk(rf.factor_input(p, {"fuyao_seal_rate_day": 0.7}, "emo_seal_rate_now") is None,
+    "old_day_string_key_never_scores")
 p["fuyao_hotlist_bands"] = {"HotRank": {"min": 1, "max": 10}}
 got = rf.factor_input(p, {"fuyao_hot_rank": 5.0}, "HotRank")
 chk(isinstance(got, dict) and got.get("score") == 1.0, "band_score_route")
@@ -51797,9 +51814,45 @@ grep -qF "'自动驳回" web/src/pages/ResearchPanels.jsx web/src/pages/Research
 grep -qF '审批并应用' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx >/dev/null 2>&1 || grep -qF '审批并应用' web/src/pages/Research.jsx web/src/pages/*.jsx >/dev/null 2>&1 || f429 "人工审批按钮被删除（必须保留）"
 grep -qF '驳回' web/src/pages/Research.jsx web/src/pages/ResearchPanels.jsx >/dev/null 2>&1 || f429 "人工驳回按钮被删除（必须保留）"
 [ -f web/src/__tests__/research_auto_decision.test.jsx ] || f429 "缺前端自动裁决测试"
-N429_GO=$(go test ./internal/research/ ./cmd/research/ ./internal/store/ ./internal/server/ -list '^Test(AutoAdjudicate|CandidateBacktestProof|DecideCandidate|ResearchDecision)' 2>&1 | grep -c '^Test' || true)
-[ "${N429_GO:-0}" -ge 4 ] || f429 "自动审批 Go 用例缺失（-list 计数=${N429_GO:-0}）"
-go test -count=1 ./internal/research/ ./cmd/research/ ./internal/store/ ./internal/server/ -run 'TestAutoAdjudicate|TestCandidateBacktestProof|TestDecideCandidate|TestResearchDecision' >/tmp/b429_go.log 2>&1 || { tail -30 /tmp/b429_go.log; f429 "自动审批 Go 测试失败"; }
+# §NONFACTOR-CORE-METRIC（§445/§429 路径 A）：唯一分派入口 + 禁止跨指标串列 + 函数体射程判据。
+DISPATCH429=$(grep -nF 'AutoDecisionForCandidate(' cmd/research/auto_adjudicate.go | grep -v ':[0-9]*:[[:space:]]*//' || true)
+DISPATCH_N429=$(printf '%s\n' "$DISPATCH429" | grep -c . || true)
+[ "${DISPATCH_N429:-0}" = "1" ] || f429 "auto_adjudicate 必须恰有 1 处 AutoDecisionForCandidate( 分派调用（实际 ${DISPATCH_N429:-0}）"
+CROSS429=$(grep -nF 'AutoDecisionForExcess(c.AvgExcess)' cmd/research/auto_adjudicate.go | grep -v ':[0-9]*:[[:space:]]*//' || true)
+if grep_q '.' CROSS429; then f429 "auto_adjudicate 仍绕过总入口直连 AutoDecisionForExcess(c.AvgExcess)"; fi
+NO_CROSS_METRIC429=$(python3 - <<'PY'
+from pathlib import Path
+s = Path("internal/store/candidates.go").read_text(encoding="utf-8")
+body = s.split("UpdateCandidateBacktestProof(", 1)[1].split("\n}\n", 1)[0]
+for tok in ("t_oos", "dsr_oos", "evidence"):
+    assert tok not in body, "cross metric leak: " + tok
+print("NO_CROSS_METRIC429=1")
+PY
+) || f429 "NO_CROSS_METRIC429 解析异常"
+grep_q 'NO_CROSS_METRIC429=1' NO_CROSS_METRIC429 F || f429 "UpdateCandidateBacktestProof 串入了非 factor 指标字段"
+NONFACTOR_BRANCH429=$(python3 - <<'PY'
+import re
+from pathlib import Path
+s = Path("internal/research/approval.go").read_text(encoding="utf-8")
+fn = lambda name: s.split("func " + name + "(", 1)[1].split("\n}\n", 1)[0]
+a, r = fn("AutoDecisionForExcess"), fn("AutoDecisionForNonFactor")
+ca = len(re.findall(r"AvgExcess[^\n]*[<>]", a))
+cr = len(re.findall(r"(?:TOOS|DSROOS|t_oos|DSR_oos)[^\n]*[<>]", r))
+start = s.index("func AutoDecisionForExcess(")
+aend = s.index("\n}\n", start) + 3
+rstart = s.index("func AutoDecisionForNonFactor(")
+rend = s.index("\n}\n", rstart) + 3
+outside = s[:start] + s[aend:rstart] + s[rend:]
+outside_code = "\n".join(l.split("//", 1)[0] for l in outside.splitlines())
+co = len(re.findall(r"(?:AvgExcess|TOOS|DSROOS|t_oos|DSR_oos)[^\n]*[<>]", outside_code))
+assert ca == 1 and cr == 1 and co == 0, "branch counts a=%d r=%d out=%d" % (ca, cr, co)
+print("NONFACTOR_BRANCH429=1")
+PY
+) || f429 "NONFACTOR_BRANCH429 解析异常"
+grep_q 'NONFACTOR_BRANCH429=1' NONFACTOR_BRANCH429 F || f429 "判据函数体比较次数不符（factor=1 / 非factor=1 / 体外=0）"
+N429_GO=$(go test ./internal/research/ ./cmd/research/ ./internal/store/ ./internal/server/ -list '^Test(AutoAdjudicate|CandidateBacktestProof|DecideCandidate|ResearchDecision|AutoDecision)' 2>&1 | grep -c '^Test' || true)
+[ "${N429_GO:-0}" -ge 6 ] || f429 "自动审批 Go 用例缺失（-list 计数=${N429_GO:-0}）"
+go test -count=1 ./internal/research/ ./cmd/research/ ./internal/store/ ./internal/server/ -run 'TestAutoAdjudicate|TestCandidateBacktestProof|TestDecideCandidate|TestResearchDecision|TestAutoDecision' >/tmp/b429_go.log 2>&1 || { tail -30 /tmp/b429_go.log; f429 "自动审批 Go 测试失败"; }
 ( cd web && npm test -- research_auto_decision ) >/tmp/b429_web.log 2>&1 || { tail -30 /tmp/b429_web.log; f429 "自动审批前端测试失败"; }
 if [ "$B429_FAILED" != "0" ]; then echo "--- FAIL: §AUTO-ADJUDICATE B429_FAILED"; exit 1; fi
 echo "ok - §AUTO-ADJUDICATE 守卫通过"
@@ -51858,7 +51911,7 @@ for tok in ("owner_approval_required", "factor_params_written", "applied=false",
 chk(re.search(r"Applied:\s+true", all_go) is None and len(re.findall(r"Applied:\s+false", shadow)) >= 2, "applied_false_all_sites")
 chk(re.search(r"OwnerApprovalRequired:\s+false", all_go) is None and "OwnerApprovalRequired: true" in shadow, "owner_approval_required_true")
 chk(re.search(r"FactorParamsWritten:\s+true", all_go) is None and re.search(r"FactorParamsWritten:\s+false", shadow) is not None, "factor_params_written_false")
-chk("no_writes:" in shadow and "emo_seal_rate_now_known_defect" in shadow, "notes_traced")
+chk("no_writes:" in shadow and "emo_seal_rate_now_input_fixed" in shadow, "notes_traced")
 chk("TestFuyaoShadow" in tests, "test_file")
 params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
 fkeys = sorted(k for k in params if "fuyao" in k)
@@ -52257,6 +52310,746 @@ grep_q 'FUYAO435_DOCS_OK=1' PY435_DOCS F || fail435 "§435 文档/登记断言�
 [ "${B435_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §435 §FUYAO-STAGE3-BANDS 锁通过（band/开关审批态 / 条目级 shadow / timer / 白名单一致性 / 探针 40，累计判定点 ${CNT435}）"
 echo ""
+
+# ── 436. §FUYAO-S3-SHADOW-APPROVAL（阶段 3 条目级 shadow 的合规人工审批入口）──
+echo "==> 436 §FUYAO-S3-SHADOW-APPROVAL（显式 rule_arm=shadow / 严格 body / 前端 opts.data / 载体 override）..."
+CNT436=0
+B436_FAILED=0
+fail436() {
+	echo "--- FAIL: $*"
+	B436_FAILED=1
+}
+CNT436=$((CNT436 + 1))
+PY436_SRC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+ap = Path("internal/research/apply.go").read_text(encoding="utf-8")
+al = Path("internal/research/approval.go").read_text(encoding="utf-8")
+sr = Path("internal/server/research.go").read_text(encoding="utf-8")
+api = Path("web/src/api/research.js").read_text(encoding="utf-8")
+rj = Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
+chk("func ApplyFactorRuleWithBasisAndArm(" in ap, "apply_fn")
+for tok in ("ErrRuleArmManualOnly", "ErrRuleArmConflict"):
+    chk(tok in al and tok in ap, "err:" + tok)
+chk("RuleArm string" in al, "decision_rule_arm")
+body = sr.split("func (s *Server) approveCandidate(", 1)[1].split("\n}\n", 1)[0]
+chk("http.MaxBytesReader" in body and "DisallowUnknownFields" in body, "strict_body")
+chk("opts.data" in api, "api_opts_data")
+part = api.split("export async function approveResearchCandidate", 1)[1].split("export async function", 1)[0]
+chk("opts.data" in part and "body:" not in part, "api_approve_data_only")
+chk("rule_arm: 'shadow'" in rj or 'rule_arm: "shadow"' in rj, "web_rule_arm_shadow")
+chk("data: { rule_arm: 'shadow' }" in rj or 'data: { "rule_arm": "shadow" }' in rj, "web_data_payload")
+print("SHADOW436_OK=1" if ok else "SHADOW436_BAD")
+PY
+) || fail436 "§436 静态源码锁脚本异常"
+grep_q 'SHADOW436_OK=1' PY436_SRC F || fail436 "§436 静态源码锁失败：${PY436_SRC}"
+CNT436=$((CNT436 + 1))
+GO436_LIST=$(go test -list 'TestApplyFactorRuleWithBasisAndArm|TestDecideCandidateShadowArm|TestResearchApproveShadow|TestResearchGrayscaleDoesNotAcceptArm' ./internal/research ./internal/server 2>/dev/null | grep -cE '^Test' || true)
+[ "${GO436_LIST:-0}" -ge 8 ] || fail436 "§436 Go 用例存在性校验红（期望≥8 实际 ${GO436_LIST:-0}）"
+go test -count=1 ./internal/research ./internal/server -run 'TestApplyFactorRuleWithBasisAndArm|TestDecideCandidateShadowArm|TestResearchApproveShadow|TestResearchGrayscaleDoesNotAcceptArm' >/tmp/b436_go.log 2>&1 || { tail -30 /tmp/b436_go.log; fail436 "§436 Go shadow 行为测试红"; }
+CNT436=$((CNT436 + 1))
+( cd web && npm test -- research_approve_contract ) >/tmp/b436_web.log 2>&1 || { tail -30 /tmp/b436_web.log; fail436 "§436 前端审批契约测试红"; }
+CNT436=$((CNT436 + 1))
+python3 -m pytest qmt_gateway/tests/test_fuyao_stage3_shadow_20261227.py -q >/tmp/b436_py.log 2>&1 || { tail -30 /tmp/b436_py.log; fail436 "§436 载体 shadow 回归测试红"; }
+CNT436=$((CNT436 + 1))
+PY436_KEEP=$(python3 - <<'PY'
+import json
+from pathlib import Path
+s = Path("scripts/sync_strategy_switches.py").read_text(encoding="utf-8")
+assert '"shadow"' in s and '"rule_arm"' in s, "sync passthrough weakened"
+pr = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+assert len(pr["factor_rules"]) == 47, "factor_rules count changed"
+print("SHADOW_KEEP436_OK=1")
+PY
+) || fail436 "§436 透传/47 条 factor_rules 基线异常"
+grep_q 'SHADOW_KEEP436_OK=1' PY436_KEEP F || fail436 "§436 透传或白名单基线漂移：${PY436_KEEP}"
+[ "${B436_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §436 §FUYAO-S3-SHADOW-APPROVAL 锁通过（累计判定点 ${CNT436}）"
+echo ""
+
+# ── 437. §RULE-SHADOW-HITS-CLOUD（rule_shadow_hits 云端采集与对账）──
+echo "==> 437 §RULE-SHADOW-HITS-CLOUD（盒端标记 / uplink 独立 cursor / 云端原子落盘 / 契约）..."
+CNT437=0
+B437_FAILED=0
+fail437() {
+	echo "--- FAIL: $*"
+	B437_FAILED=1
+}
+CNT437=$((CNT437 + 1))
+PY437_SRC=$(python3 - <<'PY'
+import json
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+box = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+chk('RULE_SHADOW_HITS v=1 ' in box and "_rule_shadow_hits_encode(" in box, "box_encoder")
+chk("rule_shadow_hits kind=%s n=%d" in box, "legacy_log_literal")
+chk(all(ord(c) < 128 for c in box), "box_ascii")
+up = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+for tok in ('RULE_SHADOW_HITS_TYPE = "rule_shadow_hits"', 'RULE_SHADOW_HITS_MARK = "RULE_SHADOW_HITS "', 'RULE_SHADOW_HITS_CURSOR_NAME = "rule_shadow_hits_log_state.json"', "_build_rule_shadow_hits_events", "_save_rule_shadow_hits_cursor"):
+    chk(tok in up, "uplink:" + tok)
+qr = Path("internal/server/qmt_report.go").read_text(encoding="utf-8")
+chk('case "rule_shadow_hits":' in qr and "saveRuleShadowHits(" in qr, "cloud_case")
+rh = Path("internal/server/rule_shadow_hits.go").read_text(encoding="utf-8")
+for tok in ("RULE_SHADOW_HITS", "rule_shadow_hits.json", "cntime.Now", "cntime.Loc", "time.RFC3339", "os.Rename", "sync.Map"):
+    chk(tok in rh, "cloud_file:" + tok)
+chk("time.Local" not in rh, "no_time_local")
+fields = json.loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+em = fields["report_uplink_emitted_fields"]
+cb = fields["consumed_by_event"]
+chk("rule_shadow_hits" in em and "rule_shadow_hits" in cb, "contract_type")
+chk(set(em["rule_shadow_hits"]) == {"type", "user_id", "day", "at", "strategy_version", "snapshot"}, "contract_emitted_shape")
+pr = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+chk("rule_shadow_hits" not in pr, "no_new_static_knob")
+print("HITS437_OK=1" if ok else "HITS437_BAD")
+PY
+) || fail437 "§437 静态源码锁脚本异常"
+grep_q 'HITS437_OK=1' PY437_SRC F || fail437 "§437 静态源码锁失败：${PY437_SRC}"
+CNT437=$((CNT437 + 1))
+GO437_LIST=$(go test -list '^(TestReportContract|TestRuleShadowHits|TestSellObs|TestMinuteBars)' ./internal/server 2>/dev/null | grep -cE '^(TestReportContract|TestRuleShadowHits|TestSellObs|TestMinuteBars)' || true)
+[ "${GO437_LIST:-0}" -ge 4 ] || fail437 "§437 Go 用例存在性校验红（期望≥4 实际 ${GO437_LIST:-0}）"
+go test -count=1 ./internal/server -run 'TestReportContract|TestRuleShadowHits|TestSellObs|TestMinuteBars' >/tmp/b437_go.log 2>&1 || { tail -30 /tmp/b437_go.log; fail437 "§437 云端 witness/契约 Go 测试红"; }
+CNT437=$((CNT437 + 1))
+python3 -m pytest qmt_gateway/tests/test_rule_shadow_hits_cloud_20261227.py qmt_gateway/tests/test_report_contract.py qmt_gateway/tests/test_report_uplink.py qmt_gateway/tests/test_pattern_arm_modes_20261209.py -q >/tmp/b437_py.log 2>&1 || { tail -30 /tmp/b437_py.log; fail437 "§437 Python 上报链测试红"; }
+CNT437=$((CNT437 + 1))
+python3 - <<'PY' || fail437 "§437 载体纯 ASCII 断言失败"
+from pathlib import Path
+for rel in ("qmt_gateway/qmt_internal_strategy.py",):
+    s = Path(rel).read_text(encoding="utf-8")
+    assert all(ord(c) < 128 for c in s), rel
+PY
+[ "${B437_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §437 §RULE-SHADOW-HITS-CLOUD 锁通过（累计判定点 ${CNT437}）"
+echo ""
+
+# ── 438. §FUYAO-EMO-SEAL-NOW（emo_seal_rate_now 数值键 / fail-closed / 不偷开 band）──
+echo "==> 438 §FUYAO-EMO-SEAL-NOW（数值 now 键 / 旧键不 score / 四表仍空 / 17 键 / 探针 40）..."
+CNT438=0
+B438_FAILED=0
+fail438() {
+	echo "--- FAIL: $*"
+	B438_FAILED=1
+}
+CNT438=$((CNT438 + 1))
+PY438_SRC=$(python3 - <<'PY'
+import json
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+fn = pre.split("def fetch_limit_stats_history(", 1)[1].split("\ndef ", 1)[0]
+chk("fuyao_seal_rate_now" in fn, "pregen_now_key")
+chk("fuyao_seal_rate_day" in fn and "fuyao_seal_rate_history" in fn and "trade_date" in fn, "pregen_keep_day_history")
+rf = Path("qmt_gateway/rules_factor.py").read_text(encoding="utf-8")
+spec = rf.split("emo_seal_rate_now", 1)[1][:500]
+chk('"fuyao_seal_rate_now"' in spec, "spec_input")
+chk("fuyao_limit_stats_bands" in rf and "fuyao_seal_rate_day" not in rf.split("emo_seal_rate_now", 1)[1][:300], "spec_band_map")
+par = rf.split("PARAMS_TEMPLATE", 1)[1][:4000]
+for name in ("fuyao_fin_bands", "fuyao_news_bands", "fuyao_limit_stats_bands", "fuyao_hotlist_bands"):
+    chk(name in par, "template:" + name)
+box = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+chk('"fuyao_seal_rate_now": pre.get("fuyao_seal_rate_now")' in box, "box_forward_now")
+chk(all(ord(c) < 128 for c in box), "box_ascii")
+comp = Path("cmd/research/fuyao_shadow_compute.go").read_text(encoding="utf-8")
+chk('InputKey: "fuyao_seal_rate_now"' in comp, "shadow_input_key")
+sh = Path("cmd/research/fuyao_shadow.go").read_text(encoding="utf-8")
+chk("emo_seal_rate_now_input_fixed" in sh and "emo_seal_rate_now_known_defect" not in sh, "shadow_notes")
+params = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+defs = params["factor_defs"]
+chk(len(defs) == 87, "defs_87")
+if isinstance(defs, dict):
+    d = [defs.get("emo_seal_rate_now")] if defs.get("emo_seal_rate_now") else []
+else:
+    d = [x for x in defs if isinstance(x, dict) and (x.get("id") == "emo_seal_rate_now" or x.get("name") == "emo_seal_rate_now")]
+chk(len(d) == 1 and d[0].get("input") == "fuyao_seal_rate_now", "param_input")
+chk(params["fuyao_limit_stats_bands"] == {} and params["fuyao_limit_stats_enabled"] is False, "fail_closed")
+fkeys = sorted(k for k in params if k.startswith("fuyao"))
+chk(len(fkeys) == 17, "17_keys:%d" % len(fkeys))
+le = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+chk('"fuyao_seal_rate_now"' in le or "'fuyao_seal_rate_now'" in le, "baked_copy")
+print("EMO438_OK=1" if ok else "EMO438_BAD")
+PY
+) || fail438 "§438 静态源码锁脚本异常"
+grep_q 'EMO438_OK=1' PY438_SRC F || fail438 "§438 静态源码锁失败：${PY438_SRC}"
+CNT438=$((CNT438 + 1))
+python3 - <<'PY' || fail438 "§438 rules_factor 运行断言失败"
+import sys
+sys.path.insert(0, "qmt_gateway")
+import rules_factor as rf
+assert "fuyao_seal_rate_now" in rf.CTX_KEYS
+assert rf.factor_input(rf.PARAMS_TEMPLATE, {"fuyao_seal_rate_now": 0.7}, "emo_seal_rate_now") is None
+assert rf.factor_input(rf.PARAMS_TEMPLATE, {"fuyao_seal_rate_day": "20261224"}, "emo_seal_rate_now") is None
+p = dict(rf.PARAMS_TEMPLATE)
+p["fuyao_limit_stats_bands"] = {"emo_seal_rate_now": {"min": 0.2, "max": 0.9}}
+sc = rf.factor_input(p, {"fuyao_seal_rate_now": 0.7}, "emo_seal_rate_now")
+assert isinstance(sc, dict) and 0.0 <= sc["score"] <= 1.0, sc
+assert rf.factor_input(p, {"fuyao_seal_rate_now": "20261224"}, "emo_seal_rate_now") is None
+print("EMO438_RUNTIME_OK=1")
+PY
+CNT438=$((CNT438 + 1))
+python3 -m pytest qmt_gateway/tests/test_fuyao_emo_hot_20261225.py qmt_gateway/tests/test_fuyao_stage3_bands_20261227.py qmt_gateway/tests/test_fuyao_emo_seal_now_20261227.py -q >/tmp/b438_py.log 2>&1 || { tail -30 /tmp/b438_py.log; fail438 "§438 pytest 失败"; }
+CNT438=$((CNT438 + 1))
+OUT438_D=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail438 "§438 derive --check 非零"
+for tok in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0' 'DERIVE_CHANGED_TOTAL=0'; do
+  grep_q "$tok" OUT438_D F || fail438 "§438 derive 缺 ${tok}"
+done
+OUT438_B=$(python3 scripts/build_local_executor.py 2>&1) || fail438 "§438 build_local_executor 失败"
+grep_q 'BUILD_RESULT=OK' OUT438_B F || fail438 "§438 baked copy 未就绪"
+grep_q 'BUILD_GATES gates=10 all_passed=1' OUT438_B F || fail438 "§438 10 闸未全过"
+OUT438_P=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail438 "§438 探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT438_P F || fail438 "§438 探针缺 pass=7 fail=0"
+CNT438=$((CNT438 + 1))
+TZ=UTC go test -count=1 ./cmd/research -run 'TestFuyaoShadow|TestCarrierFuyaoStage3' >/tmp/b438_go.log 2>&1 || { tail -30 /tmp/b438_go.log; fail438 "§438 Go 观察/配置测试红"; }
+[ "${B438_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §438 §FUYAO-EMO-SEAL-NOW 锁通过（累计判定点 ${CNT438}）"
+echo ""
+
+# ── 439. §FUYAO-BAND-APPROVALS-NEWS-LIMIT-HOT（三表/开关/精确值证据 fail-closed 基线）──
+echo "==> 439 §FUYAO-BAND-APPROVALS-NEWS-LIMIT-HOT（17 键 / 8 fin bands / 三表空 false / 审批模板 / 文档 token）..."
+CNT439=0
+B439_FAILED=0
+fail439() {
+	echo "--- FAIL: $*"
+	B439_FAILED=1
+}
+CNT439=$((CNT439 + 1))
+PY439_KNOBS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+kn = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+pr = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+for k in ("fuyao_news_bands","fuyao_limit_stats_bands","fuyao_hotlist_bands","fuyao_news_enabled","fuyao_limit_stats_enabled","fuyao_hotlist_enabled","fuyao_fin_bands","fuyao_fin_enabled","fuyao_news_risk_enabled","fuyao_news_risk_min_abs_score","fuyao_meta_enabled","fuyao_buckets_enabled","fuyao_news_max_age_days","fuyao_hotlist_max_age_days"):
+    chk(k in pr, "key:" + k)
+chk(pr["fuyao_news_bands"] == {} and pr["fuyao_limit_stats_bands"] == {} and pr["fuyao_hotlist_bands"] == {}, "three_band_maps_empty")
+chk(pr["fuyao_news_enabled"] is False and pr["fuyao_limit_stats_enabled"] is False and pr["fuyao_hotlist_enabled"] is False, "three_switches_false")
+chk(pr.get("fuyao_news_max_age_days", 0) == 0 and pr.get("fuyao_hotlist_max_age_days", 0) == 0, "ages_zero")
+chk(pr["fuyao_fin_enabled"] is True and len(pr["fuyao_fin_bands"]) == 8, "fin_approved")
+chk(pr["fuyao_news_risk_enabled"] is True and abs(pr["fuyao_news_risk_min_abs_score"] - 0.7) < 1e-9, "news_risk_approved")
+chk(pr["fuyao_meta_enabled"] is False and pr.get("fuyao_meta_max_age_days", 0) == 0, "meta_closed")
+chk(pr["fuyao_buckets_enabled"] is False and pr.get("fuyao_buckets_min_coverage_pct", 0.0) == 0.0, "buckets_closed")
+chk("cloneFuyaoBandMap" in kn and kn.count("cloneFuyaoBandMap") >= 5, "clone_deepcopy")
+chk(len(pr["factor_rules"]) == 47, "factor_rules_47")
+dv = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+chk("FUYAO_KEYS" in dv, "derive_fuyao_keys")
+chk("FACTOR_TABLE_KEYS" in dv, "derive_factor_table_keys")
+vd = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+chk("40" in vd and "selftest" in vd, "delivery_probe_40")
+print("KNOBS439_OK=1" if ok else "KNOBS439_BAD")
+PY
+) || fail439 "§439 源码/参数断言脚本异常"
+grep_q 'KNOBS439_OK=1' PY439_KNOBS F || fail439 "§439 三表/开关/17 键断言失败（fail-closed 基线；精确值/证据待 owner 落盘）：${PY439_KNOBS}"
+CNT439=$((CNT439 + 1))
+python3 - <<'PY' || fail439 "§439 rules_factor 运行断言失败"
+import sys
+sys.path.insert(0, "qmt_gateway")
+import rules_factor as rf
+for fid in ("notice_neg", "notice_heat", "hot_rank", "hot_rank_chg"):
+    try:
+        sc = rf.factor_input(rf.PARAMS_TEMPLATE, {"fuyao_seal_rate_now": 0.7, "fuyao_notice_neg": 0.1, "fuyao_notice_heat": 0.1, "fuyao_hot_rank": 5, "fuyao_hot_rank_chg": 0.1}, fid)
+    except KeyError:
+        sc = None
+    assert sc is None, "empty band must decline: " + fid
+assert rf.factor_input(rf.PARAMS_TEMPLATE, {"fuyao_seal_rate_now": 0.7}, "emo_seal_rate_now") is None
+for band in ("fuyao_fin_bands", "fuyao_news_bands", "fuyao_limit_stats_bands", "fuyao_hotlist_bands"):
+    assert band not in rf.CTX_KEYS
+print("RULES439_OK=1")
+PY
+CNT439=$((CNT439 + 1))
+PY439_DOCS=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+t = Path("docs/templates/FUYAO_BAND_APPROVAL.md")
+chk(t.is_file(), "template_exists")
+if t.is_file():
+    ts = t.read_text(encoding="utf-8")
+    for tok in ("owner", "data_version", "IC", "ICIR", "samples", "semantics", "rollback", "approved", "rejected", "deferred"):
+        chk(tok in ts, "template_token:" + tok)
+for rel, toks in {
+    "docs/PLAN_FUYAO_STAGE3_GAP_CLOSURE_20261227.md": ("§FUYAO-BAND-APPROVALS-NEWS-LIMIT-HOT", "fuyao_news_bands", "fuyao_hotlist_bands", "fuyao_limit_stats_bands", "fuyao_limit_stats_enabled"),
+    "docs/PROTOCOL_RULES_MATRIX_20261220.md": ("fuyao_fin_bands", "fuyao_news_bands", "fuyao_hotlist_bands", "§FUYAO-STAGE3-BANDS"),
+}.items():
+    p = Path(rel)
+    chk(p.is_file(), "doc_exists:" + rel)
+    if p.is_file():
+        s = p.read_text(encoding="utf-8")
+        for tok in toks:
+            chk(tok in s, "doc_token:" + rel + ":" + tok)
+print("DOCS439_OK=1" if ok else "DOCS439_BAD")
+PY
+) || fail439 "§439 文档断言脚本异常"
+grep_q 'DOCS439_OK=1' PY439_DOCS F || fail439 "§439 审批模板/文档 token 缺失：${PY439_DOCS}"
+CNT439=$((CNT439 + 1))
+GO439_LIST=$(go test -list '^TestCarrierFuyao' ./internal/config 2>/dev/null | grep -cE '^TestCarrierFuyao' || true)
+[ "${GO439_LIST:-0}" -ge 1 ] || fail439 "§439 Go 用例存在性校验红（期望≥1 实际 ${GO439_LIST:-0}）"
+go test -count=1 ./internal/config -run TestCarrierFuyao >/tmp/b439_go.log 2>&1 || { tail -30 /tmp/b439_go.log; fail439 "§439 internal/config Fuyao 测试红"; }
+python3 -m pytest qmt_gateway/tests/test_fuyao_stage3_bands_20261227.py qmt_gateway/tests/test_rule_matrix_default_off.py -q >/tmp/b439_py.log 2>&1 || { tail -30 /tmp/b439_py.log; fail439 "§439 pytest 失败"; }
+OUT439_P=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail439 "§439 探针 selftest 红"
+grep_q 'selftest=40' OUT439_P F || fail439 "§439 探针缺 selftest=40"
+[ "${B439_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §439 §FUYAO-BAND-APPROVALS-NEWS-LIMIT-HOT 锁通过（fail-closed 基线：方向已批、精确值/证据待 owner 落盘；累计判定点 ${CNT439}）"
+echo ""
+
+# ── 440. §ADJ-RERUN-REMOTE-REPATRIATION（复权重跑/通知脚本远端缺口回收）──
+echo "==> 440 §ADJ-RERUN-REMOTE-REPATRIATION（manifest 哈希 / 硬化 token / 部署脚本静态锁 / 本地测试）..."
+CNT440=0
+B440_FAILED=0
+fail440() {
+	echo "--- FAIL: $*"
+	B440_FAILED=1
+}
+CNT440=$((CNT440 + 1))
+PY440_FILES=$(python3 - <<'PY'
+import ast, hashlib, json, re
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+files = ["deploy/gz-ubuntu/scripts/adj_full_rerun_20261227.py", "deploy/gz-ubuntu/scripts/adj_rerun_notify_watch.py"]
+for rel in files:
+    p = Path(rel)
+    chk(p.is_file(), "exists:" + rel)
+    if p.is_file():
+        src = p.read_text(encoding="utf-8")
+        ast.parse(src)
+        chk(not re.search(r"(?i)(password|passwd|api[_-]?key|secret|token)\s*=\s*['\"][^'\"]{6,}", src), "secret_like:" + rel)
+man = json.loads(Path("deploy/gz-ubuntu/scripts/DEPLOY_MANIFEST.json").read_text(encoding="utf-8"))
+ms = man.get("files", man)
+def lookup(dst):
+    if isinstance(ms, dict):
+        for k, v in ms.items():
+            if dst in str(k) or (isinstance(v, dict) and str(v.get("dst", "")).endswith(dst)):
+                return v if isinstance(v, dict) else {"sha256": v}
+    if isinstance(ms, list):
+        for v in ms:
+            if isinstance(v, dict) and str(v.get("dst", "")).endswith(dst):
+                return v
+    return None
+for rel in files:
+    base = rel.split("/")[-1]
+    p = Path(rel)
+    item = lookup("/" + base)
+    chk(item is not None, "manifest_entry:" + base)
+    if item is not None and p.is_file():
+        sha = hashlib.sha256(p.read_bytes()).hexdigest()
+        chk(item.get("sha256") == sha, "manifest_sha:" + base)
+print("FILES440_OK=1" if ok else "FILES440_BAD")
+PY
+) || fail440 "§440 文件/哈希脚本异常"
+grep_q 'FILES440_OK=1' PY440_FILES F || fail440 "§440 清单/哈希/语法失败：${PY440_FILES}"
+CNT440=$((CNT440 + 1))
+PY440_HARD=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+d = Path("deploy/gz-ubuntu/scripts/adj_full_rerun_20261227.py").read_text(encoding="utf-8")
+for tok in ("GOMEMLIMIT", "GOGC", "finished_steps", "stderr=subprocess.STDOUT", "stdout=f", "--resume-from", "if capture"):
+    chk(tok in d, "driver:" + tok)
+n = Path("deploy/gz-ubuntu/scripts/adj_rerun_notify_watch.py").read_text(encoding="utf-8")
+chk("signal.SIGUSR1" in n, "notify_sigusr1")
+chk('ctl("systemctl", "stop"' not in n and 'ctl("systemctl", "start"' not in n, "notify_no_service_ctl")
+dep = Path("scripts/deploy_adj_rerun_scripts_gz.sh").read_text(encoding="utf-8")
+chk("/var/backups/quant/adj-rerun-scripts-" in dep, "backup_path")
+chk("install -o root -g root -m 0755" in dep, "install_mode")
+chk("sha256" in dep, "sha256_check")
+for bad in ("systemctl stop", "systemctl start", "systemctl restart"):
+    chk(bad not in dep, "deploy_forbidden:" + bad)
+chk("adj_full_rerun_20261227.py --resume" not in dep, "no_auto_resume")
+print("HARD440_OK=1" if ok else "HARD440_BAD")
+PY
+) || fail440 "§440 硬化 token 脚本异常"
+grep_q 'HARD440_OK=1' PY440_HARD F || fail440 "§440 硬化/部署静态锁失败：${PY440_HARD}"
+CNT440=$((CNT440 + 1))
+bash -n scripts/deploy_adj_rerun_scripts_gz.sh || fail440 "§440 部署脚本 bash -n 失败"
+python3 -m pytest scripts/tests/test_adj_rerun_scripts.py -q >/tmp/b440_pytest.log 2>&1 || { tail -30 /tmp/b440_pytest.log; fail440 "§440 本地脚本测试红"; }
+CNT440=$((CNT440 + 1))
+PY440_DOC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+doc = Path("docs/ADJ_RERUN_HARDEN_PLAN_20261227.md")
+chk(doc.is_file(), "doc_exists")
+if doc.is_file():
+    s = doc.read_text(encoding="utf-8")
+    for tok in ("回收记录", "sha256", "deploy_adj_rerun_scripts_gz.sh", "§ADJ-RERUN-CORE", "§ADJ-RERUN-NOTIFY"):
+        chk(tok in s, "doc_token:" + tok)
+v = Path("scripts/verify_adj_rerun_hardening_gz.sh").read_text(encoding="utf-8")
+chk("ADJ_RERUN_HARDEN_GZ_OK=1" in v, "probe_ok_token")
+chk("DEPLOY_MANIFEST" in v and "sha256sum" in v, "probe_manifest_sha")
+print("DOC440_OK=1" if ok else "DOC440_BAD")
+PY
+) || fail440 "§440 文档/探针断言脚本异常"
+grep_q 'DOC440_OK=1' PY440_DOC F || fail440 "§440 文档/探针静态保留失败：${PY440_DOC}"
+[ "${B440_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §440 §ADJ-RERUN-REMOTE-REPATRIATION 锁通过（本地就绪；--push 未执行；累计判定点 ${CNT440}）"
+echo ""
+
+# ── 441. §FUYAO-TEST-DOCSTRING-ALIGN（测试 docstring 与批准态一致）──
+echo "==> 441 §FUYAO-TEST-DOCSTRING-ALIGN（docstring 3 批准键口径 / 断言不删）..."
+CNT441=0
+B441_FAILED=0
+fail441() {
+	echo "--- FAIL: $*"
+	B441_FAILED=1
+}
+CNT441=$((CNT441 + 1))
+PY441_DOC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+s = Path("qmt_gateway/tests/test_rule_matrix_default_off.py").read_text(encoding="utf-8")
+rest = s.split("def test_fuyao_knobs_default_off(", 1)[1]
+fn = rest.split("\ndef ", 1)[0] if "\ndef " in rest else rest.split("\n    def ", 1)[0]
+chk("FUYAO-STAGE3-BANDS" in fn and "fuyao_fin_enabled" in fn, "docstring_stage3")
+chk("approves 2 keys only" not in fn and "phase 1 approves 2 keys only" not in fn, "old_docstring_gone")
+for tok in ("fuyao_news_risk_enabled", "fuyao_news_risk_min_abs_score", "fuyao_fin_enabled"):
+    chk(tok in fn, "approved_key:" + tok)
+chk("off_keys" in fn and "zero_keys" in fn and "empty_maps" in fn, "assertion_anchors_present")
+print("DOCSTRING441_OK=1" if ok else "DOCSTRING441_BAD")
+PY
+) || fail441 "§441 docstring 解析脚本异常"
+grep_q 'DOCSTRING441_OK=1' PY441_DOC F || fail441 "§441 docstring 与批准态不一致：${PY441_DOC}"
+CNT441=$((CNT441 + 1))
+python3 -m pytest qmt_gateway/tests/test_rule_matrix_default_off.py -q >/tmp/b441_pytest.log 2>&1 || { tail -30 /tmp/b441_pytest.log; fail441 "§441 test_rule_matrix_default_off 红"; }
+[ "${B441_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §441 §FUYAO-TEST-DOCSTRING-ALIGN 锁通过（累计判定点 ${CNT441}）"
+echo ""
+
+# ── 442. §CAND-AUDIT-DETAIL（自动裁决细因落库 / 陈旧徽标失效 / skipped 不锁死 / 非 factor B4 边界）──
+echo "==> 442 §CAND-AUDIT-DETAIL（auto_decision_reason / 证明写回清旧裁决 / skipped 幂等 / b4_applicable / §429 不破坏）..."
+CNT442=0
+B442_FAILED=0
+fail442() {
+	echo "--- FAIL: $*"
+	B442_FAILED=1
+}
+CNT442=$((CNT442 + 1))
+PY442_COLS=$(python3 - <<'PY'
+import re
+from pathlib import Path
+cand = Path("internal/store/candidates.go").read_text(encoding="utf-8")
+mig = Path("internal/store/store_migrate.go").read_text(encoding="utf-8")
+ddl = "ALTER TABLE research_candidates ADD COLUMN auto_decision_reason TEXT NOT NULL DEFAULT ''"
+assert cand.count(ddl) == 1 and mig.count(ddl) == 1, "A1 DDL not mirrored"
+tbl = cand.split("CREATE TABLE IF NOT EXISTS research_auto_decisions", 1)[1].split(")", 1)[0]
+assert re.search(r"^\s*reason\s+TEXT\s+NOT\s+NULL\s+DEFAULT\s+''", tbl, re.M), "A2 audit reason column missing"
+m = re.search(r"const candidateCols = `(.*?)`", cand, re.S)
+assert m, "candidateCols not found"
+cols, depth, cur = [], 0, ""
+for ch in m.group(1):
+    if ch == "(":
+        depth += 1
+    elif ch == ")":
+        depth -= 1
+    if ch == "," and depth == 0:
+        cols.append(cur.strip())
+        cur = ""
+    else:
+        cur += ch
+if cur.strip():
+    cols.append(cur.strip())
+def colname(c):
+    mm = re.search(r"COALESCE\(\s*([A-Za-z0-9_]+)", c, re.I)
+    return (mm.group(1) if mm else c.split(".")[-1].strip()).lower()
+names = [colname(c) for c in cols]
+fn = cand.split("func scanCandidate(", 1)[1].split("\n}", 1)[0]
+n = len(re.findall(r"&c\.[A-Za-z0-9_]+", fn))
+assert len(cols) == n, "candidateCols/scanCandidate mismatch: %d vs %d" % (len(cols), n)
+assert names.index("auto_decision_reason") == names.index("auto_decision") + 1, "reason column order"
+au = cand.split("UpdateCandidateDecisionAudit(", 1)[1].split("\n}\n", 1)[0]
+assert au.count("auto_decision_reason") >= 2, "A10 audit reason SQL missing"
+rec = cand.split("RecordAutoDecision(", 1)[1].split("\n}\n", 1)[0]
+assert rec.count("reason") >= 4, "A2 RecordAutoDecision reason missing"
+print("CAND436_COLS_OK=1")
+PY
+) || fail442 "§442 A1-A3/A10 列顺序/迁移解析异常"
+grep_q 'CAND436_COLS_OK=1' PY442_COLS F || fail442 "§442 A1-A3/A10 失败：${PY442_COLS}"
+CNT442=$((CNT442 + 1))
+N442_GO=$(TZ=UTC go test ./internal/store -list '^TestCandidateBacktestProofClearsStaleAutoDecision$' 2>&1 | grep -c '^Test' || true)
+[ "${N442_GO:-0}" = "1" ] || fail442 "§442 A4 用例不存在"
+TZ=UTC go test -count=1 ./internal/store -run '^TestCandidateBacktestProofClearsStaleAutoDecision$' >/tmp/b442_store.log 2>&1 \
+  || { tail -30 /tmp/b442_store.log; fail442 "§442 A4-A6 行为测试红"; }
+CNT442=$((CNT442 + 1))
+grep -qF "action IN ('approved','applied','rejected')" internal/store/candidates.go || fail442 "§442 A9 HasSuccessfulAutoDecision 未区分决策类"
+grep -qF "action = 'skipped'" internal/store/candidates.go || fail442 "§442 A9 ON CONFLICT 未允许覆盖 skipped"
+grep -qF 'skippedStatus(' cmd/research/auto_adjudicate.go || fail442 "§442 A9 skip 留档未写 skipped 状态"
+N442_SK=$(TZ=UTC go test ./internal/store -list '^TestSkippedRecordDoesNotBlockReAdjudication$' 2>&1 | grep -c '^Test' || true)
+[ "${N442_SK:-0}" = "1" ] || fail442 "§442 A9 用例不存在"
+TZ=UTC go test -count=1 ./internal/store -run '^TestSkippedRecordDoesNotBlockReAdjudication$' >/tmp/b442_skip.log 2>&1 \
+  || { tail -30 /tmp/b442_skip.log; fail442 "§442 A9 skipped 幂等行为测试红"; }
+CNT442=$((CNT442 + 1))
+A7_442=$(grep -nE 'AutoDecisionReason:|Reason:[[:space:]]*item\.Reason' cmd/research/auto_adjudicate.go | grep -v ':[[:space:]]*//' || true)
+[ "$(printf '%s\n' "$A7_442" | grep -c . || true)" -ge 3 ] || fail442 "§442 A7 细因写点不足 3 处"
+CNT442=$((CNT442 + 1))
+B442_SRV=$(grep -nF '"b4_applicable"' internal/server/research.go | grep -v ':[[:space:]]*//' || true)
+grep -qE '"b4_applicable":[[:space:]]+c\.Kind == "factor"' internal/server/research.go || fail442 "§442 B1 b4_applicable 口径错误"
+grep -qF "WHERE kind='factor' AND status='proposed'" internal/store/candidates.go || fail442 "§442 B2 夜间因子闸被放开"
+grep -qF 'enqueuePatternCandidateBacktest' internal/server/library.go || fail442 "§442 B3 pattern 回放分叉被删"
+grep -qF '不适用 B4' web/src/pages/ResearchPanels.jsx || fail442 "§442 B4 前端缺非 factor 专属文案"
+grep -qF 'SkipIneligible   = "skipped_ineligible"' internal/store/candidates.go || fail442 "§442 B5 枚举被改"
+grep -qF 'func autoAdjudicateIneligible(' cmd/research/auto_adjudicate.go || fail442 "§442 B5 资格闸被改"
+CNT442=$((CNT442 + 1))
+( cd web && npm test -- research_auto_decision ) >/tmp/b442_web.log 2>&1 \
+  || { tail -30 /tmp/b442_web.log; fail442 "§442 A8 既有自动裁决展示测试红"; }
+[ "${B442_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §442 §CAND-AUDIT-DETAIL 锁通过（累计判定点 ${CNT442}）"
+echo ""
+
+# ── 443. §CAND-FILTER（候选列表筛选 / B4 主数字唯一实现 / 非 factor 不误标 / 选择裁剪 / 状态本地过滤）──
+echo "==> 443 §CAND-FILTER（filterCandidates / B4 五档 / 细因映射 / 选择裁剪 / status 本地过滤）..."
+CNT443=0
+B443_FAILED=0
+fail443() {
+	echo "--- FAIL: $*"
+	B443_FAILED=1
+}
+CNT443=$((CNT443 + 1))
+[ -f web/src/utils/candidateFilters.js ] || fail443 "§443 C1 缺纯函数筛选模块"
+[ -f web/src/__tests__/research_candidate_filters.test.jsx ] || fail443 "§443 C1 缺筛选单测"
+CNT443=$((CNT443 + 1))
+grep -qF 'export function b4MainValue' web/src/pages/ResearchPanels.jsx || fail443 "§443 C2 未导出 b4MainValue"
+DUPS443=$(grep -nF '最新回测超额' web/src/utils/candidateFilters.js | grep -v ':[[:space:]]*//' || true)
+if grep_q '.' DUPS443 B; then fail443 "§443 C2 筛选层出现第二套 B4 主数字口径"; fi
+grep -qF 'b4MainValue' web/src/pages/Research.jsx || fail443 "§443 C2 页面未注入唯一主数字实现"
+CNT443=$((CNT443 + 1))
+grep -qF 'createStaleGuard' web/src/pages/Research.jsx || fail443 "§443 C12 loadData 缺 stale guard"
+grep -qF "fetchResearchCandidates('')" web/src/pages/Research.jsx || fail443 "§443 C12 首屏未拉全量候选"
+CNT443=$((CNT443 + 1))
+( cd web && npm test -- research_candidate_filters ) >/tmp/b443_web.log 2>&1 \
+  || { tail -30 /tmp/b443_web.log; fail443 "§443 C1-C8 前端筛选单测失败"; }
+OUT443_WEB=$(cat /tmp/b443_web.log)
+grep_q 'Test Files' OUT443_WEB F || fail443 "§443 vitest 输出缺 Test Files 汇总"
+grep -qF 'CandidateFilterBar' web/src/pages/Research.jsx || fail443 "§443 C10 未挂载筛选栏"
+grep -qF 'candidate-filter-bar' web/src/pages/Research.jsx || fail443 "§443 C10 缺 data-testid"
+[ "${B443_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §443 §CAND-FILTER 锁通过（累计判定点 ${CNT443}）"
+echo ""
+
+# ── 444. §CAND-BATCH（候选批量操作 / 单端点复用审批服务 / 契约台账与预算）──
+echo "==> 444 §CAND-BATCH（batch 端点 / helper 复用 DecideCandidate / 权限 / 台账）..."
+CNT444=0
+B444_FAILED=0
+fail444() {
+	echo "--- FAIL: $*"
+	B444_FAILED=1
+}
+CNT444=$((CNT444 + 1))
+ROUTE444=$(grep -nF 'POST /api/research/candidates/batch' internal/server/server.go | grep -v ':[[:space:]]*//' || true)
+grep_q 'permMiddleware(auth.PermResearchApprove' ROUTE444 F || fail444 "§444 D1 batch 端点缺权限或不存在"
+CNT444=$((CNT444 + 1))
+BATCH_BODY444=$(python3 - <<'PY'
+import re
+from pathlib import Path
+s = Path("internal/server/research.go").read_text(encoding="utf-8")
+assert "func (s *Server) applyCandidateAction(" in s, "D2 helper missing"
+helper = s.split("func (s *Server) applyCandidateAction(", 1)[1].split("\n}\n", 1)[0]
+assert "research.DecideCandidate(" in helper, "D2 helper did not call DecideCandidate"
+assert "ApplyGrayscale(" in helper, "D2 helper missing grayscale"
+assert "enqueuePatternCandidateBacktest(" in helper and "enqueueBacktestTask(" in helper, "D2 helper backtest route missing"
+assert not re.search(r"Apply(FactorRule|PatternRule|Weights)\s*\(", helper), "D2 helper duplicated Apply"
+batch = s.split("func (s *Server) handleResearchCandidatesBatch(", 1)[1].split("\n}\n", 1)[0]
+assert "applyCandidateAction(" in batch, "D2 batch did not call helper"
+assert not re.search(r"Apply(FactorRule|PatternRule|Weights)\s*\(", batch), "D2 batch duplicated Apply"
+assert batch.count("writeJSON(") == 1, "D2 batch must write response once"
+print("CAND438_WIRING_OK=1")
+PY
+) || fail444 "§444 D2 批量端点/helper 解析异常"
+grep_q 'CAND438_WIRING_OK=1' BATCH_BODY444 F || fail444 "§444 D2 批量端点复制了 Apply 或缺分叉：${BATCH_BODY444}"
+CNT444=$((CNT444 + 1))
+N444_GO=$(TZ=UTC go test ./internal/server -list '^TestResearchCandidatesBatch$' 2>&1 | grep -c '^Test' || true)
+[ "${N444_GO:-0}" = "1" ] || fail444 "§444 D3-D6 用例不存在"
+TZ=UTC go test -count=1 ./internal/server -run '^TestResearchCandidatesBatch$' >/tmp/b444_go.log 2>&1 \
+  || { tail -30 /tmp/b444_go.log; fail444 "§444 D3-D6 批量行为测试红"; }
+CNT444=$((CNT444 + 1))
+grep -qF 'batchResearchCandidates' web/src/api/research.js || fail444 "§444 D8 前端缺批量 API 调用"
+grep -qF 'confirmDialog(' web/src/pages/Research.jsx || fail444 "§444 D7 批量操作缺二次确认"
+CNT444=$((CNT444 + 1))
+OUT444_LEDGER=$(python3 scripts/contract_ledger_check.py 2>&1) || fail444 "§444 D8 契约台账核对非零"
+grep_q 'STALE_LINENO=0' OUT444_LEDGER F || fail444 "§444 D8 契约台账行号过期"
+grep -qE '^POST[[:space:]]+/api/research/candidates/batch' scripts/contract_ledger.tsv \
+  || fail444 "§444 D8 台账缺 batch 路由"
+CNT444=$((CNT444 + 1))
+OUT444_BUD=$(bash scripts/check_web_bundle_size.sh 2>&1) || fail444 "§444 D9 前端产物超预算"
+grep_q 'WEB_BUNDLE_GATE=OK' OUT444_BUD F || fail444 "§444 D9 缺 WEB_BUNDLE_GATE=OK"
+OUT444_A11Y=$(bash scripts/check_web_a11y.sh 2>&1) || fail444 "§444 D9 a11y 红"
+grep_q 'WEB_A11Y_GATE=OK' OUT444_A11Y F || fail444 "§444 D9 缺 WEB_A11Y_GATE=OK"
+[ "${B444_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §444 §CAND-BATCH 锁通过（累计判定点 ${CNT444}）"
+echo ""
+
+# ── 445. §NONFACTOR-CORE-METRIC（t/DSR 与 B4 平级：主指标块/自动裁决/资格闸）──
+echo "==> 445 §NONFACTOR-CORE-METRIC（按 kind 唯一分派 / t_oos·DSR_oos 判据 / 不串列 / §429 不删锁）..."
+CNT445=0
+B445_FAILED=0
+fail445() {
+	echo "--- FAIL: $*"
+	B445_FAILED=1
+}
+CNT445=$((CNT445 + 1))
+grep -qF 'func AutoDecisionForCandidate(' internal/research/approval.go || fail445 "§445 E1 缺唯一分派入口"
+grep -qF 'func AutoDecisionForNonFactor(' internal/research/approval.go || fail445 "§445 E1 缺非 factor 判据"
+grep -qF 'AutoDecisionForCandidate(' cmd/research/auto_adjudicate.go || fail445 "§445 E1 自动裁决未走分派入口"
+PY445_E=$(python3 - <<'PY'
+from pathlib import Path
+s = Path("internal/research/approval.go").read_text(encoding="utf-8")
+fn = lambda name: s.split("func " + name + "(", 1)[1].split("\n}\n", 1)[0]
+a, r = fn("AutoDecisionForExcess"), fn("AutoDecisionForNonFactor")
+assert a.count("AvgExcess") >= 2 and "t_oos" not in a and "dsr_oos" not in a, "B4 metric leak"
+assert ("t_oos" in r or "TOOS" in r) and ("dsr_oos" in r or "DSROOS" in r) and "AvgExcess" not in r, "t/DSR metric leak"
+print("NONFACTOR439_OK=1")
+PY
+) || fail445 "§445 E2 判据函数体解析异常"
+grep_q 'NONFACTOR439_OK=1' PY445_E F || fail445 "§445 E2 指标串用：${PY445_E}"
+CNT445=$((CNT445 + 1))
+PY445_G=$(python3 - <<'PY'
+from pathlib import Path
+rob = Path("internal/research/robust.go").read_text(encoding="utf-8")
+assert "func EvidenceGateFromTask(" in rob, "E9 gate missing"
+gate = rob.split("func EvidenceGateFromTask(", 1)[1].split("\n}\n", 1)[0]
+for tok in ("DeflatedIRFull", "PBOAcceptable", "MonteCarloPValue", "trialsTotalOf"):
+    assert tok in gate, "E9 gate missing " + tok
+sw = Path("internal/btreplay/sweep.go").read_text(encoding="utf-8")
+for tok in ("WalkForward", "holdout_used", "expectancy_2x_cost"):
+    assert tok in sw, "E9 sweep missing " + tok
+adj = Path("cmd/research/auto_adjudicate.go").read_text(encoding="utf-8")
+assert "EvidenceGateFromTask(" in adj, "E9 auto-adjudicate not wired"
+assert "LatestTaskByRef(" in adj and "adj_basis_current" in adj, "E10 evidence freshness missing"
+print("GATE439_OK=1")
+PY
+) || fail445 "§445 E9/E10 门槛链解析异常"
+grep_q 'GATE439_OK=1' PY445_G F || fail445 "§445 E9/E10 门槛链未串联：${PY445_G}"
+CNT445=$((CNT445 + 1))
+grep -qF 'CandidatePrimaryMetric' web/src/pages/ResearchPanels.jsx || fail445 "§445 E7/C11 主指标块未平级展示"
+[ -f web/src/__tests__/candidate_primary_metric.test.jsx ] || fail445 "§445 E7/C11 缺主指标块前端测试"
+grep -qF 'b4-primary-metric' web/src/pages/ResearchPanels.jsx || fail445 "§445 E7 保留 B4 主块 testid"
+grep -qF 'nonfactor-primary-metric' web/src/pages/ResearchPanels.jsx || fail445 "§445 E7 缺非 factor 主块 testid"
+grep -qF '"nonfactor-primary-value"' web/src/pages/ResearchPanels.jsx || fail445 "§445 E7 缺非 factor 主值 testid"
+CNT445=$((CNT445 + 1))
+N445_GO=$(TZ=UTC go test ./internal/research ./cmd/research -list '^Test(AutoDecisionForCandidate|AutoDecisionForNonFactor|AutoAdjudicateNonFactorEligibility|EvidenceGateFromTask)$' 2>&1 | grep -c '^Test' || true)
+[ "${N445_GO:-0}" -ge 3 ] || fail445 "§445 E5/E6/E8/E9 行为用例不足"
+TZ=UTC go test ./internal/research ./cmd/research -run '^Test(AutoDecisionForCandidate|AutoDecisionForNonFactor|AutoAdjudicateNonFactorEligibility|EvidenceGateFromTask)$' -count=1 >/tmp/b445_go.log 2>&1 \
+  || { tail -30 /tmp/b445_go.log; fail445 "§445 E5/E6/E8/E9 行为测试红"; }
+CNT445=$((CNT445 + 1))
+N445_R=$(TZ=UTC go test ./internal/research -list '^Test(DeflatedIRFull|PBO|MonteCarlo)' 2>&1 | grep -c '^Test' || true)
+[ "${N445_R:-0}" -ge 1 ] || fail445 "§445 E11 既有稳健性用例不存在"
+TZ=UTC go test ./internal/research -run '^Test(DeflatedIRFull|PBO|MonteCarlo)' -count=1 >/tmp/b445_robust.log 2>&1 \
+  || { tail -30 /tmp/b445_robust.log; fail445 "§445 E11 既有稳健性软标注测试红"; }
+CNT445=$((CNT445 + 1))
+( cd web && npm test -- candidate_primary_metric ) >/tmp/b445_web.log 2>&1 \
+  || { tail -30 /tmp/b445_web.log; fail445 "§445 E7/C11 主指标块前端测试红"; }
+[ "${B445_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §445 §NONFACTOR-CORE-METRIC 锁通过（累计判定点 ${CNT445}）"
+echo ""
+
+# ── 446. §APPROVED-SWITCH-AUTOBAKE（审批通过 → server 单写者刷两账号开关 → 自动排烘）──
+echo "==> 446 §APPROVED-SWITCH-AUTOBAKE（admin/facai2026 白名单 / 队列单写者 / pattern 执行层 arm / 双开关默认关）..."
+CNT446=0
+B446_FAILED=0
+fail446() {
+	echo "--- FAIL: $*"
+	B446_FAILED=1
+}
+CNT446=$((CNT446 + 1))
+grep -qF 'u_1785377969825355000' internal/research/switch_sync.go || fail446 "§446 F1 缺 admin UID"
+grep -qF 'u_1788408282454044500' internal/research/switch_sync.go || fail446 "§446 F1 缺 facai2026 UID"
+CNT446=$((CNT446 + 1))
+PY446_W=$(python3 - <<'PY'
+from pathlib import Path
+sw = Path("internal/research/switch_sync.go").read_text(encoding="utf-8")
+for tok in ("EnqueueSwitchSync(", "ConsumeSwitchSync(", "ApplyStrategyAppend(", '"fac_"', '"pat_"', "carrier.EnqueueDirtyForAccount", "opslog.Audit", "SetQMTConfigFor"):
+    assert tok in sw, "F2 bridge missing " + tok
+assert "carrierDirtyForAccount" in Path("internal/server/carrier_dirty.go").read_text(encoding="utf-8"), "F2 server wrapper removed"
+adj = Path("cmd/research/auto_adjudicate.go").read_text(encoding="utf-8")
+assert "EnqueueSwitchSync(" in adj, "F2 CLI not enqueueing"
+assert "SetQMTConfigFor(" not in adj, "F2 CLI must not write auth.json directly"
+srv = Path("internal/server/research.go").read_text(encoding="utf-8")
+assert "research.ApplyStrategyAppend(" in srv, "F2 server append helper missing"
+hits = [f.name for f in Path("internal/server").glob("*.go") if not f.name.endswith("_test.go") and "ConsumeSwitchSync(" in f.read_text(encoding="utf-8")]
+assert hits, "F2 server consumer missing"
+ap = Path("internal/research/apply.go").read_text(encoding="utf-8")
+pat = ap.split("type AppliedPatternEntry struct {", 1)[1].split("}", 1)[0]
+assert "RuleArm" in pat and "Shadow" in pat, "F2b pattern entry arm fields missing"
+for fn in ("ApplyFactorRule(", "ApplyPatternRule("):
+    body = ap.split("func " + fn, 1)[1].split("\n}\n", 1)[0]
+    assert "RuleArm:" in body, "F2b " + fn + " not writing RuleArm"
+sss = Path("scripts/sync_strategy_switches.py").read_text(encoding="utf-8")
+assert "rule_arm[" in sss and '"rule_arm"' in sss, "F2b sync passthrough missing"
+pat_sec = sss.split("pat_by_id = {}", 1)[1].split("patterns = safe_patterns", 1)[0]
+assert '"rule_arm"' in pat_sec, "F2b sync pattern branch not passthrough rule_arm"
+box = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+ov = box.split("def _rule_arm_override(", 1)[1].split("\n\n", 1)[0]
+assert "pattern_rules" in ov and '"live"' in ov, "F2b box override lacks pattern_rules/live"
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+pat_sel = hr.split("pat_sel = []", 1)[1].split("\n    live = {}", 1)[0]
+assert '"rule_arm"' in pat_sel, "F2b rebuild_snapshots pat_sel missing rule_arm"
+cfg = Path("internal/config/config_types.go").read_text(encoding="utf-8")
+assert "auto_switch_enabled=true" not in cfg, "F3 default-on forbidden"
+approval = Path("internal/research/approval.go").read_text(encoding="utf-8")
+assert "auto_switch_enabled" not in approval and "auto_adjudicate_enabled" not in approval, "F3 approval switch leak"
+print("SWITCH440_OK=1")
+PY
+) || fail446 "§446 F2/F2b/F3 接线解析异常"
+grep_q 'SWITCH440_OK=1' PY446_W F || fail446 "§446 F2/F2b/F3 失败：${PY446_W}"
+CNT446=$((CNT446 + 1))
+N446_GO=$(TZ=UTC go test ./internal/research ./internal/server -list '^TestResearchApprovedSwitchSync$' 2>&1 | grep -c '^Test' || true)
+[ "${N446_GO:-0}" = "1" ] || fail446 "§446 F4 用例不存在"
+TZ=UTC go test -count=1 ./internal/research ./internal/server -run '^TestResearchApprovedSwitchSync$' >/tmp/b446_go.log 2>&1 \
+  || { tail -30 /tmp/b446_go.log; fail446 "§446 F4 行为测试红"; }
+CNT446=$((CNT446 + 1))
+OUT446_D=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail446 "§446 F5 derive --check 非零"
+for tok in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0 none' 'DERIVE_CHANGED_TOTAL=0' 'orphan=0' 'keys_missing_in_file=0'; do
+  grep_q "$tok" OUT446_D F || fail446 "§446 F5 derive 缺 ${tok}"
+done
+OUT446_S=$(python3 scripts/sync_strategy_switches.py --check 2>&1) || fail446 "§446 F5 sync --check 非零"
+grep_q 'SYNC_RESULT=OK' OUT446_S F || fail446 "§446 F5 sync 缺 SYNC_RESULT=OK"
+OUT446_P=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail446 "§446 F5 投递探针 selftest 红"
+grep_q 'pass=7 fail=0' OUT446_P F || fail446 "§446 F5 探针缺 pass=7 fail=0"
+grep_q 'selftest=40' OUT446_P F || fail446 "§446 F5 探针缺 selftest=40"
+OUT446_B=$(python3 scripts/build_local_executor.py 2>&1) || fail446 "§446 F5 载体构建闸红"
+grep_q 'BUILD_RESULT=OK' OUT446_B F || fail446 "§446 F5 缺 BUILD_RESULT=OK"
+grep_q 'BUILD_GATES gates=10 all_passed=1' OUT446_B F || fail446 "§446 F5 10 闸未全过"
+[ "${B446_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §446 §APPROVED-SWITCH-AUTOBAKE 锁通过（累计判定点 ${CNT446}）"
+echo ""
+
 
 echo "==> 全部通过"
 echo ""

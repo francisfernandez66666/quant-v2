@@ -4,7 +4,10 @@
 //   - 安全顺序沿用旧 handler：Apply 失败不改状态；Apply 成功先写 approved，可应用类型再写 applied；
 //   - reject 复用同一移除/禁用语义，库里本无条目视为已收敛；
 //   - 自动来源在 manual_decided_at 非空或 decision_source=manual 时永久不覆盖人工决定；
-//   - 符号判据唯一入口 AutoDecisionForExcess（只认 B4 主指标 avg_excess）。
+//   - §NONFACTOR-CORE-METRIC（§445）：唯一总入口 AutoDecisionForCandidate 按 kind 分派：
+//     factor → AutoDecisionForExcess（只认 B4 主指标 avg_excess）；pattern → 样本外
+//     t_oos/DSR_oos（AutoDecisionForNonFactor）；weights → 增量 Sharpe/IR；
+//     d1rule → Rank IC t/ICIR；depth/未知 → skip/skipped_no_metric，禁止跨指标混用。
 package research
 
 import (
@@ -32,6 +35,8 @@ const (
 // ErrManualDecisionLocksAuto 人工决定已锁定候选，自动任务不得覆盖。
 var ErrManualDecisionLocksAuto = errors.New("research: candidate locked by manual decision")
 
+// ErrRuleArmConflict 由 apply.go 定义：同 ID 条目 CandID 或 arm 不一致时由 Apply 阶段 fail-closed。
+
 // DecisionRequest 统一审批请求。
 type DecisionRequest struct {
 	CandidateID         int64
@@ -40,6 +45,8 @@ type DecisionRequest struct {
 	BatchID             string
 	ExpectedBasis       string
 	ExpectedDataVersion string
+	// RuleArm §FUYAO-S3-SHADOW-APPROVAL：显式条目级 arm 意图；空串=legacy，仅 factor approve 接受 live/shadow。
+	RuleArm string
 }
 
 // DecisionResult 统一审批结果。
@@ -51,21 +58,156 @@ type DecisionResult struct {
 	Source         string
 	Reason         string
 	ReloadRequired bool
+	// RuleArm 回显本次显式 arm 意图（空串=legacy）。
+	RuleArm string
 }
 
-// AutoDecisionForExcess 唯一符号判据：仅按 B4 主指标 avg_excess 分流。
+// CandidateEvidence §NONFACTOR-CORE-METRIC（§445）：非 factor 候选证据包（research_tasks.result_text JSON）。
+// 字段与 docs/RESEARCH_NONFACTOR_VALIDATION_20261227.md §5.5/§6 对齐；factor 不使用本结构。
+type CandidateEvidence struct {
+	CandidateID         int64   `json:"candidate_id"`
+	AdjBasisCurrent     string  `json:"adj_basis_current"`
+	WindowStart         string  `json:"window_start,omitempty"`
+	WindowEnd           string  `json:"window_end,omitempty"`
+	NOOS                int     `json:"n_oos"`
+	MinTriggers         int     `json:"min_triggers,omitempty"`
+	LowSample           int     `json:"low_sample,omitempty"`
+	ExpectancyOOSPct    float64 `json:"expectancy_oos_pct"`
+	TOOS                float64 `json:"t_oos"`
+	DSROOS              float64 `json:"dsr_oos"`
+	TestedCombos        int     `json:"tested_combos"`
+	PValueBonf          float64 `json:"p_value_bonf"`
+	SharpeOOS           float64 `json:"sharpe_oos"`
+	MDDOOS              float64 `json:"mdd_oos"`
+	CalmarOOS           float64 `json:"calmar_oos"`
+	Expectancy2xCostPct float64 `json:"expectancy_2x_cost_pct"`
+	CorrExisting        float64 `json:"corr_existing"`
+	WFE                 float64 `json:"wfe"`
+	HoldoutUsed         bool    `json:"holdout_used"`
+	Fidelity            string  `json:"fidelity,omitempty"`
+	OOSStart            string  `json:"oos_start,omitempty"`
+	OOSEnd              string  `json:"oos_end,omitempty"`
+	PBO                 float64 `json:"pbo"`
+	Skew                float64 `json:"skew"`
+	Kurt                float64 `json:"kurt"`
+	TrialsPrescreen     int     `json:"trials_prescreen,omitempty"`
+	TrialsGreedy        int     `json:"trials_greedy,omitempty"`
+	TrialsCoord         int     `json:"trials_coord,omitempty"`
+	TrialsRounds        int     `json:"trials_rounds,omitempty"`
+	VerifyOK            *bool   `json:"verify_ok,omitempty"`
+	ParetoOK            *bool   `json:"pareto_ok,omitempty"`
+	IncSharpe           float64 `json:"incremental_sharpe,omitempty"`
+	IncIR               float64 `json:"incremental_ir,omitempty"`
+	RankICt             float64 `json:"rank_ic_t,omitempty"`
+	ICIR                float64 `json:"icir,omitempty"`
+	// WinRate/ProfitFactor/MDDOOS 等风险现实性读数（G5 Pareto 硬门槛）；缺省 0 仍按门槛 fail-closed。
+	WinRate         float64 `json:"win_rate,omitempty"`
+	ProfitFactor    float64 `json:"profit_factor,omitempty"`
+	StaleAdjBasis   bool    `json:"stale_adj_basis,omitempty"`
+	DemotedDisabled bool    `json:"demoted_disabled,omitempty"`
+}
+
+// AutoDecisionForExcess 唯一 B4 符号判据：仅按主指标 AvgExcess 分流。
 // >0 自动通过；<0 自动驳回；==0 / NaN / Inf 跳过并返回原因。
-func AutoDecisionForExcess(avgExcess float64) (action, reason string) {
-	switch {
-	case math.IsNaN(avgExcess) || math.IsInf(avgExcess, 0):
+func AutoDecisionForExcess(AvgExcess float64) (action, reason string) {
+	if math.IsNaN(AvgExcess) || math.IsInf(AvgExcess, 0) {
 		return "skip", "skipped_no_metric"
-	case avgExcess > 0:
+	}
+	if AvgExcess > 0 {
 		return "approve", ""
-	case avgExcess < 0:
-		return "reject", ""
-	default:
+	}
+	if AvgExcess == 0 {
 		return "skip", "skipped_zero"
 	}
+	return "reject", ""
+}
+
+// AutoDecisionForNonFactor 非 factor 核心判据：以样本外 t_oos / DSR_oos 裁决。
+// t_oos<0 → reject；t_oos≥3.0 且 DSR_oos≥0.95 → approve；其余 skip 并返回细因。
+func AutoDecisionForNonFactor(TOOS, DSROOS float64) (action, reason string) {
+	if math.IsNaN(TOOS) || math.IsInf(TOOS, 0) || math.IsNaN(DSROOS) || math.IsInf(DSROOS, 0) {
+		return "skip", "skipped_no_metric"
+	}
+	if TOOS < 0 {
+		return "reject", ""
+	}
+	margin := math.Min(TOOS-3.0, (DSROOS-0.95)/0.95)
+	if margin >= 0 {
+		return "approve", ""
+	}
+	return "skip", "core_metric_below_gate"
+}
+
+// AutoDecisionRejectReason §NONFACTOR-CORE-METRIC：非 factor 的拒绝细因。
+// t_oos<0 → core_metric_below_gate；2× 成本转负 → cost_2x_negative。
+func AutoDecisionRejectReason(ev *CandidateEvidence) string {
+	if ev == nil {
+		return "core_metric_below_gate"
+	}
+	if ev.Expectancy2xCostPct <= 0 {
+		return "cost_2x_negative"
+	}
+	return "core_metric_below_gate"
+}
+
+// AutoDecisionForCandidate 唯一总入口：按 kind 分派核心指标，禁止跨指标混用。
+// factor → B4；pattern → t_oos/DSR_oos；weights → 增量 Sharpe/IR；d1rule → Rank IC t/ICIR；
+// depth 及其它无核心指标类型 → skip/skipped_no_metric。
+func AutoDecisionForCandidate(c *store.Candidate, evidence *CandidateEvidence) (action, reason string) {
+	if c == nil {
+		return "skip", "skipped_no_metric"
+	}
+	switch c.Kind {
+	case "factor":
+		return AutoDecisionForExcess(c.AvgExcess)
+	case "pattern":
+		if evidence == nil {
+			return "skip", "skipped_no_metric"
+		}
+		if evidence.HoldoutUsed {
+			return "skip", "holdout_reused"
+		}
+		if evidence.Expectancy2xCostPct <= 0 {
+			return "reject", "cost_2x_negative"
+		}
+		return AutoDecisionForNonFactor(evidence.TOOS, evidence.DSROOS)
+	case "weights":
+		if evidence == nil {
+			return "skip", "skipped_no_metric"
+		}
+		return decisionForWeights(evidence)
+	case "d1rule":
+		if evidence == nil {
+			return "skip", "skipped_no_metric"
+		}
+		return decisionForD1Rule(evidence)
+	case "depth":
+		return "skip", "skipped_no_metric"
+	default:
+		return "skip", "skipped_no_metric"
+	}
+}
+
+// decisionForWeights 权重候选的样本外增量 Sharpe/IR 判据（证据缺失时调用方已拦截）。
+func decisionForWeights(ev *CandidateEvidence) (action, reason string) {
+	if ev.IncSharpe > 0 && ev.IncIR > 0 {
+		return "approve", ""
+	}
+	if ev.IncSharpe < 0 || ev.IncIR < 0 {
+		return "reject", ""
+	}
+	return "skip", "skipped_below_gate"
+}
+
+// decisionForD1Rule 日级打分规则的样本外 Rank IC t / ICIR 判据。
+func decisionForD1Rule(ev *CandidateEvidence) (action, reason string) {
+	if ev.RankICt >= 3.0 && ev.ICIR > 0 {
+		return "approve", ""
+	}
+	if ev.RankICt < 0 || ev.ICIR < 0 {
+		return "reject", ""
+	}
+	return "skip", "skipped_below_gate"
 }
 
 // DecideCandidate 统一审批服务入口。
@@ -78,9 +220,22 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 	if action != DecisionApprove && action != DecisionReject {
 		return DecisionResult{}, fmt.Errorf("research: unsupported decision action %q", req.Action)
 	}
+	// §FUYAO-S3-SHADOW-APPROVAL：显式 arm 仅允许 approve 且取值严格为 live/shadow；
+	// 非法值不做裁剪/大小写归一，避免 "live " / "SHADOW" 被静默放行。
+	arm := req.RuleArm
+	if arm != "" && action != DecisionApprove {
+		return DecisionResult{}, fmt.Errorf("%w: action %q 不接受 rule_arm", ErrRuleArmInvalid, action)
+	}
+	if arm != "" && arm != "live" && arm != "shadow" {
+		return DecisionResult{}, fmt.Errorf("%w: 非法 rule_arm=%q（只允许 live/shadow）", ErrRuleArmInvalid, arm)
+	}
 	source := strings.ToLower(strings.TrimSpace(req.Source))
 	if source == "" {
 		source = "manual"
+	}
+	// shadow 只能由人工审批创建：在读取候选/任何写库、写配置之前即拒绝自动路径。
+	if arm == "shadow" && source != "manual" {
+		return DecisionResult{}, fmt.Errorf("%w: source=%q 不能创建 shadow 条目", ErrRuleArmManualOnly, source)
 	}
 	c, err := db.CandidateByID(req.CandidateID)
 	if err != nil {
@@ -88,6 +243,10 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 	}
 	if c == nil {
 		return DecisionResult{}, fmt.Errorf("research: candidate %d not found", req.CandidateID)
+	}
+	// 显式 arm 仅支持 factor 候选；pattern/weights 不走本机制（灰度是 paper A/B，语义不同）。
+	if arm != "" && c.Kind != "factor" {
+		return DecisionResult{}, fmt.Errorf("%w: kind=%s", ErrRuleArmFactorOnly, c.Kind)
 	}
 	if source == "auto" {
 		if strings.TrimSpace(c.ManualDecidedAt) != "" || strings.TrimSpace(c.DecisionSource) == "manual" {
@@ -102,7 +261,7 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 		}
 	}
 	res := DecisionResult{CandidateID: c.ID, OldStatus: c.Status, NewStatus: c.Status, Source: source,
-		AppliedKind: appliedKindOf(c.Kind)}
+		AppliedKind: appliedKindOf(c.Kind), RuleArm: arm}
 	now := cntime.Now().Format("2006-01-02 15:04:05")
 	switch action {
 	case DecisionApprove:
@@ -115,7 +274,17 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 			}
 			applied = true
 		case "factor":
-			if err := ApplyFactorRule(dataDir, c); err != nil {
+			if arm != "" {
+				// §FUYAO-S3-SHADOW-APPROVAL：显式 arm 走独立入口；失败不推进候选状态/审计。
+				basis, ok := CurrentAdjBasis()
+				if !ok {
+					return res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w",
+						fmt.Errorf("%w: ApplyFactorRuleWithBasisAndArm 需要先刷新动态口径", ErrAdjBasisUnavailable))
+				}
+				if err := ApplyFactorRuleWithBasisAndArm(dataDir, c, basis, arm); err != nil {
+					return res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w", err)
+				}
+			} else if err := ApplyFactorRule(dataDir, c); err != nil {
 				return res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w", err)
 			}
 			applied = true

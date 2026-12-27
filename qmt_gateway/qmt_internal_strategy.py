@@ -76,6 +76,15 @@ _SELL_OBS_SNAP_MAX_CHARS = 4096
 _SELL_OBS_SNAP_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 _SELL_OBS_SNAP_ASCII = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
 
+# RULE-SHADOW-HITS-CLOUD 2026-12-27: protocol constants for the cloud
+# collection marker. Observation only; no imports/IO in the sandbox.
+_RULE_SHADOW_HITS_PREFIX = "RULE_SHADOW_HITS v=1 "
+_RULE_SHADOW_HITS_MAX_RULES = 16
+_RULE_SHADOW_HITS_MAX_CODES = 6
+_RULE_SHADOW_HITS_MAX_CHARS = 2048
+_RULE_SHADOW_HITS_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+_RULE_SHADOW_HITS_CODE_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+
 # ==== BAKED PARAMS BEGIN ====
 STRATEGY_VERSION = "v00-00000000"
 PARAMS = {}
@@ -1229,6 +1238,88 @@ def _sell_obs_snapshot_encode(day, now_ts):
             line += " " + " ".join(chunks)
     if len(line) > _SELL_OBS_SNAP_MAX_CHARS:
         return over_line
+    return line
+
+
+def _rule_shadow_hits_encode(day, now_ts, cloud):
+    """Encode the hourly shadow-hit summary as one pure ASCII protocol line.
+
+    Observation only: no imports/IO; malformed names fail safe to '-'.
+    Rules are sorted by (kind, rule_id), capped at 16 entries and truncated
+    from the tail to keep the whole line within 2048 characters.
+    """
+    if not isinstance(cloud, dict):
+        return ""
+    try:
+        total = int(cloud.get("n") or 0)
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0:
+        return ""
+
+    def _safe(value, allowed):
+        text = str(value or "")
+        if not text or any(ch not in allowed for ch in text):
+            return "-"
+        return text
+
+    raw_codes = cloud.get("codes")
+    codes = []
+    if isinstance(raw_codes, (list, tuple)):
+        for item in raw_codes:
+            code = _safe(item, _RULE_SHADOW_HITS_CODE_SAFE_CHARS)
+            if code != "-" and code not in codes:
+                codes.append(code)
+            if len(codes) >= _RULE_SHADOW_HITS_MAX_CODES:
+                break
+    codes_text = ",".join(codes) if codes else "-"
+
+    # RULE-SHADOW-HITS-CLOUD: parse cloud rule-hit counters defensively, skipping malformed entries.
+    raw_rules = cloud.get("rules")
+    rules = []
+    if isinstance(raw_rules, dict):
+        for _key, val in raw_rules.items():
+            if not isinstance(val, dict):
+                continue
+            try:
+                count = int(val.get("n") or 0)
+            except (TypeError, ValueError):
+                continue
+            if count <= 0:
+                continue
+            kind = _safe(val.get("kind"), _RULE_SHADOW_HITS_SAFE_CHARS)
+            rule_id = _safe(val.get("rule_id"), _RULE_SHADOW_HITS_SAFE_CHARS)
+            rules.append((kind, rule_id, count))
+    rules.sort(key=lambda item: (item[0], item[1]))
+    try:
+        overflow = int(cloud.get("overflow") or 0)
+    except (TypeError, ValueError):
+        overflow = 0
+    if overflow < 0:
+        overflow = 0
+    shown = rules[:_RULE_SHADOW_HITS_MAX_RULES]
+    initial_len = len(shown)
+    base_overflow = overflow + max(0, len(rules) - len(shown))
+    try:
+        at = int(now_ts)
+    except (TypeError, ValueError):
+        return ""
+
+    def _build(items):
+        text = _RULE_SHADOW_HITS_PREFIX + "day=%s at=%d n=%d codes=%s k=%d" % (
+            str(day), at, total, codes_text, len(items))
+        if items:
+            text += " " + " ".join(
+                "%s|%s|%d" % (kind, rule_id, count)
+                for kind, rule_id, count in items)
+        return text + " more=%d" % (base_overflow + initial_len - len(items))
+
+    line = _build(shown)
+    while len(line) > _RULE_SHADOW_HITS_MAX_CHARS and shown:
+        shown = shown[:-1]
+        line = _build(shown)
+    if len(line) > _RULE_SHADOW_HITS_MAX_CHARS:
+        return ""
     return line
 
 
@@ -7384,6 +7475,7 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "fuyao_promo_two_history": pre.get("fuyao_promo_two_history"),
         "fuyao_promo_three_history": pre.get("fuyao_promo_three_history"),
         "fuyao_seal_rate_day": pre.get("fuyao_seal_rate_day"),
+        "fuyao_seal_rate_now": pre.get("fuyao_seal_rate_now"),
         "fuyao_hot_rank": pre.get("fuyao_hot_rank"),
         "fuyao_hot_rank_chg": pre.get("fuyao_hot_rank_chg"),
         "fuyao_hot_rank_day": pre.get("fuyao_hot_rank_day"),
@@ -10123,7 +10215,7 @@ def run_round(ContextInfo, moment):
             _state_live_add(day, now_ts, hit)
             _mode = rule_arm_mode(PARAMS, kind)
             _ov = _rule_arm_override(PARAMS, hit.get("rule_id"))
-            if _ov in ("off", "shadow"): _mode = _ov
+            if _ov in ("off", "shadow", "live"): _mode = _ov
             _side = str(hit.get("side") or "")
             if _mode == "live" and _side == "buy":
                 if not _go_admitted(kind, rule_id=hit.get("rule_id")):
@@ -10457,6 +10549,15 @@ def _run_round_log_hourly(symbols, day, moment, total, cash_raw):
             ",".join((sh.get("codes") or [])[:6]) +
             ("+N" if len(sh.get("codes") or []) > 6 else "")))
         _STATE["shadow_hits"] = {}
+    # RULE-SHADOW-HITS-CLOUD 2026-12-27: append one structured ASCII marker
+    # per hour for cloud collection. Observation only; old lines above stay
+    # byte-identical.
+    cloud_hits = _STATE.get("shadow_hits_cloud") or {}
+    if cloud_hits.get("n"):
+        cloud_line = _rule_shadow_hits_encode(day, _now_ts(), cloud_hits)
+        if cloud_line:
+            _log(cloud_line)
+        _STATE["shadow_hits_cloud"] = {"n": 0, "codes": [], "rules": {}}
     for _bk, _b in sorted(list((_STATE.pop("shadow_hits_by_rule", {}) or {}).items())):
         if _b.get("n"): _log("rule_shadow_hits kind=%s n=%d rule_id=%s" % (str(_b.get("kind") or "-"), int(_b["n"]), str(_b.get("rule_id") or "-")))
     # ROUND-ERRORS (W4): hourly one-line window counter, beside data_health.
@@ -10605,9 +10706,16 @@ def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
 
 
 def _rule_arm_override(params, rule_id):
-    for r in ((params.get("factor_rules") or []) if rule_id else []):
-        if isinstance(r, dict) and r.get("id") == rule_id:
-            arm = r.get("rule_arm"); return arm if arm in ("off", "shadow", "live") else ("shadow" if r.get("shadow") is True else "")
+    # Check both factor_rules and pattern_rules; live participates in override (pattern_template base is shadow).
+    if not rule_id:
+        return ""
+    for key in ("factor_rules", "pattern_rules"):
+        for r in (params.get(key) or []):
+            if isinstance(r, dict) and r.get("id") == rule_id:
+                arm = r.get("rule_arm")
+                if arm in ("off", "shadow", "live"):
+                    return arm
+                return "shadow" if r.get("shadow") is True else ""
     return ""
 
 
@@ -10652,6 +10760,26 @@ def _run_round_signal_precheck(signal, mode, symbol, ctx, day, summary,
             rid = str(signal.get("rule_id") or "-"); sh["rule_id"] = rid
             b = _STATE.setdefault("shadow_hits_by_rule", {}).setdefault((str(sh.get("kind") or "-"), rid), {"kind": str(sh.get("kind") or "-"), "rule_id": rid, "n": 0})
             b["n"] = int(b.get("n") or 0) + 1
+            cloud = _STATE.setdefault(
+                "shadow_hits_cloud", {"n": 0, "codes": [], "rules": {}})
+            cloud["n"] = int(cloud.get("n") or 0) + 1
+            cloud_codes = cloud.setdefault("codes", [])
+            if code not in cloud_codes and len(cloud_codes) < _RULE_SHADOW_HITS_MAX_CODES:
+                cloud_codes.append(code)
+            cloud_rules = cloud.setdefault("rules", {})
+            cloud_key = (str(sh.get("kind") or "-"), rid)
+            if cloud_key in cloud_rules:
+                cloud_rule = cloud_rules.get(cloud_key) or {}
+                cloud_rule["n"] = int(cloud_rule.get("n") or 0) + 1
+                cloud_rules[cloud_key] = cloud_rule
+            elif len(cloud_rules) < _RULE_SHADOW_HITS_MAX_RULES:
+                cloud_rules[cloud_key] = {
+                    "kind": str(sh.get("kind") or "-"),
+                    "rule_id": rid,
+                    "n": 1,
+                }
+            else:
+                cloud["overflow"] = int(cloud.get("overflow") or 0) + 1
         summary["skipped"].append({"short": signal["short_code"],
                                    "reason": "rule_" + mode})
         return None

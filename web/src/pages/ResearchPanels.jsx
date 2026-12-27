@@ -1,7 +1,11 @@
 // ── 自动研究页面渲染片段（自 Research.jsx 拆出；保持 data-testid 与业务语义不变） ──
 import React from 'react'
-import { Tag } from 'tdesign-react'
+import { Button, Checkbox, Select, Tag } from 'tdesign-react'
 import { CURRENT_ADJ_BASELINE, fmtExcess, signColor } from './ResearchHelpers.jsx'
+import {
+  AUTO_DECISION_OPTIONS, B4_SIGN_OPTIONS, KIND_OPTIONS, EMPTY_CANDIDATE_FILTERS,
+  batchOptions,
+} from '../utils/candidateFilters.js'
 
 // §5.6.5 动态口径视图：优先取候选级字段，缺失时回落到候选列表响应级 adjMeta。
 // 绝不用静态基线常量冒充后端返回的完整动态 tag；解析失败按 fail-closed 显示「口径未解析」。
@@ -44,13 +48,87 @@ export function AdjBasisLine({ candidate, adjMeta }) {
   )
 }
 
+// 自动裁决细因 → 中文可读提示（含处置建议）；未知码原样返回不崩。
+// 覆盖 14 项资格闸细因 + 2 项跳过细因 + 决策失败，以及非 factor 证据闸（G0-G7）细因。
+export function autoDecisionReasonLabel(reason) {
+  const code = String(reason || '').trim()
+  if (!code) return ''
+  if (code.startsWith('audit_lookup_error')) return '复权审计查询失败，检查数据服务'
+  const map = {
+    manual_locked: '人工已裁决锁定，不覆盖',
+    adj_basis_mismatch: '口径不匹配，需重跑 B4',
+    data_version_mismatch: '数据版本不匹配，需重跑 B4',
+    missing_audit_run_id: '缺少复权审计批次，需重跑 B4',
+    audit_run_not_formal_full_ok: '复权审计未通过 formal/full/ok，需重跑审计',
+    b4_status_not_ok: 'B4 回测状态异常，需重跑 B4',
+    bad_adj_stocks_nonzero: '坏复权股非零，检查数据',
+    skipped_events_bad_adj_nonzero: '跳过事件含坏复权，检查数据',
+    reason_bad_adj_nonzero: '命中原因含坏复权股，检查数据',
+    reason_unverified_nonzero: '命中原因含未验证行，检查数据',
+    batch_mismatch: '批次不匹配，需纳入本轮重跑批次',
+    batch_missing: '未纳入本轮重跑批次',
+    unexpected_status: '候选状态异常，不可自动裁决',
+    skipped_zero: '主指标等于 0，不自动裁决',
+    skipped_no_metric: '缺少核心指标，无法自动裁决',
+    decision_failed: '审批副作用执行失败，已留档待重试',
+    evidence_stale: '证据包过期或不属于当前候选/口径，需重跑回放',
+    insufficient_triggers: '样本触发数不足，不自动裁决',
+    dsr_below_threshold: 'DSR 未达门槛，不自动裁决',
+    t_below_threshold: 't 值未达门槛，不自动裁决',
+    wfe_below_threshold: 'WFE 未达门槛，不自动裁决',
+    holdout_reused: '留出段已被复用，不自动裁决',
+    p_value_bonf_failed: '多重检验校正后 p 值未过闸',
+    pbo_not_acceptable: 'PBO 过拟合概率未过闸',
+    monte_carlo_failed: 'Monte Carlo 检验未过闸',
+    deflated_ir_failed: '通缩 IR 未过闸',
+    expectancy_2x_cost_nonpositive: '2 倍成本后转负，自动驳回',
+    corr_existing_too_high: '与现有策略相关性过高，不自动裁决',
+    fidelity_or_pit_failed: '口径/PIT/fidelity 未过闸',
+    out_of_window: '不在自动同步时段，待窗口处理',
+    qmt_disabled: '账号未启用 QMT，跳过开关同步',
+    grayscale_only_factor_pattern: '灰度仅支持因子/形态候选',
+  }
+  return map[code] || code
+}
+
 // §5.17.3 自动裁决只读徽标映射：后端 auto_decision 枚举 → 文案/主题；
 // 人工已裁决（decision_source=manual 或 manual_decided_at 非空）优先显示覆盖提示。
+// 非 factor：有核心指标类型（pattern/weights/d1rule）按 t/DSR 裁决展示（同时保留不适用 B4 字样），
+// depth 等无核心指标类型走「不适用 B4（无核心指标）」兜底；缺 kind 的旧响应保持原旧文案。
 export function autoDecisionView(c) {
   const item = c || {}
   const manual = item.decision_source === 'manual' || !!item.manual_decided_at
   const code = item.auto_decision || ''
   if (manual) return { label: '人工已裁决（覆盖自动）', theme: 'primary', code, manual }
+  const kind = item.kind || ''
+  const knownNonFactor = kind === 'pattern' || kind === 'weights' || kind === 'd1rule' || kind === 'depth'
+  const b4Applicable = item.b4_applicable === undefined ? !knownNonFactor : item.b4_applicable === true
+  if (!b4Applicable || knownNonFactor) {
+    // 非 factor 分支：按 kind 区分“有核心指标（t/DSR 等）”与“无核心指标（depth）”兜底
+    const hasCore = kind === 'pattern' || kind === 'weights' || kind === 'd1rule'
+    if (code === 'auto_approved') {
+      return { label: hasCore ? '自动通过（核心指标达标）' : '自动通过', theme: 'success', code, manual }
+    }
+    if (code === 'auto_rejected') {
+      return { label: hasCore ? '自动驳回（核心指标未达标）' : '自动驳回', theme: 'danger', code, manual }
+    }
+    if (code === 'skipped_zero') {
+      return { label: '未自动裁决：==0', theme: 'warning', code, manual }
+    }
+    if (code === 'skipped_no_metric' || code === 'skipped_ineligible') {
+      return {
+        label: hasCore ? '未自动裁决：按 t/DSR 裁决（不适用 B4）' : '不适用 B4（无核心指标）',
+        theme: 'warning', code, manual,
+      }
+    }
+    if (!code && hasCore) {
+      return { label: '待自动裁决（按 t/DSR 核心指标）', theme: 'default', code: '', manual }
+    }
+    if (!code && kind === 'depth') {
+      return { label: '不适用 B4（无核心指标）', theme: 'default', code: '', manual }
+    }
+    return { label: '', theme: 'default', code: '', manual }
+  }
   if (code === 'auto_approved') return { label: '自动通过（B4 > 0）', theme: 'success', code, manual }
   if (code === 'auto_rejected') return { label: '自动驳回（B4 < 0）', theme: 'danger', code, manual }
   if (code === 'skipped_zero') return { label: '未自动裁决：==0', theme: 'warning', code, manual }
@@ -61,8 +139,8 @@ export function autoDecisionView(c) {
 }
 
 // 候选 B4 主指标：优先 reason 里追加式最新回测超额，其次才接受已回填的非零 avg_excess；
-// 缺测保持 null，绝不拿 0 或发现期反推数冒充。
-function b4MainValue(c, p) {
+// 缺测保持 null，绝不拿 0 或发现期反推数冒充。导出供筛选层复用（唯一主数字实现）。
+export function b4MainValue(c, p) {
   const item = c || {}
   const fromReason = p && typeof p.b4Excess === 'function' ? p.b4Excess(item) : null
   if (fromReason !== null && fromReason !== undefined && !isNaN(fromReason)) return Number(fromReason)
@@ -85,9 +163,17 @@ export function AutoDecisionNote({ candidate, p }) {
   const fmtEx = p && typeof p.fmtExcess === 'function' ? p.fmtExcess : (v) => (v === null || v === undefined || isNaN(v) ? '—' : Number(v).toFixed(2) + '%')
   const hasAny = badge.label || c.b4_data_version || c.b4_status || c.auto_decision || c.manual_decided_at || c.decision_source
   if (!hasAny && bad <= 0 && skipped <= 0) return null
+  // 细因中文提示：把后端 auto_decision_reason 翻译成可执行建议，未知码原样展示
+  const reasonLabel = autoDecisionReasonLabel(c.auto_decision_reason)
   return (
     <div data-testid="auto-decision-note" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', margin: '4px 0', fontSize: 12 }}>
       {badge.label && <span data-testid="auto-decision-badge"><Tag theme={badge.theme}>{badge.label}</Tag></span>}
+      {reasonLabel && (
+        <span data-testid="auto-decision-reason" style={{ color: 'var(--app-muted)' }}>
+          细因：{reasonLabel}
+          <span style={{ marginLeft: 4 }}>({c.auto_decision_reason})</span>
+        </span>
+      )}
       {(c.b4_data_version || c.b4_status || c.auto_decision || c.manual_decided_at) && (
         <span style={{ color: 'var(--app-muted)' }}>
           判定依据：当前数据版本 {dv || '—'} · B4 主指标 {val === null ? '—' : fmtEx(val)} · h={horizon === '' ? '—' : horizon} · 人工可覆盖
@@ -114,6 +200,9 @@ export function B4PrimaryMetric({ candidate, p }) {
     : val > 0 ? 'B4 > 0 → 自动裁决通过'
       : val < 0 ? 'B4 < 0 → 自动裁决驳回'
         : 'B4 = 0 → 不自动裁决'
+  // 非 factor 候选不显示 B4 主块（由 CandidatePrimaryMetric 展示 t/DSR 主块）
+  const kind = (c && c.kind) || ''
+  if (kind && (kind === 'pattern' || kind === 'weights' || kind === 'd1rule' || kind === 'depth')) return null
   return (
     <div data-testid="b4-primary-metric" style={{ border: '1px solid var(--app-border, #e7e7e7)', borderRadius: 6, padding: '8px 12px', margin: '6px 0 10px', background: 'var(--app-bg-2, #fafafa)' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
@@ -125,6 +214,77 @@ export function B4PrimaryMetric({ candidate, p }) {
       </div>
       <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>
         事件等权 · 扣成本 · 基准 000300.SH · h={horizon} · {verdictText}
+      </div>
+    </div>
+  )
+}
+
+// 从候选对象读取非 factor 核心指标（t_oos / DSR_oos），兼容顶层字段与嵌套 evidence/证据 JSON 字符串。
+function nonFactorMetricValues(c) {
+  const item = c || {}
+  let ev = item.evidence || item.auto_evidence || item.backtest_evidence || null
+  if (typeof ev === 'string' && ev) {
+    try { ev = JSON.parse(ev) } catch (_) { ev = null }
+  }
+  const pick = (keys) => {
+    for (const obj of [item, ev]) {
+      if (!obj) continue
+      for (const k of keys) {
+        if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '' && Number.isFinite(Number(obj[k]))) return Number(obj[k])
+      }
+    }
+    return null
+  }
+  return {
+    tOos: pick(['t_oos', 'TOOS']),
+    dsrOos: pick(['dsr_oos', 'DSROOS']),
+  }
+}
+
+// §NONFACTOR-CORE-METRIC（§445）：非 factor 候选主指标块 —— 与 factor 的 B4 主块同规格置顶大号。
+// pattern/weights/d1rule 展示 t_oos / DSR_oos 与阈值裁决文案；depth 无核心指标显式提示不适用。
+// factor 候选返回 null（由 B4PrimaryMetric 渲染），两类主块互不重复。
+export function CandidatePrimaryMetric({ candidate, p }) {
+  const c = candidate || {}
+  const opts = p || {}
+  const kind = c.kind || ''
+  if (kind === 'factor' || !kind) return null
+  if (kind === 'depth') {
+    return (
+      <div data-testid="nonfactor-primary-metric" style={{ border: '1px solid var(--app-border, #e7e7e7)', borderRadius: 6, padding: '8px 12px', margin: '6px 0 10px', background: 'var(--app-bg-2, #fafafa)' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ fontWeight: 700, fontSize: 13 }}>非 factor 核心指标</span>
+          <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>按类型单独评估（无 B4 / t / DSR 核心指标）</span>
+        </div>
+        <div data-testid="nonfactor-primary-value" style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.25, color: 'var(--app-faint)' }}>
+          —
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>
+          不适用 B4 · 深度候选无核心指标，不进入自动裁决
+        </div>
+      </div>
+    )
+  }
+  const { tOos, dsrOos } = nonFactorMetricValues(c)
+  const fmt = typeof opts.fmt === 'function' ? opts.fmt : (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(2))
+  const tReady = tOos !== null
+  const dsrReady = dsrOos !== null
+  const verdictText = !tReady && !dsrReady ? '未测（先跑样本外回放生成证据包）'
+    : (tReady && tOos >= 3.0 && dsrReady && dsrOos >= 0.95) ? 't_oos≥3.0 且 DSR_oos≥0.95 → 自动裁决通过'
+      : ((tReady && tOos < 0) ? 't_oos<0 → 自动裁决驳回'
+        : '未达门槛 → 不自动裁决（跳过）')
+  const tColor = !tReady ? 'var(--app-faint)' : (tOos >= 3.0 ? 'var(--app-up)' : (tOos < 0 ? 'var(--app-down)' : 'var(--app-text-1)'))
+  return (
+    <div data-testid="nonfactor-primary-metric" style={{ border: '1px solid var(--app-border, #e7e7e7)', borderRadius: 6, padding: '8px 12px', margin: '6px 0 10px', background: 'var(--app-bg-2, #fafafa)' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontWeight: 700, fontSize: 13 }}>核心指标（t_oos / DSR_oos）</span>
+        <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>自动裁决唯一依据（样本外·扣成本·逐笔净额）</span>
+      </div>
+      <div data-testid="nonfactor-primary-value" style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.25, color: tColor }}>
+        {tReady ? 't=' + fmt(tOos) : '未测'}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>
+        DSR_oos {dsrReady ? fmt(dsrOos) : '—'} · N_oos {c.n_oos !== undefined && c.n_oos !== null ? c.n_oos : '—'} · {verdictText}
       </div>
     </div>
   )
@@ -284,15 +444,81 @@ export function ReportSummaryPanel({ report, opts }) {
   return renderReportSummary(report, opts)
 }
 
+// §CAND-FILTER（§443）候选筛选栏：类型/B4 档/自动裁决/质量/口径/批次/关键词 + 计数摘要 + 全选。
+// 所有条件通过 onChange(patch) 上交页面统一维护，切换 tab 不清空，重置按钮全清。
+export function CandidateFilterBar({ filters, onChange, onReset, summary, onSelectAll, onClearSelect, selectedCount }) {
+  const f = filters || {}
+  const s = summary || { total: 0, matched: 0 }
+  const batches = Array.isArray(f.batchOptions) ? f.batchOptions : []
+  const patch = (k, v) => { if (typeof onChange === 'function') onChange({ ...f, [k]: v }) }
+  const batchSelOpts = [{ value: '', label: '全部批次' }, ...batches.map((b) => ({ value: b, label: '批次 ' + b }))]
+  return (
+    <div style={{ border: '1px solid var(--app-border, #e7e7e7)', borderRadius: 6, padding: '8px 10px', marginBottom: 10, background: 'var(--app-bg-2, #fafafa)' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+        <Select aria-label="筛选类型" data-testid="candidate-filter-kind" value={f.kind || ''} onChange={(v) => patch('kind', v)} style={{ width: 130 }} options={KIND_OPTIONS} />
+        <Select aria-label="筛选 B4 主指标" data-testid="candidate-filter-b4" value={f.b4Sign || ''} onChange={(v) => patch('b4Sign', v)} style={{ width: 150 }} options={B4_SIGN_OPTIONS} />
+        <Select aria-label="筛选自动裁决" data-testid="candidate-filter-auto" value={f.autoDecision || ''} onChange={(v) => patch('autoDecision', v)} style={{ width: 170 }} options={AUTO_DECISION_OPTIONS} />
+        <Select aria-label="筛选重跑批次" data-testid="candidate-filter-batch" value={f.batch || ''} onChange={(v) => patch('batch', v)} style={{ width: 170 }} options={batchSelOpts} />
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+          <Checkbox checked={!!f.qualityIssue} onChange={(v) => patch('qualityIssue', !!v)} aria-label="只看质量异常" />质量异常
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+          <Checkbox checked={!!f.staleBasis} onChange={(v) => patch('staleBasis', !!v)} aria-label="只看口径失配" />口径失配
+        </label>
+        <input
+          aria-label="关键词筛选"
+          data-testid="candidate-filter-keyword"
+          placeholder="ID / 原因 / 因子 / 细因 / 批次"
+          value={f.keyword || ''}
+          onChange={(e) => patch('keyword', e.target.value)}
+          style={{ padding: '5px 8px', border: '1px solid var(--app-border, #d0d0d0)', borderRadius: 4, fontSize: 12, width: 220 }}
+        />
+        <Button size="small" variant="outline" onClick={() => { if (typeof onReset === 'function') onReset() }} data-testid="candidate-filter-reset">清空筛选</Button>
+        <Button size="small" variant="outline" onClick={() => { if (typeof onSelectAll === 'function') onSelectAll() }} data-testid="candidate-select-all">全选当前 {s.matched} 条</Button>
+        {selectedCount > 0 && (
+          <Button size="small" variant="outline" onClick={() => { if (typeof onClearSelect === 'function') onClearSelect() }} data-testid="candidate-select-clear">取消全选（已选 {selectedCount}）</Button>
+        )}
+        <span data-testid="candidate-filter-summary" style={{ fontSize: 12, color: 'var(--app-muted)', marginLeft: 'auto' }}>
+          共 {s.total} 条 / 命中 {s.matched} 条
+        </span>
+      </div>
+    </div>
+  )
+}
+
+// §CAND-BATCH（§444）批量操作栏：仅在 canApprove 时由页面渲染；按钮触发页面统一二次确认。
+// 上限 50 条防误选全库触发长时间热重载，超限时禁用并提示。
+export function CandidateBatchBar({ selectedCount, onBatchAction, busy }) {
+  const n = Number(selectedCount) || 0
+  const overLimit = n > 50
+  const disabled = busy || n <= 0 || overLimit
+  return (
+    <div data-testid="candidate-batch-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+      <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>已选 {n} 条{overLimit ? '（超过单批上限 50，请减少选择）' : ''}</span>
+      <Button size="small" theme="primary" disabled={disabled} loading={!!busy} onClick={() => onBatchAction && onBatchAction('approve')}>批量审批并应用</Button>
+      <Button size="small" theme="danger" disabled={disabled} onClick={() => onBatchAction && onBatchAction('reject')}>批量驳回</Button>
+      <Button size="small" theme="warning" disabled={disabled} onClick={() => onBatchAction && onBatchAction('grayscale')}>批量灰度观察</Button>
+      <Button size="small" theme="warning" variant="outline" disabled={disabled} onClick={() => onBatchAction && onBatchAction('backtest')}>批量发起回测</Button>
+    </div>
+  )
+}
+
+// 渲染单条候选卡片：展示主指标、战法构成、验证结论、关键指标与人工审批/回测按钮。
+// §CAND-FILTER：卡片标题前缀可注入 Checkbox（经 researchPanelDeps 传入 batchSelected/onBatchToggle），
+// 保持 renderCandidate(c, p) 原签名不变。
 export function renderCandidate(c, p) {
-  const { AdjBasisLine: BasisLine, Button, Card, Tag, adjMeta, autoDecisionView: autoView, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, canApprove, condLabel, depthSummary, doApprove, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, genExcess, guardMeta, kindLabel, paramsLines, parseReason, patternEvidence, plainLines, realBacktestExcess, signColor, statusLabel, verdict, weightList } = p
+  const { AdjBasisLine: BasisLine, Button, Card, Tag, adjMeta, autoDecisionView: autoView, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, canApprove, condLabel, depthSummary, doApprove, doApproveShadow, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, genExcess, guardMeta, kindLabel, paramsLines, parseReason, patternEvidence, plainLines, realBacktestExcess, signColor, statusLabel, verdict, weightList } = p
+  // 批量选择态：页面注入 batchSelected（数组）与 onBatchToggle(id)，未注入时不渲染复选框
+  const batchSel = Array.isArray(p.batchSelected) ? p.batchSelected : []
+  const batchOn = typeof p.onBatchToggle === 'function' ? p.onBatchToggle : null
+  const checked = batchSel.map((x) => Number(x)).includes(Number(c.id))
   // 口径行组件：测试显式注入或回落到本文件默认实现
   const BasisLineComp = BasisLine || AdjBasisLine
   // §PATTERN-CAND-CARD：形态候选的证据聚合（发现期数字与 avg_excess 彻底分家）
   const ev = c.kind === 'pattern' ? patternEvidence(c) : null
     return (
-      // 卡片标题行：候选编号 + 类型/状态/风控标签 + 创建时间
-      <Card key={c.id} style={{ marginBottom: 12 }} title={<span>#{c.id} <Tag theme="primary">{kindLabel(c.kind)}</Tag> <Tag theme={c.status === 'proposed' ? 'warning' : 'success'}>{statusLabel(c.status)}</Tag> {c.guard && c.guard !== 'standard' && <Tag theme={guardMeta(c.guard).theme}>{guardMeta(c.guard).label}</Tag>} <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>{c.created_at}</span></span>}>
+      // 卡片标题行：批量选择复选框（可选）+ 候选编号 + 类型/状态/风控标签 + 创建时间
+      <Card key={c.id} style={{ marginBottom: 12 }} title={<span>{batchOn && <Checkbox data-testid={'candidate-select-' + c.id} checked={checked} onChange={() => batchOn(c.id)} aria-label={'选择候选 #' + c.id} style={{ marginRight: 8 }} />}#{c.id} <Tag theme="primary">{kindLabel(c.kind)}</Tag> <Tag theme={c.status === 'proposed' ? 'warning' : 'success'}>{statusLabel(c.status)}</Tag> {c.guard && c.guard !== 'standard' && <Tag theme={guardMeta(c.guard).theme}>{guardMeta(c.guard).label}</Tag>} <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>{c.created_at}</span></span>}>
         {/* §0926E2E-12A 输入保真水印：候选自带近似输入声明时置顶展示（后端 fidelity 字段，
             生成端只给真吃日K回放输入的候选打章）——审批依据先说清自己的边界。 */}
         {c.fidelity ? (
@@ -302,6 +528,8 @@ export function renderCandidate(c, p) {
         ) : null}
         {/* §B4-PRIMARY B4 主指标置顶（自动裁决唯一符号依据；发现期反推不在此冒充） */}
         <B4PrimaryMetric candidate={c} p={p} />
+        {/* §NONFACTOR-CORE-METRIC 非 factor 核心指标主块（与 B4 同规格置顶，factor 返回 null） */}
+        <CandidatePrimaryMetric candidate={c} p={p} />
         {/* §5.6.5 动态口径只读行：完整 tag 来自后端，缺字段/解析失败 fail-closed */}
         <BasisLineComp candidate={c} adjMeta={adjMeta} />
         {/* §5.17.3 自动裁决只读徽标/判定依据/质量告警（人工按钮仍在下方原样保留） */}
@@ -498,6 +726,11 @@ export function renderCandidate(c, p) {
           // 所以这里不再把按钮限制在 proposed 状态。
           <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Button theme="primary" size="small" onClick={() => doApprove(c)}>{c.status === 'proposed' ? '审批并应用' : '改通过并应用'}</Button>
+            {/* §FUYAO-S3-SHADOW-APPROVAL（§436）：仅 factor 候选可创建条目级 shadow 观察条目；
+                只观察不下单，实盘仍需量化 tab 白名单+载体投递，不改全局 rule_arm。 */}
+            {c.kind === 'factor' && doApproveShadow && (
+              <Button data-testid="approve-shadow-btn" theme="warning" variant="outline" size="small" onClick={() => doApproveShadow(c)}>通过并 shadow 观察</Button>
+            )}
             <Button theme="warning" size="small" onClick={() => doGrayscale(c)}>灰度观察</Button>
             <Button theme="danger" size="small" onClick={() => doReject(c)}>{c.status === 'proposed' ? '驳回' : '改驳回'}</Button>
             {(c.kind === 'factor' || c.kind === 'pattern') && (

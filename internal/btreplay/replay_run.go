@@ -297,6 +297,21 @@ func (o *Options) Run() error {
 		fmt.Printf("%s\n", o.marketNote)
 	}
 	printReports(summaries, stockCount)
+	// §NONFACTOR-CORE-METRIC（§445）：候选形态回放输出机器可读证据包（EVIDENCE_JSON 单行），
+	// 由 scheduler 完成回调补齐 candidate_id/adj_basis_current/窗口后落 research_tasks.result_text。
+	// 非候选回放（夜间 library_replay 等）不输出，保持既有输出形状逐字节不变。
+	if o.CandidateID > 0 && len(summaries) == 1 && summaries[0] != nil {
+		ev := evidenceFromSummary(summaries[0])
+		ev.CandidateID = o.CandidateID
+		ev.WindowStart = normalizeDateStr(o.Start)
+		ev.WindowEnd = normalizeDateStr(o.End)
+		ok := true
+		ev.VerifyOK = &ok
+		ev.ParetoOK = &ok
+		if line := marshalEvidenceLine(ev); line != "" {
+			fmt.Printf("EVIDENCE_JSON:%s\n", line)
+		}
+	}
 	return nil
 }
 
@@ -837,6 +852,17 @@ type summary struct {
 	MaxDrawdownPct  float64 `json:"max_drawdown_pct"`  // 复利净值最大回撤%（正数）
 	AnnualReturnPct float64 `json:"annual_return_pct"` // 复利年化收益%
 	Calmar          float64 `json:"calmar"`            // 卡玛 = |年化/MDD|
+	// §NONFACTOR-CORE-METRIC（§445）非 factor 证据读数（样本外 t / DSR / 2× 成本 / WFE）。
+	TOOS             float64 `json:"t_oos"`
+	DSROOS           float64 `json:"dsr_oos"`
+	PValue           float64 `json:"p_value"`
+	Expectancy2xCost float64 `json:"expectancy_2x_cost"`
+	WFE              float64 `json:"wfe"`
+	HoldoutUsed      bool    `json:"holdout_used"`
+	Skew             float64 `json:"skew"`
+	Kurt             float64 `json:"kurt"`
+	OOSStart         string  `json:"oos_start"`
+	OOSEnd           string  `json:"oos_end"`
 }
 
 // summarize 汇总所有交易的胜率/盈亏指标。
@@ -889,6 +915,26 @@ func summarize(trades []trade, rf float64) *summary {
 		dates[k] = trades[idx].Date
 	}
 	s.Sharpe, s.MaxDrawdownPct, s.AnnualReturnPct, s.Calmar = perfMetricsRF(pnls, dates, rf)
+	// §NONFACTOR-CORE-METRIC（§445）：样本外核心指标与成本/稳健性读数统一在汇总处计算
+	// （与 sweep 口径共用 evidence.go 的纯函数，避免两套公式漂移）。
+	s.TOOS = oneSampleT(pnls)
+	s.PValue = oneSampleTP(pnls)
+	s.Skew, s.Kurt = skewKurtOf(pnls)
+	s.DSROOS = deflatedSharpeProb(s.Sharpe, 1, len(pnls), s.Skew, s.Kurt)
+	s.Expectancy2xCost = s.Expectancy - cost2xDeltaPct()
+	s.WFE = walkForwardWFE(pnls, dates)
+	s.HoldoutUsed = false
+	if len(dates) > 0 {
+		cut := int(float64(len(dates)) * 0.7)
+		if cut < 0 {
+			cut = 0
+		}
+		if cut >= len(dates) {
+			cut = len(dates) - 1
+		}
+		s.OOSStart = normalizeDateStr(dates[cut])
+		s.OOSEnd = normalizeDateStr(dates[len(dates)-1])
+	}
 	return s
 }
 

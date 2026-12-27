@@ -33,6 +33,7 @@ func fakeSleepFromEnv() {
 	time.Sleep(time.Duration(sec * float64(time.Second)))
 }
 
+// runSchedulerFakeHelper 是测试用子进程入口：按 FAKE 环境变量模拟任务输出与休眠退出。
 func runSchedulerFakeHelper() int {
 	args := strings.Join(os.Args[1:], " ")
 	if logPath := os.Getenv("SCHEDULER_FAKE_LOG"); logPath != "" {

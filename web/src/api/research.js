@@ -102,10 +102,25 @@ export async function fetchResearchCandidates(status) {
   return request('/api/research/candidates' + q)
 }
 
+/** 批量操作研究候选（POST /api/research/candidates/batch） */
+/** Batch-apply an action to research candidates (POST /api/research/candidates/batch) */
+// action ∈ approve|reject|grayscale|backtest；ids 为 1..50 个正整数；逐条结果由后端汇总返回。
+// 字面量路径供契约台账双向核对；请求体走 opts.data（api 层只序列化 data，不认 body）。
+export async function batchResearchCandidates(action, ids) {
+  return request('/api/research/candidates/batch', { method: 'POST', data: { action, ids } })
+}
+
 /** 审批通过候选并应用权重（POST /api/research/candidates/{id}/approve） */
 /** Approve a candidate and apply its weights (POST /api/research/candidates/{id}/approve) */
-export async function approveResearchCandidate(id) {
-  return request('/api/research/candidates/' + encodeURIComponent(id) + '/approve', { method: 'POST' })
+// §FUYAO-S3-SHADOW-APPROVAL：opts.data 仅在显式提供时透传（requestInner 只序列化 opts.data，
+// 不能传原始请求体字段否则会发空请求体）；legacy 调用不传 opts 保持无请求体。
+// English: opts.data is forwarded only when explicitly provided; legacy callers send no payload.
+export async function approveResearchCandidate(id, opts = {}) {
+  // 保持 method 字面量内联，确保契约台账派生器能识别为 POST 路由。
+  return request(
+    '/api/research/candidates/' + encodeURIComponent(id) + '/approve',
+    opts.data !== undefined ? { method: 'POST', data: opts.data } : { method: 'POST' },
+  )
 }
 
 /** 候选进入灰度观察（POST /api/research/candidates/{id}/grayscale，仅 factor/pattern） */

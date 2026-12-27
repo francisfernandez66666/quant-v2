@@ -294,9 +294,9 @@ func TestFuyaoShadowEndToEndReadOnlyAndJudgment(t *testing.T) {
 	if total != 16 {
 		t.Fatalf("summary 四类计数和=%d != 16: %v", total, rep.Summary)
 	}
-	if rep.Summary[fuyaoShadowStatusUsable] != 14 || rep.Summary[fuyaoShadowStatusWatch] != 1 ||
-		rep.Summary[fuyaoShadowStatusInsuffic] != 0 || rep.Summary[fuyaoShadowStatusAbstain] != 1 {
-		t.Fatalf("summary=%v 期望 usable=14 watch=1 insufficient=0 abstain=1", rep.Summary)
+	if rep.Summary[fuyaoShadowStatusUsable] != 15 || rep.Summary[fuyaoShadowStatusWatch] != 1 ||
+		rep.Summary[fuyaoShadowStatusInsuffic] != 0 || rep.Summary[fuyaoShadowStatusAbstain] != 0 {
+		t.Fatalf("summary=%v 期望 usable=15 watch=1 insufficient=0 abstain=0", rep.Summary)
 	}
 
 	finIDs := []string{"RDRatio", "FCF", "FCFYield", "Accruals", "DebtRatioQ",
@@ -371,13 +371,21 @@ func TestFuyaoShadowEndToEndReadOnlyAndJudgment(t *testing.T) {
 		t.Fatalf("HotRankChg 建议缺语义提示: %+v", chg.ProposedUsage)
 	}
 
-	// emo_seal_rate_now：已知日期串缺陷 → 结构性弃权（只保留数值候选观察）。
+	// emo_seal_rate_now（§FUYAO-EMO-SEAL-NOW 2026-12-27）：旧日期串缺陷已修，
+	// InputKey 改为数值键、不再结构性 BlockingDefects；按样本走正常判定（非 abstain/blocked）。
 	now := fshadowFactor(t, rep, "emo_seal_rate_now")
-	if now.Usable || now.Status != fuyaoShadowStatusAbstain ||
-		!strings.Contains(now.Reason, "blocked_input_defect") ||
-		len(now.BlockingDefects) == 0 || now.ProposedUsage == nil ||
-		now.ProposedUsage.Action != "blocked" || now.ProposedUsage.Applied {
-		t.Fatalf("emo_seal_rate_now 应结构性弃权: %+v", now)
+	if now.InputKey != "fuyao_seal_rate_now" {
+		t.Fatalf("emo_seal_rate_now InputKey=%q want fuyao_seal_rate_now", now.InputKey)
+	}
+	if len(now.BlockingDefects) != 0 {
+		t.Fatalf("emo_seal_rate_now 不应再有结构性阻塞: %v", now.BlockingDefects)
+	}
+	if !now.Usable || now.Status != fuyaoShadowStatusUsable {
+		t.Fatalf("emo_seal_rate_now 样本足够时应 usable（不再结构性弃权）: %+v", now)
+	}
+	if now.ProposedUsage == nil || now.ProposedUsage.Action != "candidate_band" ||
+		now.ProposedUsage.Applied || !now.ProposedUsage.OwnerApprovalRequired {
+		t.Fatalf("emo_seal_rate_now 建议应恢复 normal(candidate_band) 且不 applied: %+v", now.ProposedUsage)
 	}
 	if now.MarketMetrics == nil || now.MarketMetrics.Days != 7 {
 		t.Fatalf("emo_seal_rate_now 数值候选观测异常: %+v", now.MarketMetrics)
@@ -402,10 +410,13 @@ func TestFuyaoShadowEndToEndReadOnlyAndJudgment(t *testing.T) {
 
 	// 证据备注齐备且不写载体参数。
 	joined := strings.Join(rep.Notes, "\n")
-	for _, want := range []string{"no_writes", "observation_cutoff", "emo_seal_rate_now_known_defect"} {
+	for _, want := range []string{"no_writes", "observation_cutoff", "emo_seal_rate_now_input_fixed"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("notes 缺 %q: %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "emo_seal_rate_now_known_defect") {
+		t.Fatalf("notes 不应再保留旧 known_defect 文字: %s", joined)
 	}
 	if rep.Horizon != 1 || rep.CostBps != 50 {
 		t.Fatalf("horizon/cost 回显异常: %d/%v", rep.Horizon, rep.CostBps)
@@ -447,12 +458,16 @@ func TestFuyaoShadowDegradedReturnsCappedAtWatch(t *testing.T) {
 			if rep.Summary[fuyaoShadowStatusUsable] != 0 {
 				t.Fatalf("降级下不得 usable: %v", rep.Summary)
 			}
-			if rep.Summary[fuyaoShadowStatusAbstain] != 1 {
-				t.Fatalf("仅 emo_seal_rate_now 应 abstain: %v", rep.Summary)
+			// §FUYAO-EMO-SEAL-NOW：emo_seal_rate_now 缺陷已修，不再存在结构性 blocked abstain。
+			if rep.Summary[fuyaoShadowStatusAbstain] != 0 {
+				t.Fatalf("降级下不应再有结构性 abstain: %v", rep.Summary)
 			}
 			for _, f := range rep.Factors {
 				if f.Usable || f.Status == fuyaoShadowStatusUsable {
 					t.Fatalf("%s 降级下应封顶 watch: status=%s", f.FactorID, f.Status)
+				}
+				if strings.Contains(f.Reason, "blocked_input_defect") || len(f.BlockingDefects) != 0 {
+					t.Fatalf("%s 不应带结构性阻塞: reason=%s defects=%v", f.FactorID, f.Reason, f.BlockingDefects)
 				}
 			}
 			if !strings.Contains(strings.Join(rep.Notes, "\n"), "returns_basis_degraded") {
@@ -849,9 +864,10 @@ func TestFuyaoShadowOptionsAndJudgeBranches(t *testing.T) {
 		!pSeries.OwnerApprovalRequired || pSeries.SuggestedRuleDirection != 1 {
 		t.Fatalf("series 建议异常: %+v", pSeries)
 	}
-	blockedSpec := fuyaoShadowSpec{FactorID: "emo_seal_rate_now", Level: fuyaoShadowLevelMarket,
+	// 用合成 spec（非真实 emo_seal_rate_now）专门验证 BlockingDefects 机制仍生效。
+	blockedSpec := fuyaoShadowSpec{FactorID: "blocked_synthetic", Level: fuyaoShadowLevelMarket,
 		Kind: fuyaoShadowKindScalarProxy, BandMap: "fuyao_limit_stats_bands", ExpectedSign: 1,
-		BlockingDefects: []string{"defect"}}
+		BlockingDefects: []string{"synthetic_blocking_defect"}}
 	pBlocked := buildMarketProposal(blockedSpec, mgood, fuyaoShadowStatusAbstain)
 	if pBlocked.Action != "blocked" || pBlocked.Applied || pBlocked.BandEntry != nil {
 		t.Fatalf("blocked 建议异常: %+v", pBlocked)

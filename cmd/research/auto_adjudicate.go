@@ -121,11 +121,94 @@ func autoAdjudicatePreconditions(db *store.DB) (research.AdjBasis, store.AdjAudi
 	return basis, audit, nil
 }
 
+// loadCandidateEvidence §NONFACTOR-CORE-METRIC（§445 E10）：读取最新回放任务的证据包，
+// 校验 candidate_id 与当前动态口径（adj_basis_current）——证据包来自旧候选/旧口径任务即判
+// evidence_stale，绝不拿旧任务冒充当前口径。
+// English: loads the newest replay evidence packet and rejects stale candidate/basis mismatches.
+func loadCandidateEvidence(db *store.DB, c *store.Candidate, basis research.AdjBasis) (*research.CandidateEvidence, string) {
+	if db == nil || c == nil {
+		return nil, "evidence_stale"
+	}
+	tk, err := db.LatestTaskByRef(store.TaskBacktestStrategy, c.ID)
+	if err != nil || tk == nil || strings.TrimSpace(tk.ResultText) == "" {
+		return nil, "evidence_stale"
+	}
+	var ev research.CandidateEvidence
+	if err := json.Unmarshal([]byte(tk.ResultText), &ev); err != nil {
+		return nil, "evidence_stale"
+	}
+	if ev.CandidateID != c.ID {
+		return nil, "evidence_stale"
+	}
+	if strings.TrimSpace(ev.AdjBasisCurrent) == "" || ev.AdjBasisCurrent != basis.Tag {
+		return nil, "evidence_stale"
+	}
+	return &ev, ""
+}
+
+// evidenceTrials 证据包全口径试验数（预筛+贪心+坐标+排他轮次；缺省回退 tested_combos）。
+// English: full-pipeline trial count of an evidence packet (fallback to tested_combos).
+func evidenceTrials(ev *research.CandidateEvidence) int {
+	if ev == nil {
+		return 0
+	}
+	n := ev.TrialsPrescreen + ev.TrialsGreedy + ev.TrialsCoord + ev.TrialsRounds
+	if n <= 0 {
+		n = ev.TestedCombos
+	}
+	return n
+}
+
+// autoAdjudicateNonFactorIneligible §445 E4：非 factor 资格闸不借用因子审计 run_id，
+// 只校验证据包身份/当前动态 tag 与样本、校正、holdout、2× 成本、相关性等硬字段。
+// English: non-factor eligibility checks (no B4 audit run ID) over the evidence packet.
+func autoAdjudicateNonFactorIneligible(db *store.DB, c *store.Candidate, basis research.AdjBasis, batchID string) string {
+	if c.Kind != "pattern" && c.Kind != "weights" && c.Kind != "d1rule" {
+		// depth/未知类型由分派入口给 skipped_no_metric。
+		return ""
+	}
+	ev, why := loadCandidateEvidence(db, c, basis)
+	if why != "" || ev == nil {
+		return "evidence_stale"
+	}
+	minTrig := ev.MinTriggers
+	if minTrig < research.EvidenceMinTriggers {
+		minTrig = research.EvidenceMinTriggers
+	}
+	if ev.LowSample != 0 || ev.NOOS < minTrig {
+		return "insufficient_triggers"
+	}
+	if ev.PValueBonf <= 0 || ev.PValueBonf >= research.EvidenceMinPValueBonf {
+		return "mcc_not_significant"
+	}
+	if ev.HoldoutUsed {
+		return "holdout_reused"
+	}
+	if ev.Expectancy2xCostPct <= 0 {
+		return "cost_2x_negative"
+	}
+	if ev.CorrExisting >= research.EvidenceMaxCorr && ev.IncSharpe <= 0 {
+		return "redundant_correlation"
+	}
+	if batchID != "" && c.RerunBatchID != "" && c.RerunBatchID != batchID {
+		return "batch_mismatch"
+	}
+	if c.Status != store.CandProposed && c.Status != store.CandApproved &&
+		c.Status != store.CandApplied && c.Status != store.CandGrayscale {
+		return "unexpected_status"
+	}
+	return ""
+}
+
 // autoAdjudicateIneligible 返回候选不具备自动裁决资格的原因（空串=合格）。
-// 检查项按 §5.17.1 顺序：口径/数据版本/审计引用/B4 状态/质量计数/人工锁定。
+// 检查项按 §5.17.1 顺序：人工锁定 → 非 factor 走独立证据闸（不借用 B4 run_id）→
+// factor 按 B4 口径/数据版本/审计引用/状态/质量计数逐项校验。
 func autoAdjudicateIneligible(db *store.DB, c *store.Candidate, basis research.AdjBasis, batchID string) string {
 	if c.ManualDecidedAt != "" || c.DecisionSource == "manual" {
 		return "manual_locked"
+	}
+	if c.Kind != "factor" {
+		return autoAdjudicateNonFactorIneligible(db, c, basis, batchID)
 	}
 	if c.AdjBasis != basis.Tag {
 		return "adj_basis_mismatch"
@@ -215,6 +298,7 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 	}
 	now := cntime.Now().Format("2006-01-02 15:04:05")
 	processed := 0
+	cumulativeTrials := 0
 	for i := range cands {
 		c := cands[i]
 		// --batch 提供时只处理本批次候选；其它批次不计入报表。
@@ -262,7 +346,8 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 			sum.Skipped++
 			if !opts.DryRun {
 				if err := db.UpdateCandidateDecisionAudit(store.CandidateDecisionAudit{
-					CandidateID: c.ID, AutoDecision: store.SkipIneligible, AutoDecidedAt: now,
+					CandidateID: c.ID, AutoDecision: store.SkipIneligible,
+					AutoDecisionReason: item.Reason, AutoDecidedAt: now,
 				}); err != nil {
 					item.Error = err.Error()
 					sum.Errors++
@@ -272,7 +357,7 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 					DataVersion: basis.DataVersion, AuditRunID: audit.RunID, Horizon: horizon,
 					AvgExcess: c.AvgExcess, Action: store.AutoActSkipped, SkipReason: store.SkipIneligible,
 					OldStatus: c.Status, NewStatus: c.Status, CreatedAt: now,
-					Status: autoDecisionStatus(item.Error), Error: item.Error,
+					Status: skippedStatus(item.Error), Error: item.Error, Reason: item.Reason,
 				}); rerr != nil && item.Error == "" {
 					item.Error = rerr.Error()
 					sum.Errors++
@@ -281,9 +366,32 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 			sum.Items = append(sum.Items, item)
 			continue
 		}
-		// 唯一符号判据：只认 B4 主指标 avg_excess。
-		planned, skipReason := research.AutoDecisionForExcess(c.AvgExcess)
+		// §NONFACTOR-CORE-METRIC（§445）：按 kind 唯一分派；非 factor 先读证据包并跑 G0–G7 硬门槛，
+		// factor 仍只认 B4 主指标 avg_excess（禁止跨指标混用）。
+		var evidence *research.CandidateEvidence
+		if c.Kind != "factor" {
+			evidence, _ = loadCandidateEvidence(db, &c, basis)
+		}
+		planned, skipReason := research.AutoDecisionForCandidate(&c, evidence)
+		if c.Kind == "pattern" && evidence != nil {
+			gAction, gReason := research.EvidenceGateFromTask(evidence, basis.Tag, cumulativeTrials)
+			if gAction != "approve" {
+				planned, skipReason = gAction, gReason
+			}
+		}
+		if c.Kind != "factor" && evidence != nil {
+			cumulativeTrials += evidenceTrials(evidence)
+		}
 		item.Planned = planned
+		rejectReason := ""
+		if planned == "reject" {
+			rejectReason = skipReason
+			skipReason = ""
+			if rejectReason == "" && c.Kind != "factor" {
+				rejectReason = research.AutoDecisionRejectReason(evidence)
+			}
+			item.Reason = rejectReason
+		}
 		if skipReason != "" {
 			item.Action = store.AutoActSkipped
 			item.SkipReason = skipReason
@@ -291,7 +399,8 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 			sum.Skipped++
 			if !opts.DryRun {
 				if err := db.UpdateCandidateDecisionAudit(store.CandidateDecisionAudit{
-					CandidateID: c.ID, AutoDecision: skipReason, AutoDecidedAt: now,
+					CandidateID: c.ID, AutoDecision: skipReason,
+					AutoDecisionReason: skipReason, AutoDecidedAt: now,
 				}); err != nil {
 					item.Error = err.Error()
 					sum.Errors++
@@ -301,7 +410,7 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 					DataVersion: basis.DataVersion, AuditRunID: audit.RunID, Horizon: horizon,
 					AvgExcess: c.AvgExcess, Action: store.AutoActSkipped, SkipReason: skipReason,
 					OldStatus: c.Status, NewStatus: c.Status, CreatedAt: now,
-					Status: autoDecisionStatus(item.Error), Error: item.Error,
+					Status: skippedStatus(item.Error), Error: item.Error, Reason: skipReason,
 				}); rerr != nil && item.Error == "" {
 					item.Error = rerr.Error()
 					sum.Errors++
@@ -334,10 +443,15 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 		if planned == "reject" {
 			action = research.DecisionReject
 		}
-		res, derr := research.DecideCandidate(db, dataDir, research.DecisionRequest{
+		req := research.DecisionRequest{
 			CandidateID: c.ID, Action: action, Source: "auto", BatchID: effBatch,
-			ExpectedBasis: basis.Tag, ExpectedDataVersion: basis.DataVersion,
-		})
+		}
+		// factor 候选沿用 B4 口径/数据版本双校验；非 factor 的口径新鲜度已由证据包 adj_basis_current 守住。
+		if c.Kind == "factor" {
+			req.ExpectedBasis = basis.Tag
+			req.ExpectedDataVersion = basis.DataVersion
+		}
+		res, derr := research.DecideCandidate(db, dataDir, req)
 		if derr != nil {
 			item.Error = derr.Error()
 			item.Action = store.AutoActSkipped
@@ -348,7 +462,7 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 				DataVersion: basis.DataVersion, AuditRunID: audit.RunID, Horizon: horizon,
 				AvgExcess: c.AvgExcess, Action: store.AutoActSkipped, SkipReason: "decision_failed",
 				OldStatus: c.Status, NewStatus: c.Status, CreatedAt: now,
-				Status: "error", Error: derr.Error(),
+				Status: "error", Error: derr.Error(), Reason: "decision_failed",
 			}); rerr != nil {
 				log.Printf("§AUTO-ADJUDICATE-FAIL 记录失败裁决出错 候选 #%d: %v", c.ID, rerr)
 			}
@@ -373,10 +487,19 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 			DataVersion: basis.DataVersion, AuditRunID: audit.RunID, Horizon: horizon,
 			AvgExcess: c.AvgExcess, Action: item.Action, SkipReason: "",
 			OldStatus: res.OldStatus, NewStatus: res.NewStatus, AppliedKind: res.AppliedKind,
-			CreatedAt: now, Status: "ok", Error: "",
+			CreatedAt: now, Status: "ok", Error: "", Reason: rejectReason,
 		}); rerr != nil {
 			item.Error = rerr.Error()
 			sum.Errors++
+		}
+		// §APPROVED-SWITCH-AUTOBAKE（§446）：审批通过且 auto_switch_enabled=true 时，
+		// CLI 仅写两账号待同步队列（server 单写者消费），绝不直接改 auth.json。
+		if planned == "approve" && rules != nil && rules.Research.AutoSwitchEnabled {
+			for _, uid := range research.SwitchSyncUIDs {
+				if qerr := research.EnqueueSwitchSync(dataDir, uid, candidateSwitchRuleID(&c), "auto_adjudicate"); qerr != nil {
+					log.Printf("§APPROVED-SWITCH-AUTOBAKE 入队失败 uid=%s 候选 #%d: %v", uid, c.ID, qerr)
+				}
+			}
 		}
 		sum.Items = append(sum.Items, item)
 	}
@@ -384,6 +507,23 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 		log.Printf("§AUTO-ADJUDICATE-FAIL 批次 %s 存在 %d 条失败（状态未推进，下次重试）", batchID, sum.Errors)
 	}
 	return sum, nil
+}
+
+// candidateSwitchRuleID §APPROVED-SWITCH-AUTOBAKE（§446）：候选类型到战法开关 ID 的唯一映射
+// （factor/weights/d1rule → fac_<id>；pattern → pat_<id>；其它不产生开关）。
+// English: maps an approved candidate kind to its applied strategy switch ID.
+func candidateSwitchRuleID(c *store.Candidate) string {
+	if c == nil {
+		return ""
+	}
+	if c.Kind == "pattern" {
+		return "pat_" + strconv.FormatInt(c.ID, 10)
+	}
+	switch c.Kind {
+	case "factor", "weights", "d1rule":
+		return "fac_" + strconv.FormatInt(c.ID, 10)
+	}
+	return ""
 }
 
 // kindIsDirectApply 判断候选类型是否会在批准时同步落盘（最终态 applied）；
@@ -402,6 +542,14 @@ func autoDecisionStatus(errMsg string) string {
 		return "error"
 	}
 	return "ok"
+}
+
+// skippedStatus 跳过留档的状态：有错记 error（可重试），无错记 skipped（不构成成功决策幂等锁）。
+func skippedStatus(errMsg string) string {
+	if strings.TrimSpace(errMsg) != "" {
+		return "error"
+	}
+	return "skipped"
 }
 
 // cmdAutoAdjudicate 子命令入口：解析 flag、执行、输出 JSON/文本。

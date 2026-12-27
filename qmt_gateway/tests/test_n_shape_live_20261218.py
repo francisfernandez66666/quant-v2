@@ -41,9 +41,13 @@ class NShapeLiveTest(unittest.TestCase):
         block = py[start:py.index("}", start)]
         self.assertNotIn('"n_shape": "shadow"', block)
         self.assertIn('"pattern_template": "shadow"', block)
+        # 中文：carrierBaseRuleArm 已收敛到 internal/carrier，读取新旧两处拼接以兼容迁移。
         with open(os.path.join(REPO, "internal", "server", "carrier_dirty.go"),
                   encoding="utf-8") as fh:
             go = fh.read()
+        with open(os.path.join(REPO, "internal", "carrier", "dirty.go"),
+                  encoding="utf-8") as fh:
+            go += "\n" + fh.read()
         start = go.index("var carrierBaseRuleArm = map[string]string{")
         block = go[start:go.index("}", start)]
         self.assertIn('"n_shape":          "live"', block)

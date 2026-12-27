@@ -78,6 +78,8 @@ class LimitStatsHistory(unittest.TestCase):
         self.assertEqual(out["fuyao_promo_two_history"], [0.30, 0.35, 0.40])
         self.assertEqual(out["fuyao_promo_three_history"], [0.20, 0.25, 0.30])
         self.assertEqual(out["fuyao_seal_rate_day"], "20261224")
+        # §FUYAO-EMO-SEAL-NOW（2026-12-27）：保留日期出处，另产出最新数值键（与 history[-1] 同值）。
+        self.assertEqual(out["fuyao_seal_rate_now"], 0.75)
 
     def test_empty_table_returns_empty_without_keys(self):
         conn = sqlite3.connect(self.db)
@@ -158,6 +160,7 @@ class BakeBakeablesForwarding(unittest.TestCase):
             "fuyao_limit_stats": {
                 "fuyao_seal_rate_history": [0.70, 0.75],
                 "fuyao_seal_rate_day": "20261224",
+                "fuyao_seal_rate_now": 0.72,
             },
             "fuyao_hotlist": {"600004": {
                 "fuyao_hot_rank": 5.0, "fuyao_hot_rank_chg": 2.0,
@@ -169,6 +172,7 @@ class BakeBakeablesForwarding(unittest.TestCase):
         out = pre.bake_bakeables("600004", {}, {}, market, day="20261225")
         self.assertEqual(out["fuyao_seal_rate_history"], [0.70, 0.75])
         self.assertEqual(out["fuyao_seal_rate_day"], "20261224")
+        self.assertEqual(out["fuyao_seal_rate_now"], 0.72)
         self.assertEqual(out["fuyao_hot_rank"], 5.0)
         self.assertEqual(out["fuyao_hot_rank_chg"], 2.0)
         self.assertEqual(out["fuyao_hot_rank_day"], "20261224")
@@ -194,12 +198,15 @@ class FactorsAndContext(unittest.TestCase):
                                               "fuyao_hotlist_bands"))
 
     def test_ctx_keys_include_new_inputs(self):
+        # §FUYAO-EMO-SEAL-NOW：CTX_KEYS 由 FACTOR_LIBRARY 自动派生，改为数值新键；
+        # 日期键不再被任何 spec 引用，故不在 CTX_KEYS（出处透传仍可保留在 build_context）。
         for key in ("fuyao_news_count", "fuyao_news_neg",
                     "fuyao_seal_rate_history",
                     "fuyao_promo_two_history", "fuyao_promo_three_history",
-                    "fuyao_seal_rate_day", "fuyao_hot_rank",
+                    "fuyao_seal_rate_now", "fuyao_hot_rank",
                     "fuyao_hot_rank_chg"):
             self.assertIn(key, rf.CTX_KEYS, key)
+        self.assertNotIn("fuyao_seal_rate_day", rf.CTX_KEYS)
 
     def test_build_context_passthrough_present(self):
         src = open(os.path.join(GW, "qmt_internal_strategy.py"),
@@ -207,8 +214,8 @@ class FactorsAndContext(unittest.TestCase):
         for key in ("fuyao_news_count", "fuyao_news_neg", "fuyao_news_notice",
                     "fuyao_news_day", "fuyao_seal_rate_history",
                     "fuyao_promo_two_history", "fuyao_promo_three_history",
-                    "fuyao_seal_rate_day", "fuyao_hot_rank",
-                    "fuyao_hot_rank_chg", "fuyao_hot_rank_day"):
+                    "fuyao_seal_rate_day", "fuyao_seal_rate_now",
+                    "fuyao_hot_rank", "fuyao_hot_rank_chg", "fuyao_hot_rank_day"):
             self.assertIn('"%s": pre.get("%s")' % (key, key), src, key)
 
     def test_empty_band_maps_decline(self):
@@ -216,7 +223,10 @@ class FactorsAndContext(unittest.TestCase):
         self.assertIsNone(rf.factor_input(
             params, {"fuyao_hot_rank": 5.0}, "HotRank"))
         self.assertIsNone(rf.factor_input(
-            params, {"fuyao_seal_rate_day": 0.7}, "emo_seal_rate_now"))
+            params, {"fuyao_seal_rate_now": 0.7}, "emo_seal_rate_now"))
+        # 旧快照只带日期串/旧键（没有新数值键）时必须继续 fail-closed 返回 None。
+        self.assertIsNone(rf.factor_input(
+            params, {"fuyao_seal_rate_day": "20261224"}, "emo_seal_rate_now"))
         params["fuyao_hotlist_bands"] = {"HotRank": {"min": 1, "max": 10}}
         got = rf.factor_input(params, {"fuyao_hot_rank": 5.0}, "HotRank")
         self.assertEqual(got["score"], 1.0)

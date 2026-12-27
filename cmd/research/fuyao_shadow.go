@@ -436,7 +436,8 @@ func runFuyaoShadow(dbPath string, args []string, out io.Writer) (string, *fuyao
 	fuyaoShadowAddNote(&notes, "no_writes: 只读查询，未写 factor_rules/fuyao_*_bands/载体静态键；17 个福耀静态键与四张 band 表保持基线（默认关/空）")
 	fuyaoShadowAddNote(&notes, "observation_cutoff: "+fuyaoShadowObservationCutoff)
 	fuyaoShadowAddNote(&notes, "factor_consumption_map: financial→_banded_score(fuyao_fin_bands)；scalar_proxy→_scalar_score(fuyao_news/hotlist/limit_stats_bands)；series→time_series_percentile（无 band）")
-	fuyaoShadowAddNote(&notes, "emo_seal_rate_now_known_defect: 载体 fuyao_seal_rate_day 当前是日期串（YYYYMMDD），_as_number 拒收字符串导致盒内恒弃权；本报告只计算数值 seal_rate 候选，不修改载体契约")
+	// §FUYAO-EMO-SEAL-NOW（2026-12-27）：旧日期串缺陷已修，改写事实说明（不再保留旧 known_defect 文字）。
+	fuyaoShadowAddNote(&notes, "emo_seal_rate_now_input_fixed: 云端 pregen 产出数值键 fuyao_seal_rate_now（保留 fuyao_seal_rate_day 作出处），载体 spec 已改读数值；旧快照缺新键时仍 fail-closed 弃权；band/开关按 owner 2026-12-27 已批方向待 §4 精确值与证据按审批模板落盘，未落盘前保持 {}/false")
 
 	crit := fuyaoShadowCriteria{
 		MinStocksPerDay:   opts.MinStocks,

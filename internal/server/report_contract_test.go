@@ -32,6 +32,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -75,7 +76,11 @@ func TestReportContractGolden(t *testing.T) {
 	// §CARRIER-SHADOW 把 shadow_row_* 与 report_uplink_emitted_fields 一并列入覆写清单：
 	// 少登记一枚，就是"重生成把别人那半契约静默删掉"（新增的事件类型最先在这里丢）。
 	if os.Getenv("REPORT_CONTRACT_UPDATE") == "1" {
-		out, merr := json.MarshalIndent(map[string]any{
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if merr := enc.Encode(map[string]any{
 			"source":                       docSourceLine(),
 			"updated":                      docSourceUpdated(),
 			"notes":                        docSourceNotes(raw),
@@ -90,11 +95,10 @@ func TestReportContractGolden(t *testing.T) {
 			"consumed_by_event":            doc.ConsumedByEvent,
 			"minute_bars_row_fields":       doc.MinuteBarsRowFields,
 			"minute_bars_bar_fields":       doc.MinuteBarsBarFields,
-		}, "", "  ")
-		if merr != nil {
+		}); merr != nil {
 			t.Fatal(merr)
 		}
-		if werr := os.WriteFile(goldenPath, append(out, '\n'), 0o644); werr != nil {
+		if werr := os.WriteFile(goldenPath, buf.Bytes(), 0o644); werr != nil {
 			t.Fatal(werr)
 		}
 		t.Skip("golden 已按 Go 结构体重新生成，请对照 gateway/handler.py 复核 consumed 面后提交")
@@ -183,6 +187,80 @@ func TestReportContractGolden(t *testing.T) {
 		if !strings.Contains(string(body), want.anchor) {
 			t.Errorf("§MINUTE-K-BOX 接线断裂：%s 里找不到 %q", want.file, want.anchor)
 		}
+	}
+
+	// ③e §RULE-SHADOW-HITS-CLOUD（2026-12-27）接线锁：golden 声明 rule_shadow_hits 事件后，
+	// 实现一侧必须真的接它（case + 盒子 key 准入 + 观测文件原子写），且该类型不得
+	// 混进 HOT_TYPES/FORCE_REPOST_TYPES（不改变 T10 批次与 force 重放语义）。
+	for _, want := range []struct{ file, anchor string }{
+		{"qmt_report.go", `case "rule_shadow_hits":`},
+		{"qmt_report.go", "saveRuleShadowHits(s.cacheDir, uid, ev"},
+		{"rule_shadow_hits.go", "ev.Snapshot"},
+		{"rule_shadow_hits.go", "ev.Day"},
+		{"rule_shadow_hits.go", "rule_shadow_hits.json"},
+		{"rule_shadow_hits.go", "os.Rename"},
+		{"rule_shadow_hits.go", "RULE_SHADOW_HITS"},
+		{"rule_shadow_hits.go", "time.RFC3339"},
+		{"rule_shadow_hits.go", "cntime.Now"},
+		{"rule_shadow_hits.go", "cntime.Loc"},
+		{"rule_shadow_hits.go", "sync.Map"},
+	} {
+		body, rerr := os.ReadFile(want.file)
+		if rerr != nil {
+			t.Fatalf("读取 %s 失败: %v", want.file, rerr)
+		}
+		if !strings.Contains(string(body), want.anchor) {
+			t.Errorf("§RULE-SHADOW-HITS-CLOUD 接线断裂：%s 里找不到 %q", want.file, want.anchor)
+		}
+	}
+	if body, rerr := os.ReadFile("rule_shadow_hits.go"); rerr == nil {
+		if strings.Contains(string(body), "time.Local") {
+			t.Error("§RULE-SHADOW-HITS-CLOUD：rule_shadow_hits.go 不得用 time.Local 判日（须走 cntime.Loc）")
+		}
+	}
+	uplinkSrc, uerr := os.ReadFile("../../qmt_gateway/report_uplink.py")
+	if uerr != nil {
+		t.Fatalf("读取 report_uplink.py 失败: %v", uerr)
+	}
+	uplinkText := string(uplinkSrc)
+	if !strings.Contains(uplinkText, `RULE_SHADOW_HITS_TYPE = "rule_shadow_hits"`) {
+		t.Error("§RULE-SHADOW-HITS-CLOUD：report_uplink.py 缺 RULE_SHADOW_HITS_TYPE 常量")
+	}
+	for _, anchor := range []string{"FORCE_REPOST_TYPES =", "HOT_TYPES ="} {
+		idx := strings.Index(uplinkText, anchor)
+		if idx < 0 {
+			t.Errorf("§RULE-SHADOW-HITS-CLOUD：report_uplink.py 找不到 %q", anchor)
+			continue
+		}
+		line := uplinkText[idx:]
+		if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+			line = line[:nl]
+		}
+		if strings.Contains(line, "rule_shadow_hits") || strings.Contains(line, "RULE_SHADOW_HITS") {
+			t.Errorf("§RULE-SHADOW-HITS-CLOUD：%s 不得包含 rule_shadow_hits（%s）", anchor, line)
+		}
+	}
+	stratSrc, serr := os.ReadFile("../../qmt_gateway/qmt_internal_strategy.py")
+	if serr != nil {
+		t.Fatalf("读取 qmt_internal_strategy.py 失败: %v", serr)
+	}
+	stratText := string(stratSrc)
+	if !strings.Contains(stratText, `_RULE_SHADOW_HITS_PREFIX = "RULE_SHADOW_HITS v=1 "`) ||
+		!strings.Contains(stratText, "rule_shadow_hits kind=%s n=%d") {
+		t.Error("§RULE-SHADOW-HITS-CLOUD：策略侧缺新标记常量或旧日志字面量")
+	}
+	if idx := strings.Index(stratText, "def _rule_shadow_hits_encode("); idx >= 0 {
+		body := stratText[idx:]
+		if end := strings.Index(body[1:], "\ndef "); end >= 0 {
+			body = body[:end+1]
+		}
+		for _, banned := range []string{"open(", "import ", "socket", "requests"} {
+			if strings.Contains(body, banned) {
+				t.Errorf("§RULE-SHADOW-HITS-CLOUD：_rule_shadow_hits_encode 函数体不得含 %q（纯函数无 IO）", banned)
+			}
+		}
+	} else {
+		t.Error("§RULE-SHADOW-HITS-CLOUD：qmt_internal_strategy.py 找不到 _rule_shadow_hits_encode")
 	}
 
 	// ④ 各事件消费字段集必须是信封集子集（防止 golden 文档面写出实现里不存在的字段）。
@@ -329,9 +407,9 @@ func assertSameStringSet(t *testing.T, what string, a, b []string) {
 
 // docSourceLine / docSourceUpdated / docSourceNotes 在重生成模式下原样保留 golden 元信息。
 func docSourceLine() string {
-	return "internal/server/qmt_report.go qmtReportEvent + internal/store/real_positions.go RealPosition"
+	return "internal/server/qmt.go qmtReportEvent + internal/store/real_positions.go RealPosition + internal/store/carrier_shadow.go CarrierShadowDecision + qmt_gateway/handler.py 实际发出载荷 + qmt_gateway/report_uplink.py 本地进程上行发出载荷 + internal/server/minute_bars_ingest.go minute_bars"
 }
-func docSourceUpdated() string { return "2026-09-22" }
+func docSourceUpdated() string { return "2026-12-27" }
 func docSourceNotes(raw []byte) string {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {

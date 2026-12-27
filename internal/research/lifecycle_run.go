@@ -16,6 +16,7 @@ package research
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"quant-trading-v2/internal/cntime"
@@ -209,6 +210,10 @@ func DemoteAppliedRules(dataDir, paperPath string, opts DemoteOpts, dryRun bool)
 			}
 			if err == nil {
 				a.Disabled = true
+				// §NONFACTOR-CORE-METRIC G7：退役 disable 联动撤两账号开关（队列交 server 单写者消费）并重烘 rule_arm=off。
+				if werr := EnqueueSwitchWithdraw(dataDir, id); werr != nil {
+					log.Printf("[lifecycle] 撤开关队列写入失败 rule=%s: %v", id, werr)
+				}
 			} else {
 				a.Verdict = DemoteVerdict{RuleID: id, Verdict: "keep", Reason: "降级落库失败: " + err.Error()}
 			}

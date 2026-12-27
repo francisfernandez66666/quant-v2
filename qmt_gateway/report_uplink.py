@@ -114,6 +114,13 @@ SELL_OBS_SNAPSHOT_TYPE = "sell_obs_snapshot"
 SELL_OBS_SNAP_MARK = "SELL_OBS_SNAP "
 SELL_OBS_TAIL_WINDOW = 256 * 1024
 SELL_OBS_CURSOR_NAME = "sell_obs_log_state.json"
+# RULE-SHADOW-HITS-CLOUD (2026-12-27): observation-only hourly shadow hit
+# summary. Independent cursor file; never added to HOT_TYPES/FORCE_REPOST_TYPES.
+RULE_SHADOW_HITS_TYPE = "rule_shadow_hits"
+RULE_SHADOW_HITS_MARK = "RULE_SHADOW_HITS "
+RULE_SHADOW_HITS_TAIL_WINDOW = 256 * 1024
+RULE_SHADOW_HITS_CURSOR_NAME = "rule_shadow_hits_log_state.json"
+RULE_SHADOW_HITS_MAX_CHARS = 2048
 # MINUTE-K-BOX (2026-12-22): admin-box 1m->5m upload events. Independent cursor
 # and outbox files; never mixed into uplink_state.json / sell_obs cursor.
 MINUTE_BARS_TYPE = "minute_bars"
@@ -559,6 +566,14 @@ class ReportUplink:
         self.sell_obs_cursor_path = os.path.join(state_dir, SELL_OBS_CURSOR_NAME)
         self._sell_obs_target = None
         self._load_sell_obs_cursor()
+        # RULE-SHADOW-HITS-CLOUD: independent cursor; never in uplink_state.json.
+        self.rule_shadow_hits_cursor_path = os.path.join(
+            state_dir, RULE_SHADOW_HITS_CURSOR_NAME)
+        # §RULE-SHADOW-HITS-CLOUD：本轮规则 shadow 命中目标日志路径；完整事件写出后才提交 cursor。
+        self._rule_shadow_hits_target = None
+        self.rule_shadow_hits_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0,
+                                        "updated_at": 0.0}
+        self._load_rule_shadow_hits_cursor()
         # MINUTE-K-BOX: independent cursor/outbox; never in uplink_state.json.
         self.minute_bars_cursor_path = os.path.join(state_dir, MINUTE_BARS_CURSOR_NAME)
         self.minute_bars_outbox_path = os.path.join(state_dir, MINUTE_BARS_OUTBOX_NAME)
@@ -687,6 +702,34 @@ class ReportUplink:
         except OSError:
             pass
         os.replace(tmp, self.sell_obs_cursor_path)
+
+    # ---------------- RULE-SHADOW-HITS-CLOUD: independent log cursor (no credentials) ----------------
+    def _load_rule_shadow_hits_cursor(self):
+        """Load rule_shadow_hits log cursor; missing/corrupt starts empty."""
+        self.rule_shadow_hits_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0,
+                                        "updated_at": 0.0}
+        try:
+            with open(self.rule_shadow_hits_cursor_path, "rb") as fh:
+                doc = json.loads(fh.read().decode("utf-8", "replace"))
+            if isinstance(doc, dict):
+                self.rule_shadow_hits_cursor["log_path"] = str(doc.get("log_path") or "")
+                self.rule_shadow_hits_cursor["log_mtime_ns"] = int(doc.get("log_mtime_ns") or 0)
+                self.rule_shadow_hits_cursor["offset"] = int(doc.get("offset") or 0)
+                self.rule_shadow_hits_cursor["updated_at"] = float(doc.get("updated_at") or 0.0)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_rule_shadow_hits_cursor(self):
+        """Atomically save the cursor; call only after sent/dead/seen."""
+        tmp = self.rule_shadow_hits_cursor_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(self.rule_shadow_hits_cursor, fh, ensure_ascii=True, indent=1, sort_keys=True)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, self.rule_shadow_hits_cursor_path)
 
     # ---------------- MINUTE-K-BOX: cursor/outbox (no credentials ever) ----------------
     def _load_minute_bars_cursor(self):
@@ -995,6 +1038,82 @@ class ReportUplink:
             "snapshot": line,
         }]
 
+    def _build_rule_shadow_hits_events(self):
+        """Scan the tail of the latest strategy log for RULE_SHADOW_HITS.
+
+        Only the last complete marker line becomes one event per run. The
+        target offset is recorded here and committed by run_once only after
+        sent/dead/seen resolution; retry leaves the cursor untouched.
+        """
+        # 中文：每轮重置目标日志偏移，仅在事件成功写出后由 run_once 提交 cursor。
+        self._rule_shadow_hits_target = None
+        snap = strategy_log_snapshot(self.strategy_file)
+        if not snap:
+            return []
+        path, mtime = snap
+        cursor = self.rule_shadow_hits_cursor
+        try:
+            with open(path, "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                mtime_ns = os.fstat(fh.fileno()).st_mtime_ns
+                start = int(cursor.get("offset") or 0)
+                if cursor.get("log_path") != path or mtime_ns < int(cursor.get("log_mtime_ns") or 0) \
+                        or size < start:
+                    start = max(0, size - RULE_SHADOW_HITS_TAIL_WINDOW)
+                fh.seek(start)
+                raw = fh.read()
+        except OSError:
+            return []
+        cut = raw.rfind(b"\n")
+        if cut < 0:
+            return []
+        window = raw[:cut + 1]
+        target = start + cut + 1
+        text = window.decode("latin-1")
+        marker = text.rfind(RULE_SHADOW_HITS_MARK)
+        if marker < 0:
+            self._rule_shadow_hits_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                             "offset": target, "updated_at": self._now_fn()}
+            return []
+        line = text[marker:].split("\n", 1)[0].rstrip("\r")
+        invalid = (len(line) > RULE_SHADOW_HITS_MAX_CHARS or
+                   any(ord(ch) < 0x20 or ord(ch) > 0x7e for ch in line) or
+                   not line.startswith(RULE_SHADOW_HITS_MARK))
+        tokens = line.split(" ")
+        if not invalid and (len(tokens) < 2 or tokens[0] != "RULE_SHADOW_HITS"
+                            or tokens[1] != "v=1"):
+            invalid = True
+        day = ""
+        at = ""
+        if not invalid:
+            for token in tokens[2:]:
+                if token.startswith("day=") and len(token) == 12 and token[4:].isdigit():
+                    day = token[4:]
+                elif token.startswith("at="):
+                    value = token[3:]
+                    if value.isdigit():
+                        at = value
+            if not day or not at:
+                invalid = True
+        if invalid:
+            self._rule_shadow_hits_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                             "offset": target, "updated_at": self._now_fn()}
+            return []
+        try:
+            stamp = _iso_beijing(int(at))
+        except (ValueError, OverflowError, OSError):
+            return []
+        self._rule_shadow_hits_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                         "offset": target, "updated_at": self._now_fn()}
+        return [{
+            "type": RULE_SHADOW_HITS_TYPE,
+            "user_id": self.user_id,
+            "day": day,
+            "at": stamp,
+            "strategy_version": read_version_constant(self.strategy_file) if self.strategy_file else "",
+            "snapshot": line,
+        }]
+
     def _note_skip(self, kind, reason):
         """把"这一类为什么一个都没发"记进本地状态——missing≠empty 的可取证半边。
 
@@ -1124,6 +1243,9 @@ class ReportUplink:
         # SELL-OBS-HOTRELOAD: T8 不带 --types 时自动包含；T10 显式点名才发。
         if not types or SELL_OBS_SNAPSHOT_TYPE in types:
             events.extend(self._build_sell_obs_snapshot_events())
+        # RULE-SHADOW-HITS-CLOUD: T8 includes by default; T10 explicit --types only.
+        if not types or RULE_SHADOW_HITS_TYPE in types:
+            events.extend(self._build_rule_shadow_hits_events())
         # MINUTE-K-BOX: T8 includes by default; T10 explicit --types excludes it.
         if keep(MINUTE_BARS_TYPE):
             events.extend(self._build_minute_bars_events())
@@ -1862,12 +1984,16 @@ class ReportUplink:
             minute_events.append((ev, None))
         sell_obs_target = self._sell_obs_target
         self._sell_obs_target = None
+        rule_shadow_hits_target = self._rule_shadow_hits_target
+        self._rule_shadow_hits_target = None
         minute_target = self._minute_bars_target
         self._minute_bars_target = None
         minute_lines = self._minute_bars_lines
         self._minute_bars_lines = []
         cursor_dirty = False
         sell_obs_event_seen = False
+        rule_shadow_hits_event = False
+        rule_shadow_hits_seen = False
         minute_resolved = set()
         outbox_dirty = False
         minute_active = minute_allowed or bool(outbox_entries)
@@ -1878,6 +2004,9 @@ class ReportUplink:
             is_sell_obs = event.get("type") == SELL_OBS_SNAPSHOT_TYPE
             if is_sell_obs:
                 sell_obs_event_seen = True
+            is_rule_shadow_hits = event.get("type") == RULE_SHADOW_HITS_TYPE
+            if is_rule_shadow_hits:
+                rule_shadow_hits_event = True
             forceable = event.get("type") in FORCE_REPOST_TYPES
             seen = h in self.sent_hashes or h in self.dead_hashes
             if not (force and forceable) and seen:
@@ -1885,6 +2014,8 @@ class ReportUplink:
                 if is_sell_obs and sell_obs_target:
                     self.sell_obs_cursor = dict(sell_obs_target)
                     cursor_dirty = True
+                if is_rule_shadow_hits:
+                    rule_shadow_hits_seen = True
                 continue
             if force and forceable and seen:
                 report["forced"] += 1
@@ -1894,11 +2025,15 @@ class ReportUplink:
                 self.sent_hashes = self.sent_hashes[-self.sent_keep:]
                 self.stats["sent"] += 1
                 report["sent"] += 1
+                if is_rule_shadow_hits:
+                    rule_shadow_hits_seen = True
             elif outcome == "dead":
                 self.dead_hashes.append(h)
                 self.stats["dead"] += 1
                 report["dead"] += 1
                 LOG.warning("[uplink] permanently rejected, dead-lettered kind=%s", event.get("type"))
+                if is_rule_shadow_hits:
+                    rule_shadow_hits_seen = True
             else:
                 self._retry.append(event)
                 while len(self._retry) > self.queue_max:
@@ -1963,6 +2098,15 @@ class ReportUplink:
                 self._save_sell_obs_cursor()
             except OSError:
                 LOG.warning("[uplink] sell_obs cursor write failed; next run will rescan")
+        rule_shadow_hits_dirty = False
+        if rule_shadow_hits_target and (rule_shadow_hits_seen or not rule_shadow_hits_event):
+            self.rule_shadow_hits_cursor = dict(rule_shadow_hits_target)
+            rule_shadow_hits_dirty = True
+        if rule_shadow_hits_dirty:
+            try:
+                self._save_rule_shadow_hits_cursor()
+            except OSError:
+                LOG.warning("[uplink] rule_shadow_hits cursor write failed; next run will rescan")
         if minute_target is not None:
             boundary = None
             for ln in minute_lines:

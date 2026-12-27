@@ -912,6 +912,8 @@ func run() int {
 	// 下轮重试并推高别告警）；库没变时不动引擎、不动模拟盘分仓模板，避免高频抖动。
 	// 声明与实现的对照口径见 internal/server/library_watch.go 文件头（三条安全边界）。
 	srv.StartLibraryWatcher(ctx)
+	// §APPROVED-SWITCH-AUTOBAKE（§446）：审批通过待同步队列周期消费（server 单写者；双开关默认关）。
+	srv.StartSwitchSyncConsumer(ctx)
 
 	// 近实时 8a/8b 打分循环：5s 节奏，驱动所有已创建的账号引擎（共享引擎去重）。
 	// 各账号引擎内部按各自配置打分，持仓+自选持续打分 + 状态翻转信号。

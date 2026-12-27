@@ -23,7 +23,10 @@ import { on } from '../sseBus.js'
 // English: paper tab is hidden by default; flip this constant to bring it back.
 const SHOW_PAPER_TAB = false
 import { BOOK_MODE_KEY, normalizeManualCode, resolveBookMode, parseManualBatch, persistCache, loadCache } from './PositionsHelpers.js'
-import { FILL_NAME_BATCH, fillNameKey } from './QuantHelpers.js'
+// §TRADE-LEDGER-NAME：名称映射单批上限与归一形态（与 QuantHelpers.js 同口径；内联于此
+// 避免单独切出共享 chunk 突破前端产物文件数预算）。
+const FILL_NAME_BATCH = 200
+function fillNameKey(code) { return String(code || '').trim().toUpperCase() }
 export { BOOK_MODE_KEY, normalizeManualCode, resolveBookMode, parseManualBatch } from './PositionsHelpers.js'
 import PositionsDialogs from './PositionsDialogs.jsx'
 import PositionsPaperPanel from './PositionsPaperPanel.jsx'
@@ -944,9 +947,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
       })
       if (Object.keys(merged).length === 0) return
       setLedgerNames((prev) => ({ ...prev, ...merged }))
-    } catch (_) {
-      // 旁证通道故障：名称列保持「—」，台账主链路照常展示
-    }
+    } catch (_) { /* §P2-J 可吞：旁证通道故障时名称列显示「—」，台账主链路照常展示 */ }
   }
   // 取实盘持仓的有效现价（无效价返回 0，避免展示脏数据）
   function curPrice(p) { return (p.cur_price && p.cur_price > 0) ? p.cur_price : 0 }

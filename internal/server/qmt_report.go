@@ -795,6 +795,31 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]interface{}{"ok": true, "saved": 1})
 		return
+	case "rule_shadow_hits":
+		// §RULE-SHADOW-HITS-CLOUD（2026-12-27）：影子命中聚合行只落观测文件。
+		// 与 sell_obs_snapshot 同一把盒子 key 判据；未分配 key 返回 200 discarded；
+		// 每条出口显式 return，绝不落入下方 SSE 广播；不碰账本/持仓/委托/熔断。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=rule_shadow_hits dropped", uid)
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
+		if s.cacheDir == "" || uid == "" || filepath.Base(uid) != uid {
+			writeError(w, 500, "rule_shadow_hits account dir unavailable")
+			return
+		}
+		saved, reason, err := saveRuleShadowHits(s.cacheDir, uid, ev, cntime.Now())
+		if err != nil {
+			log.Printf("[server] rule_shadow_hits store failed uid=%s: %v", uid, err)
+			writeError(w, 500, "rule_shadow_hits store")
+			return
+		}
+		if !saved {
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": reason})
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "saved": 1})
+		return
 	case "minute_bars":
 		// §MINUTE-K-BOX（2026-12-22 P4）：盒端 1m->5m 分钟 K 上行落 minute_klines。
 		// 归属只按盒子 key（qmtReportMiddleware + boxKeyAllocated），忽略 body user_id；

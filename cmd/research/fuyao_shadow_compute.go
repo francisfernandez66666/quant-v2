@@ -118,12 +118,12 @@ func fuyaoShadowSpecs() []fuyaoShadowSpec {
 			Kind:         fuyaoShadowKindSeries,
 			ExpectedSign: 1, DirectionNote: "载体按 time_series_percentile 打分。",
 			EconomicPrior: "三板晋级率越高，高位接力情绪越强，预期市场前瞻收益正向。"},
-		{FactorID: "emo_seal_rate_now", InputKey: "fuyao_seal_rate_day", Group: "limit_stats", Level: fuyaoShadowLevelMarket,
+		// §FUYAO-EMO-SEAL-NOW（2026-12-27）：云端 pregen 新增数值键 fuyao_seal_rate_now，
+		// 载体 spec 同步改读该数值（日期串 fuyao_seal_rate_day 仅保留作出处）；本因子不再结构性阻塞。
+		// BlockingDefects 机制仍保留用于其它因子/合成用例；band 与开关仍待审批落盘（默认 {} / false）。
+		{FactorID: "emo_seal_rate_now", InputKey: "fuyao_seal_rate_now", Group: "limit_stats", Level: fuyaoShadowLevelMarket,
 			Kind: fuyaoShadowKindScalarProxy, BandMap: "fuyao_limit_stats_bands",
-			ExpectedSign: 1, EconomicPrior: "最新涨停封板率数值，情绪强度代理，预期市场前瞻收益正向。",
-			BlockingDefects: []string{
-				"云端 pregen 把 fuyao_seal_rate_day 写成紧凑日期串（如 20261225），载体 rules_factor._as_number 对字符串返回 None ⇒ 该因子当前在盒内恒弃权；需改为数值键或盒端映射后才可用（本报告只计算数值候选）。",
-			}},
+			ExpectedSign: 1, EconomicPrior: "最新涨停封板率数值，情绪强度代理，预期市场前瞻收益正向。"},
 		{FactorID: "HotRank", InputKey: "fuyao_hot_rank", Group: "hotlist", Level: fuyaoShadowLevelStock,
 			Kind: fuyaoShadowKindScalarProxy, BandMap: "fuyao_hotlist_bands",
 			ExpectedSign: -1, DirectionNote: "排名数值越小越热；按热度延续假设，排名与未来收益负相关（方向假设须 owner 确认）。",

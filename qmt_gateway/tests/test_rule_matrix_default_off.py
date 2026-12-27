@@ -130,7 +130,9 @@ class StaticDefaults(unittest.TestCase):
         self.assertTrue(lex.PARAMS["stop_loss_probe_guard_enabled"])
 
     def test_fuyao_knobs_default_off(self):
-        """FUYAO-SANDBOX 2026-12-25 (batches A/B/C): 17 static keys; FUYAO-LLM-WIRING phase 1 approves 2 keys only."""
+        """FUYAO-SANDBOX 2026-12-25 (batches A/B/C): 17 static keys; FUYAO-LLM-WIRING phase 1 approved 2 keys,
+        and FUYAO-STAGE3-BANDS (2026-12-27) additionally approved fuyao_fin_enabled=true (3 approved keys total);
+        all other unapproved fuyao knobs remain off/0/empty."""
         # FUYAO-STAGE3-BANDS (stage 3): fin bands + switch approved (8 fin keys shadow-only);
         # all other unapproved fuyao knobs remain off/0/empty.
         approved_on = {"fuyao_news_risk_enabled": True,

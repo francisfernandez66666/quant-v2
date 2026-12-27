@@ -318,6 +318,17 @@ class TestEveryEmittedLegIsReceived(unittest.TestCase):
         self.assertEqual(rows - emitted, {"user_id", "seen_at"},
                          "只有这两列属 Go 侧自有（归属来自钥匙、到达时刻来自本机时钟）")
 
+    def test_rule_shadow_hits_consumed_legs_are_uplink_emitted(self):
+        """§RULE-SHADOW-HITS-CLOUD（2026-12-27）：影子命中聚合事件只走上行腿。"""
+        g = self.golden
+        self.assertIn("rule_shadow_hits", g["report_uplink_emitted_fields"])
+        self.assertEqual(set(g["report_uplink_emitted_fields"]["rule_shadow_hits"]),
+                         {"type", "user_id", "day", "at", "strategy_version", "snapshot"})
+        self.assertEqual(set(g["consumed_by_event"]["rule_shadow_hits"]),
+                         {"at", "day", "snapshot", "strategy_version"})
+        self.assertTrue(set(g["consumed_by_event"]["rule_shadow_hits"]) <=
+                        set(g["report_uplink_emitted_fields"]["rule_shadow_hits"]))
+
 
 class TestBridgeTradePathKeepsLegs(unittest.TestCase):
     """queued 通道（文件/HTTP 桥回报）同锁：桥成交经 gateway._do_dispatch_result 转发时

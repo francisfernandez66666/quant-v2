@@ -1091,7 +1091,7 @@ func (d *DB) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_short_fee_rate_daily_date ON short_fee_rate_daily(trade_date)`,
 		`CREATE INDEX IF NOT EXISTS idx_ths_adj_factor_date ON ths_adj_factor(trade_date)`,
 		`CREATE TABLE IF NOT EXISTS stock_borrowable (ts_code TEXT PRIMARY KEY, borrowable INTEGER, source TEXT NOT NULL DEFAULT '', updated_at TEXT)`,
-		`CREATE TABLE IF NOT EXISTS research_auto_decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT NOT NULL, candidate_id INTEGER NOT NULL, adj_basis TEXT NOT NULL, data_version TEXT NOT NULL, audit_run_id TEXT NOT NULL, horizon INTEGER, avg_excess REAL, action TEXT NOT NULL, skip_reason TEXT NOT NULL DEFAULT '', old_status TEXT, new_status TEXT, applied_kind TEXT, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', error TEXT NOT NULL DEFAULT '', UNIQUE(batch_id, candidate_id, adj_basis, data_version))`,
+		`CREATE TABLE IF NOT EXISTS research_auto_decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT NOT NULL, candidate_id INTEGER NOT NULL, adj_basis TEXT NOT NULL, data_version TEXT NOT NULL, audit_run_id TEXT NOT NULL, horizon INTEGER, avg_excess REAL, action TEXT NOT NULL, skip_reason TEXT NOT NULL DEFAULT '', old_status TEXT, new_status TEXT, applied_kind TEXT, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', error TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', metric_kind TEXT NOT NULL DEFAULT 'b4', UNIQUE(batch_id, candidate_id, adj_basis, data_version))`,
 	}
 	for _, s := range stmts {
 		if _, err := d.db.Exec(s); err != nil {
@@ -1210,7 +1210,10 @@ func (d *DB) migrate() error {
 		{"research_candidates", "decision_source", "ALTER TABLE research_candidates ADD COLUMN decision_source TEXT NOT NULL DEFAULT ''"},
 		{"research_candidates", "manual_decided_at", "ALTER TABLE research_candidates ADD COLUMN manual_decided_at TEXT NOT NULL DEFAULT ''"},
 		{"research_candidates", "auto_decision", "ALTER TABLE research_candidates ADD COLUMN auto_decision TEXT NOT NULL DEFAULT ''"},
+		{"research_candidates", "auto_decision_reason", "ALTER TABLE research_candidates ADD COLUMN auto_decision_reason TEXT NOT NULL DEFAULT ''"},
 		{"research_candidates", "auto_decided_at", "ALTER TABLE research_candidates ADD COLUMN auto_decided_at TEXT NOT NULL DEFAULT ''"},
+		{"research_auto_decisions", "reason", "ALTER TABLE research_auto_decisions ADD COLUMN reason TEXT NOT NULL DEFAULT ''"},
+		{"research_auto_decisions", "metric_kind", "ALTER TABLE research_auto_decisions ADD COLUMN metric_kind TEXT NOT NULL DEFAULT 'b4'"},
 	} {
 		if err := d.ensureColumn(mig.table, mig.column, mig.ddl); err != nil {
 			return fmt.Errorf("store migrate add column: %w", err)

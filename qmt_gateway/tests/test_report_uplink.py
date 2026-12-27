@@ -492,7 +492,10 @@ class TestEnvelopeShape(unittest.TestCase):
             # 精确键集由新增的 sell_obs 行为腿单独钉住。
             # MINUTE-K-BOX（2026-12-22）: 主夹具同样没有策略日志，minute_bars 由
             # test_minute_bars_upload_20261222.py 单独钉精确键集。
-            if t in ("diagnostic", "holdings_watch", "sell_obs_snapshot", "minute_bars"):
+            # RULE-SHADOW-HITS-CLOUD（2026-12-27）: 主夹具同样没有策略日志，
+            # rule_shadow_hits 由 test_rule_shadow_hits_cloud_20261227.py 单独钉精确键集。
+            if t in ("diagnostic", "holdings_watch", "sell_obs_snapshot", "minute_bars",
+                     "rule_shadow_hits"):
                 continue
             for e in self._by_type(t):
                 seen_types.add(t)
@@ -500,7 +503,8 @@ class TestEnvelopeShape(unittest.TestCase):
                                  "事件 %s 发出键集与 golden.report_uplink_emitted_fields 不一致" % t)
         self.assertEqual(seen_types,
                          set(want.keys()) - {"diagnostic", "holdings_watch",
-                                             "sell_obs_snapshot", "minute_bars"},
+                                             "sell_obs_snapshot", "minute_bars",
+                                             "rule_shadow_hits"},
                          "夹具应逐类各至少发出一条（diagnostic 除外），都要被钉到")
 
     def test_diagnostic_event_on_missing_exports(self):
