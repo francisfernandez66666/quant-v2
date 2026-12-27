@@ -52,7 +52,8 @@ func mkBullMarketData() *strategy_engine.StockMarketData {
 	// English: Minute K-lines also rise steadily → bullish minute MACD.
 	minCloses := make([]float64, 48)
 	for i := range minCloses {
-		minCloses[i] = 10 + float64(i)*0.02
+		// 加速上行而非严格线性：线性序列的 DIF-DEA 数学上≈0，浮点噪声会让 Bar>0 的平台相关。
+		minCloses[i] = 10 + float64(i)*0.02 + float64(i*i)*0.0005
 	}
 	mkl := mkKLines(minCloses)
 	return &strategy_engine.StockMarketData{

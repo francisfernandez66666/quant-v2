@@ -2,7 +2,6 @@
 package scheduler
 
 import (
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,22 +18,13 @@ func TestWorkerPreemptsLowByHigh(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "fake.log")
 	dir := t.TempDir()
 	// 本测试专用假二进制：dataload 直连调用长睡（模拟重任务），run-task 立即返回。
-	// §flaky 根修：日志路径烘焙进脚本（不再依赖进程级 $FAKE_LOG，跨测试零串扰）。
-	script := filepath.Join(dir, "fakebin.sh")
-	content := "#!/bin/sh\n" +
-		"echo \"FAKE $@\" >> '" + logPath + "'\n" +
-		"case \"$*\" in\n" +
-		"  *run-task*) ;;\n" +
-		"  *) [ -n \"$FAKE_SLEEP\" ] && exec sleep \"$FAKE_SLEEP\" ;;\n" +
-		"esac\n"
-	if err := os.WriteFile(script, []byte(content), 0755); err != nil {
-		t.Fatal(err)
-	}
+	script := configureFakeHelper(t, logPath, "sleep_non_run")
 	t.Setenv("FAKE_SLEEP", "5")
 	dbPath := filepath.Join(dir, "trading.db")
 	cfg := cfgSamples(script, dbPath)
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) }) // 周六 16:00 盘后
 
@@ -94,6 +84,7 @@ func TestWorkerDrainsQueueContinuously(t *testing.T) {
 	cfg.Nightly.BacktestEnabled = true // 链含 3 个任务：dataload + backtest_nightly + library_replay
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) })
 	s.tick() // 仅此一次 tick：排水应由任务完成后的 tryStartNext 自驱完成
@@ -117,6 +108,7 @@ func TestManualHighQueuedDuringSession(t *testing.T) {
 	dbPath := filepath.Join(dir, "trading.db")
 	cfgPath := mustConfig(t, cfgSamples(fake, dbPath))
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 18, 10, 0, 0, 0, loc) }) // 周二盘中
 
@@ -271,6 +263,7 @@ func TestEvoStepsInNightlyChain(t *testing.T) {
 
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, filepath.Join(dir, "config.json"), statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 
 	// 周六盘后：应含 evo_l1（4 个 evo 步骤全入）。
@@ -302,6 +295,7 @@ func TestEvoStepsInNightlyChain(t *testing.T) {
 	cfg2.Nightly.Steps = []string{"dataload"}
 	cfg2.Nightly.EvoEnabled = true
 	s2 := New(dir, filepath.Join(dir, "config2.json"), statePath)
+	t.Cleanup(s2.closeStore)
 	s2.setNow(func() time.Time { return time.Date(2026, 10, 26, 16, 0, 0, 0, loc) }) // 周一
 	s2.ensureNightlyEnqueue(db2, cfg2, time.Date(2026, 10, 26, 16, 0, 0, 0, loc))
 	tasks2, _ := db2.ListResearchTasks()
@@ -332,6 +326,7 @@ func TestEvoStepsGatedOffWhenDisabled(t *testing.T) {
 	cfg.Nightly.Steps = []string{"dataload"}
 	statePath := filepath.Join(dir, "research_state.json")
 	s := New(dir, filepath.Join(dir, "config.json"), statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 10, 31, 16, 0, 0, 0, loc) })
 	s.ensureNightlyEnqueue(db, cfg, time.Date(2026, 10, 31, 16, 0, 0, 0, loc))
@@ -349,21 +344,13 @@ func TestEvoStepsGatedOffWhenDisabled(t *testing.T) {
 func TestFailedTaskRequeuesAtTail(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "fake.log")
-	// 假二进制：run-task 时带 "--fail" 参数的退出 2（模拟失败），否则立即成功。
-	// §flaky 根修：日志路径烘焙进脚本。
-	script := filepath.Join(dir, "fakebin.sh")
-	content := "#!/bin/sh\n" +
-		"echo \"FAKE $@\" >> '" + logPath + "'\n" +
-		"case \"$*\" in\n" +
-		"  *run-task*) case \"$*\" in *\"--task-id 1\"*) exit 2 ;; *) exit 0 ;; esac ;;\n" +
-		"esac\n"
-	if err := os.WriteFile(script, []byte(content), 0755); err != nil {
-		t.Fatal(err)
-	}
+	// 假二进制：task-id 1 的 run-task 退出 2（模拟失败），否则立即成功。
+	script := configureFakeHelper(t, logPath, "fail_task1")
 	dbPath := filepath.Join(dir, "trading.db")
 	cfg := cfgSamples(script, dbPath)
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) }) // 周六盘后
 

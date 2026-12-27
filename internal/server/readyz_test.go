@@ -57,6 +57,7 @@ func readyzParse(t *testing.T, rr *httptest.ResponseRecorder) map[string]interfa
 // TestReadyz_DBFalse §185 B1：库不可用 → 503 + db:false。
 func TestReadyz_DBFalse(t *testing.T) {
 	db, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	t.Cleanup(func() { _ = db.Close() })
 	db.Close() // 关闭后 Ping 必失败——构造「db 坏」的最小形态
 	s := &Server{researchDB: db, dc: &data.DataCoordinator{}}
 	rr := httptest.NewRecorder()

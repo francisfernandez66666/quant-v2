@@ -26,6 +26,7 @@ func newMultiAdminTestServer(t *testing.T) (*Server, *auth.User, *auth.User, *st
 	if err != nil {
 		t.Fatalf("open live db: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	s.SetLiveDB(db)
 	s.rpt = report.New(filepath.Join(t.TempDir(), "report.json"))
 	s.cacheDir = t.TempDir()

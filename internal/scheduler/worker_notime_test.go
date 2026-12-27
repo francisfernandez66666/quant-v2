@@ -60,6 +60,7 @@ func TestNoTimeLimitBacktestSkipsNightcap(t *testing.T) {
 	cfg.StepTimeoutMin = 90
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 
 	// 真实今日 16:00：任何一天都落在盘后窗口，日期维度现场派生（同 §NIGHTCAP 测试纪律）。
 	base := cntime.Now()
@@ -135,6 +136,7 @@ func TestNoTimeLimitBacktestYieldsAtTradingWindow(t *testing.T) {
 	cfg.MoneyflowGateEnabled = &gateOff
 	cfgPath := mustConfig(t, cfg)
 	s := New(dir, cfgPath, filepath.Join(dir, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 
 	weekend := time.Date(2026, 11, 28, 16, 0, 0, 0, loc) // 周六盘后

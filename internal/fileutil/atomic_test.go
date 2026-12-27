@@ -11,6 +11,7 @@ package fileutil
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -33,8 +34,10 @@ func TestAtomicWriteWritesContentAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if got := st.Mode().Perm(); got != 0o600 {
-		t.Fatalf("权限应为 0600，实得 %o（密钥文件权限放宽是安全问题）", got)
+	if runtime.GOOS != "windows" {
+		if got := st.Mode().Perm(); got != 0o600 {
+			t.Fatalf("权限应为 0600，实得 %o（密钥文件权限放宽是安全问题）", got)
+		}
 	}
 }
 

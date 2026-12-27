@@ -85,8 +85,8 @@ class _Fixture:
                                 "000001,7702,已成,卖出,8.5,200,2026-11-05 10:02:00,\n")
         # §TRADE-LEDGER（2026-11-13）：成交导出——台账的地基腿。备注列经 broker_reads
         # 新映射随行上行，Go 反解战法归因；费用列柜台不导出 → 不发（Go 按 0 落）。
-        self._write("成交.csv", "代码,委托号,买卖标志,成交均价,成交数量,成交金额,成交时间,成交编号,投资备注\n"
-                                "600519,7701,买入,10.05,100,1005.0,2026-11-13 09:31:05,T9001,v24-FC600519\n")
+        self._write("成交.csv", "代码,名称,委托号,买卖标志,成交均价,成交数量,成交金额,成交时间,成交编号,投资备注\n"
+                                "600519,贵州茅台,7701,买入,10.05,100,1005.0,2026-11-13 09:31:05,T9001,v24-FC600519\n")
         self._write("资产.csv", "总资产,可用资金,证券市值\n100000.0,40000.0,60000.0\n")
         # 影子账本：与执行器 --state-db 同一张表名与列名（列名漂移＝上行一条都读不出，
         # 而读不出的表现是"今天没报"，所以这里必须复刻真表的形状，不能自编简化版）。
@@ -454,6 +454,8 @@ class TestEnvelopeShape(unittest.TestCase):
                          set(self.golden["report_uplink_emitted_fields"]["trade"]),
                          "trade 事件发出键集必须与 golden 逐字一致")
         self.assertEqual(trades[0]["code"], "600519.SH")
+        self.assertEqual(trades[0]["name"], "贵州茅台",
+                         "成交行证券名称必须随成交上行（交易台账名称列的唯一来源）")
         self.assertEqual(trades[0]["side"], "买入")
         self.assertEqual(trades[0]["price"], 10.05)
         self.assertEqual(trades[0]["qty"], 100)
@@ -461,6 +463,20 @@ class TestEnvelopeShape(unittest.TestCase):
         self.assertEqual(trades[0]["remark"], "v24-FC600519",
                          "投资备注必须随成交行上行（Go 反解战法归因的唯一来源）")
         self.assertEqual(trades[0]["signal_id"], "")
+
+    def test_trade_name_missing_column_still_emits_empty_string(self):
+        """§TRADE-LEDGER-NAME：旧格式成交导出无名称列时仍恒发 name 键（空串），
+        键集契约不因缺列而漂移；Go 侧据空串走展示兜底。"""
+        self.fx._write("成交.csv",
+                       "代码,委托号,买卖标志,成交均价,成交数量,成交金额,成交时间,成交编号,投资备注\n"
+                       "600519,7701,买入,10.05,100,1005.0,2026-11-13 09:31:05,T9001,v24-FC600519\n")
+        opener2 = _OkOpener()
+        self.fx.uplink(opener2).run_once()
+        trades = [c[2] for c in opener2.calls if c[2].get("type") == "trade"]
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(set(trades[0].keys()),
+                         set(self.golden["report_uplink_emitted_fields"]["trade"]))
+        self.assertEqual(trades[0]["name"], "", "缺名称列必须发空串而不是缺键")
 
     def test_uplink_emit_sets_match_golden_section(self):
         # golden 的 report_uplink_emitted_fields 是这条腿自己的发出集（与 handler.py 的

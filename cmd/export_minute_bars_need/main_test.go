@@ -34,6 +34,7 @@ func TestBuildNeedMissingCodeDays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, cntime.Loc)
 	// 20261222 缺；20261221 48 根够；20261218 只 10 根 -> 缺。
 	seedDay(t, db, "600000.SH", "2026-12-21", 48)
@@ -62,6 +63,7 @@ func TestBuildNeedCapAndSorted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, cntime.Loc)
 	doc := BuildNeed(db, []string{"000003", "000001", "000002"}, "20261222", 2, 2, now)
 	if len(doc.Items) != 2 {

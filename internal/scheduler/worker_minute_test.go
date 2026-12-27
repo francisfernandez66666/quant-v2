@@ -49,6 +49,7 @@ func TestMinuteSyncTaskCommand(t *testing.T) {
 	}
 	cfg := cfgSamples(bin, filepath.Join(tmp, "trading.db"))
 	s := New(tmp, filepath.Join(tmp, "config.json"), filepath.Join(tmp, "research_state.json"))
+	t.Cleanup(s.closeStore)
 
 	binOut, args, err := s.taskCommand(cfg, &store.ResearchTask{Type: store.TaskMinuteSync, Payload: `{"scale":5,"count":60,"incremental":true}`})
 	if err != nil {
@@ -125,6 +126,7 @@ func TestMinuteSyncGateOnEmptyTable(t *testing.T) {
 	cfg.Nightly.BacktestEnabled = false
 	cfg.OptimizeEnabled = false
 	s := New(tmp, filepath.Join(tmp, "config.json"), filepath.Join(tmp, "research_state.json"))
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 
 	// —— 第 1 夜：分钟表空（一次性回填从没跑过）→ 该环不入队 ——

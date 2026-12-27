@@ -323,6 +323,20 @@ func (d *DB) RebuildTradeResultsForCode(userID, code string) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	// §TRADE-LEDGER-NAME：fills 表按契约不存 name（名称绝不进幂等锚），重建只能从
+	// fills_effective 重放价格/数量/方向；名称是展示旁证，重建前先从旧台账/旧卖出腿
+	// 记住该 (账号, 代码) 的既有名称，重放时只作空值兜底，避免勘误后名称被抹成空串。
+	var prevName string
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(name),'') FROM trade_results
+		WHERE user_id=? AND code=?`, userID, code).Scan(&prevName); err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(prevName) == "" {
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(COALESCE(name,'')),'') FROM trade_result_legs
+			WHERE user_id=? AND code=?`, userID, code).Scan(&prevName); err != nil {
+			return 0, err
+		}
+	}
 	if err := deleteSellLegsForCodeTx(tx, userID, code); err != nil {
 		return 0, err
 	}
@@ -352,6 +366,9 @@ func (d *DB) RebuildTradeResultsForCode(userID, code string) (int, error) {
 			return 0, err
 		}
 		fr.f.Side = side
+		if strings.TrimSpace(fr.f.Name) == "" {
+			fr.f.Name = prevName
+		}
 		stream = append(stream, fr)
 	}
 	rows.Close()

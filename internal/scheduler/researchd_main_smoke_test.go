@@ -41,6 +41,7 @@ func TestSmokeResearchdMainChain(t *testing.T) {
 
 	// —— 与 cmd/researchd main.go 同构的装配（New + 盘后时钟驱动）——
 	s := New(dir, cfgPath, statePath)
+	t.Cleanup(s.closeStore)
 	loc := time.FixedZone("CST", 8*3600)
 	s.setNow(func() time.Time { return time.Date(2026, 8, 22, 16, 0, 0, 0, loc) }) // 周六 16:00 盘后
 

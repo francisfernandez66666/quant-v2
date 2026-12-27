@@ -336,6 +336,7 @@
       "amount",
       "at",
       "code",
+      "name",
       "order_id",
       "price",
       "qty",
@@ -380,5 +381,5 @@
     "user_id"
   ],
   "source": "internal/server/qmt.go qmtReportEvent + internal/store/real_positions.go RealPosition + internal/store/carrier_shadow.go CarrierShadowDecision + qmt_gateway/handler.py 实际发出载荷 + qmt_gateway/report_uplink.py 本地进程上行发出载荷 + internal/server/minute_bars_ingest.go minute_bars",
-  "updated": "2026-12-22"
+  "updated": "2026-12-27"
 }
