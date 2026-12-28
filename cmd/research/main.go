@@ -52,7 +52,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|shadow-seed|approve-shadow|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|adj-audit-report|fuyao-shadow|coverage")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|shadow-seed|approve-shadow|shadow-whitelist|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|adj-audit-report|fuyao-shadow|coverage")
 	}
 	cmd := args[0]
 	// §NSHAPE-EVENT-QUANT P1：nshape-calib 必须只读打开（在共享库 Open 之前分派），
@@ -99,6 +99,15 @@ func main() {
 	if cmd == "fuyao-shadow" {
 		if err := cmdFuyaoShadow(*dbPath, args[1:]); err != nil {
 			log.Fatalf("fuyao-shadow 失败: %v", err)
+		}
+		return
+	}
+
+	// §FUYAO-STAGE3（§436）：shadow-whitelist 是维护窗口配置写入口（停 quant 后运行），
+	// 在 store.Open 之前分派，绝不触发研究库建表/迁移。
+	if cmd == "shadow-whitelist" {
+		if err := cmdShadowWhitelist(filepath.Dir(*dbPath), args[1:]); err != nil {
+			log.Fatalf("shadow-whitelist 失败: %v", err)
 		}
 		return
 	}
