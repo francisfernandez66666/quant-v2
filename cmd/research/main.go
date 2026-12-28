@@ -52,7 +52,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|adj-audit-report|fuyao-shadow|coverage")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|shadow-seed|approve-shadow|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|adj-audit-report|fuyao-shadow|coverage")
 	}
 	cmd := args[0]
 	// §NSHAPE-EVENT-QUANT P1：nshape-calib 必须只读打开（在共享库 Open 之前分派），
@@ -174,6 +174,16 @@ func main() {
 	case "approve":
 		dataDir := filepath.Dir(*dbPath)
 		cmdApprove(db, args[1:], dataDir)
+	case "shadow-seed":
+		// §FUYAO-STAGE3（§436）：为已批 band 因子幂等补齐条目级 shadow 候选（不编造回测证据）。
+		if err := cmdShadowSeed(db, args[1:]); err != nil {
+			log.Fatalf("shadow-seed 失败: %v", err)
+		}
+	case "approve-shadow":
+		// §FUYAO-STAGE3（§436）：经统一审批服务 DecideCandidate 显式 manual+shadow 落盘，不自动转 live。
+		if err := cmdApproveShadow(db, filepath.Dir(*dbPath), args[1:]); err != nil {
+			log.Fatalf("approve-shadow 失败: %v", err)
+		}
 	case "lifecycle-eval":
 		// §WS-H 维7 灰度晋升评估（CLI 触发，夜间调度器可配置周期执行）
 		dataDir := filepath.Dir(*dbPath)
