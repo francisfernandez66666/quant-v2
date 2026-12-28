@@ -15,6 +15,7 @@ import (
 	"quant-trading-v2/internal/research"
 )
 
+// writeShadowWhitelistFixture 构造最小双账号数据目录与 shadow 因子规则样例，供本批测试复用。
 func writeShadowWhitelistFixture(t *testing.T, dataDir string) (adminID, facaiID string, authMgr *auth.Manager, cfgMgr *config.Manager) {
 	t.Helper()
 	authMgr = auth.NewManager(dataDir)

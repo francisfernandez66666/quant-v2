@@ -168,12 +168,31 @@ export function parseReason(c, key) {
 // 绝不再保留「无 B4 就回退反推」的混合 latestExcess，也不把反推数当回测事实展示。
 // English: B4 and discovery-period excess are separate outlets (defined in Research.jsx); no fallback.
 
+// §NONFACTOR-CORE-METRIC（2026-12-28）：读取非因子回放证据包（对象或 JSON 字符串）。
+// 只有带 t_oos / dsr_oos 的对象才算证据包；旧摘要 text / 畸形 JSON / 串候选一律返回 null，
+// 绝不伪造指标。English: returns the non-factor replay evidence object or null.
+export function candidateEvidence(c) {
+  const item = c || {}
+  let ev = item.evidence || item.auto_evidence || item.backtest_evidence || null
+  if (typeof ev === 'string' && ev) {
+    try { ev = JSON.parse(ev) } catch (_) { ev = null }
+  }
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return null
+  const hasT = ev.t_oos !== undefined && ev.t_oos !== null
+  const hasDSR = ev.dsr_oos !== undefined && ev.dsr_oos !== null
+  if (!hasT && !hasDSR && item.backtest_result_kind !== 'evidence') return null
+  return ev
+}
+
 // 真实回测超额判定：「回测超额」标签只认真实回测证据——因子 B4 权威键
 // `最新回测超额=`，或候选表回测完成且回放产出真数值（backtest_result_num）。
+// 非因子证据包的 ResultNum 是 t_oos 而非超额：有证据包时绝不拿它冒充「回测超额」，
+// 改由证据包专属读数（样本外净期望 / t_oos / DSR_oos）展示。
 // 缺测返回 null 而非 0，防止 fmtExcess(0) 冒充「+0.00%」，也防止拿 metric / 发现期超额顶替。
 export function realBacktestExcess(c) {
   const fresh = parseReason(c, '最新回测超额')       // 因子 B4 权威键
   if (fresh !== null) return fresh
+  if (candidateEvidence(c) || c.backtest_result_kind === 'evidence') return null
   if (c.backtest_done && c.backtest_result_num) return c.backtest_result_num // 真回放数值（选项 B 或未来）
   return null                                       // 缺测 / 回放只出报告 → 「未测」
 }

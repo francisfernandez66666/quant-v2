@@ -13387,12 +13387,12 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 240 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
-eqkey115 CALLPATH_DERIVED 194 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
-eqkey115 CALLSITES_DERIVED 199 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
+eqkey115 ROUTES_DERIVED 241 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
+eqkey115 CALLPATH_DERIVED 195 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
+eqkey115 CALLSITES_DERIVED 200 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 240 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 COVERED_BY_WEB 194 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
+eqkey115 LEDGER_ROWS 241 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 COVERED_BY_WEB 195 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
 eqkey115 UNCALLED 46 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
@@ -13464,8 +13464,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 240 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 LEDGER_ROWS 240 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 ROUTES_DERIVED 241 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 LEDGER_ROWS 241 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -44218,8 +44218,8 @@ PY
 # ⑬ 台账一致性（主仓读数）
 CNT368=$((CNT368 + 1))
 OUT368=$(python3 scripts/contract_ledger_check.py 2>&1) || fail368 "§368 ⑬ 台账核对器非零"
-for kv in 'ROUTES_DERIVED=240' 'CALLSITES_DERIVED=199' 'CALLPATH_DERIVED=194' \
-          'LEDGER_ROWS=240' 'COVERED_BY_WEB=194' 'UNCALLED=46' 'STALE_LINENO=0' \
+for kv in 'ROUTES_DERIVED=241' 'CALLSITES_DERIVED=200' 'CALLPATH_DERIVED=195' \
+          'LEDGER_ROWS=241' 'COVERED_BY_WEB=195' 'UNCALLED=46' 'STALE_LINENO=0' \
           'BROKEN_EVIDENCE=0' 'LEDGER_CHECK=GREEN'; do
     grep_q "$kv" OUT368 F || fail368 "§368 ⑬ 台账缺 $kv"
 done
@@ -48247,7 +48247,7 @@ grep_q 'func TestBoxActivation09LogsNoSecrets' T408_LOGS F || fail408 "缺 LogsN
 # ④ 台账与硬编码读数同步
 CNT408=$((CNT408 + 1))
 LED408=$(python3 scripts/contract_ledger_check.py 2>&1) || fail408 "contract_ledger_check.py 非零：${LED408}"
-for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=240' 'LEDGER_ROWS=240' 'UNCALLED=46' \
+for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=241' 'LEDGER_ROWS=241' 'UNCALLED=46' \
 	'STALE_LINENO=0' 'BROKEN_EVIDENCE=0'; do
 	grep_q "$kv" LED408 F || fail408 "台账核对输出缺：${kv}"
 done
@@ -48258,18 +48258,18 @@ from pathlib import Path
 s = Path(sys.argv[1]).read_text(encoding="utf-8")
 lines = s.splitlines()
 eq = [l for l in lines if l.startswith("eqkey115 ")]
-ok = any("eqkey115 ROUTES_DERIVED 240 " in l for l in eq) and \
-     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 240 " in l) >= 2 and \
-     any("eqkey115 LEDGER_ROWS 240 " in l for l in eq) and \
+ok = any("eqkey115 ROUTES_DERIVED 241 " in l for l in eq) and \
+     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 241 " in l) >= 2 and \
+     any("eqkey115 LEDGER_ROWS 241 " in l for l in eq) and \
      any("eqkey115 UNCALLED 46 " in l for l in eq)
 idx = None
 for i, l in enumerate(lines):
-    if l.startswith("for kv in 'ROUTES_DERIVED=240'"):
+    if l.startswith("for kv in 'ROUTES_DERIVED=241'"):
         idx = i
         break
 block = "\n".join(lines[idx:idx + 4]) if idx is not None else ""
-for kv in ("'ROUTES_DERIVED=240'", "'CALLSITES_DERIVED=199'", "'CALLPATH_DERIVED=194'",
-           "'LEDGER_ROWS=240'", "'COVERED_BY_WEB=194'", "'UNCALLED=46'",
+for kv in ("'ROUTES_DERIVED=241'", "'CALLSITES_DERIVED=200'", "'CALLPATH_DERIVED=195'",
+           "'LEDGER_ROWS=241'", "'COVERED_BY_WEB=195'", "'UNCALLED=46'",
            "'STALE_LINENO=0'", "'BROKEN_EVIDENCE=0'"):
     ok = ok and (kv in block)
 print("LEDGER_SYNC408_OK=1" if ok else "LEDGER_SYNC408_BAD")
@@ -53050,6 +53050,52 @@ grep_q 'BUILD_GATES gates=10 all_passed=1' OUT446_B F || fail446 "§446 F5 10 �
 echo "ok - §446 §APPROVED-SWITCH-AUTOBAKE 锁通过（累计判定点 ${CNT446}）"
 echo ""
 
+
+# ── 447. §NONFACTOR-EVIDENCE-UI（候选证据透传 / 主指标与未测修复 / 战法排摸只读读面）──
+echo "==> 447 §NONFACTOR-EVIDENCE-UI（证据包透传 / t·DSR 不再恒未测 / strategy_survey 只读读面）..."
+CNT447=0
+B447_FAILED=0
+fail447() {
+	echo "--- FAIL: $*"
+	B447_FAILED=1
+}
+CNT447=$((CNT447 + 1))
+grep -qF 'func parseCandidateEvidence(' internal/server/research.go || fail447 "§447 E1 缺证据包解析入口"
+grep -qF 'parseCandidateEvidence(best.ResultText)' internal/server/research.go || fail447 "§447 E1 候选列表未接证据包解析"
+grep -qF '"evidence"' internal/server/research.go || fail447 "§447 E1 候选列表未透出 evidence"
+grep -qF 'func (s *Server) handleStrategySurvey(' internal/server/strategy_survey.go || fail447 "§447 E2 缺战法排摸只读读面"
+grep -qF 'GET /api/research/strategy-survey' internal/server/server.go || fail447 "§447 E2 未注册战法排摸路由"
+grep -qF 'fetchResearchStrategySurvey' web/src/api/research.js || fail447 "§447 E4 缺前端排摸 API 封装"
+grep -qF "value: 'survey'" web/src/pages/Research.jsx || fail447 "§447 E4 缺战法排摸前端标签页"
+CNT447=$((CNT447 + 1))
+PY447_S=$(python3 - <<'PY'
+from pathlib import Path
+h = Path("web/src/pages/ResearchHelpers.jsx").read_text(encoding="utf-8")
+assert "export function candidateEvidence(" in h, "missing candidateEvidence"
+assert "export function realBacktestExcess(" in h, "missing realBacktestExcess"
+rb = h.split("export function realBacktestExcess(", 1)[1].split("\n}\n", 1)[0]
+assert "candidateEvidence(c)" in rb and "backtest_result_kind === 'evidence'" in rb, "evidence result_num must not be excess"
+p = Path("web/src/pages/ResearchPanels.jsx").read_text(encoding="utf-8")
+assert "candidateEvidence(c)" in p, "card does not consume evidence"
+assert "expectancy_oos_pct" in p and "expectancy_2x_cost_pct" in p, "detail missing evidence fields"
+sv = Path("internal/server/strategy_survey.go").read_text(encoding="utf-8")
+for tok in ("strategySurveyMaxBytes", "os.ErrNotExist", "writeError(w, 404", "writeError(w, 500", 'art["records"]'):
+    assert tok in sv, "survey fail-closed missing " + tok
+print("NONFACTOR_EVIDENCE_STATIC_OK=1")
+PY
+) || fail447 "§447 E3/E4 静态解析异常"
+grep_q 'NONFACTOR_EVIDENCE_STATIC_OK=1' PY447_S F || fail447 "§447 E3/E4 静态断言失败：${PY447_S}"
+CNT447=$((CNT447 + 1))
+N447_GO=$(TZ=UTC go test ./internal/server -list '^Test(ResearchCandidatesExposeNonFactorEvidence|ParseCandidateEvidenceFailClosed|StrategySurveyEndpointReadOnly)$' 2>&1 | grep -c '^Test' || true)
+[ "${N447_GO:-0}" = "3" ] || fail447 "§447 E3/E5 行为用例不足（实得 ${N447_GO:-0}）"
+TZ=UTC go test -count=1 ./internal/server -run '^Test(ResearchCandidatesExposeNonFactorEvidence|ParseCandidateEvidenceFailClosed|StrategySurveyEndpointReadOnly)$' >/tmp/b447_go.log 2>&1 \
+  || { tail -30 /tmp/b447_go.log; fail447 "§447 E3/E5 后端行为测试红"; }
+CNT447=$((CNT447 + 1))
+( cd web && npx vitest run src/__tests__/candidate_primary_metric.test.jsx src/__tests__/p3fe_pattern_candidate_card.test.jsx ) >/tmp/b447_web.log 2>&1 \
+  || { tail -30 /tmp/b447_web.log; fail447 "§447 E5 前端主指标/形态证据用例红"; }
+[ "${B447_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §447 §NONFACTOR-EVIDENCE-UI 锁通过（累计判定点 ${CNT447}）"
+echo ""
 
 echo "==> 全部通过"
 echo ""

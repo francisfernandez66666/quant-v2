@@ -14,6 +14,7 @@ import ParetoChart from '../components/ParetoChart'
 import SectorQuadrantChart from '../components/SectorQuadrantChart'
 import BacktestConfigPanel from '../components/BacktestConfigPanel'
 import AdjQualityCard from '../components/AdjQualityCard.jsx'
+import StrategySurveyPanel from './StrategySurveyPanel.jsx'
 import * as api from '../api/index.js'
 import { showToast, confirmDialog } from '../ui.jsx'
 // §P2-I（2026-10-06 修复批 波 6）轮询「后到丢弃」统一入口：本页有四条独立轮询腿
@@ -25,19 +26,16 @@ import { showToast, confirmDialog } from '../ui.jsx'
 import { createStaleGuard, useStaleGuard } from '../utils/staleGuard.js' // §P2-I 轮询后到丢弃（统一 hook）
 // §W10.6 影子象限归因的统计口径（纯函数）：页面只渲染，差异数由后端给的 shadow_state 推。
 import { sectorShadowSummary, groupQuadrant, buildQuadrantPoints } from '../utils/sectorQuadrant.js'
-
-
 import {
   CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
   libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
-  parseReason, realBacktestExcess, patternEvidence,
+  parseReason, realBacktestExcess, patternEvidence, candidateEvidence,
 } from './ResearchHelpers.jsx'
 export {
   CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
   libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
-  parseReason, realBacktestExcess, patternEvidence,
+  parseReason, realBacktestExcess, patternEvidence, candidateEvidence,
 } from './ResearchHelpers.jsx'
-
 // §EXCESS-DISPLAY（2026-12-26）：B4 回测超额与发现期反推超额彻底分家。
 // B4 只认 reason 中最后一次「最新回测超额=」（权威键，缺测返回 null 不回退）；
 // 发现期反推只认「反推超额=」（参考值，口径不同、不可当回测收益）。
@@ -45,7 +43,6 @@ export {
 export function b4Excess(c) {
   return parseReason(c, '最新回测超额')
 }
-
 export function genExcess(c) {
   return parseReason(c, '反推超额')
 }
@@ -57,7 +54,6 @@ import {
   filterCandidates, describeCandidateFilters, pruneSelection, toggleSelection,
   selectAllVisible, batchOptions, EMPTY_CANDIDATE_FILTERS,
 } from '../utils/candidateFilters.js'
-
 /**
  * 自动研究页面组件
  * 管理研究候选审批、战法库、回测任务、参数寻优与研究设置。
@@ -122,7 +118,6 @@ export default function Research() {
     } catch (e) { showToast((e && e.message) || '保存失败') }
   }
 
-
   // ── 参数寻优中心状态：子标签 / 优化目标 / 任务列表 / 当前选中战法 / 抽屉 ──
   const [candSubTab, setCandSubTab] = useState('patterns')
   const [optObjective, setOptObjective] = useState('profitFactor')
@@ -177,6 +172,7 @@ export default function Research() {
     { value: 'sizingevo', label: '仓位进化' },
     // §W10 板块四象限：观测→评估→优化→候选的落地面（只读 + 候选走既有审批流）。
     { value: 'sectorquad', label: '板块轮动' },
+    { value: 'survey', label: '战法排摸' },
     { value: 'settings', label: '设置' },
   ]
   // §ENH-4 首次进入"回测"tab 拉一次事件因子报告；接口异常按未生成降级（卡内给引导语）
@@ -1977,6 +1973,10 @@ export default function Research() {
 
         <Tabs.TabPanel value="sectorquad" label="板块轮动">
           {renderSectorQuadrant(researchPanelDeps)}
+        </Tabs.TabPanel>
+
+        <Tabs.TabPanel value="survey" label="战法排摸">
+          <StrategySurveyPanel active={activeTab === 'survey'} />
         </Tabs.TabPanel>
 
         <Tabs.TabPanel value="settings" label="设置">

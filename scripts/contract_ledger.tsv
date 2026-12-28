@@ -63,6 +63,7 @@ GET	/setup	运维 curl	scripts/monitor_test.sh:208:"${BASE_URL}/setup"	初始化
 POST	/setup	运维 curl	scripts/monitor_test.sh:231:"POST" "/setup" 200	首次抢跑守卫：只在初始化态由运维脚本写入管理员；带 SETUP_TOKEN 守卫（deploy_seoul.sh:32）
 POST	/api/paper/adjust	运维 curl	internal/server/paper.go:433:handlePaperAdjust	000683 一次性纸面修复（补历史错账要留 paper_adjust 审计痕迹，普通买入不留）：owner 带 admin token 用 curl 调用，confirm=RESTORE-000683
 
+
 POST	/api/action	前端调用	web/src/api/market.js:948:/api/action	调用点 actionSignal()（本行由核对器派生，勿手改）
 GET	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:21:/api/admin/research/hithink-key	调用点 fetchHithinkKey()（本行由核对器派生，勿手改）
 POST	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:24:/api/admin/research/hithink-key	调用点 setHithinkKey()（本行由核对器派生，勿手改）
@@ -114,7 +115,7 @@ GET	/api/consult/history	前端调用	web/src/api/research.js:22:/api/consult/hi
 GET	/api/consult/pro-mode	前端调用	web/src/api/research.js:39:/api/consult/pro-mode	调用点 fetchConsultProMode()（本行由核对器派生，勿手改）
 PUT	/api/consult/pro-mode	前端调用	web/src/api/research.js:49:/api/consult/pro-mode	调用点 setConsultProMode()（本行由核对器派生，勿手改）
 GET	/api/dashboard	前端调用	web/src/api/market.js:87:/api/dashboard	调用点 fetchDashboard()（本行由核对器派生，勿手改）
-GET	/api/data_quality/adj	前端调用	web/src/api/research.js:266:/api/data_quality/adj	调用点 fetchAdjQuality()（本行由核对器派生，勿手改）
+GET	/api/data_quality/adj	前端调用	web/src/api/research.js:272:/api/data_quality/adj	调用点 fetchAdjQuality()（本行由核对器派生，勿手改）
 GET	/api/data_source_health	前端调用	web/src/api/config.js:238:/api/data_source_health	调用点 fetchDataSourceHealth()（本行由核对器派生，勿手改）
 GET	/api/depth/{code}	前端调用	web/src/api/market.js:54:/api/depth/	调用点 fetchDepth()（本行由核对器派生，勿手改）
 GET	/api/engine_health	前端调用	web/src/api/market.js:98:/api/engine_health	调用点 fetchEngineHealth()（本行由核对器派生，勿手改）
@@ -193,29 +194,29 @@ GET	/api/qmt/trade-results	前端调用	web/src/api/market.js:350:/api/qmt/trade
 GET	/api/qmt/trades	前端调用	web/src/api/market.js:344:/api/qmt/trades	调用点 fetchQMTTrades()（本行由核对器派生，勿手改）
 GET	/api/research/backtest-config	前端调用	web/src/api/admin.js:152:/api/research/backtest-config	调用点 fetchBacktestConfig()（本行由核对器派生，勿手改）
 PUT	/api/research/backtest-config	前端调用	web/src/api/admin.js:158:/api/research/backtest-config	调用点 saveBacktestConfig()（本行由核对器派生，勿手改）
-GET	/api/research/backtest-toggle	前端调用	web/src/api/research.js:252:/api/research/backtest-toggle	调用点 fetchBacktestToggle()（本行由核对器派生，勿手改）
-POST	/api/research/backtest-toggle	前端调用	web/src/api/research.js:258:/api/research/backtest-toggle	调用点 setBacktestToggle()（本行由核对器派生，勿手改）
-GET	/api/research/backtest/{id}	前端调用	web/src/api/research.js:198:/api/research/backtest/	调用点 fetchBacktestStatus()（本行由核对器派生，勿手改）
-POST	/api/research/backtest/{id}/cancel	前端调用	web/src/api/research.js:165:/api/research/backtest/	调用点 cancelBacktest()（本行由核对器派生，勿手改）
-POST	/api/research/backtest/{id}/pause	前端调用	web/src/api/research.js:171:/api/research/backtest/	调用点 pauseBacktest()（本行由核对器派生，勿手改）
-POST	/api/research/backtest/{id}/resume	前端调用	web/src/api/research.js:177:/api/research/backtest/	调用点 resumeBacktest()（本行由核对器派生，勿手改）
-GET	/api/research/backtest/list	前端调用	web/src/api/research.js:210:/api/research/backtest/list	调用点 fetchAllBacktests()（本行由核对器派生，勿手改）
-GET	/api/research/backtest/running	前端调用	web/src/api/research.js:204:/api/research/backtest/running	调用点 fetchRunningBacktests()（本行由核对器派生，勿手改）
+GET	/api/research/backtest-toggle	前端调用	web/src/api/research.js:258:/api/research/backtest-toggle	调用点 fetchBacktestToggle()（本行由核对器派生，勿手改）
+POST	/api/research/backtest-toggle	前端调用	web/src/api/research.js:264:/api/research/backtest-toggle	调用点 setBacktestToggle()（本行由核对器派生，勿手改）
+GET	/api/research/backtest/{id}	前端调用	web/src/api/research.js:204:/api/research/backtest/	调用点 fetchBacktestStatus()（本行由核对器派生，勿手改）
+POST	/api/research/backtest/{id}/cancel	前端调用	web/src/api/research.js:171:/api/research/backtest/	调用点 cancelBacktest()（本行由核对器派生，勿手改）
+POST	/api/research/backtest/{id}/pause	前端调用	web/src/api/research.js:177:/api/research/backtest/	调用点 pauseBacktest()（本行由核对器派生，勿手改）
+POST	/api/research/backtest/{id}/resume	前端调用	web/src/api/research.js:183:/api/research/backtest/	调用点 resumeBacktest()（本行由核对器派生，勿手改）
+GET	/api/research/backtest/list	前端调用	web/src/api/research.js:216:/api/research/backtest/list	调用点 fetchAllBacktests()（本行由核对器派生，勿手改）
+GET	/api/research/backtest/running	前端调用	web/src/api/research.js:210:/api/research/backtest/running	调用点 fetchRunningBacktests()（本行由核对器派生，勿手改）
 GET	/api/research/candidates	前端调用	web/src/api/research.js:102:/api/research/candidates	调用点 fetchResearchCandidates()（本行由核对器派生，勿手改）
-POST	/api/research/candidates/{id}/approve	前端调用	web/src/api/research.js:120:/api/research/candidates/	调用点 approveResearchCandidate()（本行由核对器派生，勿手改）
-POST	/api/research/candidates/{id}/backtest	前端调用	web/src/api/research.js:155:/api/research/candidates/	调用点 backtestResearchCandidate()（本行由核对器派生，勿手改）
-POST	/api/research/candidates/{id}/grayscale	前端调用	web/src/api/research.js:129:/api/research/candidates/	调用点 grayscaleResearchCandidate()（本行由核对器派生，勿手改）
-POST	/api/research/candidates/{id}/reject	前端调用	web/src/api/research.js:135:/api/research/candidates/	调用点 rejectResearchCandidate()（本行由核对器派生，勿手改）
-POST	/api/research/candidates/batch	前端调用	web/src/api/research.js:110:/api/research/candidates/batch	调用点 batchResearchCandidates()（本行由核对器派生，勿手改）
+POST	/api/research/candidates/{id}/approve	前端调用	web/src/api/research.js:126:/api/research/candidates/	调用点 approveResearchCandidate()（本行由核对器派生，勿手改）
+POST	/api/research/candidates/{id}/backtest	前端调用	web/src/api/research.js:161:/api/research/candidates/	调用点 backtestResearchCandidate()（本行由核对器派生，勿手改）
+POST	/api/research/candidates/{id}/grayscale	前端调用	web/src/api/research.js:135:/api/research/candidates/	调用点 grayscaleResearchCandidate()（本行由核对器派生，勿手改）
+POST	/api/research/candidates/{id}/reject	前端调用	web/src/api/research.js:141:/api/research/candidates/	调用点 rejectResearchCandidate()（本行由核对器派生，勿手改）
+POST	/api/research/candidates/batch	前端调用	web/src/api/research.js:116:/api/research/candidates/batch	调用点 batchResearchCandidates()（本行由核对器派生，勿手改）
 GET	/api/research/emotion-strategy-matrix	前端调用	web/src/api/core.js:453:/api/research/emotion-strategy-matrix	调用点 fetchEmotionStrategyMatrix()（本行由核对器派生，勿手改）
 GET	/api/research/event-factor	前端调用	web/src/api/research.js:85:/api/research/event-factor	调用点 fetchResearchEventFactor()（本行由核对器派生，勿手改）
 GET	/api/research/factors	前端调用	web/src/api/research.js:93:/api/research/factors	调用点 fetchResearchFactors()（本行由核对器派生，勿手改）
-GET	/api/research/library	前端调用	web/src/api/research.js:219:/api/research/library	调用点 fetchResearchLibrary()（本行由核对器派生，勿手改）
-POST	/api/research/library/{id}/backtest	前端调用	web/src/api/research.js:192:/api/research/library/	调用点 backtestLibraryRule()（本行由核对器派生，勿手改）
-POST	/api/research/library/{id}/delete	前端调用	web/src/api/research.js:231:/api/research/library/	调用点 deleteResearchLibrary()（本行由核对器派生，勿手改）
-POST	/api/research/library/{id}/disable	前端调用	web/src/api/research.js:225:/api/research/library/	调用点 setResearchLibraryEnabled()（本行由核对器派生，勿手改）
-POST	/api/research/library/{id}/enable	前端调用	web/src/api/research.js:225:/api/research/library/	调用点 setResearchLibraryEnabled()（本行由核对器派生，勿手改）
-POST	/api/research/library/{id}/rename	前端调用	web/src/api/research.js:237:/api/research/library/	调用点 renameResearchLibrary()（本行由核对器派生，勿手改）
+GET	/api/research/library	前端调用	web/src/api/research.js:225:/api/research/library	调用点 fetchResearchLibrary()（本行由核对器派生，勿手改）
+POST	/api/research/library/{id}/backtest	前端调用	web/src/api/research.js:198:/api/research/library/	调用点 backtestLibraryRule()（本行由核对器派生，勿手改）
+POST	/api/research/library/{id}/delete	前端调用	web/src/api/research.js:237:/api/research/library/	调用点 deleteResearchLibrary()（本行由核对器派生，勿手改）
+POST	/api/research/library/{id}/disable	前端调用	web/src/api/research.js:231:/api/research/library/	调用点 setResearchLibraryEnabled()（本行由核对器派生，勿手改）
+POST	/api/research/library/{id}/enable	前端调用	web/src/api/research.js:231:/api/research/library/	调用点 setResearchLibraryEnabled()（本行由核对器派生，勿手改）
+POST	/api/research/library/{id}/rename	前端调用	web/src/api/research.js:243:/api/research/library/	调用点 renameResearchLibrary()（本行由核对器派生，勿手改）
 GET	/api/research/optimizations	前端调用	web/src/api/admin.js:126:/api/research/optimizations	调用点 fetchOptimizations()（本行由核对器派生，勿手改）
 POST	/api/research/optimizations/{id}/approve	前端调用	web/src/api/admin.js:146:/api/research/optimizations/	调用点 approveOptimization()（本行由核对器派生，勿手改）
 POST	/api/research/optimizations/{id}/reject	前端调用	web/src/api/admin.js:164:/api/research/optimizations/	调用点 rejectOptimization()（本行由核对器派生，勿手改）
@@ -224,9 +225,10 @@ GET	/api/research/progress	前端调用	web/src/api/research.js:61:/api/research
 GET	/api/research/sector-quadrant/evals	前端调用	web/src/api/admin.js:258:/api/research/sector-quadrant/evals	调用点 fetchSectorQuadrantEvals()（本行由核对器派生，勿手改）
 GET	/api/research/sector-quadrant/obs	前端调用	web/src/api/admin.js:252:/api/research/sector-quadrant/obs	调用点 fetchSectorQuadrantObs()（本行由核对器派生，勿手改）
 GET	/api/research/sector-quadrant/shadow	前端调用	web/src/api/admin.js:264:/api/research/sector-quadrant/shadow	调用点 fetchSectorQuadrantShadow()（本行由核对器派生，勿手改）
-GET	/api/research/sizing-evo	前端调用	web/src/api/research.js:246:/api/research/sizing-evo	调用点 fetchSizingEvo()（本行由核对器派生，勿手改）
+GET	/api/research/sizing-evo	前端调用	web/src/api/research.js:252:/api/research/sizing-evo	调用点 fetchSizingEvo()（本行由核对器派生，勿手改）
 POST	/api/research/strategies/rollback	前端调用	web/src/api/market.js:606:/api/research/strategies/rollback	调用点 rollbackStrategyParams()（本行由核对器派生，勿手改）
 GET	/api/research/strategies/snapshots	前端调用	web/src/api/market.js:601:/api/research/strategies/snapshots	调用点 fetchStrategySnapshots()（本行由核对器派生，勿手改）
+GET	/api/research/strategy-survey	前端调用	web/src/api/research.js:108:/api/research/strategy-survey	调用点 fetchResearchStrategySurvey()（本行由核对器派生，勿手改）
 GET	/api/research/sweep-pools	前端调用	web/src/api/admin.js:132:/api/research/sweep-pools	调用点 fetchSweepPools()（本行由核对器派生，勿手改）
 PUT	/api/research/sweep-pools	前端调用	web/src/api/admin.js:138:/api/research/sweep-pools	调用点 saveSweepPool()（本行由核对器派生，勿手改）
 GET	/api/research/task/{id}/log	前端调用	web/src/api/research.js:78:/api/research/task/	调用点 getResearchTaskLog()（本行由核对器派生，勿手改）

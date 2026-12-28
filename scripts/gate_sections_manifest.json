@@ -4566,6 +4566,22 @@
       "scripts/gate_sections_manifest.json",
       "docs/PROGRESS.md",
       "docs/PLAN_CANDIDATE_FILTER_BATCH_AND_AUTO_ADJ_20261227.md"
+    ],
+    "447": [
+      "internal/server/research.go",
+      "internal/server/strategy_survey.go",
+      "internal/server/server.go",
+      "internal/server/nonfactor_evidence_survey_test.go",
+      "web/src/api/research.js",
+      "web/src/pages/Research.jsx",
+      "web/src/pages/ResearchPanels.jsx",
+      "web/src/pages/ResearchHelpers.jsx",
+      "web/src/__tests__/candidate_primary_metric.test.jsx",
+      "web/src/__tests__/p3fe_pattern_candidate_card.test.jsx",
+      "scripts/contract_ledger.tsv",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json",
+      "docs/PROGRESS.md"
     ]
   }
 }

@@ -43,6 +43,20 @@ describe('§NONFACTOR-CORE-METRIC 主指标块平级展示', () => {
     expect(screen.getByTestId('nonfactor-primary-metric').textContent).toContain('不适用 B4')
   })
 
+  it('顶层透传的 t_oos/dsr_oos/n_oos 也能驱动主指标块（API 证据透传兼容）', () => {
+    render(
+      <CandidatePrimaryMetric
+        candidate={{ kind: 'pattern', t_oos: 3.6, dsr_oos: 0.97, n_oos: 80 }}
+        p={{ fmtExcess, signColor }}
+      />,
+    )
+    const box = screen.getByTestId('nonfactor-primary-metric')
+    expect(screen.getByTestId('nonfactor-primary-value').textContent).toContain('t=3.60')
+    expect(box.textContent).toContain('DSR_oos 0.97')
+    expect(box.textContent).toContain('N_oos 80')
+    cleanup()
+  })
+
   it('两个主块都在 renderCandidate 所有分支之前，且同规格大号样式', () => {
     const rcStart = panels.indexOf('export function renderCandidate(c, p) {')
     expect(rcStart).toBeGreaterThan(0)

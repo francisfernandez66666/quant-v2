@@ -1,7 +1,7 @@
 // ── 自动研究页面渲染片段（自 Research.jsx 拆出；保持 data-testid 与业务语义不变） ──
 import React from 'react'
 import { Button, Checkbox, Select, Tag } from 'tdesign-react'
-import { CURRENT_ADJ_BASELINE, fmtExcess, signColor } from './ResearchHelpers.jsx'
+import { CURRENT_ADJ_BASELINE, candidateEvidence, fmtExcess, signColor } from './ResearchHelpers.jsx'
 import {
   AUTO_DECISION_OPTIONS, B4_SIGN_OPTIONS, KIND_OPTIONS, EMPTY_CANDIDATE_FILTERS,
   batchOptions,
@@ -235,9 +235,12 @@ function nonFactorMetricValues(c) {
     }
     return null
   }
+  const nOos = pick(['n_oos', 'NOOS'])
   return {
     tOos: pick(['t_oos', 'TOOS']),
     dsrOos: pick(['dsr_oos', 'DSROOS']),
+    nOos,
+    evidence: candidateEvidence(item),
   }
 }
 
@@ -265,7 +268,7 @@ export function CandidatePrimaryMetric({ candidate, p }) {
       </div>
     )
   }
-  const { tOos, dsrOos } = nonFactorMetricValues(c)
+  const { tOos, dsrOos, nOos } = nonFactorMetricValues(c)
   const fmt = typeof opts.fmt === 'function' ? opts.fmt : (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(2))
   const tReady = tOos !== null
   const dsrReady = dsrOos !== null
@@ -284,7 +287,7 @@ export function CandidatePrimaryMetric({ candidate, p }) {
         {tReady ? 't=' + fmt(tOos) : '未测'}
       </div>
       <div style={{ fontSize: 12, color: 'var(--app-muted)' }}>
-        DSR_oos {dsrReady ? fmt(dsrOos) : '—'} · N_oos {c.n_oos !== undefined && c.n_oos !== null ? c.n_oos : '—'} · {verdictText}
+        DSR_oos {dsrReady ? fmt(dsrOos) : '—'} · N_oos {nOos !== null ? nOos : '—'} · {verdictText}
       </div>
     </div>
   )
@@ -516,6 +519,8 @@ export function renderCandidate(c, p) {
   const BasisLineComp = BasisLine || AdjBasisLine
   // §PATTERN-CAND-CARD：形态候选的证据聚合（发现期数字与 avg_excess 彻底分家）
   const ev = c.kind === 'pattern' ? patternEvidence(c) : null
+  // §NONFACTOR-CORE-METRIC：样本外回放证据包（有则展示净期望/t/DSR，不再显示「未测」）
+  const replayEv = candidateEvidence(c)
     return (
       // 卡片标题行：批量选择复选框（可选）+ 候选编号 + 类型/状态/风控标签 + 创建时间
       <Card key={c.id} style={{ marginBottom: 12 }} title={<span>{batchOn && <Checkbox data-testid={'candidate-select-' + c.id} checked={checked} onChange={() => batchOn(c.id)} aria-label={'选择候选 #' + c.id} style={{ marginRight: 8 }} />}#{c.id} <Tag theme="primary">{kindLabel(c.kind)}</Tag> <Tag theme={c.status === 'proposed' ? 'warning' : 'success'}>{statusLabel(c.status)}</Tag> {c.guard && c.guard !== 'standard' && <Tag theme={guardMeta(c.guard).theme}>{guardMeta(c.guard).label}</Tag>} <span style={{ fontSize: 12, color: 'var(--app-muted)' }}>{c.created_at}</span></span>}>
@@ -653,15 +658,41 @@ export function renderCandidate(c, p) {
                 <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>IR / IC</span>
                 <span style={{ color: 'var(--app-faint)' }}>{ev.ir !== null || ev.ic !== null ? (fmt(ev.ir) + ' / ' + fmt(ev.ic)) + '（形态不适用）' : '—（形态不适用）'}</span>
               </div>
-              {/* §PATTERN-CAND-CARD：「回测超额」只认真实回测证据，缺测一律「未测」 */}
-              <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
-                <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>回测超额</span>
-                <span style={{ color: realBacktestExcess(c) === null ? 'var(--app-faint)' : signColor(realBacktestExcess(c)), fontWeight: 600 }}>{realBacktestExcess(c) === null ? '未测' : fmtExcess(realBacktestExcess(c))}</span>
-              </div>
-              {btTested(c) && realBacktestExcess(c) === null && c.backtest_result_text && (
-                <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
-                  <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>全链路回测</span><span>{c.backtest_result_text}</span>
-                </div>
+              {/* §NONFACTOR-CORE-METRIC：有样本外证据包时展示真实回放读数（净期望/t/DSR/WFE），
+                  不把 ResultNum=t_oos 冒充「回测超额」；缺证据才走下方「未测」占位。 */}
+              {replayEv ? (
+                <>
+                  <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                    <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>样本外净期望</span>
+                    <span style={{ fontWeight: 600, color: signColor(Number(replayEv.expectancy_oos_pct) || 0) }}>
+                      {replayEv.expectancy_oos_pct !== undefined && replayEv.expectancy_oos_pct !== null ? ((Number(replayEv.expectancy_oos_pct) >= 0 ? '+' : '') + Number(replayEv.expectancy_oos_pct).toFixed(2) + '%') : '—'}
+                    </span>
+                    <span style={{ color: 'var(--app-muted)' }}>N_oos {replayEv.n_oos ?? '—'}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                    <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>2倍成本净期望</span>
+                    <span>{replayEv.expectancy_2x_cost_pct !== undefined && replayEv.expectancy_2x_cost_pct !== null ? ((Number(replayEv.expectancy_2x_cost_pct) >= 0 ? '+' : '') + Number(replayEv.expectancy_2x_cost_pct).toFixed(2) + '%') : '—'}</span>
+                    <span style={{ color: 'var(--app-muted)' }}>WFE {replayEv.wfe !== undefined && replayEv.wfe !== null ? Number(replayEv.wfe).toFixed(2) : '—'}</span>
+                  </div>
+                  {replayEv.oos_start && replayEv.oos_end && (
+                    <div style={{ display: 'flex', gap: 8, fontSize: 12, margin: '4px 0', color: 'var(--app-muted)' }}>
+                      <span style={{ minWidth: 110 }}>样本外区间</span><span>{replayEv.oos_start} ~ {replayEv.oos_end} · 试验数 {replayEv.tested_combos ?? '—'}</span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  {/* §PATTERN-CAND-CARD：「回测超额」只认真实回测证据，缺测一律「未测」 */}
+                  <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                    <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>回测超额</span>
+                    <span style={{ color: realBacktestExcess(c) === null ? 'var(--app-faint)' : signColor(realBacktestExcess(c)), fontWeight: 600 }}>{realBacktestExcess(c) === null ? '未测' : fmtExcess(realBacktestExcess(c))}</span>
+                  </div>
+                  {btTested(c) && realBacktestExcess(c) === null && c.backtest_result_text && (
+                    <div style={{ display: 'flex', gap: 8, fontSize: 13, margin: '4px 0' }}>
+                      <span style={{ color: 'var(--app-muted)', minWidth: 110 }}>全链路回测</span><span>{c.backtest_result_text}</span>
+                    </div>
+                  )}
+                </>
               )}
               {paramsLines(c).length > 0 && (
                 <div style={{ borderTop: '1px dashed #e7e7e7', marginTop: 6, paddingTop: 6 }}>

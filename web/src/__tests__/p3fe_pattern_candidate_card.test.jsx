@@ -10,7 +10,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { render, screen, cleanup, within } from '@testing-library/react'
 import { renderCandidate } from '../pages/ResearchPanels.jsx'
-import { parseReason, realBacktestExcess, patternEvidence } from '../pages/Research.jsx'
+import { parseReason, realBacktestExcess, patternEvidence, candidateEvidence } from '../pages/Research.jsx'
 import { signColor, fmtExcess } from '../pages/ResearchHelpers.jsx'
 
 afterEach(() => cleanup())
@@ -147,5 +147,28 @@ describe('§PATTERN-CAND-CARD 形态候选卡与口径分家', () => {
     expect(parseReason(CAND205, '发现超额')).toBe(0.0392)
     expect(parseReason(CAND205, '样本外超额')).toBe(0.1693)
     expect(patternEvidence(CAND205).conds.length).toBe(3)
+  })
+
+  it('§NONFACTOR-CORE-METRIC 证据包：主指标/详情显示真实 t/DSR/净期望，不把 t_oos 当回测超额，不再显示未测', () => {
+    const evidence = {
+      t_oos: 3.62, dsr_oos: 0.971, n_oos: 80,
+      expectancy_oos_pct: 1.234, expectancy_2x_cost_pct: 0.456, wfe: 0.78,
+      tested_combos: 12, oos_start: '2025-01-02', oos_end: '2026-12-01',
+    }
+    const cand = { ...CAND205, backtest_done: true, backtest_result_num: 3.62, backtest_result_kind: 'evidence', evidence }
+    expect(candidateEvidence(cand)).toBeTruthy()
+    expect(candidateEvidence({ ...CAND205, backtest_result_text: '胜率 55%' })).toBeNull()
+    // 证据包 ResultNum=t_oos 绝不是「回测超额」
+    expect(realBacktestExcess(cand)).toBeNull()
+    render(renderCandidate(cand, deps()))
+    const text = document.body.textContent
+    expect(screen.getByTestId('nonfactor-primary-value').textContent).toContain('t=3.62')
+    expect(screen.getByTestId('nonfactor-primary-metric').textContent).toContain('DSR_oos 0.97')
+    expect(screen.getByTestId('nonfactor-primary-metric').textContent).toContain('N_oos 80')
+    expect(text).toContain('样本外净期望')
+    expect(text).toContain('+1.23%')
+    expect(text).toContain('+0.46%')
+    expect(text).not.toContain('回测超额')
+    expect(text).not.toContain('"t_oos":3.62')
   })
 })

@@ -179,6 +179,67 @@ class TestAdjRerunScripts(unittest.TestCase):
         finally:
             mod.ro_db = old
 
+    def test_driver_export_after_uses_real_research_candidates_columns(self):
+        """export_after 必须按真实 research_candidates 列导出（不存在 name/updated_at）。"""
+        import importlib.util
+        import sqlite3
+
+        spec = importlib.util.spec_from_file_location("adj_full_rerun_script", str(DRIVER))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        c = sqlite3.connect(":memory:")
+        c.row_factory = sqlite3.Row
+        c.executescript(
+            """
+            CREATE TABLE research_candidates(
+                id INTEGER, created_at TEXT, kind TEXT, status TEXT, factors TEXT, weights TEXT,
+                metric REAL, ic_mean REAL, ir REAL, avg_excess REAL, horizon INTEGER, reason TEXT,
+                guard TEXT, params TEXT, fidelity TEXT, adj_basis TEXT, b4_data_version TEXT,
+                b4_audit_run_id TEXT, b4_status TEXT, b4_bad_adj_stocks INTEGER,
+                b4_skipped_events_bad_adj INTEGER, b4_horizon INTEGER, b4_completed_at TEXT,
+                rerun_batch_id TEXT, decision_source TEXT, manual_decided_at TEXT,
+                auto_decision TEXT, auto_decided_at TEXT, auto_decision_reason TEXT);
+            INSERT INTO research_candidates(id, kind, status, avg_excess, factors)
+            VALUES (7, 'factor', 'proposed', 0.0123, '["RDRatio"]');
+            """
+        )
+        old_ro, old_after, old_log = mod.ro_db, mod.AFTER, mod.log
+        with tempfile.TemporaryDirectory() as td:
+            after = Path(td) / "after.json"
+            mod.ro_db = lambda: c
+            mod.AFTER = str(after)
+            mod.log = lambda msg: None
+            try:
+                mod.export_after()
+            finally:
+                mod.ro_db, mod.AFTER, mod.log = old_ro, old_after, old_log
+            rows = json.loads(after.read_text(encoding="utf-8"))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["id"], 7)
+            self.assertEqual(rows[0]["factors"], '["RDRatio"]')
+            self.assertIn("auto_decision_reason", rows[0])
+            self.assertNotIn("name", rows[0])
+
+    def test_driver_dry_run_bad_skips_allows_only_expected_cases(self):
+        """dry-run 允许正常/幂等/人工锁定/既有 rejected；其它 ineligible 仍阻断。"""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("adj_full_rerun_script", str(DRIVER))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        items = [
+            {"candidate_id": 1, "action": "skipped", "skip_reason": "idempotent", "reason": "already_decided"},
+            {"candidate_id": 2, "action": "skipped", "skip_reason": "skipped_zero"},
+            {"candidate_id": 3, "action": "skipped", "skip_reason": "skipped_no_metric"},
+            {"candidate_id": 4, "action": "skipped", "skip_reason": "skipped_ineligible", "reason": "manual_locked"},
+            {"candidate_id": 5, "action": "skipped", "skip_reason": "skipped_ineligible", "reason": "unexpected_status", "old_status": "rejected"},
+            {"candidate_id": 6, "action": "skipped", "skip_reason": "skipped_ineligible", "reason": "unexpected_status", "old_status": "proposed"},
+            {"candidate_id": 7, "action": "skipped", "skip_reason": "skipped_ineligible", "reason": "adj_basis_mismatch", "old_status": "proposed"},
+            {"candidate_id": 8, "action": "applied", "planned": "approve"},
+        ]
+        bad = mod.dry_run_bad_skips({"items": items})
+        self.assertEqual([it["candidate_id"] for it in bad], [6, 7])
+
     def test_no_known_secret_patterns(self):
         for path in (DRIVER, NOTIFY):
             text = path.read_text(encoding="utf-8")

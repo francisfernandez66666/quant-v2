@@ -102,6 +102,12 @@ export async function fetchResearchCandidates(status) {
   return request('/api/research/candidates' + q)
 }
 
+/** 获取最新战法排摸产物（GET /api/research/strategy-survey，只读 strategy_survey.json 最新一份） */
+/** Fetch the latest strategy survey artifact (read-only). */
+export async function fetchResearchStrategySurvey() {
+  return request('/api/research/strategy-survey')
+}
+
 /** 批量操作研究候选（POST /api/research/candidates/batch） */
 /** Batch-apply an action to research candidates (POST /api/research/candidates/batch) */
 // action ∈ approve|reject|grayscale|backtest；ids 为 1..50 个正整数；逐条结果由后端汇总返回。

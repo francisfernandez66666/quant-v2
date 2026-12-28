@@ -45,10 +45,8 @@ STAGES = ("backtests", "strategy-survey", "export_after", "rerun-compare",
           "dry-run", "final", "restore")
 RESUME_FROM = "backtests"
 
-CAND_COLS = ("id, name, kind, status, avg_excess, reason, params, created_at, updated_at, "
-             "adj_basis, b4_data_version, b4_audit_run_id, b4_status, b4_bad_adj_stocks, "
-             "b4_skipped_events_bad_adj, b4_horizon, b4_completed_at, rerun_batch_id, "
-             "decision_source, manual_decided_at, auto_decision, auto_decided_at")
+# 不维护硬编码列名：research_candidates 实际列随迁移演进（没有 name/updated_at），
+# export_after 用 SELECT * 输出当前真实列，与 before 快照同为候选行数组供 rerun-compare 解析。
 
 
 def log(msg):
@@ -234,6 +232,31 @@ def parse_json_stdout(text):
     return json.loads(s[i:])
 
 
+def dry_run_bad_skips(dry):
+    """返回 dry-run 中非预期的 skipped 项。
+
+    允许：正常跳过（skipped_no_metric/skipped_zero）、幂等跳过（idempotent）、
+    人工锁定（manual_locked）、以及此前已 rejected 的候选（资格层按
+    unexpected_status 保持原状态，不构成异常跳过）。其余 skipped_ineligible
+    （如 adj_basis_mismatch/data_version_mismatch/audit 等）仍视为异常阻断。
+    """
+    allowed_skips = {"skipped_no_metric", "skipped_zero", "idempotent"}
+    bad = []
+    for it in dry.get("items", []):
+        if it.get("action") != "skipped":
+            continue
+        if it.get("skip_reason") in allowed_skips:
+            continue
+        if it.get("reason") == "manual_locked":
+            continue
+        if (it.get("skip_reason") == "skipped_ineligible"
+                and it.get("reason") == "unexpected_status"
+                and it.get("old_status") == "rejected"):
+            continue
+        bad.append(it)
+    return bad
+
+
 def set_auto_switch(enabled):
     p = os.path.join(DATA_DIR, "config.json")
     with open(p) as f:
@@ -251,7 +274,7 @@ def set_auto_switch(enabled):
 def export_after():
     d = ro_db()
     try:
-        rows = [dict(r) for r in d.execute("SELECT %s FROM research_candidates ORDER BY id" % CAND_COLS)]
+        rows = [dict(r) for r in d.execute("SELECT * FROM research_candidates ORDER BY id")]
     finally:
         d.close()
     with open(AFTER, "w") as f:
@@ -381,11 +404,7 @@ def main():
         with open(dry_path, "w") as f:
             f.write(p.stdout)
         dry = parse_json_stdout(p.stdout)
-        allowed_skips = {"skipped_no_metric", "skipped_zero", "idempotent"}
-        bad_skips = [it for it in dry.get("items", [])
-                     if it.get("action") == "skipped"
-                     and it.get("skip_reason") not in allowed_skips
-                     and it.get("reason") != "manual_locked"]
+        bad_skips = dry_run_bad_skips(dry)
         log("DRY-RUN approved=%d applied=%d rejected=%d skipped=%d errors=%d bad_skips=%d" %
             (dry.get("approved", 0), dry.get("applied", 0), dry.get("rejected", 0),
              dry.get("skipped", 0), dry.get("errors", 0), len(bad_skips)))

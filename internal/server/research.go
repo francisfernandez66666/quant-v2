@@ -456,6 +456,26 @@ func resolveCandidatesAdjBasis(db *store.DB) (curTag, dataVersion string, tailSe
 	return curTag, dataVersion, tailSeq, ""
 }
 
+// parseCandidateEvidence §NONFACTOR-CORE-METRIC（2026-12-28）解析 research_tasks.result_text 里的
+// 非因子回放证据包（单行 JSON）。只接受带 t_oos 或 dsr_oos 键的对象；旧摘要文本/畸形 JSON 返回 nil，
+// 绝不伪造指标。English: parses non-factor replay evidence JSON; invalid/legacy text returns nil.
+func parseCandidateEvidence(text string) map[string]any {
+	raw := strings.TrimSpace(text)
+	if raw == "" || !strings.HasPrefix(raw, "{") {
+		return nil
+	}
+	var ev map[string]any
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil || ev == nil {
+		return nil
+	}
+	_, hasT := ev["t_oos"]
+	_, hasDSR := ev["dsr_oos"]
+	if !hasT && !hasDSR {
+		return nil
+	}
+	return ev
+}
+
 // handleResearchCandidates 处理 GET /api/research/candidates：列出候选（默认全部）。
 // （handleResearchCandidates lists research candidates, optionally filtered by status.）
 func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request) {
@@ -477,9 +497,11 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 	// 判定已测，把回放汇总文本与结果数值附带给前端展示；Num 来自 best.ResultNum，
 	// 供前端 realBacktestExcess 判断回放是否产出真超额（0 表示只有报告、无数值）。
 	type btEvidence struct {
-		Done bool    `json:"backtest_done"`
-		Text string  `json:"backtest_result_text,omitempty"`
-		Num  float64 `json:"result_num"`
+		Done     bool           `json:"backtest_done"`
+		Text     string         `json:"backtest_result_text,omitempty"`
+		Num      float64        `json:"result_num"`
+		Kind     string         `json:"backtest_result_kind,omitempty"`
+		Evidence map[string]any `json:"evidence,omitempty"`
 	}
 	evid := map[int64]btEvidence{}
 	for _, c := range cands {
@@ -491,7 +513,19 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 			}
 		}
 		if best != nil && best.Status == store.TaskDone {
-			evid[c.ID] = btEvidence{Done: true, Text: best.ResultText, Num: best.ResultNum}
+			ev := parseCandidateEvidence(best.ResultText)
+			// §CAND-EVIDENCE：证据包必须归属当前候选；串候选/非法 JSON 一律 fail-closed。
+			if ev != nil {
+				if cid, ok := ev["candidate_id"].(float64); ok && int64(cid) > 0 && int64(cid) != c.ID {
+					ev = nil
+				}
+			}
+			be := btEvidence{Done: true, Text: best.ResultText, Num: best.ResultNum}
+			if ev != nil {
+				be.Kind = "evidence"
+				be.Evidence = ev
+			}
+			evid[c.ID] = be
 		}
 	}
 	out := make([]map[string]any, 0, len(cands))
@@ -524,8 +558,26 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 		if ev, ok := evid[c.ID]; ok {
 			m["backtest_done"] = true
 			m["backtest_result_num"] = ev.Num
+			if ev.Kind != "" {
+				m["backtest_result_kind"] = ev.Kind
+			}
 			if ev.Text != "" {
 				m["backtest_result_text"] = ev.Text
+			}
+			if ev.Evidence != nil {
+				// §NONFACTOR-CORE-METRIC：候选列表透出证据包，前端主指标块据此展示真实 t_oos/DSR_oos，
+				// 不再因只读 backtest_result_num/text 而恒显示「未测」。同时顶层复制核心标量兼容既有筛选/卡片。
+				m["evidence"] = ev.Evidence
+				for _, k := range []string{
+					"t_oos", "dsr_oos", "n_oos", "expectancy_oos_pct", "expectancy_2x_cost_pct",
+					"wfe", "p_value_bonf", "sharpe_oos", "mdd_oos", "calmar_oos", "win_rate",
+					"profit_factor", "holdout_used", "fidelity", "oos_start", "oos_end",
+					"tested_combos", "corr_existing", "pbo", "adj_basis_current",
+				} {
+					if v, ok := ev.Evidence[k]; ok {
+						m[k] = v
+					}
+				}
 			}
 		}
 		out = append(out, m)

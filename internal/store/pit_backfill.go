@@ -67,6 +67,7 @@ func (d *DB) BackfillStockMetaFromThsTickers() (StockMetaBackfillResult, error) 
 	}
 	rows.Close()
 
+	// 回填用单事务批量写入（建骨架行 + 补空 list_date），任何错误统一回滚。
 	tx, err := d.db.Begin()
 	if err != nil {
 		return res, err
@@ -87,6 +88,7 @@ func (d *DB) BackfillStockMetaFromThsTickers() (StockMetaBackfillResult, error) 
 	}
 	defer upd.Close()
 
+	// 统一北京时间写入戳，逐行按 ticker 元数据补齐/更新，不改既有非空字段。
 	now := cntime.Now().Format("2006-01-02 15:04:05")
 	for _, m := range metas {
 		res.TickerRows++
