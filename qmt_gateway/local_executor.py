@@ -52,12 +52,12 @@ by scripts/build_local_executor.py. Edit the JSON, re-bake, re-test.
 (English: the local executor outside QMT -- market data, P0 price rules,
 idempotent order placement with fail-closed risk caps.)
 """
-
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import sys
@@ -1186,6 +1186,31 @@ def normalize_tick(symbol, raw):
             value = value[0]
         return float(value) if isinstance(value, (int, float)) else None
 
+    def _num_ok(value):
+        if value is None or isinstance(value, bool):
+            return None
+        if not isinstance(value, (int, float)):
+            return None
+        number = float(value)
+        return number if math.isfinite(number) else None
+
+    def _vol_of(key):
+        value = raw.get(key)
+        if isinstance(value, (list, tuple)):
+            value = value[0] if value else None
+        return _num_ok(value)
+
+    bid_vol = _vol_of("bidVol")
+    ask_vol = _vol_of("askVol")
+    raw_time = raw.get("time")
+    if raw_time is None:
+        raw_time = raw.get("tickTime")
+    _t = _num_ok(raw_time)
+    tick_time = None
+    if _t is not None and _t > 0.0:
+        tick_time = _t * 1000.0 if _t < 1e12 else _t
+
+    # Normalized tick keeps flat bid_vol/ask_vol/time keys for the limit-down sell guard.
     return {
         "symbol": symbol,
         "last_price": _num("lastPrice"),
@@ -1197,6 +1222,9 @@ def normalize_tick(symbol, raw):
         "amount": _num("amount"),
         "ask1": _first("askPrice"),
         "bid1": _first("bidPrice"),
+        "bid_vol": bid_vol,
+        "ask_vol": ask_vol,
+        "time": tick_time,
     }
 
 
@@ -3739,7 +3767,6 @@ class Executor(object):
             "ops_last_minute": self.state.ops_since(
                 time.time() - float(self.params["ops_window_sec"])),
         }
-
     def _vwap_of(self, tick):
         """Volume-weighted average price of the day, or None when unavailable.
 
@@ -3756,7 +3783,6 @@ class Executor(object):
             return float(amount) / (float(volume) * float(self.params["lot_size"]))
         except (TypeError, ValueError, ZeroDivisionError):
             return None
-
     def _vwap_for_symbol(self, symbol):
         """Fresh VWAP for one resting order's symbol (None on data trouble)."""
         if not symbol:
@@ -3766,7 +3792,6 @@ class Executor(object):
             return self._vwap_of(normalize_tick(symbol, raw.get(symbol) if isinstance(raw, dict) else None))
         except (DataUnavailable, TypeError, ValueError):
             return None
-
     def _volume_ratio(self, symbol, tick):
         """Today's volume against the recent average volume of the same name."""
         volume = tick.get("volume")
@@ -3787,14 +3812,12 @@ class Executor(object):
         if not average:
             return None
         return volume / average
-
     def _kind_of_short(self, short):
         """Map a short code back to its signal kind ('' when unknown)."""
         for kind, code in (self.params.get("signal_codes") or {}).items():
             if short.startswith(code):
                 return kind
         return ""
-
     def _daily_buy_total(self, day, broker_rows):
         """How much was already bought today (broker table vs local journal).
 
@@ -3825,7 +3848,6 @@ class Executor(object):
                 except (TypeError, ValueError):
                     continue
         return max(broker_total, local_total)
-
     def decide_with_modes(self, ctx):
         """All signals for one symbol, exits first, each tagged with its arm mode.
 
@@ -3877,7 +3899,6 @@ class Executor(object):
                 mode = "switch_off"
             out.append((signal, mode))
         return out
-
     def decide(self, ctx):
         """Just the signals, no arm mode (the shape the existing locks assert).
 
@@ -3886,14 +3907,12 @@ class Executor(object):
         determinism/purity tests that only care about the judgement itself.
         """
         return [signal for signal, _mode in self.decide_with_modes(ctx)]
-
     def run_round(self):
         """Run one round. Returns a summary dict (never raises on broker
         trouble -- a broken broker must not take the process down)."""
         moment = self.clock()
         day = day_key(moment)
         summary = {"day": day, "placed": [], "skipped": [], "shadow": [], "reason": ""}
-
         try:
             broker_rows = self.broker.orders_today()
         except BrokerUnavailable as exc:
@@ -3903,7 +3922,6 @@ class Executor(object):
             LOG.warning("[executor] broker order table unreadable (%s): no orders this round", exc)
             summary["reason"] = "broker_orders_unreadable"
             return summary
-
         done = self.state.short_codes(day)
         for row in broker_rows:
             short = short_code_from_remark(row.get("remark"))
@@ -3933,7 +3951,6 @@ class Executor(object):
         live_sides = {}
         sell_syms = set()
         now_ts = time.time()
-
         for symbol in self.params.get("symbols", []):
             ctx = self.context_for(symbol, moment, broker_rows, positions, cash, closed_days)
             # Snapshot of the ledger at the moment this context was built:
@@ -3999,7 +4016,6 @@ class Executor(object):
             freshest=self.state.freshest_signal(day),
             live_sell_syms=sell_syms, live_sides=live_sides)
         return summary
-
     def _maybe_send(self, ctx, signal, done, day, budget=None):
         """Apply every gate, then place. Returns {sent, reason, order_id}.
 
@@ -4060,7 +4076,6 @@ class Executor(object):
         LOG.info("[executor] sent %s %s qty=%s remark=%s id=%s",
                  signal["side"], signal["symbol"], signal["qty"], remark, order_id)
         return {"sent": True, "reason": "sent", "order_id": order_id, "remark": remark}
-
     def cancel_leg(self, day, broker_rows, moment, closed_days,
                    live_shorts=None, now_ts=None, freshest=None,
                    live_sell_syms=None, live_sides=None):
@@ -4226,12 +4241,9 @@ class Executor(object):
                 LOG.warning("[executor] cancel failed id=%s: %s", order_id, why)
                 out["skipped_reason"] = "cancel_failed"
         return out
-
-
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-
 def build_parser():
     """Command line surface of the executor."""
     parser = argparse.ArgumentParser(
@@ -4267,8 +4279,6 @@ def build_parser():
         "LOCAL_EXECUTOR_MODE_FILE", ""), dest="execution_mode_file",
         help="box-level bridge/local cutover state (empty = no interlock)")
     return parser
-
-
 def configure_logging(log_file):
     """Send the log to stderr, and to a file when one is configured."""
     handlers = [logging.StreamHandler(sys.stderr)]
@@ -4280,8 +4290,6 @@ def configure_logging(log_file):
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s",
                         handlers=handlers)
-
-
 def print_selftest(params):
     """Health and version fingerprint of this artifact.
 
@@ -4337,8 +4345,6 @@ def print_selftest(params):
         # Same posture for a threshold with no owner: its own line, its own names.
         print("EXEC_RULES_ALERT missing_knob=%s" % ",".join(knobs["missing"]))
     return 0
-
-
 def shadow_journal_probe(path):
     """Is the shadow journal actually there, in which of the three senses of "there"?
 
@@ -4371,8 +4377,6 @@ def shadow_journal_probe(path):
     finally:
         if conn is not None:
             conn.close()
-
-
 def print_shadow_report(params, state_db):
     """Print the shadow-decision counts per kind and per day (the 5-day window numerator).
 
@@ -4421,8 +4425,6 @@ def print_shadow_report(params, state_db):
           % (len(per_kind), max([len(b["days"]) for b in per_kind.values()] or [0]),
              params.get("shadow_required_days", "unset")))
     return 0
-
-
 def main(argv=None):
     """Entry point of the local executor process."""
     args = build_parser().parse_args(argv)
@@ -4502,7 +4504,5 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 -- one bad round must not kill the loop
             LOG.exception("[executor] round failed")
         time.sleep(interval)
-
-
 if __name__ == "__main__":
     sys.exit(main())

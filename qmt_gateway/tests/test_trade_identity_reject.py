@@ -159,16 +159,18 @@ class TestReportFieldsContractIntact(unittest.TestCase):
         # 行上行（§294 ⑨ 同时锁 consumed_by_event 与 uplink 发出集）；缺键=未回传，由云端推导。
         # §MINUTE-K-BOX（2026-12-22 P4）再补 rows / scale：盒端分钟 K 上行事件（type=minute_bars）
         # 携带 scale 与每票 bars 数组 rows——有意新增，不是漂移。
+        # §DAILY-BARS-BOX（2026-12-28）再补 basis / volume_unit / source：盒端日线上行事件
+        # （type=daily_bars）与其他上行腿共用的口径字段（front/share/qmt|hithink）——有意新增。
         self.assertEqual(
             sorted(c["report_event_fields"]),
-            sorted(["amount", "asset", "at", "broker", "client_proc", "code", "confirm_state",
+            sorted(["amount", "asset", "at", "basis", "broker", "client_proc", "code", "confirm_state",
                     "cost", "created_at", "data_ts", "day", "day_high", "day_low", "fee", "from",
                     "last", "line_sl", "line_tp", "name", "order_id", "positions", "price",
                     "price_source", "qty", "reason", "remark", "rows", "scale", "shadow", "side",
                     "side_unverified", "signal_id", "signal_price", "skips", "snapshot",
-                    "stamp_tax", "status", "strategy_log_age_sec", "strategy_log_at",
+                    "source", "stamp_tax", "status", "strategy_log_age_sec", "strategy_log_at",
                     "strategy_version", "synced", "trade_id", "traded_at", "ts", "type",
-                    "user_id", "vwap"]))
+                    "user_id", "volume_unit", "vwap"]))
         self.assertIn("order_id", c["consumed_by_event"]["trade"])  # 身份锚语义保持
 
 

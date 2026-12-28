@@ -67,6 +67,7 @@ func TestReportContractGolden(t *testing.T) {
 		UplinkEmittedFields  map[string][]string `json:"report_uplink_emitted_fields"`
 		MinuteBarsRowFields  []string            `json:"minute_bars_row_fields"`
 		MinuteBarsBarFields  []string            `json:"minute_bars_bar_fields"`
+		DailyBarsRowFields   []string            `json:"daily_bars_row_fields"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("golden JSON 解析失败: %v", err)
@@ -95,6 +96,7 @@ func TestReportContractGolden(t *testing.T) {
 			"consumed_by_event":            doc.ConsumedByEvent,
 			"minute_bars_row_fields":       doc.MinuteBarsRowFields,
 			"minute_bars_bar_fields":       doc.MinuteBarsBarFields,
+			"daily_bars_row_fields":        doc.DailyBarsRowFields,
 		}); merr != nil {
 			t.Fatal(merr)
 		}
@@ -186,6 +188,32 @@ func TestReportContractGolden(t *testing.T) {
 		}
 		if !strings.Contains(string(body), want.anchor) {
 			t.Errorf("§MINUTE-K-BOX 接线断裂：%s 里找不到 %q", want.file, want.anchor)
+		}
+	}
+
+	// ③d2 §DAILY-BARS-BOX（2026-12-28）接线锁：daily_bars 事件必须真被接住——
+	// case + 盒 key 归属闸 + 前复权/股口径校验/UpsertBoxDailyBars + 观测文件原子写 + DAILY_INGEST 日志。
+	assertSameStringSet(t, "daily_bars_row_fields vs dailyBarsRow 结构体",
+		[]string{"code", "day", "basis", "volume_unit", "open", "high", "low", "close", "volume", "amount"},
+		doc.DailyBarsRowFields)
+	for _, want := range []struct{ file, anchor string }{
+		{"qmt_report.go", `case "daily_bars":`},
+		{"qmt_report.go", "parseDailyBarsEvent(ev, now)"},
+		{"qmt_report.go", "db.UpsertBoxDailyBars(uid, bars, now)"},
+		{"daily_bars_ingest.go", "func parseDailyBarsEvent("},
+		{"daily_bars_ingest.go", "daily_ingest_state.json"},
+		{"daily_bars_ingest.go", "DAILY_INGEST uid=%s source=%s day=%s codes=%d rows=%d written=%d discarded=%d"},
+		{"daily_bars_ingest.go", "os.Rename"},
+		{"../../internal/store/box_daily_bars.go", "func (d *DB) UpsertBoxDailyBars("},
+		{"../../internal/store/box_daily_bars.go", "BOX_DAILY_BARS_CONFLICT"},
+		{"../../internal/store/box_daily_bars.go", "BOX_DAILY_BARS_SOURCE_DIFF"},
+	} {
+		body, rerr := os.ReadFile(want.file)
+		if rerr != nil {
+			t.Fatalf("读取 %s 失败: %v", want.file, rerr)
+		}
+		if !strings.Contains(string(body), want.anchor) {
+			t.Errorf("§DAILY-BARS-BOX 接线断裂：%s 里找不到 %q", want.file, want.anchor)
 		}
 	}
 
@@ -407,9 +435,9 @@ func assertSameStringSet(t *testing.T, what string, a, b []string) {
 
 // docSourceLine / docSourceUpdated / docSourceNotes 在重生成模式下原样保留 golden 元信息。
 func docSourceLine() string {
-	return "internal/server/qmt.go qmtReportEvent + internal/store/real_positions.go RealPosition + internal/store/carrier_shadow.go CarrierShadowDecision + qmt_gateway/handler.py 实际发出载荷 + qmt_gateway/report_uplink.py 本地进程上行发出载荷 + internal/server/minute_bars_ingest.go minute_bars"
+	return "internal/server/qmt.go qmtReportEvent + internal/store/real_positions.go RealPosition + internal/store/carrier_shadow.go CarrierShadowDecision + qmt_gateway/handler.py 实际发出载荷 + qmt_gateway/report_uplink.py 本地进程上行发出载荷 + internal/server/minute_bars_ingest.go minute_bars + internal/server/daily_bars_ingest.go daily_bars"
 }
-func docSourceUpdated() string { return "2026-12-27" }
+func docSourceUpdated() string { return "2026-12-28" }
 func docSourceNotes(raw []byte) string {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {

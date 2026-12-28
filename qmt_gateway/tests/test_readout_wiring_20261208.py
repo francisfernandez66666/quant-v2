@@ -68,7 +68,9 @@ class ReadoutWiringTest(unittest.TestCase):
         src = open(os.path.join(GATEWAY, "qmt_internal_strategy.py"),
                    encoding="utf-8").read()
         self.assertIn('summary.setdefault("sell_price_below_line_pct", [])', src)
-        self.assertIn('_tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")', src)
+        # §SELL-HIT-REFRESH（2026-12-28）：TP/TT 走 _tp_leg，SL/RD 靠 _prot_leg 补读数，
+        # 旧四元组死条件已拆（_tp_leg_of_short 本体不动，仍只认 TP 家族）。
+        self.assertIn('_tp_leg in ("take_profit", "take_profit_clear") or _prot_leg', src)
         self.assertIn("_quote_px < _line_px", src)
         self.assertIn("round_sell_below_line", src)
 

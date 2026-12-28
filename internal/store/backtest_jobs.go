@@ -39,6 +39,13 @@ type BacktestJob struct {
 	StartedAt  string `json:"started_at"`            // 开始时间 YYYY-MM-DD HH:MM:SS
 	FinishedAt string `json:"finished_at"`           // 结束时间（done/error/interrupted 时）
 	UpdatedAt  string `json:"updated_at"`            // 最近更新时间
+	// ResultNumKind 结果数值口径分家（§BACKTEST-JOB-T-OOS-LABEL）：
+	// "avg_excess"=真实超额；"t_oos"=非因子证据包统计量；"evidence_mismatch"=串候选 fail-closed。
+	// English: result-num semantics tag for the API projection (not a DB column).
+	ResultNumKind string `json:"result_num_kind,omitempty"`
+	// TOOS 仅当 ResultNumKind="t_oos" 时非空，用指针区分 t_oos=0 与缺测。
+	// English: pointer distinguishes a measured t_oos=0 from an absent value.
+	TOOS *float64 `json:"t_oos,omitempty"`
 }
 
 // UpsertBacktestJob 写入/更新一条回测任务（同一 kind+candidate_id 覆盖，重跑不产生重复行）。

@@ -1290,16 +1290,16 @@ class Gateway:
         while not self._stop.is_set():
             # 主动重连：外部 xtquant 与 mock 需要主动 connect；queued 由桥心跳驱动
             # （连接动作放在 sleep 之前，保证进程启动后立即触发，缩短首单等待）
-            # §2026-09-11 主备反转止血：queued（桥）在线时 xt 只是备胎，不再空转
-            # 重连——每次 XtQuantTrader 连接尝试都会在客户端共享内存占一个 writer 槽，
-            # 桥正常时的无意义重试会耗尽 writer（WaitingFreeWriter exceeded）并拖崩
-            # QMT 客户端（生产实录：网关每秒重连 → 客户端闪退）。
+            # §2026-09-11 主备反转：桥在线时 xt 不再空转重连，避免耗尽 writer 槽拖崩 QMT。
             for key, b in self.brokers.items():
                 if isinstance(b, QueuedBroker):
                     continue
                 if (self.active_key == "queued"
                         and self.brokers.get("queued") is not None
                         and self.brokers["queued"].is_connected()):
+                    continue
+                # §NO-XT-IDLE-RETRY: friend queued+failover=off 禁止空闲重连退役 xt（writer 槽泄漏）
+                if key == "xt" and self.active_key != "xt" and str(self.cfg.get("broker") or "") == "queued" and not self.cfg.get("failover_enable", False):
                     continue
                 if not b.is_connected():
                     try:

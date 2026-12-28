@@ -583,6 +583,26 @@ func apiStatusOf(s string) string {
 	return s
 }
 
+// evidenceJobResult §BACKTEST-JOB-T-OOS-LABEL：回测任务结果数值口径分家。
+// 证据包任务 result_num 存的是 t_oos（统计量），绝不可映射到 avg_excess（收益率）；
+// 命中证据包时返回 avg_excess=0、result_num_kind="t_oos" 与 t_oos 标量。
+// 串候选证据（candidate_id 与任务归属不符）按 §447 E3 同源 fail-closed，标 "evidence_mismatch"。
+// English: splits evidence t_oos from return-valued avg_excess for backtest task projections.
+func evidenceJobResult(t store.ResearchTask) (avgExcess float64, numKind string, tOOS *float64) {
+	ev := parseCandidateEvidence(t.ResultText)
+	if ev == nil {
+		return t.ResultNum, "avg_excess", nil
+	}
+	if cid, ok := ev["candidate_id"].(float64); ok && cid > 0 && int64(cid) != t.RefID {
+		return 0, "evidence_mismatch", nil
+	}
+	v, _ := ev["t_oos"].(float64)
+	if _, has := ev["t_oos"]; !has {
+		v = t.ResultNum
+	}
+	return 0, "t_oos", &v
+}
+
 // taskToLegacyJob 把队列行映射为旧 BacktestJob 形状（前端契约兼容）。
 func taskToLegacyJob(t store.ResearchTask) store.BacktestJob {
 	kind := backtestTaskKinds[t.Type]
@@ -601,20 +621,23 @@ func taskToLegacyJob(t store.ResearchTask) store.BacktestJob {
 	}
 	// §P3 反馈：透出入队运行参数原文——回测行展示"具体参数"（区间/选股数/最小样本等）。
 	pj, _ := json.Marshal(p)
+	avgExcess, numKind, tOOS := evidenceJobResult(t)
 	return store.BacktestJob{
-		ID:           t.ID,
-		Kind:         kind,
-		CandidateID:  t.RefID,
-		StrategyKind: sk,
-		ParamsJSON:   string(pj),
-		Status:       apiStatusOf(t.Status),
-		Progress:     t.Progress,
-		AvgExcess:    t.ResultNum,
-		Error:        t.Error,
-		ResultText:   t.ResultText,
-		StartedAt:    t.StartedAt,
-		FinishedAt:   t.FinishedAt,
-		UpdatedAt:    t.UpdatedAt,
+		ID:            t.ID,
+		Kind:          kind,
+		CandidateID:   t.RefID,
+		StrategyKind:  sk,
+		ParamsJSON:    string(pj),
+		Status:        apiStatusOf(t.Status),
+		Progress:      t.Progress,
+		AvgExcess:     avgExcess,
+		ResultNumKind: numKind,
+		TOOS:          tOOS,
+		Error:         t.Error,
+		ResultText:    t.ResultText,
+		StartedAt:     t.StartedAt,
+		FinishedAt:    t.FinishedAt,
+		UpdatedAt:     t.UpdatedAt,
 	}
 }
 
@@ -945,15 +968,20 @@ func (s *Server) handleBacktestStatus(w http.ResponseWriter, r *http.Request) {
 	if respKind == "candidate" {
 		_, ref = resolveBacktestRef(id)
 	}
+	avgExcess, numKind, tOOS := evidenceJobResult(*t)
 	resp := map[string]any{
-		"candidate_id": ref,
-		"kind":         respKind,
-		"status":       apiStatusOf(t.Status),
-		"progress":     t.Progress,
-		"avg_excess":   t.ResultNum,
-		"error":        t.Error,
-		"started":      started,
-		"task_id":      t.ID,
+		"candidate_id":    ref,
+		"kind":            respKind,
+		"status":          apiStatusOf(t.Status),
+		"progress":        t.Progress,
+		"avg_excess":      avgExcess,
+		"result_num_kind": numKind,
+		"error":           t.Error,
+		"started":         started,
+		"task_id":         t.ID,
+	}
+	if tOOS != nil {
+		resp["t_oos"] = *tOOS
 	}
 	// §EVAL02：候选最近一次回测的 manifest 摘要（旧候选无文件则省略字段，不报错）。
 	if respKind == "candidate" {

@@ -89,6 +89,9 @@ const ASCII_ONLY = new Set([
   // §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：本专题两份新测试与载体同属纯 ASCII 纪律（英文注释）。
   'qmt_gateway/tests/test_confirm_window_monotonic_20261225.py',
   'qmt_gateway/tests/test_exec_price_policy_20261225.py',
+  // §DAILY-BARS-BOX（2026-12-28）：盒端普通进程跑在 Windows GBK 码页，box_daily_backup.py
+  // 正文必须纯 ASCII（中文注释会被撕成 '?'），注释一律英文；仍要求有注释覆盖。
+  'qmt_gateway/box_daily_backup.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。

@@ -353,7 +353,8 @@ class SellWindowBehaviorTest(unittest.TestCase):
         # land on sell_limit_unknown. Quote 9.00 vs prev 10.00 with baked 9.9%
         # -> the band is [9.01, 10.99], so the placed price is clamped up to 9.01.
         ctx = _FakeContext({self.symbol: {"lastPrice": 9.0, "lastClose": 10.0,
-                                          "volume": 100000, "ask1": 9.01, "bid1": 9.0}})
+                                          "volume": 100000, "ask1": 9.01, "bid1": 9.0,
+                                          "bidPrice": [9.0]}})
         return self.mod.run_round(ctx, _MID_SESSION)
 
     def test_pending_clear_does_not_sell_and_does_not_buy(self):

@@ -1,19 +1,11 @@
-// internal/server/qmt_tp_fill_20261124_test.go — §TP-LADDER 卖出成交归因锁（2026-11-24）。
-//
-// 为什么这条链值钱：载体卖出原来**恒为空 signal_id**（补链只认买入），于是云端无法证明
-// "这只票的另一半今天已经卖过"。载体重启/投递后 `_STATE` 清空、烘入的 tp_plan 又是按
-// 当日 fills 重放的——空归因就会把 Stage 1 的票重放成 Stage 0，在止盈点上**再卖一次一半**。
-//
-// 本文件只锁三件纯逻辑（不打库）：
-//  1. 短码表必须同时登记 TP 与 TT，否则 `carrierRemarkStrategy` 认不出载体卖出的战法名；
-//  2. 备注反解只认「短码 + 全数字」的连字符尾巴：版本段/日期段/fac_ 段都不能被当成短码，
-//     带尾巴的怪串（`TP600519x`）必须认不出（未知不冒充）；
-//  3. 归因键的日键取自**成交时刻**（跨日时段唯一的阶段证据），日期形态不对就不补。
-//
-// English: pure-logic locks for attributing carrier sell fills to the TP/TT ladder legs.
+// internal/server/qmt_tp_fill_20261124_test.go — §TP-LADDER / §FILL-ATTRIB-T0 卖出成交归因锁。
 package server
 
-import "testing"
+import (
+	"testing"
+
+	"quant-trading-v2/internal/book"
+)
 
 // TestCarrierSignalCodesHasBothTPLegs TT 必须与 TP 同表登记（§179 静态锁也逐键核对
 // local_executor_params.json 的 signal_codes；这里锁的是 Go 侧那一半）。
@@ -29,6 +21,21 @@ func TestCarrierSignalCodesHasBothTPLegs(t *testing.T) {
 	}
 }
 
+// TestCarrierSignalCodesMatchBook 锁定 server 字面 map 与 book.SignalCodes 逐键一致（防漂移）。
+func TestCarrierSignalCodesMatchBook(t *testing.T) {
+	if len(carrierSignalCodes) != len(book.SignalCodes) {
+		t.Fatalf("server map size %d != book %d", len(carrierSignalCodes), len(book.SignalCodes))
+	}
+	for k, v := range book.SignalCodes {
+		if got, ok := carrierSignalCodes[k]; !ok || got != v {
+			t.Fatalf("signal code %q mismatch: server=%q(ok=%v) book=%q", k, got, ok, v)
+		}
+	}
+	if got := carrierSignalCodes["RD"]; got != "reduce_position" {
+		t.Fatalf("RD must map to reduce_position, got %q", got)
+	}
+}
+
 // TestCarrierRemarkShortCode 备注反解：只认载体自己写的那一段。
 func TestCarrierRemarkShortCode(t *testing.T) {
 	cases := []struct {
@@ -40,6 +47,8 @@ func TestCarrierRemarkShortCode(t *testing.T) {
 		{"v168-20261124-BK000797", "BK000797"},
 		{"v168-20261124-fac_160-FC000034", "FC000034"},
 		{"v168-20261124-LD1600362", "LD1600362"}, // 最长前缀：LD1 压过 LD
+		{"linstrument-RD600721", "RD600721"},
+		{"linstrument-SL600721", "SL600721"},
 		// 负锁：日期段/版本段/规则号段都不是短码；尾巴不是纯数字一律认不出。
 		{"v168-20261124-600519", ""},
 		{"v168-20261124", ""},
@@ -54,18 +63,22 @@ func TestCarrierRemarkShortCode(t *testing.T) {
 	}
 }
 
-// TestCarrierTPLegOfShort 只有两条止盈腿有阶梯身份。
+// TestCarrierTPLegOfShort 卖出腿短码 → 归因腿：tp/tt/sl/rd。
 func TestCarrierTPLegOfShort(t *testing.T) {
 	cases := map[string]string{
-		"TP600519": "tp",
-		"TT600519": "tt",
-		// 其他卖出短码不写假身份（它们是清仓/减仓/破位，不是"卖了一半"）。
-		"SL600519": "",
-		"BK600519": "",
-		"RD600519": "",
-		"BD600519": "",
-		"FC600519": "",
-		"":         "",
+		"TP600519":  "tp",
+		"TPR600519": "tp",
+		"TT600519":  "tt",
+		"SL600519":  "sl",
+		"RD600721":  "rd",
+		// 其他卖出短码不写假身份；T 短码不在此列（走 t0）。
+		"BK600519":  "",
+		"BD600519":  "",
+		"FC600519":  "",
+		"TB600519":  "",
+		"TS600519":  "",
+		"":          "",
+		"RD600721x": "",
 	}
 	for short, want := range cases {
 		if got := carrierTPLegOfShort(short); got != want {
@@ -76,7 +89,6 @@ func TestCarrierTPLegOfShort(t *testing.T) {
 
 // TestCarrierSellFillSignalID 日键必须来自成交时刻，且坏日期不许落键。
 func TestCarrierSellFillSignalID(t *testing.T) {
-	// 成交是昨天 14:20（载体回报往往在收盘后），键必须写昨天。
 	if got, want := carrierSellFillSignalID("600519", "tp", "2026-11-23 14:20:00"),
 		"sell:600519:tp:2026-11-23"; got != want {
 		t.Fatalf("sell fill key = %q, want %q (the day must come from the trade, not the clock)", got, want)
@@ -84,6 +96,14 @@ func TestCarrierSellFillSignalID(t *testing.T) {
 	if got, want := carrierSellFillSignalID("000797", "tt", "2026-11-24 10:10:31"),
 		"sell:000797:tt:2026-11-24"; got != want {
 		t.Fatalf("sell fill key = %q, want %q", got, want)
+	}
+	if got, want := carrierSellFillSignalID("600519.SH", "rd", "2026-12-28 10:01:51"),
+		"sell:600519.SH:rd:2026-12-28"; got != want {
+		t.Fatalf("reduce fill key = %q, want %q", got, want)
+	}
+	if got, want := carrierSellFillSignalID("600519.SH", "sl", "2026-12-28 10:01:51"),
+		"sell:600519.SH:sl:2026-12-28"; got != want {
+		t.Fatalf("stop fill key = %q, want %q", got, want)
 	}
 	// 认不出腿/码，或时间没归一成日期，一律不补（空归因不等于假归因）。
 	for _, tc := range []struct{ code, leg, at string }{

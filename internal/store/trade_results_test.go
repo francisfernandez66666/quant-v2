@@ -328,3 +328,25 @@ func TestTradeResultCrossDayOrderIDResolvesDatedKey(t *testing.T) {
 		t.Fatalf("无当日委托行时挂单价应为 0, got %v", rows[0].LimitPrice)
 	}
 }
+
+// TestStrategyOfSignalIDRejectsTLeg §FILL-ATTRIB-T0：中文做T腿名不得再被当作战法展示。
+func TestStrategyOfSignalIDRejectsTLeg(t *testing.T) {
+	for _, id := range []string{
+		"buy:000506.SZ:做T买入腿:2026-12-26",
+		"buy:000506.SZ:做T卖出腿:2026-12-26",
+		"buy:000506.SZ:做T收盘清:2026-12-26",
+		"t0:000506.SZ:buy_first:20261226:100001",
+		"sell:000506.SZ:sl:2026-12-28",
+		"",
+	} {
+		if got := StrategyOfSignalID(id); got != "manual" {
+			t.Fatalf("StrategyOfSignalID(%q) = %q, want manual", id, got)
+		}
+	}
+	if got := StrategyOfSignalID("buy:600519.SH:dragon:2026-11-13"); got != "dragon" {
+		t.Fatalf("normal strategy broken: %q", got)
+	}
+	if got := StrategyOfSignalID("buy:600519.SH:factor_composite:2026-11-13"); got != "factor_composite" {
+		t.Fatalf("normal strategy broken: %q", got)
+	}
+}

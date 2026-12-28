@@ -85,9 +85,38 @@ def _early_account_uid(argv):
 
 ACCOUNT_UID = _early_account_uid(sys.argv[1:])
 
+# §TZ-FIXED-UTC8：日期判定与展示时间戳统一固定 UTC+8（中国无夏令时），
+# 不依赖宿主本地时区（CI 为 UTC，迁移后宿主可能为任意时区）。
+BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def _bj_now():
+    return datetime.datetime.now(BEIJING_TZ)
+
+
+def _as_beijing(dt):
+    """Convert an aware (or naive-UTC) datetime to fixed UTC+8 without host tz."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return (dt + (BEIJING_TZ.utcoffset(None) - dt.utcoffset())).replace(
+        tzinfo=BEIJING_TZ)
+
+
+def _shared_day():
+    return _bj_now().strftime("%Y%m%d")
+
+
+def _shared_day_dash():
+    return _bj_now().strftime("%Y-%m-%d")
+
 
 def minute_bars_upload_enabled_for_account(uid):
     """§MINUTE-K-BOX：仅 admin（默认账号）账号开启分钟 K 上传，facai 保持 false。"""
+    return str(uid) == DEFAULT_ACCOUNT_UID
+
+
+def daily_bars_upload_enabled_for_account(uid):
+    """§DAILY-K-BOX：仅 admin（默认账号）账号开启日线上传，facai 保持 false。"""
     return str(uid) == DEFAULT_ACCOUNT_UID
 # §SELL-OBS-HOTRELOAD（2026-12-18）：盒端上行的同日快照落在本账号目录；
 # 只作为运行态参数注入，不进 payload/sha，也不进入任何静态 base。
@@ -260,6 +289,8 @@ RUNTIME_PARAM_KEYS = frozenset((
     # §MINUTE-K-BOX（2026-12-22）：分钟 K 盒端上传开关，账号级运行态（仅 admin=true；
     # 不得放 SHARED_RUNTIME_KEYS，否则双实例同时上传）。
     "minute_bars_upload_enabled",
+    # §DAILY-K-BOX（2026-12-28）：日线盒端上传开关，账号级运行态（仅 admin=true）。
+    "daily_bars_upload_enabled",
     "concept_map", "industry_map", "live_rules", "risk_list_dynamic",
     # §FLOW-SNAPSHOT：30 分钟重算的资金流快照（大盘/板块 delta + 市场状态/仓位档），
     # 由 bake_flow_snapshot 每轮重算写入，永远是运行态而非静态旋钮。
@@ -285,6 +316,8 @@ SHARED_RUNTIME_KEYS = frozenset((
     "vwap_pullback_curves",
     # §MINUTE-K-BOX（2026-12-22）：云端按分钟覆盖缺口算出的回填请求清单（共享运行态）。
     "minute_bars_need",
+    # §DAILY-K-BOX（2026-12-28）：云端按 QMT 主源日线覆盖缺口算出的回填清单（共享运行态）。
+    "daily_bars_need",
     # §FUYAO-BUCKETS（2026-12-25）：共享桶表 as-of 日（缺失/陈旧按未启用处理）。
     "fuyao_buckets_day",
 ))
@@ -743,7 +776,7 @@ def rollback_to_version(target, apply):
         die("rollback_derive_drift target=%s" % target)
     # 回滚本身也写一份 diff（from=当前、to=回滚目标），审计链不断。
     try:
-        write_params_diff(out_dir, cur_ver, target, datetime.date.today().strftime("%Y%m%d"),
+        write_params_diff(out_dir, cur_ver, target, _shared_day(),
                           cur_params, target_params)
         print("HOTRELOAD_ROLLBACK_DIFF from=%s to=%s" % (cur_ver, target))
     except OSError as exc:
@@ -757,7 +790,7 @@ def _opslog_line(tag, msg):
     try:
         d = os.path.join(DATA_DIR, "opslog")
         os.makedirs(d, exist_ok=True)
-        stamp = datetime.datetime.now()
+        stamp = _bj_now()
         path = os.path.join(d, "opslog-%s.log" % stamp.strftime("%Y%m%d"))
         with open(path, "a", encoding="utf-8") as fh:
             fh.write("%s [%s] %s\n" % (stamp.strftime("%Y-%m-%d %H:%M:%S"), tag, msg))
@@ -834,8 +867,7 @@ def load_sell_obs_snapshot(params, now=None, path=None):
         snap_day = tokens[2][4:]
     if snap_day != day:
         return None, "invalid", {}
-    bj = datetime.timezone(datetime.timedelta(hours=8))
-    today = now.astimezone(bj).strftime("%Y%m%d")
+    today = _as_beijing(now).strftime("%Y%m%d")
     if day != today:
         return None, "day", {}
     try:
@@ -888,8 +920,7 @@ def _sell_obs_pending_count(now, path=None):
         return 0
     if not isinstance(doc, dict):
         return 0
-    bj = datetime.timezone(datetime.timedelta(hours=8))
-    today = now.astimezone(bj).strftime("%Y%m%d")
+    today = _as_beijing(now).strftime("%Y%m%d")
     if str(doc.get("day") or "") != today:
         return 0
     snap = str(doc.get("snapshot") or "")
@@ -912,8 +943,7 @@ def _request_sell_obs_force_report(now):
     manifest = _read_json(path, {}) or {}
     if not isinstance(manifest, dict) or not manifest.get("artifact_url"):
         return False
-    bj = datetime.timezone(datetime.timedelta(hours=8))
-    stamp = now.astimezone(bj).isoformat(timespec="seconds")
+    stamp = _as_beijing(now).isoformat(timespec="seconds")
     manifest["force_report"] = True
     manifest["force_report_requested_at"] = stamp
     try:
@@ -1843,7 +1873,7 @@ def extract_score_rank():
             doc = json.load(fh)
     except (OSError, ValueError):
         return {}
-    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+    today = _shared_day()
     if str(doc.get("trading_day") or "") != today:
         return {}  # 非当日评分榜绝不留宿（与 load_precalc 同一纪律）
     out = {}
@@ -2407,7 +2437,7 @@ def _load_seesaw_prev():
 def _save_seesaw_prev(state):
     try:
         with open(SEESAW_STATE, "w", encoding="utf-8") as fh:
-            json.dump({"state": state, "at": datetime.datetime.now().isoformat()}, fh)
+            json.dump({"state": state, "at": _bj_now().isoformat()}, fh)
     except OSError as exc:  # noqa: BLE001 — 状态写不下去只影响滞回，不影响本轮判定
         print("HOTRELOAD_SEESAW_STATE_MISS %s" % repr(exc)[:80])
 
@@ -2462,7 +2492,7 @@ def _write_sector_obs(day, sector_trend, params):
                     (day, sector, item.get("rps20"), item.get("mom5"), item.get("mom20"),
                      item.get("crowd"), item.get("crowd_pct"), item.get("breadth"),
                      item.get("state"), th_json,
-                     datetime.datetime.now().isoformat(timespec="seconds")))
+                     _bj_now().isoformat(timespec="seconds")))
                 written += 1
             except Exception:  # noqa: BLE001 — 单行失败不影响其它板块
                 continue
@@ -2614,7 +2644,7 @@ def bake_sector_trend(qc=None):
     English: returns the as-of-last-close quadrant table plus its day; every load degrades to
     empty rather than raising, matching bake_tp_plan's fail-open-to-abstain posture.
     """
-    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+    today = _shared_day()
     try:
         _precalc_meta, precalc_all = load_precalc()
     except Exception:  # noqa: BLE001
@@ -2669,8 +2699,8 @@ def bake_tp_plan(qc=None, sector_trend=None):
     峰值 = max(real_positions.highest_price, 开仓日至今的 daily.high)。
     全量或弃权：库读不到 → 空表 ⇒ 载体整条阶梯弃权（fail-closed，绝不按 0 当真）。
     """
-    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
-    today_dash = datetime.datetime.now().astimezone().strftime("%Y-%m-%d")
+    today = _shared_day()
+    today_dash = _shared_day_dash()
     # §SECTOR-FACTOR：没传象限表就自己算一份（保持旧调用/旧测试可直接跑）。
     # 传了实参就**绝不重算**——主流程要求"持仓看到的象限"与烘进 params 的是同一份。
     # English: compute the quadrant table only when the caller did not pass one.
@@ -3019,7 +3049,7 @@ def bake_tp_plan(qc=None, sector_trend=None):
                         "market_state": _detail["market_state"],
                         # W0.1: 归属来源（em/csrc/none），解释"为什么归到这个板块"。
                         "sector_src": sector_src_map.get(code) if sector else "none",
-                        "baked_at": datetime.datetime.now().astimezone().isoformat()}
+                        "baked_at": _bj_now().isoformat()}
 
     print("HOTRELOAD_TP_PLAN n=%d manual=%d unknown_tp=%d day=%s" % (
         len(out), manual, unknown, today))
@@ -3033,7 +3063,7 @@ def tp_intraday_snapshot(tp_plan, tp_params):
     窗口参数来自烘参。`peak`/`prev_close`/`limit_pct` **刻意排除**：它们每天/每轮都变，
     算进 diff 会让每次积分烘焙都成为"盘中优先投递"，而一次投递＝客户端一次有序重启。
     """
-    today = datetime.datetime.now().astimezone().strftime("%Y%m%d")
+    today = _shared_day()
     rows = ((tp_plan or {}).get(today) or {}) if isinstance(tp_plan, dict) else {}
     snap = {}
     for code, row in rows.items():
@@ -3427,6 +3457,16 @@ def shared_runtime_digest(name, doc):
             "max_codes": int(doc.get("max_codes") or 0),
             "items": items,
         }
+    elif name == "daily_bars_need":
+        items = doc.get("items") if isinstance(doc.get("items"), list) else []
+        stable = {
+            "day": str(doc.get("day") or ""),
+            "basis": str(doc.get("basis") or ""),
+            "volume_unit": str(doc.get("volume_unit") or ""),
+            "days": int(doc.get("days") or 0),
+            "max_codes": int(doc.get("max_codes") or 0),
+            "items": items,
+        }
     else:
         stable = doc
     return hashlib.sha256(json.dumps(stable, ensure_ascii=True, sort_keys=True)
@@ -3554,11 +3594,6 @@ def bake_flow_snapshot(current=None):
     # §FACAI-BOX-SIGNALS B（2026-12-18，owner 16:55 定）：读数未变也每 30 分钟刷新
     # baked_at 并发布一次（盒内 TTL 2700s 不变）；payload 轮转字段保证 sha 必变。
     return snapshot, True
-
-
-def _shared_day():
-    return datetime.datetime.now(
-        datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
 
 
 def load_shared_doc():
@@ -3882,11 +3917,176 @@ def bake_minute_bars_need(day, codes=None, now=None):
     return doc
 
 
+DAILY_BARS_NEED_CACHE_SEC = 600.0
+PREGEN_SHARED_MIN_COVERAGE = int(
+    os.environ.get("PREGEN_SHARED_MIN_COVERAGE", "50"))
+
+
+def bake_daily_bars_need(day, codes=None, now=None):
+    """§DAILY-K-BOX：生成共享 daily_bars_need 回填清单（QMT 主源缺日），失败返回 {} 不阻断 fanout。
+
+    缓存 `BUILD_DIR/daily_bars_need.json` 最多复用 10 分钟；过期/缺失时调用 Go 命令导出。
+    need 头必须 basis=front/volume_unit=share；仅 admin 账号 daily_bars_upload_enabled=true。
+    """
+    cache_path = os.path.join(BUILD_DIR, "daily_bars_need.json")
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    cached = _read_json(cache_path, None)
+    if isinstance(cached, dict) and str(cached.get("day") or "") == str(day) \
+            and isinstance(cached.get("items"), list) \
+            and cached.get("basis") == "front" \
+            and cached.get("volume_unit") == "share":
+        try:
+            gen = datetime.datetime.fromisoformat(
+                str(cached.get("generated_at") or ""))
+            if gen.tzinfo is None:
+                gen = gen.replace(tzinfo=datetime.timezone.utc)
+            age = (now - gen).total_seconds()
+            if 0.0 <= age <= DAILY_BARS_NEED_CACHE_SEC:
+                return cached
+        except (TypeError, ValueError):
+            pass
+    bin_path = os.environ.get(
+        "EXPORT_DAILY_BARS_NEED_BIN", "/opt/quant/export_daily_bars_need")
+    if not os.path.exists(bin_path):
+        print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=binary_absent path=%s"
+              % bin_path)
+        return {}
+    out_path = cache_path + ".tmp"
+    timeout = float(os.environ.get("DAILY_BARS_NEED_EXPORT_TIMEOUT_SEC", "60"))
+    argv = [bin_path, "--db", HOTRELOAD_DB, "--holdings-db", LIVE_DB,
+            "--day", day, "--pool", "shared",
+            "--shared", SHARED_DOC_PATH, "--out", out_path]
+    if codes:
+        joined = ",".join(str(c) for c in codes if str(c).strip())
+        if joined:
+            argv += ["--codes", joined]
+    try:
+        proc = subprocess.run(argv, cwd=BUILD_DIR, capture_output=True,
+                              text=True, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=exec_error detail=%s"
+              % type(exc).__name__)
+        return {}
+    if proc.returncode != 0:
+        print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=rc_%s"
+              % proc.returncode)
+        return {}
+    doc = _read_json(out_path, None)
+    try:
+        os.remove(out_path)
+    except OSError:
+        pass
+    if not isinstance(doc, dict):
+        print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=invalid_json")
+        return {}
+    if str(doc.get("day") or "") != str(day):
+        print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=day_mismatch got=%s want=%s"
+              % (doc.get("day") or "-", day))
+        return {}
+    if not isinstance(doc.get("items"), list):
+        print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=items_missing")
+        return {}
+    if doc.get("basis") != "front" or doc.get("volume_unit") != "share":
+        print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=basis_mismatch")
+        return {}
+    try:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        _atomic_json(cache_path, doc)
+    except OSError:
+        pass
+    return doc
+
+
+def _precalc_status_path():
+    for base in (MAIN_BUILD_DIR, BUILD_DIR):
+        path = os.path.join(base, "qmt_gateway", "precalc_status.json")
+        if os.path.exists(path):
+            return path
+    return os.path.join(BUILD_DIR, "qmt_gateway", "precalc_status.json")
+
+
+def _precalc_status_doc():
+    doc = _read_json(_precalc_status_path(), {}) or {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def precalc_quality_stale(day, meta, precalc_map):
+    """§DAILY-K-BOX：共享 precalc 质量判定；返回空串=可发布，非空=弃权原因。"""
+    meta = meta if isinstance(meta, dict) else {}
+    day = str(day or "")
+    if (not isinstance(precalc_map, dict) or not precalc_map
+            or str(meta.get("day") or "") != day):
+        return "day_or_empty"
+    status = _precalc_status_doc()
+    if str(status.get("day") or "") != day:
+        return "status_day"
+    try:
+        bar_ok = int(status.get("bar_ok") or 0)
+    except (TypeError, ValueError):
+        bar_ok = 0
+    try:
+        coverage = int(status.get("coverage") or 0)
+    except (TypeError, ValueError):
+        coverage = 0
+    if bar_ok <= 0 or coverage <= 0 or coverage < PREGEN_SHARED_MIN_COVERAGE:
+        return "low_coverage"
+    reason = str(status.get("reason") or "")
+    if reason:
+        return "reason_%s" % reason
+    all_absent = True
+    for item in precalc_map.values():
+        if isinstance(item, dict) and (item.get("prev_close") is not None
+                                       or item.get("bars_seq") is not None):
+            all_absent = False
+            break
+    if all_absent:
+        return "all_absent"
+    return ""
+
+
+def ensure_precalc_ready(day, allow_run=True, timeout=900):
+    """§DAILY-K-BOX：共享烘焙前若 precalc 质量不合格，先跑一次共享 pregen 再复检。"""
+    try:
+        meta, precalc_map = load_precalc()
+    except Exception:  # noqa: BLE001
+        meta, precalc_map = {}, None
+    if not precalc_quality_stale(day, meta, precalc_map):
+        return True
+    if not allow_run:
+        return False
+    try:
+        timeout = float(os.environ.get(
+            "HOTRELOAD_PREGEN_TIMEOUT_SEC", str(timeout)))
+    except (TypeError, ValueError):
+        pass
+    try:
+        subprocess.run(["python3", "scripts/pregen_carrier_factors_gz.py",
+                        "--all-accounts"],
+                       cwd=MAIN_BUILD_DIR, capture_output=True, text=True,
+                       timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        print("HOTRELOAD_PRECAL_ENSURE_FAIL reason=exec_%s"
+              % type(exc).__name__)
+        return False
+    try:
+        meta2, map2 = load_precalc()
+    except Exception:  # noqa: BLE001
+        meta2, map2 = {}, None
+    reason = precalc_quality_stale(day, meta2, map2)
+    if reason:
+        print("HOTRELOAD_PRECAL_ENSURE_FAIL day=%s reason=%s" % (day, reason))
+        return False
+    print("HOTRELOAD_PRECAL_ENSURE_OK day=%s" % day)
+    return True
+
+
 def bake_shared(now=None):
     """§FACAI-BOX-SIGNALS U：每轮 fanout 开头烘一次共享层 -> carrier_shared.json。
 
-    锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → vwap_curves → minute_bars_need → side；
-    sector_map 跨日/过期烘空表、flow 跨日保旧只打读数不阻断 fanout（生成器真实异常/空产物仍 die）；其余关键段缺失/跨日/真实异常/空产物直接 die 整轮 fail-fast，只有全段成功才原子落盘。
+    锁 carrier_hot_reload_shared.lock 单飞；顺序固定 flow → risk → t_macro → vwap_curves → minute_bars_need → daily_bars_need → side；
+    sector_map 跨日/过期烘空表、flow 跨日保旧只打读数不阻断 fanout（生成器真实异常/空产物仍 die）；precalc/sector_state 质量不合格时弃权空表不 die；其余关键段真实异常/空产物仍 die 整轮 fail-fast，只有全段成功才原子落盘。
     """
     global _IN_SHARED_BAKE
     try:
@@ -3909,16 +4109,25 @@ def bake_shared(now=None):
         prev_params = prev_doc.get("params") or {}
         params = {}
 
-        # 1) 共享 precalc（当日新鲜、非空）
+        # 1) 共享 precalc（当日新鲜、覆盖达标才发布；质量不合格弃权空表不阻断 fanout）
         try:
             precalc_meta, precalc_map = load_precalc()
         except Exception as exc:  # noqa: BLE001
             die("shared_precalc_failed:%s" % type(exc).__name__)
-        if (not isinstance(precalc_map, dict) or not precalc_map
-                or str((precalc_meta or {}).get("day") or "") != day):
-            die("shared_precalc_stale:day=%s" % ((precalc_meta or {}).get("day") or "-"))
-        params["precalc"] = precalc_map
-        precalc_meta = {"day": day, "count": len(precalc_map)}
+        _precalc_stale = precalc_quality_stale(day, precalc_meta, precalc_map)
+        if _precalc_stale:
+            _pst = _precalc_status_doc()
+            print("HOTRELOAD_SHARED_PRECAL_STALE day=%s want=%s ok=%s fail=%s coverage=%s reason=%s"
+                  % ((precalc_meta or {}).get("day") or "-", day,
+                     _pst.get("bar_ok", _pst.get("ok", "-")),
+                     _pst.get("fail", "-"), _pst.get("coverage", "-"),
+                     _precalc_stale))
+            params["precalc"] = {}
+            precalc_meta = {"day": day, "count": 0, "stale": True,
+                            "reason": _precalc_stale}
+        else:
+            params["precalc"] = precalc_map
+            precalc_meta = {"day": day, "count": len(precalc_map)}
 
         # 2) 共享板块映射（当日新鲜才用；过期/缺失一律空表弃权，绝不拿昨日冒充今日）
         # 2026-12-19：上游 clist 中继故障会让这张日表停更（实测 20261211 一天卡住八天）。
@@ -3938,7 +4147,7 @@ def bake_shared(now=None):
             params["sector_map"] = smap
             smap_meta = {"day": day, "count": len(smap)}
 
-        # 3) 共享板块象限（无状态或跨日 fail-fast）
+        # 3) 共享板块象限（无状态或跨日弃权空表不阻断 fanout；编码异常仍 fail-fast）
         try:
             sday, trend = bake_sector_trend()
         except Exception as exc:  # noqa: BLE001
@@ -3947,10 +4156,15 @@ def bake_shared(now=None):
                   for name, item in (trend or {}).items()
                   if str((item or {}).get("state") or "")}
         if not states or str(sday or "") != day:
-            die("shared_sector_stale:day=%s" % (sday or "-"))
-        params["sector_state"] = states
-        params["sector_state_map"] = params["sector_map"]
-        params["sector_state_day"] = sday
+            print("HOTRELOAD_SHARED_SECTOR_STALE day=%s want=%s"
+                  % (sday or "-", day))
+            params["sector_state"] = {}
+            params["sector_state_map"] = params["sector_map"]
+            params["sector_state_day"] = sday or ""
+        else:
+            params["sector_state"] = states
+            params["sector_state_map"] = params["sector_map"]
+            params["sector_state_day"] = sday
 
         # 4) 共享桶表（缺新表时沿用共享上一份）
         # §FUYAO-BUCKETS（2026-12-25）：官方行业/概念桶仅在开关开、顶层
@@ -4043,8 +4257,8 @@ def bake_shared(now=None):
         params["vwap_pullback_curves"] = vwap_curves if isinstance(vwap_curves, dict) else {}
 
         # 8b) 分钟 K 回填请求清单（§MINUTE-K-BOX）：缺失/过期/失败写 {} 不阻断 fanout。
+        _need_codes = []
         try:
-            _need_codes = []
             try:
                 _acct_root = os.path.join(DATA_DIR, "accounts")
                 for _name in sorted(os.listdir(_acct_root)):
@@ -4067,6 +4281,15 @@ def bake_shared(now=None):
             minute_need = {}
         params["minute_bars_need"] = minute_need if isinstance(minute_need, dict) else {}
 
+        # 8c) 日线 QMT 主源回填清单（§DAILY-K-BOX）：缺失/过期/失败写 {} 不阻断 fanout。
+        try:
+            daily_need = bake_daily_bars_need(day, codes=_need_codes)
+        except Exception as exc:  # noqa: BLE001
+            print("HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE reason=exception_%s"
+                  % type(exc).__name__)
+            daily_need = {}
+        params["daily_bars_need"] = daily_need if isinstance(daily_need, dict) else {}
+
         # 9) side_policy 单飞合并（最新 + 广播 urgent req；异常 die）
         try:
             latest_side = _read_json(SIDE_POLICY_LATEST, {}) or {}
@@ -4076,7 +4299,7 @@ def bake_shared(now=None):
                 side_req = {}
             side_policy = merge_side_policy(
                 prev_params.get("side_policy") or {}, latest_side,
-                side_req, datetime.datetime.now().astimezone())
+                side_req, _bj_now())
             side_policy["enabled"] = runtime_enabled
         except Exception as exc:  # noqa: BLE001
             die("shared_side_failed:%s" % type(exc).__name__)
@@ -4087,8 +4310,7 @@ def bake_shared(now=None):
         shared_hash = hashlib.sha256(json.dumps(
             params, ensure_ascii=True, sort_keys=True).encode("utf-8")).hexdigest()[:16]
         doc = {"shared_day": day, "shared_hash": shared_hash,
-               "built_at": datetime.datetime.now(datetime.timezone.utc)
-               .isoformat(timespec="seconds"),
+               "built_at": _bj_now().isoformat(timespec="seconds"),
                "precalc_meta": precalc_meta,
                "sector_map_meta": smap_meta,
                "params": params}
@@ -4137,7 +4359,7 @@ def extract_news_gate():
         return None
     if not isinstance(snap, dict):
         return None
-    today = datetime.datetime.now().astimezone().strftime("%Y-%m-%d")
+    today = _shared_day_dash()
     if str(snap.get("day") or "") != today:
         return None
     neg = sorted({norm(c) for c in (snap.get("negative_codes") or {})
@@ -4273,7 +4495,7 @@ def mark_side_policy_deferred(req_id, version, request, reason):
     _atomic_json(SIDE_POLICY_DEFERRED, {
         req_id: {"version": str(version), "latch": latch,
                  "reason": str(reason or "intraday_skip_no_priority"),
-                 "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}})
+                 "at": _bj_now().isoformat(timespec="seconds")}})
     _clear_side_policy_req(req_id)
     print("HOTRELOAD_SIDE_POLICY_PARK request_id=%s version=%s reason=%s" % (
         req_id, version, reason or "intraday_skip_no_priority"))
@@ -4296,7 +4518,7 @@ def scrub(o):
 def rebuild_snapshots(qc, rules, wl):
     """重建两份快照（与 Mac 版同构；写 BUILD_DIR 里的仓库路径）。"""
     qg = os.path.join(BUILD_DIR, "qmt_gateway")
-    now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    now = _bj_now().isoformat(timespec="seconds")
     by = {r["id"]: r for r in rules if isinstance(r, dict) and r.get("id")}
     # §P5-ENABLED 2026-11-27（PLAN_FACTOR_FIX_P0_20261126 §6 / owner D7）：战法库的
     # `enabled` 开关以前只管研究引擎与回测，**没有**同步进实盘白名单派生链——停用的战法
@@ -4417,7 +4639,7 @@ def _opslog(tag, message):
     try:
         d = os.path.join(DATA_DIR, "opslog")
         os.makedirs(d, exist_ok=True)
-        now = datetime.datetime.now().astimezone()
+        now = _bj_now()
         line = "%s [%s] %s\n" % (now.strftime("%Y-%m-%d %H:%M:%S"), tag, message)
         path = os.path.join(d, "opslog-%s.log" % now.strftime("%Y%m%d"))
         with open(path, "a", encoding="utf-8") as fh:
@@ -4615,7 +4837,7 @@ def _ack_history():
 
 
 def reap_side_policy_requests(now=None):
-    now = now or datetime.datetime.now().astimezone()
+    now = now or _bj_now()
     pending = _read_json(SIDE_POLICY_PENDING, {}) or {}
     request = _read_json(SIDE_POLICY_REQ, {}) or {}
     if not pending or not request:
@@ -4762,7 +4984,7 @@ def publish_carrier(art_path, ver, sha_art, intraday_priority, effective_hash=No
         "user_id": ACCOUNT_UID,
         "artifact_url": "%s/leg/carrier/%s/qmt_internal_strategy_%s.py" % (
             BASE_URL, ACCOUNT_UID, ver),
-        "updated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "updated_at": _bj_now().isoformat(timespec="seconds"),
         "request_state": "pending",
         "mode": "live",
         # §NEWS-GATE（R11）：盘中反转事件存在 ⇒ 盒子盘中拉取班次（QMTF-Carrier-Update-Intraday）
@@ -4848,6 +5070,21 @@ def publish_pending():
     return 0
 
 
+def _pregen_retry_backoff_secs():
+    """§DAILY-K-BOX：pregen 自动补推退避序列（秒，封顶 3600，env 可调）。"""
+    raw = os.environ.get("HOTRELOAD_" "DATARETRY" "_BACKOFF",
+                         "120,300,600,1800,3600")
+    seq = []
+    for part in str(raw).split(","):
+        try:
+            val = float(part.strip())
+        except (TypeError, ValueError):
+            continue
+        if val > 0:
+            seq.append(min(val, 3600.0))
+    return seq or [120.0, 300.0, 600.0, 1800.0, 3600.0]
+
+
 def _main_impl():
     """烘焙发布主流程：快照重建 → 双派生（漂移 ABORT）→ 利空归因/利好池/D1 资讯闸
     烘参 → 版本 bump → 10 闸构建 → 发布产物+manifest → SSH 兜底触发。sha 无变化
@@ -4884,6 +5121,8 @@ def _main_impl():
         if not os.path.isdir(BUILD_DIR):
             die("build_dir_missing:" + BUILD_DIR)
         os.chdir(BUILD_DIR)
+        if not args.no_pregen:
+            ensure_precalc_ready(_shared_day())
         return bake_shared()
     if args.account_uid and args.account_uid.strip() != ACCOUNT_UID:
         die("account_uid_mismatch:%s!=%s" % (args.account_uid.strip(), ACCOUNT_UID))
@@ -4939,14 +5178,22 @@ def _main_impl():
                 with open(st_path, "r", encoding="utf-8") as fh:
                     st = json.load(fh)
             today = _shared_day()
-            stale = st.get("day") != today or int(st.get("coverage") or 0) < 80
+            stale = (st.get("day") != today
+                     or int(st.get("coverage") or 0) < 80
+                     or bool(str(st.get("reason") or "")))
             retry_ts_path = os.path.join(MAIN_BUILD_DIR, "qmt_gateway", "precalc_retry_ts")
             last_retry = 0.0
             if os.path.exists(retry_ts_path):
                 with open(retry_ts_path, "r", encoding="utf-8") as fh:
                     last_retry = float(fh.read().strip() or 0)
-            now_ts = datetime.datetime.now().astimezone().timestamp()
-            if stale and now_ts - last_retry > 3600:
+            now_ts = time.time()
+            _backoff = _pregen_retry_backoff_secs()
+            try:
+                _fail_n = int(st.get("consec_fail") or 0)
+            except (TypeError, ValueError):
+                _fail_n = 0
+            _wait = _backoff[min(max(_fail_n, 0), len(_backoff) - 1)]
+            if stale and now_ts - last_retry >= _wait:
                 r = subprocess.run(["python3", "scripts/pregen_carrier_factors_gz.py",
                                     "--all-accounts"],
                                    cwd=MAIN_BUILD_DIR, capture_output=True, text=True, timeout=900)
@@ -4972,7 +5219,7 @@ def _main_impl():
                             _last = float(fh.read().strip() or 0)
                     except (OSError, ValueError):
                         _last = 0.0
-                _now = datetime.datetime.now().astimezone().timestamp()
+                _now = time.time()
                 if _now - _last > 1800:
                     r = subprocess.run(["python3", "scripts/pregen_sector_map_gz.py"],
                                        cwd=MAIN_BUILD_DIR, capture_output=True, text=True, timeout=600)
@@ -5198,8 +5445,7 @@ def _main_impl():
     risk_list_dynamic_day = str(shared_params.get("risk_list_dynamic_day") or shared_day)
     # §LEGACY-POSITION-TRANSITION（2026-12-17）：绑定维护必须早于 sha 与
     # NOTHING_TO_DO；状态损坏/初始化失败走 die 中止本轮烘焙，旧产物保持原样。
-    legacy_day = datetime.datetime.now(
-        datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y%m%d")
+    legacy_day = _shared_day()
     try:
         legacy_codes = update_legacy_bindings(ACCOUNT_UID, legacy_day)
     except LegacyBindingsError as exc:
@@ -5275,6 +5521,9 @@ def _main_impl():
                           "minute_bars_need": shared_runtime_digest(
                               "minute_bars_need",
                               shared_params.get("minute_bars_need")),
+                          "daily_bars_need": shared_runtime_digest(
+                              "daily_bars_need",
+                              shared_params.get("daily_bars_need")),
                           # §VWAP-PULLBACK-REMOTE：两枚生效值必须进 sha，否则账号改了云端
                           # 配置会被 NOTHING_TO_DO 拦成"没变"，盒子上永远停在旧数。
                           "vwap_pullback": {"pct": _vwap_pullback_eff,
@@ -5297,7 +5546,7 @@ def _main_impl():
     reap_side_policy_requests()
     side_request = _read_json(SIDE_POLICY_REQ, {}) or {}
     if side_request:
-        now = datetime.datetime.now().astimezone()
+        now = _bj_now()
         try:
             hh, mm = [int(x) for x in str(side_request.get("until") or "14:00").split(":")]
             until = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
@@ -5312,7 +5561,7 @@ def _main_impl():
     _saved = state_sha_read()
     if not args.force and _saved and _saved == sha:
         if side_request:
-            retry = early_retry_side_policy(side_request, datetime.datetime.now().astimezone())
+            retry = early_retry_side_policy(side_request, _bj_now())
             if retry is not None:
                 return 0 if retry else 3
             # Manifest advanced but its artifact does not carry this exact latch.
@@ -5368,9 +5617,11 @@ def _main_impl():
     # 每次烘焙显式落值（不依赖手工改运行态文件；merge_static_params 已按 uid 分面）。
     doc2["params"]["minute_bars_upload_enabled"] = bool(
         minute_bars_upload_enabled_for_account(ACCOUNT_UID))
+    doc2["params"]["daily_bars_upload_enabled"] = bool(
+        daily_bars_upload_enabled_for_account(ACCOUNT_UID))
     doc2["params"]["hot_pool"] = {
         "bullish": dict(top),
-        "updated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "updated_at": _bj_now().isoformat(timespec="seconds"),
     }
     # 2026-11-11 owner 需求：个股监视（信号监视）池扩容——扫描池 = 原自选 ∪ 当日全部信号
     # ∪ 利好池 ∪ scores_fast 评分榜，去重后截断到 SIGNAL_POOL_MAX（2026-11-13 起默认 1000）。
@@ -5391,7 +5642,7 @@ def _main_impl():
             c: {"level": "boost"} for c in force_sell
         }
         doc2["params"]["news_gate"] = {
-            "negative": bearish, "updated_at": datetime.datetime.now().astimezone()
+            "negative": bearish, "updated_at": _bj_now()
             .isoformat(timespec="seconds"),
         }
     # §NEWS-GATE（R5）：资讯因子加权系数（rules_factor 的 NewsEvent 贡献乘子），旋钮经环境变量。
@@ -5536,7 +5787,7 @@ def _main_impl():
     # :1820 的 doc2 已经把静态旋钮烘进这份文件，整份回滚会把烘参一起撤掉。
     orig_ver = cur
     ver, reservation = allocate_version(out_dir, cur,
-                                       datetime.date.today().strftime("%Y%m%d"))
+                                       _shared_day())
     doc["strategy_version"] = ver
     json.dump(doc, open(params_path, "w", encoding="utf-8"), ensure_ascii=True, indent=2)
 
@@ -5583,7 +5834,7 @@ def _main_impl():
         _baseline_state = "absent"
     _new_params = doc.get("params") or {}
     _pdiff, _pdiff_path = write_params_diff(
-        out_dir, orig_ver, ver, datetime.date.today().strftime("%Y%m%d"),
+        out_dir, orig_ver, ver, _shared_day(),
         _old_params, _new_params)
     write_params_snapshot(out_dir, ver, _new_params)
     print("HOTRELOAD_PARAMS_DIFF version=%s changed=%d added=%d removed=%d baseline=%s path=%s" % (
@@ -5681,7 +5932,7 @@ def sync_live_daily():
         return
     if not codes:
         return
-    today = datetime.datetime.now().strftime("%Y%m%d")
+    today = _shared_day()
     state = _read_json(state_path, {}) or {}
     if state.get("day") == today and state.get("codes") == codes:
         return

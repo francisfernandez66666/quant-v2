@@ -465,6 +465,13 @@ func (d *DB) RebuildThsAdjFactors(opts ThsAdjRebuildOpts) (ThsAdjRebuildReport, 
 			return rep, err
 		}
 	}
+	// 局部重算只重写变更标的的因子与 meta，但 data_versions 会推进到新版本；
+	// 未变更标的的 meta.data_version 必须同事务对齐，否则读侧按版本校验会整体 fail-closed。
+	if !opts.FromStage {
+		if _, err := tx.Exec(`UPDATE `+metaTable+` SET data_version=? WHERE data_version != ?`, rep.DataVersion, rep.DataVersion); err != nil {
+			return rep, err
+		}
+	}
 	// 守恒校验（同一事务内）
 	if err := checkConservationTx(tx, dailyTable, factorTable, metaTable, opts.FromStage, codes); err != nil {
 		return rep, err

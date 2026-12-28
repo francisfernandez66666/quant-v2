@@ -101,25 +101,16 @@ def test_bake_bakeables_shapes_align_consumers(research_db):
 
 
 def test_bake_only_when_price_volume_missing(research_db):
-    """价量源（hithink）失败 ⇒ bake_only：估值/财务/D1 仍烘，绝不整票静默丢弃。"""
-    # 模拟 hithink 失败：临时改坏 URL 域（monkeypatch 类属性走 fetch 分支失败）
-    orig = P.fetch_klines
-
-    def broken(_symbol):
-        raise OSError("network down")
-
-    P.fetch_klines = broken
-    try:
-        bars = None
-        fact = P.compute(bars) if bars else None
-        assert fact is None
-        bakeables = P.bake_bakeables("600580.SH", {"hot_pool": {"bullish": {}}})
-        # 无 hot_pool 命中 ⇒ 无 concept_heat（如实缺省，不编造）
-        assert "concept_heat" not in bakeables
-        assert bakeables["fin_pit"]["eps"] == pytest.approx(0.19)
-        assert "valuation_series" in bakeables
-    finally:
-        P.fetch_klines = orig
+    """价量源（box_daily_bars）失败 ⇒ bake_only：估值/财务/D1 仍烘，绝不整票静默丢弃。"""
+    bars, data_day, why = P.fetch_box_daily("600580.SH", P._beijing_day())
+    assert bars is None and data_day is None and why == "db_error"
+    fact = P.compute(bars) if bars else None
+    assert fact is None
+    bakeables = P.bake_bakeables("600580.SH", {"hot_pool": {"bullish": {}}})
+    # 无 hot_pool 命中 ⇒ 无 concept_heat（如实缺省，不编造）
+    assert "concept_heat" not in bakeables
+    assert bakeables["fin_pit"]["eps"] == pytest.approx(0.19)
+    assert "valuation_series" in bakeables
 
 
 def test_scalar_bands_factory_defaults():
@@ -155,8 +146,11 @@ def test_status_file_tracks_consec_fail(research_db, tmp_path, monkeypatch):
     """状态文件记录 consec_fail/coverage（B 机制：连续失败≥2 触发通知的判定依据）。"""
     (tmp_path / "qmt_gateway").mkdir()  # _write_status 落 BUILD_DIR/qmt_gateway/ 下
     monkeypatch.setattr(P, "BUILD_DIR", str(tmp_path))
-    status, coverage = P._write_status("20261111", 96, 92, 4, 0, False)
+    status, coverage = P._write_status(
+        "20261111", 96, 92, 92, 0, 4, 0, False)
     assert coverage == 95
     assert status["consec_fail"] == 0
-    status2, _ = P._write_status("20261111", 96, 0, 96, 1, False)
+    assert status["bar_ok"] == 92
+    status2, _ = P._write_status(
+        "20261111", 96, 0, 0, 0, 96, 1, False)
     assert status2["coverage"] == 0 and status2["consec_fail"] == 1

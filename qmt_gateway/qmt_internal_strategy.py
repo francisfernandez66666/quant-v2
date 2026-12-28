@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+#!/usr/bin/env python3 -*- coding: utf-8 -*-
 """qmt_internal_strategy -- the QMT BUILT-IN strategy that trades on the box.
 
 Carrier decision (owner, 2026-11-04): after the broker's 11-05 ban, the only
@@ -49,25 +48,17 @@ any gate fails:
                       generated into the file at build time (the sandbox cannot
                       import them, but it must not hand-copy them either).
 """
-
-# The only imports this carrier may have: a clock, a digest and math. All are
-# pure computation -- no file, no socket, no process. They used to be MISSING,
-# which made the published artifact raise NameError on the first handlebar
-# while all six build gates stayed green: g7 (load smoke) now exists precisely
-# because of that shape, and these lines are what it guards.
-# RULE-MATH-20261112: `math` was missing AGAIN in a different shape -- the
-# ported rule bodies inlined by the builder (rules_factor.py lineage) call
-# math.log/math.sqrt, but the inline delivers bodies, not imports, so every
-# factor_composite / pattern_template call raised NameError and the whole
-# ported-rule layer went silent on the box (live 2026-11-12). One import here
+# The only imports this carrier may have: a clock, a digest and math. All are pure computation -- no file, no socket, no process. They used to be MISSING,
+# which made the published artifact raise NameError on the first handlebar while all six build gates stayed green: g7 (load smoke) now exists precisely
+# because of that shape, and these lines are what it guards. RULE-MATH-20261112: `math` was missing AGAIN in a different shape -- the
+# ported rule bodies inlined by the builder (rules_factor.py lineage) call math.log/math.sqrt, but the inline delivers bodies, not imports, so every
+# factor_composite / pattern_template call raised NameError and the whole ported-rule layer went silent on the box (live 2026-11-12). One import here
 # covers every inlined body; the sandbox cannot import modules itself.
 from datetime import datetime, timedelta, timezone
 import hashlib
 import math
 import time
-
-# SELL-OBS-HOTRELOAD 2026-12-18: protocol/IO boundaries of the sell_obs
-# snapshot line. They are NOT trading thresholds, so they live here as module
+# SELL-OBS-HOTRELOAD 2026-12-18: protocol/IO boundaries of the sell_obs snapshot line. They are NOT trading thresholds, so they live here as module
 # constants instead of going through the carrier knob chain.
 _SELL_OBS_SNAP_PREFIX = "SELL_OBS_SNAP v=1 "
 _SELL_OBS_SNAP_V2_PREFIX = "SELL_OBS_SNAP v=2 "
@@ -75,53 +66,40 @@ _SELL_OBS_SNAP_MAX_ENTRIES = 64
 _SELL_OBS_SNAP_MAX_CHARS = 4096
 _SELL_OBS_SNAP_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 _SELL_OBS_SNAP_ASCII = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
-
-# RULE-SHADOW-HITS-CLOUD 2026-12-27: protocol constants for the cloud
-# collection marker. Observation only; no imports/IO in the sandbox.
+# RULE-SHADOW-HITS-CLOUD 2026-12-27: protocol constants for the cloud collection marker. Observation only; no imports/IO in the sandbox.
 _RULE_SHADOW_HITS_PREFIX = "RULE_SHADOW_HITS v=1 "
 _RULE_SHADOW_HITS_MAX_RULES = 16
 _RULE_SHADOW_HITS_MAX_CODES = 6
 _RULE_SHADOW_HITS_MAX_CHARS = 2048
 _RULE_SHADOW_HITS_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
 _RULE_SHADOW_HITS_CODE_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
-
+# LIMIT-DOWN-SEAL-GUARD 2026-12-28: shadow-only observation thresholds (never part of any live sealed/open/unknown decision, never baked params).
+_LIMIT_DOWN_SHADOW_SEAL_AMT_YUAN = 3000000.0
+_LIMIT_DOWN_SHADOW_FLOAT_PCT = 0.5
+_LIMIT_DOWN_SHADOW_AMT_RATIO = 0.10
 # ==== BAKED PARAMS BEGIN ====
 STRATEGY_VERSION = "v00-00000000"
 PARAMS = {}
 # ==== BAKED PARAMS END ====
-
 # ==== STATUS VOCAB BEGIN ====
 # Generated from the gateway's own tables; the sandbox cannot import them.
 XT_STATUS_CODES = {}
 TERMINAL_STATUSES = ()
 # ==== STATUS VOCAB END ====
-
 # ==== SHARED CODE BEGIN ====
 # ==== SHARED CODE END ====
-
-
 # ==== PORTED RULES BEGIN ====
-# The ported rule modules are inlined here by scripts/build_local_executor.py.
-# A built-in strategy is one file with no import statement available, so the
-# bodies -- not an import -- are the only correct delivery, and the builder
-# refuses the build when a module named in params is missing on disk (a strategy
+# The ported rule modules are inlined here by scripts/build_local_executor.py. A built-in strategy is one file with no import statement available, so the
+# bodies -- not an import -- are the only correct delivery, and the builder refuses the build when a module named in params is missing on disk (a strategy
 # that silently runs with half its rules is worse than one that fails to load).
 _PORTED_RULES = {}
 _PORTED_INLINE = {}
-# Knob ledger (module -> params keys that module declares it reads), baked by the
-# builder from each module's own *_PARAM_KEYS list. The build refuses to publish
-# while a declared knob has no value in PARAMS: a rule that cannot read its
-# threshold is not "quiet today", it raises on the first call that reaches it.
+# Knob ledger (module -> params keys that module declares it reads), baked by the builder from each module's own *_PARAM_KEYS list. The build refuses to publish
+# while a declared knob has no value in PARAMS: a rule that cannot read its threshold is not "quiet today", it raises on the first call that reaches it.
 _PORTED_KNOBS = {}
-# ==== PORTED RULES END ====
-
-
-# ---------------------------------------------------------------------------
-# SANDBOX ADAPTER: counter access, the round loop, and the QMT entry points.
-# ---------------------------------------------------------------------------
-
-# In-process memory only. It is a CACHE, never the source of truth: everything
-# in here is rebuilt from the counter on every round, and a restart simply
+# ==== PORTED RULES END ==== ---------------------------------------------------------------------------
+# SANDBOX ADAPTER: counter access, the round loop, and the QMT entry points. ---------------------------------------------------------------------------
+# In-process memory only. It is a CACHE, never the source of truth: everything in here is rebuilt from the counter on every round, and a restart simply
 # loses the cache (the counter is what proves what was already sent).
 _STATE = {
     "acct": "",
@@ -131,10 +109,8 @@ _STATE = {
     "ops": [],          # [epoch, ...] of place/cancel attempts this session
     "cancel_tried": [],  # order ids already cancelled this session (see below)
     "warned": {},
-    # 2026-11-10 rebuild (PLAN_CARRIER_RISK_REBUILD section 1.3): the counter
-    # ORDER table alone is a SECONDS-late idempotency source, which is how the
-    # same intent was re-sent in the open window. Every successful place now
-    # registers HERE immediately, and buys are deduped per (day, symbol) too:
+    # 2026-11-10 rebuild (PLAN_CARRIER_RISK_REBUILD section 1.3): the counter ORDER table alone is a SECONDS-late idempotency source, which is how the
+    # same intent was re-sent in the open window. Every successful place now registers HERE immediately, and buys are deduped per (day, symbol) too:
     # one buy intent per symbol per day, regardless of short code.
     "sent": set(),       # {(day, symbol, short_code), ...} placed this session
     "buy_intents": set(),  # {(day, symbol), ...} buy intents sent this session
@@ -142,75 +118,62 @@ _STATE = {
     "buy_seen": {},      # {symbol: [epoch, ...]} Q1 confirm-window rounds
     "buy_seen_day": "",
     "buy_intent": {},    # {symbol: "new"|"add"|"both"} shared buy-side intent
-    # SELL-BASIS-FREEZE 2026-11-23: {symbol: {"day", "cost", "qty"}}. The counter
-    # re-costs the REMAINING shares after every sell (it folds the realized loss
-    # into them), so the -4% trim itself moves the -7% clear line. The ladder
-    # measures against the cost we actually paid; a reduce freezes it.
+    # SELL-BASIS-FREEZE 2026-11-23: {symbol: {"day", "cost", "qty"}}. The counter re-costs the REMAINING shares after every sell (it folds the realized loss
+    # into them), so the -4% trim itself moves the -7% clear line. The ladder measures against the cost we actually paid; a reduce freezes it.
     "basis": {},
     "basis_day": "",
-    # SELL-OBS-WINDOW 2026-11-23: {(day, symbol, kind): {"since", "rounds"}}.
-    # A sell trigger must hold for N rounds and S seconds before firing; the
+    # SELL-OBS-WINDOW 2026-11-23: {(day, symbol, kind): {"since", "rounds"}}. A sell trigger must hold for N rounds and S seconds before firing; the
     # dict resets on day change so no clock survives overnight.
     "sell_obs": {},
     "sell_obs_day": "",
-    # SELL-OBS-HOTRELOAD 2026-12-18: ephemeral snapshot bookkeeping. These three
-    # keys are process-local only and are never persisted or sent to the cloud.
+    # SELL-OBS-HOTRELOAD 2026-12-18: ephemeral snapshot bookkeeping. These three keys are process-local only and are never persisted or sent to the cloud.
     "sell_obs_restore_day": "",
     "sell_obs_snap_body": "",
     "sell_obs_snap_at": 0.0,
     "sell_obs_snap_emitted": False,
-    # BUY-RETRY-GATE 2026-11-23: {(day, symbol): {"n": attempts, "price": last
-    # limit}}. A cancelled-unfilled buy may be re-sent, but only at a lower price
-    # and only `buy_retry_max_per_day` times (see _buy_retry_gate). Deliberately
-    # NOT released by _reconcile_session_intents: the cancel must reopen the
-    # intent, it must not reopen the same-price loop. This dict is only the
-    # in-process half; the counter's own today rows are merged in on every check
+    # BUY-RETRY-GATE 2026-11-23: {(day, symbol): {"n": attempts, "price": last limit}}. A cancelled-unfilled buy may be re-sent, but only at a lower price
+    # and only `buy_retry_max_per_day` times (see _buy_retry_gate). Deliberately NOT released by _reconcile_session_intents: the cancel must reopen the
+    # intent, it must not reopen the same-price loop. This dict is only the in-process half; the counter's own today rows are merged in on every check
     # (_buy_retry_counter), so a carrier reload cannot reset the count.
     "buy_tries": {},
     "buy_tries_day": "",
-    # 2026-11-26 P1: {(day, symbol): {"qty", "price", "short", "at"}}. Written
-    # the instant a strategic buy is accepted, released only on counter proof.
-    # The ORDER table lags by seconds AND can show a row with no size, so it
-    # cannot be the only source; session memory alone cannot survive a reload.
-    # The merge takes the MAX of the two per symbol (never the sum -- they
-    # describe the same ticket).
+    # 2026-11-26 P1: {(day, symbol): {"qty", "price", "short", "at"}}. Written the instant a strategic buy is accepted, released only on counter proof.
+    # The ORDER table lags by seconds AND can show a row with no size, so it cannot be the only source; session memory alone cannot survive a reload.
+    # The merge takes the MAX of the two per symbol (never the sum -- they describe the same ticket).
     "open_buys": {},
     "open_buys_day": "",
     # SIDE-POLICY: {(day, symbol, rule_id): [(epoch, score)]}; only scored left rules qualify.
     "side_left_seen": {},
     "side_policy_last": {},
-    # SIGNAL-WATCH 2026-12-16: this round's liveness. shorts/sides/sell_syms are
-    # the round snapshot, sig_last is "last computed" (the gone criterion needs
+    # SIGNAL-WATCH 2026-12-16: this round's liveness. shorts/sides/sell_syms are the round snapshot, sig_last is "last computed" (the gone criterion needs
     # it). Day change resets the whole block.
     "live": {"day": "", "at": 0.0, "shorts": set(), "sides": {},
              "sell_syms": set(), "buy_syms": set(), "priced": 0},
-    # T P0 (2026-12-19): same-day terminal states for T rounds, process-local.
-    # {round_id: {"terminal": ..., "reason": ..., "day": ...}}; cleared on the
+    # T P0 (2026-12-19): same-day terminal states for T rounds, process-local. {round_id: {"terminal": ..., "reason": ..., "day": ...}}; cleared on the
     # day rollover so no terminal state can survive overnight. Never persisted.
     "t_sealed": {},
     "t_sealed_day": "",
     "sig_last": {},       # {(day, short_code): epoch}
     "short_side": {},     # {(day, short_code): "buy"/"sell"} -- direction at send time
-    # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: same-day stop/trim placement memory
-    # {(day, bare_symbol), ...}. Written only after a successful SL/RD placement;
+    # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: same-day stop/trim placement memory {(day, bare_symbol), ...}. Written only after a successful SL/RD placement;
     # blocks same-day new/add re-entry (t_leg exempt), cleared naturally by day key.
     "stop_fired": set(),
-    # DRAGON-UPSTOP-FIX 2026-12-17: per-day instrument board cache. board_meta
-    # maps symbol -> {"up": float|None, "down": float|None, "name": str}; a
-    # failed read is cached as that empty shape (negative cache) so the API is
-    # not retried every round. A new trade day clears the whole cache.
+    # DRAGON-UPSTOP-FIX 2026-12-17: per-day instrument board cache. board_meta maps symbol -> {"up": float|None, "down": float|None, "name": str}; a
+    # failed read is cached as that empty shape (negative cache) so the API is not retried every round. A new trade day clears the whole cache.
     "board_day": "",
     "board_meta": {},
-    # VWAP-PULLBACK-DYNAMIC 2026-12-21: curve cache keyed by day|symbol|scale
-    # (negative entries included) and per-day/short/source trace throttle set.
+    # VWAP-PULLBACK-DYNAMIC 2026-12-21: curve cache keyed by day|symbol|scale (negative entries included) and per-day/short/source trace throttle set.
     "vwap_pullback_curves": {},
     "vwap_pullback_logged": set(),
-    # VWAP-PULLBACK-SHARED 2026-12-22: per-day read-only _hist_bars cache
-    # {"day": YYYYMMDD, "items": {symbol: payload_or_None}}.
+    # VWAP-PULLBACK-SHARED 2026-12-22: per-day read-only _hist_bars cache {"day": YYYYMMDD, "items": {symbol: payload_or_None}}.
     "hist_bars_cache": {},
+    # LIMIT-DOWN-SEAL-GUARD 2026-12-28: in-process only seal state keyed (day, bare_symbol) -> {"sealed": bool, "at": epoch, "down": float}.
+    "limit_down_seal": {},
+    "limit_down_seal_day": "",
+    # shadow-only observation counters, reset by UTC+8 day key.
+    "limit_down_shadow": {"day": "", "eval": 0, "sealed": 0, "strong": 0,
+                          "unsealed": 0},
 }
-
-
 def _log(text):
     """Write one line to the terminal's own output window.
 
@@ -219,24 +182,16 @@ def _log(text):
     else into '?' (this exact failure ate two hours on 2026-11-02).
     """
     print("[local_strategy] %s" % (text,))
-
-
 def _warn_once(key, text):
     if _STATE["warned"].get(key):
         return
     _STATE["warned"][key] = True
     _log("WARN %s" % (text,))
-
-
-# The four functions the terminal injects for trading, resolved ONCE through
-# bare names. Deliberately no getattr-by-variable and no globals() lookup: the
+# The four functions the terminal injects for trading, resolved ONCE through bare names. Deliberately no getattr-by-variable and no globals() lookup: the
 # build gate (and the person reviewing a file that spends money) must see every
 # external name this strategy can call, spelled out. A missing one is recorded
-# as None and every caller then declines to act -- "not available" is never
-# reported as "no orders to place".
+# as None and every caller then declines to act -- "not available" is never reported as "no orders to place".
 _SANDBOX_FNS = {}
-
-
 def _resolve_sandbox_fns():
     if _SANDBOX_FNS:
         return _SANDBOX_FNS
@@ -259,42 +214,26 @@ def _resolve_sandbox_fns():
     except NameError:
         pass
     return _SANDBOX_FNS
-
-
 def _fn(key):
     """Return one injected sandbox function, or None when this build lacks it."""
     _resolve_sandbox_fns()
     found = _SANDBOX_FNS.get(key)
     return found if callable(found) else None
-
-
-# The sandbox has no file and no socket, so the funding account id can only
-# arrive from the client itself (get_account) or be baked into PARAMS by the
-# brain-side build (2026-11-09: this QMT build exposes NO get_account, and the
-# retired bridge took its id from a config file the sandbox is forbidden to
-# read -- so the baked PARAMS entry is the only reliable path).
-#
-# A candidate is not guessed, it is PROVEN: the pair (account, type) is accepted
-# only when the ACCOUNT table returns a real asset row for it -- the bridge's
-# own proof on this box (2026-09-11: rows=1). An empty table proves NOTHING: a
-# wrong account id reads empty exactly like a right one, and an empty ORDER
-# table of a wrong account is indistinguishable from "nothing sent today",
-# which is the double-order hazard this resolution exists to close. So a
-# candidate that cannot be proven is REJECTED, not defaulted.
+# The sandbox has no file and no socket, so the funding account id can only arrive from the client itself (get_account) or be baked into PARAMS by the
+# brain-side build (2026-11-09: this QMT build exposes NO get_account, and the retired bridge took its id from a config file the sandbox is forbidden to
+# read -- so the baked PARAMS entry is the only reliable path). A candidate is not guessed, it is PROVEN: the pair (account, type) is accepted
+# only when the ACCOUNT table returns a real asset row for it -- the bridge's own proof on this box (2026-09-11: rows=1). An empty table proves NOTHING: a
+# wrong account id reads empty exactly like a right one, and an empty ORDER table of a wrong account is indistinguishable from "nothing sent today",
+# which is the double-order hazard this resolution exists to close. So a candidate that cannot be proven is REJECTED, not defaulted.
 _ACCT_TYPES = ("STOCK", "stock", "8", "10")
-
-
 def _account_candidates():
     """Ordered candidate funding account ids, best guess first."""
     cands = []
-
     def _add(value):
         value = str(value or "").strip()
-        # "__ACCOUNT__" is the unfilled placeholder: it is a literal that would
-        # only ever make the counter calls fail, so it is not a candidate.
+        # "__ACCOUNT__" is the unfilled placeholder: it is a literal that would only ever make the counter calls fail, so it is not a candidate.
         if value and not value.startswith("__") and value not in cands:
             cands.append(value)
-
     # 1) what the client itself reports for this session (absent on this build)
     getter = _fn("get_account")
     if getter:
@@ -310,8 +249,6 @@ def _account_candidates():
     # 2) the account baked into PARAMS by the brain-side build
     _add(PARAMS.get("account", ""))
     return cands
-
-
 def _probe_account(cand, atype):
     """True when this (account, type) pair reads a REAL asset row."""
     gtdd = _fn("get_trade_detail_data")
@@ -322,8 +259,6 @@ def _probe_account(cand, atype):
     except Exception:
         return False
     return bool(rows)
-
-
 def _account():
     """Resolve the funding account id AND its account type; cache on SUCCESS only.
 
@@ -341,16 +276,13 @@ def _account():
             _STATE["acct"] = cand
             _STATE["acct_type"] = atype
             _STATE["acct_ok"] = True
-            # Only the tail is logged: the full account id is the box's
-            # business and does not belong in a log pane.
+            # Only the tail is logged: the full account id is the box's business and does not belong in a log pane.
             _log("account=resolved tail=%s type=%s" % (cand[-4:], atype))
             return cand
     _warn_once("no_acct_proof", "no candidate account reads a real asset row "
                "(candidates=%d); counter tables stay unreadable" %
                len(_account_candidates()))
     return ""
-
-
 def _counter_rows(table):
     """Read one counter table -> list of raw rows, or None when unreadable.
 
@@ -365,8 +297,7 @@ def _counter_rows(table):
         return None
     acct = _account()
     if not acct:
-        # The diagnosis itself (why no candidate was provable) is what
-        # _account() already warned once; repeating it here would only
+        # The diagnosis itself (why no candidate was provable) is what _account() already warned once; repeating it here would only
         # duplicate the line every round.
         return None
     kinds = [_STATE["acct_type"]] if _STATE["acct_type"] else ["stock", "STOCK", "8", "10"]
@@ -380,8 +311,6 @@ def _counter_rows(table):
         _STATE["acct_type"] = kind
         return list(rows)
     return None
-
-
 def _pick(*values):
     """Return the first value that is actually there (None when none is).
 
@@ -394,13 +323,9 @@ def _pick(*values):
         if value not in (None, ""):
             return value
     return None
-
-
 def _digits(value):
     """Keep only ASCII digits of a string (no regex, sandbox-allowed)."""
     return "".join(ch for ch in str(value) if ch.isdigit())
-
-
 def _order_submit_epoch(item):
     """Submit time of one order as epoch SECONDS, or None (unknown => never stale).
 
@@ -443,16 +368,12 @@ def _order_submit_epoch(item):
     now_sod = (now + 28800.0) % 86400.0
     midnight = now - now_sod
     return midnight + float(order_sod)
-
-
 def _int_or(value, default=None):
     """int(value) or default on TypeError/ValueError/None (never raises)."""
     try:
         return int(value)
     except (TypeError, ValueError):
         return default
-
-
 def _order_side(item, op_buy=23, op_sell=24):
     """One ORDER row's side: "buy" / "sell" / "" when unproven.
 
@@ -492,8 +413,6 @@ def _order_side(item, op_buy=23, op_sell=24):
     if otype in (24, 1102) or (otype is not None and otype == op_sell):
         return "sell"
     return ""
-
-
 def _live_orders():
     """Today's OWN live orders, normalised -> (rows, ok).
 
@@ -532,21 +451,13 @@ def _live_orders():
             continue
         status, terminal = normalize_order_status(
             _pick(getattr(item, "m_nOrderStatus", None), getattr(item, "order_status", None)), codes, TERMINAL_STATUSES)
-        # 2026-11-19 P0 (live proof, second half): the field families here must
-        # match the ONE build that has actually traded this account for months --
-        # qmt_bridge_strategy.py:707-715. It reads
-        #     qty    m_nOrderVolume / order_volume / volume
-        #     filled m_nVolumeTraded / traded_volume / filled_volume
-        #     price  m_dOrderPrice / m_dPrice / price
-        # This file asked m_nTradedVolume (not a field on this counter) and
-        # m_dLimitPrice. Both came back 0, which is not a harmless readout: a
-        # FILLED order then looks exactly like "terminal with zero fill"
-        # (cancel_like), so (a) it is dropped from counter_codes and the same
-        # short code is re-bought as soon as session memory resets, and (b) its
-        # money never counts against the day budget. Observed live: 10:01
-        # FC000034/FC000690 filled 900/1700, then the 10:45 restart re-sent the
-        # same two names at 10:46 (100/300) because the filled rows looked
-        # cancelled. Fail direction is deliberately "unfilled": an unreadable
+        # 2026-11-19 P0 (live proof, second half): the field families here must match the ONE build that has actually traded this account for months --
+        # qmt_bridge_strategy.py:707-715. It reads qty    m_nOrderVolume / order_volume / volume filled m_nVolumeTraded / traded_volume / filled_volume
+        #     price  m_dOrderPrice / m_dPrice / price This file asked m_nTradedVolume (not a field on this counter) and
+        # m_dLimitPrice. Both came back 0, which is not a harmless readout: a FILLED order then looks exactly like "terminal with zero fill"
+        # (cancel_like), so (a) it is dropped from counter_codes and the same short code is re-bought as soon as session memory resets, and (b) its
+        # money never counts against the day budget. Observed live: 10:01 FC000034/FC000690 filled 900/1700, then the 10:45 restart re-sent the
+        # same two names at 10:46 (100/300) because the filled rows looked cancelled. Fail direction is deliberately "unfilled": an unreadable
         # traded count reserves money it may not need, never spends it twice.
         traded = _to_float(_pick(getattr(item, "m_nVolumeTraded", None),
                                  getattr(item, "traded_volume", None),
@@ -569,20 +480,16 @@ def _live_orders():
             "qty": qty,
             "traded": traded,
             "price": price,
-            # 2026-11-26 P0: a freshly accepted order shows up in the ORDER
-            # table BEFORE its size fields are populated (live: 000009 at
-            # 09:32:44 had a row but reserved nothing). "Read as 0" and "not
-            # filled in yet" are the same shape here, and treating it as 0 is
-            # the fail-OPEN direction: the next signal then spends the same
-            # money. Mark it instead of letting the consumer guess.
+            # 2026-11-26 P0: a freshly accepted order shows up in the ORDER table BEFORE its size fields are populated (live: 000009 at
+            # 09:32:44 had a row but reserved nothing). "Read as 0" and "not filled in yet" are the same shape here, and treating it as 0 is
+            # the fail-OPEN direction: the next signal then spends the same money. Mark it instead of letting the consumer guess.
             "size_unknown": bool(qty <= 0.0 or price <= 0.0),
             "order_time": _order_submit_epoch(item),
             "cancel_like": bool(terminal and traded <= 0.0),
         })
     _STATE["order_kept"] = len(out)
     if raw and out and any(row["size_unknown"] for row in out):
-        # 2026-11-26 P0: `kept>0` does NOT mean the sizes are readable. Print
-        # the candidate field families once so the next build is a grep.
+        # 2026-11-26 P0: `kept>0` does NOT mean the sizes are readable. Print the candidate field families once so the next build is a grep.
         first = raw[0]
         _warn_once("order_size_drift",
                    "ORDER row size unreadable: qty=%s/%s/%s price=%s/%s/%s/%s status=%s" % (
@@ -595,10 +502,8 @@ def _live_orders():
                        repr(getattr(first, "price", None)),
                        repr(getattr(first, "m_nOrderStatus", None))))
     if raw and not out:
-        # raw rows but not one carries our wire remark: a field-name drift, not
-        # an empty table. Print the candidate values once (literal attributes
-        # only -- build gate g2 forbids dir()/getattr-with-a-variable) so the
-        # next build is a grep instead of another guess.
+        # raw rows but not one carries our wire remark: a field-name drift, not an empty table. Print the candidate values once (literal attributes
+        # only -- build gate g2 forbids dir()/getattr-with-a-variable) so the next build is a grep instead of another guess.
         first = raw[0]
         _warn_once("order_remark_drift",
                    "ORDER table has %d rows but no remark parsed: m_strRemark=%s "
@@ -611,15 +516,11 @@ def _live_orders():
                        repr(_pick(getattr(first, "m_nOrderStatus", None),
                                   getattr(first, "order_status", None)))))
     return out, True
-
-
 def _to_float(value, default):
     try:
         return float(value)
     except (TypeError, ValueError):
         return default
-
-
 def _t_equity_basis_src(total, macro, stale_sec):
     """F7 2026-11-25: T cap-base equity AND which leg produced it -> (value, src).
 
@@ -665,13 +566,9 @@ def _t_equity_basis_src(total, macro, stale_sec):
         _warn_once("t_equity_baked_stale", "baked total_asset is stale: fail closed")
         return None, "none"
     return baked, "baked"
-
-
 def _t_equity_basis(total, macro, stale_sec):
     """Value-only face of `_t_equity_basis_src` (the 2026-11-17 callers)."""
     return _t_equity_basis_src(total, macro, stale_sec)[0]
-
-
 def _positions():
     """{symbol: {qty, cost, can_use, market_value}} or None when unreadable.
 
@@ -698,8 +595,6 @@ def _positions():
                                             getattr(item, "market_value", None)), 0.0),
         }
     return out
-
-
 def _deals():
     """Today's fills from the DEAL table, or None when unreadable.
 
@@ -733,8 +628,6 @@ def _deals():
             side = ""
         out.append({"symbol": symbol, "side": side, "price": price, "qty": qty, "amount": amount})
     return out
-
-
 def _vwap_of(tick):
     """Session VWAP approximated from the tick's cumulative amount/volume.
 
@@ -753,12 +646,9 @@ def _vwap_of(tick):
         return None, "vwap_missing"
     if vwap < last * float(PARAMS.get("vwap_sanity_lo", 0.5)) or \
             vwap > last * float(PARAMS.get("vwap_sanity_hi", 2.0)):
-        # 2026-11-11 owner: consecutive vwap_suspect in round_skips. QMT builds
-        # disagree on amount/volume units (volume in lots vs shares, amount in
-        # yuan vs wan). Data-driven unit auto-correction: divide by each baked
-        # candidate and accept ONLY the value that lands inside the same sanity
-        # band (the existing gate arbitrates; nothing is invented). If none
-        # lands, keep suspect (fail-closed). Candidates come from PARAMS.
+        # 2026-11-11 owner: consecutive vwap_suspect in round_skips. QMT builds disagree on amount/volume units (volume in lots vs shares, amount in
+        # yuan vs wan). Data-driven unit auto-correction: divide by each baked candidate and accept ONLY the value that lands inside the same sanity
+        # band (the existing gate arbitrates; nothing is invented). If none lands, keep suspect (fail-closed). Candidates come from PARAMS.
         for mult in PARAMS.get("vwap_unit_candidates") or []:
             try:
                 corrected = vwap / float(mult)
@@ -769,8 +659,6 @@ def _vwap_of(tick):
                 return corrected, ""
         return None, "vwap_suspect"
     return vwap, ""
-
-
 def _risk_reason(symbol):
     """Reject reason when the symbol carries a baked risk tag, else "".
 
@@ -787,8 +675,6 @@ def _risk_reason(symbol):
         if str(entry).split(".")[0] == head:
             return "llm_bearish"
     return ""
-
-
 def _buy_confirm_note_intent(symbol, intent):
     """Merge the observed buy intent for `symbol` (new/add/both only)."""
     text = str(intent or "")
@@ -803,8 +689,6 @@ def _buy_confirm_note_intent(symbol, intent):
         book[symbol] = text
     else:
         book[symbol] = "both"
-
-
 def _buy_confirm_record(symbol, now_ts):
     """Q1 confirm window, observation half: append one timestamp when allowed.
 
@@ -815,31 +699,22 @@ def _buy_confirm_record(symbol, now_ts):
     while the confirmation gate only reads the verdict.
     """
     gap = float(PARAMS.get("buy_confirm_min_gap_sec", 60))
-    # 2026-11-26 P2: a ROUND count is not a TIME span. With rounds=2/gap=60 the
-    # window closed at 60 s, and 002009 was bought at 14.01 on the second
-    # observation of a 40-second-old signal. Require both: N observations AND a
-    # real span of at least `span` seconds.
+    # 2026-11-26 P2: a ROUND count is not a TIME span. With rounds=2/gap=60 the window closed at 60 s, and 002009 was bought at 14.01 on the second
+    # observation of a 40-second-old signal. Require both: N observations AND a real span of at least `span` seconds.
     span = _to_float(PARAMS.get("buy_confirm_min_span_sec"), None)
     reset = _to_float(PARAMS.get("buy_confirm_reset_sec"), None)
     if span is None or reset is None or span <= 0.0 or reset <= 0.0:
-        # A missing knob must not silently restore the 60-second window that
-        # put 14.01 on the book -- refuse and say so.
+        # A missing knob must not silently restore the 60-second window that put 14.01 on the book -- refuse and say so.
         _warn_once("buy_confirm_span", "buy_confirm_min_span_sec/reset_sec missing: buys refused")
         return False, "buy_confirm_span_missing"
     seen = _STATE["buy_seen"].setdefault(symbol, [])
-    # CONFIRM-FIX-20261112: the old code appended EVERY round's timestamp, so
-    # with the ~6s round cadence the last two observations were always ~6s
-    # apart and gap=60 could never pass -- 67 live intents sat in
-    # confirm_gap_pending forever (14:17 box log). Fixed: only record an
-    # observation once the gap since the LAST RECORDED one has elapsed; each
-    # recorded observation then advances the count.
-    # 2026-11-26 P2: the signal dropped off the candidate list -- an old
-    # observation is not "persistent observation", so the window restarts
-    # instead of counting. This check MUST come before the gap check or a
-    # restart reads as "gap pending" and the log lies about why.
+    # CONFIRM-FIX-20261112: the old code appended EVERY round's timestamp, so with the ~6s round cadence the last two observations were always ~6s
+    # apart and gap=60 could never pass -- 67 live intents sat in confirm_gap_pending forever (14:17 box log). Fixed: only record an
+    # observation once the gap since the LAST RECORDED one has elapsed; each recorded observation then advances the count.
+    # 2026-11-26 P2: the signal dropped off the candidate list -- an old observation is not "persistent observation", so the window restarts
+    # instead of counting. This check MUST come before the gap check or a restart reads as "gap pending" and the log lies about why.
     if PARAMS.get("buy_confirm_monotonic_enabled"):
-        # monotonic path: new/add share one list; reverse signals never clear
-        # it (they are recorded early too), only a real > reset gap restarts.
+        # monotonic path: new/add share one list; reverse signals never clear it (they are recorded early too), only a real > reset gap restarts.
         if seen and now_ts - seen[-1] > reset:
             del seen[:]
             _STATE.setdefault("buy_intent", {}).pop(symbol, None)
@@ -847,8 +722,7 @@ def _buy_confirm_record(symbol, now_ts):
         if seen and now_ts - seen[-1] < gap:
             return False, "confirm_gap_pending"
         seen.append(now_ts)
-        # 2026-11-26 P2: the old `del seen[:-rounds]` kept exactly two stamps, so
-        # seen[-1]-seen[0] was always one gap and the span could never be reached.
+        # 2026-11-26 P2: the old `del seen[:-rounds]` kept exactly two stamps, so seen[-1]-seen[0] was always one gap and the span could never be reached.
         # Keep everything inside the reset window instead.
         keep_from = now_ts - (reset + span)
         seen[:] = [t for t in seen if t >= keep_from]
@@ -859,14 +733,11 @@ def _buy_confirm_record(symbol, now_ts):
     if seen and now_ts - seen[-1] < gap:
         return False, "confirm_gap_pending"
     seen.append(now_ts)
-    # 2026-11-26 P2: the old `del seen[:-rounds]` kept exactly two stamps, so
-    # seen[-1]-seen[0] was always one gap and the span could never be reached.
+    # 2026-11-26 P2: the old `del seen[:-rounds]` kept exactly two stamps, so seen[-1]-seen[0] was always one gap and the span could never be reached.
     # Keep everything inside the reset window instead.
     keep_from = now_ts - (reset + span)
     seen[:] = [t for t in seen if t >= keep_from]
     return True, ""
-
-
 def _buy_confirm_verdict(symbol, now_ts):
     """Q1 confirm window, verdict half: rounds + real span on recorded stamps."""
     rounds = int(PARAMS.get("buy_confirm_rounds", 2))
@@ -884,8 +755,6 @@ def _buy_confirm_verdict(symbol, now_ts):
         # money reasons would be crowded out by this one.
         return False, "confirm_span_%d_of_%d" % (int(elapsed // 30) * 30, int(span))
     return True, ""
-
-
 def _buy_confirmed(symbol, now_ts):
     """Q1 confirm window: a buy needs N observed rounds spaced >= gap seconds.
 
@@ -897,8 +766,6 @@ def _buy_confirmed(symbol, now_ts):
     if not recorded:
         return False, why
     return _buy_confirm_verdict(symbol, now_ts)
-
-
 def _side_left_stable(signal, ctx, now_ts):
     """Require every retained left observation to be strong, stable and fresh."""
     if signal.get("entry_style") != "left":
@@ -913,8 +780,7 @@ def _side_left_stable(signal, ctx, now_ts):
             not day or not symbol or not math.isfinite(score) or
             not math.isfinite(threshold) or not math.isfinite(now_ts)):
         return False
-    # Missing or malformed stability knobs abstain; zero is not a safe default
-    # for a gate that can admit an extra buy in a tighten/bear regime.
+    # Missing or malformed stability knobs abstain; zero is not a safe default for a gate that can admit an extra buy in a tighten/bear regime.
     try:
         rounds_raw = PARAMS.get("side_left_stable_rounds")
         rounds_float = float(rounds_raw)
@@ -946,8 +812,7 @@ def _side_left_stable(signal, ctx, now_ts):
         if (last_ts is None or last_score is None or not math.isfinite(last_ts) or
                 not math.isfinite(last_score) or now_ts < last_ts):
             return False
-        # A stale sequence cannot be revived by one new strong score: doing so
-        # would pair an hours-old high with the current round and grant L2.
+        # A stale sequence cannot be revived by one new strong score: doing so would pair an hours-old high with the current round and grant L2.
         if now_ts - last_ts > freshness:
             return False
         if now_ts - last_ts < gap:
@@ -976,8 +841,6 @@ def _side_left_stable(signal, ctx, now_ts):
                 return False
     latest_ts = _to_float(seen[-1][0], None)
     return latest_ts is not None and math.isfinite(latest_ts) and now_ts - latest_ts <= freshness
-
-
 def _go_admitted(kind, rule_id=""):
     """Runtime whitelist check, wired from run_round (GO-ADMIT-WIRING 2026-11-18).
 
@@ -1010,8 +873,6 @@ def _go_admitted(kind, rule_id=""):
         return bool(rule_strategy_admit(PARAMS, go_id))
     except Exception:  # noqa: BLE001 - an unreadable whitelist refuses, never admits
         return False
-
-
 def _intent_of(signal, held_qty):
     """Explicit intent tag (owner 11:05 ruling -- never inferred from size).
 
@@ -1026,8 +887,6 @@ def _intent_of(signal, held_qty):
     if (held_qty or 0.0) > 0.0:
         return "add"
     return "new"
-
-
 def _pyramid_add_ok(params, ctx, day, symbol):
     """B1 (2026-12-18): True when this add is an armed pyramid add."""
     if not params.get("add_pyramid_enabled"):
@@ -1047,8 +906,6 @@ def _pyramid_add_ok(params, ctx, day, symbol):
         return False
     pnl_pct = (last - cost) / cost * 100.0
     return pnl_pct >= arm
-
-
 def _basis_of(symbol, day, cost, qty):
     """Frozen per-day cost basis for the stop/reduce/take-profit ladder.
 
@@ -1084,8 +941,6 @@ def _basis_of(symbol, day, cost, qty):
         return cur["cost"]
     cur["qty"] = qty
     return cur["cost"]
-
-
 def _sell_obs_clear(day, symbol, kind, last=None):
     """Reset one trigger clock: only a move back above the line by reset_buffer
 clears it, so oscillation around the line no longer restarts the countdown.
@@ -1114,8 +969,6 @@ clears it, so oscillation around the line no longer restarts the countdown.
         return
     if float(last) > float(line) * (1.0 + buffer_pct / 100.0):
         obs.pop(key, None)
-
-
 def _sell_obs_snapshot_encode(day, now_ts):
     """Encode today's sell_obs entries as one stable ASCII protocol line.
 
@@ -1136,6 +989,7 @@ def _sell_obs_snapshot_encode(day, now_ts):
     if snap_day and snap_day != day:
         obs = {}
     chunks = []
+    echunks = []
     for key in sorted(obs.keys(), key=lambda item: (item[2], item[1])
                       if isinstance(item, tuple) and len(item) == 3 else ("", "")):
         if not (isinstance(key, tuple) and len(key) == 3):
@@ -1180,7 +1034,12 @@ def _sell_obs_snapshot_encode(day, now_ts):
         if any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in kind) or \
                 any(c not in _SELL_OBS_SNAP_SAFE_CHARS for c in symbol):
             return bad_line
-        chunks.append("e=%s|%s|%s|%s|%s|%s|%s|%s" % ( kind, symbol, since, rounds, low, line_s, first_s, why))
+        chunk = "e=%s|%s|%s|%s|%s|%s|%s|%s" % ( kind, symbol, since, rounds, low, line_s, first_s, why)
+        chunks.append(chunk)
+        anchor = since
+        if raw[4] is not None and float(raw[4]) < anchor:
+            anchor = float(raw[4])
+        echunks.append((chunk, kind, symbol, anchor))
     bchunks = []
     if v2 and PARAMS.get("buy_confirm_monotonic_enabled"):
         buy_seen = _STATE.get("buy_seen")
@@ -1223,24 +1082,38 @@ def _sell_obs_snapshot_encode(day, now_ts):
                 return bad_line
             bchunks.append("b=%s|%s|%s|%s|%s" % ( symbol, first_s, last_s, rounds, intent))
     if v2:
-        if len(chunks) + len(bchunks) > _SELL_OBS_SNAP_MAX_ENTRIES:
-            return over_line
         fields = chunks + bchunks
-        line = _SELL_OBS_SNAP_V2_PREFIX + "day=%s at=%s n=%s" % ( day, int(now_ts), len(fields))
+        line = _SELL_OBS_SNAP_V2_PREFIX + "day=%s at=%s n=%s" % (
+            day, int(now_ts), len(fields))
         if fields:
             line += " " + " ".join(fields)
+        if len(fields) <= _SELL_OBS_SNAP_MAX_ENTRIES and len(line) <= _SELL_OBS_SNAP_MAX_CHARS:
+            return line
+        ordered = [item[0] for item in sorted(echunks, key=lambda item: (
+            0 if item[1] == "stop_loss" else 1 if item[1] == "reduce" else 2,
+            item[1], item[2], item[3]))] + bchunks
+        prefix = _SELL_OBS_SNAP_V2_PREFIX
     else:
-        if len(chunks) > _SELL_OBS_SNAP_MAX_ENTRIES:
-            return over_line
         line = _SELL_OBS_SNAP_PREFIX + "day=%s at=%s n=%s" % (
             day, int(now_ts), len(chunks))
         if chunks:
             line += " " + " ".join(chunks)
-    if len(line) > _SELL_OBS_SNAP_MAX_CHARS:
+        if len(chunks) <= _SELL_OBS_SNAP_MAX_ENTRIES and len(line) <= _SELL_OBS_SNAP_MAX_CHARS:
+            return line
+        ordered = [item[0] for item in sorted(echunks, key=lambda item: (
+            0 if item[1] == "stop_loss" else 1 if item[1] == "reduce" else 2,
+            item[1], item[2], item[3]))]
+        prefix = _SELL_OBS_SNAP_PREFIX
+    total = len(ordered)
+    best = ""
+    for k in range(1, min(_SELL_OBS_SNAP_MAX_ENTRIES, total) + 1):
+        cand = prefix + "day=%s at=%s n=%s %s more=%d" % (
+            day, int(now_ts), k, " ".join(ordered[:k]), total - k)
+        if len(cand) <= _SELL_OBS_SNAP_MAX_CHARS:
+            best = cand
+    if not best:
         return over_line
-    return line
-
-
+    return best
 def _rule_shadow_hits_encode(day, now_ts, cloud):
     """Encode the hourly shadow-hit summary as one pure ASCII protocol line.
 
@@ -1256,13 +1129,11 @@ def _rule_shadow_hits_encode(day, now_ts, cloud):
         return ""
     if total <= 0:
         return ""
-
     def _safe(value, allowed):
         text = str(value or "")
         if not text or any(ch not in allowed for ch in text):
             return "-"
         return text
-
     raw_codes = cloud.get("codes")
     codes = []
     if isinstance(raw_codes, (list, tuple)):
@@ -1273,7 +1144,6 @@ def _rule_shadow_hits_encode(day, now_ts, cloud):
             if len(codes) >= _RULE_SHADOW_HITS_MAX_CODES:
                 break
     codes_text = ",".join(codes) if codes else "-"
-
     # RULE-SHADOW-HITS-CLOUD: parse cloud rule-hit counters defensively, skipping malformed entries.
     raw_rules = cloud.get("rules")
     rules = []
@@ -1304,7 +1174,6 @@ def _rule_shadow_hits_encode(day, now_ts, cloud):
         at = int(now_ts)
     except (TypeError, ValueError):
         return ""
-
     def _build(items):
         text = _RULE_SHADOW_HITS_PREFIX + "day=%s at=%d n=%d codes=%s k=%d" % (
             str(day), at, total, codes_text, len(items))
@@ -1313,7 +1182,6 @@ def _rule_shadow_hits_encode(day, now_ts, cloud):
                 "%s|%s|%d" % (kind, rule_id, count)
                 for kind, rule_id, count in items)
         return text + " more=%d" % (base_overflow + initial_len - len(items))
-
     line = _build(shown)
     while len(line) > _RULE_SHADOW_HITS_MAX_CHARS and shown:
         shown = shown[:-1]
@@ -1321,8 +1189,6 @@ def _rule_shadow_hits_encode(day, now_ts, cloud):
     if len(line) > _RULE_SHADOW_HITS_MAX_CHARS:
         return ""
     return line
-
-
 def _sell_obs_snapshot_parse(text):
     """Strictly parse a SELL_OBS_SNAP body. Returns (doc_or_None, reason).
 
@@ -1360,7 +1226,21 @@ def _sell_obs_snapshot_parse(text):
     if not math.isfinite(at) or n < 0:
         return None, "invalid"
     fields = parts[5:]
+    more = 0
+    more_idx = [idx for idx, tok in enumerate(fields) if tok.startswith("more=")]
+    if more_idx:
+        if len(more_idx) != 1 or more_idx[0] != len(fields) - 1:
+            return None, "invalid"
+        more_raw = fields[-1][5:]
+        if not more_raw or any(c < "0" or c > "9" for c in more_raw):
+            return None, "invalid"
+        more = int(more_raw)
+        if more <= 0:
+            return None, "invalid"
+        fields = fields[:-1]
     if len(fields) != n:
+        return None, "invalid"
+    if more > 0 and n == 0:
         return None, "invalid"
     entries = {}
     buys = {}
@@ -1440,9 +1320,7 @@ def _sell_obs_snapshot_parse(text):
             return None, "invalid"
     if len(entries) + len(buys) > _SELL_OBS_SNAP_MAX_ENTRIES:
         return None, "invalid"
-    return {"day": day, "at": at, "entries": entries, "buys": buys}, "ok"
-
-
+    return {"day": day, "at": at, "entries": entries, "buys": buys, "more": more}, "ok"
 def _sell_obs_inherit_risk(day, obs=None):
     """Monotonic path: sync earliest anchor and lowest low between risk siblings."""
     if not PARAMS.get("sell_confirm_monotonic_enabled"):
@@ -1487,8 +1365,6 @@ def _sell_obs_inherit_risk(day, obs=None):
             cur_low = entry.get("low")
             if cur_low is None or float(cur_low) > min_low:
                 entry["low"] = min_low
-
-
 def _sell_obs_restore(day, now_ts, positions):
     """Restore a fresh same-day snapshot once per process/day, fail-closed.
 
@@ -1502,7 +1378,6 @@ def _sell_obs_restore(day, now_ts, positions):
         return
     if positions is None or not isinstance(positions, dict):
         return
-
     def _fail(reason):
         key = (day, reason)
         seen = _STATE.setdefault("sell_obs_restore_fail_seen", set())
@@ -1512,7 +1387,6 @@ def _sell_obs_restore(day, now_ts, positions):
         if key not in seen:
             seen.add(key)
             _log("sell_obs_restore ok=0 reason=%s" % reason)
-
     # P1 restore: validate PARAMS snapshot before advancing the once/day marker.
     text = PARAMS.get("sell_obs_snapshot")
     if not isinstance(text, str) or not text:
@@ -1643,8 +1517,11 @@ def _sell_obs_restore(day, now_ts, positions):
     counters["sell_obs_restore_ok_total"] = int(
         counters.get("sell_obs_restore_ok_total") or 0) + 1
     _log("sell_obs_restore ok=1 n=%s day=%s merged=%s" % (len(merged), day, overlap))
-
-
+    more = int(doc.get("more") or 0)
+    if more > 0:
+        counters["sell_obs_restore_partial_total"] = int(
+            counters.get("sell_obs_restore_partial_total") or 0) + 1
+        _log("sell_obs_restore_partial ok=1 n=%s more=%s" % (len(merged), more))
 def _sell_obs_snapshot_emit(day, now_ts):
     """Emit the current sell_obs state on change, or at half the max age."""
     # Compare the at-independent body to detect change; the emitted line carries the live at.
@@ -1673,8 +1550,6 @@ def _sell_obs_snapshot_emit(day, now_ts):
         counters = _STATE.setdefault("sell_obs_counters", {})
         counters["sell_obs_emit_total"] = int(
             counters.get("sell_obs_emit_total") or 0) + 1
-
-
 def _sell_obs_prune_positions(day, positions):
     """Drop same-day risk clocks for symbols no longer held (qty <= 0).
 
@@ -1704,8 +1579,6 @@ def _sell_obs_prune_positions(day, positions):
             continue
         if qty <= 0.0:
             obs.pop(key, None)
-
-
 def _sell_window_remaining_sec(now):
     """Seconds left in the session_windows window containing `now`, or None.
 
@@ -1744,8 +1617,6 @@ def _sell_window_remaining_sec(now):
         if inside and rem >= 0 and (best is None or rem < best):
             best = rem
     return best
-
-
 def _sell_risk_anchor(day, symbol, kind, now, last):
     """Return (earliest anchor_ts, lowest low) from self/sibling risk entries."""
     obs = _STATE.get("sell_obs") or {}
@@ -1770,8 +1641,6 @@ def _sell_risk_anchor(day, symbol, kind, now, last):
         except (TypeError, ValueError):
             pass
     return anchor, low
-
-
 def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     """In-box sell observation window: a trigger must HOLD before it fires.
 
@@ -1806,14 +1675,11 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     window off with one warning; a missing `sell_confirm_rebound_pct` turns only
     the rebound gate off -- it never silently disables the window).
     """
-    # SELL-EXIT-20261208: per-leg window (flat scalars) with a fallback to the
-    # generic triple; the numbers are exported from carrier_knobs.go only.
+    # SELL-EXIT-20261208: per-leg window (flat scalars) with a fallback to the generic triple; the numbers are exported from carrier_knobs.go only.
     def _win(suffix, default):
         value = PARAMS.get("sell_confirm_" + suffix)
         return default if value is None else value
-
-    # ITEM-1 minute keys. The per-leg key is built from the REAL kind name
-    # (`take_profit_clear`, not `clear`), otherwise the key is baked but no leg
+    # ITEM-1 minute keys. The per-leg key is built from the REAL kind name (`take_profit_clear`, not `clear`), otherwise the key is baked but no leg
     # ever looks it up -- that is exactly how the old `_clear` triple died.
     generic_win = PARAMS.get("sell_confirm_window_min")
     window_min = _win("window_min_" + str(kind), generic_win)
@@ -1827,10 +1693,8 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     cap_cfg = PARAMS.get("sell_confirm_window_cap_min")
     if cap_cfg is None or float(cap_cfg) <= 0:
         cap_cfg = window_min
-    # The 30-minute ceiling is a hard anti-spike invariant; even a bad baked
-    # value cannot push it higher (plan section 2.5 negative lock).
+    # The 30-minute ceiling is a hard anti-spike invariant; even a bad baked value cannot push it higher (plan section 2.5 negative lock).
     cap_min = None if cap_cfg is None else min(float(cap_cfg), 30.0)
-
     # Legacy rounds/secs: still read every call so the rollback path is exact.
     rounds = PARAMS.get("sell_confirm_rounds")
     rounds = _win("rounds_" + str(kind), rounds)
@@ -1845,11 +1709,9 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
                    "sell_confirm_rounds/sec missing: observation window off")
         return True
     if window_min is not None and window_min <= 0.0:
-        # 0 minutes == fire on the first hit (the stop_loss leg is baked as 5
-        # precisely to avoid falling back to this, owner ruling 2026-12-10).
+        # 0 minutes == fire on the first hit (the stop_loss leg is baked as 5 precisely to avoid falling back to this, owner ruling 2026-12-10).
         return True
-    # TP-RISK-20261217: closing-budget reserve. Only the minute-window path is
-    # affected; the legacy rounds/sec rollback path below stays byte-for-byte.
+    # TP-RISK-20261217: closing-budget reserve. Only the minute-window path is affected; the legacy rounds/sec rollback path below stays byte-for-byte.
     req_window_sec = None if window_min is None else window_min * 60.0
     close_forced = False
     reserve_cfg = PARAMS.get("sell_confirm_close_reserve_min")
@@ -1880,8 +1742,7 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
         entry = {"since": now, "rounds": 1, "low": last, "why": "pending",
                  "line": line_now}
         if window_min is not None:
-            # first_hit_at is the anti-spike anchor; bounce resets below must
-            # never clear it (plan section 2.3 B.3).
+            # first_hit_at is the anti-spike anchor; bounce resets below must never clear it (plan section 2.3 B.3).
             entry["first_hit_at"] = anchor if mono else now
         if mono and window_min is not None:
             entry["since"] = anchor
@@ -1920,8 +1781,7 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     if rebound and PARAMS.get("sell_confirm_rebound_pct") is None:
         _warn_once("sell_confirm_rebound_cfg",
                    "sell_confirm_rebound_pct missing: rebound gate off")
-    # first_hit_at survives bounces; fall back to `since` for state created
-    # before this field existed so the cap still has a sane anchor.
+    # first_hit_at survives bounces; fall back to `since` for state created before this field existed so the cap still has a sane anchor.
     first_hit_at = entry.get("first_hit_at")
     if window_min is not None and first_hit_at is None:
         first_hit_at = entry.get("since", now)
@@ -1931,8 +1791,7 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     if reb is None:
         reb = 0.0
     elif float(reb) > 0 and last is not None and low and low > 0:
-        # A bounce restarts the continuous clock but keeps the low AND the
-        # first_hit_at anchor; falling back re-arms it.
+        # A bounce restarts the continuous clock but keeps the low AND the first_hit_at anchor; falling back re-arms it.
         if last >= low * (1.0 + float(reb) / 100.0):
             entry["why"] = "rebound"
             if mono:
@@ -1942,8 +1801,7 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
                 entry["since"] = now
                 entry["rounds"] = 1
                 if capped or close_forced:
-                    # Anti-spike ceiling: bouncing around the line cannot dodge an
-                    # exit past the cap (plan section 2.3 B.3). The closing-budget
+                    # Anti-spike ceiling: bouncing around the line cannot dodge an exit past the cap (plan section 2.3 B.3). The closing-budget
                     # reserve also forces the confirmed exit once inside it.
                     entry["why"] = ""
                     return True
@@ -1960,16 +1818,12 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     elif not (mono and entry.get("why") == "rebound"):
         entry["why"] = "pending"
     return confirmed
-
-
 def _sell_pending_reason(day, symbol, kind):
     """Name WHY a trigger is still waiting (clock vs a bounce off the low)."""
     entry = (_STATE.get("sell_obs") or {}).get((day, symbol, kind)) or {}
     if entry.get("why") == "rebound":
         return "sell_confirm_rebound"
     return "sell_confirm_pending"
-
-
 def _buy_retry_counter(day, symbol, orders):
     """Today's own UNFILLED buy attempts for `symbol`, read off the counter.
 
@@ -2000,14 +1854,11 @@ def _buy_retry_counter(day, symbol, orders):
             continue
         n += 1
         t = _to_float(row.get("order_time"), 0.0)
-        # Newest row wins; on equal/unknown times the HIGHER limit wins so the
-        # reading does not depend on table order.
+        # Newest row wins; on equal/unknown times the HIGHER limit wins so the reading does not depend on table order.
         if t > last_t or (t == last_t and px > last_px):
             last_px = px
             last_t = t
     return n, last_px
-
-
 def _buy_retry_gate(day, symbol, price, orders=None):
     """Same-symbol re-buy gate: no repeat order at a price the tape never took.
 
@@ -2054,8 +1905,7 @@ def _buy_retry_gate(day, symbol, price, orders=None):
         return None
     if n >= int(max_n):
         return "buy_retry_cap"
-    # The in-memory price is the last accepted send (fresher than the table,
-    # which lags by seconds); the counter price covers pre-restart attempts.
+    # The in-memory price is the last accepted send (fresher than the table, which lags by seconds); the counter price covers pre-restart attempts.
     last = entry.get("price") or px_ct
     try:
         last = float(last)
@@ -2067,8 +1917,6 @@ def _buy_retry_gate(day, symbol, price, orders=None):
     if cur > last * (1.0 - float(improve) / 100.0):
         return "buy_retry_no_improve"
     return None
-
-
 def _buy_retry_record(day, symbol, price):
     """Charge one buy attempt to (day, symbol) after _place accepted it.
 
@@ -2083,8 +1931,6 @@ def _buy_retry_record(day, symbol, price):
     entry["n"] = int(entry.get("n", 0)) + 1
     entry["price"] = price
     tries[(day, symbol)] = entry
-
-
 def _day_loss_pct(deals, positions, day):
     """Realized day pnl as a fraction of nothing yet -- returns (pnl, ok).
 
@@ -2109,8 +1955,6 @@ def _day_loss_pct(deals, positions, day):
             return None, False
         pnl += (row.get("price", 0.0) - cost) * row.get("qty", 0.0)
     return pnl, True
-
-
 def _asset_guard_ok(total, cash, positions):
     """Dimension guard on the total-asset reading (the 11-06 pollution).
 
@@ -2132,13 +1976,9 @@ def _asset_guard_ok(total, cash, positions):
         return False
     factor = float(PARAMS.get("asset_guard_factor", 10.0))
     return total <= floor * factor + (cash or 0.0) + mv
-
-
 def _bare(code):
     """Bare 6-digit head of a code ("002093.SZ" -> "002093")."""
     return str(code or "").split(".")[0]
-
-
 def _state_live_roll(day):
     """Return today's live dict, resetting the whole block on day change."""
     live = _STATE.setdefault("live", {})
@@ -2149,8 +1989,6 @@ def _state_live_roll(day):
         _STATE["sig_last"] = {}
         _STATE["short_side"] = {}
     return live
-
-
 def _state_live_add(day, now_ts, hit):
     """Record one COMPUTED signal. Arm mode is irrelevant: computed == alive."""
     live = _state_live_roll(day)
@@ -2168,25 +2006,18 @@ def _state_live_add(day, now_ts, hit):
         live.setdefault("buy_syms", set()).add(_bare((hit or {}).get("symbol")))
     live["at"] = now_ts
     _STATE.setdefault("sig_last", {})[(day, short)] = now_ts
-    # setdefault: a short code's direction defaults to the first computed
-    # side; the real place fact overwrites in _place().
+    # setdefault: a short code's direction defaults to the first computed side; the real place fact overwrites in _place().
     _STATE.setdefault("short_side", {}).setdefault((day, short), side)
-
-
 def _state_chain_idle(now, grace):
     """True when the round heartbeat is absent or older than grace."""
     live = _STATE.get("live") or {}
     return (not live) or ((now - float(live.get("at") or 0.0)) > grace)
-
-
 def _is_t_signal_short(short):
     """T legs keep their own pacing; they are never signal-watched."""
     for code in (PARAMS.get("t_signal_codes") or {}).values():
         if str(code or "") and str(short or "").startswith(str(code)):
             return True
     return False
-
-
 def _bucket_view(symbol, positions, tick, session_buy_amount, pending_buy_amount=0.0):
     """Fill the concentration buckets the sizing chain used to abstain on.
 
@@ -2213,8 +2044,7 @@ def _bucket_view(symbol, positions, tick, session_buy_amount, pending_buy_amount
     target = _bare(symbol)
     own_buy = float(session_buy_amount or 0.0)
     if float(pending_buy_amount or 0.0) > own_buy:
-        # Same-round sends live only in session memory; counter-visible pending
-        # buys survive a restart. max() keeps both from double-counting.
+        # Same-round sends live only in session memory; counter-visible pending buys survive a restart. max() keeps both from double-counting.
         own_buy = float(pending_buy_amount or 0.0)
     stock_value = own_buy
     for sym, row in (positions or {}).items():
@@ -2257,8 +2087,6 @@ def _bucket_view(symbol, positions, tick, session_buy_amount, pending_buy_amount
         "cluster_set": cluster_set,
         "cluster_value": concept_value,
     }
-
-
 def _cash():
     """Available cash from the counter, or None (None blocks every buy)."""
     raw = _counter_rows("ACCOUNT")
@@ -2270,16 +2098,12 @@ def _cash():
             continue
         return _to_float(cash, 0.0)
     return None
-
-
 def _ops_budget_used():
     """Place/cancel attempts inside the frequency window (session memory)."""
     window = float(PARAMS.get("ops_window_sec", 60))
     cutoff = _now_ts() - window
     _STATE["ops"] = [ts for ts in _STATE["ops"] if ts >= cutoff]
     return len(_STATE["ops"])
-
-
 def _now_ts():
     """Epoch seconds without importing time at module level.
 
@@ -2290,13 +2114,9 @@ def _now_ts():
     guessed old).
     """
     return time.time()
-
-
 def _hhmm_now():
     """Wall clock 'HH:MM' (D7 readout only; the strategy's own clock)."""
     return datetime.now().strftime("%H:%M")
-
-
 def _epoch_hhmmss_cn(ts):
     """Epoch seconds -> 'HH:MM:SS' Beijing wall clock (pure arithmetic).
 
@@ -2314,8 +2134,6 @@ def _epoch_hhmmss_cn(ts):
     except (TypeError, ValueError):
         return None
     return "%02d:%02d:%02d" % (sod // 3600, (sod % 3600) // 60, sod % 60)
-
-
 def _trade_session_ok(moment=None):
     """Whitelist gate: trade only inside a trading day's two cash sessions.
 
@@ -2328,14 +2146,14 @@ def _trade_session_ok(moment=None):
     the real clock, so it can never be bypassed with a forged ctx.
     """
     if moment is None:
-        # Inside a round, _place/_cancel inherit the round's clock so a test
-        # or a replay that pins the moment stays deterministic. Outside any
+        # Inside a round, _place/_cancel inherit the round's clock so a test or a replay that pins the moment stays deterministic. Outside any
         # round the real clock is used -- never a caller-supplied ctx.
         moment = _STATE.get("round_moment")
     if moment is None:
         try:
             moment = now_cn()
         except Exception:  # noqa: BLE001 - a broken clock must refuse, not trade
+            # Fail closed when Beijing clock is unavailable: never trade without a valid session.
             return False, "clock_unavailable"
     hhmm = hhmm_now(moment)
     day = day_key(moment)
@@ -2350,15 +2168,11 @@ def _trade_session_ok(moment=None):
     if not rule_window_hit(PARAMS, windows, hhmm):
         return False, "outside_trading_session"
     return True, "ok"
-
-
 def _open_buys_roll(day):
     """Day rollover drops the whole journal (never a clock across midnight)."""
     if _STATE.get("open_buys_day") != day:
         _STATE["open_buys_day"] = day
         _STATE["open_buys"] = {}
-
-
 def _open_buys_record(day, symbol, qty, price, short):
     """One accepted strategic buy -> one reservation. Called ONLY after _place."""
     _open_buys_roll(day)
@@ -2368,12 +2182,8 @@ def _open_buys_record(day, symbol, qty, price, short):
         return
     _STATE["open_buys"][(day, _bare(symbol))] = {
         "qty": qty, "price": price, "short": str(short or ""), "at": _now_ts()}
-
-
 def _open_buys_release(day, symbol):
     _STATE["open_buys"].pop((day, _bare(symbol)), None)
-
-
 def _open_buys_settle(day, orders):
     """Drop entries the counter has proved dead.
 
@@ -2404,8 +2214,6 @@ def _open_buys_settle(day, orders):
         entry = _STATE["open_buys"].get(key) or {}
         if grace > 0.0 and now - _to_float(entry.get("at"), 0.0) >= grace:
             _STATE["open_buys"].pop(key, None)
-
-
 def _open_buys_merge(day, counter_rows):
     """Counter rows + journal, one row per symbol, MAX of the two amounts.
 
@@ -2421,8 +2229,7 @@ def _open_buys_merge(day, counter_rows):
         row = dict(row or {})
         sym = str(row.get("symbol") or "")
         if not sym:
-            # No symbol: it cannot be merged with anything, but it must NOT be
-            # dropped -- an unattributed working buy still occupies money.
+            # No symbol: it cannot be merged with anything, but it must NOT be dropped -- an unattributed working buy still occupies money.
             # Keep it verbatim so every consumer sees the original shape.
             loose.append(row)
             continue
@@ -2430,10 +2237,8 @@ def _open_buys_merge(day, counter_rows):
         if slot is None:
             by_symbol[sym] = row
             continue
-        # Two working tickets on the SAME symbol: within one source the money
-        # adds up (that is two real orders, not one ticket seen twice). Fold
-        # BOTH sides to AMOUNT first: a sized row is (shares, price) while an
-        # unreadable one already carries (amount, 1.0) -- summing "shares"
+        # Two working tickets on the SAME symbol: within one source the money adds up (that is two real orders, not one ticket seen twice). Fold
+        # BOTH sides to AMOUNT first: a sized row is (shares, price) while an unreadable one already carries (amount, 1.0) -- summing "shares"
         # across those two units would multiply the money by the share price.
         slot_amt = float(slot.get("remain") or 0.0) * float(slot.get("price") or 0.0)
         row_amt = float(row.get("remain") or 0.0) * float(row.get("price") or 0.0)
@@ -2447,12 +2252,9 @@ def _open_buys_merge(day, counter_rows):
         current = 0.0 if slot is None else float(slot.get("remain") or 0.0) * float(slot.get("price") or 0.0)
         if amount <= current:
             continue
-        # The journal amount wins: one row worth exactly that money. price=1.0
-        # keeps `remain * price` equal to the amount the callers read.
+        # The journal amount wins: one row worth exactly that money. price=1.0 keeps `remain * price` equal to the amount the callers read.
         by_symbol[sym] = {"symbol": sym, "qty": amount, "remain": amount, "price": 1.0}
     return loose + list(by_symbol.values())
-
-
 def _pending_buy_rows(orders):
     """Open BUY orders that still reserve budget, in rules_sizing row shape.
 
@@ -2470,8 +2272,7 @@ def _pending_buy_rows(orders):
     known = set(str(v) for v in (PARAMS.get("signal_codes") or {}).values() if v)
     out = []
     for row in orders or []:
-        # Zero-fill terminal (manual cancel / counter rejected / cancelled)
-        # releases the budget at once; room recovers in the same round.
+        # Zero-fill terminal (manual cancel / counter rejected / cancelled) releases the budget at once; room recovers in the same round.
         if (row or {}).get("terminal") is not False or bool((row or {}).get("cancel_like")):
             continue
         side = str((row or {}).get("side") or "")
@@ -2486,21 +2287,15 @@ def _pending_buy_rows(orders):
         qty = float((row or {}).get("qty") or 0.0) - float((row or {}).get("traded") or 0.0)
         price = float((row or {}).get("price") or 0.0)
         if qty <= 0.0 or price <= 0.0:
-            # A fully traded row (qty>0, price>0, remain 0) is genuinely empty;
-            # only a row whose SIZE FIELDS are unreadable must reserve. That
+            # A fully traded row (qty>0, price>0, remain 0) is genuinely empty; only a row whose SIZE FIELDS are unreadable must reserve. That
             # distinction comes from _live_orders, which sees the raw object.
             if not bool((row or {}).get("size_unknown")):
                 continue
-            # 2026-11-26 P0: DO NOT DROP. A working buy whose size cannot be
-            # read still occupies money -- the counter has frozen it (live
-            # 09:33:05: cash 81366 -> 61777 while this list stayed empty).
-            # Reserve the single-order cap, which is the most this ticket can
-            # consume; over-reserving only refuses buys, under-reserving is
-            # exactly the 39,198 overshoot this exists to stop. If even the cap
-            # is unreadable the build gate g10 has already refused to publish.
-            # 2026-12-10 CLOUD-BOX-UNIFY ITEM-4: `order_amount_cap` now means
-            # "per-order cap" ONLY (0 = off). The money a working buy freezes is
-            # a separate idea -- `pending_reserve_amount` (default 30k) -- so
+            # 2026-11-26 P0: DO NOT DROP. A working buy whose size cannot be read still occupies money -- the counter has frozen it (live
+            # 09:33:05: cash 81366 -> 61777 while this list stayed empty). Reserve the single-order cap, which is the most this ticket can
+            # consume; over-reserving only refuses buys, under-reserving is exactly the 39,198 overshoot this exists to stop. If even the cap
+            # is unreadable the build gate g10 has already refused to publish. 2026-12-10 CLOUD-BOX-UNIFY ITEM-4: `order_amount_cap` now means
+            # "per-order cap" ONLY (0 = off). The money a working buy freezes is a separate idea -- `pending_reserve_amount` (default 30k) -- so
             # zeroing the cap must not make this estimate collapse to 0.
             cap = _to_float(PARAMS.get("pending_reserve_amount"), 0.0)
             if cap <= 0.0:
@@ -2514,8 +2309,6 @@ def _pending_buy_rows(orders):
         out.append({"symbol": _bare((row or {}).get("symbol")),
                     "qty": qty, "remain": qty, "price": price})
     return _open_buys_merge(day_key(now_cn()), out)
-
-
 def _reconcile_session_intents(orders, day):
     """Release same-day buy journals the counter has proved dead.
 
@@ -2551,8 +2344,7 @@ def _reconcile_session_intents(orders, day):
         if not sym:
             continue
         seen.setdefault(sym, []).append(row or {})
-    # One entry per SYMBOL (not per journal key): `sent` is keyed by short code
-    # and `buy_intents` by symbol, so iterating both lists would release the
+    # One entry per SYMBOL (not per journal key): `sent` is keyed by short code and `buy_intents` by symbol, so iterating both lists would release the
     # same name twice and report it under two different labels.
     keys = {}
     for entry in list(_STATE["sent"]):
@@ -2564,8 +2356,7 @@ def _reconcile_session_intents(orders, day):
     released = []
     for sym in sorted(keys):
         rows = seen.get(_bare(sym))
-        # One zero-fill terminal row proves the intent is dead, but a working
-        # buy on the same symbol means a NEW intent; never release for it.
+        # One zero-fill terminal row proves the intent is dead, but a working buy on the same symbol means a NEW intent; never release for it.
         if not rows or not any(bool(r.get("cancel_like")) for r in rows):
             continue
         # Any row that actually traded (or still works) keeps the whole
@@ -2593,14 +2384,11 @@ def _reconcile_session_intents(orders, day):
         released.append(labels[0] if labels else _bare(sym))
     if released:
         _log("journal_release cancelled_unfilled=%s" % ",".join(sorted(set(released))[:8]))
-        # Budget release readout: name the dead tickets so a manual cancel is
-        # visible in the same log as sizing room recovery.
+        # Budget release readout: name the dead tickets so a manual cancel is visible in the same log as sizing room recovery.
         dead = sorted({str(r.get("order_id") or "") for sym in keys
                        for r in (seen.get(_bare(sym)) or []) if bool(r.get("cancel_like"))})
         _log("BUDGET-RELEASE reason=zero_fill_terminal orders=%s" % ",".join(dead[:8]))
     return released
-
-
 def _pending_amount_for(symbol, pending_rows):
     """Money still working on the counter for THIS symbol (unfilled part)."""
     target = _bare(symbol)
@@ -2610,8 +2398,6 @@ def _pending_amount_for(symbol, pending_rows):
             continue
         total += float((row or {}).get("remain") or 0.0) * float((row or {}).get("price") or 0.0)
     return total
-
-
 def _turnover_pct_of(tick, pre):
     """Today's turnover percent: cumulative amount / (prev_close * float_shares) * 100.
 
@@ -2653,8 +2439,6 @@ def _turnover_pct_of(tick, pre):
     if cap <= 0.0:
         return None
     return amount / cap * 100.0
-
-
 def _float_mcap_yi_of(tick, pre):
     """Free-float market cap in CNY 100M (CNY 100M), or None when unreadable.
 
@@ -2688,8 +2472,6 @@ def _float_mcap_yi_of(tick, pre):
     if cap <= 0.0:
         return None
     return cap / 1e8
-
-
 def _instrument_meta(ContextInfo, symbol):
     """One instrument-detail read -> per-side board prices and display name.
 
@@ -2700,7 +2482,7 @@ def _instrument_meta(ContextInfo, symbol):
     results too so a missing API is not retried every round). Literal getattr
     and literal keys only (g2).
     """
-    empty = {"up": None, "down": None, "name": ""}
+    empty = {"up": None, "down": None, "name": "", "shares_per_lot": 100}
     getter = getattr(ContextInfo, "get_instrument_detail", None)
     if not callable(getter):
         return empty
@@ -2710,7 +2492,7 @@ def _instrument_meta(ContextInfo, symbol):
         return empty
     if not isinstance(detail, dict):
         return empty
-    out = {"up": None, "down": None, "name": ""}
+    out = {"up": None, "down": None, "name": "", "shares_per_lot": 100}
     for key in ("UpStopPrice", "DownStopPrice"):
         value = _finite_pos(detail.get(key))
         if value is None:
@@ -2719,14 +2501,18 @@ def _instrument_meta(ContextInfo, symbol):
             out["up"] = value
         else:
             out["down"] = value
+    # DAILY-BARS-BOX 2026-12-28: QMT daily volume is in lots; read the instrument's shares-per-lot factor (VolumeMultiple, default 100).
+    mult = _finite_pos(detail.get("VolumeMultiple"))
+    if mult is not None:
+        shares = int(round(mult))
+        if shares >= 1:
+            out["shares_per_lot"] = shares
     for key in ("InstrumentName", "AbbrevName"):
         raw = detail.get(key)
         if isinstance(raw, str) and raw.strip():
             out["name"] = raw.strip()
             break
     return out
-
-
 def _board_meta_of(ContextInfo, symbol, day):
     """Per-(day, symbol) instrument meta cache, including negative results."""
     if _STATE.get("board_day") != day:
@@ -2742,8 +2528,6 @@ def _board_meta_of(ContextInfo, symbol, day):
     meta = _instrument_meta(ContextInfo, symbol)
     cache[symbol] = meta
     return meta
-
-
 def _resolve_board_limits(ContextInfo, symbol, day, pre):
     """Resolve today's (up_stop, down_stop, name) for one symbol.
 
@@ -2769,8 +2553,6 @@ def _resolve_board_limits(ContextInfo, symbol, day, pre):
         if isinstance(pre_name, str) and pre_name.strip():
             name = pre_name.strip()
     return up, down, name
-
-
 def _instrument_limit_prices(ContextInfo, symbol):
     """Exact (limit_up, limit_down) prices from the instrument detail.
 
@@ -2798,8 +2580,6 @@ def _instrument_limit_prices(ContextInfo, symbol):
             return None
         out.append(value)
     return tuple(out)
-
-
 def _limit_pct_of(plan):
     """Baked board band percent for this name, or None when it cannot be known.
 
@@ -2818,8 +2598,6 @@ def _limit_pct_of(plan):
         if baked is not None and baked > 0.0:
             return baked
     return None
-
-
 def _clamp_sell_price(ContextInfo, symbol, price, ctx):
     """Clamp a sell limit price into today's board band -> (price, source).
 
@@ -2864,8 +2642,6 @@ def _clamp_sell_price(ContextInfo, symbol, price, ctx):
     if p < down:
         p = down
     return round(p, 2), source
-
-
 def _tp_leg_of_short(short):
     """'take_profit' / 'take_profit_clear' when `short` is that leg's code+code.
 
@@ -2882,17 +2658,29 @@ def _tp_leg_of_short(short):
         if code and _short_is(short, code):
             return leg
     return ""
+def _protective_leg_of_signal(signal):
+    """stop_loss/reduce protective leg detection: prefer signal['kind'],
+    fall back to short code; returns the ladder kind name (stop_loss/reduce).
 
-
-# ---------------------------------------------------------------------------
-# VWAP-PULLBACK-DYNAMIC (2026-12-21): target-fill-rate quantile calibration.
-#
-# Pure helpers placed in the template (not in the ported rule layer). Every
-# threshold is read from PARAMS; missing keys always fall back to the base
-# pullback pct. No file/socket/clock; dates come from the round moment passed
-# by the caller, never from the host local timezone. Mirrors
-# internal/vwapcalib/vwapcalib.go line for line (parity fixture shared).
-# ---------------------------------------------------------------------------
+    Deliberately independent from `_tp_leg_of_short`: that helper still feeds
+    the remark_reason="tp" branch, and folding SL/RD into it would pollute the
+    order remark attribution.
+    """
+    kind = str((signal or {}).get("kind") or "")
+    if kind in ("stop_loss", "reduce", "reduce_position"):
+        return "reduce" if kind == "reduce_position" else kind
+    short = str((signal or {}).get("short_code") or "")
+    codes = PARAMS.get("signal_codes") or {}
+    for code_key, kind_name in (("stop_loss", "stop_loss"),
+                                ("reduce_position", "reduce")):
+        code = str(codes.get(code_key) or "")
+        if code and _short_is(short, code):
+            return kind_name
+    return ""
+# --------------------------------------------------------------------------- VWAP-PULLBACK-DYNAMIC (2026-12-21): target-fill-rate quantile calibration.
+# Pure helpers placed in the template (not in the ported rule layer). Every threshold is read from PARAMS; missing keys always fall back to the base
+# pullback pct. No file/socket/clock; dates come from the round moment passed by the caller, never from the host local timezone. Mirrors
+# internal/vwapcalib/vwapcalib.go line for line (parity fixture shared). ---------------------------------------------------------------------------
 def _vwap_pullback_normalize_day(text):
     """Normalize YYYY-MM-DD / YYYYMMDD to compact YYYYMMDD, or '' when invalid."""
     if not isinstance(text, str):
@@ -2914,8 +2702,6 @@ def _vwap_pullback_normalize_day(text):
     if year < 1900 or year > 2999 or month < 1 or month > 12 or day < 1 or day > 31:
         return ""
     return compact
-
-
 def _vwap_pullback_parse_hhmm(text):
     """Strict HH:MM -> minutes since midnight, or None."""
     if not isinstance(text, str) or len(text) != 5 or text[2] != ":":
@@ -2928,8 +2714,6 @@ def _vwap_pullback_parse_hhmm(text):
     if hour > 23 or minute > 59:
         return None
     return hour * 60 + minute
-
-
 def _vwap_pullback_stamp_parts(stamp):
     """QMT bar stamp -> (YYYYMMDD, HHMM) / (YYYYMMDD, None) / None.
 
@@ -2965,8 +2749,6 @@ def _vwap_pullback_stamp_parts(stamp):
     if len(digits) == 8:
         return (day_compact, None)
     return (day_compact, digits[8:12])
-
-
 def _vwap_pullback_bucket_of(hhmm, edges):
     """Bucket index for hhmm in half-open [start, end) edges, or -1."""
     minute = _vwap_pullback_parse_hhmm(hhmm)
@@ -2982,8 +2764,6 @@ def _vwap_pullback_bucket_of(hhmm, edges):
         if start <= minute < end:
             return idx
     return -1
-
-
 def _vwap_pullback_series(payload, field, symbol):
     """Numeric column out of a market-data payload (close/low/volume/amount)."""
     if not isinstance(payload, dict):
@@ -3007,8 +2787,6 @@ def _vwap_pullback_series(payload, field, symbol):
         return [_to_float(item, 0.0) for item in list(data)]
     except (TypeError, ValueError):
         return []
-
-
 def _vwap_pullback_unit_divisor(bars, candidates, lo, hi):
     """Pick the first unit divisor that lands amount/volume inside sanity band."""
     if not bars or lo is None or hi is None or lo <= 0.0 or hi <= lo:
@@ -3020,8 +2798,7 @@ def _vwap_pullback_unit_divisor(bars, candidates, lo, hi):
         volume = _to_float(bar.get("volume"), 0.0)
         close = _to_float(bar.get("close"), 0.0)
         if amount <= 0.0 and close > 0.0 and volume > 0.0:
-            # Upstream minute tables often store amount=0 while vol is valid
-            # (same fallback as internal/tcalib). Without it VWAP collapses to 0.
+            # Upstream minute tables often store amount=0 while vol is valid (same fallback as internal/tcalib). Without it VWAP collapses to 0.
             amount = close * volume
         if amount > 0.0:
             tot_amt += amount
@@ -3051,8 +2828,6 @@ def _vwap_pullback_unit_divisor(bars, candidates, lo, hi):
         if lo * ref <= value <= hi * ref:
             return div
     return None
-
-
 def _vwap_pullback_index_pair(item):
     """Read one (day, close) pair from a dict or a 2-tuple/list."""
     if isinstance(item, dict):
@@ -3060,8 +2835,6 @@ def _vwap_pullback_index_pair(item):
     if isinstance(item, (list, tuple)) and len(item) >= 2:
         return item[0], item[1]
     return None, None
-
-
 def _vwap_pullback_regime_labels(index_bars, ma_window, lookback, today):
     """Strictly causal bull/range/bear label per index day (< today)."""
     try:
@@ -3102,8 +2875,6 @@ def _vwap_pullback_regime_labels(index_bars, ma_window, lookback, today):
         else:
             labels[day] = "range"
     return labels
-
-
 def _vwap_pullback_quantile(samples, q):
     """Linear-interpolation quantile (numpy default style); clamps q to [0,1]."""
     if not samples:
@@ -3123,17 +2894,11 @@ def _vwap_pullback_quantile(samples, q):
     if lo == hi:
         return cp[lo]
     return cp[lo] + (cp[hi] - cp[lo]) * (pos - float(lo))
-
-
 def _vwap_pullback_empty_curve():
     return {"cells": {}, "cell_samples": {}, "bucket_pooled": {},
             "bucket_samples": {}, "all": 0.0, "all_samples": 0, "has_all": False}
-
-
 def _vwap_pullback_pos_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
 def _vwap_pullback_cfg_valid(cfg):
     """Shared config validity gate (invalid -> empty curve / fallback base)."""
     if not isinstance(cfg, dict):
@@ -3175,8 +2940,6 @@ def _vwap_pullback_cfg_valid(cfg):
     if not math.isfinite(lo) or not math.isfinite(hi) or lo <= 0.0 or hi <= lo:
         return False
     return True
-
-
 def _vwap_pullback_build_curve(bars_by_day, index_bars, today, cfg):
     """Build the quantile curve from historical complete days (< today)."""
     curve = _vwap_pullback_empty_curve()
@@ -3292,16 +3055,12 @@ def _vwap_pullback_build_curve(bars_by_day, index_bars, today, cfg):
         curve["all_samples"] = len(all_samples)
         curve["has_all"] = True
     return curve
-
-
 def _vwap_pullback_clamp(value, pct_min, pct_max):
     if value < pct_min:
         return pct_min
     if value > pct_max:
         return pct_max
     return value
-
-
 def _vwap_pullback_effective(base, hhmm, regime, curve, cfg):
     """cell -> bucket -> all -> base fallback ladder with clamping."""
     base = _to_float(base, 0.0)
@@ -3339,8 +3098,6 @@ def _vwap_pullback_effective(base, hhmm, regime, curve, cfg):
         return {"pct": _vwap_pullback_clamp(_to_float(curve.get("all"), base), pct_min, pct_max),
                 "source": "all", "bucket": bucket, "samples": int(samples)}
     return {"pct": base, "source": "fallback_base", "bucket": bucket, "samples": 0}
-
-
 def _vwap_pullback_effective_gap(gap_base, eff_pct, source, dynamic_on):
     """Widen the max-gap only when calibration hit and gap_base is explicitly > 0."""
     gap_base = _to_float(gap_base, 0.0)
@@ -3348,8 +3105,6 @@ def _vwap_pullback_effective_gap(gap_base, eff_pct, source, dynamic_on):
     if gap_base > 0.0 and dynamic_on is True and source in ("cell", "bucket", "all") and eff_pct > gap_base:
         return eff_pct
     return gap_base
-
-
 def _vwap_pullback_parse_payload(payload, symbol, today_compact):
     """Parse a QMT 5m payload into {day: [bar dict]} (< today only)."""
     if not isinstance(payload, dict):
@@ -3388,8 +3143,6 @@ def _vwap_pullback_parse_payload(payload, symbol, today_compact):
             "low": lows[i], "close": closes[i],
             "volume": volumes[i], "amount": amounts[i]})
     return by_day or None
-
-
 def _vwap_pullback_fetch_bars_1m_fallback(ContextInfo, symbol, count, today_compact):
     """Aggregate local QMT 1m bars to 5m when the 5m series is unavailable."""
     payload = _minute_bars_fetch_1m(ContextInfo, symbol, int(count) * 5)
@@ -3419,8 +3172,6 @@ def _vwap_pullback_fetch_bars_1m_fallback(ContextInfo, symbol, count, today_comp
         if out:
             by_day[day] = out
     return by_day or None
-
-
 def _vwap_pullback_fetch_bars(ContextInfo, symbol, count, scale_minutes, today=None):
     """Fetch historical 5m bars via get_market_data_ex; 1m->5m local fallback."""
     if not _vwap_pullback_pos_int(scale_minutes):
@@ -3464,8 +3215,6 @@ def _vwap_pullback_fetch_bars(ContextInfo, symbol, count, scale_minutes, today=N
         except Exception:  # noqa: BLE001 - fallback must fail open
             return None
     return None
-
-
 def _vwap_pullback_fetch_index(ContextInfo, count, today):
     """Fetch index 000001.SH daily closes and keep days strictly before today."""
     today_compact = _vwap_pullback_normalize_day(today)
@@ -3497,8 +3246,6 @@ def _vwap_pullback_fetch_index(ContextInfo, count, today):
             continue
         by_day[day] = close
     return sorted(by_day.items(), key=lambda pair: pair[0])
-
-
 def _vwap_pullback_curve_for(ContextInfo, symbol, moment, cfg):
     """Deprecated per-symbol on-box curve builder (tests/offline fixtures only).
 
@@ -3533,8 +3280,6 @@ def _vwap_pullback_curve_for(ContextInfo, symbol, moment, cfg):
         entry = {"curve": None, "reason": "exception"}
         cache[key] = entry
         return entry
-
-
 def _vwap_pullback_today_regime(moment):
     """Today's regime: fresh t_macro -> fresh flow_snapshot -> range."""
     t_macro = PARAMS.get("t_macro")
@@ -3560,8 +3305,6 @@ def _vwap_pullback_today_regime(moment):
         src_state = flow.get("market_state")
         return "bull" if src_state == "bull" else ("bear" if src_state == "bear" else "range")
     return "range"
-
-
 def _vwap_pullback_cfg_from_params():
     """Assemble the calibration config dict from PARAMS (missing keys stay None)."""
     return {
@@ -3580,8 +3323,6 @@ def _vwap_pullback_cfg_from_params():
         "sanity_lo": PARAMS.get("vwap_sanity_lo"),
         "sanity_hi": PARAMS.get("vwap_sanity_hi"),
     }
-
-
 def _vwap_pullback_curve_from_params(symbol, moment, cfg):
     """Read one pre-baked curve from PARAMS['vwap_pullback_curves'] (read-only).
 
@@ -3653,8 +3394,6 @@ def _vwap_pullback_curve_from_params(symbol, moment, cfg):
             return None, "invalid"
         out["has_all"] = bool(raw.get("has_all"))
     return out, "ok"
-
-
 def _vwap_pullback_box_state(day):
     """Day-scoped in-process cache/queue for box-side VWAP curve self-calibration."""
     state = _STATE.get("vwap_pullback_box")
@@ -3668,8 +3407,6 @@ def _vwap_pullback_box_state(day):
     if not isinstance(state.get("queue"), list):
         state["queue"] = []
     return state
-
-
 def _vwap_pullback_box_keys(symbol):
     keys = []
     text = str(symbol or "")
@@ -3686,8 +3423,6 @@ def _vwap_pullback_box_keys(symbol):
     if qcode and qcode not in keys:
         keys.append(qcode)
     return keys
-
-
 def _vwap_pullback_box_missing_active(state, keys, now_ts):
     """Negative-cache cooldown check for box self-calibrated curves."""
     retry = _to_float(PARAMS.get("vwap_pullback_box_retry_sec"), 300.0)
@@ -3704,8 +3439,6 @@ def _vwap_pullback_box_missing_active(state, keys, now_ts):
         if at is not None and now_ts - at < retry:
             return True
     return False
-
-
 def _vwap_pullback_box_enqueue(symbol, moment):
     """Queue one symbol for the low-priority box pump (never fetches here)."""
     text = str(symbol or "")
@@ -3724,8 +3457,6 @@ def _vwap_pullback_box_enqueue(symbol, moment):
         if key in queue:
             return
     queue.append(text)
-
-
 def _vwap_pullback_box_curve_cached(symbol, moment):
     """Read-only lookup of today's box-computed curve (None when absent/stale)."""
     day = day_key(moment)
@@ -3740,8 +3471,6 @@ def _vwap_pullback_box_curve_cached(symbol, moment):
         if isinstance(curve, dict):
             return curve
     return None
-
-
 def _vwap_pullback_box_compute(ContextInfo, symbol, moment, cfg):
     """Build one curve from box-local downloaded 5m + index daily history.
 
@@ -3785,8 +3514,6 @@ def _vwap_pullback_box_compute(ContextInfo, symbol, moment, cfg):
         return None, "empty_curve"
     curve["_sample_days"] = valid_days
     return curve, "ok"
-
-
 def _vwap_pullback_box_log(day, symbol, outcome, line):
     """Throttle box pump logs to once per (day, symbol, outcome)."""
     logged = _STATE.setdefault("vwap_pullback_box_logged", set())
@@ -3798,8 +3525,6 @@ def _vwap_pullback_box_log(day, symbol, outcome, line):
         logged.clear()
         logged.add(key)
     _log(line)
-
-
 def _vwap_pullback_box_pump(ContextInfo, moment):
     """Low-priority box curve self-calibration pump; never raises into run_round.
 
@@ -3870,8 +3595,6 @@ def _vwap_pullback_box_pump(ContextInfo, moment):
         return done
     except Exception:  # noqa: BLE001 - pump must never break run_round
         return 0
-
-
 def _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment, base_override=None):
     """Resolve effective pct/gap for a buy leg; never raises into run_round."""
     base = _to_float(PARAMS.get("vwap_pullback_pct"), 0.0)
@@ -3940,8 +3663,6 @@ def _vwap_pullback_effective_for(symbol, ctx, ContextInfo, moment, base_override
                     "bucket": -1, "regime": "range", "samples": 0,
                     "curve_src": "none"})
         return out
-
-
 def _vwap_pullback_log_once(day, short, trace):
     """Print one ASCII trace line per (day, short, source); never spams."""
     if not isinstance(trace, dict):
@@ -3960,8 +3681,6 @@ def _vwap_pullback_log_once(day, short, trace):
              str(trace.get("regime") or "range"), source,
              str(trace.get("curve_src") or "none"),
              int(_to_float(trace.get("samples"), 0.0))))
-
-
 def _pullback_limit_price(vwap, last_price, up=None, down=None, pct=None, gap=None):
     """VWAP minus the baked pullback pct, never above the MARKET last price.
 
@@ -3984,8 +3703,7 @@ def _pullback_limit_price(vwap, last_price, up=None, down=None, pct=None, gap=No
     """
     pct = float(PARAMS.get("vwap_pullback_pct", 0.0)) if pct is None else float(pct)
     gap = float(PARAMS.get("vwap_pullback_max_gap_pct", 0.0) or 0.0) if gap is None else float(gap)
-    # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback (same as Go:
-    # only pct > 0 enables it); the caller keeps its own price and this helper
+    # 2026-12-15 ORDER-ATTR: pct <= 0 disables soft pullback (same as Go: only pct > 0 enables it); the caller keeps its own price and this helper
     # also returns None as a second guard.
     if pct <= 0.0:
         return None
@@ -4001,8 +3719,6 @@ def _pullback_limit_price(vwap, last_price, up=None, down=None, pct=None, gap=No
     price = min(target, last_price, up)
     price = max(price, down)
     return round(price, 2)
-
-
 def _floor_topup_qty(floor, price, lot, ceiling):
     """Smallest whole-lot share count that reaches `floor`, capped by `ceiling`.
 
@@ -4029,8 +3745,6 @@ def _floor_topup_qty(floor, price, lot, ceiling):
     if qty * price > ceiling + 1e-6:
         return None
     return qty
-
-
 def _qmt_code(symbol):
     """Bare 6-digit code -> 'CODE.SH/.SZ/.BJ' for every ContextInfo call.
 
@@ -4064,8 +3778,6 @@ def _qmt_code(symbol):
     if head in ("4", "8"):
         return text + ".BJ"
     return text
-
-
 def _fresh_tick_of(ContextInfo, symbol):
     """Bypass the round-scoped batch snapshot; one live get_full_tick for the
     actual order leg. Returns the normalised tick dict, or {} on any failure."""
@@ -4083,8 +3795,262 @@ def _fresh_tick_of(ContextInfo, symbol):
     if not isinstance(entry, dict):
         entry = raw.get(symbol)
     return normalize_tick(symbol, entry) if isinstance(entry, dict) else {}
+def _num_or_none(value):
+    """Strict finite number helper: reject bool/None/NaN/inf/non-numeric."""
+    if value is None or isinstance(value, bool):
+        return None
+    if not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return number
+def _limit_down_block_sell_enabled(params):
+    """Default ON; only explicit boolean False in live_rules turns it off."""
+    if not isinstance(params, dict):
+        return True
+    live = params.get("live_rules")
+    if not isinstance(live, dict):
+        return True
+    qmt = live.get("qmt")
+    if not isinstance(qmt, dict):
+        return True
+    gate = qmt.get("risk_gate")
+    if not isinstance(gate, dict):
+        return True
+    value = gate.get("limit_down_block_sell")
+    if value is False:
+        return False
+    return True
+def _limit_down_sealed_of(params, src, down_stop, side):
+    """Pure deterministic seal test -> (state, reason).
 
-
+    state in ("sealed", "open", "unknown"); "unknown" is fail-open.
+    """
+    if str(side or "") == "buy":
+        return "open", "not_sell"
+    if not _limit_down_block_sell_enabled(params):
+        return "open", "switch_off"
+    down = _finite_pos(down_stop)
+    if down is None:
+        return "unknown", "no_down"
+    src = src if isinstance(src, dict) else {}
+    last = _finite_pos(src.get("last_price"))
+    if last is None:
+        return "unknown", "no_tick"
+    bid1 = _num_or_none(src.get("bid1"))
+    ask1 = _num_or_none(src.get("ask1"))
+    bid_vol = _num_or_none(src.get("bid_vol"))
+    ask_vol = _num_or_none(src.get("ask_vol"))
+    if bid_vol is None or ask_vol is None:
+        return "unknown", "no_depth"
+    eps = 1e-6
+    if last > down + eps:
+        return "open", "above_floor"
+    if bid1 is not None and bid1 > down + eps:
+        return "open", "bid_above_floor"
+    if ask1 is None or ask1 <= 0.0:
+        return "unknown", "no_ask"
+    if ask1 > down + eps:
+        return "open", "ask_above_floor"
+    if ask_vol <= 0.0:
+        return "open", "no_ask_queue"
+    if bid_vol > 0.0 and bid_vol >= ask_vol:
+        return "open", "bids_absorbing"
+    return "sealed", "floor_locked"
+def _limit_down_seal_shadow_of(src, down_stop, pre):
+    """Shadow-only stronger-threshold readings (never drives any gate)."""
+    src = src if isinstance(src, dict) else {}
+    pre = pre if isinstance(pre, dict) else {}
+    down = _finite_pos(down_stop)
+    ask_vol = _num_or_none(src.get("ask_vol"))
+    bid_vol = _num_or_none(src.get("bid_vol"))
+    amount = _num_or_none(src.get("amount"))
+    tick_ts = _num_or_none(src.get("time"))
+    float_shares = _finite_pos(pre.get("float_shares"))
+    seal_amount_yuan = None
+    if down is not None and ask_vol is not None:
+        seal_amount_yuan = ask_vol * 100.0 * down
+    seal_float_pct = None
+    if seal_amount_yuan is not None and float_shares is not None:
+        seal_float_pct = seal_amount_yuan / (down * float_shares) * 100.0
+    seal_amount_ratio = None
+    if (seal_amount_yuan is not None and amount is not None
+            and amount > 0.0):
+        seal_amount_ratio = seal_amount_yuan / amount
+    strong = False
+    if (seal_amount_yuan is not None
+            and seal_amount_yuan >= _LIMIT_DOWN_SHADOW_SEAL_AMT_YUAN):
+        strong = True
+    if (seal_float_pct is not None
+            and seal_float_pct >= _LIMIT_DOWN_SHADOW_FLOAT_PCT):
+        strong = True
+    if (seal_amount_ratio is not None
+            and seal_amount_ratio >= _LIMIT_DOWN_SHADOW_AMT_RATIO):
+        strong = True
+    return {"seal_amount_yuan": seal_amount_yuan,
+            "seal_float_pct": seal_float_pct,
+            "seal_amount_ratio": seal_amount_ratio,
+            "strong": strong,
+            "bid_vol": bid_vol,
+            "ask_vol": ask_vol,
+            "tick_ts": tick_ts}
+def _limit_down_seal_roll(day):
+    """Clear the in-process seal cache on a UTC+8 day rollover."""
+    if str(_STATE.get("limit_down_seal_day") or "") != str(day):
+        _STATE["limit_down_seal"] = {}
+        _STATE["limit_down_seal_day"] = str(day)
+def _limit_down_clear_sell_windows(day, symbol):
+    """Clear all sell-leg observation windows for (day, symbol)."""
+    obs = _STATE.get("sell_obs")
+    before = len(obs) if isinstance(obs, dict) else 0
+    kinds = {"stop_loss", "reduce", "take_profit_clear", "take_profit"}
+    kinds.update(str(kind) for kind in sorted(_PORTED_RULES))
+    for kind in sorted(kinds):
+        _sell_obs_clear(day, symbol, kind, None)
+    obs = _STATE.get("sell_obs")
+    targets = []
+    bare = _bare(symbol)
+    if isinstance(obs, dict):
+        for key in list(obs.keys()):
+            try:
+                k_day, k_sym, k_kind = key
+            except Exception:
+                continue
+            if k_day == day and _bare(k_sym) == bare:
+                targets.append((k_day, k_sym, k_kind))
+    for k_day, k_sym, k_kind in targets:
+        _sell_obs_clear(k_day, k_sym, k_kind, None)
+    after = _STATE.get("sell_obs")
+    after_len = len(after) if isinstance(after, dict) else 0
+    return max(0, before - after_len)
+def _limit_down_note(day, symbol, src, down, state, reason, now_ts, pre=None):
+    """Seal state machine + shadow counters; returns True on seal->open."""
+    bare = _bare(symbol)
+    key = (day, bare)
+    seals = _STATE.setdefault("limit_down_seal", {})
+    if not isinstance(seals, dict):
+        seals = {}
+        _STATE["limit_down_seal"] = seals
+    rec = seals.get(key)
+    if not isinstance(rec, dict):
+        rec = None
+    shadow = _STATE.setdefault("limit_down_shadow", {})
+    if not isinstance(shadow, dict):
+        shadow = {}
+        _STATE["limit_down_shadow"] = shadow
+    if str(shadow.get("day") or "") != str(day):
+        shadow.clear()
+        shadow.update({"day": str(day), "eval": 0, "sealed": 0,
+                       "strong": 0, "unsealed": 0})
+    shadow["eval"] = int(shadow.get("eval") or 0) + 1
+    sh = None
+    sh_exc = None
+    if state == "sealed":
+        shadow["sealed"] = int(shadow.get("sealed") or 0) + 1
+        try:
+            sh = _limit_down_seal_shadow_of(src, down, pre)
+            if sh.get("strong"):
+                shadow["strong"] = int(shadow.get("strong") or 0) + 1
+        except Exception as exc:  # noqa: BLE001
+            sh = None
+            sh_exc = exc
+        if sh_exc is not None:
+            _warn_once("limit_down_shadow_error",
+                       "limit_down shadow failed: %s" % repr(sh_exc)[:100])
+    if state == "sealed":
+        if rec is None or not rec.get("sealed"):
+            _src = src if isinstance(src, dict) else {}
+            # Format optional numeric cells without turning None into "0" in diagnostic output.
+            def _fmt(v):
+                return "-" if v is None else str(v)
+            sh = sh if isinstance(sh, dict) else {}
+            _log("LIMIT_DOWN_SEALED day=%s sym=%s down=%.2f last=%s bid1=%s ask1=%s bvol=%s avol=%s seal_amt=%s seal_float_pct=%s seal_amt_ratio=%s tick_ts=%s" % (
+                day, bare, float(down or 0.0),
+                _fmt(_src.get("last_price")), _fmt(_src.get("bid1")),
+                _fmt(_src.get("ask1")), _fmt(_src.get("bid_vol")),
+                _fmt(_src.get("ask_vol")), _fmt(sh.get("seal_amount_yuan")),
+                _fmt(sh.get("seal_float_pct")),
+                _fmt(sh.get("seal_amount_ratio")), _fmt(sh.get("tick_ts"))))
+        seals[key] = {"sealed": True, "at": now_ts, "down": down}
+        return False
+    if state == "open":
+        if rec is not None and rec.get("sealed"):
+            cleared = _limit_down_clear_sell_windows(day, symbol)
+            _log("LIMIT_DOWN_UNSEALED day=%s sym=%s down=%.2f cleared=%d reason=%s" % (
+                day, bare, float(down or 0.0), cleared, reason))
+            rec["sealed"] = False
+            rec["at"] = now_ts
+            counters = _STATE.setdefault("sell_obs_counters", {})
+            counters["limit_down_unsealed_total"] = int(
+                counters.get("limit_down_unsealed_total") or 0) + 1
+            shadow["unsealed"] = int(shadow.get("unsealed") or 0) + 1
+            return True
+        if rec is not None:
+            rec["at"] = now_ts
+        return False
+    return False
+def _limit_down_track(symbol, ctx, day, now_ts):
+    """Round-level seal/unseal transition tracker (before the sell ladder)."""
+    if not _limit_down_block_sell_enabled(PARAMS):
+        return
+    _limit_down_seal_roll(day)
+    ctx = ctx if isinstance(ctx, dict) else {}
+    pos_qty = _num_or_none(ctx.get("position_qty"))
+    if pos_qty is None or pos_qty <= 0.0:
+        return
+    src = {
+        "last_price": ctx.get("last_price"),
+        "bid1": ctx.get("bid1"),
+        "ask1": ctx.get("ask1"),
+        "bid_vol": ctx.get("bid_vol"),
+        "ask_vol": ctx.get("ask_vol"),
+        "amount": ctx.get("amount"),
+        "time": ctx.get("time"),
+    }
+    down = ctx.get("down_stop")
+    state, reason = _limit_down_sealed_of(PARAMS, src, down, "sell")
+    if state == "unknown":
+        _warn_once("limit_down_track:%s:%s:%s" % (day, _bare(symbol), reason),
+                   "limit_down track fail-open sym=%s reason=%s" % (
+                       _bare(symbol), reason))
+        return
+    pre = (PARAMS.get("precalc") or {}).get(symbol) or {}
+    if not isinstance(pre, dict):
+        pre = {}
+    _limit_down_note(day, symbol, src, down, state, reason, now_ts, pre)
+def _limit_down_guard(ContextInfo, signal):
+    """Single point-of-order sell guard -> (ok, reason)."""
+    sig = signal if isinstance(signal, dict) else {}
+    side = str(sig.get("side") or "")
+    if side == "buy":
+        return True, ""
+    if not _limit_down_block_sell_enabled(PARAMS):
+        return True, ""
+    day = (_STATE.get("live") or {}).get("day") or day_key(now_cn())
+    _limit_down_seal_roll(day)
+    raw_symbol = str(sig.get("symbol") or "")
+    symbol = _bare(raw_symbol)
+    _pc = PARAMS.get("precalc") or {}
+    if not isinstance(_pc, dict):
+        _pc = {}
+    pre = _pc.get(raw_symbol) or _pc.get(symbol) or {}
+    if not isinstance(pre, dict):
+        pre = {}
+    _up, down, _name = _resolve_board_limits(ContextInfo, raw_symbol, day, pre)
+    tick = _fresh_tick_of(ContextInfo, raw_symbol) or {}
+    state, reason = _limit_down_sealed_of(PARAMS, tick, down, "sell")
+    if state == "unknown":
+        _warn_once("limit_down_guard:%s:%s:%s" % (day, symbol, reason),
+                   "limit_down guard fail-open sym=%s reason=%s" % (symbol, reason))
+        return True, ""
+    unsealed = _limit_down_note(day, symbol, tick, down, state, reason,
+                                _now_ts(), pre)
+    if state == "sealed":
+        return False, "limit_down_sealed"
+    if state == "open" and unsealed:
+        return False, "limit_down_unsealed_reset"
+    return True, ""
 def _fresh_quote_of(ContextInfo, symbol):
     """One live get_full_tick -> uniform quote dict for exec-price policy.
 
@@ -4108,8 +4074,6 @@ def _fresh_quote_of(ContextInfo, symbol):
         mid = (bid + ask) / 2.0
     return {"bid1": bid, "ask1": ask, "last_price": last,
             "mid": mid, "at": _now_ts()}
-
-
 def _sell_price_refresh(params, snap_price, fresh_price):
     """Return (price, ok, reason, dev_pct).
     fail-closed: unreadable fresh price or missing knob refuses the sell;
@@ -4127,8 +4091,6 @@ def _sell_price_refresh(params, snap_price, fresh_price):
     if dev > max_dev:
         return float(fresh_price), True, "sell_price_refreshed", dev
     return snap, True, "sell_price_unchanged", dev
-
-
 def _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx):
     """Refresh a sell limit from one live tick before the band clamp.
     Returns (signal, ok, reason). ok=False means the caller must skip the sell."""
@@ -4149,8 +4111,47 @@ def _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx):
             ascii(_bare(symbol)), snap, px, dev))
         return out, True, why
     return signal, True, why
+def _apply_sell_hit_refresh(ContextInfo, symbol, signal, ctx, day, line_now):
+    """SELL-HIT-REFRESH 2026-12-28: protective leg (stop_loss/reduce) hit mode
+    prices from fresh bid1 via _tp_order_price(mode="hit"), not fresh last_price.
 
-
+    Returns (signal, ok, reason). ok=False means the caller must skip the sell
+    (fail-closed: never falls back to the stale snapshot price or last_price).
+    `basis` is fixed to None on purpose: no basis/position_cost floor here.
+    """
+    if not PARAMS.get("sell_price_refresh_enabled"):
+        return signal, True, ""
+    fresh = _fresh_tick_of(ContextInfo, symbol)
+    if not isinstance(fresh, dict) or not fresh:
+        return signal, False, "sell_price_refresh_unavailable"
+    bid = _to_float(fresh.get("bid1"), None)
+    if bid is None or not math.isfinite(bid) or bid <= 0.0:
+        return signal, False, "sell_price_refresh_unavailable"
+    leg = _protective_leg_of_signal(signal)
+    line = _to_float(line_now, None)
+    if line is None or not math.isfinite(line) or line <= 0.0:
+        line = _to_float(
+            (_STATE.get("sell_lines") or {}).get((day, symbol, leg)), None)
+    if line is None or not math.isfinite(line) or line <= 0.0:
+        line = _to_float(signal.get("price"), None)
+    if line is None or not math.isfinite(line) or line <= 0.0:
+        return signal, False, "sell_price_refresh_unavailable"
+    hit_ctx = dict(ctx) if isinstance(ctx, dict) else {}
+    hit_ctx["bid1"] = float(bid)
+    hit_ctx.pop("last_price", None)
+    px = _tp_order_price(PARAMS, hit_ctx, line, None, mode="hit")
+    px = _to_float(px, None)
+    if px is None or not math.isfinite(px) or px <= 0.0:
+        return signal, False, "sell_price_refresh_unavailable"
+    out = dict(signal)
+    snap = _to_float(signal.get("price"), 0.0)
+    if snap is None:
+        snap = 0.0
+    out["price"] = float(px)
+    out["amount"] = round(float(out.get("qty") or 0.0) * float(px), 2)
+    _log("sell_hit_refresh sym=%s line=%.2f fresh_bid=%.2f snap=%.2f px=%.2f" % (
+        ascii(_bare(symbol)), line, float(bid), snap, float(px)))
+    return out, True, "sell_hit_refreshed"
 def _exec_price_num(value, digits):
     """Format one exec-price log number ASCII-safe; missing/non-finite -> '-'."""
     v = _to_float(value, None)
@@ -4159,8 +4160,6 @@ def _exec_price_num(value, digits):
     if int(digits) == 4:
         return "%.4f" % v
     return "%.2f" % v
-
-
 def _exec_price_log(symbol, side, snap, bid, ask, mid, exec_px, reason):
     """One diagnostic line per exec-price recalculation (no credentials)."""
     try:
@@ -4172,8 +4171,6 @@ def _exec_price_log(symbol, side, snap, bid, ask, mid, exec_px, reason):
                  _exec_price_num(exec_px, 2), str(reason or "")))
     except Exception:  # noqa: BLE001 - diagnosis only, never trade
         pass
-
-
 def _exec_price_at_placement(params, symbol, side, leg, signal, ctx, fresh):
     """P0 exec-price policy: recalc an order limit from the fresh quote.
 
@@ -4290,8 +4287,7 @@ def _exec_price_at_placement(params, symbol, side, leg, signal, ctx, fresh):
                     exec_px = hit_anchor
                     uses_bid = True
             else:
-                # Pure line quote: keep the rule's own line price (snap),
-                # never lift it above the criterion or collar it to mid.
+                # Pure line quote: keep the rule's own line price (snap), never lift it above the criterion or collar it to mid.
                 exec_px = (round(line, 2) if line is not None
                            else round(snap, 2) if snap is not None else None)
         else:
@@ -4337,8 +4333,6 @@ def _exec_price_at_placement(params, symbol, side, leg, signal, ctx, fresh):
     out["amount"] = round(qty * float(exec_px), 2)
     _exec_price_log(symbol, side, snap, bid, ask, mid, out["price"], "ok")
     return out, True, "ok"
-
-
 def _tick_of(ContextInfo, symbol):
     """One snapshot -> the flat dict the rule layer reads, or {} when absent.
 
@@ -4371,8 +4365,6 @@ def _tick_of(ContextInfo, symbol):
         return {}
     # Keep the BARE symbol on the normalised tick: ctx identity stays bare.
     return normalize_tick(symbol, entry)
-
-
 def _batch_ticks(ContextInfo, symbols, positions):
     """A-ROUTE companion 2026-11-18: ONE batched get_full_tick for the whole
     scan universe per round, rekeyed to BARE symbols into a round-scoped snapshot.
@@ -4391,8 +4383,7 @@ def _batch_ticks(ContextInfo, symbols, positions):
     answered are cached; misses fall through to the per-symbol path. No order,
     no budget, no state beyond the round snapshot is touched.
     """
-    # Clear LAST round's snapshot up front: a batch that fails/returns empty
-    # must never leave a stale cache behind, even if the round key were reused.
+    # Clear LAST round's snapshot up front: a batch that fails/returns empty must never leave a stale cache behind, even if the round key were reused.
     _STATE.pop("tick_snapshot", None)
     _STATE.pop("tick_snapshot_round", None)
     getter = getattr(ContextInfo, "get_full_tick", None)
@@ -4411,6 +4402,7 @@ def _batch_ticks(ContextInfo, symbols, positions):
     try:
         raw = getter(codes)
     except Exception:  # noqa: BLE001 - batch is an optimisation, never a gate
+        # Batch quote enrichment is best-effort only; the round proceeds without it.
         return
     if not isinstance(raw, dict) or not raw:
         return
@@ -4425,21 +4417,15 @@ def _batch_ticks(ContextInfo, symbols, positions):
     _STATE["tick_snapshot_round"] = _STATE.get("round_moment")
     if snap:
         _log("batch_ticks got=%d asked=%d" % (len(snap), len(bare)))
-
-
 def _quote_noop(_data=None):
     """No-op quote push callback: QMT 2.1.39.1 calls the subscribe callback on
     every push even when None (TypeError flood); the carrier reads snapshots."""
     return None
-
-
 def _whole_subscribe(whole, arg):
     try:
         return whole(arg, _quote_noop)
     except TypeError:
         return whole(arg)
-
-
 def _subscribe_fns(ContextInfo):
     """P0-A (2026-11-17): resolve the subscribe callables BY LITERAL NAME.
 
@@ -4464,8 +4450,6 @@ def _subscribe_fns(ContextInfo):
                 per_symbol if callable(per_symbol) else None, "absent")
     return (whole if callable(whole) else None,
             per_symbol if callable(per_symbol) else None, "present")
-
-
 def _subscribe_market(ContextInfo):
     """SUBSCRIBE-FIX P0-A (2026-11-17): whole-market subscribe via getattr.
 
@@ -4498,13 +4482,10 @@ def _subscribe_market(ContextInfo):
                     tried.append("%s=%s" % (market, _short_id(sub_id)))
                 except Exception as exc2:  # noqa: BLE001
                     tried.append("%s=err:%s" % (market, repr(exc2)[:40]))
-    # api= present means the fn existed and we at least attempted a call;
-    # error means every attempted shape raised (subscribe genuinely unavailable).
+    # api= present means the fn existed and we at least attempted a call; error means every attempted shape raised (subscribe genuinely unavailable).
     api_state = "error" if any("err:" in t for t in tried) and not _any_ok(tried) else api
     _log("subscribe_market tried=[%s] api=%s" % (",".join(tried), api_state))
     return api_state
-
-
 def _any_ok(tried):
     """True when at least one ladder entry returned a usable subscription id."""
     for t in tried:
@@ -4512,8 +4493,6 @@ def _any_ok(tried):
             if "=" in t and t.rsplit("=", 1)[-1] not in ("bad", "none", "-"):
                 return True
     return False
-
-
 def _subscribe_held(ContextInfo, positions):
     """P0-A per-symbol fallback: subscribe only the HELD symbols, once per day
     (whole-market covers the pool; this closes the gap when it is rejected).
@@ -4552,8 +4531,6 @@ def _subscribe_held(ContextInfo, positions):
         n += 1
     if n:
         _log("subscribe_held new=%d held_total=%d" % (n, len(done) - 1))
-
-
 def _subscribe_1m_symbol(ContextInfo, symbol, done, per):
     """Subscribe one bare-code symbol on the 1m period; returns True if newly added.
 
@@ -4580,8 +4557,6 @@ def _subscribe_1m_symbol(ContextInfo, symbol, done, per):
         return False
     done[symbol] = _short_id(sub_id)
     return True
-
-
 def _subscribe_1m_held(ContextInfo, positions):
     """A-ROUTE 2026-11-18: subscribe 1m for held names (client bar engine reads
     it); only held names, idempotent per day, read-only, failures swallowed."""
@@ -4601,8 +4576,6 @@ def _subscribe_1m_held(ContextInfo, positions):
             n += 1
     if n:
         _log("subscribe_1m_held new=%d held_total=%d" % (n, len(done) - 1))
-
-
 def _n_shape_subscribe_1m(ContextInfo, symbol, day):
     """P2-1 2026-12-24: subscribe the current n_shape candidate on 1m once per day.
 
@@ -4624,8 +4597,6 @@ def _n_shape_subscribe_1m(ContextInfo, symbol, day):
         return _subscribe_1m_symbol(ContextInfo, symbol, done, per)
     except Exception:  # noqa: BLE001 - subscription is best effort only
         return False
-
-
 def _short_id(sub_id):
     """Normalize a subscribe return into a short readable token.
 
@@ -4639,24 +4610,13 @@ def _short_id(sub_id):
     if value < 0:
         return "bad"
     return str(value)
-
-
-# ---- PRICE-PROBE 2026-11-18 (owner: "why did nothing trade today") ----------
-# Live evidence that forced this probe: `round_skips total=859 no_price=770` AND
-# `sell_blind held_without_price=2 total_held=2` -- the carrier could not price a
-# single symbol, not even the two positions it is supposed to exit. The buy lane
-# therefore died at rule_fillable and all three sell legs stood blind, which is
-# the whole of "today placed nothing".
-#
-# Before the price path is touched we need a receipt naming WHICH read shape
-# still answers on this client. Five shapes, all read-only:
-#   1) one BATCHED get_full_tick over the whole pool (the proposed fix)
-#   2) the per-symbol get_full_tick (today's only read)
-#   3) subscribe_quote(symbol, "tick") followed by 2) -- is the subscription
-#      period ("1m" today) the reason nothing arrives?
-#   4) get_market_data_ex(period="tick") -- tick bars instead of snapshots
-#   5) get_market_data_ex(period="1d")  -- is the history leg dead too?
-#
+# ---- PRICE-PROBE 2026-11-18 (owner: "why did nothing trade today") ---------- Live evidence that forced this probe: `round_skips total=859 no_price=770` AND
+# `sell_blind held_without_price=2 total_held=2` -- the carrier could not price a single symbol, not even the two positions it is supposed to exit. The buy lane
+# therefore died at rule_fillable and all three sell legs stood blind, which is the whole of "today placed nothing".
+# Before the price path is touched we need a receipt naming WHICH read shape still answers on this client. Five shapes, all read-only:
+#   1) one BATCHED get_full_tick over the whole pool (the proposed fix) 2) the per-symbol get_full_tick (today's only read)
+#   3) subscribe_quote(symbol, "tick") followed by 2) -- is the subscription period ("1m" today) the reason nothing arrives?
+#   4) get_market_data_ex(period="tick") -- tick bars instead of snapshots 5) get_market_data_ex(period="1d")  -- is the history leg dead too?
 # A round with the probe on trades exactly what it traded before: the only
 # output is a log line. It never touches _STATE["sent"], the budget, or any
 # trade helper -- and the probe body must never grow a place/cancel call.
@@ -4665,8 +4625,6 @@ def _short_id(sub_id):
 # per-symbol reads cost ~45ms each; probing every round would add log volume
 # and no information.
 _PROBE_ROUND_EVERY = 5
-
-
 def _probe_hits(raw, symbol):
     """How many tick entries a snapshot read returned (0 for any odd shape)."""
     if not isinstance(raw, dict):
@@ -4679,8 +4637,6 @@ def _probe_hits(raw, symbol):
         if isinstance(raw.get(key), dict):
             hits += 1
     return hits
-
-
 def _probe_mde_rows(getter, symbol, period, fields, count):
     """Rows one get_market_data_ex read returned; -1 means the call raised."""
     try:
@@ -4688,8 +4644,6 @@ def _probe_mde_rows(getter, symbol, period, fields, count):
     except Exception:  # noqa: BLE001 -- a signature this build rejects IS the answer
         return -1
     return len(_bar_dicts_of(payload, symbol))
-
-
 def _probe_priced_one(ContextInfo, getter, symbol):
     """Shape 2: the per-symbol snapshot read the round loop uses today."""
     if not callable(getter):
@@ -4698,8 +4652,6 @@ def _probe_priced_one(ContextInfo, getter, symbol):
         return _probe_hits(getter([symbol]), symbol)
     except Exception:  # noqa: BLE001
         return 0
-
-
 def _probe_subscribe_tick(ContextInfo, symbol):
     """Shape 3: subscribe for TICKS (today's held-subscribe asks for "1m").
 
@@ -4726,8 +4678,6 @@ def _probe_subscribe_tick(ContextInfo, symbol):
             return "err"
     done[symbol] = _short_id(sub_id)
     return str(done[symbol])
-
-
 def _probe_subscribe_1m(ContextInfo, symbol):
     """Shape 6: subscribe the MINUTE period and let the CLIENT aggregate.
 
@@ -4760,8 +4710,6 @@ def _probe_subscribe_1m(ContextInfo, symbol):
             return "err"
     done[symbol] = _short_id(sub_id)
     return str(done[symbol])
-
-
 def _probe_price_channels(ContextInfo, positions):
     """Read-only receipt: which price channel still answers on this client.
 
@@ -4813,10 +4761,8 @@ def _probe_price_channels(ContextInfo, positions):
             _log("tick_probe batch raised=%s" % repr(exc)[:80])
     else:
         _log("tick_probe batch api=absent")
-    # Shapes 2..5, one line per symbol: read before subscribing, subscribe for
-    # TICKS, read again (does the subscription change the answer?), then the two
-    # bar reads. "-1" means the call shape was rejected, "0" means accepted but
-    # empty -- those are different diagnoses and must not be folded together.
+    # Shapes 2..5, one line per symbol: read before subscribing, subscribe for TICKS, read again (does the subscription change the answer?), then the two
+    # bar reads. "-1" means the call shape was rejected, "0" means accepted but empty -- those are different diagnoses and must not be folded together.
     priced = 0
     for symbol in asked:
         sfx = _qmt_code(symbol)
@@ -4836,14 +4782,10 @@ def _probe_price_channels(ContextInfo, positions):
         else:
             mde_tick = _probe_mde_rows(mde, symbol, "tick", ["close"], 1)
             mde_day = _probe_mde_rows(mde, symbol, "1d", ["close", "volume"], 2)
-        # Shapes 6..7 (2026-11-18 12:2x, MINUTE LEG): can the client aggregate the
-        # 1m bars itself, with no downloader at all? The suffixed "1m" subscribe
-        # has never actually run -- the 11-18 rebuild switched _subscribe_held to
-        # "tick" and left "1m" as an unreachable fallback, while the old bare+1m
-        # call returned id 0 (a silent no-op). Read BEFORE subscribing (so round N
-        # shows the pre-subscription state), subscribe, read again: if a later
-        # round reports mde_1m > 0 the afternoon-reseal and T minute legs can be
-        # fed from inside QMT. mde_1d_sfx is the same question for day bars --
+        # Shapes 6..7 (2026-11-18 12:2x, MINUTE LEG): can the client aggregate the 1m bars itself, with no downloader at all? The suffixed "1m" subscribe
+        # has never actually run -- the 11-18 rebuild switched _subscribe_held to "tick" and left "1m" as an unreachable fallback, while the old bare+1m
+        # call returned id 0 (a silent no-op). Read BEFORE subscribing (so round N shows the pre-subscription state), subscribe, read again: if a later
+        # round reports mde_1m > 0 the afternoon-reseal and T minute legs can be fed from inside QMT. mde_1d_sfx is the same question for day bars --
         # the production read now uses the suffixed code, this proves whether the
         # local store actually answers it.
         if callable(mde):
@@ -4859,8 +4801,7 @@ def _probe_price_channels(ContextInfo, positions):
             mde_1m_after = -1
         if one or one_sfx or sub_tick or sfx_tick or mde_tick > 0 or mde_day > 0:
             priced += 1
-        # TWO lines on purpose: the client truncates one printed line at ~150
-        # chars (13:00 receipt: `... mde_tick=0 mde_1d` and then cut), so the
+        # TWO lines on purpose: the client truncates one printed line at ~150 chars (13:00 receipt: `... mde_tick=0 mde_1d` and then cut), so the
         # bar readings were the first thing to fall off the end.
         _log("tick_probe sym=%s one=%d one_sfx=%d sub=%s sfx=%s sub_tick=%d sfx_tick=%d" % (
             symbol, one, one_sfx, sub, sfx_sub, sub_tick, sfx_tick))
@@ -4868,8 +4809,6 @@ def _probe_price_channels(ContextInfo, positions):
             symbol, mde_tick, mde_day, mde_day_sfx, mde_1m, sub_1m, mde_1m_after))
     _log("tick_probe summary asked=%d priced=%d universe=%d" % (
         len(asked), priced, len(universe)))
-
-
 def _kick_day_bars(ContextInfo, symbols):
     """The one and only QMT day-bar download leg (batch, then legacy queue).
 
@@ -4905,8 +4844,6 @@ def _kick_day_bars(ContextInfo, symbols):
         _log("day_bars_download kicked symbols=%d period=1d" % len(symbols))
     except Exception as exc:
         _log("WARN download_history_data2 failed: %s" % repr(exc)[:120])
-
-
 def _ensure_held_day_bars(ContextInfo, day, held_outside):
     """D-0: one-shot day-bar backfill for the few held codes outside the pool.
 
@@ -4935,8 +4872,6 @@ def _ensure_held_day_bars(ContextInfo, day, held_outside):
     if miss:
         _kick_day_bars(ContextInfo, [sym for sym in held_outside
                                      if not _hist_bars(ContextInfo, sym)])
-
-
 def _download_day_bars(ContextInfo):
     """2026-11-11 owner direction: pull the day bars FROM QMT itself.
 
@@ -4948,8 +4883,6 @@ def _download_day_bars(ContextInfo):
     stays as the fallback for symbols the download never covers.
     """
     _kick_day_bars(ContextInfo, list(PARAMS.get("symbols") or []))
-
-
 def _pump_legacy_downloads(ContextInfo):
     """Drain the legacy downloader queue, N symbols per round.
 
@@ -4975,8 +4908,6 @@ def _pump_legacy_downloads(ContextInfo):
         except Exception as exc:  # noqa: BLE001
             _warn_once("dl1_fail", "legacy day-bar download failed: %s" % repr(exc)[:100])
     _log("day_bars_download legacy batch done=%d remain=%d" % (ok, len(_STATE["dl1_pending"])))
-
-
 def _precalc_bars(symbol, tick):
     """PRECALC-SERIES (2026-11-16 owner): decode the pregen bars_seq into bar
     dicts and append one synthetic in-progress bar from the live tick.
@@ -5026,8 +4957,6 @@ def _precalc_bars(symbol, tick):
                      "volume": tick.get("volume"),
                      "amount": tick.get("amount")})
     return bars
-
-
 def _bar_dicts_of(payload, symbol):
     """get_market_data_ex payload -> bar dicts for the rules library.
 
@@ -5099,13 +5028,9 @@ def _bar_dicts_of(payload, symbol):
                 bar[f] = None
         bars.append(bar)
     return bars
-
-
 # ---- AFTERNOON-RESEAL 2026-11-17 (owner: sell-side protective leg, in-client) ----
-# leader_decay / leader_decay_v2 are LIVE sell tactics that were structurally dead:
-# ctx["afternoon_reseal"] was only ever read from baked precalc, which never
-# carried it, so the rule declined forever (None) and never sold. The 17:46
-# read/value probe on this exact box proved the client CAN return 1-minute bars
+# leader_decay / leader_decay_v2 are LIVE sell tactics that were structurally dead: ctx["afternoon_reseal"] was only ever read from baked precalc, which never
+# carried it, so the rule declined forever (None) and never sold. The 17:46 read/value probe on this exact box proved the client CAN return 1-minute bars
 # (get_market_data_ex positional shape) and the exact limit price (UpStopPrice
 # from get_instrument_detail). So compute the protective reading in-client.
 # SAFETY (owner ruling 2026-11-17): this is a PROTECTIVE gate -- True/None both
@@ -5129,8 +5054,6 @@ def _minute_bars_payload(ContextInfo, symbol, count):
     except Exception:  # noqa: BLE001 - no minute data is a valid outcome
         return None
     return _rekey_payload(payload, symbol) if isinstance(payload, dict) else None
-
-
 def _instrument_up_stop(ContextInfo, symbol):
     """Exact limit-up price from the instrument detail (probe: UpStopPrice).
 
@@ -5152,8 +5075,6 @@ def _instrument_up_stop(ContextInfo, symbol):
     except (TypeError, ValueError):
         return None
     return price if price > 0 else None
-
-
 def _bar_times(entry, n):
     """Timestamps of a market-data entry as strings, len n, or None.
 
@@ -5182,8 +5103,6 @@ def _bar_times(entry, n):
     if not times or len(times) < n:
         return None
     return times
-
-
 def _compact_day_of(stamp):
     """A bar stamp's day as YYYYMMDD, or None when it cannot be read.
 
@@ -5201,8 +5120,6 @@ def _compact_day_of(stamp):
     if len(digits) < 8:
         return None
     return digits[:8]
-
-
 def _last_bar_is_today_of(entry, count, day):
     """True/False when the newest bar's day is readable, None when it is not.
 
@@ -5221,8 +5138,6 @@ def _last_bar_is_today_of(entry, count, day):
     if last_day is None:
         return None
     return last_day == day
-
-
 def _is_after_1430(stamp):
     """True iff a bar timestamp is 14:30 or later (Beijing wall clock).
 
@@ -5232,8 +5147,7 @@ def _is_after_1430(stamp):
     (False) so junk can never manufacture a protective True.
     """
     text = str(stamp)
-    # Only digits and common datetime separators are plausible; anything else
-    # (letters, stray words) is unparseable and must not be read as a time.
+    # Only digits and common datetime separators are plausible; anything else (letters, stray words) is unparseable and must not be read as a time.
     for ch in text:
         if not (ch.isdigit() or ch in "-: ."):
             return False
@@ -5253,8 +5167,6 @@ def _is_after_1430(stamp):
     if hour < 0 or hour > 23 or minute < 0 or minute > 59:
         return False
     return hour > 14 or (hour == 14 and minute >= 30)
-
-
 def _afternoon_reseal_from(payload, symbol, up_stop, tol):
     """PURE: minute bars + exact limit price -> reseal bool, or None.
 
@@ -5296,8 +5208,6 @@ def _afternoon_reseal_from(payload, symbol, up_stop, tol):
         if _is_after_1430(times[index]) and close >= threshold:
             return True
     return False
-
-
 def _afternoon_reseal(ContextInfo, symbol, tol, count):
     """Adapter: pull minute bars + UpStopPrice, then the pure judgment.
 
@@ -5309,8 +5219,6 @@ def _afternoon_reseal(ContextInfo, symbol, tol, count):
         return None
     payload = _minute_bars_payload(ContextInfo, symbol, count)
     return _afternoon_reseal_from(payload, symbol, up_stop, tol)
-
-
 # --- TP-LADDER 2026-11-24 --------------------------------------------------
 # Two-stage take-profit, LIVE (owner: "I do not want shadow, I want live").
 #
@@ -5318,11 +5226,8 @@ def _afternoon_reseal(ContextInfo, symbol, tol, count):
 # session memory dies on every delivery, and the counter's POSITION row carries
 # neither the entry tactic nor the peak price. So the cloud bakes
 # `params.tp_plan` per position (strategy / open date / stage / peak /
-# take-profit point / manual flag) from its own fills+daily truth, and the box
-# merges in only what it CAN see: today's bars and today's own orders. No plan
-# for a held name => the ladder abstains (fail-closed), never "no take-profit
-# point", which would be read as "run the retrace ladder at once".
-
+# take-profit point / manual flag) from its own fills+daily truth, and the box merges in only what it CAN see: today's bars and today's own orders. No plan
+# for a held name => the ladder abstains (fail-closed), never "no take-profit point", which would be read as "run the retrace ladder at once".
 def _tp_plan_of(day, symbol):
     """Baked plan for this code today, or None when the cloud has not spoken."""
     book = PARAMS.get("tp_plan")
@@ -5333,8 +5238,6 @@ def _tp_plan_of(day, symbol):
         return None
     plan = per_day.get(_bare(symbol))
     return plan if isinstance(plan, dict) else None
-
-
 def _tp_column(entry, name):
     """One OHLC column as floats (literal attribute reads only, g2-safe)."""
     values = None
@@ -5352,8 +5255,6 @@ def _tp_column(entry, name):
         return [None if v is None else float(v) for v in list(values)]
     except (TypeError, ValueError):
         return None
-
-
 def _tp_secs_of_bar(stamp):
     """Seconds since midnight from a bar stamp, or None when unparseable."""
     text = str(stamp)
@@ -5378,8 +5279,6 @@ def _tp_secs_of_bar(stamp):
     if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59:
         return None
     return hour * 3600 + minute * 60 + second
-
-
 def _tp_open_no_reseal_from(payload, symbol, up_stop, secs, moment):
     """PURE: did the name seal the board today and then stay off it long enough?
 
@@ -5412,10 +5311,8 @@ def _tp_open_no_reseal_from(payload, symbol, up_stop, secs, moment):
     tol = float(PARAMS.get("ld_seal_tolerance") or 0.0)
     if tol <= 0.0 or tol > 1.0:
         return None                          # no usable ruler -> fail closed
-    # `ld_seal_tolerance` is a MULTIPLIER on the board price (0.995), not a
-    # give-back ratio: the Go adapter tests `close >= boardPx * tol`. Writing
-    # `up_stop * (1.0 - tol)` here yields half a percent OF THE BOARD PRICE and
-    # silently marks every name with afternoon bars as "sealed today".
+    # `ld_seal_tolerance` is a MULTIPLIER on the board price (0.995), not a give-back ratio: the Go adapter tests `close >= boardPx * tol`. Writing
+    # `up_stop * (1.0 - tol)` here yields half a percent OF THE BOARD PRICE and silently marks every name with afternoon bars as "sealed today".
     threshold = up_stop * tol
     now_secs = moment.hour * 3600 + moment.minute * 60 + moment.second
     last_seal = None
@@ -5435,8 +5332,6 @@ def _tp_open_no_reseal_from(payload, symbol, up_stop, secs, moment):
     if now_secs - last_seal < float(secs):
         return None
     return True
-
-
 def _tp_peak_of(payload, symbol, plan):
     """Peak price since the position opened: baked daily high vs today's bars."""
     peak = None
@@ -5459,8 +5354,6 @@ def _tp_peak_of(payload, symbol, plan):
         if today_high is not None and (peak is None or today_high > peak):
             peak = today_high
     return peak
-
-
 def _short_is(short, code):
     """True when `short` is exactly `code` + a full 6-digit code (TP600519).
 
@@ -5474,8 +5367,6 @@ def _short_is(short, code):
         return False
     rest = text[len(code):]
     return len(rest) == 6 and rest.isdigit()
-
-
 def _tp_fired(day, symbol, orders):
     """Did WE already send a take-profit order for this code today?
 
@@ -5511,8 +5402,6 @@ def _tp_fired(day, symbol, orders):
             if _short_is(row.get("short_code"), code):
                 return True
     return False
-
-
 def _stop_fired(day, symbol, orders):
     """Did a stop_loss/reduce_position order fire for this code today?
 
@@ -5535,8 +5424,6 @@ def _stop_fired(day, symbol, orders):
             if _short_is(row.get("short_code"), code):
                 return True
     return False
-
-
 def _stop_note_placed(day, symbol, short):
     """Record a confirmed SL/RD placement in the same-day stop_fired memory.
 
@@ -5553,8 +5440,6 @@ def _stop_note_placed(day, symbol, short):
                 _STATE["stop_fired"] = fired
             fired.add((day, _bare(symbol)))
             return
-
-
 def _tp_filled(day, symbol, orders):
     """Did a take-profit order for this code actually FILL today (traded > 0)?
 
@@ -5591,8 +5476,6 @@ def _tp_filled(day, symbol, orders):
             if _short_is(row.get("short_code"), code):
                 return True
     return False
-
-
 def _tp_stage_of(day, symbol, plan, orders):
     """0 = full position, 1 = half already sold (max of all three readings).
 
@@ -5619,14 +5502,11 @@ def _tp_stage_of(day, symbol, plan, orders):
         except (TypeError, ValueError):
             pass
     if _tp_filled(day, symbol, orders):
-        # A counter row proves the fill for this round; remember it so a later
-        # snapshot that no longer carries the row (the counter keeps a window)
+        # A counter row proves the fill for this round; remember it so a later snapshot that no longer carries the row (the counter keeps a window)
         # cannot demote the position back to Stage 0.
         _STATE.setdefault("tp_fill_mem", {})[(day, _bare(symbol))] = True
         stage = max(stage, int(PARAMS.get("tp_stage_half") or 0))
     return stage
-
-
 def _tp_note_placed(day, symbol, short):
     """Remember that a TP order was PLACED here (cache only, never a stage move).
 
@@ -5652,8 +5532,6 @@ def _tp_note_placed(day, symbol, short):
                 fired = set()
                 _STATE["tp_fired"] = fired
             fired.add((day, _bare(symbol)))
-
-
 def _tp_tally_bucket(name):
     """Per-hour SET of codes behind one ladder reading (positions only, tiny).
 
@@ -5669,8 +5547,6 @@ def _tp_tally_bucket(name):
         bucket = set()
         tally[name] = bucket
     return bucket
-
-
 def _tp_readout():
     """One ASCII line per hour naming the ladder's coverage.
 
@@ -5685,49 +5561,30 @@ def _tp_readout():
     """
     tally = _STATE.get("tp_tally") or {}
     _STATE["tp_tally"] = {}
-
     def _n(name):
         bucket = tally.get(name)
         return len(bucket) if isinstance(bucket, set) else 0
-
     _log("tp_ladder enabled=%s covered=%d unknown=%d stage1=%d dragon_open=%d"
          " blocked=%d peak_raised=%d no_reseal_sec=%.0f" % (
              "on" if PARAMS.get("tp_ladder_enabled") else "off",
              _n("known"), _n("unknown"), _n("stage1"), _n("dragon_open"),
              _n("blocked"), _n("peak_raised"),
              float(PARAMS.get("tp_dragon_open_no_reseal_sec") or 0.0)))
-
-
 def _mean_tail(values, n):
     vals = [v for v in values if v]
     if len(vals) < n:
         return None
     return sum(vals[-n:]) / float(n)
-
-
-# ---------------------------------------------------------------------------
-# PORT-SELL-GUARD 2026-12-01 (owner ruling): the two decelerators in front of
-# every PORTED sell leg.
-#
-# Why they exist: a ported leg (`rules_form` / `rules_factor` / `rules_ladder`)
-# emits the WHOLE position via `_f_sell_qty` and judges only "should we leave".
-# It never asks "is this sale at a profit" nor "is the price glued to the day's
-# low". On 2026-12-01 `high_churn` cleared 000088 at 4.44 against a 4.51 basis
-# while the day range was 4.43-4.50 -- a full exit within one cent of the low.
-#
-# Both gates only DECELERATE, they never veto: a thin-profit exit is degraded to
-# half (the rest keeps trailing), a sale glued to the low is deferred a few
-# rounds (do not hand over the chips at the bottom of a slide), and past the
-# round cap it degrades to half. The power to refuse a sale outright still lives
-# with the tactic itself and with the cloud adjudicator.
-#
-# Placement contract: called from the SELL dispatch block, AFTER `can_use` is
-# proven readable (the half-lot arithmetic needs it and `can_use_unknown` must
-# keep its fail-closed meaning without burning a deferral round) and BEFORE the
-# `can_use` lot clamp. The two clamps are not interchangeable: the gate asks
-# "is this a whole-position leg" using `position_qty`, the clamp below still
-# governs the actually-sendable size.
-# ---------------------------------------------------------------------------
+# --------------------------------------------------------------------------- PORT-SELL-GUARD 2026-12-01 (owner ruling): the two decelerators in front of
+# every PORTED sell leg. Why they exist: a ported leg (`rules_form` / `rules_factor` / `rules_ladder`)
+# emits the WHOLE position via `_f_sell_qty` and judges only "should we leave". It never asks "is this sale at a profit" nor "is the price glued to the day's
+# low". On 2026-12-01 `high_churn` cleared 000088 at 4.44 against a 4.51 basis while the day range was 4.43-4.50 -- a full exit within one cent of the low.
+# Both gates only DECELERATE, they never veto: a thin-profit exit is degraded to half (the rest keeps trailing), a sale glued to the low is deferred a few
+# rounds (do not hand over the chips at the bottom of a slide), and past the round cap it degrades to half. The power to refuse a sale outright still lives
+# with the tactic itself and with the cloud adjudicator. Placement contract: called from the SELL dispatch block, AFTER `can_use` is
+# proven readable (the half-lot arithmetic needs it and `can_use_unknown` must keep its fail-closed meaning without burning a deferral round) and BEFORE the
+# `can_use` lot clamp. The two clamps are not interchangeable: the gate asks "is this a whole-position leg" using `position_qty`, the clamp below still
+# governs the actually-sendable size. ---------------------------------------------------------------------------
 def _port_sell_tally_set(name):
     """Per-hour SET of codes behind one guard reading (positions only, tiny).
 
@@ -5741,14 +5598,10 @@ def _port_sell_tally_set(name):
         bucket = set()
         tally[name] = bucket
     return bucket
-
-
 def _port_sell_tally_add(name, n):
     """Per-hour INT counter (rounds deferred / half-sales refused as sub-lot)."""
     tally = _STATE.setdefault("port_sell_tally", {})
     tally[name] = int(tally.get(name) or 0) + int(n)
-
-
 def _port_sell_half_qty(params, ctx, qty):
     """Whole-lot half of `qty`, capped by `can_use`. None = abstain (sub-lot).
 
@@ -5765,8 +5618,7 @@ def _port_sell_half_qty(params, ctx, qty):
     can_use = _to_float(ctx.get("can_use_qty"), None)
     # section HIGH-CHURN-FIX 13.1 (owner 2026-12-03): base = sellable, not held qty.
     # Unknown sellable => abstain (outer can_use_unknown early-exit already covers this;
-    # this is belt-and-braces). can_use==0 is the counter truth "all locked today" --
-    # never fall back to held qty and sell T+1-locked shares.
+    # this is belt-and-braces). can_use==0 is the counter truth "all locked today" -- never fall back to held qty and sell T+1-locked shares.
     if can_use is None:
         return None
     base = min(base, int(can_use))
@@ -5776,8 +5628,6 @@ def _port_sell_half_qty(params, ctx, qty):
     if half <= 0:
         return lot  # top up to one lot (neither sell-all nor abstain)
     return half
-
-
 def _port_sell_half(params, ctx, symbol, qty, reason):
     """Degrade to half: ('half', qty, reason) or ('pass', None, noop/sub-lot)."""
     half = _port_sell_half_qty(params, ctx, qty)
@@ -5790,8 +5640,6 @@ def _port_sell_half(params, ctx, symbol, qty, reason):
         return ("pass", None, "port_sell_half_noop")
     _port_sell_tally_set("half").add(symbol)
     return ("half", half, reason)
-
-
 def _port_sell_guard(params, ctx, signal, day):
     """Ported-sell decelerator -> (action, qty, reason).
 
@@ -5817,9 +5665,7 @@ def _port_sell_guard(params, ctx, signal, day):
     if pos_qty is None or pos_qty <= 0 or qty < pos_qty * 0.999:
         return ("pass", None, "")  # a partial leg: not ours to slow down
     symbol = ctx.get("symbol")
-
-    # ---- B. position gate first: "do not hit the day's low" is the original
-    # complaint, and it must win over the profit gate when both apply.
+    # ---- B. position gate first: "do not hit the day's low" is the original complaint, and it must win over the profit gate when both apply.
     last = _to_float(ctx.get("last_price"), None)
     day_low = _to_float(ctx.get("day_low"), None)
     near_pct = _to_float(params.get("port_sell_near_low_pct"), None)
@@ -5827,8 +5673,7 @@ def _port_sell_guard(params, ctx, signal, day):
     if (last is not None and last > 0.0 and day_low is not None and day_low > 0.0
             and near_pct is not None and near_pct >= 0.0):
         if last <= day_low * (1.0 + near_pct / 100.0):
-            # Keyed by NAME, not by (name, kind): the question is "is this
-            # name glued to its low", and a second tactic on the same name must
+            # Keyed by NAME, not by (name, kind): the question is "is this name glued to its low", and a second tactic on the same name must
             # not earn a second full budget of deferrals on the same tape.
             defer = _STATE.setdefault("port_sell_defer", {})
             key = (day, symbol)
@@ -5840,9 +5685,7 @@ def _port_sell_guard(params, ctx, signal, day):
                 return ("defer", None, "port_sell_near_low")
             # Past the cap: stop waiting, but still do not hand over everything.
             return _port_sell_half(params, ctx, symbol, qty, "port_sell_near_low_half")
-
-    # ---- A. profit gate: an exit with no profit is degraded to half. A missing
-    # cost or price counts as "no profit" (the conservative direction: the leg
+    # ---- A. profit gate: an exit with no profit is degraded to half. A missing cost or price counts as "no profit" (the conservative direction: the leg
     # keeps half its exposure instead of dumping it at the bottom).
     cost = _to_float(ctx.get("position_cost"), 0.0)
     floor = _to_float(params.get("port_sell_pnl_floor_pct"), 0.0)
@@ -5855,16 +5698,12 @@ def _port_sell_guard(params, ctx, signal, day):
     pnl = (last - cost) / cost * 100.0
     if pnl <= floor:
         return _port_sell_half(params, ctx, symbol, qty, "port_sell_pnl_half")
-    # Both gates cleared: reset the near-low deferral counter so a LATER
-    # approach to the low starts its own budget. Without this reset the count
-    # survives the whole day and the next dip would go straight to a half sale
-    # (the cap would be spent by a tape that already recovered once).
+    # Both gates cleared: reset the near-low deferral counter so a LATER approach to the low starts its own budget. Without this reset the count
+    # survives the whole day and the next dip would go straight to a half sale (the cap would be spent by a tape that already recovered once).
     defer = _STATE.get("port_sell_defer") or {}
     defer.pop((day, symbol), None)
     _STATE["port_sell_defer"] = defer
     return ("pass", None, "")
-
-
 def _port_sell_readout():
     """One ASCII line per hour naming the two gates' activity.
 
@@ -5875,20 +5714,16 @@ def _port_sell_readout():
     """
     tally = _STATE.get("port_sell_tally") or {}
     _STATE["port_sell_tally"] = {}
-
     def _n(name):
         bucket = tally.get(name)
         if isinstance(bucket, set):
             return len(bucket)
         return int(bucket or 0)
-
     exempt = PARAMS.get("port_sell_exempt") or []
     _log("port_sell_guard enabled=1 exempt=%d gated_low=%d deferred=%d half=%d"
          " pnl_unknown=%d under_lot=%d" % (
              len(exempt), _n("gated_low"), _n("deferred"), _n("half"),
              _n("pnl_unknown"), _n("under_lot")))
-
-
 def _line_shift_tally(lines, symbol):
     """Count this round's direction/cap for the hourly line_shift readout.
     Only live holdings reach here, so `applied` is a position count, not a
@@ -5906,22 +5741,16 @@ def _line_shift_tally(lines, symbol):
         agg.setdefault("capped", set()).add(symbol)
     if lines.get("reduced"):
         agg.setdefault("reduced", set()).add(symbol)
-
-
 def _line_shift_readout():
     """One ASCII line per hour: without it "no signal" and "no shift wired"
     look identical in the log (the retire of `Extends` removed the old clue).
     """
     tally = _STATE.get("line_shift_tally") or {}
     _STATE["line_shift_tally"] = {}
-
     def _n(name):
         return len(tally.get(name) or set())
-
     _log("line_shift long=%d bear=%d none=%d capped=%d reduced=%d" % (
         _n("long"), _n("bear"), _n("none"), _n("capped"), _n("reduced")))
-
-
 def _minute_bars_num(value):
     """Compact decimal text for MINUTE_BARS rows (ASCII, no exponent)."""
     try:
@@ -5935,8 +5764,6 @@ def _minute_bars_num(value):
     if text in ("", "-0"):
         return "0"
     return text
-
-
 def _minute_bars_parse_ts(raw):
     """Return (day8, minute_of_day) from QMT stime shapes, or (None, None)."""
     text = str(raw if raw is not None else "").strip()
@@ -5947,8 +5774,7 @@ def _minute_bars_parse_ts(raw):
         day8 = digits[:8]
         minute = int(digits[8:10]) * 60 + int(digits[10:12])
     elif len(digits) >= 6:
-        # 8-digit date-only stamps have no time; time-only HHMMSS is accepted
-        # as an undated in-session row (aggregator filters by requested day).
+        # 8-digit date-only stamps have no time; time-only HHMMSS is accepted as an undated in-session row (aggregator filters by requested day).
         first4 = int(digits[:4])
         if len(digits) == 8 and 1900 <= first4 <= 2100:
             return None, None
@@ -5961,8 +5787,6 @@ def _minute_bars_parse_ts(raw):
     if minute is None or day8 is None:
         return None, None
     return day8, minute
-
-
 def _minute_bars_aggregate_5m(rows_1m, day):
     """Aggregate QMT 1m rows for one day into complete 5m bars (pure).
 
@@ -5998,16 +5822,14 @@ def _minute_bars_aggregate_5m(rows_1m, day):
         buckets.setdefault(minute, []).append(vals)
     if not buckets:
         return []
-    # QMT 1m rows are bar-END stamps (09:31..11:30, 13:01..15:00) plus an
-    # opening 09:30 auction row; fixtures may use bar-START stamps instead
+    # QMT 1m rows are bar-END stamps (09:31..11:30, 13:01..15:00) plus an opening 09:30 auction row; fixtures may use bar-START stamps instead
     # (09:30..11:29, 13:00..14:59). Detect from afternoon boundary, not earliest%5.
     start_convention = (((780 in buckets) and (900 not in buckets))
                         or ((690 not in buckets) and (689 in buckets)))
     grouped = {}
     for minute in sorted(buckets.keys()):
         rows_sorted = buckets[minute]
-        # Rows at the same minute are already merged by the caller; keep
-        # input order so closes[-1] is the last row supplied for the minute.
+        # Rows at the same minute are already merged by the caller; keep input order so closes[-1] is the last row supplied for the minute.
         if start_convention:
             end_min = (minute // 5 + 1) * 5
         elif minute == 570:
@@ -6034,8 +5856,6 @@ def _minute_bars_aggregate_5m(rows_1m, day):
                     opens[0], max(highs), min(lows), closes[-1],
                     sum(vols), sum(amts)))
     return out
-
-
 def _minute_bars_pack(code, day, bars):
     """Encode 5m bars as ASCII MINUTE_BARS log lines (24 bars per line max)."""
     code = str(code or "").strip().upper()
@@ -6059,8 +5879,6 @@ def _minute_bars_pack(code, day, bars):
             code, day, idx + 1, total, body)
         for idx, body in enumerate(chunks)
     ]
-
-
 def _minute_bars_fetch_1m(ContextInfo, code, count):
     """Read-only 1m fetch (dividend_type=none) across known QMT signatures."""
     getter = getattr(ContextInfo, "get_market_data_ex", None)
@@ -6077,8 +5895,6 @@ def _minute_bars_fetch_1m(ContextInfo, code, count):
                       count=count, dividend_type="none")
     except Exception:  # noqa: BLE001
         return None
-
-
 def _minute_bars_rows_from_payload(payload, code):
     """Convert one get_market_data_ex payload into pure aggregate input rows."""
     if payload is None:
@@ -6156,8 +5972,6 @@ def _minute_bars_rows_from_payload(payload, code):
             "close": closes[idx], "volume": vols[idx], "amount": amts[idx],
         })
     return rows
-
-
 def _minute_bars_probe_line(code, rows):
     """One ASCII MINUTE_PROBE readout line built from a fetched 1m payload."""
     fields = []
@@ -6181,8 +5995,6 @@ def _minute_bars_probe_line(code, rows):
             "first=%s last=%s fields=%s" % (
                 str(code or "").strip().upper(), len(rows or []),
                 _tok(first), _tok(last), ",".join(fields) or "-"))
-
-
 def _minute_bars_pump(ContextInfo, moment):
     """Low-priority minute-K upload pump (admin account only, never raises).
 
@@ -6321,8 +6133,450 @@ def _minute_bars_pump(ContextInfo, moment):
     except Exception as exc:  # noqa: BLE001 - upload leg never breaks a round
         _warn_once("minute_bars_pump", "minute_bars pump error: " + repr(exc)[:120])
         return 0
+def _daily_bars_valid_day8(day):
+    """True when text is a plausible compact YYYYMMDD calendar date."""
+    text = str(day or "")
+    if len(text) != 8 or not text.isdigit():
+        return False
+    year = int(text[0:4])
+    month = int(text[4:6])
+    day_n = int(text[6:8])
+    if year < 1990 or year > 2100 or month < 1 or month > 12 or day_n < 1:
+        return False
+    leaps = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+    limits = [31, 29 if leaps else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return day_n <= limits[month - 1]
+def _daily_bars_ymd_from_days(days):
+    """Days since 1970-01-01 -> compact YYYYMMDD (pure arithmetic)."""
+    z = int(days) + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    year = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    day_n = doy - (153 * mp + 2) // 5 + 1
+    month = mp + 3 if mp < 10 else mp - 9
+    if month <= 2:
+        year += 1
+    return "%04d%02d%02d" % (year, month, day_n)
+def _daily_bars_day8(raw):
+    """Convert QMT time shapes to compact YYYYMMDD in fixed UTC+8 (pure).
 
+    Accepts epoch seconds, epoch milliseconds, compact YYYYMMDD numbers or
+    strings, and dashed/slashed date strings. Host local timezone is never
+    consulted: China has no DST, so +28800s arithmetic is exact.
+    """
+    if raw is None or isinstance(raw, bool):
+        return ""
+    number = None
+    if isinstance(raw, (int, float)):
+        number = float(raw)
+    else:
+        text = str(raw).strip()
+        if not text:
+            return ""
+        stripped = text.replace(".", "", 1)
+        if stripped.isdigit() and len(stripped) in (10, 13, 16):
+            number = float(text)
+        else:
+            digits = "".join(ch for ch in text if ch.isdigit())
+            if len(digits) < 8:
+                return ""
+            day = digits[:8]
+            return day if _daily_bars_valid_day8(day) else ""
+    if number is None or not math.isfinite(number) or number <= 0.0:
+        return ""
+    value = int(number)
+    if value < 100000000:
+        text = str(value)
+        return text if _daily_bars_valid_day8(text) else ""
+    if value >= 1000000000000:
+        value = value // 1000
+    elif value >= 100000000000000:
+        value = value // 1000000
+    if value >= 1000000000000:
+        value = value // 1000
+    days = (value + 28800) // 86400
+    day = _daily_bars_ymd_from_days(days)
+    return day if _daily_bars_valid_day8(day) else ""
+def _daily_bars_fetch(ContextInfo, code, start_day, end_day):
+    """Read-only 1d fetch: always explicit front-adjusted, both signatures.
 
+    Returns (payload, why). Missing date column fails closed with
+    ([], "no_date_column") and warns once; neither signature available or
+    both raising returns ([], "qmt_error"). Never fabricates a date.
+    """
+    getter = getattr(ContextInfo, "get_market_data_ex", None)
+    if not callable(getter):
+        return [], "qmt_error"
+    fields = ["open", "high", "low", "close", "volume", "amount", "time"]
+    qcode = _qmt_code(code)
+    count = 160
+    start_text = _daily_bars_day8(start_day)
+    end_text = _daily_bars_day8(end_day)
+    if start_text and end_text:
+        try:
+            y1, m1, d1 = int(start_text[0:4]), int(start_text[4:6]), int(start_text[6:8])
+            y2, m2, d2 = int(end_text[0:4]), int(end_text[4:6]), int(end_text[6:8])
+            days = (y2 - y1) * 365 + (m2 - m1) * 31 + (d2 - d1)
+            if days > 0:
+                count = max(20, min(600, days + 20))
+        except (TypeError, ValueError):
+            count = 160
+    result = None
+    try:
+        result = getter(fields, [qcode], "1d", "", "", count, "front")
+    except Exception:  # noqa: BLE001
+        result = None
+    if result is None:
+        try:
+            result = getter(fields, [qcode], period="1d", start_time="",
+                            end_time="", count=count, dividend_type="front")
+        except Exception:  # noqa: BLE001
+            # QMT daily fetch errors degrade to empty rows with a reason, never raise.
+            result = None
+    if result is None:
+        return [], "qmt_error"
+    if not _daily_bars_has_time_column(result, code):
+        _warn_once("daily_bars_no_date_column",
+                   "DAILY_BARS_FAIL no_date_column; refusing undated rows")
+        return [], "no_date_column"
+    return result, ""
+def _daily_bars_entry_of(payload, code):
+    if payload is None:
+        return None
+    if isinstance(payload, dict):
+        qcode = _qmt_code(code)
+        if qcode in payload:
+            return payload.get(qcode)
+        if code in payload:
+            return payload.get(code)
+        return payload
+    return payload
+# Column lookup tolerates both dict and list daily-bar payloads, returning [] on bad shape.
+def _daily_bars_col(entry, key):
+    if entry is None:
+        return []
+    if key == "time":
+        val = getattr(entry, "time", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("time")
+    elif key == "open":
+        val = getattr(entry, "open", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("open")
+    elif key == "high":
+        val = getattr(entry, "high", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("high")
+    elif key == "low":
+        val = getattr(entry, "low", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("low")
+    elif key == "close":
+        val = getattr(entry, "close", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("close")
+    elif key == "volume":
+        val = getattr(entry, "volume", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("volume")
+    else:
+        val = getattr(entry, "amount", None)
+        if val is None and isinstance(entry, dict):
+            val = entry.get("amount")
+    if val is None:
+        return []
+    if isinstance(val, (list, tuple)):
+        return list(val)
+    if isinstance(val, dict):
+        return []
+    return [val]
+# Detect the optional time column exposed by QMT get_local_data payloads.
+def _daily_bars_has_time_column(payload, code):
+    if isinstance(payload, list):
+        if not payload:
+            return False
+        first = payload[0]
+        return isinstance(first, dict) and ("time" in first or "day" in first)
+    entry = _daily_bars_entry_of(payload, code)
+    if entry is None:
+        return False
+    raw = _daily_bars_col(entry, "time")
+    if raw:
+        return True
+    if isinstance(entry, dict) and "day" in entry:
+        return True
+    return getattr(entry, "time", None) is not None
+def _daily_bars_rows_from_payload(payload, code, need_days, shares_per_lot=100):
+    """Pure payload -> normalized front/share daily rows for needed days.
+
+    Dates use fixed UTC+8 arithmetic; malformed/non-finite/non-positive
+    prices and negative volume/amount are dropped; volume is multiplied by
+    shares_per_lot because QMT daily volume is in lots (shares_per_lot comes
+    from VolumeMultiple, default 100).
+    """
+    wanted = None
+    if need_days is not None:
+        wanted = set()
+        for raw_day in need_days:
+            day_text = _daily_bars_day8(raw_day)
+            if day_text:
+                wanted.add(day_text)
+        if not wanted:
+            return []
+    try:
+        lot_shares = float(shares_per_lot)
+    except (TypeError, ValueError):
+        lot_shares = 100.0
+    if not math.isfinite(lot_shares) or lot_shares <= 0.0:
+        lot_shares = 100.0
+    rows = []
+    if isinstance(payload, list):
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            raw_day = item.get("time", item.get("day"))
+            day_text = _daily_bars_day8(raw_day)
+            if not day_text:
+                continue
+            if wanted is not None and day_text not in wanted:
+                continue
+            vals = []
+            for key in ("open", "high", "low", "close", "volume", "amount"):
+                vals.append(_to_float(item.get(key), None))
+            if any(v is None or not math.isfinite(v) for v in vals):
+                continue
+            op, hi, lo, cl, vol, amt = vals
+            if op <= 0.0 or hi <= 0.0 or lo <= 0.0 or cl <= 0.0:
+                continue
+            if hi < max(op, cl) - 1e-9 or lo > min(op, cl) + 1e-9 or hi < lo - 1e-9:
+                continue
+            if vol < 0.0 or amt < 0.0:
+                continue
+            rows.append({"day": day_text, "open": op, "high": hi, "low": lo,
+                         "close": cl, "volume": vol * lot_shares, "amount": amt})
+        return rows
+    entry = _daily_bars_entry_of(payload, code)
+    if entry is None:
+        return []
+    stamps = _daily_bars_col(entry, "time")
+    opens = _daily_bars_col(entry, "open")
+    highs = _daily_bars_col(entry, "high")
+    lows = _daily_bars_col(entry, "low")
+    closes = _daily_bars_col(entry, "close")
+    vols = _daily_bars_col(entry, "volume")
+    amts = _daily_bars_col(entry, "amount")
+    n = min(len(stamps), len(opens), len(highs), len(lows), len(closes),
+            len(vols), len(amts))
+    for idx in range(n):
+        day_text = _daily_bars_day8(stamps[idx])
+        if not day_text:
+            continue
+        if wanted is not None and day_text not in wanted:
+            continue
+        vals = []
+        for raw in (opens[idx], highs[idx], lows[idx], closes[idx],
+                    vols[idx], amts[idx]):
+            vals.append(_to_float(raw, None))
+        if any(v is None or not math.isfinite(v) for v in vals):
+            continue
+        op, hi, lo, cl, vol, amt = vals
+        if op <= 0.0 or hi <= 0.0 or lo <= 0.0 or cl <= 0.0:
+            continue
+        if hi < max(op, cl) - 1e-9 or lo > min(op, cl) + 1e-9 or hi < lo - 1e-9:
+            continue
+        if vol < 0.0 or amt < 0.0:
+            continue
+        rows.append({"day": day_text, "open": op, "high": hi, "low": lo,
+                     "close": cl, "volume": vol * lot_shares, "amount": amt})
+    return rows
+def _daily_bars_pack(code, day, batch, rows):
+    """Encode normalized daily rows into ASCII DAILY_BARS log lines.
+
+    Up to 16 rows per line; batch token is <YYYYMMDD-n>; seq/total covers
+    all chunk lines of one batch. Numbers use _minute_bars_num formatting.
+    """
+    code = str(code or "").strip().upper()
+    day_text = str(day or "")
+    batch_text = str(batch if batch is not None else "1")
+    if "-" not in batch_text:
+        batch_text = "%s-%s" % (day_text, batch_text)
+    ordered = sorted(list(rows or []), key=lambda r: str(r.get("day") or ""))
+    chunks = []
+    for start in range(0, len(ordered), 16):
+        chunk = ordered[start:start + 16]
+        body = ";".join(
+            "%s,%s,%s,%s,%s,%s,%s" % (
+                str(row.get("day") or ""),
+                _minute_bars_num(row.get("open")),
+                _minute_bars_num(row.get("high")),
+                _minute_bars_num(row.get("low")),
+                _minute_bars_num(row.get("close")),
+                _minute_bars_num(row.get("volume")),
+                _minute_bars_num(row.get("amount")))
+            for row in chunk)
+        chunks.append(body)
+    if not chunks:
+        return []
+    total = len(chunks)
+    return [
+        ("DAILY_BARS v=1 src=qmt code=%s basis=front vol_unit=share "
+         "batch=%s seq=%d/%d data=%s") % (
+            code, batch_text, idx + 1, total, body)
+        for idx, body in enumerate(chunks)
+    ]
+def _daily_bars_pump(ContextInfo, moment):
+    """Low-priority daily-K upload pump (admin only, pure sandbox, never raises).
+
+    Disabled unless PARAMS['daily_bars_upload_enabled'] is True. Consumes the
+    shared daily_bars_need list (basis=front, volume_unit=share), fetches QMT
+    1d bars once per selected code per round, emits DAILY_BARS lines only for
+    days listed in need, logs DAILY_BARS_FAIL on failure and DAILY_BARS_PUMP
+    at the end of each round so the box-side hithink backup can fill gaps.
+    """
+    if PARAMS.get("daily_bars_upload_enabled") is not True:
+        return 0
+    try:
+        need = PARAMS.get("daily_bars_need")
+        if not isinstance(need, dict):
+            return 0
+        if need.get("basis") != "front" or need.get("volume_unit") != "share":
+            return 0
+        items = need.get("items")
+        if not isinstance(items, list) or not items:
+            return 0
+        today = day_key(moment)
+        box_state = _STATE.get("daily_bars_box")
+        if not isinstance(box_state, dict) or box_state.get("day") != today:
+            box_state = {"day": today, "emitted": {}, "cursor": 0,
+                         "last": {}, "attempted": {}}
+            _STATE["daily_bars_box"] = box_state
+        emitted = box_state.get("emitted")
+        if not isinstance(emitted, dict):
+            emitted = {}
+            box_state["emitted"] = emitted
+        attempted = box_state.get("attempted")
+        if not isinstance(attempted, dict):
+            attempted = {}
+            box_state["attempted"] = attempted
+        last = box_state.get("last")
+        if not isinstance(last, dict):
+            last = {}
+            box_state["last"] = last
+        budget_sec = _to_float(PARAMS.get("daily_bars_pump_budget_sec"), 2.0)
+        if budget_sec is None or not math.isfinite(budget_sec) or budget_sec <= 0.0:
+            budget_sec = 2.0
+        max_items = int(_to_float(PARAMS.get("daily_bars_pump_max_items"), 2.0) or 2)
+        if max_items <= 0:
+            max_items = 2
+        started = _now_ts()
+        done = 0
+        ok = 0
+        fail = 0
+        total = len(items)
+        cursor = int(_to_float(box_state.get("cursor"), 0.0) or 0)
+        if total > 0:
+            cursor = cursor % total
+        scanned = 0
+        while scanned < total and done < max_items:
+            if _now_ts() - started > budget_sec:
+                break
+            item = items[cursor]
+            cursor = (cursor + 1) % total
+            scanned += 1
+            box_state["cursor"] = cursor
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or "").strip().upper()
+            days = item.get("days")
+            if not code or not isinstance(days, list):
+                continue
+            target_days = []
+            seen_days = set()
+            for raw_day in days:
+                day_text = _daily_bars_day8(raw_day)
+                if not day_text or day_text in seen_days:
+                    continue
+                if day_text > today:
+                    continue
+                key = "%s|%s" % (day_text, code)
+                if key in emitted or key in attempted:
+                    continue
+                seen_days.add(day_text)
+                target_days.append(day_text)
+            if not target_days:
+                continue
+            target_days.sort()
+            done += 1
+            payload, why = _daily_bars_fetch(
+                ContextInfo, code, target_days[0], target_days[-1])
+            if why:
+                for day_text in target_days:
+                    attempted["%s|%s" % (day_text, code)] = 1
+                fail += 1
+                last[code] = _now_ts()
+                _log("DAILY_BARS_FAIL code=%s day=- why=%s" % (code, why))
+                continue
+            shares_per_lot = 100
+            try:
+                meta = _board_meta_of(ContextInfo, code, today)
+                if isinstance(meta, dict):
+                    raw_lot = _to_float(meta.get("shares_per_lot"), 100.0)
+                    if raw_lot is not None and math.isfinite(raw_lot) and raw_lot > 0.0:
+                        shares_per_lot = int(round(raw_lot))
+            except Exception:  # noqa: BLE001
+                # Fall back to 100 shares per lot when broker lot metadata is missing or non-positive.
+                shares_per_lot = 100
+            if shares_per_lot <= 0:
+                shares_per_lot = 100
+            rows = _daily_bars_rows_from_payload(
+                payload, code, target_days, shares_per_lot)
+            if not rows:
+                for day_text in target_days:
+                    attempted["%s|%s" % (day_text, code)] = 1
+                fail += 1
+                last[code] = _now_ts()
+                _log("DAILY_BARS_FAIL code=%s day=- why=empty" % code)
+                continue
+            by_day = {}
+            for row in rows:
+                by_day[str(row.get("day") or "")] = row
+            emit_rows = []
+            missing = []
+            for day_text in target_days:
+                row = by_day.get(day_text)
+                if row is not None:
+                    emit_rows.append(row)
+                else:
+                    missing.append(day_text)
+            if emit_rows:
+                lines = _daily_bars_pack(code, today, 1, emit_rows)
+                for line in lines:
+                    _log(line)
+                for row in emit_rows:
+                    emitted["%s|%s" % (row.get("day"), code)] = 1
+                ok += 1
+            else:
+                fail += 1
+                for day_text in target_days:
+                    attempted["%s|%s" % (day_text, code)] = 1
+            for day_text in missing:
+                if emit_rows:
+                    attempted["%s|%s" % (day_text, code)] = 1
+                _log("DAILY_BARS_FAIL code=%s day=%s why=insufficient" % (
+                    code, day_text))
+            last[code] = _now_ts()
+        _STATE["daily_bars_pump_last"] = {
+            "day": today, "attempted": done, "ok": ok, "fail": fail,
+            "need": total, "at": _now_ts()}
+        _log("DAILY_BARS_PUMP day=%s attempted=%d ok=%d fail=%d need=%d" % (
+            today, done, ok, fail, total))
+        return done
+    except Exception as exc:  # noqa: BLE001 - upload leg never breaks a round
+        _warn_once("daily_bars_pump", "daily_bars pump error: " + repr(exc)[:120])
+        return 0
 def _hist_bars(ContextInfo, symbol):
     """History bars via every signature this client family has shown, or None.
 
@@ -6374,8 +6628,6 @@ def _hist_bars(ContextInfo, symbol):
             result = None
     items[symbol] = result
     return result
-
-
 def _ref_and_volume(ContextInfo, symbol, tick):
     """Reference price (MA of the baked window) and the volume ratio.
 
@@ -6402,21 +6654,13 @@ def _ref_and_volume(ContextInfo, symbol, tick):
             if average:
                 ratio = volume / average
         return ref, ratio
-    # History unavailable on this build. PRECALC (2026-11-11 owner decision): when
-    # the pre-open baked factor table (params.precalc, gz-side pregen from public
-    # daily bars) covers this symbol, use it instead of abstaining -- ma_ref /
-    # vol_ma5 are yesterday-anchored counter-side values, so the pullback rule and
-    # the volume-ratio gates become computable with tick data alone. A symbol NOT
-    # covered by precalc keeps the old honest fallback (ref=prev_close, ratio
-    # abstains): we never invent a number. Warn once per PROCESS either way.
-    #
-    # F2 2026-11-25: the table is keyed by the BARE 6-digit code (pregen writes
-    # `precalc[symbol]` from the bare scan list), while every caller here passes
-    # `600000.SH` -- so the lookup below silently missed for EVERY symbol and the
-    # volume ratio abstained all day (the 11-24 log line was
-    # `step0 volume_ratio_unavailable` on 100% of rounds). Try the bare code
-    # FIRST, then the exact symbol: accepting both shapes is what makes the
-    # earlier strategic-side call sites keep working unchanged.
+    # History unavailable on this build. PRECALC (2026-11-11 owner decision): when the pre-open baked factor table (params.precalc, gz-side pregen from public
+    # daily bars) covers this symbol, use it instead of abstaining -- ma_ref / vol_ma5 are yesterday-anchored counter-side values, so the pullback rule and
+    # the volume-ratio gates become computable with tick data alone. A symbol NOT covered by precalc keeps the old honest fallback (ref=prev_close, ratio
+    # abstains): we never invent a number. Warn once per PROCESS either way. F2 2026-11-25: the table is keyed by the BARE 6-digit code (pregen writes
+    # `precalc[symbol]` from the bare scan list), while every caller here passes `600000.SH` -- so the lookup below silently missed for EVERY symbol and the
+    # volume ratio abstained all day (the 11-24 log line was `step0 volume_ratio_unavailable` on 100% of rounds). Try the bare code
+    # FIRST, then the exact symbol: accepting both shapes is what makes the earlier strategic-side call sites keep working unchanged.
     precalc = PARAMS.get("precalc") or {}
     pre_row = precalc.get(_bare(symbol)) or precalc.get(symbol) or {}
     prev_close = tick.get("prev_close")
@@ -6431,8 +6675,6 @@ def _ref_and_volume(ContextInfo, symbol, tick):
     _warn_once("hist_unavailable",
                "no history series from this build: no precalc for this symbol, ref=prev_close fallback, volume ratio abstains")
     return prev_close, None
-
-
 def _rekey_payload(payload, symbol):
     """Re-key a one-symbol market-data payload back to the BARE symbol.
 
@@ -6454,8 +6696,6 @@ def _rekey_payload(payload, symbol):
         else:
             moved[key] = payload.get(key)
     return moved
-
-
 def _series(payload, field, symbol):
     """Pull one numeric series out of whatever shape get_market_data_ex returned."""
     if not isinstance(payload, dict):
@@ -6466,10 +6706,8 @@ def _series(payload, field, symbol):
     elif field == "volume":
         data = getattr(entry, "volume", None)
     elif field == "amount":
-        # FLOW-VOL-20261120: the relative-volume leg is denominated in traded
-        # AMOUNT (yuan), not share count -- the 11-19 box probe proved the
-        # index `volume` column is in LOTS while `amount` is in yuan, so the
-        # same-source ratio must read `amount` to stay unit-free.
+        # FLOW-VOL-20261120: the relative-volume leg is denominated in traded AMOUNT (yuan), not share count -- the 11-19 box probe proved the
+        # index `volume` column is in LOTS while `amount` is in yuan, so the same-source ratio must read `amount` to stay unit-free.
         data = getattr(entry, "amount", None)
     else:
         return []
@@ -6479,38 +6717,21 @@ def _series(payload, field, symbol):
         return [_to_float(item, 0.0) for item in list(data)]
     except TypeError:
         return []
-
-
-# ---------------------------------------------------------------------------
-# FLOW-QUADRANT / FLOW-BLEND (2026-11-20, owner ruling)
-# ---------------------------------------------------------------------------
-# Two readings feed (a) the single hard veto this carrier owns below the
-# strategy gates and (b) the post-composition amount multiplier:
-#
-#   * relative volume (surge / shrink / neutral) -- computed IN-CLIENT from the
-#     index daily bars. The 11-20 box probe proved `get_market_data_ex` serves
-#     close/volume/amount for 1d/1m/5m, that the index `volume` column is in
-#     LOTS while `amount` is in YUAN, and that the same source yields both. The
-#     ratio is therefore same-source and must NEVER be rescaled by 100 (x100 is
-#     only for cross-source reconciliation against cloud "shares" columns).
-#   * money flow (market delta + per-sector delta) -- BAKED by the decision
-#     host every 30 minutes, because this QMT build returns all eight money-flow
-#     columns as NaN (same probe). A missing / cross-day / older-than-TTL
-#     snapshot ABSTAINS: it is never folded into a fabricated zero.
-#
-# Thresholds mirror internal/signalctl/flow_regime.go (rYesSurge=1.2,
-# rMa5Surge=1.0, rYesShrink=1.0, rMa5Shrink=0.9, posRelHigh=1.3) and
-# internal/signalctl/flow_blend.go (three equal weights, renormalise on missing
-# items, clamp(1+0.20*b, 0.80, 1.20)). Every threshold is read from PARAMS with
-# NO fallback literal: derive_carrier_params.py writes them from the Go constants
-# (internal/signalctl/derive_carrier_flow.go), and an absent knob abstains instead
-# of silently re-using a hand-copied number. A second copy is how the box keeps
+# --------------------------------------------------------------------------- FLOW-QUADRANT / FLOW-BLEND (2026-11-20, owner ruling)
+# --------------------------------------------------------------------------- Two readings feed (a) the single hard veto this carrier owns below the
+# strategy gates and (b) the post-composition amount multiplier: * relative volume (surge / shrink / neutral) -- computed IN-CLIENT from the
+#     index daily bars. The 11-20 box probe proved `get_market_data_ex` serves close/volume/amount for 1d/1m/5m, that the index `volume` column is in
+#     LOTS while `amount` is in YUAN, and that the same source yields both. The ratio is therefore same-source and must NEVER be rescaled by 100 (x100 is
+#     only for cross-source reconciliation against cloud "shares" columns). * money flow (market delta + per-sector delta) -- BAKED by the decision
+#     host every 30 minutes, because this QMT build returns all eight money-flow columns as NaN (same probe). A missing / cross-day / older-than-TTL
+#     snapshot ABSTAINS: it is never folded into a fabricated zero. Thresholds mirror internal/signalctl/flow_regime.go (rYesSurge=1.2,
+# rMa5Surge=1.0, rYesShrink=1.0, rMa5Shrink=0.9, posRelHigh=1.3) and internal/signalctl/flow_blend.go (three equal weights, renormalise on missing
+# items, clamp(1+0.20*b, 0.80, 1.20)). Every threshold is read from PARAMS with NO fallback literal: derive_carrier_params.py writes them from the Go constants
+# (internal/signalctl/derive_carrier_flow.go), and an absent knob abstains instead of silently re-using a hand-copied number. A second copy is how the box keeps
 # trading the old threshold the day someone re-tunes the real one.
 _FLOW_INDEX_CODES = ("000001.SH", "000300.SH")
 _FLOW_BARS_COUNT = 8           # 6 needed (today + T-1..T-5); two spare rows
 _FLOW_MINUTE_SCALE = 240.0     # A-share day = 120 AM + 120 PM trading minutes
-
-
 def _bar_day(stamp):
     """YYYYMMDD out of a bar timestamp, or None (digit-only discipline).
 
@@ -6528,8 +6749,6 @@ def _bar_day(stamp):
     if len(digits) < 8:
         return None
     return digits[0:8]
-
-
 def _index_amount_payload(ContextInfo, code, count):
     """One index's daily bars (close/volume/amount), re-keyed to the bare code.
 
@@ -6556,16 +6775,12 @@ def _index_amount_payload(ContextInfo, code, count):
             return None
     if not isinstance(payload, dict):
         return None
-    # Re-key ONLY this one entry, by the exact code we asked for. Deliberately
-    # NOT _rekey_payload: that helper derives the suffixed code from the bare
-    # one (_qmt_code), and for an INDEX `_qmt_code("000001")` guesses .SZ while
-    # the answer came back as 000001.SH -- the re-key would silently miss and
+    # Re-key ONLY this one entry, by the exact code we asked for. Deliberately NOT _rekey_payload: that helper derives the suffixed code from the bare
+    # one (_qmt_code), and for an INDEX `_qmt_code("000001")` guesses .SZ while the answer came back as 000001.SH -- the re-key would silently miss and
     # report "no index bars" every round.
     if bare != code and code in payload:
         return {bare: payload.get(code)}
     return payload
-
-
 def _trading_minutes_elapsed(moment):
     """Elapsed A-share trading minutes (240 = 120 AM + 120 PM).
 
@@ -6586,8 +6801,6 @@ def _trading_minutes_elapsed(moment):
     if minutes <= pm_end:
         return 120.0 + float(minutes - pm_start)
     return _FLOW_MINUTE_SCALE
-
-
 def _flow_param(key):
     """One baked flow knob as a float; an absent/garbage key yields None (abstain).
 
@@ -6609,8 +6822,6 @@ def _flow_param(key):
     if not math.isfinite(number):
         return None
     return number
-
-
 def _vol_state_of(r_yest, r_ma5):
     """surge / shrink / neutral from the two relative-volume gates.
 
@@ -6632,8 +6843,6 @@ def _vol_state_of(r_yest, r_ma5):
     if r_yest < r_yes_shrink and r_ma5 < r_ma5_shrink:
         return "shrink"
     return "neutral"
-
-
 def _finite_pos(value):
     """A strictly positive finite float, or None (abstain).
 
@@ -6650,8 +6859,6 @@ def _finite_pos(value):
     if not math.isfinite(number) or number <= 0.0:
         return None
     return number
-
-
 def _vol_ratio_state(ContextInfo, moment):
     """Round-scoped relative-volume reading, or an honest abstain.
 
@@ -6728,8 +6935,6 @@ def _vol_ratio_state(ContextInfo, moment):
             break
     _STATE["vol_ratio_state"] = state
     return state
-
-
 def _baked_index_change_pct():
     """Cloud-baked index change (%), only while the baked snapshot is fresh.
 
@@ -6753,8 +6958,6 @@ def _baked_index_change_pct():
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
 def _index_change_pct(ContextInfo, moment):
     """Today's index change (%), computed IN-CLIENT from the index daily bars.
 
@@ -6810,8 +7013,6 @@ def _index_change_pct(ContextInfo, moment):
     _STATE["index_change_state"] = {"key": cache_key, "value": value,
                                     "reason": reason}
     return value
-
-
 def _clamp_delta(value):
     """Any JSON value -> a delta in [-1,1], or None (abstain)."""
     if value is None:
@@ -6827,8 +7028,6 @@ def _clamp_delta(value):
     if delta > 1.0:
         return 1.0
     return delta
-
-
 def _flow_snapshot_state(moment):
     """Decode the baked money-flow snapshot, or abstain on any staleness.
 
@@ -6880,8 +7079,6 @@ def _flow_snapshot_state(moment):
             state["source"] = str(snap.get("source") or "")
     _STATE["flow_snapshot_state"] = state
     return state
-
-
 def _sector_delta_for(symbol, snap):
     """Per-stock sector delta through the baked `sector_map` (absent map -> None).
 
@@ -6916,8 +7113,6 @@ def _sector_delta_for(symbol, snap):
     if not industry:
         return None
     return _clamp_delta(table.get(str(industry)))
-
-
 def _sector_of(symbol):
     """Code -> the baked board name that is the join key of `sector_state`.
 
@@ -6945,8 +7140,6 @@ def _sector_of(symbol):
         if industry:
             return str(industry)
     return None
-
-
 def _bump_sector_tally(hit):
     """Count one per-stock sector lookup into the HOURLY tally (diagnostics only).
 
@@ -6964,8 +7157,6 @@ def _bump_sector_tally(hit):
         _STATE["flow_tally"] = tally
     field = "hit" if hit else "miss"
     tally[field] = int(tally.get(field) or 0) + 1
-
-
 def _book_market_value(positions):
     """Held market value from the counter rows (0 when nothing is readable)."""
     total = 0.0
@@ -6981,8 +7172,6 @@ def _book_market_value(positions):
         if value > 0.0:
             total += value
     return total
-
-
 def _quadrant_state(vol, snap, held, total):
     """Four-quadrant decision (signalctl.DecideQuadrant) + the ONE hard gate.
 
@@ -7028,8 +7217,6 @@ def _quadrant_state(vol, snap, held, total):
         state["decision"] = "block_buy"
         state["reason"] = "bull_shrink_high_noadd"
     return state
-
-
 def _flow_round_prepare(ContextInfo, positions, total, moment):
     """Compute the round-scoped flow readings ONCE (volume, snapshot, quadrant).
 
@@ -7068,8 +7255,6 @@ def _flow_round_prepare(ContextInfo, positions, total, moment):
         "held": held, "total": total,
     }
     return _STATE["round_flow"]
-
-
 def _side_round_prepare(moment):
     """Decode the cloud side-policy snapshot once per round; never reads external data."""
     try:
@@ -7079,8 +7264,6 @@ def _side_round_prepare(moment):
         st = _side_fail_closed("side_policy_decode_failed")
     _STATE["side_policy_last"] = st
     return st
-
-
 def _flow_blend_for(symbol, moment):
     """Post-composition amount multiplier in [0.80,1.20]; 1.0 = zero change.
 
@@ -7125,8 +7308,7 @@ def _flow_blend_for(symbol, moment):
     lo = _flow_param("flow_blend_lo")
     hi = _flow_param("flow_blend_hi")
     if pct is None or lo is None or hi is None:
-        # No baked amplitude := no multiplier. 1.0 is the "zero behaviour change"
-        # answer, and it is NOT a fabricated reading: the blend simply does not run.
+        # No baked amplitude := no multiplier. 1.0 is the "zero behaviour change" answer, and it is NOT a fabricated reading: the blend simply does not run.
         return 1.0
     blend = 1.0 + pct * total
     if blend < lo:
@@ -7134,8 +7316,6 @@ def _flow_blend_for(symbol, moment):
     if blend > hi:
         blend = hi
     return blend
-
-
 def _flow_readout():
     """One ASCII line naming both legs and the quadrant verdict (hourly).
 
@@ -7147,10 +7327,8 @@ def _flow_readout():
     vol = round_flow.get("vol") or {}
     snap = round_flow.get("snap") or {}
     quadrant = round_flow.get("quadrant") or {}
-    # sector_hit/miss makes the per-stock sector join VISIBLE: a wired-but-never-
-    # matching leg prints 0/N every hour instead of quietly abstaining forever.
-    # The tally is the PREVIOUS hour's (this line is emitted before any lookup in
-    # this round); it is reset here so the next line reports one hour only.
+    # sector_hit/miss makes the per-stock sector join VISIBLE: a wired-but-never- matching leg prints 0/N every hour instead of quietly abstaining forever.
+    # The tally is the PREVIOUS hour's (this line is emitted before any lookup in this round); it is reset here so the next line reports one hour only.
     tally = _STATE.get("flow_tally") or {}
     hit = int(tally.get("hit") or 0)
     miss = int(tally.get("miss") or 0)
@@ -7185,24 +7363,19 @@ def _flow_readout():
              # D7: the cell that released today's target (ramp_off when D7 is off).
              "na" if side.get("mode") not in ("bull", "bear") else
              "%.2f" % side_time_ramp(PARAMS, side, _hhmm_now(), _now_ts()),
-             # SIDE-PM-GATE 2026-11-26: which cell produced that ramp. "waiting for
-             # data" (ramp_bear_am_pm_pending) and "bad signal" (ramp_bear_am with a
+             # SIDE-PM-GATE 2026-11-26: which cell produced that ramp. "waiting for data" (ramp_bear_am_pm_pending) and "bad signal" (ramp_bear_am with a
              # latch) need different fixes; one number cannot tell them apart.
              "na" if side.get("mode") not in ("bull", "bear") else
              side_time_ramp_src(PARAMS, side, _hhmm_now(), _now_ts()),
              # 1 only when the 13:00 tier was confirmed by data (not by the clock).
              1 if side.get("pm_release") else 0,
-             # SIDE-FLOW-PROXY 2026-11-26: the sample the side policy actually used.
-             # A zero is a LEGAL neutral reading, so the source cell below is what
+             # SIDE-FLOW-PROXY 2026-11-26: the sample the side policy actually used. A zero is a LEGAL neutral reading, so the source cell below is what
              # says whether a reading existed at all.
              "na" if side.get("market_delta") is None else "%.4f" % float(side.get("market_delta")),
              side.get("delta_source") or "-",
-             # SIDE-BEAR-DIAG 2026-12-04: why the side policy is bear / where the early
-             # release got stuck. Pure readout -- "" means "not bear" / "not blocked".
+             # SIDE-BEAR-DIAG 2026-12-04: why the side policy is bear / where the early release got stuck. Pure readout -- "" means "not bear" / "not blocked".
              side.get("bear_why") or "-",
              side.get("early_block") or "-"))
-
-
 def _spent_buy_amount(orders, buy_prefixes, day):
     """Today's committed buy money = counter truth + session journal, never both.
 
@@ -7248,16 +7421,13 @@ def _spent_buy_amount(orders, buy_prefixes, day):
             continue
         spent += float(amount or 0.0)
     return spent
-
-
 def _build_context_prepare(ContextInfo, symbol, moment, orders, positions):
     """Gather per-symbol readings for build_context (same globals/order)."""
     tick = _tick_of(ContextInfo, symbol)
     ref, ratio = _ref_and_volume(ContextInfo, symbol, tick)
     day = day_key(moment)
     held = (positions or {}).get(symbol) or {}
-    # Daily spend = what OUR buy intents actually traded on the counter, never an
-    # in-memory tally. Which short codes count as "buy" comes from the baked
+    # Daily spend = what OUR buy intents actually traded on the counter, never an in-memory tally. Which short codes count as "buy" comes from the baked
     # PARAMS (buy_signals x signal_codes), so adding a buy rule is a re-bake,
     # not an edit here.
     codes = PARAMS.get("signal_codes") or {}
@@ -7276,25 +7446,21 @@ def _build_context_prepare(ContextInfo, symbol, moment, orders, positions):
     # of the factor windows, the pregen sequence replaces it WHOLE (never
     # spliced -- different adjustment bases must not meet at a seam) and one
     # synthetic today-bar from the live tick is appended. A symbol with NEITHER
-    # source keeps the honest abstain.
-    # section HIGH-CHURN-FIX 2026-12-03: the newest daily bar is TODAY'S IN-PROGRESS bar
-    # while the market is open, so its high/low cover a partial session and its
-    # "upper shadow" is not a close shape. Record whether the tail is today (True
+    # source keeps the honest abstain. section HIGH-CHURN-FIX 2026-12-03: the newest daily bar is TODAY'S IN-PROGRESS bar
+    # while the market is open, so its high/low cover a partial session and its "upper shadow" is not a close shape. Record whether the tail is today (True
     # / False / None=unreadable) so rules_form._f_derived can skip it.
     hist_payload = _hist_bars(ContextInfo, symbol)
     bars = _bar_dicts_of(hist_payload, symbol)
     if len(bars) < 20:
         bars = _precalc_bars(symbol, tick)
-        # _precalc_bars appends a synthetic today-bar only when the tick carries
-        # last_price (see its docstring); that is the only case it is incomplete.
+        # _precalc_bars appends a synthetic today-bar only when the tick carries last_price (see its docstring); that is the only case it is incomplete.
         last_bar_is_today = bool(bars) and bool(tick and tick.get("last_price"))
     else:
         hist_entry = None
         if isinstance(hist_payload, dict):
             hist_entry = hist_payload.get(symbol, hist_payload)
         last_bar_is_today = _last_bar_is_today_of(hist_entry, len(bars), day)
-    # FIVE-STRATEGIES 2026-12-16: closed-bars window for pattern rules (today's
-    # in-progress bar is dropped when last_bar_is_today is True; shape rules read
+    # FIVE-STRATEGIES 2026-12-16: closed-bars window for pattern rules (today's in-progress bar is dropped when last_bar_is_today is True; shape rules read
     # ctx["bars_closed"], price rules keep reading ctx["bars"]).
     bars_closed = list(bars[:-1]) if (bars and last_bar_is_today) else list(bars)
     closes = [b["close"] for b in bars if b.get("close")]
@@ -7306,10 +7472,8 @@ def _build_context_prepare(ContextInfo, symbol, moment, orders, positions):
     today_vol_vs_5d = (tick_volume / vol5) if (tick_volume and vol5) else None
     _STATE.setdefault("bars_cov", {})[symbol] = 1 if bars else 0
     pre = (PARAMS.get("precalc") or {}).get(symbol) or {}
-    # DRAGON-UPSTOP-FIX 2026-12-17: resolve today's authoritative board prices
-    # and display name ONCE per symbol for the whole pool (not just held names).
-    # First round of a new day calls get_instrument_detail about once per pooled
-    # symbol (~1000); the cache (including negative results) makes the 5s poll
+    # DRAGON-UPSTOP-FIX 2026-12-17: resolve today's authoritative board prices and display name ONCE per symbol for the whole pool (not just held names).
+    # First round of a new day calls get_instrument_detail about once per pooled symbol (~1000); the cache (including negative results) makes the 5s poll
     # reuse them, and rules_form/rules_t both consume up_stop/down_stop/name.
     up_stop, down_stop, name = _resolve_board_limits(ContextInfo, symbol, day, pre)
     # P2 2026-11-27: vwap_dev -- today's price versus the session VWAP, in
@@ -7374,8 +7538,6 @@ def _build_context_prepare(ContextInfo, symbol, moment, orders, positions):
         "tp_stage": tp_stage, "tp_dragon_open": tp_dragon_open,
         "ref": ref, "ratio": ratio,
     }
-
-
 def build_context(ContextInfo, symbol, moment, orders, positions, cash):
     """Assemble the flat decision context for one symbol (counter truth only)."""
     _p = _build_context_prepare(ContextInfo, symbol, moment, orders, positions)
@@ -7424,6 +7586,9 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "day_low": tick.get("low"),
         "ask1": tick.get("ask1"),
         "bid1": tick.get("bid1"),
+        "bid_vol": tick.get("bid_vol"),
+        "ask_vol": tick.get("ask_vol"),
+        "time": tick.get("time"),
         "ref_price": ref if ref is not None else tick.get("prev_close"),
         "volume_ratio": ratio,
         "position_qty": held.get("qty"),
@@ -7564,8 +7729,6 @@ def _news_event_obj(pre):
         "propagation": propagation,
         "day": str(day)[:8] if day else None,
     }
-
-
 def _account_total_asset():
     """Total assets from the ACCOUNT table, or None when the counter will not say.
 
@@ -7583,8 +7746,6 @@ def _account_total_asset():
         if total is not None:
             return _to_float(total, 0.0)
     return None
-
-
 def _market_scale_ceiling():
     """The CLOUD MarketScale as a ceiling for the box, minus a conservative 10%.
 
@@ -7621,8 +7782,6 @@ def _market_scale_ceiling():
     if age > stale:
         return blind
     return scale * margin
-
-
 def _t_leg_value(side, day=""):
     """F5 2026-11-25: money tied up in TODAY's unpaired T legs of one side.
 
@@ -7644,8 +7803,6 @@ def _t_leg_value(side, day=""):
     if not day or str(snap.get("day") or "") != str(day):
         return 0.0
     return _to_float(snap.get(side), 0.0) or 0.0
-
-
 def _t_leg_values(book, day, price_of):
     """F5: today's OPEN T legs as money, per side -> {"day","buy","sell"}.
 
@@ -7680,8 +7837,6 @@ def _t_leg_values(book, day, price_of):
                 _to_float(rnd.get("sell_price", rnd.get("first_price", rnd.get("decision_price"))), 0.0) or 0.0)
             sell += qty * price
     return {"day": day, "buy": buy, "sell": sell}
-
-
 _ACCOUNT_RISK_FIELDS = (
     "schema_version", "user_id", "day", "generated_at", "asof",
     "asof_age_sec", "equity", "equity_drawdown", "window_stop_losses",
@@ -7691,8 +7846,6 @@ _ACCOUNT_RISK_CTX_FIELDS = (
     "equity", "equity_drawdown", "window_stop_losses",
     "stop_loss_offset_pct", "base_stop_loss_pct",
 )
-
-
 def _account_risk_ctx():
     """Validated account_risk -> sizing ctx keys, or {} on any stale/malformed doc.
 
@@ -7739,8 +7892,6 @@ def _account_risk_ctx():
             continue
         out[field] = val
     return out
-
-
 def _sizing_view(ctx, positions, pending_buys=None):
     """The account-level view the sizing chain needs on top of the per-symbol ctx.
 
@@ -7811,8 +7962,6 @@ def _sizing_view(ctx, positions, pending_buys=None):
         PARAMS, _STATE.get("side_policy_last") or {},
         out.get("hhmm") or _hhmm_now(), _now_ts(), intent="new")
     return out
-
-
 def _probe_cash_due():
     """CASH-PROBE gate: true once every _PROBE_ROUND_EVERY rounds, for the first
     new candidate only. Bounded so the line can never slow a round or flood the
@@ -7820,8 +7969,6 @@ def _probe_cash_due():
     seq = int(_STATE.get("cash_probe_seq") or 0) + 1
     _STATE["cash_probe_seq"] = seq
     return (seq - 1) % _PROBE_ROUND_EVERY == 0 and not _STATE.get("cash_probe_done")
-
-
 def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
                      kind=None, intent="new"):
     """CASH-PROBE readout (read-only): name the exact sizing verdict and the
@@ -7889,8 +8036,6 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
         "na" if (ctx or {}).get("available_cash") is None else "%.0f" % float(ctx.get("available_cash") or 0.0),
         "na" if _eq is None else "%.0f" % float(_eq or 0.0),
         cap, basis))
-
-
 # PATTERN-TPOOL (2026-12-04, narrowed 2026-12-16 section 1.5; re-expanded 2026-12-24):
 # the single privileged pattern-strategy list, serving BOTH purposes -- time-ramp
 # exemption (section HIGH-CHURN-FIX 13.2) and T-pool exemption (owner ruling:
@@ -7908,20 +8053,14 @@ def _probe_cash_line(short, amount, why, note, ctx, params, pending_rows=None,
 _PRIVILEGED_KINDS = (
     "dragon", "n_shape", "double_bump",
 )
-
-
 def _ramp_exempt(intent, kind):
     """Add / privileged pattern strategies bypass ramp; only raise, never lower (bull 1.15 stays 1.15)."""
     if intent == "add":
         return True
     return str(kind or "") in _PRIVILEGED_KINDS
-
-
 def _pattern_pool_exempt(kind):
     """Privileged pattern strategies may eat the T pool; category only, never intent."""
     return str(kind or "") in _PRIVILEGED_KINDS
-
-
 def _n_shape_crowd_apply(params, amount, intent, kind, day, hhmm, state):
     """P2-3 2026-12-24: narrow-only crowding caps for n_shape new/add orders.
 
@@ -7959,8 +8098,6 @@ def _n_shape_crowd_apply(params, amount, intent, kind, day, hhmm, state):
             if amount > remaining:
                 amount = remaining
     return amount, ""
-
-
 def _n_shape_crowd_record_placed(day, amount):
     """P2-3 2026-12-24: accumulate actually-placed n_shape `new` amount per Beijing day.
 
@@ -7981,8 +8118,6 @@ def _n_shape_crowd_record_placed(day, amount):
             _STATE["n_shape_crowd_day"] = {"day": day_s, "placed": amt}
     except Exception:  # noqa: BLE001 - bookkeeping must never block an order
         pass
-
-
 def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
     """Cap one buy order with the dynamic-sizing chain. Returns (amount, reason, note).
 
@@ -8136,8 +8271,6 @@ def sizing_cap(ctx, positions, intent="new", pending_buys=None, kind=None):
     if float(amount) != float(_crowd_orig):
         note = "crowd_cap=%.0f" % float(amount)
     return amount, "", note
-
-
 def _rule_tag(signal):
     """The attribution segment for the order remark: `fac_<digits>` or "".
 
@@ -8154,8 +8287,6 @@ def _rule_tag(signal):
     if not digits or not digits.isdigit():
         return ""
     return rule_id
-
-
 def _place(ContextInfo, signal):
     """One passorder attempt ladder. Returns (ok, reason).
 
@@ -8195,6 +8326,9 @@ def _place(ContextInfo, signal):
     allowed, why = _trade_session_ok()
     if not allowed:
         return False, why
+    _ld_ok, _ld_why = _limit_down_guard(ContextInfo, signal)
+    if not _ld_ok:
+        return False, _ld_why
     # SIGNAL-ATTRIBUTION (2026-12-03): when the exact-price switch is baked on, put the
     # decision price into the remark as a middle segment ("p<price*100>"). The short code
     # stays last (idempotency) and the version stays first (self-proof). When the switch is
@@ -8242,8 +8376,6 @@ def _place(ContextInfo, signal):
         _STATE.setdefault("short_side", {})[(_pday, signal["short_code"])] = signal["side"]
         return True, "ok"
     return False, "passorder arity fail: %s" % repr(last)[:120]
-
-
 def _expect_suffix(symbol):
     """SH for Shanghai codes, SZ for Shenzhen, '' for anything we must not send.
 
@@ -8259,8 +8391,6 @@ def _expect_suffix(symbol):
     if first in ("0", "2", "3", "1"):
         return "SZ"
     return ""
-
-
 def _cancel(ContextInfo, order_id):
     """Cancel ladder, again copied from the working bridge.
 
@@ -8321,8 +8451,6 @@ def _cancel(ContextInfo, order_id):
     # Keep every leg's error (at most 5): truncating to the last two made a day
     # of "4s missing ctx" look like one repeated 3-argument failure.
     return False, "cancel failed: %s" % (" | ".join(errs),)
-
-
 def _holdings_value(positions, price_of):
     """Mark-to-market of the held rows, in the order the fields can be trusted.
 
@@ -8360,8 +8488,6 @@ def _holdings_value(positions, price_of):
         if last > 0.0:
             total += last * qty
     return total
-
-
 def _holdings_value_src(positions, price_of):
     """F7 2026-11-25: `_holdings_value` plus WHICH leg carried the sum -> (value, src).
 
@@ -8397,8 +8523,6 @@ def _holdings_value_src(positions, price_of):
         if name in legs:
             return total, name
     return total, "none"
-
-
 def _listed_days_coverage():
     """F3 2026-11-25: share of the baked universe that carries `listed_days` (0..100).
 
@@ -8416,8 +8540,6 @@ def _listed_days_coverage():
         if isinstance(row, dict) and _to_float(row.get("listed_days"), None) is not None:
             have += 1
     return 100.0 * have / float(len(pre))
-
-
 def _strategic_room_of(ctx, positions, pending_rows):
     """F5 2026-11-25: money the strategic target still allows -> room or None.
 
@@ -8432,8 +8554,6 @@ def _strategic_room_of(ctx, positions, pending_rows):
     except Exception:  # noqa: BLE001 - a reading must never take the round down
         return None
     return target.get("room")
-
-
 def _discipline_stop_loss_pct():
     """F5: the clear line as a PERCENT distance, from the one baked ratio.
 
@@ -8446,8 +8566,6 @@ def _discipline_stop_loss_pct():
     if ratio is None or ratio <= 0.0 or ratio >= 1.0:
         return None
     return (1.0 - ratio) * 100.0
-
-
 def _strategic_busy_for(orders, symbol, day):
     """F5: does a strategic verdict or working order own this name right now?
 
@@ -8487,8 +8605,6 @@ def _strategic_busy_for(orders, symbol, day):
             continue
         return True
     return False
-
-
 def _t_opposite_leg_blocked(book, orders, symbol, day, ctx):
     """F5: is a leg pointing the OTHER way already on this name today?
 
@@ -8534,8 +8650,6 @@ def _t_opposite_leg_blocked(book, orders, symbol, day, ctx):
         if row.get("terminal") is False:
             return True
     return False
-
-
 def _tp_pct_of(day, symbol):
     """F5: the strategy's own take-profit point for this name, from the baked plan.
 
@@ -8546,8 +8660,6 @@ def _tp_pct_of(day, symbol):
     if not isinstance(plan, dict):
         return None
     return _to_float(plan.get("tp_pct"), None)
-
-
 def _round_signal_of(symbol, day, side):
     """F5: this round's live, not-yet-sent signal short code for one side, or ''.
 
@@ -8567,8 +8679,6 @@ def _round_signal_of(symbol, day, side):
     if (day, symbol, entry) in (_STATE.get("sent") or ()):
         return ""
     return entry
-
-
 def _log_t_cost(symbol, ctx, qty):
     """F4 2026-11-25: one line naming the T cost line and the expected spread.
 
@@ -8588,8 +8698,6 @@ def _log_t_cost(symbol, ctx, qty):
     _log("t_cost sym=%s %s required=%.2f%% expected=%.2f%%" % (
         symbol, "cost_line_ok" if _ok else "cost_line_not_met",
         float(required), float(expected)))
-
-
 def _t_base_ctx_inputs(ContextInfo, symbol, day, tick, summary):
     """Per-symbol T readings (same warnings/side effects as old base_ctx)."""
     px = (tick or {}).get("last_price")
@@ -8645,8 +8753,6 @@ def _t_base_ctx_inputs(ContextInfo, symbol, day, tick, summary):
     }
     return {"plan_now": plan_now, "pre_row": pre_row, "no_precalc": no_precalc,
             "turnover_pct": turnover_pct, "vwap_value": vwap_value, "vol_ratio": vol_ratio, "spread_ctx": _t_spread_ctx}
-
-
 def _run_t_prepare(ContextInfo, positions, day, moment, orders, deals):
     """Build the T round readings; returns (status, data) with fail-closed early exits."""
     anchor_book = PARAMS.get("t_anchor_book") or {}
@@ -8663,7 +8769,6 @@ def _run_t_prepare(ContextInfo, positions, day, moment, orders, deals):
         elif float(age) > stale_sec:
             _warn_once("t_macro_stale", "baked T macro is stale")
             macro = {}  # fail closed: no T on stale market reading
-
     # positions with a provable baked anchor; counter qty/cost/can_use are truth,
     # anchor_price/anchor_source come ONLY from the outer brain's baked book.
     pos_view = {}
@@ -8703,7 +8808,6 @@ def _run_t_prepare(ContextInfo, positions, day, moment, orders, deals):
     # `none`) -- the attribution is what the t_denom line below prints.
     holdings_value, holdings_src = _holdings_value_src(
         positions, lambda sym: (_tick_of(ContextInfo, sym) or {}).get("last_price"))
-
     book = TRoundBook(PARAMS)
     try:
         rebuilt, unknown = book.rebuild_from(
@@ -8728,8 +8832,6 @@ def _run_t_prepare(ContextInfo, positions, day, moment, orders, deals):
         "pending_rows": pending_rows, "listed_cov": listed_cov,
         "stop_pct": stop_pct,
     }
-
-
 def _t_macro_market_factor(macro):
     """Pure market factor for the T leg; legacy baked macros fall back once."""
     factor = (macro or {}).get("market_factor")
@@ -8738,8 +8840,6 @@ def _t_macro_market_factor(macro):
                    "baked t_macro missing market_factor: fallback to market_scale")
         factor = (macro or {}).get("market_scale")
     return factor
-
-
 def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summary):
     """LIVE-T-20261116: drive the intraday round-trip (zuo T) layer from the counter.
 
@@ -8782,7 +8882,6 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
     _log("t_denom equity=%s holdings=%.0f src=%s/%s" % (
         "none" if t_total is None else "%.0f" % t_total, holdings_value,
         t_total_src, holdings_src))
-
     # Build the per-symbol base T context used by the T leg below.
     def base_ctx(symbol):
         row = pos_view.get(symbol) or {}
@@ -8841,7 +8940,6 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
             _bare(symbol) in (_live.get("buy_syms") or set()))
         c["strategic_room"] = _strategic_room_of(c, positions, pending_rows)
         return c
-
     # (a) in-flight rounds first: reconcile / pair / close (never stack a new leg)
     for rnd in list(book.rounds.values()):
         if str(rnd.get("status")) != T_STATE_OPEN:
@@ -8862,7 +8960,6 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         _apply_t_action(ContextInfo, act, rnd, symbol, day, summary,
                         t_actions, t_skips, book=book,
                         cash=cash, total=t_total)
-
     # (b) then new legs on holdings with no round in flight
     for symbol, row in pos_view.items():
         if book.open_for(symbol, day):
@@ -8895,7 +8992,6 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         _apply_t_action(ContextInfo, act, None, symbol, day, summary,
                         t_actions, t_skips, book=book,
                         cash=cash, total=t_total)
-
     # one bounded log line per round, ASCII only (GBK console safety)
     # F6 2026-11-25: `anchored/missing` -- how many holdings carried a provable
     # baked anchor out of how many the counter reported. `missing>0` with
@@ -8906,8 +9002,6 @@ def _run_t(ContextInfo, moment, orders, positions, deals, cash, total, day, summ
         len(pos_view), max(0, len(positions or {}) - len(pos_view)),
         ",".join("%s=%d" % (k, v) for k, v in sorted(t_skips.items())[:6]),
         len(rebuilt), len(unknown)))
-
-
 def _t_action_kind(action):
     """Map rules_t ACTION_* vocabulary and short aliases to one kind (T P0).
 
@@ -8927,8 +9021,6 @@ def _t_action_kind(action):
     if name in ("cancel_stale", "cancel"):
         return "cancel"
     return None
-
-
 def _t_seal_round(book, rnd, terminal, reason, t_skips):
     """Seal one T round in the book and remember it for same-day rebuilds."""
     if book is None or not isinstance(rnd, dict):
@@ -8949,8 +9041,6 @@ def _t_seal_round(book, rnd, terminal, reason, t_skips):
     sealed[rid] = {"terminal": terminal, "reason": reason,
                    "day": str(rnd.get("day") or "")}
     return True
-
-
 def _t_cancel_order_id(detail):
     """Extract the order id from every cancel detail shape the rules emit."""
     if not isinstance(detail, dict):
@@ -8969,8 +9059,6 @@ def _t_cancel_order_id(detail):
         if oid:
             return str(oid)
     return ""
-
-
 def _t_close_resend_allowed(symbol, short):
     """Whether a close order may be re-sent after a cancelled prior ticket.
 
@@ -8993,8 +9081,6 @@ def _t_close_resend_allowed(symbol, short):
     if traded_total > 0.0:
         return False
     return any(bool(row.get("cancel_like")) for row in matched)
-
-
 def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
                     t_skips, book=None, cash=None, total=None):
     """Translate one t_round_state decision into the shared place/cancel exit.
@@ -9124,7 +9210,6 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
             t_skips[why] = t_skips.get(why, 0) + 1
         return
     t_skips["unknown_action"] = t_skips.get("unknown_action", 0) + 1
-
 # ---------------------------------------------------------------------------
 # NSHAPE-EVENT-QUANT 2026-12-24 P0/P1 helpers (read-only readouts + on-demand
 # minute MACD + cross-section observation). All are additive: switches default
@@ -9167,8 +9252,6 @@ def _rule_state_note(summary, kind, ctx):
             summary.setdefault("ns_signal_fail", []).append(_frow)
     except Exception:  # noqa: BLE001 - readout only, never blocks trading
         pass
-
-
 def _ns_gate_reason_key(reason):
     """Collapse parameterized reasons into stable fixed-order counters."""
     text = str(reason or "")
@@ -9181,8 +9264,6 @@ def _ns_gate_reason_key(reason):
     if text.startswith("buy_retry_"):
         return "buy_retry"
     return text
-
-
 def _ns_buy_gate_note(summary, signal, reason):
     """Count one n_shape buy-chain skip reason (never enters round_skips)."""
     if not isinstance(signal, dict) or signal.get("kind") != "n_shape":
@@ -9197,8 +9278,6 @@ def _ns_buy_gate_note(summary, signal, reason):
         table[key] = int(table.get(key) or 0) + 1
     except Exception:  # noqa: BLE001 - readout only
         pass
-
-
 def _ns_buy_gate_note_last(summary, signal, mark):
     """Count the skip rows appended since `mark` by one buy-chain stage."""
     try:
@@ -9209,8 +9288,6 @@ def _ns_buy_gate_note_last(summary, signal, mark):
                 _ns_buy_gate_note(summary, signal, row.get("reason"))
     except Exception:  # noqa: BLE001 - readout only
         pass
-
-
 # ---------------------------------------------------------------------------
 # MINUTE-MACD-OBSERVE 2026-12-24: generic cross-tactic minute MACD observation.
 #
@@ -9232,8 +9309,6 @@ _MMACD_OBS_PARAM_KEYS = (
     "minute_macd_observe_prev_day_seed",
     "minute_macd_observe_max_codes_per_round",
 )
-
-
 def _mmacd_obs_num(value):
     """Coerce a reading to float; bool/str/None are refused like _ns_num."""
     if isinstance(value, bool):
@@ -9246,8 +9321,6 @@ def _mmacd_obs_num(value):
     if isinstance(value, float):
         return value
     return None
-
-
 def _mmacd_obs_ema(values, n):
     """Exponential moving average matching the ported n_shape formula."""
     out = [None] * len(values)
@@ -9261,8 +9334,6 @@ def _mmacd_obs_ema(values, n):
     for i in range(n, len(values)):
         out[i] = values[i] * k + out[i - 1] * (1.0 - k)
     return out
-
-
 def _mmacd_obs_calc(closes, fast, slow, signal):
     """Pure MACD mirroring _ns_macd but returning dif/dea/hist keys.
 
@@ -9306,8 +9377,6 @@ def _mmacd_obs_calc(closes, fast, slow, signal):
     last = size - 1
     return {"dif": dif[last], "dea": dea[last],
             "hist": 2.0 * (dif[last] - dea[last])}
-
-
 def _mmacd_obs_series(rows, day, moment, window, prev_seed):
     """Generic 5m close series with closed-bucket cutoff and prev-day seed.
 
@@ -9322,6 +9391,7 @@ def _mmacd_obs_series(rows, day, moment, window, prev_seed):
         parts = hhmm.split(":")
         now_min = int(parts[0]) * 60 + int(parts[1])
     except Exception:  # noqa: BLE001 - no clock means no cutoff
+        # Missing clock disables the time cutoff instead of guessing a wall clock.
         now_min = None
     cutoff = (now_min // 5) * 5 if now_min is not None else None
     today_rows = []
@@ -9336,20 +9406,17 @@ def _mmacd_obs_series(rows, day, moment, window, prev_seed):
             today_rows.append(row)
         if row_day != "" and day and row_day < day:
             dated.setdefault(row_day, []).append(row)
-
     def _bar_end_min(label):
         try:
             hh, mm = str(label).split(":")
             return int(hh) * 60 + int(mm)
         except Exception:  # noqa: BLE001 - malformed label drops out below
             return None
-
     today_bars = _minute_bars_aggregate_5m(today_rows, day) if today_rows else []
     if cutoff is not None:
         today_bars = [bar for bar in today_bars
                       if _bar_end_min(bar[0]) is not None
                       and _bar_end_min(bar[0]) <= cutoff]
-
     prev_bars = []
     prev_day = ""
     prev_used = False
@@ -9365,7 +9432,6 @@ def _mmacd_obs_series(rows, day, moment, window, prev_seed):
             prev_bars = cand_bars
             prev_day = candidate
             prev_used = True
-
     # Concatenate optional previous-day seed bars with today's closed buckets.
     all_bars = list(prev_bars) + list(today_bars)
     win = int(_to_float(window, 0.0) or 0.0)
@@ -9395,16 +9461,12 @@ def _mmacd_obs_series(rows, day, moment, window, prev_seed):
         "prev_used": prev_used,
     }
     return closes, meta
-
-
 def _mmacd_obs_enabled():
     """True only when the generic observation master switch is 1."""
     try:
         return int(_to_float(PARAMS.get("minute_macd_observe_enabled"), 0.0) or 0.0) == 1
     except Exception:  # noqa: BLE001
         return False
-
-
 def _mmacd_obs_kind_enabled(kind, consume=False):
     """True when master switch is on and kind is listed in the chosen allowlist."""
     try:
@@ -9428,8 +9490,6 @@ def _mmacd_obs_kind_enabled(kind, consume=False):
         return False
     except Exception:  # noqa: BLE001
         return False
-
-
 def _mmacd_obs_candidate(ctx):
     """Generic pre-screen: dict ctx, bars list len>=2, finite last_price>0."""
     try:
@@ -9444,8 +9504,6 @@ def _mmacd_obs_candidate(ctx):
         return True
     except Exception:  # noqa: BLE001
         return False
-
-
 def _mmacd_obs_consume(kind, ctx):
     """Phase-1 consume entry: returns three finite values or None (fail-closed)."""
     try:
@@ -9467,8 +9525,6 @@ def _mmacd_obs_consume(kind, ctx):
         return out
     except Exception:  # noqa: BLE001
         return None
-
-
 def _mmacd_obs_subscribe(ContextInfo, symbol, day):
     """Subscribe one candidate on 1m once per day; failures swallowed."""
     try:
@@ -9485,8 +9541,6 @@ def _mmacd_obs_subscribe(ContextInfo, symbol, day):
         return _subscribe_1m_symbol(ContextInfo, symbol, done, per)
     except Exception:  # noqa: BLE001 - subscription is best effort only
         return False
-
-
 def _mmacd_obs_log(day, kind, symbol, state, bars, macd, meta):
     """Log one observation state line, deduped per (day, kind, symbol, state)."""
     try:
@@ -9536,16 +9590,12 @@ def _mmacd_obs_log(day, kind, symbol, state, bars, macd, meta):
             bars_today, bars_prev, pd, ll, src))
     except Exception:  # noqa: BLE001 - diagnosis only
         pass
-
-
 def _mmacd_obs_absent_flat():
     """Canonical flat absent result (no numbers, counts zero, src none)."""
     return {"state": "absent", "dif": None, "dea": None, "hist": None,
             "bars": 0, "bars_today": 0, "bars_prev": 0, "prev_day": "",
             "last_label": "-", "src": "none", "cache_hit": False,
             "fetched": False}
-
-
 def _mmacd_obs_ctx_view(kind, result):
     """Build the ctx injection view; non-ok states always carry null values."""
     state_val = str(result.get("state") or "absent")
@@ -9571,8 +9621,6 @@ def _mmacd_obs_ctx_view(kind, result):
             "prev_day": str(result.get("prev_day") or ""),
             "last_label": str(result.get("last_label") or "-"),
             "src": str(result.get("src") or "none")}
-
-
 def _mmacd_obs_summary_update(summary, kind, symbol, result):
     """Accumulate one observation into summary; raises on malformed shape."""
     if not isinstance(summary, dict) or not isinstance(result, dict):
@@ -9606,8 +9654,6 @@ def _mmacd_obs_summary_update(summary, kind, symbol, result):
     if len(bucket["rows"]) < 32:
         bucket["rows"].append({"kind": kind, "symbol": symbol, "state": state})
     return True
-
-
 def _mmacd_obs_read(ContextInfo, kind, symbol, moment, budget):
     """Read cached or fresh minute MACD for the generic observation sink.
 
@@ -9720,7 +9766,6 @@ def _mmacd_obs_read(ContextInfo, kind, symbol, moment, budget):
         prev_day_s = str(meta.get("prev_day") or "")
         last_label_s = str(meta.get("last_label") or "-")
         bar_count = len(closes)
-
         def _entry(macd_val, state_val):
             return {
                 "at": now_ts, "macd": macd_val, "state": state_val,
@@ -9728,7 +9773,6 @@ def _mmacd_obs_read(ContextInfo, kind, symbol, moment, budget):
                 "bars_prev": bars_prev, "prev_day": prev_day_s,
                 "last_label": last_label_s, "src": src,
             }
-
         def _flat(state_val, macd_val):
             val = macd_val if isinstance(macd_val, dict) else {}
             return {
@@ -9741,7 +9785,6 @@ def _mmacd_obs_read(ContextInfo, kind, symbol, moment, budget):
                 "last_label": last_label_s, "src": src,
                 "cache_hit": False, "fetched": True,
             }
-
         # Too few bars means insufficient; never compute MACD on a partial window.
         if bar_count < min_bars:
             items[symbol] = _entry(None, "insufficient")
@@ -9765,8 +9808,6 @@ def _mmacd_obs_read(ContextInfo, kind, symbol, moment, budget):
     except Exception as exc:  # noqa: BLE001 - observation never breaks a round
         _warn_once("mmacd_obs", "minute macd observe failed: %s" % repr(exc)[:120])
         return None
-
-
 def _mmacd_obs_prepare(ContextInfo, kind, symbol, ctx, moment, budget, summary):
     """Prepare one generic observation and inject its ctx slot; never raises."""
     if not _mmacd_obs_kind_enabled(kind, consume=False):
@@ -9818,13 +9859,9 @@ def _mmacd_obs_prepare(ContextInfo, kind, symbol, ctx, moment, budget, summary):
                 _mmacd_obs_summary_update(summary, kind, symbol, result)
         except Exception:  # noqa: BLE001
             pass
-
-
 def _mmacd_obs_round_init():
     """Per-round budget dict for the generic observation (isolated)."""
     return {"used": 0}
-
-
 def _log_mmacd_obs_round(summary):
     """Emit one mmacd_obs_round summary line; never raises."""
     try:
@@ -9853,8 +9890,6 @@ def _log_mmacd_obs_round(summary):
         _log(line)
     except Exception:  # noqa: BLE001 - readout only
         pass
-
-
 def _n_shape_minute_series(rows, day, moment, window, prev_seed):
     """Pure 5m close series with closed-bucket cutoff and previous-day seed.
 
@@ -9868,8 +9903,6 @@ def _n_shape_minute_series(rows, day, moment, window, prev_seed):
     bars_today, bars_prev, prev_day, last_bar, last_label, prev_used.
     """
     return _mmacd_obs_series(rows, day, moment, window, prev_seed)
-
-
 def _n_shape_macd_log(day, symbol, state, bars, macd, meta=None):
     """Log minute MACD state once per (day, symbol, state); ASCII only."""
     try:
@@ -9901,8 +9934,6 @@ def _n_shape_macd_log(day, symbol, state, bars, macd, meta=None):
             _pd, _ll, _src))
     except Exception:  # noqa: BLE001 - diagnosis only
         pass
-
-
 def _n_shape_minute_macd_state(symbol, moment):
     """Last cached minute MACD state for (day, symbol), default absent."""
     try:
@@ -9915,8 +9946,6 @@ def _n_shape_minute_macd_state(symbol, moment):
     except Exception:  # noqa: BLE001
         pass
     return "absent"
-
-
 def _n_shape_minute_macd_candidate(ctx):
     """Cheap pre-screen: only candidates that can reach D4 read minute bars."""
     try:
@@ -9953,8 +9982,6 @@ def _n_shape_minute_macd_candidate(ctx):
         return True
     except Exception:  # noqa: BLE001
         return False
-
-
 def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
     """On-demand minute MACD for n_shape D4a; returns dict or None.
 
@@ -10008,7 +10035,6 @@ def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
         prev_seed = _to_float(PARAMS.get("n_shape_macd_prev_day_seed"), 1.0)
         closes, meta = _n_shape_minute_series(rows, day, moment, window, prev_seed)
         meta["src"] = src
-
         def _entry(macd_val, state_val):
             return {
                 "at": now_ts, "macd": macd_val, "state": state_val,
@@ -10019,7 +10045,6 @@ def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
                 "last_label": str(meta.get("last_label") or "-"),
                 "src": src,
             }
-
         # Insufficient closed bars: record state and return None without guessing.
         if min_bars <= 0 or len(closes) < min_bars:
             items[symbol] = _entry(None, "insufficient")
@@ -10039,8 +10064,6 @@ def _n_shape_minute_macd(ContextInfo, symbol, moment, budget=None):
     except Exception as exc:  # noqa: BLE001 - D4 is optional; never break the round
         _warn_once("n_shape_macd", "n_shape minute macd failed: %s" % repr(exc)[:120])
         return None
-
-
 def _n_shape_minute_macd_prepare(ContextInfo, symbol, ctx, moment, budget=None):
     """Inject minute MACD readings into ctx for one n_shape candidate."""
     if int(_to_float(PARAMS.get("n_shape_d4_macd_enabled"), 0.0)) != 1:
@@ -10058,8 +10081,6 @@ def _n_shape_minute_macd_prepare(ContextInfo, symbol, ctx, moment, budget=None):
                 ctx["minute_macd_state"] = "insufficient"
     except Exception as exc:  # noqa: BLE001
         _warn_once("n_shape_macd_ctx", "n_shape minute macd inject failed: %s" % repr(exc)[:120])
-
-
 def _run_round_buy_signal(ContextInfo, symbol, ctx, signal, mode, day, now_ts,
                           summary, positions, deals, loss_ok, day_loss,
                           day_loss_limit, emergency, total, cash, held_symbols,
@@ -10093,8 +10114,6 @@ def _run_round_buy_signal(ContextInfo, symbol, ctx, signal, mode, day, now_ts,
         orders, positions, pending_rows, cash, total, intent, pyramid_ok)
     _ns_buy_gate_note_last(summary, signal, mark)
     return cash
-
-
 def run_round(ContextInfo, moment):
     """One round: rebuild from the counter, decide, then act. Returns a summary.
 
@@ -10373,9 +10392,12 @@ def run_round(ContextInfo, moment):
         _minute_bars_pump(ContextInfo, moment)
     except Exception:  # noqa: BLE001
         pass
+    # DAILY-BARS-BOX (2026-12-28): low-priority daily upload pump.
+    try:
+        _daily_bars_pump(ContextInfo, moment)
+    except Exception:  # noqa: BLE001
+        pass
     return summary
-
-
 def _run_round_hourly_pre(moment):
     """Hourly pre-loop readouts (flow/tp/port-sell/line-shift/t_precalc_miss)."""
     _flow_log_key = "%s_%d" % (day_key(moment), moment.hour)
@@ -10392,8 +10414,6 @@ def _run_round_hourly_pre(moment):
         # healthy T gate that simply found no opportunity.
         _log("t_precalc_miss=%d" % int(_STATE.get("t_precalc_miss") or 0))
         _STATE["t_precalc_miss"] = 0
-
-
 def _run_round_log_views(positions, orders, cash_raw, total):
     """One-line counter views readout plus the held rows (bounded to six)."""
     # COUNTER-VIEW 2026-11-18 13:2x: the round stopped printing subscribe/probe
@@ -10421,8 +10441,6 @@ def _run_round_log_views(positions, orders, cash_raw, total):
         _log("held %s" % ",".join(
             "%sx%d" % (sym, int(_to_float(row.get("qty"), 0.0) or 0.0))
             for sym, row in list(positions.items())[:6]))
-
-
 def _run_round_risk_prepare(positions, total, cash_raw, moment, summary):
     """Cash floor, deal/day-loss fuse, emergency flag and held count."""
     reserve_floor = 0.0
@@ -10461,8 +10479,6 @@ def _run_round_risk_prepare(positions, total, cash_raw, moment, summary):
     if positions is not None:
         held_symbols = len([1 for row in positions.values() if (row or {}).get("qty", 0.0) > 0.0])
     return cash, deals, day, day_loss, loss_ok, day_loss_limit, emergency, held_symbols
-
-
 def _run_round_log_blind(ContextInfo, positions, day, held_symbols):
     """Hourly-deduped sell_blind receipt: held names without a last_price."""
     # P0-B sell_blind (2026-11-17): a held position with NO last_price makes the
@@ -10483,8 +10499,6 @@ def _run_round_log_blind(ContextInfo, positions, day, held_symbols):
         if blind > 0 and _STATE.get("blind_log_key") != blind_key:
             _STATE["blind_log_key"] = blind_key
             _log("sell_blind held_without_price=%d total_held=%d" % (blind, held_symbols))
-
-
 def _run_round_restore_obs(day, now_ts, positions):
     """Restore the same-day sell observation window after a carrier reload."""
     # SELL-OBS-HOTRELOAD 2026-12-18: one fresh same-day snapshot may restore the
@@ -10495,8 +10509,6 @@ def _run_round_restore_obs(day, now_ts, positions):
         _sell_obs_prune_positions(day, positions)
     except Exception as exc:  # noqa: BLE001 - a diagnosis leg must not trade
         _log("WARN sell_obs_restore_error")
-
-
 def _run_round_log_hourly(symbols, day, moment, total, cash_raw):
     """Hourly data-health / budget-gate / shadow / errors / pattern-pool lines."""
     # DATA-HEALTH: hourly one-line coverage log so a silent download failure is
@@ -10524,6 +10536,12 @@ def _run_round_log_hourly(symbols, day, moment, total, cash_raw):
         _log("sell_obs_stats emit_total=%d restore_ok=%d restore_fail=%d" % (
             int(_soc.get("sell_obs_emit_total") or 0),
             int(_soc.get("sell_obs_restore_ok_total") or 0), _sof))
+        _lds = _STATE.get("limit_down_shadow") or {}
+        _ldc = _STATE.get("sell_obs_counters") or {}
+        _log("limit_down_shadow eval=%d sealed=%d strong=%d unsealed=%d" % (
+            int(_lds.get("eval") or 0), int(_lds.get("sealed") or 0),
+            int(_lds.get("strong") or 0),
+            int(_ldc.get("limit_down_unsealed_total") or 0)))
     # BUDGET-GATE: hourly one-line, beside data_health -- shows that factor
     # composites DID pass on a full-position day (owner request 13:40 2026-11-16).
     bg = _STATE.get("budget_gate") or {}
@@ -10580,11 +10598,14 @@ def _run_round_log_hourly(symbols, day, moment, total, cash_raw):
         _log("pattern_pool exempt_orders=%d added_room=%.0f" % (
             int(pp.get("n") or 0), float(pp.get("amt") or 0.0)))
         _STATE["pattern_pool"] = {"logged_key": cov_key}
-
-
 def _run_round_ctx_prep(ContextInfo, symbol, moment, orders, positions, cash, day):
     """Build one symbol's decision context and roll the live/bull readings."""
     ctx = build_context(ContextInfo, symbol, moment, orders, positions, cash)
+    try:
+        _limit_down_track(symbol, ctx, day, _now_ts())
+    except Exception as exc:  # noqa: BLE001 - guard must never abort the round
+        _warn_once("limit_down_track_error",
+                   "limit_down track failed: %s" % repr(exc)[:100])
     signals = []
     # STOP-LADDER 2026-11-20 (owner; retuned 2026-12-01): -4% trims half,
     # -7% clears the whole position. Order is the risk order.
@@ -10616,8 +10637,6 @@ def _run_round_ctx_prep(ContextInfo, symbol, moment, orders, positions, cash, da
         ctx["_sell_bull_at"] = None
     _line_shift_tally(_shifted_lines(PARAMS, ctx), symbol)
     return ctx, bull, now_ts
-
-
 def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
     """Builtin sell ladder in risk order; returns signals/hit/seen/line_now.
 
@@ -10703,8 +10722,6 @@ def _run_round_sell_ladder(symbol, ctx, day, now_ts, last, summary, bull):
     else:
         line_now = last_line
     return signals, sell_hit, seen_kinds, bull, line_now
-
-
 def _rule_arm_override(params, rule_id):
     # Check both factor_rules and pattern_rules; live participates in override (pattern_template base is shadow).
     if not rule_id:
@@ -10717,8 +10734,6 @@ def _rule_arm_override(params, rule_id):
                     return arm
                 return "shadow" if r.get("shadow") is True else ""
     return ""
-
-
 def _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary):
     """Reset unhit sell clocks and aggregate the budget-gate counter."""
     # A sell kind that did not hit this round resets its clock.
@@ -10740,8 +10755,6 @@ def _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary):
         if best > float(agg.get("best") or 0.0):
             agg["best"] = best
             agg["code"] = ctx.get("_passed_but_no_budget_code") or ""
-
-
 def _run_round_signal_precheck(signal, mode, symbol, ctx, day, summary,
                                sell_only_set, counter_codes):
     """Shadow/sell-only/already-sent/window/fillable/intent precheck."""
@@ -10833,8 +10846,6 @@ def _run_round_signal_precheck(signal, mode, symbol, ctx, day, summary,
                        and _pyramid_add_ok(PARAMS, ctx, day, symbol))
     ctx["_pyramid_add"] = _pyramid_ok
     return short, intent, _pyramid_ok
-
-
 def _run_round_buy_precheck(symbol, ctx, signal, short, day, now_ts, summary,
                             orders, intent, _pyramid_ok):
     """Buy-side prechecks: same-symbol-day, rebuy blocks, quadrant, side policy."""
@@ -10889,8 +10900,6 @@ def _run_round_buy_precheck(symbol, ctx, signal, short, day, now_ts, summary,
         summary["skipped"].append({"short": short, "reason": _side_why})
         return None
     return _tp_fired_today
-
-
 def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_now):
     """Sell-side order chain: can_use clamp, port guard, band clamp, requote, place."""
     short = signal["short_code"]
@@ -10936,11 +10945,15 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
     # SELL-PRICE-REFRESH 2026-12-23: live refresh before send; fail-closed on unreadable fresh.
     # EXEC-PRICE-POLICY 2026-12-25: policy=true uses one fresh quote + order-book
     # anchor; policy=false keeps the exact legacy refresh call byte-for-byte.
+    _prot_leg = _protective_leg_of_signal(signal)
     if PARAMS.get("exec_price_policy_enabled"):
         _fresh_quote = _fresh_quote_of(ContextInfo, symbol)
         _sell_leg = str(signal.get("kind") or _tp_leg_of_short(short) or "sell")
         signal, _ok, _why = _exec_price_at_placement(
             PARAMS, symbol, "sell", _sell_leg, signal, ctx, _fresh_quote)
+    elif _prot_leg and _protective_mode(PARAMS) == "hit":
+        signal, _ok, _why = _apply_sell_hit_refresh(
+            ContextInfo, symbol, signal, ctx, day, line_now)
     else:
         signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)
     if not _ok:
@@ -10975,7 +10988,7 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
     # assigned further down) raised UnboundLocalError on any sell that
     # passed the price clamp -- i.e. the whole round died on a sell.
     _tp_leg = _tp_leg_of_short(short)
-    if _tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce"):
+    if _tp_leg in ("take_profit", "take_profit_clear") or _prot_leg:
         try:
             _quote_px = float(signal.get("price") or 0.0)
             _line_px = float(line_now) if line_now is not None else 0.0
@@ -11089,8 +11102,6 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
     else:
         summary["skipped"].append({"short": short, "reason": why})
     return
-
-
 def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
                          summary, positions, deals, loss_ok, day_loss,
                          day_loss_limit, emergency, total, cash, held_symbols,
@@ -11256,8 +11267,6 @@ def _run_round_buy_gates(ContextInfo, symbol, ctx, signal, short, day, now_ts,
         summary["skipped"].append({"short": short, "reason": "max_positions"})
         return None
     return signal, price
-
-
 def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
                          summary, orders, positions, pending_rows, cash, total,
                          intent, _pyramid_ok):
@@ -11443,8 +11452,6 @@ def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
     else:
         summary["skipped"].append({"short": short, "reason": why})
     return cash
-
-
 def cancel_leg(ContextInfo, orders, moment):
     """Stale-cancel + close sweep, with the same seven fail-closed gates as
     the local executor's leg (see local_executor.Executor.cancel_leg).
@@ -11560,8 +11567,6 @@ def cancel_leg(ContextInfo, orders, moment):
         else:
             _log("cancel failed id=%s: %s" % (ascii(oid), why))
     return done
-
-
 def init(ContextInfo):
     """QMT entry: subscribe the baked universe and prove the trade surface once.
 
@@ -11606,8 +11611,6 @@ def init(ContextInfo):
     _log("subscribe_api=%s per_symbol=%s" % (
         sub_api, "present" if _per_callable else "absent"))
     _download_day_bars(ContextInfo)
-
-
 def _log_rule_state_readouts(summary):
     """Emit standalone rule_state / ns_buy_gates lines; never raises.
 
@@ -11673,8 +11676,6 @@ def _log_rule_state_readouts(summary):
                     ("%.2f" % float(_cap)) if _cap is not None else "-"))
     except Exception:  # noqa: BLE001 - readout only
         pass
-
-
 def handlebar(ContextInfo):
     """QMT per-bar entry: run at most one round per poll_interval_sec.
 
@@ -11757,8 +11758,6 @@ def handlebar(ContextInfo):
                                 float((r or {}).get("pct") or 0.0))
                   for r in below_line[:12]]
         _log("round_sell_below_line total=%d %s" % (len(below_line), " ".join(_parts)))
-
-
 # NSHAPE-EVENT-QUANT 2026-12-24: buy-gate reason order lives at module end
 # so the legacy gate-position static locks keep their original scan shape.
 _NS_BUY_GATE_ORDER = (
@@ -11776,8 +11775,6 @@ _NS_BUY_GATE_ORDER = (
     "pyramid_size_unavailable", "sizing_no_price", "sizing_below_lot",
     "min_order_amount", "min_open_lots", "buy_retry",
 )
-
-
 if __name__ == "__main__":
     # The sandbox never runs this branch; the local test harness imports the
     # module and calls run_round with a fake ContextInfo.

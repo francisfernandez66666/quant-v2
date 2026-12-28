@@ -4582,6 +4582,86 @@
       "scripts/verify_changes.sh",
       "scripts/gate_sections_manifest.json",
       "docs/PROGRESS.md"
+    ],
+    "448": [
+      "internal/book/fill_attr.go",
+      "internal/book/fill_attr_test.go",
+      "internal/server/qmt_orders.go",
+      "internal/server/qmt_report.go",
+      "internal/server/signal_price_derive.go",
+      "internal/server/fill_attrib_20261228_test.go",
+      "internal/store/trade_results.go",
+      "internal/store/fill_attrib_repair.go",
+      "internal/store/trade_results_test.go",
+      "cmd/trade-results-repair/main.go",
+      "cmd/trade-results-repair/main_test.go",
+      "docs/PROGRESS.md"
+    ],
+    "449": [
+      "qmt_gateway/qmt_internal_strategy.py",
+      "qmt_gateway/local_executor.py",
+      "qmt_gateway/tests/test_sell_price_refresh_20261223.py",
+      "qmt_gateway/tests/test_sell_hit_refresh_20261228.py",
+      "qmt_gateway/tests/test_sell_obs_snapshot_truncate_20261228.py",
+      "docs/PROGRESS.md"
+    ],
+    "450": [
+      "qmt_gateway/qmt_internal_strategy.py",
+      "qmt_gateway/report_uplink.py",
+      "qmt_gateway/box_daily_backup.py",
+      "qmt_gateway/contract/report_fields.json",
+      "internal/server/qmt_report.go",
+      "internal/server/daily_bars_ingest.go",
+      "internal/server/daily_bars_ingest_test.go",
+      "internal/server/report_contract_test.go",
+      "internal/store/box_daily_bars.go",
+      "internal/store/box_daily_bars_test.go",
+      "internal/store/store_migrate.go",
+      "internal/store/store_query.go",
+      "cmd/export_daily_bars_need/main.go",
+      "cmd/export_daily_bars_need/main_test.go",
+      "scripts/carrier_hot_reload_gz.py",
+      "scripts/carrier_bake_fanout_gz.py",
+      "scripts/pregen_carrier_factors_gz.py",
+      "scripts/tests/test_pregen_box_daily_20261228.py",
+      "scripts/tests/test_shared_bake_stale_20261228.py",
+      "qmt_gateway/tests/test_daily_bars_20261228.py",
+      "qmt_gateway/tests/test_report_uplink_daily_20261228.py",
+      "qmt_gateway/tests/test_box_daily_backup_20261228.py",
+      "docs/PROGRESS.md"
+    ],
+    "451": [
+      "qmt_gateway/local_executor.py",
+      "qmt_gateway/qmt_internal_strategy.py",
+      "qmt_gateway/tests/test_limit_down_guard_20261228.py",
+      "qmt_gateway/tests/test_local_executor.py",
+      "docs/PROGRESS.md"
+    ],
+    "452": [
+      "qmt_gateway/gateway.py",
+      "qmt_gateway/tests/test_xt_retry_guard.py",
+      "docs/PLAN_NO_XT_IDLE_RETRY_20261228.md",
+      "docs/PROGRESS.md"
+    ],
+    "453": [
+      "docs/PLAN_NO_XT_IDLE_RETRY_20261228.md",
+      "docs/PROGRESS.md"
+    ],
+    "454": [
+      "deploy/qmt-friend/watchdog.ps1",
+      "deploy/qmt-friend/install_tasks.ps1",
+      "qmt_gateway/tests/test_box_tasks_20261123.py",
+      "docs/PLAN_NO_XT_IDLE_RETRY_20261228.md",
+      "docs/PROGRESS.md"
+    ],
+    "455": [
+      "internal/store/backtest_jobs.go",
+      "internal/server/library.go",
+      "internal/server/backtest_job_result_kind_test.go",
+      "web/src/pages/Research.jsx",
+      "web/src/pages/ResearchHelpers.jsx",
+      "web/src/__tests__/backtest_job_result_label.test.jsx",
+      "docs/PROGRESS.md"
     ]
   }
 }

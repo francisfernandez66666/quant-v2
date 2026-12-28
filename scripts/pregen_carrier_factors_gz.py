@@ -9,8 +9,8 @@
 在 gz 上用公开行情把每票的因子**预计算**好，烘进载体 params.precalc，
 盘中 tick 只做实时确认触发——盒内不需要任何历史数据，也不发起任何网络请求。
 
-数据源：同花顺 hithink 公开日线（d.10jqka.com.cn v6/line，owner 指定）。
-  盘前运行时返回的 K 线止于上一交易日，prev_close/MA 天然不含当日。
+数据源：云端 box_daily_bars 表（盒端 QMT 前复权日线主源，hithink 仅盒端备份补缺），
+  盘前只读 SQLite，不发起任何日线网络请求；trade_date<day 保证止于上一交易日/更早。
 
 输出（BUILD_DIR 内）：qmt_gateway/local_executor_precalc.json
   {"day": "20261111", "asof": iso, "precalc": {symbol: {
@@ -19,9 +19,10 @@ carrier_hot_reload_gz.py 会把它并进 params["precalc"]（当日新鲜才并�
 并把 day+count 计入发布 sha——因子变了就重烘。
 
 判读锚点（纯 ASCII）：
-  PREGEN_RESULT day=... codes=... ok=... fail=... elapsed_s=...
+  PREGEN_RESULT day=... codes=... ok=... fail=... bar_ok=... bake_only=... coverage=...
+    bar_qmt=... bar_mixed=... bar_hithink=... fail_kinds=... elapsed_s=...
   PREGEN_WRITE path=... bytes=...
-退出码：0 成功（ok>=1）；2 无码可跑；3 全部失败。
+退出码：0 成功（bar_ok>=1）；2 无码可跑；3 全部失败（bar_ok==0）。
 
 三条纪律：
   * 只读公开行情 + 只写 BUILD_DIR 内文件，不碰任何交易通道；
@@ -70,11 +71,7 @@ MA_WINDOW = 5      # ma_ref：昨收起往前 5 日收盘均值（与载体 ma_w
 VOL_WINDOW = 5     # vol_ma5：昨收起往前 5 日均量（量比基线）
 HIGH_LOW_N = 10    # high10/low10：近 10 日（不含当日）
 REQ_TIMEOUT = 8
-VOL_UNIT_MULT = float(os.environ.get("PREGEN_VOL_UNIT_MULT", "1"))  # hithink 日线量=股，与 QMT tick 同量纲
-# 云端自动研究库（trading.db.daily，5546 只全市场 tushare 口径）：hithink 失败的票兜底。
-# 注意两点：① vol 单位是**手** ⇒ ×100 换算成股；② 库新鲜度由 dataload 管道决定
-#   （2026-11-11 实测停在 20261106——迁移后 dataload 服务/定时器缺失），兜底行会带
-#   data_day 让消费方可见 staleness，绝不冒充最新。
+# 云端市场库（trading.db）：box_daily_bars 表所在库，只读；不再读取旧 daily/hithink 日线。
 LOCAL_DB = os.environ.get("PREGEN_LOCAL_DB", "/var/lib/quant-trading-v2/trading.db")
 # §SELL-LEG-GUARD D-3 (2026-12-01): held codes outside `params.symbols` need a
 # precalc row too (float_shares for the T liquidity gate, D1 for the sell side).
@@ -89,7 +86,6 @@ OWNER_UID = os.environ.get("PREGEN_OWNER_UID", "u_1785377969825355000")
 # 不新增账号字面量）。pregen 盘前把当日 symbols/池/桶种子同步到该账号快照，
 # 保留旧运行态键，避免 fanout 读回陈旧种子。
 DEFAULT_ACCOUNT_UID = OWNER_UID
-LOCAL_VOL_MULT = float(os.environ.get("PREGEN_LOCAL_VOL_MULT", "100"))
 FLOW_DIR = os.environ.get("PREGEN_FLOW_DIR", "/var/lib/quant-trading-v2/moneyflow_history")
 BAKE_SERIES_N = int(os.environ.get("PREGEN_SERIES_N", "20"))
 SLEEP_MS = int(os.environ.get("PREGEN_SLEEP_MS", "80"))
@@ -126,51 +122,14 @@ SECTOR_MAP_MAX_AGE_DAYS = int(os.environ.get("PREGEN_SECTOR_MAP_MAX_AGE_DAYS", "
 SECTOR_FLOW_WINDOW = int(os.environ.get("PREGEN_SECTOR_FLOW_WINDOW", "20"))
 
 
-def fetch_klines(symbol):
-    """同花顺日线（owner 2026-11-11 14:14 指定 hithink，不用东财）。
-
-    实测（gz 2026-11-11）：v6/line/hs_{code}/01/last.js 的 JSONP payload 里
-    **K 线在 payload["data"] 字符串**：记录用 ';' 分隔、字段用 ',' 分隔——
-    日期,开,高,低,收,量,额,涨跌幅,…；**量的单位就是股**（000520 日量 1.6 千万）
-    ⇒ PREGEN_VOL_UNIT_MULT 缺省 1（量比= tick量/日线量，单位天然一致）。
-    K 线止于上一交易日（当日 K 在 payload["today"]，不用）⇒ prev_close/MA
-    天然不含当日。带 UA 即可（Referer 非必需）。北交所码无覆盖 ⇒ 单票失败
-    计数可见（不猜）。
-    """
-    code = symbol.split(".")[0]
-    url = "https://d.10jqka.com.cn/v6/line/hs_%s/01/last.js" % code
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (quant-pregen)",
-        "Referer": "https://10jqka.com.cn/",
-    })
-    with urllib.request.urlopen(req, timeout=REQ_TIMEOUT) as resp:
-        text = resp.read().decode("gbk", errors="replace")
-    payload = json.loads(text[text.index("(") + 1: text.rindex(")")])
-    raw = str(payload.get("data") or "")
-    bars = []
-    for record in raw.split(";"):
-        fields = record.split(",")
-        if len(fields) < 6:
-            continue
-        try:
-            bars.append({"close": float(fields[4]), "high": float(fields[2]),
-                         "low": float(fields[3]),
-                         "volume": float(fields[5]) * VOL_UNIT_MULT,
-                         "date": fields[0],
-                         "amount": float(fields[6]) if len(fields) > 6 and fields[6] else 0.0})
-        except (ValueError, IndexError):
-            continue
-    return bars or None
-
-
 def bars_seq(bars):
     """§PRECALC-SERIES（2026-11-16 owner 拍板）：最近 SERIES_BARS_N 根日线 →
     紧凑序列 [high,low,close,volume,amount]（价格×1000 int），喂给载体
     _precalc_bars（61 因子全部 input="bars"，bars_coverage 实测仅 52/961——
-    序列是唯一能激活因子引擎的腿）。只接受 hithink 源（口径统一前复权，
-    与本地 bars 绝不拼接——两源口径不同，接缝假跳变会污染动量类因子）。
+    序列是唯一能激活因子引擎的腿）。源为盒端前复权 box_daily_bars（basis=front、
+    volume_unit=share 已统一为股），不拼接其它口径源。
     盘前语义：止于上一交易日，当日 bar 由载体用 tick 合成。
-    English: last N daily bars, compact int rows; hithink source only."""
+    English: last N daily bars, compact int rows; box front-adjusted source only."""
     tail = bars[-SERIES_BARS_N:]
     if len(tail) < MIN_SEQ_BARS:
         return None
@@ -191,27 +150,120 @@ def bars_seq(bars):
             "scale": SERIES_PRICE_SCALE, "rows": rows}
 
 
-def fetch_local_daily(symbol, db_path=LOCAL_DB):
-    """云端自动研究库兜底（owner 14:2x 提示）：trading.db.daily（tushare 口径，全市场）。
-    只读；vol 手→股。新鲜度以库为准（可能落后数日），返回 (bars, data_day) 或 (None, None)。"""
+def _bars_src_detail(bars):
+    """汇总合并后的日线来源细节：全 qmt / 全 hithink / 混用。"""
+    kinds = {str(b.get("src") or "") for b in (bars or [])}
+    if kinds == {"qmt"}:
+        return "qmt"
+    if kinds == {"hithink"}:
+        return "hithink"
+    return "mixed"
+
+
+def fetch_box_daily(symbol, day, db_path=LOCAL_DB):
+    """只读 box_daily_bars（basis=front, volume_unit=share, trade_date<day）。
+
+    同日 qmt 优先、仅无 qmt 时用 hithink 补缺；env PREGEN_BOX_DAILY_ALLOW_HITHINK=0
+    时忽略 hithink。量已是股不再乘系数。返回 (bars, data_day, err_kind)。
+    """
     import sqlite3
+    allow_hithink = os.environ.get("PREGEN_BOX_DAILY_ALLOW_HITHINK", "1") != "0"
+    try:
+        max_age_days = int(os.environ.get("PREGEN_BOX_DAILY_MAX_AGE_DAYS", "7"))
+    except (TypeError, ValueError):
+        max_age_days = 7
+    ts_code = _ts_code(symbol)
+    want_days = max(MA_WINDOW + HIGH_LOW_N + 2, SERIES_BARS_N + 2)
+    limit = want_days * 2
     try:
         conn = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5)
-    except sqlite3.Error:
-        return None, None
+    except (sqlite3.Error, OSError):
+        return None, None, "db_error"
+    rows = []
     try:
         rows = conn.execute(
-            "SELECT trade_date, close, high, low, vol FROM daily WHERE ts_code=? "
-            "ORDER BY trade_date DESC LIMIT ?", (symbol, MA_WINDOW + HIGH_LOW_N + 2)).fetchall()
-    except sqlite3.Error:
-        return None, None
-    finally:
-        conn.close()
+            "SELECT trade_date, source, open, high, low, close, vol, amount "
+            "FROM box_daily_bars "
+            "WHERE ts_code=? AND basis='front' AND volume_unit='share' "
+            "AND trade_date<? "
+            "ORDER BY trade_date DESC, "
+            "CASE source WHEN 'qmt' THEN 0 ELSE 1 END, updated_at DESC "
+            "LIMIT ?", (ts_code, str(day), limit)).fetchall()
+    except (sqlite3.Error, OSError):
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return None, None, "db_error"
     if not rows:
-        return None, None
-    bars = [{"close": r[1], "high": r[2], "low": r[3],
-             "volume": float(r[4] or 0) * LOCAL_VOL_MULT} for r in reversed(rows)]
-    return bars, rows[0][0]
+        other = False
+        try:
+            other = bool(conn.execute(
+                "SELECT 1 FROM box_daily_bars WHERE ts_code=? AND trade_date<? "
+                "AND (basis!='front' OR volume_unit!='share') LIMIT 1",
+                (ts_code, str(day))).fetchone())
+        except (sqlite3.Error, OSError):
+            other = False
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return None, None, ("basis_mismatch" if other else "box_empty")
+    try:
+        conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+    merged = {}
+    skipped_hithink = 0
+    for r in rows:
+        d = str(r[0] or "").strip()[:8]
+        if len(d) != 8 or not d.isdigit() or d >= str(day):
+            continue
+        src = str(r[1] or "").strip().lower()
+        if src not in ("qmt", "hithink"):
+            continue
+        if src == "hithink" and not allow_hithink:
+            skipped_hithink += 1
+            continue
+        if d in merged:
+            continue
+        try:
+            o = float(r[2])
+            h = float(r[3])
+            l = float(r[4])
+            c = float(r[5])
+            v = float(r[6])
+            a = float(r[7])
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) for x in (o, h, l, c, v, a)):
+            continue
+        if o <= 0 or h <= 0 or l <= 0 or c <= 0:
+            continue
+        if h < max(o, c) or l > min(o, c) or h < l:
+            continue
+        if v < 0 or a < 0:
+            continue
+        merged[d] = {"date": d, "open": o, "high": h, "low": l, "close": c,
+                     "volume": v, "amount": a, "src": src}
+    if not merged:
+        if skipped_hithink > 0:
+            return None, None, "hithink_disabled"
+        return None, None, "shape"
+    dates = sorted(merged.keys())
+    data_day = dates[-1]
+    try:
+        today_dt = datetime.strptime(str(day), "%Y%m%d")
+        latest_dt = datetime.strptime(data_day, "%Y%m%d")
+        age_days = (today_dt - latest_dt).days
+    except ValueError:
+        age_days = None
+    if age_days is None or age_days < 0 or age_days > max_age_days:
+        return None, None, "stale"
+    if len(dates) < 2:
+        return None, None, "insufficient"
+    bars = [merged[d] for d in dates]
+    return bars, data_day, ""
 
 
 def compute(bars):
@@ -1742,16 +1794,24 @@ def _union_symbols(params, uids):
     return ordered
 
 
-def _write_status(day, symbols_n, ok, fail_n, consec_fail, recovered,
-                  holdings=0, not_in_symbols=0):
-    """状态文件（BUILD_DIR 内）：consec_fail/coverage 给 hot reload 的自动补推限频与判定。"""
+def _write_status(day, symbols_n, ok, bar_ok, bake_only, fail_n, consec_fail,
+                  recovered, holdings=0, not_in_symbols=0, reason="",
+                  fail_kinds=None, src_counts=None):
+    """状态文件（BUILD_DIR 内）：coverage 只按真实日线 bar_ok；来源构成另记。"""
     status_path = os.path.join(BUILD_DIR, "qmt_gateway", "precalc_status.json")
-    coverage = ok * 100 // max(1, symbols_n)
+    coverage = bar_ok * 100 // max(1, symbols_n)
+    src_counts = src_counts if isinstance(src_counts, dict) else {}
     status = {"day": day, "codes": symbols_n, "ok": ok, "fail": fail_n,
               "coverage": coverage, "consec_fail": consec_fail,
               "recovered": recovered, "holdings": holdings,
               "not_in_symbols": not_in_symbols,
-              "last_attempt": _beijing_iso()}
+              "last_attempt": _beijing_iso(),
+              "bar_ok": bar_ok, "bake_only": bake_only,
+              "reason": str(reason or ""),
+              "fail_kinds": dict(fail_kinds or {}),
+              "bar_qmt": int(src_counts.get("qmt", 0)),
+              "bar_mixed": int(src_counts.get("mixed", 0)),
+              "bar_hithink": int(src_counts.get("hithink", 0))}
     tmp = status_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(status, fh, ensure_ascii=True, indent=1)
@@ -1905,7 +1965,9 @@ def main():
     if not_in_symbols:
         symbols = symbols + not_in_symbols
     if not symbols:
-        print("PREGEN_RESULT day= codes=0 ok=0 fail=0 elapsed_s=0 (no symbols)")
+        print("PREGEN_RESULT day= codes=0 ok=0 fail=0 bar_ok=0 bake_only=0 "
+              "coverage=0 bar_qmt=0 bar_mixed=0 bar_hithink=0 fail_kinds=none "
+              "elapsed_s=0 (no symbols)")
         return 2
     # §LIMIT-BOARD 20261116：一次请求全市场涨停池（失败不阻断主链，limit_board_count
     # 因子如实 declined——与价量单票失败同一纪律）。
@@ -2058,25 +2120,33 @@ def main():
               % (day, smap_day, len(smap), len(sflow)))
     except Exception as exc:  # noqa: BLE001 - 缺源不阻断主链
         print("PREGEN_SECTOR_FLOW_FAIL %s" % type(exc).__name__)
-    precalc, ok, failed = {}, 0, []
+    precalc = {}
+    ok = 0
+    bar_ok = 0
+    bake_only = 0
+    failed = []
+    fail_kinds = {}
+    src_counts = {"qmt": 0, "mixed": 0, "hithink": 0}
     for symbol in symbols:
         try:
-            bars = fetch_klines(symbol)
+            bars, data_day, why = fetch_box_daily(symbol, day)
             fact = compute(bars) if bars else None
-            src = "hithink"
             if fact:
                 seq = bars_seq(bars)
                 if seq:
                     fact["bars_seq"] = seq
-            if not fact:
-                # owner 2026-11-11 14:2x：云端自动研究库（5546 只）兜底——hithink 无覆盖/
-                # 拉取失败的票，用本地 trading.db.daily；data_day 让 staleness 可见。
-                bars2, data_day = fetch_local_daily(symbol)
-                fact = compute(bars2) if bars2 else None
-                src = "local_daily"
-                if fact:
-                    fact["data_day"] = data_day
-                    fact["src"] = src
+                src_detail = _bars_src_detail(bars)
+                fact["src"] = "box"
+                fact["src_detail"] = src_detail
+                fact["data_day"] = data_day
+                fact["basis"] = "front"
+                fact["volume_unit"] = "share"
+                src_counts[src_detail] = src_counts.get(src_detail, 0) + 1
+                bar_ok += 1
+            else:
+                why = why or "shape"
+                fail_kinds[why] = fail_kinds.get(why, 0) + 1
+                print("PREGEN_FAIL %s %s" % (symbol, why))
             bakeables = bake_bakeables(symbol, params, lu_boards, market,
                                        float_shares=float_shares_map.get(symbol), day=day) if fact else {}
             if fact:
@@ -2098,7 +2168,7 @@ def main():
                 precalc[symbol] = fact
                 ok += 1
             else:
-                # 价量缺失也可能只是 hithink 单票失败：bakeables 仍值得烘（估值/财务/D1）
+                # 价量缺失也可能是 box_daily_bars 单票未覆盖：bakeables 仍值得烘
                 bakeables = bake_bakeables(symbol, params, lu_boards, market,
                                            float_shares=float_shares_map.get(symbol), day=day)
                 if bakeables:
@@ -2117,12 +2187,14 @@ def main():
                         bakeables["is_st_name"] = _meta2["is_st_name"]
                     precalc[symbol] = bakeables
                     ok += 1
+                    bake_only += 1
                 else:
                     failed.append(symbol)
         except Exception as exc:  # noqa: BLE001 - 单票失败不拖全局，计数可见
             failed.append(symbol)
-            print("PREGEN_FAIL %s %s" % (symbol, type(exc).__name__))
-        time.sleep(SLEEP_MS / 1000.0)
+            _why_exc = type(exc).__name__
+            fail_kinds[_why_exc] = fail_kinds.get(_why_exc, 0) + 1
+            print("PREGEN_FAIL %s %s" % (symbol, _why_exc))
     doc = {"day": day,
            "asof": _beijing_iso(),
            "precalc": precalc}
@@ -2133,11 +2205,17 @@ def main():
         fh.write(raw)
     os.replace(tmp, OUT_PATH)
     elapsed = round(time.time() - started, 1)
-    print("PREGEN_RESULT day=%s codes=%d ok=%d fail=%d elapsed_s=%s"
-          % (day, len(symbols), ok, len(failed), elapsed))
+    coverage = bar_ok * 100 // max(1, len(symbols))
+    fk_text = ",".join("%s:%d" % (k, fail_kinds[k]) for k in sorted(fail_kinds)) or "none"
+    print("PREGEN_RESULT day=%s codes=%d ok=%d fail=%d bar_ok=%d bake_only=%d "
+          "coverage=%d bar_qmt=%d bar_mixed=%d bar_hithink=%d fail_kinds=%s "
+          "elapsed_s=%s"
+          % (day, len(symbols), ok, len(failed), bar_ok, bake_only, coverage,
+             src_counts.get("qmt", 0), src_counts.get("mixed", 0),
+             src_counts.get("hithink", 0), fk_text, elapsed))
     print("PREGEN_WRITE path=%s bytes=%d" % (OUT_PATH, len(raw)))
     print("PREGEN_FAILED=%s" % ",".join(failed[:12]) if failed else "PREGEN_FAILED=none")
-    # §B 机制：失败判定（全败 或 覆盖率<50%）计入连续失败；连续≥2 次推手机通知；
+    # §B 机制：失败判定（bar_ok 全败 或 真实日线覆盖率<50%）计入连续失败；连续≥2 次推手机通知；
     # 此前连续失败≥2 且本次恢复 → 推「已恢复」。状态落 BUILD_DIR 供 hot reload 限频补推。
     prev = {}
     try:
@@ -2146,12 +2224,20 @@ def main():
     except (OSError, ValueError):
         prev = {}
     prev_consec = int(prev.get("consec_fail") or 0)
-    failed_run = (ok == 0) or (ok * 100 < 50 * max(1, len(symbols)))
+    failed_run = (bar_ok == 0) or (bar_ok * 100 < 50 * max(1, len(symbols)))
+    if bar_ok == 0:
+        reason = "no_box_daily"
+    elif bar_ok * 100 < 50 * max(1, len(symbols)):
+        reason = "low_box_daily_coverage"
+    else:
+        reason = ""
     consec_fail = prev_consec + 1 if failed_run else 0
     recovered = (not failed_run) and prev_consec >= 2
-    status, coverage = _write_status(day, len(symbols), ok, len(failed), consec_fail, recovered,
-                                     holdings=len(held_codes),
-                                     not_in_symbols=len(not_in_symbols))
+    status, coverage = _write_status(
+        day, len(symbols), ok, bar_ok, bake_only, len(failed), consec_fail,
+        recovered, holdings=len(held_codes),
+        not_in_symbols=len(not_in_symbols), reason=reason,
+        fail_kinds=fail_kinds, src_counts=src_counts)
     if ALL_ACCOUNTS:
         _sync_default_account_runtime(params, symbols)
     if consec_fail >= 2:
@@ -2161,7 +2247,7 @@ def main():
     elif recovered:
         _notify("Quant预计算已恢复", "day=%s ok=%d coverage=%d%%（此前连续失败%d次）"
                 % (day, ok, coverage, prev_consec))
-    return 0 if ok >= 1 else 3
+    return 0 if bar_ok >= 1 else 3
 
 
 if __name__ == "__main__":

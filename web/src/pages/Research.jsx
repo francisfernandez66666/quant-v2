@@ -29,12 +29,12 @@ import { sectorShadowSummary, groupQuadrant, buildQuadrantPoints } from '../util
 import {
   CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
   libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
-  parseReason, realBacktestExcess, patternEvidence, candidateEvidence,
+  parseReason, realBacktestExcess, patternEvidence, candidateEvidence, formatBacktestJobResult,
 } from './ResearchHelpers.jsx'
 export {
   CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
   libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
-  parseReason, realBacktestExcess, patternEvidence, candidateEvidence,
+  parseReason, realBacktestExcess, patternEvidence, candidateEvidence, formatBacktestJobResult,
 } from './ResearchHelpers.jsx'
 // §EXCESS-DISPLAY（2026-12-26）：B4 回测超额与发现期反推超额彻底分家。
 // B4 只认 reason 中最后一次「最新回测超额=」（权威键，缺测返回 null 不回退）；
@@ -1211,7 +1211,7 @@ export default function Research() {
           setBacktestLoading((b) => ({ ...b, [id]: false }))
           setBacktestState((b) => ({ ...b, [id]: 'done' }))
           setBacktestProgress((p) => ({ ...p, [id]: null }))
-          if (c.kind === 'pattern') {
+          if (c.kind === 'pattern' || j.result_num_kind === 't_oos' || j.result_num_kind === 'evidence_mismatch') {
             // §PATTERN-CAND-CARD：形态回放只产报告、不产超额数值，禁止把 avg_excess 或 0
             // 冒充回测超额；只同步任务状态/进度，不写 backtestResult / avg_excess。
             syncJobIntoList({ status: 'done', candidate_id: id, progress: '100%' })
@@ -1383,7 +1383,7 @@ export default function Research() {
       }
       // 已完成且非战法库任务：展示回测超额（§P3-FE：涨红跌绿走唯一出口 signColor，单位走 fmtExcess）
       if (row.status === 'done' && row.kind !== 'library') {
-        return <span style={{ color: signColor(row.avg_excess) }}>{fmtExcess(row.avg_excess)}</span>
+        return formatBacktestJobResult(row, signColor, fmtExcess)
       }
       // 其余：失败标记或占位
       return <span style={{ color: 'var(--app-faint)' }}>{row.error ? '失败' : '-'}</span>

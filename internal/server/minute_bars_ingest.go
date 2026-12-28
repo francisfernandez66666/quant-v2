@@ -36,14 +36,12 @@ const (
 	minuteBarsStateName    = "minute_ingest_state.json"
 )
 
-// minuteBarsRow 是 minute_bars 事件 rows 数组的一行（一个 code-day）。
-// 字段面与 contract/report_fields.json 的 minute_bars_row_fields 逐字对齐；
-// bars 每根按位置数组解码（minute_bars_bar_fields 七列，首列 HH:MM 纯 ASCII）。
-type minuteBarsRow struct {
-	Code string              `json:"code"`
-	Day  string              `json:"day"`
-	Bars [][]json.RawMessage `json:"bars"`
-}
+// minuteBarsRow is an alias of dailyBarsRow: both event families carry their
+// rows under the same JSON key "rows" on qmtReportEvent. dailyBarsRow (see
+// daily_bars_ingest.go) carries the union of both shapes; each parser only
+// consumes its own fields. Keeping the alias preserves existing tests that
+// build []minuteBarsRow literals.
+type minuteBarsRow = dailyBarsRow
 
 type minuteIngestBox struct {
 	Rows   int      `json:"rows"`

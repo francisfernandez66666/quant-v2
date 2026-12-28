@@ -149,6 +149,10 @@ func TableColumns(table string) []string {
 		// §MINUTE-K：列名与日线家族保持同一写法（vol/amount 小写），但**没有** trade_date/复权列——
 		// 分钟行的时间身份就是 ts 本身（北京时间墙钟），复权口径则刻意不入表（见建表注释）。
 		return []string{"ts_code", "scale", "ts", "open", "high", "low", "close", "vol", "amount"}
+	case "box_daily_bars":
+		// §DAILY-BARS-BOX（2026-12-28）：盒端日线上行表，按 source 分行保存。
+		return []string{"ts_code", "trade_date", "basis", "volume_unit", "source",
+			"open", "high", "low", "close", "vol", "amount", "box_uid", "updated_at"}
 	// §REPLAY-INPUTS 2026-11-28 四张新表的写入面白名单（与建表列逐字一致）。
 	// 漏登记的后果不是"报错拒绝"而是更难查的形状：TableColumns 返回 nil ⇒
 	// 调用方拿到空列清单 ⇒ InsertRows 报"列清单为空"；而在已建表的环境里它会退化成

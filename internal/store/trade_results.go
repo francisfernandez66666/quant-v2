@@ -71,6 +71,9 @@ func StrategyOfSignalID(signalID string) string {
 	if strings.HasPrefix(signalID, "buy:") {
 		parts := strings.Split(signalID, ":")
 		if len(parts) >= 3 && parts[2] != "" {
+			if strings.Contains(parts[2], "做T") {
+				return "manual"
+			}
 			return parts[2]
 		}
 	}

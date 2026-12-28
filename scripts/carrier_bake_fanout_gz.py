@@ -91,7 +91,8 @@ def _opslog(tag, message):
     try:
         d = os.path.join(DATA_DIR, "opslog")
         os.makedirs(d, exist_ok=True)
-        now = datetime.datetime.now().astimezone()
+        now = datetime.datetime.now(
+            datetime.timezone(datetime.timedelta(hours=8)))
         line = "%s [%s] %s\n" % (now.strftime("%Y-%m-%d %H:%M:%S"), tag, message)
         path = os.path.join(d, "opslog-%s.log" % now.strftime("%Y%m%d"))
         with open(path, "a", encoding="utf-8") as fh:
@@ -763,7 +764,7 @@ def main():
     if lock_state == "unavailable":
         print("FANOUT_GLOBAL_LOCK_UNAVAILABLE reason=open_failed")
     try:
-        rc_shared = bake_shared_once(timeout_sec=max(120, args.timeout))
+        rc_shared = bake_shared_once(timeout_sec=max(900, args.timeout))
         if rc_shared == 75:
             # 75 = 子进程撞上账号锁（HOTRELOAD_GZ_LOCK_BUSY）；良性 busy 退 0，靠 timer 重试。
             print("FANOUT_SHARED_BUSY reason=lock_busy")

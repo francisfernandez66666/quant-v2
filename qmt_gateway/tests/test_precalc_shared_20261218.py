@@ -218,14 +218,18 @@ class PrecalcSharedTest(unittest.TestCase):
         os.makedirs(os.path.join(d, "carrier_shared"))
         self.hr.DATA_DIR = d
         self.hr.BUILD_DIR = build
+        self.hr.MAIN_BUILD_DIR = build
         self.hr.SHARED_DIR = os.path.join(d, "carrier_shared")
         self.hr.SHARED_DOC_PATH = os.path.join(self.hr.SHARED_DIR, "carrier_shared.json")
         self.hr.SHARED_LOCK_PATH = os.path.join(self.hr.SHARED_DIR, "carrier_hot_reload_shared.lock")
+        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
+        with open(os.path.join(build, "qmt_gateway", "precalc_status.json"), "w") as fh:
+            json.dump({"day": today, "bar_ok": 1, "coverage": 100,
+                       "reason": ""}, fh)
         self.hr._read_json = lambda p, default=None: (
             json.load(open(p)) if os.path.exists(p) else default)
-        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
         self.hr.load_precalc = lambda: ({"day": today, "count": 1},
-                                        {"600000.SH": {"x": 1}})
+                                        {"600000.SH": {"x": 1, "prev_close": 9.9}})
         self.hr.load_sector_map = lambda: ({"day": today, "count": 1},
                                            {"600000": "bank"})
         self.hr.bake_sector_trend = lambda: (today, {"bank": {"state": "offense"}})
@@ -241,7 +245,8 @@ class PrecalcSharedTest(unittest.TestCase):
         doc = json.load(open(self.hr.SHARED_DOC_PATH))
         self.assertEqual(doc["shared_day"], today)
         self.assertIn("shared_hash", doc)
-        self.assertEqual(doc["params"]["precalc"], {"600000.SH": {"x": 1}})
+        self.assertEqual(doc["params"]["precalc"],
+                         {"600000.SH": {"x": 1, "prev_close": 9.9}})
         self.assertEqual(doc["params"]["sector_state"], {"bank": "offense"})
         self.assertEqual(doc["params"]["risk_list_dynamic"], ["000001"])
         self.assertTrue(os.path.exists(os.path.join(build, "qmt_gateway",

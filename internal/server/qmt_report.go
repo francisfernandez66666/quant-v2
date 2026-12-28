@@ -170,8 +170,14 @@ type qmtReportEvent struct {
 	// §MINUTE-K-BOX（2026-12-22 P4）：盒端 1m->5m 分钟 K 上行。Scale 本批固定 5；
 	// Rows 每行一个 code-day（bars 位置数组 7 列），只落 minute_klines 全局表并写
 	// minute_ingest_state.json 观测统计；不碰账本/持仓/熔断/SSE。
-	Scale int             `json:"scale,omitempty"`
-	Rows  []minuteBarsRow `json:"rows,omitempty"`
+	Scale int            `json:"scale,omitempty"`
+	Rows  []dailyBarsRow `json:"rows,omitempty"`
+	// §DAILY-BARS-BOX（2026-12-28）：盒端日线上行事件（type=daily_bars）。
+	// basis 固定 front、volume_unit 固定 share、source 为 qmt 或 hithink；
+	// 仅落 box_daily_bars 全局表并按 source 分行，不碰账本/持仓/熔断/SSE。
+	Basis      string `json:"basis,omitempty"`
+	VolumeUnit string `json:"volume_unit,omitempty"`
+	Source     string `json:"source,omitempty"`
 }
 
 // qmtSnapshotMaxAge 已于 2026-11-13 停用（owner 裁决 A7）：柜台帧是稀疏上报，
@@ -584,9 +590,8 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		fillKind := ""
 		if fillSignalID == "" && strings.TrimSpace(ev.Remark) != "" {
 			if short := carrierRemarkShortCode(ev.Remark); short != "" {
-				if dir, ok := carrierTShortDir(short); ok {
-					fillSignalID = book.KeyForDay(book.NsT0, ev.Code, dir,
-						tradeDayOfTradedAt(tradedAt), 0)
+				if _, ok := carrierTShortDir(short); ok {
+					fillSignalID = carrierT0FillSignalID(ev.Code, tradeSide, tradedAt, ev.OrderID, ev.TradeID)
 					fillKind = store.SignalKindOf(fillSignalID)
 				}
 			}
@@ -616,9 +621,16 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// ApplyRealFill 里恒空。这里在落库之前补齐：委托行有价则以委托行为准（真值），
 		// 否则按当日烘焙线反推（止损/减仓/止盈/清剩余）、当日决策价（买入/战法卖出）、
 		// T 账本开腿价（做 T）；都取不到就 0 + missing。**绝不用成交价/现价顶替**。
-		sigPrice, sigSource, sigLabel, sigKind := ev.SignalPrice, fillSource, "", fillKind
+		aPrice, aSource, aLabel, aKind := s.fillSignalAttribution(db, uid, ev.OrderID, ev.Code, fillSignalID, tradedAt)
+		sigPrice, sigSource, sigLabel, sigKind := ev.SignalPrice, fillSource, aLabel, fillKind
 		if ev.SignalPrice <= 0 {
-			sigPrice, sigSource, sigLabel, sigKind = s.fillSignalAttribution(db, uid, ev.OrderID, ev.Code, fillSignalID, tradedAt)
+			sigPrice, sigSource = aPrice, aSource
+		}
+		if sigKind == "" {
+			sigKind = aKind
+		}
+		if sigLabel == "" {
+			sigLabel = aLabel
 		}
 		if err := db.ApplyRealFill(store.RealFill{
 			OrderID: ev.OrderID, Code: ev.Code, Side: tradeSide, Price: ev.Price,
@@ -863,6 +875,47 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		}
 		logMinuteIngest(uid, ev, len(bars), 0)
 		writeJSON(w, 200, map[string]interface{}{"ok": true, "written": written, "bars": len(bars)})
+		return
+	case "daily_bars":
+		// §DAILY-BARS-BOX（2026-12-28）：盒端日线上行落 box_daily_bars。
+		// 归属只按盒子 key（qmtReportMiddleware + boxKeyAllocated），忽略 body user_id；
+		// 每个出口显式 return，绝不落入下方 SSE 广播；不碰账本/持仓/委托/熔断。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=daily_bars dropped", uid)
+			logDailyIngest(uid, ev, 0, len(ev.Rows))
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
+		db = s.marketDB()
+		if db == nil {
+			writeError(w, 500, "market db not available")
+			return
+		}
+		now := cntime.Now()
+		bars, formatReason, discardReason := parseDailyBarsEvent(ev, now)
+		if formatReason != "" {
+			logDailyIngest(uid, ev, 0, len(ev.Rows))
+			writeError(w, 400, "daily_bars invalid: "+formatReason)
+			return
+		}
+		if discardReason != "" {
+			logDailyIngest(uid, ev, 0, len(ev.Rows))
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": discardReason})
+			return
+		}
+		if err := db.UpsertBoxDailyBars(uid, bars, now); err != nil {
+			log.Printf("[server] daily_bars store failed uid=%s: %v", uid, err)
+			logDailyIngest(uid, ev, 0, len(ev.Rows))
+			writeError(w, 500, "daily_bars store")
+			return
+		}
+		if s.cacheDir == "" {
+			log.Printf("[server] daily_ingest state skipped uid=%s: cacheDir empty", uid)
+		} else if err := updateDailyIngestState(s.cacheDir, uid, ev, now); err != nil {
+			log.Printf("[server] daily_ingest state write failed uid=%s: %v", uid, err)
+		}
+		logDailyIngest(uid, ev, len(bars), 0)
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "written": len(bars), "bars": len(bars)})
 		return
 	case "diagnostic":
 		// §C3（2026-11-13）：上行观测诊断——uplink 本轮哪些读数类为什么一个事件都没发

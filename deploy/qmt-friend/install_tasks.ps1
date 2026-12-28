@@ -127,6 +127,8 @@ $T9 = "QMTF-Export-Archive"
 # （到 15:30，与盘中载体腿同窗）；与 T8 共用 report_uplink 的 .uplink.lock，
 # 只发 holdings_watch,carrier_shadow，绝不发 fills（fills 仍只走 T8）。
 $T10 = "QMTF-Uplink-Hot"
+$T11 = "QMTF-Client-BootStart"
+$T12 = "QMTF-" + "Daily-Reboot"
 
 # §FACAI-ISOLATION（2026-12-22）：实例前缀覆盖。admin 不传 -TaskPrefix ⇒ 上面十条旧字面量
 # 一个字节都不变；facai 传 QMTFF- ⇒ 十条任务名统一换前缀，卸载/复读也走同一组变量。
@@ -146,6 +148,7 @@ if ($InstanceMode) {
     $T8 = "${TaskPrefix}Uplink"
     $T9 = "${TaskPrefix}Export-Archive"
     $T10 = "${TaskPrefix}Uplink-Hot"
+    $T11 = "${TaskPrefix}Client-BootStart"
     if (-not $ToolsDir) {
         Write-Host "TASKS_RESULT=ABORT reason=no_tools_dir（实例任务必须指向持久 tools 目录，不能指临时解压目录）"
         exit 2
@@ -178,7 +181,8 @@ function HistoryEntry([string]$defaultPath) {
 }
 
 if ($Uninstall) {
-    $uninstallNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)
+    $uninstallNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10, $T11)
+    if (-not $InstanceMode) { $uninstallNames += $T12 }
     if ($InstanceMode) { $uninstallNames += $TH }
     foreach ($t in $uninstallNames) {
         if (-not $Apply) {
@@ -225,7 +229,9 @@ $jobs = @(
     # §HUANGTAI P4：DAILY + /RI 10 + /DU 06:00，不用 /ET（/ET 会把结束边界钉在注册当天）。
     @{ Name = $T10; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"; It = $false;
        Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
-             $PsExe, (Join-Path $GatewayDir "report_run_hot.ps1")) }
+             $PsExe, (Join-Path $GatewayDir "report_run_hot.ps1")) },
+    # §DAILY-REBOOT-BOOTSTART：开机后走 BootStart（无时段闸，仅当本实例客户端未运行才拉起）。
+    @{ Name = $T11; Sc = "ONCE"; St = "23:59"; Tr = (Tr "BootStart"); It = $false }
 )
 
 # §FACAI-ISOLATION（2026-12-22）：dry-run 零写盘（wrapper 也不落盘）。只有 -Apply 才写。
@@ -463,6 +469,23 @@ foreach ($j in $jobs) {
     Write-Host ("CREATED task={0}" -f $j.Name)
 }
 
+# §DAILY-REBOOT-BOOTSTART：每日 05:00 重启电脑（仅 admin 实例注册，双实例同机只重启一次）。
+if (-not $InstanceMode) {
+    $T12 = "QMTF-Daily-Reboot"
+    $rebootTr = ('"{0}" -NoProfile -Command "Restart-Computer -Force"' -f $PsExe)
+    if (-not $Apply) {
+        Write-Host ("WOULD_CREATE task={0} sch=DAILY run={1}" -f $T12, $rebootTr)
+    } else {
+        $rebootArgs = @("/Create", "/TN", $T12, "/TR", $rebootTr, "/SC", "DAILY", "/ST", "05:00", "/RU", "SYSTEM", "/RL", "HIGHEST", "/F")
+        & schtasks @rebootArgs | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host ("TASKS_RESULT=ABORT reason=create_failed task={0} exit={1}" -f $T12, $LASTEXITCODE)
+            exit 2
+        }
+        Write-Host ("CREATED task={0}" -f $T12)
+    }
+}
+
 # §FACAI-HISTORY-SYNC（2026-12-22 §10）：实例模式额外注册一条每日 08:00 的历史数据同步任务。
 # admin 不注册（tasks=10 复读锚不变）；facai 卸载按同前缀清掉。
 if ($InstanceMode) {
@@ -522,7 +545,8 @@ if ($Apply) {
         @{ N = $T7; Boot = $false },
         @{ N = $T8; Boot = $false },
         @{ N = $T9; Boot = $false },
-        @{ N = $T10; Boot = $false }
+        @{ N = $T10; Boot = $false },
+        @{ N = $T11; Boot = $true }
     )
     foreach ($p in $posture) {
         try {
@@ -570,7 +594,8 @@ if ($Apply) {
 # 注册后复读自证：十个名字必须在 schtasks 查询里逐个出现（写了不注册＝没有，§164 那批的"写了没跑"同形）
 if ($Apply) {
     $missing = @()
-    $rereadNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)
+    $rereadNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10, $T11)
+    if (-not $InstanceMode) { $rereadNames += $T12 }
     if ($InstanceMode) { $rereadNames += $TH }
     foreach ($n in $rereadNames) {
         $found = schtasks /Query /TN $n 2>$null
@@ -580,7 +605,7 @@ if ($Apply) {
         Write-Host ("TASKS_RESULT=ABORT reason=reread_missing tasks={0}" -f ($missing -join ","))
         exit 2
     }
-    Write-Host "TASKS_REREAD_MATCH=1 tasks=10"
+    if ($InstanceMode) { Write-Host "TASKS_REREAD_MATCH=1 tasks=11" } else { Write-Host "TASKS_REREAD_MATCH=1 tasks=12" }
 }
 
 Write-Host ("TASKS_RESULT={0}" -f $(if ($Apply) { "INSTALLED" } else { "DRYRUN" }))

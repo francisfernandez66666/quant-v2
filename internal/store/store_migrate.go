@@ -854,6 +854,16 @@ func (d *DB) migrate() error {
 		)`,
 		// 跨票按周期取数（表总览统计、增量续拉找覆盖到哪天）走 (scale, ts)；逐票按日取数走主键前缀。
 		`CREATE INDEX IF NOT EXISTS idx_minute_scale_ts ON minute_klines(scale, ts)`,
+		// §DAILY-BARS-BOX（2026-12-28）：盒端日线上行落库表。source 进主键使 qmt/hithink
+		// 同日分行共存，pregen 消费时 qmt 优先、hithink 仅补缺，绝不互相覆盖。
+		`CREATE TABLE IF NOT EXISTS box_daily_bars (
+			ts_code TEXT NOT NULL, trade_date TEXT NOT NULL,
+			basis TEXT NOT NULL, volume_unit TEXT NOT NULL, source TEXT NOT NULL,
+			open REAL, high REAL, low REAL, close REAL, vol REAL, amount REAL,
+			box_uid TEXT, updated_at TEXT,
+			PRIMARY KEY (ts_code, basis, volume_unit, trade_date, source)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_box_daily_bars_day ON box_daily_bars(trade_date, source)`,
 		// §FUYAO-META（2026-12-25，批次 A）：官方 ticker 元数据（ths_tickers）。
 		// 三日期字段原样保留（不得单拿 last_trade_date 当退市判据）；fetched_day=写入批次北京日。
 		`CREATE TABLE IF NOT EXISTS ths_tickers (

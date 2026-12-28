@@ -3941,8 +3941,12 @@ if grep -qE 'const eligibleWhere' $(gate_src_path internal/store/real_positions.
 grep -q 'if strings.TrimSpace(signalID) == "" {' $(gate_src_path internal/store/real_positions.go) \
 	|| { echo "--- FAIL: 空编号不再直接判 0（前缀口径下 LIKE '%%' 会把全账成交算成这一笔）"; exit 1; }
 # 负锁：读取端兼容**不得**演变成写历史行（回填即 owner 明令禁止的双倍记账风险）。
-if grep -nE 'UPDATE fills[[:space:]]+SET[[:space:]]+signal_id' internal/store/*.go | grep -vE ':[[:space:]]*//' | grep -q .; then
+# §FILL-ATTRIB-T0（2026-12-28）：owner 已批准按备注短码修复历史归因四列，唯一写入口收敛在
+# internal/store/fill_attrib_repair.go（dry-run 只读 mode=ro、-apply 才走备份+事务），其他文件仍禁。
+if grep -nE 'UPDATE fills[[:space:]]+SET[[:space:]]+signal_id' internal/store/*.go | grep -vE ':[[:space:]]*//' | grep -vE 'internal/store/fill_attrib_repair\.go:' | grep -q .; then
 	echo "--- FAIL: 出现回填 fills.signal_id 的写语句（本批裁决=不回填，只读端兼容）"; exit 1; fi
+grep -qE 'UPDATE fills[[:space:]]+SET[[:space:]]+signal_id' internal/store/fill_attrib_repair.go \
+	|| { echo "--- FAIL: fill_attrib_repair.go 缺回填写入口（§FILL-ATTRIB-T0 已授权）"; exit 1; }
 echo "ok - §SIGID-TRUNC 守卫通过（行为锁 2 套件 + 单一截断点锁 3 + 调用点锁 3 + 歧义锁 2 + 回落锁 3 + Go 兼容锁 6 + 字面量/回填负锁 3）"
 
 echo "==> 87 §MOMENTUM-LIVE-REPLAY 动量判据按实盘语义重写（兜底互斥 + 当日撮合 + 只计买入档）（2026-09-24，owner 三选一拍板「按实盘语义重写判据」）..."
@@ -21840,7 +21844,8 @@ CNT173=$((CNT173 + 1))
 ITT=$(cat deploy/qmt-friend/install_tasks.ps1 || true)
 grep_q "QMTF-Carrier-Update" ITT F || fail173 "每日收盘后的自动更新没有触发器"
 grep_q 'St = "15:40"' ITT F || fail173 "载体更新任务的时间锚漂了（15:40 选在收盘快照与关闭腿之后）"
-grep_q "TASKS_REREAD_MATCH=1 tasks=10" ITT F || fail173 "注册后复读仍少写 tasks（10＝T1..T10：Ensure/Start/Gateway-Ensure/Close/Carrier-Update/Gateway-Start/Carrier-Update-Intraday/Uplink/Export-Archive/Uplink-Hot；少注册一条也不会红＝恒绿锁）"
+grep_q "TASKS_REREAD_MATCH=1 tasks=12" ITT F || fail173 "注册后复读仍少写 tasks（12＝T1..T12：P13 新增 Client-BootStart 与 admin 专属 Daily-Reboot；少注册一条也不会红＝恒绿锁）"
+grep_q "TASKS_REREAD_MATCH=1 tasks=11" ITT F || fail173 "facai 实例复读条数不是 11（P13 新增 Client-BootStart，Daily-Reboot 仅 admin）"
 grep_q "reason=no_carrier_updater" ITT F || fail173 "缺更新器时仍会注册一个空跑任务（空跑比不注册更坏）"
 CNT173=$((CNT173 + 1))
 SIZ=$(cat qmt_gateway/qmt_internal_strategy.py || true)
@@ -22984,8 +22989,8 @@ CNT176=$((CNT176 + 1))
 grep -qF 'QMTF-Carrier-Update-Intraday' deploy/qmt-friend/install_tasks.ps1 \
 	|| fail176 "第七条盘中拉取计划任务缺失"
 CNT176=$((CNT176 + 1))
-grep -qF 'tasks=10' deploy/qmt-friend/install_tasks.ps1 \
-	|| fail176 "计划任务复读自证未升级为 10 条（T9 导出归档腿 11-23、T10 观测热腿 12-07 均已入册）"
+grep -qF 'TASKS_REREAD_MATCH=1 tasks=12' deploy/qmt-friend/install_tasks.ps1 \
+	|| fail176 "计划任务复读自证未升级为 12 条（T11 BootStart、T12 Daily-Reboot 均已入册）"
 CNT176=$((CNT176 + 1))
 grep -qF '"{1}" -Intraday' deploy/qmt-friend/install_tasks.ps1 \
 	|| fail176 "carrier_run.ps1 未透传盘中旗标"
@@ -25987,12 +25992,15 @@ grep -qF 'remark = build_remark(signal["short_code"], _rule_tag(signal), sig_pri
 	|| fail218 "下单点没把规则号（与精确价）传进备注"
 grep -qF 'signal.get("limit_source"), signal.get("remark_reason"))' "$QS218" \
 	|| fail218 "下单点没把限价来源/原因传进备注中段（P2 证据段）"
-# ③ 云端反解：优先 fac_<数字>，旧格式继续能解。
+# ③ 云端反解：优先 fac_<数字>，旧格式继续能解（§FILL-ATTRIB-T0 起纯函数真源在 internal/book）。
 CNT218=$((CNT218 + 1))
 grep -qF 'func carrierRemarkRuleTag(remark string) string {' "$GO218" || fail218 "云端缺规则号反解"
-grep -qF 'if tag := carrierRemarkRuleTag(text); tag != "" {' "$GO218" || fail218 "云端没有优先认规则号"
-grep -qF 'if strings.HasPrefix(tail, code) && len(code) > len(cand) {' "$GO218" \
+grep -qF 'return book.RemarkStrategy(remark)' "$GO218" || fail218 "server wrapper 不再委托 book 真源"
+BOOK218=internal/book/fill_attr.go
+grep -qF 'if tag := remarkRuleTag(text); tag != "" {' "$BOOK218" || fail218 "云端没有优先认规则号"
+grep -qF 'if strings.HasPrefix(tail, code) && len(code) > len(cand) {' "$BOOK218" \
 	|| fail218 "旧格式（无规则号）的最长前缀匹配被删（存量成交会全部归因丢失）"
+grep -qF 'if isTShort(cand) {' "$BOOK218" || fail218 "T 短码必须仍判成非战法（中文腿名不得当策略名）"
 # ④ 用例在册 + 三套行为腿。
 CNT218=$((CNT218 + 1))
 grep -qF 'test_rule_tag_sits_in_the_middle_and_keeps_the_short_code_last' qmt_gateway/tests/test_local_executor.py \
@@ -33449,10 +33457,12 @@ CNT280=$((CNT280 + 1))
 python3 - <<'PY' || fail280 "维护命令可无签字写库（§280 ⑪）"
 import pathlib
 s = pathlib.Path("cmd/trade-results-repair/main.go").read_text(encoding="utf-8")
-assert 'flag.Bool("apply", false' in s
-assert 'if *apply {' in s
+assert 'fs.Bool("apply", false' in s
+assert 'if !*apply {' in s
 assert 'RebuildTradeResultsForCode' in s
-assert 'if *dbPath == "" || *userID == "" || *code == ""' in s
+assert 'if *dbPath == "" {' in s
+assert 'if len(users) != 1 || *code == "" {' in s
+assert 'mode=ro&_pragma=query_only(1)' in s
 PY
 
 # ⑫ T 腿拆因与分档：仍 fail-closed，市值读不到退回平铺最严档。
@@ -33974,7 +33984,8 @@ d = json.loads(raw)
 got = set(d["consumed_by_event"].keys())
 # §SELL-OBS-HOTRELOAD 有意新增 sell_obs_snapshot（同日观察窗快照上行）。
 # §MINUTE-K-BOX（2026-12-22 P4）有意新增 minute_bars（盒端 1m->5m 分钟 K 上行）。
-want = {"account", "broker", "carrier_shadow", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "rule_shadow_hits", "sell_obs_snapshot", "trade"}
+# §DAILY-BARS-BOX（2026-12-28）有意新增 daily_bars（盒端全池日线上行 / pregen 消费）。
+want = {"account", "broker", "carrier_shadow", "daily_bars", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "rule_shadow_hits", "sell_obs_snapshot", "trade"}
 assert got == want, "consumed_by_event 事件集变了：" + str(sorted(got ^ want))
 for bad in ("market_flow", "flow_money", "flow_resilience"):
     assert bad not in raw, "负锁：资金流不许新增上行事件 " + bad
@@ -34679,7 +34690,9 @@ import pathlib, re
 e = pathlib.Path("internal/engine/engine_order.go").read_text(encoding="utf-8")
 assert "book.KeyFor(book.NsBuy, sig.Code, stratKey, time.Now(), 0)" in e
 q = "".join(open(_p, encoding="utf-8").read() for _p in sorted(__import__("glob").glob("internal/server/qmt_*.go")) if not _p.endswith("_test.go"))
-assert "book.KeyForDay(book.NsSell, code, leg, day, 0)" in q
+fa = pathlib.Path("internal/book/fill_attr.go").read_text(encoding="utf-8")
+assert "KeyForDay(NsSell, code, leg, day, 0)" in fa
+assert "carrierSellFillSignalID(ev.Code, carrierTPLegOfShort(short), tradedAt)" in q
 assert "book.KeyForDay(book.NsBuy, ev.Code, strat," in q
 t = pathlib.Path("internal/paper/t_rounds.go").read_text(encoding="utf-8")
 assert 'book.KeyForDay(book.NsT0, pos.Code, mode, day, seq)' in t
@@ -37941,7 +37954,7 @@ assert 'Name = $T10; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"' in s
 assert 'report_run_hot.ps1' in s
 assert 'Name = $T8; Sc = "DAILY"; St = "08:50"; Ri = 1; Du = "06:50"' in s
 assert "/ET" not in s.split("$T8 =", 1)[1].split("$T9 =", 1)[0]
-assert 'tasks=10' in s, "复读自证必须数到十枚任务"
+assert 'TASKS_REREAD_MATCH=1 tasks=12' in s, "复读自证必须数到十二枚任务（P13 新增 BootStart + Daily-Reboot）"
 PY
 CNT315=$((CNT315 + 1))
 python3 - <<'PY' || fail315 "--types CLI 未接线（§315 ⑤）"
@@ -37949,7 +37962,7 @@ import pathlib
 s = pathlib.Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
 assert 'ap.add_argument("--types"' in s
 assert "build_events(types=wanted_types)" in s and "run_once(force=args.force, types=wanted_types)" in s
-assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars")' in s
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars", "daily_bars")' in s
 PY
 
 # ⑥ 云端 case 真接线 + box key 准入 + 观测表幂等 + 不碰账面。
@@ -38132,7 +38145,7 @@ import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 body = s.split("def run_round(", 1)[1] if "def run_round(" in s else s
 assert 'summary.setdefault("sell_price_below_line_pct", [])' in s, "读数写入点缺失"
-assert '_tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")' in s, "只对保护腿留痕"
+assert '_tp_leg in ("take_profit", "take_profit_clear") or _prot_leg' in s, "保护腿（TP/TT/SL/RD）低于判据线必须留痕"
 assert 'round_sell_below_line' in s, "必须真的输出到盒子日志"
 # 负锁：不许把报价当判据线（hit 价低于线才记，不是反过来）
 assert '_quote_px < _line_px' in s, "方向错：应是报价低于判据线"
@@ -39489,7 +39502,7 @@ import pathlib
 s = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 assert s.count('_tp_leg = _tp_leg_of_short(short)') == 1, "赋值必须恰好一处"
 assign = s.index('_tp_leg = _tp_leg_of_short(short)')
-readout = s.index('if _tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")')
+readout = s.index('if _tp_leg in ("take_profit", "take_profit_clear") or _prot_leg:')
 assert assign < readout, "赋值下标 %d 必须小于读数下标 %d" % (assign, readout)
 PY
 
@@ -42448,18 +42461,18 @@ for key in ("up_stop_day", "down_stop_day", "\"board_day\"", "\"board_meta\"",
     assert key in src, "qmt_internal_strategy 缺 " + key
 assert 'pre.get("up_stop")' in src and 'pre.get("down_stop")' in src, "按侧当日兜底缺失"
 assert 'up_stop = pre.get("up_stop")' not in src, "build_context 仍直接把旧 pre.up_stop 当今日板价"
-m = re.search(r"def _limit_pct_of\(plan\):.*?\n\n\n", src, re.S)
+m = re.search(r"def _limit_pct_of\(plan\):.*?(?=\ndef |\Z)", src, re.S)
 assert m, "缺 _limit_pct_of"
 assert "t_limit_pct_st" not in m.group(0), "_limit_pct_of 仍回退旧 ST 板宽"
 rt_src = open("qmt_gateway/rules_t.py", encoding="utf-8").read()
 assert 'ctx.get("up_stop")' in rt_src and 'ctx.get("down_stop")' in rt_src, "t_intraday_gate 未优先读权威板价"
 assert "limit_band_unavailable" in rt_src, "t_intraday_gate 缺 limit_band_unavailable fail-closed"
-mt = re.search(r"def _limit_pct\(params, symbol, name\):.*?\n\n\n", rt_src, re.S)
+mt = re.search(r"def _limit_pct\(params, symbol, name\):.*?(?=\ndef |\Z)", rt_src, re.S)
 assert mt, "缺 rules_t._limit_pct"
 assert "t_limit_pct_st" not in mt.group(0), "_limit_pct 仍按 ST 名称特判"
 assert '"t_st_markers"' in rt_src, "rules_t 缺 t_st_markers（ST 禁 T 政策）"
 hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
-mh = re.search(r"def _baked_limit_pct\(params, code, name\):.*?\n\n\n", hr_src, re.S)
+mh = re.search(r"def _baked_limit_pct\(params, code, name\):.*?(?=\ndef |\Z)", hr_src, re.S)
 assert mh, "缺 carrier_hot_reload_gz._baked_limit_pct"
 assert "t_limit_pct_st" not in mh.group(0), "_baked_limit_pct 仍读旧 ST 板宽"
 assert "t_limit_pct_wide" in mh.group(0) and "t_limit_pct_main" in mh.group(0), "_baked_limit_pct 前缀分支缺失"
@@ -42534,7 +42547,7 @@ pregen_src = open("scripts/pregen_carrier_factors_gz.py", encoding="utf-8").read
 assert "SELECT up_limit FROM stk_limit WHERE ts_code=? ORDER BY trade_date DESC LIMIT 1" not in pregen_src, \
     "pregen stk_limit DESC 旧查询回潮"
 hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
-mh = re.search(r"def _baked_limit_pct\(params, code, name\):.*?\n\n\n", hr_src, re.S)
+mh = re.search(r"def _baked_limit_pct\(params, code, name\):.*?(?=\ndef |\Z)", hr_src, re.S)
 assert mh and "t_limit_pct_st" not in mh.group(0), "_baked_limit_pct 旧 ST 分支回潮"
 rt_src = open("qmt_gateway/rules_t.py", encoding="utf-8").read()
 mt = re.search(r"def t_intraday_gate\(params, ctx, vwap, sell_first=None\):.*?\n\n\n", rt_src, re.S)
@@ -42684,7 +42697,7 @@ assert strat_src.index("def _sell_window_remaining_sec(") < strat_src.index(sig)
 assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5, "调用数不是 5"
 assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1, \
     "rebound=False 调用不是 1"
-m = re.search(r"def _confirm_sell\(day, symbol, kind, now, last, rebound=True\):.*?\n\n\ndef _sell_pending_reason\(",
+m = re.search(r"def _confirm_sell\(day, symbol, kind, now, last, rebound=True\):.*?\ndef _sell_pending_reason\(",
               strat_src, re.S)
 assert m, "缺 _confirm_sell 函数体切片"
 body = m.group(0)
@@ -42918,10 +42931,10 @@ assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=F
     "rebound=False 调用不是 1"
 assert "def _sell_obs_clear(day, symbol, kind, last=None):" in strat_src, "缺 _sell_obs_clear"
 assert "def _trade_session_ok(moment=None):" in strat_src, "缺 _trade_session_ok"
-m = re.search(r"def _sell_obs_clear\(day, symbol, kind, last=None\):.*?(?=\n\ndef |\Z)",
+m = re.search(r"def _sell_obs_clear\(day, symbol, kind, last=None\):.*?(?=\ndef |\Z)",
               strat_src, re.S)
 assert m and "close_forced" not in m.group(0), "_sell_obs_clear 被改"
-m2 = re.search(r"def _trade_session_ok\(moment=None\):.*?(?=\n\ndef |\Z)",
+m2 = re.search(r"def _trade_session_ok\(moment=None\):.*?(?=\ndef |\Z)",
                strat_src, re.S)
 assert m2, "缺 _trade_session_ok 函数体"
 ts_body = m2.group(0)
@@ -43086,7 +43099,7 @@ hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
 m = re.search(r"def _main_impl\(\).*?(?=\n\ndef |\Z)", hr_src, re.S)
 assert m, "缺 _main_impl"
 main_body = m.group(0)
-for token in ("datetime.timedelta(hours=8)", '.strftime("%Y%m%d")',
+for token in ("legacy_day = _shared_day()", '.strftime("%Y%m%d")',
               "update_legacy_bindings(ACCOUNT_UID, legacy_day)",
               "except LegacyBindingsError as exc:", "die(exc.reason)",
               '"legacy_position_codes": legacy_codes,',
@@ -43328,7 +43341,7 @@ CNT362=$((CNT362 + 1))
 python3 - <<'PY' || fail362 "盒端上行接线缺件（§362 ④）"
 from pathlib import Path
 src = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
-assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars")' in src
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars", "daily_bars")' in src
 assert "SELL_OBS_SNAPSHOT_TYPE in types" in src
 assert "SELL_OBS_CURSOR_NAME" in src and "sell_obs_log_state.json" in src
 assert '"strategy_version": read_version_constant' in src
@@ -43413,7 +43426,7 @@ from pathlib import Path
 src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 # 先剔掉整行注释，避免注释里的旧口径满足断言
 code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
-assert '_tp_leg in ("take_profit", "take_profit_clear", "stop_loss", "reduce")' in code
+assert '_tp_leg in ("take_profit", "take_profit_clear") or _prot_leg' in code
 assert "_req_max <= 0 or _tp_places - 1 >= _req_max" in code
 assert "if _protective_mode(PARAMS):" in code
 assert 'signal["price"] = round(_anchor - _ticks * _TICK_SIZE, _PRICE_DIGITS)' in code
@@ -43889,8 +43902,11 @@ for tok in ("SHARED_RUNTIME_KEYS", "ACCOUNT_RUNTIME_KEYS", "def bake_shared(",
 # bake_shared 固定顺序 flow -> risk -> t_macro -> side（side 单飞归 bake_shared）
 bs = hr[hr.index("\ndef bake_shared("):]
 bs_only = hr[hr.index("\ndef bake_shared("):hr.index("\ndef ", hr.index("\ndef bake_shared(") + 10)]
-assert "flow → risk → t_macro → vwap_curves → minute_bars_need → side" in bs_only, \
-    "bake_shared docstring 六步顺序漂移"
+assert "flow → risk → t_macro → vwap_curves → minute_bars_need → daily_bars_need → side" in bs_only, \
+    "bake_shared docstring 七步顺序漂移"
+for tok in ("bake_daily_bars_need", "EXPORT_DAILY_BARS_NEED_BIN",
+            "DAILY_BARS_NEED_CACHE_SEC", "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE"):
+    assert tok in hr, ("共享层 daily_bars_need 缺件", tok)
 assert "account_risk" not in bs_only, "account_risk 不得进共享烘焙产物"
 pos = {t: bs.index(t) for t in ("bake_flow_snapshot(", "_shared_risk_list(",
                                "_shared_t_macro_market(", "merge_side_policy(")}
@@ -43918,6 +43934,12 @@ _runtime_keys = _tuple_body(hr, "RUNTIME_PARAM_KEYS")
 _shared_keys = _tuple_body(hr, "SHARED_RUNTIME_KEYS")
 assert '"account_risk"' in _runtime_keys, "account_risk 必须进 RUNTIME_PARAM_KEYS"
 assert '"account_risk"' not in _shared_keys, "account_risk 不得进 SHARED_RUNTIME_KEYS"
+assert '"daily_bars_upload_enabled"' in _runtime_keys, "daily_bars_upload_enabled 必须进 RUNTIME_PARAM_KEYS"
+assert '"daily_bars_upload_enabled"' not in _shared_keys, "daily_bars_upload_enabled 不得进 SHARED_RUNTIME_KEYS"
+assert '"daily_bars_need"' in _shared_keys, "daily_bars_need 必须进 SHARED_RUNTIME_KEYS"
+assert '"daily_bars_need"' not in _runtime_keys, "daily_bars_need 不得进 RUNTIME_PARAM_KEYS"
+assert 'doc2["params"]["daily_bars_upload_enabled"] =' in hr, "账号层 daily_bars_upload_enabled 注入缺失"
+assert '"daily_bars_need"' in hr, "账号 sha payload 必须含 daily_bars_need"
 assert 'T_MACRO_MARKET_FIELDS = ("index_change_pct", "index_source", "market_state",' in hr
 assert '"market_state_age_sec", "asof", "asof_age_sec")' in hr
 _tmm_start = hr.index("T_MACRO_MARKET_FIELDS = (")
@@ -46073,7 +46095,7 @@ CNT396=$((CNT396 + 2))
 python3 - <<'PY' || fail396 "report_uplink 分钟K上行缺件（§396 ②）"
 from pathlib import Path
 src = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
-assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars")' in src
+assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_bars", "daily_bars")' in src
 assert 'MINUTE_BARS_TYPE = "minute_bars"' in src
 assert 'MINUTE_BARS_CURSOR_NAME = "minute_bars_log_state.json"' in src
 assert 'MINUTE_BARS_OUTBOX_NAME = "minute_bars_outbox.json"' in src
@@ -46094,7 +46116,12 @@ python3 - <<'PY' || fail396 "分钟K契约三面错（§396 ②）"
 import json
 from pathlib import Path
 doc = json.loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
-assert doc["updated"] == "2026-12-27"
+assert doc["updated"] == "2026-12-28"
+assert set(doc["consumed_by_event"]["daily_bars"]) == {"basis", "source", "rows", "volume_unit", "strategy_version"}
+assert set(doc["report_uplink_emitted_fields"]["daily_bars"]) == {"type", "user_id", "source", "basis", "volume_unit", "strategy_version", "rows"}
+assert doc["daily_bars_row_fields"] == ["code", "day", "basis", "volume_unit", "open", "high", "low", "close", "volume", "amount"]
+for tag in ("basis", "volume_unit", "source"):
+    assert tag in doc["report_event_fields"], tag
 assert set(doc["consumed_by_event"]["minute_bars"]) == {"scale", "rows", "strategy_version"}
 assert set(doc["report_uplink_emitted_fields"]["minute_bars"]) == {
     "type", "user_id", "scale", "strategy_version", "rows"}
@@ -46271,7 +46298,7 @@ for ln in install.splitlines():
 tasks = read("deploy/qmt-friend/install_tasks.ps1")
 need(tasks, [
     '$T9 = "QMTF-Export-Archive"', '$TH = "${TaskPrefix}History-Sync"',
-    'TASKS_REREAD_MATCH=1 tasks=10', '"/SC", "DAILY", "/ST", "08:00"',
+    'TASKS_REREAD_MATCH=1 tasks=12', 'TASKS_REREAD_MATCH=1 tasks=11', '"/SC", "DAILY", "/ST", "08:00"',
     'function Write-Entry([string]$path, [string]$content) {',
     'TASKS_RESULT=ABORT reason=missing_instance_params',
     'TASKS_RESULT=ABORT reason=missing_history_sync_params',
@@ -46291,7 +46318,7 @@ for ln in tasks.splitlines():
             raise AssertionError("install_tasks.ps1 writes instance.env: " + ln)
 for suffix in ("Client-Ensure", "Client-Start", "Gateway-Ensure", "Close",
                "Carrier-Update", "Gateway-Start", "Carrier-Update-Intraday",
-               "Uplink", "Export-Archive", "Uplink-Hot"):
+               "Uplink", "Export-Archive", "Uplink-Hot", "Client-BootStart"):
     need(tasks, ['"${TaskPrefix}%s"' % suffix], "task prefix")
 
 archive = Path("deploy/qmt-win/archive_exports.ps1").read_text(encoding="utf-8-sig")
@@ -46345,6 +46372,7 @@ need(wd, [
     "Stop-Process -Id $cp.ProcessId -Force",
     "outside_ensure_window", "$winEnd   = $now.Date.AddHours(15).AddMinutes(25)",
     "$first = (Get-Date).Date.AddHours(15).AddMinutes(30)", "HoldLimitSec",
+    '"BootStart"',
 ], "watchdog.ps1")
 dow_lines = sum(1 for l in wd.splitlines()
                 if re.search(r"DayOfWeek|Saturday|Sunday", l))
@@ -53095,6 +53123,499 @@ CNT447=$((CNT447 + 1))
   || { tail -30 /tmp/b447_web.log; fail447 "§447 E5 前端主指标/形态证据用例红"; }
 [ "${B447_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §447 §NONFACTOR-EVIDENCE-UI 锁通过（累计判定点 ${CNT447}）"
+echo ""
+
+# ── 448. §FILL-ATTRIB-T0（做T/卖腿归因修复与历史回填工具）──
+echo "==> 448 §FILL-ATTRIB-T0（book 纯函数 / 坏日期闸 / 只读回填 / 行为用例）..."
+CNT448=0
+B448_FAILED=0
+fail448() {
+	echo "--- FAIL: §448 $*"
+	B448_FAILED=1
+}
+CNT448=$((CNT448 + 1))
+PY448_A=$(python3 - <<'PY'
+from pathlib import Path
+fa = Path("internal/book/fill_attr.go").read_text(encoding="utf-8")
+for tok in ("var SignalCodes", "func TShortDir", "func RemarkShortCode",
+            "func RemarkStrategy", "func SellLegOfShort", "func SellFillSignalID",
+            "func T0FillSignalID", "func T0FillSeq", 'len(day) != 10'):
+    assert tok in fa, "§448 A1 book missing " + tok
+qo = Path("internal/server/qmt_orders.go").read_text(encoding="utf-8")
+for tok in ("var carrierSignalCodes", '"RD": "reduce_position"'):
+    assert tok in qo, "§448 A1 server wrapper missing " + tok
+rep = Path("cmd/trade-results-repair/main.go").read_text(encoding="utf-8")
+for tok in ('"apply"', '"backup-dir"', '"rollback"', '"fix-attrib"',
+            '"all-users"', '"user"', "mode=ro"):
+    assert tok in rep, "§448 A2 repair CLI missing " + tok
+assert Path("internal/book/fill_attr_test.go").is_file(), "§448 A1 book test missing"
+assert Path("cmd/trade-results-repair/main_test.go").is_file(), "§448 A2 repair test missing"
+print("FILLATTR448_OK=1")
+PY
+) || fail448 "§448 A1/A2 静态解析异常"
+grep_q 'FILLATTR448_OK=1' PY448_A F || fail448 "§448 A1/A2 静态断言失败：${PY448_A}"
+CNT448=$((CNT448 + 1))
+N448_GO=$(TZ=UTC go test ./internal/book -list '^Test' 2>&1 | grep -c '^Test' || true)
+[ "${N448_GO:-0}" -ge 5 ] || fail448 "§448 A3 book 用例存在性不足（实得 ${N448_GO:-0}）"
+TZ=UTC go test ./internal/book ./internal/server ./internal/store ./cmd/trade-results-repair -count=1 \
+	-run '^(TestSignalCodesTable|TestTShortDir|TestRemarkShortCode|TestRemarkStrategySkipsTShortCodes|TestSellLegOfShort|TestSellFillSignalID|TestT0FillSeqStableHighRange|TestT0FillSignalID|TestFillAttribution.*|TestCarrier.*|TestQMTReport.*|TestStrategyOfSignalIDRejectsLegName|TestRepair.*|TestSeedRepair.*)$' \
+	>/tmp/b448_go.log 2>&1 || { tail -30 /tmp/b448_go.log; fail448 "§448 A3 归因行为腿红"; }
+CNT448=$((CNT448 + 1))
+OUT448_L=$(python3 scripts/audit_gate_locks.py 448 448 2>&1) || fail448 "§448 A4 假锁审计红"
+grep_q 'AUDIT_OK' OUT448_L F || fail448 "§448 A4 假锁审计缺 AUDIT_OK：${OUT448_L}"
+CNT448=$((CNT448 + 1))
+[ "${B448_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §448 §FILL-ATTRIB-T0 锁通过（累计判定点 ${CNT448}）"
+echo ""
+
+# ── 449. §SELL-HIT-REFRESH（保护腿命中刷新 + sell_obs 风险优先截断，2B 否决）──
+echo "==> 449 §SELL-HIT-REFRESH（刷新链 / more= 严格协议 / 2B 否决负锁）..."
+CNT449=0
+B449_FAILED=0
+fail449() {
+	echo "--- FAIL: §449 $*"
+	B449_FAILED=1
+}
+CNT449=$((CNT449 + 1))
+PY449_A=$(python3 - <<'PY'
+from pathlib import Path
+src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="ascii")
+for tok in ("def _apply_sell_hit_refresh(", "def _protective_leg_of_signal(",
+            "_apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)",
+            'if not _ok:', "SELL_OBS_SNAP v=2", "more="):
+    assert tok in src, "§449 A1 missing " + tok
+assert src.count('def _confirm_sell(') == 1, "§449 A2 _confirm_sell signature drift"
+assert src.count('_sell_obs_clear(') >= 3, "§449 A2 _sell_obs_clear missing"
+for bad in ("sell_risk_rearm_enabled", "sell_risk_rearm_cooldown_sec",
+            "_risk_rearm_codes", "_risk_rearm_evidence"):
+    assert bad not in src, "§449 A3 2B rejected key found: " + bad
+raw = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+assert raw.count("selftest=40") == 2, "§449 A3 probe selftest=40 anchors drift"
+assert raw.count("-ge 40") >= 1, "§449 A3 probe -ge 40 anchor missing"
+assert "sell_risk_rearm" not in raw, "§449 A3 2B rejected key leaked into probe"
+print("SELLHIT449_OK=1")
+PY
+) || fail449 "§449 A1-A3 静态解析异常"
+grep_q 'SELLHIT449_OK=1' PY449_A F || fail449 "§449 A1-A3 静态断言失败：${PY449_A}"
+CNT449=$((CNT449 + 1))
+OUT449_SS=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail449 "§449 A3 载体探针自检红"
+grep_q 'pass=7 fail=0' OUT449_SS F || fail449 "§449 A3 自检读数漂移：${OUT449_SS}"
+TZ=UTC python3 -m pytest qmt_gateway/tests/test_sell_price_refresh_20261223.py \
+	qmt_gateway/tests/test_sell_hit_refresh_20261228.py \
+	qmt_gateway/tests/test_sell_obs_snapshot_truncate_20261228.py -q >/tmp/b449_py.log 2>&1 \
+	|| { tail -30 /tmp/b449_py.log; fail449 "§449 A4 保护腿行为红"; }
+OUT449_T=$(cat /tmp/b449_py.log)
+grep_q 'passed' OUT449_T F || fail449 "§449 A4 缺 passed 读数"
+CNT449=$((CNT449 + 1))
+OUT449_D=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail449 "§449 A5 参数真源漂移"
+grep_q 'DERIVE_UNHOUSED=0' OUT449_D F || fail449 "§449 A5 存在未归仓阈值"
+grep_q 'DERIVE_CHANGED_TOTAL=0' OUT449_D F || fail449 "§449 A5 派生漂移"
+CNT449=$((CNT449 + 1))
+OUT449_L=$(python3 scripts/audit_gate_locks.py 449 449 2>&1) || fail449 "§449 A6 假锁审计红"
+grep_q 'AUDIT_OK' OUT449_L F || fail449 "§449 A6 假锁审计缺 AUDIT_OK：${OUT449_L}"
+CNT449=$((CNT449 + 1))
+[ "${B449_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §449 §SELL-HIT-REFRESH 锁通过（累计判定点 ${CNT449}）"
+echo ""
+
+# ── 450. §BOX-DAILY-BARS（盒端自拉全池日线 QMT 主源 / 上行 / 落库 / pregen 消费）──
+echo "==> 450 §BOX-DAILY-BARS（盒端日线链 / 独立状态 / 双时区 / 零静态键）..."
+CNT450=0
+B450_FAILED=0
+fail450() {
+	echo "--- FAIL: §450 $*"
+	B450_FAILED=1
+}
+CNT450=$((CNT450 + 1))
+PY450_A=$(python3 - <<'PY'
+from pathlib import Path
+st = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="ascii")
+for tok in ("def _daily_bars_fetch(", "def _daily_bars_rows_from_payload(",
+            "def _daily_bars_pack(", "def _daily_bars_pump(",
+            'DAILY_BARS v=1 src=qmt', 'dividend_type="front"',
+            'PARAMS.get("daily_bars_upload_enabled") is not True',
+            "DAILY_BARS_FAIL", "DAILY_BARS_PUMP"):
+    assert tok in st, "§450 A1 strategy missing " + tok
+up = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+for tok in ("DAILY_BARS_TYPE", "DAILY_BARS_MARK", "DAILY_BARS_CURSOR_NAME",
+            "DAILY_BARS_OUTBOX_NAME", "_parse_daily_bars_line",
+            "_daily_bars_event_for_rows", "_build_daily_bars_events",
+            "_build_daily_bars_backup_events", '"daily_bars"'):
+    assert tok in up, "§450 A2 uplink missing " + tok
+bk = Path("qmt_gateway/box_daily_backup.py").read_text(encoding="ascii")
+for tok in ("BOX_HITHINK_BACKUP", "HITHINK_URL_TEMPLATE", "BOX_HITHINK_STATE_NAME",
+            "BOX_HITHINK_SPOT_CHECK", "PREGEN_BOX_DAILY_ALLOW_HITHINK"):
+    if tok == "PREGEN_BOX_DAILY_ALLOW_HITHINK":
+        continue
+    assert tok in bk, "§450 A3 backup missing " + tok
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+for tok in ("def fetch_box_daily(", "PREGEN_BOX_DAILY_ALLOW_HITHINK",
+            "box_daily_bars", "basis='front'", "volume_unit='share'"):
+    assert tok in pre, "§450 A4 pregen missing " + tok
+for bad in ("10jqka.com.cn", "fetch_local_daily", "def fetch_klines("):
+    assert bad not in pre, "§450 A4 cloud must not call hithink: " + bad
+hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+for tok in ("daily_bars_upload_enabled", "daily_bars_need", "bake_daily_bars_need",
+            "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE"):
+    assert tok in hr, "§450 A5 hot reload missing " + tok
+print("BOXDAILY450_OK=1")
+PY
+) || fail450 "§450 A1-A5 静态解析异常"
+grep_q 'BOXDAILY450_OK=1' PY450_A F || fail450 "§450 A1-A5 静态断言失败：${PY450_A}"
+CNT450=$((CNT450 + 1))
+PY450_B=$(python3 - <<'PY'
+from pathlib import Path
+ing = Path("internal/server/daily_bars_ingest.go").read_text(encoding="utf-8")
+st = Path("internal/store/box_daily_bars.go").read_text(encoding="utf-8")
+for tok in ("func parseDailyBarsEvent(", "validDailyBarsSource", "func updateDailyIngestState(", "func logDailyIngest("):
+    assert tok in ing, "§450 B1 ingest missing " + tok
+qr = Path("internal/server/qmt_report.go").read_text(encoding="utf-8")
+case = qr[qr.index('case "daily_bars":'):]
+case = case[:case.index('case "diagnostic":')]
+for tok in ("s.boxKeyAllocated(uid)", "CARRIER_REPORT_NO_KEY", "parseDailyBarsEvent(ev, now)", "updateDailyIngestState(s.cacheDir, uid, ev, now)"):
+    assert tok in case, "§450 B1 daily_bars case missing " + tok
+for tok in ("UpsertBoxDailyBars", "BoxDailyBarsByCode", "BoxDailyCodesDays", "box_daily_bars"):
+    assert tok in st, "§450 B1 store missing " + tok
+need = Path("cmd/export_daily_bars_need/main.go").read_text(encoding="utf-8")
+for tok in ("NeedDoc", "BuildNeed", 'Basis:       "front"', 'VolumeUnit:  "share"'):
+    assert tok in need, "§450 B1 need tool missing " + tok
+print("BOXDAILYGO450_OK=1")
+PY
+) || fail450 "§450 B1 Go 静态解析异常"
+grep_q 'BOXDAILYGO450_OK=1' PY450_B F || fail450 "§450 B1 Go 静态断言失败：${PY450_B}"
+CNT450=$((CNT450 + 1))
+for tz in UTC America/Los_Angeles; do
+  tz_tag=$(printf '%s' "$tz" | tr '/' '_')
+  TZ="$tz" python3 -m pytest qmt_gateway/tests/test_daily_bars_20261228.py \
+    qmt_gateway/tests/test_report_uplink_daily_20261228.py \
+    qmt_gateway/tests/test_box_daily_backup_20261228.py \
+    scripts/tests/test_pregen_box_daily_20261228.py \
+    scripts/tests/test_shared_bake_stale_20261228.py -q >/tmp/b450_py_${tz_tag}.log 2>&1 \
+    || { tail -30 /tmp/b450_py_${tz_tag}.log; fail450 "§450 C1 TZ=${tz} 行为腿红"; }
+done
+CNT450=$((CNT450 + 1))
+TZ=UTC go test ./internal/server ./internal/store ./cmd/export_daily_bars_need -count=1 >/tmp/b450_go.log 2>&1 \
+	|| { tail -30 /tmp/b450_go.log; fail450 "§450 C2 Go 行为腿红"; }
+CNT450=$((CNT450 + 1))
+OUT450_D=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail450 "§450 D1 参数真源漂移"
+grep_q 'DERIVE_UNHOUSED=0' OUT450_D F || fail450 "§450 D1 未归仓阈值"
+grep_q 'DERIVE_CHANGED_TOTAL=0' OUT450_D F || fail450 "§450 D1 派生漂移"
+OUT450_L=$(python3 scripts/audit_gate_locks.py 450 450 2>&1) || fail450 "§450 D2 假锁审计红"
+grep_q 'AUDIT_OK' OUT450_L F || fail450 "§450 D2 假锁审计缺 AUDIT_OK：${OUT450_L}"
+CNT450=$((CNT450 + 1))
+[ "${B450_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §450 §BOX-DAILY-BARS 锁通过（累计判定点 ${CNT450}）"
+echo ""
+
+# ── 451. §LIMIT-DOWN-GUARD（跌停封死禁卖 + 开板观察窗重置）──
+echo "==> 451 §LIMIT-DOWN-GUARD（封死判据 / _place 顺序 / 盘口盒内来源 / 双时区）..."
+CNT451=0
+B451_FAILED=0
+fail451() {
+	echo "--- FAIL: §451 $*"
+	B451_FAILED=1
+}
+CNT451=$((CNT451 + 1))
+PY451_A=$(python3 - <<'PY'
+from pathlib import Path
+st = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="ascii")
+for tok in ("def _limit_down_block_sell_enabled(", "def _limit_down_sealed_of(",
+            "def _limit_down_seal_roll(", "def _limit_down_clear_sell_windows(",
+            "def _limit_down_note(", "def _limit_down_track(", "def _limit_down_guard(",
+            'return False, "limit_down_sealed"', "limit_down_block_sell",
+            "_sell_obs_clear(day, symbol, kind, None)"):
+    assert tok in st, "§451 A1 missing " + tok
+p = st.split("def _place(", 1)[1].split("\ndef ", 1)[0]
+i_guard = p.find("_limit_down_guard(ContextInfo, signal)")
+i_remark = p.find("build_remark(")
+i_po = p.find("po(")
+assert i_remark >= 0 and i_po >= 0, "§451 A2 place anchors missing"
+assert 0 <= i_guard < i_remark and i_guard < i_po, "§451 A2 guard must precede remark/passorder"
+assert "_trade_session_ok()" in p, "§451 A2 session check missing"
+assert 'PARAMS.get("limit_down_block_sell")' not in st, "§451 A3 must read live_rules not PARAMS"
+ex = Path("qmt_gateway/local_executor.py").read_text(encoding="ascii")
+for tok in ("bidVol", "askVol", "tickTime", '"bid_vol"', '"ask_vol"'):
+    assert tok in ex, "§451 A4 normalize_tick missing " + tok
+print("LIMITDOWN451_OK=1")
+PY
+) || fail451 "§451 A1-A4 静态解析异常"
+grep_q 'LIMITDOWN451_OK=1' PY451_A F || fail451 "§451 A1-A4 静态断言失败：${PY451_A}"
+CNT451=$((CNT451 + 1))
+for tz in UTC America/Los_Angeles; do
+  tz_tag=$(printf '%s' "$tz" | tr '/' '_')
+  TZ="$tz" python3 -m pytest qmt_gateway/tests/test_limit_down_guard_20261228.py \
+    qmt_gateway/tests/test_local_executor.py -q >/tmp/b451_py_${tz_tag}.log 2>&1 \
+    || { tail -30 /tmp/b451_py_${tz_tag}.log; fail451 "§451 B1 TZ=${tz} 行为腿红"; }
+done
+CNT451=$((CNT451 + 1))
+TZ=UTC python3 -m pytest qmt_gateway/tests/test_sell_price_refresh_20261223.py \
+  qmt_gateway/tests/test_sell_hit_refresh_20261228.py \
+  qmt_gateway/tests/test_sell_obs_snapshot_truncate_20261228.py \
+  qmt_gateway/tests/test_confirm_window_monotonic_20261225.py \
+  qmt_gateway/tests/test_exec_price_policy_20261225.py \
+  qmt_gateway/tests/test_board_authority_20261217.py \
+  qmt_gateway/tests/test_internal_strategy_sandbox.py -q >/tmp/b451_py_reg.log 2>&1 \
+  || { tail -30 /tmp/b451_py_reg.log; fail451 "§451 B2 既有卖腿回归红"; }
+CNT451=$((CNT451 + 1))
+OUT451_L=$(python3 scripts/audit_gate_locks.py 451 451 2>&1) || fail451 "§451 C1 假锁审计红"
+grep_q 'AUDIT_OK' OUT451_L F || fail451 "§451 C1 假锁审计缺 AUDIT_OK：${OUT451_L}"
+CNT451=$((CNT451 + 1))
+[ "${B451_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §451 §LIMIT-DOWN-GUARD 锁通过（累计判定点 ${CNT451}）"
+echo ""
+
+# ── 452. §NO-XT-IDLE-RETRY（friend 档禁止空闲重连已退役 xt，堵 writer 槽泄漏拖崩 QMT 客户端）──
+echo "==> 452 §NO-XT-IDLE-RETRY（门控判据 / 契约不回归 / 行为用例 / 代码尺寸）..."
+CNT452=0
+B452_FAILED=0
+fail452() {
+	echo "--- FAIL: §452 $*"
+	B452_FAILED=1
+}
+CNT452=$((CNT452 + 1))
+PY452_A=$(python3 - <<'PY'
+from pathlib import Path
+src = Path("qmt_gateway/gateway.py").read_text(encoding="utf-8")
+body = src.split("def _connect_loop(self):", 1)[1].split("\n    def ", 1)[0]
+code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
+assert "§NO-XT-IDLE-RETRY" in body, "A1 gate anchor missing"
+for tok in ('key == "xt"', 'self.active_key != "xt"',
+            'str(self.cfg.get("broker") or "") == "queued"',
+            'not self.cfg.get("failover_enable", False)'):
+    assert tok in code, "A1 missing " + tok
+print("XT_GUARD452_OK=1")
+PY
+) || fail452 "§452 A1 门控解析异常"
+grep_q 'XT_GUARD452_OK=1' PY452_A F || fail452 "§452 A1 门控缺失：${PY452_A}"
+CNT452=$((CNT452 + 1))
+PY452_B=$(python3 - <<'PY'
+from pathlib import Path
+src = Path("qmt_gateway/gateway.py").read_text(encoding="utf-8")
+body = src.split("def _connect_loop(self):", 1)[1].split("\n    def ", 1)[0]
+lines = body.splitlines()
+guard = next((i for i, l in enumerate(lines) if "§NO-XT-IDLE-RETRY" in l), -1)
+assert guard >= 0, "A2 no guard"
+blk = "\n".join(lines[guard:guard+3])
+connect = next((i for i, l in enumerate(lines) if "b.connect()" in l), -1)
+assert connect > guard, "A2 guard must precede b.connect()"
+assert 'key == "xt"' in blk and 'self.active_key != "xt"' in blk, "A2 guard too broad"
+assert 'continue' in blk, "A2 guard has no continue"
+print("XT_POS452_OK=1")
+PY
+) || fail452 "§452 A2 位置/负锁解析异常"
+grep_q 'XT_POS452_OK=1' PY452_B F || fail452 "§452 A2 位置或射程失败：${PY452_B}"
+CNT452=$((CNT452 + 1))
+for tok in '"xt_last_fail_at": self._xt_last_fail_at' \
+           'payload["xt_connected"]' \
+           'payload["queued_connected"]' \
+           '"live_ready": bool(broker_connected or strategy_connected)'; do
+  grep -qF "$tok" qmt_gateway/gateway.py || fail452 "§452 A3 /health 契约丢失: $tok"
+done
+grep -qF 'brokers = {"xt": xt, "queued": queued}' qmt_gateway/broker.py \
+  || fail452 "§452 A3 build_brokers 不再装配双通道"
+grep -qF 'def _do_admin_broker' qmt_gateway/gateway.py \
+  || fail452 "§452 A3 /admin/broker 手动切换缺失"
+CNT452=$((CNT452 + 1))
+N452_T=$(grep -cE '^    def test_T[1-6]_' qmt_gateway/tests/test_xt_retry_guard.py || true)
+[ "${N452_T:-0}" -ge 6 ] || fail452 "§452 A4 T1–T6 用例不足（实得 ${N452_T:-0}）"
+CNT452=$((CNT452 + 1))
+OUT452_T=$(TMPDIR=~/qmtpytest python3 -m pytest qmt_gateway/tests/test_xt_retry_guard.py -q 2>&1) \
+  || { tail -30 <<< "$OUT452_T"; fail452 "§452 A5 行为测试红"; }
+grep_q 'passed' OUT452_T F || fail452 "§452 A5 缺 passed 读数：${OUT452_T}"
+CNT452=$((CNT452 + 1))
+OUT452_S=$(bash scripts/check_code_size.sh 2>&1) || fail452 "§452 A6 代码规模门禁红：${OUT452_S}"
+grep_q 'CODE_SIZE_OK' OUT452_S F || fail452 "§452 A6 缺 CODE_SIZE_OK"
+CNT452=$((CNT452 + 1))
+OUT452_M=$(python3 scripts/gate_meta_selfcheck.py --start 369 2>&1) || fail452 "§452 A7 元自检红"
+grep_q 'GATE_META_OK' OUT452_M F || fail452 "§452 A7 元自检缺 GATE_META_OK：${OUT452_M}"
+OUT452_L=$(python3 scripts/audit_gate_locks.py 452 452 2>&1) || fail452 "§452 A7 假锁审计红"
+grep_q 'AUDIT_OK' OUT452_L F || fail452 "§452 A7 假锁审计缺 AUDIT_OK：${OUT452_L}"
+python3 scripts/audit_code_wiring.py >/tmp/b452_wire.log 2>&1 || fail452 "§452 A7 接线审计红"
+CNT452=$((CNT452 + 1))
+[ "${B452_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §452 §NO-XT-IDLE-RETRY 锁通过（累计判定点 ${CNT452}）"
+echo ""
+
+# ── 453. §BOX-OUTAGE-FULL-INVENTORY（全量问题清单 P1–P13 与运维验收锚不可缩水）──
+echo "==> 453 §BOX-OUTAGE-FULL-INVENTORY（全量问题清单 P1–P13 与运维验收锚不可缩水）..."
+B453_FAILED=0
+fail453() {
+	echo "--- FAIL: §453 $*"
+	B453_FAILED=1
+}
+CNT453=0
+PY453=$(python3 - <<'PY'
+from pathlib import Path
+p = Path("docs/PLAN_NO_XT_IDLE_RETRY_20261228.md").read_text(encoding="utf-8")
+for tok in ("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13",
+            "BootStart", "QMTF-Daily-Reboot", "05:00", "AutoAdminLogon",
+            "§NO-XT-IDLE-RETRY", "§447", "§448", "§449", "WaitingFreeWriter", "-2147020576", "0x800710E0",
+            "0xC0000409", "0xc0000409", "v1061-20261228", "uplink_state.json",
+            "19,200 MB", "8,072 MB", "report_uplink.py", "GATEWAY_SYNC_FILES",
+            "15:05–17:10", "code_size_baseline.txt", "GATE_META_OK", "AUDIT_OK"):
+    assert tok in p, "inventory anchor missing: " + tok
+for marker in ("BEGIN " + "RSA PRIVATE KEY", "BEGIN " + "OPENSSH PRIVATE KEY"):
+    assert marker not in p, "secret-like marker in plan"
+print("INVENTORY453_OK=1")
+PY
+) || fail453 "§453 清单锚解析异常"
+grep_q 'INVENTORY453_OK=1' PY453 F || fail453 "§453 清单锚缺件：${PY453}"
+CNT453=$((CNT453 + 1))
+OUT453_L=$(python3 scripts/audit_gate_locks.py 453 453 2>&1) || fail453 "§453 假锁审计红"
+grep_q 'AUDIT_OK' OUT453_L F || fail453 "§453 假锁审计缺 AUDIT_OK：${OUT453_L}"
+CNT453=$((CNT453 + 1))
+[ "${B453_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §453 §BOX-OUTAGE-FULL-INVENTORY 锁通过（累计判定点 ${CNT453}）"
+echo ""
+
+# ── 454. §DAILY-REBOOT-BOOTSTART（每日 05:00 重启 + 开机自动启动 QMT）──
+echo "==> 454 §DAILY-REBOOT-BOOTSTART（BootStart 模式 / 05:00 重启唯一 / 开机自启 / 等值锁同步）..."
+CNT454=0
+B454_FAILED=0
+fail454() {
+	echo "--- FAIL: §454 $*"
+	B454_FAILED=1
+}
+CNT454=$((CNT454 + 1))
+PY454_A=$(python3 - <<'PY'
+from pathlib import Path
+wd = Path("deploy/qmt-friend/watchdog.ps1").read_text(encoding="utf-8")
+assert '"BootStart"' in wd, "B1 ValidateSet/BootStart missing"
+body = wd.split('switch ($Mode) {', 1)[1]
+assert '"BootStart" {' in body, "B1 BootStart branch missing"
+seg = body.split('"BootStart" {', 1)[1].split('\n    }', 1)[0]
+for tok in ("Get-ClientProcesses", "schtasks /Run", "Anchor"):
+    assert tok in seg, "B1 BootStart missing " + tok
+print("BOOTSTART454_OK=1")
+PY
+) || fail454 "§454 B1 解析异常"
+grep_q 'BOOTSTART454_OK=1' PY454_A F || fail454 "§454 B1 缺失：${PY454_A}"
+CNT454=$((CNT454 + 1))
+PY454_B=$(python3 - <<'PY'
+from pathlib import Path
+import re
+wd = Path("deploy/qmt-friend/watchdog.ps1").read_text(encoding="utf-8")
+code = "\n".join(l for l in wd.splitlines() if not l.lstrip().startswith("#"))
+dow = sum(1 for l in code.splitlines() if re.search(r"DayOfWeek|Saturday|Sunday", l))
+assert dow == 4, "B2 dow lines=%d" % dow
+assert wd.count("outside_ensure_window") == 1, "B2 outside_ensure_window count"
+assert not re.search(r"^[^#]*Start-Process[^\r\n]*XtItClient", wd, flags=re.M), "B2 direct Start-Process XtItClient"
+assert not re.search(r"Invoke-Command|PSSession|-ComputerName|Enter-PSSession", code), "B2 remote channel"
+print("BOOTNEG454_OK=1")
+PY
+) || fail454 "§454 B2 解析异常"
+grep_q 'BOOTNEG454_OK=1' PY454_B F || fail454 "§454 B2 负锁失败：${PY454_B}"
+CNT454=$((CNT454 + 1))
+for tok in 'QMTF-Daily-Reboot' '"DAILY"' '"05:00"' 'Restart-Computer -Force' \
+           'QMTF-Client-BootStart' 'Tr "BootStart"' 'TASKS_REREAD_MATCH=1 tasks=12' 'PT90S'; do
+  grep -qF "$tok" deploy/qmt-friend/install_tasks.ps1 || fail454 "§454 B3/B4 install_tasks 缺: $tok"
+done
+PY454_C=$(python3 - <<'PY'
+from pathlib import Path
+it = Path("deploy/qmt-friend/install_tasks.ps1").read_text(encoding="utf-8")
+head = it.partition("QMTF-Daily-Reboot")[0][-1200:]
+assert "-not $InstanceMode" in head, "B3 reboot task not guarded as admin-only"
+print("REBOOTONLY454_OK=1")
+PY
+) || fail454 "§454 B3 解析异常"
+grep_q 'REBOOTONLY454_OK=1' PY454_C F || fail454 "§454 B3 admin-only 失败：${PY454_C}"
+CNT454=$((CNT454 + 1))
+for tok in '["1", "11"]' 'tasks=12' 'test_daily_reboot_task_registered_once_for_admin_only'; do
+  grep -qF "$tok" qmt_gateway/tests/test_box_tasks_20261123.py || fail454 "§454 B5 测试缺: $tok"
+done
+CNT454=$((CNT454 + 1))
+OUT454_T=$(TMPDIR=~/qmtpytest python3 -m pytest qmt_gateway/tests/test_box_tasks_20261123.py -q 2>&1) \
+  || { tail -30 <<< "$OUT454_T"; fail454 "§454 B5 行为测试红"; }
+grep_q 'passed' OUT454_T F || fail454 "§454 B5 缺 passed 读数：${OUT454_T}"
+CNT454=$((CNT454 + 1))
+OUT454_L=$(python3 scripts/audit_gate_locks.py 454 454 2>&1) || fail454 "§454 假锁审计红"
+grep_q 'AUDIT_OK' OUT454_L F || fail454 "§454 假锁审计缺 AUDIT_OK：${OUT454_L}"
+CNT454=$((CNT454 + 1))
+[ "${B454_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §454 §DAILY-REBOOT-BOOTSTART 锁通过（累计判定点 ${CNT454}）"
+echo ""
+
+# ── 455. §BACKTEST-JOB-T-OOS-LABEL（任务表/状态接口不把 t_oos 当超额）──
+echo "==> 455 §BACKTEST-JOB-T-OOS-LABEL（result_num_kind 分家 / 任务表 t= 展示 / 存量免回填）..."
+CNT455=0
+B455_FAILED=0
+fail455() {
+	echo "--- FAIL: §455 $*"
+	B455_FAILED=1
+}
+CNT455=$((CNT455 + 1))
+grep -qF 'func evidenceJobResult(' internal/server/library.go || fail455 "§455 A1 缺共享口径守卫"
+grep -qE 'ResultNumKind[[:space:]]+string' internal/store/backtest_jobs.go || fail455 "§455 A2 缺 ResultNumKind 字段"
+grep -qE 'TOOS[[:space:]]+\*float64' internal/store/backtest_jobs.go || fail455 "§455 A2 缺 TOOS 字段"
+grep -qF 'export function formatBacktestJobResult(' web/src/pages/ResearchHelpers.jsx || fail455 "§455 A3 缺前端结果渲染 helper"
+grep -qF 'formatBacktestJobResult(row, signColor, fmtExcess)' web/src/pages/Research.jsx || fail455 "§455 A3 任务表未接分家 helper"
+CNT455=$((CNT455 + 1))
+PY455_A=$(python3 - <<'PY'
+import re
+from pathlib import Path
+lib = Path("internal/server/library.go").read_text(encoding="utf-8")
+def fn(src, name):
+    m = re.search(r"^func\s+(?:\([^)]*\)\s+)?" + re.escape(name) + r"\(", src, re.M)
+    assert m, "missing func " + name
+    rest = src[m.end():]
+    end = rest.find("\n}\n")
+    assert end >= 0, "unterminated func " + name
+    return rest[:end]
+guard = fn(lib, "evidenceJobResult")
+for tok in ("parseCandidateEvidence(t.ResultText)", "candidate_id", '"t_oos"', "return 0", '"evidence_mismatch"'):
+    assert tok in guard, "A1 guard missing " + tok
+for name in ("taskToLegacyJob", "handleBacktestStatus"):
+    assert "evidenceJobResult(" in fn(lib, name), "A1 " + name + " bypassed guard"
+assert "AvgExcess:    t.ResultNum" not in lib, "A1 legacy AvgExcess direct mapping"
+assert '"avg_excess":   t.ResultNum' not in lib, "A1 legacy status direct mapping"
+assert "func parseCandidateEvidence(" in Path("internal/server/research.go").read_text(encoding="utf-8"), "A1 parser missing"
+store = Path("internal/store/backtest_jobs.go").read_text(encoding="utf-8")
+assert 'json:"result_num_kind,omitempty"' in store and 'json:"t_oos,omitempty"' in store, "A2 json tags"
+for name in ("UpsertBacktestJob", "scanBacktestJob"):
+    assert "ResultNumKind" not in fn(store, name) and "TOOS" not in fn(store, name), "A2 no DB column change"
+helper = Path("web/src/pages/ResearchHelpers.jsx").read_text(encoding="utf-8")
+hb = helper.split("export function formatBacktestJobResult(", 1)[1].split("\n}\n", 1)[0]
+assert "candidateEvidence({ evidence: row.result_text })" in hb, "A3 frontend fallback missing"
+assert "result_num_kind" in hb and "'t='" in hb and "fmtExcess(row.avg_excess)" in hb, "A3 label split"
+rj = Path("web/src/pages/Research.jsx").read_text(encoding="utf-8")
+cols = rj.split("const btColumns = useMemo(() => [", 1)[1].split("], [backtestJobs, canApprove])", 1)[0]
+assert "formatBacktestJobResult(row, signColor, fmtExcess)" in cols, "A3 cell not wired"
+assert "fmtExcess(row.avg_excess)" not in cols, "A3 raw fmtExcess still in btColumns"
+assert "j.result_num_kind" in rj, "A3 polling toast guard missing"
+base = int([l for l in Path("scripts/code_size_baseline.txt").read_text(encoding="utf-8").splitlines()
+            if l.strip().startswith("web/src/pages/Research.jsx ")][0].rsplit(None, 1)[1])
+assert len(rj.splitlines()) <= base, "A3 Research.jsx line growth"
+print("BACKTEST_JOB_LABEL_STATIC_OK=1")
+PY
+) || fail455 "§455 A1-A3 静态解析异常"
+grep_q 'BACKTEST_JOB_LABEL_STATIC_OK=1' PY455_A F || fail455 "§455 A1-A3 静态断言失败：${PY455_A}"
+CNT455=$((CNT455 + 1))
+N455_GO=$(TZ=UTC go test ./internal/server -list '^TestBacktestJobResultKindNeverTreatsTOOSAsExcess$' 2>&1 | grep -c '^Test' || true)
+[ "${N455_GO:-0}" = "1" ] || fail455 "§455 A4 行为用例不足（实得 ${N455_GO:-0}）"
+TZ=UTC go test -count=1 ./internal/server -run '^TestBacktestJobResultKindNeverTreatsTOOSAsExcess$' >/tmp/b455_go.log 2>&1 \
+  || { tail -30 /tmp/b455_go.log; fail455 "§455 A4 行为测试红"; }
+CNT455=$((CNT455 + 1))
+( cd web && npx vitest run src/__tests__/backtest_job_result_label.test.jsx src/__tests__/p3fe_pattern_candidate_card.test.jsx src/__tests__/p3fe_render_contract.test.jsx ) >/tmp/b455_web.log 2>&1 \
+  || { tail -30 /tmp/b455_web.log; fail455 "§455 A5 前端结果标签/证据卡用例红"; }
+CNT455=$((CNT455 + 1))
+OUT455_SIZE=$(bash scripts/check_code_size.sh 2>&1) || fail455 "§455 A6 代码规模红"
+grep_q 'CODE_SIZE_OK' OUT455_SIZE F || fail455 "§455 A6 缺 CODE_SIZE_OK"
+OUT455_LEDGER=$(python3 scripts/contract_ledger_check.py 2>&1) || fail455 "§455 A6 契约台账红"
+grep_q 'STALE_LINENO=0' OUT455_LEDGER F || fail455 "§455 A6 契约台账行号过期"
+grep_q 'LEDGER_CHECK=GREEN' OUT455_LEDGER F || fail455 "§455 A6 契约台账非绿"
+OUT455_CMT=$(node scripts/check_comments.js 2>&1) || fail455 "§455 A6 注释闸红"
+TZ=UTC go test ./internal/commentcheck/ -count=1 >/tmp/b455_cmt_go.log 2>&1 \
+  || { tail -20 /tmp/b455_cmt_go.log; fail455 "§455 A6 Go 注释闸红"; }
+OUT455_META=$(python3 scripts/gate_meta_selfcheck.py --start 369 2>&1) || fail455 "§455 A6 门禁元自检红"
+grep_q 'GATE_META_OK' OUT455_META F || fail455 "§455 A6 缺 GATE_META_OK"
+OUT455_MAN=$(python3 scripts/gate_sections.py check scripts/verify_changes.sh 2>&1) || fail455 "§455 A6 manifest 校验红"
+grep_q 'CHECK_MANIFEST_BAD[[:space:]]+0' OUT455_MAN || fail455 "§455 A6 manifest 覆盖/重复键异常"
+grep_q 'CHECK[[:space:]]+OK' OUT455_MAN || fail455 "§455 A6 缺 CHECK OK"
+OUT455_L=$(python3 scripts/audit_gate_locks.py 455 455 2>&1) || fail455 "§455 A6 假锁审计红"
+grep_q 'AUDIT_OK' OUT455_L F || fail455 "§455 A6 假锁审计缺 AUDIT_OK"
+CNT455=$((CNT455 + 1))
+[ "${B455_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §455 §BACKTEST-JOB-T-OOS-LABEL 锁通过（累计判定点 ${CNT455}）"
 echo ""
 
 echo "==> 全部通过"

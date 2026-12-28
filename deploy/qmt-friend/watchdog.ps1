@@ -25,7 +25,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File watchdog.ps1 -Mode Close
 
 param(
-    [Parameter(Mandatory = $true)][ValidateSet("ClientEnsure", "GatewayEnsure", "Close")][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet("ClientEnsure", "GatewayEnsure", "Close", "BootStart")][string]$Mode,
     [string]$GatewayDir   = "C:\qmt\quant-trading-v2\qmt_gateway",
     [string]$PythonExe    = "C:\Python312\python.exe",
     [string]$QmtExe       = "C:\Program Files (x86)\东莞证券QMT实盘交易端\bin.x64\XtItClient.exe",
@@ -146,6 +146,16 @@ switch ($Mode) {
             schtasks /Run /TN $ClientTask | Out-Null
             Anchor "started" "via_scheduled_task"
         } "client"
+    }
+
+    "BootStart" {
+        Invoke-Guarded {
+            # §DAILY-REBOOT-BOOTSTART：开机后无时段闸，空则走计划任务拉起本实例客户端。
+            $running = @(Get-ClientProcesses)
+            if ($running.Count -gt 0) { Anchor "already" "client_alive"; exit 0 }
+            schtasks /Run /TN $ClientTask | Out-Null
+            Anchor "started" "boot_start"
+        } "bootstart"
     }
 
     "GatewayEnsure" {

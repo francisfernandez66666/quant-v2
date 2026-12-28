@@ -403,6 +403,7 @@ class ExecPriceWiringTest(_Base):
                     lambda ctx, sym: calls.append(("new", sym)) or {})
         self._patch("_place", lambda ctx, sig: (True, "ok"))
         mod.PARAMS["exec_price_policy_enabled"] = False
+        mod.PARAMS["tp_sell_hit_enabled"] = False
         sig = {"symbol": SYM, "side": "sell", "kind": "stop_loss",
                "short_code": "SL300489", "price": 138.98, "qty": 100,
                "amount": 13898.0}

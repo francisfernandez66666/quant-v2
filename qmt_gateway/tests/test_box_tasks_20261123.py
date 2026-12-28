@@ -123,7 +123,7 @@ class InstallTasksShapeTests(unittest.TestCase):
         self.assertIn('$boot.Delay = "PT90S"', self.src)
         self.assertIn("@{ N = $T1; Boot = $true }", self.src)
         others = re.findall(r"@\{ N = \$T(\d+); Boot = \$true \}", self.src)
-        self.assertEqual(others, ["1"], "BootTrigger 只给 T1（保活腿）")
+        self.assertEqual(others, ["1", "11"], "BootTrigger 给 T1（保活腿）与 T11（开机启动客户端）")
 
     def test_uplink_is_daily_repetition_not_end_boundary(self):
         # /ET 会把 EndBoundary 钉在注册当天（T7 于 11-18 踩过），T8 必须 DAILY + /RI + /DU。
@@ -150,7 +150,7 @@ class InstallTasksShapeTests(unittest.TestCase):
         # T10 是 §HUANGTAI P4 的 10s 观测热腿，12-07 入册）。
         posture_names = re.findall(r"@\{ N = \$T(\d+); Boot = \$", self.src)
         self.assertEqual(sorted(posture_names, key=int),
-                         ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
+                         ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"])
 
     def test_admin_default_task_literals_stay_unchanged(self):
         # admin 不传 -TaskPrefix/-ToolsDir：十条旧字面任务名一个字节都不改；
@@ -163,7 +163,7 @@ class InstallTasksShapeTests(unittest.TestCase):
         self.assertIn('-Mode {2} -GatewayDir "{3}"', self.src)
         self.assertIn("$T1 = \"${TaskPrefix}Client-Ensure\"", self.src)
         self.assertIn('$TH = "${TaskPrefix}History-Sync"', self.src)
-        self.assertIn("TASKS_REREAD_MATCH=1 tasks=10", self.src)
+        self.assertIn("TASKS_REREAD_MATCH=1 tasks=12", self.src)
 
     def test_facai_prefix_overrides_ten_names_and_wrappers(self):
         # facai：QMTFF- 前缀覆盖十条主任务，额外 $TH 历史同步；薄 wrapper 内嵌九个实例参数。
@@ -213,10 +213,26 @@ class InstallTasksShapeTests(unittest.TestCase):
 
     def test_uninstall_uses_same_prefix(self):
         blk = self.src[self.src.index("if ($Uninstall) {"):self.src.index("# 九条注册。")]
-        self.assertIn("$uninstallNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10)", blk)
+        self.assertIn("$uninstallNames = @($T1, $T2, $T3, $T4, $T5, $T6, $T7, $T8, $T9, $T10, $T11)", blk)
+        self.assertIn("if (-not $InstanceMode) { $uninstallNames += $T12 }", blk)
         self.assertIn("if ($InstanceMode) { $uninstallNames += $TH }", blk)
         self.assertIn("WOULD_DELETE task={0}", blk)
         self.assertIn("schtasks /Delete /TN $t /F", blk)
+
+    def test_daily_reboot_task_registered_once_for_admin_only(self):
+        # §DAILY-REBOOT-BOOTSTART：admin 唯一 QMTF-Daily-Reboot DAILY 05:00；facai 不注册。
+        self.assertIn('$T12 = "QMTF-Daily-Reboot"', self.src)
+        self.assertEqual(self.src.count('$T12 = "QMTF-Daily-Reboot"'), 1)
+        guard = self.src.index("if (-not $InstanceMode) {", self.src.index("QMTF-Daily-Reboot") - 200)
+        blk = self.src[guard:self.src.index("# §FACAI-HISTORY-SYNC", guard)]
+        self.assertIn('$T12 = "QMTF-Daily-Reboot"', blk)
+        self.assertIn('Restart-Computer -Force', blk)
+        self.assertIn('"DAILY"', blk)
+        self.assertIn('"05:00"', blk)
+        # BootStart 任务带 wrapper 模式下的 Tr "BootStart" 且入姿态表 Boot=true
+        self.assertIn('Tr = (Tr "BootStart")', self.src)
+        self.assertIn("@{ N = $T11; Boot = $true }", self.src)
+        self.assertIn('$T11 = "QMTF-Client-BootStart"', self.src)
 
 
 class HistorySyncScriptTests(unittest.TestCase):

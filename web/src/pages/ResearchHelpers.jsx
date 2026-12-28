@@ -184,6 +184,20 @@ export function candidateEvidence(c) {
   return ev
 }
 
+// §BACKTEST-JOB-T-OOS-LABEL：回测任务表结果单元格——非因子证据包只显示 t 统计量，
+// 绝不走 fmtExcess 把 t_oos 当收益率百分比渲染（#208 t=0.8375 → +83.75% 事故）。
+// English: backtest job result cell — evidence tasks render t statistic, never excess percent.
+export function formatBacktestJobResult(row, signColor, fmtExcess) {
+  const ev = row.result_num_kind === 't_oos' || row.result_num_kind === 'evidence_mismatch'
+    ? { t_oos: row.t_oos, mismatch: row.result_num_kind === 'evidence_mismatch' }
+    : candidateEvidence({ evidence: row.result_text })
+  if (ev) {
+    const t = ev.mismatch ? null : (ev.t_oos ?? row.t_oos)
+    return <span style={{ color: 'var(--app-faint)' }}>{t === null || t === undefined ? '-' : 't=' + Number(t).toFixed(4)}</span>
+  }
+  return <span style={{ color: signColor(row.avg_excess) }}>{fmtExcess(row.avg_excess)}</span>
+}
+
 // 真实回测超额判定：「回测超额」标签只认真实回测证据——因子 B4 权威键
 // `最新回测超额=`，或候选表回测完成且回放产出真数值（backtest_result_num）。
 // 非因子证据包的 ResultNum 是 t_oos 而非超额：有证据包时绝不拿它冒充「回测超额」，

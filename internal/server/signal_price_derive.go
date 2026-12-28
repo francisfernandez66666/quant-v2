@@ -179,8 +179,11 @@ func (s *Server) fillSignalAttribution(db *store.DB, uid, orderID, code, signalI
 		pos = s.realPositionByBareCode(db, uid, code)
 		if pos != nil {
 			dStrategy = strings.TrimSpace(pos.Strategy)
+			if strings.Contains(dStrategy, "做T") {
+				dStrategy = ""
+			}
 			if dStrategy == "" {
-				if st := store.StrategyOfSignalID(pos.SignalID); st != "manual" {
+				if st := store.StrategyOfSignalID(pos.SignalID); st != "manual" && !strings.Contains(st, "做T") {
 					dStrategy = st
 				}
 			}
@@ -221,6 +224,10 @@ func (s *Server) fillSignalAttribution(db *store.DB, uid, orderID, code, signalI
 
 // fillSignalLabel 拼「战法中文名·腿中文名」；战法未知时只留腿名（不写"未知战法"这种噪声）。
 func fillSignalLabel(strategyKey, legName string) string {
+	strategyKey = strings.TrimSpace(strategyKey)
+	if strings.Contains(strategyKey, "做T") {
+		strategyKey = ""
+	}
 	name := strings.TrimSpace(combat_agent.StrategyDisplayName(strategyKey))
 	if name == "" {
 		name = strings.TrimSpace(strategyKey)

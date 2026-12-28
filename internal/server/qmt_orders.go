@@ -29,6 +29,8 @@ var carrierSignalCodes = map[string]string{
 	// 两者都必须在这里登记，否则载体卖出的成交反解不出战法名（§179 静态锁逐键核对
 	// local_executor_params.json 的 signal_codes，改名/漏登记会当场红）。
 	"TT": "take_profit_clear",
+	// §FILL-ATTRIB-T0：减仓短码 RD 与 local_executor_params.json 同源。
+	"RD": "reduce_position",
 	// §HUANGTAI-TP-AUDIT-20261207：止盈限价单超时重挂用独立短码 TPR（与 TP 并行计数）。
 	// 归到 take_profit 腿：重挂成交卖掉的仍是"卖一半"那半仓，不推进阶梯 stage
 	// （stage 只由真实成交推进）。不登记的话重挂成交在云端反解不出腿类，台账落 manual。
@@ -90,53 +92,14 @@ func orderReportSignalAttribution(remark, orderSide string) (label, kind string)
 // English: reverse-resolve the strategy from a carrier order remark; longest-prefix match
 // after stripping the version prefix, empty when unknown.
 func carrierRemarkStrategy(remark string) string {
-	text := strings.TrimSpace(remark)
-	// §CARRIER-ATTRIB（2026-11-19 owner「归因到具体的战法号 160」）：载体从 v122 起会把
-	// 命中的因子规则号写进备注中段（`v121-20261119-fac_160-FC000034`），短码仍在**最后一段**
-	// （幂等键靠它）。规则号比短码精确一档（FC 只说明"因子综合"），所以优先返回它。
-	// 只认 `fac_<纯数字>`：备注是幂等键的载体，绝不解析任意字符串（中文/厂商号一律当噪声）。
-	// English: prefer the `fac_<digits>` segment the carrier now writes; it is one notch more
-	// precise than the FC short code, and anything else in the remark is noise.
-	if tag := carrierRemarkRuleTag(text); tag != "" {
-		return tag
-	}
-	// §REPORT-STAMP（2026-11-19）：备注形如 `v109-20261119-FC000034`——版本号自身带一个日期段，
-	// 所以**不能只剥第一个连字符**（旧实现剥完剩 `20261119-FC000034`，永远匹配不到信号短码，
-	// 于是载体成交的 signal_id 恒空、交易台账按战法归因全空）。这里按连字符逐段右剥，
-	// 取第一个能匹配到已知短码的尾巴。
-	for i := 0; i < len(text); i++ {
-		if i > 0 && text[i-1] != '-' {
-			continue
-		}
-		tail := text[i:]
-		cand := ""
-		for code := range carrierSignalCodes {
-			if strings.HasPrefix(tail, code) && len(code) > len(cand) {
-				cand = code
-			}
-		}
-		if cand != "" {
-			return carrierSignalCodes[cand]
-		}
-	}
-	return ""
+	return book.RemarkStrategy(remark)
 }
 
 // carrierTShortDir 做 T 短码 → t0 的"首腿方向"（buy_first/sell_first）。
 // TB（正T首买）/TS（正T配对卖）属 buy_first 轮次；XB（反T首卖）/XS（反T买回）属 sell_first；
 // TC（收盘清）归 buy_first 轮次的收摊动作。返回 ok=false 表示"这不是 T 短码"。
 func carrierTShortDir(short string) (string, bool) {
-	code := strings.ToUpper(strings.TrimSpace(short))
-	if len(code) < 2 {
-		return "", false
-	}
-	switch code[:2] {
-	case "TB", "TS", "TC":
-		return "buy_first", true
-	case "XB", "XS":
-		return "sell_first", true
-	}
-	return "", false
+	return book.TShortDir(short)
 }
 
 // carrierRemarkShortCode 从委托备注里取出**信号短码**（`v168-20261124-TP600519` → `TP600519`）。
@@ -145,68 +108,13 @@ func carrierTShortDir(short string) (string, bool) {
 // 阶梯归因必须分清 TP（卖半）与 TT（清剩余），而两者在战法名上都属止盈家族。
 // 取第一条「短码 + 全数字」的连字符尾巴；认不出返回空串（未知不冒充）。
 func carrierRemarkShortCode(remark string) string {
-	text := strings.TrimSpace(remark)
-	for i := 0; i < len(text); i++ {
-		if i > 0 && text[i-1] != '-' {
-			continue
-		}
-		tail := text[i:]
-		best := ""
-		for code := range carrierSignalCodes {
-			if strings.HasPrefix(tail, code) && len(code) > len(best) {
-				best = code
-			}
-		}
-		if best == "" {
-			continue
-		}
-		rest := tail[len(best):]
-		if rest == "" {
-			continue
-		}
-		ok := true
-		for j := 0; j < len(rest); j++ {
-			if rest[j] < '0' || rest[j] > '9' {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return tail
-		}
-	}
-	return ""
+	return book.RemarkShortCode(remark)
 }
 
 // carrierTPLegOfShort 把止盈短码归到两条腿（tp = 卖一半 / tt = 清剩余）。
 // 其他短码返回空串——卖出成交的归因只在两条止盈腿上补，别的卖出不写假身份。
 func carrierTPLegOfShort(short string) string {
-	for code, name := range carrierSignalCodes {
-		if !strings.HasPrefix(short, code) {
-			continue
-		}
-		rest := short[len(code):]
-		if rest == "" {
-			continue
-		}
-		ok := true
-		for j := 0; j < len(rest); j++ {
-			if rest[j] < '0' || rest[j] > '9' {
-				ok = false
-				break
-			}
-		}
-		if !ok {
-			continue
-		}
-		switch name {
-		case "take_profit":
-			return "tp"
-		case "take_profit_clear":
-			return "tt"
-		}
-	}
-	return ""
+	return book.SellLegOfShort(short)
 }
 
 // carrierSellFillSignalID 拼卖出成交的阶梯归因键 `sell:<码>:<tp|tt>:<交易日>`。
@@ -225,8 +133,16 @@ func carrierSellFillSignalID(code, leg, tradedAt string) string {
 	if len(day) != 10 || day[4] != '-' || day[7] != '-' {
 		return ""
 	}
-	// §POSITION-LAYER B6：卖出幂等键同走 `book.KeyFor`（形态逐字不变）。
-	return book.KeyForDay(book.NsSell, code, leg, day, 0)
+	return book.SellFillSignalID(code, leg, tradedAt)
+}
+
+// carrierT0FillSignalID / carrierT0FillSeq 为共享纯包 wrapper（§FILL-ATTRIB-T0）。
+func carrierT0FillSignalID(code, tradeSide, tradedAt, orderID, tradeID string) string {
+	return book.T0FillSignalID(code, tradeSide, tradedAt, orderID, tradeID)
+}
+
+func carrierT0FillSeq(orderID, tradeID string) int {
+	return book.T0FillSeq(orderID, tradeID)
 }
 
 // carrierRemarkRuleTag 备注中段的因子规则号（`fac_160`），没有则空串。

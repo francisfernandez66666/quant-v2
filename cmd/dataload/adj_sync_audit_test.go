@@ -217,6 +217,64 @@ func TestHithinkSyncAdjIncrementalHistoricalRestatement(t *testing.T) {
 	}
 }
 
+// TestHithinkSyncAdjIncrementalPreservesOmittedCodeEvents 上游 dump 整只代码缺事件时
+// 保留库内现有事件（不得把历史公司行为删成空，否则复权收益与 pct_chg 交叉校验失败）。
+func TestHithinkSyncAdjIncrementalPreservesOmittedCodeEvents(t *testing.T) {
+	db := openDataloadTestDB(t)
+	testutil.SeedThsAdjFixture(t, db, []store.ThsDailyRow{
+		{TsCode: "000001.SZ", TradeDate: "20260105", Open: 10, High: 10, Low: 10, Close: 10, Vol: 1000, Amount: 10000},
+		{TsCode: "000001.SZ", TradeDate: "20260106", Open: 10, High: 10, Low: 10, Close: 10, Vol: 1000, Amount: 10000},
+		{TsCode: "600000.SH", TradeDate: "20260105", Open: 20, High: 20, Low: 20, Close: 20, Vol: 1000, Amount: 20000},
+		{TsCode: "600000.SH", TradeDate: "20260106", Open: 20, High: 20, Low: 20, Close: 20, Vol: 1000, Amount: 20000},
+	}, nil, "adj-omit-v1")
+	// 先以正常双代码 dump 同步，事件与生产同源（parseAdjDump 生成的 payload hash）。
+	both := writeTestParquet(t, []dlTestAdjRow{
+		{ThsCode: "000001.SZ", ExDateMs: dlMs(t, "20260106"), DividendPerShare: 1, Currency: "CNY"},
+		{ThsCode: "600000.SH", ExDateMs: dlMs(t, "20260106"), DividendPerShare: 2, Currency: "CNY"},
+	})
+	if err := syncAdjIncremental(db, both, "sha-both", 100, ""); err != nil {
+		t.Fatalf("syncAdjIncremental both: %v", err)
+	}
+	dv1, err := db.ActiveDataVersion("ths_adj_factor")
+	if err != nil {
+		t.Fatalf("ActiveDataVersion: %v", err)
+	}
+	// 新 dump 只含 000001.SZ（与库内一致），整只漏掉 600000.SH。
+	dump := writeTestParquet(t, []dlTestAdjRow{
+		{ThsCode: "000001.SZ", ExDateMs: dlMs(t, "20260106"), DividendPerShare: 1, Currency: "CNY"},
+	})
+	if err := syncAdjIncremental(db, dump, "sha-omit", 100, ""); err != nil {
+		t.Fatalf("syncAdjIncremental omit: %v", err)
+	}
+	dv, err := db.ActiveDataVersion("ths_adj_factor")
+	if err != nil {
+		t.Fatalf("ActiveDataVersion: %v", err)
+	}
+	if dv.Version != dv1.Version {
+		t.Fatalf("omitted code must not bump version, got %q want %q", dv.Version, dv1.Version)
+	}
+	evs, err := db.ListThsAdjEvents("ths_adj_events")
+	if err != nil {
+		t.Fatalf("ListThsAdjEvents: %v", err)
+	}
+	var kept bool
+	for _, e := range evs {
+		if e.TsCode == "600000.SH" && e.ExDate == "20260106" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("omitted code event must be preserved, got events=%+v", evs)
+	}
+	rows, err := db.QueryRows(`SELECT factor FROM ths_adj_factor WHERE ts_code='600000.SH' AND trade_date='20260106'`)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("query factor: %v len=%d", err, len(rows))
+	}
+	if f, _ := rows[0]["factor"].(float64); f <= 1.05 {
+		t.Fatalf("preserved event factor must stay adjusted, got %v", rows[0]["factor"])
+	}
+}
+
 // TestHithinkSyncAdjDoesNotWriteLegacyTable 同步链绝不写旧 adj_factor 表。
 func TestHithinkSyncAdjDoesNotWriteLegacyTable(t *testing.T) {
 	db, dbPath := openDataloadTestDBPath(t)

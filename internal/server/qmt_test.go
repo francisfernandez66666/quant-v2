@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"quant-trading-v2/internal/auth"
+	"quant-trading-v2/internal/book"
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/store"
 	"quant-trading-v2/internal/trading"
@@ -346,6 +347,63 @@ func TestQMTReportRemarkAttribution(t *testing.T) {
 	}
 	if got := carrierRemarkStrategy("v1-fac_-FC000034"); got != "factor_composite" {
 		t.Fatalf("空号 fac_ 应退回短码归因, got %q", got)
+	}
+	// §FILL-ATTRIB-T0 负锁：T 短码不是战法，任何路径都不得返回中文腿名。
+	for _, remark := range []string{
+		"v2504-20261228-TB000506", "v2504-20261228-XS000506",
+		"v2504-20261228-TS000506", "v2504-20261228-XB000506",
+		"v2504-20261228-TC000506",
+	} {
+		if got := carrierRemarkStrategy(remark); got != "" {
+			t.Fatalf("T short code must not attribute as strategy: %q -> %q", remark, got)
+		}
+	}
+}
+
+// TestCarrierT0FillSeqStableHighRange 同 order 恒等、不同 order 不等、高位 seq 避引擎低段。
+func TestCarrierT0FillSeqStableHighRange(t *testing.T) {
+	a := carrierT0FillSeq("O-TB1", "T-1")
+	if a != carrierT0FillSeq("O-TB1", "T-2") {
+		t.Fatal("same order id must yield stable seq")
+	}
+	if b := carrierT0FillSeq("O-XB1", "T-3"); a == b {
+		t.Fatalf("different order ids collided at %d", a)
+	}
+	if a <= 99999 {
+		t.Fatalf("seq must be in high range (>99999), got %d", a)
+	}
+}
+
+// TestCarrierT0FillSignalID 成交实际方向 / 完整 TS 码 / 紧凑日 / 高位 seq / 缺失与坏日返空。
+func TestCarrierT0FillSignalID(t *testing.T) {
+	seq := carrierT0FillSeq("O-TB1", "T-TB1")
+	buy := carrierT0FillSignalID("000506.SZ", "买入", "2026-12-28 09:31:05", "O-TB1", "T-TB1")
+	wantBuy := book.KeyForDay(book.NsT0, "000506.SZ", "buy_first", "20261228", seq)
+	if buy != wantBuy {
+		t.Fatalf("buy t0 fill id = %q, want %q", buy, wantBuy)
+	}
+	if got := store.SignalKindOf(buy); got != store.SignalKindTBuy {
+		t.Fatalf("buy t0 kind = %q, want %q", got, store.SignalKindTBuy)
+	}
+	sell := carrierT0FillSignalID("000506.SZ", "卖出", "2026-12-28 09:40:00", "O-XB1", "T-XB1")
+	wantSell := book.KeyForDay(book.NsT0, "000506.SZ", "sell_first", "20261228", carrierT0FillSeq("O-XB1", "T-XB1"))
+	if sell != wantSell {
+		t.Fatalf("sell t0 fill id = %q, want %q", sell, wantSell)
+	}
+	if got := store.SignalKindOf(sell); got != store.SignalKindTSell {
+		t.Fatalf("sell t0 kind = %q, want %q", got, store.SignalKindTSell)
+	}
+	for _, tc := range []struct{ code, side, at, oid, tid string }{
+		{"000506.SZ", "买入", "2026-12-28 09:31:05", "", ""},
+		{"000506.SZ", "卖出", "2026-12-28 09:31:05", "", ""},
+		{"000506.SZ", "买入", "09:31:05", "O-1", "T-1"},
+		{"000506.SZ", "买入", "2026/12/28 09:31:05", "O-1", "T-1"},
+		{"000506.SZ", "buy", "2026-12-28 09:31:05", "O-1", "T-1"},
+		{"", "买入", "2026-12-28 09:31:05", "O-1", "T-1"},
+	} {
+		if got := carrierT0FillSignalID(tc.code, tc.side, tc.at, tc.oid, tc.tid); got != "" {
+			t.Fatalf("carrierT0FillSignalID(%+v) = %q, want empty", tc, got)
+		}
 	}
 }
 

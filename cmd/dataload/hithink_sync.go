@@ -807,6 +807,35 @@ func syncAdjIncremental(db *store.DB, dumpPath, sha string, batchSize int, dataD
 	if err != nil {
 		return err
 	}
+	// 上游 adjustment-factors 全量 dump 偶发整只代码事件缺失（2026-12-28 实测 24 只活跃股
+	// 全部历史事件消失，重建后与 pct_chg 交叉校验失败）。整只代码零事件不是合法的“删除全部
+	// 公司行为”，一律保留库内现有事件并告警；单只代码内部的逐事件新增/修改/删除仍按原 diff 走。
+	incomingCodes := make(map[string]bool, len(recs))
+	for _, r := range recs {
+		incomingCodes[r.TsCode] = true
+	}
+	omitted := map[string]bool{}
+	for _, r := range existing {
+		if !incomingCodes[r.TsCode] {
+			omitted[r.TsCode] = true
+			recs = append(recs, r)
+		}
+	}
+	if len(omitted) > 0 {
+		codes := make([]string, 0, len(omitted))
+		for c := range omitted {
+			codes = append(codes, c)
+		}
+		sort.Strings(codes)
+		sort.Slice(recs, func(i, j int) bool {
+			if recs[i].TsCode != recs[j].TsCode {
+				return recs[i].TsCode < recs[j].TsCode
+			}
+			return recs[i].ExDate < recs[j].ExDate
+		})
+		log.Printf("[hithink] adjustment-factors dump 缺 %d 只代码的全部事件，保留库内现有事件（上游疑似漏发）: %s",
+			len(codes), strings.Join(codes, ","))
+	}
 	finalized, err := db.ThsDailyLastDateByCode()
 	if err != nil {
 		return err

@@ -960,12 +960,26 @@ class TestDataLayerDegrades(unittest.TestCase):
 
     def test_normalized_tick_reads_the_sdk_field_names(self):
         raw = {"lastPrice": 10.5, "lastClose": 10.0, "volume": 1234,
-               "askPrice": [10.6, 10.7], "bidPrice": [10.4, 10.3]}
+               "askPrice": [10.6, 10.7], "bidPrice": [10.4, 10.3],
+               "bidVol": [100, 200], "askVol": [300, 400],
+               "time": 1700000000}
         tick = lex.normalize_tick("600000.SH", raw)
         self.assertAlmostEqual(tick["last_price"], 10.5)
         self.assertAlmostEqual(tick["prev_close"], 10.0)
         self.assertAlmostEqual(tick["ask1"], 10.6)
         self.assertAlmostEqual(tick["bid1"], 10.4)
+        self.assertAlmostEqual(tick["bid_vol"], 100.0)
+        self.assertAlmostEqual(tick["ask_vol"], 300.0)
+        self.assertAlmostEqual(tick["time"], 1700000000000.0)
+        # milliseconds already are kept as-is
+        tick2 = lex.normalize_tick("600000.SH", dict(raw, time=1700000000000))
+        self.assertAlmostEqual(tick2["time"], 1700000000000.0)
+        # tickTime fallback, and scalar vol
+        tick3 = lex.normalize_tick("600000.SH", {
+            "bidVol": 5, "askVol": 7, "tickTime": 1700000001})
+        self.assertAlmostEqual(tick3["bid_vol"], 5.0)
+        self.assertAlmostEqual(tick3["ask_vol"], 7.0)
+        self.assertAlmostEqual(tick3["time"], 1700000001000.0)
 
     def test_normalized_tick_of_junk_is_all_none(self):
         """A junk tick must not crash the normaliser -- it must read as
@@ -973,6 +987,20 @@ class TestDataLayerDegrades(unittest.TestCase):
         tick = lex.normalize_tick("600000.SH", None)
         self.assertIsNone(tick["last_price"])
         self.assertIsNone(tick["prev_close"])
+        self.assertIsNone(tick["bid_vol"])
+        self.assertIsNone(tick["ask_vol"])
+        self.assertIsNone(tick["time"])
+        bad = lex.normalize_tick("600000.SH", {
+            "bidVol": [True], "askVol": float("nan"),
+            "time": float("inf")})
+        self.assertIsNone(bad["bid_vol"])
+        self.assertIsNone(bad["ask_vol"])
+        self.assertIsNone(bad["time"])
+        bad2 = lex.normalize_tick("600000.SH", {
+            "bidVol": [], "askVol": "x", "time": 0})
+        self.assertIsNone(bad2["bid_vol"])
+        self.assertIsNone(bad2["ask_vol"])
+        self.assertIsNone(bad2["time"])
 
     def test_market_data_series_extraction_handles_junk(self):
         for junk in (None, {}, {"close": "nope"}, {"close": {"x": "nope"}}):

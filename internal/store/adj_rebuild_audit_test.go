@@ -111,6 +111,17 @@ func TestRebuildThsAdjFactorsLocalRecomputePreservesOtherCodes(t *testing.T) {
 	if err != nil || dv.Version != "adj-v2" || dv.EventsHash == "" {
 		t.Fatalf("data version after local rebuild: %+v err=%v", dv, err)
 	}
+	// 未变更标的的 meta 版本也必须随局部重建对齐到 active 版本（否则读侧 version_mismatch）。
+	var stale int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM ths_adj_factor_meta WHERE data_version != 'adj-v2'`).Scan(&stale); err != nil {
+		t.Fatalf("count stale meta versions: %v", err)
+	}
+	if stale != 0 {
+		t.Fatalf("local rebuild must align all meta data_version, stale=%d", stale)
+	}
+	if mm, err := db.AdjMetaMismatchCount(); err != nil || mm != 0 {
+		t.Fatalf("AdjMetaMismatchCount after local rebuild: n=%d err=%v", mm, err)
+	}
 }
 
 // TestRebuildThsAdjFactorsIdempotent 同 dump 重复重建 row_count/events_hash 稳定。

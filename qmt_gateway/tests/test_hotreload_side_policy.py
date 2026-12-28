@@ -362,6 +362,9 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                        "vwap_pullback_curves", {}),
                    "minute_bars_need": self.mod.shared_runtime_digest(
                        "minute_bars_need", {}),
+                   # §DAILY-K-BOX（2026-12-28）：日线 QMT 主源回填清单摘要。
+                   "daily_bars_need": self.mod.shared_runtime_digest(
+                       "daily_bars_need", {}),
                    # §VWAP-PULLBACK-REMOTE（§340 起进 sha）：账号未覆盖时取基座出厂值。
                    "vwap_pullback": {"pct": 0.6, "max_gap_pct": 1.0},
                    "static_base": "base", "buckets": {"industry": 0, "concept": 0,
