@@ -316,7 +316,15 @@ func cmdHithinkSyncTickerMeta(client *data.HithinkClient, db *store.DB, dateF st
 		fuyaoLogFail("ticker-meta", err)
 		return err
 	}
-	log.Printf("FUYAO_TICKER_META_OK day=%s rows=%d affected=%d", day, len(rows), n)
+	// §PIT-META：同花顺证券主数据落地后同步回填 stocks 的缺失 list_date 与缺失骨架行，
+	// 避免 §B4-PIT 覆盖率守卫因 .BJ 缺上市日或行情表有码无 stocks 记录而 fail-closed。
+	bf, err := db.BackfillStockMetaFromThsTickers()
+	if err != nil {
+		fuyaoLogFail("ticker-meta", err)
+		return err
+	}
+	log.Printf("FUYAO_TICKER_META_OK day=%s rows=%d affected=%d pit_inserted=%d pit_list_filled=%d pit_skipped=%d",
+		day, len(rows), n, bf.Inserted, bf.ListDateFilled, bf.Skipped)
 	return nil
 }
 

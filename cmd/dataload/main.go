@@ -86,7 +86,7 @@ func main() {
 	if len(args) < 1 {
 		// 子命令清单必须与下面的 switch 同面：旧文案只列到 amount-check，
 		// 让人以为 hithink-sync/ths-backfill 不存在只能去读源码——文案过时比缺失更难查。
-		log.Fatalf("用法: dataload [flags] <full|daily|dailybasic|meta-dates|finance|bars ts_code|verify|amount-check|hithink-sync|adj-audit|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank|calendar>")
+		log.Fatalf("用法: dataload [flags] <full|daily|dailybasic|meta-dates|pit-backfill|finance|bars ts_code|verify|amount-check|hithink-sync|adj-audit|ths-backfill|minute-sync|pool-probe|index|sector-map|leader-rank|calendar>")
 	}
 	cmd := args[0]
 
@@ -240,6 +240,11 @@ func main() {
 		// skeleton rows so their history enters the point-in-time replay universe.
 		if err := bsMetaDates(db, bsClient, *withDelisted); err != nil {
 			log.Fatalf("meta-dates 失败: %v", err)
+		}
+	case "pit-backfill":
+		// §PIT-META：用已入库的 ths_tickers 回填 stocks 缺失 list_date 与缺失骨架行（纯本地幂等）。
+		if err := cmdPITBackfill(db); err != nil {
+			log.Fatalf("pit-backfill 失败: %v", err)
 		}
 	case "adjfactor":
 		// §ADJ-HITHINK §5.1.6：旧 adj_factor 已归档，禁止任何路径再写 Tushare/baostock 复权因子；

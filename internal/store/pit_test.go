@@ -260,3 +260,72 @@ func TestEnsureStockMetaCoverageDerivesFirstBarOnlyExplicitly(t *testing.T) {
 		t.Fatalf("600013 不得伪造 delist_date，实得 %q/%q", dd, ds)
 	}
 }
+
+// TestBackfillStockMetaFromThsTickers 锁定 ths_tickers 回填口径：
+// 缺上市日的已有行只填空并标记来源；缺 stocks 记录的行情代码补骨架；既有日期不被覆盖；
+// 非 a-share 与非法日期跳过；重复执行幂等。
+func TestBackfillStockMetaFromThsTickers(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.InsertRows("stocks", TableColumns("stocks"), []map[string]any{
+		{"ts_code": "920000.BJ", "name": "安徽凤凰", "market": "BJ", "list_date": "", "delist_date": ""},
+		{"ts_code": "600001.SH", "name": "已有上市日", "list_date": "20000101", "delist_date": ""},
+	}); err != nil {
+		t.Fatalf("seed stocks: %v", err)
+	}
+	p := func(s string) *string { return &s }
+	if _, err := db.UpsertThsTickers([]ThsTickerRow{
+		{TsCode: "920000.BJ", Name: p("安徽凤凰"), Exchange: p("BJ"), AssetType: p("a-share"),
+			ListDate: p("2020-12-23"), FetchedDay: p("20261228")},
+		{TsCode: "600001.SH", Name: p("已有上市日"), Exchange: p("SH"), AssetType: p("a-share"),
+			ListDate: p("1999-01-01"), FetchedDay: p("20261228")},
+		{TsCode: "688836.SH", Name: p("宇树科技-W"), Exchange: p("SH"), AssetType: p("a-share"),
+			ListDate: p("2026-08-19"), FetchedDay: p("20261228")},
+		{TsCode: "000300.SH", Name: p("沪深300"), Exchange: p("SH"), AssetType: p("index"),
+			ListDate: p("2005-04-08"), FetchedDay: p("20261228")},
+		{TsCode: "920999.BJ", Name: p("无上市日"), Exchange: p("BJ"), AssetType: p("a-share"),
+			FetchedDay: p("20261228")},
+	}); err != nil {
+		t.Fatalf("seed ths_tickers: %v", err)
+	}
+	res, err := db.BackfillStockMetaFromThsTickers()
+	if err != nil {
+		t.Fatalf("BackfillStockMetaFromThsTickers: %v", err)
+	}
+	if res.TickerRows != 4 || res.Inserted != 1 || res.ListDateFilled != 1 || res.Skipped != 1 {
+		t.Fatalf("回填计数不符: %+v", res)
+	}
+	read := func(code string) (ld, ls, dd, market string) {
+		t.Helper()
+		err := db.db.QueryRow(`SELECT COALESCE(list_date,''), COALESCE(list_date_source,''),
+			COALESCE(delist_date,''), COALESCE(market,'') FROM stocks WHERE ts_code=?`, code).
+			Scan(&ld, &ls, &dd, &market)
+		if err != nil {
+			t.Fatalf("read stocks %s: %v", code, err)
+		}
+		return
+	}
+	if ld, ls, dd, _ := read("920000.BJ"); ld != "20201223" || ls != ThsTickerMetaListSource || dd != "" {
+		t.Fatalf("920000.BJ 应回填 20201223/%s 且不写 delist，实得 %q/%q/%q", ThsTickerMetaListSource, ld, ls, dd)
+	}
+	if ld, ls, _, _ := read("600001.SH"); ld != "20000101" || ls != "" {
+		t.Fatalf("已有 list_date 不得覆盖，实得 %q/%q", ld, ls)
+	}
+	if ld, ls, dd, market := read("688836.SH"); ld != "20260819" || ls != ThsTickerMetaListSource || dd != "" || market != "SH" {
+		t.Fatalf("缺失骨架行应补入 688836.SH，实得 %q/%q/%q/%q", ld, ls, dd, market)
+	}
+	var n int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM stocks WHERE ts_code IN ('000300.SH','920999.BJ')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("非 a-share/非法日期不得写入 stocks，count=%d err=%v", n, err)
+	}
+	// 回填后 PIT 守卫必须通过（覆盖率 3/3，且无缺 stocks 的行情码）。
+	if err := db.PITUniverseGuard("20230801"); err != nil {
+		t.Fatalf("回填后 PITUniverseGuard 应通过: %v", err)
+	}
+	res2, err := db.BackfillStockMetaFromThsTickers()
+	if err != nil {
+		t.Fatalf("second backfill: %v", err)
+	}
+	if res2.Inserted != 0 || res2.ListDateFilled != 0 {
+		t.Fatalf("重复执行应幂等，实得 %+v", res2)
+	}
+}
