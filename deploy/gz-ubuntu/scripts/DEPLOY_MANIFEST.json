@@ -12,8 +12,8 @@
       "dst": "/var/lib/quant-trading-v2/scripts/adj_full_rerun_20261227.py",
       "mode": "0755",
       "owner": "root:root",
-      "sha256": "b929939cd6eefd07988ed1c06eaf91dc04814f68d377b7148342bc3f41999320",
-      "sha256_origin": "remote_original_byte_identical",
+      "sha256": "5316448ddcdf7ffab275fec7c0993b6258f9f0b591da346e458469a16a023a1d",
+      "sha256_origin": "post_recovery_hotfix_20261228_proof_audit_lookup",
       "remote_original_sha256": "b929939cd6eefd07988ed1c06eaf91dc04814f68d377b7148342bc3f41999320",
       "remote_stat": {
         "mode": "0755",

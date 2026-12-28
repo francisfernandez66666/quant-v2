@@ -184,10 +184,19 @@ def proof_ok(cid, dv, tag, audit_id):
         r = d.execute("select * from research_candidates where id=?", (cid,)).fetchone()
         if not r:
             return "candidate_missing"
+        # 同一 data_version 可能有多条正式 full ok 审计（§5.17.1 允许）；
+        # 候选 B4 证明绑定其中任一条同版本正式 ok 审计即有效，不要求等于最新一条。
+        cand_audit = r["b4_audit_run_id"] or ""
+        cand_audit_ok = False
+        if cand_audit:
+            cand_audit_ok = d.execute(
+                "select 1 from ths_adj_audit_runs where run_id=? and source='formal' and scope='full' "
+                "and verdict='ok' and data_version=?",
+                (cand_audit, dv)).fetchone() is not None
         checks = [
             (r["adj_basis"] == tag, "adj_basis_mismatch"),
             (r["b4_data_version"] == dv, "data_version_mismatch"),
-            (r["b4_audit_run_id"] == audit_id, "audit_run_id_mismatch"),
+            (cand_audit_ok, "audit_run_id_invalid"),
             (r["b4_status"] == "ok", "b4_status_not_ok"),
             (r["b4_bad_adj_stocks"] == 0, "bad_adj_stocks_nonzero"),
             (r["b4_skipped_events_bad_adj"] == 0, "skipped_events_bad_adj_nonzero"),

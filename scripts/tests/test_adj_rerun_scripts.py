@@ -113,6 +113,72 @@ class TestAdjRerunScripts(unittest.TestCase):
         # 只读查询 service 状态与 SIGUSR1 热加载是允许的
         self.assertIn('"show"', src)
 
+    def test_driver_proof_ok_accepts_any_same_dv_formal_full_ok_audit(self):
+        """§5.17.1：同 data_version 多次正式审计时，候选的 b4_audit_run_id 命中任一 formal/full/ok 即可。"""
+        import importlib.util
+        import sqlite3
+
+        spec = importlib.util.spec_from_file_location("adj_full_rerun_script", str(DRIVER))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        dv = "adj-test-dv"
+        tag = "hfq-forward-fill-2:dv=%s:ev=abcdef12" % dv
+        latest_audit = "audit-2026-12-27 18:22:19-2"
+        older_audit = "audit-2026-12-27 01:54:54-1"
+        other_dv_audit = "audit-2026-12-26 00:00:00-0"
+
+        def mkdb():
+            c = sqlite3.connect(":memory:")
+            c.row_factory = sqlite3.Row
+            c.executescript(
+                """
+                CREATE TABLE research_candidates(
+                    id INTEGER, adj_basis TEXT, b4_data_version TEXT, b4_audit_run_id TEXT,
+                    b4_status TEXT, b4_bad_adj_stocks INTEGER, b4_skipped_events_bad_adj INTEGER,
+                    rerun_batch_id TEXT, reason TEXT);
+                CREATE TABLE ths_adj_audit_runs(
+                    run_id TEXT, source TEXT, scope TEXT, verdict TEXT, data_version TEXT);
+                """
+            )
+            c.execute(
+                "INSERT INTO research_candidates VALUES (?,?,?,?,?,?,?,?,?)",
+                (7, tag, dv, older_audit, "ok", 0, 0, "adj-rerun-20261227-9c240a7e", "ok reason"),
+            )
+            c.executemany(
+                "INSERT INTO ths_adj_audit_runs VALUES (?,?,?,?,?)",
+                [
+                    (older_audit, "formal", "full", "ok", dv),
+                    (latest_audit, "formal", "full", "ok", dv),
+                    (other_dv_audit, "formal", "full", "ok", "adj-other"),
+                    ("audit-stage-fail", "stage", "full", "ok", dv),
+                    ("audit-formal-fail", "formal", "full", "fail", dv),
+                ],
+            )
+            c.commit()
+            return c
+
+        old = mod.ro_db
+        mod.ro_db = mkdb
+        try:
+            # 候选绑定较早的同版本正式 ok 审计：即便 latest_audit 已刷新，也应判新鲜。
+            self.assertEqual(mod.proof_ok(7, dv, tag, latest_audit), "")
+            # 绑定其它 data_version 的审计：必须拒绝。
+            c = mkdb()
+            c.execute("UPDATE research_candidates SET b4_audit_run_id=? WHERE id=7", (other_dv_audit,))
+            c.commit()
+            mod.ro_db = lambda: c
+            self.assertEqual(mod.proof_ok(7, dv, tag, latest_audit), "audit_run_id_invalid")
+            # 绑定 stage/non-ok 审计：必须拒绝。
+            for bad in ("audit-stage-fail", "audit-formal-fail", "missing-run", ""):
+                c = mkdb()
+                c.execute("UPDATE research_candidates SET b4_audit_run_id=? WHERE id=7", (bad,))
+                c.commit()
+                mod.ro_db = lambda c=c: c
+                self.assertEqual(mod.proof_ok(7, dv, tag, latest_audit), "audit_run_id_invalid")
+        finally:
+            mod.ro_db = old
+
     def test_no_known_secret_patterns(self):
         for path in (DRIVER, NOTIFY):
             text = path.read_text(encoding="utf-8")
@@ -139,8 +205,11 @@ class TestAdjRerunScripts(unittest.TestCase):
             self.assertEqual(entry["mode"], "0755")
             self.assertEqual(entry["owner"], "root:root")
             self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
-            # 回收入库要求：仓库副本与远端原件逐字节一致，manifest sha 同时等于两者
-            self.assertEqual(entry.get("remote_original_sha256"), entry["sha256"])
+            # 回收入库要求：未修订的脚本仓库副本与远端原件逐字节一致；
+            # 经授权的 post-recovery 热修（如 20261228 proof_ok 审计查找）保留原件哈希以供审计。
+            self.assertRegex(entry.get("remote_original_sha256", ""), r"^[0-9a-f]{64}$")
+            if entry.get("sha256_origin") == "remote_original_byte_identical":
+                self.assertEqual(entry.get("remote_original_sha256"), entry["sha256"])
             repo_path = DEPLOY_DIR / src
             self.assertTrue(repo_path.is_file())
             self.assertEqual(
