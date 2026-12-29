@@ -496,8 +496,10 @@ class TestEnvelopeShape(unittest.TestCase):
             # test_report_uplink_daily_20261228.py 单独钉精确键集。
             # RULE-SHADOW-HITS-CLOUD（2026-12-27）: 主夹具同样没有策略日志，
             # rule_shadow_hits 由 test_rule_shadow_hits_cloud_20261227.py 单独钉精确键集。
+            # PROTECTIVE-WATERLINE（2026-12-29）: 主夹具同样没有策略日志，
+            # protective_diag 由 test_report_protective_diag_20261229.py 单独钉精确键集。
             if t in ("diagnostic", "holdings_watch", "sell_obs_snapshot", "minute_bars",
-                     "daily_bars", "rule_shadow_hits"):
+                     "daily_bars", "rule_shadow_hits", "protective_diag"):
                 continue
             for e in self._by_type(t):
                 seen_types.add(t)
@@ -506,7 +508,8 @@ class TestEnvelopeShape(unittest.TestCase):
         self.assertEqual(seen_types,
                          set(want.keys()) - {"diagnostic", "holdings_watch",
                                              "sell_obs_snapshot", "minute_bars",
-                                             "daily_bars", "rule_shadow_hits"},
+                                             "daily_bars", "rule_shadow_hits",
+                                             "protective_diag"},
                          "夹具应逐类各至少发出一条（diagnostic 除外），都要被钉到")
 
     def test_diagnostic_event_on_missing_exports(self):

@@ -1053,10 +1053,15 @@ def test_rule_modules_never_reference_mmacd_obs(mod):
     prepare_src = ast.get_source_segment(host_src, funcs["_mmacd_obs_prepare"])
     assert "minute_macd_" not in prepare_src
 
-    handle_src = host_src.split("def handlebar(ContextInfo):", 1)[1]
-    pos_state = handle_src.find("_log_rule_state_readouts(summary)")
-    pos_mmacd = handle_src.find("_log_mmacd_obs_round(summary)")
+    # §PROTECTIVE-WATERLINE 2026-12-29：summary 读数收口到 _log_round_summary
+    # （full/slice/held 三轮共用），顺序锁仍要求 rule_state 先于 mmacd_obs，
+    # 且 handlebar 必须调用这个收口函数（不得绕开）。
+    summary_src = ast.get_source_segment(host_src, funcs["_log_round_summary"])
+    pos_state = summary_src.find("_log_rule_state_readouts(summary)")
+    pos_mmacd = summary_src.find("_log_mmacd_obs_round(summary)")
     assert pos_state != -1 and pos_mmacd != -1 and pos_state < pos_mmacd
+    handle_src = ast.get_source_segment(host_src, funcs["handlebar"])
+    assert "_log_round_summary(" in handle_src
 
 
 # 17. consume 第二白名单 fail-closed：不匹配/非 ok/坏数值一律 None，返回副本。

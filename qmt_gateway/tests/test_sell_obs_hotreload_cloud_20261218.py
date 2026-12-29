@@ -379,7 +379,6 @@ class HotReloadSellObsInjectionTest(unittest.TestCase):
             "restore_params_version": mock.Mock(return_value=None),
             "bake_sector_trend": mock.Mock(return_value=(today, {})),
             "_load_sector_map": mock.Mock(return_value={}),
-            "update_legacy_bindings": mock.Mock(return_value=[]),
             "apply_static_params_base": mock.Mock(return_value=0),
             "run": mock.Mock(side_effect=_run_side_effect),
         }

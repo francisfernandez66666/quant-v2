@@ -103,6 +103,7 @@ func main() {
 	collectCarrierVocabulary(c)
 	collectCarrierShape(c)
 	collectMinuteMacdObserve(c)
+	collectProtectiveWaterline(c)
 	collectFuyao(c)
 
 	keys := make([]string, 0, len(c.params))
@@ -849,4 +850,21 @@ func collectFuyao(c *collector) {
 	c.put("fuyao_hotlist_enabled", src, config.CarrierFuyaoHotlistEnabled())
 	c.put("fuyao_hotlist_max_age_days", src, config.CarrierFuyaoHotlistMaxAgeDays())
 	c.put("fuyao_hotlist_bands", src, config.CarrierFuyaoHotlistBands())
+}
+
+// collectProtectiveWaterline 取水上/水下保护卖与独立高频持仓保护通道八键（§PROTECTIVE-WATERLINE 2026-12-29）。
+//
+// 四保护键与高频通道四键全部转调 internal/config/carrier_knobs.go 访问器，
+// 本函数不产生任何数字；八键均属静态旋钮，不进 runtime keys。
+func collectProtectiveWaterline(c *collector) {
+	const protSrc = "internal/config/carrier_knobs.go:CarrierProtective*"
+	c.put("protective_cost_freeze_enabled", protSrc, config.CarrierProtectiveCostFreezeEnabled())
+	c.put("protective_waterline_enabled", protSrc, config.CarrierProtectiveWaterlineEnabled())
+	c.put("protective_fresh_recheck_enabled", protSrc, config.CarrierProtectiveFreshRecheckEnabled())
+	c.put("protective_held_fresh_tick_enabled", protSrc, config.CarrierProtectiveHeldFreshTickEnabled())
+	const heldSrc = "internal/config/carrier_knobs.go:CarrierHeldProtect*/CarrierFullScan*"
+	c.put("held_protect_channel_enabled", heldSrc, config.CarrierHeldProtectChannelEnabled())
+	c.put("held_protect_poll_interval_sec", heldSrc, config.CarrierHeldProtectPollIntervalSec())
+	c.put("full_scan_batch_symbols", heldSrc, config.CarrierFullScanBatchSymbols())
+	c.put("full_scan_slices_per_tick", heldSrc, config.CarrierFullScanSlicesPerTick())
 }

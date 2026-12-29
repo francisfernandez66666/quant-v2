@@ -180,16 +180,28 @@ class LegacyBoundary(unittest.TestCase):
         for key in ("legacy_position_codes", "sell_obs_snapshot", "t_anchor_book"):
             self.assertNotIn(key, knobs)
 
-    def test_legacy_position_keeps_old_ladder(self):
+    def test_legacy_position_removed_and_params_ignored(self):
+        """Negative lock: legacy helpers are gone and stale params do nothing."""
+        self.assertFalse(hasattr(lex, "_legacy_position"))
+        self.assertFalse(hasattr(lex, "_legacy_bare"))
+        src = (GW / "local_executor.py").read_text(encoding="utf-8")
+        self.assertNotIn("_legacy_position", src)
+        self.assertNotIn("_legacy_bare", src)
+        self.assertNotIn("legacy_position_codes", src)
+        strat_src = (GW / "qmt_internal_strategy.py").read_text(encoding="utf-8")
+        self.assertNotIn("_legacy_position", strat_src)
+        self.assertNotIn("_legacy_bare", strat_src)
+        self.assertNotIn("legacy_position_codes", strat_src)
+        hr_src = (ROOT / "scripts" / "carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+        self.assertNotIn("legacy_position_codes", hr_src)
         ctx = C()
-        base = lex._shifted_lines(P(), ctx)
-        legacy = P(legacy_position_codes=["600000.SH"])
-        self.assertTrue(lex._legacy_position(legacy, ctx))
-        self.assertFalse(lex._legacy_position(P(), ctx))
-        lines = lex._stop_loss_lines(legacy, ctx)
-        self.assertEqual(lines["sl_ratio"], base["sl_ratio"])
-        self.assertEqual(lines["reduce_ratio"], base["reduce_ratio"])
-        self.assertIsNone(lex._tp_profit_protect_line(legacy, ctx, 10.0, 5.0, 2.0))
+        stale = P(legacy_position_codes=["600000.SH"])
+        clean = P()
+        self.assertEqual(lex._stop_loss_lines(stale, ctx),
+                         lex._stop_loss_lines(clean, ctx))
+        self.assertEqual(
+            lex._tp_profit_protect_line(stale, ctx, 10.0, 5.0, 2.0),
+            lex._tp_profit_protect_line(clean, ctx, 10.0, 5.0, 2.0))
 
 
 class DefaultOffEquivalence(unittest.TestCase):
@@ -308,20 +320,22 @@ class CombinationInvariants(unittest.TestCase):
              "t_spread_vol_enabled": True, "t_spread_vol_mult": 0.5,
              "t_spread_vol_max_pct": 1.0},
         ]
-        legacy_base = lex._stop_loss_lines(
-            P(**dict(combos[0], legacy_position_codes=["600000.SH"])), ctx)
         old_base = lex._shifted_lines(P(), ctx)
         for overrides in combos:
             p = P(**overrides)
             lines = lex._stop_loss_lines(p, ctx)
             self.assertLessEqual(lines["sl_ratio"], 1.0, overrides)
             self.assertLessEqual(lines["reduce_ratio"], 1.0, overrides)
-            legacy = P(**dict(overrides, legacy_position_codes=["600000.SH"]))
-            ll = lex._stop_loss_lines(legacy, ctx)
-            self.assertEqual(ll["sl_ratio"], legacy_base["sl_ratio"], overrides)
-            self.assertEqual(ll["sl_ratio"], old_base["sl_ratio"], overrides)
-            self.assertIsNone(lex._tp_profit_protect_line(legacy, ctx, 10.0, 8.0, 6.0))
-            self.assertIsNone(lex._tp_blowoff_line(legacy, ctx, 11.0, 10.0, 8.0))
+            # legacy_position_codes is ignored uniformly by all rules.
+            stale = P(**dict(overrides, legacy_position_codes=["600000.SH"]))
+            ll = lex._stop_loss_lines(stale, ctx)
+            self.assertEqual(ll, lines, overrides)
+            self.assertEqual(
+                lex._tp_profit_protect_line(stale, ctx, 10.0, 8.0, 6.0),
+                lex._tp_profit_protect_line(p, ctx, 10.0, 8.0, 6.0), overrides)
+            self.assertEqual(
+                lex._tp_blowoff_line(stale, ctx, 11.0, 10.0, 8.0),
+                lex._tp_blowoff_line(p, ctx, 11.0, 10.0, 8.0), overrides)
 
     def test_runtime_keys_absent_from_baked_params(self):
         for key in ("legacy_position_codes", "sell_obs_snapshot", "t_anchor_book",

@@ -71,13 +71,21 @@ class LiveTWiringTest(unittest.TestCase):
         cls.src = open(path, encoding="utf-8").read()
 
     def test_01_run_round_calls_run_t(self):
-        """接线锁：run_round 的函数体里必须真的调用 _run_t。"""
+        """接线锁：从 run_round 沿调用链必须真的到达 _run_t（经 helper 拆层仍可达）。"""
         import ast
         tree = ast.parse(self.src)
-        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_round")
-        called = {n.func.id for n in ast.walk(fn)
-                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-        self.assertIn("_run_t", called, "run_round 没有调用 _run_t —— T 层又是死代码")
+        funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        seen, stack, called = set(), ["run_round"], set()
+        while stack:
+            name = stack.pop()
+            if name in seen or name not in funcs:
+                continue
+            seen.add(name)
+            for n in ast.walk(funcs[name]):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                    called.add(n.func.id)
+                    stack.append(n.func.id)
+        self.assertIn("_run_t", called, "run_round 调用链上没有 _run_t —— T 层又是死代码")
 
     def test_02_t_state_machine_symbols_inlined(self):
         for name in ("_run_t", "_apply_t_action", "TRoundBook", "t_round_state",

@@ -13391,12 +13391,12 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 241 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
-eqkey115 CALLPATH_DERIVED 195 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
-eqkey115 CALLSITES_DERIVED 200 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
+eqkey115 ROUTES_DERIVED 242 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
+eqkey115 CALLPATH_DERIVED 196 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
+eqkey115 CALLSITES_DERIVED 201 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 241 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 COVERED_BY_WEB 195 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
+eqkey115 LEDGER_ROWS 242 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 COVERED_BY_WEB 196 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
 eqkey115 UNCALLED 46 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
@@ -13468,8 +13468,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 241 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 LEDGER_ROWS 241 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 ROUTES_DERIVED 242 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 LEDGER_ROWS 242 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -25254,7 +25254,7 @@ CNT208=0
 
 # ① 批取函数 + round 作用域快照 + 入口清旧快照（fail-closed 核心）。
 CNT208=$((CNT208 + 1))
-grep -qF 'def _batch_ticks(ContextInfo, symbols, positions):' qmt_gateway/qmt_internal_strategy.py || fail208 "缺 _batch_ticks 整池批取函数"
+grep -qF 'def _batch_ticks(ContextInfo, symbols, positions' qmt_gateway/qmt_internal_strategy.py || fail208 "缺 _batch_ticks 整池批取函数"
 CNT208=$((CNT208 + 1))
 grep -qF '_STATE.pop("tick_snapshot", None)' qmt_gateway/qmt_internal_strategy.py || fail208 "批取入口未清旧快照（失败轮会留隔夜脏数据）"
 CNT208=$((CNT208 + 1))
@@ -25630,8 +25630,11 @@ CNT214=$((CNT214 + 1))
 python3 - <<'PY214A' || fail214 "释放腿不在 run_round 内、或被挪到预算视图之后（本轮仍按旧账算钱）"
 import sys
 src = open('qmt_gateway/qmt_internal_strategy.py', encoding='utf-8').read()
-start = src.index('def run_round(ContextInfo, moment):')
-body = src[start:]
+# §PROTECTIVE-WATERLINE 2026-12-29：run_round 拆出 _run_round_prepare（准备段）；
+# 释放腿与预算视图都在准备段内，锁两者的先后顺序（同一函数体内）。
+start = src.index('def _run_round_prepare(')
+end = src.index('def _run_round_one_symbol(', start)
+body = src[start:end]
 call = body.index('_reconcile_session_intents(orders, day_key(moment))')
 budget = body.index('pending_rows = _pending_buy_rows(orders)')
 if not call < budget:
@@ -33985,7 +33988,8 @@ got = set(d["consumed_by_event"].keys())
 # §SELL-OBS-HOTRELOAD 有意新增 sell_obs_snapshot（同日观察窗快照上行）。
 # §MINUTE-K-BOX（2026-12-22 P4）有意新增 minute_bars（盒端 1m->5m 分钟 K 上行）。
 # §DAILY-BARS-BOX（2026-12-28）有意新增 daily_bars（盒端全池日线上行 / pregen 消费）。
-want = {"account", "broker", "carrier_shadow", "daily_bars", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "rule_shadow_hits", "sell_obs_snapshot", "trade"}
+# §PROTECTIVE-WATERLINE（2026-12-29）有意新增 protective_diag（盒端独立持仓保护通道诊断上行）。
+want = {"account", "broker", "carrier_shadow", "daily_bars", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "protective_diag", "rule_shadow_hits", "sell_obs_snapshot", "trade"}
 assert got == want, "consumed_by_event 事件集变了：" + str(sorted(got ^ want))
 for bad in ("market_flow", "flow_money", "flow_resilience"):
     assert bad not in raw, "负锁：资金流不许新增上行事件 " + bad
@@ -34344,12 +34348,26 @@ assert "if rc_shared == 75:" in f
 assert 'print("FANOUT_SHARED_BUSY reason=lock_busy")' in f
 assert 'die("shared_bake_failed:rc=%d" % rc_shared)' in f
 assert "FANOUT_SHARED_BAKE_TIMEOUT" in f
-# 顺序：dry-run 早退 -> --publish-only 在锁前 -> 取全局锁 -> bake_shared_once
+# 顺序：dry-run 早退 -> --publish-only 在锁前 -> urgent 预检 -> 取全局锁 -> 锁内复核 -> bake_shared_once
 i_dry = f.index("if args.dry_run:")
 i_pub = f.index("if args.publish_only:")
+i_pre = f.index("if args.urgent:")
 i_acq = f.index("lock_state, lock_fh = acquire_global_lock()")
+i_recheck = f.index("state, seq, taken = urgent_gate()", i_acq)
 i_shared = f.index("rc_shared = bake_shared_once(")
-assert i_dry < i_pub < i_acq < i_shared, (i_dry, i_pub, i_acq, i_shared)
+assert i_dry < i_pub < i_pre < i_acq < i_recheck < i_shared, (i_dry, i_pub, i_pre, i_acq, i_recheck, i_shared)
+assert "def urgent_gate(" in f, "缺 urgent_gate helper"
+_gate = f.split("def urgent_gate(")[1].split("\ndef ")[0]
+assert "if tseq > seq or (tseq == seq and not urgent_has_pending(doc)):" in _gate
+_con = f.split("def consume_urgent(")[1].split("\ndef ")[0]
+assert "urgent_gate(" in _con, "consume_urgent 未复用 urgent_gate"
+for _tok in ('print("FANOUT_URGENT resume seq=%s', 'keep["accounts"] = failed',
+             'cur = read_urgent()', 'rewrote = cur != keep',
+             'if int(now_doc.get("seq") or 0) > seq:', 'atomic_json(URGENT_TAKEN'):
+    assert _tok in _con, "consume_urgent 缺 " + _tok
+assert "FANOUT_RESULT OK urgent=1" in f[i_pre:i_acq], "预检早退缺 FANOUT_RESULT OK urgent=1"
+assert ">= seq" not in _gate and ">= seq" not in _con, "旧判据 >= seq 回潮"
+assert 'print("FANOUT_URGENT skip reason=already_taken' in f
 assert f.rindex("release_global_lock(lock_fh)") > f.index("consume_urgent(accounts, extra, args.sleep, args.timeout)")
 t = pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").read_text(encoding="utf-8")
 for name in ("test_global_lock_busy_returns_zero_without_running_work",
@@ -34357,7 +34375,13 @@ for name in ("test_global_lock_busy_returns_zero_without_running_work",
              "test_dry_run_bypasses_busy_global_lock",
              "test_publish_only_bypasses_global_lock",
              "test_shared_bake_rc75_is_benign_busy",
-             "test_shared_bake_real_failure_still_aborts"):
+             "test_shared_bake_real_failure_still_aborts",
+             "test_urgent_idle_no_seq_skips_lock_shared_bake_and_consume",
+             "test_urgent_settled_skips_lock_shared_bake_and_consume",
+             "test_urgent_pending_still_locks_bakes_shared_then_consumes",
+             "test_urgent_resume_same_seq_pending_still_runs",
+             "test_urgent_settled_before_lock_recheck_skips_shared_bake",
+             "test_non_urgent_run_unaffected_by_settled_urgent_table"):
     assert ("def " + name + "(self):") in t, "缺行为腿 " + name
 PY
 
@@ -35126,9 +35150,12 @@ assert 'URGENT_PATH = os.path.join(DATA_DIR, "carrier_urgent.json")' in s
 assert 'URGENT_TAKEN = os.path.join(DATA_DIR, "carrier_urgent.taken.json")' in s
 assert "def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):" in s
 assert "def urgent_has_pending(doc):" in s, "缺'还有没有待处理项'判据"
-_body = s.split("def consume_urgent(")[1].split("\ndef ")[0]
-assert "if tseq > seq or (tseq == seq and not urgent_has_pending(doc)):" in _body, \
+_gate = s.split("def urgent_gate(")[1].split("\ndef ")[0]
+assert "if tseq > seq or (tseq == seq and not urgent_has_pending(doc)):" in _gate, \
     "跳过条件必须区分'已收尾'与'上次被打断'（旧 taken.seq >= seq 会把中断变成永久丢请求）"
+assert ">= seq" not in _gate, "旧判据 taken.seq >= seq 回潮＝中断即丢请求"
+_body = s.split("def consume_urgent(")[1].split("\ndef ")[0]
+assert "urgent_gate(doc, taken)" in _body, "consume_urgent 必须复用 urgent_gate"
 assert ">= seq" not in _body, "旧判据 taken.seq >= seq 回潮＝中断即丢请求"
 assert 'print("FANOUT_URGENT resume seq=%s' in _body, "重来时必须有读数（否则分不清 skip 与 resume）"
 assert 'keep["accounts"] = failed' in s, "失败时没把失败账号留在脏表里"
@@ -35140,7 +35167,13 @@ assert "atomic_json(URGENT_TAKEN" in s
 _t = pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").read_text(encoding="utf-8")
 for _name in ("test_settled_seq_is_not_baked_twice",
               "test_killed_mid_run_is_retried_on_the_same_seq",
-              "test_killed_mid_run_with_accounts_only_is_retried"):
+              "test_killed_mid_run_with_accounts_only_is_retried",
+              "test_urgent_idle_no_seq_skips_lock_shared_bake_and_consume",
+              "test_urgent_settled_skips_lock_shared_bake_and_consume",
+              "test_urgent_pending_still_locks_bakes_shared_then_consumes",
+              "test_urgent_resume_same_seq_pending_still_runs",
+              "test_urgent_settled_before_lock_recheck_skips_shared_bake",
+              "test_non_urgent_run_unaffected_by_settled_urgent_table"):
     # 判据必须带 `(self):` —— 只判 `def name` 时改名成 `..._DISABLED` 仍然命中前缀，
     # 这条锁就成了摆设（2026-12-04 塞雷实测：只判前缀时改红为绿）。
     assert ("def " + _name + "(self):") in _t, "缺行为腿 " + _name
@@ -35244,14 +35277,31 @@ i = f.index("CRIT_PREFIXES = (")
 j = f.index(")", i)
 tbl = f[i:j]
 for pfx in ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE", "HOTRELOAD_TP_PLAN",
-            "PREGEN_BLAST_STALE", "HOTRELOAD_SECTOR_OBS"):
+            "PREGEN_BLAST_STALE", "HOTRELOAD_SECTOR_OBS",
+            "HOTRELOAD_SHARED_PRECAL_STALE", "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE",
+            "HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE", "HOTRELOAD_SHARED_SECTOR_MAP_STALE",
+            "HOTRELOAD_SHARED_SECTOR_STALE", "HOTRELOAD_SHARED_FLOW_STALE",
+            "HOTRELOAD_SHARED_VWAP_CURVES_STALE", "HOTRELOAD_SHARED_BUCKETS_STALE",
+            "HOTRELOAD_SHARED_TMACRO_FALLBACK_STALE", "HOTRELOAD_SHARED_STALE",
+            "HOTRELOAD_PRECALC_STALE", "HOTRELOAD_PRECAL_ENSURE_FAIL"):
     assert '"%s"' % pfx in tbl, "CRIT 前缀表缺 " + pfx
+for _okpfx in ("HOTRELOAD_SHARED_OK", "HOTRELOAD_PRECAL_ENSURE_OK", "HOTRELOAD_SHARED_RISKLIST"):
+    assert '"%s"' % _okpfx not in tbl, "CRIT 前缀表不得纳入成功/周期读数 " + _okpfx
 body = f.split("def bake_one(")[1].split("\ndef ")[0]
 assert "relay_critical(uid, out)" in body, "bake_one 没调 relay_critical（这条腿没接上）"
+bs_body = f.split("def bake_shared_once(")[1].split("\ndef ")[0]
+assert 'relay_critical("shared", out)' in bs_body, "bake_shared_once 没调 relay_critical"
+assert 'out = (r.stdout or "") + (r.stderr or "")' in bs_body
+assert 'out.strip().splitlines()[-4:]' in bs_body
+assert 'print("  [shared] %s" % line)' in bs_body
 t = pathlib.Path("qmt_gateway/tests/test_carrier_multitenant_20261202.py").read_text(encoding="utf-8")
 assert "class CarrierCritRelayTest(unittest.TestCase):" in t
-assert "def test_bake_one_actually_calls_the_relay(self):" in t, "缺 bake_one 接线行为腿"
-assert "def test_prefix_matching_is_not_a_loose_substring(self):" in t, "缺行首前缀负锁"
+for _tn in ("test_bake_one_actually_calls_the_relay",
+            "test_bake_shared_once_relays_early_critical_lines",
+            "test_bake_shared_once_relays_shared_stale_prefixes",
+            "test_shared_relay_is_not_a_loose_substring",
+            "test_prefix_matching_is_not_a_loose_substring"):
+    assert ("def " + _tn + "(self):") in t, "缺行为腿 " + _tn
 PY
 
 # (14) 2026-12-04 §URGENT-EDGE 第二半：retry timer 只覆盖 13:00–15:59 ⇒ 上午（早归因 06:30 起、
@@ -41439,10 +41489,10 @@ from pathlib import Path
 body = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
 assert body.count("'vwap_pullback_pct','vwap_pullback_max_gap_pct'") == 2, "BASE/RUNTIME 键清单未各加两键"
 # §SELL-OBS-HOTRELOAD：11→12 键（新增 sell_obs_restore_max_age_sec），阈值与 selftest 同步。
-# §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：12→23 键；FUYAO-SANDBOX 2026-12-25：23→40 键
-# （新增 17 个 fuyao 静态键），阈值与 selftest 同步。
-assert body.count("-ge 40") == 2, "阈值未改到 -ge 40"
-assert body.count("selftest=40") == 2, "selftest 未改到 40"
+# §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：12→23 键；FUYAO-SANDBOX 2026-12-25：23→40 键；
+# §PROTECTIVE-WATERLINE（2026-12-29）：40→48 键（新增 8 个保护/高频通道静态键），阈值与 selftest 同步。
+assert body.count("-ge 48") == 2, "阈值未改到 -ge 48"
+assert body.count("selftest=48") == 2, "selftest 未改到 48"
 PY
 G340_DELIV_OUT="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true)"
 grep_q 'pass=7 fail=0' G340_DELIV_OUT F || fail340 "投递探针 selftest 未通过（§340 ⑩）"
@@ -43020,9 +43070,9 @@ echo "ok - §360 §STOP-LOSS-RISK-ADAPTIVE 锁通过（自适应缓冲/压力否
 echo ""
 
 # ============================================================================
-# §361 §LEGACY-POSITION-TRANSITION（2026-12-17 老/新持仓过渡：绑定/旧档/自动退役）
+# §361 §LEGACY-POSITION-REMOVED（2026-12-29 老仓保护机制已清除，负锁）
 # ============================================================================
-echo "==> 361 §LEGACY-POSITION-TRANSITION（老仓旧档 / 新仓新规 / 清仓自动退役）"
+echo "==> 361 §LEGACY-POSITION-REMOVED（老仓保护机制已清除：云端绑定/规则层/策略层/静态面 负锁）"
 B361_FAILED=0
 fail361() {
 	echo "  FAIL §361: $*"
@@ -43030,136 +43080,99 @@ fail361() {
 }
 CNT361=0
 
-# ① 云端常量/状态/锁锚（§361 ①）
+# ① 云端：老仓绑定符号/文件负锁 + LEGACY_STATE/state_sha 正锁（防误删）（§361 ①）
 CNT361=$((CNT361 + 1))
-python3 - <<'PY' || fail361 "云端绑定常量/状态/锁/局部 sqlite3 锚缺失（§361 ①）"
+python3 - <<'PY' || fail361 "carrier_hot_reload_gz.py 仍含老仓绑定符号或缺失 LEGACY_STATE/state_sha 正锁（§361 ①）"
 import re
 
 hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
-for token in ('LEGACY_BINDING_UIDS = ("u_1785377969825355000", "u_1788408282454044500")',
-              'LEGACY_BINDINGS_PATH = os.path.join(DATA_DIR, "legacy_position_bindings.json")',
-              'LEGACY_BINDINGS_LOCK = os.path.join(DATA_DIR, "legacy_position_bindings.lock")',
-              "LEGACY_MISS_CONFIRM = 2", "class LegacyBindingsError(Exception)",
-              "def update_legacy_bindings(", "def _legacy_ts_norm(", "base_qty",
-              "created_at", "cleared", "reopened", "reason=reopened"):
-    assert token in hr_src, "carrier_hot_reload_gz.py 缺 " + token
-m = re.search(r"RUNTIME_PARAM_KEYS = frozenset\((.*?)\n\)\)", hr_src, re.S)
-assert m and '"legacy_position_codes"' in m.group(1), "RUNTIME_PARAM_KEYS 缺 legacy_position_codes"
+for token in ("LEGACY_BINDING_UIDS", "LEGACY_BINDINGS_PATH", "LEGACY_BINDINGS_LOCK",
+              "LEGACY_MISS_CONFIRM", "LegacyBindingsError", "update_legacy_bindings",
+              "_legacy_bootstrap", "_legacy_read_db", "_legacy_read_state",
+              "_legacy_active_codes", "_legacy_bj_now", "_legacy_ts_norm",
+              "legacy_position_bindings.json"):
+    assert token not in hr_src, "carrier_hot_reload_gz.py 不得含 " + token
 assert not re.search(r"(?m)^(?:import|from) sqlite3\b", hr_src), "顶部出现全局 sqlite3 import"
-for fn in ("_legacy_bootstrap", "_legacy_read_db"):
-    m2 = re.search(r"def %s\(.*?(?=\n\ndef |\Z)" % fn, hr_src, re.S)
-    assert m2 and "import sqlite3" in m2.group(0), fn + " 缺局部 import sqlite3"
-m3 = re.search(r"def update_legacy_bindings\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
-assert m3, "缺 update_legacy_bindings"
-ub = m3.group(0)
-assert "fcntl.flock(lock_fh, fcntl.LOCK_EX)" in ub, "缺 flock 锁"
-assert "fcntl.flock(lock_fh, fcntl.LOCK_UN)" in ub, "缺 flock 释放"
-ma = re.search(r"def _atomic_json\(path, value\):.*?(?=\n\ndef |\Z)", hr_src, re.S)
-assert ma and "os.replace(tmp, path)" in ma.group(0), "缺原子写 os.replace"
-assert "_atomic_json(LEGACY_BINDINGS_PATH, state)" in ub, "更新绑定未走原子写"
+assert 'LEGACY_STATE = os.path.join(DATA_DIR, "carrier_hotreload_gz.sha")' in hr_src, \
+    "LEGACY_STATE 锚被误删"
+for fn in ("state_sha_read", "state_sha_write"):
+    assert ("def %s(" % fn) in hr_src, "缺 state_sha 锚 " + fn
 PY
 
-# ② bootstrap/退役/冻结/失败/重开行为锚（§361 ②）
+# ② 云端：旧 bootstrap/退役/冻结/重开串负锁（§361 ②）
 CNT361=$((CNT361 + 1))
-python3 - <<'PY' || fail361 "云端 bootstrap/退役/冻结/重开锚缺失（§361 ②）"
+python3 - <<'PY' || fail361 "carrier_hot_reload_gz.py 仍含旧老仓状态机串（§361 ②）"
 import re
 
 hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
 for token in ("LEGACY_BINDINGS_BOOTSTRAP", "LEGACY_BINDINGS_BOOTSTRAP_FAIL",
               "LEGACY_BINDINGS_CORRUPT", "LEGACY_BINDINGS_DB_FREEZE",
               "LEGACY_BINDINGS_RETIRE", "LEGACY_BINDINGS_RETIRED",
-              "user_id IN (?, ?)", "COALESCE(qty,0)>0",
-              "SELECT user_id, ts_code, COALESCE(qty,0)", "all_retired_day",
-              "if new_misses < LEGACY_MISS_CONFIRM:",
-              'if (len(bindings) == 0) != (all_retired_day != ""):'):
-    assert token in hr_src, "缺锚 " + token
-mb = re.search(r"def _legacy_bootstrap\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
-assert mb and "real_positions" in mb.group(0), "bootstrap 未查 real_positions"
-mf = re.search(r"except Exception as exc:  # noqa: BLE001 - 读失败冻结绑定.*?return _legacy_active_codes\(state, uid\)",
-               hr_src, re.S)
-assert mf, "缺 DB 读失败冻结分支"
-assert "_atomic_json" not in mf.group(0), "DB 失败分支不得写状态"
-mu = re.search(r"def update_legacy_bindings\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
-assert mu, "缺 update_legacy_bindings"
-ub = mu.group(0)
-assert "if reopened:" in ub, "缺清仓后重开识别"
-i_reopen = ub.index("if reopened:")
-i_miss = ub.index("new_misses = int(binding[\"misses\"]) + 1")
-assert i_reopen < i_miss, "reopened 必须立即退役，不能先走 misses 轮询"
-assert "reason=reopened" in ub, "缺 reason=reopened 退役日志"
-assert "_atomic_json(LEGACY_BINDINGS_PATH, state)" in ub, "缺状态原子落盘"
+              "all_retired_day", "reason=reopened"):
+    assert token not in hr_src, "carrier_hot_reload_gz.py 不得含 " + token
+assert not re.search(r"(?m)^def _legacy_", hr_src), "不得残留 _legacy_* 函数"
+# 注：COALESCE(qty,0)>0 仍被非老仓的 _t_anchor_read_db / 持仓查询合法复用，
+# 故不按全文字面负锁；老仓 _legacy_read_db 已由上列符号 + 函数名负锁清除。
 PY
 
-# ③ sha/注入锚（§361 ③）
+# ③ 云端：_main_impl 注入与 snapshot/changed legacy_codes 负锁（§361 ③）
 CNT361=$((CNT361 + 1))
-python3 - <<'PY' || fail361 "sha/payload/doc2 注入顺序或 legacy_day/异常分支缺失（§361 ③）"
+python3 - <<'PY' || fail361 "carrier_hot_reload_gz.py _main_impl/快照仍含 legacy_codes 注入（§361 ③）"
 import re
 
 hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
 m = re.search(r"def _main_impl\(\).*?(?=\n\ndef |\Z)", hr_src, re.S)
 assert m, "缺 _main_impl"
 main_body = m.group(0)
-for token in ("legacy_day = _shared_day()", '.strftime("%Y%m%d")',
-              "update_legacy_bindings(ACCOUNT_UID, legacy_day)",
-              "except LegacyBindingsError as exc:", "die(exc.reason)",
-              '"legacy_position_codes": legacy_codes,',
-              'doc2["params"]["legacy_position_codes"] = list(legacy_codes)'):
-    assert token in main_body, "_main_impl 缺 " + token
-i_bind = main_body.index("update_legacy_bindings(ACCOUNT_UID, legacy_day)")
-i_payload = main_body.index("payload = json.dumps(")
-assert i_bind < i_payload, "legacy 绑定必须早于 payload sha"
-i_inject = main_body.index('doc2["params"]["legacy_position_codes"] = list(legacy_codes)')
-i_dump = hr_src.index("json.dump(doc2", hr_src.index("def _main_impl("))
-assert i_inject < i_dump, "doc2 legacy 注入必须早于 json.dump(doc2"
-m2 = re.search(r"def tp_intraday_snapshot\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
-assert m2 and '"legacy_codes"' in m2.group(0), "tp_intraday_snapshot 缺 legacy_codes"
-m3 = re.search(r"def tp_intraday_changed\(.*?(?=\n\ndef |\Z)", hr_src, re.S)
-assert m3 and 'prev.get("legacy_codes")' in m3.group(0), "tp_intraday_changed 未比较 legacy_codes"
+for token in ("update_legacy_bindings", "legacy_day", "LegacyBindingsError",
+              "legacy_codes", '"legacy_position_codes"',
+              'doc2["params"]["legacy_position_codes"]'):
+    assert token not in main_body, "_main_impl 不得含 " + token
+for fn in ("tp_intraday_snapshot", "tp_intraday_changed"):
+    m2 = re.search(r"def %s\(.*?(?=\n\ndef |\Z)" % fn, hr_src, re.S)
+    assert m2, "缺 " + fn
+    assert "legacy_codes" not in m2.group(0), fn + " 不得含 legacy_codes"
 PY
 
-# ④ 规则层 helper 与旧档分流锚（§361 ④）
+# ④ 规则层：老仓分流负锁 + 新保护/基线正锁（§361 ④）
 CNT361=$((CNT361 + 1))
-python3 - <<'PY' || fail361 "规则层老仓旧档分流锚缺失或老仓被错误套用新规（§361 ④）"
+python3 - <<'PY' || fail361 "规则层残留老仓分流或缺失新保护/基线正锁（§361 ④）"
 import re
 
 lex_src = open("qmt_gateway/local_executor.py", encoding="utf-8").read()
+for token in ("_legacy_position", "_legacy_bare", "legacy_position_codes"):
+    assert token not in lex_src, "local_executor.py 不得含 " + token
+for sig in ("def _legacy_position(", "def _legacy_bare("):
+    assert sig not in lex_src, "local_executor.py 不得含 " + sig
 
 def fn_body(src, name):
     m = re.search(r"def %s\(.*?(?=\n\ndef |\Z)" % re.escape(name), src, re.S)
     assert m, "缺函数 " + name
     return m.group(0)
 
-assert "def _legacy_bare(" in lex_src and "def _legacy_position(" in lex_src, \
-    "缺 _legacy_bare/_legacy_position"
-protect = fn_body(lex_src, "_tp_profit_protect_line")
-assert "if _legacy_position(params, ctx):\n        return None" in protect, \
-    "_tp_profit_protect_line 老仓早退缺失"
+for name in ("_shifted_lines", "rule_stop_loss", "rule_reduce_position",
+             "_protective_cost", "_protective_waterline_veto"):
+    fn_body(lex_src, name)
 tp = fn_body(lex_src, "rule_take_profit")
-assert "_legacy_position" not in tp, "rule_take_profit 不应直接判断老仓"
 assert "_tp_profit_protect_line(" in tp, "rule_take_profit 未接保护 helper"
-clear = fn_body(lex_src, "rule_take_profit_clear")
-assert "and not _legacy_position(params, ctx)" in clear, "clear 锁利线老仓早退缺失"
 sl_lines = fn_body(lex_src, "_stop_loss_lines")
 assert "base = _shifted_lines(params, ctx)" in sl_lines, "_stop_loss_lines 缺旧档基线"
-assert 'if _legacy_position(params, ctx):\n        return out' in sl_lines, \
-    "_stop_loss_lines 老仓早退缺失"
-guard = fn_body(lex_src, "_stop_probe_guard")
-assert "if _legacy_position(params, ctx):\n        return False" in guard, \
-    "_stop_probe_guard 老仓早退缺失"
-strat_src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
-m = re.search(r"def _confirm_sell\(day, symbol, kind, now, last, rebound=True\):.*?(?=\n\ndef |\Z)",
-              strat_src, re.S)
-assert m, "缺 _confirm_sell"
-assert "_legacy_position" not in m.group(0), "_confirm_sell 不得对老仓豁免"
+for name in ("_stop_loss_lines", "_stop_probe_guard", "rule_take_profit_clear"):
+    body = fn_body(lex_src, name)
+    for token in ("_legacy_position", "_legacy_bare", "legacy_position_codes"):
+        assert token not in body, name + " 不得含 " + token
 PY
 
-# ⑤ 策略层/回补闸不改老仓语义（§361 ⑤）
+# ⑤ 策略层：老仓负锁 + _confirm_sell 六参/调用/写点计数 + 止损 helper 正锁（§361 ⑤）
 CNT361=$((CNT361 + 1))
-python3 - <<'PY' || fail361 "策略层回补闸混入老仓条件或 _confirm_sell 兼容锁受损（§361 ⑤）"
+python3 - <<'PY' || fail361 "策略层残留老仓 token 或 _confirm_sell 兼容锁受损（§361 ⑤）"
 import re
 
 strat_src = open("qmt_gateway/qmt_internal_strategy.py", encoding="utf-8").read()
-assert "_legacy_position" not in strat_src, "策略层不应出现 _legacy_position"
+for token in ("_legacy_position", "_legacy_bare", "legacy_position_codes"):
+    assert token not in strat_src, "qmt_internal_strategy.py 不得含 " + token
+assert "def _confirm_sell(day, symbol, kind, now, last, rebound=True):" in strat_src, \
+    "缺 _confirm_sell 六参签名"
 assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5, "调用数不是 5"
 assert strat_src.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1, \
     "rebound=False 调用不是 1"
@@ -43170,15 +43183,18 @@ body = m.group(0)
 assert body.count('entry["low"] = low') == 1, "低点写点不止一处"
 assert body.count('entry["why"] = "rebound"') == 1, "反弹写点不止一处"
 assert body.count('float(reb) > 0') == 1, "反弹闸锚不止一处"
+for token in ("_legacy_position", "_legacy_bare", "legacy_position_codes"):
+    assert token not in body, "_confirm_sell 不得含 " + token
 for token in ("def _stop_fired(", "def _stop_note_placed("):
     fm = re.search(r"%s.*?(?=\n\ndef |\Z)" % re.escape(token[:-1]), strat_src, re.S)
     assert fm, "缺 " + token
-    assert "_legacy_position" not in fm.group(0), token + " 不得带老仓豁免"
+    for bad in ("_legacy_position", "_legacy_bare", "legacy_position_codes"):
+        assert bad not in fm.group(0), token + " 不得带老仓豁免"
 PY
 
-# ⑥ 参数静态面负锁（§361 ⑥）
+# ⑥ 参数静态面负锁 + RUNTIME_PARAM_KEYS 移除 legacy_position_codes + 新八静态键不入运行态（§361 ⑥）
 CNT361=$((CNT361 + 1))
-python3 - <<'PY' || fail361 "legacy_position_codes 被写进静态 base/baked/真源（§361 ⑥）"
+python3 - <<'PY' || fail361 "legacy_position_codes 静态/运行态隔离失效（§361 ⑥）"
 import re
 
 for path in ("qmt_gateway/local_executor_params.json", "internal/config/carrier_knobs.go"):
@@ -43191,14 +43207,29 @@ assert "legacy_position_codes" not in m.group(0), "baked PARAMS 不得含 legacy
 hr_src = open("scripts/carrier_hot_reload_gz.py", encoding="utf-8").read()
 mr = re.search(r"RETIRED_PARAM_KEYS = frozenset\((.*?)\n\)\)", hr_src, re.S)
 assert mr and "legacy_position_codes" not in mr.group(1), "legacy_position_codes 不得进 RETIRED_PARAM_KEYS"
-m2 = re.search(r"RUNTIME_PARAM_KEYS = frozenset\((.*?)\n\)\)", hr_src, re.S)
-assert m2 and '"legacy_position_codes"' in m2.group(1), "RUNTIME_PARAM_KEYS 缺 legacy_position_codes"
+new_static = ("protective_cost_freeze_enabled", "protective_waterline_enabled",
+              "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+              "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+              "full_scan_batch_symbols", "full_scan_slices_per_tick")
+for name in ("RUNTIME_PARAM_KEYS", "SHARED_RUNTIME_KEYS"):
+    mm = re.search(r"%s = frozenset\((.*?)\n\)\)" % name, hr_src, re.S)
+    assert mm, "缺 " + name
+    seg = mm.group(1)
+    assert "legacy_position_codes" not in seg, name + " 不得含 legacy_position_codes"
+    for key in new_static:
+        assert key not in seg, name + " 不得含新静态键 " + key
+assert "ACCOUNT_RUNTIME_KEYS = frozenset(k for k in RUNTIME_PARAM_KEYS" in hr_src, \
+    "缺 ACCOUNT_RUNTIME_KEYS 派生"
 PY
 
-# ⑦ 新 pytest 行为腿 + 既有回归（§361 ⑦）
+# ⑦ 旧老仓行为腿删除 + 新负锁/回归 pytest 绿（§361 ⑦）
 CNT361=$((CNT361 + 1))
-python3 -m pytest qmt_gateway/tests/test_legacy_position_transition_20261217.py -q >/dev/null 2>&1 \
-	|| fail361 "test_legacy_position_transition_20261217.py 行为腿红（§361 ⑦）"
+[ ! -f qmt_gateway/tests/test_legacy_position_transition_20261217.py ] \
+	|| fail361 "旧老仓行为腿 test_legacy_position_transition_20261217.py 未删除"
+python3 -m pytest qmt_gateway/tests/test_protective_waterline_20261229.py \
+	qmt_gateway/tests/test_rule_matrix_default_off.py \
+	qmt_gateway/tests/test_hotreload_tp_plan.py -q >/dev/null 2>&1 \
+	|| fail361 "新负锁/改写用例红（§361 ⑦）"
 python3 -m pytest qmt_gateway/tests/test_tp_ladder_20261124.py qmt_gateway/tests/test_tp_cost_gate_20261207.py \
 	qmt_gateway/tests/test_tp_limit_price_20261207.py qmt_gateway/tests/test_sell_line_shift_20261201.py \
 	qmt_gateway/tests/test_sell_exit_20261208.py qmt_gateway/tests/test_sell_confirm_rebound_20261127.py \
@@ -43207,35 +43238,38 @@ python3 -m pytest qmt_gateway/tests/test_tp_ladder_20261124.py qmt_gateway/tests
 	qmt_gateway/tests/test_hotreload_static_params.py -q >/dev/null 2>&1 \
 	|| fail361 "既有回归腿红（§361 ⑦）"
 
-# ⑧ 301600 老仓回放对照锚（§361 ⑧）
+# ⑧ 文档：老仓文档清除/历史方案不再断言（§361 ⑧）
 CNT361=$((CNT361 + 1))
-python3 - <<'PY' || fail361 "301600 老仓回放对照或文档锚缺失（§361 ⑧）"
-plan_src = open("docs/PLAN_TP_RISK_CONSTRAINTS_20261217.md", encoding="utf-8").read()
-for token in ("## 23. 用户口径与硬不变量", "## 28. 门禁 §361",
-              "legacy_position_codes", "LEGACY_MISS_CONFIRM", "301600", "82.68", "81.59"):
-    assert token in plan_src, "方案文档缺 " + token
+python3 - <<'PY' || fail361 "老仓清除文档锚缺失或旧正向文档锚回潮（§361 ⑧）"
 progress_src = open("docs/PROGRESS.md", encoding="utf-8").read()
-assert "LEGACY-POSITION-TRANSITION" in progress_src, "PROGRESS 缺 LEGACY-POSITION-TRANSITION"
+assert "LEGACY-POSITION-REMOVED" in progress_src, "PROGRESS 缺 LEGACY-POSITION-REMOVED"
+plan_src = open("docs/PLAN_PROTECTIVE_SELL_WATERLINE_20261229.md", encoding="utf-8").read()
+assert "§LEGACY-POSITION-REMOVED" in plan_src, "方案文档缺 §LEGACY-POSITION-REMOVED"
 agents_src = open("AGENTS.md", encoding="utf-8").read()
-for token in ("§LEGACY-POSITION-TRANSITION", "max_order_amount", "§ADAPTIVE-THROTTLE"):
+assert ("§LEGACY-POSITION-" + "TRANSITION") not in agents_src, "AGENTS.md 仍含已清除的旧老仓段"
+for token in ("max_order_amount", "§ADAPTIVE-THROTTLE"):
     assert token in agents_src, "AGENTS.md 缺锚点 " + token
+matrix_src = open("docs/PROTOCOL_RULES_MATRIX_20261220.md", encoding="utf-8").read()
+assert "老仓保护机制已清除" in matrix_src, "PROTOCOL 矩阵缺 老仓保护机制已清除"
+assert "legacy_position_codes" in matrix_src, "PROTOCOL 矩阵缺 legacy_position_codes 负锁说明"
 PY
 
 # ⑨ 文档/门禁自指（§361 ⑨）
 CNT361=$((CNT361 + 1))
 python3 - <<'PY' || fail361 "§361 门禁自指锚缺失（§361 ⑨）"
 gate_src = open("scripts/verify_changes.sh", encoding="utf-8").read()
-for token in ("B361_FAILED", "CNT361",
+for token in ("B361_FAILED", "CNT361", "fail361",
               '[ "${B361_FAILED:-0}" = "0" ] || exit 1',
-              "ok - §361 §LEGACY-POSITION-TRANSITION"):
+              "ok - §361 §LEGACY-POSITION-REMOVED"):
     assert token in gate_src, "门禁缺 " + token
+old_ok = "ok - §361 " + "§LEGACY-POSITION-" + "TRANSITION"
+assert old_ok not in gate_src, "旧 §361 正向自指回潮"
 PY
 
 # ⑩ 收口（§361 ⑩）
 [ "${B361_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §361 §LEGACY-POSITION-TRANSITION 锁通过（老仓旧档 / 新仓新规 / 清仓自动退役，累计判定点 ${CNT361}）"
+echo "ok - §361 §LEGACY-POSITION-REMOVED 锁通过（云端/规则/策略/静态面老仓清除负锁，累计判定点 ${CNT361}）"
 echo ""
-
 
 # ── §362 §SELL-OBS-HOTRELOAD（2026-12-18 同日 sell_obs 快照恢复 / 跨日清零 / 静态运行态分面）──
 echo "==> 362 §SELL-OBS-HOTRELOAD（快照协议 / 恢复 / 上行 / 落盘 / 注入 / 负锁）..."
@@ -43287,16 +43321,22 @@ assert s.index("def _sell_window_remaining_sec(") < s.index("def _confirm_sell("
 rs = s.index("def _run_round_restore_obs(")
 re_ = s.index("\ndef ", rs + 1)
 assert "        _sell_obs_restore(day, now_ts, positions)" in s[rs:re_]
+# §PROTECTIVE-WATERLINE 2026-12-29：run_round 拆出 prepare / one_symbol / finish
+# 三段 helper；恢复/发快照/撤单扫的先后顺序按各自所在段检查，三段合计快照点 >=3。
+prep = s[s.index("def _run_round_prepare("):s.index("def _run_round_one_symbol(")]
+one = s[s.index("def _run_round_one_symbol("):s.index("def _run_round_finish(")]
+fin = s[s.index("def _run_round_finish("):s.index("def run_round(")]
+rb = prep.index("    _run_round_restore_obs(day, now_ts, positions)")
+assert rb < prep.index("        _sell_obs_snapshot_emit(day, now_ts)")
+rc = fin.index("    cancelled = cancel_leg(")
+assert rc < fin.index("        _sell_obs_snapshot_emit(day, now_ts)")
+assert sum(x.count("        _sell_obs_snapshot_emit(day, now_ts)") for x in (prep, one, fin)) >= 3
 r0 = s.index("def run_round(")
 r1 = s.index("\ndef ", r0 + 1)
 rb_ = s[r0:r1]
-rb = rb_.index("    _run_round_restore_obs(day, now_ts, positions)")
-rc = rb_.index("    cancelled = cancel_leg(")
-rr = rb_.index("    return summary", rc)
-assert rb < rc
-assert rb < rb_.index("        _sell_obs_snapshot_emit(day, now_ts)") < rc
-assert rc < rb_.rindex("        _sell_obs_snapshot_emit(day, now_ts)") < rr
-assert rb_.count("        _sell_obs_snapshot_emit(day, now_ts)") >= 3
+assert rb_.index("_run_round_prepare(ContextInfo, moment, summary)") \
+    < rb_.index("for symbol in symbols: _run_round_one_symbol(J, symbol)") \
+    < rb_.index("_run_round_finish(ContextInfo, J, moment)")
 # P1 2026-12-22：恢复改合并、删除 reason=already 早退、成功后才置 restore_day。
 restore_body = s[s.index("def _sell_obs_restore("):s.index("def _sell_obs_snapshot_emit(")]
 assert "reason=already" not in restore_body, "负锁：不得回退 already 早退"
@@ -43884,6 +43924,18 @@ assert "PREGEN_SYNC_ACCOUNT_RUNTIME uid=" in pre and "PREGEN_SYNC_ACCOUNT_RUNTIM
 assert "MAX_CODES" in pre and "ordered[:MAX_CODES]" in pre
 fan = Path("scripts/carrier_bake_fanout_gz.py").read_text(encoding="utf-8")
 assert "def bake_shared_once(" in fan and "shared_bake_failed" in fan
+_i = fan.index("CRIT_PREFIXES = (")
+_j = fan.index(")", _i)
+_tbl = fan[_i:_j]
+for _pfx in ("HOTRELOAD_SHARED_PRECAL_STALE", "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE",
+             "HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE", "HOTRELOAD_SHARED_SECTOR_MAP_STALE",
+             "HOTRELOAD_SHARED_SECTOR_STALE", "HOTRELOAD_SHARED_FLOW_STALE",
+             "HOTRELOAD_SHARED_VWAP_CURVES_STALE", "HOTRELOAD_SHARED_BUCKETS_STALE",
+             "HOTRELOAD_SHARED_TMACRO_FALLBACK_STALE", "HOTRELOAD_SHARED_STALE",
+             "HOTRELOAD_PRECALC_STALE", "HOTRELOAD_PRECAL_ENSURE_FAIL"):
+    assert '"%s"' % _pfx in _tbl, "CRIT_PREFIXES 共享 stale/fail 缺 " + _pfx
+_bs = fan.split("def bake_shared_once(")[1].split("\ndef ")[0]
+assert 'relay_critical("shared", out)' in _bs, "bake_shared_once 未接 relay_critical"
 assert "FANOUT_GLOBAL_BUSY reason=global_locked" in fan
 assert "FANOUT_SHARED_BUSY reason=lock_busy" in fan
 assert "def acquire_global_lock():" in fan and "carrier_fanout_global.lock" in fan
@@ -43895,6 +43947,7 @@ for tok in ('"carrier_shared.json"', '"strategy_switches_snapshot.json"', '"live
 assert '("local_executor_precalc.json", "carrier_precalc.json")' not in fan
 assert "FANOUT_ACCOUNT_BACKUPS" in fan
 hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+assert "HOTRELOAD_SHARED_PRECAL_STALE" in hr, "共享层 precalc stale 读数缺失"
 for tok in ("SHARED_RUNTIME_KEYS", "ACCOUNT_RUNTIME_KEYS", "def bake_shared(",
             "HOTRELOAD_SHARED_OK", '"flow_baked_at_bucket"', "shared_doc=None",
             "T_MACRO_MARKET_FIELDS", "HOTRELOAD_GZ_LOCK_BUSY", "return 75"):
@@ -44240,8 +44293,8 @@ PY
 # ⑬ 台账一致性（主仓读数）
 CNT368=$((CNT368 + 1))
 OUT368=$(python3 scripts/contract_ledger_check.py 2>&1) || fail368 "§368 ⑬ 台账核对器非零"
-for kv in 'ROUTES_DERIVED=241' 'CALLSITES_DERIVED=200' 'CALLPATH_DERIVED=195' \
-          'LEDGER_ROWS=241' 'COVERED_BY_WEB=195' 'UNCALLED=46' 'STALE_LINENO=0' \
+for kv in 'ROUTES_DERIVED=242' 'CALLSITES_DERIVED=201' 'CALLPATH_DERIVED=196' \
+          'LEDGER_ROWS=242' 'COVERED_BY_WEB=196' 'UNCALLED=46' 'STALE_LINENO=0' \
           'BROKEN_EVIDENCE=0' 'LEDGER_CHECK=GREEN'; do
     grep_q "$kv" OUT368 F || fail368 "§368 ⑬ 台账缺 $kv"
 done
@@ -45013,7 +45066,7 @@ grep_q 'RISK_STRESS_SELFTEST_OK' OUT385B F || fail385 "§385 ④ 缺 RISK_STRESS
 echo "ok - §385 §B05-RESTORE-DRILL 锁通过（累计判定点 ${CNT385}）"
 echo ""
 
-echo "==> 386 §B06-RULE-MATRIX（默认关规则矩阵 / 老仓边界 / 静态运行态隔离）"
+echo "==> 386 §B06-RULE-MATRIX（默认关规则矩阵 / 老仓清除负锁 / 静态运行态隔离）"
 CNT386=0
 B386_FAILED=0
 fail386() {
@@ -45040,7 +45093,7 @@ OUT386=$(TMPDIR="$PWD/.pytest-tmp" python3 -m pytest qmt_gateway/tests/test_rule
 grep_q 'passed' OUT386 F || fail386 "§386 ② 未输出 passed"
 
 CNT386=$((CNT386 + 1))
-python3 - <<'PY' || fail386 "§386 ③ 默认关/老仓边界断言不足"
+python3 - <<'PY' || fail386 "§386 ③ 默认关/老仓清除负锁断言不足"
 import re
 from pathlib import Path
 t = Path("qmt_gateway/tests/test_rule_matrix_default_off.py").read_text(encoding="utf-8")
@@ -45057,7 +45110,7 @@ import json
 from pathlib import Path
 p = Path("qmt_gateway/local_executor_params.json")
 obj = json.loads(p.read_text(encoding="utf-8"))
-runtime_keys = ("legacy_position_codes", "sell_obs_snapshot", "t_anchor_book")
+runtime_keys = ("sell_obs_snapshot", "t_anchor_book")
 for k in runtime_keys:
     assert k not in obj, f"runtime key leaked into static params: {k}"
 knobs = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
@@ -45600,15 +45653,15 @@ probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8"
 for key in ("vwap_pullback_dynamic_enabled", "vwap_pullback_fill_prob",
             "vwap_pullback_forward_sec", "vwap_pullback_bucket_edges"):
     assert probe.count("'%s'" % key) == 2, "%s should appear in BASE and RUNTIME" % key
-assert probe.count("-ge 40") == 2, "-ge 40 count"
-assert probe.count("selftest=40") == 2, "selftest=40 count"
+assert probe.count("-ge 48") == 2, "-ge 48 count"
+assert probe.count("selftest=48") == 2, "selftest=48 count"
 PY
 
 CNT391=$((CNT391 + 1))
 OUT391_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail391 "§391 ⑧ 投递探针自检红"
 grep_q 'pass=7 fail=0' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=48"
 
 CNT391=$((CNT391 + 1))
 python3 - <<'PY' || fail391 "§391 ⑨ 方案/评审文档锚缺件"
@@ -45954,12 +46007,18 @@ assert "_vwap_pullback_box_enqueue(symbol, moment)" in eff
 log = src[src.index("def _vwap_pullback_log_once("):]
 log = log[:log.index("\ndef ", 10)]
 assert "curve_src=" in log and "source=" in log
+# §PROTECTIVE-WATERLINE 2026-12-29：尾部低峰路径（撤单扫/发快照/各类泵）收口到
+# _run_round_finish，run_round 仍按 one_symbol -> finish 调用（意图不变）。
+fin = src[src.index("def _run_round_finish("):]
+fin = fin[:fin.index("\ndef ", 10)]
+i_emit = fin.index("_sell_obs_snapshot_emit(day, now_ts)")
+i_pump = fin.index("_vwap_pullback_box_pump(ContextInfo, moment)")
+assert i_emit < i_pump, "自算泵必须在 run_round 尾部低峰路径"
+assert i_pump < fin.index("_minute_bars_pump(ContextInfo, moment)") < fin.index("_daily_bars_pump(ContextInfo, moment)")
 rr = src[src.index("def run_round("):]
 rr = rr[:rr.index("\ndef ", 10)]
-i_emit = rr.index("_sell_obs_snapshot_emit(day, now_ts)")
-i_pump = rr.index("_vwap_pullback_box_pump(ContextInfo, moment)")
-i_ret = rr.index("    return summary", i_pump)
-assert i_emit < i_pump < i_ret, "自算泵必须在 run_round 尾部低峰路径"
+assert rr.index("for symbol in symbols: _run_round_one_symbol(J, symbol)") \
+    < rr.index("_run_round_finish(ContextInfo, J, moment)")
 hb = src[src.index("def _hist_bars("):]
 hb = hb[:hb.index("\ndef ", 10)]
 assert "hist_bars_cache" in hb and 'cache.get("day")' in hb
@@ -46036,7 +46095,9 @@ assert "_sell_obs_clear(day, symbol, kind, last)" in after
 clear = src[src.index("def _sell_obs_clear("):]
 clear = clear[:clear.index("\ndef ", 10)]
 assert "float(last) > float(line) * (1.0 + buffer_pct / 100.0)" in clear
-rr = src[src.index("def run_round("):]
+# §PROTECTIVE-WATERLINE 2026-12-29：单票扫描（卖阶梯 -> 落盘观察 -> 发单）收口到
+# _run_round_one_symbol；阶梯仍必须先于 after_signals（意图不变）。
+rr = src[src.index("def _run_round_one_symbol("):]
 rr = rr[:rr.index("\ndef ", 10)]
 assert rr.index("_run_round_sell_ladder(") < rr.index("_run_round_after_signals(")
 PY
@@ -46083,10 +46144,10 @@ assert 'if PARAMS.get("minute_bars_upload_enabled") is not True:' in s
 assert 'need = PARAMS.get("minute_bars_need")' in s
 assert '"MINUTE_BARS v=1 code=%s day=%s scale=5 seq=%d/%d data=%s"' in s
 assert '"MINUTE_PROBE v=1 code=%s period=1m dividend=none rows=%d "' in s
-rr = s[s.index("def run_round("):]
+# §PROTECTIVE-WATERLINE 2026-12-29：尾部泵收口到 _run_round_finish；try/except 包裹不变。
+rr = s[s.index("def _run_round_finish("):]
 rr = rr[:rr.index("\ndef ", 10)]
 i_p = rr.index("_minute_bars_pump(ContextInfo, moment)")
-assert i_p < rr.index("    return summary", i_p)
 assert "try:" in rr[i_p - 120:i_p] and "except Exception:" in rr[i_p:i_p + 100]
 PY
 
@@ -47694,7 +47755,7 @@ for tok in 'def _mmacd_obs_num(' 'def _mmacd_obs_calc(' 'def _mmacd_obs_series('
   'def _mmacd_obs_prepare(' 'def _mmacd_obs_consume(' 'def _mmacd_obs_round_init(' \
   'def _log_mmacd_obs_round(' '_MMACD_OBS_PARAM_KEYS' \
   '_STATE["minute_macd_obs_cache"]' 'minute_macd_obs_logged' \
-  'minute_macd_obs_log_day' '_mmacd_obs_budget'; do
+  'minute_macd_obs_log_day' 'mmacd_obs_budget'; do
   CNT406=$((CNT406 + 1))
   grep_q "$tok" FN406_IS F || fail406 "宿主缺接口/键：${tok}"
 done
@@ -47728,20 +47789,29 @@ funcs = {}
 for node in ast.walk(tree):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         funcs[node.name] = ast.get_source_segment(src, node) or ""
-rr = funcs.get("run_round", "")
+# §PROTECTIVE-WATERLINE 2026-12-29：run_round 拆出 prepare（预算初始化）与
+# one_symbol（逐票 prepare 接线）；handlebar 的读数收口到 _log_round_summary。
+rr = funcs.get("_run_round_one_symbol", "")
+prep = funcs.get("_run_round_prepare", "")
 hb = funcs.get("handlebar", "")
 bad = []
-for tok in ("_n_shape_minute_macd_prepare(", "_mmacd_obs_prepare(", "_ns_macd_budget", "_mmacd_obs_budget"):
+for tok in ("_n_shape_minute_macd_prepare(", "_mmacd_obs_prepare("):
     if tok not in rr:
-        bad.append("run_round_missing:" + tok)
+        bad.append("one_symbol_missing:" + tok)
+for tok in ("ns_macd_budget", "mmacd_obs_budget"):
+    if tok not in prep:
+        bad.append("prepare_missing:" + tok)
 guard_idx = rr.find("_mmacd_obs_kind_enabled(")
 prep_idx = rr.find("_mmacd_obs_prepare(")
 if guard_idx < 0 or prep_idx < 0 or guard_idx > prep_idx:
     bad.append("prepare_not_guarded")
-s1 = hb.find("_log_rule_state_readouts(summary)")
-s2 = hb.find("_log_mmacd_obs_round(summary)")
+ls = funcs.get("_log_round_summary", "")
+s1 = ls.find("_log_rule_state_readouts(summary)")
+s2 = ls.find("_log_mmacd_obs_round(summary)")
 if s1 < 0 or s2 < 0 or s1 >= s2:
-    bad.append("handlebar_order")
+    bad.append("readout_order")
+if "_log_round_summary(" not in hb:
+    bad.append("handlebar_missing_log_round_summary")
 print("MMACD406_WIRING_OK=1" if not bad else "BAD:" + ",".join(bad))
 PY
 )
@@ -48275,7 +48345,7 @@ grep_q 'func TestBoxActivation09LogsNoSecrets' T408_LOGS F || fail408 "缺 LogsN
 # ④ 台账与硬编码读数同步
 CNT408=$((CNT408 + 1))
 LED408=$(python3 scripts/contract_ledger_check.py 2>&1) || fail408 "contract_ledger_check.py 非零：${LED408}"
-for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=241' 'LEDGER_ROWS=241' 'UNCALLED=46' \
+for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=242' 'LEDGER_ROWS=242' 'UNCALLED=46' \
 	'STALE_LINENO=0' 'BROKEN_EVIDENCE=0'; do
 	grep_q "$kv" LED408 F || fail408 "台账核对输出缺：${kv}"
 done
@@ -48286,18 +48356,18 @@ from pathlib import Path
 s = Path(sys.argv[1]).read_text(encoding="utf-8")
 lines = s.splitlines()
 eq = [l for l in lines if l.startswith("eqkey115 ")]
-ok = any("eqkey115 ROUTES_DERIVED 241 " in l for l in eq) and \
-     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 241 " in l) >= 2 and \
-     any("eqkey115 LEDGER_ROWS 241 " in l for l in eq) and \
+ok = any("eqkey115 ROUTES_DERIVED 242 " in l for l in eq) and \
+     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 242 " in l) >= 2 and \
+     any("eqkey115 LEDGER_ROWS 242 " in l for l in eq) and \
      any("eqkey115 UNCALLED 46 " in l for l in eq)
 idx = None
 for i, l in enumerate(lines):
-    if l.startswith("for kv in 'ROUTES_DERIVED=241'"):
+    if l.startswith("for kv in 'ROUTES_DERIVED=242'"):
         idx = i
         break
 block = "\n".join(lines[idx:idx + 4]) if idx is not None else ""
-for kv in ("'ROUTES_DERIVED=241'", "'CALLSITES_DERIVED=200'", "'CALLPATH_DERIVED=195'",
-           "'LEDGER_ROWS=241'", "'COVERED_BY_WEB=195'", "'UNCALLED=46'",
+for kv in ("'ROUTES_DERIVED=242'", "'CALLSITES_DERIVED=201'", "'CALLPATH_DERIVED=196'",
+           "'LEDGER_ROWS=242'", "'COVERED_BY_WEB=196'", "'UNCALLED=46'",
            "'STALE_LINENO=0'", "'BROKEN_EVIDENCE=0'"):
     ok = ok and (kv in block)
 print("LEDGER_SYNC408_OK=1" if ok else "LEDGER_SYNC408_BAD")
@@ -48663,18 +48733,18 @@ for tok in ("confirm_restart", "confirm_gap_pending", "confirm_span_%d_of_%d",
     chk(tok in fam, "buy_family:" + tok)
 chk("def _buy_confirm_note_intent(" in s, "note_intent")
 
-rr = fn("run_round")
+rr = fn("_run_round_one_symbol")
 i_loop = rr.index("for kind in sorted(_PORTED_RULES):")
 i_rec = rr.index("_early_on = bool(PARAMS.get(\"buy_confirm_monotonic_enabled\"))")
 i_append = rr.index("_ported_hits.append((kind, hit, _mode))")
 i_sig = rr.index("signals.append((_hit, _mode))")
 i_gate = rr.index('if _side == "buy" and (sell_hit or _sell_pending or bull):')
 chk(i_loop < i_rec < i_append < i_gate < i_sig, "early_record_order")
-for tok in ("_buy_rec_round", "_buy_confirm_note_intent(", "_ns_confirm_early",
+for tok in ("buy_rec_round", "_buy_confirm_note_intent(", "_ns_confirm_early",
             "_ns_confirm_early_why", "n_shape_confirm_observe_early"):
     chk(tok in rr, "early:" + tok)
-chk(rr.count("_buy_rec_round") >= 5, "dedup_round")
-chk("_buy_rec_round[symbol] = (bool(_rec_ok), str(_rec_why or \"\"))" in rr, "dedup_assign")
+chk(rr.count("buy_rec_round") >= 5, "dedup_round")
+chk("buy_rec_round[symbol] = (bool(_rec_ok), str(_rec_why or \"\"))" in rr, "dedup_assign")
 
 buy_place = fn("_run_round_buy_place")
 chk('if ok:' in buy_place, "ok_branch")
@@ -48784,15 +48854,21 @@ seg = hot[hot.index("RUNTIME_PARAM_KEYS = frozenset(("):hot.index("SHARED_RUNTIM
 for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
             "exec_price_policy_enabled", "exec_price_max_slip_bps",
             "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
-            "exec_price_flash_window_sec"):
+            "exec_price_flash_window_sec",
+            "protective_cost_freeze_enabled", "protective_waterline_enabled",
+            "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+            "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+            "full_scan_batch_symbols", "full_scan_slices_per_tick"):
     chk(key not in seg, "runtime_not_static:" + key)
     chk(key in p, "static_present:" + key)
+chk("legacy_position_codes" not in seg, "runtime_not_legacy_position_codes")
+chk("legacy_position_codes" not in p, "static_not_legacy_position_codes")
 print("CONFIRM409_CONTRACT_OK=1" if ok else "CONFIRM409_CONTRACT_BAD")
 PY
 ) || fail409 "契约/运行态隔离断言脚本异常"
 grep_q 'CONFIRM409_CONTRACT_OK=1' PY409_CONTRACT F || fail409 "契约/运行态隔离断言失败：${PY409_CONTRACT}"
 
-# ⑧ 投递探针随动（23 键 / 阈值 / selftest）
+# ⑧ 投递探针随动（48 键 / 阈值 / selftest）
 CNT409=$((CNT409 + 1))
 PY409_PROBE=$(python3 - <<'PY'
 import re
@@ -48813,28 +48889,32 @@ ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists=2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 40, "keys_count=40")
+    chk(len(keys) == 48, "keys_count=48")
     for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
                 "exec_price_policy_enabled", "exec_price_max_slip_bps",
                 "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
-                "exec_price_flash_window_sec"):
+                "exec_price_flash_window_sec",
+                "protective_cost_freeze_enabled", "protective_waterline_enabled",
+                "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+                "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+                "full_scan_batch_symbols", "full_scan_slices_per_tick"):
         chk(key in keys, "key_list:" + key)
-chk(probe.count("-ge 40") == 2, "ge40_count")
-chk(probe.count("selftest=40") == 2, "selftest40_count")
+chk(probe.count("-ge 48") == 2, "ge48_count")
+chk(probe.count("selftest=48") == 2, "selftest48_count")
 gate = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
-chk('body.count("-ge 40") == 2' in gate, "gate340_ge40")
-chk('body.count("selftest=40") == 2' in gate, "gate340_selftest40")
-chk('probe.count("-ge 40") == 2' in gate, "gate391_ge40")
-chk('probe.count("selftest=40") == 2' in gate, "gate391_selftest40")
+chk('body.count("-ge 48") == 2' in gate, "gate340_ge48")
+chk('body.count("selftest=48") == 2' in gate, "gate340_selftest48")
+chk('probe.count("-ge 48") == 2' in gate, "gate391_ge48")
+chk('probe.count("selftest=48") == 2' in gate, "gate391_selftest48")
 print("CONFIRM409_PROBE23_OK=1" if ok else "CONFIRM409_PROBE23_BAD")
 PY
-) || fail409 "投递探针 23 键断言脚本异常"
-grep_q 'CONFIRM409_PROBE23_OK=1' PY409_PROBE F || fail409 "投递探针 23 键断言失败：${PY409_PROBE}"
+) || fail409 "投递探针 48 键断言脚本异常"
+grep_q 'CONFIRM409_PROBE23_OK=1' PY409_PROBE F || fail409 "投递探针 48 键断言失败：${PY409_PROBE}"
 CNT409=$((CNT409 + 1))
 OUT409_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail409 "§409 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT409_PROBE F || fail409 "§409 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT409_PROBE F || fail409 "§409 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT409_PROBE F || fail409 "§409 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT409_PROBE F || fail409 "§409 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT409_PROBE F || fail409 "§409 投递探针缺 runtime selftest=48"
 
 # ⑨ 行为腿与回归列
 CNT409=$((CNT409 + 1))
@@ -48850,7 +48930,9 @@ PY409_TESTS=$(TZ=UTC python3 -m pytest -q \
 	qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py \
 	qmt_gateway/tests/test_nshape_buy_gates_20261224.py \
 	qmt_gateway/tests/test_rule_matrix_default_off.py \
-	qmt_gateway/tests/test_sell_price_refresh_20261223.py 2>&1) \
+	qmt_gateway/tests/test_sell_price_refresh_20261223.py \
+	qmt_gateway/tests/test_protective_waterline_20261229.py \
+	qmt_gateway/tests/test_report_protective_diag_20261229.py 2>&1) \
 	|| fail409 "§409 行为/回归 pytest 红：$(printf '%s' "${PY409_TESTS:-}" | tail -5 | tr '\n' ' ')"
 grep_q 'passed' PY409_TESTS F || fail409 "§409 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY409_TESTS"; then fail409 "§409 pytest 含 failed"; fi
@@ -48897,7 +48979,7 @@ PY
 grep_q 'MANIFEST409_OK=1' PY409_MAN F || fail409 "gate_sections_manifest.json 缺 409/410 登记"
 
 [ "${B409_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §409 §CONFIRM-WINDOW-MONOTONIC 锁通过（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 投递探针 40 键，累计判定点 ${CNT409}）"
+echo "ok - §409 §CONFIRM-WINDOW-MONOTONIC 锁通过（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 投递探针 48 键，累计判定点 ${CNT409}）"
 echo ""
 
 
@@ -49236,7 +49318,7 @@ PY
 ) || fail410 "§410 负锁断言脚本异常"
 grep_q 'EXEC410_NEG_OK=1' PY410_NEG F || fail410 "§410 负锁断言失败：${PY410_NEG}"
 
-# ⑤ 投递探针：符号探针/5 列校验/23 键/selftest 读数
+# ⑤ 投递探针：符号探针/5 列校验/48 键/selftest 读数
 CNT410=$((CNT410 + 1))
 PY410_PROBE=$(python3 - <<'PY'
 import re
@@ -49272,27 +49354,31 @@ chk('cut -d, -f1' not in probe and 'cut -d, -f2' not in probe and 'cut -d, -f3' 
     "no_hardcoded_3_cols")
 chk("n1=" not in probe and "n2=" not in probe and "n3=" not in probe, "no_n1_n2_n3")
 chk('",".join(str(c) for c in counts)' in probe, "acct_app_joins_counts")
-# 23 键与 selftest。
+# 48 键与 selftest。
 ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists_2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 40, "keys_len_40")
+    chk(len(keys) == 48, "keys_len_48")
     for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
                 "exec_price_policy_enabled", "exec_price_max_slip_bps",
                 "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
-                "exec_price_flash_window_sec"):
+                "exec_price_flash_window_sec",
+                "protective_cost_freeze_enabled", "protective_waterline_enabled",
+                "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+                "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+                "full_scan_batch_symbols", "full_scan_slices_per_tick"):
         chk(key in keys, "keys_has:" + key)
-chk(probe.count("-ge 40") == 2, "ge_40_twice")
-chk(probe.count("selftest=40") == 2, "selftest_40_twice")
+chk(probe.count("-ge 48") == 2, "ge_48_twice")
+chk(probe.count("selftest=48") == 2, "selftest_48_twice")
 chk('carrier_code_symbols "selftest=8"' in probe, "selftest_code_symbols_8")
-chk(probe.count('ok carrier_knobs_base "selftest=40"') == 1
-    and probe.count('ok carrier_knobs_runtime "selftest=40"') == 1, "selftest_knobs_7_rows")
-# §340/§391 随动在 gate 内仍指向 40（==2）。
-chk('body.count("-ge 40") == 2' in gate and 'body.count("selftest=40") == 2' in gate,
-    "gate340_40")
-chk('probe.count("-ge 40") == 2' in gate and 'probe.count("selftest=40") == 2' in gate,
-    "gate391_40")
+chk(probe.count('ok carrier_knobs_base "selftest=48"') == 1
+    and probe.count('ok carrier_knobs_runtime "selftest=48"') == 1, "selftest_knobs_7_rows")
+# §340/§391 随动在 gate 内仍指向 48（==2）。
+chk('body.count("-ge 48") == 2' in gate and 'body.count("selftest=48") == 2' in gate,
+    "gate340_48")
+chk('probe.count("-ge 48") == 2' in gate and 'probe.count("selftest=48") == 2' in gate,
+    "gate391_48")
 print("EXEC410_PROBE_OK=1" if ok else "EXEC410_PROBE_BAD")
 PY
 ) || fail410 "§410 投递探针断言脚本异常"
@@ -49300,8 +49386,8 @@ grep_q 'EXEC410_PROBE_OK=1' PY410_PROBE F || fail410 "§410 投递探针断言�
 CNT410=$((CNT410 + 1))
 OUT410_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail410 "§410 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT410_PROBE F || fail410 "§410 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT410_PROBE F || fail410 "§410 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT410_PROBE F || fail410 "§410 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT410_PROBE F || fail410 "§410 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT410_PROBE F || fail410 "§410 投递探针缺 runtime selftest=48"
 grep_q '_fresh_quote_of=4 _exec_price_at_placement=5' OUT410_PROBE F || fail410 "§410 投递探针 selftest 缺 5 符号 payload"
 
 # ⑥ 行为腿：新策略 + 旧 §400（10 用例，只覆盖 policy=false）+ §402 n_shape + 默认表
@@ -49312,7 +49398,9 @@ PY410_TESTS=$(TZ=UTC python3 -m pytest -q \
 	qmt_gateway/tests/test_exec_price_policy_20261225.py \
 	qmt_gateway/tests/test_sell_price_refresh_20261223.py \
 	qmt_gateway/tests/test_nshape_buy_gates_20261224.py \
-	qmt_gateway/tests/test_rule_matrix_default_off.py 2>&1) \
+	qmt_gateway/tests/test_rule_matrix_default_off.py \
+	qmt_gateway/tests/test_protective_waterline_20261229.py \
+	qmt_gateway/tests/test_report_protective_diag_20261229.py 2>&1) \
 	|| fail410 "§410 行为/回归 pytest 红：$(printf '%s' "${PY410_TESTS:-}" | tail -5 | tr '\n' ' ')"
 grep_q 'passed' PY410_TESTS F || fail410 "§410 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY410_TESTS"; then fail410 "§410 pytest 含 failed"; fi
@@ -49405,7 +49493,7 @@ PY
 grep_q 'EXEC410_DOCS_OK=1' PY410_DOCS F || fail410 "§410 文档/自指/登记断言失败：${PY410_DOCS}"
 
 [ "${B410_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §410 §EXEC-PRICE-POLICY 锁通过（三价分离 / 发单时点重算 / 盘口锚+滑点帽+插针保护 / T 三动作 / 40 键探针，累计判定点 ${CNT410}）"
+echo "ok - §410 §EXEC-PRICE-POLICY 锁通过（三价分离 / 发单时点重算 / 盘口锚+滑点帽+插针保护 / T 三动作 / 48 键探针，累计判定点 ${CNT410}）"
 echo ""
 
 echo "==> 411 §READYZ-SEMANTICS（进程就绪=db&&market / gateway 仅观测 / 5 键契约 / 部署探针）..."
@@ -50310,7 +50398,7 @@ PY416_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY416_T F || fail416 "§416 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY416_T"; then fail416 "§416 pytest 含 failed"; fi
 
-# ⑥ 投递探针随动（40 键 / selftest=40 / 5 符号与 5 列不动）
+# ⑥ 投递探针随动（48 键 / selftest=48 / 5 符号与 5 列不动）
 CNT416=$((CNT416 + 1))
 PY416_PROBE=$(python3 - <<'PY'
 import re
@@ -50331,7 +50419,7 @@ ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists_2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 40, "keys_len_40")
+    chk(len(keys) == 48, "keys_len_48")
     for key in ("fuyao_meta_enabled", "fuyao_meta_max_age_days",
                 "fuyao_buckets_enabled", "fuyao_buckets_max_age_days",
                 "fuyao_buckets_min_coverage_pct",
@@ -50342,8 +50430,8 @@ for m in ms:
                 "fuyao_hotlist_enabled", "fuyao_hotlist_max_age_days",
                 "fuyao_hotlist_bands"):
         chk(key in keys, "probe_key:" + key)
-chk(probe.count("-ge 40") == 2, "ge_40_twice")
-chk(probe.count("selftest=40") == 2, "selftest_40_twice")
+chk(probe.count("-ge 48") == 2, "ge_48_twice")
+chk(probe.count("selftest=48") == 2, "selftest_48_twice")
 chk('ok carrier_code_symbols "selftest=8"' in probe, "code_symbols_8")
 chk('SYMS = ("size_unknown", "mdelta", "pmrel", "_fresh_quote_of", "_exec_price_at_placement")' in probe,
     "syms_5_unchanged")
@@ -50355,8 +50443,8 @@ grep_q 'FUYAO416_PROBE_OK=1' PY416_PROBE F || fail416 "§416 投递探针断言�
 CNT416=$((CNT416 + 1))
 OUT416_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail416 "§416 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT416_PROBE F || fail416 "§416 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT416_PROBE F || fail416 "§416 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT416_PROBE F || fail416 "§416 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT416_PROBE F || fail416 "§416 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT416_PROBE F || fail416 "§416 投递探针缺 runtime selftest=48"
 
 # ⑦ 文档/自指/登记
 CNT416=$((CNT416 + 1))
@@ -50672,12 +50760,12 @@ PY417_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY417_T F || fail417 "§417 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY417_T"; then fail417 "§417 pytest 含 failed"; fi
 
-# ⑤ 投递探针随动（40 键）
+# ⑤ 投递探针随动（48 键）
 CNT417=$((CNT417 + 1))
 OUT417_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail417 "§417 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT417_PROBE F || fail417 "§417 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT417_PROBE F || fail417 "§417 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT417_PROBE F || fail417 "§417 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT417_PROBE F || fail417 "§417 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT417_PROBE F || fail417 "§417 投递探针缺 runtime selftest=48"
 
 # ⑥ 文档/自指/登记
 CNT417=$((CNT417 + 1))
@@ -50905,12 +50993,12 @@ PY418_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY418_T F || fail418 "§418 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY418_T"; then fail418 "§418 pytest 含 failed"; fi
 
-# ⑤ 投递探针随动（40 键）
+# ⑤ 投递探针随动（48 键）
 CNT418=$((CNT418 + 1))
 OUT418_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail418 "§418 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT418_PROBE F || fail418 "§418 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT418_PROBE F || fail418 "§418 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT418_PROBE F || fail418 "§418 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT418_PROBE F || fail418 "§418 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT418_PROBE F || fail418 "§418 投递探针缺 runtime selftest=48"
 
 # ⑥ 文档/自指/登记
 CNT418=$((CNT418 + 1))
@@ -51187,12 +51275,12 @@ PY419_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY419_T F || fail419 "§419 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY419_T"; then fail419 "§419 pytest 含 failed"; fi
 
-# ⑥ 投递探针随动（40 键）+ derive --check
+# ⑥ 投递探针随动（48 键）+ derive --check
 CNT419=$((CNT419 + 1))
 OUT419_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail419 "§419 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT419_PROBE F || fail419 "§419 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT419_PROBE F || fail419 "§419 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT419_PROBE F || fail419 "§419 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT419_PROBE F || fail419 "§419 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT419_PROBE F || fail419 "§419 投递探针缺 runtime selftest=48"
 CNT419=$((CNT419 + 1))
 DER419_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail419 "§419 derive --check 非零退出"
 for pat in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0 none' 'DERIVE_CHANGED_TOTAL=0' 'orphan=0'; do
@@ -52250,8 +52338,8 @@ probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8"
 ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "probe_keys_lists_2")
 for m in ms:
-    chk(len(re.findall(r"'([^']+)'", m)) == 40, "probe_keys_40")
-chk(probe.count("-ge 40") == 2 and probe.count("selftest=40") == 2, "probe_40_literals")
+    chk(len(re.findall(r"'([^']+)'", m)) == 48, "probe_keys_48")
+chk(probe.count("-ge 48") == 2 and probe.count("selftest=48") == 2, "probe_48_literals")
 chk('ok carrier_code_symbols "selftest=8"' in probe, "code_symbols_8")
 chk('SYMS = ("size_unknown", "mdelta", "pmrel", "_fresh_quote_of", "_exec_price_at_placement")' in probe, "syms_5")
 chk('[ "${nf:-0}" = "5" ] || ok_app=0' in probe, "acct_app_5_cols")
@@ -52296,12 +52384,12 @@ N435_R=$(TZ=UTC go test ./internal/research -list 'Shadow' 2>&1 | grep -c '^Test
 TZ=UTC go test ./internal/research -run 'Shadow' -count=1 >"${TMPDIR:-/tmp}/gate435_r.log" 2>&1 \
 	|| { cat "${TMPDIR:-/tmp}/gate435_r.log"; fail435 "§435 research shadow 行为测试红"; }
 
-# ⑤ 投递只读自检（pass=7 fail=0 + 两行 selftest=40）
+# ⑤ 投递只读自检（pass=7 fail=0 + 两行 selftest=48）
 CNT435=$((CNT435 + 1))
 OUT435_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail435 "§435 投递探针 selftest 非零退出"
 grep_q 'pass=7 fail=0' OUT435_PROBE F || fail435 "§435 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=40' OUT435_PROBE F || fail435 "§435 投递探针缺 base selftest=40"
-grep_q 'PASS|carrier_knobs_runtime|selftest=40' OUT435_PROBE F || fail435 "§435 投递探针缺 runtime selftest=40"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT435_PROBE F || fail435 "§435 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT435_PROBE F || fail435 "§435 投递探针缺 runtime selftest=48"
 
 # ⑥ 文档 token 只增不删锁
 CNT435=$((CNT435 + 1))
@@ -52580,7 +52668,7 @@ dv = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
 chk("FUYAO_KEYS" in dv, "derive_fuyao_keys")
 chk("FACTOR_TABLE_KEYS" in dv, "derive_factor_table_keys")
 vd = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
-chk("40" in vd and "selftest" in vd, "delivery_probe_40")
+chk("48" in vd and "selftest" in vd, "delivery_probe_48")
 print("KNOBS439_OK=1" if ok else "KNOBS439_BAD")
 PY
 ) || fail439 "§439 源码/参数断言脚本异常"
@@ -52636,7 +52724,7 @@ GO439_LIST=$(go test -list '^TestCarrierFuyao' ./internal/config 2>/dev/null | g
 go test -count=1 ./internal/config -run TestCarrierFuyao >/tmp/b439_go.log 2>&1 || { tail -30 /tmp/b439_go.log; fail439 "§439 internal/config Fuyao 测试红"; }
 python3 -m pytest qmt_gateway/tests/test_fuyao_stage3_bands_20261227.py qmt_gateway/tests/test_rule_matrix_default_off.py -q >/tmp/b439_py.log 2>&1 || { tail -30 /tmp/b439_py.log; fail439 "§439 pytest 失败"; }
 OUT439_P=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail439 "§439 探针 selftest 红"
-grep_q 'selftest=40' OUT439_P F || fail439 "§439 探针缺 selftest=40"
+grep_q 'selftest=48' OUT439_P F || fail439 "§439 探针缺 selftest=48"
 [ "${B439_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §439 §FUYAO-BAND-APPROVALS-NEWS-LIMIT-HOT 锁通过（fail-closed 基线：方向已批、精确值/证据待 owner 落盘；累计判定点 ${CNT439}）"
 echo ""
@@ -53070,7 +53158,7 @@ OUT446_S=$(python3 scripts/sync_strategy_switches.py --check 2>&1) || fail446 "�
 grep_q 'SYNC_RESULT=OK' OUT446_S F || fail446 "§446 F5 sync 缺 SYNC_RESULT=OK"
 OUT446_P=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail446 "§446 F5 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT446_P F || fail446 "§446 F5 探针缺 pass=7 fail=0"
-grep_q 'selftest=40' OUT446_P F || fail446 "§446 F5 探针缺 selftest=40"
+grep_q 'selftest=48' OUT446_P F || fail446 "§446 F5 探针缺 selftest=48"
 OUT446_B=$(python3 scripts/build_local_executor.py 2>&1) || fail446 "§446 F5 载体构建闸红"
 grep_q 'BUILD_RESULT=OK' OUT446_B F || fail446 "§446 F5 缺 BUILD_RESULT=OK"
 grep_q 'BUILD_GATES gates=10 all_passed=1' OUT446_B F || fail446 "§446 F5 10 闸未全过"
@@ -53190,8 +53278,8 @@ for bad in ("sell_risk_rearm_enabled", "sell_risk_rearm_cooldown_sec",
             "_risk_rearm_codes", "_risk_rearm_evidence"):
     assert bad not in src, "§449 A3 2B rejected key found: " + bad
 raw = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
-assert raw.count("selftest=40") == 2, "§449 A3 probe selftest=40 anchors drift"
-assert raw.count("-ge 40") >= 1, "§449 A3 probe -ge 40 anchor missing"
+assert raw.count("selftest=48") == 2, "§449 A3 probe selftest=48 anchors drift"
+assert raw.count("-ge 48") >= 1, "§449 A3 probe -ge 48 anchor missing"
 assert "sell_risk_rearm" not in raw, "§449 A3 2B rejected key leaked into probe"
 print("SELLHIT449_OK=1")
 PY
@@ -53236,6 +53324,20 @@ for tok in ("def _daily_bars_fetch(", "def _daily_bars_rows_from_payload(",
             'PARAMS.get("daily_bars_upload_enabled") is not True',
             "DAILY_BARS_FAIL", "DAILY_BARS_PUMP"):
     assert tok in st, "§450 A1 strategy missing " + tok
+rr = st[st.index("def run_round("):]
+i_not = rr.index("if not allowed:")
+i_reason = rr.index('summary["reason"] = why', i_not)
+early = rr[i_not:i_reason]
+for tok in ("_pump_legacy_downloads(ContextInfo)",
+            'if why == "outside_trading_session":',
+            "_minute_bars_pump(ContextInfo, moment)",
+            "_daily_bars_pump(ContextInfo, moment)"):
+    assert tok in early, "§450 A1 early branch missing " + tok
+assert early.index("_minute_bars_pump(ContextInfo, moment)") < early.index("_daily_bars_pump(ContextInfo, moment)")
+for bad in ("passorder(", "cancel("):
+    assert bad not in early, "§450 A1 early branch forbidden " + bad
+assert early.count('if why == "outside_trading_session":') == 1
+assert "allowed, why = _trade_session_ok(moment)" in rr and "return summary" in rr
 up = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
 for tok in ("DAILY_BARS_TYPE", "DAILY_BARS_MARK", "DAILY_BARS_CURSOR_NAME",
             "DAILY_BARS_OUTBOX_NAME", "_parse_daily_bars_line",
@@ -53616,6 +53718,926 @@ grep_q 'AUDIT_OK' OUT455_L F || fail455 "§455 A6 假锁审计缺 AUDIT_OK"
 CNT455=$((CNT455 + 1))
 [ "${B455_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §455 §BACKTEST-JOB-T-OOS-LABEL 锁通过（累计判定点 ${CNT455}）"
+echo ""
+
+# ── 459. §BT-TIEBREAK-DETERMINISM（并列分确定性 / 缓存指纹失效 / 云端收口协同）──
+echo "==> 459 §BT-TIEBREAK-DETERMINISM（evalEvent tie-break / ruleFP 版本盐 / 租约接管）..."
+CNT459=0
+B459_FAILED=0
+fail459() {
+    echo "--- FAIL: §459 $*"
+    B459_FAILED=1
+}
+CNT459=$((CNT459 + 1))
+grep -qF 'return cands[i].code < cands[j].code' internal/backtest/chain.go || fail459 "§459 A1 缺 code 次级排序"
+grep -qF 'bt_tiebreak_v=1' internal/backtest/chain.go || fail459 "§459 A2 缺 ruleFP 版本盐"
+grep -qF 'return hits[j].industry' internal/backtest/events.go || fail459 "§459 A3 事件并列未定序"
+grep -qF 'return evs[i].Date' internal/backtest/report.go || fail459 "§459 A3 报告并列未定序"
+CNT459=$((CNT459 + 1))
+PY459_A=$(python3 - <<'PY'
+import re
+from pathlib import Path
+chain = Path("internal/backtest/chain.go").read_text(encoding="utf-8")
+def fn(src, name):
+    m = re.search(r"^func\s+(?:\([^)]*\)\s+)?" + re.escape(name) + r"\(", src, re.M)
+    assert m, "missing func " + name
+    rest = src[m.end():]
+    end = rest.find("\n}\n")
+    assert end >= 0, "unterminated func " + name
+    return rest[:end]
+def sort_body(src, marker):
+    assert marker in src, "missing " + marker
+    rest = src.split(marker, 1)[1]
+    end = rest.find("\n\t})")
+    if end < 0:
+        end = rest.find("\n\t\t})")
+    assert end >= 0, "unterminated sort comparator for " + marker
+    return rest[:end]
+ev = fn(chain, "evalEvent")
+cmp_block = sort_body(ev, "sort.Slice(cands, func(i, j int) bool {")
+assert "cands[i].score > cands[j].score" in cmp_block, "A1 score order missing"
+assert "cands[i].code < cands[j].code" in cmp_block, "A1 code tie-break missing"
+assert "sort.SliceStable" not in ev, "A1 forbidden SliceStable"
+fp = fn(chain, "Fingerprint")
+assert "bt_tiebreak_v=1" in fp, "A2 salt missing"
+for tok in ("sort.Strings(factors)", "sort.Strings(keys)", "fnv.New64a()"):
+    assert tok in fp, "A2 canonicalization broken: " + tok
+evs = fn(Path("internal/backtest/events.go").read_text(encoding="utf-8"), "SynthesizeEvents")
+evs_cmp = sort_body(evs, "sort.Slice(hits, func(j, k int) bool {")
+assert "hits[j].count > hits[k].count" in evs_cmp and "hits[j].industry < hits[k].industry" in evs_cmp, "A3 events"
+rep = Path("internal/backtest/report.go").read_text(encoding="utf-8")
+rpt = sort_body(rep, "sort.Slice(evs, func(i, j int) bool {")
+assert "evs[i].Mean5 > evs[j].Mean5" in rpt and "evs[i].Date < evs[j].Date" in rpt and "evs[i].Industry < evs[j].Industry" in rpt, "A3 report"
+print("BT_TIEBREAK_STATIC_OK=1")
+PY
+) || fail459 "§459 A1-A3 静态解析异常"
+grep_q 'BT_TIEBREAK_STATIC_OK=1' PY459_A F || fail459 "§459 A1-A3 静态断言失败：${PY459_A}"
+CNT459=$((CNT459 + 1))
+for CASE in TestEvalEventTieBreakDeterministic TestEvalEventScoreDominatesTieBreak \
+            TestSignalRuleFingerprintTieBreakSalt TestRunChainTieBreakCacheInvalidation \
+            TestSynthesizeEventsDeterministicOnCountTie TestBacktestReportDeterministicOnMeanTie; do
+  N459_GO=$(TZ=UTC go test ./internal/backtest -list "^${CASE}$" 2>&1 | grep -c '^Test' || true)
+  [ "${N459_GO:-0}" = "1" ] || fail459 "§459 A4-A6 缺用例 ${CASE}（实得 ${N459_GO:-0}）"
+  TZ=UTC go test -count=1 ./internal/backtest -run "^${CASE}$" >/tmp/b459_${CASE}.log 2>&1 \
+    || { tail -30 /tmp/b459_${CASE}.log; fail459 "§459 A4-A6 用例红 ${CASE}"; }
+done
+CNT459=$((CNT459 + 1))
+PY459_B=$(python3 - <<'PY'
+from pathlib import Path
+p = Path("deploy/gz-ubuntu/scripts/adj_rebill_distributed_gz.py")
+imp = Path("scripts/import_admin_proof_gz.py")
+common = Path("scripts/adj_rebill_common.py")
+assert p.is_file() and imp.is_file() and common.is_file(), "B1 missing distributed driver/importer/common"
+def code(path):
+    return "\n".join(l for l in path.read_text(encoding="utf-8").splitlines()
+                     if not l.lstrip().startswith("#"))
+d, m, c = code(p), code(imp), code(common)
+assert "def proof_ok(" in c and "b4_audit_run_id" in c, "B1 common proof_ok missing"
+assert c.count("b4_status") >= 1 and "adj_rebill_common" in d and "adj_rebill_common" in m, "B1 single-source import broken"
+for tok in ("proof_ok", "heartbeat_at", "claimed_at", "HEARTBEAT_SEC", "TTL", "BATCH_DEADLINE", "cntime.Now()", "trade_cal", "NightlyEligible"):
+    assert tok in d, "B2-B4 driver missing " + tok
+for tok in ("BEGIN IMMEDIATE", "proof_ok", "b4_audit_run_id", "rule_fp", "manifest.commit", "LATE_PROOF_IGNORED", "ROLLBACK"):
+    assert tok in m, "B5-B6 importer missing " + tok
+print("DISTRIBUTED_STATIC_OK=1")
+PY
+) || fail459 "§459 B1-B6 静态解析异常"
+grep_q 'DISTRIBUTED_STATIC_OK=1' PY459_B F || fail459 "§459 B1-B6 静态断言失败：${PY459_B}"
+CNT459=$((CNT459 + 1))
+OUT459_PY=$(TMPDIR=~/qmtpytest python3 -m pytest scripts/tests/test_adj_rebill_distributed_20261228.py -q 2>&1) \
+  || { printf '%s\n' "$OUT459_PY" | tail -30; fail459 "§459 B3/B5/B6 协同收口单测红"; }
+grep_q 'passed' OUT459_PY F || fail459 "§459 B3/B5/B6 pytest 输出缺 passed"
+if echo "$OUT459_PY" | grep -qE '[0-9]+ failed'; then fail459 "§459 B3/B5/B6 pytest 含 failed"; fi
+CNT459=$((CNT459 + 1))
+OUT459_FMT=$(gofmt -l internal/backtest/chain.go internal/backtest/events.go internal/backtest/report.go internal/backtest/chain_tiebreak_test.go 2>&1) \
+  || fail459 "§459 C4 gofmt 异常"
+[ -z "$OUT459_FMT" ] || fail459 "§459 C4 gofmt 未格式化：${OUT459_FMT}"
+TZ=UTC go test -count=1 ./internal/backtest >/tmp/b459_pkg.log 2>&1 \
+  || { tail -30 /tmp/b459_pkg.log; fail459 "§459 A1-A6 整包回归红"; }
+CNT459=$((CNT459 + 1))
+OUT459_SIZE=$(bash scripts/check_code_size.sh 2>&1) || fail459 "§459 C4 代码规模红"
+grep_q 'CODE_SIZE_OK' OUT459_SIZE F || fail459 "§459 C4 缺 CODE_SIZE_OK"
+OUT459_LEDGER=$(python3 scripts/contract_ledger_check.py 2>&1) || fail459 "§459 C4 契约台账红"
+grep_q 'LEDGER_CHECK=GREEN' OUT459_LEDGER F || fail459 "§459 C4 契约台账非绿"
+OUT459_CMT=$(node scripts/check_comments.js 2>&1) || fail459 "§459 C4 注释闸红"
+TZ=UTC go test ./internal/commentcheck/ -count=1 >/tmp/b459_cmt_go.log 2>&1 \
+  || { tail -20 /tmp/b459_cmt_go.log; fail459 "§459 C4 Go 注释闸红"; }
+OUT459_META=$(python3 scripts/gate_meta_selfcheck.py --start 369 2>&1) || fail459 "§459 C2 元自检红"
+grep_q 'GATE_META_OK' OUT459_META F || fail459 "§459 C2 缺 GATE_META_OK"
+OUT459_MAN=$(python3 scripts/gate_sections.py check scripts/verify_changes.sh 2>&1) || fail459 "§459 C3 manifest 校验红"
+grep_q 'CHECK_MANIFEST_BAD[[:space:]]+0' OUT459_MAN || fail459 "§459 C3 manifest 异常"
+grep_q 'CHECK[[:space:]]+OK' OUT459_MAN || fail459 "§459 C3 缺 CHECK OK"
+OUT459_L=$(python3 scripts/audit_gate_locks.py 459 459 2>&1) || fail459 "§459 C2 假锁审计红"
+grep_q 'AUDIT_OK' OUT459_L F || fail459 "§459 C2 假锁审计缺 AUDIT_OK"
+CNT459=$((CNT459 + 1))
+[ "${B459_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §459 §BT-TIEBREAK-DETERMINISM 锁通过（累计判定点 ${CNT459}）"
+echo ""
+
+# ── 460. §SHADOW-ARM-TRANSITION（已应用 legacy live → 条目级 shadow 显式人工转换）──
+echo "==> 460 §SHADOW-ARM-TRANSITION（409 冲突保留 / 显式转换 / 统计保留 / 载体同步）..."
+CNT460=0
+B460_FAILED=0
+fail460() {
+    echo "--- FAIL: §460 $*"
+    B460_FAILED=1
+}
+CNT460=$((CNT460 + 1))
+PY460_A=$(python3 - <<'PY'
+import re
+from pathlib import Path
+ap = Path("internal/research/apply.go").read_text(encoding="utf-8")
+al = Path("internal/research/approval.go").read_text(encoding="utf-8")
+sr = Path("internal/server/research.go").read_text(encoding="utf-8")
+t = Path("internal/research/approval_shadow_test.go").read_text(encoding="utf-8")
+def code(s):
+    return "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("//"))
+apc, alc, src, tc = code(ap), code(al), code(sr), code(t)
+assert "ErrRuleArmConflict" in apc and "func effectiveFactorArm(" in apc, "D1 conflict guard weakened"
+assert "TestApplyFactorRuleWithBasisAndArmConflict" in tc, "D1 §436 conflict test removed"
+fn = re.search(r"^func\s+TransitionFactorArm\(", alc, re.M)
+assert fn, "D2 missing TransitionFactorArm"
+body = alc[fn.end():]
+end = body.find("\n}\n")
+assert end >= 0, "D2 unterminated TransitionFactorArm"
+body = body[:end]
+for tok in ("ErrRuleArmManualOnly", "ErrRuleArmFactorOnly", "CandID", "adj_basis", "shadow", "opslog.Audit", "EnqueueSwitchSync"):
+    assert tok in body, "D2-D4 missing " + tok
+assert "/api/research/candidates/{id}/arm" in src or "/arm" in src, "D2 route missing"
+assert "Shadow || e.RuleArm == \"shadow\"" in apc, "D5 live exclusion weakened"
+print("SHADOW_TRANSITION_STATIC_OK=1")
+PY
+) || fail460 "§460 D1-D5 静态解析异常"
+grep_q 'SHADOW_TRANSITION_STATIC_OK=1' PY460_A F || fail460 "§460 D1-D5 静态断言失败：${PY460_A}"
+CNT460=$((CNT460 + 1))
+for CASE in TestTransitionFactorArmLegacyLiveToShadow TestTransitionFactorArmRejectsStaleBasisAndArmMismatch \
+            TestTransitionFactorArmIdempotent TestResearchApproveArmTransition409Vs200; do
+  N460_GO=$(TZ=UTC go test ./internal/research ./internal/server -list "^${CASE}$" 2>&1 | grep -c '^Test' || true)
+  [ "${N460_GO:-0}" = "1" ] || fail460 "§460 D7 缺用例 ${CASE}（实得 ${N460_GO:-0}）"
+  TZ=UTC go test -count=1 ./internal/research ./internal/server -run "^${CASE}$" >/tmp/b460_${CASE}.log 2>&1 \
+    || { tail -30 /tmp/b460_${CASE}.log; fail460 "§460 D7 用例红 ${CASE}"; }
+done
+CNT460=$((CNT460 + 1))
+( cd web && npm test -- research_arm_transition ) >/tmp/b460_web.log 2>&1 \
+  || { tail -30 /tmp/b460_web.log; fail460 "§460 D6 前端转换契约测试红"; }
+CNT460=$((CNT460 + 1))
+PY460_KEEP=$(python3 - <<'PY'
+import json
+from pathlib import Path
+pr = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
+assert len(pr["factor_rules"]) == 47, "D4 §436 factor_rules 47 基线漂移"
+assert "rule_arm" in Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8"), "D5 box override missing"
+print("SHADOW_TRANSITION_KEEP_OK=1")
+PY
+) || fail460 "§460 D4-D5 基线解析异常"
+grep_q 'SHADOW_TRANSITION_KEEP_OK=1' PY460_KEEP F || fail460 "§460 D4-D5 基线漂移：${PY460_KEEP}"
+CNT460=$((CNT460 + 1))
+OUT460_FMT=$(gofmt -l internal/research/apply.go internal/research/approval.go internal/server/research.go 2>&1) \
+  || fail460 "§460 gofmt 异常"
+[ -z "$OUT460_FMT" ] || fail460 "§460 gofmt 未格式化：${OUT460_FMT}"
+OUT460_META=$(python3 scripts/gate_meta_selfcheck.py --start 369 2>&1) || fail460 "§460 元自检红"
+grep_q 'GATE_META_OK' OUT460_META F || fail460 "§460 缺 GATE_META_OK"
+OUT460_MAN=$(python3 scripts/gate_sections.py check scripts/verify_changes.sh 2>&1) || fail460 "§460 manifest 校验红"
+grep_q 'CHECK_MANIFEST_BAD[[:space:]]+0' OUT460_MAN || fail460 "§460 manifest 异常"
+grep_q 'CHECK[[:space:]]+OK' OUT460_MAN || fail460 "§460 缺 CHECK OK"
+OUT460_L=$(python3 scripts/audit_gate_locks.py 460 460 2>&1) || fail460 "§460 假锁审计红"
+grep_q 'AUDIT_OK' OUT460_L F || fail460 "§460 假锁审计缺 AUDIT_OK"
+CNT460=$((CNT460 + 1))
+[ "${B460_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §460 §SHADOW-ARM-TRANSITION 锁通过（累计判定点 ${CNT460}）"
+echo ""
+
+
+# ── 456. §PROTECTIVE-WATERLINE（水上/水下保护卖：成本冻结/水位否决/fresh 复核/高频通道；静态键 40→48）──
+echo "==> 456 §PROTECTIVE-WATERLINE（水上/水下保护卖：成本冻结/水位否决/fresh 复核/高频通道；静态键 40→48）..."
+CNT456=0
+B456_FAILED=0
+fail456() {
+    echo "  FAIL §456: $*"
+    B456_FAILED=1
+}
+
+# ① Go 真源八键 + 运行态隔离
+CNT456=$((CNT456 + 1))
+PY456_GO=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+knob = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
+defs = {
+    "carrierProtectiveCostFreezeEnabled": "true",
+    "carrierProtectiveWaterlineEnabled": "true",
+    "carrierProtectiveFreshRecheckEnabled": "true",
+    "carrierProtectiveHeldFreshTickEnabled": "true",
+    "carrierHeldProtectChannelEnabled": "true",
+    "carrierHeldProtectPollIntervalSec": "2.0",
+    "carrierFullScanBatchSymbols": "120",
+    "carrierFullScanSlicesPerTick": "1",
+}
+for name, val in defs.items():
+    chk(re.search(r"\b%s\s*=\s*%s\b" % (re.escape(name), re.escape(val)), knob) is not None,
+        "knob_def:" + name)
+for acc in ("CarrierProtectiveCostFreezeEnabled", "CarrierProtectiveWaterlineEnabled",
+            "CarrierProtectiveFreshRecheckEnabled", "CarrierProtectiveHeldFreshTickEnabled",
+            "CarrierHeldProtectChannelEnabled", "CarrierHeldProtectPollIntervalSec",
+            "CarrierFullScanBatchSymbols", "CarrierFullScanSlicesPerTick"):
+    chk(("func %s()" % acc) in knob, "knob_accessor:" + acc)
+hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+rt = hot[hot.index("RUNTIME_PARAM_KEYS = frozenset(("):hot.index("SHARED_RUNTIME_KEYS = frozenset((")]
+sh = hot[hot.index("SHARED_RUNTIME_KEYS = frozenset(("):hot.index("ACCOUNT_RUNTIME_KEYS = frozenset(")]
+for key in ("protective_cost_freeze_enabled", "protective_waterline_enabled",
+            "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+            "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+            "full_scan_batch_symbols", "full_scan_slices_per_tick", "legacy_position_codes"):
+    chk(key not in rt, "runtime_forbidden:" + key)
+    chk(key not in sh, "shared_runtime_forbidden:" + key)
+print("PROTECTIVE456_GO_OK=1" if ok else "PROTECTIVE456_GO_BAD")
+PY
+) || fail456 "① Go 真源/运行态隔离断言脚本异常"
+grep_q 'PROTECTIVE456_GO_OK=1' PY456_GO F || fail456 "① Go 真源八键/运行态隔离失败：${PY456_GO}"
+
+# ② derive 三处 + JSON + baked + RETIRED 负锁
+CNT456=$((CNT456 + 1))
+PY456_CHAIN=$(python3 - <<'PY'
+import ast
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+keys = ("protective_cost_freeze_enabled", "protective_waterline_enabled",
+        "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+        "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+        "full_scan_batch_symbols", "full_scan_slices_per_tick")
+accs = ("CarrierProtectiveCostFreezeEnabled", "CarrierProtectiveWaterlineEnabled",
+        "CarrierProtectiveFreshRecheckEnabled", "CarrierProtectiveHeldFreshTickEnabled",
+        "CarrierHeldProtectChannelEnabled", "CarrierHeldProtectPollIntervalSec",
+        "CarrierFullScanBatchSymbols", "CarrierFullScanSlicesPerTick")
+main = Path("cmd/derive_carrier_params/main.go").read_text(encoding="utf-8")
+for key in keys:
+    chk(('c.put("%s"' % key) in main, "main_put:" + key)
+for acc in accs:
+    chk(("config.%s()" % acc) in main, "main_acc:" + acc)
+py = Path("scripts/derive_carrier_params.py").read_text(encoding="utf-8")
+for key in keys:
+    chk(('("%s", ("%s",), None)' % (key, key)) in py, "py_map:" + key)
+bool_keys = keys[:5]
+num_expect = {"held_protect_poll_interval_sec": 2.0,
+              "full_scan_batch_symbols": 120,
+              "full_scan_slices_per_tick": 1}
+raw = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+params = raw.get("params", {})
+for key in bool_keys:
+    chk(key in params and params[key] is True, "json_bool:" + key)
+for key, val in num_expect.items():
+    chk(key in params and type(params[key]) is not bool and float(params[key]) == float(val),
+        "json_num:" + key)
+tree = ast.parse(Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8"))
+baked = None
+for node in tree.body:
+    if (isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "PARAMS" for t in node.targets)):
+        baked = ast.literal_eval(node.value)
+if not isinstance(baked, dict):
+    chk(False, "baked_missing")
+else:
+    for key in bool_keys:
+        chk(key in baked and baked[key] is True, "baked_bool:" + key)
+    for key, val in num_expect.items():
+        chk(key in baked and type(baked[key]) is not bool and float(baked[key]) == float(val),
+            "baked_num:" + key)
+hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
+ret = hot[hot.index("RETIRED_PARAM_KEYS = frozenset(("):hot.index("def merge_static_params(")]
+for key in keys:
+    chk(key not in ret, "retired:" + key)
+print("PROTECTIVE456_CHAIN_OK=1" if ok else "PROTECTIVE456_CHAIN_BAD")
+PY
+) || fail456 "② 派生三处+JSON+baked 断言脚本异常"
+grep_q 'PROTECTIVE456_CHAIN_OK=1' PY456_CHAIN F || fail456 "② 派生三处/JSON/baked 失败：${PY456_CHAIN}"
+
+# ③ derive --check 五读数
+CNT456=$((CNT456 + 1))
+OUT456_DERIVE=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail456 "③ derive --check 非零"
+grep_q 'DERIVE_RESULT=OK' OUT456_DERIVE F || fail456 "③ 缺 DERIVE_RESULT=OK"
+grep_q 'DERIVE_CHANGED_TOTAL=0' OUT456_DERIVE F || fail456 "③ DERIVE_CHANGED_TOTAL 非 0"
+grep_q 'DERIVE_UNHOUSED=0 none' OUT456_DERIVE F || fail456 "③ DERIVE_UNHOUSED 非 0 none"
+grep_q 'DERIVE_DEFAULTS_TABLE_CHECKED=0' OUT456_DERIVE F || fail456 "③ DEFAULTS_TABLE_CHECKED 非 0"
+grep_q 'DERIVE_NOT_IN_FILE=0' OUT456_DERIVE F || fail456 "③ NOT_IN_FILE 非 0"
+grep_q 'DERIVE_SUMMARY.*orphan=0' OUT456_DERIVE || fail456 "③ SUMMARY orphan 非 0"
+if grep_q 'DERIVE_KNOBS_SHORT' OUT456_DERIVE; then fail456 "③ 出现 DERIVE_KNOBS_SHORT"; fi
+
+# ④ 规则层源码锚 + 老仓负锁 + G5/ASCII 构建
+CNT456=$((CNT456 + 1))
+PY456_RULES=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+le = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+
+
+def fn(name):
+    i = le.index("def %s(" % name)
+    j = le.find("\ndef ", i + 1)
+    return le[i:j if j >= 0 else len(le)]
+
+
+chk("def _protective_cost(params, ctx):" in le, "def_cost")
+chk("def _protective_waterline_veto(params, ctx, cost, last, line_price):" in le, "def_veto")
+cost = fn("_protective_cost")
+veto = fn("_protective_waterline_veto")
+chk("_legacy_position" not in cost and "_legacy_position" not in veto, "legacy_in_new_helpers")
+chk('params.get("protective_cost_freeze_enabled")' in cost, "cost_gate")
+chk('params["zero_amount"]' in cost, "cost_zero_num")
+chk('params["zero_amount"]' in veto and 'params.get("sell_confirm_reset_buffer_pct")' in veto, "veto_params")
+chk('params["pct_scale"]' in veto, "veto_pct_scale")
+for name in ("rule_stop_loss", "rule_reduce_position"):
+    body = fn(name)
+    chk("_protective_cost(" in body, name + "_cost_call")
+    chk("_protective_waterline_veto(" in body, name + "_veto_call")
+rsl = fn("rule_stop_loss")
+for tok in ("_stop_probe_guard(", 'ctx["_stop_guard_reason"] = "stop_loss_probe"',
+            'if not params.get("sell_confirm_monotonic_enabled"):',
+            'if params.get("protective_waterline_enabled"):'):
+    chk(tok in rsl, "stop_loss_token:" + tok)
+for bad in ("_legacy_position", "_legacy_bare", "legacy_position_codes"):
+    chk(bad not in le, "legacy_token_in_rule:" + bad)
+print("PROTECTIVE456_RULES_OK=1" if ok else "PROTECTIVE456_RULES_BAD")
+PY
+) || fail456 "④ 规则层源码断言脚本异常"
+grep_q 'PROTECTIVE456_RULES_OK=1' PY456_RULES F || fail456 "④ 规则层源码锚/老仓负锁失败：${PY456_RULES}"
+CNT456=$((CNT456 + 1))
+DIR456=$(mktemp -d /tmp/gate456-build-XXXXXX)
+OUT456_BUILD=$(python3 scripts/build_local_executor.py --target sandbox --out-dir "$DIR456" 2>&1) || {
+    rm -rf "$DIR456"
+    fail456 "④ 规则层 G5/ASCII 构建失败：$(printf '%s' "${OUT456_BUILD:-}" | tail -3 | tr '\n' ' ')"
+}
+rm -rf "$DIR456"
+grep_q 'BUILD_RESULT=OK' OUT456_BUILD F || fail456 "④ 构建缺 BUILD_RESULT=OK"
+grep_q 'BUILD_GATES gates=[0-9]+ all_passed=1' OUT456_BUILD || fail456 "④ 构建 gate 未全过"
+if grep_q 'GATE_FAIL' OUT456_BUILD; then fail456 "④ 构建出现 GATE_FAIL"; fi
+
+# ⑤ 策略层源码锚（保护 + 高频通道 + 日志前缀 + 纯 ASCII）
+CNT456=$((CNT456 + 1))
+PY456_STRAT=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+
+
+def fn(name):
+    i = s.index("def %s(" % name)
+    j = s.find("\ndef ", i + 1)
+    return s[i:j if j >= 0 else len(s)]
+
+
+for name in ("_protective_cost_of", "_basis_prune", "_fresh_protective_verify",
+             "run_held_protection_round", "_full_scan_pump", "_run_round_one_symbol",
+             "_run_round_ctx_prep", "_held_fresh_tick_refresh", "_fresh_tick_of"):
+    chk(("def %s(" % name) in s, "def:" + name)
+bc = fn("build_context")
+chk('"protective_cost":' in bc and '"protective_cost_src":' in bc, "build_context_cost_fields")
+basis = fn("_basis_of")
+chk("protective_cost_freeze_enabled" in basis, "basis_freeze_gate")
+chk('if _STATE.get("basis_day") != day:' in basis, "basis_day_reset")
+chk("basis_day" in basis and "basis" in basis, "basis_state")
+for bad in ("legacy_position_codes", "_legacy_position", "_legacy_bare"):
+    chk(bad not in s, "legacy_token:" + bad)
+clear = fn("_sell_obs_clear")
+for tok in ("sell_confirm_monotonic_enabled", 'kind in ("stop_loss", "reduce")',
+            "protective_waterline_enabled"):
+    chk(tok in clear, "clear_token:" + tok)
+i_m = clear.index("sell_confirm_monotonic_enabled")
+i_k = clear.index('kind in ("stop_loss", "reduce")')
+i_w = clear.index("protective_waterline_enabled")
+chk(i_m < i_k < i_w, "clear_order")
+confirm = fn("_confirm_sell")
+chk("def _confirm_sell(day, symbol, kind, now, last, rebound=True):" in confirm, "confirm_sig")
+chk(s.count("_confirm_sell(") == 6, "confirm_total_6")
+chk(s.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5, "confirm_calls_5")
+chk(s.count("_confirm_sell(day, symbol, kind, now_ts, last, rebound=False)") == 1, "confirm_rebound_false_1")
+for tok in ('entry["low"] = low', 'entry["why"] = "rebound"', 'entry["since"] = now'):
+    chk(s.count(tok) == 1, "confirm_single:" + tok)
+sell = fn("_run_round_sell_order")
+chk(sell.count("if not _ok:") == 1, "sell_not_ok_1")
+chk(sell.count("if not _fok:") == 1, "sell_not_fok_1")
+for tok in ("_fresh_protective_verify(", 'if PARAMS.get("exec_price_policy_enabled"):',
+            "signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)",
+            "if not _ok:", "_place("):
+    chk(tok in sell, "sell_token:" + tok)
+i_f = sell.index("_fresh_protective_verify(")
+i_p = sell.index('if PARAMS.get("exec_price_policy_enabled"):')
+i_r = sell.index("signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)")
+i_ok = sell.index("if not _ok:")
+i_pl = sell.index("_place(")
+chk(i_f < i_p < i_r < i_ok < i_pl, "sell_order")
+hb = fn("handlebar")
+for tok in ("held_protect_channel_enabled", "run_held_protection_round(", "_full_scan_pump(", "run_round("):
+    chk(tok in hb, "handlebar_token:" + tok)
+for name in ("run_held_protection_round", "_full_scan_pump", "handlebar"):
+    chk("sleep(" not in fn(name), "no_sleep:" + name)
+bt = fn("_batch_ticks")
+chk("namespace=" in bt and "tick_snapshot_held" in bt, "batch_ticks_namespace")
+chk(s.count("_batch_ticks(ContextInfo, symbols, positions)") == 1, "batch_ticks_legacy_call")
+chk("def run_round(ContextInfo, moment):" in s, "run_round_sig")
+rr = fn("run_round")
+pump = fn("_full_scan_pump")
+chk("_run_round_one_symbol(" in rr, "run_round_reuse_one_symbol")
+chk("_run_round_one_symbol(" in pump, "pump_reuse_one_symbol")
+prep = fn("_run_round_ctx_prep")
+chk("protective_held_fresh_tick_enabled" in prep and "_held_fresh_tick_refresh(" in prep, "ctx_prep_fresh_tick")
+held = fn("_held_fresh_tick_refresh")
+chk("_fresh_tick_of(" in held, "held_fresh_calls_fresh_tick_of")
+for tok in ("PROTECTIVE_COST v=1", "PROTECTIVE_WATERLINE v=1", "PROTECTIVE_FRESH_CHECK v=1"):
+    chk(tok in s, "log_prefix:" + tok)
+chk(all(ord(c) < 128 for c in s), "pure_ascii")
+print("PROTECTIVE456_STRAT_OK=1" if ok else "PROTECTIVE456_STRAT_BAD")
+PY
+) || fail456 "⑤ 策略层源码断言脚本异常"
+grep_q 'PROTECTIVE456_STRAT_OK=1' PY456_STRAT F || fail456 "⑤ 策略层锚/高频通道失败：${PY456_STRAT}"
+
+# ⑥ 投递探针 48 键 + selftest
+CNT456=$((CNT456 + 1))
+PY456_PROBE=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
+ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
+chk(len(ms) == 2, "keys_lists=2")
+for m in ms:
+    keys = re.findall(r"'([^']+)'", m)
+    chk(len(keys) == 48, "keys_count=48")
+    for key in ("protective_cost_freeze_enabled", "protective_waterline_enabled",
+                "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+                "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+                "full_scan_batch_symbols", "full_scan_slices_per_tick"):
+        chk(key in keys, "key_list:" + key)
+chk(probe.count("-ge 48") == 2, "ge48_count")
+chk(probe.count("selftest=48") == 2, "selftest48_count")
+for old in ("selftest=40", "-ge 40", "selftest=44", "-ge 44"):
+    chk(old not in probe, "old_probe_token:" + old)
+print("PROTECTIVE456_PROBE_OK=1" if ok else "PROTECTIVE456_PROBE_BAD")
+PY
+) || fail456 "⑥ 投递探针 48 键断言脚本异常"
+grep_q 'PROTECTIVE456_PROBE_OK=1' PY456_PROBE F || fail456 "⑥ 投递探针 48 键失败：${PY456_PROBE}"
+CNT456=$((CNT456 + 1))
+OUT456_SELF=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail456 "⑥ 投递探针 selftest 非零"
+grep_q 'pass=7 fail=0' OUT456_SELF F || fail456 "⑥ 投递探针缺 pass=7 fail=0"
+grep_q 'PASS|carrier_knobs_base|selftest=48' OUT456_SELF F || fail456 "⑥ 投递探针缺 base selftest=48"
+grep_q 'PASS|carrier_knobs_runtime|selftest=48' OUT456_SELF F || fail456 "⑥ 投递探针缺 runtime selftest=48"
+
+# ⑦ 文档/登记/自指
+CNT456=$((CNT456 + 1))
+PY456_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+plan = Path("docs/PLAN_PROTECTIVE_SELL_WATERLINE_20261229.md").read_text(encoding="utf-8")
+for tok in ("§456", "§457", "§458", "§PROTECTIVE-WATERLINE",
+            "protective_cost_freeze_enabled", "protective_waterline_enabled",
+            "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+            "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+            "full_scan_batch_symbols", "full_scan_slices_per_tick",
+            "48", "selftest=48", "§LEGACY-POSITION-REMOVED"):
+    chk(tok in plan, "plan:" + tok)
+agents = Path("AGENTS.md").read_text(encoding="utf-8")
+for tok in ("§PROTECTIVE-WATERLINE", "max_order_amount", "§ADAPTIVE-THROTTLE"):
+    chk(tok in agents, "agents:" + tok)
+chk("§LEGACY-POSITION-TRANSITION" not in agents, "agents_old_legacy_removed")
+progress = Path("docs/PROGRESS.md").read_text(encoding="utf-8")
+chk("PROTECTIVE-WATERLINE" in progress, "progress")
+proto = Path("docs/PROTOCOL_RULES_MATRIX_20261220.md").read_text(encoding="utf-8")
+for tok in ("protective_cost_freeze_enabled", "protective_waterline_enabled",
+            "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+            "held_protect_channel_enabled", "held_protect_poll_interval_sec",
+            "full_scan_batch_symbols", "full_scan_slices_per_tick",
+            "水上", "水位", "老仓保护机制已清除"):
+    chk(tok in proto, "proto:" + tok)
+review = Path("docs/templates/CHANGE_REVIEW.md").read_text(encoding="utf-8")
+chk("PROTECTIVE-WATERLINE" in review, "review")
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8")).get("sections", {})
+for sid in ("456", "457", "458"):
+    chk(sid in manifest, "manifest:" + sid)
+print("PROTECTIVE456_DOCS_OK=1" if ok else "PROTECTIVE456_DOCS_BAD")
+PY
+) || fail456 "⑦ 文档/登记断言脚本异常"
+grep_q 'PROTECTIVE456_DOCS_OK=1' PY456_DOCS F || fail456 "⑦ 文档/登记失败：${PY456_DOCS}"
+VER456=$(cat scripts/verify_changes.sh 2>/dev/null || true)
+for tok in 'CNT456' 'B456_FAILED' 'fail456' 'ok - §456 §PROTECTIVE-WATERLINE'; do
+    grep_q "$tok" VER456 F || fail456 "⑦ 自指锚缺失：${tok}"
+done
+OUT456_MAN=$(python3 scripts/gate_sections.py check scripts/verify_changes.sh 2>&1) || fail456 "⑦ manifest 校验红"
+grep_q 'CHECK_MANIFEST_BAD[[:space:]]+0' OUT456_MAN || fail456 "⑦ manifest 异常"
+grep_q 'CHECK[[:space:]]+OK' OUT456_MAN || fail456 "⑦ manifest 缺 CHECK OK"
+CNT456=$((CNT456 + 1))
+[ "${B456_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §456 §PROTECTIVE-WATERLINE 锁通过（水上/水下保护卖 / 成本冻结 / 水位否决 / fresh 复核 / 高频通道 / 老仓负锁 / 探针 48 键，累计判定点 ${CNT456}）"
+echo ""
+
+# ── 457. §WATERLINE-REPLAY（行为腿 + 600721 回放 + 老仓/高频行为 + 出厂值/回归）──
+echo "==> 457 §WATERLINE-REPLAY（行为腿 + 600721 回放 + 老仓/高频行为 + 出厂值/回归）..."
+CNT457=0
+B457_FAILED=0
+fail457() {
+    echo "  FAIL §457: $*"
+    B457_FAILED=1
+}
+
+# ① 新测试在册 + 旧 legacy 测试已删
+CNT457=$((CNT457 + 1))
+[ -f qmt_gateway/tests/test_protective_waterline_20261229.py ] || fail457 "① 缺新测试文件 test_protective_waterline_20261229.py"
+[ ! -f qmt_gateway/tests/test_legacy_position_transition_20261217.py ] || fail457 "① 旧老仓测试文件未删除"
+
+# ② pytest 行为腿
+CNT457=$((CNT457 + 1))
+OUT457_PY=$(TZ=UTC python3 -m pytest -q -rA qmt_gateway/tests/test_protective_waterline_20261229.py 2>&1) \
+    || fail457 "② 保护卖水位行为 pytest 红：$(printf '%s' "${OUT457_PY:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'passed' OUT457_PY F || fail457 "② pytest 输出缺 passed"
+if grep_q '[0-9]+ failed' OUT457_PY; then fail457 "② pytest 含 failed"; fi
+for CASE in test_600721_end_to_end_no_liquidation test_fresh_veto_600721_stale_snapshot \
+            test_waterline_above_cost_blocks_protective test_handlebar_default_runs_both_channels \
+            test_held_round_places_protective_sell_once_with_full_scan \
+            test_legacy_removed_from_executor_and_strategy; do
+    grep_q "PASSED .*::${CASE}([^:]|$)" OUT457_PY || fail457 "② 用例未跑到：${CASE}"
+done
+
+# ③ 回归列
+CNT457=$((CNT457 + 1))
+OUT457_REG=$(TZ=UTC python3 -m pytest -q \
+    qmt_gateway/tests/test_confirm_window_monotonic_20261225.py \
+    qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py \
+    qmt_gateway/tests/test_sell_confirm_rebound_20261127.py \
+    qmt_gateway/tests/test_sell_ladder_pending_20261222.py \
+    qmt_gateway/tests/test_sell_obs_hot_reload_20261218.py \
+    qmt_gateway/tests/test_sell_obs_hotreload_cloud_20261218.py \
+    qmt_gateway/tests/test_stop_loss_risk_20261217.py \
+    qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py \
+    qmt_gateway/tests/test_nshape_buy_gates_20261224.py \
+    qmt_gateway/tests/test_rule_matrix_default_off.py \
+    qmt_gateway/tests/test_sell_price_refresh_20261223.py \
+    qmt_gateway/tests/test_sell_hit_refresh_20261228.py \
+    qmt_gateway/tests/test_derive_carrier_params.py \
+    qmt_gateway/tests/test_hotreload_tp_plan.py 2>&1) \
+    || fail457 "③ 回归 pytest 红：$(printf '%s' "${OUT457_REG:-}" | tail -8 | tr '\n' ' ')"
+grep_q 'passed' OUT457_REG F || fail457 "③ 回归 pytest 输出缺 passed"
+if grep_q '[0-9]+ failed' OUT457_REG; then fail457 "③ 回归 pytest 含 failed"; fi
+
+# ④ Go 行为腿
+CNT457=$((CNT457 + 1))
+N457_GO=$(TZ=UTC go test ./internal/config ./cmd/derive_carrier_params -list '^(TestProtectiveWaterline.*|TestDeriveProtective.*)$' 2>&1 | grep -c '^Test' || true)
+[ "${N457_GO:-0}" -ge 2 ] || fail457 "④ Go 保护水位用例缺失（计数 ${N457_GO:-0}）"
+OUT457_GO=$(TZ=UTC go test ./internal/config ./cmd/derive_carrier_params -run '^(TestProtectiveWaterline.*|TestDeriveProtective.*)$' -count=1 2>&1) \
+    || fail457 "④ Go 保护水位测试红：$(printf '%s' "${OUT457_GO:-}" | tail -10 | tr '\n' ' ')"
+grep_q '^ok' OUT457_GO || fail457 "④ Go 输出缺 ok"
+if grep_q '^FAIL|^--- FAIL' OUT457_GO; then fail457 "④ Go 输出含 FAIL"; fi
+
+# ⑤ 出厂 live 值 / 回滚用例 / derive --check
+CNT457=$((CNT457 + 1))
+PY457_VALUES=$(python3 - <<'PY'
+import ast
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+bool_keys = ("protective_cost_freeze_enabled", "protective_waterline_enabled",
+             "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
+             "held_protect_channel_enabled")
+
+
+def check_map(m, label):
+    for key in bool_keys:
+        chk(m.get(key) is True, label + "_bool:" + key)
+    pv = m.get("held_protect_poll_interval_sec")
+    chk(type(pv) is not bool and float(pv) == 2.0, label + "_poll")
+    chk(m.get("full_scan_batch_symbols") == 120, label + "_batch")
+    chk(m.get("full_scan_slices_per_tick") == 1, label + "_slices")
+
+
+raw = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))
+check_map(raw.get("params", {}), "json")
+tree = ast.parse(Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8"))
+baked = None
+for node in tree.body:
+    if (isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "PARAMS" for t in node.targets)):
+        baked = ast.literal_eval(node.value)
+if not isinstance(baked, dict):
+    chk(False, "baked_missing")
+else:
+    check_map(baked, "baked")
+t = Path("qmt_gateway/tests/test_protective_waterline_20261229.py").read_text(encoding="utf-8")
+for key in bool_keys + ("held_protect_poll_interval_sec", "full_scan_batch_symbols", "full_scan_slices_per_tick"):
+    chk(key in t, "test_mentions:" + key)
+chk("False" in t, "test_rollback_false")
+print("PROTECTIVE457_VALUES_OK=1" if ok else "PROTECTIVE457_VALUES_BAD")
+PY
+) || fail457 "⑤ 出厂值/回滚断言脚本异常"
+grep_q 'PROTECTIVE457_VALUES_OK=1' PY457_VALUES F || fail457 "⑤ 出厂值/回滚失败：${PY457_VALUES}"
+OUT457_DERIVE=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail457 "⑤ derive --check 非零"
+grep_q 'DERIVE_RESULT=OK' OUT457_DERIVE F || fail457 "⑤ derive 结果非 OK"
+grep_q 'DERIVE_CHANGED_TOTAL=0' OUT457_DERIVE F || fail457 "⑤ derive CHANGED 非 0"
+grep_q 'DERIVE_UNHOUSED=0 none' OUT457_DERIVE F || fail457 "⑤ derive UNHOUSED 非 0 none"
+grep_q 'DERIVE_DEFAULTS_TABLE_CHECKED=0' OUT457_DERIVE F || fail457 "⑤ DEFAULTS_TABLE_CHECKED 非 0"
+grep_q 'DERIVE_NOT_IN_FILE=0' OUT457_DERIVE F || fail457 "⑤ NOT_IN_FILE 非 0"
+grep_q 'DERIVE_SUMMARY.*orphan=0' OUT457_DERIVE || fail457 "⑤ SUMMARY orphan 非 0"
+
+# ⑥ §361 负锁联动
+CNT457=$((CNT457 + 1))
+VER457=$(cat scripts/verify_changes.sh 2>/dev/null || true)
+grep_q '==> 361 §LEGACY-POSITION-REMOVED' VER457 F || fail457 "⑥ §361 未重写为 §LEGACY-POSITION-REMOVED"
+if grep_q '^==> 361 §LEGACY-POSITION-TRANSITION' VER457; then fail457 "⑥ 旧 §LEGACY-POSITION-TRANSITION 段头仍在"; fi
+
+# ⑦ 自指
+CNT457=$((CNT457 + 1))
+for tok in 'CNT457' 'B457_FAILED' 'fail457' 'ok - §457 §WATERLINE-REPLAY'; do
+    grep_q "$tok" VER457 F || fail457 "⑦ 自指锚缺失：${tok}"
+done
+
+# ⑧ 收口
+CNT457=$((CNT457 + 1))
+[ "${B457_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §457 §WATERLINE-REPLAY 锁通过（600721 回放/水位/fresh/高频/老仓负锁/出厂值回归，累计判定点 ${CNT457}）"
+echo ""
+
+# ── 458. §PROTECTIVE-DIAG-UPLINK（保护诊断日志固定 ASCII / cursor-only 上行 / 云端落盘 / 看板契约）──
+echo "==> 458 §PROTECTIVE-DIAG-UPLINK（保护诊断日志固定 ASCII / cursor-only 上行 / 云端落盘 / 看板契约）..."
+CNT458=0
+B458_FAILED=0
+fail458() {
+    echo "  FAIL §458: $*"
+    B458_FAILED=1
+}
+
+# ① 盒端日志/上报锚
+CNT458=$((CNT458 + 1))
+PY458_UPLINK=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+for tok in ("PROTECTIVE_COST v=1", "PROTECTIVE_WATERLINE v=1", "PROTECTIVE_FRESH_CHECK v=1"):
+    chk(tok in s, "strat_log:" + tok)
+up = Path("qmt_gateway/report_uplink.py").read_text(encoding="utf-8")
+pdu = Path("qmt_gateway/protective_diag_uplink.py").read_text(encoding="utf-8")
+for tok in ('PROTECTIVE_DIAG_TYPE = "protective_diag"',
+            'PROTECTIVE_DIAG_CURSOR_NAME = "protective_diag_log_state.json"',
+            'PROTECTIVE_DIAG_MAX_ROWS = 32',
+            'if not types or PROTECTIVE_DIAG_TYPE in types:'):
+    chk(tok in up, "uplink_token:" + tok)
+chk("PROTECTIVE_DIAG_OUTBOX" not in up and "PROTECTIVE_DIAG_OUTBOX" not in pdu, "no_outbox_const")
+chk("protective_diag_outbox" not in up.lower() and "protective_diag_outbox" not in pdu.lower(), "no_outbox_file")
+for line in up.splitlines():
+    if line.startswith("FORCE_REPOST_TYPES =") or line.startswith("HOT_TYPES ="):
+        chk("protective_diag" not in line, "type_not_forced:" + line[:24])
+
+
+def fn(src, name):
+    marker = "    def %s(" % name
+    i = src.index(marker)
+    j = src.find("\n    def ", i + 1)
+    return src[i:j if j >= 0 else len(src)]
+
+
+be = fn(up, "build_events")
+chk("if not types or PROTECTIVE_DIAG_TYPE in types:" in be, "build_events_include")
+ro = fn(up, "run_once")
+chk("protective_diag_target and (protective_diag_seen or" in ro, "run_once_cursor_cond")
+chk("not protective_diag_event):" in ro, "run_once_cursor_cond2")
+chk(ro.count("if is_protective_diag: protective_diag_seen = True") == 3, "seen_three_paths")
+ls = fn(up, "_load_state") + fn(up, "_save_state")
+chk("protective_diag" not in ls, "uplink_state_no_protective_key")
+chk('"protective_rows": kept' in pdu, "protective_rows_key")
+chk('"rows"' not in pdu, "no_rows_key")
+print("PROTECTIVE458_UPLINK_OK=1" if ok else "PROTECTIVE458_UPLINK_BAD")
+PY
+) || fail458 "① 盒端日志/上报锚断言脚本异常"
+grep_q 'PROTECTIVE458_UPLINK_OK=1' PY458_UPLINK F || fail458 "① 盒端日志/上报锚失败：${PY458_UPLINK}"
+
+# ② 契约 golden
+CNT458=$((CNT458 + 1))
+PY458_CONTRACT=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+fields = json.loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+cons = fields["consumed_by_event"]["protective_diag"]
+emit = fields["report_uplink_emitted_fields"]["protective_diag"]
+chk(set(cons) == {"at", "counts", "day", "dropped", "more", "protective_rows", "version"},
+    "consumed_keys")
+chk(set(emit) == {"type", "user_id", "version", "day", "at", "counts", "protective_rows", "more", "dropped"},
+    "emitted_keys")
+chk("protective_rows" in cons and "rows" not in cons, "consumed_rows_key")
+chk("protective_rows" in emit and "rows" not in emit, "emitted_rows_key")
+t = Path("qmt_gateway/tests/test_report_contract.py").read_text(encoding="utf-8")
+chk("protective_diag" in t, "contract_test_token")
+print("PROTECTIVE458_CONTRACT_OK=1" if ok else "PROTECTIVE458_CONTRACT_BAD")
+PY
+) || fail458 "② 契约 golden 断言脚本异常"
+grep_q 'PROTECTIVE458_CONTRACT_OK=1' PY458_CONTRACT F || fail458 "② 契约 golden 失败：${PY458_CONTRACT}"
+
+# ③ 云端 Go 落盘/读口/上报 case 锚
+CNT458=$((CNT458 + 1))
+PY458_GO=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+pd = Path("internal/server/protective_diag.go").read_text(encoding="utf-8")
+for tok in ("saveProtectiveDiag", "cntime.Now", "cntime.Loc", "time.RFC3339", "os.Rename",
+            "PROTECTIVE_DIAG", "os.IsNotExist(err)", "return nil"):
+    chk(tok in pd, "diag_token:" + tok)
+chk("time.Local" not in pd, "diag_no_time_local")
+qr = Path("internal/server/qmt_report.go").read_text(encoding="utf-8")
+chk('case "protective_diag":' in qr, "report_case")
+i = qr.index('case "protective_diag":')
+branch = qr[i:i + 1500]
+chk("boxKeyAllocated(uid)" in branch, "report_case_box_key")
+chk("saveProtectiveDiag(s.cacheDir, uid, ev" in branch, "report_case_save")
+qs = Path("internal/server/qmt_state.go").read_text(encoding="utf-8")
+ls = Path("internal/server/leg_status.go").read_text(encoding="utf-8")
+chk('"protective_diag":' in qs and "ProtectiveDiag: diag" in qs, "state_fields")
+chk("readProtectiveDiag(uid)" in qs, "state_readout")
+chk('json:"protective_diag"' in ls, "leg_status_field")
+print("PROTECTIVE458_GO_OK=1" if ok else "PROTECTIVE458_GO_BAD")
+PY
+) || fail458 "③ 云端 Go 锚断言脚本异常"
+grep_q 'PROTECTIVE458_GO_OK=1' PY458_GO F || fail458 "③ 云端 Go 锚失败：${PY458_GO}"
+
+# ④ 前端锚
+CNT458=$((CNT458 + 1))
+PY458_WEB=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+panel = Path("web/src/components/ProtectiveDiagPanel.jsx")
+test = Path("web/src/__tests__/protective_diag_20261229.test.jsx")
+chk(panel.is_file(), "panel_file")
+chk(test.is_file(), "test_file")
+dash = Path("web/src/pages/Dashboard.jsx").read_text(encoding="utf-8")
+chk("ProtectiveDiagPanel" in dash, "dashboard_import")
+chk("qmtState.protective_diag" in dash, "dashboard_prop")
+print("PROTECTIVE458_WEB_OK=1" if ok else "PROTECTIVE458_WEB_BAD")
+PY
+) || fail458 "④ 前端锚断言脚本异常"
+grep_q 'PROTECTIVE458_WEB_OK=1' PY458_WEB F || fail458 "④ 前端锚失败：${PY458_WEB}"
+
+# ⑤ 行为测试（Python/Go/前端）
+CNT458=$((CNT458 + 1))
+OUT458_PY=$(TZ=UTC python3 -m pytest -q \
+    qmt_gateway/tests/test_report_protective_diag_20261229.py \
+    qmt_gateway/tests/test_report_uplink.py \
+    qmt_gateway/tests/test_report_contract.py 2>&1) \
+    || fail458 "⑤ 上报/契约 pytest 红：$(printf '%s' "${OUT458_PY:-}" | tail -8 | tr '\n' ' ')"
+grep_q 'passed' OUT458_PY F || fail458 "⑤ 上报/契约 pytest 输出缺 passed"
+if grep_q '[0-9]+ failed' OUT458_PY; then fail458 "⑤ 上报/契约 pytest 含 failed"; fi
+CNT458=$((CNT458 + 1))
+N458_GO=$(TZ=UTC go test ./internal/server -list '^(TestSaveProtectiveDiag|TestHandleQMTReportProtectiveDiag|TestQMTStateProtectiveDiag)' 2>&1 | grep -c '^Test' || true)
+[ "${N458_GO:-0}" -ge 3 ] || fail458 "⑤ Go 保护诊断用例缺失（计数 ${N458_GO:-0}）"
+OUT458_GO=$(TZ=UTC go test ./internal/server -run '^(TestSaveProtectiveDiag|TestHandleQMTReportProtectiveDiag|TestQMTStateProtectiveDiag).*$' -count=1 2>&1) \
+    || fail458 "⑤ Go 保护诊断测试红：$(printf '%s' "${OUT458_GO:-}" | tail -10 | tr '\n' ' ')"
+grep_q '^ok' OUT458_GO || fail458 "⑤ Go 输出缺 ok"
+if grep_q '^FAIL|^--- FAIL' OUT458_GO; then fail458 "⑤ Go 输出含 FAIL"; fi
+CNT458=$((CNT458 + 1))
+OUT458_WEBT=$(cd web && npm test -- protective_diag_20261229 2>&1) || fail458 "⑤ 前端保护诊断面板 vitest 红"
+grep_q 'passed' OUT458_WEBT F || fail458 "⑤ 前端面板 vitest 输出缺 passed"
+OUT458_WEB=$(cd web && npm test 2>&1) || fail458 "⑤ 前端全量 vitest 红"
+grep_q 'passed' OUT458_WEB F || fail458 "⑤ 前端全量 vitest 输出缺 passed"
+if grep_q '[0-9]+ failed' OUT458_WEB; then fail458 "⑤ 前端全量 vitest 含 failed"; fi
+OUT458_BUILD=$(cd web && npm run build 2>&1) || fail458 "⑤ 前端构建红"
+
+# ⑥ 文档/自指
+CNT458=$((CNT458 + 1))
+PY458_DOCS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+plan = Path("docs/PLAN_PROTECTIVE_SELL_WATERLINE_20261229.md").read_text(encoding="utf-8")
+for tok in ("§456", "§457", "§458", "§PROTECTIVE-WATERLINE", "§PROTECTIVE-DIAG-UPLINK"):
+    chk(tok in plan, "plan:" + tok)
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8")).get("sections", {})
+chk("458" in manifest, "manifest:458")
+print("PROTECTIVE458_DOCS_OK=1" if ok else "PROTECTIVE458_DOCS_BAD")
+PY
+) || fail458 "⑥ 文档断言脚本异常"
+grep_q 'PROTECTIVE458_DOCS_OK=1' PY458_DOCS F || fail458 "⑥ 文档断言失败：${PY458_DOCS}"
+VER458=$(cat scripts/verify_changes.sh 2>/dev/null || true)
+for tok in 'CNT458' 'B458_FAILED' 'fail458' 'ok - §458 §PROTECTIVE-DIAG-UPLINK'; do
+    grep_q "$tok" VER458 F || fail458 "⑥ 自指锚缺失：${tok}"
+done
+
+[ "${B458_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §458 §PROTECTIVE-DIAG-UPLINK 锁通过（保护诊断日志上行 / cursor-only / 云端落盘 / 看板面板，累计判定点 ${CNT458}）"
 echo ""
 
 echo "==> 全部通过"

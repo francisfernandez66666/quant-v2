@@ -162,6 +162,18 @@ class ReplayTest(unittest.TestCase):
         # 所以这里像 basis/sell_obs/buy_tries 一样把它复位（这是夹具清理，不是放松断言，
         # 那两条"当天止盈过不许回买"的行为由 test_tp_ladder_20261124.py 正面锁）。
         mod._STATE.update({"tp_fired": set(), "tp_stage_mem": {}})
+        # §PROTECTIVE-WATERLINE 2026-12-29：冻结成本/日志节流/独立持仓保护通道
+        # 计时器都是按日进程态；各场景复用同一天同一只票但成本不同，必须清零，
+        # 否则 s5a 的冻结成本会漏进 s5b（英文原注：frozen episode basis etc.）。
+        mod._STATE.update({"protective_basis": {}, "protective_cost_logged": set(),
+                           "last_protect_round": 0.0, "round_in_flight": False,
+                           "full_scan_job": None, "round_tick_ns": "full",
+                           "held_protect_log_key": None,
+                           "tick_snapshot": {}, "tick_snapshot_round": None,
+                           "tick_snapshot_held": {}, "tick_snapshot_held_round": None,
+                           "round_moment": None,
+                           "sell_obs_restore_day": "", "sell_obs_snap_body": "",
+                           "sell_obs_snap_at": 0.0, "sell_obs_snap_emitted": False})
         self.placed = []
         for name, fn in self._orig_rules.items():
             setattr(self.mod, name, fn)

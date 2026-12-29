@@ -64,6 +64,8 @@ func (r SignalRule) Fingerprint() string {
 	}
 	sort.Strings(keys)
 	h := fnv.New64a()
+	// 并列分排序修复后旧缓存失效：把算法版本写进指纹，旧 rule_fp 行自动不命中。
+	fmt.Fprintf(h, "bt_tiebreak_v=1;")
 	fmt.Fprintf(h, "f=%v;", factors)
 	for _, k := range keys {
 		if k[0] == 'd' {
@@ -543,7 +545,13 @@ func evalEvent(panels map[string]*stockData, bench []store.Bar, benchIdx map[str
 	if len(cands) < rule.MinStocks {
 		return er
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
+	// 严格弱序：score 降序、同分按 code 升序，消除 Go map 遍历顺序带来的随机选股。
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].code < cands[j].code
+	})
 	if len(cands) > rule.TopK {
 		cands = cands[:rule.TopK]
 	}

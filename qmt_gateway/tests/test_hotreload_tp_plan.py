@@ -335,12 +335,12 @@ class TpIntradayDiffTest(unittest.TestCase):
     def test_legacy_codes_snapshot_and_old_snapshot_compat(self):
         plan, params = self._snap()
         _, snap = hr.tp_intraday_changed(plan, params, {})
-        self.assertIn("legacy_codes", snap)
-        self.assertEqual(snap["legacy_codes"], [])
+        # 2026-12-29: legacy bindings removed; snapshot never carries the key.
+        self.assertNotIn("legacy_codes", snap)
         params_legacy = dict(params, legacy_position_codes=["301600"])
-        self.assertTrue(hr.tp_intraday_changed(plan, params_legacy, snap)[0],
-                        "legacy binding change must force intraday priority")
-        # 旧快照缺 legacy_codes 键按 [] 处理：同一列表不误报变化。
-        snap.pop("legacy_codes")
-        self.assertFalse(hr.tp_intraday_changed(plan, params, snap)[0])
-        self.assertTrue(hr.tp_intraday_changed(plan, params_legacy, snap)[0])
+        # Stale runtime key params must not force an intraday restart.
+        self.assertFalse(hr.tp_intraday_changed(plan, params_legacy, snap)[0])
+        # Old snapshot carrying the removed key is compatible (no false change).
+        old_snap = dict(snap)
+        old_snap["legacy_codes"] = ["301600"]
+        self.assertFalse(hr.tp_intraday_changed(plan, params, old_snap)[0])

@@ -34,6 +34,9 @@ func (s *Server) handleQMTState(w http.ResponseWriter, r *http.Request) {
 	shadow := s.carrierShadowReadout(uid, parseCarrierShadowDays(r), cntime.Now())
 	// §BOX-HEARTBEAT：第四枚纯增量观测（进程三态/策略日志新鲜度），读不到即 known=false。
 	heartbeat := s.boxHeartbeatReadout(uid, cntime.Now())
+	// §PROTECTIVE-DIAG-UPLINK（2026-12-29）：第六枚纯增量读数（保护诊断日志聚合），
+	// 文件缺失/损坏折 nil 只留日志，绝不 500；两条返回路径都注入该键。
+	diag := s.readProtectiveDiag(uid)
 	// §POSITION-LAYER A4-5：第五枚纯增量（**只给平台运营者**）——账号花名册。
 	// 非运营者拿到 nil：空表会被前端读成"一个账号都没有"，nil 才会走"没有这块读数"。
 	// 无新路由（复用本端点）⇒ §115 五组派生计数与 §144 严格路由计数一个都不动。
@@ -50,6 +53,7 @@ func (s *Server) handleQMTState(w http.ResponseWriter, r *http.Request) {
 			"carrier":          carrier,
 			"carrier_shadow":   shadow,
 			"box_heartbeat":    heartbeat,
+			"protective_diag":  diag,
 			"carrier_accounts": roster,
 		})
 		return
@@ -57,7 +61,7 @@ func (s *Server) handleQMTState(w http.ResponseWriter, r *http.Request) {
 	// 已接入：直接透出控制器健康快照（下行探测/上行回报新鲜度/熔断详情/资金等），附腿状态。
 	writeJSON(w, 200, qmtStateWithLeg{StateSnapshot: ctrl.Snapshot(), LegStatus: leg,
 		Carrier: carrier, CarrierShadow: shadow, BoxHeartbeat: heartbeat,
-		CarrierAccounts: roster})
+		ProtectiveDiag: diag, CarrierAccounts: roster})
 }
 
 // handleQMTOrders 处理 GET /api/qmt/orders（admin）：当日实盘委托列表。

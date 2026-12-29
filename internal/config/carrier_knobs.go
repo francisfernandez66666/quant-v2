@@ -1488,3 +1488,45 @@ func CarrierFuyaoHotlistMaxAgeDays() int { return carrierFuyaoHotlistMaxAgeDays 
 func CarrierFuyaoHotlistBands() map[string]interface{} {
 	return cloneFuyaoBandMap(carrierFuyaoHotlistBands)
 }
+
+// §PROTECTIVE-WATERLINE（2026-12-29）：水上/水下保护卖出四键与独立高频持仓保护通道四键。
+//
+// 口径（docs/PLAN_PROTECTIVE_SELL_WATERLINE_20261229.md §0/§3.D）：
+//   - 四保护键出厂 true（成本冻结 / 水位否决 / 卖前 fresh 复核 / 持仓 fresh tick），
+//     每项可独立改回 false 回滚，关态逐字节等价旧路径；
+//   - 高频通道四键出厂 true/2.0/120/1，总闸 false 时 handlebar 退回单 run_round；
+//   - 真源链：本文件常量+访问器 → cmd/derive_carrier_params → derive 脚本 → JSON → baked PARAMS。
+const (
+	carrierProtectiveCostFreezeEnabled    = true
+	carrierProtectiveWaterlineEnabled     = true
+	carrierProtectiveFreshRecheckEnabled  = true
+	carrierProtectiveHeldFreshTickEnabled = true
+	carrierHeldProtectChannelEnabled      = true
+	carrierHeldProtectPollIntervalSec     = 2.0
+	carrierFullScanBatchSymbols           = 120
+	carrierFullScanSlicesPerTick          = 1
+)
+
+// CarrierProtectiveCostFreezeEnabled 返回保护腿成本基准冻结开关（默认 true）。
+func CarrierProtectiveCostFreezeEnabled() bool { return carrierProtectiveCostFreezeEnabled }
+
+// CarrierProtectiveWaterlineEnabled 返回保护腿水位否决开关（默认 true）。
+func CarrierProtectiveWaterlineEnabled() bool { return carrierProtectiveWaterlineEnabled }
+
+// CarrierProtectiveFreshRecheckEnabled 返回保护腿卖前 fresh 复核开关（默认 true）。
+func CarrierProtectiveFreshRecheckEnabled() bool { return carrierProtectiveFreshRecheckEnabled }
+
+// CarrierProtectiveHeldFreshTickEnabled 返回持仓决策前 fresh tick 开关（默认 true）。
+func CarrierProtectiveHeldFreshTickEnabled() bool { return carrierProtectiveHeldFreshTickEnabled }
+
+// CarrierHeldProtectChannelEnabled 返回独立高频持仓保护通道总闸（默认 true）。
+func CarrierHeldProtectChannelEnabled() bool { return carrierHeldProtectChannelEnabled }
+
+// CarrierHeldProtectPollIntervalSec 返回高频持仓保护轮最小间隔（秒）。
+func CarrierHeldProtectPollIntervalSec() float64 { return carrierHeldProtectPollIntervalSec }
+
+// CarrierFullScanBatchSymbols 返回全市场扫描每片 symbol 数。
+func CarrierFullScanBatchSymbols() int { return carrierFullScanBatchSymbols }
+
+// CarrierFullScanSlicesPerTick 返回每次 handlebar 最多推进的全市场扫描片数。
+func CarrierFullScanSlicesPerTick() int { return carrierFullScanSlicesPerTick }

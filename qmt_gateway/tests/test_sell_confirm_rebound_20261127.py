@@ -170,6 +170,11 @@ class ReboundRoundTest(unittest.TestCase):
         m.PARAMS["sell_confirm_rounds_stop_loss"] = 2
         m.PARAMS["sell_confirm_sec_stop_loss"] = 60
         m.PARAMS["sell_confirm_reset_buffer_pct"] = 0
+        # 2026-12-29 explicit rollback tier: old rebound-window semantics with
+        # protective waterline/fresh recheck off.
+        m.PARAMS["protective_waterline_enabled"] = False
+        m.PARAMS["protective_fresh_recheck_enabled"] = False
+        m.PARAMS["protective_cost_freeze_enabled"] = False
         # CLOUD-BOX-UNIFY ITEM-1：生产默认已换成**分钟**窗（止损 5 / 通用 15 /
         # 移动止盈 15），本文件守的是 legacy「轮数+秒数」路径，所以这里把四个
         # 分钟窗键显式摘掉（tearDown 会用 saved_params 原样还原）。不摘的话

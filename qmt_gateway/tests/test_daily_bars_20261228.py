@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GW_DIR = os.path.join(REPO, "qmt_gateway")
@@ -540,6 +541,127 @@ class DailyBarsPumpTest(unittest.TestCase):
             mod._daily_bars_fetch = orig_fetch
         self.assertEqual(warns[0][0], "daily_bars_pump")
 
+    # 盘外早退分支只对 outside_trading_session 放行 minute→daily 两泵且顺序固定。
+    def test_run_round_outside_session_runs_minute_then_daily_pump(self):
+        mod = self.mod
+        ctx = _Ctx({})
+        moment = datetime(2026, 12, 29, 9, 15)
+        order = []
+        p_legacy = mock.Mock()
+        p_min = mock.Mock(side_effect=lambda c, m: order.append("minute"))
+        p_day = mock.Mock(side_effect=lambda c, m: order.append("daily"))
+        with mock.patch.object(mod, "_trade_session_ok", return_value=(False, "outside_trading_session")), \
+                mock.patch.object(mod, "_pump_legacy_downloads", p_legacy), \
+                mock.patch.object(mod, "_minute_bars_pump", p_min), \
+                mock.patch.object(mod, "_daily_bars_pump", p_day):
+            summary = mod.run_round(ctx, moment)
+        self.assertEqual(order, ["minute", "daily"])
+        p_min.assert_called_once_with(ctx, moment)
+        p_day.assert_called_once_with(ctx, moment)
+        p_legacy.assert_called_once_with(ctx)
+        self.assertEqual(summary["reason"], "outside_trading_session")
+        self.assertEqual(summary["placed"], [])
+        self.assertEqual(summary["skipped"][0]["reason"], "outside_trading_session")
+        self.assertEqual(ctx.calls, [])
+
+    # 开盘前真实行为腿：早退仍产出当日日线上传日志。
+    def test_run_round_before_open_emits_daily_bars(self):
+        mod = self.mod
+        mod.PARAMS["session_windows"] = [["09:30", "11:30"], ["13:00", "14:52"]]
+        mod.PARAMS["non_trading_weekdays"] = [5, 6]
+        mod.PARAMS["closed_days"] = []
+        mod.PARAMS["daily_bars_upload_enabled"] = True
+        mod.PARAMS["daily_bars_need"] = {
+            "day": "20261229", "basis": "front", "volume_unit": "share",
+            "items": [{"code": "000521.SZ", "days": ["20261228"]}]}
+        ctx = _Ctx(_payload_of(_day_rows(("20261228",))))
+        moment = datetime(2026, 12, 29, 9, 15)
+        summary = mod.run_round(ctx, moment)
+        self.assertEqual(summary["reason"], "outside_trading_session")
+        self.assertEqual(summary["placed"], [])
+        self.assertTrue(any(l.startswith("DAILY_BARS v=1 src=qmt") for l in self.logs))
+        self.assertTrue(any("DAILY_BARS_PUMP day=20261229 attempted=1 ok=1 fail=0 need=1" in l for l in self.logs))
+        self.assertEqual(len(ctx.calls), 1)
+
+    # 非交易日不得跑上传泵，仅保留 legacy 下载。
+    def test_run_round_not_trading_day_skips_upload_pumps(self):
+        mod = self.mod
+        ctx = _Ctx({})
+        moment = datetime(2026, 12, 27, 9, 15)
+        p_legacy = mock.Mock()
+        p_min = mock.Mock()
+        p_day = mock.Mock()
+        with mock.patch.object(mod, "_trade_session_ok", return_value=(False, "not_trading_day")), \
+                mock.patch.object(mod, "_pump_legacy_downloads", p_legacy), \
+                mock.patch.object(mod, "_minute_bars_pump", p_min), \
+                mock.patch.object(mod, "_daily_bars_pump", p_day):
+            summary = mod.run_round(ctx, moment)
+        self.assertFalse(p_min.called)
+        self.assertFalse(p_day.called)
+        p_legacy.assert_called_once_with(ctx)
+        self.assertEqual(summary["reason"], "not_trading_day")
+
+    # 时钟不可用时两泵均不得运行。
+    def test_run_round_clock_unavailable_skips_upload_pumps(self):
+        mod = self.mod
+        ctx = _Ctx({})
+        moment = datetime(2026, 12, 29, 9, 15)
+        p_legacy = mock.Mock()
+        p_min = mock.Mock()
+        p_day = mock.Mock()
+        with mock.patch.object(mod, "_trade_session_ok", return_value=(False, "clock_unavailable")), \
+                mock.patch.object(mod, "_pump_legacy_downloads", p_legacy), \
+                mock.patch.object(mod, "_minute_bars_pump", p_min), \
+                mock.patch.object(mod, "_daily_bars_pump", p_day):
+            summary = mod.run_round(ctx, moment)
+        self.assertFalse(p_min.called)
+        self.assertFalse(p_day.called)
+        p_legacy.assert_called_once_with(ctx)
+        self.assertEqual(summary["reason"], "clock_unavailable")
+
+    # 交易时段配置缺失时保守跳过上传泵。
+    def test_run_round_session_windows_missing_skips_upload_pumps(self):
+        mod = self.mod
+        ctx = _Ctx({})
+        moment = datetime(2026, 12, 29, 9, 15)
+        p_legacy = mock.Mock()
+        p_min = mock.Mock()
+        p_day = mock.Mock()
+        with mock.patch.object(mod, "_trade_session_ok", return_value=(False, "session_windows_missing")), \
+                mock.patch.object(mod, "_pump_legacy_downloads", p_legacy), \
+                mock.patch.object(mod, "_minute_bars_pump", p_min), \
+                mock.patch.object(mod, "_daily_bars_pump", p_day):
+            summary = mod.run_round(ctx, moment)
+        self.assertFalse(p_min.called)
+        self.assertFalse(p_day.called)
+        p_legacy.assert_called_once_with(ctx)
+        self.assertEqual(summary["reason"], "session_windows_missing")
+
+    # 两泵各自独立异常捕获，任一抛异常不影响另一泵及 summary 返回。
+    def test_run_round_outside_session_pump_exception_is_swallowed(self):
+        mod = self.mod
+        ctx = _Ctx({})
+        moment = datetime(2026, 12, 29, 9, 15)
+        p_legacy = mock.Mock()
+        p_day = mock.Mock()
+        with mock.patch.object(mod, "_trade_session_ok", return_value=(False, "outside_trading_session")), \
+                mock.patch.object(mod, "_pump_legacy_downloads", p_legacy), \
+                mock.patch.object(mod, "_minute_bars_pump", side_effect=RuntimeError("m")), \
+                mock.patch.object(mod, "_daily_bars_pump", p_day):
+            summary = mod.run_round(ctx, moment)
+        self.assertTrue(p_day.called)
+        self.assertEqual(summary["reason"], "outside_trading_session")
+        self.assertEqual(summary["placed"], [])
+        p_min = mock.Mock()
+        with mock.patch.object(mod, "_trade_session_ok", return_value=(False, "outside_trading_session")), \
+                mock.patch.object(mod, "_pump_legacy_downloads", p_legacy), \
+                mock.patch.object(mod, "_minute_bars_pump", p_min), \
+                mock.patch.object(mod, "_daily_bars_pump", side_effect=RuntimeError("d")):
+            summary = mod.run_round(ctx, moment)
+        self.assertTrue(p_min.called)
+        self.assertEqual(summary["reason"], "outside_trading_session")
+        self.assertEqual(summary["placed"], [])
+
     def test_run_round_order_and_sandbox_negative_lock(self):
         mod = self.mod
         src = open(mod.__file__, encoding="utf-8").read()
@@ -553,9 +675,24 @@ class DailyBarsPumpTest(unittest.TestCase):
                       "requests", "os."):
             self.assertNotIn(token, block, token)
         block.encode("ascii")
-        # run_round guards both pumps with try/except
+        # 早退分支泵顺序与异常隔离负锁（独立异常捕获，避免配方外的异常逃逸）
         idx = rr.index("_daily_bars_pump(ContextInfo, moment)")
         self.assertIn("except Exception", rr[idx:idx + 160])
+        i_not = rr.index("if not allowed:")
+        i_reason = rr.index('summary["reason"] = why', i_not)
+        early = rr[i_not:i_reason]
+        for tok in ("_pump_legacy_downloads(ContextInfo)",
+                    "if why == \"outside_trading_session\":",
+                    "_minute_bars_pump(ContextInfo, moment)",
+                    "_daily_bars_pump(ContextInfo, moment)"):
+            self.assertIn(tok, early)
+        self.assertLess(early.index("_minute_bars_pump(ContextInfo, moment)"),
+                        early.index("_daily_bars_pump(ContextInfo, moment)"))
+        self.assertNotIn("passorder(", early)
+        self.assertNotIn("cancel(", early)
+        self.assertIn("allowed, why = _trade_session_ok(moment)", rr)
+        self.assertIn("return summary", rr)
+        self.assertEqual(rr.count("if why == \"outside_trading_session\":"), 1)
 
 
 if __name__ == "__main__":

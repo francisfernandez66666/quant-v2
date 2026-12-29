@@ -71,6 +71,11 @@ def _base_params(**overrides):
         "buy_confirm_min_gap_sec": 60,
         "buy_confirm_min_span_sec": 120,
         "buy_confirm_reset_sec": 300,
+        # 2026-12-29 explicit rollback tier: legacy waterline/protective off.
+        "protective_waterline_enabled": False,
+        "protective_cost_freeze_enabled": False,
+        "protective_fresh_recheck_enabled": False,
+        "protective_held_fresh_tick_enabled": False,
     }
     p.update(overrides)
     return p
@@ -230,8 +235,10 @@ class MonotonicSellWindowTest(unittest.TestCase):
                 "position_qty": 1000, "position_cost": 10.0,
                 "bars_closed": bars, "flow_today_pct": 0.0,
             }
-        p_on = dict(lex.PARAMS, sell_confirm_monotonic_enabled=True)
-        p_off = dict(lex.PARAMS, sell_confirm_monotonic_enabled=False)
+        p_on = dict(lex.PARAMS, sell_confirm_monotonic_enabled=True,
+                    protective_waterline_enabled=False)
+        p_off = dict(lex.PARAMS, sell_confirm_monotonic_enabled=False,
+                     protective_waterline_enabled=False)
         c_on, c_off = _ctx(), _ctx()
         self.assertIsNotNone(lex.rule_stop_loss(p_on, c_on))
         self.assertEqual(c_on.get("_stop_guard_reason"), "stop_loss_probe")

@@ -43,7 +43,12 @@ func SynthesizeEvents(db *store.DB, start, end string, minLimitUps, maxPerDay in
 			}
 			i++
 		}
-		sort.Slice(hits, func(j, k int) bool { return hits[j].count > hits[k].count })
+		sort.Slice(hits, func(j, k int) bool {
+			if hits[j].count != hits[k].count {
+				return hits[j].count > hits[k].count
+			}
+			return hits[j].industry < hits[k].industry
+		})
 		if maxPerDay > 0 && len(hits) > maxPerDay {
 			hits = hits[:maxPerDay]
 		}

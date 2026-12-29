@@ -300,7 +300,9 @@ def bake_shared_once(timeout_sec=300):
     except subprocess.TimeoutExpired:
         print("FANOUT_SHARED_BAKE_TIMEOUT")
         return 1
-    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-4:]:
+    out = (r.stdout or "") + (r.stderr or "")
+    relay_critical("shared", out)
+    for line in out.strip().splitlines()[-4:]:
         print("  [shared] %s" % line)
     return r.returncode
 
@@ -372,21 +374,43 @@ def urgent_has_pending(doc):
     return any(isinstance(u, str) and u for u in ((doc or {}).get("accounts") or []))
 
 
+def urgent_gate(doc=None, taken=None):
+    """返回 (state, seq, taken)：state in {idle, done, resume, work}。
+
+    复用 consume_urgent 的既有判据，避免 main 与 consume 两处漂移：
+      idle   : seq <= 0
+      done   : tseq > seq 或 (tseq == seq 且脏表已无 pending)
+      resume : tseq == seq 但仍有 pending（上次跑到一半被打断）
+      work   : 其他（新 seq / 首次）
+    """
+    if doc is None:
+        doc = read_urgent()
+    if taken is None:
+        taken = read_json(URGENT_TAKEN, default={}) or {}
+    seq = int(doc.get("seq") or 0)
+    if seq <= 0:
+        return "idle", 0, taken
+    tseq = int(taken.get("seq") or 0)
+    if tseq > seq or (tseq == seq and not urgent_has_pending(doc)):
+        return "done", seq, taken
+    if tseq == seq:
+        return "resume", seq, taken
+    return "work", seq, taken
+
+
 def consume_urgent(accounts, extra_args, sleep_sec, timeout_sec):
     """A7-12 的唯一入口：返回 (rc, done_uids)。"""
     doc = read_urgent()
-    seq = int(doc.get("seq") or 0)
     taken = read_json(URGENT_TAKEN, default={}) or {}
-    if seq <= 0:
+    state, seq, _taken = urgent_gate(doc, taken)
+    if state == "idle":
         print("FANOUT_URGENT idle reason=no_seq")
         return 0, []
-    tseq = int(taken.get("seq") or 0)
-    # 只有"更新的 seq"或"这条 seq 已无待处理项"才算做完；见文件头关于 12-04 08:37 的说明。
-    if tseq > seq or (tseq == seq and not urgent_has_pending(doc)):
+    if state == "done":
         print("FANOUT_URGENT skip reason=already_taken taken_seq=%s seq=%s"
               % (taken.get("seq"), seq))
         return 0, []
-    if tseq == seq:
+    if state == "resume":
         print("FANOUT_URGENT resume seq=%s（上次记录已推进但仍有待处理项：按未完成重来）" % seq)
     market = bool(doc.get("market"))
     wanted = [u for u in (doc.get("accounts") or []) if isinstance(u, str)]
@@ -468,7 +492,20 @@ CRIT_PREFIXES = ("HOTRELOAD_HELD", "HOTRELOAD_NEWS_GATE",
                  "HOTRELOAD_PARAMS_SNAPSHOT",
                  # §WL-SELFCHECK（2026-12-16）：产物白名单自检读数打在中段，不进这里会被
                  # tail-8 截掉，journal 验收（§8 ④）读不到 n/db/sha。
-                 "HOTRELOAD_WL_SELFCHECK")
+                 "HOTRELOAD_WL_SELFCHECK",
+                 # §FANOUT-SHARED-OBS 2026-12-29：共享层 stale/fail 读数必须越过 tail-4。
+                 "HOTRELOAD_SHARED_PRECAL_STALE",
+                 "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE",
+                 "HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE",
+                 "HOTRELOAD_SHARED_SECTOR_MAP_STALE",
+                 "HOTRELOAD_SHARED_SECTOR_STALE",
+                 "HOTRELOAD_SHARED_FLOW_STALE",
+                 "HOTRELOAD_SHARED_VWAP_CURVES_STALE",
+                 "HOTRELOAD_SHARED_BUCKETS_STALE",
+                 "HOTRELOAD_SHARED_TMACRO_FALLBACK_STALE",
+                 "HOTRELOAD_SHARED_STALE",
+                 "HOTRELOAD_PRECALC_STALE",
+                 "HOTRELOAD_PRECAL_ENSURE_FAIL")
 CRIT_PER_PREFIX = 3
 
 
@@ -757,6 +794,18 @@ def main():
         print("FANOUT_RESULT OK publish_only=1 accounts=%d stagger=%.1fs" % (len(accounts), gap))
         return 0
 
+    if args.urgent:
+        state, seq, taken = urgent_gate()
+        if state == "idle":
+            print("FANOUT_URGENT idle reason=no_seq")
+            print("FANOUT_RESULT OK urgent=1")
+            return 0
+        if state == "done":
+            print("FANOUT_URGENT skip reason=already_taken taken_seq=%s seq=%s"
+                  % (taken.get("seq"), seq))
+            print("FANOUT_RESULT OK urgent=1")
+            return 0
+
     lock_state, lock_fh = acquire_global_lock()
     if lock_state == "busy":
         print("FANOUT_GLOBAL_BUSY reason=global_locked")
@@ -764,6 +813,17 @@ def main():
     if lock_state == "unavailable":
         print("FANOUT_GLOBAL_LOCK_UNAVAILABLE reason=open_failed")
     try:
+        if args.urgent:
+            state, seq, taken = urgent_gate()
+            if state == "idle":
+                print("FANOUT_URGENT idle reason=no_seq")
+                print("FANOUT_RESULT OK urgent=1")
+                return 0
+            if state == "done":
+                print("FANOUT_URGENT skip reason=already_taken taken_seq=%s seq=%s"
+                      % (taken.get("seq"), seq))
+                print("FANOUT_RESULT OK urgent=1")
+                return 0
         rc_shared = bake_shared_once(timeout_sec=max(900, args.timeout))
         if rc_shared == 75:
             # 75 = 子进程撞上账号锁（HOTRELOAD_GZ_LOCK_BUSY）；良性 busy 退 0，靠 timer 重试。

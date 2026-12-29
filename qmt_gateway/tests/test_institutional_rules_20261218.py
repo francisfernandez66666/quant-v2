@@ -48,8 +48,10 @@ class A1BreakevenTest(InstRulesBase):
         self.assertIsNone(lex.rule_stop_loss(self.p, c))
 
     def test_on_armed_lifts_stop_line_to_cost_plus_extra(self):
+        # 显式关水位否决：本用例锁的是保本线抬升（last 在水上，默认新开会 veto）。
         p = dict(self.p, stop_breakeven_enabled=True,
-                 stop_breakeven_arm_pct=2.0, stop_breakeven_extra_pp=0.5)
+                 stop_breakeven_arm_pct=2.0, stop_breakeven_extra_pp=0.5,
+                 protective_waterline_enabled=False)
         c = base_ctx(last_price=10.03, bid1=10.02, tp_peak=10.5)
         hit = lex.rule_stop_loss(p, c)
         self.assertIsNotNone(hit)
@@ -61,14 +63,19 @@ class A1BreakevenTest(InstRulesBase):
                  stop_breakeven_arm_pct=2.0, stop_breakeven_extra_pp=0.5)
         self.assertIsNone(lex.rule_stop_loss(
             p, base_ctx(last_price=10.03, tp_peak=10.1)))
-        p2 = dict(p, legacy_position_codes=["600000"])
-        self.assertIsNone(lex.rule_stop_loss(
-            p2, base_ctx(last_price=10.03, tp_peak=10.5)))
+        # §LEGACY-POSITION-REMOVED（2026-12-29）：legacy_position_codes 不再豁免，
+        # 塞进 params 也按已武装的新保本线处理（负锁）。
+        p2 = dict(p, legacy_position_codes=["600000"],
+                  protective_waterline_enabled=False)
+        hit = lex.rule_stop_loss(
+            p2, base_ctx(last_price=10.03, tp_peak=10.5))
+        self.assertIsNotNone(hit)
 
     def test_independent_of_stop_loss_adaptive_switch(self):
         p = dict(self.p, stop_breakeven_enabled=True,
                  stop_breakeven_arm_pct=2.0, stop_breakeven_extra_pp=0.5,
-                 stop_loss_adaptive_enabled=False)
+                 stop_loss_adaptive_enabled=False,
+                 protective_waterline_enabled=False)
         c = base_ctx(last_price=10.03, tp_peak=10.5)
         self.assertIsNotNone(lex.rule_stop_loss(p, c))
 
@@ -118,8 +125,9 @@ class A2TrailBandTest(InstRulesBase):
         self.assertAlmostEqual(
             lex._tp_trail_band(p, c2, 10.0, 11.0, 4.0), 4.0, places=4)
         p2 = dict(p, legacy_position_codes=["600000"])
+        # §LEGACY-POSITION-REMOVED（2026-12-29）：legacy 不再回退旧带宽，统一走 ATR 带。
         self.assertAlmostEqual(
-            lex._tp_trail_band(p2, c, 10.0, 11.0, 4.0), 4.0, places=4)
+            lex._tp_trail_band(p2, c, 10.0, 11.0, 4.0), 2.0, places=4)
 
     def test_floor_widens_and_clear_leg_uses_band(self):
         p = self._p(tp_trail_atr_mult=0.1, tp_trail_atr_floor_pct=1.5)
@@ -164,7 +172,9 @@ class A3BlowoffTest(InstRulesBase):
         c = base_ctx(last_price=10.70, tp_peak=11.0, volume_ratio=2.5)
         self.assertIsNone(lex._tp_blowoff_line(p, c, 11.0, 10.0, 7.0))
         p2 = self._p(legacy_position_codes=["600000"])
-        self.assertIsNone(lex._tp_blowoff_line(p2, c, 11.0, 10.0, 7.0))
+        # §LEGACY-POSITION-REMOVED（2026-12-29）：legacy 不再豁免 blowoff 线。
+        self.assertAlmostEqual(
+            lex._tp_blowoff_line(p2, c, 11.0, 10.0, 7.0), 10.78, places=4)
 
     def test_higher_of_protect_and_blowoff_wins(self):
         # 回吐阈值高到 5%：blowoff 线 10.78 高于 protect 线，命中 blowoff。
@@ -219,7 +229,8 @@ class B3ReduceVolTest(InstRulesBase):
         self.assertIsNone(lex.rule_reduce_position(p, c))
         p2 = dict(p, legacy_position_codes=["600000"])
         c2 = base_ctx(last_price=9.79, bars_closed=bars())
-        self.assertIsNone(lex.rule_reduce_position(p2, c2))
+        # §LEGACY-POSITION-REMOVED（2026-12-29）：legacy 不再跳过缩量减仓线。
+        self.assertIsNotNone(lex.rule_reduce_position(p2, c2))
 
 
 if __name__ == "__main__":

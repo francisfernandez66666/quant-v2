@@ -742,6 +742,8 @@ class CarrierGlobalLockTest(unittest.TestCase):
         import fcntl
         d, mod = self._load_mod("busy_urgent")
         mod.accounts_with_carrier = lambda: ["u_a"]
+        with open(os.path.join(d, "carrier_urgent.json"), "w") as fh:
+            json.dump({"seq": 1, "market": True, "accounts": [], "kinds": ["side_policy"]}, fh)
         shared = mock.Mock(return_value=0)
         urgent = mock.Mock(return_value=(0, ["u_a"]))
         mod.bake_shared_once = shared
@@ -756,6 +758,126 @@ class CarrierGlobalLockTest(unittest.TestCase):
         self.assertIn("FANOUT_GLOBAL_BUSY reason=global_locked", out)
         self.assertFalse(shared.called)
         self.assertFalse(urgent.called)
+
+    # 无 seq 的 urgent 直接跳过，不得取锁/共享烘焙/消费。
+    def test_urgent_idle_no_seq_skips_lock_shared_bake_and_consume(self):
+        d, mod = self._load_mod("urgent_idle")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        mod.acquire_global_lock = mock.Mock(return_value=("locked", object()))
+        mod.release_global_lock = mock.Mock()
+        mod.bake_shared_once = mock.Mock(return_value=0)
+        mod.consume_urgent = mock.Mock(return_value=(0, []))
+        rc, out = self._run_main(mod, ["--urgent"])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_URGENT idle reason=no_seq", out)
+        self.assertIn("FANOUT_RESULT OK urgent=1", out)
+        self.assertFalse(mod.acquire_global_lock.called)
+        self.assertFalse(mod.release_global_lock.called)
+        self.assertFalse(mod.bake_shared_once.called)
+        self.assertFalse(mod.consume_urgent.called)
+
+    # 已消费的 urgent 不应再取锁/共享烘焙/消费（幂等早退）。
+    def test_urgent_settled_skips_lock_shared_bake_and_consume(self):
+        d, mod = self._load_mod("urgent_settled")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        with open(os.path.join(d, "carrier_urgent.json"), "w") as fh:
+            json.dump({"seq": 80, "accounts": [], "market": False}, fh)
+        with open(os.path.join(d, "carrier_urgent.taken.json"), "w") as fh:
+            json.dump({"seq": 80, "market": True}, fh)
+        mod.acquire_global_lock = mock.Mock(return_value=("locked", object()))
+        mod.release_global_lock = mock.Mock()
+        mod.bake_shared_once = mock.Mock(return_value=0)
+        mod.consume_urgent = mock.Mock(return_value=(0, []))
+        rc, out = self._run_main(mod, ["--urgent"])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_URGENT skip reason=already_taken taken_seq=80 seq=80", out)
+        self.assertIn("FANOUT_RESULT OK urgent=1", out)
+        self.assertFalse(mod.acquire_global_lock.called)
+        self.assertFalse(mod.release_global_lock.called)
+        self.assertFalse(mod.bake_shared_once.called)
+        self.assertFalse(mod.consume_urgent.called)
+
+    # pending 的 urgent 必须按 取锁→共享烘焙→消费→释放 顺序执行。
+    def test_urgent_pending_still_locks_bakes_shared_then_consumes(self):
+        d, mod = self._load_mod("urgent_pending")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        with open(os.path.join(d, "carrier_urgent.json"), "w") as fh:
+            json.dump({"seq": 82, "market": True, "accounts": []}, fh)
+        order = []
+        fake_fh = object()
+        mod.acquire_global_lock = mock.Mock(side_effect=lambda: (order.append("acquire") or ("locked", fake_fh)))
+        mod.release_global_lock = mock.Mock(side_effect=lambda fh: order.append(("release", fh)))
+        mod.bake_shared_once = mock.Mock(side_effect=lambda timeout_sec=0: (order.append("shared") or 0))
+        mod.consume_urgent = mock.Mock(side_effect=lambda *a: (order.append("consume") or (0, [])))
+        rc, out = self._run_main(mod, ["--urgent"])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_RESULT OK urgent=1", out)
+        self.assertEqual(order[0], "acquire")
+        self.assertEqual(order[1], "shared")
+        self.assertEqual(order[2], "consume")
+        self.assertEqual(order[3], ("release", fake_fh))
+
+    # 同 seq 续跑仍应按账号消费一次。
+    def test_urgent_resume_same_seq_pending_still_runs(self):
+        d, mod = self._load_mod("urgent_resume")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        with open(os.path.join(d, "carrier_urgent.json"), "w") as fh:
+            json.dump({"seq": 81, "market": True, "accounts": []}, fh)
+        with open(os.path.join(d, "carrier_urgent.taken.json"), "w") as fh:
+            json.dump({"seq": 81, "accounts": ["u_a"]}, fh)
+        fake_fh = object()
+        mod.acquire_global_lock = mock.Mock(return_value=("locked", fake_fh))
+        mod.release_global_lock = mock.Mock()
+        mod.bake_shared_once = mock.Mock(return_value=0)
+        mod.bake_one = mock.Mock(return_value=0)
+        rc, out = self._run_main(mod, ["--urgent"])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_URGENT resume seq=81", out)
+        self.assertIn("FANOUT_RESULT OK urgent=1", out)
+        self.assertEqual(mod.bake_one.call_count, 1)
+        self.assertEqual(mod.bake_one.call_args[0][0], "u_a")
+
+    # 取锁后复核发现已消费须跳过共享烘焙与消费。
+    def test_urgent_settled_before_lock_recheck_skips_shared_bake(self):
+        d, mod = self._load_mod("urgent_recheck")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        with open(os.path.join(d, "carrier_urgent.json"), "w") as fh:
+            json.dump({"seq": 90, "market": True, "accounts": []}, fh)
+        fake_fh = object()
+        def fake_acquire():
+            with open(os.path.join(d, "carrier_urgent.taken.json"), "w") as fh:
+                json.dump({"seq": 90}, fh)
+            with open(os.path.join(d, "carrier_urgent.json"), "w") as fh:
+                json.dump({"seq": 90, "market": False, "accounts": []}, fh)
+            return "locked", fake_fh
+        mod.acquire_global_lock = mock.Mock(side_effect=fake_acquire)
+        mod.release_global_lock = mock.Mock()
+        mod.bake_shared_once = mock.Mock(return_value=0)
+        mod.consume_urgent = mock.Mock(return_value=(0, []))
+        rc, out = self._run_main(mod, ["--urgent"])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_URGENT skip reason=already_taken taken_seq=90 seq=90", out)
+        self.assertFalse(mod.bake_shared_once.called)
+        self.assertFalse(mod.consume_urgent.called)
+        mod.release_global_lock.assert_called_once_with(fake_fh)
+
+    # 非 urgent 入口不受已消费 urgent 表影响。
+    def test_non_urgent_run_unaffected_by_settled_urgent_table(self):
+        d, mod = self._load_mod("non_urgent")
+        mod.accounts_with_carrier = lambda: ["u_a"]
+        with open(os.path.join(d, "carrier_urgent.json"), "w") as fh:
+            json.dump({"seq": 80, "accounts": [], "market": False}, fh)
+        with open(os.path.join(d, "carrier_urgent.taken.json"), "w") as fh:
+            json.dump({"seq": 80, "market": True}, fh)
+        mod.acquire_global_lock = mock.Mock(return_value=("locked", object()))
+        mod.release_global_lock = mock.Mock()
+        mod.bake_shared_once = mock.Mock(return_value=0)
+        mod.bake_one = mock.Mock(return_value=0)
+        rc, out = self._run_main(mod, [])
+        self.assertEqual(rc, 0)
+        self.assertIn("FANOUT_RESULT OK accounts=1", out)
+        self.assertTrue(mod.bake_shared_once.called)
+        self.assertTrue(mod.bake_one.called)
 
     def test_global_lock_released_after_run(self):
         import fcntl
@@ -898,6 +1020,18 @@ class CarrierCritRelayTest(unittest.TestCase):
                           "HOTRELOAD_PARAMS_SNAPSHOT keep=12 versions=3 pruned=0 freed_bytes=0\n"
                           # §WL-SELFCHECK（2026-12-16）：白名单产物自检读数也必须越过 tail-8。
                           "HOTRELOAD_WL_SELFCHECK n=49 db=0 sha=0cd517c9fcf3\n"
+                          "HOTRELOAD_SHARED_PRECAL_STALE reason=coverage\n"
+                          "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_SECTOR_MAP_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_SECTOR_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_FLOW_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_VWAP_CURVES_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_BUCKETS_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_TMACRO_FALLBACK_STALE day=20261229\n"
+                          "HOTRELOAD_SHARED_STALE reason=old\n"
+                          "HOTRELOAD_PRECALC_STALE day=20261229\n"
+                          "HOTRELOAD_PRECAL_ENSURE_FAIL reason=x\n"
                           "unrelated line\n")
         for pfx in self.mod.CRIT_PREFIXES:
             self.assertIn(pfx, out, "声明的前缀必须真的被转发（%s）" % pfx)
@@ -940,6 +1074,59 @@ class CarrierCritRelayTest(unittest.TestCase):
         self.assertIn(early, buf.getvalue(),
                       "关键腿读数必须在 bake_one 里被转发（否则 tail-8 把它吃掉）")
 
+
+    def test_bake_shared_once_relays_early_critical_lines(self):
+        early = "HOTRELOAD_SHARED_PRECAL_STALE reason=coverage"
+        tail = ["tail-0", "tail-1", "tail-2", "tail-3"]
+        body = "\n".join([early] + ["noise %d" % i for i in range(30)] + tail)
+        with mock.patch.object(self.mod.subprocess, "run", mock.Mock(
+                return_value=mock.Mock(returncode=0, stdout=body, stderr=""))):
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = self.mod.bake_shared_once(timeout_sec=10)
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("[shared] ! HOTRELOAD_SHARED_PRECAL_STALE", out)
+        self.assertIn("[shared] tail-3", out)
+        self.assertIn("[shared] tail-0", out)
+
+    # 共享烘焙只在 tail 转发前缀进 CRIT_PREFIXES，不追加 OK 行。
+    def test_bake_shared_once_relays_shared_stale_prefixes(self):
+        prefixes = [
+            "HOTRELOAD_SHARED_PRECAL_STALE",
+            "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE",
+            "HOTRELOAD_SHARED_MINUTE_BARS_NEED_STALE",
+            "HOTRELOAD_SHARED_SECTOR_MAP_STALE",
+            "HOTRELOAD_SHARED_SECTOR_STALE",
+            "HOTRELOAD_SHARED_FLOW_STALE",
+            "HOTRELOAD_SHARED_VWAP_CURVES_STALE",
+            "HOTRELOAD_SHARED_BUCKETS_STALE",
+            "HOTRELOAD_SHARED_TMACRO_FALLBACK_STALE",
+            "HOTRELOAD_SHARED_STALE",
+            "HOTRELOAD_PRECALC_STALE",
+            "HOTRELOAD_PRECAL_ENSURE_FAIL",
+        ]
+        body = "\n".join("%s x=1" % p for p in prefixes)
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            self.mod.relay_critical("shared", body)
+        out = buf.getvalue()
+        for pfx in prefixes:
+            self.assertIn("[shared] ! %s" % pfx, out)
+        for ok_line in ("HOTRELOAD_SHARED_OK x=1",
+                        "HOTRELOAD_PRECAL_ENSURE_OK x=1",
+                        "HOTRELOAD_SHARED_RISKLIST x=1"):
+            buf2 = io.StringIO()
+            with mock.patch("sys.stdout", buf2):
+                self.mod.relay_critical("shared", ok_line)
+            self.assertEqual(buf2.getvalue().strip(), "")
+
+    def test_shared_relay_is_not_a_loose_substring(self):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            self.mod.relay_critical("shared",
+                "xHOTRELOAD_SHARED_PRECAL_STALE x=1\nsee HOTRELOAD_SHARED_PRECAL_STALE x=1\n")
+        self.assertEqual(buf.getvalue().strip(), "")
 
 if __name__ == "__main__":
     unittest.main()

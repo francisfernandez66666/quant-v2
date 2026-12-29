@@ -129,6 +129,15 @@ export async function approveResearchCandidate(id, opts = {}) {
   )
 }
 
+/** §SHADOW-ARM-TRANSITION（§460）已应用 legacy live 条目显式人工转为条目级 shadow 观察
+ *  POST /api/research/candidates/{id}/arm，body { rule_arm: 'shadow', confirm_transition: true } */
+export async function transitionResearchArm(id, opts = {}) {
+  return request(
+    '/api/research/candidates/' + encodeURIComponent(id) + '/arm',
+    { method: 'POST', data: opts.data || { rule_arm: 'shadow', confirm_transition: true } },
+  )
+}
+
 /** 候选进入灰度观察（POST /api/research/candidates/{id}/grayscale，仅 factor/pattern） */
 /** Grayscale a candidate for paper observation (POST /api/research/candidates/{id}/grayscale) */
 export async function grayscaleResearchCandidate(id) {

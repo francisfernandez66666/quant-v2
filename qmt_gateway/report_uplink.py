@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """qmt_gateway.report_uplink — 盒子本地普通 Python 进程的上行客户端（§EXT-BRAIN：回报由本地进程自己 POST）。
-
 为什么存在（docs/PLAN_EXTERNAL_BRAIN_IMPL_20261103.md §2.3、IMPL_QMT_INTERNAL_LOOP_20261103 §4.1/§5.1）：
   券商 2026-11-05 起关闭 QMT 内置策略的一切文件读写与网络连接，文件桥
   （bridge_cmd.json / bridge_report.jsonl）整条退役；柜台读数改由客户端**导出文件**提供
@@ -9,12 +8,10 @@
   urllib，把 positions/account/order/heartbeat 四类事件 POST 到既有的公网 HTTPS
   `POST /api/qmt/report`，归属仍按"这把钥匙属于谁"判定（§安全 T1：回报体 user_id 只是声明，
   首尔侧以 token 解析出的账号为准）。
-
 与 handler.py 的分工（边界，别混）：
   * handler.py 是 QMT xtquant 回调时代的产物（11-05 后随网关交易链一起退役），本模块不依赖它、
     也不改它——两条链共用**同一份信封契约** qmt_gateway/contract/report_fields.json。
   * 本模块只上行读数与版本，**不下单、不撤单、不碰任何账本**（纯观测腿，§OBS-GUARD 同取向）。
-
 四条硬规则（每条都有用例，tests/test_report_uplink.py）：
   1. **钥匙只在内存里**：从 config.xt.json 读（legacy `token` 或 `account_tokens[]`，
      `report_token` 优先），绝不打印、绝不进异常消息、绝不落进任何快照/状态文件。
@@ -26,7 +23,6 @@
      瞬态失败进有界重试队列（超限丢最旧并计数），永久 4xx 进死信账（毒丸不许卡队首，§P1-8）。
   4. **幂等/去重**：同内容哈希只发一次；order 事件继续携带 order_id/signal_id、
      持仓行携带 ts_code——下游唯一键（trade_id/signal_id/order_id）语义一字不动。
-
 心跳（heartbeat）带什么：
   * `strategy_version`：从**已安装的内置策略文件**（config 键 uplink_strategy_file）里按正则
     读出的 STRATEGY_VERSION 常量——不 import、不 exec（那是别人机器上的构建产物，读它
@@ -35,7 +31,6 @@
     本模块自身的版本/指纹。Go 侧 leg_status 据此回答"我装的构建是不是正在跑的那份"。
     为什么挤在 reason 里：信封契约只允许**一枚**新字段（strategy_version），
     reason 在 heartbeat 分支 Go 不消费、不会误进任何账。
-
 English: box-local ordinary-Python uplink client. Reads counter readings through broker_reads
 (read-only export parsers), posts positions/account/order/heartbeat events to the existing
 public-HTTPS POST /api/qmt/report with the box's own key from config.xt.json, never prints the
@@ -48,6 +43,7 @@ import ast
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -56,7 +52,7 @@ import sys
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
-import broker_reads; LOG = logging.getLogger("qmt_gateway.report_uplink")
+import broker_reads; import protective_diag_uplink as _pdu; LOG = logging.getLogger("qmt_gateway.report_uplink")
 # 本模块自身版本（进心跳 reason，与执行器版本分开——排查时要知道断的是哪一段）。 §ORDER-STAMP（2026-12-16）：日期/委托量修复批升级到 v02；push 后 leg_status 的 uplink_version 必须变化，这是"改过的上行腿真的到达盒子"的唯一到达证明。
 UPLINK_VERSION = "uplink-v03-20261223"
 # 北京时间轴（回报时间串一律 +08:00，与 handler._now_cn / Go cntime 同源，不自造第三种）。
@@ -90,6 +86,12 @@ SELL_OBS_TAIL_WINDOW = 256 * 1024; SELL_OBS_CURSOR_NAME = "sell_obs_log_state.js
 RULE_SHADOW_HITS_TYPE = "rule_shadow_hits"; RULE_SHADOW_HITS_MARK = "RULE_SHADOW_HITS "
 RULE_SHADOW_HITS_TAIL_WINDOW = 256 * 1024
 RULE_SHADOW_HITS_CURSOR_NAME = "rule_shadow_hits_log_state.json"; RULE_SHADOW_HITS_MAX_CHARS = 2048
+# PROTECTIVE-WATERLINE 2026-12-29: cursor-only diagnostics, no outbox.
+PROTECTIVE_DIAG_TYPE = "protective_diag"
+PROTECTIVE_DIAG_MARKERS = ("PROTECTIVE_COST v=1 ", "PROTECTIVE_WATERLINE v=1 ", "PROTECTIVE_FRESH_CHECK v=1 ")
+PROTECTIVE_DIAG_TAIL_WINDOW = 256 * 1024
+PROTECTIVE_DIAG_CURSOR_NAME = "protective_diag_log_state.json"
+PROTECTIVE_DIAG_MAX_ROWS = 32; PROTECTIVE_DIAG_MAX_BYTES = 8192
 # MINUTE-K-BOX (2026-12-22): admin-box 1m->5m upload events. Independent cursor and outbox files; never mixed into uplink_state.json / sell_obs cursor.
 MINUTE_BARS_TYPE = "minute_bars"; MINUTE_BARS_MARK = "MINUTE_BARS "
 MINUTE_BARS_TAIL_WINDOW = 256 * 1024; MINUTE_BARS_CURSOR_NAME = "minute_bars_log_state.json"
@@ -115,7 +117,6 @@ def _iso_beijing(ts):
     return datetime.fromtimestamp(ts, _BJ).isoformat()
 def normalize_code(raw):
     """导出里的证券代码归一成 6 位数字+.SH/.SZ/.BJ（Go 校验 real_positions 的 ts_code 形态）。
-
     三种现实形态都认：`600519.SH`、`600519`、`SH600519`。另外必须兜一种**测试抓出来的形状**：
     broker_reads._coerce 会把纯数字单元格转 int，`000001` 被压成 `1`——补齐 6 位是唯一的
     无损还原方式（深市 0 开头代码占近半壁江山，不兜这一下会被整类丢行）。; 认不出的形态返回空串——调用方**丢行并计数**，绝不猜交易所（猜错一个后缀，沪市的票会被
@@ -172,21 +173,18 @@ def file_fingerprint(path):
         return ""
 def _sha12_text(text):
     """文本 SHA256 前 12 位——心跳身份摘要（allow_sha/arm_live_sha）与云端漂移检查共用。
-
     §WL-SELFCHECK（2026-12-16）：拼法固定为 sorted() + "|" 连接 + sha256 前 12，
     云端 leg_status 侧必须用同一条拼法，否则每次心跳都会误报"白名单漂移"。
     """
     return hashlib.sha256(text.encode("ascii")).hexdigest()[:12]
 def _day_beijing(ts):
     """epoch 秒 → YYYYMMDD（北京时间交易日紧凑形态，与执行器 day_key、Go cntime 同形）。
-
     影子账本按 day 查，day 形态必须是 Go 侧 carrierShadowDayPat 认的那种 8 位数字：
     拿 `2026-11-05` 去查会一行都查不到，而"查不到"在这条腿上的语义是"这台机器今天没报"，; 不是"我格式写错了"——所以形态只能在这一处定义，别处一律复用本函数。
     """
     return datetime.fromtimestamp(ts, _BJ).strftime("%Y%m%d")
 def _sqlite_readonly(path):
     """以**只读**方式打开执行器账本（uri mode=ro）。
-
     为什么不是普通 connect：普通连接会以写模式打开库文件，SQLite 在打开时就可能创建
     `-wal`/`-shm`；这条腿对执行器那本账只有读的权力——它一旦能写，影子行的幂等真源
     就从执行器转移到了上行腿，同一件事就有了两本账（§MANUAL-SYNC 的对账纪律靠"只有一个写者"）。
@@ -199,11 +197,9 @@ _SHADOW_NOTE_KEYS = ("hard_block", "t_allowed", "missing_key_dims", "emotion_pha
                     "t_leg")  # t_leg: T 判断腿的一串读数（open/dir/block_reason），见 local_executor
 def shadow_judgement_note(blob):
     """把执行器账本里的 judgement 压缩串翻成上行侧的三枚 typed 字段。
-
     执行器存的是 `{"market_scale":…, "target":…, "hard_block":…, …}`（ASCII JSON，
     见 local_executor.sizing_judgement 的键清单），而 Go 的行是 typed 列
     market_scale / target_scale / sizing_note。这里只做**改名 + 拼串**，不产生新数：
-
       * 拿不到的键**整键缺席**，绝不写 0——Go 侧把 NULL 读成"这一版载体没接判断腿"，
         把 0 读成"定权说了零仓位"，两者是完全不同的结论（missing≠empty 在行内的落形）；
       * 说明类键（hard_block 等）拼成一枚 ASCII 键值串进 sizing_note，账本以后加键
@@ -241,7 +237,6 @@ def shadow_judgement_note(blob):
     return out
 def _shadow_remark_parts(remark, codes):
     """从柜台委托备注里取 (短码, 限价来源, 下单理由)；取不到就返回空串，不猜。
-
     build_remark 的短码必须在末段，`l<src>`/`r<reason>` 在中段；coded 白名单来自
     烘参 signal_codes（载体与 Go 共用的那张表），上行侧不抄第二份前缀表。
     """
@@ -275,7 +270,6 @@ def _row_ts_epoch(value, now):
     return float(now)
 def load_xt_config(config_path):
     """读 config.xt.json（utf-8 优先、gbk 兜底），返回 dict；文件缺失/坏 JSON 抛 ValueError。
-
     只取字段、绝不打日志——这个文件里同时住着钥匙，任何"把读到的配置打印出来"的姿势; 都等于把凭证写进日志（§TOKEN-PERAACCT 的教训形状）。
     """
     try:
@@ -291,7 +285,6 @@ def load_xt_config(config_path):
     raise ValueError("config_not_json")
 def resolve_token(cfg):
     """挑出这台盒子自己的那把钥匙：report_token 显式值 > legacy token > account_tokens 唯一项。
-
     形态对齐 gateway.py：account_tokens[{user_id,token}] 在册时**必须恰好一条**（B-N1 一台腿
     一个资金账号；多于一条时本机无法安全猜哪把属于自己，直接拒绝启动而不是任选——
     拿错别人的钥匙上报，成交会落进别人账本）。返回空串＝没有钥匙，调用方 fail-closed。
@@ -319,7 +312,6 @@ def _canonical_hash(event):
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 def _event_hash(event):
     """去重判据；diagnostic 只看 (kind, reason) 集合，不看 count。
-
     §UPLINK-NOISE（2026-11-23）：diagnostic 的 skip 条目带 count（累计次数），而 count
     每轮都会变。若按全量内容哈希，同一状态会每轮都是"新事件"——那正是这条腿要消灭的; 刷屏形状。所以这里把诊断的哈希收敛到"类别集合"：新增/消失一个 (kind, reason) 才重发。
     """
@@ -492,14 +484,12 @@ def _daily_bars_event_for_rows(user_id, strategy_version, rows, source="qmt"):
             "volume_unit": "share", "strategy_version": strategy_version or "", "rows": out}
 class ReportUplink:
     """上行客户端：读导出 → 组事件 → 去重 → POST → 只有 2xx 才推进"已报"账。
-
     生命周期设计成"可长跑也可 cron 单轮"：run_once() 完成一轮完整链路并返回统计 dict，
     flush_retries() 只排空积压队列；状态（已发哈希/死信/跳过原因）落 uplink_state.json，
     进程重启不丢幂等基线——这就是 §FIX-20261028-F02 的"写成功才推进基线"在本腿上的落形。
     """
     def __init__(self, config_path, now_fn=time.time, opener=None):
         """config_path：网关的 config.xt.json（与交易链同一份真源，不自造第二本账）。
-
         now_fn/opener 仅供测试注入（假时钟 + 假传输）；生产用 wall clock 与 urllib。
         """
         self.config_path = os.path.abspath(config_path); cfg = load_xt_config(self.config_path)
@@ -542,6 +532,10 @@ class ReportUplink:
         self.rule_shadow_hits_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0,
                                         "updated_at": 0.0}
         self._load_rule_shadow_hits_cursor()
+        self.protective_diag_cursor_path = os.path.join(state_dir, PROTECTIVE_DIAG_CURSOR_NAME)
+        self._protective_diag_target = None
+        self.protective_diag_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0, "updated_at": 0.0}
+        self._load_protective_diag_cursor()
         # MINUTE-K-BOX: independent cursor/outbox; never in uplink_state.json.
         self.minute_bars_cursor_path = os.path.join(state_dir, MINUTE_BARS_CURSOR_NAME)
         self.minute_bars_outbox_path = os.path.join(state_dir, MINUTE_BARS_OUTBOX_NAME)
@@ -680,6 +674,12 @@ class ReportUplink:
         except OSError:
             pass
         os.replace(tmp, self.rule_shadow_hits_cursor_path)
+    def _load_protective_diag_cursor(self):
+        """读取独立游标文件；缺失/损坏按空态起步。"""
+        self.protective_diag_cursor = _pdu.load_cursor(self.protective_diag_cursor_path)
+    def _save_protective_diag_cursor(self):
+        """原子写独立游标文件（0600，不含凭据）。"""
+        _pdu.save_cursor(self.protective_diag_cursor_path, self.protective_diag_cursor)
     # ---------------- MINUTE-K-BOX: cursor/outbox (no credentials ever) ----------------
     # 分钟线游标只落独立状态文件，绝不写入 uplink_state.json（既有契约逐键钉死）。
     def _load_minute_bars_cursor(self):
@@ -812,7 +812,6 @@ class ReportUplink:
         return True
     def _build_minute_bars_events(self):
         """Scan strategy log incrementally and build bounded minute_bars batches.
-
         Cursor advances only over a fully resolved contiguous prefix. Metadata is
         kept in memory for run_once; outbox backs retries across processes.
         中文：增量扫描策略日志尾部，只解析完整行并重组 code/day 分片。
@@ -1109,7 +1108,6 @@ class ReportUplink:
             return []
     def _build_sell_obs_snapshot_events(self):
         """扫最新策略日志尾部，取最后一条完整 SELL_OBS_SNAP 作为上行事件。
-
         失败/重试语义由 cursor 保证：本方法只记录候选 target_offset，真正推进; 发生在 run_once 里事件有了 sent/dead/seen 定论之后。
         """
         self._sell_obs_target = None; snap = strategy_log_snapshot(self.strategy_file)
@@ -1164,7 +1162,6 @@ class ReportUplink:
         }]
     def _build_rule_shadow_hits_events(self):
         """Scan the tail of the latest strategy log for RULE_SHADOW_HITS.
-
         Only the last complete marker line becomes one event per run. The
         target offset is recorded here and committed by run_once only after
         sent/dead/seen resolution; retry leaves the cursor untouched.
@@ -1230,9 +1227,12 @@ class ReportUplink:
             "strategy_version": read_version_constant(self.strategy_file) if self.strategy_file else "",
             "snapshot": line,
         }]
+    def _build_protective_diag_events(self):
+        """增量扫描策略日志里的 PROTECTIVE_* v=1 固定行。"""
+        self._protective_diag_target = None
+        return _pdu.build_events(self, strategy_log_snapshot, _day_beijing, _iso_beijing)
     def _note_skip(self, kind, reason):
         """把"这一类为什么一个都没发"记进本地状态——missing≠empty 的可取证半边。
-
         §UPLINK-NOISE（2026-11-23）：同一 `(kind, reason)` 只记一条、count 累计。旧实现
         每条都带 `at` 时间戳，于是 diagnostic 事件的内容每轮都不同（哈希永不重复），; 只要本轮有任何 skip 就每分钟发一条——今天这类事件是纯噪音。
         """
@@ -1251,7 +1251,6 @@ class ReportUplink:
         return {"type": etype, "user_id": self.user_id}
     def _latest_export(self, kind):
         """在登记的导出根里按文件名形态找该类**最新**一份；找不到返回 None（不猜、不兜底）。
-
         2026-11-10（PLAN 1.3 第 12 项）：旧姿势 `[root + "/*"]` 只扫一层——
         QMT 把导出落在 D:\\qmt 的 HGT/SGT/Stock **子目录**里，于是所有类别
         file_not_found、脑侧全天 0 事件。改走递归发现（四道准入闸全部复用
@@ -1295,10 +1294,8 @@ class ReportUplink:
         return led
     def build_events(self, types=None):
         """按当前导出与已安装版本构造本轮事件清单（positions/account/order/shadow/heartbeat/watch）。
-
         §HUANGTAI P4：`types` 非空时只保留指定类型（T10 只发 holdings_watch,carrier_shadow）。
         过滤发生在构造之后、去重之前——T8 与 T10 共用同一份 .uplink.lock 与同一本哈希账，; 两类任务谁先跑都不会互相顶掉；T10 永远不发 fills。
-
         每一类都独立走"缺→不发并记原因 / 半文件→不发 / 空→可发"三态，任何一类意外都不; 拖累其它类（单类读数坏掉是常态，全轮陪葬才是事故）。
         2026-11-13 §C3：本轮若发生过任何 skip（file_not_found / parse_fail / 资金账号
         不匹配…），追加一条 diagnostic 观测事件——旧实现这些原因只躺在盒子本地状态里，
@@ -1338,6 +1335,9 @@ class ReportUplink:
         # RULE-SHADOW-HITS-CLOUD: T8 includes by default; T10 explicit --types only.
         if not types or RULE_SHADOW_HITS_TYPE in types:
             events.extend(self._build_rule_shadow_hits_events())
+        # PROTECTIVE-WATERLINE: T8 includes by default; T10 explicit --types only.
+        if not types or PROTECTIVE_DIAG_TYPE in types:
+            events.extend(self._build_protective_diag_events())
         # MINUTE-K-BOX: T8 includes by default; T10 explicit --types excludes it.
         if keep(MINUTE_BARS_TYPE):
             events.extend(self._build_minute_bars_events())
@@ -1355,7 +1355,6 @@ class ReportUplink:
         return events
     def _read_kind(self, kind):
         """发现→账本刷新→返回 (rows, ReadResult)；rows=None 即"这类不发"。
-
         三态处置逐条对齐 broker_reads 的边界 2/3（missing≠empty、半文件保留旧值不上新）：
           * missing / parse_fail / unsupported ⇒ **一个事件都不发**并把原因记进本地状态；
             半文件时上一份可信读数早已按当时内容发过（去重账挡重复），绝不把旧值重贴成新读数。
@@ -1390,7 +1389,6 @@ class ReportUplink:
         return rows, result
     def _filter_fund_account(self, kind, rows):
         """按「资金账号」列过滤出主账户自己的行（2026-11-10，PLAN 1.3 第 12 项）。
-
         HGT/SGT 是港股通空壳账户的导出，与 A 股主账户同名前缀文件并存：
         只按 mtime 挑"最新一份"会让空壳顶掉主账户数据。未配置
         uplink_fund_account（单目录部署）或行里没有该列时不做任何过滤——
@@ -1528,11 +1526,9 @@ class ReportUplink:
         return events
     def _build_fill_events(self):
         """§TRADE-LEDGER（2026-11-13）：成交导出 → type=trade 事件（D-B 缺口的补腿）。
-
         背景：载体自闭环（QMT 内置策略）的成交此前**根本不上云**——handler.py 网关腿
         跑在 QMT 进程内（11-05 起禁网已死），fills 导出有解析器（broker_reads "fills"）
         却没有 builder。实测 2026-11-13：gz fills 表当日 0 行。台账（交易结果记录）以; 成交腿为地基，本 builder 补上这条腿。
-
         行字段：成交价/成交数量/成交金额/成交时间/成交编号/委托号/投资备注（备注经; broker_reads 新映射，供 Go 反解战法归因）。柜台导出无费用列 → 不发（Go 按 0
         落，与旧格式兼容）；signal_id 恒空串（导出无信号归因，Go 按 remark 反解）。
         成交行带证券名称（broker_reads 的 name 别名，缺列/空值恒发空串）——只供台账
@@ -1583,7 +1579,6 @@ class ReportUplink:
     # ---------------- §CARRIER-SHADOW：载体影子判定（5 日对照窗口的分子） ----------------
     def _read_shadow_rows(self):
         """读执行器本地账本里**今天**的 shadow 决策；返回 rows（可能为空）或 None（这类不发）。
-
         三态与 broker_reads 边界 2 同源，一个都不许折：
           * 账本文件不存在 / 打不开 / 没有 shadow_decisions 表（11-05 之前建的旧账本）
             ⇒ **一个事件都不发**并记原因——"这台机器的载体还不会记账"与"今天没有影子决策"; 是两种完全不同的修复（前者换载体，后者等盘中）；
@@ -1626,12 +1621,10 @@ class ReportUplink:
             conn.close()
     def _build_shadow_events(self):
         """把今天的影子决策打成 carrier_shadow 事件（可分批），每批的 at 由内容推出。
-
         为什么 `at` 不能取当前时钟：硬规则 4 的幂等基线是**内容哈希**，at 一进哈希就成了
         墙钟，每轮都产生新哈希——同一份没变的账本会被反复重发（洪泛决策机），
         而那正是"重启后不许重灌"要防的形状。取本批最新的 decided_at：账本不变⇒事件不变⇒
         去重账挡下（与 _canonical_hash 那段注释同一判据）。
-
         分批（shadow_max_rows）只为单个体积：行数封顶在 Go 侧的 carrierShadowMaxRows，
         超上限它整条 400（毒丸可见、不静默截断），所以上行侧必须先切好。
         """
@@ -1676,7 +1669,6 @@ class ReportUplink:
     # ---------------- §HUANGTAI P3/P4：判定证据重建 + 10s 持仓观测 ----------------
     def _baked_params(self, note_skip=True):
         """读盒上已烘的 PARAMS（tp_plan/signal_codes/观察窗参数）真源。
-
         只读、缺文件返回空 dict；不 import、不执行。这里读的是**同一份**烘参文件，
         载体行为与重建证据不会各用一套数——这是"判定证据重建"能成立的前提。
         note_skip=False 供心跳身份腿使用：读不到时只报 -1，不污染影子账本的 skip 计数。
@@ -1728,7 +1720,6 @@ class ReportUplink:
         return ""
     def _build_shadow_reconstructed(self):
         """从 broker 导出重建**今天已发生的**载体判定证据（不是内部 _STATE 的原样导出）。
-
         数据源三件：orders/fills 导出（事实）、委托备注中段（载体写下的 l/r 证据）、
         已烘 tp_plan/PARAMS（判定输入）。只把柜台能证实的事写成一行：
           * 委托/成交流里带合法短码 ⇒ 一行 carrier_shadow，kind 由烘参 signal_codes 反解；
@@ -1818,7 +1809,6 @@ class ReportUplink:
         return events
     def _build_holdings_watch_events(self):
         """§HUANGTAI P4：只从**成交证据**派生持仓观测行（不编造逐笔行情）。
-
         broker 导出没有 tick/high/low，云端行情在普通 Python 上行腿里也拿不到；
         所以这里只发成交派生行（price_source=fill），价格就是成交价，high/low 缺席
         记 0（Go 侧把 0 读成"未取到"，不是"今天最高价是 0"）。没有成交就不发。
@@ -1871,7 +1861,6 @@ class ReportUplink:
         """心跳带版本三件套：已装内置策略版本（进信封 strategy_version）+ 执行器/本模块
         自身版本与指纹（进 reason，ASCII 键值串）。策略文件读不到时 strategy_version 缺席
         ——Go 的"空不覆盖已知"纪律保证这不会把已知的旧版本抹掉。
-
         §BOX-HEARTBEAT（2026-11-23）：另带 `client_proc`（running/stopped/unknown）与
         `strategy_log_at/strategy_log_age_sec`（最近一份 XtClient_FormulaOutput 日志的
         mtime）。这两枚是 owner 要求"不用 RDP 也能知道 QMT 开没开、策略在不在说话"的
@@ -1940,7 +1929,6 @@ class ReportUplink:
         return "retry"
     def run_once(self, force=False, types=None):
         """完整一轮：排空内存重试 -> 普通事件 -> outbox 分钟K -> 本轮新分钟K。
-
         发送成功才推进内容哈希账（§FIX-20261028-F02）。minute_bars 的跨进程
         重试只走独立 outbox 文件，不占内存队列；outbox 优先于本轮新造事件。
         """
@@ -2000,7 +1988,8 @@ class ReportUplink:
             daily_events.append((ev, None))
         sell_obs_target = self._sell_obs_target; self._sell_obs_target = None
         rule_shadow_hits_target = self._rule_shadow_hits_target
-        self._rule_shadow_hits_target = None; minute_target = self._minute_bars_target
+        self._rule_shadow_hits_target = None; protective_diag_target = self._protective_diag_target
+        self._protective_diag_target = None; minute_target = self._minute_bars_target
         self._minute_bars_target = None; minute_lines = self._minute_bars_lines
         self._minute_bars_lines = []
         daily_target, daily_lines = self._daily_bars_target, self._daily_bars_lines
@@ -2008,7 +1997,7 @@ class ReportUplink:
         daily_outbox_dirty = bool(self._daily_bars_outbox_dirty)
         self._daily_bars_outbox_dirty = False; cursor_dirty = False
         sell_obs_event_seen = False; rule_shadow_hits_event = False
-        rule_shadow_hits_seen = False; minute_resolved = set()
+        rule_shadow_hits_seen = False; protective_diag_event = False; protective_diag_seen = False; minute_resolved = set()
         outbox_dirty = False; minute_active = minute_allowed or bool(outbox_entries)
         daily_resolved = set(); daily_active = daily_allowed or bool(daily_outbox_entries)
         # process normal pending events in original order 中文：常规事件按原顺序上报，SELL_OBS 事件成功/重复后推进游标。
@@ -2019,6 +2008,8 @@ class ReportUplink:
             is_rule_shadow_hits = event.get("type") == RULE_SHADOW_HITS_TYPE
             if is_rule_shadow_hits:
                 rule_shadow_hits_event = True
+            is_protective_diag = event.get("type") == PROTECTIVE_DIAG_TYPE
+            if is_protective_diag: protective_diag_event = True
             forceable = event.get("type") in FORCE_REPOST_TYPES
             seen = h in self.sent_hashes or h in self.dead_hashes
             if not (force and forceable) and seen:
@@ -2027,6 +2018,7 @@ class ReportUplink:
                     self.sell_obs_cursor = dict(sell_obs_target); cursor_dirty = True
                 if is_rule_shadow_hits:
                     rule_shadow_hits_seen = True
+                if is_protective_diag: protective_diag_seen = True
                 continue
             if force and forceable and seen:
                 report["forced"] += 1
@@ -2036,12 +2028,14 @@ class ReportUplink:
                 self.stats["sent"] += 1; report["sent"] += 1
                 if is_rule_shadow_hits:
                     rule_shadow_hits_seen = True
+                if is_protective_diag: protective_diag_seen = True
             elif outcome == "dead":
                 self.dead_hashes.append(h); self.stats["dead"] += 1
                 report["dead"] += 1
                 LOG.warning("[uplink] permanently rejected, dead-lettered kind=%s", event.get("type"))
                 if is_rule_shadow_hits:
                     rule_shadow_hits_seen = True
+                if is_protective_diag: protective_diag_seen = True
             else:
                 self._retry.append(event)
                 while len(self._retry) > self.queue_max:
@@ -2130,6 +2124,10 @@ class ReportUplink:
                 self._save_rule_shadow_hits_cursor()
             except OSError:
                 LOG.warning("[uplink] rule_shadow_hits cursor write failed; next run will rescan")
+        if protective_diag_target and (protective_diag_seen or not protective_diag_event):
+            self.protective_diag_cursor = dict(protective_diag_target)
+            try: self._save_protective_diag_cursor()
+            except OSError: LOG.warning("[uplink] protective_diag cursor write failed; next run will rescan")
         if minute_target is not None:
             boundary = None
             for ln in minute_lines:
@@ -2189,7 +2187,6 @@ class ReportUplink:
         return report
 def _urllib_opener(url, token, body):
     """真实传输腿：标准库 urllib + **默认 TLS 校验**（不建 unverified context，一行都不许）。
-
     返回 HTTP 状态码；非 2xx 不抛（HTTPError 被吃掉取 .code），网络层错误原样上抛由 _post
     收成 retry——异常消息只有 URL/原因，结构上不含 Authorization 头。
     """
@@ -2247,11 +2244,9 @@ def _host_of(url):
     return text.split("/", 1)[0]
 def acquire_run_lock(state_dir, now_fn=time.time):
     """§UPLINK-CADENCE（2026-11-23）：单轮互斥锁。返回 (acquired, path, info)。
-
     为什么需要它：计划任务用 `MultipleInstances=IgnoreNew` 拒绝重叠轮次（0x800710E0），
     被拒的那一轮在日志里**完全无痕**——今天"上行腿每 8~25 分钟才走一轮"迟迟无法定案
     就是这个形状。拿锁失败会打 `UPLINK_RESULT=SKIP busy=1`，把静默拒绝变成一行读数。
-
     锁内容是 `pid|epoch`。判"忙"的条件是**持有者 pid 还活着**；pid 已死（上次进程崩了）
     视为陈旧锁，直接接管——否则一次崩溃会让这条腿永久停摆。
     """

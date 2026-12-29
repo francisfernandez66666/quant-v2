@@ -29,7 +29,7 @@ import { sectorShadowSummary, groupQuadrant, buildQuadrantPoints } from '../util
 import {
   CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
   libraryDisableConfirmBody, LibraryHeldTag, signColor, fmtExcess,
-  parseReason, realBacktestExcess, patternEvidence, candidateEvidence, formatBacktestJobResult,
+  parseReason, realBacktestExcess, patternEvidence, candidateEvidence, formatBacktestJobResult, needsArmTransition, runArmTransition,
 } from './ResearchHelpers.jsx'
 export {
   CURRENT_ADJ_BASELINE, isAdjBasisStale, AdjBasisStaleTag, evoVerdictBadge, evoRunSummary,
@@ -1530,7 +1530,7 @@ export default function Research() {
 
   // 渲染片段依赖集合：拆出的 researchPanels.jsx 按原闭包变量逐一注入（不改行为）
   const researchPanelDeps = {
-    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, adjMeta, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doApproveShadow, doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, genExcess, groupQuadrant, guardMeta, kindLabel, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq,     nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList, patternEvidence, realBacktestExcess,
+    AdjBasisStaleTag, Button, Card, Input, LibraryHeldTag, SectorQuadrantChart, Tag, adjMeta, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, buildQuadrantPoints, canApprove, condLabel, depthSummary, doApprove, doApproveShadow, doTransitionArm: (c) => runArmTransition({ api, confirmDialog, showToast, refetch: refetchCandidatesAfterAction, c }), needsArmTransition: (c) => needsArmTransition(library, c), doBacktest, doGrayscale, doLibraryBacktest, doReject, editingName, evoError, evoRunSummary, evoStatus, evoVerdictBadge, expandedStrategy, factorRule, fmt, fmtExcess, fmtPct, genExcess, groupQuadrant, guardMeta, kindLabel, latestLibJob, loadEvoStatus, loadSectorQuadrant, loadingEvo, loadingSq,     nameDraft, paramsLines, parseReason, plainLines, quadDay, removeLibrary, ruleFactors, ruleNum, saveName, sectorShadowSummary, selectStrategy, setNameDraft, setQuadDay, signColor, sqError, sqEvals, sqObs, sqShadow, startRename, statusLabel, toggleLibrary, verdict, weightList, patternEvidence, realBacktestExcess,
     // §CAND-FILTER 批量选择态经 deps 注入 renderCandidate（保持函数签名不变）
     batchSelected: selectedIds,
     onBatchToggle: (id) => setSelectedIds((prev) => toggleSelection(prev, id)),

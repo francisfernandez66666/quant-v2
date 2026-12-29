@@ -65,6 +65,10 @@ func (s *Server) handleResearchLibrary(w http.ResponseWriter, r *http.Request) {
 		// parameters lost their historical basis.
 		AdjBasis      string `json:"adj_basis,omitempty"`
 		StaleAdjBasis bool   `json:"stale_adj_basis,omitempty"`
+		// §SHADOW-ARM-TRANSITION（§460）：条目级 shadow/rule_arm 透传，供前端区分
+		// 「首次创建 shadow」与「已应用 legacy live 条目原地转为 shadow」。
+		Shadow  bool   `json:"shadow,omitempty"`
+		RuleArm string `json:"rule_arm,omitempty"`
 		// §EXIT-RETAIN 该战法名下的开放持仓笔数（按持仓 Strategy 匹配规则 ID 或显示名）。
 		// 出场参数跟随持仓而非启用开关，所以"停用"只切断新开仓：前端停用确认文案要有这个数，
 		// 操作员点下去之前就得看见"这条还压着 N 笔仓"。
@@ -98,6 +102,7 @@ func (s *Server) handleResearchLibrary(w http.ResponseWriter, r *http.Request) {
 			Factors: e.Factors, Weights: e.Weights, Directions: e.Directions,
 			BuyThreshold: e.BuyThreshold, Horizon: e.Horizon, IR: e.IR, Excess: e.Excess,
 			AdjBasis: e.AdjBasis, StaleAdjBasis: e.StaleAdjBasis,
+			Shadow: e.Shadow, RuleArm: e.RuleArm,
 			OpenPositions: openPositionsFor(held, e.ID, e.Name),
 		}
 		// 关联候选表验证信息：全样本 IC / 全链路回测超额与状态 / 证据文本（样本内外 IR、反推超额），

@@ -155,7 +155,8 @@ class ProbeGuardTest(unittest.TestCase):
         self.assertNotIn("_tp_line_price", c)
         # Monotonic tier: near-the-line probe guard keeps the hit (window starts
         # instead of skipping the round) and records the reason.
-        on = dict(self.p, sell_confirm_monotonic_enabled=True)
+        on = dict(self.p, sell_confirm_monotonic_enabled=True,
+                  protective_waterline_enabled=False)
         c_on = healthy(hhmm="09:33", last_price=9.14, day_low=None)
         self.assertIsNotNone(lex.rule_stop_loss(on, c_on))
         self.assertEqual(c_on.get("_stop_guard_reason"), "stop_loss_probe")
@@ -175,7 +176,8 @@ class ProbeGuardTest(unittest.TestCase):
         self.assertIsNone(lex.rule_stop_loss(off, c))
         self.assertEqual(c.get("_stop_guard_reason"), "stop_loss_probe")
         # Monotonic tier: probe guard no longer skips the stop-loss hit.
-        on = dict(self.p, sell_confirm_monotonic_enabled=True)
+        on = dict(self.p, sell_confirm_monotonic_enabled=True,
+                  protective_waterline_enabled=False)
         c_on = healthy(hhmm="10:30", last_price=9.10, day_low=9.00)
         self.assertIsNotNone(lex.rule_stop_loss(on, c_on))
         self.assertEqual(c_on.get("_stop_guard_reason"), "stop_loss_probe")
@@ -588,6 +590,8 @@ class StopRebuyRunRoundTest(unittest.TestCase):
         return self._round()
 
     def test_sell_limit_down_clamp_and_unknown_refusal(self):
+        # 2026-12-29 explicit rollback: old price-clamp test turns fresh recheck off.
+        self.mod.PARAMS["protective_fresh_recheck_enabled"] = False
         # 下跌封板/跌停价：低于跌停的卖限价被夹到盒内 DownStopPrice。
         self.positions = {SYM: {"qty": 1000, "cost": 10.0, "can_use": 1000,
                                 "market_value": 10000.0}}

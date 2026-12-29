@@ -3915,7 +3915,15 @@
     "fuyao_news_enabled": false,
     "fuyao_news_max_age_days": 0,
     "fuyao_news_risk_enabled": true,
-    "fuyao_news_risk_min_abs_score": 0.7
+    "fuyao_news_risk_min_abs_score": 0.7,
+    "full_scan_batch_symbols": 120,
+    "full_scan_slices_per_tick": 1,
+    "held_protect_channel_enabled": true,
+    "held_protect_poll_interval_sec": 2,
+    "protective_cost_freeze_enabled": true,
+    "protective_fresh_recheck_enabled": true,
+    "protective_held_fresh_tick_enabled": true,
+    "protective_waterline_enabled": true
   },
   "strategy_version": "v16-20261111"
 }

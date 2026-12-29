@@ -122,8 +122,13 @@ class Subscribe1MProduction(unittest.TestCase):
     # ---- 8. run_round actually calls it (not a dead helper) ------------------
     def test_run_round_wires_the_1m_subscribe(self):
         import inspect
-        src = inspect.getsource(self.mod.run_round)
-        self.assertIn("_subscribe_1m_held(ContextInfo, positions)", src,
+        # §PROTECTIVE-WATERLINE 2026-12-29：run_round 拆出 prepare/one_symbol/finish
+        # 三个 helper；接线锁沿整条链检查（prepare 里调用订阅），意图不变。
+        chain = "\n".join(inspect.getsource(getattr(self.mod, name)) for name in
+                          ("run_round", "_run_round_prepare",
+                           "_run_round_one_symbol", "_run_round_finish")
+                          if hasattr(self.mod, name))
+        self.assertIn("_subscribe_1m_held(ContextInfo, positions)", chain,
                       "the new subscribe must be called from run_round")
 
 

@@ -99,8 +99,7 @@ class GoAdmitWiring20261118(unittest.TestCase):
         # lives in the CALLER (side=="buy" guard), not inside the helper.
         self.assertFalse(self.mod._go_admitted("break_down"),
                          "helper refuses unattributed kinds (by design)")
-        import inspect
-        src = inspect.getsource(self.mod.run_round)
+        src = self._round_chain_src()
         self.assertIn('== "buy"', src,
                       "caller must gate live BUYS only (sell exemption)")
 
@@ -137,9 +136,17 @@ class GoAdmitWiring20261118(unittest.TestCase):
             self.mod.PARAMS["enabled_strategies"] = saved_wl
 
     # ---- 7. run_round really calls _go_admitted (dead-code stays dead-NO) ----
-    def test_run_round_wires_go_admitted(self):
+    def _round_chain_src(self):
         import inspect
-        src = inspect.getsource(self.mod.run_round)
+        # §PROTECTIVE-WATERLINE 2026-12-29：run_round 拆出 prepare/one_symbol/finish
+        # 三个 helper；接线锁沿整条链检查，意图不变。
+        return "\n".join(inspect.getsource(getattr(self.mod, name)) for name in
+                         ("run_round", "_run_round_prepare",
+                          "_run_round_one_symbol", "_run_round_finish")
+                         if hasattr(self.mod, name))
+
+    def test_run_round_wires_go_admitted(self):
+        src = self._round_chain_src()
         self.assertIn("_go_admitted(kind, rule_id=hit.get(\"rule_id\"))", src,
                       "the 0-call-site defect must stay closed for real now")
 

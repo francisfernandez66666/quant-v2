@@ -141,22 +141,30 @@ class TpHitRuleTest(unittest.TestCase):
         self.assertIsNotNone(hit2)
         self.assertEqual(hit2["price"], 82.67)
 
-    def test_301600_replay_legacy_or_protection_off(self):
-        for p in (dict(self.baked, tp_sell_hit_enabled=True,
-                       legacy_position_codes=["301600"]),
-                  dict(self.baked, tp_sell_hit_enabled=True,
-                       tp_profit_protect_enabled=False)):
-            # 82.68 不在旧 4% 回撤线（81.5904）之上触发
-            self.assertIsNone(self.mod.rule_take_profit(
-                p, ctx(last_price=82.68, position_qty=2600)))
-            c = ctx(last_price=81.50, bid1=81.50, position_qty=2600,
-                    position_cost=76.85, tp_plan_cost=76.85, tp_peak=84.99,
-                    tp_pct=None, tp_stage=0, tp_manual=False, symbol="301600.SZ")
-            hit = self.mod.rule_take_profit(p, c)
-            self.assertIsNotNone(hit)
-            self.assertAlmostEqual(c["_tp_line_price"], 81.5904, places=4)
-            self.assertEqual(hit["price"], 81.49)
-            self.assertNotEqual(hit["price"], 81.59)
+    def test_301600_replay_legacy_ignored_or_protection_off(self):
+        # §LEGACY-POSITION-REMOVED（2026-12-29）：legacy_position_codes 不再豁免，
+        # 老仓与新仓统一走 hit 保护（负锁：塞进 params 也不得退回旧 4% 阶梯）。
+        p_legacy = dict(self.baked, tp_sell_hit_enabled=True,
+                        legacy_position_codes=["301600"])
+        hit_legacy = self.mod.rule_take_profit(
+            p_legacy, ctx(last_price=82.68, bid1=82.60, position_qty=2600,
+                          position_cost=76.85, tp_plan_cost=76.85, tp_peak=84.99,
+                          tp_pct=None, tp_stage=0, tp_manual=False, symbol="301600.SZ"))
+        self.assertIsNotNone(hit_legacy)
+        self.assertEqual(hit_legacy["kind"], "take_profit")
+        # 回滚态：保护线显式关闭仍走旧 4% 回吐阶梯（82.68 不触发）。
+        p_off = dict(self.baked, tp_sell_hit_enabled=True,
+                     tp_profit_protect_enabled=False)
+        self.assertIsNone(self.mod.rule_take_profit(
+            p_off, ctx(last_price=82.68, position_qty=2600)))
+        c = ctx(last_price=81.50, bid1=81.50, position_qty=2600,
+                position_cost=76.85, tp_plan_cost=76.85, tp_peak=84.99,
+                tp_pct=None, tp_stage=0, tp_manual=False, symbol="301600.SZ")
+        hit = self.mod.rule_take_profit(p_off, c)
+        self.assertIsNotNone(hit)
+        self.assertAlmostEqual(c["_tp_line_price"], 81.5904, places=4)
+        self.assertEqual(hit["price"], 81.49)
+        self.assertNotEqual(hit["price"], 81.59)
 
 
 class _FakeCtx(object):

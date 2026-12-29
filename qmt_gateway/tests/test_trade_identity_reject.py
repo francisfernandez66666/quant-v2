@@ -161,16 +161,19 @@ class TestReportFieldsContractIntact(unittest.TestCase):
         # 携带 scale 与每票 bars 数组 rows——有意新增，不是漂移。
         # §DAILY-BARS-BOX（2026-12-28）再补 basis / volume_unit / source：盒端日线上行事件
         # （type=daily_bars）与其他上行腿共用的口径字段（front/share/qmt|hithink）——有意新增。
+        # §PROTECTIVE-WATERLINE（2026-12-29）再补 counts / dropped / more / protective_rows / version：
+        # 盒端独立持仓保护通道的 protective_diag 上行事件字段——有意新增，不是漂移。
         self.assertEqual(
             sorted(c["report_event_fields"]),
             sorted(["amount", "asset", "at", "basis", "broker", "client_proc", "code", "confirm_state",
-                    "cost", "created_at", "data_ts", "day", "day_high", "day_low", "fee", "from",
-                    "last", "line_sl", "line_tp", "name", "order_id", "positions", "price",
-                    "price_source", "qty", "reason", "remark", "rows", "scale", "shadow", "side",
+                    "cost", "counts", "created_at", "data_ts", "day", "day_high", "day_low",
+                    "dropped", "fee", "from", "last", "line_sl", "line_tp", "more", "name",
+                    "order_id", "positions", "price", "price_source", "protective_rows", "qty",
+                    "reason", "remark", "rows", "scale", "shadow", "side",
                     "side_unverified", "signal_id", "signal_price", "skips", "snapshot",
                     "source", "stamp_tax", "status", "strategy_log_age_sec", "strategy_log_at",
                     "strategy_version", "synced", "trade_id", "traded_at", "ts", "type",
-                    "user_id", "volume_unit", "vwap"]))
+                    "user_id", "version", "volume_unit", "vwap"]))
         self.assertIn("order_id", c["consumed_by_event"]["trade"])  # 身份锚语义保持
 
 

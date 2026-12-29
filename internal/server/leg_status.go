@@ -336,4 +336,7 @@ type qmtStateWithLeg struct {
 	// §POSITION-LAYER A4-5（2026-12-02）：第五枚纯增量——**账号花名册**（每账号的载体期望版/
 	// 最近回执/心跳年龄）。只给平台运营者；非运营者恒 nil（不是空表：空表会被读成"没有账号"）。
 	CarrierAccounts []carrierAccountRow `json:"carrier_accounts,omitempty"`
+	// §PROTECTIVE-DIAG-UPLINK（2026-12-29）：保护诊断日志聚合读数（纯观测），
+	// 读不到/损坏时 nil 序列化为 null 键在位，前端据此区分"暂无保护诊断"与旧版本缺失。
+	ProtectiveDiag interface{} `json:"protective_diag"`
 }

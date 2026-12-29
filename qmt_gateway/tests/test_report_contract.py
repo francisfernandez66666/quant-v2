@@ -329,6 +329,22 @@ class TestEveryEmittedLegIsReceived(unittest.TestCase):
         self.assertTrue(set(g["consumed_by_event"]["rule_shadow_hits"]) <=
                         set(g["report_uplink_emitted_fields"]["rule_shadow_hits"]))
 
+    def test_protective_diag_consumed_legs_are_uplink_emitted(self):
+        """§PROTECTIVE-WATERLINE（2026-12-29）：保护诊断聚合事件只走上行腿，行数组键用 protective_rows。"""
+        g = self.golden
+        self.assertIn("protective_diag", g["report_uplink_emitted_fields"])
+        emitted = set(g["report_uplink_emitted_fields"]["protective_diag"])
+        consumed = set(g["consumed_by_event"]["protective_diag"])
+        self.assertEqual(emitted, {
+            "type", "user_id", "version", "day", "at", "counts",
+            "protective_rows", "more", "dropped"})
+        self.assertEqual(consumed, {
+            "at", "counts", "day", "dropped", "more", "protective_rows",
+            "version"})
+        self.assertTrue(consumed <= emitted)
+        self.assertNotIn("rows", emitted)
+        self.assertIn("protective_rows", emitted)
+
 
 class TestBridgeTradePathKeepsLegs(unittest.TestCase):
     """queued 通道（文件/HTTP 桥回报）同锁：桥成交经 gateway._do_dispatch_result 转发时

@@ -510,7 +510,7 @@ export function CandidateBatchBar({ selectedCount, onBatchAction, busy }) {
 // §CAND-FILTER：卡片标题前缀可注入 Checkbox（经 researchPanelDeps 传入 batchSelected/onBatchToggle），
 // 保持 renderCandidate(c, p) 原签名不变。
 export function renderCandidate(c, p) {
-  const { AdjBasisLine: BasisLine, Button, Card, Tag, adjMeta, autoDecisionView: autoView, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, canApprove, condLabel, depthSummary, doApprove, doApproveShadow, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, genExcess, guardMeta, kindLabel, paramsLines, parseReason, patternEvidence, plainLines, realBacktestExcess, signColor, statusLabel, verdict, weightList } = p
+  const { AdjBasisLine: BasisLine, Button, Card, Tag, adjMeta, autoDecisionView: autoView, backtestLoading, backtestManifest, backtestProgress, backtestResult, b4Excess, btPct, btTested, canApprove, condLabel, depthSummary, doApprove, doApproveShadow, doTransitionArm, needsArmTransition, doBacktest, doGrayscale, doReject, factorRule, fmt, fmtExcess, fmtPct, genExcess, guardMeta, kindLabel, paramsLines, parseReason, patternEvidence, plainLines, realBacktestExcess, signColor, statusLabel, verdict, weightList } = p
   // 批量选择态：页面注入 batchSelected（数组）与 onBatchToggle(id)，未注入时不渲染复选框
   const batchSel = Array.isArray(p.batchSelected) ? p.batchSelected : []
   const batchOn = typeof p.onBatchToggle === 'function' ? p.onBatchToggle : null
@@ -760,7 +760,11 @@ export function renderCandidate(c, p) {
             {/* §FUYAO-S3-SHADOW-APPROVAL（§436）：仅 factor 候选可创建条目级 shadow 观察条目；
                 只观察不下单，实盘仍需量化 tab 白名单+载体投递，不改全局 rule_arm。 */}
             {c.kind === 'factor' && doApproveShadow && (
-              <Button data-testid="approve-shadow-btn" theme="warning" variant="outline" size="small" onClick={() => doApproveShadow(c)}>通过并 shadow 观察</Button>
+              needsArmTransition && needsArmTransition(c) ? (
+                <Button data-testid="transition-arm-btn" theme="warning" variant="outline" size="small" onClick={() => doTransitionArm(c)}>转为 shadow 观察</Button>
+              ) : (
+                <Button data-testid="approve-shadow-btn" theme="warning" variant="outline" size="small" onClick={() => doApproveShadow(c)}>通过并 shadow 观察</Button>
+              )
             )}
             <Button theme="warning" size="small" onClick={() => doGrayscale(c)}>灰度观察</Button>
             <Button theme="danger" size="small" onClick={() => doReject(c)}>{c.status === 'proposed' ? '驳回' : '改驳回'}</Button>

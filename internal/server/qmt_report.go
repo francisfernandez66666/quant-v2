@@ -178,6 +178,14 @@ type qmtReportEvent struct {
 	Basis      string `json:"basis,omitempty"`
 	VolumeUnit string `json:"volume_unit,omitempty"`
 	Source     string `json:"source,omitempty"`
+	// §PROTECTIVE-DIAG-UPLINK（2026-12-29）：保护诊断日志上行事件（type=protective_diag）。
+	// 行数组统一用 protective_rows 键（不复用既有 rows，避免与 minute_bars 的 Rows 冲突）；
+	// 只落账号目录观测文件并经 /api/qmt/state 纯增量下发，不碰账本/持仓/熔断/SSE。
+	Version        int                 `json:"version"`
+	Counts         map[string]int      `json:"counts"`
+	ProtectiveRows []protectiveDiagRow `json:"protective_rows"`
+	More           int                 `json:"more"`
+	Dropped        int                 `json:"dropped"`
 }
 
 // qmtSnapshotMaxAge 已于 2026-11-13 停用（owner 裁决 A7）：柜台帧是稀疏上报，
@@ -824,6 +832,31 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("[server] rule_shadow_hits store failed uid=%s: %v", uid, err)
 			writeError(w, 500, "rule_shadow_hits store")
+			return
+		}
+		if !saved {
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": reason})
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "saved": 1})
+		return
+	case "protective_diag":
+		// §PROTECTIVE-DIAG-UPLINK（2026-12-29）：保护诊断日志聚合只落观测文件。
+		// 与 rule_shadow_hits 同一把盒子 key 判据；未分配 key 返回 200 discarded；
+		// 每个出口显式 return，绝不落入下方 SSE 广播；不碰账本/持仓/委托/熔断。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=protective_diag dropped", uid)
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
+		if s.cacheDir == "" || uid == "" || filepath.Base(uid) != uid {
+			writeError(w, 500, "protective_diag account dir unavailable")
+			return
+		}
+		saved, reason, err := saveProtectiveDiag(s.cacheDir, uid, ev, cntime.Now())
+		if err != nil {
+			log.Printf("[server] protective_diag store failed uid=%s: %v", uid, err)
+			writeError(w, 500, "protective_diag store")
 			return
 		}
 		if !saved {

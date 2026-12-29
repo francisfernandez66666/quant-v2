@@ -233,3 +233,34 @@ export function patternEvidence(c) {
     ? '超额主要来自后段行情，样本外表现与发现期均值差异较大，需谨慎看待。' : null
   return { conds, triggers, excess, hitRate, sampleOut, ir, ic, riskNote }
 }
+
+
+// §SHADOW-ARM-TRANSITION（§460）：按战法库现有条目判断是否属于「已应用 legacy live」需显式转为 shadow。
+// 纯函数便于单测；library 为空时返回 null/false，避免把首次审批误判成转换。
+export function appliedFactorEntry(library, c) {
+  if (!Array.isArray(library)) return null
+  const id = 'fac_' + c.id
+  return library.find((s) => s && (s.id === id || Number(s.candidate_id) === Number(c.id))) || null
+}
+// 是否显示「转为 shadow 观察」按钮：仅 applied + factor + 已存在且有效 arm 非 shadow 的条目。
+export function needsArmTransition(library, c) {
+  if (!c || c.kind !== 'factor' || c.status !== 'applied') return false
+  const e = appliedFactorEntry(library, c)
+  if (!e) return false
+  const arm = e.rule_arm || (e.shadow ? 'shadow' : '')
+  return arm !== 'shadow'
+}
+// 执行原地转 shadow：独立确认框说明保留运行统计并排载体同步；409 真冲突如实报错不吞。
+export const runArmTransition = async ({ api, confirmDialog, showToast: toast, refetch, c }) => {
+  const ok = await confirmDialog('将现有已应用条目原地改为 shadow（只观察不下单），保留运行统计并排载体同步；不改全局 rule_arm')
+  if (!ok) return
+  try {
+    await api.transitionResearchArm(c.id, { data: { rule_arm: 'shadow', confirm_transition: true } })
+    toast('候选 #' + c.id + ' 已原地转为 shadow 观察（保留运行统计）', 'success')
+    await refetch()
+  } catch (e) {
+    const status = e && e.status
+    const hint = status === 409 ? '（409 冲突）' : (status === 400 ? '（400 参数错误）' : '')
+    toast('shadow 转换失败' + hint + ': ' + (e.message || e), 'error')
+  }
+}

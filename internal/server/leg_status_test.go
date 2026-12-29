@@ -180,7 +180,7 @@ func TestQMTStateSupersetOfStateSnapshot(t *testing.T) {
 	// box_heartbeat＝§BOX-HEARTBEAT 的盒子进程/策略日志读数（internal/server/box_heartbeat.go）。
 	// 都是纯观测：加键要同批改这里，改这里要同批说清"谁消费它"。
 	allowedExtra := map[string]bool{"leg_status": true, "carrier": true, "carrier_shadow": true,
-		"box_heartbeat": true}
+		"box_heartbeat": true, "protective_diag": true}
 	for k := range wrapMap {
 		if _, ok := snapMap[k]; !ok && !allowedExtra[k] {
 			t.Errorf("state 响应多出了未登记的键 %q（本批只承诺 leg_status、carrier、carrier_shadow、box_heartbeat 四枚）", k)
@@ -199,6 +199,12 @@ func TestQMTStateSupersetOfStateSnapshot(t *testing.T) {
 		t.Error("carrier_shadow 键消失了（应为 null）——前端无从区分旧版本与读不出")
 	} else if v != nil {
 		t.Errorf("未显式装配时 carrier_shadow 应为 null，got %v", v)
+	}
+	// §PROTECTIVE-DIAG-UPLINK（2026-12-29）：未装配时 protective_diag 键必须在位且为 null。
+	if v, ok := wrapMap["protective_diag"]; !ok {
+		t.Error("protective_diag 键消失了（应为 null）——前端无从区分旧版本与读不出")
+	} else if v != nil {
+		t.Errorf("未显式装配时 protective_diag 应为 null，got %v", v)
 	}
 	leg, ok := wrapMap["leg_status"].(map[string]any)
 	if !ok || leg["strategy_version"] != "v02-20261104" {

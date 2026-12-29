@@ -826,6 +826,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/approve", s.permMiddleware(auth.PermResearchApprove, s.handleResearchApprove))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/reject", s.permMiddleware(auth.PermResearchApprove, s.handleResearchReject))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/grayscale", s.permMiddleware(auth.PermResearchApprove, s.handleResearchGrayscale))
+	s.mux.HandleFunc("POST /api/research/candidates/{id}/arm", s.permMiddleware(auth.PermResearchApprove, s.handleResearchArmTransition))
 	s.mux.HandleFunc("POST /api/research/candidates/{id}/backtest", s.permMiddleware(auth.PermResearchApprove, s.handleCandidateBacktest))
 	s.mux.HandleFunc("GET /api/research/backtest/{id}", s.authMiddleware(s.handleBacktestStatus))
 	// §D-1 夜间信号质量研究报告历史（正文跨账号聚合，admin-only）
@@ -959,7 +960,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "username and password required")
 		return
 	}
-
 	user, err := s.auth.LoginWithTOTP(req.Username, req.Password, req.Code)
 	if err != nil {
 		// §EVAL07 第二因子分码：仅在口令/账号状态均通过后出现（防枚举底线不变）。

@@ -239,7 +239,15 @@ func (r *ChainReport) HTMLReport() ([]byte, error) {
 		m, ok := e.MeanExcess[5]
 		evs = append(evs, evRow{e.Date, e.Industry, e.LimitUpCount, e.Constituents, m, ok})
 	}
-	sort.Slice(evs, func(i, j int) bool { return evs[i].Mean5 > evs[j].Mean5 })
+	sort.Slice(evs, func(i, j int) bool {
+		if evs[i].Mean5 != evs[j].Mean5 {
+			return evs[i].Mean5 > evs[j].Mean5
+		}
+		if evs[i].Date != evs[j].Date {
+			return evs[i].Date < evs[j].Date
+		}
+		return evs[i].Industry < evs[j].Industry
+	})
 	var buf bytes.Buffer
 	if err := btTpl.Execute(&buf, struct {
 		R   *ChainReport

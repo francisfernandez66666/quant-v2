@@ -447,6 +447,15 @@ MAPPING = [
     ("stop_loss_probe_open_windows", ("stop_loss_probe_open_windows",), None),
     ("stop_loss_probe_open_extra_pp", ("stop_loss_probe_open_extra_pp",), None),
     ("stop_loss_rebuy_block", ("stop_loss_rebuy_block",), None),
+    # PROTECTIVE-WATERLINE 2026-12-29: 水上/水下保护卖出 + 独立高频持仓通道八键。
+    ("protective_cost_freeze_enabled", ("protective_cost_freeze_enabled",), None),
+    ("protective_waterline_enabled", ("protective_waterline_enabled",), None),
+    ("protective_fresh_recheck_enabled", ("protective_fresh_recheck_enabled",), None),
+    ("protective_held_fresh_tick_enabled", ("protective_held_fresh_tick_enabled",), None),
+    ("held_protect_channel_enabled", ("held_protect_channel_enabled",), None),
+    ("held_protect_poll_interval_sec", ("held_protect_poll_interval_sec",), None),
+    ("full_scan_batch_symbols", ("full_scan_batch_symbols",), None),
+    ("full_scan_slices_per_tick", ("full_scan_slices_per_tick",), None),
     # VWAP-PULLBACK-DYNAMIC 2026-12-21: 11 new pullback knobs + 3 sanity/unit keys
     # (existing params keys, now Go-owned) + session_windows source + derived bucket edges.
     # All pass through untouched (None); arrays/booleans normalize via _norm.

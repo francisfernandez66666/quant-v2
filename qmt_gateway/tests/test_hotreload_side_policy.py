@@ -341,8 +341,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    "sector_map": {}, "buy_codes": [],
                    "t_bake": self._t_bake_digest(),
                    "tp_plan": self.mod.tp_plan_digest({}),
-                   # §LEGACY-POSITION-TRANSITION：载荷新增老仓绑定列表（夹具固定空表）。
-                   "legacy_position_codes": [],
+                   # §LEGACY-POSITION-REMOVED（2026-12-29）：老仓绑定已删除，载荷不再含
+                   # legacy_position_codes（负锁：夹具也不得回填，否则 sha 对不上早退分支）。
                    # §MARKET-SCALE-ACCOUNT-CAP：夹具空账户风险摘要（sha256("{}")[:16]）。
                    "account_risk": hashlib.sha256(json.dumps(
                        {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16],
@@ -381,9 +381,6 @@ class HotReloadSidePolicyTest(unittest.TestCase):
             # §SECTOR-FACTOR：夹具里象限表为空（等价于当日 precalc/库补都没读数）。
             "bake_sector_trend": mock.Mock(return_value=("", {})),
             "static_base_digest": mock.Mock(return_value="base"), "extract_buy_codes": mock.Mock(return_value=[]),
-            # §LEGACY-POSITION-TRANSITION：早退夹具固定空绑定表，避免读写
-            # 本机生产状态文件；载荷里的 legacy_position_codes 同步为空。
-            "update_legacy_bindings": mock.Mock(return_value=[]),
             # §MARKET-SCALE-ACCOUNT-CAP：早退夹具固定空账户风险，避免依赖本机导出器路径。
             "bake_account_risk": mock.Mock(return_value={}),
             "apply_static_params_base": mock.Mock(side_effect=RuntimeError("bake reached")),

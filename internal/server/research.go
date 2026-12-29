@@ -830,6 +830,70 @@ func (s *Server) approveCandidate(w http.ResponseWriter, r *http.Request, action
 	writeJSON(w, 200, resp)
 }
 
+// handleResearchArmTransition 处理 POST /api/research/candidates/{id}/arm：
+// §SHADOW-ARM-TRANSITION（§460）已应用 legacy live 条目显式人工转换为条目级 shadow。
+func (s *Server) handleResearchArmTransition(w http.ResponseWriter, r *http.Request) {
+	const armRoute = "/api/research/candidates/{id}/arm"
+	if s.researchDB == nil {
+		writeError(w, 503, "研究库未接入")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, 400, "无效 id")
+		return
+	}
+	c, err := s.researchDB.CandidateByID(id)
+	if err != nil {
+		writeError(w, 404, "候选不存在")
+		return
+	}
+	if c == nil {
+		writeError(w, 404, "候选不存在")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 4096)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	var req struct {
+		RuleArm           string `json:"rule_arm"`
+		ConfirmTransition bool   `json:"confirm_transition"`
+	}
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, 400, "无效请求体（"+armRoute+"）: "+err.Error())
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		writeError(w, 400, "请求体只能包含一个 JSON 对象")
+		return
+	}
+	if req.RuleArm != "shadow" || !req.ConfirmTransition {
+		writeError(w, 400, `请求体仅接受 {"rule_arm":"shadow","confirm_transition":true}`)
+		return
+	}
+	basis, ok := research.CurrentAdjBasis()
+	if !ok {
+		writeError(w, 503, "复权口径未就绪")
+		return
+	}
+	if err := research.TransitionFactorArm(s.researchDB, s.researchDir, c, basis, req.RuleArm, requestUserID(r)); err != nil {
+		switch {
+		case errors.Is(err, research.ErrRuleArmManualOnly),
+			errors.Is(err, research.ErrRuleArmFactorOnly):
+			writeError(w, 400, err.Error())
+		case errors.Is(err, research.ErrRuleArmConflict):
+			writeError(w, 409, err.Error())
+		default:
+			writeError(w, 500, err.Error())
+		}
+		return
+	}
+	reloadErr := s.reloadLibraries()
+	log.Printf("[research] 候选 #%d 条目级 arm 转换为 shadow（保留运行统计）", id)
+	writeJSON(w, 200, map[string]string{"status": "ok", "rule_arm": "shadow", "reload_error": errText(reloadErr)})
+}
+
 // handleResearchCandidatesBatch 处理 POST /api/research/candidates/batch：
 // 校验 action/ids（1..50 个正整数、去重、重复拒绝），逐条调用公共执行器汇总结果，
 // 任一 res.ReloadRequired 只触发一次热重载；部分失败不回滚已成功项。

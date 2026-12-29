@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/opslog"
 	"quant-trading-v2/internal/store"
 )
 
@@ -424,3 +425,77 @@ func LogDecision(res DecisionResult, err error) {
 }
 
 var _ = time.RFC3339
+
+// TransitionFactorArm 将已应用的 legacy live 因子条目原地转为条目级 shadow 观察（§SHADOW-ARM-TRANSITION §460）。
+// 仅允许人工（actor 非空）对 factor 候选执行 shadow 转换；保留运行统计与 applied_at，不新增条目。
+func TransitionFactorArm(db *store.DB, dataDir string, c *store.Candidate, basis AdjBasis, targetArm, actor string) error {
+	if strings.TrimSpace(actor) == "" {
+		return fmt.Errorf("%w: arm transition is manual-only", ErrRuleArmManualOnly)
+	}
+	if strings.TrimSpace(targetArm) != "shadow" {
+		return fmt.Errorf("%w: target arm must be shadow (got %q)", ErrRuleArmManualOnly, targetArm)
+	}
+	if c == nil {
+		return errors.New("research: nil candidate")
+	}
+	if c.Kind != "factor" {
+		return fmt.Errorf("%w: kind=%s", ErrRuleArmFactorOnly, c.Kind)
+	}
+	if basis.Tag == "" || basis.Legacy() {
+		return fmt.Errorf("%w: 拒绝空/旧复权口径条目", ErrAdjBasisUnavailable)
+	}
+	id := "fac_" + strconv.FormatInt(c.ID, 10)
+	entries, err := ListAppliedFactorRules(dataDir)
+	if err != nil {
+		return err
+	}
+	found := -1
+	for i := range entries {
+		if entries[i].ID != id {
+			continue
+		}
+		if entries[i].CandID != c.ID {
+			return fmt.Errorf("%w: id=%s candidate mismatch", ErrRuleArmConflict, id)
+		}
+		found = i
+		break
+	}
+	if found < 0 {
+		return fmt.Errorf("%w: applied entry %s not found", ErrRuleArmConflict, id)
+	}
+	e := &entries[found]
+	if e.AdjBasis != basis.Tag {
+		return fmt.Errorf("%w: adj_basis mismatch existing=%q current=%q", ErrRuleArmConflict, e.AdjBasis, basis.Tag)
+	}
+	if e.Shadow && e.RuleArm == "shadow" {
+		return nil
+	}
+	if effectiveFactorArm(*e) == "off" {
+		return fmt.Errorf("%w: cannot transition off entry %s", ErrRuleArmConflict, id)
+	}
+	// 原子原地更新：只改 shadow/rule_arm/adj_basis，保留 SignalCount/Win/Loss/CumReturn/AppliedAt。
+	e.Shadow = true
+	e.RuleArm = "shadow"
+	e.AdjBasis = basis.Tag
+	if err := saveAppliedFactors(dataDir, entries); err != nil {
+		return err
+	}
+	opslog.Audit("research_arm_transition", actor, id, "legacy_live->shadow")
+	if db != nil {
+		now := cntime.Now().Format("2006-01-02 15:04:05")
+		_ = db.UpdateCandidateDecisionAudit(store.CandidateDecisionAudit{
+			CandidateID: c.ID, DecisionSource: "manual", ManualDecidedAt: now,
+		})
+	}
+	for _, uid := range SwitchSyncUIDs {
+		if err := EnqueueSwitchSync(dataDir, uid, id, "research_arm_transition"); err != nil {
+			log.Printf("[research] §SHADOW-ARM-TRANSITION 排载体同步失败 uid=%s rule=%s: %v", uid, id, err)
+		}
+	}
+	return nil
+}
+
+// EffectiveFactorArm 返回条目级有效 arm（只读；供库视图/测试复用，不改条目）。
+func EffectiveFactorArm(e AppliedFactorEntry) string {
+	return effectiveFactorArm(e)
+}

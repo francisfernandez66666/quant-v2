@@ -317,6 +317,8 @@ PARAMS = {
     'flow_r_yest_surge': 1.2,
     'flow_snapshot_ttl_sec': 2700,
     'flow_today_scales': {'mild_in': 1.025, 'mild_out': 0.95, 'neutral': 1, 'strong_in': 1.05, 'strong_out': 0.9},
+    'full_scan_batch_symbols': 120,
+    'full_scan_slices_per_tick': 1,
     'fuyao_buckets_enabled': False,
     'fuyao_buckets_max_age_days': 0,
     'fuyao_buckets_min_coverage_pct': 0,
@@ -384,6 +386,8 @@ PARAMS = {
     'hc_shadow_ratio': 0.4,
     'hc_shadow_score': 12,
     'hc_weakness_max_score': 30,
+    'held_protect_channel_enabled': True,
+    'held_protect_poll_interval_sec': 2,
     'high_churn_kind': 'high_churn',
     'holiday_block_new': False,
     'holiday_long_closed_run': 5,
@@ -583,6 +587,10 @@ PARAMS = {
     'ported_modules': ['rules_guards', 'rules_form', 'rules_ladder', 'rules_factor', 'rules_t', 'rules_sizing', 'rules_nshape'],
     'power_p': 0.5,
     'projection_overrides': {'sizing_enabled': {'account_value': False, 'source': "owner 2026-11-10 10:45 Q2' (PLAN 3.0)", 'value': True}},
+    'protective_cost_freeze_enabled': True,
+    'protective_fresh_recheck_enabled': True,
+    'protective_held_fresh_tick_enabled': True,
+    'protective_waterline_enabled': True,
     'pullback_ratio': 0.98,
     'quality_weight_clamp': [0.9, 1.1],
     'red_block_new_buy': False,
@@ -1818,28 +1826,26 @@ def _tp_half_qty(params, qty, can_use=None):
     return half
 
 
-def _legacy_bare(code):
-    """Six-digit head of a symbol or code; ASCII, no numeric literals."""
-    text = str(code or "").strip().upper()
-    head, _sep, _tail = text.partition(".")
-    return head
-
-
-def _legacy_position(params, ctx):
-    """True only when this account's symbol is a baked legacy binding."""
-    codes = params.get("legacy_position_codes")
-    if not isinstance(codes, (list, tuple)) or not codes:
-        return False
-    symbol = ctx.get("symbol") if isinstance(ctx, dict) else None
-    if not symbol:
-        return False
-    bare = _legacy_bare(symbol)
-    if not bare:
-        return False
-    for code in codes:
-        if _legacy_bare(code) == bare:
-            return True
-    return False
+def _protective_cost(params, ctx):
+    """Frozen true cost for protective legs when switch on; else position_cost."""
+    if params.get("protective_cost_freeze_enabled"):
+        v = _stop_num(ctx.get("protective_cost"))
+        if v is not None and v > params["zero_amount"]:
+            return v
+    return ctx.get("position_cost")
+def _protective_waterline_veto(params, ctx, cost, last, line_price):
+    """Return reason string when recovery forbids a protective sell, else None."""
+    if not params.get("protective_waterline_enabled"):
+        return None
+    zero = params["zero_amount"]; c = _stop_num(cost); l = _stop_num(last); ln = _stop_num(line_price)
+    if c is None or c <= zero or l is None or l <= zero or ln is None or ln <= zero:
+        return None
+    if l >= c:
+        return "above_water"
+    buf = float(params.get("sell_confirm_reset_buffer_pct") or zero)
+    if buf > zero and l > ln * (params["pct_scale"] + buf) / params["pct_scale"]:
+        return "recovered_above_line"
+    return None
 
 
 def _tp_profit_protect_line(params, ctx, cost, peak_pnl, pnl_now):
@@ -1848,12 +1854,9 @@ def _tp_profit_protect_line(params, ctx, cost, peak_pnl, pnl_now):
     Give-back budget: min(frac_pct of peak P&L, absolute cap points).
     Profit lock: a hard P&L floor once the peak cleared the arm threshold.
     All units are P&L points (percentage points on cost); 0 disables a term.
-    Legacy-bound positions (legacy_position_codes) keep the old ladder.
     """
     zero = params["zero_amount"]
     if not params["tp_profit_protect_enabled"]:
-        return None
-    if _legacy_position(params, ctx):
         return None
     if cost is None or peak_pnl is None or pnl_now is None:
         return None
@@ -1884,8 +1887,6 @@ def _tp_trail_band(params, ctx, cost, peak, default_band):
     """A2: ATR-adaptive peak-retrace band (%) once peak profit clears arm gate."""
     if not params.get("tp_trail_atr_enabled"):
         return default_band
-    if _legacy_position(params, ctx):
-        return default_band
     zero = _ZERO_F
     arm = float(params.get("tp_trail_atr_arm_pct") or zero)
     mult = float(params.get("tp_trail_atr_mult") or zero)
@@ -1910,8 +1911,6 @@ def _tp_blowoff_line(params, ctx, peak, cost, pnl_now):
     """A3: blow-off line (volume spike + peak retrace + minimum profit)."""
     if not params.get("tp_blowoff_enabled"):
         return None
-    if _legacy_position(params, ctx):
-        return None
     zero = _ZERO_F
     vol_ratio = _stop_num(ctx.get("volume_ratio"))
     vol_th = float(params.get("tp_blowoff_vol_ratio") or zero)
@@ -1933,8 +1932,6 @@ def _tp_blowoff_line(params, ctx, peak, cost, pnl_now):
 def _stop_breakeven_ratio(params, ctx, cost, base_ratio):
     """A1: breakeven-lock ratio when armed, else None (old stop line wins)."""
     if not params.get("stop_breakeven_enabled"):
-        return None
-    if _legacy_position(params, ctx):
         return None
     zero = _ZERO_F
     arm = float(params.get("stop_breakeven_arm_pct") or zero)
@@ -1960,8 +1957,6 @@ def _stop_breakeven_ratio(params, ctx, cost, base_ratio):
 def _reduce_vol_ratio(params, ctx, base_ratio):
     """B3: earlier trim ratio under high volatility; None when disabled/unreadable."""
     if not params.get("reduce_vol_enabled"):
-        return None
-    if _legacy_position(params, ctx):
         return None
     zero = _ZERO_F
     mult = float(params.get("reduce_vol_mult") or zero)
@@ -2148,10 +2143,10 @@ def rule_take_profit_clear(params, ctx):
         clear_retr = _tp_trail_band(params, ctx, cost, peak, lines["clear_retr"])
         if retr is not None and retr >= clear_retr:
             line_price = float(peak) * (params["pct_scale"] - clear_retr) / params["pct_scale"]
-    # Profit-lock floor: legacy-bound positions skip it; an existing trail
-    # criterion line is never overwritten when the trail already fired.
+    # Profit-lock floor: an existing trail criterion line is never overwritten
+    # when the trail already fired.
     lock_line = None
-    if params["tp_profit_protect_enabled"] and not _legacy_position(params, ctx):
+    if params["tp_profit_protect_enabled"]:
         lock = params["tp_profit_lock_pp"]
         if (lock is not None and float(lock) > params["zero_amount"]
                 and peak_pnl is not None
@@ -2276,8 +2271,6 @@ def _stop_loss_lines(params, ctx):
     out = {"sl_ratio": base["sl_ratio"], "reduce_ratio": base["reduce_ratio"],
            "buffer_pp": zero, "loss_pp": zero,
            "stress": False, "known": int(zero), "dir": base["dir"]}
-    if _legacy_position(params, ctx):
-        return out
     if not params.get("stop_loss_adaptive_enabled"):
         return out
     known, hits = _stop_stress_of(params, ctx)
@@ -2325,8 +2318,6 @@ def _stop_probe_guard(params, ctx, lines, cost, last):
     A bearish shifted direction also disables it: risk evidence must never
     be delayed by the probe guard.
     """
-    if _legacy_position(params, ctx):
-        return False
     if not params.get("stop_loss_adaptive_enabled"):
         return False
     if not params.get("stop_loss_probe_guard_enabled"):
@@ -2377,7 +2368,7 @@ def rule_stop_loss(params, ctx):
     if not ctx.get("trading_day"):
         return None
     last = ctx.get("last_price")
-    cost = ctx.get("position_cost")
+    cost = _protective_cost(params, ctx)
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
@@ -2392,14 +2383,15 @@ def rule_stop_loss(params, ctx):
     line_ratio = lines["sl_ratio"]
     if last > cost * line_ratio:
         return None
+    _wwhy = _protective_waterline_veto(params, ctx, cost, last, cost * line_ratio)
+    if _wwhy: ctx["_waterline_reason"] = _wwhy; return None
     # STOP-LOSS-RISK-ADAPTIVE 2026-12-17: the probe guard may suppress this
     # round's clear signal; missing data / bear shift / stress never suppress.
     if _stop_probe_guard(params, ctx, lines, cost, last):
         ctx["_stop_guard_reason"] = "stop_loss_probe"
-        if not params.get("sell_confirm_monotonic_enabled"):
-            return None
-        # monotonic path: still emit the raw hit so _confirm_sell arms/advances
-        # the window; the probe is diagnostic only and never vetoes it.
+        if not params.get("sell_confirm_monotonic_enabled"): return None
+        if params.get("protective_waterline_enabled"): return None
+        # rollback (waterline off): emit raw hit so _confirm_sell arms window.
     # SELL-EXIT-20261208: protective leg quotes hit; resting at the line waits for a
     # pullback that may never come.
     ctx["_tp_line_price"] = cost * line_ratio
@@ -2430,7 +2422,7 @@ def rule_reduce_position(params, ctx):
     if not ctx.get("trading_day"):
         return None
     last = ctx.get("last_price")
-    cost = ctx.get("position_cost")
+    cost = _protective_cost(params, ctx)
     qty = ctx.get("position_qty")
     if last is None or cost is None or not qty:
         return None
@@ -2441,6 +2433,8 @@ def rule_reduce_position(params, ctx):
         ratio = vol_ratio_line
     if last > cost * ratio:
         return None
+    _wwhy = _protective_waterline_veto(params, ctx, cost, last, cost * ratio)
+    if _wwhy: ctx["_waterline_reason"] = _wwhy; return None
     lot = params["lot_size"]
     # section HIGH-CHURN-FIX 13.1 (owner 2026-12-03): base = sellable, not held qty.
     # Unknown can_use => fall back to held qty (no outer early-exit here).

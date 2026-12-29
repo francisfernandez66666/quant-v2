@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -289,6 +290,92 @@ func TestReportContractGolden(t *testing.T) {
 		}
 	} else {
 		t.Error("§RULE-SHADOW-HITS-CLOUD：qmt_internal_strategy.py 找不到 _rule_shadow_hits_encode")
+	}
+
+	// ③f §PROTECTIVE-DIAG-UPLINK（2026-12-29）接线锁：golden 声明 protective_diag 事件后，
+	// 实现一侧必须真的接它（case + 盒子 key 准入 + 观测文件原子写 + 北京日判据），且该类型
+	// 不得混进 HOT_TYPES/FORCE_REPOST_TYPES；上行发出键集必须与 golden 逐字一致。
+	for _, want := range []struct{ file, anchor string }{
+		{"qmt_report.go", `case "protective_diag":`},
+		{"qmt_report.go", "saveProtectiveDiag(s.cacheDir, uid, ev"},
+		{"qmt_report.go", "boxKeyAllocated(uid)"},
+		{"protective_diag.go", "ev.Day"},
+		{"protective_diag.go", "Day != today"},
+		{"protective_diag.go", "time.RFC3339"},
+		{"protective_diag.go", "os.Rename"},
+		{"protective_diag.go", "PROTECTIVE_DIAG"},
+		{"protective_diag.go", "sync.Map"},
+		{"protective_diag.go", "cntime.Now"},
+		{"protective_diag.go", "cntime.Loc"},
+		{"qmt_state.go", "protective_diag"},
+		{"leg_status.go", `json:"protective_diag"`},
+	} {
+		body, rerr := os.ReadFile(want.file)
+		if rerr != nil {
+			t.Fatalf("读取 %s 失败: %v", want.file, rerr)
+		}
+		if !strings.Contains(string(body), want.anchor) {
+			t.Errorf("§PROTECTIVE-DIAG-UPLINK 接线断裂：%s 里找不到 %q", want.file, want.anchor)
+		}
+	}
+	if body, rerr := os.ReadFile("protective_diag.go"); rerr == nil {
+		if strings.Contains(string(body), "time.Local") {
+			t.Error("§PROTECTIVE-DIAG-UPLINK：protective_diag.go 不得用 time.Local 判日（须走 cntime.Loc）")
+		}
+	}
+	if !strings.Contains(uplinkText, `PROTECTIVE_DIAG_TYPE = "protective_diag"`) {
+		t.Error("§PROTECTIVE-DIAG-UPLINK：report_uplink.py 缺 PROTECTIVE_DIAG_TYPE 常量")
+	}
+	if !strings.Contains(uplinkText, `PROTECTIVE_DIAG_CURSOR_NAME = "protective_diag_log_state.json"`) {
+		t.Error("§PROTECTIVE-DIAG-UPLINK：report_uplink.py 缺 PROTECTIVE_DIAG_CURSOR_NAME 常量")
+	}
+	if !strings.Contains(uplinkText, "PROTECTIVE_DIAG_MAX_ROWS = 32") {
+		t.Error("§PROTECTIVE-DIAG-UPLINK：report_uplink.py 缺 PROTECTIVE_DIAG_MAX_ROWS=32 常量")
+	}
+	for _, anchor := range []string{"FORCE_REPOST_TYPES =", "HOT_TYPES ="} {
+		idx := strings.Index(uplinkText, anchor)
+		if idx < 0 {
+			t.Errorf("§PROTECTIVE-DIAG-UPLINK：report_uplink.py 找不到 %q", anchor)
+			continue
+		}
+		line := uplinkText[idx:]
+		if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+			line = line[:nl]
+		}
+		if strings.Contains(line, "protective_diag") || strings.Contains(line, "PROTECTIVE_DIAG") {
+			t.Errorf("§PROTECTIVE-DIAG-UPLINK：%s 不得包含 protective_diag（%s）", anchor, line)
+		}
+	}
+	// 从上行事件构造字面量抽键，与 golden.report_uplink_emitted_fields.protective_diag 比对。
+	// 事件构造可能内联在 report_uplink.py，也可能收在 protective_diag_uplink.py 辅助模块。
+	eventSrc := uplinkText
+	if extra, xerr := os.ReadFile("../../qmt_gateway/protective_diag_uplink.py"); xerr == nil {
+		eventSrc += "\n" + string(extra)
+	}
+	eventAnchor := `event = {"type": PROTECTIVE_DIAG_TYPE`
+	if idx := strings.Index(eventSrc, eventAnchor); idx < 0 {
+		t.Error("§PROTECTIVE-DIAG-UPLINK：找不到 protective_diag 事件构造")
+	} else {
+		block := eventSrc[idx:]
+		if end := strings.Index(block, "}"); end >= 0 {
+			block = block[:end+1]
+		}
+		keyRE := regexp.MustCompile(`"([a-z_]+)"\s*:`)
+		got := []string{}
+		for _, m := range keyRE.FindAllStringSubmatch(block, -1) {
+			got = append(got, m[1])
+		}
+		assertSameStringSet(t, "report_uplink protective_diag 发出键集 vs golden.report_uplink_emitted_fields",
+			got, doc.UplinkEmittedFields["protective_diag"])
+	}
+	// protective_rows 是唯一数组键，两层契约都绝不允许回潮成 rows。
+	if !containsString(doc.ConsumedByEvent["protective_diag"], "protective_rows") ||
+		containsString(doc.ConsumedByEvent["protective_diag"], "rows") {
+		t.Error("§PROTECTIVE-DIAG-UPLINK：consumed_by_event.protective_diag 必须含 protective_rows 且不含 rows")
+	}
+	if !containsString(doc.UplinkEmittedFields["protective_diag"], "protective_rows") ||
+		containsString(doc.UplinkEmittedFields["protective_diag"], "rows") {
+		t.Error("§PROTECTIVE-DIAG-UPLINK：report_uplink_emitted_fields.protective_diag 必须含 protective_rows 且不含 rows")
 	}
 
 	// ④ 各事件消费字段集必须是信封集子集（防止 golden 文档面写出实现里不存在的字段）。

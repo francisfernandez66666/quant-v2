@@ -147,6 +147,39 @@ class MappingIntegrity(unittest.TestCase):
         self.assertEqual(overlap, [], "derived keys must be removed from CARRIER_OWNED: %s" % overlap)
 
 
+class ProtectiveWaterlineKnobs(unittest.TestCase):
+    """PROTECTIVE-WATERLINE（2026-12-29）：保护开关与高频通道八个静态键在派生表与参数文件里。"""
+
+    BOOL_KEYS = (
+        "protective_cost_freeze_enabled",
+        "protective_waterline_enabled",
+        "protective_fresh_recheck_enabled",
+        "protective_held_fresh_tick_enabled",
+        "held_protect_channel_enabled",
+    )
+    NUMERIC_KEYS = {
+        "held_protect_poll_interval_sec": 2.0,
+        "full_scan_batch_symbols": 120,
+        "full_scan_slices_per_tick": 1,
+    }
+
+    def test_mapping_contains_new_static_keys(self):
+        mapped = set()
+        for _go, targets, _t in dcp.MAPPING:
+            mapped.update(targets)
+        for key in self.BOOL_KEYS + tuple(self.NUMERIC_KEYS):
+            self.assertIn(key, mapped, "派生表缺少静态键 %s" % key)
+
+    def test_params_defaults_and_types(self):
+        params = _params()
+        for key in self.BOOL_KEYS:
+            self.assertIs(params.get(key), True, "%s 默认必须为 true" % key)
+        for key, want in self.NUMERIC_KEYS.items():
+            self.assertEqual(params.get(key), want, "%s 默认值不符" % key)
+        self.assertIsInstance(params.get("full_scan_batch_symbols"), int)
+        self.assertIsInstance(params.get("full_scan_slices_per_tick"), int)
+
+
 class Coverage(unittest.TestCase):
     def test_orphan_is_a_key_nobody_owns(self):
         values = {"scale_floor": (0.15, "src")}
