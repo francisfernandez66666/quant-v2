@@ -47,6 +47,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 # 段头：顶格 `echo "==> <编号> ...`（收尾的 `echo "==> 全部通过"` 没有编号，天然被排除）。
 # §GATE-SELFACC（2026-10-15 批）：编号允许带小写字母后缀（`34b`／`34c` 这一形是本仓历史上
@@ -1214,6 +1215,7 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
     pre_done = set()
     cached_ids = []
     unchanged_ids = []
+    timing_rows = []
     for sid, s0, e0, _t in sections:
         cls = os.path.join(work, "cls_%s.txt" % sid)
         if changed_only and sid not in affected:
@@ -1221,6 +1223,7 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             with open(os.path.join(work, "unchanged_%s.txt" % sid), "w", encoding="utf-8") as fh:
                 fh.write("unchanged\n")
             unchanged_ids.append(sid)
+            timing_rows.append((sid, 0, 0, "unchanged"))
             print("UNCHANGED\t%s" % sid)
             pre_done.add(sid)
             continue
@@ -1238,13 +1241,16 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             with open(os.path.join(work, "cached_%s.txt" % sid), "w", encoding="utf-8") as fh:
                 fh.write("cached\n")
             cached_ids.append(sid)
+            timing_rows.append((sid, 0, 0, "cached"))
             print("CACHED\t%s" % sid)
             pre_done.add(sid)
 
     def run_unit(sid):
         out = unit_paths.get(sid)
         if out is None:
+            timing_rows.append((sid, 0, 127, "exec"))
             return (sid, 127, "emit-failed")
+        t0 = time.monotonic()
         log = os.path.join(work, "log_%s.txt" % sid)
         cls = os.path.join(work, "cls_%s.txt" % sid)
         env = dict(os.environ)
@@ -1264,6 +1270,8 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             _sections_py = os.path.join(os.path.dirname(os.path.abspath(gate)),
                                         "gate_sections.py")
             _sp.run([py, _sections_py, "classify", gate, log, str(rc)], stdout=cf2)
+        ms = int(round((time.monotonic() - t0) * 1000))
+        timing_rows.append((sid, ms, rc, "exec"))
         return (sid, rc, "ok")
 
     jobs = max(1, min(int(jobs), 16))
@@ -1358,6 +1366,8 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
                 except Exception as e:  # noqa: BLE001 - 调度异常必须现形，不能静默少一段
                     sys.stderr.write("gate-parallel: §%s 调度异常：%s\n" % (s, e))
                 done.add(s)
+    for _sid, _ms, _rc, _st in sorted(timing_rows, key=lambda r: _sec_index.get(r[0], 99999)):
+        print("TIMING\t%s\t%d\t%d\t%s" % (_sid, _ms, _rc, _st))
     print("PARALLEL_DONE\t%d\tEMIT_FAIL\t%d\tCACHED\t%d\tUNCHANGED\t%d" % (
         len(done), len(emit_fail), len(cached_ids), len(unchanged_ids)))
     return 0
@@ -1565,6 +1575,35 @@ def cmd_summary(gate, work_dir):
         print("UNCHANGED_IDS\t%s" % ",".join(sorted(unchanged_ids, key=lambda x: order.get(x, 99999))))
     for sid in sorted(skip_reason, key=lambda x: order[x]):
         print("SKIP_REASON\t%s·%s" % (sid, skip_reason[sid]))
+    # P4-2：全绿时写机器留痕（不参与 §111 判据，仅供发版脚本核对 commit 与四桶读数）。
+    # 写盘失败不影响 summary 结论；路径跟随 GATE_CACHE_DIR（缺省仓库根 .gate-cache/，已在 .gitignore）。
+    if (balance == "OK" and ids and len(buckets["PASS"]) == len(ids)
+            and not buckets["FAIL"] and not buckets["SKIP"] and not buckets["SILENT"]):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(gate)))
+        cache_dir = os.environ.get("GATE_CACHE_DIR") or os.path.join(root, ".gate-cache")
+        try:
+            commit = subprocess.check_output(
+                ["git", "-C", root, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL,
+                text=True).strip()
+        except Exception:
+            commit = ""
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            with open(os.path.join(cache_dir, "last_green.json"), "w", encoding="utf-8") as fh:
+                json.dump({
+                    "commit": commit,
+                    "pass": len(buckets["PASS"]),
+                    "fail": 0,
+                    "skip": 0,
+                    "silent": 0,
+                    "total": len(ids),
+                    "balance": balance,
+                    "rc": 0,
+                    "ts": int(time.time()),
+                }, fh, ensure_ascii=False, sort_keys=True)
+                fh.write("\n")
+        except Exception:
+            pass
 
 
 def cmd_check(gate):

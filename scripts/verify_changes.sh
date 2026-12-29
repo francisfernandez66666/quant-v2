@@ -735,6 +735,53 @@ py_tests() {
 	fi
 }
 
+# gate_go_session <pkg> <regex> <min_count> [extra go test flags...]
+# 一次 -list 校验用例存在且数量 >= min_count，再一次 -run 执行（P2 §GATE-SPEEDUP）：
+# 同段同包多个测试合并成一条正则，只编译/起一次测试进程。GATE_GO_LOG 非空时 -run
+# 输出落到该文件供逐条 --- PASS 断言（缺省 /dev/null）。
+gate_go_session() {
+	local pkg="$1" regex="$2" min_count="$3"
+	shift 3 || true
+	local got=0 rc=0
+	got=$(go test "$pkg" -list "$regex" -count=1 2>/dev/null | grep -cE '^Test' || true)
+	if [ "${got:-0}" -lt "$min_count" ]; then
+		echo "gate_go_session: no tests found (${pkg} ${regex} got=${got:-0} need>=${min_count})" >&2
+		return 1
+	fi
+	if [ -n "${GATE_GO_LOG:-}" ]; then
+		go test "$pkg" -run "$regex" -count=1 "$@" >"$GATE_GO_LOG" 2>&1 || rc=$?
+	else
+		go test "$pkg" -run "$regex" -count=1 "$@" >/dev/null 2>&1 || rc=$?
+	fi
+	return "$rc"
+}
+
+# gate_go_passed <log> <test_name> [more_test_names...]
+# 合并会话（-v）日志里每个名字都必须出现顶层 --- PASS 行。
+gate_go_passed() {
+	local log="$1"
+	shift
+	local t
+	for t in "$@"; do
+		if ! grep -qF -- "--- PASS: ${t} (" "$log" 2>/dev/null; then
+			return 1
+		fi
+	done
+	return 0
+}
+
+# gate_pytest_passed <log> <keyword>
+# 合并 pytest 会话日志里关键字至少命中一条 PASSED 行，且整轮无 FAILED/ERROR。
+gate_pytest_passed() {
+	local log="$1" kw="$2" hits=0
+	hits=$(grep -F -- "$kw" "$log" 2>/dev/null | grep -c 'PASSED' || true)
+	[ "${hits:-0}" -ge 1 ] || return 1
+	if grep -qE '^(FAILED|ERROR) ' "$log" 2>/dev/null; then
+		return 1
+	fi
+	return 0
+}
+
 
 echo "==> 1/8 编译检查..."
 go build ./...
@@ -29061,18 +29108,21 @@ body = m.group(0) if m else ""
 for key in ("prev_close", "high", "low", "volume_ratio"):
     assert '"%s"' % key in body, key
 PY
-PY241_RC=0
-python3 -m pytest qmt_gateway/tests/test_t_leg_wiring_20261125.py -q -k 'base_ctx' \
-	>/dev/null 2>&1 || PY241_RC=$?
-[ "$PY241_RC" = "0" ] || fail241 "base_ctx 行为腿未过（§241 ②）"
+G241_TLOG="$(mktemp /tmp/gate241-t-XXXXXX)"
+python3 -m pytest qmt_gateway/tests/test_t_leg_wiring_20261125.py -v --tb=short \
+	-k 'base_ctx or sizing_view_no_longer_hardcodes or readout or denominator_attribution_three_states or gate_open_reaches_an_open' \
+	>"$G241_TLOG" 2>&1 || true
+gate_pytest_passed "$G241_TLOG" 'base_ctx' || fail241 "base_ctx 行为腿未过（§241 ②）"
 
 # ③④⑤ F3：覆盖不足显式关 / 达标开 / 覆盖缺失点名 cov=na。
 CNT241=$((CNT241 + 1))
-python3 -m pytest qmt_gateway/tests/test_rules_t.py -q -k 'test_auto_off_below_the_coverage_floor' \
-	>/dev/null 2>&1 || fail241 "F3-a 覆盖不足没显式关闸（§241 ③）"
+G241_RLOG="$(mktemp /tmp/gate241-r-XXXXXX)"
+python3 -m pytest qmt_gateway/tests/test_rules_t.py -v --tb=short \
+	-k 'test_auto_off_below_the_coverage_floor or test_auto_on_once_coverage_reaches_the_floor or test_missing_coverage_is_still_a_and_says_so or both_new_knobs_are_registered' \
+	>"$G241_RLOG" 2>&1 || true
+gate_pytest_passed "$G241_RLOG" 'test_auto_off_below_the_coverage_floor' || fail241 "F3-a 覆盖不足没显式关闸（§241 ③）"
 CNT241=$((CNT241 + 1))
-python3 -m pytest qmt_gateway/tests/test_rules_t.py -q -k 'test_auto_on_once_coverage_reaches_the_floor' \
-	>/dev/null 2>&1 || fail241 "F3-b 覆盖达标没开闸（§241 ④）"
+gate_pytest_passed "$G241_RLOG" 'test_auto_on_once_coverage_reaches_the_floor' || fail241 "F3-b 覆盖达标没开闸（§241 ④）"
 CNT241=$((CNT241 + 1))
 python3 - <<'PY' || fail241 "F3-c 覆盖缺失静默放行（§241 ⑤）"
 import pathlib, re
@@ -29084,10 +29134,7 @@ assert 'shown = "na" if cov is None' in body and '"off(auto cov=%s)"' in body
 assert "t_listed_days_auto" in body
 assert "if cov is None: pass" not in body
 PY
-PY241_RC=0
-python3 -m pytest qmt_gateway/tests/test_rules_t.py -q -k 'test_missing_coverage_is_still_a_and_says_so' \
-	>/dev/null 2>&1 || PY241_RC=$?
-[ "$PY241_RC" = "0" ] || fail241 "F3-c 行为腿未过（§241 ⑤）"
+gate_pytest_passed "$G241_RLOG" 'test_missing_coverage_is_still_a_and_says_so' || fail241 "F3-c 行为腿未过（§241 ⑤）"
 
 # ⑥ F4：expected_spread 只从 PARAMS 取，不许在成本门里现算 |price-vwap|/vwap。
 CNT241=$((CNT241 + 1))
@@ -29113,10 +29160,7 @@ for side in ("buy", "sell"):
     assert 'out["t_%s_leg_value"] = _t_leg_value("%s",' % (side, side) in body, side
     assert not re.search(r't_%s_leg_value.*setdefault\(.*0\.0' % side, body)
 PY
-PY241_RC=0
-python3 -m pytest qmt_gateway/tests/test_t_leg_wiring_20261125.py -q -k 'sizing_view_no_longer_hardcodes' \
-	>/dev/null 2>&1 || PY241_RC=$?
-[ "$PY241_RC" = "0" ] || fail241 "F5 行为腿未过（§241 ⑦）"
+gate_pytest_passed "$G241_TLOG" 'sizing_view_no_longer_hardcodes' || fail241 "F5 行为腿未过（§241 ⑦）"
 
 # ⑧ F6：三处读数（anchored/missing、src=、空分支的 _log）都在。
 CNT241=$((CNT241 + 1))
@@ -29127,17 +29171,11 @@ assert "t_round actions=%s anchored=%d/missing=%d" in s
 assert "t_denom equity=%s holdings=%.0f src=%s/%s" in s
 assert "anchored=0" in s and "no_provable_anchor" in s
 PY
-PY241_RC=0
-python3 -m pytest qmt_gateway/tests/test_t_leg_wiring_20261125.py -q -k 'readout' \
-	>/dev/null 2>&1 || PY241_RC=$?
-[ "$PY241_RC" = "0" ] || fail241 "F6 读数行为腿未过（§241 ⑧）"
+gate_pytest_passed "$G241_TLOG" 'readout' || fail241 "F6 读数行为腿未过（§241 ⑧）"
 
 # ⑨ F7：分母三态归因（counter / baked / none）各有行为证据。
 CNT241=$((CNT241 + 1))
-PY241_RC=0
-python3 -m pytest qmt_gateway/tests/test_t_leg_wiring_20261125.py -q -k 'denominator_attribution_three_states' \
-	>/dev/null 2>&1 || PY241_RC=$?
-[ "$PY241_RC" = "0" ] || fail241 "F7 分母三态未过（§241 ⑨）"
+gate_pytest_passed "$G241_TLOG" 'denominator_attribution_three_states' || fail241 "F7 分母三态未过（§241 ⑨）"
 
 # ⑩ F3 两键派生 + 注册清单。
 CNT241=$((CNT241 + 1))
@@ -29151,17 +29189,11 @@ assert "T_PARAM_KEYS" in r
 for key in ("t_listed_days_auto", "t_listed_days_coverage_min_pct"):
     assert '"%s"' % key in r, key
 PY
-PY241_RC=0
-python3 -m pytest qmt_gateway/tests/test_rules_t.py -q -k 'both_new_knobs_are_registered' \
-	>/dev/null 2>&1 || PY241_RC=$?
-[ "$PY241_RC" = "0" ] || fail241 "F3 键注册行为腿未过（§241 ⑩）"
+gate_pytest_passed "$G241_RLOG" 'both_new_knobs_are_registered' || fail241 "F3 键注册行为腿未过（§241 ⑩）"
 
 # ⑪ 端到端：真实 ctx 走 t_gate_open 必须到 open，而不是任何 step* 弃权。
 CNT241=$((CNT241 + 1))
-PY241_RC=0
-python3 -m pytest qmt_gateway/tests/test_t_leg_wiring_20261125.py -q -k 'gate_open_reaches_an_open' \
-	>/dev/null 2>&1 || PY241_RC=$?
-[ "$PY241_RC" = "0" ] || fail241 "T 端到端开腿未过（§241 ⑪）"
+gate_pytest_passed "$G241_TLOG" 'gate_open_reaches_an_open' || fail241 "T 端到端开腿未过（§241 ⑪）"
 
 [ "$B241_FAILED" = "0" ] || exit 1
 echo "ok - §241 §T-LEG-WIRING 锁通过（十一判定点：F1 ctx 接线/F2 tick 四字段/F3 三档/F4 价差来源/F5 金额/F6 读数/F7 分母归因/派生注册/端到端开腿，累计判定点 ${CNT241}）"
@@ -29238,10 +29270,11 @@ CNT243=$((CNT243 + 1))
 grep -qF '"size_unknown": bool(qty <= 0.0 or price <= 0.0),' \
 	qmt_gateway/qmt_internal_strategy.py || \
 	fail243 "ORDER 行不再标 size_unknown（读不到与真的是 0 又同形了）"
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_pending_budget_20261126.py -q \
-	-k 'size_unknown_is_marked' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "size_unknown 行为腿未过（§243 ①）"
+G243_PLOG="$(mktemp /tmp/gate243-p-XXXXXX)"
+python3 -m pytest qmt_gateway/tests/test_internal_strategy_pending_budget_20261126.py -v --tb=short \
+	-k 'size_unknown_is_marked or unreadable_size_reserves_the_cap or cash_probe_reports_pending or journal_and_counter_take_max or settle_needs_counter_proof or replay_20261126_second_order_refused' \
+	>"$G243_PLOG" 2>&1 || true
+gate_pytest_passed "$G243_PLOG" 'size_unknown_is_marked' || fail243 "size_unknown 行为腿未过（§243 ①）"
 
 # ② P0-b 尺寸读不到必须预占（静态 + 行为 + 负锁）
 CNT243=$((CNT243 + 1))
@@ -29260,10 +29293,7 @@ assert '"size_unknown": True' in body
 # 负锁：`qty <= 0.0 or price <= 0.0` 之后紧跟着裸 continue 就是回潮。
 assert not re.search(r"if qty <= 0\.0 or price <= 0\.0:\s*\n\s*continue", body)
 PY
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_pending_budget_20261126.py -q \
-	-k 'unreadable_size_reserves_the_cap' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "预占行为腿未过（§243 ②）"
+gate_pytest_passed "$G243_PLOG" 'unreadable_size_reserves_the_cap' || fail243 "预占行为腿未过（§243 ②）"
 
 # ③ P0-c 尺寸漂移诊断（静态）
 CNT243=$((CNT243 + 1))
@@ -29284,10 +29314,7 @@ assert "pending_rows=None" in body, "signature not updated"
 assert "pending_rows)" in body
 assert '_STATE.get("cash_probe_positions") or {}, None)' not in body
 PY
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_pending_budget_20261126.py -q \
-	-k 'cash_probe_reports_pending' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "cash_probe 行为腿未过（§243 ④）"
+gate_pytest_passed "$G243_PLOG" 'cash_probe_reports_pending' || fail243 "cash_probe 行为腿未过（§243 ④）"
 
 # ⑤ P1-a 进程内账在册且按日重置
 CNT243=$((CNT243 + 1))
@@ -29315,10 +29342,7 @@ PY
 
 # ⑦ P1-c 跨来源取 max，不许求和（行为腿）
 CNT243=$((CNT243 + 1))
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_pending_budget_20261126.py -q \
-	-k 'journal_and_counter_take_max' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "柜台+进程内账相加了（同一张单算两遍，§243 ⑦）"
+gate_pytest_passed "$G243_PLOG" 'journal_and_counter_take_max' || fail243 "柜台+进程内账相加了（同一张单算两遍，§243 ⑦）"
 
 # ⑧ P1-d 释放必须两条证明
 CNT243=$((CNT243 + 1))
@@ -29335,10 +29359,7 @@ assert 'if grace > 0.0 and now - _to_float(entry.get("at"), 0.0) >= grace:' in b
 # 负锁：`if not rows:` 直接 pop 会把下单后头两秒的预占放掉。
 assert not re.search(r"if not rows:\s*\n\s*_STATE\[\"open_buys\"\]\.pop", body)
 PY
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_pending_budget_20261126.py -q \
-	-k 'settle_needs_counter_proof' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "释放行为腿未过（§243 ⑧）"
+gate_pytest_passed "$G243_PLOG" 'settle_needs_counter_proof' || fail243 "释放行为腿未过（§243 ⑧）"
 
 # ⑨ P1-e 撤单释放同批清账
 CNT243=$((CNT243 + 1))
@@ -29366,17 +29387,15 @@ assert 'confirm_restart' in body
 code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
 assert "del seen[:-rounds]" not in code
 PY
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py -q \
-	-k 'span_not_rounds' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "确认窗行为腿未过（§243 ⑩）"
+G243_ELOG="$(mktemp /tmp/gate243-e-XXXXXX)"
+python3 -m pytest qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py -v --tb=short \
+	-k 'span_not_rounds or stale_signal_restarts or below_target_is_skipped' \
+	>"$G243_ELOG" 2>&1 || true
+gate_pytest_passed "$G243_ELOG" 'span_not_rounds' || fail243 "确认窗行为腿未过（§243 ⑩）"
 
 # ⑪ P2-a' 断档重置（行为腿）
 CNT243=$((CNT243 + 1))
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py -q \
-	-k 'stale_signal_restarts' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "断档后仍按旧观察放行（§243 ⑪）"
+gate_pytest_passed "$G243_ELOG" 'stale_signal_restarts' || fail243 "断档后仍按旧观察放行（§243 ⑪）"
 
 # ⑫ P2-b 追刀闸（静态 + 行为 + 负锁）
 CNT243=$((CNT243 + 1))
@@ -29395,10 +29414,7 @@ if not guard < call:
 assert 'PARAMS.get("entry_pullback_chase_guard", True)' in body
 assert '_guard_ref' in body[guard:call]
 PY
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_entry_guard_20261126.py -q \
-	-k 'below_target_is_skipped' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "追刀闸行为腿未过（§243 ⑫）"
+gate_pytest_passed "$G243_ELOG" 'below_target_is_skipped' || fail243 "追刀闸行为腿未过（§243 ⑫）"
 
 # ⑬ 4 枚旋钮三处同源
 CNT243=$((CNT243 + 1))
@@ -29434,10 +29450,7 @@ grep -qF 'szunk=%s' qmt_gateway/qmt_internal_strategy.py || \
 
 # ⑮ 端到端复现今天的两轮（行为腿，最重要的一条）
 CNT243=$((CNT243 + 1))
-PY243_RC=0
-python3 -m pytest qmt_gateway/tests/test_internal_strategy_pending_budget_20261126.py -q \
-	-k 'replay_20261126_second_order_refused' >/dev/null 2>&1 || PY243_RC=$?
-[ "$PY243_RC" = "0" ] || fail243 "11-26 复现腿未过：第二笔仍能拿到满额（§243 ⑮）"
+gate_pytest_passed "$G243_PLOG" 'replay_20261126_second_order_refused' || fail243 "11-26 复现腿未过：第二笔仍能拿到满额（§243 ⑮）"
 
 [ "$B243_FAILED" = "0" ] || exit 1
 echo "ok - §243 §BUY-PENDING-ENTRY 锁通过（在途占额/进程内账/取max/释放证明/确认窗跨度/断档/追刀闸/三处同源/g10/端到端，累计判定点 ${CNT243}）"
@@ -36254,21 +36267,23 @@ assert "len(codes) == 0" in body, "空码集合直接返回，不发 SQL"
 assert s.count("ORDER BY at DESC, rowid DESC") >= 2, "两处读面都要同轮次序确定"
 PY
 
-# ⑨ 战法名与腿类型统一收口的真实行为
+# ⑨ 战法名与腿类型统一收口的真实行为（本段 internal/trading 7 用例合并一次会话）
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestBaseAdviceFillsStrategyName$' -count=1 2>/dev/null | grep -c '^TestBaseAdviceFillsStrategyName$' >/dev/null && go test ./internal/trading -run '^TestBaseAdviceFillsStrategyName$' -count=1 >/dev/null; } || fail301 "战法名补齐红（§301 ⑨）"
+G301_T_LOG="$(mktemp /tmp/gate301-trading-XXXXXX)"
+GATE_GO_LOG="$G301_T_LOG" gate_go_session ./internal/trading '^(TestBaseAdviceFillsStrategyName|TestAttachAttributionFillsBlanksOnly|TestAttachSuggestedSellSizing|TestAdviceSignalLineOfAddUsesSignalPrice|TestSignalPricesFromLogs|TestAdviseAddRowCarriesSignalPrice|TestAttachSuggestedSellSizingExportedForExtraCards)$' 7 -v || true
+gate_go_passed "$G301_T_LOG" TestBaseAdviceFillsStrategyName || fail301 "战法名补齐红（§301 ⑨）"
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAttachAttributionFillsBlanksOnly$' -count=1 2>/dev/null | grep -c '^TestAttachAttributionFillsBlanksOnly$' >/dev/null && go test ./internal/trading -run '^TestAttachAttributionFillsBlanksOnly$' -count=1 >/dev/null; } || fail301 "统一收口只补空位红（§301 ⑨）"
+gate_go_passed "$G301_T_LOG" TestAttachAttributionFillsBlanksOnly || fail301 "统一收口只补空位红（§301 ⑨）"
 
 # ⑩ 卖出方向五档逐档断言（含零股缺席、止盈不是半仓）
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAttachSuggestedSellSizing$' -count=1 2>/dev/null | grep -c '^TestAttachSuggestedSellSizing$' >/dev/null && go test ./internal/trading -run '^TestAttachSuggestedSellSizing$' -count=1 >/dev/null; } || fail301 "卖出建议量五档红（§301 ⑩）"
+gate_go_passed "$G301_T_LOG" TestAttachSuggestedSellSizing || fail301 "卖出建议量五档红（§301 ⑩）"
 
 # ⑪ 加仓信号价与日志抽取（缺决策价 ⇒ missing，绝不用 0 价）
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAdviceSignalLineOfAddUsesSignalPrice$' -count=1 2>/dev/null | grep -c '^TestAdviceSignalLineOfAddUsesSignalPrice$' >/dev/null && go test ./internal/trading -run '^TestAdviceSignalLineOfAddUsesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价红（§301 ⑪）"
+gate_go_passed "$G301_T_LOG" TestAdviceSignalLineOfAddUsesSignalPrice || fail301 "加仓信号价红（§301 ⑪）"
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestSignalPricesFromLogs$' -count=1 2>/dev/null | grep -c '^TestSignalPricesFromLogs$' >/dev/null && go test ./internal/trading -run '^TestSignalPricesFromLogs$' -count=1 >/dev/null; } || fail301 "信号日志抽取红（§301 ⑪）"
+gate_go_passed "$G301_T_LOG" TestSignalPricesFromLogs || fail301 "信号日志抽取红（§301 ⑪）"
 
 # ⑫ REST 缓存按交易日 + 手动账空持仓不再早退 + cached_at 落面
 CNT301=$((CNT301 + 1))
@@ -36293,7 +36308,7 @@ body_code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith(
 assert '"cached_at":' in body_code, "cached_at 必须由 handleRealAdvice 作为响应键真实下发（注释不算）"
 PY
 CNT301=$((CNT301 + 1))
-{ go test ./internal/server -list '^TestSameTradingDay$' -count=1 2>/dev/null | grep -c '^TestSameTradingDay$' >/dev/null && go test ./internal/server -run '^TestSameTradingDay$' -count=1 >/dev/null; } || fail301 "同交易日判据红（§301 ⑫）"
+gate_go_session ./internal/server '^TestSameTradingDay$' 1 || fail301 "同交易日判据红（§301 ⑫）"
 
 # ⑬ 前端提示行与弹层收口（不出现第三份同义键）
 CNT301=$((CNT301 + 1))
@@ -36370,7 +36385,7 @@ PY
 # 缺陷形状：adviceSignalLineOf 有 case adviceActionAdd 分支，但 addAdvice 从不调用它 ⇒
 # 分支是死码、加仓行恒「—」。纯函数用例（§301 ⑥）绿着也发现不了，必须走 Advise 装配。
 CNT301=$((CNT301 + 1))
-{ go test ./internal/trading -list '^TestAdviseAddRowCarriesSignalPrice$' -count=1 2>/dev/null | grep -c '^TestAdviseAddRowCarriesSignalPrice$' >/dev/null && go test ./internal/trading -run '^TestAdviseAddRowCarriesSignalPrice$' -count=1 >/dev/null; } || fail301 "加仓信号价装配腿红（§301 ㉑）"
+gate_go_passed "$G301_T_LOG" TestAdviseAddRowCarriesSignalPrice || fail301 "加仓信号价装配腿红（§301 ㉑）"
 
 # ㉒ 追加卖出卡（做空战法清仓）的建议量（2026-12-04 六查补）。
 # 缺陷形状：这些卡在 Advise 之后追加，走不到 attachSuggestedSellSizing ⇒ 「做多少」恒「未计算」。
@@ -36387,7 +36402,7 @@ eg = code("internal/engine/engine_export.go")
 body = eg.split("func (e *Engine) shortTacticCloseAdvices(", 1)[1].split("\n}", 1)[0]
 assert "SuggestQty" not in body, "做空清仓卡不许自己写 SuggestQty（判据只许一处）"
 PY
-{ go test ./internal/trading -list '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 2>/dev/null | grep -c '^TestAttachSuggestedSellSizingExportedForExtraCards$' >/dev/null && go test ./internal/trading -run '^TestAttachSuggestedSellSizingExportedForExtraCards$' -count=1 >/dev/null; } || fail301 "追加卡建议量行为腿红（§301 ㉒）"
+gate_go_passed "$G301_T_LOG" TestAttachSuggestedSellSizingExportedForExtraCards || fail301 "追加卡建议量行为腿红（§301 ㉒）"
 
 [ "${B301_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §301 §ADVICE-COMPLETE 锁通过（统一收口/信号价/卖出量/REST 缓存/前端单点，累计判定点 ${CNT301}）"
@@ -36483,22 +36498,25 @@ assert not hits, "口径开关不许混进只读读数批：" + repr(hits)
 PY
 
 # ⑥ 熊因两条真实行为腿（regime 优先于 outflow；bull+负净流入落 outflow）
+# ⑥–⑧ 本段 internal/signalctl 6 用例合并一次会话（-list 校验 ≥6，再 -run -v 一次）
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideBearWhyRegime$' -count=1 2>/dev/null | grep -c '^TestSideBearWhyRegime$' >/dev/null && go test ./internal/signalctl -run '^TestSideBearWhyRegime$' -count=1 >/dev/null; } || fail302 "BearWhy=regime 红（§302 ⑥）"
+G302_LOG="$(mktemp /tmp/gate302-XXXXXX)"
+GATE_GO_LOG="$G302_LOG" gate_go_session ./internal/signalctl '^(TestSideBearWhyRegime|TestSideBearWhyOutflowAndSlope|TestSideColdStartWhyAndNoFlow|TestSideEarlyBlockTiers|TestSideEarlyReleasePathAndNoBlock|TestSideNoEarlyNeeded)$' 6 -v || true
+gate_go_passed "$G302_LOG" TestSideBearWhyRegime || fail302 "BearWhy=regime 红（§302 ⑥）"
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideBearWhyOutflowAndSlope$' -count=1 2>/dev/null | grep -c '^TestSideBearWhyOutflowAndSlope$' >/dev/null && go test ./internal/signalctl -run '^TestSideBearWhyOutflowAndSlope$' -count=1 >/dev/null; } || fail302 "BearWhy=outflow/slope 红（§302 ⑥）"
+gate_go_passed "$G302_LOG" TestSideBearWhyOutflowAndSlope || fail302 "BearWhy=outflow/slope 红（§302 ⑥）"
 
 # ⑦ 冷启动 + 七档早释逐档行为腿
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideColdStartWhyAndNoFlow$' -count=1 2>/dev/null | grep -c '^TestSideColdStartWhyAndNoFlow$' >/dev/null && go test ./internal/signalctl -run '^TestSideColdStartWhyAndNoFlow$' -count=1 >/dev/null; } || fail302 "冷启动读数红（§302 ⑦）"
+gate_go_passed "$G302_LOG" TestSideColdStartWhyAndNoFlow || fail302 "冷启动读数红（§302 ⑦）"
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideEarlyBlockTiers$' -count=1 2>/dev/null | grep -c '^TestSideEarlyBlockTiers$' >/dev/null && go test ./internal/signalctl -run '^TestSideEarlyBlockTiers$' -count=1 >/dev/null; } || fail302 "早释七档红（§302 ⑦）"
+gate_go_passed "$G302_LOG" TestSideEarlyBlockTiers || fail302 "早释七档红（§302 ⑦）"
 
 # ⑧ 正路两支 + 不需要早释的常态（互斥不许写成同真同假）
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideEarlyReleasePathAndNoBlock$' -count=1 2>/dev/null | grep -c '^TestSideEarlyReleasePathAndNoBlock$' >/dev/null && go test ./internal/signalctl -run '^TestSideEarlyReleasePathAndNoBlock$' -count=1 >/dev/null; } || fail302 "早释正路两支红（§302 ⑧）"
+gate_go_passed "$G302_LOG" TestSideEarlyReleasePathAndNoBlock || fail302 "早释正路两支红（§302 ⑧）"
 CNT302=$((CNT302 + 1))
-{ go test ./internal/signalctl -list '^TestSideNoEarlyNeeded$' -count=1 2>/dev/null | grep -c '^TestSideNoEarlyNeeded$' >/dev/null && go test ./internal/signalctl -run '^TestSideNoEarlyNeeded$' -count=1 >/dev/null; } || fail302 "不需要早释的常态红（§302 ⑧）"
+gate_go_passed "$G302_LOG" TestSideNoEarlyNeeded || fail302 "不需要早释的常态红（§302 ⑧）"
 
 # ⑨ 前端 vitest：有值翻中文、缺席不画 0、stale 不渲染旧原因
 CNT302=$((CNT302 + 1))
@@ -36768,13 +36786,16 @@ fail304() {
 
 # ① 纯函数四例（含费、空账、qty<=0 拒绝）
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestWeightedCostTable$' -count=1 2>/dev/null | grep -c '^TestWeightedCostTable$' >/dev/null && go test ./internal/store -run '^TestWeightedCostTable$' -count=1 >/dev/null; } || fail304 "WeightedCost 表驱动红（§304 ①）"
+# 本段 internal/store 11 用例合并一次会话（-list 校验 ≥11，再 -run -v 一次）
+G304_LOG="$(mktemp /tmp/gate304-store-XXXXXX)"
+GATE_GO_LOG="$G304_LOG" gate_go_session ./internal/store '^(TestWeightedCostTable|TestRecomputeCostBasisReplay|TestSellKeepsPerShareCost|TestScreenCostEqualsReplay|TestCostReplaySwitchPerAccount|TestReplaySameSecondTradeIDComparedNumerically|TestReplayOrdersSameSecondByTradeID|TestRecomputeCostBasisReplayHuangtai14|TestFillBackfillReplayRestoresCost|TestFillBackfillDedupByTradeID|TestFillBackfillRejectsUndatedAndBadCode)$' 11 -v || true
+gate_go_passed "$G304_LOG" TestWeightedCostTable || fail304 "WeightedCost 表驱动红（§304 ①）"
 
 # ② 真 DB：卖出不改单价 / fills 重放
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestRecomputeCostBasisReplay$' -count=1 2>/dev/null | grep -c '^TestRecomputeCostBasisReplay$' >/dev/null && go test ./internal/store -run '^TestRecomputeCostBasisReplay$' -count=1 >/dev/null; } || fail304 "fills 重放行为红（§304 ②）"
+gate_go_passed "$G304_LOG" TestRecomputeCostBasisReplay || fail304 "fills 重放行为红（§304 ②）"
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestSellKeepsPerShareCost$' -count=1 2>/dev/null | grep -c '^TestSellKeepsPerShareCost$' >/dev/null && go test ./internal/store -run '^TestSellKeepsPerShareCost$' -count=1 >/dev/null; } || fail304 "卖出不改单价红（§304 ②）"
+gate_go_passed "$G304_LOG" TestSellKeepsPerShareCost || fail304 "卖出不改单价红（§304 ②）"
 
 # ③ 自洽锁：屏上下发的成本就是重放值（不许拿成交价/现价顶替）
 CNT304=$((CNT304 + 1))
@@ -36794,7 +36815,7 @@ PY
 # 2026-12-04 四查补丁（方案审查 E1 命中）：本条被方案称为"最重要一条"却只有字面锁。
 # 补**数值级行为腿**：写入 fills→读面成本==重放值（<0.005）；写坏库内成本→CostDrifts 必须报出。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestScreenCostEqualsReplay$' -count=1 2>/dev/null | grep -c '^TestScreenCostEqualsReplay$' >/dev/null && go test ./internal/store -run '^TestScreenCostEqualsReplay$' -count=1 >/dev/null; } || fail304 "屏上=重放数值自洽行为腿红（§304 ③）"
+gate_go_passed "$G304_LOG" TestScreenCostEqualsReplay || fail304 "屏上=重放数值自洽行为腿红（§304 ③）"
 
 # ④ 基数错配锁：成本 × 股数 = 成本额（不是拿单价再乘一次旧股数）
 CNT304=$((CNT304 + 1))
@@ -36899,15 +36920,15 @@ assert "atomicBool" not in cb, "进程级单值开关回潮"
 assert "CAST(trade_id AS INTEGER)" in cb, "trade_id 必须按数值定序（TEXT 比在位数不同时排反）"
 PY
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestCostReplaySwitchPerAccount$' -count=1 2>/dev/null | grep -c '^TestCostReplaySwitchPerAccount$' >/dev/null && go test ./internal/store -run '^TestCostReplaySwitchPerAccount$' -count=1 >/dev/null; } || fail304 "成本开关账号隔离行为腿红（§304 ⑨）"
+gate_go_passed "$G304_LOG" TestCostReplaySwitchPerAccount || fail304 "成本开关账号隔离行为腿红（§304 ⑨）"
 
 # ⑪ 编号位数不同的数值序（2026-12-04 六查补）：TEXT 序会把 11 位编号排到 15 位之后。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 2>/dev/null | grep -c '^TestReplaySameSecondTradeIDComparedNumerically$' >/dev/null && go test ./internal/store -run '^TestReplaySameSecondTradeIDComparedNumerically$' -count=1 >/dev/null; } || fail304 "trade_id 数值定序行为腿红（§304 ⑪）"
+gate_go_passed "$G304_LOG" TestReplaySameSecondTradeIDComparedNumerically || fail304 "trade_id 数值定序行为腿红（§304 ⑪）"
 
 # ② 的行为腿（2026-12-04 六查补）：同一秒多笔按券商 trade_id 定序，不许按本地入库顺序。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestReplayOrdersSameSecondByTradeID$' -count=1 2>/dev/null | grep -c '^TestReplayOrdersSameSecondByTradeID$' >/dev/null && go test ./internal/store -run '^TestReplayOrdersSameSecondByTradeID$' -count=1 >/dev/null; } || fail304 "同秒定序行为腿红（§304 ②）"
+gate_go_passed "$G304_LOG" TestReplayOrdersSameSecondByTradeID || fail304 "同秒定序行为腿红（§304 ②）"
 
 # ⑩ 000995 自洽回归：夹具必须来自 fills 取证，断言屏上成本=重放值
 CNT304=$((CNT304 + 1))
@@ -36924,12 +36945,12 @@ assert "(price - replayed) / replayed * 100" in t, "行为腿必须锁 (17-cost)
 assert "fills 回放" in t, "夹具必须写清成本来源（不许按口述数量硬编）"
 PY
 CNT304=$((CNT304 + 1))
-{ go test ./internal/trading -list '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 2>/dev/null | grep -c '^TestProfitPctSelfConsistentWithReplayedCost$' >/dev/null && go test ./internal/trading -run '^TestProfitPctSelfConsistentWithReplayedCost$' -count=1 >/dev/null; } || fail304 "profit_pct 自洽行为腿红（§304 ⑩）"
+gate_go_session ./internal/trading '^TestProfitPctSelfConsistentWithReplayedCost$' 1 || fail304 "profit_pct 自洽行为腿红（§304 ⑩）"
 
 # ⑩ 续（2026-12-07 §HUANGTAI-P0）：14 行取证夹具（含漏回报的 367/404），断言重放股数=4000、
 # 成本按夹具推导（不写死单值）、屏上成本==重放值，且错成本 16.480769 不许回潮。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestRecomputeCostBasisReplayHuangtai14$' -count=1 2>/dev/null | grep -c '^TestRecomputeCostBasisReplayHuangtai14$' >/dev/null && go test ./internal/store -run '^TestRecomputeCostBasisReplayHuangtai14$' -count=1 >/dev/null; } || fail304 "000995 十四行取证夹具红（§304 ⑩）"
+gate_go_passed "$G304_LOG" TestRecomputeCostBasisReplayHuangtai14 || fail304 "000995 十四行取证夹具红（§304 ⑩）"
 
 # ⑫ 补录命令静态锚（2026-12-07 §HUANGTAI-P0）：命令必须存在、缺省 dry-run、三项必填、
 # 按 trade_id 去重、只在 replay qty == 账上 qty 时回写成本，且 CSV 支持 GBK。
@@ -36954,11 +36975,11 @@ PY
 # ⑬ 补录行为腿（2026-12-07 §HUANGTAI-P0）：补齐后成本回到重放真值 / 同 trade_id 只入账一次 /
 # 无日期与无后缀代码一律拒收。
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestFillBackfillReplayRestoresCost$' -count=1 2>/dev/null | grep -c '^TestFillBackfillReplayRestoresCost$' >/dev/null && go test ./internal/store -run '^TestFillBackfillReplayRestoresCost$' -count=1 >/dev/null; } || fail304 "补录后成本回真值行为腿红（§304 ⑬）"
+gate_go_passed "$G304_LOG" TestFillBackfillReplayRestoresCost || fail304 "补录后成本回真值行为腿红（§304 ⑬）"
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestFillBackfillDedupByTradeID$' -count=1 2>/dev/null | grep -c '^TestFillBackfillDedupByTradeID$' >/dev/null && go test ./internal/store -run '^TestFillBackfillDedupByTradeID$' -count=1 >/dev/null; } || fail304 "同 trade_id 只入账一次行为腿红（§304 ⑬）"
+gate_go_passed "$G304_LOG" TestFillBackfillDedupByTradeID || fail304 "同 trade_id 只入账一次行为腿红（§304 ⑬）"
 CNT304=$((CNT304 + 1))
-{ go test ./internal/store -list '^TestFillBackfillRejectsUndatedAndBadCode$' -count=1 2>/dev/null | grep -c '^TestFillBackfillRejectsUndatedAndBadCode$' >/dev/null && go test ./internal/store -run '^TestFillBackfillRejectsUndatedAndBadCode$' -count=1 >/dev/null; } || fail304 "补录负锁（无日期/无后缀代码）红（§304 ⑬）"
+gate_go_passed "$G304_LOG" TestFillBackfillRejectsUndatedAndBadCode || fail304 "补录负锁（无日期/无后缀代码）红（§304 ⑬）"
 
 [ "${B304_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §304 §COST-BASIS 锁通过（加权纯函数/fills 重放/漏成交读数/自洽锁，累计判定点 ${CNT304}）"
@@ -40403,25 +40424,19 @@ PY
 # ③ 落日公共函数行为腿（存在性 + 执行）
 CNT337=$((CNT337 + 1))
 G337D_LOG="$(mktemp /tmp/gate337d-XXXXXX)"
-go test ./internal/data/ -list 'TestKLineFreshness' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail337 "落日用例根本没在册（§337 ③）"
-if ! go test -count=1 ./internal/data/ -run 'TestKLineFreshness' >"$G337D_LOG" 2>&1; then
+if ! GATE_GO_LOG="$G337D_LOG" gate_go_session ./internal/data/ 'TestKLineFreshness' 3 -v; then
 	fail337 "落日行为腿红（§337 ③）：$(tail -3 "$G337D_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G337D_LOG"; then
-	fail337 "落日用例没跑到（-run 失配＝假绿，§337 ③）"
-fi
+gate_go_passed "$G337D_LOG" TestKLineFreshnessExpectedDay TestKLineFreshnessLastAndNote TestKLineFreshnessFormatDay \
+	|| fail337 "落日用例没跑到（-run 失配＝假绿，§337 ③）"
 
-# ④ 复盘不冒充行为腿
+# ④ 复盘不冒充行为腿（本段 internal/engine 10 用例合并一次会话）
 CNT337=$((CNT337 + 1))
-G337R_LOG="$(mktemp /tmp/gate337r-XXXXXX)"
-go test ./internal/engine/ -list 'TestReviewFactRequiresCurrentKLine|TestBuildReviewPromptUsesAsOf' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail337 "复盘落日用例没在册（§337 ④）"
-if ! go test -count=1 ./internal/engine/ -run 'TestReviewFactRequiresCurrentKLine|TestBuildReviewPromptUsesAsOf' >"$G337R_LOG" 2>&1; then
-	fail337 "复盘落日行为腿红（§337 ④）：$(tail -3 "$G337R_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G337R_LOG"; then
-	fail337 "复盘落日用例没跑到（§337 ④）"
+G337E_LOG="$(mktemp /tmp/gate337e-XXXXXX)"
+G337E_RC=0
+GATE_GO_LOG="$G337E_LOG" gate_go_session ./internal/engine/ 'TestReviewFactRequiresCurrentKLine|TestBuildReviewPromptUsesAsOf|TestReviewPositionsIfDueGates|TestReviewPositionsIfDueRunsOnce|TestBuildStockBlockKLineAsOf|TestConsultSupplementKLineAsOf|TestAuditNumbersFiltersPercentTime|TestAuditNumbersFabricated|TestSectorQuadrantDeltaReadsRealStore|TestSectorQuadrantObsFreshWindow' 10 -v || G337E_RC=$?
+if [ "$G337E_RC" != "0" ] || ! gate_go_passed "$G337E_LOG" TestReviewFactRequiresCurrentKLine TestBuildReviewPromptUsesAsOf; then
+	fail337 "复盘落日行为腿红（§337 ④）：$(tail -3 "$G337E_LOG" | tr '\n' ' ')"
 fi
 
 # ⑤ 复盘负锁：prompt 两栏分家（reviewDay + 量化事实截止），不再用生成日冒充事实日
@@ -40435,26 +40450,14 @@ PY
 
 # ⑥ 复盘四道门未回归
 CNT337=$((CNT337 + 1))
-G337G_LOG="$(mktemp /tmp/gate337g-XXXXXX)"
-go test ./internal/engine/ -list 'TestReviewPositionsIfDueGates|TestReviewPositionsIfDueRunsOnce' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail337 "复盘门控用例没在册（§337 ⑥）"
-if ! go test -count=1 ./internal/engine/ -run 'TestReviewPositionsIfDueGates|TestReviewPositionsIfDueRunsOnce' >"$G337G_LOG" 2>&1; then
-	fail337 "复盘四道门回归（§337 ⑥）：$(tail -3 "$G337G_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G337G_LOG"; then
-	fail337 "复盘门控用例没跑到（§337 ⑥）"
+if ! gate_go_passed "$G337E_LOG" TestReviewPositionsIfDueGates TestReviewPositionsIfDueRunsOnce; then
+	fail337 "复盘四道门回归（§337 ⑥）：$(tail -3 "$G337E_LOG" | tr '\n' ' ')"
 fi
 
 # ⑦ 咨询标注行为腿
 CNT337=$((CNT337 + 1))
-G337C_LOG="$(mktemp /tmp/gate337c-XXXXXX)"
-go test ./internal/engine/ -list 'TestBuildStockBlockKLineAsOf|TestConsultSupplementKLineAsOf' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail337 "咨询标注用例没在册（§337 ⑦）"
-if ! go test -count=1 ./internal/engine/ -run 'TestBuildStockBlockKLineAsOf|TestConsultSupplementKLineAsOf' >"$G337C_LOG" 2>&1; then
-	fail337 "咨询标注行为腿红（§337 ⑦）：$(tail -3 "$G337C_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G337C_LOG"; then
-	fail337 "咨询标注用例没跑到（§337 ⑦）"
+if ! gate_go_passed "$G337E_LOG" TestBuildStockBlockKLineAsOf TestConsultSupplementKLineAsOf; then
+	fail337 "咨询标注行为腿红（§337 ⑦）：$(tail -3 "$G337E_LOG" | tr '\n' ' ')"
 fi
 
 # ⑧ 咨询展示格式：日K(截止 YYYY-MM-DD) + 旧锚仍在
@@ -40471,14 +40474,8 @@ PY
 
 # ⑨ 数字审计回归（日期引用不被误抹）
 CNT337=$((CNT337 + 1))
-G337A_LOG="$(mktemp /tmp/gate337a-XXXXXX)"
-go test ./internal/engine/ -list 'TestAuditNumbersFiltersPercentTime|TestAuditNumbersFabricated' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail337 "数字审计用例没在册（§337 ⑨）"
-if ! go test -count=1 ./internal/engine/ -run 'TestAuditNumbersFiltersPercentTime|TestAuditNumbersFabricated' >"$G337A_LOG" 2>&1; then
-	fail337 "数字审计回归（§337 ⑨）：$(tail -3 "$G337A_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G337A_LOG"; then
-	fail337 "数字审计用例没跑到（§337 ⑨）"
+if ! gate_go_passed "$G337E_LOG" TestAuditNumbersFiltersPercentTime TestAuditNumbersFabricated; then
+	fail337 "数字审计回归（§337 ⑨）：$(tail -3 "$G337E_LOG" | tr '\n' ' ')"
 fi
 
 # ⑩ status 读数在册（字面量形态，无 status[ 变量）
@@ -40491,14 +40488,11 @@ grep -qF 'KLineFreshness()' $(gate_src_path internal/server/handlers_fix.go) \
 # ⑪ status 读数行为腿 + 只读负锁
 CNT337=$((CNT337 + 1))
 G337S_LOG="$(mktemp /tmp/gate337s-XXXXXX)"
-go test ./internal/server/ -list 'TestKLineAsOfStatus|TestKLineFreshnessReadonly' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail337 "status 读数用例没在册（§337 ⑪）"
-if ! go test -count=1 ./internal/server/ -run 'TestKLineAsOfStatus|TestKLineFreshnessReadonly' >"$G337S_LOG" 2>&1; then
+if ! GATE_GO_LOG="$G337S_LOG" gate_go_session ./internal/server/ 'TestKLineAsOfStatus|TestKLineFreshnessReadonly' 2 -v; then
 	fail337 "status 读数行为腿红（§337 ⑪）：$(tail -3 "$G337S_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G337S_LOG"; then
-	fail337 "status 读数用例没跑到（§337 ⑪）"
-fi
+gate_go_passed "$G337S_LOG" TestKLineAsOfStatus TestKLineFreshnessReadonly \
+	|| fail337 "status 读数用例没跑到（§337 ⑪）"
 CNT337=$((CNT337 + 1))
 python3 - <<'PY' || fail337 "只读观测腿出现写动作（§337 ⑪）"
 import re
@@ -40531,14 +40525,8 @@ assert "sm.Lookup(code, cntime.DayCompactOf(now))" not in body, \
     "连接键仍用自然日 DayCompactOf，与 obs 新鲜度基准分叉"
 PY
 CNT337=$((CNT337 + 1))
-G337SEC_LOG="$(mktemp /tmp/gate337sec-XXXXXX)"
-go test ./internal/engine/ -list 'TestSectorQuadrantDeltaReadsRealStore|TestSectorQuadrantObsFreshWindow' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail337 "象限日期口径用例没在册（§337 ⑬）"
-if ! go test -count=1 ./internal/engine/ -run 'TestSectorQuadrantDeltaReadsRealStore|TestSectorQuadrantObsFreshWindow' >"$G337SEC_LOG" 2>&1; then
-	fail337 "象限日期口径行为腿红（§337 ⑬）：$(tail -3 "$G337SEC_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G337SEC_LOG"; then
-	fail337 "象限日期口径用例没跑到（§337 ⑬）"
+if ! gate_go_passed "$G337E_LOG" TestSectorQuadrantDeltaReadsRealStore TestSectorQuadrantObsFreshWindow; then
+	fail337 "象限日期口径行为腿红（§337 ⑬）：$(tail -3 "$G337E_LOG" | tr '\n' ' ')"
 fi
 
 [ "${B337_FAILED:-0}" = "0" ] || exit 1
@@ -40689,15 +40677,14 @@ assert "var throttleUntil" not in code, "出现包级 throttleUntil：冷却会�
 PY
 
 # ⑦ Normal 档 TTL 逐值等于今天的 60/180/600（零回归锚）
+# 本段 internal/data 节流用例合并一次会话（-list 校验 ≥41，再 -run -v 一次）；各小节按
+# --- PASS 标记逐条归属，判定点数与失败文案保持原样。
 CNT338=$((CNT338 + 1))
-G338N_LOG="$(mktemp /tmp/gate338n-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottleNormalTTLIsLegacyConstants' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "Normal TTL 用例没在册（§338 ⑦）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottleNormalTTLIsLegacyConstants' >"$G338N_LOG" 2>&1; then
-	fail338 "Normal 逐值锚红（§338 ⑦）：$(tail -3 "$G338N_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338N_LOG"; then
-	fail338 "Normal TTL 用例没跑到（§338 ⑦）"
+G338_DATA_LOG="$(mktemp /tmp/gate338-data-XXXXXX)"
+G338_DATA_RC=0
+GATE_GO_LOG="$G338_DATA_LOG" gate_go_session ./internal/data/ 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes|TestConcGate|TestHithink|TestFlowNodeChainFeedsBox|TestPaceScope' 41 -v || G338_DATA_RC=$?
+if ! gate_go_passed "$G338_DATA_LOG" TestThrottleNormalTTLIsLegacyConstants; then
+	fail338 "Normal 逐值锚红（§338 ⑦）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 # ⑧ Retry-After 单点：httpx 有解析，llm/data 里 0 处第二份；解析口径有行为腿
@@ -40709,12 +40696,11 @@ if grep -rn 'http.TimeFormat' internal/llm internal/data --include='*.go' | grep
 fi
 # 单点解析的口径必须真跑：负数/已过期解析成"立刻重拨"会同时污染东财/资金流/新闻四腿/LLM 五处。
 G338RA_LOG="$(mktemp /tmp/gate338ra-XXXXXX)"
-if ! go test -count=1 ./internal/httpx/ -run 'TestParseRetryAfter' >"$G338RA_LOG" 2>&1; then
+if ! GATE_GO_LOG="$G338RA_LOG" gate_go_session ./internal/httpx/ 'TestParseRetryAfter' 3 -v; then
 	fail338 "Retry-After 解析行为腿红（§338 ⑧）：$(tail -3 "$G338RA_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G338RA_LOG"; then
-	fail338 "Retry-After 解析用例没跑到（§338 ⑧）"
-fi
+gate_go_passed "$G338RA_LOG" TestParseRetryAfterSemantics TestParseRetryAfterNeverNegative TestParseRetryAfterZeroClock \
+	|| fail338 "Retry-After 解析用例没跑到（§338 ⑧）"
 
 # ⑨ Admit 冷却窗内 fast-fail（静态不许 sleep + 行为腿 100ms 超时）
 CNT338=$((CNT338 + 1))
@@ -40728,26 +40714,14 @@ body = m.group(0)
 assert "time.Sleep" not in body, "Admit 里出现 time.Sleep：会把调用方线程挂住"
 assert "ErrThrottled" in body, "Admit 不在冷却窗内返回 ErrThrottled"
 PY
-G338A_LOG="$(mktemp /tmp/gate338a-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottleAdmitFastFailsInsideCooldown' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "fast-fail 用例没在册（§338 ⑨）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottleAdmitFastFailsInsideCooldown' >"$G338A_LOG" 2>&1; then
-	fail338 "fast-fail 行为腿红（§338 ⑨）：$(tail -3 "$G338A_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338A_LOG"; then
-	fail338 "fast-fail 用例没跑到（§338 ⑨）"
+if ! gate_go_passed "$G338_DATA_LOG" TestThrottleAdmitFastFailsInsideCooldown; then
+	fail338 "fast-fail 行为腿红（§338 ⑨）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 # ⑩ 健康提速：20 连成功 ⇒ Fast 且 TTL = normal×factor（且 rate 不越 base）
 CNT338=$((CNT338 + 1))
-G338H_LOG="$(mktemp /tmp/gate338h-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottleHealthyAcceleratesToFast' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "健康提速用例没在册（§338 ⑩）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottleHealthyAcceleratesToFast' >"$G338H_LOG" 2>&1; then
-	fail338 "健康提速行为腿红（§338 ⑩）：$(tail -3 "$G338H_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338H_LOG"; then
-	fail338 "健康提速用例没跑到（§338 ⑩）"
+if ! gate_go_passed "$G338_DATA_LOG" TestThrottleHealthyAcceleratesToFast; then
+	fail338 "健康提速行为腿红（§338 ⑩）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 # ⑪ Fetcher.loop 不许退回一次性 ticker / 不许有绕过 Reset 的分支（§338 ⑪ / §FETCHER-TIMER）
@@ -40788,14 +40762,11 @@ assert src.count("e.flowDowngrade =") == 1, "e.flowDowngrade 有多个赋值点�
 for bad in ("e.flowDowngrade = 1", "e.flowDowngrade = 2"):
     assert bad not in src, "出现 %s 直接赋值（绕过 registry）" % bad
 PY
-G338P_LOG="$(mktemp /tmp/gate338p-XXXXXX)"
-go test ./internal/engine/ -list 'TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "相位/降频派生用例没在册（§338 ⑫）"
-if ! go test -count=1 ./internal/engine/ -run 'TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover' >"$G338P_LOG" 2>&1; then
-	fail338 "相位/降频派生行为腿红（§338 ⑫）：$(tail -3 "$G338P_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338P_LOG"; then
-	fail338 "相位/降频派生用例没跑到（§338 ⑫）"
+G338_E_LOG="$(mktemp /tmp/gate338-engine-XXXXXX)"
+G338_E_RC=0
+GATE_GO_LOG="$G338_E_LOG" gate_go_session ./internal/engine/ 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover|TestConsultBlockTTL|TestMinuteKlineTTL|TestThrottleWiringScopes' 8 -v || G338_E_RC=$?
+if ! gate_go_passed "$G338_E_LOG" TestFlowPhaseOffset TestNoteFlowRoundDowngradeAndRecover; then
+	fail338 "相位/降频派生行为腿红（§338 ⑫）：$(tail -3 "$G338_E_LOG" | tr '\n' ' ')"
 fi
 
 # ⑬ status 读数与旧熔断键同屏；写口 15s 合并；载荷形状与接线用例真跑
@@ -40818,22 +40789,13 @@ grep -qF 'ConfigureIfAbsent(hithinkScope, hithinkDefaultQPS, hithinkDefaultQPS' 
 grep -qF 'ConfigureIfAbsent(scope, THSLimiter.Rate(), THSLimiter.Burst()' internal/data/source.go \
 	|| fail338 "ths:<op> 出厂配额未从 THSLimiter 登记（读数会报成 3/s）（§338 ⑬）"
 G338S_LOG="$(mktemp /tmp/gate338s-XXXXXX)"
-go test ./internal/server/ -list 'TestThrottleStatus' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "status 读数用例没在册（§338 ⑬）"
-if ! go test -count=1 ./internal/server/ -run 'TestThrottleStatus' >"$G338S_LOG" 2>&1; then
+G338S_RC=0
+GATE_GO_LOG="$G338S_LOG" gate_go_session ./internal/server/ 'TestThrottleStatus' 3 -v || G338S_RC=$?
+if [ "$G338S_RC" != "0" ] || ! gate_go_passed "$G338S_LOG" TestThrottleStatusWiring TestThrottleStatusMatchesSnapshot TestThrottleStatusDisabledShape; then
 	fail338 "status 读数行为腿红（§338 ⑬）：$(tail -3 "$G338S_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G338S_LOG"; then
-	fail338 "status 读数用例没跑到（§338 ⑬）"
-fi
-G338J_LOG="$(mktemp /tmp/gate338j-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottleSnapshotJSONShape' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "载荷形状用例没在册（§338 ⑬）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottleSnapshotJSONShape' >"$G338J_LOG" 2>&1; then
-	fail338 "载荷形状行为腿红（§338 ⑬）：$(tail -3 "$G338J_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338J_LOG"; then
-	fail338 "载荷形状用例没跑到（§338 ⑬）"
+if ! gate_go_passed "$G338_DATA_LOG" TestThrottleSnapshotJSONShape; then
+	fail338 "载荷形状行为腿红（§338 ⑬）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 # ⑭ 前端只读三态：缺键不渲染、缺数不画 0；用例在册且真跑
@@ -40875,14 +40837,8 @@ em = "".join(open(_p, encoding="utf-8").read() for _p in ("internal/data/market.
 m = re.search(r"func \(m \*MarketAPI\) GetEastMoneyNews\(.*?\n\}\n", em, re.S)
 assert m and "observeNewsEMError(" in m.group(0), "东财新闻没走 observeNewsEMError"
 PY
-G338NF_LOG="$(mktemp /tmp/gate338nf-XXXXXX)"
-go test ./internal/data/ -list 'TestNewsThrottle|TestNewsScopeConstantsSingleSource' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "新闻腿用例没在册（§338 ⑮）"
-if ! go test -count=1 ./internal/data/ -run 'TestNewsThrottle|TestNewsScopeConstantsSingleSource' >"$G338NF_LOG" 2>&1; then
-	fail338 "新闻腿行为用例红（§338 ⑮）：$(tail -3 "$G338NF_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338NF_LOG"; then
-	fail338 "新闻腿用例没跑到（§338 ⑮）"
+if ! gate_go_passed "$G338_DATA_LOG" TestNewsThrottleAdmitFastFailsInsideCooldown TestNewsThrottleObservationClassification TestNewsThrottleDisabledEqualsLegacyCadence TestNewsScopeConstantsSingleSource; then
+	fail338 "新闻腿行为用例红（§338 ⑮）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 # ⑯ 新闻节拍派生：取四条腿最慢；cmd/quant 真接；关态/未登记恒返 normal
@@ -40891,26 +40847,14 @@ grep -qF 'data.NewsProbeInterval(probeInterval, 2*probeInterval, 4*probeInterval
 	|| fail338 "盘前探测没按节流表取节拍（§338 ⑯）"
 grep -qF 'func NewsProbeInterval(' internal/data/news_scope.go \
 	|| fail338 "缺 NewsProbeInterval 派生口（§338 ⑯）"
-G338NP_LOG="$(mktemp /tmp/gate338np-XXXXXX)"
-go test ./internal/data/ -list 'TestNewsProbeIntervalTracksSlowestNewsScope|TestNewsThrottleDisabledEqualsLegacyCadence' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "新闻节拍用例没在册（§338 ⑯）"
-if ! go test -count=1 ./internal/data/ -run 'TestNewsProbeIntervalTracksSlowestNewsScope|TestNewsThrottleDisabledEqualsLegacyCadence' >"$G338NP_LOG" 2>&1; then
-	fail338 "新闻节拍行为腿红（§338 ⑯）：$(tail -3 "$G338NP_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338NP_LOG"; then
-	fail338 "新闻节拍用例没跑到（§338 ⑯）"
+if ! gate_go_passed "$G338_DATA_LOG" TestNewsProbeIntervalTracksSlowestNewsScope TestNewsThrottleDisabledEqualsLegacyCadence; then
+	fail338 "新闻节拍行为腿红（§338 ⑯）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 # ⑰ 关态 = 今天字节行为（注册表三腿 + 新闻节拍腿）
 CNT338=$((CNT338 + 1))
-G338D_LOG="$(mktemp /tmp/gate338d-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottleDisabledEqualsLegacy|TestNewsThrottleDisabledEqualsLegacyCadence' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "关态用例没在册（§338 ⑰）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottleDisabledEqualsLegacy|TestNewsThrottleDisabledEqualsLegacyCadence' >"$G338D_LOG" 2>&1; then
-	fail338 "关态行为腿红（§338 ⑰）：$(tail -3 "$G338D_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338D_LOG"; then
-	fail338 "关态用例没跑到（§338 ⑰）"
+if ! gate_go_passed "$G338_DATA_LOG" TestThrottleDisabledEqualsLegacy TestNewsThrottleDisabledEqualsLegacyCadence; then
+	fail338 "关态行为腿红（§338 ⑰）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 # ⑱ 只读腿无写权限 + 无第二个 30s + §5.6 冻结常量逐键未变
@@ -40946,44 +40890,32 @@ grep -qF 'riskBreakRateTTL = 60 * time.Second' internal/engine/engine_risk.go \
 grep -qF 'riskDailyRefreshEvery = 5 * time.Minute' internal/engine/engine_risk.go \
 	|| fail338 "冻结常量 riskDailyRefreshEvery 被改（§338 ⑱）"
 
-# ⑲ 用例在册且真跑（四个包各一遍；-list 与 -run 同一窗口）
+# ⑲ 用例在册且真跑（四个包各一遍；已在前文按包合并的会话此处复核全局退出码与 PASS 面）
 CNT338=$((CNT338 + 1))
-G338L1_LOG="$(mktemp /tmp/gate338l1-XXXXXX)"
-go test ./internal/data/ -list 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes|TestConcGate|TestHithink|TestFlowNodeChainFeedsBox|TestPaceScope' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "data 节流用例不在册（§338 ⑲）"
-if ! go test -count=1 ./internal/data/ -run 'TestThrottle|TestNews|TestQuoteFeed|TestConfigureNewsScopes|TestConcGate|TestHithink|TestFlowNodeChainFeedsBox|TestPaceScope' >"$G338L1_LOG" 2>&1; then
-	fail338 "data 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L1_LOG" | tr '\n' ' ')"
+if [ "$G338_DATA_RC" != "0" ]; then
+	fail338 "data 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G338L1_LOG"; then
-	fail338 "data 节流用例没跑到（§338 ⑲）"
+if ! gate_go_passed "$G338_DATA_LOG" TestThrottleNormalTTLIsLegacyConstants TestNewsThrottleAdmitFastFailsInsideCooldown TestQuoteFeedStateNilSafeWhenNeverPolled TestConfigureNewsScopesUsesRealLimiterQuota TestConcGateReleaseWakesWaiterWithoutLeakingSlot TestHithinkEnvelopeAndErrors TestFlowNodeChainFeedsBoxThrottleScope TestPaceScopeNormalIsNoop; then
+	fail338 "data 节流用例不在册（§338 ⑲）"
 fi
-G338L2_LOG="$(mktemp /tmp/gate338l2-XXXXXX)"
-go test ./internal/engine/ -list 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover|TestConsultBlockTTL|TestMinuteKlineTTL|TestThrottleWiringScopes' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "engine 节流用例不在册（§338 ⑲）"
-if ! go test -count=1 ./internal/engine/ -run 'TestFlowWriteGate|TestFlowPhaseOffset|TestNoteFlowRoundDowngradeAndRecover|TestConsultBlockTTL|TestMinuteKlineTTL|TestThrottleWiringScopes' >"$G338L2_LOG" 2>&1; then
-	fail338 "engine 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L2_LOG" | tr '\n' ' ')"
+if [ "$G338_E_RC" != "0" ]; then
+	fail338 "engine 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338_E_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G338L2_LOG"; then
+if ! gate_go_passed "$G338_E_LOG" TestFlowWriteGateBurstMerge TestFlowWriteGateCrossDay TestFlowWriteGateCounterReadout TestFlowPhaseOffset TestNoteFlowRoundDowngradeAndRecover TestConsultBlockTTLFollowsRegistry TestMinuteKlineTTLFollowsRegistry TestThrottleWiringScopesAreDistinct; then
 	fail338 "engine 节流用例没跑到（§338 ⑲）"
 fi
-G338L3_LOG="$(mktemp /tmp/gate338l3-XXXXXX)"
-go test ./internal/server/ -list 'TestThrottleStatus' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "server 节流用例不在册（§338 ⑲）"
-if ! go test -count=1 ./internal/server/ -run 'TestThrottleStatus' >"$G338L3_LOG" 2>&1; then
-	fail338 "server 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L3_LOG" | tr '\n' ' ')"
+if [ "$G338S_RC" != "0" ]; then
+	fail338 "server 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338S_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G338L3_LOG"; then
+if ! gate_go_passed "$G338S_LOG" TestThrottleStatusWiring TestThrottleStatusMatchesSnapshot TestThrottleStatusDisabledShape; then
 	fail338 "server 节流用例没跑到（§338 ⑲）"
 fi
 G338L4_LOG="$(mktemp /tmp/gate338l4-XXXXXX)"
-go test ./internal/goldsignal/ -list 'TestSinaFuturesQuote' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "goldsignal 节流用例不在册（§338 ⑲）"
-if ! go test -count=1 ./internal/goldsignal/ -run 'TestSinaFuturesQuote' >"$G338L4_LOG" 2>&1; then
+if ! GATE_GO_LOG="$G338L4_LOG" gate_go_session ./internal/goldsignal/ 'TestSinaFuturesQuote' 2 -v; then
 	fail338 "goldsignal 节流用例真跑红（§338 ⑲）：$(tail -3 "$G338L4_LOG" | tr '\n' ' ')"
 fi
-if grep -q 'no tests to run' "$G338L4_LOG"; then
-	fail338 "goldsignal 节流用例没跑到（§338 ⑲）"
-fi
+gate_go_passed "$G338L4_LOG" TestSinaFuturesQuoteFeedsThrottle TestSinaFuturesQuoteFailureFeedsThrottle \
+	|| fail338 "goldsignal 节流用例没跑到（§338 ⑲）"
 
 # ⑳ 文档三处同步：方案 §12 + AGENTS 段 + PROGRESS 同日条
 CNT338=$((CNT338 + 1))
@@ -41137,14 +41069,8 @@ i_allow = em.index("if !m.emAllow(scope) {")
 i_pace = em.index("PaceScope(scope)")
 assert i_allow > 0 and i_pace > i_allow, "东财节拍不在 emAllow 之后（fast-fail 的请求会白等一个令牌）"
 PY
-G338SP_LOG="$(mktemp /tmp/gate338sp-XXXXXX)"
-go test ./internal/data/ -list 'TestPaceScope' -count=1 2>/dev/null | grep -c '^Test' >/dev/null \
-	|| fail338 "per-scope 节拍用例没在册（§338 ㉒）"
-if ! go test -count=1 ./internal/data/ -run 'TestPaceScope' >"$G338SP_LOG" 2>&1; then
-	fail338 "per-scope 节拍行为腿红（§338 ㉒）：$(tail -3 "$G338SP_LOG" | tr '\n' ' ')"
-fi
-if grep -q 'no tests to run' "$G338SP_LOG"; then
-	fail338 "per-scope 节拍用例没跑到（§338 ㉒）"
+if ! gate_go_passed "$G338_DATA_LOG" TestPaceScopeNormalIsNoop TestPaceScopeSlowBlocks TestPaceScopeDoesNotTouchSharedBucket TestPaceScopeIsolation TestPaceScopeFloorRateClamped; then
+	fail338 "per-scope 节拍行为腿红（§338 ㉒）：$(tail -3 "$G338_DATA_LOG" | tr '\n' ' ')"
 fi
 
 [ "${B338_FAILED:-0}" = "0" ] || exit 1
@@ -55046,6 +54972,379 @@ grep_q 'AUDIT_OK' OUT463_L F || fail463 "§463 F1 假锁：${OUT463_L}"
 
 [ "${B463_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §463 §CARRIER-SUPPLY-AND-ENTRY 锁通过（判定点 ${CNT463}）"
+echo ""
+
+# ── 464. §GATE-SCHED-NOMUTATOR（变异段白名单 / block_new continue / MUTATOR_SECTIONS 读数）──
+echo "==> 464 §GATE-SCHED-NOMUTATOR（变异段白名单 / block_new continue / MUTATOR_SECTIONS 读数）..."
+CNT464=0
+B464_FAILED=0
+fail464() {
+    echo "  FAIL §464: $*"
+    B464_FAILED=1
+}
+
+# ① 静态锁：mutator_sections 白名单 + _is_real_mutator + block_new continue（非 break）
+CNT464=$((CNT464 + 1))
+PY464_A=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+src = Path("scripts/gate_sections.py").read_text(encoding="utf-8")
+chk('manifest_mutators = (manifest or {}).get("mutator_sections")' in src, "manifest_whitelist")
+chk("if isinstance(manifest_mutators, list):" in src, "whitelist_branch")
+chk("def _is_real_mutator(s0, e0):" in src, "real_mutator_fn")
+m = re.search(
+    r"mutators = \{sid for sid, s0, e0, _t in sections\s*\n"
+    r"\s*if any\(t in sec_body\[sid\] for t in MUTATOR_TOKENS\)\s*\n"
+    r"\s*and _is_real_mutator\(s0, e0\)\}", src)
+chk(m is not None, "fallback_requires_real_mutator")
+chk('MUTATOR_TOKENS = ("cp -a "' in src, "mutator_tokens_present")
+m2 = re.search(r"if block_new or \(s in mutators and running\):\s*\n\s*continue", src)
+chk(m2 is not None, "block_new_continue")
+chk(re.search(r"if block_new or \(s in mutators and running\):\s*\n\s*break", src) is None,
+    "block_new_break_regressed")
+chk('print("MUTATOR_SECTIONS\\t%d" % len(mutators))' in src, "mutator_sections_readout")
+chk("def _is_real_mutator(s0, e0):" in src and "if mask[i]:" in src, "real_mutator_skips_heredoc")
+print("GATE464_STATIC_OK=1" if ok else "GATE464_STATIC_BAD")
+PY
+) || fail464 "① 静态断言脚本异常"
+grep_q 'GATE464_STATIC_OK=1' PY464_A F || fail464 "① 调度栅栏静态锁失效：${PY464_A}"
+
+# ② 行为腿：小夹具跑 parallel_units，读 parallel.log 的 MUTATOR_SECTIONS 读数
+CNT464=$((CNT464 + 1))
+W464="$(mktemp -d /tmp/gate464-XXXXXX 2>/dev/null || true)"
+[ -n "$W464" ] && [ -d "$W464" ] || fail464 "② 建不出夹具目录"
+R464="$W464/repo"
+mkdir -p "$R464/scripts"
+cp scripts/gate_sections.py "$R464/scripts/gate_sections.py" || fail464 "② 复制装配器失败"
+cat > "$R464/scripts/gate_sections_manifest.json" <<'JSON464'
+{"version": 1, "tool_version": "fixture", "mutator_sections": ["2"], "global_globs": [], "always_sections": ["2"], "sections": {"1": ["data.txt"], "3": ["data.txt"]}}
+JSON464
+printf '%s\n' x > "$R464/data.txt"
+cat > "$R464/scripts/verify_changes.sh" <<'GATE464'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "==> 1 §FIX-A ..."
+echo "ok - §1 fixture-a"
+echo "==> 2 §FIX-B ..."
+echo "ok - §2 fixture-b"
+echo "==> 3 §FIX-C ..."
+rm -rf "nonexistent-fixture-dir/x"
+echo "ok - §3 fixture-c"
+echo "==> 全部通过"
+GATE464
+chmod +x "$R464/scripts/verify_changes.sh"
+R464_RC=0
+( cd "$R464" && env -u GATE_NO_CACHE -u GATE_CHANGED_ONLY GATE_NO_CACHE=1 \
+    GATE_CACHE_DIR="$W464/cache" python3 "$R464/scripts/gate_sections.py" \
+    parallel_units "$R464/scripts/verify_changes.sh" "$R464" 2 "$W464/work" \
+    > "$W464/parallel.log" 2>&1 ) || R464_RC=$?
+[ "$R464_RC" = "0" ] || fail464 "② parallel_units 夹具运行失败（rc=${R464_RC}）：$(tail -5 "$W464/parallel.log" | tr '\n' ' ')"
+PY464_B=$(python3 - "$W464/parallel.log" "$R464/scripts/gate_sections_manifest.json" <<'PY'
+import json
+import sys
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+n = None
+with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        line = line.rstrip("\n")
+        if line.startswith("MUTATOR_SECTIONS\t"):
+            try:
+                n = int(line.split("\t")[1])
+            except (IndexError, ValueError):
+                n = None
+            break
+man = json.load(open(sys.argv[2], encoding="utf-8"))
+allowed = len(man.get("mutator_sections") or [])
+chk(n is not None, "readout_missing")
+if n is not None:
+    chk(n == 1, "manifest_whitelist_must_override_fallback:got=%d" % n)
+    chk(n <= allowed, "n_gt_manifest_len:%d>%d" % (n, allowed))
+    chk(n <= 5, "n_gt_5:%d" % n)
+print("GATE464_FIXTURE_OK=1" if ok else "GATE464_FIXTURE_BAD")
+PY
+) || fail464 "② 夹具读数解析异常"
+grep_q 'GATE464_FIXTURE_OK=1' PY464_B F || fail464 "② 行为腿失败：${PY464_B}"
+
+# ③ 负锁：回退静态判定不许退回裸 rm -rf 子串独占
+CNT464=$((CNT464 + 1))
+PY464_C=$(python3 - <<'PY'
+import re
+from pathlib import Path
+
+src = Path("scripts/gate_sections.py").read_text(encoding="utf-8")
+bad = re.search(
+    r"mutators = \{sid for sid, s0, e0, _t in sections\s*\n"
+    r"\s*if any\(t in sec_body\[sid\] for t in MUTATOR_TOKENS\)\}", src)
+if bad is not None:
+    print("GATE464_NEG_BAD bare_rm_rf_substring")
+else:
+    ok = "_is_real_mutator(s0, e0)" in src
+    ok = ok and 'if s.startswith(("echo ", "fail", "grep_q ", "grep ", "printf ", "assert ")):' in src
+    print("GATE464_NEG_OK=1" if ok else "GATE464_NEG_BAD real_mutator_guard_missing")
+PY
+) || fail464 "③ 负锁脚本异常"
+grep_q 'GATE464_NEG_OK=1' PY464_C F || fail464 "③ 裸 rm -rf 子串独占回潮：${PY464_C}"
+
+[ "${B464_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §464 §GATE-SCHED-NOMUTATOR 锁通过（manifest 白名单 / block_new continue / 回退须 _is_real_mutator / MUTATOR_SECTIONS 行为腿，累计判定点 ${CNT464}）"
+echo ""
+
+# ── 465. §GATE-CACHE-GRANULAR（段级缓存粒度 / selftest-cache 三腿 / 输入清单审计）──
+echo "==> 465 §GATE-CACHE-GRANULAR（段级缓存粒度 / selftest-cache 三腿 / 输入清单审计）..."
+CNT465=0
+B465_FAILED=0
+fail465() {
+    echo "  FAIL §465: $*"
+    B465_FAILED=1
+}
+
+# ① 静态锁：section_cache_key 不含整份 gate/manifest 摘要，且含段级上下文档位
+CNT465=$((CNT465 + 1))
+PY465_A=$(python3 - <<'PY'
+import ast
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+src = Path("scripts/gate_sections.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+fn = None
+ctx = None
+for n in tree.body:
+    if isinstance(n, ast.FunctionDef) and n.name == "section_cache_key":
+        fn = n
+    if isinstance(n, ast.FunctionDef) and n.name == "_cache_context_digests":
+        ctx = n
+chk(fn is not None, "section_cache_key_missing")
+if fn is not None:
+    body = ast.get_source_segment(src, fn) or ""
+    body_wo_sig = body.split("\n", 1)[1] if "\n" in body else ""
+    chk("os.path.abspath(gate)" not in body, "no_whole_gate_hash")
+    chk("_file_digest(manifest_path)" not in body, "no_whole_manifest_hash")
+    chk("manifest_path" not in body_wo_sig, "manifest_path_unused_in_body")
+    for tok in ("PROLOGUE", "HELPERS", "MANIFEST_ENTRY", "ENV_CACHE_KEYS", "PAT:"):
+        chk(tok in body, "cache_key_token:" + tok)
+chk(ctx is not None, "cache_context_missing")
+if ctx is not None:
+    ctx_body = ast.get_source_segment(src, ctx) or ""
+    for tok in ("prologue_assignments(gate)", "cross_section_helpers", "smap[sid]", "ALWAYS"):
+        chk(tok in ctx_body, "context_token:" + tok)
+chk('manifest_digest[sid] = json.dumps(smap[sid], sort_keys=True, ensure_ascii=False)' in src,
+    "manifest_entry_level")
+man = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+always = set(man.get("always_sections") or [])
+declared = man.get("sections") or {}
+for sid in ("464", "465", "466"):
+    chk(sid in always, "always_section:" + sid)
+    chk(sid not in declared, "duplicate_section_entry:" + sid)
+print("GATE465_STATIC_OK=1" if ok else "GATE465_STATIC_BAD")
+PY
+) || fail465 "① 静态断言脚本异常"
+grep_q 'GATE465_STATIC_OK=1' PY465_A F || fail465 "① 缓存粒度静态锁失效：${PY465_A}"
+
+# ② 行为腿：selftest-cache 的隔离/helper/环境三腿读数
+CNT465=$((CNT465 + 1))
+OUT465_SC=$(python3 scripts/gate_sections.py selftest-cache scripts/verify_changes.sh 2>&1) || fail465 "② selftest-cache 非零退出：$(printf '%s' "${OUT465_SC:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'GATE_CACHE_SELFTEST_OK' OUT465_SC F || fail465 "② selftest-cache 缺 GATE_CACHE_SELFTEST_OK：${OUT465_SC:-}"
+
+# ③ 输入清单审计：manifest 每段覆盖段体引用，零未覆盖
+CNT465=$((CNT465 + 1))
+OUT465_AUD=$(python3 scripts/audit_gate_cache_inputs.py 2>&1) || fail465 "③ audit_gate_cache_inputs 非零退出：$(printf '%s' "${OUT465_AUD:-}" | tail -5 | tr '\n' ' ')"
+grep_q 'AUDIT_CACHE_INPUTS OK FOUND=0' OUT465_AUD F || fail465 "③ 缓存输入清单有未覆盖项：${OUT465_AUD:-}"
+
+[ "${B465_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §465 §GATE-CACHE-GRANULAR 锁通过（段级摘要 / selftest-cache / 输入审计 FOUND=0，累计判定点 ${CNT465}）"
+echo ""
+
+# ── 466. §GATE-RELEASE-CACHE（发版缓存策略 / 小夹具两遍缓存命中 / 默认语义负锁）──
+echo "==> 466 §GATE-RELEASE-CACHE（发版缓存策略 / 小夹具两遍缓存命中 / 默认语义负锁）..."
+CNT466=0
+B466_FAILED=0
+fail466() {
+    echo "  FAIL §466: $*"
+    B466_FAILED=1
+}
+
+# ① 策略单测：CI / GATE_RELEASE / GATE_NO_CACHE / GATE_CHANGED_ONLY / 默认
+CNT466=$((CNT466 + 1))
+PY466_A=$(python3 - <<'PY'
+import importlib.util
+
+spec = importlib.util.spec_from_file_location("gs", "scripts/gate_sections.py")
+gs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gs)
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+chk(gs.gate_cache_policy({"CI": "true"}) == (False, False), "ci")
+chk(gs.gate_cache_policy({"CI": "1", "GATE_CHANGED_ONLY": "1"}) == (False, False), "ci_changed_only")
+chk(gs.gate_cache_policy({"GATE_RELEASE": "1"}) == (False, False), "release")
+chk(gs.gate_cache_policy({"GATE_RELEASE": "1", "GATE_CHANGED_ONLY": "1"}) == (False, False), "release_changed_only")
+chk(gs.gate_cache_policy({"GATE_NO_CACHE": "1", "GATE_CHANGED_ONLY": "1"}) == (False, True), "no_cache")
+chk(gs.gate_cache_policy({"GATE_CHANGED_ONLY": "1"}) == (True, False), "changed_only")
+chk(gs.gate_cache_policy({}) == (False, False), "default")
+print("GATE466_POLICY_OK=1" if ok else "GATE466_POLICY_BAD")
+PY
+) || fail466 "① 策略断言脚本异常"
+grep_q 'GATE466_POLICY_OK=1' PY466_A F || fail466 "① 缓存策略不符：${PY466_A}"
+
+# ② 行为腿：3 段小夹具（不跑 450 段全量），GATE_RELEASE=1 跑 -collect-parallel 两遍
+CNT466=$((CNT466 + 1))
+W466="$(mktemp -d /tmp/gate466-XXXXXX 2>/dev/null || true)"
+[ -n "$W466" ] && [ -d "$W466" ] || fail466 "② 建不出夹具目录"
+R466="$W466/repo"
+mkdir -p "$R466/scripts"
+cp scripts/gate_sections.py "$R466/scripts/gate_sections.py" || fail466 "② 复制装配器失败"
+cat > "$R466/scripts/gate_sections_manifest.json" <<'JSON466'
+{"version": 1, "tool_version": "fixture", "mutator_sections": [], "global_globs": [], "always_sections": ["2"], "sections": {"1": ["data.txt"], "3": ["data.txt"]}}
+JSON466
+printf '%s\n' x > "$R466/data.txt"
+{
+    printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
+    # 只取第一对标记：sed 范围在正文后文再次出现标记串时会再起一段，把几千行一起抄进夹具。
+    awk '/# >>> GATE-COLLECT-DRIVER/{f=1} f{print} /# <<< GATE-COLLECT-DRIVER/{if(f)exit}' scripts/verify_changes.sh
+    printf '%s\n' 'cd "$(dirname "$0")/.."'
+    cat <<'GATE466'
+echo "==> 1 §FX-A ..."
+echo "ok - §1 fixture-a"
+echo "==> 2 §FX-B ..."
+echo "ok - §2 fixture-b"
+echo "==> 3 §FX-C ..."
+echo "ok - §3 fixture-c"
+echo "==> 全部通过"
+GATE466
+} > "$R466/scripts/verify_changes.sh"
+chmod +x "$R466/scripts/verify_changes.sh"
+R466_1=0
+( cd "$R466" && env -u GATE_NO_CACHE -u GATE_CHANGED_ONLY -u CI GATE_RELEASE=1 \
+    GATE_COLLECT_JOBS=2 GATE_CACHE_DIR="$R466/.gate-cache" \
+    bash "$R466/scripts/verify_changes.sh" -collect-parallel > "$W466/run1.log" 2>&1 ) || R466_1=$?
+[ "$R466_1" = "0" ] || fail466 "② 夹具第一遍红（rc=${R466_1}）：$(tail -5 "$W466/run1.log" | tr '\n' ' ')"
+R466_2=0
+( cd "$R466" && env -u GATE_NO_CACHE -u GATE_CHANGED_ONLY -u CI GATE_RELEASE=1 \
+    GATE_COLLECT_JOBS=2 GATE_CACHE_DIR="$R466/.gate-cache" \
+    bash "$R466/scripts/verify_changes.sh" -collect-parallel > "$W466/run2.log" 2>&1 ) || R466_2=$?
+[ "$R466_2" = "0" ] || fail466 "② 夹具第二遍红（rc=${R466_2}）：$(tail -5 "$W466/run2.log" | tr '\n' ' ')"
+RUN466_TXT="$(cat "$W466/run2.log" 2>/dev/null || true)"
+grep_q 'GATE_COLLECT_RC=0' RUN466_TXT F || fail466 "② 第二遍缺 GATE_COLLECT_RC=0"
+CACHED466=$(awk -F'\t' '$1=="CACHED_SECTIONS"{print $2}' "$W466/run2.log" | head -1)
+PASS466=$(awk -F'\t' '$1=="PASS_SECTIONS"{print $2}' "$W466/run2.log" | head -1)
+TOTAL466=$(awk -F'\t' '$1=="TOTAL_SECTIONS"{print $2}' "$W466/run2.log" | head -1)
+case "${CACHED466:-}" in ''|*[!0-9]*) fail466 "② 第二遍读不出 CACHED_SECTIONS（${CACHED466:-空}）" ;; esac
+if [ "${CACHED466:-0}" -le 0 ]; then
+    fail466 "② 第二遍 CACHED_SECTIONS=${CACHED466:-0} 应 >0（发版缓存没生效）"
+fi
+[ "${TOTAL466:-0}" = "3" ] || fail466 "② 夹具总段数应为 3，实得 ${TOTAL466:-空}"
+[ "${PASS466:-x}" = "${TOTAL466:-y}" ] || fail466 "② 第二遍 PASS=${PASS466:-空} != TOTAL=${TOTAL466:-空}"
+WORK466=$(sed -n 's/^WORK=//p' "$W466/run2.log" | tail -1)
+if [ -z "$WORK466" ] || [ ! -f "$WORK466/parallel.log" ]; then
+    fail466 "② 拿不到第二遍 parallel.log（WORK=${WORK466:-空}）"
+else
+    PAR466_TXT="$(cat "$WORK466/parallel.log" 2>/dev/null || true)"
+    grep_q 'TIMING' PAR466_TXT F || fail466 "② parallel.log 缺 TIMING 行（P3-2 可观测缺失）"
+    OUT466_TR=$(python3 scripts/gate_timing_report.py "$WORK466/parallel.log" --top 5 2>&1) || fail466 "② gate_timing_report.py 非零退出：${OUT466_TR:-}"
+    grep_q 'GATE_TIMING_REPORT' OUT466_TR F || fail466 "② gate_timing_report.py 缺汇总行：${OUT466_TR:-}"
+fi
+# P4-2：全绿时 cmd_summary 写机器留痕 last_green.json（不参与 §111 判据，仅发版前核对用）
+PY466_LG=$(python3 - "$R466/.gate-cache/last_green.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+    ok = (d.get("pass") == 3 and d.get("fail") == 0 and d.get("skip") == 0
+          and d.get("silent") == 0 and d.get("total") == 3
+          and d.get("balance") == "OK" and d.get("rc") == 0
+          and isinstance(d.get("ts"), int) and "commit" in d)
+    print("GATE466_LASTGREEN_OK=1" if ok else "GATE466_LASTGREEN_BAD:" + json.dumps(d, sort_keys=True))
+except Exception as e:
+    print("GATE466_LASTGREEN_BAD:" + str(e))
+PY
+) || fail466 "② last_green 读数脚本异常"
+grep_q 'GATE466_LASTGREEN_OK=1' PY466_LG F || fail466 "② 全绿后未写合法 last_green.json：${PY466_LG}"
+
+# ③ 负锁：默认 / -full / -collect 语义未动，changed-only 仍只许 collect-parallel
+CNT466=$((CNT466 + 1))
+PY466_C=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+g = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
+for tok in (
+    'if [ "$_gate_arg" = "-collect" ]; then GATE_ARG_COLLECT=1; fi',
+    'if [ "$_gate_arg" = "-collect-parallel" ]; then GATE_ARG_COLLECT_PAR=1; fi',
+    'if [ "$_gate_arg" = "-full" ]; then GATE_ARG_INNER="-full"; fi',
+    'if [ "$_gate_arg" = "--changed-only" ]; then GATE_ARG_CHANGED_ONLY=1; fi',
+    'if [ "$_gate_arg" = "--no-cache" ]; then GATE_ARG_NO_CACHE=1; fi',
+    'GATE_ARG_COLLECT=0',
+    'GATE_ARG_COLLECT_PAR=0',
+    'GATE_ARG_CHANGED_ONLY=0',
+    'GATE_ARG_NO_CACHE=0',
+    'if [ "$GATE_ARG_CHANGED_ONLY" = "1" ] && [ "$GATE_ARG_COLLECT_PAR" != "1" ]; then',
+    '仅支持 -collect-parallel',
+):
+    chk(tok in g, "gate_token:" + tok)
+man = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+always = set(man.get("always_sections") or [])
+declared = man.get("sections") or {}
+for sid in ("464", "465", "466"):
+    chk(sid in always, "always_section:" + sid)
+    chk(sid not in declared, "duplicate_section_entry:" + sid)
+print("GATE466_NEG_OK=1" if ok else "GATE466_NEG_BAD")
+PY
+) || fail466 "③ 负锁脚本异常"
+grep_q 'GATE466_NEG_OK=1' PY466_C F || fail466 "③ 默认/-full/-collect 语义或 manifest 登记失守：${PY466_C}"
+
+[ "${B466_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §466 §GATE-RELEASE-CACHE 锁通过（发版缓存策略 / 小夹具第二遍命中 / 默认语义未动 / TIMING 报告，累计判定点 ${CNT466}）"
 echo ""
 
 echo "==> 全部通过"

@@ -24,7 +24,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 HR_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "scripts",
                        "carrier_hot_reload_gz.py")
@@ -32,7 +32,9 @@ spec = importlib.util.spec_from_file_location("hotreload_tp_plan_test", HR_PATH)
 hr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hr)
 
-NOW = datetime.now().astimezone()
+# 与生产 `_shared_day()` 同源：北京墙钟固定 UTC+8，不依赖宿主机本地时区。
+# 否则 CI/门禁 `TZ=UTC` 在 CST 00:00–08:00 窗口会把夹具日算成前一天（§TZ-RACE-CI）。
+NOW = datetime.now(timezone(timedelta(hours=8)))
 TODAY_DASH = NOW.strftime("%Y-%m-%d")
 TODAY = NOW.strftime("%Y%m%d")
 OPEN_DASH = "2026-11-20"
