@@ -54640,5 +54640,111 @@ done
 echo "ok - §458 §PROTECTIVE-DIAG-UPLINK 锁通过（保护诊断日志上行 / cursor-only / 云端落盘 / 看板面板，累计判定点 ${CNT458}）"
 echo ""
 
+echo "==> 461 §BOX-DAILY-K（盒端日K：客户端本地库载荷读取修法 + 覆盖闸不变）..."
+CNT461=0
+B461_FAILED=0
+fail461() {
+    echo "  FAIL §461: $*"
+    B461_FAILED=1
+}
+
+# ① 静态锁：类数组列（pandas Series / numpy 数组）与索引形态（DataFrame）都要能读出日K
+CNT461=$((CNT461 + 1))
+PY461=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+chk(all(ord(c) < 128 for c in s), "carrier_ascii")
+col = s[s.index("def _daily_bars_col("):]
+col = col[:col.index("\ndef ")]
+chk("isinstance(val, (list, tuple))" in col, "col_list_branch_kept")
+chk("list(val)" in col, "col_arraylike_convert_missing")
+chk("def _daily_bars_index_times(" in s, "index_helper_missing")
+has_tc = s[s.index("def _daily_bars_has_time_column("):]
+has_tc = has_tc[:has_tc.index("\ndef ")]
+chk("_daily_bars_index_times(entry)" in has_tc, "has_time_not_using_index")
+rows = s[s.index("def _daily_bars_rows_from_payload("):]
+rows = rows[:rows.index("\ndef ")]
+chk("_daily_bars_index_times(entry)" in rows, "rows_not_using_index")
+chk("DAILY_BARS_READ" in s, "read_receipt_line_missing")
+print("BOXDAILY461_STATIC_OK=1" if ok else "BOXDAILY461_STATIC_BAD")
+PY
+) || fail461 "① 静态断言脚本异常"
+grep_q 'BOXDAILY461_STATIC_OK=1' PY461 F || fail461 "① 类数组列/索引形态读取修法缺失：${PY461}"
+
+# ② 负锁：空读仍然 fail-closed（不得当成"已下载"），覆盖闸不得被绕过
+CNT461=$((CNT461 + 1))
+PY461B=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+pump = s[s.index("def _daily_bars_pump("):]
+pump = pump[:pump.index("\ndef ")]
+chk("if not rows:" in pump, "empty_branch_missing")
+chk('why=empty' in pump, "empty_reason_missing")
+chk('attempted["%s|%s"' in pump, "attempt_mark_missing")
+pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
+chk("low_box_daily_coverage" in pre, "coverage_gate_removed")
+print("BOXDAILY461_NEG_OK=1" if ok else "BOXDAILY461_NEG_BAD")
+PY
+) || fail461 "② 负锁断言脚本异常"
+grep_q 'BOXDAILY461_NEG_OK=1' PY461B F || fail461 "② 空读 fail-closed/覆盖闸负锁被破坏：${PY461B}"
+
+# ③ 行为腿：新用例在册 + 定向 pytest 全绿
+CNT461=$((CNT461 + 1))
+T461="qmt_gateway/tests/test_daily_bars_20261228.py"
+T461_SRC=$(cat "$T461" 2>/dev/null || true)
+grep_q 'def test_rows_accept_array_like_columns_and_index_shape' T461_SRC F \
+  || fail461 "③ 缺类数组/索引形态读取用例（${T461}）"
+OUT461=$(TZ=UTC python3 -m pytest -q "$T461" 2>&1) || fail461 "③ 行为腿 pytest 红：${OUT461}"
+grep_q 'passed' OUT461 F || fail461 "③ pytest 输出缺 passed"
+if grep_q '[0-9]+ failed' OUT461; then fail461 "③ pytest 含 failed"; fi
+
+# ④ 清单登记 + 自指锁
+CNT461=$((CNT461 + 1))
+PY461C=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+sections = manifest.get("sections", {})
+ok = "461" in sections
+for pat in ("qmt_gateway/qmt_internal_strategy.py",
+            "qmt_gateway/tests/test_daily_bars_20261228.py",
+            "scripts/verify_changes.sh"):
+    ok = ok and pat in sections.get("461", [])
+print("BOXDAILY461_MANIFEST_OK=1" if ok else "BOXDAILY461_MANIFEST_BAD")
+PY
+) || fail461 "④ 清单断言脚本异常"
+grep_q 'BOXDAILY461_MANIFEST_OK=1' PY461C F || fail461 "④ 清单缺 §461 登记：${PY461C}"
+VER461=$(cat scripts/verify_changes.sh 2>/dev/null || true)
+for tok in 'CNT461' 'B461_FAILED' 'fail461' 'ok - §461 §BOX-DAILY-K'; do
+    grep_q "$tok" VER461 F || fail461 "④ 自指锚缺失：${tok}"
+done
+
+[ "${B461_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §461 §BOX-DAILY-K 锁通过（类数组列/索引形态日K读取 + 空读 fail-closed + 覆盖闸不变，累计判定点 ${CNT461}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

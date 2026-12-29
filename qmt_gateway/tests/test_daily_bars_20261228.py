@@ -266,6 +266,67 @@ class DailyBarsPureTest(unittest.TestCase):
             good, "000521.SZ", None, shares_per_lot="x")
         self.assertAlmostEqual(out3[0]["volume"], 10000.0)
 
+    # §BOX-DAILY-K 2026-12-29：客户端日线载荷的列是"类数组"对象（pandas
+    # Series / numpy 数组），旧读法只认 list/tuple ⇒ 每行都被判成坏行 ⇒
+    # 盒端 118/118 次 DAILY_BARS_FAIL why=empty、box_daily_bars 全空。
+    # 这里锁三条：类数组列可读、索引形态（DataFrame）日期可读、缺日期仍然拒收。
+    def test_rows_accept_array_like_columns_and_index_shape(self):
+        mod = self.mod
+
+        class _Arr(object):
+            """Stand-in for pandas Series / numpy array (iterable, not a list)."""
+
+            def __init__(self, values):
+                self._values = list(values)
+
+            def __iter__(self):
+                return iter(self._values)
+
+            def __len__(self):
+                return len(self._values)
+
+        class _Entry(object):
+            pass
+
+        rows = _day_rows()
+        entry = _Entry()
+        entry.time = _Arr([r["time"] for r in rows])
+        for key in ("open", "high", "low", "close", "volume", "amount"):
+            setattr(entry, key, _Arr([r[key] for r in rows]))
+        out = mod._daily_bars_rows_from_payload(
+            {"000521.SZ": entry}, "000521.SZ", ["20261224", "20261225"])
+        self.assertEqual([r["day"] for r in out], ["20261224", "20261225"])
+        self.assertAlmostEqual(out[0]["close"], 10.2)
+        self.assertAlmostEqual(out[0]["volume"], 10000.0)
+        self.assertTrue(mod._daily_bars_has_time_column(
+            {"000521.SZ": entry}, "000521.SZ"))
+
+        # DataFrame 形态：日期在 index 里，没有 time 列。
+        class _Frame(object):
+            pass
+
+        frame = _Frame()
+        frame.index = _Arr([r["time"] for r in rows])
+        for key in ("open", "high", "low", "close", "volume", "amount"):
+            setattr(frame, key, _Arr([r[key] for r in rows]))
+        out_idx = mod._daily_bars_rows_from_payload(
+            {"000521.SZ": frame}, "000521.SZ", ["20261225"])
+        self.assertEqual([r["day"] for r in out_idx], ["20261225"])
+        self.assertTrue(mod._daily_bars_has_time_column(
+            {"000521.SZ": frame}, "000521.SZ"))
+
+        # 没有日期（既无 time 列也无 index）仍然 fail-closed。
+        class _NoDate(object):
+            pass
+
+        nodate = _NoDate()
+        for key in ("open", "high", "low", "close", "volume", "amount"):
+            setattr(nodate, key, _Arr([r[key] for r in rows]))
+        self.assertFalse(mod._daily_bars_has_time_column(
+            {"000521.SZ": nodate}, "000521.SZ"))
+        self.assertEqual(mod._daily_bars_rows_from_payload(
+            {"000521.SZ": nodate}, "000521.SZ", None), [])
+
     # 锁定 DAILY_BARS v=1 打包格式、分块上限与纯 ASCII 约束，并验证往返解析一致。
     def test_pack_format_chunking_ascii_and_roundtrip(self):
         mod = self.mod

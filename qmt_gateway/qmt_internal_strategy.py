@@ -6224,11 +6224,33 @@ def _daily_bars_col(entry, key):
             val = entry.get("amount")
     if val is None:
         return []
-    if isinstance(val, (list, tuple)):
-        return list(val)
     if isinstance(val, dict):
         return []
-    return [val]
+    if isinstance(val, (str, bytes)):
+        return [val]
+    if isinstance(val, (list, tuple)):
+        return list(val)
+    # 2026-12-29 BOX-DAILY-K: the client's daily payload hands the columns over
+    # as ARRAY-LIKE objects (pandas Series / numpy arrays), not python lists.
+    # The old reader only accepted list/tuple, so every column collapsed into
+    # a single opaque value, every row failed the numeric checks, and the pump
+    # logged "why=empty" for EVERY code (118/118 attempts on 2026-12-29) --
+    # box_daily_bars therefore stayed empty and the cloud precalc had nothing
+    # to bake from. Convert anything iterable into a real list, like the
+    # proven _bar_dicts_of reader already does.
+    try:
+        return list(val)
+    except TypeError:
+        return [val]
+def _daily_bars_index_times(entry):
+    """DataFrame-shaped payloads carry the bar date in the index, not a column."""
+    idx = getattr(entry, "index", None)
+    if idx is None:
+        return []
+    try:
+        return list(idx)
+    except TypeError:
+        return []
 # Detect the optional time column exposed by QMT get_local_data payloads.
 def _daily_bars_has_time_column(payload, code):
     if isinstance(payload, list):
@@ -6244,7 +6266,12 @@ def _daily_bars_has_time_column(payload, code):
         return True
     if isinstance(entry, dict) and "day" in entry:
         return True
-    return getattr(entry, "time", None) is not None
+    if getattr(entry, "time", None) is not None:
+        return True
+    # 2026-12-29 BOX-DAILY-K: DataFrame-shaped payloads keep the bar date in
+    # the index; without this the date column looks absent and the read is
+    # refused as "no_date_column" even though the bars are right there.
+    return bool(_daily_bars_index_times(entry))
 def _daily_bars_rows_from_payload(payload, code, need_days, shares_per_lot=100):
     """Pure payload -> normalized front/share daily rows for needed days.
     Dates use fixed UTC+8 arithmetic; malformed/non-finite/non-positive
@@ -6297,6 +6324,10 @@ def _daily_bars_rows_from_payload(payload, code, need_days, shares_per_lot=100):
     if entry is None:
         return []
     stamps = _daily_bars_col(entry, "time")
+    if not stamps:
+        # 2026-12-29 BOX-DAILY-K: index-shaped payloads (DataFrame) hold the
+        # bar date in the index instead of a "time" column.
+        stamps = _daily_bars_index_times(entry)
     opens = _daily_bars_col(entry, "open")
     highs = _daily_bars_col(entry, "high")
     lows = _daily_bars_col(entry, "low")
@@ -6473,6 +6504,11 @@ def _daily_bars_pump(ContextInfo, moment):
                 last[code] = _now_ts()
                 _log("DAILY_BARS_FAIL code=%s day=- why=empty" % code)
                 continue
+            # 2026-12-29 BOX-DAILY-K: one receipt line per successful read so
+            # the box log proves the client's own local store is being read
+            # (the daily K the GUI downloads into datadir/<mkt>/86400).
+            _log("DAILY_BARS_READ day=%s code=%s rows=%d" % (
+                today, code, len(rows)))
             by_day = {}
             for row in rows:
                 by_day[str(row.get("day") or "")] = row
