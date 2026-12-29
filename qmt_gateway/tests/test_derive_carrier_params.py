@@ -161,6 +161,8 @@ class ProtectiveWaterlineKnobs(unittest.TestCase):
         "held_protect_poll_interval_sec": 2.0,
         "full_scan_batch_symbols": 120,
         "full_scan_slices_per_tick": 1,
+        "daily_bars_pump_budget_sec": 8.0,
+        "daily_bars_pump_max_items": 20,
     }
 
     def test_mapping_contains_new_static_keys(self):
@@ -178,6 +180,10 @@ class ProtectiveWaterlineKnobs(unittest.TestCase):
             self.assertEqual(params.get(key), want, "%s 默认值不符" % key)
         self.assertIsInstance(params.get("full_scan_batch_symbols"), int)
         self.assertIsInstance(params.get("full_scan_slices_per_tick"), int)
+        # Go float64 8.0 经 JSON 落盘为整形态 8（同 vwap_pullback_box_budget_sec 先例）
+        self.assertIsInstance(params.get("daily_bars_pump_budget_sec"), (int, float))
+        self.assertEqual(float(params.get("daily_bars_pump_budget_sec")), 8.0)
+        self.assertIsInstance(params.get("daily_bars_pump_max_items"), int)
 
 
 class Coverage(unittest.TestCase):

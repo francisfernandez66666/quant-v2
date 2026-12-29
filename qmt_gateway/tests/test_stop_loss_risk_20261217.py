@@ -419,7 +419,7 @@ class StopRebuyRunRoundTest(unittest.TestCase):
             "hot_pool": {},
             "lot_size": 100,
             "emergency_stop": False,
-            "rule_arm": {},
+            "rule_arm": {"fac_stop_rebuy_probe": "live"},
             "_PORTED_RULES_FORCED_OFF": True,
             "t_enabled": False,
             "side_policy_enabled": False,
@@ -444,6 +444,12 @@ class StopRebuyRunRoundTest(unittest.TestCase):
         self.sell_signal = None
         self.detail = None
         m._PORTED_RULES.clear()
+        # 2026-12-29: bull 只剩线位移，合成买单改走受白名单管的移植腿
+        m.PARAMS["enabled_strategies"] = list(
+            m.PARAMS.get("enabled_strategies") or []) + ["fac_stop_rebuy_probe"]
+        m._PORTED_RULES["fac_stop_rebuy_probe"] = (
+            lambda p, c: (dict(self.buy_signal) if self.buy_signal else None),
+            "fac_stop_rebuy_probe")
         self._reset_state()
         # 所有副作用与外部取数换成桩：本组只判 run_round 的闸门与卖单分支。
         m._now_ts = lambda: self.now

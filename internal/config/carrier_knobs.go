@@ -1149,6 +1149,11 @@ const (
 	carrierVwapPullbackBoxMaxCodesPerRound = 1
 	carrierVwapPullbackBoxBudgetSec        = 1.0
 	carrierVwapPullbackBoxRetrySec         = 300.0
+	// 盒端日 K 上传泵吞吐（2026-12-29 现场实测）：旧缺省 2 只/2 秒使 1512 只回填需 ~16 个交易日；
+	// 调到 20 只/8 秒后一个交易日内可覆盖全池。轮尾预算只影响全市场轮的收尾，
+	// 不触碰 2 秒高频持仓保护通道；上传侧余量约 6 倍（320 行/分钟 vs 2048 行/分钟）。
+	carrierDailyBarsPumpBudgetSec = 8.0
+	carrierDailyBarsPumpMaxItems  = 20
 )
 
 var (
@@ -1167,6 +1172,12 @@ func CarrierVwapPullbackBoxBudgetSec() float64 { return carrierVwapPullbackBoxBu
 
 // CarrierVwapPullbackBoxRetrySec 返回盒端自算缺数的冷却重试间隔（秒）。
 func CarrierVwapPullbackBoxRetrySec() float64 { return carrierVwapPullbackBoxRetrySec }
+
+// CarrierDailyBarsPumpBudgetSec 返回盒端日 K 上传泵单轮时间预算（秒）。
+func CarrierDailyBarsPumpBudgetSec() float64 { return carrierDailyBarsPumpBudgetSec }
+
+// CarrierDailyBarsPumpMaxItems 返回盒端日 K 上传泵单轮最多尝试票数。
+func CarrierDailyBarsPumpMaxItems() int { return carrierDailyBarsPumpMaxItems }
 
 // CarrierVwapPullbackDynamicEnabled 返回动态回踩总开关。
 func CarrierVwapPullbackDynamicEnabled() bool { return carrierVwapPullbackDynamicEnabled }

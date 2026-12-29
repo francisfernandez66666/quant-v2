@@ -3923,7 +3923,9 @@
     "protective_cost_freeze_enabled": true,
     "protective_fresh_recheck_enabled": true,
     "protective_held_fresh_tick_enabled": true,
-    "protective_waterline_enabled": true
+    "protective_waterline_enabled": true,
+    "daily_bars_pump_budget_sec": 8,
+    "daily_bars_pump_max_items": 20
   },
   "strategy_version": "v16-20261111"
 }

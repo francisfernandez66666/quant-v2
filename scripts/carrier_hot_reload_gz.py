@@ -322,7 +322,9 @@ _IN_SHARED_BAKE = False
 # §FLOW-SNAPSHOT（owner 2026-11-19/20 裁决 A）：资金流快照的重算节拍与"实质变化"阈值。
 # 30 分钟重算一次（发布只在 delta 实质变化时才发生——一次发布＝盒子客户端一次有序重启）；
 # 0.05 的量化步长≈净流入/成交额 0.15 个百分点，低于它的抖动不值得重启一次客户端。
-FLOW_SNAP_MIN_INTERVAL_SEC = float(os.environ.get("FLOW_SNAP_MIN_INTERVAL_SEC", "1800"))
+# ③ 2026-12-29：共享层 flow 重算节流默认收紧到 600s（不增加盒内重启次数），
+# 使 :00/:30 发布时 baked_at 最坏相位年龄 < 45 分钟 TTL；盒内 TTL 2700 保持不变。
+FLOW_SNAP_MIN_INTERVAL_SEC = float(os.environ.get("FLOW_SNAP_MIN_INTERVAL_SEC", "600"))
 FLOW_SNAP_TOL = float(os.environ.get("FLOW_SNAP_TOL", "0.05"))
 FLOW_SNAP_ATTEMPT = os.path.join(SHARED_DIR, "flow_snapshot_attempt.json")
 # 顶层（不在 params 内）的运行态键：版本号必须单调，不能被 base 里的旧值盖回去。

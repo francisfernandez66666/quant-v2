@@ -67,6 +67,7 @@ class _ArmModesBase(unittest.TestCase):
         mod._PORTED_RULES[self.KIND] = (
             lambda p, c: dict(_bump_hit(self.KIND)), "rules_ladder")
         mod.rule_pullback_buy = lambda p, c: None
+        mod._PORTED_RULES.pop("fac_replay_probe", None)
         return mod
 
     def _run_two(self):

@@ -19,7 +19,7 @@ import (
 	cfg "quant-trading-v2/internal/config"
 )
 
-const fullDerivedKeyCount = 717
+const fullDerivedKeyCount = 719
 
 // collectAllDerived 按 main() 的顺序跑完全部 collector。
 func collectAllDerived(c *collector) {
@@ -40,6 +40,7 @@ func collectAllDerived(c *collector) {
 	collectCarrierShape(c)
 	collectMinuteMacdObserve(c)
 	collectProtectiveWaterline(c)
+	collectDailyBarsPump(c)
 	collectFuyao(c)
 }
 

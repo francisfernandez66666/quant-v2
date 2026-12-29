@@ -642,8 +642,12 @@ def cmd_deps(gate):
     print("DEPS_EDGES\t%d" % len(edges))
 
 
-CACHE_TOOL_VERSION = "20261221-cache-v1"
+CACHE_TOOL_VERSION = "20261229-cache-v2"
 MANIFEST_REL = "scripts/gate_sections_manifest.json"
+# 段级缓存的环境指纹：取 run_unit 注入 --basetemp 之前的 os.environ，
+# 因此不含每次运行都变的临时工作目录（GATE_COLLECT_INNER 亦不纳入，避免割裂两套入口）。
+ENV_CACHE_KEYS = ("TZ", "NS", "PYTEST_ADDOPTS", "VITEST_MAX_WORKERS", "CGO_ENABLED",
+                  "GOOS", "GOARCH", "CI", "GATE_RELEASE")
 PATH_TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+\.(?:go|py|js|jsx|mjs|sh|yml|yaml|json|jsonl|txt|tsv|md|csv|ps1|html|css)')
 
 
@@ -763,14 +767,83 @@ def _file_digest(path):
     return h.hexdigest()
 
 
-def section_cache_key(root, gate, manifest_path, sid, section_body, patterns):
+def _cache_context_digests(lines, mask, sections, funcs, prologue_end, gate, manifest):
+    """段级缓存上下文摘要：(前言摘要, sid->依赖 helper 摘要, sid->manifest 条目摘要)。
+
+    前言变动才影响所有段；helper 只在段实际依赖它时才让该段失效；manifest 只取本段自己的条目。
+    不新增 read_lines(gate) 调用（§111 的 13 入口等值锁不动）。
+    """
+    driver_zone = [False] * len(lines)
+    inside = False
+    for i, line in enumerate(lines):
+        if line.startswith(DRIVER_BEGIN):
+            inside = True
+        if i < prologue_end:
+            driver_zone[i] = inside
+        if line.startswith(DRIVER_END):
+            inside = False
+    ph = hashlib.sha256()
+    for k, v in prologue_assignments(gate):
+        ph.update(("%s=%s\n" % (k, v)).encode("utf-8"))
+    for name, s, e, _sid in funcs:
+        if s < prologue_end and not driver_zone[s]:
+            ph.update((name + "\n" + "\n".join(lines[s:e])).encode("utf-8"))
+    helper_src = {}
+    for name, s, e, _sid in funcs:
+        helper_src.setdefault(name, []).append("\n".join(lines[s:e]))
+    helper_digest = {}
+    for name, _producer, consumers, _multi in cross_section_helpers(sections, funcs, lines, mask):
+        src = hashlib.sha256("\n".join(helper_src.get(name, [])).encode("utf-8")).hexdigest()
+        for c in consumers:
+            helper_digest.setdefault(c, []).append("%s:%s" % (name, src))
+    for sid in helper_digest:
+        helper_digest[sid] = "|".join(sorted(helper_digest[sid]))
+    manifest_digest = {}
+    if manifest is not None:
+        smap = manifest.get("sections") or {}
+        always = set(manifest.get("always_sections") or [])
+        for sid, _s, _e, _t in sections:
+            if sid in smap:
+                manifest_digest[sid] = json.dumps(smap[sid], sort_keys=True, ensure_ascii=False)
+            elif sid in always:
+                manifest_digest[sid] = "ALWAYS"
+            else:
+                manifest_digest[sid] = "MISSING"
+    return ph.hexdigest(), helper_digest, manifest_digest
+
+
+def section_cache_key(root, gate, manifest_path, sid, section_body, patterns,
+                      prologue_digest=None, helper_digest=None, manifest_entry_digest=None):
     h = hashlib.sha256()
     h.update(CACHE_TOOL_VERSION.encode("utf-8"))
     h.update(b"\n")
     h.update(section_body.encode("utf-8", errors="replace"))
-    for p in (os.path.abspath(gate), os.path.abspath(__file__), manifest_path):
-        h.update(p.encode("utf-8"))
-        h.update(_file_digest(p).encode("ascii"))
+    # 装配器本身语义变化应全废缓存；整份 verify_changes.sh / manifest 摘要不再混入每段 key，
+    # 否则发版新增任意一段会让全部段落缓存一次性失效（R3）。
+    h.update(b"ASSEMBLER\t")
+    h.update(_file_digest(os.path.abspath(__file__)).encode("ascii"))
+    h.update(b"\n")
+    if prologue_digest is not None:
+        h.update(b"PROLOGUE\t")
+        h.update(prologue_digest.encode("ascii"))
+        h.update(b"\n")
+    if helper_digest is not None:
+        h.update(b"HELPERS\t")
+        h.update(helper_digest.encode("utf-8", errors="replace"))
+        h.update(b"\n")
+    if manifest_entry_digest is not None:
+        h.update(b"MANIFEST_ENTRY\t")
+        h.update(manifest_entry_digest.encode("utf-8", errors="replace"))
+        h.update(b"\n")
+    for k in ENV_CACHE_KEYS:
+        h.update(("ENV:%s=%s\n" % (k, os.environ.get(k, ""))).encode("utf-8", errors="replace"))
+    for cmd in (["go", "version"], ["python3", "-V"], ["node", "-v"]):
+        try:
+            out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, timeout=5).stdout.strip()
+        except Exception:  # noqa: BLE001 - 工具链缺失记 <missing>，不抛异常
+            out = "<missing>"
+        h.update(("TOOL:%s=%s\n" % (cmd[0], out)).encode("utf-8", errors="replace"))
     repo_files = None
     for pat in patterns:
         h.update(("PAT:" + pat + "\n").encode("utf-8"))
@@ -844,17 +917,94 @@ def cmd_selftest_cache(gate):
             dst = os.path.join(td, "scripts", "verify_changes.sh")
             with open(dst, "w", encoding="utf-8") as out:
                 out.write(src.read())
-        k1 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"])
-        k2 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"])
+        # 段级上下文：前言 / 本段依赖 helper / 本段 manifest 条目，均在真实副本上派生
+        dlines = read_lines(dst)
+        dmask = heredoc_mask(dlines)
+        dsections, dpe, dfuncs = parse(dlines)
+        dman = {"sections": {"369": ["internal/a.go"]}}
+        pro_d, help_d, man_d = _cache_context_digests(dlines, dmask, dsections, dfuncs, dpe, dst, dman)
+        ctx369 = (pro_d, help_d.get("369", ""), man_d.get("369", "MISSING"))
+        k1 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"], *ctx369)
+        k2 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"], *ctx369)
         if k1 != k2:
             print("GATE_CACHE_SELFTEST_FAIL unstable_key")
             return 1
         with open(f1, "a", encoding="utf-8") as fh:
             fh.write("// changed\n")
-        k3 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"])
+        k3 = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"], *ctx369)
         if k3 == k1:
             print("GATE_CACHE_SELFTEST_FAIL input_change_not_detected")
             return 1
+        # 隔离腿：改副本里另一段的段体或 manifest 另一段条目，§369 的 key 必须不变；
+        # 改本段段体 / 本段 manifest 条目 / 环境指纹之一，key 必须变。
+        other = next(((sid, s, e) for sid, s, e, _t in dsections if sid != "369" and e - s > 1), None)
+        if other is None:
+            print("GATE_CACHE_SELFTEST_FAIL isolation_fixture")
+            return 1
+        osid, os_, oe = other
+        other_lines = list(dlines)
+        other_lines[os_ + 1] = other_lines[os_ + 1].rstrip("\n") + " # other-section-isolation\n"
+        omask = heredoc_mask(other_lines)
+        osections, ope, ofuncs = parse(other_lines)
+        opro, ohelp, oman = _cache_context_digests(other_lines, omask, osections, ofuncs, ope, dst, dman)
+        k_other = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"],
+                                    opro, ohelp.get("369", ""), oman.get("369", "MISSING"))
+        # 此刻内部/a.go 已在上一步追加内容，基线应取 k3（同一输入文件摘要口径）
+        if k_other != k3:
+            print("GATE_CACHE_SELFTEST_FAIL isolation_other_section")
+            return 1
+        k_self = section_cache_key(td, dst, mpath, "369", "body-isolation", ["internal/a.go"], *ctx369)
+        k_man = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"],
+                                  pro_d, help_d.get("369", ""), "isolation-entry")
+        saved_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "UTC+8-cache-selftest"
+            k_env = section_cache_key(td, dst, mpath, "369", "body", ["internal/a.go"], *ctx369)
+        finally:
+            if saved_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = saved_tz
+        if k_self == k3 or k_man == k3 or k_env == k3:
+            print("GATE_CACHE_SELFTEST_FAIL isolation_self_or_env")
+            return 1
+        # helper 腿：改本段依赖的 helper 函数体必变；改非依赖 helper 不变。
+        csh_selftest = cross_section_helpers(dsections, dfuncs, dlines, dmask)
+        if csh_selftest:
+            hname, hprod, consumers, _multi = csh_selftest[0]
+            cid = consumers[0]
+            body_of = {sid: "\n".join(dlines[s:e]) for sid, s, e, _t in dsections}
+            cctx = (pro_d, help_d.get(cid, ""), man_d.get(cid, "MISSING"))
+            kc1 = section_cache_key(td, dst, mpath, cid, body_of[cid], [], *cctx)
+            hrange = next(((s, e) for n, s, e, sid in dfuncs if n == hname and sid == hprod), None)
+            cid_helpers = set(x.split(":", 1)[0] for x in help_d.get(cid, "").split("|") if ":" in x)
+            untouched = next((n for n, _s, _e, sid in dfuncs
+                              if sid is not None and n not in cid_helpers and n != hname), None)
+            if hrange is not None and untouched is not None:
+                hs, he = hrange
+                hlines = list(dlines)
+                hlines[he - 1] = hlines[he - 1].rstrip("\n") + " # helper-change\n"
+                hmask = heredoc_mask(hlines)
+                hsections, hpe, hfuncs = parse(hlines)
+                hpro, hhelp, hman = _cache_context_digests(hlines, hmask, hsections, hfuncs, hpe, dst, dman)
+                kc2 = section_cache_key(td, dst, mpath, cid, body_of[cid], [],
+                                        hpro, hhelp.get(cid, ""), hman.get(cid, "MISSING"))
+                if kc2 == kc1:
+                    print("GATE_CACHE_SELFTEST_FAIL helper_dependency_not_detected")
+                    return 1
+            urange = next(((s, e) for n, s, e, sid in dfuncs if n == untouched and sid is not None), None)
+            if urange is not None:
+                us, ue = urange
+                ulines = list(dlines)
+                ulines[ue - 1] = ulines[ue - 1].rstrip("\n") + " # unrelated-helper-change\n"
+                umask = heredoc_mask(ulines)
+                usections, upe, ufuncs = parse(ulines)
+                upro, uhelp, uman = _cache_context_digests(ulines, umask, usections, ufuncs, upe, dst, dman)
+                kc3 = section_cache_key(td, dst, mpath, cid, body_of[cid], [],
+                                        upro, uhelp.get(cid, ""), uman.get(cid, "MISSING"))
+                if kc3 != kc1:
+                    print("GATE_CACHE_SELFTEST_FAIL helper_unrelated_invalidation")
+                    return 1
         cdir = os.path.join(td, ".gate-cache")
         if cache_read(cdir, "369", k1):
             print("GATE_CACHE_SELFTEST_FAIL empty_cache_hit")
@@ -895,8 +1045,14 @@ def cmd_selftest_cache(gate):
         except Exception as e:  # noqa: BLE001
             print("GATE_CACHE_SELFTEST_FAIL git_changed %s" % e)
             return 1
-        if gate_cache_policy({"CI": "true", "GATE_CHANGED_ONLY": "1"}) != (False, True):
+        if gate_cache_policy({"CI": "true", "GATE_CHANGED_ONLY": "1"}) != (False, False):
             print("GATE_CACHE_SELFTEST_FAIL ci_policy")
+            return 1
+        if gate_cache_policy({"GATE_RELEASE": "1", "GATE_CHANGED_ONLY": "1"}) != (False, False):
+            print("GATE_CACHE_SELFTEST_FAIL release_policy")
+            return 1
+        if gate_cache_policy({"CI": "true"}) != (False, False):
+            print("GATE_CACHE_SELFTEST_FAIL ci_changed_only_policy")
             return 1
         if gate_cache_policy({"GATE_NO_CACHE": "1", "GATE_CHANGED_ONLY": "1"}) != (False, True):
             print("GATE_CACHE_SELFTEST_FAIL no_cache_policy")
@@ -909,11 +1065,16 @@ def cmd_selftest_cache(gate):
 
 
 def gate_cache_policy(env):
-    """返回 (changed_only, no_cache)。CI/发版环境或 --no-cache 一律禁用缓存并强制全跑。"""
+    """返回 (changed_only, no_cache)。
+
+    CI/发版仍强制全段读数（changed_only=False），但允许内容寻址缓存命中；
+    仅显式 GATE_NO_CACHE=1 才强制全跑（每周/夜间全量复核用）。
+    """
     ci = str(env.get("CI", "")).strip().lower()
-    no_cache = (env.get("GATE_NO_CACHE") == "1" or ci in ("1", "true", "yes") or
-                env.get("GATE_RELEASE") == "1")
-    changed_only = env.get("GATE_CHANGED_ONLY") == "1" and not no_cache
+    no_cache = env.get("GATE_NO_CACHE") == "1"
+    changed_only = (env.get("GATE_CHANGED_ONLY") == "1"
+                    and not no_cache and ci not in ("1", "true", "yes")
+                    and env.get("GATE_RELEASE") != "1")
     return changed_only, no_cache
 
 
@@ -1006,6 +1167,7 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
     csh = cross_section_helpers(sections, funcs, lines, mask)
     opener_of = heredoc_openers(lines, mask)
     unit_paths = {}
+    unit_texts = {}
     emit_fail = []
     # 前言标量（GATE_ROOT_ABS 等）：并行单段里没有"前面的段执行过它们"，必须显式带上。
     pro_assigns = prologue_assignments(gate)
@@ -1028,6 +1190,7 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
                 fh.write(text)
             os.chmod(out, 0o755)
             unit_paths[sid] = out
+            unit_texts[sid] = text
         except SystemExit as e:
             emit_fail.append((sid, str(e)))
             sys.stderr.write("gate-parallel: 发射 §%s 失败：%s\n" % (sid, e))
@@ -1036,6 +1199,8 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
 
     manifest = load_gate_manifest(root)
     manifest_path = os.path.join(root, MANIFEST_REL)
+    pro_digest, helper_digest, manifest_digest = _cache_context_digests(
+        lines, mask, sections, funcs, _pe, gate, manifest)
     changed_only, no_cache = gate_cache_policy(os.environ)
     cache_dir = os.environ.get("GATE_CACHE_DIR") or os.path.join(root, ".gate-cache")
     base_ref = os.environ.get("GATE_DIFF_BASE", "")
@@ -1064,7 +1229,9 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
         wildcard_all = any(p in ("**", "**/*", "*", "**/*.*", "**") for p in pats)
         if no_cache or not pats or wildcard_all:
             continue
-        key = section_cache_key(root, gate, manifest_path, sid, body, pats)
+        key = section_cache_key(root, gate, manifest_path, sid, body, pats,
+                                pro_digest, helper_digest.get(sid, ""),
+                                manifest_digest.get(sid, "MISSING"))
         cache_keys[sid] = key
         if cache_read(cache_dir, sid, key):
             _write_pass_cls(cls, sid)
@@ -1099,33 +1266,75 @@ def cmd_parallel_units(gate, root, jobs, work, inner_args):
             _sp.run([py, _sections_py, "classify", gate, log, str(rc)], stdout=cf2)
         return (sid, rc, "ok")
 
-    jobs = max(1, int(jobs))
+    jobs = max(1, min(int(jobs), 16))
     # §P2-LP ②：变异段独占。塞雷反证会临时改仓库文件再复原；注释闸/静态闸（§186/§262…）
     # 并发读仓库时会读到变异中间态（§262 实录：两条注释闸红，树复原后自愈）。
-    # 用静态保守名单判定"会动仓库的段"：命中即独占（排队等全部在跑段收尾，且独占期间不放新段）。
+    # manifest.mutator_sections 是真正在原地改工作树的段号显式白名单；缺失时回退严格化
+    # 静态判定（只认执行行 + 仓库相对路径字面量，排除 heredoc / 注释 / 断言锚 / /tmp 清理）。
     # 名单只影响并行度、不影响判定——漏配一个最多是偶发假红，不会假绿。
     MUTATOR_TOKENS = ("cp -a ", "cp -r ", "sed -i ", "git stash", "git checkout",
                       "git apply", "shutil.copy", "shutil.move", "os.replace",
                       "mv ", "rm -rf ")
+    MUT_CMD_RE = re.compile(r'(?:^|[;&|]\s*)(rm\s+-rf|cp\s+-[aRr]|mv|sed\s+-i)\s+(?:"|\')?([A-Za-z0-9_./-]+)')
+    MUT_PY_RE = re.compile(r'(os\.replace|shutil\.copy|shutil\.move|write_text)\s*\(')
+    QUOTED_REPO_RE = re.compile(r'["\'][A-Za-z0-9_./-]+/[A-Za-z0-9_./-]+["\']')
+
+    def _repo_literal(path):
+        return "/" in path and not path.startswith(("/", "$", "~", "."))
+
+    def _is_real_mutator(s0, e0):
+        for i in range(s0, e0):
+            if mask[i]:
+                continue
+            s = lines[i].strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith(("echo ", "fail", "grep_q ", "grep ", "printf ", "assert ")):
+                continue
+            if " in s" in s or "assert " in s:
+                continue  # 断言锚字符串，不是执行态写操作
+            m = MUT_CMD_RE.search(s)
+            if m and _repo_literal(m.group(2)):
+                return True
+            if MUT_PY_RE.search(s) and QUOTED_REPO_RE.search(s):
+                return True
+        return False
+
     sec_body = {}
     for sid, s0, e0, _t in sections:
         sec_body[sid] = "".join(lines[s0:e0])
-    mutators = {sid for sid in ids
-                if any(t in sec_body[sid] for t in MUTATOR_TOKENS)}
+    manifest_mutators = (manifest or {}).get("mutator_sections")
+    if isinstance(manifest_mutators, list):
+        mutators = {str(x) for x in manifest_mutators if str(x) in set(ids)}
+    else:
+        mutators = {sid for sid, s0, e0, _t in sections
+                    if any(t in sec_body[sid] for t in MUTATOR_TOKENS)
+                    and _is_real_mutator(s0, e0)}
+    print("MUTATOR_SECTIONS\t%d" % len(mutators))
     sys.stderr.write("gate-parallel: mutators=%d jobs=%d\n" % (len(mutators), jobs))
     done = set(pre_done)
     running = {}
     pending = [sid for sid in ids if sid not in pre_done]
+    _sec_index = {sid: k for k, sid in enumerate(ids)}
+
+    def _weight(sid):
+        txt = unit_texts.get(sid, "")
+        return (txt.count("go test ") * 3 + txt.count("python3 -m pytest") * 3
+                + txt.count("npm test") * 4 + txt.count("npx vitest") * 4
+                + txt.count("playwright") * 5 + txt.count("scripts/verify_changes.sh") * 2)
+
     with _cf.ThreadPoolExecutor(max_workers=jobs) as ex:
         while pending or running:
             # 独占约束：有变异段在跑时不放新段；放变异段前等在场段清空。
             block_new = any(s in mutators for s in running.values())
             ready = [s for s in pending if all(d in done for d in deps[s])]
+            # 重段优先（LPT 近似）：先填满 8 路槽的重测试段，短文本锁段在尾部填隙。
+            ready.sort(key=lambda s: (-_weight(s), _sec_index[s]))
             for s in ready:
                 if len(running) >= jobs:
                     break
                 if block_new or (s in mutators and running):
-                    break
+                    continue  # 只跳过独占段，继续派发后面的普通段（原为 break，会饿死 ready 队列）
                 pending.remove(s)
                 if s in mutators:
                     block_new = True
@@ -1434,6 +1643,11 @@ def cmd_check(gate):
             if set(declared) & always:
                 bad.append((0, "manifest section in both sections and always_sections"))
                 manifest_bad += 1
+            mut_decl = top.get("mutator_sections")
+            if "mutator_sections" in top:
+                if not isinstance(mut_decl, list) or any(str(x) not in known for x in mut_decl):
+                    bad.append((0, "manifest mutator_sections must be a list of known section ids"))
+                    manifest_bad += 1
         except Exception as e:  # noqa: BLE001
             bad.append((0, "manifest invalid: %s" % e))
             manifest_bad = 1

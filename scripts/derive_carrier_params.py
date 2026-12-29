@@ -476,6 +476,8 @@ MAPPING = [
     ("vwap_pullback_box_max_codes_per_round", ("vwap_pullback_box_max_codes_per_round",), None),
     ("vwap_pullback_box_budget_sec", ("vwap_pullback_box_budget_sec",), None),
     ("vwap_pullback_box_retry_sec", ("vwap_pullback_box_retry_sec",), None),
+    ("daily_bars_pump_budget_sec", ("daily_bars_pump_budget_sec",), None),
+    ("daily_bars_pump_max_items", ("daily_bars_pump_max_items",), None),
     ("session_windows", ("session_windows",), None),
     ("vwap_pullback_bucket_edges", ("vwap_pullback_bucket_edges",), None),
     ("stop_breakeven_enabled", ("stop_breakeven_enabled",), None),

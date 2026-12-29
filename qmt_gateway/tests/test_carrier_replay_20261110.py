@@ -184,7 +184,10 @@ class ReplayTest(unittest.TestCase):
             mod.PARAMS["industry_map"] = {symbol: "BANK"}
             mod.PARAMS["concept_map"] = {symbol: "CSI"}
         mod.PARAMS["emergency_stop"] = False
-        mod.PARAMS["rule_arm"] = {}
+        # 2026-12-29: bull is shift-only; deterministic buy goes via ported leg.
+        mod.PARAMS["rule_arm"] = {"fac_replay_probe": "live"}
+        mod.PARAMS["enabled_strategies"] = list(
+            mod.PARAMS.get("enabled_strategies") or []) + ["fac_replay_probe"]
         mod.PARAMS["_PORTED_RULES_FORCED_OFF"] = True
         # CLOUD-BOX-UNIFY ITEM-1：本文件的场景按 3 分钟两跳推进（s5c 的
         # CAN_USE 裁剪用例就是 09:33 → 09:36），而生产默认的观察窗已换成分钟
@@ -195,11 +198,13 @@ class ReplayTest(unittest.TestCase):
                             "sell_confirm_window_min_take_profit_clear",
                             "sell_confirm_window_cap_min"):
             mod.PARAMS.pop(_minute_key, None)
-        # One deterministic buy signal per round, injected in place of the
-        # pullback rule (gate behaviour is the acceptance point, not the rule).
+        # One deterministic buy signal per round, injected via an admitted
+        # ported rule (gate behaviour is the acceptance point, not the rule).
         self._signal = _buy_signal()
-        mod.rule_pullback_buy = lambda params, ctx: dict(self._signal)
         mod._PORTED_RULES.clear()
+        mod._PORTED_RULES["fac_replay_probe"] = (
+            lambda params, ctx: dict(self._signal) if self._signal else None,
+            "fac_replay_probe")
         self.counter = counter
         self.symbol = symbol
         self.tick = tick or _tick()
@@ -290,7 +295,7 @@ class ReplayTest(unittest.TestCase):
         def sell_signal(params, ctx):
             return {"side": "sell", "short_code": "TP600000", "qty": 1000,
                     "price": 10.5, "amount": 10500.0, "symbol": SYM}
-        self.mod.rule_pullback_buy = lambda params, ctx: None
+        self.mod._PORTED_RULES.clear()
         self.mod.rule_take_profit = lambda params, ctx: sell_signal(params, ctx)
         # HUANGTAI-TP-AUDIT-20261207: take_profit is now subject to the sell
         # observation window, so the first hit is pending by design; the second
@@ -311,7 +316,7 @@ class ReplayTest(unittest.TestCase):
         def sell_signal(params, ctx):
             return {"side": "sell", "short_code": "TP600000", "qty": 1000,
                     "price": 10.5, "amount": 10500.0, "symbol": SYM}
-        self.mod.rule_pullback_buy = lambda params, ctx: None
+        self.mod._PORTED_RULES.clear()
         self.mod.rule_take_profit = lambda params, ctx: sell_signal(params, ctx)
         self.mod.run_round(_Ctx({self.symbol: self.tick}), _T1)
         self.assertEqual(self.placed, [], "an unreadable can_use must refuse the exit")

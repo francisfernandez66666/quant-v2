@@ -104,6 +104,7 @@ func main() {
 	collectCarrierShape(c)
 	collectMinuteMacdObserve(c)
 	collectProtectiveWaterline(c)
+	collectDailyBarsPump(c)
 	collectFuyao(c)
 
 	keys := make([]string, 0, len(c.params))
@@ -867,4 +868,12 @@ func collectProtectiveWaterline(c *collector) {
 	c.put("held_protect_poll_interval_sec", heldSrc, config.CarrierHeldProtectPollIntervalSec())
 	c.put("full_scan_batch_symbols", heldSrc, config.CarrierFullScanBatchSymbols())
 	c.put("full_scan_slices_per_tick", heldSrc, config.CarrierFullScanSlicesPerTick())
+}
+
+// collectDailyBarsPump 收集盒端日 K 上传泵的两枚静态吞吐旋钮（2026-12-29）。
+// 两键均转调 internal/config/carrier_knobs.go 访问器，本函数不产生数字字面量。
+func collectDailyBarsPump(c *collector) {
+	const pumpSrc = "internal/config/carrier_knobs.go:CarrierDailyBarsPump*"
+	c.put("daily_bars_pump_budget_sec", pumpSrc, config.CarrierDailyBarsPumpBudgetSec())
+	c.put("daily_bars_pump_max_items", pumpSrc, config.CarrierDailyBarsPumpMaxItems())
 }

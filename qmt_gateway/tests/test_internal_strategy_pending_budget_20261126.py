@@ -372,7 +372,10 @@ class Replay20261126Test(_Base):
         mod.PARAMS["industry_map"] = {SYM_A: "BANK", SYM_B: "TECH", SYM_C: "ENERGY"}
         mod.PARAMS["concept_map"] = {SYM_A: "CSI", SYM_B: "CSI", SYM_C: "OTHER"}
         mod.PARAMS["emergency_stop"] = False
-        mod.PARAMS["rule_arm"] = {}
+        # 2026-12-29: bull is shift-only; synthetic buy goes via admitted ported rule.
+        mod.PARAMS["rule_arm"] = {"fac_pending_budget_probe": "live"}
+        mod.PARAMS["enabled_strategies"] = list(
+            mod.PARAMS.get("enabled_strategies") or []) + ["fac_pending_budget_probe"]
         mod.PARAMS["_PORTED_RULES_FORCED_OFF"] = True
         mod.PARAMS["buy_confirm_rounds"] = 2
         mod.PARAMS["buy_confirm_min_gap_sec"] = 60.0
@@ -391,7 +394,7 @@ class Replay20261126Test(_Base):
                 return None
             return {"side": "buy", "short_code": "FC%s" % symbol[:6], "qty": 1400,
                     "price": 14.01, "amount": round(14.01 * 1400, 2), "symbol": symbol}
-        mod.rule_pullback_buy = one_signal
+        mod._PORTED_RULES["fac_pending_budget_probe"] = (one_signal, "fac_pending_budget_probe")
         mod._account_total_asset = lambda: 100000.0
         self.counter = counter
         self.clock = _Clock()

@@ -1054,7 +1054,10 @@ class BoxIntegrationTest(_Base):
         mod.PARAMS["industry_map"] = {"000009.SZ": "BANK", "600001.SH": "ENERGY"}
         mod.PARAMS["concept_map"] = {"000009.SZ": "CSI", "600001.SH": "OTHER"}
         mod.PARAMS["emergency_stop"] = False
-        mod.PARAMS["rule_arm"] = {}
+        # 2026-12-29: bull is shift-only; synthetic buy goes through a ported rule.
+        mod.PARAMS["rule_arm"] = {"fac_vwap_dynamic_probe": "live"}
+        mod.PARAMS["enabled_strategies"] = list(
+            mod.PARAMS.get("enabled_strategies") or []) + ["fac_vwap_dynamic_probe"]
         mod.PARAMS["_PORTED_RULES_FORCED_OFF"] = True
         mod._PORTED_RULES.clear()
 
@@ -1065,7 +1068,7 @@ class BoxIntegrationTest(_Base):
             return {"side": "buy", "short_code": "FC000009", "qty": 1400,
                     "price": signal_price, "amount": round(signal_price * 1400, 2),
                     "symbol": "000009.SZ"}
-        mod.rule_pullback_buy = one_signal
+        mod._PORTED_RULES["fac_vwap_dynamic_probe"] = (one_signal, "fac_vwap_dynamic_probe")
         mod._account_total_asset = lambda: 100000.0
         mod._log = lambda text: self._logs.append(text)
         self.clock = _Clock()

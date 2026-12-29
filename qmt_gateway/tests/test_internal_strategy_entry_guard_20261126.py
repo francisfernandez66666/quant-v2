@@ -257,7 +257,10 @@ class ChaseGuardTest(_Base):
         mod.PARAMS["industry_map"] = {SYM_A: "BANK", SYM_C: "ENERGY"}
         mod.PARAMS["concept_map"] = {SYM_A: "CSI", SYM_C: "OTHER"}
         mod.PARAMS["emergency_stop"] = False
-        mod.PARAMS["rule_arm"] = {}
+        # 2026-12-29: bull 只剩线位移，合成买单改走受白名单管的移植腿
+        mod.PARAMS["rule_arm"] = {"fac_entry_guard_probe": "live"}
+        mod.PARAMS["enabled_strategies"] = list(
+            mod.PARAMS.get("enabled_strategies") or []) + ["fac_entry_guard_probe"]
         mod.PARAMS["_PORTED_RULES_FORCED_OFF"] = True
         mod._PORTED_RULES.clear()
 
@@ -267,7 +270,7 @@ class ChaseGuardTest(_Base):
             return {"side": "buy", "short_code": "FC000009", "qty": 1400,
                     "price": signal_price, "amount": round(signal_price * 1400, 2),
                     "symbol": SYM_A}
-        mod.rule_pullback_buy = one_signal
+        mod._PORTED_RULES["fac_entry_guard_probe"] = (one_signal, "fac_entry_guard_probe")
         mod._account_total_asset = lambda: 100000.0
         self.clock = _Clock()
         mod.time = self.clock

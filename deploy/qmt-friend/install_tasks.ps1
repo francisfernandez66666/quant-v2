@@ -476,12 +476,14 @@ if (-not $InstanceMode) {
     if (-not $Apply) {
         Write-Host ("WOULD_CREATE task={0} sch=DAILY run={1}" -f $T12, $rebootTr)
     } else {
-        $rebootArgs = @("/Create", "/TN", $T12, "/TR", $rebootTr, "/SC", "DAILY", "/ST", "05:00", "/RU", "SYSTEM", "/RL", "HIGHEST", "/F")
-        & schtasks @rebootArgs | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host ("TASKS_RESULT=ABORT reason=create_failed task={0} exit={1}" -f $T12, $LASTEXITCODE)
-            exit 2
-        }
+        # §DAILY-REBOOT-BOOTSTART（2026-12-29 盒端实测）：schtasks /TR 的嵌套引号
+        # 会被拆开并把 -Force 误判为 schtasks 选项（报错"无效参数 - '-Force'"），
+        # 改用 ScheduledTasks 模块传 Action/Trigger/Principal 才能可靠注册。
+        # "DAILY" 05:00 SYSTEM/HIGHEST, admin-only (one reboot for the shared box).
+        $rebootAct = New-ScheduledTaskAction -Execute $PsExe -Argument '-NoProfile -Command "Restart-Computer -Force"'
+        $rebootTrigger = New-ScheduledTaskTrigger -Daily -At "05:00"
+        $rebootPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $T12 -Action $rebootAct -Trigger $rebootTrigger -Principal $rebootPrincipal -Force | Out-Null
         Write-Host ("CREATED task={0}" -f $T12)
     }
 }

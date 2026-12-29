@@ -154,7 +154,9 @@ class B1PyramidTest(unittest.TestCase):
             "session_windows": [["09:30", "11:30"], ["13:00", "14:52"]],
             "non_trading_weekdays": [5, 6], "closed_days": [],
             "symbols": [SYM], "lot_size": 100, "emergency_stop": False,
-            "rule_arm": {}, "_PORTED_RULES_FORCED_OFF": True,
+            # 2026-12-29: bull 只剩线位移，合成买单改走受白名单管的移植腿。
+            "rule_arm": {"fac_inst_sizing_probe": "live"},
+            "_PORTED_RULES_FORCED_OFF": True,
             "t_enabled": False, "side_policy_enabled": False,
             "shadow": False, "sizing_enabled": True,
             "add_pyramid_enabled": True, "add_pyramid_arm_pct": 2.0,
@@ -188,7 +190,12 @@ class B1PyramidTest(unittest.TestCase):
         m._open_buys_settle = lambda *a, **k: None
         m.cancel_leg = lambda *a, **k: []
         m._place = lambda ctx, signal: (self.placed.append(dict(signal)) or True, "ok")
-        m.rule_pullback_buy = lambda p, c: dict(self.buy_sig) if self.buy_sig else None
+        m.PARAMS["enabled_strategies"] = list(
+            m.PARAMS.get("enabled_strategies") or []) + ["fac_inst_sizing_probe"]
+        m._PORTED_RULES.clear()
+        m._PORTED_RULES["fac_inst_sizing_probe"] = (
+            lambda p, c: dict(self.buy_sig) if self.buy_sig else None,
+            "fac_inst_sizing_probe")
         m.rule_take_profit = lambda p, c: None
         m.rule_take_profit_clear = lambda p, c: None
         m.rule_reduce_position = lambda p, c: None

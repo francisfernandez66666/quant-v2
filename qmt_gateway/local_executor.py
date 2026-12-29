@@ -125,6 +125,8 @@ PARAMS = {
     'cluster_cap_pct': 35,
     'cluster_rho': 0.7,
     'concept_map': {},
+    'daily_bars_pump_budget_sec': 8,
+    'daily_bars_pump_max_items': 20,
     'daily_buy_cap': 0.0,
     'day_loss_limit_pct': 0.0,
     'db_adjust_depth_max_pct': 0,
@@ -3848,7 +3850,8 @@ class Executor(object):
         An exit always wins over an entry on the same symbol: selling a name that
         must be sold is more urgent than buying anything.
 
-        The built-in four run in the order they were written. Rules ported from
+        Builtin exits run first in risk order; entry pullback is observation-only
+        (never emitted as a buy order here). Rules ported from
         rules_form / rules_ladder / rules_factor / rules_sizing / rules_t are
         evaluated after them and carry their OWN mode (shadow / live / off), so a
         freshly ported strategy can be computed and counted for days without ever
@@ -3862,10 +3865,6 @@ class Executor(object):
             if signal:
                 out.append((signal, "live"))
                 return out
-        signal = rule_pullback_buy(self.params, ctx)
-        if signal:
-            out.append((signal, "live"))
-            return out
         for kind in sorted(_PORTED_RULES):
             fn, _source = _PORTED_RULES[kind]
             try:

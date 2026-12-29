@@ -791,8 +791,32 @@ class TestIdempotencyAndFailClosed(unittest.TestCase):
         self.db = os.path.join(self.tmp.name, "state.db")
         self.state = lex.LocalState(self.db)
         self.p = params(symbols=["600000.SH"])
+        # 2026-12-29: pullback_buy is observation-only in decide_with_modes, so
+        # exercise the idempotency journal through an admitted ported buy rule.
+        self._orig_ported = dict(lex._PORTED_RULES)
+        self._orig_admit = lex.rule_strategy_admit
+        self._orig_arm = lex.rule_arm_mode
+        lex.rule_strategy_admit = lambda p, go_id: True
+        lex.rule_arm_mode = lambda p, kind: (
+            "live" if kind == "fac_idempotency_probe" else self._orig_arm(p, kind))
+        lex._PORTED_RULES.clear()
+        def _probe_buy(p, c):
+            sig = lex.rule_pullback_buy(p, c)
+            if sig:
+                sig["rule_id"] = "fac_idempotency_probe"
+            return sig
+
+        lex._PORTED_RULES["fac_idempotency_probe"] = (
+            _probe_buy, "fac_idempotency_probe")
+        self.p["rule_arm"] = dict(self.p.get("rule_arm") or {})
+        self.p["rule_arm"]["fac_idempotency_probe"] = "live"
+        self.p["enabled_strategies"] = list(self.p.get("enabled_strategies") or []) + ["fac_idempotency_probe"]
 
     def tearDown(self):
+        lex._PORTED_RULES.clear()
+        lex._PORTED_RULES.update(self._orig_ported)
+        lex.rule_strategy_admit = self._orig_admit
+        lex.rule_arm_mode = self._orig_arm
         self.tmp.cleanup()
 
     def _executor(self, broker, data=None):

@@ -502,31 +502,76 @@ class DailyBarsPumpTest(unittest.TestCase):
             return {code: _payload_of(_day_rows(("20261225",)))[
                 "000521.SZ"]}
 
-        ctx = _Ctx(payload)
-        # No pump knobs in PARAMS -> defaults are 2.0s budget and 2 items.
-        self.assertEqual(mod._daily_bars_pump(ctx, moment), 2)
-        self.assertEqual(len(ctx.calls), 2)
-        # Next round rotates to the remaining item.
-        self.assertEqual(mod._daily_bars_pump(ctx, moment), 1)
-        self.assertEqual(len(ctx.calls), 3)
-        codes = sorted(json.loads(json.dumps(up._parse_daily_bars_line(l)["code"]))
-                       for l in self.logs if l.startswith("DAILY_BARS "))
-        self.assertEqual(codes, ["000001.SZ", "000002.SZ", "000003.SZ"])
-        # Budget exhausted before first fetch with default 2.0s.
-        mod._STATE.pop("daily_bars_box", None)
-        mod.PARAMS["daily_bars_need"] = {
-            "basis": "front", "volume_unit": "share",
-            "items": [{"code": "000521.SZ", "days": ["20261225"]}]}
-        calls = {"n": 0}
+        # 2026-12-29: baked PARAMS now carries the throughput knobs (20 / 8s);
+        # pop them to exercise the code-level fallback when keys are absent.
+        saved = {}
+        for key in ("daily_bars_pump_budget_sec", "daily_bars_pump_max_items"):
+            if key in mod.PARAMS:
+                saved[key] = mod.PARAMS.pop(key)
+        try:
+            ctx = _Ctx(payload)
+            # No pump knobs in PARAMS -> defaults are 2.0s budget and 2 items.
+            self.assertEqual(mod._daily_bars_pump(ctx, moment), 2)
+            self.assertEqual(len(ctx.calls), 2)
+            # Next round rotates to the remaining item.
+            self.assertEqual(mod._daily_bars_pump(ctx, moment), 1)
+            self.assertEqual(len(ctx.calls), 3)
+            codes = sorted(json.loads(json.dumps(up._parse_daily_bars_line(l)["code"]))
+                           for l in self.logs if l.startswith("DAILY_BARS "))
+            self.assertEqual(codes, ["000001.SZ", "000002.SZ", "000003.SZ"])
+            # Budget exhausted before first fetch with default 2.0s.
+            mod._STATE.pop("daily_bars_box", None)
+            mod.PARAMS["daily_bars_need"] = {
+                "basis": "front", "volume_unit": "share",
+                "items": [{"code": "000521.SZ", "days": ["20261225"]}]}
+            calls = {"n": 0}
 
-        def now():
-            calls["n"] += 1
-            return 0.0 if calls["n"] == 1 else 2.1
+            def now():
+                calls["n"] += 1
+                return 0.0 if calls["n"] == 1 else 2.1
 
-        mod._now_ts = now
-        ctx2 = _Ctx(_payload_of(_day_rows(("20261225",))))
-        self.assertEqual(mod._daily_bars_pump(ctx2, moment), 0)
-        self.assertEqual(ctx2.calls, [])
+            mod._now_ts = now
+            ctx2 = _Ctx(_payload_of(_day_rows(("20261225",))))
+            self.assertEqual(mod._daily_bars_pump(ctx2, moment), 0)
+            self.assertEqual(ctx2.calls, [])
+        finally:
+            mod.PARAMS.update(saved)
+
+    def test_baked_knobs_drive_pump(self):
+        """2026-12-29: baked 20 items / 8s must drive a full single round."""
+        # 烘入吞吐旋钮进 PARAMS 后，单轮应处理满 20 只（预算 8 秒不提前截断）
+        mod = self.mod
+        moment = datetime(2026, 12, 28, 10, 0)
+        items = [{"code": "%06d.SZ" % (i + 1), "days": ["20261225"]}
+                 for i in range(25)]
+        self._enable(items)
+        saved = (mod.PARAMS.get("daily_bars_pump_budget_sec"),
+                 mod.PARAMS.get("daily_bars_pump_max_items"))
+        mod.PARAMS["daily_bars_pump_budget_sec"] = 8.0
+        mod.PARAMS["daily_bars_pump_max_items"] = 20
+        try:
+            def payload(args, kwargs):
+                code = args[1][0]
+                return {code: _payload_of(_day_rows(("20261225",)))[
+                    "000521.SZ"]}
+            ctx = _Ctx(payload)
+            self.assertEqual(mod._daily_bars_pump(ctx, moment), 20)
+            self.assertEqual(len(ctx.calls), 20)
+        finally:
+            for key, val in (("daily_bars_pump_budget_sec", saved[0]),
+                             ("daily_bars_pump_max_items", saved[1])):
+                if val is None:
+                    mod.PARAMS.pop(key, None)
+                else:
+                    mod.PARAMS[key] = val
+
+    def test_repo_params_carry_pump_knobs(self):
+        """The repo params JSON must carry the two static throughput knobs."""
+        with open(os.path.join(REPO, "qmt_gateway", "local_executor_params.json"),
+                  encoding="utf-8") as fh:
+            params = json.load(fh)["params"]
+        self.assertEqual(float(params["daily_bars_pump_budget_sec"]), 8.0)
+        self.assertEqual(int(params["daily_bars_pump_max_items"]), 20)
 
     def test_fail_kinds_and_insufficient(self):
         mod = self.mod

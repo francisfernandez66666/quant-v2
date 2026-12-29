@@ -45,8 +45,8 @@ class HoldOnlyNoBoxBlockTest(unittest.TestCase):
                                  "price": 10.5, "amount": 10500.0,
                                  "symbol": SYM},
             "rules_form")
-        # 清掉夹具默认注入的买入信号，否则同轮多一笔买单干扰断言。
-        mod.rule_pullback_buy = lambda params, ctx: None
+        # Clear the fixture's default injected buy to keep this sell-only scenario clean.
+        mod._PORTED_RULES.pop("fac_replay_probe", None)
         return mod
 
     def test_locked_ported_sell_now_places(self):

@@ -399,28 +399,27 @@ class BuyConfirmMonotonicTest(unittest.TestCase):
             mod._vwap_of = orig_vwap
 
     # Source-order and bull fallback locks for the early buy record.
-    def test_buy_early_record_source_order_and_bull_fallback(self):
+    # Source-order locks for early buy record and ported buy admission (no bull order fallback).
+    def test_buy_early_record_source_order_no_bull_order(self):
         src = _source()
         i_sorted = src.index("for kind in sorted(_PORTED_RULES):")
         i_early = src.index('_early_on = bool(PARAMS.get("buy_confirm_monotonic_enabled"))',
                             i_sorted)
         i_rec_round = src.index("_buy_rec_round = {}", i_sorted - 3000)
         i_append = src.index("_ported_hits.append((kind, hit, _mode))", i_sorted)
-        i_guard = src.index(
-            "if _side == \"buy\" and (sell_hit or _sell_pending or bull):",
-            i_append)
-        i_bull = src.index(
-            "if not signals and bull and not sell_hit and not _sell_pending:")
-        i_bull_early = src.index(
-            '_early_on = bool(PARAMS.get("buy_confirm_monotonic_enabled"))',
-            i_bull)
-        i_signals = src.index('signals = [(bull, "live")]', i_bull)
+        i_guard = src.index('if _side == "buy" and (sell_hit or _sell_pending):', i_append)
+        i_sig = src.index("signals.append((_hit, _mode))", i_guard)
         self.assertLess(i_sorted, i_early)
         self.assertLess(i_rec_round, i_sorted)
         self.assertLess(i_early, i_append)
         self.assertLess(i_append, i_guard)
-        self.assertLess(i_bull, i_bull_early)
-        self.assertLess(i_bull_early, i_signals)
+        self.assertLess(i_guard, i_sig)
+        self.assertNotIn('signals = [(bull, "live")]', src)
+        self.assertNotIn("if not signals and bull and not sell_hit and not _sell_pending:", src)
+        self.assertNotIn("if _side == \"buy\" and (sell_hit or _sell_pending or bull):", src)
+        self.assertIn("bull = rule_pullback_buy(PARAMS, ctx)", src)
+        self.assertIn('ctx["_sell_bull_active"] = True', src)
+        self.assertIn("_line_shift_tally(_shifted_lines(PARAMS, ctx), symbol)", src)
         for token in ("_ns_confirm_early", "_ns_confirm_early_why",
                       "n_shape_confirm_observe_early",
                       "if kind == \"n_shape\":"):

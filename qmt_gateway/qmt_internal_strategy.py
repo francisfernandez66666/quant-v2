@@ -10165,26 +10165,11 @@ def _run_round_one_symbol(J, symbol, positions=None):
         _ported_hits.append((kind, hit, _mode))
     for _kind, _hit, _mode in _ported_hits:
         _side = str(_hit.get("side") or "")
-        if _side == "buy" and (sell_hit or _sell_pending or bull):
-            # A sell verdict owns the round: never buy into an exit.
+        # Confirmed or pending sell blocks buys in this round; bull is shift-only.
+        if _side == "buy" and (sell_hit or _sell_pending):
             _ns_buy_gate_note(summary, _hit, "sell_pending_blocks_buy")
             summary["skipped"].append({"short": _hit["short_code"], "reason": "sell_pending_blocks_buy"}); continue
         signals.append((_hit, _mode))
-    if not signals and bull and not sell_hit and not _sell_pending:
-        _early_on = bool(PARAMS.get("buy_confirm_monotonic_enabled"))
-        if _early_on and str(bull.get("side") or "") == "buy":
-            _intent_b = _intent_of(bull, ctx.get("position_qty"))
-            if _intent_b in ("new", "add"):
-                if symbol not in buy_rec_round:
-                    try:
-                        _rec_ok, _rec_why = _buy_confirm_record(symbol, now_ts)
-                    except Exception:
-                        _rec_ok, _rec_why = False, "buy_confirm_span_missing"
-                    buy_rec_round[symbol] = (bool(_rec_ok), str(_rec_why or ""))
-                _rec_ok, _rec_why = buy_rec_round[symbol]
-                _buy_confirm_note_intent(symbol, _intent_b)
-                ctx["_buy_confirm_early"] = True; ctx["_buy_confirm_early_ok"] = bool(_rec_ok); ctx["_buy_confirm_early_why"] = str(_rec_why or "")
-        signals = [(bull, "live")]
     _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary)
     # Publish the window immediately after this symbol's sell decisions:
     # the full scan can exceed the hot-reload interval, so end-of-round
