@@ -78,6 +78,9 @@ LOCAL_DB = os.environ.get("PREGEN_LOCAL_DB", "/var/lib/quant-trading-v2/trading.
 # Read-only URI: a missing/unreadable live.db degrades to the old universe with
 # an explicit warning, never a write to the trading book.
 LIVE_DB = os.environ.get("PREGEN_LIVE_DB", os.path.join(os.path.dirname(LOCAL_DB), "live.db"))
+# §BOX-DAILY-BARS 2026-12-30：共享 precalc 覆盖率门槛单一真源（与 carrier_hot_reload_gz
+# 同名变量同默认 50；禁止在判定处再写阈值字面量）。
+PREGEN_SHARED_MIN_COVERAGE = int(os.environ.get("PREGEN_SHARED_MIN_COVERAGE", "50"))
 # §SELL-LEG-GUARD owner 2026-12-01 19:1x 裁决：持仓并集**只烘 owner（admin）的持仓**。
 # live.db 是多用户库（孤儿/只读账号也有持仓行），全量并集会把别人的持仓烘进 owner 的
 # 载体投递里。默认取 owner 物理机账号，PREGEN_OWNER_UID 可覆盖（换宿主时别忘改）。
@@ -1794,6 +1797,23 @@ def _union_symbols(params, uids):
     return ordered
 
 
+def coverage_gate_reason(bar_ok, symbols_n, threshold=None):
+    """Return "" when daily-bar coverage passes the shared gate, else the reason."""
+    if threshold is None:
+        threshold = PREGEN_SHARED_MIN_COVERAGE
+    try:
+        bar_ok = int(bar_ok)
+        symbols_n = int(symbols_n)
+        threshold = int(threshold)
+    except (TypeError, ValueError):
+        return "no_box_daily"
+    if bar_ok <= 0:
+        return "no_box_daily"
+    if bar_ok * 100 < max(1, threshold) * max(1, symbols_n):
+        return "low_box_daily_coverage"
+    return ""
+
+
 def _write_status(day, symbols_n, ok, bar_ok, bake_only, fail_n, consec_fail,
                   recovered, holdings=0, not_in_symbols=0, reason="",
                   fail_kinds=None, src_counts=None):
@@ -2224,13 +2244,8 @@ def main():
     except (OSError, ValueError):
         prev = {}
     prev_consec = int(prev.get("consec_fail") or 0)
-    failed_run = (bar_ok == 0) or (bar_ok * 100 < 50 * max(1, len(symbols)))
-    if bar_ok == 0:
-        reason = "no_box_daily"
-    elif bar_ok * 100 < 50 * max(1, len(symbols)):
-        reason = "low_box_daily_coverage"
-    else:
-        reason = ""
+    reason = coverage_gate_reason(bar_ok, len(symbols), PREGEN_SHARED_MIN_COVERAGE)
+    failed_run = bool(reason)
     consec_fail = prev_consec + 1 if failed_run else 0
     recovered = (not failed_run) and prev_consec >= 2
     status, coverage = _write_status(

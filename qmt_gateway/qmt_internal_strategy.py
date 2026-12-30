@@ -60,6 +60,15 @@ _SELL_OBS_SNAP_PREFIX = "SELL_OBS_SNAP v=1 "
 _SELL_OBS_SNAP_V2_PREFIX = "SELL_OBS_SNAP v=2 "
 _SELL_OBS_SNAP_MAX_ENTRIES = 64
 _SELL_OBS_SNAP_MAX_CHARS = 4096
+# SELL-OBS-SNAPFIX 2026-12-30: physical log lines are split into <=112-char SOBF fragments
+# (each logical snapshot is still <=1024 chars); emit is throttled to 120s unless the
+# risk-window signature changes (5s emergency bypass). Protocol constants, not trading knobs.
+_SELL_OBS_SNAP_EMIT_MAX_CHARS = 1024
+_SELL_OBS_SNAP_CHUNK_MAX_CHARS = 112
+_SELL_OBS_SNAP_MIN_EMIT_INTERVAL_SEC = 120
+_SELL_OBS_SNAP_RISK_MIN_INTERVAL_SEC = 5
+_SELL_OBS_SNAP_FRAG_PREFIX = "SOBF "
+_SELL_OBS_SNAP_FRAG_MAX_DATA = 72
 _SELL_OBS_SNAP_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 _SELL_OBS_SNAP_ASCII = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
 # RULE-SHADOW-HITS-CLOUD 2026-12-27: protocol constants for the cloud collection marker. Observation only; no imports/IO in the sandbox.
@@ -127,6 +136,7 @@ _STATE = {
     "sell_obs_snap_body": "",
     "sell_obs_snap_at": 0.0,
     "sell_obs_snap_emitted": False,
+    "sell_obs_snap_risk": "",
     # BUY-RETRY-GATE 2026-11-23: {(day, symbol): {"n": attempts, "price": last limit}}. A cancelled-unfilled buy may be re-sent, but only at a lower price
     # and only `buy_retry_max_per_day` times (see _buy_retry_gate). Deliberately NOT released by _reconcile_session_intents: the cancel must reopen the
     # intent, it must not reopen the same-price loop. This dict is only the in-process half; the counter's own today rows are merged in on every check
@@ -1115,7 +1125,7 @@ def _sell_obs_snapshot_encode(day, now_ts):
             day, int(now_ts), len(fields))
         if fields:
             line += " " + " ".join(fields)
-        if len(fields) <= _SELL_OBS_SNAP_MAX_ENTRIES and len(line) <= _SELL_OBS_SNAP_MAX_CHARS:
+        if len(fields) <= _SELL_OBS_SNAP_MAX_ENTRIES and len(line) <= _SELL_OBS_SNAP_EMIT_MAX_CHARS:
             return line
         ordered = [item[0] for item in sorted(echunks, key=lambda item: (
             0 if item[1] == "stop_loss" else 1 if item[1] == "reduce" else 2,
@@ -1126,7 +1136,7 @@ def _sell_obs_snapshot_encode(day, now_ts):
             day, int(now_ts), len(chunks))
         if chunks:
             line += " " + " ".join(chunks)
-        if len(chunks) <= _SELL_OBS_SNAP_MAX_ENTRIES and len(line) <= _SELL_OBS_SNAP_MAX_CHARS:
+        if len(chunks) <= _SELL_OBS_SNAP_MAX_ENTRIES and len(line) <= _SELL_OBS_SNAP_EMIT_MAX_CHARS:
             return line
         ordered = [item[0] for item in sorted(echunks, key=lambda item: (
             0 if item[1] == "stop_loss" else 1 if item[1] == "reduce" else 2,
@@ -1137,7 +1147,7 @@ def _sell_obs_snapshot_encode(day, now_ts):
     for k in range(1, min(_SELL_OBS_SNAP_MAX_ENTRIES, total) + 1):
         cand = prefix + "day=%s at=%s n=%s %s more=%d" % (
             day, int(now_ts), k, " ".join(ordered[:k]), total - k)
-        if len(cand) <= _SELL_OBS_SNAP_MAX_CHARS:
+        if len(cand) <= _SELL_OBS_SNAP_EMIT_MAX_CHARS:
             best = cand
     if not best:
         return over_line
@@ -1548,7 +1558,9 @@ def _sell_obs_restore(day, now_ts, positions):
             counters.get("sell_obs_restore_partial_total") or 0) + 1
         _log("sell_obs_restore_partial ok=1 n=%s more=%s" % (len(merged), more))
 def _sell_obs_snapshot_emit(day, now_ts):
-    """Emit the current sell_obs state on change, or at half the max age."""
+    """Emit the current sell_obs state on change, or at half the max age.
+    Structural risk changes bypass every 5s; other changes coalesce to 120s.
+    """
     # Compare the at-independent body to detect change; the emitted line carries the live at.
     stable = _sell_obs_snapshot_encode(day, 0)
     body = _sell_obs_snapshot_encode(day, now_ts)
@@ -1568,13 +1580,70 @@ def _sell_obs_snapshot_emit(day, now_ts):
                     if float(now_ts) - float(last_at) >= max_age / 2.0:
                         need = True
     if need:
-        _log(body)
-        _STATE["sell_obs_snap_body"] = stable
-        _STATE["sell_obs_snap_at"] = float(now_ts)
-        _STATE["sell_obs_snap_emitted"] = True
         counters = _STATE.setdefault("sell_obs_counters", {})
-        counters["sell_obs_emit_total"] = int(
-            counters.get("sell_obs_emit_total") or 0) + 1
+        emitted = bool(_STATE.get("sell_obs_snap_emitted"))
+        risk_key = _sell_obs_snapshot_risk_key(day)
+        last_risk = _STATE.get("sell_obs_snap_risk") or ""
+        try:
+            elapsed = float(now_ts) - float(_STATE.get("sell_obs_snap_at") or 0.0)
+        except (TypeError, ValueError):
+            elapsed = 0.0
+        allowed = not emitted
+        if not allowed:
+            if risk_key != last_risk:
+                allowed = elapsed >= _SELL_OBS_SNAP_RISK_MIN_INTERVAL_SEC
+            else:
+                allowed = elapsed >= _SELL_OBS_SNAP_MIN_EMIT_INTERVAL_SEC
+        if allowed:
+            lines = _sell_obs_snapshot_emit_body(body)
+            _STATE["sell_obs_snap_body"] = stable
+            _STATE["sell_obs_snap_at"] = float(now_ts)
+            _STATE["sell_obs_snap_emitted"] = True
+            _STATE["sell_obs_snap_risk"] = risk_key
+            counters["sell_obs_emit_total"] = int(
+                counters.get("sell_obs_emit_total") or 0) + 1
+            if lines > 1:
+                counters["sell_obs_emit_frag_total"] = int(
+                    counters.get("sell_obs_emit_frag_total") or 0) + lines
+        else:
+            counters["sell_obs_emit_throttled_total"] = int(
+                counters.get("sell_obs_emit_throttled_total") or 0) + 1
+def _sell_obs_snapshot_risk_key(day):
+    """Stable signature of same-day risk-window structure (rounds/low excluded)."""
+    obs = _STATE.get("sell_obs")
+    if not isinstance(obs, dict):
+        return ""
+    keys = []
+    for key in obs.keys():
+        if isinstance(key, tuple) and len(key) == 3 and key[0] == day:
+            keys.append(key)
+    keys.sort(key=lambda item: (item[2], item[1]))
+    parts = []
+    for key in keys:
+        entry = obs.get(key)
+        if not isinstance(entry, dict):
+            continue
+        _kday, symbol, kind = key
+        parts.append("%s|%s|%s|%s|%s|%s" % (
+            kind, symbol, entry.get("since"), entry.get("first_hit_at"),
+            entry.get("line"), entry.get("why") or "-"))
+    return ";".join(parts)
+def _sell_obs_snapshot_emit_body(body):
+    """Log one logical snapshot line; long lines split into <=112-char SOBF lines."""
+    if len(body) <= _SELL_OBS_SNAP_CHUNK_MAX_CHARS:
+        _log(body)
+        return 1
+    ident = hashlib.sha256(body.encode("ascii")).hexdigest()[:8]
+    tokens = body.split(" ")
+    day = tokens[2][4:] if len(tokens) > 2 and tokens[2].startswith("day=") else ""
+    at = tokens[3][3:] if len(tokens) > 3 and tokens[3].startswith("at=") else ""
+    size = _SELL_OBS_SNAP_FRAG_MAX_DATA
+    chunks = [body[pos:pos + size] for pos in range(0, len(body), size)]
+    total = len(chunks)
+    for idx, chunk_text in enumerate(chunks, 1):
+        _log("%s%s %s %s %d/%d %s" % (
+            _SELL_OBS_SNAP_FRAG_PREFIX, day, at, ident, idx, total, chunk_text))
+    return total
 def _sell_obs_prune_positions(day, positions):
     """Drop same-day risk clocks for symbols no longer held (qty <= 0).
     Only stop_loss/reduce entries are removed; buy-side episodes and TP legs
@@ -6440,6 +6509,15 @@ def _daily_bars_pump(ContextInfo, moment):
         ok = 0
         fail = 0
         total = len(items)
+        slot_raw = _to_float(PARAMS.get("daily_bars_box_slot"), -1.0)
+        count_raw = _to_float(PARAMS.get("daily_bars_box_count"), 0.0)
+        slot = -1
+        count = 0
+        if (slot_raw is not None and count_raw is not None
+                and math.isfinite(slot_raw) and math.isfinite(count_raw)):
+            slot = int(slot_raw)
+            count = int(count_raw)
+        sharded = count > 0 and 0 <= slot < count
         cursor = int(_to_float(box_state.get("cursor"), 0.0) or 0)
         if total > 0:
             cursor = cursor % total
@@ -6447,10 +6525,13 @@ def _daily_bars_pump(ContextInfo, moment):
         while scanned < total and done < max_items:
             if _now_ts() - started > budget_sec:
                 break
-            item = items[cursor]
+            idx = cursor
+            item = items[idx]
             cursor = (cursor + 1) % total
             scanned += 1
             box_state["cursor"] = cursor
+            if sharded and idx % count != slot:
+                continue
             if not isinstance(item, dict):
                 continue
             code = str(item.get("code") or "").strip().upper()
@@ -6540,8 +6621,9 @@ def _daily_bars_pump(ContextInfo, moment):
         _STATE["daily_bars_pump_last"] = {
             "day": today, "attempted": done, "ok": ok, "fail": fail,
             "need": total, "at": _now_ts()}
-        _log("DAILY_BARS_PUMP day=%s attempted=%d ok=%d fail=%d need=%d" % (
-            today, done, ok, fail, total))
+        _log("DAILY_BARS_PUMP day=%s attempted=%d ok=%d fail=%d need=%d slot=%d/%d" % (
+            today, done, ok, fail, total, slot if sharded else -1,
+            count if sharded else 0))
         return done
     except Exception as exc:  # noqa: BLE001 - upload leg never breaks a round
         _warn_once("daily_bars_pump", "daily_bars pump error: " + repr(exc)[:120])

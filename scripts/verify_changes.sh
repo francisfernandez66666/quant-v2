@@ -23033,6 +23033,20 @@ grep -qF 'TASKS_REREAD_MATCH=1 tasks=12' deploy/qmt-friend/install_tasks.ps1 \
 CNT176=$((CNT176 + 1))
 grep -qF '"{1}" -Intraday' deploy/qmt-friend/install_tasks.ps1 \
 	|| fail176 "carrier_run.ps1 未透传盘中旗标"
+# 2026-12-30 owner 裁决：T7 盘中载体下发 10 → 30 分钟（PT30M）；T10 Uplink-Hot 保持 10 分钟不动。
+CNT176=$((CNT176 + 1))
+grep -qF 'Name = $T7; Sc = "DAILY"; St = "09:30"; Ri = 30; Du = "05:30"' deploy/qmt-friend/install_tasks.ps1 \
+	|| fail176 "T7 盘中载体下发未改为 30 分钟（PT30M）"
+CNT176=$((CNT176 + 1))
+if grep -qF 'Name = $T7; Sc = "DAILY"; St = "09:30"; Ri = 10;' deploy/qmt-friend/install_tasks.ps1; then
+	fail176 "T7 盘中载体下发回潮为 10 分钟"
+fi
+CNT176=$((CNT176 + 1))
+grep -qF 'Name = $T10; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"' deploy/qmt-friend/install_tasks.ps1 \
+	|| fail176 "T10 Uplink-Hot 10 分钟口径被误改"
+CNT176=$((CNT176 + 1))
+grep -qF '每日 09:30 起每 30 分钟（持续 5 小时 30 分到 15:00）' deploy/qmt-friend/README.txt \
+	|| fail176 "README T7 盘中载体下发仍写 10 分钟"
 # §INTRADAY-TRIGGER-FIX（2026-11-18 现网实锤）：盘中班次曾用 /SC MINUTE 加"结束时刻"参数注册，
 # 而 schtasks 的那个参数是**结束边界**——会被钉成注册当天 15:00（盒子实测 EndBoundary=2026-11-16T15:00），
 # 次日永不触发，11-18 的 v75 因此躺了一小时没人拉。两条锁：不许回潮结束边界参数；必须走 DAILY+RI+DU。
@@ -38029,7 +38043,8 @@ import pathlib
 s = pathlib.Path("deploy/qmt-friend/install_tasks.ps1").read_text(encoding="utf-8")
 assert '$T10 = "QMTF-Uplink-Hot"' in s
 assert 'Name = $T10; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"' in s
-assert 'report_run_hot.ps1' in s
+assert 'Name = $T7; Sc = "DAILY"; St = "09:30"; Ri = 30; Du = "05:30"' in s
+assert ("report_run_hot.ps1" in s)
 assert 'Name = $T8; Sc = "DAILY"; St = "08:50"; Ri = 1; Du = "06:50"' in s
 assert "/ET" not in s.split("$T8 =", 1)[1].split("$T9 =", 1)[0]
 assert 'TASKS_REREAD_MATCH=1 tasks=12' in s, "复读自证必须数到十二枚任务（P13 新增 BootStart + Daily-Reboot）"
@@ -43284,6 +43299,25 @@ assert "sell_obs_snap_emitted" not in restore_body
 emit_body = s[s.index("def _sell_obs_snapshot_emit("):]
 emit_body = emit_body[:emit_body.index("\ndef ", 10)]
 assert "need = last_body != stable" in emit_body, "首轮/变化必发语义不得改"
+# §SELL-OBS-SNAPFIX 2026-12-30：短行分片 + 风险签名节流
+for tok in ("_SELL_OBS_SNAP_EMIT_MAX_CHARS = 1024", "_SELL_OBS_SNAP_CHUNK_MAX_CHARS = 112",
+            "_SELL_OBS_SNAP_MIN_EMIT_INTERVAL_SEC = 120",
+            "_SELL_OBS_SNAP_RISK_MIN_INTERVAL_SEC = 5",
+            '_SELL_OBS_SNAP_FRAG_PREFIX = "SOBF "',
+            "def _sell_obs_snapshot_risk_key(",
+            "def _sell_obs_snapshot_emit_body("):
+    assert tok in s, "§362 missing " + tok
+enc362 = s[s.index("def _sell_obs_snapshot_encode("):s.index("def _rule_shadow_hits_encode(")]
+assert "len(line) <= _SELL_OBS_SNAP_EMIT_MAX_CHARS" in enc362
+assert "len(cand) <= _SELL_OBS_SNAP_EMIT_MAX_CHARS" in enc362
+assert "len(line) <= _SELL_OBS_SNAP_MAX_CHARS" not in enc362
+assert "_sell_obs_snapshot_risk_key(day)" in emit_body
+assert "_sell_obs_snapshot_emit_body(body)" in emit_body
+assert "_log(body)" not in emit_body, "负锁：emit 不得绕过长度分片直写整行"
+assert "sell_obs_emit_throttled_total" in emit_body
+assert "sell_obs_emit_frag_total" in emit_body
+assert "_SELL_OBS_SNAP_RISK_MIN_INTERVAL_SEC" in emit_body
+assert "_SELL_OBS_SNAP_MIN_EMIT_INTERVAL_SEC" in emit_body
 PY
 
 # ③ 热更 loader 顺序 / 失败 pop / payload 排除
@@ -43318,6 +43352,13 @@ assert 'HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "m
 assert "SELL_OBS_SNAPSHOT_TYPE in types" in src
 assert "SELL_OBS_CURSOR_NAME" in src and "sell_obs_log_state.json" in src
 assert '"strategy_version": read_version_constant' in src
+# §SELL-OBS-SNAPFIX 2026-12-30：SOBF 完整组重组（旧单行兼容）
+for tok in ('SELL_OBS_FRAG_MARK = "SOBF "', "SELL_OBS_FRAG_MAX_DATA = 72",
+            "def _sell_obs_marker_day_at(", "def _close_group():",
+            "hashlib.sha256(body.encode(\"ascii\")).hexdigest()[:8] != ident",
+            "state[\"broken\"] == key", "body.startswith(SELL_OBS_SNAP_MARK)"):
+    assert tok in src, "§362 uplink missing " + tok
+assert "text.rfind(SELL_OBS_SNAP_MARK)" not in src, "负锁：旧整窗 rfind 单行解析不得回潮"
 # P1：无事件时按 target 推进 cursor；retry 仍不推进。
 i_noev = src.index("if sell_obs_target and not sell_obs_event_seen:")
 assert "self.sell_obs_cursor = dict(sell_obs_target)" in src[i_noev:i_noev + 240]
@@ -43924,8 +43965,19 @@ assert '"daily_bars_upload_enabled"' in _runtime_keys, "daily_bars_upload_enable
 assert '"daily_bars_upload_enabled"' not in _shared_keys, "daily_bars_upload_enabled 不得进 SHARED_RUNTIME_KEYS"
 assert '"daily_bars_need"' in _shared_keys, "daily_bars_need 必须进 SHARED_RUNTIME_KEYS"
 assert '"daily_bars_need"' not in _runtime_keys, "daily_bars_need 不得进 RUNTIME_PARAM_KEYS"
+for _bk in ("daily_bars_box_slot", "daily_bars_box_count"):
+    assert ('"%s"' % _bk) in _runtime_keys, _bk + " 必须进 RUNTIME_PARAM_KEYS"
+    assert ('"%s"' % _bk) not in _shared_keys, _bk + " 不得进 SHARED_RUNTIME_KEYS"
+    assert hr.count('doc2["params"]["%s"] =' % _bk) == 1, _bk + " 账号层注入必须恰好一次"
+    assert _bk not in Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8"), \
+        _bk + " 不得进静态 knobs"
+    assert _bk not in Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"), \
+        _bk + " 不得进静态 params 真源"
+    assert _bk not in Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8"), \
+        _bk + " 不得进 baked PARAMS"
 assert 'doc2["params"]["daily_bars_upload_enabled"] =' in hr, "账号层 daily_bars_upload_enabled 注入缺失"
 assert '"daily_bars_need"' in hr, "账号 sha payload 必须含 daily_bars_need"
+assert '"daily_bars_box": [_daily_b_box_slot, _daily_b_box_count]' in hr, "账号 sha payload 必须含日线分片槽位"
 assert 'T_MACRO_MARKET_FIELDS = ("index_change_pct", "index_source", "market_state",' in hr
 assert '"market_state_age_sec", "asof", "asof_age_sec")' in hr
 _tmm_start = hr.index("T_MACRO_MARKET_FIELDS = (")
@@ -48723,13 +48775,21 @@ chk('_SELL_OBS_SNAP_PREFIX = "SELL_OBS_SNAP v=1 "' in s, "v1_prefix")
 chk('_SELL_OBS_SNAP_V2_PREFIX = "SELL_OBS_SNAP v=2 "' in s, "v2_prefix")
 chk("_SELL_OBS_SNAP_MAX_ENTRIES = 64" in s, "max_entries")
 chk("_SELL_OBS_SNAP_MAX_CHARS = 4096" in s, "max_chars")
+chk("_SELL_OBS_SNAP_EMIT_MAX_CHARS = 1024" in s, "emit_max_chars")
+chk("_SELL_OBS_SNAP_CHUNK_MAX_CHARS = 112" in s, "chunk_max_chars")
+chk("_SELL_OBS_SNAP_MIN_EMIT_INTERVAL_SEC = 120" in s, "min_emit_interval")
+chk("_SELL_OBS_SNAP_RISK_MIN_INTERVAL_SEC = 5" in s, "risk_min_interval")
 enc = fn("_sell_obs_snapshot_encode")
 chk("v2 = bool(PARAMS.get(\"sell_confirm_monotonic_enabled\")" in enc, "enc_v2_gate")
 chk("_SELL_OBS_SNAP_V2_PREFIX if v2 else _SELL_OBS_SNAP_PREFIX" in enc, "enc_prefix")
+chk("len(line) <= _SELL_OBS_SNAP_EMIT_MAX_CHARS" in enc, "enc_emit_cap")
+chk("len(cand) <= _SELL_OBS_SNAP_EMIT_MAX_CHARS" in enc, "cand_emit_cap")
+chk("len(line) <= _SELL_OBS_SNAP_MAX_CHARS" not in enc, "enc_legacy_cap_regressed")
 chk("sorted(obs.keys(), key=lambda item: (item[2], item[1])" in enc, "enc_sort_e")
 chk("for symbol in sorted(buy_seen.keys()):" in enc, "enc_sort_b")
 chk('b=%s|%s|%s|%s|%s' in enc, "enc_b_cols")
 parse = fn("_sell_obs_snapshot_parse")
+chk("len(text) > _SELL_OBS_SNAP_MAX_CHARS" in parse, "parse_keeps_4096")
 for tok in ('if text.startswith(_SELL_OBS_SNAP_V2_PREFIX):',
             'elif text.startswith(_SELL_OBS_SNAP_PREFIX):',
             'if version == 2 and seen_b:',
@@ -53229,7 +53289,11 @@ from pathlib import Path
 src = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="ascii")
 for tok in ("def _apply_sell_hit_refresh(", "def _protective_leg_of_signal(",
             "_apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)",
-            'if not _ok:', "SELL_OBS_SNAP v=2", "more="):
+            'if not _ok:', "SELL_OBS_SNAP v=2", "more=",
+            "def _sell_obs_snapshot_emit_body(",
+            '_SELL_OBS_SNAP_FRAG_PREFIX = "SOBF "',
+            "_SELL_OBS_SNAP_EMIT_MAX_CHARS = 1024",
+            "_SELL_OBS_SNAP_CHUNK_MAX_CHARS = 112"):
     assert tok in src, "§449 A1 missing " + tok
 assert src.count('def _confirm_sell(') == 1, "§449 A2 _confirm_sell signature drift"
 assert src.count('_sell_obs_clear(') >= 3, "§449 A2 _sell_obs_clear missing"
@@ -53281,7 +53345,9 @@ for tok in ("def _daily_bars_fetch(", "def _daily_bars_rows_from_payload(",
             "def _daily_bars_pack(", "def _daily_bars_pump(",
             'DAILY_BARS v=1 src=qmt', 'dividend_type="front"',
             'PARAMS.get("daily_bars_upload_enabled") is not True',
-            "DAILY_BARS_FAIL", "DAILY_BARS_PUMP"):
+            'PARAMS.get("daily_bars_box_slot")',
+            'PARAMS.get("daily_bars_box_count")',
+            "slot=%d/%d", "DAILY_BARS_FAIL", "DAILY_BARS_PUMP"):
     assert tok in st, "§450 A1 strategy missing " + tok
 rr = st[st.index("def run_round("):]
 i_not = rr.index("if not allowed:")
@@ -53311,14 +53377,21 @@ for tok in ("BOX_HITHINK_BACKUP", "HITHINK_URL_TEMPLATE", "BOX_HITHINK_STATE_NAM
     assert tok in bk, "§450 A3 backup missing " + tok
 pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
 for tok in ("def fetch_box_daily(", "PREGEN_BOX_DAILY_ALLOW_HITHINK",
-            "box_daily_bars", "basis='front'", "volume_unit='share'"):
+            "box_daily_bars", "basis='front'", "volume_unit='share'",
+            "PREGEN_SHARED_MIN_COVERAGE", "def coverage_gate_reason("):
     assert tok in pre, "§450 A4 pregen missing " + tok
-for bad in ("10jqka.com.cn", "fetch_local_daily", "def fetch_klines("):
-    assert bad not in pre, "§450 A4 cloud must not call hithink: " + bad
+for bad in ("10jqka.com.cn", "fetch_local_daily", "def fetch_klines(",
+            "50 * max(1, len(symbols))"):
+    assert bad not in pre, "§450 A4 pregen forbidden: " + bad
 hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 for tok in ("daily_bars_upload_enabled", "daily_bars_need", "bake_daily_bars_need",
-            "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE"):
+            "HOTRELOAD_SHARED_DAILY_BARS_NEED_STALE",
+            "PREGEN_SHARED_MIN_COVERAGE", "daily_bars_box_slot",
+            "daily_bars_box_count", "DAILY_BARS_UPLOAD_FACAI_UID",
+            "daily_bars_upload_uids", "daily_bars_upload_enabled_for_account"):
     assert tok in hr, "§450 A5 hot reload missing " + tok
+assert '"u_1788408282454044500"' in hr, "§450 A5 facai uid missing"
+assert hr.count("50 * max(1, len(symbols))") == 0, "§450 A5 literal threshold regressed"
 print("BOXDAILY450_OK=1")
 PY
 ) || fail450 "§450 A1-A5 静态解析异常"
@@ -53338,7 +53411,9 @@ for tok in ("s.boxKeyAllocated(uid)", "CARRIER_REPORT_NO_KEY", "parseDailyBarsEv
 for tok in ("UpsertBoxDailyBars", "BoxDailyBarsByCode", "BoxDailyCodesDays", "box_daily_bars"):
     assert tok in st, "§450 B1 store missing " + tok
 need = Path("cmd/export_daily_bars_need/main.go").read_text(encoding="utf-8")
-for tok in ("NeedDoc", "BuildNeed", 'Basis:       "front"', 'VolumeUnit:  "share"'):
+for tok in ("NeedDoc", "BuildNeed", 'Basis:       "front"', 'VolumeUnit:  "share"',
+            "closedDaysFromTradeCal", "data.SetClosedDays",
+            "trade_cal", "DAILY_BARS_NEED_CAL_MISSING"):
     assert tok in need, "§450 B1 need tool missing " + tok
 print("BOXDAILYGO450_OK=1")
 PY
@@ -53384,11 +53459,20 @@ chk(re.search(r"'daily_bars_pump_max_items': 20\b", le) is not None, "baked_max_
 st = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="ascii")
 chk('PARAMS.get("daily_bars_pump_budget_sec")' in st, "strategy_read_budget")
 chk('PARAMS.get("daily_bars_pump_max_items")' in st, "strategy_read_max_items")
+chk('PARAMS.get("daily_bars_box_slot")' in st, "strategy_read_box_slot")
+chk('PARAMS.get("daily_bars_box_count")' in st, "strategy_read_box_count")
+chk("slot=%d/%d" in st, "strategy_pump_slot_log")
 hot = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 rt = hot[hot.index("RUNTIME_PARAM_KEYS = frozenset(("):hot.index("SHARED_RUNTIME_KEYS = frozenset((")]
 sh = hot[hot.index("SHARED_RUNTIME_KEYS = frozenset(("):hot.index("ACCOUNT_RUNTIME_KEYS = frozenset(")]
 for k in ("daily_bars_pump_budget_sec", "daily_bars_pump_max_items"):
     chk(k not in rt and k not in sh, "static_key_not_runtime:" + k)
+for k in ("daily_bars_box_slot", "daily_bars_box_count"):
+    chk('"%s"' % k in rt, "box_shard_key_not_runtime:" + k)
+    chk('"%s"' % k not in sh, "box_shard_key_in_shared:" + k)
+    chk(k not in knob, "box_shard_key_in_knobs:" + k)
+    chk(k not in pj, "box_shard_key_in_params_json:" + k)
+    chk("'" + k + "'" not in le, "box_shard_key_in_baked:" + k)
 probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
 for k in ("daily_bars_pump_budget_sec", "daily_bars_pump_max_items"):
     chk(probe.count("'" + k + "'") == 2, "probe_key_pair:" + k)
@@ -54719,6 +54803,8 @@ chk('why=empty' in pump, "empty_reason_missing")
 chk('attempted["%s|%s"' in pump, "attempt_mark_missing")
 pre = Path("scripts/pregen_carrier_factors_gz.py").read_text(encoding="utf-8")
 chk("low_box_daily_coverage" in pre, "coverage_gate_removed")
+chk("PREGEN_SHARED_MIN_COVERAGE" in pre, "coverage_threshold_single_source_missing")
+chk("50 * max(1, len(symbols))" not in pre, "coverage_literal_threshold_regressed")
 # 泵吞吐键回退负锁：baked PARAMS 里两键不得缺失或回退到旧缺省 2/2.0
 pj = json.loads(Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8"))["params"]
 chk(float(pj.get("daily_bars_pump_budget_sec") or 0) == 8.0, "budget_regressed")
@@ -54969,6 +55055,11 @@ chk("pullback_ratio" in j and "min_order_amount" in j, "base_params_missing")
 chk(j.get("flow_snapshot_ttl_sec") == 2700, "flow_ttl_changed")
 chk(float(j.get("daily_bars_pump_budget_sec") or 0) == 8.0, "pump_budget_regressed")
 chk(int(j.get("daily_bars_pump_max_items") or 0) == 20, "pump_max_items_regressed")
+chk("daily_bars_box_slot" not in j, "box_slot_must_not_be_static")
+chk("daily_bars_box_count" not in j, "box_count_must_not_be_static")
+lx = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+chk("daily_bars_box_slot" not in lx and "daily_bars_box_count" not in lx,
+    "box_shard_must_not_be_baked")
 hot_tree = ast.parse(Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8"))
 flow_src = None
 for node in hot_tree.body:

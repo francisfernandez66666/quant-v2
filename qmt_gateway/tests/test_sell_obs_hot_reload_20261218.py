@@ -324,6 +324,40 @@ class SellObsSnapshotTest(unittest.TestCase):
         mod._sell_obs_restore(self.day, self.t0 + 30, {"002212.SZ": {"qty": 2600.0}})
         self.assertEqual(mod._STATE.get("sell_obs_restore_day"), self.day)
 
+    def test_fragmented_emit_reassembles_to_parseable_logical_line(self):
+        """长行按 SOBF 短行分片发射，重组后仍是可解析恢复的逻辑行。"""
+        mod._STATE["sell_obs_day"] = self.day
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "stop_loss"): self._entry()}
+        for i in range(1, 31):
+            mod._STATE["sell_obs"][(self.day, "%06d.SZ" % i, "take_profit")] = \
+                self._entry()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0)
+        lines = [ln[len("[local_strategy] "):]
+                 for ln in buf.getvalue().splitlines()]
+        self.assertTrue(lines)
+        self.assertTrue(all(ln.startswith("SOBF ") for ln in lines))
+        for ln in lines:
+            self.assertLessEqual(len(ln), mod._SELL_OBS_SNAP_CHUNK_MAX_CHARS)
+        parts = {}
+        ident = at = day = ""
+        total = 0
+        for ln in lines:
+            cols = ln.split(" ", 5)
+            self.assertEqual(len(cols), 6)
+            day, at, ident, inum, data = cols[1], cols[2], cols[3], cols[4], cols[5]
+            i_s, n_s = inum.split("/")
+            total = int(n_s)
+            parts[int(i_s)] = data
+        body = "".join(parts[i] for i in range(1, total + 1))
+        self.assertEqual(body, mod._sell_obs_snapshot_encode(self.day, self.t0))
+        doc, why = mod._sell_obs_snapshot_parse(body)
+        self.assertEqual(why, "ok")
+        self.assertGreater(len(doc["entries"]), 0)
+        self.assertGreater(doc["more"], 0)
+
     def test_emit_on_change_and_periodic_refresh(self):
         # 中文：sell_obs 快照协议/恢复/发射行为断言。
         mod._STATE["sell_obs_day"] = self.day

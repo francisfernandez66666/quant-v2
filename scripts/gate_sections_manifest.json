@@ -1775,6 +1775,7 @@
       "qmt_gateway/rules_factor.py",
       "qmt_gateway/carrier_updater.py",
       "deploy/qmt-friend/install_tasks.ps1",
+      "deploy/qmt-friend/README.txt",
       "scripts/derive_carrier_params.py",
       "web/src/components/D1ConfigPanel.js",
       "scripts/verify_gz_ubuntu_assets.sh",

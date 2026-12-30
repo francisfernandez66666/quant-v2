@@ -291,6 +291,29 @@ class PregenBoxDailyTest(unittest.TestCase):
         self.assertEqual(status2["reason"], "")
         self.assertEqual(status2["bar_qmt"], 0)
 
+    def test_coverage_threshold_env_single_source(self):
+        mod = self.mod
+        hot = _load(os.path.join(SCRIPTS, "carrier_hot_reload_gz.py"),
+                    "hot_threshold_t")
+        self.assertEqual(mod.PREGEN_SHARED_MIN_COVERAGE, 50)
+        self.assertEqual(mod.PREGEN_SHARED_MIN_COVERAGE,
+                         hot.PREGEN_SHARED_MIN_COVERAGE)
+        src = open(PRE_PATH, encoding="utf-8").read()
+        self.assertNotIn("50 * max(1, len(symbols))", src)
+        self.assertEqual(mod.coverage_gate_reason(80, 1456, 5), "")
+        self.assertEqual(mod.coverage_gate_reason(728, 1456, 50), "")
+        self.assertEqual(mod.coverage_gate_reason(727, 1456, 50),
+                         "low_box_daily_coverage")
+        self.assertEqual(mod.coverage_gate_reason(1, 1456, 50),
+                         "low_box_daily_coverage")
+        self.assertEqual(mod.coverage_gate_reason(0, 1456, 5), "no_box_daily")
+        old = mod.PREGEN_SHARED_MIN_COVERAGE
+        try:
+            mod.PREGEN_SHARED_MIN_COVERAGE = 5
+            self.assertEqual(mod.coverage_gate_reason(80, 1456), "")
+        finally:
+            mod.PREGEN_SHARED_MIN_COVERAGE = old
+
     def test_main_has_no_sleep(self):
         src = open(PRE_PATH, encoding="utf-8").read()
         tree = ast.parse(src)

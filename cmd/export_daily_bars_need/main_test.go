@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/store"
 )
 
@@ -117,6 +118,73 @@ func TestBuildNeedCapSortedAndDefaults(t *testing.T) {
 	}
 	if empty := BuildNeed(db, nil, "20261222", 3, 10, now); len(empty.Items) != 0 {
 		t.Fatalf("无代码应空清单: %+v", empty)
+	}
+}
+
+// TestClosedDaysFromTradeCalAndPrevTradingDays 验证 trade_cal 休市日注入后 prevTradingDays 跳过节假日。
+func TestClosedDaysFromTradeCalAndPrevTradingDays(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "trading.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { data.SetClosedDays(nil) })
+	rows := []map[string]any{
+		{"cal_date": "20260923", "is_open": 1},
+		{"cal_date": "20260924", "is_open": 1},
+		{"cal_date": "20260925", "is_open": 0},
+		{"cal_date": "20260926", "is_open": 0},
+		{"cal_date": "20260927", "is_open": 0},
+		{"cal_date": "20260928", "is_open": 1},
+	}
+	if _, err := db.InsertRows("trade_cal", []string{"cal_date", "is_open"}, rows); err != nil {
+		t.Fatalf("seed trade_cal: %v", err)
+	}
+	days, err := closedDaysFromTradeCal(db)
+	if err != nil {
+		t.Fatalf("closedDaysFromTradeCal: %v", err)
+	}
+	if len(days) != 3 || days[0] != "20260925" || days[1] != "20260926" || days[2] != "20260927" {
+		t.Fatalf("closed days 不符: %v", days)
+	}
+	data.SetClosedDays(days)
+	got := prevTradingDays("20260928", 2)
+	if len(got) != 2 || got[0] != "20260924" || got[1] != "20260923" {
+		t.Fatalf("prevTradingDays 应跳过中秋休市日: %v", got)
+	}
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, cntime.Loc)
+	doc := BuildNeed(db, []string{"600000"}, "20260928", 2, 100, now)
+	if len(doc.Items) != 1 {
+		t.Fatalf("应有 1 项缺口: %+v", doc.Items)
+	}
+	for _, d := range doc.Items[0].Days {
+		if d == "20260925" {
+			t.Fatalf("休市日 20260925 不应进入 need: %v", doc.Items[0].Days)
+		}
+	}
+	if got := doc.Items[0].Days; len(got) != 2 || got[0] != "20260924" || got[1] != "20260923" {
+		t.Fatalf("need 缺日应为 0924/0923: %v", got)
+	}
+}
+
+// TestClosedDaysFromTradeCalMissingTableFallsBack 空日历库不阻断，保持周末口径兜底。
+func TestClosedDaysFromTradeCalMissingTableFallsBack(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "trading.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { data.SetClosedDays(nil) })
+	days, err := closedDaysFromTradeCal(db)
+	if err != nil {
+		t.Fatalf("空 trade_cal 应返回空且不报错: %v", err)
+	}
+	if len(days) != 0 {
+		t.Fatalf("空库不应有休市日: %v", days)
+	}
+	got := prevTradingDays("20261220", 2)
+	if len(got) != 2 || got[0] != "20261218" || got[1] != "20261217" {
+		t.Fatalf("周末口径兜底不符: %v", got)
 	}
 }
 

@@ -134,6 +134,19 @@ class InstallTasksShapeTests(unittest.TestCase):
         # 旧形状（MINUTE 每分钟 + /ET）不许回潮。
         self.assertNotIn('@{ Name = $T8; Sc = "MINUTE"', self.src)
 
+    def test_intraday_carrier_task_runs_every_thirty_minutes(self):
+        # 2026-12-30 owner 裁决：T7 盘中载体下发 10 → 30 分钟（PT30M）；T10 Uplink-Hot 保持 10 分钟。
+        t7 = self.src.split("@{ Name = $T7;", 1)[1].split("@{ Name = $T8;", 1)[0]
+        self.assertIn('Sc = "DAILY"; St = "09:30"; Ri = 30; Du = "05:30"', t7)
+        self.assertIn("-Intraday", t7)
+        self.assertNotIn("Ri = 10", t7)
+        t10 = self.src.split("@{ Name = $T10;", 1)[1].split("@{ Name = $T11;", 1)[0]
+        self.assertIn('Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "06:00"', t10)
+        self.assertIn("report_run_hot.ps1", t10)
+        readme = _read("deploy/qmt-friend/README.txt")
+        self.assertIn("每日 09:30 起每 30 分钟（持续 5 小时 30 分到 15:00）", readme)
+        self.assertIn("每日 09:30 起每 10 分钟（持续 6 小时到 15:30）", readme)
+
     def test_export_archive_task_at_0710(self):
         # 07:10 早于 08:35 pregen、晚于收盘导出全部落盘。
         block = _job_block(self.src, "T9")

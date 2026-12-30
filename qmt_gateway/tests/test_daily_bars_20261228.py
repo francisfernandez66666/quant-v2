@@ -565,6 +565,69 @@ class DailyBarsPumpTest(unittest.TestCase):
                 else:
                     mod.PARAMS[key] = val
 
+    def test_daily_bars_slot_sharding_filters_items(self):
+        mod = self.mod
+        moment = datetime(2026, 12, 28, 10, 0)
+        items = [{"code": "%06d.SZ" % (i + 1), "days": ["20261225"]}
+                 for i in range(6)]
+
+        def payload(args, kwargs):
+            code = args[1][0]
+            return _payload_of(_day_rows(("20261225",)), code=code)
+
+        # 按指定分片位与上限执行一轮泵，返回 (done, 发射码, PUMP 行, 客户端调用数)。
+        def run_slot(slot, count, max_items=20, reset=True):
+            mod.PARAMS.pop("daily_bars_box_slot", None)
+            mod.PARAMS.pop("daily_bars_box_count", None)
+            if reset:
+                mod._STATE.pop("daily_bars_box", None)
+                self.logs[:] = []
+                self._enable(copy.deepcopy(items))
+            mod.PARAMS["daily_bars_pump_budget_sec"] = 8.0
+            mod.PARAMS["daily_bars_pump_max_items"] = max_items
+            if slot is not None:
+                mod.PARAMS["daily_bars_box_slot"] = slot
+            if count is not None:
+                mod.PARAMS["daily_bars_box_count"] = count
+            ctx = _Ctx(payload)
+            done = mod._daily_bars_pump(ctx, moment)
+            emitted = sorted(
+                up._parse_daily_bars_line(l)["code"]
+                for l in self.logs if l.startswith("DAILY_BARS "))
+            pump = [l for l in self.logs
+                    if l.startswith("DAILY_BARS_PUMP ")][0]
+            return done, emitted, pump, len(ctx.calls)
+
+        d0, e0, p0, c0 = run_slot(0, 2)
+        d1, e1, p1, c1 = run_slot(1, 2)
+        self.assertEqual(e0, ["000001.SZ", "000003.SZ", "000005.SZ"])
+        self.assertEqual(e1, ["000002.SZ", "000004.SZ", "000006.SZ"])
+        self.assertEqual((d0, d1), (3, 3))
+        self.assertEqual((c0, c1), (3, 3))
+        self.assertIn("slot=0/2", p0)
+        self.assertIn("slot=1/2", p1)
+        self.assertEqual(sorted(e0 + e1),
+                         ["%06d.SZ" % i for i in range(1, 7)])
+        # max_items=1 with slot=1: cursor advances past non-slot items without
+        # stalling and each round processes one in-slot item.
+        emitted_all = []
+        self._enable(copy.deepcopy(items))
+        mod._STATE.pop("daily_bars_box", None)
+        for _ in range(3):
+            self.logs[:] = []
+            d, e, p, c = run_slot(1, 2, max_items=1, reset=False)
+            self.assertEqual(d, 1)
+            self.assertEqual(c, 1)
+            emitted_all.extend(e)
+        self.assertEqual(emitted_all,
+                         ["000002.SZ", "000004.SZ", "000006.SZ"])
+        # Invalid/missing shard knobs fall back to legacy full processing.
+        for slot, count in ((2, 2), (0, 0), (None, None)):
+            d, e, p, c = run_slot(slot, count)
+            self.assertEqual(len(e), 6, (slot, count))
+            self.assertEqual(d, 6, (slot, count))
+            self.assertIn("slot=-1/0", p)
+
     def test_repo_params_carry_pump_knobs(self):
         """The repo params JSON must carry the two static throughput knobs."""
         with open(os.path.join(REPO, "qmt_gateway", "local_executor_params.json"),

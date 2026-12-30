@@ -106,9 +106,30 @@ def minute_bars_upload_enabled_for_account(uid):
     return str(uid) == DEFAULT_ACCOUNT_UID
 
 
+# §BOX-DAILY-BARS 2026-12-30：日线上传放开到 admin+facai 双盒，按账号 slot 分片；
+# 未知账号仍 false。DAILY_BARS_UPLOAD_UIDS（逗号分隔）可覆盖账号全集。
+DAILY_BARS_UPLOAD_FACAI_UID = "u_1788408282454044500"
+
+
+def daily_bars_upload_uids():
+    raw = os.environ.get("DAILY_BARS_UPLOAD_UIDS", "")
+    if raw.strip():
+        return tuple(u.strip() for u in raw.split(",") if u.strip())
+    return (DEFAULT_ACCOUNT_UID, DAILY_BARS_UPLOAD_FACAI_UID)
+
+
 def daily_bars_upload_enabled_for_account(uid):
-    """§DAILY-K-BOX：仅 admin（默认账号）账号开启日线上传，facai 保持 false。"""
-    return str(uid) == DEFAULT_ACCOUNT_UID
+    """§DAILY-K-BOX：admin+facai 双盒上传日线（按 slot 分片），其余账号保持 false。"""
+    return str(uid) in daily_bars_upload_uids()
+
+
+def daily_bars_box_slot(uid):
+    """Return (slot, count) for the account's shard; (-1, 0) when not uploading."""
+    uids = daily_bars_upload_uids()
+    key = str(uid)
+    if key not in uids:
+        return -1, 0
+    return uids.index(key), len(uids)
 # §SELL-OBS-HOTRELOAD（2026-12-18）：盒端上行的同日快照落在本账号目录；
 # 只作为运行态参数注入，不进 payload/sha，也不进入任何静态 base。
 SELL_OBS_SNAPSHOT_PATH = os.path.join(
@@ -277,8 +298,10 @@ RUNTIME_PARAM_KEYS = frozenset((
     # §MINUTE-K-BOX（2026-12-22）：分钟 K 盒端上传开关，账号级运行态（仅 admin=true；
     # 不得放 SHARED_RUNTIME_KEYS，否则双实例同时上传）。
     "minute_bars_upload_enabled",
-    # §DAILY-K-BOX（2026-12-28）：日线盒端上传开关，账号级运行态（仅 admin=true）。
+    # §DAILY-K-BOX（2026-12-28）：日线盒端上传开关，账号级运行态（admin+facai=true）。
     "daily_bars_upload_enabled",
+    # §BOX-DAILY-BARS 2026-12-30：双盒按账号 slot 分片消费共享 daily_bars_need。
+    "daily_bars_box_slot", "daily_bars_box_count",
     "concept_map", "industry_map", "live_rules", "risk_list_dynamic",
     # §FLOW-SNAPSHOT：30 分钟重算的资金流快照（大盘/板块 delta + 市场状态/仓位档），
     # 由 bake_flow_snapshot 每轮重算写入，永远是运行态而非静态旋钮。
@@ -3626,7 +3649,7 @@ def bake_daily_bars_need(day, codes=None, now=None):
     """§DAILY-K-BOX：生成共享 daily_bars_need 回填清单（QMT 主源缺日），失败返回 {} 不阻断 fanout。
 
     缓存 `BUILD_DIR/daily_bars_need.json` 最多复用 10 分钟；过期/缺失时调用 Go 命令导出。
-    need 头必须 basis=front/volume_unit=share；仅 admin 账号 daily_bars_upload_enabled=true。
+    need 头必须 basis=front/volume_unit=share；admin+facai 双盒上传（按 slot 分片消费）。
     """
     cache_path = os.path.join(BUILD_DIR, "daily_bars_need.json")
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -3713,7 +3736,8 @@ def _precalc_status_doc():
 
 
 def precalc_quality_stale(day, meta, precalc_map):
-    """§DAILY-K-BOX：共享 precalc 质量判定；返回空串=可发布，非空=弃权原因。"""
+    """§DAILY-K-BOX：共享 precalc 质量判定；返回空串=可发布，非空=弃权原因。
+    覆盖率阈值与 pregen 的 PREGEN_SHARED_MIN_COVERAGE 同源（默认 50%）。"""
     meta = meta if isinstance(meta, dict) else {}
     day = str(day or "")
     if (not isinstance(precalc_map, dict) or not precalc_map
@@ -3776,7 +3800,8 @@ def ensure_precalc_ready(day, allow_run=True, timeout=900):
         meta2, map2 = {}, None
     reason = precalc_quality_stale(day, meta2, map2)
     if reason:
-        print("HOTRELOAD_PRECAL_ENSURE_FAIL day=%s reason=%s" % (day, reason))
+        print("HOTRELOAD_PRECAL_ENSURE_FAIL day=%s reason=%s threshold=%s"
+              % (day, reason, PREGEN_SHARED_MIN_COVERAGE))
         return False
     print("HOTRELOAD_PRECAL_ENSURE_OK day=%s" % day)
     return True
@@ -5160,6 +5185,8 @@ def _main_impl():
             pass
     account_risk_digest = hashlib.sha256(json.dumps(
         account_risk or {}, ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:16]
+    # §BOX-DAILY-BARS 2026-12-30：本账号在双盒日线上传中的分片位（slot/count）。
+    _daily_b_box_slot, _daily_b_box_count = daily_bars_box_slot(ACCOUNT_UID)
     payload = json.dumps({"wl": wl, "rules": [r.get("id") for r in rules],
                           "effective_hash": eff_hash,
                           "bearish": bearish, "bullish": bullish,
@@ -5214,6 +5241,7 @@ def _main_impl():
                           "daily_bars_need": shared_runtime_digest(
                               "daily_bars_need",
                               shared_params.get("daily_bars_need")),
+                          "daily_bars_box": [_daily_b_box_slot, _daily_b_box_count],
                           # §VWAP-PULLBACK-REMOTE：两枚生效值必须进 sha，否则账号改了云端
                           # 配置会被 NOTHING_TO_DO 拦成"没变"，盒子上永远停在旧数。
                           "vwap_pullback": {"pct": _vwap_pullback_eff,
@@ -5309,6 +5337,8 @@ def _main_impl():
         minute_bars_upload_enabled_for_account(ACCOUNT_UID))
     doc2["params"]["daily_bars_upload_enabled"] = bool(
         daily_bars_upload_enabled_for_account(ACCOUNT_UID))
+    doc2["params"]["daily_bars_box_slot"] = int(_daily_b_box_slot)
+    doc2["params"]["daily_bars_box_count"] = int(_daily_b_box_count)
     doc2["params"]["hot_pool"] = {
         "bullish": dict(top),
         "updated_at": _bj_now().isoformat(timespec="seconds"),

@@ -1,9 +1,11 @@
 # §B01-20261220 code size baseline for giant legacy files (line counts).
 # Existing entries may only decrease; any file not listed must stay <= 2000 lines.
 # 2026-12-29 §BOX-DAILY-K: 盒端日 K 读取修法（类数组列 + index 形态日期）使
-# qmt_internal_strategy.py 11784 -> 11818（+34：解析器容错 + index 回落 + 回执行），
+# qmt_internal_strategy.py 11784 -> 11818（+34：解析器容错 + index 回落 + 回执行）。
+# 2026-12-30 §BOX-DAILY-BARS/§SELL-OBS-SNAPFIX: 双盒 slot 分片 + SOBF 短行分片/节流使
+# qmt_internal_strategy.py 11818 -> 11885（+67）、report_uplink.py 2371 -> 2471（+100：分片重组/校验），
 # 按既有口径一次性刷新基线，此后只许降；原因与读数见 docs/PROGRESS.md。
-qmt_gateway/qmt_internal_strategy.py 11818
+qmt_gateway/qmt_internal_strategy.py 11885
 internal/config/config.go 25
 qmt_gateway/local_executor.py 4508
 internal/paper/paper.go 10
@@ -11,7 +13,7 @@ internal/server/server.go 1181
 internal/server/handlers_fix.go 1156
 internal/data/market.go 358
 qmt_gateway/gateway.py 3238
-qmt_gateway/report_uplink.py 2371
+qmt_gateway/report_uplink.py 2471
 internal/store/real_positions.go 719
 web/src/api/index.js 15
 internal/store/store.go 190

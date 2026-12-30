@@ -66,7 +66,7 @@
 | `QMTF-Client-Ensure` / `QMTF-Gateway-Ensure` / `QMTF-Close` | `QMTF-Client-Ensure` 每日 08:25 起每 3 分钟；`QMTF-Gateway-Ensure` 与 `QMTF-Close` 每 5 分钟（注册后全天，内部按交易日历与时段闸判断，15:30 前不关） | 检查并拉起 QMT 客户端与网关、收盘后按 `close_gate.py` 判据决定能否关客户端 |
 | `QMTF-Client-Start` / `QMTF-Gateway-Start` | 按需触发（注册为一次性 `23:59` 占位触发，不等它自动跑；由安装/装填自证与看门狗用 `schtasks /Run` 拉起） | 纯拉起任务：前者直接启动 QMT 客户端 `XtItClient.exe`（交互式会话拉起通道），后者直接拉起网关进程（读 `friend.env` 注入绑定地址/来源白名单，无交易日闸门） |
 | `QMTF-Carrier-Update` | 每日 15:40 | 调 `carrier_run.ps1` → `carrier_updater.py --once`：拉 `GET /api/qmt/carrier/manifest`，与本地版本/SHA 比对；需要时下载或本机重烘产物并校验 SHA256，通过后调既有的 `scripts/update_qmt_strategy.ps1 -Apply -ExpectedVersion` 更新（认 `STRATEGY_UPDATE_RESULT=OK`；执行器文件只报告不投递，由另一条腿 `update_local_executor.ps1` 负责），再 `POST /api/qmt/carrier/ack` 回执（规则/阈值真源在云端，**不要在盒子上手改参数 JSON**） |
-| `QMTF-Carrier-Update-Intraday` | 每日 09:30 起每 10 分钟（持续 5 小时 30 分到 15:00） | 同上带 `-Intraday`，处理标记为盘中优先的载体更新 |
+| `QMTF-Carrier-Update-Intraday` | 每日 09:30 起每 30 分钟（持续 5 小时 30 分到 15:00） | 同上带 `-Intraday`，处理标记为盘中优先的载体更新 |
 | `QMTF-Uplink` | 每日 08:50 起每 1 分钟（持续 6 小时 50 分到 15:40） | 调 `report_run.ps1` → `report_uplink.py --once`，把持仓/资金/委托/成交/心跳等上行到 `POST /api/qmt/report`；导出文件缺失时**不发空快照**，只有 2xx 才推进基线 |
 | `QMTF-Uplink-Hot` | 每日 09:30 起每 10 分钟（持续 6 小时到 15:30） | 只上行 `holdings_watch,carrier_shadow,sell_obs_snapshot` 热数据（`--types`） |
 | `QMTF-Export-Archive` | 每日 07:10 | 按既有脚本归档导出文件 |

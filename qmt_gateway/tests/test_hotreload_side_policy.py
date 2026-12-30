@@ -365,6 +365,8 @@ class HotReloadSidePolicyTest(unittest.TestCase):
                    # §DAILY-K-BOX（2026-12-28）：日线 QMT 主源回填清单摘要。
                    "daily_bars_need": self.mod.shared_runtime_digest(
                        "daily_bars_need", {}),
+                   # §BOX-DAILY-BARS（2026-12-30）：双盒日线上传的账号分片位进 sha。
+                   "daily_bars_box": list(self.mod.daily_bars_box_slot(self.mod.ACCOUNT_UID)),
                    # §VWAP-PULLBACK-REMOTE（§340 起进 sha）：账号未覆盖时取基座出厂值。
                    "vwap_pullback": {"pct": 0.6, "max_gap_pct": 1.0},
                    "static_base": "base", "buckets": {"industry": 0, "concept": 0,

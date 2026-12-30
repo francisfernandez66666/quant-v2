@@ -708,30 +708,104 @@ class KeySplitAndDigestTest(unittest.TestCase):
         self.assertNotIn("minute_bars_need", hr.RUNTIME_PARAM_KEYS)
         self.assertIn("daily_bars_upload_enabled", hr.ACCOUNT_RUNTIME_KEYS)
         self.assertNotIn("daily_bars_need", hr.ACCOUNT_RUNTIME_KEYS)
+        for key in ("daily_bars_box_slot", "daily_bars_box_count"):
+            self.assertIn(key, hr.RUNTIME_PARAM_KEYS)
+            self.assertIn(key, hr.ACCOUNT_RUNTIME_KEYS)
+            self.assertNotIn(key, hr.SHARED_RUNTIME_KEYS)
         # Static surfaces must stay free of both runtime keys.
         knobs = open(os.path.join(REPO, "internal", "config",
                                   "carrier_knobs.go"), encoding="utf-8").read()
         self.assertNotIn("daily_bars_upload_enabled", knobs)
         self.assertNotIn("daily_bars_need", knobs)
+        self.assertNotIn("daily_bars_box_slot", knobs)
+        self.assertNotIn("daily_bars_box_count", knobs)
         params_path = os.path.join(REPO, "qmt_gateway",
                                    "local_executor_params.json")
         raw = open(params_path, encoding="utf-8").read()
         self.assertNotIn("daily_bars_upload_enabled", raw)
         self.assertNotIn("daily_bars_need", raw)
+        self.assertNotIn("daily_bars_box_slot", raw)
+        self.assertNotIn("daily_bars_box_count", raw)
+        lexec = open(os.path.join(REPO, "qmt_gateway",
+                                  "local_executor.py"), encoding="utf-8").read()
+        self.assertNotIn("daily_bars_box_slot", lexec)
+        self.assertNotIn("daily_bars_box_count", lexec)
         # bake_shared does not write the account-level upload switch.
         src = open(HOT_PATH, encoding="utf-8").read()
         start = src.index("def bake_shared(")
         end = src.index("\ndef ", start + 10)
         self.assertNotIn("daily_bars_upload_enabled", src[start:end])
-        # Only the DEFAULT account enables daily upload.
+        # admin+facai both enable daily upload; other accounts stay false.
         hr.DEFAULT_ACCOUNT_UID = "u_default"
         self.assertTrue(hr.daily_bars_upload_enabled_for_account("u_default"))
+        self.assertTrue(hr.daily_bars_upload_enabled_for_account(
+            "u_1788408282454044500"))
         self.assertFalse(hr.daily_bars_upload_enabled_for_account("u_other"))
         self.assertEqual(
             src.count('doc2["params"]["daily_bars_upload_enabled"] ='), 1)
         idx = src.index('doc2["params"]["daily_bars_upload_enabled"] =')
         self.assertIn("daily_bars_upload_enabled_for_account(ACCOUNT_UID)",
-                      src[idx:idx + 180])
+                      src[idx:idx + 220])
+        self.assertEqual(
+            src.count('doc2["params"]["daily_bars_box_slot"] ='), 1)
+        self.assertEqual(
+            src.count('doc2["params"]["daily_bars_box_count"] ='), 1)
+        self.assertEqual(src.count('"daily_bars_box": [_daily_b_box_slot, _daily_b_box_count]'), 1)
+
+    def test_daily_bars_need_slot_filter(self):
+        hr = self.mod
+        old_uid = hr.DEFAULT_ACCOUNT_UID
+        old_env = os.environ.get("DAILY_BARS_UPLOAD_UIDS")
+        try:
+            hr.DEFAULT_ACCOUNT_UID = "u_admin"
+            os.environ.pop("DAILY_BARS_UPLOAD_UIDS", None)
+            uids = hr.daily_bars_upload_uids()
+            self.assertEqual(uids, ("u_admin", "u_1788408282454044500"))
+            s0, c0 = hr.daily_bars_box_slot("u_admin")
+            s1, c1 = hr.daily_bars_box_slot("u_1788408282454044500")
+            self.assertEqual((s0, c0), (0, 2))
+            self.assertEqual((s1, c1), (1, 2))
+            self.assertEqual(hr.daily_bars_box_slot("u_other"), (-1, 0))
+            items = [{"code": "c%d" % i, "days": ["20261225"]}
+                     for i in range(6)]
+            a = [items[i]["code"] for i in range(len(items))
+                 if i % c0 == s0]
+            b = [items[i]["code"] for i in range(len(items))
+                 if i % c1 == s1]
+            self.assertEqual(a, ["c0", "c2", "c4"])
+            self.assertEqual(b, ["c1", "c3", "c5"])
+            self.assertEqual(sorted(a + b), sorted(it["code"] for it in items))
+            self.assertFalse(set(a) & set(b))
+            # Missing/empty need is safe.
+            self.assertEqual([items[i]["code"] for i in range(0)
+                              if i % c0 == s0], [])
+            os.environ["DAILY_BARS_UPLOAD_UIDS"] = "u_admin,u_x"
+            self.assertEqual(hr.daily_bars_upload_uids(), ("u_admin", "u_x"))
+            self.assertTrue(hr.daily_bars_upload_enabled_for_account("u_x"))
+            self.assertFalse(hr.daily_bars_upload_enabled_for_account(
+                "u_1788408282454044500"))
+            self.assertEqual(hr.daily_bars_box_slot("u_x"), (1, 2))
+        finally:
+            hr.DEFAULT_ACCOUNT_UID = old_uid
+            if old_env is None:
+                os.environ.pop("DAILY_BARS_UPLOAD_UIDS", None)
+            else:
+                os.environ["DAILY_BARS_UPLOAD_UIDS"] = old_env
+
+    def test_pregen_and_hotreload_threshold_same_source(self):
+        hr = self.mod
+        pre = _load(PRE_PATH, "pregen_threshold_t")
+        self.assertEqual(hr.PREGEN_SHARED_MIN_COVERAGE, 50)
+        self.assertEqual(pre.PREGEN_SHARED_MIN_COVERAGE,
+                         hr.PREGEN_SHARED_MIN_COVERAGE)
+        src = open(PRE_PATH, encoding="utf-8").read()
+        self.assertNotIn("50 * max(1, len(symbols))", src)
+        self.assertIn("low_box_daily_coverage", src)
+        self.assertIn("PREGEN_SHARED_MIN_COVERAGE", src)
+        self.assertEqual(pre.coverage_gate_reason(1, 1456, 50),
+                         "low_box_daily_coverage")
+        self.assertEqual(pre.coverage_gate_reason(0, 1456, 50),
+                         "no_box_daily")
 
     def test_shared_runtime_digest_daily_branch(self):
         hr = self.mod

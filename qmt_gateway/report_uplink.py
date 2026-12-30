@@ -82,6 +82,42 @@ HOT_TYPES = ("holdings_watch", "carrier_shadow", "sell_obs_snapshot", "minute_ba
 # SELL-OBS-HOTRELOAD（2026-12-18）：只扫日志尾部有界窗口，cursor 单独落盘， 绝不放进 uplink_state.json（既有状态契约测试逐键钉死）。
 SELL_OBS_SNAPSHOT_TYPE = "sell_obs_snapshot"; SELL_OBS_SNAP_MARK = "SELL_OBS_SNAP "
 SELL_OBS_TAIL_WINDOW = 256 * 1024; SELL_OBS_CURSOR_NAME = "sell_obs_log_state.json"
+# SELL-OBS-SNAPFIX 2026-12-30: long snapshots arrive as contiguous SOBF fragment lines (<=112 chars each);
+# reassemble complete groups back into one logical SELL_OBS_SNAP line (legacy single lines still accepted).
+SELL_OBS_FRAG_MARK = "SOBF "
+SELL_OBS_FRAG_MAX_DATA = 72
+SELL_OBS_FRAG_MAX_CHUNKS = 64
+SELL_OBS_SNAP_MAX_CHARS = 4096
+
+
+def _sell_obs_marker_day_at(line):
+    """校验 SELL_OBS_SNAP 逻辑行结构并提取 (day, at)（字段数须等于 n，拒绝 ok=0）。"""
+    if not (line.startswith("SELL_OBS_SNAP v=1 ") or line.startswith("SELL_OBS_SNAP v=2 ")):
+        return None
+    tokens = line.split(" ")
+    if len(tokens) < 5:
+        return None
+    if not (tokens[2].startswith("day=") and len(tokens[2]) == 12
+            and tokens[2][4:].isdigit()):
+        return None
+    day = tokens[2][4:]
+    if not tokens[3].startswith("at=") or not tokens[3][3:].isdigit():
+        return None
+    at = tokens[3][3:]
+    if not tokens[4].startswith("n=") or not tokens[4][2:].isdigit():
+        return None
+    n = int(tokens[4][2:])
+    fields = tokens[5:]
+    if fields and fields[-1].startswith("more="):
+        more_raw = fields[-1][5:]
+        if not more_raw or not more_raw.isdigit() or int(more_raw) <= 0:
+            return None
+        fields = fields[:-1]
+    if len(fields) != n:
+        return None
+    if "ok=0" in tokens or (n > 0 and any(t.startswith("ok=") for t in fields)):
+        return None
+    return day, at
 # RULE-SHADOW-HITS-CLOUD (2026-12-27): observation-only hourly shadow hit summary. Independent cursor file; never added to HOT_TYPES/FORCE_REPOST_TYPES.
 RULE_SHADOW_HITS_TYPE = "rule_shadow_hits"; RULE_SHADOW_HITS_MARK = "RULE_SHADOW_HITS "
 RULE_SHADOW_HITS_TAIL_WINDOW = 256 * 1024
@@ -1107,8 +1143,9 @@ class ReportUplink:
             LOG.warning("[uplink] daily_bars backup unavailable: %s" % exc.__class__.__name__)
             return []
     def _build_sell_obs_snapshot_events(self):
-        """扫最新策略日志尾部，取最后一条完整 SELL_OBS_SNAP 作为上行事件。
-        失败/重试语义由 cursor 保证：本方法只记录候选 target_offset，真正推进; 发生在 run_once 里事件有了 sent/dead/seen 定论之后。
+        """扫最新策略日志尾部，取最后一条完整 SELL_OBS_SNAP/SOBF 组作为上行事件。
+        失败/重试语义由 cursor 保证：本方法只记录候选 target_offset，真正推进
+        发生在 run_once 里事件有了 sent/dead/seen 定论之后。
         """
         self._sell_obs_target = None; snap = strategy_log_snapshot(self.strategy_file)
         if not snap:
@@ -1128,37 +1165,111 @@ class ReportUplink:
         if cut < 0:
             return []
         window = raw[:cut + 1]; target = start + cut + 1
-        text = window.decode("latin-1"); marker = text.rfind(SELL_OBS_SNAP_MARK)
-        if marker < 0:
-            self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
-                                     "offset": target, "updated_at": self._now_fn()}
+        text = window.decode("latin-1")
+        candidate = [None]
+        state = {"key": None, "parts": None, "total": 0, "order": -1, "broken": None}
+
+        # 收口当前连续分片组：校验前缀/ASCII/sha256[:8] 与逻辑行结构，完整才记为候选。
+        def _close_group():
+            key = state["key"]; parts = state["parts"]; total = state["total"]
+            order = state["order"]
+            state["key"] = None; state["parts"] = None; state["total"] = 0; state["order"] = -1
+            if key is None or not parts or total < 2 or len(parts) != total:
+                return
+            body = "".join(parts)
+            day, at, ident = key
+            if len(body) > SELL_OBS_SNAP_MAX_CHARS or not body.startswith(SELL_OBS_SNAP_MARK):
+                return
+            if any(ord(ch) < 0x20 or ord(ch) > 0x7e for ch in body):
+                return
+            if hashlib.sha256(body.encode("ascii")).hexdigest()[:8] != ident:
+                return
+            parsed = _sell_obs_marker_day_at(body)
+            if parsed is None or parsed[0] != day or parsed[1] != at:
+                return
+            if candidate[0] is None or order > candidate[0][0]:
+                candidate[0] = (order, day, at, body)
+
+        # 逐行扫描：连续 SOBF 分片重组成逻辑行，同时保留旧单行候选（行序最晚者胜）。
+        lines = text[:-1].split("\n") if text.endswith("\n") else text.split("\n")
+        for order, raw_line in enumerate(lines):
+            line = raw_line.rstrip("\r")
+            pos_sobf = line.rfind(SELL_OBS_FRAG_MARK)
+            if pos_sobf >= 0:
+                frag = line[pos_sobf:]
+                parts = frag.split(" ", 5)
+                valid = len(parts) == 6 and parts[0] == "SOBF"
+                day = at = ident = ""; idx = total = 0; data = ""
+                if valid:
+                    day, at, ident, inum, data = parts[1], parts[2], parts[3], parts[4], parts[5]
+                    valid = (len(day) == 8 and day.isdigit() and at.isdigit()
+                             and len(ident) == 8
+                             and all(c in "0123456789abcdef" for c in ident)
+                             and len(data) <= SELL_OBS_FRAG_MAX_DATA
+                             and all(0x20 <= ord(c) <= 0x7e for c in data))
+                    if valid:
+                        pair = inum.split("/")
+                        if len(pair) == 2 and pair[0].isdigit() and pair[1].isdigit():
+                            idx = int(pair[0]); total = int(pair[1])
+                            valid = 1 <= idx <= total <= SELL_OBS_FRAG_MAX_CHUNKS
+                        else:
+                            valid = False
+                if not valid:
+                    _close_group()
+                    continue
+                key = (day, at, ident)
+                if state["broken"] == key:
+                    continue
+                if (state["key"] == key and state["total"] == total
+                        and idx == len(state["parts"]) + 1):
+                    state["parts"].append(data)
+                    state["order"] = order
+                    if idx == total:
+                        _close_group()
+                    continue
+                if state["key"] == key:
+                    state["broken"] = key
+                    _close_group()
+                    continue
+                _close_group()
+                if idx == 1 and total >= 2:
+                    state["key"] = key; state["parts"] = [data]
+                    state["total"] = total; state["order"] = order
+                continue
+            _close_group()
+            state["broken"] = None
+            pos_snap = line.rfind(SELL_OBS_SNAP_MARK)
+            if pos_snap < 0:
+                continue
+            body = line[pos_snap:]
+            if len(body) > SELL_OBS_SNAP_MAX_CHARS:
+                continue
+            if any(ord(ch) < 0x20 or ord(ch) > 0x7e for ch in body):
+                continue
+            parsed = _sell_obs_marker_day_at(body)
+            if parsed is None:
+                continue
+            day, at = parsed
+            if candidate[0] is None or order > candidate[0][0]:
+                candidate[0] = (order, day, at, body)
+        _close_group()
+        self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                 "offset": target, "updated_at": self._now_fn()}
+        if candidate[0] is None:
             return []
-        line = text[marker:].split("\n", 1)[0].rstrip("\r"); tokens = line.split(" ")
-        day = ""; at = ""
-        for token in tokens:
-            if token.startswith("day=") and len(token) == 12 and token[4:].isdigit():
-                day = token[4:]
-            elif token.startswith("at="):
-                value = token[3:]
-                if value.isdigit():
-                    at = value
-        if not day or not at:
-            self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
-                                     "offset": target, "updated_at": self._now_fn()}
-            return []
+        _order, day, at, snapshot = candidate[0]
         try:
             stamp = _iso_beijing(int(at))
         except (ValueError, OverflowError, OSError):
+            self._sell_obs_target = None
             return []
-        self._sell_obs_target = {"log_path": path, "log_mtime_ns": mtime_ns,
-                                 "offset": target, "updated_at": self._now_fn()}
         return [{
             "type": SELL_OBS_SNAPSHOT_TYPE,
             "user_id": self.user_id,
             "day": day,
             "at": stamp,
             "strategy_version": read_version_constant(self.strategy_file) if self.strategy_file else "",
-            "snapshot": line,
+            "snapshot": snapshot,
         }]
     def _build_rule_shadow_hits_events(self):
         """Scan the tail of the latest strategy log for RULE_SHADOW_HITS.

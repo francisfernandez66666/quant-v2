@@ -19,7 +19,8 @@
 #   QMTF-Gateway-Ensure  每 5 分钟     → watchdog -Mode GatewayEnsure  （未监听才调 Gateway-Start，起前跑 profile-check）
 #   QMTF-Close           每 5 分钟     → watchdog -Mode Close          （脚本内部 15:30 前直接 retry，任务不必做时段判断）
 #   QMTF-Carrier-Update  每日 15:40    → carrier_run.ps1（carrier_updater --once）
-#   QMTF-Carrier-Update-Intraday  每日 09:30 起每 10 分钟 × 5h30m → carrier_run.ps1 -Intraday
+#   QMTF-Carrier-Update-Intraday  每日 09:30 起每 30 分钟 × 5h30m → carrier_run.ps1 -Intraday
+#                         （2026-12-30 owner 裁决：盘中载体下发 10 → 30 分钟；T10 Uplink-Hot 10 分钟不动）
 #   QMTF-Uplink          每日 08:50 起每 1 分钟 × 6h50m → report_run.ps1（report_uplink --once）
 #                         （§WIRING-12 2026-11-17：08:50–15:40 盘中把持仓/可用余额/委托/成交
 #                         「变了才发」上行覆盖——这是让手动 App 卖出在 1 分钟内回传云端的腿；
@@ -102,7 +103,7 @@ $T5 = "QMTF-Carrier-Update"
 # 第六条：网关纯拉起任务（与 QMTF-Client-Start 同形——只负责把进程拉起来，不随会话亡）。
 #   看门狗 GatewayEnsure 与装填器 enroll 都经它拉起网关；自身无交易日闸门。
 $T6 = "QMTF-Gateway-Start"
-# 第七条（§NEWS-GATE 2026-11-12 owner 裁决：盘中拉取走计划任务）：09:30–15:00 每 10 分钟
+# 第七条（§NEWS-GATE 2026-11-12 owner 裁决：盘中拉取走计划任务）：09:30–15:00 每 30 分钟（2026-12-30 起）
 # 跑 carrier_run.ps1 -Intraday —— carrier_updater --intraday 只投递带 intraday_priority 的
 # 反转清单（普通版本推进留给 15:40 班次），投递即有序重启客户端（owner 已勾「重启自动运行」）。
 #
@@ -112,9 +113,9 @@ $T6 = "QMTF-Gateway-Start"
 # EndBoundary=2026-11-16T15:00），于是这条任务只在装机那天跑过，之后永远不再触发：
 # 11-18 云端 10:00 发布 v75（intraday_priority=true）躺在清单里一小时无人拉取，
 # 盘中载体一直停在 09:34 装上的 v74。
-# 现在改用 **DAILY + /RI 10 + /DU 05:30**：每天 09:30 起、每 10 分钟一轮、连跑 5 小时 30 分
+# 现在改用 **DAILY + /RI 30 + /DU 05:30**：每天 09:30 起、每 30 分钟一轮、连跑 5 小时 30 分
 # 到 15:00 收工，且**没有 EndBoundary**（次日照旧）。盒子实测该形态
-# START=…T09:30 / END=空 / REP_INTERVAL=PT10M / REP_DURATION=PT5H30M。
+# START=…T09:30 / END=空 / REP_INTERVAL=PT30M / REP_DURATION=PT5H30M。
 $T7 = "QMTF-Carrier-Update-Intraday"
 # §WIRING-12 2026-11-17：回报腿调度。运营机早有 QMTF-Uplink、friend 包历史上没有 ⇒
 # 朋友那 M 根腿只烘数据不下报（一对多回传缺一半）。这条每 1 分钟跑 report_uplink --once
@@ -214,7 +215,7 @@ $jobs = @(
     @{ Name = $T5; Sc = "DAILY"; St = "15:40"; It = $false;
        Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f `
              $PsExe, (Join-Path $GatewayDir "carrier_run.ps1")) },
-    @{ Name = $T7; Sc = "DAILY"; St = "09:30"; Ri = 10; Du = "05:30"; It = $false;
+    @{ Name = $T7; Sc = "DAILY"; St = "09:30"; Ri = 30; Du = "05:30"; It = $false;
        Tr = ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Intraday' -f `
              $PsExe, (Join-Path $GatewayDir "carrier_run.ps1")) },
     # §UPLINK-CADENCE（2026-11-23）：原 `Sc="MINUTE"; Mn=1; St="08:50"; Et="15:40"` ——

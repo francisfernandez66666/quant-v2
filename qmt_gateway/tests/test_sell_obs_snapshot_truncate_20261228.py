@@ -12,6 +12,7 @@
 #   6. restore counters sell_obs_restore_partial_total and logs partial;
 #   7. emit accepts truncated lines and fires on change.
 import copy
+import hashlib
 import importlib.util
 import io
 import os
@@ -76,6 +77,36 @@ class SellObsTruncateTest(unittest.TestCase):
         self.assertEqual(why, "ok", line[:200])
         self.assertIsNotNone(doc)
         return doc
+
+    def _reassemble_output(self, out):
+        """把 stdout 中的逻辑行或 SOBF 分片重组回一条 SELL_OBS_SNAP 文本。"""
+        lines = []
+        for ln in out.splitlines():
+            if ln.startswith("[local_strategy] "):
+                ln = ln[len("[local_strategy] "):]
+            lines.append(ln)
+        snap_lines = [ln for ln in lines if ln.startswith("SELL_OBS_SNAP ")]
+        frag_lines = [ln for ln in lines if ln.startswith("SOBF ")]
+        if snap_lines and not frag_lines:
+            self.assertEqual(len(snap_lines), 1, out)
+            return snap_lines[0]
+        groups = {}
+        for ln in frag_lines:
+            self.assertLessEqual(len(ln), mod._SELL_OBS_SNAP_CHUNK_MAX_CHARS, ln)
+            parts = ln.split(" ", 5)
+            self.assertEqual(len(parts), 6, ln)
+            self.assertEqual(parts[0], "SOBF")
+            day, at, ident, inum, data = parts[1:6]
+            i_s, n_s = inum.split("/")
+            groups.setdefault((day, at, ident), {})[int(i_s)] = (int(n_s), data)
+        self.assertEqual(len(groups), 1, out)
+        key, chunks = next(iter(groups.items()))
+        n = next(iter(chunks.values()))[0]
+        self.assertEqual(sorted(chunks.keys()), list(range(1, n + 1)), out)
+        body = "".join(chunks[i][1] for i in range(1, n + 1))
+        self.assertEqual(
+            hashlib.sha256(body.encode("ascii")).hexdigest()[:8], key[2])
+        return body
 
     # ---- small sets stay byte-identical -------------------------------------
     # 小集合下 v1 与 v2 字节一致，保证老消费方在风险优先裁剪开启时不受影响。
@@ -191,6 +222,7 @@ class SellObsTruncateTest(unittest.TestCase):
         self._fill(items)
         line = mod._sell_obs_snapshot_encode(self.day, 1060.0)
         self.assertNotIn("ok=0", line)
+        self.assertLessEqual(len(line), mod._SELL_OBS_SNAP_EMIT_MAX_CHARS)
         self.assertLessEqual(len(line), 4096)
         doc = self._parse_line(line)
         n = len(doc["entries"])
@@ -242,33 +274,169 @@ class SellObsTruncateTest(unittest.TestCase):
 
     # ---- emit works on truncated line and fires on change -------------------
     def test_emit_accepts_truncated_line_and_fires_on_change(self):
+        """超过单行预算的长快照按 SOBF 短行分片发射，重组后带 more= 且无 ok=0。"""
         items = [(self._sym(i), "take_profit") for i in range(1, 71)]
         self._fill(items)
         buf = io.StringIO()
         with redirect_stdout(buf):
             mod._sell_obs_snapshot_emit(self.day, 1060.0)
         out = buf.getvalue()
-        emitted = [ln for ln in out.splitlines() if "SELL_OBS_SNAP" in ln]
-        self.assertEqual(len(emitted), 1, out)
-        self.assertIn("more=", emitted[0])
-        self.assertNotIn("ok=0", emitted[0])
+        emitted = [ln for ln in out.splitlines() if "SOBF " in ln]
+        self.assertGreater(len(emitted), 1, out)
+        body = self._reassemble_output(out)
+        self.assertEqual(body, mod._sell_obs_snapshot_encode(self.day, 1060.0))
+        self.assertIn("more=", body)
+        self.assertNotIn("ok=0", body)
+        self.assertLessEqual(len(body), mod._SELL_OBS_SNAP_EMIT_MAX_CHARS)
+        doc = self._parse_line(body)
+        self.assertGreater(doc["more"], 0)
         self.assertEqual(
             mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 1)
+        self.assertGreater(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_frag_total"], 1)
         # unchanged state inside half max-age: no new emit.
         buf2 = io.StringIO()
         with redirect_stdout(buf2):
             mod._sell_obs_snapshot_emit(self.day, 1060.0 + 1.0)
         self.assertEqual(
             mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 1)
-        # changed state emits again.
+        # structural risk change inside 5s bypass window: coalesced.
         mod._STATE["sell_obs"][(self.day, self._sym(999), "stop_loss")] = \
             self._entry()
         buf3 = io.StringIO()
         with redirect_stdout(buf3):
             mod._sell_obs_snapshot_emit(self.day, 1060.0 + 2.0)
+        self.assertEqual(buf3.getvalue(), "")
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 1)
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_throttled_total"], 1)
+        # after 5s the risk change bypasses the 120s merge window.
+        buf4 = io.StringIO()
+        with redirect_stdout(buf4):
+            mod._sell_obs_snapshot_emit(self.day, 1060.0 + 6.0)
+        body4 = self._reassemble_output(buf4.getvalue())
         self.assertEqual(
             mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 2)
-        self.assertIn("e=stop_loss|000999.SZ|", buf3.getvalue())
+        self.assertIn("e=stop_loss|000999.SZ|", body4)
+
+    def test_short_snapshot_still_single_legacy_line(self):
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "stop_loss"): self._entry()}
+        mod._STATE["sell_obs_day"] = self.day
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0)
+        out = buf.getvalue()
+        self.assertIn("[local_strategy] SELL_OBS_SNAP v=1 ", out)
+        self.assertNotIn("SOBF ", out)
+        self._parse_line(self._reassemble_output(out))
+
+    def test_emit_throttle_buy_progress_120s_and_risk_5s_bypass(self):
+        mod.PARAMS["buy_confirm_monotonic_enabled"] = True
+        mod._STATE["buy_seen"] = {"600519.SH": [self.t0]}
+        mod._STATE["buy_intent"] = {"600519.SH": "new"}
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "stop_loss"): self._entry()}
+        mod._STATE["sell_obs_day"] = self.day
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0)
+        self.assertIn("SELL_OBS_SNAP v=2 ", buf.getvalue())
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 1)
+        # b= last_at/rounds drift inside 120s is coalesced (risk key unchanged).
+        mod._STATE["buy_seen"]["600519.SH"] = [self.t0, self.t0 + 60.0]
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 60.0)
+        self.assertEqual(buf2.getvalue(), "")
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 1)
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_throttled_total"], 1)
+        self.assertEqual(mod._STATE["sell_obs_snap_at"], self.t0)
+        # low/rounds drift on e= also stays inside the 120s merge window.
+        entry = mod._STATE["sell_obs"][(self.day, "002212.SZ", "stop_loss")]
+        entry["low"] = 6.80
+        entry["rounds"] = 5
+        buf3 = io.StringIO()
+        with redirect_stdout(buf3):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 61.0)
+        self.assertEqual(buf3.getvalue(), "")
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 1)
+        # at 120s the regular snapshot is emitted with the updated progress.
+        buf4 = io.StringIO()
+        with redirect_stdout(buf4):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 120.0)
+        body4 = self._reassemble_output(buf4.getvalue())
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 2)
+        self.assertIn("b=600519.SH|", body4)
+        self.assertIn("|5|6.8|", body4)
+        # risk structure change bypasses at >=5s.
+        mod._STATE["sell_obs"][(self.day, "000001.SZ", "reduce")] = \
+            self._entry(why="pending")
+        buf5 = io.StringIO()
+        with redirect_stdout(buf5):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 125.0)
+        body5 = self._reassemble_output(buf5.getvalue())
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 3)
+        self.assertIn("e=reduce|000001.SZ|", body5)
+        # another risk change 2s later is throttled, then sent at +5s.
+        mod._STATE["sell_obs"][(self.day, "000001.SZ", "reduce")]["why"] = "rebound"
+        buf6 = io.StringIO()
+        with redirect_stdout(buf6):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 127.0)
+        self.assertEqual(buf6.getvalue(), "")
+        buf7 = io.StringIO()
+        with redirect_stdout(buf7):
+            mod._sell_obs_snapshot_emit(self.day, self.t0 + 130.0)
+        body7 = self._reassemble_output(buf7.getvalue())
+        self.assertEqual(
+            mod._STATE["sell_obs_counters"]["sell_obs_emit_total"], 4)
+        self.assertIn("|rebound", body7)
+
+    def test_fragmented_long_v2_roundtrips_parse_and_restore(self):
+        """v2 长快照分片发射 → 重组解析 → 跨热更恢复 sell_obs 与 buy_seen。"""
+        mod.PARAMS["buy_confirm_monotonic_enabled"] = True
+        for i in range(1, 41):
+            sym = self._sym(i)
+            mod._STATE["buy_seen"][sym] = [self.t0, self.t0 + 60.0, self.t0 + 120.0]
+            mod._STATE["buy_intent"][sym] = "new"
+        mod._STATE["buy_seen_day"] = self.day
+        mod._STATE["sell_obs"] = {
+            (self.day, "002212.SZ", "stop_loss"): self._entry()}
+        mod._STATE["sell_obs_day"] = self.day
+        body = mod._sell_obs_snapshot_encode(self.day, self.t0)
+        self.assertGreater(len(body), mod._SELL_OBS_SNAP_CHUNK_MAX_CHARS)
+        self.assertLessEqual(len(body), mod._SELL_OBS_SNAP_EMIT_MAX_CHARS)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod._sell_obs_snapshot_emit(self.day, self.t0)
+        out = buf.getvalue()
+        for ln in out.splitlines():
+            payload = ln[len("[local_strategy] "):] if ln.startswith("[local_strategy] ") else ln
+            self.assertLessEqual(len(payload), mod._SELL_OBS_SNAP_CHUNK_MAX_CHARS, ln)
+        reassembled = self._reassemble_output(out)
+        self.assertEqual(reassembled, body)
+        doc = self._parse_line(reassembled)
+        self.assertGreater(doc["more"], 0)
+        self.assertGreater(len(doc["buys"]), 0)
+        self.assertEqual(len(doc["entries"]), 1)
+        positions = {"002212.SZ": {"qty": 100.0}}
+        mod._STATE["sell_obs"] = {}
+        mod._STATE["buy_seen"] = {}
+        mod.PARAMS["sell_obs_snapshot"] = reassembled
+        mod._STATE["sell_obs_restore_day"] = ""
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            mod._sell_obs_restore(self.day, self.t0 + 10.0, positions)
+        self.assertEqual(len(mod._STATE["sell_obs"]), 1)
+        self.assertEqual(len(mod._STATE["buy_seen"]), len(doc["buys"]))
+        self.assertIn("sell_obs_restore ok=1", buf2.getvalue())
 
 
 if __name__ == "__main__":

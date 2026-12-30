@@ -2,6 +2,7 @@
 #
 # 只验证热更 loader 的 fail-closed 与上行事件/cursor 契约；不连生产、不写密钥。
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -212,6 +213,111 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         self.assertEqual(events, [])
         client.run_once(types=["sell_obs_snapshot"])
         self.assertFalse(os.path.exists(cursor), "异常不得推进 cursor")
+
+    # ---- SELL-OBS-SNAPFIX 2026-12-30：SOBF 分片重组 ----
+    def _frag_lines(self, body, day=DAY, at=int(FIXED), chunk=72):
+        ident = hashlib.sha256(body.encode("ascii")).hexdigest()[:8]
+        chunks = [body[i:i + chunk] for i in range(0, len(body), chunk)]
+        n = len(chunks)
+        return ["[local_strategy] SOBF %s %s %s %d/%d %s" % (
+            day, at, ident, idx, n, piece)
+            for idx, piece in enumerate(chunks, 1)]
+
+    def _long_snap(self, at=int(FIXED), extra="300489.SZ"):
+        return ("SELL_OBS_SNAP v=2 day=%s at=%d n=3 "
+                "e=stop_loss|%s|1000.0|2|9.0|9.5|1000.0|pending "
+                "e=reduce|600519.SH|1000.0|2|9.0|9.5|1000.0|pending "
+                "b=%s|1000.0|1060.0|2|new" % (DAY, at, extra, extra))
+
+    def test_uplink_reassembles_sobf_group(self):
+        """云端上行把连续 SOBF 分片重组为一条完整快照事件。"""
+        body = self._long_snap()
+        self.assertGreater(len(body), 112)
+        frags = self._frag_lines(body)
+        log_text = "garbage\n" + "\n".join(frags) + "\nnext line\n"
+        log, client, cursor = self._make_uplink_root(log_text, lambda *a: 200)
+        events = client.build_events(types=["sell_obs_snapshot"])
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(set(event.keys()),
+                         {"type", "user_id", "day", "at", "strategy_version", "snapshot"})
+        self.assertEqual(event["snapshot"], body)
+        self.assertEqual(event["day"], DAY)
+        self.assertEqual(event["strategy_version"], "vtest")
+        client.run_once(types=["sell_obs_snapshot"])
+        self.assertTrue(os.path.exists(cursor))
+        state = json.load(open(cursor, encoding="utf-8"))
+        self.assertEqual(state["offset"], os.path.getsize(log))
+
+    def test_uplink_last_complete_candidate_wins(self):
+        old_body = self._long_snap(extra="000001.SZ")
+        direct = SNAP
+        new_body = self._long_snap(at=int(FIXED) + 5, extra="600519.SH")
+        log_text = ("\n".join(self._frag_lines(old_body)) + "\n" +
+                    "[local_strategy] " + direct + "\n" +
+                    "\n".join(self._frag_lines(new_body, at=int(FIXED) + 5)) +
+                    "\nnext\n")
+        log, client, cursor = self._make_uplink_root(log_text, lambda *a: 200)
+        events = client.build_events(types=["sell_obs_snapshot"])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["snapshot"], new_body)
+        # direct after complete group is later and wins.
+        log_text2 = ("\n".join(self._frag_lines(old_body)) + "\n" +
+                     "[local_strategy] " + direct + "\ntrailing\n")
+        log2, client2, _c2 = self._make_uplink_root(log_text2, lambda *a: 200)
+        events2 = client2.build_events(types=["sell_obs_snapshot"])
+        self.assertEqual(len(events2), 1)
+        self.assertEqual(events2[0]["snapshot"], direct)
+
+    def test_uplink_drops_malformed_or_incomplete_groups(self):
+        """缺片/重复/错哈希/交错/非 ASCII 等畸形分片组一律丢弃并推进游标。"""
+        body = self._long_snap()
+        good = self._frag_lines(body)
+        self.assertGreater(len(good), 2)
+        bad_cases = {
+            "missing_chunk": good[:1] + good[2:],
+            "duplicate_chunk": [good[0]] + [good[0]] + good[1:],
+            "bad_id": [ln.replace(
+                hashlib.sha256(body.encode("ascii")).hexdigest()[:8], "zzzzzzzz", 1)
+                for ln in good],
+            "wrong_hash": [ln.replace(
+                hashlib.sha256(body.encode("ascii")).hexdigest()[:8], "deadbeef", 1)
+                for ln in good],
+            "bad_data_len": [good[0][:-1] + "A" * 100] + good[1:],
+            "bad_prefix": self._frag_lines(
+                body.replace("SELL_OBS_SNAP v=2 ", "SELL_OBS_XXX v=2 ", 1)),
+            "interleaved": ([good[0], good[0].replace("1/", "1/", 1)] +
+                            good[1:]),
+            "empty": [],
+            "non_ascii": [good[0][:20] + "\x80" + good[0][21:]] + good[1:],
+        }
+        # 两组分片交错（A1 B1 A2 B2…）必须整体拒绝，不能拼错快照。
+        other = self._long_snap(extra="600519.SH")
+        other_frags = self._frag_lines(other)
+        interleaved = []
+        for i in range(max(len(good), len(other_frags))):
+            if i < len(good):
+                interleaved.append(good[i])
+            if i < len(other_frags):
+                interleaved.append(other_frags[i])
+        bad_cases["interleaved_groups"] = interleaved
+        for name, lines in bad_cases.items():
+            log_text = "garbage\n" + "\n".join(lines) + ("\n" if lines else "") + "next\n"
+            log, client, cursor = self._make_uplink_root(log_text, lambda *a: 200)
+            events = client.build_events(types=["sell_obs_snapshot"])
+            self.assertEqual(events, [], name)
+            client.run_once(types=["sell_obs_snapshot"])
+            self.assertTrue(os.path.exists(cursor), name)
+
+    def test_uplink_complete_group_survives_incomplete_tail(self):
+        body = self._long_snap()
+        good = self._frag_lines(body)
+        tail = good[:1]
+        log_text = "\n".join(good) + "\n" + "\n".join(tail) + "\ntrailing\n"
+        log, client, cursor = self._make_uplink_root(log_text, lambda *a: 200)
+        events = client.build_events(types=["sell_obs_snapshot"])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["snapshot"], body)
 
     def test_uplink_cursor_not_advanced_on_retry_and_advanced_on_sent(self):
         log_text = "garbage\n[local_strategy] " + SNAP + "\nnext\n"

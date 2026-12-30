@@ -147,7 +147,47 @@ func holdingCodes(db *store.DB) []string {
 	return codes
 }
 
+// closedDaysFromTradeCal 读取 trade_cal 中 is_open=0 的非开市日（含周末；data.SetClosedDays 兼容）。
+// 只读查询；trade_cal 缺失/为空/报错由调用方打告警并保持周末口径兜底（缺表 fail-open）。
+func closedDaysFromTradeCal(db *store.DB) ([]string, error) {
+	if db == nil {
+		return nil, fmt.Errorf("nil db")
+	}
+	rows, err := db.QueryRows("SELECT cal_date FROM trade_cal WHERE is_open = 0 ORDER BY cal_date")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		var raw string
+		switch v := row["cal_date"].(type) {
+		case string:
+			raw = v
+		case []byte:
+			raw = string(v)
+		default:
+			continue
+		}
+		raw = strings.TrimSpace(raw)
+		if len(raw) != 8 {
+			continue
+		}
+		digits := true
+		for _, r := range raw {
+			if r < '0' || r > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			out = append(out, raw)
+		}
+	}
+	return out, nil
+}
+
 // prevTradingDays 返回 day 之前（不含 day）最多 n 个交易日（新到旧）。
+// 依赖 main 在 BuildNeed 前把 trade_cal 休市日注入 data.SetClosedDays（未注入时按周末口径兜底）。
 func prevTradingDays(day string, n int) []string {
 	if n <= 0 {
 		return nil
@@ -299,6 +339,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "export_daily_bars_need: open db: %v\n", err)
 		os.Exit(1)
+	}
+	closedDays, cerr := closedDaysFromTradeCal(db)
+	if cerr != nil || len(closedDays) == 0 {
+		fmt.Fprintf(os.Stderr, "DAILY_BARS_NEED_CAL_MISSING err=%v closed=0 fallback=weekend\n", cerr)
+	} else {
+		data.SetClosedDays(closedDays)
 	}
 	var holdingsDB *store.DB
 	if holdingsPath != "" && filepath.Clean(holdingsPath) != filepath.Clean(dbPath) {
