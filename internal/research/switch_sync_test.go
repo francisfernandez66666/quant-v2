@@ -24,6 +24,12 @@ type switchSyncFixture struct {
 // newSwitchSyncFixture 构造带两白名单 UID 账号与 config.json 的测试夹具。
 func newSwitchSyncFixture(t *testing.T, withBoxKey, qmtEnabled bool) *switchSyncFixture {
 	t.Helper()
+	return newSwitchSyncFixtureWithConfig(t, withBoxKey, qmtEnabled, `{"rules":{"research":{"auto_switch_enabled":true}}}`)
+}
+
+// newSwitchSyncFixtureWithConfig 允许指定 config.json 内容（用于缺键默认开/显式 false 锁）。
+func newSwitchSyncFixtureWithConfig(t *testing.T, withBoxKey, qmtEnabled bool, configJSON string) *switchSyncFixture {
+	t.Helper()
 	dir := t.TempDir()
 	authDoc := map[string]any{
 		"users": []map[string]any{
@@ -40,8 +46,7 @@ func newSwitchSyncFixture(t *testing.T, withBoxKey, qmtEnabled bool) *switchSync
 	if err := au.Init(); err != nil {
 		t.Fatalf("auth.Init: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.json"),
-		[]byte(`{"rules":{"research":{"auto_switch_enabled":true}}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(configJSON), 0o600); err != nil {
 		t.Fatalf("写 config.json: %v", err)
 	}
 	cfg := config.NewManager(filepath.Join(dir, "config.json"))
@@ -144,6 +149,66 @@ func TestResearchApprovedSwitchSync(t *testing.T) {
 		raw, err := os.ReadFile(switchSyncQueuePath(f.dir, SwitchSyncAdminUID))
 		if err != nil || !strings.Contains(string(raw), "fac_9") {
 			t.Fatalf("写窗口外队列应保留: %v %s", err, raw)
+		}
+	})
+	t.Run("default_on_missing_key", func(t *testing.T) {
+		f := newSwitchSyncFixtureWithConfig(t, true, true, `{"rules":{"research":{}}}`)
+		if !f.cfg.Get().Research.AutoSwitchOn() {
+			t.Fatal("缺键 auto_switch_enabled 必须默认开")
+		}
+		for _, uid := range []string{SwitchSyncAdminUID, SwitchSyncFacaiUID} {
+			if err := EnqueueSwitchSync(f.dir, uid, "fac_9", "auto_adjudicate"); err != nil {
+				t.Fatalf("enqueue: %v", err)
+			}
+		}
+		known := func(string) bool { return true }
+		inside := time.Date(2026, 12, 28, 15, 30, 0, 0, cntime.Loc)
+		if err := ConsumeSwitchSyncAt(f.cfg, f.auth, f.dir, known, inside); err != nil {
+			t.Fatalf("consume inside: %v", err)
+		}
+		for _, uid := range []string{SwitchSyncAdminUID, SwitchSyncFacaiUID} {
+			own, _ := f.cfg.StoredQMTConfigFor(uid)
+			found := false
+			for _, s := range own.Strategies {
+				if s == "fac_9" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("缺键默认开时账号 %s 应消费队列并追加 fac_9: %v", uid, own.Strategies)
+			}
+			raw, _ := os.ReadFile(switchSyncQueuePath(f.dir, uid))
+			if strings.Contains(string(raw), "fac_9") {
+				t.Fatalf("缺键默认开消费成功后队列应清空: %s", raw)
+			}
+		}
+	})
+	t.Run("explicit_false_no_consume", func(t *testing.T) {
+		f := newSwitchSyncFixtureWithConfig(t, true, true, `{"rules":{"research":{"auto_switch_enabled":false}}}`)
+		if f.cfg.Get().Research.AutoSwitchOn() {
+			t.Fatal("显式 auto_switch_enabled=false 必须关闭")
+		}
+		for _, uid := range []string{SwitchSyncAdminUID, SwitchSyncFacaiUID} {
+			if err := EnqueueSwitchSync(f.dir, uid, "fac_9", "auto_adjudicate"); err != nil {
+				t.Fatalf("enqueue: %v", err)
+			}
+		}
+		known := func(string) bool { return true }
+		inside := time.Date(2026, 12, 28, 15, 30, 0, 0, cntime.Loc)
+		if err := ConsumeSwitchSyncAt(f.cfg, f.auth, f.dir, known, inside); err != nil {
+			t.Fatalf("consume inside: %v", err)
+		}
+		for _, uid := range []string{SwitchSyncAdminUID, SwitchSyncFacaiUID} {
+			own, _ := f.cfg.StoredQMTConfigFor(uid)
+			for _, s := range own.Strategies {
+				if s == "fac_9" {
+					t.Fatalf("显式关闭时账号 %s 不得追加 fac_9: %v", uid, own.Strategies)
+				}
+			}
+			raw, err := os.ReadFile(switchSyncQueuePath(f.dir, uid))
+			if err != nil || !strings.Contains(string(raw), "fac_9") {
+				t.Fatalf("显式关闭时队列必须保留: %v %s", err, raw)
+			}
 		}
 	})
 	t.Run("pending_queue", func(t *testing.T) {

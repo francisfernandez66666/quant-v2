@@ -8,8 +8,8 @@
 // 设计要点（§5.17）：
 //  1. 启动前置：RefreshAdjBasis → 当前数据版本最新一条 source='formal', scope='full'
 //     审计必须 verdict='ok' 且 shadow_status IN ('ok','unavailable')，否则整批中止；
-//  2. 规则开关 rules.research.auto_adjudicate_enabled 代码默认 false：正式执行要求为 true，
-//     --dry-run 只读预览允许在开关关闭时运行（不写库/不写文件）；
+//  2. 规则开关 rules.research.auto_adjudicate_enabled 缺省开、显式 false 关（2026-12-30 owner 裁决）：
+//     正式执行要求生效值为 true；--dry-run 只读预览允许在显式关闭时运行（不写库/不写文件）；
 //  3. 符号判据唯一入口 research.AutoDecisionForExcess（B4 主指标 avg_excess）；
 //  4. 审批副作用走统一 research.DecideCandidate（不复制 Apply 逻辑）；
 //  5. 幂等：同一 (batch, candidate, adj_basis, data_version) 已有成功留档 → 跳过；
@@ -272,9 +272,9 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 	// 规则开关：仅正式执行强制要求 true；--dry-run 只读预览允许关闭时先审阅。
 	cfgPath := filepath.Join(dataDir, "config.json")
 	rules := config.NewManager(cfgPath).Get()
-	enabled := rules != nil && rules.Research.AutoAdjudicateEnabled
+	enabled := rules != nil && rules.Research.AutoAdjudicateOn()
 	if !opts.DryRun && !enabled {
-		err := fmt.Errorf("auto_adjudicate_enabled=false（%s），正式自动审批已阻断（先 --dry-run 审阅并显式开启开关）", cfgPath)
+		err := fmt.Errorf("auto_adjudicate_enabled=false（%s），正式自动审批已被显式关闭阻断（先 --dry-run 审阅，必要时删掉 false 或改回 true）", cfgPath)
 		log.Printf("§AUTO-ADJUDICATE-FAIL 整批中止: %v", err)
 		return nil, err
 	}
@@ -492,9 +492,9 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 			item.Error = rerr.Error()
 			sum.Errors++
 		}
-		// §APPROVED-SWITCH-AUTOBAKE（§446）：审批通过且 auto_switch_enabled=true 时，
+		// §APPROVED-SWITCH-AUTOBAKE（§446）：审批通过且 auto_switch_enabled 生效（缺省开）时，
 		// CLI 仅写两账号待同步队列（server 单写者消费），绝不直接改 auth.json。
-		if planned == "approve" && rules != nil && rules.Research.AutoSwitchEnabled {
+		if planned == "approve" && rules != nil && rules.Research.AutoSwitchOn() {
 			for _, uid := range research.SwitchSyncUIDs {
 				if qerr := research.EnqueueSwitchSync(dataDir, uid, candidateSwitchRuleID(&c), "auto_adjudicate"); qerr != nil {
 					log.Printf("§APPROVED-SWITCH-AUTOBAKE 入队失败 uid=%s 候选 #%d: %v", uid, c.ID, qerr)

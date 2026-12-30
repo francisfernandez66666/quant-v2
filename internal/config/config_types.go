@@ -193,15 +193,18 @@ type ResearchConfig struct {
 	// English: the raw pointer field is *Config-suffixed because the normalized accessor keeps the plain
 	// concept name; the JSON key (and thus every existing config file) is unchanged.
 	StaleAdjBasisActionConfig *string `json:"stale_adj_basis_action,omitempty"`
-	// AutoAdjudicateEnabled §5.17 自动审批总开关（JSON 键 auto_adjudicate_enabled，零值 false）：
+	// AutoAdjudicateEnabled §5.17 自动审批总开关（JSON 键 auto_adjudicate_enabled，缺省开、显式 false 关）：
 	// 仅 cmd/research auto-adjudicate 读取；HTTP 人工审批永远可用，不受本开关控制。
-	// 缺省/空配置必须为 false；只有 owner 确认 dry-run 与演练后由运维显式打开。
-	// English: auto-approval master switch (default false); only the CLI reads it, manual HTTP is unaffected.
-	AutoAdjudicateEnabled bool `json:"auto_adjudicate_enabled"`
+	// 2026-12-30 owner 裁决改为默认开启：用 *bool + AutoAdjudicateOn() 实现缺键=开、显式 false=关
+	// （回滚只需在 config.json 显式写 false，不必回退发版）。
+	// English: auto-approval master switch (default ON via nil pointer; explicit false disables);
+	// only the CLI reads it, manual HTTP approval is unaffected.
+	AutoAdjudicateEnabled *bool `json:"auto_adjudicate_enabled,omitempty"`
 	// AutoSwitchEnabled §446 自动审批通过后自动刷两账号战法开关的二级开关（JSON 键 auto_switch_enabled，
-	// 零值 false）：必须与 auto_adjudicate_enabled 同时为 true 才会入队并消费；
-	// 任一为 false 都保持纯人工路径。English: secondary switch for approved-rule auto switch sync (default false).
-	AutoSwitchEnabled bool `json:"auto_switch_enabled"`
+	// 缺省开、显式 false 关）：控制 CLI 入队、server 队列消费与人工审批后的自动追加开关；
+	// 显式 false 时保持纯人工路径。English: secondary switch for approved-rule auto switch sync (default ON;
+	// explicit false disables).
+	AutoSwitchEnabled *bool `json:"auto_switch_enabled,omitempty"`
 }
 
 // StaleAdjBasisOrDefault 归一化 rules.research.stale_adj_basis_action 的取值。
@@ -222,6 +225,15 @@ func (r ResearchConfig) StaleAdjBasisOrDefault() string {
 		return "shadow"
 	}
 }
+
+// AutoAdjudicateOn §5.17 自动审批开关生效值（缺键/零值=开，显式 false=关）。
+// 与行情默认开开关共用 feedOn 语义，避免各处重复解释 nil/false。
+// English: effective auto-approval switch; absent/nil means ON, explicit false disables.
+func (r ResearchConfig) AutoAdjudicateOn() bool { return feedOn(r.AutoAdjudicateEnabled) }
+
+// AutoSwitchOn §446 自动开关同步生效值（缺键/零值=开，显式 false=关）。
+// English: effective auto-switch sync switch; absent/nil means ON, explicit false disables.
+func (r ResearchConfig) AutoSwitchOn() bool { return feedOn(r.AutoSwitchEnabled) }
 
 // AppReleaseConfig §APPVER 2026-09-22 C批：APK 版本发布单，经公开端点
 // GET /api/app/version 暴露给原生壳做登录前强制更新检查。

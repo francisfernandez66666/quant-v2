@@ -13,6 +13,112 @@ import (
 	"quant-trading-v2/internal/store"
 )
 
+// autoAdjQueueContains 读取账号待同步开关队列并判断是否含指定规则 ID。
+func autoAdjQueueContains(t *testing.T, dataDir, uid, ruleID string) bool {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dataDir, "accounts", uid, "pending_switch_sync.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false
+		}
+		t.Fatalf("读取队列失败 uid=%s: %v", uid, err)
+	}
+	var entries []struct {
+		RuleID string `json:"rule_id"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatalf("解析队列失败 uid=%s: %v raw=%s", uid, err, raw)
+	}
+	for _, e := range entries {
+		if e.RuleID == ruleID {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAutoAdjudicateDefaultOnAndAutoSwitchEnqueue §ADJ-OPS：两开关缺键默认开启——
+// 缺键 config.json 正式自动审批直接生效并按默认开的 auto_switch 入队两账号；
+// 显式 auto_switch_enabled=false 时审批照常但绝不入队；显式 auto_adjudicate_enabled=false 仍阻断。
+func TestAutoAdjudicateDefaultOnAndAutoSwitchEnqueue(t *testing.T) {
+	cases := []struct {
+		name        string
+		config      string
+		wantApprove bool
+		wantQueue   bool
+	}{
+		{
+			name:        "missing_keys_default_on",
+			config:      `{"rules":{"research":{}}}`,
+			wantApprove: true,
+			wantQueue:   true,
+		},
+		{
+			name:        "explicit_auto_switch_false",
+			config:      `{"rules":{"research":{"auto_switch_enabled":false}}}`,
+			wantApprove: true,
+			wantQueue:   false,
+		},
+		{
+			name:        "explicit_auto_adjudicate_false_blocks",
+			config:      `{"rules":{"research":{"auto_adjudicate_enabled":false}}}`,
+			wantApprove: false,
+			wantQueue:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := seedAutoAdjFixture(t, true, "ok", "ok")
+			if err := os.WriteFile(filepath.Join(f.dir, "config.json"), []byte(tc.config), 0o600); err != nil {
+				t.Fatalf("重写 config.json: %v", err)
+			}
+			id := f.seedProofCandidate(t, "factor", 0.02, "batch-default")
+			sum, err := runAutoAdjudicate(f.db, autoAdjudicateOptions{BatchID: "batch-default", DataDir: f.dir})
+			if !tc.wantApprove {
+				if err == nil {
+					t.Fatalf("显式关闭自动审批时正式执行必须阻断: %+v", sum)
+				}
+				if c, _ := f.db.CandidateByID(id); c.Status != store.CandProposed {
+					t.Fatalf("被阻断时不得推进候选: %+v", c)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("缺省开时正式执行应成功: %v", err)
+				}
+				if sum.Applied != 1 {
+					t.Fatalf("应自动通过 1 条: %+v", sum)
+				}
+				if c, _ := f.db.CandidateByID(id); c.Status != store.CandApplied || c.AutoDecision != store.CandAutoApproved {
+					t.Fatalf("候选未自动通过: %+v", c)
+				}
+			}
+			ruleID := "fac_" + itoaAutoAdj(id)
+			for _, uid := range research.SwitchSyncUIDs {
+				got := autoAdjQueueContains(t, f.dir, uid, ruleID)
+				if got != tc.wantQueue {
+					t.Fatalf("uid=%s 队列含 %s=%v 期望 %v", uid, ruleID, got, tc.wantQueue)
+				}
+			}
+		})
+	}
+}
+
+// itoaAutoAdj 局部 int64 十进制小助手（避免引入额外依赖）。
+func itoaAutoAdj(v int64) string {
+	if v == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	n := v
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
 // autoAdjFixture 自动审批测试夹具：临时数据目录 + 已开库 + 当前口径/正式审计。
 type autoAdjFixture struct {
 	dir     string

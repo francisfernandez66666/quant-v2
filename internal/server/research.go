@@ -667,7 +667,7 @@ func (s *Server) applyCandidateAction(id int64, action string, payload candidate
 		if derr != nil {
 			return res, derr
 		}
-		// §APPROVED-SWITCH-AUTOBAKE（§446）：人工审批通过（非 shadow）且 auto_switch_enabled=true 时
+		// §APPROVED-SWITCH-AUTOBAKE（§446）：人工审批通过（非 shadow）且 auto_switch_enabled 生效（缺省开）时
 		// 由 server 单写者把 fac_/pat_ 追加进 admin/facai2026 白名单并排重烘。
 		if action == "approve" && payload.RuleArm != "shadow" &&
 			(dr.NewStatus == store.CandApproved || dr.NewStatus == store.CandApplied) {
@@ -1090,14 +1090,14 @@ func candidateResearchRuleID(c *store.Candidate) string {
 	return ""
 }
 
-// syncApprovedRuleToAccounts §446：两开关均开时才自动追加开关；server 单写者调 ApplyStrategyAppend。
-// 开关关或非白名单类型直接返回，不发生任何写盘。
+// syncApprovedRuleToAccounts §446：auto_switch_enabled 生效（缺省开，显式 false 关）时自动追加开关；
+// server 单写者调 ApplyStrategyAppend。开关关或非白名单类型直接返回，不发生任何写盘。
 func (s *Server) syncApprovedRuleToAccounts(c *store.Candidate, actor string) {
 	if s == nil || s.cfg == nil || s.auth == nil || c == nil {
 		return
 	}
 	rules := s.cfg.Get()
-	if rules == nil || !rules.Research.AutoSwitchEnabled {
+	if rules == nil || !rules.Research.AutoSwitchOn() {
 		return
 	}
 	ruleID := candidateResearchRuleID(c)

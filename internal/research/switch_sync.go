@@ -8,8 +8,8 @@
 //   - 仅两个白名单账号（admin/facai2026）参与，第三 UID 一律拒绝；
 //   - 写窗口北京时间 15:05–17:10，窗口外保留队列不动；单批最多 20 条，失败重试上限 5 后
 //     转 dead-letter 文件；
-//   - 两开关 auto_adjudicate_enabled / auto_switch_enabled 均默认 false，仅同时开启时
-//     CLI 才会入队、server 才会消费。
+//   - 两开关 auto_adjudicate_enabled / auto_switch_enabled 缺省开、显式 false 关
+//     （2026-12-30 owner 裁决）；分别控制自动审批正式执行与开关自动入队/消费。
 //
 // English: single-writer switch-sync bridge for approved factor/pattern rules.
 package research
@@ -282,7 +282,7 @@ func WithdrawApprovedSwitch(cfg *config.Manager, au *auth.Manager, target, ruleI
 }
 
 // ConsumeSwitchSync 周期消费者：先消费 G7 退役撤开关队列，再按当前北京时间判定窗口后
-// 消费两账号待同步队列。写窗口外保留队列；auto_switch_enabled=false 时不消费。
+// 消费两账号待同步队列。写窗口外保留队列；auto_switch_enabled 显式 false 时不消费（缺省开）。
 func ConsumeSwitchSync(cfg *config.Manager, au *auth.Manager, dataDir string, known func(string) bool) error {
 	return ConsumeSwitchSyncAt(cfg, au, dataDir, known, cntime.Now())
 }
@@ -296,7 +296,7 @@ func ConsumeSwitchSyncAt(cfg *config.Manager, au *auth.Manager, dataDir string, 
 		dataDir = au.DataDir()
 	}
 	rules := cfg.Get()
-	if rules == nil || !rules.Research.AutoSwitchEnabled {
+	if rules == nil || !rules.Research.AutoSwitchOn() {
 		return nil
 	}
 	// G7 退役撤开关：安全优先不受写窗口限制（先撤后烘）。

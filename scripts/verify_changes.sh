@@ -51858,8 +51858,24 @@ grep -qF 'manual_decided_at' internal/research/approval.go || f429 "自动裁决
 grep -qF 'dry-run' cmd/research/auto_adjudicate.go || f429 "缺 --dry-run"
 SW_HITS429=$(grep -nE 'auto_adjudicate_enabled|AutoAdjudicateEnabled' internal/research/approval.go | grep -v '^[0-9]*:[[:space:]]*//' || true)
 if grep_q '.' SW_HITS429; then f429 "人工审批路径不应受自动审批开关控制"; fi
-SW_DEF_HITS429=$(grep -nE 'auto_adjudicate_enabled[^=]*=[[:space:]]*true|AutoAdjudicateEnabled:[[:space:]]*true' internal/config/config_types.go | grep -v ':[[:space:]]*//' || true)
-if grep_q '.' SW_DEF_HITS429; then f429 "auto_adjudicate_enabled 代码默认必须为 false"; fi
+PY429_SW=$(python3 - <<'PY'
+from pathlib import Path
+cfg = Path("internal/config/config_types.go").read_text(encoding="utf-8")
+for tok in (
+    'AutoAdjudicateEnabled *bool `json:"auto_adjudicate_enabled,omitempty"`',
+    'AutoSwitchEnabled *bool `json:"auto_switch_enabled,omitempty"`',
+    'func (r ResearchConfig) AutoAdjudicateOn() bool { return feedOn(r.AutoAdjudicateEnabled) }',
+    'func (r ResearchConfig) AutoSwitchOn() bool { return feedOn(r.AutoSwitchEnabled) }',
+    'func feedOn(v *bool) bool { return v == nil || *v }',
+):
+    assert tok in cfg, "missing default-on token: " + tok
+print("SW_DEFAULT_ON429=1")
+PY
+) || f429 "SW_DEFAULT_ON429 解析异常"
+grep_q 'SW_DEFAULT_ON429=1' PY429_SW F || f429 "双开关缺省开真源锁失败（须 *bool/omitempty + feedOn 缺键=开）"
+N429_CFG=$(go test ./internal/config -list '^TestResearchAutoSwitches' 2>&1 | grep -c '^Test' || true)
+[ "${N429_CFG:-0}" -ge 2 ] || f429 "自动审批/自动开关缺省开配置用例缺失（-list 计数=${N429_CFG:-0}）"
+gate_go_session ./internal/config '^TestResearchAutoSwitches' 2 || f429 "自动审批/自动开关缺省开配置测试失败"
 grep -qF '自动通过（B4' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx >/dev/null 2>&1 || grep -qF '自动通过' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx web/src/components/*.jsx >/dev/null 2>&1 || f429 "前端缺自动裁决徽标"
 grep -qF "'自动驳回" web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx web/src/components/*.jsx >/dev/null 2>&1 || grep -qF '自动驳回' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx web/src/components/*.jsx >/dev/null 2>&1 || f429 "前端缺自动驳回徽标"
 grep -qF '审批并应用' web/src/pages/ResearchPanels.jsx web/src/pages/Research.jsx >/dev/null 2>&1 || grep -qF '审批并应用' web/src/pages/Research.jsx web/src/pages/*.jsx >/dev/null 2>&1 || f429 "人工审批按钮被删除（必须保留）"
@@ -53031,7 +53047,7 @@ echo "ok - §445 §NONFACTOR-CORE-METRIC 锁通过（累计判定点 ${CNT445}�
 echo ""
 
 # ── 446. §APPROVED-SWITCH-AUTOBAKE（审批通过 → server 单写者刷两账号开关 → 自动排烘）──
-echo "==> 446 §APPROVED-SWITCH-AUTOBAKE（admin/facai2026 白名单 / 队列单写者 / pattern 执行层 arm / 双开关默认关）..."
+echo "==> 446 §APPROVED-SWITCH-AUTOBAKE（admin/facai2026 白名单 / 队列单写者 / pattern 执行层 arm / 双开关缺省开显式 false 关）..."
 CNT446=0
 B446_FAILED=0
 fail446() {
@@ -53072,7 +53088,13 @@ hr = Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 pat_sel = hr.split("pat_sel = []", 1)[1].split("\n    live = {}", 1)[0]
 assert '"rule_arm"' in pat_sel, "F2b rebuild_snapshots pat_sel missing rule_arm"
 cfg = Path("internal/config/config_types.go").read_text(encoding="utf-8")
-assert "auto_switch_enabled=true" not in cfg, "F3 default-on forbidden"
+for tok in (
+    'AutoAdjudicateEnabled *bool `json:"auto_adjudicate_enabled,omitempty"`',
+    'AutoSwitchEnabled *bool `json:"auto_switch_enabled,omitempty"`',
+    'func (r ResearchConfig) AutoAdjudicateOn() bool { return feedOn(r.AutoAdjudicateEnabled) }',
+    'func (r ResearchConfig) AutoSwitchOn() bool { return feedOn(r.AutoSwitchEnabled) }',
+):
+    assert tok in cfg, "F3 default-on pointer/feedOn missing: " + tok
 approval = Path("internal/research/approval.go").read_text(encoding="utf-8")
 assert "auto_switch_enabled" not in approval and "auto_adjudicate_enabled" not in approval, "F3 approval switch leak"
 print("SWITCH440_OK=1")
@@ -53080,10 +53102,12 @@ PY
 ) || fail446 "§446 F2/F2b/F3 接线解析异常"
 grep_q 'SWITCH440_OK=1' PY446_W F || fail446 "§446 F2/F2b/F3 失败：${PY446_W}"
 CNT446=$((CNT446 + 1))
-N446_GO=$(TZ=UTC go test ./internal/research ./internal/server -list '^TestResearchApprovedSwitchSync$' 2>&1 | grep -c '^Test' || true)
-[ "${N446_GO:-0}" = "1" ] || fail446 "§446 F4 用例不存在"
-TZ=UTC go test -count=1 ./internal/research ./internal/server -run '^TestResearchApprovedSwitchSync$' >/tmp/b446_go.log 2>&1 \
-  || { tail -30 /tmp/b446_go.log; fail446 "§446 F4 行为测试红"; }
+N446_GO=$(TZ=UTC go test ./internal/research ./internal/server ./internal/config \
+  -list '^(TestResearchApprovedSwitchSync|TestServerManualApproveAutoSwitchDefaultOn|TestResearchAutoSwitchesDefaultOn|TestResearchAutoSwitchesLoadSaveRoundTrip)$' 2>&1 | grep -c '^Test' || true)
+[ "${N446_GO:-0}" -ge 4 ] || fail446 "§446 F4 用例不存在（-list 计数=${N446_GO:-0}）"
+gate_go_session ./internal/research '^TestResearchApprovedSwitchSync$' 1 -v || fail446 "§446 F4 switch_sync 行为测试红"
+gate_go_session ./internal/server '^TestServerManualApproveAutoSwitchDefaultOn$' 1 || fail446 "§446 F4 server 自动开关行为测试红"
+gate_go_session ./internal/config '^TestResearchAutoSwitches' 2 || fail446 "§446 F4 双开关缺省开配置测试红"
 CNT446=$((CNT446 + 1))
 OUT446_D=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail446 "§446 F5 derive --check 非零"
 for tok in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0 none' 'DERIVE_CHANGED_TOTAL=0' 'orphan=0' 'keys_missing_in_file=0'; do
