@@ -1,0 +1,26 @@
+# §TQ-MTE-CONTROL（2026-12-30）：隔离密封 OOS runner unit。
+# 独立 User/Group quant-sealed（不得加入 quant group）；只读冻结快照、只写隔离
+# inbox/outbox/ledger；PrivateNetwork + AF_UNIX 唯一出口；部署与验收见
+# docs/DEPLOY_GZ_UBUNTU_20261107.md 与 verify_deploy_guangzhou_linux.sh sealed_runner_isolated。
+[Unit]
+Description=quant-trading-v2 sealed OOS research runner (isolated)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=quant-sealed
+Group=quant-sealed
+WorkingDirectory=/var/lib/quant-sealed
+ExecStart=/opt/quant/research-sealed --manifest /var/lib/quant-sealed/inbox/manifest.json --socket /run/quant-sealed/receipt.sock
+Environment=TZ=Asia/Shanghai
+Environment=RESEARCH_SEALED_SIGNING_KEY=/var/lib/quant-sealed/keys/sealed_ed25519.key
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=/var/lib/quant-sealed/readonly-snapshot
+ReadWritePaths=/var/lib/quant-sealed/inbox /var/lib/quant-sealed/outbox /var/lib/quant-sealed/ledger
+[Install]
+WantedBy=multi-user.target

@@ -62,18 +62,21 @@ const (
 	// 为什么要换尺子：盒子一轮轮询间隔 6~45 秒不定，`2 轮 + 60 秒` 可能在 12 秒完成、也可能
 	// 拖到 90 秒，与云端 `ExitConfirmMin=15` 根本不可比（§2.2）。换分钟后两侧语义一致。
 	//
-	//   - 通用窗 `sell_confirm_window_min`=15：对齐云端 `ExitConfirmMin`；
+	//   - 通用窗 `sell_confirm_window_min`=15：对齐云端 `ExitConfirmMin`（供 reduce / 移植卖腿使用）；
 	//   - 止损分腿 `sell_confirm_window_min_stop_loss`=5：owner 裁定（既不首轮即出、也不拖 15 分钟）；
-	//   - 移动止盈分腿 15（2026-12-22 owner 裁决 30→15）：真实 kind 是 `take_profit_clear`（"剩余跟峰值"那条腿），
-	//     **key 必须按真实 kind 名烘出** `sell_confirm_window_min_take_profit_clear`，
-	//     不能沿用旧 `_clear`（旧三键 `sell_confirm_{rounds,sec,rebound}_clear` 无任何腿查得到，
-	//     是导出死键，见 §2.1 陷阱）。常量名叫 Trail 只是 Go 侧的语义别名；
+	//   - 止盈两腿 `sell_confirm_window_min_take_profit`（2026-12-30 owner 裁决新增，默认 10）与
+	//     `sell_confirm_window_min_take_profit_clear`（2026-12-22 30→15，2026-12-30 15→10）：
+	//     真实 kind 是 `take_profit` 与 `take_profit_clear`（"剩余跟峰值"那条腿），
+	//     **key 必须按真实 kind 名烘出**，不能沿用旧 `_clear`（旧三键
+	//     `sell_confirm_{rounds,sec,rebound}_clear` 无任何腿查得到，是导出死键，见 §2.1 陷阱）。
+	//     常量名叫 Trail 只是 Go 侧的语义别名；
 	//   - 抗插针硬上限 `sell_confirm_window_cap_min`=30：首次命中起最多等 30 分钟，
 	//     期间无论是否反弹都放行（反弹只重置连续命中计时，不重置 first_hit_at）。
-	carrierSellConfirmWindowMin         = 15.0
-	carrierSellConfirmWindowMinStopLoss = 5.0
-	carrierSellConfirmWindowMinTrail    = 15.0
-	carrierSellConfirmWindowCapMin      = 30.0
+	carrierSellConfirmWindowMin           = 15.0
+	carrierSellConfirmWindowMinStopLoss   = 5.0
+	carrierSellConfirmWindowMinTakeProfit = 10.0
+	carrierSellConfirmWindowMinTrail      = 10.0
+	carrierSellConfirmWindowCapMin        = 30.0
 
 	// TP-RISK-20261217: closing-budget reserve (minutes) for the sell observation
 	// window. 0 = off (legacy). Within this many minutes of the containing
@@ -216,6 +219,9 @@ const (
 	carrierTPProfitGivebackFracPct = 35.0
 	carrierTPProfitGivebackCapPP   = 3.0
 	carrierTPProfitLockPP          = 1.5
+	// 2026-12-30 D1（owner 裁决）：profit-protect / 锁利兜底的武装门槛（峰值浮盈百分点，默认 5.0）。
+	// `<=0` 或缺失时回落 `tp_peak_arm_pct`（3.0，保持旧口径可回滚）；原 3.0 只保留给旧 4% 回撤阶梯。
+	carrierTPProfitProtectArmPct = 5.0
 )
 
 // §HUANGTAI-TP-AUDIT-20261207（owner 裁决 #1/#2/#5）：Stage-0 止盈的成本闸与卖单限价。
@@ -323,6 +329,10 @@ func CarrierTPProfitGivebackCapPP() float64 { return carrierTPProfitGivebackCapP
 
 // CarrierTPProfitLockPP 返回保盈锁利地板（百分点，0 = 关闭锁利线）。
 func CarrierTPProfitLockPP() float64 { return carrierTPProfitLockPP }
+
+// CarrierTPProfitProtectArmPct 返回 profit-protect / 锁利兜底的武装门槛（百分点，<=0 回落 tp_peak_arm_pct）。
+// English: minimum peak P&L (points) that arms profit-protection and the lock floor.
+func CarrierTPProfitProtectArmPct() float64 { return carrierTPProfitProtectArmPct }
 
 // CarrierStopLossAdaptiveEnabled 返回止损自适应总开关。
 func CarrierStopLossAdaptiveEnabled() bool { return carrierStopLossAdaptiveEnabled }
@@ -856,6 +866,19 @@ const (
 // `double_bump` **刻意不豁免**（它是形态战法，不是龙头腿）。
 var carrierPortSellExempt = []string{"dragon", "dragon_return", "leader_decay", "leader_decay_v2"}
 
+// carrierPortSellHalfKinds 是"整仓卖降级为半仓"的 kind 白名单（2026-12-30 D4 owner 裁决）。
+// 命中 kind 的移植全仓卖在 `_port_sell_guard` 近低延后分支之后、盈利闸之前降级为半仓
+// （默认只含高换手 `high_churn`；空列表 = 回滚旧行为）。
+var carrierPortSellHalfKinds = []string{"high_churn"}
+
+// CarrierPortSellHalfKinds 返回降级半仓的 kind 列表深拷贝（防调用方改坏真源）。
+// English: deep-copied list of ported-sell kinds that degrade full exits to half.
+func CarrierPortSellHalfKinds() []string {
+	out := make([]string, len(carrierPortSellHalfKinds))
+	copy(out, carrierPortSellHalfKinds)
+	return out
+}
+
 // CarrierPortSellPnlFloorPct 返回整仓腿浮盈闸的降级阈值（%，0＝没赚就只卖一半）。
 // English: profit floor (percent) below which a whole-position ported sell is halved.
 func CarrierPortSellPnlFloorPct() float64 { return carrierPortSellPnlFloorPct }
@@ -913,7 +936,12 @@ func CarrierSellConfirmWindowMin() float64 { return carrierSellConfirmWindowMin 
 // English: stop-loss leg observation window in minutes.
 func CarrierSellConfirmWindowMinStopLoss() float64 { return carrierSellConfirmWindowMinStopLoss }
 
-// CarrierSellConfirmWindowMinTrail 移动止盈（"剩余跟峰值"腿，真实 kind=take_profit_clear）的分钟窗 15（2026-12-22 由 30 改）。
+// CarrierSellConfirmWindowMinTakeProfit 止盈卖半腿（kind=take_profit）的分钟窗 10（2026-12-30 owner 裁决）。
+// 烘参键名必须是 `sell_confirm_window_min_take_profit`。
+// English: take-profit half-sale (kind=take_profit) observation window in minutes.
+func CarrierSellConfirmWindowMinTakeProfit() float64 { return carrierSellConfirmWindowMinTakeProfit }
+
+// CarrierSellConfirmWindowMinTrail 移动止盈（"剩余跟峰值"腿，真实 kind=take_profit_clear）的分钟窗 10（2026-12-30 由 15 改）。
 // 烘参键名必须是 `sell_confirm_window_min_take_profit_clear`（按真实 kind 名，不是 `_trail`/`_clear`）。
 // English: trailing take-profit (kind=take_profit_clear) observation window in minutes.
 func CarrierSellConfirmWindowMinTrail() float64 { return carrierSellConfirmWindowMinTrail }

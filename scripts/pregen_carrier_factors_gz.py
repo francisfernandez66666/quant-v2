@@ -154,10 +154,12 @@ def bars_seq(bars):
 
 
 def _bars_src_detail(bars):
-    """汇总合并后的日线来源细节：全 qmt / 全 hithink / 混用。"""
+    """汇总合并后的日线来源细节：全 qmt / 全 baostock / 全 hithink / 混用。"""
     kinds = {str(b.get("src") or "") for b in (bars or [])}
     if kinds == {"qmt"}:
         return "qmt"
+    if kinds == {"baostock"}:
+        return "baostock"
     if kinds == {"hithink"}:
         return "hithink"
     return "mixed"
@@ -166,11 +168,12 @@ def _bars_src_detail(bars):
 def fetch_box_daily(symbol, day, db_path=LOCAL_DB):
     """只读 box_daily_bars（basis=front, volume_unit=share, trade_date<day）。
 
-    同日 qmt 优先、仅无 qmt 时用 hithink 补缺；env PREGEN_BOX_DAILY_ALLOW_HITHINK=0
-    时忽略 hithink。量已是股不再乘系数。返回 (bars, data_day, err_kind)。
+    同日 qmt 优先、baostock 补缺；历史 hithink 默认忽略（D9），仅
+    PREGEN_BOX_DAILY_ALLOW_HITHINK=1 可回滚开启。量已是股不再乘系数。
+    返回 (bars, data_day, err_kind)。
     """
     import sqlite3
-    allow_hithink = os.environ.get("PREGEN_BOX_DAILY_ALLOW_HITHINK", "1") != "0"
+    allow_hithink = os.environ.get("PREGEN_BOX_DAILY_ALLOW_HITHINK", "0") == "1"
     try:
         max_age_days = int(os.environ.get("PREGEN_BOX_DAILY_MAX_AGE_DAYS", "7"))
     except (TypeError, ValueError):
@@ -190,7 +193,8 @@ def fetch_box_daily(symbol, day, db_path=LOCAL_DB):
             "WHERE ts_code=? AND basis='front' AND volume_unit='share' "
             "AND trade_date<? "
             "ORDER BY trade_date DESC, "
-            "CASE source WHEN 'qmt' THEN 0 ELSE 1 END, updated_at DESC "
+            "CASE source WHEN 'qmt' THEN 0 WHEN 'baostock' THEN 1 "
+            "WHEN 'hithink' THEN 2 ELSE 3 END, updated_at DESC "
             "LIMIT ?", (ts_code, str(day), limit)).fetchall()
     except (sqlite3.Error, OSError):
         try:
@@ -223,7 +227,7 @@ def fetch_box_daily(symbol, day, db_path=LOCAL_DB):
         if len(d) != 8 or not d.isdigit() or d >= str(day):
             continue
         src = str(r[1] or "").strip().lower()
-        if src not in ("qmt", "hithink"):
+        if src not in ("qmt", "baostock", "hithink"):
             continue
         if src == "hithink" and not allow_hithink:
             skipped_hithink += 1
@@ -1830,6 +1834,7 @@ def _write_status(day, symbols_n, ok, bar_ok, bake_only, fail_n, consec_fail,
               "reason": str(reason or ""),
               "fail_kinds": dict(fail_kinds or {}),
               "bar_qmt": int(src_counts.get("qmt", 0)),
+              "bar_baostock": int(src_counts.get("baostock", 0)),
               "bar_mixed": int(src_counts.get("mixed", 0)),
               "bar_hithink": int(src_counts.get("hithink", 0))}
     tmp = status_path + ".tmp"
@@ -1986,8 +1991,8 @@ def main():
         symbols = symbols + not_in_symbols
     if not symbols:
         print("PREGEN_RESULT day= codes=0 ok=0 fail=0 bar_ok=0 bake_only=0 "
-              "coverage=0 bar_qmt=0 bar_mixed=0 bar_hithink=0 fail_kinds=none "
-              "elapsed_s=0 (no symbols)")
+              "coverage=0 bar_qmt=0 bar_baostock=0 bar_mixed=0 bar_hithink=0 "
+              "fail_kinds=none elapsed_s=0 (no symbols)")
         return 2
     # §LIMIT-BOARD 20261116：一次请求全市场涨停池（失败不阻断主链，limit_board_count
     # 因子如实 declined——与价量单票失败同一纪律）。
@@ -2146,7 +2151,7 @@ def main():
     bake_only = 0
     failed = []
     fail_kinds = {}
-    src_counts = {"qmt": 0, "mixed": 0, "hithink": 0}
+    src_counts = {"qmt": 0, "baostock": 0, "mixed": 0, "hithink": 0}
     for symbol in symbols:
         try:
             bars, data_day, why = fetch_box_daily(symbol, day)
@@ -2228,11 +2233,12 @@ def main():
     coverage = bar_ok * 100 // max(1, len(symbols))
     fk_text = ",".join("%s:%d" % (k, fail_kinds[k]) for k in sorted(fail_kinds)) or "none"
     print("PREGEN_RESULT day=%s codes=%d ok=%d fail=%d bar_ok=%d bake_only=%d "
-          "coverage=%d bar_qmt=%d bar_mixed=%d bar_hithink=%d fail_kinds=%s "
-          "elapsed_s=%s"
+          "coverage=%d bar_qmt=%d bar_baostock=%d bar_mixed=%d bar_hithink=%d "
+          "fail_kinds=%s elapsed_s=%s"
           % (day, len(symbols), ok, len(failed), bar_ok, bake_only, coverage,
-             src_counts.get("qmt", 0), src_counts.get("mixed", 0),
-             src_counts.get("hithink", 0), fk_text, elapsed))
+             src_counts.get("qmt", 0), src_counts.get("baostock", 0),
+             src_counts.get("mixed", 0), src_counts.get("hithink", 0),
+             fk_text, elapsed))
     print("PREGEN_WRITE path=%s bytes=%d" % (OUT_PATH, len(raw)))
     print("PREGEN_FAILED=%s" % ",".join(failed[:12]) if failed else "PREGEN_FAILED=none")
     # §B 机制：失败判定（bar_ok 全败 或 真实日线覆盖率<50%）计入连续失败；连续≥2 次推手机通知；

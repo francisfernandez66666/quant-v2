@@ -292,6 +292,59 @@ class TestDegradedSourceWireFormat(unittest.TestCase):
         self.assertEqual(len(data[0]), len(header), "§P2-F 列错位：主链路行数与表头不符")
         self.assertEqual(data[0][-1], srv._SRC_BAOSTOCK)
 
+    def test_K1g_front_adjust_primary_and_volume_passthrough(self):
+        """K1g（D9）：adjust=2 主链标 baostock，volume 原值股不换算；非法 adjust 直接拒。"""
+        fields = srv._STOCK_FIELDS.split(",")
+        width = len(fields)
+        bs_rows = [["20261229", "sh.600000", "10", "10.5", "9.9", "10.2", "10", "12345",
+                    "125000.5", "2", "1.2", "1", "5.0", "12.3", "1.1", "2.2", "3.3", "0"]]
+        self.assertEqual(len(bs_rows[0]), width)
+        seen = []
+
+        def fake_bs(fn, *a, **k):
+            seen.append(k)
+            return list(bs_rows), srv._STOCK_FIELDS
+
+        srv._bs_query = fake_bs
+        text = srv._kline_impl({"code": "sh.600000", "start": "2026-12-01",
+                                "end": "2026-12-29", "adjust": "2"})
+        self.assertEqual(seen[0].get("adjustflag"), "2")
+        header, data = _rows_from_csv(text)
+        self.assertEqual(header, srv._fields_with_source())
+        got = dict(zip(header, data[0]))
+        self.assertEqual(got[srv._SOURCE_COL], srv._SRC_BAOSTOCK)
+        self.assertAlmostEqual(float(got["volume"]), 12345.0, places=6)
+        # 非法 adjust：_kline_impl 与 r_kline 都必须抛错且绝不走降级主链。
+        srv._bs_query = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        with self.assertRaises(ValueError):
+            srv._kline_impl({"code": "sh.600000", "adjust": "9"})
+        with self.assertRaises(ValueError):
+            srv.r_kline({"code": "sh.600000", "adjust": "9"})
+        # 降级路径仍绝不标 baostock。
+        self.assertEqual(seen[0].get("adjustflag"), "2")
+
+    def test_K1h_degraded_never_claims_baostock(self):
+        """K1h（D9）：adjust=2 主链异常后走降级，行尾绝不出现 baostock。"""
+        df = pd.DataFrame([
+            {"date": "2026-12-29", "open": 10.0, "high": 10.5, "low": 9.9,
+             "close": 10.2, "volume": 12345.0, "amount": 125000.5,
+             "turnover": 0.01},
+        ])
+        srv._try_ak, fake = _stub_try_ak(srv, df)
+
+        def boom(*a, **k):
+            raise RuntimeError("baostock unavailable")
+
+        srv._bs_query = boom
+        text = srv.r_kline({"code": "sh.600000", "start": "2026-12-01",
+                            "end": "2026-12-29", "adjust": "2"})
+        header, data = _rows_from_csv(text)
+        self.assertEqual(header, srv._fields_with_source())
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0][-1], srv._SRC_SINA)
+        self.assertNotIn(srv._SRC_BAOSTOCK, [r[-1] for r in data])
+        self.assertEqual([c[0] for c in fake.calls], ["stock_zh_a_daily"])
+
     def test_K1e_index_chain_untouched(self):
         """K1e：指数链路不参与降级链 ⇒ 列集必须保持原样（凭空多一列会被写入面校验判红）。"""
         srv._bs_query = lambda fn, *a, **k: ([["20261006", "sh.000300"] + ["1"] * 11], srv._INDEX_FIELDS)

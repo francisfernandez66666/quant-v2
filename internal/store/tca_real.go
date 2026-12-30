@@ -39,6 +39,8 @@ type RealTCA struct {
 	MedianLatencyS *float64 `json:"median_latency_s,omitempty"`
 	Priced         int      `json:"priced"`  // 有信号价、参与 bp 统计的笔数（分母）
 	Skipped        int      `json:"skipped"` // 缺信号价被跳过的笔数
+	// §TQ-TCA（2026-12-30）：扩展只读指标（Stage A 可得字段 + Stage B 未采集保持 nil）。
+	Extended *ExtendedTCA `json:"extended,omitempty"`
 }
 
 // RealFillSlippage 统计某一交易日某账号的实盘成交 TCA。

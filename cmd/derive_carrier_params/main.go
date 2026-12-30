@@ -596,6 +596,8 @@ func collectCarrierShape(c *collector) {
 	// 否则又会变成「导出键没人查得到」的死键（旧 `_clear` 三键就是这么死的）。
 	c.put("sell_confirm_window_min", src, config.CarrierSellConfirmWindowMin())
 	c.put("sell_confirm_window_min_stop_loss", src, config.CarrierSellConfirmWindowMinStopLoss())
+	// 中文：两条止盈腿（take_profit / take_profit_clear）2026-12-30 owner 裁决均为 10 分钟。
+	c.put("sell_confirm_window_min_take_profit", src, config.CarrierSellConfirmWindowMinTakeProfit())
 	c.put("sell_confirm_window_min_take_profit_clear", src, config.CarrierSellConfirmWindowMinTrail())
 	c.put("sell_confirm_window_cap_min", src, config.CarrierSellConfirmWindowCapMin())
 	// 中文：卖出观察窗的收盘保留分钟预算（0 = 关闭）。
@@ -652,6 +654,8 @@ func collectCarrierShape(c *collector) {
 	c.put("port_sell_near_low_pct", guardSrc, config.CarrierPortSellNearLowPct())
 	c.put("port_sell_near_low_max_rounds", guardSrc, config.CarrierPortSellNearLowMaxRounds())
 	c.put("port_sell_exempt", guardSrc, config.CarrierPortSellExempt())
+	// 2026-12-30 D4：整仓卖降级半仓的 kind 白名单（默认 ["high_churn"]）。
+	c.put("port_sell_half_kinds", guardSrc, config.CarrierPortSellHalfKinds())
 	// §SIDE-POLICY-20261124：熊市左右侧比例与牛市镜像。逐键转调唯一真源，工具不产生新数。
 	const sideSrc = "internal/config/carrier_knobs.go:CarrierSide*"
 	c.put("side_policy_enabled", sideSrc, config.CarrierSidePolicyEnabledDefault())
@@ -724,6 +728,8 @@ func collectCarrierShape(c *collector) {
 	c.put("tp_profit_giveback_frac_pct", tpSrc, config.CarrierTPProfitGivebackFracPct())
 	c.put("tp_profit_giveback_cap_pp", tpSrc, config.CarrierTPProfitGivebackCapPP())
 	c.put("tp_profit_lock_pp", tpSrc, config.CarrierTPProfitLockPP())
+	// 2026-12-30 D1：profit-protect / 锁利兜底的武装门槛（<=0 或缺失回落 tp_peak_arm_pct）。
+	c.put("tp_profit_protect_arm_pct", tpSrc, config.CarrierTPProfitProtectArmPct())
 	c.put("tp_giveback_pp", tpSrc, config.CarrierTPGivebackPP())
 	c.put("tp_rebuy_block", tpSrc, config.CarrierTPRebuyBlock())
 	c.put("tp_dragon_take_profit_pct", tpSrc, config.CarrierTPDragonTakeProfitPct())

@@ -580,6 +580,17 @@ def _parse_daily_bars_line(line):
         parsed = _parse_daily_bars_line_strict(repaired)
         if parsed is not None: return parsed
     return None
+def _daily_bars_hithink_backup_enabled():
+    """D9 (2026-12-30): hithink daily-backup upload is off unless env opts in.
+
+    默认关：云端日 K 回填改为 qmt（盒上传）+ baostock（云端回填），盒端不再
+    默认把 hithink 行塞进 daily_bars 事件。env DAILY_BARS_HITHINK_BACKUP=1/
+    true/yes/on 可显式回滚开启（且 box_daily_backup 侧也需 BOX_HITHINK_BACKUP=1）。
+    """
+    raw = os.environ.get("DAILY_BARS_HITHINK_BACKUP")
+    if raw is None:
+        return False
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
 def _daily_bars_event_for_rows(user_id, strategy_version, rows, source="qmt"):
     """Build one daily_bars event; source is event-level qmt or hithink."""
     # 事件级来源只允许 qmt/hithink：禁止备注伪造来源，行数超上限整条拒收以防毒丸。
@@ -1547,7 +1558,11 @@ class ReportUplink:
         if keep(MINUTE_BARS_TYPE):
             events.extend(self._build_minute_bars_events())
         # DAILY-BARS-BOX: T8 includes by default; T10 explicit --types excludes it.
-        if keep(DAILY_BARS_TYPE): events.extend(self._build_daily_bars_events() + self._build_daily_bars_backup_events())
+        if keep(DAILY_BARS_TYPE):
+            events.extend(self._build_daily_bars_events())
+            # D9 (2026-12-30): hithink 备份事件默认关；QMT 主事件顺序/去重不变。
+            if _daily_bars_hithink_backup_enabled():
+                events.extend(self._build_daily_bars_backup_events())
         if wanted is not None:
             events = [e for e in events if e.get("type") in wanted]
         if self.skips and keep("diagnostic"):

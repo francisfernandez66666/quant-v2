@@ -80,6 +80,10 @@ run_probes() { # $1=读数文本；依赖全局 EXPECT_COMMIT
     if is_active "$v"; then probe "unit_$u" 0 "state=$v"; else probe "unit_$u" 1 "state=${v:-missing}"; fi
   done
 
+  # §TQ-MTE-CONTROL（2026-12-30）：隔离 sealed runner 的 UID/目录/key/网络正反向验收。
+  v="$(get SEALED_ISOLATED)"
+  if is_yes "$v"; then probe "sealed_runner_isolated" 0 "uid=quant-sealed quant->snapshot=DENY sealed->primary_db=DENY sealed->AF_INET=DENY"; else probe "sealed_runner_isolated" 1 "isolation=${v:-missing}"; fi
+
   v="$(get TIMER_BACKUP)"
   if [ "${v:-0}" -ge 1 ] 2>/dev/null; then probe "timer_backup" 0 "matching_timers=$v"; else probe "timer_backup" 1 "matching_timers=${v:-missing}"; fi
 
@@ -314,6 +318,8 @@ if [ "$SELFTEST" = "1" ]; then
 UNIT_quant_research=active
 UNIT_pydata=active
 UNIT_caddy=active
+SEALED_ISOLATED=yes
+SEALED_ENABLED=enabled
 TIMER_BACKUP=1
 DISK_FREE_KB=99999999
 TZ=CST
@@ -383,11 +389,15 @@ CARRIER_OWNER_HOST=10.77.0.2"
   PASS=0; FAIL=0; FAILED_IDS=""
   run_probes "$(printf '%s\n' "$GREEN" | sed 's/^FUYAO_SHADOW_TIMER=.*/FUYAO_SHADOW_TIMER=inactive/')"
   NO_SHADOW_FAIL="$FAIL"
-  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ] && [ "$LEVEL_TRIGGER_FAIL" -eq 1 ] && [ "$NO_CSP_FAIL" -eq 1 ] && [ "$NO_PP_FAIL" -eq 1 ] && [ "$NO_SHADOW_FAIL" -eq 1 ]; then
-    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s no_shadow_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL" "$NO_SHADOW_FAIL"
+  # 第六枚反证（§TQ-MTE-CONTROL）：sealed 隔离缺失时 sealed_runner_isolated 必须红。
+  PASS=0; FAIL=0; FAILED_IDS=""
+  run_probes "$(printf '%s\n' "$GREEN" | sed 's/^SEALED_ISOLATED=.*/SEALED_ISOLATED=no/')"
+  NO_SEALED_FAIL="$FAIL"
+  if [ "$GREEN_OK" -eq 0 ] && [ "$MUTATED_FAIL" -eq 1 ] && [ "$LEVEL_TRIGGER_FAIL" -eq 1 ] && [ "$NO_CSP_FAIL" -eq 1 ] && [ "$NO_PP_FAIL" -eq 1 ] && [ "$NO_SHADOW_FAIL" -eq 1 ] && [ "$NO_SEALED_FAIL" -eq 1 ]; then
+    printf 'SELFTEST_RESULT=OK green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s no_shadow_fail=%s no_sealed_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL" "$NO_SHADOW_FAIL" "$NO_SEALED_FAIL"
     exit 0
   fi
-  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s no_shadow_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL" "$NO_SHADOW_FAIL"
+  printf 'SELFTEST_RESULT=FAIL green_fail=%s mutated_fail=%s level_trigger_fail=%s no_csp_fail=%s no_pp_fail=%s no_shadow_fail=%s no_sealed_fail=%s\n' "$GREEN_OK" "$MUTATED_FAIL" "$LEVEL_TRIGGER_FAIL" "$NO_CSP_FAIL" "$NO_PP_FAIL" "$NO_SHADOW_FAIL" "$NO_SEALED_FAIL"
   exit 1
 fi
 
@@ -399,10 +409,24 @@ READOUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes \
   "$TARGET" "EXPECT_COMMIT='$EXPECT_COMMIT' bash -s" 2>&1 <<'REMOTE' | tr -d '\r'
 set +e
 emit() { printf '%s=%s\n' "$1" "$2"; }
-for u in quant quant-research pydata caddy; do
+for u in quant quant-research quant-research-sealed pydata caddy; do
   key="UNIT_$(printf '%s' "$u" | tr '-' '_')"
   emit "$key" "$(systemctl is-active "$u" 2>/dev/null || echo unknown)"
 done
+# §TQ-MTE-CONTROL：sealed runner 隔离读数（quant->snapshot=DENY / sealed->primary_db=DENY / AF_INET=DENY）。
+SEALED_UNIT="$(systemctl is-active quant-research-sealed 2>/dev/null || echo unknown)"
+SEALED_ENABLED="$(systemctl is-enabled quant-research-sealed 2>/dev/null || echo disabled)"
+SEALED_UID="$(id -u quant-sealed >/dev/null 2>&1 && echo yes || echo no)"
+SEALED_DIRS="$(stat -c %a /var/lib/quant-sealed/inbox /var/lib/quant-sealed/readonly-snapshot /var/lib/quant-sealed/outbox /var/lib/quant-sealed/ledger 2>/dev/null | tr '\n' ',' )"
+SEALED_KEY="$(stat -c %a /var/lib/quant-sealed/keys/sealed_ed25519.key 2>/dev/null || echo missing)"
+SEALED_QUANT_DENY="$(sudo -n -u quant test -r /var/lib/quant-sealed/readonly-snapshot 2>/dev/null && echo no || echo yes)"
+SEALED_DB_DENY="$(sudo -n -u quant-sealed test -w /var/lib/quant-trading-v2/trading.db 2>/dev/null && echo no || echo yes)"
+SEALED_NET="$(grep -q 'RestrictAddressFamilies=AF_UNIX' /etc/systemd/system/quant-research-sealed.service 2>/dev/null && echo yes || echo no)"
+if [ "$SEALED_ENABLED" = "enabled" ] && [ "$SEALED_UID" = "yes" ] && [ "$SEALED_DIRS" = "730,750,750,700," ] && [ "$SEALED_KEY" = "400" ] && [ "$SEALED_QUANT_DENY" = "yes" ] && [ "$SEALED_DB_DENY" = "yes" ] && [ "$SEALED_NET" = "yes" ]; then
+  emit SEALED_ISOLATED yes
+else
+  emit SEALED_ISOLATED no
+fi
 emit TIMER_BACKUP "$(systemctl list-timers --all --no-pager 2>/dev/null | grep -ci 'quant' || true)"
 emit DISK_FREE_KB "$(df -kP / | tail -1 | awk '{print $4}')"
 emit TZ "$(date +%Z)"

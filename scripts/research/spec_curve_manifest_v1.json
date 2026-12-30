@@ -1,0 +1,398 @@
+{
+  "manifest_version": "v1",
+  "axes": [
+    "universe",
+    "breakpoint",
+    "weighting",
+    "industry_neutral",
+    "horizon",
+    "lag",
+    "winsor"
+  ],
+  "specs": [
+    {
+      "spec_id": "spec_001",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_002",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_003",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_004",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_005",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_006",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_007",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_008",
+      "spec_axes": {
+        "universe": "全A",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_009",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_010",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_011",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_012",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_013",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_014",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_015",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_016",
+      "spec_axes": {
+        "universe": "主板",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_017",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_018",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_019",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_020",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_021",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_022",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_023",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_024",
+      "spec_axes": {
+        "universe": "中证800",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_025",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_026",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_027",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_028",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "等权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_029",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_030",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+1",
+        "winsor": "5%"
+      }
+    },
+    {
+      "spec_id": "spec_031",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "1%"
+      }
+    },
+    {
+      "spec_id": "spec_032",
+      "spec_axes": {
+        "universe": "ADV过滤",
+        "breakpoint": "全市场",
+        "weighting": "市值加权",
+        "industry_neutral": "false",
+        "horizon": "5",
+        "lag": "T+2",
+        "winsor": "5%"
+      }
+    }
+  ]
+}

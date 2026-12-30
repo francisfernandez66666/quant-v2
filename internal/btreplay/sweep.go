@@ -987,6 +987,8 @@ func objectiveValue(obj string, r *sweepResult) float64 {
 // rankedJSON 排名结果的结构化输出（worker 持仓 optimization_results 用）。
 func rankedJSON(all *[]sweepResult, order []int) []map[string]any {
 	out := make([]map[string]any, 0, len(order))
+	// §TQ-SPEC-CURVE（2026-12-30）：附全规格分布读数（不改既有 ranked 排序键/objectiveValue 契约）。
+	dist := sweepDistribution(all, order)
 	for pos, idx := range order {
 		r := (*all)[idx]
 		out = append(out, map[string]any{
@@ -998,9 +1000,46 @@ func rankedJSON(all *[]sweepResult, order []int) []map[string]any {
 			"win": r.Win, "loss": r.Loss,
 			"avg_win_pct": r.AvgWinPct, "avg_loss_pct": r.AvgLossPct,
 			"trigger_count": r.Count, "avg_hold_days": r.AvgHold,
+			"distribution": dist,
 		})
 	}
 	return out
+}
+
+// sweepDistribution 汇总扫参全规格的 Sharpe/胜率分位（只读展示，不参与排序）。
+func sweepDistribution(all *[]sweepResult, order []int) map[string]any {
+	if len(order) == 0 {
+		return map[string]any{"n": 0}
+	}
+	sh := make([]float64, 0, len(order))
+	wr := make([]float64, 0, len(order))
+	for _, idx := range order {
+		r := (*all)[idx]
+		sh = append(sh, r.Sharpe)
+		wr = append(wr, r.WinRate)
+	}
+	sort.Float64s(sh)
+	sort.Float64s(wr)
+	pct := func(xs []float64, p float64) float64 {
+		n := len(xs)
+		if n == 0 {
+			return 0
+		}
+		pos := p * float64(n-1)
+		lo := int(pos)
+		hi := lo + 1
+		if hi >= n {
+			return xs[lo]
+		}
+		return xs[lo] + (xs[hi]-xs[lo])*(pos-float64(lo))
+	}
+	return map[string]any{
+		"n":               len(order),
+		"sharpe_p10":      pct(sh, 0.10),
+		"sharpe_median":   pct(sh, 0.50),
+		"sharpe_p90":      pct(sh, 0.90),
+		"win_rate_median": pct(wr, 0.50),
+	}
 }
 
 // sweepMaxStocksLimit 生效股票池上限：显式 MaxStocks 与全局护栏取小（至少 50 保底可用）。

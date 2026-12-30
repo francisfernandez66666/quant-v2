@@ -167,6 +167,7 @@ type nshapeExecReport struct {
 	ChaseGuard     execChaseGuard           `json:"chase_guard"`
 	BuyConfirm     execBuyConfirm           `json:"buy_confirm"`
 	Crowding       eventstudy.CrowdingBlock `json:"crowding"`
+	ExecLabel      map[string]interface{}   `json:"exec_label"`
 	ProposedParams map[string]interface{}   `json:"proposed_params"`
 	Notes          []string                 `json:"notes"`
 }
@@ -1249,17 +1250,21 @@ func runNShapeExec(args []string) (string, error) {
 		dateTag = toC
 	}
 	report := nshapeExecReport{
-		Strategy:       "n_shape",
-		From:           fromLabel,
-		To:             toLabel,
-		MinSamples:     *minSamples,
-		Applied:        false,
-		Sources:        sources,
-		Missing:        missing,
-		VWAPPullback:   vwapPullback,
-		ChaseGuard:     chase,
-		BuyConfirm:     buyConfirm,
-		Crowding:       crowdingBlock,
+		Strategy:     "n_shape",
+		From:         fromLabel,
+		To:           toLabel,
+		MinSamples:   *minSamples,
+		Applied:      false,
+		Sources:      sources,
+		Missing:      missing,
+		VWAPPullback: vwapPullback,
+		ChaseGuard:   chase,
+		BuyConfirm:   buyConfirm,
+		Crowding:     crowdingBlock,
+		ExecLabel: map[string]interface{}{
+			"available": false,
+			"reason":    "requires_intraday_vwap_windows; old Label untouched",
+		},
 		ProposedParams: proposed,
 		Notes:          notes,
 	}

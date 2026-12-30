@@ -174,6 +174,12 @@ func TableColumns(table string) []string {
 		return []string{"ts_code", "ex_date", "dividend", "bonus_ratio", "allot_ratio", "allot_price", "raw_rows", "payload_hash", "payload_json", "updated_at"}
 	case "data_versions":
 		return []string{"scope", "version", "built_at", "source_sha256", "row_count", "events_hash", "tail_seq", "last_date", "detail_json"}
+	case "fina_pit_versions":
+		// §TQ-PIT-VERSION 2026-12-30：版本化财务（复合主键 ts_code/end_date/revision_seq）。
+		return []string{"ts_code", "end_date", "revision_seq", "ann_date", "knowledge_time", "ingest_time",
+			"source", "source_hash", "report_type", "eps", "roe", "roe_waa", "roa", "roe_dt",
+			"grossprofit_margin", "netprofit_margin", "debt_to_assets", "yoy_or", "yoy_net_profit",
+			"or_yoy", "netprofit_yoy"}
 	case "ths_adj_factor_meta":
 		return []string{"ts_code", "data_version", "first_date", "last_date", "row_count", "change_dates", "event_count", "events_hash", "method", "built_at"}
 	case "ths_adj_audit_runs":

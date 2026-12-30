@@ -195,6 +195,7 @@ class ReplayTest(unittest.TestCase):
         # 场景继续走 legacy「轮数+秒数」路径——它们要测的是裁剪与闸门，不是窗长。
         for _minute_key in ("sell_confirm_window_min",
                             "sell_confirm_window_min_stop_loss",
+                            "sell_confirm_window_min_take_profit",
                             "sell_confirm_window_min_take_profit_clear",
                             "sell_confirm_window_cap_min"):
             mod.PARAMS.pop(_minute_key, None)

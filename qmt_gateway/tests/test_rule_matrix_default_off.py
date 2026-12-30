@@ -80,6 +80,15 @@ class StaticDefaults(unittest.TestCase):
         self.assertEqual(float(lex.PARAMS["tp_profit_giveback_frac_pct"]), 35.0)
         self.assertEqual(float(lex.PARAMS["tp_profit_giveback_cap_pp"]), 3.0)
         self.assertEqual(float(lex.PARAMS["tp_profit_lock_pp"]), 1.5)
+        # 2026-12-30 D1: profit-protect / lock-profit arm threshold defaults 5.0; legacy 3.0 stays.
+        self.assertEqual(float(lex.PARAMS["tp_profit_protect_arm_pct"]), 5.0)
+        self.assertEqual(float(lex.PARAMS["tp_peak_arm_pct"]), 3.0)
+        # 2026-12-30 D4: kind whitelist for ported full-sell downgrade to half.
+        self.assertEqual(lex.PARAMS["port_sell_half_kinds"], ["high_churn"])
+        # 2026-12-30 D6: 10-minute confirm windows on both TP legs; generic 15 unchanged.
+        self.assertEqual(float(lex.PARAMS["sell_confirm_window_min_take_profit"]), 10.0)
+        self.assertEqual(float(lex.PARAMS["sell_confirm_window_min_take_profit_clear"]), 10.0)
+        self.assertEqual(float(lex.PARAMS["sell_confirm_window_min"]), 15.0)
         self.assertEqual(lex.PARAMS["stop_loss_probe_open_windows"], [["09:30", "09:45"]])
         self.assertTrue(lex.PARAMS["sell_confirm_monotonic_enabled"])
         self.assertTrue(lex.PARAMS["buy_confirm_monotonic_enabled"])
@@ -234,7 +243,7 @@ class DefaultOffEquivalence(unittest.TestCase):
         ctx = C()
         self.assertIsNone(lex._tp_profit_protect_line(
             P(tp_profit_protect_enabled=False), ctx, 10.0, 5.0, 2.0))
-        self.assertIsNotNone(lex._tp_profit_protect_line(P(), ctx, 10.0, 5.0, 2.0))
+        self.assertIsNotNone(lex._tp_profit_protect_line(P(), ctx, 10.0, 6.0, 2.0))
 
     def test_no_secret_in_test_fixture(self):
         # Guard against accidentally pasting real credentials into the fixture.

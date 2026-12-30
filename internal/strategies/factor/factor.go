@@ -35,6 +35,7 @@ import (
 
 	"quant-trading-v2/internal/data"
 	factorlib "quant-trading-v2/internal/factor"
+	"quant-trading-v2/internal/store"
 	"quant-trading-v2/internal/strategy"
 	"quant-trading-v2/internal/strategy_engine"
 )
@@ -542,12 +543,27 @@ func seriesFromKLines(kl []data.KLine, fina *strategy_engine.FinancialData, d1 f
 	// 财务字段为最新报告期常量（时间序列上逐日同值；缺失记 NaN 让因子返回 NaN 不参与复合分）
 	var roe, yoyNP, gp, np, debt, eps []float64
 	if fina != nil {
-		roe = constant(n, fina.Roe)
-		yoyNP = constant(n, fina.YoyNetProfit)
-		gp = constant(n, fina.GrossMargin)
-		np = constant(n, fina.NetMargin)
-		debt = constant(n, fina.DebtToAssets)
-		eps = constant(n, fina.Eps)
+		// §TQ-PIT-VERSION（2026-12-30）：版本化装配只有 mask 对应位有效才装值，
+		// 缺字段保持 nil/NaN 语义，不把 SQL NULL 的 0 当真实财务 0；旧非版本化路径不变。
+		valid := func(bit uint64) bool { return !fina.PITVersioned || fina.ValidMask&bit != 0 }
+		if valid(store.FinaMaskROE) {
+			roe = constant(n, fina.Roe)
+		}
+		if valid(store.FinaMaskYoyNetProfit) {
+			yoyNP = constant(n, fina.YoyNetProfit)
+		}
+		if valid(store.FinaMaskGrossMargin) {
+			gp = constant(n, fina.GrossMargin)
+		}
+		if valid(store.FinaMaskNetMargin) {
+			np = constant(n, fina.NetMargin)
+		}
+		if valid(store.FinaMaskDebtToAssets) {
+			debt = constant(n, fina.DebtToAssets)
+		}
+		if valid(store.FinaMaskEPS) {
+			eps = constant(n, fina.Eps)
+		}
 	}
 	s.Roe = roe
 	s.YoyNetProfit = yoyNP

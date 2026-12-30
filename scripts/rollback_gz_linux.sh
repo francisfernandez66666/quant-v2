@@ -32,8 +32,8 @@ done
 
 if [ "$SELFTEST" = "1" ]; then
   if [ -z "$BACKUP" ]; then
-    # §EVAL06：回滚清单必须与 deploy_guangzhou.sh 的 5 枚二进制一致（含 dataload）
-    for b in quant researchd dataload research qmtctl; do
+    # §TQ-BENCHMARK / §BOX-DAILY-BAOSTOCK：回滚清单必须与 Linux 发版的 7 枚二进制一致
+    for b in quant researchd dataload research qmtctl box_daily_baostock research-sealed; do
       grep -q "for bin in .*${b}" "$0" || { echo "ROLLBACK_SELFTEST_FAIL missing_bin=$b"; exit 1; }
     done
     echo "ROLLBACK_SELFTEST_OK missing_backup_refused"
@@ -70,8 +70,8 @@ else
   run_remote "test -d '$BACKUP' && test -f '$BACKUP/SHA256SUMS' && (cd '$BACKUP' && sha256sum -c SHA256SUMS --quiet)"
 fi
 
-run_remote "systemctl stop quant quant-research pydata"
-for bin in quant researchd dataload research qmtctl; do
+run_remote "systemctl stop quant quant-research quant-research-sealed pydata"
+for bin in quant researchd dataload research qmtctl box_daily_baostock research-sealed; do
   case "$bin" in
     research) sub="research" ;;
     *) sub="$bin" ;;
@@ -79,8 +79,8 @@ for bin in quant researchd dataload research qmtctl; do
   run_remote "install -m 0755 '$BACKUP/$bin' /opt/quant/$sub"
 done
 run_remote "test -d '$BACKUP/web' && rm -rf /opt/quant/web && cp -a '$BACKUP/web' /opt/quant/web"
-run_remote "systemctl daemon-reload && systemctl start quant-research pydata quant"
-run_remote "systemctl is-active quant quant-research pydata"
+run_remote "systemctl daemon-reload && systemctl start quant-research quant-research-sealed pydata quant"
+run_remote "systemctl is-active quant quant-research quant-research-sealed pydata caddy"
 
 if [ "$EXECUTE" = "1" ]; then
   echo "ROLLBACK_DONE host=$HOST backup=$BACKUP"

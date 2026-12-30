@@ -7,22 +7,26 @@
 # 2026-12-30 §UPLINK-CORRUPT-REPAIR + §BUY-CONFIRM-SCAN-GEN: 扫描代次买确认 + QMT 坏分片/14字节重片段修复
 # + 缺片组丢弃使 qmt_internal_strategy.py 11885 -> 11945（+60）、report_uplink.py 2471 -> 2565（+94），
 # 按既有口径一次性刷新基线，此后只许降；原因与读数见 docs/PROGRESS.md。
-qmt_gateway/qmt_internal_strategy.py 11945
+# 2026-12-30 §TQ-BENCHMARK + §SELL-TIMING + §BOX-DAILY-BAOSTOCK：只读路由/票据挂载、
+# 时机参数、盒端双层备份与上行分片使 server.go 1181 -> 1183、local_executor.py 4508 -> 4516、
+# qmt_internal_strategy.py 11945 -> 11949、report_uplink.py 2565 -> 2580、Positions.jsx 1979 -> 1992。
+qmt_gateway/qmt_internal_strategy.py 11949
 internal/config/config.go 25
-qmt_gateway/local_executor.py 4508
+qmt_gateway/local_executor.py 4516
 internal/paper/paper.go 10
-internal/server/server.go 1181
+internal/server/server.go 1183
 internal/server/handlers_fix.go 1156
 internal/data/market.go 358
 qmt_gateway/gateway.py 3238
-qmt_gateway/report_uplink.py 2565
+qmt_gateway/report_uplink.py 2580
 internal/store/real_positions.go 719
 web/src/api/index.js 15
 internal/store/store.go 190
+internal/store/store_migrate.go 2089
 web/src/pages/Research.jsx 2110
 internal/btreplay/replay.go 877
 internal/engine/intraday_t_live.go 463
-web/src/pages/Positions.jsx 1979
+web/src/pages/Positions.jsx 1997
 qmt_gateway/qmt_bridge_strategy.py 2377
 internal/combat_agent/agent.go 540
 qmt_gateway/rules_t.py 2349

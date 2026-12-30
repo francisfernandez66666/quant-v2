@@ -121,32 +121,43 @@ func TestBoxDailyIdempotentConflictAndSourceSplit(t *testing.T) {
 	if len(qmtRows) != 1 || qmtRows[0].Close != 10.8 {
 		t.Fatalf("同源最新写者应覆盖: %+v", qmtRows)
 	}
-	// 异源同日：不冲突、分行共存、差值守 SOURCE_DIFF 不改 qmt。
-	hit := boxBar("600000.SH", "20261218", "hithink", 10.9)
+	// 异源同日（D9 主补缺源 baostock）：不冲突、分行共存、差值守 SOURCE_DIFF 不改 qmt。
+	bsRow := boxBar("600000.SH", "20261218", "baostock", 10.95)
 	out = captureStoreLog(func() {
-		if err := db.UpsertBoxDailyBars("u_hitbox", []BoxDailyBar{hit}, at.Add(3*time.Minute)); err != nil {
-			t.Fatalf("异源写: %v", err)
+		if err := db.UpsertBoxDailyBars("u_bsbox", []BoxDailyBar{bsRow}, at.Add(3*time.Minute)); err != nil {
+			t.Fatalf("baostock 异源写: %v", err)
 		}
 	})
 	if strings.Contains(out, "BOX_DAILY_BARS_CONFLICT") {
 		t.Fatalf("异源同日不应打 CONFLICT: %s", out)
 	}
 	if !strings.Contains(out, "BOX_DAILY_BARS_SOURCE_DIFF") ||
+		!strings.Contains(out, "source=baostock other=qmt") {
+		t.Fatalf("baostock↔qmt 差异应打 SOURCE_DIFF: %s", out)
+	}
+	// 历史 hithink 行仍与 qmt 对照观测（兼容分支保留）。
+	hit := boxBar("600000.SH", "20261218", "hithink", 10.9)
+	out = captureStoreLog(func() {
+		if err := db.UpsertBoxDailyBars("u_hitbox", []BoxDailyBar{hit}, at.Add(4*time.Minute)); err != nil {
+			t.Fatalf("历史 hithink 写: %v", err)
+		}
+	})
+	if !strings.Contains(out, "BOX_DAILY_BARS_SOURCE_DIFF") ||
 		!strings.Contains(out, "source=hithink other=qmt") {
-		t.Fatalf("异源差值守观测日志应打 SOURCE_DIFF: %s", out)
+		t.Fatalf("历史 hithink 兼容 diff 日志应保留: %s", out)
 	}
 	all, err := db.BoxDailyBarsByCode("600000.SH", "front", "share", "", 0)
-	if err != nil || len(all) != 2 {
-		t.Fatalf("异源同日应 2 行: %+v err=%v", all, err)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("三源同日应 3 行: %+v err=%v", all, err)
 	}
-	// 同日 qmt 优先排序。
-	if all[0].Source != "qmt" || all[1].Source != "hithink" {
-		t.Fatalf("同日必须 qmt 排在 hithink 前: %+v", all)
+	// 同日优先级：qmt > baostock > 历史 hithink。
+	if all[0].Source != "qmt" || all[1].Source != "baostock" || all[2].Source != "hithink" {
+		t.Fatalf("同日排序应为 qmt > baostock > hithink: %+v", all)
 	}
-	if all[0].Close != 10.8 || all[1].Close != 10.9 {
+	if all[0].Close != 10.8 || all[1].Close != 10.95 || all[2].Close != 10.9 {
 		t.Fatalf("异源不得互相覆盖: %+v", all)
 	}
-	if all[0].BoxUID != "u_box" || all[1].BoxUID != "u_hitbox" {
+	if all[0].BoxUID != "u_box" || all[1].BoxUID != "u_bsbox" || all[2].BoxUID != "u_hitbox" {
 		t.Fatalf("box_uid 归属不符: %+v", all)
 	}
 }
@@ -158,8 +169,10 @@ func TestBoxDailyQueryOrderAndCoverage(t *testing.T) {
 	rows := []BoxDailyBar{
 		boxBar("600000.SH", "20261217", "qmt", 10.0),
 		boxBar("600000.SH", "20261218", "qmt", 10.5),
+		boxBar("600000.SH", "20261218", "baostock", 10.55),
 		boxBar("600000.SH", "20261218", "hithink", 10.6),
 		boxBar("000001.SZ", "20261218", "hithink", 11.0),
+		boxBar("000003.SZ", "20261218", "baostock", 12.0),
 	}
 	if err := db.UpsertBoxDailyBars("u_box", rows, at); err != nil {
 		t.Fatalf("seed: %v", err)
@@ -181,14 +194,15 @@ func TestBoxDailyQueryOrderAndCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	// 20261218 有 2 源 + 20261217 1 行 = 3 行；basis=back 那行不得混入。
-	if len(got) != 3 {
-		t.Fatalf("应 3 行 front/share: %+v", got)
+	// 20261218 有 3 源 + 20261217 1 行 = 4 行；basis=back 那行不得混入。
+	if len(got) != 4 {
+		t.Fatalf("应 4 行 front/share: %+v", got)
 	}
 	if got[0].TradeDate != "20261218" || got[0].Source != "qmt" ||
-		got[1].TradeDate != "20261218" || got[1].Source != "hithink" ||
-		got[2].TradeDate != "20261217" {
-		t.Fatalf("排序应为 trade_date DESC 同日 qmt 优先: %+v", got)
+		got[1].TradeDate != "20261218" || got[1].Source != "baostock" ||
+		got[2].TradeDate != "20261218" || got[2].Source != "hithink" ||
+		got[3].TradeDate != "20261217" {
+		t.Fatalf("排序应为 trade_date DESC 同日 qmt > baostock > hithink: %+v", got)
 	}
 	// beforeDay 不含上界：20261218 截止只剩 20261217。
 	before, err := db.BoxDailyBarsByCode("600000.SH", "front", "share", "20261218", 0)
@@ -211,6 +225,9 @@ func TestBoxDailyQueryOrderAndCoverage(t *testing.T) {
 	if _, ok := cov["000001.SZ"]; ok {
 		t.Fatalf("仅有 hithink 行不应判为 qmt 覆盖: %+v", cov)
 	}
+	if _, ok := cov["000003.SZ"]; ok {
+		t.Fatalf("仅有 baostock 行不应判为 qmt 覆盖: %+v", cov)
+	}
 	if _, ok := cov["000002.SZ"]; ok {
 		t.Fatalf("volume_unit=lot 的行不应计入 front/share 覆盖: %+v", cov)
 	}
@@ -219,8 +236,8 @@ func TestBoxDailyQueryOrderAndCoverage(t *testing.T) {
 		t.Fatalf("codes 过滤失效: %+v err=%v", filtered, err)
 	}
 
-	// BoxDailyExistingDays 只认 source='qmt' front/share（hithink 不使 need 消失）。
-	ex, err := db.BoxDailyExistingDays([]string{"600000.SH", "000001.SZ"},
+	// BoxDailyExistingDays 只认 source='qmt' front/share（hithink/baostock 不使 need 消失）。
+	ex, err := db.BoxDailyExistingDays([]string{"600000.SH", "000001.SZ", "000003.SZ"},
 		[]string{"20261218", "20261217"})
 	if err != nil {
 		t.Fatalf("BoxDailyExistingDays: %v", err)
@@ -231,8 +248,14 @@ func TestBoxDailyQueryOrderAndCoverage(t *testing.T) {
 	if len(ex["000001.SZ"]) != 0 {
 		t.Fatalf("000001.SZ 只有 hithink 不应覆盖: %+v", ex)
 	}
+	if len(ex["000003.SZ"]) != 0 {
+		t.Fatalf("000003.SZ 只有 baostock 不应覆盖: %+v", ex)
+	}
 
-	// 来源分桶与空参数。
+	// 来源分桶与空参数（新增 baostock 桶，历史 hithink 桶保留）。
+	if codes, err := db.BoxDailyBarCodes("baostock"); err != nil || strings.Join(codes, ",") != "000003.SZ,600000.SH" {
+		t.Fatalf("baostock codes 不符: %v err=%v", codes, err)
+	}
 	if codes, err := db.BoxDailyBarCodes("hithink"); err != nil || strings.Join(codes, ",") != "000001.SZ,600000.SH" {
 		t.Fatalf("hithink codes 不符: %v err=%v", codes, err)
 	}
@@ -243,8 +266,10 @@ func TestBoxDailyQueryOrderAndCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BoxDailyCoverage: %v", err)
 	}
-	// qmt 行：600000.SH 两天+back 一天 + 000002.SZ lot 一天 = 4；hithink 2 行 2 码。
+	// qmt 行：600000.SH 两天+back 一天 + 000002.SZ lot 一天 = 4；
+	// baostock 2 行 2 码；hithink 2 行 2 码。
 	if covMap["qmt_rows"] != 4 || covMap["qmt_codes"] != 2 ||
+		covMap["baostock_rows"] != 2 || covMap["baostock_codes"] != 2 ||
 		covMap["hithink_rows"] != 2 || covMap["hithink_codes"] != 2 {
 		t.Fatalf("覆盖读数不符: %+v", covMap)
 	}

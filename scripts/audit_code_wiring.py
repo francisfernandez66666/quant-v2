@@ -36,6 +36,22 @@ WIRING = [
     ("EvaluateFactorHealth(", "cmd/research/auto.go", 1),
     ("EvaluateSchedulerHealth(", "cmd/research/auto.go", 1),
     ("VaGCheck(", "cmd/research/auto.go", 1),
+    # §TQ-BENCHMARK-20261230（10 项只读/影子/纯函数的真实消费点，不列定义处自调用）。
+    ("EffectiveTrials(", "internal/btreplay/evidence.go", 1),
+    ("MonotonicHighWater(", "cmd/research/auto_adjudicate.go", 1),
+    ("SealedOOSBurnedOnce(", "cmd/research/auto_adjudicate.go", 1),
+    ("RecordResearchCorpusFirstSeen(", "cmd/research/llm_gov.go", 1),
+    ("ValidateDAGOrder(", "cmd/research/llm_gov.go", 1),
+    ("LatestVisibleFinaVersioned(", "internal/btreplay/fina_input.go", 1),
+    ("MTEPreflightFromTask(", "cmd/research/auto_adjudicate.go", 1),
+    ("SpecCurve(", "cmd/research/auto.go", 1),
+    ("BuildExecLabel(", "cmd/research/nshape_calib.go", 1),
+    ("ImplementationShortfall(", "internal/store/tca_extended.go", 1),
+    ("ExtendedFillTCA(", "internal/server/qmt_orders.go", 1),
+    ("EstimateFactorCovariance(", "internal/riskmodel/report.go", 1),
+    ("ExactRoundTripCostBps(", "internal/ordbudget/ordbudget.go", 1),
+    ("IntegerRepair(", "internal/ordbudget/ordbudget.go", 1),
+    ("attachOrderIntent(", "internal/trading/advice.go", 1),
 ]
 
 # 死代码/占位标记（五问相关文件里出现即报，需人工确认不是误报）。

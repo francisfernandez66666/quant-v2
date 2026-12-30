@@ -8,19 +8,21 @@ package server
 import (
 	"testing"
 	"time"
+
+	"quant-trading-v2/internal/cntime"
 )
 
 func TestSameTradingDay(t *testing.T) {
-	// 2026-12-04 是周五。
-	friday := time.Date(2026, 12, 4, 15, 0, 0, 0, time.Local)
+	// 2026-12-04 是周五；固定北京墙钟，禁止依赖宿主机本地时区（§TZ-RACE-CI）。
+	friday := time.Date(2026, 12, 4, 15, 0, 0, 0, cntime.Loc)
 	if !sameTradingDay(friday.Add(-8*time.Hour), friday) {
 		t.Fatalf("同一交易日的早盘时刻必须判同日（收盘后仍要能回填当天的建议）")
 	}
-	saturday := time.Date(2026, 12, 5, 10, 0, 0, 0, time.Local)
+	saturday := time.Date(2026, 12, 5, 10, 0, 0, 0, cntime.Loc)
 	if !sameTradingDay(saturday, friday) {
 		t.Fatalf("周末应按交易日回滚到周五 ⇒ 与周五同日")
 	}
-	thursday := time.Date(2026, 12, 3, 10, 0, 0, 0, time.Local)
+	thursday := time.Date(2026, 12, 3, 10, 0, 0, 0, cntime.Loc)
 	if sameTradingDay(thursday, friday) {
 		t.Fatalf("跨交易日必须判不同日（旧缓存不许冒充今天的建议）")
 	}

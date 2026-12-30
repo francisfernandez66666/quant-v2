@@ -1102,6 +1102,97 @@ func (d *DB) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_ths_adj_factor_date ON ths_adj_factor(trade_date)`,
 		`CREATE TABLE IF NOT EXISTS stock_borrowable (ts_code TEXT PRIMARY KEY, borrowable INTEGER, source TEXT NOT NULL DEFAULT '', updated_at TEXT)`,
 		`CREATE TABLE IF NOT EXISTS research_auto_decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT NOT NULL, candidate_id INTEGER NOT NULL, adj_basis TEXT NOT NULL, data_version TEXT NOT NULL, audit_run_id TEXT NOT NULL, horizon INTEGER, avg_excess REAL, action TEXT NOT NULL, skip_reason TEXT NOT NULL DEFAULT '', old_status TEXT, new_status TEXT, applied_kind TEXT, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', error TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', metric_kind TEXT NOT NULL DEFAULT 'b4', UNIQUE(batch_id, candidate_id, adj_basis, data_version))`,
+		// §TQ-PIT-VERSION 2026-12-30：财务(PIT)四时态版本表，不 ALTER 旧 fina_indicator 主键。
+		`CREATE TABLE IF NOT EXISTS fina_pit_versions (
+			ts_code TEXT NOT NULL, end_date TEXT NOT NULL, revision_seq INTEGER NOT NULL,
+			ann_date TEXT NOT NULL, knowledge_time TEXT NOT NULL, ingest_time TEXT NOT NULL,
+			source TEXT NOT NULL DEFAULT '', source_hash TEXT NOT NULL DEFAULT '',
+			report_type TEXT NOT NULL DEFAULT '',
+			eps REAL, roe REAL, roe_waa REAL, roa REAL, roe_dt REAL,
+			grossprofit_margin REAL, netprofit_margin REAL, debt_to_assets REAL,
+			yoy_or REAL, yoy_net_profit REAL, or_yoy REAL, netprofit_yoy REAL,
+			PRIMARY KEY (ts_code, end_date, revision_seq)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_fina_pit_vis ON fina_pit_versions(ts_code, knowledge_time, ingest_time)`,
+		// §TQ-MTE-CONTROL 2026-12-30：预注册试验清单/结果/状态/密封回执（append-only）。
+		`CREATE TABLE IF NOT EXISTS research_trial_specs (
+			research_contract_id TEXT NOT NULL,
+			spec_hash TEXT NOT NULL,
+			dataset_hash TEXT NOT NULL,
+			code_sha TEXT NOT NULL DEFAULT '',
+			folds_hash TEXT NOT NULL DEFAULT '',
+			axes_json TEXT NOT NULL DEFAULT '',
+			locked_at TEXT NOT NULL,
+			PRIMARY KEY (research_contract_id, spec_hash)
+		)`,
+		`CREATE TABLE IF NOT EXISTS research_trial_results (
+			trial_id TEXT PRIMARY KEY,
+			research_contract_id TEXT NOT NULL,
+			spec_hash TEXT NOT NULL,
+			return_vector_hash TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_trial_results_contract ON research_trial_results(research_contract_id, spec_hash)`,
+		`CREATE TABLE IF NOT EXISTS research_mte_state (
+			research_contract_id TEXT PRIMARY KEY,
+			n_eff INTEGER,
+			high_water_bar REAL,
+			last_trial_id TEXT NOT NULL DEFAULT '',
+			sealed_status TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS research_sealed_receipts (
+			sealed_set_id TEXT PRIMARY KEY,
+			research_contract_id TEXT NOT NULL,
+			spec_manifest_hash TEXT NOT NULL,
+			dataset_hash TEXT NOT NULL,
+			runner_sha TEXT NOT NULL DEFAULT '',
+			oos_hash TEXT NOT NULL DEFAULT '',
+			sealed_pass INTEGER NOT NULL,
+			reason_code TEXT NOT NULL DEFAULT '',
+			signature TEXT NOT NULL DEFAULT '',
+			evaluated_at TEXT NOT NULL
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_sealed_receipts_set ON research_sealed_receipts(sealed_set_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_sealed_receipts_contract ON research_sealed_receipts(research_contract_id)`,
+		`CREATE TRIGGER IF NOT EXISTS trg_trial_specs_no_update BEFORE UPDATE ON research_trial_specs BEGIN SELECT RAISE(ABORT, 'research_trial_specs is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS trg_trial_specs_no_delete BEFORE DELETE ON research_trial_specs BEGIN SELECT RAISE(ABORT, 'research_trial_specs is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS trg_trial_results_no_update BEFORE UPDATE ON research_trial_results BEGIN SELECT RAISE(ABORT, 'research_trial_results is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS trg_trial_results_no_delete BEFORE DELETE ON research_trial_results BEGIN SELECT RAISE(ABORT, 'research_trial_results is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS trg_sealed_receipts_no_update BEFORE UPDATE ON research_sealed_receipts BEGIN SELECT RAISE(ABORT, 'research_sealed_receipts is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS trg_sealed_receipts_no_delete BEFORE DELETE ON research_sealed_receipts BEGIN SELECT RAISE(ABORT, 'research_sealed_receipts is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS trg_mte_state_high_water_monotonic BEFORE UPDATE ON research_mte_state WHEN NEW.high_water_bar IS NOT NULL AND OLD.high_water_bar IS NOT NULL AND NEW.high_water_bar < OLD.high_water_bar BEGIN SELECT RAISE(ABORT, 'research_mte_state high_water_bar must be monotonic'); END`,
+		// §TQ-LLM-GOV 2026-12-30：研究公开语料首见不可变账本（只记公开语料 hash/版本）。
+		`CREATE TABLE IF NOT EXISTS research_llm_corpus_ledger (
+			corpus_id TEXT PRIMARY KEY,
+			first_seen_at TEXT NOT NULL,
+			source_hash TEXT NOT NULL,
+			source_snapshot_hash TEXT NOT NULL,
+			model_id TEXT NOT NULL,
+			prompt_hash TEXT NOT NULL,
+			parser_version TEXT NOT NULL,
+			deploy_day TEXT NOT NULL
+		)`,
+		`CREATE TRIGGER IF NOT EXISTS trg_llm_corpus_no_update BEFORE UPDATE ON research_llm_corpus_ledger BEGIN SELECT RAISE(ABORT, 'research_llm_corpus_ledger is immutable'); END`,
+		`CREATE TRIGGER IF NOT EXISTS trg_llm_corpus_no_delete BEFORE DELETE ON research_llm_corpus_ledger BEGIN SELECT RAISE(ABORT, 'research_llm_corpus_ledger is immutable'); END`,
+		// §TQ-RISKMODEL 2026-12-30：账号级组合联合风险只读日报（缺样本 SQL NULL，不写 0）。
+		`CREATE TABLE IF NOT EXISTS portfolio_risk_daily (
+			trade_date TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			pred_vol REAL,
+			pred_te REAL,
+			cvar95 REAL,
+			scenario_loss_2024_2 REAL,
+			scenario_loss_2026_7 REAL,
+			scenario_loss_2024_8_5 REAL,
+			nonlinear_size_exposure REAL,
+			liquidity_exposure REAL,
+			samples INTEGER,
+			generated_at TEXT NOT NULL,
+			input_hash TEXT NOT NULL,
+			PRIMARY KEY (trade_date, user_id)
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := d.db.Exec(s); err != nil {

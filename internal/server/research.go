@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"quant-trading-v2/internal/cntime"
+	"quant-trading-v2/internal/riskmodel"
 	"quant-trading-v2/internal/store"
 	"strconv"
 	"strings"
@@ -573,6 +575,8 @@ func (s *Server) handleResearchCandidates(w http.ResponseWriter, r *http.Request
 					"wfe", "p_value_bonf", "sharpe_oos", "mdd_oos", "calmar_oos", "win_rate",
 					"profit_factor", "holdout_used", "fidelity", "oos_start", "oos_end",
 					"tested_combos", "corr_existing", "pbo", "adj_basis_current",
+					// §TQ-MTE-CONTROL：多重检验防御读数同步白名单透传（缺字段=未校验，不画 0）。
+					"research_contract_id", "n_eff", "high_water_bar", "mte_checked", "sealed_evaluated",
 				} {
 					if v, ok := ev.Evidence[k]; ok {
 						m[k] = v
@@ -1072,6 +1076,87 @@ func (s *Server) handlePaperResearchReports(w http.ResponseWriter, r *http.Reque
 		out = append(out, item)
 	}
 	writeJSON(w, 200, map[string]any{"reports": out, "count": len(out)})
+}
+
+// handleResearchPortfolioRisk §TQ-RISKMODEL（2026-12-30）：账号级只读组合风险日报。
+// 身份只取自登录态（userFromContext）；任何 user/user_id/uid/account 越权或 scope=family 一律 403；
+// 未登录 401。缺报告返回 available=false，绝不回落到别的账号或写 0。
+func (s *Server) handleResearchPortfolioRisk(w http.ResponseWriter, r *http.Request) {
+	u := userFromContext(r)
+	if u == nil {
+		writeError(w, 401, "missing identity")
+		return
+	}
+	day := strings.TrimSpace(r.URL.Query().Get("day"))
+	if day == "" {
+		day = cntime.DayCompactOf(cntime.Now())
+	}
+	if len(day) != 8 {
+		writeError(w, 400, "invalid day")
+		return
+	}
+	for _, ch := range day {
+		if ch < '0' || ch > '9' {
+			writeError(w, 400, "invalid day")
+			return
+		}
+	}
+	for _, key := range []string{"user", "user_id", "uid", "account"} {
+		if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" && v != u.ID {
+			writeError(w, 403, "account scope denied")
+			return
+		}
+	}
+	if sc := strings.TrimSpace(r.URL.Query().Get("scope")); sc != "" && sc != "account" {
+		writeError(w, 403, "family scope denied")
+		return
+	}
+	alias := riskmodel.UserAliasHash(u.ID)
+	unavailable := func() {
+		writeJSON(w, 200, map[string]any{
+			"available": false, "scope": "account", "user_alias_hash": alias,
+			"trade_date": day, "as_of": day, "note": "样本不足·未评估",
+		})
+	}
+	if s.researchDir == "" {
+		unavailable()
+		return
+	}
+	reportPath := filepath.Join(s.researchDir, "reports", fmt.Sprintf("portfolio_risk_%s_%s.json", day, alias))
+	raw, err := os.ReadFile(reportPath)
+	if err != nil {
+		// 报告文件缺席时只读同账号 DB 行；无任何行返回 available=false。
+		if s.researchDB == nil {
+			unavailable()
+			return
+		}
+		row, rerr := s.researchDB.GetPortfolioRiskDaily(day, u.ID)
+		if rerr != nil || row == nil {
+			unavailable()
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"available": true, "scope": "account", "user_alias_hash": alias,
+			"trade_date": row.TradeDate, "as_of": row.TradeDate,
+			"generated_at": row.GeneratedAt, "input_hash": row.InputHash,
+			"pred_vol": row.PredVol, "pred_te": row.PredTE, "cvar95": row.CVaR95,
+			"scenario_loss_2024_2":    row.ScenarioLoss2024_2,
+			"scenario_loss_2026_7":    row.ScenarioLoss2026_7,
+			"scenario_loss_2024_8_5":  row.ScenarioLoss2024_8_5,
+			"nonlinear_size_exposure": row.NonlinearSizeExposure,
+			"liquidity_exposure":      row.LiquidityExposure, "samples": row.Samples,
+		})
+		return
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		writeError(w, 500, "风险报告解析失败")
+		return
+	}
+	out["scope"] = "account"
+	out["user_alias_hash"] = alias
+	out["available"] = true
+	writeJSON(w, 200, out)
 }
 
 // candidateResearchRuleID §APPROVED-SWITCH-AUTOBAKE（§446）：候选类型 → 战法开关 ID。

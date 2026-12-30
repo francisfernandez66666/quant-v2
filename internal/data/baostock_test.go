@@ -118,6 +118,43 @@ func TestBaostockAllStockBasic(t *testing.T) {
 	}
 }
 
+// TestBaostockStockKlineFront 验证 D9 前复权方法：adjust=2、参数原样、source 列保留字符串。
+func TestBaostockStockKlineFront(t *testing.T) {
+	var gotQuery map[string]string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/kline", func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = map[string]string{
+			"code": r.URL.Query().Get("code"), "start": r.URL.Query().Get("start"),
+			"end": r.URL.Query().Get("end"), "adjust": r.URL.Query().Get("adjust"),
+		}
+		w.Write([]byte("date,code,open,high,low,close,volume,amount,source\n" +
+			"2026-12-29,sh.600000,10.0,10.5,9.9,10.2,12345,125000.5,baostock\n" +
+			"2026-12-28,sh.600000,10.0,10.5,9.9,10.2,12345,125000.5,sina_degraded\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := NewBaostockClient(srv.URL)
+	rows, err := c.StockKlineFront("sh.600000", "2026-12-01", "2026-12-29")
+	if err != nil {
+		t.Fatalf("StockKlineFront: %v", err)
+	}
+	if gotQuery["adjust"] != "2" || gotQuery["code"] != "sh.600000" ||
+		gotQuery["start"] != "2026-12-01" || gotQuery["end"] != "2026-12-29" {
+		t.Fatalf("query 异常: %v", gotQuery)
+	}
+	if len(rows) != 2 || rows[0].S("source") != "baostock" ||
+		rows[1].S("source") != "sina_degraded" {
+		t.Fatalf("source 列必须保留字符串: %v", rows)
+	}
+	// StockKline 仍 adjust=3。
+	if _, err := c.StockKline("sh.600000", "2026-12-01", "2026-12-29"); err != nil {
+		t.Fatalf("StockKline: %v", err)
+	}
+	if gotQuery["adjust"] != "3" {
+		t.Fatalf("StockKline adjust 应为 3: %v", gotQuery)
+	}
+}
+
 // TestBaostockKlineEmptyCells 验证停牌日空单元格解析为 0，且字段名大小写归一。
 func TestBaostockKlineEmptyCells(t *testing.T) {
 	c := NewBaostockClient(bsMock(t).URL)

@@ -12,9 +12,11 @@
 package strategy_engine
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/store"
 )
 
@@ -84,4 +86,96 @@ func ReportStale(f *FinancialData, asof time.Time) (bool, string) {
 		return true, d
 	}
 	return false, d
+}
+
+// parsePITTime 严格解析版本化财务时间（RFC3339 或北京墙钟；禁用 time.Local）。
+func parsePITTime(s string) (time.Time, error) {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return time.Time{}, fmt.Errorf("empty pit time")
+	}
+	if rt, err := time.Parse(time.RFC3339Nano, t); err == nil {
+		return rt, nil
+	}
+	if rt, err := time.ParseInLocation("2006-01-02 15:04:05", t, cntime.Loc); err == nil {
+		return rt, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid pit time: %q", s)
+}
+
+// LatestVisibleFinaVersioned §TQ-PIT-VERSION（2026-12-30）：PIT 四时态版本化可见性裁决。
+// 可见条件：knowledge_time <= decisionTime AND ingest_time <= decisionTime（严格解析，
+// 北京墙钟走 cntime.Loc，禁 time.Local）；同一 (ts_code,end_date) 取可见最大 revision_seq，
+// 再取最新 report period。返回 (选中财务数据, 因时点不可见/时间非法被跳过的行数)。
+// 空版本行返回 (nil,0)，由调用方按 legacy LatestVisibleFina 回退。
+// English: double-time PIT visibility over versioned financial rows; revisions isolated by
+// knowledge_time; returns nil when no versioned rows (caller falls back to legacy).
+func LatestVisibleFinaVersioned(rows []store.FinaPITVersion, decisionTime time.Time) (*FinancialData, int) {
+	if len(rows) == 0 || decisionTime.IsZero() {
+		return nil, 0
+	}
+	type pick struct {
+		row store.FinaPITVersion
+		ok  bool
+	}
+	bestByEnd := map[string]store.FinaPITVersion{}
+	skipped := 0
+	for _, r := range rows {
+		kt, kerr := parsePITTime(r.KnowledgeTime)
+		it, ierr := parsePITTime(r.IngestTime)
+		if kerr != nil || ierr != nil {
+			skipped++
+			continue
+		}
+		if kt.After(decisionTime) || it.After(decisionTime) {
+			skipped++
+			continue
+		}
+		cur, exists := bestByEnd[r.EndDate]
+		if !exists || r.RevisionSeq > cur.RevisionSeq {
+			bestByEnd[r.EndDate] = r
+		}
+	}
+	if len(bestByEnd) == 0 {
+		return nil, skipped
+	}
+	var chosen store.FinaPITVersion
+	found := false
+	for end, r := range bestByEnd {
+		if !found || end > chosen.EndDate {
+			chosen = r
+			found = true
+		}
+	}
+	if !found {
+		return nil, skipped
+	}
+	mask := chosen.ValidMask
+	fd := &FinancialData{
+		EndDate: chosen.EndDate, AnnDate: chosen.AnnDate,
+		PITVersioned: true, ValidMask: mask,
+	}
+	// 仅当对应有效位为真才装值；SQL NULL 保持零值 + mask=0，绝不把缺字段 0 当真实 0。
+	if mask&store.FinaMaskROE != 0 {
+		fd.Roe = chosen.ROE
+	}
+	if mask&store.FinaMaskYoyNetProfit != 0 {
+		fd.YoyNetProfit = chosen.YoyNetProfit
+	}
+	if mask&store.FinaMaskNetMargin != 0 {
+		fd.NetMargin = chosen.NetMargin
+	}
+	if mask&store.FinaMaskGrossMargin != 0 {
+		fd.GrossMargin = chosen.GrossMargin
+	}
+	if mask&store.FinaMaskDebtToAssets != 0 {
+		fd.DebtToAssets = chosen.DebtToAssets
+	}
+	if mask&store.FinaMaskEPS != 0 {
+		fd.Eps = chosen.EPS
+	}
+	if mask&store.FinaMaskYoyOR != 0 {
+		fd.YoyOR = chosen.YoyOR
+	}
+	return fd, skipped
 }

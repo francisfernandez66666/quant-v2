@@ -1,8 +1,8 @@
 // box_daily_bars.go — 盒端日线上行落库表（§DAILY-BARS-BOX，2026-12-28）。
 //
 // 表 box_daily_bars 按 (ts_code, basis, volume_unit, trade_date, source) 主键：
-//  1. 同一交易日 qmt / hithink 两个来源分行共存，pregen 消费时同日 qmt 优先、
-//     hithink 仅补缺，绝不让后写 hithink 覆盖 qmt 主源；
+//  1. 同一交易日 qmt / baostock（以及历史 hithink）来源分行共存，pregen 消费时同日
+//     qmt 优先、baostock 补缺、hithink 默认忽略（D9），绝不让后写补缺源覆盖 qmt 主源；
 //  2. 同源同键同值幂等覆盖（updated_at 更新）；同源同键异值打 BOX_DAILY_BARS_CONFLICT
 //     并以最新写者为准（同源内不阻塞写入）；
 //  3. 不同 source 同日值不同只打 BOX_DAILY_BARS_SOURCE_DIFF 观测日志，不改写对方行。
@@ -94,11 +94,15 @@ func (d *DB) UpsertBoxDailyBars(boxUID string, rows []BoxDailyBar, at time.Time)
 				r.Open, r.High, r.Low, r.Close, r.Vol, r.Amount,
 				old.BoxUID, boxUID)
 		}
-		// 跨源同日对比（仅观测，不改写对方行）。
+		// 跨源同日对比（仅观测，不改写对方行）。D9：主对照改为 qmt↔baostock；
+		// hithink 为历史行，仍与 qmt 对照观测但不再作为主补缺源。
 		var otherSource string
-		if r.Source == "qmt" {
-			otherSource = "hithink"
-		} else if r.Source == "hithink" {
+		switch r.Source {
+		case "qmt":
+			otherSource = "baostock"
+		case "baostock":
+			otherSource = "qmt"
+		case "hithink":
 			otherSource = "qmt"
 		}
 		if otherSource != "" {
@@ -144,7 +148,7 @@ func scanBoxDailyRows(rows *sql.Rows) ([]BoxDailyBar, error) {
 }
 
 // BoxDailyBarsByCode 返回某票在 beforeDay 之前（不含）的日线，按 trade_date DESC、
-// 同日 qmt 优先（CASE source WHEN 'qmt' THEN 0 ELSE 1 END）、updated_at DESC 排序。
+// 同日优先级 qmt > baostock > 历史 hithink > 其它、updated_at DESC 排序。
 // beforeDay 为空时不做日期上界过滤；limit<=0 默认 200。
 func (d *DB) BoxDailyBarsByCode(code string, basis, unit string, beforeDay string, limit int) ([]BoxDailyBar, error) {
 	if limit <= 0 {
@@ -156,7 +160,7 @@ func (d *DB) BoxDailyBarsByCode(code string, basis, unit string, beforeDay strin
 		FROM box_daily_bars
 		WHERE ts_code=? AND basis=? AND volume_unit=? AND (?='' OR trade_date<?)
 		ORDER BY trade_date DESC,
-		         CASE source WHEN 'qmt' THEN 0 ELSE 1 END,
+		         CASE source WHEN 'qmt' THEN 0 WHEN 'baostock' THEN 1 WHEN 'hithink' THEN 2 ELSE 3 END,
 		         updated_at DESC
 		LIMIT ?`, code, basis, unit, beforeDay, beforeDay, limit)
 	if err != nil {
@@ -287,7 +291,7 @@ func (d *DB) BoxDailyBarCodes(source string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// BoxDailyCoverage 按 source 返回行数与去重代码数（qmt/hithink 分开计数）。
+// BoxDailyCoverage 按 source 返回行数与去重代码数（qmt/baostock 分开计数，历史 hithink 桶保留）。
 func (d *DB) BoxDailyCoverage() (map[string]int, error) {
 	out := map[string]int{}
 	rows, err := d.db.Query(`SELECT source, COUNT(*), COUNT(DISTINCT ts_code) FROM box_daily_bars GROUP BY source`)

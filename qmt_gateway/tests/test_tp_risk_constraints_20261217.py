@@ -144,17 +144,31 @@ class TpRiskRuleTest(unittest.TestCase):
         self.assertAlmostEqual(hit["price"], 10.70, places=3)
 
     def test_giveback_arm_threshold(self):
-        # peak 10.29 => peak_pnl 2.9pp < arm 3.0 => no new trigger.
+        # 2026-12-30 D1：profit-protect 武装门槛 tp_profit_protect_arm_pct=5.0。
+        # peak 10.49 => peak_pnl 4.9pp < arm 5.0 => no new trigger.
         self.assertIsNone(self.mod.rule_take_profit(
-            self.p, ctx(last_price=10.29, position_cost=10.0, tp_plan_cost=10.0,
-                        tp_peak=10.29, tp_stage=0)))
-        # peak 10.30 => 3.0pp >= arm; budget=min(1.05,3)=1.05pp.
-        # last 10.19 => pnl 1.9 <= 1.95 => trigger.
+            self.p, ctx(last_price=10.49, position_cost=10.0, tp_plan_cost=10.0,
+                        tp_peak=10.49, tp_stage=0)))
+        # peak 10.50 => 5.0pp >= arm; budget=min(1.75,3)=1.75pp.
+        # last 10.32 => pnl 3.2 <= 3.25 => trigger.
         hit = self.mod.rule_take_profit(
-            self.p, ctx(last_price=10.19, position_cost=10.0, tp_plan_cost=10.0,
-                        tp_peak=10.30, tp_stage=0))
+            self.p, ctx(last_price=10.32, position_cost=10.0, tp_plan_cost=10.0,
+                        tp_peak=10.50, tp_stage=0))
         self.assertIsNotNone(hit)
         self.assertEqual(hit["kind"], "take_profit")
+        # 显式回滚到旧 arm=3.0：peak 10.30（+3pp）即可触发。
+        legacy = dict(self.p, tp_profit_protect_arm_pct=3.0)
+        hit_legacy = self.mod.rule_take_profit(
+            legacy, ctx(last_price=10.19, position_cost=10.0, tp_plan_cost=10.0,
+                        tp_peak=10.30, tp_stage=0))
+        self.assertIsNotNone(hit_legacy)
+        self.assertEqual(hit_legacy["kind"], "take_profit")
+        # 0/缺失同样回落 tp_peak_arm_pct=3.0。
+        for val in (0, None):
+            fallback = dict(self.p, tp_profit_protect_arm_pct=val)
+            self.assertIsNotNone(self.mod.rule_take_profit(
+                fallback, ctx(last_price=10.19, position_cost=10.0,
+                              tp_plan_cost=10.0, tp_peak=10.30, tp_stage=0)))
 
     def test_giveback_cap_holds_at_large_peak(self):
         # peak=15 (50pp): budget=min(17.5,3.0)=3.0 => line 14.70.
@@ -170,33 +184,34 @@ class TpRiskRuleTest(unittest.TestCase):
 
     # ---- 3. 锁利线 Stage 0 / Stage 1 -------------------------------------
     def test_lock_line_stage0(self):
+        # peak 10.55（5.5pp >= arm 5.0）且 4% 回撤线 10.128 < 锁利线 10.15。
         p = dict(self.p, tp_profit_giveback_frac_pct=0,
                  tp_profit_giveback_cap_pp=0, tp_profit_lock_pp=1.5)
         self.assertIsNone(self.mod.rule_take_profit(
             p, ctx(last_price=10.16, position_cost=10.0, tp_plan_cost=10.0,
-                   tp_peak=10.4, tp_stage=0)))
+                   tp_peak=10.55, tp_stage=0)))
         hit = self.mod.rule_take_profit(
             p, ctx(last_price=10.14, position_cost=10.0, tp_plan_cost=10.0,
-                   tp_peak=10.4, tp_stage=0))
+                   tp_peak=10.55, tp_stage=0))
         self.assertIsNotNone(hit)
         self.assertAlmostEqual(hit["price"], 10.15, places=3)
 
     def test_giveback_line_beats_lock_line(self):
-        # peak=10.5 (5pp): giveback line=10.325 > lock line=10.15.
+        # peak=10.6 (6pp): giveback line=10.39 > lock line=10.15.
         hit = self.mod.rule_take_profit(
             self.p, ctx(last_price=10.20, position_cost=10.0, tp_plan_cost=10.0,
-                        tp_peak=10.5, tp_stage=0))
+                        tp_peak=10.6, tp_stage=0))
         self.assertIsNotNone(hit)
-        self.assertAlmostEqual(hit["price"], 10.325, places=3)
+        self.assertAlmostEqual(hit["price"], 10.39, places=3)
 
     def test_lock_line_stage1(self):
         p = dict(self.p, tp_profit_giveback_frac_pct=0,
                  tp_profit_giveback_cap_pp=0, tp_profit_lock_pp=1.5)
         c1 = ctx(last_price=10.20, position_cost=10.0, tp_plan_cost=10.0,
-                 tp_peak=10.4, tp_stage=1)
+                 tp_peak=10.6, tp_stage=1)
         self.assertIsNone(self.mod.rule_take_profit_clear(p, c1))
         c2 = ctx(last_price=10.14, position_cost=10.0, tp_plan_cost=10.0,
-                 tp_peak=10.4, tp_stage=1)
+                 tp_peak=10.6, tp_stage=1)
         hit = self.mod.rule_take_profit_clear(p, c2)
         self.assertIsNotNone(hit)
         self.assertEqual(hit["kind"], "take_profit_clear")
@@ -258,7 +273,8 @@ class ConfirmSellCloseBudgetTest(unittest.TestCase):
             "sell_confirm_window_min": 15,
             "sell_confirm_window_cap_min": 30,
             "sell_confirm_window_min_stop_loss": 5,
-            "sell_confirm_window_min_take_profit_clear": 15,
+            "sell_confirm_window_min_take_profit": 10,
+            "sell_confirm_window_min_take_profit_clear": 10,
             "sell_confirm_rebound_pct": 0.7,
             "sell_confirm_close_reserve_min": 5,
             "session_windows": [["09:30", "11:30"], ["13:00", "14:52"]],
@@ -315,10 +331,10 @@ class ConfirmSellCloseBudgetTest(unittest.TestCase):
         self.assertTrue(self._call(_cn_epoch(11, 26, 0)))
         self.mod._STATE.update({"sell_obs": {}, "sell_obs_day": "",
                                 "warned": {}})
-        # Afternoon: not affected by the morning end; awaits 15 minutes.
+        # Afternoon: not affected by the morning end; awaits take_profit 10 min.
         self.assertFalse(self._call(_cn_epoch(13, 0, 30)))
-        self.assertFalse(self._call(_cn_epoch(13, 15, 29)))
-        self.assertTrue(self._call(_cn_epoch(13, 15, 30)))
+        self.assertFalse(self._call(_cn_epoch(13, 10, 29)))
+        self.assertTrue(self._call(_cn_epoch(13, 10, 30)))
 
     def test_rebound_gate_until_forced(self):
         self.mod._STATE.update({"sell_obs": {}, "sell_obs_day": "",

@@ -59,6 +59,7 @@ func TestParseDailyBarsEventValidation(t *testing.T) {
 		{"basis", func(ev *qmtReportEvent) { ev.Basis = "back" }, "basis"},
 		{"volume-unit", func(ev *qmtReportEvent) { ev.VolumeUnit = "lot" }, "volume_unit"},
 		{"source", func(ev *qmtReportEvent) { ev.Source = "sina" }, "source"},
+		{"source-hithink", func(ev *qmtReportEvent) { ev.Source = "hithink" }, "source"},
 		{"empty-rows", func(ev *qmtReportEvent) { ev.Rows = nil }, "rows_count"},
 		{"row-basis", func(ev *qmtReportEvent) { ev.Rows[0].Basis = "back" }, "row_basis"},
 		{"row-volume-unit", func(ev *qmtReportEvent) { ev.Rows[0].VolumeUnit = "lot" }, "row_volume_unit"},
@@ -95,12 +96,12 @@ func TestParseDailyBarsEventValidation(t *testing.T) {
 	// 合法事件：source 写入每行，字段归一。
 	okEv := dailyEventForTest("000521.SZ", day)
 	okEv.Rows = append(okEv.Rows, dailyBarRowForTest("600000.SH", "20261224", 10.8))
-	okEv.Source = "hithink"
+	okEv.Source = "baostock"
 	got, why, disc := parseDailyBarsEvent(okEv, now)
 	if why != "" || disc != "" || len(got) != 2 {
 		t.Fatalf("合法事件应通过: why=%q disc=%q n=%d", why, disc, len(got))
 	}
-	if got[0].TsCode != "000521.SZ" || got[0].Source != "hithink" ||
+	if got[0].TsCode != "000521.SZ" || got[0].Source != "baostock" ||
 		got[0].TradeDate != day || got[0].Basis != "front" || got[0].VolumeUnit != "share" ||
 		got[0].Vol != 1000 || got[0].Amount != 10000 || got[0].Close != 10.5 {
 		t.Fatalf("归一字段不符: %+v", got[0])
@@ -204,17 +205,28 @@ func TestDailyBarsReportEndpoint(t *testing.T) {
 	if again, _ := researchDB.BoxDailyBarsByCode("000521.SZ", "front", "share", "", 0); len(again) != 1 {
 		t.Fatalf("幂等重放不应增行，got %d", len(again))
 	}
-	// 异源同日（hithink）：分行共存，不覆盖 qmt。
+	// D9：hithink 事件按非法 source 走 400 死信，不写库。
 	hitBody := dailyBody("000521.SZ", day, "hithink")
-	hitBody["rows"].([]map[string]any)[0]["close"] = 10.9
 	recHit := dailyBarsPostReport(t, s, "u_box", hitBody)
-	if recHit.Code != http.StatusOK || !strings.Contains(recHit.Body.String(), `"written":1`) {
-		t.Fatalf("hithink 事件应 200，got %d %s", recHit.Code, recHit.Body.String())
+	if recHit.Code != http.StatusBadRequest ||
+		!strings.Contains(recHit.Body.String(), "daily_bars invalid: source") {
+		t.Fatalf("hithink 事件应 400 daily_bars invalid: source，got %d %s",
+			recHit.Code, recHit.Body.String())
+	}
+	if got, _ := researchDB.BoxDailyBarsByCode("000521.SZ", "front", "share", "", 0); len(got) != 1 {
+		t.Fatalf("hithink 事件不应写库，got %d", len(got))
+	}
+	// 异源同日（baostock）：分行共存，不覆盖 qmt，且 qmt 排序在前。
+	bsBody := dailyBody("000521.SZ", day, "baostock")
+	bsBody["rows"].([]map[string]any)[0]["close"] = 10.9
+	recBS := dailyBarsPostReport(t, s, "u_box", bsBody)
+	if recBS.Code != http.StatusOK || !strings.Contains(recBS.Body.String(), `"written":1`) {
+		t.Fatalf("baostock 事件应 200，got %d %s", recBS.Code, recBS.Body.String())
 	}
 	both, _ := researchDB.BoxDailyBarsByCode("000521.SZ", "front", "share", "", 0)
 	if len(both) != 2 || both[0].Source != "qmt" || both[0].Close != 10.5 ||
-		both[1].Source != "hithink" || both[1].Close != 10.9 {
-		t.Fatalf("qmt/hithink 应分行共存且 qmt 优先: %+v", both)
+		both[1].Source != "baostock" || both[1].Close != 10.9 {
+		t.Fatalf("qmt/baostock 应分行共存且 qmt 优先: %+v", both)
 	}
 
 	// 状态文件：按 source 分桶、只按钥匙 uid 记账、0600 权限、不含 body user_id。
@@ -237,7 +249,7 @@ func TestDailyBarsReportEndpoint(t *testing.T) {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		t.Fatalf("状态文件损坏: %v", err)
 	}
-	for _, src := range []string{"qmt", "hithink"} {
+	for _, src := range []string{"qmt", "baostock"} {
 		entry, ok := state[src][day]
 		if !ok {
 			t.Fatalf("状态文件应按 source=%s/day 分桶: %+v", src, state)

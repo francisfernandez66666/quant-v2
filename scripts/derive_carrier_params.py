@@ -314,6 +314,9 @@ MAPPING = [
     # 移动止盈腿真实 kind 是 take_profit_clear，键按真实 kind 名落，避免死键。
     ("sell_confirm_window_min", ("sell_confirm_window_min",), None),
     ("sell_confirm_window_min_stop_loss", ("sell_confirm_window_min_stop_loss",), None),
+    # 2026-12-30 D6：止盈卖半腿 take_profit 的独立分钟窗（默认 10）。
+    ("sell_confirm_window_min_take_profit",
+     ("sell_confirm_window_min_take_profit",), None),
     ("sell_confirm_window_min_take_profit_clear",
      ("sell_confirm_window_min_take_profit_clear",), None),
     ("sell_confirm_window_cap_min", ("sell_confirm_window_cap_min",), None),
@@ -424,6 +427,8 @@ MAPPING = [
     ("tp_profit_giveback_frac_pct", ("tp_profit_giveback_frac_pct",), None),
     ("tp_profit_giveback_cap_pp", ("tp_profit_giveback_cap_pp",), None),
     ("tp_profit_lock_pp", ("tp_profit_lock_pp",), None),
+    # 2026-12-30 D1：profit-protect / 锁利兜底武装门槛（<=0 或缺失回落 tp_peak_arm_pct）。
+    ("tp_profit_protect_arm_pct", ("tp_profit_protect_arm_pct",), None),
     ("tp_giveback_pp", ("tp_giveback_pp",), None),
     # §HIGH-CHURN-FIX §13.3（owner 2026-12-03）：建仓不低于两手。
     ("min_open_lots", ("min_open_lots",), None),
@@ -544,6 +549,8 @@ MAPPING = [
     ("port_sell_near_low_pct", ("port_sell_near_low_pct",), None),
     ("port_sell_near_low_max_rounds", ("port_sell_near_low_max_rounds",), None),
     ("port_sell_exempt", ("port_sell_exempt",), None),
+    # 2026-12-30 D4：整仓卖降级半仓的 kind 白名单（列表原样直搬不排序）。
+    ("port_sell_half_kinds", ("port_sell_half_kinds",), None),
 ]
 
 # ---------------------------------------------------------------------------

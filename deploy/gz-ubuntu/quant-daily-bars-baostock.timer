@@ -1,0 +1,13 @@
+# quant-daily-bars-baostock.timer — D9 交易日 16:10 回填云端日 K baostock 缺口。
+#
+# 排在 quant-daily-bars(15:50) 之后、盘后 pregen 之前，共用 quant-dataload.lock 串行。
+[Unit]
+Description=Daily bars baostock gap fill after close (Mon..Fri)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 16:10:00
+Persistent=true
+AccuracySec=60
+
+[Install]
+WantedBy=timers.target

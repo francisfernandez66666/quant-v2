@@ -429,6 +429,7 @@ class StopRebuyRunRoundTest(unittest.TestCase):
         # "单轮即出"的 legacy 路径，避免首轮 pending 掩盖真正的判定原因。
         for key in ("sell_confirm_window_min",
                     "sell_confirm_window_min_stop_loss",
+                    "sell_confirm_window_min_take_profit",
                     "sell_confirm_window_min_take_profit_clear",
                     "sell_confirm_window_cap_min",
                     "sell_confirm_close_reserve_min"):

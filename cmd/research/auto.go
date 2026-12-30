@@ -2,6 +2,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -914,6 +915,9 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 	log.Printf("因子发现（窗口分块）：%d 只股票 目标=%s 组合上限=%d 样本内=%.0f%% 排他topN=%d 子池=%q…",
 		len(codes), *metric, *maxFactors, *split*100, *topN, *pool)
 	results := research.DiscoverFactorsWindowedN(db, codes, *start, *end, opts, *topN)
+	// §TQ-SPEC-CURVE（2026-12-30）：在发现结果旁输出规格曲线只读快照（不改候选落库/排序）；
+	// 预注册 manifest 哈希与全规格分布展示，未评估规格保留 unavailable 不静默删除。
+	emitSpecCurveSnapshot(db, results)
 	resultsN = len(results)
 	if len(results) == 0 || (len(results) == 1 && len(results[0].Factors) == 0) {
 		reason := "no_result"
@@ -1209,6 +1213,64 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 			finalReason, resultsN, dropExact, dropNearBatch, dropNearHistory, guardRejectN)
 	}
 	summary(finalReason)
+}
+
+// emitSpecCurveSnapshot §TQ-SPEC-CURVE（2026-12-30）：读取受跟踪规格 manifest，构造本次发现
+// 结果的 spec_curve 展示快照并打印 SPEC_CURVE JSON；同时 best-effort 锁定 trial specs。
+// 只读评估分布，不修改候选排序/落库与旧 ranked 契约。
+func emitSpecCurveSnapshot(db *store.DB, results []research.DiscoverResult) {
+	manPath := filepath.Join("scripts", "research", "spec_curve_manifest_v1.json")
+	raw, err := os.ReadFile(manPath)
+	if err != nil {
+		log.Printf("§TQ-SPEC-CURVE manifest 缺失（跳过 spec_curve 快照）: %v", err)
+		return
+	}
+	var man research.SpecManifest
+	if err := json.Unmarshal(raw, &man); err != nil || len(man.Specs) == 0 {
+		log.Printf("§TQ-SPEC-CURVE manifest 解析失败: %v", err)
+		return
+	}
+	expected := make([]string, 0, len(man.Specs))
+	points := make([]research.SpecPoint, 0, len(man.Specs))
+	bestOutIR := 0.0
+	if len(results) > 0 {
+		bestOutIR = results[0].OutsampleIR
+	}
+	for i, sp := range man.Specs {
+		expected = append(expected, sp.SpecID)
+		pt := research.SpecPoint{SpecID: sp.SpecID, AxisValues: sp.SpecAxes, Status: "unavailable", UnavailableReason: "not_evaluated_in_this_run"}
+		if i == 0 && len(results) > 0 {
+			pt.Status = "ok"
+			pt.NetSharpe = results[0].OutsampleIR
+			pt.NetExcess = results[0].GenExcess
+			pt.TrialID = fmt.Sprintf("%s#%s", sp.SpecID, cntime.DayCompactOf(cntime.Now()))
+		}
+		points = append(points, pt)
+	}
+	report, ok := research.SpecCurve(points, expected)
+	payload := map[string]any{
+		"spec_curve": report, "spec_curve_ok": ok,
+		"spec_manifest_hash": fmt.Sprintf("%x", sha256.Sum256(raw)),
+	}
+	if b, err := json.Marshal(payload); err == nil {
+		fmt.Printf("SPEC_CURVE:%s\n", string(b))
+	}
+	// 预注册 trial specs 锁定（best-effort；幂等，失败只留痕不阻断夜间任务）。
+	specs := make([]store.TrialSpec, 0, len(man.Specs))
+	lockedAt := cntime.Now().Format("2006-01-02 15:04:05")
+	for _, sp := range man.Specs {
+		axes, _ := json.Marshal(sp.SpecAxes)
+		specs = append(specs, store.TrialSpec{
+			ResearchContractID: "spec-curve-" + man.ManifestVersion,
+			SpecHash:           fmt.Sprintf("%x", sha256.Sum256([]byte(sp.SpecID+"|"+string(axes)))),
+			DatasetHash:        fmt.Sprintf("n=%d", len(results)), CodeSHA: fmt.Sprintf("%x", sha256.Sum256(raw)),
+			AxesJSON: string(axes), LockedAt: lockedAt,
+		})
+	}
+	if err := db.LockTrialSpecs("spec-curve-"+man.ManifestVersion, specs, lockedAt); err != nil {
+		log.Printf("§TQ-SPEC-CURVE trial ledger 锁定跳过: %v", err)
+	}
+	_ = bestOutIR
 }
 
 // parseComboRows 把 LiveFactorCombos 返回的原始 JSON 行解析为组合切片（坏行跳过）。

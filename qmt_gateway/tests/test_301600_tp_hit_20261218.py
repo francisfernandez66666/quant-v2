@@ -204,6 +204,7 @@ class TpRequoteRunRoundTest(unittest.TestCase):
         m.PARAMS.update(self.saved)
         for key in ("sell_confirm_window_min",
                     "sell_confirm_window_min_stop_loss",
+                    "sell_confirm_window_min_take_profit",
                     "sell_confirm_window_min_take_profit_clear",
                     "sell_confirm_window_cap_min",
                     "sell_confirm_close_reserve_min"):

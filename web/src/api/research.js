@@ -281,3 +281,7 @@ export async function fetchAdjQuality() {
   return request('/api/data_quality/adj')
 }
 
+// §TQ-RISKMODEL（2026-12-30）：账号级只读组合风险日报（仅 caller 当前 uid）。
+export function fetchPortfolioRisk() {
+  return request('/api/research/portfolio-risk')
+}

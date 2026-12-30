@@ -31,7 +31,10 @@ const (
 	dailyBarsMaxAgeDays = 400
 	dailyBarsStateName  = "daily_ingest_state.json"
 	dailyBarsSourceQMT  = "qmt"
-	dailyBarsSourceHit  = "hithink"
+	// dailyBarsSourceBaostock 是云端 baostock 回填来源（D9）。
+	dailyBarsSourceBaostock = "baostock"
+	// dailyBarsSourceHit 是历史 hithink 备份来源；D9 起不再接受（仅保留常量供历史行对照）。
+	dailyBarsSourceHit = "hithink"
 )
 
 // dailyBarsRow 是 daily_bars 事件 rows 数组的一行，字段面与
@@ -65,9 +68,9 @@ type dailyIngestDay struct {
 	Boxes  map[string]*dailyIngestBox `json:"boxes"`
 }
 
-// validDailyBarsSource 只认可 qmt / hithink 两个来源。
+// validDailyBarsSource 只认可 qmt（盒上传主源）与 baostock（云端回填）；hithink 历史事件 400 拒收。
 func validDailyBarsSource(src string) bool {
-	return src == dailyBarsSourceQMT || src == dailyBarsSourceHit
+	return src == dailyBarsSourceQMT || src == dailyBarsSourceBaostock
 }
 
 // validDailyBarsCode 校验股票代码形状（6 位数字 + .SH/.SZ/.BJ）。

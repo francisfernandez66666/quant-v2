@@ -82,9 +82,13 @@ class PregenBoxDailyTest(unittest.TestCase):
         fn = src[src.index("def fetch_box_daily("):
                  src.index("def compute(")]
         for token in ("mode=ro", "basis='front'", "volume_unit='share'",
-                      "trade_date<?", "CASE source WHEN 'qmt' THEN 0 ELSE 1 END",
+                      "trade_date<?", "WHEN 'qmt' THEN 0", "WHEN 'baostock' THEN 1",
+                      "WHEN 'hithink' THEN 2",
                       "ORDER BY trade_date DESC"):
             self.assertIn(token, fn, token)
+        # D9: hithink default off; baostock is the gap-fill source.
+        self.assertIn(
+            'os.environ.get("PREGEN_BOX_DAILY_ALLOW_HITHINK", "0")', fn)
 
     def test_qmt_rows_sorted_and_no_volume_multiplier(self):
         _insert(self.conn, "000521.SZ", "20261218", o=10.0, h=10.5,
@@ -108,14 +112,14 @@ class PregenBoxDailyTest(unittest.TestCase):
         self.assertEqual(data_day2, "20261219")
         self.assertEqual(len(bars2), 2)
 
-    def test_same_day_qmt_priority_and_hithink_fallback(self):
-        # Same day both sources: qmt wins regardless of updated_at order.
-        _insert(self.conn, "000521.SZ", "20261218", source="hithink",
+    def test_same_day_qmt_priority_and_baostock_fallback(self):
+        # D9: same day qmt beats baostock regardless of updated_at order.
+        _insert(self.conn, "000521.SZ", "20261218", source="baostock",
                 c=20.0, updated="2026-12-22T09:00:00+08:00")
         _insert(self.conn, "000521.SZ", "20261218", source="qmt",
                 c=10.2, updated="2026-12-22T08:00:00+08:00")
-        # A day only present via hithink fills the gap.
-        _insert(self.conn, "000521.SZ", "20261217", source="hithink",
+        # A day only present via baostock fills the gap.
+        _insert(self.conn, "000521.SZ", "20261217", source="baostock",
                 c=9.9)
         bars, data_day, err = self._call()
         self.assertEqual(err, "")
@@ -125,22 +129,26 @@ class PregenBoxDailyTest(unittest.TestCase):
         self.assertAlmostEqual(by_day["20261218"]["close"], 10.2)
         self.assertEqual(by_day["20261218"]["src"], "qmt")
         self.assertAlmostEqual(by_day["20261217"]["close"], 9.9)
-        self.assertEqual(by_day["20261217"]["src"], "hithink")
+        self.assertEqual(by_day["20261217"]["src"], "baostock")
         self.assertEqual(self.mod._bars_src_detail(bars), "mixed")
-        # hithink-only symbol honours PREGEN_BOX_DAILY_ALLOW_HITHINK=0.
+        # hithink-only symbol: default ignores hithink.
         _insert(self.conn, "600000.SH", "20261217", source="hithink")
         _insert(self.conn, "600000.SH", "20261218", source="hithink")
         old = os.environ.get("PREGEN_BOX_DAILY_ALLOW_HITHINK")
         try:
-            os.environ["PREGEN_BOX_DAILY_ALLOW_HITHINK"] = "0"
+            os.environ.pop("PREGEN_BOX_DAILY_ALLOW_HITHINK", None)
             bars3, data_day3, err3 = self.mod.fetch_box_daily(
                 "600000.SH", "20261222", db_path=self.db)
             self.assertEqual((bars3, data_day3, err3),
                              (None, None, "hithink_disabled"))
-            # Mixed symbol: with hithink enabled both sources are merged in
-            # date order; with hithink disabled only qmt rows survive.
+            os.environ["PREGEN_BOX_DAILY_ALLOW_HITHINK"] = "0"
+            self.assertEqual(
+                self.mod.fetch_box_daily("600000.SH", "20261222",
+                                         db_path=self.db),
+                (None, None, "hithink_disabled"))
+            # Mixed symbol: default only qmt+baostock merge; hithink=1 rolls back.
             _insert(self.conn, "000002.SZ", "20261217", source="qmt")
-            _insert(self.conn, "000002.SZ", "20261218", source="qmt")
+            _insert(self.conn, "000002.SZ", "20261218", source="baostock")
             _insert(self.conn, "000002.SZ", "20261219", source="hithink")
             os.environ["PREGEN_BOX_DAILY_ALLOW_HITHINK"] = "1"
             b4, d4, e4 = self.mod.fetch_box_daily(
@@ -149,20 +157,21 @@ class PregenBoxDailyTest(unittest.TestCase):
             self.assertEqual([x["date"] for x in b4],
                              ["20261217", "20261218", "20261219"])
             self.assertEqual([x["src"] for x in b4],
-                             ["qmt", "qmt", "hithink"])
+                             ["qmt", "baostock", "hithink"])
             os.environ["PREGEN_BOX_DAILY_ALLOW_HITHINK"] = "0"
             b5, d5, e5 = self.mod.fetch_box_daily(
                 "000002.SZ", "20261222", db_path=self.db)
             self.assertEqual(e5, "")
             self.assertEqual([x["date"] for x in b5],
                              ["20261217", "20261218"])
-            self.assertEqual([x["src"] for x in b5], ["qmt", "qmt"])
+            self.assertEqual([x["src"] for x in b5], ["qmt", "baostock"])
             _insert(self.conn, "000002.SZ", "20261219", source="qmt",
                     c=10.3)
             b6, d6, e6 = self.mod.fetch_box_daily(
                 "000002.SZ", "20261222", db_path=self.db)
             self.assertEqual(e6, "")
-            self.assertEqual([x["src"] for x in b6], ["qmt", "qmt", "qmt"])
+            self.assertEqual([x["src"] for x in b6],
+                             ["qmt", "baostock", "qmt"])
         finally:
             if old is None:
                 os.environ.pop("PREGEN_BOX_DAILY_ALLOW_HITHINK", None)
@@ -172,14 +181,26 @@ class PregenBoxDailyTest(unittest.TestCase):
     def test_hithink_only_and_src_detail(self):
         _insert(self.conn, "600000.SH", "20261218", source="hithink")
         _insert(self.conn, "600000.SH", "20261219", source="hithink")
-        bars, data_day, err = self.mod.fetch_box_daily(
-            "600000.SH", "20261222", db_path=self.db)
-        self.assertEqual(err, "")
-        self.assertEqual(data_day, "20261219")
-        self.assertEqual(self.mod._bars_src_detail(bars), "hithink")
+        old = os.environ.get("PREGEN_BOX_DAILY_ALLOW_HITHINK")
+        try:
+            os.environ["PREGEN_BOX_DAILY_ALLOW_HITHINK"] = "1"
+            bars, data_day, err = self.mod.fetch_box_daily(
+                "600000.SH", "20261222", db_path=self.db)
+            self.assertEqual(err, "")
+            self.assertEqual(data_day, "20261219")
+            self.assertEqual(self.mod._bars_src_detail(bars), "hithink")
+        finally:
+            if old is None:
+                os.environ.pop("PREGEN_BOX_DAILY_ALLOW_HITHINK", None)
+            else:
+                os.environ["PREGEN_BOX_DAILY_ALLOW_HITHINK"] = old
         self.assertEqual(self.mod._bars_src_detail([]), "mixed")
         self.assertEqual(self.mod._bars_src_detail(
             [{"src": "qmt"}]), "qmt")
+        self.assertEqual(self.mod._bars_src_detail(
+            [{"src": "baostock"}]), "baostock")
+        self.assertEqual(self.mod._bars_src_detail(
+            [{"src": "baostock"}, {"src": "qmt"}]), "mixed")
 
     def test_errors_empty_mismatch_stale_and_insufficient(self):
         # Missing db file / missing table -> db_error.
@@ -264,7 +285,7 @@ class PregenBoxDailyTest(unittest.TestCase):
         for key in ("day", "codes", "ok", "fail", "coverage", "consec_fail",
                     "recovered", "holdings", "not_in_symbols", "last_attempt",
                     "bar_ok", "bake_only", "reason", "fail_kinds",
-                    "bar_qmt", "bar_mixed", "bar_hithink"):
+                    "bar_qmt", "bar_baostock", "bar_mixed", "bar_hithink"):
             self.assertIn(key, doc, key)
         self.assertEqual(doc["day"], "20261222")
         self.assertEqual(doc["codes"], 4)
@@ -280,9 +301,19 @@ class PregenBoxDailyTest(unittest.TestCase):
         self.assertEqual(doc["reason"], "low_box_daily_coverage")
         self.assertEqual(doc["fail_kinds"], {"box_empty": 1})
         self.assertEqual(doc["bar_qmt"], 1)
+        self.assertEqual(doc["bar_baostock"], 0)
         self.assertEqual(doc["bar_mixed"], 1)
         self.assertEqual(doc["bar_hithink"], 0)
         self.assertTrue(doc["last_attempt"].endswith("+08:00"))
+        # D9: baostock bucket is counted independently; coverage formula unchanged.
+        status_bs, cov_bs = self.mod._write_status(
+            "20261222", 4, 3, 3, 0, 0, 2, False,
+            src_counts={"qmt": 1, "mixed": 1, "baostock": 2, "hithink": 0})
+        self.assertEqual(cov_bs, 75)
+        self.assertEqual(status_bs["bar_qmt"], 1)
+        self.assertEqual(status_bs["bar_baostock"], 2)
+        self.assertEqual(status_bs["bar_mixed"], 1)
+        self.assertEqual(status_bs["bar_hithink"], 0)
         # Defaults: coverage counts bar_ok only; zero symbols never divides by 0.
         status2, cov2 = self.mod._write_status(
             "20261222", 0, 0, 0, 0, 0, 0, False)
@@ -290,6 +321,12 @@ class PregenBoxDailyTest(unittest.TestCase):
         self.assertEqual(status2["coverage"], 0)
         self.assertEqual(status2["reason"], "")
         self.assertEqual(status2["bar_qmt"], 0)
+        self.assertEqual(status2["bar_baostock"], 0)
+        # Static locks: status/output token present; coverage gate untouched.
+        src = open(PRE_PATH, encoding="utf-8").read()
+        self.assertIn("bar_baostock", src)
+        self.assertIn("PREGEN_SHARED_MIN_COVERAGE", src)
+        self.assertIn("def coverage_gate_reason(", src)
 
     def test_coverage_threshold_env_single_source(self):
         mod = self.mod
@@ -417,6 +454,7 @@ class PregenMainExitTest(unittest.TestCase):
         self.assertEqual(status["coverage"], 0)
         self.assertEqual(status["reason"], "no_box_daily")
         self.assertEqual(status["bar_qmt"], 0)
+        self.assertEqual(status["bar_baostock"], 0)
         self.assertEqual(status["bar_hithink"], 0)
         self.assertEqual(status["bar_mixed"], 0)
         self.assertEqual(status["fail_kinds"], {"box_empty": 1})
@@ -436,10 +474,29 @@ class PregenMainExitTest(unittest.TestCase):
         self.assertEqual(status["coverage"], 100)
         self.assertEqual(status["reason"], "")
         self.assertEqual(status["bar_qmt"], 1)
+        self.assertEqual(status["bar_baostock"], 0)
         out = json.load(open(self.mod.OUT_PATH, encoding="utf-8"))
         fact = out["precalc"]["000521.SZ"]
         self.assertEqual(fact["src"], "box")
         self.assertEqual(fact["src_detail"], "qmt")
+        # baostock-only bars land in the baostock bucket.
+        bs_bars = _bars(6)
+        for b in bs_bars:
+            b["src"] = "baostock"
+        self._patch(fetch_box_daily=lambda symbol, day: (
+            bs_bars, "20261215", ""))
+        self.assertEqual(self.mod.main(), 0)
+        status_bs = json.load(open(os.path.join(
+            self.build, "qmt_gateway", "precalc_status.json"),
+            encoding="utf-8"))
+        self.assertEqual(status_bs["bar_baostock"], 1)
+        self.assertEqual(status_bs["bar_qmt"], 0)
+        out_bs = json.load(open(self.mod.OUT_PATH, encoding="utf-8"))
+        self.assertEqual(out_bs["precalc"]["000521.SZ"]["src_detail"],
+                         "baostock")
+        # Restore qmt fetch for the remaining low-coverage case.
+        self._patch(fetch_box_daily=lambda symbol, day: (
+            _bars(6), "20261215", ""))
         self.assertEqual(fact["data_day"], "20261215")
         self.assertEqual(fact["basis"], "front")
         self.assertEqual(fact["volume_unit"], "share")

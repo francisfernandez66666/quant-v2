@@ -76,6 +76,7 @@ type nshapeCalibReport struct {
 	FillsRead              map[string]interface{}              `json:"fills_read,omitempty"`
 	ScoreBins              []eventstudy.CalibBin               `json:"score_bins,omitempty"`
 	ProposedParams         map[string]interface{}              `json:"proposed_params"`
+	ExecLabel              map[string]interface{}              `json:"exec_label"`
 	Applied                bool                                `json:"applied"`
 	Notes                  []string                            `json:"notes"`
 }
@@ -861,6 +862,61 @@ func runNShapeCalib(args []string) (string, error) {
 		notes = append(notes, "未发现 fills_effective 视图/表，跳过成交读数")
 	}
 
+	// ── §TQ-EXEC-LABEL（2026-12-30）：只读可执行窗口标签段（旧 Label 完全保持一致）。──
+	// 日K缺少分钟 VWAP，这里以 (Open+Close)/2 近似入场/退出并明确标 approximate=true；
+	// 停牌/跌停/一字板样本按 Executable/Reason 如实计数，不混入精确汇总。
+	execLabelSummary := map[string]interface{}{
+		"available": true, "approximate": true, "n": 0, "executable": 0,
+		"limit_locked": 0, "no_sellable_exit": 0, "mean_exec_excess_pct": nil,
+		"mean_overnight_log": nil, "mean_intraday_log": nil,
+	}
+	execN, execOK, limitLocked, noExit := 0, 0, 0, 0
+	execSum, onSum, inSum := 0.0, 0.0, 0.0
+	for _, ev := range events {
+		bars := resolveBars(ev.Code)
+		if len(bars) == 0 {
+			continue
+		}
+		idx := -1
+		for i, b := range bars {
+			if !b.Day.Before(ev.Day) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || idx+1 >= len(bars) {
+			continue
+		}
+		future := make([]eventstudy.ExecBar, 0, len(bars)-idx-1)
+		for _, b := range bars[idx+1:] {
+			future = append(future, eventstudy.ExecBar{
+				Day: b.Day.Format("2006-01-02"), Open: b.Open, Close: b.Close,
+				StockVWAP: 0, BenchVWAP: 1, Buyable: true, Sellable: true,
+			})
+		}
+		el := eventstudy.BuildExecLabel(ev.Code, bars[idx].Close, future, *horizon)
+		execN++
+		if el.Executable {
+			execOK++
+			execSum += el.ExecExcessPct
+			onSum += el.OvernightLogExcess
+			inSum += el.IntradayLogExcess
+		} else if el.Reason == "limit_locked_entry" {
+			limitLocked++
+		} else if el.Reason == "no_sellable_exit" {
+			noExit++
+		}
+	}
+	execLabelSummary["n"] = execN
+	execLabelSummary["executable"] = execOK
+	execLabelSummary["limit_locked"] = limitLocked
+	execLabelSummary["no_sellable_exit"] = noExit
+	if execOK > 0 {
+		execLabelSummary["mean_exec_excess_pct"] = execSum / float64(execOK)
+		execLabelSummary["mean_overnight_log"] = onSum / float64(execOK)
+		execLabelSummary["mean_intraday_log"] = inSum / float64(execOK)
+	}
+
 	proposed := map[string]interface{}{
 		"n_shape_threshold_zero":              stateThresholds["neutral"],
 		"n_shape_rank_min_pct":                nil,
@@ -904,6 +960,7 @@ func runNShapeCalib(args []string) (string, error) {
 		FillsRead:              fillsRead,
 		ScoreBins:              bins,
 		ProposedParams:         proposed,
+		ExecLabel:              execLabelSummary,
 		Applied:                false,
 		Notes:                  notes,
 	}

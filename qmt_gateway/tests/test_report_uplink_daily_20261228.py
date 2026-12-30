@@ -580,9 +580,13 @@ class DailyBarsUplinkTest(unittest.TestCase):
             return [dict(r) for r in fake_rows]
 
         # 注入伪 box_daily_backup 模块验证延迟导入与异常隔离路径。
+        # D9: hithink backup is default-off; this behavioral path uses env rollback.
+        # 夹具注入受控 collect，验证上行分片重组与来源标记。
         box_daily_backup.collect = fake_collect
         saved_qmt = sys.modules.get("qmt_gateway.box_daily_backup")
         sys.modules["qmt_gateway.box_daily_backup"] = box_daily_backup
+        old_env = os.environ.get("DAILY_BARS_HITHINK_BACKUP")
+        os.environ["DAILY_BARS_HITHINK_BACKUP"] = "1"
         try:
             client = self._client()
             events = client._build_daily_bars_backup_events()
@@ -614,7 +618,7 @@ class DailyBarsUplinkTest(unittest.TestCase):
             report2 = self._client(opener2).run_once(types=["daily_bars"])
             self.assertEqual(report2["sent"], 1)
             self.assertEqual(opener2.bodies[0]["source"], "qmt")
-            # Disabled switch / invalid need returns no backup events.
+            # 开关关闭或缺口清单非法时不得产生任何备份事件。
             box_daily_backup.collect = fake_collect
             with open(params_path, "w", encoding="utf-8") as fh:
                 json.dump({"params": {"daily_bars_upload_enabled": False,
@@ -623,6 +627,60 @@ class DailyBarsUplinkTest(unittest.TestCase):
             self.assertEqual(self._client()._build_daily_bars_backup_events(), [])
         finally:
             box_daily_backup.collect = orig_collect
+            if old_env is None:
+                os.environ.pop("DAILY_BARS_HITHINK_BACKUP", None)
+            else:
+                os.environ["DAILY_BARS_HITHINK_BACKUP"] = old_env
+            if saved_qmt is None:
+                sys.modules.pop("qmt_gateway.box_daily_backup", None)
+            else:
+                sys.modules["qmt_gateway.box_daily_backup"] = saved_qmt
+
+    # D9: build_events 默认不调 hithink 备份；仅 env DAILY_BARS_HITHINK_BACKUP 显式开启才追加。
+    def test_backup_events_default_off_and_env_rollback(self):
+        params_path = os.path.join(self.root, "params.json")
+        with open(self.cfg, "w", encoding="utf-8") as fh:
+            json.dump({"token": "fake", "user_id": "u_test",
+                       "report_url": "http://127.0.0.1:1",
+                       "uplink_strategy_file": self.strategy,
+                       "uplink_state_dir": self.root,
+                       "uplink_params_file": params_path}, fh)
+        need = {"day": DAY, "basis": "front", "volume_unit": "share",
+                "items": [{"code": "000521.SZ", "days": ["20261219"]}]}
+        with open(params_path, "w", encoding="utf-8") as fh:
+            json.dump({"params": {"daily_bars_upload_enabled": True,
+                                  "daily_bars_need": need}}, fh)
+        fake_rows = [{"code": "000521.SZ", "day": "20261219",
+                      "open": 10.0, "high": 10.5, "low": 9.5,
+                      "close": 10.2, "volume": 500.0, "amount": 5100.0}]
+        orig_collect = box_daily_backup.collect
+        old_env = os.environ.get("DAILY_BARS_HITHINK_BACKUP")
+        os.environ.pop("DAILY_BARS_HITHINK_BACKUP", None)
+        calls = []
+
+        def fake_collect(need_arg, qmt_summary=None, state_dir=None,
+                         now_fn=None, **kw):
+            calls.append(need_arg)
+            return [dict(r) for r in fake_rows]
+
+        # 默认关闭 hithink 备份；仅显式开关开启才允许 collect 注入。
+        box_daily_backup.collect = fake_collect
+        saved_qmt = sys.modules.get("qmt_gateway.box_daily_backup")
+        sys.modules["qmt_gateway.box_daily_backup"] = box_daily_backup
+        try:
+            events = self._client().build_events(types=["daily_bars"])
+            self.assertEqual([e for e in events if e.get("source") == "hithink"], [])
+            self.assertEqual(calls, [])
+            os.environ["DAILY_BARS_HITHINK_BACKUP"] = "1"
+            events2 = self._client().build_events(types=["daily_bars"])
+            self.assertEqual(len([e for e in events2 if e.get("source") == "hithink"]), 1)
+            self.assertEqual(len(calls), 1)
+        finally:
+            box_daily_backup.collect = orig_collect
+            if old_env is None:
+                os.environ.pop("DAILY_BARS_HITHINK_BACKUP", None)
+            else:
+                os.environ["DAILY_BARS_HITHINK_BACKUP"] = old_env
             if saved_qmt is None:
                 sys.modules.pop("qmt_gateway.box_daily_backup", None)
             else:

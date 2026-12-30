@@ -166,6 +166,8 @@ class TestRuleLayerHasNoBareNumbers(unittest.TestCase):
             # TP-RISK-20261217：Stage-0 回吐预算 / 锁利线（老仓列表是运行态可选键，不在此锁）。
             "tp_profit_protect_enabled", "tp_profit_giveback_frac_pct",
             "tp_profit_giveback_cap_pp", "tp_profit_lock_pp",
+            # 2026-12-30 D1：profit-protect / 锁利武装门槛（<=0 或缺失回落 tp_peak_arm_pct）。
+            "tp_profit_protect_arm_pct",
             # STOP-LOSS-RISK-ADAPTIVE 2026-12-17：自适应缓冲 / 压力否决 / probe guard
             # （stop_loss_rebuy_block 只由策略层读；legacy_position_codes 为运行态可选键）。
             "stop_loss_adaptive_enabled", "stop_loss_adaptive_atr_mult",

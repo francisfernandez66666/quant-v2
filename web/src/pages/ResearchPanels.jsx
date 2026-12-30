@@ -138,6 +138,82 @@ export function autoDecisionView(c) {
   return { label: '', theme: 'default', code: '', manual }
 }
 
+// §TQ-MTE-CONTROL / §TQ-SPEC-CURVE（2026-12-30）：多重检验证据徽标与规格曲线分布只读视图。
+// 旧证据/缺字段一律显示「未校验」或「规格不全」，绝不画 0；审批展示强制中位/IQR 而非单一冠军。
+const _numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? null : Number(v)
+const _parseMaybeJSON = (v) => {
+  let obj = v
+  if (typeof obj === 'string' && obj) {
+    try { obj = JSON.parse(obj) } catch (_) { obj = null }
+  }
+  return obj && typeof obj === 'object' ? obj : null
+}
+
+export function mteEvidenceView(raw) {
+  const e = _parseMaybeJSON(raw) || {}
+  const nEff = _numOrNull(e.n_eff ?? e.NEff)
+  const highWater = _numOrNull(e.high_water_bar ?? e.HighWaterBar)
+  const sealedEvaluated = e.sealed_evaluated === true || e.SealedEvaluated === true
+  const mteChecked = e.mte_checked === true || e.MTEChecked === true ||
+    (nEff !== null && highWater !== null && sealedEvaluated)
+  return {
+    mteChecked, sealedEvaluated, nEff, highWater,
+    badges: mteChecked
+      ? ['多重检验已校验', `有效试验 N_eff=${nEff === null ? '—' : nEff.toFixed(2)}`, `单调高水位=${highWater === null ? '—' : highWater.toFixed(3)}`]
+      : ['未校验（多重检验）'],
+  }
+}
+
+export function MTEEvidenceBadges({ evidence }) {
+  const v = mteEvidenceView(evidence)
+  return (
+    <span data-testid="mte-evidence-badges" style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+      {v.badges.map((b, i) => <Tag key={i} theme={v.mteChecked ? 'success' : 'warning'} size="small">{b}</Tag>)}
+    </span>
+  )
+}
+
+export function specCurveView(curve, ok) {
+  const c = _parseMaybeJSON(curve)
+  const missing = _numOrNull(c?.missing_count)
+  const expected = _numOrNull(c?.expected_count)
+  if (!c || ok === false || (missing !== null && missing > 0) || (expected !== null && expected <= 0)) {
+    return { complete: false, label: '规格不全', positiveShare: null, medianSharpe: null, iqrSharpe: null, plateauOK: false }
+  }
+  return {
+    complete: true,
+    label: '全规格分布',
+    expectedCount: expected,
+    evaluatedCount: _numOrNull(c.evaluated_count),
+    unavailableCount: _numOrNull(c.unavailable_count),
+    positiveShare: _numOrNull(c.positive_share),
+    medianSharpe: _numOrNull(c.median_sharpe),
+    iqrSharpe: _numOrNull(c.iqr_sharpe),
+    bestSharpe: _numOrNull(c.best_sharpe),
+    plateauOK: c.plateau_ok === true,
+    plateauNote: c.plateau_note || '',
+  }
+}
+
+export function SpecCurvePanel({ curve, ok }) {
+  const v = specCurveView(curve, ok)
+  return (
+    <div data-testid="spec-curve-panel" style={{ marginTop: 4 }}>
+      <b>规格曲线分布</b>（审批看中位/IQR，不只展示单一最优）：
+      {!v.complete ? (
+        <span data-testid="spec-curve-incomplete" style={{ color: 'var(--app-muted)' }}>{v.label}</span>
+      ) : (
+        <span>
+          {v.label} · 中位 Sharpe {v.medianSharpe === null ? '—' : v.medianSharpe.toFixed(3)} ·
+          IQR {v.iqrSharpe === null ? '—' : v.iqrSharpe.toFixed(3)} ·
+          正收益占比 {v.positiveShare === null ? '—' : (v.positiveShare * 100).toFixed(1) + '%'} ·
+          平台区 {v.plateauNote || (v.plateauOK ? 'ok' : '不适用')}
+        </span>
+      )}
+    </div>
+  )
+}
+
 // 候选 B4 主指标：优先 reason 里追加式最新回测超额，其次才接受已回填的非零 avg_excess；
 // 缺测保持 null，绝不拿 0 或发现期反推数冒充。导出供筛选层复用（唯一主数字实现）。
 export function b4MainValue(c, p) {
@@ -168,6 +244,7 @@ export function AutoDecisionNote({ candidate, p }) {
   return (
     <div data-testid="auto-decision-note" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', margin: '4px 0', fontSize: 12 }}>
       {badge.label && <span data-testid="auto-decision-badge"><Tag theme={badge.theme}>{badge.label}</Tag></span>}
+      <MTEEvidenceBadges evidence={c.evidence || c.auto_evidence || c.backtest_evidence || c.mte} />
       {reasonLabel && (
         <span data-testid="auto-decision-reason" style={{ color: 'var(--app-muted)' }}>
           细因：{reasonLabel}
@@ -391,6 +468,7 @@ export function renderReportSummary(report, opts) {
       <div data-testid="report-main-metric">
         <b>主口径 · B4 回测超额</b>（事件等权、理想成交）：{main === null ? '—' : fmtEx(main)}
       </div>
+      {(r.spec_curve || r.specCurve) && <SpecCurvePanel curve={r.spec_curve || r.specCurve} ok={r.spec_curve_ok} />}
       {/* 受约束二次口径/成交诊断：独立区块，明确标注非主指标 */}
       <div data-testid="report-constrained" style={{ marginTop: 4 }}>
         <b>受约束二次口径/成交诊断</b>（非主指标）：

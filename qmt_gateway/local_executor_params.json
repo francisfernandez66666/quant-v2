@@ -3605,7 +3605,7 @@
     "sell_confirm_window_cap_min": 30,
     "sell_confirm_window_min": 15,
     "sell_confirm_window_min_stop_loss": 5,
-    "sell_confirm_window_min_take_profit_clear": 15,
+    "sell_confirm_window_min_take_profit_clear": 10,
     "sell_hit_buffer_ticks": 1,
     "t_carrier_cap_pct_defensive": 40,
     "t_regime_use_trend": true,
@@ -3925,7 +3925,12 @@
     "protective_held_fresh_tick_enabled": true,
     "protective_waterline_enabled": true,
     "daily_bars_pump_budget_sec": 8,
-    "daily_bars_pump_max_items": 20
+    "daily_bars_pump_max_items": 20,
+    "port_sell_half_kinds": [
+      "high_churn"
+    ],
+    "sell_confirm_window_min_take_profit": 10,
+    "tp_profit_protect_arm_pct": 5
   },
   "strategy_version": "v16-20261111"
 }

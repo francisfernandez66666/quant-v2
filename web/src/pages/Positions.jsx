@@ -44,6 +44,8 @@ import { PriceCell, PctCell } from '../components/priceFormat.jsx' // §C7 行�
 // §ADVICE-TACTICS（2026-11-05）：建议行的股数文案与"被战法开关滤了几条"文案的唯一来源
 import { adviceSuggestText, adviceSuggestQtyText, adviceFilteredText, adviceRowLabel, tradeLevelSummaryText, signalKindLabel, priceSourceLabel } from '../utils/adviceFormat.js'
 import { canStrict } from '../utils/perm.js'
+// §TQ-BENCHMARK-20261230（P1-7/P2-8/P2-10）：只读扩展 TCA / 组合风险 / OrderIntent 解释票据
+import { ExtendedTCAPanel, PortfolioRiskPanel, OrderIntentPanel } from './PositionsTopquant20261230.jsx'
 
 /**
  * 持仓管理页面组件
@@ -150,6 +152,8 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   const [showBookSource, setShowBookSource] = useState(false)
   // 实盘整体盈亏（/api/qmt/trades summary：realized/unrealized/total_pnl）——页头优先展示
   const [realTrades, setRealTrades] = useState(null)
+  // §TQ-RISKMODEL（2026-12-30）：账号级只读组合风险日报（缺报告保持 null，不画 0）
+  const [portfolioRisk, setPortfolioRisk] = useState(null)
   // 实盘持仓建议映射（ts_code -> 建议）
   const [realAdvices, setRealAdvices] = useState({})
   // §ADVICE-COMPLETE E：REST 回填那一轮建议的时刻（后端 cached_at）。只用于**显示**"读数截至几点"，
@@ -894,6 +898,16 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
         if (realGuard.current.isStale(token)) return
         if (t && t.summary) setRealTrades(t.summary)
         ledger.clear('实盘成交')
+        // §TQ-RISKMODEL：只读风险日报（账号级鉴权，跨 uid 被后端拒；失败入可见台账）
+        try {
+          const rr = await api.fetchPortfolioRisk()
+          if (!realGuard.current.isStale(token)) {
+            setPortfolioRisk(rr || null)
+            ledger.clear('组合风险日报')
+          }
+        } catch (e) {
+          if (!api.isForbidden(e)) ledger.mark('组合风险日报', e && e.message ? String(e.message) : '请求失败')
+        }
       } catch (e) {
         if (!api.isForbidden(e)) ledger.mark('实盘成交', failMsg(e))
       }
@@ -1908,6 +1922,10 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
                   建议读数截至 {new Date(adviceCachedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
                 </div>
               ) : null}
+              {/* §TQ-BENCHMARK-20261230：三张只读卡片（扩展 TCA / 组合风险日报 / 解释票据） */}
+              <ExtendedTCAPanel tca={realTrades?.tca} />
+              <PortfolioRiskPanel report={portfolioRisk} />
+              {adviceRows.length > 0 && <OrderIntentPanel advice={adviceRows.find((a) => a.order_intent) || adviceRows[0]} />}
             </Card>
           )}
           {/* §TRADE-LEDGER（2026-11-13）：交易台账——一行=一笔买入成交+闭环进度

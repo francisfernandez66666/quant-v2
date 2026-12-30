@@ -34,7 +34,8 @@ _BJ = timezone(timedelta(hours=8))
 HITHINK_URL_TEMPLATE = "https://d.10jqka.com.cn/v6/line/hs_%s/01/last.js"
 REQ_TIMEOUT = 8
 
-BOX_HITHINK_BACKUP = True
+# 2026-12-30 D9: default off; env BOX_HITHINK_BACKUP=1 re-enables for rollback
+BOX_HITHINK_BACKUP = False
 BOX_HITHINK_MIN_INTERVAL_SEC = 1.2
 BOX_HITHINK_PER_RUN_MAX = 2
 BOX_HITHINK_GAP_CODES_DAY_MAX = 40
@@ -123,6 +124,7 @@ def _cfg_num(name, default):
 
 
 def _backup_enabled():
+    """D9 default off: env override wins; unset falls back to BOX_HITHINK_BACKUP."""
     raw = os.environ.get("BOX_HITHINK_BACKUP")
     if raw is None:
         return bool(BOX_HITHINK_BACKUP)

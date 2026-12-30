@@ -604,6 +604,8 @@ func (s *Server) handleQMTTrades(w http.ResponseWriter, r *http.Request) {
 	tca, tcaErr := db.RealFillSlippage(cntime.DayOf(cntime.Now()), uid)
 	tcaOut := interface{}(nil)
 	if tcaErr == nil && tca != nil {
+		// §TQ-TCA（2026-12-30）：Stage A 扩展字段挂载（Stage B 缺快照保持 nil；RealFillSlippage 原行不动）。
+		db.ExtendedFillTCA(tca)
 		tcaOut = tca
 	}
 	writeJSON(w, 200, map[string]interface{}{

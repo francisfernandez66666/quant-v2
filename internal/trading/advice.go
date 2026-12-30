@@ -23,9 +23,12 @@
 package trading
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +36,7 @@ import (
 	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
 	"quant-trading-v2/internal/ordbudget"
+	"quant-trading-v2/internal/orderintent"
 	"quant-trading-v2/internal/report"
 	"quant-trading-v2/internal/signalctl"
 	"quant-trading-v2/internal/store"
@@ -117,6 +121,10 @@ type PositionAdvice struct {
 	TradeKind         string  `json:"trade_kind,omitempty"`
 	CancelKind        string  `json:"cancel_kind,omitempty"`
 	CancelSource      string  `json:"cancel_source,omitempty"`
+	// §TQ-ORDER-INTENT（2026-12-30）：只读强类型解释票据（旁路展示，绝不改评分/下单字段；
+	// 缺归因/缺核心身份时不生成 ⇒ omitempty 缺席，前端显示「未生成·不补 0」）。
+	// English: read-only strong-typed intent ticket (side-car; absent when not derivable).
+	OrderIntent *orderintent.OrderIntent `json:"order_intent,omitempty"`
 }
 
 // adviceStrategyName 战法展示名：形态战法走统一中文名，因子直接显示规则号（owner 裁决
@@ -393,6 +401,8 @@ func Advise(in AdviceInput) ([]PositionAdvice, AdviceFilter) {
 	attachSuggestedSellSizing(advices)
 	// §ADVICE-COMPLETE A/B：战法名与腿的一次统一收口（旧五路 + 统一投影都过这里）。
 	attachAttribution(advices)
+	// §TQ-ORDER-INTENT（2026-12-30）：只读旁路装配 OrderIntent 票据（不改变任何评分/订单字段）。
+	attachOrderIntent(advices, in)
 
 	// §ADVICE-TACTICS A：战法开关只作用于买入方向（加仓）；卖出方向一条都不动。
 	// 白名单的真源是 QMTConfig.Strategies（量化页那组开关存的就是它），
@@ -462,6 +472,78 @@ func attachAttribution(advices []PositionAdvice) {
 		}
 		if a.SignalKind == "" {
 			a.SignalKind = adviceSellKind(a.Action)
+		}
+	}
+}
+
+// attachOrderIntent §TQ-ORDER-INTENT（2026-12-30）：为加仓行旁路装配强类型只读票据。
+// 仅在存在对应定权快照且核心身份字段齐全时生成；缺任何一项保持 nil（绝不补 0 或伪造）。
+// IntentID 由 account_alias_hash|strategy|trade_day|batch|symbol|side 决定；signal_id 原样引用。
+func attachOrderIntent(advices []PositionAdvice, in AdviceInput) {
+	if len(advices) == 0 || len(in.Decisions) == 0 {
+		return
+	}
+	idx := sizingIndexByCode(in.Decisions)
+	for i := range advices {
+		a := &advices[i]
+		if a.Action != adviceActionAdd {
+			continue
+		}
+		d, ok := idx[pureSixCode(a.Code)]
+		if !ok {
+			continue
+		}
+		alias := orderintent.AccountAliasHash(d.UserID)
+		if strings.TrimSpace(d.UserID) == "" {
+			alias = orderintent.AccountAliasHash("local")
+		}
+		symbol := strings.TrimSpace(a.TsCode)
+		if symbol == "" {
+			symbol = d.Code
+		}
+		batch := strings.TrimSpace(d.At)
+		if batch == "" {
+			batch = d.Day + "|batch"
+		}
+		strategy := strings.TrimSpace(d.Strategy)
+		if strategy == "" {
+			strategy = a.Strategy
+		}
+		snapRaw := strings.Join([]string{
+			d.Day, d.At, d.Code, d.Strategy, d.SignalID, d.Channel,
+			d.Stage, strconv.Itoa(d.Qty), strconv.FormatFloat(d.Notional, 'f', 6, 64), d.CappedBy,
+		}, "|")
+		sum := sha256.Sum256([]byte(snapRaw))
+		var guard *orderintent.LimitPriceGuard
+		if d.Qty > 0 && d.Notional > 0 {
+			px := d.Notional / float64(d.Qty)
+			guard = &orderintent.LimitPriceGuard{MaxBuyPrice: &px, Valid: true}
+		} else {
+			guard = &orderintent.LimitPriceGuard{Valid: true}
+		}
+		var proposed *int
+		if d.Qty > 0 {
+			q := d.Qty
+			proposed = &q
+		}
+		var targetW, curW *float64
+		if d.Target > 0 {
+			v := d.Target
+			targetW = &v
+		}
+		if d.CurStrat > 0 {
+			v := d.CurStrat
+			curW = &v
+		}
+		in2 := orderintent.BuildInput{
+			AccountAliasHash: alias, StrategyID: strategy, TradeDay: d.Day,
+			BatchID: batch, Symbol: symbol, Side: "buy", SignalID: d.SignalID,
+			SnapshotHash: hex.EncodeToString(sum[:16]), ModelVersion: "advice-ticket:v1",
+			TargetWeight: targetW, CurrentWeight: curW, ProposedQty: proposed,
+			LimitPriceGuard: guard,
+		}
+		if ticket, ok := orderintent.Build(in2); ok {
+			a.OrderIntent = &ticket
 		}
 	}
 }

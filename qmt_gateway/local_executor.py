@@ -583,6 +583,7 @@ PARAMS = {
     'poll_interval_sec': 5,
     'port_sell_exempt': ['dragon', 'dragon_return', 'leader_decay', 'leader_decay_v2'],
     'port_sell_half_fraction': 0.5,
+    'port_sell_half_kinds': ['high_churn'],
     'port_sell_near_low_max_rounds': 6,
     'port_sell_near_low_pct': 1,
     'port_sell_pnl_floor_pct': 0,
@@ -640,7 +641,8 @@ PARAMS = {
     'sell_confirm_window_cap_min': 30,
     'sell_confirm_window_min': 15,
     'sell_confirm_window_min_stop_loss': 5,
-    'sell_confirm_window_min_take_profit_clear': 15,
+    'sell_confirm_window_min_take_profit': 10,
+    'sell_confirm_window_min_take_profit_clear': 10,
     'sell_hit_buffer_ticks': 1,
     'sell_obs_restore_max_age_sec': 600,
     'sell_price_refresh_enabled': True,
@@ -833,6 +835,7 @@ PARAMS = {
     'tp_profit_giveback_cap_pp': 3,
     'tp_profit_giveback_frac_pct': 35,
     'tp_profit_lock_pp': 1.5,
+    'tp_profit_protect_arm_pct': 5,
     'tp_profit_protect_enabled': True,
     'tp_rebuy_block': True,
     'tp_requote_code': 'TPR',
@@ -1862,7 +1865,12 @@ def _tp_profit_protect_line(params, ctx, cost, peak_pnl, pnl_now):
         return None
     if cost is None or peak_pnl is None or pnl_now is None:
         return None
-    if float(peak_pnl) < params["tp_peak_arm_pct"]:
+    # 2026-12-30 D1: profit-protect arms at its own gate (default 5.0); <=0 or
+    # missing falls back to the legacy tp_peak_arm_pct for rollback.
+    arm = params.get("tp_profit_protect_arm_pct")
+    if arm is None or float(arm) <= zero:
+        arm = params["tp_peak_arm_pct"]
+    if float(peak_pnl) < float(arm):
         return None
     scale = params["pct_scale"]
     budget = None
@@ -2150,10 +2158,17 @@ def rule_take_profit_clear(params, ctx):
     lock_line = None
     if params["tp_profit_protect_enabled"]:
         lock = params["tp_profit_lock_pp"]
+        # 2026-12-30 D1/D2: lock floor arms at tp_profit_protect_arm_pct
+        # (fallback tp_peak_arm_pct) and only fires while still in profit
+        # (pnl_now > 0); the 7% trail leg above keeps its old semantics.
+        arm = params.get("tp_profit_protect_arm_pct")
+        if arm is None or float(arm) <= params["zero_amount"]:
+            arm = params["tp_peak_arm_pct"]
         if (lock is not None and float(lock) > params["zero_amount"]
                 and peak_pnl is not None
-                and peak_pnl >= params["tp_peak_arm_pct"]
-                and pnl_now <= float(lock)):
+                and float(peak_pnl) >= float(arm)
+                and pnl_now > params["zero_amount"]
+                and float(pnl_now) <= float(lock)):
             lock_line = float(cost) * (params["pct_scale"] + float(lock)) / params["pct_scale"]
     if line_price is None:
         line_price = lock_line

@@ -74,6 +74,11 @@ type FinancialData struct {
 	// the source carried none (unknown, not "ancient").
 	EndDate string `json:"end_date,omitempty"` // 报告期（YYYYMMDD，如 20260630，与研究库同格式）
 	AnnDate string `json:"ann_date,omitempty"` // 披露日（YYYYMMDD，PIT 可见性边界）
+	// §TQ-PIT-VERSION（2026-12-30）：版本化装配标记与字段有效位图（append-only）。
+	// 仅 PITVersioned=true 时消费方按 ValidMask 对应位判有效；旧 LatestVisibleFina 返回 false 保持 0 语义。
+	// English: versioned PIT flag + valid-field bitmask (only enforced when PITVersioned=true).
+	PITVersioned bool   `json:"pit_versioned,omitempty"`
+	ValidMask    uint64 `json:"valid_mask,omitempty"`
 }
 
 // StockMarketData 个股行情数据：实时价、K线、资金流向、分钟级量价/MACD等。

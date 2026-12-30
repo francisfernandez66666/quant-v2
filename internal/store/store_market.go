@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"strings"
+	"time"
+
 	"quant-trading-v2/internal/cntime"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（driver 名 "sqlite"）
@@ -707,6 +710,123 @@ type FinaRow struct {
 	DebtToAssets float64 // 资产负债率(%)
 	YoyOR        float64 // 营收同比增长(%)
 	YoyNetProfit float64 // 净利同比增长(%)
+}
+
+// FinaPITVersion 版本化财务指标行（§TQ-PIT-VERSION 2026-12-30）。
+// ValidMask 逐字段区分 SQL NULL 与真实 0（bit0=EPS,1=ROE,2=ROE_WAA,3=ROA,4=ROE_DT,
+// 5=GrossMargin,6=NetMargin,7=DebtToAssets,8=YoyOR,9=YoyNetProfit,10=OR_YOY,11=NetprofitYoy）。
+// English: versioned financial row with a valid-field bitmask distinguishing SQL NULL from true zero.
+type FinaPITVersion struct {
+	TsCode      string
+	EndDate     string
+	RevisionSeq int
+	AnnDate     string
+	// knowledge_time 采用来源真实公告时间；仅日粒度时保守设为下一有效交易日开盘前。
+	KnowledgeTime string
+	// ingest_time 记录首次实际入库时间（历史回填不得伪造原始抓取时间）。
+	IngestTime   string
+	Source       string
+	SourceHash   string
+	ReportType   string
+	EPS          float64
+	ROE          float64
+	ROEWAA       float64
+	ROA          float64
+	ROEDT        float64
+	GrossMargin  float64
+	NetMargin    float64
+	DebtToAssets float64
+	YoyOR        float64
+	YoyNetProfit float64
+	ORYoy        float64
+	NetprofitYoy float64
+	ValidMask    uint64
+}
+
+// ValidMask 位定义（与 plan bit 顺序一致，append-only）。
+const (
+	FinaMaskEPS uint64 = 1 << iota
+	FinaMaskROE
+	FinaMaskROEWAA
+	FinaMaskROA
+	FinaMaskROEDT
+	FinaMaskGrossMargin
+	FinaMaskNetMargin
+	FinaMaskDebtToAssets
+	FinaMaskYoyOR
+	FinaMaskYoyNetProfit
+	FinaMaskORYoy
+	FinaMaskNetprofitYoy
+)
+
+// LoadFinaPITVersions 读取单票财务版本行，只返回 knowledge_time<=decisionTime 且
+// ingest_time<=decisionTime 的双时点可见行，按 (end_date, revision_seq) 升序。
+// 时间解析严格（RFC3339 或北京墙钟），非法/缺失时间 fail-closed 跳过。
+// English: loads double-time-visible financial versions for one stock, ordered by end_date/revision.
+func (d *DB) LoadFinaPITVersions(tsCode string, decisionTime time.Time) ([]FinaPITVersion, error) {
+	rows, err := d.db.Query(`SELECT ts_code, end_date, revision_seq, COALESCE(ann_date,''),
+		knowledge_time, ingest_time, COALESCE(source,''), COALESCE(source_hash,''), COALESCE(report_type,''),
+		eps, roe, roe_waa, roa, roe_dt, grossprofit_margin, netprofit_margin, debt_to_assets,
+		yoy_or, yoy_net_profit, or_yoy, netprofit_yoy
+		FROM fina_pit_versions WHERE ts_code=? ORDER BY end_date, revision_seq`, tsCode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FinaPITVersion
+	for rows.Next() {
+		var v FinaPITVersion
+		var eps, roe, roewaa, roa, roedt, gp, nm, dta, yoyor, yoynp, oryoy, npyoy sql.NullFloat64
+		if err := rows.Scan(&v.TsCode, &v.EndDate, &v.RevisionSeq, &v.AnnDate,
+			&v.KnowledgeTime, &v.IngestTime, &v.Source, &v.SourceHash, &v.ReportType,
+			&eps, &roe, &roewaa, &roa, &roedt, &gp, &nm, &dta, &yoyor, &yoynp, &oryoy, &npyoy); err != nil {
+			return nil, err
+		}
+		v.ValidMask = finaValidMask(eps, roe, roewaa, roa, roedt, gp, nm, dta, yoyor, yoynp, oryoy, npyoy)
+		v.EPS, v.ROE, v.ROEWAA, v.ROA, v.ROEDT = eps.Float64, roe.Float64, roewaa.Float64, roa.Float64, roedt.Float64
+		v.GrossMargin, v.NetMargin, v.DebtToAssets = gp.Float64, nm.Float64, dta.Float64
+		v.YoyOR, v.YoyNetProfit, v.ORYoy, v.NetprofitYoy = yoyor.Float64, yoynp.Float64, oryoy.Float64, npyoy.Float64
+		kt, kerr := parsePIITime(v.KnowledgeTime)
+		it, ierr := parsePIITime(v.IngestTime)
+		if kerr != nil || ierr != nil {
+			continue // 时间不可知 fail-closed，不当作可见
+		}
+		if kt.After(decisionTime) || it.After(decisionTime) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// finaValidMask 逐字段设置有效位（NULL 不置位，真 0 置位）。
+func finaValidMask(vals ...sql.NullFloat64) uint64 {
+	var mask uint64
+	for i, v := range vals {
+		if i >= 12 {
+			break
+		}
+		if v.Valid {
+			mask |= 1 << uint(i)
+		}
+	}
+	return mask
+}
+
+// parsePIITime 严格解析 PIT 时间：RFC3339/RFC3339Nano，或北京墙钟 "2006-01-02 15:04:05"
+// （一律按 cntime.Loc 解释，禁用宿主机 time.Local）。
+func parsePIITime(s string) (time.Time, error) {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return time.Time{}, fmt.Errorf("empty pit time")
+	}
+	if rt, err := time.Parse(time.RFC3339Nano, t); err == nil {
+		return rt, nil
+	}
+	if rt, err := time.ParseInLocation("2006-01-02 15:04:05", t, cntime.Loc); err == nil {
+		return rt, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid pit time: %q", s)
 }
 
 // LimitRow 涨跌停价行。

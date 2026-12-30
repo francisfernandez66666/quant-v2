@@ -1790,7 +1790,7 @@ def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     Gates now in force (per (day, symbol, kind)):
       1) the SAME trigger held for `sell_confirm_window_min` minutes (per-leg
          `sell_confirm_window_min_<kind>` wins; stop_loss is baked as 5,
-         take_profit_clear as 30, everything else 15);
+         take_profit and take_profit_clear as 10, everything else 15);
       2) (when `rebound` is True) the price did NOT bounce
          `sell_confirm_rebound_pct` off the LOW seen inside the window;
       3) anti-spike cap: once `now - first_hit_at >= sell_confirm_window_cap_min`
@@ -5742,6 +5742,13 @@ def _port_sell_guard(params, ctx, signal, day):
                 return ("defer", None, "port_sell_near_low")
             # Past the cap: stop waiting, but still do not hand over everything.
             return _port_sell_half(params, ctx, symbol, qty, "port_sell_near_low_half")
+    # 2026-12-30 D4: kind-level half-sale decelerator. Distribution rules such
+    # as high_churn keep half the position on a full-exit signal after the
+    # near-low deferral has had its chance. Whole-lot floor follows
+    # _port_sell_half_qty.
+    half_kinds = set(params.get("port_sell_half_kinds") or [])
+    if kind in half_kinds:
+        return _port_sell_half(params, ctx, symbol, qty, "port_sell_kind_half")
     # ---- A. profit gate: an exit with no profit is degraded to half. A missing cost or price counts as "no profit" (the conservative direction: the leg
     # keeps half its exposure instead of dumping it at the bottom).
     cost = _to_float(ctx.get("position_cost"), 0.0)

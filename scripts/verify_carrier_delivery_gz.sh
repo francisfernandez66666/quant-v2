@@ -38,8 +38,8 @@ info() { printf 'INFO|%s|%s\n' "$1" "$2"; }
 
 if [ "$SELFTEST" = "1" ]; then
   ok carrier_code_symbols "selftest=8"
-  ok carrier_knobs_base "selftest=50"
-  ok carrier_knobs_runtime "selftest=50"
+  ok carrier_knobs_base "selftest=53"
+  ok carrier_knobs_runtime "selftest=53"
   ok "carrier_manifest_u_a" "ver=v277 sha=aa11"
   ok "carrier_artifact_u_a" "ver=v277 sha=aa11 size=8000000"
   ok "carrier_applied_ack_u_a" "ack=v277 at=2026-12-02T15:40:00+08:00"
@@ -62,13 +62,13 @@ echo "RULES_PM|$(grep -c pm_release "$CB/rules_sizing.py" 2>/dev/null || echo 0)
 echo "BASE_KNOBS|$(sudo -n python3 -c "
 import json
 d=json.load(open('$CB/local_executor_params.base.json')).get('params',{})
-keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec','sell_confirm_monotonic_enabled','buy_confirm_monotonic_enabled','exec_price_policy_enabled','exec_price_max_slip_bps','exec_price_max_spread_pct','exec_price_flash_dev_pct','exec_price_flash_window_sec','fuyao_meta_enabled','fuyao_meta_max_age_days','fuyao_buckets_enabled','fuyao_buckets_max_age_days','fuyao_buckets_min_coverage_pct','fuyao_fin_enabled','fuyao_fin_bands','fuyao_news_enabled','fuyao_news_bands','fuyao_news_max_age_days','fuyao_news_risk_enabled','fuyao_news_risk_min_abs_score','fuyao_limit_stats_enabled','fuyao_limit_stats_bands','fuyao_hotlist_enabled','fuyao_hotlist_max_age_days','fuyao_hotlist_bands','protective_cost_freeze_enabled','protective_waterline_enabled','protective_fresh_recheck_enabled','protective_held_fresh_tick_enabled','held_protect_channel_enabled','held_protect_poll_interval_sec','full_scan_batch_symbols','full_scan_slices_per_tick','daily_bars_pump_budget_sec','daily_bars_pump_max_items']
+keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec','sell_confirm_monotonic_enabled','buy_confirm_monotonic_enabled','exec_price_policy_enabled','exec_price_max_slip_bps','exec_price_max_spread_pct','exec_price_flash_dev_pct','exec_price_flash_window_sec','fuyao_meta_enabled','fuyao_meta_max_age_days','fuyao_buckets_enabled','fuyao_buckets_max_age_days','fuyao_buckets_min_coverage_pct','fuyao_fin_enabled','fuyao_fin_bands','fuyao_news_enabled','fuyao_news_bands','fuyao_news_max_age_days','fuyao_news_risk_enabled','fuyao_news_risk_min_abs_score','fuyao_limit_stats_enabled','fuyao_limit_stats_bands','fuyao_hotlist_enabled','fuyao_hotlist_max_age_days','fuyao_hotlist_bands','protective_cost_freeze_enabled','protective_waterline_enabled','protective_fresh_recheck_enabled','protective_held_fresh_tick_enabled','held_protect_channel_enabled','held_protect_poll_interval_sec','full_scan_batch_symbols','full_scan_slices_per_tick','daily_bars_pump_budget_sec','daily_bars_pump_max_items','tp_profit_protect_arm_pct','port_sell_half_kinds','sell_confirm_window_min_take_profit']
 print(sum(1 for k in keys if k in d))
 " 2>/dev/null)"
 echo "RUNTIME_KNOBS|$(sudo -n python3 -c "
 import json
 d=json.load(open('$CB/local_executor_params.json')).get('params',{})
-keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec','sell_confirm_monotonic_enabled','buy_confirm_monotonic_enabled','exec_price_policy_enabled','exec_price_max_slip_bps','exec_price_max_spread_pct','exec_price_flash_dev_pct','exec_price_flash_window_sec','fuyao_meta_enabled','fuyao_meta_max_age_days','fuyao_buckets_enabled','fuyao_buckets_max_age_days','fuyao_buckets_min_coverage_pct','fuyao_fin_enabled','fuyao_fin_bands','fuyao_news_enabled','fuyao_news_bands','fuyao_news_max_age_days','fuyao_news_risk_enabled','fuyao_news_risk_min_abs_score','fuyao_limit_stats_enabled','fuyao_limit_stats_bands','fuyao_hotlist_enabled','fuyao_hotlist_max_age_days','fuyao_hotlist_bands','protective_cost_freeze_enabled','protective_waterline_enabled','protective_fresh_recheck_enabled','protective_held_fresh_tick_enabled','held_protect_channel_enabled','held_protect_poll_interval_sec','full_scan_batch_symbols','full_scan_slices_per_tick','daily_bars_pump_budget_sec','daily_bars_pump_max_items']
+keys=['open_buys_grace_sec','buy_confirm_min_span_sec','buy_confirm_reset_sec','entry_pullback_chase_guard','side_flow_proxy_enabled','side_flow_proxy_after_rounds','side_inflow_reversal_enabled','side_inflow_vol_min','side_inflow_fade_delta','vwap_pullback_pct','vwap_pullback_max_gap_pct','vwap_pullback_dynamic_enabled','vwap_pullback_fill_prob','vwap_pullback_forward_sec','vwap_pullback_bucket_edges','sell_obs_restore_max_age_sec','sell_confirm_monotonic_enabled','buy_confirm_monotonic_enabled','exec_price_policy_enabled','exec_price_max_slip_bps','exec_price_max_spread_pct','exec_price_flash_dev_pct','exec_price_flash_window_sec','fuyao_meta_enabled','fuyao_meta_max_age_days','fuyao_buckets_enabled','fuyao_buckets_max_age_days','fuyao_buckets_min_coverage_pct','fuyao_fin_enabled','fuyao_fin_bands','fuyao_news_enabled','fuyao_news_bands','fuyao_news_max_age_days','fuyao_news_risk_enabled','fuyao_news_risk_min_abs_score','fuyao_limit_stats_enabled','fuyao_limit_stats_bands','fuyao_hotlist_enabled','fuyao_hotlist_max_age_days','fuyao_hotlist_bands','protective_cost_freeze_enabled','protective_waterline_enabled','protective_fresh_recheck_enabled','protective_held_fresh_tick_enabled','held_protect_channel_enabled','held_protect_poll_interval_sec','full_scan_batch_symbols','full_scan_slices_per_tick','daily_bars_pump_budget_sec','daily_bars_pump_max_items','tp_profit_protect_arm_pct','port_sell_half_kinds','sell_confirm_window_min_take_profit']
 print(sum(1 for k in keys if k in d))
 " 2>/dev/null)"
 
@@ -165,8 +165,8 @@ RULES_PM="$(get RULES_PM)"
   || bad carrier_code_symbols "missing symbol(s):$SYMS_SHOW rules_pm=$RULES_PM"
 
 BASE="$(get BASE_KNOBS)"; RUNTIME="$(get RUNTIME_KNOBS)"
-[ "${BASE:-0}" -ge 50 ] && ok carrier_knobs_base "count=$BASE" || bad carrier_knobs_base "count=${BASE:-NA} want>=50"
-[ "${RUNTIME:-0}" -ge 50 ] && ok carrier_knobs_runtime "count=$RUNTIME" || bad carrier_knobs_runtime "count=${RUNTIME:-NA} want>=50"
+[ "${BASE:-0}" -ge 53 ] && ok carrier_knobs_base "count=$BASE" || bad carrier_knobs_base "count=${BASE:-NA} want>=53"
+[ "${RUNTIME:-0}" -ge 53 ] && ok carrier_knobs_runtime "count=$RUNTIME" || bad carrier_knobs_runtime "count=${RUNTIME:-NA} want>=53"
 
 # ── 逐账号四判据 ─────────────────────────────────────────────────────────────
 ACCTS="$(printf '%s\n' "$REMOTE" | sed -n 's/^ACCT|\([^|]*\)|.*/\1/p')"

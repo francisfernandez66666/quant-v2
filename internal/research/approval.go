@@ -106,6 +106,13 @@ type CandidateEvidence struct {
 	ProfitFactor    float64 `json:"profit_factor,omitempty"`
 	StaleAdjBasis   bool    `json:"stale_adj_basis,omitempty"`
 	DemotedDisabled bool    `json:"demoted_disabled,omitempty"`
+	// §TQ-MTE-CONTROL（2026-12-30）：多重检验防御读数（全部 omitempty，旧证据包缺字段=未校验）。
+	// 不复用/不改 HoldoutUsed；ResearchContractID 绑定预注册 manifest，更新 result_text 不能自填新合同。
+	ResearchContractID string   `json:"research_contract_id,omitempty"`
+	NEff               *int     `json:"n_eff,omitempty"`
+	HighWaterBar       *float64 `json:"high_water_bar,omitempty"`
+	MTEChecked         *bool    `json:"mte_checked,omitempty"`
+	SealedEvaluated    *bool    `json:"sealed_evaluated,omitempty"`
 }
 
 // AutoDecisionForExcess 唯一 B4 符号判据：仅按主指标 AvgExcess 分流。

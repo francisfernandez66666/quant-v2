@@ -164,6 +164,15 @@ func (c *BaostockClient) StockKline(code, start, end string) ([]TushareRow, erro
 	}, strColsCodeDate())
 }
 
+// StockKlineFront 拉单只股票前复权（adjust=2）日线，供云端日 K 回填（D9）。
+// 行尾 source 列会原样保留为字符串（sidecar 主链标 baostock，降级标 *_degraded）。
+// English: StockKlineFront pulls one stock's forward-adjusted (adjust=2) daily bars.
+func (c *BaostockClient) StockKlineFront(code, start, end string) ([]TushareRow, error) {
+	return c.call("kline", map[string]string{
+		"code": code, "start": start, "end": end, "adjust": "2",
+	}, strColsCodeDate())
+}
+
 // IndexKline 拉指数日线（不含估值字段）。
 // （IndexKline pulls index daily bars.）
 func (c *BaostockClient) IndexKline(code, start, end string) ([]TushareRow, error) {

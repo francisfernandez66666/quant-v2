@@ -171,6 +171,15 @@ func autoAdjudicateNonFactorIneligible(db *store.DB, c *store.Candidate, basis r
 	if why != "" || ev == nil {
 		return "evidence_stale"
 	}
+	if c.Status != store.CandProposed && c.Status != store.CandApproved &&
+		c.Status != store.CandApplied && c.Status != store.CandGrayscale {
+		return "unexpected_status"
+	}
+	// §TQ-MTE-CONTROL（2026-12-30）：非 factor 自动批准前必须先过 MTE 前置闸（fail-closed）。
+	// 旧证据包缺 contract/ledger/receipt/签名全部 skip mte_not_checked；人工审批路径不受影响。
+	if mteWhy := mtePreflightForCandidate(db, c.ID, ev); mteWhy != "" {
+		return mteWhy
+	}
 	minTrig := ev.MinTriggers
 	if minTrig < research.EvidenceMinTriggers {
 		minTrig = research.EvidenceMinTriggers
@@ -193,9 +202,33 @@ func autoAdjudicateNonFactorIneligible(db *store.DB, c *store.Candidate, basis r
 	if batchID != "" && c.RerunBatchID != "" && c.RerunBatchID != batchID {
 		return "batch_mismatch"
 	}
-	if c.Status != store.CandProposed && c.Status != store.CandApproved &&
-		c.Status != store.CandApplied && c.Status != store.CandGrayscale {
-		return "unexpected_status"
+	return ""
+}
+
+// mtePreflightForCandidate §TQ-MTE-CONTROL：非 factor 自动审批的 MTE 前置闸。
+// 调 MTEPreflightFromTask 校验 ledger/receipt/签名；再用单调高水位与一次性 burn 校验复核。
+// 任何缺失/不匹配一律返回 "mte_not_checked"（不调用 approve/apply）。
+// English: fail-closed MTE preflight with monotonic high-water and burned-once recheck.
+func mtePreflightForCandidate(db *store.DB, candidateID int64, ev *research.CandidateEvidence) string {
+	st, why := research.MTEPreflightFromTask(db, candidateID, ev)
+	if why != "" || !st.MTEChecked || !st.SealedEvaluated || st.Receipt == nil {
+		return "mte_not_checked"
+	}
+	prev := research.EvidenceHighWaterBaseBar
+	if st.HighWaterBar != nil {
+		prev = *st.HighWaterBar
+	}
+	if next := research.MonotonicHighWater(prev, ev.DSROOS, research.EvidenceHighWaterStepCap); next < prev-1e-12 {
+		return "mte_not_checked"
+	}
+	req := research.SealedRequest{
+		SealedSetID:        st.Receipt.SealedSetID,
+		ResearchContractID: st.Receipt.ResearchContractID,
+		SpecManifestHash:   st.Receipt.SpecManifestHash,
+		DatasetHash:        st.Receipt.DatasetHash,
+	}
+	if ok, burnWhy := research.SealedOOSBurnedOnce(st.Receipt, req); ok || burnWhy != "sealed_oos_burned" {
+		return "mte_not_checked"
 	}
 	return ""
 }

@@ -17,6 +17,8 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	"quant-trading-v2/internal/research"
 )
 
 // replayEvidence JSON 契约与 research.CandidateEvidence 的 json tag 逐键对齐；
@@ -61,6 +63,19 @@ type replayEvidence struct {
 	ParetoOK            *bool   `json:"pareto_ok,omitempty"`
 	StaleAdjBasis       bool    `json:"stale_adj_basis,omitempty"`
 	DemotedDisabled     bool    `json:"demoted_disabled,omitempty"`
+	// §TQ-MTE-CONTROL（2026-12-30）：多重检验防御读数（旧证据包缺字段=未校验）。
+	ResearchContractID string   `json:"research_contract_id,omitempty"`
+	NEff               *int     `json:"n_eff,omitempty"`
+	HighWaterBar       *float64 `json:"high_water_bar,omitempty"`
+	MTEChecked         *bool    `json:"mte_checked,omitempty"`
+	SealedEvaluated    *bool    `json:"sealed_evaluated,omitempty"`
+}
+
+// effectiveTrialsForEvidence 按预注册规格日频回报矩阵计算有效试验数（N_eff）。
+// 单回放无多规格矩阵时调用方保持 MTEChecked=false；多规格 sweep 路径才是真实调用方。
+// English: compute effective trial count from pre-registered per-spec daily return matrix.
+func effectiveTrialsForEvidence(trialReturns [][]float64, nominal int) (int, bool) {
+	return research.EffectiveTrials(trialReturns, nominal, research.EvidenceVarianceFloor)
 }
 
 // oneSampleT 单样本 t 统计量（H0: 均值=0）：mean/(sd/sqrt(n))；n<2 或方差<=0 返回 0。
@@ -194,7 +209,9 @@ func cost2xDeltaPct() float64 {
 // evidenceFromSummary 把单战法回放汇总转成 JSON 证据包（不含 candidate_id/窗口，由调用方补）。
 // English: build the evidence struct from a replay summary (caller fills id/window/basis).
 func evidenceFromSummary(s *summary) replayEvidence {
+	mteChecked := false
 	return replayEvidence{
+		MTEChecked:          &mteChecked,
 		NOOS:                s.Count,
 		ExpectancyOOSPct:    s.Expectancy,
 		TOOS:                s.TOOS,

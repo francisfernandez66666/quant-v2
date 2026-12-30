@@ -65,6 +65,7 @@ POST	/api/paper/adjust	运维 curl	internal/server/paper.go:433:handlePaperAdjus
 
 
 
+
 POST	/api/action	前端调用	web/src/api/market.js:948:/api/action	调用点 actionSignal()（本行由核对器派生，勿手改）
 GET	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:21:/api/admin/research/hithink-key	调用点 fetchHithinkKey()（本行由核对器派生，勿手改）
 POST	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:24:/api/admin/research/hithink-key	调用点 setHithinkKey()（本行由核对器派生，勿手改）
@@ -223,6 +224,7 @@ GET	/api/research/optimizations	前端调用	web/src/api/admin.js:126:/api/resea
 POST	/api/research/optimizations/{id}/approve	前端调用	web/src/api/admin.js:146:/api/research/optimizations/	调用点 approveOptimization()（本行由核对器派生，勿手改）
 POST	/api/research/optimizations/{id}/reject	前端调用	web/src/api/admin.js:164:/api/research/optimizations/	调用点 rejectOptimization()（本行由核对器派生，勿手改）
 GET	/api/research/paper-reports	前端调用	web/src/api/market.js:584:/api/research/paper-reports	调用点 fetchPaperResearchReports()（本行由核对器派生，勿手改）
+GET	/api/research/portfolio-risk	前端调用	web/src/api/research.js:286:/api/research/portfolio-risk	调用点 fetchPortfolioRisk()（本行由核对器派生，勿手改）
 GET	/api/research/progress	前端调用	web/src/api/research.js:61:/api/research/progress	调用点 fetchResearchProgress()（本行由核对器派生，勿手改）
 GET	/api/research/sector-quadrant/evals	前端调用	web/src/api/admin.js:258:/api/research/sector-quadrant/evals	调用点 fetchSectorQuadrantEvals()（本行由核对器派生，勿手改）
 GET	/api/research/sector-quadrant/obs	前端调用	web/src/api/admin.js:252:/api/research/sector-quadrant/obs	调用点 fetchSectorQuadrantObs()（本行由核对器派生，勿手改）

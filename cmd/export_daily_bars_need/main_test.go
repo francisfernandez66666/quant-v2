@@ -23,7 +23,7 @@ func seedBoxDaily(t *testing.T, db *store.DB, code, day, source, basis, unit str
 	}
 }
 
-// TestBuildNeedOnlyQmtMainSourceCounts hithink/异口径行不使 need 消失。
+// TestBuildNeedOnlyQmtMainSourceCounts hithink/baostock/异口径行不使 need 消失。
 func TestBuildNeedOnlyQmtMainSourceCounts(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "trading.db"))
 	if err != nil {
@@ -34,6 +34,7 @@ func TestBuildNeedOnlyQmtMainSourceCounts(t *testing.T) {
 	// day=20261222 之前 3 个交易日：20261221 / 20261218 / 20261217。
 	seedBoxDaily(t, db, "600000.SH", "20261221", "qmt", "front", "share")
 	seedBoxDaily(t, db, "600000.SH", "20261218", "hithink", "front", "share")
+	seedBoxDaily(t, db, "600000.SH", "20261218", "baostock", "front", "share")
 	seedBoxDaily(t, db, "600000.SH", "20261217", "qmt", "front", "share")
 	// 异口径 qmt 行不得算主源覆盖。
 	seedBoxDaily(t, db, "600000.SH", "20261218", "qmt", "back", "share")
@@ -51,9 +52,9 @@ func TestBuildNeedOnlyQmtMainSourceCounts(t *testing.T) {
 	if item.Code != "600000.SH" {
 		t.Fatalf("code 应补后缀归一: %+v", item)
 	}
-	// 20261218 只有 hithink + 异口径行 ⇒ 仍缺主源；另两天 qmt 已覆盖。
+	// 20261218 只有 hithink/baostock + 异口径行 ⇒ 仍缺主源；另两天 qmt 已覆盖。
 	if len(item.Days) != 1 || item.Days[0] != "20261218" {
-		t.Fatalf("need days 不符（仅缺 hithink 日）: %v", item.Days)
+		t.Fatalf("need days 不符（仅缺 hithink/baostock 日）: %v", item.Days)
 	}
 }
 

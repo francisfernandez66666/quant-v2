@@ -395,6 +395,9 @@ def _kline_impl(params, index=False):
     code = params.get("code", "")
     start, end = params.get("start", ""), params.get("end", "")
     adj = params.get("adjust", "3")  # 1后复权 2前复权 3不复权
+    # D9（2026-12-30）：只允许合法复权档位，非法值在查询前拒绝，绝不冒充 baostock 主链。
+    if str(adj) not in ("1", "2", "3"):
+        raise ValueError("invalid adjust: %s" % adj)
     fields = _INDEX_FIELDS if index else _STOCK_FIELDS
     rows, _ = _bs_query(bs.query_history_k_data_plus, code, fields,
                         start_date=start, end_date=end, frequency="d", adjustflag=adj)
@@ -411,6 +414,10 @@ def r_kline(params):
     English: stock daily-K query — baostock first, Sina then Eastmoney as fallbacks.
     """
     code, start, end = params.get("code", ""), params.get("start", ""), params.get("end", "")
+    # D9（2026-12-30）：非法 adjust 必须在降级 try 之前拒绝，绝不静默降级冒充主链。
+    adj = str(params.get("adjust", "3"))
+    if adj not in ("1", "2", "3"):
+        raise ValueError("invalid adjust: %s" % adj)
     try:
         return _kline_impl(params, index=False)
     except Exception:

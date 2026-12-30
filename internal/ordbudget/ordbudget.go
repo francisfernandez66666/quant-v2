@@ -137,6 +137,12 @@ type Inputs struct {
 	// the live gate. Kept inside the budget so the emitted decision snapshot can never claim a fill
 	// that the cap will refuse.
 	MaxNotional float64
+	// §TQ-COST-OPT（2026-12-30）：No-Trade Gate（默认关；NoTradeGateSet=false 时旧字节行为不变）。
+	// MarginalAlphaBps 用指针区分「缺失」与「真 0」；ExactCostRates 缺失/未标定一律阻断新增风险单。
+	// English: opt-in no-trade gate; all zero values keep legacy behavior byte-identical.
+	NoTradeGateSet   bool
+	MarginalAlphaBps *float64
+	ExactCostRates   *ExactCostRates
 }
 
 // Result 预算结果。
@@ -164,6 +170,9 @@ type Result struct {
 	CappedBy string
 	// SkipReason 非空表示不下单（额度不足1手/现金不足/参数不可得）。
 	SkipReason string
+	// §TQ-COST-OPT（2026-12-30）：仅 NoTradeGateSet=true 且可得时出现的精确成本读数。
+	ExactCostBps *float64 `json:"exact_cost_bps,omitempty"`
+	ExactCostOK  *bool    `json:"exact_cost_ok,omitempty"`
 }
 
 // Compute 计算最终预算与股数。任何不可得输入都返回 SkipReason，不伪造成可交易。
@@ -331,6 +340,61 @@ func Compute(in Inputs) Result {
 		}
 	}
 
+	// §TQ-COST-OPT（2026-12-30）：仅显式开启 NoTradeGateSet 才进入新分支；
+	// 关态完全不执行、旧字段逐字节不变。缺失 alpha/cost/标定或净 alpha<=2×往返成本一律阻断。
+	if in.NoTradeGateSet {
+		if in.ExactCostRates == nil || !in.ExactCostRates.ImpactCalibrated || in.MarginalAlphaBps == nil {
+			res.Budget = 0
+			res.Qty = 0
+			res.Notional = 0
+			res.CappedBy = "no_trade_gate"
+			res.SkipReason = "exact_cost_unavailable"
+			f := false
+			res.ExactCostOK = &f
+			return res
+		}
+		// 在最终 Qty 前按整手邻域修复（只降不抬），并计算最终名义额的精确往返成本。
+		maxCap := in.MaxQty
+		repaired, _, rok := IntegerRepair(qty, lot, maxCap, in.Price, budget, in.MarginalAlphaBps, *in.ExactCostRates)
+		if !rok {
+			// MaxQty<=0 时无显式帽：以当前 qty 自身为上限重试，保证不抬高。
+			repaired, _, rok = IntegerRepair(qty, lot, qty, in.Price, budget, in.MarginalAlphaBps, *in.ExactCostRates)
+		}
+		if !rok {
+			res.Budget = 0
+			res.Qty = 0
+			res.Notional = 0
+			res.CappedBy = "no_trade_gate"
+			res.SkipReason = "exact_cost_unavailable"
+			f := false
+			res.ExactCostOK = &f
+			return res
+		}
+		qty = repaired
+		costBps, cok := ExactRoundTripCostBps(float64(qty)*in.Price, *in.ExactCostRates)
+		if !cok {
+			res.Budget = 0
+			res.Qty = 0
+			res.Notional = 0
+			res.CappedBy = "no_trade_gate"
+			res.SkipReason = "exact_cost_unavailable"
+			f := false
+			res.ExactCostOK = &f
+			return res
+		}
+		bc := costBps
+		esk := true
+		res.ExactCostBps = &bc
+		res.ExactCostOK = &esk
+		if *in.MarginalAlphaBps <= 2*costBps {
+			res.Budget = 0
+			res.Qty = 0
+			res.Notional = 0
+			res.CappedBy = "no_trade_gate"
+			res.SkipReason = "net_alpha_below_2x_cost"
+			return res
+		}
+	}
 	// 成交额回写：Budget 与 Notional 恒等（便于审计对账）。
 	// English: notional write-back — Budget and Notional are always identical for auditing.
 	notional := float64(qty) * in.Price

@@ -27,7 +27,17 @@
     "464",
     "465",
     "466",
-    "467"
+    "467",
+    "471",
+    "472",
+    "473",
+    "474",
+    "475",
+    "476",
+    "477",
+    "478",
+    "479",
+    "480"
   ],
   "sections": {
     "7": [
@@ -3401,6 +3411,9 @@
       "qmt_gateway/tests/test_derive_carrier_params.py",
       "qmt_gateway/tests/test_hotreload_tp_plan.py",
       "qmt_gateway/tests/test_hotreload_static_params.py",
+      "qmt_gateway/tests/test_tp_profit_protect_arm_20261230.py",
+      "qmt_gateway/tests/test_port_sell_half_kinds_20261230.py",
+      "qmt_gateway/tests/test_sell_window_tp_10min_20261230.py",
       "docs/PROGRESS.md",
       "docs/PLAN_TP_RISK_CONSTRAINTS_20261217.md"
     ],
@@ -4976,6 +4989,63 @@
       "scripts/check_comments.js",
       "scripts/derive_carrier_params.py",
       "scripts/tests/test_pregen_box_daily_20261228.py"
+    ],
+    "468": [
+      "internal/config/carrier_knobs.go",
+      "cmd/derive_carrier_params/main.go",
+      "scripts/derive_carrier_params.py",
+      "qmt_gateway/local_executor.py",
+      "qmt_gateway/local_executor_params.json",
+      "qmt_gateway/qmt_internal_strategy.py",
+      "scripts/verify_carrier_delivery_gz.sh",
+      "qmt_gateway/tests/test_tp_profit_protect_arm_20261230.py",
+      "qmt_gateway/tests/test_sell_window_tp_10min_20261230.py",
+      "qmt_gateway/tests/test_internal_strategy_sell_window_20261123.py",
+      "qmt_gateway/tests/test_tp_risk_constraints_20261217.py",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json",
+      "docs/PROGRESS.md"
+    ],
+    "469": [
+      "internal/config/carrier_knobs.go",
+      "cmd/derive_carrier_params/main.go",
+      "scripts/derive_carrier_params.py",
+      "qmt_gateway/qmt_internal_strategy.py",
+      "qmt_gateway/local_executor_params.json",
+      "qmt_gateway/local_executor.py",
+      "scripts/verify_carrier_delivery_gz.sh",
+      "qmt_gateway/tests/test_port_sell_half_kinds_20261230.py",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json",
+      "docs/PROGRESS.md"
+    ],
+    "470": [
+      "qmt_gateway/report_uplink.py",
+      "qmt_gateway/box_daily_backup.py",
+      "internal/data/baostock.go",
+      "internal/data/baostock_test.go",
+      "cmd/box_daily_baostock/main.go",
+      "cmd/box_daily_baostock/main_test.go",
+      "internal/server/daily_bars_ingest.go",
+      "internal/server/daily_bars_ingest_test.go",
+      "internal/server/advice_cached_at_20261204_test.go",
+      "internal/store/box_daily_bars.go",
+      "internal/store/box_daily_bars_test.go",
+      "cmd/export_daily_bars_need/main.go",
+      "cmd/export_daily_bars_need/main_test.go",
+      "cmd/pydata/server.py",
+      "cmd/pydata/tests/test_degraded_source.py",
+      "scripts/pregen_carrier_factors_gz.py",
+      "scripts/derive_carrier_params.py",
+      "scripts/tests/test_pregen_box_daily_20261228.py",
+      "qmt_gateway/tests/test_box_daily_backup_20261228.py",
+      "qmt_gateway/tests/test_report_uplink_daily_20261228.py",
+      "deploy/gz-ubuntu/quant-daily-bars-baostock.service",
+      "deploy/gz-ubuntu/quant-daily-bars-baostock.timer",
+      "docs/DEPLOY_GZ_UBUNTU_20261107.md",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json",
+      "docs/PROGRESS.md"
     ]
   }
 }

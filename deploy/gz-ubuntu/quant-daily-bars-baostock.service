@@ -1,0 +1,24 @@
+# quant-daily-bars-baostock.service — D9（2026-12-30）云端日 K baostock 回填腿。
+#
+# 盒端 hithink 备份默认关闭后，由本腿读 daily_bars_need 缺口、经 pydata sidecar
+# /kline?adjust=2（前复权）抓 baostock 主链行写入 box_daily_bars(source=baostock)。
+# 只收行尾 source=baostock；降级行拒绝；volume 原值股不 /100；不写 live.db/daily。
+# 与 quant-daily-bars(15:50) 共用 flock（quant-dataload.lock）串行，排在 pregen 前。
+[Unit]
+Description=Quant box daily bars backfill from baostock (pregen gap fill)
+After=network-online.target pydata.service quant-daily-bars.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=quant
+Group=quant
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
+Environment=HOTRELOAD_DB=/var/lib/quant-trading-v2/trading.db
+ExecStart=/usr/bin/flock -w 600 /var/lib/quant-trading-v2/quant-dataload.lock /opt/quant/box_daily_baostock --pyurl http://127.0.0.1:8788
+CPUQuota=30%
+MemoryHigh=400M
+MemoryMax=600M
+TimeoutStartSec=1800
+Restart=no

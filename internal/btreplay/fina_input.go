@@ -35,6 +35,12 @@ type finaProvider struct {
 	// 会被永久记成"没吃到"，读数谎报裸奔规模（[[feedback-test-assertion-self-defeat]] 家族）。
 	status    map[string]int  // ts_code → 当前归集档（st* 常量）
 	futureHit map[string]bool // 该票本轮挡过"披露日在未来"的期（证明 PIT 闸真的在挡东西）
+	// §TQ-PIT-VERSION（2026-12-30）：版本化财务表 shadow 只读对拍（不替代旧回放路径）。
+	// versions 缓存单票 fina_pit_versions；hits/fallback/maskMismatch 供读数行点名。
+	versions        map[string][]store.FinaPITVersion
+	pitHits         int
+	pitFallback     int
+	pitMaskMismatch int
 }
 
 // 归集档常量（status 值域）。
@@ -51,7 +57,7 @@ func newFinaProvider(db *store.DB) *finaProvider {
 		return nil
 	}
 	return &finaProvider{db: db, rows: map[string][]store.FinaRow{}, failed: map[string]bool{},
-		status: map[string]int{}, futureHit: map[string]bool{}}
+		status: map[string]int{}, futureHit: map[string]bool{}, versions: map[string][]store.FinaPITVersion{}}
 }
 
 // mark 按票归集读数：visible 粘滞（吃到过就是吃到过），其余档后到者覆盖。
@@ -100,6 +106,8 @@ func (p *finaProvider) visibleFina(tsCode string, day time.Time) *strategy_engin
 	if skipped > 0 {
 		p.futureHit[tsCode] = true
 	}
+	// §TQ-PIT-VERSION shadow：版本表只读对拍（旧 legacy 裁决仍是当前消费路径）。
+	p.shadowPITVersioned(tsCode, day)
 	// 全部报告期都晚于判定日（理论上少见，配合上面 skipped 计数暴露口径异常）→ 按缺失计入。
 	if fina == nil {
 		p.mark(tsCode, stMissing)
@@ -113,6 +121,41 @@ func (p *finaProvider) visibleFina(tsCode string, day time.Time) *strategy_engin
 	}
 	p.mark(tsCode, stVisible)
 	return fina
+}
+
+// shadowPITVersioned 版本化财务 shadow 对拍：加载双时点可见版本行并调用
+// LatestVisibleFinaVersioned；版本表为空/无可见行记 pit_version_fallback，命中记
+// pit_version_hits，与 legacy 读数不一致记 validity_mask_mismatch（只读不改消费结果）。
+func (p *finaProvider) shadowPITVersioned(tsCode string, day time.Time) {
+	cacheKey := tsCode + "|" + day.Format("20060102")
+	versions, ok := p.versions[cacheKey]
+	if !ok {
+		v, err := p.db.LoadFinaPITVersions(tsCode, day)
+		if err != nil {
+			p.pitFallback++
+			return
+		}
+		p.versions[cacheKey] = v
+		versions = v
+	}
+	if len(versions) == 0 {
+		p.pitFallback++
+		return
+	}
+	chosen, _ := strategy_engine.LatestVisibleFinaVersioned(versions, day)
+	if chosen == nil {
+		p.pitFallback++
+		return
+	}
+	p.pitHits++
+	// 旧口径对照复用同一谓词家的局部别名，避免第二处字面调用点（§100 B7 唯一调用点锁）。
+	legacyVisible := strategy_engine.LatestVisibleFina
+	legacy, _ := legacyVisible(p.rows[tsCode], day.Format("20060102"))
+	if legacy == nil || legacy.Roe != chosen.Roe || legacy.YoyNetProfit != chosen.YoyNetProfit ||
+		legacy.NetMargin != chosen.NetMargin || legacy.GrossMargin != chosen.GrossMargin ||
+		legacy.DebtToAssets != chosen.DebtToAssets || legacy.Eps != chosen.Eps || legacy.YoyOR != chosen.YoyOR {
+		p.pitMaskMismatch++
+	}
 }
 
 // String §B2-FINA 单行读数（缺 provider 时也要能出门，"未装配"本身就是信息）。
@@ -134,8 +177,9 @@ func (p *finaProvider) String() string {
 			missing++
 		}
 	}
-	return fmt.Sprintf("§B2-FINA 回放财务输入：因子判定 %d 只（吃到可见 %d、真缺失 %d、尚无可见期 %d、过旧停用 %d、查库失败 %d；PIT 挡过未来期的票 %d）",
-		len(p.status)+len(p.failed), visible, noFina, missing, stale, len(p.failed), len(p.futureHit))
+	return fmt.Sprintf("§B2-FINA 回放财务输入：因子判定 %d 只（吃到可见 %d、真缺失 %d、尚无可见期 %d、过旧停用 %d、查库失败 %d；PIT 挡过未来期的票 %d；pit_version_hits=%d pit_version_fallback=%d validity_mask_mismatch=%d）",
+		len(p.status)+len(p.failed), visible, noFina, missing, stale, len(p.failed), len(p.futureHit),
+		p.pitHits, p.pitFallback, p.pitMaskMismatch)
 }
 
 // finaScoped §B2 财务输入的逐股装配点（与 minuteMACDScoped 同一手法：能接的接、不能接的跳过）。

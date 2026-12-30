@@ -52,7 +52,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|shadow-seed|approve-shadow|shadow-whitelist|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|adj-audit-report|fuyao-shadow|coverage")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|shadow-seed|approve-shadow|shadow-whitelist|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|llm-governance|adj-audit-report|fuyao-shadow|coverage")
 	}
 	cmd := args[0]
 	// §NSHAPE-EVENT-QUANT P1：nshape-calib 必须只读打开（在共享库 Open 之前分派），
@@ -247,6 +247,16 @@ func main() {
 		// 不可达（已在 Open 前分派）；保留占位防未来重构漏掉只读约束。
 		if err := cmdFuyaoShadow(*dbPath, args[1:]); err != nil {
 			log.Fatalf("fuyao-shadow 失败: %v", err)
+		}
+	case "llm-governance":
+		// §TQ-LLM-GOV（2026-12-30）：离线研究用 LLM 泄漏治理评估（不接生产新闻/D1 链）。
+		if err := cmdResearchLLMGov(db, args[1:]); err != nil {
+			log.Fatalf("llm-governance 失败: %v", err)
+		}
+	case "portfolio-risk":
+		// §TQ-RISKMODEL（2026-12-30）：owner 手动账号级组合风险只读日报（不接下单链）。
+		if err := cmdPortfolioRisk(db, filepath.Dir(*dbPath), args[1:]); err != nil {
+			log.Fatalf("portfolio-risk 失败: %v", err)
 		}
 	case "auto-adjudicate":
 		// §AUTO-ADJUDICATE（2026-12-26）：全量重跑后的自动审批命令；Open 后再 RefreshAdjBasis/审计校验。

@@ -4,7 +4,11 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -121,12 +125,14 @@ func itoaAutoAdj(v int64) string {
 
 // autoAdjFixture 自动审批测试夹具：临时数据目录 + 已开库 + 当前口径/正式审计。
 type autoAdjFixture struct {
-	dir     string
-	db      *store.DB
-	basis   research.AdjBasis
-	auditID string
-	version string
-	events  string
+	dir        string
+	db         *store.DB
+	basis      research.AdjBasis
+	auditID    string
+	version    string
+	events     string
+	sealedPriv ed25519.PrivateKey
+	sealedPub  ed25519.PublicKey
 }
 
 // seedAutoAdjFixture 构造当前动态口径与一条 formal full ok+shadow ok 审计；
@@ -149,7 +155,17 @@ func seedAutoAdjFixture(t *testing.T, enabled bool, shadowStatus, verdict string
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0o600); err != nil {
 		t.Fatalf("写 config.json: %v", err)
 	}
-	f := &autoAdjFixture{dir: dir, db: db, version: "dv-auto-001", events: "0123456789abcdef"}
+	// §TQ-MTE-CONTROL：为自动审批测试夹具生成 ed25519 密封回执密钥对并写入公钥路径。
+	pub, priv, kerr := ed25519.GenerateKey(rand.Reader)
+	if kerr != nil {
+		t.Fatalf("generate sealed key: %v", kerr)
+	}
+	pubPath := filepath.Join(dir, "sealed_ed25519.pub")
+	if werr := os.WriteFile(pubPath, []byte(hex.EncodeToString(pub)), 0o600); werr != nil {
+		t.Fatalf("write sealed pubkey: %v", werr)
+	}
+	t.Setenv("RESEARCH_SEALED_PUBKEY", pubPath)
+	f := &autoAdjFixture{dir: dir, db: db, version: "dv-auto-001", events: "0123456789abcdef", sealedPriv: priv, sealedPub: pub}
 	if err := db.UpsertDataVersion(store.DataVersion{
 		Scope: "ths_adj_factor", Version: f.version, BuiltAt: "2026-12-26 10:00:00",
 		EventsHash: f.events, LastDate: "20261226", RowCount: 100,
@@ -537,6 +553,49 @@ func TestAutoAdjudicateQualityGates(t *testing.T) {
 	}
 }
 
+// seedMTEForCandidate §TQ-MTE-CONTROL：为候选种一份合法预注册账本与签名密封回执。
+func (f *autoAdjFixture) seedMTEForCandidate(t *testing.T, id int64) (string, *int, *float64) {
+	t.Helper()
+	contract := fmt.Sprintf("contract-%d", id)
+	specHash := "spec-" + contract
+	datasetHash := "dataset-" + contract
+	lockedAt := "2026-12-30 10:00:00"
+	if err := f.db.LockTrialSpecs(contract, []store.TrialSpec{{
+		ResearchContractID: contract, SpecHash: specHash, DatasetHash: datasetHash,
+		CodeSHA: "code-sha", FoldsHash: "folds-sha", AxesJSON: "{}", LockedAt: lockedAt,
+	}}, lockedAt); err != nil {
+		t.Fatalf("LockTrialSpecs: %v", err)
+	}
+	if err := f.db.AppendTrialResult(store.TrialResult{
+		TrialID: "trial-" + contract, ResearchContractID: contract, SpecHash: specHash,
+		ReturnVectorHash: "ret-" + contract, Status: "ok", CreatedAt: lockedAt,
+	}); err != nil {
+		t.Fatalf("AppendTrialResult: %v", err)
+	}
+	nEff := 1
+	hw := 0.97
+	if err := f.db.CASUpdateMTEState(contract, &nEff, &hw, "trial-"+contract, "", lockedAt); err != nil {
+		t.Fatalf("CASUpdateMTEState: %v", err)
+	}
+	rr := research.SealedReceipt{
+		SealedSetID: "set-" + contract, ResearchContractID: contract,
+		SpecManifestHash: "manifest-" + contract, DatasetHash: datasetHash,
+		RunnerSHA: "runner-sha", OOSHash: "oos-" + contract,
+		SealedPass: true, ReasonCode: "ok", EvaluatedAt: "2026-12-30 11:00:00",
+	}
+	rr.Signature = research.SignSealedReceipt(rr, f.sealedPriv)
+	row := store.SealedReceiptRow{
+		SealedSetID: rr.SealedSetID, ResearchContractID: rr.ResearchContractID,
+		SpecManifestHash: rr.SpecManifestHash, DatasetHash: rr.DatasetHash,
+		RunnerSHA: rr.RunnerSHA, OOSHash: rr.OOSHash, SealedPass: true,
+		ReasonCode: rr.ReasonCode, Signature: rr.Signature, EvaluatedAt: rr.EvaluatedAt,
+	}
+	if err := f.db.RecordSealedReceipt(row, "2026-12-30 11:00:00"); err != nil {
+		t.Fatalf("RecordSealedReceipt: %v", err)
+	}
+	return contract, &nEff, &hw
+}
+
 // seedNonFactorCandidate §445：种一条非 factor 候选并挂一份可变的回放证据任务。
 func (f *autoAdjFixture) seedNonFactorCandidate(t *testing.T, kind, factors string, mutate func(*research.CandidateEvidence)) int64 {
 	t.Helper()
@@ -550,8 +609,15 @@ func (f *autoAdjFixture) seedNonFactorCandidate(t *testing.T, kind, factors stri
 	if err != nil {
 		t.Fatalf("SaveCandidate: %v", err)
 	}
+	contract, nEff, hw := f.seedMTEForCandidate(t, id)
+	mteOK := true
 	ev := &research.CandidateEvidence{
 		CandidateID:         id,
+		ResearchContractID:  contract,
+		NEff:                nEff,
+		HighWaterBar:        hw,
+		MTEChecked:          &mteOK,
+		SealedEvaluated:     &mteOK,
 		AdjBasisCurrent:     f.basis.Tag,
 		WindowStart:         "2025-07-01",
 		WindowEnd:           "2026-06-30",
@@ -559,7 +625,7 @@ func (f *autoAdjFixture) seedNonFactorCandidate(t *testing.T, kind, factors stri
 		MinTriggers:         research.EvidenceMinTriggers,
 		ExpectancyOOSPct:    0.2,
 		TOOS:                3.6,
-		DSROOS:              0.97,
+		DSROOS:              0.993790334674,
 		TestedCombos:        5,
 		PValueBonf:          0.01,
 		SharpeOOS:           2.5,

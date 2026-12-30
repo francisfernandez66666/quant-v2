@@ -123,7 +123,9 @@ class MinuteWindowTest(unittest.TestCase):
             "sell_confirm_window_min": 15,
             "sell_confirm_window_cap_min": 30,
             "sell_confirm_window_min_stop_loss": 5,
-            "sell_confirm_window_min_take_profit_clear": 15,
+            # 2026-12-30 D6：两条止盈腿观察窗均为 10 分钟。
+            "sell_confirm_window_min_take_profit": 10,
+            "sell_confirm_window_min_take_profit_clear": 10,
             "sell_confirm_rebound_pct": 0,
         }
         mod._STATE.update({"sell_obs": {}, "sell_obs_day": "", "warned": {}})
@@ -147,27 +149,38 @@ class MinuteWindowTest(unittest.TestCase):
         # 保护腿的窗口必须是正数：0 会让止损首跳即出（方案 §2.5 负锁）。
         self.assertGreater(mod.PARAMS["sell_confirm_window_min_stop_loss"], 0)
 
-    def test_take_profit_clear_default_is_15(self):
-        # 2026-12-22 owner 裁决：仅 take_profit_clear 由 30 分钟改为 15 分钟。
+    def test_take_profit_clear_default_is_10(self):
+        # 2026-12-30 D6 owner 裁决：take_profit_clear 观察窗由 15 缩短到 10 分钟。
         self.assertEqual(
-            mod.PARAMS["sell_confirm_window_min_take_profit_clear"], 15)
+            mod.PARAMS["sell_confirm_window_min_take_profit_clear"], 10)
         self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
                                            "take_profit_clear", 1000.0, 9.0))
         self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
-                                           "take_profit_clear", 1899.0, 9.0))
+                                           "take_profit_clear", 1599.0, 9.0))
         self.assertTrue(mod._confirm_sell("20261123", "000672.SZ",
-                                          "take_profit_clear", 1900.0, 9.0))
+                                          "take_profit_clear", 1600.0, 9.0))
+
+    def test_take_profit_default_is_10(self):
+        # 2026-12-30 D6：take_profit 走独立静态键 10 分钟（而不是回落通用 15）。
+        self.assertEqual(
+            mod.PARAMS["sell_confirm_window_min_take_profit"], 10)
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
+                                           "take_profit", 1000.0, 9.0))
+        self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
+                                           "take_profit", 1599.0, 9.0))
+        self.assertTrue(mod._confirm_sell("20261123", "000672.SZ",
+                                          "take_profit", 1600.0, 9.0))
 
     def test_take_profit_clear_reads_the_real_kind_key(self):
         # kind 名陷阱：真名是 take_profit_clear。若按 `clear` 拼键，
-        # 就会落到通用 15 分钟；这里临时设 30 以分辨真实按腿键（30 vs 15）。
-        mod.PARAMS["sell_confirm_window_min_take_profit_clear"] = 30
+        # 就会落到通用 15 分钟；这里临时设 20 以分辨真实按腿键（20 vs 15）。
+        mod.PARAMS["sell_confirm_window_min_take_profit_clear"] = 20
         self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
                                            "take_profit_clear", 1000.0, 9.0))
         self.assertFalse(mod._confirm_sell("20261123", "000672.SZ",
-                                           "take_profit_clear", 1899.0, 9.0))
+                                           "take_profit_clear", 2199.0, 9.0))
         self.assertTrue(mod._confirm_sell("20261123", "000672.SZ",
-                                          "take_profit_clear", 2800.0, 9.0))
+                                          "take_profit_clear", 2200.0, 9.0))
 
     def test_rebound_restarts_clock_but_keeps_first_hit_at(self):
         mod.PARAMS["sell_confirm_rebound_pct"] = 1.0
@@ -302,6 +315,7 @@ class SellWindowBehaviorTest(unittest.TestCase):
         # window has its own cases in MinuteWindowTest below.
         for _k in ("sell_confirm_window_min", "sell_confirm_window_cap_min",
                    "sell_confirm_window_min_stop_loss",
+                   "sell_confirm_window_min_take_profit",
                    "sell_confirm_window_min_take_profit_clear"):
             m.PARAMS.pop(_k, None)
         m._STATE.update({

@@ -76,6 +76,8 @@ class _Opener(object):
 
 class BoxDailyBackupParseTest(unittest.TestCase):
     def test_constants_defaults(self):
+        # D9: module-side default off; env BOX_HITHINK_BACKUP=1 is the rollback.
+        self.assertFalse(B.BOX_HITHINK_BACKUP)
         self.assertEqual(B.BOX_HITHINK_PER_RUN_MAX, 2)
         self.assertEqual(B.BOX_HITHINK_GAP_CODES_DAY_MAX, 40)
         self.assertEqual(B.BOX_HITHINK_REQUESTS_DAY_MAX, 120)
@@ -214,6 +216,14 @@ class BoxDailyBackupCollectTest(unittest.TestCase):
         self.addCleanup(logging.disable, prev_disable)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        # D9: collect tests exercise the enabled path via explicit env rollback.
+        old_env = os.environ.get("BOX_HITHINK_BACKUP")
+        os.environ["BOX_HITHINK_BACKUP"] = "1"
+        if old_env is None:
+            self.addCleanup(os.environ.pop, "BOX_HITHINK_BACKUP", None)
+        else:
+            self.addCleanup(os.environ.__setitem__,
+                            "BOX_HITHINK_BACKUP", old_env)
         self.need = {
             "day": DAY, "basis": "front", "volume_unit": "share",
             "items": [{"code": "000521.SZ", "days": [GAP_DAY]}]}

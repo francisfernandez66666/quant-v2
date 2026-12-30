@@ -181,6 +181,7 @@ class ReboundRoundTest(unittest.TestCase):
         # 61 秒后的第二跳仍然落在 15 分钟窗内，三例必假红。
         for _minute_key in ("sell_confirm_window_min",
                             "sell_confirm_window_min_stop_loss",
+                            "sell_confirm_window_min_take_profit",
                             "sell_confirm_window_min_take_profit_clear",
                             "sell_confirm_window_cap_min"):
             m.PARAMS.pop(_minute_key, None)
