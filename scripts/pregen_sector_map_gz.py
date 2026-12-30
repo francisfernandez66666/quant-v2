@@ -34,6 +34,8 @@ industry boards first, concept boards second, all-or-nothing per board, day-keye
 """
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 import urllib.error
@@ -74,10 +76,186 @@ BOARD_LIST_SLEEP = float(os.environ.get("SECTOR_MAP_LIST_SLEEP_SEC", "2.0"))
 MEMBER_ATTEMPTS = int(os.environ.get("SECTOR_MAP_MEMBER_ATTEMPTS", "3"))
 MEMBER_SLEEP = float(os.environ.get("SECTOR_MAP_MEMBER_SLEEP_SEC", "2.0"))
 
+# §SECTOR-MAP-FAIL-NOTIFY（2026-12-30）：生产者失败必须同时走两条既有运维通道：
+#   1) POST Alertmanager /api/v2/alerts（既有 SMTP 配置 → 运维邮箱 + webhook relay 落 alerts.jsonl）；
+#   2) 追加站内信到 <DataDir>/messages.json，再给 quant.service MainPID 发 SIGUSR1 热加载。
+# 文案/字段与 adj_rerun_notify_watch.py 保持同形（action=ops_notice）。按自然日（固定 UTC+8）
+# 分通道去重：service 失败后每 180s 重试不会重复轰炸，但任一通道失败下次重试只补那一通道。
+# 通知失败绝不能改变生产者退出码/覆盖原始 ABORT 读数。
+CST = timezone(timedelta(hours=8))
+NOTIFY_AM_URL = os.environ.get("SECTOR_MAP_NOTIFY_AM_URL", "http://127.0.0.1:9093/api/v2/alerts")
+MESSAGES_PATH = os.environ.get("SECTOR_MAP_MESSAGES_PATH", os.path.join(DATA_DIR, "messages.json"))
+NOTIFY_STATE = os.environ.get("SECTOR_MAP_NOTIFY_STATE", os.path.join(DATA_DIR, "sector_map_notify_state.json"))
+QUANT_SERVICE = "quant.service"
+NOTIFY_TIMEOUT = 8
+NOTIFY_TITLE = "板块连接键生成失败（quant-sector-map）"
+_LAST_ABORT_REASON = ""
+
+
+def _now_cst():
+    return datetime.now(CST)
+
 
 def die(reason):
+    global _LAST_ABORT_REASON
+    _LAST_ABORT_REASON = str(reason)
     print("SECTOR_MAP_RESULT=ABORT reason=%s" % reason)
     sys.exit(1)
+
+
+def _notify_day(day=None):
+    return day or _now_cst().strftime("%Y%m%d")
+
+
+def _notify_body(day, reason):
+    return ("交易日 %s 板块连接键（sector_map）生产失败：%s。"
+            "失败时不会覆盖旧表，quant-sector-map.service 会按策略自动重试；"
+            "请检查 journalctl -u quant-sector-map.service 与盒端中继状态。"
+            % (day, reason))
+
+
+def _notify_state_for_day(day):
+    try:
+        with open(NOTIFY_STATE, "r", encoding="utf-8") as fh:
+            st = json.load(fh)
+        if not isinstance(st, dict):
+            st = {}
+    except Exception:
+        st = {}
+    cur = st.get("sector_map_fail")
+    if not isinstance(cur, dict) or cur.get("day") != day:
+        cur = {"day": day, "email": False, "inbox": False, "reason": ""}
+    return st, cur
+
+
+def _notify_state_save(st, cur):
+    st["sector_map_fail"] = cur
+    tmp = NOTIFY_STATE + ".tmp"
+    try:
+        parent = os.path.dirname(NOTIFY_STATE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(st, fh, ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, NOTIFY_STATE)
+    except Exception as exc:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        print("SECTOR_MAP_NOTIFY state_write_fail=%s" % exc.__class__.__name__)
+
+
+def _notify_alertmanager(day, reason):
+    now = datetime.now(timezone.utc)
+    title = NOTIFY_TITLE
+    body = _notify_body(day, reason)
+    payload = [{
+        "labels": {
+            "alertname": "QuantSectorMapFailed",
+            "severity": "critical",
+            "instance": "quant-gz",
+            "day": day,
+        },
+        "annotations": {"summary": title, "description": body},
+        "startsAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "endsAt": (now + timedelta(seconds=180)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }]
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(NOTIFY_AM_URL, data=data, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=NOTIFY_TIMEOUT) as resp:
+        if resp.status != 200:
+            raise RuntimeError("alertmanager_status_%d" % resp.status)
+    print("SECTOR_MAP_NOTIFY event=fail channel=email result=ok day=%s" % day)
+
+
+def _signal_quant_reload():
+    r = subprocess.run(
+        ["systemctl", "show", "-p", "MainPID", "--value", QUANT_SERVICE],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+    pid = int((r.stdout.strip() or "0"))
+    if pid <= 1:
+        raise RuntimeError("quant_mainpid_unavailable")
+    os.kill(pid, signal.SIGUSR1)
+    return pid
+
+
+def _notify_inbox(day, reason):
+    doc = {"messages": []}
+    st_old = None
+    if os.path.exists(MESSAGES_PATH):
+        st_old = os.stat(MESSAGES_PATH)
+        with open(MESSAGES_PATH, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+        if not isinstance(doc, dict) or not isinstance(doc.get("messages"), list):
+            raise ValueError("messages_json_bad_shape")
+    msgs = doc.setdefault("messages", [])
+    msg_id = "ops@sector-map@%s" % day
+    exists = any(isinstance(item, dict) and item.get("id") == msg_id for item in msgs)
+    if not exists:
+        now = _now_cst()
+        msgs.append({
+            "id": msg_id,
+            "code": "",
+            "name": "",
+            "level": "告警",
+            "action": "ops_notice",
+            "strategy": "",
+            "time": now.strftime("%H:%M:%S"),
+            "title": NOTIFY_TITLE,
+            "body": _notify_body(day, reason),
+            "direction": "",
+            "generated_at": now.isoformat(),
+            "scope": "",
+        })
+        parent = os.path.dirname(MESSAGES_PATH)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = MESSAGES_PATH + ".tmp-sector-map-notify"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False, indent=2)
+        if st_old is not None:
+            os.chmod(tmp, st_old.st_mode & 0o777)
+            if os.geteuid() == 0:
+                os.chown(tmp, st_old.st_uid, st_old.st_gid)
+        os.replace(tmp, MESSAGES_PATH)
+    # 即使消息已落盘也重试热加载信号：首次信号失败时下一次重试只补信号、不重复插消息。
+    pid = _signal_quant_reload()
+    print("SECTOR_MAP_NOTIFY event=fail channel=inbox result=%s id=%s sigusr1_pid=%d" % (
+        "present" if exists else "ok", msg_id, pid))
+    return "present" if exists else "added"
+
+
+def notify_failure(reason, day=None):
+    """失败通知（永不抛）：按通道独立去重，Email/站内信任一失败不影响另一条。"""
+    try:
+        day = _notify_day(day)
+        reason = str(reason or "unknown")[:300]
+        st, cur = _notify_state_for_day(day)
+        if not cur.get("reason"):
+            cur["reason"] = reason
+            _notify_state_save(st, cur)
+        if not cur.get("email"):
+            try:
+                _notify_alertmanager(day, reason)
+                cur["email"] = True
+                _notify_state_save(st, cur)
+            except Exception as exc:
+                print("SECTOR_MAP_NOTIFY event=fail channel=email result=error err=%s" % describe(exc))
+        else:
+            print("SECTOR_MAP_NOTIFY event=fail channel=email result=already_sent day=%s" % day)
+        if not cur.get("inbox"):
+            try:
+                _notify_inbox(day, reason)
+                cur["inbox"] = True
+                _notify_state_save(st, cur)
+            except Exception as exc:
+                print("SECTOR_MAP_NOTIFY event=fail channel=inbox result=error err=%s" % describe(exc))
+        else:
+            print("SECTOR_MAP_NOTIFY event=fail channel=inbox result=already_sent day=%s" % day)
+    except Exception as exc:
+        print("SECTOR_MAP_NOTIFY event=fail result=error err=%s" % describe(exc))
 
 
 def describe(exc):
@@ -361,7 +539,7 @@ def build_map(base, token, industry, concept):
 
 
 def main():
-    day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
+    day = _now_cst().strftime("%Y%m%d")
     base, token = load_endpoint()
     industry, industry_err = try_board_list("board_list_industry", base, token, INDUSTRY_FS)
     concept, concept_err = try_board_list("board_list_concept", base, token, CONCEPT_FS)
@@ -426,5 +604,40 @@ def main():
     return 0
 
 
+def run():
+    """生产入口：失败时先发运维通知，再原样保留退出码/异常。"""
+    global _LAST_ABORT_REASON
+    _LAST_ABORT_REASON = ""
+    try:
+        return main()
+    except SystemExit as exc:
+        if exc.code not in (0, None):
+            notify_failure(_LAST_ABORT_REASON or ("exit_code=%s" % exc.code))
+        raise
+    except Exception as exc:
+        reason = "exception:%s" % describe(exc)
+        print("SECTOR_MAP_RESULT=ABORT reason=%s" % reason)
+        notify_failure(reason)
+        raise
+
+
+def _cli_notify_failed(args):
+    """systemd ExecStopPost 兜底：覆盖超时/被杀/未捕获崩溃（成功退出时静默）。"""
+    result = args[0] if len(args) > 0 else ""
+    exit_code = args[1] if len(args) > 1 else ""
+    exit_status = args[2] if len(args) > 2 else ""
+    if result == "success" or (not result and exit_status in ("", "0")):
+        return 0
+    day = _notify_day()
+    _st, cur = _notify_state_for_day(day)
+    reason = cur.get("reason") or (
+        "service_result=%s exit_code=%s exit_status=%s" % (
+            result or "unknown", exit_code or "unknown", exit_status or "unknown"))
+    notify_failure(reason, day=day)
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    if len(sys.argv) > 1 and sys.argv[1] == "--notify-failed":
+        sys.exit(_cli_notify_failed(sys.argv[2:]))
+    sys.exit(run())

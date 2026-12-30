@@ -549,6 +549,7 @@ class TestClistFallback(unittest.TestCase):
         import urllib.parse as urlparse
         calls = []
 
+        # 假上游按 URL 分派：clist 模拟连接级断连，datacenter/ulist 回合成表并记录调用。
         def fake(url, timeout=8.0, ra_sink=None):
             calls.append(url)
             if "clist/get" in url:

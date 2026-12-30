@@ -27507,6 +27507,14 @@ grep_q 'Persistent=true' SMT234 F || fail234 "连接键 timer 没有 Persistent�
 grep_q 'ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/pregen_sector_map_gz.py' SMS234 F || fail234 "连接键 service 没跑生产者"
 grep_q 'TimeoutStartSec=1500' SMS234 F || fail234 "连接键 service 超时太短（实测 5–8 分钟）"
 
+# ③h2 §SECTOR-MAP-FAIL-NOTIFY（2026-12-30）：生产者失败同时走既有运维邮件 + 站内消息。
+CNT234=$((CNT234 + 1))
+grep_q 'def notify_failure(reason, day=None):' PSM234 F || fail234 "生产者缺失败通知入口 notify_failure"
+grep_q '"alertname": "QuantSectorMapFailed"' PSM234 F || fail234 "失败通知没有走 Alertmanager 邮件通道"
+grep_q 'ops@sector-map@%s' PSM234 F || fail234 "失败通知没有注入站内信"
+grep_q 'signal.SIGUSR1' PSM234 F || fail234 "站内信没有 SIGUSR1 热加载"
+grep_q '--notify-failed "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS"' SMS234 F || fail234 "service 缺 ExecStopPost 失败兜底通知"
+
 # ③i §NEWS-EVENT-LINEAR（owner 2026-11-20）：D1 分数统一是带符号 [-40,+40]，正=利好、负=利空。
 #     旧口径两条结构性缺陷：① band 写着 [30,101)（0..100 的新闻分，与 D1 对不上，正分几乎永不命中）；
 #     ② 因子读的 `news_event` 是 good_news_fade 的 **dict** ⇒ scalar 代理 `_as_number` 必失败

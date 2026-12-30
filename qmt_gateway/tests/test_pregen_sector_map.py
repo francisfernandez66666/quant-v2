@@ -464,5 +464,164 @@ class EndpointFailoverTest(unittest.TestCase):
                                ("http://10.77.0.2:8790", "t_friend")])
 
 
+class _FakeResp:
+    def __init__(self, status=200):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class FailureNotifyTest(unittest.TestCase):
+    """§SECTOR-MAP-FAIL-NOTIFY：失败同时进运维邮件（Alertmanager）与站内信。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.msgs = os.path.join(self.dir, "messages.json")
+        self.state = os.path.join(self.dir, "sector_map_notify_state.json")
+        self.saved = (psm.NOTIFY_AM_URL, psm.MESSAGES_PATH, psm.NOTIFY_STATE)
+        psm.NOTIFY_AM_URL = "http://127.0.0.1:9093/api/v2/alerts"
+        psm.MESSAGES_PATH = self.msgs
+        psm.NOTIFY_STATE = self.state
+
+    def tearDown(self):
+        psm.NOTIFY_AM_URL, psm.MESSAGES_PATH, psm.NOTIFY_STATE = self.saved
+
+    def test_notify_failure_sends_email_and_inbox_and_dedupes_same_day(self):
+        with open(self.msgs, "w", encoding="utf-8") as fh:
+            json.dump({"trading_day": "20261229", "messages": [
+                {"id": "keep@1", "title": "old"}]}, fh)
+        calls = []
+
+        def fake_urlopen(req, timeout=0):
+            calls.append((req, timeout))
+            return _FakeResp(200)
+
+        # 记录站内信热加载信号次数；同一天第二次通知必须按日去重只发一次。
+        sig = []
+        with mock.patch.object(psm.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(psm, "_signal_quant_reload",
+                                  side_effect=lambda: sig.append(1) or 4321), \
+                mock.patch.object(psm.sys, "stdout", new_callable=io.StringIO):
+            reason = "board_list_failed industry=HTTPError:502 concept=HTTPError:502"
+            psm.notify_failure(reason, day="20261230")
+            psm.notify_failure(reason, day="20261230")
+        self.assertEqual(len(calls), 1)
+        req, timeout = calls[0]
+        self.assertEqual(req.full_url, psm.NOTIFY_AM_URL)
+        self.assertEqual(timeout, psm.NOTIFY_TIMEOUT)
+        payload = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(payload[0]["labels"]["alertname"], "QuantSectorMapFailed")
+        self.assertEqual(payload[0]["labels"]["severity"], "critical")
+        self.assertEqual(payload[0]["labels"]["instance"], "quant-gz")
+        self.assertEqual(payload[0]["labels"]["day"], "20261230")
+        self.assertIn("sector-map", payload[0]["annotations"]["summary"])
+        self.assertIn(reason, payload[0]["annotations"]["description"])
+        self.assertEqual(len(sig), 1)
+        doc = json.load(open(self.msgs, encoding="utf-8"))
+        rows = doc["messages"]
+        self.assertEqual(rows[0]["id"], "keep@1")
+        added = [m for m in rows if m["id"] == "ops@sector-map@20261230"]
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0]["action"], "ops_notice")
+        self.assertEqual(added[0]["level"], "告警")
+        self.assertIn("sector-map", added[0]["title"])
+        self.assertIn(reason, added[0]["body"])
+        self.assertTrue(os.path.exists(self.state))
+
+    def test_channel_failure_retries_only_failed_channel(self):
+        attempts = {"am": 0}
+
+        def fake_urlopen(req, timeout=0):
+            attempts["am"] += 1
+            if attempts["am"] == 1:
+                raise OSError("am down")
+            return _FakeResp(200)
+
+        sig = []
+        with mock.patch.object(psm.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(psm, "_signal_quant_reload",
+                                  side_effect=lambda: sig.append(1) or 7), \
+                mock.patch.object(psm.sys, "stdout", new_callable=io.StringIO):
+            psm.notify_failure("boom", day="20261230")
+            psm.notify_failure("boom", day="20261230")
+        self.assertEqual(attempts["am"], 2)
+        self.assertEqual(len(sig), 1)  # 站内信不重复注入/不重复发信号
+        doc = json.load(open(self.msgs, encoding="utf-8"))
+        self.assertEqual(sum(1 for m in doc["messages"]
+                             if m["id"] == "ops@sector-map@20261230"), 1)
+
+    def test_inbox_signal_failure_retries_signal_without_duplicate_message(self):
+        # 站内信已落盘但 SIGUSR1 失败时：下一次重试只补信号，不重复插消息也不重发邮件。
+        am_calls = []
+        sig_tries = []
+
+        def fake_urlopen(req, timeout=0):
+            am_calls.append(req.full_url)
+            return _FakeResp(200)
+
+        def flaky_signal():
+            sig_tries.append(1)
+            if len(sig_tries) == 1:
+                raise OSError("signal denied")
+            return 88
+
+        with mock.patch.object(psm.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(psm, "_signal_quant_reload", side_effect=flaky_signal), \
+                mock.patch.object(psm.sys, "stdout", new_callable=io.StringIO):
+            psm.notify_failure("boom", day="20261230")
+            psm.notify_failure("boom", day="20261230")
+        self.assertEqual(len(am_calls), 1)
+        self.assertEqual(len(sig_tries), 2)
+        doc = json.load(open(self.msgs, encoding="utf-8"))
+        self.assertEqual(sum(1 for m in doc["messages"]
+                             if m["id"] == "ops@sector-map@20261230"), 1)
+        st = json.load(open(self.state, encoding="utf-8"))
+        self.assertTrue(st["sector_map_fail"]["email"])
+        self.assertTrue(st["sector_map_fail"]["inbox"])
+
+    def test_run_notifies_on_abort_and_uncaught_exception(self):
+        seen = []
+
+        def fake_main_abort():
+            psm.die("board_list_failed industry=HTTPError:502")
+
+        with mock.patch.object(psm, "main", side_effect=fake_main_abort), \
+                mock.patch.object(psm, "notify_failure",
+                                  side_effect=lambda reason, day=None: seen.append(reason)):
+            with self.assertRaises(SystemExit) as ctx:
+                psm.run()
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(seen, ["board_list_failed industry=HTTPError:502"])
+
+        seen.clear()
+        with mock.patch.object(psm, "main", side_effect=RuntimeError("boom")), \
+                mock.patch.object(psm, "notify_failure",
+                                  side_effect=lambda reason, day=None: seen.append(reason)), \
+                mock.patch.object(psm.sys, "stdout", new_callable=io.StringIO):
+            with self.assertRaises(RuntimeError):
+                psm.run()
+        self.assertEqual(seen, ["exception:RuntimeError"])
+
+    def test_run_success_does_not_notify(self):
+        with mock.patch.object(psm, "main", return_value=0), \
+                mock.patch.object(psm, "notify_failure") as nf:
+            self.assertEqual(psm.run(), 0)
+        self.assertFalse(nf.called)
+
+    def test_cli_notify_failed_skips_success_and_notifies_failure(self):
+        seen = []
+        with mock.patch.object(psm, "notify_failure",
+                               side_effect=lambda reason, day=None: seen.append((reason, day))):
+            self.assertEqual(psm._cli_notify_failed(["success", "exited", "0"]), 0)
+            self.assertEqual(seen, [])
+            self.assertEqual(psm._cli_notify_failed(["timeout", "", ""]), 0)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("service_result=timeout", seen[0][0])
+
+
 if __name__ == "__main__":
     unittest.main()

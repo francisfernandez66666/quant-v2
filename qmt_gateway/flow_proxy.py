@@ -501,6 +501,7 @@ def _ulist_url(fields, secids):
     return _EM_ULIST_NP + "?" + query
 
 
+# 东财 datacenter 板块列表分页取全：校验 success/result/data 形状与 total 一致，缺页即抛。
 def _fetch_dc_rows(filt, ra_sink=None):
     rows = []
     page = 1
@@ -539,6 +540,7 @@ def _fetch_dc_rows(filt, ra_sink=None):
     return rows
 
 
+# 东财 datacenter 单板块成分分页取全：同样校验 total 与页数硬顶，不完整则整板弃权。
 def _fetch_members_rows(bk_code, ra_sink=None):
     rows = []
     page = 1
@@ -600,6 +602,7 @@ def _get_board_table(tier, ra_sink=None):
         lambda: _build_board_table(tier, ra_sink))
 
 
+# 把成分行收成 (6位代码, SECUCODE) 去重升序清单：畸形行直接抛，空板视为失败。
 def _build_member_pairs(bk_code, ra_sink=None):
     rows = _fetch_members_rows(bk_code, ra_sink)
     seen = set()
@@ -652,6 +655,7 @@ def _secid_for_secucode(secucode, code):
     return None
 
 
+# 批量补齐股票名称到进程内缓存（只补缺项，失败后空名兜底仍可继续落表）。
 def _ensure_stock_names(pairs, ra_sink=None):
     uniq = {}
     for code, secucode in pairs:
@@ -714,6 +718,7 @@ def _page_doc(rows, total, pn, pz):
     return {"rc": 0, "data": {"total": total, "diff": diff}}
 
 
+# 板块列表东财替代上游：先取板块总表再按需补行情列，最后按请求字段切页返回。
 def _fallback_board_list(fs, wanted, pn, pz, ra_sink=None):
     tier = _CLIST_FALLBACK_TIERS[fs]
     table = _get_board_table(tier, ra_sink)
@@ -749,6 +754,7 @@ def _fallback_member_list(fs, wanted, pn, pz, ra_sink=None):
 
     key = ("member_rows", bk_code, ",".join(sorted(wanted)))
 
+    # 单板块成分行情缓存生产者：分批 ulist 取数，任一分批缺票即整次缓存失败。
     def produce():
         result = {}
         fields = ["f12"] + sorted(name for name in wanted if name != "f12")

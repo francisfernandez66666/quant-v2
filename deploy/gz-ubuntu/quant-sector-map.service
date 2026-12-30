@@ -25,6 +25,10 @@ ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/pregen_sector_map_gz
 # Post 失败不把本 unit 判红（上面那份 json 才是载体烘参的输入，不能被下游步骤连坐）。
 ExecStartPost=-/opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db sector-map
 ExecStartPost=-/opt/quant/dataload --db /var/lib/quant-trading-v2/trading.db leader-rank
+# §SECTOR-MAP-FAIL-NOTIFY（2026-12-30）：失败必须进运维邮件 + 站内消息。
+# 生产者内部 die()/未捕获异常会带具体归因通知；这里兜底 timeout/被信号杀死/进程启动失败。
+# 成功退出（SERVICE_RESULT=success）时 --notify-failed 直接静默；同一天同通道由生产者去重。
+ExecStopPost=-/usr/bin/python3 /opt/quant/carrier_build/scripts/pregen_sector_map_gz.py --notify-failed "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS"
 Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
 Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
 Environment=OWNER_UID=u_1785377969825355000
