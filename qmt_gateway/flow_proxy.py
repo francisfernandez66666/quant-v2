@@ -33,6 +33,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 log = logging.getLogger("qmt_gateway.flow_proxy")
@@ -48,6 +49,23 @@ log = logging.getLogger("qmt_gateway.flow_proxy")
 _EM_FFLOW_INTRADAY = "https://push2.eastmoney.com/api/qt/stock/fflow/kline/get"
 _EM_FFLOW_DAILY = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
 _EM_CLIST = "https://push2.eastmoney.com/api/qt/clist/get"
+
+# §CLIST-FALLBACK（2026-12-30）：push2 `clist/get` 连接级断连时的替代上游。
+# 现场：盒子到 push2 的 clist 持续 RemoteDisconnected，但 datacenter-web 的板块成分表与
+# push2 的 `ulist.np/get` 均 200（同一台盒实测）。这里只在上游连接级失败时落回：
+#   - 板块列表：datacenter `RPT_BOARD_CONSTITUENT` 取板块主数据（按类型 2/3）+ ulist 取行情；
+#   - 板块成分：同一张表取成员代码，ulist 批量取名称/行情，按 pn/pz 切片合成既有 clist 形状。
+# 不改变主路参数面与白名单，也不把失败改成成功：替代上游失败仍如实回 ok=false/502。
+_EM_DATACENTER = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+_EM_ULIST_NP = "https://push2.eastmoney.com/api/qt/ulist.np/get"
+_CLIST_FALLBACK_TIERS = {"m:90+t:2": "2", "m:90+t:3": "3"}
+_CLIST_FALLBACK_DC_PAGE = 5000
+_CLIST_FALLBACK_DC_MAX_PAGES = 20
+_CLIST_FALLBACK_BATCH = 100
+_CLIST_FALLBACK_QUOTE_TTL = 30.0
+_CLIST_FALLBACK_META_TTL = 1800.0
+_CLIST_PRIMARY_COOLDOWN_SEC = 60.0
+_BK_CODE_RE = re.compile(r"^BK\d{2,6}$")
 
 # 盒子上是 Windows 客户端，UA/Referer 与生产东财腿保持一致（缺了会被回 403/空体）。
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -78,6 +96,13 @@ _TTL_CLIST = 30.0
 _cache = {}
 _cache_lock = threading.Lock()
 _CACHE_MAX = 256
+
+# 替代上游的局部缓存（与主路 `_cache` 分开：fetch_*_now 的「不碰 _cache」契约不变）。
+_fb_cache = {}
+_fb_lock = threading.Lock()
+_fb_cache_max = 512
+_stock_name_cache = {}
+_clist_primary_down_until = 0.0
 
 
 def _env_num(name, default, low, high):
@@ -415,6 +440,419 @@ def relay_fflow(secid, klt, lmt):
     return out
 
 
+def _fb_cached(key, ttl, producer):
+    """替代上游的局部 TTL 缓存；失败不写入（上游抖动可立即重试）。"""
+    now = time.time()
+    with _fb_lock:
+        hit = _fb_cache.get(key)
+        if hit is not None and now - hit[0] < ttl:
+            return hit[1]
+    value = producer()
+    with _fb_lock:
+        _fb_cache[key] = (now, value)
+        if len(_fb_cache) > _fb_cache_max:
+            for stale in list(_fb_cache)[:64]:
+                _fb_cache.pop(stale, None)
+    return value
+
+
+def _clist_primary_cooling():
+    with _fb_lock:
+        return time.time() < _clist_primary_down_until
+
+
+def _mark_clist_primary_down():
+    global _clist_primary_down_until
+    with _fb_lock:
+        _clist_primary_down_until = time.time() + _CLIST_PRIMARY_COOLDOWN_SEC
+
+
+def _fallback_json(url, ra_sink=None):
+    status, body = fetch_upstream(url, ra_sink=ra_sink)
+    if status != 200 or body.strip() in ("", "null"):
+        raise RuntimeError("fallback_http_%s" % status)
+    try:
+        doc = json.loads(body)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("fallback_bad_json") from exc
+    if not isinstance(doc, dict):
+        raise RuntimeError("fallback_bad_json")
+    return doc
+
+
+def _dc_url(columns, sort_columns, sort_types, filt, page, page_size):
+    query = urllib.parse.urlencode({
+        "reportName": "RPT_BOARD_CONSTITUENT",
+        "columns": columns,
+        "filter": filt,
+        "pageNumber": str(page),
+        "pageSize": str(page_size),
+        "sortColumns": sort_columns,
+        "sortTypes": sort_types,
+    })
+    return _EM_DATACENTER + "?" + query
+
+
+def _ulist_url(fields, secids):
+    query = urllib.parse.urlencode({
+        "fields": ",".join(fields),
+        "secids": ",".join(secids),
+    })
+    return _EM_ULIST_NP + "?" + query
+
+
+def _fetch_dc_rows(filt, ra_sink=None):
+    rows = []
+    page = 1
+    pages = 0
+    count = -1
+    while page <= _CLIST_FALLBACK_DC_MAX_PAGES:
+        url = _dc_url("BOARD_CODE_BK,BOARD_NAME", "BOARD_CODE_BK", "1", filt, page,
+                      _CLIST_FALLBACK_DC_PAGE)
+        doc = _fallback_json(url, ra_sink)
+        if doc.get("success") is not True:
+            raise RuntimeError("fallback_dc_failed")
+        res = doc.get("result")
+        if not isinstance(res, dict):
+            raise RuntimeError("fallback_dc_bad_result")
+        data = res.get("data")
+        if not isinstance(data, list):
+            raise RuntimeError("fallback_dc_bad_data")
+        if page == 1:
+            try:
+                pages = int(res.get("pages") or 0)
+                count = int(res.get("count") if res.get("count") is not None else -1)
+            except (TypeError, ValueError):
+                raise RuntimeError("fallback_dc_bad_pages")
+            if pages < 1 or pages > _CLIST_FALLBACK_DC_MAX_PAGES:
+                raise RuntimeError("fallback_dc_bad_pages")
+            if pages > 1 and not data:
+                raise RuntimeError("fallback_dc_empty_page")
+        rows.extend(data)
+        if page >= pages:
+            break
+        if not data:
+            raise RuntimeError("fallback_dc_short_page")
+        page += 1
+    if count >= 0 and len(rows) != count:
+        raise RuntimeError("fallback_dc_incomplete")
+    return rows
+
+
+def _fetch_members_rows(bk_code, ra_sink=None):
+    rows = []
+    page = 1
+    pages = 0
+    count = -1
+    filt = '(BOARD_CODE_BK="%s")' % bk_code
+    while page <= _CLIST_FALLBACK_DC_MAX_PAGES:
+        url = _dc_url("SECURITY_CODE,SECUCODE", "SECURITY_CODE", "1", filt, page,
+                      _CLIST_FALLBACK_DC_PAGE)
+        doc = _fallback_json(url, ra_sink)
+        if doc.get("success") is not True:
+            raise RuntimeError("fallback_dc_failed")
+        res = doc.get("result")
+        if not isinstance(res, dict):
+            raise RuntimeError("fallback_dc_bad_result")
+        data = res.get("data")
+        if not isinstance(data, list):
+            raise RuntimeError("fallback_dc_bad_data")
+        if page == 1:
+            try:
+                pages = int(res.get("pages") or 0)
+                count = int(res.get("count") if res.get("count") is not None else -1)
+            except (TypeError, ValueError):
+                raise RuntimeError("fallback_dc_bad_pages")
+            if pages < 1 or pages > _CLIST_FALLBACK_DC_MAX_PAGES:
+                raise RuntimeError("fallback_dc_bad_pages")
+            if pages > 1 and not data:
+                raise RuntimeError("fallback_dc_empty_page")
+        rows.extend(data)
+        if page >= pages:
+            break
+        if not data:
+            raise RuntimeError("fallback_dc_short_page")
+        page += 1
+    if count >= 0 and len(rows) != count:
+        raise RuntimeError("fallback_dc_incomplete")
+    return rows
+
+
+def _build_board_table(tier, ra_sink=None):
+    filt = '(BOARD_TYPE_NEW="%s")' % tier
+    rows = _fetch_dc_rows(filt, ra_sink)
+    boards = {}
+    for row in rows:
+        code = str(row.get("BOARD_CODE_BK") or "").strip()
+        name = str(row.get("BOARD_NAME") or "").strip()
+        if not _BK_CODE_RE.match(code):
+            continue
+        if name and code not in boards:
+            boards[code] = name
+    if not boards:
+        raise RuntimeError("fallback_dc_empty_boards")
+    return {"boards": boards}
+
+
+def _get_board_table(tier, ra_sink=None):
+    return _fb_cached(
+        ("board_table", tier), _CLIST_FALLBACK_META_TTL,
+        lambda: _build_board_table(tier, ra_sink))
+
+
+def _build_member_pairs(bk_code, ra_sink=None):
+    rows = _fetch_members_rows(bk_code, ra_sink)
+    seen = set()
+    pairs = []
+    for row in rows:
+        sec = str(row.get("SECURITY_CODE") or "").strip()
+        secucode = str(row.get("SECUCODE") or "").strip()
+        if len(sec) != 6 or not sec.isdigit() or not secucode:
+            raise RuntimeError("fallback_member_bad_row")
+        if sec in seen:
+            continue
+        seen.add(sec)
+        pairs.append((sec, secucode))
+    pairs.sort(key=lambda item: item[0])
+    if not pairs:
+        raise RuntimeError("fallback_member_board_empty")
+    return pairs
+
+
+def _get_member_pairs(bk_code, ra_sink=None):
+    if not _BK_CODE_RE.match(bk_code or ""):
+        raise RuntimeError("fallback_member_bad_code")
+    return _fb_cached(
+        ("member_pairs", bk_code), _CLIST_FALLBACK_META_TTL,
+        lambda: _build_member_pairs(bk_code, ra_sink))
+
+
+def _fetch_ulist_rows(secids, fields, ra_sink=None):
+    doc = _fallback_json(_ulist_url(fields, secids), ra_sink)
+    data = doc.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError("fallback_ulist_no_data")
+    diff = data.get("diff")
+    if isinstance(diff, dict):
+        def idx(item):
+            key = str(item[0])
+            return int(key) if key.isdigit() else 0
+        diff = [item[1] for item in sorted(diff.items(), key=idx)]
+    if not isinstance(diff, list):
+        raise RuntimeError("fallback_ulist_bad_diff")
+    return [row for row in diff if isinstance(row, dict)]
+
+
+def _secid_for_secucode(secucode, code):
+    suffix = str(secucode or "").rsplit(".", 1)[-1].upper()
+    if suffix == "SH":
+        return "1." + code
+    if suffix in ("SZ", "BJ"):
+        return "0." + code
+    return None
+
+
+def _ensure_stock_names(pairs, ra_sink=None):
+    uniq = {}
+    for code, secucode in pairs:
+        if code not in uniq:
+            uniq[code] = secucode
+    with _fb_lock:
+        missing = [(code, secucode) for code, secucode in uniq.items()
+                   if code not in _stock_name_cache]
+    if not missing:
+        return
+    for start in range(0, len(missing), _CLIST_FALLBACK_BATCH):
+        chunk = missing[start:start + _CLIST_FALLBACK_BATCH]
+        secids = []
+        codes = []
+        for code, secucode in chunk:
+            secid = _secid_for_secucode(secucode, code)
+            if secid:
+                secids.append(secid)
+                codes.append(code)
+        got = {}
+        if secids:
+            rows = _fetch_ulist_rows(secids, ["f12", "f14"], ra_sink)
+            for row in rows:
+                code = str(row.get("f12") or "").strip()
+                if code:
+                    got[code] = str(row.get("f14") or "")
+        with _fb_lock:
+            for code in codes:
+                _stock_name_cache[code] = got.get(code, "")
+            for code, _ in chunk:
+                if code not in _stock_name_cache:
+                    _stock_name_cache[code] = ""
+
+
+def _get_board_quotes(tier, codes, numeric_fields, ra_sink=None):
+    key = ("board_quotes", tier, ",".join(sorted(set(numeric_fields))))
+
+    def produce():
+        quotes = {}
+        fields = ["f12"] + sorted(set(numeric_fields))
+        for start in range(0, len(codes), _CLIST_FALLBACK_BATCH):
+            chunk = codes[start:start + _CLIST_FALLBACK_BATCH]
+            secids = ["90." + code for code in chunk]
+            rows = _fetch_ulist_rows(secids, fields, ra_sink)
+            for row in rows:
+                code = str(row.get("f12") or "").strip()
+                if code:
+                    quotes[code] = row
+        if any(code not in quotes for code in codes):
+            raise RuntimeError("fallback_ulist_missing_board")
+        return quotes
+
+    return _fb_cached(key, _CLIST_FALLBACK_QUOTE_TTL, produce)
+
+
+def _page_doc(rows, total, pn, pz):
+    start = (pn - 1) * pz
+    page_rows = rows[start:start + pz]
+    diff = {str(i): row for i, row in enumerate(page_rows)}
+    return {"rc": 0, "data": {"total": total, "diff": diff}}
+
+
+def _fallback_board_list(fs, wanted, pn, pz, ra_sink=None):
+    tier = _CLIST_FALLBACK_TIERS[fs]
+    table = _get_board_table(tier, ra_sink)
+    codes = sorted(table["boards"])
+    numeric = [f for f in wanted if f not in ("f12", "f14")]
+    quotes = {}
+    if numeric:
+        quotes = _get_board_quotes(tier, codes, numeric, ra_sink)
+    rows = []
+    for code in codes:
+        base = {"f12": code, "f14": table["boards"][code]}
+        if numeric:
+            quote = quotes[code]
+            for name in numeric:
+                if name in quote:
+                    base[name] = quote[name]
+        rows.append({name: base[name] for name in wanted if name in base})
+    return _page_doc(rows, len(rows), pn, pz)
+
+
+def _fallback_member_list(fs, wanted, pn, pz, ra_sink=None):
+    bk_code = fs.split(":", 1)[1]
+    pairs = _get_member_pairs(bk_code, ra_sink)
+    if all(name in ("f12", "f14") for name in wanted):
+        _ensure_stock_names(pairs, ra_sink)
+        with _fb_lock:
+            names = {code: _stock_name_cache.get(code, "") for code, _ in pairs}
+        rows = []
+        for code, _ in pairs:
+            base = {"f12": code, "f14": names.get(code, "")}
+            rows.append({name: base[name] for name in wanted if name in base})
+        return _page_doc(rows, len(rows), pn, pz)
+
+    key = ("member_rows", bk_code, ",".join(sorted(wanted)))
+
+    def produce():
+        result = {}
+        fields = ["f12"] + sorted(name for name in wanted if name != "f12")
+        for start in range(0, len(pairs), _CLIST_FALLBACK_BATCH):
+            chunk = pairs[start:start + _CLIST_FALLBACK_BATCH]
+            secids = []
+            for code, secucode in chunk:
+                secid = _secid_for_secucode(secucode, code)
+                if secid:
+                    secids.append(secid)
+            rows = _fetch_ulist_rows(secids, fields, ra_sink)
+            by_code = {str(row.get("f12") or "").strip(): row for row in rows}
+            for code, _ in chunk:
+                row = by_code.get(code)
+                if row is None:
+                    raise RuntimeError("fallback_ulist_missing_member")
+                item = {}
+                for name in wanted:
+                    if name == "f12":
+                        item["f12"] = code
+                    elif name in row:
+                        item[name] = row[name]
+                result[code] = item
+        return [result[code] for code, _ in pairs]
+
+    rows = _fb_cached(key, _CLIST_FALLBACK_QUOTE_TTL, produce)
+    return _page_doc(rows, len(rows), pn, pz)
+
+
+def _clist_fallback_body(fs, fields, pn, pz, ra_sink=None):
+    wanted = [name.strip() for name in (fields or "").split(",") if name.strip()]
+    if fs in _CLIST_FALLBACK_TIERS:
+        doc = _fallback_board_list(fs, wanted, pn, pz, ra_sink)
+    else:
+        doc = _fallback_member_list(fs, wanted, pn, pz, ra_sink)
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+
+
+def _clist_payload(fs, fields, pn, pz, url, ra_sink=None):
+    primary_err = None
+    primary_status = None
+    if not _clist_primary_cooling():
+        try:
+            status, body = fetch_upstream(url, ra_sink=ra_sink)
+            ok = status == 200 and body.strip() not in ("", "null")
+            if ok or status in (429, 503) or status != 200 and status < 500:
+                if not ok:
+                    log.warning("[flow_proxy] clist 上游异常 status=%s fs=%s pn=%s",
+                                status, fs, pn)
+                out = {
+                    "ok": ok,
+                    "upstream_status": status,
+                    "upstream_body": body,
+                    "src": "eastmoney_clist",
+                    "upstream_url": url,
+                }
+                # §ADAPTIVE-THROTTLE：同 fflow，429/503 的 Retry-After 只在有限流头时透传，
+                # 且限流信号绝不落回替代上游（把限流转成成功会破坏全局限流语义）。
+                if ra_sink is not None and "retry_after_ms" in ra_sink:
+                    out["retry_after_ms"] = ra_sink["retry_after_ms"]
+                return out
+            # 5xx（除 503）或 200 空/null：与连接级失败同向，落回替代上游。
+            primary_status = status
+            _mark_clist_primary_down()
+            log.warning("FLOW_PROXY_CLIST_FALLBACK primary_status status=%s fs=%s pn=%s",
+                        status, fs, pn)
+        except (urllib.error.URLError, http.client.HTTPException,
+                ConnectionError, OSError) as exc:
+            primary_err = exc
+            _mark_clist_primary_down()
+            log.warning("FLOW_PROXY_CLIST_FALLBACK primary_failed err=%s fs=%s pn=%s",
+                        exc.__class__.__name__, fs, pn)
+    try:
+        fb_body = _clist_fallback_body(fs, fields, pn, pz, ra_sink)
+    except Exception as exc:  # noqa: BLE001 — 替代上游失败也如实回失败，不伪装成功
+        log.warning("FLOW_PROXY_CLIST_FALLBACK_FAIL err=%s:%s fs=%s pn=%s",
+                    exc.__class__.__name__, exc, fs, pn)
+        out = {
+            "ok": False,
+            "upstream_status": 502,
+            "upstream_body": "",
+            "src": "eastmoney_clist_fallback_failed",
+            "upstream_url": url,
+            "err": "fallback: %s:%s" % (exc.__class__.__name__, exc),
+        }
+        if ra_sink is not None and "retry_after_ms" in ra_sink:
+            out["retry_after_ms"] = ra_sink["retry_after_ms"]
+        return out
+    out = {
+        "ok": True,
+        "upstream_status": 200,
+        "upstream_body": fb_body,
+        "src": "eastmoney_clist_fallback",
+        "upstream_url": url,
+    }
+    if primary_err is not None:
+        out["primary_err"] = primary_err.__class__.__name__
+    if primary_status is not None:
+        out["primary_status"] = primary_status
+    if ra_sink is not None and "retry_after_ms" in ra_sink:
+        out["retry_after_ms"] = ra_sink["retry_after_ms"]
+    return out
+
+
 def relay_clist(fs, fields, pn, pz):
     """中继板块列表 clist：返回形状同 relay_fflow。
 
@@ -425,21 +863,7 @@ def relay_clist(fs, fields, pn, pz):
 
     def produce():
         ra_sink = {}
-        status, body = fetch_upstream(url, ra_sink=ra_sink)
-        ok = status == 200 and body.strip() not in ("", "null")
-        if not ok:
-            log.warning("[flow_proxy] clist 上游异常 status=%s fs=%s pn=%s", status, fs, pn)
-        out = {
-            "ok": ok,
-            "upstream_status": status,
-            "upstream_body": body,
-            "src": "eastmoney_clist",
-            "upstream_url": url,
-        }
-        # §ADAPTIVE-THROTTLE：同 fflow，429/503 的 Retry-After 只在有限流头时透传。
-        if "retry_after_ms" in ra_sink:
-            out["retry_after_ms"] = ra_sink["retry_after_ms"]
-        return out
+        return _clist_payload(fs, fields, pn, pz, url, ra_sink)
 
     payload, how = _cached("clist|%s|%s|%d|%d" % (fs, ",".join(fields), pn, pz), _TTL_CLIST, produce)
     out = dict(payload)
@@ -459,12 +883,7 @@ def fetch_fflow_now(secid, klt, lmt):
 def fetch_clist_now(fs, fields, pn, pz):
     """§FLOW-INGEST-PUSH：无缓存取一次 clist（不碰 _cache，形状与 relay_clist 相同）。"""
     url = build_clist_url(fs, fields, pn, pz)
-    status, body = fetch_upstream(url)
-    ok = status == 200 and body.strip() not in ("", "null")
-    if not ok:
-        log.warning("[flow_proxy] clist 上游异常 status=%s fs=%s pn=%s", status, fs, pn)
-    return {"ok": ok, "upstream_status": status, "upstream_body": body,
-            "src": "eastmoney_clist", "upstream_url": url}
+    return _clist_payload(fs, fields, pn, pz, url)
 
 
 def parse_body(payload):
@@ -477,5 +896,10 @@ def parse_body(payload):
 
 def clear_cache():
     """清空缓存（测试用；生产无调用点）。"""
+    global _clist_primary_down_until
     with _cache_lock:
         _cache.clear()
+    with _fb_lock:
+        _fb_cache.clear()
+        _stock_name_cache.clear()
+        _clist_primary_down_until = 0.0

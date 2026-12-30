@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 BUILD_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("QUANT_DATA_DIR", "/var/lib/quant-trading-v2")
@@ -361,7 +361,7 @@ def build_map(base, token, industry, concept):
 
 
 def main():
-    day = datetime.now().astimezone().strftime("%Y%m%d")
+    day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
     base, token = load_endpoint()
     industry, industry_err = try_board_list("board_list_industry", base, token, INDUSTRY_FS)
     concept, concept_err = try_board_list("board_list_concept", base, token, CONCEPT_FS)

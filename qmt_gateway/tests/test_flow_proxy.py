@@ -516,5 +516,252 @@ class TestUpstreamQuotaPassthrough(unittest.TestCase):
         self.assertNotIn("retry_after_ms", out)
 
 
+class TestClistFallback(unittest.TestCase):
+    """§CLIST-FALLBACK（2026-12-30）：push2 clist 连接级断连时的替代上游。
+
+    现场：盒子到 push2 `clist/get` 持续 RemoteDisconnected，而 datacenter-web 的
+    `RPT_BOARD_CONSTITUENT` 与 push2 `ulist.np/get` 均可达。本组锁住：
+      1. 仅在连接级异常时落回，合成既有 clist 形状（data.total + data.diff 索引 map）；
+      2. 板块列表/成分/字段量纲（f3/f184 为基点，不除 100）完整；
+      3. 主路失败后短时冷却，避免几百个板块请求逐个白等重试预算；
+      4. 替代上游失败/声明总数不齐仍如实失败，绝不交残表。
+    """
+
+    def setUp(self):
+        flow_proxy.clear_cache()
+
+    @staticmethod
+    def _dc_body(rows, pages=1, count=None):
+        return json.dumps({"success": True, "code": 0, "result": {
+            "pages": pages,
+            "count": len(rows) if count is None else count,
+            "data": rows,
+        }}, ensure_ascii=False)
+
+    @staticmethod
+    def _ulist_body(rows):
+        return json.dumps({"rc": 0, "data": {"total": len(rows), "diff": rows}},
+                          ensure_ascii=False)
+
+    def _fake_upstream(self, dc_rows_by_tier, quotes):
+        """按 URL 分派的假上游：clist 永远连接级断连，datacenter/ulist 回合成表。"""
+        import http.client as http_client
+        import urllib.parse as urlparse
+        calls = []
+
+        def fake(url, timeout=8.0, ra_sink=None):
+            calls.append(url)
+            if "clist/get" in url:
+                raise http_client.RemoteDisconnected("closed")
+            parsed = urlparse.urlsplit(url)
+            query = urlparse.parse_qs(parsed.query)
+            if "datacenter-web.eastmoney.com" in parsed.netloc:
+                filt = (query.get("filter") or [""])[0]
+                if "BOARD_TYPE_NEW" in filt:
+                    tier = "2" if '"2"' in filt else "3"
+                    return 200, self._dc_body(dc_rows_by_tier.get(tier, []))
+                import re as _re
+                match = _re.search(r'BOARD_CODE_BK="(BK\d+)"', filt)
+                bk = match.group(1) if match else ""
+                rows = []
+                for tier_rows in dc_rows_by_tier.values():
+                    for row in tier_rows:
+                        if row.get("BOARD_CODE_BK") == bk:
+                            rows.append({
+                                "SECURITY_CODE": row.get("SECURITY_CODE"),
+                                "SECUCODE": row.get("SECUCODE"),
+                            })
+                return 200, self._dc_body(rows)
+            if "ulist.np/get" in parsed.path:
+                secids = (query.get("secids") or [""])[0].split(",")
+                fields = (query.get("fields") or [""])[0].split(",")
+                rows = []
+                for secid in secids:
+                    code = secid.split(".", 1)[1]
+                    data = quotes.get(code) or {"f12": code, "f14": "未知"}
+                    rows.append({name: data[name] for name in fields if name in data})
+                return 200, self._ulist_body(rows)
+            raise AssertionError("unexpected fallback url: " + url)
+
+        return fake, calls
+
+    def _board_rows(self):
+        return {
+            "2": [
+                {"BOARD_CODE_BK": "BK0420", "BOARD_NAME": "航空机场",
+                 "SECURITY_CODE": "601111", "SECUCODE": "601111.SH"},
+                {"BOARD_CODE_BK": "BK0420", "BOARD_NAME": "航空机场",
+                 "SECURITY_CODE": "601111", "SECUCODE": "601111.SH"},
+                {"BOARD_CODE_BK": "BK0421", "BOARD_NAME": "铁路公路",
+                 "SECURITY_CODE": "601006", "SECUCODE": "601006.SH"},
+            ],
+            "3": [
+                {"BOARD_CODE_BK": "BK0425", "BOARD_NAME": "白酒概念",
+                 "SECURITY_CODE": "000001", "SECUCODE": "000001.SZ"},
+            ],
+        }
+
+    def _quotes(self):
+        return {
+            "BK0420": {"f12": "BK0420", "f14": "航空机场", "f3": -212,
+                       "f6": 4011402514.0, "f20": 532961392000, "f62": -276516560.0,
+                       "f184": -689, "f104": 1, "f105": 13},
+            "BK0421": {"f12": "BK0421", "f14": "铁路公路", "f3": -19,
+                       "f6": 3426260879.0, "f20": 832236544000, "f62": -66011680.0,
+                       "f184": -193, "f104": 11, "f105": 22},
+            "601111": {"f12": "601111", "f14": "中国国航", "f3": 85, "f62": 123.0},
+            "601006": {"f12": "601006", "f14": "大秦铁路", "f3": -12, "f62": -45.0},
+            "000001": {"f12": "000001", "f14": "平安银行", "f3": 10, "f62": 5.0},
+        }
+
+    def test_board_list_fallback_shape_fields_and_raw_units(self):
+        fake, calls = self._fake_upstream(self._board_rows(), self._quotes())
+        fields = "f12,f14,f3,f6,f20,f62,f184,f104,f105"
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            out = flow_proxy.relay_clist("m:90+t:2", fields, 1, 10)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["upstream_status"], 200)
+        self.assertEqual(out["src"], "eastmoney_clist_fallback")
+        self.assertEqual(out["cache"], "miss")
+        body = flow_proxy.parse_body(out)
+        data = body["data"]
+        self.assertEqual(data["total"], 2)          # 重复成分行去重后 = 板块数
+        self.assertIsInstance(data["diff"], dict)   # Go parseSectorList 只认 map 形态
+        first = data["diff"]["0"]
+        self.assertEqual(first["f12"], "BK0420")
+        self.assertEqual(first["f14"], "航空机场")
+        self.assertEqual(first["f3"], -212)         # 原始基点，绝不 ÷100 或 ×100
+        self.assertEqual(first["f184"], -689)
+        self.assertEqual(first["f6"], 4011402514.0)
+        self.assertEqual(first["f20"], 532961392000)
+        self.assertEqual(first["f62"], -276516560.0)
+        self.assertEqual(data["diff"]["1"]["f12"], "BK0421")
+        # 主路失败后第二轮走外层 TTL 缓存，且冷却窗内不再撞 push2。
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            again = flow_proxy.relay_clist("m:90+t:2", fields, 1, 10)
+        self.assertEqual(again["cache"], "hit")
+        self.assertEqual(sum(1 for u in calls if "clist/get" in u), 1)
+
+    def test_board_list_paging_and_cooldown_skip_primary(self):
+        fake, calls = self._fake_upstream(self._board_rows(), self._quotes())
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            first = flow_proxy.relay_clist("m:90+t:2", "f12,f14", 1, 1)
+            second = flow_proxy.relay_clist("m:90+t:2", "f12,f14", 2, 1)
+        self.assertTrue(first["ok"] and second["ok"])
+        self.assertEqual(flow_proxy.parse_body(first)["data"]["total"], 2)
+        self.assertEqual(flow_proxy.parse_body(first)["data"]["diff"]["0"]["f12"], "BK0420")
+        self.assertEqual(flow_proxy.parse_body(second)["data"]["diff"]["0"]["f12"], "BK0421")
+        # 只需 f12/f14 时不应调用 ulist 取行情。
+        self.assertFalse(any("ulist.np/get" in u for u in calls))
+        # 冷却窗内只撞过一次 push2 clist（第二个分页直接走替代上游）。
+        self.assertEqual(sum(1 for u in calls if "clist/get" in u), 1)
+
+    def test_member_list_fallback_with_names_and_dedup(self):
+        fake, calls = self._fake_upstream(self._board_rows(), self._quotes())
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            out = flow_proxy.relay_clist("b:BK0420", "f12,f14", 1, 100)
+        self.assertTrue(out["ok"])
+        body = flow_proxy.parse_body(out)
+        self.assertEqual(body["data"]["total"], 1)   # BK0420 只有 601111 一只成分
+        self.assertIsInstance(body["data"]["diff"], dict)
+        row = body["data"]["diff"]["0"]
+        self.assertEqual(row["f12"], "601111")
+        self.assertEqual(row["f14"], "中国国航")
+        # 成分查询按板块直查成分表（不是把整张全市场成分表拖下来过滤）。
+        dc_calls = [u for u in calls if "datacenter-web" in u]
+        self.assertEqual(len(dc_calls), 1)
+        self.assertIn("BOARD_CODE_BK", dc_calls[0])
+        self.assertIn("BK0420", dc_calls[0])
+
+    def test_member_list_fallback_numeric_fields(self):
+        fake, _ = self._fake_upstream(self._board_rows(), self._quotes())
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            out = flow_proxy.relay_clist("b:BK0421", "f12,f3,f62", 1, 100)
+        self.assertTrue(out["ok"])
+        row = flow_proxy.parse_body(out)["data"]["diff"]["0"]
+        self.assertEqual(row["f12"], "601006")
+        self.assertEqual(row["f3"], -12)
+        self.assertEqual(row["f62"], -45.0)
+        self.assertNotIn("f14", row)
+
+    def test_fetch_clist_now_fallback_does_not_touch_main_cache(self):
+        fake, calls = self._fake_upstream(self._board_rows(), self._quotes())
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            out = flow_proxy.fetch_clist_now("m:90+t:2", "f12,f14", 1, 100)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["src"], "eastmoney_clist_fallback")
+        self.assertEqual(flow_proxy.parse_body(out)["data"]["total"], 2)
+        self.assertEqual(flow_proxy._cache, {})
+        self.assertEqual(sum(1 for u in calls if "clist/get" in u), 1)
+
+    def test_fallback_incomplete_table_fails_closed(self):
+        import http.client as http_client
+        calls = []
+
+        def fake(url, timeout=8.0, ra_sink=None):
+            calls.append(url)
+            if "clist/get" in url:
+                raise http_client.RemoteDisconnected("closed")
+            # 声明 count=3 却只回 2 行：必须判失败，绝不合成残表。
+            return 200, self._dc_body(
+                self._board_rows()["2"][:2], count=3)
+
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            out = flow_proxy.relay_clist("m:90+t:2", "f12,f14", 1, 100)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["upstream_status"], 502)
+        self.assertEqual(out["src"], "eastmoney_clist_fallback_failed")
+        self.assertIn("fallback_dc_incomplete", out.get("err", ""))
+
+    def test_fallback_upstream_error_is_502_not_fake_success(self):
+        import http.client as http_client
+
+        def fake(url, timeout=8.0, ra_sink=None):
+            if "clist/get" in url:
+                raise http_client.RemoteDisconnected("closed")
+            raise urllib.error.URLError("datacenter down")
+
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake):
+            out = flow_proxy.relay_clist("b:BK0420", "f12,f14", 1, 100)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["upstream_status"], 502)
+
+    def test_primary_429_does_not_fall_back(self):
+        with mock.patch.object(flow_proxy, "fetch_upstream",
+                              return_value=(429, '{"rc":429}')) as up:
+            out = flow_proxy.relay_clist("m:90+t:2", "f12,f14", 1, 100)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["upstream_status"], 429)
+        self.assertEqual(out["src"], "eastmoney_clist")
+        self.assertEqual(up.call_count, 1)
+
+    def test_primary_503_does_not_fall_back(self):
+        with mock.patch.object(flow_proxy, "fetch_upstream",
+                              return_value=(503, '{"rc":503}')) as up:
+            out = flow_proxy.relay_clist("m:90+t:2", "f12,f14", 1, 100)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["upstream_status"], 503)
+        self.assertEqual(out["src"], "eastmoney_clist")
+        self.assertEqual(up.call_count, 1)
+
+    def test_primary_502_falls_back(self):
+        fake, _ = self._fake_upstream(self._board_rows(), self._quotes())
+        calls = []
+
+        def fake_502(url, timeout=8.0, ra_sink=None):
+            if "clist/get" in url:
+                calls.append(url)
+                return 502, "Bad Gateway"
+            return fake(url, timeout=timeout, ra_sink=ra_sink)
+
+        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=fake_502):
+            out = flow_proxy.relay_clist("m:90+t:2", "f12,f14", 1, 100)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["src"], "eastmoney_clist_fallback")
+        self.assertEqual(out["primary_status"], 502)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(flow_proxy.parse_body(out)["data"]["total"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
