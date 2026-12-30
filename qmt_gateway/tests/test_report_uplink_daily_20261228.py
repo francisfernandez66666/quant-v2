@@ -100,6 +100,7 @@ class DailyBarsParseTest(unittest.TestCase):
         self.assertEqual(up.DAILY_BARS_MAX_ROWS_PER_EVENT, 256)
         self.assertEqual(up.DAILY_BARS_OUTBOX_MAX, 64)
         self.assertEqual(up.DAILY_BARS_MAX_DAYS_PER_LINE, 16)
+        self.assertEqual(up.DAILY_BARS_DUP_REPAIR_LEN, 14)
 
     def test_parse_roundtrip_and_malformed(self):
         rows = _rows(16)
@@ -159,6 +160,25 @@ class DailyBarsParseTest(unittest.TestCase):
             _line("000521.SZ", "20261222-1", 1, 1, [_row()]).split(" data=")[0]))
         self.assertIsNone(up._parse_daily_bars_line(
             _line("000521.SZ", "20261222-1", 1, 1, [_row()]) + " junk"))
+        # QMT logger 14-byte tandem duplicate repair (header/data); strict
+        # validation still applies after repair.
+        # 中文：QMT 日志 14 字节重复片段修复（表头/数据），修复后仍走严格校验。
+        good_line = _line("000521.SZ", "20261222-1", 1, 1, [_row()])
+        bad_header = good_line.replace(
+            "code=", "c v=1 src=qmt code=", 1)
+        self.assertEqual(
+            up._parse_daily_bars_line("[local_strategy] " + bad_header)["code"],
+            "000521.SZ")
+        good_data = _data([_row()])
+        bad_data = good_data[:14] + good_data[:14] + good_data[14:]
+        raw_data = ("DAILY_BARS v=1 src=qmt code=000521.SZ basis=front "
+                    "vol_unit=share batch=20261222-1 seq=1/1 data=" + bad_data)
+        doc = up._parse_daily_bars_line("[local_strategy] " + raw_data)
+        self.assertEqual(len(doc["rows"]), 1)
+        self.assertAlmostEqual(doc["rows"][0]["close"], _row()[4])
+        bad_code = good_line.replace("000521.SZ", "BAD", 1).replace(
+            "code=", "c v=1 src=qmt code=", 1)
+        self.assertIsNone(up._parse_daily_bars_line(bad_code))
 
     # 锁定事件形状、qmt/hithink 来源白名单与 rows_count 上限，禁止备注伪造来源。
     def test_event_shape_source_and_validation(self):
@@ -348,6 +368,62 @@ class DailyBarsUplinkTest(unittest.TestCase):
         self.assertEqual(report2["sent"], 1)
         self.assertEqual(len(opener2.bodies[0]["rows"]), 2)
         self.assertEqual(opener2.bodies[0]["rows"][0]["code"], "600000.SH")
+
+    def test_incomplete_batch_before_trailing_lines_is_dropped(self):
+        """缺片组后已有后续日志行 => 丢弃该组并推进游标，后续完整批次照常上行。"""
+        rows2 = _rows(2)
+        shard1 = _line("600000.SH", "20261222-2", 1, 2, rows2[:1])
+        good = _line("000521.SZ", "20261222-3", 1, 1, [_row()])
+        self._write("[local_strategy] " + shard1 + "\n"
+                    "[local_strategy] " + good + "\nnext\n")
+        opener = _RecordOpener()
+        report = self._client(opener).run_once(types=["daily_bars"])
+        self.assertEqual(report["sent"], 1)
+        self.assertEqual(len(opener.bodies), 1)
+        self.assertEqual(opener.bodies[0]["rows"][0]["code"], "000521.SZ")
+        self.assertEqual(
+            json.load(open(self.cursor_path, encoding="utf-8"))["offset"],
+            os.path.getsize(self.log))
+
+    # 中文：日志行 14 字节重片段修复后仍可严格解析并随批上传。
+    def test_tandem_duplicate_log_line_repaired_and_uploaded(self):
+        good_header = _line("000521.SZ", "20261222-1", 1, 1, [_row()]).replace(
+            "code=", "c v=1 src=qmt code=", 1)
+        good_data = _data([_row(DAY, 11.0)])
+        bad_data = good_data[:14] + good_data[:14] + good_data[14:]
+        corrupt_data = ("DAILY_BARS v=1 src=qmt code=600000.SH basis=front "
+                        "vol_unit=share batch=20261222-2 seq=1/1 data=" + bad_data)
+        self._write("[local_strategy] " + good_header + "\n"
+                    "[local_strategy] " + corrupt_data + "\n")
+        opener = _RecordOpener()
+        report = self._client(opener).run_once(types=["daily_bars"])
+        self.assertEqual(report["sent"], 1)
+        self.assertEqual(len(opener.bodies), 1)
+        self.assertEqual([r["code"] for r in opener.bodies[0]["rows"]],
+                         ["000521.SZ", "600000.SH"])
+        self.assertAlmostEqual(opener.bodies[0]["rows"][1]["close"],
+                               _row(DAY, 11.0)[4])
+        self.assertEqual(
+            json.load(open(self.cursor_path, encoding="utf-8"))["offset"],
+            os.path.getsize(self.log))
+
+    # 中文：尾部未齐分片先等待，出现新行后丢弃并推进游标。
+    def test_trailing_incomplete_batch_waits_then_drops_after_new_line(self):
+        rows2 = _rows(2)
+        shard1 = _line("600000.SH", "20261222-2", 1, 2, rows2[:1])
+        self._write("[local_strategy] " + shard1 + "\n")
+        opener = _RecordOpener()
+        report = self._client(opener).run_once(types=["daily_bars"])
+        self.assertEqual(report["sent"], 0)
+        self.assertFalse(os.path.exists(self.cursor_path))
+        self._write("trailing\n", "a")
+        opener2 = _RecordOpener()
+        report2 = self._client(opener2).run_once(types=["daily_bars"])
+        self.assertEqual(report2["sent"], 0)
+        self.assertEqual(opener2.bodies, [])
+        self.assertEqual(
+            json.load(open(self.cursor_path, encoding="utf-8"))["offset"],
+            os.path.getsize(self.log))
 
     # 锁定 256 行与 48KB 双阈值切分，确保单事件严格小于云端上限。
     def test_256_row_and_48kb_split(self):

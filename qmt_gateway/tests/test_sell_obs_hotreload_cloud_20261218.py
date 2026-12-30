@@ -249,6 +249,34 @@ class SellObsHotReloadCloudTest(unittest.TestCase):
         state = json.load(open(cursor, encoding="utf-8"))
         self.assertEqual(state["offset"], os.path.getsize(log))
 
+    def test_uplink_repairs_sobf_inserted_epoch_token(self):
+        """QMT logger-injected 13-digit + '|' token is removed only when sha matches.
+        中文：仅当分片 sha256[:8] 与 ident 匹配时才移除 QMT 注入的时间戳串。
+        """
+        body = self._long_snap()
+        goods = self._frag_lines(body)
+        self.assertGreater(len(goods), 2)
+        _prefix, data = goods[1].split(" 2/", 1)
+        _sep, rest = data.split(" ", 1)
+        self.assertGreaterEqual(len(rest), 6)
+        corrupted = goods[1][:-len(rest)] + rest[:6] + "1798609194807|" + rest[6:]
+        log_text = "garbage\n" + goods[0] + "\n" + corrupted + "\n" + \
+            "\n".join(goods[2:]) + "\nnext\n"
+        log, client, cursor = self._make_uplink_root(log_text, lambda *a: 200)
+        events = client.build_events(types=["sell_obs_snapshot"])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["snapshot"], body)
+        client.run_once(types=["sell_obs_snapshot"])
+        self.assertTrue(os.path.exists(cursor))
+        # Non-token corruption cannot repair/hash-match -> fail closed (no event, cursor advances).
+        bad_frag = goods[1][:-len(rest)] + rest[:6] + "1798609199999X" + rest[6:]
+        bad_log = "garbage\n" + goods[0] + "\n" + bad_frag + "\n" + \
+            "\n".join(goods[2:]) + "\nnext\n"
+        log2, client2, cursor2 = self._make_uplink_root(bad_log, lambda *a: 200)
+        self.assertEqual(client2.build_events(types=["sell_obs_snapshot"]), [])
+        client2.run_once(types=["sell_obs_snapshot"])
+        self.assertTrue(os.path.exists(cursor2))
+
     def test_uplink_last_complete_candidate_wins(self):
         old_body = self._long_snap(extra="000001.SZ")
         direct = SNAP

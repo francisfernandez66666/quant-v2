@@ -4,8 +4,10 @@
 # qmt_internal_strategy.py 11784 -> 11818（+34：解析器容错 + index 回落 + 回执行）。
 # 2026-12-30 §BOX-DAILY-BARS/§SELL-OBS-SNAPFIX: 双盒 slot 分片 + SOBF 短行分片/节流使
 # qmt_internal_strategy.py 11818 -> 11885（+67）、report_uplink.py 2371 -> 2471（+100：分片重组/校验），
+# 2026-12-30 §UPLINK-CORRUPT-REPAIR + §BUY-CONFIRM-SCAN-GEN: 扫描代次买确认 + QMT 坏分片/14字节重片段修复
+# + 缺片组丢弃使 qmt_internal_strategy.py 11885 -> 11945（+60）、report_uplink.py 2471 -> 2565（+94），
 # 按既有口径一次性刷新基线，此后只许降；原因与读数见 docs/PROGRESS.md。
-qmt_gateway/qmt_internal_strategy.py 11885
+qmt_gateway/qmt_internal_strategy.py 11945
 internal/config/config.go 25
 qmt_gateway/local_executor.py 4508
 internal/paper/paper.go 10
@@ -13,7 +15,7 @@ internal/server/server.go 1181
 internal/server/handlers_fix.go 1156
 internal/data/market.go 358
 qmt_gateway/gateway.py 3238
-qmt_gateway/report_uplink.py 2471
+qmt_gateway/report_uplink.py 2565
 internal/store/real_positions.go 719
 web/src/api/index.js 15
 internal/store/store.go 190

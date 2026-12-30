@@ -41,7 +41,8 @@ def _state_reset():
     mod._STATE.clear()
     mod._STATE.update({
         "sent": set(), "buy_intents": set(), "buy_amounts": {},
-        "buy_seen": {}, "buy_seen_day": "", "buy_intent": {},
+        "buy_seen": {}, "buy_seen_day": "", "buy_seen_gen": {},
+        "buy_scan_gen": 0, "buy_intent": {},
         "sell_obs": {}, "sell_obs_day": "", "sell_obs_restore_day": "",
         "sell_obs_snap_body": "", "sell_obs_snap_at": 0.0,
         "sell_obs_snap_emitted": False, "sell_lines": {},
@@ -348,6 +349,63 @@ class BuyConfirmMonotonicTest(unittest.TestCase):
         mod.PARAMS.pop("buy_confirm_min_span_sec")
         self.assertEqual(mod._buy_confirm_record(SYM, T0 + 302),
                          (False, "buy_confirm_span_missing"))
+
+    # SCAN-GEN-RESET 2026-12-30: sliced full-scan revisit (> reset wall clock)
+    # must keep the episode while consecutive scan generations observe the signal.
+    def test_scan_generation_keeps_episode_across_slow_revisit(self):
+        mod.PARAMS.update({"buy_confirm_rounds": 2,
+                           "buy_confirm_min_gap_sec": 60,
+                           "buy_confirm_min_span_sec": 120,
+                           "buy_confirm_reset_sec": 300})
+        self.assertEqual(mod._buy_confirm_record(SYM, T0, 1), (True, ""))
+        # Revisit 360 s later in the next scan generation: no confirm_restart.
+        self.assertEqual(mod._buy_confirm_record(SYM, T0 + 360, 2), (True, ""))
+        self.assertEqual(mod._buy_confirm_verdict(SYM, T0 + 360), (True, ""))
+        self.assertEqual(len(mod._STATE["buy_seen"][SYM]), 2)
+        # A missing intervening generation means the signal dropped -> restart.
+        self.assertEqual(mod._buy_confirm_record(SYM, T0 + 1080, 4),
+                         (False, "confirm_restart"))
+        self.assertEqual(mod._STATE["buy_seen"][SYM], [])
+        self.assertNotIn(SYM, mod._STATE["buy_intent"])
+        self.assertNotIn(SYM, mod._STATE["buy_seen_gen"])
+        # After restart the next generation starts from one observation.
+        self.assertEqual(mod._buy_confirm_record(SYM, T0 + 1440, 5), (True, ""))
+        self.assertEqual(mod._buy_confirm_verdict(SYM, T0 + 1440),
+                         (False, "confirm_rounds_1_of_2"))
+
+    # A fast revisit (< gap) inside the next generation must not look like an
+    # absent generation on the following pass.
+    def test_scan_generation_gap_pending_keeps_continuity(self):
+        mod.PARAMS.update({"buy_confirm_rounds": 2,
+                           "buy_confirm_min_gap_sec": 60,
+                           "buy_confirm_min_span_sec": 120,
+                           "buy_confirm_reset_sec": 300})
+        self.assertEqual(mod._buy_confirm_record(SYM, T0, 1), (True, ""))
+        self.assertEqual(mod._buy_confirm_record(SYM, T0 + 30, 2),
+                         (False, "confirm_gap_pending"))
+        self.assertEqual(mod._STATE["buy_seen_gen"][SYM], 2)
+        self.assertEqual(mod._buy_confirm_record(SYM, T0 + 70, 3), (True, ""))
+        self.assertEqual(mod._buy_confirm_verdict(SYM, T0 + 70),
+                         (False, "confirm_span_60_of_120"))
+        self.assertEqual(mod._buy_confirm_record(SYM, T0 + 130, 4), (True, ""))
+        self.assertEqual(mod._buy_confirm_verdict(SYM, T0 + 130), (True, ""))
+
+    # Full-scan passes and run_round advance the generation; restored snapshots
+    # resume on the current generation so a reload does not force a restart.
+    def test_scan_generation_wiring_and_restore(self):
+        src = _source()
+        self.assertIn('"buy_seen_gen": {}', src)
+        self.assertIn('"buy_scan_gen": 0', src)
+        self.assertIn("def _buy_scan_gen_next():", src)
+        self.assertIn("_buy_scan_gen_next()", src)
+        self.assertIn("_buy_confirm_record(symbol, now_ts)", src)
+        self.assertIn('gens[symbol] = int(_to_float(_STATE.get("buy_scan_gen"), 0.0) or 0)', src)
+        # Restore assigns the current generation; next pass is current+1.
+        mod._STATE["buy_scan_gen"] = 7
+        mod._STATE["buy_seen"][SYM] = [T0 - 240]
+        mod._STATE["buy_seen_gen"][SYM] = 7
+        self.assertEqual(mod._buy_confirm_record(SYM, T0 + 360, 8), (True, ""))
+        self.assertEqual(mod._buy_confirm_verdict(SYM, T0 + 360), (True, ""))
 
     # Early buy record is consumed by the gates without a second record call.
     def test_buy_gates_consume_early_record_without_second_record(self):

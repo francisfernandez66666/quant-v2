@@ -86,8 +86,10 @@ SELL_OBS_TAIL_WINDOW = 256 * 1024; SELL_OBS_CURSOR_NAME = "sell_obs_log_state.js
 # reassemble complete groups back into one logical SELL_OBS_SNAP line (legacy single lines still accepted).
 SELL_OBS_FRAG_MARK = "SOBF "
 SELL_OBS_FRAG_MAX_DATA = 72
+SELL_OBS_FRAG_CORRUPT_MAX_DATA = 104
 SELL_OBS_FRAG_MAX_CHUNKS = 64
 SELL_OBS_SNAP_MAX_CHARS = 4096
+_SOBF_INSERTED_TOKEN_RE = re.compile(r"\d{13}\|")
 
 
 def _sell_obs_marker_day_at(line):
@@ -118,6 +120,64 @@ def _sell_obs_marker_day_at(line):
     if "ok=0" in tokens or (n > 0 and any(t.startswith("ok=") for t in fields)):
         return None
     return day, at
+
+
+def _repair_sobf_body(parts, ident):
+    """Best-effort repair of QMT-injected 13-digit + '|' tokens in SOBF chunks.
+    QMT's logger occasionally inserts an epoch-ms token into one fragment
+    (observed as +14 chars in chunk 2). Only return a repaired body when
+    every chunk satisfies the fragment size contract and sha256[:8] matches
+    the emitted ident; any other corruption drops the group fail-closed. 中文：仅在所有分片满足长度契约且 sha256[:8] 与 ident 匹配时返回修复体。
+    """
+    if not isinstance(parts, list) or len(parts) < 2:
+        return None
+    n = len(parts)
+    choices, changed = [], []
+    for idx, data in enumerate(parts):
+        if not isinstance(data, str):
+            return None
+        if len(data) <= SELL_OBS_FRAG_MAX_DATA:
+            if idx < n - 1 and len(data) != SELL_OBS_FRAG_MAX_DATA:
+                return None
+            continue
+        options = []
+        for match in _SOBF_INSERTED_TOKEN_RE.finditer(data):
+            cand = data[:match.start()] + data[match.end():]
+            if idx < n - 1:
+                if len(cand) != SELL_OBS_FRAG_MAX_DATA:
+                    continue
+            elif len(cand) > SELL_OBS_FRAG_MAX_DATA:
+                continue
+            if all(0x20 <= ord(ch) <= 0x7e for ch in cand):
+                options.append(cand)
+        if not options:
+            return None
+        choices.append((idx, options[:8]))
+        changed.append(idx)
+    if not changed:
+        return None
+    attempts = [0]
+    def _walk(pos, current):
+        if attempts[0] >= 64:
+            return None
+        if pos == len(choices):
+            attempts[0] += 1
+            body = "".join(current)
+            if len(body) > SELL_OBS_SNAP_MAX_CHARS:
+                return None
+            if hashlib.sha256(body.encode("ascii")).hexdigest()[:8] != ident:
+                return None
+            return body
+        idx, options = choices[pos]
+        saved = current[idx]
+        for opt in options:
+            current[idx] = opt
+            found = _walk(pos + 1, current)
+            if found is not None:
+                return found
+            current[idx] = saved
+        return None
+    return _walk(0, list(parts))
 # RULE-SHADOW-HITS-CLOUD (2026-12-27): observation-only hourly shadow hit summary. Independent cursor file; never added to HOT_TYPES/FORCE_REPOST_TYPES.
 RULE_SHADOW_HITS_TYPE = "rule_shadow_hits"; RULE_SHADOW_HITS_MARK = "RULE_SHADOW_HITS "
 RULE_SHADOW_HITS_TAIL_WINDOW = 256 * 1024
@@ -140,6 +200,9 @@ DAILY_BARS_TAIL_WINDOW = 256 * 1024; DAILY_BARS_CURSOR_NAME = "daily_bars_log_st
 DAILY_BARS_OUTBOX_NAME = "daily_bars_outbox.json"; DAILY_BARS_MAX_EVENT_BYTES = 48 * 1024
 DAILY_BARS_MAX_EVENTS_PER_RUN = 8; DAILY_BARS_MAX_ROWS_PER_EVENT = 256
 DAILY_BARS_OUTBOX_MAX = 64; DAILY_BARS_MAX_DAYS_PER_LINE = 16
+# DAILY-BARS-REPAIR 2026-12-30: QMT's logger occasionally duplicates a 14-byte
+# fragment inside a DAILY_BARS line (observed in header tokens and data rows).
+DAILY_BARS_DUP_REPAIR_LEN = 14
 # 观测价的来源词（缺价不许编造：没有 fill/quote 就不发这条）。
 WATCH_PRICE_FILL = "fill"; WATCH_PRICE_CLOUD = "cloud_quote"; WATCH_PRICE_MISSING = "missing"
 # STRATEGY_VERSION 常量的读取姿势：按行正则，不 import 目标文件（构建产物可能在别人机器上， 读它不等于运行它；而且 import 会执行顶层代码，那是沙箱外都不该有的动作）。
@@ -467,9 +530,8 @@ def _daily_ok_ohlc(vals):
     op, hi, lo, cl, vol, amt = vals
     if op <= 0.0 or hi <= 0.0 or lo <= 0.0 or cl <= 0.0 or vol < 0.0 or amt < 0.0: return False
     return lo <= min(op, cl) + 1e-9 and hi >= max(op, cl) - 1e-9 and hi >= lo - 1e-9
-def _parse_daily_bars_line(line):
-    """Parse one ASCII DAILY_BARS v=1 log line -> dict or None (pure)."""
-    # 纯解析函数：只认 DAILY_BARS v=1 标记行，坏行一律返回 None 不抛异常污染整轮上行。
+def _parse_daily_bars_line_strict(line):
+    """Strictly parse one ASCII DAILY_BARS v=1 log line -> dict or None (pure). 中文：严格解析单行日志。"""
     text = str(line or "").strip(); pos = text.find(DAILY_BARS_MARK)
     if pos < 0: return None
     tokens = text[pos:].split(" ")
@@ -502,6 +564,22 @@ def _parse_daily_bars_line(line):
         rows.append({"day": day, "open": op, "high": hi, "low": lo, "close": cl, "volume": vol, "amount": amt})
     if not rows: return None
     return {"code": code, "batch": batch, "seq": seq, "total": total, "rows": rows}
+def _parse_daily_bars_line(line):
+    """Parse one ASCII DAILY_BARS v=1 log line -> dict or None (pure)."""
+    # 纯解析函数：先严格解析；QMT 日志偶发把 14 字节片段重复写入，仅当删除
+    # 一处相邻重复片段后能通过完整严格校验时才接受，其余坏行一律返回 None。
+    text = str(line or "").strip()
+    parsed = _parse_daily_bars_line_strict(text)
+    if parsed is not None: return parsed
+    pos = text.find(DAILY_BARS_MARK)
+    if pos < 0: return None
+    n = DAILY_BARS_DUP_REPAIR_LEN
+    for end in range(pos + n, len(text) - n + 1):
+        if text[end - n:end] != text[end:end + n]: continue
+        repaired = text[:end] + text[end + n:]
+        parsed = _parse_daily_bars_line_strict(repaired)
+        if parsed is not None: return parsed
+    return None
 def _daily_bars_event_for_rows(user_id, strategy_version, rows, source="qmt"):
     """Build one daily_bars event; source is event-level qmt or hithink."""
     # 事件级来源只允许 qmt/hithink：禁止备注伪造来源，行数超上限整条拒收以防毒丸。
@@ -1038,7 +1116,18 @@ class ReportUplink:
         # 中文：只有 1..total 全部分片到齐的组才可产事件，按 day 升序并校验。
         for key in sorted(groups, key=lambda k: groups[k]["first"]):
             g = groups[key]
-            if set(g["chunks"]) != set(range(1, int(g["total"]) + 1)): continue
+            if set(g["chunks"]) != set(range(1, int(g["total"]) + 1)):
+                # QMT 原始策略日志偶发把长行写坏（分片缺失/畸形）；若该组之后已有
+                # 后续日志行，说明缺失分片不会再补，必须把已见分片标为已解决，否则
+                # 游标永远卡在首个坏组，后续整轮日线都不再上行。仍在文件尾的缺片组
+                # 保持未解决，等下一次扫描（兼容分片尚在写入中的窗口）。
+                if int(g["last"]) < offset:
+                    for idx in g["line_indexes"]:
+                        lines[idx]["resolved"] = True
+                    LOG.warning(
+                        "[uplink] daily_bars incomplete batch dropped code=%s batch=%s got=%d/%d"
+                        % (g["code"], g["batch"], len(g["chunks"]), int(g["total"])))
+                continue
             rows = [r for seq in range(1, int(g["total"]) + 1) for r in g["chunks"][seq]]
             rows.sort(key=lambda r: str(r.get("day") or "")); good, seen, bad = [], set(), False
             for row in rows:
@@ -1178,11 +1267,16 @@ class ReportUplink:
                 return
             body = "".join(parts)
             day, at, ident = key
-            if len(body) > SELL_OBS_SNAP_MAX_CHARS or not body.startswith(SELL_OBS_SNAP_MARK):
+            if len(body) > SELL_OBS_SNAP_MAX_CHARS:
                 return
             if any(ord(ch) < 0x20 or ord(ch) > 0x7e for ch in body):
                 return
             if hashlib.sha256(body.encode("ascii")).hexdigest()[:8] != ident:
+                repaired = _repair_sobf_body(parts, ident)
+                if repaired is None:
+                    return
+                body = repaired
+            if not body.startswith(SELL_OBS_SNAP_MARK):
                 return
             parsed = _sell_obs_marker_day_at(body)
             if parsed is None or parsed[0] != day or parsed[1] != at:
@@ -1205,7 +1299,7 @@ class ReportUplink:
                     valid = (len(day) == 8 and day.isdigit() and at.isdigit()
                              and len(ident) == 8
                              and all(c in "0123456789abcdef" for c in ident)
-                             and len(data) <= SELL_OBS_FRAG_MAX_DATA
+                             and len(data) <= SELL_OBS_FRAG_CORRUPT_MAX_DATA
                              and all(0x20 <= ord(c) <= 0x7e for c in data))
                     if valid:
                         pair = inum.split("/")

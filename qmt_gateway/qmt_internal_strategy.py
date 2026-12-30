@@ -122,6 +122,8 @@ _STATE = {
     "buy_amounts": {},   # {(day, symbol): amount} session buy total per symbol
     "buy_seen": {},      # {symbol: [epoch, ...]} Q1 confirm-window rounds
     "buy_seen_day": "",
+    "buy_seen_gen": {},  # {symbol: int} scan generation that last observed a buy signal
+    "buy_scan_gen": 0,   # monotonic full-scan pass generation (reset is generation-based)
     "buy_intent": {},    # {symbol: "new"|"add"|"both"} shared buy-side intent
     # SELL-BASIS-FREEZE 2026-11-23: {symbol: {"day", "cost", "qty"}}. The counter re-costs the REMAINING shares after every sell (it folds the realized loss
     # into them), so the -4% trim itself moves the -7% clear line. The ladder measures against the cost we actually paid; a reduce freezes it.
@@ -687,7 +689,7 @@ def _buy_confirm_note_intent(symbol, intent):
         book[symbol] = text
     else:
         book[symbol] = "both"
-def _buy_confirm_record(symbol, now_ts):
+def _buy_confirm_record(symbol, now_ts, scan_gen=None):
     """Q1 confirm window, observation half: append one timestamp when allowed.
     Returns (recorded, reason). recorded=False with a reason means the legacy
     window would have refused at this point (missing knobs / restart / gap
@@ -704,6 +706,12 @@ def _buy_confirm_record(symbol, now_ts):
         # A missing knob must not silently restore the 60-second window that put 14.01 on the book -- refuse and say so.
         _warn_once("buy_confirm_span", "buy_confirm_min_span_sec/reset_sec missing: buys refused")
         return False, "buy_confirm_span_missing"
+    if scan_gen is None:
+        scan_gen = _STATE.get("buy_scan_gen")
+    try:
+        gen = int(scan_gen or 0)
+    except (TypeError, ValueError):
+        gen = 0
     seen = _STATE["buy_seen"].setdefault(symbol, [])
     # CONFIRM-FIX-20261112: the old code appended EVERY round's timestamp, so with the ~6s round cadence the last two observations were always ~6s
     # apart and gap=60 could never pass -- 67 live intents sat in confirm_gap_pending forever (14:17 box log). Fixed: only record an
@@ -711,16 +719,50 @@ def _buy_confirm_record(symbol, now_ts):
     # 2026-11-26 P2: the signal dropped off the candidate list -- an old observation is not "persistent observation", so the window restarts
     # instead of counting. This check MUST come before the gap check or a restart reads as "gap pending" and the log lies about why.
     if PARAMS.get("buy_confirm_monotonic_enabled"):
-        # monotonic path: new/add share one list; reverse signals never clear it (they are recorded early too), only a real > reset gap restarts.
-        if seen and now_ts - seen[-1] > reset:
-            del seen[:]
-            _STATE.setdefault("buy_intent", {}).pop(symbol, None)
-            return False, "confirm_restart"
+        # monotonic path: new/add share one list; reverse signals never clear it (they are recorded early too).
+        # 2026-12-30 SCAN-GEN-RESET: under the sliced full scan a symbol is revisited
+        # once per full pass (~6 min > reset=300s). Wall-clock reset therefore
+        # cancelled every episode at the first revisit. When a scan generation is
+        # known, reset only when an intervening scanned generation did not observe
+        # this signal (generation gap > 1); legacy/direct calls keep the time reset.
+        gens = _STATE.get("buy_seen_gen")
+        if not isinstance(gens, dict):
+            gens = {}
+            _STATE["buy_seen_gen"] = gens
+        if seen:
+            if gen > 0:
+                raw_last = gens.get(symbol)
+                try:
+                    last_gen = int(raw_last) if raw_last is not None else None
+                except (TypeError, ValueError):
+                    last_gen = None
+                if last_gen is not None and gen - last_gen > 1:
+                    del seen[:]
+                    _STATE.setdefault("buy_intent", {}).pop(symbol, None)
+                    gens.pop(symbol, None)
+                    return False, "confirm_restart"
+                if last_gen is None and now_ts - seen[-1] > reset:
+                    del seen[:]
+                    _STATE.setdefault("buy_intent", {}).pop(symbol, None)
+                    return False, "confirm_restart"
+            elif now_ts - seen[-1] > reset:
+                del seen[:]
+                _STATE.setdefault("buy_intent", {}).pop(symbol, None)
+                return False, "confirm_restart"
         if seen and now_ts - seen[-1] < gap:
+            if gen > 0:
+                gens[symbol] = gen
             return False, "confirm_gap_pending"
         seen.append(now_ts)
+        if gen > 0:
+            gens[symbol] = gen
         # 2026-11-26 P2: the old `del seen[:-rounds]` kept exactly two stamps, so seen[-1]-seen[0] was always one gap and the span could never be reached.
-        # Keep everything inside the reset window instead.
+        # Keep everything inside the reset window instead. Under generation-based
+        # reset the episode can span several slow passes, so keep its stamps
+        # (bounded) instead of pruning the first observation by wall clock.
+        if gen > 0:
+            seen[:] = seen[-64:]
+            return True, ""
         keep_from = now_ts - (reset + span)
         seen[:] = [t for t in seen if t >= keep_from]
         return True, ""
@@ -1543,6 +1585,11 @@ def _sell_obs_restore(day, now_ts, positions):
             if rounds == 1:
                 last = first
             buy_seen[symbol] = [first] + [last] * (rounds - 1)
+            gens = _STATE.get("buy_seen_gen")
+            if not isinstance(gens, dict):
+                gens = {}
+                _STATE["buy_seen_gen"] = gens
+            gens[symbol] = int(_to_float(_STATE.get("buy_scan_gen"), 0.0) or 0)
             _buy_confirm_note_intent(symbol, str(snap_buy.get("intent") or ""))
         _STATE["buy_seen_day"] = day
     _STATE["sell_obs"] = merged
@@ -10139,6 +10186,7 @@ def _run_round_prepare(ContextInfo, moment, summary):
     if _STATE.get("buy_seen_day") != day:
         _STATE["buy_seen_day"] = day
         _STATE["buy_seen"] = {}
+        _STATE["buy_seen_gen"] = {}
         _STATE["buy_intent"] = {}
     _run_round_restore_obs(day, now_ts, positions)
     # Emit immediately after restore so a reload's state reaches the cloud even
@@ -10364,11 +10412,18 @@ def run_round(ContextInfo, moment):
         summary["reason"] = why; summary["skipped"].append({"short": "-", "reason": why}); return summary
     J = _run_round_prepare(ContextInfo, moment, summary)
     if J is None: return summary
+    _buy_scan_gen_next()
     positions = J["positions"]; symbols = J["symbols"]
     _batch_ticks(ContextInfo, symbols, positions)
     for symbol in symbols: _run_round_one_symbol(J, symbol)
     _run_round_finish(ContextInfo, J, moment)
     return summary
+def _buy_scan_gen_next():
+    """Advance the full-scan pass generation used by the buy confirm window."""
+    cur = _to_float(_STATE.get("buy_scan_gen"), 0.0) or 0.0
+    nxt = int(cur) + 1
+    _STATE["buy_scan_gen"] = nxt
+    return nxt
 def _full_scan_pump(ContextInfo, moment):
     """Advance one bounded slice of the full-market scan job per tick."""
     summary = _new_round_summary(); allowed, why = _trade_session_ok(moment)
@@ -10379,6 +10434,7 @@ def _full_scan_pump(ContextInfo, moment):
     if not isinstance(job, dict) or job.get("day") != day:
         _STATE["full_scan_job"] = None; J = _run_round_prepare(ContextInfo, moment, summary)
         if J is None: return summary
+        _buy_scan_gen_next()
         job = {"day": J["day"], "symbols": list(J["symbols"]), "idx": 0, "J": J}
     J = job.get("J")
     if not isinstance(J, dict): _STATE["full_scan_job"] = None; return summary
@@ -11517,6 +11573,7 @@ def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
     if ok:
         if PARAMS.get("buy_confirm_monotonic_enabled"):
             _STATE["buy_seen"].pop(symbol, None)
+            _STATE.setdefault("buy_seen_gen", {}).pop(symbol, None)
             _STATE.setdefault("buy_intent", {}).pop(symbol, None)
         _STATE["sent"].add((day, symbol, short))
         if intent != "t_leg":
