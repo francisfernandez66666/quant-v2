@@ -418,7 +418,7 @@ SEALED_UNIT="$(systemctl is-active quant-research-sealed 2>/dev/null || echo unk
 SEALED_ENABLED="$(systemctl is-enabled quant-research-sealed 2>/dev/null || echo disabled)"
 SEALED_UID="$(id -u quant-sealed >/dev/null 2>&1 && echo yes || echo no)"
 SEALED_DIRS="$(stat -c %a /var/lib/quant-sealed/inbox /var/lib/quant-sealed/readonly-snapshot /var/lib/quant-sealed/outbox /var/lib/quant-sealed/ledger 2>/dev/null | tr '\n' ',' )"
-SEALED_KEY="$(stat -c %a /var/lib/quant-sealed/keys/sealed_ed25519.key 2>/dev/null || echo missing)"
+SEALED_KEY="$(sudo -n stat -c %a /var/lib/quant-sealed/keys/sealed_ed25519.key 2>/dev/null || echo missing)"
 SEALED_QUANT_DENY="$(sudo -n -u quant test -r /var/lib/quant-sealed/readonly-snapshot 2>/dev/null && echo no || echo yes)"
 SEALED_DB_DENY="$(sudo -n -u quant-sealed test -w /var/lib/quant-trading-v2/trading.db 2>/dev/null && echo no || echo yes)"
 SEALED_NET="$(grep -q 'RestrictAddressFamilies=AF_UNIX' /etc/systemd/system/quant-research-sealed.service 2>/dev/null && echo yes || echo no)"
