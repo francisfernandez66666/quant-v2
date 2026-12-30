@@ -1,0 +1,13 @@
+# Start shortly after the close, then re-check every ten minutes until the next day.
+[Unit]
+Description=Quant admin box data coverage watcher schedule
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:40:00
+OnUnitInactiveSec=10min
+Persistent=true
+AccuracySec=30s
+Unit=quant-box-data-watchdog.service
+
+[Install]
+WantedBy=timers.target

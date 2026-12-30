@@ -19,6 +19,11 @@ FILES=(
   scripts/gen_industry_buckets_gz.py
   scripts/pregen_carrier_factors_gz.py
   scripts/pregen_sector_map_gz.py
+  # Admin 盒端数据覆盖观测：仅读已上报数据，运维邮件告警，不操作 QMT GUI。
+  scripts/box_daily_k_watchdog_gz.py
+  # Admin 盒端盘后数据覆盖看门狗（timer 每 10 分钟复查；下载操作由用户在 QMT 行情界面发起）。
+  deploy/gz-ubuntu/quant-box-data-watchdog.service
+  deploy/gz-ubuntu/quant-box-data-watchdog.timer
   # §SECTOR-GRAIN（2026-12-08）：东财二级行业成分同步（四象限/攻守池的数据前提）。
   scripts/sync_sector_members_gz.py
   qmt_gateway/local_executor.py
@@ -59,4 +64,4 @@ mkdir -p "$STAGE/qmt_gateway"
 cp qmt_gateway/local_executor_params.json "$STAGE/qmt_gateway/local_executor_params.base.json"
 tar -czf /tmp/carrier_build.tgz "${FILES[@]}" -C "$STAGE" qmt_gateway/local_executor_params.base.json
 scp -q /tmp/carrier_build.tgz gz:/tmp/carrier_build.tgz
-ssh gz "sudo -n mkdir -p /opt/quant/carrier_build && sudo -n tar -xzf /tmp/carrier_build.tgz -C /opt/quant/carrier_build && sudo -n chmod -R 755 /opt/quant/carrier_build && sudo -n install -m 644 /opt/quant/carrier_build/deploy/gz-ubuntu/quant-carrier-side-policy.path /opt/quant/carrier_build/deploy/gz-ubuntu/quant-carrier-side-policy.service /opt/quant/carrier_build/deploy/gz-ubuntu/quant-carrier-side-policy-retry.timer /etc/systemd/system/ && sudo -n systemctl daemon-reload && sudo -n systemctl enable --now quant-carrier-side-policy.path quant-carrier-side-policy.service quant-carrier-side-policy-retry.timer && sudo -n systemctl start --no-block quant-carrier-side-policy.service && echo RSYNC_OK"
+ssh gz "sudo -n mkdir -p /opt/quant/carrier_build && sudo -n tar -xzf /tmp/carrier_build.tgz -C /opt/quant/carrier_build && sudo -n chmod -R 755 /opt/quant/carrier_build && sudo -n install -m 644 /opt/quant/carrier_build/deploy/gz-ubuntu/quant-carrier-side-policy.path /opt/quant/carrier_build/deploy/gz-ubuntu/quant-carrier-side-policy.service /opt/quant/carrier_build/deploy/gz-ubuntu/quant-carrier-side-policy-retry.timer /opt/quant/carrier_build/deploy/gz-ubuntu/quant-box-data-watchdog.service /opt/quant/carrier_build/deploy/gz-ubuntu/quant-box-data-watchdog.timer /etc/systemd/system/ && sudo -n systemctl daemon-reload && sudo -n systemctl enable --now quant-carrier-side-policy.path quant-carrier-side-policy.service quant-carrier-side-policy-retry.timer quant-box-data-watchdog.timer && sudo -n systemctl start --no-block quant-carrier-side-policy.service && echo RSYNC_OK"

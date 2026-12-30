@@ -55470,5 +55470,57 @@ grep_q 'GATE466_NEG_OK=1' PY466_C F || fail466 "③ 默认/-full/-collect 语义
 echo "ok - §466 §GATE-RELEASE-CACHE 锁通过（发版缓存策略 / 小夹具第二遍命中 / 默认语义未动 / TIMING 报告，累计判定点 ${CNT466}）"
 echo ""
 
+# ── 467. §BOX-DATA-WATCHDOG（QMT 盒端数据观测 / 盘后 pregen 重算 / 仅运维邮件）──
+echo "==> 467 §BOX-DATA-WATCHDOG（盒端数据覆盖观测 / 邮件里程碑 / 不操作 QMT GUI）..."
+CNT467=0
+B467_FAILED=0
+fail467() {
+    echo "  FAIL §467: $*"
+    B467_FAILED=1
+}
+
+# ① 自检与 Python 语法；该 watcher 只能消费已上报数据，不得模拟 QMT UI 下载。
+CNT467=$((CNT467 + 1))
+OUT467_SELF=$(python3 scripts/box_daily_k_watchdog_gz.py --selftest 2>&1) \
+  || fail467 "§467 自检退出非零：${OUT467_SELF}"
+grep_q 'BOX_DATA_WATCHDOG_SELFTEST_OK' OUT467_SELF F || fail467 "§467 缺自检成功锚：${OUT467_SELF}"
+PY467_STATIC=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+ok = True
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+src = Path("scripts/box_daily_k_watchdog_gz.py").read_text(encoding="utf-8")
+for tok in ("export_daily_bars_need", "export_minute_bars_need", "pregen_carrier_factors_gz.py",
+            "minute_bars_need", "box_daily_bars", "precalc_coverage", "9093/api/v2/alerts",
+            "not_uploaded_to_cloud", "--selftest"):
+    chk(tok in src, "watchdog_token:" + tok)
+for forbidden in ("mouse_event", "pyautogui", "SendInput", "SetForegroundWindow", "Start-ScheduledTask"):
+    chk(forbidden not in src, "must_not_operate_qmt_ui:" + forbidden)
+svc = Path("deploy/gz-ubuntu/quant-box-data-watchdog.service").read_text(encoding="utf-8")
+timer = Path("deploy/gz-ubuntu/quant-box-data-watchdog.timer").read_text(encoding="utf-8")
+rsync = Path("deploy/gz-ubuntu/rsync_carrier_build.sh").read_text(encoding="utf-8")
+chk("User=quant" in svc and "box_daily_k_watchdog_gz.py" in svc, "service_wiring")
+chk("OnUnitInactiveSec=10min" in timer and "15:40:00" in timer, "timer_after_close_repeat")
+chk("quant-box-data-watchdog.timer" in rsync and "quant-box-data-watchdog.service" in rsync,
+    "deploy_wiring")
+manifest = json.loads(Path("scripts/gate_sections_manifest.json").read_text(encoding="utf-8"))
+chk("467" in set(manifest.get("always_sections") or []), "manifest_always_467")
+print("BOXDATA467_STATIC_OK=1" if ok else "BOXDATA467_STATIC_BAD")
+PY
+) || fail467 "§467 静态契约执行异常"
+grep_q 'BOXDATA467_STATIC_OK=1' PY467_STATIC F || fail467 "§467 静态契约失败：${PY467_STATIC}"
+CNT467=$((CNT467 + 1))
+
+[ "${B467_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §467 §BOX-DATA-WATCHDOG 锁通过（覆盖率统计 / 盘后只读重算 / 邮件通知 / QMT GUI 不触碰，累计判定点 ${CNT467}）"
+echo ""
+
 echo "==> 全部通过"
 echo ""

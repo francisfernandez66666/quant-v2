@@ -1,0 +1,16 @@
+# Read-only QMT data coverage watcher; does not operate the QMT UI.
+[Unit]
+Description=Quant admin box data coverage watcher (read-only, mail alerts)
+After=network-online.target quant.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=quant
+Group=quant
+Environment=QUANT_DATA_DIR=/var/lib/quant-trading-v2
+Environment=CARRIER_BUILD_DIR=/opt/quant/carrier_build
+Environment=HOTRELOAD_DB=/var/lib/quant-trading-v2/trading.db
+Environment=LIVE_DB=/var/lib/quant-trading-v2/live.db
+ExecStart=/usr/bin/python3 /opt/quant/carrier_build/scripts/box_daily_k_watchdog_gz.py
+TimeoutStartSec=1200
