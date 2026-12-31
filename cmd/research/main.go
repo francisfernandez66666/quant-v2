@@ -52,7 +52,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) < 1 {
-		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|shadow-seed|approve-shadow|shadow-whitelist|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|llm-governance|adj-audit-report|fuyao-shadow|coverage")
+		log.Fatalf("用法: research [flags] factor|optimize|scan-depth|discover-factors|discover-patterns|sector-rebuild|paper-research|backtest|backtest-strategy|run-task|list|approve|shadow-seed|approve-shadow|shadow-whitelist|cluster-failures|emotion-phases|risk-daily-backfill|lifecycle-eval|lifecycle|event-layers|prune-stale-checkpoints|tcalib|nshape-calib|nshape-exec|rerun-compare|auto-adjudicate|llm-governance|adj-audit-report|fuyao-shadow|vwap-fill-study|coverage")
 	}
 	cmd := args[0]
 	// §NSHAPE-EVENT-QUANT P1：nshape-calib 必须只读打开（在共享库 Open 之前分派），
@@ -105,6 +105,15 @@ func main() {
 
 	// §FUYAO-STAGE3（§436）：shadow-whitelist 是维护窗口配置写入口（停 quant 后运行），
 	// 在 store.Open 之前分派，绝不触发研究库建表/迁移。
+	// §VWAP-FILL-OFFLINE-STUDY（2026-12-31）：只读离线研究命令，
+	// 必须在 store.Open 之前分派并以 mode=ro&query_only(1) 打开，applied=false。
+	if cmd == "vwap-fill-study" {
+		if err := cmdVwapFillStudy(*dbPath, args[1:]); err != nil {
+			log.Fatalf("vwap-fill-study 失败: %v", err)
+		}
+		return
+	}
+
 	if cmd == "shadow-whitelist" {
 		if err := cmdShadowWhitelist(filepath.Dir(*dbPath), args[1:]); err != nil {
 			log.Fatalf("shadow-whitelist 失败: %v", err)

@@ -68,7 +68,9 @@ class NShapeLiveTest(unittest.TestCase):
     def test_signal_codes_mapping_unchanged(self):
         codes = lex.PARAMS["signal_codes"]
         self.assertEqual(codes.get("n_shape"), "NS")
-        self.assertEqual(len(codes), 17)
+        # §IDLE-EXIT（2026-12-31）：第 17 枚 NS 不变，第 18 枚 idle_exit=IX。
+        self.assertEqual(codes.get("idle_exit"), "IX")
+        self.assertEqual(len(codes), 18)
 
 
 if __name__ == "__main__":

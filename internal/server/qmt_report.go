@@ -865,6 +865,30 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]interface{}{"ok": true, "saved": 1})
 		return
+	case "signal_heat":
+		// §CAPITAL-TURNOVER-OBS（2026-12-31）：热度候选只读观测文件，
+		// 不写账本/持仓/现金、不推 SSE；归属只按盒子 key。
+		if !s.boxKeyAllocated(uid) {
+			log.Printf("[server] CARRIER_REPORT_NO_KEY uid=%s type=signal_heat dropped", uid)
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": "no_box_key"})
+			return
+		}
+		if s.cacheDir == "" || uid == "" || filepath.Base(uid) != uid {
+			writeError(w, 500, "signal_heat account dir unavailable")
+			return
+		}
+		saved, reason, err := saveSignalHeat(s.cacheDir, uid, ev, cntime.Now())
+		if err != nil {
+			log.Printf("[server] signal_heat store failed uid=%s: %v", uid, err)
+			writeError(w, 500, "signal_heat store")
+			return
+		}
+		if !saved {
+			writeJSON(w, 200, map[string]interface{}{"ok": true, "discarded": 1, "reason": reason})
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "saved": 1})
+		return
 	case "minute_bars":
 		// §MINUTE-K-BOX（2026-12-22 P4）：盒端 1m->5m 分钟 K 上行落 minute_klines。
 		// 归属只按盒子 key（qmtReportMiddleware + boxKeyAllocated），忽略 body user_id；

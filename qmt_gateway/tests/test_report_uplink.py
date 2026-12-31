@@ -499,7 +499,7 @@ class TestEnvelopeShape(unittest.TestCase):
             # PROTECTIVE-WATERLINE（2026-12-29）: 主夹具同样没有策略日志，
             # protective_diag 由 test_report_protective_diag_20261229.py 单独钉精确键集。
             if t in ("diagnostic", "holdings_watch", "sell_obs_snapshot", "minute_bars",
-                     "daily_bars", "rule_shadow_hits", "protective_diag"):
+                     "daily_bars", "rule_shadow_hits", "protective_diag", "signal_heat"):
                 continue
             for e in self._by_type(t):
                 seen_types.add(t)
@@ -509,7 +509,7 @@ class TestEnvelopeShape(unittest.TestCase):
                          set(want.keys()) - {"diagnostic", "holdings_watch",
                                              "sell_obs_snapshot", "minute_bars",
                                              "daily_bars", "rule_shadow_hits",
-                                             "protective_diag"},
+                                             "protective_diag", "signal_heat"},
                          "夹具应逐类各至少发出一条（diagnostic 除外），都要被钉到")
 
     def test_diagnostic_event_on_missing_exports(self):

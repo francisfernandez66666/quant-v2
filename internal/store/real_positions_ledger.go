@@ -19,6 +19,11 @@ import (
 // 成交回报同时写 fills 表。English: applies a gateway fill to the book: buys open/add with weighted
 // average cost, sells reduce qty (cleared when qty<=0); the fill row is also persisted.
 func (d *DB) ApplyRealFill(f RealFill) error {
+	// §CANONICAL-FILL-REPLAY：先做正量/finite 合法性验证，任何坏输入零写入
+	// （不改 fills / real_positions / trade_results / outbox 状态）。
+	if err := ValidateRealFillValue(f); err != nil {
+		return err
+	}
 	// §ANCHOR-FIRST：本函数是 anchor_price 的**唯一**生产写入点（只在买入首成交建行时落值），
 	// 因此惰性补列必须在这里确保——否则老库上的建行 INSERT 会直接报「no such column」。
 	if err := d.ensureAnchorPriceColumn(); err != nil {

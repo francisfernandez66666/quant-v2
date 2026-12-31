@@ -169,6 +169,8 @@ const SIGNAL_KIND_TEXT = {
   sell_tp: '止盈',
   sell_tp_clear: '止盈清仓',
   sell_reduce: '减仓',
+  sell_idle_exit: '低波离场',
+  sell_high_churn: '高换手卖出',
   sell_factor: '战法卖出',
   sell_other: '卖出',
   t_buy: '做T买入腿',

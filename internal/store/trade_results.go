@@ -349,7 +349,7 @@ func (d *DB) RebuildTradeResultsForCode(userID, code string) (int, error) {
 	rows, err := tx.Query(`SELECT id, order_id, code, side, price, qty, amount, traded_at,
 		COALESCE(signal_id,''), COALESCE(user_id,''), COALESCE(fee,0), COALESCE(stamp_tax,0),
 		COALESCE(trade_id,'') FROM fills_effective
-		WHERE user_id=? AND code=? ORDER BY traded_at, id`, userID, code)
+		WHERE user_id=? AND code=? `+CanonicalFillOrder, userID, code)
 	if err != nil {
 		return 0, err
 	}

@@ -482,9 +482,17 @@ class PlaceGuardTest(LimitDownBase):
         return {"symbol": "002368.SZ", "side": side, "price": 5.0,
                 "qty": 100, "short_code": "SL002368"}
 
+    def _authorized(self, sig):
+        # §QMT-PASSORDER-ADMISSION：经受信内部 caller sentinel 签发一次性 permit，
+        # 不伪造字段绕过；不改变原测试对价格/成交/守卫顺序的断言。
+        kind = "stop_loss" if sig["side"] == "sell" else "dragon"
+        mod._issue_permit("builtin", mod._PERMIT_CALLER["builtin"],
+                          "20261228", "ACC", sig, kind=kind)
+        return sig
+
     def test_sealed_sell_blocked_before_remark_and_sent(self):
         ctx = FakeCtx({"002368.SZ": _raw_tick()}, _detail())
-        ok, why = mod._place(ctx, self._sig("sell"))
+        ok, why = mod._place(ctx, self._authorized(self._sig("sell")))
         self.assertFalse(ok)
         self.assertEqual(why, "limit_down_sealed")
         self.assertEqual(self.po_calls, [])
@@ -505,7 +513,7 @@ class PlaceGuardTest(LimitDownBase):
         ctx = FakeCtx({"002368.SZ": _raw_tick(last=5.01, bid=5.01, ask=5.01,
                                               bvol=0.0, avol=5000.0)},
                       _detail())
-        ok, why = mod._place(ctx, self._sig("sell"))
+        ok, why = mod._place(ctx, self._authorized(self._sig("sell")))
         self.assertFalse(ok)
         self.assertEqual(why, "limit_down_unsealed_reset")
         self.assertEqual(self.po_calls, [])
@@ -514,12 +522,12 @@ class PlaceGuardTest(LimitDownBase):
 
     def test_buy_side_and_switch_off_pass(self):
         ctx = FakeCtx({"002368.SZ": _raw_tick()}, _detail())
-        ok, why = mod._place(ctx, self._sig("buy"))
+        ok, why = mod._place(ctx, self._authorized(self._sig("buy")))
         self.assertTrue(ok, why)
         self.assertEqual(len(self.po_calls), 1)
         mod.PARAMS["live_rules"] = {"qmt": {"risk_gate": {
             "limit_down_block_sell": False}}}
-        ok, why = mod._place(ctx, self._sig("sell"))
+        ok, why = mod._place(ctx, self._authorized(self._sig("sell")))
         self.assertTrue(ok, why)
         self.assertEqual(len(self.po_calls), 2)
 
@@ -527,13 +535,13 @@ class PlaceGuardTest(LimitDownBase):
         ctx = FakeCtx({"002368.SZ": _raw_tick()}, _detail())
         mod._trade_session_ok = lambda moment=None: (
             False, "outside_trading_session")
-        ok, why = mod._place(ctx, self._sig("sell"))
+        ok, why = mod._place(ctx, self._authorized(self._sig("sell")))
         self.assertEqual((ok, why), (False, "outside_trading_session"))
         self.assertEqual(self.po_calls, [])
         # unknown board / missing tick fails open (warn once)
         mod._trade_session_ok = lambda moment=None: (True, "ok")
         ctx2 = FakeCtx({}, None)
-        ok, why = mod._place(ctx2, self._sig("sell"))
+        ok, why = mod._place(ctx2, self._authorized(self._sig("sell")))
         self.assertTrue(ok, why)
         self.assertTrue(any("limit_down guard fail-open" in x
                             for x in self.logs))

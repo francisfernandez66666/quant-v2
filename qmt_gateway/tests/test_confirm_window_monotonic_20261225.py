@@ -463,7 +463,7 @@ class BuyConfirmMonotonicTest(unittest.TestCase):
         i_sorted = src.index("for kind in sorted(_PORTED_RULES):")
         i_early = src.index('_early_on = bool(PARAMS.get("buy_confirm_monotonic_enabled"))',
                             i_sorted)
-        i_rec_round = src.index("_buy_rec_round = {}", i_sorted - 3000)
+        i_rec_round = src.index("_buy_rec_round = {}", 0, i_sorted)
         i_append = src.index("_ported_hits.append((kind, hit, _mode))", i_sorted)
         i_guard = src.index('if _side == "buy" and (sell_hit or _sell_pending):', i_append)
         i_sig = src.index("signals.append((_hit, _mode))", i_guard)

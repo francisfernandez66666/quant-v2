@@ -20,7 +20,7 @@ var SignalCodes = map[string]string{
 	"PT": "pattern_template", "PB": "pullback_buy", "SL": "stop_loss",
 	"TP": "take_profit", "TT": "take_profit_clear", "TPR": "take_profit",
 	"FC": "factor_composite", "NS": "n_shape",
-	"RD": "reduce_position",
+	"IX": "idle_exit", "RD": "reduce_position",
 	"TB": "做T买入腿", "TS": "做T卖出腿", "XB": "做T卖出腿", "XS": "做T买入腿", "TC": "做T收盘清",
 }
 
@@ -149,7 +149,9 @@ func shortMatches(short, code string) bool {
 	return true
 }
 
-// SellLegOfShort 卖出腿短码 → 归因腿：tp/tt/sl/rd；T 短码不在此列（走 t0）。
+// SellLegOfShort 卖出腿短码 → 归因腿：tp/tt/sl/rd/idle_exit/hc；T 短码不在此列（走 t0）。
+// §P2-ATTR：HC（high_churn）自动卖出成交也必须有稳定卖出腿身份，不再落到空腿。
+// §IDLE-EXIT：IX<stage><attempt><code> 归到 idle_exit 腿，供成交/腿表稳定归因。
 func SellLegOfShort(short string) string {
 	for code, name := range SignalCodes {
 		if !shortMatches(short, code) {
@@ -164,6 +166,10 @@ func SellLegOfShort(short string) string {
 			return "sl"
 		case "reduce_position":
 			return "rd"
+		case "idle_exit":
+			return "idle_exit"
+		case "high_churn":
+			return "hc"
 		}
 	}
 	return ""

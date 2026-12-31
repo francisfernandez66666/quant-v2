@@ -19,7 +19,8 @@ func TestSignalKindOf(t *testing.T) {
 		{"sell:600000:tt:20261203", SignalKindSellTPClear},
 		{"sell:600000:rd:20261203", SignalKindSellReduce},
 		{"sell:600000:m8:20261203", SignalKindSellLegacy},
-		{"sell:600000:hc:20261203", SignalKindSellFactor},
+		{"sell:600000:idle_exit:20261203", SignalKindSellIdleExit},
+		{"sell:600000:hc:20261203", SignalKindSellHighChurn},
 		{"t0:600000:buy_first:20261203:1", SignalKindTBuy},
 		{"t0:600000:sell_first:20261203:1", SignalKindTSell},
 		{"", SignalKindManual},
@@ -50,6 +51,8 @@ func TestSignalLabelOf(t *testing.T) {
 		{"sell:600000:tp:20261203", SignalKindSellTP, "止盈", ""},
 		{"sell:600000:tt:20261203", SignalKindSellTPClear, "止盈清仓", ""},
 		{"sell:600000:rd:20261203", SignalKindSellReduce, "减仓", ""},
+		{"sell:600000:idle_exit:20261203", SignalKindSellIdleExit, "低波离场", ""},
+		{"sell:600000:hc:20261203", SignalKindSellHighChurn, "高换手卖出", ""},
 		{"t0:600000:buy_first:20261203:1", SignalKindTBuy, "做T买入腿", ""},
 		{"t0:600000:sell_first:20261203:1", SignalKindTSell, "做T卖出腿", ""},
 		{"", SignalKindManual, "手工", ""},
@@ -68,7 +71,8 @@ func TestSignalLabelOf(t *testing.T) {
 func TestSignalLegName(t *testing.T) {
 	for _, k := range []string{
 		SignalKindBuyStrategy, SignalKindSellStop, SignalKindSellTP, SignalKindSellTPClear,
-		SignalKindSellReduce, SignalKindSellFactor, SignalKindSellLegacy,
+		SignalKindSellReduce, SignalKindSellIdleExit, SignalKindSellHighChurn,
+		SignalKindSellFactor, SignalKindSellLegacy,
 		SignalKindTBuy, SignalKindTSell, SignalKindManual,
 	} {
 		if got := SignalLegName(k); got == "" {

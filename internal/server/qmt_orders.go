@@ -41,6 +41,8 @@ var carrierSignalCodes = map[string]string{
 	// 短码 NS 随烘参一起下发。不登记的话盒上 n_shape 的买入成交在云端反解不出战法名，
 	// 台账会落 manual——"盒子买了、云端不知道是谁买的"正是这条表要防的形态。
 	"NS": "n_shape",
+	// §IDLE-EXIT（2026-12-31）：低波持仓分批离场的第 18 枚短码 IX（IX<stage><attempt><code>）。
+	"IX": "idle_exit",
 	// §SIGNAL-ATTRIBUTION（2026-12-03）：做 T 的五枚短码（载体 local_executor.py 的
 	// t_signal_codes 同源）。不登记的话，载体自闭环的 T 成交反解不出腿类，台账全落 manual。
 	// 值刻意用**中文腿名**而不是战法名：做 T 不是战法，战法归属看底仓（见持仓页拼装）。

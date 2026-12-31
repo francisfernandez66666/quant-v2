@@ -94,6 +94,14 @@
       "snapshot",
       "strategy_version"
     ],
+    "signal_heat": [
+      "at",
+      "day",
+      "snapshot",
+      "strategy_version",
+      "type",
+      "user_id"
+    ],
     "trade": [
       "amount",
       "code",
@@ -401,6 +409,14 @@
       "at",
       "strategy_version",
       "snapshot"
+    ],
+    "signal_heat": [
+      "at",
+      "day",
+      "snapshot",
+      "strategy_version",
+      "type",
+      "user_id"
     ],
     "trade": [
       "amount",

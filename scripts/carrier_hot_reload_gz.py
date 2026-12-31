@@ -225,8 +225,14 @@ BUY_STATE_PATH = os.path.join(BUILD_DIR, "qmt_gateway", "buy_signals_state.json"
 TP_INTRADAY_STATE = os.path.join(DATA_DIR, "carrier_tp_plan_state_%s.json" % ACCOUNT_UID)
 # §HOLD-ONLY 2026-12-08：锁仓/防守是"打了立刻要生效"的开关，必须进日内优先级，
 # 否则当天打标要等 15:40 才下发。trend/seesaw 刻意不在表里（每天/每轮都变）。
+# §481/§484：manual_lock(_known)、日历持有龄与 episode 版本、动作质量指纹进日内 diff，
+# 但 trend 的连续行情读数仍刻意不进（避免每轮重启盒端）。
 TP_INTRADAY_ROW_KEYS = ("cost", "tp_pct", "stage", "open_price", "manual",
-                        "hold_only", "defensive")
+                        "hold_only", "defensive", "manual_lock", "manual_lock_known",
+                        "idle_hold_sessions", "idle_calendar_asof",
+                        "idle_calendar_complete", "idle_exit_episode_version",
+                        "idle_action_quality")
+TP_INTRADAY_ACTION_KEYS = ("pool_action", "seesaw_state", "action_quality", "asof")
 TP_INTRADAY_WINDOW_KEYS = ("sell_confirm_rounds", "sell_confirm_sec",
                            "sell_confirm_rebound_pct", "tp_sell_price_mode",
                            "tp_cost_gate_enabled", "tp_fee_buffer_pct")
@@ -2118,6 +2124,10 @@ def _seesaw_state(off20, def20, off5, def5, prev, band, slope_band):
     diff = off20 - def20
     slope = (off5 or 0.0) - (def5 or 0.0)
     exit_band = band * 0.6
+    if prev == "turning_to_defense" and (diff >= 0 or slope >= 0):
+        # §484 owner 精确退出条件：转向防守一旦 slope/diff 转正即退出回 balanced，
+        # 不在同一轮二次走 slope 分类直接变成 turning_to_offense。
+        return "balanced"
     if prev == "offense_leading":
         state = "offense_leading" if diff > exit_band else "balanced"
     elif prev == "defense_leading":
@@ -2161,10 +2171,118 @@ def _load_seesaw_prev():
         return ""
 
 
-def _save_seesaw_prev(state):
+def _bars_asof(precalc_all):
+    """§484：每票 bars_seq 末根日期 + 全池最老/中位数 as-of + 来源指纹。"""
+    per = {}
+    srcs = set()
+    for code, row in (precalc_all or {}).items():
+        seq = (row or {}).get("bars_seq") or {}
+        rows = seq.get("rows") or []
+        if not rows:
+            continue
+        last = rows[-1]
+        if len(last) < 6:
+            continue
+        try:
+            day = int(str(last[5])[:8])
+        except (TypeError, ValueError):
+            continue
+        per[str(code)] = day
+        srcs.add(str(seq.get("source") or seq.get("basis") or "precalc"))
+    vals = sorted(per.values())
+    if not vals:
+        return {"per_code": {}, "asof_min": None, "asof_median": None,
+                "source_digest": "", "n": 0}
+    return {"per_code": per, "asof_min": vals[0], "asof_median": _median(vals),
+            "source_digest": hashlib.sha256(",".join(sorted(srcs)).encode()).hexdigest()[:12],
+            "n": len(vals)}
+
+
+def _defensive_hold_ok(def5, sector_state, breadth, breadth_line, min_ret5):
+    """§484：自动防守标签必须建立在正数防守收益 + 板块非退潮 + 宽度达标之上。"""
     try:
+        d5 = float(def5)
+        bl = float(breadth_line)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(d5) or not math.isfinite(bl) or d5 <= float(min_ret5 or 0.0):
+        return False
+    if str(sector_state or "unknown") == "retreat":
+        return False
+    try:
+        br = float(breadth)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(br) and br >= bl
+
+
+def _calendar_coverage(conn, start_day, today, table="trade_cal"):
+    """§484/§481：校验自然日区间逐日有 calendar row，且 today 行存在。
+
+    只取 MAX(cal_date) 不足以证明中间无洞；任一行缺失/重复/格式错误即
+    complete=False，调用方据此弃权，绝不按 weekday 猜假期。
+    """
+    def _d(s):
+        try:
+            return datetime.datetime.strptime(str(s)[:10].replace("-", ""), "%Y%m%d").date()
+        except (TypeError, ValueError):
+            return None
+
+    d0, d1 = _d(start_day), _d(today)
+    if d0 is None or d1 is None or d0 > d1:
+        return {"complete": False, "asof": None, "source": table,
+                "version": None, "coverage_start": str(start_day),
+                "coverage_end": str(today), "sessions": 0}
+    rows = conn.execute(
+        "SELECT cal_date, is_open FROM %s WHERE cal_date>=? AND cal_date<=?" % table,
+        (d0.strftime("%Y%m%d"), d1.strftime("%Y%m%d"))).fetchall()
+    seen = {}
+    for cal, is_open in rows:
+        dd = _d(cal)
+        if dd is None or dd in seen:
+            return {"complete": False, "asof": None, "source": table,
+                    "version": None, "coverage_start": d0.strftime("%Y%m%d"),
+                    "coverage_end": d1.strftime("%Y%m%d"), "sessions": 0}
+        seen[dd] = int(is_open or 0)
+    cur = d0
+    while cur <= d1:
+        if cur not in seen:
+            return {"complete": False, "asof": None, "source": table,
+                    "version": None, "coverage_start": d0.strftime("%Y%m%d"),
+                    "coverage_end": d1.strftime("%Y%m%d"), "sessions": 0}
+        cur += datetime.timedelta(days=1)
+    if d1 not in seen or seen[d1] == 0:
+        return {"complete": False, "asof": None, "source": table,
+                "version": None, "coverage_start": d0.strftime("%Y%m%d"),
+                "coverage_end": d1.strftime("%Y%m%d"), "sessions": 0}
+    return {"complete": True, "asof": d1.strftime("%Y%m%d"), "source": table,
+            "version": hashlib.sha256(
+                (",".join("%s:%d" % (k.strftime("%Y%m%d"), v)
+                          for k, v in sorted(seen.items()))).encode()).hexdigest()[:12],
+            "coverage_start": d0.strftime("%Y%m%d"),
+            "coverage_end": d1.strftime("%Y%m%d"),
+            "sessions": sum(1 for v in seen.values() if v > 0)}
+
+
+_SEESAW_LAST_EXTRA = {}
+
+
+def _save_seesaw_prev(state, extra=None):
+    try:
+        hist = []
+        try:
+            with open(SEESAW_STATE, encoding="utf-8") as fh:
+                hist = list((json.load(fh) or {}).get("history") or [])
+        except (OSError, ValueError):
+            hist = []
+        meta = extra if extra is not None else _SEESAW_LAST_EXTRA
+        item = {"at": _bj_now().isoformat(), "state": state,
+                "diff": (meta or {}).get("diff"), "slope": (meta or {}).get("slope"),
+                "bars_asof": (meta or {}).get("bars_asof")}
+        hist.append(item)
+        doc = {"state": state, "at": item["at"], "history": hist[-20:]}
         with open(SEESAW_STATE, "w", encoding="utf-8") as fh:
-            json.dump({"state": state, "at": _bj_now().isoformat()}, fh)
+            json.dump(doc, fh)
     except OSError as exc:  # noqa: BLE001 — 状态写不下去只影响滞回，不影响本轮判定
         print("HOTRELOAD_SEESAW_STATE_MISS %s" % repr(exc)[:80])
 
@@ -2536,6 +2654,7 @@ def bake_tp_plan(qc=None, sector_trend=None):
     # ---- 2) 现在真的还持有什么（real_positions）+ 峰值读数 ----
     held = {}
     flags = {}
+    flags_known = False
     try:
         import sqlite3
         conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
@@ -2546,14 +2665,17 @@ def bake_tp_plan(qc=None, sector_trend=None):
             for code, qty, highest in cur:
                 held[norm(code)] = float(highest or 0)
             # §HOLD-ONLY：人工标记独立表，柜台对账永不覆盖。
+            # §484/§481：任何读取异常/畸形行都令 manual_lock_known=False（绝不默认未锁）。
             try:
                 for code, ho, df, pr in conn.execute(
                         "SELECT ts_code, hold_only, defensive, priority "
                         "FROM position_flags WHERE user_id=?", (ACCOUNT_UID,)):
                     flags[norm(code)] = {"hold_only": bool(ho), "defensive": bool(df),
                                          "priority": int(pr or 0)}
-            except sqlite3.OperationalError:
-                pass  # 老库还没建表 → 全默认，行为与今天之前一致
+                flags_known = True
+            except (sqlite3.OperationalError, sqlite3.DatabaseError, TypeError, ValueError):
+                flags_known = False
+                print("HOTRELOAD_FLAGS_UNKNOWN reason=unreadable")
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001
@@ -2576,16 +2698,76 @@ def bake_tp_plan(qc=None, sector_trend=None):
     # §SEESAW：攻守跷跷板。默认开（owner 2026-12-08「要开实盘，不要影子」），
     # seesaw_enabled=false 才回到"只按四象限逐票判"的旧口径。
     stats = _code_stats(precalc_all)
-    _off5, _off20 = _pool_returns(stats, sector_map, pool_off)
-    _def5, _def20 = _pool_returns(stats, sector_map, pool_def)
+    _bars_meta = _bars_asof(precalc_all)
+    _max_lag = int(tp_params.get("seesaw_bars_max_lag_days")
+                   if tp_params.get("seesaw_bars_max_lag_days") is not None else 1)
+    _min_ret5 = float(tp_params.get("seesaw_defensive_min_ret5_pct") or 0.0)
+    _cal = {"complete": False, "asof": None, "source": "trade_cal",
+            "version": None, "coverage_start": "", "coverage_end": today,
+            "sessions": 0}
+    _bar_lag = None
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % HOTRELOAD_DB, uri=True, timeout=5)
+        try:
+            _start = "%08d" % _bars_meta["asof_min"] if _bars_meta["asof_min"] else today
+            _cal = _calendar_coverage(conn, _start, today)
+            if _cal["complete"]:
+                rows = conn.execute(
+                    "SELECT cal_date, is_open FROM trade_cal WHERE cal_date>? AND cal_date<=?",
+                    (str(_bars_meta["asof_min"]), today)).fetchall()
+                _bar_lag = sum(1 for _d, _o in rows if int(_o or 0) > 0)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - calendar unreadable => unknown, never guess
+        print("HOTRELOAD_SEESAW_CALENDAR_MISS %s" % repr(exc)[:80])
+    _seesaw_fresh = bool(_cal["complete"] and _bar_lag is not None
+                         and _bars_meta["asof_min"] is not None
+                         and _bar_lag <= _max_lag)
+    # §484：只用新鲜 bars 算攻守池；覆盖/样本量不足一律 unknown。
+    _pool_configured = len(set(pool_off) | set(pool_def))
+    _eligible_n = sum(1 for c in stats if c in set(pool_off) | set(pool_def))
+    _coverage_pct = (round(_eligible_n / float(_pool_configured) * 100.0, 2)
+                     if _pool_configured else None)
+    if _seesaw_fresh and _eligible_n >= max(3, int(tp_params.get("sector_min_members") or 5)) \
+            and _pool_configured > 0 and _coverage_pct is not None and _coverage_pct >= 100.0:
+        _off5, _off20 = _pool_returns(stats, sector_map, pool_off)
+        _def5, _def20 = _pool_returns(stats, sector_map, pool_def)
+    else:
+        _off5 = _off20 = _def5 = _def20 = None
     _band = float(tp_params.get("seesaw_band_pct") or 2.0)
     _slope_band = float(tp_params.get("seesaw_slope_band_pct") or 1.0)
     _prev_state = _load_seesaw_prev()
-    seesaw_state = _seesaw_state(_off20, _def20, _off5, _def5, _prev_state, _band, _slope_band)
+    if _seesaw_fresh and _off20 is not None and _def20 is not None:
+        seesaw_state = _seesaw_state(_off20, _def20, _off5, _def5, _prev_state, _band, _slope_band)
+    else:
+        seesaw_state = "balanced"
+        print("HOTRELOAD_SEESAW_STALE bars_asof=%s lag=%s cal_complete=%s"
+              % (_bars_meta["asof_min"], _bar_lag, _cal["complete"]))
     seesaw_on = tp_params.get("seesaw_enabled") is not False
     if seesaw_on:
+        _SEESAW_LAST_EXTRA = {
+            "diff": (None if _off20 is None or _def20 is None else _off20 - _def20),
+            "slope": (None if _off5 is None or _def5 is None else _off5 - _def5),
+            "bars_asof": _bars_meta["asof_min"]}
+        # 单参调用兼容既有夹具桩（§450）；history 额外字段由 _SEESAW_LAST_EXTRA 透传。
         _save_seesaw_prev(seesaw_state)
     _off_action, _def_action = _seesaw_actions(seesaw_state)
+    _seesaw_quality = {"bars_asof": _bars_meta["asof_min"], "bar_lag": _bar_lag,
+                       "calendar": _cal, "eligible_n": _eligible_n,
+                       "configured_n": _pool_configured, "coverage_pct": _coverage_pct,
+                       "asof_min": _bars_meta["asof_min"], "asof_max": _bars_meta["asof_median"],
+                       "source_digest": _bars_meta["source_digest"],
+                       "defensive_min_ret5_pct": _min_ret5, "fresh": _seesaw_fresh}
+    _opslog_line("quant", "HOTRELOAD_SEESAW state=%s off20=%s def20=%s off5=%s def5=%s "
+                 "bars_asof=%s prev=%s action_off=%s action_def=%s" % (
+                     seesaw_state,
+                     "na" if _off20 is None else round(_off20, 2),
+                     "na" if _def20 is None else round(_def20, 2),
+                     "na" if _off5 is None else round(_off5, 2),
+                     "na" if _def5 is None else round(_def5, 2),
+                     _bars_meta["asof_min"], _prev_state or "-",
+                     _off_action, _def_action))
     print("HOTRELOAD_SEESAW state=%s off20=%s def20=%s off5=%s def5=%s prev=%s" % (
         seesaw_state,
         "na" if _off20 is None else round(_off20, 2),
@@ -2615,7 +2797,9 @@ def bake_tp_plan(qc=None, sector_trend=None):
                          "cost": None, "prev_close": None, "limit_pct": None,
                          "hold_only": bool((flags.get(code) or {}).get("hold_only")),
                          "defensive": bool((flags.get(code) or {}).get("defensive")),
-                         "pool_priority": int((flags.get(code) or {}).get("priority") or 0)}
+                         "pool_priority": int((flags.get(code) or {}).get("priority") or 0),
+                         "manual_lock": bool((flags.get(code) or {}).get("hold_only")),
+                         "manual_lock_known": bool(flags_known)}
             continue
         # §14.1（2026-12-10 取消固定止盈）：tp_pct **恒为 None**——两条来源（账号显式
         # `_tp_explicit_pct` 与战法出厂 `TP_PCT_KNOB_BY_STRATEGY`）都断开。载体据此只走
@@ -2677,7 +2861,88 @@ def bake_tp_plan(qc=None, sector_trend=None):
                      "limit_pct": limit_pct,
                      "hold_only": bool((flags.get(code) or {}).get("hold_only")),
                      "defensive": bool((flags.get(code) or {}).get("defensive")),
-                     "pool_priority": int((flags.get(code) or {}).get("priority") or 0)}
+                     "pool_priority": int((flags.get(code) or {}).get("priority") or 0),
+                     "manual_lock": bool((flags.get(code) or {}).get("hold_only")),
+                     "manual_lock_known": bool(flags_known)}
+    # §481/§484：每持仓的权威交易日历持有龄 + 跨日 idle_exit_episode 重建。
+    # 字段随 tp_plan 烘入，盒端不读 trade_cal、不按 weekday 猜交易日。
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % HOTRELOAD_DB, uri=True, timeout=5)
+        try:
+            for code, row in out.items():
+                if not isinstance(row, dict):
+                    continue
+                open_day = str(row.get("open_date") or "").replace("-", "")
+                if len(open_day) == 8 and open_day < today:
+                    cal = _calendar_coverage(conn, open_day, today)
+                    row["idle_calendar_asof"] = cal["asof"]
+                    row["idle_calendar_source"] = cal["source"]
+                    row["idle_calendar_version"] = cal["version"]
+                    row["idle_calendar_coverage_start"] = cal["coverage_start"]
+                    row["idle_calendar_coverage_end"] = cal["coverage_end"]
+                    row["idle_calendar_complete"] = bool(cal["complete"])
+                    row["idle_hold_sessions"] = (cal["sessions"] - 1) if cal["complete"] else None
+                else:
+                    row["idle_calendar_asof"] = None
+                    row["idle_calendar_source"] = "trade_cal"
+                    row["idle_calendar_version"] = None
+                    row["idle_calendar_coverage_start"] = open_day or ""
+                    row["idle_calendar_coverage_end"] = today
+                    row["idle_calendar_complete"] = False
+                    row["idle_hold_sessions"] = None
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - calendar unreadable => abstain in box
+        print("HOTRELOAD_IDLE_CALENDAR_MISS %s" % repr(exc)[:80])
+        for row in out.values():
+            if isinstance(row, dict):
+                row["idle_calendar_complete"] = False
+                row["idle_hold_sessions"] = None
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB, uri=True, timeout=5)
+        try:
+            ix_rows = conn.execute(
+                "SELECT order_id, ts_code, remark, order_qty, filled_qty, status, order_time "
+                "FROM orders WHERE user_id=? AND remark LIKE '%IX%'", (ACCOUNT_UID,)).fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - no orders table => episode unknown
+        ix_rows = []
+    for code, row in out.items():
+        if not isinstance(row, dict):
+            continue
+        code_ix = [r for r in ix_rows if norm(r[1] or "") == code]
+        ep_id = "%s:%s:%s" % (ACCOUNT_UID, code, row.get("open_date") or "-")
+        known = bool(row.get("idle_calendar_complete")) and not any(
+            not str(r[5] or "").lower().startswith(("filled", "cancelled", "rejected", "done"))
+            and (r[4] or 0) < (r[3] or 0) for r in code_ix)
+        ep = {"episode_id": ep_id, "known": known,
+              "stage": 0, "stage1_target_qty": None, "stage1_filled_qty": 0,
+              "stage1_attempt": 0, "stage2_filled_qty": 0,
+              "last_order_status": "", "started_at": None, "asof": today}
+        for _oid, _sym, _remark, _oq, _fq, _st, _at in code_ix:
+            m = re.search(r"(IX)(\d)(\d{2})(\d{6})", str(_remark or ""))
+            if not m:
+                continue
+            stg, att = int(m.group(2)), int(m.group(3))
+            ep["stage"] = max(ep["stage"], stg)
+            ep["stage1_attempt"] = max(ep["stage1_attempt"], att)
+            if stg == 1 and ep["stage1_target_qty"] is None and _oq:
+                ep["stage1_target_qty"] = float(_oq)
+            if stg == 1:
+                ep["stage1_filled_qty"] = float(ep["stage1_filled_qty"] or 0) + float(_fq or 0)
+            else:
+                ep["stage2_filled_qty"] = float(ep["stage2_filled_qty"] or 0) + float(_fq or 0)
+            ep["last_order_status"] = str(_st or "")
+            ep["started_at"] = _at
+        row["idle_exit_episode"] = ep
+        row["idle_exit_episode_version"] = hashlib.sha256(
+            json.dumps({"id": ep_id, "stage": ep["stage"],
+                        "attempt": ep["stage1_attempt"], "known": known,
+                        "asof": today}, sort_keys=True).encode()).hexdigest()[:12]
+
     # W1 持仓体检：个股 20 日涨幅在 precalc 全样本中的百分位（rps20）。
     # 只在持仓票上输出，但分母用全市场样本——否则"持仓内部排名"没有意义。
     _ret20_all = []
@@ -2750,7 +3015,22 @@ def bake_tp_plan(qc=None, sector_trend=None):
         if row.get("hold_only"):
             action = "hold_only"
         elif seesaw_on and pool in ("offensive", "defensive"):
-            action = _def_action if pool == "defensive" else _off_action
+            _srows = (sector_trend or {}).get(sector) or {}
+            _breadth = _srows.get("breadth")
+            _sector_asof = _srows.get("asof") or _srows.get("day")
+            _sector_ok = (_seesaw_fresh and _sector_asof is not None
+                          and str(_sector_asof)[:8].replace("-", "") >= str(_bars_meta["asof_min"]))
+            if pool == "defensive":
+                # §484 防守事实闸：自动 hold_only 只在有效防守事实时成立，
+                # 退潮/宽度不足/旧读数一律降级 reduce_only（仅云端展示标签）。
+                if _def_action == "hold_only" and _sector_ok and _defensive_hold_ok(
+                        _def5, sector_state, _breadth,
+                        tp_params.get("sector_breadth_line"), _min_ret5):
+                    action = "hold_only"
+                else:
+                    action = "reduce_only"
+            else:
+                action = _off_action
         elif sector_state == "retreat" or trend_stock == "down":
             action = "reduce_only"
         elif pool == "defensive":
@@ -2776,7 +3056,13 @@ def bake_tp_plan(qc=None, sector_trend=None):
                         "market_state": _detail["market_state"],
                         # W0.1: 归属来源（em/csrc/none），解释"为什么归到这个板块"。
                         "sector_src": sector_src_map.get(code) if sector else "none",
+                        "action_quality": hashlib.sha256(json.dumps(
+                            {"pool_action": action, "seesaw_state": seesaw_state,
+                             "asof": _bars_meta["asof_min"],
+                             "quality": _seesaw_quality},
+                            ensure_ascii=True, sort_keys=True).encode()).hexdigest()[:12],
                         "baked_at": _bj_now().isoformat()}
+        row["idle_action_quality"] = row["trend"]["action_quality"]
 
     print("HOTRELOAD_TP_PLAN n=%d manual=%d unknown_tp=%d day=%s" % (
         len(out), manual, unknown, today))
@@ -2797,7 +3083,10 @@ def tp_intraday_snapshot(tp_plan, tp_params):
         if isinstance(row, dict):
             snap[str(code)] = {k: row.get(k) for k in TP_INTRADAY_ROW_KEYS}
     window = {k: (tp_params or {}).get(k) for k in TP_INTRADAY_WINDOW_KEYS}
-    return {"rows": snap, "window": window}
+    action = {str(code): {k: (row.get("trend") or {}).get(k)
+                          for k in TP_INTRADAY_ACTION_KEYS}
+              for code, row in rows.items() if isinstance(row, dict)}
+    return {"rows": snap, "window": window, "action": action}
 
 
 def tp_intraday_changed(tp_plan, tp_params, prev):
@@ -2806,7 +3095,8 @@ def tp_intraday_changed(tp_plan, tp_params, prev):
     if not isinstance(prev, dict) or not prev:
         return False, cur
     return (prev.get("rows") != cur["rows"]
-            or prev.get("window") != cur["window"]), cur
+            or prev.get("window") != cur["window"]
+            or prev.get("action") != cur["action"]), cur
 
 
 def tp_plan_digest(tp_plan):
@@ -2832,7 +3122,9 @@ def tp_plan_digest(tp_plan):
         body[str(day)] = {
             str(code): {k: (row or {}).get(k)
                         for k in ("strategy", "open_date", "stage", "manual", "tp_pct",
-                                  "open_price")}
+                                  "open_price", "manual_lock_known", "idle_hold_sessions",
+                                  "idle_calendar_complete", "idle_exit_episode_version",
+                                  "idle_action_quality")}
             for code, row in per.items()
         }
     if not body:

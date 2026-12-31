@@ -2998,6 +2998,7 @@
     "ported_modules": [
       "rules_guards",
       "rules_form",
+      "rules_exec_guard",
       "rules_ladder",
       "rules_factor",
       "rules_t",
@@ -3254,7 +3255,8 @@
       "take_profit": "TP",
       "take_profit_clear": "TT",
       "take_profit_requote": "TPR",
-      "n_shape": "NS"
+      "n_shape": "NS",
+      "idle_exit": "IX"
     },
     "signal_gone_cancel_sec": 0,
     "single_stock_cap_pct": 35.0,
@@ -3930,7 +3932,36 @@
       "high_churn"
     ],
     "sell_confirm_window_min_take_profit": 10,
-    "tp_profit_protect_arm_pct": 5
+    "tp_profit_protect_arm_pct": 5,
+    "seesaw_defensive_min_ret5_pct": 0.0,
+    "seesaw_bars_max_lag_days": 1,
+    "idle_exit_cfg": {
+      "enabled": false,
+      "min_hold_days": 5,
+      "amp_lookback_days": 5,
+      "max_daily_amp_pct": 1.0,
+      "high_giveback_pct": 0.2,
+      "max_wait_sec": 1800,
+      "trail_retr_pct": 0.4,
+      "stage2_max_wait_sec": 1800,
+      "respect_manual_hold_only": true,
+      "stage1_fraction": 0.5,
+      "max_attempts": 99
+    },
+    "vwap_fill_cfg": {
+      "enabled": false,
+      "chase_cap_pct": 0.3,
+      "quote_max_age_ms": 3000,
+      "price_mode": "ask1"
+    },
+    "signal_heat_cfg": {
+      "enabled": false,
+      "ttl_sec": 300,
+      "max_codes": 20,
+      "max_attempts_per_round": 3,
+      "retry_cooldown_sec": 30,
+      "max_gen_gap": 1
+    }
   },
   "strategy_version": "v16-20261111"
 }

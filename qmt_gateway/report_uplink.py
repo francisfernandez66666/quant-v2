@@ -188,6 +188,11 @@ PROTECTIVE_DIAG_MARKERS = ("PROTECTIVE_COST v=1 ", "PROTECTIVE_WATERLINE v=1 ", 
 PROTECTIVE_DIAG_TAIL_WINDOW = 256 * 1024
 PROTECTIVE_DIAG_CURSOR_NAME = "protective_diag_log_state.json"
 PROTECTIVE_DIAG_MAX_ROWS = 32; PROTECTIVE_DIAG_MAX_BYTES = 8192
+# SIGNAL-HEAT (2026-12-31): cursor-only read-model lines (never touches ledger/outbox).
+SIGNAL_HEAT_TYPE = "signal_heat"; SIGNAL_HEAT_MARK = "SIGNAL_HEAT v=1 "
+SIGNAL_HEAT_TAIL_WINDOW = 256 * 1024
+SIGNAL_HEAT_CURSOR_NAME = "signal_heat_log_state.json"
+SIGNAL_HEAT_MAX_ROWS = 32; SIGNAL_HEAT_MAX_BYTES = 8192; SIGNAL_HEAT_MAX_CHARS = 512
 # MINUTE-K-BOX (2026-12-22): admin-box 1m->5m upload events. Independent cursor and outbox files; never mixed into uplink_state.json / sell_obs cursor.
 MINUTE_BARS_TYPE = "minute_bars"; MINUTE_BARS_MARK = "MINUTE_BARS "
 MINUTE_BARS_TAIL_WINDOW = 256 * 1024; MINUTE_BARS_CURSOR_NAME = "minute_bars_log_state.json"
@@ -661,6 +666,10 @@ class ReportUplink:
         self._protective_diag_target = None
         self.protective_diag_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0, "updated_at": 0.0}
         self._load_protective_diag_cursor()
+        self.signal_heat_cursor_path = os.path.join(state_dir, SIGNAL_HEAT_CURSOR_NAME)
+        self._signal_heat_target = None
+        self.signal_heat_cursor = {"log_path": "", "log_mtime_ns": 0, "offset": 0,
+                                   "updated_at": 0.0}
         # MINUTE-K-BOX: independent cursor/outbox; never in uplink_state.json.
         self.minute_bars_cursor_path = os.path.join(state_dir, MINUTE_BARS_CURSOR_NAME)
         self.minute_bars_outbox_path = os.path.join(state_dir, MINUTE_BARS_OUTBOX_NAME)
@@ -805,6 +814,61 @@ class ReportUplink:
     def _save_protective_diag_cursor(self):
         """原子写独立游标文件（0600，不含凭据）。"""
         _pdu.save_cursor(self.protective_diag_cursor_path, self.protective_diag_cursor)
+    def _load_signal_heat_cursor(self):
+        self.signal_heat_cursor = _pdu.load_cursor(self.signal_heat_cursor_path)
+    def _save_signal_heat_cursor(self):
+        _pdu.save_cursor(self.signal_heat_cursor_path, self.signal_heat_cursor)
+    def _build_signal_heat_events(self):
+        """增量扫描 SIGNAL_HEAT v=1 只读候选行；cursor-only，不写账本/outbox。"""
+        self._signal_heat_target = None
+        snap = strategy_log_snapshot(self.strategy_file)
+        if not snap:
+            return []
+        path, _mtime = snap
+        cursor = self.signal_heat_cursor
+        try:
+            with open(path, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                size, mtime_ns = st.st_size, st.st_mtime_ns
+                start = int(cursor.get("offset") or 0)
+                if (cursor.get("log_path") != path
+                        or mtime_ns < int(cursor.get("log_mtime_ns") or 0)
+                        or size < start):
+                    start = max(0, size - SIGNAL_HEAT_TAIL_WINDOW)
+                fh.seek(start)
+                raw = fh.read()
+        except OSError:
+            return []
+        cut = raw.rfind(b"\n")
+        if cut < 0:
+            return []
+        self._signal_heat_target = {"log_path": path, "log_mtime_ns": mtime_ns,
+                                    "offset": start + cut + 1, "updated_at": self._now_fn()}
+        rows = []
+        for bline in raw[:cut + 1].split(b"\n"):
+            text = bline.decode("latin-1").rstrip("\r")
+            idx = text.find(SIGNAL_HEAT_MARK)
+            if idx < 0:
+                continue
+            body = text[idx:]
+            if len(body) > SIGNAL_HEAT_MAX_CHARS:
+                continue
+            if any(ord(ch) < 0x20 or ord(ch) > 0x7e for ch in body):
+                continue
+            rows.append(body)
+        if not rows:
+            return []
+        rows = rows[-SIGNAL_HEAT_MAX_ROWS:]
+        payload = "\n".join(rows)
+        if len(payload.encode("ascii", "replace")) > SIGNAL_HEAT_MAX_BYTES:
+            return []
+        stamp = _iso_beijing(self._now_fn())
+        day = _day_beijing(self._now_fn())
+        ev = self._base_event(SIGNAL_HEAT_TYPE)
+        ev.update({"day": day, "at": stamp,
+                   "strategy_version": read_version_constant(self.strategy_file) if self.strategy_file else "",
+                   "snapshot": payload})
+        return [ev]
     # ---------------- MINUTE-K-BOX: cursor/outbox (no credentials ever) ----------------
     # 分钟线游标只落独立状态文件，绝不写入 uplink_state.json（既有契约逐键钉死）。
     def _load_minute_bars_cursor(self):
@@ -1554,6 +1618,8 @@ class ReportUplink:
         # PROTECTIVE-WATERLINE: T8 includes by default; T10 explicit --types only.
         if not types or PROTECTIVE_DIAG_TYPE in types:
             events.extend(self._build_protective_diag_events())
+        if not types or SIGNAL_HEAT_TYPE in types:
+            events.extend(self._build_signal_heat_events())
         # MINUTE-K-BOX: T8 includes by default; T10 explicit --types excludes it.
         if keep(MINUTE_BARS_TYPE):
             events.extend(self._build_minute_bars_events())
@@ -2209,7 +2275,8 @@ class ReportUplink:
         sell_obs_target = self._sell_obs_target; self._sell_obs_target = None
         rule_shadow_hits_target = self._rule_shadow_hits_target
         self._rule_shadow_hits_target = None; protective_diag_target = self._protective_diag_target
-        self._protective_diag_target = None; minute_target = self._minute_bars_target
+        self._protective_diag_target = None; signal_heat_target = self._signal_heat_target
+        self._signal_heat_target = None; minute_target = self._minute_bars_target
         self._minute_bars_target = None; minute_lines = self._minute_bars_lines
         self._minute_bars_lines = []
         daily_target, daily_lines = self._daily_bars_target, self._daily_bars_lines
@@ -2348,6 +2415,10 @@ class ReportUplink:
             self.protective_diag_cursor = dict(protective_diag_target)
             try: self._save_protective_diag_cursor()
             except OSError: LOG.warning("[uplink] protective_diag cursor write failed; next run will rescan")
+        if signal_heat_target:
+            self.signal_heat_cursor = dict(signal_heat_target)
+            try: self._save_signal_heat_cursor()
+            except OSError: LOG.warning("[uplink] signal_heat cursor write failed; next run will rescan")
         if minute_target is not None:
             boundary = None
             for ln in minute_lines:

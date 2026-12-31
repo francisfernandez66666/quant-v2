@@ -818,6 +818,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/research/factors", s.authMiddleware(s.handleResearchFactors))
 	// §TQ-RISKMODEL（2026-12-30）账号级只读组合风险日报（仅 caller 当前 uid，不出家庭聚合）
 	s.mux.HandleFunc("GET /api/research/portfolio-risk", s.authMiddleware(s.handleResearchPortfolioRisk))
+	// §CAPITAL-TURNOVER-OBS（2026-12-31）持仓年龄/20 日周转/信号热度只读看板（仅 caller uid）
+	s.mux.HandleFunc("GET /api/positions/capital-health", s.authMiddleware(s.handleCapitalHealth))
 	s.mux.HandleFunc("GET /api/research/candidates", s.permMiddleware(auth.PermResearchApprove, s.handleResearchCandidates))
 	s.mux.HandleFunc("GET /api/research/strategy-survey", s.permMiddleware(auth.PermResearchApprove, s.handleStrategySurvey)) // §STRATEGY-SURVEY-UI
 	// §W10 板块四象限只读读面（观测/评估/影子参数），与候选审批同一权限位。

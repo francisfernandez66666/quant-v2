@@ -45,7 +45,7 @@ import { PriceCell, PctCell } from '../components/priceFormat.jsx' // §C7 行�
 import { adviceSuggestText, adviceSuggestQtyText, adviceFilteredText, adviceRowLabel, tradeLevelSummaryText, signalKindLabel, priceSourceLabel } from '../utils/adviceFormat.js'
 import { canStrict } from '../utils/perm.js'
 // §TQ-BENCHMARK-20261230（P1-7/P2-8/P2-10）：只读扩展 TCA / 组合风险 / OrderIntent 解释票据
-import { ExtendedTCAPanel, PortfolioRiskPanel, OrderIntentPanel } from './PositionsTopquant20261230.jsx'
+import { ExtendedTCAPanel, PortfolioRiskPanel, OrderIntentPanel, CapitalHealthPanel } from './PositionsTopquant20261230.jsx'
 
 /**
  * 持仓管理页面组件
@@ -154,6 +154,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   const [realTrades, setRealTrades] = useState(null)
   // §TQ-RISKMODEL（2026-12-30）：账号级只读组合风险日报（缺报告保持 null，不画 0）
   const [portfolioRisk, setPortfolioRisk] = useState(null)
+  const [capitalHealth, setCapitalHealth] = useState(null)
   // 实盘持仓建议映射（ts_code -> 建议）
   const [realAdvices, setRealAdvices] = useState({})
   // §ADVICE-COMPLETE E：REST 回填那一轮建议的时刻（后端 cached_at）。只用于**显示**"读数截至几点"，
@@ -908,6 +909,16 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
         } catch (e) {
           if (!api.isForbidden(e)) ledger.mark('组合风险日报', e && e.message ? String(e.message) : '请求失败')
         }
+        // §CAPITAL-TURNOVER-OBS：只读资金周转/持仓年龄/信号热度（null 不画 0）
+        try {
+          const ch = await api.fetchCapitalHealth()
+          if (!realGuard.current.isStale(token)) {
+            setCapitalHealth(ch || null)
+            ledger.clear('资金周转观测')
+          }
+        } catch (e) {
+          if (!api.isForbidden(e)) ledger.mark('资金周转观测', e && e.message ? String(e.message) : '请求失败')
+        }
       } catch (e) {
         if (!api.isForbidden(e)) ledger.mark('实盘成交', failMsg(e))
       }
@@ -1030,7 +1041,8 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
   function closeTypeLabel(t) {
     return ({
       take_profit: '止盈', take_profit_clear: '止盈清仓', stop_loss: '止损',
-      trim: '减仓', clear: '清仓', partial: '部分平',
+      trim: '减仓', idle_exit: '低波离场', high_churn: '高换手卖出',
+      clear: '清仓', partial: '部分平',
     })[t] || (t || '—')
   }
   // 买入行状态：保留原有「基准缺失」自洽判据（快照先于成交的错账不许说在持）。
@@ -1925,6 +1937,7 @@ export default function Positions({ showPaperTab = SHOW_PAPER_TAB }) {
               {/* §TQ-BENCHMARK-20261230：三张只读卡片（扩展 TCA / 组合风险日报 / 解释票据） */}
               <ExtendedTCAPanel tca={realTrades?.tca} />
               <PortfolioRiskPanel report={portfolioRisk} />
+              <CapitalHealthPanel report={capitalHealth} />
               {adviceRows.length > 0 && <OrderIntentPanel advice={adviceRows.find((a) => a.order_intent) || adviceRows[0]} />}
             </Card>
           )}

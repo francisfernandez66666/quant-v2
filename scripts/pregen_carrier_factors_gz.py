@@ -9,7 +9,8 @@
 在 gz 上用公开行情把每票的因子**预计算**好，烘进载体 params.precalc，
 盘中 tick 只做实时确认触发——盒内不需要任何历史数据，也不发起任何网络请求。
 
-数据源：云端 box_daily_bars 表（盒端 QMT 前复权日线主源，hithink 仅盒端备份补缺），
+数据源：云端 box_daily_bars 表（盒端 QMT 前复权日线主源；D9 起 baostock 云端回填补缺，
+  历史 hithink 行默认忽略、仅 PREGEN_BOX_DAILY_ALLOW_HITHINK=1 回滚时启用），
   盘前只读 SQLite，不发起任何日线网络请求；trade_date<day 保证止于上一交易日/更早。
 
 输出（BUILD_DIR 内）：qmt_gateway/local_executor_precalc.json
@@ -1471,7 +1472,7 @@ def fetch_lu_boards(day):
     连板数是**当日实时事件数据**（首板=1、2 连板=2…；池外票=未涨停，消费侧
     缺省弃权——外脑同口径）。失败返回 None：涨停池缺源时 limit_board_count
     因子如实 declined，绝不编造（同 fetch 的单票纪律）。hithink 不提供涨停池，
-    东财仅作此一项事件数据源（日线主源仍是 owner 指定的 hithink）。
+    东财仅作此一项事件数据源（日线主源为盒端 QMT 上传 + baostock 云端回填，hithink 不提供涨停池）。
     English: EM limit-up pool -> {code: consecutive-limit count}; None on failure."""
     url = ("https://push2ex.eastmoney.com/getTopicZTPool"
            "?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt"

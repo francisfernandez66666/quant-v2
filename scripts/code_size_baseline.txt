@@ -10,23 +10,24 @@
 # 2026-12-30 §TQ-BENCHMARK + §SELL-TIMING + §BOX-DAILY-BAOSTOCK：只读路由/票据挂载、
 # 时机参数、盒端双层备份与上行分片使 server.go 1181 -> 1183、local_executor.py 4508 -> 4516、
 # qmt_internal_strategy.py 11945 -> 11949、report_uplink.py 2565 -> 2580、Positions.jsx 1979 -> 1992。
-qmt_gateway/qmt_internal_strategy.py 11949
+# 2026-12-31 合并施工批 §481–§489：静态键 53→58、IX 归因、_place 出口授权、idle-exit/vwap-fill/signal-heat、canonical fills/checkpoint、只读看板与 vwap-fill-study 使 qmt_internal_strategy.py 11949→12587、server.go 1183→1185、store_migrate.go 2089→2107、local_executor.py 4516→4521、report_uplink.py 2580→2651、Positions.jsx 1997→2010；按既有口径一次性刷新基线。
+qmt_gateway/qmt_internal_strategy.py 12587
 internal/config/config.go 25
-qmt_gateway/local_executor.py 4516
+qmt_gateway/local_executor.py 4521
 internal/paper/paper.go 10
-internal/server/server.go 1183
+internal/server/server.go 1185
 internal/server/handlers_fix.go 1156
 internal/data/market.go 358
 qmt_gateway/gateway.py 3238
-qmt_gateway/report_uplink.py 2580
+qmt_gateway/report_uplink.py 2651
 internal/store/real_positions.go 719
 web/src/api/index.js 15
 internal/store/store.go 190
-internal/store/store_migrate.go 2089
+internal/store/store_migrate.go 2107
 web/src/pages/Research.jsx 2110
 internal/btreplay/replay.go 877
 internal/engine/intraday_t_live.go 463
-web/src/pages/Positions.jsx 1997
+web/src/pages/Positions.jsx 2010
 qmt_gateway/qmt_bridge_strategy.py 2377
 internal/combat_agent/agent.go 540
 qmt_gateway/rules_t.py 2349

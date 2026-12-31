@@ -121,7 +121,7 @@ type CostBasisDetail struct {
 func replayCostBasisDetailed(q rowQueryer, userID, tsCode string) (CostBasisDetail, error) {
 	var det CostBasisDetail
 	rows, err := q.Query(`SELECT side, price, qty, COALESCE(fee,0), COALESCE(trade_id,'') FROM fills
-		WHERE code = ? AND (user_id = '' OR user_id = ?) ORDER BY traded_at, CAST(trade_id AS INTEGER), id`, tsCode, userID)
+		WHERE code = ? AND (user_id = '' OR user_id = ?) `+CanonicalFillOrder, tsCode, userID)
 	if err != nil {
 		return det, err
 	}

@@ -126,3 +126,42 @@ export function OrderIntentPanel({ advice }) {
     </details>
   )
 }
+
+// §CAPITAL-TURNOVER-OBS（2026-12-31）资金周转/持仓年龄/信号热度只读卡片。
+// 所有缺数保持 null 并渲染「—」，绝不把 NULL 画成 0。
+export function capitalHealthView(report) {
+  const r = report && typeof report === 'object' ? report : {}
+  const ages = Array.isArray(r.holding_ages) ? r.holding_ages : []
+  const validAges = ages
+    .map((a) => ({ code: a?.code || '', sessions: numOrNull(a?.hold_sessions), skip: a?.skip_reason || '' }))
+    .filter((a) => a.sessions !== null)
+  const heat = r.signal_heat && Array.isArray(r.signal_heat.lines) ? r.signal_heat.lines : []
+  return {
+    available: r.available === true,
+    day: r.day || '',
+    turnover20: numOrNull(r.turnover_20_session),
+    turnoverSkip: r.turnover_skip_reason || '',
+    ageRows: validAges,
+    medianAge: validAges.length
+      ? validAges.map((a) => a.sessions).sort((x, y) => x - y)[Math.floor((validAges.length - 1) / 2)]
+      : null,
+    maxAge: validAges.length ? Math.max(...validAges.map((a) => a.sessions)) : null,
+    heatLines: heat.slice(0, 8),
+  }
+}
+
+export function CapitalHealthPanel({ report }) {
+  const v = capitalHealthView(report)
+  return (
+    <div data-testid="positions-capital-health" style={{ fontSize: 12, lineHeight: 1.7, marginTop: 6 }}>
+      <b>资金周转与持仓年龄</b>（只读 · as-of={v.day || '—'}）：
+      20 日周转率 {v.turnover20 === null ? '—' : v.turnover20.toFixed(2)} ·
+      持仓年龄中位数 {v.medianAge === null ? '—' : v.medianAge + '日'} ·
+      最长 {v.maxAge === null ? '—' : v.maxAge + '日'} ·
+      信号热度 {v.heatLines.length ? v.heatLines.length + '条' : '—'}
+      {v.turnover20 === null && v.turnoverSkip ? (
+        <span data-testid="capital-health-unavailable" style={{ color: 'var(--app-muted)' }}>（{v.turnoverSkip}）</span>
+      ) : null}
+    </div>
+  )
+}

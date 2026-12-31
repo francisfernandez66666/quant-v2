@@ -23,6 +23,12 @@ func TestSignalCodesTable(t *testing.T) {
 	if got := SignalCodes["TC"]; got != "做T收盘清" {
 		t.Fatalf("TC recognition value changed: %q", got)
 	}
+	if got := SignalCodes["NS"]; got != "n_shape" {
+		t.Fatalf("NS must map to n_shape (17th), got %q", got)
+	}
+	if got := SignalCodes["IX"]; got != "idle_exit" {
+		t.Fatalf("IX must map to idle_exit (18th), got %q", got)
+	}
 }
 
 // 锁定 T 方向短码映射：买/卖短码与方向一一对应，未知短码不得猜成有效方向。
@@ -98,11 +104,14 @@ func TestRemarkStrategySkipsTShortCodes(t *testing.T) {
 
 func TestSellLegOfShort(t *testing.T) {
 	cases := map[string]string{
-		"TP600519":  "tp",
-		"TPR600519": "tp",
-		"TT600519":  "tt",
-		"SL600519":  "sl",
-		"RD600721":  "rd",
+		"TP600519":    "tp",
+		"TPR600519":   "tp",
+		"TT600519":    "tt",
+		"SL600519":    "sl",
+		"RD600721":    "rd",
+		"IX100000513": "idle_exit",
+		"IX200000513": "idle_exit",
+		"HC600519":    "hc",
 		// 非卖出腿 / 未知一律空。
 		"TB600519":  "",
 		"TS600519":  "",
@@ -122,6 +131,7 @@ func TestSellLegOfShort(t *testing.T) {
 	}
 }
 
+// TestSellFillSignalID 锁定卖出成交归因键：日期取行内成交时刻，坏日期/缺腿一律空串不猜。
 func TestSellFillSignalID(t *testing.T) {
 	if got, want := SellFillSignalID("600519", "tp", "2026-11-23 14:20:00"),
 		"sell:600519:tp:2026-11-23"; got != want {
@@ -134,6 +144,14 @@ func TestSellFillSignalID(t *testing.T) {
 	if got, want := SellFillSignalID("600519.SH", "sl", "2026-12-28 10:01:51"),
 		"sell:600519.SH:sl:2026-12-28"; got != want {
 		t.Fatalf("SellFillSignalID = %q, want %q", got, want)
+	}
+	if got, want := SellFillSignalID("000513.SZ", "idle_exit", "2026-12-31 10:01:51"),
+		"sell:000513.SZ:idle_exit:2026-12-31"; got != want {
+		t.Fatalf("SellFillSignalID idle_exit = %q, want %q", got, want)
+	}
+	if got, want := SellFillSignalID("600519.SH", "hc", "2026-12-31 10:01:51"),
+		"sell:600519.SH:hc:2026-12-31"; got != want {
+		t.Fatalf("SellFillSignalID hc = %q, want %q", got, want)
 	}
 	// 坏日期/缺码/缺腿一律返空。
 	for _, tc := range []struct{ code, leg, at string }{

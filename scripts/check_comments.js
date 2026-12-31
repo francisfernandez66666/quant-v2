@@ -92,6 +92,12 @@ const ASCII_ONLY = new Set([
   // §DAILY-BARS-BOX（2026-12-28）：盒端普通进程跑在 Windows GBK 码页，box_daily_backup.py
   // 正文必须纯 ASCII（中文注释会被撕成 '?'），注释一律英文；仍要求有注释覆盖。
   'qmt_gateway/box_daily_backup.py',
+  // §MERGED-IDLE-EXIT-20261231：新纯决策 helper 与其三份测试内联/贴入同一 ASCII 载体沙箱，
+  // 正文纯 ASCII（注释英文），缺注释同样判红。
+  'qmt_gateway/rules_exec_guard.py',
+  'qmt_gateway/tests/test_ported_sell_line_20261231.py',
+  'qmt_gateway/tests/test_pretrade_single_egress_20261231.py',
+  'qmt_gateway/tests/test_rules_exec_guard_20261231.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。

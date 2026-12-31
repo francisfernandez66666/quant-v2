@@ -195,19 +195,27 @@ class TpProfitProtectArm20261230Test(unittest.TestCase):
 
     # ---- 7. 000007 两笔时刻默认回放 ----------------------------------------
     def test_20261230_default_no_two_orders(self):
-        self.assertEqual(_cn_epoch(9, 56, 43), _cn_epoch(9, 56, 43))
+        # 固定 UTC+8 墙钟回放三笔时刻（不依赖宿主机时区；值由 CN=+08:00 常量算出）。
+        t_0956 = _cn_epoch(9, 56, 43)
+        t_1029 = _cn_epoch(10, 29, 10)
+        t_pm = _cn_epoch(13, 44, 0)
+        self.assertEqual(datetime.fromtimestamp(t_0956, CN).strftime("%H:%M:%S"), "09:56:43")
+        self.assertEqual(datetime.fromtimestamp(t_1029, CN).strftime("%H:%M:%S"), "10:29:10")
         # 09:56 Stage-0：default arm 5.0 不触发。
-        c1 = ctx(last_price=8.03, bid1=8.04, position_qty=1900,
+        c1 = ctx(hhmm="09:56", now_ts=t_0956,
+                 last_price=8.03, bid1=8.04, position_qty=1900,
                  position_cost=8.02, tp_plan_cost=8.02, tp_peak=8.2814,
                  tp_pct=None, tp_stage=0)
         self.assertIsNone(self.mod.rule_take_profit(self.p, c1))
         # 10:29 Stage-1：浮亏 + retr<7% + arm 5.0 → 不触发。
-        c2 = ctx(last_price=8.02, bid1=8.03, position_qty=1000,
+        c2 = ctx(hhmm="10:29", now_ts=t_1029,
+                 last_price=8.02, bid1=8.03, position_qty=1000,
                  position_cost=8.0248, tp_plan_cost=8.02, tp_peak=8.2814,
                  tp_pct=None, tp_stage=1)
         self.assertIsNone(self.mod.rule_take_profit_clear(self.p, c2))
         # 午后回落至 7.81：仍不触发止盈清仓（-4%/-7% 止损腿另测）。
-        c3 = ctx(last_price=7.81, bid1=7.82, position_qty=1000,
+        c3 = ctx(hhmm="13:44", now_ts=t_pm,
+                 last_price=7.81, bid1=7.82, position_qty=1000,
                  position_cost=8.0248, tp_plan_cost=8.02, tp_peak=8.2814,
                  tp_pct=None, tp_stage=1)
         self.assertIsNone(self.mod.rule_take_profit_clear(self.p, c3))

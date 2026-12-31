@@ -19,16 +19,18 @@ import "strings"
 
 // 腿类型（signal_kind）常量：前端按这些值分组/配色，不要用中文名做程序判断。
 const (
-	SignalKindBuyStrategy = "buy_strategy"  // 战略买入/加仓
-	SignalKindSellStop    = "sell_stop"     // 止损
-	SignalKindSellTP      = "sell_tp"       // 止盈（含卖半）
-	SignalKindSellTPClear = "sell_tp_clear" // 止盈清剩余
-	SignalKindSellReduce  = "sell_reduce"   // 减仓
-	SignalKindSellFactor  = "sell_factor"   // 形态/因子战法卖出
-	SignalKindSellLegacy  = "sell_other"    // 认不出腿类的卖出（m8/其它），不冒充
-	SignalKindTBuy        = "t_buy"         // 做 T 买入腿（正 T 首腿 / 反 T 买回）
-	SignalKindTSell       = "t_sell"        // 做 T 卖出腿（反 T 首腿 / 正 T 配对）
-	SignalKindManual      = "manual"        // 人工/无法归因
+	SignalKindBuyStrategy   = "buy_strategy"    // 战略买入/加仓
+	SignalKindSellStop      = "sell_stop"       // 止损
+	SignalKindSellTP        = "sell_tp"         // 止盈（含卖半）
+	SignalKindSellTPClear   = "sell_tp_clear"   // 止盈清剩余
+	SignalKindSellReduce    = "sell_reduce"     // 减仓
+	SignalKindSellIdleExit  = "sell_idle_exit"  // 低波持仓分批离场（IX）
+	SignalKindSellHighChurn = "sell_high_churn" // 高换手自动卖出（HC，§P2-ATTR）
+	SignalKindSellFactor    = "sell_factor"     // 形态/因子战法卖出
+	SignalKindSellLegacy    = "sell_other"      // 认不出腿类的卖出（m8/其它），不冒充
+	SignalKindTBuy          = "t_buy"           // 做 T 买入腿（正 T 首腿 / 反 T 买回）
+	SignalKindTSell         = "t_sell"          // 做 T 卖出腿（反 T 首腿 / 正 T 配对）
+	SignalKindManual        = "manual"          // 人工/无法归因
 )
 
 // 价格来源（signal_price_source）：前端据此标注"这个价是精确的还是按线推的"。
@@ -76,6 +78,10 @@ func SignalKindOf(signalID string) string {
 			return SignalKindSellTPClear
 		case "rd", "reduce", "减仓":
 			return SignalKindSellReduce
+		case "idle_exit", "低波离场":
+			return SignalKindSellIdleExit
+		case "hc", "high_churn", "高换手卖出":
+			return SignalKindSellHighChurn
 		case "m8":
 			return SignalKindSellLegacy
 		default:
@@ -114,6 +120,10 @@ func SignalLegName(kind string) string {
 		return "止盈清仓"
 	case SignalKindSellReduce:
 		return "减仓"
+	case SignalKindSellIdleExit:
+		return "低波离场"
+	case SignalKindSellHighChurn:
+		return "高换手卖出"
 	case SignalKindSellFactor:
 		return "战法卖出"
 	case SignalKindSellLegacy:

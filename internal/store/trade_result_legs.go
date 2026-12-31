@@ -110,6 +110,10 @@ func closeTypeOf(signalKind string, buyFullyClosed bool) string {
 		return "stop_loss"
 	case SignalKindSellReduce:
 		return "trim"
+	case SignalKindSellIdleExit:
+		return "idle_exit"
+	case SignalKindSellHighChurn:
+		return "high_churn"
 	}
 	if buyFullyClosed {
 		return "clear"

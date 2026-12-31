@@ -118,6 +118,42 @@ const (
 	carrierSectorRpsStrong    = 70.0
 	carrierSectorCrowdHot     = 80.0
 	carrierSectorBreadthLine  = 0.5
+
+	// §SEESAW-CORRECT-HOLD-ONLY / §IDLE-EXIT / §VWAP-FILL / §SIGNAL-HEAT（2026-12-31）。
+	// 两项 seesaw 旋钮只用于云端防守标签资格；三枚执行 cfg 出厂全关，逐字节等价旧行为。
+	carrierSeesawDefensiveMinRet5Pct = 0.0
+	carrierSeesawBarsMaxLagDays      = 1
+)
+
+// 三枚执行层 cfg 为出厂静态地图（只读真源，访问器深拷贝防调用方污染）。
+var (
+	carrierIdleExitCfg = map[string]interface{}{
+		"enabled":                  false,
+		"min_hold_days":            5,
+		"amp_lookback_days":        5,
+		"max_daily_amp_pct":        1.0,
+		"high_giveback_pct":        0.2,
+		"max_wait_sec":             1800,
+		"trail_retr_pct":           0.4,
+		"stage2_max_wait_sec":      1800,
+		"respect_manual_hold_only": true,
+		"stage1_fraction":          0.5,
+		"max_attempts":             99,
+	}
+	carrierVwapFillCfg = map[string]interface{}{
+		"enabled":          false,
+		"chase_cap_pct":    0.30,
+		"quote_max_age_ms": 3000,
+		"price_mode":       "ask1",
+	}
+	carrierSignalHeatCfg = map[string]interface{}{
+		"enabled":                false,
+		"ttl_sec":                300,
+		"max_codes":              20,
+		"max_attempts_per_round": 3,
+		"retry_cooldown_sec":     30,
+		"max_gen_gap":            1,
+	}
 )
 
 // CarrierSellConfirmRounds 返回卖出观察窗的确认轮数（连续命中多少轮才放行）。
@@ -996,6 +1032,30 @@ func CarrierSeesawBandPct() float64 { return carrierSeesawBandPct }
 
 // CarrierSeesawSlopeBandPct 跷跷板斜率带（%，用于"正在转向"的判据）。
 func CarrierSeesawSlopeBandPct() float64 { return carrierSeesawSlopeBandPct }
+
+// CarrierSeesawDefensiveMinRet5Pct 防守池 5 日中位数必须严格超过的最小收益（%）。
+func CarrierSeesawDefensiveMinRet5Pct() float64 { return carrierSeesawDefensiveMinRet5Pct }
+
+// CarrierSeesawBarsMaxLagDays 跷跷板 bars_seq 允许的权威交易日滞后上限。
+func CarrierSeesawBarsMaxLagDays() int { return carrierSeesawBarsMaxLagDays }
+
+// cloneCarrierExecCfg 浅拷贝静态执行 cfg 映射（内部值为标量，防调用方污染真源）。
+func cloneCarrierExecCfg(src map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+// CarrierIdleExitCfg 返回低波持仓分批离场的静态 cfg 副本（默认 enabled=false）。
+func CarrierIdleExitCfg() map[string]interface{} { return cloneCarrierExecCfg(carrierIdleExitCfg) }
+
+// CarrierVwapFillCfg 返回 VWAP 有界追价的静态 cfg 副本（默认 enabled=false）。
+func CarrierVwapFillCfg() map[string]interface{} { return cloneCarrierExecCfg(carrierVwapFillCfg) }
+
+// CarrierSignalHeatCfg 返回信号热度补位的静态 cfg 副本（默认 enabled=false）。
+func CarrierSignalHeatCfg() map[string]interface{} { return cloneCarrierExecCfg(carrierSignalHeatCfg) }
 
 // CarrierSectorMinMembers 板块样本下限（少于它则 state=unknown，不参与判定）。
 func CarrierSectorMinMembers() int { return carrierSectorMinMembers }

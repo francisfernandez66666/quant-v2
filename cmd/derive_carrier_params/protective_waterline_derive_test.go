@@ -19,7 +19,7 @@ import (
 	cfg "quant-trading-v2/internal/config"
 )
 
-const fullDerivedKeyCount = 722 // 2026-12-30 §SELL-TIMING D1/D2/D4/D6 新增 3 枚静态键（719→722）
+const fullDerivedKeyCount = 727 // 2026-12-31 §IDLE-EXIT/§VWAP-FILL/§SIGNAL-HEAT/§SEESAW 新增 5 枚静态键（722→727）
 
 // collectAllDerived 按 main() 的顺序跑完全部 collector。
 func collectAllDerived(c *collector) {

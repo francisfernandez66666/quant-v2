@@ -108,7 +108,7 @@ func (d *DB) CheckBookConservation(userID, day string, initialCapital float64) (
 	replayed := map[string]int{}
 	rows, err := d.db.Query(`SELECT code, side, qty FROM fills_effective
 		WHERE (user_id = ? OR user_id = '') AND substr(traded_at,1,10) <= ?
-		ORDER BY traded_at ASC, id ASC`, userID, day)
+		`+CanonicalFillOrder, userID, day)
 	if err != nil {
 		return nil, fmt.Errorf("replay fills: %w", err)
 	}

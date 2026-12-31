@@ -68,6 +68,11 @@ type carrierTPPlanEntry struct {
 	Manual bool `json:"manual"`
 	// OpenPrice 当前建仓段的起点价（止盈 pnl 的分母）；缺失回退 cost_price。
 	OpenPrice float64 `json:"open_price"`
+	// §CAPITAL-TURNOVER-OBS：持仓交易龄唯一真源（权威日历烘焙，缺数不画 0）。
+	IdleHoldSessions     *int   `json:"idle_hold_sessions"`
+	IdleCalendarComplete *bool  `json:"idle_calendar_complete"`
+	IdleCalendarAsOf     string `json:"idle_calendar_asof"`
+	IdleCalendarVersion  string `json:"idle_calendar_version"`
 }
 
 // carrierTPPlanFile 一份运行时烘参的缓存条目：mtime+size 是失效判据（原子写换了 inode，

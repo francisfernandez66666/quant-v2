@@ -167,6 +167,7 @@ GET	/api/paper/t-rounds	前端调用	web/src/api/config.js:275:/api/paper/t-roun
 GET	/api/paper/target	前端调用	web/src/api/config.js:306:/api/paper/target	调用点 fetchPaperTarget()（本行由核对器派生，勿手改）
 GET	/api/paper/trades	前端调用	web/src/api/market.js:485:/api/paper/trades	调用点 fetchPaperTrades()（本行由核对器派生，勿手改）
 PATCH	/api/positions/{code}/flags	前端调用	web/src/api/market.js:198:/api/positions/	调用点 setPositionFlag()（本行由核对器派生，勿手改）
+GET	/api/positions/capital-health	前端调用	web/src/api/market.js:992:/api/positions/capital-health	调用点 fetchCapitalHealth()（本行由核对器派生，勿手改）
 GET	/api/positions/advice	前端调用	web/src/api/market.js:271:/api/positions/advice	调用点 fetchRealAdvice()（本行由核对器派生，勿手改）
 POST	/api/positions/execute	前端调用	web/src/api/market.js:291:/api/positions/execute	调用点 executeRealAction()（本行由核对器派生，勿手改）
 GET	/api/positions/flags	前端调用	web/src/api/market.js:189:/api/positions/flags	调用点 fetchPositionFlags()（本行由核对器派生，勿手改）

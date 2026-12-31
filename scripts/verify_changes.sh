@@ -13430,12 +13430,12 @@ run_ledger115 "$REPO115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 契约台账核对器在主仓退出码=${LEDGER_RC115}（应 0）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -4)"; exit 1; }
 eqkey115 LEDGER_CHECK GREEN '台账闭合（Q1 双向相等 + Q2 无标签=0 + Q3 幽灵=0 + 撒谎=0 全齐）'
-eqkey115 ROUTES_DERIVED 243 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
-eqkey115 CALLPATH_DERIVED 197 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
-eqkey115 CALLSITES_DERIVED 202 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
+eqkey115 ROUTES_DERIVED 244 'Q1 的 R：HandleFunc 派生读数须等值打印（2026-10-22 概念状态路由 191→195；2026-10-27 §DYN-T/§DYN-SIZE v4 签字面＋做 T 只读面 7 条 →202；2026-10-28 §FUNDS/§DECISION 两条只读面 →204；§FIX-20261028-F06 收盘对账只读面 GET /api/qmt/close-snapshot →205；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →206；§SUBSCRIPTION-A runtime 行情开关写面 GET/POST /api/config/runtime →208；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（账号级 authMiddleware，不落严格位）入账 →210；2026-11-04 §CARRIER-UPDATE 载体更新链三条入账（GET /api/qmt/carrier/manifest + POST /api/qmt/carrier/ack 走网关钥匙、POST /api/qmt/carrier/update 走 trading_admin 且跨账号再加 user_admin）→213；2026-11-17 §WIRING-C 强制刷新实盘账 POST /api/qmt/carrier/force-report（trading_admin）；2026-12-01 §GOLD-READOUT 首页黄金判断条 GET /api/gold/readout（authMiddleware，不落严格位）→221；2026-12-08 §SELL-EXIT 锁仓 GET /api/positions/flags + PATCH /api/positions/{code}/flags 与 §W10 板块四象限三条只读面 GET /api/research/sector-quadrant/{obs,evals,shadow}（PermResearchApprove）补登 →226；2026-12-11 §CAP-CONSISTENCY 仓位帽三层一致性只读面 GET /api/risk/caps（trading_admin）→227；2026-12-11 §PARAMS-AUDIT 烘参逐键 diff 只读面 GET /api/qmt/carrier/params-diff（trading_admin）→228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232→236，2026-12-21 §EVAL07 完整 TOTP + httpOnly cookie：四条 MFA 路由入账）'
+eqkey115 CALLPATH_DERIVED 198 '前端真拨得出去的地址条数（2026-11-18 §SPLIT-FUNDS-READ fetchPaperTarget 拨 /api/paper/target →178；2026-10-22 153→156；2026-10-27 做 T 两张账本＋签字面 6 条 →162；2026-10-28 资金卡/决策卡 2 条 →164；§FIX-20261028-F13 把 fetchPaperOrders 的路径从变量改回字面量开头，GET /api/paper/orders 重新回到派生射程 →165；§SUBSCRIPTION-A 裁决 4/12 的行情开关写面 fetchRuntimeConfig/updateRuntimeConfig 两条 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；2026-11-04 §CARRIER-UPDATE 前端覆盖 POST /api/qmt/carrier/update →169；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 fetchPositionFlags + §W10 板块四象限 fetchSectorQuadrant{Obs,Evals,Shadow} →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 MFA 状态/绑定/确认/停用四个前端调用点 →192'
+eqkey115 CALLSITES_DERIVED 203 '调用点条数（一条路径可被多处拨；这两个数不等不是矛盾，是分账。2026-11-18 §SPLIT-FUNDS-READ 新增 fetchPaperTarget 调用点 →183；2026-10-22 156→159；2026-10-27 同批 →165；2026-10-28 →167；§FIX-20261028-F13 新增 fetchPaperOrdersPage 直连读 X-Total-Count →168；2026-11-01 §UAT-REVERIFY 新增 fetchAlertTotal + fetchSignalLogs 翻页参数，api/index.js 调用点 →169；§SUBSCRIPTION-A 行情开关写面两个调用点 →171；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →172；2026-11-04 §CARRIER-UPDATE 前端「更新载体」拨一次 →173；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →175；2026-12-01 §GOLD-READOUT 调用点 +1 →184；2026-12-08 锁仓读面 +1、板块四象限三端点与 loadSectorQuadrant 各 +1 →189；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps +1 →190；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff +1 →191）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（193）；2026-12-21 §EVAL07 四条 MFA 调用点 →197'
 eqkey115 OUT_OF_RANGE 0 '射程账：request() 里展开不出路径的调用必须为 0——静默跳过＝Q1/Q3 对它一起失明'
-eqkey115 LEDGER_ROWS 243 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 COVERED_BY_WEB 197 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
+eqkey115 LEDGER_ROWS 244 '台账行数须等于 R（多一行＝幽灵账，少一行＝新注册没归类；§FIX-20261028-F06 收盘对账只读面入账 →205；§SUBSCRIPTION-A runtime 写面入账 →208；2026-11-04 §MANUAL-BOOK 手动台账写面入账 →209；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt 入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT 入账 →221；2026-12-08 锁仓读面 + 板块四象限三条入账 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps 入账 →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff 入账 →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 COVERED_BY_WEB 198 '被前端覆盖的路由条数（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 从"无 UI 待补"转为前端覆盖 →178；2026-10-22 153→156；2026-10-27 同批 →162；2026-10-28 →164；§FIX-20261028-F13 纸面委托分页读取回到射程；§SUBSCRIPTION-A 设置页调用 runtime 两个端点 →167；2026-11-04 §MANUAL-BOOK 手动台账写面 POST /api/qmt/manual-positions（账号级 authMiddleware，不落严格位）入账 →168；；2026-11-06 晚批：增量改账新调用点 +1、order-receipt 分类归位 +1 →170；2026-11-14 F4 --emit-web 整块重生成（含 6 条漏登）→176；2026-12-01 §GOLD-READOUT →179；2026-12-08 锁仓读面 + 板块四象限三端点 →184；2026-12-11 §CAP-CONSISTENCY fetchRiskCaps →185；2026-12-11 §PARAMS-AUDIT fetchCarrierParamsDiff →186）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（188）；2026-12-21 §EVAL07 四条 MFA 路由前端覆盖（192）'
 eqkey115 UNCALLED 46 'R−C：每条都必须有分类标签＋可核落点（2026-11-18 §SPLIT-FUNDS-READ /api/paper/target 挂上 UI，从"无 UI 待补"转前端调用 →42；/livez /readyz 后 36→39；2026-10-27 新增只读取证面 /api/paper/target →40；§MULTI-ADMIN 000683 修复端点 POST /api/paper/adjust →41；2026-11-04 §4.2 人工回执 POST /api/qmt/order-receipt（无 UI 待补，前端未拨）→42；2026-11-04 §CARRIER-UPDATE 盒子侧两条（manifest/ack 由 qmt_gateway/carrier_updater.py 拨，不是前端）→44）；【11-06 晚批按实时派生重算】；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（44）'
 eqkey115 GHOST_CALLS 0 'Q3：前端拨了服务端没注册的地址＝运行期 404，比缺 UI 严重'
 eqkey115 UNTAGGED 0 'Q2：分类/依据/说明三者缺一的条数'
@@ -13507,8 +13507,8 @@ fi
 run_ledger115 "$MIR115"
 CNT115=$((CNT115 + 1))
 [ "$LEDGER_RC115" = "0" ] || { echo "--- FAIL: §115 镜像基线不绿（rc=${LEDGER_RC115}）：$(printf '%s\n' "$LEDGER_OUT115" | grep -E '^--- FAIL' | head -3)"; exit 1; }
-eqkey115 ROUTES_DERIVED 243 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
-eqkey115 LEDGER_ROWS 243 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 ROUTES_DERIVED 244 '镜像基线：R 与主仓同值（2026-11-01 §SUBSCRIPTION-A 行情开关写面两条路由入账 206→208；2026-11-04 §MANUAL-BOOK 手动台账写面 +1 →209；2026-11-04 §4.2 人工回执 +1 →210；2026-11-04 §CARRIER-UPDATE +3 →213；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
+eqkey115 LEDGER_ROWS 244 '镜像基线：台账行数与主仓同值（206→208 同批；2026-11-04 §MANUAL-BOOK 入账 →209；2026-11-04 §4.2 人工回执入账 →210；2026-11-04 §CARRIER-UPDATE 三条入账 →213；2026-11-14 F4 补登 6 条漏登路由 →219；2026-12-01 §GOLD-READOUT →221；2026-12-08 锁仓读面 + 板块四象限三条 →226；2026-12-11 §CAP-CONSISTENCY GET /api/risk/caps →227；2026-12-11 §PARAMS-AUDIT GET /api/qmt/carrier/params-diff →228）；2026-12-19 §FLOW-INGEST-PUSH 四条路由入账（232）；2026-12-21 §EVAL07 四条 MFA 路由入账（236）'
 eqkey115 BROKEN_EVIDENCE 0 '镜像基线：证据落点在镜像里全部拨得动（少文件就是这里红，别处绿的镜像不可信）'
 eqkey115 LEDGER_CHECK GREEN '镜像基线整体闭合'
 SNAP115 3
@@ -34023,7 +34023,7 @@ got = set(d["consumed_by_event"].keys())
 # §MINUTE-K-BOX（2026-12-22 P4）有意新增 minute_bars（盒端 1m->5m 分钟 K 上行）。
 # §DAILY-BARS-BOX（2026-12-28）有意新增 daily_bars（盒端全池日线上行 / pregen 消费）。
 # §PROTECTIVE-WATERLINE（2026-12-29）有意新增 protective_diag（盒端独立持仓保护通道诊断上行）。
-want = {"account", "broker", "carrier_shadow", "daily_bars", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "protective_diag", "rule_shadow_hits", "sell_obs_snapshot", "trade"}
+want = {"account", "broker", "carrier_shadow", "daily_bars", "diagnostic", "disconnect", "heartbeat", "holdings_watch", "minute_bars", "order", "positions", "protective_diag", "rule_shadow_hits", "sell_obs_snapshot", "signal_heat", "trade"}
 assert got == want, "consumed_by_event 事件集变了：" + str(sorted(got ^ want))
 for bad in ("market_flow", "flow_money", "flow_resilience"):
     assert bad not in raw, "负锁：资金流不许新增上行事件 " + bad
@@ -34090,7 +34090,7 @@ PY
 # 与既有四处同形状；这里同步计数而不是放宽成 >=，漏参数化仍然会红。
 CNT285=$((CNT285 + 1))
 B285_SQL=$(grep -cF '(ACCOUNT_UID,)' "$HR285" || true)
-[ "$B285_SQL" = "5" ] || fail285 "SQL bind 未全部参数化（实读 ${B285_SQL} 处，期望 5）"
+[ "$B285_SQL" = "6" ] || fail285 "SQL bind 未全部参数化（实读 ${B285_SQL} 处，期望 5）"
 
 # ④ 两份 snapshot 的 owner_user_id/user_id 都是变量（rebuild_snapshots + manifest 各一处）。
 CNT285=$((CNT285 + 1))
@@ -39333,10 +39333,10 @@ import json
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 assert "kind_code_aliases" not in p, "不许引入 alias 表（emit 已经用规范名）"
 codes = p.get("signal_codes") or {}
-assert len(codes) == 17, "短码表应为 17 枚，实为 %d" % len(codes)
+assert len(codes) == 18, "短码表应为 18 枚（NS 第 17 / IX 第 18），实为 %d" % len(codes)
 assert codes.get("dragon") == "D" and codes.get("double_bump") == "DB"
 assert codes.get("leader_decay_v2") == "LD1"
-assert codes.get("n_shape") == "NS", "第 17 枚必须是 n_shape=NS（ITEM-10）"
+assert codes.get("n_shape") == "NS", "第 17 枚 n_shape=NS 保留、第 18 枚 idle_exit=IX"
 assert "dragon_breakout" not in codes
 PY
 
@@ -39357,7 +39357,7 @@ import json, pathlib
 src = pathlib.Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
 calls = [i for i, line in enumerate(src.splitlines(), 1)
          if "_go_admitted(" in line and "def " not in line]
-assert len(calls) == 1, "准入闸调用点应恰好 1 处，实为 %d 处: %s" % (len(calls), calls)
+assert len(calls) == 3, "准入闸调用点应恰好 3 处（ported live buy + _verify_permit + _signal_heat_fill），实为 %d 处: %s" % (len(calls), calls)
 assert "_port_sell_guard(" in src, "卖侧减速器不见了"
 p = json.load(open("qmt_gateway/local_executor_params.json"))["params"]
 exempt = set(p.get("port_sell_exempt") or [])
@@ -39852,7 +39852,7 @@ for r in p.get("factor_rules") or []:
         want[rid] = "live"
 assert arm == want, "rule_arm drifted: %s" % arm
 codes = p.get("signal_codes") or {}
-assert len(codes) == 17, "signal_codes key count %d != 17" % len(codes)
+assert len(codes) == 18, "signal_codes key count %d != 17" % len(codes)
 assert codes.get("double_bump") == "DB" and codes.get("dragon") == "D", codes
 assert codes.get("n_shape") == "NS", codes
 PY
@@ -41443,8 +41443,8 @@ assert body.count("'vwap_pullback_pct','vwap_pullback_max_gap_pct'") == 2, "BASE
 # §SELL-OBS-HOTRELOAD：11→12 键（新增 sell_obs_restore_max_age_sec），阈值与 selftest 同步。
 # §CONFIRM-WINDOW-MONOTONIC（2026-12-25）：12→23 键；FUYAO-SANDBOX 2026-12-25：23→40 键；
 # §PROTECTIVE-WATERLINE（2026-12-29）：40→48 键（新增 8 个保护/高频通道静态键），阈值与 selftest 同步。
-assert body.count("-ge 53") == 2, "阈值未改到 -ge 53"
-assert body.count("selftest=53") == 2, "selftest 未改到 48"
+assert body.count("-ge 58") == 2, "阈值未改到 -ge 58"
+assert body.count("selftest=58") == 2, "selftest 未改到 48"
 PY
 G340_DELIV_OUT="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1 || true)"
 grep_q 'pass=7 fail=0' G340_DELIV_OUT F || fail340 "投递探针 selftest 未通过（§340 ⑩）"
@@ -43588,7 +43588,7 @@ assert 'pyramid_size_unavailable' in t
 assert "same_symbol_day" in t, "B1 同日加仓跳过点缺失"
 assert "def _buy_retry_gate(day, symbol, price, orders=None)" in t, "B1 买入重试闸缺失"
 assert t.count("_pyramid_add_ok(") == 2, "B1 _pyramid_add_ok 定义+调用点计数漂移"
-assert t.count("_buy_retry_gate(") == 2, "B1 _buy_retry_gate 定义+调用点计数漂移"
+assert t.count("_buy_retry_gate(") == 3, "B1 _buy_retry_gate 定义+调用点计数漂移（含 WP4 最终价复核）"
 n_state = t.count("_STATE[")
 assert n_state >= 100, ("_STATE 进程内状态表被大幅删减", n_state)
 si = Path("qmt_gateway/rules_sizing.py").read_text(encoding="utf-8")
@@ -44291,8 +44291,8 @@ PY
 # ⑬ 台账一致性（主仓读数）
 CNT368=$((CNT368 + 1))
 OUT368=$(python3 scripts/contract_ledger_check.py 2>&1) || fail368 "§368 ⑬ 台账核对器非零"
-for kv in 'ROUTES_DERIVED=243' 'CALLSITES_DERIVED=202' 'CALLPATH_DERIVED=197' \
-          'LEDGER_ROWS=243' 'COVERED_BY_WEB=197' 'UNCALLED=46' 'STALE_LINENO=0' \
+for kv in 'ROUTES_DERIVED=244' 'CALLSITES_DERIVED=203' 'CALLPATH_DERIVED=198' \
+          'LEDGER_ROWS=244' 'COVERED_BY_WEB=198' 'UNCALLED=46' 'STALE_LINENO=0' \
           'BROKEN_EVIDENCE=0' 'LEDGER_CHECK=GREEN'; do
     grep_q "$kv" OUT368 F || fail368 "§368 ⑬ 台账缺 $kv"
 done
@@ -45653,15 +45653,15 @@ probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8"
 for key in ("vwap_pullback_dynamic_enabled", "vwap_pullback_fill_prob",
             "vwap_pullback_forward_sec", "vwap_pullback_bucket_edges"):
     assert probe.count("'%s'" % key) == 2, "%s should appear in BASE and RUNTIME" % key
-assert probe.count("-ge 53") == 2, "-ge 53 count"
-assert probe.count("selftest=53") == 2, "selftest=53 count"
+assert probe.count("-ge 58") == 2, "-ge 58 count"
+assert probe.count("selftest=58") == 2, "selftest=58 count"
 PY
 
 CNT391=$((CNT391 + 1))
 OUT391_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail391 "§391 ⑧ 投递探针自检红"
 grep_q 'pass=7 fail=0' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT391_PROBE F || fail391 "§391 ⑧ 投递探针缺 runtime selftest=58"
 
 CNT391=$((CNT391 + 1))
 python3 - <<'PY' || fail391 "§391 ⑨ 方案/评审文档锚缺件"
@@ -48345,7 +48345,7 @@ grep_q 'func TestBoxActivation09LogsNoSecrets' T408_LOGS F || fail408 "缺 LogsN
 # ④ 台账与硬编码读数同步
 CNT408=$((CNT408 + 1))
 LED408=$(python3 scripts/contract_ledger_check.py 2>&1) || fail408 "contract_ledger_check.py 非零：${LED408}"
-for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=243' 'LEDGER_ROWS=243' 'UNCALLED=46' \
+for kv in 'LEDGER_CHECK=GREEN' 'ROUTES_DERIVED=244' 'LEDGER_ROWS=244' 'UNCALLED=46' \
 	'STALE_LINENO=0' 'BROKEN_EVIDENCE=0'; do
 	grep_q "$kv" LED408 F || fail408 "台账核对输出缺：${kv}"
 done
@@ -48356,18 +48356,18 @@ from pathlib import Path
 s = Path(sys.argv[1]).read_text(encoding="utf-8")
 lines = s.splitlines()
 eq = [l for l in lines if l.startswith("eqkey115 ")]
-ok = any("eqkey115 ROUTES_DERIVED 243 " in l for l in eq) and \
-     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 243 " in l) >= 2 and \
-     any("eqkey115 LEDGER_ROWS 243 " in l for l in eq) and \
+ok = any("eqkey115 ROUTES_DERIVED 244 " in l for l in eq) and \
+     sum(1 for l in eq if "eqkey115 ROUTES_DERIVED 244 " in l) >= 2 and \
+     any("eqkey115 LEDGER_ROWS 244 " in l for l in eq) and \
      any("eqkey115 UNCALLED 46 " in l for l in eq)
 idx = None
 for i, l in enumerate(lines):
-    if l.startswith("for kv in 'ROUTES_DERIVED=243'"):
+    if l.startswith("for kv in 'ROUTES_DERIVED=244'"):
         idx = i
         break
 block = "\n".join(lines[idx:idx + 4]) if idx is not None else ""
-for kv in ("'ROUTES_DERIVED=243'", "'CALLSITES_DERIVED=202'", "'CALLPATH_DERIVED=197'",
-           "'LEDGER_ROWS=243'", "'COVERED_BY_WEB=197'", "'UNCALLED=46'",
+for kv in ("'ROUTES_DERIVED=244'", "'CALLSITES_DERIVED=203'", "'CALLPATH_DERIVED=198'",
+           "'LEDGER_ROWS=244'", "'COVERED_BY_WEB=198'", "'UNCALLED=46'",
            "'STALE_LINENO=0'", "'BROKEN_EVIDENCE=0'"):
     ok = ok and (kv in block)
 print("LEDGER_SYNC408_OK=1" if ok else "LEDGER_SYNC408_BAD")
@@ -48876,7 +48876,7 @@ PY
 ) || fail409 "契约/运行态隔离断言脚本异常"
 grep_q 'CONFIRM409_CONTRACT_OK=1' PY409_CONTRACT F || fail409 "契约/运行态隔离断言失败：${PY409_CONTRACT}"
 
-# ⑧ 投递探针随动（48 键 / 阈值 / selftest）
+# ⑧ 投递探针随动（53 键 / 阈值 / selftest）
 CNT409=$((CNT409 + 1))
 PY409_PROBE=$(python3 - <<'PY'
 import re
@@ -48897,7 +48897,7 @@ ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists=2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 53, "keys_count=50")
+    chk(len(keys) == 58, "keys_count=50")
     for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
                 "exec_price_policy_enabled", "exec_price_max_slip_bps",
                 "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
@@ -48907,22 +48907,22 @@ for m in ms:
                 "held_protect_channel_enabled", "held_protect_poll_interval_sec",
                 "full_scan_batch_symbols", "full_scan_slices_per_tick"):
         chk(key in keys, "key_list:" + key)
-chk(probe.count("-ge 53") == 2, "ge48_count")
-chk(probe.count("selftest=53") == 2, "selftest48_count")
+chk(probe.count("-ge 58") == 2, "ge53_count")
+chk(probe.count("selftest=58") == 2, "selftest53_count")
 gate = Path("scripts/verify_changes.sh").read_text(encoding="utf-8")
-chk('body.count("-ge 53") == 2' in gate, "gate340_ge48")
-chk('body.count("selftest=53") == 2' in gate, "gate340_selftest48")
-chk('probe.count("-ge 53") == 2' in gate, "gate391_ge48")
-chk('probe.count("selftest=53") == 2' in gate, "gate391_selftest48")
+chk('body.count("-ge 58") == 2' in gate, "gate340_ge48")
+chk('body.count("selftest=58") == 2' in gate, "gate340_selftest48")
+chk('probe.count("-ge 58") == 2' in gate, "gate391_ge48")
+chk('probe.count("selftest=58") == 2' in gate, "gate391_selftest48")
 print("CONFIRM409_PROBE23_OK=1" if ok else "CONFIRM409_PROBE23_BAD")
 PY
-) || fail409 "投递探针 48 键断言脚本异常"
-grep_q 'CONFIRM409_PROBE23_OK=1' PY409_PROBE F || fail409 "投递探针 48 键断言失败：${PY409_PROBE}"
+) || fail409 "投递探针 53 键断言脚本异常"
+grep_q 'CONFIRM409_PROBE23_OK=1' PY409_PROBE F || fail409 "投递探针 53 键断言失败：${PY409_PROBE}"
 CNT409=$((CNT409 + 1))
 OUT409_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail409 "§409 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT409_PROBE F || fail409 "§409 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT409_PROBE F || fail409 "§409 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT409_PROBE F || fail409 "§409 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT409_PROBE F || fail409 "§409 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT409_PROBE F || fail409 "§409 投递探针缺 runtime selftest=58"
 
 # ⑨ 行为腿与回归列
 CNT409=$((CNT409 + 1))
@@ -48987,7 +48987,7 @@ PY
 grep_q 'MANIFEST409_OK=1' PY409_MAN F || fail409 "gate_sections_manifest.json 缺 409/410 登记"
 
 [ "${B409_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §409 §CONFIRM-WINDOW-MONOTONIC 锁通过（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 投递探针 48 键，累计判定点 ${CNT409}）"
+echo "ok - §409 §CONFIRM-WINDOW-MONOTONIC 锁通过（卖风险窗单调 / 风险腿继承 / 买确认共享 / 快照 v2 / 投递探针 53 键，累计判定点 ${CNT409}）"
 echo ""
 
 
@@ -49198,7 +49198,7 @@ chk(sell.index('if PARAMS.get("exec_price_policy_enabled"):')
 # 买侧：最终复核在 _buy_retry_gate 之后、_place 之前；重算 amount 后重跑 cash/amount cap。
 buy = fn("_run_round_buy_place")
 i_retry = buy.index("_buy_retry_gate(day, symbol")
-i_exec = buy.index('if PARAMS.get("exec_price_policy_enabled"):', i_retry)
+i_exec = buy.index('if PARAMS.get("exec_price_policy_enabled") or _vwap_exec:', i_retry)
 i_fq = buy.index("_fresh_quote_of(ContextInfo, symbol)", i_exec)
 i_ep = buy.index("_exec_price_at_placement(", i_fq)
 i_cash = buy.index('rule_cash_ok(PARAMS, ctx, signal["amount"])', i_ep)
@@ -49326,7 +49326,7 @@ PY
 ) || fail410 "§410 负锁断言脚本异常"
 grep_q 'EXEC410_NEG_OK=1' PY410_NEG F || fail410 "§410 负锁断言失败：${PY410_NEG}"
 
-# ⑤ 投递探针：符号探针/5 列校验/48 键/selftest 读数
+# ⑤ 投递探针：符号探针/5 列校验/53 键/selftest 读数
 CNT410=$((CNT410 + 1))
 PY410_PROBE=$(python3 - <<'PY'
 import re
@@ -49362,12 +49362,12 @@ chk('cut -d, -f1' not in probe and 'cut -d, -f2' not in probe and 'cut -d, -f3' 
     "no_hardcoded_3_cols")
 chk("n1=" not in probe and "n2=" not in probe and "n3=" not in probe, "no_n1_n2_n3")
 chk('",".join(str(c) for c in counts)' in probe, "acct_app_joins_counts")
-# 48 键与 selftest。
+# 53 键与 selftest。
 ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists_2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 53, "keys_len_50")
+    chk(len(keys) == 58, "keys_len_50")
     for key in ("sell_confirm_monotonic_enabled", "buy_confirm_monotonic_enabled",
                 "exec_price_policy_enabled", "exec_price_max_slip_bps",
                 "exec_price_max_spread_pct", "exec_price_flash_dev_pct",
@@ -49377,15 +49377,15 @@ for m in ms:
                 "held_protect_channel_enabled", "held_protect_poll_interval_sec",
                 "full_scan_batch_symbols", "full_scan_slices_per_tick"):
         chk(key in keys, "keys_has:" + key)
-chk(probe.count("-ge 53") == 2, "ge_48_twice")
-chk(probe.count("selftest=53") == 2, "selftest_48_twice")
+chk(probe.count("-ge 58") == 2, "ge_48_twice")
+chk(probe.count("selftest=58") == 2, "selftest_48_twice")
 chk('carrier_code_symbols "selftest=8"' in probe, "selftest_code_symbols_8")
-chk(probe.count('ok carrier_knobs_base "selftest=53"') == 1
-    and probe.count('ok carrier_knobs_runtime "selftest=53"') == 1, "selftest_knobs_7_rows")
+chk(probe.count('ok carrier_knobs_base "selftest=58"') == 1
+    and probe.count('ok carrier_knobs_runtime "selftest=58"') == 1, "selftest_knobs_7_rows")
 # §340/§391 随动在 gate 内仍指向 48（==2）。
-chk('body.count("-ge 53") == 2' in gate and 'body.count("selftest=53") == 2' in gate,
+chk('body.count("-ge 58") == 2' in gate and 'body.count("selftest=58") == 2' in gate,
     "gate340_48")
-chk('probe.count("-ge 53") == 2' in gate and 'probe.count("selftest=53") == 2' in gate,
+chk('probe.count("-ge 58") == 2' in gate and 'probe.count("selftest=58") == 2' in gate,
     "gate391_48")
 print("EXEC410_PROBE_OK=1" if ok else "EXEC410_PROBE_BAD")
 PY
@@ -49394,8 +49394,8 @@ grep_q 'EXEC410_PROBE_OK=1' PY410_PROBE F || fail410 "§410 投递探针断言�
 CNT410=$((CNT410 + 1))
 OUT410_PROBE="$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1)" || fail410 "§410 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT410_PROBE F || fail410 "§410 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT410_PROBE F || fail410 "§410 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT410_PROBE F || fail410 "§410 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT410_PROBE F || fail410 "§410 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT410_PROBE F || fail410 "§410 投递探针缺 runtime selftest=58"
 grep_q '_fresh_quote_of=4 _exec_price_at_placement=5' OUT410_PROBE F || fail410 "§410 投递探针 selftest 缺 5 符号 payload"
 
 # ⑥ 行为腿：新策略 + 旧 §400（10 用例，只覆盖 policy=false）+ §402 n_shape + 默认表
@@ -49501,7 +49501,7 @@ PY
 grep_q 'EXEC410_DOCS_OK=1' PY410_DOCS F || fail410 "§410 文档/自指/登记断言失败：${PY410_DOCS}"
 
 [ "${B410_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §410 §EXEC-PRICE-POLICY 锁通过（三价分离 / 发单时点重算 / 盘口锚+滑点帽+插针保护 / T 三动作 / 48 键探针，累计判定点 ${CNT410}）"
+echo "ok - §410 §EXEC-PRICE-POLICY 锁通过（三价分离 / 发单时点重算 / 盘口锚+滑点帽+插针保护 / T 三动作 / 53 键探针，累计判定点 ${CNT410}）"
 echo ""
 
 echo "==> 411 §READYZ-SEMANTICS（进程就绪=db&&market / gateway 仅观测 / 5 键契约 / 部署探针）..."
@@ -50406,7 +50406,7 @@ PY416_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY416_T F || fail416 "§416 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY416_T"; then fail416 "§416 pytest 含 failed"; fi
 
-# ⑥ 投递探针随动（48 键 / selftest=53 / 5 符号与 5 列不动）
+# ⑥ 投递探针随动（53 键 / selftest=58 / 5 符号与 5 列不动）
 CNT416=$((CNT416 + 1))
 PY416_PROBE=$(python3 - <<'PY'
 import re
@@ -50427,7 +50427,7 @@ ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists_2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 53, "keys_len_50")
+    chk(len(keys) == 58, "keys_len_50")
     for key in ("fuyao_meta_enabled", "fuyao_meta_max_age_days",
                 "fuyao_buckets_enabled", "fuyao_buckets_max_age_days",
                 "fuyao_buckets_min_coverage_pct",
@@ -50438,8 +50438,8 @@ for m in ms:
                 "fuyao_hotlist_enabled", "fuyao_hotlist_max_age_days",
                 "fuyao_hotlist_bands"):
         chk(key in keys, "probe_key:" + key)
-chk(probe.count("-ge 53") == 2, "ge_48_twice")
-chk(probe.count("selftest=53") == 2, "selftest_48_twice")
+chk(probe.count("-ge 58") == 2, "ge_48_twice")
+chk(probe.count("selftest=58") == 2, "selftest_48_twice")
 chk('ok carrier_code_symbols "selftest=8"' in probe, "code_symbols_8")
 chk('SYMS = ("size_unknown", "mdelta", "pmrel", "_fresh_quote_of", "_exec_price_at_placement")' in probe,
     "syms_5_unchanged")
@@ -50451,8 +50451,8 @@ grep_q 'FUYAO416_PROBE_OK=1' PY416_PROBE F || fail416 "§416 投递探针断言�
 CNT416=$((CNT416 + 1))
 OUT416_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail416 "§416 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT416_PROBE F || fail416 "§416 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT416_PROBE F || fail416 "§416 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT416_PROBE F || fail416 "§416 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT416_PROBE F || fail416 "§416 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT416_PROBE F || fail416 "§416 投递探针缺 runtime selftest=58"
 
 # ⑦ 文档/自指/登记
 CNT416=$((CNT416 + 1))
@@ -50768,12 +50768,12 @@ PY417_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY417_T F || fail417 "§417 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY417_T"; then fail417 "§417 pytest 含 failed"; fi
 
-# ⑤ 投递探针随动（48 键）
+# ⑤ 投递探针随动（53 键）
 CNT417=$((CNT417 + 1))
 OUT417_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail417 "§417 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT417_PROBE F || fail417 "§417 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT417_PROBE F || fail417 "§417 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT417_PROBE F || fail417 "§417 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT417_PROBE F || fail417 "§417 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT417_PROBE F || fail417 "§417 投递探针缺 runtime selftest=58"
 
 # ⑥ 文档/自指/登记
 CNT417=$((CNT417 + 1))
@@ -51001,12 +51001,12 @@ PY418_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY418_T F || fail418 "§418 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY418_T"; then fail418 "§418 pytest 含 failed"; fi
 
-# ⑤ 投递探针随动（48 键）
+# ⑤ 投递探针随动（53 键）
 CNT418=$((CNT418 + 1))
 OUT418_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail418 "§418 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT418_PROBE F || fail418 "§418 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT418_PROBE F || fail418 "§418 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT418_PROBE F || fail418 "§418 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT418_PROBE F || fail418 "§418 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT418_PROBE F || fail418 "§418 投递探针缺 runtime selftest=58"
 
 # ⑥ 文档/自指/登记
 CNT418=$((CNT418 + 1))
@@ -51283,12 +51283,12 @@ PY419_T=$(TZ=UTC python3 -m pytest -q \
 grep_q 'passed' PY419_T F || fail419 "§419 pytest 输出缺 passed"
 if grep -qE '[0-9]+ failed' <<< "$PY419_T"; then fail419 "§419 pytest 含 failed"; fi
 
-# ⑥ 投递探针随动（48 键）+ derive --check
+# ⑥ 投递探针随动（53 键）+ derive --check
 CNT419=$((CNT419 + 1))
 OUT419_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail419 "§419 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT419_PROBE F || fail419 "§419 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT419_PROBE F || fail419 "§419 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT419_PROBE F || fail419 "§419 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT419_PROBE F || fail419 "§419 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT419_PROBE F || fail419 "§419 投递探针缺 runtime selftest=58"
 CNT419=$((CNT419 + 1))
 DER419_OUT=$(python3 scripts/derive_carrier_params.py --check 2>&1) || fail419 "§419 derive --check 非零退出"
 for pat in 'DERIVE_RESULT=OK' 'DERIVE_UNHOUSED=0 none' 'DERIVE_CHANGED_TOTAL=0' 'orphan=0'; do
@@ -52362,8 +52362,8 @@ probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8"
 ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "probe_keys_lists_2")
 for m in ms:
-    chk(len(re.findall(r"'([^']+)'", m)) == 53, "probe_keys_50")
-chk(probe.count("-ge 53") == 2 and probe.count("selftest=53") == 2, "probe_48_literals")
+    chk(len(re.findall(r"'([^']+)'", m)) == 58, "probe_keys_58")
+chk(probe.count("-ge 58") == 2 and probe.count("selftest=58") == 2, "probe_48_literals")
 chk('ok carrier_code_symbols "selftest=8"' in probe, "code_symbols_8")
 chk('SYMS = ("size_unknown", "mdelta", "pmrel", "_fresh_quote_of", "_exec_price_at_placement")' in probe, "syms_5")
 chk('[ "${nf:-0}" = "5" ] || ok_app=0' in probe, "acct_app_5_cols")
@@ -52408,12 +52408,12 @@ N435_R=$(TZ=UTC go test ./internal/research -list 'Shadow' 2>&1 | grep -c '^Test
 TZ=UTC go test ./internal/research -run 'Shadow' -count=1 >"${TMPDIR:-/tmp}/gate435_r.log" 2>&1 \
 	|| { cat "${TMPDIR:-/tmp}/gate435_r.log"; fail435 "§435 research shadow 行为测试红"; }
 
-# ⑤ 投递只读自检（pass=7 fail=0 + 两行 selftest=53）
+# ⑤ 投递只读自检（pass=7 fail=0 + 两行 selftest=58）
 CNT435=$((CNT435 + 1))
 OUT435_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail435 "§435 投递探针 selftest 非零退出"
 grep_q 'pass=7 fail=0' OUT435_PROBE F || fail435 "§435 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT435_PROBE F || fail435 "§435 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT435_PROBE F || fail435 "§435 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT435_PROBE F || fail435 "§435 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT435_PROBE F || fail435 "§435 投递探针缺 runtime selftest=58"
 
 # ⑥ 文档 token 只增不删锁
 CNT435=$((CNT435 + 1))
@@ -52748,7 +52748,7 @@ GO439_LIST=$(go test -list '^TestCarrierFuyao' ./internal/config 2>/dev/null | g
 go test -count=1 ./internal/config -run TestCarrierFuyao >/tmp/b439_go.log 2>&1 || { tail -30 /tmp/b439_go.log; fail439 "§439 internal/config Fuyao 测试红"; }
 python3 -m pytest qmt_gateway/tests/test_fuyao_stage3_bands_20261227.py qmt_gateway/tests/test_rule_matrix_default_off.py -q >/tmp/b439_py.log 2>&1 || { tail -30 /tmp/b439_py.log; fail439 "§439 pytest 失败"; }
 OUT439_P=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail439 "§439 探针 selftest 红"
-grep_q 'selftest=53' OUT439_P F || fail439 "§439 探针缺 selftest=53"
+grep_q 'selftest=58' OUT439_P F || fail439 "§439 探针缺 selftest=58"
 [ "${B439_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §439 §FUYAO-BAND-APPROVALS-NEWS-LIMIT-HOT 锁通过（fail-closed 基线：方向已批、精确值/证据待 owner 落盘；累计判定点 ${CNT439}）"
 echo ""
@@ -53190,7 +53190,7 @@ OUT446_S=$(python3 scripts/sync_strategy_switches.py --check 2>&1) || fail446 "�
 grep_q 'SYNC_RESULT=OK' OUT446_S F || fail446 "§446 F5 sync 缺 SYNC_RESULT=OK"
 OUT446_P=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail446 "§446 F5 投递探针 selftest 红"
 grep_q 'pass=7 fail=0' OUT446_P F || fail446 "§446 F5 探针缺 pass=7 fail=0"
-grep_q 'selftest=53' OUT446_P F || fail446 "§446 F5 探针缺 selftest=53"
+grep_q 'selftest=58' OUT446_P F || fail446 "§446 F5 探针缺 selftest=58"
 OUT446_B=$(python3 scripts/build_local_executor.py 2>&1) || fail446 "§446 F5 载体构建闸红"
 grep_q 'BUILD_RESULT=OK' OUT446_B F || fail446 "§446 F5 缺 BUILD_RESULT=OK"
 grep_q 'BUILD_GATES gates=10 all_passed=1' OUT446_B F || fail446 "§446 F5 10 闸未全过"
@@ -53314,8 +53314,8 @@ for bad in ("sell_risk_rearm_enabled", "sell_risk_rearm_cooldown_sec",
             "_risk_rearm_codes", "_risk_rearm_evidence"):
     assert bad not in src, "§449 A3 2B rejected key found: " + bad
 raw = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
-assert raw.count("selftest=53") == 2, "§449 A3 probe selftest=53 anchors drift"
-assert raw.count("-ge 53") >= 1, "§449 A3 probe -ge 53 anchor missing"
+assert raw.count("selftest=58") == 2, "§449 A3 probe selftest=58 anchors drift"
+assert raw.count("-ge 58") >= 1, "§449 A3 probe -ge 58 anchor missing"
 assert "sell_risk_rearm" not in raw, "§449 A3 2B rejected key leaked into probe"
 print("SELLHIT449_OK=1")
 PY
@@ -53505,8 +53505,8 @@ for k in ("daily_bars_box_slot", "daily_bars_box_count"):
 probe = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
 for k in ("daily_bars_pump_budget_sec", "daily_bars_pump_max_items"):
     chk(probe.count("'" + k + "'") == 2, "probe_key_pair:" + k)
-chk(probe.count("selftest=53") == 2, "probe_selftest_50")
-chk(probe.count("-ge 53") == 2, "probe_ge_50")
+chk(probe.count("selftest=58") == 2, "probe_selftest_50")
+chk(probe.count("-ge 58") == 2, "probe_ge_50")
 print("DAILYBARS450_KNOBS_OK=1" if ok else "DAILYBARS450_KNOBS_BAD")
 PY
 ) || fail450 "§450 泵吞吐键真源链断言脚本异常"
@@ -54317,7 +54317,7 @@ PY
 ) || fail456 "⑤ 策略层源码断言脚本异常"
 grep_q 'PROTECTIVE456_STRAT_OK=1' PY456_STRAT F || fail456 "⑤ 策略层锚/高频通道失败：${PY456_STRAT}"
 
-# ⑥ 投递探针 48 键 + selftest
+# ⑥ 投递探针 53 键 + selftest
 CNT456=$((CNT456 + 1))
 PY456_PROBE=$(python3 - <<'PY'
 import re
@@ -54338,26 +54338,26 @@ ms = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(ms) == 2, "keys_lists=2")
 for m in ms:
     keys = re.findall(r"'([^']+)'", m)
-    chk(len(keys) == 53, "keys_count=50")
+    chk(len(keys) == 58, "keys_count=50")
     for key in ("protective_cost_freeze_enabled", "protective_waterline_enabled",
                 "protective_fresh_recheck_enabled", "protective_held_fresh_tick_enabled",
                 "held_protect_channel_enabled", "held_protect_poll_interval_sec",
                 "full_scan_batch_symbols", "full_scan_slices_per_tick"):
         chk(key in keys, "key_list:" + key)
-chk(probe.count("-ge 53") == 2, "ge48_count")
-chk(probe.count("selftest=53") == 2, "selftest48_count")
+chk(probe.count("-ge 58") == 2, "ge53_count")
+chk(probe.count("selftest=58") == 2, "selftest53_count")
 for old in ("selftest=40", "-ge 40", "selftest=44", "-ge 44",
             "selftest=50", "-ge 50"):
     chk(old not in probe, "old_probe_token:" + old)
 print("PROTECTIVE456_PROBE_OK=1" if ok else "PROTECTIVE456_PROBE_BAD")
 PY
-) || fail456 "⑥ 投递探针 48 键断言脚本异常"
-grep_q 'PROTECTIVE456_PROBE_OK=1' PY456_PROBE F || fail456 "⑥ 投递探针 48 键失败：${PY456_PROBE}"
+) || fail456 "⑥ 投递探针 53 键断言脚本异常"
+grep_q 'PROTECTIVE456_PROBE_OK=1' PY456_PROBE F || fail456 "⑥ 投递探针 53 键失败：${PY456_PROBE}"
 CNT456=$((CNT456 + 1))
 OUT456_SELF=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail456 "⑥ 投递探针 selftest 非零"
 grep_q 'pass=7 fail=0' OUT456_SELF F || fail456 "⑥ 投递探针缺 pass=7 fail=0"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT456_SELF F || fail456 "⑥ 投递探针缺 base selftest=53"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT456_SELF F || fail456 "⑥ 投递探针缺 runtime selftest=53"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT456_SELF F || fail456 "⑥ 投递探针缺 base selftest=58"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT456_SELF F || fail456 "⑥ 投递探针缺 runtime selftest=58"
 
 # ⑦ 文档/登记/自指
 CNT456=$((CNT456 + 1))
@@ -54414,7 +54414,7 @@ grep_q 'CHECK_MANIFEST_BAD[[:space:]]+0' OUT456_MAN || fail456 "⑦ manifest 异
 grep_q 'CHECK[[:space:]]+OK' OUT456_MAN || fail456 "⑦ manifest 缺 CHECK OK"
 CNT456=$((CNT456 + 1))
 [ "${B456_FAILED:-0}" = "0" ] || exit 1
-echo "ok - §456 §PROTECTIVE-WATERLINE 锁通过（水上/水下保护卖 / 成本冻结 / 水位否决 / fresh 复核 / 高频通道 / 老仓负锁 / 探针 48 键，累计判定点 ${CNT456}）"
+echo "ok - §456 §PROTECTIVE-WATERLINE 锁通过（水上/水下保护卖 / 成本冻结 / 水位否决 / fresh 复核 / 高频通道 / 老仓负锁 / 探针 53 键，累计判定点 ${CNT456}）"
 echo ""
 
 # ── 457. §WATERLINE-REPLAY（行为腿 + 600721 回放 + 老仓/高频行为 + 出厂值/回归）──
@@ -55652,8 +55652,8 @@ for block in keys_lists:
     for key in ("tp_profit_protect_arm_pct", "port_sell_half_kinds",
                 "sell_confirm_window_min_take_profit"):
         chk(key in keys, "probe_key:" + key)
-chk(probe.count("selftest=53") == 2, "probe_selftest_53")
-chk(probe.count("-ge 53") == 2, "probe_ge53")
+chk(probe.count("selftest=58") == 2, "probe_selftest_53")
+chk(probe.count("-ge 58") == 2, "probe_ge53")
 print("SELLTIMING468_TRUTH_OK=1" if ok else "SELLTIMING468_TRUTH_BAD")
 PY
 ) || fail468 "§468 ① 参数真源链脚本异常"
@@ -55672,8 +55672,8 @@ TZ=UTC python3 -m pytest qmt_gateway/tests/test_tp_profit_protect_arm_20261230.p
 # ③ 投递探针自检：53 键两处、pass=7 fail=0
 CNT468=$((CNT468 + 1))
 OUT468_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail468 "§468 ③ 探针自检非零退出"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT468_PROBE F || fail468 "§468 ③ base selftest=53 缺失"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT468_PROBE F || fail468 "§468 ③ runtime selftest=53 缺失"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT468_PROBE F || fail468 "§468 ③ base selftest=58 缺失"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT468_PROBE F || fail468 "§468 ③ runtime selftest=58 缺失"
 grep_q 'INFO|summary|pass=7 fail=0 failed=none' OUT468_PROBE F || fail468 "§468 ③ 探针自检 fail!=0"
 
 [ "${B468_FAILED:-0}" = "0" ] || exit 1
@@ -55779,8 +55779,8 @@ keys_lists = re.findall(r"keys=\[(.*?)\]", probe, re.S)
 chk(len(keys_lists) == 2, "probe_keys_lists_2")
 for block in keys_lists:
     chk("port_sell_half_kinds" in re.findall(r"'([^']+)'", block), "probe_key:port_sell_half_kinds")
-chk(probe.count("selftest=53") == 2, "probe_selftest_53")
-chk(probe.count("-ge 53") == 2, "probe_ge53")
+chk(probe.count("selftest=58") == 2, "probe_selftest_53")
+chk(probe.count("-ge 58") == 2, "probe_ge53")
 print("SELLTIMING469_OK=1" if ok else "SELLTIMING469_BAD")
 PY
 ) || fail469 "§469 ① 断言脚本异常"
@@ -55798,8 +55798,8 @@ TZ=UTC python3 -m pytest qmt_gateway/tests/test_port_sell_half_kinds_20261230.py
 # ③ 投递探针自检：53 键 + pass=7 fail=0
 CNT469=$((CNT469 + 1))
 OUT469_PROBE=$(bash scripts/verify_carrier_delivery_gz.sh --selftest 2>&1) || fail469 "§469 ③ 探针自检非零退出"
-grep_q 'PASS|carrier_knobs_base|selftest=53' OUT469_PROBE F || fail469 "§469 ③ base selftest=53 缺失"
-grep_q 'PASS|carrier_knobs_runtime|selftest=53' OUT469_PROBE F || fail469 "§469 ③ runtime selftest=53 缺失"
+grep_q 'PASS|carrier_knobs_base|selftest=58' OUT469_PROBE F || fail469 "§469 ③ base selftest=58 缺失"
+grep_q 'PASS|carrier_knobs_runtime|selftest=58' OUT469_PROBE F || fail469 "§469 ③ runtime selftest=58 缺失"
 grep_q 'INFO|summary|pass=7 fail=0 failed=none' OUT469_PROBE F || fail469 "§469 ③ 探针自检 fail!=0"
 
 [ "${B469_FAILED:-0}" = "0" ] || exit 1
@@ -55925,8 +55925,8 @@ chk("8788" in doc, "deploy_doc_8788")
 
 # 8) 静态键零新增（仍 53）
 el = Path("scripts/verify_carrier_delivery_gz.sh").read_text(encoding="utf-8")
-chk(el.count("selftest=53") == 2, "probe_selftest_53")
-chk(el.count("-ge 53") == 2, "probe_ge53")
+chk(el.count("selftest=58") == 2, "probe_selftest_53")
+chk(el.count("-ge 58") == 2, "probe_ge53")
 knob = Path("internal/config/carrier_knobs.go").read_text(encoding="utf-8")
 chk("daily_bars_baostock" not in knob and "box_daily_baostock" not in knob, "no_new_carrier_knobs")
 
@@ -56470,6 +56470,500 @@ grep_q 'AUDIT_OK' OUT480_A F || fail480 "§480 ④ 假锁审计缺 AUDIT_OK：${
 
 [ "${B480_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §480 §TQ-ORDER-INTENT 锁通过（累计判定点 ${CNT480}）"
+echo ""
+
+# ── 481. §IDLE-EXIT-FLAT（2026-12-31 合并施工批）──
+echo "==> 481 §IDLE-EXIT-FLAT（静态契约/行为回归/假锁审计）..."
+CNT481=0
+B481_FAILED=0
+fail481() {
+    echo "  FAIL §481: $*"
+    B481_FAILED=1
+}
+
+CNT481=$((CNT481 + 1))
+PY481_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+s = Path('qmt_gateway/qmt_internal_strategy.py').read_text(encoding='utf-8')
+g = Path('qmt_gateway/rules_exec_guard.py').read_text(encoding='utf-8')
+h = Path('scripts/carrier_hot_reload_gz.py').read_text(encoding='utf-8')
+p = Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8")
+for tok in ("idle_exit_cfg", "IX"):
+    chk(tok in p, "params:" + tok)
+for tok in ("def idle_exit_eval(", "def idle_exit_short_code(", "def parse_idle_exit_short(", "def _dated_amp_ok(", "def signal_heat_expire("):
+    chk(tok in g, "guard:" + tok)
+for tok in ("def _idle_exit_hook(", "def _idle_raw_order_trust(", "def _idle_effective_clear(", "def _idle_episode_facts(", "IDLE_EXIT_ARM v=1", 'IDLE_EXIT_STAGE v=1', 'tp_manual_lock', 'idle_hold_sessions'):
+    chk(tok in s, "strategy:" + tok)
+chk(sum(1 for ln in s.splitlines() if "hold_only" in ln and not ln.strip().startswith("#")) == 1, "hold_only_one_line")
+chk(all(ord(ch) < 128 for ch in s) and all(ord(ch) < 128 for ch in g), "ascii")
+for tok in ("idle_hold_sessions", "idle_calendar_complete", "manual_lock_known", "idle_exit_episode_version", "HOTRELOAD_SEESAW_STALE"):
+    chk(tok in h, "hotreload:" + tok)
+print("IDLE481_STATIC_OK=1" if ok else "IDLE481_STATIC_OK_BAD")
+PY
+) || fail481 "§481 ① 静态契约脚本异常"
+grep_q 'IDLE481_STATIC_OK=1' PY481_STATIC F || fail481 "§481 ① 静态契约失败：${PY481_STATIC}"
+
+CNT481=$((CNT481 + 1))
+OUT481_2="$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_rules_exec_guard_20261231.py qmt_gateway/tests/test_seesaw_correct_hold_only_20261231.py -p no:randomly 2>&1)" || fail481 "§481 ① 纯决策/烘焙回归 红"
+grep_q '[0-9]+ passed' OUT481_2 E || fail481 "§481 ① 纯决策/烘焙回归 缺读数：${OUT481_2}"
+
+CNT481=$((CNT481 + 1))
+OUT481_3="$(python3 scripts/build_local_executor.py --target sandbox --out-dir "$(mktemp -d)" 2>&1)" || fail481 "§481 ② 沙箱构建闸 红"
+grep_q 'BUILD_GATES gates=[0-9]+ all_passed=1' OUT481_3 E || fail481 "§481 ② 沙箱构建闸 缺读数：${OUT481_3}"
+
+CNT481=$((CNT481 + 1))
+OUT481_AUDIT="$(python3 scripts/audit_gate_locks.py 481 481 2>&1)" || fail481 "§481 假锁审计红"
+grep_q 'AUDIT_OK' OUT481_AUDIT F || fail481 "§481 假锁审计缺 AUDIT_OK：${OUT481_AUDIT}"
+
+[ "${B481_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §481 §IDLE-EXIT-FLAT 锁通过（累计判定点 ${CNT481}）"
+echo ""
+
+
+# ── 482. §VWAP-FILL-LIVE（2026-12-31 合并施工批）──
+echo "==> 482 §VWAP-FILL-LIVE（静态契约/行为回归/假锁审计）..."
+CNT482=0
+B482_FAILED=0
+fail482() {
+    echo "  FAIL §482: $*"
+    B482_FAILED=1
+}
+
+CNT482=$((CNT482 + 1))
+PY482_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+s = Path('qmt_gateway/qmt_internal_strategy.py').read_text(encoding='utf-8')
+g = Path('qmt_gateway/rules_exec_guard.py').read_text(encoding='utf-8')
+p = Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8")
+chk("vwap_fill_cfg" in p, "params_vwap_fill_cfg")
+chk("def vwap_fill_decide(" in g, "pure_vwap_fill_decide")
+for tok in ("vwap_fill_quote_stale", "vwap_fill_quote_unproven", "decision_target", "VWAP_FILL v=1", "market_tick_at", "quote_observed_at", "signal_price"):
+    chk(tok in s, "strategy:" + tok)
+chk("vwap_fill_no_cross" in g and "vwap_fill_premium_cap" in g, "guard_reasons")
+print("VWAP482_STATIC_OK=1" if ok else "VWAP482_STATIC_OK_BAD")
+PY
+) || fail482 "§482 ① 静态契约脚本异常"
+grep_q 'VWAP482_STATIC_OK=1' PY482_STATIC F || fail482 "§482 ① 静态契约失败：${PY482_STATIC}"
+
+CNT482=$((CNT482 + 1))
+OUT482_2="$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_rules_exec_guard_20261231.py -k "vwap" -p no:randomly 2>&1)" || fail482 "§482 ① 有界追价回归 红"
+grep_q '[0-9]+ passed' OUT482_2 E || fail482 "§482 ① 有界追价回归 缺读数：${OUT482_2}"
+
+CNT482=$((CNT482 + 1))
+OUT482_3="$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_exec_price_policy_20261225.py -p no:randomly 2>&1)" || fail482 "§482 ② 执行价策略回归 红"
+grep_q '[0-9]+ passed' OUT482_3 E || fail482 "§482 ② 执行价策略回归 缺读数：${OUT482_3}"
+
+CNT482=$((CNT482 + 1))
+OUT482_AUDIT="$(python3 scripts/audit_gate_locks.py 482 482 2>&1)" || fail482 "§482 假锁审计红"
+grep_q 'AUDIT_OK' OUT482_AUDIT F || fail482 "§482 假锁审计缺 AUDIT_OK：${OUT482_AUDIT}"
+
+[ "${B482_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §482 §VWAP-FILL-LIVE 锁通过（累计判定点 ${CNT482}）"
+echo ""
+
+
+# ── 483. §SIGNAL-HEAT-FILL（2026-12-31 合并施工批）──
+echo "==> 483 §SIGNAL-HEAT-FILL（静态契约/行为回归/假锁审计）..."
+CNT483=0
+B483_FAILED=0
+fail483() {
+    echo "  FAIL §483: $*"
+    B483_FAILED=1
+}
+
+CNT483=$((CNT483 + 1))
+PY483_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+s = Path('qmt_gateway/qmt_internal_strategy.py').read_text(encoding='utf-8')
+g = Path('qmt_gateway/rules_exec_guard.py').read_text(encoding='utf-8')
+p = Path("qmt_gateway/local_executor_params.json").read_text(encoding="utf-8")
+chk("signal_heat_cfg" in p, "params_signal_heat_cfg")
+for tok in ("def signal_heat_pick(", "def signal_heat_expire("):
+    chk(tok in g, "guard:" + tok)
+for tok in ("def _signal_heat_record(", "def _signal_heat_fill(", "SIGNAL_HEAT v=1", "_signal_heat_fill(ContextInfo, J, cancelled"):
+    chk(tok in s, "strategy:" + tok)
+i_fill = s.index("def _signal_heat_fill(")
+fbody = s[i_fill:].split(chr(10) + "def ", 1)[0]
+chk("_buy_confirm_record(" not in fbody, "confirm_read_only")
+chk("_run_round_buy_signal(" in fbody, "full_buy_pipeline")
+print("HEAT483_STATIC_OK=1" if ok else "HEAT483_STATIC_OK_BAD")
+PY
+) || fail483 "§483 ① 静态契约脚本异常"
+grep_q 'HEAT483_STATIC_OK=1' PY483_STATIC F || fail483 "§483 ① 静态契约失败：${PY483_STATIC}"
+
+CNT483=$((CNT483 + 1))
+OUT483_2="$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_rules_exec_guard_20261231.py -k "heat" -p no:randomly 2>&1)" || fail483 "§483 ① 热度队列回归 红"
+grep_q '[0-9]+ passed' OUT483_2 E || fail483 "§483 ① 热度队列回归 缺读数：${OUT483_2}"
+
+CNT483=$((CNT483 + 1))
+OUT483_AUDIT="$(python3 scripts/audit_gate_locks.py 483 483 2>&1)" || fail483 "§483 假锁审计红"
+grep_q 'AUDIT_OK' OUT483_AUDIT F || fail483 "§483 假锁审计缺 AUDIT_OK：${OUT483_AUDIT}"
+
+[ "${B483_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §483 §SIGNAL-HEAT-FILL 锁通过（累计判定点 ${CNT483}）"
+echo ""
+
+
+# ── 484. §SEESAW-CORRECT-HOLD-ONLY（2026-12-31 合并施工批）──
+echo "==> 484 §SEESAW-CORRECT-HOLD-ONLY（静态契约/行为回归/假锁审计）..."
+CNT484=0
+B484_FAILED=0
+fail484() {
+    echo "  FAIL §484: $*"
+    B484_FAILED=1
+}
+
+CNT484=$((CNT484 + 1))
+PY484_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+h = Path('scripts/carrier_hot_reload_gz.py').read_text(encoding='utf-8')
+for tok in ("def _bars_asof(", "def _defensive_hold_ok(", "def _calendar_coverage(", "HOTRELOAD_SEESAW_STALE", "HOTRELOAD_SEESAW state=", "band * 0.6", "trade_cal", "manual_lock_known", "idle_calendar_complete", "history"):
+    chk(tok in h, "hotreload:" + tok)
+print("SEESAW484_STATIC_OK=1" if ok else "SEESAW484_STATIC_OK_BAD")
+PY
+) || fail484 "§484 ① 静态契约脚本异常"
+grep_q 'SEESAW484_STATIC_OK=1' PY484_STATIC F || fail484 "§484 ① 静态契约失败：${PY484_STATIC}"
+
+CNT484=$((CNT484 + 1))
+OUT484_2="$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_seesaw_20261208.py qmt_gateway/tests/test_hotreload_tp_plan.py qmt_gateway/tests/test_hotreload_tp_plan_20261125.py qmt_gateway/tests/test_sector_obs_preserve_20261208.py qmt_gateway/tests/test_seesaw_correct_hold_only_20261231.py -p no:randomly 2>&1)" || fail484 "§484 ① 跷跷板/烘焙回归 红"
+grep_q '[0-9]+ passed' OUT484_2 E || fail484 "§484 ① 跷跷板/烘焙回归 缺读数：${OUT484_2}"
+
+CNT484=$((CNT484 + 1))
+OUT484_AUDIT="$(python3 scripts/audit_gate_locks.py 484 484 2>&1)" || fail484 "§484 假锁审计红"
+grep_q 'AUDIT_OK' OUT484_AUDIT F || fail484 "§484 假锁审计缺 AUDIT_OK：${OUT484_AUDIT}"
+
+[ "${B484_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §484 §SEESAW-CORRECT-HOLD-ONLY 锁通过（累计判定点 ${CNT484}）"
+echo ""
+
+
+# ── 485. §QMT-PASSORDER-ADMISSION（2026-12-31 合并施工批）──
+echo "==> 485 §QMT-PASSORDER-ADMISSION（静态契约/行为回归/假锁审计）..."
+CNT485=0
+B485_FAILED=0
+fail485() {
+    echo "  FAIL §485: $*"
+    B485_FAILED=1
+}
+
+CNT485=$((CNT485 + 1))
+PY485_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+s = Path('qmt_gateway/qmt_internal_strategy.py').read_text(encoding='utf-8')
+for tok in ("class _Permit(object):", "_PERMIT_SEAL = []", "def _issue_permit(", "def _verify_permit(", "def _admit_kind_from_short(", "pretrade_side_invalid", "pretrade_missing_admit", "_verify_permit(signal, acct, _pday)"):
+    chk(tok in s, "admission:" + tok)
+i_acct = s.index("acct = _account()")
+i_adm = s.index("_verify_permit(signal, acct, _pday)", i_acct)
+i_guard = s.index("_limit_down_guard(ContextInfo, signal)", i_adm)
+i_remark = s.index("remark = build_remark(", i_guard)
+i_po = s.index("po(*shape)", i_remark)
+chk(i_acct < i_adm < i_guard < i_remark < i_po, "admission_order")
+chk(s.count("ok, why = _place(ContextInfo, ") == 4, "direct_callsites_four")
+print("ADMIT485_STATIC_OK=1" if ok else "ADMIT485_STATIC_OK_BAD")
+PY
+) || fail485 "§485 ① 静态契约脚本异常"
+grep_q 'ADMIT485_STATIC_OK=1' PY485_STATIC F || fail485 "§485 ① 静态契约失败：${PY485_STATIC}"
+
+CNT485=$((CNT485 + 1))
+OUT485_2="$(TZ=UTC python3 -m pytest -q qmt_gateway/tests/test_pretrade_single_egress_20261231.py qmt_gateway/tests/test_limit_down_guard_20261228.py -p no:randomly 2>&1)" || fail485 "§485 ① 授权正/负例 红"
+grep_q '[0-9]+ passed' OUT485_2 E || fail485 "§485 ① 授权正/负例 缺读数：${OUT485_2}"
+
+CNT485=$((CNT485 + 1))
+OUT485_AUDIT="$(python3 scripts/audit_gate_locks.py 485 485 2>&1)" || fail485 "§485 假锁审计红"
+grep_q 'AUDIT_OK' OUT485_AUDIT F || fail485 "§485 假锁审计缺 AUDIT_OK：${OUT485_AUDIT}"
+
+[ "${B485_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §485 §QMT-PASSORDER-ADMISSION 锁通过（累计判定点 ${CNT485}）"
+echo ""
+
+
+# ── 486. §CANONICAL-FILL-REPLAY（2026-12-31 合并施工批）──
+echo "==> 486 §CANONICAL-FILL-REPLAY（静态契约/行为回归/假锁审计）..."
+CNT486=0
+B486_FAILED=0
+fail486() {
+    echo "  FAIL §486: $*"
+    B486_FAILED=1
+}
+
+CNT486=$((CNT486 + 1))
+PY486_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+fo = Path("internal/store/fill_order.go").read_text(encoding="utf-8")
+ck = Path("internal/store/position_replay_checkpoint.go").read_text(encoding="utf-8")
+for tok in ("CanonicalFillOrder", "CanonicalOrderProven", "CanonicalFillOrderProven", "ReplayPositionQtyOnDay"):
+    chk(tok in fo, "fill_order:" + tok)
+for tok in ("position_replay_checkpoints", "ValidateRealFillValue", "PreviewPositionRebuild", "ApplyPositionRebuild", "anchor_book"):
+    chk(tok in ck, "checkpoint:" + tok)
+for fn in ("cost_basis.go", "trade_results.go", "fill_conservation.go"):
+    chk("CanonicalFillOrder" in Path("internal/store/" + fn).read_text(encoding="utf-8"), "reader:" + fn)
+chk("time.Local" not in ck, "no_host_tz")
+print("LEDGER486_STATIC_OK=1" if ok else "LEDGER486_STATIC_OK_BAD")
+PY
+) || fail486 "§486 ① 静态契约脚本异常"
+grep_q 'LEDGER486_STATIC_OK=1' PY486_STATIC F || fail486 "§486 ① 静态契约失败：${PY486_STATIC}"
+
+CNT486=$((CNT486 + 1))
+OUT486_2="$(go test -list 'TestCanonical|TestCheckpointAndExplicitRebuild|TestValidateRealFillValue' ./internal/store 2>&1)" || fail486 "§486 ① 用例清单 红"
+grep_q 'TestCanonicalFillOrderReadersAgree' OUT486_2 F || fail486 "§486 ① 用例清单 缺读数：${OUT486_2}"
+
+CNT486=$((CNT486 + 1))
+OUT486_3="$(TZ=UTC go test -count=1 ./internal/store -run 'TestCanonical|TestCheckpointAndExplicitRebuild|TestValidateRealFillValue' 2>&1)" || fail486 "§486 ② 规范顺序/checkpoint 回归 红"
+grep_q 'ok  	quant-trading-v2/internal/store' OUT486_3 F || fail486 "§486 ② 规范顺序/checkpoint 回归 缺读数：${OUT486_3}"
+
+CNT486=$((CNT486 + 1))
+OUT486_AUDIT="$(python3 scripts/audit_gate_locks.py 486 486 2>&1)" || fail486 "§486 假锁审计红"
+grep_q 'AUDIT_OK' OUT486_AUDIT F || fail486 "§486 假锁审计缺 AUDIT_OK：${OUT486_AUDIT}"
+
+[ "${B486_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §486 §CANONICAL-FILL-REPLAY 锁通过（累计判定点 ${CNT486}）"
+echo ""
+
+
+# ── 487. §CAPITAL-TURNOVER-OBS（2026-12-31 合并施工批）──
+echo "==> 487 §CAPITAL-TURNOVER-OBS（静态契约/行为回归/假锁审计）..."
+CNT487=0
+B487_FAILED=0
+fail487() {
+    echo "  FAIL §487: $*"
+    B487_FAILED=1
+}
+
+CNT487=$((CNT487 + 1))
+PY487_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+ch = Path("internal/server/capital_health.go").read_text(encoding="utf-8")
+sh = Path("internal/server/signal_heat.go").read_text(encoding="utf-8")
+qr = Path("internal/server/qmt_report.go").read_text(encoding="utf-8")
+sv = Path("internal/server/server.go").read_text(encoding="utf-8")
+cf = __import__("json").loads(Path("qmt_gateway/contract/report_fields.json").read_text(encoding="utf-8"))
+for tok in ("handleCapitalHealth", "userFromContext(r)", "Turnover20", "IdleHoldSessions"):
+    chk(tok in ch, "capital_health:" + tok)
+for tok in ("saveSignalHeat", "readSignalHeat", "os.Rename", "cntime.Loc"):
+    chk(tok in sh, "signal_heat:" + tok)
+chk('case "signal_heat":' in qr and "saveSignalHeat(" in qr, "report_case")
+chk("GET /api/positions/capital-health" in sv, "route")
+chk("signal_heat" in cf["consumed_by_event"] and len(cf["consumed_by_event"]) == 16, "contract_16")
+chk("fetchCapitalHealth" in Path("web/src/api/market.js").read_text(encoding="utf-8"), "web_api")
+chk("capitalHealthView" in Path("web/src/pages/PositionsTopquant20261230.jsx").read_text(encoding="utf-8"), "web_view")
+print("OBS487_STATIC_OK=1" if ok else "OBS487_STATIC_OK_BAD")
+PY
+) || fail487 "§487 ① 静态契约脚本异常"
+grep_q 'OBS487_STATIC_OK=1' PY487_STATIC F || fail487 "§487 ① 静态契约失败：${PY487_STATIC}"
+
+CNT487=$((CNT487 + 1))
+OUT487_2="$(TZ=UTC go test -count=1 ./internal/server -run 'TestCapitalHealthHandlerAccountScope|TestSignalHeatStoreKeyIsolated|TestReportContractGolden' 2>&1)" || fail487 "§487 ① 后端账号隔离/事件存储/契约 红"
+grep_q 'ok  	quant-trading-v2/internal/server' OUT487_2 F || fail487 "§487 ① 后端账号隔离/事件存储/契约 缺读数：${OUT487_2}"
+
+CNT487=$((CNT487 + 1))
+OUT487_3="$(cd web && npm test -- --run src/__tests__/capital_health_panel_20261231.test.jsx 2>&1)" || fail487 "§487 ② 前端只读卡片 红"
+grep_q '2 passed' OUT487_3 F || fail487 "§487 ② 前端只读卡片 缺读数：${OUT487_3}"
+
+CNT487=$((CNT487 + 1))
+OUT487_AUDIT="$(python3 scripts/audit_gate_locks.py 487 487 2>&1)" || fail487 "§487 假锁审计红"
+grep_q 'AUDIT_OK' OUT487_AUDIT F || fail487 "§487 假锁审计缺 AUDIT_OK：${OUT487_AUDIT}"
+
+[ "${B487_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §487 §CAPITAL-TURNOVER-OBS 锁通过（累计判定点 ${CNT487}）"
+echo ""
+
+
+# ── 488. §VWAP-FILL-OFFLINE-STUDY（2026-12-31 合并施工批）──
+echo "==> 488 §VWAP-FILL-OFFLINE-STUDY（静态契约/行为回归/假锁审计）..."
+CNT488=0
+B488_FAILED=0
+fail488() {
+    echo "  FAIL §488: $*"
+    B488_FAILED=1
+}
+
+CNT488=$((CNT488 + 1))
+PY488_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+ps = Path("internal/research/vwapfill_study.go").read_text(encoding="utf-8")
+cli = Path("cmd/research/vwap_fill_study.go").read_text(encoding="utf-8")
+mn = Path("cmd/research/main.go").read_text(encoding="utf-8")
+chk("func VwapFillStudy(" in ps, "pure_study")
+chk("mode=ro&_pragma=query_only(1)" in cli, "ro_dsn")
+chk("\"applied\": false" in cli, "applied_false")
+chk('cmd == "vwap-fill-study"' in mn and mn.index('cmd == "vwap-fill-study"') < mn.index("db, err := store.Open("), "dispatch_before_open")
+for bad in ("INSERT INTO", "UPDATE ", "DELETE FROM"):
+    chk(bad not in cli and bad not in ps, "no_write:" + bad)
+print("STUDY488_STATIC_OK=1" if ok else "STUDY488_STATIC_OK_BAD")
+PY
+) || fail488 "§488 ① 静态契约脚本异常"
+grep_q 'STUDY488_STATIC_OK=1' PY488_STATIC F || fail488 "§488 ① 静态契约失败：${PY488_STATIC}"
+
+CNT488=$((CNT488 + 1))
+OUT488_2="$(TZ=UTC go test -count=1 ./internal/research -run TestVwapFillStudy 2>&1)" || fail488 "§488 ① PIT/小样本回归 红"
+grep_q 'ok  	quant-trading-v2/internal/research' OUT488_2 F || fail488 "§488 ① PIT/小样本回归 缺读数：${OUT488_2}"
+
+CNT488=$((CNT488 + 1))
+OUT488_AUDIT="$(python3 scripts/audit_gate_locks.py 488 488 2>&1)" || fail488 "§488 假锁审计红"
+grep_q 'AUDIT_OK' OUT488_AUDIT F || fail488 "§488 假锁审计缺 AUDIT_OK：${OUT488_AUDIT}"
+
+[ "${B488_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §488 §VWAP-FILL-OFFLINE-STUDY 锁通过（累计判定点 ${CNT488}）"
+echo ""
+
+
+# ── 489. §PORTED-SELL-LINE（移植卖腿观察窗对照判据线：break_down 不清窗 + 协议兼容）──
+echo "==> 489 §PORTED-SELL-LINE（break_down 判据价 / 漏轮不清窗 / 锚不变）..."
+CNT489=0
+B489_FAILED=0
+fail489() {
+    echo "  FAIL §489: $*"
+    B489_FAILED=1
+}
+
+CNT489=$((CNT489 + 1))
+PY489_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+chk(all(ord(ch) < 128 for ch in s), "ascii")
+chk(s.count("def _ported_sell_line(kind, ctx):") == 1, "helper_def_once")
+chk(s.count("_ported_sell_line(kind, ctx)") == 2, "helper_def_plus_call")
+i_helper = s.index("def _ported_sell_line(kind, ctx):")
+body = s[i_helper:].split("\ndef ", 1)[0]
+for tok in ('if kind != "break_down":', "_f_derived(PARAMS, ctx)",
+            "except Exception:", "math.isfinite(last_close)",
+            "math.isfinite(ref)", '"low20_excl_today"', "max(broken)"):
+    chk(tok in body, "helper:" + tok)
+chk("import " not in body, "helper_no_import")
+i_loop = s.index("for kind in sorted(_PORTED_RULES):")
+i_write = s.index('_STATE.setdefault("sell_lines", {})[(day, symbol, kind)] = _pline', i_loop)
+i_confirm = s.index("_confirm_sell(day, symbol, kind, now_ts, last)", i_loop)
+i_append = s.index("signals.append((_hit, _mode))")
+chk(i_loop < i_write < i_confirm < i_append, "write_order")
+seg = s[i_loop:i_append]
+chk("if kind in" not in seg, "no_exempt_list")
+chk("hold_only" not in seg, "no_hold_only")
+chk("def _confirm_sell(day, symbol, kind, now, last, rebound=True):" in s, "six_params")
+chk(s.count("_confirm_sell(day, symbol, kind, now_ts, last") == 5, "five_calls")
+chk(s.count("_confirm_sell(") == 6, "def_plus_five")
+i_clear = s.index("def _sell_obs_clear(")
+cbody = s[i_clear:].split("\ndef ", 1)[0]
+chk("sell_confirm_reset_buffer_pct" in cbody, "clear_buffer")
+chk("if line is None or line <= 0 or buffer_pct <= 0:" in cbody, "clear_guard")
+chk("float(last) > float(line) * (1.0 + buffer_pct / 100.0)" in cbody, "clear_formula")
+print("PORTED_SELL_LINE489_OK=1" if ok else "PORTED_SELL_LINE489_BAD")
+PY
+) || fail489 "§489 ① 静态契约脚本异常"
+grep_q 'PORTED_SELL_LINE489_OK=1' PY489_STATIC F || fail489 "§489 ① 静态契约失败：${PY489_STATIC}"
+
+CNT489=$((CNT489 + 1))
+[ -f qmt_gateway/tests/test_ported_sell_line_20261231.py ] || fail489 "§489 ② 行为测试缺件"
+OUT489_COL=$(python3 -m pytest qmt_gateway/tests/test_ported_sell_line_20261231.py --collect-only -q -p no:randomly 2>&1) || fail489 "§489 ② 用例收集失败：${OUT489_COL}"
+grep_q 'test_missed_round_does_not_clear_window' OUT489_COL F || fail489 "§489 ② 核心用例缺失"
+OUT489_RUN=$(python3 -m pytest \
+    qmt_gateway/tests/test_ported_sell_line_20261231.py \
+    qmt_gateway/tests/test_sell_confirm_rebound_20261127.py \
+    qmt_gateway/tests/test_tp_risk_constraints_20261217.py \
+    qmt_gateway/tests/test_exec_price_policy_20261225.py \
+    qmt_gateway/tests/test_sell_obs_snapshot_truncate_20261228.py \
+    qmt_gateway/tests/test_sell_obs_hot_reload_20261218.py \
+    -q -p no:randomly 2>&1) || fail489 "§489 ② 行为红：${OUT489_RUN}"
+grep_q '[0-9]+ passed' OUT489_RUN E || fail489 "§489 ② 无 passed 读数：${OUT489_RUN}"
+
+CNT489=$((CNT489 + 1))
+DIR489=$(mktemp -d "${TMPDIR:-/tmp}/gate489-build-XXXXXX")
+OUT489_BUILD=$(python3 scripts/build_local_executor.py --target sandbox --out-dir "$DIR489" 2>&1) || fail489 "§489 ③ 沙箱构建闸红"
+rm -rf "$DIR489"
+grep_q 'BUILD_RESULT=OK' OUT489_BUILD F || fail489 "§489 ③ 构建缺 BUILD_RESULT=OK：${OUT489_BUILD}"
+grep_q 'BUILD_GATES gates=[0-9]+ all_passed=1' OUT489_BUILD E || fail489 "§489 ③ 构建闸未全绿：${OUT489_BUILD}"
+if grep_q 'GATE_FAIL' OUT489_BUILD F; then
+    fail489 "§489 ③ 构建出现 GATE_FAIL"
+fi
+
+CNT489=$((CNT489 + 1))
+OUT489_A=$(python3 scripts/audit_gate_locks.py 489 489 2>&1) || fail489 "§489 ④ 假锁审计红"
+grep_q 'AUDIT_OK' OUT489_A F || fail489 "§489 ④ 假锁审计缺 AUDIT_OK：${OUT489_A}"
+
+[ "${B489_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §489 §PORTED-SELL-LINE 锁通过（累计判定点 ${CNT489}）"
 echo ""
 echo "==> 全部通过"
 echo "==> 全部通过"

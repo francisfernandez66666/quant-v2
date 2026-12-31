@@ -1193,6 +1193,24 @@ func (d *DB) migrate() error {
 			input_hash TEXT NOT NULL,
 			PRIMARY KEY (trade_date, user_id)
 		)`,
+		// §CANONICAL-FILL-REPLAY 2026-12-31：append-only 持仓回放起点 checkpoint。
+		`CREATE TABLE IF NOT EXISTS position_replay_checkpoints (
+			checkpoint_id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			code TEXT NOT NULL,
+			qty INTEGER NOT NULL,
+			cost_amount REAL NOT NULL,
+			as_of TEXT NOT NULL,
+			broker_source TEXT NOT NULL,
+			account_ref TEXT NOT NULL,
+			trade_watermark TEXT NOT NULL DEFAULT '',
+			coverage_start TEXT NOT NULL DEFAULT '',
+			coverage_end TEXT NOT NULL DEFAULT '',
+			source_hash TEXT NOT NULL DEFAULT '',
+			operator TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'active'
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := d.db.Exec(s); err != nil {

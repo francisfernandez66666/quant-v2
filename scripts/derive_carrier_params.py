@@ -347,6 +347,13 @@ MAPPING = [
     ("seesaw_enabled", ("seesaw_enabled",), None),
     ("seesaw_band_pct", ("seesaw_band_pct",), None),
     ("seesaw_slope_band_pct", ("seesaw_slope_band_pct",), None),
+    # 2026-12-31 合并施工批：两项跷跷板防守资格键 + 三枚默认关执行 cfg，
+    # 全部由 internal/config/carrier_knobs.go 单一真源派生（不进运行态/退役键集）。
+    ("seesaw_defensive_min_ret5_pct", ("seesaw_defensive_min_ret5_pct",), None),
+    ("seesaw_bars_max_lag_days", ("seesaw_bars_max_lag_days",), None),
+    ("idle_exit_cfg", ("idle_exit_cfg",), None),
+    ("vwap_fill_cfg", ("vwap_fill_cfg",), None),
+    ("signal_heat_cfg", ("signal_heat_cfg",), None),
     ("sector_min_members", ("sector_min_members",), None),
     ("sector_rps_strong", ("sector_rps_strong",), None),
     ("sector_crowd_hot", ("sector_crowd_hot",), None),

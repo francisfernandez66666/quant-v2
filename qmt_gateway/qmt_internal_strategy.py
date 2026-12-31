@@ -589,13 +589,25 @@ def _positions():
         symbol = str(_pick(getattr(item, "m_strInstrumentID", None), getattr(item, "stock_code", None)) or "")
         if not symbol:
             continue
+        # [P1-BOX-POSITION-QTY-MISSING / P1-BOX-CAN-USE-MISSING] Explicit
+        # broker zero vs unknown: legacy numeric fields stay for compatibility,
+        # while *_known flags let new execution legs fail closed on missing or
+        # non-finite core quantity fields.
+        raw_qty = _pick(getattr(item, "m_nVolume", None), getattr(item, "volume", None))
+        raw_can = _pick(getattr(item, "m_nCanUseVolume", None),
+                        getattr(item, "can_use_volume", None))
+        qty_val = _to_float(raw_qty, None)
+        can_val = _to_float(raw_can, None)
+        qty_known = (qty_val is not None and math.isfinite(qty_val) and qty_val >= 0.0)
+        can_known = (can_val is not None and math.isfinite(can_val) and can_val >= 0.0)
         out[symbol] = {
-            "qty": _to_float(_pick(getattr(item, "m_nVolume", None), getattr(item, "volume", None)), 0.0),
+            "qty": float(qty_val) if qty_known else 0.0,
             "cost": _to_float(_pick(getattr(item, "m_dOpenPrice", None), getattr(item, "open_price", None)), 0.0),
-            "can_use": _to_float(_pick(getattr(item, "m_nCanUseVolume", None),
-                                       getattr(item, "can_use_volume", None)), 0.0),
+            "can_use": float(can_val) if can_known else 0.0,
             "market_value": _to_float(_pick(getattr(item, "m_dMarketValue", None),
                                             getattr(item, "market_value", None)), 0.0),
+            "qty_known": bool(qty_known),
+            "can_use_known": bool(can_known),
         }
     return out
 def _deals():
@@ -1780,6 +1792,42 @@ def _sell_risk_anchor(day, symbol, kind, now, last):
         except (TypeError, ValueError):
             pass
     return anchor, low
+def _ported_sell_line(kind, ctx):
+    """Criterion price for a ported sell leg's confirmation window.
+
+    break_down fires when the last close is below MA20 and/or the prior
+    20-day low. Return the highest broken reference (or None) so the
+    sell confirmation window keeps its clock instead of clearing on one
+    missed score round. Other ported legs keep the legacy None path.
+    """
+    if kind != "break_down":
+        return None
+    try:
+        derived = _f_derived(PARAMS, ctx)
+    except Exception:
+        return None
+    if not isinstance(derived, dict):
+        return None
+    last_close = derived.get("last_close")
+    ma20 = derived.get("ma20")
+    low20 = derived.get("low20_excl_today")
+    try:
+        last_close = float(last_close)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(last_close) or last_close <= 0.0:
+        return None
+    broken = []
+    for ref in (ma20, low20):
+        try:
+            ref = float(ref)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(ref) and ref > 0.0 and last_close < ref:
+            broken.append(ref)
+    if not broken:
+        return None
+    return max(broken)
 def _confirm_sell(day, symbol, kind, now, last, rebound=True):
     """In-box sell observation window: a trigger must HOLD before it fires.
     CLOUD-BOX-UNIFY ITEM-1 (owner 2026-12-10): the window is now measured in
@@ -4169,7 +4217,17 @@ def _fresh_quote_of(ContextInfo, symbol):
             and bid > 0.0 and ask > 0.0):
         mid = (bid + ask) / 2.0
     return {"bid1": bid, "ask1": ask, "last_price": last,
-            "mid": mid, "at": _now_ts()}
+            "mid": mid, "at": _now_ts(),
+            # [VWAP-FILL / IDLE-EXIT] same-tick evidence: market_tick_at is the
+            # normalized epoch-ms tick time (NOT local observation time), while
+            # quote_observed_at measures local read-to-decision latency.
+            "market_tick_at": _to_float(tick.get("time"), None),
+            "quote_observed_at": _now_ts(),
+            "volume": _to_float(tick.get("volume"), None),
+            "amount": _to_float(tick.get("amount"), None),
+            "high": _to_float(tick.get("high"), None),
+            "low": _to_float(tick.get("low"), None),
+            "prev_close": _to_float(tick.get("prev_close"), None)}
 def _sell_price_refresh(params, snap_price, fresh_price):
     """Return (price, ok, reason, dev_pct).
     fail-closed: unreadable fresh price or missing knob refuses the sell;
@@ -4395,7 +4453,36 @@ def _exec_price_at_placement(params, symbol, side, leg, signal, ctx, fresh):
         passive = (str(params.get("entry_price_mode") or "") == "vwap_pullback"
                    and not leg_txt.startswith("t_") and leg_txt != "t_leg")
         ask_anchor = round(ask + ticks * 0.01, 2)
-        if passive:
+        vcfg = params.get("vwap_fill_cfg") or {}
+        vwap_branch = (passive and vcfg.get("enabled") is True)
+        if vwap_branch:
+            decision_target = _to_float(signal.get("decision_target"), None)
+            tick_at = _to_float(fresh.get("market_tick_at"), None)
+            age_ms = _to_float(vcfg.get("quote_max_age_ms"), None)
+            req_at = _to_float(fresh.get("quote_observed_at"), None)
+            if (decision_target is None or not math.isfinite(decision_target)
+                    or decision_target <= 0.0 or tick_at is None
+                    or not math.isfinite(tick_at) or tick_at <= 0.0
+                    or age_ms is None or not math.isfinite(age_ms) or age_ms <= 0.0
+                    or req_at is None or not math.isfinite(req_at)):
+                return out, False, "vwap_fill_quote_unproven"
+            age = (req_at * 1000.0) - tick_at
+            if age < 0.0 or age > age_ms:
+                return out, False, "vwap_fill_quote_stale"
+            board = {"up_stop": ctxt.get("up_stop"), "down_stop": ctxt.get("down_stop")}
+            vexec, vwhy = vwap_fill_decide(
+                params, out.get("signal_price"), decision_target, fresh, board, vcfg)
+            if vexec is None:
+                _exec_price_log(symbol, side, snap, bid, ask, mid, None, vwhy)
+                return out, False, vwhy
+            exec_px = vexec
+            _log("VWAP_FILL v=1 sym=%s target=%.2f ask1=%.2f exec=%.2f reason=%s"
+                 % (ascii(symbol), decision_target, ask, exec_px, vwhy))
+            if exec_px > mid * (1.0 + slip_ratio):
+                _exec_price_log(symbol, side, snap, bid, ask, mid, None,
+                                "exec_price_above_collar")
+                return out, False, "exec_price_above_collar"
+        elif passive:
             limit = snap
             if limit is None or not math.isfinite(limit) or limit <= 0.0:
                 _exec_price_log(symbol, side, snap, bid, ask, mid, None,
@@ -5034,7 +5121,9 @@ def _precalc_bars(symbol, tick):
                          "low": row[1] / float(scale),
                          "close": row[2] / float(scale),
                          "volume": float(row[3]),
-                         "amount": float(row[4]) if len(row) > 4 else None})
+                         "amount": float(row[4]) if len(row) > 4 else None,
+                         # [IDLE-EXIT] dated closed bar (bars_seq col 6 = YYYYMMDD)
+                         "date": str(row[5])[:8] if len(row) > 5 else None})
         except (TypeError, ValueError, IndexError):
             continue
     if not bars:
@@ -5045,6 +5134,36 @@ def _precalc_bars(symbol, tick):
                      "volume": tick.get("volume"),
                      "amount": tick.get("amount")})
     return bars
+def _idle_dated_bars(symbol):
+    """[IDLE-EXIT] Decode dated closed bars from one single-source bars_seq.
+
+    Uses row[5] (YYYYMMDD) and never mixes local QMT bars with pregen bars
+    (different adjustment bases). Missing/duplicate/out-of-order dates or
+    non-finite OHLC yield [] so idle-exit abstains fail-closed.
+    """
+    seq = ((PARAMS.get("precalc") or {}).get(symbol) or {}).get("bars_seq")
+    if not isinstance(seq, dict):
+        return []
+    rows = seq.get("rows") or []
+    scale = float(seq.get("scale") or 1000.0)
+    if not math.isfinite(scale) or scale <= 0.0:
+        return []
+    out = []
+    prev_day = 0
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            return []
+        try:
+            day = int(str(row[5])[:8])
+            hi, lo, cl = float(row[0]) / scale, float(row[1]) / scale, float(row[2]) / scale
+        except (TypeError, ValueError, IndexError):
+            return []
+        if (day <= prev_day or not math.isfinite(hi) or not math.isfinite(lo)
+                or not math.isfinite(cl) or hi <= 0.0 or lo <= 0.0 or cl <= 0.0 or hi < lo):
+            return []
+        out.append({"date": day, "high": hi, "low": lo, "close": cl})
+        prev_day = day
+    return out
 def _bar_dicts_of(payload, symbol):
     """get_market_data_ex payload -> bar dicts for the rules library.
     Field lists are extracted with the same attribute-or-dict reader as
@@ -6516,12 +6635,12 @@ def _daily_bars_pack(code, day, batch, rows):
         for idx, body in enumerate(chunks)
     ]
 def _daily_bars_pump(ContextInfo, moment):
-    """Low-priority daily-K upload pump (admin only, pure sandbox, never raises).
+    """Low-priority daily-K upload pump (dual-box sharded, pure sandbox, never raises).
     Disabled unless PARAMS['daily_bars_upload_enabled'] is True. Consumes the
     shared daily_bars_need list (basis=front, volume_unit=share), fetches QMT
     1d bars once per selected code per round, emits DAILY_BARS lines only for
     days listed in need, logs DAILY_BARS_FAIL on failure and DAILY_BARS_PUMP
-    at the end of each round so the box-side hithink backup can fill gaps.
+    at the end of each round; cloud baostock backfill fills remaining gaps.
     """
     if PARAMS.get("daily_bars_upload_enabled") is not True:
         return 0
@@ -7684,6 +7803,17 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "tp_peak": tp_peak,
         "tp_stage": tp_stage,
         "tp_manual": bool((tp_plan or {}).get("manual")) if isinstance(tp_plan, dict) else False,
+        # [IDLE-EXIT / SEESAW-CORRECT-HOLD-ONLY] Manual lock from account-level
+        # position_flags baked by cloud; unknown is never folded into False.
+        "tp_manual_lock": bool((tp_plan or {}).get("manual_lock")) if isinstance(tp_plan, dict) else False,
+        "tp_manual_lock_known": ((tp_plan or {}).get("manual_lock_known")
+                                 if isinstance(tp_plan, dict) else None),
+        "idle_hold_sessions": ((tp_plan or {}).get("idle_hold_sessions")
+                               if isinstance(tp_plan, dict) else None),
+        "idle_calendar_complete": ((tp_plan or {}).get("idle_calendar_complete")
+                                   if isinstance(tp_plan, dict) else None),
+        "idle_exit_episode": ((tp_plan or {}).get("idle_exit_episode")
+                              if isinstance(tp_plan, dict) else None),
         # SELL-EXIT-20261208: position health and pool readings (cloud precomputed,
         "sector": ((tp_plan or {}).get("trend") or {}).get("sector"),
         # SECTOR-FACTOR 2026-12-08: a held name has a cloud-baked position trend;
@@ -7705,6 +7835,7 @@ def build_context(ContextInfo, symbol, moment, orders, positions, cash):
         "ops_last_minute": _ops_budget_used(),
         "bars": bars,
         "bars_closed": bars_closed,
+        "idle_dated_bars": _idle_dated_bars(symbol),
         # section HIGH-CHURN-FIX 2026-12-03: True = tail bar is today in-progress bar;
         "last_bar_is_today": last_bar_is_today,
         "ma5": ma5,
@@ -8355,6 +8486,150 @@ def _rule_tag(signal):
     if not digits or not digits.isdigit():
         return ""
     return rule_id
+# -- [QMT-PASSORDER-ADMISSION] (2026-12-31) ------------------------------------
+# _place is the single convergence point of passorder inside this QMT template.
+# Admission is proven by an in-process, one-shot capability token issued ONLY by
+# the trusted internal caller sentinel; a signal carrying a serialized/admit dict
+# can never pass. This guards against wiring mistakes, NOT hostile code running
+# inside the same Python process.
+_PERMIT_SEAL = []
+_PERMIT_CALLER = {
+    "builtin": [],
+    "ported": [],
+    "t_leg": [],
+    "idle_exit": [],
+}
+_BUILTIN_SELL_KINDS = frozenset((
+    "stop_loss", "reduce_position", "take_profit",
+    "take_profit_clear", "take_profit_requote",
+))
+_T_LEG_KINDS = frozenset((
+    "t_buy_first", "t_sell_pair", "t_sell_first", "t_buy_back",
+    "t_close_out", "t_cancel", " buy_first", " sell_first",
+    "close_out", "partial", "cancel", "buy", "sell",
+))
+
+
+class _Permit(object):
+    """One-shot, caller-bound capability consumed by _place before passorder."""
+    __slots__ = ("seal", "scenario", "caller", "day", "acct", "symbol", "side",
+                 "short_code", "kind", "rule_id", "intent", "qty", "price", "used")
+
+
+def _admit_account():
+    """Account proof used by admission wrappers; tolerates minimal test _STATE."""
+    try:
+        return _account() or ""
+    except KeyError:
+        return str(_STATE.get("acct") or "")
+
+
+def _issue_permit(scenario, caller, day, acct, signal, kind="", rule_id="", intent=""):
+    """Issue a one-shot admission token for a trusted internal caller."""
+    if caller is not _PERMIT_CALLER.get(scenario):
+        return None
+    side = signal.get("side")
+    if side not in ("buy", "sell"):
+        return None
+    if not day or not acct or not signal.get("symbol") or not signal.get("short_code"):
+        return None
+    try:
+        qty = int(signal["qty"])
+        price = float(signal["price"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if qty <= 0 or not math.isfinite(price) or price <= 0.0:
+        return None
+    p = _Permit()
+    p.seal = _PERMIT_SEAL
+    p.scenario = scenario
+    p.caller = caller
+    p.day = day
+    p.acct = acct
+    p.symbol = signal["symbol"]
+    p.side = side
+    p.short_code = signal["short_code"]
+    p.kind = str(kind or signal.get("kind") or "")
+    p.rule_id = str(rule_id or signal.get("rule_id") or "")
+    p.intent = str(intent or signal.get("intent") or "")
+    p.qty = qty
+    p.price = price
+    p.used = False
+    signal["_permit"] = p
+    return p
+
+
+def _verify_permit(signal, acct, day):
+    """Verify and consume the caller-bound permit. Returns (ok, reason, scenario)."""
+    if signal.get("side") not in ("buy", "sell"):
+        return False, "pretrade_side_invalid", ""
+    p = signal.get("_permit")
+    if p.__class__ is not _Permit or p.seal is not _PERMIT_SEAL:
+        return False, "pretrade_missing_admit", ""
+    if p.used:
+        return False, "pretrade_permit_reused", ""
+    if p.caller is not _PERMIT_CALLER.get(p.scenario):
+        return False, "pretrade_permit_caller_mismatch", ""
+    try:
+        qty = int(signal["qty"])
+        price = float(signal["price"])
+    except (KeyError, TypeError, ValueError):
+        return False, "pretrade_permit_context_mismatch", ""
+    if (p.day != day or p.acct != acct or p.symbol != signal.get("symbol")
+            or p.side != signal.get("side") or p.short_code != signal.get("short_code")
+            or p.qty != qty or p.price != price):
+        return False, "pretrade_permit_context_mismatch", ""
+    scenario = p.scenario
+    kind = p.kind
+    rule_id = p.rule_id
+    if scenario == "builtin":
+        if p.side == "sell":
+            if kind not in _BUILTIN_SELL_KINDS:
+                return False, "pretrade_builtin_sell_unknown", ""
+        elif "builtin_rules" in PARAMS and not PARAMS.get("builtin_rules"):
+            return False, "pretrade_builtin_buy_unauthorized", ""
+    elif scenario == "ported":
+        if p.side == "buy":
+            if not _go_admitted(kind, rule_id=rule_id):
+                return False, "pretrade_ported_buy_unauthorized", ""
+        elif rule_arm_mode(PARAMS, kind) in ("off", "shadow"):
+            return False, "pretrade_ported_sell_unauthorized", ""
+    elif scenario == "t_leg":
+        if kind not in _T_LEG_KINDS:
+            return False, "pretrade_t_action_unknown", ""
+    elif scenario == "idle_exit":
+        if p.side != "sell" or kind != "idle_exit" or not bool(
+                (PARAMS.get("idle_exit_cfg") or {}).get("enabled")):
+            return False, "pretrade_idle_exit_unauthorized", ""
+    else:
+        return False, "pretrade_scenario_unknown", ""
+    # Consume immediately so the same capability can never be replayed.
+    p.used = True
+    signal.pop("_permit", None)
+    return True, "ok", scenario
+
+
+def _admit_kind_from_short(short):
+    """Caller-side derivation of (scenario, kind) from the baked short-code table.
+
+    Admission never trusts a signal's own origin/admit dict; the internal caller
+    determines the scenario from its own known short-code vocabulary.
+    """
+    sc = str(short or "")
+    codes = PARAMS.get("signal_codes") or {}
+    best_code, best_kind = "", ""
+    for kind, code in codes.items():
+        if sc.startswith(str(code)) and len(str(code)) > len(best_code):
+            best_code, best_kind = str(code), kind
+    if not best_kind:
+        return "builtin", ""
+    if best_kind == "idle_exit":
+        return "idle_exit", best_kind
+    if best_kind in _PORTED_RULES:
+        return "ported", best_kind
+    return "builtin", best_kind
+
+
 def _place(ContextInfo, signal):
     """One passorder attempt ladder. Returns (ok, reason).
     The arity ladder is copied from the working bridge, including the two fixes
@@ -8377,9 +8652,6 @@ def _place(ContextInfo, signal):
     if not expect or (suffix and suffix != expect):
         return False, "exchange suffix mismatch: %s" % symbol
     code = "%s.%s" % (head, expect)
-    op_buy = int(PARAMS.get("op_type_buy", 23))
-    op_sell = int(PARAMS.get("op_type_sell", 24))
-    op = op_buy if signal["side"] == "buy" else op_sell
     pr_limit = int(PARAMS.get("price_type_limit", 11))
     acct = _account()
     if not acct:
@@ -8392,6 +8664,18 @@ def _place(ContextInfo, signal):
     allowed, why = _trade_session_ok()
     if not allowed:
         return False, why
+    # [QMT-PASSORDER-ADMISSION] exact side + caller-bound one-shot permit before
+    # any side-dependent guard, remark builder or passorder.
+    _pday = (_STATE.get("live") or {}).get("day") or day_key(now_cn())
+    _admit_ok, _admit_why, _scenario = _verify_permit(signal, acct, _pday)
+    if not _admit_ok:
+        _log("PRETRADE_REJECT|scenario=%s|side=%s|symbol=%s|short=%s|why=%s"
+             % (_scenario or "-", str(signal.get("side") or "-"),
+                ascii(symbol), ascii(str(signal.get("short_code") or "-")), _admit_why))
+        return False, _admit_why
+    op_buy = int(PARAMS.get("op_type_buy", 23))
+    op_sell = int(PARAMS.get("op_type_sell", 24))
+    op = op_buy if signal["side"] == "buy" else op_sell
     _ld_ok, _ld_why = _limit_down_guard(ContextInfo, signal)
     if not _ld_ok:
         return False, _ld_why
@@ -9222,6 +9506,7 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
                 if not rule_amount_cap_ok(PARAMS, sig.get("amount")):
                     t_skips["exec_amount_cap"] = t_skips.get("exec_amount_cap", 0) + 1
                     return
+            _issue_permit("t_leg", _PERMIT_CALLER["t_leg"], day, _admit_account(), sig, kind=kind)
             ok, why = _place(ContextInfo, sig)
             if ok:
                 t_actions[kind] += 1
@@ -9247,6 +9532,7 @@ def _apply_t_action(ContextInfo, act, rnd, symbol, day, summary, t_actions,
             px = _clamped
         sig = {"symbol": symbol, "side": side, "qty": qty,
                "price": float(px), "amount": float(px) * qty, "short_code": short}
+        _issue_permit("t_leg", _PERMIT_CALLER["t_leg"], day, _admit_account(), sig, kind=kind)
         ok, why = _place(ContextInfo, sig)
         if ok:
             t_actions[kind] += 1
@@ -10149,10 +10435,15 @@ def _run_round_buy_signal(ContextInfo, symbol, ctx, signal, mode, day, now_ts,
         _ns_buy_gate_note_last(summary, signal, mark)
         return cash
     signal, price = buy
+    _signal_heat_record(day, symbol, short, signal, price, intent, now_ts,
+                        _STATE.get("scan_gen") or 0, signal.get("rule_score"))
     mark = len(summary.get("skipped") or [])
+    cash_before = cash
     cash = _run_round_buy_place(
         ContextInfo, symbol, ctx, signal, short, price, day, summary,
         orders, positions, pending_rows, cash, total, intent, pyramid_ok)
+    if cash < cash_before:
+        (_STATE.get("signal_heat") or {}).pop((day, symbol), None)
     _ns_buy_gate_note_last(summary, signal, mark)
     return cash
 def _new_round_summary():
@@ -10195,6 +10486,8 @@ def _run_round_prepare(ContextInfo, moment, summary):
         _STATE["buy_seen"] = {}
         _STATE["buy_seen_gen"] = {}
         _STATE["buy_intent"] = {}
+        _STATE["signal_heat"] = {}
+        _STATE["idle_exit"] = {}
     _run_round_restore_obs(day, now_ts, positions)
     # Emit immediately after restore so a reload's state reaches the cloud even
     # when the full symbol scan takes longer than the next hot reload.
@@ -10227,6 +10520,288 @@ def _run_round_prepare(ContextInfo, moment, summary):
             "pending_rows": pending_rows, "counter_codes": counter_codes, "symbols": symbols, "sell_only_set": sell_only_set,
             "deferred_buys": [], "now_ts": now_ts, "rank_on": _rank_on, "ns_macd_budget": {"used": 0},
             "mmacd_obs_budget": _mmacd_obs_round_init() if _mmacd_obs_enabled() else None, "buy_rec_round": _buy_rec_round}
+# -- [IDLE-EXIT / SIGNAL-HEAT] orchestration hooks (2026-12-31) --------------------
+def _idle_raw_order_trust(day, symbol, orders):
+    """Prove no unclassifiable same-symbol active ORDER row exists.
+
+    A successful empty ORDER table is the existing API contract for 'no working
+    orders'; a query error or a foreign / unknown-side / unknown-size active row
+    on this symbol means abstain (never guess stage or available qty).
+    """
+    raw = _counter_rows("ORDER")
+    if raw is None:
+        return False, "order_query_unknown"
+    for r in (orders or []):
+        if r.get("symbol") != symbol or r.get("terminal"):
+            continue
+        if r.get("size_unknown") or r.get("side") not in ("buy", "sell"):
+            return False, "same_symbol_order_unknown"
+    codes = XT_STATUS_CODES
+    op_buy = _int_or(PARAMS.get("op_type_buy"), 23)
+    op_sell = _int_or(PARAMS.get("op_type_sell"), 24)
+    for item in raw:
+        sym = str(_pick(getattr(item, "m_strInstrumentID", None),
+                        getattr(item, "stock_code", None)) or "")
+        if sym != symbol:
+            continue
+        status, terminal = normalize_order_status(
+            _pick(getattr(item, "m_nOrderStatus", None),
+                  getattr(item, "order_status", None)), codes, TERMINAL_STATUSES)
+        if terminal:
+            continue
+        remark = str(_pick(getattr(item, "m_strRemark", None),
+                           getattr(item, "m_strOrderRemark", None),
+                           getattr(item, "order_remark", None),
+                           getattr(item, "remark", None)) or "")
+        short = short_code_from_remark(remark)
+        side = _order_side(item, op_buy, op_sell)
+        qty = _to_float(_pick(getattr(item, "m_nOrderVolume", None),
+                              getattr(item, "order_volume", None),
+                              getattr(item, "volume", None)), None)
+        traded = _to_float(_pick(getattr(item, "m_nVolumeTraded", None),
+                                 getattr(item, "traded_volume", None),
+                                 getattr(item, "filled_volume", None)), None)
+        if (not short or side not in ("buy", "sell") or qty is None
+                or not math.isfinite(qty) or qty <= 0.0 or traded is None
+                or not math.isfinite(traded) or side == "sell"):
+            return False, "external_active_order_unknown"
+    return True, "ok"
+
+
+def _idle_effective_clear(day, symbol, signals, sell_hit, sell_pending, orders):
+    """Effective-intent truth table; never infer 'no signal' from live.shorts."""
+    if sell_hit or sell_pending:
+        return False
+    for sig, mode in (signals or []):
+        if sig.get("symbol") == symbol and mode == "live":
+            return False
+    for key, entry in (_STATE.get("sell_obs") or {}).items():
+        if (isinstance(key, tuple) and len(key) >= 2
+                and key[0] == day and key[1] == symbol and isinstance(entry, dict)):
+            return False
+    if (day, symbol) in (_STATE.get("sent") or set()):
+        return False
+    if symbol in (_STATE.get("buy_seen") or {}):
+        return False
+    if symbol in (_STATE.get("buy_intents") or set()):
+        return False
+    for r in (orders or []):
+        if r.get("symbol") == symbol and not r.get("terminal"):
+            return False
+    return True
+
+
+def _idle_episode_facts(day, symbol, orders, episode):
+    """Reconstruct stage facts from counter IX rows + cloud-baked episode."""
+    facts = {}
+    if isinstance(episode, dict):
+        facts.update(episode)
+    target1 = _to_float(facts.get("stage1_target_qty"), None)
+    filled1 = _to_float(facts.get("stage1_filled_qty"), None)
+    attempt = int(_to_float(facts.get("stage1_attempt"), 0.0) or 0.0)
+    inflight1 = 0.0
+    last_status = ""
+    for r in (orders or []):
+        if r.get("symbol") != symbol:
+            continue
+        parsed = parse_idle_exit_short(r.get("short_code"))
+        if parsed is None:
+            continue
+        stage, att, _code6 = parsed
+        qty = _to_float(r.get("qty"), 0.0) or 0.0
+        traded = _to_float(r.get("traded"), 0.0) or 0.0
+        if stage == 1:
+            if target1 is None and qty > 0.0:
+                target1 = qty
+            filled1 = (filled1 or 0.0) + traded
+            attempt = max(attempt, att)
+            if not r.get("terminal"):
+                inflight1 += max(0.0, qty - traded)
+        last_status = str(r.get("status") or "")
+    if target1 is not None:
+        facts["stage1_target_qty"] = target1
+    if filled1 is not None:
+        facts["stage1_filled_qty"] = filled1
+    facts["stage1_inflight_qty"] = inflight1
+    facts["stage1_attempt"] = attempt
+    facts["last_order_status"] = last_status
+    facts["asof"] = day
+    return facts
+
+
+def _idle_exit_hook(ContextInfo, J, symbol, ctx, signals, sell_hit, sell_pending,
+                    summary, now_ts):
+    """Single idle-exit candidate hook; disabled => byte-identical no-op."""
+    cfg = PARAMS.get("idle_exit_cfg") or {}
+    if cfg.get("enabled") is not True:
+        return sell_hit
+    try:
+        if callable(idle_exit_eval) is not True:
+            return sell_hit
+        pos_row = (J["positions"] or {}).get(symbol) or {}
+        if pos_row.get("qty_known") is not True or pos_row.get("can_use_known") is not True:
+            return sell_hit
+        ctx["can_use_qty"] = pos_row.get("can_use")
+        ctx["position_qty"] = pos_row.get("qty")
+        ctx["lot_size"] = _to_float(PARAMS.get("lot_size"), None)
+        fq = _fresh_quote_of(ContextInfo, symbol)
+        ctx["fresh_quote"] = fq
+        ctx["bars_closed"] = ctx.get("idle_dated_bars") or []
+        ctx["bid1"] = fq.get("bid1")
+        if math.isfinite(_to_float(fq.get("high"), 0.0) or 0.0):
+            ctx["day_high"] = fq.get("high")
+        if math.isfinite(_to_float(fq.get("low"), 0.0) or 0.0):
+            ctx["day_low"] = fq.get("low")
+        if math.isfinite(_to_float(fq.get("prev_close"), 0.0) or 0.0):
+            ctx["prev_close"] = fq.get("prev_close")
+        ok, why = _idle_raw_order_trust(J["day"], symbol, J["orders"])
+        if not ok:
+            summary["skipped"].append({"short": "IX" + symbol.split(".")[0],
+                                       "reason": "idle_" + why})
+            return sell_hit
+        if not _idle_effective_clear(J["day"], symbol, signals, sell_hit,
+                                     sell_pending, J["orders"]):
+            return sell_hit
+        key = (J["day"], symbol)
+        st = (_STATE.setdefault("idle_exit", {}) or {}).get(key)
+        if not isinstance(st, dict):
+            ep = ctx.get("idle_exit_episode")
+            if isinstance(ep, dict) and ep.get("known") is True:
+                facts = _idle_episode_facts(J["day"], symbol, J["orders"], ep)
+                st = {"stage": int(_to_float(facts.get("stage"), 0.0) or 0.0),
+                      "armed_at": now_ts,
+                      "stage1_target_qty": facts.get("stage1_target_qty"),
+                      "stage1_filled_qty": facts.get("stage1_filled_qty"),
+                      "stage1_inflight_qty": facts.get("stage1_inflight_qty", 0.0),
+                      "stage1_done_at": now_ts if int(_to_float(facts.get("stage"), 0.0) or 0.0) >= 2 else None,
+                      "attempt": int(_to_float(facts.get("stage1_attempt"), 0.0) or 0.0),
+                      "episode_id": facts.get("episode_id")}
+                _STATE["idle_exit"][key] = st
+        action, price, reason, patch = idle_exit_eval(PARAMS, ctx, st or {}, now_ts)
+        if action == "abstain":
+            return sell_hit
+        if action == "arm":
+            _STATE.setdefault("idle_exit", {})[key] = dict(st or {}, **patch)
+            _log("IDLE_EXIT_ARM v=1 day=%s sym=%s target=%.2f at=%.0f"
+                 % (J["day"], ascii(symbol), float(price), float(now_ts)))
+            return sell_hit
+        stage = 1 if action == "stage1" else 2
+        short = idle_exit_short_code(stage, int(patch.get("attempt") or 1), symbol)
+        qty = int(patch.get("qty") or 0)
+        if not short or qty <= 0 or price is None or not math.isfinite(price) or price <= 0.0:
+            return sell_hit
+        hit = _f_make_signal(PARAMS, ctx, "idle_exit", "sell", None, price, qty=qty)
+        if not isinstance(hit, dict):
+            return sell_hit
+        hit["short_code"] = short
+        hit["signal_price"] = float(price)
+        hit["amount"] = round(qty * float(price), 2)
+        hit["remark_reason"] = reason
+        hit["idle_stage"] = stage
+        _state_live_add(J["day"], now_ts, hit)
+        _STATE.setdefault("idle_exit", {})[key] = dict(st or {}, **patch)
+        signals.append((hit, "live"))
+        _log("IDLE_EXIT_STAGE v=1 day=%s sym=%s stage=%s short=%s qty=%s price=%.2f peak=%.2f"
+             % (J["day"], ascii(symbol), stage, short, qty, float(price),
+                float(patch.get("peak") or price)))
+        return True
+    except Exception as exc:  # noqa: BLE001 - a new optional leg never breaks a round
+        _warn_once("idle_exit_hook", "idle exit raised %s" % repr(exc)[:120])
+        return sell_hit
+
+
+def _signal_heat_record(day, symbol, short, signal, price, intent, now_ts, gen, score=None):
+    """Bounded, same-day, TTL-gated candidate cache (never an order ledger)."""
+    cfg = PARAMS.get("signal_heat_cfg") or {}
+    if cfg.get("enabled") is not True or intent not in ("new", "add"):
+        return
+    heat = _STATE.setdefault("signal_heat", {})
+    keep = signal_heat_expire(PARAMS, heat, day, now_ts, current_gen=gen)
+    _STATE["signal_heat"] = keep
+    max_codes = int(cfg.get("max_codes") or 0)
+    key = (day, symbol)
+    if key not in keep and len(keep) >= max_codes:
+        return
+    keep[key] = {"day": day, "symbol": symbol, "short": short, "kind": signal.get("kind"),
+                 "rule_id": signal.get("rule_id"), "intent": intent,
+                 "decision_target": float(price), "signal_price": signal.get("signal_price"),
+                 "at": float(now_ts), "gen": gen,
+                 "score": float(score or 0.0), "rounds": 1,
+                 "last_try_at": 0.0, "reason": ""}
+    _log("SIGNAL_HEAT v=1 day=%s sym=%s short=%s gen=%s score=%.2f reason=recorded"
+         % (day, ascii(symbol), ascii(short), gen, float(score or 0.0)))
+
+
+def _signal_heat_fill(ContextInfo, J, cancelled, now_ts, gen):
+    """Cancel-after bounded candidate refill via the FULL buy pipeline."""
+    cfg = PARAMS.get("signal_heat_cfg") or {}
+    if cfg.get("enabled") is not True or not cancelled:
+        return
+    if callable(signal_heat_pick) is not True:
+        return
+    try:
+        orders, ok = _live_orders()
+        positions = _positions()
+        cash = _cash()
+        total = _account_total_asset()
+        deals = _deals()
+        if not ok or positions is None or cash is None or total is None or deals is None:
+            return
+        day = J["day"]
+        _reconcile_session_intents(orders, day)
+        _open_buys_roll(day)
+        _open_buys_settle(day, orders)
+        pending_rows = _pending_buy_rows(orders)
+        counter_codes = set(r.get("short_code") for r in orders if r.get("short_code"))
+        held_symbols = set(positions.keys())
+        blocked = set(held_symbols) | set(counter_codes)
+        shorts = set((_STATE.get("live") or {}).get("shorts") or ())
+        heat = signal_heat_expire(PARAMS, _STATE.get("signal_heat") or {},
+                                  day, now_ts, current_gen=gen)
+        _STATE["signal_heat"] = heat
+        picked = signal_heat_pick(PARAMS, heat, day, now_ts, blocked,
+                                  counter_codes, shorts, current_gen=gen)
+        max_attempts = int(cfg.get("max_attempts_per_round") or 0)
+        cooldown = float(cfg.get("retry_cooldown_sec") or 0.0)
+        for sym, _short, entry in picked[:max_attempts]:
+            if now_ts - float(entry.get("last_try_at") or 0.0) < cooldown:
+                continue
+            if _ops_budget_used() >= int(_to_float(PARAMS.get("max_ops_per_min"), 0.0) or 0.0) \
+                    and int(_to_float(PARAMS.get("max_ops_per_min"), 0.0) or 0.0) > 0:
+                break
+            ctx, _bull, _nts = _run_round_ctx_prep(
+                ContextInfo, sym, J["moment"], orders, positions, cash, day)
+            sig = {"kind": entry.get("kind"), "side": "buy", "symbol": sym,
+                   "short_code": entry.get("short"), "price": entry.get("decision_target"),
+                   "signal_price": entry.get("signal_price"), "qty": 0,
+                   "rule_id": entry.get("rule_id"), "amount": 0.0}
+            if not _go_admitted(sig.get("kind"), rule_id=sig.get("rule_id")):
+                heat.pop((day, sym), None)
+                continue
+            mark = len(J["summary"].get("skipped") or [])
+            cash = _run_round_buy_signal(
+                ContextInfo, sym, ctx, sig, "live", day, now_ts, J["summary"],
+                positions, deals, J["loss_ok"], J["day_loss"], J["day_loss_limit"],
+                J["emergency"], total, cash, held_symbols, orders, pending_rows,
+                J["sell_only_set"], counter_codes)
+            skips = J["summary"].get("skipped") or []
+            if len(skips) > mark:
+                last_reason = str(skips[-1].get("reason") or "")
+                entry["last_try_at"] = float(now_ts)
+                entry["reason"] = last_reason
+                if last_reason in ("max_positions", "d1_negative", "llm_bearish",
+                                   "static_risk_list", "sell_pending_blocks_buy",
+                                   "tp_rebuy_block", "stop_loss_rebuy_block"):
+                    heat.pop((day, sym), None)
+                elif (day, sym) in (_STATE.get("sent") or set()):
+                    heat.pop((day, sym), None)
+            _log("SIGNAL_HEAT v=1 day=%s sym=%s short=%s gen=%s reason=%s"
+                 % (day, ascii(sym), ascii(str(entry.get("short") or "")),
+                    gen, str(entry.get("reason") or "attempted")))
+    except Exception as exc:  # noqa: BLE001 - refill is strictly best-effort
+        _warn_once("signal_heat_fill", "heat refill raised %s" % repr(exc)[:120])
+
+
 def _run_round_one_symbol(J, symbol, positions=None):
     """Run one full-scan symbol: ctx -> sell ladder -> ported rules -> dispatch."""
     ContextInfo = J["ContextInfo"]; moment = J["moment"]; summary = J["summary"]; pos = J["positions"] if positions is None else positions
@@ -10272,6 +10847,9 @@ def _run_round_one_symbol(J, symbol, positions=None):
                 _mode = "switch_off"
         if _mode == "live" and _side == "sell":
             # Ported sells ride the same observation window as builtin sells.
+            _pline = _ported_sell_line(kind, ctx)
+            if _pline is not None:
+                _STATE.setdefault("sell_lines", {})[(day, symbol, kind)] = _pline
             seen_kinds.add(kind)
             if not _confirm_sell(day, symbol, kind, now_ts, last):
                 _sell_pending = True
@@ -10307,6 +10885,8 @@ def _run_round_one_symbol(J, symbol, positions=None):
             _ns_buy_gate_note(summary, _hit, "sell_pending_blocks_buy")
             summary["skipped"].append({"short": _hit["short_code"], "reason": "sell_pending_blocks_buy"}); continue
         signals.append((_hit, _mode))
+    sell_hit = _idle_exit_hook(ContextInfo, J, symbol, ctx, signals, sell_hit,
+                               _sell_pending, summary, now_ts)
     _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary)
     # Publish the window immediately after this symbol's sell decisions:
     # the full scan can exceed the hot-reload interval, so end-of-round
@@ -10381,6 +10961,8 @@ def _run_round_finish(ContextInfo, J, moment):
             _warn_once("t_layer", "T layer raised: " + repr(exc)[:120])
     cancelled = cancel_leg(ContextInfo, orders, moment)
     summary["cancelled"] = cancelled
+    # [SIGNAL-HEAT-FILL] cancel-after bounded refill via the full buy chain.
+    _signal_heat_fill(ContextInfo, J, cancelled, now_ts, _STATE.get("scan_gen") or 0)
     # Publish the sell-obs window snapshot for the next carrier reload.
     try:
         _sell_obs_snapshot_emit(day, now_ts)
@@ -10407,6 +10989,7 @@ def run_round(ContextInfo, moment):
     Never raises: a round that cannot see the counter places nothing.
     """
     summary = _new_round_summary(); _STATE["cash_probe_done"] = False  # CASH-PROBE: allow one new candidate this round
+    _STATE["scan_gen"] = int(_to_float(_STATE.get("scan_gen"), 0.0) or 0.0) + 1
     _STATE["round_moment"] = moment; _STATE["round_tick_ns"] = "full"
     # Refuse the whole round outside the two cash sessions; downloads stay alive.
     allowed, why = _trade_session_ok(moment)
@@ -10913,6 +11496,11 @@ def _run_round_after_signals(symbol, ctx, day, last, seen_kinds, summary):
 def _run_round_signal_precheck(signal, mode, symbol, ctx, day, summary,
                                sell_only_set, counter_codes):
     """Shadow/sell-only/already-sent/window/fillable/intent precheck."""
+    if signal.get("side") not in ("buy", "sell"):
+        if mode == "live":
+            summary["skipped"].append({"short": str(signal.get("short_code") or ""),
+                                       "reason": "pretrade_side_invalid"})
+        return None
     if mode != "live":
         # shadow/off: counted in the round summary, never sent. The
         # >=5-day shadow window against the engine is the price of
@@ -11247,6 +11835,10 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
                     float(signal.get("qty") or 0.0) * signal["price"], 2)
         signal["requote"] = _clear_places
         signal["remark_reason"] = "requote"
+    _scenario, _kind = _admit_kind_from_short(short)
+    if _scenario:
+        _issue_permit(_scenario, _PERMIT_CALLER[_scenario], day, _admit_account(),
+                      signal, kind=_kind, rule_id=signal.get("rule_id"))
     ok, why = _place(ContextInfo, signal)
     if ok:
         _STATE["sent"].add((day, symbol, short))
@@ -11561,13 +12153,51 @@ def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
     # EXEC-PRICE-POLICY 2026-12-25: final pre-place recheck on the fresh quote
     # (after sizing/floor/min_open_lots/retry). Recompute amount from the final
     # qty and re-run cash/amount cap; skip this round on failure, never resize.
-    if PARAMS.get("exec_price_policy_enabled"):
+    _vcfg = PARAMS.get("vwap_fill_cfg") or {}
+    _vwap_exec = (PARAMS.get("exec_price_policy_enabled") is not True
+                  and _vcfg.get("enabled") is True
+                  and str(PARAMS.get("entry_price_mode") or "") == "vwap_pullback")
+    if PARAMS.get("exec_price_policy_enabled") or _vwap_exec:
+        if _vwap_exec:
+            # Freeze the decision target BEFORE any execution recalculation;
+            # signal_price stays immutable inside _exec_price_at_placement.
+            signal["decision_target"] = float(price)
         _fresh_quote = _fresh_quote_of(ContextInfo, symbol)
         signal, _px_ok, _px_why = _exec_price_at_placement(
             PARAMS, symbol, "buy", intent, signal, ctx, _fresh_quote)
         if not _px_ok:
             summary["skipped"].append({"short": short, "reason": _px_why})
             return cash
+        if _vwap_exec:
+            # Re-run sizing downward from the ORIGINAL approved notional at the
+            # final execution limit: never raise the budget on a higher price.
+            _new_px = _to_float(signal.get("price"), None)
+            _lot = _to_float(PARAMS.get("lot_size"), None)
+            _ceil = _to_float(sized_amount, None)
+            if (_new_px is None or not math.isfinite(_new_px) or _new_px <= 0.0
+                    or _lot is None or not math.isfinite(_lot) or _lot <= 0.0
+                    or _ceil is None or not math.isfinite(_ceil) or _ceil <= 0.0):
+                summary["skipped"].append({"short": short, "reason": "vwap_fill_sizing_unproven"})
+                return cash
+            _new_qty = int(_ceil / _new_px / _lot) * int(_lot)
+            if _new_qty <= 0:
+                summary["skipped"].append({"short": short, "reason": "vwap_fill_below_lot"})
+                return cash
+            _new_amt = round(_new_qty * _new_px, 2)
+            _floor = _to_float(PARAMS.get("min_order_amount"), 0.0) or 0.0
+            _min_lots = int(_to_float(PARAMS.get("min_open_lots"), 0.0) or 0.0)
+            if intent == "new" and (_new_amt < _floor
+                                    or (_min_lots > 0 and _new_qty < _min_lots * int(_lot))):
+                summary["skipped"].append({"short": short, "reason": "vwap_fill_floor_conflict"})
+                return cash
+            signal = dict(signal)
+            signal["qty"] = _new_qty
+            signal["amount"] = _new_amt
+            if intent != "t_leg":
+                _rwhy = _buy_retry_gate(day, symbol, _new_px, orders)
+                if _rwhy:
+                    summary["skipped"].append({"short": short, "reason": _rwhy})
+                    return cash
         if not rule_cash_ok(PARAMS, ctx, signal["amount"]):
             summary["skipped"].append({"short": short,
                                        "reason": "exec_cash_cap"})
@@ -11576,6 +12206,14 @@ def _run_round_buy_place(ContextInfo, symbol, ctx, signal, short, price, day,
             summary["skipped"].append({"short": short,
                                        "reason": "exec_amount_cap"})
             return cash
+    if str(short or "").startswith("t0:"):
+        _issue_permit("t_leg", _PERMIT_CALLER["t_leg"], day, _admit_account(),
+                      signal, kind="t_buy_first", intent=intent)
+    else:
+        _scenario, _kind = _admit_kind_from_short(short)
+        if _scenario in ("ported", "builtin"):
+            _issue_permit(_scenario, _PERMIT_CALLER[_scenario], day, _admit_account(),
+                          signal, kind=_kind, rule_id=signal.get("rule_id"), intent=intent)
     ok, why = _place(ContextInfo, signal)
     if ok:
         if PARAMS.get("buy_confirm_monotonic_enabled"):

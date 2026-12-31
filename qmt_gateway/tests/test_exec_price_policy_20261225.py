@@ -655,6 +655,10 @@ class ExecPriceRemarkTest(_Base):
             "account": "8001",
         })
         mod._STATE["live"] = {"day": DAY}
+        # [QMT-PASSORDER-ADMISSION] Issue a real one-shot permit via the trusted
+        # internal caller sentinel; do not forge fields. Original assertions stay.
+        mod._issue_permit("builtin", mod._PERMIT_CALLER["builtin"],
+                          DAY, "8001", signal, kind="dragon")
         ok, why = mod._place(None, signal)
         self.assertTrue(ok, why)
         self.assertEqual(len(calls), 1)

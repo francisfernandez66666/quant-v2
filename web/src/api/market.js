@@ -987,3 +987,8 @@ export function isTradingSession(session) {
   return session === 1 || session === 3 // SessionMorningTrade=1, SessionAfternoonTrade=3
 }
 
+/** §CAPITAL-TURNOVER-OBS（2026-12-31）资金周转/持仓年龄/信号热度只读读数 */
+export function fetchCapitalHealth() {
+  return request('/api/positions/capital-health')
+}
+
