@@ -45,7 +45,7 @@ class PretradeAdmissionTest(unittest.TestCase):
         self.m.day_key = lambda dt: "20261231"
         self.m.now_cn = lambda: None
 
-    def _sig(self, side="buy", short="DR000513", kind="dragon", rule_id="", price=10.0, qty=100):
+    def _sig(self, side="buy", short="D000513", kind="dragon", rule_id="", price=10.0, qty=100):
         return {"symbol": "000513.SZ", "side": side, "short_code": short,
                 "price": price, "qty": qty, "kind": kind, "rule_id": rule_id,
                 "signal_price": price, "amount": price * qty}
@@ -93,7 +93,7 @@ class PretradeAdmissionTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_builtin_buy_and_protective_sell_allowed(self):
-        for side, short, kind in (("buy", "DR000513", "dragon"),
+        for side, short, kind in (("buy", "D000513", "dragon"),
                                   ("sell", "SL000513", "stop_loss"),
                                   ("sell", "TP000513", "take_profit")):
             sig = self._sig(side=side, short=short, kind=kind)

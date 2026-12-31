@@ -993,6 +993,11 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// WQ5 / §494：只有成功走完入账分支才刷新 applied 健康；早退的 4xx/丢弃不刷新。
+	if ctrl != nil {
+		ctrl.SetLastReportApplied(ev.Type)
+	}
+
 	// SSE 推前端：无论事件类型，统一以 qmt_report 事件向归属账号定向广播摘要
 	// （前端实盘页据此即时刷新；完整明细以 DB/各专用事件为准）。
 	// §M13（2026-09-22 修复批）载荷补 tripped：Positions.jsx 用 `!!msg.tripped` 直接覆盖熔断位，

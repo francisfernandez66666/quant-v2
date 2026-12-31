@@ -100,6 +100,16 @@ func (c *Controller) SetLastReport(kind string) {
 	c.mu.Unlock()
 }
 
+// SetLastReportApplied WQ5 / §494：只在回报被真实处理/入账后调用。
+// 与 SetLastReport（任何到达即刷新）分开，避免把一次 4xx/丢弃的 attempt 当成 applied 健康。
+func (c *Controller) SetLastReportApplied(kind string) {
+	c.mu.Lock()
+	// 北京时间墙钟统一走 cntime，避免宿主机 UTC 误判日期（§TZ-RACE-CI）。
+	c.lastReportAppliedAt = cntime.Now()
+	c.lastReportAppliedKind = kind
+	c.mu.Unlock()
+}
+
 // SetCrossPriceSource §XCHECK 2026-09-22 C批：为风控闸注入价格复核的独立复核源
 // （透明委托给 risk.Gate——复核逻辑全部在闸内，控制器只做装配透传）。gate 在
 // NewController 恒非 nil（见构造函数 :107 装配），无需判空；fn 传 nil 即令本闸保持跳过。
@@ -130,17 +140,19 @@ type StateSnapshot struct {
 	// §MULTI-ACCT-B 批5：远端执行腿可达性四态（0 不适用 / 1 活着 / 2 不可达 / 3 撤销未触达）。
 	// 走快照而不是新端点：这样每个账号看到的恒是**自己那台腿**（liveCtrlFor 已按请求者路由），
 	// 也避免"页面另开一枪"造成与看板不同源的第二个读数。
-	FriendLegState int       `json:"friend_leg_state"`
-	Mode           string    `json:"mode"`             // 执行模式
-	Tripped        bool      `json:"tripped"`          // 是否熔断
-	TripReason     string    `json:"trip_reason"`      // 熔断原因
-	TripAt         time.Time `json:"trip_at"`          // 熔断触发时间
-	GatewayURL     string    `json:"gateway_url"`      // 网关地址
-	LastProbeAt    time.Time `json:"last_probe_at"`    // 最近一次探测时间
-	LastProbeOK    bool      `json:"last_probe_ok"`    // 最近一次探测是否成功
-	LastLatencyMs  int64     `json:"last_latency_ms"`  // 最近一次探测延迟毫秒
-	LastReportAt   time.Time `json:"last_report_at"`   // 最近一次上行回报时间
-	LastReportKind string    `json:"last_report_kind"` // 最近一次上行回报类型
+	FriendLegState        int       `json:"friend_leg_state"`
+	Mode                  string    `json:"mode"`                     // 执行模式
+	Tripped               bool      `json:"tripped"`                  // 是否熔断
+	TripReason            string    `json:"trip_reason"`              // 熔断原因
+	TripAt                time.Time `json:"trip_at"`                  // 熔断触发时间
+	GatewayURL            string    `json:"gateway_url"`              // 网关地址
+	LastProbeAt           time.Time `json:"last_probe_at"`            // 最近一次探测时间
+	LastProbeOK           bool      `json:"last_probe_ok"`            // 最近一次探测是否成功
+	LastLatencyMs         int64     `json:"last_latency_ms"`          // 最近一次探测延迟毫秒
+	LastReportAt          time.Time `json:"last_report_at"`           // 最近一次上行回报到达（attempt）
+	LastReportKind        string    `json:"last_report_kind"`         // 最近一次上行回报类型
+	LastReportAppliedAt   time.Time `json:"last_report_applied_at"`   // 最近一次真实入账（applied）
+	LastReportAppliedKind string    `json:"last_report_applied_kind"` // 最近一次入账回报类型
 	// §M12-A（2026-09-22 owner 裁决 A）：资金三态口径随快照暴露——cash_stale=true 表示
 	// 资金口径不可得（未接账本/查询失败/回报超 30 分钟），此时自动买入已被 fail-close 拦下，
 	// 前端据此渲染降级横幅而不是把「没有买入」误读成「没有信号」。cash 是最近一次的原始值
@@ -211,26 +223,28 @@ func (c *Controller) Snapshot() StateSnapshot {
 		}
 	}
 	return StateSnapshot{
-		Enabled:              c.cfg.Enabled,
-		FriendLegState:       friendLeg,
-		ExternalBrain:        ebCode,
-		ExternalBrainReason:  ebReason,
-		Mode:                 c.cfg.Mode,
-		Tripped:              c.tripped,
-		TripReason:           c.tripReason,
-		TripAt:               c.tripAt,
-		GatewayURL:           c.cfg.GatewayURL,
-		LastProbeAt:          c.lastHealthAt,
-		LastProbeOK:          c.lastHealthy,
-		LastLatencyMs:        c.lastLatencyMs,
-		LastReportAt:         c.lastReportAt,
-		LastReportKind:       c.lastReportKind,
-		Cash:                 cash, // §M12-A 原始最近值（过期时仅供参考）
-		CashStale:            !cashFresh,
-		CashAt:               cashAt,
-		PendingEnabled:       pendingEnabled,
-		StuckCancelN:         stuckN,
-		StuckCancelOldestSec: stuckAge,
+		Enabled:               c.cfg.Enabled,
+		FriendLegState:        friendLeg,
+		ExternalBrain:         ebCode,
+		ExternalBrainReason:   ebReason,
+		Mode:                  c.cfg.Mode,
+		Tripped:               c.tripped,
+		TripReason:            c.tripReason,
+		TripAt:                c.tripAt,
+		GatewayURL:            c.cfg.GatewayURL,
+		LastProbeAt:           c.lastHealthAt,
+		LastProbeOK:           c.lastHealthy,
+		LastLatencyMs:         c.lastLatencyMs,
+		LastReportAt:          c.lastReportAt,
+		LastReportKind:        c.lastReportKind,
+		LastReportAppliedAt:   c.lastReportAppliedAt,
+		LastReportAppliedKind: c.lastReportAppliedKind,
+		Cash:                  cash, // §M12-A 原始最近值（过期时仅供参考）
+		CashStale:             !cashFresh,
+		CashAt:                cashAt,
+		PendingEnabled:        pendingEnabled,
+		StuckCancelN:          stuckN,
+		StuckCancelOldestSec:  stuckAge,
 	}
 }
 

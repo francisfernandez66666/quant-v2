@@ -327,6 +327,16 @@ func carrierManifestPayload(doc *carrierManifest, unknownReason string) map[stri
 	out["updated_at"] = doc.UpdatedAt
 	out["requested_at"] = doc.RequestedAt
 	out["last_ack"] = doc.LastAck
+	// WQ5 / §494：显式区分 manifest 与本地 ACK 是否一致，禁止把版本漂移读成 quiet success。
+	ackState := "pending"
+	if doc.LastAck != nil {
+		if !doc.LastAck.OK || (doc.StrategyVersion != "" && doc.LastAck.StrategyVersion != doc.StrategyVersion) {
+			ackState = "mismatch"
+		} else {
+			ackState = "aligned"
+		}
+	}
+	out["ack_state"] = ackState
 	if reason == "" {
 		out["request_state"] = normalizeCarrierState(doc.RequestState)
 	}

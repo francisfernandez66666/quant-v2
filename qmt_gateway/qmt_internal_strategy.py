@@ -446,6 +446,13 @@ def _live_orders():
         return [], False
     _STATE["order_raw"] = len(raw)
     out = []
+    # WQ1/WQ2 (490/491): four-state counter read quality + read-only external
+    # pending reserve. A read error (raw is None) already returns ([], False);
+    # verified_empty / nonempty_complete / partial are distinguished below.
+    read_quality = "verified_empty" if not raw else "nonempty_complete"
+    external_reserve = []
+    dropped_foreign = 0
+    invariant_bad = 0
     codes = XT_STATUS_CODES
     op_buy = _int_or(PARAMS.get("op_type_buy"), 23)
     op_sell = _int_or(PARAMS.get("op_type_sell"), 24)
@@ -456,6 +463,33 @@ def _live_orders():
                            getattr(item, "remark", None)) or "")
         short = short_code_from_remark(remark)
         if not short:
+            dropped_foreign += 1
+            # Foreign / manual order: never ours to cancel, but its readable
+            # exposure must not vanish from the account risk view.
+            ext_side = _order_side(item, op_buy, op_sell)
+            ext_qty = _to_float(_pick(getattr(item, "m_nOrderVolume", None),
+                                      getattr(item, "order_volume", None),
+                                      getattr(item, "volume", None)), 0.0)
+            ext_traded = _to_float(_pick(getattr(item, "m_nVolumeTraded", None),
+                                         getattr(item, "traded_volume", None),
+                                         getattr(item, "filled_volume", None)), 0.0)
+            ext_status, ext_terminal = normalize_order_status(
+                _pick(getattr(item, "m_nOrderStatus", None), getattr(item, "order_status", None)),
+                codes, TERMINAL_STATUSES)
+            if not ext_terminal and (ext_status not in ("cancelled", "rejected", "unknown_terminal")):
+                external_reserve.append({
+                    "symbol": str(_pick(getattr(item, "m_strInstrumentID", None),
+                                        getattr(item, "stock_code", None)) or ""),
+                    "side": ext_side,
+                    "qty": max(0.0, ext_qty - max(0.0, ext_traded)),
+                    "price": _to_float(_pick(getattr(item, "m_dOrderPrice", None),
+                                             getattr(item, "m_dPrice", None),
+                                             getattr(item, "m_dLimitPrice", None),
+                                             getattr(item, "price", None)), 0.0),
+                    "unknown": bool(not ext_side or ext_qty <= 0.0),
+                    "cancel_allowed": False,
+                    "source": "external",
+                })
             continue
         status, terminal = normalize_order_status(
             _pick(getattr(item, "m_nOrderStatus", None), getattr(item, "order_status", None)), codes, TERMINAL_STATUSES)
@@ -477,6 +511,21 @@ def _live_orders():
                                 getattr(item, "m_dPrice", None),
                                 getattr(item, "m_dLimitPrice", None),
                                 getattr(item, "price", None)), 0.0)
+        # WQ2: orig_qty = cumulative_traded + leaves_qty. Leaves is derived from
+        # a proven orig qty and traded fill; negative or over-total is unknown.
+        leaves = None
+        qty_proven = False
+        if qty > 0.0 and 0.0 <= traded <= qty and not terminal:
+            leaves = qty - traded
+            qty_proven = True
+        elif qty > 0.0 and 0.0 <= traded <= qty and terminal:
+            leaves = 0.0
+            qty_proven = True
+        else:
+            invariant_bad += 1
+        if (qty <= 0.0 or price <= 0.0 or not _order_side(item, op_buy, op_sell)
+                or not qty_proven):
+            read_quality = "partial"
         out.append({
             "order_id": str(_pick(getattr(item, "m_strOrderSysID", None), getattr(item, "order_id", None)) or ""),
             "symbol": str(_pick(getattr(item, "m_strInstrumentID", None), getattr(item, "stock_code", None)) or ""),
@@ -492,10 +541,23 @@ def _live_orders():
             # 09:32:44 had a row but reserved nothing). "Read as 0" and "not filled in yet" are the same shape here, and treating it as 0 is
             # the fail-OPEN direction: the next signal then spends the same money. Mark it instead of letting the consumer guess.
             "size_unknown": bool(qty <= 0.0 or price <= 0.0),
+            "leaves_qty": leaves,
+            "qty_proven": qty_proven,
+            "leaves_derived": True,
             "order_time": _order_submit_epoch(item),
             "cancel_like": bool(terminal and traded <= 0.0),
         })
     _STATE["order_kept"] = len(out)
+    _STATE["order_read_quality"] = {
+        "state": read_quality,
+        "raw": len(raw),
+        "kept": len(out),
+        "dropped_foreign": dropped_foreign,
+        "invariant_bad": invariant_bad,
+        "external_reserve": external_reserve,
+    }
+    _log("COUNTER_ORDER_READ v=1 state=%s raw=%d kept=%d foreign=%d bad=%d reserve=%d"
+         % (read_quality, len(raw), len(out), dropped_foreign, invariant_bad, len(external_reserve)))
     if raw and out and any(row["size_unknown"] for row in out):
         # 2026-11-26 P0: `kept>0` does NOT mean the sizes are readable. Print the candidate field families once so the next build is a grep.
         first = raw[0]
@@ -8507,6 +8569,8 @@ _T_LEG_KINDS = frozenset((
     "t_buy_first", "t_sell_pair", "t_sell_first", "t_buy_back",
     "t_close_out", "t_cancel", " buy_first", " sell_first",
     "close_out", "partial", "cancel", "buy", "sell",
+    # WQ1 / 490: _t_action_kind produces open/balance/close for _apply_t_action.
+    "open", "balance", "close",
 ))
 
 
@@ -8524,6 +8588,43 @@ def _admit_account():
         return str(_STATE.get("acct") or "")
 
 
+def _admit_int_qty(value):
+    """WQ1: qty must be a positive exact integer, never bool or truncated float."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+            return None
+        qty = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return qty if qty > 0 and qty <= 100000000 else None
+
+
+def _admit_notional_ok(signal, qty, price):
+    """WQ1: derived limit notional must be finite and never lower than declared amount."""
+    notional = float(qty) * price
+    if not math.isfinite(notional) or notional <= 0.0:
+        return False
+    declared = signal.get("amount")
+    if declared is not None:
+        if isinstance(declared, bool):
+            return False
+        try:
+            amt = float(declared)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(amt) or amt <= 0.0:
+            return False
+        # Caller may not under-report the notional that actually reaches the counter.
+        if amt + 0.01 < notional * 0.99:
+            return False
+    cap = _to_float(PARAMS.get("order_amount_cap"), 0.0)
+    if math.isfinite(cap) and cap > 0.0 and notional > cap:
+        return False
+    return True
+
+
 def _issue_permit(scenario, caller, day, acct, signal, kind="", rule_id="", intent=""):
     """Issue a one-shot admission token for a trusted internal caller."""
     if caller is not _PERMIT_CALLER.get(scenario):
@@ -8533,12 +8634,17 @@ def _issue_permit(scenario, caller, day, acct, signal, kind="", rule_id="", inte
         return None
     if not day or not acct or not signal.get("symbol") or not signal.get("short_code"):
         return None
+    qty = _admit_int_qty(signal.get("qty"))
+    if qty is None:
+        return None
+    value = signal.get("price")
+    if isinstance(value, bool):
+        return None
     try:
-        qty = int(signal["qty"])
-        price = float(signal["price"])
+        price = float(value)
     except (KeyError, TypeError, ValueError):
         return None
-    if qty <= 0 or not math.isfinite(price) or price <= 0.0:
+    if not math.isfinite(price) or price <= 0.0 or not _admit_notional_ok(signal, qty, price):
         return None
     p = _Permit()
     p.seal = _PERMIT_SEAL
@@ -8570,23 +8676,41 @@ def _verify_permit(signal, acct, day):
         return False, "pretrade_permit_reused", ""
     if p.caller is not _PERMIT_CALLER.get(p.scenario):
         return False, "pretrade_permit_caller_mismatch", ""
+    qty = _admit_int_qty(signal.get("qty"))
+    value = signal.get("price")
+    if qty is None or isinstance(value, bool):
+        return False, "pretrade_permit_context_mismatch", ""
     try:
-        qty = int(signal["qty"])
-        price = float(signal["price"])
-    except (KeyError, TypeError, ValueError):
+        price = float(value)
+    except (TypeError, ValueError):
         return False, "pretrade_permit_context_mismatch", ""
     if (p.day != day or p.acct != acct or p.symbol != signal.get("symbol")
             or p.side != signal.get("side") or p.short_code != signal.get("short_code")
             or p.qty != qty or p.price != price):
         return False, "pretrade_permit_context_mismatch", ""
+    if not _admit_notional_ok(signal, qty, price):
+        return False, "pretrade_notional_invalid", ""
     scenario = p.scenario
     kind = p.kind
     rule_id = p.rule_id
+    # WQ1: short code must be known and agree with the claimed kind; unknown
+    # short codes never fall back to an authorisable empty builtin kind.
+    short_scenario, short_kind = _admit_kind_from_short(p.short_code)
+    if scenario == "t_leg":
+        t_ok = (short_scenario == "t_leg" or str(p.short_code).startswith("t0:")
+                or str(p.short_code).startswith("t:"))
+        if not t_ok:
+            return False, "pretrade_short_unmapped", ""
+    elif (not short_kind or short_scenario == "t_leg" or short_kind != kind
+          or (short_scenario == "idle_exit" and scenario != "idle_exit")):
+        return False, "pretrade_short_unmapped", ""
     if scenario == "builtin":
+        if not kind:
+            return False, "pretrade_builtin_unknown", ""
         if p.side == "sell":
             if kind not in _BUILTIN_SELL_KINDS:
                 return False, "pretrade_builtin_sell_unknown", ""
-        elif "builtin_rules" in PARAMS and not PARAMS.get("builtin_rules"):
+        elif kind not in (PARAMS.get("builtin_rules") or []):
             return False, "pretrade_builtin_buy_unauthorized", ""
     elif scenario == "ported":
         if p.side == "buy":
@@ -8610,19 +8734,33 @@ def _verify_permit(signal, acct, day):
 
 
 def _admit_kind_from_short(short):
-    """Caller-side derivation of (scenario, kind) from the baked short-code table.
+    """Caller-side derivation of (scenario, kind) from the baked short-code tables.
 
     Admission never trusts a signal's own origin/admit dict; the internal caller
-    determines the scenario from its own known short-code vocabulary.
+    determines the scenario from its own known short-code vocabulary. WQ1:
+    unknown codes return ("", "") -- never a fallback to an authorisable
+    builtin with an empty kind. T legs have their own t_signal_codes table.
     """
     sc = str(short or "")
     codes = PARAMS.get("signal_codes") or {}
     best_code, best_kind = "", ""
     for kind, code in codes.items():
-        if sc.startswith(str(code)) and len(str(code)) > len(best_code):
+        n = len(str(code))
+        # WQ1: same-prefix tie breaks toward an active ported rule so a synthetic
+        # or overlapping short code is not misattributed to a disabled builtin.
+        better = (n > len(best_code) or
+                  (n == len(best_code) and n > 0 and kind in _PORTED_RULES
+                   and best_kind not in _PORTED_RULES))
+        if str(code) and sc.startswith(str(code)) and better:
             best_code, best_kind = str(code), kind
     if not best_kind:
-        return "builtin", ""
+        t_codes = PARAMS.get("t_signal_codes") or {}
+        for kind, code in t_codes.items():
+            if sc.startswith(str(code)) and len(str(code)) > len(best_code):
+                best_code, best_kind = str(code), kind
+        if best_kind:
+            return "t_leg", best_kind
+        return "", ""
     if best_kind == "idle_exit":
         return "idle_exit", best_kind
     if best_kind in _PORTED_RULES:

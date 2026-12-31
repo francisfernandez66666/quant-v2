@@ -2,7 +2,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -342,6 +341,7 @@ func cmdLifecycleEval(db *store.DB, dataDir string, args []string) {
 	fs := flag.NewFlagSet("lifecycle-eval", flag.ExitOnError)
 	pools := fs.String("pools", "", "分池收益 JSON：{\"fac_<id>\": [逐笔净收益%...], ...}（缺省读 paper.json 聚合）")
 	paperPath := fs.String("paper", "", "paper.json 路径（缺省 dataDir/paper.json）")
+	since := fs.String("since", "", "观察期进入日起算日 YYYYMMDD（只统计该日及之后的卖出）")
 	fs.Parse(args)
 
 	gs, err := research.LoadGrayscaleRules(dataDir)
@@ -358,9 +358,21 @@ func cmdLifecycleEval(db *store.DB, dataDir string, args []string) {
 			log.Fatalf("pools JSON 解析失败: %v", err)
 		}
 	} else {
-		poolTrades = paperPoolReturns(*paperPath, dataDir)
+		poolTrades = paperPoolReturnsSince(*paperPath, dataDir, *since)
 	}
-	verds := research.EvaluateGrayscale(&gs, poolTrades, research.PromotionOpts{})
+	// WQ4 / §493：观察期年龄严格按交易日历计算；日历覆盖不足返回 ok=false，
+	// 评估判 pending/unavailable，不用自然日近似放行。
+	sessionDaysFn := func(from, to string) (int, bool) {
+		if from == "" || to == "" || from > to {
+			return 0, false
+		}
+		days, err := db.TradeDaysBetween(from, to)
+		if err != nil || len(days) == 0 {
+			return 0, false
+		}
+		return len(days), true
+	}
+	verds := research.EvaluateGrayscale(&gs, poolTrades, research.PromotionOpts{SessionDaysFn: sessionDaysFn})
 	if len(verds) == 0 {
 		log.Printf("灰度库为空，无需评估")
 		return
@@ -693,67 +705,6 @@ func countDisable(actions []research.DemoteAction) int {
 	return n
 }
 
-// paperPoolReturns 从 paper.json 聚合各策略池的逐笔净收益：
-// 卖出成交价/买入成本 → 单笔盈亏%，按池归类（fac_<id>/pat_<id>）。
-// 简化实现：卖出记录按 (code) 匹配该池最近一笔买入价计算收益率。
-// English: aggregates per-pool per-trade net returns from paper.json. Simplified: for each sell,
-// match the pool's most recent buy of the same code and compute the return.
-func paperPoolReturns(paperPath, dataDir string) map[string][]float64 {
-	path := paperPath
-	if path == "" {
-		path = filepath.Join(dataDir, "paper.json")
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return map[string][]float64{}
-	}
-	var state struct {
-		Trades []struct {
-			Code         string  `json:"code"`
-			PoolKey      string  `json:"pool_key,omitempty"`
-			StrategyType string  `json:"strategy_type,omitempty"` // §修复 20260915：撮合落库的池字段是 strategy_type（规则池 key 即 fac_<id>/pat_<id>），旧读 pool_key 恒缺席 → 全落 other 池，晋升评估永远无观测
-			Strategy     string  `json:"strategy"`
-			Side         string  `json:"side"`
-			Price        float64 `json:"price"`
-			Signal       float64 `json:"signal_price,omitempty"`
-			Qty          int     `json:"qty"`
-			Time         string  `json:"time"`
-		} `json:"trades"`
-	}
-	if err := json.Unmarshal(b, &state); err != nil {
-		return map[string][]float64{}
-	}
-	// lastBuy 存"池 → 代码 → 最近一笔买入价"，作为后续卖出的成本基准；
-	// 池 key 缺失时依次回退 strategy_type，仍为空才归入 other 池。
-	// poolKey → code → (qty cost basis via most recent buy price)
-	lastBuy := map[string]map[string]float64{}
-	out := map[string][]float64{}
-	for _, t := range state.Trades {
-		pool := t.PoolKey
-		if pool == "" {
-			pool = t.StrategyType
-		}
-		if pool == "" {
-			pool = "other"
-		}
-		if t.Side == "buy" && t.Qty > 0 {
-			if lastBuy[pool] == nil {
-				lastBuy[pool] = map[string]float64{}
-			}
-			lastBuy[pool][t.Code] = t.Price
-			continue
-		}
-		if t.Side == "sell" {
-			cost := lastBuy[pool][t.Code]
-			if cost > 0 && t.Price > 0 {
-				pnl := (t.Price - cost) / cost * 100
-				out[pool] = append(out[pool], pnl)
-			}
-		}
-	}
-	return out
-}
-
 // sortedIDs 返回因子权重 map 的 key 升序切片（保证日志输出顺序确定性）。
 func sortedIDs(m map[string]float64) []string {
 	ids := make([]string, 0, len(m))
@@ -912,12 +863,15 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 	// English: memory-bounded windowed discovery — no longer loads the full panel set at once
 	// (~2.8GB for the whole universe × 3y), but assembles per trading-day window and releases it,
 	// keeping peak memory within a single window (under 900M) at the cost of speed.
+	// WQ4 / §493：规格必须在执行发现前锁定，dataset/code 身份取真实输入与源码哈希，
+	// 不再用 "n=<结果数>" 或仅 manifest 字节哈希冒充预注册身份。
+	trialContract := lockSpecCurveTrialSpecs(db, codes, *start, *end, *metric)
 	log.Printf("因子发现（窗口分块）：%d 只股票 目标=%s 组合上限=%d 样本内=%.0f%% 排他topN=%d 子池=%q…",
 		len(codes), *metric, *maxFactors, *split*100, *topN, *pool)
 	results := research.DiscoverFactorsWindowedN(db, codes, *start, *end, opts, *topN)
 	// §TQ-SPEC-CURVE（2026-12-30）：在发现结果旁输出规格曲线只读快照（不改候选落库/排序）；
 	// 预注册 manifest 哈希与全规格分布展示，未评估规格保留 unavailable 不静默删除。
-	emitSpecCurveSnapshot(db, results)
+	emitSpecCurveSnapshot(db, results, trialContract)
 	resultsN = len(results)
 	if len(results) == 0 || (len(results) == 1 && len(results[0].Factors) == 0) {
 		reason := "no_result"
@@ -1213,64 +1167,6 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 			finalReason, resultsN, dropExact, dropNearBatch, dropNearHistory, guardRejectN)
 	}
 	summary(finalReason)
-}
-
-// emitSpecCurveSnapshot §TQ-SPEC-CURVE（2026-12-30）：读取受跟踪规格 manifest，构造本次发现
-// 结果的 spec_curve 展示快照并打印 SPEC_CURVE JSON；同时 best-effort 锁定 trial specs。
-// 只读评估分布，不修改候选排序/落库与旧 ranked 契约。
-func emitSpecCurveSnapshot(db *store.DB, results []research.DiscoverResult) {
-	manPath := filepath.Join("scripts", "research", "spec_curve_manifest_v1.json")
-	raw, err := os.ReadFile(manPath)
-	if err != nil {
-		log.Printf("§TQ-SPEC-CURVE manifest 缺失（跳过 spec_curve 快照）: %v", err)
-		return
-	}
-	var man research.SpecManifest
-	if err := json.Unmarshal(raw, &man); err != nil || len(man.Specs) == 0 {
-		log.Printf("§TQ-SPEC-CURVE manifest 解析失败: %v", err)
-		return
-	}
-	expected := make([]string, 0, len(man.Specs))
-	points := make([]research.SpecPoint, 0, len(man.Specs))
-	bestOutIR := 0.0
-	if len(results) > 0 {
-		bestOutIR = results[0].OutsampleIR
-	}
-	for i, sp := range man.Specs {
-		expected = append(expected, sp.SpecID)
-		pt := research.SpecPoint{SpecID: sp.SpecID, AxisValues: sp.SpecAxes, Status: "unavailable", UnavailableReason: "not_evaluated_in_this_run"}
-		if i == 0 && len(results) > 0 {
-			pt.Status = "ok"
-			pt.NetSharpe = results[0].OutsampleIR
-			pt.NetExcess = results[0].GenExcess
-			pt.TrialID = fmt.Sprintf("%s#%s", sp.SpecID, cntime.DayCompactOf(cntime.Now()))
-		}
-		points = append(points, pt)
-	}
-	report, ok := research.SpecCurve(points, expected)
-	payload := map[string]any{
-		"spec_curve": report, "spec_curve_ok": ok,
-		"spec_manifest_hash": fmt.Sprintf("%x", sha256.Sum256(raw)),
-	}
-	if b, err := json.Marshal(payload); err == nil {
-		fmt.Printf("SPEC_CURVE:%s\n", string(b))
-	}
-	// 预注册 trial specs 锁定（best-effort；幂等，失败只留痕不阻断夜间任务）。
-	specs := make([]store.TrialSpec, 0, len(man.Specs))
-	lockedAt := cntime.Now().Format("2006-01-02 15:04:05")
-	for _, sp := range man.Specs {
-		axes, _ := json.Marshal(sp.SpecAxes)
-		specs = append(specs, store.TrialSpec{
-			ResearchContractID: "spec-curve-" + man.ManifestVersion,
-			SpecHash:           fmt.Sprintf("%x", sha256.Sum256([]byte(sp.SpecID+"|"+string(axes)))),
-			DatasetHash:        fmt.Sprintf("n=%d", len(results)), CodeSHA: fmt.Sprintf("%x", sha256.Sum256(raw)),
-			AxesJSON: string(axes), LockedAt: lockedAt,
-		})
-	}
-	if err := db.LockTrialSpecs("spec-curve-"+man.ManifestVersion, specs, lockedAt); err != nil {
-		log.Printf("§TQ-SPEC-CURVE trial ledger 锁定跳过: %v", err)
-	}
-	_ = bestOutIR
 }
 
 // parseComboRows 把 LiveFactorCombos 返回的原始 JSON 行解析为组合切片（坏行跳过）。

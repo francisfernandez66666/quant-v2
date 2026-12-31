@@ -10,24 +10,40 @@ param(
     [string]$PythonExe   = "C:\Python312\python.exe",
     [string]$GatewayTask = "QMTF-Gateway-Ensure",
     [string]$CloseTask   = "QMTF-Close",
+    [int]$GatewayPort    = 0,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
 
-# 1) 先把守护任务禁掉：否则"停进程 → 5 分钟后被自动拉起"，腿根本停不住
+# 1) 先把守护任务禁掉：否则"停进程 → 5 分钟后被自动拉起"，腿根本停不住。
+# WQ5 / §494：禁用必须有回读证据；回读失败/非 Disabled 一律 fail nonzero，
+# 绝不带着"也许还在跑"的状态去清队列或报成功。
+function Fail-StopLeg([string]$reason) {
+    Write-Host ("STOPLEG_RESULT=ABORT reason={0}" -f $reason)
+    exit 40
+}
 foreach ($t in @($GatewayTask, $CloseTask)) {
     if ($DryRun) { Write-Host "STOPLEG step=disable_task task=$t"; continue }
     schtasks /Change /TN $t /DISABLE | Out-Null
-    Write-Host "STOPLEG step=disabled task=$t"
+    if ($LASTEXITCODE -ne 0) { Fail-StopLeg "task_disable_failed:$t" }
+    $query = ""
+    try { $query = (schtasks /Query /TN $t /FO LIST /V 2>&1 | Out-String) } catch { Fail-StopLeg "task_query_failed:$t" }
+    if ($LASTEXITCODE -ne 0 -or $query -notmatch "Disabled") { Fail-StopLeg "task_disable_unverified:$t" }
+    Write-Host "STOPLEG step=disabled task=$t verified=1"
 }
 
 # 2) 停网关进程（只按本机命令行匹配，绝不碰远程机器：B-N5）
 # §FACAI-ISOLATION（2026-12-22）：只停命令行含本实例 "<GatewayDir>\gateway.py" 全路径的
 # python 进程；只含 "gateway.py" 但路径不是本实例的（含无法判定）一律告警跳过，绝不误杀另一实例。
+# WQ5：CIM 枚举异常按 unknown 处理并中止，绝不把枚举失败读成 not_running。
 $gwTarget = [System.IO.Path]::GetFullPath((Join-Path $GatewayDir "gateway.py"))
 $procs = @()
-$allPy = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue
+try {
+    $allPy = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction Stop
+} catch {
+    Fail-StopLeg "process_enum_unknown"
+}
 foreach ($p in $allPy) {
     $cl = [string]$p.CommandLine
     if (-not $cl) { continue }
@@ -42,6 +58,24 @@ foreach ($p in $procs) {
     if ($DryRun) { Write-Host ("STOPLEG step=kill pid={0}" -f $p.ProcessId); continue }
     Stop-Process -Id $p.ProcessId -Force
     Write-Host ("STOPLEG step=killed pid={0}" -f $p.ProcessId)
+}
+# WQ5 / §494：端口身份复核——未知监听或仍由本实例网关占用即中止，
+# 不进入清队列/钥匙注销；$GatewayPort=0 表示本实例未配置独立网关端口。
+if (-not $DryRun -and $GatewayPort -gt 0) {
+    $listeners = @()
+    try { $listeners = @(Get-NetTCPConnection -LocalPort $GatewayPort -State Listen -ErrorAction Stop) } catch {
+        Fail-StopLeg "listener_enum_unknown"
+    }
+    foreach ($ln in $listeners) {
+        $owner = $null
+        try { $owner = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $ln.OwningProcess) -ErrorAction Stop } catch {
+            Fail-StopLeg "listener_identity_unknown"
+        }
+        if ($owner -and ([string]$owner.CommandLine).IndexOf($gwTarget, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            Fail-StopLeg "listener_still_gateway"
+        }
+    }
+    Write-Host ("STOPLEG step=listener_verified port={0}" -f $GatewayPort)
 }
 
 # 3) 清空待发命令文件 + 报剩余未交付行数（真源在 leg_ops）

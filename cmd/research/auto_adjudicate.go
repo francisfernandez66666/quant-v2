@@ -172,6 +172,10 @@ func autoAdjudicateNonFactorIneligible(db *store.DB, c *store.Candidate, basis r
 	if why != "" || ev == nil {
 		return "evidence_stale"
 	}
+	// WQ4 / §493：事件日 PIT 降级/缺历史行业映射时禁止自动晋升（人工决策不受影响）。
+	if ev.PITDegraded {
+		return "pit_event_unavailable"
+	}
 	if c.Status != store.CandProposed && c.Status != store.CandApproved &&
 		c.Status != store.CandApplied && c.Status != store.CandGrayscale {
 		return "unexpected_status"
@@ -430,6 +434,19 @@ func runAutoAdjudicate(db *store.DB, opts autoAdjudicateOptions) (*autoAdjudicat
 		var evidence *research.CandidateEvidence
 		if c.Kind != "factor" {
 			evidence, _ = loadCandidateEvidence(db, &c, basis)
+		} else {
+			// WQ4 / §493：factor 也必须尊重事件日 PIT 降级标记，不因只看 avg_excess 而误放行。
+			if ev, _ := loadCandidateEvidence(db, &c, basis); ev != nil && ev.PITDegraded {
+				evidence = ev
+			}
+		}
+		if evidence != nil && evidence.PITDegraded {
+			item.Action = store.AutoActSkipped
+			item.SkipReason = store.SkipIneligible
+			item.Reason = "pit_event_unavailable"
+			sum.Skipped++
+			sum.Items = append(sum.Items, item)
+			continue
 		}
 		planned, skipReason := research.AutoDecisionForCandidate(&c, evidence)
 		if c.Kind == "pattern" && evidence != nil {

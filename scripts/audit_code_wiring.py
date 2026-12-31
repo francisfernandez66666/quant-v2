@@ -44,7 +44,7 @@ WIRING = [
     ("ValidateDAGOrder(", "cmd/research/llm_gov.go", 1),
     ("LatestVisibleFinaVersioned(", "internal/btreplay/fina_input.go", 1),
     ("MTEPreflightFromTask(", "cmd/research/auto_adjudicate.go", 1),
-    ("SpecCurve(", "cmd/research/auto.go", 1),
+    ("SpecCurve(", "cmd/research/auto_promotion_wq4.go", 1),
     ("BuildExecLabel(", "cmd/research/nshape_calib.go", 1),
     ("ImplementationShortfall(", "internal/store/tca_extended.go", 1),
     ("ExtendedFillTCA(", "internal/server/qmt_orders.go", 1),

@@ -3,10 +3,59 @@
 package backtest
 
 import (
+	"errors"
 	"sort"
 
 	"quant-trading-v2/internal/store"
 )
+
+// PITEventReport 事件日 PIT 契约读数（WQ4 / §493）。
+// 只有 universe_ok 与 historical_industry_ok 同时为真、且没有降级时才允许 promotable。
+type PITEventReport struct {
+	Contract             string `json:"contract"`
+	AsOf                 string `json:"as_of"`
+	UniverseOK           bool   `json:"universe_ok"`
+	HistoricalIndustryOK bool   `json:"historical_industry_ok"`
+	Degraded             bool   `json:"degraded"`
+	Reason               string `json:"reason"`
+	Promotable           bool   `json:"promotable"`
+	Events               int    `json:"events"`
+}
+
+// SynthesizeEventsPIT WQ4 / §493 事件日 PIT 守门：
+// 先做 PITUniverseGuard（上市/退市时点覆盖），再检查是否存在历史行业映射表
+// （stock_industry_history / industry_pit_map）。缺任一证据一律返回
+// degraded/unavailable、零事件、promotable=false，绝不用当前 stocks.industry 冒充历史行业。
+func SynthesizeEventsPIT(db *store.DB, start, end string, minLimitUps, maxPerDay int) ([]SectorEvent, PITEventReport, error) {
+	rep := PITEventReport{Contract: "b4-event-pit-v1", AsOf: start, Degraded: true, Promotable: false}
+	if err := db.PITUniverseGuard(start); err != nil {
+		rep.Reason = "pit_universe_incomplete"
+		if !errors.Is(err, store.ErrPITUniverseIncomplete) {
+			rep.Reason = "pit_universe_error"
+		}
+		return nil, rep, err
+	}
+	rep.UniverseOK = true
+	hist, err := db.TableExists("stock_industry_history")
+	if err != nil {
+		return nil, rep, err
+	}
+	if !hist {
+		hist, err = db.TableExists("industry_pit_map")
+		if err != nil {
+			return nil, rep, err
+		}
+	}
+	if !hist {
+		rep.Reason = "historical_industry_unavailable"
+		return nil, rep, nil
+	}
+	// 历史行业映射表已落位，但仍缺经 owner 批准的逐事件成分股重建合同：
+	// 不得回落到当前 stocks.industry 伪装通过，显式报告 degraded。
+	rep.HistoricalIndustryOK = false
+	rep.Reason = "event_date_industry_rebuild_unproven"
+	return nil, rep, nil
+}
 
 // SynthesizeEvents 合成"板块涨停潮"事件：逐交易日统计各行业涨停家数，
 // 超过 minLimitUps 即触发；每日最多保留 maxPerDay 个（按涨停家数降序）。

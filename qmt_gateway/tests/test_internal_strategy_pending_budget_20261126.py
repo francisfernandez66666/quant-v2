@@ -394,6 +394,7 @@ class Replay20261126Test(_Base):
                 return None
             return {"side": "buy", "short_code": "FC%s" % symbol[:6], "qty": 1400,
                     "price": 14.01, "amount": round(14.01 * 1400, 2), "symbol": symbol}
+        mod.PARAMS["signal_codes"]["fac_pending_budget_probe"] = "FC"
         mod._PORTED_RULES["fac_pending_budget_probe"] = (one_signal, "fac_pending_budget_probe")
         mod._account_total_asset = lambda: 100000.0
         self.counter = counter

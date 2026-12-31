@@ -29,6 +29,10 @@ type PromotionOpts struct {
 	MinWinRate      float64 // 胜率下限（%），默认 40
 	MinProfitFactor float64 // 盈亏比下限，默认 1.2
 	MaxDrawdownPct  float64 // 最大回撤上限（%），默认 15
+	// SessionDaysFn 为交易日历口径的观察期天数函数（WQ4 / §493）。
+	// 缺省 nil 保留旧自然日评估；提供后缺日历覆盖必须 ok=false 判 pending/unavailable，
+	// 不得用自然日近似冒充交易日达标。
+	SessionDaysFn func(from, to string) (int, bool)
 }
 
 // fill 用内置默认值补齐 PromotionOpts 的零值字段（调用方可不配置，评估仍确定性）。
@@ -85,20 +89,46 @@ func EvaluateGrayscale(gs *grayscaleFile, poolTrades map[string][]float64, opts 
 			RuleID: ruleID, CandID: candID, Kind: kind,
 			EnteredAt: enteredAt, ObservationDays: observationDays,
 		}
-		// 观察期检查：进入时间距今是否 ≥ ObservationDays 个交易日（近似按自然日/观察参数，
-		// 精确交易日由调用方用日历裁剪；此处保守用「天数不足=继续观察」）。
-		ageDays := 0
-		for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
-			if t, err := time.ParseInLocation(layout, enteredAt, cntime.Loc); err == nil {
-				ageDays = int(time.Since(t).Hours() / 24)
-				break
+		// 观察期检查：提供日历函数时严格按交易日历算；日历覆盖不足判 unavailable，
+		// 绝不以自然日近似放行晋级。旧调用方未注入时逐字节维持原自然日口径。
+		if opts.SessionDaysFn != nil {
+			fromDay := ""
+			for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
+				if t, err := time.ParseInLocation(layout, enteredAt, cntime.Loc); err == nil {
+					fromDay = t.Format("20060102")
+					break
+				}
 			}
-		}
-		if ageDays < observationDays {
-			v.Verdict = "pending"
-			v.Reason = fmt.Sprintf("观察期未满（已%d天<需%d天）", ageDays, observationDays)
-			out = append(out, v)
-			return
+			age, ok := 0, false
+			if fromDay != "" {
+				age, ok = opts.SessionDaysFn(fromDay, cntime.DayCompactOf(cntime.Now()))
+			}
+			if !ok {
+				v.Verdict = "pending"
+				v.Reason = "观察期日历覆盖不足（unavailable，不得按自然日近似）"
+				out = append(out, v)
+				return
+			}
+			if age < observationDays {
+				v.Verdict = "pending"
+				v.Reason = fmt.Sprintf("观察期未满（已%d交易日<需%d交易日）", age, observationDays)
+				out = append(out, v)
+				return
+			}
+		} else {
+			ageDays := 0
+			for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
+				if t, err := time.ParseInLocation(layout, enteredAt, cntime.Loc); err == nil {
+					ageDays = int(time.Since(t).Hours() / 24)
+					break
+				}
+			}
+			if ageDays < observationDays {
+				v.Verdict = "pending"
+				v.Reason = fmt.Sprintf("观察期未满（已%d天<需%d天）", ageDays, observationDays)
+				out = append(out, v)
+				return
+			}
 		}
 		if trades == nil || len(trades) == 0 {
 			v.Verdict = "pending"

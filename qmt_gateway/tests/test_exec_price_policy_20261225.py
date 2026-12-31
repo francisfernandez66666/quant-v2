@@ -648,6 +648,9 @@ class ExecPriceRemarkTest(_Base):
         self._patch_attr("_account", lambda: "8001")
         self._patch_attr("_trade_session_ok", lambda moment=None: (True, ""))
         mod.PARAMS.update({
+            # WQ1: short-code prefix and permit kind must agree; builtin buy must be enabled.
+            "signal_codes": {"pullback_buy": "PB"},
+            "builtin_rules": ["pullback_buy"],
             "op_type_buy": 23, "op_type_sell": 24,
             "price_type_limit": 11, "order_type": 1101,
             "signal_price_exact_enabled": exact,
@@ -658,7 +661,7 @@ class ExecPriceRemarkTest(_Base):
         # [QMT-PASSORDER-ADMISSION] Issue a real one-shot permit via the trusted
         # internal caller sentinel; do not forge fields. Original assertions stay.
         mod._issue_permit("builtin", mod._PERMIT_CALLER["builtin"],
-                          DAY, "8001", signal, kind="dragon")
+                          DAY, "8001", signal, kind="pullback_buy")
         ok, why = mod._place(None, signal)
         self.assertTrue(ok, why)
         self.assertEqual(len(calls), 1)

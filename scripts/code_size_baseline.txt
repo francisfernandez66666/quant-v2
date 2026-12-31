@@ -14,7 +14,7 @@
 # 2026-12-31 owner 指令「三腿全开 + 另案可做的做掉」：gateway.py 3238→3248（金额有限/名义额双向校验）、
 # qmt_internal_strategy.py 12587→12603（单票异常隔离 + can_use/lot fail-closed）、
 # Quant.jsx 1455→1478（成交行 fillRowKey + 方向三态配色）；按既有口径一次性刷新基线。
-qmt_gateway/qmt_internal_strategy.py 12603
+qmt_gateway/qmt_internal_strategy.py 12741
 internal/config/config.go 25
 qmt_gateway/local_executor.py 4521
 internal/paper/paper.go 10
@@ -26,7 +26,7 @@ qmt_gateway/report_uplink.py 2651
 internal/store/real_positions.go 719
 web/src/api/index.js 15
 internal/store/store.go 190
-internal/store/store_migrate.go 2107
+internal/store/store_migrate.go 2113
 web/src/pages/Research.jsx 2110
 internal/btreplay/replay.go 877
 internal/engine/intraday_t_live.go 463
@@ -34,7 +34,7 @@ web/src/pages/Positions.jsx 2010
 qmt_gateway/qmt_bridge_strategy.py 2377
 internal/combat_agent/agent.go 540
 qmt_gateway/rules_t.py 2349
-internal/trading/controller.go 439
+internal/trading/controller.go 441
 internal/llm/llm.go 544
 web/src/pages/Quant.jsx 1478
 internal/scheduler/worker.go 408

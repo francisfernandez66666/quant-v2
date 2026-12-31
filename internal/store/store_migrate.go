@@ -1583,6 +1583,12 @@ func (d *DB) tableExists(table string) (bool, error) {
 	return n > 0, nil
 }
 
+// TableExists 是 tableExists 的只读导出腿（WQ4 / §493）：
+// 供事件回测检查历史行业映射表是否已落位，缺表一律判 degraded/unavailable。
+func (d *DB) TableExists(table string) (bool, error) {
+	return d.tableExists(table)
+}
+
 // isDuplicateColumnErr 判断 SQLite ALTER 是否因列已存在而失败。
 // §ADJ-OPS 生产复盘（2026-12-26）：quant 与 quant-research 重启时同时 Open 同一个
 // trading.db；两进程都在 hasColumn 看到新列缺失后各自 ALTER，后执行者拿到

@@ -69,9 +69,11 @@ type Controller struct {
 	lastQueuedConnected bool // 桥心跳是否新鲜（queued_connected）
 
 	// 互通健康展示数据（仪表盘-系统）：下行=首尔探测广州网关，上行=广州网关回报到首尔。
-	lastLatencyMs  int64     // 最近一次健康探测往返时延（毫秒）
-	lastReportAt   time.Time // 最近一次收到网关回报时间（上行通道新鲜度）
-	lastReportKind string    // 最近一次回报类型（trade/order/positions/disconnect）
+	lastLatencyMs         int64     // 最近一次健康探测往返时延（毫秒）
+	lastReportAt          time.Time // 最近一次收到网关回报时间（尝试/到达，非入账确认）
+	lastReportKind        string    // 最近一次回报类型（trade/order/positions/disconnect）
+	lastReportAppliedAt   time.Time // WQ5：最近一次回报被真实处理/入账的时间（accepted/applied）
+	lastReportAppliedKind string    // WQ5：最近一次入账回报类型
 
 	// §ROBUST 早期预警：健康→失败的首跳立即告警（区别于熔断的 high 级），恢复后复位。
 	warnedUnhealthy bool // 是否已发出过健康转失败早期预警

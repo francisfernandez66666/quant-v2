@@ -163,19 +163,62 @@ def _is_within(child, parent):
     return c == p or c.startswith(p + os.sep.lower())
 
 
-def _urllib_transport(method, url, token, body):
+def _url_origin(url):
+    """规范化 URL origin（scheme + host + port）；不可解析返回空串。"""
+    import urllib.parse
+    try:
+        u = urllib.parse.urlsplit(str(url or ""))
+        if u.scheme.lower() not in ("http", "https") or not u.hostname:
+            return ""
+        host = u.hostname.lower()
+        port = u.port
+        if port is None:
+            port = 443 if u.scheme.lower() == "https" else 80
+        return "%s://%s:%d" % (u.scheme.lower(), host, port)
+    except (TypeError, ValueError):
+        return ""
+
+
+def _allowed_bearer_origins(base_url, extra=""):
+    """允许携带账号 Bearer 的 origin 白名单：默认仅 brain endpoint 自身 origin。"""
+    origins = set()
+    base = _url_origin(base_url)
+    if base:
+        origins.add(base)
+    for item in str(extra or "").replace(";", ",").split(","):
+        origin = _url_origin(item.strip())
+        if origin:
+            origins.add(origin)
+    return origins
+
+
+def _urllib_transport(method, url, token, body, allowed_origins=None):
     """真实传输腿：标准库 urllib + 默认 TLS 校验，返回 (状态码, 响应字节)。
 
     与 report_uplink._urllib_opener 同一姿势（不建 unverified context）；异常文本
     结构上不含 Authorization 头，所以上层直接把异常类名打进日志也不会有凭证外泄。
+    WQ5 / P1-CARRIER-ARTIFACT-BEARER-ORIGIN：账号 Bearer 只允许发往许可 origin，
+    且拒绝跨域重定向；静态产物下载绝不携账号凭证。
     """
     import urllib.error
     import urllib.request
     req = urllib.request.Request(url, data=body, method=method)
     req.add_header("Content-Type", "application/json")
-    req.add_header("Authorization", "Bearer " + token)
+    target = _url_origin(url)
+    send_bearer = bool(token) and (allowed_origins is None or (bool(target) and target in allowed_origins))
+    if send_bearer:
+        req.add_header("Authorization", "Bearer " + token)
+
+    class _OriginCheckedRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req_, fp, code, msg, headers, newurl):
+            nxt = _url_origin(newurl)
+            if allowed_origins is not None and (not nxt or nxt not in allowed_origins):
+                raise urllib.error.URLError("carrier_redirect_cross_origin_denied")
+            return super().redirect_request(req_, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(_OriginCheckedRedirect())
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with opener.open(req, timeout=15) as resp:
             return int(resp.status), resp.read()
     except urllib.error.HTTPError as exc:
         return int(exc.code), exc.read()
@@ -193,6 +236,8 @@ class CarrierUpdater:
         self.config_path = os.path.abspath(config_path)
         self.cfg = report_uplink.load_xt_config(self.config_path)
         self.base_url = str(self.cfg.get("carrier_base_url") or self.cfg.get("report_url") or "").strip()
+        self.allowed_origins = _allowed_bearer_origins(
+            self.base_url, self.cfg.get("carrier_allowed_origins"))
         self.token = report_uplink.resolve_token(self.cfg)
         # §POSITION-LAYER A1-10：本机服务的资金账号（清单归属自证的比对基准）。
         # 缺省空串＝"本机没声明归属"，此时跳过比对（不是放宽：老单账号形态没有这个键）。
@@ -296,7 +341,11 @@ class CarrierUpdater:
     def _request(self, method, url, body=None):
         """统一走注入腿；任何异常都收敛成 (0, b"")，由调用方报"取不到"而不是"没有"。"""
         try:
-            status, payload = self._transport(method, url, self.token, body)
+            # 真实传输腿附带 origin 白名单；测试注入的假 transport 保持四参兼容。
+            if getattr(self._transport, "__name__", "") == "_urllib_transport":
+                status, payload = self._transport(method, url, self.token, body, self.allowed_origins)
+            else:
+                status, payload = self._transport(method, url, self.token, body)
             return int(status), (payload or b"")
         except Exception as exc:  # noqa: BLE001 -- 传输坏了不许把整轮崩掉，只报原因
             self._log("CARRIER_HTTP method=%s err=%s" % (method, exc.__class__.__name__))

@@ -113,6 +113,8 @@ type CandidateEvidence struct {
 	HighWaterBar       *float64 `json:"high_water_bar,omitempty"`
 	MTEChecked         *bool    `json:"mte_checked,omitempty"`
 	SealedEvaluated    *bool    `json:"sealed_evaluated,omitempty"`
+	// WQ4 / §493：事件日 PIT 契约缺历史行业映射/池覆盖时置 true，禁止自动晋级伪装通过。
+	PITDegraded bool `json:"pit_degraded,omitempty"`
 }
 
 // AutoDecisionForExcess 唯一 B4 符号判据：仅按主指标 AvgExcess 分流。

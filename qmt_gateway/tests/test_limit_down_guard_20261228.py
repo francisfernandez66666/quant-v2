@@ -460,6 +460,9 @@ class TrackAndLogTest(LimitDownBase):
 class PlaceGuardTest(LimitDownBase):
     def setUp(self):
         super().setUp()
+        # WQ1：买单短码前缀与许可 kind 一致，且在已启用 builtin 清单内。
+        mod.PARAMS["signal_codes"]["pullback_buy"] = "PB"
+        mod.PARAMS["builtin_rules"] = ["pullback_buy"]
         self.saved_fn = mod._fn
         self.saved_session = mod._trade_session_ok
         self.po_calls = []
@@ -485,7 +488,11 @@ class PlaceGuardTest(LimitDownBase):
     def _authorized(self, sig):
         # §QMT-PASSORDER-ADMISSION：经受信内部 caller sentinel 签发一次性 permit，
         # 不伪造字段绕过；不改变原测试对价格/成交/守卫顺序的断言。
-        kind = "stop_loss" if sig["side"] == "sell" else "dragon"
+        if sig["side"] == "sell":
+            kind = "stop_loss"
+        else:
+            kind = "pullback_buy"
+            sig["short_code"] = "PB002368"
         mod._issue_permit("builtin", mod._PERMIT_CALLER["builtin"],
                           "20261228", "ACC", sig, kind=kind)
         return sig

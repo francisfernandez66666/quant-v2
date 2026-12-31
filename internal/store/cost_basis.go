@@ -117,10 +117,12 @@ type CostBasisDetail struct {
 //
 // 把「算成本」与「摊开过程」放在同一处，是为了让诊断读数与生产口径**不可能**漂成两套：
 // 诊断读到的股数/成本额，就是写口此刻会用到的那个数。多查一列 trade_id 只为留痕，
-// 不参与任何算术，也不改变排序（排序仍由 SQL 的 traded_at, CAST(trade_id AS INTEGER), id 决定）。
+// 不参与任何算术，也不改变排序（排序统一由 CanonicalFillOrder 决定）。
+// WQ3/§492：按 fill_amendments.go 的收敛契约一律读 fills_effective，使人工方向勘误
+// 一致影响成本重放与漂移读数；原始 fills 仅留作不可变判重/身份锚。
 func replayCostBasisDetailed(q rowQueryer, userID, tsCode string) (CostBasisDetail, error) {
 	var det CostBasisDetail
-	rows, err := q.Query(`SELECT side, price, qty, COALESCE(fee,0), COALESCE(trade_id,'') FROM fills
+	rows, err := q.Query(`SELECT side, price, qty, COALESCE(fee,0), COALESCE(trade_id,'') FROM fills_effective
 		WHERE code = ? AND (user_id = '' OR user_id = ?) `+CanonicalFillOrder, tsCode, userID)
 	if err != nil {
 		return det, err

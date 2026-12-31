@@ -9,6 +9,12 @@ import (
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（driver 名 "sqlite"）
 )
 
+// Exec 执行一条 SQL 写入/DDL（面向同仓跨包测试夹具，生产路径请走具名业务方法）。
+// English: executes one SQL statement for in-repo cross-package test fixtures.
+func (d *DB) Exec(query string, args ...any) (sql.Result, error) {
+	return d.db.Exec(query, args...)
+}
+
 // QueryRows 执行只读查询，返回 列名→值 的行切片（TEXT 以 string 返回，其余按驱动原生类型）。
 // 供增量导出（dataload export-delta）等通用读取场景；仅限 SELECT。
 // English: runs a read-only query returning rows as column→value maps (TEXT as string, other types

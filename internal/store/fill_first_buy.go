@@ -46,9 +46,11 @@ func (d *DB) EarliestBuyFillPrice(code string) (price float64, ok bool) {
 		args = append(args, f)
 	}
 	args = append(args, c) // 也接受表里就存成纯码的历史行
+	// WQ3/§492：与成本重放、成交重建共享唯一 CanonicalFillOrder，
+	// 不再用 ORDER BY traded_at, id 另起一套同秒先后口径。
 	q := `SELECT price FROM fills_effective
 		WHERE side='买入' AND price > 0 AND code IN (` + strings.Join(placeholders, ",") + `)
-		ORDER BY traded_at ASC, id ASC LIMIT 1`
+		` + CanonicalFillOrder + ` LIMIT 1`
 	if err := d.db.QueryRow(q, args...).Scan(&price); err != nil {
 		// 查不到是常态（新标的、历史已按保留期裁剪），不当错误刷屏；真错误（表不存在等）由
 		// 调用方按"该档不可得"处理，回填会退到下一档并如实标 source。

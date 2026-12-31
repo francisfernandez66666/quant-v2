@@ -56208,7 +56208,9 @@ def chk(c, label):
         print("BAD", label)
         ok = False
 auto = Path("cmd/research/auto.go").read_text(encoding="utf-8")
-chk("SpecCurve(" in auto and '"spec_curve"' in auto, "auto_spec_curve")
+# WQ4 拆分：spec_curve 展示辅助落在同包 auto_promotion_wq4.go，合起来核对调用。
+auto_full = auto + Path("cmd/research/auto_promotion_wq4.go").read_text(encoding="utf-8")
+chk("SpecCurve(" in auto_full and '"spec_curve"' in auto_full, "auto_spec_curve")
 chk("distribution" in Path("internal/btreplay/sweep.go").read_text(encoding="utf-8"), "sweep_distribution")
 sc = Path("internal/research/speccurve.go").read_text(encoding="utf-8")
 for t in ("PositiveShare", "PlateauOK", "FGXIncremental(", "plateauDecayThresholdPct = 30.0"):
@@ -56964,6 +56966,338 @@ grep_q 'AUDIT_OK' OUT489_A F || fail489 "§489 ④ 假锁审计缺 AUDIT_OK：${
 
 [ "${B489_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §489 §PORTED-SELL-LINE 锁通过（累计判定点 ${CNT489}）"
+echo ""
+
+
+# ── 490. §QMT-ENTRY-CONTROLS（WQ1：多出口事前控制与精确意图/数量/notional）──
+echo "==> 490 §QMT-ENTRY-CONTROLS（WQ1 事前护栏/真实 T 动作/假锁审计）..."
+CNT490=0
+B490_FAILED=0
+fail490() {
+    echo "  FAIL §490: $*"
+    B490_FAILED=1
+}
+
+CNT490=$((CNT490 + 1))
+PY490_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+chk(all(ord(ch) < 128 for ch in s), "qmt_ascii")
+for tok in ("def _admit_int_qty(", "def _admit_notional_ok(", "pretrade_short_unmapped",
+            "pretrade_notional_invalid", '"open", "balance", "close"',
+            'return "", ""', "PRETRADE_REJECT"):
+    chk(tok in s, "entry:" + tok)
+i_acct = s.index("acct = _account()")
+i_adm = s.index("_verify_permit(signal, acct, _pday)", i_acct)
+i_guard = s.index("_limit_down_guard(ContextInfo, signal)", i_adm)
+i_remark = s.index("remark = build_remark(", i_guard)
+i_po = s.index("po(*shape)", i_remark)
+chk(i_acct < i_adm < i_guard < i_remark < i_po, "order_account_admit_guard_remark_passorder")
+import ast
+tree = ast.parse(s)
+place, permit, po = [], [], []
+for n in ast.walk(tree):
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+        if n.func.id == "_place":
+            place.append(n.lineno)
+        elif n.func.id == "_issue_permit":
+            permit.append(n.lineno)
+        elif n.func.id == "passorder":
+            po.append(n.lineno)
+chk(len(place) == 4 and len(permit) == 5 and len(po) == 0, "callsite_inventory")
+
+gw = Path("qmt_gateway/gateway.py").read_text(encoding="utf-8")
+le = Path("qmt_gateway/local_executor.py").read_text(encoding="utf-8")
+go_risk = Path("internal/risk/gate.go").read_text(encoding="utf-8")
+chk("def _validate_order_request(" in gw and "ORDER_SIDES" in gw and "notional" in gw, "rest_route_guards")
+chk("def place_order(" in le and "self.broker.place_order(" in le, "local_executor_route")
+chk("func (g *Gate) checkMaxOrderAmount(" in go_risk and "notional" in go_risk, "go_route_guards")
+print("ENTRY490_STATIC_OK=1" if ok else "ENTRY490_STATIC_BAD")
+PY
+) || fail490 "§490 ① 静态契约脚本异常"
+grep_q 'ENTRY490_STATIC_OK=1' PY490_STATIC F || fail490 "§490 ① 静态契约失败：${PY490_STATIC}"
+
+CNT490=$((CNT490 + 1))
+OUT490_PY=$(TZ=UTC python3 -m pytest \
+    qmt_gateway/tests/test_entry_controls_and_order_recovery_20270101.py \
+    qmt_gateway/tests/test_pretrade_single_egress_20261231.py \
+    qmt_gateway/tests/test_t_p0_fix_20261219.py \
+    -q -p no:randomly 2>&1) || fail490 "§490 ② 准入正负例行为红：${OUT490_PY}"
+grep_q '[0-9]+ passed' OUT490_PY E || fail490 "§490 ② 缺 passed 读数：${OUT490_PY}"
+
+CNT490=$((CNT490 + 1))
+OUT490_W=$(python3 scripts/audit_code_wiring.py 2>&1) || fail490 "§490 ③ 接线审计红"
+grep_q 'CODE_AUDIT_OK' OUT490_W F || fail490 "§490 ③ 接线审计缺 CODE_AUDIT_OK：${OUT490_W}"
+
+CNT490=$((CNT490 + 1))
+OUT490_A=$(python3 scripts/audit_gate_locks.py 490 490 2>&1) || fail490 "§490 ④ 假锁审计红"
+grep_q 'AUDIT_OK' OUT490_A F || fail490 "§490 ④ 假锁审计缺 AUDIT_OK：${OUT490_A}"
+
+[ "${B490_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §490 §QMT-ENTRY-CONTROLS 锁通过（累计判定点 ${CNT490}）"
+echo ""
+
+
+# ── 491. §COUNTER-ORDER-RECOVERY（WQ2：柜台状态事实与重启继承）──
+echo "==> 491 §COUNTER-ORDER-RECOVERY（WQ2 柜台四态/不变量/假锁审计）..."
+CNT491=0
+B491_FAILED=0
+fail491() {
+    echo "  FAIL §491: $*"
+    B491_FAILED=1
+}
+
+CNT491=$((CNT491 + 1))
+PY491_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+s = Path("qmt_gateway/qmt_internal_strategy.py").read_text(encoding="utf-8")
+i = s.index("def _live_orders():")
+body = s[i:].split("\ndef ", 1)[0]
+for tok in ("read_quality =", "verified_empty", "nonempty_complete", "partial",
+            "external_reserve", "leaves_qty", "qty_proven", "COUNTER_ORDER_READ v=1"):
+    chk(tok in body, "live_orders:" + tok)
+chk("if raw is None:\n        return [], False" in body, "read_error_distinct")
+chk('"cancel_allowed": False' in body, "external_not_cancellable")
+chk("def cancel_leg(" in s and "def _tp_stage_of(" in s, "existing_recovery_anchors")
+print("RECOVERY491_STATIC_OK=1" if ok else "RECOVERY491_STATIC_BAD")
+PY
+) || fail491 "§491 ① 静态契约脚本异常"
+grep_q 'RECOVERY491_STATIC_OK=1' PY491_STATIC F || fail491 "§491 ① 静态契约失败：${PY491_STATIC}"
+
+CNT491=$((CNT491 + 1))
+OUT491_PY=$(TZ=UTC python3 -m pytest \
+    qmt_gateway/tests/test_entry_controls_and_order_recovery_20270101.py \
+    qmt_gateway/tests/test_internal_strategy_sandbox.py \
+    qmt_gateway/tests/test_tp_ladder_20261124.py \
+    qmt_gateway/tests/test_carrier_budget_release_20261119.py \
+    -q -p no:randomly 2>&1) || fail491 "§491 ② 恢复行为红：${OUT491_PY}"
+grep_q '[0-9]+ passed' OUT491_PY E || fail491 "§491 ② 缺 passed 读数：${OUT491_PY}"
+
+CNT491=$((CNT491 + 1))
+OUT491_A=$(python3 scripts/audit_gate_locks.py 491 491 2>&1) || fail491 "§491 ③ 假锁审计红"
+grep_q 'AUDIT_OK' OUT491_A F || fail491 "§491 ③ 假锁审计缺 AUDIT_OK：${OUT491_A}"
+
+[ "${B491_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §491 §COUNTER-ORDER-RECOVERY 锁通过（累计判定点 ${CNT491}）"
+echo ""
+
+
+# ── 492. §FILL-OUTBOX-LEDGER-REPLAY（WQ3：事件事实/双写补排/有效方向读面）──
+echo "==> 492 §FILL-OUTBOX-LEDGER-REPLAY（WQ3 故障注入/成本收敛/假锁审计）..."
+CNT492=0
+B492_FAILED=0
+fail492() {
+    echo "  FAIL §492: $*"
+    B492_FAILED=1
+}
+
+CNT492=$((CNT492 + 1))
+PY492_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+st = Path("qmt_gateway/store.py").read_text(encoding="utf-8")
+for tok in ("def repair_trade_outbox(", "outbox_sent_events", "def outbox_event_key("):
+    chk(tok in st, "box_store:" + tok)
+hd = Path("qmt_gateway/handler.py").read_text(encoding="utf-8")
+chk("self.store.repair_trade_outbox(ev)" in hd, "box_handler_repair")
+cb = Path("internal/store/cost_basis.go").read_text(encoding="utf-8")
+chk("FROM fills_effective" in cb and "CanonicalFillOrder" in cb, "cost_basis_effective")
+fb = Path("internal/store/fill_first_buy.go").read_text(encoding="utf-8")
+chk("CanonicalFillOrder" in fb, "first_buy_canonical")
+print("FILL492_STATIC_OK=1" if ok else "FILL492_STATIC_BAD")
+PY
+) || fail492 "§492 ① 静态契约脚本异常"
+grep_q 'FILL492_STATIC_OK=1' PY492_STATIC F || fail492 "§492 ① 静态契约失败：${PY492_STATIC}"
+
+CNT492=$((CNT492 + 1))
+OUT492_PY=$(TZ=UTC python3 -m pytest \
+    qmt_gateway/tests/test_fill_outbox_replay_contract_20270101.py \
+    qmt_gateway/tests/test_fill_outbox_dual_write_repair_20261231.py \
+    -q -p no:randomly 2>&1) || fail492 "§492 ② 故障注入行为红：${OUT492_PY}"
+grep_q '[0-9]+ passed' OUT492_PY E || fail492 "§492 ② 缺 passed 读数：${OUT492_PY}"
+
+CNT492=$((CNT492 + 1))
+OUT492_LIST=$(go test -list '^Test(CostBasisReplayUsesEffectiveView|FirstBuyPriceSharesCanonicalFillOrder)$' ./internal/store 2>&1) || fail492 "§492 ③ Go 用例存在性校验失败"
+grep_q '^TestCostBasisReplayUsesEffectiveView$' OUT492_LIST E || fail492 "§492 ③ 缺成本收敛用例"
+grep_q '^TestFirstBuyPriceSharesCanonicalFillOrder$' OUT492_LIST E || fail492 "§492 ③ 缺首买规范序用例"
+OUT492_GO=$(go test -count=1 ./internal/store -run '^Test(CostBasisReplayUsesEffectiveView|FirstBuyPriceSharesCanonicalFillOrder)$' 2>&1) || fail492 "§492 ③ Go 行为红：${OUT492_GO}"
+grep_q '^ok' OUT492_GO E || fail492 "§492 ③ Go 缺 ok 读数：${OUT492_GO}"
+
+CNT492=$((CNT492 + 1))
+OUT492_A=$(python3 scripts/audit_gate_locks.py 492 492 2>&1) || fail492 "§492 ④ 假锁审计红"
+grep_q 'AUDIT_OK' OUT492_A F || fail492 "§492 ④ 假锁审计缺 AUDIT_OK：${OUT492_A}"
+
+[ "${B492_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §492 §FILL-OUTBOX-LEDGER-REPLAY 锁通过（累计判定点 ${CNT492}）"
+echo ""
+
+
+# ── 493. §PIT-EXPERIMENT-PROMOTION（WQ4：事件 PIT/预注册/日历灰度/净收益）──
+echo "==> 493 §PIT-EXPERIMENT-PROMOTION（WQ4 守门/预注册/日历/假锁审计）..."
+CNT493=0
+B493_FAILED=0
+fail493() {
+    echo "  FAIL §493: $*"
+    B493_FAILED=1
+}
+
+CNT493=$((CNT493 + 1))
+PY493_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+ev = Path("internal/backtest/events.go").read_text(encoding="utf-8")
+chk("func SynthesizeEventsPIT(" in ev and "historical_industry_unavailable" in ev, "pit_event_failure_closed")
+chk("Promotable: false" in ev or "Promotable:           false" in ev, "pit_event_no_fake_pass")
+au = Path("cmd/research/auto.go").read_text(encoding="utf-8")
+i_lock = au.index("trialContract := lockSpecCurveTrialSpecs(")
+i_disc = au.index("results := research.DiscoverFactorsWindowedN(", i_lock)
+chk(i_lock < i_disc, "spec_locked_before_discovery")
+au2 = au + Path("cmd/research/auto_promotion_wq4.go").read_text(encoding="utf-8")
+chk("func lockSpecCurveTrialSpecs(" in au2 and "func paperPoolReturnsSince(" in au2, "prereg_and_net_returns")
+lc = Path("internal/research/lifecycle.go").read_text(encoding="utf-8")
+chk("SessionDaysFn" in lc and "unavailable" in lc, "calendar_observation")
+ap = Path("internal/research/approval.go").read_text(encoding="utf-8")
+ad = Path("cmd/research/auto_adjudicate.go").read_text(encoding="utf-8")
+chk("PITDegraded" in ap and "pit_event_unavailable" in ad, "promotion_refuses_degraded")
+print("PIT493_STATIC_OK=1" if ok else "PIT493_STATIC_BAD")
+PY
+) || fail493 "§493 ① 静态契约脚本异常"
+grep_q 'PIT493_STATIC_OK=1' PY493_STATIC E || fail493 "§493 ① 静态契约失败：${PY493_STATIC}"
+
+CNT493=$((CNT493 + 1))
+OUT493_L1=$(go test -list '^Test(SynthesizeEventsPITFailClosedWithoutHistoricalIndustry|LegacySynthesizeEventsUsesCurrentIndustryNotHistorical)$' ./internal/backtest 2>&1) || fail493 "§493 ② backtest 用例存在性校验失败"
+grep_q '^TestSynthesizeEventsPITFailClosedWithoutHistoricalIndustry$' OUT493_L1 E || fail493 "§493 ② 缺 PIT 守门用例"
+OUT493_G1=$(go test -count=1 ./internal/backtest -run '^Test(SynthesizeEventsPITFailClosedWithoutHistoricalIndustry|LegacySynthesizeEventsUsesCurrentIndustryNotHistorical)$' 2>&1) || fail493 "§493 ② backtest 行为红：${OUT493_G1}"
+grep_q '^ok' OUT493_G1 E || fail493 "§493 ② backtest 缺 ok 读数"
+
+CNT493=$((CNT493 + 1))
+OUT493_L2=$(go test -list '^TestEvaluateGrayscaleSessionDaysCalendarAndUnavailable$' ./internal/research 2>&1) || fail493 "§493 ③ research 用例存在性校验失败"
+grep_q '^TestEvaluateGrayscaleSessionDaysCalendarAndUnavailable$' OUT493_L2 E || fail493 "§493 ③ 缺日历灰度用例"
+OUT493_G2=$(go test -count=1 ./internal/research -run '^TestEvaluateGrayscaleSessionDaysCalendarAndUnavailable$' 2>&1) || fail493 "§493 ③ research 行为红：${OUT493_G2}"
+grep_q '^ok' OUT493_G2 E || fail493 "§493 ③ research 缺 ok 读数"
+
+CNT493=$((CNT493 + 1))
+OUT493_L3=$(go test -list '^Test(SpecCurvePreRegistrationIdentitiesAndResults|PaperPoolReturnsSinceWeightedBasisFeesAndWindow)$' ./cmd/research 2>&1) || fail493 "§493 ④ cmd/research 用例存在性校验失败"
+grep_q '^TestSpecCurvePreRegistrationIdentitiesAndResults$' OUT493_L3 E || fail493 "§493 ④ 缺预注册用例"
+OUT493_G3=$(go test -count=1 ./cmd/research -run '^Test(SpecCurvePreRegistrationIdentitiesAndResults|PaperPoolReturnsSinceWeightedBasisFeesAndWindow)$' 2>&1) || fail493 "§493 ④ cmd/research 行为红：${OUT493_G3}"
+grep_q '^ok' OUT493_G3 E || fail493 "§493 ④ cmd/research 缺 ok 读数"
+
+CNT493=$((CNT493 + 1))
+OUT493_A=$(python3 scripts/audit_gate_locks.py 493 493 2>&1) || fail493 "§493 ⑤ 假锁审计红"
+grep_q 'AUDIT_OK' OUT493_A E || fail493 "§493 ⑤ 假锁审计缺 AUDIT_OK：${OUT493_A}"
+
+[ "${B493_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §493 §PIT-EXPERIMENT-PROMOTION 锁通过（累计判定点 ${CNT493}）"
+echo ""
+
+
+# ── 494. §RELEASE-OBSERVABILITY-STOP（WQ5：凭证 origin/ACK 身份/attempt vs applied/停服回读）──
+echo "==> 494 §RELEASE-OBSERVABILITY-STOP（WQ5 投放观测/安全凭证/假锁审计）..."
+CNT494=0
+B494_FAILED=0
+fail494() {
+    echo "  FAIL §494: $*"
+    B494_FAILED=1
+}
+
+CNT494=$((CNT494 + 1))
+PY494_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+
+ok = True
+
+
+def chk(cond, label):
+    global ok
+    if not cond:
+        ok = False
+        print("BAD:" + label)
+
+
+cu = Path("qmt_gateway/carrier_updater.py").read_text(encoding="utf-8")
+for tok in ("def _url_origin(", "def _allowed_bearer_origins(", "carrier_redirect_cross_origin_denied",
+            "self.allowed_origins", "send_bearer"):
+    chk(tok in cu, "origin:" + tok)
+ps = Path("deploy/qmt-friend/stop_leg.ps1").read_text(encoding="utf-8")
+for tok in ("schtasks /Query /TN $t /FO LIST /V", 'Fail-StopLeg "task_disable_unverified:$t"',
+            'Fail-StopLeg "process_enum_unknown"', 'Fail-StopLeg "listener_identity_unknown"'):
+    chk(tok in ps, "stop_leg:" + tok)
+cg = Path("internal/server/carrier.go").read_text(encoding="utf-8")
+chk('out["ack_state"] = ackState' in cg and '"mismatch"' in cg, "ack_mismatch_visible")
+cs = Path("internal/trading/controller_state.go").read_text(encoding="utf-8")
+chk("func (c *Controller) SetLastReportApplied(" in cs and "last_report_applied_at" in cs, "applied_distinct")
+print("RELEASE494_STATIC_OK=1" if ok else "RELEASE494_STATIC_BAD")
+PY
+) || fail494 "§494 ① 静态契约脚本异常"
+grep_q 'RELEASE494_STATIC_OK=1' PY494_STATIC E || fail494 "§494 ① 静态契约失败：${PY494_STATIC}"
+
+CNT494=$((CNT494 + 1))
+OUT494_PY=$(TZ=UTC python3 -m pytest \
+    qmt_gateway/tests/test_release_observability_stop_20270101.py \
+    qmt_gateway/tests/test_carrier_updater.py \
+    -q -p no:randomly 2>&1) || fail494 "§494 ② origin/停服行为红：${OUT494_PY}"
+grep_q '[0-9]+ passed' OUT494_PY E || fail494 "§494 ② 缺 passed 读数：${OUT494_PY}"
+
+CNT494=$((CNT494 + 1))
+OUT494_L1=$(go test -list '^TestCarrierManifestPayloadAckState$' ./internal/server 2>&1) || fail494 "§494 ③ server 用例存在性校验失败"
+grep_q '^TestCarrierManifestPayloadAckState$' OUT494_L1 E || fail494 "§494 ③ 缺 ACK 身份用例"
+OUT494_G1=$(go test -count=1 ./internal/server -run '^TestCarrierManifestPayloadAckState$' 2>&1) || fail494 "§494 ③ server 行为红：${OUT494_G1}"
+grep_q '^ok' OUT494_G1 E || fail494 "§494 ③ server 缺 ok 读数"
+
+CNT494=$((CNT494 + 1))
+OUT494_L2=$(go test -list '^TestLastReportAttemptVsApplied$' ./internal/trading 2>&1) || fail494 "§494 ④ trading 用例存在性校验失败"
+grep_q '^TestLastReportAttemptVsApplied$' OUT494_L2 E || fail494 "§494 ④ 缺 attempt/applied 用例"
+OUT494_G2=$(go test -count=1 ./internal/trading -run '^TestLastReportAttemptVsApplied$' 2>&1) || fail494 "§494 ④ trading 行为红：${OUT494_G2}"
+grep_q '^ok' OUT494_G2 E || fail494 "§494 ④ trading 缺 ok 读数"
+
+CNT494=$((CNT494 + 1))
+OUT494_A=$(python3 scripts/audit_gate_locks.py 494 494 2>&1) || fail494 "§494 ⑤ 假锁审计红"
+grep_q 'AUDIT_OK' OUT494_A E || fail494 "§494 ⑤ 假锁审计缺 AUDIT_OK：${OUT494_A}"
+
+[ "${B494_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §494 §RELEASE-OBSERVABILITY-STOP 锁通过（累计判定点 ${CNT494}）"
 echo ""
 echo "==> 全部通过"
 echo "==> 全部通过"
