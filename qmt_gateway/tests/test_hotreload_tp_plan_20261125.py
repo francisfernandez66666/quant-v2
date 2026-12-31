@@ -28,7 +28,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOTRELOAD = os.path.join(REPO, "scripts", "carrier_hot_reload_gz.py")
@@ -106,7 +106,8 @@ def _hold(live, code, qty, highest=0.0):
 
 
 def _today():
-    return datetime.now().astimezone().strftime("%Y-%m-%d")
+    # §TZ-RACE-CI：中国墙钟固定 UTC+8，不依赖宿主机本地时区（CI 是 UTC）。
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
 
 
 class TpPlanRebaseTest(unittest.TestCase):
@@ -127,7 +128,7 @@ class TpPlanRebaseTest(unittest.TestCase):
 
     def _plan(self, code):
         plan = self.mod.bake_tp_plan(qc={})
-        day = datetime.now().astimezone().strftime("%Y%m%d")
+        day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d")
         return (plan.get(day) or {}).get(code) or {}
 
     def test_open_price_is_baked_for_the_current_segment(self):

@@ -79,6 +79,7 @@ import hashlib  # §LEG-CONTRACT-GATE：契约目录内容指纹（批 4）
 import hmac
 import json
 import logging
+import math
 import os
 import ssl
 import sys
@@ -2574,7 +2575,8 @@ class Gateway:
         except (TypeError, ValueError):
             return 400, {"ok": False, "err": "qty/price must be numbers"}
         if not code or qty <= 0: return 400, {"ok": False, "err": "code/qty required"}
-        if price <= 0 and str(req.get("price_type", "")).lower() != "market":
+        # §P2-GW-CAP：NaN/Inf 价格比较恒 False，会让限价单与金额帽静默失效——入口即拒。
+        if not math.isfinite(price) or (price <= 0 and str(req.get("price_type", "")).lower() != "market"):
             return 400, {"ok": False, "err": "price required for limit orders"}
         signal_id = str(req.get("signal_id", "") or "")
         # §G2 空 signal_id 一律拒绝——它是幂等与审计的唯一锚点，不允许静默放行
@@ -2617,15 +2619,23 @@ class Gateway:
         # 同语义——0=关闭，买卖双向拒单；amount 缺失/非正回退 qty×参考价（首尔同款回退）。
         # 拒单发生在 claim 之前，不消耗幂等占位，首尔可安全修正后重试。
         max_amt = float(self.cfg.get("max_order_amount", 0) or 0)
-        if max_amt > 0:
+        if math.isfinite(max_amt) and max_amt > 0:
+            # §P2-GW-CAP：声明金额必须有限；并用最终 qty×price 重算名义额双向校验，
+            # 防止声报低额而实际委托超额，或 NaN/Inf 绕过金额帽。
             try:
-                amt = float(req.get("amount", 0) or 0)
+                declared = float(req.get("amount", 0) or 0)
             except (TypeError, ValueError):
-                amt = 0.0
-            if amt <= 0:
-                amt = qty * price
-            if amt > max_amt:
-                return 400, {"ok": False, "err": "amount %.2f exceeds gateway cap %.2f" % (amt, max_amt)}
+                declared = 0.0
+            if not math.isfinite(declared):
+                return 400, {"ok": False, "err": "amount must be finite"}
+            notional = qty * price if price > 0 else 0.0
+            if not math.isfinite(notional):
+                return 400, {"ok": False, "err": "order notional must be finite"}
+            eff_amt = declared if declared > 0 else notional
+            if notional > 0 and abs(notional - eff_amt) > 0.01:
+                eff_amt = max(declared, notional)
+            if eff_amt > max_amt or (notional > 0 and notional > max_amt):
+                return 400, {"ok": False, "err": "amount %.2f exceeds gateway cap %.2f" % (eff_amt, max_amt)}
         # §A1 战法白名单（网关第二道闸）：空列表=关闭（与首尔开关的存量语义一致）；
         # 非空时买入方向必须显式命中 strategy_type（卖出/零股清仓不设准入，同 signalctl 直通语义）。
         # strict_fields=true 时缺键 fail-close 拒单；默认 false 缺键放行（旧客户端兼容窗口）。

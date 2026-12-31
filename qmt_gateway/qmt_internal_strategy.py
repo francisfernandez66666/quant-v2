@@ -11035,8 +11035,18 @@ def _full_scan_pump(ContextInfo, moment):
         idx = int(job.get("idx") or 0)
         if idx >= len(symbols): _run_round_finish(ContextInfo, J, moment); _STATE["full_scan_job"] = None; return summary
         positions = _positions(); J["positions"] = positions; _STATE["round_moment"] = moment; _STATE["round_tick_ns"] = "full"; chunk = symbols[idx:idx + batch]
-        _batch_ticks(ContextInfo, chunk, positions, namespace="full", slice_tag="%d/%d" % (idx // batch + 1, total_slices))
-        for symbol in chunk: _run_round_one_symbol(J, symbol, positions)
+        # [P1-BOX-ROUND-SYMBOL-EXCEPTION] Isolate per-symbol/batch exceptions so one bad
+        # symbol never aborts remaining symbols or _run_round_finish.
+        try:
+            _batch_ticks(ContextInfo, chunk, positions, namespace="full", slice_tag="%d/%d" % (idx // batch + 1, total_slices))
+        except Exception as exc:  # noqa: BLE001 - diagnostic only, never break the slice
+            _warn_once("full_scan_batch", "batch_ticks raised %s" % repr(exc)[:100])
+        for symbol in chunk:
+            try:
+                _run_round_one_symbol(J, symbol, positions)
+            except Exception as exc:  # noqa: BLE001 - isolate one symbol
+                _warn_once("symbol_round", "symbol=%s raised %s" % (symbol, repr(exc)[:100]))
+                summary["skipped"].append({"short": symbol, "reason": "symbol_round_error"})
         idx += len(chunk); job["idx"] = idx
         if idx >= len(symbols): _run_round_finish(ContextInfo, J, moment); _STATE["full_scan_job"] = None; return summary
     _STATE["full_scan_job"] = job; return summary
@@ -11673,7 +11683,13 @@ def _run_round_sell_order(ContextInfo, symbol, ctx, signal, day, summary, line_n
         signal["qty"] = int(_g_qty)
         signal["amount"] = round(_g_qty * (signal.get("price") or 0.0), 2)
     lot = float(PARAMS.get("lot_size") or 0.0)
-    if signal.get("qty", 0.0) > can_use and lot > 0.0:
+    # [P2-BOX-SELL-CANUSE-LOT-FAILOPEN] Invalid lot_size (<=0/NaN/Inf) must never
+    # bypass the known broker can_use qty; fail closed instead.
+    if signal.get("qty", 0.0) > can_use:
+        if not math.isfinite(lot) or lot <= 0.0:
+            summary["skipped"].append({"short": short, "code": symbol,
+                                       "reason": "can_use_lot_unknown"})
+            return
         clipped = int(can_use / lot) * int(lot)
         if clipped <= 0:
             # W8: the cloud cannot locate the name from a reason alone, so

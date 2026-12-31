@@ -149,6 +149,11 @@ class B1PyramidTest(unittest.TestCase):
                     "sell_confirm_window_cap_min",
                     "sell_confirm_close_reserve_min"):
             m.PARAMS.pop(key, None)
+        # 2026-12-31 三腿全开后，本历史回放夹具显式钉住旧行为（与分钟窗摘除同口径）。
+        for key in ("idle_exit_cfg", "vwap_fill_cfg", "signal_heat_cfg"):
+            m.PARAMS[key] = dict((self.saved.get(key) or {}), enabled=False)
+        m._STATE["signal_heat"] = {}
+        m._STATE["idle_exit"] = {}
         m.PARAMS.update({
             "sell_confirm_rounds": 1, "sell_confirm_sec": 0,
             "sell_confirm_rebound_pct": 0,

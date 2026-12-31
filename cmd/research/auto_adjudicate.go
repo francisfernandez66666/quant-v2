@@ -24,6 +24,7 @@ import (
 	"log"
 	"math"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -280,6 +281,9 @@ func autoAdjudicateIneligible(db *store.DB, c *store.Candidate, basis research.A
 	if batchID != "" && c.RerunBatchID == "" {
 		return "batch_missing"
 	}
+	if why := autoAdjudicateFactorSampleGate(c); why != "" {
+		return why
+	}
 	if math.IsNaN(c.AvgExcess) || math.IsInf(c.AvgExcess, 0) {
 		// 交给 AutoDecisionForExcess 返回 skipped_no_metric；资格层不重复判定。
 		return ""
@@ -287,6 +291,28 @@ func autoAdjudicateIneligible(db *store.DB, c *store.Candidate, basis research.A
 	if c.Status != store.CandProposed && c.Status != store.CandApproved &&
 		c.Status != store.CandApplied && c.Status != store.CandGrayscale {
 		return "unexpected_status"
+	}
+	return ""
+}
+
+// autoAdjudicateFactorSampleGate §P1-AUTO-ADJ-LOW-N：因子候选自动审批必须有可证的有效样本量。
+// 从候选审计回显 reason 中解析 `B4事件=N 入选=M`（不伪造统计值），要求入选事件数
+// 不低于既有证据门槛 research.EvidenceMinTriggers；缺字段或样本不足一律 skip。
+func autoAdjudicateFactorSampleGate(c *store.Candidate) string {
+	if c == nil {
+		return "sample_unproven"
+	}
+	m := regexp.MustCompile(`B4事件=(\d+)\s+入选=(\d+)`).FindStringSubmatch(c.Reason)
+	if len(m) != 3 {
+		return "b4_sample_unproven"
+	}
+	events, err1 := strconv.Atoi(m[1])
+	selected, err2 := strconv.Atoi(m[2])
+	if err1 != nil || err2 != nil || events <= 0 || selected < 0 || selected > events {
+		return "b4_sample_unproven"
+	}
+	if selected < research.EvidenceMinTriggers {
+		return "b4_sample_low"
 	}
 	return ""
 }
@@ -593,8 +619,14 @@ func cmdAutoAdjudicate(db *store.DB, args []string) {
 	dryRun := fs.Bool("dry-run", false, "只输出拟动作名单（不写库、不写文件）")
 	limit := fs.Int("limit", 0, "最多处理 N 条候选（0=不限）")
 	asJSON := fs.Bool("json", false, "输出 JSON 汇总")
+	// §P2-AUTO-ADJUDICATE-EMPTY-BATCH：空批次曾允许一键审批全库候选；必须显式
+	// 给 --batch 或 --all-eligible 二次确认，防止误触发全量自动升级。
+	allEligible := fs.Bool("all-eligible", false, "显式确认处理全部合格候选（无 --batch 时必填）")
 	if err := fs.Parse(args); err != nil {
 		log.Fatalf("auto-adjudicate 参数解析失败: %v", err)
+	}
+	if strings.TrimSpace(*batch) == "" && !*allEligible {
+		log.Fatalf("§AUTO-ADJUDICATE-FAIL 空批次拒执行：请显式指定 --batch <批次号>，或加 --all-eligible 确认处理全部合格候选")
 	}
 	sum, err := runAutoAdjudicate(db, autoAdjudicateOptions{
 		BatchID: *batch, DataDir: *dataDir, DryRun: *dryRun, Limit: *limit, JSON: *asJSON,

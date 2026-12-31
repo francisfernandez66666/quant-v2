@@ -210,7 +210,8 @@ func (f *autoAdjFixture) seedProofCandidate(t *testing.T, kind string, avg float
 	}
 	if err := f.db.UpdateCandidateBacktestProof(store.CandidateBacktestProof{
 		CandidateID: id, AvgExcess: avg,
-		Reason: "B4 回测 | 反推坏复权股=0 反推未验证行=0", AdjBasis: f.basis.Tag,
+		// §P1-AUTO-ADJ-LOW-N：合格夹具须带真实有效样本读数（入选 40 ≥ EvidenceMinTriggers=30）。
+		Reason: "B4 回测 | B4事件=100 入选=40 反推坏复权股=0 反推未验证行=0", AdjBasis: f.basis.Tag,
 		B4DataVersion: f.version, B4AuditRunID: f.auditID, B4Status: "ok",
 		B4Horizon: 5, RerunBatchID: batch, B4CompletedAt: "2026-12-26 12:00:00",
 	}); err != nil {
@@ -462,14 +463,16 @@ func TestAutoAdjudicateQualityGates(t *testing.T) {
 	f := seedAutoAdjFixture(t, true, "ok", "ok")
 	mk := func(mut func(*store.CandidateBacktestProof), reason string) int64 {
 		id, err := f.db.SaveCandidate(&store.Candidate{
-			Kind: "factor", Status: store.CandProposed, AvgExcess: 0.02, Horizon: 5, Reason: reason,
+			Kind: "factor", Status: store.CandProposed, AvgExcess: 0.02, Horizon: 5,
+			// §P1-AUTO-ADJ-LOW-N：合格样本基线（入选 40 ≥ 30），各用例仍各自测原质量门槛。
+			Reason:  "B4事件=100 入选=40 " + reason,
 			Factors: `["RDRatio"]`, Weights: `{"weights":{"RDRatio":1.0},"directions":{"RDRatio":1},"buy_threshold":70}`,
 		})
 		if err != nil {
 			t.Fatalf("SaveCandidate: %v", err)
 		}
 		p := store.CandidateBacktestProof{
-			CandidateID: id, AvgExcess: 0.02, Reason: reason, AdjBasis: f.basis.Tag,
+			CandidateID: id, AvgExcess: 0.02, Reason: "B4事件=100 入选=40 " + reason, AdjBasis: f.basis.Tag,
 			B4DataVersion: f.version, B4AuditRunID: f.auditID, B4Status: "ok",
 			B4Horizon: 5, RerunBatchID: "batch-q",
 		}

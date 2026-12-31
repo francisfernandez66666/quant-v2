@@ -186,6 +186,13 @@ class Store:
                     payload    TEXT NOT NULL,
                     created_at TEXT
                 )""")
+            # §P1-FILL-OUTBOX-DUAL-WRITE：已成功发出的回报事件键墓碑，与 outbox 队列
+            # 共同构成「是否已上报」的唯一判据，供重复 DEAL 重放修补丢失的 outbox。
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS outbox_sent_events (
+                    event_key  TEXT PRIMARY KEY,
+                    created_at TEXT
+                )""")
             self._conn.commit()
         # §CLAIMRELEASE：派发队列 signal_id 纵深唯一索引（新老库都尝试建立，独立容错）
         self.dispatch_signal_guard = self._ensure_dispatch_signal_guard()
@@ -1025,11 +1032,60 @@ class Store:
             except ValueError:
                 return row["id"], None
 
+    @staticmethod
+    def outbox_event_key(payload):
+        """回报事件稳定幂等键：(type, trade_id/order_id, code, account)。"""
+        if not isinstance(payload, dict) or payload.get("type") != "trade":
+            return ""
+        ident = str(payload.get("trade_id") or payload.get("order_id") or "").strip()
+        code = str(payload.get("code") or "").strip()
+        uid = str(payload.get("user_id") or "").strip()
+        if not ident or not code:
+            return ""
+        return "trade:%s:%s:%s" % (ident, code, uid)
+
     def outbox_delete(self, oid):
-        """发送成功后出队。"""
+        """发送成功后出队；同事务记入已发事件键墓碑（§P1-FILL-OUTBOX-DUAL-WRITE）。"""
         with self._lock:
+            row = self._conn.execute("SELECT payload FROM outbox WHERE id=?", (oid,)).fetchone()
             self._conn.execute("DELETE FROM outbox WHERE id=?", (oid,))
+            if row is not None:
+                try:
+                    key = self.outbox_event_key(json.loads(row["payload"]))
+                except (ValueError, TypeError):
+                    key = ""
+                if key:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO outbox_sent_events(event_key, created_at) VALUES(?,?)",
+                        (key, _now_cn()))
             self._conn.commit()
+
+    def repair_trade_outbox(self, ev):
+        """重复成交重放时修补丢失的 outbox：已排队/已发则 False，否则补排并返回 True。
+
+        §P1-FILL-OUTBOX-DUAL-WRITE：fill commit 与 outbox_enqueue 之间崩溃时本地账已成事实，
+        桥重报同一 DEAL 会被 apply_fill 判重丢弃而永久失去上行事件。这里以稳定事件键
+        同时查待发 outbox 与已发墓碑；两者皆无才补排，绝不重复计仓或重复上报。
+        """
+        payload = {"type": "trade", **ev}
+        key = self.outbox_event_key(payload)
+        if not key:
+            return False
+        with self._lock:
+            if self._conn.execute(
+                    "SELECT 1 FROM outbox_sent_events WHERE event_key=?", (key,)).fetchone():
+                return False
+            for row in self._conn.execute("SELECT payload FROM outbox"):
+                try:
+                    if self.outbox_event_key(json.loads(row["payload"])) == key:
+                        return False
+                except (ValueError, TypeError):
+                    continue
+            self._conn.execute(
+                "INSERT INTO outbox(payload, created_at) VALUES(?,?)",
+                (json.dumps(payload, ensure_ascii=False, default=json_default), _now_cn()))
+            self._conn.commit()
+            return True
 
     def outbox_dead_enqueue(self, payload, reason):
         """§P1-8（2026-09-15）死信留痕：被首尔永久拒绝（4xx）的回报移入 outbox_dead。

@@ -805,9 +805,14 @@ class TestNoCacheFetchers(unittest.TestCase):
         self.assertEqual(flow_proxy._cache, {})
 
     def test_fetch_clist_now_failure_then_success_not_cached(self):
+        # 失败不缓存：首轮 primary 502 且替代上游也失败 ⇒ ok=False；
+        # 次轮 primary 200 ⇒ ok=True。替代上游失败需单独桩，避免它替 primary 消耗 mock 序列。
         body = '{"rc":0,"data":{"total":0,"diff":[]}}'
         seq = [(502, ""), (200, body)]
-        with mock.patch.object(flow_proxy, "fetch_upstream", side_effect=seq) as up:
+        with mock.patch.object(flow_proxy, "_clist_primary_cooling", return_value=False), \
+             mock.patch.object(flow_proxy, "_clist_fallback_body",
+                               side_effect=RuntimeError("fallback_down")), \
+             mock.patch.object(flow_proxy, "fetch_upstream", side_effect=seq) as up:
             first = flow_proxy.fetch_clist_now("m:90+t:2", "f12,f14", 1, 100)
             second = flow_proxy.fetch_clist_now("m:90+t:2", "f12,f14", 1, 100)
         self.assertFalse(first["ok"])

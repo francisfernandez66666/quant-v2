@@ -182,6 +182,10 @@ func (c *Controller) SettleDay(day, mode string) (*store.SettlementDiff, SettleO
 	outcome := SettleOutcomeUnknown
 	defer func() { metrics.SetGauge("settlement_state", outcome.gaugeValue()) }()
 	day = normalizeSettleDay(day) // §H1 口径归一先于一切（落库键/拉取参数/补记时间戳共用）
+	// §P2-SETTLE-UNKNOWN-MODE：未知模式一律拒绝，绝不静默当 report_only 跑。
+	if mode != SettleModeReportOnly && mode != SettleModeSyncFills {
+		return nil, outcome, fmt.Errorf("unknown settle mode: %q", mode)
+	}
 	if c.store == nil {
 		return nil, outcome, fmt.Errorf("real book not set")
 	}

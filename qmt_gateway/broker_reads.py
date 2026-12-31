@@ -34,6 +34,7 @@ trusted reading is kept; encodings fall back utf-8-sig → utf-8 → gbk exactly
 `_read_cfg`. Discovery is confined to a whitelist of export roots.
 """
 import csv
+import datetime
 import io
 import os
 import re
@@ -513,17 +514,17 @@ def export_date_of(file_name):
 def _recent_cutoff(today, max_age_days):
     """`YYYYMMDD` + 天数 → 最早可接受的文件名日期（含当天）。
 
-    max_age_days=2 ⇒ 今天与昨天。用 time.strptime/mktime 而不是 datetime：本模块
-    只 import 了 time，且北京时区没有夏令时，按 86400 秒平移是精确的。
+    §P2-BOX-TZ：纯日历 date 算术，不再依赖宿主机时区或夏令时；
+    中国墙钟日期由调用方以 UTC+8 传入，这里只做绝对日数平移。
     """
     days = int(max_age_days or 1)
     if days < 1:
         days = 1
     try:
-        start = time.mktime(time.strptime(str(today), "%Y%m%d"))
-    except (ValueError, OverflowError):
+        d = datetime.datetime.strptime(str(today), "%Y%m%d").date()
+    except (ValueError, TypeError, OverflowError):
         return str(today or "")
-    return time.strftime("%Y%m%d", time.localtime(start - (days - 1) * 86400))
+    return (d - datetime.timedelta(days=days - 1)).strftime("%Y%m%d")
 
 
 def _real_under(path_real, root_real):

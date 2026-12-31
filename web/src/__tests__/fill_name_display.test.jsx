@@ -166,14 +166,12 @@ describe('§0929FILL-NAME 成交流水名称旁证列', () => {
     expect(api.fetchQMTTrades.mock.calls.length, '止血未误触发：数据面轮询照常').toBeGreaterThan(0)
   })
 
-  // T5a：静态边界——rowKey 仍是 order_id（名称列不得变成行主键：两只股票同名即 React key 冲突）。
-  it('T5a 流水表行主键仍是 order_id，未改用名称', () => {
+  // T5a：静态边界——rowKey 用成交级 fillRowKey（P1-UI-FILL-ORDER-KEY），既不是委托号也不是名称。
+  it('T5a 流水表行主键是成交级 fillRowKey，未改用名称或 order_id', () => {
     const src = readPageSource('Quant')
-    // §F9 后数据源可能是 allFills（当前页+更早页去重），但行主键仍必须是 order_id。
-    // 2026-12-11：表格改为受控分页封装 PagedTable（`<Table`/`<PagedTable` 两种标签都认），判据不变。
-    const m = src.match(/<(?:PagedTable|Table) data=\{(?:trades\.fills|allFills)\} columns=\{fillsColumns\}[\s\S]{0,120}?rowKey="([^"]+)"/)
+    const m = src.match(/<(?:PagedTable|Table) data=\{(?:trades\.fills|allFills)\} columns=\{fillsColumns\}[\s\S]{0,120}?rowKey=\{([^}]+)\}/)
     expect(m, '找不到成交流水表的 rowKey 声明').not.toBeNull()
-    expect(m[1]).toBe('order_id')
+    expect(m[1]).toBe('fillRowKey')
     // 名称列的取值只来自 fillNames 映射，不来自行对象（行对象里根本没有 name）
     const col = src.match(/colKey: 'name', title: '名称'[\s\S]{0,160}/)
     expect(col, '成交流水名称列丢失').not.toBeNull()

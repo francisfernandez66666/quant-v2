@@ -134,6 +134,10 @@ class ReplayTest(unittest.TestCase):
                            for name in ("rule_pullback_buy", "rule_take_profit",
                                         "rule_stop_loss")}
         cls._orig_cap = cls.mod.PARAMS.get("order_amount_cap")
+        # 2026-12-31 owner 全开三枚执行腿后，本文件的 11-10 历史回放场景按既有
+        # 「摘掉分钟窗键走 legacy」口径显式钉住三腿，保留原有闸门/价格断言。
+        cls._orig_exec_cfgs = {k: dict(cls.mod.PARAMS.get(k) or {})
+                               for k in ("idle_exit_cfg", "vwap_fill_cfg", "signal_heat_cfg")}
 
     # 每个用例前把柜台桩、行情与账户映射复位到同一基线，避免用例间相互污染。
     def _reset(self, counter, symbol="600000.SH", tick=None, maps=True):
@@ -199,6 +203,16 @@ class ReplayTest(unittest.TestCase):
                             "sell_confirm_window_min_take_profit_clear",
                             "sell_confirm_window_cap_min"):
             mod.PARAMS.pop(_minute_key, None)
+        # 借用 _reset 的外部夹具（如 _Harness）未必跑过 ReplayTest.setUpClass，
+        # 缺失类级快照时直接从当前 PARAMS 取一份基线再钉关。
+        _orig_exec = getattr(self, "_orig_exec_cfgs", None)
+        if _orig_exec is None:
+            _orig_exec = {k: dict(mod.PARAMS.get(k) or {})
+                          for k in ("idle_exit_cfg", "vwap_fill_cfg", "signal_heat_cfg")}
+        for _cfg_key, _cfg_val in _orig_exec.items():
+            mod.PARAMS[_cfg_key] = dict(_cfg_val, enabled=False)
+        mod._STATE["signal_heat"] = {}
+        mod._STATE["idle_exit"] = {}
         # One deterministic buy signal per round, injected via an admitted
         # ported rule (gate behaviour is the acceptance point, not the rule).
         self._signal = _buy_signal()

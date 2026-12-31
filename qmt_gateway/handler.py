@@ -212,6 +212,7 @@ class ReportHandler:
         # _pending 仅作 sender 唤醒信号。max_outbox 是落库行数告警水位（§0926E2E-W2D：只吵不删）。
         self._outbox_cv = threading.Condition()
         self._pending = 0
+        self._report_token_isolated = 0  # §P1-UPLINK-UID-TOKEN-FALLBACK 显式 uid 无钥匙隔离计数
         self._stop = threading.Event()
         self._sender_thread = None
         self._heartbeat_thread = None
@@ -272,15 +273,26 @@ class ReportHandler:
             # 计数只在"事件确实标了归属、但注册表里没有那把钥匙"时上涨；无归属事件走默认是常态。
             tok = self.report_token
             ev_uid = str(payload.get("user_id") or "")
+            isolated = False
             try:
                 if self._token_for is not None and ev_uid:
                     picked = self._token_for(ev_uid)
                     if picked:
                         tok = picked
                     else:
+                        # §P1-UPLINK-UID-TOKEN-FALLBACK：显式 uid 在册无对应钥匙 ⇒ 隔离死信，
+                        # 绝不回退默认钥匙把他人事件记到 owner 名下。
+                        isolated = True
                         self._report_token_fallback += 1
+                        self._report_token_isolated += 1
+                        log.error("[handler] §TOKEN-PERAACCT 显式 uid=%s 无在册钥匙，隔离死信不回退默认钥匙: %s",
+                                  ev_uid, json_dumps(payload)[:200])
+                        self.store.outbox_dead_enqueue(payload, "uid_token_unmatched:" + ev_uid)
+                        self.store.outbox_delete(oid)
             except Exception:  # noqa: BLE001 — 钥匙解析绝不允许卡死回报队列
                 log.exception("[handler] §TOKEN-PERAACCT 出向钥匙解析失败，回退默认钥匙")
+            if isolated:
+                continue
             ok, status = post_report_status(self.report_url, tok, payload)
             if ok:
                 self.store.outbox_delete(oid)
@@ -648,6 +660,15 @@ class ReportHandler:
                             ev.get("order_id"), ev.get("trade_id"), ev.get("signal_id"))
             pos, is_dup = self.store.apply_fill(ev)
             if is_dup:
+                # §P1-FILL-OUTBOX-DUAL-WRITE：重复 DEAL 重放时检查是否因 fill/outbox
+                # 双写间隙丢了上行事件；仅当本处理器确实走持久化 outbox 投递路径、
+                # 且待发 outbox 与已发墓碑皆无该事件键时才补排。若 _push 被替换成
+                # 非 outbox 通道（本地联调/桩），不做修复，保持"重放即判重忽略"语义。
+                if self._durable_outbox_active() and self.store.repair_trade_outbox(ev):
+                    log.warning("[handler] duplicate trade replay repaired outbox: %s %s %s@%s x%s",
+                                ev.get("order_id"), ev.get("side"), ev.get("code"),
+                                ev.get("price"), ev.get("qty"))
+                    return True
                 log.warning("[handler] duplicate trade replay ignored: %s %s %s@%s x%s",
                             ev.get("order_id"), ev.get("side"), ev.get("code"),
                             ev.get("price"), ev.get("qty"))
@@ -738,6 +759,17 @@ class ReportHandler:
     def push_disconnect(self):
         """对外封装断线回调（供外部调用方触发），等价于 on_disconnected。"""
         self.on_disconnected()
+
+    def _durable_outbox_active(self):
+        """§P1-FILL-OUTBOX-DUAL-WRITE：本实例是否确实经 _push 走持久化 outbox。
+
+        只有 _push 仍是本类的真实实现且 report_url 已配置时，outbox 才是上报事实源；
+        被替换的本地通道/桩不存在"双写间隙丢事件"，重复重放必须直接判重忽略。
+        """
+        push = getattr(self, "_push", None)
+        return (bool(self.report_url)
+                and getattr(push, "__self__", None) is self
+                and getattr(push, "__func__", None) is ReportHandler._push)
 
     def _push(self, payload):
         """把回报入 outbox 持久化队列并唤醒发送线程（先落库后发送，崩溃/重启不丢回报）。

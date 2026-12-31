@@ -11,14 +11,17 @@
 # 时机参数、盒端双层备份与上行分片使 server.go 1181 -> 1183、local_executor.py 4508 -> 4516、
 # qmt_internal_strategy.py 11945 -> 11949、report_uplink.py 2565 -> 2580、Positions.jsx 1979 -> 1992。
 # 2026-12-31 合并施工批 §481–§489：静态键 53→58、IX 归因、_place 出口授权、idle-exit/vwap-fill/signal-heat、canonical fills/checkpoint、只读看板与 vwap-fill-study 使 qmt_internal_strategy.py 11949→12587、server.go 1183→1185、store_migrate.go 2089→2107、local_executor.py 4516→4521、report_uplink.py 2580→2651、Positions.jsx 1997→2010；按既有口径一次性刷新基线。
-qmt_gateway/qmt_internal_strategy.py 12587
+# 2026-12-31 owner 指令「三腿全开 + 另案可做的做掉」：gateway.py 3238→3248（金额有限/名义额双向校验）、
+# qmt_internal_strategy.py 12587→12603（单票异常隔离 + can_use/lot fail-closed）、
+# Quant.jsx 1455→1478（成交行 fillRowKey + 方向三态配色）；按既有口径一次性刷新基线。
+qmt_gateway/qmt_internal_strategy.py 12603
 internal/config/config.go 25
 qmt_gateway/local_executor.py 4521
 internal/paper/paper.go 10
 internal/server/server.go 1185
 internal/server/handlers_fix.go 1156
 internal/data/market.go 358
-qmt_gateway/gateway.py 3238
+qmt_gateway/gateway.py 3248
 qmt_gateway/report_uplink.py 2651
 internal/store/real_positions.go 719
 web/src/api/index.js 15
@@ -33,5 +36,5 @@ internal/combat_agent/agent.go 540
 qmt_gateway/rules_t.py 2349
 internal/trading/controller.go 439
 internal/llm/llm.go 544
-web/src/pages/Quant.jsx 1455
+web/src/pages/Quant.jsx 1478
 internal/scheduler/worker.go 408

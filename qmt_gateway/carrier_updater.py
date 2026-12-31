@@ -505,7 +505,13 @@ class CarrierUpdater:
             payload["force_consumed"] = True
         body = json.dumps(payload, ensure_ascii=True).encode("utf-8")
         status, _ = self._request("POST", self.base_url.rstrip("/") + ACK_PATH, body)
-        self._log("CARRIER_ACK_POST status=%d ok=%d" % (status, 1 if ok else 0))
+        # §P2-CARRIER-ACK-ACCEPTANCE-FLAG：区分"已发 ACK"与"服务端 accepted"，
+        # 非 2xx 明确记 accepted=0，状态文件 `acked` 不再被误读成服务端已收。
+        accepted = 200 <= int(status or 0) < 300
+        self.last_ack_status = int(status or 0)
+        self.last_ack_accepted = accepted
+        self._log("CARRIER_ACK_POST status=%d ok=%d accepted=%d"
+                  % (status, 1 if ok else 0, 1 if accepted else 0))
         return status
 
     # ---------------- 一轮 ----------------
@@ -993,6 +999,11 @@ class CarrierUpdater:
         """打最后那一行人机共读的行，并把这一轮写进状态（dry-run 一个字节都不写）。"""
         self._log("CARRIER_UPDATE_RESULT=%s version=%s sha256=%s reason=%s"
                   % (rep["status"], rep["version"] or "unknown", rep["sha256"] or "unknown", rep["reason"]))
+        # §P2-CARRIER-ACK-ACCEPTANCE-FLAG：回执事实与服务端接受事实分列读数。
+        self._log("CARRIER_ACK_ACCEPTANCE acked=%d accepted=%d status=%d"
+                  % (1 if acked else 0,
+                     1 if getattr(self, "last_ack_accepted", False) else 0,
+                     getattr(self, "last_ack_status", 0)))
         if dry_run:
             return
         row = dict(rep)

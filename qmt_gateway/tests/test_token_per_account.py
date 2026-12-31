@@ -216,3 +216,25 @@ class TestOutboundToken(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_unknown_explicit_uid_isolated_not_fallback(self):
+        # §P1-UPLINK-UID-TOKEN-FALLBACK：显式 uid 无在册钥匙 ⇒ 死信隔离，绝不回退默认钥匙。
+        from unittest import mock
+        gw = gw_mod.Gateway(_cfg(account_tokens=[{"user_id": OWNER, "token": TK_OWNER}]))
+        h = gw.handler
+        doc = {"type": "trade", "user_id": "u-不存在", "code": "600519.SH", "side": "买入"}
+        oid = gw.store.outbox_enqueue(doc)
+        orig_delete = gw.store.outbox_delete
+
+        def _stop_after_delete(row_id):
+            orig_delete(row_id)
+            h._stop.set()
+
+        with mock.patch.object(gw.store, "outbox_delete", side_effect=_stop_after_delete), \
+             mock.patch("handler.post_report_status", side_effect=AssertionError("must not send")):
+            h._send_loop()
+        dead = gw.store._conn.execute(
+            "SELECT reason FROM outbox_dead ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIsNotNone(dead)
+        self.assertIn("uid_token_unmatched:u-不存在", str(dead[0]))
+        self.assertEqual(h._report_token_isolated, 1)

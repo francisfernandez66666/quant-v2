@@ -128,7 +128,7 @@ const (
 // 三枚执行层 cfg 为出厂静态地图（只读真源，访问器深拷贝防调用方污染）。
 var (
 	carrierIdleExitCfg = map[string]interface{}{
-		"enabled":                  false,
+		"enabled":                  true,
 		"min_hold_days":            5,
 		"amp_lookback_days":        5,
 		"max_daily_amp_pct":        1.0,
@@ -141,13 +141,13 @@ var (
 		"max_attempts":             99,
 	}
 	carrierVwapFillCfg = map[string]interface{}{
-		"enabled":          false,
+		"enabled":          true,
 		"chase_cap_pct":    0.30,
 		"quote_max_age_ms": 3000,
 		"price_mode":       "ask1",
 	}
 	carrierSignalHeatCfg = map[string]interface{}{
-		"enabled":                false,
+		"enabled":                true,
 		"ttl_sec":                300,
 		"max_codes":              20,
 		"max_attempts_per_round": 3,

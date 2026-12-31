@@ -307,6 +307,11 @@ func (s *Server) handleQMTSettle(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = trading.SettleModeReportOnly
 	}
+	// §P2-SETTLE-UNKNOWN-MODE：只接受 report_only/sync_fills，拼错不得静默降级成只报不补。
+	if req.Mode != trading.SettleModeReportOnly && req.Mode != trading.SettleModeSyncFills {
+		writeError(w, 400, "invalid settle mode: "+req.Mode)
+		return
+	}
 	ctrl := s.qmtCtrlFor(userIDFor(r))
 	if ctrl == nil {
 		writeError(w, 503, "real book not available")

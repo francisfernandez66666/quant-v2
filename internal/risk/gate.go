@@ -18,6 +18,7 @@ package risk
 import (
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -805,14 +806,28 @@ func positionSnapshotFresh(updatedAt, today string) bool {
 // (or qty×ref price when Amount is unset) exceeds the threshold — the hard ceiling for the
 // manual entry point, independent of strategy sizing.
 func (g *Gate) checkMaxOrderAmount(cfg config.QMTConfig, o LiveOrder) string {
-	// 绝对帽开关：阈值 ≤0 视为未启用，放行一切。
+	// 绝对帽开关：阈值 ≤0 视为未启用，放行一切；非有限阈值弃权拒绝（绝不静默放宽）。
 	if cfg.RiskGate.MaxOrderAmount <= 0 {
 		return ""
 	}
-	// 优先用装配好的委托金额；缺失（≤0）时回退 qty×参考价估算。
+	if math.IsNaN(cfg.RiskGate.MaxOrderAmount) || math.IsInf(cfg.RiskGate.MaxOrderAmount, 0) {
+		return "单笔金额绝对帽配置非有限，fail-closed 拒单"
+	}
+	// §P2-GW-CAP：声明金额必须有限，并用最终 qty×price 重算名义额双向校验；
+	// NaN/Inf 的比较恒 False，若不显式拒会让金额帽静默失效。
+	if math.IsNaN(o.Amount) || math.IsInf(o.Amount, 0) ||
+		math.IsNaN(o.Price) || math.IsInf(o.Price, 0) {
+		return "单笔金额/价格非有限，fail-closed 拒单"
+	}
+	notional := o.Price * float64(o.Qty)
+	if math.IsNaN(notional) || math.IsInf(notional, 0) {
+		return "单笔委托名义额非有限，fail-closed 拒单"
+	}
 	amt := o.Amount
 	if amt <= 0 {
-		amt = o.Price * float64(o.Qty)
+		amt = notional
+	} else if notional > 0 {
+		amt = math.Max(amt, notional)
 	}
 	// 买卖双向校验：超帽即拒（手动入口胖手误的最后防线）。
 	if amt > cfg.RiskGate.MaxOrderAmount {

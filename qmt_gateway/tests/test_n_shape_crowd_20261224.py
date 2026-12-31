@@ -44,6 +44,10 @@ def mod():
     spec = importlib.util.spec_from_file_location("n_shape_crowd_mod", path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
+    # 2026-12-31 三腿全开后，本拥挤度接线夹具按 legacy 口径钉住执行腿，
+    # 确保断言只测 crowd 限流本身（执行价/热度/离场各自有专测）。
+    for key in ("idle_exit_cfg", "vwap_fill_cfg", "signal_heat_cfg"):
+        m.PARAMS[key] = dict((m.PARAMS.get(key) or {}), enabled=False)
     return m
 
 

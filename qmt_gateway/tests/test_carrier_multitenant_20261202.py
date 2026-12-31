@@ -626,7 +626,9 @@ class CarrierHeldCodesTest(unittest.TestCase):
 
     def test_force_sell_uses_real_holdings(self):
         """接线锁：`held` 必须真的进 `force_sell = neg_all & held`（腿在但没接＝等于没做）。"""
-        today = datetime.datetime.now().astimezone().strftime("%Y-%m-%d")
+        # §TZ-RACE-CI：中国墙钟固定 UTC+8，不依赖宿主机本地时区。
+        today = datetime.datetime.now(
+            datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d")
         gate = os.path.join(self.dir, "news_gate_today.json")
         with open(gate, "w") as fh:
             json.dump({"day": today, "negative_codes": {"600580": -12, "000002": -8},

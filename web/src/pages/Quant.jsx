@@ -16,6 +16,27 @@
 //          且任一 admin 端点回 403 时立即停掉全部轮询定时器——成员停在本页不再持续刷 403 灌 opslog。
 // 使用 TDesign React 组件（Card / Form / Input / Button / Tag / Table）。
 import React, { useState, useEffect, useRef, useMemo } from 'react'
+
+// §P1-UI-FILL-ORDER-KEY 成交行稳定身份：优先成交编号 trade_id，其次 fills 行 id，
+// 最后退到含委托号/时刻/价量的复合事实键；绝不以 order_id 单独去重。
+export function fillRowKey(f) {
+  if (!f) return ''
+  const tid = f.trade_id ? String(f.trade_id).trim() : ''
+  if (tid) return `trade:${tid}`
+  const fid = f.id ? String(f.id).trim() : ''
+  if (fid) return `fill:${fid}`
+  if (f.code && f.traded_at) {
+    return `composite:${f.code}|${f.traded_at}|${f.price}|${f.qty}|${f.order_id || ''}`
+  }
+  return ''
+}
+
+// §P2-UI-UNVERIFIED-SIDE-COLOR 方向三态配色：待核对走中性警示色，不混入卖出色。
+export function fillSideColor(side) {
+  if (side === '买入') return 'var(--app-up)'
+  if (side === '卖出') return 'var(--app-down)'
+  return 'var(--app-warning, var(--app-muted))'
+}
 import ToggleSw from '../components/ToggleSw'
 import FillAmendPanel from '../components/FillAmendPanel'
 import { Card, Form, Input, Button, Tag, Table, MessagePlugin, Tabs } from 'tdesign-react'
@@ -244,11 +265,12 @@ export default function Quant() {
     return `当前：${onCount}/${strategyList.length} 允许进入实盘`
   }, [strategyList, strategyOn, allStrategyOn])
 
-  // §F9：当前页 + 已加载的更早成交合并去重（新成交插队导致页边界移动时不重复）。
+  // §P1-UI-FILL-ORDER-KEY：成交行身份取成交级 trade_id / fills.id，绝不按委托号 order_id
+  // 去重（同一委托多笔部分成交共享 order_id，按委托去重会吞掉真实成交行）。
   const allFills = useMemo(() => {
     const seen = new Set()
     return [...((trades && trades.fills) || []), ...olderFills].filter((f) => {
-      const k = f && (f.order_id || `${f.code}|${f.traded_at}|${f.price}|${f.qty}`)
+      const k = fillRowKey(f)
       if (!k || seen.has(k)) return false
       seen.add(k)
       return true
@@ -1093,7 +1115,8 @@ export default function Quant() {
       colKey: 'side', title: '方向', width: 120,
       cell: ({ row }) => (
         <span>
-          <span style={{ color: row.side === '买入' ? 'var(--app-up)' : 'var(--app-down)' }}>{row.side}</span>
+          {/* §P2-UI-UNVERIFIED-SIDE-COLOR：买/卖/待核对三态配色，待核对绝不混成卖出色 */}
+          <span style={{ color: fillSideColor(row.side) }} title={row.side === '待核对' ? '方向未证' : undefined}>{row.side || '待核对'}</span>
           {row.amended && row.orig_side && row.orig_side !== row.side ? (
             <span style={{ fontSize: 11, color: 'var(--app-text-2)', marginLeft: 4 }} title={`勘误理由：${row.amend_reason || '—'}`}>原{row.orig_side}</span>
           ) : null}
@@ -1413,7 +1436,7 @@ export default function Quant() {
             {/* 成交流水明细表：时间、代码、名称（§0929FILL-NAME 前端旁证）、方向、价格、数量、金额、战法 */}
             {allFills.length ? (
               <>
-                <PagedTable data={allFills} columns={fillsColumns} rowKey="order_id" size="small"
+                <PagedTable data={allFills} columns={fillsColumns} rowKey={fillRowKey} size="small"
                   // §FIX-20260902 补 total=长度：tdesign 未传 total 时分页默认 0 → 页脚「共 0 条」且无法翻页
                   pagination={{ pageSize: 10, showJumper: true, total: allFills.length }} />
                 {tradesTotal > allFills.length && (
