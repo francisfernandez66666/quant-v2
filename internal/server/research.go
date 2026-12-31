@@ -677,6 +677,15 @@ func (s *Server) applyCandidateAction(id int64, action string, payload candidate
 			(dr.NewStatus == store.CandApproved || dr.NewStatus == store.CandApplied) {
 			s.syncApprovedRuleToAccounts(c, "manual_approve")
 		}
+		// §P1-CLI-APPROVAL-MANUAL-LOCK-MISSING：HTTP 人工否决由单写者立即撤两账号白名单
+		// 并排 carrier_urgent；CLI/自动审批由 DecideCandidate 入 G7 撤开关队列统一消费。
+		if action == "reject" && (c.Kind == "factor" || c.Kind == "pattern") {
+			ruleID := "fac_" + strconv.FormatInt(c.ID, 10)
+			if c.Kind == "pattern" {
+				ruleID = "pat_" + strconv.FormatInt(c.ID, 10)
+			}
+			research.SyncRejectedRuleNow(s.cfg, s.auth, ruleID)
+		}
 		res.Status = "ok"
 		res.OldStatus = dr.OldStatus
 		res.NewStatus = dr.NewStatus

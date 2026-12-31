@@ -345,6 +345,18 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 		if err := db.UpdateCandidateStatus(c.ID, store.CandRejected); err != nil {
 			return res, err
 		}
+		// §P1-CLI-APPROVAL-MANUAL-LOCK-MISSING：HTTP/CLI/自动否决共用 G7 撤开关队列，
+		// 由单写者 server 消费并从两账号 qmt.strategies 移除 fac_/pat_ ID、排
+		// carrier_urgent，避免规则表已删但白名单残留导致 sync_strategy_switches.py rule_missing。
+		if (c.Kind == "factor" || c.Kind == "pattern") && dataDir != "" {
+			ruleID := "fac_" + strconv.FormatInt(c.ID, 10)
+			if c.Kind == "pattern" {
+				ruleID = "pat_" + strconv.FormatInt(c.ID, 10)
+			}
+			if err := EnqueueSwitchWithdraw(dataDir, ruleID); err != nil {
+				return res, fmt.Errorf("否决白名单同步入队失败(状态未变更): %w", err)
+			}
+		}
 		res.NewStatus = store.CandRejected
 	}
 	audit := store.CandidateDecisionAudit{CandidateID: c.ID}

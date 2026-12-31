@@ -264,3 +264,52 @@ func TestResearchApprovedSwitchSync(t *testing.T) {
 		}
 	})
 }
+
+// TestRejectedRuleWhitelistSync 锁人工否决 → 白名单移除 + carrier_urgent 热更联动（§P1-CLI-APPROVAL-MANUAL-LOCK-MISSING）。
+func TestRejectedRuleWhitelistSync(t *testing.T) {
+	f := newSwitchSyncFixture(t, true, true)
+	for _, uid := range SwitchSyncUIDs {
+		if _, reason, err := ApplyStrategyAppend(f.cfg, f.auth, f.dir, "tester", uid, "fac_222", func(string) bool { return true }); err != nil || reason != "appended" {
+			t.Fatalf("append uid=%s reason=%s err=%v", uid, reason, err)
+		}
+	}
+	// 单写者立即撤（HTTP 人工否决路径）。
+	res := SyncRejectedRuleNow(f.cfg, f.auth, "fac_222")
+	for _, uid := range SwitchSyncUIDs {
+		if res[uid] != "removed" {
+			t.Fatalf("SyncRejectedRuleNow uid=%s = %s", uid, res[uid])
+		}
+		back, ok := f.cfg.StoredQMTConfigFor(uid)
+		if !ok {
+			t.Fatalf("config unreadable uid=%s", uid)
+		}
+		for _, s := range back.Strategies {
+			if s == "fac_222" {
+				t.Fatalf("rejected rule still in whitelist uid=%s", uid)
+			}
+		}
+	}
+	// 幂等：再次调用返回 unchanged，不重复排烘。
+	res = SyncRejectedRuleNow(f.cfg, f.auth, "fac_222")
+	for _, uid := range SwitchSyncUIDs {
+		if res[uid] != "unchanged" {
+			t.Fatalf("second sync uid=%s = %s", uid, res[uid])
+		}
+	}
+	// CLI/自动否决队列路径：入队 → ConsumeSwitchSyncAt 撤两账号。
+	if _, reason, err := ApplyStrategyAppend(f.cfg, f.auth, f.dir, "tester", SwitchSyncAdminUID, "fac_189", func(string) bool { return true }); err != nil || reason != "appended" {
+		t.Fatalf("append fac_189 reason=%s err=%v", reason, err)
+	}
+	if err := EnqueueSwitchWithdraw(f.dir, "fac_189"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ConsumeSwitchSyncAt(f.cfg, f.auth, f.dir, func(string) bool { return true }, time.Date(2026, 12, 31, 16, 0, 0, 0, cntime.Loc)); err != nil {
+		t.Fatal(err)
+	}
+	back, _ := f.cfg.StoredQMTConfigFor(SwitchSyncAdminUID)
+	for _, s := range back.Strategies {
+		if s == "fac_189" {
+			t.Fatal("queued withdraw did not remove fac_189")
+		}
+	}
+}

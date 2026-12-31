@@ -17,6 +17,7 @@ package research
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,6 +180,29 @@ func inSwitchSyncWindow(now time.Time) bool {
 	}
 	mins := bj.Hour()*60 + bj.Minute()
 	return mins >= 15*60+5 && mins <= 17*60+10
+}
+
+// SyncRejectedRuleNow 单写者 server 在人工否决后同步撤两账号白名单并排 carrier_urgent；
+// CLI/自动审批走 EnqueueSwitchWithdraw 队列，由 ConsumeSwitchSync 统一消费，避免跨进程写 auth.json。
+func SyncRejectedRuleNow(cfg *config.Manager, au *auth.Manager, ruleID string) map[string]string {
+	out := map[string]string{}
+	if cfg == nil || au == nil || !switchSyncRuleAllowed(ruleID) {
+		return out
+	}
+	for _, uid := range SwitchSyncUIDs {
+		removed, err := WithdrawApprovedSwitch(cfg, au, uid, ruleID)
+		if err != nil {
+			log.Printf("[research] 人工否决白名单同步失败 uid=%s rule=%s: %v", uid, ruleID, err)
+			out[uid] = "error"
+			continue
+		}
+		if removed {
+			out[uid] = "removed"
+		} else {
+			out[uid] = "unchanged"
+		}
+	}
+	return out
 }
 
 // ApplyStrategyAppend 把规则追加进目标账号 qmt.strategies 并复读自证、审计、排重烘。
