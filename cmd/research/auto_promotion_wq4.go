@@ -44,23 +44,37 @@ func specCurveManifest() (research.SpecManifest, []byte, error) {
 // specCurveIdentities 生成稳定的 dataset/code 身份哈希（WQ4 / §493）。
 // dataset 身份由实际股票池 + 起止日 + 目标构成；code 身份覆盖 manifest 与执行源码，
 // 任何一项变动都会令预注册身份变化，而不是用结果条数冒充数据集指纹。
-func specCurveIdentities(codes []string, start, end, metric string) (string, string) {
+func specCurveIdentities(codes []string, start, end, metric, foldsHash string) (string, string) {
 	sorted := append([]string(nil), codes...)
 	sort.Strings(sorted)
-	dsInput := strings.Join(sorted, ",") + "|" + start + "|" + end + "|" + metric
+	dsInput := strings.Join(sorted, ",") + "|" + start + "|" + end + "|" + metric + "|folds=" + foldsHash
 	dsHash := fmt.Sprintf("%x", sha256.Sum256([]byte(dsInput)))
 	h := sha256.New()
-	if raw, err := os.ReadFile(specCurveRepoPath(filepath.Join("scripts", "research", "spec_curve_manifest_v1.json"))); err == nil {
-		h.Write(raw)
-	}
-	if src, err := os.ReadFile(specCurveRepoPath(filepath.Join("cmd", "research", "auto.go"))); err == nil {
-		h.Write(src)
+	// WQ4 / §493：代码身份覆盖 manifest 与发现执行链的核心源码（不是只哈希 manifest 字节）。
+	for _, rel := range []string{
+		filepath.Join("scripts", "research", "spec_curve_manifest_v1.json"),
+		filepath.Join("cmd", "research", "auto.go"),
+		filepath.Join("cmd", "research", "auto_promotion_wq4.go"),
+		filepath.Join("internal", "research", "windowed.go"),
+		filepath.Join("internal", "research", "discover.go"),
+	} {
+		if raw, err := os.ReadFile(specCurveRepoPath(rel)); err == nil {
+			h.Write(raw)
+		}
 	}
 	return dsHash, fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// specCurveFoldsHash 折叠/留出/前瞻与 purge/embargo 口径指纹（预注册身份分量）。
+func specCurveFoldsHash(opts research.DiscoverOpts) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf(
+		"split=%.4f|wf=%s|train=%d|test=%d|step=%d|purge=%d|embargo=%d|horizon=%d",
+		opts.SplitPct, opts.WFPolicy, opts.TrainDays, opts.TestDays, opts.StepDays,
+		opts.PurgeDays, opts.EmbargoDays, opts.Horizon))))
+}
+
 // lockSpecCurveTrialSpecs 在执行发现**之前**锁定全量试验规格并返回契约 ID（WQ4 / §493）。
-func lockSpecCurveTrialSpecs(db *store.DB, codes []string, start, end, metric string) string {
+func lockSpecCurveTrialSpecs(db *store.DB, codes []string, start, end, metric, foldsHash string) string {
 	// 先读规格清单；清单不可读则不得假装已经预注册。
 	man, raw, err := specCurveManifest()
 	if err != nil {
@@ -68,8 +82,15 @@ func lockSpecCurveTrialSpecs(db *store.DB, codes []string, start, end, metric st
 		log.Printf("§TQ-SPEC-CURVE manifest 缺失（跳过预注册）: %v", err)
 		return ""
 	}
-	contract := "spec-curve-" + man.ManifestVersion
-	dsHash, codeSHA := specCurveIdentities(codes, start, end, metric)
+	dsHash, codeSHA := specCurveIdentities(codes, start, end, metric, foldsHash)
+	// A contract is immutable: changed dataset/code/fold inputs must create a new
+	// contract, not collide with yesterday's locked specs under the same manifest version.
+	manifestHash := sha256.Sum256(raw)
+	contractInput := strings.Join([]string{
+		man.ManifestVersion, dsHash, codeSHA, foldsHash, fmt.Sprintf("%x", manifestHash),
+	}, "|")
+	contractHash := sha256.Sum256([]byte(contractInput))
+	contract := fmt.Sprintf("spec-curve-%s-%x", man.ManifestVersion, contractHash)
 	specs := make([]store.TrialSpec, 0, len(man.Specs))
 	lockedAt := cntime.Now().Format("2006-01-02 15:04:05")
 	// 按 manifest 全量装配预注册规格：dataset/code 身份均已固定，发现前一次性锁定。
@@ -78,8 +99,11 @@ func lockSpecCurveTrialSpecs(db *store.DB, codes []string, start, end, metric st
 		specs = append(specs, store.TrialSpec{
 			ResearchContractID: contract,
 			SpecHash:           fmt.Sprintf("%x", sha256.Sum256([]byte(sp.SpecID+"|"+string(axes)))),
-			DatasetHash:        dsHash, CodeSHA: codeSHA,
-			AxesJSON: string(axes), LockedAt: lockedAt,
+			DatasetHash:        dsHash,
+			CodeSHA:            codeSHA,
+			FoldsHash:          foldsHash,
+			AxesJSON:           string(axes),
+			LockedAt:           lockedAt,
 		})
 	}
 	// 写入 append-only 试验规格账本；失败只留痕，不静默声称已预注册。
@@ -93,31 +117,84 @@ func lockSpecCurveTrialSpecs(db *store.DB, codes []string, start, end, metric st
 	return contract
 }
 
-// appendSpecCurveTrialResults 为本次发现的每条结果写可复算的 return-vector 指纹（WQ4 / §493）。
+// appendSpecCurveTrialResults WQ4 / §493：为完整预注册规格集合追加试验结果。
+// 发现链默认只执行 baseline（specs[0]）：本函数绝不把第 i 条结果冒充第 i 个规格，
+// 而是把所有实际结果归到 baseline 规格（trial_id 带结果指纹区分），其余规格显式写
+// unavailable；每条实际结果落可复算工件并写 sha256 指纹与相对引用。
 func appendSpecCurveTrialResults(db *store.DB, contract string, results []research.DiscoverResult, specs []research.SpecPoint, day string) {
-	if contract == "" || len(results) == 0 || len(specs) == 0 {
+	if contract == "" || len(specs) == 0 {
 		return
 	}
 	created := cntime.Now().Format("2006-01-02 15:04:05")
-	for i, r := range results {
-		specID := specs[0].SpecID
-		if i < len(specs) {
-			specID = specs[i].SpecID
+	baseline := specs[0]
+	baselineAxes, _ := json.Marshal(baseline.AxisValues)
+	baselineHash := fmt.Sprintf("%x", sha256.Sum256([]byte(baseline.SpecID + "|" + string(baselineAxes))))
+	baseDir := filepath.Join(research.ResolveDataDir(), "research_trials", contract)
+	writeArtifact := func(trialID string, payload map[string]any) (string, string) {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return "", ""
 		}
-		trialID := fmt.Sprintf("%s#%s", specID, day)
-		axes, _ := json.Marshal(specs[i].AxisValues)
-		vector, _ := json.Marshal([]float64{r.OutsampleIR, r.GenExcess, float64(len(r.Factors))})
+		hash := fmt.Sprintf("%x", sha256.Sum256(b))
+		rel := filepath.Join("research_trials", contract, trialID+".json")
+		if err := os.MkdirAll(baseDir, 0o755); err != nil {
+			return hash, ""
+		}
+		if err := os.WriteFile(filepath.Join(baseDir, trialID+".json"), b, 0o644); err != nil {
+			return hash, ""
+		}
+		return hash, rel
+	}
+	for _, r := range results {
+		// DiscoverResult 未暴露逐日回报流；工件只登记可复算的汇总指标向量与试验计数，
+		// 不伪造日频 return vector（DSR/PBO 的日频输入缺口保留为诚实边界）。
+		vector := []float64{r.OutsampleIR, r.GenExcess, r.GenT, r.ICMean, r.IR,
+			float64(r.NDays), float64(r.Trials), float64(r.PBOConsistent), float64(r.PBOTotal)}
 		status := "ok"
 		if len(r.Factors) == 0 {
 			status = "failed"
 		}
+		vBytes, _ := json.Marshal(vector)
+		vid := fmt.Sprintf("%x", sha256.Sum256(append(append([]byte{}, vBytes...), []byte(strings.Join(r.Factors, ","))...)))
+		contractTag := strings.TrimPrefix(contract, "spec-curve-")
+		trialID := fmt.Sprintf("%s#%s#%s#%s", baseline.SpecID, contractTag, day, vid[:12])
+		payload := map[string]any{
+			"kind": "discovery_metric_vector_v1", "contract": contract,
+			"spec_id": baseline.SpecID, "spec_hash": baselineHash, "trial_id": trialID,
+			"day": day, "status": status, "vector": vector,
+			"factors": r.Factors, "directions": r.Directions, "weights": r.Weights,
+			"trials": r.Trials, "pbo_consistent": r.PBOConsistent, "pbo_total": r.PBOTotal,
+			"reason": r.Reason,
+		}
+		vHash, ref := writeArtifact(trialID, payload)
 		if err := db.AppendTrialResult(store.TrialResult{
-			TrialID: trialID, ResearchContractID: contract,
-			SpecHash:         fmt.Sprintf("%x", sha256.Sum256([]byte(specID+"|"+string(axes)))),
-			ReturnVectorHash: fmt.Sprintf("%x", sha256.Sum256(vector)),
-			Status:           status, CreatedAt: created,
+			TrialID:            trialID,
+			ResearchContractID: contract,
+			SpecHash:           baselineHash,
+			ReturnVectorHash:   vHash,
+			Status:             status,
+			CreatedAt:          created,
+			ArtifactRef:        ref,
 		}); err != nil {
 			log.Printf("§TQ-SPEC-CURVE trial result 入账跳过 %s: %v", trialID, err)
+		}
+	}
+	// 未在本轮执行的规格显式记 unavailable，不静默从账本消失。
+	for _, sp := range specs[1:] {
+		axes, _ := json.Marshal(sp.AxisValues)
+		specHash := fmt.Sprintf("%x", sha256.Sum256([]byte(sp.SpecID + "|" + string(axes))))
+		contractTag := strings.TrimPrefix(contract, "spec-curve-")
+		trialID := fmt.Sprintf("%s#%s#%s", sp.SpecID, contractTag, day)
+		unavailHash := fmt.Sprintf("%x", sha256.Sum256([]byte("unavailable|" + sp.SpecID + "|" + day)))
+		if err := db.AppendTrialResult(store.TrialResult{
+			TrialID:            trialID,
+			ResearchContractID: contract,
+			SpecHash:           specHash,
+			ReturnVectorHash:   unavailHash,
+			Status:             "unavailable",
+			CreatedAt:          created,
+		}); err != nil {
+			log.Printf("§TQ-SPEC-CURVE unavailable 试验结果入账跳过 %s: %v", trialID, err)
 		}
 	}
 }
@@ -168,6 +245,13 @@ func paperPoolReturns(paperPath, dataDir string) map[string][]float64 {
 // 并按观察期进入日裁剪（sinceDay 非空时只统计该日及之后的卖出）。
 // 取代"按最近一次买入价算百分比"的近似，正确处理多次加仓与部分卖出。
 func paperPoolReturnsSince(paperPath, dataDir, sinceDay string) map[string][]float64 {
+	return paperPoolReturnsWithSince(paperPath, dataDir, sinceDay, nil)
+}
+
+// paperPoolReturnsWithSince 支持按池（候选）各自的灰度进入日裁剪：灰度库每条规则
+// 的 EnteredAt 不同，统一用一个 sinceDay 会把后进入的规则算进之前的日子。
+func paperPoolReturnsWithSince(paperPath, dataDir, defaultSince string,
+	sinceByPool map[string]string) map[string][]float64 {
 	path := paperPath
 	if path == "" {
 		path = filepath.Join(dataDir, "paper.json")
@@ -225,6 +309,10 @@ func paperPoolReturnsSince(paperPath, dataDir, sinceDay string) map[string][]flo
 			continue
 		}
 		if t.Side == "sell" && t.Qty > 0 && t.Price > 0 {
+			sinceDay := defaultSince
+			if s := strings.TrimSpace(sinceByPool[pool]); s != "" {
+				sinceDay = s
+			}
 			// 观察期进入日过滤：缺时间戳的交易不可证明属于灰度期，直接跳过。
 			if sinceDay != "" {
 				stamp := strings.TrimSpace(t.Time)

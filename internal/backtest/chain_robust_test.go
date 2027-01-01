@@ -37,6 +37,7 @@ func TestRunChainAdjFailureIsolatedAndReported(t *testing.T) {
 
 	// 只污染一只芯片股：其余股票仍能正常选股。
 	corruptStockAdj(t, db, "300006.SZ")
+	opts.AllowNonPIT = true
 	rep1, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("首轮回测失败: %v", err)
@@ -55,6 +56,7 @@ func TestRunChainAdjFailureIsolatedAndReported(t *testing.T) {
 	for _, c := range []string{"300001.SZ", "300002.SZ", "300003.SZ", "300004.SZ", "300005.SZ"} {
 		corruptStockAdj(t, db, c)
 	}
+	opts.AllowNonPIT = true
 	rep2, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("次轮回测失败: %v", err)
@@ -132,6 +134,7 @@ func TestRunChainManifestCarriesDataVersions(t *testing.T) {
 	opts.Start, opts.End = "20230103", "20230109"
 	opts.Rule.TopK, opts.Rule.MinStocks = 2, 3
 	opts.Horizons = []int{1, 5}
+	opts.AllowNonPIT = true
 	rep, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("回测失败: %v", err)
@@ -152,8 +155,13 @@ func TestRunChainManifestCarriesDataVersions(t *testing.T) {
 	if rep.AdjBasisTag != basis.Tag || rep.AdjDataVersion != basis.DataVersion {
 		t.Fatalf("报告口径字段不符: %+v", rep)
 	}
-	if len(rep.Manifest.ManifestWarnings) != 0 {
-		t.Fatalf("应无清单告警: %v", rep.Manifest.ManifestWarnings)
+	// 该夹具显式走 legacy 非 PIT 路径（AllowNonPIT），清单必须显式带 pit_degraded 告警；
+	// 其余输入完整性告警仍必须为 0（WQ4 / §493）。
+	if len(rep.Manifest.ManifestWarnings) != 1 || rep.Manifest.ManifestWarnings[0] != "pit_degraded" {
+		t.Fatalf("仅应保留 pit_degraded 告警: %v", rep.Manifest.ManifestWarnings)
+	}
+	if rep.Promotable || rep.PIT == nil || !rep.PIT.Degraded {
+		t.Fatalf("legacy 非 PIT 跑批不得标可晋级: promotable=%v pit=%+v", rep.Promotable, rep.PIT)
 	}
 }
 
@@ -167,6 +175,7 @@ func TestRunChainFailsWhenAdjBasisUnavailable(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	opts := DefaultOptions()
 	opts.Start, opts.End = "20230103", "20230109"
+	opts.AllowNonPIT = true
 	_, err = Run(db, opts)
 	if err == nil {
 		t.Fatal("缺 data_versions 必须失败")

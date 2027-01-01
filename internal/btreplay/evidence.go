@@ -69,6 +69,8 @@ type replayEvidence struct {
 	HighWaterBar       *float64 `json:"high_water_bar,omitempty"`
 	MTEChecked         *bool    `json:"mte_checked,omitempty"`
 	SealedEvaluated    *bool    `json:"sealed_evaluated,omitempty"`
+	// WQ4 / §493：事件/时点池 PIT 降级（与 research.CandidateEvidence.PITDegraded 同键）。
+	PITDegraded bool `json:"pit_degraded,omitempty"`
 }
 
 // effectiveTrialsForEvidence 按预注册规格日频回报矩阵计算有效试验数（N_eff）。
@@ -230,6 +232,7 @@ func evidenceFromSummary(s *summary) replayEvidence {
 		ProfitFactor:        s.ProfitFactor,
 		Skew:                s.Skew,
 		Kurt:                s.Kurt,
+		PITDegraded:         s.PITDegraded,
 	}
 }
 

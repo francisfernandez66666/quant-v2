@@ -14,19 +14,25 @@
 # 2026-12-31 owner 指令「三腿全开 + 另案可做的做掉」：gateway.py 3238→3248（金额有限/名义额双向校验）、
 # qmt_internal_strategy.py 12587→12603（单票异常隔离 + can_use/lot fail-closed）、
 # Quant.jsx 1455→1478（成交行 fillRowKey + 方向三态配色）；按既有口径一次性刷新基线。
-qmt_gateway/qmt_internal_strategy.py 12741
+# 2027-01-01 WQ4 接线复核：外部在途只读 reserve 接入 pending 预算使
+# qmt_internal_strategy.py 12741→12763、store_migrate.go 2113→2116（试验账本 artifact_ref 列）；按既有口径一次性刷新基线。
+# 2027-01-01 方案验收补口：idle-exit 生产接线（_idle_effective_clear/跨日 episode/stage2/卖腿执行价）、
+# signal-heat 新鲜重算与风险快照、vwap-fill 定价后风险帽复算使 qmt_internal_strategy.py 12763→12943；
+# local_executor 出口 side/qty/notional 校验 4521→4564；gateway 入口 qty 整数性 + WQ2 陈旧/重复快照
+# 不推进 3248→3284；按既有口径一次性刷新基线。
+qmt_gateway/qmt_internal_strategy.py 12943
 internal/config/config.go 25
-qmt_gateway/local_executor.py 4521
+qmt_gateway/local_executor.py 4564
 internal/paper/paper.go 10
 internal/server/server.go 1185
 internal/server/handlers_fix.go 1156
 internal/data/market.go 358
-qmt_gateway/gateway.py 3248
+qmt_gateway/gateway.py 3284
 qmt_gateway/report_uplink.py 2651
 internal/store/real_positions.go 719
 web/src/api/index.js 15
 internal/store/store.go 190
-internal/store/store_migrate.go 2113
+internal/store/store_migrate.go 2116
 web/src/pages/Research.jsx 2110
 internal/btreplay/replay.go 877
 internal/engine/intraday_t_live.go 463

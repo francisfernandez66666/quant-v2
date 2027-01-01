@@ -233,6 +233,7 @@ func TestRunChainTieBreakCacheInvalidation(t *testing.T) {
 	opts.Rule.TopK, opts.Rule.MinStocks = 2, 3
 	opts.Horizons = []int{1, 5}
 	opts.CandidateID = 1
+	opts.AllowNonPIT = true
 	rep, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("run chain: %v", err)

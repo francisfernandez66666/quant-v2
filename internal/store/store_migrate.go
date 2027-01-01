@@ -1131,7 +1131,8 @@ func (d *DB) migrate() error {
 			spec_hash TEXT NOT NULL,
 			return_vector_hash TEXT NOT NULL,
 			status TEXT NOT NULL,
-			created_at TEXT NOT NULL
+			created_at TEXT NOT NULL,
+			artifact_ref TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_trial_results_contract ON research_trial_results(research_contract_id, spec_hash)`,
 		`CREATE TABLE IF NOT EXISTS research_mte_state (
@@ -1224,6 +1225,8 @@ func (d *DB) migrate() error {
 		// 默认 NULL＝"本列落地前的老行"，与 baostock/tushare 主链路**不混同**：主链路写入时
 		// 会显式带值（见 cmd/dataload 的 dailySourceOf），所以 NULL 只有一种含义＝世代未知。
 		{"daily", "source", "ALTER TABLE daily ADD COLUMN source TEXT"},
+		// WQ4 / §493：可复算向量工件引用（append-only 试验账本的新列；旧行空串=未附工件）。
+		{"research_trial_results", "artifact_ref", "ALTER TABLE research_trial_results ADD COLUMN artifact_ref TEXT NOT NULL DEFAULT ''"},
 		{"daily_basic", "pcf_ttm", "ALTER TABLE daily_basic ADD COLUMN pcf_ttm REAL"},
 		{"daily_basic", "is_st", "ALTER TABLE daily_basic ADD COLUMN is_st INTEGER"},
 		// 阶段3.4 战法库回测：done 任务的汇总报告文本（胜率/盈亏比等，前端直接展示）

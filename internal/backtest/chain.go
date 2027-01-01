@@ -23,6 +23,9 @@ import (
 	"quant-trading-v2/internal/store"
 )
 
+// BacktestAlgoVersion B4 算法/输入口径版本：改动事件合成/评估算法时必须递增，缓存键随之失效。
+const BacktestAlgoVersion = "b4-algo-v2-pit"
+
 // SectorEvent 合成事件：某行业在某交易日的"板块涨停潮"。
 // （SectorEvent is a synthesized sector limit-up surge event.）
 type SectorEvent struct {
@@ -136,6 +139,12 @@ type Options struct {
 	// persisted. A resumed run only recomputes events not yet cached; reruns overwrite stale rows so a
 	// parameter change on the same candidate invalidates old cache automatically.
 	CandidateID int64
+	// AllowNonPIT WQ4 / §493：显式降级到 legacy 非 PIT 事件链（当前 stocks.industry +
+	// 不做上市/退市时点过滤）。缺省 false = 严格 PIT（缺历史行业映射/池覆盖/日历覆盖一律
+	// degraded fail-closed）；只允许离线研究工具显式开启，报告恒标 promotable=false。
+	AllowNonPIT bool
+	// ResearchContractID WQ4 / §493：本次 B4 所属预注册合同 ID（写入 manifest 引用；空=未绑定）。
+	ResearchContractID string
 }
 
 // DefaultOptions 返回默认回测选项。
@@ -208,9 +217,53 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		}
 	}
 
-	events, err := SynthesizeEvents(db, opts.Start, opts.End, opts.MinLimitUps, opts.MaxPerDay)
-	if err != nil {
-		return nil, err
+	// WQ4 / §493：B4 事件链默认严格 PIT（事件日股票池 + 历史行业映射），缺历史行业映射/
+	// 池覆盖不足/日历断档一律 fail-closed（返回带 PIT 读数的降级错误，不产出可晋级 B4 结果）。
+	// AllowNonPIT 只供显式声明降级的离线回放工具使用，结果恒 promotable=false。
+	var events []SectorEvent
+	var pitRep PITEventReport
+	var calDegraded bool
+	var calWhy string
+	if opts.AllowNonPIT {
+		pitRep = PITEventReport{
+			Contract: "b4-event-pit-v1", AsOf: opts.Start, Degraded: true, Promotable: false,
+			Reason: "explicit_non_pit_escape",
+		}
+		events, err = SynthesizeEvents(db, opts.Start, opts.End, opts.MinLimitUps, opts.MaxPerDay)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var pitErr error
+		events, pitRep, pitErr = SynthesizeEventsPIT(db, opts.Start, opts.End, opts.MinLimitUps, opts.MaxPerDay)
+		if pitErr != nil {
+			return nil, pitErr
+		}
+		if !pitRep.Promotable {
+			return nil, &PITDegradedError{Report: pitRep}
+		}
+		// 周历覆盖：warmup 回看必须按交易日凑足 Lookback 个开市日，且整个区间（含 warmup）
+		// trade_cal 无整日缺失；任一不满足即 degraded，不能把缺口当休市静默跳过。
+		lookback := opts.Lookback
+		if lookback <= 0 {
+			lookback = 70
+		}
+		warm, werr := db.TradeDatesBefore(opts.Start, lookback)
+		if werr != nil {
+			return nil, werr
+		}
+		if len(warm) < lookback {
+			calDegraded = true
+			calWhy = fmt.Sprintf("warmup_insufficient: need=%d got=%d before=%s", lookback, len(warm), opts.Start)
+		} else if missing, cerr := db.TradeCalCoverage(warm[0], opts.End); cerr != nil {
+			return nil, cerr
+		} else if missing > 0 {
+			calDegraded = true
+			calWhy = fmt.Sprintf("trade_cal_gaps: missing_days=%d range=%s..%s", missing, warm[0], opts.End)
+		}
+		if calDegraded {
+			return nil, &CalendarDegradedError{Reason: calWhy}
+		}
 	}
 	if len(events) == 0 {
 		return nil, fmt.Errorf("无合成事件（区间 %s-%s，minLimitUps=%d）", opts.Start, opts.End, opts.MinLimitUps)
@@ -226,7 +279,12 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 	// 收集事件相关股票代码
 	codeSet := make(map[string]bool)
 	for _, e := range events {
-		codes, err := db.IndustryConstituents(e.Industry, e.Date)
+		var codes []string
+		if opts.AllowNonPIT {
+			codes, err = db.IndustryConstituents(e.Industry, e.Date)
+		} else {
+			codes, err = db.IndustryConstituentsPIT(e.Industry, e.Date)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -275,14 +333,27 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 			"panel_assembly_tag": research.PanelAssemblyTag(),
 			"adj_basis":          basis.Tag,
 		},
-		AdjBasis:      basis,
-		AdjTailSeq:    tailSeq,
-		AdjAuditRunID: auditRunID,
-		DataVersions:  dataVersions,
-		Seed:          0,
-		CodePath:      "internal/backtest",
-		AsOf:          opts.End,
-		Sources:       []string{"kline", "sector_map", "d1", "index_daily"},
+
+		PIT: &research.PITManifest{
+			Contract:             pitRep.Contract,
+			AsOf:                 pitRep.AsOf,
+			UniverseOK:           pitRep.UniverseOK,
+			HistoricalIndustryOK: pitRep.HistoricalIndustryOK,
+			Degraded:             pitRep.Degraded,
+			Reason:               pitRep.Reason,
+			Events:               pitRep.Events,
+			IndustryTable:        pitRep.IndustryTable,
+		},
+		CostModel:          opts.Cost,
+		ResearchContractID: opts.ResearchContractID,
+		AdjBasis:           basis,
+		AdjTailSeq:         tailSeq,
+		AdjAuditRunID:      auditRunID,
+		DataVersions:       dataVersions,
+		Seed:               0,
+		CodePath:           "internal/backtest",
+		AsOf:               opts.End,
+		Sources:            []string{"kline", "sector_map", "d1", "index_daily"},
 	})
 
 	// 先立报告骨架（区间/基准/规则/持有期），事件与统计由下面的窗口循环逐段追加，
@@ -293,6 +364,11 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		AdjBaseline: basis.Baseline, AdjBasisTag: basis.Tag,
 		AdjDataVersion: basis.DataVersion, AdjEventsHash: basis.EventsHash,
 		AdjTailSeq: tailSeq, AdjAuditRunID: auditRunID,
+
+		PIT:                &pitRep,
+		Promotable:         pitRep.Promotable && !pitRep.Degraded,
+		CalendarDegraded:   calDegraded,
+		CalendarDegradeWhy: calWhy,
 	}
 	if merr == nil {
 		rep.Manifest = &manifest
@@ -302,6 +378,30 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 	// adjBasis 断点缓存键的动态口径完整 tag（§ADJ-DYN-BASIS），全程同一个值。
 	adjBasis := basis.Tag
 	badCodes := map[string]bool{}
+	// WQ4 / §493 缓存键输入版本（严格 PIT 模式）：算法版本 + PIT 合同 + 历史行业表摘要 +
+	// 交易日历摘要 + 复权口径/面板装配/数据版本。任一变化都会失配重建，不命中旧事件缓存。
+	inputVersion := ""
+	if !opts.AllowNonPIT {
+		indDigest, derr := db.HistoricalIndustryDigest()
+		if derr != nil {
+			return nil, derr
+		}
+		warmStart := opts.Start
+		if warm, werr := db.TradeDatesBefore(opts.Start, opts.Lookback); werr != nil {
+			return nil, werr
+		} else if len(warm) > 0 {
+			warmStart = warm[0]
+		}
+		calDigest, cerr := db.TradeCalDigest(warmStart, opts.End)
+		if cerr != nil {
+			return nil, cerr
+		}
+		dataVer := fmt.Sprintf("%s|ths_daily=%s|tail=%d|audit=%s",
+			basis.DataVersion, dataVersions["ths_daily"], tailSeq, auditRunID)
+		inputVersion = fmt.Sprintf("algo=%s|pit=%s|ind=%s|cal=%s|adj=%s|panel=%s|data=%s",
+			BacktestAlgoVersion, pitRep.Contract, indDigest, calDigest, adjBasis,
+			research.PanelAssemblyTag(), dataVer)
+	}
 	for _, w := range windows {
 		winEvents := filterEvents(events, w[0], w[1])
 		if len(winEvents) == 0 {
@@ -316,6 +416,9 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		// English: the checkpoint key carries both the rule fingerprint and the adjustment-price
 		// basis, so a value-changing fix with identical inputs no longer replays pre-fix rows.
 		ruleFP := opts.Rule.Fingerprint()
+		if inputVersion != "" {
+			ruleFP = ruleFP + "|" + inputVersion
+		}
 		if opts.CandidateID > 0 && allEventsCached(db, opts.CandidateID, ruleFP, adjBasis, winEvents) {
 			for _, e := range winEvents {
 				var er EventResult
@@ -333,9 +436,22 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 			}
 			continue
 		}
-		assembleStart, err := shiftDate(w[0], -opts.Lookback)
-		if err != nil {
-			return nil, err
+		assembleStart := ""
+		if opts.AllowNonPIT {
+			assembleStart, err = shiftDate(w[0], -opts.Lookback)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			// WQ4 / §493：warmup 按交易日计数（Lookback 交易日），不再用自然日近似。
+			warm, werr := db.TradeDatesBefore(w[0], opts.Lookback)
+			if werr != nil {
+				return nil, werr
+			}
+			if len(warm) < opts.Lookback {
+				return nil, &CalendarDegradedError{Reason: fmt.Sprintf("warmup_insufficient: need=%d got=%d before=%s", opts.Lookback, len(warm), w[0])}
+			}
+			assembleStart = warm[0]
 		}
 		assembleEnd, err := shiftDate(w[1], maxH+3)
 		if err != nil {
@@ -384,7 +500,13 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 				}
 			}
 			if len(er.Picks) == 0 && stats.BadAdjStocks > 0 {
-				cons, cerr := db.IndustryConstituents(e.Industry, e.Date)
+				var cons []string
+				var cerr error
+				if opts.AllowNonPIT {
+					cons, cerr = db.IndustryConstituents(e.Industry, e.Date)
+				} else {
+					cons, cerr = db.IndustryConstituentsPIT(e.Industry, e.Date)
+				}
 				if cerr == nil && len(cons) > 0 {
 					allBad := true
 					for _, cc := range cons {

@@ -187,6 +187,7 @@ func TestRunChain(t *testing.T) {
 	opts.Start, opts.End = "20230103", "20230109"
 	opts.Rule.TopK = 2
 	opts.Rule.MinStocks = 3
+	opts.AllowNonPIT = true
 	rep, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("回测失败: %v", err)
@@ -240,6 +241,7 @@ func TestChainCheckpointCarriesAdjBasis(t *testing.T) {
 	opts.Rule.TopK, opts.Rule.MinStocks = 2, 3
 	opts.CandidateID = cid
 
+	opts.AllowNonPIT = true
 	rep1, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("首轮回测失败: %v", err)
@@ -273,6 +275,7 @@ func TestChainCheckpointCarriesAdjBasis(t *testing.T) {
 		t.Fatalf("别的口径读到了当前口径的缓存: ok=%v err=%v", ok, err)
 	}
 	// 同参重跑：全部命中缓存，报告一致且不产生重复行
+	opts.AllowNonPIT = true
 	rep2, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("次轮回测失败: %v", err)

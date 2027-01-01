@@ -6,7 +6,8 @@
 //  ③ 缺记录：无审计记录、未做影子对账、未采集、未演练——缺数不画 0；
 //  ④ 读取失败显式显示错误。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import React from 'react'
+import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -109,5 +110,22 @@ describe('§ADJ-OPS 复权质量看板卡片', () => {
     render(<AdjQualityCard />)
     expect(await screen.findByTestId('dq-error')).toHaveTextContent('读取失败：接口 500')
     await waitFor(() => expect(mocks.fetchAdjQuality).toHaveBeenCalledTimes(1))
+  })
+
+  it('§ADJ-QUALITY-LATENCY A14：失败态重试按钮触发第二次只读请求并渲染快照', async () => {
+    mocks.fetchAdjQuality
+      .mockRejectedValueOnce(new Error('请求超时'))
+      .mockResolvedValueOnce(SAMPLE)
+    render(<AdjQualityCard />)
+    expect(await screen.findByTestId('dq-error')).toHaveTextContent('读取失败：请求超时')
+    fireEvent.click(screen.getByTestId('dq-retry'))
+    expect(await screen.findByTestId('dq-snapshot')).toBeInTheDocument()
+    expect(mocks.fetchAdjQuality).toHaveBeenCalledTimes(2)
+  })
+
+  it('§ADJ-QUALITY-LATENCY A14：StrictMode 双挂载不卡在加载中', async () => {
+    mocks.fetchAdjQuality.mockResolvedValue(SAMPLE)
+    render(<React.StrictMode><AdjQualityCard /></React.StrictMode>)
+    expect(await screen.findByTestId('dq-snapshot')).toBeInTheDocument()
   })
 })

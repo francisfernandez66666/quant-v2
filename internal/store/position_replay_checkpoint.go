@@ -143,7 +143,7 @@ func (d *DB) PreviewPositionRebuild(userID, code string) (*PositionRebuildPrevie
 	var preAmend int
 	if err := d.db.QueryRow(`SELECT COUNT(*) FROM fill_amendments a
 		JOIN fills f ON f.trade_id=a.trade_id
-		WHERE f.code=? AND (f.user_id=? OR f.user_id='')
+		WHERE f.code=? AND f.user_id=?
 		AND substr(f.traded_at,1,10) <= ? AND a.status IN ('applied','revoked')`,
 		code, userID, cp.AsOf).Scan(&preAmend); err == nil && preAmend > 0 {
 		prev.UnknownCount += preAmend

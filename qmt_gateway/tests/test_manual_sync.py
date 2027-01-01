@@ -78,9 +78,13 @@ class _GatewayCase(unittest.TestCase):
         return row
 
     def _snap(self, rows, synced=True):
+        # WQ2: 连续快照必须带递增 data_ts；同一时间戳+同一载荷是重复快照，
+        # 不得推进状态/累加 miss（后者由 test_exec_legs_wiring 单独钉住）。
+        self._snap_seq = getattr(self, "_snap_seq", 0) + 1
+        ts = "%s#%06d" % (gw_mod._now_cn(), self._snap_seq)
         return self.gw._apply_orders_snapshot(
             {"type": "orders_snapshot", "orders": rows, "synced": synced,
-             "data_ts": gw_mod._now_cn()})
+             "data_ts": ts})
 
 
 class TestManualOrderSnapshot(_GatewayCase):

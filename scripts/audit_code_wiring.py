@@ -52,6 +52,22 @@ WIRING = [
     ("ExactRoundTripCostBps(", "internal/ordbudget/ordbudget.go", 1),
     ("IntegerRepair(", "internal/ordbudget/ordbudget.go", 1),
     ("attachOrderIntent(", "internal/trading/advice.go", 1),
+    # WQ1-WQ5 / §490-§494：生产接线点（防止 helper 定义存在但调用链未接上）。
+    ("SynthesizeEventsPIT(db", "internal/backtest/chain.go", 1),
+    ("HistoricalIndustryCoverage(", "internal/backtest/events.go", 1),
+    ("TradeCalCoverage(", "internal/backtest/chain.go", 1),
+    ("HistoricalIndustryDigest(", "internal/backtest/chain.go", 1),
+    ("AppendTrialResult(", "cmd/research/auto_promotion_wq4.go", 2),
+    ("paperPoolReturnsWithSince(", "cmd/research/auto.go", 1),
+    ("SessionDaysFn", "cmd/research/auto.go", 1),
+    ("sm.PITDegraded = true", "internal/btreplay/replay_run.go", 1),
+    ("SetLastReportApplied(", "internal/server/qmt_report.go", 1),
+    ("repair_trade_outbox(", "qmt_gateway/handler.py", 1),
+    ("_signal_heat_fill(", "qmt_gateway/qmt_internal_strategy.py", 1),
+    ("_idle_exit_hook(", "qmt_gateway/qmt_internal_strategy.py", 1),
+    ("external_reserve", "qmt_gateway/qmt_internal_strategy.py", 4),
+    ("send_bearer", "qmt_gateway/carrier_updater.py", 1),
+    ("ack_state", "internal/server/carrier.go", 1),
 ]
 
 # 死代码/占位标记（五问相关文件里出现即报，需人工确认不是误报）。

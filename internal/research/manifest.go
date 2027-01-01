@@ -44,6 +44,25 @@ type ResearchRunManifest struct {
 	ThsDailyVersion  string   `json:"ths_daily_version,omitempty"`
 	AdjAuditRunID    string   `json:"adj_audit_run_id,omitempty"`
 	ManifestWarnings []string `json:"manifest_warnings,omitempty"`
+	// WQ4 / §493：PIT 池覆盖/历史行业、成本模型、WFA 折/留出与预注册合同引用。
+	// 旧清单缺这些字段读作“未验证”，不得据此声称 PIT 完整或可晋级。
+	PIT                *PITManifest `json:"pit,omitempty"`
+	CostModelHash      string       `json:"cost_model_hash,omitempty"`
+	Fold               string       `json:"fold,omitempty"`
+	Holdout            string       `json:"holdout,omitempty"`
+	ResearchContractID string       `json:"research_contract_id,omitempty"`
+}
+
+// PITManifest 事件日/时点池 PIT 契约读数（WQ4 / §493）。
+type PITManifest struct {
+	Contract             string `json:"contract"`
+	AsOf                 string `json:"as_of,omitempty"`
+	UniverseOK           bool   `json:"universe_ok"`
+	HistoricalIndustryOK bool   `json:"historical_industry_ok"`
+	Degraded             bool   `json:"degraded"`
+	Reason               string `json:"reason,omitempty"`
+	Events               int    `json:"events,omitempty"`
+	IndustryTable        string `json:"industry_table,omitempty"`
 }
 
 // ManifestInput 清单输入。Config/Dataset/FactorSet 可以是任意可 JSON 序列化对象，
@@ -65,6 +84,12 @@ type ManifestInput struct {
 	AdjTailSeq    int64
 	AdjAuditRunID string
 	DataVersions  map[string]string
+	// WQ4 / §493（可选）：PIT 契约、成本模型、WFA 折/留出与预注册合同引用。
+	PIT                *PITManifest
+	CostModel          any
+	Fold               string
+	Holdout            string
+	ResearchContractID string
 }
 
 // BuildResearchRunManifest 构建确定性清单：同一输入（含 CreatedAt/Seed）必须得到同一哈希。
@@ -104,26 +129,38 @@ func BuildResearchRunManifest(in ManifestInput) (ResearchRunManifest, error) {
 	if thsDailyVer == "" {
 		warnings = append(warnings, "ths_daily_version_missing")
 	}
-	out := ResearchRunManifest{
-		RunID:            in.RunID,
-		CreatedAt:        created.UTC().Format(time.RFC3339),
-		CodeCommit:       in.CodeCommit,
-		ConfigHash:       cfg,
-		DatasetHash:      data,
-		FactorVersion:    panelAssemblyTag + ":" + factor,
-		Seed:             in.Seed,
-		CodePath:         path,
-		AsOf:             in.AsOf,
-		FetchedAt:        in.FetchedAt,
-		Sources:          in.Sources,
-		AdjBaseline:      in.AdjBasis.Baseline,
-		AdjBasisTag:      in.AdjBasis.Tag,
-		AdjDataVersion:   in.AdjBasis.DataVersion,
-		AdjEventsHash:    in.AdjBasis.EventsHash,
-		ThsDailyVersion:  thsDailyVer,
-		AdjAuditRunID:    in.AdjAuditRunID,
-		ManifestWarnings: warnings,
+	if in.PIT != nil && in.PIT.Degraded {
+		warnings = append(warnings, "pit_degraded")
 	}
+	costHash, err := stableHash(in.CostModel)
+	if err != nil {
+		return ResearchRunManifest{}, fmt.Errorf("cost model hash: %w", err)
+	}
+	out := ResearchRunManifest{
+		RunID:              in.RunID,
+		CreatedAt:          created.UTC().Format(time.RFC3339),
+		CodeCommit:         in.CodeCommit,
+		ConfigHash:         cfg,
+		DatasetHash:        data,
+		FactorVersion:      panelAssemblyTag + ":" + factor,
+		Seed:               in.Seed,
+		CodePath:           path,
+		AsOf:               in.AsOf,
+		FetchedAt:          in.FetchedAt,
+		Sources:            in.Sources,
+		AdjBaseline:        in.AdjBasis.Baseline,
+		AdjBasisTag:        in.AdjBasis.Tag,
+		AdjDataVersion:     in.AdjBasis.DataVersion,
+		AdjEventsHash:      in.AdjBasis.EventsHash,
+		ThsDailyVersion:    thsDailyVer,
+		AdjAuditRunID:      in.AdjAuditRunID,
+		ManifestWarnings:   warnings,
+		CostModelHash:      costHash,
+		Fold:               in.Fold,
+		Holdout:            in.Holdout,
+		ResearchContractID: in.ResearchContractID,
+	}
+	out.PIT = in.PIT
 	out.AdjTailSeq = in.AdjTailSeq
 	return out, nil
 }

@@ -338,14 +338,15 @@ class CarrierUpdater:
         os.replace(tmp, self.state_path)
 
     # ---------------- 出网（GET 清单 / GET 产物 / POST 回执） ----------------
-    def _request(self, method, url, body=None):
+    def _request(self, method, url, body=None, with_token=True):
         """统一走注入腿；任何异常都收敛成 (0, b"")，由调用方报"取不到"而不是"没有"。"""
+        token = self.token if with_token else None
         try:
             # 真实传输腿附带 origin 白名单；测试注入的假 transport 保持四参兼容。
             if getattr(self._transport, "__name__", "") == "_urllib_transport":
-                status, payload = self._transport(method, url, self.token, body, self.allowed_origins)
+                status, payload = self._transport(method, url, token, body, self.allowed_origins)
             else:
-                status, payload = self._transport(method, url, self.token, body)
+                status, payload = self._transport(method, url, token, body)
             return int(status), (payload or b"")
         except Exception as exc:  # noqa: BLE001 -- 传输坏了不许把整轮崩掉，只报原因
             self._log("CARRIER_HTTP method=%s err=%s" % (method, exc.__class__.__name__))
@@ -430,8 +431,11 @@ class CarrierUpdater:
         return [], "no_builder_found"
 
     def _stage_from_url(self, url):
-        """下载到临时文件并返回 (path, reason)——先落临时路径，绝不直写活路径。"""
-        status, raw = self._request("GET", url)
+        """下载到临时文件并返回 (path, reason)——先落临时路径，绝不直写活路径。
+
+        静态产物下载独立于 brain 账号接口：绝不携带账号 Bearer 凭证。
+        """
+        status, raw = self._request("GET", url, with_token=False)
         if status != 200 or not raw:
             self._log("CARRIER_DOWNLOAD reason=http_status_%d bytes=%d" % (status, len(raw)))
             return "", "download_failed_status_%d" % status

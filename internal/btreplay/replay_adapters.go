@@ -125,6 +125,9 @@ type Options struct {
 	// poolNote §B4-PIT 运行期池口径读数（collect 装配一次，非配置项）：本轮股票池到底是不是
 	// 时点口径、降级时为什么降级——随报告首行出门，引用数字的人与前提同屏。
 	poolNote string
+	// pitDegraded §B4-PIT：本轮无法建立时点池（元数据空/Start 空/显式关闭 PIT）。
+	// 与 poolNote 同步出门并写进 EVIDENCE_JSON，阻止降级样本被自动晋级。
+	pitDegraded bool
 	// seriesSrc §REPLAY-INPUTS 2026-11-28（档 1）：整段序列一次装配的来源（nil=未启用）。
 	// 装配点与 finaSrc 同一处（collect 里 newFinaProvider 旁边），注入点与 applyFinaScope 同一批
 	// 调用点——两处分开写迟早漏一处，漏的那处表现是"这条腿今天没参与而读数看着正常"。

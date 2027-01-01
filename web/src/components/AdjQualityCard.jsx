@@ -10,10 +10,10 @@
 //  ② 缺失与 0 分开：没记录显示「无审计记录」/「未采集」/「未演练」，绝不用 0 冒充真实读数；
 //  ③ 影子对账无记录（shadow 缺省）显示「未做影子对账」，不算失败，也不冒充 ok；
 //  ④ 读取失败显式显示「读取失败」与原因，不隐藏。
-// English: read-only adj quality dashboard card. Missing readings render explicit empty states
-// (never fake zero); absent shadow record shows "未做影子对账" (not a failure); fetch failures are shown.
-import React, { useEffect, useState } from 'react'
-import { Card, Tag } from 'tdesign-react'
+// §ADJ-QUALITY-LATENCY：失败态提供只读重试按钮并重置 aliveRef，兼容 StrictMode 双挂载；
+// 缺数仍走显式空态，缺影子记录仍显示「未做影子对账」，读取失败显式报错。
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, Card, Tag } from 'tdesign-react'
 import * as api from '../api/index.js'
 
 // 缺数占位：null/undefined/空串/NaN 一律「—」；0 是有效读数必须保留。
@@ -76,22 +76,28 @@ export default function AdjQualityCard() {
   const [error, setError] = useState('')
   const [snap, setSnap] = useState(null)
 
-  useEffect(() => {
-    let alive = true
+  const aliveRef = useRef(false)
+  // 只读重试：不发任何写请求；aliveRef 每次挂载重置，避免 StrictMode 双挂载卡在加载中。
+  const load = useCallback(() => {
+    setLoading(true)
     api.fetchAdjQuality()
       .then((d) => {
-        if (!alive) return
+        if (!aliveRef.current) return
         setSnap(d && typeof d === 'object' ? d : null)
         setError('')
       })
       .catch((e) => {
-        if (!alive) return
+        if (!aliveRef.current) return
         setSnap(null)
         setError((e && (e.message || String(e))) || '未知错误')
       })
-      .finally(() => { if (alive) setLoading(false) })
-    return () => { alive = false }
+      .finally(() => { if (aliveRef.current) setLoading(false) })
   }, [])
+  useEffect(() => {
+    aliveRef.current = true
+    load()
+    return () => { aliveRef.current = false }
+  }, [load])
 
   let body
   if (loading) {
@@ -100,7 +106,8 @@ export default function AdjQualityCard() {
     // 读取失败显式报错，不伪装成「无审计记录」也不画 0
     body = (
       <div data-testid="dq-error" style={{ fontSize: 12, color: 'var(--app-up)' }}>
-        读取失败：{error}
+        读取失败：{error}{' '}
+        <Button size="small" variant="outline" data-testid="dq-retry" onClick={load}>重试</Button>
       </div>
     )
   } else if (!snap || Object.keys(snap).length === 0) {

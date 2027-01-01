@@ -146,6 +146,7 @@ def idle_exit_eval(params, ctx, state, now_ts):
     st = dict(state or {})
     stage = int(st.get("stage") or 0)
     peak = max(_eg_pos(st.get("peak")) or day_high, day_high, last)
+    bid = _eg_pos(ctx.get("bid1")) or last
     attempt = int(st.get("attempt") or 0)
     max_attempts = int(cfg.get("max_attempts") or 99)
     if attempt >= max_attempts:
@@ -155,19 +156,33 @@ def idle_exit_eval(params, ctx, state, now_ts):
         p = max(down, min(up, px))
         return round(p, 2)
 
-        # Stage 0 arms from the frozen day high minus giveback, above frozen cost.
+    # Stage 0: arm once from the frozen day high minus giveback, then wait for
+    # the Stage 1 trigger (bid reaches target or max_wait_sec elapses). Re-arming
+    # every round would reset armed_at forever and break the timeout branch.
     if stage == 0:
         target = _clamp(day_high * (1.0 - giveback / 100.0))
         if target <= cost:
             return "abstain", None, "target_below_cost", {}
-        return "arm", target, "idle_arm", {
-            "stage": 0, "target": target, "armed_at": float(now_ts), "peak": peak,
-        }
-    bid = _eg_pos(ctx.get("bid1")) or last
-    if stage == 1:
+        if st.get("armed_at") is None:
+            return "arm", target, "idle_arm", {
+                "stage": 0, "target": target, "armed_at": float(now_ts), "peak": peak,
+            }
+    # Stage 1 evaluation covers both an armed stage-0 state and a retrying
+    # stage-1 state (attempt already recorded from counter facts).
+    if stage in (0, 1):
+        if st.get("target") is None or st.get("armed_at") is None:
+            # Restart without a recoverable arm time: re-arm from now. This only
+            # delays the timeout; it never fabricates elapsed wait time.
+            target2 = _clamp(day_high * (1.0 - giveback / 100.0))
+            if target2 <= cost:
+                return "abstain", None, "target_below_cost", {}
+            return "arm", target2, "idle_arm", {
+                "stage": 0, "target": target2, "armed_at": float(now_ts), "peak": peak,
+            }
         target = _eg_pos(st.get("target"))
         if target is None:
             return "abstain", None, "arm_target_unknown", {}
+        bid = _eg_pos(ctx.get("bid1")) or last
         wait = _eg_num(cfg.get("max_wait_sec"))
         armed_at = _eg_num(st.get("armed_at"))
         hit_high = bid >= target
@@ -176,11 +191,24 @@ def idle_exit_eval(params, ctx, state, now_ts):
                  and last >= max(day_low, cost))
         if not (hit_high or timed):
             return "abstain", None, "stage1_not_triggered", {"peak": peak}
-        frac = _eg_pos(cfg.get("stage1_fraction"))
-        if frac is None or frac > 1.0:
-            return "abstain", None, "stage1_fraction_invalid", {}
-        lots = int(math.floor((can_use * frac) / lot))
-        qty = lots * lot
+        target1 = _eg_pos(st.get("stage1_target_qty"))
+        filled1 = _eg_num(st.get("stage1_filled_qty")) or 0.0
+        if target1 is None:
+            frac = _eg_pos(cfg.get("stage1_fraction"))
+            if frac is None or frac > 1.0:
+                return "abstain", None, "stage1_fraction_invalid", {}
+            lots = int(math.floor((can_use * frac) / lot))
+            qty = lots * lot
+            if qty > can_use:
+                qty = int(math.floor(can_use / lot)) * lot
+            target1 = qty
+        else:
+            # Retry quantity = original stage-1 target minus every confirmed
+            # fill; never re-cut it as half of the remaining position again.
+            remain = target1 - filled1
+            qty = int(math.floor(remain / lot)) * lot if remain > 0.0 else 0
+            if qty > can_use:
+                qty = int(math.floor(can_use / lot)) * lot
         if qty < lot or qty > can_use:
             return "abstain", None, "stage1_lot_unavailable", {}
         price = _clamp(max(bid, cost))
@@ -188,7 +216,8 @@ def idle_exit_eval(params, ctx, state, now_ts):
             return "abstain", None, "stage1_price_infeasible", {}
         return "stage1", price, "idle_stage1", {
             "stage": 1, "peak": peak, "qty": qty, "attempt": attempt + 1,
-            "target_qty": qty,
+            "target_qty": qty, "stage1_target_qty": target1,
+            "stage1_filled_qty": filled1,
         }
     if stage == 2:
         filled1 = _eg_num(st.get("stage1_filled_qty"))

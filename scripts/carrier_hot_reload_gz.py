@@ -2915,28 +2915,56 @@ def bake_tp_plan(qc=None, sector_trend=None):
             continue
         code_ix = [r for r in ix_rows if norm(r[1] or "") == code]
         ep_id = "%s:%s:%s" % (ACCOUNT_UID, code, row.get("open_date") or "-")
-        known = bool(row.get("idle_calendar_complete")) and not any(
-            not str(r[5] or "").lower().startswith(("filled", "cancelled", "rejected", "done"))
-            and (r[4] or 0) < (r[3] or 0) for r in code_ix)
+        # Terminal vocabulary: live.db stores either the English words or the
+        # Chinese counter states; an unknown state must never count as terminal.
+        term_words = ("filled", "cancelled", "canceled", "rejected", "done",
+                      "已撤", "部撤", "废单", "已废", "已成")
+        known = bool(row.get("idle_calendar_complete"))
         ep = {"episode_id": ep_id, "known": known,
-              "stage": 0, "stage1_target_qty": None, "stage1_filled_qty": 0,
-              "stage1_attempt": 0, "stage2_filled_qty": 0,
-              "last_order_status": "", "started_at": None, "asof": today}
+              "stage": 0, "target": None, "stage1_target_qty": None,
+              "stage1_filled_qty": 0.0, "stage1_inflight_qty": 0.0,
+              "stage1_attempt": 0, "stage2_filled_qty": 0.0,
+              "stage2_attempt": 0, "last_order_status": "",
+              "started_at": None, "asof": today}
+        stage1_active = 0.0
+        stage2_seen = False
         for _oid, _sym, _remark, _oq, _fq, _st, _at in code_ix:
             m = re.search(r"(IX)(\d)(\d{2})(\d{6})", str(_remark or ""))
             if not m:
+                known = False
                 continue
             stg, att = int(m.group(2)), int(m.group(3))
-            ep["stage"] = max(ep["stage"], stg)
-            ep["stage1_attempt"] = max(ep["stage1_attempt"], att)
-            if stg == 1 and ep["stage1_target_qty"] is None and _oq:
-                ep["stage1_target_qty"] = float(_oq)
+            oq = float(_oq or 0.0)
+            fq = float(_fq or 0.0)
+            status_txt = str(_st or "")
+            status_l = status_txt.lower()
+            terminal = (fq >= oq and oq > 0.0) or any(w in status_l for w in term_words)
             if stg == 1:
-                ep["stage1_filled_qty"] = float(ep["stage1_filled_qty"] or 0) + float(_fq or 0)
-            else:
-                ep["stage2_filled_qty"] = float(ep["stage2_filled_qty"] or 0) + float(_fq or 0)
-            ep["last_order_status"] = str(_st or "")
+                ep["stage1_attempt"] = max(ep["stage1_attempt"], att)
+                if ep["stage1_target_qty"] is None and oq > 0.0:
+                    ep["stage1_target_qty"] = oq
+                ep["stage1_filled_qty"] = float(ep["stage1_filled_qty"] or 0.0) + fq
+                if not terminal:
+                    stage1_active += max(0.0, oq - fq)
+                    known = False
+            elif stg == 2:
+                stage2_seen = True
+                ep["stage2_attempt"] = max(ep["stage2_attempt"], att)
+                ep["stage2_filled_qty"] = float(ep["stage2_filled_qty"] or 0.0) + fq
+                if not terminal:
+                    known = False
+            ep["last_order_status"] = status_txt
             ep["started_at"] = _at
+        ep["stage1_inflight_qty"] = stage1_active
+        if (stage2_seen
+                or (ep["stage1_target_qty"] is not None
+                    and ep["stage1_filled_qty"] >= ep["stage1_target_qty"]
+                    and stage1_active <= 0.0)):
+            ep["stage"] = 2
+        elif (ep["stage1_target_qty"] is not None or ep["stage1_attempt"] > 0
+              or ep["stage1_filled_qty"] > 0.0):
+            ep["stage"] = 1
+        ep["known"] = known
         row["idle_exit_episode"] = ep
         row["idle_exit_episode_version"] = hashlib.sha256(
             json.dumps({"id": ep_id, "stage": ep["stage"],

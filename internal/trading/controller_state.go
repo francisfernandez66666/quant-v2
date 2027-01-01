@@ -4,6 +4,7 @@ package trading
 import (
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
@@ -100,6 +101,38 @@ func (c *Controller) SetLastReport(kind string) {
 	c.mu.Unlock()
 }
 
+type positionsTrustValue struct {
+	state  string
+	reason string
+}
+
+func (v positionsTrustValue) stateOrUnknown() string {
+	if v.state == "" {
+		return "unknown"
+	}
+	return v.state
+}
+
+// positionsTrustByController §497 / P1-EMPTY-POSITIONS-TRUST：按控制器指针保存最近一次
+// 持仓快照可信度三态（与 data_quality 按 DB 缓存同姿势，不向 controller.go 加字段，
+// §381 行数基线零增长）。从未收到持仓回报时为 ""（未知），前端不得画成 0 或空仓。
+var positionsTrustByController sync.Map
+
+func (c *Controller) positionsTrust() positionsTrustValue {
+	if v, ok := positionsTrustByController.Load(c); ok {
+		return v.(positionsTrustValue)
+	}
+	return positionsTrustValue{}
+}
+
+// SetPositionsTrust §497 / P1-EMPTY-POSITIONS-TRUST：state ∈ {"trusted", "untrusted"}；非法态回落 unknown。
+func (c *Controller) SetPositionsTrust(state, reason string) {
+	if state != "trusted" && state != "untrusted" {
+		state = ""
+	}
+	positionsTrustByController.Store(c, positionsTrustValue{state: state, reason: reason})
+}
+
 // SetLastReportApplied WQ5 / §494：只在回报被真实处理/入账后调用。
 // 与 SetLastReport（任何到达即刷新）分开，避免把一次 4xx/丢弃的 attempt 当成 applied 健康。
 func (c *Controller) SetLastReportApplied(kind string) {
@@ -153,6 +186,10 @@ type StateSnapshot struct {
 	LastReportKind        string    `json:"last_report_kind"`         // 最近一次上行回报类型
 	LastReportAppliedAt   time.Time `json:"last_report_applied_at"`   // 最近一次真实入账（applied）
 	LastReportAppliedKind string    `json:"last_report_applied_kind"` // 最近一次入账回报类型
+	// §497 / P1-EMPTY-POSITIONS-TRUST：持仓快照可信度三态（unknown / trusted / untrusted），
+	// 与 Reconcile 共用同一判据；"空持仓"必须同时是 trusted 才表示已确认空仓。
+	PositionsTrust      string `json:"positions_trust"`
+	PositionsTrustReason string `json:"positions_trust_reason,omitempty"`
 	// §M12-A（2026-09-22 owner 裁决 A）：资金三态口径随快照暴露——cash_stale=true 表示
 	// 资金口径不可得（未接账本/查询失败/回报超 30 分钟），此时自动买入已被 fail-close 拦下，
 	// 前端据此渲染降级横幅而不是把「没有买入」误读成「没有信号」。cash 是最近一次的原始值
@@ -239,6 +276,8 @@ func (c *Controller) Snapshot() StateSnapshot {
 		LastReportKind:        c.lastReportKind,
 		LastReportAppliedAt:   c.lastReportAppliedAt,
 		LastReportAppliedKind: c.lastReportAppliedKind,
+		PositionsTrust:        c.positionsTrust().stateOrUnknown(),
+		PositionsTrustReason:  c.positionsTrust().reason,
 		Cash:                  cash, // §M12-A 原始最近值（过期时仅供参考）
 		CashStale:             !cashFresh,
 		CashAt:                cashAt,

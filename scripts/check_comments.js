@@ -98,6 +98,8 @@ const ASCII_ONLY = new Set([
   'qmt_gateway/tests/test_ported_sell_line_20261231.py',
   'qmt_gateway/tests/test_pretrade_single_egress_20261231.py',
   'qmt_gateway/tests/test_rules_exec_guard_20261231.py',
+  // §2027-01-01 二次复核补口：盒端接线回归全部英文注释，与同一载体沙箱同口径。
+  'qmt_gateway/tests/test_exec_legs_wiring_20270101.py',
 ])
 
 // 控制流/数据操作特征：出现即认为该行是「逻辑」而非纯声明。

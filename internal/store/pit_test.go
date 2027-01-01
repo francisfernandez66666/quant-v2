@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -327,5 +328,148 @@ func TestBackfillStockMetaFromThsTickers(t *testing.T) {
 	}
 	if res2.Inserted != 0 || res2.ListDateFilled != 0 {
 		t.Fatalf("重复执行应幂等，实得 %+v", res2)
+	}
+}
+
+// TestStockMetaPITStatsBatchedEqualsFull §ADJ-QUALITY-LATENCY A2：
+// 候选集分批定点 MAX(trade_date) 与全表 GROUP BY 等价（跨 daily/ths_daily、>400 候选、缺日期/NULL 安全）。
+func TestStockMetaPITStatsBatchedEqualsFull(t *testing.T) {
+	db := testDB(t)
+	const asOf = "20250101"
+	const total = pitLastDateBatchSize + 37 // 触发多批
+	stocks := make([]map[string]any, 0, total+3)
+	for i := 0; i < total; i++ {
+		code := fmt.Sprintf("%06d.SH", 600000+i)
+		stocks = append(stocks, map[string]any{"ts_code": code, "list_date": "20180101", "delist_date": ""})
+	}
+	// 有 delist_date 的票、缺 list_date 的票各一只（不进候选）
+	stocks = append(stocks,
+		map[string]any{"ts_code": "699001.SH", "list_date": "20180101", "delist_date": "20240101"},
+		map[string]any{"ts_code": "699002.SH", "list_date": "", "delist_date": ""},
+	)
+	if _, err := db.InsertRows("stocks", TableColumns("stocks"), stocks); err != nil {
+		t.Fatalf("seed stocks: %v", err)
+	}
+	daily := []map[string]any{}
+	ths := []map[string]any{}
+	for i := 0; i < total; i++ {
+		code := fmt.Sprintf("%06d.SH", 600000+i)
+		switch i % 4 {
+		case 0: // 两表都早于 cutoff，应计 MissingDelist
+			daily = append(daily, map[string]any{"ts_code": code, "trade_date": "20200102"})
+			ths = append(ths, map[string]any{"ts_code": code, "trade_date": "20210105"})
+		case 1: // 仅 ths_daily 有新行情，不应计 MissingDelist
+			ths = append(ths, map[string]any{"ts_code": code, "trade_date": "20241220"})
+		case 2: // daily 超 asOf 的行必须被过滤，保留旧行
+			daily = append(daily, map[string]any{"ts_code": code, "trade_date": "20200102"})
+			daily = append(daily, map[string]any{"ts_code": code, "trade_date": "20260101"})
+		case 3: // 无任何行情
+		}
+	}
+	if _, err := db.InsertRows("daily", TableColumns("daily"), daily); err != nil {
+		t.Fatalf("seed daily: %v", err)
+	}
+	if _, err := db.InsertRows("ths_daily", []string{"ts_code", "trade_date"}, ths); err != nil {
+		t.Fatalf("seed ths_daily: %v", err)
+	}
+	got, err := db.StockMetaPITStats(asOf)
+	if err != nil {
+		t.Fatalf("StockMetaPITStats: %v", err)
+	}
+	// 全表参考实现（与改前 collect 完全相同）
+	cutoff, ok := compactDayBefore(asOf, pitDelistLookbackDays)
+	if !ok {
+		t.Fatalf("compactDayBefore failed")
+	}
+	last := map[string]string{}
+	for _, tbl := range []string{"daily", "ths_daily"} {
+		rs, err := db.db.Query(fmt.Sprintf(`SELECT ts_code, MAX(trade_date) FROM %s WHERE trade_date != '' AND trade_date <= ? GROUP BY ts_code`, tbl), asOf)
+		if err != nil {
+			t.Fatalf("ref query %s: %v", tbl, err)
+		}
+		for rs.Next() {
+			var ts string
+			var v *string
+			if err := rs.Scan(&ts, &v); err != nil {
+				rs.Close()
+				t.Fatalf("ref scan: %v", err)
+			}
+			if v != nil && *v > last[ts] {
+				last[ts] = *v
+			}
+		}
+		rs.Close()
+	}
+	wantMissing := 0
+	for i := 0; i < total; i++ {
+		code := fmt.Sprintf("%06d.SH", 600000+i)
+		if last[code] != "" && last[code] < cutoff {
+			wantMissing++
+		}
+	}
+	if wantMissing == 0 {
+		t.Fatalf("参考实现未产生 MissingDelist，夹具失效")
+	}
+	if got.MissingDelist != wantMissing {
+		t.Fatalf("MissingDelist 定点与全表不一致: got=%d want=%d", got.MissingDelist, wantMissing)
+	}
+	if got.Total != total+2 || got.WithList != total+1 || got.WithDelist != 1 {
+		t.Fatalf("基础字段不符: %+v", got)
+	}
+}
+
+// TestStockMetaPITStatsCandidatesEdge §ADJ-QUALITY-LATENCY A3：空候选/缺表/NULL 安全。
+func TestStockMetaPITStatsCandidatesEdge(t *testing.T) {
+	db := testDB(t)
+	st, err := db.StockMetaPITStats("20250101")
+	if err != nil || st.Total != 0 || st.MissingDelist != 0 {
+		t.Fatalf("空库应零读数，got=%+v err=%v", st, err)
+	}
+	if _, err := db.InsertRows("stocks", TableColumns("stocks"), []map[string]any{
+		{"ts_code": "600010.SH", "list_date": "", "delist_date": ""}, // 无 list_date ⇒ 0 候选
+	}); err != nil {
+		t.Fatalf("seed stocks: %v", err)
+	}
+	st, err = db.StockMetaPITStats("20250101")
+	if err != nil || st.MissingDelist != 0 {
+		t.Fatalf("零候选应不报错且 MissingDelist=0，got=%+v err=%v", st, err)
+	}
+	// 有候选但两张行情表都不存在时跳过，不伪造日期。
+	if _, err := db.db.Exec(`UPDATE stocks SET list_date='20180101' WHERE ts_code='600010.SH'`); err != nil {
+		t.Fatalf("update list_date: %v", err)
+	}
+	st, err = db.StockMetaPITStats("20250101")
+	if err != nil || st.MissingDelist != 0 {
+		t.Fatalf("缺行情表应不报错且 MissingDelist=0，got=%+v err=%v", st, err)
+	}
+}
+
+// TestUniverseAtWithStatsParity §ADJ-QUALITY-LATENCY A4：抽取 universeAtWithStatsFrom 后逐字段等价。
+func TestUniverseAtWithStatsParity(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.InsertRows("stocks", TableColumns("stocks"), []map[string]any{
+		{"ts_code": "600001.SH", "list_date": "20190101", "delist_date": ""},
+		{"ts_code": "600002.SH", "list_date": "20190101", "delist_date": "20221231"},
+		{"ts_code": "600003.SH", "list_date": "20200101", "delist_date": ""},
+	}); err != nil {
+		t.Fatalf("seed stocks: %v", err)
+	}
+	codes, us, err := db.UniverseAtWithStats("20210101")
+	if err != nil {
+		t.Fatalf("UniverseAtWithStats: %v", err)
+	}
+	st, err := db.StockMetaPITStats("20210101")
+	if err != nil {
+		t.Fatalf("StockMetaPITStats: %v", err)
+	}
+	codes2, us2, err := db.universeAtWithStatsFrom("20210101", st)
+	if err != nil {
+		t.Fatalf("universeAtWithStatsFrom: %v", err)
+	}
+	if len(codes) != 3 || len(codes2) != 3 || codes2[0] != codes[0] || codes2[1] != codes[1] || codes2[2] != codes[2] {
+		t.Fatalf("codes 不一致: %v vs %v", codes, codes2)
+	}
+	if us2 != us {
+		t.Fatalf("UniverseStats 不一致: got=%+v want=%+v", us2, us)
 	}
 }

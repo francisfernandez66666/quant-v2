@@ -94,9 +94,12 @@ class _GatewayCase(unittest.TestCase):
         return row
 
     def _snap(self, rows, synced=True):
+        # WQ2: 每轮快照须有独立 data_ts（同一时间戳+同一载荷是重复快照，不推进）。
+        self._snap_seq = getattr(self, "_snap_seq", 0) + 1
+        ts = "%s#%06d" % (gw_mod._now_cn(), self._snap_seq)
         return self.gw._apply_orders_snapshot(
             {"type": "orders_snapshot", "orders": rows, "synced": synced,
-             "data_ts": gw_mod._now_cn()})
+             "data_ts": ts})
 
     def _seed_dispatch(self, signal_id="S1", order_id="C1", code="600362.SH", side="买入"):
         """落一条派发项（订单腿），使快照行能按 signal_id 归因。"""

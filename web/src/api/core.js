@@ -601,6 +601,9 @@ const REQUEST_TIMEOUT = 10000
 
 // §F7-20261114：复盘端点专用超时（后端实测 41.5s + 余量；导出供单测锁定 ≥41500 且 > REQUEST_TIMEOUT）。
 export const REVIEW_TIMEOUT_MS = 120000
+
+// §ADJ-QUALITY-LATENCY：复权质量看板专用长超时（云端改前实测 53.13s；不触碰通用 REQUEST_TIMEOUT）。
+export const ADJ_QUALITY_TIMEOUT_MS = 120000
 /**
  * LLM 配置类接口（测试连接 / 保存 / 回滚）的请求超时。
  * Request timeout for LLM-config endpoints (probe / save / rollback), in ms.

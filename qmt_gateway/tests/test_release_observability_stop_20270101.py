@@ -59,6 +59,23 @@ class CarrierBearerOriginTest(unittest.TestCase):
             with self.assertRaises(urllib.error.URLError):
                 cu._urllib_transport("GET", "https://quant-trading.top/manifest", "tok", None, allowed)
 
+    def test_artifact_download_never_sends_account_bearer(self):
+        import tempfile
+        u = object.__new__(cu.CarrierUpdater)
+        seen = []
+
+        def fake_request(method, url, body=None, with_token=True):
+            seen.append((method, url, with_token))
+            return 200, b"artifact-bytes"
+
+        u._request = fake_request
+        u.temp_dir = tempfile.mkdtemp(prefix="carrier-artifact-")
+        u._log = lambda *a: None
+        u.now_fn = lambda: 1
+        path, why = u._stage_from_url("https://quant-trading.top/artifact.py")
+        self.assertEqual(why, "")
+        self.assertEqual(seen, [("GET", "https://quant-trading.top/artifact.py", False)])
+
 
 class StopLegVerificationTest(unittest.TestCase):
     def test_disable_readback_and_identity_checks(self):

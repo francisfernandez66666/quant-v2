@@ -262,14 +262,21 @@ func (d *DB) ApplyRealFill(f RealFill) error {
 	// English: §M4 — prefer the broker's unique trade number for replay detection; the composite
 	// key could silently discard a second genuine partial fill in the same second. Fall back to
 	// the composite key when the gateway reports no trade_id.
+	// §495 / §7 #43：券商 trade_id 是否跨账号唯一未证，判重一律限于本账号可见范围
+	// （本账号 + 遗留空归属桶），绝不因另一个账号出现同号就把真实成交静默吞掉。
 	var dup int
+	scopeTail := ""
+	if f.UserID != "" {
+		scopeTail = " OR user_id=''"
+	}
 	if f.TradeID != "" {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM fills WHERE trade_id=?`, f.TradeID).Scan(&dup); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM fills WHERE trade_id=? AND (user_id=?`+scopeTail+`)`,
+			f.TradeID, f.UserID).Scan(&dup); err != nil {
 			return err
 		}
 	} else {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM fills WHERE order_id=? AND traded_at=? AND price=? AND qty=?`,
-			f.OrderID, f.TradedAt, f.Price, f.Qty).Scan(&dup); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM fills WHERE order_id=? AND traded_at=? AND price=? AND qty=? AND (user_id=?`+scopeTail+`)`,
+			f.OrderID, f.TradedAt, f.Price, f.Qty, f.UserID).Scan(&dup); err != nil {
 			return err
 		}
 	}
@@ -437,6 +444,18 @@ func (d *DB) TodayBoughtQty(userID, tsCode, day string) int {
 		return 0
 	}
 	return n
+}
+
+// TodayBoughtQtyChecked §498 / P2-GO-T1-BOUGHT-READ-FAILOPEN：
+// 与 TodayBoughtQty 同源算式，但把读失败显式返回给调用方，绝不折成 0 进风险闸。
+func (d *DB) TodayBoughtQtyChecked(userID, tsCode, day string) (int, error) {
+	var n int
+	if err := d.db.QueryRow(`SELECT COALESCE(SUM(qty),0) FROM fills_effective
+		WHERE user_id=? AND code=? AND side='买入' AND substr(traded_at,1,10)=?`,
+		userID, tsCode, day).Scan(&n); err != nil {
+		return 0, fmt.Errorf("today bought qty %s %s: %w", userID, tsCode, err)
+	}
+	return n, nil
 }
 
 // BuyableQtyForUserSell §WS-A T+1：返回某账号某代码"可立即卖出"的数量（持仓 − 当日买入）。

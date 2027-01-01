@@ -1742,7 +1742,7 @@ func (d *DB) AdjQualitySnapshot(asOf string) (AdjQualitySnapshot, error) {
 	}
 	if ok, _ := d.tableExists("stocks"); ok {
 		if st, err := d.StockMetaPITStats(asOf); err == nil && st.Total > 0 {
-			_, us, err2 := d.UniverseAtWithStats(asOf)
+			_, us, err2 := d.universeAtWithStatsFrom(asOf, st)
 			if err2 == nil {
 				snap.PIT = &PITUniverseView{
 					AsOf: asOf, ListCoverage: st.ListCoverage(), DelistCoverage: st.DelistCoverage(),

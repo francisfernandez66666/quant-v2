@@ -133,7 +133,7 @@ func (d *DB) ReplayPositionQtyOnDay(userID, code, day string) (int, bool, error)
 func CanonicalReplayProven(q rowQueryer, userID, code string) (bool, error) {
 	rows, err := q.Query(
 		`SELECT traded_at, COALESCE(trade_id,'') FROM fills
-		 WHERE code = ? AND (user_id = '' OR user_id = ?)`, code, userID)
+		 WHERE code = ? AND user_id = ?`, code, userID)
 	if err != nil {
 		return false, err
 	}

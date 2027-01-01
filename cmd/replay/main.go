@@ -50,6 +50,7 @@ func main() {
 	minStocks := flag.Int("min-stocks", 10, "当日有效样本下限")
 	factors := flag.String("factors", "EP_ttm,BP,ROE,YoyNetProfit,SUE,Mom20,STO20", "因子 ID，逗号分隔")
 	outDir := flag.String("out", "./bt_out", "输出目录")
+	allowNonPIT := flag.Bool("allow-non-pit", false, "显式降级到 legacy 非 PIT 事件链（结果不可作正式晋级证据）")
 	flag.Parse()
 
 	if len(flag.Args()) < 1 || flag.Args()[0] != "chain" {
@@ -89,6 +90,7 @@ func main() {
 		hs = append(hs, h)
 	}
 	opts.Horizons = hs
+	opts.AllowNonPIT = *allowNonPIT
 
 	log.Printf("回测 %s ~ %s（事件 ≥%d 涨停，TopK=%d，前瞻 %v）…", opts.Start, opts.End, opts.MinLimitUps, opts.Rule.TopK, opts.Horizons)
 	rep, err := backtest.Run(db, opts)

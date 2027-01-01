@@ -358,7 +358,23 @@ func cmdLifecycleEval(db *store.DB, dataDir string, args []string) {
 			log.Fatalf("pools JSON 解析失败: %v", err)
 		}
 	} else {
-		poolTrades = paperPoolReturnsSince(*paperPath, dataDir, *since)
+		// WQ4 / §493：按每条灰度规则自己的进入日裁剪 paper 收益，绝不用统一的
+		// 自然日/最近买价口径冒充分池灰度期观测。
+		sinceByPool := map[string]string{}
+		dayOf := func(s string) string {
+			t := strings.TrimSpace(s)
+			if len(t) > 10 {
+				t = t[:10]
+			}
+			return cntime.CompactDay(t)
+		}
+		for _, r := range gs.Factors {
+			sinceByPool[fmt.Sprintf("fac_%d", r.CandID)] = dayOf(r.EnteredAt)
+		}
+		for _, r := range gs.Patterns {
+			sinceByPool[fmt.Sprintf("pat_%d", r.CandID)] = dayOf(r.EnteredAt)
+		}
+		poolTrades = paperPoolReturnsWithSince(*paperPath, dataDir, *since, sinceByPool)
 	}
 	// WQ4 / §493：观察期年龄严格按交易日历计算；日历覆盖不足返回 ok=false，
 	// 评估判 pending/unavailable，不用自然日近似放行。
@@ -865,7 +881,7 @@ func cmdDiscoverFactors(db *store.DB, dataDir string, args []string) {
 	// keeping peak memory within a single window (under 900M) at the cost of speed.
 	// WQ4 / §493：规格必须在执行发现前锁定，dataset/code 身份取真实输入与源码哈希，
 	// 不再用 "n=<结果数>" 或仅 manifest 字节哈希冒充预注册身份。
-	trialContract := lockSpecCurveTrialSpecs(db, codes, *start, *end, *metric)
+	trialContract := lockSpecCurveTrialSpecs(db, codes, *start, *end, *metric, specCurveFoldsHash(opts))
 	log.Printf("因子发现（窗口分块）：%d 只股票 目标=%s 组合上限=%d 样本内=%.0f%% 排他topN=%d 子池=%q…",
 		len(codes), *metric, *maxFactors, *split*100, *topN, *pool)
 	results := research.DiscoverFactorsWindowedN(db, codes, *start, *end, opts, *topN)

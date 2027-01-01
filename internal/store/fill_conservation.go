@@ -98,8 +98,10 @@ type ConservationReport struct {
 func (d *DB) CheckBookConservation(userID, day string, initialCapital float64) (*ConservationReport, error) {
 	rep := &ConservationReport{UserID: userID, Day: day, PositionLines: []ConservationPositionLine{}}
 
-	// 生效勘误计数（纯上下文信息，不参与判定）。
-	if err := d.db.QueryRow(`SELECT COUNT(*) FROM fill_amendments WHERE status='applied'`).Scan(&rep.AppliedAmendments); err != nil {
+	// 生效勘误计数（纯上下文信息，不参与判定）。账号可见范围与其它守恒腿同口径：
+	// 本账号的 applied 行（含 legacy 空归属）才计入，绝不把其它账号的勘误数量算进来。
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM fill_amendments
+		WHERE status='applied' AND (user_id = ? OR user_id = '')`, userID).Scan(&rep.AppliedAmendments); err != nil {
 		return nil, fmt.Errorf("count applied amendments: %w", err)
 	}
 

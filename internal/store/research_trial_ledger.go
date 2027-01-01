@@ -44,6 +44,7 @@ type TrialResult struct {
 	ReturnVectorHash   string `json:"return_vector_hash"`
 	Status             string `json:"status"`
 	CreatedAt          string `json:"created_at"`
+	ArtifactRef        string `json:"artifact_ref,omitempty"`
 }
 
 // MTEStateRow multiple-testing 状态。
@@ -157,10 +158,10 @@ func (d *DB) AppendTrialResult(r TrialResult) error {
 		return err
 	}
 	defer tx.Rollback()
-	var cid, spec, hash, status string
-	err = tx.QueryRow(`SELECT research_contract_id, spec_hash, return_vector_hash, status FROM research_trial_results WHERE trial_id=?`, r.TrialID).Scan(&cid, &spec, &hash, &status)
+	var cid, spec, hash, status, ref string
+	err = tx.QueryRow(`SELECT research_contract_id, spec_hash, return_vector_hash, status, COALESCE(artifact_ref,'') FROM research_trial_results WHERE trial_id=?`, r.TrialID).Scan(&cid, &spec, &hash, &status, &ref)
 	if err == nil {
-		if cid == r.ResearchContractID && spec == r.SpecHash && hash == r.ReturnVectorHash {
+		if cid == r.ResearchContractID && spec == r.SpecHash && hash == r.ReturnVectorHash && status == r.Status && ref == r.ArtifactRef {
 			return tx.Commit()
 		}
 		return fmt.Errorf("%w: trial_id=%s", ErrTrialResultConflict, r.TrialID)
@@ -173,8 +174,8 @@ func (d *DB) AppendTrialResult(r TrialResult) error {
 		st = "ok"
 	}
 	if _, err := tx.Exec(`INSERT INTO research_trial_results
-		(trial_id, research_contract_id, spec_hash, return_vector_hash, status, created_at)
-		VALUES(?,?,?,?,?,?)`, r.TrialID, r.ResearchContractID, r.SpecHash, r.ReturnVectorHash, st, r.CreatedAt); err != nil {
+		(trial_id, research_contract_id, spec_hash, return_vector_hash, status, created_at, artifact_ref)
+		VALUES(?,?,?,?,?,?,?)`, r.TrialID, r.ResearchContractID, r.SpecHash, r.ReturnVectorHash, st, r.CreatedAt, r.ArtifactRef); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -182,7 +183,7 @@ func (d *DB) AppendTrialResult(r TrialResult) error {
 
 // ListTrialResults 读取某 contract 的结果。
 func (d *DB) ListTrialResults(contractID string) ([]TrialResult, error) {
-	rows, err := d.db.Query(`SELECT trial_id, research_contract_id, spec_hash, return_vector_hash, status, created_at FROM research_trial_results WHERE research_contract_id=? ORDER BY created_at, trial_id`, contractID)
+	rows, err := d.db.Query(`SELECT trial_id, research_contract_id, spec_hash, return_vector_hash, status, created_at, COALESCE(artifact_ref,'') FROM research_trial_results WHERE research_contract_id=? ORDER BY created_at, trial_id`, contractID)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +191,7 @@ func (d *DB) ListTrialResults(contractID string) ([]TrialResult, error) {
 	var out []TrialResult
 	for rows.Next() {
 		var r TrialResult
-		if err := rows.Scan(&r.TrialID, &r.ResearchContractID, &r.SpecHash, &r.ReturnVectorHash, &r.Status, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.TrialID, &r.ResearchContractID, &r.SpecHash, &r.ReturnVectorHash, &r.Status, &r.CreatedAt, &r.ArtifactRef); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

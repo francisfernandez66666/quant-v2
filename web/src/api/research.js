@@ -1,5 +1,5 @@
 // ── API 封装层 research.js（§B-01 2026-12-21 自 index.js 按域拆出；index.js 保持 re-export 兼容）──
-import { request } from './core.js'
+import { request, ADJ_QUALITY_TIMEOUT_MS } from './core.js'
 
 // ── 股票咨询（多轮对话）──
 // ── Stock consultation (multi-turn chat) ──
@@ -276,9 +276,9 @@ export async function setBacktestToggle(enabled) {
 // ── §5.13 复权数据质量看板（只读）──
 // Adj quality dashboard (read-only): GET /api/data_quality/adj
 /** 获取复权数据质量看板快照（GET /api/data_quality/adj，只读；响应为 AdjQualitySnapshot） */
-/** Fetch the read-only adj quality snapshot (GET /api/data_quality/adj; returns AdjQualitySnapshot) */
+/** §ADJ-QUALITY-LATENCY：使用专用 120s 长超时，避免前端先于后端 abort；不改通用 10s 默认。 */
 export async function fetchAdjQuality() {
-  return request('/api/data_quality/adj')
+  return request('/api/data_quality/adj', { timeout: ADJ_QUALITY_TIMEOUT_MS })
 }
 
 // §TQ-RISKMODEL（2026-12-30）：账号级只读组合风险日报（仅 caller 当前 uid）。

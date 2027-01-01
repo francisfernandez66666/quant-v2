@@ -75,6 +75,12 @@ type ChainReport struct {
 	Constrained          *ConstrainedReport `json:"constrained,omitempty"`
 	// §EVAL02 研究运行清单（代码/配置/数据/因子版本与 PIT 元数据；旧报告缺字段=unknown）。
 	Manifest *research.ResearchRunManifest `json:"manifest,omitempty"`
+	// WQ4 / §493：事件日 PIT 契约读数与是否可作为晋级证据（degraded 时恒 false）。
+	PIT        *PITEventReport `json:"pit,omitempty"`
+	Promotable bool            `json:"promotable"`
+	// CalendarOK/calendar degraded 读数：周历断档或 warmup 不足时 false。
+	CalendarDegraded   bool   `json:"calendar_degraded,omitempty"`
+	CalendarDegradeWhy string `json:"calendar_degrade_reason,omitempty"`
 }
 
 // HorizonDiagnostics 单个前瞻期的稳健统计诊断（主指标 MeanExcess 不因诊断改变）。

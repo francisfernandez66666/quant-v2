@@ -699,7 +699,13 @@ func (g *Gate) checkT1Sellable(cfg config.QMTConfig, o LiveOrder) (string, int) 
 	if p, perr := g.st.RealPositionByCodeForUser(g.userID, o.Code); perr == nil && p.Qty > 0 {
 		// 可卖量 = 持仓 − 当日已买入（未结算不可卖） − 当日改账买入 − 当日在途卖单的未成交余量（§N-3 净额口径：
 		// 已报/部成/待撤等非终态行按 qty−已成交 占额度，成交腿已由 p.Qty 扣过，不在此重复）。
-		bought := g.st.TodayBoughtQty(g.userID, o.Code, g.today())
+		bought, berr := g.st.TodayBoughtQtyChecked(g.userID, o.Code, g.today())
+		if berr != nil && tPlusN > 0 {
+			// §498 / P2-GO-T1-BOUGHT-READ-FAILOPEN：读失败绝不当 0 放松可卖量，直接拒单留痕。
+			log.Printf("[risk] §T1-BOUGHT-UNKNOWN 当日买入量不可得，T+1 卖出 fail-closed uid=%s code=%s: %v",
+				g.userID, o.Code, berr)
+			return "当日买入量读取失败，T+1 可卖量不可证（拒单）", 0
+		}
 		if tPlusN <= 0 {
 			// T+0 资产：当日买入不占用可卖量（"当天买当天卖"是它存在的理由）。
 			bought = 0
@@ -1068,8 +1074,9 @@ func (g *Gate) tPairingCovered(o LiveOrder) bool {
 	if !ok || qty <= 0 {
 		return false
 	}
-	today := g.st.TodayBoughtQty(g.userID, o.Code, g.today())
-	if today < 0 {
+	today, err := g.st.TodayBoughtQtyChecked(g.userID, o.Code, g.today())
+	// §498：读失败/负值均视为"不可证"，不给配对净额化放行。
+	if err != nil || today < 0 {
 		return false
 	}
 	return qty-today-g.manualTodayBought(o.Code) >= o.Qty

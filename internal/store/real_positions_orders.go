@@ -22,10 +22,29 @@ func realOrderInsertArgs(o RealOrder) []interface{} {
 	}
 }
 
+// ErrOrderAccountMismatch §495 / P2-MULTIACCOUNT-ORDERID-PK：同一 order_id 已属于另一个账号。
+// 券商 order_id 的跨账号唯一范围未经证实；在复合主键迁移获批前，宁可显式拒收也不能让
+// INSERT OR IGNORE 静默吞掉或跨账号挪用这笔委托。
+var ErrOrderAccountMismatch = errors.New("store: order_id already belongs to another account")
+
 // UpsertRealOrder 写入/更新委托单；signal_id 冲突时返回已存在（幂等，不重复下单）。
 // 返回 (是否已存在, 错误)。English: upserts an order; a signal_id conflict means the order already
 // exists (idempotent — never double-sends). Returns (alreadyExisted, err).
 func (d *DB) UpsertRealOrder(o RealOrder) (bool, error) {
+	// §495 / §7 #44：order_id 是 orders 全局主键，但券商命名空间未证。
+	// 只要已有同号行且归属另一个非空账号，立即返回 ErrOrderAccountMismatch（调用方 409 拒收进死信），
+	// 绝不 INSERT OR IGNORE 静默成功——那会把 A 账号的委托状态当成 B 账号的。
+	if o.OrderID != "" && o.UserID != "" {
+		var owner string
+		err := d.db.QueryRow(`SELECT COALESCE(user_id,'') FROM orders WHERE order_id=?`, o.OrderID).Scan(&owner)
+		if err == nil && owner != "" && owner != o.UserID {
+			return false, fmt.Errorf("%w: order=%s existing=%s incoming=%s",
+				ErrOrderAccountMismatch, o.OrderID, owner, o.UserID)
+		}
+		if err != nil && err != sql.ErrNoRows {
+			return false, err
+		}
+	}
 	// §W2-10 租户列：委托行打归属账号（存量行为空串=遗留全局）
 	res, err := d.db.Exec(`INSERT OR IGNORE INTO orders
 		(`+realOrderInsertColumns+`)
@@ -1075,6 +1094,19 @@ func (d *DB) ApplyOrderReportTx(o RealOrder) (string, error) {
 		return OrderReportAdvanced, nil
 	case sql.ErrNoRows:
 		// 本地无此单（网侧重放/回报先于下单回填到达）：补插完整委托行。
+		// §495 / §7 #44：order_id 主键跨账号作用域未证；补插前先查同号行是否属于别的账号，
+		// 命中即显式拒收（409 进死信），绝不靠 INSERT OR IGNORE 静默吞掉。
+		if o.OrderID != "" && o.UserID != "" {
+			var owner string
+			qerr := tx.QueryRow(`SELECT COALESCE(user_id,'') FROM orders WHERE order_id=?`, o.OrderID).Scan(&owner)
+			if qerr == nil && owner != "" && owner != o.UserID {
+				return "", fmt.Errorf("%w: order=%s existing=%s incoming=%s",
+					ErrOrderAccountMismatch, o.OrderID, owner, o.UserID)
+			}
+			if qerr != nil && qerr != sql.ErrNoRows {
+				return "", qerr
+			}
+		}
 		// §ORDER-ATTR（2026-12-15）：列清单与 UpsertRealOrder 共用 realOrderInsertColumns（19 列，
 		// 含 signal_* 四列），不再出现"下单回填有、回报补插没有"的不对称。
 		res, err := tx.Exec(`INSERT OR IGNORE INTO orders

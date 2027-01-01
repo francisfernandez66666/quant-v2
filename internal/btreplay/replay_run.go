@@ -343,6 +343,7 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 	var codes []string
 	var err error
 	pitOn := o.PITEnabled()
+	pitDegraded := false
 	var pitList []string
 	var pitSet map[string]bool
 	var pitStats *store.UniverseStats
@@ -363,9 +364,11 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 		switch {
 		case o.Start == "":
 			pitOn = false
+			pitDegraded = true
 			o.poolNote = "池口径=非时点（§B4-PIT 降级：回放起始日为空，时点池无从建起）——幸存者偏差在体"
 		case stats.WithList == 0:
 			pitOn = false
+			pitDegraded = true
 			o.poolNote = fmt.Sprintf("池口径=非时点（§B4-PIT 降级：stocks.list_date 覆盖 0/%d，未跑 dataload meta-dates 回填）——幸存者偏差在体", stats.Total)
 		default:
 			if gerr := db.PITUniverseGuard(o.Start); gerr != nil {
@@ -421,6 +424,11 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 		}
 	case len(o.Codes) > 0:
 		// 显式池（strategy-survey）：与调用方研究面板用同一份清单。
+		// WQ4/§493：显式 PointInTime=false 与显式清单同时出现仍是明确的非 PIT
+		// 风险声明（此前该分支先于关闭默认分支命中而没有任何降级标记）。
+		pitDegraded = true
+		o.poolNote = fmt.Sprintf("池口径=显式清单 %d 只且 PointInTime=false（§B4-PIT 显式降级——清单作者自负时点口径，幸存者偏差在体）", len(o.Codes))
+		log.Printf("回放 %s", o.poolNote)
 		codes = o.Codes
 	case o.Screen != nil:
 		sc := *o.Screen
@@ -429,6 +437,7 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 		}
 		codes, err = db.ScreenedCodes(sc)
 	default:
+		pitDegraded = true
 		o.poolNote = "池口径=非时点（§B4-PIT 显式关闭 PointInTime=false）——按今天在市名单回测，幸存者偏差在体"
 		log.Printf("回放 %s", o.poolNote)
 		codes, err = db.StockCodes()
@@ -436,6 +445,7 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	o.pitDegraded = pitDegraded
 	if o.MaxStocks > 0 && len(codes) > o.MaxStocks {
 		codes = codes[:o.MaxStocks]
 	}
@@ -638,6 +648,14 @@ func (o *Options) collect() ([]*summary, []string, int, error) {
 		for _, sm := range summaries {
 			if sm != nil {
 				sm.PITUniverse = pitStats
+			}
+		}
+	}
+	// WQ4 / §493：PIT 降级读数随 EVIDENCE_JSON 出门，auto-adjudicate 据此拒绝自动晋级。
+	if pitDegraded {
+		for _, sm := range summaries {
+			if sm != nil {
+				sm.PITDegraded = true
 			}
 		}
 	}
@@ -846,6 +864,8 @@ type summary struct {
 	Approx string
 	// §5.10 PIT 池统计（无 Pit 路径时为 nil；报告/JSON 读数带 pit_list_coverage/delist_coverage/delisted_in_pool）。
 	PITUniverse *store.UniverseStats `json:"pit_universe,omitempty"`
+	// WQ4 / §493：时点池无法建立时 true，证据包严禁自动晋级。
+	PITDegraded bool `json:"pit_degraded,omitempty"`
 
 	// §GAP4.5 风险调整指标（此前全系统零实现）
 	Sharpe          float64 `json:"sharpe"`            // 年化夏普（逐笔净额收益）

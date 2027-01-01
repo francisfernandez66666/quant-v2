@@ -3446,6 +3446,42 @@ def counter_status_vocab():
     return XT_STATUS_CODES, TERMINAL_STATUSES
 
 
+def validate_place_signal(signal):
+    """Exact side + integer qty + finite price/notional guard (WQ1 / 490).
+
+    The local executor is its own real order boundary (``order_stock``), separate
+    from the QMT strategy's ``passorder`` and the REST gateway. It must refuse
+    unknown sides, bool/float-truncated quantities, non-finite prices and
+    under-reported amounts before touching the broker.
+    """
+    if not isinstance(signal, dict):
+        return False, "order_payload_invalid"
+    side = signal.get("side")
+    if side not in ("buy", "sell"):
+        return False, "order_side_invalid"
+    qty = signal.get("qty")
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
+        return False, "order_qty_invalid"
+    price = signal.get("price")
+    if isinstance(price, bool) or not isinstance(price, (int, float)):
+        return False, "order_price_invalid"
+    price = float(price)
+    if not math.isfinite(price) or price <= 0.0:
+        return False, "order_price_invalid"
+    amount = signal.get("amount")
+    if amount is not None:
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+            return False, "order_amount_invalid"
+        amount = float(amount)
+        notional = price * float(qty)
+        # amount may be the approved budget (>= actual notional) but must never
+        # under-report the notional the broker will actually receive.
+        if (not math.isfinite(amount) or amount <= 0.0
+                or amount + 0.02 < notional * 0.99):
+            return False, "order_amount_invalid"
+    return True, "ok"
+
+
 def normalize_order_status(raw, codes, terminals):
     """One raw order status -> (ledger literal | unknown(...), terminal flag).
 
@@ -3535,14 +3571,18 @@ class XtBroker(object):
         """
         if not self.is_connected():
             return False, "", "broker_not_connected"
+        _vok, _vwhy = validate_place_signal(signal)
+        if not _vok:
+            return False, "", _vwhy
         try:
             from xtquant import xtconstant  # noqa: PLC0415
         except Exception as exc:  # noqa: BLE001
             return False, "", "xtconstant unavailable: %s" % (exc,)
         try:
-            order_type = int(getattr(xtconstant, "STOCK_BUY", 23)) \
-                if signal["side"] == "buy" \
-                else int(getattr(xtconstant, "STOCK_SELL", 24))
+            if signal["side"] == "buy":
+                order_type = int(getattr(xtconstant, "STOCK_BUY", 23))
+            else:
+                order_type = int(getattr(xtconstant, "STOCK_SELL", 24))
             price_type = int(getattr(xtconstant, "FIX_PRICE", 11))
         except Exception as exc:  # noqa: BLE001
             return False, "", "order constants unavailable: %s" % (exc,)
@@ -4037,6 +4077,9 @@ class Executor(object):
         but every real round passes it (see CARRIER-PARITY-1105).
         """
         short = signal["short_code"]
+        _vok, _vwhy = validate_place_signal(signal)
+        if not _vok:
+            return {"sent": False, "reason": _vwhy}
         if short in done:
             return {"sent": False, "reason": "already_sent"}
         allowed, reason = rule_no_new_order_window(self.params, ctx)

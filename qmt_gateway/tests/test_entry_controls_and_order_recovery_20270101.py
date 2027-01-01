@@ -179,7 +179,8 @@ class EntryControlsTest(unittest.TestCase):
 
     def test_external_pending_is_reserved_but_never_cancelled(self):
         rows = [_Row(m_strRemark="MANUAL999", m_nDirection=48,
-                     m_nOrderVolume=300, m_nVolumeTraded=100, m_nOrderStatus=49)]
+                     m_nOrderVolume=300, m_nVolumeTraded=100, m_nOrderStatus=49,
+                     m_dOrderPrice=10.0, m_strInstrumentID="000513.SZ")]
         self.m._counter_rows = lambda name: rows
         out, ok = self.m._live_orders()
         self.assertTrue(ok)
@@ -190,6 +191,9 @@ class EntryControlsTest(unittest.TestCase):
         self.assertEqual(len(q["external_reserve"]), 1)
         self.assertEqual(q["external_reserve"][0]["unknown"], False)
         self.assertFalse(q["external_reserve"][0]["cancel_allowed"])
+        # WQ1：外部在途买单边 200 股 @10 元 = 2000 元必须进入 pending 预算，绝不撤单。
+        pend = self.m._pending_buy_rows([])
+        self.assertEqual(round(sum(r["remain"] * r["price"] for r in pend), 2), 2000.0)
 
 
 # 柜台订单恢复：读错/可证空表/部分行四态、重启继承、部分成交与撤单确认不变量。

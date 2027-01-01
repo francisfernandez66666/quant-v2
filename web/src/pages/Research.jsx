@@ -17,6 +17,7 @@ import AdjQualityCard from '../components/AdjQualityCard.jsx'
 import StrategySurveyPanel from './StrategySurveyPanel.jsx'
 import * as api from '../api/index.js'
 import { showToast, confirmDialog } from '../ui.jsx'
+import { backtestStatusLabel, backtestProgressText } from '../utils/backtestJobDisplay.js'
 // §P2-I（2026-10-06 修复批 波 6）轮询「后到丢弃」统一入口：本页有四条独立轮询腿
 // （研究进度+任务列表 60s、战法库任务 5s、单候选回测进度 5s×N、任务日志 4s），
 // 全部是「同一端点反复重拉、后发的响应直接 setXxx 覆盖」的形态——上一轮慢响应迟到会把
@@ -1314,12 +1315,6 @@ export default function Research() {
     if (c) doBacktest(c)
     else showToast('候选 #' + id + ' 不存在（请先刷新候选列表）', 'warning')
   }
-  function btStatusLabel(s) {
-  // 将回测任务状态翻译为中文标签
-    const m = { running: '运行中', paused: '已暂停', done: '已完成', error: '失败', interrupted: '已中断', queued: '排队中·盘后执行', preempted: '已中断' }
-    // 常量 m：局部定义
-    return m[s] || s
-  }
   function ctrlId(j) {
   // 生成回测任务控制的唯一键
     return j.kind === 'library' ? 1000000000 + j.candidate_id : j.candidate_id
@@ -1364,7 +1359,7 @@ export default function Research() {
       // 常量 st：局部定义
       const theme = st === 'done' ? 'success' : st === 'error' ? 'danger' : st === 'queued' ? 'warning' : st === 'running' ? 'primary' : 'default'
       // 常量 theme：局部定义
-      return <Tag theme={theme}>{btStatusLabel(st)}</Tag>
+      return <Tag theme={theme}>{backtestStatusLabel(row)}</Tag>
     } },
     { colKey: 'started_at', title: '发起时间', width: 150, cell: ({ row }) => <span style={{ fontSize: 12, color: '#bbb' }}>{row.started_at || (row.status === 'queued' ? '排队中' : (row.finished_at || '-'))}</span> },
     { colKey: 'params', title: '参数', minWidth: 160, cell: ({ row }) => <span style={{ fontSize: 12, color: 'var(--app-faint)' }}>{jobParams(row) || '-'}</span> },
@@ -1386,7 +1381,7 @@ export default function Research() {
         return formatBacktestJobResult(row, signColor, fmtExcess)
       }
       // 其余：失败标记或占位
-      return <span style={{ color: 'var(--app-faint)' }}>{row.error ? '失败' : '-'}</span>
+      return <span style={{ color: 'var(--app-faint)' }}>{backtestProgressText(row)}</span>
     } },
     // 操作列：无权限或非候选/战法库任务不渲染；按状态给出 暂停/继续/取消/续跑/日志
     { colKey: 'actions', title: '操作', width: 180, cell: ({ row }) => {

@@ -350,6 +350,7 @@ func TestReportJSONExecutionAndConstrained(t *testing.T) {
 	model := DefaultExecutionModel()
 	model.ImpactK = 0.1
 	opts.ExecutionModel = &model
+	opts.AllowNonPIT = true
 	rep, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -390,6 +391,7 @@ func TestExecutionDiagDoesNotChangeAvgExcess(t *testing.T) {
 	opts.Start, opts.End = "20230103", "20230109"
 	opts.Rule.TopK, opts.Rule.MinStocks = 2, 3
 	opts.Horizons = []int{1, 5}
+	opts.AllowNonPIT = true
 	rep, err := Run(db, opts)
 	if err != nil {
 		t.Fatalf("Run baseline: %v", err)

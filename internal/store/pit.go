@@ -23,6 +23,9 @@ const (
 	PITRequireListDate = true
 	// pitDelistLookbackDays 无 delist_date 但最后行情早于该天数的样本视作"疑似退市缺日期"。
 	pitDelistLookbackDays = 365
+	// pitLastDateBatchSize §ADJ-QUALITY-LATENCY：候选集定点取最后行情日的每批容量。
+	// 用覆盖索引 (ts_code, trade_date) 做 SEARCH 取代全表 GROUP BY，保持输出逐字段等价。
+	pitLastDateBatchSize = 400
 )
 
 // ErrPITUniverseIncomplete 覆盖率/元数据不足时的 fail-closed 错误（研究/B4 入口不得吞掉）。
@@ -209,27 +212,48 @@ func (d *DB) StockMetaPITStats(asOf string) (PITStockMetaStats, error) {
 		if err != nil || !exists {
 			return err
 		}
-		q := fmt.Sprintf(`SELECT ts_code, MAX(trade_date) FROM %s
-			WHERE trade_date != '' AND trade_date <= ? GROUP BY ts_code`, table)
-		rs, err := d.db.Query(q, asOf)
-		if err != nil {
-			return err
-		}
-		defer rs.Close()
-		for rs.Next() {
-			var ts string
-			var lastNull *string
-			if err := rs.Scan(&ts, &lastNull); err != nil {
+		// §ADJ-QUALITY-LATENCY：只对候选集按批定点取 MAX(trade_date)；
+		// 后续只遍历 candidates 读 lastByCode[ts]，故与全表 GROUP BY 输出等价，
+		// 但利用 (ts_code, trade_date) 覆盖索引避免 14GB 库全表扫描。
+		for start := 0; start < len(candidates); start += pitLastDateBatchSize {
+			end := start + pitLastDateBatchSize
+			if end > len(candidates) {
+				end = len(candidates)
+			}
+			batch := candidates[start:end]
+			ph := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+			q := fmt.Sprintf(`SELECT ts_code, MAX(trade_date) FROM %s
+				WHERE ts_code IN (%s) AND trade_date != '' AND trade_date <= ? GROUP BY ts_code`, table, ph)
+			args := make([]interface{}, 0, len(batch)+1)
+			for _, ts := range batch {
+				args = append(args, ts)
+			}
+			args = append(args, asOf)
+			rs, err := d.db.Query(q, args...)
+			if err != nil {
 				return err
 			}
-			if lastNull == nil || *lastNull == "" {
-				continue
+			for rs.Next() {
+				var ts string
+				var lastNull *string
+				if err := rs.Scan(&ts, &lastNull); err != nil {
+					rs.Close()
+					return err
+				}
+				if lastNull == nil || *lastNull == "" {
+					continue
+				}
+				if *lastNull > lastByCode[ts] {
+					lastByCode[ts] = *lastNull
+				}
 			}
-			if *lastNull > lastByCode[ts] {
-				lastByCode[ts] = *lastNull
+			if err := rs.Err(); err != nil {
+				rs.Close()
+				return err
 			}
+			rs.Close()
 		}
-		return rs.Err()
+		return nil
 	}
 	if err := collect("daily"); err != nil {
 		return out, err
@@ -255,6 +279,13 @@ func (d *DB) UniverseAtWithStats(date string) ([]string, UniverseStats, error) {
 	if err != nil {
 		return nil, UniverseStats{}, err
 	}
+	return d.universeAtWithStatsFrom(date, stats)
+}
+
+// universeAtWithStatsFrom §ADJ-QUALITY-LATENCY：复用已算出的 PITStockMetaStats，
+// 避免 AdjQualitySnapshot 对同一时点重复跑两遍全表元数据聚合。
+func (d *DB) universeAtWithStatsFrom(date string, stats PITStockMetaStats) ([]string, UniverseStats, error) {
+	date = normalizePITDate(date)
 	us := UniverseStats{
 		AsOf:           date,
 		Total:          stats.Total,

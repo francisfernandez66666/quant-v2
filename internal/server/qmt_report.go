@@ -322,6 +322,10 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// durable outbox settles instead of retrying the same untrusted event.
 		fresh, _ := qmtReportFreshness(ev, cntime.Now())
 		if !fresh {
+			// §497：不可信判据同步进 /api/qmt/state，前端不得把空持仓画成已确认空仓。
+			if ctrl != nil {
+				ctrl.SetPositionsTrust("untrusted", "unsynced_or_stale")
+			}
 			log.Printf("[trading] ⚠ positions 快照不可信(用户=%s synced=%v data_ts=%s)，跳过对账", owner, ev.Synced, ev.DataTS)
 			opslog.DayOnce("positions-unsynced:"+owner, func() {
 				opslog.Logf("quant", "持仓快照未同步/停滞 用户=%s synced=%v data_ts=%s，本次跳过对账",
@@ -341,6 +345,9 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		// 空快照 + 券商仍报有市值 → 推断会话未同步（桥侧可能漏报 synced，不能就此清账）。
 		if len(ev.Positions) == 0 {
 			if acc, aerr := s.realAccountFor(owner); aerr == nil && acc.MarketValue > 0 {
+				if ctrl != nil {
+					ctrl.SetPositionsTrust("untrusted", "market_value_conflict")
+				}
 				log.Printf("[trading] ⚠ positions 空快照但账户市值 %.0f>0(用户=%s)——推断未同步，跳过对账", acc.MarketValue, owner)
 				opslog.DayOnce("positions-empty-mv:"+owner, func() {
 					opslog.Logf("quant", "持仓空快照但账户市值 %.0f>0 用户=%s，推断会话未同步，跳过对账", acc.MarketValue, owner)
@@ -365,6 +372,9 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 		if len(ev.Positions) == 0 {
 			// 先查本地该账号当前持仓：仍有持仓却收到空快照 → 判定不可信。
 			if held, herr := db.RealPositionsForUser(owner); herr == nil && len(held) > 0 {
+				if ctrl != nil {
+					ctrl.SetPositionsTrust("untrusted", "positions_clear_guard")
+				}
 				// 三路告警：服务端日志 + 运维日志 + 定向前端 SSE（positions_clear_guard 事件）。
 				log.Printf("[trading] ⚠ positions 空快照但本地仍有 %d 持仓(用户=%s)——判定不可信，拒绝全清", len(held), owner)
 				opslog.Logf("quant", "持仓全清守卫触发 用户=%s 本地持仓=%d 空快照被拒（若为真实全平请走成交回报/对账通道）", owner, len(held))
@@ -399,6 +409,10 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 			// 位置必须在成功分支里：回报失败也打标会让下次桥断时那本手动账"读不到"，
 			// 而它本来是唯一的兜底——这是把止血通道自己关掉。
 			markManualTakenOver(db, owner, "positions_report")
+			// §497：通过全部空快照/新鲜度守卫且成功全量对账，快照可信（含已确认空仓）。
+			if ctrl != nil {
+				ctrl.SetPositionsTrust("trusted", "")
+			}
 			// §DAILY_OPSLOG 每日至首次对账记一行（对账每分钟跑，全记会淹没核心记录）。
 			// DayOnce 以 "reconcile:<uid>" 为当日去重键，同日重复对账只记首次。
 			opslog.DayOnce("reconcile:"+owner, func() {
@@ -502,6 +516,13 @@ func (s *Server) handleQMTReport(w http.ResponseWriter, r *http.Request) {
 				SignalPriceSource: orderPriceSource,
 			})
 			if err != nil {
+				// §495 / §7 #44：跨账号 order_id 冲突是永久拒绝（409 让 outbox 进死信），
+				// 不无限重推，也绝不把 A 账号委托状态写进 B 账号。
+				if errors.Is(err, store.ErrOrderAccountMismatch) {
+					opslog.Logf("quant", "委托号跨账号归属冲突拒收(§495) uid=%s order=%s: %v", uid, orderKey, err)
+					writeError(w, 409, "order_id belongs to another account")
+					return
+				}
 				// §M4：状态腿落库失败绝不再吞错回 ok——500 让网关 outbox 重推（成交腿同口径）。
 				log.Printf("[trading] apply order report(signal=%s): %v", orderSignalID, err)
 				writeError(w, 500, "apply order report: "+err.Error())

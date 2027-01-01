@@ -5055,18 +5055,21 @@
       "qmt_gateway/tests/test_seesaw_correct_hold_only_20261231.py",
       "qmt_gateway/local_executor_params.json",
       "internal/config/carrier_knobs.go",
-      "scripts/build_local_executor.py"
+      "scripts/build_local_executor.py",
+      "qmt_gateway/tests/test_exec_legs_wiring_20270101.py"
     ],
     "482": [
       "qmt_gateway/qmt_internal_strategy.py",
       "qmt_gateway/rules_exec_guard.py",
       "qmt_gateway/tests/test_rules_exec_guard_20261231.py",
-      "qmt_gateway/tests/test_exec_price_policy_20261225.py"
+      "qmt_gateway/tests/test_exec_price_policy_20261225.py",
+      "qmt_gateway/tests/test_exec_legs_wiring_20270101.py"
     ],
     "483": [
       "qmt_gateway/qmt_internal_strategy.py",
       "qmt_gateway/rules_exec_guard.py",
-      "qmt_gateway/tests/test_rules_exec_guard_20261231.py"
+      "qmt_gateway/tests/test_rules_exec_guard_20261231.py",
+      "qmt_gateway/tests/test_exec_legs_wiring_20270101.py"
     ],
     "484": [
       "scripts/carrier_hot_reload_gz.py",
@@ -5127,14 +5130,18 @@
       "qmt_gateway/tests/test_pretrade_single_egress_20261231.py",
       "qmt_gateway/tests/test_t_p0_fix_20261219.py",
       "internal/risk/gate.go",
-      "scripts/audit_code_wiring.py"
+      "scripts/audit_code_wiring.py",
+      "qmt_gateway/tests/test_exec_legs_wiring_20270101.py"
     ],
     "491": [
       "qmt_gateway/qmt_internal_strategy.py",
       "qmt_gateway/tests/test_entry_controls_and_order_recovery_20270101.py",
       "qmt_gateway/tests/test_internal_strategy_sandbox.py",
       "qmt_gateway/tests/test_tp_ladder_20261124.py",
-      "qmt_gateway/tests/test_carrier_budget_release_20261119.py"
+      "qmt_gateway/tests/test_carrier_budget_release_20261119.py",
+      "qmt_gateway/gateway.py",
+      "qmt_gateway/tests/test_manual_sync.py",
+      "qmt_gateway/tests/test_exec_legs_wiring_20270101.py"
     ],
     "492": [
       "qmt_gateway/store.py",
@@ -5143,7 +5150,11 @@
       "qmt_gateway/tests/test_fill_outbox_dual_write_repair_20261231.py",
       "internal/store/cost_basis.go",
       "internal/store/fill_first_buy.go",
-      "internal/store/fill_effective_cost_firstbuy_20270101_test.go"
+      "internal/store/fill_effective_cost_firstbuy_20270101_test.go",
+      "internal/store/fill_conservation.go",
+      "internal/store/fill_order.go",
+      "internal/store/position_replay_checkpoint.go",
+      "internal/store/conservation_scope_20270101_test.go"
     ],
     "493": [
       "internal/backtest/events.go",
@@ -5155,7 +5166,20 @@
       "internal/research/lifecycle_calendar_20270101_test.go",
       "internal/research/approval.go",
       "internal/store/store_migrate.go",
-      "internal/store/store_query.go"
+      "internal/store/store_query.go",
+      "internal/backtest/pit_chain_wiring_20270101_test.go",
+      "internal/backtest/report.go",
+      "internal/backtest/chain_robust_test.go",
+      "internal/store/backtest_pit.go",
+      "internal/store/trade_cal_coverage.go",
+      "internal/store/research_trial_ledger.go",
+      "internal/btreplay/evidence.go",
+      "internal/btreplay/replay_run.go",
+      "internal/btreplay/evidence_pit_20270101_test.go",
+      "internal/research/manifest.go",
+      "cmd/research/auto_promotion_wq4.go",
+      "cmd/replay/main.go",
+      "internal/btreplay/pool_pit_off_codes_20270101_test.go"
     ],
     "494": [
       "qmt_gateway/carrier_updater.py",
@@ -5168,6 +5192,65 @@
       "internal/trading/controller.go",
       "internal/trading/controller_state.go",
       "internal/trading/report_applied_20270101_test.go"
+    ],
+    "495": [
+      "internal/store/pit.go",
+      "internal/store/pit_test.go",
+      "internal/store/adj_sanity.go",
+      "internal/store/adj_rebuild_audit_test.go",
+      "internal/server/data_quality.go",
+      "internal/server/data_quality_test.go",
+      "internal/server/server.go",
+      "internal/server/research_test.go",
+      "internal/scheduler/scheduler.go",
+      "internal/store/research_tasks.go",
+      "web/src/api/core.js",
+      "web/src/api/research.js",
+      "web/src/components/AdjQualityCard.jsx",
+      "web/src/pages/Research.jsx",
+      "web/src/utils/backtestJobDisplay.js",
+      "web/src/__tests__/adj_quality_timeout.test.jsx",
+      "web/src/__tests__/adj_quality_card.test.jsx",
+      "web/src/__tests__/research_backtest_queue_label.test.jsx",
+      "scripts/audit_gate_cache_inputs.py",
+      "scripts/audit_code_wiring.py",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json"
+    ],
+    "496": [
+      "internal/store/real_positions_orders.go",
+      "internal/store/real_positions_ledger.go",
+      "internal/server/qmt_report.go",
+      "internal/store/multiaccount_scope_20270101_test.go",
+      "scripts/audit_gate_locks.py",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json"
+    ],
+    "497": [
+      "internal/trading/controller.go",
+      "internal/trading/controller_state.go",
+      "internal/server/qmt_report.go",
+      "internal/trading/positions_trust_20270101_test.go",
+      "scripts/audit_gate_locks.py",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json"
+    ],
+    "498": [
+      "internal/store/real_positions_ledger.go",
+      "internal/risk/gate.go",
+      "internal/risk/t1_bought_read_fail_20270101_test.go",
+      "scripts/audit_gate_locks.py",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json"
+    ],
+    "499": [
+      "qmt_gateway/gateway.py",
+      "qmt_gateway/tests/test_unconfirmed_restart_20270101.py",
+      "qmt_gateway/tests/test_manual_sync.py",
+      "scripts/audit_gate_locks.py",
+      "scripts/verify_changes.sh",
+      "scripts/gate_sections_manifest.json",
+      "qmt_gateway/unconfirmed_orders.py"
     ]
   }
 }

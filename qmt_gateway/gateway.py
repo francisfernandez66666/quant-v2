@@ -110,7 +110,7 @@ from handler import ReportHandler, periodic_reconcile, is_active_trading_session
 from quote_feed import QuoteFeed  # noqa: E402
 # §FLOW-MONEY（2026-11-19）：决策机对东财全族不可达、盒子可达 ⇒ 由本机代取资金流。
 import flow_proxy  # noqa: E402
-import box_liveness  # noqa: E402
+import box_liveness, unconfirmed_orders  # noqa: E402
 
 # 模块级日志器
 log = logging.getLogger("qmt_gateway")
@@ -637,6 +637,7 @@ class Gateway:
         #   _orders_snap 缓存最新快照（by_id 供成交方向背书），
         #   _order_miss 记录"本地在途但柜台表里连续没看见"的次数（达到阈值才判终态）。
         self._orders_snap = {"by_id": {}, "ts": 0.0, "data_ts": "", "n": 0}
+        self._orders_snap_sig = None
         self._order_miss = {}
         self._orders_snap_skipped_unknown = 0
         # §SUBSCRIPTION（2026-11-01）申购行识别计数：委托表每 10s 重放一次，同一 oid 会被
@@ -657,7 +658,8 @@ class Gateway:
                               "trace_ok": None, "reason": "", "n": 0}
         # §M-3/§MANUAL-SYNC 未确认单观察项：signal_id -> 首次判未确认的时刻。
         # 委托表快照里一旦出现它的 remark 就消项；宽限期内始终没出现 → 回写发送失败。
-        self._order_unconfirmed = {}
+        # §496：落盘到 <db>.unconfirmed.json，跨网关重启继承，不再因内存态重置而永挂已报。
+        self._order_unconfirmed = unconfirmed_orders.UnconfirmedOrders(str(cfg.get("db") or "") + ".unconfirmed.json")
         # §CANCEL-STATE（2026-10-28）撤单被拒判定：order_id -> 连续几轮快照显示"仍在途"。
         # 撤单请求发出后本地是「撤单中」；若券商委托表连着 N 轮都还显示它在途（已报/部成），
         # 说明撤单**没有生效**（收盘集合竞价/已成交/柜台拒单），需要显式回退并告警。
@@ -1848,14 +1850,42 @@ class Gateway:
         if req.get("synced") is False:
             log.warning("[gateway] §MANUAL-SYNC 委托表快照未同步（查询失败），本轮不推进状态、不做消失判定")
             return 200, {"ok": True, "err": ""}
+        # WQ2：陈旧/重复快照不得推进状态或放大连续 miss 计数（旧重放会误杀真实在途单）。
+        data_ts = str(req.get("data_ts", "") or "")
+        sig_parts = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            sig_parts.append((str(r.get("order_id", "") or ""),
+                              str(r.get("status", "") or ""),
+                              str(r.get("code", "") or ""),
+                              str(r.get("remark", "") or ""),
+                              str(r.get("qty", 0)),
+                              str(r.get("price", 0)),
+                              str(r.get("created_at", "") or "")))
+        snap_sig = tuple(sorted(sig_parts))
+        prev = self._orders_snap or {}
+        prev_ts = str(prev.get("data_ts", "") or "")
+        if data_ts and prev_ts:
+            if data_ts < prev_ts:
+                log.warning("[gateway] §MANUAL-SYNC 陈旧快照 data_ts=%s < last=%s，忽略不推进",
+                            data_ts, prev_ts)
+                return 200, {"ok": True, "err": "", "ignored": "stale"}
+            if data_ts == prev_ts and snap_sig == self._orders_snap_sig:
+                log.info("[gateway] §MANUAL-SYNC 重复快照 data_ts=%s，忽略不推进", data_ts)
+                return 200, {"ok": True, "err": "", "ignored": "duplicate"}
+        elif not data_ts and snap_sig == self._orders_snap_sig:
+            log.info("[gateway] §MANUAL-SYNC 无时间戳重复快照，忽略不推进")
+            return 200, {"ok": True, "err": "", "ignored": "duplicate"}
         by_id = {}
         for r in rows:
             oid = str((r or {}).get("order_id", "") or "")
             if oid:
                 by_id[oid] = r
+        self._orders_snap_sig = snap_sig
         self._orders_snap = {
             "by_id": by_id, "ts": time.time(),
-            "data_ts": str(req.get("data_ts", "") or ""), "n": len(by_id),
+            "data_ts": data_ts, "n": len(by_id),
         }
         # §ORDER-ID-REUSE / §8.5：拿到可信快照后，当日清一次"旧且不在柜台委托表里"的在途僵尸行。
         # 只做一次（每天首次可信快照），且逐行写日志，绝不按日期单独删在途行。
@@ -2570,8 +2600,14 @@ class Gateway:
     def _validate_order_request(self, req, out):
         """Validate POST /order input; return (status, body) on rejection else None."""
         code = str(req.get("code", "") or "")
+        raw_qty = req.get("qty", 0)
+        raw_price = req.get("price", 0)
+        if isinstance(raw_qty, bool) or isinstance(raw_price, bool):
+            return 400, {"ok": False, "err": "qty/price must be numbers"}
+        if isinstance(raw_qty, float) and (not math.isfinite(raw_qty) or not raw_qty.is_integer()):
+            return 400, {"ok": False, "err": "qty must be a positive integer"}
         try:
-            qty, price = int(req.get("qty", 0) or 0), float(req.get("price", 0) or 0)
+            qty, price = int(raw_qty or 0), float(raw_price or 0)
         except (TypeError, ValueError):
             return 400, {"ok": False, "err": "qty/price must be numbers"}
         if not code or qty <= 0: return 400, {"ok": False, "err": "code/qty required"}
