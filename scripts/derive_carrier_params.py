@@ -459,6 +459,8 @@ MAPPING = [
     ("stop_loss_probe_open_windows", ("stop_loss_probe_open_windows",), None),
     ("stop_loss_probe_open_extra_pp", ("stop_loss_probe_open_extra_pp",), None),
     ("stop_loss_rebuy_block", ("stop_loss_rebuy_block",), None),
+    # ORDER-EXEC-WINDOW 2027-01-02: 桥端执行窗口二次闸静态开关（出厂 false=关，关态零查询）。
+    ("exec_window_guard_enabled", ("exec_window_guard_enabled",), None),
     # PROTECTIVE-WATERLINE 2026-12-29: 水上/水下保护卖出 + 独立高频持仓通道八键。
     ("protective_cost_freeze_enabled", ("protective_cost_freeze_enabled",), None),
     ("protective_waterline_enabled", ("protective_waterline_enabled",), None),

@@ -9,7 +9,8 @@
     "amount",
     "created_at",
     "strategy_type",
-    "strategy"
+    "strategy",
+    "valid_until"
   ],
   "fields": [
     "amount",
@@ -38,6 +39,7 @@
     "strategy_id",
     "strategy_type",
     "timeout_sec",
+    "valid_until",
     "vwap_as_of",
     "vwap_source"
   ],
@@ -89,6 +91,7 @@
     "strategy_id": "string",
     "strategy_type": "string",
     "timeout_sec": "int",
+    "valid_until": "string",
     "vwap_as_of": "string",
     "vwap_source": "string"
   }

@@ -128,6 +128,11 @@ func Open(dbPath string) (*DB, error) {
 		db.Close()
 		return nil, err
 	}
+	// §500 §APPROVAL-INTENT-OUTBOX（2027-01-02）：审批决策意图账（惰性 DDL，副作用先行留痕）。
+	if err := d.ensureResearchDecisionIntentsSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// §SCHEMA-VERSION（2026-10-26，旧审计 F10）：所有迁移都是幂等加列；用 PRAGMA user_version
 	// 给库一个可读版本号。旧库(0)自动抬到当前；未来版本(>current)拒绝启动，避免旧二进制
 	// 对着新 schema 静默跑。English: stamp PRAGMA user_version after idempotent migrations;

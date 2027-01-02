@@ -156,3 +156,36 @@ func TestResearchGrayscaleDoesNotAcceptArm(t *testing.T) {
 		t.Fatalf("灰度不得产生因子条目: %+v", entries)
 	}
 }
+
+// TestResearchGrayscaleUnifiedManualLock §500 A4：灰度经统一审批服务后人工锁齐备，
+// 自动裁决对该候选报 manual_locked（灰度不再绕过 DecideCandidate）。
+func TestResearchGrayscaleUnifiedManualLock(t *testing.T) {
+	s, db, dir := newTestResearchServer(t)
+	id := newShadowApproveCandidate(t, db)
+	req := httptest.NewRequest(http.MethodPost, "/api/research/candidates/1/grayscale", nil)
+	req.SetPathValue("id", itoa(id))
+	rr := httptest.NewRecorder()
+	s.handleResearchGrayscale(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("灰度应 200, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	c, err := db.CandidateByID(id)
+	if err != nil || c == nil {
+		t.Fatalf("candidate: %v", err)
+	}
+	if c.Status != research.StatusGrayscale {
+		t.Fatalf("状态应 grayscale, got %s", c.Status)
+	}
+	if c.DecisionSource != "manual" || c.ManualDecidedAt == "" {
+		t.Fatalf("灰度后人工锁应齐备, got source=%s at=%q", c.DecisionSource, c.ManualDecidedAt)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "grayscale_rules.json")); err != nil {
+		t.Fatalf("grayscale_rules.json 应存在: %v", err)
+	}
+	// auto-adjudicate 对该候选必须报 manual_locked（不再把 grayscale 状态当可推进白名单）。
+	_, derr := research.DecideCandidate(db, dir, research.DecisionRequest{
+		CandidateID: id, Action: research.DecisionApprove, Source: "auto"})
+	if derr == nil || derr.Error() != research.ErrManualDecisionLocksAuto.Error() {
+		t.Fatalf("自动裁决应报人工锁, got %v", derr)
+	}
+}

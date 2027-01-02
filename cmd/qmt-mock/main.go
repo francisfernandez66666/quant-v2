@@ -920,6 +920,8 @@ func buildHandler(b *book, token string, delay time.Duration, push func(map[stri
 			// §A2（AUDIT_FULLSTACK_20260918）契约字段全量声明：mock 与实网关消费面对齐；
 			// mock 不复算白名单/金额闸（那是实网关 §A1 闸口），仅受理保形态一致。
 			StrategyType string `json:"strategy_type"`
+			// §504 §ORDER-EXEC-WINDOW：执行窗口截止时刻（RFC3339 北京时；mock 只受理保形态）。
+			ValidUntil string `json:"valid_until"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, `{"ok":false,"err":"bad body"}`, http.StatusBadRequest)

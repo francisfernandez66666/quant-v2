@@ -558,7 +558,7 @@ func (d *DB) PendingBuys(userID, day string) ([]PendingBuy, error) {
 	rows, err := d.db.Query(`SELECT o.code, o.signal_id, o.price, o.qty, COALESCE(o.intraday_t,0), COALESCE(o.cancel_requested_at,''), COALESCE(o.created_at,''), `+
 		fillQtyByOrderSQL("o")+` FROM orders o
 		WHERE o.user_id=? AND o.side='买入'
-		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤')
+		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤','待核对')
 		AND substr(o.created_at,1,10)=?`, userID, day)
 	if err != nil {
 		return nil, err
@@ -622,7 +622,7 @@ func (d *DB) localBuyFrozen(userID, day, strategyKey string) (float64, error) {
 	// 只进全局 LocalBuyFrozen，这是既有结构，本批不扩。
 	q := `SELECT o.signal_id, o.status, o.price, o.qty, ` + fillQtyByOrderSQL("o") + ` FROM orders o
 		WHERE o.user_id=? AND o.side='买入'
-		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤')
+		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤','待核对')
 		AND substr(o.created_at,1,10)=?`
 	args := []interface{}{userID, day}
 	if strategyKey != "" {
@@ -669,7 +669,7 @@ func (d *DB) SweepStaleBuyOrders(userID, beforeDay string) (int64, error) {
 	}
 	res, err := d.db.Exec(`UPDATE orders SET status='废单'
 		WHERE user_id=? AND side='买入'
-		  AND status IN ('已报','部成','撤单中','已报待撤','部成待撤')
+		  AND status IN ('已报','部成','撤单中','已报待撤','部成待撤','待核对')
 		AND substr(created_at,1,10) <> '' AND substr(created_at,1,10) < ?`,
 		userID, beforeDay)
 	if err != nil {

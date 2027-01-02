@@ -337,10 +337,12 @@ def _int_or(v, default=-1):
 
 
 def _deal_side(t, op_buy=BUY_CONST_FALLBACK, op_sell=SELL_CONST_FALLBACK):
-    """Resolve one DEAL row's side -> (BUY|SELL, ascii descriptor of what was read).
+    """Resolve one DEAL row's side -> (BUY|SELL|None, ascii descriptor, known: bool).
 
     See the enum-space table above. The descriptor is ASCII-only (safe for the GBK
     sandbox trace file) and is emitted exactly once per distinct unresolved combo.
+    Unknown combos return (None, desc, False) -- never a conservative SELL guess
+    (2027-01-02 BRIDGE-SIDE-QUARANTINE: a guessed SELL booked sells/frozen budget).
     """
     votes = []
     raw_dirs = {}
@@ -362,15 +364,15 @@ def _deal_side(t, op_buy=BUY_CONST_FALLBACK, op_sell=SELL_CONST_FALLBACK):
                 votes.append((SELL, attr))
     sides = set(s for s, _ in votes)
     if len(sides) == 1:
-        return sides.pop(), "%s=%s" % (votes[0][1], raw_dirs[votes[0][1]])
+        return sides.pop(), "%s=%s" % (votes[0][1], raw_dirs[votes[0][1]]), True
     # order_type / m_nOrderType as the next authority (both build spaces).
     ot = _int_or(getattr(t, "m_nOrderType", None))
     if ot == -1:
         ot = _int_or(getattr(t, "order_type", None), 0)
     if ot in (23, 1101) or ot == op_buy:
-        return BUY, "order_type=%s" % ot
+        return BUY, "order_type=%s" % ot, True
     if ot in (24, 1102) or ot == op_sell:
-        return SELL, "order_type=%s" % ot
+        return SELL, "order_type=%s" % ot, True
     # Last resort: an explicit direction string, if this build exposes one.
     # Attr order matters little; first non-empty wins. "0"/"1" strings cover the
     # entrust_bs style (0=buy / 1=sell) seen on some counters.
@@ -381,16 +383,16 @@ def _deal_side(t, op_buy=BUY_CONST_FALLBACK, op_sell=SELL_CONST_FALLBACK):
             break
     up = raw.upper()
     if raw.strip() == "0" or "BUY" in up or "\u4e70" in raw:
-        return BUY, "direction=%s" % ascii(raw)
+        return BUY, "direction=%s" % ascii(raw), True
     if raw.strip() == "1" or "SELL" in up or "\u5356" in raw:
-        return SELL, "direction=%s" % ascii(raw)
+        return SELL, "direction=%s" % ascii(raw), True
     desc = "dirs=%s order_type=%s direction=%s" % (
         sorted(raw_dirs.items()), ot, ascii(raw))
     if desc not in _DIR_TRACE_SEEN:
         _DIR_TRACE_SEEN.add(desc)
-        _trace("DEAL direction UNRESOLVED (%s) -> conservative fallback SELL; "
+        _trace("DEAL direction UNRESOLVED (%s) -> unknown side (quarantined); "
                "extend the enum map in _deal_side" % desc)
-    return SELL, desc
+    return None, desc, False
 
 
 # ---------------------------------------------------------------------------
@@ -700,7 +702,7 @@ class _XtOps:
                 continue  # no identity / no code: cannot attribute or cancel
             # Field families are probed one by one (counter builds differ); missing values
             # stay 0/"" and the gateway decides what that means -- never fabricate here.
-            side, _src = _deal_side(o, buy_c, sell_c)
+            side, _src, side_known = _deal_side(o, buy_c, sell_c)
             raw_status = getattr(o, "m_nOrderStatus", None)
             if raw_status is None:
                 raw_status = getattr(o, "order_status", None)
@@ -720,10 +722,12 @@ class _XtOps:
             if not created:
                 created = str(getattr(o, "order_time", "") or "")
             out.append({
-                "order_id": oid, "code": code, "side": side,
+                "order_id": oid, "code": code, "side": side if side_known else "",
                 "status": _order_status(raw_status),
                 "qty": qty, "filled_qty": filled, "price": price,
                 "remark": remark, "created_at": created,
+                "side_known": bool(side_known),
+                "side_unverified": (0 if side_known else 1), "side_raw": ("" if side_known else _src),
             })
         return out
 
@@ -743,7 +747,7 @@ class _XtOps:
             # the next bug (a real SELL booked as BUY); direction resolution now lives in
             # _deal_side(), which votes across every known enum space, refuses to let one
             # field override a conflicting one, and traces unresolved combos once.
-            side, side_src = _deal_side(t, self.op_buy, self.op_sell)
+            side, side_src, side_known = _deal_side(t, self.op_buy, self.op_sell)
             # Cross-check against the counter's order type: if the direction field(s) say BUY
             # while m_nOrderType is this build's SELL op, the enum space is not what we think.
             # Trace once per combination (bounded) so it shows up in bridge_boot.log.
@@ -790,7 +794,8 @@ class _XtOps:
                             getattr(t, "stock_name", "") or
                             getattr(t, "m_strStockName", "") or
                             getattr(t, "name", "") or ""),
-                "side": side, "price": price, "qty": qty, "amount": amount,
+                "side": side if side_known else "", "price": price, "qty": qty, "amount": amount,
+                "side_known": bool(side_known), "side_raw": side_src,
                 "trade_id": str(getattr(t, "m_strTradeID", "") or getattr(t, "traded_id", "") or
                                 getattr(t, "trade_no", "") or getattr(t, "id", "") or ""),
                 "traded_at": traded,
@@ -1216,7 +1221,7 @@ class _XtOps:
             # `BUY if ot == buy_c else SELL` booked every fill whose order_type did
             # not match as a SELL (the 2026-08-31 incident shape, mirrored). Now both
             # paths share _deal_side (multi-space vote + once-only unresolved trace).
-            side, _src = _deal_side(t, buy_c, sell_c)
+            side, _src, side_known = _deal_side(t, buy_c, sell_c)
             price = float(getattr(t, "executed_price", getattr(t, "trd_price", 0.0)) or 0.0)
             qty = int(getattr(t, "executed_volume", getattr(t, "trd_volume", getattr(t, "volume", 0))) or 0)
             amount = float(getattr(t, "executed_amount", getattr(t, "trd_amount", price * qty)) or 0)
@@ -1231,7 +1236,8 @@ class _XtOps:
                             getattr(t, "m_strStockName", "") or
                             getattr(t, "name", "") or
                             getattr(t, "m_strInstrumentName", "") or ""),
-                "side": side, "price": price, "qty": qty, "amount": amount,
+                "side": side if side_known else "", "price": price, "qty": qty, "amount": amount,
+                "side_known": bool(side_known), "side_raw": _src,
                 "trade_id": tid,
                 "traded_at": str(getattr(t, "trd_time", getattr(t, "trade_time", "")) or ""),
                 # SIGID-TRUNC: legacy-path twin of the embed DEAL leg above -- the counter
@@ -1277,15 +1283,16 @@ class _XtOps:
             oid = str(getattr(o, "order_id", "") or "")
             if not oid or not code:
                 continue
-            side, _src = _deal_side(o, buy_c, sell_c)
+            side, _src, side_known = _deal_side(o, buy_c, sell_c)
             out.append({
-                "order_id": oid, "code": code, "side": side,
+                "order_id": oid, "code": code, "side": side if side_known else "",
                 "status": _order_status(getattr(o, "order_status", None)),
                 "qty": int(getattr(o, "order_volume", 0) or 0),
                 "filled_qty": int(getattr(o, "traded_volume", 0) or 0),
                 "price": float(getattr(o, "price", 0) or 0),
                 "remark": str(getattr(o, "order_remark", "") or getattr(o, "remark", "") or ""),
                 "created_at": str(getattr(o, "order_time", "") or ""),
+                "side_known": bool(side_known), "side_unverified": (0 if side_known else 1),
             })
         return out, True
 
@@ -1419,6 +1426,21 @@ def _handle_cmd(cmd, seen):
     seen.add(seq)
     try:
         if kind == "order":
+            # 2027-01-02 ORDER-EXEC-WINDOW (504): when the baked guard switch is on, re-check
+            # the window deadline at the actual execution point before passorder. Guard off
+            # (factory default) skips every check -> byte-identical to the old behaviour.
+            if _exec_window_guard_enabled():
+                _vu = str(cmd.get("valid_until", "") or "")
+                _vu_epoch = _rfc3339_to_epoch(_vu)
+                _nw_blocked, _nw_label = _no_new_order_window()
+                if _vu_epoch is None or time.time() > _vu_epoch or _nw_blocked:
+                    err = "order_window_expired: valid_until=%s now=%s window=%s" % (
+                        _vu or "missing", _now_cn_str(), _nw_label or "none")
+                    _report({"type": "order_result", "seq": seq, "ok": False,
+                             "order_id": "", "err": err,
+                             "signal_id": str(cmd.get("signal_id", "") or "")})
+                    _trace("order refused (exec window) seq=%s %s" % (seq, err))
+                    return True
             _apply_order_floor(cmd, _TICK.get("cfg") or {})
             try:
                 ok, order_id, err = _xt().place(cmd)
@@ -1660,6 +1682,79 @@ def _bridge_tick():
 # NOTE: this file must stay pure ASCII (it runs inside the QMT GBK sandbox).
 # ===========================================================================
 DEFAULT_NO_CANCEL_WINDOWS = "09:20-09:30,14:57-15:00"
+# 504 ORDER-EXEC-WINDOW: same defaults as Go DefaultNoNewOrderWindows (09:15-09:30,14:52-15:00).
+DEFAULT_NO_NEW_ORDER_WINDOWS = "09:15-09:30,14:52-15:00"
+_EXEC_GUARD = {"key": None, "on": False}
+
+
+def _exec_window_guard_enabled(cfg=None):
+    """Static switch exec_window_guard_enabled from the baked params file (default False).
+
+    Off = zero window/valid_until checks (byte-identical legacy path). The cfg dict may
+    carry an explicit override (tests / ops config); otherwise read the baked
+    local_executor_params.json next to this file (mtime-cached).
+    """
+    c = cfg if cfg is not None else (_TICK.get("cfg") or {})
+    if isinstance(c, dict) and "exec_window_guard_enabled" in c:
+        return bool(c.get("exec_window_guard_enabled"))
+    try:
+        p = os.path.join(BRIDGE_DIR, "local_executor_params.json")
+        mt = os.path.getmtime(p)
+        if _EXEC_GUARD["key"] == mt:
+            return bool(_EXEC_GUARD["on"])
+        import json
+        with open(p, "rb") as fh:
+            doc = json.loads(fh.read().decode("utf-8"))
+        on = bool((doc.get("params") or {}).get("exec_window_guard_enabled", False))
+        _EXEC_GUARD["key"] = mt
+        _EXEC_GUARD["on"] = on
+        return on
+    except Exception:
+        return False
+
+
+def _rfc3339_to_epoch(s):
+    """Parse RFC3339 'YYYY-MM-DDTHH:MM:SS+08:00' to epoch seconds; None when malformed."""
+    try:
+        t = str(s or "").strip()
+        if len(t) < 19 or t[10] not in ("T", " "):
+            return None
+        y, mo, d = int(t[0:4]), int(t[5:7]), int(t[8:10])
+        hh, mm, ss = int(t[11:13]), int(t[14:16]), int(t[17:19])
+        yy = y - (1 if mo <= 2 else 0)
+        era = (yy if yy >= 0 else yy - 399) // 400
+        yoe = yy - era * 400
+        doy = (153 * (mo + (-3 if mo > 2 else 9)) + 2) // 5 + d - 1
+        doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+        base = (era * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60 + ss
+        off = 8 * 3600
+        tail = t[19:]
+        if tail.startswith("+") or tail.startswith("-"):
+            h2, m2 = int(tail[1:3]), int(tail[4:6])
+            off = (h2 * 60 + m2) * 60
+            if tail.startswith("-"):
+                off = -off
+        return base - off
+    except Exception:
+        return None
+
+
+def _no_new_order_window(cfg=None):
+    """Return (blocked, label) for the no-new-order window, in Beijing time."""
+    c = cfg if cfg is not None else (_TICK.get("cfg") or {})
+    spec = str(c.get("no_new_order_windows", "") or "").strip() or DEFAULT_NO_NEW_ORDER_WINDOWS
+    return _no_new_order_window_at(spec, _now_cn_minutes())
+
+
+def _no_new_order_window_at(spec, minutes):
+    """Same half-open [start, end) judgment on an explicit minute-of-day (testable)."""
+    cur = int(minutes)
+    if cur < 0:
+        return False, ""
+    for s, e in _parse_windows(spec):
+        if s <= cur < e:
+            return True, "%02d:%02d-%02d:%02d" % (s // 60, s % 60, e // 60, e % 60)
+    return False, ""
 
 
 def _parse_windows(spec):

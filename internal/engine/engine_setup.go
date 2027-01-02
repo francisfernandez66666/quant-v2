@@ -584,6 +584,8 @@ type Engine struct {
 	// signal_id 唯一键幂等，不会重复下单。
 	// English: shutdown-drain persistence path for the in-memory buy queue (§M11).
 	buyQueuePath string
+	// §503 崩溃安全恢复剩余集合（buy_queue_persist.go）：worker 逐笔消费后重写/删除文件。
+	buyQueuePending *buyQueuePendingSet
 	// §M10（2026-09-22 修复批）paper 账本移动止盈锚点跨重启持久化：裁决内核的持仓期最高价
 	// 锚点原是纯内存状态机「每轮自抬」（paper 账本不存 high），进程重启即清零 → 高点回落到
 	// 成本价、移动止盈重启后永不触发。引擎侧按账号维护 账号→代码→锚点 嵌套表 + 原子 JSON
@@ -623,6 +625,8 @@ type Engine struct {
 type buyTask struct {
 	req trading.OrderRequest // 已通过同步守卫并折算好的下单请求（SignalID 幂等键）
 	sig combat_agent.Signal  // 触发本轮下单的买入信号（worker 日志与审计上下文）
+	// §503 恢复任务在 buyQueuePendingSet 中的键（非恢复任务为空）：消费完成后据此重写剩余文件。
+	persistID string
 }
 
 // LastRunTiming 返回最近一轮 Run 的分段耗时（可能为 nil，Run 未执行过时）。

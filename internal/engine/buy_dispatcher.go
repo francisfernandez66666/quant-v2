@@ -48,6 +48,8 @@ func (e *Engine) StartBuyDispatcher(n int) {
 				case t := <-queue:
 					metrics.SetGauge("buy_queue_depth", int64(len(queue))) // §AUDIT-PM 出队侧同步深度
 					e.placeOrderNow(t.req, t.sig)
+					// §503 崩溃安全：消费产生订单占位或明确终态后，从持久剩余集合移除该笔。
+					e.markBuyQueueConsumed(t)
 				case <-stop:
 					return
 				}

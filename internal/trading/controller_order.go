@@ -85,6 +85,8 @@ func (c *Controller) placeOrder(req OrderRequest) (*OrderResult, error) {
 	if blocked, label := c.windowsRef().NewOrderBlocked(c.now()); blocked {
 		return nil, ErrNoNewOrderWindow(label)
 	}
+	// §504 §ORDER-EXEC-WINDOW：本次允许下单窗口截止时刻随请求透传到网关/桥（桥执行前重验）。
+	req.ValidUntil = c.OrderValidUntil(c.now())
 	if c.store == nil {
 		return nil, fmt.Errorf("qmt store not set")
 	}
@@ -416,6 +418,11 @@ func (c *Controller) MaybeReconcile(interval time.Duration) {
 // 用例才能钉出"周六 09:25"与"周三 09:25"两种形状，而不必看跑测试的那天是星期几。
 // English: the controller clock, exposed so the manual-entry gate is test-pinnable.
 func (c *Controller) Now() time.Time { return c.now() }
+
+// OrderValidUntil §504 计算本次允许下单窗口的截止时刻（RFC3339，北京时），供 /order 透传。
+func (c *Controller) OrderValidUntil(now time.Time) string {
+	return c.windowsRef().NewOrderDeadline(now).Format(time.RFC3339)
+}
 
 // ManualOrderRefusal 手动入口闸：非交易日/非下单窗口时返回可直接回 409 的原因文案，
 // 空串=放行；forCancel 切换撤单口径（撤单窗口与下单窗口是两张表）。时钟由调用方注入，

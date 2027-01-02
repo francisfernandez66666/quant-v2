@@ -2599,7 +2599,8 @@ go test -count=1 ./internal/metrics/ -run 'TestOrderFailRate|TestRunAlertEvaluat
 go test -count=1 ./internal/llm/ -run 'TestKeysInCooldown' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 go test -count=1 ./internal/engine/ -run 'TestRefreshFeedsLLMCooldownGauge|TestRefreshStalenessGauges' 2>&1 | grep -E '^(--- FAIL|FAIL|ok)'
 # 静态锁：三条赋值点的具体形态（不只看"有没有"，还看"算得对不对"）。
-grep -q 'SetGauge("settlement_diff_count", int64(len(diff.MissingInLocal)+len(diff.ExtraInLocal)+len(diff.Mismatch)))' internal/trading/settlement.go \
+grep -q 'diffCount := len(diff.MissingInLocal) + len(diff.ExtraInLocal) + len(diff.Mismatch) + diff.UnknownSideCount' internal/trading/settlement.go \
+	&& grep -q 'SetGauge("settlement_diff_count", int64(diffCount))' internal/trading/settlement.go \
 	|| { echo "--- FAIL: §DEADGAUGE 交割差异量规不再等于三类条数之和（退化成布尔/单类计数会漏报）"; exit 1; }
 grep -q 'func (c \*Client) KeysInCooldown() int' $(gate_src_path internal/llm/llm.go) \
 	|| { echo "--- FAIL: §DEADGAUGE LLM 冷却计数入口丢失（llm_cooldown 又成死规则）"; exit 1; }
@@ -17984,9 +17985,9 @@ grep -qF 'writeJSON(w, 202, map[string]string{"ok": "1", "status": "撤单中"' 
 CNT138=$((CNT138 + 9))
 
 # —— ③ 在途谓词必须含撤单中（冻结/待成交买单/可卖量/跨日清场共 4 处）——
-N138=$(grep -c "status IN ('已报','部成','撤单中','已报待撤','部成待撤')" "$RP138" || true)
+N138=$(grep -c "status IN ('已报','部成','撤单中','已报待撤','部成待撤','待核对')" "$RP138" || true)
 [ "${N138:-0}" -ge 4 ] ||
-	fail138 "在途谓词只有 ${N138:-0} 处含撤单中（应 ≥4：冻结/待成交买单/可卖量/跨日清场；漏一处＝撤单未确认期间的敞口被低估）"
+	fail138 "在途谓词只有 ${N138:-0} 处含撤单中/待核对（应 ≥4：冻结/待成交买单/可卖量/跨日清场；漏一处＝撤单未确认或待核对期间的敞口被低估）"
 CNT138=$((CNT138 + 1))
 
 # —— ④ 前端：撤单中要能看见、且不能重复撤 ——
@@ -42159,7 +42160,7 @@ assert "storedUserRules(oid)" in ur and "storedSizing(oid)" in sr, "账号级 ge
 hr = pathlib.Path("scripts/carrier_hot_reload_gz.py").read_text(encoding="utf-8")
 assert "carrier_effective_hash_from" in hr and "effective_hash" in hr, "烘焙侧未共哈希"
 assert "_write_carrier_effective_hash" in hr, "缺 carrier_effective_hash 落盘写方"
-i_manifest = hr.index("os.replace(tmp_manifest, os.path.join(manifest_dir, \"carrier_manifest.json\"))")
+i_manifest = hr.index("_manifest_write_merged_locked(_carrier_manifest_path(ACCOUNT_UID), manifest)")
 i_hash = hr.index("_write_carrier_effective_hash(str(effective_hash or \"\"))", i_manifest)
 assert i_hash > i_manifest, "hash 必须在成功发布 manifest 之后写"
 assert "_carrier_pending_direction(eff_hash) == \"narrow\"" in hr, "方向未进 manifest intraday_priority"
@@ -53025,7 +53026,7 @@ s = Path("internal/server/research.go").read_text(encoding="utf-8")
 assert "func (s *Server) applyCandidateAction(" in s, "D2 helper missing"
 helper = s.split("func (s *Server) applyCandidateAction(", 1)[1].split("\n}\n", 1)[0]
 assert "research.DecideCandidate(" in helper, "D2 helper did not call DecideCandidate"
-assert "ApplyGrayscale(" in helper, "D2 helper missing grayscale"
+assert "research.DecisionGrayscale" in helper, "D2 helper missing grayscale"
 assert "enqueuePatternCandidateBacktest(" in helper and "enqueueBacktestTask(" in helper, "D2 helper backtest route missing"
 assert not re.search(r"Apply(FactorRule|PatternRule|Weights)\s*\(", helper), "D2 helper duplicated Apply"
 batch = s.split("func (s *Server) handleResearchCandidatesBatch(", 1)[1].split("\n}\n", 1)[0]
@@ -57661,6 +57662,910 @@ grep_q 'AUDIT_OK' OUT499_A F || fail499 "§499 ③ 缺 AUDIT_OK：${OUT499_A}"
 
 [ "${B499_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §499 §ORDER-UNCONFIRMED-RESTART 锁通过（累计判定点 ${CNT499}）"
+echo ""
+# ── 500. §APPROVAL-INTENT-OUTBOX（2027-01-02）──
+echo "==> 500 §APPROVAL-INTENT-OUTBOX..."
+B500_FAILED=0
+fail500() {
+	echo "--- FAIL: §500 $*"
+	FAIL=1
+	B500_FAILED=1
+}
+CNT500=0
+
+CNT500=$((CNT500 + 1))
+PY500_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/store/store_research_intent.go", "CREATE TABLE IF NOT EXISTS research_decision_intents", 1)
+need("internal/store/store_research_intent.go", "func (d *DB) UpsertResearchDecisionIntent", 1)
+need("internal/store/store_research_intent.go", "func (d *DB) UpdateResearchDecisionIntent", 1)
+need("internal/research/approval.go", "DecisionGrayscale DecisionAction = \"grayscale\"", 1)
+need("internal/research/approval.go", "UpsertResearchDecisionIntent(", 1)
+need("internal/research/approval.go", "store.ResearchIntentExecuting", 1)
+need("internal/research/approval.go", "store.ResearchIntentFailed", 1)
+need("internal/research/approval.go", "persistDecisionAudit(db, audit)", 1)
+need("internal/research/approval.go", "persistDecisionAudit(db, store.CandidateDecisionAudit{", 1)
+need("internal/server/research.go", "research.DecisionGrayscale", 1)
+need("cmd/research/auto.go", "research.DecideCandidate(db, dataDir", 1)
+need("internal/store/store.go", "ensureResearchDecisionIntentsSchema", 1)
+
+print("S500_STATIC_OK=1" if ok else "S500_STATIC_BAD")
+PY
+) || fail500 "§500 ① 静态契约脚本异常"
+grep_q 'S500_STATIC_OK=1' PY500_STATIC F || fail500 "§500 ① 静态契约失败：${PY500_STATIC}"
+
+CNT500=$((CNT500 + 1))
+OUT500_LIST=$(go test ./internal/research -list '^TestDecideCandidate|^TestIntent|^TestAuditFailure|^TestTransitionFactorArm' 2>&1) || fail500 "§500 ② -list 失败：${OUT500_LIST}"
+N500_LIST=$(printf '%s\n' "$OUT500_LIST" | grep -c '^Test' || true)
+[ "${N500_LIST:-0}" -ge 4 ] || fail500 "§500 ② 用例缺失（-list=${N500_LIST:-0}）"
+OUT500_GO=$(go test -count=1 ./internal/research -run 'TestDecideCandidate|TestIntentWrittenBeforeSideEffect|TestAuditFailureFailsIntent|TestTransitionFactorArm' 2>&1) || fail500 "§500 ② Go 行为红：${OUT500_GO}"
+grep_q '^ok' OUT500_GO E || fail500 "§500 ② 缺 ok 读数：${OUT500_GO}"
+
+CNT500=$((CNT500 + 1))
+OUT500_LIST=$(go test ./internal/server -list '^TestResearchApprove|^TestResearchGrayscale' 2>&1) || fail500 "§500 ③ -list 失败：${OUT500_LIST}"
+N500_LIST=$(printf '%s\n' "$OUT500_LIST" | grep -c '^Test' || true)
+[ "${N500_LIST:-0}" -ge 3 ] || fail500 "§500 ③ 用例缺失（-list=${N500_LIST:-0}）"
+OUT500_GO=$(go test -count=1 ./internal/server -run 'TestResearchGrayscaleUnifiedManualLock|TestResearchGrayscaleDoesNotAcceptArm|TestResearchApproveShadowBody' 2>&1) || fail500 "§500 ③ Go 行为红：${OUT500_GO}"
+grep_q '^ok' OUT500_GO E || fail500 "§500 ③ 缺 ok 读数：${OUT500_GO}"
+
+CNT500=$((CNT500 + 1))
+OUT500_LIST=$(go test ./cmd/research -list '^TestCmdApproveUnified' 2>&1) || fail500 "§500 ④ -list 失败：${OUT500_LIST}"
+N500_LIST=$(printf '%s\n' "$OUT500_LIST" | grep -c '^Test' || true)
+[ "${N500_LIST:-0}" -ge 2 ] || fail500 "§500 ④ 用例缺失（-list=${N500_LIST:-0}）"
+OUT500_GO=$(go test -count=1 ./cmd/research -run 'TestCmdApproveUnified' 2>&1) || fail500 "§500 ④ Go 行为红：${OUT500_GO}"
+grep_q '^ok' OUT500_GO E || fail500 "§500 ④ 缺 ok 读数：${OUT500_GO}"
+
+CNT500=$((CNT500 + 1))
+OUT500_A=$(python3 scripts/audit_gate_locks.py 500 500 2>&1) || fail500 "§500 ③ 假锁审计红：${OUT500_A}"
+grep_q 'AUDIT_OK' OUT500_A F || fail500 "§500 ③ 缺 AUDIT_OK：${OUT500_A}"
+
+[ "${B500_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §500 §APPROVAL-INTENT-OUTBOX 锁通过（累计判定点 ${CNT500}）"
+echo ""
+# ── 501. §SETTLE-TRI-STATE（2027-01-02）──
+echo "==> 501 §SETTLE-TRI-STATE..."
+B501_FAILED=0
+fail501() {
+	echo "--- FAIL: §501 $*"
+	FAIL=1
+	B501_FAILED=1
+}
+CNT501=0
+
+CNT501=$((CNT501 + 1))
+PY501_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/store/settlement.go", "UnknownSideCount", 1)
+need("internal/store/settlement.go", "CashChecked", 1)
+need("internal/store/settlement.go", "CashSkipReason", 1)
+need("internal/trading/settlement.go", "unknown_side_present", 1)
+need("internal/trading/settlement.go", "diff.UnknownSideCount > 0", 1)
+need("internal/trading/settlement.go", "diff.CashChecked = true", 1)
+need("internal/server/qmt_state.go", "SettleFeeDiffHaltAbs", 1)
+need("internal/server/qmt_state.go", "diff.UnknownSideCount > 0", 1)
+need("internal/config/config_types.go", "SettleFeeDiffHaltAbsYuan", 1)
+need("internal/config/config_types.go", "func (r RiskGateConfig) SettleFeeDiffHaltAbs() float64", 1)
+
+print("S501_STATIC_OK=1" if ok else "S501_STATIC_BAD")
+PY
+) || fail501 "§501 ① 静态契约脚本异常"
+grep_q 'S501_STATIC_OK=1' PY501_STATIC F || fail501 "§501 ① 静态契约失败：${PY501_STATIC}"
+
+CNT501=$((CNT501 + 1))
+OUT501_LIST=$(go test ./internal/trading -list '^TestSettle|^TestMaybeSettleDay' 2>&1) || fail501 "§501 ② -list 失败：${OUT501_LIST}"
+N501_LIST=$(printf '%s\n' "$OUT501_LIST" | grep -c '^Test' || true)
+[ "${N501_LIST:-0}" -ge 6 ] || fail501 "§501 ② 用例缺失（-list=${N501_LIST:-0}）"
+OUT501_GO=$(go test -count=1 ./internal/trading -run 'TestSettle|TestMaybeSettleDay' 2>&1) || fail501 "§501 ② Go 行为红：${OUT501_GO}"
+grep_q '^ok' OUT501_GO E || fail501 "§501 ② 缺 ok 读数：${OUT501_GO}"
+
+CNT501=$((CNT501 + 1))
+OUT501_LIST=$(go test ./internal/server -list '^TestMaybeHaltOnSettleDiff' 2>&1) || fail501 "§501 ③ -list 失败：${OUT501_LIST}"
+N501_LIST=$(printf '%s\n' "$OUT501_LIST" | grep -c '^Test' || true)
+[ "${N501_LIST:-0}" -ge 6 ] || fail501 "§501 ③ 用例缺失（-list=${N501_LIST:-0}）"
+OUT501_GO=$(go test -count=1 ./internal/server -run 'TestMaybeHaltOnSettleDiff' 2>&1) || fail501 "§501 ③ Go 行为红：${OUT501_GO}"
+grep_q '^ok' OUT501_GO E || fail501 "§501 ③ 缺 ok 读数：${OUT501_GO}"
+
+CNT501=$((CNT501 + 1))
+OUT501_A=$(python3 scripts/audit_gate_locks.py 501 501 2>&1) || fail501 "§501 ③ 假锁审计红：${OUT501_A}"
+grep_q 'AUDIT_OK' OUT501_A F || fail501 "§501 ③ 缺 AUDIT_OK：${OUT501_A}"
+
+[ "${B501_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §501 §SETTLE-TRI-STATE 锁通过（累计判定点 ${CNT501}）"
+echo ""
+# ── 502. §LIVE-PRUNE-EMPTY-FEED（2027-01-02）──
+echo "==> 502 §LIVE-PRUNE-EMPTY-FEED..."
+B502_FAILED=0
+fail502() {
+	echo "--- FAIL: §502 $*"
+	FAIL=1
+	B502_FAILED=1
+}
+CNT502=0
+
+CNT502=$((CNT502 + 1))
+PY502_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/engine/dispatch_live.go", "if len(buys) == 0 {", 1, exact=True)
+need("internal/engine/dispatch_live.go", "ctl.Evaluate(signalctl.ChannelLive, acct, nil, pol, now)", 1)
+need("internal/engine/dispatch_live.go", "if prune {", 1)
+
+print("S502_STATIC_OK=1" if ok else "S502_STATIC_BAD")
+PY
+) || fail502 "§502 ① 静态契约脚本异常"
+grep_q 'S502_STATIC_OK=1' PY502_STATIC F || fail502 "§502 ① 静态契约失败：${PY502_STATIC}"
+
+CNT502=$((CNT502 + 1))
+OUT502_LIST=$(go test ./internal/engine -list '^TestDispatchLiveEmptyFeed|^TestDispatchLivePruneOnAbsence' 2>&1) || fail502 "§502 ② -list 失败：${OUT502_LIST}"
+N502_LIST=$(printf '%s\n' "$OUT502_LIST" | grep -c '^Test' || true)
+[ "${N502_LIST:-0}" -ge 3 ] || fail502 "§502 ② 用例缺失（-list=${N502_LIST:-0}）"
+OUT502_GO=$(go test -count=1 ./internal/engine -run 'TestDispatchLiveEmptyFeed|TestDispatchLivePruneOnAbsence' 2>&1) || fail502 "§502 ② Go 行为红：${OUT502_GO}"
+grep_q '^ok' OUT502_GO E || fail502 "§502 ② 缺 ok 读数：${OUT502_GO}"
+
+CNT502=$((CNT502 + 1))
+OUT502_LIST=$(go test ./internal/signalctl -list '^TestEvaluateBatchPruneAndAlign' 2>&1) || fail502 "§502 ③ -list 失败：${OUT502_LIST}"
+N502_LIST=$(printf '%s\n' "$OUT502_LIST" | grep -c '^Test' || true)
+[ "${N502_LIST:-0}" -ge 1 ] || fail502 "§502 ③ 用例缺失（-list=${N502_LIST:-0}）"
+OUT502_GO=$(go test -count=1 ./internal/signalctl -run 'TestEvaluateBatchPruneAndAlign' 2>&1) || fail502 "§502 ③ Go 行为红：${OUT502_GO}"
+grep_q '^ok' OUT502_GO E || fail502 "§502 ③ 缺 ok 读数：${OUT502_GO}"
+
+CNT502=$((CNT502 + 1))
+OUT502_A=$(python3 scripts/audit_gate_locks.py 502 502 2>&1) || fail502 "§502 ③ 假锁审计红：${OUT502_A}"
+grep_q 'AUDIT_OK' OUT502_A F || fail502 "§502 ③ 缺 AUDIT_OK：${OUT502_A}"
+
+[ "${B502_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §502 §LIVE-PRUNE-EMPTY-FEED 锁通过（累计判定点 ${CNT502}）"
+echo ""
+# ── 503. §BUY-QUEUE-RESTORE-GUARD（2027-01-02）──
+echo "==> 503 §BUY-QUEUE-RESTORE-GUARD..."
+B503_FAILED=0
+fail503() {
+	echo "--- FAIL: §503 $*"
+	FAIL=1
+	B503_FAILED=1
+}
+CNT503=0
+
+CNT503=$((CNT503 + 1))
+PY503_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/engine/buy_queue_persist.go", "MaxBuyQueueRestoreAgeSec", 1)
+need("internal/engine/buy_queue_persist.go", "cross_day", 1)
+need("internal/engine/buy_queue_persist.go", "too_old", 1)
+need("internal/engine/buy_queue_persist.go", "admission:", 1)
+need("internal/engine/buy_queue_persist.go", "markBuyQueueConsumed", 1)
+need("internal/engine/buy_queue_persist.go", "SnapshotAt", 1)
+need("internal/engine/engine_setup.go", "buyQueuePending", 1)
+need("internal/engine/engine_setup.go", "persistID", 1)
+need("internal/engine/buy_dispatcher.go", "e.markBuyQueueConsumed(t)", 1)
+need("internal/config/config_types.go", "max_buy_queue_restore_age_sec", 1)
+
+print("S503_STATIC_OK=1" if ok else "S503_STATIC_BAD")
+PY
+) || fail503 "§503 ① 静态契约脚本异常"
+grep_q 'S503_STATIC_OK=1' PY503_STATIC F || fail503 "§503 ① 静态契约失败：${PY503_STATIC}"
+
+CNT503=$((CNT503 + 1))
+OUT503_LIST=$(go test ./internal/engine -list '^TestBuyQueue|^TestAsyncDispatcher' 2>&1) || fail503 "§503 ② -list 失败：${OUT503_LIST}"
+N503_LIST=$(printf '%s\n' "$OUT503_LIST" | grep -c '^Test' || true)
+[ "${N503_LIST:-0}" -ge 8 ] || fail503 "§503 ② 用例缺失（-list=${N503_LIST:-0}）"
+OUT503_GO=$(go test -count=1 ./internal/engine -run 'TestBuyQueue|TestAsyncDispatcher' 2>&1) || fail503 "§503 ② Go 行为红：${OUT503_GO}"
+grep_q '^ok' OUT503_GO E || fail503 "§503 ② 缺 ok 读数：${OUT503_GO}"
+
+CNT503=$((CNT503 + 1))
+OUT503_A=$(python3 scripts/audit_gate_locks.py 503 503 2>&1) || fail503 "§503 ③ 假锁审计红：${OUT503_A}"
+grep_q 'AUDIT_OK' OUT503_A F || fail503 "§503 ③ 缺 AUDIT_OK：${OUT503_A}"
+
+[ "${B503_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §503 §BUY-QUEUE-RESTORE-GUARD 锁通过（累计判定点 ${CNT503}）"
+echo ""
+# ── 504. §ORDER-EXEC-WINDOW（2027-01-02）──
+echo "==> 504 §ORDER-EXEC-WINDOW..."
+B504_FAILED=0
+fail504() {
+	echo "--- FAIL: §504 $*"
+	FAIL=1
+	B504_FAILED=1
+}
+CNT504=0
+
+CNT504=$((CNT504 + 1))
+PY504_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/trading/executor.go", "ValidUntil string", 1)
+need("internal/trading/session_guard.go", "func (sw *SessionWindows) NewOrderDeadline", 1)
+need("internal/trading/controller_order.go", "OrderValidUntil", 2)
+need("qmt_gateway/qmt_bridge_strategy.py", "order_window_expired", 1)
+need("qmt_gateway/qmt_bridge_strategy.py", "DEFAULT_NO_NEW_ORDER_WINDOWS", 1)
+need("qmt_gateway/qmt_bridge_strategy.py", "_exec_window_guard_enabled", 1)
+need("qmt_gateway/store.py", "valid_until TEXT DEFAULT ''", 1)
+need("qmt_gateway/gateway.py", "valid_until", 1)
+need("internal/config/carrier_knobs.go", "carrierExecWindowGuardEnabled = false", 1)
+need("cmd/derive_carrier_params/main.go", "exec_window_guard_enabled", 1)
+need("scripts/derive_carrier_params.py", "exec_window_guard_enabled", 1)
+need("qmt_gateway/local_executor_params.json", "exec_window_guard_enabled", 1)
+
+print("S504_STATIC_OK=1" if ok else "S504_STATIC_BAD")
+PY
+) || fail504 "§504 ① 静态契约脚本异常"
+grep_q 'S504_STATIC_OK=1' PY504_STATIC F || fail504 "§504 ① 静态契约失败：${PY504_STATIC}"
+
+CNT504=$((CNT504 + 1))
+OUT504_LIST=$(go test ./internal/trading -list '^TestNewOrderDeadline|^TestPlaceOrderCarriesValidUntil' 2>&1) || fail504 "§504 ② -list 失败：${OUT504_LIST}"
+N504_LIST=$(printf '%s\n' "$OUT504_LIST" | grep -c '^Test' || true)
+[ "${N504_LIST:-0}" -ge 2 ] || fail504 "§504 ② 用例缺失（-list=${N504_LIST:-0}）"
+OUT504_GO=$(go test -count=1 ./internal/trading -run 'TestNewOrderDeadline|TestPlaceOrderCarriesValidUntil' 2>&1) || fail504 "§504 ② Go 行为红：${OUT504_GO}"
+grep_q '^ok' OUT504_GO E || fail504 "§504 ② 缺 ok 读数：${OUT504_GO}"
+
+CNT504=$((CNT504 + 1))
+OUT504_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_exec_window_unknown_20270102.py 2>&1) || fail504 "§504 ③ Python 行为红：${OUT504_PY}"
+grep_q '[0-9]+ passed' OUT504_PY E || fail504 "§504 ③ 缺 passed 读数：${OUT504_PY}"
+
+CNT504=$((CNT504 + 1))
+OUT504_A=$(python3 scripts/audit_gate_locks.py 504 504 2>&1) || fail504 "§504 ③ 假锁审计红：${OUT504_A}"
+grep_q 'AUDIT_OK' OUT504_A F || fail504 "§504 ③ 缺 AUDIT_OK：${OUT504_A}"
+
+[ "${B504_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §504 §ORDER-EXEC-WINDOW 锁通过（累计判定点 ${CNT504}）"
+echo ""
+# ── 505. §INFLIGHT-UNKNOWN-STATE（2027-01-02）──
+echo "==> 505 §INFLIGHT-UNKNOWN-STATE..."
+B505_FAILED=0
+fail505() {
+	echo "--- FAIL: §505 $*"
+	FAIL=1
+	B505_FAILED=1
+}
+CNT505=0
+
+CNT505=$((CNT505 + 1))
+PY505_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("qmt_gateway/gateway.py", "UNRESOLVED_STATUS, \"reason\": reason", 1)
+need("qmt_gateway/gateway.py", "order_window_expired", 1)
+need("qmt_gateway/gateway.py", "\"发送失败\" if _win_expired else \"已废\"", 1)
+need("qmt_gateway/store.py", "new != \"发送失败\" and not new.startswith", 1)
+need("internal/store/real_positions_orders.go", "next != \"发送失败\"", 1)
+need("internal/trading/controller_guard.go", "o.Status != \"待核对\"", 1)
+need("internal/trading/session_guard.go", "\"待核对\"", 1)
+need("internal/store/real_positions_ledger.go", "'部成待撤','待核对'", 3)
+
+print("S505_STATIC_OK=1" if ok else "S505_STATIC_BAD")
+PY
+) || fail505 "§505 ① 静态契约脚本异常"
+grep_q 'S505_STATIC_OK=1' PY505_STATIC F || fail505 "§505 ① 静态契约失败：${PY505_STATIC}"
+
+CNT505=$((CNT505 + 1))
+OUT505_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_exec_window_unknown_20270102.py tests/test_manual_sync.py 2>&1) || fail505 "§505 ② Python 行为红：${OUT505_PY}"
+grep_q '[0-9]+ passed' OUT505_PY E || fail505 "§505 ② 缺 passed 读数：${OUT505_PY}"
+
+CNT505=$((CNT505 + 1))
+OUT505_LIST=$(go test ./internal/store -list '^TestOrderStatusAdvance' 2>&1) || fail505 "§505 ③ -list 失败：${OUT505_LIST}"
+N505_LIST=$(printf '%s\n' "$OUT505_LIST" | grep -c '^Test' || true)
+[ "${N505_LIST:-0}" -ge 1 ] || fail505 "§505 ③ 用例缺失（-list=${N505_LIST:-0}）"
+OUT505_GO=$(go test -count=1 ./internal/store -run 'TestOrderStatusAdvance' 2>&1) || fail505 "§505 ③ Go 行为红：${OUT505_GO}"
+grep_q '^ok' OUT505_GO E || fail505 "§505 ③ 缺 ok 读数：${OUT505_GO}"
+
+CNT505=$((CNT505 + 1))
+OUT505_LIST=$(go test ./internal/trading -list '^TestNewOrderDeadline|^TestPlaceOrderCarriesValidUntil' 2>&1) || fail505 "§505 ④ -list 失败：${OUT505_LIST}"
+N505_LIST=$(printf '%s\n' "$OUT505_LIST" | grep -c '^Test' || true)
+[ "${N505_LIST:-0}" -ge 2 ] || fail505 "§505 ④ 用例缺失（-list=${N505_LIST:-0}）"
+OUT505_GO=$(go test -count=1 ./internal/trading -run 'TestNewOrderDeadline|TestPlaceOrderCarriesValidUntil' 2>&1) || fail505 "§505 ④ Go 行为红：${OUT505_GO}"
+grep_q '^ok' OUT505_GO E || fail505 "§505 ④ 缺 ok 读数：${OUT505_GO}"
+
+CNT505=$((CNT505 + 1))
+OUT505_A=$(python3 scripts/audit_gate_locks.py 505 505 2>&1) || fail505 "§505 ③ 假锁审计红：${OUT505_A}"
+grep_q 'AUDIT_OK' OUT505_A F || fail505 "§505 ③ 缺 AUDIT_OK：${OUT505_A}"
+
+[ "${B505_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §505 §INFLIGHT-UNKNOWN-STATE 锁通过（累计判定点 ${CNT505}）"
+echo ""
+# ── 506. §BRIDGE-SIDE-QUARANTINE（2027-01-02）──
+echo "==> 506 §BRIDGE-SIDE-QUARANTINE..."
+B506_FAILED=0
+fail506() {
+	echo "--- FAIL: §506 $*"
+	FAIL=1
+	B506_FAILED=1
+}
+CNT506=0
+
+CNT506=$((CNT506 + 1))
+PY506_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("qmt_gateway/qmt_bridge_strategy.py", "return None, desc, False", 1)
+need("qmt_gateway/qmt_bridge_strategy.py", "side_known", 4)
+need("qmt_gateway/gateway.py", "_mknown = bool(req.get(\"side_known\", False))", 1)
+need("qmt_gateway/tests/test_manual_sync.py", "TestSideQuarantineGateway", 1)
+
+print("S506_STATIC_OK=1" if ok else "S506_STATIC_BAD")
+PY
+) || fail506 "§506 ① 静态契约脚本异常"
+grep_q 'S506_STATIC_OK=1' PY506_STATIC F || fail506 "§506 ① 静态契约失败：${PY506_STATIC}"
+
+CNT506=$((CNT506 + 1))
+OUT506_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_manual_sync.py tests/test_file_bridge.py 2>&1) || fail506 "§506 ② Python 行为红：${OUT506_PY}"
+grep_q '[0-9]+ passed' OUT506_PY E || fail506 "§506 ② 缺 passed 读数：${OUT506_PY}"
+
+CNT506=$((CNT506 + 1))
+OUT506_A=$(python3 scripts/audit_gate_locks.py 506 506 2>&1) || fail506 "§506 ③ 假锁审计红：${OUT506_A}"
+grep_q 'AUDIT_OK' OUT506_A F || fail506 "§506 ③ 缺 AUDIT_OK：${OUT506_A}"
+
+[ "${B506_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §506 §BRIDGE-SIDE-QUARANTINE 锁通过（累计判定点 ${CNT506}）"
+echo ""
+# ── 507. §DAY-LOSS-UNPROVEN（2027-01-02）──
+echo "==> 507 §DAY-LOSS-UNPROVEN..."
+B507_FAILED=0
+fail507() {
+	echo "--- FAIL: §507 $*"
+	FAIL=1
+	B507_FAILED=1
+}
+CNT507=0
+
+CNT507=$((CNT507 + 1))
+PY507_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("qmt_gateway/qmt_internal_strategy.py", "side_known = side in", 1)
+need("qmt_gateway/qmt_internal_strategy.py", "day_loss_unproven", 1)
+need("qmt_gateway/qmt_internal_strategy.py", "not row.get(\"side_known\")", 1)
+
+print("S507_STATIC_OK=1" if ok else "S507_STATIC_BAD")
+PY
+) || fail507 "§507 ① 静态契约脚本异常"
+grep_q 'S507_STATIC_OK=1' PY507_STATIC F || fail507 "§507 ① 静态契约失败：${PY507_STATIC}"
+
+CNT507=$((CNT507 + 1))
+OUT507_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_day_loss_unproven_20270102.py 2>&1) || fail507 "§507 ② Python 行为红：${OUT507_PY}"
+grep_q '[0-9]+ passed' OUT507_PY E || fail507 "§507 ② 缺 passed 读数：${OUT507_PY}"
+
+CNT507=$((CNT507 + 1))
+OUT507_A=$(python3 scripts/audit_gate_locks.py 507 507 2>&1) || fail507 "§507 ③ 假锁审计红：${OUT507_A}"
+grep_q 'AUDIT_OK' OUT507_A F || fail507 "§507 ③ 缺 AUDIT_OK：${OUT507_A}"
+
+[ "${B507_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §507 §DAY-LOSS-UNPROVEN 锁通过（累计判定点 ${CNT507}）"
+echo ""
+# ── 508. §MANUAL-NEGATIVE-400（2027-01-02）──
+echo "==> 508 §MANUAL-NEGATIVE-400..."
+B508_FAILED=0
+fail508() {
+	echo "--- FAIL: §508 $*"
+	FAIL=1
+	B508_FAILED=1
+}
+CNT508=0
+
+CNT508=$((CNT508 + 1))
+PY508_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/server/handlers_fix_action.go", "invalid manual qty", 1)
+need("internal/server/handlers_fix_action.go", "invalid manual price", 1)
+ls = lines_of("internal/server/handlers_fix_action.go")
+if ls:
+    qty_neg = next((i for i, l in enumerate(ls) if "if req.Qty < 0" in l), -1)
+    qty_def = next((i for i, l in enumerate(ls) if "if qty == 0 {" in l), -1)
+    if not (0 <= qty_neg < qty_def):
+        print("ORDER", qty_neg, qty_def); ok = False
+need("internal/server/uat_f1_action_test.go", "TestActionNegativeQtyPrice400", 1)
+
+print("S508_STATIC_OK=1" if ok else "S508_STATIC_BAD")
+PY
+) || fail508 "§508 ① 静态契约脚本异常"
+grep_q 'S508_STATIC_OK=1' PY508_STATIC F || fail508 "§508 ① 静态契约失败：${PY508_STATIC}"
+
+CNT508=$((CNT508 + 1))
+OUT508_LIST=$(go test ./internal/server -list '^TestAction' 2>&1) || fail508 "§508 ② -list 失败：${OUT508_LIST}"
+N508_LIST=$(printf '%s\n' "$OUT508_LIST" | grep -c '^Test' || true)
+[ "${N508_LIST:-0}" -ge 5 ] || fail508 "§508 ② 用例缺失（-list=${N508_LIST:-0}）"
+OUT508_GO=$(go test -count=1 ./internal/server -run 'TestAction' 2>&1) || fail508 "§508 ② Go 行为红：${OUT508_GO}"
+grep_q '^ok' OUT508_GO E || fail508 "§508 ② 缺 ok 读数：${OUT508_GO}"
+
+CNT508=$((CNT508 + 1))
+OUT508_A=$(python3 scripts/audit_gate_locks.py 508 508 2>&1) || fail508 "§508 ③ 假锁审计红：${OUT508_A}"
+grep_q 'AUDIT_OK' OUT508_A F || fail508 "§508 ③ 缺 AUDIT_OK：${OUT508_A}"
+
+[ "${B508_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §508 §MANUAL-NEGATIVE-400 锁通过（累计判定点 ${CNT508}）"
+echo ""
+# ── 509. §CARRIER-MANIFEST-CAS（2027-01-02）──
+echo "==> 509 §CARRIER-MANIFEST-CAS..."
+B509_FAILED=0
+fail509() {
+	echo "--- FAIL: §509 $*"
+	FAIL=1
+	B509_FAILED=1
+}
+CNT509=0
+
+CNT509=$((CNT509 + 1))
+PY509_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("scripts/carrier_hot_reload_gz.py", "def publish_manifest_merged", 1)
+need("scripts/carrier_hot_reload_gz.py", "def _manifest_write_merged_locked", 1)
+need("scripts/carrier_hot_reload_gz.py", "fcntl.flock(plock.fileno(), fcntl.LOCK_EX)", 2)
+need("scripts/carrier_manifest_merged.py", "from carrier_hot_reload_gz import publish_manifest_merged", 1)
+need("scripts/publish_carrier.sh", "carrier_manifest_merged.py", 1)
+need("scripts/publish_carrier.sh", "strategy_sha256", 0, exact=True)
+need("scripts/publish_carrier.sh", "\"request_state\": \"pending\"", 0, exact=True)
+need("internal/server/carrier.go", "lockCarrierPublish", 2)
+need("internal/server/carrier.go", "syscall.Flock", 2)
+need("deploy/gz-ubuntu/rsync_carrier_build.sh", "carrier_manifest_merged.py", 1)
+
+print("S509_STATIC_OK=1" if ok else "S509_STATIC_BAD")
+PY
+) || fail509 "§509 ① 静态契约脚本异常"
+grep_q 'S509_STATIC_OK=1' PY509_STATIC F || fail509 "§509 ① 静态契约失败：${PY509_STATIC}"
+
+CNT509=$((CNT509 + 1))
+OUT509_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_carrier_manifest_merged_20270102.py 2>&1) || fail509 "§509 ② Python 行为红：${OUT509_PY}"
+grep_q '[0-9]+ passed' OUT509_PY E || fail509 "§509 ② 缺 passed 读数：${OUT509_PY}"
+
+CNT509=$((CNT509 + 1))
+OUT509_LIST=$(go test ./internal/server -list '^TestCarrierAck' 2>&1) || fail509 "§509 ③ -list 失败：${OUT509_LIST}"
+N509_LIST=$(printf '%s\n' "$OUT509_LIST" | grep -c '^Test' || true)
+[ "${N509_LIST:-0}" -ge 4 ] || fail509 "§509 ③ 用例缺失（-list=${N509_LIST:-0}）"
+OUT509_GO=$(go test -count=1 ./internal/server -run 'TestCarrierAck' 2>&1) || fail509 "§509 ③ Go 行为红：${OUT509_GO}"
+grep_q '^ok' OUT509_GO E || fail509 "§509 ③ 缺 ok 读数：${OUT509_GO}"
+
+CNT509=$((CNT509 + 1))
+OUT509_A=$(python3 scripts/audit_gate_locks.py 509 509 2>&1) || fail509 "§509 ③ 假锁审计红：${OUT509_A}"
+grep_q 'AUDIT_OK' OUT509_A F || fail509 "§509 ③ 缺 AUDIT_OK：${OUT509_A}"
+
+[ "${B509_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §509 §CARRIER-MANIFEST-CAS 锁通过（累计判定点 ${CNT509}）"
+echo ""
+# ── 510. §UPLINK-NONFINITE-QUARANTINE（2027-01-02）──
+echo "==> 510 §UPLINK-NONFINITE-QUARANTINE..."
+B510_FAILED=0
+fail510() {
+	echo "--- FAIL: §510 $*"
+	FAIL=1
+	B510_FAILED=1
+}
+CNT510=0
+
+CNT510=$((CNT510 + 1))
+PY510_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("qmt_gateway/report_uplink.py", "quarantined", 4)
+need("qmt_gateway/report_uplink.py", "math.isfinite", 2)
+need("qmt_gateway/report_uplink.py", "def _nonfinite", 1)
+
+print("S510_STATIC_OK=1" if ok else "S510_STATIC_BAD")
+PY
+) || fail510 "§510 ① 静态契约脚本异常"
+grep_q 'S510_STATIC_OK=1' PY510_STATIC F || fail510 "§510 ① 静态契约失败：${PY510_STATIC}"
+
+CNT510=$((CNT510 + 1))
+OUT510_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_report_uplink_nonfinite_20270102.py tests/test_report_uplink.py 2>&1) || fail510 "§510 ② Python 行为红：${OUT510_PY}"
+grep_q '[0-9]+ passed' OUT510_PY E || fail510 "§510 ② 缺 passed 读数：${OUT510_PY}"
+
+CNT510=$((CNT510 + 1))
+OUT510_A=$(python3 scripts/audit_gate_locks.py 510 510 2>&1) || fail510 "§510 ③ 假锁审计红：${OUT510_A}"
+grep_q 'AUDIT_OK' OUT510_A F || fail510 "§510 ③ 缺 AUDIT_OK：${OUT510_A}"
+
+[ "${B510_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §510 §UPLINK-NONFINITE-QUARANTINE 锁通过（累计判定点 ${CNT510}）"
+echo ""
+# ── 511. §WATCHDOG-LISTENER-IDENTITY（2027-01-02）──
+echo "==> 511 §WATCHDOG-LISTENER-IDENTITY..."
+B511_FAILED=0
+fail511() {
+	echo "--- FAIL: §511 $*"
+	FAIL=1
+	B511_FAILED=1
+}
+CNT511=0
+
+CNT511=$((CNT511 + 1))
+PY511_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("deploy/qmt-friend/watchdog.ps1", "listener_identity_mismatch", 1, exact=True)
+need("deploy/qmt-friend/watchdog.ps1", "listener_identity_unknown", 1)
+need("deploy/qmt-friend/watchdog.ps1", "/health", 1)
+need("deploy/qmt-friend/watchdog.ps1", 'Anchor "already" "port_listening"', 0, exact=True)
+need("deploy/qmt-friend/start_gateway.ps1", "listener_identity_mismatch", 1)
+need("deploy/qmt-friend/start_gateway.ps1", "/health", 1)
+need("qmt_gateway/tests/test_box_tasks_20261123.py", "test_watchdog_listener_identity_judge_order", 1)
+
+print("S511_STATIC_OK=1" if ok else "S511_STATIC_BAD")
+PY
+) || fail511 "§511 ① 静态契约脚本异常"
+grep_q 'S511_STATIC_OK=1' PY511_STATIC F || fail511 "§511 ① 静态契约失败：${PY511_STATIC}"
+
+CNT511=$((CNT511 + 1))
+OUT511_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_box_tasks_20261123.py 2>&1) || fail511 "§511 ② Python 行为红：${OUT511_PY}"
+grep_q '[0-9]+ passed' OUT511_PY E || fail511 "§511 ② 缺 passed 读数：${OUT511_PY}"
+
+CNT511=$((CNT511 + 1))
+OUT511_A=$(python3 scripts/audit_gate_locks.py 511 511 2>&1) || fail511 "§511 ③ 假锁审计红：${OUT511_A}"
+grep_q 'AUDIT_OK' OUT511_A F || fail511 "§511 ③ 缺 AUDIT_OK：${OUT511_A}"
+
+[ "${B511_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §511 §WATCHDOG-LISTENER-IDENTITY 锁通过（累计判定点 ${CNT511}）"
+echo ""
+# ── 512. §DATALOAD-CAL-GUARD（2027-01-02）──
+echo "==> 512 §DATALOAD-CAL-GUARD..."
+B512_FAILED=0
+fail512() {
+	echo "--- FAIL: §512 $*"
+	FAIL=1
+	B512_FAILED=1
+}
+CNT512=0
+
+CNT512=$((CNT512 + 1))
+PY512_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("cmd/dataload/baostock.go", "func clampEndToLastClosedDayAt", 1)
+need("cmd/dataload/baostock.go", "func hasTradingDayBetween", 1)
+need("cmd/dataload/baostock.go", "SyncTradeCalClosedDays", 1)
+need("cmd/dataload/baostock.go", "SetClosedDaysSupplement", 1)
+need("cmd/dataload/baostock.go", "for !data.IsTradingDay(yest)", 1, exact=True)
+need("internal/store/trade_cal_runtime.go", "func SyncTradeCalClosedDays", 1)
+need("internal/store/trade_cal_runtime.go", "func ClosedDaysFromTradeCal", 1)
+need("cmd/pydata/server.py", "sina_open_only", 1)
+need("scripts/dataload_keepalive.py", "INSERT OR IGNORE INTO trade_cal", 2)
+
+print("S512_STATIC_OK=1" if ok else "S512_STATIC_BAD")
+PY
+) || fail512 "§512 ① 静态契约脚本异常"
+grep_q 'S512_STATIC_OK=1' PY512_STATIC F || fail512 "§512 ① 静态契约失败：${PY512_STATIC}"
+
+CNT512=$((CNT512 + 1))
+OUT512_LIST=$(go test ./cmd/dataload -list '^TestClampEndToLastClosedDayAt|^TestHasTradingDayBetween|^TestBSLoadStockTablesNoTradingDay' 2>&1) || fail512 "§512 ② -list 失败：${OUT512_LIST}"
+N512_LIST=$(printf '%s\n' "$OUT512_LIST" | grep -c '^Test' || true)
+[ "${N512_LIST:-0}" -ge 3 ] || fail512 "§512 ② 用例缺失（-list=${N512_LIST:-0}）"
+OUT512_GO=$(go test -count=1 ./cmd/dataload -run 'TestClampEndToLastClosedDayAt|TestHasTradingDayBetween|TestBSLoadStockTablesNoTradingDay' 2>&1) || fail512 "§512 ② Go 行为红：${OUT512_GO}"
+grep_q '^ok' OUT512_GO E || fail512 "§512 ② 缺 ok 读数：${OUT512_GO}"
+
+CNT512=$((CNT512 + 1))
+OUT512_LIST=$(go test ./internal/store -list '^TestSyncTradeCalClosedDays|^TestClosedDaysFromTradeCal' 2>&1) || fail512 "§512 ③ -list 失败：${OUT512_LIST}"
+N512_LIST=$(printf '%s\n' "$OUT512_LIST" | grep -c '^Test' || true)
+[ "${N512_LIST:-0}" -ge 3 ] || fail512 "§512 ③ 用例缺失（-list=${N512_LIST:-0}）"
+OUT512_GO=$(go test -count=1 ./internal/store -run 'TestSyncTradeCalClosedDays|TestClosedDaysFromTradeCal' 2>&1) || fail512 "§512 ③ Go 行为红：${OUT512_GO}"
+grep_q '^ok' OUT512_GO E || fail512 "§512 ③ 缺 ok 读数：${OUT512_GO}"
+
+CNT512=$((CNT512 + 1))
+OUT512_A=$(python3 scripts/audit_gate_locks.py 512 512 2>&1) || fail512 "§512 ③ 假锁审计红：${OUT512_A}"
+grep_q 'AUDIT_OK' OUT512_A F || fail512 "§512 ③ 缺 AUDIT_OK：${OUT512_A}"
+
+[ "${B512_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §512 §DATALOAD-CAL-GUARD 锁通过（累计判定点 ${CNT512}）"
+echo ""
+# ── 513. §RUNTIME-CAL-TRADECAL（2027-01-02）──
+echo "==> 513 §RUNTIME-CAL-TRADECAL..."
+B513_FAILED=0
+fail513() {
+	echo "--- FAIL: §513 $*"
+	FAIL=1
+	B513_FAILED=1
+}
+CNT513=0
+
+CNT513=$((CNT513 + 1))
+PY513_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/data/trade_calendar.go", "func SetClosedDaysSupplement", 1)
+need("internal/data/trade_calendar.go", "func TradingCalendarSource", 1)
+need("internal/data/trade_calendar.go", "effMax := calEffectiveMax()", 1)
+need("internal/data/trade_calendar.go", "calWindow = \"\"", 1)
+need("cmd/quant/main.go", "injectTradeCalCalendar(researchDB)", 1)
+need("internal/scheduler/trade_cal_inject.go", "func (s *Scheduler) maybeLoadTradeCal", 1)
+need("internal/scheduler/scheduler.go", "s.maybeLoadTradeCal(cfg)", 1)
+need("internal/scheduler/trade_cal_inject.go", "store.ClosedDaysFromTradeCal", 1)
+
+print("S513_STATIC_OK=1" if ok else "S513_STATIC_BAD")
+PY
+) || fail513 "§513 ① 静态契约脚本异常"
+grep_q 'S513_STATIC_OK=1' PY513_STATIC F || fail513 "§513 ① 静态契约失败：${PY513_STATIC}"
+
+CNT513=$((CNT513 + 1))
+OUT513_LIST=$(go test ./internal/data -list '^TestTradingCalendarMerge2027' 2>&1) || fail513 "§513 ② -list 失败：${OUT513_LIST}"
+N513_LIST=$(printf '%s\n' "$OUT513_LIST" | grep -c '^Test' || true)
+[ "${N513_LIST:-0}" -ge 1 ] || fail513 "§513 ② 用例缺失（-list=${N513_LIST:-0}）"
+OUT513_GO=$(go test -count=1 ./internal/data -run 'TestTradingCalendarMerge2027' 2>&1) || fail513 "§513 ② Go 行为红：${OUT513_GO}"
+grep_q '^ok' OUT513_GO E || fail513 "§513 ② 缺 ok 读数：${OUT513_GO}"
+
+CNT513=$((CNT513 + 1))
+OUT513_LIST=$(go test ./internal/store -list '^TestSyncTradeCalClosedDays|^TestClosedDaysFromTradeCal' 2>&1) || fail513 "§513 ③ -list 失败：${OUT513_LIST}"
+N513_LIST=$(printf '%s\n' "$OUT513_LIST" | grep -c '^Test' || true)
+[ "${N513_LIST:-0}" -ge 3 ] || fail513 "§513 ③ 用例缺失（-list=${N513_LIST:-0}）"
+OUT513_GO=$(go test -count=1 ./internal/store -run 'TestSyncTradeCalClosedDays|TestClosedDaysFromTradeCal' 2>&1) || fail513 "§513 ③ Go 行为红：${OUT513_GO}"
+grep_q '^ok' OUT513_GO E || fail513 "§513 ③ 缺 ok 读数：${OUT513_GO}"
+
+CNT513=$((CNT513 + 1))
+OUT513_A=$(python3 scripts/audit_gate_locks.py 513 513 2>&1) || fail513 "§513 ③ 假锁审计红：${OUT513_A}"
+grep_q 'AUDIT_OK' OUT513_A F || fail513 "§513 ③ 缺 AUDIT_OK：${OUT513_A}"
+
+[ "${B513_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §513 §RUNTIME-CAL-TRADECAL 锁通过（累计判定点 ${CNT513}）"
+echo ""
+# ── 516. §QUEUE-REASON-UI（2027-01-02）──
+echo "==> 516 §QUEUE-REASON-UI..."
+B516_FAILED=0
+fail516() {
+	echo "--- FAIL: §516 $*"
+	FAIL=1
+	B516_FAILED=1
+}
+CNT516=0
+
+CNT516=$((CNT516 + 1))
+PY516_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def lines_of(path):
+    p = Path(path)
+    if not p.is_file():
+        print("MISSING", path); return None
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("//") and not l.strip().startswith("#")]
+def need(path, tok, want, exact=False):
+    global ok
+    ls = lines_of(path)
+    if ls is None:
+        ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+need("internal/server/research.go", "func readSchedulerSnapshot", 1)
+need("internal/server/library.go", "scheduler_stale", 1)
+need("internal/server/library.go", "func parseBusyTask", 1)
+need("web/src/utils/backtestJobDisplay.js", "export function queueHintText", 1)
+need("web/src/utils/backtestJobDisplay.js", "export function taskTypeLabel", 1)
+need("web/src/pages/Research.jsx", "queueHint(row)", 1)
+need("web/src/pages/Research.jsx", "bt-queue-hint", 1)
+need("web/src/pages/ResearchPanels.jsx", "bt-queue-banner", 1)
+
+print("S516_STATIC_OK=1" if ok else "S516_STATIC_BAD")
+PY
+) || fail516 "§516 ① 静态契约脚本异常"
+grep_q 'S516_STATIC_OK=1' PY516_STATIC F || fail516 "§516 ① 静态契约失败：${PY516_STATIC}"
+
+CNT516=$((CNT516 + 1))
+OUT516_LIST=$(go test ./internal/server -list '^TestBacktestListIncludesSchedulerReason|^TestBacktestListSchedulerMissingAndStale' 2>&1) || fail516 "§516 ② -list 失败：${OUT516_LIST}"
+N516_LIST=$(printf '%s\n' "$OUT516_LIST" | grep -c '^Test' || true)
+[ "${N516_LIST:-0}" -ge 2 ] || fail516 "§516 ② 用例缺失（-list=${N516_LIST:-0}）"
+OUT516_GO=$(go test -count=1 ./internal/server -run 'TestBacktestListIncludesSchedulerReason|TestBacktestListSchedulerMissingAndStale' 2>&1) || fail516 "§516 ② Go 行为红：${OUT516_GO}"
+grep_q '^ok' OUT516_GO E || fail516 "§516 ② 缺 ok 读数：${OUT516_GO}"
+
+CNT516=$((CNT516 + 1))
+OUT516_WEB=$(cd web && npx vitest run src/__tests__/research_queue_hint_20270102.test.jsx src/__tests__/research_backtest_queue_label.test.jsx 2>&1) || fail516 "§516 ③ 前端行为红：${OUT516_WEB}"
+grep_q 'passed' OUT516_WEB E || fail516 "§516 ③ 缺 passed 读数：${OUT516_WEB}"
+
+CNT516=$((CNT516 + 1))
+OUT516_A=$(python3 scripts/audit_gate_locks.py 516 516 2>&1) || fail516 "§516 ③ 假锁审计红：${OUT516_A}"
+grep_q 'AUDIT_OK' OUT516_A F || fail516 "§516 ③ 缺 AUDIT_OK：${OUT516_A}"
+
+[ "${B516_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §516 §QUEUE-REASON-UI 锁通过（累计判定点 ${CNT516}）"
 echo ""
 echo "==> 全部通过"
 echo ""

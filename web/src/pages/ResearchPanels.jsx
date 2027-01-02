@@ -1,6 +1,7 @@
 // ── 自动研究页面渲染片段（自 Research.jsx 拆出；保持 data-testid 与业务语义不变） ──
 import React from 'react'
 import { Button, Checkbox, Select, Tag } from 'tdesign-react'
+import { queueHintText, taskTypeLabel } from '../utils/backtestJobDisplay.js'
 import { CURRENT_ADJ_BASELINE, candidateEvidence, fmtExcess, signColor } from './ResearchHelpers.jsx'
 import {
   AUTO_DECISION_OPTIONS, B4_SIGN_OPTIONS, KIND_OPTIONS, EMPTY_CANDIDATE_FILTERS,
@@ -1400,3 +1401,27 @@ export function renderSectorQuadrant(p) {
       </div>
     )
   }
+
+// §516 §QUEUE-REASON-UI：回测任务表上方排队提示条（存在 queued/running 且调度器 busy 时显示）。
+// 不画 0%、未知不当空闲：scheduler 缺失/陈旧时回退静态文案；非回测占槽高亮。
+export function BacktestQueueBanner({ jobs, sched }) {
+  const list = jobs || []
+  const active = list.filter((j) => j.status === 'queued' || j.status === 'running')
+  if (!active.length) return null
+  const st = sched || {}
+  const scheduler = st.scheduler || null
+  if (!scheduler || !scheduler.busy) return null
+  const busy = st.busy || null
+  const reason = String(scheduler.reason || '').trim()
+  const highlight = !!(busy && !busy.is_backtest)
+  const text = queueHintText(active[0], scheduler, !!st.stale, busy)
+  return (
+    <div data-testid="bt-queue-banner"
+      style={{ marginBottom: 8, padding: '6px 10px', borderRadius: 6, fontSize: 12,
+        background: highlight ? 'var(--app-warn-bg, #fff7e6)' : 'var(--app-fill, #f5f5f5)',
+        color: highlight ? '#ad6800' : 'var(--app-muted)' }}>
+      {text}
+      {busy && !busy.is_backtest && reason ? `（占槽：${taskTypeLabel(busy.type || '')}）` : ''}
+    </div>
+  )
+}

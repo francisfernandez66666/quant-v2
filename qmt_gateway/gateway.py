@@ -201,6 +201,8 @@ DEFAULT_CONFIG = {
 CONTRACT_CONSUMED_FIELDS = {
     "signal_id", "code", "side", "price_type", "price", "qty",
     "amount", "created_at", "strategy_type", "strategy",
+    # §504 §ORDER-EXEC-WINDOW（2027-01-02）：执行窗口截止时刻随派发行透传，桥执行前重验。
+    "valid_until",
 }
 CONTRACT_IGNORED_FIELDS = {
     "name", "strategy_id", "staleness_ms", "prev_close", "current_price",
@@ -871,6 +873,7 @@ class Gateway:
             "side": p.get("side"), "price_type": p.get("price_type"),
             "price": p.get("price"), "qty": p.get("qty"),
             "order_id": p.get("order_id"),
+            "valid_until": p.get("valid_until", ""),
         }
 
     def _file_bridge_reconcile_cmds(self, cmd_path, inflight):
@@ -1114,14 +1117,16 @@ class Gateway:
             if r.get("kind") == "order" and r.get("signal_id"):
                 ts = _now_cn()  # §TZ
                 try:
+                    # §505 §INFLIGHT-UNKNOWN-STATE: reaped rows become the unknown 「待核对」
+                    # state (in-flight budget, never retryable), NOT the terminal 「已废」.
                     self.handler.on_order({
                         "order_id": r.get("order_id") or r.get("seq"), "signal_id": r.get("signal_id"),
-                        "code": r.get("code"), "side": r.get("side"), "status": "已废", "reason": reason,
+                        "code": r.get("code"), "side": r.get("side"), "status": UNRESOLVED_STATUS, "reason": reason,
                         "price": float(r.get("price", 0) or 0), "qty": int(r.get("qty", 0) or 0),
                         "created_at": r.get("created_at") or ts, "at": ts,
                     })
                 except Exception:  # noqa: BLE001 — 回写失败已有 dispatch 判废留痕，不阻断其余收割
-                    log.exception("[gateway] §M16 收割回写已废失败 seq=%s", r.get("seq"))
+                    log.exception("[gateway] §M16 收割回写待核对失败 seq=%s", r.get("seq"))
         return len(rows)
 
     def _sweep_stale_pending(self, where=""):
@@ -2209,9 +2214,11 @@ class Gateway:
                 "created_at": row.get("created_at") or ts, "at": ts,
             })
         else:
+            # §504: bridge-side execution-window refusal is a retryable 发送失败, not terminal 已废.
+            _win_expired = str(err or "").startswith("order_window_expired")
             self.handler.on_order({
                 "order_id": seq, "signal_id": signal_id, "code": row.get("code"),
-                "side": row.get("side"), "status": "已废", "reason": err,
+                "side": row.get("side"), "status": ("发送失败" if _win_expired else "已废"), "reason": err,
                 "price": float(row.get("price", 0) or 0), "qty": int(row.get("qty", 0) or 0),
                 "created_at": row.get("created_at") or ts, "at": ts,
             })
@@ -2388,7 +2395,10 @@ class Gateway:
             _msnap = (self._orders_snap.get("by_id") or {}).get(_moid) or {}
             _minferred = str(req.get("side", "") or "")
             _mside = str(_msnap.get("side", "") or "")
-            if (_moid and _minferred in ("买入", "卖出") and _mside == _minferred):
+            # §506 §BRIDGE-SIDE-QUARANTINE: both legs must carry side_known=True; a
+            # fallback-derived side on either leg can no longer vouch for the other.
+            _mknown = bool(req.get("side_known", False)) and bool(_msnap.get("side_known", False))
+            if (_moid and _mknown and _minferred in ("买入", "卖出") and _mside == _minferred):
                 _manual_vouched = True
                 req["signal_id"] = "ext:" + _moid
                 if not req.get("code"):
@@ -2706,6 +2716,9 @@ class Gateway:
         """
         # 下单主流程：参数校验 → 幂等占位 → 真实下单 → 回填
         req = body or {}
+        # §504 §ORDER-EXEC-WINDOW：valid_until 原样随 req 进派发行（store 落列、桥执行前重验）。
+        if "valid_until" in req and not isinstance(req.get("valid_until"), str):
+            req["valid_until"] = str(req.get("valid_until") or "")
         out = {}
         err = self._validate_order_request(req, out)
         if err is not None:

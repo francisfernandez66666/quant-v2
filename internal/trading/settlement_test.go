@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"quant-trading-v2/internal/config"
+	"quant-trading-v2/internal/metrics"
 	"quant-trading-v2/internal/store"
 )
 
@@ -193,13 +194,13 @@ func TestSettleDisconnected(t *testing.T) {
 	}
 }
 
-// TestSettleNormalizeSide §WS-B：方向归一化（BUY/b/买 → 买入；未知 → 忽略）。
+// TestSettleNormalizeSide §WS-B：方向归一化（BUY/b/买 → 买入；未知返回空串，由对账侧显式计数而非静默忽略）。
 func TestSettleNormalizeSide(t *testing.T) {
 	if normalizeSide("BUY") != "买入" || normalizeSide("卖") != "卖出" {
 		t.Fatalf("归一化异常")
 	}
 	if normalizeSide("unknown") != "" {
-		t.Fatalf("未知方向应忽略")
+		t.Fatalf("未知方向应返回空串（对账侧计数进 UnknownSideCount）")
 	}
 }
 
@@ -265,5 +266,139 @@ func TestSettleSyncFillsNoDoubleCount(t *testing.T) {
 	p, err := db.RealPositionByCodeForUser("u_st", "600519.SH")
 	if err != nil || p.Qty != 100 {
 		t.Fatalf("重放回报后持仓必须仍为 100（不双倍累加）, got %+v err=%v", p, err)
+	}
+}
+
+// TestSettleUnknownSideExplicit §501：未知方向行显式计数+采样，不进 Missing/Extra/Mismatch，
+// 也不计入 BrokerFeeTotal；不再静默跳过。
+func TestSettleUnknownSideExplicit(t *testing.T) {
+	db := testDB(t)
+	cfg := configDefault()
+	cfg.Enabled = true
+	if err := db.ApplyRealFill(store.RealFill{OrderID: "GW-K1", Code: "600000.SH", Side: "买入",
+		Price: 10, Qty: 100, Amount: 1000, TradedAt: "2026-09-08 09:35:00",
+		SignalID: "SIG-K1", UserID: "u_st", Fee: 1}); err != nil {
+		t.Fatalf("local fill: %v", err)
+	}
+	src := &settleExecutor{src: &mockSettle{resp: &SettlementResponse{
+		Date: "2026-09-08", Connected: true,
+		Trades: []SettlementTrade{
+			{OrderID: "GW-K1", TsCode: "600000.SH", Side: "买入", Price: 10, Qty: 100, Fee: 1},
+			{OrderID: "GW-K2", TsCode: "000001.SZ", Side: "sideways", Price: 12, Qty: 200, Fee: 9.99},
+		},
+	}}}
+	ctrl := newPinnedController(src, db, "u_st", cfg, nil)
+	diff, _, err := ctrl.SettleDay("2026-09-08", SettleModeReportOnly)
+	if err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if diff.UnknownSideCount != 1 || len(diff.UnknownSideSamples) != 1 {
+		t.Fatalf("未知方向应计数 1 并采样 1 条, got count=%d samples=%v", diff.UnknownSideCount, diff.UnknownSideSamples)
+	}
+	if diff.UnknownSideSamples[0] != "000001.SZ|200|sideways" {
+		t.Fatalf("样本应为 code|qty|raw_side, got %q", diff.UnknownSideSamples[0])
+	}
+	if len(diff.MissingInLocal)+len(diff.ExtraInLocal)+len(diff.Mismatch) != 0 {
+		t.Fatalf("未知方向行不得进差异集合: missing=%v extra=%v mismatch=%v",
+			diff.MissingInLocal, diff.ExtraInLocal, diff.Mismatch)
+	}
+	if diff.BrokerFeeTotal != 1 {
+		t.Fatalf("未知方向行费用不得计入 BrokerFeeTotal, got %.2f", diff.BrokerFeeTotal)
+	}
+}
+
+// TestSettleSyncFillsSkipsOnUnknownSide §501：存在未知方向行时 sync_fills 不补账（skip_reason 留痕）。
+func TestSettleSyncFillsSkipsOnUnknownSide(t *testing.T) {
+	db := testDB(t)
+	cfg := configDefault()
+	cfg.Enabled = true
+	src := &settleExecutor{src: &mockSettle{resp: &SettlementResponse{
+		Date: "2026-09-08", Connected: true,
+		Trades: []SettlementTrade{
+			{OrderID: "GW-U1", TsCode: "000001.SZ", Side: "mystery", Price: 12, Qty: 200, Fee: 3},
+			{OrderID: "GW-U2", TsCode: "600519.SH", Side: "买入", Price: 100, Qty: 100, Fee: 5},
+		},
+	}}}
+	ctrl := newPinnedController(src, db, "u_st", cfg, nil)
+	diff, _, err := ctrl.SettleDay("2026-09-08", SettleModeSyncFills)
+	if err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if diff.UnknownSideCount != 1 {
+		t.Fatalf("应计未知方向 1 条, got %d", diff.UnknownSideCount)
+	}
+	if len(diff.MissingInLocal) != 1 {
+		t.Fatalf("差异仍应报告 1 条缺失, got %v", diff.MissingInLocal)
+	}
+	if p, _ := db.RealPositionByCodeForUser("u_st", "600519.SH"); p.Qty != 0 {
+		t.Fatalf("未知方向存在时不得自动补账, got qty=%d", p.Qty)
+	}
+}
+
+// TestSettleCashPresence §501：双 presence 才比较（有效 0 参与差额）；缺失置 CashChecked=false+原因。
+func TestSettleCashPresence(t *testing.T) {
+	// 本地 0 且券商 0：CashChecked=true 且 CashDiff=0
+	db := testDB(t)
+	cfg := configDefault()
+	cfg.Enabled = true
+	if err := db.UpsertRealAccount(store.RealAccount{UserID: "u_st", AvailableCash: 0, UpdatedAt: "2026-09-08 15:00:00"}); err != nil {
+		t.Fatalf("upsert account: %v", err)
+	}
+	src := &settleExecutor{src: &mockSettle{resp: &SettlementResponse{Date: "2026-09-08", Connected: true,
+		Cash: map[string]float64{"cash": 0}}}}
+	diff, _, err := newPinnedController(src, db, "u_st", cfg, nil).SettleDay("2026-09-08", SettleModeReportOnly)
+	if err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if !diff.CashChecked || diff.CashDiff != 0 || diff.CashSkipReason != "" {
+		t.Fatalf("双 0 presence 应 CashChecked=true 且差 0, got %+v", diff)
+	}
+	// 本地缺失：CashChecked=false + local_missing
+	db2 := testDB(t)
+	src2 := &settleExecutor{src: &mockSettle{resp: &SettlementResponse{Date: "2026-09-08", Connected: true,
+		Cash: map[string]float64{"cash": 100}}}}
+	diff2, _, err := newPinnedController(src2, db2, "u_st", cfg, nil).SettleDay("2026-09-08", SettleModeReportOnly)
+	if err != nil {
+		t.Fatalf("settle2: %v", err)
+	}
+	if diff2.CashChecked || diff2.CashSkipReason != "local_missing" {
+		t.Fatalf("本地缺失应 CashChecked=false/local_missing, got %+v", diff2)
+	}
+	// 券商缺失：CashChecked=false + broker_missing
+	db3 := testDB(t)
+	if err := db3.UpsertRealAccount(store.RealAccount{UserID: "u_st", AvailableCash: 50, UpdatedAt: "2026-09-08 15:00:00"}); err != nil {
+		t.Fatalf("upsert account3: %v", err)
+	}
+	src3 := &settleExecutor{src: &mockSettle{resp: &SettlementResponse{Date: "2026-09-08", Connected: true}}}
+	diff3, _, err := newPinnedController(src3, db3, "u_st", cfg, nil).SettleDay("2026-09-08", SettleModeReportOnly)
+	if err != nil {
+		t.Fatalf("settle3: %v", err)
+	}
+	if diff3.CashChecked || diff3.CashSkipReason != "broker_missing" {
+		t.Fatalf("券商缺失应 CashChecked=false/broker_missing, got %+v", diff3)
+	}
+}
+
+// TestSettleFeeOnlyAlert §501：row=0/cash=0/fee≠0 时量规>0 且 fireOnAlert 发差异告警。
+func TestSettleFeeOnlyAlert(t *testing.T) {
+	db := testDB(t)
+	cfg := configDefault()
+	cfg.Enabled = true
+	if err := db.ApplyRealFill(store.RealFill{OrderID: "GW-F1", Code: "600000.SH", Side: "买入",
+		Price: 10, Qty: 100, Amount: 1000, TradedAt: "2026-09-08 09:35:00",
+		SignalID: "SIG-F1", UserID: "u_st", Fee: 1}); err != nil {
+		t.Fatalf("local fill: %v", err)
+	}
+	src := &settleExecutor{src: &mockSettle{resp: &SettlementResponse{Date: "2026-09-08", Connected: true,
+		Trades: []SettlementTrade{{OrderID: "GW-F1", TsCode: "600000.SH", Side: "买入", Price: 10, Qty: 100, Fee: 4}}}}}
+	alerts := 0
+	ctrl := newPinnedController(src, db, "u_st", cfg, func(level, title, content string) { alerts++ })
+	at := settleAtNowBeijing(t)
+	ctrl.MaybeSettleDay("2026-09-08", SettleModeReportOnly, at, true)
+	if g, ok := metrics.GetGauge("settlement_diff_count"); !ok || g <= 0 {
+		t.Fatalf("row=0/fee≠0 时 settlement_diff_count 应>0, got %d(ok=%v)", g, ok)
+	}
+	if alerts == 0 {
+		t.Fatalf("row=0/fee≠0 应触发差异告警（fireOnAlert 零调用）")
 	}
 }

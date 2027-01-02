@@ -67,14 +67,14 @@ class HelperLockTest(unittest.TestCase):
     # ---- day-loss fuse: sell-only realized pnl, unreadable cost = unprovable ----
     def test_day_loss_pct_sell_only_and_fail_closed(self):
         pos = {"600000.SH": {"qty": 1000, "cost": 10.0}}
-        deals = [{"symbol": "600000.SH", "side": "buy", "price": 9.0, "qty": 500, "amount": 4500.0}]
+        deals = [{"symbol": "600000.SH", "side": "buy", "price": 9.0, "qty": 500, "amount": 4500.0, "side_known": True}]
         pnl, ok = self.mod._day_loss_pct(deals, pos, "2026-11-10")
         self.assertEqual((pnl, ok), (0.0, True), "buy fills alone never book pnl")
-        sells = deals + [{"symbol": "600000.SH", "side": "sell", "price": 9.0, "qty": 500, "amount": 4500.0}]
+        sells = deals + [{"symbol": "600000.SH", "side": "sell", "price": 9.0, "qty": 500, "amount": 4500.0, "side_known": True}]
         pnl, ok = self.mod._day_loss_pct(sells, pos, "2026-11-10")
         self.assertTrue(ok)
         self.assertAlmostEqual(pnl, (9.0 - 10.0) * 500.0)
-        bad = [{"symbol": "UNHELD.SH", "side": "sell", "price": 9.0, "qty": 100, "amount": 900.0}]
+        bad = [{"symbol": "UNHELD.SH", "side": "sell", "price": 9.0, "qty": 100, "amount": 900.0, "side_known": True}]
         self.assertEqual(self.mod._day_loss_pct(bad, pos, "2026-11-10"), (None, False),
                          "a sell without a provable cost makes the fuse UNPROVABLE")
         self.assertEqual(self.mod._day_loss_pct(None, pos, "2026-11-10"), (None, False),

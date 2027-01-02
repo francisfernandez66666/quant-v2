@@ -703,7 +703,13 @@ def _deals():
             side = "buy"
         else:
             side = ""
-        out.append({"symbol": symbol, "side": side, "price": price, "qty": qty, "amount": amount})
+        # 2027-01-02 DAY-LOSS-UNPROVEN: side_known is False when the side enum is
+        # unknown or any core numeric field is non-finite (NaN/inf). The day-loss
+        # fuse must fail closed on such rows instead of silently skipping them.
+        side_known = side in ("buy", "sell") and all(math.isfinite(v) for v in (price, qty, amount))
+        if not side_known:
+            _warn_once("deal_side_unknown", "DEAL row side/numeric unprovable: otype=%r price=%r qty=%r amount=%r" % (otype, price, qty, amount))
+        out.append({"symbol": symbol, "side": side, "price": price, "qty": qty, "amount": amount, "side_known": bool(side_known)})
     return out
 def _vwap_of(tick):
     """Session VWAP approximated from the tick's cumulative amount/volume.
@@ -2190,14 +2196,23 @@ def _day_loss_pct(deals, positions, day):
         return None, False
     pnl = 0.0
     for row in deals:
+        # 2027-01-02 DAY-LOSS-UNPROVEN: any unknown-side row or non-finite sell
+        # input makes the whole reading unprovable -> fail closed (same shape as
+        # deals is None so the caller's existing branch refuses new buys).
+        if not row.get("side_known"):
+            return None, False
         if row.get("side") != "sell":
             continue
+        price = row.get("price", 0.0)
+        qty = row.get("qty", 0.0)
+        if not math.isfinite(price) or not math.isfinite(qty):
+            return None, False
         symbol = row.get("symbol") or ""
         held = (positions or {}).get(symbol) or {}
         cost = _basis_of(symbol, day, held.get("cost"), held.get("qty"))
-        if not cost or cost <= 0.0:
+        if not cost or not math.isfinite(cost) or cost <= 0.0:
             return None, False
-        pnl += (row.get("price", 0.0) - cost) * row.get("qty", 0.0)
+        pnl += (price - cost) * qty
     return pnl, True
 def _asset_guard_ok(total, cash, positions):
     """Dimension guard on the total-asset reading (the 11-06 pollution).
@@ -11448,6 +11463,12 @@ def _run_round_risk_prepare(positions, total, cash_raw, moment, summary):
         _warn_once("deal_table", "DEAL table unreadable: buys decline this round")
     day = day_key(moment)
     day_loss, loss_ok = _day_loss_pct(deals, positions, day)
+    if deals is not None and not loss_ok:
+        # 2027-01-02 DAY-LOSS-UNPROVEN: readable DEAL table but unprovable day-loss
+        # (unknown side / non-finite values) -> explicit reason, buys stay blocked.
+        _why = "day_loss_unproven"
+        _warn_once(_why, "%s: day loss reading unprovable, buys decline this round" % _why)
+        summary["skipped"].append({"short": "-", "reason": _why})
     # 2026-12-10 CLOUD-BOX-UNIFY ITEM-7: a 0/negative day_loss_limit_pct
     # switches the fuse OFF (leave day_loss_limit=None so the buy gate never
     # fires). Zero used to be the TIGHTEST tier -- `(-day_loss) >= 0` is always

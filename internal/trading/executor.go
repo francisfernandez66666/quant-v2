@@ -80,6 +80,11 @@ type OrderRequest struct {
 	// ignores it; the concentration gate uses it to net the buy leg out — but only after re-checking
 	// that the sellable base really covers the pairing, otherwise it charges the full amount.
 	IntradayT bool `json:"intraday_t,omitempty"`
+	// ValidUntil §504 §ORDER-EXEC-WINDOW 本次允许下单窗口的截止时刻（RFC3339 北京时）。
+	// 由 Controller.placeOrder 按 SessionWindows.NewOrderDeadline 计算，随 /order 透传到网关与
+	// 桥；桥在执行 passorder 前重验（过期/跨入禁挂窗即确定性拒绝 order_window_expired）。
+	// English: §504 execution-window deadline (RFC3339 Beijing) carried to the gateway/bridge.
+	ValidUntil string `json:"valid_until,omitempty"`
 	// QuadrantDecision §FLOW-QUADRANT 四象限决策（由定权 Decision 带出，风控最后一道闸消费）。
 	// "block_buy"=禁抄底/禁加仓→拒单；空=不拦。网关不消费，只用于本地风控判定。
 	QuadrantDecision string `json:"quadrant_decision,omitempty"`

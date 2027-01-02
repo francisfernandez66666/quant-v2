@@ -218,7 +218,7 @@ func (d *DB) SumOpenSellQty(userID, tsCode, day string) int {
 		FROM orders o
 		WHERE (o.user_id = '' OR o.user_id = ?) AND o.code = ? AND o.side = '卖出'
 		  AND o.created_at LIKE ?||'%'
-		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤')`,
+		  AND o.status IN ('已报','部成','撤单中','已报待撤','部成待撤','待核对')`,
 		userID, tsCode, day)
 	if err != nil {
 		// 与旧实现同为 fail-open（回 0 = 不占额度），但不再静默：本函数是「卖出剩余量」与
@@ -626,8 +626,13 @@ func orderStatusAdvance(cur, next string) bool {
 	if cur == next {
 		return false // 等秩重放不是推进（幂等 no-op）
 	}
-	if cur == "pending" || cur == "待核对" {
-		return true // 占位/待核对是瞬态，任何回报都该推进它
+	if cur == "pending" {
+		return true // 占位是瞬态，任何回报都该推进它
+	}
+	if cur == "待核对" {
+		// §505 §INFLIGHT-UNKNOWN-STATE：待核对只能凭后续可信 ORDER/DEAL 快照单向收敛到真实状态，
+		// 禁止直接降级为可重试的「发送失败」（否则同一 signal_id 可被重发→重复下单）。
+		return next != "发送失败" && !strings.HasPrefix(next, "未知")
 	}
 	if orderStatusRank(cur) == 6 {
 		return false
@@ -809,7 +814,7 @@ func (d *DB) MarkRealOrderCancelRequested(userID, orderID, source, reason string
 	}
 	now := cntime.Now().Format("2006-01-02 15:04:05")
 	res, err := d.db.Exec(`UPDATE orders SET status='撤单中', cancel_requested_at=?, cancel_source=?, cancel_reason=?
-		WHERE order_id=? AND (user_id='' OR user_id=?) AND status IN ('已报','部成','已报待撤','部成待撤','撤单中')`,
+		WHERE order_id=? AND (user_id='' OR user_id=?) AND status IN ('已报','部成','已报待撤','部成待撤','撤单中','待核对')`,
 		now, source, reason, orderID, userID)
 	if err != nil {
 		return false, err

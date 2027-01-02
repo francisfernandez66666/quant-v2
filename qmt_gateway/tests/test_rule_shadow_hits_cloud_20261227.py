@@ -293,7 +293,7 @@ class RuleShadowHitsUplinkTest(unittest.TestCase):
         with open(uplink_state, encoding="utf-8") as fh:
             doc = json.load(fh)
         self.assertEqual(set(doc.keys()), {
-            "sent_hashes", "dead_hashes", "skips", "stats", "saved_at"})
+            "sent_hashes", "dead_hashes", "skips", "stats", "saved_at", "quarantined"})
         self.assertNotIn("rule_shadow_hits", json.dumps(doc))
         # 独立于 sell_obs cursor：本用例不生成 sell_obs cursor 文件。
         self.assertFalse(os.path.exists(

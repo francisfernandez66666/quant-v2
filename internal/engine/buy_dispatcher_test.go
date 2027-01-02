@@ -69,6 +69,8 @@ func newAsyncEngine(t *testing.T) (*Engine, *store.DB, *httptest.Server, *[]map[
 	cfg.Mode = "auto"
 	cfg.GatewayURL = srv.URL
 	cfg.FixedAmount = 10000
+	// §503 显式允许同日恢复（缺省 0=禁止恢复）；守卫细节见 buy_queue_restore_guard_20270102_test.go。
+	cfg.MaxBuyQueueRestoreAgeSec = 3600
 	exec := trading.NewQMTClient(srv.URL, "", 2*time.Second, 0)
 	ctrl := newPinnedController(exec, db, "u_1", cfg, nil)
 	// §SESSION-WINDOW：引擎统一时钟钉到当日北京时 10:15（见 testclock_test.go 的 newPinnedEngine）。

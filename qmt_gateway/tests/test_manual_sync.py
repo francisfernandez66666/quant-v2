@@ -73,6 +73,7 @@ class _GatewayCase(unittest.TestCase):
     def _order_row(self, **kw):
         row = {"order_id": "M1", "code": "600000.SH", "side": "买入", "status": "已报",
                "qty": 100, "filled_qty": 0, "price": 10.0, "remark": "",
+               "side_known": True,
                "created_at": self._today() + " 09:31:00"}
         row.update(kw)
         return row
@@ -211,7 +212,8 @@ class TestManualFill(_GatewayCase):
     def test_manual_fill_booked_when_sides_agree(self):
         self._snap_manual("买入")
         self.gw._apply_trade({"type": "trade", "order_id": "M2", "trade_id": "T2",
-                              "code": "600000.SH", "side": "买入", "price": 10.0, "qty": 100,
+                              "code": "600000.SH", "side": "买入", "side_known": True,
+                              "price": 10.0, "qty": 100,
                               "amount": 1000.0, "traded_at": self._today() + "T09:40:00+08:00"})
         fills = self.store.list_fills() if hasattr(self.store, "list_fills") else None
         if fills is None:  # 兜底：直接查表
@@ -224,7 +226,8 @@ class TestManualFill(_GatewayCase):
     def test_manual_fill_unverified_when_sides_disagree(self):
         self._snap_manual("卖出")
         self.gw._apply_trade({"type": "trade", "order_id": "M2", "trade_id": "T3",
-                              "code": "600000.SH", "side": "买入", "price": 10.0, "qty": 100,
+                              "code": "600000.SH", "side": "买入", "side_known": True,
+                              "price": 10.0, "qty": 100,
                               "amount": 1000.0, "traded_at": self._today() + "T09:41:00+08:00"})
         with self.store._lock:
             fills = [dict(r) for r in self.store._conn.execute("SELECT * FROM fills")]
@@ -275,10 +278,68 @@ class TestBridgeOrderSnapshot(unittest.TestCase):
         self.assertEqual(out[0]["code"], "600000.SH")
         self.assertEqual(out[0]["status"], "已报")
         self.assertEqual(out[0]["side"], "买入")
+        self.assertTrue(out[0]["side_known"])
         self.assertEqual(out[0]["created_at"], "20261028 09:31:00")
         self.assertEqual(out[1]["code"], "000001.SZ")
         self.assertEqual(out[1]["status"], "已成")
         self.assertEqual(out[1]["side"], "卖出")
+
+    def test_unknown_side_quarantined_not_sell(self):
+        """§506 A24: unknown enums -> (None, desc, False); snapshot row side empty + unverified."""
+        ad = bridge._XtOps(account="A", dry_run=False, xt_path="", session_id=2)
+        ad._embed_ok = True
+        ad._acct_type_ok = "STOCK"
+        ad._xtc = None
+        rows = [_FakeOrder(oid="12345", status=50, ot=999)]
+        ad._gtdd = lambda table: rows if table == "ORDER" else []
+        side, _desc, known = bridge._deal_side(rows[0], 23, 24)
+        self.assertIsNone(side)
+        self.assertFalse(known)
+        out = ad.embed_orders_norm()
+        self.assertEqual(out[0]["side"], "")
+        self.assertFalse(out[0]["side_known"])
+        self.assertEqual(out[0]["side_unverified"], 1)
+
+
+class TestSideQuarantineGateway(_GatewayCase):
+    """§506 §BRIDGE-SIDE-QUARANTINE: fallback x fallback must never vouch."""
+
+    def _fills(self):
+        with self.store._lock:
+            return [dict(r) for r in self.store._conn.execute("SELECT * FROM fills")]
+
+    def _trade(self, **kw):
+        req = {"type": "trade", "order_id": "M9", "trade_id": "T9", "code": "600000.SH",
+               "price": 10.0, "qty": 100, "amount": 1000.0,
+               "traded_at": self._today() + "T09:40:00+08:00"}
+        req.update(kw)
+        self.gw._apply_trade(req)
+
+    def test_both_unknown_stays_unresolved(self):
+        self._snap([self._order_row(order_id="M9", status="已成", side="", side_known=False)])
+        self._trade(side="", side_known=False)
+        rows = self._fills()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["side"], store_mod.UNRESOLVED_STATUS)
+        self.assertNotEqual(rows[0]["signal_id"], "ext:M9")
+
+    def test_order_known_deal_unknown_not_vouched(self):
+        self._snap([self._order_row(order_id="M9", status="已成", side="买入")])
+        self._trade(side="", side_known=False)
+        self.assertEqual(self._fills()[0]["side"], store_mod.UNRESOLVED_STATUS)
+
+    def test_order_unknown_deal_known_not_vouched(self):
+        self._snap([self._order_row(order_id="M9", status="已成", side="", side_known=False)])
+        self._trade(side="买入", side_known=True)
+        self.assertEqual(self._fills()[0]["side"], store_mod.UNRESOLVED_STATUS)
+
+    def test_unknown_order_row_not_counted_as_sell(self):
+        self._snap([self._order_row(order_id="M9", status="已报", side="", side_known=False)])
+        row = self.store.order_by_signal("ext:M9")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["side"], "", "unknown ORDER row must not be booked as a sell")
+        self._snap([self._order_row(order_id="M8", status="已报", side="卖出", side_known=True)])
+        self.assertEqual(self.store.order_by_signal("ext:M8")["side"], "卖出")
 
     def test_query_orders_reports_unsynced_on_error(self):
         ad = bridge._XtOps(account="A", dry_run=False, xt_path="", session_id=2)

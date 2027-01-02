@@ -1145,6 +1145,9 @@ type QMTConfig struct {
 	// state-machine MaxPosPct takes precedence when >0).
 	// Yellow 档降额系数
 	YellowPosScale float64 `json:"yellow_pos_scale,omitempty"`
+	// MaxBuyQueueRestoreAgeSec §503 异步买单队列重启恢复最大陈旧秒数：缺省 0=禁止恢复，
+	// 显式 >0 才允许同日恢复（跨日一律丢弃，绝不跨日自动发）。
+	MaxBuyQueueRestoreAgeSec int `json:"max_buy_queue_restore_age_sec"`
 }
 
 // OrderStatePullCloseMissingOn §ORDER-STATE-PULL 阶段二是否生效：未配置（nil）=生效
@@ -1301,6 +1304,10 @@ type RiskGateConfig struct {
 	// **0＝严格（任何一条不符都算）**，同样不是"关"，与上面同一条例外登记。
 	// English: row-level mismatch tolerance. 0 means STRICT (every mismatch counts) — same exception.
 	SettleDiffMinMismatch int `json:"settle_diff_min_mismatch"`
+	// SettleFeeDiffHaltAbsYuan §501 纯费用差联动停单阈值（元，绝对差）：缺省 0=只告警不停单，
+	// 显式 >0 时 |FeeDiff| 超过该值才把纯费用差纳入自动停单判据（告警始终照发）。
+	// English: §501 fee-only diff halt threshold in yuan; 0 (default) = alert-only, >0 enables halt.
+	SettleFeeDiffHaltAbsYuan float64 `json:"settle_fee_diff_halt_abs_yuan"`
 }
 
 // SettleDiffAutoHaltEnabled §OPS-MATURITY ④：只有显式 true 才启用对账差异联动停单；
@@ -1324,6 +1331,15 @@ func (r RiskGateConfig) SettleDiffCashTol() float64 {
 func (r RiskGateConfig) SettleDiffMinMismatchOf() int {
 	if r.SettleDiffMinMismatch > 0 {
 		return r.SettleDiffMinMismatch
+	}
+	return 0
+}
+
+// SettleFeeDiffHaltAbs §501 返回纯费用差联动停单阈值的"生效值"：<=0 收敛为 0＝不联动（仅告警）。
+// English: effective fee-only diff halt threshold; <=0 collapses to 0 (alert-only).
+func (r RiskGateConfig) SettleFeeDiffHaltAbs() float64 {
+	if r.SettleFeeDiffHaltAbsYuan > 0 {
+		return r.SettleFeeDiffHaltAbsYuan
 	}
 	return 0
 }

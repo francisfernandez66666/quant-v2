@@ -175,41 +175,28 @@ func cmdApprove(db *store.DB, args []string, dataDir string) {
 	if err != nil {
 		log.Fatalf("无效 id: %s", fs.Arg(0))
 	}
-	c, err := db.CandidateByID(id)
-	if err != nil {
-		log.Fatalf("候选不存在: %v", err)
-	}
+	// §500 §APPROVAL-INTENT-OUTBOX（2027-01-02）：approve/reject/grayscale 三分支全部改调
+	// 统一审批服务 DecideCandidate(Source:"manual")——与 HTTP 同一副作用路径（人工锁、
+	// 意图账、审计）；CLI 输出契约保持原锚文案，仅内部路由收敛。
+	_, derr := research.DecideCandidate(db, dataDir, research.DecisionRequest{
+		CandidateID: id,
+		Action:      research.DecisionAction(*action),
+		Source:      "manual",
+	})
 	switch *action {
 	case "approve":
-		if err := db.UpdateCandidateStatus(id, "approved"); err != nil {
-			log.Fatalf("更新状态失败: %v", err)
-		}
-		// 一键应用：写 applied_rules.json（战法消费方读取）
-		if c.Kind == "weights" {
-			if err := research.ApplyWeights(dataDir, c); err != nil {
-				log.Fatalf("应用权重失败: %v", err)
-			}
-			if err := db.UpdateCandidateStatus(id, "applied"); err != nil {
-				log.Fatalf("更新状态失败: %v", err)
-			}
+		if derr != nil {
+			log.Fatalf("应用权重失败: %v", derr)
 		}
 		log.Printf("候选 #%d 已审批并应用", id)
 	case "reject":
-		if err := db.UpdateCandidateStatus(id, "rejected"); err != nil {
-			log.Fatalf("更新状态失败: %v", err)
+		if derr != nil {
+			log.Fatalf("更新状态失败: %v", derr)
 		}
 		log.Printf("候选 #%d 已驳回", id)
 	case "grayscale":
-		// §Phase2 自动灰度分级：factor/pattern 候选写入灰度库（paper 观察），不上实盘。
-		// English: Phase-2 grayscale — factor/pattern candidates enter the grayscale library for paper observation.
-		if c.Kind != "factor" && c.Kind != "pattern" {
-			log.Fatalf("灰度仅支持 factor/pattern 候选（kind=%s）", c.Kind)
-		}
-		if err := research.ApplyGrayscale(dataDir, c); err != nil {
-			log.Fatalf("写入灰度库失败: %v", err)
-		}
-		if err := db.UpdateCandidateStatus(id, research.StatusGrayscale); err != nil {
-			log.Fatalf("更新状态失败: %v", err)
+		if derr != nil {
+			log.Fatalf("写入灰度库失败: %v", derr)
 		}
 		log.Printf("候选 #%d 已进入灰度观察（paper 盘）", id)
 	default:

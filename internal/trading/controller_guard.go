@@ -628,7 +628,8 @@ func (c *Controller) SweepOrders(now time.Time) *SweepResult {
 		// §CANCEL-STATE（2026-10-28）：「撤单中」不重复发撤单请求——它已经有一笔在途的撤单请求，
 		// 再发就是重复撤（交易所对已撤单会回失败，徒增噪声）。它的收敛交给网关的快照路径
 		// （撤单生效→终态；连续 N 轮未生效→§CANCEL-REJECT 回退在途态）。
-		if o.Status != "已报" && o.Status != "部成" {
+		// §505：待核对单（结果未知态）与已报同权，继续计入在途撤单集合。
+		if o.Status != "已报" && o.Status != "部成" && o.Status != "待核对" {
 			continue
 		}
 		// §MANUAL-SYNC（2026-10-28）手动委托不参与例行自动撤单/收盘清场：

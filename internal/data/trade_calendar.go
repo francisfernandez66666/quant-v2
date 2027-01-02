@@ -25,21 +25,76 @@ var (
 	closedDays = map[string]bool{} // "20060102" → 非周末休市日
 	calLoaded  bool                // 是否至少成功加载过一次
 	calWindow  string              // §CAL-GATE 当前集合的覆盖窗口 "min~max"（仅 API 成功刷新时有值）
+	// §513 §RUNTIME-CAL-TRADECAL：trade_cal 注入的休市日 supplement 与其覆盖末日。
+	// suppMax 参与有效覆盖判定（effMax = max(calWindow.max, suppMax)），否则 2027 休市日
+	// 注入后健康读数仍会误报覆盖窗口未及今日（THS 窗口只到 20261231）。
+	suppClosed = map[string]bool{}
+	suppMax    string
+	calSource  string // 诊断读数（"ths"/"trade_cal+ths"/"cache"），不新增 gauge
 )
 
 // SetClosedDays 注入非周末休市日集合（幂等覆盖）。
-// English: installs the closed-day set (idempotent overwrite).
+// §513：改为「替换 THS 集合 ∪ 保留 supplement」——trade_cal 注入的 2027 休市日绝不
+// 被 THS 刷新冲掉（THS 窗口只到 20261231，一覆盖 2027 假日全丢）。
+// English: installs the closed-day set (union with the trade_cal supplement; window reset).
 func SetClosedDays(dates []string) {
 	calMu.Lock()
 	defer calMu.Unlock()
-	closedDays = make(map[string]bool, len(dates))
+	closedDays = make(map[string]bool, len(dates)+len(suppClosed))
 	for _, d := range dates {
 		if len(d) == 8 {
 			closedDays[d] = true
 		}
 	}
+	for d := range suppClosed {
+		closedDays[d] = true
+	}
 	calLoaded = true
 	calWindow = "" // 覆盖即旧窗口作废：非 API 来源（缓存/测试注入）没有窗口读数可承诺
+}
+
+// SetClosedDaysSupplement §513：注入 trade_cal 推导的非周末休市日与覆盖末日（幂等覆盖）。
+// 与 THS 集合并集生效；coverMax 参与健康读数的前向覆盖判定。
+// English: unions the trade_cal-derived closed days with the THS set and records coverage end.
+func SetClosedDaysSupplement(dates []string, coverMax string) {
+	calMu.Lock()
+	defer calMu.Unlock()
+	suppClosed = make(map[string]bool, len(dates))
+	for _, d := range dates {
+		if len(d) == 8 {
+			suppClosed[d] = true
+			closedDays[d] = true
+		}
+	}
+	suppMax = strings.TrimSpace(coverMax)
+	calLoaded = true
+	if calSource == "" {
+		calSource = "trade_cal+ths"
+	} else {
+		calSource = "trade_cal+ths"
+	}
+}
+
+// TradingCalendarSource §513 只读诊断读数（不新增 gauge）。
+func TradingCalendarSource() string {
+	calMu.RLock()
+	defer calMu.RUnlock()
+	if calSource == "" {
+		return "ths"
+	}
+	return calSource
+}
+
+// calEffectiveMax §513 有效覆盖末日 = max(calWindow.max, suppMax)；空串=未知。
+func calEffectiveMax() string {
+	maxD := calWindow
+	if i := strings.LastIndexByte(calWindow, '~'); i >= 0 && i+1 < len(calWindow) {
+		maxD = calWindow[i+1:]
+	}
+	if suppMax > maxD {
+		maxD = suppMax
+	}
+	return maxD
 }
 
 // setCalendarWindow 记录本次 API 刷新实际覆盖的交易日窗口（仅 RefreshTradingCalendar 调用）。
@@ -87,16 +142,14 @@ func TradingCalendarHealth() string {
 	if !calLoaded {
 		return "交易日历未加载（fail-open：法定节假日暂按周末口径当交易日）"
 	}
-	if calWindow == "" {
+	// §513：有效覆盖末日 = max(calWindow.max, suppMax)。supplement 注入后即使 THS 窗口
+	// 停在 20261231，2027 假日覆盖也已生效，健康读数不得再误报停更。
+	effMax := calEffectiveMax()
+	if effMax == "" {
 		return fmt.Sprintf("交易日历已加载（休市日 %d 天，覆盖窗口未知）", len(closedDays))
 	}
-	// calWindow 形如 "min~max"；取 max 与今日比（YYYYMMDD 字典序即日期序）。
-	maxD := calWindow
-	if i := strings.LastIndexByte(calWindow, '~'); i >= 0 && i+1 < len(calWindow) {
-		maxD = calWindow[i+1:]
-	}
 	stall := ""
-	if maxD < cntime.DayCompactOf(cntime.Now()) {
+	if effMax < cntime.DayCompactOf(cntime.Now()) {
 		stall = "，覆盖未到今日（日历停更，今日暂按周末口径当交易日）"
 	} else if CalendarForwardCoverageDays() < calForwardCoverageMinDays {
 		// §DYN-SIZE P4 补强：覆盖到今日**不等于**够用。节前因子（长假分级 + 长假前最后一日禁开仓）
@@ -109,7 +162,7 @@ func TradingCalendarHealth() string {
 		stall = fmt.Sprintf("，前向覆盖仅 %d 天（< %d 天，长假因子可能只识别到周末）",
 			CalendarForwardCoverageDays(), calForwardCoverageMinDays)
 	}
-	return fmt.Sprintf("交易日历已加载（休市日 %d 天，覆盖窗口 %s%s）", len(closedDays), calWindow, stall)
+	return fmt.Sprintf("交易日历已加载（休市日 %d 天，覆盖窗口 %s%s）", len(closedDays), effMax, stall)
 }
 
 // calForwardCoverageMinDays 交易日历前向覆盖的最小自然日数（§DYN-SIZE P4 节前因子的前提）。
@@ -129,12 +182,13 @@ const calForwardCoverageMinDays = 15
 func CalendarForwardCoverageDays() int {
 	calMu.RLock()
 	defer calMu.RUnlock()
-	if !calLoaded || calWindow == "" {
+	if !calLoaded {
 		return -1
 	}
-	maxD := calWindow
-	if i := strings.LastIndexByte(calWindow, '~'); i >= 0 && i+1 < len(calWindow) {
-		maxD = calWindow[i+1:]
+	// §513：有效覆盖末日 = max(calWindow.max, suppMax)（supplement 注入后即生效）。
+	maxD := calEffectiveMax()
+	if maxD == "" {
+		return -1
 	}
 	t, err := time.ParseInLocation("20060102", maxD, cntime.Loc)
 	if err != nil {

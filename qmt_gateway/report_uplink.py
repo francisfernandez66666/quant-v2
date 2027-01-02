@@ -715,6 +715,8 @@ class ReportUplink:
         """从状态文件恢复"已发哈希/死信/跳过原因"；文件坏或不存在按空态起步（读侧 fail-open、
         写侧从不因状态丢失而放宽——最坏是把上一条已发内容重发一次，服务端唯一键兜底）。"""; self.sent_hashes = []; self.dead_hashes = []
         self.skips = []
+        # §510 §UPLINK-NONFINITE-QUARANTINE: local quarantine snapshot (never enters dead_hashes).
+        self.quarantined = []
         # §UPLINK-NOISE（2026-11-23）：同一 (kind, reason) 只记一条、带 count 累计。 旧形状每条都带 `at` 时间戳 ⇒ diagnostic 事件每轮都是新哈希 ⇒ 每分钟一条噪音。
         self._skip_index = {}
         self.stats = {"sent": 0, "dead": 0, "dropped_queue_overflow": 0, "net_fail": 0}
@@ -723,6 +725,7 @@ class ReportUplink:
                 doc = json.loads(fh.read().decode("utf-8", "replace"))
             self.sent_hashes = [str(h) for h in doc.get("sent_hashes") or []]
             self.dead_hashes = [str(h) for h in doc.get("dead_hashes") or []]
+            self.quarantined = [q for q in (doc.get("quarantined") or []) if isinstance(q, dict)]
             # 旧状态文件里的 skip 条目带 `at`：读入时归一成 (kind, reason, count)， 不带时间戳——否则一次重启就把旧噪音原样带回来。
             for item in doc.get("skips") or []:
                 if not isinstance(item, dict):
@@ -751,8 +754,13 @@ class ReportUplink:
             "dead_hashes": self.dead_hashes[-200:],
             "skips": self.skips[-self.skip_keep:],
             "stats": self.stats,
+            "quarantined": self.quarantined[-50:],
             "saved_at": _iso_beijing(self._now_fn()),
-        }; tmp = self.state_path + ".tmp"
+        }
+        # Observation readout: key absent when there is nothing quarantined (never draw 0).
+        if self.quarantined:
+            doc["quarantined_n"] = len(self.quarantined)
+        tmp = self.state_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=True, indent=1, sort_keys=True)
         os.replace(tmp, self.state_path)
@@ -1826,6 +1834,9 @@ class ReportUplink:
         rows, result = self._read_kind("fills")
         if rows is None:
             return []
+        # §510: rebuild the quarantine snapshot from the current source rows every run;
+        # a fixed row (hash changed) is no longer quarantined and becomes a normal event.
+        self.quarantined = []
         events = []; stamp = self._stamp_of(result)
         # §ORDER-STAMP（2026-12-16）：成交腿同样用行内日期列，文件名日期作第二源。
         exp_day = broker_reads.export_date_of(result.file_name) if result else ""
@@ -1838,6 +1849,14 @@ class ReportUplink:
             code = normalize_code(row.get("symbol"))
             if not code:
                 self._note_skip("fills", "bad_code_row:%r" % (row.get("symbol"),))
+                continue
+            # §510 §UPLINK-NONFINITE-QUARANTINE: inf/nan price/qty/amount rows go to a
+            # local replayable quarantine instead of becoming illegal JSON -> 400 -> dead.
+            if any(_nonfinite(row.get(k)) for k in ("price", "qty", "amount")):
+                blob = json.dumps(row, sort_keys=True, ensure_ascii=True, default=str)
+                self.quarantined.append({"hash": hashlib.sha256(blob.encode("utf-8")).hexdigest(),
+                                         "row": blob[:400], "reason": "nonfinite_value"})
+                self._note_skip("fills", "nonfinite_value_quarantined")
                 continue
             out = self._base_event("trade")
             out["order_id"] = str(row.get("order_id") or "").strip(); out["code"] = code
@@ -2497,13 +2516,22 @@ def _remark_sig_price(remark):
             return int(seg[1:]) / 100.0
     return 0.0
 def _to_float(v):
-    """宽松取数：拿不到数返回 None（缺就别说），拿到返回 float。"""
+    """宽松取数：拿不到数或非有限（inf/nan）返回 None（缺就别说），拿到返回有限 float。"""
     try:
         if v is None or v == "":
             return None
-        return float(str(v).replace(",", ""))
+        f = float(str(v).replace(",", ""))
+        return f if math.isfinite(f) else None
     except (TypeError, ValueError):
         return None
+def _nonfinite(v):
+    """True only when a non-empty raw value parses to inf/nan (missing/empty is NOT non-finite)."""
+    try:
+        if v is None or v == "":
+            return False
+        return not math.isfinite(float(str(v).replace(",", "")))
+    except (TypeError, ValueError):
+        return False
 def _side_word(v):
     """买卖方向归一：导出文本里"买入/卖出/证券买入/担保品买入…"一律折到 Go 认的两个词；
     认不出返回空串——order 事件里 side 仅展示（Go §2026-09-11 放宽），不猜方向也不造假。"""

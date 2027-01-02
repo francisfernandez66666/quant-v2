@@ -27,7 +27,9 @@ import (
 	"testing"
 	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
+	"quant-trading-v2/internal/config"
 	"quant-trading-v2/internal/data"
 )
 
@@ -109,11 +111,19 @@ func TestBuyQueueShutdownDrainAndRestore(t *testing.T) {
 
 	// —— ② 重启：StartBuyDispatcher 恢复入队，每笔 SignalID 恰一到网关（重复 X 去重）——
 	e.StartBuyDispatcher(1)
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("恢复后落盘文件应消费即删（防崩溃循环反复重放）")
-	}
 	// 期望网关：兜底股 1 + 恢复 3（600000 双记录去重成 1 单；其重复单另有 orders 表幂等键兜底）。
 	waitForOrders(t, mu, orders, 4)
+	// §503 崩溃安全：文件保留到全部恢复单被消费，消费完才删（不再启动即删）。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("全部恢复单消费后落盘文件应被删除")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	time.Sleep(200 * time.Millisecond) // 再等一拍，确认没有第五笔（去重失效的表征）
 	mu.Lock()
 	seen := map[string]int{}
@@ -151,6 +161,7 @@ func TestBuyQueueRestoreDedupUnit(t *testing.T) {
 		bt.req.Side = "买入"
 		bt.req.Price = 10
 		bt.req.Qty = 1000
+		bt.req.CreatedAt = cntime.Now().Format(time.RFC3339)
 		bt.sig = combat_agent.Signal{Code: code}
 		return bt
 	}
@@ -162,19 +173,40 @@ func TestBuyQueueRestoreDedupUnit(t *testing.T) {
 	// §SESSION-WINDOW：同上，引擎时钟钉到当日北京时 10:15；不固定会在 09:15–09:30 与 14:52 后假红。
 	e2 := newPinnedEngine()
 	e2.buyQueuePath = path
+	// §503 显式允许同日恢复（缺省 0=禁止恢复）。
+	qcfg := config.DefaultQMTConfig()
+	qcfg.Enabled = true
+	qcfg.MaxBuyQueueRestoreAgeSec = 3600
+	e2.qmtCtrl = newPinnedController(nil, nil, "u_test", qcfg, nil)
 	ch := make(chan buyTask, 64)
 	e2.restoreBuyQueue(ch)
 	if len(ch) != 2 {
 		t.Fatalf("恢复集应按 SignalID 去重成 2 笔，得 %d", len(ch))
 	}
-	if first := <-ch; first.req.SignalID != "A" {
+	first := <-ch
+	second := <-ch
+	if first.req.SignalID != "A" {
 		t.Fatalf("恢复应保持首现顺序，第一笔应为 A，得 %s", first.req.SignalID)
 	}
-	if second := <-ch; second.req.SignalID != "B" {
+	if second.req.SignalID != "B" {
 		t.Fatalf("第二笔应为 B，得 %s", second.req.SignalID)
 	}
+	// §503 崩溃安全：未消费前文件保留（重写为剩余集合 2 条），逐笔消费后才删。
+	if raw, err := os.ReadFile(path); err != nil {
+		t.Fatalf("恢复后未消费前应保留剩余集合文件: %v", err)
+	} else {
+		var rem []persistedBuyTask
+		if err := json.Unmarshal(raw, &rem); err != nil || len(rem) != 2 {
+			t.Fatalf("剩余集合应为 2 条, got %v err=%v", rem, err)
+		}
+	}
+	e2.markBuyQueueConsumed(first)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("只消费一笔时文件应保留剩余 1 条: %v", err)
+	}
+	e2.markBuyQueueConsumed(second)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("恢复后文件应消费即删")
+		t.Fatal("全部消费后文件应被删除")
 	}
 
 	// —— ③ 空排空清档：persist(nil) 必须移除旧文件 ——

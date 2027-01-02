@@ -11,11 +11,16 @@
 package research
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,12 +30,16 @@ import (
 	"quant-trading-v2/internal/store"
 )
 
-// DecisionAction 审批动作（approve | reject）。
+// DecisionAction 审批动作（approve | reject | grayscale）。
 type DecisionAction string
 
 const (
 	DecisionApprove DecisionAction = "approve"
 	DecisionReject  DecisionAction = "reject"
+	// DecisionGrayscale §500：灰度观察动作收编进统一审批服务（此前 HTTP/CLI 各自直写
+	// 状态/灰度库，无人工锁、无审计、无意图账）。ApplyGrayscale 本身幂等（同 candidate_id
+	// 不重复追加），经统一服务后自动裁决按 ManualDecidedAt/DecisionSource 正确锁死。
+	DecisionGrayscale DecisionAction = "grayscale"
 )
 
 // ErrManualDecisionLocksAuto 人工决定已锁定候选，自动任务不得覆盖。
@@ -227,11 +236,12 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 		return DecisionResult{}, errors.New("research: nil store")
 	}
 	action := DecisionAction(strings.ToLower(strings.TrimSpace(string(req.Action))))
-	if action != DecisionApprove && action != DecisionReject {
+	if action != DecisionApprove && action != DecisionReject && action != DecisionGrayscale {
 		return DecisionResult{}, fmt.Errorf("research: unsupported decision action %q", req.Action)
 	}
 	// §FUYAO-S3-SHADOW-APPROVAL：显式 arm 仅允许 approve 且取值严格为 live/shadow；
 	// 非法值不做裁剪/大小写归一，避免 "live " / "SHADOW" 被静默放行。
+	// §500：grayscale 与 rule_arm 组合显式拒绝（灰度是 paper A/B，不是 arm 语义）。
 	arm := req.RuleArm
 	if arm != "" && action != DecisionApprove {
 		return DecisionResult{}, fmt.Errorf("%w: action %q 不接受 rule_arm", ErrRuleArmInvalid, action)
@@ -273,6 +283,26 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 	res := DecisionResult{CandidateID: c.ID, OldStatus: c.Status, NewStatus: c.Status, Source: source,
 		AppliedKind: appliedKindOf(c.Kind), RuleArm: arm}
 	now := cntime.Now().Format("2006-01-02 15:04:05")
+	// §500 S1：全部前置校验已通过、任何文件副作用发生之前，先写 intent=pending
+	// （同 candidate+action 存在 pending/executing 行时复用——重试幂等续跑）。
+	intentID, intentReused, ierr := db.UpsertResearchDecisionIntent(store.ResearchDecisionIntent{
+		CandidateID: c.ID, Action: string(action), Source: source, RuleArm: arm})
+	if ierr != nil {
+		return res, fmt.Errorf("写决策意图账失败(状态未变更): %w", ierr)
+	}
+	if intentReused {
+		log.Printf("[research] §500 决策意图复用 candidate=%d action=%s intent=%d（重试幂等续跑）",
+			c.ID, action, intentID)
+	}
+	if ierr := db.UpdateResearchDecisionIntent(intentID, store.ResearchIntentExecuting, "", ""); ierr != nil {
+		return res, fmt.Errorf("决策意图置 executing 失败(状态未变更): %w", ierr)
+	}
+	// failIntent §500：任一步失败 → intent=failed+reason，返回 error；已成功子步骤不回滚
+	// （副作用函数幂等，重试从 S2 续跑）。
+	failIntent := func(r DecisionResult, err error) (DecisionResult, error) {
+		_ = db.UpdateResearchDecisionIntent(intentID, store.ResearchIntentFailed, err.Error(), "")
+		return r, err
+	}
 	switch action {
 	case DecisionApprove:
 		applied := false
@@ -280,7 +310,7 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 		switch c.Kind {
 		case "weights":
 			if err := ApplyWeights(dataDir, c); err != nil {
-				return res, fmt.Errorf("应用权重失败(状态未变更，可修复后重新审批): %w", err)
+				return failIntent(res, fmt.Errorf("应用权重失败(状态未变更，可修复后重新审批): %w", err))
 			}
 			applied = true
 		case "factor":
@@ -288,44 +318,56 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 				// §FUYAO-S3-SHADOW-APPROVAL：显式 arm 走独立入口；失败不推进候选状态/审计。
 				basis, ok := CurrentAdjBasis()
 				if !ok {
-					return res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w",
-						fmt.Errorf("%w: ApplyFactorRuleWithBasisAndArm 需要先刷新动态口径", ErrAdjBasisUnavailable))
+					return failIntent(res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w",
+						fmt.Errorf("%w: ApplyFactorRuleWithBasisAndArm 需要先刷新动态口径", ErrAdjBasisUnavailable)))
 				}
 				if err := ApplyFactorRuleWithBasisAndArm(dataDir, c, basis, arm); err != nil {
-					return res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w", err)
+					return failIntent(res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w", err))
 				}
 			} else if err := ApplyFactorRule(dataDir, c); err != nil {
-				return res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w", err)
+				return failIntent(res, fmt.Errorf("应用因子规则失败(状态未变更，可修复后重新审批): %w", err))
 			}
 			applied = true
 			reload = true
 		case "pattern":
 			if err := ApplyPatternRule(dataDir, c); err != nil {
-				return res, fmt.Errorf("应用形态规则失败(状态未变更，可修复后重新审批): %w", err)
+				return failIntent(res, fmt.Errorf("应用形态规则失败(状态未变更，可修复后重新审批): %w", err))
 			}
 			applied = true
 			reload = true
 		case SectorQuadrantKind:
 			if err := ApplySectorQuadrantShadow(dataDir, c); err != nil {
-				return res, fmt.Errorf("写四象限影子参数失败(状态未变更，可修复后重新审批): %w", err)
+				return failIntent(res, fmt.Errorf("写四象限影子参数失败(状态未变更，可修复后重新审批): %w", err))
 			}
 			applied = true
 		}
 		if err := db.UpdateCandidateStatus(c.ID, store.CandApproved); err != nil {
-			return res, err
+			return failIntent(res, err)
 		}
 		res.NewStatus = store.CandApproved
 		if applied {
 			if err := db.UpdateCandidateStatus(c.ID, store.CandApplied); err != nil {
-				return res, err
+				return failIntent(res, err)
 			}
 			res.NewStatus = store.CandApplied
 			res.ReloadRequired = reload
 		}
+	case DecisionGrayscale:
+		// §500：灰度观察统一走审批服务（ApplyGrayscale 幂等；arm+grayscale 已在入口拒绝）。
+		if c.Kind != "factor" && c.Kind != "pattern" {
+			return failIntent(res, fmt.Errorf("灰度仅支持 factor/pattern 候选（kind=%s）", c.Kind))
+		}
+		if err := ApplyGrayscale(dataDir, c); err != nil {
+			return failIntent(res, fmt.Errorf("写入灰度库失败(状态未变更): %w", err))
+		}
+		if err := db.UpdateCandidateStatus(c.ID, StatusGrayscale); err != nil {
+			return failIntent(res, err)
+		}
+		res.NewStatus = StatusGrayscale
 	case DecisionReject:
 		if c.Status == store.CandApplied || c.Status == store.CandApproved {
 			if dataDir == "" {
-				return res, errors.New("研究库未接入")
+				return failIntent(res, errors.New("研究库未接入"))
 			}
 			libID := "fac_" + strconv.FormatInt(c.ID, 10)
 			if c.Kind == "pattern" {
@@ -339,13 +381,13 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 					remErr = RemoveAppliedFactorRule(dataDir, libID)
 				}
 				if remErr != nil && !strings.Contains(remErr.Error(), "不存在") {
-					return res, fmt.Errorf("从战法库移除失败(状态未变更): %w", remErr)
+					return failIntent(res, fmt.Errorf("从战法库移除失败(状态未变更): %w", remErr))
 				}
 				res.ReloadRequired = true
 			}
 		}
 		if err := db.UpdateCandidateStatus(c.ID, store.CandRejected); err != nil {
-			return res, err
+			return failIntent(res, err)
 		}
 		// §P1-CLI-APPROVAL-MANUAL-LOCK-MISSING：HTTP/CLI/自动否决共用 G7 撤开关队列，
 		// 由单写者 server 消费并从两账号 qmt.strategies 移除 fac_/pat_ ID、排
@@ -356,7 +398,7 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 				ruleID = "pat_" + strconv.FormatInt(c.ID, 10)
 			}
 			if err := EnqueueSwitchWithdraw(dataDir, ruleID); err != nil {
-				return res, fmt.Errorf("否决白名单同步入队失败(状态未变更): %w", err)
+				return failIntent(res, fmt.Errorf("否决白名单同步入队失败(状态未变更): %w", err))
 			}
 		}
 		res.NewStatus = store.CandRejected
@@ -374,11 +416,51 @@ func DecideCandidate(db *store.DB, dataDir string, req DecisionRequest) (Decisio
 		audit.DecisionSource = "manual"
 		audit.ManualDecidedAt = now
 	}
-	if err := db.UpdateCandidateDecisionAudit(audit); err != nil {
-		return res, err
+	if err := persistDecisionAudit(db, audit); err != nil {
+		return failIntent(res, err)
+	}
+	// §500 S4：审计落库成功才把意图账收口为 done（附产物指纹账）。
+	if derr := db.UpdateResearchDecisionIntent(intentID, store.ResearchIntentDone, "", sideEffectLogOf(dataDir, res)); derr != nil {
+		return failIntent(res, derr)
 	}
 	res.AppliedKind = appliedKindOf(c.Kind)
 	return res, nil
+}
+
+// auditPersistHook §500 测试缝：非 nil 时替换默认审计落库实现（生产恒 nil，行为零变化）。
+var auditPersistHook func(*store.DB, store.CandidateDecisionAudit) error
+
+// persistDecisionAudit 审计落库单一入口（A3/A6 故障注入点）。
+func persistDecisionAudit(db *store.DB, a store.CandidateDecisionAudit) error {
+	if auditPersistHook != nil {
+		return auditPersistHook(db, a)
+	}
+	return db.UpdateCandidateDecisionAudit(a)
+}
+
+// sideEffectLogOf §500 记录本次审批实际写过的产物文件指纹（sha256 前 16 位），
+// 供意图账审计与重试幂等复核（读不到的文件按缺席记录，不伪造）。
+func sideEffectLogOf(dataDir string, res DecisionResult) string {
+	names := map[string]string{
+		"weights": "applied_rules.json",
+		"factor":  "applied_factors.json",
+		"pattern": "applied_patterns.json",
+	}
+	_ = res
+	if dataDir == "" {
+		return ""
+	}
+	parts := make([]string, 0, 4)
+	for kind, name := range names {
+		raw, err := os.ReadFile(filepath.Join(dataDir, name))
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(raw)
+		parts = append(parts, kind+"="+hex.EncodeToString(sum[:])[:16])
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
 }
 
 // appliedKindOf 候选类型的落盘产物类别（空=不可应用类型）。
@@ -504,9 +586,13 @@ func TransitionFactorArm(db *store.DB, dataDir string, c *store.Candidate, basis
 	opslog.Audit("research_arm_transition", actor, id, "legacy_live->shadow")
 	if db != nil {
 		now := cntime.Now().Format("2006-01-02 15:04:05")
-		_ = db.UpdateCandidateDecisionAudit(store.CandidateDecisionAudit{
+		// §500 A6：审计写失败不再静默吞（全仓唯一一处 `_ =` 审计）——副作用文件已写则靠
+		// 意图账 + 重试幂等（TransitionFactorArm 对已 shadow 条目幂等返回 nil），不丢失败。
+		if err := persistDecisionAudit(db, store.CandidateDecisionAudit{
 			CandidateID: c.ID, DecisionSource: "manual", ManualDecidedAt: now,
-		})
+		}); err != nil {
+			return fmt.Errorf("research: arm transition audit persist failed: %w", err)
+		}
 	}
 	for _, uid := range SwitchSyncUIDs {
 		if err := EnqueueSwitchSync(dataDir, uid, id, "research_arm_transition"); err != nil {

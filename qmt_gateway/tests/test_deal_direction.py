@@ -65,9 +65,10 @@ class TestDealSideEnumSpaces(unittest.TestCase):
 
     def test_conflicting_fields_do_not_force_buy(self):
         """核心回归：m_nDirection=48（读作买）与 m_nOffsetFlag=50（读作卖）冲突时，
-        绝不因为"某个字段读出 48"就判买入——旧实现正是在这里把真实卖出记成买入。"""
-        side, desc = bs._deal_side(deal(m_nDirection=48, m_nOffsetFlag=50))
-        self.assertEqual(side, SELL, "冲突行不得盲判买入（desc=%s）" % desc)
+        绝不因为"某个字段读出 48"就判买入；也不盲判卖出，返回未知方向隔离（None, False）。"""
+        side, desc, known = bs._deal_side(deal(m_nDirection=48, m_nOffsetFlag=50))
+        self.assertIsNone(side, "冲突行不得盲判买入或卖出（desc=%s）" % desc)
+        self.assertFalse(known)
 
     def test_conflict_falls_back_to_order_type(self):
         """冲突时以 order_type 为下一权威；仍不可判则落保守默认。"""
@@ -84,21 +85,23 @@ class TestDealSideEnumSpaces(unittest.TestCase):
         self.assertEqual(bs._deal_side(deal(entrust_bs="1"))[0], SELL)
 
     def test_unknown_combination_is_traced_once(self):
-        """全字段不可判：落保守默认 SELL（持仓由 30s 全量对账纠偏），
+        """全字段不可判：返回未知方向（None, known=False）交隔离，绝不猜 SELL；
         但必须留痕一次且仅一次——旧实现的静默兜底正是缺陷潜伏数日的原因。"""
         bs._DIR_TRACE_SEEN.clear()
         d = deal(m_nDirection=99, m_nOffsetFlag=99, offset_type=99, m_nOrderType=99)
-        first, desc1 = bs._deal_side(d)
-        second, _ = bs._deal_side(d)
-        self.assertEqual(first, SELL)
-        self.assertEqual(second, SELL)
+        first, desc1, known1 = bs._deal_side(d)
+        second, _desc2, known2 = bs._deal_side(d)
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        self.assertFalse(known1)
+        self.assertFalse(known2)
         self.assertEqual(len(bs._DIR_TRACE_SEEN), 1,
                          "同一未知组合只留痕一次（不得每次轮询刷屏）: %s" % desc1)
 
     def test_descriptor_is_ascii(self):
         """留痕串必须纯 ASCII：桥运行在 GBK 沙箱，非 ASCII 会写成乱码。"""
-        _side, desc = bs._deal_side(deal(m_nDirection=99, m_nOrderType=99,
-                                        direction="\u4e70"))
+        _side, desc, _known = bs._deal_side(deal(m_nDirection=99, m_nOrderType=99,
+                                                 direction="\u4e70"))
         desc.encode("ascii")  # 非 ASCII 直接抛 UnicodeEncodeError
 
 
@@ -112,11 +115,16 @@ class TestEmbedTradesRowsSide(unittest.TestCase):
         return ops
 
     def test_real_sell_with_offset_50_is_not_booked_as_buy(self):
-        """事故直接回归：offset 口径的真实卖出（50）不得再输出"买入"。"""
+        """事故直接回归：offset 口径的真实卖出（50）不得再输出"买入"；
+        与 m_nDirection=48 冲突的行走未知方向隔离（side 空、side_known=False）。"""
         row = self._ops_with([deal(m_nOffsetFlag=50, m_nDirection=48)]).embed_trades_rows()[0]
-        self.assertEqual(row["side"], SELL)
+        self.assertEqual(row["side"], "")
+        self.assertFalse(row["side_known"])
         self.assertEqual(row["code"], "600580.SH")
         self.assertEqual(row["qty"], 800)
+        pure = self._ops_with([deal(m_nOffsetFlag=50)]).embed_trades_rows()[0]
+        self.assertEqual(pure["side"], SELL)
+        self.assertTrue(pure["side_known"])
 
     def test_real_buy_still_buy(self):
         """不误伤：买入仍判买入（drill-3 修复的原始诉求保持）。"""
@@ -124,9 +132,10 @@ class TestEmbedTradesRowsSide(unittest.TestCase):
         self.assertEqual(row["side"], BUY)
 
     def test_unresolved_row_raises_no_exception(self):
-        """未知枚举空间：不得抛异常打断整轮成交上报（其余成交仍须落账）。"""
+        """未知枚举空间：不得抛异常打断整轮成交上报（其余成交仍须落账），行标未知隔离。"""
         row = self._ops_with([deal(m_nDirection=77, m_nOrderType=77)]).embed_trades_rows()[0]
-        self.assertIn(row["side"], (BUY, SELL))
+        self.assertEqual(row["side"], "")
+        self.assertFalse(row["side_known"])
 
 
 if __name__ == "__main__":

@@ -147,6 +147,13 @@ func bsLoadCalendar(db *store.DB, c *data.BaostockClient) error {
 	} else {
 		log.Printf("[dataload] trade_cal 写入 %d 行", n)
 	}
+	// §512：写入口唯一——pydata/baostock 只返回 is_open=1 开市日（降级时），2027 休市工作日
+	// 在这里按「工作日−开市日」单点推导补 is_open=0（INSERT OR IGNORE，不覆盖 is_open=1）。
+	if added, serr := store.SyncTradeCalClosedDays(db, "20150101", cntime.CalendarEndDayCompact(cntime.Now())); serr != nil {
+		log.Printf("[dataload] §512 SyncTradeCalClosedDays 跳过: %v", serr)
+	} else if added > 0 {
+		log.Printf("[dataload] §512 trade_cal 补齐休市工作日 %d 天", added)
+	}
 	return nil
 }
 
@@ -201,6 +208,27 @@ func bsRunDaily(db *store.DB, c *data.BaostockClient, start, end string, onlyCod
 		log.Printf("[dataload] §CAL-REFRESH 交易日历刷新失败（继续行情装载）: %v", err)
 	} else if max, err := db.MaxCalDate(); err == nil && max != "" {
 		log.Printf("[dataload] §CAL-REFRESH trade_cal max=%s", max)
+	}
+	// §512/§513：把 trade_cal 推导的非周末休市日注入运行时日历（bsLoadCalendar 失败时
+	// 仍尝试用已有 trade_cal 行注入并告警）；trade_cal 也不可用则退回周末口径。
+	calFrom, calTo := "20150101", cntime.CalendarEndDayCompact(time.Now())
+	if closed, coverMax, cerr := store.ClosedDaysFromTradeCal(db, calFrom, calTo); cerr != nil {
+		log.Printf("[dataload] §512 CAL_INJECT_MISSING 运行时日历注入失败（退回周末口径/旧集合）: %v", cerr)
+	} else {
+		data.SetClosedDaysSupplement(closed, coverMax)
+		log.Printf("[dataload] §513 运行时日历已注入 trade_cal 休市日 %d 天（覆盖至 %s）", len(closed), coverMax)
+	}
+	// §512：整段无交易日直接返回（不逐票空转、零网络请求）。
+	endClamped := clampEndToLastClosedDay(end)
+	if openDays, err := db.TradeDates(start, endClamped); err == nil && len(openDays) > 0 {
+		od := make(map[string]bool, len(openDays))
+		for _, d := range openDays {
+			od[d] = true
+		}
+		if !hasTradingDayBetween(start, endClamped, od) {
+			log.Printf("[dataload] §512 区间 %s..%s 内无交易日，跳过行情装载", start, endClamped)
+			return nil
+		}
 	}
 	codes := onlyCodes
 	if codes == nil {
@@ -257,33 +285,70 @@ func bsRunDaily(db *store.DB, c *data.BaostockClient, start, end string, onlyCod
 // 当天真实 OHLCV 永不回填——脏数据静默进入因子装配/回测/寻优。故在请求侧把 end 收敛到
 // 上一个已收盘日：end==今日 且 当前<15:00(北京) → end 前移一天；再由 nextDay/断点语义保证
 // 收盘后的正常装载能补上今天。周末/节假日天然不触发（end<today）。
-// English: §W3-a half-bar guard — during intraday incremental loads the akshare fallback returns an
-// unfinished today-bar which permanently blocks tonight's real refill via the MaxTradeDate checkpoint.
-// Clamp `end` to yesterday when requesting today before Beijing 15:00.
+// §512 修复（2027-01-02）：旧实现 `today` 是带横线格式而 `end` 是紧凑 YYYYMMDD，
+// `end != today` 恒真 ⇒ 整函数空操作；且返回值带横线会破坏 toISO/ensureIndexTail 的紧凑
+// 口径。现在统一紧凑格式（入参经 cntime.CompactDay 归一、返回紧凑），纯函数拆出便于单测。
+// English: §W3-a half-bar guard — clamp `end` to the last closed day when requesting today
+// before Beijing 15:00; §512 fixes the dead comparison and returns compact format.
 func clampEndToLastClosedDay(end string) string {
-	loc := time.FixedZone("CST", 8*3600)
-	now := time.Now().In(loc)
-	today := now.Format("2006-01-02")
+	return clampEndToLastClosedDayAt(end, cntime.Now())
+}
+
+func clampEndToLastClosedDayAt(end string, now time.Time) string {
+	end = cntime.CompactDay(end)
+	bj := cntime.In(now)
+	today := bj.Format("20060102")
 	if end != today {
 		return end
 	}
-	if h := now.Hour()*60 + now.Minute(); h >= 15*60 {
+	if h := bj.Hour()*60 + bj.Minute(); h >= 15*60 {
 		return end // 收盘后：当日 bar 已完整，允许写入
 	}
-	yest := now.AddDate(0, 0, -1)
+	yest := bj.AddDate(0, 0, -1)
 	// §CAL-GATE（D-25-1 统一闸口）：回退"上一个已收盘日"走 data.IsTradingDay。
 	// 本 CLI 进程通常没加载日历，此时判据与旧周末写法逐字等价（fail-open 同向）；
-	// 一旦日历在进程内被注入（测试/未来接线），长假回退自动跟着正确，不再留第二套口径。
+	// 一旦日历在进程内被注入（§512 bsRunDaily 注入 trade_cal supplement），长假回退自动跟着正确。
 	for !data.IsTradingDay(yest) {
 		yest = yest.AddDate(0, 0, -1)
 	}
-	log.Printf("[dataload] 盘中半根K线防线: end %s → %s（收盘后自动补当日）", end, yest.Format("2006-01-02"))
-	return yest.Format("2006-01-02")
+	log.Printf("[dataload] 盘中半根K线防线: end %s → %s（收盘后自动补当日）", end, yest.Format("20060102"))
+	return yest.Format("20060102")
+}
+
+// hasTradingDayBetween §512：[from,end]（紧凑 YYYYMMDD 闭区间）内是否存在交易日。
+// openDays 来自 db.TradeDates（trade_cal is_open=1）；查询失败/空由调用方退化逐日
+// data.IsTradingDay 判断。from>end 返回 false。纯函数，放本文件避免动 trade_time.go
+// 的 §96 计数锁。
+func hasTradingDayBetween(from, end string, openDays map[string]bool) bool {
+	if from > end {
+		return false
+	}
+	t0, err0 := time.ParseInLocation("20060102", from, cntime.Loc)
+	t1, err1 := time.ParseInLocation("20060102", end, cntime.Loc)
+	if err0 != nil || err1 != nil {
+		return true // 日期非法：不拦截（与旧行为一致，由请求侧自行报错）
+	}
+	for t := t0; !t.After(t1); t = t.AddDate(0, 0, 1) {
+		key := t.Format("20060102")
+		if v, ok := openDays[key]; ok {
+			if v {
+				return true
+			}
+			continue
+		}
+		if data.IsTradingDay(t) {
+			return true
+		}
+	}
+	return false
 }
 
 // bsLoadStockTables 装载单只股票的行情类四表，返回插入行数。
 // （bsLoadStockTables loads one stock's four bar-like tables, returning inserted rows.）
 func bsLoadStockTables(db *store.DB, c *data.BaostockClient, code, start, end string, noResume bool) (int, error) {
+	// §512：先归一 end（半根K线防线幂等），再算断点 from 与 `from > end` 比较——
+	// 旧顺序先比较后 clamp，盘中会把"已最新"误判成"要拉今天"。
+	end = clampEndToLastClosedDay(end)
 	from := start
 	if !noResume {
 		max, err := db.MaxTradeDate("daily", code)
@@ -297,7 +362,22 @@ func bsLoadStockTables(db *store.DB, c *data.BaostockClient, code, start, end st
 			}
 		}
 	}
-	end = clampEndToLastClosedDay(end) // §W3-a 半根K线防线
+	// §512：[from,end] 内无交易日则跳过（零网络请求，在 StockKline 之前）。
+	// openDays 优先 trade_cal；查询失败/空退化为 data.IsTradingDay 逐日判断（函数内自带）。
+	if from > end {
+		return 0, nil
+	}
+	if openDays, err := db.TradeDates(from, end); err == nil && len(openDays) > 0 {
+		od := make(map[string]bool, len(openDays))
+		for _, d := range openDays {
+			od[d] = true
+		}
+		if !hasTradingDayBetween(from, end, od) {
+			return 0, nil
+		}
+	} else if !hasTradingDayBetween(from, end, nil) {
+		return 0, nil
+	}
 	bsCode := data.TsCodeToBS(code)
 	isoFrom, isoEnd := toISO(from), toISO(end)
 

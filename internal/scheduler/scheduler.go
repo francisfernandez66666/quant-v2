@@ -83,7 +83,9 @@ type Scheduler struct {
 	paused        bool                // 当前任务是否 SIGSTOP 暂停
 	lastProgress  int64               // unix 秒，最近一次进度行（看门狗用）
 	tradingDLBusy bool                // 交易时段 dataload 是否在跑（防重叠）
-	lastTrim      time.Time           // 盘中内存释放最近一次执行时间（节流用）
+	// §513 §RUNTIME-CAL-TRADECAL：trade_cal 运行时日历注入的日级缓存键（跨日重载）。
+	tradeCalDay string
+	lastTrim    time.Time // 盘中内存释放最近一次执行时间（节流用）
 	// failCool §失败重排队防自旋：taskID → 最近一次失败时间。失败任务自动回队尾，
 	// 空队时会立即再次被取到——冷却期内不出队，避免快速失败的任务烧 CPU。
 	failCool map[int64]time.Time // 任务失败冷却表（taskID → 最近失败时间）
@@ -246,6 +248,8 @@ func (s *Scheduler) tickInner() {
 	// primary_source=hithink 时回测取数优先 ths_ 表；复权门禁独立开关——两者都通过前
 	// 引擎不会混合两套复权体系。写入口统一为 store.ConfigureSource（路由变量已不导出）。
 	store.ConfigureSource(cfg.PrimarySource, cfg.ThsFactorsReady)
+	// §513：每 tick 把 trade_cal 推导的非周末休市日注入运行时日历（日级缓存；失败告警不影响 tick）。
+	s.maybeLoadTradeCal(cfg)
 	now := s.nowTime()
 	if !cfg.Enabled {
 		s.preemptCurrent("调度器已禁用")

@@ -105,6 +105,7 @@ func main() {
 	collectMinuteMacdObserve(c)
 	collectProtectiveWaterline(c)
 	collectDailyBarsPump(c)
+	collectExecWindow(c)
 	collectFuyao(c)
 
 	keys := make([]string, 0, len(c.params))
@@ -887,4 +888,10 @@ func collectDailyBarsPump(c *collector) {
 	const pumpSrc = "internal/config/carrier_knobs.go:CarrierDailyBarsPump*"
 	c.put("daily_bars_pump_budget_sec", pumpSrc, config.CarrierDailyBarsPumpBudgetSec())
 	c.put("daily_bars_pump_max_items", pumpSrc, config.CarrierDailyBarsPumpMaxItems())
+}
+
+// collectExecWindow §504 收集桥端执行窗口二次闸静态开关（出厂 false=关，关态零查询）。
+func collectExecWindow(c *collector) {
+	const src = "internal/config/carrier_knobs.go:CarrierExecWindowGuardEnabled"
+	c.put("exec_window_guard_enabled", src, config.CarrierExecWindowGuardEnabled())
 }

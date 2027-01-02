@@ -204,7 +204,7 @@ class ProtectiveDiagUplinkTest(unittest.TestCase):
         with open(uplink_state, encoding="utf-8") as fh:
             doc = json.load(fh)
         self.assertEqual(set(doc.keys()), {
-            "sent_hashes", "dead_hashes", "skips", "stats", "saved_at"})
+            "sent_hashes", "dead_hashes", "skips", "stats", "quarantined", "saved_at"})
         self.assertNotIn("protective_diag", json.dumps(doc))
         # 中文：不生成其它类型的 cursor/outbox 文件。
         for name in ("sell_obs_log_state.json", "rule_shadow_hits_log_state.json",

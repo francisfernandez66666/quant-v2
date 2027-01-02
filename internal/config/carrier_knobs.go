@@ -1629,3 +1629,10 @@ func CarrierFullScanBatchSymbols() int { return carrierFullScanBatchSymbols }
 
 // CarrierFullScanSlicesPerTick 返回每次 handlebar 最多推进的全市场扫描片数。
 func CarrierFullScanSlicesPerTick() int { return carrierFullScanSlicesPerTick }
+
+// §504 §ORDER-EXEC-WINDOW（2027-01-02）：桥端执行窗口二次闸静态开关（出厂 false=关）。
+// 关态桥执行点零查询、逐字节等价旧路径；显式 true 才在 passorder 前重验 valid_until 与禁挂窗。
+const carrierExecWindowGuardEnabled = false
+
+// CarrierExecWindowGuardEnabled 返回桥端执行窗口二次闸开关（默认 false）。
+func CarrierExecWindowGuardEnabled() bool { return carrierExecWindowGuardEnabled }

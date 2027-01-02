@@ -298,7 +298,7 @@ class DailyBarsUplinkTest(unittest.TestCase):
         state = json.load(open(self.uplink_state_path, encoding="utf-8"))
         self.assertEqual(set(state.keys()),
                          {"sent_hashes", "dead_hashes", "skips", "stats",
-                          "saved_at"})
+                          "saved_at", "quarantined"})
         for key in state:
             self.assertNotIn("daily", key)
         # Second run: nothing new, cursor unchanged.

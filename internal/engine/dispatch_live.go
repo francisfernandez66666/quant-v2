@@ -82,7 +82,16 @@ func (e *Engine) dispatchLiveSource(buys []combat_agent.Signal, live map[string]
 	buys = filterLiveEligibleBuys(buys, func(code, name string) bool {
 		return e.tradableLiveFor(e.userID, code, name)
 	})
+	// §502 §LIVE-PRUNE-EMPTY-FEED：全量链（prune=true）即使本轮空买入集也必须执行探针清理，
+	// 否则消失信号在空窗期永远无法把确认探针归零；子集链（prune=false）仍提前返回，
+	// 逐字节保住既有行为，防 5s 子集误清全量探针。
 	if len(buys) == 0 {
+		if prune {
+			ctl := e.SignalCtl()
+			acct := e.liveOwner()
+			pol := e.liveSignalPolicy()
+			ctl.Evaluate(signalctl.ChannelLive, acct, nil, pol, now)
+		}
 		return
 	}
 	// §DYN-SIZE P3：把信号质量归一化权重解析到每条买入信号（Enhance.DynWeight 关闭时零操作）。

@@ -94,6 +94,18 @@ func (s *Server) handleFixAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "code required")
 			return
 		}
+		// §508 手动单显式非法输入 fail-closed：负数股数/负价格是明确的非法意图，
+		// 绝不能落入下游 qty<0→0→默认 100 或 price<=0→行情替代的兼容分支。
+		// 检查必须位于任何默认值替换之前，且柜台零触达。
+		// English: explicit negative qty/price is a 400 before any default substitution.
+		if req.Qty < 0 {
+			writeError(w, 400, "invalid manual qty")
+			return
+		}
+		if req.Price < 0 {
+			writeError(w, 400, "invalid manual price")
+			return
+		}
 		side := trading.SideBuy
 		if action == "sell" {
 			side = trading.SideSell

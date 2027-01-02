@@ -52,6 +52,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"quant-trading-v2/internal/auth"
@@ -388,6 +389,36 @@ func sanitizeCarrierText(v string) string {
 	}, v)
 }
 
+// lockCarrierPublish §509 跨进程发布锁：打开/创建 <cacheDir>/carrier_publish.lock 并以
+// LOCK_EX|LOCK_NB 抢锁（失败退避重试 ≤3 次×100ms）。Python 侧 fcntl.flock 与 Go
+// syscall.Flock 语义一致（advisory，per-open-file-description），同一文件互斥成立。
+func lockCarrierPublish(cacheDir string) (*os.File, error) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return nil, errors.New("carrier cache dir empty")
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(cacheDir, "carrier_publish.lock"),
+		os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for i := 0; i < 3; i++ {
+		lastErr = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if lastErr == nil {
+			return f, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = f.Close()
+	if lastErr == nil {
+		lastErr = errors.New("carrier publish lock unavailable")
+	}
+	return nil, lastErr
+}
+
 // handleCarrierAckPost 处理 POST /api/qmt/carrier/ack（盒子侧，钥匙鉴权）。
 // 状态机只有一条推进腿（见文件头边界 3）：**pending 且回执版本==期望版本**才动 request_state，
 // 其余情形只更新 last_ack。理由写在下面的分支注释里。
@@ -447,6 +478,21 @@ func (s *Server) handleCarrierAckPost(w http.ResponseWriter, r *http.Request) {
 
 	carrierMu.Lock()
 	defer carrierMu.Unlock()
+	// §509 §CARRIER-MANIFEST-CAS：进程内 carrierMu 之外再加**跨进程** flock
+	// （与云端 carrier_hot_reload_gz.py / carrier_manifest_merged.py 的
+	// PUBLISH_LOCK = <DATA_DIR>/carrier_publish.lock 同一文件，flock 语义跨语言一致）。
+	// 非阻塞抢锁：抢不到=有发布正在写，短暂退避重试 ≤3×100ms 后回 503，
+	// 盒子下一个轮询周期会重发回执（绝不与发布进程交错写）。
+	plockFile, plockErr := lockCarrierPublish(s.cacheDir)
+	if plockErr != nil {
+		log.Printf("[carrier] 回执抢发布锁失败(用户=%s): %v —— 503 让盒子稍后重试", uid, plockErr)
+		writeError(w, http.StatusServiceUnavailable, "carrier publish lock busy; retry next poll")
+		return
+	}
+	defer func() {
+		_ = syscall.Flock(int(plockFile.Fd()), syscall.LOCK_UN)
+		_ = plockFile.Close()
+	}()
 	// 写侧走"读-改-写"：期望段（谁发布的哪一版）绝不能被回执那一段覆盖掉。
 	// 文件缺失时这里**新建**一份只含回执段的壳：盒子在期望值还没填齐时按设计不会发回执，
 	// 真收到了（旧版本盒子/手工调用）就照实记下它的回答，同时保持 desired_ready=false。

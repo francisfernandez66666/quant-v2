@@ -396,7 +396,11 @@ func (s *Server) maybeHaltOnSettleDiff(uid string, diff *store.SettlementDiff) (
 	rg := cfg.RiskGate
 	// subst：行级不符合计超过容忍条数，或现金差绝对值超过容忍阈值（<=0 收敛为 0＝严格）。
 	nRow := len(diff.MissingInLocal) + len(diff.ExtraInLocal) + len(diff.Mismatch)
-	subst := nRow > rg.SettleDiffMinMismatchOf() || math.Abs(diff.CashDiff) > rg.SettleDiffCashTol()
+	// §501：未知方向行视为实质差异；纯费用差仅在显式配置 SettleFeeDiffHaltAbs>0 时才进 subst 判据
+	// （缺省 0=fee-only 只告警不停单）。
+	feeHaltAbs := rg.SettleFeeDiffHaltAbs()
+	subst := nRow > rg.SettleDiffMinMismatchOf() || math.Abs(diff.CashDiff) > rg.SettleDiffCashTol() ||
+		diff.UnknownSideCount > 0 || (feeHaltAbs > 0 && math.Abs(diff.FeeDiff) > feeHaltAbs)
 	if !subst {
 		return false, 0
 	}

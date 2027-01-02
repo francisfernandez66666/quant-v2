@@ -119,6 +119,37 @@ function Resolve-ProbeHost([string]$gwDir) {
     return $hostAddr
 }
 
+# §511 §WATCHDOG-LISTENER-IDENTITY（2027-01-02）：端口监听者身份与健康判据。
+# 旧行为只看 Test-PortListening 就判 already——陌生进程占着端口也会"看起来正常"。
+# 现在判序：身份（CommandLine 含本实例 gateway.py 全路径）→ /health ok==true；
+# 身份不匹配 abort（绝不杀陌生进程）；身份未证实的一律 abort 不动手。
+function Get-ListenerIdentity([int]$port) {
+    $conns = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
+    if (-not $conns) { return $null }
+    $pid0 = ($conns | Select-Object -First 1).OwningProcess
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$pid0" -ErrorAction Stop
+    if (-not $proc) { throw "listener_cim_no_process" }
+    return @{ Pid = $pid0; CommandLine = [string]$proc.CommandLine }
+}
+
+function Test-ListenerIsOurs($ident, [string]$gwDir) {
+    if ($null -eq $ident) { return $false }
+    $cmdline = [string]$ident.CommandLine
+    if (-not $cmdline) { return $false }
+    $wantGw = Join-Path $gwDir "gateway.py"
+    try { $wantGw = [IO.Path]::GetFullPath($wantGw).ToLowerInvariant() } catch { $wantGw = $wantGw.ToLowerInvariant() }
+    return $cmdline.ToLowerInvariant().Contains($wantGw)
+}
+
+function Test-GatewayHealthOk([string]$probeHost, [int]$port) {
+    try {
+        $resp = Invoke-WebRequest -Uri "http://${probeHost}:$port/health" -UseBasicParsing -TimeoutSec 5
+        if ($resp.StatusCode -ne 200) { return $false }
+        $doc = $resp.Content | ConvertFrom-Json
+        return [bool]$doc.ok
+    } catch { return $false }
+}
+
 # PYTHON_EXE from friend.env (schtasks /TR is capped at 261 chars)
 $envFileWd = Join-Path $GatewayDir "friend.env"
 if (Test-Path $envFileWd) {
@@ -161,7 +192,31 @@ switch ($Mode) {
     "GatewayEnsure" {
         Invoke-Guarded {
             if (-not (Test-TradingDay)) { Anchor "abort" "not_trading_day"; exit 0 }
-            if (Test-PortListening $GatewayPort) { Anchor "already" "port_listening"; exit 0 }
+            # §511 §WATCHDOG-LISTENER-IDENTITY：端口已监听 ≠ 健康。先验监听者身份，
+            # 再验 /health；身份不匹配 abort（不杀陌生进程）、身份未证实 abort、
+            # 身份匹配但 /health 不 ok → 仅停本实例进程后走启动链自愈。
+            if (Test-PortListening $GatewayPort) {
+                $probeHostWd = Resolve-ProbeHost $GatewayDir
+                $eapI = $ErrorActionPreference
+                $ErrorActionPreference = "Continue"
+                $identWd = $null
+                try { $identWd = Get-ListenerIdentity $GatewayPort } catch {
+                    $ErrorActionPreference = $eapI
+                    Anchor "abort" "listener_identity_unknown"; exit 0
+                }
+                $ErrorActionPreference = $eapI
+                if ($null -eq $identWd) { Anchor "abort" "listener_identity_unknown"; exit 0 }
+                if (-not (Test-ListenerIsOurs $identWd $GatewayDir)) {
+                    # 陌生进程占端口：fail-closed 告警，绝不杀、不计 already、不跑 profile-check。
+                    Anchor "abort" "listener_identity_mismatch"; exit 0
+                }
+                if (Test-GatewayHealthOk $probeHostWd $GatewayPort) {
+                    Anchor "already" "port_listening_health_ok"; exit 0
+                }
+                # 身份已证实为本实例但 /health 不 ok → 自愈：只停本实例 PID 再走启动链。
+                Stop-Process -Id $identWd.Pid -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 2
+            }
             $cfg = Join-Path $GatewayDir "config.xt.json"
             $gw = Join-Path $GatewayDir "gateway.py"
             if (-not (Test-Path $cfg) -or -not (Test-Path $gw)) { Anchor "abort" "missing_config_or_gateway"; exit 0 }

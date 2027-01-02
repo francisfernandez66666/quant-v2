@@ -190,12 +190,28 @@ def _pydata_latest_open(today):
         log("pydata trade_days err (fallback to weekday approx): %r" % e)
         return ""
     # §0927KA 回写 trade_cal（骨架与 internal/store/store.go 建表语句逐字同形）。
+    # §512：INSERT OR IGNORE（绝不覆盖已有 is_open=1 行）+ 按「工作日−开市日」补 is_open=0
+    # （与 Go 的 store.SyncTradeCalClosedDays 同口径；Python 侧只在自愈回写时补一次）。
     try:
         if rows:
             c = sqlite3.connect(DB, timeout=30)
             c.execute("CREATE TABLE IF NOT EXISTS trade_cal ("
                       "cal_date TEXT PRIMARY KEY, is_open INTEGER)")
-            c.executemany("INSERT OR REPLACE INTO trade_cal (cal_date, is_open) VALUES (?,?)", rows)
+            c.executemany("INSERT OR IGNORE INTO trade_cal (cal_date, is_open) VALUES (?,?)", rows)
+            open_days = set(d for d, op in rows if op)
+            if open_days:
+                import datetime as _dt
+                t0 = _dt.datetime.strptime(min(open_days), "%Y%m%d").date()
+                t1 = _dt.datetime.strptime(max(open_days), "%Y%m%d").date()
+                closed_rows = []
+                cur = t0
+                while cur <= t1:
+                    key = cur.strftime("%Y%m%d")
+                    if cur.weekday() < 5 and key not in open_days:
+                        closed_rows.append((key, 0))
+                    cur += _dt.timedelta(days=1)
+                if closed_rows:
+                    c.executemany("INSERT OR IGNORE INTO trade_cal (cal_date, is_open) VALUES (?,?)", closed_rows)
             c.commit()
             c.close()
             log("§0927KA trade_cal self-heal: upserted %d calendar rows" % len(rows))

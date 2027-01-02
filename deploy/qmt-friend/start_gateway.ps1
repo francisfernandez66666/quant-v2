@@ -46,10 +46,58 @@ if (Test-Path $envFile) {
     }
 }
 
-# 已在监听则幂等跳过（看门狗每 5 分钟兜底，不重复拉）
+# §511 §WATCHDOG-LISTENER-IDENTITY：已在监听不再无条件幂等跳过——先验监听者身份
+# （CommandLine 含本实例 gateway.py 全路径），再验 /health ok。
+#   身份不匹配（陌生进程）→ ABORT listener_identity_mismatch（不杀、不拉起）；
+#   身份未证实（CIM 异常）→ ABORT listener_identity_unknown；
+#   身份匹配 + /health ok → ALREADY（幂等跳过）；
+#   身份匹配 + /health 不 ok → 停本实例 PID 后继续走启动链（自愈）。
 $port = $GatewayPort
 $listening = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
-if ($listening) { Anchor "ALREADY" "port_listening"; exit 0 }
+if ($listening) {
+    $probeHostSg = "127.0.0.1"
+    $envFileSg = Join-Path $GatewayDir "friend.env"
+    if (Test-Path $envFileSg) {
+        foreach ($lnSg in (Get-Content $envFileSg)) {
+            if ($lnSg -match "^QUANT_GATEWAY_BIND=(.+)$") {
+                $bindSg = $Matches[1].Trim()
+                if ($bindSg -match "^([^:]+):") { $probeHostSg = $Matches[1] }
+            }
+        }
+    }
+    if (($probeHostSg -eq "0.0.0.0") -or ($probeHostSg -eq "::") -or (-not $probeHostSg)) { $probeHostSg = "127.0.0.1" }
+    $eapSg = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $identSg = $null
+    try {
+        $pidSg = ($listening | Select-Object -First 1).OwningProcess
+        $procSg = Get-CimInstance Win32_Process -Filter "ProcessId=$pidSg" -ErrorAction Stop
+        if (-not $procSg) { throw "listener_cim_no_process" }
+        $identSg = @{ Pid = $pidSg; CommandLine = [string]$procSg.CommandLine }
+    } catch {
+        $ErrorActionPreference = $eapSg
+        Anchor "ABORT" "listener_identity_unknown"; exit 2
+    }
+    $ErrorActionPreference = $eapSg
+    $wantGwSg = Join-Path $GatewayDir "gateway.py"
+    try { $wantGwSg = [IO.Path]::GetFullPath($wantGwSg).ToLowerInvariant() } catch { $wantGwSg = $wantGwSg.ToLowerInvariant() }
+    $cmdSg = [string]$identSg.CommandLine
+    if (-not $cmdSg -or -not ($cmdSg.ToLowerInvariant().Contains($wantGwSg))) {
+        Anchor "ABORT" "listener_identity_mismatch"; exit 2
+    }
+    $healthOk = $false
+    try {
+        $respSg = Invoke-WebRequest -Uri "http://${probeHostSg}:$port/health" -UseBasicParsing -TimeoutSec 5
+        if ($respSg.StatusCode -eq 200) {
+            $docSg = $respSg.Content | ConvertFrom-Json
+            $healthOk = [bool]$docSg.ok
+        }
+    } catch { $healthOk = $false }
+    if ($healthOk) { Anchor "ALREADY" "port_listening_health_ok"; exit 0 }
+    # 身份已证实为本实例但 /health 不 ok → 停本实例后继续启动链（自愈）。
+    Stop-Process -Id $identSg.Pid -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+}
 
 # 起服务之前先跑出厂档自证（判据真源在 gateway.py，本脚本不复制任何规则）
 # PS5.1: wrap the native call so stderr cannot kill the script under EAP=Stop.

@@ -351,22 +351,33 @@ func (s *Server) computeResearchProgress() (map[string]any, error) {
 // 文件不存在时回退为"未知"，避免前端误判。English: returns researchd's visibility snapshot so the
 // UI can explain why tasks are queued without server logs.
 func (s *Server) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
-	path := filepath.Join(s.researchDir, "scheduler_status.json")
+	st, reason, _ := readSchedulerSnapshot(s.researchDir)
+	if st == nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "reason": reason})
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+// readSchedulerSnapshot §516 §QUEUE-REASON-UI：读 scheduler_status.json 的**唯一实现**
+// （handleSchedulerStatus 与 handleBacktestList 同源）。返回 (快照含 ok=true, 失败原因, 年龄秒)。
+// 文件缺失/解析失败 → st=nil + reason 文案（调用方按旧形状回包，不伪造 reason）。
+func readSchedulerSnapshot(researchDir string) (map[string]any, string, int64) {
+	path := filepath.Join(researchDir, "scheduler_status.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{
-			"ok":     false,
-			"reason": "尚未获取到调度状态：researchd 未运行或未到首次写入（请确认 quant-research 服务已启动，且与 quant 共用同一 QUANT_DATA_DIR）",
-		})
-		return
+		return nil, "尚未获取到调度状态：researchd 未运行或未到首次写入（请确认 quant-research 服务已启动，且与 quant 共用同一 QUANT_DATA_DIR）", 0
 	}
 	var st map[string]any
 	if err := json.Unmarshal(raw, &st); err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "reason": "调度状态解析失败"})
-		return
+		return nil, "调度状态解析失败", 0
 	}
 	st["ok"] = true
-	writeJSON(w, 200, st)
+	age := int64(1 << 30)
+	if ts, ok := st["ts"].(float64); ok && ts > 0 {
+		age = cntime.Now().Unix() - int64(ts)
+	}
+	return st, "", age
 }
 
 // handleResearchEventFactor 处理 GET /api/research/event-factor：返回 §ENH-4 事件因子检验
@@ -696,12 +707,19 @@ func (s *Server) applyCandidateAction(id int64, action string, payload candidate
 		if c.Kind != "factor" && c.Kind != "pattern" {
 			return res, errGrayscaleUnsupported
 		}
-		if err := research.ApplyGrayscale(s.researchDir, c); err != nil {
-			return res, fmt.Errorf("写入灰度库失败: %w", err)
+		// §500 §APPROVAL-INTENT-OUTBOX：灰度不再绕过统一审批服务直写状态/灰度库——
+		// 经 DecideCandidate(DecisionGrayscale) 走人工锁/意图账/审计同一副作用路径；
+		// ApplyGrayscale 幂等（grayscale.go 同 candidate_id 不重复追加）。
+		req := research.DecisionRequest{
+			CandidateID: id,
+			Action:      research.DecisionGrayscale,
+			Source:      "manual",
 		}
-		if err := s.researchDB.UpdateCandidateStatus(id, research.StatusGrayscale); err != nil {
-			return res, err
+		dr, derr := research.DecideCandidate(s.researchDB, s.researchDir, req)
+		if derr != nil {
+			return res, derr
 		}
+		// 展示层 A/B 分组保留在 HTTP 层、于服务成功后执行（不入审批副作用账）。
 		if payload.UserID != "" {
 			if pe := s.paperEngineFor(payload.UserID); pe != nil {
 				poolKey := "fac_" + strconv.FormatInt(id, 10)
@@ -713,8 +731,8 @@ func (s *Server) applyCandidateAction(id int64, action string, payload candidate
 			}
 		}
 		res.Status = "ok"
-		res.OldStatus = c.Status
-		res.NewStatus = research.StatusGrayscale
+		res.OldStatus = dr.OldStatus
+		res.NewStatus = dr.NewStatus
 		return res, nil
 	case "backtest":
 		start := payload.Start

@@ -79,6 +79,34 @@ func TestActionBuyLiveRouted(t *testing.T) {
 	}
 }
 
+// TestActionNegativeQtyPrice400 §508：显式负数 qty/price 必须在任何默认值替换之前 400，
+// 柜台零触达；qty=0/price=0 的缺省回落语义保持不变。
+func TestActionNegativeQtyPrice400(t *testing.T) {
+	s, admin, exec := newExecuteTestServer(t)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"buy_qty_neg", `{"code":"600000.SH","action":"buy","price":10,"qty":-1}`},
+		{"sell_qty_neg", `{"code":"600000.SH","action":"sell","price":10,"qty":-100}`},
+		{"price_neg", `{"code":"600000.SH","action":"buy","price":-1,"qty":100}`},
+	}
+	for _, tc := range cases {
+		rr := adminDo(s, adminReq(s, admin, "POST", "/api/action", tc.body))
+		if rr.Code != 400 {
+			t.Fatalf("%s 应 400, got %d body=%s", tc.name, rr.Code, rr.Body.String())
+		}
+	}
+	if exec.calls != 0 {
+		t.Fatalf("非法输入不得触达柜台, calls=%d", exec.calls)
+	}
+	// 正例：qty=0/price=0 缺省回落语义不变（100 股 + 行情价）
+	rr := adminDo(s, adminReq(s, admin, "POST", "/api/action", `{"code":"600000.SH","action":"buy","price":0,"qty":0}`))
+	if rr.Code != 200 || exec.calls != 1 {
+		t.Fatalf("缺省 qty/price 应 200 且下单 1 次, got code=%d calls=%d body=%s", rr.Code, exec.calls, rr.Body.String())
+	}
+}
+
 // TestActionStubNoopNotFakeOK 链路未启用（无 QMT 控制器）时 buy 必须回 status=noop+原因，
 // 不再伪装 {"status":"ok"} 成功（旧 F-3 假反馈）。
 func TestActionStubNoopNotFakeOK(t *testing.T) {

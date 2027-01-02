@@ -1039,7 +1039,47 @@ func (s *Server) handleBacktestList(w http.ResponseWriter, r *http.Request) {
 		}
 		jobs = append(jobs, taskToLegacyJob(t))
 	}
-	writeJSON(w, 200, map[string]any{"jobs": jobs})
+	// §516 §QUEUE-REASON-UI：回测列表同源带调度快照（jobs 形状不变，向后兼容）：
+	// scheduler=原快照对象（缺失/解析失败=null）；scheduler_stale=文件缺失或 ts>120s；
+	// busy_task={id,type,is_backtest}（从 scheduler.busy_task 串 "#<id>(<type>)" 解析，异常=null）。
+	resp := map[string]any{"jobs": jobs}
+	st, _, age := readSchedulerSnapshot(s.researchDir)
+	if st != nil {
+		resp["scheduler"] = st
+		resp["scheduler_stale"] = age > 120
+		resp["busy_task"] = parseBusyTask(st)
+	} else {
+		resp["scheduler"] = nil
+		resp["scheduler_stale"] = true
+		resp["busy_task"] = nil
+	}
+	writeJSON(w, 200, resp)
+}
+
+// parseBusyTask §516：解析 scheduler.busy_task 串 "#<id>(<type>)"；空/格式异常返回 nil。
+func parseBusyTask(st map[string]any) map[string]any {
+	if st == nil {
+		return nil
+	}
+	raw, _ := st["busy_task"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "#") {
+		return nil
+	}
+	open := strings.IndexByte(raw, '(')
+	closeIdx := strings.LastIndexByte(raw, ')')
+	if open <= 1 || closeIdx <= open+1 || closeIdx != len(raw)-1 {
+		return nil
+	}
+	id, err := strconv.ParseInt(raw[1:open], 10, 64)
+	if err != nil {
+		return nil
+	}
+	typ := strings.TrimSpace(raw[open+1 : closeIdx])
+	if typ == "" {
+		return nil
+	}
+	return map[string]any{"id": id, "type": typ, "is_backtest": isBacktestTask(typ)}
 }
 
 // candidateBacktestOptions 候选回测可选参数（单条 query 与批量默认参数共用）。

@@ -214,6 +214,30 @@ func (sw *SessionWindows) NewOrderBlocked(now time.Time) (bool, string) {
 	return inWindow(sw.noNewOrder, now)
 }
 
+// NewOrderDeadline §504 §ORDER-EXEC-WINDOW 返回当前允许下单窗口的截止时刻（北京时）：
+// 当日下一段禁挂窗口的起点（复用 NewOrderBlocked 的同一张窗口表与分钟粒度）；
+// 当日已无后续禁挂窗口时回落到当日 15:00 收盘——过了收盘不再允许新单在桥上落地。
+// 返回零值表示窗口表为空且无法给出截止（调用方按已过期处理）。
+// English: deadline of the current allowed order window (next no-new-order window start,
+// else today's 15:00 close), reusing the same window table as NewOrderBlocked.
+func (sw *SessionWindows) NewOrderDeadline(now time.Time) time.Time {
+	bj := cntime.In(now)
+	min := bj.Hour()*60 + bj.Minute()
+	dayStart := time.Date(bj.Year(), bj.Month(), bj.Day(), 0, 0, 0, 0, cntime.Loc)
+	deadline := dayStart.Add(15 * time.Hour)
+	if sw != nil {
+		for _, w := range sw.noNewOrder {
+			if w.startMin > min {
+				if cand := dayStart.Add(time.Duration(w.startMin) * time.Minute); cand.Before(deadline) {
+					deadline = cand
+				}
+				break
+			}
+		}
+	}
+	return deadline
+}
+
 // Describe 供运维面回显**当前生效**的窗口规则。
 //
 // §FIX-20261028-F05（2026-10-29）：raw 是配置原文，配置为空串时生效的是出厂默认
@@ -268,7 +292,7 @@ func ErrNoNewOrderWindow(label string) error {
 // English: in-flight statuses a cancel request may still target (incl. 撤单中).
 func isCancellableStatus(status string) bool {
 	switch status {
-	case "已报", "部成", "撤单中", "已报待撤", "部成待撤":
+	case "已报", "部成", "撤单中", "已报待撤", "部成待撤", "待核对":
 		return true
 	}
 	return false

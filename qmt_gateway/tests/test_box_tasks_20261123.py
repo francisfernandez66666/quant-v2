@@ -321,6 +321,27 @@ class FriendInstanceStaticTests(unittest.TestCase):
         self.assertIn("$first = (Get-Date).Date.AddHours(15).AddMinutes(30)", src)
         self.assertEqual(src.count("outside_ensure_window"), 1)
 
+    def test_watchdog_listener_identity_judge_order(self):
+        """§511 §WATCHDOG-LISTENER-IDENTITY：监听者身份/健康判据（无 pwsh 仍可静态判红）。"""
+        wd = _read("deploy/qmt-friend/watchdog.ps1")
+        sg = _read("deploy/qmt-friend/start_gateway.ps1")
+        # 判据锚点：身份不匹配/未证实两个 abort reason 各恰 1（watchdog）
+        self.assertEqual(wd.count("listener_identity_mismatch"), 1)
+        self.assertGreaterEqual(wd.count("listener_identity_unknown"), 1)
+        self.assertIn("Test-ListenerIsOurs $identWd $GatewayDir", wd)
+        self.assertIn("/health", wd)
+        # 旧裸 already port_listening 直退必须清零（身份+健康判据取代）
+        self.assertNotIn('Anchor "already" "port_listening"', wd)
+        self.assertIn('Anchor "already" "port_listening_health_ok"', wd)
+        # /health 不 ok 时只停本实例 PID（身份已证实才允许自愈）
+        self.assertIn("Stop-Process -Id $identWd.Pid -Force", wd)
+        # start_gateway 快路径同判据（>=1 个身份判据 + /health + 裸 ALREADY 清零）
+        self.assertGreaterEqual(sg.count("listener_identity_mismatch"), 1)
+        self.assertGreaterEqual(sg.count("listener_identity_unknown"), 1)
+        self.assertIn("/health", sg)
+        self.assertNotIn('Anchor "ALREADY" "port_listening"', sg)
+        self.assertIn('Anchor "ALREADY" "port_listening_health_ok"', sg)
+
     def test_stop_leg_path_scoped_gateway_and_ambiguous_warn_only(self):
         src = _read("deploy/qmt-friend/stop_leg.ps1")
         self.assertIn("$gwTarget = [System.IO.Path]::GetFullPath((Join-Path $GatewayDir \"gateway.py\"))", src)

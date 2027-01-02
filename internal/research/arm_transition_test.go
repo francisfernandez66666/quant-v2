@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"quant-trading-v2/internal/store"
@@ -151,5 +152,29 @@ func TestTransitionFactorArmIdempotent(t *testing.T) {
 		if len(q) != 1 {
 			t.Fatalf("同步队列应去重仅 1 条，got %d", len(q))
 		}
+	}
+}
+
+// TestTransitionFactorArmAuditFailureSurfaces §500 A6：审计写失败必须显式报错（不再 `_ =` 吞）。
+func TestTransitionFactorArmAuditFailureSurfaces(t *testing.T) {
+	basis := configureTestAdjBasis(t)
+	dir := t.TempDir()
+	seedLegacyAppliedFactor(t, dir, basis)
+	db, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.SaveCandidate(&store.Candidate{ID: 194, Kind: "factor"}); err != nil && err.Error() != "UNIQUE" {
+		t.Log(err) // SaveCandidate 可能因 ID 固定冲突失败；audit 目标行不存在同样触发失败路径
+	}
+	auditPersistHook = func(*store.DB, store.CandidateDecisionAudit) error {
+		return errors.New("audit closed")
+	}
+	t.Cleanup(func() { auditPersistHook = nil })
+	c := &store.Candidate{ID: 194, Kind: "factor"}
+	if err := TransitionFactorArm(db, dir, c, basis, "shadow", "admin_u1"); err == nil ||
+		!strings.Contains(err.Error(), "audit") {
+		t.Fatalf("审计写失败应显式报错, got %v", err)
 	}
 }

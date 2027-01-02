@@ -155,15 +155,15 @@ class GateThreeStateTest(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_day_loss_provable(self):
-        deals = [{"symbol": "000001.SZ", "side": "sell", "price": 11.0, "qty": 100.0, "amount": 1100.0}]
+        deals = [{"symbol": "000001.SZ", "side": "sell", "price": 11.0, "qty": 100.0, "amount": 1100.0, "side_known": True}]
         pnl, ok = m._day_loss_pct(deals, {"000001.SZ": {"cost": 10.0}}, DAY)
         self.assertTrue(ok)
         self.assertEqual(pnl, (11.0 - 10.0) * 100.0)  # +100
 
     def test_day_loss_ignores_buys(self):
         deals = [
-            {"symbol": "A", "side": "buy", "price": 5.0, "qty": 100.0, "amount": 500.0},
-            {"symbol": "A", "side": "sell", "price": 11.0, "qty": 100.0, "amount": 1100.0},
+            {"symbol": "A", "side": "buy", "price": 5.0, "qty": 100.0, "amount": 500.0, "side_known": True},
+            {"symbol": "A", "side": "sell", "price": 11.0, "qty": 100.0, "amount": 1100.0, "side_known": True},
         ]
         pnl, ok = m._day_loss_pct(deals, {"A": {"cost": 10.0}}, DAY)
         self.assertTrue(ok)

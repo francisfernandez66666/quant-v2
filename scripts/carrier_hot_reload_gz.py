@@ -5004,6 +5004,61 @@ def early_retry_side_policy(request, now):
     return retry_pending_side_policy()
 
 
+def _carrier_manifest_path(uid):
+    """§509 账号清单路径唯一实现（发布/合并/回执三方同一路径）。"""
+    return os.path.join(DATA_DIR, "accounts", uid, "carrier_manifest.json")
+
+
+def _manifest_write_merged_locked(path, desired):
+    """(caller holds PUBLISH_LOCK) 读旧清单 → 仅覆盖 desired 键 → 校验 JSON → 原子写。
+
+    合并语义刻意保留 last_ack / requested_at / force_report / force_report_requested_at /
+    ack_state 等回执段：发布是"期望侧"的写入，绝不顺手清掉 pending 的 force_report
+    （显式清除只属于消费方）。旧文件缺失/坏 JSON 按空态起步（与 ACK 读侧同宽容）。
+    """
+    old = {}
+    try:
+        with open(path, "rb") as fh:
+            doc = json.loads(fh.read().decode("utf-8"))
+        if isinstance(doc, dict):
+            old = doc
+    except Exception:  # noqa: BLE001 — 读不出旧值就按空态合并（写侧从不因状态丢失放宽）
+        old = {}
+    merged = dict(old)
+    merged.update({str(k): v for k, v in (desired or {}).items()})
+    json.dumps(merged)  # 校验可序列化（写不出去的 desired 在这里响亮失败）
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(merged, fh, ensure_ascii=True, indent=2)
+    os.replace(tmp, path)
+    return merged
+
+
+def publish_manifest_merged(uid, desired):
+    """§509 §CARRIER-MANIFEST-CAS：持 PUBLISH_LOCK 的合并发布入口。
+
+    持跨进程 flock → 读旧 manifest → 仅覆盖 desired 键（保留回执段）→ 校验 JSON →
+    原子 os.replace。这是手工发布腿（publish_carrier.sh 经 CLI 调它）与 Go 回执腿
+    （internal/server/carrier.go lockCarrierPublish）共享的同一把锁，两个写口串行。
+    """
+    manifest_dir = os.path.join(DATA_DIR, "accounts", uid)
+    os.makedirs(manifest_dir, exist_ok=True)
+    path = _carrier_manifest_path(uid)
+    plock = open(PUBLISH_LOCK, "a+")
+    try:
+        fcntl.flock(plock.fileno(), fcntl.LOCK_EX)
+        merged = _manifest_write_merged_locked(path, desired)
+        _opslog("carrier", "carrier_manifest_merged uid=%s keys=%s" % (
+            uid, ",".join(sorted((desired or {}).keys()))[:200]))
+        return merged
+    finally:
+        try:
+            fcntl.flock(plock.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        plock.close()
+
+
 def publish_carrier(art_path, ver, sha_art, intraday_priority, effective_hash=None):
     """§POSITION-LAYER A1-6/A1-7：产物 + manifest 落到**本账号**的命名空间。
 
@@ -5011,8 +5066,11 @@ def publish_carrier(art_path, ver, sha_art, intraday_priority, effective_hash=No
       URL：`<BASE_URL>/leg/carrier/<uid>/qmt_internal_strategy_<ver>.py`
       （Caddy `handle_path /leg/*` 剥前缀，磁盘不带 leg，所以不需要改 Caddy）
     - manifest：`accounts/<uid>/carrier_manifest.json`，三键（version/sha/url）都指向本账号
-    - 运营账号额外留一份旧扁平副本（迁移期：盒子上已发出去的 manifest 仍指旧 URL，
-      删早了会 404 一次）；朋友账号**绝不**写扁平面——那是运营账号的命名空间。
+    -     运营账号额外留一份旧扁平副本（迁移期：盒子上已发出去的 manifest 仍指旧 URL，
+    删早了会 404 一次）；朋友账号**绝不**写扁平面——那是运营账号的命名空间。
+
+    §509：清单写入经同一 helper（_manifest_write_merged_locked，与 publish_manifest_merged
+    / Go 回执腿共享 PUBLISH_LOCK），读旧合并、回执段保留，不再是整份覆盖。
 
     共享 CARRIER_DIR 的跨账号写必须串行：copy 与 manifest 落盘在同一个全局锁里，
     否则两个账号并发发布时，盒子可能在"文件已换、manifest 未换"的窗口拉到半配套。
@@ -5045,10 +5103,8 @@ def publish_carrier(art_path, ver, sha_art, intraday_priority, effective_hash=No
             legacy = os.path.join(CARRIER_DIR, "qmt_internal_strategy_%s.py" % ver)
             if os.path.abspath(legacy) != os.path.abspath(dest):
                 shutil.copyfile(art_path, legacy)
-        tmp_manifest = os.path.join(manifest_dir, "carrier_manifest.json.tmp")
-        with open(tmp_manifest, "w", encoding="utf-8") as fh:
-            json.dump(manifest, fh, ensure_ascii=True, indent=2)
-        os.replace(tmp_manifest, os.path.join(manifest_dir, "carrier_manifest.json"))
+        # §509：主发布路径同样走"读旧合并"写法——期望段覆盖、回执段保留（与手工合并口同一 helper）。
+        _manifest_write_merged_locked(_carrier_manifest_path(ACCOUNT_UID), manifest)
         _opslog("carrier", "carrier_publish uid=%s version=%s hash=%s" % (
             ACCOUNT_UID, ver, str(sha_art)[:16]))
         # §7.5.4：发布成功后才落 carrier_effective_hash（失败保留旧值以便重试）；

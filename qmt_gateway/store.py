@@ -135,8 +135,12 @@ def order_status_advance(cur, new, reason=""):
     new = str(new or "")
     if not cur or cur == new:
         return True
-    if cur in ("pending", UNRESOLVED_STATUS):
-        return True  # 占位/待核对是瞬态，任何回报都该推进它
+    if cur == "pending":
+        return True  # 占位是瞬态，任何回报都该推进它
+    if cur == UNRESOLVED_STATUS:
+        # §505 §INFLIGHT-UNKNOWN-STATE: 待核对只能凭后续可信 ORDER/DEAL 快照单向收敛；
+        # 禁止直接降级为可重试的「发送失败」（否则同 signal 可被重发→重复下单）。
+        return new != "发送失败" and not new.startswith("未知")
     if cur in _TERMINAL_STATUSES:
         return False  # 终态不再改写（含 已成 → 已撤 这类乱序）
     if new in _TERMINAL_STATUSES:
@@ -268,6 +272,7 @@ class Store:
                 result      TEXT DEFAULT '',      -- JSON 结果（ok/err/order_id 等）
                 created_at  TEXT DEFAULT '',
                 inflight_at TEXT DEFAULT '',      -- §M16 取单转 inflight 时刻（超时收割龄判据）
+                valid_until TEXT DEFAULT '',      -- §504 执行窗口截止时刻（RFC3339 北京时；桥执行前重验）
                 user_id     TEXT DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_dispatch_status ON dispatch(status);
@@ -335,6 +340,7 @@ class Store:
                 result      TEXT DEFAULT '',
                 created_at  TEXT DEFAULT '',
                 inflight_at TEXT DEFAULT '',      -- §M16 取单转 inflight 时刻（超时收割龄判据）
+                valid_until TEXT DEFAULT '',      -- §504 执行窗口截止时刻（RFC3339 北京时；桥执行前重验）
                 user_id     TEXT DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_dispatch_status ON dispatch(status);
@@ -358,6 +364,9 @@ class Store:
         dcols = [r[1] for r in self._conn.execute("PRAGMA table_info(dispatch)").fetchall()]
         if dcols and "inflight_at" not in dcols:
             self._conn.execute("ALTER TABLE dispatch ADD COLUMN inflight_at TEXT DEFAULT ''")
+        # §504 §ORDER-EXEC-WINDOW：老库 dispatch 表补 valid_until 列（PRAGMA + ALTER 幂等迁移）。
+        if dcols and "valid_until" not in dcols:
+            self._conn.execute("ALTER TABLE dispatch ADD COLUMN valid_until TEXT DEFAULT ''")
         self._conn.commit()
 
     # §CLAIMRELEASE（2026-09-22 晚批 N-8）：dispatch 侧 signal_id 纵深唯一索引。
@@ -1161,8 +1170,8 @@ class Store:
                     # 防线①：带 NOT EXISTS 的条件写入——判重与插入同一语句，无 check-then-write 窗口
                     cur = self._conn.execute(
                         """INSERT INTO dispatch(seq, signal_id, kind, code, side, price_type,
-                                                price, qty, strategy, status, created_at, user_id)
-                           SELECT ?,?,?,?,?,?,?,?,?, 'pending', ?, ?
+                                                price, qty, strategy, status, created_at, valid_until, user_id)
+                           SELECT ?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?
                            WHERE NOT EXISTS (""" + in_flight_sql + """)""",
                         # 实参顺序与上面列名一一对应：seq 先落空串（拿到 rowid 后回填
                         # "seq:<id>"），status 固定 'pending' 由 SQL 常量给出，不进参数；
@@ -1171,6 +1180,7 @@ class Store:
                          req.get("side", ""), req.get("price_type", ""),
                          float(req.get("price", 0) or 0), int(req.get("qty", 0) or 0),
                          req.get("strategy", ""), req.get("created_at", "") or _now_cn(),
+                         str(req.get("valid_until", "") or ""),
                          user_id, sid))
                     if cur.rowcount == 0:
                         # 同 sid 已有在途 order 行：一笔都没写进去（条件分支为假）
@@ -1182,12 +1192,13 @@ class Store:
                     # 无 signal_id 的派发行（运维/历史路径）：不参与幂等判定，按原语义直接入队
                     cur = self._conn.execute(
                         """INSERT INTO dispatch(seq, signal_id, kind, code, side, price_type,
-                                                price, qty, strategy, status, created_at, user_id)
-                           VALUES(?,?,?,?,?,?,?,?,?, 'pending', ?, ?)""",
+                                                price, qty, strategy, status, created_at, valid_until, user_id)
+                           VALUES(?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?)""",
                         ("", sid, "order", req.get("code", ""),
                          req.get("side", ""), req.get("price_type", ""),
                          float(req.get("price", 0) or 0), int(req.get("qty", 0) or 0),
-                         req.get("strategy", ""), req.get("created_at", "") or _now_cn(), user_id))
+                         req.get("strategy", ""), req.get("created_at", "") or _now_cn(),
+                         str(req.get("valid_until", "") or ""), user_id))
             except sqlite3.IntegrityError as e:
                 # 防线②：条件写入绕过去了（并发/旁路路径）→ 由部分唯一索引拦下，翻译成可识别异常。
                 # 注意 seq 列的 UNIQUE 也可能抛 IntegrityError，但 seq 是先插空串再回填，

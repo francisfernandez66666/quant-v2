@@ -88,23 +88,18 @@ HTTP=$(curl -sS -o /tmp/_carrier_verify.py -w '%{http_code}' "$URL" || true)
 GOT=$(python3 -c "import hashlib;print(hashlib.sha256(open('/tmp/_carrier_verify.py','rb').read()).hexdigest())")
 [[ "$GOT" = "$SHA" ]] || { echo "CARRIER_PUBLISH_ABORT reason=served_bytes_sha_mismatch" >&2; exit 1; }
 
-# 3) 写期望清单（保留 last_ack / requested_at 等回执段，只覆盖发布侧字段）
-python3 - "$VERSION" "$SHA" "$URL" "$MODE" <<'PY' > "$OUT/manifest.json"
-import json, sys, datetime
-v, sha, url, mode = sys.argv[1:5]
-print(json.dumps({
-    "strategy_version": v,
-    "strategy_sha256": sha,
-    "artifact_url": url,
-    "executor_version": "", "executor_sha256": "",
-    "updated_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00"),
-    "request_state": "pending",
-    "mode": mode,
-}, ensure_ascii=False, indent=2))
-PY
-scp -q "$OUT/manifest.json" "$GZ_HOST:/tmp/carrier_manifest.json" || {
-  echo "CARRIER_PUBLISH_ABORT reason=manifest_scp_failed" >&2; exit 1; }
-ssh "$GZ_HOST" "sudo mkdir -p $DATA_DIR/accounts/$ACCOUNT_UID && sudo cp /tmp/carrier_manifest.json $DATA_DIR/accounts/$ACCOUNT_UID/carrier_manifest.json && sudo chmod a+r $DATA_DIR/accounts/$ACCOUNT_UID/carrier_manifest.json" || {
-  echo "CARRIER_PUBLISH_ABORT reason=manifest_write_failed" >&2; exit 1; }
+# 3) 写期望清单（§509 §CARRIER-MANIFEST-CAS）：不再本地拼整份覆盖式 manifest 再 sudo cp 直写
+#    （旧双写口会把回执段 last_ack/requested_at/force_report 抹掉，且与 Go 回执腿无跨进程互斥）。
+#    改为 ssh gz 本地调用统一合并 CLI（scripts/carrier_manifest_merged.py → carrier_hot_reload_gz.
+#    publish_manifest_merged），持 PUBLISH_LOCK 合并发布：仅覆盖发布侧键、保留回执段、原子写。
+REMOTE_CLI=/opt/quant/carrier_build/scripts/carrier_manifest_merged.py
+ssh "$GZ_HOST" "sudo -n test -f $REMOTE_CLI" 2>/dev/null || {
+  echo "CARRIER_PUBLISH_ABORT reason=merged_cli_missing remote=${REMOTE_CLI}（先跑 deploy/gz-ubuntu/rsync_carrier_build.sh 同步）" >&2; exit 1; }
+MERGED_OUT=$(ssh "$GZ_HOST" "sudo -n env QUANT_DATA_DIR=$DATA_DIR python3 $REMOTE_CLI --uid $ACCOUNT_UID --version $VERSION --sha $SHA --url $URL --mode $MODE") || {
+  echo "CARRIER_PUBLISH_ABORT reason=manifest_write_failed: $MERGED_OUT" >&2; exit 1; }
+case "$MERGED_OUT" in
+  CARRIER_MANIFEST_MERGED_OK*) echo "$MERGED_OUT" ;;
+  *) echo "CARRIER_PUBLISH_ABORT reason=manifest_write_failed: $MERGED_OUT" >&2; exit 1 ;;
+esac
 
 echo "CARRIER_PUBLISH_OK version=$VERSION sha256=$SHA url=$URL uid=$ACCOUNT_UID"

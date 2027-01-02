@@ -1,39 +1,38 @@
-// buy_queue_persist.go — §M11（2026-09-22 修复批）异步买单队列的停机落盘与启动恢复。
+// buy_queue_persist.go — §M11 异步买单队列的停机落盘与启动恢复 + §503 跨日守卫/崩溃安全。
 //
 // 缺陷根因（docs/AUDIT_FULL_UAT_20260921C.md M11）：autoPlace 过完同步守卫后把买单投入
 // buyCh（64 槽纯内存队列），旧 StopBuyDispatcher 只关 worker 不排空队列——停机瞬间已排队
 // 未被消费的买单整体蒸发；且这些信号的当日翻转状态（prevPass/信号钉）不保证重启后重发，
-// 丢单方向为资损。旧注释"重启后同 signal_id 自愈重发，故只观测不做持久化"被本批推翻：
-// 自愈依赖战法当日重新翻转发信号，重启后行情/打分条件变化即不再翻转，不可依赖。
+// 丢单方向为资损。
 //
-// 修复链路（与 §H4 realTrimDone / orders 表幂等键设计对齐）：
-//   - StopBuyDispatcher：worker 退出（在途 PlaceOrder 已完成）后排空队列 →
-//     原子写 <acctDir>/buy_queue_pending.json → buyCh 置 nil（此后 autoPlace 走同步兜底，
-//     并支持原地重启分发器）；
-//   - StartBuyDispatcher：读文件 → 按 SignalID 去重（同一买单停机前被双通道重复入队时
-//     只恢复一份）→ 重新入队（极端超容场景回落同步兜底，与 FIX#8 同语义）→ 消费即删文件。
+// §503 §BUY-QUEUE-RESTORE-GUARD（2027-01-02）两项收口：
+//  1. 跨日/陈旧守卫：恢复逐项校验 CreatedAt 的北京交易日 == 今天，且 now-CreatedAt <=
+//     maxBuyQueueRestoreAge（账号级 qmt 配置 max_buy_queue_restore_age_sec，缺省 0=禁止恢复，
+//     显式 >0 才允许同日恢复）；不合格项丢弃并留审计日志（signal_id/code/age/reason），
+//     绝不跨日自动发。恢复项入队前按当前 signalctl 重新 Admit（确认窗探针清零，恢复单在
+//     停机前已过确认），不过则丢。溢出回落 placeOrderNow 的腿同样先过守卫。
+//  2. 崩溃安全：删除时机后移——恢复后保留未消费条目（buyQueuePendingSet），每笔任务被 worker
+//     消费产生订单占位或明确终态后逐笔重写剩余集合（data.AtomicWrite），全部消费后才删文件；
+//     崩溃后重启按文件剩余重放（配合守卫 1 防跨日），orders 表 signal_id 幂等键兜底不重复下单。
 //
-// 防重复下单三层：恢复集内 SignalID 去重（本文件）；恢复单与轮中新增重复入队由 orders 表
-// signal_id 唯一键在下单侧拦重（§H4 口径，队列层不设过去重——保持既有的"允许重复入队、
-// 下单侧去重"语义不变）；文件消费即删，单次停机只回放一份。
-// dataDir 为空（纯内存测试路径）时落盘/恢复自动禁用，行为与旧版一致。
-//
-// 实现注：buyTask 的 req/sig 是未导出字段，encoding/json 会整体跳过——故落盘用导出字段的
-// 传输结构 persistedBuyTask 做双向映射（不改 buyTask 本身，避免动到热路径结构体）。
-//
-// English: shutdown-drain persistence for the async buy queue (M11). Stopping drains the
-// still-queued tasks into an atomic JSON file; starting restores them (deduped by SignalID,
-// re-enqueued, file removed). Duplicate orders are blocked by the orders-table signal_id
-// idempotency key shared with the live path. Empty dataDir disables persistence (old behavior).
+// 实现注：buyTask 的 req/sig 是未导出字段，encoding/json 会整体跳过——落盘用导出字段的
+// 传输结构 persistedBuyTask 做双向映射（不改热路径结构体形状）。
+// English: shutdown-drain persistence for the async buy queue (M11) plus the §503 restore
+// guard (same-day + max age + re-admission) and crash-safe incremental file rewrite.
 package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
+	"sync"
+	"time"
 
+	"quant-trading-v2/internal/cntime"
 	"quant-trading-v2/internal/combat_agent"
 	"quant-trading-v2/internal/data"
+	"quant-trading-v2/internal/signalctl"
 	"quant-trading-v2/internal/trading"
 )
 
@@ -41,11 +40,81 @@ import (
 type persistedBuyTask struct {
 	Req trading.OrderRequest `json:"req"` // 已通过同步守卫的下单请求（SignalID=幂等键）
 	Sig combat_agent.Signal  `json:"sig"` // 触发信号（worker 日志/审计上下文）
+	// §503 原始行情快照时刻（RFC3339）：恢复时把 StalenessMs 按「快照时刻→当前」重算。
+	SnapshotAt string `json:"snapshot_at,omitempty"`
 }
 
 // toBuyTask 落盘表示 → 运行期任务。
 func (p persistedBuyTask) toBuyTask() buyTask {
 	return buyTask{req: p.Req, sig: p.Sig}
+}
+
+// buyQueuePendingSet §503 崩溃安全的恢复剩余集合：逐笔消费后重写文件，清空才删文件。
+type buyQueuePendingSet struct {
+	mu   sync.Mutex
+	path string
+	keys []string
+	rows []persistedBuyTask
+}
+
+// consume 标记一笔已消费并原子重写剩余集合；全部消费完删除文件。
+func (p *buyQueuePendingSet) consume(key string) {
+	if p == nil || key == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, k := range p.keys {
+		if k == key {
+			p.keys = append(p.keys[:i], p.keys[i+1:]...)
+			p.rows = append(p.rows[:i], p.rows[i+1:]...)
+			break
+		}
+	}
+	if len(p.rows) == 0 {
+		_ = os.Remove(p.path)
+		return
+	}
+	raw, err := json.Marshal(p.rows)
+	if err != nil {
+		log.Printf("[buy-queue] §503 剩余队列序列化失败（保留旧文件待下次恢复）: %v", err)
+		return
+	}
+	if err := data.AtomicWrite(p.path, raw, 0644); err != nil {
+		log.Printf("[buy-queue] §503 剩余队列重写失败（保留旧文件待下次恢复）: %v", err)
+	}
+}
+
+// markBuyQueueConsumed 消费回调：恢复任务产生订单占位或明确终态后，从剩余集合移除。
+func (e *Engine) markBuyQueueConsumed(t buyTask) {
+	if t.persistID == "" {
+		return
+	}
+	e.mu.RLock()
+	set := e.buyQueuePending
+	e.mu.RUnlock()
+	if set != nil {
+		set.consume(t.persistID)
+	}
+}
+
+// maxBuyQueueRestoreAge 重启恢复允许的最大陈旧时长（账号级 qmt 配置；0=禁止恢复）。
+// 优先读配置管理器（生产），缺席时回退实盘控制器已生效配置（测试/最小装配）。
+func (e *Engine) maxBuyQueueRestoreAge() time.Duration {
+	if cm := e.cfgMgr; cm != nil {
+		if q := cm.GetQMTConfigFor(e.userID); q != nil && q.MaxBuyQueueRestoreAgeSec > 0 {
+			return time.Duration(q.MaxBuyQueueRestoreAgeSec) * time.Second
+		}
+	}
+	e.mu.RLock()
+	ctrl := e.qmtCtrl
+	e.mu.RUnlock()
+	if ctrl != nil {
+		if q := ctrl.Config(); q.MaxBuyQueueRestoreAgeSec > 0 {
+			return time.Duration(q.MaxBuyQueueRestoreAgeSec) * time.Second
+		}
+	}
+	return 0
 }
 
 // persistBuyQueue 停机排空结果落盘：pending 为空时清理旧文件（防止上次未消费的残留
@@ -55,6 +124,10 @@ func (e *Engine) persistBuyQueue(pending []buyTask) {
 	if e.buyQueuePath == "" {
 		return
 	}
+	// 新落盘取代任何旧的恢复剩余集合（旧集合已不再代表当前队列）。
+	e.mu.Lock()
+	e.buyQueuePending = nil
+	e.mu.Unlock()
 	if len(pending) == 0 {
 		if _, err := os.Stat(e.buyQueuePath); err == nil {
 			_ = os.Remove(e.buyQueuePath)
@@ -63,7 +136,7 @@ func (e *Engine) persistBuyQueue(pending []buyTask) {
 	}
 	rows := make([]persistedBuyTask, 0, len(pending))
 	for _, t := range pending {
-		rows = append(rows, persistedBuyTask{Req: t.req, Sig: t.sig})
+		rows = append(rows, persistedBuyTask{Req: t.req, Sig: t.sig, SnapshotAt: t.req.CreatedAt})
 	}
 	raw, err := json.Marshal(rows)
 	if err != nil {
@@ -78,10 +151,10 @@ func (e *Engine) persistBuyQueue(pending []buyTask) {
 	log.Printf("[buy-queue] §M11 停机排空 %d 笔排队买单已落盘: %s", len(pending), e.buyQueuePath)
 }
 
-// restoreBuyQueue 启动恢复：读取停机落盘文件，按 SignalID 去重后重新入队，消费完删除文件。
-// 只影响恢复链路——运行期 autoPlace 的重复入队仍由 orders 表 signal_id 幂等键在下单侧拦重。
-// 文件不存在=无残留，静默返回；解析失败=坏文件丢弃并记日志（绝不在每次启动反复重放坏文件）。
-// English: restores the persisted queue on start — dedup by SignalID, re-enqueue, remove file.
+// restoreBuyQueue 启动恢复：读文件 → 跨日/年龄/准入守卫 → 重算快照陈旧度 → 重新入队。
+// 文件不存在=无残留，静默返回；解析失败=坏文件丢弃并记日志；守卫丢弃项逐条留审计行。
+// English: restores the persisted queue with same-day/age/admission guards and crash-safe
+// remaining-set bookkeeping (file removed only after every restored task is consumed).
 func (e *Engine) restoreBuyQueue(ch chan buyTask) {
 	if e.buyQueuePath == "" || ch == nil {
 		return
@@ -96,23 +169,83 @@ func (e *Engine) restoreBuyQueue(ch chan buyTask) {
 		_ = os.Remove(e.buyQueuePath)
 		return
 	}
-	_ = os.Remove(e.buyQueuePath) // 消费即删：本次启动只回放这一份，防崩溃循环反复重放
+	now := e.nowTime()
+	maxAge := e.maxBuyQueueRestoreAge()
+	today := cntime.In(now).Format("20060102")
+	ctl := e.SignalCtl()
+	acct := e.liveOwner()
+	pol := e.liveSignalPolicy()
+	// 恢复单在停机前已通过确认窗；复核只看准入闸（白名单/黑名单/技术过滤），不再重走探针。
+	pol.Discipline.BuyConfirmMin = 0
+	pol.Discipline.BuyConfirmHighSec = 0
 	seen := make(map[string]bool, len(rows))
-	restored := 0
+	kept := make([]persistedBuyTask, 0, len(rows))
 	for _, row := range rows {
 		t := row.toBuyTask()
-		if t.req.SignalID != "" {
-			if seen[t.req.SignalID] {
+		sid := t.req.SignalID
+		if sid != "" {
+			if seen[sid] {
 				continue // §M11 恢复集内同键去重（停机前双通道重复入队的同一买单只恢复一份）
 			}
-			seen[t.req.SignalID] = true
+			seen[sid] = true
 		}
+		created, perr := time.Parse(time.RFC3339, t.req.CreatedAt)
+		if perr != nil {
+			log.Printf("[buy-queue] §503 恢复丢弃 signal_id=%s code=%s reason=bad_created_at", sid, t.req.Code)
+			continue
+		}
+		if cntime.In(created).Format("20060102") != today {
+			log.Printf("[buy-queue] §503 恢复丢弃 signal_id=%s code=%s reason=cross_day age=%s",
+				sid, t.req.Code, now.Sub(created))
+			continue
+		}
+		if maxAge <= 0 || now.Sub(created) > maxAge {
+			log.Printf("[buy-queue] §503 恢复丢弃 signal_id=%s code=%s reason=too_old age=%s max_age=%s",
+				sid, t.req.Code, now.Sub(created), maxAge)
+			continue
+		}
+		if d := ctl.Admit(signalctl.ChannelLive, acct, t.sig, pol, now); d.Verdict != signalctl.VerdictPass {
+			log.Printf("[buy-queue] §503 恢复丢弃 signal_id=%s code=%s reason=admission:%s", sid, t.req.Code, d.Reason)
+			continue
+		}
+		snap, serr := time.Parse(time.RFC3339, row.SnapshotAt)
+		if serr != nil {
+			snap = created
+		}
+		if extra := now.Sub(snap).Milliseconds(); extra > 0 {
+			row.Req.StalenessMs = t.req.StalenessMs + extra
+		}
+		kept = append(kept, row)
+	}
+	if len(kept) == 0 {
+		_ = os.Remove(e.buyQueuePath)
+		return
+	}
+	// 先把「校验后的剩余集合」原子写回文件（崩溃后按此重放），再入队逐笔消费。
+	set := &buyQueuePendingSet{path: e.buyQueuePath, rows: kept, keys: make([]string, len(kept))}
+	for i := range kept {
+		set.keys[i] = fmt.Sprintf("%d", i)
+	}
+	if raw2, merr := json.Marshal(kept); merr == nil {
+		ensureParentDir(e.buyQueuePath)
+		if werr := data.AtomicWrite(e.buyQueuePath, raw2, 0644); werr != nil {
+			log.Printf("[buy-queue] §503 剩余集合写回失败: %v", werr)
+		}
+	}
+	e.mu.Lock()
+	e.buyQueuePending = set
+	e.mu.Unlock()
+	restored := 0
+	for i, row := range kept {
+		t := row.toBuyTask()
+		t.persistID = set.keys[i]
 		select {
 		case ch <- t:
 			restored++
 		default:
 			// 极端场景（恢复数 > 队列容量）：回落同步下单，与 FIX#8 满队语义一致，宁阻塞不丢单。
 			e.placeOrderNow(t.req, t.sig)
+			set.consume(t.persistID)
 			restored++
 		}
 	}

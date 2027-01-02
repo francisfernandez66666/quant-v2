@@ -17,7 +17,7 @@ import AdjQualityCard from '../components/AdjQualityCard.jsx'
 import StrategySurveyPanel from './StrategySurveyPanel.jsx'
 import * as api from '../api/index.js'
 import { showToast, confirmDialog } from '../ui.jsx'
-import { backtestStatusLabel, backtestProgressText } from '../utils/backtestJobDisplay.js'
+import { backtestStatusLabel, backtestProgressText, queueHintText } from '../utils/backtestJobDisplay.js'
 // §P2-I（2026-10-06 修复批 波 6）轮询「后到丢弃」统一入口：本页有四条独立轮询腿
 // （研究进度+任务列表 60s、战法库任务 5s、单候选回测进度 5s×N、任务日志 4s），
 // 全部是「同一端点反复重拉、后发的响应直接 setXxx 覆盖」的形态——上一轮慢响应迟到会把
@@ -49,7 +49,7 @@ export function genExcess(c) {
 }
 import {
   renderCandidate, renderLibraryGroup, renderSizingEvo, renderSectorQuadrant,
-  CandidateFilterBar, CandidateBatchBar, b4MainValue, autoDecisionReasonLabel,
+  CandidateFilterBar, CandidateBatchBar, b4MainValue, autoDecisionReasonLabel, BacktestQueueBanner,
 } from './ResearchPanels.jsx'
 import {
   filterCandidates, describeCandidateFilters, pruneSelection, toggleSelection,
@@ -87,6 +87,8 @@ export default function Research() {
   const [backtestResult, setBacktestResult] = useState({}); const [backtestManifest, setBacktestManifest] = useState({})
   const [backtestProgress, setBacktestProgress] = useState({})
   const [backtestJobs, setBacktestJobs] = useState([])
+  // §516：回测列表同源调度快照（scheduler/stale/busy_task），排队提示用
+  const [btSched, setBtSched] = useState({ scheduler: null, stale: true, busy: null })
   // ── 手动发起全量回测的表单状态：候选选择/开始结束日期/选股数/最小样本 ──
   const [btLoading, setBtLoading] = useState(false)
   const [btPickId, setBtPickId] = useState(0)
@@ -1111,10 +1113,8 @@ export default function Research() {
     return line.replace(/^【[^】]*】/, '').trim() || '已完成'
   }
   function queueHint(j) {
-  // 根据任务状态生成排队原因提示
-    const ahead = backtestJobs.filter((x) => x.status === 'running' || (x.status === 'queued' && (x.id || 0) < (j.id || 0))).length
-    // 常量 ahead：局部定义
-    return ahead > 0 ? `排队中：前方还有 ${ahead} 个任务，将按优先级依次执行` : '已加入队列，将在非交易时段自动执行（交易日盘后起 / 非交易日全天；绝不进入盘中）'
+  // §516：排队原因唯一出口（scheduler.reason + 占槽非回测任务；陈旧/缺失回退静态文案）
+    return queueHintText(j, btSched.scheduler, btSched.stale, btSched.busy)
   }
   function libraryJobLabel(j) {
   // 生成战法库回测任务的中文标签
@@ -1279,6 +1279,7 @@ export default function Research() {
       const res = await api.fetchAllBacktests()
       // 常量 res：局部定义
       if (backtestsGuard.isStale(token)) return // §P2-I 后到的旧轮次：整包丢弃
+      if (res) setBtSched({ scheduler: res.scheduler || null, stale: !!res.scheduler_stale, busy: res.busy_task || null })
       if (res && Array.isArray(res.jobs)) {
         const seen = new Set()
         // 常量 seen：局部定义
@@ -1359,7 +1360,7 @@ export default function Research() {
       // 常量 st：局部定义
       const theme = st === 'done' ? 'success' : st === 'error' ? 'danger' : st === 'queued' ? 'warning' : st === 'running' ? 'primary' : 'default'
       // 常量 theme：局部定义
-      return <Tag theme={theme}>{backtestStatusLabel(row)}</Tag>
+      return <div><Tag theme={theme}>{backtestStatusLabel(row)}</Tag>{row.status === 'queued' && <div data-testid="bt-queue-hint" style={{ fontSize: 11, color: 'var(--app-faint)' }}>{queueHint(row)}</div>}</div>
     } },
     { colKey: 'started_at', title: '发起时间', width: 150, cell: ({ row }) => <span style={{ fontSize: 12, color: '#bbb' }}>{row.started_at || (row.status === 'queued' ? '排队中' : (row.finished_at || '-'))}</span> },
     { colKey: 'params', title: '参数', minWidth: 160, cell: ({ row }) => <span style={{ fontSize: 12, color: 'var(--app-faint)' }}>{jobParams(row) || '-'}</span> },
@@ -1955,6 +1956,7 @@ export default function Research() {
             {backtestJobs.length === 0 && <Card style={{ marginTop: 12 }}>暂无回测任务。选择上方候选发起全量回测，或等待夜间调度器产出。</Card>}
             {backtestJobs.length > 0 && (
               <Card style={{ marginTop: 12 }} title="回测任务">
+                <BacktestQueueBanner jobs={backtestJobs} sched={btSched} />
                 {/* §FIX-20260902 补 total=长度：不传 total 时 tdesign 分页错显「共 0 条」且无法翻页 */}
                 <PagedTable data={backtestJobs} columns={btColumns} rowKey={(r) => (r.kind || 'candidate') + ':' + r.candidate_id} size="small" pagination={{ pageSize: 10, showJumper: true, total: backtestJobs.length }} />
               </Card>

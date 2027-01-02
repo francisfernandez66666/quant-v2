@@ -14,7 +14,15 @@ import (
 )
 
 // SettlementDiff 单日三方对账差异摘要（JSON 存 settlement_diff.diff_json）。
+// §501 三态分工注释（防止把 Verified 误读为"零未解释项"）：
+//   - SettleOutcomeVerified 只表达"比对流程真跑完"；
+//   - UnknownSideCount>0 表达"存在无法归一的未比对项"（不自动补账、不进事实键匹配、不参与费用合计）；
+//   - CashChecked=false + CashSkipReason 表达"现金维度本轮未比对"（任一腿缺失 presence）。
+//
+// 三者互不替代：outcome=verified 时仍可能 UnknownSideCount>0 或 CashChecked=false。
 // English: one day's three-way reconciliation diff summary (JSON in settlement_diff.diff_json).
+// The tri-state fields (unknown side / cash presence) are explicit so "verified" never implies
+// "zero unexplained items".
 type SettlementDiff struct {
 	Day            string   `json:"day"`              // 交易日
 	MissingInLocal []string `json:"missing_in_local"` // 券商有、本地无的成交（可 sync_fills 补记）
@@ -25,6 +33,13 @@ type SettlementDiff struct {
 	LocalFeeTotal  float64  `json:"local_fee_total"`
 	BrokerFeeTotal float64  `json:"broker_fee_total"`
 	Mode           string   `json:"mode"` // report_only | sync_fills
+	// §501 §SETTLE-TRI-STATE：未知方向成交显式计数与脱敏样本（code|qty|raw_side，≤5 条）。
+	// 这些行不参与 Missing/Extra/Mismatch 多重集合，也不计入 BrokerFeeTotal；不自动补账。
+	UnknownSideCount   int      `json:"unknown_side_count"`
+	UnknownSideSamples []string `json:"unknown_side_samples,omitempty"`
+	// §501 现金维度是否真正比对（双 presence 才比较，有效 0 参与差额）；未比对时给出原因。
+	CashChecked    bool   `json:"cash_checked"`
+	CashSkipReason string `json:"cash_skip_reason,omitempty"`
 	// AutoHalted §OPS-MATURITY ④：该日差异是否触发了"自动停单"（false=未触发/只告警）。
 	// 单独一列而非进 diff_json——它是"对该次差异做了什么"的处置结论，不是差异本身的事实。
 	// English: whether this day's diff triggered the auto-halt (false = alert-only).

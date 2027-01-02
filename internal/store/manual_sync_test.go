@@ -28,6 +28,11 @@ func TestOrderStatusAdvanceManualSync(t *testing.T) {
 		{"发送失败", "部成", true},
 		{"pending", "已报", true}, // 占位/待核对待瞬态
 		{"待核对", "已报", true},
+		// §505 §INFLIGHT-UNKNOWN-STATE：待核对只能单向收敛到真实状态，禁止降级为可重试发送失败。
+		{"待核对", "发送失败", false},
+		{"待核对", "部成", true},
+		{"待核对", "已成", true},
+		{"待核对", "已撤", true},
 	}
 	for _, c := range cases {
 		if got := orderStatusAdvance(c.cur, c.next); got != c.want {

@@ -358,6 +358,14 @@ func run() int {
 	// (AUTO_TRADING_PLAN M1) — real_positions/orders/fills for the QMT controller.
 	researchDB, dbErr := store.Open(filepath.Join(dataDir, "trading.db"))
 	if researchDB != nil && dbErr == nil {
+		// §513 §RUNTIME-CAL-TRADECAL：store.Open 成功后才注入 trade_cal 休市日 supplement
+		// （LoadTradingCalendarAsync 在本行之前启动；THS 刷新走 SetClosedDays 并集不冲掉 supplement）。
+		injectTradeCalCalendar(researchDB)
+		go func(db *store.DB) {
+			for range time.Tick(time.Hour) {
+				injectTradeCalCalendar(db)
+			}
+		}(researchDB)
 		srv.SetResearch(researchDB, dataDir)
 		// §ADJ-DYN-BASIS：启动即从 data_versions(ths_adj_factor) 解析当前完整动态口径；
 		// 失败按 fail-closed 清空当前值并打 §ADJ-FAIL（候选/库接口显示口径未解析，不拿静态基线冒充）。
@@ -1618,4 +1626,16 @@ func applyGoldRuntimeConfig(rules *config.Rules, runner *goldsignal.Runner) {
 		runner.SetTakeProfitPct(pct)
 	}
 	assetclass.SetExtraGoldETF(rules.GoldETF.ExtraCodes)
+}
+
+// injectTradeCalCalendar §513：把 trade_cal 推导的非周末休市日注入运行时日历。
+// 失败只告警（保留 THS/缓存集合与周末口径兜底），绝不阻断主流程。
+func injectTradeCalCalendar(db *store.DB) {
+	closed, coverMax, err := store.ClosedDaysFromTradeCal(db, "20150101", cntime.CalendarEndDayCompact(cntime.Now()))
+	if err != nil {
+		log.Printf("[quant] §513 trade_cal 日历注入失败（保留旧集合）: %v", err)
+		return
+	}
+	data.SetClosedDaysSupplement(closed, coverMax)
+	log.Printf("[quant] §513 运行时日历已注入 trade_cal 休市日 %d 天（覆盖至 %s）", len(closed), coverMax)
 }

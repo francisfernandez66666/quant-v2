@@ -11,6 +11,7 @@ package trading
 import (
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -233,10 +234,18 @@ func (c *Controller) SettleDay(day, mode string) (*store.SettlementDiff, SettleO
 	// Serial（网关回报不带），两侧键恒不匹配。新键 = 代码|方向|数量|价格(分)，同键多笔按列表逐一配对。
 	broker := map[string][]brokerTrade{}
 	var brokerFeeTotal float64
+	// §501 §SETTLE-TRI-STATE：未知方向行不再静默跳过——显式计数+脱敏采样进 diff，
+	// 不参与事实键匹配、不参与费用合计、不自动补账。
+	unknownSideCount := 0
+	var unknownSideSamples []string
 	for _, t := range resp.Trades {
 		side := normalizeSide(t.Side)
 		if side == "" {
-			continue // 无法归一：跳过（记录在 diff）
+			unknownSideCount++
+			if len(unknownSideSamples) < 5 {
+				unknownSideSamples = append(unknownSideSamples, fmt.Sprintf("%s|%d|%s", t.TsCode, t.Qty, t.Side))
+			}
+			continue
 		}
 		// §SUBSCRIPTION（2026-11-01 裁决 7/9，开关缺省关）交割单里的 0 值登记行不进事实键匹配：
 		// 申购/配号那类行不是成交事实，放进多重集合就会造出"券商有、本地无"的假差异，
@@ -274,9 +283,11 @@ func (c *Controller) SettleDay(day, mode string) (*store.SettlementDiff, SettleO
 
 	diff := &store.SettlementDiff{
 		Day: day, Mode: mode,
-		LocalFeeTotal:  localFeeTotal,
-		BrokerFeeTotal: brokerFeeTotal,
-		FeeDiff:        brokerFeeTotal - localFeeTotal,
+		LocalFeeTotal:      localFeeTotal,
+		BrokerFeeTotal:     brokerFeeTotal,
+		FeeDiff:            brokerFeeTotal - localFeeTotal,
+		UnknownSideCount:   unknownSideCount,
+		UnknownSideSamples: unknownSideSamples,
 	}
 	// 券商有 → 本地有无：同键列表逐一配对，券商多出的笔数即 MissingInLocal
 	type missingTrade struct {
@@ -312,18 +323,30 @@ func (c *Controller) SettleDay(day, mode string) (*store.SettlementDiff, SettleO
 		}
 	}
 
-	// 现金差（券商交割口径 vs 本地 real_account）
-	if acc, aerr := c.store.GetRealAccountScoped(c.userID, c.legacyCashGlobal); aerr == nil && acc.AvailableCash > 0 {
-		if brokerCash := resp.Cash["cash"]; brokerCash > 0 {
-			diff.CashDiff = brokerCash - acc.AvailableCash
-		}
+	// 现金差（券商交割口径 vs 本地 real_account）：§501 双 presence 才比较，有效 0 参与差额；
+	// 任一缺失置 CashChecked=false + CashSkipReason，不再把"没读到"伪装成"无现金差"。
+	acc, aerr := c.store.GetRealAccountScoped(c.userID, c.legacyCashGlobal)
+	localPresent := aerr == nil && (acc.UpdatedAt != "" || acc.AvailableCash != 0 || acc.FrozenCash != 0 || acc.TotalAsset != 0 || acc.MarketValue != 0)
+	brokerCash, brokerOK := resp.Cash["cash"]
+	brokerPresent := brokerOK && brokerCash >= 0
+	if localPresent && brokerPresent {
+		diff.CashChecked = true
+		diff.CashDiff = brokerCash - acc.AvailableCash
+	} else if !localPresent {
+		diff.CashSkipReason = "local_missing"
+	} else {
+		diff.CashSkipReason = "broker_missing"
 	}
 
 	// 纠偏。§P0-1c（2026-09-15）：补记不再用 OrderID=""/TradedAt=day 00:00:00 的占位键——
 	// 旧键与真实成交的 (order_id,traded_at,price,qty) 判重键永不重叠，ApplyRealFill 拦不住重复，
 	// real_positions 会被真实双倍累加（资损级）。现在回填券商真实委托号+真实成交时间
 	// （仅时间无日期时拼对账日），双层幂等：(order_id,traded_at,price,qty) 判重 + 事实键本身已配对。
-	if mode == SettleModeSyncFills && len(missing) > 0 {
+	if mode == SettleModeSyncFills && len(missing) > 0 && unknownSideCount > 0 {
+		// §501：存在未知方向行时不自动补账（无法证明缺失集合完整），留可审计 skip_reason。
+		log.Printf("[settle] sync_fills 跳过补记: skip_reason=unknown_side_present day=%s unknown=%d missing=%d",
+			day, unknownSideCount, len(missing))
+	} else if mode == SettleModeSyncFills && len(missing) > 0 {
 		for _, m := range missing {
 			bt := m.bt
 			tradedAt := bt.TradedAt
@@ -362,7 +385,13 @@ func (c *Controller) SettleDay(day, mode string) (*store.SettlementDiff, SettleO
 	// （MaybeSettleDay）与手工链（POST /api/qmt/settle），在此赋值即两条链同源覆盖。
 	// 注意取「三类条数之和」而非 diff 是否为 nil：sync_fills 补记后会清空 missing，但多余/不符
 	// 仍需按当日实况告警，故必须在落库/日志口径之后统计。
-	metrics.SetGauge("settlement_diff_count", int64(len(diff.MissingInLocal)+len(diff.ExtraInLocal)+len(diff.Mismatch)))
+	// §501：量规把未知方向行也计为可数差异；行级/未知均为 0 但费用差≠0 时量规至少为 1
+	// （避免 row=0/fee≠0 时读数假装无差异），行级差异条数本身的口径不变。
+	diffCount := len(diff.MissingInLocal) + len(diff.ExtraInLocal) + len(diff.Mismatch) + diff.UnknownSideCount
+	if diffCount == 0 && math.Abs(diff.FeeDiff) > 0.005 {
+		diffCount = 1
+	}
+	metrics.SetGauge("settlement_diff_count", int64(diffCount))
 	// §P2-E：走到这里才是"当日已验证"——defer 那一次 SetGauge("settlement_state", …) 会据此写 1，
 	// 与上面 settlement_diff_count=0（对完了、确实没有差异）从此**可分辨**：
 	// 旧形态下"没比对成"与"比对无差异"都是 diff_count=0，运维面看不出任何区别（本条缺陷的原文）。
@@ -535,10 +564,20 @@ func (c *Controller) MaybeSettleDay(day string, mode string, settleAt int, enabl
 	// 就会让同一次对账被处理两遍（第二次因 cfg.Halted 已是停单态而丢掉撤销笔数）。
 	// 未注册观察者时本调用是空操作 ⇒ 缺省行为（只告警）与改造前逐字一致。
 	notifySettleDiffObserver(c.userID, day, diff)
+	if diff != nil && diff.UnknownSideCount > 0 {
+		// §501：未知方向行独立高优告警（含条数与脱敏样本），不依赖 Missing/Extra/Mismatch 是否为空。
+		c.fireOnAlert("high", "券商交割单存在未知方向成交（未比对）",
+			fmt.Sprintf("%s: 未知方向%d条 样本=%s（不自动补账，详见 settlement_diff）",
+				day, diff.UnknownSideCount, strings.Join(diff.UnknownSideSamples, ",")))
+	}
 	if diff != nil && (len(diff.MissingInLocal)+len(diff.ExtraInLocal)+len(diff.Mismatch) > 0) {
 		c.fireOnAlert("high", "券商交割单三方对账差异",
 			fmt.Sprintf("%s: 缺失%d 多余%d 不符%d 费用差%.2f（详见 settlement_diff）",
 				day, len(diff.MissingInLocal), len(diff.ExtraInLocal), len(diff.Mismatch), diff.FeeDiff))
+	} else if diff != nil && math.Abs(diff.FeeDiff) > 0.005 {
+		// §501 纯费用差：行级零差异但费用合计不等，同样发告警（停单是否联动由 SettleFeeDiffHaltAbs 决定）。
+		c.fireOnAlert("high", "券商交割单费用差",
+			fmt.Sprintf("%s: 缺失0 多余0 不符0 费用差%.2f（详见 settlement_diff）", day, diff.FeeDiff))
 	}
 }
 

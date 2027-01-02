@@ -3920,6 +3920,7 @@
     "fuyao_news_risk_min_abs_score": 0.7,
     "full_scan_batch_symbols": 120,
     "full_scan_slices_per_tick": 1,
+    "exec_window_guard_enabled": false,
     "held_protect_channel_enabled": true,
     "held_protect_poll_interval_sec": 2,
     "protective_cost_freeze_enabled": true,

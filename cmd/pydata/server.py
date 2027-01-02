@@ -322,11 +322,18 @@ def r_trade_days(params):
     English: trade-calendar query via baostock with a Sina fallback on failure.
     """
     start, end = params.get("start", "2020-01-01"), params.get("end", "2026-12-31")
+    global _LAST_CAL_HEADERS
+    _LAST_CAL_HEADERS = {}
     try:
         rows, fields = _bs_query(bs.query_trade_dates, start_date=start, end_date=end)
         return _to_csv(["calendar_date", "is_open"], rows)
     except Exception:
         # 降级：新浪交易日历（只含交易日，is_open 恒 1）
+        # §512：降级留痕——日志 + 响应头标 degraded=1/calendar_source=sina_open_only；
+        # 不在 Python 侧补 is_open=0（休市日推导单点在 Go 的 store.SyncTradeCalClosedDays）。
+        log.warning("trade_days degraded=1 calendar_source=sina_open_only")
+        _LAST_CAL_HEADERS = {"X-Calendar-Degraded": "1",
+                             "X-Calendar-Source": "sina_open_only"}
         df = _try_ak(lambda ak: ak.tool_trade_date_hist_sina())
         rows = [[str(r).replace("-", ""), "1"] for r in df["trade_date"].tolist()]
         return _to_csv(["calendar_date", "is_open"], rows)
@@ -504,6 +511,9 @@ def r_dividend(params):
     return _to_csv(fields, rows)
 
 
+# §512 最近一次 trade_days 响应的附加头（降级标记；非降级为空 dict）。
+_LAST_CAL_HEADERS = {}
+
 _ROUTES = {
     "health": r_health,
     "trade_days": r_trade_days,
@@ -537,17 +547,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(404, "error: unknown method %s" % name)
                 return
             body = fn(params)
-            self._send(200, body, "text/csv; charset=utf-8")
+            extra = dict(_LAST_CAL_HEADERS) if name == "trade_days" else None
+            self._send(200, body, "text/csv; charset=utf-8", extra_headers=extra)
         except Exception as e:
             log.warning("method=%s error: %s", name, e)
             self._send(200, "error: %s" % e)  # 与 Tushare 风格一致：业务错误以 error: 前缀返回
 
-    def _send(self, code, body, ctype="text/plain; charset=utf-8"):
+    def _send(self, code, body, ctype="text/plain; charset=utf-8", extra_headers=None):
         """写入 HTTP 响应：设置状态码/Content-Type/Content-Length 后输出 body。"""
         data = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
