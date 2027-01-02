@@ -168,6 +168,7 @@ func main() {
 	windowStart := fs.String("window-start", "20230801", "覆盖闸起点 YYYYMMDD")
 	windowEnd := fs.String("window-end", "20261231", "覆盖闸终点 YYYYMMDD")
 	dryRun := fs.Bool("dry-run", false, "只校验与预检，不写库")
+	stageOnly := fs.Bool("stage-only", false, "仅引入留档(status=staged)，覆盖不足时不激活 B4")
 	// 参数解析完成后逐项校验必需项（缺文件/缺版本号直接 fail-closed）。
 	_ = fs.Parse(os.Args[1:])
 	fail := func(format string, args ...any) {
@@ -204,9 +205,16 @@ func main() {
 	res, err := db.ImportIndustryHistory(store.IndustryHistoryImportInput{
 		Version: *version, Source: *source, Classification: *classification,
 		WindowStart: *windowStart, WindowEnd: *windowEnd, Rows: rows, DryRun: *dryRun,
+		StageOnly: *stageOnly,
 	})
 	if err != nil {
 		fail("%v", err)
+	}
+	// 留档模式不激活 B4，读数显式报 coverage_missing 与 status=staged
+	if *stageOnly {
+		fmt.Printf("INDUSTRY_HISTORY_IMPORT_STAGED version=%s rows=%d codes=%d digest=%s coverage_total=%d coverage_missing=%d status=staged\n",
+			res.Version, res.Rows, res.Codes, res.Digest, res.CoverageTotal, res.CoverageMissing)
+		return
 	}
 	if *dryRun {
 		fmt.Printf("INDUSTRY_HISTORY_IMPORT_DRY_RUN version=%s rows=%d codes=%d digest=%s unknown_codes=%d\n",

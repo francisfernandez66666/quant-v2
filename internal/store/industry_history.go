@@ -39,6 +39,9 @@ type IndustryHistoryImportInput struct {
 	WindowEnd      string
 	Rows           []IndustryHistoryRow
 	DryRun         bool
+	// StageOnly=true：仅把官方全量历史引入生产表并登记 status='staged'，不写 data_versions、
+	// 不激活 B4（覆盖仍不足时保持 fail-closed）；仍记录 coverage_missing 供验收。
+	StageOnly bool
 }
 
 // IndustryHistoryImportResult 导入读数。
@@ -53,6 +56,7 @@ type IndustryHistoryImportResult struct {
 	DelistedSamples int      `json:"delisted_samples"`
 	BackupTable     string   `json:"backup_table,omitempty"`
 	Activated       bool     `json:"activated"`
+	Staged          bool     `json:"staged"`
 	Samples         []string `json:"samples,omitempty"`
 }
 
@@ -288,13 +292,17 @@ func (d *DB) ImportIndustryHistory(in IndustryHistoryImportInput) (IndustryHisto
 	}
 	stmt.Close()
 	// 覆盖闸：在 stage 表上按与 HistoricalIndustryCoverage 相同的 SQL/日线表判据检查。
+	// StageOnly 允许覆盖不足时落库留档（status='staged'、不写 data_versions、不激活 B4）
 	cov, err := historicalIndustryCoverageOn(tx, d.klineDailyTable(), stageTable, start, end)
 	if err != nil {
 		return res, err
 	}
 	res.CoverageTotal = cov.Total
 	res.CoverageMissing = cov.Missing
-	if cov.Total == 0 || cov.Missing > 0 {
+	if cov.Total == 0 {
+		return res, fmt.Errorf("%w: total=0 window=%s..%s", ErrIndustryHistoryCoverage, start, end)
+	}
+	if cov.Missing > 0 && !in.StageOnly {
 		return res, fmt.Errorf("%w: total=%d missing=%d window=%s..%s",
 			ErrIndustryHistoryCoverage, cov.Total, cov.Missing, start, end)
 	}
@@ -328,6 +336,11 @@ func (d *DB) ImportIndustryHistory(in IndustryHistoryImportInput) (IndustryHisto
 	if cls == "" {
 		cls = "CSRC1"
 	}
+	// 版本状态：覆盖齐全才 active；StageOnly 落 staged（B4 继续 fail-closed）
+	status := "active"
+	if in.StageOnly {
+		status = "staged"
+	}
 	if _, err := tx.Exec(`INSERT INTO industry_history_versions
 		(version, source, classification, window_start, window_end, rows, digest, imported_at, status)
 		VALUES (?,?,?,?,?,?,?,?,?)
@@ -335,25 +348,29 @@ func (d *DB) ImportIndustryHistory(in IndustryHistoryImportInput) (IndustryHisto
 			source=excluded.source, classification=excluded.classification,
 			window_start=excluded.window_start, window_end=excluded.window_end,
 			rows=excluded.rows, digest=excluded.digest, imported_at=excluded.imported_at, status=excluded.status`,
-		version, strings.TrimSpace(in.Source), cls, start, end, len(rows), digest, now, "active"); err != nil {
+		version, strings.TrimSpace(in.Source), cls, start, end, len(rows), digest, now, status); err != nil {
 		return res, err
 	}
-	detail, _ := json.Marshal(map[string]any{
-		"digest": digest, "classification": cls, "source": strings.TrimSpace(in.Source),
-		"window_start": start, "window_end": end, "rows": len(rows), "codes": len(codes),
-	})
-	if _, err := tx.Exec(`INSERT INTO data_versions
-		(scope, version, built_at, source_sha256, row_count, events_hash, tail_seq, last_date, detail_json)
-		VALUES ('stock_industry_history',?,?,?,?,?,0,?,?)
-		ON CONFLICT(scope) DO UPDATE SET version=excluded.version, built_at=excluded.built_at,
-			source_sha256=excluded.source_sha256, row_count=excluded.row_count,
-			events_hash=excluded.events_hash, tail_seq=0, last_date=excluded.last_date, detail_json=excluded.detail_json`,
-		version, now, nullIfEmpty(in.Source), len(rows), digest, end, string(detail)); err != nil {
-		return res, err
+	// 只有正式激活才写 data_versions；staged 不进版本注册表，B4 严格 PIT 不误判已就绪
+	if !in.StageOnly {
+		detail, _ := json.Marshal(map[string]any{
+			"digest": digest, "classification": cls, "source": strings.TrimSpace(in.Source),
+			"window_start": start, "window_end": end, "rows": len(rows), "codes": len(codes),
+		})
+		if _, err := tx.Exec(`INSERT INTO data_versions
+			(scope, version, built_at, source_sha256, row_count, events_hash, tail_seq, last_date, detail_json)
+			VALUES ('stock_industry_history',?,?,?,?,?,0,?,?)
+			ON CONFLICT(scope) DO UPDATE SET version=excluded.version, built_at=excluded.built_at,
+				source_sha256=excluded.source_sha256, row_count=excluded.row_count,
+				events_hash=excluded.events_hash, tail_seq=0, last_date=excluded.last_date, detail_json=excluded.detail_json`,
+			version, now, nullIfEmpty(in.Source), len(rows), digest, end, string(detail)); err != nil {
+			return res, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return res, err
 	}
-	res.Activated = true
+	res.Activated = !in.StageOnly
+	res.Staged = in.StageOnly
 	return res, nil
 }

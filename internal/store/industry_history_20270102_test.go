@@ -169,3 +169,38 @@ func TestIndustryHistoryImportRejects(t *testing.T) {
 		t.Fatalf("非法版本号必须拒绝: %v", err)
 	}
 }
+
+// TestIndustryHistoryStageOnly §515 留档模式：覆盖不足时仅落库留档、不激活 B4。
+func TestIndustryHistoryStageOnly(t *testing.T) {
+	db := seedIndustryDB(t)
+	miss := industryImportInput("ind-stage-1")
+	miss.Rows = miss.Rows[:1] // 只覆盖 000001.SZ，000002.SZ 缺失 → 严格模式必拒
+	if _, err := db.ImportIndustryHistory(miss); !errors.Is(err, ErrIndustryHistoryCoverage) {
+		t.Fatalf("严格模式仍应拒绝: %v", err)
+	}
+	miss.StageOnly = true
+	res, err := db.ImportIndustryHistory(miss)
+	if err != nil {
+		t.Fatalf("StageOnly 应允许留档: %v", err)
+	}
+	if !res.Staged || res.Activated || res.CoverageMissing == 0 {
+		t.Fatalf("StageOnly 读数不符: %+v", res)
+	}
+	var status string
+	if err := db.db.QueryRow(`SELECT status FROM industry_history_versions WHERE version='ind-stage-1'`).Scan(&status); err != nil || status != "staged" {
+		t.Fatalf("版本状态应 staged: %q err=%v", status, err)
+	}
+	if _, err := db.ActiveDataVersion("stock_industry_history"); !errors.Is(err, ErrDataVersionMissing) {
+		t.Fatalf("staged 不得写 data_versions（B4 必须继续 fail-closed）: %v", err)
+	}
+	cov, err := db.HistoricalIndustryCoverage("20230801", "20230802")
+	if err != nil || cov.Missing == 0 {
+		t.Fatalf("HistoricalIndustryCoverage 应报真实缺口: %+v err=%v", cov, err)
+	}
+	// 补齐覆盖后正式激活
+	full := industryImportInput("ind-active-1")
+	act, err := db.ImportIndustryHistory(full)
+	if err != nil || !act.Activated || act.CoverageMissing != 0 {
+		t.Fatalf("覆盖齐全后正式激活应成功: %+v err=%v", act, err)
+	}
+}
