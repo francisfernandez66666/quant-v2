@@ -160,6 +160,9 @@ class EntryObservationOnlyTest(unittest.TestCase):
                         pending_sell=False):
         """用隔离夹具跑 _run_round_one_symbol，捕获最终派发的买入信号。"""
         mod = self.mod
+        # 本夹具只验 pullback/移植买单与卖出待确认守卫；关闭 idle_exit 腿，
+        # 避免 enabled=true 时无 episode 产生的 idle_episode_unknown 跳过记录污染 skipped 断言。
+        mod.PARAMS["idle_exit_cfg"] = dict(mod.PARAMS.get("idle_exit_cfg") or {}, enabled=False)
         captured = []
         summary = {"skipped": [], "rule_abstain": {}}
         ctx = {"last_price": 10.0, "position_qty": 0}

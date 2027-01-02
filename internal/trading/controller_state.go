@@ -188,8 +188,8 @@ type StateSnapshot struct {
 	LastReportAppliedKind string    `json:"last_report_applied_kind"` // 最近一次入账回报类型
 	// §497 / P1-EMPTY-POSITIONS-TRUST：持仓快照可信度三态（unknown / trusted / untrusted），
 	// 与 Reconcile 共用同一判据；"空持仓"必须同时是 trusted 才表示已确认空仓。
-	PositionsTrust      string `json:"positions_trust"`
-	PositionsTrustReason string `json:"positions_trust_reason,omitempty"`
+	PositionsTrust       string `json:"positions_trust"`
+	PositionsTrustReason string `json:"positions_trust_reason"`
 	// §M12-A（2026-09-22 owner 裁决 A）：资金三态口径随快照暴露——cash_stale=true 表示
 	// 资金口径不可得（未接账本/查询失败/回报超 30 分钟），此时自动买入已被 fail-close 拦下，
 	// 前端据此渲染降级横幅而不是把「没有买入」误读成「没有信号」。cash 是最近一次的原始值

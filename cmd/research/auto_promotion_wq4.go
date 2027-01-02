@@ -128,7 +128,7 @@ func appendSpecCurveTrialResults(db *store.DB, contract string, results []resear
 	created := cntime.Now().Format("2006-01-02 15:04:05")
 	baseline := specs[0]
 	baselineAxes, _ := json.Marshal(baseline.AxisValues)
-	baselineHash := fmt.Sprintf("%x", sha256.Sum256([]byte(baseline.SpecID + "|" + string(baselineAxes))))
+	baselineHash := fmt.Sprintf("%x", sha256.Sum256([]byte(baseline.SpecID+"|"+string(baselineAxes))))
 	baseDir := filepath.Join(research.ResolveDataDir(), "research_trials", contract)
 	writeArtifact := func(trialID string, payload map[string]any) (string, string) {
 		b, err := json.Marshal(payload)
@@ -182,10 +182,10 @@ func appendSpecCurveTrialResults(db *store.DB, contract string, results []resear
 	// 未在本轮执行的规格显式记 unavailable，不静默从账本消失。
 	for _, sp := range specs[1:] {
 		axes, _ := json.Marshal(sp.AxisValues)
-		specHash := fmt.Sprintf("%x", sha256.Sum256([]byte(sp.SpecID + "|" + string(axes))))
+		specHash := fmt.Sprintf("%x", sha256.Sum256([]byte(sp.SpecID+"|"+string(axes))))
 		contractTag := strings.TrimPrefix(contract, "spec-curve-")
 		trialID := fmt.Sprintf("%s#%s#%s", sp.SpecID, contractTag, day)
-		unavailHash := fmt.Sprintf("%x", sha256.Sum256([]byte("unavailable|" + sp.SpecID + "|" + day)))
+		unavailHash := fmt.Sprintf("%x", sha256.Sum256([]byte("unavailable|"+sp.SpecID+"|"+day)))
 		if err := db.AppendTrialResult(store.TrialResult{
 			TrialID:            trialID,
 			ResearchContractID: contract,

@@ -49,6 +49,7 @@ class TestUnconfirmedRestart(unittest.TestCase):
             gw3.stop()
 
     def test_corrupt_and_stale_sidecar_do_not_block_startup(self):
+        # 损坏或过期的伴随文件必须按空启动，仅保留有效期内的正常观察项。
         with open(self.db + ".unconfirmed.json", "w", encoding="utf-8") as fh:
             fh.write("{corrupt")
         gw = gw_mod.Gateway(dict(self.cfg))

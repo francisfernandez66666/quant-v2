@@ -27,7 +27,7 @@ POST	/api/admin/users/{id}/config/qmt	无 UI 待补	internal/server/server.go:44
 POST	/api/admin/users/{id}/box-activation	无 UI 待补	internal/server/server.go:449:POST /api/admin/users/{id}/box-activation	§405 零输入票据管理签发/吊销目前仅走运营 API 与验收脚本，Web 管理页暂无入口；保留为盒端激活的唯一签票能力
 PUT	/api/admin/users/{id}/tenant	无 UI 待补	web/src/api/core.js:161:moveUserTenant	账号迁移「无 UI，待定产品决策」（同一注释自认）：迁移能力先保留，产品拍板后补入口而非重写后端
 GET	/api/app/version	原生壳	internal/server/app_version.go:22:handleAppVersion	Android 壳在登录前拉强制更新单，故意不套鉴权（§APPVER：更新通道若依赖登录即死锁）
-POST	/api/auth/login	前端直连	web/src/api/core.js:872:const url = baseUrl() + '/api/auth/login'	登录页直拨 fetch（要读 401 的响应体做提示，走 request() 会被封装成抛错丢掉文案）
+POST	/api/auth/login	前端直连	web/src/api/core.js:875:const url = baseUrl() + '/api/auth/login'	登录页直拨 fetch（要读 401 的响应体做提示，走 request() 会被封装成抛错丢掉文案）
 POST	/api/auth/logout	前端直连	web/src/api/core.js:432:await fetch(base + '/api/auth/logout'	登出走 fetch 且不吃异常：服务端 5xx 时本地会话仍必须清干净，不能被封装的抛错打断
 POST	/api/client-errors	前端直连	web/src/errorReporter.js:53:/api/client-errors	前端运行期错误上报（window.onerror/unhandledrejection/ErrorBoundary），直连 fetch 以免上报自身被 request 封装抛出
 GET	/api/engine/init-status	运维 curl	internal/e2e/uat_live_probe_test.go:247:"/api/engine/init-status"	引擎冷启动进度读数：由 UAT 真拨测与运维 curl 消费，页面用 /api/status 概览
@@ -66,6 +66,7 @@ POST	/api/paper/adjust	运维 curl	internal/server/paper.go:433:handlePaperAdjus
 
 
 
+
 POST	/api/action	前端调用	web/src/api/market.js:948:/api/action	调用点 actionSignal()（本行由核对器派生，勿手改）
 GET	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:21:/api/admin/research/hithink-key	调用点 fetchHithinkKey()（本行由核对器派生，勿手改）
 POST	/api/admin/research/hithink-key	前端调用	web/src/api/market.js:24:/api/admin/research/hithink-key	调用点 setHithinkKey()（本行由核对器派生，勿手改）
@@ -85,10 +86,10 @@ GET	/api/alerts	前端调用	web/src/api/market.js:118:/api/alerts	调用点 fet
 DELETE	/api/alerts/{id}	前端调用	web/src/api/market.js:151:/api/alerts/	调用点 deleteAlert()（本行由核对器派生，勿手改）
 GET	/api/anchor-shadow	前端调用	web/src/api/config.js:259:/api/anchor-shadow	调用点 fetchAnchorShadow()（本行由核对器派生，勿手改）
 GET	/api/auth/me	前端调用	web/src/api/core.js:553:/api/auth/me	调用点 refreshMe()（本行由核对器派生，勿手改）
-POST	/api/auth/mfa/confirm	前端调用	web/src/api/core.js:921:/api/auth/mfa/confirm	调用点 confirmMFA()（本行由核对器派生，勿手改）
-POST	/api/auth/mfa/disable	前端调用	web/src/api/core.js:926:/api/auth/mfa/disable	调用点 disableMFA()（本行由核对器派生，勿手改）
-POST	/api/auth/mfa/enroll	前端调用	web/src/api/core.js:916:/api/auth/mfa/enroll	调用点 enrollMFA()（本行由核对器派生，勿手改）
-GET	/api/auth/mfa/status	前端调用	web/src/api/core.js:911:/api/auth/mfa/status	调用点 fetchMFAStatus()（本行由核对器派生，勿手改）
+POST	/api/auth/mfa/confirm	前端调用	web/src/api/core.js:924:/api/auth/mfa/confirm	调用点 confirmMFA()（本行由核对器派生，勿手改）
+POST	/api/auth/mfa/disable	前端调用	web/src/api/core.js:929:/api/auth/mfa/disable	调用点 disableMFA()（本行由核对器派生，勿手改）
+POST	/api/auth/mfa/enroll	前端调用	web/src/api/core.js:919:/api/auth/mfa/enroll	调用点 enrollMFA()（本行由核对器派生，勿手改）
+GET	/api/auth/mfa/status	前端调用	web/src/api/core.js:914:/api/auth/mfa/status	调用点 fetchMFAStatus()（本行由核对器派生，勿手改）
 POST	/api/backtest/optimize	前端调用	web/src/api/admin.js:105:/api/backtest/optimize	调用点 enqueueOptimize()（本行由核对器派生，勿手改）
 GET	/api/board-filter/status	前端调用	web/src/api/config.js:218:/api/board-filter/status	调用点 fetchBoardFilterStatus()（本行由核对器派生，勿手改）
 POST	/api/board-filter/toggle	前端调用	web/src/api/config.js:225:/api/board-filter/toggle	调用点 toggleBoardFilter()（本行由核对器派生，勿手改）
@@ -167,8 +168,8 @@ GET	/api/paper/t-rounds	前端调用	web/src/api/config.js:275:/api/paper/t-roun
 GET	/api/paper/target	前端调用	web/src/api/config.js:306:/api/paper/target	调用点 fetchPaperTarget()（本行由核对器派生，勿手改）
 GET	/api/paper/trades	前端调用	web/src/api/market.js:485:/api/paper/trades	调用点 fetchPaperTrades()（本行由核对器派生，勿手改）
 PATCH	/api/positions/{code}/flags	前端调用	web/src/api/market.js:198:/api/positions/	调用点 setPositionFlag()（本行由核对器派生，勿手改）
-GET	/api/positions/capital-health	前端调用	web/src/api/market.js:992:/api/positions/capital-health	调用点 fetchCapitalHealth()（本行由核对器派生，勿手改）
 GET	/api/positions/advice	前端调用	web/src/api/market.js:271:/api/positions/advice	调用点 fetchRealAdvice()（本行由核对器派生，勿手改）
+GET	/api/positions/capital-health	前端调用	web/src/api/market.js:992:/api/positions/capital-health	调用点 fetchCapitalHealth()（本行由核对器派生，勿手改）
 POST	/api/positions/execute	前端调用	web/src/api/market.js:291:/api/positions/execute	调用点 executeRealAction()（本行由核对器派生，勿手改）
 GET	/api/positions/flags	前端调用	web/src/api/market.js:189:/api/positions/flags	调用点 fetchPositionFlags()（本行由核对器派生，勿手改）
 GET	/api/positions/real	前端调用	web/src/api/market.js:181:/api/positions/real	调用点 fetchRealPositions()（本行由核对器派生，勿手改）

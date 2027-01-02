@@ -164,7 +164,7 @@ PY
 fi
 
 # ── 白名单：点名的源文件必须存在，缺一个就 exit 1（宁可不发包，也不发一份少个文件的包）──
-GW_FILES="gateway.py store.py handler.py broker.py ids.py outbox_admin.py quote_feed.py \
+GW_FILES="gateway.py unconfirmed_orders.py store.py handler.py broker.py ids.py outbox_admin.py quote_feed.py \
 close_gate.py leg_ops.py trading_calendar.py qmt_bridge.py qmt_bridge_strategy.py \
 config.bridge.example.json local_executor.py local_executor_params.json \
 qmt_internal_strategy.py report_uplink.py broker_reads.py carrier_updater.py \

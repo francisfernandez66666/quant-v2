@@ -49183,15 +49183,18 @@ def fn(name):
     return src[i:j if j >= 0 else len(src)]
 
 
-# 卖侧：policy 开走 fresh_quote + helper；关保留精确旧调用 + 共用 if not _ok。
+# 卖侧：policy 开或 idle_exit 腿开均走 fresh_quote + 统一执行价 helper；关保留精确旧调用 + 共用 if not _ok。
 sell = fn("_run_round_sell_order")
-chk('if PARAMS.get("exec_price_policy_enabled"):' in sell, "sell_policy_branch")
+sell_policy = 'if PARAMS.get("exec_price_policy_enabled") or ('
+chk(sell_policy in sell, "sell_policy_branch")
+chk('_idle_leg and (PARAMS.get("idle_exit_cfg") or {}).get("enabled") is True' in sell,
+    "sell_idle_exit_unified_exec")
 chk(sell.count("_fresh_quote_of(ContextInfo, symbol)") == 1, "sell_one_fresh_quote")
 chk(sell.count("_exec_price_at_placement(") == 1, "sell_one_exec_helper")
 chk("signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)" in sell,
     "sell_legacy_refresh_token")
 chk(sell.count("if not _ok:") == 1, "sell_shared_not_ok")
-chk(sell.index('if PARAMS.get("exec_price_policy_enabled"):')
+chk(sell.index(sell_policy)
     < sell.index("signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)")
     < sell.index("if not _ok:"), "sell_branch_order")
 
@@ -54282,12 +54285,14 @@ for tok in ('entry["low"] = low', 'entry["why"] = "rebound"', 'entry["since"] = 
 sell = fn("_run_round_sell_order")
 chk(sell.count("if not _ok:") == 1, "sell_not_ok_1")
 chk(sell.count("if not _fok:") == 1, "sell_not_fok_1")
-for tok in ("_fresh_protective_verify(", 'if PARAMS.get("exec_price_policy_enabled"):',
+sell_policy = 'if PARAMS.get("exec_price_policy_enabled") or ('
+for tok in ("_fresh_protective_verify(", sell_policy,
+            '_idle_leg and (PARAMS.get("idle_exit_cfg") or {}).get("enabled") is True',
             "signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)",
             "if not _ok:", "_place("):
     chk(tok in sell, "sell_token:" + tok)
 i_f = sell.index("_fresh_protective_verify(")
-i_p = sell.index('if PARAMS.get("exec_price_policy_enabled"):')
+i_p = sell.index(sell_policy)
 i_r = sell.index("signal, _ok, _why = _apply_sell_price_refresh(ContextInfo, symbol, signal, ctx)")
 i_ok = sell.index("if not _ok:")
 i_pl = sell.index("_place(")
@@ -57534,7 +57539,10 @@ def need(path, tok, want):
     if got != want:
         print("MISS", path, tok, "want", want, "got", got); ok = False
 need("internal/trading/controller_state.go", "func (c *Controller) SetPositionsTrust", 1)
-need("internal/trading/controller_state.go", "PositionsTrust      string", 1)
+need("internal/trading/controller_state.go", "PositionsTrust       string", 1)
+# positions_trust_reason 不许 omitempty：/api/qmt/state 超集锁要求每个 StateSnapshot 键恒在位。
+need("internal/trading/controller_state.go", 'json:"positions_trust_reason"', 1)
+need("internal/trading/controller_state.go", 'json:"positions_trust_reason,omitempty"', 0)
 need("internal/server/qmt_report.go", "ctrl.SetPositionsTrust(", 4)
 print("TRUST497_STATIC_OK=1" if ok else "TRUST497_STATIC_BAD")
 PY
@@ -57549,7 +57557,14 @@ OUT497_GO=$(go test -count=1 ./internal/trading -run 'TestPositionsTrustTriState
 grep_q '^ok' OUT497_GO E || fail497 "§497 ② 缺 ok 读数：${OUT497_GO}"
 
 CNT497=$((CNT497 + 1))
-OUT497_A=$(python3 scripts/audit_gate_locks.py 497 497 2>&1) || fail497 "§497 ③ 假锁审计红：${OUT497_A}"
+OUT497_LIST_S=$(go test ./internal/server -list '^Test(QMTStateSupersetOfStateSnapshot|QMTStateProtectiveDiagReadout)$' 2>&1) || fail497 "§497 ③ -list 失败：${OUT497_LIST_S}"
+N497_LIST_S=$(printf '%s\n' "$OUT497_LIST_S" | grep -c '^Test' || true)
+[ "${N497_LIST_S:-0}" -ge 2 ] || fail497 "§497 ③ 超集用例缺失（-list=${N497_LIST_S:-0}）"
+OUT497_GO_S=$(go test -count=1 ./internal/server -run 'TestQMTStateSupersetOfStateSnapshot|TestQMTStateProtectiveDiagReadout' 2>&1) || fail497 "§497 ③ /api/qmt/state 超集行为红：${OUT497_GO_S}"
+grep_q '^ok' OUT497_GO_S E || fail497 "§497 ③ 缺 ok 读数：${OUT497_GO_S}"
+
+CNT497=$((CNT497 + 1))
+OUT497_A=$(python3 scripts/audit_gate_locks.py 497 497 2>&1) || fail497 "§497 ④ 假锁审计红：${OUT497_A}"
 grep_q 'AUDIT_OK' OUT497_A F || fail497 "§497 ③ 缺 AUDIT_OK：${OUT497_A}"
 
 [ "${B497_FAILED:-0}" = "0" ] || exit 1
@@ -57619,10 +57634,13 @@ def tokens(path):
             if l.strip() and not l.strip().startswith("#")]
 gw = tokens("qmt_gateway/gateway.py")
 uo = tokens("qmt_gateway/unconfirmed_orders.py")
+pkg = "\n".join(tokens("scripts/build_friend_package.sh"))
+# 朋友包白名单必须同步带上 unconfirmed_orders.py，否则 gateway.py 在盒端 import 期即崩。
 ok = (sum(1 for l in gw if "unconfirmed_orders.UnconfirmedOrders(" in l) == 1
       and sum(1 for l in uo if "class UnconfirmedOrders(dict):" in l) == 1
       and sum(1 for l in uo if "def _flush(self):" in l) == 1
-      and sum(1 for l in uo if "def _load(self):" in l) == 1)
+      and sum(1 for l in uo if "def _load(self):" in l) == 1
+      and "gateway.py unconfirmed_orders.py" in pkg)
 print("UNCONF499_STATIC_OK=1" if ok else "UNCONF499_STATIC_BAD")
 PY
 ) || fail499 "§499 ① 静态契约脚本异常"

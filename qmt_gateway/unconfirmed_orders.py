@@ -25,6 +25,7 @@ class UnconfirmedOrders(dict):
         self._load()
 
     def _load(self):
+        # 启动时继承前一天内的未确认委托观察项；坏文件或过期项按空启动，绝不阻断网关。
         if not self._path or not os.path.isfile(self._path):
             return
         try:

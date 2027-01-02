@@ -65,8 +65,7 @@ func TestSpecCurvePreRegistrationIdentitiesAndResults(t *testing.T) {
 	if okRows != 1 || unavailRows != len(specs.Specs)-1 {
 		t.Fatalf("结果分布不符 ok=%d unavailable=%d", okRows, unavailRows)
 	}
-	// Same frozen inputs are idempotent; a changed dataset window must get a
-	// distinct immutable contract instead of colliding with the old spec lock.
+	// 同一冻结输入必须幂等复用锁定的规格合同；数据窗口变化则须生成新合同，不与旧锁冲突。
 	same := lockSpecCurveTrialSpecs(db, []string{"600519.SH", "000513.SZ"},
 		"20200101", "20210101", "ir", "folds-v1")
 	if same != contract {

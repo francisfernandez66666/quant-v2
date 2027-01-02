@@ -57,12 +57,14 @@ func (s *Server) handleDataQualityAdj(w http.ResponseWriter, r *http.Request) {
 	}
 	e := adjQualityEntryFor(s.researchDB)
 	e.mu.Lock()
+	// 缓存命中：60s TTL 内直接回上次成功快照，不重复扫 14GB 研究库。
 	if e.snap != nil && adjQualityNow().Sub(e.at) < adjQualityCacheTTL {
 		snap := *e.snap
 		e.mu.Unlock()
 		writeJSON(w, 200, snap)
 		return
 	}
+	// 单飞等待：已有请求在重算时只等其完成，避免并发请求同时打爆数据库。
 	if e.computing {
 		done := e.done
 		e.mu.Unlock()
@@ -99,7 +101,8 @@ func (s *Server) handleDataQualityAdj(w http.ResponseWriter, r *http.Request) {
 		e.at = adjQualityNow()
 		e.err = nil
 	} else {
-		e.err = err // 失败不缓存、不覆盖旧快照、不更新 at
+		// 失败不缓存、不覆盖旧快照、不更新 at，下次请求仍会真实重算。
+		e.err = err
 	}
 	close(done)
 	e.mu.Unlock()

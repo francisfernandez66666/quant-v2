@@ -1,6 +1,6 @@
 // conservation_scope_20270101_test.go -- WP7/WQ3 账号范围锁：
-//   1) 守恒报告的 applied_amendments 只统计本账号（含 legacy 空归属）；
-//   2) 遗留空归属 fills 不得改变任何账号的成本重放结果（P1-LEGACY-FILL-SCOPE）。
+//  1. 守恒报告的 applied_amendments 只统计本账号（含 legacy 空归属）；
+//  2. 遗留空归属 fills 不得改变任何账号的成本重放结果（P1-LEGACY-FILL-SCOPE）。
 package store
 
 import (
