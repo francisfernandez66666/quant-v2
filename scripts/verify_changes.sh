@@ -57314,9 +57314,14 @@ for tok in ("def _url_origin(", "def _allowed_bearer_origins(", "carrier_redirec
             "self.allowed_origins", "send_bearer", "with_token=False", "def _request(self, method, url"):
     chk(tok in cu, "origin:" + tok)
 ps = Path("deploy/qmt-friend/stop_leg.ps1").read_text(encoding="utf-8")
-for tok in ("schtasks /Query /TN $t /FO LIST /V", 'Fail-StopLeg "task_disable_unverified:$t"',
+# 2027-01-02 盒端真机演练：schtasks LIST 文本在 zh-CN 机器是「已禁用」，
+# 回读必须用 Get-ScheduledTask 的 State 枚举（locale 无关），不许再按英文 Disabled 匹配文本。
+for tok in ("(Get-ScheduledTask -TaskName $t -ErrorAction Stop).State",
+            'Fail-StopLeg "task_disable_unverified:$t"',
             'Fail-StopLeg "process_enum_unknown"', 'Fail-StopLeg "listener_identity_unknown"'):
     chk(tok in ps, "stop_leg:" + tok)
+chk('schtasks /Query /TN $t /FO LIST /V' not in ps, "stop_leg:no_locale_text_readback")
+chk('$state -ne "Disabled"' in ps, "stop_leg:state_enum_compare")
 cg = Path("internal/server/carrier.go").read_text(encoding="utf-8")
 chk('out["ack_state"] = ackState' in cg and '"mismatch"' in cg, "ack_mismatch_visible")
 cs = Path("internal/trading/controller_state.go").read_text(encoding="utf-8")

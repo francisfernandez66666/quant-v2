@@ -80,8 +80,13 @@ class CarrierBearerOriginTest(unittest.TestCase):
 class StopLegVerificationTest(unittest.TestCase):
     def test_disable_readback_and_identity_checks(self):
         src = open(os.path.join(REPO, "deploy", "qmt-friend", "stop_leg.ps1"), encoding="utf-8").read()
-        self.assertIn("schtasks /Query /TN $t /FO LIST /V", src)
-        self.assertIn('$query -notmatch "Disabled"', src)
+        # 2027-01-02 盒端真机演练实测：schtasks LIST 文本在 zh-CN 机器是「已禁用」，
+        # 按英文 "Disabled" 匹配文本会把已成功的禁用误读成 unverified 而 ABORT。
+        # 回读必须用 Get-ScheduledTask 的 State 枚举（locale 无关）。
+        self.assertIn("(Get-ScheduledTask -TaskName $t -ErrorAction Stop).State", src)
+        self.assertIn('$state -ne "Disabled"', src)
+        self.assertNotIn("schtasks /Query /TN $t /FO LIST /V", src)
+        self.assertNotIn('$query -notmatch "Disabled"', src)
         self.assertIn('Fail-StopLeg "task_disable_unverified:$t"', src)
         self.assertIn('Fail-StopLeg "process_enum_unknown"', src)
         self.assertIn('Fail-StopLeg "listener_identity_unknown"', src)

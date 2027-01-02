@@ -27,10 +27,13 @@ foreach ($t in @($GatewayTask, $CloseTask)) {
     if ($DryRun) { Write-Host "STOPLEG step=disable_task task=$t"; continue }
     schtasks /Change /TN $t /DISABLE | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail-StopLeg "task_disable_failed:$t" }
-    $query = ""
-    try { $query = (schtasks /Query /TN $t /FO LIST /V 2>&1 | Out-String) } catch { Fail-StopLeg "task_query_failed:$t" }
-    if ($LASTEXITCODE -ne 0 -or $query -notmatch "Disabled") { Fail-StopLeg "task_disable_unverified:$t" }
-    Write-Host "STOPLEG step=disabled task=$t verified=1"
+    # 禁用回读必须用 Get-ScheduledTask 的 State 枚举判——schtasks 的 LIST 文本在
+    # zh-CN 机器上是「已禁用」，2027-01-02 真机演练实测 `-match "Disabled"` 永远判不过，
+    # 会把已成功的禁用误读成 unverified 而 ABORT（locale 依赖缺陷）。
+    $state = ""
+    try { $state = [string](Get-ScheduledTask -TaskName $t -ErrorAction Stop).State } catch { Fail-StopLeg "task_query_failed:$t" }
+    if ($state -ne "Disabled") { Fail-StopLeg "task_disable_unverified:$t" }
+    Write-Host "STOPLEG step=disabled task=$t verified=1 state=$state"
 }
 
 # 2) 停网关进程（只按本机命令行匹配，绝不碰远程机器：B-N5）
@@ -62,10 +65,14 @@ foreach ($p in $procs) {
 # WQ5 / §494：端口身份复核——未知监听或仍由本实例网关占用即中止，
 # 不进入清队列/钥匙注销；$GatewayPort=0 表示本实例未配置独立网关端口。
 if (-not $DryRun -and $GatewayPort -gt 0) {
-    $listeners = @()
-    try { $listeners = @(Get-NetTCPConnection -LocalPort $GatewayPort -State Listen -ErrorAction Stop) } catch {
+    # 2027-01-02 真机演练实测：先整表枚举再按端口过滤——Get-NetTCPConnection -LocalPort
+    # 在"零监听"（端口已空＝停腿成功态）时会抛 NoMatching 异常，直接 -ErrorAction Stop
+    # 会把成功误读成 listener_enum_unknown 而中止。整表枚举失败才是真 unknown。
+    $allListen = @()
+    try { $allListen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop) } catch {
         Fail-StopLeg "listener_enum_unknown"
     }
+    $listeners = @($allListen | Where-Object { $_.LocalPort -eq $GatewayPort })
     foreach ($ln in $listeners) {
         $owner = $null
         try { $owner = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $ln.OwningProcess) -ErrorAction Stop } catch {
