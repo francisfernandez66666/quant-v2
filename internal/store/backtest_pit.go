@@ -40,15 +40,16 @@ func (d *DB) HistoricalIndustryTable() (string, error) {
 // 任一活跃股票-交易日缺映射都计入 Missing；调用方必须把 Missing>0 视为 degraded。
 func (d *DB) HistoricalIndustryCoverage(start, end string) (IndustryPITStats, error) {
 	st := IndustryPITStats{Table: "stock_industry_history"}
-	row := d.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN h.industry IS NULL OR h.industry = '' THEN 1 ELSE 0 END),0)
-		FROM daily dv
+	// §514：日线表随当前 K 线源（box→qmt_daily_bars / hithink→ths_daily / legacy→daily）。
+	row := d.db.QueryRow(fmt.Sprintf(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN h.industry IS NULL OR h.industry = '' THEN 1 ELSE 0 END),0)
+		FROM %s dv
 		JOIN stocks s ON s.ts_code = dv.ts_code
 		LEFT JOIN stock_industry_history h ON h.ts_code = dv.ts_code
 			AND h.effective_from <= dv.trade_date
 			AND (h.effective_to IS NULL OR h.effective_to = '' OR h.effective_to >= dv.trade_date)
 		WHERE dv.trade_date >= ? AND dv.trade_date <= ?
 		  AND s.list_date != '' AND s.list_date <= dv.trade_date
-		  AND (s.delist_date IS NULL OR s.delist_date = '' OR s.delist_date > dv.trade_date)`,
+		  AND (s.delist_date IS NULL OR s.delist_date = '' OR s.delist_date > dv.trade_date)`, d.klineDailyTable()),
 		start, end)
 	if err := row.Scan(&st.Total, &st.Missing); err != nil {
 		return st, err
@@ -60,8 +61,9 @@ func (d *DB) HistoricalIndustryCoverage(start, end string) (IndustryPITStats, er
 // 只统计事件日在市（list_date<=date<delist_date）且有历史行业映射的涨停股；
 // 缺映射的涨停股不静默归入空行业，而是由 HistoricalIndustryCoverage 显式报 degraded。
 func (d *DB) LimitUpCountsRangePIT(start, end string) ([]LimitUpCountRow, error) {
-	rows, err := d.db.Query(`SELECT dv.trade_date, h.industry, COUNT(*) AS cnt
-		FROM daily dv
+	// §514：与 K 线同表（防事件合成与 K 线跨源）。
+	rows, err := d.db.Query(fmt.Sprintf(`SELECT dv.trade_date, h.industry, COUNT(*) AS cnt
+		FROM %s dv
 		JOIN stk_limit l ON l.ts_code = dv.ts_code AND l.trade_date = dv.trade_date
 		JOIN stocks s ON s.ts_code = dv.ts_code
 		JOIN stock_industry_history h ON h.ts_code = dv.ts_code
@@ -73,7 +75,7 @@ func (d *DB) LimitUpCountsRangePIT(start, end string) ([]LimitUpCountRow, error)
 		  AND h.industry != ''
 		  AND dv.close >= l.up_limit * 0.995 AND dv.close > 0
 		GROUP BY dv.trade_date, h.industry
-		ORDER BY dv.trade_date ASC, cnt DESC`, start, end)
+		ORDER BY dv.trade_date ASC, cnt DESC`, d.klineDailyTable()), start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +93,8 @@ func (d *DB) LimitUpCountsRangePIT(start, end string) ([]LimitUpCountRow, error)
 
 // IndustryConstituentsPIT 返回历史行业 industry 在 date 当日有成交且处于时点池的股票。
 func (d *DB) IndustryConstituentsPIT(industry, date string) ([]string, error) {
-	rows, err := d.db.Query(`SELECT DISTINCT s.ts_code FROM daily dv
+	// §514：日线表随当前 K 线源。
+	rows, err := d.db.Query(fmt.Sprintf(`SELECT DISTINCT s.ts_code FROM %s dv
 		JOIN stocks s ON s.ts_code = dv.ts_code
 		JOIN stock_industry_history h ON h.ts_code = dv.ts_code
 			AND h.industry = ?
@@ -99,7 +102,7 @@ func (d *DB) IndustryConstituentsPIT(industry, date string) ([]string, error) {
 			AND (h.effective_to IS NULL OR h.effective_to = '' OR h.effective_to >= dv.trade_date)
 		WHERE dv.trade_date = ? AND dv.close > 0
 		  AND s.list_date != '' AND s.list_date <= dv.trade_date
-		  AND (s.delist_date IS NULL OR s.delist_date = '' OR s.delist_date > dv.trade_date)`,
+		  AND (s.delist_date IS NULL OR s.delist_date = '' OR s.delist_date > dv.trade_date)`, d.klineDailyTable()),
 		industry, date)
 	if err != nil {
 		return nil, err

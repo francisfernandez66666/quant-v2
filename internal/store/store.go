@@ -133,6 +133,16 @@ func Open(dbPath string) (*DB, error) {
 		db.Close()
 		return nil, err
 	}
+	// §514 §BOX-KLINE-PRIMARY（2027-01-02）：盒端 K 线主源独立建表（惰性 DDL，不动 schemaVersion）。
+	if err := d.ensureQmtKlineSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// §515 §INDUSTRY-HISTORY-IMPORT（2027-01-02）：行业历史版本表（同一 ensure 链）。
+	if err := d.ensureIndustryHistorySchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// §SCHEMA-VERSION（2026-10-26，旧审计 F10）：所有迁移都是幂等加列；用 PRAGMA user_version
 	// 给库一个可读版本号。旧库(0)自动抬到当前；未来版本(>current)拒绝启动，避免旧二进制
 	// 对着新 schema 静默跑。English: stamp PRAGMA user_version after idempotent migrations;

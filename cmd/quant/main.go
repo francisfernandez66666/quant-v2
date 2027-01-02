@@ -241,6 +241,11 @@ func run() int {
 	// 这里是**唯一写入口 ConfigureSource**（禁止各 main 自己 set 包级变量），
 	// "hithink" 的大小写匹配语义也只在该函数里实现一次。
 	store.ConfigureSource(cfgMgr.Get().Data.PrimarySource, cfgMgr.Get().Data.ThsFactorsReady)
+	// §514 盒端 K 线主源路由装配：kline_* 四键同源装配；引擎进程 role=engine
+	// （kline_source_scope=research 时引擎不激活盒源，研究进程才激活）。
+	store.ConfigureKlineSource(cfgMgr.Get().Data.KlineSource, cfgMgr.Get().Data.KlineFallback,
+		cfgMgr.Get().Data.KlineRequireAuditOn(), cfgMgr.Get().Data.KlineSourceScope)
+	store.ConfigureKlineRole("engine")
 
 	// §GAP3.1 运行时交易日历：后台拉取法定节假日/临时休市日（失败按周末口径兜底，不阻断启动）。
 	data.LoadTradingCalendarAsync()

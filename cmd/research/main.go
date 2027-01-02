@@ -138,6 +138,8 @@ func main() {
 	if err := store.ConfigureSourceFromFile(""); err != nil {
 		log.Printf("[research] 数据源路由按默认装配（旧表 baostock），继续运行: %v", err)
 	}
+	// §514：研究 CLI 固定 research 角色（scope=research 时激活盒源）。
+	store.ConfigureKlineRole("research")
 
 	// 子命令分发：研究流水线各阶段共用同一个研究库连接（上面已 Open/defer Close），
 	// 参数在此按命令需要二次解析——多数分支把 args[1:] 交给子命令自解析 flag。

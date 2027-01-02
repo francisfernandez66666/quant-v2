@@ -66,6 +66,8 @@ func main() {
 	if err := store.ConfigureSourceFromFile(filepath.Join(dataDir, "config.json")); err != nil {
 		log.Printf("[researchd] 数据源路由按默认装配（旧表 baostock），继续启动: %v", err)
 	}
+	// §514：researchd 固定 research 角色（scope=research 时激活盒源）。
+	store.ConfigureKlineRole("research")
 
 	// §MONEYFLOW-GATE 启动点名（2026-11-28 档 3b）：这道闸默认开，"默认开"这件事必须自己说出口。
 	// 否则表现是"研究怎么每晚 17:00 才开始跑"而无人知道是新闸——本仓反复出事的方向就是

@@ -137,6 +137,8 @@ type AdjAuditReport struct {
 	Verdict                  string             `json:"verdict"`
 	// SkippedNonTradingDay 休市日无新数据时置 true（仅 incremental 审计记录留痕）。
 	SkippedNonTradingDay bool `json:"skipped_non_trading_day,omitempty"`
+	// Dataset §514 §BOX-KLINE-PRIMARY：审计数据集（空/ths=旧路径；qmt=盒端主源）。
+	Dataset string `json:"dataset,omitempty"`
 }
 
 // AdjAuditTables 审计对象表集合。
@@ -159,10 +161,18 @@ var StageAdjAuditTables = AdjAuditTables{
 	Events: "ths_adj_events_stage", FromStage: true,
 }
 
+// QmtAdjAuditTables §514 盒端主源审计表集合（列面与 ths 正式表对齐，复用同一审计 SQL）。
+var QmtAdjAuditTables = AdjAuditTables{
+	Daily: "qmt_daily_bars", Factor: "qmt_adj_factor", Meta: "qmt_adj_factor_meta", Events: "qmt_adj_events",
+}
+
 func adjTableSafe(t string) bool {
 	switch t {
 	case "ths_daily", "ths_daily_stage", "ths_adj_factor", "ths_adj_factor_stage",
 		"ths_adj_factor_meta", "ths_adj_factor_meta_stage", "ths_adj_events", "ths_adj_events_stage":
+		return true
+	// §514：盒端主源四表同样走白名单（审计 SQL 由 t 参数化）。
+	case "qmt_daily_bars", "qmt_adj_factor", "qmt_adj_factor_meta", "qmt_adj_events":
 		return true
 	}
 	return false
@@ -201,6 +211,10 @@ func (d *DB) AuditThsAdjTablesWithOptions(t AdjAuditTables, scope []string, from
 	to = normalizePITDate(to)
 	scope = normalizeScopeCodes(scope)
 	rep := AdjAuditReport{FromStage: t.FromStage, FromDate: from, ToDate: to, Scope: scope, Verdict: "ok"}
+	// §514：审计数据集按表集合判定（qmt 四表 → dataset=qmt；否则旧路径逐字不变）。
+	if t.Daily == "qmt_daily_bars" || t.Factor == "qmt_adj_factor" {
+		rep.Dataset = "qmt"
+	}
 	var iso *adjIsolationCollector
 	if opts.ExplicitIsolation {
 		iso = newAdjIsolationCollector()
@@ -239,7 +253,12 @@ func (d *DB) AuditThsAdjTablesWithOptions(t AdjAuditTables, scope []string, from
 			rep.DataVersion = versions[0]
 		}
 	} else {
-		dv, err := d.ActiveDataVersion("ths_adj_factor")
+		// §514：版本口径按数据集选 scope（qmt→qmt_adj_factor，ths→ths_adj_factor）。
+		verScope := "ths_adj_factor"
+		if rep.Dataset == "qmt" {
+			verScope = "qmt_adj_factor"
+		}
+		dv, err := d.ActiveDataVersion(verScope)
 		if err != nil {
 			rep.BadCodes++
 			rep.Samples = append(rep.Samples, ThsAdjIssue{Reason: "data_version_missing", Detail: err.Error()})
@@ -1183,6 +1202,10 @@ func (d *DB) RecordAuditRun(rep AdjAuditReport, scopeKind string) (string, error
 	if scopeKind != "full" && scopeKind != "incremental" {
 		return "", fmt.Errorf("record audit run: invalid scope %q", scopeKind)
 	}
+	// §514：qmt 数据集走 qmt_kline_audit_runs + scope='qmt_adj_factor' 回写（ths 路径逐字不变）。
+	if rep.Dataset == "qmt" {
+		return d.RecordQmtAuditRun(rep, scopeKind)
+	}
 	source := "formal"
 	if rep.FromStage {
 		source = "stage"
@@ -1513,6 +1536,34 @@ func (d *DB) AdjDatasetLagTradingDays(dataset, today string, cal []string) (int,
 		if err != nil {
 			return 0, err
 		}
+	case "qmt_daily_bars":
+		err := d.db.QueryRow(`SELECT COALESCE(MAX(trade_date),'') FROM qmt_daily_bars`).Scan(&last)
+		if err != nil {
+			return 0, err
+		}
+	case "qmt_adj_factor":
+		err := d.db.QueryRow(`SELECT COALESCE(MAX(trade_date),'') FROM qmt_adj_factor`).Scan(&last)
+		if err != nil {
+			return 0, err
+		}
+	case "qmt_audit_incremental", "qmt_audit_full":
+		scope := "incremental"
+		if dataset == "qmt_audit_full" {
+			scope = "full"
+		}
+		var fin sql.NullString
+		err := d.db.QueryRow(`SELECT finished_at FROM qmt_kline_audit_runs
+			WHERE source='formal' AND scope=? ORDER BY COALESCE(finished_at, started_at) DESC, rowid DESC LIMIT 1`, scope).Scan(&fin)
+		if errors.Is(err, sql.ErrNoRows) {
+			return len(cal), nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		last = normalizePITDate(strings.Fields(fin.String + " ")[0])
+		if len(last) > 8 {
+			last = last[:8]
+		}
 	case "adj_audit_incremental", "adj_audit_full":
 		scope := "incremental"
 		if dataset == "adj_audit_full" {
@@ -1690,6 +1741,11 @@ type AdjQualitySnapshot struct {
 	AutoDecision       *AutoDecisionSummary `json:"auto_decision,omitempty"`
 	LimitsCoverage     *LimitsCoverageView  `json:"limits_coverage,omitempty"`
 	LastDrill          *DrillView           `json:"last_drill,omitempty"`
+	// §514：盒端主源版本读数（omitempty：旧部署/未导入时不出现）。
+	QmtHistoryVersion string `json:"qmt_history_version,omitempty"`
+	QmtEventsHash     string `json:"qmt_events_hash,omitempty"`
+	QmtTailSeq        int64  `json:"qmt_tail_seq,omitempty"`
+	QmtLastDate       string `json:"qmt_last_date,omitempty"`
 }
 
 // AdjQualitySnapshot 构建只读质量快照（只查最近行/轻量计数，不写库）。
@@ -1738,6 +1794,18 @@ func (d *DB) AdjQualitySnapshot(asOf string) (AdjQualitySnapshot, error) {
 	for _, ds := range []string{"ths_daily", "ths_adj_factor", "adj_audit_incremental", "adj_audit_full"} {
 		if lag, err := d.AdjDatasetLagTradingDays(ds, asOf, nil); err == nil {
 			snap.DataLagTradingDays[ds] = lag
+		}
+	}
+	// §514：盒端主源版本读数与 lag（仅 qmt_adj_factor 版本存在时输出，避免旧部署出现 0/空读数）。
+	if qdv, qerr := d.ActiveDataVersion("qmt_adj_factor"); qerr == nil {
+		snap.QmtHistoryVersion = qdv.Version
+		snap.QmtEventsHash = qdv.EventsHash
+		snap.QmtTailSeq = qdv.TailSeq
+		snap.QmtLastDate = qdv.LastDate
+		for _, ds := range []string{"qmt_daily_bars", "qmt_adj_factor", "qmt_audit_incremental", "qmt_audit_full"} {
+			if lag, err := d.AdjDatasetLagTradingDays(ds, asOf, nil); err == nil {
+				snap.DataLagTradingDays[ds] = lag
+			}
 		}
 	}
 	if ok, _ := d.tableExists("stocks"); ok {

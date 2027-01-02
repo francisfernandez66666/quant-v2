@@ -45,6 +45,8 @@ type adjAuditOptions struct {
 	DataDir        string
 	// LegacyIsolation=true 关闭 option-a 显式隔离清单（回滚旧口径：降级行计入 unverified/warn）。
 	LegacyIsolation bool
+	// Source §514 审计数据集：ths（默认，旧路径逐字不变）| qmt（盒端 K 线主源）。
+	Source string
 }
 
 // adjAuditOutcome 审计执行结果（CLI 与测试共用）。
@@ -72,6 +74,7 @@ func adjAuditFlagSet() (*flag.FlagSet, *adjAuditOptions) {
 	fs.StringVar(&o.Now, "now", "", "测试用：注入今日 yyyyMMdd（缺省北京今日）")
 	fs.StringVar(&o.DataDir, "data-dir", "", "数据目录（影子源归档根；缺省 QUANT_DATA_DIR）")
 	fs.BoolVar(&o.LegacyIsolation, "legacy-isolation", false, "关闭 option-a 显式隔离清单（回滚旧 unverified/warn 口径）")
+	fs.StringVar(&o.Source, "source", "ths", "审计数据集：ths（默认）| qmt（盒端 K 线主源）")
 	return fs, o
 }
 
@@ -112,11 +115,28 @@ func runAdjAudit(db *store.DB, o adjAuditOptions, out io.Writer) (adjAuditOutcom
 		o.Now = cntime.DayCompactOf(cntime.Now())
 	}
 	from, to := cntime.CompactDay(o.From), cntime.CompactDay(o.To)
+	source := strings.ToLower(strings.TrimSpace(o.Source))
+	if source == "" {
+		source = "ths"
+	}
+	if source != "ths" && source != "qmt" {
+		return oc, fmt.Errorf("adj-audit: invalid --source %q（只接受 ths|qmt）", o.Source)
+	}
+	// §514：qmt 数据集审计对象表（ths 路径保持 FormalAdjAuditTables/StageAdjAuditTables）。
+	if source == "qmt" && o.FromStage {
+		return oc, fmt.Errorf("adj-audit: --source qmt 不支持 --from-stage（盒源无 stage 表）")
+	}
+	if source == "qmt" && o.Shadow {
+		return oc, fmt.Errorf("adj-audit: --source qmt 暂不支持 --shadow（影子对照源只读 daily）")
+	}
 	// 休市日无新数据：incremental 且显式未给 from/to，今日 trade_cal 明确休市 ⇒ 记录跳过。
 	if scope == "incremental" && from == "" && to == "" && adjAuditIsClosedDay(db, o.Now) {
 		rep := store.AdjAuditReport{
 			FromStage: o.FromStage, FromDate: o.Now, ToDate: o.Now,
 			SkippedNonTradingDay: true, Verdict: "ok",
+		}
+		if source == "qmt" {
+			rep.Dataset = "qmt"
 		}
 		if o.Record {
 			id, err := db.RecordAuditRun(rep, scope)
@@ -133,13 +153,21 @@ func runAdjAudit(db *store.DB, o adjAuditOptions, out io.Writer) (adjAuditOutcom
 	}
 	if scope == "full" {
 		if from == "" {
-			from = adjAuditMinDate(db, o.FromStage)
+			if source == "qmt" {
+				from = adjAuditMinDateQmt(db)
+			} else {
+				from = adjAuditMinDate(db, o.FromStage)
+			}
 		}
 		if to == "" {
 			to = o.Now
 		}
 	} else if from == "" {
-		from = adjAuditNextDay(adjAuditLastFinishedDate(db, scope, o.FromStage))
+		if source == "qmt" {
+			from = adjAuditNextDay(adjAuditLastFinishedQmt(db, scope))
+		} else {
+			from = adjAuditNextDay(adjAuditLastFinishedDate(db, scope, o.FromStage))
+		}
 	}
 	// 影子源：显式 tushare 时注入只读 loader（无凭据/无归档 => unavailable，不伪造通过）。
 	if o.Shadow && (o.ShadowProvider == "" || o.ShadowProvider == "tushare_adj_factor_shadow") {
@@ -162,6 +190,9 @@ func runAdjAudit(db *store.DB, o adjAuditOptions, out io.Writer) (adjAuditOutcom
 	tables := store.FormalAdjAuditTables
 	if o.FromStage {
 		tables = store.StageAdjAuditTables
+	}
+	if source == "qmt" {
+		tables = store.QmtAdjAuditTables
 	}
 	auditOpts := store.AdjAuditOptions{ExplicitIsolation: !o.LegacyIsolation}
 	if auditOpts.ExplicitIsolation {
@@ -190,9 +221,13 @@ func runAdjAudit(db *store.DB, o adjAuditOptions, out io.Writer) (adjAuditOutcom
 		oc.RunID = id
 		rep.RunID = id
 	}
-	// 正式审计：数据新鲜度（trade_cal 交易日 lag）。
+	// 正式审计：数据新鲜度（trade_cal 交易日 lag）；§514 qmt 按 qmt_daily_bars 计。
 	if !o.FromStage {
-		lag, lerr := db.AdjDatasetLagTradingDays("ths_daily", o.Now, nil)
+		lagDataset := "ths_daily"
+		if source == "qmt" {
+			lagDataset = "qmt_daily_bars"
+		}
+		lag, lerr := db.AdjDatasetLagTradingDays(lagDataset, o.Now, nil)
 		if lerr == nil {
 			oc.Lag = lag
 		}
@@ -231,8 +266,11 @@ func writeAdjAuditOutput(out io.Writer, o adjAuditOptions, oc adjAuditOutcome) e
 		return err
 	}
 	r := oc.Report
-	_, err := fmt.Fprintf(out, "adj-audit scope=%s version=%s from=%s to=%s verdict=%s checked=%d missing=%d bad=%d unverified=%d isolated=%d out_of_coverage_codes=%d bad_codes=%d max_dev_pp=%.4f p50=%.4f p95=%.4f shadow=%s/%s shadow_isolated=%d lag=%d run_id=%s\n",
-		map[bool]string{true: "stage", false: "formal"}[o.FromStage], r.DataVersion, r.FromDate, r.ToDate, r.Verdict,
+	if r.Dataset == "" {
+		r.Dataset = "ths"
+	}
+	_, err := fmt.Fprintf(out, "adj-audit scope=%s source=%s version=%s from=%s to=%s verdict=%s checked=%d missing=%d bad=%d unverified=%d isolated=%d out_of_coverage_codes=%d bad_codes=%d max_dev_pp=%.4f p50=%.4f p95=%.4f shadow=%s/%s shadow_isolated=%d lag=%d run_id=%s\n",
+		map[bool]string{true: "stage", false: "formal"}[o.FromStage], r.Dataset, r.DataVersion, r.FromDate, r.ToDate, r.Verdict,
 		r.CheckedRows, r.MissingRows, r.BadRows, r.UnverifiedRows, r.IsolatedRows, r.OutOfCoverageCodes, r.BadCodes,
 		r.MaxDevPP, r.P50DevPP, r.P95DevPP, r.ShadowStatus, r.ShadowProvider, r.ShadowIsolatedRows, oc.Lag, oc.RunID)
 	return err
@@ -243,6 +281,32 @@ func adjAuditIsClosedDay(db *store.DB, day string) bool { return db.AdjClosedDay
 
 // adjAuditMinDate ths_daily（或 stage）最早交易日；无表/空返回空串。
 func adjAuditMinDate(db *store.DB, stage bool) string { return db.AdjMinTradeDate(stage) }
+
+// adjAuditMinDateQmt §514 qmt_daily_bars 最早交易日；无行返回空串。
+func adjAuditMinDateQmt(db *store.DB) string {
+	rows, err := db.QueryRows(`SELECT COALESCE(MIN(trade_date),'') AS d FROM qmt_daily_bars`)
+	if err != nil || len(rows) == 0 {
+		return ""
+	}
+	if v, ok := rows[0]["d"].(string); ok {
+		return v
+	}
+	return ""
+}
+
+// adjAuditLastFinishedQmt §514 qmt_kline_audit_runs 最近一次正式审计完成日（yyyyMMdd）。
+func adjAuditLastFinishedQmt(db *store.DB, scope string) string {
+	rows, err := db.QueryRows(`SELECT COALESCE(MAX(finished_at),'') AS f FROM qmt_kline_audit_runs WHERE source='formal' AND scope=?`, scope)
+	if err != nil || len(rows) == 0 {
+		return ""
+	}
+	fin, _ := rows[0]["f"].(string)
+	fin = strings.TrimSpace(fin)
+	if len(fin) >= 10 {
+		return strings.ReplaceAll(fin[:10], "-", "")
+	}
+	return ""
+}
 
 // adjAuditLastFinishedDate 最近一次正式/阶段审计的完成日（yyyyMMdd）；无则空。
 func adjAuditLastFinishedDate(db *store.DB, scope string, stage bool) string {

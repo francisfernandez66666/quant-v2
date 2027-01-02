@@ -161,6 +161,10 @@ func parseFlags() (*backtestOptions, error) {
 	// §0925EVE-D1 跟随改动：Manager.Rules/D1 导出字段转私有，本文件全部全局配置读取改走
 	// 加锁访问器 cfgMgr.Get()/RulesD1Snapshot()（回测进程无 Watch，但读口径全仓统一，不留裸字段通道）。
 	store.ConfigureSource(cfgMgr.Get().Data.PrimarySource, cfgMgr.Get().Data.ThsFactorsReady)
+	// §514 盒端 K 线主源路由装配（手工回测进程按 research 角色）。
+	store.ConfigureKlineSource(cfgMgr.Get().Data.KlineSource, cfgMgr.Get().Data.KlineFallback,
+		cfgMgr.Get().Data.KlineRequireAuditOn(), cfgMgr.Get().Data.KlineSourceScope)
+	store.ConfigureKlineRole("research")
 	if *configRaw != "" {
 		log.Printf("[backtest] 已加载全量配置: %s", cfgPath)
 	}

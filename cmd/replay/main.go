@@ -67,6 +67,7 @@ func main() {
 	// 必须与引擎打分走同一套复权体系。本 main 手上没有 config 对象，故用统一入口
 	// store.ConfigureSourceFromFile 直接读 config.json（传空串 = 走 QUANT_DATA_DIR /
 	// $HOME/.quant-trading-v2 的缺省配置路径，与 -db 指到哪里无关，保证口径来源唯一）。
+	store.ConfigureKlineRole("research")
 	if err := store.ConfigureSourceFromFile(""); err != nil {
 		log.Printf("[replay] 数据源路由按默认装配（旧表 baostock），继续运行: %v", err)
 	}

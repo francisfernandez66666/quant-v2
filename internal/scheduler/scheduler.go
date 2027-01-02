@@ -248,6 +248,8 @@ func (s *Scheduler) tickInner() {
 	// primary_source=hithink 时回测取数优先 ths_ 表；复权门禁独立开关——两者都通过前
 	// 引擎不会混合两套复权体系。写入口统一为 store.ConfigureSource（路由变量已不导出）。
 	store.ConfigureSource(cfg.PrimarySource, cfg.ThsFactorsReady)
+	// §514：盒端 K 线主源四键每 tick 同步（与 ConfigureSource 同一条装配链，热生效）。
+	store.ConfigureKlineSource(cfg.KlineSource, cfg.KlineFallback, cfg.KlineRequireAudit, cfg.KlineSourceScope)
 	// §513：每 tick 把 trade_cal 推导的非周末休市日注入运行时日历（日级缓存；失败告警不影响 tick）。
 	s.maybeLoadTradeCal(cfg)
 	now := s.nowTime()

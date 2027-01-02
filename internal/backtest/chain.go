@@ -197,18 +197,24 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		log.Printf("§ADJ-FAIL backtest.ResolveAdjBasis 失败: %v", err)
 		return nil, err
 	}
+	// §514：复权/行情数据集随当前 K 线源（qmt/ths）；审计 run 按数据集查对应表。
+	adjDataset := db.ActiveAdjDataset()
+	adjScope, klineScope := "ths_adj_factor", "ths_daily"
+	if adjDataset == "qmt" {
+		adjScope, klineScope = "qmt_adj_factor", "qmt_daily"
+	}
 	var tailSeq int64
-	if dv0, derr := db.ActiveDataVersion("ths_adj_factor"); derr == nil {
+	if dv0, derr := db.ActiveAdjDataVersion(); derr == nil {
 		tailSeq = dv0.TailSeq
 	}
-	auditRunID, aerr := db.LatestFormalFullAuditRunID(basis.DataVersion)
+	auditRunID, aerr := db.LatestFormalFullAuditRunIDIn(adjDataset, basis.DataVersion)
 	if aerr != nil {
-		log.Printf("§ADJ-FAIL backtest: 无正式 full ok 审计记录（data_version=%s）: %v", basis.DataVersion, aerr)
+		log.Printf("§ADJ-FAIL backtest: 无正式 full ok 审计记录（dataset=%s data_version=%s）: %v", adjDataset, basis.DataVersion, aerr)
 		auditRunID = ""
 	}
-	dataVersions := map[string]string{"ths_adj_factor": basis.DataVersion}
-	if dv, derr := db.ActiveDataVersion("ths_daily"); derr == nil {
-		dataVersions["ths_daily"] = dv.Version
+	dataVersions := map[string]string{adjScope: basis.DataVersion}
+	if dv, derr := db.ActiveDataVersion(klineScope); derr == nil {
+		dataVersions[klineScope] = dv.Version
 	}
 	maxH := 0
 	for _, h := range opts.Horizons {
@@ -350,6 +356,7 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		AdjTailSeq:         tailSeq,
 		AdjAuditRunID:      auditRunID,
 		DataVersions:       dataVersions,
+		KlineSource:        adjDataset,
 		Seed:               0,
 		CodePath:           "internal/backtest",
 		AsOf:               opts.End,
@@ -396,8 +403,8 @@ func Run(db *store.DB, opts Options) (*ChainReport, error) {
 		if cerr != nil {
 			return nil, cerr
 		}
-		dataVer := fmt.Sprintf("%s|ths_daily=%s|tail=%d|audit=%s",
-			basis.DataVersion, dataVersions["ths_daily"], tailSeq, auditRunID)
+		dataVer := fmt.Sprintf("%s|%s=%s|tail=%d|audit=%s",
+			basis.DataVersion, klineScope, dataVersions[klineScope], tailSeq, auditRunID)
 		inputVersion = fmt.Sprintf("algo=%s|pit=%s|ind=%s|cal=%s|adj=%s|panel=%s|data=%s",
 			BacktestAlgoVersion, pitRep.Contract, indDigest, calDigest, adjBasis,
 			research.PanelAssemblyTag(), dataVer)

@@ -8,6 +8,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 // LimitOnDate 读取某标的某交易日的涨跌停价（stk_limit 单日只读查询）。
@@ -32,10 +33,11 @@ func (d *DB) LimitOnDate(tsCode, date string) (LimitRow, bool, error) {
 // English: read one raw (unadjusted) ths_daily bar for constraint checks; ok=false means no bar.
 func (d *DB) RawBarOnDate(tsCode, date string) (Bar, bool, error) {
 	var b Bar
-	err := d.db.QueryRow(`SELECT trade_date,
+	// §514：日线表随源切换（box→qmt_daily_bars / hithink→ths_daily / legacy→daily）。
+	err := d.db.QueryRow(fmt.Sprintf(`SELECT trade_date,
 		COALESCE(open,0), COALESCE(high,0), COALESCE(low,0), COALESCE(close,0),
 		COALESCE(vol,0), COALESCE(amount,0)
-		FROM ths_daily WHERE ts_code=? AND trade_date=?`, tsCode, date).
+		FROM %s WHERE ts_code=? AND trade_date=?`, d.klineDailyTable()), tsCode, date).
 		Scan(&b.Date, &b.Open, &b.High, &b.Low, &b.Close, &b.Vol, &b.Amount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Bar{}, false, nil
@@ -69,12 +71,13 @@ type LimitCoverageStat struct {
 // 阈值判定（ExecutionLimitCoverageMin=0.98）在调用方/backtest 包完成，避免反向依赖。
 func (d *DB) LimitCoverage(from, to string) (LimitCoverageStat, error) {
 	st := LimitCoverageStat{From: from, To: to}
-	err := d.db.QueryRow(`SELECT
+	// §514：日线表随源（box→qmt_daily_bars / hithink→ths_daily / legacy→daily）；stk_limit 仍独立配对。
+	err := d.db.QueryRow(fmt.Sprintf(`SELECT
 		COUNT(*),
 		COALESCE(SUM(CASE WHEN l.ts_code IS NOT NULL AND (l.up_limit IS NOT NULL OR l.down_limit IS NOT NULL) THEN 1 ELSE 0 END),0)
-		FROM ths_daily b
+		FROM %s b
 		LEFT JOIN stk_limit l ON l.ts_code = b.ts_code AND l.trade_date = b.trade_date
-		WHERE b.trade_date >= ? AND b.trade_date <= ?`, from, to).Scan(&st.Total, &st.Covered)
+		WHERE b.trade_date >= ? AND b.trade_date <= ?`, d.klineDailyTable()), from, to).Scan(&st.Total, &st.Covered)
 	if err != nil {
 		return st, err
 	}

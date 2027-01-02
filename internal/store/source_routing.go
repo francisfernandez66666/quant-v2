@@ -24,7 +24,12 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"quant-trading-v2/internal/cntime"
 )
+
+// cntimeNowDayCompact 北京墙钟今日紧凑日（YYYYMMDD）；盒源就绪缓存跨日失效用。
+func cntimeNowDayCompact() string { return cntime.DayCompactOf(cntime.Now()) }
 
 // routingMu 保护两个路由开关：scheduler 每 tick 热重载（写），查询协程并发读。
 var routingMu sync.RWMutex
@@ -68,6 +73,7 @@ func ConfigureSourceFromFile(cfgPath string) error {
 	if err != nil {
 		// 读不到配置：显式装配为出厂默认（baostock 旧表 + 门禁关），避免继承上一进程的残留态。
 		ConfigureSource("", false)
+		ConfigureKlineSource("", nil, true, "")
 		log.Printf("[store] 数据源配置 %s 读取失败，按默认（旧表 baostock）装配: %v", path, err)
 		return fmt.Errorf("store: 读取数据源配置 %s 失败（已按默认 baostock 旧表装配）: %w", path, err)
 	}
@@ -76,14 +82,26 @@ func ConfigureSourceFromFile(cfgPath string) error {
 			Data struct {
 				PrimarySource   string `json:"primary_source"`    // 与 internal/config.DataConfig 同键
 				ThsFactorsReady bool   `json:"ths_factors_ready"` // 与 internal/config.DataConfig 同键
+				// §514 盒端 K 线主源四键（均放 rules.data；rules.scheduler 同名键是死键不解析）。
+				KlineSource       string   `json:"kline_source"`
+				KlineFallback     []string `json:"kline_fallback"`
+				KlineRequireAudit *bool    `json:"kline_require_audit"`
+				KlineSourceScope  string   `json:"kline_source_scope"`
 			} `json:"data"`
 		} `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &wrapper); err != nil {
 		ConfigureSource("", false)
+		ConfigureKlineSource("", nil, true, "")
 		return fmt.Errorf("store: 解析数据源配置 %s 失败（按默认 baostock 旧表装配）: %w", path, err)
 	}
 	ConfigureSource(wrapper.Rules.Data.PrimarySource, wrapper.Rules.Data.ThsFactorsReady)
+	requireAudit := true
+	if wrapper.Rules.Data.KlineRequireAudit != nil {
+		requireAudit = *wrapper.Rules.Data.KlineRequireAudit
+	}
+	ConfigureKlineSource(wrapper.Rules.Data.KlineSource, wrapper.Rules.Data.KlineFallback,
+		requireAudit, wrapper.Rules.Data.KlineSourceScope)
 	return nil
 }
 
@@ -120,4 +138,218 @@ func useThsHfq() bool {
 	routingMu.RLock()
 	defer routingMu.RUnlock()
 	return primarySourceThsDaily && thsFactorsReady
+}
+
+// ── §514 §BOX-KLINE-PRIMARY（2027-01-02）：盒端 K 线主源路由状态 ──────────────────
+//
+// klineSourceMode：""/"legacy"（既有 hithink/legacy 路由不变）、"box"（盒端 qmt_* 表主源）、
+// "hithink"（显式走 ths 表）；klineFallbackList 默认 ["hithink","legacy"]（legacy 仅表示
+// ErrAdjSourceNotReady，不复活旧 daily×adj_factor）；klineRequireAuditFlag 默认 true（盒源必须
+// 有 qmt 正式 full ok 审计且交易日 lag=0 才激活）；klineSourceScope 默认 "all"，"research" 时
+// role=engine 进程不激活盒源；klineRole 默认 "research"（cmd/quant 显式设 "engine"）。
+// 所有字段只能经 ConfigureKlineSource / ConfigureKlineRole 写入（与 ConfigureSource 同款单写入口）。
+var (
+	klineSourceMode       string
+	klineFallbackList     []string
+	klineRequireAuditFlag = true
+	klineSourceScope      = "all"
+	klineRole             = "research"
+)
+
+// defaultKlineFallback 盒源未就绪时的默认回退顺序（legacy 仍是 fail-closed）。
+func defaultKlineFallback() []string { return []string{"hithink", "legacy"} }
+
+// ConfigureKlineSource §514 盒端 K 线主源路由唯一写入口（幂等：值不变不重复打日志）。
+// source 取 "box" 才启用盒源；fallback 为空按默认 ["hithink","legacy"]；scope 为空按 "all"。
+func ConfigureKlineSource(source string, fallback []string, requireAudit bool, scope string) {
+	src := strings.ToLower(strings.TrimSpace(source))
+	fb := make([]string, 0, len(fallback))
+	for _, f := range fallback {
+		if v := strings.ToLower(strings.TrimSpace(f)); v != "" {
+			fb = append(fb, v)
+		}
+	}
+	if len(fb) == 0 {
+		fb = defaultKlineFallback()
+	}
+	sc := strings.ToLower(strings.TrimSpace(scope))
+	if sc == "" {
+		sc = "all"
+	}
+	routingMu.Lock()
+	changed := src != klineSourceMode || !equalStrings(fb, klineFallbackList) ||
+		requireAudit != klineRequireAuditFlag || sc != klineSourceScope
+	klineSourceMode, klineFallbackList, klineRequireAuditFlag, klineSourceScope = src, fb, requireAudit, sc
+	routingMu.Unlock()
+	if changed {
+		log.Printf("[store] §514 K 线主源路由装配：kline_source=%q fallback=%v require_audit=%v scope=%q",
+			src, fb, requireAudit, sc)
+	}
+}
+
+// ConfigureKlineRole §514 进程角色（engine|research）：scope="research" 时 engine 进程不激活盒源。
+func ConfigureKlineRole(role string) {
+	r := strings.ToLower(strings.TrimSpace(role))
+	if r != "engine" {
+		r = "research"
+	}
+	routingMu.Lock()
+	changed := r != klineRole
+	klineRole = r
+	routingMu.Unlock()
+	if changed {
+		log.Printf("[store] §514 K 线主源进程角色：role=%q", r)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func klineSourceIsBox() bool {
+	routingMu.RLock()
+	defer routingMu.RUnlock()
+	return klineSourceMode == "box"
+}
+
+func klineFallbackHas(name string) bool {
+	routingMu.RLock()
+	defer routingMu.RUnlock()
+	for _, f := range klineFallbackList {
+		if f == name {
+			return true
+		}
+	}
+	return false
+}
+
+func klineScopeAllows() bool {
+	routingMu.RLock()
+	defer routingMu.RUnlock()
+	switch klineSourceScope {
+	case "", "all":
+		return true
+	case "research":
+		return klineRole == "research"
+	case "engine":
+		return klineRole == "engine"
+	}
+	return false
+}
+
+// klineReadyCache 按 DB 句柄 + 北京日缓存盒源就绪判定（跨日失效；导入/审计后调
+// InvalidateKlineReadiness 立即失效）。避免每票每次 HfqBars 都打 data_versions/审计查询。
+type klineReadyEntry struct {
+	day   string
+	ready bool
+}
+
+var (
+	klineReadyMu    sync.Mutex
+	klineReadyCache = map[*DB]klineReadyEntry{}
+)
+
+// InvalidateKlineReadiness §514 清空盒源就绪缓存（导入激活/审计落库/配置变更后调用）。
+func InvalidateKlineReadiness() {
+	klineReadyMu.Lock()
+	klineReadyCache = map[*DB]klineReadyEntry{}
+	klineReadyMu.Unlock()
+}
+
+// klineReady §514 盒源是否就绪（按 DB 句柄+北京日缓存）：
+// ActiveDataVersion("qmt_adj_factor") 存在，且（require_audit=false 或 qmt 正式 full ok 审计存在
+// 且 qmt_daily_bars 交易日 lag=0）。
+func (d *DB) klineReady() bool {
+	if d == nil {
+		return false
+	}
+	day := cntimeNowDayCompact()
+	klineReadyMu.Lock()
+	if e, ok := klineReadyCache[d]; ok && e.day == day {
+		klineReadyMu.Unlock()
+		return e.ready
+	}
+	klineReadyMu.Unlock()
+	ready := d.computeKlineReady()
+	klineReadyMu.Lock()
+	klineReadyCache[d] = klineReadyEntry{day: day, ready: ready}
+	klineReadyMu.Unlock()
+	return ready
+}
+
+// computeKlineReady §514 盒源就绪判定：qmt_adj_factor 版本存在 +（require_audit=false 或
+// qmt 正式 full ok 审计存在且 qmt_daily_bars 交易日 lag=0）。
+func (d *DB) computeKlineReady() bool {
+	dv, err := d.ActiveDataVersion("qmt_adj_factor")
+	if err != nil {
+		return false
+	}
+	routingMu.RLock()
+	requireAudit := klineRequireAuditFlag
+	routingMu.RUnlock()
+	if !requireAudit {
+		return true
+	}
+	if _, err := d.LatestFormalFullAuditRunIDIn("qmt", dv.Version); err != nil {
+		return false
+	}
+	lag, err := d.AdjDatasetLagTradingDays("qmt_daily_bars", cntimeNowDayCompact(), nil)
+	if err != nil || lag != 0 {
+		return false
+	}
+	return true
+}
+
+// klineBoxActive §514 生效判定：kline_source=="box" 且 scope 允许 且 klineReady。
+func (d *DB) klineBoxActive() bool {
+	if d == nil || !klineSourceIsBox() || !klineScopeAllows() {
+		return false
+	}
+	return d.klineReady()
+}
+
+// KlineSourceInUse §514 诊断读数：当前实际生效的 K 线源（"qmt" | "hithink" | "legacy"）。
+func (d *DB) KlineSourceInUse() string {
+	if d.klineBoxActive() {
+		return "qmt"
+	}
+	if klineFallbackHas("hithink") && useThsDaily() {
+		return "hithink"
+	}
+	return "legacy"
+}
+
+// klineDailyTable §514 读侧日线表随源：box 激活→qmt_daily_bars；hithink→ths_daily；legacy→daily。
+func (d *DB) klineDailyTable() string {
+	if d.klineBoxActive() {
+		return "qmt_daily_bars"
+	}
+	if useThsDaily() {
+		return "ths_daily"
+	}
+	return "daily"
+}
+
+// ActiveAdjDataset §514 当前生效复权数据集标识（"qmt" | "ths"），供审计/清单/链路口径选用。
+func (d *DB) ActiveAdjDataset() string {
+	if d.klineBoxActive() {
+		return "qmt"
+	}
+	return "ths"
+}
+
+// ActiveAdjDataVersion §514 当前生效复权 data_version：box 且就绪→qmt_adj_factor，否则 ths_adj_factor。
+func (d *DB) ActiveAdjDataVersion() (DataVersion, error) {
+	if d.klineBoxActive() {
+		return d.ActiveDataVersion("qmt_adj_factor")
+	}
+	return d.ActiveDataVersion("ths_adj_factor")
 }

@@ -59,8 +59,10 @@ const (
 // adjScopes 复权审计的正式 scope 枚举。
 var adjScopes = []string{"incremental", "full"}
 
-// adjLagDatasets 需要输出交易日滞后 gauge 的数据集。
-var adjLagDatasets = []string{"ths_daily", "ths_adj_factor", "adj_audit_incremental", "adj_audit_full"}
+// adjLagDatasets 需要输出交易日滞后 gauge 的数据集（§514 增 4 个 qmt 数据集；
+// 导出时 qmt 数据集仅在 data_versions 有 qmt_adj_factor 时输出，避免旧部署出现 0/空读数）。
+var adjLagDatasets = []string{"ths_daily", "ths_adj_factor", "adj_audit_incremental", "adj_audit_full",
+	"qmt_daily_bars", "qmt_adj_factor", "qmt_audit_incremental", "qmt_audit_full"}
 
 // adjLabeledMetricNames 每次导出前需要清空的带标签量规（防止已消失的 label 残留）。
 var adjLabeledMetricNames = []string{
@@ -203,7 +205,12 @@ func exportAdjMetrics(db *store.DB, asOf string) error {
 			recordErr(err)
 		}
 		counts = db.AdjAuditRunCounts()
+		_, qmtVerErr := db.ActiveDataVersion("qmt_adj_factor")
+		qmtReady := qmtVerErr == nil
 		for _, ds := range adjLagDatasets {
+			if strings.HasPrefix(ds, "qmt_") && !qmtReady {
+				continue // §514：未导入盒端主源时不输出 qmt 数据集读数
+			}
 			if lag, err := db.AdjDatasetLagTradingDays(ds, asOf, nil); err == nil {
 				lags[ds] = lag
 				metrics.SetLabeledGauge(metricAdjDataLag, map[string]string{"dataset": ds}, float64(lag))

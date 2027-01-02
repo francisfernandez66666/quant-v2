@@ -32,6 +32,9 @@ func TestLimitOnDate(t *testing.T) {
 // TestRawBarOnDate ths_daily 原始日线只读（不经复权）：命中返回原始 OHLC/量额，缺行 ok=false。
 func TestRawBarOnDate(t *testing.T) {
 	db := openTestDB(t)
+	// §514：RawBarOnDate 的日线表随当前 K 线源；本用例夹具写 ths_daily，显式装配 hithink。
+	ConfigureSource("hithink", true)
+	t.Cleanup(func() { ConfigureSource("", false) })
 	if _, err := db.UpsertThsDailyRows([]ThsDailyRow{{
 		TsCode: "600519.SH", TradeDate: "20240102",
 		Open: 10, High: 11, Low: 9.5, Close: 10.5, Vol: 12345, Amount: 678900,
@@ -53,6 +56,9 @@ func TestRawBarOnDate(t *testing.T) {
 // TestLimitCoverage stk_limit 覆盖率只读统计：配对计数 + 空区间 unavailable。
 func TestLimitCoverage(t *testing.T) {
 	db := openTestDB(t)
+	// §514：LimitCoverage 的日线表随当前 K 线源；本用例夹具写 ths_daily，显式装配 hithink。
+	ConfigureSource("hithink", true)
+	t.Cleanup(func() { ConfigureSource("", false) })
 	st0, err := db.LimitCoverage("20240101", "20240131")
 	if err != nil {
 		t.Fatalf("LimitCoverage empty: %v", err)

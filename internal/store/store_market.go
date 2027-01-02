@@ -35,7 +35,9 @@ func (d *DB) MaxTradeDateAll(table string) (string, error) {
 	// §ADJ 白名单：只允许行情/因子类表；旧 adj_factor 已归档，不再出现在可查询表集合。
 	switch table {
 	case "daily", "daily_basic", "stk_limit", "index_daily", "ths_daily", "ths_adj_factor",
-		"ths_daily_stage", "ths_adj_factor_stage":
+		"ths_daily_stage", "ths_adj_factor_stage",
+		// §514 §BOX-KLINE-PRIMARY：盒端主源表纳入行情/因子表白名单。
+		"qmt_daily_bars", "qmt_adj_factor":
 	default:
 		return "", fmt.Errorf("store max trade date: table %q not allowed", table)
 	}
@@ -285,7 +287,12 @@ func (d *DB) StockMetaStats() (StockMetaStats, error) {
 func (d *DB) ReadyStockCount() (int, error) {
 	cutoff := cntime.Now().AddDate(-1, 0, 0).Format("20060102")
 	var n int
-	err := d.db.QueryRow(`SELECT COUNT(DISTINCT ts_code) FROM daily WHERE trade_date >= ?`, cutoff).Scan(&n)
+	// §514：盒源激活时按 qmt_daily_bars 统计；其余维持 daily 口径不变。
+	table := "daily"
+	if d.klineBoxActive() {
+		table = "qmt_daily_bars"
+	}
+	err := d.db.QueryRow(fmt.Sprintf(`SELECT COUNT(DISTINCT ts_code) FROM %s WHERE trade_date >= ?`, table), cutoff).Scan(&n)
 	return n, err
 }
 
@@ -294,6 +301,18 @@ func (d *DB) ReadyStockCount() (int, error) {
 // 路由未就绪（primary_source!=hithink 或 ths_factors_ready=false）显式 ErrAdjSourceNotReady。
 // 旧 adj_factor 已于 2026-12-26 归档，禁止回退旧表或按 1.0 兜底。
 func (d *DB) HfqBars(tsCode, start, end string) ([]Bar, error) {
+	// §514 §BOX-KLINE-PRIMARY：kline_source=box 时按生效判定整轮选源；未就绪按 kline_fallback
+	// 整次调用回退 hithink（legacy 仍 ErrAdjSourceNotReady，不复活旧 daily×adj_factor）。
+	// 盒源已激活后的单票读失败不回退另一源（不得悄悄拼序列），原样 fail-closed 上抛。
+	if klineSourceIsBox() {
+		if d.klineBoxActive() {
+			return d.qmtHfqBars(tsCode, start, end)
+		}
+		if klineFallbackHas("hithink") && useThsHfq() {
+			return d.thsHfqBars(tsCode, start, end)
+		}
+		return nil, ErrAdjSourceNotReady
+	}
 	if !useThsHfq() {
 		return nil, ErrAdjSourceNotReady
 	}
@@ -303,6 +322,16 @@ func (d *DB) HfqBars(tsCode, start, end string) ([]Bar, error) {
 // RawBars 读取某股票未复权日线（升序），供回测按真实成交价撮合。
 // §ADJ-HITHINK §5.2：唯一源 hithink（ths_daily），未就绪返回 ErrAdjSourceNotReady，不回退 daily。
 func (d *DB) RawBars(tsCode, start, end string) ([]Bar, error) {
+	// §514：盒源激活→qmt_daily_bars；未就绪按 fallback 整次回退 hithink；其余行为不变。
+	if klineSourceIsBox() {
+		if d.klineBoxActive() {
+			return d.qmtRawBars(tsCode, start, end)
+		}
+		if klineFallbackHas("hithink") && useThsDaily() {
+			return d.thsRawBars(tsCode, start, end)
+		}
+		return nil, ErrAdjSourceNotReady
+	}
 	if !useThsDaily() {
 		return nil, ErrAdjSourceNotReady
 	}
@@ -842,7 +871,7 @@ type LimitRow struct {
 // 必须连同 codes/span/平均每票每日根数一起打（avg 远低于 48 = 截断，见 §MINUTE-K 文件头）。
 // （DebugCount logs row counts per table for dataload verify; minute bars print the full summary.）
 func (d *DB) DebugCount() {
-	for _, t := range []string{"stocks", "trade_cal", "daily", "ths_daily", "ths_adj_factor", "daily_basic", "stk_limit", "index_daily", "fina_indicator", "income", "cashflow"} {
+	for _, t := range []string{"stocks", "trade_cal", "daily", "ths_daily", "ths_adj_factor", "daily_basic", "stk_limit", "index_daily", "fina_indicator", "income", "cashflow", "qmt_daily_bars", "qmt_adj_factor"} {
 		n, err := d.Count(t, "")
 		if err != nil {
 			log.Printf("[store] %s count err: %v", t, err)

@@ -32558,15 +32558,17 @@ assert "TakeProfitPct: 8.0" in c, "DefaultRules 阈值非 8.0"
 assert "profitTakeDefault = 8.0" in g, "goldsignal 默认阈值非 8.0"
 PY
 
-# ⑥ 出租契约冻结：order_fields.json fields=24、gate.go checks=15（现算，不写死哈希）
+# ⑥ 出租契约冻结：order_fields.json fields=29、gate.go checks=15（现算，不写死哈希）
 CNT274=$((CNT274 + 1))
 python3 - <<'PY' || fail274 "出租契约字段/checks 计数漂移（§274 ⑥）"
 import pathlib, json, re
 o = json.loads(pathlib.Path("qmt_gateway/contract/order_fields.json").read_text(encoding="utf-8"))
 fields = o.get("fields") if isinstance(o, dict) else o
 # §SIGNAL-ATTRIBUTION（2026-12-03）下单信封新增 signal_price/signal_label/signal_kind/
-# signal_price_source 四列（§294 ⑨ 同步锁契约面），24 -> 28 是有意新增。
-assert isinstance(fields, list) and len(fields) == 28, f"order_fields fields 应为28，实到{len(fields) if isinstance(fields,list) else 'N/A'}"
+# signal_price_source 四列（§294 ⑨ 同步锁契约面），24 -> 28 是有意新增；
+# §504 ORDER-EXEC-WINDOW（2027-01-02）新增 valid_until（执行窗口截止时刻随 /order 透传），
+# 28 -> 29 同为有意新增（gateway CONTRACT_CONSUMED_FIELDS 与 executor.go 同步）。
+assert isinstance(fields, list) and len(fields) == 29, f"order_fields fields 应为29，实到{len(fields) if isinstance(fields,list) else 'N/A'}"
 g = pathlib.Path("internal/risk/gate.go").read_text(encoding="utf-8")
 # 用字符串定位闸表区间，避开正则里 []struct 被当字符类的坑。
 # 2026-12-11 §RISK-GATES-EXPLICIT 起闸表搬进 liveOrderChecks()，且每项引用具名常量
@@ -58566,6 +58568,204 @@ grep_q 'AUDIT_OK' OUT516_A F || fail516 "§516 ③ 缺 AUDIT_OK：${OUT516_A}"
 
 [ "${B516_FAILED:-0}" = "0" ] || exit 1
 echo "ok - §516 §QUEUE-REASON-UI 锁通过（累计判定点 ${CNT516}）"
+echo ""
+# ── 514. §BOX-KLINE-PRIMARY（2027-01-02）──
+echo "==> 514 §BOX-KLINE-PRIMARY..."
+B514_FAILED=0
+fail514() {
+	echo "--- FAIL: §514 $*"
+	FAIL=1
+	B514_FAILED=1
+}
+CNT514=0
+
+CNT514=$((CNT514 + 1))
+PY514_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def code_lines(path):
+    p = Path(path)
+    if not p.is_file():
+        return None
+    out = []
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        s = raw.strip()
+        if not s or s.startswith("//") or s.startswith("#"):
+            continue
+        out.append(s)
+    return out
+def need(path, tok, want, exact=False):
+    global ok
+    ls = code_lines(path)
+    if ls is None:
+        print("MISSING", path); ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+for f in ("internal/store/store_qmt_schema.go", "internal/store/qmt_kline.go",
+          "internal/store/qmt_kline_read.go", "cmd/import_box_kline/main.go",
+          "qmt_gateway/box_kline_export.py", "scripts/box_kline_download_probe_gz.py",
+          "scripts/box_kline_pull_gz.sh"):
+    if not Path(f).is_file():
+        print("MISSING", f); ok = False
+need("internal/store/store_qmt_schema.go", "func (d *DB) ensureQmtKlineSchema", 1)
+need("internal/store/qmt_kline.go", "func (d *DB) UpsertQmtDailyBars", 1)
+need("internal/store/qmt_kline.go", "func (d *DB) UpsertQmtAdjEvents", 1)
+need("internal/store/qmt_kline.go", "func (d *DB) ReplaceQmtAdjFactor", 1)
+need("internal/store/qmt_kline.go", "func (d *DB) RebuildQmtAdjFactors", 1)
+need("internal/store/qmt_kline.go", "func (d *DB) InsertQmtExport", 1)
+need("internal/store/qmt_kline.go", "func (d *DB) RecordQmtAuditRun", 1)
+need("internal/store/qmt_kline.go", "func (d *DB) ImportQmtKline", 1)
+need("internal/store/qmt_kline.go", "ErrQmtBarsConflict", 1)
+need("internal/store/qmt_kline.go", "ErrQmtKlineCoverage", 1)
+need("internal/store/qmt_kline.go", "ErrQmtKlineXCheck", 1)
+need("internal/store/source_routing.go", "func ConfigureKlineSource", 1)
+need("internal/store/source_routing.go", "func ConfigureKlineRole", 1)
+need("internal/store/source_routing.go", "func (d *DB) klineBoxActive", 1)
+need("internal/store/source_routing.go", "func (d *DB) ActiveAdjDataVersion", 1)
+need("internal/store/store_query.go", "qmt_daily_bars", 1)
+need("internal/store/store_query.go", "qmt_kline_exports", 1)
+need("internal/store/adj_sanity.go", "var QmtAdjAuditTables", 1)
+need("internal/store/adj_sanity.go", "RecordQmtAuditRun(rep, scopeKind)", 1)
+need("internal/store/adj_sanity.go", "qmt_audit_incremental", 1)
+need("internal/store/backtest_pit.go", "d.klineDailyTable()", 3)
+need("internal/store/backtest.go", "d.klineDailyTable()", 4)
+need("internal/store/execution_data.go", "d.klineDailyTable()", 2)
+need("internal/store/data_freshness.go", "qmt_daily_bars", 1)
+need("internal/store/store_market.go", "qmtHfqBars", 1)
+need("internal/store/store_market.go", "qmtRawBars", 1)
+need("internal/research/adj_basis_runtime.go", "db.ActiveAdjDataVersion()", 1)
+need("internal/research/manifest.go", "qmt_daily_version_missing", 1)
+need("internal/backtest/chain.go", "db.ActiveAdjDataset()", 1)
+need("internal/backtest/chain.go", "LatestFormalFullAuditRunIDIn(adjDataset", 1)
+need("internal/server/data_quality_metrics.go", "qmt_audit_full", 1)
+need("internal/config/config_types_ext.go", "kline_source", 1)
+need("internal/config/config_load.go", "KlineRequireAudit", 1)
+need("internal/scheduler/scheduler.go", "store.ConfigureKlineSource", 1)
+need("internal/store/store.go", "ensureQmtKlineSchema()", 1)
+need("internal/store/store.go", "const schemaVersion = 2", 1)
+need("cmd/dataload/adj_audit.go", "store.QmtAdjAuditTables", 1)
+need("qmt_gateway/box_kline_export.py", "def export_kline", 1)
+need("qmt_gateway/box_kline_export.py", "def _fetch_events", 1)
+need("scripts/box_kline_download_probe_gz.py", "def probe(", 1)
+for f in ("internal/store/daily_basic_derive.go", "internal/store/sector_history.go",
+          "internal/store/sector_quadrant.go", "internal/store/replay_inputs.go",
+          "scripts/pregen_carrier_factors_gz.py"):
+    ls = code_lines(f)
+    if ls is None:
+        print("MISSING", f); ok = False; continue
+    if sum(1 for l in ls if "qmt_daily_bars" in l) != 0:
+        print("NEG", f, "qmt_daily_bars"); ok = False
+raw = Path("qmt_gateway/box_kline_export.py").read_bytes()
+if any(b > 127 for b in raw):
+    print("ASCII box_kline_export.py"); ok = False
+low = raw.decode("ascii", "ignore").lower()
+for tok in ("passorder", "order_stock", "cancel"):
+    if tok in low:
+        print("NEG export", tok); ok = False
+if "box_kline_export" in Path("scripts/build_friend_package.sh").read_text(encoding="utf-8"):
+    print("NEG friend package includes box_kline_export"); ok = False
+print("S514_STATIC_OK=1" if ok else "S514_STATIC_BAD")
+PY
+) || fail514 "§514 ① 静态契约脚本异常"
+grep_q 'S514_STATIC_OK=1' PY514_STATIC F || fail514 "§514 ① 静态契约失败：${PY514_STATIC}"
+
+CNT514=$((CNT514 + 1))
+N514_WIRE=$(grep -rlE 'store\.ConfigureKline(Source|Role)' --include='*.go' cmd internal 2>/dev/null | wc -l | tr -d ' ' || true)
+[ "${N514_WIRE:-0}" -ge 8 ] || fail514 "§514 ② kline 路由装配点不足（实际=${N514_WIRE}，期望 >=8）"
+
+CNT514=$((CNT514 + 1))
+OUT514_LIST=$(go test ./internal/store ./internal/research ./cmd/import_box_kline -list '^Test(QmtKline|ConfigureKlineSource|ResolveAdjBasisQmt|ManifestKlineSourceVersion|BuildImportFromDir|ImportBoxKlineEndToEnd)' 2>&1) || fail514 "§514 ③ -list 失败：${OUT514_LIST}"
+N514_LIST=$(printf '%s\n' "$OUT514_LIST" | grep -c '^Test' || true)
+[ "${N514_LIST:-0}" -ge 8 ] || fail514 "§514 ③ 用例缺失（-list=${N514_LIST:-0}）"
+OUT514_GO=$(go test -count=1 ./internal/store ./internal/research ./cmd/import_box_kline -run 'TestQmtKline|TestConfigureKlineSource|TestResolveAdjBasisQmtBoxActive|TestManifestKlineSourceVersion|TestBuildImportFromDirValidates|TestImportBoxKlineEndToEnd' 2>&1) || fail514 "§514 ③ Go 行为红：${OUT514_GO}"
+grep_q '^ok' OUT514_GO E || fail514 "§514 ③ 缺 ok 读数：${OUT514_GO}"
+
+CNT514=$((CNT514 + 1))
+OUT514_PY=$(cd qmt_gateway && python3 -m pytest -q tests/test_box_kline_export_20270102.py tests/test_box_kline_probe_20270102.py 2>&1) || fail514 "§514 ④ Python 行为红：${OUT514_PY}"
+grep_q '[0-9]+ passed' OUT514_PY E || fail514 "§514 ④ 缺 passed 读数：${OUT514_PY}"
+
+CNT514=$((CNT514 + 1))
+OUT514_A=$(python3 scripts/audit_gate_locks.py 514 514 2>&1) || fail514 "§514 ⑤ 假锁审计红：${OUT514_A}"
+grep_q 'AUDIT_OK' OUT514_A F || fail514 "§514 ⑤ 缺 AUDIT_OK：${OUT514_A}"
+
+[ "${B514_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §514 §BOX-KLINE-PRIMARY 锁通过（累计判定点 ${CNT514}）"
+echo ""
+# ── 515. §INDUSTRY-HISTORY-IMPORT（2027-01-02）──
+echo "==> 515 §INDUSTRY-HISTORY-IMPORT..."
+B515_FAILED=0
+fail515() {
+	echo "--- FAIL: §515 $*"
+	FAIL=1
+	B515_FAILED=1
+}
+CNT515=0
+
+CNT515=$((CNT515 + 1))
+PY515_STATIC=$(python3 - <<'PY'
+from pathlib import Path
+ok = True
+def code_lines(path):
+    p = Path(path)
+    if not p.is_file():
+        return None
+    out = []
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        s = raw.strip()
+        if not s or s.startswith("//") or s.startswith("#"):
+            continue
+        out.append(s)
+    return out
+def need(path, tok, want, exact=False):
+    global ok
+    ls = code_lines(path)
+    if ls is None:
+        print("MISSING", path); ok = False; return
+    got = sum(1 for l in ls if tok in l)
+    bad = (got != want) if exact else (got < want)
+    if bad:
+        print("MISS", path, repr(tok), "want", want, "got", got); ok = False
+for f in ("internal/store/industry_history.go", "cmd/import_industry_history/main.go",
+          "internal/store/industry_history_20270102_test.go",
+          "cmd/import_industry_history/main_test.go"):
+    if not Path(f).is_file():
+        print("MISSING", f); ok = False
+need("internal/store/industry_history.go", "func (d *DB) ImportIndustryHistory", 1)
+need("internal/store/industry_history.go", "stock_industry_history_stage", 1)
+need("internal/store/industry_history.go", "industry_history_versions", 1)
+need("internal/store/industry_history.go", "ErrIndustryHistoryCoverage", 1)
+need("internal/store/industry_history.go", "func historicalIndustryCoverageOn", 1)
+need("internal/store/industry_history.go", "'stock_industry_history'", 1)
+need("internal/store/backtest_pit.go", "func (d *DB) HistoricalIndustryCoverage", 1)
+need("internal/store/backtest_pit.go", "d.klineDailyTable()", 3)
+need("cmd/import_industry_history/main.go", "func parseIndustryFile", 1)
+need("cmd/import_industry_history/main.go", "INDUSTRY_HISTORY_IMPORT_OK", 1)
+for f in ("internal/store/industry_history.go", "cmd/import_industry_history/main.go"):
+    ls = code_lines(f)
+    if ls is None:
+        print("MISSING", f); ok = False; continue
+    if sum(1 for l in ls if "UPDATE stocks" in l) != 0:
+        print("NEG", f, "UPDATE stocks"); ok = False
+print("S515_STATIC_OK=1" if ok else "S515_STATIC_BAD")
+PY
+) || fail515 "§515 ① 静态契约脚本异常"
+grep_q 'S515_STATIC_OK=1' PY515_STATIC F || fail515 "§515 ① 静态契约失败：${PY515_STATIC}"
+
+CNT515=$((CNT515 + 1))
+OUT515_LIST=$(go test ./internal/store ./cmd/import_industry_history -list '^Test(IndustryHistory|ParseIndustryFile|ImportIndustryCLI)' 2>&1) || fail515 "§515 ② -list 失败：${OUT515_LIST}"
+N515_LIST=$(printf '%s\n' "$OUT515_LIST" | grep -c '^Test' || true)
+[ "${N515_LIST:-0}" -ge 4 ] || fail515 "§515 ② 用例缺失（-list=${N515_LIST:-0}）"
+OUT515_GO=$(go test -count=1 ./internal/store ./cmd/import_industry_history -run 'TestIndustryHistory|TestParseIndustryFile|TestImportIndustryCLI' 2>&1) || fail515 "§515 ② Go 行为红：${OUT515_GO}"
+grep_q '^ok' OUT515_GO E || fail515 "§515 ② 缺 ok 读数：${OUT515_GO}"
+
+CNT515=$((CNT515 + 1))
+OUT515_A=$(python3 scripts/audit_gate_locks.py 515 515 2>&1) || fail515 "§515 ③ 假锁审计红：${OUT515_A}"
+grep_q 'AUDIT_OK' OUT515_A F || fail515 "§515 ③ 缺 AUDIT_OK：${OUT515_A}"
+
+[ "${B515_FAILED:-0}" = "0" ] || exit 1
+echo "ok - §515 §INDUSTRY-HISTORY-IMPORT 锁通过（累计判定点 ${CNT515}）"
 echo ""
 echo "==> 全部通过"
 echo ""

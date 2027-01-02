@@ -84,12 +84,13 @@ func (b AdjBasis) Legacy() bool {
 	return b.Baseline == "" || b.Baseline == "hfq-forward-fill-1"
 }
 
-// ResolveAdjBasis 从 data_versions(scope=ths_adj_factor) 解析当前动态口径；缺失/非法一律报错。
+// ResolveAdjBasis 解析当前动态口径：§514 盒端主源激活时取 data_versions(qmt_adj_factor)，
+// 否则取 ths_adj_factor（ActiveAdjDataVersion 单点路由）；缺失/非法一律报错。
 func ResolveAdjBasis(db *store.DB) (AdjBasis, error) {
 	if db == nil {
 		return AdjBasis{}, fmt.Errorf("%w: nil store", ErrAdjBasisUnavailable)
 	}
-	dv, err := db.ActiveDataVersion("ths_adj_factor")
+	dv, err := db.ActiveAdjDataVersion()
 	if err != nil {
 		return AdjBasis{}, fmt.Errorf("%w: %v", ErrAdjBasisUnavailable, err)
 	}

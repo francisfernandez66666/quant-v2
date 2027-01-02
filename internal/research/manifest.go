@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"quant-trading-v2/internal/cntime"
@@ -36,12 +37,15 @@ type ResearchRunManifest struct {
 	FetchedAt string   `json:"fetched_at,omitempty"`
 	Sources   []string `json:"sources,omitempty"`
 	// §ADJ-DYN-BASIS 复权口径与数据版本字段（只允许哈希/标识，不写凭据）。
-	AdjBaseline      string   `json:"adj_baseline,omitempty"`
-	AdjBasisTag      string   `json:"adj_basis_tag,omitempty"`
-	AdjDataVersion   string   `json:"adj_data_version,omitempty"`
-	AdjEventsHash    string   `json:"adj_events_hash,omitempty"`
-	AdjTailSeq       int64    `json:"adj_tail_seq,omitempty"`
-	ThsDailyVersion  string   `json:"ths_daily_version,omitempty"`
+	AdjBaseline     string `json:"adj_baseline,omitempty"`
+	AdjBasisTag     string `json:"adj_basis_tag,omitempty"`
+	AdjDataVersion  string `json:"adj_data_version,omitempty"`
+	AdjEventsHash   string `json:"adj_events_hash,omitempty"`
+	AdjTailSeq      int64  `json:"adj_tail_seq,omitempty"`
+	ThsDailyVersion string `json:"ths_daily_version,omitempty"`
+	// §514 盒端 K 线主源：kline_source（box/ths）与对应 K 线数据版本（box 取 qmt_daily）。
+	KlineSource      string   `json:"kline_source,omitempty"`
+	KlineDataVersion string   `json:"kline_data_version,omitempty"`
 	AdjAuditRunID    string   `json:"adj_audit_run_id,omitempty"`
 	ManifestWarnings []string `json:"manifest_warnings,omitempty"`
 	// WQ4 / §493：PIT 池覆盖/历史行业、成本模型、WFA 折/留出与预注册合同引用。
@@ -84,6 +88,8 @@ type ManifestInput struct {
 	AdjTailSeq    int64
 	AdjAuditRunID string
 	DataVersions  map[string]string
+	// §514：K 线主源标识（"box"/"qmt" 走 qmt_daily；其余走 ths_daily）。
+	KlineSource string
 	// WQ4 / §493（可选）：PIT 契约、成本模型、WFA 折/留出与预注册合同引用。
 	PIT                *PITManifest
 	CostModel          any
@@ -126,8 +132,22 @@ func BuildResearchRunManifest(in ManifestInput) (ResearchRunManifest, error) {
 	if in.DataVersions != nil {
 		thsDailyVer = in.DataVersions["ths_daily"]
 	}
-	if thsDailyVer == "" {
-		warnings = append(warnings, "ths_daily_version_missing")
+	// §514：缺版本告警按源给（box 读 qmt_daily 并写 KlineDataVersion；ThsDailyVersion 保留兼容）。
+	klineSource := strings.ToLower(strings.TrimSpace(in.KlineSource))
+	klineKey := "ths_daily"
+	if klineSource == "box" || klineSource == "qmt" {
+		klineKey = "qmt_daily"
+	}
+	klineVer := ""
+	if in.DataVersions != nil {
+		klineVer = in.DataVersions[klineKey]
+	}
+	if klineVer == "" {
+		if klineKey == "qmt_daily" {
+			warnings = append(warnings, "qmt_daily_version_missing")
+		} else {
+			warnings = append(warnings, "ths_daily_version_missing")
+		}
 	}
 	if in.PIT != nil && in.PIT.Degraded {
 		warnings = append(warnings, "pit_degraded")
@@ -153,6 +173,8 @@ func BuildResearchRunManifest(in ManifestInput) (ResearchRunManifest, error) {
 		AdjDataVersion:     in.AdjBasis.DataVersion,
 		AdjEventsHash:      in.AdjBasis.EventsHash,
 		ThsDailyVersion:    thsDailyVer,
+		KlineSource:        klineSource,
+		KlineDataVersion:   klineVer,
 		AdjAuditRunID:      in.AdjAuditRunID,
 		ManifestWarnings:   warnings,
 		CostModelHash:      costHash,

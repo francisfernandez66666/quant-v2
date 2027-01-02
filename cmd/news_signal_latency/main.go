@@ -107,6 +107,10 @@ func main() {
 	// （路由变量已收为 store 包内私有）。
 	// §0925EVE-D1 跟随改动：Manager.Rules/D1 字段转私有，本文件读取改走加锁访问器 cfgMgr.Get()。
 	store.ConfigureSource(cfgMgr.Get().Data.PrimarySource, cfgMgr.Get().Data.ThsFactorsReady)
+	// §514 盒端 K 线主源路由装配（读面装配同源）。
+	store.ConfigureKlineSource(cfgMgr.Get().Data.KlineSource, cfgMgr.Get().Data.KlineFallback,
+		cfgMgr.Get().Data.KlineRequireAuditOn(), cfgMgr.Get().Data.KlineSourceScope)
+	store.ConfigureKlineRole("research")
 
 	// —— 真实行情数据客户端（不注入 mock transport，走真实网络降级链） ——
 	marketAPI := data.NewMarketAPI()

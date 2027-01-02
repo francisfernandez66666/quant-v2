@@ -27,6 +27,19 @@ type DataConfig struct {
 	// English: risk-factor board primary-source switch — nil/true = hithink primary + EastMoney
 	// fallback; explicit false = emergency rollback to the old EastMoney-direct path.
 	RiskSourceHithink *bool `json:"risk_source_hithink,omitempty"`
+	// §514 §BOX-KLINE-PRIMARY（2027-01-02）：盒端 K 线主源四键（均放 rules.data；
+	// rules.scheduler 段同名键是死键不解析）。KlineSource="box" 才启用盒源；
+	// KlineFallback 默认 ["hithink","legacy"]；KlineRequireAudit 缺省 true（必须 qmt 正式
+	// full ok 审计且 lag=0）；KlineSourceScope 默认 "all"（"research" 时 engine 进程不激活）。
+	KlineSource       string   `json:"kline_source"`
+	KlineFallback     []string `json:"kline_fallback"`
+	KlineRequireAudit *bool    `json:"kline_require_audit"`
+	KlineSourceScope  string   `json:"kline_source_scope"`
+}
+
+// KlineRequireAuditOn §514 返回 kline_require_audit 生效值（缺键/nil 视为 true）。
+func (d DataConfig) KlineRequireAuditOn() bool {
+	return d.KlineRequireAudit == nil || *d.KlineRequireAudit
 }
 
 // RiskHithinkPrimary 返回风险盘口是否以同花顺为主源（nil 视为默认 true）。
@@ -134,6 +147,11 @@ type SchedulerConfig struct {
 	ThsFactorsReady bool `json:"ths_factors_ready"`
 	// 夜间自动寻优开关（默认 true，推荐制）
 	OptimizeEnabled bool `json:"optimize_enabled"`
+	// §514 盒端 K 线主源四键（与 DataConfig 同源；缺省 kline_source=""、require_audit=true、scope="all"）。
+	KlineSource       string   `json:"kline_source"`
+	KlineFallback     []string `json:"kline_fallback"`
+	KlineRequireAudit bool     `json:"kline_require_audit"`
+	KlineSourceScope  string   `json:"kline_source_scope"`
 }
 
 // MoneyflowGateOn 夜间链是否等当日个股资金流采集标记（缺键=开，显式 false 才关）。
@@ -294,7 +312,10 @@ func DefaultSchedulerConfig() SchedulerConfig {
 		DataloadBin:     "dataload",
 		PrimarySource:   "baostock", // 安全默认：旧表；对账门禁通过后配置切 hithink
 		ThsFactorsReady: false,
-		OptimizeEnabled: true, // §O1 夜间自动寻优默认开启（推荐制——结果需人工审批应用）
+		// §514：盒源出厂不启用（kline_source 空），审计门禁默认 true、scope 默认 all。
+		KlineRequireAudit: true,
+		KlineSourceScope:  "all",
+		OptimizeEnabled:   true, // §O1 夜间自动寻优默认开启（推荐制——结果需人工审批应用）
 		// §BATCH-BT-PARALLEL：默认单并发；日常并发由配置显式开启，硬上限见 LoadSchedulerConfig。
 		BacktestCandidateConcurrency: 1,
 		PyURL:                        "http://127.0.0.1:8787",

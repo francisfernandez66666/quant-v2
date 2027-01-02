@@ -280,6 +280,10 @@ func TestSynthesizeEventsDeterministicOnCountTie(t *testing.T) {
 	if _, err := db.InsertRows("daily", []string{"ts_code", "trade_date", "open", "high", "low", "close", "vol", "amount"}, daily); err != nil {
 		t.Fatalf("insert daily: %v", err)
 	}
+	// §514：事件合成日线表随当前 K 线源（seedBT 装配 hithink → ths_daily），同批镜像进 ths_daily。
+	if _, err := db.InsertRows("ths_daily", []string{"ts_code", "trade_date", "open", "high", "low", "close", "vol", "amount"}, daily); err != nil {
+		t.Fatalf("insert ths_daily: %v", err)
+	}
 	if _, err := db.InsertRows("stk_limit", []string{"ts_code", "trade_date", "up_limit", "down_limit"}, lim); err != nil {
 		t.Fatalf("insert limit: %v", err)
 	}

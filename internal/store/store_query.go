@@ -66,6 +66,11 @@ func (d *DB) InsertRows(table string, cols []string, rows []map[string]any) (int
 	case "ths_adj_factor", "ths_adj_factor_meta", "ths_adj_events",
 		"ths_adj_factor_stage", "ths_adj_factor_meta_stage", "ths_adj_events_stage":
 		return 0, fmt.Errorf("store insert %s: managed adjustment table rejects generic writes", table)
+	// §514 §BOX-KLINE-PRIMARY（2027-01-02）：盒端 K 线主源五表 + 审计表只允许 store 专用事务方法写，
+	// 禁止通用导入面绕过版本/审计直接写（表存在即可被 PRAGMA 回退放行，必须显式拒绝）。
+	case "qmt_daily_bars", "qmt_adj_factor", "qmt_adj_factor_meta", "qmt_adj_events",
+		"qmt_kline_exports", "qmt_kline_audit_runs":
+		return 0, fmt.Errorf("store insert %s: managed adjustment table rejects generic writes", table)
 	}
 	if strings.EqualFold(strings.TrimSpace(table), "adj_factor") {
 		return 0, fmt.Errorf("store insert %s: legacy adjustment table is retired", table)

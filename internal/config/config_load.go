@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"quant-trading-v2/internal/fileutil"
@@ -553,6 +554,11 @@ func LoadSchedulerConfig(path string) SchedulerConfig {
 				ThsFactorsReady bool    `json:"ths_factors_ready"` // 复权因子对账门禁
 				OptimizeEnabled *bool   `json:"optimize_enabled"`  // 夜间自动寻优开关（nil=未配置，不覆盖默认）
 				HithinkQPS      float64 `json:"hithink_qps"`       // 同花顺源限流阈值（本段未消费，仅解析透传）
+				// §514 盒端 K 线主源四键（rules.data 段；scheduler 段同名键是死键不解析）。
+				KlineSource       string   `json:"kline_source"`
+				KlineFallback     []string `json:"kline_fallback"`
+				KlineRequireAudit *bool    `json:"kline_require_audit"`
+				KlineSourceScope  string   `json:"kline_source_scope"`
 			} `json:"data"`
 		} `json:"rules"`
 	}
@@ -568,6 +574,19 @@ func LoadSchedulerConfig(path string) SchedulerConfig {
 		def.PrimarySource = wrapper.Rules.Data.PrimarySource
 	}
 	def.ThsFactorsReady = wrapper.Rules.Data.ThsFactorsReady
+	// §514：kline_* 四键（显式出现才覆盖默认；缺键保持出厂 kline_source="" / require_audit=true / scope="all"）。
+	if strings.TrimSpace(wrapper.Rules.Data.KlineSource) != "" {
+		def.KlineSource = strings.TrimSpace(wrapper.Rules.Data.KlineSource)
+	}
+	if len(wrapper.Rules.Data.KlineFallback) > 0 {
+		def.KlineFallback = wrapper.Rules.Data.KlineFallback
+	}
+	if wrapper.Rules.Data.KlineRequireAudit != nil {
+		def.KlineRequireAudit = *wrapper.Rules.Data.KlineRequireAudit
+	}
+	if strings.TrimSpace(wrapper.Rules.Data.KlineSourceScope) != "" {
+		def.KlineSourceScope = strings.TrimSpace(wrapper.Rules.Data.KlineSourceScope)
+	}
 	// scheduler 段缺失/为 null 时直接返回默认值。
 	raw := wrapper.Rules.Scheduler
 	if len(raw) == 0 || string(raw) == "null" {

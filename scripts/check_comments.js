@@ -92,6 +92,9 @@ const ASCII_ONLY = new Set([
   // §DAILY-BARS-BOX（2026-12-28）：盒端普通进程跑在 Windows GBK 码页，box_daily_backup.py
   // 正文必须纯 ASCII（中文注释会被撕成 '?'），注释一律英文；仍要求有注释覆盖。
   'qmt_gateway/box_daily_backup.py',
+  // §514 §BOX-KLINE-PRIMARY（2027-01-02）：盒端只读 K 线导出器在盒子 GBK 沙箱/普通进程
+  // 执行，正文必须纯 ASCII（中文注释会被撕成 '?'），注释一律英文；仍要求有注释覆盖。
+  'qmt_gateway/box_kline_export.py',
   // §MERGED-IDLE-EXIT-20261231：新纯决策 helper 与其三份测试内联/贴入同一 ASCII 载体沙箱，
   // 正文纯 ASCII（注释英文），缺注释同样判红。
   'qmt_gateway/rules_exec_guard.py',

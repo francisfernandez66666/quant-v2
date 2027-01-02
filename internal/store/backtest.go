@@ -1,6 +1,8 @@
 // 回测专用查询（B4 合成事件/板块成分）。
 package store
 
+import "fmt"
+
 // Industries 返回全部股票的行业映射（ts_code → industry，仅非空）。
 // （Industries returns ts_code → industry for all stocks with a known industry.）
 func (d *DB) Industries() (map[string]string, error) {
@@ -43,9 +45,10 @@ func (d *DB) StockIndustries() (map[string]string, error) {
 // IndustryConstituents 返回某行业在 date 当日有成交的股票代码。
 // （IndustryConstituents returns codes of an industry that traded on date.）
 func (d *DB) IndustryConstituents(industry, date string) ([]string, error) {
-	rows, err := d.db.Query(`SELECT s.ts_code FROM stocks s
-		JOIN daily d ON d.ts_code = s.ts_code
-		WHERE s.industry = ? AND d.trade_date = ? AND d.close > 0`, industry, date)
+	// §514：与 SynthesizeEventsPIT 同表（K 线表随源），防事件合成与 K 线跨源。
+	rows, err := d.db.Query(fmt.Sprintf(`SELECT s.ts_code FROM stocks s
+		JOIN %s d ON d.ts_code = s.ts_code
+		WHERE s.industry = ? AND d.trade_date = ? AND d.close > 0`, d.klineDailyTable()), industry, date)
 	if err != nil {
 		return nil, err
 	}
@@ -79,14 +82,14 @@ type LimitUpCountRow struct {
 func (d *DB) LimitUpCountsRange(start, end string) ([]LimitUpCountRow, error) {
 	// §BT-NULL-INDUSTRY（2026-11-28 生产首跑）：stocks.industry 允许 NULL（新股/退市股未归类），
 	// 直接 Scan 进 string 会整条 B4 回测炸掉。归一为空串，交给 SynthesizeEvents 跳过。
-	rows, err := d.db.Query(`SELECT dv.trade_date, COALESCE(s.industry, '') AS industry, COUNT(*) AS cnt
-		FROM daily dv
+	rows, err := d.db.Query(fmt.Sprintf(`SELECT dv.trade_date, COALESCE(s.industry, '') AS industry, COUNT(*) AS cnt
+		FROM %s dv
 		JOIN stk_limit l ON l.ts_code = dv.ts_code AND l.trade_date = dv.trade_date
 		JOIN stocks s ON s.ts_code = dv.ts_code
 		WHERE dv.trade_date >= ? AND dv.trade_date <= ?
 		  AND dv.close >= l.up_limit * 0.995 AND dv.close > 0
 		GROUP BY dv.trade_date, COALESCE(s.industry, '')
-		ORDER BY dv.trade_date ASC, cnt DESC`, start, end)
+		ORDER BY dv.trade_date ASC, cnt DESC`, d.klineDailyTable()), start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -104,11 +107,11 @@ func (d *DB) LimitUpCountsRange(start, end string) ([]LimitUpCountRow, error) {
 
 // LimitUpCountsByIndustry 限制UpCounts按Industry（DB方法）。
 func (d *DB) LimitUpCountsByIndustry(date string) (map[string]int, error) {
-	rows, err := d.db.Query(`SELECT COALESCE(s.industry, ''), COUNT(*) FROM daily dv
+	rows, err := d.db.Query(fmt.Sprintf(`SELECT COALESCE(s.industry, ''), COUNT(*) FROM %s dv
 		JOIN stk_limit l ON l.ts_code = dv.ts_code AND l.trade_date = dv.trade_date
 		JOIN stocks s ON s.ts_code = dv.ts_code
 		WHERE dv.trade_date = ? AND dv.close >= l.up_limit * 0.995 AND dv.close > 0
-		GROUP BY COALESCE(s.industry, '')`, date)
+		GROUP BY COALESCE(s.industry, '')`, d.klineDailyTable()), date)
 	if err != nil {
 		return nil, err
 	}
@@ -128,11 +131,11 @@ func (d *DB) LimitUpCountsByIndustry(date string) (map[string]int, error) {
 // LimitUpStocks 返回 date 当日某行业涨停的股票代码。
 // （LimitUpStocks returns limit-up codes of an industry on date.）
 func (d *DB) LimitUpStocks(date, industry string) ([]string, error) {
-	rows, err := d.db.Query(`SELECT s.ts_code FROM daily dv
+	rows, err := d.db.Query(fmt.Sprintf(`SELECT s.ts_code FROM %s dv
 		JOIN stk_limit l ON l.ts_code = dv.ts_code AND l.trade_date = dv.trade_date
 		JOIN stocks s ON s.ts_code = dv.ts_code
 		WHERE dv.trade_date = ? AND s.industry = ? AND dv.close >= l.up_limit * 0.995 AND dv.close > 0`,
-		date, industry)
+		d.klineDailyTable()), date, industry)
 	if err != nil {
 		return nil, err
 	}

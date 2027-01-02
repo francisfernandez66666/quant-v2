@@ -261,6 +261,10 @@ func (d *DB) StockMetaPITStats(asOf string) (PITStockMetaStats, error) {
 	if err := collect("ths_daily"); err != nil {
 		return out, err
 	}
+	// §514：盒端主源表同样纳入最后行情日候选（缺表由 collect 内 tableExists 跳过）。
+	if err := collect("qmt_daily_bars"); err != nil {
+		return out, err
+	}
 	for _, ts := range candidates {
 		last := lastByCode[ts]
 		if last != "" && last < cutoff {
@@ -349,7 +353,7 @@ func (d *DB) PITUniverseGuard(asOf string) error {
 			ErrPITUniverseIncomplete, cov, stats.WithList, stats.Total, PITListCoverageMin, asOf)
 	}
 	missing := map[string]bool{}
-	for _, table := range []string{"daily", "ths_daily"} {
+	for _, table := range []string{"daily", "ths_daily", "qmt_daily_bars"} {
 		exists, err := d.tableExists(table)
 		if err != nil {
 			return fmt.Errorf("%w: 检查行情表 %s 失败: %v", ErrPITUniverseIncomplete, table, err)
@@ -486,7 +490,7 @@ func (d *DB) deriveStockListDatesFromFirstBar() error {
 	now := cntime.Now().Format("2006-01-02 15:04:05")
 	for _, code := range codes {
 		first := ""
-		for _, table := range []string{"daily", "ths_daily"} {
+		for _, table := range []string{"daily", "ths_daily", "qmt_daily_bars"} {
 			v, err := firstBar(table, code)
 			if err != nil {
 				return err

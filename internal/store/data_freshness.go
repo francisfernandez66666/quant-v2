@@ -104,6 +104,18 @@ func (d *DB) CheckDataFreshness(today string, maxLag int) (DataFreshness, error)
 	if thsMax > f.Latest {
 		f.Latest = thsMax
 	}
+	// §514：盒端主源表存在时纳入最新交易日（缺表跳过，老库语义不变）。
+	if okQ, qerr := d.tableExists("qmt_daily_bars"); qerr != nil {
+		return f, qerr
+	} else if okQ {
+		var qmtMax string
+		if err := d.db.QueryRow(`SELECT COALESCE(MAX(trade_date),'') FROM qmt_daily_bars`).Scan(&qmtMax); err != nil {
+			return f, err
+		}
+		if qmtMax > f.Latest {
+			f.Latest = qmtMax
+		}
+	}
 	if f.Latest == "" {
 		return f, nil // 行情两表全空：未启动采集（全新部署合法态）
 	}
