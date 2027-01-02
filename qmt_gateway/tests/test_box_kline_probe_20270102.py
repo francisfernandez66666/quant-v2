@@ -6,6 +6,7 @@
 主入口判读锚点（OK/FAIL 与退出码）。
 """
 import contextlib
+import datetime
 import importlib.util
 import io
 import os
@@ -22,18 +23,20 @@ SPEC.loader.exec_module(probe_mod)
 
 
 def _dat_bytes(days):
-    """按 QMT .DAT 口径构造测试字节：8 字节文件头 + 每交易日 64 字节记录。"""
-    out = bytearray(b"\x00" * 8)
+    """按真实 QMT .DAT 口径构造测试字节：8 字节文件头 + 每交易日 64 字节记录。"""
+    out = bytearray(bytes.fromhex("feffffffffffff7f"))
+    bj = datetime.timezone(datetime.timedelta(hours=8))
     for d in days:
         rec = bytearray(64)
-        # 日期 uint32 YYYYMMDD + OHLC int32 千分位 + 量 int32 手 + 额 float32
-        struct.pack_into("<I", rec, 0, int(d))
+        # 真实 QMT：offset0 = 北京零点 epoch 秒；OHLC int32 千分位；量/额 uint32
+        epoch = int(datetime.datetime.strptime(d, "%Y%m%d").replace(tzinfo=bj).timestamp())
+        struct.pack_into("<I", rec, 0, epoch)
         struct.pack_into("<i", rec, 4, 10000)
         struct.pack_into("<i", rec, 8, 10100)
         struct.pack_into("<i", rec, 12, 9900)
         struct.pack_into("<i", rec, 16, 10050)
-        struct.pack_into("<i", rec, 20, 28825)
-        struct.pack_into("<f", rec, 24, 123456.0)
+        struct.pack_into("<I", rec, 24, 28825)
+        struct.pack_into("<I", rec, 32, 123456)
         out.extend(rec)
     return bytes(out)
 

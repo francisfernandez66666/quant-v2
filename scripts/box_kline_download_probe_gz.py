@@ -3,8 +3,9 @@
 """box_kline_download_probe_gz.py -- 514 BOX-KLINE-PRIMARY download acceptance probe.
 
 Read-only probe over the QMT box datadir `86400` .DAT files (8-byte header + 64-byte
-records; date uint32 YYYYMMDD at offset 0; OHLC int32 x1000; volume int32 lots).
-It never calls download APIs and never writes to the box datadir.
+records; QMT stores epoch seconds at record offset 0, OHLC int32 x1000 at 4/8/12/16,
+volume uint32 at 24, amount uint32 yuan at 32). Legacy YYYYMMDD integer dates are also
+accepted. It never calls download APIs and never writes to the box datadir.
 
 Usage (local datadir or a pulled copy):
   python3 scripts/box_kline_download_probe_gz.py --datadir <dir> --db <trading.db> \
@@ -14,6 +15,7 @@ Output anchor:
   BOX_KLINE_DOWNLOAD_PROBE FAIL reason=... (exit 2)
 """
 import argparse
+import datetime
 import os
 import sqlite3
 import struct
@@ -21,7 +23,16 @@ import sys
 
 HEADER_BYTES = 8
 RECORD_BYTES = 64
-PRICE_SCALE = 1000.0
+BJ_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def _rec_day(day):
+    """QMT .DAT date field -> Beijing YYYYMMDD (epoch seconds or legacy YYYYMMDD int)."""
+    if 946684800 <= day <= 4102444800:  # 2000-01-01 .. 2100-01-01 epoch seconds
+        return datetime.datetime.fromtimestamp(day, BJ_TZ).strftime("%Y%m%d")
+    if 19900101 <= day <= 20991231:
+        return "%08d" % day
+    raise DatParseError("implausible date %d" % day)
 
 
 class DatParseError(RuntimeError):
@@ -42,10 +53,7 @@ def parse_dat_bytes(raw):
     last = ""
     for i in range(n):
         rec = body[i * RECORD_BYTES:(i + 1) * RECORD_BYTES]
-        day = struct.unpack_from("<I", rec, 0)[0]
-        if day < 19900101 or day > 20991231:
-            raise DatParseError("implausible date %d at record %d" % (day, i))
-        d = "%08d" % day
+        d = _rec_day(struct.unpack_from("<I", rec, 0)[0])
         if first == "" or d < first:
             first = d
         if d > last:
@@ -59,18 +67,28 @@ def parse_dat_file(path):
 
 
 def index_dat_files(datadir):
-    """Walk <datadir>/86400 (or datadir) and map 6-digit code -> path (read-only)."""
+    """Walk the 86400 subdirectories (SH/SZ/BJ/86400 or 86400/SH) and map 6-digit code -> path."""
     root = os.path.join(datadir, "86400")
     if not os.path.isdir(root):
         root = datadir
+    # Prefer directories whose path contains 86400 (QMT daily bars period); other subdirs
+    # (CC/EP/HK/DividData/Industry/Sector/Weight) also contain .DAT files and must not
+    # shadow stock daily bars.
+    walk_roots = []
+    for dp, dns, _fns in os.walk(root):
+        if "86400" in dp.split(os.sep) or "86400" in dp.replace("/", "\\").split("\\"):
+            walk_roots.append(dp)
+    if not walk_roots:
+        walk_roots = [root]
     out = {}
-    for dp, _dns, fns in os.walk(root):
-        for fn in fns:
-            if not fn.upper().endswith(".DAT"):
-                continue
-            stem = fn[:-4]
-            if len(stem) == 6 and stem.isdigit():
-                out[stem] = os.path.join(dp, fn)
+    for w in walk_roots:
+        for dp, _dns, fns in os.walk(w):
+            for fn in fns:
+                if not fn.upper().endswith(".DAT"):
+                    continue
+                stem = fn[:-4]
+                if len(stem) == 6 and stem.isdigit():
+                    out.setdefault(stem, os.path.join(dp, fn))
     return out
 
 
@@ -154,12 +172,17 @@ def main(argv=None):
     ap.add_argument("--start", default="20230418")
     ap.add_argument("--end", default="20261231")
     ap.add_argument("--codes", default="", help="comma separated ts_codes (overrides --db stocks)")
+    ap.add_argument("--codes-file", default="", help="one ts_code/6-digit code per line")
     ap.add_argument("--min-open-days", type=int, default=0, help="fallback when --db is absent")
     a = ap.parse_args(argv)
     start = a.start.replace("-", "")
     end = a.end.replace("-", "")
+    expected = []
     if a.codes:
         expected = [c.strip() for c in a.codes.split(",") if c.strip()]
+    elif a.codes_file:
+        with open(a.codes_file, "r", encoding="ascii") as fh:
+            expected = [ln.strip() for ln in fh if ln.strip()]
     elif a.db:
         expected = load_expected_codes(a.db)
     else:
